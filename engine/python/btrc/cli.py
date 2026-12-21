@@ -9,8 +9,10 @@ import sys
 import time
 from pathlib import Path
 
-from . import docs, formatter, ide, jobs, live
+from . import docs, formatter, ide, jobs, live, reader
 from .build import LANGUAGE, build, executable_on_path
+from .reader import LanguageError
+from .run import BuildError
 from .store import digest
 
 USAGE = """usage: btrc-build <command> <path...> [options]
@@ -44,15 +46,16 @@ def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[s
     pos: list[str] = []
     it = iter(arguments)
     for word in it:
+        has_eq = "=" in word
         name, _, val = word.partition("=")
         if word in ("--trace", "--check", "--run", "--dry-run"):
             flags.add(word)
         elif name == "--dep":
-            deps.append(val or next(it, ""))
+            deps.append(val if has_eq else next(it, ""))
         elif name == "--batch":
-            batches.append(val or next(it, ""))
+            batches.append(val if has_eq else next(it, ""))
         elif name in VAL_OPTS:
-            raw = val or next(it, "")
+            raw = val if has_eq else next(it, "")
             try:
                 vals[name] = VAL_OPTS[name](raw)
             except ValueError:
@@ -66,21 +69,11 @@ def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[s
 
 
 def cmd_check(pkg: str, vals: dict) -> int:
-    ws = ide.IdeWorkspace(pkg, vals["--store"], vals["--language"], vals["--target"])
-    try:
-        table = ws.query(("table",))
-        root_idx = len(table["uses"]) - 1
-        diags = [d for d in table["diagnostics"]]
-        for path, owner in sorted(table["owner"].items()):
-            if owner == root_idx:
-                for item in ws.diagnostics(path):
-                    diags.append(f"{item['path']}:{item['line']}:{item['column']}: error {item['code']}: "
-                                 f"{item['message']}")
-        for d in diags:
-            print(d if isinstance(d, str) else d[-1], file=sys.stderr)
-        return 1 if diags else 0
-    finally:
-        ws.shutdown()
+    res = build(pkg, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
+                vals["--target"], vals["--profile"], check_only=True)
+    for d in res.diagnostics:
+        print(d, file=sys.stderr)
+    return 1 if res.diagnostics else 0
 
 
 def cmd_fmt(paths: list[str], vals: dict) -> int:
@@ -108,11 +101,27 @@ def cmd_fmt(paths: list[str], vals: dict) -> int:
     return 1 if (check_only and dirty) else 0
 
 
+def package_deps(root: Path) -> list[tuple[str, str]]:
+    """Reads declared `dependency` entries and their `@path` folders from `package.btrd`."""
+    pkg_file = root / "package.btrd"
+    if not pkg_file.exists():
+        return []
+    out: list[tuple[str, str]] = []
+    for decl in reader.read(pkg_file, "package.btrd"):
+        if decl.keyword == "dependency" and (ann := decl.annotation("path")) is not None:
+            out.append((decl.name, os.path.realpath(root / ann.text())))
+    return out
+
+
 def cmd_test(pkg: str, vals: dict, raw_deps: list[str]) -> int:
     root = Path(pkg).resolve()
-    dep_pairs = [(d.split("=", 1)[0], d.split("=", 1)[1]) for d in raw_deps if "=" in d]
-    # Run package executable if it builds cleanly with an entry point.
-    res = build(root, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"], vals["--target"])
+    dep_map = dict(package_deps(root))
+    for d in raw_deps:
+        if "=" in d:
+            k, v = d.split("=", 1)
+            dep_map[k] = v
+    res = build(root, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
+                vals["--target"], vals["--profile"])
     if res.diagnostics:
         for d in res.diagnostics:
             print(d, file=sys.stderr)
@@ -122,8 +131,7 @@ def cmd_test(pkg: str, vals: dict, raw_deps: list[str]) -> int:
         if proc.returncode != 0:
             print(proc.stderr or f"executable exited with {proc.returncode}", file=sys.stderr)
             return proc.returncode
-    # Run fenced doc samples across package files.
-    results = docs.run_samples([root], vals["--store"], vals["--language"], dep_pairs, vals["--jobs"])
+    results = docs.run_samples([root], vals["--store"], vals["--language"], list(dep_map.items()), vals["--jobs"])
     failed = [r for r in results if not r["ok"]]
     for item in failed:
         print(f"{item['file']}:{item['line']}: doc sample failed: {item['message']}", file=sys.stderr)
@@ -165,7 +173,9 @@ def cmd_debug(pkg: str, vals: dict, batches: list[str]) -> int:
     if res.diagnostics or res.executable is None:
         return 1
     script = root / "build" / "debug.lldb"
-    lines = [f'settings set target.source-map . "{root}"', f'target create "{res.executable}"', *batches]
+    esc_root = str(root).replace("\\", "\\\\").replace('"', '\\"')
+    esc_exe = str(res.executable).replace("\\", "\\\\").replace('"', '\\"')
+    lines = [f'settings set target.source-map . "{esc_root}"', f'target create "{esc_exe}"', *batches]
     script.write_text("\n".join(lines) + "\n")
     cmd = [executable_on_path("lldb") or "lldb", "-s", str(script)]
     if batches:
@@ -208,6 +218,14 @@ def main(arguments: list[str] | None = None) -> int:
         print(f"btrc-build: {err or 'give a command'}", file=sys.stderr)
         return 2
     cmd, rest = pos[0], pos[1:]
+    try:
+        return dispatch_cmd(cmd, rest, vals, deps, batches, args)
+    except (BuildError, LanguageError, OSError) as exc:
+        print(f"btrc-build: {exc}", file=sys.stderr)
+        return 1
+
+
+def dispatch_cmd(cmd: str, rest: list[str], vals: dict, deps: list[str], batches: list[str], args: list[str]) -> int:
     if cmd in ("build", "run") and len(rest) == 1:
         res = build(rest[0], vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
                     vals["--target"], vals["--profile"])

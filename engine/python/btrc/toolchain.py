@@ -14,6 +14,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -90,12 +91,23 @@ def compile_c(job: dict) -> bytes:
         return output.read_bytes()
 
 
+def compile_shared(job: dict) -> str | None:
+    """Compiles a generated module source file into a reloadable shared library via `cc`."""
+    extra = ["-undefined", "dynamic_lookup"] if sys.platform == "darwin" else []
+    process = start([job["cc"], *job["flags"], *extra, job["source"], "-o", job["output"]])
+    return None if process.returncode == 0 else process.stderr.strip()
+
+
 def link(job: dict) -> bytes:
     """Links the object files at `objects` into an executable and returns its bytes."""
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         output = Path(directory) / "program"
-        command = fill(job["command"], output, job["objects"]) if job["command"] else \
-            [job["cc"], *job["objects"], "-o", str(output)]
+        if job.get("export_dynamic") and sys.platform.startswith("linux"):
+            command = [job["cc"], "-rdynamic", *job["objects"], "-o", str(output)]
+        elif job["command"]:
+            command = fill(job["command"], output, job["objects"])
+        else:
+            command = [job["cc"], *job["objects"], "-o", str(output)]
         process = start(command)
         if process.returncode != 0:
             raise RuntimeError(f"the linker failed:\n{process.stderr}")

@@ -17,7 +17,7 @@ from pathlib import Path
 from . import jobs, loader, reader
 from .build import LANGUAGE, build
 from .lexer import LexError, lex, location
-from .parser import ParseError, Parser
+from .parser import MANY, NODE, ParseError, Parser
 from .recovery import extract_doc, fmt_sig
 
 FENCE_OPEN = re.compile(r"^```([^\s`]*)(.*)$")
@@ -91,13 +91,25 @@ def entry_template(loaded: loader.Language) -> tuple[str, str]:
     return pat[:marker.start()], pat[marker.end():]
 
 
+def has_entry_node(node, patterns) -> bool:
+    """Recursively checks whether an AST node contains any feature marked `@entry`."""
+    if isinstance(node, list) and node:
+        if node[0] == NODE:
+            if patterns[node[1]][0].annotation("entry") is not None:
+                return True
+            return any(has_entry_node(ch, patterns) for ch in node[4])
+        if node[0] == MANY:
+            return any(has_entry_node(ch, patterns) for ch in node[1])
+    return False
+
+
 def wrap_sample(code: str, loaded: loader.Language) -> str:
     """Wraps bare statements or entry-less declarations using the language's `@entry` pattern."""
     before, after = entry_template(loaded)
     try:
         tokens = lex(code, loaded.symbols)
         decls = Parser(tokens, loaded.grammar).declarations(loaded.top)
-        has_entry = any(loaded.grammar.patterns[raw[1]][0].annotation("entry") is not None for _, raw in decls)
+        has_entry = any(has_entry_node(raw, loaded.grammar.patterns) for _, raw in decls)
         if has_entry or not before:
             return code
         return f"{code.rstrip()}\n\n{before}\n{after}\n"
@@ -112,14 +124,12 @@ def btrd_docs(path: Path, loaded: loader.Language) -> dict:
     """Extracts overview, documented declarations, and fenced samples from a `.btrd` file."""
     source = path.read_text()
     overview = file_overview(source)
-    lines = source.splitlines()
     items: list[dict] = []
     samples = extract_samples(overview, str(path), 1, loaded.name)
     for decl in reader.read(path, path.name):
         ln = int(decl.where.rsplit(":", 1)[-1]) if ":" in decl.where else 1
-        start = ln
-        while start > 1 and lines[start - 2].strip().startswith("@"):
-            start -= 1
+        ann_lines = [int(a.where.rsplit(":", 1)[-1]) for a in decl.annotations if ":" in a.where]
+        start = min([ln, *ann_lines])
         doc = extract_doc(source, start)
         if isinstance(decl, reader.Feature):
             ann = decl.annotation("irreducible") or decl.annotation("reducible")
@@ -141,18 +151,26 @@ def source_docs(path: Path, loaded: loader.Language, lang_dir: str) -> dict:
     tokens = lex(source, loaded.symbols) if not parsed["diagnostics"] else None
     items: list[dict] = []
     samples = extract_samples(overview, str(path), 1, loaded.name)
+    owner_name_tok: dict[str, int] = {}
     for decl in parsed.get("declarations", []):
         iface = decl["declares"]
         if not iface.get("name"):
             continue
         tok = decl["first"] + (decl["tokens"][iface["token"]] if decl["tokens"] else iface["token"])
+        if iface.get("kind") == "TypeName":
+            owner_name_tok[decl["label"]] = tok
+        # Skip compiler-synthesized default constructors (they sit on the class name token).
+        if iface.get("constructor") and decl["first"] == owner_name_tok.get(decl.get("owner") or ""):
+            continue
+        doc_ln = location(source, tokens.starts[min(decl["first"], len(tokens.starts) - 1)])[0] if tokens else 1
         ln = location(source, tokens.starts[min(tok, len(tokens.starts) - 1)])[0] if tokens else 1
-        doc = extract_doc(source, ln)
+        doc = extract_doc(source, doc_ln)
         if doc:
-            samples.extend(extract_samples(doc, str(path), max(1, ln - len(doc.splitlines())), loaded.name))
-        if decl.get("access") == "public" or doc:
+            samples.extend(extract_samples(doc, str(path), max(1, doc_ln - len(doc.splitlines())), loaded.name))
+        if iface.get("access") == "public" or doc:
             sig = (fmt_sig(loaded, decl["label"], iface["parameters"], iface.get("result"))
-                   if iface.get("kind") == "Function" else iface.get("result") or iface.get("kind", ""))
+                   if iface.get("kind") == "Function" else iface.get("kind", "")
+                   if iface.get("kind") == "TypeName" else iface.get("result") or iface.get("kind", ""))
             items.append({"name": decl["label"], "kind": iface.get("kind", "declaration"),
                           "header": sig, "line": ln, "doc": doc})
     return {"title": path.stem, "path": str(path), "overview": overview, "items": items, "samples": samples}
@@ -196,12 +214,24 @@ def write_docs(paths: list[str | Path], out_dir: str | Path, language: str | Pat
     dest.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     index_lines = ["# Documentation", ""]
+    counts: dict[str, int] = {}
     for entry in entries:
-        md_name = f"{entry['title']}.md"
+        counts[entry["title"]] = counts.get(entry["title"], 0) + 1
+    used_names: set[str] = set()
+    for entry in entries:
+        stem = entry["title"]
+        if counts[stem] > 1:
+            parent = Path(entry["path"]).parent.name
+            stem = f"{parent}_{stem}" if parent else stem
+        cand, n = stem, 2
+        while cand in used_names:
+            cand, n = f"{stem}_{n}", n + 1
+        used_names.add(cand)
+        md_name = f"{cand}.md"
         target = dest / md_name
         target.write_text(render_markdown(entry, loaded.name))
         written.append(target)
-        index_lines.append(f"- [{entry['title']}]({md_name})")
+        index_lines.append(f"- [{cand}]({md_name})")
     index_path = dest / "index.md"
     index_path.write_text("\n".join(index_lines) + "\n")
     written.append(index_path)

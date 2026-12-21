@@ -86,6 +86,61 @@ class ProfilesAndLines(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.splitlines(), HELLO)
 
+    def test_declarative_custom_profile_lines_template_and_bundled_lines(self):
+        ws = Workspace(self)
+        lang = ws.own_language()
+        c_file = lang / "targets" / "c.btrd"
+        c_file.write_text(c_file.read_text().replace(
+            '@flags("-O2", profile = release)',
+            '@flags("-O2", profile = release)\n@flags("-O0", profile = trace, lines)',
+        ).replace(
+            '@emit("return {value};",',
+            '@emit("return {value};", trace = "/* trace */ return {value};",',
+        ))
+        r = build(ws.package, ws.store, language=lang, profile="trace")
+        self.assertEqual(r.diagnostics, [])
+        self.assertEqual(ws.output(r), HELLO)
+        geom_c = (ws.package / "build" / "c-trace" / "Hello.Geometry.c").read_text()
+        self.assertIn('#line ', geom_c)
+        self.assertIn("/* trace */ return", geom_c)
+        # Non-compiling bundled target resolves `#line` markers on bundled external declarations too.
+        metal_file = lang / "targets" / "metal.btrd"
+        metal_file.write_text(metal_file.read_text().replace(
+            'extension = "metal")',
+            'extension = "metal", line = "// line {line} {file}")',
+        ).replace(
+            "target metal;",
+            '@flags(profile = default, lines)\ntarget metal;',
+        ))
+        ws_m = Workspace(self)
+        (ws_m.package / "Program.btrc").unlink()
+        ws_m.write("Extra.btrc", "public i32 helper(i32 x) {\n\ti32 y = x + 1;\n\treturn y;\n}\n")
+        ws_m.write("Kernel.btrc", "import Hello.Extra;\n\n@gpu(compute)\npublic void k(i32 n) {\n\ti32 a = helper(n);\n}\n")
+        rm = build(ws_m.package, ws_m.store, language=lang, target="metal")
+        self.assertEqual(rm.diagnostics, [])
+        m_out = (ws_m.package / "build" / "metal" / "Hello.Kernel.metal").read_text()
+        self.assertNotIn("\x00L", m_out)
+        self.assertIn("// line ", m_out)
+
+    def test_select_btrd_files_handles_reducible_body_and_comment_split_target(self):
+        import tempfile
+        from btrc import meta
+        with tempfile.TemporaryDirectory(prefix="btrc-meta-") as tmp:
+            d = Path(tmp)
+            (d / "lang.btrd").write_text('@reducible("foo") void f() { target fake; }\n')
+            (d / "a.btrd").write_text('@default @flags("-O0")target c;\n')
+            (d / "b.btrd").write_text('target // split\nother;\n')
+            sel = meta.select_btrd_files(d, "c")
+            self.assertIsNotNone(sel)
+            name, files = sel
+            self.assertEqual(name, "c")
+            self.assertIn(d / "lang.btrd", files)
+            self.assertIn(d / "a.btrd", files)
+            self.assertNotIn(d / "b.btrd", files)
+            # Duplicate target split across a comment falls back to full load (None) so loader reports it.
+            (d / "dup.btrd").write_text('target // dup\nc;\n')
+            self.assertIsNone(meta.select_btrd_files(d, "c"))
+
 
 if __name__ == "__main__":
     unittest.main()

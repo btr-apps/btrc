@@ -17,48 +17,57 @@ from .lexer import END, NAME, NUMBER, SYMBOL, LexError, Tokens, lex, location
 from .loader import LITERAL, ONE, REPEAT, Language
 from .parser import LEAF, MANY, NODE, ParseError, Parser
 
-PAT_TOKEN = re.compile(r"\[\[|\]\]|\.\.\.|@[A-Za-z_]\w*|[A-Za-z_]\w*\"?|\S")
-
-
 class FormatError(RuntimeError):
     """Raised when source fails to lex or parse, so broken code is never rewritten."""
 
 
-def pattern_info(feature) -> tuple[list[tuple[str, bool]], bool]:
-    """Extracts `(item_text, space_after)` tokens from a feature's pattern string."""
+def build_pat_re(symbols: set[str] | frozenset[str]) -> re.Pattern:
+    """Builds a pattern tokenizer preserving multi-character symbols from the loaded language."""
+    alts = [r"\[\[", r"\]\]", r"\.\.\.", r"@[A-Za-z_]\w*"]
+    if symbols:
+        alts.append("|".join(re.escape(s) for s in sorted(symbols, key=len, reverse=True)))
+    alts += [r"[A-Za-z_]\w*", r"\S"]
+    return re.compile("|".join(alts))
+
+
+def pattern_info(feature, pat_re: re.Pattern) -> tuple[list[tuple[str, bool, bool]], bool]:
+    """Extracts `(item_text, space_before, space_after)` tokens from a feature's pattern string."""
     ann = feature.annotation("irreducible") or feature.annotation("reducible")
     if ann is None:
         return [], False
     text = ann.text()
-    hits = list(PAT_TOKEN.finditer(text))
-    items = []
-    for i, m in enumerate(hits):
-        tok = m.group()
-        if tok in ("[[", "]]", "..."):
-            continue
-        sp = False
-        j = i + 1
-        while j < len(hits) and hits[j].group() in ("[[", "]]", "..."):
-            if text[hits[j - 1].end():hits[j].start()].strip() == "" and hits[j - 1].end() < hits[j].start():
-                sp = True
-            j += 1
-        if j < len(hits) and text[hits[j - 1].end():hits[j].start()]:
-            sp = True
-        items.append((tok, sp))
-    return items, any(t.endswith('"') and len(t) > 1 for t, _ in items)
+    hits = list(pat_re.finditer(text))
+    meta = ("[[", "]]", "...")
+    def gap_has_space(idx: int, step: int) -> bool:
+        k = idx + step
+        while 0 <= k < len(hits):
+            lo, hi = (k, k + 1) if step < 0 else (k - 1, k)
+            if hits[lo].end() < hits[hi].start():
+                return True
+            if hits[k].group() not in meta:
+                return False
+            k += step
+        return False
+
+    items = [(m.group(), gap_has_space(i, -1), gap_has_space(i, 1))
+             for i, m in enumerate(hits) if m.group() not in meta]
+    return items, any(t.endswith('"') and len(t) > 1 for t, _, _ in items)
 
 
-def find_lit(tokens: Tokens, text: str, start: int, limit: int) -> int:
-    """Finds the next token index >= `start` matching literal `text` (including split symbols)."""
+def find_lit(tokens: Tokens, text: str, start: int, taken: int, limit: int) -> tuple[int, int]:
+    """Finds the next token matching literal `text` from `(start, taken)`, supporting split symbols."""
     for pos in range(start, limit):
         if tokens.kinds[pos] in (NAME, SYMBOL):
             tok = tokens.text(pos)
-            if tok == text or (tokens.kinds[pos] == SYMBOL and text in tok):
-                return pos
-    return -1
+            rem = tok[taken:] if pos == start and taken else tok
+            if rem == text:
+                return pos, 0
+            if tokens.kinds[pos] == SYMBOL and rem.startswith(text):
+                return pos, (taken if pos == start else 0) + len(text)
+    return -1, 0
 
 
-def parse_gap_comments(raw: str) -> tuple[str, list[tuple[bool, str]], bool]:
+def parse_gap_comments(raw: str, include_last: bool = False) -> tuple[str, list[tuple[bool, str]], bool]:
     """Splits an inter-token gap into `(trailing_comment, standalone_lines, had_blank)`."""
     if "//" not in raw:
         return "", [], raw.count("\n") >= 2
@@ -66,7 +75,7 @@ def parse_gap_comments(raw: str) -> tuple[str, list[tuple[bool, str]], bool]:
     trailing = lines[0].strip() if lines[0].strip().startswith("//") else ""
     standalone: list[tuple[bool, str]] = []
     blank = False
-    for line in lines[1:-1]:
+    for line in (lines[1:] if include_last else lines[1:-1]):
         s = line.strip()
         if not s:
             blank = True
@@ -132,7 +141,8 @@ def format_source(source: str, loaded: Language) -> str:
         err = parser.furthest
         ln, col = location(source, tokens.starts[err.token])
         raise FormatError(f"{ln}:{col}: {err.message(tokens)}") from None
-    spacing_cache = {id(f): pattern_info(f) for f in loaded.features}
+    pat_re = build_pat_re(loaded.symbols)
+    spacing_cache = {id(f): pattern_info(f, pat_re) for f in loaded.features}
     gap_space: dict[int, str] = {}
     breaks: dict[int, bool] = {}
     blank_before: set[int] = set()
@@ -152,8 +162,8 @@ def format_source(source: str, loaded: Language) -> str:
         if 0 < idx < n and idx not in raw_gaps:
             breaks[idx] = True
 
-    def walk_node(node: list, base: int, bound_end: int) -> int:
-        """Annotates gaps inside `node`, returning the token index immediately after `node`."""
+    def walk_node(node: list, base: int, bound_end: int, taken: int = 0) -> tuple[int, int]:
+        """Annotates gaps inside `node`, returning `(token_index, taken)` immediately after `node`."""
         tag = node[0]
         if tag == LEAF:
             pos = base + node[1]
@@ -163,25 +173,25 @@ def format_source(source: str, loaded: Language) -> str:
                 end = pos + 2 * len(parts) - 1
                 for k in range(pos + 1, min(end, n)):
                     set_space(k, False)
-                return min(end, bound_end)
-            return pos + 1
+                return min(end, bound_end), 0
+            return pos + 1, 0
         if tag == MANY:
-            cur = bound_end
+            cur, cur_t = bound_end, taken
             for ch in node[1]:
-                cur = walk_node(ch, base, bound_end)
-            return cur
+                cur, cur_t = walk_node(ch, base, bound_end, cur_t)
+            return cur, cur_t
         feat = loaded.grammar.patterns[node[1]][0]
         absent = set(loaded.grammar.absent[node[1]])
         pitems, is_interp = spacing_cache[id(feat)]
-        sp_by_tok: dict[str, list[bool]] = {}
-        for tok_s, sp in pitems:
-            sp_by_tok.setdefault(tok_s, []).append(sp)
+        sp_by_tok: dict[str, list[tuple[bool, bool]]] = {}
+        for tok_s, sp_b, sp_a in pitems:
+            sp_by_tok.setdefault(tok_s, []).append((sp_b, sp_a))
         sp_used: dict[str, int] = {}
 
-        def pat_sp(tok_s: str, default: bool = True) -> bool:
+        def pat_sp(tok_s: str, default: bool = True) -> tuple[bool, bool]:
             vals = sp_by_tok.get(tok_s)
             if not vals:
-                return default
+                return default, default
             idx = sp_used.get(tok_s, 0)
             sp_used[tok_s] = idx + 1
             return vals[min(idx, len(vals) - 1)]
@@ -190,6 +200,17 @@ def format_source(source: str, loaded: Language) -> str:
         child_i = 0
         children = node[4]
         prev_sp: bool | None = None
+        skipped_opt = False
+
+        def apply_sp(target: int, sp_b: bool, mid: bool = False) -> None:
+            nonlocal skipped_opt
+            if not mid:
+                if skipped_opt:
+                    set_space(target, sp_b)
+                elif prev_sp is not None:
+                    set_space(target, prev_sp)
+            skipped_opt = False
+
         parts = feat.parts
         # Track active parts for this chosen pattern (omitting optional groups whose children are absent).
         p_idx = 0
@@ -202,28 +223,27 @@ def format_source(source: str, loaded: Language) -> str:
                 if grp_children and all((child_i + k) in absent for k in range(grp_children)):
                     child_i += grp_children
                     p_idx = opt_grp[1]
+                    skipped_opt = True
                     continue
             if kind == LITERAL:
                 lit = parts[p_idx][1]
-                found = find_lit(tokens, lit, pos, bound_end)
+                found, next_taken = find_lit(tokens, lit, pos, taken, bound_end)
+                sp_b, sp_a = pat_sp(lit)
                 if found < 0:
                     p_idx += 1
                     continue
-                if prev_sp is not None and found > pos - 1:
-                    set_space(found, prev_sp)
-                prev_sp = pat_sp(lit)
-                pos = found + (0 if (tokens.kinds[found] == SYMBOL and tokens.text(found) != lit
-                                     and tokens.text(found).endswith(lit) is False) else 1)
+                apply_sp(found, sp_b, (found == pos and taken > 0) or found < pos)
+                prev_sp = sp_a
+                pos, taken = (found, next_taken) if next_taken > 0 else (found + 1, 0)
                 p_idx += 1
                 continue
             if kind == ONE:
                 ch = children[child_i]
                 child_i += 1
-                pname = feat.parameters[parts[p_idx][1]].name
-                if prev_sp is not None:
-                    set_space(pos, prev_sp)
-                pos = walk_node(ch, base, bound_end)
-                prev_sp = pat_sp(pname)
+                sp_b, sp_a = pat_sp(feat.parameters[parts[p_idx][1]].name)
+                apply_sp(pos, sp_b, taken > 0)
+                pos, taken = walk_node(ch, base, bound_end, taken)
+                prev_sp = sp_a
                 p_idx += 1
                 continue
             # REPEAT
@@ -234,9 +254,10 @@ def format_source(source: str, loaded: Language) -> str:
             first_param = feat.parameters[param_steps[0][1]] if param_steps else None
             is_block = (not is_interp and sep is None and len(param_steps) == 1
                         and first_param is not None and first_param.takes == "code")
+            indented_block = is_block and p_idx > 0 and parts[p_idx - 1][0] == LITERAL
             next_lit = parts[p_idx + 1][1] if p_idx + 1 < len(parts) and parts[p_idx + 1][0] == LITERAL else None
             open_tok = pos - 1
-            if is_block and count > 0:
+            if indented_block and count > 0:
                 if prev_sp is not None:
                     set_break(pos)
                 if open_tok >= 0:
@@ -244,22 +265,22 @@ def format_source(source: str, loaded: Language) -> str:
                 for item_i in range(count):
                     if item_i > 0:
                         set_break(pos)
-                    pos = walk_node(children[child_i][1][item_i], base, bound_end)
+                    pos, taken = walk_node(children[child_i][1][item_i], base, bound_end, taken)
                 if next_lit is not None:
-                    close_tok = find_lit(tokens, next_lit, pos, bound_end)
+                    close_tok, _ = find_lit(tokens, next_lit, pos, taken, bound_end)
                     if close_tok >= 0:
                         set_break(close_tok)
                         ind_before[close_tok] = ind_before.get(close_tok, 0) - 1
                 else:
                     ind_after[pos - 1] = ind_after.get(pos - 1, 0) - 1
                 child_i += 1
-                prev_sp = None
+                prev_sp, skipped_opt = None, False
                 p_idx += 1
                 continue
-            if is_block and count == 0:
+            if indented_block and count == 0:
                 # Empty block `{}`: keep inline unless a comment lives inside the braces.
                 if next_lit is not None:
-                    close_tok = find_lit(tokens, next_lit, pos, bound_end)
+                    close_tok, _ = find_lit(tokens, next_lit, pos, taken, bound_end)
                     if close_tok >= 0 and "//" in source[tokens.ends[open_tok]:tokens.starts[close_tok]]:
                         ind_after[open_tok] = ind_after.get(open_tok, 0) + 1
                         set_break(close_tok)
@@ -267,43 +288,55 @@ def format_source(source: str, loaded: Language) -> str:
                     else:
                         prev_sp = False
                 child_i += 1
+                skipped_opt = False
+                p_idx += 1
+                continue
+            if is_block:
+                # Unseparated repeating peer clauses (e.g. `try body catches ...`): same indent level.
+                sp_b, sp_a = pat_sp(first_param.name)
+                for item_i in range(count):
+                    apply_sp(pos, sp_b, taken > 0)
+                    pos, taken = walk_node(children[child_i][1][item_i], base, bound_end, taken)
+                    prev_sp = sp_a
+                child_i += 1
                 p_idx += 1
                 continue
             # Inline repeating sequence (possibly with separator or group literals).
             for item_i in range(count):
                 if item_i > 0 and sep is not None:
-                    s_tok = find_lit(tokens, sep, pos, bound_end)
+                    s_tok, s_taken = find_lit(tokens, sep, pos, taken, bound_end)
                     if s_tok >= 0:
-                        set_space(s_tok, False)
-                        pos = s_tok + 1
-                        prev_sp = True
+                        if not (s_tok == pos and taken > 0):
+                            set_space(s_tok, False)
+                        pos, taken = (s_tok, s_taken) if s_taken > 0 else (s_tok + 1, 0)
+                        prev_sp, skipped_opt = True, False
                 slot = 0
                 for s_kind, s_val in steps:
                     if s_kind == LITERAL:
-                        found = find_lit(tokens, s_val, pos, bound_end)
+                        found, f_taken = find_lit(tokens, s_val, pos, taken, bound_end)
+                        sp_b, sp_a = pat_sp(s_val)
                         if found >= 0:
-                            if prev_sp is not None:
-                                set_space(found, prev_sp)
-                            prev_sp = pat_sp(s_val, s_val != ":")
-                            pos = found + 1
+                            apply_sp(found, sp_b, found == pos and taken > 0)
+                            prev_sp = sp_a
+                            pos, taken = (found, f_taken) if f_taken > 0 else (found + 1, 0)
                     else:
-                        if prev_sp is not None:
-                            set_space(pos, prev_sp)
-                        pos = walk_node(children[child_i + slot][1][item_i], base, bound_end)
-                        prev_sp = pat_sp(feat.parameters[s_val].name)
+                        sp_b, sp_a = pat_sp(feat.parameters[s_val].name)
+                        apply_sp(pos, sp_b, taken > 0)
+                        pos, taken = walk_node(children[child_i + slot][1][item_i], base, bound_end, taken)
+                        prev_sp = sp_a
                         slot += 1
             child_i += len(param_steps)
             if count == 0:
                 prev_sp = False if next_lit is not None else prev_sp
             else:
-                prev_sp = False if (next_lit is not None and not pat_sp(
-                    feat.parameters[param_steps[-1][1]].name, False)) else prev_sp
+                _, last_a = pat_sp(feat.parameters[param_steps[-1][1]].name, False)
+                prev_sp = False if (next_lit is not None and not last_a) else prev_sp
             p_idx += 1
-        return pos
+        return pos, taken
 
     for idx, (base, raw) in enumerate(decls):
         nxt = decl_starts[idx + 1] if idx + 1 < len(decl_starts) else n
-        end_pos = walk_node(raw, base, nxt)
+        end_pos, _ = walk_node(raw, base, nxt)
         if idx > 0:
             set_break(base)
             prev_base = decl_starts[idx - 1]
@@ -314,11 +347,16 @@ def format_source(source: str, loaded: Language) -> str:
 
     # Render tokens + comments + normalized indentation.
     out: list[str] = []
-    lead_raw = source[:tokens.starts[0]]
-    _, lead_comments, lead_blank = parse_gap_comments(lead_raw)
-    if lead_raw.lstrip().startswith("//"):
-        first_line = lead_raw.split("\n", 1)[0].strip()
-        lead_comments = [(False, first_line), *lead_comments]
+    lead_comments: list[tuple[bool, str]] = []
+    lead_blank = False
+    for line in source[:tokens.starts[0]].split("\n")[:-1]:
+        s = line.strip()
+        if not s:
+            if lead_comments:
+                lead_blank = True
+        elif s.startswith("//"):
+            lead_comments.append((lead_blank, s))
+            lead_blank = False
     for ci, (had_b, text) in enumerate(lead_comments):
         if ci > 0 and had_b:
             out.append("\n")
@@ -358,7 +396,7 @@ def format_source(source: str, loaded: Language) -> str:
         out.append(tokens.text(i))
 
     trail_raw = source[tokens.ends[n - 1]:]
-    trailing, standalone, _ = parse_gap_comments(trail_raw)
+    trailing, standalone, _ = parse_gap_comments(trail_raw, include_last=True)
     if trailing:
         out.append(" " + trailing)
     for had_b, text in standalone:

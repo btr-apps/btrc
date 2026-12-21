@@ -112,6 +112,35 @@ class DocsTests(unittest.TestCase):
             self.assertTrue(results[0]["ok"], results[0]["message"])
             self.assertEqual(results[0]["output"], ["7"])
 
+    def test_public_undocumented_dedup_default_ctor_annotated_entry_and_stem_disambiguation(self):
+        with tempfile.TemporaryDirectory(prefix="btrc-docedge-") as tmp:
+            root = Path(tmp)
+            (root / "subA").mkdir()
+            (root / "subB").mkdir()
+            a_file = root / "subA" / "Item.btrc"
+            b_file = root / "subB" / "Item.btrc"
+            a_file.write_text(
+                "/// Box doc.\n"
+                "/// ```btrc\n"
+                "/// @noThrow void main() { Console.print(i64(5)); }\n"
+                "/// ```\n"
+                "public class Box { public i64 x = 1; }\n\n"
+                "public i64 undoc(i64 n) { return n; }\n"
+            )
+            b_file.write_text("public i64 other() { return 2; }\n")
+            out_dir = root / "docs"
+            written = docs.write_docs([a_file, b_file], out_dir)
+            names = {p.name for p in written}
+            self.assertEqual(names, {"subA_Item.md", "subB_Item.md", "index.md"})
+            md_a = (out_dir / "subA_Item.md").read_text()
+            self.assertIn("## `undoc`", md_a)
+            self.assertEqual(md_a.count("Box doc."), 1)
+            results = docs.run_samples([a_file], root / "store",
+                                       deps=[("Library.Core", ROOT / "tests" / "corpus" / "Core")])
+            self.assertEqual(len(results), 1)
+            self.assertTrue(results[0]["ok"], results[0]["message"])
+            self.assertEqual(results[0]["output"], ["5"])
+
 
 if __name__ == "__main__":
     unittest.main()

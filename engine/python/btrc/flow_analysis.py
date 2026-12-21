@@ -61,7 +61,8 @@ class Flow(Members):
         if node[0] != NODE:
             return
         feat = self.language.grammar.patterns[node[1]][0]
-        is_lam = feat.callable in ("expression", "statements")
+        is_lam = (node[1] in self.language.lambda_patterns
+                  or feat.callable in ("expression", "statements"))
         new_depth = depth + (1 if is_lam else 0)
         pushed = is_lam or feat.scoped or feat.loops or "Function" in feat.declares
         if pushed:

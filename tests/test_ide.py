@@ -170,6 +170,81 @@ class IdeTests(unittest.TestCase):
             self.assertEqual(len(parsed["diagnostics"]), 1)
             self.assertEqual(parsed["diagnostics"][0][2], "E0001")
 
+    def test_edit_invalidation_and_shifted_fact_cache(self):
+        ws = Workspace(self)
+        ws.write("Two.btrc", (
+            "public i64 first(i64 x) { return x + 1; }\n"
+            "public i64 second(i64 y) { return y + 2; }\n"
+        ))
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        # Clean diagnostics, then open a broken overlay: Engine.done must invalidate.
+        self.assertEqual(server.diagnostics("Two.btrc"), [])
+        server.open("Two.btrc", "public i64 first(i64 x) { i64 = ; return x; }\n")
+        broken_diags = server.diagnostics("Two.btrc")
+        self.assertTrue(any(d["code"] == "E0001" for d in broken_diags), broken_diags)
+        # Restore valid buffer and hover `x` on line 1.
+        server.change("Two.btrc", (
+            "public i64 first(i64 x) { return x + 1; }\n"
+            "public i64 second(i64 y) { return y + 2; }\n"
+        ))
+        self.assertEqual(server.diagnostics("Two.btrc"), [])
+        h1 = server.hover("Two.btrc", 1, 34)
+        self.assertEqual(h1["symbol"], "x")
+        self.assertEqual(h1["range"], [1, 34, 1, 35])
+        cached = len(server.facts_cache)
+        # Insert 5 blank lines above `first`: hits facts_cache AND shifts hover range to line 6.
+        server.change("Two.btrc", (
+            "\n\n\n\n\n"
+            "public i64 first(i64 x) { return x + 1; }\n"
+            "public i64 second(i64 y) { return y + 2; }\n"
+        ))
+        h6 = server.hover("Two.btrc", 6, 34)
+        self.assertEqual(h6["symbol"], "x")
+        self.assertEqual(h6["range"], [6, 34, 6, 35])
+        self.assertEqual(len(server.facts_cache), cached)
+        # Edit `first` return type from i64 to bool: hover must reflect the new type.
+        server.change("Two.btrc", "public bool first(bool x) { return x; }\n")
+        h_bool = server.hover("Two.btrc", 1, 36)
+        self.assertEqual(h_bool["type"], "bool")
+
+    def test_enclosing_decl_handles_default_constructor_and_fields_after_methods(self):
+        ws = Workspace(self)
+        ws.write("Box.btrc", (
+            "public class Box {\n"
+            "\tpublic i64 x = 1;\n"
+            "\tpublic i64 get() {\n"
+            "\t\ti64 v = self.x + 2;\n"
+            "\t\treturn v;\n"
+            "\t}\n"
+            "\tpublic i64 y = 3;\n"
+            "}\n"
+        ))
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        self.assertEqual(server.hover("Box.btrc", 2, 13)["type"], "i64")
+        self.assertEqual(server.hover("Box.btrc", 4, 7)["type"], "i64")
+        self.assertEqual(server.hover("Box.btrc", 7, 13)["type"], "i64")
+
+    def test_content_length_utf8_bytes_and_malformed_json(self):
+        ws = Workspace(self)
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        req1 = json.dumps({"id": 1, "query": "open", "params": {
+            "path": "Geometry.btrc", "text": "/// café\npublic i32 square(i32 x) { return x * x; }\n",
+        }}, ensure_ascii=False)
+        req2 = json.dumps({"id": 2, "query": "shutdown"})
+        stream = (f"Content-Length: {len(req1.encode('utf-8'))}\r\n\r\n{req1}"
+                  f"Content-Length: {len(req2.encode('utf-8'))}\r\n\r\n{req2}")
+        out = io.StringIO()
+        self.assertEqual(ide.serve(server, io.StringIO(stream), out), 0)
+        self.assertIn('"id":1', out.getvalue())
+        self.assertIn('"id":2', out.getvalue())
+        # Malformed JSON returns an error response instead of crashing.
+        bad_out = io.StringIO()
+        self.assertEqual(ide.serve(server, io.StringIO("{not json\n"), bad_out), 0)
+        self.assertIn("invalid request", bad_out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

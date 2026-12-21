@@ -12,7 +12,7 @@ from .reader import COMMENTS, Annotation, Declaration, LanguageError, read
 
 META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"
 ANY = "any"
-TARGET_DECL = re.compile(rb"(?:^|[;}\s])target\s+([A-Za-z_]\w*)\s*;")
+TARGET_DECL = re.compile(rb"(?:^|[;})\s])target\s+([A-Za-z_]\w*)\s*;")
 DEFAULT_ANN = re.compile(rb"@default\b")
 
 
@@ -99,6 +99,25 @@ def type_components(declaration: Declaration) -> int:
     return vals[0]
 
 
+def strip_braces(data: bytes) -> bytes:
+    """Replaces brace-delimited `{ ... }` bodies with `{}` so reducible bodies never match top-level decls."""
+    if b"{" not in data:
+        return data
+    out, depth = bytearray(), 0
+    for b in data:
+        if b == 123:
+            if depth == 0:
+                out.append(b)
+            depth += 1
+        elif b == 125 and depth > 0:
+            depth -= 1
+            if depth == 0:
+                out.append(b)
+        elif depth == 0:
+            out.append(b)
+    return bytes(out)
+
+
 def select_btrd_files(directory: Path, requested: str = "") -> tuple[str, list[Path]] | None:
     """Finds the `.btrd` files needed for one target without parsing unselected targets. Returns
     `(target_name, paths)`, or None when errors/ambiguity require loading every file."""
@@ -106,9 +125,9 @@ def select_btrd_files(directory: Path, requested: str = "") -> tuple[str, list[P
     targets: dict[str, tuple[Path, Path, bool]] = {}
     for p in paths:
         raw = p.read_bytes()
-        if not TARGET_DECL.search(raw):
+        if b"target" not in raw:
             continue
-        clean = COMMENTS.sub(lambda m: b'""' if m.group(1) else b"", raw)
+        clean = strip_braces(COMMENTS.sub(lambda m: b'""' if m.group(1) else b"", raw))
         found = list(TARGET_DECL.finditer(clean))
         if len(found) > 1:
             return None
@@ -203,20 +222,25 @@ def includes(written: Declaration) -> list[str]:
     return [text for each in written.all("include") for text in each.texts()]
 
 
-def parse_flags(declaration: Declaration) -> tuple[list[str], dict[str, list[str]]]:
-    """Splits a target's `@flags` annotations into unconditional flags and per-profile flags."""
+def parse_flags(declaration: Declaration) -> tuple[list[str], dict[str, list[str]], frozenset[str]]:
+    """Splits a target's `@flags` into base flags, per-profile flags, and line-emitting profiles."""
     base: list[str] = []
     by_profile: dict[str, list[str]] = {}
+    line_profiles: set[str] = set()
     for each in declaration.all("flags"):
         prof = each.named.get("profile")
         if prof is None:
             base.extend(each.texts())
+            if "lines" in each.words():
+                line_profiles.add("default")
         else:
             name = str(prof)
             if not name:
                 raise LanguageError(f"{each.where}: @flags `profile` must be a non-empty name")
             by_profile.setdefault(name, []).extend(each.texts())
-    return base, by_profile
+            if "lines" in each.words():
+                line_profiles.add(name)
+    return base, by_profile, frozenset(line_profiles)
 
 
 def validate_line_template(layout: Annotation, name: str) -> str:

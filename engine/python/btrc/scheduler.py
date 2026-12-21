@@ -142,7 +142,6 @@ class Pool:
         if len(self.workers) + 1 >= self.jobs:
             return
         with self.lock:
-            queued = sum(self.queued.values())
             work = sum(count * self.cost(stage) for stage, count in self.queued.items())
         warmup = sum(self.warmups) / len(self.warmups) if self.warmups else self.store.costs.get(
             "warmup", DEFAULT_WARMUP)

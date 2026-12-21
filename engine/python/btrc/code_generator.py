@@ -209,8 +209,12 @@ class Writer(Control):
             emit_deps = tuple(sorted({d for t in core.types.values()
                                       if isinstance(t, str) and (d := self.value_dep(t))}))
             emit_meta = ("", emit_deps) if emit_deps else None
-            for name, needed in emit.needs:
-                self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = emit_meta
+            saved_lines, self.emit_lines = self.emit_lines, False
+            try:
+                for name, needed in emit.needs:
+                    self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = emit_meta
+            finally:
+                self.emit_lines = saved_lines
         for index, around in emit.around:  # a line before the statement that the node is in, or one after it
             self.statements[-1][index].append(around.fill(lambda slot: self.slot(core, slot)[0]))
         if core.feature.exits:
@@ -394,7 +398,8 @@ class Writer(Control):
         self.in_weak = saved_weak
         type = self.types[value.type] if value.type else None
         if type is not None and type.reference_counted:
-            tpl = self.target.emit(core, self.types).template
+            ce = self.target.emit(core, self.types)
+            tpl = ce.named.get(self.profile_tpl, ce.template) if self.profile_tpl else ce.template
             is_pass = core.feature.cast or (tpl.passthrough and tpl.slots[0].name == parameter.name)
         else:
             is_pass = True

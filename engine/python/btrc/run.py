@@ -54,6 +54,7 @@ class Run:
         self.inputs = inputs
         self.target_name = inputs.target
         self.profile = inputs.profile
+        self.check_only = inputs.check_only
         self.emit_lines = False
         self.compiles = True
         self.keep_seconds = keep_seconds
@@ -75,14 +76,15 @@ class Run:
             if chosen_flags is None:
                 raise BuildError("E0004", f"target '{self.target_name}' has no profile '{self.profile}'")
             self.flags = chosen_flags
-            self.emit_lines = bool(self.target.line_template and self.profile in ("debug", "live"))
+            self.emit_lines = bool(self.target.line_template
+                                   and (self.profile or "default") in self.target.line_profiles)
             if (self.last is None or self.last.get("target") != self.target_name
                     or self.last.get("profile", "") != self.profile):
                 found = read_record(self.package, self.target_name, self.profile)
                 self.last = found if found is not None and found.get("store") == str(self.store.root) else None
                 self.record = self.last or {"inputs": {}, "outputs": {}, "saved": 0}
             self.compiles = bool(self.probe)
-            if self.compiles:
+            if self.compiles and not self.check_only:
                 if self.inputs.cc is None:
                     raise BuildError("E0900", "there's no C compiler named cc on the PATH")
                 self.stamp([self.inputs.cc])
@@ -95,7 +97,8 @@ class Run:
                 value = self.engine.run(("build",))
                 pool.begin_stop()
                 steps = [Step(*step) for step in sorted(set(self.engine.steps), key=in_order)]
-                self.save(value, steps)
+                if not self.check_only:
+                    self.save(value, steps)
             finally:
                 pool.stop()
                 in_workers = pool.in_workers
@@ -129,7 +132,7 @@ class Run:
                                        for p in self.inputs.engine])
         raw = key("btrd", marshal.version,
                   [[self.inputs.labels[p], self.digests[p]] for p in self.inputs.engine
-                   if p in btrds or self.inputs.labels[p] in ("reader.py", "lexer.py")])
+                   if p in btrds or self.inputs.labels[p] in ("reader.py", "lexer.py", "meta.py")])
         self.compiler = ""
         self.base = {"language": self.inputs.language, "identity": self.identity, "raw": raw,
                      "store": str(self.store.root), "target": self.target_name}
@@ -368,9 +371,11 @@ class Run:
         """Links objects into the program `build/bin/<target>/<name>`."""
         [tools] = yield Peek([("toolchain",)])
         paths, digests = [found["path"] for found in objects], [found["digest"] for found in objects]
-        job = {"cc": self.inputs.cc, "objects": paths, "command": tools and tools["link"]}
+        export_dyn = bool(self.profile and self.profile in self.target.profile_templates)
+        job = {"cc": self.inputs.cc, "objects": paths, "command": tools and tools["link"],
+               "export_dynamic": export_dyn}
         output = yield Job("link", name, toolchain.link, job,
-                           key("link", self.identity, self.target_name, compiler, digests), process=True)
+                           key("link", self.identity, self.target_name, compiler, digests, export_dyn), process=True)
         out_tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
         location = os.path.join(self.output, "bin", out_tag, name)
         self.write(location, output, executable=True)

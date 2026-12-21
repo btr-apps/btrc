@@ -651,8 +651,9 @@ annotation format;
 
 /// The arguments the target's compiler gets for every file. With `profile = name`, those
 /// arguments apply only when building with that profile (or with `profile = default` when no
-/// profile is selected); `@flags(...)` without `profile` applies to every profile.
-@on(target) @takes(1, any) @named(profile)
+/// profile is selected); `@flags(...)` without `profile` applies to every profile. Adding `lines`
+/// enables emitting the target's `file` line directive for that profile.
+@on(target) @takes(1, any) @named(profile) @words(lines)
 annotation flags;
 
 /// The target's reserved names, each a regular expression that must match a whole name. A variable

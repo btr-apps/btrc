@@ -105,6 +105,68 @@ class ToolingTests(unittest.TestCase):
         self.assertEqual(err, "")
         self.assertEqual(out.splitlines(), ["1", "42"])
 
+    def test_live_hot_reload_cross_module_core_boxed_param_and_cached_revert(self):
+        ws = Workspace(self)
+        ws.write("Helper.btrc", "public i64 bump(i64 x) {\n\tFunction<i64()> f = () => { x += 1; return x; };\n\treturn f();\n}\n")
+        ws.write("LiveMod.btrc", "import Hello.Helper;\n\npublic i64 version() {\n\treturn bump(10);\n}\n")
+        ws.main(
+            "i64 last = 0;",
+            "i64 seen = 0;",
+            "i64 spins = 0;",
+            "while (spins < 500000000 && seen < 3) {",
+            "\ti64 cur = version();",
+            "\tif (cur != last) {",
+            "\t\tConsole.print(cur);",
+            "\t\tlast = cur;",
+            "\t\tseen += 1;",
+            "\t}",
+            "\tspins += 1;",
+            "}",
+            before="import Hello.LiveMod;\n\n",
+        )
+        sess = live.LiveSession(ws.package, ws.store, ws.language)
+        self.addCleanup(sess.stop)
+        self.assertEqual(sess.start(), [])
+        time.sleep(0.05)
+        # First reload: change 10 -> 20 (calls Helper.bump with closure-boxed param).
+        ws.edit("LiveMod.btrc", "bump(10)", "bump(20)")
+        reloaded1, errs1 = sess.poll()
+        self.assertEqual(errs1, [])
+        self.assertTrue(reloaded1)
+        time.sleep(0.05)
+        # Second reload: revert 20 -> 10 (hits CAS store, MUST still hot-reload!).
+        ws.edit("LiveMod.btrc", "bump(20)", "bump(10)")
+        reloaded2, errs2 = sess.poll()
+        self.assertEqual(errs2, [])
+        self.assertTrue(reloaded2)
+        self.assertEqual(sess.proc.wait(timeout=10), 0)
+        out, err = sess.stop()
+        self.assertEqual(err, "")
+        self.assertEqual(out.splitlines(), ["11", "21", "11"])
+
+    def test_check_reports_cross_module_effects_duplicate_entry_and_empty_flag_value(self):
+        # Empty `--opt=` does not swallow the next positional arg.
+        vals, pos, _, _, err = cli.parse_args(["build", "--profile=", "pkg"])
+        self.assertIsNone(err)
+        self.assertEqual(vals["--profile"], "")
+        self.assertEqual(pos, ["build", "pkg"])
+        # Cross-module @realtime violation caught by `btrc-build check` without C compile.
+        ws = Workspace(self)
+        ws.write("Alloc.btrc", "public class Item { public i64 x = 1; }\npublic Item make() { return Item(); }\n")
+        ws.write("Rt.btrc", "import Hello.Alloc;\n\n@realtime\npublic i64 bad() { Item v = make(); return v.x; }\n")
+        err_io = io.StringIO()
+        with redirect_stderr(err_io):
+            self.assertEqual(cli.main(["check", str(ws.package), "--store", str(ws.store)]), 1)
+        self.assertIn("E0136", err_io.getvalue())
+        self.assertFalse((ws.package / "build" / "bin").exists())
+        # Duplicate @entry across modules caught as E0113 by `btrc-build check`.
+        ws2 = Workspace(self)
+        ws2.write("Second.btrc", "void main() {}\n")
+        err2 = io.StringIO()
+        with redirect_stderr(err2):
+            self.assertEqual(cli.main(["check", str(ws2.package), "--store", str(ws2.store)]), 1)
+        self.assertIn("E0113", err2.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -255,11 +255,22 @@ class Program(Stages):
                 visit_dep(tuple(use))
             active.remove(k)
             done.add(k)
-            placed.append(extra[k])
+            placed.append((k, extra[k]))
 
         for k in order:
             visit_dep(k)
-        all_made = [*placed, *made]
+        placed_made = [item for _, item in placed]
+        if self.emit_lines and placed:
+            by_path: dict[str, list[tuple[int, str, int, dict]]] = {}
+            for idx, (k, item) in enumerate(placed):
+                by_path.setdefault(table["names"][k[0]], []).append((idx, k[1], k[2], item))
+            for p_path, group in by_path.items():
+                [p_parsed] = yield [("parse", p_path)]
+                res_items = self.resolve_lines(p_path, p_parsed, [(lbl, n) for _, lbl, n, _ in group],
+                                               [item for *_, item in group])
+                for (idx, *_), updated in zip(group, res_items):
+                    placed_made[idx] = updated
+        all_made = [*placed_made, *made]
         return self.render_module(module, all_made, [each["forward"] for each in all_made]), [], []
 
     def instance_objects(self, path: str):
@@ -336,7 +347,10 @@ class Program(Stages):
         found, wanted = [], [path for path, index in table["owner"].items() if index == root_idx]
         while wanted:
             found += wanted
-            if self.compiles:
+            if self.check_only:
+                yield Start(("diagnostics", path) for path in wanted
+                            if self.compiles or not table["prelude"][table["owner"][path]])
+            elif self.compiles:
                 yield Start(query for path in wanted for query in (("diagnostics", path), ("object", path)))
             else:
                 yield Start(query for path in wanted if not table["prelude"][table["owner"][path]]
@@ -399,6 +413,18 @@ class Program(Stages):
     def program(self):
         packages = yield [("package", root) for root in self.roots]
         table, modules = yield [("table",), ("reachable",)]
+        if self.check_only:
+            active = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
+            answers = yield [*(("diagnostics", path) for path in active),
+                             *(("declarations", path) for path in active), ("effect diagnostics",)]
+            listed, eff_diags = answers[len(active):-1], answers[-1]
+            entries = [self.display(p) for p, decls in zip(active, listed) if any(e for _, _, e in decls)]
+            extra_diags = list(eff_diags)
+            if len(entries) > 1:
+                extra_diags.append(["", 0, 0, "E0113",
+                                    f"a program has one {self.entry}, and this one has {len(entries)}: "
+                                    f"{', '.join(entries)}"])
+            return {"executable": None, "outputs": [], "diagnostics": extra_diags}
         if not self.compiles:
             root_mods = [p for p in modules if table["owner"][p] == len(table["uses"]) - 1]
             non_pre = [p for p in modules if not table["prelude"][table["owner"][p]]]
@@ -446,7 +472,7 @@ class Program(Stages):
     def build(self):
         packages = yield [("package", root) for root in self.roots]
         # The toolchain is asked for here, where nothing waits on it, so its probe starts at once.
-        top = [("table",), ("reachable",), *([("toolchain",)] if self.compiles else [])]
+        top = [("table",), ("reachable",), *([("toolchain",)] if self.compiles and not self.check_only else [])]
         table, modules, *_ = yield top
         active = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
         answers = yield [*(("diagnostics", path) for path in active), ("program",)]

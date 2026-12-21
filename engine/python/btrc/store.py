@@ -60,6 +60,7 @@ class Store:
         self.recent: dict[str, bytes] = {}  # what this build wrote, read from here before it reaches the disk
         self.writes: queue.SimpleQueue = queue.SimpleQueue()
         self.writers: list[threading.Thread] = []
+        self.write_error: Exception | None = None
         self.directories: set[str] = set()  # directories this process knows exist
         self.dir_lock = threading.Lock()
 
@@ -93,12 +94,15 @@ class Store:
     def write_entries(self) -> None:
         while (entry := self.writes.get()) is not None:
             action, data = entry
-            if len(data) <= INLINE:
-                self.write(os.path.join(self.root, "actions", action[:2], action), b"=" + data, replace=False)
-                continue
-            blob = digest(data)
-            self.write(os.path.join(self.root, "blobs", blob[:2], blob), data, replace=False)
-            self.write(os.path.join(self.root, "actions", action[:2], action), b"@" + blob.encode(), replace=False)
+            try:
+                if len(data) <= INLINE:
+                    self.write(os.path.join(self.root, "actions", action[:2], action), b"=" + data, replace=False)
+                    continue
+                blob = digest(data)
+                self.write(os.path.join(self.root, "blobs", blob[:2], blob), data, replace=False)
+                self.write(os.path.join(self.root, "actions", action[:2], action), b"@" + blob.encode(), replace=False)
+            except Exception as err:
+                self.write_error = err
 
     def flush(self) -> None:
         """Waits until everything written so far is on disk."""
@@ -108,6 +112,9 @@ class Store:
             for worker in self.writers:
                 worker.join()
             self.writers.clear()
+        if self.write_error is not None:
+            err, self.write_error = self.write_error, None
+            raise err
 
     def save(self) -> None:
         self.flush()
@@ -167,7 +174,9 @@ class Store:
         if not replace and os.path.exists(path):
             return
         directory, name = os.path.split(path)
-        if directory not in self.directories:
+        with self.dir_lock:
+            known = directory in self.directories
+        if not known:
             os.makedirs(directory, exist_ok=True)
             with self.dir_lock:
                 self.directories.add(directory)

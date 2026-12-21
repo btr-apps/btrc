@@ -18,10 +18,10 @@
 	"-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
 	"-Werror=strict-prototypes", "-ffp-contract=off")
 @flags("-O0", profile = default)
-@flags("-O0", "-g", "-fdebug-compilation-dir=.", profile = debug)
+@flags("-O0", "-g", "-fdebug-compilation-dir=.", profile = debug, lines)
 @flags("-O2", profile = release)
-@flags("-O0", "-g", "-fPIC", profile = live)
-@flags("-O0", "-g", "-fPIC", "-shared", profile = patch)
+@flags("-O0", "-g", "-fPIC", profile = live, lines)
+@flags("-O0", "-g", "-fPIC", "-shared", profile = patch, lines)
 @reserved("auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
 	"float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
 	"sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "main",
@@ -196,8 +196,8 @@ helper first;
 @emit("btrc__abstract__", helpers = "static _Noreturn void btrc__abstract__(void) {{\n\tabort();\n}}")
 @include("stdlib.h")
 helper abstract;
-@emit("btrc__error__",
-	declarations = "extern _Thread_local void *btrc__error__;\nextern _Thread_local void (*btrc__report__)(void *);")
+@emit("(*btrc__error_slot__())",
+	declarations = "void **btrc__error_slot__(void);\nvoid (**btrc__report_slot__(void))(void *);")
 helper error;
 @emit("btrc__failed__", helpers = "static inline bool btrc__failed__(void) {{\n\treturn {helper.error} != NULL;\n}}")
 @include("stdbool.h", "stddef.h")
@@ -216,11 +216,15 @@ irreducible importSeveral;
 
 @when(R, void)
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	live = "static void {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}\nvoid {name}({parameters:, |void}) {{\n\t((void (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}{parameters.defaults+:\n\n}")
+	live = "static void {name}__v0__({parameters:, |void});\nvoid {name}({parameters:, |void}) {{\n\t((void (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic void {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
+	declarations = "{result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
+	defaults = "{parameters.defaults:\n\n}",
+	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
+	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}")
 irreducible function;
 
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
-	live = "static {result} {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}\n{result} {name}({parameters:, |void}) {{\n\treturn (({result} (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}{parameters.defaults+:\n\n}",
+	live = "static {result} {name}__v0__({parameters:, |void});\n{result} {name}({parameters:, |void}) {{\n\treturn (({result} (*)({parameters.type:, |void})){helper.liveDecl}(\"{name}\", (btrc__live_fn__){name}__v0__))({parameters.name:, });\n}}\nstatic {result} {name}__v0__({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
@@ -288,8 +292,8 @@ irreducible allocatesEffect;
 irreducible arenaAllocatesEffect;
 
 // The program's own `main` defines the thread-local error/realtime state and the cycle collector.
-@emit("_Thread_local void *btrc__error__ = NULL;\n_Thread_local void (*btrc__report__)(void *) = NULL;\n_Thread_local int btrc__rt_depth__ = 0;\n{helper.gcImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\nint main(void) {{\n\tmain__();\n\tif (btrc__error__ != NULL) {{\n\t\tvoid *err__ = btrc__error__;\n\t\tbtrc__error__ = NULL;\n\t\tif (btrc__report__ != NULL) {{\n\t\t\tbtrc__report__(err__);\n\t\t}} else {{\n\t\t\tfputs(\"unhandled error\\n\", stderr);\n\t\t}}\n\t\tif (btrc__error__ != NULL) {{\n\t\t\t{helper.release}(btrc__error__);\n\t\t\tbtrc__error__ = NULL;\n\t\t}}\n\t\t{helper.release}(err__);\n\t\t(void){helper.gcDecl}();\n\t\treturn 1;\n\t}}\n\t(void){helper.gcDecl}();\n\treturn 0;\n}}",
-	live = "_Thread_local void *btrc__error__ = NULL;\n_Thread_local void (*btrc__report__)(void *) = NULL;\n_Thread_local int btrc__rt_depth__ = 0;\n{helper.gcImpl}\n\n{helper.liveImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\nint main(void) {{\n\tmain__();\n\tif (btrc__error__ != NULL) {{\n\t\tvoid *err__ = btrc__error__;\n\t\tbtrc__error__ = NULL;\n\t\tif (btrc__report__ != NULL) {{\n\t\t\tbtrc__report__(err__);\n\t\t}} else {{\n\t\t\tfputs(\"unhandled error\\n\", stderr);\n\t\t}}\n\t\tif (btrc__error__ != NULL) {{\n\t\t\t{helper.release}(btrc__error__);\n\t\t\tbtrc__error__ = NULL;\n\t\t}}\n\t\t{helper.release}(err__);\n\t\t(void){helper.gcDecl}();\n\t\treturn 1;\n\t}}\n\t(void){helper.gcDecl}();\n\treturn 0;\n}}")
+@emit("static _Thread_local void *btrc__error__ = NULL;\nstatic _Thread_local void (*btrc__report__)(void *) = NULL;\nstatic _Thread_local int btrc__rt_depth__ = 0;\nvoid **btrc__error_slot__(void) {{\n\treturn &btrc__error__;\n}}\nvoid (**btrc__report_slot__(void))(void *) {{\n\treturn &btrc__report__;\n}}\nint *btrc__rt_depth_slot__(void) {{\n\treturn &btrc__rt_depth__;\n}}\n{helper.gcImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\nint main(void) {{\n\tmain__();\n\tif (btrc__error__ != NULL) {{\n\t\tvoid *err__ = btrc__error__;\n\t\tbtrc__error__ = NULL;\n\t\tif (btrc__report__ != NULL) {{\n\t\t\tbtrc__report__(err__);\n\t\t}} else {{\n\t\t\tfputs(\"unhandled error\\n\", stderr);\n\t\t}}\n\t\tif (btrc__error__ != NULL) {{\n\t\t\t{helper.release}(btrc__error__);\n\t\t\tbtrc__error__ = NULL;\n\t\t}}\n\t\t{helper.release}(err__);\n\t\t(void){helper.gcDecl}();\n\t\treturn 1;\n\t}}\n\t(void){helper.gcDecl}();\n\treturn 0;\n}}",
+	live = "static _Thread_local void *btrc__error__ = NULL;\nstatic _Thread_local void (*btrc__report__)(void *) = NULL;\nstatic _Thread_local int btrc__rt_depth__ = 0;\nvoid **btrc__error_slot__(void) {{\n\treturn &btrc__error__;\n}}\nvoid (**btrc__report_slot__(void))(void *) {{\n\treturn &btrc__report__;\n}}\nint *btrc__rt_depth_slot__(void) {{\n\treturn &btrc__rt_depth__;\n}}\n{helper.gcImpl}\n\n{helper.liveImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\nint main(void) {{\n\tmain__();\n\tif (btrc__error__ != NULL) {{\n\t\tvoid *err__ = btrc__error__;\n\t\tbtrc__error__ = NULL;\n\t\tif (btrc__report__ != NULL) {{\n\t\t\tbtrc__report__(err__);\n\t\t}} else {{\n\t\t\tfputs(\"unhandled error\\n\", stderr);\n\t\t}}\n\t\tif (btrc__error__ != NULL) {{\n\t\t\t{helper.release}(btrc__error__);\n\t\t\tbtrc__error__ = NULL;\n\t\t}}\n\t\t{helper.release}(err__);\n\t\t(void){helper.gcDecl}();\n\t\treturn 1;\n\t}}\n\t(void){helper.gcDecl}();\n\treturn 0;\n}}")
 @include("stddef.h", "stdio.h")
 irreducible main;
 
@@ -621,8 +625,8 @@ irreducible raiseError;
 irreducible catchClause;
 
 @emit("{{\n\t{body}\n\tgoto done__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\t{unwind:\n}\n\t}}\ndone__{n}:;\n\t{expr}\n}}",
-	withFinally = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{ret} ret__{n} = ({ret}){{ 0 }};\n\t(void)ret__{n};\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = btrc__report__;\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n\t{expr}\n}}",
-	withFinallyVoid = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = btrc__report__;\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n}}",
+	withFinally = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{ret} ret__{n} = ({ret}){{ 0 }};\n\t(void)ret__{n};\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = (*btrc__report_slot__());\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n\t{expr}\n}}",
+	withFinallyVoid = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = (*btrc__report_slot__());\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n}}",
 	unreachable = "{helper.abstract}();",
 	catchLabel = "catch__{n}",
 	finallyErrLabel = "finally_err__{n}",
@@ -640,7 +644,7 @@ irreducible catchClause;
 	saveContinue = "{cleanup:\n}\naction__{n} = 3;\ngoto finally__{n};",
 	releaseSaved = "if (saved__{n} != NULL) {{\n\t{helper.release}(saved__{n});\n\tsaved__{n} = NULL;\n}}",
 	releaseRet = "if (action__{n} == 1) {{\n\t{expr}\n}}",
-	dispatchErr = "if (action__{n} == 4) {{\n\t{helper.error} = saved__{n};\n\tbtrc__report__ = saved_report__{n};\n\tsaved__{n} = NULL;\n\t{unwind:\n}\n}}",
+	dispatchErr = "if (action__{n} == 4) {{\n\t{helper.error} = saved__{n};\n\t(*btrc__report_slot__()) = saved_report__{n};\n\tsaved__{n} = NULL;\n\t{unwind:\n}\n}}",
 	dispatchRet = "if (action__{n} == 1) {{\n\t{expr}\n}}",
 	dispatchBreak = "if (action__{n} == 2) {{\n\t{expr}\n}}",
 	dispatchContinue = "if (action__{n} == 3) {{\n\t{expr}\n}}",

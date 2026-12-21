@@ -86,8 +86,6 @@ def language(job: dict) -> loader.Language:
         bind_overloads(loaded)
         loaded.pattern_prelude = prelude_uses(loaded)
         loaded.pattern_heads = overload_heads(loaded)
-        loaded.lambda_tags = tuple(f"[{NODE},{p}," for p, ov in enumerate(loaded.grammar.patterns)
-                                   if any(f.callable in ("expression", "statements") for f in ov))
         loaded._packed, loaded._cache_target = packed, chosen
         if packed is not None and cache is not None and not cache.exists():
             _write_cache(cache, packed)
@@ -122,7 +120,8 @@ def target_of(job: dict, lazy: bool = False, identifiers: list[str] | None = Non
     """Returns the compiled target requested by `job`, caching each target once per language."""
     loaded, name = language(job), job.get("target", "")
     if name not in loaded.compiled_targets:
-        compiled = templates.load(loaded, name, lazy, set(identifiers) if identifiers is not None else None)
+        compiled = (templates.load(loaded, name, True, set(identifiers or ())) if lazy
+                    else templates.load(loaded, name))
         loaded.compiled_targets[name] = loaded.compiled_targets.setdefault(compiled.name, compiled)
     return loaded.compiled_targets[name]
 
@@ -216,7 +215,9 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
         direct_ops |= {language.pattern_operators[p][0] for p in patterns if p in language.pattern_operators}
         required[feature.name], possible[feature.name], ops[feature.name], refs[feature.name] = (
             set(direct), set(direct), direct_ops, patterns)
-    named_feat, changed = {feature.name for feature in language.features if feature.named_argument}, True
+    named_feat = {feature.name for feature in language.features if feature.named_argument}
+    lam_feat = {feature.name for feature in language.features if feature.callable in ("expression", "statements")}
+    changed = True
     while changed:
         changed = False
         for feature in language.features:
@@ -235,10 +236,16 @@ def prelude_uses(language: loader.Language) -> list[tuple[str, ...]]:
                 if feature.name not in named_feat and any(each.name in named_feat for each in overloads):
                     named_feat.add(feature.name)
                     changed = True
+                if feature.name not in lam_feat and any(each.name in lam_feat for each in overloads):
+                    lam_feat.add(feature.name)
+                    changed = True
     for feature in language.features:
         feature.prelude = tuple(sorted(required[feature.name]))
     language.pattern_named = {i for i, overloads in enumerate(language.grammar.patterns)
                               if any(each.name in named_feat for each in overloads)}
+    language.lambda_patterns = frozenset(i for i, overloads in enumerate(language.grammar.patterns)
+                                         if any(each.name in lam_feat for each in overloads))
+    language.lambda_tags = tuple(f"[{NODE},{i}," for i in language.lambda_patterns)
     language.pattern_members = [
         tuple(sorted({*(language.pattern_operators[i][:1] if i in language.pattern_operators else ()),
                       *(op for feature in overloads for op in ops[feature.name])}))
@@ -426,7 +433,6 @@ def check(job: dict) -> bytes:
         return encode({"diagnostics": bad})
     checker = Checker(loaded, symbol_table.SymbolTable(loaded, job), target)
     if not any(tag in job["tree"] for tag in loaded.lambda_tags):
-        checker.has_lambdas = False
         checker.closure_mutated_tokens = frozenset()
     own = job["own"]
     enclosing = target.symbol(job["module"], own["name"], own["types"], own["n"])

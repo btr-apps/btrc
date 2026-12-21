@@ -85,7 +85,8 @@ class RecoveringParser(Parser):
             self.base = self.position
             self.furthest = None
             try:
-                found.append((self.base, self.node(kind)))
+                node = self.node(kind)
+                found.append((self.base, node, self.position))
                 continue
             except ParseError as err:
                 first_err = self.furthest or err
@@ -96,7 +97,7 @@ class RecoveringParser(Parser):
                 node = self.node(kind)
                 if len(self.errors) == saved:
                     self.record_error(first_err)
-                found.append((self.base, node))
+                found.append((self.base, node, self.position))
                 continue
             except ParseError:
                 del self.errors[saved:]
@@ -143,23 +144,28 @@ def parse_recovering(loaded, source: str) -> tuple[dict, Tokens | None]:
     found = parser.declarations(loaded.top)
     diagnostics = list(parser.errors)
     file = jobs.Declarations(loaded, source, tokens, diagnostics)
-    for base, raw in found:
+    for base, raw, end_tok in found:
         for whole in lowering.expand_structural(loaded, raw):
             members: list = []
             declarations.members(loaded, whole, None, members)
             own = sorted(jobs.numbers(whole, set())) if members else None
             tdecl = file.add(None, declarations.renumber(whole, own.index) if members else whole, base, own)
+            tdecl["end"] = end_tok
             ctor = False
             for each, stub in members:
                 first = each[3]
+                nums = jobs.numbers(each, set())
                 added = file.add(tdecl, declarations.renumber(each, lambda t: t - first), base + first, None)
+                added["end"] = base + max(nums) + 1 if nums else base + first + 1
                 stub += [added["label"], added["n"]]
                 ctor = ctor or added["declares"].get("constructor")
             default, declared = loaded.default_constructor, tdecl["declares"]
             if declared.get("kind") == "TypeName" and declared["constructed"] and not ctor:
                 name, token = declared["name"], declared["token"]
                 tree = [*default[:4], [child or [LEAF, 0, name] for child in default[4]]]
-                file.add(tdecl, tree, base + (own[token] if own else token), None, True)
+                synth = file.add(tdecl, tree, base + (own[token] if own else token), None, True)
+                synth["implicit"] = True
+                synth["end"] = synth["first"]
     for each in file.declarations:
         each["tree"] = jobs.written(each["tree"])
         each["hash"] = key(each["tree"])
@@ -200,17 +206,9 @@ def fmt_sig(language, name: str, params: list[str], res: str | None) -> str:
     return f"{language.spell(res)} {name}({p})" if res else f"{name}({p})"
 
 
-def collect_facts(loaded, checker: Checker, checked, first: int, table: list | None, tokens: Tokens) -> dict:
-    """Extracts hover spans, definition targets, and local bindings from a checked `Core` tree."""
-    starts, ends = tokens.starts, tokens.ends
+def collect_facts(loaded, checker: Checker, checked) -> dict:
+    """Extracts declaration-relative hover, definition, and local facts from a checked `Core` tree."""
     hovers, defs, local_decls = [], [], []
-    limit = len(starts) - 1
-
-    def span_of(tok: int) -> tuple[int, int, int] | None:
-        if tok < 0:
-            return None
-        ft = first + (table[tok] if table and tok < len(table) else tok)
-        return (ft, starts[ft], ends[ft]) if 0 <= ft < limit else None
 
     def walk(node) -> None:
         if isinstance(node, list):
@@ -220,49 +218,74 @@ def collect_facts(loaded, checker: Checker, checked, first: int, table: list | N
         if not isinstance(node, Core) or node.values is None:
             return
         feat = node.feature
-        if node.type and (sp := span_of(effects.origin(node.word))) is not None:
-            hovers.append((sp[1], sp[2], loaded.spell(node.type), "", ""))
+        if node.type and (nt := effects.origin(node.word)) >= 0:
+            hovers.append((nt, loaded.spell(node.type), "", ""))
         for param, val in zip(feat.parameters, node.values):
             if isinstance(val, symbol_table.Local):
-                sp = span_of(val.token) if param.has("declares") and val.token >= 0 else span_of(
-                    effects.origin(node.word))
-                if sp is not None:
+                tok = val.token if param.has("declares") and val.token >= 0 else effects.origin(node.word)
+                if tok >= 0:
                     ty = loaded.spell(val.type)
-                    hovers.append((sp[1], sp[2], ty, val.text, f"{ty} {val.text}"))
+                    hovers.append((tok, ty, val.text, f"{ty} {val.text}"))
                     if val.module is not None:
-                        defs.append((sp[1], sp[2], ("global", val.module, val.text, "")))
-                    elif val.token >= 0 and (dsp := span_of(val.token)) is not None:
-                        defs.append((sp[1], sp[2], ("local", dsp[1], dsp[2], val.text)))
+                        defs.append((tok, ("global", val.module, val.text, "")))
+                    elif val.token >= 0:
+                        defs.append((tok, ("local", val.token, val.text)))
                     if param.has("declares"):
-                        local_decls.append((sp[1], val.text, ty, val.type))
+                        local_decls.append((tok, val.text, ty, val.type))
             elif param.takes == "Function" and isinstance(val, dict):
-                sp = span_of(effects.origin(node.word))
-                if sp is not None:
+                tok = effects.origin(node.word)
+                if tok >= 0:
                     sig = fmt_sig(loaded, val["name"], val["parameters"], val["result"])
-                    hovers.append((sp[1], sp[2], sig, val["name"], sig))
-                    defs.append((sp[1], sp[2], ("global", val["module"], val.get("declared_in", val["name"]),
-                                                val["name"])))
+                    hovers.append((tok, sig, val["name"], sig))
+                    defs.append((tok, ("global", val["module"], val.get("declared_in", val["name"]), val["name"])))
             elif param.takes == "Field" and isinstance(val, symbol_table.Word):
-                sp = span_of(effects.origin(val))
-                if sp is not None:
-                    recv = next((v for p, v in zip(feat.parameters, node.values)
-                                 if p.takes == "value" and isinstance(v, Core) and v.type), None)
-                    tname = recv.type if recv is not None else (checker.table.owner or checker.owner)
+                tok = effects.origin(val)
+                if tok >= 0:
+                    recv = None if param.has("declares") else next(
+                        (v for p, v in zip(feat.parameters, node.values)
+                         if p.takes == "value" and isinstance(v, Core) and v.type), None)
+                    tname = recv.type if recv is not None else (
+                        checker.table.owner or checker.owner or f"{checker.table.module}.{checker.table.own['name']}")
                     ut = checker.types.get(tname) if tname else None
                     if isinstance(ut, symbol_table.UserType) and val.text in ut.fields:
                         ft = loaded.spell(ut.fields[val.text][0])
-                        hovers.append((sp[1], sp[2], ft, val.text, f"{ft} {ut.word}.{val.text}"))
-                        defs.append((sp[1], sp[2], ("global", ut.module, ut.word, val.text)))
+                        hovers.append((tok, ft, val.text, f"{ft} {ut.word}.{val.text}"))
+                        defs.append((tok, ("global", ut.module, ut.word, val.text)))
             elif param.takes in ("Type", "TypeName") and isinstance(val, symbol_table.Word):
-                sp = span_of(effects.origin(val))
-                if sp is not None:
+                tok = effects.origin(val)
+                if tok >= 0:
                     tname = node.types.get(param.of, val.text) if param.of else val.text
                     ut = checker.types.get(split(tname)[0]) or checker.types.get(tname)
                     if isinstance(ut, symbol_table.UserType):
-                        hovers.append((sp[1], sp[2], loaded.spell(ut.name), ut.word, loaded.spell(ut.name)))
-                        defs.append((sp[1], sp[2], ("global", ut.module, ut.word, "")))
+                        hovers.append((tok, loaded.spell(ut.name), ut.word, loaded.spell(ut.name)))
+                        defs.append((tok, ("global", ut.module, ut.word, "")))
             elif isinstance(val, (list, Core)):
                 walk(val)
 
     walk(checked)
     return {"hovers": hovers, "defs": defs, "locals": local_decls}
+
+
+def tok_span(decl: dict, tokens: Tokens, tok: int) -> tuple[int, int] | None:
+    """Maps a declaration-relative token index to `(start_offset, end_offset)` in `tokens`."""
+    if tok < 0:
+        return None
+    table = decl["tokens"]
+    ft = decl["first"] + (table[tok] if table and tok < len(table) else tok)
+    return (tokens.starts[ft], tokens.ends[ft]) if 0 <= ft < len(tokens.starts) - 1 else None
+
+
+def read_utf8(stream, size: int, is_bytes: bool) -> str:
+    """Reads `size` UTF-8 bytes from a binary or text stream."""
+    if is_bytes:
+        return stream.read(size).decode("utf-8", errors="replace")
+    buf = bytearray()
+    while len(buf) < size and (ch := stream.read(1)):
+        buf.extend(ch.encode("utf-8"))
+    return buf.decode("utf-8", errors="replace")
+
+
+def write_frame(stream, payload: str, framed: bool, is_bytes: bool) -> None:
+    text = f"Content-Length: {len(payload.encode('utf-8'))}\r\n\r\n{payload}" if framed else payload + "\n"
+    stream.write(text.encode("utf-8") if is_bytes else text)
+    stream.flush()

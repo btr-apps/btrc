@@ -111,6 +111,44 @@ class FormatterTests(unittest.TestCase):
             self.assertEqual(formatter.format_source(out, loaded), out)
             self.assertEqual(ast_of(out, loaded), ast_of(src, loaded))
 
+    def test_edge_cases_eof_comments_nested_generics_classes_try_catch_and_leading_blank(self):
+        # 1. Trailing EOF comment without final newline is preserved.
+        eof_src = "public i64 f() { return 1; }\n// trailing eof comment"
+        eof_fmt = formatter.format_source(eof_src, self.loaded)
+        self.assertIn("// trailing eof comment\n", eof_fmt)
+        self.assertEqual(formatter.format_source(eof_fmt, self.loaded), eof_fmt)
+        # 2. Leading blank line before leading comment produces no spurious blank line.
+        lead_fmt = formatter.format_source("\n// lead\npublic i64 f() { return 1; }\n", self.loaded)
+        self.assertTrue(lead_fmt.startswith("// lead\npublic i64 f()"), repr(lead_fmt))
+        # 3. Split `>>` in nested generics preserves space after closing `>>` and `)>`.
+        gen_src = (
+            "public i64 nested(Vector<Vector<i64>> xs) {\n"
+            "\tFunction<i64(Vector<Vector<i64>>)> g = (Vector<Vector<i64>> ys) => 1;\n"
+            "\treturn g(xs);\n"
+            "}\n"
+        )
+        gen_fmt = formatter.format_source(gen_src, self.loaded)
+        self.assertIn("Vector<Vector<i64>> xs", gen_fmt)
+        self.assertIn("Function<i64(Vector<Vector<i64>>)> g", gen_fmt)
+        self.assertIn("(Vector<Vector<i64>> ys) => 1;", gen_fmt)
+        self.assertEqual(formatter.format_source(gen_fmt, self.loaded), gen_fmt)
+        self.assertEqual(ast_of(gen_fmt, self.loaded), ast_of(gen_src, self.loaded))
+        # 4. Non-generic class keeps space before `{`.
+        cls_src = "public class C {\n\tpublic i64 x;\n}\n"
+        cls_fmt = formatter.format_source(cls_src, self.loaded)
+        self.assertIn("public class C {", cls_fmt)
+        self.assertEqual(formatter.format_source(cls_fmt, self.loaded), cls_fmt)
+        # 5. `try / catch / finally` does not double-indent `catch`.
+        try_src = (
+            "public i64 safe() {\n"
+            "\ttry { return 1; } catch (Error e) { return 2; } finally { i64 z = 0; }\n"
+            "}\n"
+        )
+        try_fmt = formatter.format_source(try_src, self.loaded)
+        self.assertNotIn("\t\tcatch", try_fmt)
+        self.assertEqual(formatter.format_source(try_fmt, self.loaded), try_fmt)
+        self.assertEqual(ast_of(try_fmt, self.loaded), ast_of(try_src, self.loaded))
+
 
 if __name__ == "__main__":
     unittest.main()

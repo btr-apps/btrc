@@ -45,8 +45,9 @@ class Result:
 class Inputs:
     """Every file a build reads: the engine, the language, each package's sources and the C compiler."""
 
-    def __init__(self, package: str, language: str, target: str = "", profile: str = ""):
-        self.language, self.roots, self.target, self.profile = language, (package,), target, profile
+    def __init__(self, package: str, language: str, target: str = "", profile: str = "", check_only: bool = False):
+        self.language, self.roots, self.target, self.profile, self.check_only = (
+            language, (package,), target, profile, check_only)
         python = sorted(engine_files(ENGINE))
         btrd = sorted(p for p in sources(language, language, (".btrd",)) if p != os.path.join(language, "schema.btrd"))
         self.engine = python + [META] + btrd
@@ -84,16 +85,16 @@ class Inputs:
 
 
 def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 30, target: str = "",
-          profile: str = "") -> Result:
+          profile: str = "", check_only: bool = False) -> Result:
     started = time.perf_counter()
     package, store, language = (os.path.realpath(path) for path in (package, store, language))
     resolved = target or read_default_target(package)
-    last = read_record(package, resolved, profile) if resolved else None
-    inputs = Inputs(package, language, target, profile)
+    last = None if check_only else (read_record(package, resolved, profile) if resolved else None)
+    inputs = Inputs(package, language, target, profile, check_only)
     # The extension of a package's source files comes from the language, which this module doesn't
     # read: the last build recorded it, and a build that has work to do reads it again.
     suffixes = last and last.get("suffixes")
-    if suffixes:
+    if suffixes and not check_only:
         inputs.find(suffixes, last.get("roots"))
         if last is not None and unchanged(last, inputs, store, resolved, profile):
             steps = [Step(stage, name, False) for stage, name in last["steps"]]
