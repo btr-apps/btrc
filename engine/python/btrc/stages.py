@@ -54,7 +54,7 @@ class Stages(Run):
         self.language = jobs.language(self.base)
         self.target = jobs.target_of(self.base)
         self.base["target"] = self.target.name
-        self.flags, self.probe = self.target.flags, self.target.probe
+        self.probe = self.target.probe
         self.suffix = f".{self.language.name}"  # a language's source files have its name as their extension
         self.roots = self.packages(self.package, [self.package])[1:] + [self.package]
         self.inputs.find((self.suffix, os.path.splitext(DECLARED)[1]), self.roots)
@@ -428,10 +428,12 @@ class Stages(Run):
         for retry in range(2):
             job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
                    "functions": functions, "types": shapes, "type_names": type_names, "variables": variables,
-                   "native": native}
+                   "native": native, **({"lines": True} if self.emit_lines else {})}
             shape_keys = {k: (s["_d"], s.get("private")) for k, s in shapes.items()}
+            extra_key = ("lines",) if self.emit_lines else ()
             output = yield Job("check", tag, jobs.check, job, key("check", self.identity, self.target.name, module,
-                               declaration["hash"], own, owner, functions, shape_keys, type_names, variables, native))
+                               declaration["hash"], own, owner, functions, shape_keys, type_names, variables, native,
+                               *extra_key))
             result = json.loads(output)
             rest = ([] if retry or not result["diagnostics"] or not member_names
                     else [(e, nm) for e in sorted(shapes) if e != own_type for nm in sorted(member_names)

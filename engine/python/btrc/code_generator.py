@@ -18,6 +18,7 @@ The code generator does three things itself, so that no template has to:
 from __future__ import annotations
 
 from . import closure_emit, flow_analysis, ownership
+from .effects import origin
 from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE, Type
@@ -53,9 +54,9 @@ class Writer(Control):
     the function has to release at each point."""
 
     def __init__(self, target: Target, types: Types, enclosing: str = "",
-                 borrowed: frozenset[Local] = frozenset()):
+                 borrowed: frozenset[Local] = frozenset(), emit_lines: bool = False):
         self.target, self.types, self.enclosing = target, types, enclosing
-        self.borrowed_locals = borrowed
+        self.borrowed_locals, self.emit_lines = borrowed, emit_lines
         self.counts: dict[str, int] = {}
         self.includes: set[str] = set()
         self.uses: set[tuple] = set()  # the functions and types the code uses, each as (module, label, n, types...)
@@ -71,25 +72,15 @@ class Writer(Control):
         self.return_type: str | None = None  # current function's non-void return type for error/contract unwinding
         self.hoisted: set[int] = set()  # ids of Core nodes hoisted into `before` with their own `after` release
         self.handlers: list[dict] = []  # stack of active `@handles` (`try`/`catch`/`finally`) frames
-        self.preconditions: list[Core] = []  # queued `@contract(precondition)` wrappers for the current body
-        self.postconditions: list[Core] = []  # queued `@contract(postcondition)` wrappers for the current body
-        self.pre_done = False  # True once `{preconditions}` was emitted explicitly before `@body`
-        self.pending_locals: list[Local] = []  # RC locals declared by the current statement, active after it runs
-        self.defer_locals = False  # True while emitting a statement with a value initializer
-        self.closures: list[str] = []  # hoisted closure definitions emitted before enclosing definition/inline helper
-        self.closure_count = 0
-        self.env_map: dict[Local, str] = {}  # captured locals inside a closure body -> env access expression
-        self.boxed_active: set[Local] = set()  # boxed locals currently accessed via cell dereference
-        self.raw_cell = False  # True when reading a boxed local's raw cell pointer for capture passing
-        self.fn_params: list[Local] = []  # parameters of the enclosing function/constructor for entry boxing
-        self.saved_emitted: dict[Local, str] = {}  # original parameter emitted names before entry boxing
-        self.fn_hooks: list[tuple] = []  # lazy effect wrapper `(val, emit)` hooks for current body
-        self.fn_leave: list[str] = []  # effect exit hooks (e.g. @realtime depth leave) for current body
-        self.fn_entered = False  # True once `fn_hooks` have been emitted for the current body
-        self.in_inline = False  # True while emitting an `@inline` helper body
-        self.in_weak = False  # True while emitting a direct weak field/assignment initializer
-        self.skip_weak_id = 0  # id of the weak lvalue Core currently being emitted without weakLoad
-        self.current_word = None  # source token of the Core node currently being emitted
+        self.preconditions: list[Core] = []
+        self.postconditions: list[Core] = []
+        self.pre_done, self.pending_locals, self.defer_locals = False, [], False
+        self.closures: list[str] = []
+        self.closure_count, self.env_map, self.boxed_active, self.raw_cell = 0, {}, set(), False
+        self.fn_params: list[Local] = []
+        self.saved_emitted: dict[Local, str] = {}
+        self.fn_hooks, self.fn_leave, self.fn_entered = [], [], False
+        self.in_inline, self.in_weak, self.skip_weak_id, self.current_word = False, False, 0, None
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
         """A declaration's definition; its forward declarations, which are its lines for the
@@ -99,6 +90,7 @@ class Writer(Control):
         functions whose call can reach the entry, the entry's function, and the lines that the
         entry's node has for the sections of the file: see @synthesized(virtualTable)."""
         definition = closure_emit.prepend_closures(self, self.emit(core)[0])
+        self.emit_lines = False
         entries = [[sorted({node.use for node in nodes}), use, {
             name: text for name in self.target.sections for text in [self.named(nodes[0], name)] if text}]
             for use, nodes in sorted(self.entries.items())]
@@ -328,6 +320,9 @@ class Writer(Control):
             if is_stmt:  # a statement: its temporaries are declared before it and released after it
                 before, after = self.statements.pop()
                 text = "\n".join([*before, text, *after]) if text else text
+                if (self.emit_lines and "\n" in slot.separator and isinstance(each, Core) and text
+                        and (tok := origin(each.word)) >= 0):
+                    text = f"\x00L{tok}\x00\n{text}"
                 if self.pending_locals and self.scopes:
                     self.scopes[-1].extend(self.pending_locals)
                     self.pending_locals.clear()

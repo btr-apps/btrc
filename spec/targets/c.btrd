@@ -14,9 +14,15 @@
 /// A warning is an error only where the C is wrong or undefined, which a mistake in a template can
 /// cause and no program can. What a C compiler finds suspicious in a valid program is no error:
 /// a variable compared with itself, a function that always calls itself.
-@flags("-std=c11", "-pedantic-errors", "-D_DEFAULT_SOURCE", "-O0", "-Werror=return-type", "-Werror=uninitialized",
+@flags("-std=c11", "-pedantic-errors", "-D_DEFAULT_SOURCE", "-Werror=return-type", "-Werror=uninitialized",
 	"-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
 	"-Werror=strict-prototypes", "-ffp-contract=off")
+@flags("-O0", profile = default)
+@flags("-O0", "-g", "-fdebug-compilation-dir=.", profile = debug)
+@flags("-O2", profile = "")
+@flags("-O1", profile = custom)
+@flags("-O1", profile = custom)
+@flags("-O0", "-g", "-fPIC", profile = live)
 @reserved("auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
 	"float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
 	"sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "main",
@@ -44,7 +50,7 @@
 @clarify("shift", "arithmetic")
 @clarify("relational", "relational")
 @file("// {module}, written by btrc. Don't edit.\n\n{includes:\n}\n\n{types:\n}\n\n{layouts:\n\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
-	extension = "c")
+	extension = "c", line = "#line {lineno} \"{file}\"")
 @header("#include <{name}>")
 @default
 @escape("[ -!#->@-\\[\\]-~]", "\\{octal}")

@@ -1,5 +1,5 @@
 """Command line: python3 -m btrc build|run <package> [--jobs N] [--store DIR] [--keep-days N]
-[--language DIR] [--target NAME] [--trace]
+[--language DIR] [--target NAME] [--profile NAME] [--trace]
 
 The arguments are read by hand: argparse and subprocess would cost more to import than a build that
 changes nothing costs in total.
@@ -20,10 +20,11 @@ Builds a package, and with `run`, runs the program.
   --keep-days N    how long the cache keeps results no package's last build used (default: 30)
   --language DIR   the btrd files that define the language the package is written in (default: btrc)
   --target NAME    the target to build for (default: the language's @default target)
+  --profile NAME   build profile (default, debug, release, live)
   --trace          list every job and whether it ran or came from the cache
 """
 
-OPTIONS = {"--jobs": int, "--store": str, "--keep-days": float, "--language": str, "--target": str}
+OPTIONS = {"--jobs": int, "--store": str, "--keep-days": float, "--language": str, "--target": str, "--profile": str}
 
 
 def main(arguments: list[str] | None = None) -> int:
@@ -32,7 +33,7 @@ def main(arguments: list[str] | None = None) -> int:
         print(USAGE, end="")
         return 0
     values = {"--jobs": os.cpu_count() or 1, "--store": os.path.expanduser("~/.cache/btrc/store"), "--keep-days": 30.0,
-              "--language": LANGUAGE, "--target": ""}
+              "--language": LANGUAGE, "--target": "", "--profile": ""}
     trace, positional, words = False, [], iter(arguments)
     for word in words:
         name, _, value = word.partition("=")
@@ -52,7 +53,7 @@ def main(arguments: list[str] | None = None) -> int:
         return usage("give a command, build or run, and a package directory")
     command, package = positional
     result = build(package, values["--store"], values["--jobs"], values["--language"], values["--keep-days"],
-                   values["--target"])
+                   values["--target"], values["--profile"])
     if trace:
         for step in result.steps:
             print(f"{'ran   ' if step.ran else 'cached'}  {step.stage:<8} {step.name}")

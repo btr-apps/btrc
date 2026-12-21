@@ -53,6 +53,8 @@ class Run:
         self.jobs = jobs
         self.inputs = inputs
         self.target_name = inputs.target
+        self.profile = inputs.profile
+        self.emit_lines = False
         self.compiles = True
         self.keep_seconds = keep_seconds
         self.last = last if last is not None and last.get("store") == str(self.store.root) else None
@@ -69,8 +71,14 @@ class Run:
             in_a_worker = self.setup()
             self.target_name = self.target.name
             self.base["target"] = self.target_name
-            if self.last is None or self.last.get("target") != self.target_name:
-                found = read_record(self.package, self.target_name)
+            chosen_flags = self.target.flags_for(self.profile)
+            if chosen_flags is None:
+                raise BuildError("E0004", f"target '{self.target_name}' has no profile '{self.profile}'")
+            self.flags = chosen_flags
+            self.emit_lines = bool(self.target.line_template and self.profile in ("debug", "live"))
+            if (self.last is None or self.last.get("target") != self.target_name
+                    or self.last.get("profile", "") != self.profile):
+                found = read_record(self.package, self.target_name, self.profile)
                 self.last = found if found is not None and found.get("store") == str(self.store.root) else None
                 self.record = self.last or {"inputs": {}, "outputs": {}, "saved": 0}
             self.compiles = bool(self.probe)
@@ -157,7 +165,8 @@ class Run:
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
         if self.last is None or self.last.get("identity") != self.identity:
             return {}, []
-        graph_name = f"graph.{self.target_name}" if self.target_name else "graph"
+        tag = ".".join(part for part in (self.target_name, self.profile) if part)
+        graph_name = f"graph.{tag}" if tag else "graph"
         try:
             with open(os.path.join(self.output, graph_name), "rb") as file:
                 return marshal.loads(file.read())
@@ -188,7 +197,8 @@ class Run:
                 del self.outputs[path]
                 if os.path.exists(path):
                     os.unlink(path)
-        graph_name = f"graph.{self.target_name}" if self.target_name else "graph"
+        tag = ".".join(part for part in (self.target_name, self.profile) if part)
+        graph_name = f"graph.{tag}" if tag else "graph"
         graph = os.path.join(self.output, graph_name)
         os.makedirs(self.output, exist_ok=True)
         with open(graph + ".new", "wb") as file:
@@ -197,15 +207,16 @@ class Run:
         write_record(self.package, {
             "store": str(self.store.root), "identity": self.identity,
             "environment": self.inputs.environment if self.compiles else {},
-            "target": self.target_name, "compiles": self.compiles, "outputs_list": list(value.get("outputs", ())),
+            "target": self.target_name, "profile": self.profile, "compiles": self.compiles,
+            "outputs_list": list(value.get("outputs", ())),
             "suffixes": list(self.inputs.suffixes), "roots": self.roots, "list": self.inputs.files(self.compiles),
             "inputs": self.stamps,
             "outputs": self.outputs, "saved": time.time_ns(),
             "steps": [(step.stage, step.name) for step in steps], "diagnostics": value["diagnostics"],
-            "executable": value["executable"]}, self.target_name)
+            "executable": value["executable"]}, self.target_name, self.profile)
         if not self.inputs.target:
             write_default_target(self.package, self.target_name)
-        live_key = f"{self.package}:{self.target_name}" if self.target_name else self.package
+        live_key = f"{self.package}:{tag}" if tag else self.package
         self.store.save_live(live_key, graph)
         self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]})
 
@@ -348,7 +359,8 @@ class Run:
                            key("compile", self.identity, self.target_name, compiler, self.flags, made["digest"]),
                            process=True)
         # Objects live in the package's build directory, where no sweep of the store can reach them.
-        location = os.path.join(self.output, directory, self.target_name, f"{made['label'].split()[0]}.o")
+        out_tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
+        location = os.path.join(self.output, directory, out_tag, f"{made['label'].split()[0]}.o")
         self.write(location, output)
         return {"digest": digest(output), "path": location}
 
@@ -359,7 +371,8 @@ class Run:
         job = {"cc": self.inputs.cc, "objects": paths, "command": tools and tools["link"]}
         output = yield Job("link", name, toolchain.link, job,
                            key("link", self.identity, self.target_name, compiler, digests), process=True)
-        location = os.path.join(self.output, "bin", self.target_name, name)
+        out_tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
+        location = os.path.join(self.output, "bin", out_tag, name)
         self.write(location, output, executable=True)
         return location
 

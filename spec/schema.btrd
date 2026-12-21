@@ -649,8 +649,10 @@ annotation partial;
 @on(target) @takes(1) @words(words, bitstream)
 annotation format;
 
-/// The arguments the target's compiler gets for every file.
-@on(target) @takes(1, any)
+/// The arguments the target's compiler gets for every file. With `profile = name`, those
+/// arguments apply only when building with that profile (or with `profile = default` when no
+/// profile is selected); `@flags(...)` without `profile` applies to every profile.
+@on(target) @takes(1, any) @named(profile)
 annotation flags;
 
 /// The target's reserved names, each a regular expression that must match a whole name. A variable
@@ -695,7 +697,9 @@ annotation clarify;
 /// {definitions} its declarations. Every other name in braces is a section of the file. A
 /// declaration puts there the text that its features have under that name in @emit, and so does
 /// each declaration of another module that this one uses. `extension` is the file's extension.
-@on(target) @takes(1) @named(extension)
+/// Optional `line` is a line-mapping directive template with `{line}` and `{file}` slots, emitted
+/// in debug and live profiles so debuggers map generated code back to source lines.
+@on(target) @takes(1) @named(extension, line)
 annotation file;
 
 /// One header line. {name} is the header.

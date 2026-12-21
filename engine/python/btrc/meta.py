@@ -169,3 +169,65 @@ def byte_escapes(declaration: Declaration, name: str, cores: dict) -> tuple[str,
         raise LanguageError(f"{escapes[0].where}: @escape regex: {error}") from None
     return tuple(chr(byte) if byte < 128 and plain.fullmatch(chr(byte))
                  else escape_byte(texts[1], byte, escapes[0].where) for byte in range(256))
+
+
+class LazyMap(dict):
+    """Compiles a feature's or generic type's Emit list on first lookup when a target loads lazily."""
+
+    def __init__(self, pending: dict[str, tuple], build):
+        super().__init__()
+        self._pending, self._build = pending, build
+
+    def __contains__(self, key: object) -> bool:
+        return super().__contains__(key) or key in self._pending
+
+    def __missing__(self, key: str):
+        if key in self._pending:
+            val = self._build(*self._pending.pop(key))
+            self[key] = val
+            return val
+        raise KeyError(key)
+
+    def get(self, key: str, default=None):
+        return self[key] if key in self else default
+
+
+def optional_only(declaration: Declaration, name: str) -> Annotation | None:
+    found = declaration.all(name)
+    if len(found) > 1:
+        raise LanguageError(f"{found[1].where}: '{declaration.name}' already has @{name}")
+    return found[0] if found else None
+
+
+def includes(written: Declaration) -> list[str]:
+    return [text for each in written.all("include") for text in each.texts()]
+
+
+def parse_flags(declaration: Declaration) -> tuple[list[str], dict[str, list[str]]]:
+    """Splits a target's `@flags` annotations into unconditional flags and per-profile flags."""
+    base: list[str] = []
+    by_profile: dict[str, list[str]] = {}
+    for each in declaration.all("flags"):
+        prof = each.named.get("profile")
+        if prof is None:
+            base.extend(each.texts())
+        else:
+            name = str(prof)
+            if not name:
+                raise LanguageError(f"{each.where}: @flags `profile` must be a non-empty name")
+            by_profile.setdefault(name, []).extend(each.texts())
+    return base, by_profile
+
+
+def validate_line_template(layout: Annotation, name: str) -> str:
+    """Validates an optional `@file(..., line = "...")` directive template with `{line}` and `{file}`."""
+    raw = layout.named.get("line", "")
+    if not raw:
+        return ""
+    if not isinstance(raw, str):
+        raise LanguageError(f"{layout.where}: {name} @file `line` must be a string")
+    found = set(re.findall(r"\{(\w+)\}", raw))
+    bad = sorted(found - {"line", "file"})
+    if bad or not {"line", "file"} <= found:
+        raise LanguageError(f"{layout.where}: {name} @file `line` must use only `{{line}}` and `{{file}}`")
+    return raw

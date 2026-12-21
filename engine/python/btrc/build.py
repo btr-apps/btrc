@@ -45,8 +45,8 @@ class Result:
 class Inputs:
     """Every file a build reads: the engine, the language, each package's sources and the C compiler."""
 
-    def __init__(self, package: str, language: str, target: str = ""):
-        self.language, self.roots, self.target = language, (package,), target
+    def __init__(self, package: str, language: str, target: str = "", profile: str = ""):
+        self.language, self.roots, self.target, self.profile = language, (package,), target, profile
         python = sorted(engine_files(ENGINE))
         btrd = sorted(p for p in sources(language, language, (".btrd",)) if p != os.path.join(language, "schema.btrd"))
         self.engine = python + [META] + btrd
@@ -83,18 +83,19 @@ class Inputs:
             [self.cc] if compiles and self.cc else [])
 
 
-def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 30, target: str = "") -> Result:
+def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 30, target: str = "",
+          profile: str = "") -> Result:
     started = time.perf_counter()
     package, store, language = (os.path.realpath(path) for path in (package, store, language))
     resolved = target or read_default_target(package)
-    last = read_record(package, resolved) if resolved else None
-    inputs = Inputs(package, language, target)
+    last = read_record(package, resolved, profile) if resolved else None
+    inputs = Inputs(package, language, target, profile)
     # The extension of a package's source files comes from the language, which this module doesn't
     # read: the last build recorded it, and a build that has work to do reads it again.
     suffixes = last and last.get("suffixes")
     if suffixes:
         inputs.find(suffixes, last.get("roots"))
-        if last is not None and unchanged(last, inputs, store, resolved):
+        if last is not None and unchanged(last, inputs, store, resolved, profile):
             steps = [Step(stage, name, False) for stage, name in last["steps"]]
             return Result(steps, last["diagnostics"], last["executable"], 0, 0, time.perf_counter() - started,
                           outputs=last.get("outputs_list", ()))
@@ -102,12 +103,12 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
     return Program(package, store, jobs, inputs, keep_days * 86400, last).run(started)
 
 
-def unchanged(last: dict, inputs: Inputs, store: str, target: str) -> bool:
+def unchanged(last: dict, inputs: Inputs, store: str, target: str, profile: str = "") -> bool:
     """Whether every file the last build read or wrote is as it left them. As in git's index, a file
     stamped no earlier than the record counts as changed, so an edit in the same clock tick as the
     last build is never missed."""
     compiles = last.get("compiles", True)
-    if (last.get("store") != store or last.get("target", "") != target
+    if (last.get("store") != store or last.get("target", "") != target or last.get("profile", "") != profile
             or last.get("list") != inputs.files(compiles)
             or (compiles and last["environment"] != inputs.environment)):
         return False
@@ -141,22 +142,23 @@ def write_default_target(package: str, target: str) -> None:
     os.replace(tmp, path)
 
 
-def record_path(package: str, target: str = "") -> str:
-    return os.path.join(package, "build", f"last-build.{target}" if target else "last-build")
+def record_path(package: str, target: str = "", profile: str = "") -> str:
+    tag = ".".join(part for part in (target, profile) if part)
+    return os.path.join(package, "build", f"last-build.{tag}" if tag else "last-build")
 
 
-def read_record(package: str, target: str = "") -> dict | None:
+def read_record(package: str, target: str = "", profile: str = "") -> dict | None:
     try:
-        with open(record_path(package, target), "rb") as file:
+        with open(record_path(package, target, profile), "rb") as file:
             record = marshal.loads(file.read())
     except (OSError, EOFError, ValueError, TypeError):
         return None
     return record if isinstance(record, dict) else None
 
 
-def write_record(package: str, record: dict, target: str = "") -> None:
+def write_record(package: str, record: dict, target: str = "", profile: str = "") -> None:
     """Saves what this build read, wrote and reported, in the package's build directory."""
-    path = record_path(package, target)
+    path = record_path(package, target, profile)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     temporary = f"{path}.{os.getpid()}"
     with open(temporary, "wb") as file:

@@ -19,6 +19,7 @@ members is a generic function with the class's type parameters before its own.
 from __future__ import annotations
 
 import os
+import re
 
 from . import effects, encoder
 from .lexer import lex, location
@@ -26,6 +27,8 @@ from .queries import Start
 from .run import BuildError, describe
 from .stages import Stages
 from .store import digest
+
+LINE_MARKER = re.compile(r"[ \t]*\x00L(\d+)\x00")
 
 
 def order_section(items: list) -> list[str]:
@@ -149,10 +152,14 @@ class Program(Stages):
             [parsed] = yield [("parse", path)]
             return {"label": f"{module} instances", "path": None,
                     "diagnostics": self.format_diags(path, parsed, target_errs)}
+        if self.emit_lines:
+            [parsed] = yield [("parse", path)]
+            made = self.resolve_lines(path, parsed, [(rest[0], rest[1]) for rest in mine], made)
         text = yield from self.assembled(f"{module} instances", made, {(module, *rest) for rest in mine})
         if text is None:
             return None
-        file = os.path.join(self.output, self.target.name, "instances", f"{module}.{self.target.extension}")
+        out_tag = f"{self.target.name}-{self.profile}" if self.profile else self.target.name
+        file = os.path.join(self.output, out_tag, "instances", f"{module}.{self.target.extension}")
         data = self.encode_output(text)
         self.write(file, data)
         self.generated[file] = text
@@ -165,6 +172,30 @@ class Program(Stages):
             return encoder.encode(self.target, text)
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as err:
             raise BuildError("E0900", f"{self.target.name} encoder failed: {err}") from None
+
+    def resolve_lines(self, path: str, parsed: dict, decls: list[tuple[str, int]], made: list[dict]) -> list[dict]:
+        """Resolves declaration-relative `\x00L<tok>\x00` markers into target line directives."""
+        if not any("\x00L" in each["definition"] for each in made):
+            return made
+        source = self.read(path)
+        starts = lex(source, self.language.symbols).starts
+        dmap = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
+        rel = self.display(path).replace(os.sep, "/").replace("\\", "\\\\").replace('"', '\\"')
+        tpl = self.target.line_template.replace("{file}", rel)
+        resolved = []
+        for (lbl, n), each in zip(decls, made):
+            defn = each["definition"]
+            if "\x00L" not in defn:
+                resolved.append(each)
+                continue
+            first, table = dmap.get((lbl, n), (0, None))
+            def emit_line(m: re.Match) -> str:
+                tok = int(m.group(1))
+                idx = first + (table[tok] if table and tok < len(table) else tok)
+                ln = location(source, starts[min(idx, len(starts) - 1)])[0]
+                return tpl.replace("{line}", str(ln))
+            resolved.append({**each, "definition": LINE_MARKER.sub(emit_line, defn)})
+        return resolved
 
     def format_diags(self, path: str, parsed: dict, items: list[tuple], default: str = "") -> list[list]:
         source = self.read(path)
@@ -274,6 +305,9 @@ class Program(Stages):
                     "E0102")}
         if not any(each["definition"] for each in made):  # nothing to write: imports and generic functions only
             return None
+        if self.emit_lines:
+            [parsed] = yield [("parse", path)]
+            made = self.resolve_lines(path, parsed, [(lbl, n) for lbl, n, _ in declarations], made)
         own_keys = {(module, label, n) for label, n, _ in declarations}
         if not self.compiles:
             text, diags, deferred = yield from self.bundled(module, made, own_keys)
@@ -283,7 +317,8 @@ class Program(Stages):
             text = yield from self.assembled(module, made, own_keys)
         if text is None:
             return None
-        file = os.path.join(self.output, self.target.name, f"{module}.{self.target.extension}")
+        out_tag = f"{self.target.name}-{self.profile}" if self.profile else self.target.name
+        file = os.path.join(self.output, out_tag, f"{module}.{self.target.extension}")
         data = self.encode_output(text)
         self.write(file, data)
         self.generated[file] = text

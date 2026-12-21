@@ -20,8 +20,8 @@ from collections.abc import Callable
 
 from .inference import Core
 from .loader import ACCESS, HELPER, TYPE, VALUE, Language, TargetFile, Type, split
-from .meta import byte_escapes
-from .reader import Annotation, Declaration, Feature, LanguageError, Parameter, qualifiers
+from .meta import LazyMap, byte_escapes, includes, optional_only, parse_flags, validate_line_template
+from .reader import Declaration, Feature, LanguageError, Parameter, qualifiers
 from .symbol_table import CheckError, Word
 
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
@@ -152,27 +152,6 @@ class Emit:
                                      or (type.reference_counted and COUNTED in wanted))
 
 
-class LazyMap(dict):
-    """Compiles a feature's or generic type's Emit list on first lookup when a target loads lazily."""
-
-    def __init__(self, pending: dict[str, tuple], build: Callable):
-        super().__init__()
-        self._pending, self._build = pending, build
-
-    def __contains__(self, key: object) -> bool:
-        return super().__contains__(key) or key in self._pending
-
-    def __missing__(self, key: str):
-        if key in self._pending:
-            val = self._build(*self._pending.pop(key))
-            self[key] = val
-            return val
-        raise KeyError(key)
-
-    def get(self, key: str, default=None):
-        return self[key] if key in self else default
-
-
 class Target:
     """A target's file, read once: its operators, its templates and its reserved names."""
 
@@ -180,7 +159,8 @@ class Target:
                  identifiers: set[str] | None = None):
         declaration = file.target
         self.language, self.name = language, name
-        self.flags = [text for each in declaration.all("flags") for text in each.texts()]
+        self.base_flags, self.profile_flags = parse_flags(declaration)
+        self.flags = self.flags_for("") or []
         self.reserved = [re.compile(text) for each in declaration.all("reserved") for text in each.texts()]
         self.separator = declaration.only("separator").text()
         probe = optional_only(declaration, "probe")
@@ -214,6 +194,7 @@ class Target:
         self.identifiers: set[str] = set(identifiers) if identifiers is not None else set()
         layout = declaration.only("file")
         self.file, self.extension = Template(layout.text(), self), layout.named.get("extension", "")
+        self.line_template = validate_line_template(layout, name) if not lazy else str(layout.named.get("line", ""))
         hdr = optional_only(declaration, "header")
         self.header = Template(hdr.text(), self) if hdr is not None else None
         if self.header is None:
@@ -278,6 +259,14 @@ class Target:
             self.generic = {name: self.templates(*spec) for name, spec in raw_generic.items()}
         active_cores = {n: cores[n] for n in raw_emits}
         self.escaped = byte_escapes(declaration, name, active_cores)
+
+    def flags_for(self, profile: str = "") -> list[str] | None:
+        """Compiler flags for `profile` (or default when empty), or None if `profile` isn't declared."""
+        if not profile:
+            return [*self.base_flags, *self.profile_flags.get("default", ())]
+        if profile not in self.profile_flags:
+            return None
+        return [*self.base_flags, *self.profile_flags[profile]]
 
     def escape(self, text: str) -> str:
         """The UTF-8 bytes of `text`, escaped as the target's @escape says."""
@@ -466,17 +455,6 @@ class Target:
         values = {"module": [name], "includes": inc, "definitions": definitions, **sections}
         text = self.file.fill(lambda slot: slot.separator.join(values[slot.name]) or slot.empty)
         return re.sub(r"\n{3,}", "\n\n", text)
-
-
-def optional_only(declaration: Declaration, name: str) -> Annotation | None:
-    found = declaration.all(name)
-    if len(found) > 1:
-        raise LanguageError(f"{found[1].where}: '{declaration.name}' already has @{name}")
-    return found[0] if found else None
-
-
-def includes(written: Declaration) -> list[str]:
-    return [text for each in written.all("include") for text in each.texts()]
 
 
 def load(language: Language, name: str = "", lazy: bool = False, identifiers: set[str] | None = None) -> Target:
