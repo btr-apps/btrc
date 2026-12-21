@@ -19,7 +19,7 @@ import re
 from collections.abc import Callable
 
 from .inference import Core
-from .loader import HELPER, TYPE, VALUE, Language, TargetFile, Type, split
+from .loader import ACCESS, HELPER, TYPE, VALUE, Language, TargetFile, Type, split
 from .reader import Declaration, Feature, LanguageError, Parameter, qualifiers
 
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
@@ -129,7 +129,8 @@ class Emit:
         # virtual table is written from the lines for a function that the program doesn't use.
         declares = (any(each.has("declares") and each.takes in ("Function", "TypeName", "Field")
                         for each in feature.parameters)
-                    or (isinstance(feature, Feature) and feature.annotation("inline") is not None))
+                    or (isinstance(feature, Feature) and (feature.annotation("inline") is not None
+                        or any(feature.annotation(a) is not None for a in ACCESS))))
         self.needs = [] if declares or feature.table else [
             (name, self.named[name]) for name in target.sections if name in self.named]
 

@@ -27,30 +27,74 @@ class Flow(Members):
     narrowed: frozenset = frozenset()  # the variables that are narrowed where the checker is
     unwraps = False  # whether the declaration has read a narrowed variable so far
     root_tree = None  # whole declaration syntax tree for closure-mutation analysis
-    closure_assigned: frozenset[str] | None = None
+    closure_mutated_tokens: frozenset[int] | None = None
 
-    def closure_mutated(self) -> frozenset[str]:
-        """Variable names assigned inside any closure in this declaration (never safe to narrow)."""
-        if self.closure_assigned is None:
-            names: set[str] = set()
+    def is_closure_mutated(self, local: Local) -> bool:
+        """Whether `local` is directly assigned inside an inner closure (never safe to narrow)."""
+        if local.constant or local.token < 0:
+            return False
+        if self.closure_mutated_tokens is None:
+            mutated: set[int] = set()
             if self.root_tree is not None:
-                self.assigned_in_closure(self.root_tree, False, names)
-            self.closure_assigned = frozenset(names)
-        return self.closure_assigned
+                self.scan_closure_mutations(self.root_tree, 0, [{}], mutated)
+            self.closure_mutated_tokens = frozenset(mutated)
+        return local.token in self.closure_mutated_tokens
 
-    def assigned_in_closure(self, node: list, in_closure: bool, names: set[str]) -> None:
-        if node[0] == NODE:
+    def assigned_var_name(self, node: list) -> str | None:
+        """Direct variable name targeted by an `@assignable` parse node, unwrapping single-operand grouping."""
+        while node[0] == NODE:
             feat = self.language.grammar.patterns[node[1]][0]
-            now = in_closure or feat.callable in ("expression", "statements")
-            for index, child in zip(feat.order, node[4]):
-                if now and feat.parameters[index].has("assignable") and child[0] == NODE:
-                    cf = self.language.grammar.patterns[child[1]][0]
-                    if cf is self.language.reads and len(child[4]) == 1 and child[4][0][0] == LEAF:
-                        names.add(child[4][0][2])
-                self.assigned_in_closure(child, now, names)
-        elif node[0] == MANY:
+            if feat is self.language.reads and len(node[4]) == 1 and node[4][0][0] == LEAF:
+                return node[4][0][2]
+            if len(feat.parameters) == 1 and feat.parameters[0].takes == "value" and len(node[4]) == 1:
+                node = node[4][0]
+                continue
+            return None
+        return None
+
+    def scan_closure_mutations(self, node: list, depth: int, scopes: list[dict], mutated: set[int]) -> None:
+        """Scope-aware scan recording declaration tokens assigned from a deeper closure nesting level."""
+        if node[0] == MANY:
             for each in node[1]:
-                self.assigned_in_closure(each, in_closure, names)
+                self.scan_closure_mutations(each, depth, scopes, mutated)
+            return
+        if node[0] != NODE:
+            return
+        feat = self.language.grammar.patterns[node[1]][0]
+        is_lam = feat.callable in ("expression", "statements")
+        new_depth = depth + (1 if is_lam else 0)
+        pushed = is_lam or feat.scoped or feat.loops or "Function" in feat.declares
+        if pushed:
+            scopes.append({})
+        pending: list[tuple[str, int]] = []
+        for index, child in zip(feat.order, node[4]):
+            param = feat.parameters[index]
+            if param.has("declares") and param.takes == "Variable" and child[0] == LEAF:
+                pending.append((child[2], child[1]))
+                continue
+            if param.has("binds"):
+                bscope = [{}]
+                self.scan_closure_mutations(child, new_depth, bscope, mutated)
+                pending.extend((n, tok) for n, (_, tok) in bscope[0].items())
+                continue
+            if pending and param.takes == "code":
+                for n, tok in pending:
+                    scopes[-1][n] = (new_depth, tok)
+                pending.clear()
+            if param.has("assignable") and (name := self.assigned_var_name(child)) is not None:
+                found = next((s[name] for s in reversed(scopes) if name in s), None)
+                if found is not None and new_depth > found[0]:
+                    mutated.add(found[1])
+            inner_scope = param.has("scope") or param.has("body")
+            if inner_scope:
+                scopes.append({})
+            self.scan_closure_mutations(child, new_depth, scopes, mutated)
+            if inner_scope:
+                scopes.pop()
+        for n, tok in pending:
+            scopes[-1][n] = (new_depth, tok)
+        if pushed:
+            scopes.pop()
 
     def facts(self, core, truth: bool) -> frozenset:
         """The variables that are narrowed where an expression is true, or where it is false."""
@@ -65,7 +109,7 @@ class Flow(Members):
         if truth and narrows is not None:
             names = [parameter.name for parameter in feature.parameters]
             loc = variable(core.values[names.index(str(narrows.values[0]))])
-            if loc is not None and (loc.constant or loc.text not in self.closure_mutated()):
+            if loc is not None and not self.is_closure_mutated(loc):
                 return frozenset([loc])
         return frozenset()
 
@@ -105,7 +149,7 @@ class Flow(Members):
         the value is a narrowed variable, or one of the narrowed type, which an @implicit feature
         made the variable's type from: after `next = Track()`, `next` has a value."""
         made = self.narrowing(value) if isinstance(value, Core) and value.feature in self.language.implicit else None
-        if ((local.constant or local.text not in self.closure_mutated())
+        if (not self.is_closure_mutated(local)
                 and (variable(value) in self.narrowed or (made is not None and made.type == value.values[0].type))):
             self.narrowed |= {local}
         elif local in self.narrowed:

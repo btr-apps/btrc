@@ -258,6 +258,12 @@ core effectDeclaration;
 core effectMember;
 @emit("{signature}")
 core effectSignature;
+@emit("{declaration}")
+core producedDeclaration;
+@emit("{member}")
+core producedMember;
+@emit("{signature}")
+core producedSignature;
 @emit("{declaration}", check = "if (!({condition})) {{\n\t{helper.contract}(\"precondition failed\");\n}}")
 core requiresDeclaration;
 @emit("{member}", check = "if (!({condition})) {{\n\t{helper.contract}(\"precondition failed\");\n}}")

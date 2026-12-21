@@ -143,9 +143,10 @@ def propagate_partial(checker, core: Core, deferred: list, allow_eager: bool = F
     eager, progressed = allow_eager or core.pending is None, True
     while deferred and progressed:
         progressed, still = False, []
-        for wanted, value in deferred:
+        for idx, (wanted, value) in enumerate(deferred):
             known, resolved = core.resolve(wanted)
-            if not known and try_resolve_partial(checker, core, wanted, resolved, value, eager):
+            others = [*still, *deferred[idx + 1:]]
+            if not known and try_resolve_partial(checker, core, wanted, resolved, value, eager, others):
                 progressed = True
                 if core.pending is not None:
                     ok, res = core.resolve(core.feature.result)
@@ -178,10 +179,22 @@ def resolve_eager(checker, value) -> bool:
     return False
 
 
-def try_resolve_partial(checker, core: Core, wanted: str, resolved: str, value, eager: bool) -> bool:
+def try_resolve_partial(checker, core: Core, wanted: str, resolved: str, value, eager: bool, others: list) -> bool:
     """Resolves a deferred lambda when its parameter types are concrete or eagerly at top-level."""
     if eager and resolved in core.generics and resolve_eager(checker, value):
-        checker.bind(core, wanted, value.type, value.word)
+        target_type = value.type
+        for ow, ov in others:
+            if (core.resolve(ow)[1] == resolved and isinstance(ov, inference.Core) and ov.category is not None
+                    and ov.category not in checker.types[target_type].categories):
+                for gen in checker.types.generic.values():
+                    wider = f"{gen.name}<{target_type}>"
+                    if ov.category in gen.categories and (conv := checker.conversion(target_type, wider, value.word)):
+                        wrapped = wrap_implicit(value, conv)
+                        core.values = [wrapped if e is value else [wrapped if x is value else x for x in e]
+                                       if isinstance(e, list) else e for e in core.values]
+                        target_type = wider
+                        break
+        checker.bind(core, wanted, target_type, value.word)
         return True
     lam = value
     while (isinstance(lam, inference.Core) and lam.closure is None and lam.pending is not None
@@ -209,6 +222,8 @@ def try_resolve_partial(checker, core: Core, wanted: str, resolved: str, value, 
 
 def infer(checker, value: Core, expected_type: str) -> None:
     """Infers a deferred lambda or generic function value from its concrete expected type."""
+    if value.pending is None:
+        return
     forbids, base = qualifiers(expected_type)
     head, args = split(base)
     if head != split(value.feature.result)[0]:
@@ -397,7 +412,15 @@ def unify_returns(checker, core: Core, body_core: Core, eager: bool) -> str | No
                     break
     for rc, v in val_rets:
         if v.pending is not None:
-            checker.infer(v, r_type)
+            if v.category is not None and v.category not in checker.types[r_type].categories:
+                found = checker.through(r_type, v.category, v.word)
+                if found is None:
+                    raise checker.unexpected(v, r_type)
+                feat, ftypes, source = found
+                checker.infer(v, source)
+                rc.values = [wrap_implicit(v, [(feat, ftypes)]) if each is v else each for each in rc.values]
+            else:
+                checker.infer(v, r_type)
         elif v.type != r_type:
             conv = checker.conversion(v.type, r_type, v.word)
             if conv is None:

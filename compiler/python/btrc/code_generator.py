@@ -96,10 +96,11 @@ class Writer(Control):
         saved, self.includes, self.uses, self.needs = (self.includes, self.uses, self.needs), set(), set(), {}
         self.temporaries, self.pre_done = 0, False
         self.hoisted.clear()
-        self.counts.clear()
         self.boxed_active.clear()
-        sections = {name: closure_emit.prepend_closures(self, self.named(core, name))
-                    for name in self.target.sections}
+        sections = {}
+        for name in self.target.sections:
+            self.counts.clear()
+            sections[name] = closure_emit.prepend_closures(self, self.named(core, name))
         forward = {"sections": {name: text for name, text in sections.items() if text},
                    "includes": sorted(self.includes), "uses": sorted(self.uses), "needs": grouped(self.needs)}
         self.includes |= saved[0]
@@ -374,8 +375,11 @@ class Writer(Control):
             new = False if (hoisted or static_fn) else owns(source.feature)
             passed = (core.feature.name in self.target.supplies or core.feature.callable == "apply"
                       or any(calls(each) for each in core.feature.parameters))
-            from_field = (not hoisted and not new and passed and source.feature.annotation("assignable") is not None
-                          and not any(isinstance(each, Local) and not each.boxed for each in source.values))
+            boxed_recv = (core.feature.annotation("assignable") is not None
+                          and any(isinstance(each, Local) and each.boxed for each in source.values))
+            from_field = (not hoisted and not new and (boxed_recv or (
+                passed and source.feature.annotation("assignable") is not None
+                and not any(isinstance(each, Local) and not each.boxed for each in source.values))))
             if stored and not new and source.feature.parameters:  # what takes nothing, like `null`, has no reference
                 text, precedence, operator = self.type(type.name, "retain", text), 1, ""
             elif not stored and (new or from_field):

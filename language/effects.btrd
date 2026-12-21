@@ -42,17 +42,32 @@ Effect allocArenaEffect();
 @core("@ui") @forbids(blocks)
 Effect uiEffect();
 
+/// One producer effect annotation on a declaration, member, or interface signature (`@blocking`, `@allocates`, `@arenaAllocates`).
+kind ProducedEffect;
+
 /// Declares that a function performs one or more kinds of blocking work.
 @core("@blocking(first[[, rest]] ...)") @effect(blocks)
-Effect blockingEffect(BlockingKind first, BlockingKind rest);
+ProducedEffect blockingEffect(BlockingKind first, BlockingKind rest);
 
 /// Declares that a function performs general heap allocation (such as `@native` allocators).
 @core("@allocates") @effect(allocates)
-Effect allocatesEffect();
+ProducedEffect allocatesEffect();
 
 /// Declares that a function performs arena/pool allocation.
 @core("@arenaAllocates") @effect(arena)
-Effect arenaAllocatesEffect();
+ProducedEffect arenaAllocatesEffect();
+
+/// Attaches a producer effect annotation to a top-level declaration.
+@core("effect declaration")
+Declaration producedDeclaration(ProducedEffect effect, Declaration declaration);
+
+/// Attaches a producer effect annotation to a class member or property.
+@core("effect member")
+Member producedMember(ProducedEffect effect, Member member);
+
+/// Attaches a producer effect annotation to an interface signature or property.
+@core("effect signature")
+Signature producedSignature(ProducedEffect effect, Signature signature);
 
 /// Attaches an effect or restriction annotation to a top-level declaration.
 @core("effect declaration")

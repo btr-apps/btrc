@@ -24,6 +24,11 @@ Type<Closure<R, P...>> functionType<R, P...>(Type<R> result, FunctionParameter<P
 Type<Closure<R, P...>> effectFunctionType<R, P...>(Effect first, Effect more, Type<R> result,
 	FunctionParameter<P> parameters);
 
+/// Rejects producer-effect annotations on a function type with `E0139`.
+@core("first more... Function<result(parameters, ...)>")
+Type<Closure<R, P...>> badEffectFunctionType<R, P...>(ProducedEffect first, Effect more, Type<R> result,
+	FunctionParameter<P> parameters);
+
 /// Widens a function with stricter effect guarantees to one with looser guarantees.
 @implicit(subtype)
 To widenFunction<From : closure, To : closure>(From value);

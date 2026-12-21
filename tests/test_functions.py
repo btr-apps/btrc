@@ -784,6 +784,128 @@ class JudgeRegressions(FunctionCase):
         self.assertEqual(res.diagnostics, [])
         self.assertEqual(ws_cm.output(res), ["7"])
 
+    def test_round2_judge_regressions(self):
+        # 1. private @inline method with closure and boxed param, plus nested boxed closure in constructor.
+        # 2. Scope-aware narrowing inside closures (while cur != null) and non-poisoning shadowing.
+        # 3. @blocking(io) / @allocates on declarations, methods, interfaces, properties returning Function<...>.
+        # 4. @noThrow mutating closure assigned to field of boxed RC local (`b.child = swap()`).
+        # 5. Block-lambda optional return mixing and conditional/vector optional closure widening.
+        before = (
+            self.NOTE
+            + "class PrivInline {\n"
+            "\tprivate @inline Function<i64(i64)> make(i64 k) {\n"
+            "\t\treturn (i64 x) => { k += x; return k; };\n"
+            "\t}\n"
+            "\tpublic i64 go() { var f = self.make(10); return f(5); }\n"
+            "}\n\n"
+            "class NestedCtor {\n"
+            "\tpublic Function<i64()> fn;\n"
+            "\tpublic NestedCtor(i64 a) {\n"
+            "\t\tself.fn = () => {\n"
+            "\t\t\tvar inner = (i64 b) => { return () => { b += 1; return a + b; }; };\n"
+            "\t\t\ta += 1;\n"
+            "\t\t\treturn inner(10)();\n"
+            "\t\t};\n"
+            "\t}\n"
+            "}\n\n"
+            "class Node {\n"
+            "\tpublic i64 val;\n"
+            "\tpublic Node? next;\n"
+            "\tpublic Node(i64 v, Node? n) { self.val = v; self.next = n; }\n"
+            "}\n\n"
+            "class Holder {\n"
+            "\tpublic Note? child = null;\n"
+            "\tpublic Holder() {}\n"
+            "}\n\n"
+            "@blocking(io) Function<i64()> makeLoader() { Console.print(i64(101)); return () => 102; }\n\n"
+            "@blocking(io) @realtime Function<i64()> loadCallback() { Console.print(i64(103)); return () => 104; }\n\n"
+            "@allocates Function<i64()> makeAlloc(i64 k) { return () => k + 1; }\n\n"
+            "interface ILoader { @blocking(io) Function<i64()> load(); }\n\n"
+            "class Loader implements ILoader {\n"
+            "\t@blocking(io) public Function<i64()> load() { Console.print(i64(105)); return () => 106; }\n"
+            "\t@blocking(io) public Function<i64()> prop { get => () => 107; }\n"
+            "}\n\n"
+            "i64? maybeSeven() { return i64(7); }\n\n"
+        )
+        self.prints(
+            ["15", "12", "1", "2", "9", "101", "102", "103", "104", "42", "105", "106", "107",
+             "-1", "-2", "-3", "2", "7", "0", "1", "2", "6", "6", "6", "6"],
+            "Console.print(PrivInline().go());",
+            "Console.print(NestedCtor(0).fn());",
+            # Narrowing inside a closure (`cur` mutated inside same closure) & shadowed `x` not poisoning outer `x`.
+            "var walk = (Node? head) => {\n"
+            "\tNode? cur = head;\n"
+            "\twhile (cur != null) { Console.print(cur.val); cur = cur.next; }\n"
+            "};",
+            "walk(Node(1, Node(2, null)));",
+            "Node? x = Node(9, null);",
+            "var shadow = () => { i64 x = 0; x = 1; return x; };",
+            "if (x != null) { Console.print(x.val); }",
+            # Producer effects on declarations returning Function<...>.
+            "Console.print(makeLoader()());",
+            "Console.print(loadCallback()());",
+            "Console.print(makeAlloc(41)());",
+            "ILoader il = Loader();",
+            "Console.print(il.load()());",
+            "Console.print(Loader().prop());",
+            # @noThrow mutating closure assigned to field of boxed RC local (`b.child = swap()`): zero UAF/double-free.
+            "{\n"
+            "\tHolder b = Holder();\n"
+            "\tb.child = Note(1);\n"
+            "\t@noThrow Function<Note()> swap = () => { b = Holder(); return Note(2); };\n"
+            "\tb.child = swap();\n"
+            "\tb.child = Note(3);\n"
+            "}",
+            # Block-lambda optional return mixing with deferred literals.
+            "i64? opt = maybeSeven();",
+            "var mix1 = (bool flag) => { if (flag) { return opt; } return 2; };",
+            "Console.print(mix1(false) || 0);",
+            "Console.print(mix1(true) || 0);",
+            "var mix2 = (i64 k) => { if (k == 0) { return i64(1); } if (k == 1) { return null; } return 2; };",
+            "Console.print(mix2(1) || 0);",
+            "Console.print(mix2(0) || 0);",
+            "Console.print(mix2(5) || 0);",
+            # Conditional and vector optional closure widening in both orders.
+            "bool yes = true;",
+            "var c1 = yes ? ((i64 v) => v + 1) : null;",
+            "var c2 = yes ? null : ((i64 v) => v + 1);",
+            "var c3 = false ? null : ((i64 v) => v + 1);",
+            "if (c1 != null) { Console.print(c1(5)); }",
+            "if (c3 != null) { Console.print(c3(5)); }",
+            "var v1 = [(i64 v) => v + 1, null];",
+            "var v2 = [null, (i64 v) => v + 1];",
+            "var f1 = v1[0]; if (f1 != null) { Console.print(f1(5)); }",
+            "var f2 = v2[1]; if (f2 != null) { Console.print(f2(5)); }",
+            before=before,
+            corpus="Gallery",
+        )
+        # Parenthesized `(b) = null;` inside a closure must still block narrowing -> E0119 (no SIGSEGV).
+        self.reports(
+            "Program.btrc:11:18: error E0119: this may have no value: put it in a variable, and check that with `!= null` first",
+            "Box? b = Box(7);",
+            "var clear = () => { (b) = null; };",
+            "if (b != null) {",
+            "\tclear();",
+            "\tConsole.print(b.x);",
+            "}",
+            before="class Box {\n\tpublic i64 x;\n\tpublic Box(i64 x) { self.x = x; }\n}\n\n",
+            corpus="Gallery",
+        )
+        # Nested closure mutating outer closure's optional must also block narrowing -> E0119.
+        self.reports(
+            "Program.btrc:12:19: error E0119: this may have no value: put it in a variable, and check that with `!= null` first",
+            "var outer = () => {",
+            "\tBox? b = Box(7);",
+            "\tvar clear = () => { b = null; };",
+            "\tif (b != null) {",
+            "\t\tclear();",
+            "\t\tConsole.print(b.x);",
+            "\t}",
+            "};",
+            before="class Box {\n\tpublic i64 x;\n\tpublic Box(i64 x) { self.x = x; }\n}\n\n",
+            corpus="Gallery",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

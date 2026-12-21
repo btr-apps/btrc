@@ -145,14 +145,15 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     r_type = core.closure["return_type"]
     saved = (writer.counts, writer.scopes, writer.statements, writer.loops, writer.return_type, writer.temporaries,
              writer.hoisted, writer.handlers, writer.preconditions, writer.postconditions, writer.pre_done,
-             writer.pending_locals, writer.defer_locals, writer.env_map, writer.boxed_active, writer.fn_params)
+             writer.pending_locals, writer.defer_locals, writer.env_map, writer.boxed_active, writer.fn_params,
+             writer.saved_emitted)
     saved_emitted = {loc: loc.emitted for loc in param_locals}
     for loc in param_locals:
         loc.emitted = ""
     writer.counts, writer.scopes, writer.statements = {}, [], [([], [])]
     writer.loops, writer.temporaries, writer.hoisted, writer.handlers = [(0, 0, False)], 0, set(), []
     writer.preconditions, writer.postconditions, writer.pre_done = [], [], False
-    writer.pending_locals, writer.defer_locals, writer.fn_params = [], False, []
+    writer.pending_locals, writer.defer_locals, writer.fn_params, writer.saved_emitted = [], False, [], {}
     writer.return_type = None if writer.types[r_type].void else r_type
     writer.env_map = {cap: fill_cell(writer, cap.type, "envRead", register=False, name=f"c{sep}{i}")
                       for i, cap in enumerate(captures)}
@@ -178,7 +179,8 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
             loc.emitted = old
         (writer.counts, writer.scopes, writer.statements, writer.loops, writer.return_type, writer.temporaries,
          writer.hoisted, writer.handlers, writer.preconditions, writer.postconditions, writer.pre_done,
-         writer.pending_locals, writer.defer_locals, writer.env_map, writer.boxed_active, writer.fn_params) = saved
+         writer.pending_locals, writer.defer_locals, writer.env_map, writer.boxed_active, writer.fn_params,
+         writer.saved_emitted) = saved
     if not captures:
         static_def = emit.named["staticDef"].fill(
             lambda s: fill_lambda_slot(writer, core, s, env, param_texts, body_lines, {}))

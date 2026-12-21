@@ -136,6 +136,11 @@ class Grammar:
                 raise LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it")
         self.type_first = [any(f.precedence is not None and f.order and f.parameters[f.order[0]].takes == "TypeName"
                                for f in ovs) for ovs in self.patterns]
+        prod_kinds = {k for k in language.effect_kinds if not any(f.forbids for f in language.features if f.kind == k)}
+        if prod_kinds:
+            for state in self.prefix.values():
+                if any(w[0] == CODE and w[1] in prod_kinds for w, _ in state.parameters):
+                    state.parameters.sort(key=lambda e: 0 if e[0][0] == CODE and e[0][1] in prod_kinds else 1)
         self.add_guards()
 
     def add_guards(self) -> None:
