@@ -376,6 +376,16 @@ class Effects(Case):
         ws_main.write("Program.btrc", "@ui\n@blocking(io)\nvoid main() {}\n")
         self.assertEqual(ws_main.build().diagnostics, [
             "Program.btrc:1:1: error E0136: effect 'blocks:io' conflicts with restriction 'blocks' on 'main'"])
+        # 7. Transitive effects in default arguments of @forbids declarations are caught.
+        self.reports(
+            "Program.btrc:2:25: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > ArithmeticError.divideSigned",
+            "Console.print(bad());",
+            before="@noThrow\ni64 bad(i64 x = i64(10) / i64(0)) { return x; }\n\n", corpus="Gallery")
+        self.reports(
+            "Program.btrc:3:19: error E0136: 'badUi' forbids 'blocks', reached 'blocks:io' via badUi > doIo > string.printLine",
+            "Console.print(badUi());",
+            before='i64 doIo() { Console.print("hi"); return 1; }\n@ui\ni64 badUi(i64 x = doIo()) { return x; }\n\n',
+            corpus="Gallery")
 
 
 if __name__ == "__main__":

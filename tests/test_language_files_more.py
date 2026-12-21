@@ -428,6 +428,7 @@ class LanguageFilesMore(Case):
             '\n@core("after (cond) d") @contract(postcondition)\n'
             'Declaration afterDecl<R>(bool cond, @result Variable<R> ans, Declaration d);\n'
             '\n@core("repeat (guard) body")\nStatement customLoop(bool guard, @loop Block body);\n'
+            '\n@core("must type;")\nStatement mustSub<T : object>(@subtype(Error) Type<T> type);\n'
         )
         custom_c = (
             '\n@emit("(void)0;")\ncore doCustomFail;\n'
@@ -439,10 +440,15 @@ class LanguageFilesMore(Case):
             '\n@emit("while ({guard}) {body}",'
             ' hoisted = "for (;;) {{\\n\\t{guard.before:\\n}\\n\\tbool g__{n} = {guard};\\n\\t{guard.after:\\n}\\n\\tif (!g__{n}) break;\\n\\t{body}\\n}}")\n'
             '@include("stdbool.h")\ncore customLoop;\n'
+            '\n@emit("(void)0;")\ncore mustSub;\n'
         )
         self.prints(["7", "3"], "Console.print(ok(7));", "i64 n = 0; repeat (step(n) < 3) { n++; } Console.print(n);",
+                    "must ArithmeticError;",
                     before="i64 step(i64 v) { return v; }\ncheck (x > 0)\nafter (ans == x)\n@pure\ni64 ok(i64 x) {\n\treturn x;\n}\n\n",
-                    language=custom, target=custom_c)
+                    language=custom, target=custom_c, corpus="Gallery")
+        ws_sub = self.language(custom, custom_c, corpus="Gallery")
+        ws_sub.main("must string;")
+        self.assertEqual(ws_sub.build().diagnostics, ["Program.btrc:2:7: error E0103: expected Error, found string"])
         ws = self.language(custom, custom_c)
         ws.main("bad();", before="@pure\nvoid bad() {\n\tfails;\n}\n\n")
         self.assertEqual(ws.build().diagnostics,

@@ -16,13 +16,8 @@ from .inference import Core
 from .symbol_table import CheckError, TypeParameter, Word
 
 
-def forbids_effect(forbids: Iterable[str], effect: str) -> bool:
-    """Whether any forbidden family in `forbids` covers `effect` (exact match or `family:detail`)."""
-    return any(effect == family or effect.startswith(family + ":") for family in forbids)
-
-
 def matching_forbid(forbids: Iterable[str], effect: str) -> str | None:
-    """The first forbidden family covering `effect`, or None."""
+    """The first forbidden family covering `effect` (exact match or `family:detail`), or None."""
     return next((family for family in forbids if effect == family or effect.startswith(family + ":")), None)
 
 
@@ -46,10 +41,9 @@ def check_contracts(checker, body_raw: tuple | None) -> None:
         checker.late(contract_core, cond_index)
         checker.preconditions.append(contract_core.values[cond_index])
         checker.narrowed |= checker.facts(contract_core.values[cond_index], True)
-    if body_raw is None:
-        checker.contracts.extend(posts)
-        return
-    if not posts:
+    if body_raw is None or not posts:
+        if body_raw is None:
+            checker.contracts.extend(posts)
         return
     saved_narrowed = checker.narrowed
     checker.narrowed = checker.unassigned(saved_narrowed, *body_raw)
@@ -143,6 +137,9 @@ def summarize(checker, declaration: Core) -> dict:
                     ("vcalls", [[v[0], v[1], v[3]] for v in d_vcalls])) if v}
                 if sub:
                     defaults[(fn_d["name"], fn_d["n"], int(idx_w.text))] = sub
+                    if enforced:
+                        edge = (checker.table.module, f"{fn_d['name']}#default#{idx_w.text}", fn_d["n"], False)
+                        into_calls.setdefault(edge, origin(val_node.word))
                 return
             if feat.handles is not None:
                 eff_name, g_idx, h_idx, c_idx = feat.handles
@@ -232,7 +229,7 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str) -> list[tuple[str
                 if cur != start:
                     for item in cur_info.get("direct", ()):
                         eff = item[0] if cur_tok else item
-                        if forbids_effect((forbid,), eff):
+                        if matching_forbid((forbid,), eff) is not None:
                             hit = (first_tok or 0,
                                    f"'{lbl}' forbids '{forbid}', reached '{eff}' via {' > '.join(chain)}")
                             break
@@ -250,8 +247,9 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str) -> list[tuple[str
                         nxt = nxt if (nxt in nodes or not ctypes) else (cm, cl, cn)
                         if nxt not in visited:
                             visited.add(nxt)
+                            step = cl.split("#default#")[0]
                             at = first_tok if first_tok is not None else tok
-                            queue.append((nxt, [*chain, cl.split("#default#")[0]], at))
+                            queue.append((nxt, chain if step == chain[-1] else [*chain, step], at))
             if hit is not None:
                 found.append((path, lbl, n, hit[0], "E0136", hit[1]))
     return found
