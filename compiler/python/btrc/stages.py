@@ -342,6 +342,7 @@ class Stages(Run):
                          **{name: type[name] for name in ("categories", "reference_counted", "feature", "abstract")},
                          **{name: type[name] for name in ("underlying", "variants", "spare", "traced") if name in type},
                          **({"private_rc": priv_rc} if priv_rc else {}),
+                         **({"native": True} if table["native"][table["owner"][path]] else {}),
                          "extends": full(visible, type["extends"], generic),
                          "implements": [full(visible, each, generic) for each in type["implements"]],
                          "constructors": [{**qualified(module, visible, each, named), "package": package}

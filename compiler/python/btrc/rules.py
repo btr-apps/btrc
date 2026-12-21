@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from . import effects, ownership
+from .intervals import check_range_override, const_int
 from .flow_analysis import analyze_captures, ends, every
 from .inference import Core
 from .loader import TYPE, VALUE
@@ -158,29 +159,6 @@ def constant(core: Core, code: str = "E0118", message: str = "") -> None:
         for each in value if isinstance(value, list) else [value]:
             if isinstance(each, Core):
                 constant(each, code, msg)
-
-
-def const_int(checker: Checker, core: Core) -> int | None:
-    """Compile-time integer value of a branch constant (literal, character, lossless widening,
-    same-type coercion, or literal module constant), or None if not statically foldable."""
-    while (core.feature.annotation("implicit") is not None and len(core.values) == 1
-           and isinstance(core.values[0], Core)):
-        if "lossless" not in core.feature.annotation("implicit").words():
-            return None
-        core = core.values[0]
-    if ([p.takes for p in core.feature.parameters] == ["TypeName", "value"]
-            and isinstance(core.values[1], Core) and core.values[1].type == core.type):
-        return const_int(checker, core.values[1])
-    if len(core.feature.parameters) == 1:
-        p, v = core.feature.parameters[0], core.values[0]
-        if p.takes == "Number" and core.type and checker.types[core.type].mantissa is None:
-            val = int(v.text)
-            return -val if p.has("negative") else val
-        if p.takes == "Character":
-            return int(v.text)
-    if len(core.values) == 1 and isinstance(core.values[0], Local) and core.values[0].module is not None:
-        return core.values[0].const_value
-    return None
 
 
 def check_exhaustive(checker: Checker, body) -> None:
@@ -328,6 +306,7 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
         effects.check_override(word, own.get("forbids", ()), own.get("effects", ()),
                                replaced.get("forbids", ()), replaced.get("effects", ()), inherited.word)
         ownership.check_override(checker.language, word, own, replaced, inherited.word)
+        check_range_override(word, own, replaced, inherited.word)
 
 
 def set_virtual(node: Core, word: Word, place: Callable[[Parameter], int]) -> None:
@@ -459,6 +438,7 @@ def inherits(checker: Checker, core: Core) -> None:
                 effects.check_override(w, used[1].get("forbids", ()), used[1].get("effects", ()),
                                        function.get("forbids", ()), function.get("effects", ()), declaring.word)
                 ownership.check_override(checker.language, w, used[1], function, declaring.word)
+                check_range_override(w, used[1], function, declaring.word)
             if slot is not None:
                 slots.append(Core(slot, [used[1]], name))
                 slots[-1].types, slots[-1].generics = dict(used[0].arguments), used[1]["generics"]
