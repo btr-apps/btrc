@@ -245,7 +245,11 @@ def summarize(checker, declaration: Core) -> dict:
                                 raise CheckError(item.word, "E0136",
                                                  f"'{val['name']}' can't guarantee avoiding '{forbid}'")
                     else:
-                        edge = (val["module"], val.get("declared_in", val["name"]), val["n"], False)
+                        c_types = tuple(item.resolve(g)[1] for g in val.get("generics", ()))
+                        concrete = c_types and all(
+                            t in checker.types and not isinstance(checker.types[t], TypeParameter) for t in c_types)
+                        edge = (val["module"], val.get("declared_in", val["name"]), val["n"], False,
+                                *(c_types if concrete else ()))
                         inners.append([ref_forbids, [[*edge, origin(item.word)]]])
             if feat.callable not in ("reference", "bound"):
                 for param, val in zip(feat.parameters, item.values):

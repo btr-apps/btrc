@@ -681,10 +681,10 @@ class LanguageFilesMore(Case):
             target='\n@emit("{member}")\ncore consumesMember;\n@emit("{parameter}")\ncore consumesParam;\n',
             corpus="Gallery",
         )
-        ws_cl.main("var f = F();", before="class F { public F() {} consumes public void end() {} }\n")
+        ws_cl.main("bad(i64(1));", before="void bad(consumes i64 x) {}\n")
         cl_res = ws_cl.build()
         self.assertIsNone(cl_res.executable)
-        self.assertTrue(any("error E0141:" in d for d in cl_res.diagnostics), cl_res.diagnostics)
+        self.assertTrue(any("error E0141:" in d and "'consumes'" in d for d in cl_res.diagnostics), cl_res.diagnostics)
         # Standalone custom language proving @bounds(min, lt) + pure dead-branch replacement without btrc names.
         tmp = tempfile.TemporaryDirectory(prefix="btrc-mini-bnd-")
         self.addCleanup(tmp.cleanup)

@@ -83,9 +83,9 @@ class Writer(Control):
         self.raw_cell = False  # True when reading a boxed local's raw cell pointer for capture passing
         self.fn_params: list[Local] = []  # parameters of the enclosing function/constructor for entry boxing
         self.saved_emitted: dict[Local, str] = {}  # original parameter emitted names before entry boxing
-        self.fn_enter: list[str] = []  # effect entry hooks (e.g. @realtime depth enter) for current body
+        self.fn_hooks: list[tuple] = []  # lazy effect wrapper `(val, emit)` hooks for current body
         self.fn_leave: list[str] = []  # effect exit hooks (e.g. @realtime depth leave) for current body
-        self.fn_entered = False  # True once `fn_enter` has been emitted for the current body
+        self.fn_entered = False  # True once `fn_hooks` have been emitted for the current body
         self.in_inline = False  # True while emitting an `@inline` helper body
         self.in_weak = False  # True while emitting a direct weak field/assignment initializer
         self.skip_weak_id = 0  # id of the weak lvalue Core currently being emitted without weakLoad
@@ -108,7 +108,7 @@ class Writer(Control):
         sections = {}
         for name in self.target.sections:
             self.counts.clear()
-            self.fn_enter.clear()
+            self.fn_hooks.clear()
             self.fn_leave.clear()
             sections[name] = closure_emit.prepend_closures(self, self.named(core, name))
         forward = {"sections": {name: text for name, text in sections.items() if text},

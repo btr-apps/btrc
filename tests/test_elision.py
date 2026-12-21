@@ -360,6 +360,77 @@ class Elision(Case):
             @proven(nonzero => wrongFast) public static i64 div(i64 a, i64 b) { return a; }
         }
         """)
+        # switch break exits, impure dead branches, bodyless @range, and @inline @realtime RC hooks.
+        self.reports_code("E0136", before="""
+        @realtime i64 switchBreakDivZero(i64 k) {
+            i64 d = 2;
+            switch (k) { case 0: d = 0; break; default: }
+            return 100 / d;
+        }
+        """)
+        self.reports_code("E0136", before="""
+        @realtime i64 switchCondBreak(i64 k, bool flag) {
+            i64 d = 2;
+            switch (k) { case 0: if (flag) { d = 0; break; } default: }
+            return 100 / d;
+        }
+        """)
+        self.reports_code("E0142", before="""
+        @noThrow i64 needPos(@range(min = 1) i64 d) { return d; }
+        i64 bad(i64 k, bool flag) {
+            i64 d = 2;
+            switch (k) { case 0: if (flag) { d = 0; break; } return 1; default: return 2; }
+            return needPos(d);
+        }
+        """)
+        self.reports_code("E0142", before="interface IBad { void f(@range(min = 10, max = 5) i64 x); }")
+        extra_before = """
+        @range(min = 0) @noThrow i64 getLen() { return 0; }
+        @noThrow i64 impureDeadBoth() {
+            if (getLen() >= 0) { return 1; } else { return 2; }
+        }
+        @noThrow i64 impureDeadSingle() {
+            if (getLen() < 0) { return -1; }
+            return 0;
+        }
+        @noThrow i64 switchBreakBranch(i64 tag) {
+            i64 d = 2;
+            switch (tag) { case 0: d = 0; break; default: d = 3; }
+            if (d == 0) { return 999; }
+            return d;
+        }
+        class Node { public Node? next = null; public Node() {} }
+        class SubNode extends Node { public SubNode() { super(); } }
+        enum Box { Hold(Node n), Empty }
+        class WeakBox {
+            @weak public Node? wref = null;
+            public WeakBox() {}
+            @inline @realtime public i64 weakRead() { return self.wref != null ? 1 : 0; }
+        }
+        @inline @realtime bool hasNext(Box b) {
+            switch (b) { case Box.Hold(n): return n.next != null; case Box.Empty: return false; }
+        }
+        @inline @realtime i64 castCheck(Node n) { return (n as SubNode?) != null ? 1 : 0; }
+        """
+        ws2 = self.prints(
+            ["1", "0", "999", "0", "false", "1"],
+            'Console.print(f"{impureDeadBoth()}");',
+            'Console.print(f"{impureDeadSingle()}");',
+            'Console.print(f"{switchBreakBranch(0)}");',
+            "var wb = WeakBox();",
+            'Console.print(f"{wb.weakRead()}");',
+            "var nd = SubNode();",
+            'Console.print(f"{hasNext(Box.Hold(nd))}");',
+            'Console.print(f"{castCheck(nd)}");',
+            before=extra_before,
+        )
+        c2 = ws2.c("Gallery.Program")
+        for fn_n in ("Gallery__Program__WeakBox__weakRead__direct__",
+                     "Gallery__Program__hasNext",
+                     "Gallery__Program__castCheck"):
+            m = re.search(rf"{fn_n}\([^)]*\) \{{.*?\n\}}\n", c2, re.S)
+            self.assertIsNotNone(m, f"missing {fn_n}")
+            self.assertIn("btrc__rt_enter__", m.group(0))
 
 
 if __name__ == "__main__":

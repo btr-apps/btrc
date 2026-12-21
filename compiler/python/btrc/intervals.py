@@ -163,7 +163,7 @@ def may_mutate_props(node: Core, checker, orig_proven=()) -> bool:
         return False
     proven = orig_proven or fn.get("proven", ())
     if trusted and any(p[0] == "index" for p in proven):
-        res_t = checker.types.get(fn.get("result"))
+        res_t = checker.types.get(node.type)
         is_read = len(fn.get("parameters", ())) == 1 and res_t is not None and not res_t.void
         has_rc_arg = any(isinstance(a, Core) and a.type and checker.types[a.type].reference_counted for a in args)
         if is_read or not has_rc_arg:

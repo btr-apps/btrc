@@ -147,7 +147,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     saved = (writer.counts, writer.scopes, writer.statements, writer.loops, writer.return_type, writer.temporaries,
              writer.hoisted, writer.handlers, writer.preconditions, writer.postconditions, writer.pre_done,
              writer.pending_locals, writer.defer_locals, writer.env_map, writer.boxed_active, writer.fn_params,
-             writer.saved_emitted, writer.fn_enter, writer.fn_leave)
+             writer.saved_emitted, writer.fn_hooks, writer.fn_leave, writer.fn_entered)
     saved_emitted = {loc: loc.emitted for loc in param_locals}
     for loc in param_locals:
         loc.emitted = ""
@@ -155,15 +155,17 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     writer.loops, writer.temporaries, writer.hoisted, writer.handlers = [(0, 0, False)], 0, set(), []
     writer.preconditions, writer.postconditions, writer.pre_done = [], [], False
     writer.pending_locals, writer.defer_locals, writer.fn_params, writer.saved_emitted = [], False, [], {}
-    writer.fn_enter, writer.fn_leave = [], []
+    writer.fn_hooks, writer.fn_leave, writer.fn_entered = [], [], False
+    c_enter: list[str] = []
     if c_forbids := core.closure.get("forbids"):
         for ef in writer.target.language.features:
             if ef.forbids and ef.kind in writer.target.language.effect_kinds and frozenset(ef.forbids) <= c_forbids:
                 e_emit = writer.target.emits[ef.name][-1]
                 if "enter" in e_emit.named and "leave" in e_emit.named:
                     writer.includes.update(e_emit.includes)
-                    writer.fn_enter.append(e_emit.named["enter"].fill(lambda s: writer.helper(s.named)))
+                    c_enter.append(e_emit.named["enter"].fill(lambda s: writer.helper(s.named)))
                     writer.fn_leave.append(e_emit.named["leave"].fill(lambda s: writer.helper(s.named)))
+    writer.fn_entered = bool(c_enter)
     writer.return_type = None if writer.types[r_type].void else r_type
     writer.env_map = {cap: fill_cell(writer, cap.type, "envRead", register=False, name=f"c{sep}{i}")
                       for i, cap in enumerate(captures)}
@@ -172,7 +174,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
         param_texts = [writer.emit(p)[0] for p in param_cores]
         writer.scopes = [[]]
         stmts = body_core.values[0]
-        body_lines = list(box_params(writer, param_locals)) + list(writer.fn_enter)
+        body_lines = list(box_params(writer, param_locals)) + c_enter
         for stmt in stmts:
             writer.statements.append(([], []))
             line = writer.emit(stmt)[0]
@@ -191,7 +193,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
         (writer.counts, writer.scopes, writer.statements, writer.loops, writer.return_type, writer.temporaries,
          writer.hoisted, writer.handlers, writer.preconditions, writer.postconditions, writer.pre_done,
          writer.pending_locals, writer.defer_locals, writer.env_map, writer.boxed_active, writer.fn_params,
-         writer.saved_emitted, writer.fn_enter, writer.fn_leave) = saved
+         writer.saved_emitted, writer.fn_hooks, writer.fn_leave, writer.fn_entered) = saved
     if not captures:
         static_def = emit.named["staticDef"].fill(
             lambda s: fill_lambda_slot(writer, core, s, env, param_texts, body_lines, {}))

@@ -79,18 +79,34 @@ def private_rc(language, shape_raw: dict, qualify) -> list[str]:
 
 
 def body_may_release(types: Types, borrowed: frozenset[Local], body) -> bool:
-    """Whether `body` can execute a reference release (so `@inline` effect hooks must stay)."""
-    for node in every(body):
+    """Conservatively detects whether `body` may execute any reference release (or RC temporary)."""
+    nodes = every(body)
+    safe_ids: set[int] = set()
+    for node in nodes:
         feat = node.feature
-        if feat.callable == "apply":
-            return True
-        if feat.assigns and (lhs := node.values[feat.assigns[0][0]]):
-            ty = lhs.type if isinstance(lhs, (Core, Local)) else None
-            if (isinstance(lhs, Local) and lhs not in borrowed and (
-                    lhs.weak or lhs.boxed or (ty and types[ty].reference_counted))) or (
-                    isinstance(lhs, Core) and ty and types[ty].reference_counted):
-                return True
+        if any(p.takes == "Field" and p.has("memberOf") for p in feat.parameters) and (
+                not node.type or not types[node.type].reference_counted):
+            for p, v in zip(feat.parameters, node.values):
+                if p.takes == "value" and isinstance(v, Core) and any(
+                        pp.takes == "Field" and pp.has("memberOf") for pp in v.feature.parameters):
+                    safe_ids.add(id(v))
         for p, v in zip(feat.parameters, node.values):
+            if p.has("result") and isinstance(v, Core):
+                safe_ids.add(id(v))
+    for node in nodes:
+        feat = node.feature
+        if feat.callable == "apply" or is_weak_expr(types, node):
+            return True
+        if feat.assigns or feat.setter_for is not None:
+            for p_i, _ in (feat.assigns or ((0, 0),)):
+                lhs = node.values[p_i] if p_i < len(node.values) else None
+                ty = lhs.type if isinstance(lhs, (Core, Local)) else None
+                if ty and ty in types and types[ty].reference_counted:
+                    return True
+        for p, v in zip(feat.parameters, node.values):
+            if p.has("declares") and isinstance(v, Local) and v not in borrowed and (
+                    v.weak or v.boxed or (v.type in types and types[v.type].reference_counted)):
+                return True
             if p.takes == "Function" and not p.has("declares") and isinstance(v, dict):
                 if "names" not in v:
                     return True
@@ -98,6 +114,11 @@ def body_may_release(types: Types, borrowed: frozenset[Local], body) -> bool:
                         isinstance(t, str) and t in types and types[t].reference_counted
                         for t in node.types.values()):
                     return True
+                if node.type and types[node.type].reference_counted and id(node) not in safe_ids:
+                    return True
+        if (feat.kind == VALUE and node.type and types[node.type].reference_counted
+                and variable(node) is None and id(node) not in safe_ids):
+            return True
     return False
 
 

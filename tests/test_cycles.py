@@ -343,6 +343,38 @@ class Revive {
         c_code = workspace.c("Gallery.Program", instances=False)
         self.assertIn("Gallery__Program__SecretSub__visit__", c_code)
 
+    def test_cascading_realtime_deferred_roots_and_threshold_256_self_cycle(self):
+        before = """
+class Node {
+    public i64 id;
+    public Node? next = null;
+    public Node(i64 id) { self.id = id; }
+    ~Node() { if (self.id >= 900) { Console.print(self.id); } }
+}
+class Holder {
+    public Node? a = null;
+    public Holder(Node? a) { self.a = a; }
+}
+@realtime void clearInRt(Holder h) { h.a = null; }
+"""
+        self.prints(
+            ["901", "902", "cascade_ok", "999", "thresh_ok"],
+            # Cascading deferred free: a (root 0, 16U) owns b (root 1, 8U) -> no UAF.
+            "var h = Holder(null);",
+            "{ var a = Node(901); h.a = a; }",
+            "{ var b = Node(902); var r = h.a; if (r != null) { r.next = b; } }",
+            "clearInRt(h);",
+            "Runtime.collectCycles();",
+            'Console.print("cascade_ok");',
+            # 255 live roots + self-cycle hitting threshold 256 collects self-cycle (never leaks).
+            "Vector<Node> keep = Vector<Node>(260);",
+            "for (i64 i = 0; i < 255; i += 1) { var n = Node(i); keep.push(n); }",
+            "{ var s = Node(999); s.next = s; }",
+            "Runtime.collectCycles();",
+            'Console.print("thresh_ok");',
+            before=before,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

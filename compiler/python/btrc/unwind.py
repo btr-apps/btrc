@@ -388,32 +388,32 @@ class Control:
         return self.type(local.type, "release", self.local(local))
 
     def queue_effect_hooks(self, core: Core) -> None:
-        """Queues `enter`/`leave` hooks from effect wrappers (such as `@realtime`) on a declaration."""
+        """Queues `(val, emit)` effect wrappers (such as `@realtime`) lazily for body emission."""
         if core.values is None:
             return
         effect_kinds = self.target.language.effect_kinds
         for param, val in zip(core.feature.parameters, core.values):
             if param.kind in effect_kinds and isinstance(val, Core):
                 e_emit = self.target.emit(val, self.types)
-                if "enter" in e_emit.named and "leave" in e_emit.named:
-                    self.includes.update(e_emit.includes)
-                    enter_s = e_emit.named["enter"].fill(lambda s: self.slot(val, s)[0])
-                    leave_s = e_emit.named["leave"].fill(lambda s: self.slot(val, s)[0])
-                    if enter_s and enter_s not in self.fn_enter:
-                        self.fn_enter.append(enter_s)
-                    if leave_s and leave_s not in self.fn_leave:
-                        self.fn_leave.append(leave_s)
+                if "enter" in e_emit.named and "leave" in e_emit.named and (val, e_emit) not in self.fn_hooks:
+                    self.fn_hooks.append((val, e_emit))
 
     def enter_body_hooks(self, body, texts: list[str]) -> tuple[bool, list[str]]:
         """Emits queued effect entry hooks when needed, returning saved `(fn_entered, fn_leave)` state."""
         saved = (self.fn_entered, list(self.fn_leave))
-        active = bool(self.fn_enter and (not self.in_inline or ownership.body_may_release(
+        active = bool(self.fn_hooks and (not self.in_inline or ownership.body_may_release(
             self.types, self.borrowed_locals, body)))
         self.fn_entered = active
+        self.fn_leave.clear()
         if active:
-            texts += self.fn_enter
-        else:
-            self.fn_leave.clear()
+            for val, e_emit in self.fn_hooks:
+                self.includes.update(e_emit.includes)
+                enter_s = e_emit.named["enter"].fill(lambda s, v=val: self.slot(v, s)[0])
+                leave_s = e_emit.named["leave"].fill(lambda s, v=val: self.slot(v, s)[0])
+                if enter_s and enter_s not in texts:
+                    texts.append(enter_s)
+                if leave_s and leave_s not in self.fn_leave:
+                    self.fn_leave.append(leave_s)
         return saved
 
     def visit_slot(self, core: Core) -> str:
