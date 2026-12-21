@@ -14,6 +14,7 @@ the way real code does. The workload's size is an input, never a constant here.
 
 import argparse
 import os
+import shutil
 import statistics
 import sys
 import tempfile
@@ -48,27 +49,70 @@ def write_package(root: Path, modules: int, functions: int) -> Path:
     return package
 
 
+def write_realistic_package(root: Path, modules: int, functions: int) -> Path:
+    """A realistic workload with prelude types (string, Vector, Map), interfaces, generic classes,
+    properties, operators, @inline accessors, and private helpers across modules."""
+    shutil.copytree(ROOT / "tests" / "corpus" / "Core", root / "Core")
+    package = root / "Realistic"
+    package.mkdir(parents=True)
+    (package / "package.btrd").write_text('package Realistic;\n@path("../Core")\ndependency Library.Core;\n')
+    for module in range(modules):
+        lines = [f"import Realistic.Module{module - 1};", ""] if module else []
+        lines += [
+            f"public interface IStep{module} {{", "\ti64 score { get; }", "\ti64 compute(i64 x);", "}", "",
+            f"public class Box{module}<T> implements IStep{module} {{",
+            "\tprivate T item;", "\tprivate i64 bias = 1;",
+            f"\tpublic Box{module}(T item) {{ self.item = item; }}",
+            "\t@inline public T value { get => self.item; }",
+            "\tprivate i64 hidden(i64 x) { return x + self.bias; }",
+            "\tpublic i64 score { get => self.bias; }",
+            "\tpublic i64 compute(i64 x) { return self.hidden(x) + 1; }",
+            f"\tpublic i64 operator +(Box{module}<T> other) {{ return self.score + other.score; }}",
+            "}", "",
+        ]
+        for fn in range(functions):
+            call = f"m{module}f{fn - 1}(x)" if fn else (f"m{module - 1}f{functions - 1}(x)" if module else "x")
+            lines += [f"public i64 m{module}f{fn}(i64 x = 1) {{",
+                      f"\tBox{module}<i64> b = Box{module}<i64>(x);",
+                      f"\tIStep{module} step = b;",
+                      f"\tVector<i64> xs = [b.value, {fn}];",
+                      f"\treturn step.compute(xs[0] + xs.length) + step.score + (b + b) + {call};", "}", ""]
+        if module == modules - 1:
+            lines += ["void main() {",
+                      f'\tMap<string, i64> totals = {{"a": m{module}f{functions - 1}(1)}};',
+                      f'\tstring label = f"done={{totals["a"] || 0}}";',
+                      "\tConsole.print(label);", "}", ""]
+        (package / f"Module{module}.btrc").write_text("\n".join(lines))
+    return package
+
+
 def timed(package: Path, store: Path, jobs: int):
     result = build(package, store, jobs=jobs)
     assert not result.diagnostics, result.diagnostics[:3]
     return result
 
 
-def measure(modules: int, functions: int, jobs: int, repeat: int) -> dict[str, list]:
+def measure(modules: int, functions: int, jobs: int, repeat: int, realistic: bool = False) -> dict[str, list]:
     """Builds the workload `repeat` times, each from nothing: a first build, a build that changes
-    nothing, and a build after one function body changes."""
-    runs = {"cold": [], "no-op": [], "body edit": []}
+    nothing, and a build after one function body changes (plus a private helper edit when realistic)."""
+    runs = {"cold": [], "no-op": [], "body edit": [], **({"priv edit": []} if realistic else {})}
     for _ in range(repeat):
         with tempfile.TemporaryDirectory(prefix="btrc-bench-") as directory:
-            package = write_package(Path(directory), modules, functions)
+            package = (write_realistic_package if realistic else write_package)(Path(directory), modules, functions)
             store = Path(directory) / "store"
             runs["cold"].append(timed(package, store, jobs))
             runs["no-op"].append(timed(package, store, jobs))
             path = package / "Module0.btrc"
             text = path.read_text()
-            assert "i * 0" in text
-            path.write_text(text.replace("i * 0", "i * 7", 1))
+            old, new = ("b.value, 0", "b.value, 7") if realistic else ("i * 0", "i * 7")
+            assert old in text
+            path.write_text(text.replace(old, new, 1))
             runs["body edit"].append(timed(package, store, jobs))
+            if realistic:
+                text = path.read_text()
+                assert "x + self.bias;" in text
+                path.write_text(text.replace("x + self.bias;", "x + self.bias + 2;", 1))
+                runs["priv edit"].append(timed(package, store, jobs))
     return runs
 
 
@@ -110,13 +154,14 @@ def main() -> None:
     parser.add_argument("--functions", type=int, help="functions per module")
     parser.add_argument("--jobs", type=int, nargs="+")
     parser.add_argument("--repeat", type=int, help="builds of each kind: 3, or 5 with --limits")
+    parser.add_argument("--realistic", action="store_true", help="include prelude, classes, generics, properties, ops")
     options = parser.parse_args()
     if options.limits:
         sys.exit(1 if limits(options.repeat or 5) else 0)
     if not (options.modules and options.functions and options.jobs):
         parser.error("give --modules, --functions and --jobs, or --limits")
     for jobs in options.jobs:
-        runs = measure(options.modules, options.functions, jobs, options.repeat or 3)
+        runs = measure(options.modules, options.functions, jobs, options.repeat or 3, options.realistic)
         for name, results in runs.items():
             print(f"jobs={jobs:<3} {name:<9} {milliseconds(results):8.1f} ms  "
                   f"{len(results[0].ran()):5} ran  {results[0].in_workers:5} in workers")

@@ -234,6 +234,73 @@ class LanguageFilesMore(Case):
             with self.subTest(expected):
                 self.refused(expected, added)
 
+    def test_a_second_target_generates_code_without_touching_python(self):
+        # A tiny non-C language and target using a different separator `_`, different file sections,
+        # and non-C syntax runs end-to-end through loader, parser, type checker, lowering and Writer.
+        import json
+        from btrc import jobs
+
+        workspace = self.workspace("Hello")
+        lang_dir = workspace.root / "tiny_lang"
+        lang_dir.mkdir()
+        (lang_dir / "tiny.btrd").write_text(
+            '@files(Decl)\nlanguage tiny;\nkind Decl;\nkind Param;\nkind Stmt;\n'
+            '@is(value, number, integer, signed) @range(-2147483648, 2147483647)\ntype num;\n'
+            '@void\ntype unit;\n'
+            '@core("name")\nType<T> typeName<T>(TypeName<T> name);\n'
+            '@core("type name")\nParam param<T>(Type<T> type, @declares Variable<T> name);\n'
+            '@core("fn name(params, ...) -> result { body ... }")\n'
+            'Decl func<R>(@declares Function<R> name, Param params, Type<R> result, @body Stmt body);\n'
+            '@core("return value;") @ends\nStmt ret<R>(@result R value);\n'
+            '@core("digits")\nT numLit<T : number>(Number<T> digits);\n'
+            '@core("name") @assignable\nT readVar<T>(Variable<T> name);\n'
+            '@core("(a)")\nT group<T>(T a);\n'
+            '@core("a + b", precedence = 12)\nT add<T : number>(T a, T b);\n'
+            '@core("a * b", precedence = 13)\nT mul<T : number>(T a, T b);\n'
+            '@shorthand("twice a", precedence = 14)\nT twice<T : number>(T a) {\n\ta + a\n}\n'
+            '@generated(temporary)\nT hold<T, V>(Variable<V> name, V value, T result);\n'
+        )
+        (lang_dir / "ir.btrd").write_text(
+            '@reserved("fn", "let")\n@separator("_")\n@probe("")\n'
+            '@binary("*", precedence = 2, family = "mul")\n'
+            '@binary("+", precedence = 3, family = "add")\n'
+            '@file("-- {module}\\n{protos:\\n}\\n\\n{definitions:\\n\\n}\\n", extension = "ir")\n'
+            '@header("use {name}")\n'
+            'target ir;\n'
+            '@emit("int32")\ntype num;\n'
+            '@emit("unit")\ntype unit;\n'
+            '@emit("{name}: {type}")\ncore param;\n'
+            '@emit("fn {name}({params:, }) -> {result} {{\\n\\t{body:\\n}\\n}}",\n'
+            '\tprotos = "declare {name}({params:, }) -> {result}")\ncore func;\n'
+            '@emit("ret {value}")\ncore ret;\n'
+            '@emit("{digits}")\ncore numLit;\n'
+            '@emit("{name}")\ncore readVar;\n'
+            '@emit("{a}")\ncore group;\n'
+            '@emit("{a} + {b}")\ncore add;\n'
+            '@emit("{a} * {b}")\ncore mul;\n'
+            '@emit("(let {name} = {value}; {result})")\ncore hold;\n'
+        )
+        source = "fn scale(num x, num y) -> num {\n\treturn (twice x + y) * 3;\n}\n"
+        base = {"language": str(lang_dir), "identity": "tiny-ir"}
+        parsed = json.loads(jobs.parse({**base, "source": source}))
+        self.assertEqual(parsed["diagnostics"], [])
+        decl = parsed["declarations"][0]
+        own = {"module": "Demo.Math", "package": "Demo", "name": decl["label"], "n": 0,
+               "parameters": decl["declares"]["parameters"], "labels": decl["declares"]["labels"],
+               "defaults": [], "inline": False, "accessor": "", "result": decl["declares"]["result"],
+               "generics": [], "types": []}
+        checked = json.loads(jobs.check({
+            **base, "module": "Demo.Math", "tree": decl["tree"], "own": own, "owner": None,
+            "functions": {}, "types": {}, "type_names": {}, "variables": {}, "native": False}))
+        self.assertEqual(checked["diagnostics"], [])
+        loaded = jobs.language(base)
+        self.assertEqual(loaded.target.extension, "ir")
+        sections = {section: [entry] for section, entry in checked["forward"]["sections"].items()}
+        text = loaded.target.module("Demo.Math", [], sections, [checked["definition"]])
+        self.assertIn("declare Demo_Math_scale(x: int32, y: int32) -> int32", text)
+        self.assertIn("fn Demo_Math_scale(x: int32, y: int32) -> int32 {\n\tret (x + x + y) * 3\n}", text)
+        self.assertNotIn("__", text)
+
 
 if __name__ == "__main__":
     unittest.main()
