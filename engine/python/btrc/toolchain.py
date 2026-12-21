@@ -102,8 +102,10 @@ def link(job: dict) -> bytes:
     """Links the object files at `objects` into an executable and returns its bytes."""
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         output = Path(directory) / "program"
-        if job.get("export_dynamic") and sys.platform.startswith("linux"):
-            command = [job["cc"], "-rdynamic", *job["objects"], "-o", str(output)]
+        link_flags = job.get("link_flags") or []
+        if link_flags or (job.get("export_dynamic") and sys.platform.startswith("linux")):
+            extra = ["-rdynamic"] if job.get("export_dynamic") and sys.platform.startswith("linux") else []
+            command = [job["cc"], *extra, *job["objects"], *link_flags, "-o", str(output)]
         elif job["command"]:
             command = fill(job["command"], output, job["objects"])
         else:

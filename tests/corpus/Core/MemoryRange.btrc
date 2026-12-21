@@ -1,0 +1,68 @@
+//! MemoryRange: a bounds-checked contiguous view over elements of type `T`.
+
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.Storage;
+
+/// Contiguous bounds-checked range over `count` elements of type `T`, keeping its backing storage alive.
+public class MemoryRange<T> {
+	Storage<T>? owned;
+	Address<T> start;
+	i64 count;
+
+	MemoryRange(Storage<T>? owned, Address<T> start, i64 count) {
+		self.owned = owned;
+		self.start = start;
+		self.count = count;
+	}
+
+	/// Allocates a new zero-initialized range of `count` elements.
+	public static MemoryRange<T> allocate(i64 count) {
+		Storage<T> storage = Storage<T>(count);
+		storage.count = count;
+		return MemoryRange<T>(storage, storage.start, count);
+	}
+
+	/// Number of elements in the range.
+	@inline @realtime @range(min = 0) public i64 length { get => self.count; }
+
+	/// Reads the element at `index`.
+	@inline public T operator [](i64 index) {
+		if (index < 0 || index >= self.count) {
+			throw IndexError(index, self.count);
+		}
+		return Memory.read(self.start, index);
+	}
+
+	/// Writes `value` at `index`.
+	@inline public void operator []=(i64 index, T value) {
+		if (index < 0 || index >= self.count) {
+			throw IndexError(index, self.count);
+		}
+		Memory.write(self.start, index, value);
+	}
+
+	/// Returns a sub-range starting at `offset` with `length` elements.
+	public MemoryRange<T> slice(i64 offset, i64 length) {
+		if (offset < 0 || length < 0 || offset > self.count - length) {
+			throw IndexError(offset, self.count);
+		}
+		return MemoryRange<T>(self.owned, Memory.offset(self.start, offset), length);
+	}
+
+	/// Fills every slot of this range with `value`.
+	public void fill(T value) {
+		for (i64 i = 0; i < self.count; i += 1) {
+			Memory.write(self.start, i, value);
+		}
+	}
+
+	/// Copies elements from `source` into this range (up to the shorter length).
+	public void copyFrom(MemoryRange<T> source) {
+		i64 n = Math.min(self.count, source.count);
+		for (i64 i = 0; i < n; i += 1) {
+			Memory.write(self.start, i, Memory.read(source.start, i));
+		}
+	}
+}

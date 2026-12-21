@@ -16,7 +16,7 @@ from pathlib import Path
 from .features import (ACCESS, GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, TYPE, VALUE,
                        part_literals, part_parameters, resolve)
 from .lexer import ALONE
-from .meta import META, Meta, declare_alias, type_components, validate_aliases
+from .meta import META, Meta, declare_alias, declare_extra, type_components, validate_aliases
 from .reader import (Bare, Declaration, Feature, LanguageError, Reader, a, once, only_one, package, qualifiers,
                      read, split)
 
@@ -91,6 +91,7 @@ class Language:
         self.prelude: dict[str, str] = {}  # each @prelude type name -> its qualified name in a prelude
         self.prelude_generic: dict[str, Type] = {}  # the generic @prelude types, by name
         self.spelled: dict[str, Feature] = {}
+        self.surfaces, self.conventions_raw = {}, []
         self.features: list[Feature] = []
         self.targets: dict[str, TargetFile] = {}  # by target
         self.symbols: tuple[str, ...] = ()
@@ -228,7 +229,7 @@ class Language:
             self.declare_type(declaration)
         elif keyword in ("language", "node", "type"):
             raise LanguageError(f"{where}: '{name}' is already declared")
-        else:
+        elif not declare_extra(self, declaration):
             raise LanguageError(f"{where}: a language's files don't declare a `{keyword}`")
 
     def declare_type(self, declaration: Declaration) -> None:

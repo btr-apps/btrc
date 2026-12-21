@@ -4,6 +4,7 @@ import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
 import Library.Core.Memory;
+import Library.Core.MemoryRange;
 import Library.Core.Storage;
 
 /// A list that grows at the end. An index must be at least 0 and less than the length.
@@ -106,6 +107,11 @@ public class Vector<T> implements IIterable<T> {
 			acc = combine(acc, Memory.read(self.storage.start, i));
 		}
 		return acc;
+	}
+
+	/// Returns a bounds-checked `MemoryRange<T>` over the elements currently in this vector.
+	public MemoryRange<T> memoryRange() {
+		return MemoryRange<T>(self.storage, self.storage.start, self.storage.count);
 	}
 
 	private void grow() {

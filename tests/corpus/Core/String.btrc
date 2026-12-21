@@ -3,6 +3,7 @@
 import Library.Core.Error;
 import Library.Core.IFormattable;
 import Library.Core.Memory;
+import Library.Core.MemoryRange;
 import Library.Core.Storage;
 
 /// Text: a sequence of UTF-8 bytes. A literal borrows its bytes from static storage; a built
@@ -44,6 +45,29 @@ public class string implements IFormattable {
 		if (self.bytes > 0) {
 			Memory.move(Memory.offset(target, offset), self.start, self.bytes);
 		}
+	}
+
+	/// Copies this string's bytes into a fresh zero-terminated `MemoryRange<u8>`.
+	public MemoryRange<u8> toNullTerminatedBytes() {
+		Storage<u8> storage = Storage<u8>(self.bytes + 1);
+		if (self.bytes > 0) {
+			Memory.move(storage.start, self.start, self.bytes);
+		}
+		storage.count = self.bytes + 1;
+		return MemoryRange<u8>(storage, storage.start, self.bytes + 1);
+	}
+
+	/// Builds an owned string by copying the first `length` UTF-8 bytes from `bytes`.
+	public static string fromBytes(MemoryRange<u8> bytes, i64 length) {
+		if (length < 0 || length > bytes.length) {
+			throw IndexError(length, bytes.length);
+		}
+		Storage<u8> storage = Storage<u8>(length);
+		if (length > 0) {
+			Memory.move(storage.start, bytes.start, length);
+		}
+		storage.count = length;
+		return string.fromStorage(storage, length);
 	}
 
 	/// Prints text on a line of its own.

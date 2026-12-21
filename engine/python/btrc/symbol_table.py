@@ -299,6 +299,7 @@ class SymbolTable:
         self.own: dict | None = job["own"]  # the function this declaration declares, if it declares one
         self.module: str = job["module"]
         self.native: bool = job["native"]  # whether its package can declare what the target supplies
+        self.generated: bool = bool(job.get("generated"))  # compiler-generated binding module
         self.type_names: dict[str, str] = job["type_names"]  # each type name used here: its qualified name
         # Each variable of a module that is named here: its Local, made from its module and its type.
         self.variables = {name: Local(name, found["type"], True, True, found["module"], found.get("const_value"))
@@ -325,6 +326,14 @@ class SymbolTable:
         # The type this declaration is a member of, if it is one: a generic class with these type parameters.
         self.owner: str | None = job["owner"] and TYPE_NAME.sub(
             lambda found: self.type_names.get(found.group(), found.group()), job["owner"])
+
+    def check_feature_access(self, feature, word: Word) -> None:
+        """Rejects `@native` in non-native packages and `@extern` in non-generated modules (`E0123`)."""
+        if feature.annotation("native") is not None and not self.native:
+            what = "declare a function with" if "Function" in feature.declares else "use"
+            raise CheckError(word, "E0123", f"only a package that says @native can {what} '{feature.label}'")
+        if feature.annotation("extern") is not None and not self.generated:
+            raise CheckError(word, "E0123", f"only compiler-generated bindings can use '{feature.label}'")
 
     def hidden(self, word: Word, name: str, access: str, package: str, type: str) -> CheckError | None:
         """The error for a use of something that this declaration can't use: what is private is for

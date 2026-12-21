@@ -417,7 +417,7 @@ class Stages(Run):
                "proven": interface.get("proven", []),
                "effects": interface.get("effects", []), "forbids": interface.get("forbids", [])}
         owner = declaration["owner"] and full(visible, declaration["owner"])
-        native = table["native"][table["owner"][path]]
+        native, gen = table["native"][table["owner"][path]], path in table.get("generated", ())
         tree = self.trees.get(path, {}).get((label, n))
         if tree is None:
             [parsed] = yield Untracked([("parse", path)])
@@ -429,10 +429,10 @@ class Stages(Run):
             prof_tpl = f"profile_{self.profile}" if self.profile in self.target.profile_templates else ""
             job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
                    "functions": functions, "types": shapes, "type_names": type_names, "variables": variables,
-                   "native": native, **({"lines": True} if self.emit_lines else {}),
-                   **({"profile_tpl": prof_tpl} if prof_tpl else {})}
+                   "native": native, **({"generated": True} if gen else {}),
+                   **({"lines": True} if self.emit_lines else {}), **({"profile_tpl": prof_tpl} if prof_tpl else {})}
             shape_keys = {k: (s["_d"], s.get("private")) for k, s in shapes.items()}
-            extra_key = ("profile_opts", self.emit_lines, prof_tpl) if (self.emit_lines or prof_tpl) else ()
+            extra_key = ("profile_opts", self.emit_lines, prof_tpl, gen) if (self.emit_lines or prof_tpl or gen) else ()
             output = yield Job("check", tag, jobs.check, job, key("check", self.identity, self.target.name, module,
                                declaration["hash"], own, owner, functions, shape_keys, type_names, variables, native,
                                *extra_key))

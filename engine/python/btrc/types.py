@@ -120,7 +120,8 @@ class Checker(Flow):
             if absent := self.missing_prelude(fits[0].feature):
                 miss = absent.rpartition(".")[2]
                 raise CheckError(word, "E0133", f"'{miss}' is needed here, and no prelude of this package declares it")
-            if self.types.has_native and not self.table.native and expansion.feature is None and fits[0].type:
+            if (self.types.has_native and not (self.table.native or self.table.generated)
+                    and expansion.feature is None and fits[0].type):
                 found = self.types.get(fits[0].type)
                 if found is not None and found.native:
                     who = found.instance_of or found.name
@@ -355,9 +356,7 @@ class Checker(Flow):
         on it, expands a shorthand, declares what a core feature declares, and checks the code in
         its parameters, in the pattern's order."""
         feature, types, core.loose = core.feature, self.types, None
-        if feature.annotation("native") is not None and not self.table.native:
-            what = "declare a function with" if "Function" in feature.declares else "use"
-            raise CheckError(core.word, "E0123", f"only a package that says @native can {what} '{feature.label}'")
+        self.table.check_feature_access(feature, core.word)
         if (lv := feature.annotation("exits")) is not None:
             if "loop" in lv.words() and not self.loops:
                 raise CheckError(core.word, "E0117", f"'{feature.label}' is only for the body of a loop")

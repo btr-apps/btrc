@@ -757,6 +757,50 @@ class LanguageFilesMore(Case):
         res_bad2 = build(bad2.package, bad2.store, language=bad2.language)
         self.assertTrue(any("non-empty name" in d for d in res_bad2.diagnostics), res_bad2.diagnostics)
 
+    def test_extern_gating_platform_error_and_memory_range(self):
+        from btrc.build import build
+        # Hand-written code (even in a @native package) cannot use @extern features (E0123).
+        ws = self.workspace()
+        ws.write("Bad.btrc", '@externHeader("unistd.h");\npublic i32 f() { return @externErrno; }\n')
+        res = build(ws.package, ws.store, language=ws.language)
+        self.assertTrue(any("E0123" in d for d in res.diagnostics), res.diagnostics)
+        ws_nat = self.workspace()
+        (ws_nat.package / "package.btrd").write_text("@native\npackage Hello;\n")
+        ws_nat.write("Bad.btrc", 'public i32 f() { return @externErrno; }\n')
+        res_nat = build(ws_nat.package, ws_nat.store, language=ws_nat.language)
+        self.assertTrue(any("E0123" in d for d in res_nat.diagnostics), res_nat.diagnostics)
+        # PlatformError and MemoryRange<T> work cleanly in Core with 0 new @native supplied functions.
+        ws_ok = self.workspace("Gallery")
+        ws_ok.main(
+            "MemoryRange<i64> r = MemoryRange.allocate<i64>(4);",
+            "r.fill(7);",
+            "r[2] = 99;",
+            "MemoryRange<i64> s = r.slice(1, 2);",
+            "Console.print(s.length);",
+            "Console.print(s[0]);",
+            "Console.print(s[1]);",
+            "string txt = \"hi\";",
+            "MemoryRange<u8> nb = txt.toNullTerminatedBytes();",
+            "Console.print(nb.length);",
+            "Console.print(string.fromBytes(nb, 2));",
+            "try {",
+            "\tthrow PlatformError(\"open\", 2);",
+            "} catch (PlatformError e) {",
+            "\tConsole.print(e.operation);",
+            "\tConsole.print(e.code);",
+            "\tConsole.print(e.message());",
+            "}",
+        )
+        res_ok = build(ws_ok.package, ws_ok.store, language=ws_ok.language)
+        self.assertEqual(res_ok.diagnostics, [])
+        self.assertEqual(ws_ok.output(res_ok), ["2", "7", "99", "3", "hi", "open", "2", "open failed (2)"])
+        # Schema misuse: @surface on a feature is rejected at load time.
+        bad_s = self.workspace()
+        bad_b = bad_s.own_language() / "language" / "bindings.btrd"
+        bad_b.write_text(bad_b.read_text() + '\n@surface("x")\n@irreducible("zzz")\nDeclaration badSurf();\n')
+        res_s = build(bad_s.package, bad_s.store, language=bad_s.language)
+        self.assertTrue(any("E0003" in d for d in res_s.diagnostics), res_s.diagnostics)
+
 
 if __name__ == "__main__":
     unittest.main()

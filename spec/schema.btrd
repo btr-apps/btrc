@@ -115,6 +115,16 @@ annotation prelude;
 @on(package, feature, type)
 annotation native;
 
+/// On an irreducible feature: only compiler-generated binding modules can use it. Hand-written
+/// source files (even inside `@native` packages) are rejected with `E0123`.
+@on(feature)
+annotation extern;
+
+/// On a `surface` declaration in a language's files: templates used by the binding generator to
+/// emit safe source code for foreign SDK bindings without hardcoding language syntax in the engine.
+@on(surface) @takes(1) @named(any)
+annotation surface;
+
 /// The folder of a package that this one depends on, from this one's folder. A module can import
 /// the modules of its own package and of the packages that its package depends on, and no others.
 @on(dependency) @takes(1)

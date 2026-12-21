@@ -368,15 +368,16 @@ class Run:
         self.write(location, output)
         return {"digest": digest(output), "path": location}
 
-    def link(self, name: str, objects: list[dict], compiler: str):
+    def link(self, name: str, objects: list[dict], compiler: str, link_flags: tuple[str, ...] = ()):
         """Links objects into the program `build/bin/<target>/<name>`."""
         [tools] = yield Peek([("toolchain",)])
         paths, digests = [found["path"] for found in objects], [found["digest"] for found in objects]
         export_dyn = bool(self.profile and self.profile in self.target.profile_templates)
         job = {"cc": self.inputs.cc, "objects": paths, "command": tools and tools["link"],
-               "export_dynamic": export_dyn}
+               "export_dynamic": export_dyn, "link_flags": list(link_flags)}
         output = yield Job("link", name, toolchain.link, job,
-                           key("link", self.identity, self.target_name, compiler, digests, export_dyn), process=True)
+                           key("link", self.identity, self.target_name, compiler, digests, export_dyn,
+                               list(link_flags)), process=True)
         out_tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
         location = os.path.join(self.output, "bin", out_tag, name)
         self.write(location, output, executable=True)

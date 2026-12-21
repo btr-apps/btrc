@@ -1,0 +1,176 @@
+//! Compiler-generated safe foreign SDK binding bridge (`@extern`) and declarative surface templates.
+//!
+//! Every `@extern` feature here is allowed only inside compiler-generated binding modules (`E0123`
+//! in hand-written code, even in `@native` packages). `surface` declarations supply the btrc source
+//! templates used by the binding generator so Python contains no btrc syntax or type names.
+
+/// Platform failure error carrying the failing operation name and status code, supplied by the prelude.
+@prelude(Library.Core.Error.PlatformError)
+type PlatformError;
+
+/// Bounds-checked contiguous view over elements of type `T`, supplied by the prelude.
+@prelude(Library.Core.MemoryRange.MemoryRange)
+type MemoryRange<T>;
+
+/// One ABI-typed parameter of an `@externFn`, `@externObjcMsg`, `@externCallback`, `@externJni`,
+/// or `@externWasm` declaration.
+node ExternParam;
+
+/// Includes a system SDK header privately in a generated binding module.
+@extern @irreducible("@externHeader(header);")
+Declaration externHeader(String header);
+
+/// Includes a local header privately in a generated binding module.
+@extern @irreducible("@externLocalHeader(header);")
+Declaration externLocalHeader(String header);
+
+/// One ABI-annotated parameter of a foreign function declaration.
+@extern @irreducible("@abi(cType) type name")
+ExternParam externParam<T>(String cType, Type<T> type, @declares Variable<T> name);
+
+/// Declares a private low-level bridge wrapper calling a foreign C symbol.
+@extern @irreducible("@externFn(symbol, cResult) result name(parameters, ...);")
+Declaration externFn<R>(String symbol, String cResult, Type<R> result, @declares Function<R> name,
+	ExternParam parameters);
+
+/// Declares a private Objective-C message-send bridge using typed C11 `objc_msgSend`.
+@extern @irreducible("@externObjcMsg(selector, cResult) result name(parameters, ...);")
+Declaration externObjcMsg<R>(String selector, String cResult, Type<R> result, @declares Function<R> name,
+	ExternParam parameters);
+
+/// Declares a static foreign callback trampoline bridging `(void *ctx, ...)` to a closure.
+@extern @irreducible("@externCallback(cResult, ctxIndex) result name(parameters, ...);")
+Declaration externCallback<R>(String cResult, Number<i64> ctxIndex, Type<R> result, @declares Function<R> name,
+	ExternParam parameters);
+
+/// Declares a private JNI method bridge for Android bindings.
+@extern @irreducible("@externJni(owner, symbol, sig) result name(parameters, ...);")
+Declaration externJni<R>(String owner, String symbol, String sig, Type<R> result, @declares Function<R> name,
+	ExternParam parameters);
+
+/// Declares a private WebAssembly import bridge for Web bindings.
+@extern @irreducible("@externWasm(moduleName, symbol) result name(parameters, ...);")
+Declaration externWasm<R>(String moduleName, String symbol, Type<R> result, @declares Function<R> name,
+	ExternParam parameters);
+
+/// Evaluates a foreign C constant or macro expression coerced to `type`.
+@extern @irreducible("@externConst(symbol, type)")
+T externConst<T>(String symbol, Type<T> type);
+
+/// Reads the calling thread's POSIX `errno`.
+@extern @irreducible("@externErrno")
+i32 externErrno();
+
+/// Reads the calling thread's Windows last-error code.
+@extern @irreducible("@externWinError")
+i32 externWinError();
+
+/// Takes the address of a local variable for foreign out-parameters.
+@extern @irreducible("@addressOf(target)")
+Address<T> addressOf<T>(@lvalue T target);
+
+/// A typed null address for nullable foreign pointers.
+@extern @irreducible("@externNull<type>()")
+Address<T> externNull<T>(Type<T> type);
+
+/// True when a foreign address is null.
+@extern @irreducible("@externIsNull(ptr)")
+bool externIsNull<T>(Address<T> ptr);
+
+/// Length in bytes of a NUL-terminated foreign C string.
+@extern @irreducible("@externStrLen(ptr)")
+i64 externStrLen(Address<u8> ptr);
+
+/// Raw starting address of a `MemoryRange<T>` for foreign buffer calls.
+@extern @irreducible("@externRangeStart(range)")
+Address<T> externRangeStart<T>(MemoryRange<T> range);
+
+/// Copies `count` bytes between two raw foreign byte addresses.
+@extern @irreducible("@externCopyBytes(dst, src, count);")
+Statement externCopyBytes(Address<u8> dst, Address<u8> src, i64 count);
+
+// Declarative safe-btrc surface templates used by `bind_gen.py`.
+
+@surface("//! Generated safe bindings for {module}. Do not edit.\n\n{headers}\n\n{body}\n",
+	sysHeader = "@externHeader(\"{header}\");",
+	localHeader = "@externLocalHeader(\"{header}\");",
+	externFn = "@externFn(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
+	externObjc = "@externObjcMsg(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
+	externJni = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\") {raw_result} {raw_name}({raw_params});",
+	externWasm = "@externWasm(\"{owner}\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
+	externParam = "@abi(\"{c_type}\") {raw_type} {name}",
+	rawPtr = "Address<u8>",
+	rawVoid = "void",
+	rawByte = "u8",
+	rawI32 = "i32",
+	rawI64 = "i64",
+	rawBool = "bool",
+	textType = "string",
+	rangeType = "MemoryRange<{elem}>",
+	optType = "{inner}?",
+	addrType = "Address<{elem}>",
+	errorType = "PlatformError",
+	fnType = "Function<{ret}({params})>",
+	tupleType = "({elems})")
+surface module;
+
+@surface("public class {name} {{\n\t{raw_type} raw;\n\tbool closed = false;\n\n\t{name}({raw_type} raw) {{\n\t\tself.raw = raw;\n\t}}\n\n\t~{name}() {{\n\t\t{dtor_body}\n\t}}\n{extra}}}",
+	rcRelease = "if (!self.closed && !@externIsNull(self.raw)) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
+	scalarRelease = "if (!self.closed) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
+	closeMethod = "\n\t@closes public void close() {{\n\t\t{close_body}\n\t}}\n",
+	ptrNullCheck = "!@externIsNull(self.raw)",
+	rawGetter = "\n\t{raw_type} rawHandle() {{\n\t\treturn self.raw;\n\t}}\n",
+	consumeMethod = "\n\t{raw_type} takeRaw() {{\n\t\tself.closed = true;\n\t\treturn self.raw;\n\t}}\n")
+surface handle;
+
+@surface("{attrs}public {ret_type} {name}({params}) {{\n{body}}}",
+	param = "{type} {name}",
+	nonNegCheck = "\tif ({name} < 0) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	strPrep = "\tMemoryRange<u8> {name}__buf = {name}.toNullTerminatedBytes();",
+	optStrPrep = "\tMemoryRange<u8>? {name}__buf = {name} != null ? {name}.toNullTerminatedBytes() : null;\n\tAddress<u8> {name}__raw = {name}__buf != null ? @externRangeStart({name}__buf) : @externNull<u8>();",
+	strArg = "@externRangeStart({name}__buf)",
+	optStrArg = "{name}__raw",
+	rangeArg = "@externRangeStart({name})",
+	rangeLen = "{name}.length",
+	handleBorrowed = "{name}.rawHandle()",
+	handleOptBorrowed = "{name} != null ? {name}.rawHandle() : @externNull<u8>()",
+	handleConsumedRetain = "{retain_fn}({name}.rawHandle())",
+	handleConsumedTake = "{name}.takeRaw()",
+	outInit = "\t{raw_type} {name}__out = {zero};",
+	outArg = "@addressOf({name}__out)",
+	callVoid = "\t{raw_name}({args});",
+	callAssign = "\t{raw_result} raw__res = {raw_name}({args});",
+	checkErrno = "\tif (raw__res == {fail_val}) {{\n\t\tthrow PlatformError(\"{op}\", @externErrno);\n\t}}",
+	checkNonZero = "\tif (raw__res != {ok_val}) {{\n\t\tthrow PlatformError(\"{op}\", i32(raw__res));\n\t}}",
+	checkNeg = "\tif (raw__res < 0) {{\n\t\tthrow PlatformError(\"{op}\", i32(raw__res));\n\t}}",
+	checkWinBool = "\tif (raw__res == 0) {{\n\t\tthrow PlatformError(\"{op}\", @externWinError);\n\t}}",
+	checkNullErr = "\tif (@externIsNull(raw__res)) {{\n\t\tthrow PlatformError(\"{op}\", @externErrno);\n\t}}",
+	wrapHandle = "{type}({expr})",
+	wrapOptHandle = "@externIsNull({expr}) ? null : {type}({expr})",
+	wrapRetainHandle = "{type}({retain_fn}({expr}))",
+	wrapOptRetainHandle = "@externIsNull({expr}) ? null : {type}({retain_fn}({expr}))",
+	wrapText = "\ti64 str__len = @externStrLen({expr});\n\tMemoryRange<u8> str__buf = MemoryRange.allocate<u8>(str__len);\n\t@externCopyBytes(@externRangeStart(str__buf), {expr}, str__len);\n\tstring str__out = string.fromBytes(str__buf, str__len);",
+	retStmt = "\treturn {expr};",
+	zeroInt = "0",
+	zeroFloat = "0.0",
+	zeroBool = "false",
+	zeroPtr = "@externNull<u8>()")
+surface function;
+
+@surface("public {type} {name}() {{\n\treturn @externConst(\"{symbol}\", {type});\n}}",
+	cstr = "public string {name}() {{\n\tAddress<u8> raw__s = @externConst(\"{symbol}\", Address<u8>);\n\ti64 str__len = @externStrLen(raw__s);\n\tMemoryRange<u8> str__buf = MemoryRange.allocate<u8>(str__len);\n\t@externCopyBytes(@externRangeStart(str__buf), raw__s, str__len);\n\treturn string.fromBytes(str__buf, str__len);\n}}",
+	handle = "public {type} {name}() {{\n\treturn {type}({retain_fn}(@externConst(\"{symbol}\", Address<u8>)));\n}}")
+surface constant;
+
+@surface("public interface {name} {{\n{methods}}}",
+	method = "\t{ret} {name}({params});\n")
+surface callback;
+
+@surface("public class {name} {{\n{fields}\n\tpublic {name}({ctor_params}) {{\n{ctor_inits}\t}}\n}}",
+	field = "\tpublic {type} {name};\n",
+	ctorInit = "\t\tself.{name} = {name};\n")
+surface struct;
+
+@surface("public enum {name} : {underlying} {{\n{variants}\n}}",
+	variant = "\t{name} = {value}")
+surface enum;

@@ -255,3 +255,17 @@ def validate_line_template(layout: Annotation, name: str) -> str:
     if bad or not {"line", "file"} <= found:
         raise LanguageError(f"{layout.where}: {name} @file `line` must use only `{{line}}` and `{{file}}`")
     return raw
+
+
+def declare_extra(language, declaration: Declaration) -> bool:
+    """Handles extra language-folder declarations (`surface` and binding `convention` items)."""
+    kw, name, where = declaration.keyword, declaration.name, declaration.where
+    if kw == "surface":
+        if name in language.surfaces:
+            raise LanguageError(f"{where}: surface '{name}' is already declared")
+        language.surfaces[name] = declaration
+        return True
+    if kw in ("convention", "syntax", "typeMap", "handle", "rule"):
+        language.conventions_raw.append(declaration)
+        return True
+    return False

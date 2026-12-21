@@ -1,0 +1,111 @@
+//! ISO C11 `-pedantic-errors` templates for `@extern` binding bridge features in
+//! `spec/language/bindings.btrd`, companion to `spec/targets/c.btrd`.
+
+@emit("", types = "#include <{header}>")
+irreducible externHeader;
+
+@emit("", types = "#include \"{header}\"")
+irreducible externLocalHeader;
+
+@when(T, address)
+@emit("{type} {name}", arg = "({cType})(uintptr_t){name}", abi = "{cType}")
+@include("stdint.h")
+irreducible externParam;
+
+@emit("{type} {name}", arg = "({cType}){name}", abi = "{cType}")
+irreducible externParam;
+
+@when(R, void)
+@emit("{result} {name}({parameters:, |void}) {{\n\t{symbol}({parameters.arg:, });\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+irreducible externFn;
+
+@when(R, address)
+@emit("{result} {name}({parameters:, |void}) {{\n\treturn ({result})(uintptr_t)({symbol}({parameters.arg:, }));\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+@include("stdint.h")
+irreducible externFn;
+
+@emit("{result} {name}({parameters:, |void}) {{\n\treturn ({result})({symbol}({parameters.arg:, }));\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+irreducible externFn;
+
+@when(R, void)
+@emit("{result} {name}({parameters:, |void}) {{\n\t((void (*)({parameters.abi:, |void}))objc_msgSend)({parameters.arg:, });\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+irreducible externObjcMsg;
+
+@when(R, address)
+@emit("{result} {name}({parameters:, |void}) {{\n\treturn ({result})(uintptr_t)((({cResult} (*)({parameters.abi:, |void}))objc_msgSend)({parameters.arg:, }));\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+@include("stdint.h")
+irreducible externObjcMsg;
+
+@emit("{result} {name}({parameters:, |void}) {{\n\treturn ({result})((({cResult} (*)({parameters.abi:, |void}))objc_msgSend)({parameters.arg:, }));\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+irreducible externObjcMsg;
+
+@when(R, void)
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void){ctxIndex};\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+irreducible externCallback;
+
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void){ctxIndex};\n\treturn ({result}){{ 0 }};\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+irreducible externCallback;
+
+@when(R, void)
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{owner}.{symbol}{sig}\";\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+irreducible externJni;
+
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+irreducible externJni;
+
+@when(R, void)
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{moduleName}.{symbol}\";\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+irreducible externWasm;
+
+@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{moduleName}.{symbol}\";\n\treturn ({result}){{ 0 }};\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+irreducible externWasm;
+
+@when(T, address)
+@emit("(({type})(uintptr_t)({symbol}))")
+@include("stdint.h")
+irreducible externConst;
+
+@emit("(({type})({symbol}))")
+irreducible externConst;
+
+@emit("((int32_t)errno)")
+@include("errno.h", "stdint.h")
+irreducible externErrno;
+
+@emit("((int32_t)GetLastError())")
+@include("stdint.h")
+irreducible externWinError;
+
+@emit("(&({target}))")
+irreducible addressOf;
+
+@emit("NULL")
+@include("stddef.h")
+irreducible externNull;
+
+@emit("(({ptr}) == NULL)")
+@include("stddef.h")
+irreducible externIsNull;
+
+@emit("((int64_t)strlen((const char *)({ptr})))")
+@include("stdint.h", "string.h")
+irreducible externStrLen;
+
+@emit("({range}->start)")
+irreducible externRangeStart;
+
+@emit("if (({count}) > 0) {{\n\tmemcpy((void *)({dst}), (const void *)({src}), (size_t)({count}));\n}}")
+@include("stddef.h", "string.h")
+irreducible externCopyBytes;

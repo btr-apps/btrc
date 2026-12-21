@@ -125,3 +125,15 @@ public class OutOfMemory extends Error {
 		self.requested = requested;
 	}
 }
+
+/// Thrown when a foreign OS or SDK call fails, carrying the operation name and status code.
+public class PlatformError extends Error {
+	public string operation;
+	public i32 code;
+
+	public PlatformError(string operation, i32 code) {
+		super(f"{operation} failed ({code})");
+		self.operation = operation;
+		self.code = code;
+	}
+}
