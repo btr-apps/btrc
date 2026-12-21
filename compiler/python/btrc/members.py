@@ -72,7 +72,7 @@ class Members(Inference):
             core.types[generic] = declaring.name
         if not field:  # a function of a generic class has the class's type parameters
             core.types.update(declaring.arguments)
-        if not field and not accessor and member["object"] != (other is None or other.takes != "TypeName"):
+        if not field and member["object"] != (other is None or other.takes != "TypeName"):
             raise CheckError(word, "E0101", f"'{word.text}' is called on an object, not on '{type.word}' itself"
                              if member["object"] else f"'{word.text}' is called on '{type.word}' itself, not on an "
                                                       f"object")
@@ -80,7 +80,7 @@ class Members(Inference):
 
     def arguments(self, core: Core, index: int, function: dict | None, value: list, deferred: list) -> None:
         """Checks call arguments, reordering named arguments by parameter label and inserting
-        @defaultArgument nodes for omitted parameters with default values."""
+        @generated(defaultArgument) nodes for omitted parameters with default values."""
         expected = function["parameters"] if function else []
         if function is None:
             if value:
@@ -228,11 +228,13 @@ class Members(Inference):
     def declare_item(self, core: Core, index: int, parameter: Parameter, value: Word, constructor: bool) -> None:
         """Declares a function, type, field, or variable (and default parameter metadata) in commit()."""
         feature, types, type = core.feature, self.types, core.resolve(parameter.of)[1]
-        check_void = ((parameter.takes == "Variable" and (self.in_body or self.table.own.get("accessor") != "set"))
-                      or (parameter.takes == "Field" and "." not in value.text)
+        check_void = (parameter.takes == "Variable" or (parameter.takes == "Field" and "." not in value.text)
                       or (parameter.takes == "Function" and self.table.own.get("accessor") == "get"))
         if check_void and type is not None and types[type].void:
-            raise CheckError(value, "E0103", f"'{value.text}' can't be {types[type].word}, which has no values")
+            shown = (self.table.own["name"].rpartition(".")[2]
+                     if not self.in_body and parameter.takes == "Variable" and self.table.own.get("accessor") == "set"
+                     else value.text)
+            raise CheckError(value, "E0103", f"'{shown}' can't be {types[type].word}, which has no values")
         if parameter.takes == "Function":
             self.declared, core.values[index] = value, self.table.own
             self.result = None if constructor or type is None or types[type].void else type

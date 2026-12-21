@@ -151,8 +151,8 @@ class LanguageFilesMore(Case):
         folder = workspace.own_language()
         btrc_path, c_path = folder / "btrc.btrd", folder / "c.btrd"
         # Replace `@namedArgument` with leading-literal `.name = value`, add custom `@defaultValue` whose value
-        # parameter isn't named `value`, use `{T}` in `@defaultArgument`, add a shorthand calling with named args,
-        # add a custom `@inline` wrapper `fast`, and add `operator ..` (containing dots).
+        # parameter isn't named `value`, use `{T}` in `@generated(defaultArgument)`, add a shorthand calling with
+        # named args, add a custom `@inline` wrapper `fast`, and add `operator ..` (containing dots).
         btrc_text = btrc_path.read_text().replace(
             '@core("name = value") @namedArgument', '@core(".name = value") @namedArgument')
         btrc_text += (
@@ -230,9 +230,43 @@ class LanguageFilesMore(Case):
                 (f"btrc.btrd:{ADDED}: 'bad': @defaultValue on a parameter goes on a @defaultValue feature",
                  '\n@core("bad")\ni64 bad(@defaultValue Number n);\n'),
                 (f"btrc.btrd:{ADDED}: 'bad': @inline goes on a feature that wraps a declaration",
-                 '\n@core("bad x") @inline\ni64 bad(i64 x);\n')):
+                 '\n@core("bad x") @inline\ni64 bad(i64 x);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @generated takes a word",
+                 '\n@generated("temporary")\nT bad<T, V>(Variable<V> name, V value, T result);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @accessor takes a word",
+                 '\n@core("bad member") @accessor("get")\nMember bad(Member member);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @logic takes a word",
+                 '\n@core("bad a") @logic("negation")\nbool bad(bool a);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @implicit takes a word",
+                 '\n@implicit("lossless")\ni64 bad(i32 x);\n'),
+                (f"btrc.btrd:{ADDED}: 'loopProp' is recursive: its body expands to 'loopProp'",
+                 '\n@shorthand("loop type name;") @contextual("loop")\n'
+                 'Member loopProp<T>(Type<T> type, Name name) {\n\tloop type name;\n}\n'),
+                (f"btrc.btrd:{ADDED + 4}: 'loopB' is recursive: its body expands to 'loopA'",
+                 '\n@shorthand("loopA type name;") @contextual("loopA")\n'
+                 'Member loopA<T>(Type<T> type, Name name) {\n\tloopB type name;\n}\n'
+                 '@shorthand("loopB type name;") @contextual("loopB")\n'
+                 'Member loopB<T>(Type<T> type, Name name) {\n\tloopA type name;\n}\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
+
+    def test_structural_shorthand_backing_field_does_not_rename_parameter(self):
+        # A structural shorthand whose literal backing field shares a name (`value`) with a setter parameter
+        # must rename only the Field references, leaving the parameter and local variable intact.
+        shorthand = (
+            '\n@shorthand("cell type name;") @contextual("cell")\n'
+            'Member cellProp<T>(Type<T> type, Name name) {\n'
+            '\tprivate type value;\n'
+            '\t@get type name() { return self.value; }\n'
+            '\t@set void name(type value) { self.value = value; }\n'
+            '}\n'
+        )
+        workspace = self.prints(
+            ["12", "42"],
+            "Box b = Box(12);", "Console.print(b.score);", "b.score = 42;", "Console.print(b.score);",
+            language=shorthand,
+            before="class Box {\n\tpublic cell i64 score;\n\tpublic Box(i64 s) { self.score = s; }\n}\n\n")
+        self.assertNotIn("Box.score.value", workspace.c("Hello.Program"))
 
     def test_a_second_target_generates_code_without_touching_python(self):
         # A tiny non-C language and target using a different separator `_`, different file sections,
@@ -280,7 +314,7 @@ class LanguageFilesMore(Case):
             '@emit("{a} * {b}")\ncore mul;\n'
             '@emit("(let {name} = {value}; {result})")\ncore hold;\n'
         )
-        source = "fn scale(num x, num y) -> num {\n\treturn (twice x + y) * 3;\n}\n"
+        source = "fn scale(num x, num y) -> num {\n\treturn (twice (x + 1) + y) * 3;\n}\n"
         base = {"language": str(lang_dir), "identity": "tiny-ir"}
         parsed = json.loads(jobs.parse({**base, "source": source}))
         self.assertEqual(parsed["diagnostics"], [])
@@ -298,7 +332,8 @@ class LanguageFilesMore(Case):
         sections = {section: [entry] for section, entry in checked["forward"]["sections"].items()}
         text = loaded.target.module("Demo.Math", [], sections, [checked["definition"]])
         self.assertIn("declare Demo_Math_scale(x: int32, y: int32) -> int32", text)
-        self.assertIn("fn Demo_Math_scale(x: int32, y: int32) -> int32 {\n\tret (x + x + y) * 3\n}", text)
+        self.assertIn("fn Demo_Math_scale(x: int32, y: int32) -> int32 {\n"
+                      "\tret ((let a = x + 1; a + a) + y) * 3\n}", text)
         self.assertNotIn("__", text)
 
 

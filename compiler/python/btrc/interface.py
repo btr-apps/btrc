@@ -53,28 +53,31 @@ def peel_wrappers(language: Language, node: list) -> tuple[list[tuple], list]:
     return wrappers, inner
 
 
-def subst_tree(node: list, args: dict[int, list] | None, at: int = 0, first: int = 0,
-               rename: dict[str, str] | None = None) -> list:
+def subst_tree(language: Language, node: list, args: dict[int, list] | None, at: int = 0, first: int = 0,
+               rename: dict[str, str] | None = None, as_field: bool = False) -> list:
     """Clones a tree; when `args` is given, substitutes PARAMETER nodes and renames literal fields."""
     if args is not None and node[0] == PARAMETER:
-        return subst_tree(args[node[1]], None)
+        return subst_tree(language, args[node[1]], None)
     if node[0] == LEAF:
-        return [LEAF, at, rename.get(node[2], node[2])] if args is not None else list(node)
+        return [LEAF, at, rename.get(node[2], node[2]) if as_field else node[2]] if args is not None else list(node)
     if node[0] == MANY:
         return [MANY, [item for each in node[1] for item in (
-            [subst_tree(e, None) for e in args[each[1]][1]]
+            [subst_tree(language, e, None) for e in args[each[1]][1]]
             if args is not None and each[0] == PARAMETER and args[each[1]][0] == MANY
-            else [subst_tree(each, args, at, first, rename)])]]
+            else [subst_tree(language, each, args, at, first, rename, as_field)])]]
     if node[0] != NODE:
         return list(node)
+    overloads, orders = language.grammar.patterns[node[1]], language.grammar.orders[node[1]]
     return [NODE, node[1], at if args is not None else node[2], first if args is not None else node[3],
-            [subst_tree(c, args, at, first, rename) for c in node[4]]]
+            [subst_tree(language, c, args, at, first, rename, any(
+                f.parameters[o[pos]].kind == "Field" for f, (o, _) in zip(overloads, orders) if o[pos] is not None))
+             for pos, c in enumerate(node[4])]]
 
 
-def expand_item(language: Language, node: list, owner: str | None, depth: int = 0) -> list[list]:
+def expand_item(language: Language, node: list, owner: str | None) -> list[list]:
     """Expands a structural @shorthand (with outer modifier wrappers preserved) into 1+ trees."""
     wrappers, inner = peel_wrappers(language, node)
-    if inner[0] != NODE or depth > 16 or (feat := language.grammar.patterns[inner[1]][0]).trees is None:
+    if inner[0] != NODE or (feat := language.grammar.patterns[inner[1]][0]).trees is None:
         return [node]
     args = dict(zip(feat.order, inner[4]))
     name_leaf = next((args[i] for i in feat.order if feat.parameters[i].kind == "Name" and args[i][0] == LEAF), None)
@@ -82,12 +85,12 @@ def expand_item(language: Language, node: list, owner: str | None, depth: int = 
     rename = {name: f"{owner or '0'}.{name_leaf[2] if name_leaf else feat.name}.{name}" for name in feat.literal_fields}
     expanded = []
     for tree in feat.trees:
-        made = subst_tree(tree, args, at, first, rename)
+        made = subst_tree(language, tree, args, at, first, rename)
         already = any(is_acc for *_, is_acc in peel_wrappers(language, made)[0])
         for w_pat, w_at, _, is_acc in reversed(wrappers):
             if not (already and is_acc):
                 made = [NODE, w_pat, w_at, first, [made]]
-        expanded.extend(expand_item(language, made, owner, depth + 1))
+        expanded.extend(expand_item(language, made, owner))
     return expanded
 
 
@@ -102,12 +105,14 @@ def expand_structural(language: Language, node: list, owner: str | None = None) 
             continue
         params = children(language, item)
         next_owner = next((c[2] for p, c in params if p.has("declares") and p.kind == "TypeName"), owner)
-        for p, child in params:
+        for pos, (p, child) in enumerate(params):
             if not p.has("body") and p.takes == "code":
                 if child[0] == MANY and p.kind in language.structural:
                     child[1] = [out for each in child[1] for out in expand_structural(language, each, next_owner)]
                 elif child[0] == NODE:
-                    expand_structural(language, child, next_owner)
+                    replaced = expand_structural(language, child, next_owner)
+                    if len(replaced) == 1:
+                        item[4][pos] = replaced[0]
     return items
 
 
@@ -190,10 +195,12 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     if said and access:
         found["errors"].append([node[2], f"a declaration says once who can use it, and '{feature.label}' says it "
                                          f"again"])
-    access, is_inline = said or access, feature.annotation("inline") is not None
+    access, is_inline, acc = said or access, feature.annotation("inline") is not None, feature.accessor
     if is_inline and inlined:
         found["errors"].append([node[2], f"'{feature.label}' is already on this declaration"])
-    inlined, accessor, parameters = is_inline or inlined, feature.accessor or accessor, children(language, node)
+    if acc and accessor:
+        found["errors"].append([node[2], f"'{feature.label}' can't be combined with another property accessor"])
+    inlined, accessor, parameters = is_inline or inlined, acc or accessor, children(language, node)
     types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
     if any(p.has("body") or p.has("declares") for p in feature.parameters):
         found.update(label=found["label"] or feature.label, entry=found["entry"] or bool(feature.annotation("entry")))
@@ -217,10 +224,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                          reference_counted=feature.annotation("referenceCounted") is not None,
                          constructed=language.constructed in [each.kind for each in feature.parameters])
             if parameter.kind == "Function":
-                found.update({k: True for k, v in (("virtual", virt and access != "private" and not inlined),
-                                                   ("inline", inlined)) if v})
-                if accessor:
-                    found["accessor"] = accessor
+                found.update({k: v for k, v in (("virtual", virt and access != "private" and not inlined),
+                                                ("inline", inlined), ("accessor", accessor)) if v})
             if parameter.kind == "TypeName":  # each member of a type says its own access, @inline and @accessor
                 access, inlined, accessor = "", False, ""
         elif parameter.has("declares") and parameter.kind == "Field":
@@ -249,6 +254,14 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     if is_inline and (not found.get("body") or found.get("constructor") or found["name"] is None
                       or found.get("kind") == "TypeName"):
         found["errors"].append([node[2], f"'{feature.label}' is for a function or property with a body"])
+    if acc and not found["errors"] and (
+            found.get("kind") != "Function" or not found["object"] or found.get("constructor")
+            or found["generics"] or found["defaults"] or found["name"] in language.operators
+            or len(found["parameters"]) != (0 if acc == "get" else 1)
+            or (acc == "set" and found.get("result") != language.void_type)):
+        role = ("getter with no parameters" if acc == "get"
+                else f"{language.void_type + ' ' if language.void_type else ''}setter with one parameter")
+        found["errors"].append([node[2], f"'{feature.label}' is for an object property {role}"])
     return found
 
 
@@ -295,10 +308,10 @@ def body_prelude(language: Language, node, names: set[str], patterns: set[int]) 
 
 
 def prelude_uses(language: Language) -> list[tuple[str, ...]]:
-    """For each feature: the @prelude types it requires. For each pattern: the @prelude types any
-    of its overloads or their shorthand bodies may use."""
+    """For each feature: the @prelude types it requires. For each pattern: the @prelude types and
+    operator member names any of its overloads or their shorthand bodies may use."""
     known = set(language.prelude.values())
-    required, possible, refs = {}, {}, {}
+    required, possible, ops, refs = {}, {}, {}, {}
     for feature in language.features:
         specs = [feature.result, *(p.kind for p in feature.parameters), *(p.of for p in feature.parameters if p.of)]
         direct = {name for each in specs if each for name in TYPE_NAME.findall(each) if name in known}
@@ -306,7 +319,12 @@ def prelude_uses(language: Language) -> list[tuple[str, ...]]:
         for each in ([feature.tree] if feature.tree is not None else []) + list(feature.trees or ()) + [
                 part for step in (feature.steps or ()) for part in step[1:] if isinstance(part, list)]:
             body_prelude(language, each, direct, patterns)
-        required[feature.name], possible[feature.name], refs[feature.name] = set(direct), set(direct), patterns
+        setter = language.setters.get(feature.name)
+        direct_ops = ({language.setter_operators[setter.name][0]}
+                      if setter is not None and setter.name in language.setter_operators else set())
+        direct_ops |= {language.pattern_operators[p][0] for p in patterns if p in language.pattern_operators}
+        required[feature.name], possible[feature.name], ops[feature.name], refs[feature.name] = (
+            set(direct), set(direct), direct_ops, patterns)
     named_feat, changed = {feature.name for feature in language.features if feature.named_argument}, True
     while changed:
         changed = False
@@ -315,9 +333,13 @@ def prelude_uses(language: Language) -> list[tuple[str, ...]]:
                 overloads = language.grammar.patterns[pattern]
                 must = set.intersection(*(required[each.name] for each in overloads))
                 may = set().union(*(possible[each.name] for each in overloads))
-                if not must <= required[feature.name] or not may <= possible[feature.name]:
-                    required[feature.name], possible[feature.name], changed = (
-                        required[feature.name] | must, possible[feature.name] | may, True)
+                op_may = set().union(*(ops[each.name] for each in overloads))
+                if not (must <= required[feature.name] and may <= possible[feature.name]
+                        and op_may <= ops[feature.name]):
+                    required[feature.name] |= must
+                    possible[feature.name] |= may
+                    ops[feature.name] |= op_may
+                    changed = True
                 if feature.name not in named_feat and any(each.name in named_feat for each in overloads):
                     named_feat.add(feature.name)
                     changed = True
@@ -325,6 +347,10 @@ def prelude_uses(language: Language) -> list[tuple[str, ...]]:
         feature.prelude = tuple(sorted(required[feature.name]))
     language.pattern_named = {i for i, overloads in enumerate(language.grammar.patterns)
                               if any(each.name in named_feat for each in overloads)}
+    language.pattern_members = [
+        tuple(sorted({*(language.pattern_operators[i][:1] if i in language.pattern_operators else ()),
+                      *(op for feature in overloads for op in ops[feature.name])}))
+        for i, overloads in enumerate(language.grammar.patterns)]
     return [tuple(sorted({name for feature in overloads for name in possible[feature.name]}))
             for overloads in language.grammar.patterns]
 
@@ -334,6 +360,8 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
     with their tokens."""
     if language.pattern_prelude[node[1]]:
         found.setdefault("Prelude", set()).update(language.pattern_prelude[node[1]])
+    if language.pattern_members[node[1]]:
+        found.setdefault("Member", set()).update(language.pattern_members[node[1]])
     if node[1] in language.pattern_named:
         found.setdefault("Arguments", set()).add("1")
     for position, kind, outer in language.mentioned[node[1]]:

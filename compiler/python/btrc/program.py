@@ -3,6 +3,7 @@ functions and classes it uses, its files in the target, its objects and its exec
 
     used(path)                   the instances that a module's declarations use
     instances used()             every instance the program uses, by module
+    instances of(path)           the instances of one module's generic functions, and `used instance` per entry
     instances(path)              the file of the instances of a module's generic functions
     text(path)                   a module's file in the target
     object(path)                 its object file                                    job: compile
@@ -63,7 +64,7 @@ class Program(Stages):
     def instances_used(self):
         """Every instance the program uses, by the module that declares its generic function. A
         function that only the virtual table of a type names is one of them only if the program
-        uses a function whose call can reach that entry of the table: see @virtualTable."""
+        uses a function whose call can reach that entry of the table: see @generated(virtualTable)."""
         [modules] = yield [("reachable",)]
         used = yield [("used", path) for path in modules]
         found = {tuple(use) for uses, _ in used for use in uses}

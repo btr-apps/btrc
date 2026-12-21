@@ -286,8 +286,12 @@ def canonical(data: bytes) -> bytes:
 
 def pack(declarations: list) -> list:
     """Serializes parsed btrd declarations into marshal-safe tuples."""
-    val = lambda v: (isinstance(v, Bare), str(v) if isinstance(v, Bare) else v)
-    ann = lambda a: (a.name, a.where, [val(v) for v in a.values], [(k, *val(v)) for k, v in a.named.items()])
+    def val(v):
+        return (isinstance(v, Bare), str(v) if isinstance(v, Bare) else v)
+
+    def ann(a: Annotation):
+        return (a.name, a.where, [val(v) for v in a.values], [(k, *val(v)) for k, v in a.named.items()])
+
     return [(0, d.keyword, d.name, [ann(a) for a in d.annotations], d.where, list(d.generics.items()))
             if isinstance(d, Declaration) else
             (1, d.name, d.result, d.of, list(d.generics.items()),

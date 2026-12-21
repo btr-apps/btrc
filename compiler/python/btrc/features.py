@@ -24,6 +24,9 @@ def resolve(language, feature: Feature, split, a) -> None:
     where, ann = f"{feature.where}: '{feature.name}'", feature.annotation
     shorthand, implicit, setter, error = (ann(n) for n in ("shorthand", "implicit", "setter", "error"))
     syntax, overload, gen = ann("core") or shorthand, ann("overload"), ann("generated")
+    for each in (implicit, gen, ann("accessor"), ann("logic")):
+        if each is not None and len(each.words()) != len(each.values):
+            raise LanguageError(f"{where}: @{each.name} takes a word")
     generated = feature.generated = next(iter(gen.words())) if gen is not None else ""
     added = bool(implicit) + bool(setter) + bool(generated)
     if (syntax is None) == (added == 0) or added > 1 or (feature.body is None) != (shorthand is None or bool(error)):
@@ -158,7 +161,8 @@ def resolve(language, feature: Feature, split, a) -> None:
     feature.callee = next((i for i, p in enumerate(feature.parameters) if p.takes == "Function"
                            and i not in feature.unwritten and not (p.has("declares") or p.has("memberOf"))), None)
     feature.cast, feature.table = bool(implicit and "subtype" in implicit.words()), generated == "virtualTable"
-    feature.exits = ann("ends") is not None or ann("leaves") is not None
+    ends = ann("ends")
+    feature.exits = (ends is not None and not ends.values) or ann("leaves") is not None
     feature.inherits = any(p.has("extended") and not p.has("memberOf") for p in feature.parameters)
     for index, parameter in enumerate(feature.parameters):
         if parameter.has("count"):

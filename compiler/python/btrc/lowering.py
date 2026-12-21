@@ -9,14 +9,15 @@ an expansion number of their own, so its variables never collide with the progra
 symbol_table.py). The result has core features only.
 
 An expression shorthand may also have a body of statements ending in a result statement: variable
-declarations lower to @temporary, expression statements lower to @sequence (and repeat once per
-item when they use repeating parameters), and the final result statement gives the value.
+declarations lower to @generated(temporary), expression statements lower to @generated(sequence)
+(and repeat once per item when they use repeating parameters), and the final result statement gives
+the value.
 
 An expression is evaluated once. The body of a shorthand that is an expression can still read one
 more than once, or where code doesn't always run, as `a || b` reads `a` to test it and again for
 its value. An expression that only reads a variable, or is made of numbers and operators, is
 written at each place. Any other is evaluated before the body, into a variable of the body's own,
-by the language's @temporary feature, and the body reads that variable.
+by the language's @generated(temporary) feature, and the body reads that variable.
 """
 
 from __future__ import annotations
@@ -73,6 +74,32 @@ def prepare(language: Language) -> None:
         check_uses(language, feature, where)
     for feature in shorthands:
         feature.loops = any(loops(language, node, set()) for node in body_nodes(feature))
+    check_structural_cycles(language, [feature for feature in shorthands if feature.trees is not None])
+
+
+def check_structural_cycles(language: Language, structural: list[Feature]) -> None:
+    """Rejects cycles across structural shorthands, which expand syntactically at parse time."""
+    by_name, done = {feature.name: feature for feature in structural}, set()
+
+    def walk(nodes: list[list], stack: list[str]) -> None:
+        for node in nodes:
+            if node[0] == MANY:
+                walk(node[1], stack)
+            elif node[0] == NODE:
+                nxt = language.grammar.patterns[node[1]][0]
+                if nxt.trees is not None:
+                    if nxt.name in stack:
+                        f = by_name[stack[-1]]
+                        raise LanguageError(f"{f.where}: '{f.name}' is recursive: its body expands to '{nxt.name}'")
+                    if nxt.name not in done:
+                        walk(nxt.trees, [*stack, nxt.name])
+                        done.add(nxt.name)
+                walk(node[4], stack)
+
+    for feature in structural:
+        if feature.name not in done:
+            walk(feature.trees, [feature.name])
+            done.add(feature.name)
 
 
 def prepare_steps(language: Language, feature: Feature, tokens, parameters: dict, first_error: ParseError,
@@ -266,7 +293,8 @@ def expand(checker: types.Checker, core: Core) -> Core:
 
 
 def expand_steps(checker: types.Checker, core: Core, expansion: Expansion) -> Core:
-    """Expands a multi-statement expression shorthand body into nested @temporary and @sequence nodes."""
+    """Expands a multi-statement expression shorthand body into nested @generated(temporary) and
+    @generated(sequence) nodes."""
     steps = core.feature.steps
 
     def run(position: int) -> Core:

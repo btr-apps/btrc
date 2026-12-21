@@ -8,12 +8,13 @@ it sees. So an edit reaches only what reads the part that changed.
     parse(path)                  a file's declarations                              job: parse
     package(root)                its name and its modules
     declarations(path)           a module's declarations, in order
-    declaration(path, label, n)  one declaration's tree, without its position in the file
+    declaration(path, label, n)  one declaration's hash, interface and mentions, without its file position
     signatures(path)             the functions and types a module declares, as written
     names(path, name)            the functions a name refers to in a module
     types(path)                  the types a module can name
     variables(path)              the variables of modules that a module can name
     shape(path, type)            one type's fields and member functions
+    private members(path, type)  private member names on a type, and `has private` per name
     check(path, label, n)        one declaration's code in the target, or its errors  job: check
     forward(path, label, n)      its forward declarations, for the files that use it
     diagnostics(path)            every error in one file
@@ -123,8 +124,8 @@ class Stages(Run):
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
                 "declarations": self.declarations, "declaration": self.declaration, "signatures": self.signatures,
                 "names": self.names, "types": self.types, "variables": self.variables, "shape": self.shape,
-                "private members": self.private_members, "check": self.check, "forward": self.forward,
-                "diagnostics": self.diagnostics}
+                "private members": self.private_members, "has private": self.has_private, "check": self.check,
+                "forward": self.forward, "diagnostics": self.diagnostics}
 
     # Files
 
@@ -292,6 +293,11 @@ class Stages(Run):
         return sorted({n for n, _, a, _ in type["fields"] if a == "private" and "." not in n}
                       | {n for n, fns in type["functions"].items() if any(f["access"] == "private" for f in fns)})
 
+    def has_private(self, path: str, word: str, name: str):
+        """Whether one type declares a private field or method of `name`, with O(1) early cutoff."""
+        [names] = yield [("private members", path, word)]
+        return name in names
+
     def shape(self, path: str, word: str, named: bool = False, own: bool = True):
         """One type's fields and member functions, with every type they name qualified. A generic
         type's type parameters are written `$T`, as a generic function's are. When `own` is False,
@@ -363,12 +369,12 @@ class Stages(Run):
             shapes.update((each, shape) for each, shape in zip(asked, found) if shape)
             wanted = {each for shape in found if shape for each in members(shape)} - seen
         if member_names and any(each != own_type for each in shapes):
-            external = [each for each in sorted(shapes) if each != own_type]
-            privs = yield [("private members", table["names"][e.rpartition(".")[0]], e.rpartition(".")[2])
-                           for e in external]
-            for each, names in zip(external, privs):
-                if hit := sorted(member_names.intersection(names)):
-                    shapes[each] = {**shapes[each], "private": hit}
+            pairs = [(each, name) for each in sorted(shapes) if each != own_type for name in sorted(member_names)]
+            hits = yield [("has private", table["names"][e.rpartition(".")[0]], e.rpartition(".")[2], n)
+                          for e, n in pairs]
+            for (each, name), hit in zip(pairs, hits):
+                if hit:
+                    shapes[each] = {**shapes[each], "private": [*shapes[each].get("private", ()), name]}
         own = {"module": module, "package": table["packages"][table["owner"][path]], "name": label, "n": n,
                "parameters": interface["parameters"], "labels": interface.get("labels", []),
                "defaults": interface.get("defaults", []), "inline": bool(interface.get("inline")),
@@ -425,11 +431,12 @@ class Stages(Run):
             prev = seen.get(declaration["label"])
             ok_pair = (acc and prev is not None and all(p and p != acc for p in prev)
                        ) or (arity is not None and prev is not None and arity not in prev)
-            if name is not None and prev is not None and not ok_pair:
+            if name is not None and (prev is not None or declaration["n"]) and not ok_pair:
                 again = f"'{declaration['label']}' is already declared in {module}"
             elif not declaration["owner"] and name in scope["inside"]:
                 again = f"'{name}' is already declared: {module}.{name} is a module"
-            seen.setdefault(declaration["label"], []).append(arity if arity is not None else acc)
+            if not again:
+                seen.setdefault(declaration["label"], []).append(arity if arity is not None else acc)
             if again:
                 token = declaration["declares"]["token"]
                 item = [first + (table[token] if table else token), "E0111", again]

@@ -10,7 +10,7 @@ A type inherits from the type that it @extends and from the ones that it @implem
 inherit from itself, a member of it has a name that no type it extends has, unless it is a
 function that @overrides that one and takes and returns the same, and a type with objects of its
 own has code for every virtual function. This file also works out the virtual table of a type,
-since the same facts say what is in it: see @virtual and @virtualTable.
+since the same facts say what is in it: see @virtual and @generated(virtualTable).
 """
 
 from __future__ import annotations
@@ -259,9 +259,9 @@ def inherits(checker: Checker, core: Core) -> None:
     of it has the name of a member of a type that it extends, and unless it is @abstract it has
     code for every virtual function of the types that it inherits from.
 
-    The type's declaration gets its virtual table, as nodes of the @virtualTable features in the
-    kind of code that they are: one for each type that the type is, with where that type's virtual
-    functions start, and one for each virtual function, in the table's order."""
+    The type's declaration gets its virtual table, as nodes of the @generated(virtualTable) features
+    in the kind of code that they are: one for each type that the type is, with where that type's
+    virtual functions start, and one for each virtual function, in the table's order."""
     language, types, parameters = checker.language, checker.types, core.feature.parameters
     name = next(value for parameter, value in zip(parameters, core.values) if parameter.takes == "TypeName")
     type, *extended = chain = types.chain(checker.owner)

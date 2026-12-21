@@ -324,7 +324,7 @@ class LanguageFiles(Case):
 
     def test_a_shorthand_that_is_an_expression_can_read_an_expression_more_than_once(self):
         # The expression is still evaluated once: `loud` prints one line. What it returns is kept in a variable
-        # of the body's, which the language's @temporary feature gives its value before the body runs. A
+        # of the body's, which the language's @generated(temporary) feature gives its value before the body runs. A
         # variable or a number needs no other variable: it is written at each place.
         twice = '\n@shorthand("twice a", precedence = 14)\nT twice<T : integer>(T a) {\n\ta + a\n}\n'
         workspace = self.prints(["100", "8", "6", "10"], "Console.print(twice loud());", "i32 x = 3;",

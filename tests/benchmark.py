@@ -72,11 +72,14 @@ def write_realistic_package(root: Path, modules: int, functions: int) -> Path:
         ]
         for fn in range(functions):
             call = f"m{module}f{fn - 1}(x)" if fn else (f"m{module - 1}f{functions - 1}(x)" if module else "x")
+            prev = f"\tBox{module - 1}<i64> p = Box{module - 1}<i64>(x);\n" if module else ""
+            prev_val = " + p.value" if module else ""
             lines += [f"public i64 m{module}f{fn}(i64 x = 1) {{",
                       f"\tBox{module}<i64> b = Box{module}<i64>(x);",
                       f"\tIStep{module} step = b;",
+                      *(prev.splitlines()),
                       f"\tVector<i64> xs = [b.value, {fn}];",
-                      f"\treturn step.compute(xs[0] + xs.length) + step.score + (b + b) + {call};", "}", ""]
+                      f"\treturn step.compute(xs[0] + xs.length) + step.score + (b + b){prev_val} + {call};", "}", ""]
         if module == modules - 1:
             lines += ["void main() {",
                       f'\tMap<string, i64> totals = {{"a": m{module}f{functions - 1}(1)}};',
@@ -111,7 +114,10 @@ def measure(modules: int, functions: int, jobs: int, repeat: int, realistic: boo
             if realistic:
                 text = path.read_text()
                 assert "x + self.bias;" in text
-                path.write_text(text.replace("x + self.bias;", "x + self.bias + 2;", 1))
+                path.write_text(text.replace(
+                    "\tprivate i64 hidden(i64 x) { return x + self.bias; }",
+                    "\tprivate i64 extra(i64 x) { return x + 2; }\n"
+                    "\tprivate i64 hidden(i64 x) { return self.extra(x) + self.bias; }", 1))
                 runs["priv edit"].append(timed(package, store, jobs))
     return runs
 

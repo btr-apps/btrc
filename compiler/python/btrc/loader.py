@@ -89,6 +89,7 @@ class Language:
         self.target = None
         self.flattens: frozenset[str] = frozenset()  # the generic types that have @flattens
         self.pattern_prelude: list[tuple[str, ...]] = []  # for each pattern: the @prelude types it may need
+        self.pattern_members: list[tuple[str, ...]] = []  # for each pattern: operator member names it may use
         self.pattern_named: set[int] = set()  # patterns that use or expand to @namedArgument
         self.setters: dict[str, Feature] = {}  # @assignable core feature name -> its @setter feature
         self.operators: dict[str, Feature] = {}  # operator name (e.g. `operator +`) -> its @overload Feature

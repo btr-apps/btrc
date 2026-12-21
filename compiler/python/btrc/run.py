@@ -106,7 +106,9 @@ class Run:
         self.stamp(self.inputs.engine + [self.inputs.cc], btrds)
         self.identity = key("engine", [[self.inputs.labels[p], self.canon.get(p, self.digests[p])]
                                        for p in self.inputs.engine])
-        raw = key("btrd", [[self.inputs.labels[p], self.digests[p]] for p in self.inputs.engine if p in btrds])
+        reader_p = next(p for p in self.inputs.engine if self.inputs.labels[p] == "reader.py")
+        raw = key("btrd", marshal.version, self.digests[reader_p],
+                  [[self.inputs.labels[p], self.digests[p]] for p in self.inputs.engine if p in btrds])
         self.compiler = key("cc", self.digests[self.inputs.cc], self.inputs.environment)
         self.base = {"language": self.inputs.language, "identity": self.identity, "raw": raw,
                      "store": str(self.store.root)}

@@ -70,7 +70,7 @@ class Writer:
         what its definition needs in the sections of its own file, like a helper function; and the
         entries of its virtual table that are instances of generic functions. Each of those is the
         functions whose call can reach the entry, the entry's function, and the lines that the
-        entry's node has for the sections of the file: see @virtualTable."""
+        entry's node has for the sections of the file: see @generated(virtualTable)."""
         definition = self.emit(core)[0]
         entries = [[sorted({node.use for node in nodes}), use, {
             name: text for name in self.target.sections for text in [self.named(nodes[0], name)] if text}]

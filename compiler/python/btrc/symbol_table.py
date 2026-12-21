@@ -292,6 +292,10 @@ class SymbolTable:
                 return each, found[0]
         if not searched:
             raise CheckError(word, "E0101", f"'{type.word}' extends no type that '{word.text}' could be in")
+        if not accessor and any(any(fn.get("accessor") for fn in each.functions.get(word.text, []))
+                                for each in searched):
+            raise CheckError(word, "E0101", f"'{word.text}' is a property of '{type.word}', not a field" if field
+                             else f"'{word.text}' is a property of '{type.word}', not a function", not field)
         if priv := next((each for each in searched if word.text in each.private_names), None):
             raise CheckError(word, "E0115", f"'{word.text}' is private to '{priv.word}'")
         if accessor == "set" and any(any(fn.get("accessor") == "get" for fn in each.functions.get(word.text, []))
@@ -299,9 +303,6 @@ class SymbolTable:
             raise CheckError(word, "E0108", f"'{word.text}' has no setter, so it can't be assigned")
         if accessor:
             raise CheckError(word, "E0101", f"'{type.word}' has no member '{word.text}'", False)
-        if any(any(fn.get("accessor") for fn in each.functions.get(word.text, [])) for each in searched):
-            raise CheckError(word, "E0101", f"'{word.text}' is a property of '{type.word}', not a field" if field
-                             else f"'{word.text}' is a property of '{type.word}', not a function", not field)
         if not any(word.text in (each.functions if field else each.fields) for each in searched):
             raise CheckError(word, "E0101", f"'{searched[0].word}' has no member '{word.text}'")
         raise CheckError(word, "E0101", f"'{word.text}' is a function of '{type.word}', not a field" if field else

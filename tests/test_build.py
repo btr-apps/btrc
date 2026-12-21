@@ -206,7 +206,7 @@ class Incremental(unittest.TestCase):
             "\tpublic i64 value() {\n\t\treturn i64(self.secret) + self.helper();\n\t}\n}\n")
         third = self.workspace.build()
         self.assertEqual((third.diagnostics, self.workspace.output(third)), ([], ["8"]))
-        self.assertFalse(any("Hello.Program" in step for step in third.ran()), third.ran())
+        self.assertFalse(any("Hello.Program" in step.name for step in third.steps), third.steps)
 
     def test_an_unrelated_generic_instance_recompiles_no_other_vtable_module(self):
         self.workspace.write(
@@ -287,8 +287,12 @@ class Cache(unittest.TestCase):
     def test_a_sweep_deletes_what_the_last_build_didnt_use(self):
         workspace = Workspace(self)
         workspace.build()
+        (workspace.store / "lang").mkdir(parents=True, exist_ok=True)
+        stale = workspace.store / "lang" / "stale"
+        stale.write_bytes(b"old")
         workspace.edit("Geometry.btrc", "return x * x;", "return x * x * 1;")
         workspace.build(keep_days=0)  # deletes the first build's check of square, compile of Geometry and link
+        self.assertFalse(stale.exists())
         workspace.edit("Geometry.btrc", "return x * x * 1;", "return x * x;")
         self.assertEqual(workspace.build().ran(), ["parse Hello.Geometry", "check Hello.Geometry.square",
                                                    "compile Hello.Geometry", "link Hello"])

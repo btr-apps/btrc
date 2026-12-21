@@ -36,7 +36,7 @@ def language(job: dict) -> loader.Language:
             try:
                 meta_raw, files_raw = marshal.loads(cache.read_bytes())
                 cached = (meta.Meta(reader.unpack(meta_raw)), [(rel, reader.unpack(r)) for rel, r in files_raw])
-            except (OSError, EOFError, ValueError, TypeError):
+            except (OSError, EOFError, ValueError, TypeError, IndexError):
                 cached = None
         if cached is not None:
             loaded = loader.load(directory, cached[0], cached[1])
@@ -59,8 +59,8 @@ def language(job: dict) -> loader.Language:
             feature.defaulted = [index for index, parameter in enumerate(feature.parameters)
                                  if parameter.kind in loaded.defaults]
         loaded.mentioned = declarations.mentioned(loaded)
-        loaded.pattern_prelude = declarations.prelude_uses(loaded)
         loader.bind_overloads(loaded)
+        loaded.pattern_prelude = declarations.prelude_uses(loaded)
         if packed is not None and cache is not None:
             cache.parent.mkdir(parents=True, exist_ok=True)
             tmp = cache.parent / f".{cache.name}.{os.getpid()}.{threading.get_ident()}"
@@ -142,7 +142,9 @@ class Declarations:
         interface = declarations.interface(loaded, tree, empty, "exported" if implicit else "")
         for token, message in interface.pop("errors"):
             where = location(self.source, starts[first + (table[token] if table else token)])
-            self.diagnostics.append([*where, "E0122", message])
+            item = [*where, "E0122", message]
+            if item not in self.diagnostics:
+                self.diagnostics.append(item)
         names, modules, fields = {"Function": set(), "TypeName": set()}, [], []
         declarations.mentions(loaded, tree, names, modules)
         self.imports += [[module, *location(self.source, starts[first + token])] for module, token in modules]
