@@ -191,7 +191,8 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
                 raise ValueError(f"{origin}: invalid JVM field constant pool reference")
             if isinstance(cval, tuple) and cval[0] == "str_ref":
                 sv = pool[cval[1]] if 0 < cval[1] < len(pool) and isinstance(pool[cval[1]], str) else ""
-                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, json.dumps(sv), "cstr", origin)
+                lit = json.dumps(sv, ensure_ascii=False)
+                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, lit, "cstr", origin)
             elif isinstance(cval, int):
                 unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, str(cval), fdesc, origin)
 
@@ -224,7 +225,12 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
                 for _ in range(pc):
                     pni, poff = _u2(blob, poff)
                     poff += 2
-                    p_names.append(pool[pni] if pni and pni < len(pool) else "")
+                    if pni:
+                        if pni >= len(pool) or not isinstance(pool[pni], str):
+                            raise ValueError(f"{origin}: invalid JVM parameter name reference")
+                        p_names.append(pool[pni])
+                    else:
+                        p_names.append("")
             off += a_len
         if not (m_acc & 0x0001):
             continue

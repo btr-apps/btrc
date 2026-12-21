@@ -369,3 +369,21 @@ def split_fn_proto(stmt: list[str], attr_paren: frozenset[str]) -> tuple[list[st
             return stmt[:i], stmt[i + 1:rp], tail[:brace]
         i += 1
     return None
+
+
+def safe_ident(raw: str, reserved: frozenset[str], fallback: str = "item") -> str:
+    """Sanitizes a foreign symbol/parameter name into a safe, non-reserved btrc identifier."""
+    clean = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_]+", "_", raw)).strip("_")
+    if clean and clean[0].isdigit():
+        clean = f"v_{clean}"
+    cand = clean if clean and clean.isidentifier() else fallback
+    return f"{cand}_p" if cand in reserved else cand
+
+
+def safe_name(name: str, idx: int, used: set[str], reserved: frozenset[str]) -> str:
+    """Produces a unique safe identifier for a parameter or enum variant."""
+    cand = safe_ident(name, reserved, f"arg{idx}")
+    while cand in used:
+        cand = f"{cand}_{idx}"
+    used.add(cand)
+    return cand

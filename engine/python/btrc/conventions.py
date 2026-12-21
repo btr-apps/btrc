@@ -447,3 +447,37 @@ def pascal_handle(raw_base: str, strip: str) -> str:
     if "_" in s:
         return "".join(p[:1].upper() + p[1:] for p in s.split("_") if p)
     return s[:1].upper() + s[1:] if s else "Handle"
+
+
+ENTRY_KEYS = frozenset({"module", "conventions", "conventions-file", "os", "sdk-header", "header",
+                        "jar", "idl", "include-dirs", "symbols", "overrides"})
+OV_VALUES = {
+    "status": frozenset({"none", "errno", "nonZero", "negative", "winBool", "nullErrno", "jniException"}),
+    "result": frozenset({"retained", "borrowed", "owned"}),
+    "thread": frozenset({"", "ui", "worker"}),
+    "blocking": frozenset({"", "io", "gpuWait", "threadWait", "compute", "spawn"}),
+}
+PARAM_OV_VALUES = frozenset({"text", "nullable_text", "out", "out_array", "consumed", "nullable_consumed",
+                             "borrowed", "nonnull", "nullable"})
+
+
+def validate_override(sym: str, ov) -> str | None:
+    """Validates one `[native.bindings.overrides.<sym>]` table; returns an error message or None."""
+    if not isinstance(ov, dict):
+        return f"override for '{sym}' must be a table"
+    for k, v in ov.items():
+        if k == "parameters":
+            if not isinstance(v, dict):
+                return f"override field '{sym}.parameters' must be a table"
+            for pk, pv in v.items():
+                if not isinstance(pv, str) or pv not in PARAM_OV_VALUES:
+                    return f"override '{sym}.parameters.{pk}' has unknown value '{pv}'"
+        elif k == "availability":
+            if not isinstance(v, str):
+                return f"override field '{sym}.availability' must be a string"
+        elif k in OV_VALUES:
+            if not isinstance(v, str) or v not in OV_VALUES[k]:
+                return f"override field '{sym}.{k}' has unknown value '{v}'"
+        else:
+            return f"override for '{sym}' has unknown field '{k}'"
+    return None

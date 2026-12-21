@@ -162,11 +162,9 @@ class CReader:
     def _parse_stmt(self, stmt: list[str], header: str, assume_nonnull: bool) -> None:
         c = self.conv
         if stmt[0] in c.syntax_set("type_decl"):
-            self._parse_typedef(stmt[1:], header, assume_nonnull)
-            return
+            return self._parse_typedef(stmt[1:], header, assume_nonnull)
         if stmt[0] in c.syntax_set("cf_enum"):
-            self._parse_cf_enum(stmt, header)
-            return
+            return self._parse_cf_enum(stmt, header)
         if (split := split_fn_proto(stmt, self.s_attr_paren)) is not None:
             head, meta = self._clean_attrs(split[0])
             _, tmeta = self._clean_attrs(split[2])
@@ -181,11 +179,9 @@ class CReader:
                 )
                 return
         if stmt[0] in c.syntax_set("enum_kw"):
-            self._parse_enum(stmt, header)
-            return
+            return self._parse_enum(stmt, header)
         if stmt[0] in c.syntax_set("struct_kw") or stmt[0] in c.syntax_set("union_kw"):
-            self._parse_struct(stmt, header, assume_nonnull)
-            return
+            return self._parse_struct(stmt, header, assume_nonnull)
         clean, meta = self._clean_attrs(stmt)
         if len(clean) >= 2 and "{" not in clean and clean[-1].isidentifier() and any(
             t in self.s_const for t in clean[:-1]
@@ -198,14 +194,11 @@ class CReader:
         if not toks:
             return
         if toks[0] in c.syntax_set("cf_enum"):
-            self._parse_cf_enum(toks, header)
-            return
+            return self._parse_cf_enum(toks, header)
         if toks[0] in c.syntax_set("enum_kw"):
-            self._parse_enum(toks, header)
-            return
+            return self._parse_enum(toks, header)
         if toks[0] in c.syntax_set("struct_kw") or toks[0] in c.syntax_set("union_kw"):
-            self._parse_struct(toks, header, assume_nonnull, is_typedef=True)
-            return
+            return self._parse_struct(toks, header, assume_nonnull, is_typedef=True)
         clean, meta = self._clean_attrs(toks)
         if not clean:
             return
@@ -322,8 +315,11 @@ class CReader:
             arr_len, decayed = None, 0
             if cl.count("[") == 1 and cl[-1] == "]":
                 bi = cl.index("[")
-                arr_len = self._eval(" ".join(cl[bi + 1:-1]))
-                decayed, cl = (1 if arr_len is None else 0), cl[:bi]
+                inner_b = cl[bi + 1:-1]
+                if not inner_b:
+                    decayed, cl = 1, cl[:bi]
+                elif (arr_len := self._eval(" ".join(inner_b))) is not None:
+                    cl = cl[:bi]
             pname = ""
             if (len(cl) >= 2 and cl[-1].isidentifier() and cl[-1] not in s_qual and cl[-1] not in s_void
                     and cl[-1] not in self.conv.type_maps and cl[-1] not in self.unit.types):

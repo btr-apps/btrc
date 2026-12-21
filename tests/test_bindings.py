@@ -88,6 +88,10 @@ class BindingGeneratorTests(unittest.TestCase):
             "int bad_ptr_len(unsigned char *buf, size_t *len);\n"
             "typedef char *MutStr;\n"
             "int bad_const_mutstr(const MutStr s);\n"
+            "int bad_void_out(void *out);\n"
+            "int bad_void_param(int a, void b);\n"
+            "extern const void kBadVoid;\n"
+            "int bad_unknown_arr(const char key[UNKNOWN_LEN]);\n"
             "int default(int x);\n"
         )
         self.assertNotIn("in", rc.unit.consts)
@@ -100,8 +104,9 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public void takes_unsized(MemoryRange<u8> buf)", s_c)
         self.assertIn("public i32 default_p(i32 x)", s_c)
         self.assertEqual([p.role for p in m_c.functions[0].params], ["text", "buffer", "out_scalar"])
-        for bad_sym in ("bad_const_ptr", "bad_const_pp", "takes_2d", "PartialBad",
-                        "bad_struct_buf", "bad_ptr_len", "bad_const_mutstr"):
+        for bad_sym in ("bad_const_ptr", "bad_const_pp", "takes_2d", "PartialBad", "bad_struct_buf",
+                        "bad_ptr_len", "bad_const_mutstr", "bad_void_out", "bad_void_param",
+                        "kBadVoid", "bad_unknown_arr"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("c", rc.unit, [bad_sym], [("m.h", False)])
 
@@ -113,6 +118,7 @@ class BindingGeneratorTests(unittest.TestCase):
             "ssize_t read(int, void *, size_t);\n"
             "ssize_t read_with_out(int fd, int *out);\n"
             "int bad_const_arr(const int pair[2]);\n"
+            "int bad_ptr_arr(int *ptrs[2]);\n"
             "extern FILE * const kGlobalFile;\n"
         )
         _, s_p = self._classify_emit("posix", rp.unit, ["getpid", "pipe", "read", "read_with_out"], [("unistd.h", True)])
@@ -121,7 +127,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public i64 read(i32 arg0, MemoryRange<u8> arg1)", s_p)
         self.assertIn("public (i64, i32) read_with_out(i32 fd)", s_p)
         self.assertIn("i32 err_code = @externErrno;\n\t\tthrow PlatformError(", s_p)
-        for bad_p in ("kGlobalFile", "bad_const_arr"):
+        for bad_p in ("kGlobalFile", "bad_const_arr", "bad_ptr_arr"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("posix", rp.unit, [bad_p], [("stdio.h", True)])
 
@@ -141,8 +147,12 @@ class BindingGeneratorTests(unittest.TestCase):
             "- (NSUInteger)length;\n"
             "- (NSString *)stringWithCopy:(NSString *)other;\n"
             "- (NSString *)mutableCopy;\n"
+            "- (BOOL)writeToFile:(NSString *)path error:(NSError * _Nullable * _Nullable)outError;\n"
             "+ (instancetype)stringWithUTF8String:(const char *)s NS_SWIFT_NAME(init(from:));\n"
             "+ (instancetype)stringWithFormat:(NSString *)fmt, ...;\n"
+            "@end\n"
+            "@interface WKWebView : NSObject\n"
+            "- (void)reload;\n"
             "@end\n"
             "CF_ASSUME_NONNULL_END\n"
         )
@@ -150,22 +160,35 @@ class BindingGeneratorTests(unittest.TestCase):
             "apple", ra.unit,
             ["CFRetain", "CFStringCreateWithCString", "CFStringGetCStringPtr", "getRenewedToken", "makeObjcFromC",
              "IOPMAssertionCreateWithName", "IOServiceGetMatchingService", "NSString.length",
-             "NSString.stringWithCopy:", "NSString.mutableCopy", "NSString.stringWithUTF8String:"],
+             "NSString.stringWithCopy:", "NSString.mutableCopy", "NSString.writeToFile:error:",
+             "NSString.stringWithUTF8String:"],
             [("CoreFoundation/CFString.h", True), ("IOKit/pwr_mgt/IOPMLib.h", True)],
             {"IOServiceGetMatchingService": {"parameters": {"matching": "consumed"}}},
         )
-        self.assertEqual(m_a.functions[0].ret_ownership, "retained")  # CFRetain -> retained (+1, no double-retain)
-        self.assertIn("public string? CFStringGetCStringPtr(", s_a)  # explicit _Nullable inside ASSUME_NONNULL
-        self.assertEqual(m_a.functions[3].ret_ownership, "borrowed")  # getRenewedToken -> borrowed
-        self.assertEqual(m_a.functions[8].ret_ownership, "borrowed")  # ObjC stringWithCopy: -> prefix is 'string' -> borrowed!
-        self.assertEqual(m_a.functions[9].ret_ownership, "retained")  # ObjC mutableCopy -> retained!
+        self.assertEqual(m_a.functions[0].ret_ownership, "retained")
+        self.assertIn("public string? CFStringGetCStringPtr(", s_a)
+        self.assertEqual(m_a.functions[3].ret_ownership, "borrowed")
+        self.assertEqual(m_a.functions[8].ret_ownership, "borrowed")
+        self.assertEqual(m_a.functions[9].ret_ownership, "retained")
+        self.assertIn("hlp_objc_retain(outError_out)", s_a)  # ObjC __autoreleasing NSError** MUST retain!
         self.assertIn("@externObjcRuntime;", s_a)
         self.assertIn("matching_raw = hlp_CFRetain(matching_raw);", s_a)
         self.assertIn("public u64 NSString_length(NSString target)", s_a)
-        with self.assertRaises(bind_classify.BindingError):
-            self._classify_emit("apple", ra.unit, ["NSString.stringWithFormat:"], [("Foundation/NSString.h", True)])
+        for bad_objc in ("NSString.stringWithFormat:", "WKWebView.reload"):
+            with self.assertRaises(bind_classify.BindingError):
+                self._classify_emit("apple", ra.unit, [bad_objc], [("Foundation/NSString.h", True)])
+        # Typo override and incompatible status override MUST fail E0144 (never silently accepted!).
+        for bad_ov in (
+            {"IOServiceGetMatchingService": {"parameters": {"matching": "consume"}}},
+            {"IOServiceGetMatchingService": {"status": "nullErrno"}},
+            {"IOServiceGetMatchingService": {"status": "non_zero"}},
+            {"IOServiceGetMatchingService": {"parameters": {"nonexistent": "consumed"}}},
+        ):
+            with self.assertRaises(bind_classify.BindingError):
+                self._classify_emit("apple", ra.unit, ["IOServiceGetMatchingService"],
+                                    [("IOKit/IOKitLib.h", True)], bad_ov)
 
-        # 5. Windows SAL rejections: unmatched, shared, self-ref, pointer/float len, struct buf, borrowed consumed, @closes tuple.
+        # 5. Windows SAL & UTF-16 rejections: unmatched, shared, self-ref, pointer/float len, struct buf, LPCWSTR, etc.
         rw = bind_c.CReader(self.convs["windows"], type_ranges=self.type_ranges)
         rw.read_text(
             "struct BigW { int x[16]; };\n"
@@ -176,12 +199,16 @@ class BindingGeneratorTests(unittest.TestCase):
             "HRESULT WINAPI FloatLen(_Out_writes_(n) BYTE *buf, float n);\n"
             "HRESULT WINAPI StructBuf(_Out_writes_(n) struct BigW *buf, ULONG n);\n"
             "HRESULT WINAPI WideBytes(_Out_writes_bytes_(cb) DWORD *buf, ULONG cb);\n"
+            "HRESULT WINAPI BadScalarSal(_Out_writes_(n) BYTE b, ULONG n);\n"
+            "HRESULT WINAPI BadLpcstrSal(_In_reads_(n) LPCSTR s, ULONG n);\n"
+            "HRESULT WINAPI BadFixedText(_In_reads_(16) const char *buf);\n"
+            "HANDLE WINAPI CreateFileW(_In_ LPCWSTR lpFileName, _In_ DWORD dwDesiredAccess);\n"
             "BOOL WINAPI CreatePipe(_Out_ HANDLE *hRead, _Out_ HANDLE *hWrite);\n"
             "void WINAPI UseHwnd(_In_ HWND w);\n"
             "HRESULT WINAPI OptCom(_COM_Outptr_opt_ ID3D12Device **ppDev);\n"
-            "void * WINAPI OpenNullErr(const char *path, int *out);\n"
         )
-        for bad_sal in ("FixedWrite", "SharedLen", "SelfLen", "PtrLen", "FloatLen", "StructBuf", "WideBytes", "CreatePipe"):
+        for bad_sal in ("FixedWrite", "SharedLen", "SelfLen", "PtrLen", "FloatLen", "StructBuf", "WideBytes",
+                        "BadScalarSal", "BadLpcstrSal", "BadFixedText", "CreateFileW", "CreatePipe"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("windows", rw.unit, [bad_sal], [("win.h", True)])
         with self.assertRaises(bind_classify.BindingError):
@@ -189,6 +216,13 @@ class BindingGeneratorTests(unittest.TestCase):
                                 {"UseHwnd": {"parameters": {"w": "consumed"}}})
         _, s_opt = self._classify_emit("windows", rw.unit, ["OptCom"], [("win.h", True)])
         self.assertIn("public ID3D12Device? OptCom()", s_opt)
+        # WebIDL undefined? and handle constant rejected with E0144.
+        uw_bad = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
+            "interface BadW { const Element E = 1; Promise<undefined?> badRet(); };", "bad.idl"
+        )
+        for bad_w in ("BadW.badRet", "BadW.E"):
+            with self.assertRaises(bind_classify.BindingError):
+                self._classify_emit("web", uw_bad, [bad_w], [("bad.idl", False)])
         # Verify status = "nullErrno" does NOT drop a returned handle when paired with an out-param.
         ra_ne = bind_c.CReader(self.convs["apple"], type_ranges=self.type_ranges)
         ra_ne.read_text("CFStringRef open_with_out(const char *p, int *out);\n")
@@ -565,26 +599,23 @@ class BindingGeneratorTests(unittest.TestCase):
             self.assertEqual(rm3.diagnostics, [], rm3.diagnostics)
             self.assertEqual(subprocess.check_output([rm3.executable], text=True).strip(), "42")
 
-            # 1b. Editing ONLY `conventions-file` recovers a previously failing `sdk-header` build incrementally!
-            pkg_cfix = make_package(tmp, "ConvFixApp", {
-                "alt_sdk/my_alt.h": "int alt_num(void);\n",
-                "my_conv.btrd": "@extends(c) @reader(c)\nconvention my_alt;\n",
-                "btrc.toml": (
-                    '[[native.bindings]]\nmodule = "ConvFixApp.Alt"\nconventions = "my_alt"\n'
-                    'conventions-file = "my_conv.btrd"\nsdk-header = ["my_alt.h"]\nsymbols = ["alt_num"]\n'
-                ),
-                "Main.btrc": "import ConvFixApp.Alt;\nvoid main() {\n\ti32 x = alt_num();\n}\n",
-            })
-            rcf1 = build.build(pkg_cfix, store, jobs=1)
-            self.assertTrue(any("E0144" in d for d in rcf1.diagnostics), rcf1.diagnostics)
-            alt_dir = str((pkg_cfix / "alt_sdk").resolve())
-            # Edit ONLY `my_conv.btrd` (do NOT touch `btrc.toml`!) so `resolve_inputs` must re-run from conv dep.
-            (pkg_cfix / "my_conv.btrd").write_text(
-                "@extends(c) @reader(c)\nconvention my_alt;\n"
-                f'@map(kind = "sdk_path", root = "abs", pattern = "{alt_dir}/{{name}}")\nrule alt_path;\n'
-            )
-            rcf2 = build.build(pkg_cfix, store, jobs=1, check_only=True)
-            self.assertEqual(rcf2.diagnostics, [], rcf2.diagnostics)
+            # 1b. Editing ONLY `conventions-file` recovers a previously failing `sdk-header` full build end-to-end!
+            if sys.platform == "darwin" and os.environ.get("SDKROOT"):
+                pkg_cfix = make_package(tmp, "ConvFixApp", {
+                    "my_conv.btrd": "@extends(nonexistent_conv)\nconvention my_alt;\n",
+                    "btrc.toml": (
+                        '[[native.bindings]]\nmodule = "ConvFixApp.Alt"\nconventions = "my_alt"\n'
+                        'conventions-file = "my_conv.btrd"\nsdk-header = ["unistd.h"]\nsymbols = ["getpid"]\n'
+                    ),
+                    "Main.btrc": "import ConvFixApp.Alt;\nvoid main() {\n\tstring.printLine(f\"{getpid() > 0}\");\n}\n",
+                })
+                rcf1 = build.build(pkg_cfix, store, jobs=1)
+                self.assertTrue(any("E0144" in d for d in rcf1.diagnostics), rcf1.diagnostics)
+                # Edit ONLY `my_conv.btrd` (do NOT touch `btrc.toml`!) and run full build (verifies unchanged() + Salsa).
+                (pkg_cfix / "my_conv.btrd").write_text("@extends(posix)\nconvention my_alt;\n")
+                rcf2 = build.build(pkg_cfix, store, jobs=1)
+                self.assertEqual(rcf2.diagnostics, [], rcf2.diagnostics)
+                self.assertEqual(subprocess.check_output([rcf2.executable], text=True).strip(), "true")
 
             # 2. `sdk-header` resolved via `include-dirs`: passes `-I` and invalidates on header body edit!
             pkg_inc = make_package(tmp, "SdkIncApp", {

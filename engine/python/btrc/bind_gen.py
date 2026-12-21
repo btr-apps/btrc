@@ -15,7 +15,7 @@ from pathlib import Path
 from . import bind_c, bind_emit, bind_foreign, bind_scan, conventions, jobs, reader
 from .bind_classify import Classifier
 from .bind_emit import emit_module  # noqa: F401
-from .conventions import BindingError, finalize_report
+from .conventions import ENTRY_KEYS, BindingError, finalize_report, validate_override
 from .scheduler import Job
 from .store import digest, key
 
@@ -32,6 +32,8 @@ def active_os(target_name: str = "") -> str:
 def _valid_entry(entry) -> str | None:
     if not isinstance(entry, dict):
         return "binding entry must be a table"
+    if extra := sorted(set(entry) - ENTRY_KEYS):
+        return f"unknown binding field '{extra[0]}'"
     for k in ("module", "conventions", "conventions-file"):
         if k in entry and not isinstance(entry[k], str):
             return f"binding field '{k}' must be a string"
@@ -39,18 +41,11 @@ def _valid_entry(entry) -> str | None:
         if k in entry and (not isinstance(entry[k], list) or not all(isinstance(x, str) for x in entry[k])):
             return f"binding field '{k}' must be a list of strings"
     if "overrides" in entry:
-        ovs = entry["overrides"]
-        if not isinstance(ovs, dict):
+        if not isinstance(ovs := entry["overrides"], dict):
             return "binding field 'overrides' must be a table"
         for sym, ov in ovs.items():
-            if not isinstance(ov, dict):
-                return f"override for '{sym}' must be a table"
-            for sk in ("status", "result", "thread", "blocking", "availability"):
-                if sk in ov and not isinstance(ov[sk], str):
-                    return f"override field '{sym}.{sk}' must be a string"
-            if "parameters" in ov and (not isinstance(ov["parameters"], dict)
-                                      or not all(isinstance(v, str) for v in ov["parameters"].values())):
-                return f"override field '{sym}.parameters' must map parameter names to strings"
+            if (err := validate_override(sym, ov)) is not None:
+                return err
     return None
 
 

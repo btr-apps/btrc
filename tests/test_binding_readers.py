@@ -155,6 +155,14 @@ class BindingReaderTests(unittest.TestCase):
         self.assertFalse(fn.params[1].type.nullable)
         self.assertEqual(fn.thread, "ui")
         self.assertEqual(fn.availability, "api 29")
+        # Corrupt MethodParameters pointing at an Integer pool slot (index 10 = f_val) MUST raise ValueError (E0144).
+        corrupt = bytearray(class_bytes)
+        mp_sig = bytes([2]) + (14).to_bytes(2, "big") + b"\x00\x00"
+        idx = corrupt.find(mp_sig)
+        self.assertGreater(idx, 0)
+        corrupt[idx + 1:idx + 3] = (10).to_bytes(2, "big")
+        with self.assertRaises(ValueError):
+            bind_foreign.parse_class_bytes(bytes(corrupt), self.convs["android"], conventions.RawUnit(), "corrupt.class")
 
     def test_webidl_reader(self):
         idl = (
