@@ -31,7 +31,6 @@ def _u4(b: bytes, off: int) -> tuple[int, int]:
 
 
 def _parse_jvm_type(desc: str, pos: int) -> tuple[str, int]:
-    """Parses one JVM field/param/return descriptor starting at `pos`."""
     ch = desc[pos]
     if ch == "[":
         inner, end = _parse_jvm_type(desc, pos + 1)
@@ -81,8 +80,7 @@ def _read_annotation(data: bytes, off: int, pool: list) -> tuple[tuple[str, dict
     for _ in range(num_pairs):
         name_idx, off = _u2(data, off)
         aname = pool[name_idx] if name_idx < len(pool) and isinstance(pool[name_idx], str) else ""
-        tag = chr(data[off])
-        if tag == "I":
+        if chr(data[off]) == "I":
             ci, off = _u2(data, off + 1)
             if ci < len(pool) and isinstance(pool[ci], int):
                 vals[aname] = pool[ci]
@@ -117,8 +115,8 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
     """Parses one JVM `.class` binary blob into `unit` using `conv.syntax` annotation roles."""
     magic, off = _u4(data, 0)
     if magic != 0xCAFEBABE:
-        raise ValueError(f"{origin}: invalid JVM classfile magic 0x{magic:08x}")
-    off += 4  # minor + major version
+        raise ValueError(f"{origin}: invalid JVM binary magic 0x{magic:08x}")
+    off += 4
     cp_count, off = _u2(data, off)
     pool: list = [None] * cp_count
     i = 1
@@ -131,18 +129,23 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
         elif tag == 3:  # Integer
             v, off = _u4(data, off)
             pool[i] = v - 0x100000000 if v >= 0x80000000 else v
-        elif tag == 4:  # Float
+        elif tag == 4:  # Float (unsupported ConstantValue)
             off += 4
-        elif tag in (5, 6):  # Long, Double (2 slots)
-            v = int.from_bytes(data[off:off + 8], "big", signed=(tag == 5))
-            pool[i] = v
+        elif tag == 5:  # Long (2 slots)
+            pool[i] = int.from_bytes(data[off:off + 8], "big", signed=True)
             off += 8
             i += 1
-        elif tag in (7, 8, 16, 19, 20):  # Class, String, MethodType, Module, Package
+        elif tag == 6:  # Double (2 slots, unsupported ConstantValue)
+            off += 8
+            i += 1
+        elif tag == 8:  # String -> tagged tuple pointing to Utf8 slot
+            si, off = _u2(data, off)
+            pool[i] = ("str_ref", si)
+        elif tag in (7, 16, 19, 20):  # Class, MethodType, Module, Package
             pool[i], off = _u2(data, off)
-        elif tag in (9, 10, 11, 12, 17, 18):  # Ref, NameAndType, Dynamic, InvokeDynamic
+        elif tag in (9, 10, 11, 12, 17, 18):
             off += 4
-        elif tag == 15:  # MethodHandle
+        elif tag == 15:
             off += 3
         else:
             raise ValueError(f"{origin}: unknown JVM constant pool tag {tag}")
@@ -154,9 +157,9 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
             return pool[ni] if 0 < ni < len(pool) and isinstance(pool[ni], str) else ""
         return ""
 
-    _, off = _u2(data, off)  # access_flags
+    _, off = _u2(data, off)
     this_idx, off = _u2(data, off)
-    _, off = _u2(data, off)  # super_class
+    _, off = _u2(data, off)
     this_cls = cp_class(this_idx)
     simple_cls = this_cls.rsplit("/", 1)[-1].replace("$", "_")
     iface_count, off = _u2(data, off)
@@ -166,8 +169,8 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
         ifaces.append(cp_class(ii))
     closeable = bool(set(ifaces) & conv.syntax_set("java_closeable"))
     unit.types[simple_cls] = RawType(simple_cls, "contract", closeable=closeable, header=origin)
+    unit.types[f"L{this_cls};"] = unit.types[simple_cls]
 
-    # Fields (extract static final ConstantValue entries).
     f_count, off = _u2(data, off)
     for _ in range(f_count):
         f_acc, off = _u2(data, off)
@@ -179,14 +182,19 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
             an_i, off = _u2(data, off)
             a_len, off = _u4(data, off)
             if pool[an_i] == "ConstantValue" and a_len == 2:
-                cv_i = int.from_bytes(data[off:off + 2], "big")
-                cval = pool[cv_i]
+                cval = pool[int.from_bytes(data[off:off + 2], "big")]
             off += a_len
-        if (f_acc & 0x0019) == 0x0019 and cval is not None:  # public static final
+        if (f_acc & 0x0019) == 0x0019 and cval is not None:
             fname = pool[f_name_i]
-            unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, str(cval), pool[f_desc_i], origin)
+            if isinstance(cval, tuple) and cval[0] == "str_ref":
+                sv = pool[cval[1]] if 0 < cval[1] < len(pool) and isinstance(pool[cval[1]], str) else ""
+                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, f'"{sv}"', "cstr", origin)
+            elif isinstance(cval, int):
+                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, str(cval), pool[f_desc_i], origin)
 
-    # Methods.
+    s_nl, s_nn = conv.syntax_set("java_nullable"), conv.syntax_set("java_nonnull")
+    s_ui, s_wk = conv.syntax_set("java_ui_thread"), conv.syntax_set("java_worker_thread")
+    s_av = conv.syntax_set("java_availability")
     m_count, off = _u2(data, off)
     for _ in range(m_count):
         m_acc, off = _u2(data, off)
@@ -199,12 +207,15 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
         for _ in range(a_count):
             an_i, off = _u2(data, off)
             a_len, off = _u4(data, off)
-            a_name = pool[an_i]
-            blob = data[off:off + a_len]
+            a_name, blob = pool[an_i], data[off:off + a_len]
             if a_name in ("RuntimeVisibleAnnotations", "RuntimeInvisibleAnnotations"):
                 m_anns.extend(_read_annotations_attr(blob, pool))
             elif a_name in ("RuntimeVisibleParameterAnnotations", "RuntimeInvisibleParameterAnnotations"):
-                p_anns = _read_param_annotations_attr(blob, pool)
+                got = _read_param_annotations_attr(blob, pool)
+                while len(p_anns) < len(got):
+                    p_anns.append([])
+                for idx, extra in enumerate(got):
+                    p_anns[idx].extend(extra)
             elif a_name == "MethodParameters":
                 pc, poff = _u1(blob, 0)
                 for _ in range(pc):
@@ -212,29 +223,27 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
                     poff += 2
                     p_names.append(pool[pni] if pni and pni < len(pool) else "")
             off += a_len
-        if not (m_acc & 0x0001):  # public only
+        if not (m_acc & 0x0001):
             continue
         mname, mdesc = pool[m_name_i], pool[m_desc_i]
-        if mname == "<clinit>":
+        if mname in ("<clinit>", "<init>"):
             continue
-        is_static = bool(m_acc & 0x0008)
         p_descs, ret_desc = parse_jvm_descriptor(mdesc)
-        s_nl, s_nn = conv.syntax_set("java_nullable"), conv.syntax_set("java_nonnull")
-        s_ui, s_wk = conv.syntax_set("java_ui_thread"), conv.syntax_set("java_worker_thread")
         ret_null = next((n in s_nl for n, _ in m_anns if n in s_nl or n in s_nn), None)
         thread = next(("ui" if n in s_ui else "worker" for n, _ in m_anns if n in s_ui or n in s_wk), "")
-        avail = next((f"api {v.get('api', v.get('value', ''))}"
-                      for n, v in m_anns if n in conv.syntax_set("java_availability")), "")
-        params = []
-        for idx, pd in enumerate(p_descs):
-            pname = p_names[idx] if idx < len(p_names) and p_names[idx] else f"arg{idx}"
-            pa = p_anns[idx] if idx < len(p_anns) else []
-            pn = next((n in s_nl for n, _ in pa if n in s_nl or n in s_nn), None)
-            params.append(RawParam(pname, RawTypeRef(pd, pd, nullable=pn)))
-        fn_key = f"{simple_cls}.{mname}"
-        unit.functions[fn_key] = RawFunc(
-            name=mname, result=RawTypeRef(ret_desc, ret_desc, nullable=ret_null), params=params,
-            kind="jvm_fn", owner=this_cls, is_static=is_static, jni_sig=mdesc, thread=thread,
+        avail = next((f"api {v.get('api', v.get('value', ''))}" for n, v in m_anns if n in s_av), "")
+        params = [
+            RawParam(
+                p_names[idx] if idx < len(p_names) and p_names[idx] else f"arg{idx}",
+                RawTypeRef(pd, pd, nullable=next(
+                    (n in s_nl for n, _ in (p_anns[idx] if idx < len(p_anns) else ()) if n in s_nl or n in s_nn), None
+                )),
+            )
+            for idx, pd in enumerate(p_descs)
+        ]
+        unit.functions[f"{simple_cls}.{mname}"] = RawFunc(
+            mname, RawTypeRef(ret_desc, ret_desc, nullable=ret_null), params, kind="jvm_fn",
+            owner=this_cls, is_static=bool(m_acc & 0x0008), jni_sig=mdesc, thread=thread,
             availability=avail, header=origin,
         )
 
@@ -242,8 +251,7 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
 def read_java_files(conv: Convention, paths: list[Path]) -> RawUnit:
     """Reads `.class` files and `.jar` archives into a `RawUnit`."""
     unit = RawUnit()
-    jar_exts = conv.syntax_set("java_jar_ext")
-    cls_exts = tuple(conv.syntax_set("java_class_ext"))
+    jar_exts, cls_exts = conv.syntax_set("java_jar_ext"), tuple(conv.syntax_set("java_class_ext"))
     for p in paths:
         real = p.resolve()
         unit.files_read.append(real)
@@ -262,16 +270,17 @@ class WebIdlReader:
 
     def __init__(self, conv: Convention):
         self.conv, self.unit = conv, RawUnit()
+        self._thread_map = {r["exposure"]: r["effect"] for r in conv.rules_of("thread")
+                            if "exposure" in r and "effect" in r}
 
     def read_text(self, text: str, origin: str = "<idl>") -> RawUnit:
         cleaned = IDL_COMMENT.sub(lambda m: m.group() if m.group().startswith('"') else " ", text)
         toks = IDL_TOKEN.findall(cleaned)
         pos, n = 0, len(toks)
-        s_mod, s_decl, s_ui = (self.conv.syntax_set("idl_mod"), self.conv.syntax_set("idl_decl"),
-                               self.conv.syntax_set("idl_ui_exposure"))
+        s_mod, s_decl = self.conv.syntax_set("idl_mod"), self.conv.syntax_set("idl_decl")
         while pos < n:
-            ext_attrs, pos = self._read_ext_attrs(toks, pos)
-            thread = "ui" if ext_attrs.get("exposed") in s_ui else ""
+            exposed, pos = self._read_ext_attrs(toks, pos)
+            thread = next((self._thread_map[e] for e in exposed if e in self._thread_map), "")
             while pos < n and toks[pos] in s_mod:
                 pos += 1
             if pos >= n:
@@ -279,21 +288,23 @@ class WebIdlReader:
             if toks[pos] in s_decl:
                 pos = self._read_decl(toks, pos, thread, origin)
             else:
-                while pos < n and toks[pos] != ";":
-                    pos += 1
-                pos += 1
+                pos = (toks.index(";", pos) if ";" in toks[pos:] else n - 1) + 1
         return self.unit
 
-    def _read_ext_attrs(self, toks: list[str], pos: int) -> tuple[dict[str, str], int]:
-        out: dict[str, str] = {}
+    def _read_ext_attrs(self, toks: list[str], pos: int) -> tuple[list[str], int]:
+        exposed: list[str] = []
         if pos >= len(toks) or toks[pos] != "[":
-            return out, pos
+            return exposed, pos
         end = skip_balanced(toks, pos, "[", "]")
         inner, s_exp = toks[pos + 1:end - 1], self.conv.syntax_set("idl_exposed")
         for i, t in enumerate(inner):
             if t in s_exp and i + 2 < len(inner) and inner[i + 1] == "=":
-                out["exposed"] = inner[i + 2]
-        return out, end
+                if inner[i + 2] == "(":
+                    rp = skip_balanced(inner, i + 2, "(", ")")
+                    exposed.extend(x for x in inner[i + 3:rp - 1] if x.isidentifier())
+                else:
+                    exposed.append(inner[i + 2])
+        return exposed, end
 
     def _read_decl(self, toks: list[str], pos: int, thread: str, origin: str) -> int:
         kw, pos = toks[pos], pos + 1
@@ -302,7 +313,7 @@ class WebIdlReader:
             pos += 1
         if pos >= len(toks):
             return pos
-        if len(self.conv.syntax.get("idl_decl", ())) > 4 and kw == self.conv.syntax["idl_decl"][4]:
+        if kw in self.conv.syntax_set("idl_typedef"):
             end = toks.index(";", pos) if ";" in toks[pos:] else len(toks)
             if end > pos + 1:
                 tref, _ = self._parse_type(toks, pos, end - 1)
@@ -318,26 +329,28 @@ class WebIdlReader:
         return end + (1 if end < len(toks) and toks[end] == ";" else 0)
 
     def _parse_body(self, kw: str, owner: str, body: list[str], thread: str, origin: str) -> None:
-        if all(t.startswith('"') or t == "," for t in body if t):
+        if kw in self.conv.syntax_set("idl_enum"):
             variants = [(t.strip('"'), idx) for idx, t in enumerate(t for t in body if t.startswith('"'))]
             self.unit.types[owner] = RawType(owner, "choice_set", variants=variants, header=origin)
             return
         self.unit.types.setdefault(owner, RawType(owner, "contract", header=origin))
-        s_mem = self.conv.syntax_set("idl_member")
+        s_stat = self.conv.syntax_set("idl_static")
+        s_mem = self.conv.syntax_set("idl_member_mod") | s_stat
         for st in split_delim(body, ";", "({", ")}"):
             _, i = self._read_ext_attrs(st, 0)
-            mods = set()
+            is_stat = False
             while i < len(st) and st[i] in s_mem:
-                mods.add(st[i])
+                is_stat = is_stat or (st[i] in s_stat)
                 i += 1
             if i >= len(st):
                 continue
             if "(" in st[i:]:
-                lp, rp = st.index("(", i), st.index(")", st.index("(", i))
+                lp = st.index("(", i)
+                rp = skip_balanced(st, lp, "(", ")") - 1
                 ret_ref, _ = self._parse_type(st, i, lp - 1)
                 self.unit.functions[f"{owner}.{st[lp - 1]}"] = RawFunc(
                     st[lp - 1], ret_ref, self._parse_idl_params(st[lp + 1:rp]), kind="idl_fn",
-                    owner=owner, is_static=bool(mods & s_mem), thread=thread, header=origin,
+                    owner=owner, is_static=is_stat, thread=thread, header=origin,
                 )
             elif "=" in st[i:]:
                 eq = st.index("=", i)
@@ -348,16 +361,16 @@ class WebIdlReader:
                 aname = st[-1]
                 tref, _ = self._parse_type(st, i, len(st) - 1)
                 self.unit.functions[f"{owner}.{aname}"] = RawFunc(
-                    aname, tref, [], kind="idl_fn", owner=owner, thread=thread, header=origin,
+                    aname, tref, [], kind="idl_fn", owner=owner, is_static=is_stat, thread=thread, header=origin,
                 )
                 self.unit.types[owner].fields.append(RawParam(aname, tref))
 
     def _parse_idl_params(self, toks: list[str]) -> list[RawParam]:
-        out, s_mem = [], self.conv.syntax_set("idl_member")
+        out, s_opt = [], self.conv.syntax_set("idl_optional")
         for ch in split_delim(toks, ",", "<", ">"):
             _, i = self._read_ext_attrs(ch, 0)
             opt = False
-            while i < len(ch) and ch[i] in s_mem:
+            while i < len(ch) and ch[i] in s_opt:
                 opt = True
                 i += 1
             end = ch.index("=", i) if "=" in ch[i:] else len(ch)

@@ -31,6 +31,7 @@ class RawTypeRef:
     ownership_attr: str = ""
     is_promise: bool = False
     seq_elem: str = ""
+    in_nonnull_region: bool = False
 
 
 @dataclass
@@ -80,6 +81,7 @@ class RawType:
     variants: list[tuple[str, int]] = field(default_factory=list)
     underlying: str = ""
     closeable: bool = False
+    eval_failed: bool = False
     header: str = ""
 
 
@@ -91,6 +93,7 @@ class RawUnit:
     types: dict[str, RawType] = field(default_factory=dict)
     consts: dict[str, RawConst] = field(default_factory=dict)
     files_read: list[Path] = field(default_factory=list)
+    objc_headers: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -287,3 +290,48 @@ def load_conventions(language, extra_files: list[Path] = ()) -> dict[str, Conven
             meta.check(item.annotations, item.keyword)
             decls.append(item)
     return resolve_conventions(decls)
+
+
+def collect_link_flags(conv: Convention, headers: list[tuple[str, bool]]) -> list[str]:
+    """Derives deduplicated linker flags from declarative `link_flags` convention rules."""
+    out, seen_pairs = [], set()
+    for h_name, _ in headers:
+        for r in conv.rules_of("link_flags"):
+            if h_name.startswith(r.get("prefix", "")):
+                toks, i = [x.strip() for x in r.get("flags", "").split(",") if x.strip()], 0
+                while i < len(toks):
+                    two = i + 1 < len(toks) and not toks[i + 1].startswith("-")
+                    pair = (toks[i], toks[i + 1]) if two else (toks[i],)
+                    if pair not in seen_pairs:
+                        seen_pairs.add(pair)
+                        out.extend(pair)
+                    i += len(pair)
+    return out
+
+
+def finalize_report(mod, conv: Convention, overrides: dict[str, dict]) -> None:
+    """Attaches declarative link flags, canonical path-free JSON report, and SHA-256 digest."""
+    import hashlib
+    import json
+    mod.link_flags = collect_link_flags(conv, mod.headers)
+    mod.report = {
+        "convention": mod.convention, "module": mod.module, "reader": mod.reader,
+        "headers": [h for h, _ in mod.headers],
+        "handles": [{"name": h.name, "ownership": h.ownership, "raw_type": h.raw_type,
+                     "retain": h.retain, "release": h.release, "closes": h.closes}
+                    for h in sorted(mod.handles.values(), key=lambda x: x.name)],
+        "functions": [{
+            "name": f.sym_key, "kind": f.kind, "result": f.ret_type, "result_role": f.ret_role,
+            "result_raw": f.c_result, "result_ownership": f.ret_ownership, "result_tier": f.ret_tier,
+            "status": f.status.get("check", ""), "thread": f.thread, "blocking": f.blocking,
+            "availability": f.availability,
+            "params": [{"name": p.name, "role": p.role, "type": p.btrc_type, "raw": p.raw_c,
+                        "nullable": p.nullable, "ownership": p.ownership, "tier": p.tier} for p in f.params],
+        } for f in mod.functions],
+        "constants": [{"name": c.name, "kind": c.kind, "type": c.btrc_type} for c in mod.consts],
+        "enums": [{"name": n, "underlying": u, "variants": [[vn, vv] for vn, vv in vs]} for n, u, vs in mod.enums],
+        "overrides": {k: overrides[k] for k in sorted(overrides)},
+        "link_flags": list(mod.link_flags),
+    }
+    mod.report_json = json.dumps(mod.report, sort_keys=True, indent=2) + "\n"
+    mod.digest = hashlib.sha256(mod.report_json.encode("utf-8")).hexdigest()

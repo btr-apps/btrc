@@ -8,6 +8,7 @@ class Storage<T> {
 	Address<T> start;
 	i64 capacity;
 	i64 count = 0;
+	i64 pinned = 0;
 	@trace(start, count);
 
 	Storage(i64 capacity) {

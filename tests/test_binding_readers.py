@@ -121,7 +121,7 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(fn.result.ownership_attr, "retained")
         self.assertEqual(len(fn.params), 3)
         self.assertEqual(u.consts["MyModeOn"].value, "255")
-        self.assertEqual(u.consts["kWakeReason"].type_hint, "cfstr")
+        self.assertEqual(u.consts["kWakeReason"].type_hint, "CFStringRef")
         self.assertIn("NSString.length", u.functions)
         self.assertIn("NSString.stringWithUTF8String:", u.functions)
         self.assertTrue(u.functions["NSString.stringWithUTF8String:"].is_static)

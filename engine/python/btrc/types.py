@@ -300,7 +300,8 @@ class Checker(Flow):
                     if "names" in function and feature.body is None and target.supplied(function) is None:
                         raise CheckError(value, "E0124", f"{target.name} has no code for '{function['name']}', "
                                                          f"which only the target can supply")
-                    core.generics = {**core.generics, **function.get("generics", {})}
+                    core.generics = {**core.generics, **function.get("generics", {}),
+                                     **dict(function.get("constraints", ()))}
                     for each in [*function["parameters"], function["result"]]:
                         self.known(core, each, value)
                     self.bind(core, parameter.of, function["result"], value)

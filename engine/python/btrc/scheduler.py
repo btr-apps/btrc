@@ -185,7 +185,7 @@ class Pool:
         sys.setswitchinterval(self.interval)
         if self.warmups:
             self.store.costs["warmup"] = sum(self.warmups) / len(self.warmups)
-        for stage in ("parse", "check"):
+        for stage in ("bind", "parse", "check"):
             if self.spent[stage][1]:
                 self.store.costs[stage] = self.cost(stage)
 

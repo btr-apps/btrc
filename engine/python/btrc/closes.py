@@ -280,8 +280,8 @@ class ClosesFlow:
         outs = [norm] if norm is not None else []
         if handlers:
             c_in = join_envs([e for e, _ in caught], self.opts) if caught else dict(env)
-            outs += [self.stmts(next(v for p, v in zip(h.feature.parameters, h.values) if p.takes == "code"),
-                                dict(c_in), h.word) for h in handlers]
+            outs += [self.stmt(next(v for p, v in zip(h.feature.parameters, h.values) if p.takes == "code"),
+                               dict(c_in), []) for h in handlers]
         uncaught = list(frame["err"]) if (eff_name == self.err_eff and all_err) else caught + list(frame["err"])
         self.handlers.pop()
         if not cleanup:

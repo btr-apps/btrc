@@ -4,13 +4,21 @@
 @reader(webidl)
 convention web;
 
-// Web IDL lexical tokens and keywords.
+// Web IDL lexical tokens and keywords (distinct roles so type prefixes like `unsigned` stay in types).
 @syntax("interface", "namespace", "dictionary", "enum", "typedef", "callback")
 syntax idl_decl;
+@syntax("typedef")
+syntax idl_typedef;
+@syntax("enum")
+syntax idl_enum;
 @syntax("partial", "mixin", "includes")
 syntax idl_mod;
-@syntax("attribute", "readonly", "static", "const", "optional", "inherit", "getter", "setter", "deleter", "stringifier", "unrestricted", "unsigned")
-syntax idl_member;
+@syntax("static")
+syntax idl_static;
+@syntax("optional")
+syntax idl_optional;
+@syntax("attribute", "readonly", "const", "inherit", "getter", "setter", "deleter", "stringifier")
+syntax idl_member_mod;
 @syntax("Promise")
 syntax idl_promise;
 @syntax("sequence", "FrozenArray", "ObservableArray")

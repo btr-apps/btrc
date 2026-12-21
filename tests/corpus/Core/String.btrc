@@ -54,7 +54,7 @@ public class string implements IFormattable {
 			Memory.move(storage.start, self.start, self.bytes);
 		}
 		storage.count = self.bytes + 1;
-		return MemoryRange<u8>(storage, storage.start, self.bytes + 1);
+		return MemoryRange<u8>(storage, storage.start, self.bytes + 1, 0);
 	}
 
 	/// Builds an owned string by copying the first `length` UTF-8 bytes from `bytes`.

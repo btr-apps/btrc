@@ -794,12 +794,19 @@ class LanguageFilesMore(Case):
         res_ok = build(ws_ok.package, ws_ok.store, language=ws_ok.language)
         self.assertEqual(res_ok.diagnostics, [])
         self.assertEqual(ws_ok.output(res_ok), ["2", "7", "99", "3", "hi", "open", "2", "open failed (2)"])
-        # Schema misuse: @surface on a feature is rejected at load time.
-        bad_s = self.workspace()
-        bad_b = bad_s.own_language() / "language" / "bindings.btrd"
-        bad_b.write_text(bad_b.read_text() + '\n@surface("x")\n@irreducible("zzz")\nDeclaration badSurf();\n')
-        res_s = build(bad_s.package, bad_s.store, language=bad_s.language)
-        self.assertTrue(any("E0003" in d for d in res_s.diagnostics), res_s.diagnostics)
+        # Schema misuse: @surface, @extern, @reader, @syntax, @map rejected at load time.
+        for fname, snippet in (
+            ("language/bindings.btrd", '\n@surface("x")\n@irreducible("zzz")\nDeclaration badSurf();\n'),
+            ("language/bindings.btrd", '\n@extern\ntype BadExtType;\n'),
+            ("conventions/c.btrd", '\n@map(foreign = "x", to = "i32")\nsyntax badMapOnSyn;\n'),
+            ("conventions/c.btrd", '\n@syntax("x")\ntypeMap badSynOnMap;\n'),
+            ("conventions/c.btrd", '\n@reader(invalid_reader)\nconvention badReaderConv;\n'),
+        ):
+            bad_s = self.workspace()
+            bad_b = bad_s.own_language() / fname
+            bad_b.write_text(bad_b.read_text() + snippet)
+            res_s = build(bad_s.package, bad_s.store, language=bad_s.language)
+            self.assertTrue(any("E0003" in d for d in res_s.diagnostics), (fname, res_s.diagnostics))
 
     def test_conventions_inheritance_custom_file_and_error_rejection(self):
         import tempfile

@@ -76,8 +76,12 @@ class Inputs:
         """Lists each package's sources: its files that end in one of `suffixes`. `roots` are the
         folders of the package and of the packages it depends on, with the package last."""
         self.suffixes, self.roots = tuple(suffixes), tuple(roots or self.roots)
-        self.packages = [(root, sorted(sources(root, root, self.suffixes)) if os.path.isdir(root) else [])
-                         for root in self.roots]
+        self.packages = [
+            (root, sorted(sources(root, root, self.suffixes)) + [
+                p for name in ("btrc.toml", "btrc.lock") if os.path.isfile(p := os.path.join(root, name))
+            ] if os.path.isdir(root) else [])
+            for root in self.roots
+        ]
 
     def files(self, compiles: bool = True) -> list[str]:
         return self.engine + [path for _, paths in self.packages for path in paths] + (

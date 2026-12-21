@@ -4,7 +4,9 @@
 @extends(posix) @reader(c)
 convention apple;
 
-// Objective-C & CoreFoundation syntax roles.
+// Objective-C, Darwin & CoreFoundation syntax roles.
+@syntax("import")
+syntax pp_include;
 @syntax("@interface")
 syntax objc_interface;
 @syntax("@protocol")
@@ -17,6 +19,10 @@ syntax objc_property;
 syntax objc_skip;
 @syntax("instancetype")
 syntax objc_instancetype;
+@syntax("id")
+syntax objc_id;
+@syntax("SEL")
+syntax objc_sel;
 @syntax("CF_ENUM", "NS_ENUM", "CF_OPTIONS", "NS_OPTIONS", "CF_CLOSED_ENUM", "NS_CLOSED_ENUM")
 syntax cf_enum;
 @syntax("CF_ASSUME_NONNULL_BEGIN", "NS_ASSUME_NONNULL_BEGIN")
@@ -29,10 +35,34 @@ syntax returns_retained;
 syntax returns_not_retained;
 @syntax("CF_CONSUMED", "NS_CONSUMED", "CF_RELEASES_ARGUMENT")
 syntax consumed;
+@syntax("API_AVAILABLE", "__API_AVAILABLE", "__OSX_AVAILABLE_STARTING",
+	"AVAILABLE_MAC_OS_X_VERSION_10_6_AND_LATER", "AVAILABLE_MAC_OS_X_VERSION_10_7_AND_LATER", "CF_AVAILABLE")
+syntax avail_macro;
+@syntax("__DARWIN_ALIAS", "__DARWIN_ALIAS_C", "__DARWIN_ALIAS_I", "__DARWIN_INODE64", "__DARWIN_EXTSN",
+	"__DARWIN_EXTSN_C", "__DARWIN_1050", "__DARWIN_1050ALIAS", "__DARWIN_1050ALIAS_C",
+	"__DARWIN_NOCANCEL", "__DARWIN_ALIAS_STARTING_MAC___MAC_10_0", "__DARWIN_ALIAS_STARTING",
+	"__OSX_AVAILABLE", "__OSX_AVAILABLE_STARTING", "__OSX_AVAILABLE_BUT_DEPRECATED",
+	"__OSX_AVAILABLE_BUT_DEPRECATED_MSG", "__IOS_AVAILABLE", "__IOS_PROHIBITED", "__TVOS_AVAILABLE",
+	"__TVOS_PROHIBITED", "__WATCHOS_AVAILABLE", "__WATCHOS_PROHIBITED", "__API_AVAILABLE",
+	"__API_DEPRECATED", "__API_DEPRECATED_WITH_REPLACEMENT", "__API_UNAVAILABLE", "API_AVAILABLE",
+	"API_DEPRECATED", "API_UNAVAILABLE", "__SPI_AVAILABLE", "__SWIFT_UNAVAILABLE", "__SWIFT_NAME",
+	"CF_SWIFT_NAME", "NS_SWIFT_NAME", "CF_AVAILABLE", "CF_DEPRECATED", "CF_ENUM_AVAILABLE",
+	"CF_FORMAT_FUNCTION", "NS_FORMAT_FUNCTION", "__WATCHOS_UNAVAILABLE", "__TVOS_UNAVAILABLE",
+	"OS_EXPORT", "CF_EXPORT", "CF_INLINE", "__CF_ENUM_GET_MACRO", "CF_FORMAT_ARGUMENT",
+	"CF_BRIDGED_TYPE", "CF_BRIDGED_MUTABLE_TYPE", "IOKIT_EXPORT", "IOKIT_AVAILABLE",
+	"AVAILABLE_MAC_OS_X_VERSION_10_0_AND_LATER", "AVAILABLE_MAC_OS_X_VERSION_10_1_AND_LATER",
+	"AVAILABLE_MAC_OS_X_VERSION_10_2_AND_LATER", "AVAILABLE_MAC_OS_X_VERSION_10_3_AND_LATER",
+	"AVAILABLE_MAC_OS_X_VERSION_10_4_AND_LATER", "AVAILABLE_MAC_OS_X_VERSION_10_5_AND_LATER",
+	"AVAILABLE_MAC_OS_X_VERSION_10_6_AND_LATER", "AVAILABLE_MAC_OS_X_VERSION_10_7_AND_LATER",
+	"DEPRECATED_IN_MAC_OS_X_VERSION_10_6_AND_LATER")
+syntax ignored;
 @syntax("CF_IMPLICIT_BRIDGING_ENABLED", "CF_IMPLICIT_BRIDGING_DISABLED", "CF_EXTERN_C_BEGIN",
-	"CF_EXTERN_C_END", "__BEGIN_DECLS", "__END_DECLS", "NS_ASSUME_NONNULL_BEGIN", "NS_ASSUME_NONNULL_END",
-	"CF_AUDIT_BEGIN", "CF_AUDIT_END", "NS_HEADER_AUDIT_BEGIN", "NS_HEADER_AUDIT_END")
+	"CF_EXTERN_C_END", "CF_AUDIT_BEGIN", "CF_AUDIT_END", "NS_HEADER_AUDIT_BEGIN", "NS_HEADER_AUDIT_END")
 syntax ignored_blocks;
+
+// Apple macro-to-handle constant rule (`CFSTR("...")` -> `CFStringRef`).
+@map(kind = "const_macro", macro = "CFSTR", type = "CFStringRef")
+rule apple_cfstr_macro;
 
 // Apple scalar typedefs.
 @map(foreign = "CFIndex", to = "i64")
@@ -91,7 +121,7 @@ typeMap a_uint64;
 handle apple_cf_allocator;
 @map(pattern = "^(CF|CG|Sec|CV|CM|AX|CT)[A-Za-z0-9_]*Ref$", strip = "Ref", ownership = "rc", retain = "CFRetain", release = "CFRelease", rawType = "Address<u8>", cType = "CFTypeRef")
 handle apple_cf_ref;
-@map(pattern = "^(NS|UI|MTL|AV|CA)[A-Za-z0-9_]+\\s*\\*$", ownership = "rc", retain = "objc_retain", release = "objc_release", rawType = "Address<u8>", cType = "void *")
+@map(pattern = "^(NS|UI|MTL|AV|CA)[A-Za-z0-9_]+\\s*\\*$", ownership = "rc", retain = "objc_retain", release = "objc_release", rawType = "Address<u8>", cType = "id")
 handle apple_objc_obj;
 @map(pattern = "^dispatch_[a-z0-9_]+_t$", ownership = "rc", retain = "dispatch_retain", release = "dispatch_release", rawType = "Address<u8>", cType = "void *")
 handle apple_dispatch;
@@ -100,7 +130,7 @@ handle apple_iopm_assertion;
 @map(pattern = "^(io_object_t|io_service_t|io_connect_t|io_iterator_t|io_registry_entry_t)$", ownership = "unique", release = "IOObjectRelease", closes = "false", rawType = "u32", cType = "io_object_t")
 handle apple_io_object;
 
-// Apple Create/Copy vs Get ownership naming rules (CF + Objective-C).
+// Apple Create/Copy vs Get ownership naming rules (word-boundary matched on CamelCase/snake_case).
 @map(kind = "ownership_name", owned = "Create,Copy,alloc,new,copy,mutableCopy", borrowed = "Get,get")
 rule apple_create_copy_rule;
 
@@ -108,26 +138,26 @@ rule apple_create_copy_rule;
 @map(kind = "status", types = "IOReturn,kern_return_t,OSStatus", check = "nonZero", ok = "0")
 rule apple_status_nonzero;
 
-// Infallible Apple getters and release/retain helpers.
+// Infallible Apple getters and retain/release helpers.
 @map(kind = "infallible", symbols = "CFStringGetLength,CFRetain,CFRelease,CFGetRetainCount,CFStringCreateWithCString,IOPSCopyPowerSourcesInfo,IOServiceGetMatchingService")
 rule apple_infallible;
 
-// Framework header prefix -> macOS/iOS link framework flags.
-@map(kind = "link_framework", prefix = "CoreFoundation/", framework = "CoreFoundation")
+// Declarative linker flag rules keyed by header prefix.
+@map(kind = "link_flags", prefix = "CoreFoundation/", flags = "-framework,CoreFoundation")
 rule apple_fw_cf;
-@map(kind = "link_framework", prefix = "IOKit/", framework = "IOKit,CoreFoundation")
+@map(kind = "link_flags", prefix = "IOKit/", flags = "-framework,IOKit,-framework,CoreFoundation")
 rule apple_fw_iokit;
-@map(kind = "link_framework", prefix = "Foundation/", framework = "Foundation")
+@map(kind = "link_flags", prefix = "Foundation/", flags = "-framework,Foundation,-lobjc")
 rule apple_fw_foundation;
-@map(kind = "link_framework", prefix = "Metal/", framework = "Metal,Foundation")
+@map(kind = "link_flags", prefix = "Metal/", flags = "-framework,Metal,-framework,Foundation")
 rule apple_fw_metal;
-@map(kind = "link_framework", prefix = "AppKit/", framework = "AppKit")
+@map(kind = "link_flags", prefix = "AppKit/", flags = "-framework,AppKit")
 rule apple_fw_appkit;
-@map(kind = "link_framework", prefix = "CoreGraphics/", framework = "CoreGraphics")
+@map(kind = "link_flags", prefix = "CoreGraphics/", flags = "-framework,CoreGraphics")
 rule apple_fw_cg;
-@map(kind = "link_framework", prefix = "CoreAudio/", framework = "CoreAudio")
+@map(kind = "link_flags", prefix = "CoreAudio/", flags = "-framework,CoreAudio")
 rule apple_fw_ca;
-@map(kind = "link_framework", prefix = "AudioToolbox/", framework = "AudioToolbox")
+@map(kind = "link_flags", prefix = "AudioToolbox/", flags = "-framework,AudioToolbox")
 rule apple_fw_at;
-@map(kind = "link_framework", prefix = "Security/", framework = "Security")
+@map(kind = "link_flags", prefix = "Security/", flags = "-framework,Security")
 rule apple_fw_sec;
