@@ -55,7 +55,8 @@ def extract_samples(doc: str, origin_file: str, base_line: int, lang_name: str) 
                 i += 1
             mode = ("ignore" if "ignore" in mods else "compile-only" if "compile-only" in mods
                     else "error" if "error" in mods else "run")
-            expect_code = mods[mods.index("error") + 1] if mode == "error" and mods.index("error") + 1 < len(mods) else ""
+            expect_code = (mods[mods.index("error") + 1]
+                           if mode == "error" and mods.index("error") + 1 < len(mods) else "")
             expected = [em.group(1).strip() for ln in body if (em := EXPECT_LINE.search(ln)) is not None]
             samples.append({
                 "file": origin_file, "line": start_line, "mode": mode, "expect_code": expect_code,
