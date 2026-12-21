@@ -101,6 +101,7 @@ class Language:
         self.method_call: Feature | None = None  # the core feature that calls a method on an object
         self.named_argument: Feature | None = None  # the @namedArgument feature for `name = value` arguments
         self.default_argument: Feature | None = None  # the @generated(defaultArgument) feature filling omitted defaults
+        self.unreachable: Feature | None = None  # the @generated(unreachable) case appended to exhaustive switches
         self.structural: frozenset[str] = frozenset()  # declaration/member kinds expanded at parse time
         self.variant_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @variant items
         self.void_type = ""  # the name of the language's @void type, if any
@@ -323,6 +324,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.named_argument = only_one([f for f in language.features if f.named_argument], "@namedArgument")
     def_args = [f for f in language.features if f.default_argument]
     language.default_argument = only_one(def_args, "@generated(defaultArgument)")
+    language.unreachable = only_one([f for f in language.features if f.generated == "unreachable"],
+                                    "@generated(unreachable)")
     results = [feature.kind for feature in language.features if any(p.has("result") for p in feature.parameters)]
     language.statement_kind = results[0] if results else None
     made = [language.generic.get(split(feature.result)[0]) for feature in language.implicit]

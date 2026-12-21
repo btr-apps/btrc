@@ -245,6 +245,291 @@ class Enums(Case):
             before="enum Quality { Draft, Full }\n\n",
         )
 
+    def test_exhaustive_switch_on_data_enums_plain_enums_and_integers(self):
+        const_mod = "public const i64 SPECIAL = 10;\n"
+        before = (
+            "import Hello.Consts;\n\n"
+            "enum Quality { Draft, Full }\n"
+            "enum Offset : i8 { Back = -2, Zero = 0, Forward = 2 }\n"
+            "enum Feature : u64 { Avx512 = 0x8000000000000000, Neon = 1 }\n"
+            "enum Edit { Trim(f64 start, f64 end = 5.0), Gain(f64 decibels), Reverse }\n\n"
+            "f64 cost(Edit edit) {\n"
+            "\tswitch (edit) {\n"
+            "\t\tcase Edit.Trim(start, end):\n"
+            "\t\t\tvar span = end - start;\n"
+            "\t\t\treturn span;\n"
+            "\t\tcase Edit.Gain(decibels): return decibels;\n"
+            "\t\tcase Edit.Reverse: return 1;\n"
+            "\t}\n"
+            "}\n\n"
+            "i64 rank(Quality q) {\n"
+            "\tswitch (q) {\n"
+            "\t\tcase Quality.Draft: return 10;\n"
+            "\t\tcase Quality.Full: return 20;\n"
+            "\t}\n"
+            "}\n\n"
+            "i64 offsetCode(Offset o) {\n"
+            "\tswitch (o) {\n"
+            "\t\tcase Offset.Back: return -2;\n"
+            "\t\tdefault: return 1;\n"
+            "\t}\n"
+            "}\n\n"
+            "i64 featureBits(Feature f) {\n"
+            "\tswitch (f) {\n"
+            "\t\tcase Feature.Avx512: return 512;\n"
+            "\t\tcase Feature.Neon: return 128;\n"
+            "\t}\n"
+            "}\n\n"
+            "i64 classify(i64 n) {\n"
+            "\tswitch (n) {\n"
+            "\t\tcase -1: return 100;\n"
+            "\t\tcase 0: return 200;\n"
+            "\t\tcase SPECIAL: return 300;\n"
+            "\t\tdefault: return 400;\n"
+            "\t}\n"
+            "}\n\n"
+        )
+        self.prints(
+            ["4", "2.5", "1", "10", "20", "-2", "1", "512", "128", "100", "200", "300", "400", "99"],
+            "Console.print(cost(Edit.Trim(1.0)));",
+            "Console.print(cost(Edit.Gain(2.5)));",
+            "Console.print(cost(Edit.Reverse));",
+            "Console.print(rank(Quality.Draft));",
+            "Console.print(rank(Quality.Full));",
+            "Console.print(offsetCode(Offset.Back));",
+            "Console.print(offsetCode(Offset.Forward));",
+            "Console.print(featureBits(Feature.Avx512));",
+            "Console.print(featureBits(Feature.Neon));",
+            "Console.print(classify(-1));",
+            "Console.print(classify(0));",
+            "Console.print(classify(10));",
+            "Console.print(classify(7));",
+            # Empty case body does NOT fall through!
+            "i64 out = 99;",
+            "switch (Quality.Draft) {",
+            "\tcase Quality.Draft:",
+            "\tcase Quality.Full:",
+            "\t\tout = 1;",
+            "}",
+            "Console.print(out);",
+            before=before,
+            Consts=const_mod,
+        )
+
+    def test_switch_arc_cleanup_nested_switch_loops_and_narrowing(self):
+        before = TRACKED + (
+            "enum Inner { Hit(Tracked t), Miss }\n"
+            "enum Outer { Wrap(Inner inner, Tracked extra), Empty }\n"
+            "enum Quality { Draft, Full }\n\n"
+            "Outer makeOuter(i64 a, i64 b) {\n"
+            "\treturn Outer.Wrap(Inner.Hit(Tracked(a)), Tracked(b));\n"
+            "}\n\n"
+            "i64 earlyReturn() {\n"
+            "\tswitch (makeOuter(1, 2)) {\n"
+            "\t\tcase Outer.Wrap(inner, _):\n"
+            "\t\t\tswitch (inner) {\n"
+            "\t\t\t\tcase Inner.Hit(t): return t.id;\n"
+            "\t\t\t\tcase Inner.Miss: return 0;\n"
+            "\t\t\t}\n"
+            "\t\tcase Outer.Empty: return -1;\n"
+            "\t}\n"
+            "}\n\n"
+            "void loopSwitch() {\n"
+            "\ti64 i = 0;\n"
+            "\twhile (i < 2) {\n"
+            "\t\tvar loopObj = Tracked(10 + i);\n"
+            "\t\ti += 1;\n"
+            "\t\tswitch (makeOuter(20 + i, 30 + i)) {\n"
+            "\t\t\tcase Outer.Wrap(inner, extra):\n"
+            "\t\t\t\tif (i == 1) {\n"
+            "\t\t\t\t\tcontinue;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tswitch (inner) {\n"
+            "\t\t\t\t\tcase Inner.Hit(t):\n"
+            "\t\t\t\t\t\tConsole.print(t.id);\n"
+            "\t\t\t\t\t\tbreak;\n"
+            "\t\t\t\t\tcase Inner.Miss:\n"
+            "\t\t\t\t\t\tbreak;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tConsole.print(extra.id);\n"
+            "\t\t\tcase Outer.Empty:\n"
+            "\t\t\t\tbreak;\n"
+            "\t\t}\n"
+            "\t\tConsole.print(loopObj.id);\n"
+            "\t}\n"
+            "}\n\n"
+            "i64 narrowedAfterSwitch(Quality q) {\n"
+            "\tTracked? chosen = null;\n"
+            "\tswitch (q) {\n"
+            "\t\tcase Quality.Draft: chosen = Tracked(50);\n"
+            "\t\tcase Quality.Full: chosen = Tracked(60);\n"
+            "\t}\n"
+            "\treturn chosen.id;\n"
+            "}\n\n"
+        )
+        # earlyReturn: Tracked(1) and Tracked(2) both released before returning 1.
+        # loopSwitch iter 1 (i=1): continue releases extra(31), inner(21), temp outer, loopObj(10)!
+        # loopSwitch iter 2 (i=2): inner break exits inner switch only; prints 22, 32, releases temp outer & extras, prints 11, releases loopObj(11).
+        # narrowedAfterSwitch: assigns Tracked(60), returns 60, releases 60.
+        self.prints(
+            ["-2", "-1", "1", "-31", "-21", "-10", "22", "32", "-22", "-32", "11", "-11", "-60", "60"],
+            "Console.print(earlyReturn());",
+            "loopSwitch();",
+            "Console.print(narrowedAfterSwitch(Quality.Full));",
+            before=before,
+        )
+
+    def test_switch_errors(self):
+        before = (
+            "const i64 LIMIT = 10;\n"
+            "enum Quality { Draft, Full }\n"
+            "enum Other { One, Two }\n"
+            "enum Edit { Trim(f64 start, f64 end), Reverse }\n\n"
+        )
+        # Missing variant.
+        self.reports(
+            "Program.btrc:7:2: error E0135: missing: 'Quality.Full'",
+            "switch (Quality.Draft) {",
+            "\tcase Quality.Draft: Console.print(i64(1));",
+            "}",
+            before=before,
+        )
+        # Duplicate variant.
+        self.reports(
+            "Program.btrc:9:3: error E0135: duplicate 'Quality.Draft'",
+            "switch (Quality.Draft) {",
+            "\tcase Quality.Draft: Console.print(i64(1));",
+            "\tcase Quality.Draft: Console.print(i64(2));",
+            "\tcase Quality.Full: Console.print(i64(3));",
+            "}",
+            before=before,
+        )
+        # Redundant default when all variants covered.
+        self.reports(
+            "Program.btrc:10:3: error E0135: default branch is unreachable: all of 'Quality' are handled",
+            "switch (Quality.Draft) {",
+            "\tcase Quality.Draft: Console.print(i64(1));",
+            "\tcase Quality.Full: Console.print(i64(2));",
+            "\tdefault: Console.print(i64(3));",
+            "}",
+            before=before,
+        )
+        # Duplicate default.
+        self.reports(
+            "Program.btrc:9:3: error E0135: duplicate default branch",
+            "switch (i64(1)) {",
+            "\tdefault: Console.print(i64(1));",
+            "\tdefault: Console.print(i64(2));",
+            "}",
+            before=before,
+        )
+        # Integer switch missing default.
+        self.reports(
+            "Program.btrc:7:2: error E0135: 'switch' on i64 needs a default",
+            "switch (i64(1)) {",
+            "\tcase 1: Console.print(i64(1));",
+            "}",
+            before=before,
+        )
+        # Duplicate integer value (const LIMIT == 10 and literal 10).
+        self.reports(
+            "Program.btrc:9:3: error E0135: duplicate value 10",
+            "switch (i64(1)) {",
+            "\tcase LIMIT: Console.print(i64(1));",
+            "\tcase 10: Console.print(i64(2));",
+            "\tdefault: Console.print(i64(3));",
+            "}",
+            before=before,
+        )
+        # Non-constant local variable in case.
+        self.reports(
+            "Program.btrc:9:8: error E0135: branch value must be a constant",
+            "i64 x = 5;",
+            "switch (i64(1)) {",
+            "\tcase x: Console.print(i64(1));",
+            "\tdefault: Console.print(i64(2));",
+            "}",
+            before=before,
+        )
+        # Out-of-range case literal for u8.
+        self.reports(
+            "Program.btrc:8:8: error E0105: 256 doesn't fit in u8",
+            "switch (u8(1)) {",
+            "\tcase 256: Console.print(i64(1));",
+            "\tdefault: Console.print(i64(2));",
+            "}",
+            before=before,
+        )
+        # Wrong enum type in case.
+        self.reports(
+            "Program.btrc:8:8: error E0103: expected Quality, found Other",
+            "switch (Quality.Draft) {",
+            "\tcase Other.One: Console.print(i64(1));",
+            "\tdefault: Console.print(i64(2));",
+            "}",
+            before=before,
+        )
+        # Wrong payload binding count.
+        self.reports(
+            "Program.btrc:8:3: error E0103: expected 2 bindings, found 1",
+            "switch (Edit.Reverse) {",
+            "\tcase Edit.Trim(only): Console.print(only);",
+            "\tcase Edit.Reverse: Console.print(i64(0));",
+            "}",
+            before=before,
+        )
+        # Missing payload parens on payload variant.
+        self.reports(
+            "Program.btrc:8:13: error E0101: 'Trim' is a function of 'Edit', not a field",
+            "switch (Edit.Reverse) {",
+            "\tcase Edit.Trim: Console.print(i64(1));",
+            "\tcase Edit.Reverse: Console.print(i64(0));",
+            "}",
+            before=before,
+        )
+        # Switch arm with break does not satisfy function return (E0109).
+        self.reports(
+            "Program.btrc:6:5: error E0109: 'bad' returns i64, but it can reach its end without returning",
+            before=before + (
+                "i64 bad(Quality q) {\n"
+                "\tswitch (q) {\n"
+                "\t\tcase Quality.Draft: break;\n"
+                "\t\tcase Quality.Full: return 2;\n"
+                "\t}\n"
+                "}\n\n"
+            ),
+        )
+        # continue inside switch outside loop fails E0117.
+        self.reports(
+            "Program.btrc:8:23: error E0117: 'continue' is only for the body of a loop",
+            "switch (Quality.Draft) {",
+            "\tcase Quality.Draft: continue;",
+            "\tcase Quality.Full: Console.print(i64(1));",
+            "}",
+            before=before,
+        )
+        # Unchecked optional enum in switch fails E0119.
+        self.reports(
+            "Program.btrc:8:10: error E0119: this may have no value: check it with `!= null` first",
+            "Quality? opt = null;",
+            "switch (opt) {",
+            "\tcase Quality.Draft: Console.print(i64(1));",
+            "\tcase Quality.Full: Console.print(i64(2));",
+            "}",
+            before=before,
+        )
+        # Un-narrowed variable after one arm assigns null fails E0119.
+        self.reports(
+            "Program.btrc:12:16: error E0119: this may have no value: check it with `!= null` first",
+            "i64? maybe = 5;",
+            "switch (Quality.Draft) {",
+            "\tcase Quality.Draft: maybe = null;",
+            "\tcase Quality.Full: Console.print(maybe);",
+            "}",
+            "Console.print(maybe);",
+            before=before,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

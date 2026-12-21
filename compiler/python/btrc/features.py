@@ -24,7 +24,7 @@ def resolve(language, feature: Feature, split, a) -> None:
     where, ann = f"{feature.where}: '{feature.name}'", feature.annotation
     shorthand, implicit, setter, error = (ann(n) for n in ("shorthand", "implicit", "setter", "error"))
     syntax, overload, gen = ann("core") or shorthand, ann("overload"), ann("generated")
-    for each in (implicit, gen, ann("accessor"), ann("logic")):
+    for each in (implicit, gen, ann("accessor"), ann("logic"), ann("leaves"), ann("exhaustive")):
         if each is not None and len(each.words()) != len(each.values):
             raise LanguageError(f"{where}: @{each.name} takes a word")
     generated = feature.generated = next(iter(gen.words())) if gen is not None else ""
@@ -135,6 +135,7 @@ def resolve(language, feature: Feature, split, a) -> None:
                                 "`T name<T>(Function<T> owner, Number index)`"),
             "virtualTable": (takes in ([TYPE, "Number"], ["Function"]),
                              "`Kind name<T>(Type<T> type, Number first)` or `Kind name<R>(Function<R> function)`"),
+            "unreachable": (not takes and feature.kind in language.kinds, "`Kind name()`"),
         }[generated]
         if not ok:
             raise LanguageError(f"{where}: a @generated({generated}) feature is {desc}")
@@ -185,7 +186,7 @@ def resolve(language, feature: Feature, split, a) -> None:
                            and i not in feature.unwritten and not (p.has("declares") or p.has("memberOf"))), None)
     feature.cast, feature.table = bool(implicit and "subtype" in implicit.words()), generated == "virtualTable"
     ends = ann("ends")
-    feature.exits = (ends is not None and not ends.values) or ann("leaves") is not None
+    feature.exits = (ends is not None and not ends.values and not ends.named) or ann("leaves") is not None
     feature.inherits = any(p.has("extended") and not p.has("memberOf") for p in feature.parameters)
     for index, parameter in enumerate(feature.parameters):
         if parameter.has("count"):
@@ -233,9 +234,23 @@ def resolve(language, feature: Feature, split, a) -> None:
         raise LanguageError(f"{where}: a @default feature is a @core feature that a program can write with "
                             f"nothing in it: each parameter in its pattern repeats")
     for name in ("ends", "narrows"):
-        for value in (feature.annotation(name).values if feature.annotation(name) else []):
+        if (ann_obj := feature.annotation(name)) is None:
+            continue
+        for value in ann_obj.values:
             if value not in names:
                 raise LanguageError(f"{where}: @{name} names its parameters, and '{value}' isn't one")
+        if name == "ends" and "all" in ann_obj.named:
+            target = str(ann_obj.named["all"])
+            if target not in names or names.index(target) not in feature.repeats or (
+                    feature.parameters[names.index(target)].takes != "code"):
+                raise LanguageError(f"{where}: @ends(all = ...) names a repeating code parameter")
+    if (exh := ann("exhaustive")) is not None and "wildcard" not in exh.words():
+        has_scrut = any(p.has("matches") and p.takes == "value" for p in feature.parameters)
+        has_arms = any(p.has("matches") and p.takes == "code" and i in feature.repeats
+                       for i, p in enumerate(feature.parameters))
+        if not (has_scrut and has_arms):
+            raise LanguageError(f"{where}: @exhaustive requires a @matches value and a repeating @matches code "
+                                f"parameter")
     expressions = [parameter.takes == "value" for parameter in feature.parameters]
     if feature.annotation("narrows") and not all(expressions):
         raise LanguageError(f"{where}: @narrows goes on a feature whose parameters are expressions")

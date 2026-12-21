@@ -370,7 +370,7 @@ Statement forStep<T>(bool condition, @where(condition) T step, @where(condition)
 Statement break();
 
 /// Goes on with the next round of the loop it is in.
-@core("continue;") @leaves
+@core("continue;") @leaves(loop)
 Statement continue();
 
 /// Ends the function with its result.

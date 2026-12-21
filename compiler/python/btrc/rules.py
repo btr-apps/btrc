@@ -43,6 +43,7 @@ def check(checker: Checker, declaration: Core) -> None:
         return
     parameters = function.feature.parameters
     body = next(value for parameter, value in zip(parameters, function.values) if parameter.has("body"))
+    check_exhaustive(checker, body)
     if checker.result is not None and not ends(body):
         raise CheckError(checker.declared, "E0109", f"'{checker.declared.text}' returns "
                                                     f"{checker.language.spell(checker.result)}, but it can reach its "
@@ -118,22 +119,94 @@ def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
     return None
 
 
-def constant(core: Core) -> None:
+def constant(core: Core, code: str = "E0118", message: str = "") -> None:
     """The value of a module's variable is worked out wherever the variable is read, so it calls
     nothing and reads only other such variables."""
+    msg = message or "the value of a module's constant is made of numbers, operators and other constants"
     for parameter, value in zip(core.feature.parameters, core.values):
         if parameter.takes in ("Function", "Field") or (isinstance(value, Local) and value.module is None):
-            raise CheckError(core.word, "E0118", "the value of a module's constant is made of numbers, operators and "
-                                                 "other constants")
+            raise CheckError(core.word, code, msg)
         for each in value if isinstance(value, list) else [value]:
             if isinstance(each, Core):
-                constant(each)
+                constant(each, code, msg)
+
+
+def const_key(core: Core) -> tuple[object, str]:
+    """A compile-time identity and display text for a constant integer branch value."""
+    while (core.feature.annotation("implicit") is not None and len(core.values) == 1
+           and isinstance(core.values[0], Core)):
+        core = core.values[0]
+    if len(core.feature.parameters) == 1 and core.feature.parameters[0].takes == "Number":
+        val = int(core.values[0].text)
+        val = -val if core.feature.parameters[0].has("negative") else val
+        return val, str(val)
+    if len(core.values) == 1 and isinstance(core.values[0], Local) and core.values[0].module is not None:
+        local = core.values[0]
+        if local.const_value is not None:
+            return local.const_value, str(local.const_value)
+        return ("constant", local.module, local.text), local.text
+    return ("expr", core.feature.name, tuple(const_key(v)[0] if isinstance(v, Core) else getattr_text(v)
+                                             for v in core.values)), core.word.text
+
+
+def getattr_text(value) -> str:
+    return value.text if isinstance(value, (Word, Local)) else str(value)
+
+
+def check_exhaustive(checker: Checker, body) -> None:
+    """Checks every @exhaustive branch for completeness, duplicates, and unreachable defaults."""
+    for node in every(body):
+        exh = node.feature.annotation("exhaustive")
+        if exh is None or "wildcard" in exh.words():
+            continue
+        scrut = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("matches") and p.takes == "value")
+        arms = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("matches") and p.takes == "code")
+        scrut_type = checker.types[scrut.type]
+        variants = (scrut_type.shape or {}).get("variants")
+        seen_vars, seen_vals, wildcard = set(), {}, None
+        for arm in arms:
+            arm_exh = arm.feature.annotation("exhaustive")
+            if arm_exh is not None and "wildcard" in arm_exh.words():
+                if wildcard is not None:
+                    raise CheckError(arm.word, "E0135", "duplicate default branch")
+                wildcard = arm
+            elif variants is not None:
+                vparam = next((v for p, v in zip(arm.feature.parameters, arm.values) if p.has("memberOf")), None)
+                vname = vparam["name"].rpartition(".")[2] if isinstance(vparam, dict) else vparam.text
+                if vname in seen_vars:
+                    raise CheckError(arm.word, "E0135", f"duplicate '{scrut_type.word}.{vname}'")
+                seen_vars.add(vname)
+            else:
+                val = next(v for p, v in zip(arm.feature.parameters, arm.values) if p.has("matches"))
+                constant(val, "E0135", "branch value must be a constant")
+                ckey, label = const_key(val)
+                if ckey in seen_vals:
+                    raise CheckError(arm.word, "E0135", f"duplicate value {label}")
+                seen_vals[ckey] = label
+        if variants is not None:
+            missing = [name for name in variants if name not in seen_vars]
+            if missing and wildcard is None:
+                listed = ", ".join(f"'{scrut_type.word}.{name}'" for name in missing)
+                raise CheckError(node.word, "E0135", f"missing: {listed}")
+            if not missing and wildcard is not None:
+                raise CheckError(wildcard.word, "E0135",
+                                 f"default branch is unreachable: all of '{scrut_type.word}' are handled")
+        else:
+            total = scrut_type.highest - scrut_type.lowest + 1
+            all_covered = len(seen_vals) == total and all(isinstance(k, int) for k in seen_vals)
+            if not all_covered and wildcard is None:
+                raise CheckError(node.word, "E0135", f"'{node.feature.label}' on {scrut_type.word} needs a default")
+            if all_covered and wildcard is not None:
+                raise CheckError(wildcard.word, "E0135",
+                                 f"default branch is unreachable: all values of {scrut_type.word} are handled")
+        if wildcard is None and checker.language.unreachable is not None:
+            arms.append(Core(checker.language.unreachable, [], node.word))
 
 
 def returns(core: Core) -> bool:
     """Whether a node always leaves the function."""
     annotation = core.feature.annotation("ends")
-    return annotation is not None and not annotation.values
+    return annotation is not None and not annotation.values and not annotation.named
 
 
 def default_parameters(checker: Checker, declaration: Core, own: dict | None = None, word: Word | None = None) -> None:

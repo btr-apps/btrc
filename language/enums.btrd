@@ -52,3 +52,40 @@ T readStatic<O, T>(TypeName<O> type, @memberOf(type) Field<T> field);
 /// Value equality on a plain enum: `q == Quality.Full`.
 @core("a == b", precedence = 6)
 bool equalEnum<T : discrete>(T a, T b);
+
+/// One branch of a `switch` statement.
+kind Case;
+
+/// Matches a data enum payload variant and binds its fields into the branch's scope.
+@core("case type.variant(bindings, ...): body ...") @scope @ends(body)
+Case casePayload<O>(@matches TypeName<O> type, @memberOf(type) Function<O> variant,
+	@binds(variant) Binding bindings, Statement body, @variant Number tag);
+
+/// Matches a plain enum variant or a data enum unit variant.
+@core("case type.variant: body ...") @scope @ends(body)
+Case caseVariant<O>(@matches TypeName<O> type, @memberOf(type) Field<O> variant, Statement body,
+	@variant Number tag);
+
+/// Matches an integer literal or constant value.
+@core("case value: body ...") @scope @ends(body)
+Case caseValue<T : integer>(@matches T value, Statement body);
+
+/// Catch-all branch for any unhandled value.
+@core("default: body ...") @scope @exhaustive(wildcard) @ends(body)
+Case caseDefault(Statement body);
+
+/// Appended to an exhaustive `switch` without a `default` branch so the target knows no path falls through.
+@generated(unreachable) @ends
+Case unreachableCase();
+
+/// Exhaustive multi-way branch over a tagged-union data enum.
+@core("switch (value) { cases ... }") @exhaustive @ends(all = cases)
+Statement switchDataEnum<T : tagged>(@matches T value, @matches Case cases);
+
+/// Exhaustive multi-way branch over a plain enum.
+@core("switch (value) { cases ... }") @exhaustive @ends(all = cases)
+Statement switchPlainEnum<T : discrete>(@matches T value, @matches Case cases);
+
+/// Exhaustive multi-way branch over an integer value.
+@core("switch (value) { cases ... }") @exhaustive @ends(all = cases)
+Statement switchInteger<T : integer>(@matches T value, @matches Case cases);

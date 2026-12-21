@@ -235,7 +235,9 @@ annotation shorthand;
 ///   with implemented type nodes before the rest.
 /// - `defaultArgument`: `T name<T>(Function<T> owner, Number index)` fills an omitted parameter
 ///   that has a `@defaultValue`, passing the called function and the parameter's 0-based index.
-@on(feature) @takes(1) @words(temporary, sequence, virtualTable, defaultArgument)
+/// - `unreachable`: `Kind name()` is appended to an `@exhaustive` branch that handles every case
+///   without a `wildcard` case, so the target knows no path falls off the end.
+@on(feature) @takes(1) @words(temporary, sequence, virtualTable, defaultArgument, unreachable)
 annotation generated;
 
 /// A core feature that no program writes directly: assignment to a node of the named @assignable
@@ -345,7 +347,9 @@ annotation default;
 
 /// Nothing runs after this feature: it returns from the function. With parameters named, exactly
 /// one of them runs, and nothing runs after the feature only if that is true of each of them.
-@on(feature) @takes(0, any)
+/// With `all = parameter`, every item of that repeating code parameter runs exclusively, and
+/// nothing runs after the feature only if every item ends.
+@on(feature) @takes(0, any) @named(all)
 annotation ends;
 
 /// On a feature that is true or false: where it is true, the variable that the expression in
@@ -372,12 +376,23 @@ annotation narrows;
 @on(feature) @takes(1) @words(conjunction, disjunction, negation)
 annotation logic;
 
-/// The feature leaves the body of the loop it is in, as `break` and `continue` do: nothing runs
-/// after it there, and the variables the body has declared so far end. A program can write it
-/// only in the body of a loop. Its `cleanup` template is written where the body has references to
-/// release.
-@on(feature)
+/// The feature leaves the enclosing loop or branch (`break;`), or with `loop`, leaves only the
+/// enclosing loop (`continue;`). Nothing runs after it there, and variables in the exited scopes
+/// are released. Its `cleanup` template is written where references need releasing.
+@on(feature) @takes(0, 1) @words(loop)
 annotation leaves;
+
+/// On a branching feature: verifies that every variant or value of its `@matches` scrutinee is
+/// handled without duplicates, and appends `@generated(unreachable)` when exhaustive without a
+/// `wildcard` branch. With `wildcard`, marks the catch-all default branch feature.
+@on(feature) @takes(0, 1) @words(wildcard)
+annotation exhaustive;
+
+/// Connects a scrutinee expression to the branches that match it: on the scrutinee `value`, on the
+/// repeating `code` parameter holding its branches, and on the `TypeName` or `value` parameter of
+/// each branch that must match the scrutinee's type.
+@on(code, value, TypeName)
+annotation matches;
 
 // A parameter.
 

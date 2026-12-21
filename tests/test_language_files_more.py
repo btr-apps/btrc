@@ -355,7 +355,14 @@ class LanguageFilesMore(Case):
                 ("btrc.btrd:749: 'badUnder': @underlying goes once on a feature that declares a type",
                  '\n@core("badu t")\nStatement badUnder<U : integer>(@underlying Type<U> t);\n'),
                 ("btrc.btrd:749: 'badVarCat': @variant(category = ...) goes on a feature that declares a type",
-                 '\n@core("badvc")\nStatement badVarCat(@variant(category = spare) Number n);\n')):
+                 '\n@core("badvc")\nStatement badVarCat(@variant(category = spare) Number n);\n'),
+                ("btrc.btrd:749: 'badEndAll': @ends(all = ...) names a repeating code parameter",
+                 '\n@core("bade x") @ends(all = x)\nStatement badEndAll(i64 x);\n'),
+                ("btrc.btrd:749: 'badExh': @exhaustive requires a @matches value and a repeating @matches code "
+                 "parameter",
+                 '\n@core("badx x") @exhaustive\nStatement badExh(i64 x);\n'),
+                ("btrc.btrd:749: 'badUnreach': a @generated(unreachable) feature is `Kind name()`",
+                 '\n@generated(unreachable)\nStatement badUnreach(i64 x);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
 

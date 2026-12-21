@@ -247,6 +247,14 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                               if p.has("variant") and "category" in p.annotation("variant").named), None)
                 if spare is not None:
                     found["spare_category"] = spare
+            if parameter.kind == "Variable":
+                val_node = next((c for p, c in parameters if p.takes == "value" and c[0] == NODE), None)
+                if val_node is not None and len(val_node[4]) == 1 and val_node[4][0][0] == LEAF:
+                    vfeat = language.grammar.patterns[val_node[1]][0]
+                    if vfeat.parameters and vfeat.parameters[0].kind == "Number":
+                        parsed = number(val_node[4][0][2])
+                        if isinstance(parsed, int):
+                            found["const_value"] = -parsed if vfeat.parameters[0].has("negative") else parsed
         elif parameter.has("declares") and parameter.kind == "Field":
             uninitialized = not any(each.takes == "value" and nodes(each_child) for each, each_child in parameters)
             found["fields"].append([child[2], types.get(parameter.of, parameter.of), access, uninitialized, child[1]])

@@ -554,6 +554,34 @@ core ifThen;
 @emit("if ({condition}) {then} else {otherwise}")
 core ifElse;
 
+@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__.tag__) {{\n\t\t{cases:\n}\n\t}}\n}}")
+core switchDataEnum;
+
+@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}")
+core switchPlainEnum;
+
+@emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}")
+core switchInteger;
+
+@emit("case {tag}: {{\n\t{O}__v__{tag} value__ = switch__.u__.v__{tag};\n\t(void)value__;\n\t{bindings.bind:\n}\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
+core casePayload;
+
+@when(O, discrete)
+@emit("case {O}__{variant}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
+core caseVariant;
+
+@emit("case {tag}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
+core caseVariant;
+
+@emit("case {value}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
+core caseValue;
+
+@emit("default: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
+core caseDefault;
+
+@emit("default: {helper.abstract}();")
+core unreachableCase;
+
 @emit("while ({condition}) {body}")
 core whileLoop;
 

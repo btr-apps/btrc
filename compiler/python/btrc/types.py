@@ -38,6 +38,8 @@ class Checker(Flow):
         self.declared: Word | None = None  # that function's name
         self.param_index = 0  # 0-based index of the next parameter while checking a function header
         self.loops = 0  # how many loops' bodies the code being checked is inside
+        self.breaks = 0  # how many loops or @exhaustive branches the code being checked is inside
+        self.matched: str | None = None  # scrutinee type of the innermost @matches branch
         self.expansions = 0  # how many shorthands this declaration has expanded so far
         self.provided: list[Local] = []  # variables of enclosing shorthand bodies, for @given parameters
         self.binding: tuple[str, int] | None = None  # current (type, 0-based index) inside a @binds child
@@ -157,26 +159,6 @@ class Checker(Flow):
                 found.append(self.words(takes, child, expansion))
         return found, fallback_err
 
-    def words(self, takes: str, child: list, expansion: Expansion) -> Word | list[Word]:
-        """The type or the name that the program wrote for a parameter, as a word, or each of several."""
-        if child[0] == MANY:
-            found = [self.words(takes, each, expansion) for each in child[1]]
-            return [word for each in found for word in (each if isinstance(each, list) else [each])]
-        if takes == TYPE or (takes == "TypeArguments" and child[0] != PARAMETER):
-            return self.written(child, expansion)
-        return expansion.arguments[child[1]] if child[0] == PARAMETER else Word(child[2], child[1], expansion)
-
-    def checked(self, child: list, expansion: Expansion) -> Core | list[Core]:
-        """Checks what the program wrote for a parameter: one node, or each of several. Where a
-        shorthand's body uses a parameter of its own that repeats, the program's nodes replace it."""
-        if child[0] != MANY:
-            return self.node(child, expansion)
-        found = []
-        for each in child[1]:
-            made = self.node(each, expansion)
-            found += made if isinstance(made, list) else [made]
-        return found
-
     def substitute(self, node: list, expansion: Expansion) -> Core | list[Core]:
         """The program's argument for the parameter that a shorthand's body uses here. Code is
         checked now, where the body uses it. So is an expression that followed code, and its
@@ -261,8 +243,10 @@ class Checker(Flow):
                     if parameter.has("binds") and parameter.takes == "Number":
                         self.fit_bind_number(core, index)
                         continue
-                    if (parameter.has("declares") or parameter.has("virtual") or parameter.has("defaultValue")
-                            or (parameter.has("variant") and parameter.takes == "Number")):
+                    if parameter.has("variant") and parameter.takes == "Number":
+                        self.fit_case_tag(core, index)
+                        continue
+                    if parameter.has("declares") or parameter.has("virtual") or parameter.has("defaultValue"):
                         continue
                 if parameter.takes in ("code", "Module", "Character", "String", "Name"):
                     continue
@@ -313,6 +297,9 @@ class Checker(Flow):
                     if not isinstance(value, tuple):  # an expression that follows code: `late` checks it
                         if isinstance(value, Word):
                             raise CheckError(value, "E0101", f"'{value.text}' is a type, not a variable", False)
+                        if parameter.has("matches") and self.matched is not None and not any(
+                                p.has("matches") and p.takes == "code" for p in feature.parameters):
+                            self.bind(core, parameter.kind, self.matched, core.word)
                         self.expressions(core, index, deferred)
             known, result = core.resolve(feature.result)
             if not known:
@@ -328,13 +315,6 @@ class Checker(Flow):
             error.reached, error.called = index, "Function" in passed
             return error
         return core
-
-    def added(self, feature: Feature, values: list, word: Word) -> Core:
-        """A node of a feature that no program writes, which the checker adds itself."""
-        made = self.fitted(Core(feature, values, word), None)
-        if isinstance(made, CheckError):
-            raise made
-        return self.commit(made)
 
     def expressions(self, core: Core, index: int, deferred: list) -> None:
         """Checks the expressions that the program wrote for one parameter: each can have the type
@@ -355,19 +335,6 @@ class Checker(Flow):
             self.expect(core, pack[pos] if pack is not None else parameter.kind, each, deferred,
                         parameter.has("assignable"))
 
-    def late(self, core: Core, index: int) -> None:
-        """Checks an expression that followed code, now that the code is checked. If the overload's
-        own type depended on it, that is inferred too."""
-        deferred = []
-        self.expressions(core, index, deferred)
-        self.compatible(core, deferred)
-        known, type = core.resolve(core.feature.result)
-        if core.pending is not None and known:
-            core.type, core.pending = type, None
-        core.deferred += deferred
-        self.convert(core)
-        self.propagate(core)
-
     def commit(self, core: Core) -> Core:
         """Makes the overload that fits the node's meaning. It infers the deferred types that depend
         on it, expands a shorthand, declares what a core feature declares, and checks the code in
@@ -376,8 +343,11 @@ class Checker(Flow):
         if feature.annotation("native") is not None and not self.table.native:
             raise CheckError(core.word, "E0123", f"only a package that says @native can declare a function with "
                                                  f"'{feature.label}'")
-        if feature.annotation("leaves") is not None and not self.loops:
-            raise CheckError(core.word, "E0117", f"'{feature.label}' is only for the body of a loop")
+        if (lv := feature.annotation("leaves")) is not None:
+            if "loop" in lv.words() and not self.loops:
+                raise CheckError(core.word, "E0117", f"'{feature.label}' is only for the body of a loop")
+            if not (self.loops or self.breaks):
+                raise CheckError(core.word, "E0117", f"'{feature.label}' is only for a loop or a branch")
         if core.converted:
             self.convert(core)
         self.propagate(core)
@@ -394,7 +364,8 @@ class Checker(Flow):
         if feature.unwritten:
             self.bind_self(core)
         constructor = feature.annotation("constructor") is not None
-        returns = feature.annotation("ends") is not None and not feature.annotation("ends").values
+        ends_ann = feature.annotation("ends")
+        returns = ends_ann is not None and not ends_ann.values and not ends_ann.named
         if returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
             raise CheckError(core.word, "E0109", f"'{feature.label}' needs a value here: '{self.declared.text}' "
                                                  f"returns {self.language.spell(self.result)}")
@@ -402,6 +373,11 @@ class Checker(Flow):
         saves_fn, saves_type = "Function" in feature.declares, "TypeName" in feature.declares
         saved_fn = (self.param_index, self.current_fn) if saves_fn else None
         saved_type = (self.underlying, self.variant_next) if saves_type else None
+        scrut = next((i for i, p in enumerate(feature.parameters) if p.has("matches") and p.takes == "value"
+                      and any(o.has("matches") and o.takes == "code" for o in feature.parameters)), None)
+        saved_match = (self.matched, self.breaks) if scrut is not None else None
+        if scrut is not None:
+            self.matched, self.breaks = core.values[scrut].type, self.breaks + 1
         if saves_fn:
             self.param_index = 0
         if feature.annotation("variant") is not None:
@@ -419,6 +395,8 @@ class Checker(Flow):
                     value.text = str(ord(unescape(value.text)))
                 elif isinstance(value, tuple) and parameter.has("binds"):
                     bind_pos += self.commit_binds(core, index, parameter, value, bind_pos)
+                elif isinstance(value, tuple) and parameter.has("matches"):
+                    self.commit_matches(core, index, value)
                 elif isinstance(value, tuple):  # code, or an expression that follows code
                     self.commit_code(core, index, parameter, value, sides)
         finally:
@@ -428,6 +406,8 @@ class Checker(Flow):
                 self.param_index, self.current_fn = saved_fn
             if saves_type:
                 self.underlying, self.variant_next = saved_type
+            if scrut is not None:
+                self.matched, self.breaks = saved_match
         for index in feature.defaulted:  # code that the program left out: see @default
             if not core.values[index]:
                 blank, at = self.language.defaults[feature.parameters[index].kind], core.word.token

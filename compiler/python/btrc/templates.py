@@ -108,7 +108,9 @@ class Emit:
                            if (category is None or category in type.categories) and self.takes(generic, type)
                            and not any(list(each.when) == [generic] and each.takes(generic, type) for each in earlier)]
                  for generic, category in feature.generics.items()}
-        self.template = target.template(emit.text(), feature, types, emit.where, own[:1])
+        main_own = ((*own[:1], "cleanup")
+                    if isinstance(feature, Feature) and feature.annotation("scope") is not None else own[:1])
+        self.template = target.template(emit.text(), feature, types, emit.where, main_own)
         self.named = {name: target.template(text, feature, types, emit.where, own or BUILT_IN)
                       for name, text in emit.named.items()}
         self.around = [(index, self.named[name]) for index, name in enumerate(AROUND) if name in self.named]

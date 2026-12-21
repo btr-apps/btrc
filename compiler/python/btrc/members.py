@@ -39,7 +39,12 @@ class Members(Inference):
                 raise CheckError(value.word, "E0101", "expected a type name", False)
             qualified = Word(self.qualified_type(value.text, value.expansion), value.token, value.expansion)
             generic, (known, expected) = self.types.generic.get(qualified.text), core.resolve(parameter.of)
-            if generic is None or not generic.shape:
+            if parameter.has("matches") and self.matched is not None:
+                got = self.named(qualified).text
+                if got != self.matched:
+                    raise self.mismatch(value, self.matched, got)
+                self.bind(core, parameter.of, got, value)
+            elif generic is None or not generic.shape:
                 self.bind(core, parameter.of, self.named(qualified).text, value)
             elif not known:  # a generic class by its name: the instance of it that the rest of the node infers
                 core.types[parameter.of] = f"{qualified.text}<{','.join(generic.generics)}>"
@@ -358,6 +363,24 @@ class Members(Inference):
         for other in core.feature.parameters:
             if other.has("declares") and other.of in core.feature.generics:
                 self.bind(core, other.of, bound_type, core.word)
+
+    def fit_case_tag(self, core: Core, index: int) -> None:
+        """Fills an unwritten @variant Number tag on a branch clause from its matched variant."""
+        feature = core.feature
+        if feature.annotation("variant") is not None or "TypeName" in feature.declares:
+            return
+        for i, p in enumerate(feature.parameters):
+            if not p.has("memberOf"):
+                continue
+            val = core.values[i]
+            if p.takes == "Function" and isinstance(val, dict) and "tag" in val:
+                core.values[index] = Word(str(val["tag"]), core.word.token, core.word.expansion)
+                return
+            if p.takes == "Field" and self.matched is not None:
+                variants = (self.types[self.matched].shape or {}).get("variants") or {}
+                if val.text in variants:
+                    core.values[index] = Word(str(variants[val.text]), core.word.token, core.word.expansion)
+                    return
 
     def commit_binds(self, core: Core, index: int, parameter: Parameter, value: tuple, start: int) -> int:
         """Checks a @binds code parameter, supplying each binding's type and 0-based position."""

@@ -52,7 +52,8 @@ Each phase is one file in `compiler/python/btrc/`.
 | Build | build.py, run.py, queries.py, scheduler.py, store.py, toolchain.py | Queries over a saved graph, a content-addressed cache, one scheduler, and the C compiler and linker. jobs.py, stages.py and program.py run the phases on it as jobs and queries. A generic function is generated once for each set of types that the program uses it with, and a method of a generic class for the sets that a call can reach it with: directly, through the parent class, or through an interface. | nothing |
 
 The language is btrd files under `language/`: `language/btrc.btrd`, `language/literals.btrd`,
-`language/operators.btrd` and `language/properties.btrd` declare btrc: its kinds of code, its types
+`language/operators.btrd`, `language/properties.btrd`, `language/tuples.btrd` and
+`language/enums.btrd` declare btrc: its kinds of code, its types
 and its features. A core feature has a template in `language/c.btrd`, the C target. A shorthand has
 a body written in btrc, which lowering puts in its place.
 

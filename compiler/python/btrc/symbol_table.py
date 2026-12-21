@@ -53,11 +53,12 @@ class Local:
     """A variable. `borrowed` is whether it is a parameter: a parameter's object belongs to the
     caller. `emitted` is its name in the target, once the code generator picks one. `constant` is
     whether no code can assign to it, and `module` the module of a variable that a module declares."""
-    __slots__ = ("text", "type", "borrowed", "emitted", "constant", "module")
+    __slots__ = ("text", "type", "borrowed", "emitted", "constant", "module", "const_value")
 
-    def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None):
+    def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None,
+                 const_value: int | None = None):
         self.text, self.type, self.borrowed, self.emitted = text, type, borrowed, ""
-        self.constant, self.module = constant, module
+        self.constant, self.module, self.const_value = constant, module, const_value
 
 
 class UserType(Type):
@@ -276,7 +277,7 @@ class SymbolTable:
         self.native: bool = job["native"]  # whether its package can declare what the target supplies
         self.type_names: dict[str, str] = job["type_names"]  # each type name used here: its qualified name
         # Each variable of a module that is named here: its Local, made from its module and its type.
-        self.variables = {name: Local(name, found["type"], True, True, found["module"])
+        self.variables = {name: Local(name, found["type"], True, True, found["module"], found.get("const_value"))
                           for name, found in job["variables"].items()}
         self.types = Types(language, job["types"])
         self.scopes: list[dict[tuple[str, int], Local]] = [{}]

@@ -16,6 +16,7 @@ after it.
 from __future__ import annotations
 
 from .inference import Core
+from .loader import TYPE
 from .members import Members
 from .parser import LEAF, MANY, NODE, PARAMETER
 from .symbol_table import CheckError, Expansion, Local, Word
@@ -159,11 +160,70 @@ class Flow(Members):
         elif parameter.guard is None:
             self.narrowed = after
         else:
-            sides[parameter.guard] = None if ends(core.values[index], True) else after
+            sides[parameter.guard] = None if ends(core.values[index], "any") else after
         if parameter.has("scope"):
             self.table.close()
         if parameter.takes == "value":
             self.late(core, index)
+
+    def commit_matches(self, core: Core, index: int, value: tuple) -> None:
+        """Checks @matches branch arms against the enclosing scrutinee and joins narrowing."""
+        child, expansion = value
+        items = child[1] if child[0] == MANY else [child]
+        before, afters, made = self.narrowed, [], []
+        for each in items:
+            self.narrowed = before
+            arm = self.node(each, expansion)
+            made.append(arm)
+            if has_break(arm):
+                afters.append(self.unassigned(before, each, expansion))
+            elif not ends(arm, "loop"):
+                afters.append(self.narrowed)
+        core.values[index] = made if child[0] == MANY else made[0]
+        if afters:
+            self.narrowed = frozenset.intersection(*afters)
+        else:
+            self.narrowed = before
+
+    def words(self, takes: str, child: list, expansion: Expansion) -> Word | list[Word]:
+        """The type or the name that the program wrote for a parameter, as a word, or each of several."""
+        if child[0] == MANY:
+            found = [self.words(takes, each, expansion) for each in child[1]]
+            return [word for each in found for word in (each if isinstance(each, list) else [each])]
+        if takes == TYPE or (takes == "TypeArguments" and child[0] != PARAMETER):
+            return self.written(child, expansion)
+        return expansion.arguments[child[1]] if child[0] == PARAMETER else Word(child[2], child[1], expansion)
+
+    def checked(self, child: list, expansion: Expansion) -> Core | list[Core]:
+        """Checks what the program wrote for a parameter: one node, or each of several. Where a
+        shorthand's body uses a parameter of its own that repeats, the program's nodes replace it."""
+        if child[0] != MANY:
+            return self.node(child, expansion)
+        found = []
+        for each in child[1]:
+            made = self.node(each, expansion)
+            found += made if isinstance(made, list) else [made]
+        return found
+
+    def added(self, feature, values: list, word: Word) -> Core:
+        """A node of a feature that no program writes, which the checker adds itself."""
+        made = self.fitted(Core(feature, values, word), None)
+        if isinstance(made, CheckError):
+            raise made
+        return self.commit(made)
+
+    def late(self, core: Core, index: int) -> None:
+        """Checks an expression that followed code, now that the code is checked. If the overload's
+        own type depended on it, that is inferred too."""
+        deferred = []
+        self.expressions(core, index, deferred)
+        self.compatible(core, deferred)
+        known, type = core.resolve(core.feature.result)
+        if core.pending is not None and known:
+            core.type, core.pending = type, None
+        core.deferred += deferred
+        self.convert(core)
+        self.propagate(core)
 
     def unchecked(self, overloads: list, orders: list, given: list, word: Word, pattern: int = -1,
                   setter: bool = False) -> None:
@@ -203,15 +263,36 @@ def every(code) -> list[Core]:
     return found
 
 
-def ends(code: Core | list, leaves: bool = False) -> bool:
-    """Whether no code runs after this code, because every path through it leaves the function,
-    or with `leaves`, the function or the body of the loop the code is in."""
+def has_break(code: Core | list) -> bool:
+    """Whether `code` contains a non-loop @leaves targeting the enclosing branch (ignoring nested ones)."""
+    for item in code if isinstance(code, list) else [code]:
+        if not isinstance(item, Core) or item.values is None:
+            continue
+        if (lv := item.feature.annotation("leaves")) is not None and "loop" not in lv.words():
+            return True
+        exh = item.feature.annotation("exhaustive")
+        if exh is not None and "wildcard" not in exh.words():
+            continue
+        for param, val in zip(item.feature.parameters, item.values):
+            if not param.has("loop") and isinstance(val, (Core, list)) and has_break(val):
+                return True
+    return False
+
+
+def ends(code: Core | list, leaves: str = "") -> bool:
+    """Whether no code runs after this code: `""` means leaves the function, `"loop"` means
+    leaves the function or enclosing loop, and `"any"` includes leaving an enclosing branch."""
     if isinstance(code, list):
         return any(ends(each, leaves) for each in code)
-    if leaves and code.feature.annotation("leaves") is not None:
-        return True
+    if leaves and (lv := code.feature.annotation("leaves")) is not None:
+        if leaves == "any" or "loop" in lv.words():
+            return True
     annotation = code.feature.annotation("ends")
     if annotation is None:
         return False
     parameters = [parameter.name for parameter in code.feature.parameters]
+    if "all" in annotation.named:
+        items = code.values[parameters.index(str(annotation.named["all"]))]
+        inner = "loop" if leaves == "any" else leaves
+        return bool(items) and all(ends(item, inner) for item in items)
     return all(ends(code.values[parameters.index(name)], leaves) for name in annotation.values)

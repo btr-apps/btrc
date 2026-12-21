@@ -57,7 +57,7 @@ class Writer:
         self.uses: set[tuple] = set()  # the functions and types the code uses, each as (module, label, n, types...)
         self.scopes: list[list[Local]] = []  # the reference-counted variables of each open scope
         self.statements: list[tuple[list, list]] = [([], [])]  # for each open statement: lines before and after it
-        self.loops = [(0, 0)]  # how many scopes and statements were open where each loop's body began
+        self.loops = [(0, 0, False)]  # (scopes, statements, is_loop) at function, loop, and branch boundaries
         self.needs: dict[tuple[str, str], tuple[str, tuple[str, ...]] | None] = {}
         # The instances of generic functions that a virtual table has, each with the table's nodes for it.
         self.entries: dict[tuple, list[Core]] = {}
@@ -143,7 +143,14 @@ class Writer:
                 return text, 0, ""
         if template.passthrough:
             return self.slot(core, template.slots[0])
-        return template.fill(lambda slot: self.slot(core, slot)[0]), template.precedence, template.operator
+        scoped = core.feature.annotation("scope") is not None and bool(self.scopes)
+        if scoped:
+            self.scopes.append([])
+        try:
+            return template.fill(lambda slot: self.slot(core, slot)[0]), template.precedence, template.operator
+        finally:
+            if scoped:
+                self.scopes.pop()
 
     def slot(self, core: Core, slot: Slot) -> tuple[str, int, str]:
         """What goes in one slot of a node's template."""
@@ -156,7 +163,16 @@ class Writer:
         if index is None:
             if slot.name == "n":
                 return self.item_number, 0, ""
-            lines = self.cleanup(*self.loops[-1 if feature.annotation("leaves") is not None else 0])
+            if (lv := feature.annotation("leaves")) is not None:
+                frame = (next(e for e in reversed(self.loops) if e[2]) if "loop" in lv.words() else self.loops[-1])
+                lines = self.cleanup(frame[0], frame[1])
+            elif (end := feature.annotation("ends")) is not None and not end.values and not end.named:
+                lines = self.cleanup(0, 0)
+            else:
+                body = next((core.values[i] for i, p in enumerate(feature.parameters)
+                             if p.takes == "code" and not p.has("binds")), [])
+                lines = ([] if not self.scopes or flow_analysis.ends(body, "any")
+                         else [self.release(local) for local in reversed(self.scopes[-1])])
             self.released = bool(lines)
             return slot.separator.join(lines), 0, ""
         parameter, value = feature.parameters[index], core.values[index]
@@ -165,13 +181,16 @@ class Writer:
                 return self.named(value, slot.named), 0, ""
             if not parameter.has("loop"):
                 return self.value(core, parameter, value, slot)
-            self.loops.append((len(self.scopes), len(self.statements)))
+            self.loops.append((len(self.scopes), len(self.statements), True))
             made = self.value(core, parameter, value, slot)
             self.loops.pop()
             return made
         scoped, code, texts = parameter.has("scope") or parameter.has("body"), parameter.takes == "code", []
+        branch = feature.annotation("exhaustive") is not None and parameter.has("matches")
         if scoped:
             self.scopes.append([])
+        if branch:
+            self.loops.append((len(self.scopes), len(self.statements), False))
         for item_idx, each in enumerate(value):
             if code:
                 self.statements.append(([], []))
@@ -185,9 +204,11 @@ class Writer:
                 before, after = self.statements.pop()
                 text = "\n".join([*before, text, *after]) if text else text
             texts.append(text)
+        if branch:
+            self.loops.pop()
         if scoped:  # the end of a scope releases its variables, last declared first
             locals = self.scopes.pop()
-            texts += [] if flow_analysis.ends(value, True) else [self.release(local) for local in reversed(locals)]
+            texts += [] if flow_analysis.ends(value, "any") else [self.release(local) for local in reversed(locals)]
         texts = [text for text in texts if text]
         joined = "".join(slot.separator + text for text in texts) if slot.prefix else slot.separator.join(texts)
         return joined or slot.empty, 0, ""

@@ -68,6 +68,7 @@ class State:
         self.pattern: int | None = None  # the pattern that can end here
         self.precedence: int | None = None  # after the operator of a left-recursive pattern: its precedence
         self.guess: bool | None = None  # whether every pattern has it inside a part that a program can leave out
+        self.stop_kind: str | None = None  # enclosing clause kind whose prefixes terminate a trailing `...`
 
     def after(self, shape: tuple) -> State:
         for known, state in self.parameters:
@@ -115,12 +116,16 @@ class Grammar:
         # For each overload of each pattern: the parameter that each child of the pattern's node is for, or None,
         # and the parameters that the pattern leaves out. The children are the first overload's.
         self.orders: list[list[tuple]] = []
+        self.open_ends: list[tuple[State, str]] = []
         for feature in language.features:
             # A pattern with parts that a program can leave out is one pattern for each choice of them.
             for choice in range(1 << len(feature.groups)) if feature.parts else []:
                 left_out = [group for number, group in enumerate(feature.groups) if choice >> number & 1]
                 self.add(feature, [index for index in range(len(feature.parts))
                                    if not any(first <= index < after for first, after in left_out)])
+        for state, where in self.open_ends:
+            if not self.prefix[state.stop_kind].literals:
+                raise LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it")
 
     def add(self, feature: Feature, written: list[int]) -> None:
         """Adds one pattern of a feature to the trie: the parts of it that are `written`."""
@@ -174,13 +179,19 @@ class Grammar:
                 if part[0] == ONE and several:
                     feature.single.add(part[1])
                     wanted = several[0]
+            trailing_open = False
             if part[0] != ONE:
-                if last or parts[index + 1][0] != LITERAL:
+                if last and part[2] is None and feature.kind not in (VALUE, self.language.top):
+                    trailing_open = True
+                elif last or parts[index + 1][0] != LITERAL:
                     raise LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it")
                 wanted = (EACH, wanted, part[2])
             elif feature.optional(written[index]) and wanted[0] != EACH:
                 wanted = (OPTIONAL, wanted)
             state = state.after(wanted)
+            if trailing_open:
+                state.stop_kind = feature.kind
+                self.open_ends.append((state, where))
             state.guess = inside and state.guess is not False
         if state.pattern is None:
             state.pattern = len(self.patterns)
@@ -208,6 +219,7 @@ class Parser:
         self.taken = 0  # how many characters of the next token a pattern already took: see `part`
         self.base = 0  # the token the declaration being parsed starts at
         self.furthest: ParseError | None = None  # the error at the furthest token, which is the one to report
+        self.stops: list[dict] = []  # stack of enclosing list-terminator literals for trailing `...` clauses
 
     def word(self) -> str:
         """The next token if it is a name or a symbol, which a pattern's literal can match; else ""."""
@@ -391,23 +403,29 @@ class Parser:
     def each_group(self, steps: tuple, separator: str | None, after: State) -> list:
         """Parses a repeating group of literals and parameters up to the symbol that follows them."""
         groups = [[] for step in steps if step[0] != LITERAL]
-        literals, kinds = after.literals, self.tokens.kinds
-        while not self.ends(literals) and kinds[self.position] != END:
-            slot = 0
-            for step in steps:
-                if step[0] == LITERAL:
-                    if self.word() != step[1]:
-                        self.fail(f"'{step[1]}'", False)
-                    self.position, self.taken = self.position + 1, 0
-                else:
-                    groups[slot].append(self.parameter(step[1], after))
-                    slot += 1
-            if separator is None:
-                continue
-            if self.word() != separator:
-                break
-            self.position, self.taken = self.position + 1, 0
-            if self.ends(literals):
-                first = steps[0]
-                self.fail(f"'{first[1]}'" if first[0] == LITERAL else self.expected_of(first[1]))
+        literals = (after.literals if after.literals or after.stop_kind is None
+                    else {**(self.stops[-1] if self.stops else {}), **self.grammar.prefix[after.stop_kind].literals})
+        kinds = self.tokens.kinds
+        self.stops.append(literals)
+        try:
+            while not self.ends(literals) and kinds[self.position] != END:
+                slot = 0
+                for step in steps:
+                    if step[0] == LITERAL:
+                        if self.word() != step[1]:
+                            self.fail(f"'{step[1]}'", False)
+                        self.position, self.taken = self.position + 1, 0
+                    else:
+                        groups[slot].append(self.parameter(step[1], after))
+                        slot += 1
+                if separator is None:
+                    continue
+                if self.word() != separator:
+                    break
+                self.position, self.taken = self.position + 1, 0
+                if self.ends(literals):
+                    first = steps[0]
+                    self.fail(f"'{first[1]}'" if first[0] == LITERAL else self.expected_of(first[1]))
+        finally:
+            self.stops.pop()
         return [[MANY, group] for group in groups]

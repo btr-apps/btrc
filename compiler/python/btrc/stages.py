@@ -220,7 +220,10 @@ class Stages(Run):
             if each["n"] and not (distinct_op or distinct_acc):
                 continue
             if interface["kind"] == "Variable":
-                variables[interface["name"]] = {"access": each["access"], "type": interface["result"]}
+                entry = {"access": each["access"], "type": interface["result"]}
+                if "const_value" in interface:
+                    entry["const_value"] = interface["const_value"]
+                variables[interface["name"]] = entry
                 continue
             if interface["kind"] == "TypeName":
                 owner_name = interface["name"]
@@ -289,7 +292,10 @@ class Stages(Run):
         for other, signatures, visible in zip(files, [*answers[:len(files) - 1], own], answers[len(files) - 1:]):
             for word, variable in signatures["variables"].items():
                 if usable(table, path, other, variable):
-                    found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"])}
+                    item = {"module": table["modules"][other], "type": full(visible, variable["type"])}
+                    if "const_value" in variable:
+                        item["const_value"] = variable["const_value"]
+                    found[word] = item
         return found
 
     def private_members(self, path: str, word: str):
