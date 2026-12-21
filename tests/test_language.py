@@ -22,13 +22,13 @@ GEOMETRY_C = """// Hello.Geometry, written by btrc. Don't edit.
 #include <stddef.h>
 #include <stdint.h>
 
-extern _Thread_local void *btrc__error__;
-extern _Thread_local void (*btrc__report__)(void *);
+void **btrc__error_slot__(void);
+void (**btrc__report_slot__(void))(void *);
 int32_t Hello__Geometry__square(int32_t x);
 int32_t Hello__Geometry__sumOfSquares(int32_t n);
 
 static inline bool btrc__failed__(void) {
-	return btrc__error__ != NULL;
+	return (*btrc__error_slot__()) != NULL;
 }
 
 int32_t Hello__Geometry__square(int32_t x) {
