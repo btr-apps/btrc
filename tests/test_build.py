@@ -169,6 +169,20 @@ class Incremental(unittest.TestCase):
         self.assertEqual(result.ran(), ["parse Hello.Geometry"])
         self.assertEqual((len(first), result.diagnostics), (1, first))
 
+    def test_a_comment_edit_in_the_language_checks_nothing_again(self):
+        workspace = Workspace(self)
+        language = workspace.own_language() / "btrc.btrd"
+        self.assertEqual(workspace.build().diagnostics, [])
+        language.write_text(language.read_text().replace("/// Negation.", "/// Negation of a number."))
+        self.assertEqual(workspace.build().ran(), [])
+        # Adding a comment above a language error still reports the updated line number.
+        base = language.read_text()
+        language.write_text(base + "\n@nope\nkind Broken;\n")
+        first = workspace.build().diagnostics[0]
+        language.write_text(base + "\n// extra line\n@nope\nkind Broken;\n")
+        second = workspace.build().diagnostics[0]
+        self.assertEqual(int(second.split(":")[2]) - int(first.split(":")[2]), 1)
+
     def test_a_package_file_that_breaks_is_reported(self):
         # The package has no modules any more, and nothing asks about the ones it had: a rule asks again
         # only for what it read on the strength of what is still true.

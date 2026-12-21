@@ -22,6 +22,7 @@ import os
 from .queries import Start
 from .run import BuildError, describe
 from .stages import Stages
+from .store import digest
 
 
 class Program(Stages):
@@ -97,10 +98,13 @@ class Program(Stages):
                 raise BuildError("E0900", f"{module}.{label}<{', '.join(types)}> has an error that its check for "
                                           f"every type didn't find: {each['diagnostics'][0][2]}")
         text = yield from self.assembled(f"{module} instances", made, {(module, *rest) for rest in mine})
-        if text is not None:
-            file = os.path.join(self.output, self.target.name, "instances", f"{module}.{self.target.extension}")
-            self.write(file, text.encode())
-        return text and {"label": f"{module} instances", "text": text}
+        if text is None:
+            return None
+        file = os.path.join(self.output, self.target.name, "instances", f"{module}.{self.target.extension}")
+        data = text.encode()
+        self.write(file, data)
+        self.generated[file] = text
+        return {"label": f"{module} instances", "path": file, "digest": digest(data)}
 
     def instance_objects(self, path: str):
         return (yield from self.compile(("instances", path), os.path.join("objects", "instances")))
@@ -151,8 +155,11 @@ class Program(Stages):
         text = yield from self.assembled(module, made, {(module, label, n) for label, n, _ in declarations})
         if text is None:
             return None
-        self.write(os.path.join(self.output, self.target.name, f"{module}.{self.target.extension}"), text.encode())
-        return {"label": module, "text": text}
+        file = os.path.join(self.output, self.target.name, f"{module}.{self.target.extension}")
+        data = text.encode()
+        self.write(file, data)
+        self.generated[file] = text
+        return {"label": module, "path": file, "digest": digest(data)}
 
     def object(self, path: str):
         return (yield from self.compile(("text", path), "objects"))

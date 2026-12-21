@@ -19,14 +19,6 @@ GROW = ("class Crate<T> {\n\tpublic T value;\n\n\tpublic Crate(T value) {\n\t\ts
 
 
 class KnownBugs(Case):
-    @unittest.expectedFailure  # every declaration is checked again, and every module compiled
-    def test_a_comment_edit_in_the_language_checks_nothing_again(self):
-        workspace = Workspace(self)
-        language = workspace.own_language() / "btrc.btrd"
-        workspace.build()
-        language.write_text(language.read_text().replace("/// Negation.", "/// Negation of a number."))
-        self.assertEqual([step for step in workspace.build().ran() if step.startswith("check ")], [])
-
     @unittest.expectedFailure  # the build never ends: it makes one instance after another
     def test_a_function_that_needs_itself_for_a_bigger_type_each_time_is_reported(self):
         workspace = Workspace(self)

@@ -28,7 +28,7 @@ import os
 import time
 from pathlib import Path
 
-from . import toolchain
+from . import reader, toolchain
 from .build import ROOT, Inputs, Result, Step, write_record
 from .queries import Engine, Peek
 from .scheduler import STAGES, Job, Pool
@@ -58,6 +58,7 @@ class Run:
         self.roots = list(inputs.roots)
         self.reads = 0  # files read from disk
         self.loaded: dict[str, bytes] = {}
+        self.generated: dict[str, str] = {}
 
     def run(self, started: float) -> Result:
         steps, in_workers, value = [], 0, None
@@ -100,29 +101,38 @@ class Run:
         """Hashes the engine, the language and the C compiler, which every result depends on. It
         comes before the language loads, and that before the packages' sources are known."""
         self.record = self.last or {"inputs": {}, "outputs": {}, "saved": 0}
-        self.stamps, self.digests = {}, {}
-        self.stamp(self.inputs.engine + [self.inputs.cc])
-        self.identity = key("engine", [[self.inputs.labels[path], self.digests[path]] for path in self.inputs.engine])
+        self.stamps, self.digests, self.canon = {}, {}, {}
+        btrds = {path for path in self.inputs.engine if path.endswith(".btrd")}
+        self.stamp(self.inputs.engine + [self.inputs.cc], btrds)
+        self.identity = key("engine", [[self.inputs.labels[p], self.canon.get(p, self.digests[p])]
+                                       for p in self.inputs.engine])
+        raw = key("btrd", [[self.inputs.labels[p], self.digests[p]] for p in self.inputs.engine if p in btrds])
         self.compiler = key("cc", self.digests[self.inputs.cc], self.inputs.environment)
-        self.base = {"language": self.inputs.language, "identity": self.identity}
+        self.base = {"language": self.inputs.language, "identity": self.identity, "raw": raw,
+                     "store": str(self.store.root)}
 
-    def stamp(self, paths: list[str]) -> None:
+    def stamp(self, paths: list[str], canonicalize: set[str] = frozenset()) -> None:
         """Hashes the files whose stat changed since the last build, and reuses the hashes of the rest."""
         for path in paths:
             try:
                 status = os.stat(path)
             except OSError:
                 continue
-            stamp = [status.st_size, status.st_mtime_ns, status.st_ino]
+            stamp, want_canon = [status.st_size, status.st_mtime_ns, status.st_ino], path in canonicalize
             old = self.record["inputs"].get(path)
-            if old is not None and old[:3] == stamp and status.st_mtime_ns < self.record["saved"]:
+            if (old is not None and old[:3] == stamp and status.st_mtime_ns < self.record["saved"]
+                    and (not want_canon or len(old) >= 5)):
                 self.stamps[path] = old
             else:
                 with open(path, "rb") as file:
                     self.loaded[path] = file.read()
                 self.reads += 1
-                self.stamps[path] = stamp + [digest(self.loaded[path])]
+                raw_d = digest(self.loaded[path])
+                self.stamps[path] = stamp + ([raw_d, digest(reader.canonical(self.loaded[path]))] if want_canon
+                                             else [raw_d])
             self.digests[path] = self.stamps[path][3]
+            if want_canon:
+                self.canon[path] = self.stamps[path][4]
 
     def prepare(self) -> tuple[dict, list]:
         """Hashes the packages' sources, and loads the last build's graph if the engine and
@@ -306,10 +316,10 @@ class Run:
         # The object doesn't depend on how the compiler is run, which the probe checked, so a
         # compile doesn't wait for the probe: until it's done, the compiler runs through `cc`.
         [tools] = yield Peek([("toolchain",)])
-        job = {"module": made["label"], "text": made["text"], "cc": self.inputs.cc, "flags": self.flags,
-               "command": tools and tools["compile"]}
+        job = {"module": made["label"], "text": self.generated.get(made["path"]), "path": made["path"],
+               "cc": self.inputs.cc, "flags": self.flags, "command": tools and tools["compile"]}
         output = yield Job("compile", made["label"], toolchain.compile_c, job,
-                           key("compile", self.identity, compiler, digest(made["text"].encode())), process=True)
+                           key("compile", self.identity, compiler, made["digest"]), process=True)
         # Objects live in the package's build directory, where no sweep of the store can reach them.
         location = os.path.join(self.output, directory, f"{made['label'].split()[0]}.o")
         self.write(location, output)

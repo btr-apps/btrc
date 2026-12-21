@@ -83,7 +83,8 @@ def compile_c(job: dict) -> bytes:
         output = Path(directory) / "module.o"
         command = fill(job["command"], output) if job["command"] else \
             [job["cc"], *job["flags"], "-x", "c", "-", "-c", "-o", str(output)]
-        process = start(command, job["text"])
+        text = job["text"] if job["text"] is not None else Path(job["path"]).read_text()
+        process = start(command, text)
         if process.returncode != 0:
             raise RuntimeError(f"the C compiler rejected {job['module']}:\n{process.stderr}")
         return output.read_bytes()

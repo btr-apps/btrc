@@ -205,14 +205,15 @@ class Language:
         (self.generic if made.generics else self.types)[name] = made
 
 
-def load(directory: Path) -> Language:
+def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list]] | None = None) -> Language:
     """A language folder's files, read and checked: every btrd file under it."""
-    language, names = Language(Meta()), set()
-    for path in sorted(directory.rglob("*.btrd")):
-        declarations = read(path, str(path.relative_to(directory)))
+    language, names = Language(meta or Meta()), set()
+    files = ([(str(path.relative_to(directory)), read(path, str(path.relative_to(directory))))
+              for path in sorted(directory.rglob("*.btrd"))] if parsed is None else parsed)
+    for rel, declarations in files:
         targets = [each.name for each in declarations if isinstance(each, Declaration) and each.keyword == "target"]
         if len(targets) > 1 or (targets and language.targets.setdefault(targets[0], TargetFile()).target is not None):
-            raise LanguageError(f"{path.name}: a target is declared once, in a file of its own")
+            raise LanguageError(f"{Path(rel).name}: a target is declared once, in a file of its own")
         for declaration in declarations:
             if isinstance(declaration, Declaration):
                 language.declare(declaration, targets[0] if targets else None)

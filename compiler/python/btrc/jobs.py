@@ -7,9 +7,12 @@ subinterpreter, and its result can be cached under the hash of its input.
 from __future__ import annotations
 
 import json
+import marshal
+import os
+import threading
 from pathlib import Path
 
-from . import code_generator, interface as declarations, loader, lowering, rules, symbol_table, templates
+from . import code_generator, interface as declarations, loader, lowering, meta, reader, rules, symbol_table, templates
 from .interface import renumber
 from .lexer import NAME, LexError, lex, location
 from .parser import LEAF, Grammar, ParseError, Parser
@@ -21,10 +24,29 @@ _languages: dict[tuple[str, str], loader.Language] = {}
 
 def language(job: dict) -> loader.Language:
     """The language, with everything that is built from it once: its grammar, its shorthands'
-    parsed bodies and its target. Loaded once per interpreter."""
-    known = job["language"], job["identity"]
+    parsed bodies and its target. Loaded once per interpreter, using cached parsed btrd tables
+    when the store has them."""
+    raw_id = job.get("raw", job["identity"])
+    known = job["language"], raw_id
     if known not in _languages:
-        loaded = loader.load(Path(job["language"]))
+        directory = Path(job["language"])
+        cache = Path(job["store"]) / "lang" / raw_id if job.get("store") and raw_id else None
+        cached, packed = None, None
+        if cache is not None and cache.exists():
+            try:
+                meta_raw, files_raw = marshal.loads(cache.read_bytes())
+                cached = (meta.Meta(reader.unpack(meta_raw)), [(rel, reader.unpack(r)) for rel, r in files_raw])
+            except (OSError, EOFError, ValueError, TypeError):
+                cached = None
+        if cached is not None:
+            loaded = loader.load(directory, cached[0], cached[1])
+        else:
+            meta_decls = reader.read(meta.META, meta.META.name)
+            files = [(str(p.relative_to(directory)), reader.read(p, str(p.relative_to(directory))))
+                     for p in sorted(directory.rglob("*.btrd"))]
+            if cache is not None:
+                packed = marshal.dumps((reader.pack(meta_decls), [(rel, reader.pack(d)) for rel, d in files]))
+            loaded = loader.load(directory, meta.Meta(meta_decls), files)
         loaded.grammar = Grammar(loaded)
         lowering.prepare(loaded)
         loaded.target = templates.load(loaded)
@@ -39,6 +61,11 @@ def language(job: dict) -> loader.Language:
         loaded.mentioned = declarations.mentioned(loaded)
         loaded.pattern_prelude = declarations.prelude_uses(loaded)
         loader.bind_overloads(loaded)
+        if packed is not None and cache is not None:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache.parent / f".{cache.name}.{os.getpid()}.{threading.get_ident()}"
+            tmp.write_bytes(packed)
+            os.replace(tmp, cache)
         _languages[known] = loaded
     return _languages[known]
 

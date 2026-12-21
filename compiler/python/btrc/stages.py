@@ -92,6 +92,7 @@ class Stages(Run):
     failures = (BuildError, reader.LanguageError)
 
     def setup(self) -> str:
+        self.trees: dict[str, dict[tuple[str, int], str]] = {}
         self.language = jobs.language(self.base)
         self.target = self.language.target
         self.flags, self.probe = self.target.flags, self.target.probe
@@ -131,10 +132,13 @@ class Stages(Run):
         if file_digest is None:
             return None
         [module] = yield Untracked([("module", path)])
+        parse_key = key("parse", self.identity, file_digest)
         job = {**self.base, "source": self.read(path)}
-        output = yield Job("parse", module or self.display(path), jobs.parse, job,
-                           key("parse", self.identity, file_digest))
-        return json.loads(output)
+        output = yield Job("parse", module or self.display(path), jobs.parse, job, parse_key)
+        parsed = json.loads(output)
+        self.trees[path] = {(each["label"], each["n"]): each.pop("tree") for each in parsed.get("declarations", [])}
+        parsed["key"] = parse_key
+        return parsed
 
     def package_rule(self, root: str):
         [files] = yield [("files", root)]
@@ -188,7 +192,7 @@ class Stages(Run):
         [parsed] = yield [("parse", path)]
         for each in (parsed or {}).get("declarations", []):
             if (each["label"], each["n"]) == (label, n):
-                return {"tree": each["tree"], "hash": each["hash"], "mentions": each["mentions"],
+                return {"hash": each["hash"], "mentions": each["mentions"],
                         "declares": each["declares"], "owner": each["owner"]}
         return None
 
@@ -344,7 +348,13 @@ class Stages(Run):
                "generics": interface["generics"], "types": list(types)}
         owner = declaration["owner"] and full(visible, declaration["owner"])
         native = table["native"][table["owner"][path]]
-        job = {**self.base, "module": module, "tree": declaration["tree"], "own": own, "owner": owner,
+        tree = self.trees.get(path, {}).get((label, n))
+        if tree is None:
+            [parsed] = yield Untracked([("parse", path)])
+            raw = self.find(parsed["key"]) or jobs.parse({**self.base, "source": self.read(path)})
+            self.trees[path] = {(e["label"], e["n"]): e["tree"] for e in json.loads(raw).get("declarations", [])}
+            tree = self.trees[path][(label, n)]
+        job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
                "functions": functions, "types": shapes, "type_names": type_names, "variables": variables,
                "native": native}
         output = yield Job("check", f"{module}.{label}" + (f"<{', '.join(types)}>" if types else ""), jobs.check, job,
