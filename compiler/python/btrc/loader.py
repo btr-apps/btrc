@@ -5,7 +5,6 @@ a declaration or `Result name<T>(Kind parameter, ...)` for a feature. meta.btrd 
 annotation and every kind of parameter, so a language can use only what the compiler reads.
 
     load(directory)       a language: its kinds, types and features, and its target's templates
-    package(source, ...)  the name a package.btrd declares
 """
 
 from __future__ import annotations
@@ -114,7 +113,7 @@ class Language:
         self.effect_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @effect or @forbids
         self.void_type = ""  # the name of the language's @void type, if any
         self.cell: Feature | None = None  # @generated(cell) mutable capture cell feature
-        self.block_lambda: Feature | None = None  # @callable(block) feature that expression lambdas lower to
+        self.block_lambda: Feature | None = None  # @callable(statements) feature that expression lambdas lower to
         self.expr_stmt: Feature | None = None  # core statement evaluating one expression (for void arrow lambdas)
         self.return_stmt: Feature | None = None  # core statement returning one @result value (for arrow lambdas)
         self.block_feat: Feature | None = None  # core @scope block feature wrapping lambda statements
@@ -397,11 +396,18 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.expr_stmt = next((f for f in language.features if f.body is None and f.kind == language.statement_kind
                                and [p.takes for p in f.parameters] == ["value"] and not f.exits), None)
     if language.block_lambda is not None:
+        if language.cell is None:
+            raise LanguageError(f"{language.block_lambda.where}: '{language.block_lambda.name}': "
+                                f"@callable(statements) requires a @generated(cell) feature")
         bk = next(p.kind for p in language.block_lambda.parameters if p.has("body"))
         language.block_feat = next((f for f in language.features if f.body is None and f.kind == bk
                                     and len(f.parameters) == 1 and (f.scoped or f.parameters[0].has("scope"))), None)
         ct = language.generic.get(split(language.block_lambda.result)[0])
         language.closure_category = ct.category or "" if ct is not None else ""
+    for expr_lam in (f for f in language.features if f.callable == "expression"):
+        if None in (language.block_lambda, language.block_feat, language.return_stmt, language.expr_stmt):
+            raise LanguageError(f"{expr_lam.where}: '{expr_lam.name}': @callable(expression) requires "
+                                f"@callable(statements), a @scope block feature, and result/expression statements")
     made = [language.generic.get(split(feature.result)[0]) for feature in language.implicit]
     language.wraps = {generic.category for generic in made if generic is not None}
     return language

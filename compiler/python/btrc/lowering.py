@@ -263,10 +263,11 @@ def expand(checker: types.Checker, core: Core) -> Core:
             if not repeatable(checker.place(value)):
                 raise CheckError(value.word, "E0108", f"'{core.feature.label}' reads this more than once, so it must "
                                                       f"be a variable or a field of one")
-        elif variable(value) is None and not constant(value):  # evaluated once, into a variable that the body reads
+        elif ((var := variable(value)) is None
+              or (not var.constant and var.text in checker.closure_mutated())) and not constant(value):
             if value.type is None:
                 raise CheckError(value.word, "E0104", "can't infer which type this is")
-            local = Local(core.feature.parameters[index].name, value.type, False)
+            local = Local(core.feature.parameters[index].name, value.type, False, True)
             temporaries.append((local, value))
             core.values[index] = checker.added(checker.language.reads, [local], value.word)
     late = [index for index, value in enumerate(core.values)

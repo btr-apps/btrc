@@ -213,6 +213,8 @@ class Checker(Flow):
             prelude = self.language.prelude[callee.text]
             owner = self.types.generic.get(prelude) or self.types.get(prelude)
             functions = owner.shape["constructors"] if owner and owner.shape else []
+        elif callee is not None and closures.shadows_callee(self, callee):
+            functions = []
         else:
             functions = self.table.functions.get(callee.text, []) if callee is not None else [
                 each for type in extended for each in type.shape["constructors"]] or [None]
@@ -362,7 +364,7 @@ class Checker(Flow):
             if not (self.loops or self.breaks):
                 raise CheckError(core.word, "E0117", f"'{feature.label}' is only for a loop or a branch")
         if feature.callable in ("expression", "statements"):
-            return closures.commit_lambda(self, core)
+            return core
         if core.converted:
             self.convert(core)
         self.propagate(core)
@@ -383,8 +385,7 @@ class Checker(Flow):
         returns = (ends_ann is not None and not ends_ann.values and not ends_ann.named
                    and not (self.language.error_effect and self.language.error_effect in feature.effects))
         if returns and self.inferred_returns is not None:
-            v_i = next((i for i, p in enumerate(feature.parameters) if p.has("result") and p.takes == "value"), None)
-            self.inferred_returns.append((core, None if v_i is None else core.values[v_i]))
+            closures.record_return(self, core)
         elif returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
             raise CheckError(core.word, "E0109", f"'{feature.label}' needs a value here: '{self.declared.text}' "
                                                  f"returns {self.language.spell(self.result)}")

@@ -242,8 +242,10 @@ annotation shorthand;
 ///   that has a `@defaultValue`, passing the called function and the parameter's 0-based index.
 /// - `unreachable`: `Kind name()` is appended to an `@exhaustive` branch that handles every case
 ///   without a `wildcard` case, so the target knows no path falls off the end.
-/// - `cell`: `T name<T>(T value)` declares the target's shared reference-counted heap cell used to
-///   box mutable variables captured by closures.
+/// - `cell`: `T name<T>(T value)` declares the target's closure capture and shared mutable cell
+///   templates (both immutable environment fields and reference-counted mutable boxes). Any
+///   `@effect` tags on it (such as `@effect(allocates)`) apply to capturing closures and boxed
+///   locals.
 @on(feature) @takes(1) @words(temporary, sequence, virtualTable, defaultArgument, unreachable, cell)
 annotation generated;
 
@@ -693,6 +695,16 @@ annotation escape;
 /// - Short-circuit expressions and loops with `@where`/`@unless` or `@loop` may define `hoisted`
 ///   (plus `hoistedVoid`, `hoistRef`, `hoistEmpty`) using `{param.before}` and `{param.after}`
 ///   slots for any value parameter whose evaluation hoisted statements.
+/// - `@callable(statements)` defines `staticDef`, `heapDef`, `heapPlainDef`, and `heapExpr` (with
+///   `{env}`, `{params}`, `{body}`, `{fields}`, `{drops}`, `{envParams}`, `{inits}`, `{captureArgs}`).
+///   `@callable(reference)` and `@callable(bound)` define `thunk` (with `{env}`).
+/// - `@generated(cell)` defines `makeLocal`, `declareBox`, `makeParam`, `makeOwned`, `deref`,
+///   `release`, `envRead`, `envField`, `envParam`, `envInit`, `envDrop`, `plainField`, `plainParam`,
+///   `plainInit`, `plainDrop` (using `{cell}`, `{name}`, `{value}`, `{expr}`). Handler clauses that
+///   declare a variable may also define `boxed` and `boxedVal`, and binding features may define
+///   `payloadExpr` for boxing enum-payload variables.
+/// - Non-section, non-around named templates omitted on a `@when` variant inherit from the default
+///   (unconditional) template of the same feature or generic type.
 @on(template) @takes(1) @named(any)
 annotation emit;
 

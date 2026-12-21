@@ -104,7 +104,7 @@ class Feature:
         self.forbids: tuple[str, ...] = ()  # @forbids effect families declared on this feature
         self.handles: tuple[str, int, int, int] | None = None  # @handles: (effect, guarded, handlers, cleanup)
         self.contract = ""  # @contract role: "precondition", "postcondition", or ""
-        self.callable = ""  # @callable role: "expression", "block", "reference", "bound", "call", or ""
+        self.callable = ""  # @callable role: "expression", "statements", "reference", "bound", "apply", or ""
         self.scoped = self.owns_result = False  # @scope / @retains on the feature itself
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.condition: int | None = None  # where in the pattern's order the expression is that @where and @unless name

@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Iterable
 
+from .flow_analysis import every
 from .inference import Core
 from .symbol_table import CheckError, Local, TypeParameter, Word
 
@@ -26,6 +27,30 @@ def origin(word: Word) -> int:
     while word.expansion.feature is not None:
         word = word.expansion.word
     return word.token
+
+
+def check_handles(checker, body) -> None:
+    """Checks every @handles statement for at least one handler/cleanup and non-shadowed handlers (`E0138`)."""
+    for node in every(body):
+        if node.feature.handles is None:
+            continue
+        _, _, h_idx, c_idx = node.feature.handles
+        handlers, cleanup = node.values[h_idx], node.values[c_idx]
+        if not handlers and not cleanup:
+            raise CheckError(node.word, "E0138", f"'{node.feature.label}' needs at least one handler or cleanup block")
+        seen: list[str] = []
+        for handler in handlers:
+            tp = next((p for p in handler.feature.parameters if p.subtype is not None), None)
+            if tp is None:
+                continue
+            caught = handler.resolve(tp.of)[1]
+            for prev in seen:
+                if caught == prev or checker.types.subtype(caught, prev):
+                    what = checker.language.spell(caught)
+                    msg = (f"duplicate handler for '{what}'" if caught == prev
+                           else f"handler for '{what}' is already covered by '{checker.language.spell(prev)}'")
+                    raise CheckError(handler.word, "E0138", msg)
+            seen.append(caught)
 
 
 def check_contracts(checker, body_raw: tuple | None) -> None:
@@ -107,7 +132,7 @@ def summarize(checker, declaration: Core) -> dict:
     inners: list[list] = []
     effect_kinds, op_cats = checker.language.effect_kinds, set(checker.language.operator_categories.values())
     op_feats = {f.name for p in checker.language.pattern_operators for f in checker.language.grammar.patterns[p]}
-    alloc_eff = next((e for f in checker.language.features if f.callable == "bound" for e in f.effects), "")
+    cell_effs = checker.language.cell.effects if checker.language.cell is not None else ()
 
     def collect(node, into_direct: dict, into_calls: dict, into_vcalls: list,
                 enforced: list[str], caught: bool) -> None:
@@ -127,8 +152,9 @@ def summarize(checker, declaration: Core) -> dict:
                 return
             feat = item.feature
             if feat.callable == "statements" and item.closure is not None:
-                if item.closure["captures"] and alloc_eff:
-                    record(alloc_eff, item.word, feat.label, is_caught)
+                if item.closure["captures"]:
+                    for eff in cell_effs:
+                        record(eff, item.word, feat.label, is_caught)
                 lam_forbids = sorted(item.closure["forbids"])
                 lam_dir, lam_calls, lam_vcalls = {}, {}, []
                 body = next(v for p, v in zip(feat.parameters, item.values) if p.has("body"))
@@ -162,14 +188,16 @@ def summarize(checker, declaration: Core) -> dict:
                 walk(handlers, is_caught)
                 walk(item.values[c_idx], is_caught)
                 return
-            if alloc_eff and any(p.has("declares") and isinstance(v, Local) and v.boxed
+            if cell_effs and any(p.has("declares") and isinstance(v, Local) and v.boxed
                                  for p, v in zip(feat.parameters, item.values)):
-                record(alloc_eff, item.word, feat.label, is_caught)
+                for eff in cell_effs:
+                    record(eff, item.word, feat.label, is_caught)
             if feat.kind not in effect_kinds and "Function" not in feat.declares and "TypeName" not in feat.declares:
                 for eff in feat.effects:
                     record(eff, item.word, feat.label, is_caught)
             if feat.callable == "apply":
-                target = item.values[0]
+                target = next(v for p, v in zip(feat.parameters, item.values)
+                              if p.takes == "value" and p.kind != feat.variadic)
                 while isinstance(target, Core) and target.feature.cast:
                     target = target.values[0]
                 t_forbids = sorted(checker.types[target.type].forbids)
@@ -268,17 +296,18 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str) -> list[tuple[str
                 cur, chain, first_tok = queue.popleft()
                 cur_info = nodes.get(cur) or {}
                 cur_tok = bool(cur_info.get("forbids"))
+                who = f"'{lbl}'" if is_decl else f"closure in '{lbl}'"
                 for item in cur_info.get("direct", ()):
                     eff = item[0] if cur_tok else item
                     if matching_forbid((forbid,), eff) is not None:
                         hit = (first_tok or 0,
-                               f"'{lbl}' forbids '{forbid}', reached '{eff}' via {' > '.join(chain)}")
+                               f"{who} forbids '{forbid}', reached '{eff}' via {' > '.join(chain)}")
                         break
                 for v in () if hit else cur_info.get("vcalls", ()):
                     vname, vforbids, vcaught = (v[0], v[1], v[3]) if cur_tok else (v[0], v[1], v[2])
                     if not (vcaught and forbid == err_eff) and forbid not in vforbids:
                         via = " > ".join([*chain, vname])
-                        hit = (first_tok or 0, f"'{lbl}' forbids '{forbid}', reached unguaranteed call via {via}")
+                        hit = (first_tok or 0, f"{who} forbids '{forbid}', reached unguaranteed call via {via}")
                         break
                 for call in () if hit else cur_info.get("calls", ()):
                     tok, body = (call[-1], call[:-1]) if cur_tok else (None, call)

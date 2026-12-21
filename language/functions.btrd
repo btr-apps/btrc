@@ -52,8 +52,8 @@ Closure<R, P...> blockLambda<R, P...>(LambdaParameter parameters, @body Block bo
 @core("(parameters, ...) => body") @retains @scope @callable(expression)
 Closure<R, P...> arrowLambda<R, P...>(LambdaParameter parameters, @body R body);
 
-/// Shared reference-counted heap cell for mutable captured locals.
-@generated(cell)
+/// Shared reference-counted heap cell for mutable captured locals and closure capture templates.
+@generated(cell) @effect(allocates)
 T captureCell<T>(T value);
 
 /// Named top-level function value (static constant closure, zero heap allocation).

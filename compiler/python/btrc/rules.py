@@ -17,8 +17,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from . import closures, effects
-from .flow_analysis import ends, every
+from . import effects
+from .flow_analysis import analyze_captures, ends, every
 from .inference import Core
 from .loader import TYPE, VALUE
 from .reader import Parameter
@@ -34,11 +34,11 @@ def check(checker: Checker, declaration: Core) -> None:
         default_parameters(checker, declaration)
         if checker.table.owner is not None:
             replaces(checker, declaration)
-    closures.analyze(declaration)
+    analyze_captures(declaration)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
     if checker.has_handles:
-        check_handles(checker, declaration)
+        effects.check_handles(checker, declaration)
     function = within(declaration, lambda parameter: parameter.has("body"))
     if function is None:
         declared = within(declaration, lambda parameter: parameter.has("declares") and parameter.takes == "Variable")
@@ -82,12 +82,25 @@ def check(checker: Checker, declaration: Core) -> None:
         elif used:
             raise CheckError(used[0].word, "E0116", f"'{object.text}' can't be used until the constructor sets "
                                                     f"'{field_label(unset[0])}'")
-        returned = next((each for each in nodes if returns(each)), None)
+        returned = outer_return(statement)
         if returned is not None and unset:
             raise CheckError(returned.word, "E0116",
                              f"the constructor returns before it sets '{field_label(unset[0])}'")
     if unset:
         raise CheckError(checker.declared, "E0116", f"the constructor must set '{field_label(unset[0])}'")
+
+
+def outer_return(code: Core | list) -> Core | None:
+    """First normal return in `code` belonging to the enclosing function/constructor (not nested closures)."""
+    for item in code if isinstance(code, list) else [code]:
+        if not isinstance(item, Core) or item.values is None or item.feature.callable == "statements":
+            continue
+        if returns(item):
+            return item
+        for value in item.values:
+            if isinstance(value, (Core, list)) and (found := outer_return(value)) is not None:
+                return found
+    return None
 
 
 def field_label(name: str) -> str:
@@ -220,30 +233,6 @@ def check_exhaustive(checker: Checker, body) -> None:
                                  f"default branch is unreachable: all values of {scrut_type.word} are handled")
         if wildcard is None and checker.language.unreachable is not None:
             arms.append(Core(checker.language.unreachable, [], node.word))
-
-
-def check_handles(checker: Checker, body: list) -> None:
-    """Checks every @handles statement for at least one handler/cleanup and non-shadowed handlers (`E0138`)."""
-    for node in every(body):
-        if node.feature.handles is None:
-            continue
-        _, _, h_idx, c_idx = node.feature.handles
-        handlers, cleanup = node.values[h_idx], node.values[c_idx]
-        if not handlers and not cleanup:
-            raise CheckError(node.word, "E0138", f"'{node.feature.label}' needs at least one handler or cleanup block")
-        seen: list[str] = []
-        for handler in handlers:
-            tp = next((p for p in handler.feature.parameters if p.subtype is not None), None)
-            if tp is None:
-                continue
-            caught = handler.resolve(tp.of)[1]
-            for prev in seen:
-                if caught == prev or checker.types.subtype(caught, prev):
-                    what = checker.language.spell(caught)
-                    msg = (f"duplicate handler for '{what}'" if caught == prev
-                           else f"handler for '{what}' is already covered by '{checker.language.spell(prev)}'")
-                    raise CheckError(handler.word, "E0138", msg)
-            seen.append(caught)
 
 
 def returns(core: Core) -> bool:

@@ -185,7 +185,8 @@ class Types(dict):
             argument, spelled, inner = self.get(each), self.language.spell(name), self.language.spell(each)
             if argument is None:
                 return self.instance(each)
-            if argument.void and parameter != generic.allows_void and (written or parameter != generic.valueless):
+            if (argument.void and (argument.instance_of is not None or parameter != generic.allows_void)
+                    and (written or parameter != generic.valueless)):
                 return f"'{spelled}' is no type: {inner} has no values"
             if category is not None and category not in argument.categories:
                 return f"'{spelled}' is no type: it takes {a(category)}, not {inner}"

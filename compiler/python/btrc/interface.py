@@ -45,10 +45,12 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
         if param.kind in language.effect_kinds:
             for each in nodes(child):
                 if each[0] == NODE:
-                    before = len(forbids)
-                    collect_effects(language, each, [], forbids)
-                    if len(forbids) == before:
+                    one_forbids: list[str] = []
+                    collect_effects(language, each, [], one_forbids)
+                    if not one_forbids:
                         bad_eff = True
+                    else:
+                        forbids.extend(e for e in one_forbids if e not in forbids)
         else:
             found[param.of] = written(language, child, leaf, context)
     if feature.of in found:
@@ -74,7 +76,8 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
 def by_itself(language: Language, node: list) -> list | None:
     """The node with a @body, or declaring a Function, that this node is or wraps: a member of a
     type that is checked by itself."""
-    if language.grammar.patterns[node[1]][0].annotation("variant") is not None:
+    first = language.grammar.patterns[node[1]][0]
+    if first.kind == VALUE or first.annotation("variant") is not None:
         return None
     for parameter, child in children(language, node):
         if parameter.has("body") or (parameter.has("declares") and parameter.kind == "Function"):
@@ -98,7 +101,7 @@ def members(language: Language, node: list, owner: str | None, found: list) -> N
                 if parameter.has("declares") and parameter.kind == "TypeName")
     owner = next(declared, owner)
     for position, (parameter, child) in enumerate(parameters):
-        if parameter.has("body"):
+        if parameter.has("body") or parameter.takes in ("value", TYPE):
             continue
         inside = child[1] if child[0] == MANY else node[4]
         for index in range(len(inside)) if child[0] == MANY else [position]:
@@ -394,38 +397,6 @@ def prelude_uses(language: Language) -> list[tuple[str, ...]]:
             for overloads in language.grammar.patterns]
 
 
-def bind_overloads(language: Language) -> None:
-    """Connects each @overload operator feature to the expression patterns and @setter features it
-    overloads, and records the valid parameter counts (arities) of each operator."""
-    by_syntax: dict[str, tuple[int, int]] = {}
-    for pattern, overloads in enumerate(language.grammar.patterns):
-        feature = overloads[0]
-        syntax = feature.annotation("core") or feature.annotation("shorthand")
-        if syntax and feature.kind == VALUE:
-            operands = sum(1 for index in feature.order if feature.parameters[index].takes == "value")
-            by_syntax.setdefault(syntax.text(), (pattern, operands - 1))
-    by_setter = {feature.name: sum(1 for p in feature.parameters if p.takes == "value") - 1
-                 for feature in language.setters.values()}
-    for name, feature in language.operators.items():
-        fixed = None if feature.of is None or feature.of in feature.generics else feature.of
-        arities = set()
-        for target in feature.overloads:
-            if target in by_syntax:
-                pattern, arity = by_syntax[target]
-                if arity < 0:
-                    raise LanguageError(f"{feature.where}: '{feature.name}': '{target}' has no receiver operand")
-                language.pattern_operators[pattern] = (name, arity, feature.overload_category, fixed)
-                arities.add(arity)
-            elif target in by_setter:
-                arity = by_setter[target]
-                language.setter_operators[target] = (name, arity, fixed)
-                arities.add(arity)
-            else:
-                raise LanguageError(f"{feature.where}: '{feature.name}': @overload names unknown pattern or @setter "
-                                    f"'{target}'")
-        feature.arities = frozenset(arities)
-
-
 def mentions(language: Language, node: list, found: dict[str, set], modules: list[list],
              scopes: list[set[str]] | None = None) -> None:
     """The functions and types a declaration uses without declaring them, and the modules it names,
@@ -453,14 +424,26 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
                     found.setdefault(kind, set()).add(each[2])
                 elif each[0] == LEAF and [prefix + each[2], each[1]] not in modules:
                     modules.append([prefix + each[2], each[1]])
-    pushed = first.scoped or first.loops or "Function" in first.declares
+    pushed = (first.scoped or first.loops or "Function" in first.declares
+              or first.callable in ("expression", "statements"))
     if pushed:
         scopes.append(set())
+    pending_vars: list[str] = []
     for index, child in zip(first.order, node[4]):
         param = first.parameters[index]
         if param.has("declares") and param.takes == "Variable" and child[0] == LEAF:
-            scopes[-1].add(child[2])
+            pending_vars.append(child[2])
             continue
+        if param.has("binds"):
+            bind_scope = [set()]
+            for each in nodes(child):
+                if each[0] == NODE:
+                    mentions(language, each, found, modules, bind_scope)
+            pending_vars.extend(bind_scope[0])
+            continue
+        if pending_vars and param.takes == "code":
+            scopes[-1].update(pending_vars)
+            pending_vars.clear()
         inner_scope = param.has("scope") or param.has("body")
         if inner_scope:
             scopes.append(set())
@@ -469,5 +452,7 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
                 mentions(language, each, found, modules, scopes)
         if inner_scope:
             scopes.pop()
+    if pending_vars:
+        scopes[-1].update(pending_vars)
     if pushed:
         scopes.pop()

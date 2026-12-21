@@ -26,6 +26,31 @@ class Flow(Members):
     """The part of the type checker that follows what tests tell. types.py has the rest."""
     narrowed: frozenset = frozenset()  # the variables that are narrowed where the checker is
     unwraps = False  # whether the declaration has read a narrowed variable so far
+    root_tree = None  # whole declaration syntax tree for closure-mutation analysis
+    closure_assigned: frozenset[str] | None = None
+
+    def closure_mutated(self) -> frozenset[str]:
+        """Variable names assigned inside any closure in this declaration (never safe to narrow)."""
+        if self.closure_assigned is None:
+            names: set[str] = set()
+            if self.root_tree is not None:
+                self.assigned_in_closure(self.root_tree, False, names)
+            self.closure_assigned = frozenset(names)
+        return self.closure_assigned
+
+    def assigned_in_closure(self, node: list, in_closure: bool, names: set[str]) -> None:
+        if node[0] == NODE:
+            feat = self.language.grammar.patterns[node[1]][0]
+            now = in_closure or feat.callable in ("expression", "statements")
+            for index, child in zip(feat.order, node[4]):
+                if now and feat.parameters[index].has("assignable") and child[0] == NODE:
+                    cf = self.language.grammar.patterns[child[1]][0]
+                    if cf is self.language.reads and len(child[4]) == 1 and child[4][0][0] == LEAF:
+                        names.add(child[4][0][2])
+                self.assigned_in_closure(child, now, names)
+        elif node[0] == MANY:
+            for each in node[1]:
+                self.assigned_in_closure(each, in_closure, names)
 
     def facts(self, core, truth: bool) -> frozenset:
         """The variables that are narrowed where an expression is true, or where it is false."""
@@ -39,7 +64,9 @@ class Flow(Members):
         narrows = feature.annotation("narrows")
         if truth and narrows is not None:
             names = [parameter.name for parameter in feature.parameters]
-            return frozenset(filter(None, [variable(core.values[names.index(str(narrows.values[0]))])]))
+            loc = variable(core.values[names.index(str(narrows.values[0]))])
+            if loc is not None and (loc.constant or loc.text not in self.closure_mutated()):
+                return frozenset([loc])
         return frozenset()
 
     def guarded(self, facts: frozenset, child: list, expansion: Expansion) -> tuple:
@@ -78,7 +105,8 @@ class Flow(Members):
         the value is a narrowed variable, or one of the narrowed type, which an @implicit feature
         made the variable's type from: after `next = Track()`, `next` has a value."""
         made = self.narrowing(value) if isinstance(value, Core) and value.feature in self.language.implicit else None
-        if variable(value) in self.narrowed or (made is not None and made.type == value.values[0].type):
+        if ((local.constant or local.text not in self.closure_mutated())
+                and (variable(value) in self.narrowed or (made is not None and made.type == value.values[0].type))):
             self.narrowed |= {local}
         elif local in self.narrowed:
             self.narrowed -= {local}
@@ -360,3 +388,49 @@ def ends(code: Core | list, leaves: str = "") -> bool:
         inner = "loop" if leaves == "any" else leaves
         return bool(items) and all(ends(item, inner) for item in items)
     return all(ends(code.values[parameters.index(name)], leaves) for name in annotation.values)
+
+
+def analyze_captures(declaration: Core) -> None:
+    """Computes bottom-up captures for every closure and marks mutated captured locals `boxed`."""
+    assigned: set[Local] = set()
+    for node in every(declaration):
+        for p, v in zip(node.feature.parameters, node.values):
+            if p.has("assignable") and isinstance(v, Core):
+                loc = variable(v)
+                if loc is not None and loc.module is None:
+                    assigned.add(loc)
+
+    def walk(node) -> tuple[set[Local], list[Local]]:
+        if isinstance(node, list):
+            decls, refs = set(), []
+            for each in node:
+                d, r = walk(each)
+                decls |= d
+                refs += r
+            return decls, refs
+        if not isinstance(node, Core) or node.values is None:
+            return set(), []
+        if node.feature.callable == "statements" and node.closure is not None:
+            own = set(node.closure["param_locals"])
+            body = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("body"))
+            body_decls, body_refs = walk(body)
+            own |= body_decls
+            captures = list(dict.fromkeys(loc for loc in body_refs if loc not in own and loc.module is None))
+            node.closure["captures"] = captures
+            for loc in captures:
+                if loc in assigned:
+                    loc.boxed = True
+            return set(), captures
+        decls, refs = set(), []
+        for p, v in zip(node.feature.parameters, node.values):
+            if (p.has("declares") or node.feature.generated == "temporary") and isinstance(v, Local):
+                decls.add(v)
+            elif isinstance(v, Local) and v.module is None:
+                refs.append(v)
+            elif isinstance(v, (Core, list)):
+                d, r = walk(v)
+                decls |= d
+                refs += r
+        return decls, refs
+
+    walk(declaration)

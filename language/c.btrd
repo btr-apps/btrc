@@ -152,12 +152,7 @@ type Tuple;
 @emit("{name} *",
 	types = "typedef struct {name} {name};",
 	layouts = "struct {name} {{\n\t{helper.object} object__;\n\tvoid (*invoke__)(void *{P+:, });\n}};",
-	helpers = "static inline {name} *{name}__retain__({name} *fn__) {{\n\tif (fn__ != NULL && fn__->object__.references__ >= 0) {{\n\t\tfn__->object__.references__ = fn__->object__.references__ + 1;\n\t}}\n\treturn fn__;\n}}\n\nstatic inline void {name}__release__({name} *fn__) {{\n\t{helper.release}(fn__);\n}}\n\nstatic inline {name} *{name}__store__({name} **target__, {name} *fn__) {{\n\t{name} *old__ = *target__;\n\t*target__ = fn__;\n\t{helper.release}(old__);\n\treturn fn__;\n}}\n\nstatic inline void {name}__call__({name} *fn__{P.argParam+:, }) {{\n\tfn__->invoke__(fn__{P.argName+:, });\n}}",
-	struct = "{name}", call = "{name}__call__",
-	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", empty = "NULL",
-	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
-	temporary = "{name} *temporary__{n} = NULL;", storeTemporary = "{name}__store__(&temporary__{n}, {value})",
-	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);")
+	helpers = "static inline {name} *{name}__retain__({name} *fn__) {{\n\tif (fn__ != NULL && fn__->object__.references__ >= 0) {{\n\t\tfn__->object__.references__ = fn__->object__.references__ + 1;\n\t}}\n\treturn fn__;\n}}\n\nstatic inline void {name}__release__({name} *fn__) {{\n\t{helper.release}(fn__);\n}}\n\nstatic inline {name} *{name}__store__({name} **target__, {name} *fn__) {{\n\t{name} *old__ = *target__;\n\t*target__ = fn__;\n\t{helper.release}(old__);\n\treturn fn__;\n}}\n\nstatic inline void {name}__call__({name} *fn__{P.argParam+:, }) {{\n\tfn__->invoke__(fn__{P.argName+:, });\n}}")
 @include("stddef.h")
 type Closure;
 
@@ -313,8 +308,7 @@ core main;
 core typeParameter;
 
 @when(T, referenceCounted)
-@emit("{type} {name}", name = "{name}", type = "{type}",
-	payloadField = "{type} p__{n};",
+@emit("{type} {name}",
 	payloadAssign = "arm__->p__{n} = {T.keep}({name});",
 	payloadRetain = "arm__->p__{n} = {T.keep}(arm__->p__{n});",
 	payloadRelease = "{T.drop}(arm__->p__{n});")
@@ -328,11 +322,7 @@ core parameter;
 core parameter;
 
 @when(T, referenceCounted)
-@emit("{type} {name}", name = "{name}", type = "{type}",
-	defaults = "{type} {owner}__default__{index}(void) {{\n\treturn {value};\n}}",
-	cleanup = "{type} {owner}__default__{index}(void) {{\n\t{before:\n}\n\t{type} value__default = {value};\n\t{cleanup:\n}\n\treturn value__default;\n}}",
-	defaultDeclarations = "{type} {owner}__default__{index}(void);",
-	payloadField = "{type} p__{n};",
+@emit("{type} {name}",
 	payloadAssign = "arm__->p__{n} = {T.keep}({name});",
 	payloadRetain = "arm__->p__{n} = {T.keep}(arm__->p__{n});",
 	payloadRelease = "{T.drop}(arm__->p__{n});")
@@ -426,8 +416,7 @@ core privateMember;
 core inlineMember;
 
 @when(T, referenceCounted)
-@emit("{type} {name};", start = "made->{name} = {value};",
-	cleanup = "{before:\n}\nmade->{name} = {value};\n{cleanup:\n}", last = "{T.drop}(object->{name});")
+@emit("{type} {name};", last = "{T.drop}(object->{name});")
 core field;
 @emit("{type} {name};", start = "made->{name} = {value};",
 	cleanup = "{before:\n}\nmade->{name} = {value};\n{cleanup:\n}")
@@ -584,7 +573,7 @@ core tupleLiteral;
 core discard;
 @when(T, referenceCounted)
 @emit("", declare = "{T} {name} = {T.empty};", assign = "{name} = {T.keep}(value__.item__{index});",
-	bind = "{T} {name} = {T.keep}(value__.p__{index});", payloadExpr = "value__.p__{index}")
+	bind = "{T} {name} = {T.keep}(value__.p__{index});")
 core bindVariable;
 @emit("", declare = "{T} {name};", assign = "{name} = value__.item__{index};",
 	bind = "{T} {name} = value__.p__{index};", payloadExpr = "value__.p__{index}")
@@ -787,14 +776,8 @@ core arrowLambda;
 @emit("btrc__cell__{cell}____new__({value})",
 	layouts = "typedef struct btrc__cell__{cell}__ {{\n\t{helper.object} object__;\n\t{T} value;\n}} btrc__cell__{cell}__;",
 	helpers = "static void btrc__cell__{cell}____drop__(void *raw__) {{\n\tbtrc__cell__{cell}__ *cell__ = raw__;\n\t{T.drop}(cell__->value);\n}}\n\nstatic const {helper.slot} btrc__cell__{cell}____class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void))btrc__cell__{cell}____drop__ }},\n\t{{ .data = NULL }}\n}};\n\nstatic inline btrc__cell__{cell}__ *btrc__cell__{cell}____new__({T} val__) {{\n\tbtrc__cell__{cell}__ *cell__ = {helper.alloc}(sizeof(btrc__cell__{cell}__), btrc__cell__{cell}____class__);\n\tcell__->value = val__;\n\treturn cell__;\n}}",
-	makeLocal = "btrc__cell__{cell}__ *{name} = btrc__cell__{cell}____new__({value});",
-	declareBox = "btrc__cell__{cell}__ *{name} = btrc__cell__{cell}____new__(({T}){{ 0 }});",
 	makeParam = "btrc__cell__{cell}__ *{name} = btrc__cell__{cell}____new__({T.keep}({expr}));",
-	makeOwned = "btrc__cell__{cell}__ *{name} = btrc__cell__{cell}____new__({expr});",
-	deref = "{value}->value", release = "{helper.release}({value});", envRead = "env__->{name}",
-	envField = "btrc__cell__{cell}__ *{name};", envParam = "btrc__cell__{cell}__ *{name}",
-	envInit = "env__->{name} = (btrc__cell__{cell}__ *){helper.retain}({name});", envDrop = "{helper.release}(env__->{name});",
-	plainField = "{T} {name};", plainParam = "{T} {name}", plainInit = "env__->{name} = {T.keep}({name});", plainDrop = "{T.drop}(env__->{name});")
+	plainInit = "env__->{name} = {T.keep}({name});", plainDrop = "{T.drop}(env__->{name});")
 @include("stddef.h")
 core captureCell;
 @emit("btrc__cell__{cell}____new__({value})",
@@ -814,8 +797,7 @@ core captureCell;
 @emit("({Closure<R,P>})&{env}",
 	staticDef = "static void {env}__invoke__(void *env__{params+:, }) {{\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};",
 	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }}\n}};\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
-	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {helper.plainClass});\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
-	heapExpr = "{env}__new__({captureArgs:, })")
+	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {helper.plainClass});\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}")
 @include("stddef.h")
 core blockLambda;
 @emit("({Closure<R,P>})&{env}",

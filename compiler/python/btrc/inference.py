@@ -225,9 +225,6 @@ class Inference:
             if conversion is not None:
                 core.converted += ((value, conversion),)
                 return
-            if not assigned and self.closures.can_adopt(self, value, type):
-                core.converted += ((value, type),)
-                return
             name = core.slot(wanted)
             category = core.generics.get(name)
             if (name not in (core.loose or ()) or (category and category not in self.types[value.type].categories)
@@ -327,10 +324,6 @@ class Inference:
         """Puts each expression that the overload converts inside its @implicit features. One with
         none is a narrowed variable that is read as it is."""
         for value, conversion in core.converted:
-            if isinstance(conversion, str):
-                value.type = conversion
-                value.closure["forbids"] = self.types[conversion].forbids
-                continue
             made = value if conversion is not None else value.values[0]
             for feature, types in conversion or []:
                 made = Core(feature, [made], value.word)
@@ -350,8 +343,11 @@ class Inference:
             return
         if expected in core.generics:
             category = core.generics[expected]
-            bound = self.types.get(type) if category is not None else None
-            if bound is not None and category not in bound.categories:
+            non_feat = expected not in core.feature.generics
+            bound = self.types.get(type) if (category is not None or non_feat) else None
+            if bound is not None and bound.void and non_feat:
+                raise CheckError(word, "E0103", f"expected a value, found {self.language.spell(type)}")
+            if bound is not None and category is not None and category not in bound.categories:
                 raise CheckError(word, "E0103", f"expected {a(category)}, found {self.language.spell(type)}")
             core.types[expected] = type
             return
@@ -500,7 +496,7 @@ class Inference:
 
     def named(self, word: Word) -> Word:
         """Checks that a word is a type that a program can write, and gives the word back."""
-        if word.text.startswith("@!"):
+        if "@!" in word.text:
             raise CheckError(word, "E0139", self.types.instance(word.text, True), False)
         found = self.types.get(word.text)
         if found is None or (found.void and found.instance_of is not None):

@@ -29,7 +29,7 @@ doesn't change when the code before it does.
 
 from __future__ import annotations
 
-from .lexer import CHARACTER, END, NAME, NUMBER, STRING, SYMBOL, Tokens
+from .lexer import ALONE, CHARACTER, END, NAME, NUMBER, STRING, SYMBOL, Tokens
 from .loader import LITERAL, ONE, REPEAT, TYPE, VALUE, Language, a, part_parameters
 from .reader import Feature, LanguageError
 
@@ -148,15 +148,15 @@ class Grammar:
                 continue
             seen.add(id(state))
             for lit, sub in state.literals.items():
-                if len(sub.parameters) > 1:
+                if lit in ALONE and len(sub.parameters) > 1:
                     guarded, plain = [], []
                     for edge in sub.parameters:
                         after = edge[1]
                         guard = None
                         if len(after.literals) == 1:
                             [(close_lit, post)] = after.literals.items()
-                            if (close_lit != lit and post.pattern is None and not post.parameters
-                                    and len(post.literals) == 1):
+                            if (close_lit in ALONE and close_lit != lit and post.pattern is None
+                                    and not post.parameters and len(post.literals) == 1):
                                 guard = (lit, close_lit, next(iter(post.literals)))
                         (guarded if guard else plain).append((edge, guard))
                     if guarded:

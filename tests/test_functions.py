@@ -587,6 +587,202 @@ class FunctionErrors(FunctionCase):
             before="const i64 X = (() => i64(1))();\n\n",
             corpus="Gallery",
         )
+        # @native static method -> E0139 (not E0101), Function<void?()> -> E0102, nested invalid effect -> E0139.
+        ws_nat2 = Workspace(self, "Gallery")
+        ws_nat2.write("package.btrd", "@native\npackage Gallery;\n")
+        ws_nat2.main("var f = Raw.ping;", before="class Raw {\n\t@native static void ping();\n}\n\n")
+        self.assertEqual(ws_nat2.build().diagnostics,
+                         ["Program.btrc:6:14: error E0139: 'Raw.ping' is native and can't be used as a function value"])
+        self.reports(
+            "Program.btrc:2:19: error E0102: 'Function<void?()>' is no type: void? has no values",
+            "Function<void?()>? f = null;",
+            corpus="Gallery",
+        )
+        self.reports(
+            "Program.btrc:2:32: error E0139: effect qualifier on 'Function<void()>' must restrict an effect",
+            "@blocking(io) Function<void()>? f = null;",
+            corpus="Gallery",
+        )
+        # Void binding to generic type parameter (`map`, `callIt`) and `return voidExpr;` inside block lambdas -> E0103.
+        self.reports(
+            "Program.btrc:3:9: error E0103: expected a value, found void",
+            "Vector<i64> xs = [1, 2];",
+            "xs.map((x) => Console.print(x));",
+            corpus="Gallery",
+        )
+        self.reports(
+            "Program.btrc:4:9: error E0103: expected a value, found void",
+            "callIt(() => {});",
+            before="T callIt<T>(Function<T()> g) { T x = g(); return x; }\n\n",
+            corpus="Gallery",
+        )
+        self.reports(
+            "Program.btrc:2:30: error E0103: expected a value, found void",
+            "var f = (i64 x) => { return Console.print(x); };",
+            corpus="Gallery",
+        )
+        # Narrowing a boxed (closure-mutated) optional local is forbidden to prevent null dereference.
+        self.reports(
+            "Program.btrc:11:18: error E0119: this may have no value: put it in a variable, and check that with `!= null` first",
+            "Box? b = Box(1);",
+            "var clear = () => { b = null; };",
+            "if (b != null) {",
+            "\tclear();",
+            "\tConsole.print(b.x);",
+            "}",
+            before="class Box {\n\tpublic i64 x;\n\tpublic Box(i64 x) { self.x = x; }\n}\n\n",
+            corpus="Gallery",
+        )
+
+
+class JudgeRegressions(FunctionCase):
+    NOTE = (
+        "class Note {\n"
+        "\tpublic i64 id;\n"
+        "\tpublic Note(i64 id) { self.id = id; }\n"
+        "\tpublic i64 addWith(Function<i64()> mutate) {\n"
+        "\t\ti64 after = mutate();\n"
+        "\t\treturn self.id + after;\n"
+        "\t}\n"
+        "\t~Note() { Console.print(-self.id); }\n"
+        "}\n\n"
+    )
+
+    def test_ctor_default_param_field_init_enum_default_and_destructure_boxing(self):
+        before = (
+            self.NOTE
+            + "class BaseCounter {\n"
+            "\tpublic i64 base;\n"
+            "\tpublic BaseCounter(i64 b) { self.base = b; }\n"
+            "}\n\n"
+            "class Counter extends BaseCounter {\n"
+            "\tpublic Function<i64()> inc;\n"
+            "\tpublic i64 extra;\n"
+            "\t@requires(start >= 0)\n"
+            "\tpublic Counter(i64 start) {\n"
+            "\t\tsuper(start);\n"
+            "\t\tself.inc = () => { start += 1; return start; };\n"
+            "\t\tself.extra = start + 100;\n"
+            "\t}\n"
+            "}\n\n"
+            "class DefaultHolder {\n"
+            "\tpublic Function<i64(i64)> cb = (i64 x) => x + 1;\n"
+            "}\n\n"
+            "enum Action { Run(Function<i64(i64)> cb = (x) => x * 2) }\n\n"
+            "Function<i64()> makeDef(i64 x = 10) {\n"
+            "\treturn () => { x += 1; return x; };\n"
+            "}\n\n"
+            "class PairFail extends Error { public PairFail(string m) { super(m); } }\n\n"
+            "(i64, i64) makePair(bool boom) {\n"
+            "\tif (boom) { throw PairFail(\"nope\"); }\n"
+            "\treturn (30, 40);\n"
+            "}\n\n"
+        )
+        self.prints(
+            ["11", "12", "110", "8", "14", "11", "12", "-1", "3", "-3", "31", "caught"],
+            "var c = Counter(10);",
+            "Console.print(c.inc());",
+            "Console.print(c.inc());",
+            "Console.print(c.extra);",
+            "Console.print(DefaultHolder().cb(7));",
+            "switch (Action.Run()) { case Action.Run(cb): Console.print(cb(7)); }",
+            "var df = makeDef();",
+            "Console.print(df());",
+            "Console.print(df());",
+            "{ var (a, _) = (Note(1), i64(2)); var swap = () => { a = Note(3); return a.id; }; "
+            "Console.print(swap()); }",
+            "{ var (p, _) = makePair(false); var bump = () => { p += 1; return p; }; Console.print(bump()); }",
+            "try { var (q, _) = makePair(true); var f = () => { q += 1; return q; }; Console.print(f()); } "
+            "catch (PairFail e) { Console.print(\"caught\"); }",
+            before=before,
+            corpus="Gallery",
+        )
+
+    def test_callon_uaf_prevention_and_vector_throw_arc(self):
+        before = (
+            self.NOTE
+            + "class Stop extends Error { public Stop(string m) { super(m); } }\n\n"
+        )
+        self.prints(
+            ["1", "2", "3", "-1", "3", "-2", "-10", "-20", "caught", "ok", "-5"],
+            "{ Vector<i64> xs = [1, 2, 3]; xs.each((x) => { Console.print(x); xs = []; }); }",
+            "{ Note cur = Note(1); var swap = () => { cur = Note(2); return cur.id; }; "
+            "i64 r = cur.addWith(swap); Console.print(r); }",
+            "try {\n"
+            "\tVector<Note> ns = [Note(10), Note(20)];\n"
+            "\tvar out = ns.map((n) => { if (n.id == 20) { throw Stop(\"stop\"); } return n.id; });\n"
+            "\tConsole.print(out.length);\n"
+            "} catch (Stop e) {\n"
+            "\tConsole.print(\"caught\");\n"
+            "}",
+            # Copying a closure-mutated optional into a local allows safe narrowing.
+            "Note? opt = Note(5);",
+            "var clear = () => { opt = null; };",
+            "{ var local = opt; if (local != null) { clear(); if (local.id == 5) { Console.print(\"ok\"); } } }",
+            before=before,
+            corpus="Gallery",
+        )
+
+    def test_shadowing_context_conversions_overlapping_effects_and_no_dead_cells(self):
+        before = (
+            "class Base { public i64 v; public Base(i64 v) { self.v = v; } }\n\n"
+            "class Sub extends Base { public Sub(i64 v) { super(v); } }\n\n"
+            "i64 doubleVal(i64 x) { return x * 2; }\n\n"
+            "i64 runShadowParam(Function<i64(i64)> doubleVal) { return doubleVal(5); }\n\n"
+            "const i64 LIMIT = 10;\n\n"
+            "i64 useDefaultShadow(Function<i64(i64)> doubleVal = doubleVal) { return doubleVal(4); }\n\n"
+            "@realtime i64 runRt(@realtime @noThrow Function<i64()> f) { return f(); }\n\n"
+        )
+        ws = self.prints(
+            ["50", "30", "70", "11", "8", "10", "7", "9", "5", "6", "12", "15", "20", "caught"],
+            "Console.print(runShadowParam((x) => x * 10));",
+            "Function<i64(i64)> doubleVal = (x) => x * 10;",
+            "Console.print(doubleVal(3));",
+            "{ var triple = doubleVal; Console.print(triple(7)); }",
+            "{ i64 LIMIT = LIMIT + 1; Console.print(LIMIT); }",
+            "Console.print(useDefaultShadow());",
+            "{ var (LIMIT, _) = (LIMIT, i64(0)); Console.print(LIMIT); }",
+            # Context-driven conversions, optional @realtime, nested @realtime, throw-only lambda.
+            "Function<Base()> f1 = () => Sub(7);",
+            "Console.print(f1().v);",
+            "Function<IError()> f2 = () => Error(\"oops\");",
+            "Console.print(f2().message().length + 5);",
+            "Function<i64?()> f3 = () => i64(5);",
+            "Console.print(f3() || 0);",
+            "Function<i64()> f4 = () => i32(6);",
+            "Console.print(f4());",
+            "Function<i64(i64)> f5 = (i64 x) => i32(x + 2);",
+            "Console.print(f5(10));",
+            "@realtime Function<i64()>? f6 = () => i64(15);",
+            "if (f6 != null) { Console.print(runRt(f6)); }",
+            "@realtime Function<void()>? f6v = () => {};",
+            "if (f6v != null) { f6v(); }",
+            "Function<@realtime Function<i64()>()> f7 = () => () => i64(20);",
+            "Console.print(runRt(f7()));",
+            "@noThrow @realtime Function<void()> ov1 = () => {};",
+            "@realtime @noThrow Function<void()> ov2 = () => {};",
+            "ov1(); ov2();",
+            "Function<i64()> f8 = () => { throw Error(\"boom\"); };",
+            "try { Console.print(f8()); } catch (Error e) { Console.print(\"caught\"); }",
+            before=before,
+            corpus="Gallery",
+        )
+        # Immutable captures must not emit dead `btrc__cell__` structs.
+        ws_imm = self.prints(
+            ["42"],
+            "i64 k = 40;",
+            "var add = (i64 x) => x + k;",
+            "Console.print(add(2));",
+            corpus="Gallery",
+        )
+        self.assertNotIn("btrc__cell__", ws_imm.c("Gallery.Program"))
+        # Cross-module self-shadowing `var work = work;`.
+        ws_cm = Workspace(self, "Gallery")
+        ws_cm.write("Mod.btrc", "public i64 work(i64 x) { return x + 1; }\n")
+        ws_cm.main("var work = work;", "Console.print(work(6));", before="import Gallery.Mod;\n\n")
+        res = ws_cm.build()
+        self.assertEqual(res.diagnostics, [])
+        self.assertEqual(ws_cm.output(res), ["7"])
 
 
 if __name__ == "__main__":

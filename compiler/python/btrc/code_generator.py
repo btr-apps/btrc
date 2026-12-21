@@ -80,6 +80,7 @@ class Writer(Control):
         self.boxed_active: set[Local] = set()  # boxed locals currently accessed via cell dereference
         self.raw_cell = False  # True when reading a boxed local's raw cell pointer for capture passing
         self.fn_params: list[Local] = []  # parameters of the enclosing function/constructor for entry boxing
+        self.saved_emitted: dict[Local, str] = {}  # original parameter emitted names before entry boxing
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
         """A declaration's definition; its forward declarations, which are its lines for the
@@ -95,11 +96,10 @@ class Writer(Control):
         saved, self.includes, self.uses, self.needs = (self.includes, self.uses, self.needs), set(), set(), {}
         self.temporaries, self.pre_done = 0, False
         self.hoisted.clear()
+        self.counts.clear()
         self.boxed_active.clear()
-        sections = {name: self.named(core, name) for name in self.target.sections}
-        if self.closures:
-            sec = next((s for s in reversed(self.target.sections) if sections.get(s)), self.target.sections[-1])
-            sections[sec] = closure_emit.prepend_closures(self, sections.get(sec, ""))
+        sections = {name: closure_emit.prepend_closures(self, self.named(core, name))
+                    for name in self.target.sections}
         forward = {"sections": {name: text for name, text in sections.items() if text},
                    "includes": sorted(self.includes), "uses": sorted(self.uses), "needs": grouped(self.needs)}
         self.includes |= saved[0]
@@ -203,12 +203,14 @@ class Writer(Control):
             return template.fill(lambda s: filled[(s.name, s.named)]), template.precedence, template.operator
         if template.passthrough:
             return self.slot(core, template.slots[0])
-        saved_ret, saved_params = self.return_type, self.fn_params
+        saved_ret, saved_params, prev_saved = self.return_type, self.fn_params, self.saved_emitted
         is_fn = bool(core.values and "Function" in core.feature.declares
                      and any(p.has("body") for p in core.feature.parameters))
         self.return_type = self.body_return_type(core)
         self.fn_params = self.declared_params(core)
-        saved_emitted = {p: p.emitted for p in self.fn_params if p.boxed} if is_fn else {}
+        saved_emitted: dict[Local, str] = {}
+        if is_fn:
+            self.saved_emitted = saved_emitted
         ctor_box = core.feature.annotation("constructor") is not None and any(p.boxed for p in self.fn_params)
         scoped = (core.feature.scoped and bool(self.scopes)) or ctor_box
         prev_defer = self.defer_locals
@@ -225,7 +227,8 @@ class Writer(Control):
             for p, old in saved_emitted.items():
                 p.emitted = old
                 self.boxed_active.discard(p)
-            self.return_type, self.fn_params, self.defer_locals = saved_ret, saved_params, prev_defer
+            self.return_type, self.fn_params, self.defer_locals, self.saved_emitted = (
+                saved_ret, saved_params, prev_defer, prev_saved)
             if scoped:
                 self.scopes.pop()
 
@@ -263,6 +266,10 @@ class Writer(Control):
                                  if p.takes == "code" and not p.has("binds")), [])
                 lines = ([] if not self.scopes or flow_analysis.ends(body, "any")
                          else [self.release(local) for local in reversed(self.scopes[-1])])
+                if feature.annotation("constructor") is not None:
+                    for p, old in self.saved_emitted.items():
+                        p.emitted = old
+                        self.boxed_active.discard(p)
             self.released = bool(lines)
             return slot.separator.join(lines), 0, ""
         parameter, value = feature.parameters[index], core.values[index]
@@ -330,12 +337,15 @@ class Writer(Control):
                 return self.symbol(self.types[type]), 0, ""
             return self.type(type, slot.named), 0, ""
         if parameter.takes == "Variable" or parameter.has("self"):
-            owned = self.scopes and (not value.borrowed or value.boxed) and (
-                self.types[value.type].reference_counted or value.boxed)
+            owned = self.scopes and not value.borrowed and (self.types[value.type].reference_counted or value.boxed)
             if (parameter.has("declares") and owned and core.feature.kind != VALUE
                     and value not in self.scopes[-1] and value not in self.pending_locals):
                 (self.pending_locals if self.defer_locals else self.scopes[-1]).append(value)
-            return self.local(value), 0, ""
+            text = self.local(value)
+            if (not parameter.has("declares") and value.boxed and self.types[value.type].reference_counted
+                    and any(calls(each) for each in core.feature.parameters)):
+                return self.hold_temp(value.type, text, True), 1, ""
+            return text, 0, ""
         if parameter.takes == "Function":  # an instance of a generic member has its types in its name
             own_fn = parameter.has("declares") or parameter.has("defaultValue")
             types = value.get("types", ()) if own_fn else [core.resolve(name)[1] for name in value.get("generics", {})]
@@ -369,12 +379,7 @@ class Writer(Control):
             if stored and not new and source.feature.parameters:  # what takes nothing, like `null`, has no reference
                 text, precedence, operator = self.type(type.name, "retain", text), 1, ""
             elif not stored and (new or from_field):
-                self.temporaries += 1
-                number = str(self.temporaries)
-                self.statements[-1][0].append(self.type(type.name, "temporary", "", number))
-                self.statements[-1][1].append(self.type(type.name, "releaseTemporary", "", number))
-                text = self.type(type.name, "retain", text) if from_field else text
-                text, precedence, operator = self.type(type.name, "storeTemporary", text, number), 1, ""
+                text, precedence, operator = self.hold_temp(type.name, text, from_field), 1, ""
         binary, family = self.target.binary, self.target.binary[operator][1] if operator else None
         clarified = any((binary[beside][1], family) in self.target.clarify
                         and not (beside == operator and binary[operator][3]) for beside in slot.beside)

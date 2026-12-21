@@ -310,13 +310,19 @@ def resolve(language, feature: Feature, split, a) -> None:
         raise LanguageError(f"{where}: @result on a `Variable` goes on a @contract(postcondition) feature")
     if (call := ann("callable")) is not None:
         feature.callable = next(iter(call.words()))
-        ok_call = feature.kind == VALUE and shorthand is None and {
-            "expression": any(p.has("body") and p.takes == "value" for p in feature.parameters),
-            "statements": any(p.has("body") and p.takes == "code" for p in feature.parameters),
-            "reference": any(p.takes == "Function" and not p.has("declares") for p in feature.parameters),
-            "bound": any(p.takes == "Function" and p.has("memberOf") for p in feature.parameters) and "value" in takes,
-            "apply": (feature.variadic is not None
-                      and any(p.takes == "value" and p.kind == feature.variadic for p in feature.parameters)),
+        has_var = feature.variadic is not None
+        has_gen = "<" in feature.result
+        ok_call = feature.kind == VALUE and shorthand is None and has_var and {
+            "expression": (has_gen and sum(p.has("body") and p.takes == "value" for p in feature.parameters) == 1
+                           and sum(not p.has("body") and p.takes == "code" for p in feature.parameters) == 1),
+            "statements": (has_gen and sum(p.has("body") and p.takes == "code" for p in feature.parameters) == 1
+                           and sum(not p.has("body") and p.takes == "code" for p in feature.parameters) == 1),
+            "reference": (has_gen
+                          and sum(p.takes == "Function" and not p.has("declares") for p in feature.parameters) == 1),
+            "bound": (has_gen and sum(p.takes == "Function" and p.has("memberOf") for p in feature.parameters) == 1
+                      and "value" in takes),
+            "apply": (any(p.takes == "value" and p.kind == feature.variadic for p in feature.parameters)
+                      and any(p.takes == "value" and p.kind != feature.variadic for p in feature.parameters)),
         }[feature.callable]
         if not ok_call:
             raise LanguageError(f"{where}: @callable({feature.callable}) doesn't match this feature's signature")

@@ -43,31 +43,37 @@ def fit(checker, core: Core, function: dict | None) -> Core:
                         "literal": True, "narrowed": checker.narrowed, "captures": []}
         core.pending, core.category = head, cat
         return core
-    deferred, fn_ref = [], function
-    for index, parameter in enumerate(feat.parameters):
-        value = core.values[index]
-        if parameter.takes == "Function":
-            if parameter.has("memberOf"):
-                fn_ref = checker.member(core, parameter, value)
-            if "names" in fn_ref:
-                raise CheckError(value, "E0139", f"'{fn_ref['name']}' is native and can't be used as a function value")
-            core.values[index] = fn_ref
-            core.generics = {**feat.generics, **fn_ref.get("generics", {})}
-            for each in [*fn_ref["parameters"], fn_ref["result"]]:
-                checker.known(core, each, value)
-            pack = feat.variadic
-            p_names = tuple(f"{pack}${i}" for i in range(len(fn_ref["parameters"])))
-            core.packs = {pack: p_names}
-            core.generics.update({n: feat.generics[pack] for n in p_names})
-            checker.bind(core, parameter.of, fn_ref["result"], value)
-            for p_name, p_ty in zip(p_names, fn_ref["parameters"]):
-                checker.bind(core, p_name, p_ty, value)
-        elif parameter.takes == "value":
-            if isinstance(value, Word):
-                raise CheckError(value, "E0101", f"'{value.text}' is a type, not a variable", False)
-            checker.expressions(core, index, deferred)
-        else:
-            checker.name(core, parameter, value, deferred)
+    deferred, fn_ref, index, found_fn = [], function, 0, False
+    try:
+        for index, parameter in enumerate(feat.parameters):
+            value = core.values[index]
+            if parameter.takes == "Function":
+                if parameter.has("memberOf"):
+                    fn_ref = checker.member(core, parameter, value)
+                found_fn = True
+                if "names" in fn_ref:
+                    raise CheckError(value, "E0139",
+                                     f"'{fn_ref['name']}' is native and can't be used as a function value")
+                core.values[index] = fn_ref
+                core.generics = {**feat.generics, **fn_ref.get("generics", {})}
+                for each in [*fn_ref["parameters"], fn_ref["result"]]:
+                    checker.known(core, each, value)
+                pack = feat.variadic
+                p_names = tuple(f"{pack}${i}" for i in range(len(fn_ref["parameters"])))
+                core.packs = {pack: p_names}
+                core.generics.update({n: feat.generics[pack] for n in p_names})
+                checker.bind(core, parameter.of, fn_ref["result"], value)
+                for p_name, p_ty in zip(p_names, fn_ref["parameters"]):
+                    checker.bind(core, p_name, p_ty, value)
+            elif parameter.takes == "value":
+                if isinstance(value, Word):
+                    raise CheckError(value, "E0101", f"'{value.text}' is a type, not a variable", False)
+                checker.expressions(core, index, deferred)
+            else:
+                checker.name(core, parameter, value, deferred)
+    except CheckError as error:
+        error.reached, error.called = index, found_fn
+        raise
     known, base = core.resolve(feat.result)
     forbids = frozenset(fn_ref.get("forbids", ()))
     full_type = qualify_type(forbids, base)
@@ -80,14 +86,6 @@ def fit(checker, core: Core, function: dict | None) -> Core:
         core.type = full_type
     checker.compatible(core, deferred)
     core.deferred = deferred
-    return core
-
-
-def commit_lambda(checker, core: Core) -> Core:
-    """Eagerly checks a lambda whose parameters are all explicitly typed when its body is concrete."""
-    params = core.closure["params"]
-    if all(t is not None for _, t, _, _ in params):
-        resolve_lambda(checker, core, None, [t for _, t, _, _ in params], frozenset(), eager=True)
     return core
 
 
@@ -140,18 +138,20 @@ def match_shape(checker, core: Core, target: str, value: Core) -> bool:
         value.types = saved
 
 
-def propagate_partial(checker, core: Core, deferred: list) -> list:
-    """Resolves any deferred lambdas whose parameter types are concrete, binding `core`'s generics."""
-    progressed = True
+def propagate_partial(checker, core: Core, deferred: list, allow_eager: bool = False) -> list:
+    """Resolves deferred lambdas whose parameter types are concrete (or eagerly when top-level)."""
+    eager, progressed = allow_eager or core.pending is None, True
     while deferred and progressed:
         progressed, still = False, []
         for wanted, value in deferred:
             known, resolved = core.resolve(wanted)
-            if not known and try_resolve_partial(checker, core, wanted, resolved, value):
+            if not known and try_resolve_partial(checker, core, wanted, resolved, value, eager):
                 progressed = True
                 if core.pending is not None:
                     ok, res = core.resolve(core.feature.result)
                     if ok:
+                        if res not in checker.types:
+                            raise CheckError(core.word, "E0102", checker.types.instance(res))
                         core.type, core.pending = res, None
             else:
                 still.append((wanted, value))
@@ -159,18 +159,50 @@ def propagate_partial(checker, core: Core, deferred: list) -> list:
     return deferred
 
 
-def try_resolve_partial(checker, core: Core, wanted: str, resolved: str, value) -> bool:
-    """Resolves a deferred lambda once all its parameter types in `resolved` are concrete."""
-    if not (isinstance(value, inference.Core) and value.closure is not None and "params" in value.closure):
+def resolve_eager(checker, value) -> bool:
+    """Resolves an all-typed lambda (or pending wrapper/container holding one) without outer context."""
+    if not isinstance(value, inference.Core) or value.pending is None:
+        return False
+    if value.closure is not None and "params" in value.closure:
+        params = value.closure["params"]
+        if all(t is not None for _, t, _, _ in params):
+            return resolve_lambda(checker, value, None, [t for _, t, _, _ in params], frozenset(), eager=True)
+        return False
+    if value.deferred:
+        value.deferred = propagate_partial(checker, value, value.deferred, allow_eager=True)
+        if value.pending is None:
+            checker.propagate(value)
+            if value.feature.body is not None:
+                checker.expand_deferred(value)
+            return True
+    return False
+
+
+def try_resolve_partial(checker, core: Core, wanted: str, resolved: str, value, eager: bool) -> bool:
+    """Resolves a deferred lambda when its parameter types are concrete or eagerly at top-level."""
+    if eager and resolved in core.generics and resolve_eager(checker, value):
+        checker.bind(core, wanted, value.type, value.word)
+        return True
+    lam = value
+    while (isinstance(lam, inference.Core) and lam.closure is None and lam.pending is not None
+           and len(lam.deferred) == 1 and lam.deferred[0][0] == lam.pending):
+        lam = lam.deferred[0][1]
+    if not (isinstance(lam, inference.Core) and lam.closure is not None and "params" in lam.closure):
         return False
     forbids, base = qualifiers(resolved)
     head, args = split(base)
-    if head != split(value.feature.result)[0] or len(args) - 1 != len(value.closure["params"]):
+    params = lam.closure["params"]
+    if head != split(lam.feature.result)[0] or len(args) - 1 != len(params):
         return False
-    if any(core.unbound(p) for p in args[1:]):
+    p_types = [wt if wt is not None else (None if core.unbound(ep) else ep)
+               for (_, wt, _, _), ep in zip(params, args[1:])]
+    if any(t is None for t in p_types):
         return False
     expected_r = None if core.unbound(args[0]) else args[0]
-    resolve_lambda(checker, value, expected_r, args[1:], forbids)
+    if not resolve_lambda(checker, lam, expected_r, p_types, forbids, eager=(expected_r is None)):
+        return False
+    if lam is not value:
+        checker.infer(value, lam.type)
     checker.bind(core, wanted, value.type, value.word)
     return True
 
@@ -209,13 +241,30 @@ def wrap_implicit(core: Core, conversion: list[tuple]) -> Core:
     return made
 
 
-def can_adopt(checker, value: Core, expected: str) -> bool:
-    """Whether a direct lambda literal can adopt `expected`'s stricter effect qualifiers."""
-    if not (value.closure is not None and value.closure.get("literal") and value.type):
+def shadows_callee(checker, callee: Word) -> bool:
+    """Whether a callable local/parameter in scope shadows a top-level function with the same name."""
+    cat = checker.language.closure_category
+    if not cat:
         return False
-    one, other = checker.types.get(value.type), checker.types.get(expected)
-    return (one is not None and other is not None and bool(other.forbids)
-            and (one.base_type or one.name) == (other.base_type or other.name))
+    loc = next((s[(callee.text, callee.expansion.number)]
+                for s in reversed(checker.table.scopes) if (callee.text, callee.expansion.number) in s), None)
+    if loc is None:
+        return False
+    lt = checker.types[loc.type]
+    return cat in lt.categories or (lt.instance_of in checker.language.flattens
+                                    and any(cat in checker.types[a].categories
+                                            for a in lt.arguments.values() if isinstance(a, str)))
+
+
+def record_return(checker, core: Core) -> None:
+    """Records a return statement inside an unannotated block lambda, rejecting void expressions."""
+    v_i = next((i for i, p in enumerate(core.feature.parameters) if p.has("result") and p.takes == "value"), None)
+    val = None if v_i is None else core.values[v_i]
+    if val is not None and val.feature.named_argument:
+        raise CheckError(val.word, "E0103", "named arguments are only for function calls")
+    if val is not None and val.pending is None and checker.types[val.type].void:
+        raise CheckError(val.word, "E0103", f"expected a value, found {checker.language.spell(val.type)}")
+    checker.inferred_returns.append((core, val))
 
 
 def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: list[str],
@@ -254,11 +303,13 @@ def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: lis
             expr = checker.checked(*info["body"])
             if expected_r is not None:
                 r_type, expr = check_arrow_result(checker, expr, expected_r)
-            elif expr.pending is not None:
-                if eager:
-                    return False
-                raise CheckError(expr.word, "E0104", "can't infer which type this is")
             else:
+                if expr.pending is not None:
+                    resolve_eager(checker, expr)
+                if expr.pending is not None:
+                    if eager:
+                        return False
+                    raise CheckError(expr.word, "E0104", "can't infer which type this is")
                 r_type = expr.type
             stmt_feat = checker.language.expr_stmt if checker.types[r_type].void else checker.language.return_stmt
             stmt = inference.Core(stmt_feat, [expr], expr.word)
@@ -282,7 +333,7 @@ def resolve_lambda(checker, core: Core, expected_r: str | None, param_types: lis
     pack = bl.variadic
     p_names = tuple(f"{pack}${i}" for i in range(len(param_types)))
     r_param = next(g for g in bl.generics if g != pack)
-    core.feature, core.values = bl, [param_cores, body_core]
+    core.feature, core.values = bl, [body_core if p.has("body") else param_cores for p in bl.parameters]
     core.packs = {pack: p_names}
     core.generics = {**bl.generics, **{n: bl.generics[pack] for n in p_names}}
     core.types = {r_param: r_type, **dict(zip(p_names, param_types))}
@@ -308,10 +359,6 @@ def check_arrow_result(checker, expr: Core, expected_r: str) -> tuple[str, Core]
     if expr.type != expected_r:
         if (conv := checker.conversion(expr.type, expected_r, expr.word)) is not None:
             return expected_r, wrap_implicit(expr, conv)
-        if can_adopt(checker, expr, expected_r):
-            expr.type = expected_r
-            expr.closure["forbids"] = checker.types[expected_r].forbids
-            return expected_r, expr
         raise checker.mismatch(expr.word, expected_r, expr.type)
     return expected_r, expr
 
@@ -326,6 +373,10 @@ def unify_returns(checker, core: Core, body_core: Core, eager: bool) -> str | No
         lbl = void_rets[0].feature.label
         raise CheckError(void_rets[0].word, "E0109", f"can't mix empty '{lbl}' and valued '{lbl}' in a closure")
     r_type = next((v.type for _, v in val_rets if v.pending is None), None)
+    if r_type is None:
+        for _, v in val_rets:
+            resolve_eager(checker, v)
+        r_type = next((v.type for _, v in val_rets if v.pending is None), None)
     if r_type is None:
         if eager:
             return None
@@ -357,49 +408,3 @@ def unify_returns(checker, core: Core, body_core: Core, eager: bool) -> str | No
         msg = f"closure returns {checker.language.spell(r_type)}, but it can reach its end without returning"
         raise CheckError(core.word, "E0109", msg)
     return r_type
-
-
-def analyze(declaration: Core) -> None:
-    """Computes bottom-up captures for every closure and marks mutated captured locals `boxed`."""
-    assigned: set[Local] = set()
-    for node in flow_analysis.every(declaration):
-        for p, v in zip(node.feature.parameters, node.values):
-            if p.has("assignable") and isinstance(v, inference.Core):
-                loc = flow_analysis.variable(v)
-                if loc is not None and loc.module is None:
-                    assigned.add(loc)
-
-    def walk(node) -> tuple[set[Local], list[Local]]:
-        if isinstance(node, list):
-            decls, refs = set(), []
-            for each in node:
-                d, r = walk(each)
-                decls |= d
-                refs += r
-            return decls, refs
-        if not isinstance(node, inference.Core) or node.values is None:
-            return set(), []
-        if node.feature.callable == "statements" and node.closure is not None:
-            own = set(node.closure["param_locals"])
-            body = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("body"))
-            body_decls, body_refs = walk(body)
-            own |= body_decls
-            captures = list(dict.fromkeys(loc for loc in body_refs if loc not in own and loc.module is None))
-            node.closure["captures"] = captures
-            for loc in captures:
-                if loc in assigned:
-                    loc.boxed = True
-            return set(), captures
-        decls, refs = set(), []
-        for p, v in zip(node.feature.parameters, node.values):
-            if (p.has("declares") or node.feature.generated == "temporary") and isinstance(v, Local):
-                decls.add(v)
-            elif isinstance(v, Local) and v.module is None:
-                refs.append(v)
-            elif isinstance(v, (inference.Core, list)):
-                d, r = walk(v)
-                decls |= d
-                refs += r
-        return decls, refs
-
-    walk(declaration)

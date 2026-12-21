@@ -507,6 +507,8 @@ class LanguageFilesMore(Case):
                  '\n@core("badce x") @callable(expression)\nStatement badCallExpr(i64 x);\n'),
                 ("btrc.btrd:749: 'badCallApply': @callable(apply) doesn't match this feature's signature",
                  '\n@core("badca x") @callable(apply)\ni64 badCallApply(i64 x);\n'),
+                ("btrc.btrd:749: 'badCallRef': @callable(reference) doesn't match this feature's signature",
+                 '\n@core("badcr f") @callable(reference)\nClosure<R> badCallRef<R>(Function<R> f);\n'),
                 ("btrc.btrd:749: 'badCell': a @generated(cell) feature is `T name<T>(T value)`",
                  '\n@generated(cell)\ni64 badCell(i64 a, i64 b);\n'),
                 ("btrc.btrd:749: @void on a type names one of its type parameters",
@@ -574,7 +576,9 @@ class LanguageFilesMore(Case):
             'staticDef = "static {R} {env}inv(void *e{params+:, }) {{ (void)e; {body:\\n} }}\\nstatic const {BoxFn<R,P>.struct} {env} = {{ {{-1, NULL}}, {env}inv }};", '
             'heapPlainDef = "typedef struct {{ {BoxFn<R,P>.struct} b; {fields:\\n} }} {env}t;\\nstatic {R} {env}inv(void *raw{params+:, }) {{ {env}t *e = raw; {body:\\n} }}\\nstatic {BoxFn<R,P>} {env}new({envParams:, }) {{ {env}t *c = calloc(1, sizeof(*c)); c->b.o.ref = 1; c->b.f = {env}inv; {inits:\\n} return ({BoxFn<R,P>})c; }}", '
             'heapDef = "", heapExpr = "{env}new({captureArgs:, })") @include("stdlib.h") core blkLam;\n'
-            '@emit("", plainField = "{T} {name};", plainParam = "{T} {name}", plainInit = "c->{name} = {name};", '
+            '@emit("", makeLocal = "", declareBox = "", makeParam = "", makeOwned = "", deref = "{value}", '
+            'release = "", envField = "", envParam = "", envInit = "", envDrop = "", '
+            'plainField = "{T} {name};", plainParam = "{T} {name}", plainInit = "c->{name} = {name};", '
             'plainDrop = "", envRead = "e->{name}") core cell;\n'
         )
         mbase = {"language": str(mini_dir), "identity": "mini-fn"}
@@ -592,6 +596,31 @@ class LanguageFilesMore(Case):
         self.assertEqual(mc["diagnostics"], [])
         self.assertIn("M_run_fn_0_new(k)", mc["definition"])
         self.assertIn("BoxFn_2_i32_0_i32_0_call(addK, 5)", mc["definition"])
+        # Load-time cross-feature & target template validation for @callable / @generated(cell).
+        from btrc import loader
+        for bad_lang, bad_c, expected in (
+                ((mini_dir / "mini.btrd").read_text().replace("@generated(cell) T cell<T>(T value);\n", ""),
+                 (mini_dir / "c.btrd").read_text(),
+                 "@callable(statements) requires a @generated(cell) feature"),
+                ((mini_dir / "mini.btrd").read_text().replace(
+                    '@core("fn(params, ...) body", precedence = 2) @callable(statements)\n'
+                    'BoxFn<R, P...> blkLam<R, P...>(LamParam params, @body Block body);\n', ""),
+                 (mini_dir / "c.btrd").read_text(),
+                 "@callable(expression) requires @callable(statements)"),
+                ((mini_dir / "mini.btrd").read_text(),
+                 (mini_dir / "c.btrd").read_text().replace('heapExpr = "{env}new({captureArgs:, })"', ""),
+                 "'blkLam' requires named template `heapExpr`"),
+                ((mini_dir / "mini.btrd").read_text(),
+                 (mini_dir / "c.btrd").read_text().replace('makeLocal = "", ', ""),
+                 "'cell' requires named template `makeLocal`")):
+            bad_dir = Path(tempfile.mkdtemp(prefix="btrc-mini-bad-"))
+            self.addCleanup(shutil.rmtree, bad_dir)
+            (bad_dir / "mini.btrd").write_text(bad_lang)
+            (bad_dir / "c.btrd").write_text(bad_c)
+            with self.subTest(expected):
+                with self.assertRaises(loader.LanguageError) as err:
+                    jobs.language({"language": str(bad_dir), "identity": f"bad-{bad_dir.name}"})
+                self.assertIn(expected, str(err.exception))
 
 
 if __name__ == "__main__":

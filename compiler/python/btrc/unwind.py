@@ -98,6 +98,15 @@ class Control:
             return (slot.separator.join(v for v in val if v) if isinstance(val, list) else val) or slot.empty
         return tpl.fill(sub)
 
+    def hold_temp(self, type_name: str, text: str, retain: bool) -> str:
+        """Keeps an object expression alive in a statement temporary until the statement ends."""
+        self.temporaries += 1
+        number = str(self.temporaries)
+        self.statements[-1][0].append(self.type(type_name, "temporary", "", number))
+        self.statements[-1][1].append(self.type(type_name, "releaseTemporary", "", number))
+        val = self.type(type_name, "retain", text) if retain else text
+        return self.type(type_name, "storeTemporary", val, number)
+
     def throws(self, core: Core) -> bool:
         """Whether `core` calls a function or closure that may produce the language's error effect."""
         err = self.target.language.error_effect
@@ -106,7 +115,8 @@ class Control:
         if core.feature.callable in ("reference", "bound"):
             return False
         if core.feature.callable == "apply":
-            target = core.values[0]
+            target = next(v for p, v in zip(core.feature.parameters, core.values)
+                          if p.takes == "value" and p.kind != core.feature.variadic)
             while isinstance(target, Core) and target.feature.cast:
                 target = target.values[0]
             return err not in self.types[target.type].forbids

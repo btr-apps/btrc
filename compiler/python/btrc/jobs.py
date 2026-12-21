@@ -60,7 +60,7 @@ def language(job: dict) -> loader.Language:
             feature.defaulted = [index for index, parameter in enumerate(feature.parameters)
                                  if parameter.kind in loaded.defaults]
         loaded.mentioned = declarations.mentioned(loaded)
-        declarations.bind_overloads(loaded)
+        bind_overloads(loaded)
         loaded.pattern_prelude = declarations.prelude_uses(loaded)
         if packed is not None and cache is not None:
             cache.parent.mkdir(parents=True, exist_ok=True)
@@ -69,6 +69,38 @@ def language(job: dict) -> loader.Language:
             os.replace(tmp, cache)
         _languages[known] = loaded
     return _languages[known]
+
+
+def bind_overloads(language: loader.Language) -> None:
+    """Connects each @overload operator feature to the expression patterns and @setter features it
+    overloads, and records the valid parameter counts (arities) of each operator."""
+    by_syntax: dict[str, tuple[int, int]] = {}
+    for pattern, overloads in enumerate(language.grammar.patterns):
+        feature = overloads[0]
+        syntax = feature.annotation("core") or feature.annotation("shorthand")
+        if syntax and feature.kind == loader.VALUE:
+            operands = sum(1 for index in feature.order if feature.parameters[index].takes == "value")
+            by_syntax.setdefault(syntax.text(), (pattern, operands - 1))
+    by_setter = {feature.name: sum(1 for p in feature.parameters if p.takes == "value") - 1
+                 for feature in language.setters.values()}
+    for name, feature in language.operators.items():
+        fixed = None if feature.of is None or feature.of in feature.generics else feature.of
+        arities = set()
+        for target in feature.overloads:
+            if target in by_syntax:
+                pattern, arity = by_syntax[target]
+                if arity < 0:
+                    raise reader.LanguageError(f"{feature.where}: '{feature.name}': '{target}' has no receiver operand")
+                language.pattern_operators[pattern] = (name, arity, feature.overload_category, fixed)
+                arities.add(arity)
+            elif target in by_setter:
+                arity = by_setter[target]
+                language.setter_operators[target] = (name, arity, fixed)
+                arities.add(arity)
+            else:
+                raise reader.LanguageError(f"{feature.where}: '{feature.name}': @overload names unknown pattern or "
+                                           f"@setter '{target}'")
+        feature.arities = frozenset(arities)
 
 
 def parse(job: dict) -> bytes:

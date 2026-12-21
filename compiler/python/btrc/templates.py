@@ -248,6 +248,20 @@ class Target:
         if made[-1].when:
             raise LanguageError(f"{written[-1].where}: every template of '{owner.name}' has a @when, and one must "
                                 f"be for the rest")
+        skip = {*self.sections, *AROUND}
+        for each in made[:-1]:
+            for key, tpl in made[-1].named.items():
+                if key not in skip:
+                    each.named.setdefault(key, tpl)
+        if isinstance(owner, Feature):
+            req = (("makeLocal", "declareBox", "makeParam", "makeOwned", "deref", "release", "envRead", "envField",
+                    "envParam", "envInit", "envDrop", "plainField", "plainParam", "plainInit", "plainDrop")
+                   if owner.generated == "cell" else ("staticDef", "heapDef", "heapPlainDef", "heapExpr")
+                   if owner.callable == "statements"
+                   else ("thunk",) if owner.callable in ("reference", "bound") else ())
+            for key in req:
+                if key not in made[-1].named:
+                    raise LanguageError(f"{written[-1].where}: '{owner.name}' requires named template `{key}`")
         return made
 
     def template(self, text: str, feature: Feature, types: dict[str, list], where: str, more: tuple = ()) -> Template:
