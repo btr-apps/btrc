@@ -424,6 +424,17 @@ annotation extends;
 @on(Type)
 annotation implements;
 
+/// The integer type whose values back the declared type's variants (such as `enum Opcode : u8`).
+@on(Type)
+annotation underlying;
+
+/// On a feature: declares a variant of the enclosing type. On an unwritten `Number` parameter:
+/// receives the variant's integer value or 1-based tag, or on a type declaration the computed
+/// spare value; with `category = name`, the enclosing type gains that category when a spare value
+/// exists.
+@on(feature, Number) @named(category)
+annotation variant;
+
 /// A number that no program writes: the place of the function that the feature declares among the
 /// virtual functions of its type. A function with this parameter is virtual, unless it is
 /// @private: a call of it runs the function that the object's own type has for it, which is this
@@ -469,8 +480,9 @@ annotation self;
 @on(value)
 annotation given;
 
-/// The code in this parameter is a scope of its own: the variables it declares end with it.
-@on(code)
+/// On a `code` parameter or a `feature`: introduces a lexical scope whose declared variables end
+/// with it.
+@on(code, feature)
 annotation scope;
 
 /// The code in this parameter is the declaration's body. No other declaration sees it, so a change

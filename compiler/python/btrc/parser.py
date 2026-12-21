@@ -97,6 +97,9 @@ def like(feature: Feature, index: int) -> tuple:
     annotations."""
     parameter = feature.parameters[index]
     annotations = sorted(annotation.name for annotation in parameter.annotations)
+    if (feature.precedence is not None and feature.order and index == feature.order[0]
+            and parameter.kind == "TypeName"):
+        return VALUE, annotations, None
     reads = "word" if parameter.kind in WORDS else VALUE if parameter.kind == "Arguments" else shape(feature, index)[-1]
     return reads, annotations, None if parameter.guard is None else feature.condition
 
@@ -124,7 +127,10 @@ class Grammar:
         parts, where = [feature.parts[index] for index in written], f"{feature.where}: '{feature.name}'"
         absent = sorted(feature.order.index(param) for index, part in enumerate(feature.parts)
                         if index not in written for param in part_parameters(part))
-        left_recursive = parts[0][0] == ONE and shape(feature, parts[0][1]) == (CODE, feature.kind)
+        first_shape = shape(feature, parts[0][1]) if parts[0][0] == ONE else None
+        type_infix = (parts[0][0] == ONE and feature.precedence is not None
+                      and feature.parameters[parts[0][1]].kind == "TypeName")
+        left_recursive = first_shape == (CODE, feature.kind) or type_infix
         if left_recursive and (len(parts) < 2 or parts[1][0] != LITERAL or feature.precedence is None):
             raise LanguageError(f"{where}: a pattern that starts with its own kind continues with a keyword or a "
                                 f"symbol, and has a precedence")

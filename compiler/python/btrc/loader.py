@@ -102,6 +102,7 @@ class Language:
         self.named_argument: Feature | None = None  # the @namedArgument feature for `name = value` arguments
         self.default_argument: Feature | None = None  # the @generated(defaultArgument) feature filling omitted defaults
         self.structural: frozenset[str] = frozenset()  # declaration/member kinds expanded at parse time
+        self.variant_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @variant items
         self.void_type = ""  # the name of the language's @void type, if any
 
     def typed(self, type: str | None, generics: dict) -> bool:
@@ -261,7 +262,9 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
                     feature.generics.get(parameter.of), *feature.categories)]
     op_cats = {str(f.annotation("overload").named["category"]) for f in language.features
                if f.annotation("overload") and "category" in f.annotation("overload").named}
-    language.categories |= {category for _, category in declared} | op_cats
+    var_cats = {str(p.annotation("variant").named["category"]) for f in language.features for p in f.parameters
+                if p.has("variant") and "category" in p.annotation("variant").named}
+    language.categories |= {category for _, category in declared} | op_cats | var_cats
     language.counted = ({c for f, c in declared if f.annotation("referenceCounted")} | op_cats
                         | {c for t in language.generic.values() if t.counted for c in t.categories})
     symbols, keywords = set(ALONE) | {"."}, set()
@@ -276,6 +279,7 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
         keywords.update(literal for literal in literals if literal.isidentifier() and literal not in feature.contextual)
         symbols.update(literal for literal in literals if not literal.isidentifier())
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
+    language.variant_kinds = frozenset(f.kind for f in language.features if f.annotation("variant") is not None)
     language.void_type = next((name for name, t in language.types.items() if t.void), "")
     by_name = {feature.name: feature for feature in language.features}
     for feature in language.features:

@@ -351,7 +351,11 @@ class LanguageFilesMore(Case):
                 ("btrc.btrd:749: 'badBinds': @binds names a type parameter or a `Function` parameter",
                  '\n@core("badb x")\nStatement badBinds(@binds(Unknown) Binding x);\n'),
                 ("btrc.btrd:749: 'badBindNum': @binds on a `Number` parameter takes no values",
-                 '\n@core("badn x")\nBinding badBindNum<T>(@declares Variable<T> x, @binds(T) Number index);\n')):
+                 '\n@core("badn x")\nBinding badBindNum<T>(@declares Variable<T> x, @binds(T) Number index);\n'),
+                ("btrc.btrd:749: 'badUnder': @underlying goes once on a feature that declares a type",
+                 '\n@core("badu t")\nStatement badUnder<U : integer>(@underlying Type<U> t);\n'),
+                ("btrc.btrd:749: 'badVarCat': @variant(category = ...) goes on a feature that declares a type",
+                 '\n@core("badvc")\nStatement badVarCat(@variant(category = spare) Number n);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
 

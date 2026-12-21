@@ -167,7 +167,16 @@ def resolve(language, feature: Feature, split, a) -> None:
     feature.unwritten = [index for index, p in enumerate(feature.parameters)
                          if any(p.has(a) for a in ("self", "virtual", "count", "given", "overload", "defaultValue"))
                          or (p.has("binds") and p.takes == "Number")
+                         or (p.has("variant") and p.takes == "Number")
                          or (p.has("extended") and not p.has("memberOf"))]
+    if (var_ann := ann("variant")) is not None and var_ann.named:
+        raise LanguageError(f"{where}: @variant on a feature takes no named values")
+    underlying = [p for p in feature.parameters if p.has("underlying")]
+    if len(underlying) > 1 or (underlying and "TypeName" not in declares):
+        raise LanguageError(f"{where}: @underlying goes once on a feature that declares a type")
+    for p in feature.parameters:
+        if p.has("variant") and "category" in p.annotation("variant").named and "TypeName" not in declares:
+            raise LanguageError(f"{where}: @variant(category = ...) goes on a feature that declares a type")
     if feature.variadic is not None:
         for index, p in enumerate(feature.parameters):
             if p.kind == feature.variadic and p.takes == "value" and index not in feature.repeats:

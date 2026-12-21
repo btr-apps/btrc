@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from .lexer import number
 from .loader import ACCESS, TYPE, TYPE_NAME, Language, split
 from .parser import LEAF, MANY, MEMBER, NODE, PARAMETER
 
@@ -126,6 +127,8 @@ def expand_structural(language: Language, node: list, owner: str | None = None) 
 def by_itself(language: Language, node: list) -> list | None:
     """The node with a @body, or declaring a Function, that this node is or wraps: a member of a
     type that is checked by itself."""
+    if language.grammar.patterns[node[1]][0].annotation("variant") is not None:
+        return None
     for parameter, child in children(language, node):
         if parameter.has("body") or (parameter.has("declares") and parameter.kind == "Function"):
             return node
@@ -219,6 +222,9 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         found["body"] = True
     if feature.annotation("native") is not None:  # the target's template names the function's parameters
         found["names"] = []
+    if feature.annotation("variant") is not None:
+        variant_interface(language, parameters, found)
+        return found
     for parameter, child in parameters:
         if parameter.has("body"):
             continue
@@ -237,6 +243,10 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                                                 ("inline", inlined), ("accessor", accessor)) if v})
             if parameter.kind == "TypeName":  # each member of a type says its own access, @inline and @accessor
                 access, inlined, accessor = "", False, ""
+                spare = next((str(p.annotation("variant").named["category"]) for p in feature.parameters
+                              if p.has("variant") and "category" in p.annotation("variant").named), None)
+                if spare is not None:
+                    found["spare_category"] = spare
         elif parameter.has("declares") and parameter.kind == "Field":
             uninitialized = not any(each.takes == "value" and nodes(each_child) for each, each_child in parameters)
             found["fields"].append([child[2], types.get(parameter.of, parameter.of), access, uninitialized, child[1]])
@@ -250,6 +260,10 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             found["extends"] = types[parameter.of]
         elif parameter.has("implements") and types[parameter.of]:
             found.setdefault("implements", []).append(types[parameter.of])
+        elif parameter.has("underlying") and types[parameter.of]:
+            found["underlying"] = types[parameter.of]
+        if parameter.kind in language.variant_kinds and not nodes(child):
+            found["errors"].append([node[2], f"'{found['name']}' needs at least one variant"])
         if parameter.takes == "value":
             continue
         for each in nodes(child):
@@ -272,6 +286,71 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                 else f"{language.void_type + ' ' if language.void_type else ''}setter with one parameter")
         found["errors"].append([node[2], f"'{feature.label}' is for an object property {role}"])
     return found
+
+
+def variant_interface(language: Language, parameters: list[tuple], found: dict) -> None:
+    """Collects one @variant declaration (field or payload function) into its enclosing type interface."""
+    owner, access = found["name"], found["access"]
+    for parameter, child in parameters:
+        if parameter.has("declares") and parameter.kind == "Field":
+            lit = next(((c[2], p.has("negative")) for p, c in parameters if p.kind == "Number"), (None, False))
+            found["fields"].append([child[2], owner, access, False, child[1]])
+            found["variants"].append([child[2], child[1], lit[0], lit[1]])
+        elif parameter.has("declares") and parameter.kind == "Function":
+            sub = {"name": child[2], "label": "", "entry": False, "parameters": [], "labels": [], "defaults": [],
+                   "fields": [], "object": False, "access": access, "generics": [], "errors": [],
+                   "variants": [], "variant_functions": []}
+            for other, each_child in parameters:
+                if other.takes == "code":
+                    for item in nodes(each_child):
+                        if item[0] == NODE:
+                            interface(language, item, sub, access)
+            found["errors"].extend(sub["errors"])
+            if not sub["parameters"]:
+                found["errors"].append([child[1], f"'{child[2]}' needs at least one parameter"])
+            found["variant_functions"].append([child[2], sub["parameters"], sub["labels"], sub["defaults"], child[1]])
+            found["variants"].append([child[2], child[1], None, False])
+
+
+def finish_variants(language: Language, found: dict, counts: dict, again) -> None:
+    """Computes variant values or 1-based tags, spare value, and duplicate checks on a type interface."""
+    raw_variants, raw_fns = found.pop("variants"), found.pop("variant_functions")
+    spare_cat = found.pop("spare_category", None)
+    if not raw_variants:
+        return
+    owner, underlying = found["name"], found.get("underlying")
+    backing = language.types.get(underlying) if underlying else None
+    is_int = backing is not None and backing.lowest is not None and backing.mantissa is None
+    variants, next_val = {}, 0 if underlying else 1
+    for name, _, lit, neg in raw_variants:
+        if underlying is not None:
+            parsed = number(lit) if lit is not None else None
+            val = (-parsed if neg else parsed) if isinstance(parsed, int) else next_val
+            next_val = val + 1
+        else:
+            val, next_val = next_val, next_val + 1
+        variants.setdefault(name, val)
+    found["variants"] = variants
+    if is_int:
+        used, spare = set(variants.values()), None
+        if len(used) < backing.highest - backing.lowest + 1:
+            ranges = (range(backing.highest, max(-1, backing.lowest - 1), -1),
+                      range(min(-1, backing.highest), backing.lowest - 1, -1))
+            spare = next((v for r in ranges for v in r if v not in used), None)
+        found["spare"] = spare
+        if spare is not None and spare_cat is not None and spare_cat not in found["categories"]:
+            found["categories"].append(spare_cat)
+    kept_fns = []
+    for name, params, labels, defaults, token in raw_fns:
+        member = f"{owner}.{name}"
+        counts[member] = counts.get(member, 0) + 1
+        if counts[member] == 1:
+            kept_fns.append({"name": name, "parameters": params, "labels": labels, "defaults": defaults,
+                             "tag": variants[name]})
+        else:
+            again(name, owner, token)
+    if kept_fns:
+        found["variant_functions"] = kept_fns
 
 
 def mentioned(language: Language) -> list[list[tuple]]:

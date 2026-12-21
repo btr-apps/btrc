@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from .inference import Core, Inference
 from .loader import TYPE, split
-from .parser import MANY
+from .parser import LEAF, MANY, NODE
 from .reader import Feature, Parameter
 from .symbol_table import CheckError, Local, UserType, Word
 
@@ -35,6 +35,8 @@ class Members(Inference):
         if parameter.takes == TYPE:
             self.bind(core, parameter.of, value.text, value)
         elif parameter.takes == "TypeName":
+            if not isinstance(value, Word):
+                raise CheckError(value.word, "E0101", "expected a type name", False)
             qualified = Word(self.qualified_type(value.text, value.expansion), value.token, value.expansion)
             generic, (known, expected) = self.types.generic.get(qualified.text), core.resolve(parameter.of)
             if generic is None or not generic.shape:
@@ -73,6 +75,13 @@ class Members(Inference):
             core.types[generic] = declaring.name
         if not field:  # a function of a generic class has the class's type parameters
             core.types.update(declaring.arguments)
+        if field:
+            is_static = word.text in (declaring.shape.get("variants") or ())
+            want_static = other is not None and other.takes == "TypeName"
+            if is_static != want_static:
+                raise CheckError(word, "E0101",
+                                 f"'{word.text}' is accessed on '{type.word}' itself, not on a value" if is_static
+                                 else f"'{word.text}' is a field of an object, not of '{type.word}' itself")
         if not field and member["object"] != (other is None or other.takes != "TypeName"):
             raise CheckError(word, "E0101", f"'{word.text}' is called on an object, not on '{type.word}' itself"
                              if member["object"] else f"'{word.text}' is called on '{type.word}' itself, not on an "
@@ -237,7 +246,11 @@ class Members(Inference):
                      else value.text)
             raise CheckError(value, "E0103", f"'{shown}' can't be {types[type].word}, which has no values")
         if parameter.takes == "Function":
-            self.declared, core.values[index] = value, self.table.own
+            if feature.annotation("variant") is not None and self.owner is not None:
+                fn = self.types[self.owner].functions[value.text][0]
+                core.values[index], self.current_fn = fn, fn
+                return
+            self.declared, core.values[index], self.current_fn = value, self.table.own, self.table.own
             self.result = None if constructor or type is None or types[type].void else type
             if constructor and value.text != types[type].word:
                 raise CheckError(value, "E0101", f"the constructor of '{types[type].word}' is named "
@@ -246,17 +259,105 @@ class Members(Inference):
             given = [self.table.type_names[name] for name, _ in self.table.own["generics"]]
             self.owner = core.types[parameter.of] = f"{self.table.module}.{value.text}" + (
                 f"<{','.join(given)}>" if given else "")
+            self.prepare_variants(core)
         elif parameter.takes == "Variable":
             made = core.values[index] = self.table.declare(value, type, not self.in_body)
             made.constant = parameter.has("constant")
             if feature.kind == self.language.top:
                 made.module = self.table.module
             elif not self.in_body:
+                owner_fn = self.current_fn or self.table.own
                 for i, p in enumerate(feature.parameters) if feature.default_value else ():
                     if p.has("defaultValue"):
-                        core.values[i] = (self.table.own if p.takes == "Function"
+                        core.values[i] = (owner_fn if p.takes == "Function"
                                           else Word(str(self.param_index), value.token, value.expansion))
                 self.param_index += 1
+
+    def prepare_variants(self, core: Core) -> None:
+        """Sets up @underlying / @variant state and fills any spare-value parameter on a type declaration."""
+        feature = core.feature
+        under = next((p for p in feature.parameters if p.has("underlying")), None)
+        if under is not None:
+            self.underlying = core.resolve(under.of)[1]
+            self.variant_next = 0
+        elif any(p.kind in self.language.variant_kinds for p in feature.parameters):
+            self.underlying = None
+            self.variant_next = 1
+        shape = self.types[self.owner].shape
+        for i, p in enumerate(feature.parameters):
+            if p.has("variant") and p.takes == "Number":
+                spare = shape.get("spare")
+                core.values[i] = Word(str(0 if spare is None else spare), core.word.token, core.word.expansion)
+
+    def fit_variant(self, core: Core) -> None:
+        """Binds a @variant node's owner type parameter and underlying integer type parameter."""
+        for p in core.feature.parameters:
+            if p.has("declares") and p.of in core.feature.generics and self.owner is not None:
+                core.types[p.of] = self.owner
+        if self.underlying is not None:
+            for generic in core.feature.generics:
+                if generic not in core.types:
+                    core.types[generic] = self.underlying
+
+    def fill_variant(self, core: Core) -> None:
+        """Assigns the @variant Number value (integer value or 1-based tag) for one variant node."""
+        feature = core.feature
+        num_idx = next((i for i, p in enumerate(feature.parameters) if p.has("variant") and p.takes == "Number"), None)
+        if num_idx is None:
+            return
+        if self.underlying is not None:
+            lit = next(((p, core.values[i]) for i, p in enumerate(feature.parameters)
+                        if p.takes == "Number" and not p.has("variant")), None)
+            if lit is not None:
+                val = int(lit[1].text)
+                val = -val if lit[0].has("negative") else val
+            else:
+                val = self.variant_next
+                backing = self.types[self.underlying]
+                if not (backing.lowest <= val <= backing.highest):
+                    word = next(core.values[i] for i, p in enumerate(feature.parameters) if p.has("declares"))
+                    raise CheckError(word, "E0105", f"{val} doesn't fit in {backing.described}")
+        else:
+            val = self.variant_next
+        self.variant_next = val + 1
+        core.values[num_idx] = Word(str(val), core.word.token, core.word.expansion)
+
+    def given_value(self, child: list, expansion, type_first: bool) -> tuple:
+        """Checks a value child, falling back to a TypeName Word when an infix overload expects one."""
+        is_read = (type_first and child[0] == NODE and len(child[4]) == 1 and child[4][0][0] == LEAF
+                   and self.language.grammar.patterns[child[1]][0] is self.language.reads)
+        if not is_read:
+            return self.checked(child, expansion), None
+        try:
+            return self.checked(child, expansion), None
+        except CheckError as error:
+            if error.named:
+                raise
+            return Word(child[4][0][2], child[4][0][1], expansion), error
+
+    def setup_variadic(self, core: Core) -> None:
+        """Expands a variadic feature's trailing pack into concrete per-slot type parameters."""
+        feature = core.feature
+        pack = feature.variadic
+        pack_len = next((
+            len(v[0][1]) if isinstance(v, tuple) and v[0][0] == MANY else len(v)
+            for i, p in enumerate(feature.parameters) if isinstance(v := core.values[i], (list, tuple))
+            and (p.kind == pack or p.of == pack
+                 or (p.has("binds") and str(p.annotation("binds").values[0]) == pack))
+        ), 0)
+        names = tuple(f"{pack}${i}" for i in range(pack_len))
+        core.packs = {pack: names}
+        core.generics = {**feature.generics, **{n: feature.generics[pack] for n in names}}
+
+    def fit_bind_number(self, core: Core, index: int) -> None:
+        """Fills an unwritten @binds Number parameter and binds its declared variable's type."""
+        if self.binding is None:
+            raise CheckError(core.word, "E0101", "nothing to bind here")
+        bound_type, bound_index = self.binding
+        core.values[index] = Word(str(bound_index), core.word.token, core.word.expansion)
+        for other in core.feature.parameters:
+            if other.has("declares") and other.of in core.feature.generics:
+                self.bind(core, other.of, bound_type, core.word)
 
     def commit_binds(self, core: Core, index: int, parameter: Parameter, value: tuple, start: int) -> int:
         """Checks a @binds code parameter, supplying each binding's type and 0-based position."""

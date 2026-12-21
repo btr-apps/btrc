@@ -140,7 +140,8 @@ class Types(dict):
             return False
         if not isinstance(found, UserType) or found.shape["reference_counted"] is not None:
             return found.reference_counted
-        nested = [ft for ft, *_ in found.fields.values()]
+        skip = found.shape.get("variants") or ()
+        nested = [ft for fname, (ft, *_) in found.fields.items() if fname not in skip]
         nested += [found.of(p) for fns in found.functions.values() for fn in fns for p in fn["parameters"]]
         return any(self.resolve_rc(each, visiting) for each in nested)
 

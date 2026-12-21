@@ -24,7 +24,7 @@ from .inference import Core, Wider
 from .lexer import unescape
 from .loader import TYPE, VALUE, Language, split
 from .reader import Feature, Parameter
-from .parser import MANY, MEMBER, PARAMETER
+from .parser import LEAF, MANY, MEMBER, NODE, PARAMETER
 from .symbol_table import CheckError, Expansion, Local, SymbolTable, Word
 
 
@@ -41,6 +41,9 @@ class Checker(Flow):
         self.expansions = 0  # how many shorthands this declaration has expanded so far
         self.provided: list[Local] = []  # variables of enclosing shorthand bodies, for @given parameters
         self.binding: tuple[str, int] | None = None  # current (type, 0-based index) inside a @binds child
+        self.underlying: str | None = None  # @underlying type while checking a type's @variant children
+        self.variant_next = 0  # next auto-assigned value or 1-based tag for @variant children
+        self.current_fn: dict | None = None  # active function dict for @defaultValue parameter ownership
 
     def declaration(self, tree: list) -> Core:
         return self.node(tree, Expansion(0, None, [], None, {}))
@@ -59,7 +62,8 @@ class Checker(Flow):
         if self.narrowed and any(feature.loops for feature in overloads):
             # A loop can run its code again: nothing that it assigns is narrowed in it.
             self.narrowed = self.unassigned(self.narrowed, node, expansion)
-        given, tried, called = self.given(first, node[4], expansion), [], []
+        given, fallback_err = self.given(first, node[4], expansion, overloads)
+        tried, called = [], []
         if first.named_argument:
             return Core(first, given, word)
         if expansion.feature is not None and len(given) == 1 and node[4][0][0] == PARAMETER and type(given[0]) is Word:
@@ -108,6 +112,8 @@ class Checker(Flow):
         where, label = (called[0], called[0].text) if called else (word, first.label)
         if fits:
             raise CheckError(where, "E0107", f"'{label}' is ambiguous here: more than one declaration matches")
+        if fallback_err is not None and not any(miss.named for miss in tried):
+            raise fallback_err
         self.unchecked(overloads, orders, given, word, node[1])
         # The overloads that found the function they call, if any. Else those whose names fit, if any.
         real = [miss for miss in tried if miss.called] or [miss for miss in tried if miss.named] or tried
@@ -121,12 +127,13 @@ class Checker(Flow):
             raise max(precise or real, key=lambda miss: miss.reached)
         raise CheckError(where, "E0106", f"no '{label}' takes ({described})")
 
-    def given(self, feature: Feature, children: list, expansion: Expansion) -> list:
+    def given(self, feature: Feature, children: list, expansion: Expansion, overloads: list[Feature] = ()) -> tuple:
         """A node's children as every overload of its pattern gets them, in the pattern's order:
         expressions checked, names as Words, and code unchecked, since what code means depends on
         what is declared before it. An expression that follows code stays unchecked too."""
-        found, after_code = [], False
-        for index, child in zip(feature.order, children):
+        found, after_code, fallback_err = [], False, None
+        type_first = any(f.order and f.parameters[f.order[0]].takes == "TypeName" for f in overloads)
+        for pos, (index, child) in enumerate(zip(feature.order, children)):
             param = feature.parameters[index]
             takes = param.takes
             if takes == "code" or param.has("body") or (after_code and takes == "value"):
@@ -143,10 +150,12 @@ class Checker(Flow):
                 found.append(made)
                 self.narrowed &= after
             elif takes in ("value", "Arguments"):
-                found.append(self.checked(child, expansion))
+                made, err = self.given_value(child, expansion, pos == 0 and type_first)
+                fallback_err = err or fallback_err
+                found.append(made)
             else:
                 found.append(self.words(takes, child, expansion))
-        return found
+        return found, fallback_err
 
     def words(self, takes: str, child: list, expansion: Expansion) -> Word | list[Word]:
         """The type or the name that the program wrote for a parameter, as a word, or each of several."""
@@ -227,17 +236,10 @@ class Checker(Flow):
     def fitted(self, core: Core, function: dict | None) -> Core | CheckError:
         feature, deferred, index = core.feature, [], 0
         if feature.variadic is not None:
-            pack = feature.variadic
-            pack_len = next((
-                len(v[0][1]) if isinstance(v, tuple) and v[0][0] == MANY else len(v)
-                for i, p in enumerate(feature.parameters) if isinstance(v := core.values[i], (list, tuple))
-                and (p.kind == pack or p.of == pack
-                     or (p.has("binds") and str(p.annotation("binds").values[0]) == pack))
-            ), 0)
-            names = tuple(f"{pack}${i}" for i in range(pack_len))
-            core.packs = {pack: names}
-            core.generics = {**feature.generics, **{n: feature.generics[pack] for n in names}}
+            self.setup_variadic(core)
         try:
+            if feature.annotation("variant") is not None:
+                self.fit_variant(core)
             for index, parameter in enumerate(feature.parameters):
                 value = core.values[index]
                 if index in feature.single and isinstance(value, list):
@@ -257,15 +259,10 @@ class Checker(Flow):
                                                         core.word)
                         continue
                     if parameter.has("binds") and parameter.takes == "Number":
-                        if self.binding is None:
-                            raise CheckError(core.word, "E0101", "nothing to bind here")
-                        bound_type, bound_index = self.binding
-                        core.values[index] = Word(str(bound_index), core.word.token, core.word.expansion)
-                        for other in feature.parameters:
-                            if other.has("declares") and other.of in feature.generics:
-                                self.bind(core, other.of, bound_type, core.word)
+                        self.fit_bind_number(core, index)
                         continue
-                    if parameter.has("declares") or parameter.has("virtual") or parameter.has("defaultValue"):
+                    if (parameter.has("declares") or parameter.has("virtual") or parameter.has("defaultValue")
+                            or (parameter.has("variant") and parameter.takes == "Number")):
                         continue
                 if parameter.takes in ("code", "Module", "Character", "String", "Name"):
                     continue
@@ -314,6 +311,8 @@ class Checker(Flow):
                     if parameter.has("result"):
                         core.types.setdefault(parameter.kind, self.result)
                     if not isinstance(value, tuple):  # an expression that follows code: `late` checks it
+                        if isinstance(value, Word):
+                            raise CheckError(value, "E0101", f"'{value.text}' is a type, not a variable", False)
                         self.expressions(core, index, deferred)
             known, result = core.resolve(feature.result)
             if not known:
@@ -399,21 +398,36 @@ class Checker(Flow):
         if returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
             raise CheckError(core.word, "E0109", f"'{feature.label}' needs a value here: '{self.declared.text}' "
                                                  f"returns {self.language.spell(self.result)}")
-        sides, saved_param, bind_pos = {}, self.param_index, 0
-        if "Function" in feature.declares:
+        sides = {}
+        saves_fn, saves_type = "Function" in feature.declares, "TypeName" in feature.declares
+        saved_fn = (self.param_index, self.current_fn) if saves_fn else None
+        saved_type = (self.underlying, self.variant_next) if saves_type else None
+        if saves_fn:
             self.param_index = 0
-        for index in feature.order:
-            parameter, value = feature.parameters[index], core.values[index]
-            if parameter.has("declares"):
-                self.declare_item(core, index, parameter, value, constructor)
-            elif parameter.takes == "Character" and value.text[0] == "'":  # as every target can write it
-                value.text = str(ord(unescape(value.text)))
-            elif isinstance(value, tuple) and parameter.has("binds"):
-                bind_pos += self.commit_binds(core, index, parameter, value, bind_pos)
-            elif isinstance(value, tuple):  # code, or an expression that follows code
-                self.commit_code(core, index, parameter, value, sides)
-        if "Function" in feature.declares:
-            self.param_index = saved_param
+        if feature.annotation("variant") is not None:
+            self.fill_variant(core)
+        scoped = feature.annotation("scope") is not None
+        if scoped:
+            self.table.open()
+        bind_pos = 0
+        try:
+            for index in feature.order:
+                parameter, value = feature.parameters[index], core.values[index]
+                if parameter.has("declares"):
+                    self.declare_item(core, index, parameter, value, constructor)
+                elif parameter.takes == "Character" and value.text[0] == "'":  # as every target can write it
+                    value.text = str(ord(unescape(value.text)))
+                elif isinstance(value, tuple) and parameter.has("binds"):
+                    bind_pos += self.commit_binds(core, index, parameter, value, bind_pos)
+                elif isinstance(value, tuple):  # code, or an expression that follows code
+                    self.commit_code(core, index, parameter, value, sides)
+        finally:
+            if scoped:
+                self.table.close()
+            if saves_fn:
+                self.param_index, self.current_fn = saved_fn
+            if saves_type:
+                self.underlying, self.variant_next = saved_type
         for index in feature.defaulted:  # code that the program left out: see @default
             if not core.values[index]:
                 blank, at = self.language.defaults[feature.parameters[index].kind], core.word.token

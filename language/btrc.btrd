@@ -526,9 +526,9 @@ R callOnOptional<O : object, R>(Variable<Optional<O>> variable, @memberOf(O) Fun
 	(variable).method<typeArguments>(arguments)
 }
 
-/// Calls a function of a class on the class's name.
+/// Calls a static function of a type (or constructs a data enum variant) on the type's name.
 @core("type.function[[<typeArguments, ...>]](arguments, ...)")
-R callStatic<O : object, R>(TypeName<O> type, @memberOf(type) Function<R> function, TypeArguments typeArguments,
+R callStatic<O, R>(TypeName<O> type, @memberOf(type) Function<R> function, TypeArguments typeArguments,
 	Arguments arguments);
 
 /// Prints a number on a line of its own.

@@ -63,6 +63,7 @@ class Writer:
         self.entries: dict[tuple, list[Core]] = {}
         self.temporaries = 0
         self.released = False  # whether the last {cleanup} had anything to release
+        self.item_number = ""  # 0-based index of the current item while filling a repeating list slot
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
         """A declaration's definition; its forward declarations, which are its lines for the
@@ -152,7 +153,9 @@ class Writer:
         if slot.name in feature.generics or "<" in slot.name:
             return self.type(core.resolve(slot.name)[1], slot.named), 0, ""
         index = feature.by_name.get(slot.name)
-        if index is None:  # {cleanup}
+        if index is None:
+            if slot.name == "n":
+                return self.item_number, 0, ""
             lines = self.cleanup(*self.loops[-1 if feature.annotation("leaves") is not None else 0])
             self.released = bool(lines)
             return slot.separator.join(lines), 0, ""
@@ -169,12 +172,15 @@ class Writer:
         scoped, code, texts = parameter.has("scope") or parameter.has("body"), parameter.takes == "code", []
         if scoped:
             self.scopes.append([])
-        for each in value:
+        for item_idx, each in enumerate(value):
             if code:
                 self.statements.append(([], []))
             # One of a node's named templates, or one of a written type's.
+            prev_num = self.item_number
+            self.item_number = str(item_idx)
             text = self.named(each, slot.named) if slot.named and isinstance(each, Core) else self.value(
                 core, parameter, each, slot)[0]
+            self.item_number = prev_num
             if code:  # a statement: its temporaries are declared before it and released after it
                 before, after = self.statements.pop()
                 text = "\n".join([*before, text, *after]) if text else text
@@ -209,8 +215,8 @@ class Writer:
             return self.local(value), 0, ""
         if parameter.takes == "Function":  # an instance of a generic member has its types in its name
             own_fn = parameter.has("declares") or parameter.has("defaultValue")
-            types = value["types"] if own_fn else [core.resolve(name)[1] for name in value.get("generics", {})]
-            use = (value["module"], value["name"], value["n"], *types)
+            types = value.get("types", ()) if own_fn else [core.resolve(name)[1] for name in value.get("generics", {})]
+            use = (value["module"], value.get("declared_in", value["name"]), value["n"], *types)
             if core.feature.table and types and len(core.use) > 3:
                 self.entries.setdefault(use, []).append(core)
             elif not (own_fn and parameter.has("defaultValue")):
@@ -337,8 +343,9 @@ class Writer:
         elif type.shape is not None:
             if type.extends and (parent := self.types.get(type.extends)) is not None:
                 deps.add(self.symbol(parent))
-            for field_type, *_ in type.fields.values():
-                if dep := self.value_dep(field_type):
+            skip = type.shape.get("variants") or ()
+            for fname, (field_type, *_) in type.fields.items():
+                if fname not in skip and (dep := self.value_dep(field_type)):
                     deps.add(dep)
             if not type.heap:
                 for fns in type.functions.values():

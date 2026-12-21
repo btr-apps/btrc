@@ -144,7 +144,8 @@ class Declarations:
         word, generics = (outer["declares"]["name"], [*outer["declares"]["generics"]]) if outer else (None, [])
         owner = f"{word}<{','.join(each for each, _ in generics)}>" if generics else word
         empty = {"name": None, "label": "", "entry": False, "parameters": [], "labels": [], "defaults": [],
-                 "fields": [], "object": False, "access": "", "generics": [], "errors": []}
+                 "fields": [], "object": False, "access": "", "generics": [], "errors": [],
+                 "variants": [], "variant_functions": []}
         interface = declarations.interface(loaded, tree, empty, "exported" if implicit else "")
         for token, message in interface.pop("errors"):
             where = location(self.source, starts[first + (table[token] if table else token)])
@@ -171,6 +172,9 @@ class Declarations:
             else:
                 self.again(name, label, first + (table[token] if table else token))
         interface["fields"], interface["generics"] = fields, generics
+        declarations.finish_variants(
+            loaded, interface, self.counts,
+            lambda name, inside, tok: self.again(name, inside, first + (table[tok] if table else tok)))
         self.counts[label] = self.counts.get(label, 0) + 1
         mentions = {kind: sorted(found) for kind, found in names.items()}
         self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": tree, "declares": interface,

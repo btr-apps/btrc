@@ -1,0 +1,54 @@
+//! Enums: plain integer-backed enums (`enum Quality { Draft, Full }`, `enum Opcode : u8 { ... }`)
+//! and tagged-union data enums (`enum Edit { Trim(f64 start, f64 end), Reverse }`).
+
+/// One variant of a plain enum.
+kind EnumVariant;
+
+/// A plain enum variant taking the next integer value (starting at 0).
+@core("name") @variant
+EnumVariant plainVariant<O, U : integer>(@declares Field<O> name, @variant Number value);
+
+/// A plain enum variant with an explicit non-negative integer value.
+@core("name = literal") @variant
+EnumVariant valuedVariant<O, U : integer>(@declares Field<O> name, Number<U> literal, @variant Number value);
+
+/// A plain enum variant with an explicit negative integer value.
+@core("name = -literal") @variant
+EnumVariant negativeVariant<O, U : integer>(@declares Field<O> name, @negative Number<U> literal,
+	@variant Number value);
+
+/// A plain enum whose underlying type defaults to `i32`.
+@shorthand("enum name { variants, ... }")
+Declaration plainEnum<T : value>(@declares TypeName<T> name, EnumVariant variants) {
+	enum name : i32 { variants }
+}
+
+/// A plain enum backed by an explicit integer type: `enum Opcode : u8 { Nop = 0x00, Load = 0x1F }`.
+@core("enum name : underlying { variants, ... }")
+@is(value, IEquatable, discrete)
+Declaration sizedEnum<T : value, U : integer>(@declares TypeName<T> name, @underlying Type<U> underlying,
+	EnumVariant variants, @variant(category = spare) Number spare);
+
+/// One variant of a tagged-union data enum.
+kind DataVariant;
+
+/// A data enum variant carrying typed payload fields: `Trim(f64 start, f64 end)`.
+@core("name(parameters, ...)") @variant @scope
+DataVariant payloadVariant<O>(@declares Function<O> name, Parameter parameters, @variant Number tag);
+
+/// A data enum variant with no payload: `Reverse`.
+@core("name") @variant
+DataVariant unitVariant<O>(@declares Field<O> name, @variant Number tag);
+
+/// A tagged-union enum whose variants carry data: `enum Edit { Trim(f64 start, f64 end), Reverse }`.
+@core("enum name { variants, ... }")
+@referenceCounted(variants) @is(value, tagged)
+Declaration dataEnum<T : value>(@declares TypeName<T> name, DataVariant variants);
+
+/// Reads a scoped enum variant on its type's name: `Quality.Draft` or `Edit.Reverse`.
+@core("type.field", precedence = 15)
+T readStatic<O, T>(TypeName<O> type, @memberOf(type) Field<T> field);
+
+/// Value equality on a plain enum: `q == Quality.Full`.
+@core("a == b", precedence = 6)
+bool equalEnum<T : discrete>(T a, T b);

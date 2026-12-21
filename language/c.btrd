@@ -105,6 +105,10 @@ type void;
 @when(T, object, address) @emit("{T}")
 type Optional;
 
+// A plain enum with an unused integer value stores absence in that spare value at zero extra cost.
+@when(T, spare) @emit("{T}")
+type Optional;
+
 // A reference-counted value type (such as a data enum or tuple containing objects) wraps a value
 // and presence flag, retaining and releasing the inner value only when present.
 @when(T, referenceCounted)
@@ -193,13 +197,40 @@ core main;
 @emit("")
 core typeParameter;
 
-@emit("{type} {name}", name = "{name}", type = "{type}")
+@when(T, referenceCounted)
+@emit("{type} {name}", name = "{name}", type = "{type}",
+	payloadField = "{type} p__{n};",
+	payloadAssign = "arm__->p__{n} = {T.keep}({name});",
+	payloadRetain = "arm__->p__{n} = {T.keep}(arm__->p__{n});",
+	payloadRelease = "{T.drop}(arm__->p__{n});")
 core parameter;
+
+@emit("{type} {name}", name = "{name}", type = "{type}",
+	payloadField = "{type} p__{n};",
+	payloadAssign = "arm__->p__{n} = {name};",
+	payloadRetain = "",
+	payloadRelease = "")
+core parameter;
+
+@when(T, referenceCounted)
+@emit("{type} {name}", name = "{name}", type = "{type}",
+	defaults = "{type} {owner}__default__{index}(void) {{\n\treturn {value};\n}}",
+	cleanup = "{type} {owner}__default__{index}(void) {{\n\t{before:\n}\n\t{type} value__default = {value};\n\t{cleanup:\n}\n\treturn value__default;\n}}",
+	defaultDeclarations = "{type} {owner}__default__{index}(void);",
+	payloadField = "{type} p__{n};",
+	payloadAssign = "arm__->p__{n} = {T.keep}({name});",
+	payloadRetain = "arm__->p__{n} = {T.keep}(arm__->p__{n});",
+	payloadRelease = "{T.drop}(arm__->p__{n});")
+core defaultParameter;
 
 @emit("{type} {name}", name = "{name}", type = "{type}",
 	defaults = "{type} {owner}__default__{index}(void) {{\n\treturn {value};\n}}",
 	cleanup = "{type} {owner}__default__{index}(void) {{\n\t{before:\n}\n\t{type} value__default = {value};\n\t{cleanup:\n}\n\treturn value__default;\n}}",
-	defaultDeclarations = "{type} {owner}__default__{index}(void);")
+	defaultDeclarations = "{type} {owner}__default__{index}(void);",
+	payloadField = "{type} p__{n};",
+	payloadAssign = "arm__->p__{n} = {name};",
+	payloadRetain = "",
+	payloadRelease = "")
 core defaultParameter;
 
 @emit("{owner}__default__{index}()")
@@ -418,6 +449,67 @@ core staticMethod;
 @emit("")
 core nativeStaticMethod;
 
+// Enums. Plain enums are typed integers with #define constants and an optional spare value;
+// data enums are tagged unions with 1-based tags (0 reserved for zeroed temporaries) and ARC
+// helpers emitted only when at least one payload holds a reference-counted value.
+
+@when(T, spare)
+@emit("",
+	types = "typedef {underlying} {name};",
+	declarations = "{variants:\n}\n#define {name}__spare__ (({name})({spare}{underlying.suffix}))",
+	type = "{name}",
+	spare = "{name}__spare__")
+core sizedEnum;
+
+@emit("",
+	types = "typedef {underlying} {name};",
+	declarations = "{variants:\n}",
+	type = "{name}")
+core sizedEnum;
+
+@emit("#define {O}__{name} (({O})({value}{U.suffix}))")
+core plainVariant;
+
+@emit("#define {O}__{name} (({O})({literal}{U.suffix}))")
+core valuedVariant;
+
+@emit("#define {O}__{name} (({O})-({U.math}){literal}U)")
+core negativeVariant;
+
+@emit("{O} {name}({parameters:, }) {{\n\t{O} made__ = {{ 0 }};\n\tmade__.tag__ = {tag};\n\t{O}__v__{tag} *arm__ = &made__.u__.v__{tag};\n\t{parameters.payloadAssign:\n}\n\treturn made__;\n}}{parameters.defaults+:\n\n}",
+	payload = "typedef struct {O}__v__{tag} {{\n\t{parameters.payloadField:\n}\n}} {O}__v__{tag};",
+	arm = "{O}__v__{tag} v__{tag};",
+	declarations = "{O} {name}({parameters:, });{parameters.defaultDeclarations+:\n}",
+	retain = "case {tag}: {{\n\t{O}__v__{tag} *arm__ = &value.u__.v__{tag};\n\t(void)arm__;\n\t{parameters.payloadRetain:\n}\n\tbreak;\n}}",
+	release = "case {tag}: {{\n\t{O}__v__{tag} *arm__ = &value.u__.v__{tag};\n\t(void)arm__;\n\t{parameters.payloadRelease:\n}\n\tbreak;\n}}")
+core payloadVariant;
+
+@emit("",
+	declarations = "#define {O}__{name} (({O}){{ .tag__ = {tag} }})")
+core unitVariant;
+
+@when(T, referenceCounted)
+@emit("{variants:\n\n}\n\n{name} {name}__retain__({name} value) {{\n\tswitch (value.tag__) {{\n\t\t{variants.retain:\n}\n\t\tdefault: break;\n\t}}\n\treturn value;\n}}\n\nvoid {name}__release__({name} value) {{\n\tswitch (value.tag__) {{\n\t\t{variants.release:\n}\n\t\tdefault: break;\n\t}}\n}}\n\n{name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}",
+	types = "typedef struct {name} {name};",
+	layouts = "{variants.payload:\n\n}\n\nstruct {name} {{\n\tint32_t tag__;\n\tunion {{\n\t\t{variants.arm:\n}\n\t}} u__;\n}};",
+	declarations = "{variants.declarations:\n}\n{name} {name}__retain__({name} value);\nvoid {name}__release__({name} value);\n{name} {name}__store__({name} *target, {name} value);",
+	type = "{name}",
+	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__", empty = "({name}){{ 0 }}",
+	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
+	temporary = "{name} temporary__{n} = {{ 0 }};",
+	storeTemporary = "{name}__store__(&temporary__{n}, {value})",
+	releaseTemporary = "{name}__store__(&temporary__{n}, ({name}){{ 0 }});")
+@include("stdint.h")
+core dataEnum;
+
+@emit("{variants:\n\n}",
+	types = "typedef struct {name} {name};",
+	layouts = "{variants.payload:\n\n}\n\nstruct {name} {{\n\tint32_t tag__;\n\tunion {{\n\t\t{variants.arm:\n}\n\t}} u__;\n}};",
+	declarations = "{variants.declarations:\n}",
+	type = "{name}")
+@include("stdint.h")
+core dataEnum;
+
 // Statements.
 
 @emit("{value};")
@@ -530,6 +622,9 @@ core narrow;
 @when(T, object, address) @emit("NULL") @include("stddef.h")
 core missing;
 
+@when(T, spare) @emit("{T.spare}")
+core missing;
+
 // Nothing, where a call that returns nothing isn't made.
 @when(T, void) @emit("(void)0")
 core missing;
@@ -537,13 +632,13 @@ core missing;
 @emit("({Optional<T>}){{ .present = false }}") @include("stdbool.h")
 core missing;
 
-@when(T, object, address, void) @emit("{value}")
+@when(T, object, address, spare, void) @emit("{value}")
 core present;
 
 @emit("({Optional<T>}){{ .value = {value}, .present = true }}") @include("stdbool.h")
 core present;
 
-@when(T, object, address) @emit("{value}")
+@when(T, object, address, spare) @emit("{value}")
 core unwrap;
 
 @emit("{value}.value")
@@ -694,6 +789,12 @@ core equal;
 @emit("{a} == {b}")
 core equalBool;
 
+@emit("{a} == {b}")
+core equalEnum;
+
+@emit("{type}__{field}")
+core readStatic;
+
 @emit("{a} != {b}")
 core notEqual;
 
@@ -701,6 +802,9 @@ core notEqual;
 core notEqualBool;
 
 @when(T, object, address) @emit("{value} != NULL") @include("stddef.h")
+core isPresent;
+
+@when(T, spare) @emit("{value} != {T.spare}")
 core isPresent;
 
 @emit("{value}.present")

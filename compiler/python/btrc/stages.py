@@ -223,10 +223,18 @@ class Stages(Run):
                 variables[interface["name"]] = {"access": each["access"], "type": interface["result"]}
                 continue
             if interface["kind"] == "TypeName":
-                types[interface["name"]] = {
-                    "access": each["access"], "functions": {}, "extends": interface.get("extends"),
+                owner_name = interface["name"]
+                var_fns = {
+                    vf["name"]: [{"name": f"{owner_name}.{vf['name']}", "n": 0, "access": each["access"],
+                                  "parameters": vf["parameters"], "result": owner_name, "object": False,
+                                  "generics": interface["generics"], "declared_in": owner_name, "tag": vf["tag"],
+                                  **{k: vf[k] for k in ("labels", "defaults") if vf.get(k)}}]
+                    for vf in interface.get("variant_functions", ())}
+                types[owner_name] = {
+                    "access": each["access"], "functions": var_fns, "extends": interface.get("extends"),
                     "implements": interface.get("implements", []), "abstract": interface.get("abstract", False),
-                    **{k: interface[k] for k in ("fields", "categories", "reference_counted", "feature", "generics")}}
+                    **{k: interface[k] for k in ("fields", "categories", "reference_counted", "feature", "generics")},
+                    **{k: interface[k] for k in ("underlying", "variants", "spare") if k in interface}}
                 continue
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
@@ -307,6 +315,7 @@ class Stages(Run):
         generic = {name: f"${name}" for name, _ in type["generics"]} if type else {}
         return type and {"module": module, "package": package, "word": word, "access": type["access"],
                          **{name: type[name] for name in ("categories", "reference_counted", "feature", "abstract")},
+                         **{name: type[name] for name in ("underlying", "variants", "spare") if name in type},
                          "extends": full(visible, type["extends"], generic),
                          "implements": [full(visible, each, generic) for each in type["implements"]],
                          "constructors": [{**qualified(module, visible, each, named), "package": package}

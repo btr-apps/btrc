@@ -136,9 +136,9 @@ def returns(core: Core) -> bool:
     return annotation is not None and not annotation.values
 
 
-def default_parameters(checker: Checker, declaration: Core) -> None:
+def default_parameters(checker: Checker, declaration: Core, own: dict | None = None, word: Word | None = None) -> None:
     """Checks that defaulted parameters come last, don't appear on overrides, and don't read locals."""
-    own, word = checker.table.own, checker.declared
+    own, word = own or checker.table.own, word or checker.declared
     defaults, labels = own.get("defaults", []), own.get("labels", [])
     if not defaults:
         return
@@ -282,15 +282,31 @@ def inherits(checker: Checker, core: Core) -> None:
                 return any(contains(e) for e in args)
             if t.shape is None:
                 return False
-            parts = [ft for ft, *_ in t.fields.values()]
+            skip = t.shape.get("variants") or ()
+            parts = [ft for fname, (ft, *_) in t.fields.items() if fname not in skip]
             parts += [t.of(p) for fns in t.functions.values() for fn in fns for p in fn["parameters"]]
             return any(contains(e) for e in parts)
 
-        parts = [ft for ft, *_ in type.fields.values()]
+        own_skip = type.shape.get("variants") or ()
+        parts = [ft for fname, (ft, *_) in type.fields.items() if fname not in own_skip]
         parts += [type.of(p) for fns in type.functions.values() for fn in fns for p in fn["parameters"]]
         if any(contains(e) for e in parts):
             raise CheckError(name, "E0134", f"'{type.word}' contains itself by value")
+    seen_vals: dict[int, str] = {}
     for node in every(core):
+        if node.feature.annotation("variant") is not None:
+            if type.shape.get("underlying") is not None:
+                vword = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("declares"))
+                vnum = int(next(v for p, v in zip(node.feature.parameters, node.values)
+                                if p.has("variant") and p.takes == "Number").text)
+                if vnum in seen_vals:
+                    raise CheckError(vword, "E0111",
+                                     f"'{vword.text}' has the same value ({vnum}) as '{seen_vals[vnum]}'")
+                seen_vals[vnum] = vword.text
+            elif "Function" in node.feature.declares:
+                fn = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("declares"))
+                fn_word = Word(fn["name"].rpartition(".")[2], node.word.token, node.word.expansion)
+                default_parameters(checker, node, fn, fn_word)
         for parameter, value in zip(node.feature.parameters, node.values):
             if parameter.takes == "Field" and parameter.has("declares") and extended and "." not in value.text:
                 inherited = next((each for each in extended if value.text in each.fields
