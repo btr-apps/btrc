@@ -162,10 +162,9 @@ Then, in this order:
 5. New btrc features, in the order the owner gives.
 
 The agreed language is outside this repo, because a plan can't live in one:
-`~/.cache/btrc/btrc-next-design/p1-plan.md` and `~/.cache/btrc/btrc-next-design/p1-types.md`.
-Read them and never edit them. `~/.cache/btrc/btrc-next-design/language-status.md` says which
-parts of the language are built, which come next and in what order, and what was decided on the
-way. Read it before you start, and bring it up to date before you stop.
+`~/Projects/btr-apps/btrc-next-design/spec.md` and `~/Projects/btr-apps/btrc-next-design/types.md`.
+Read them and never edit them. `~/Projects/btr-apps/btrc-next-design/plan.md` holds the current
+status, roadmap, step plans, and decisions. Read it before you start, and update it before you stop.
 
 ## The owner's calls
 
