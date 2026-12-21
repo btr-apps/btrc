@@ -153,7 +153,9 @@ class LanguageFilesMore(Case):
                 (f"btrc.btrd:{ADDED}: 'bad': @defaultValue goes on a feature that declares a `Variable` with a value",
                  '\n@core("bad x") @defaultValue\ni64 bad(i64 x);\n'),
                 (f"btrc.btrd:{ADDED}: 'bad': @defaultValue on a parameter goes on a @defaultValue feature",
-                 '\n@core("bad")\ni64 bad(@defaultValue Number n);\n')):
+                 '\n@core("bad")\ni64 bad(@defaultValue Number n);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @inline goes on a feature that wraps a declaration",
+                 '\n@core("bad x") @inline\ni64 bad(i64 x);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
 

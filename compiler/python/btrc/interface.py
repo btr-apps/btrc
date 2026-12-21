@@ -123,6 +123,10 @@ def interface(language: Language, node: list, found: dict, access: str = "") -> 
                      entry=found["entry"] or feature.annotation("entry") is not None)
     found["object"] = found["object"] or any(parameter.has("self") for parameter in feature.parameters)
     # What few declarations are is left out of the others, so that what a build saves of each stays small.
+    if feature.annotation("inline") is not None:
+        if found.get("inline"):
+            found["errors"].append([node[2], f"'{feature.label}' is already on this declaration"])
+        found["inline"] = True
     found.update({name: True for name in ("constructor", "abstract", "overrides") if feature.annotation(name)})
     found.update({name: True for name in ("virtual", "body") if any(each.has(name) for each in feature.parameters)})
     if feature.annotation("native") is not None:  # the target's template names the function's parameters
@@ -180,6 +184,10 @@ def interface(language: Language, node: list, found: dict, access: str = "") -> 
                                          f"can use"])
     if feature.annotation("abstract") is not None and found.get("kind") != "TypeName":
         found["errors"].append([node[2], f"'{feature.label}' is for the declaration of a type"])
+    if feature.annotation("inline") is not None and (
+            not found.get("body") or found.get("constructor") or found["name"] is None
+            or found.get("kind") == "TypeName"):
+        found["errors"].append([node[2], f"'{feature.label}' is for a function or property with a body"])
     return found
 
 

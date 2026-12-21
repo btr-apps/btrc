@@ -91,7 +91,8 @@ class UserType(Type):
                 "result": void_type if setter else prop["result"],
                 "access": prop["set_access"] if setter else prop["access"], "object": True,
                 "generics": prop["generics"], "virtual": prop["set_virtual"] if setter else prop["virtual"],
-                "overrides": prop["overrides"], "abstract": prop["abstract"], "storage": prop["storage"]}
+                "inline": prop.get("inline", False), "overrides": prop["overrides"],
+                "abstract": prop["abstract"], "storage": prop["storage"]}
 
     def of(self, written: str) -> str:
         """A type that a member of this type names, with this type's type arguments where its type

@@ -276,6 +276,12 @@ annotation namedArgument;
 @on(feature)
 annotation defaultArgument;
 
+/// Marks a function, method, operator or property with a body to be emitted inline in the
+/// target's helpers section. An @inline member cannot be overridden by a subclass, while still
+/// satisfying interface requirements.
+@on(feature)
+annotation inline;
+
 /// Who can use what the code in this feature declares. With @exported, every package can. With
 /// @private, only the type it is a member of can. A declaration in neither is for its own
 /// package, which can be in at most one of them. One that a file is a list of declares a name.

@@ -15,10 +15,10 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// How many values the list has.
-	public i64 length { get => self.storage.count; }
+	@inline public i64 length { get => self.storage.count; }
 
 	/// The value at an index.
-	public T get(i64 index) {
+	@inline public T get(i64 index) {
 		return Memory.read(self.storage.start, index);
 	}
 
@@ -28,7 +28,7 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// Reads the value at an index: `items[0]`.
-	public T operator [](i64 index) {
+	@inline public T operator [](i64 index) {
 		return Memory.read(self.storage.start, index);
 	}
 

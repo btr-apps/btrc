@@ -229,12 +229,14 @@ class Stages(Run):
             if interface["kind"] == "Property" and owner in types:
                 acc, set_acc = each["access"], interface.get("set_access", each["access"])
                 has_set, virt = bool(interface.get("setter")), bool(interface.get("virtual"))
+                inlined = bool(interface.get("inline"))
                 types[owner]["properties"][interface["name"]] = {
                     "name": each["label"], "decl": each["label"], "n": each["n"], "result": interface["result"],
                     "access": acc, "set_access": set_acc, "setter": has_set, "storage": False, "uninitialized": False,
-                    "generics": interface["generics"], "virtual": virt and acc != "private",
-                    "set_virtual": virt and has_set and set_acc != "private",
-                    "overrides": bool(interface.get("overrides")), "abstract": not interface.get("body")}
+                    "generics": interface["generics"], "virtual": virt and acc != "private" and not inlined,
+                    "set_virtual": virt and has_set and set_acc != "private" and not inlined,
+                    "inline": inlined, "overrides": bool(interface.get("overrides")),
+                    "abstract": not interface.get("body")}
                 continue
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
                          **{name: interface[name] for name in ("parameters", "result", "object", "generics")}}
@@ -247,9 +249,9 @@ class Stages(Run):
             # What few functions are is left out of the others. A virtual function that only its type's
             # members can use is called as it is. Nothing runs for an abstract one: it has no code, or it is
             # the constructor of a type with no objects of its own.
-            code = interface.get("body") or "names" in interface
-            flags = {"virtual": interface.get("virtual") and each["access"] != "private",
-                     "overrides": interface.get("overrides"),
+            code, inlined = interface.get("body") or "names" in interface, bool(interface.get("inline"))
+            flags = {"virtual": interface.get("virtual") and each["access"] != "private" and not inlined,
+                     "inline": inlined, "overrides": interface.get("overrides"),
                      "abstract": types.get(owner, {}).get("abstract") if interface.get("constructor") else not code}
             signature.update({name: True for name, value in flags.items() if value})
             if not owner or interface.get("constructor"):
@@ -365,7 +367,7 @@ class Stages(Run):
             wanted = {each for shape in found if shape for each in members(shape)} - seen
         own = {"module": module, "package": table["packages"][table["owner"][path]], "name": label, "n": n,
                "parameters": interface["parameters"], "labels": interface.get("labels", []),
-               "defaults": interface.get("defaults", []),
+               "defaults": interface.get("defaults", []), "inline": bool(interface.get("inline")),
                "result": interface.get("result"), "generics": interface["generics"], "types": list(types)}
         owner = declaration["owner"] and full(visible, declaration["owner"])
         native = table["native"][table["owner"][path]]

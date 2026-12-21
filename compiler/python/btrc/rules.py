@@ -196,7 +196,7 @@ def property_slots(checker: Checker, node: Core, type, extended: list, word: Wor
         said = next((feature.label for feature in checker.language.features if feature.annotation("overrides")), "")
         raise CheckError(word, "E0127", f"'{word.text}' is already a member of '{inherited.word}'" + (
             f": a member that replaces it says '{said}'" if replaced and replaced["virtual"] and said else ""))
-    if overrides and (replaced is None or not (replaced["virtual"] or replaced["overrides"])):
+    if overrides and (replaced is None or replaced.get("inline") or not (replaced["virtual"] or replaced["overrides"])):
         raise CheckError(word, "E0128", f"'{word.text}' replaces nothing: no type that '{type.word}' extends has a "
                                         f"property '{word.text}' that can be replaced")
     hidden = replaced and checker.table.hidden(word, word.text, replaced["access"], inherited.shape["package"],
@@ -259,7 +259,8 @@ def replaces(checker: Checker, declaration: Core) -> None:
         said = next((feature.label for feature in checker.language.features if feature.annotation("overrides")), "")
         raise CheckError(word, "E0127", f"'{word.text}' is already a member of '{inherited.word}'" + (
             f": a function that replaces it says '{said}'" if replaced and replaced.get("virtual") and said else ""))
-    if overrides and (replaced is None or not (replaced.get("virtual") or replaced.get("overrides"))):
+    if overrides and (replaced is None or replaced.get("inline")
+                      or not (replaced.get("virtual") or replaced.get("overrides"))):
         raise CheckError(word, "E0128", f"'{word.text}' replaces nothing: no type that '{type.word}' extends has a "
                                         f"function '{word.text}' that can be replaced")
     hidden = replaced and checker.table.hidden(word, word.text, replaced["access"], inherited.shape["package"],
@@ -309,7 +310,7 @@ def inherits(checker: Checker, core: Core) -> None:
             is_prop = word.endswith(".setter") or label in declaring.properties
             used = types.used(type.name, word, len(function["parameters"]) if word in language.operators else None,
                               is_prop)
-            if used is None or not (used[1].get("virtual") or used[1].get("overrides")):
+            if used is None or not (used[1].get("virtual") or used[1].get("overrides") or used[1].get("inline")):
                 used = (declaring, function)
             if not type.shape["abstract"] and used[1].get("abstract") and used[0] is not type:
                 raise CheckError(name, "E0130", f"'{type.word}' needs code for '{label}' of '{declaring.word}'")

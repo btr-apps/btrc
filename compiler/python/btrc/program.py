@@ -125,7 +125,8 @@ class Program(Stages):
                 return None
             forward += answers
             wanted = {tuple(use) for each in answers for use in each["uses"]} - seen
-        forward.sort(key=lambda each: each.get("depth", 0))  # a type's lines come after those of the type it extends
+        # Non-inline helpers come before inline bodies, and a type's lines come after the type it extends.
+        forward.sort(key=lambda each: (each.get("inline", False), each.get("depth", 0)))
         both = [*made, *forward]
         sections = {name: list(dict.fromkeys([*(text for each in both for text in each["needs"].get(name, [])),
                                               *(each["sections"][name] for each in forward if name in each["sections"]),

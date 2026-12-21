@@ -123,7 +123,10 @@ core import;
 core importSeveral;
 
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}\n\n{parameters.defaults:\n}",
-	declarations = "{result} {name}({parameters:, |void});\n{parameters.defaultDeclarations:\n}")
+	declarations = "{result} {name}({parameters:, |void});\n{parameters.defaultDeclarations:\n}",
+	defaults = "{parameters.defaults:\n}",
+	inlineDeclarations = "static inline {result} {name}({parameters:, |void});\n{parameters.defaultDeclarations:\n}",
+	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}")
 core function;
 
 @emit("")
@@ -131,6 +134,10 @@ core nativeFunction;
 
 @emit("{declaration}")
 core public;
+
+@emit("{declaration.defaults}", declarations = "{declaration.inlineDeclarations}",
+	helpers = "{declaration.inlineHelpers}")
+core inlineDeclaration;
 
 // The program's own `main` is a function C's `main` calls, so `return;` in it is C's too.
 @emit("static void main__(void) {{\n\t{body:\n}\n}}\n\nint main(void) {{\n\tmain__();\n\treturn 0;\n}}")
@@ -260,6 +267,10 @@ core publicMember;
 @emit("{member}", helpers = "{member.direct}", memberHelpers = "{member.direct}")
 core privateMember;
 
+@emit("{member.defaults}", declarations = "{member.inlineDeclarations}",
+	helpers = "{member.inlineHelpers}", direct = "{member.inlineHelpers}")
+core inlineMember;
+
 @when(T, referenceCounted)
 @emit("{type} {name};", start = "made->{name} = {value};", last = "{T.drop}(object->{name});")
 core field;
@@ -300,23 +311,34 @@ core destructor;
 @emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}\n\n{parameters.defaults:\n}",
 	declarations = "void {name}__direct__(void *self__{parameters+:, });\n{parameters.defaultDeclarations:\n}",
 	helpers = "static inline void {name}(void *self__{parameters+:, }) {{\n\t((void (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[3 + {place}].function)(self__{parameters.name+:, });\n}}",
-	direct = "#define {name} {name}__direct__")
+	direct = "#define {name} {name}__direct__",
+	defaults = "{parameters.defaults:\n}",
+	inlineDeclarations = "static inline void {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__\n{parameters.defaultDeclarations:\n}",
+	inlineHelpers = "static inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
 core method;
 
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}\n\n{parameters.defaults:\n}",
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });\n{parameters.defaultDeclarations:\n}",
 	helpers = "static inline {result} {name}(void *self__{parameters+:, }) {{\n\treturn (({result} (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[3 + {place}].function)(self__{parameters.name+:, });\n}}",
-	direct = "#define {name} {name}__direct__")
+	direct = "#define {name} {name}__direct__",
+	defaults = "{parameters.defaults:\n}",
+	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__\n{parameters.defaultDeclarations:\n}",
+	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
 core method;
 
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}\n\n{parameters.defaults:\n}",
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });\n{parameters.defaultDeclarations:\n}",
-	helpers = "#define {name} {name}__direct__")
+	helpers = "#define {name} {name}__direct__",
+	defaults = "{parameters.defaults:\n}",
+	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__\n{parameters.defaultDeclarations:\n}",
+	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
 core genericMethod;
 
 // A method that replaces one has only its code: a call names the method that it replaces.
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
-	declarations = "{result} {name}__direct__(void *self__{parameters+:, });")
+	declarations = "{result} {name}__direct__(void *self__{parameters+:, });",
+	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });",
+	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
 core overrideMethod;
 
 @when(R, void)
@@ -341,7 +363,10 @@ core inheritedType;
 core virtualFunction;
 
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}\n\n{parameters.defaults:\n}",
-	declarations = "{result} {name}({parameters:, |void});\n{parameters.defaultDeclarations:\n}")
+	declarations = "{result} {name}({parameters:, |void});\n{parameters.defaultDeclarations:\n}",
+	defaults = "{parameters.defaults:\n}",
+	inlineDeclarations = "static inline {result} {name}({parameters:, |void});\n{parameters.defaultDeclarations:\n}",
+	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}")
 core staticMethod;
 
 @emit("")
@@ -604,27 +629,37 @@ core overrideUninitializedAutoProperty;
 @emit("{type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
 	declarations = "{type} {name}__direct__(void *self__);",
 	helpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}",
-	direct = "#define {name} {name}__direct__")
+	direct = "#define {name} {name}__direct__",
+	inlineDeclarations = "static inline {type} {name}__direct__(void *self__);\n#define {name} {name}__direct__",
+	inlineHelpers = "static inline {type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
 core computedProperty;
 
 @emit("{type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{getter:\n}\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} {value}) {{\n\t{O} {self} = self__;\n\t{setter:\n}\n}}",
 	declarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} {value});",
 	helpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}\n\nstatic inline void {name}__setter(void *self__, {type} {value}) {{\n\t((void (*)(void *, {type}))(({helper.object} *)self__)->class__[3 + {setPlace}].function)(self__, {value});\n}}",
-	direct = "#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__")
+	direct = "#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__",
+	inlineDeclarations = "static inline {type} {name}__direct__(void *self__);\nstatic inline void {name}__setter__direct__(void *self__, {type} {value});\n#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__",
+	inlineHelpers = "static inline {type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{getter:\n}\n}}\n\nstatic inline void {name}__setter__direct__(void *self__, {type} {value}) {{\n\t{O} {self} = self__;\n\t{setter:\n}\n}}")
 core computedPropertyWrite;
 
 @emit("{type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{getter:\n}\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} {value}) {{\n\t{O} {self} = self__;\n\t{setter:\n}\n}}",
 	declarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} {value});",
 	helpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}\n#define {name}__setter {name}__setter__direct__",
-	direct = "#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__")
+	direct = "#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__",
+	inlineDeclarations = "static inline {type} {name}__direct__(void *self__);\nstatic inline void {name}__setter__direct__(void *self__, {type} {value});\n#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__",
+	inlineHelpers = "static inline {type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{getter:\n}\n}}\n\nstatic inline void {name}__setter__direct__(void *self__, {type} {value}) {{\n\t{O} {self} = self__;\n\t{setter:\n}\n}}")
 core computedPropertyPrivateSet;
 
 @emit("{type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
-	declarations = "{type} {name}__direct__(void *self__);")
+	declarations = "{type} {name}__direct__(void *self__);",
+	inlineDeclarations = "static inline {type} {name}__direct__(void *self__);",
+	inlineHelpers = "static inline {type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
 core overrideProperty;
 
 @emit("{type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{getter:\n}\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} {value}) {{\n\t{O} {self} = self__;\n\t{setter:\n}\n}}",
-	declarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} {value});")
+	declarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} {value});",
+	inlineDeclarations = "static inline {type} {name}__direct__(void *self__);\nstatic inline void {name}__setter__direct__(void *self__, {type} {value});",
+	inlineHelpers = "static inline {type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{getter:\n}\n}}\n\nstatic inline void {name}__setter__direct__(void *self__, {type} {value}) {{\n\t{O} {self} = self__;\n\t{setter:\n}\n}}")
 core overridePropertyWrite;
 
 @emit("{type} {name}__direct__(void *self__) {{\n\t{helper.abstract}();\n}}",

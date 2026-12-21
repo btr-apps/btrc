@@ -51,10 +51,10 @@ Each phase is one file in `compiler/python/btrc/`.
 | Code generator | templates.py, code_generator.py | A checked declaration to the target's code, by filling the target's templates, which templates.py reads once. A core feature can have one template for some types and one for the rest. A generic type's template is filled once for each instance. A call of a function that the target supplies is filled from that function's template. It retains a reference-counted object where a feature keeps it, and releases it where its variable ends. | the target's file, which values a feature keeps, where a block or a loop ends |
 | Build | build.py, run.py, queries.py, scheduler.py, store.py, toolchain.py | Queries over a saved graph, a content-addressed cache, one scheduler, and the C compiler and linker. jobs.py, stages.py and program.py run the phases on it as jobs and queries. A generic function is generated once for each set of types that the program uses it with, and a method of a generic class for the sets that a call can reach it with: directly, through the parent class, or through an interface. | nothing |
 
-The language is btrd files under `language/`: `language/btrc.btrd` and `language/literals.btrd`
-declare btrc: its kinds of code, its types and its features. A core feature has a template in
-`language/c.btrd`, the C target. A shorthand has a body written in btrc, which lowering puts in its
-place.
+The language is btrd files under `language/`: `language/btrc.btrd`, `language/literals.btrd`,
+`language/operators.btrd` and `language/properties.btrd` declare btrc: its kinds of code, its types
+and its features. A core feature has a template in `language/c.btrd`, the C target. A shorthand has
+a body written in btrc, which lowering puts in its place.
 
 `compiler/meta.btrd` declares everything those files can use: each annotation and each built-in
 kind of parameter, with a doc comment that says what it means. A language file that uses anything

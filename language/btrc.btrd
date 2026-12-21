@@ -148,6 +148,10 @@ TypeParameter typeParameter<T>(@declares TypeName<T> name, OfType<T> category);
 @core("public declaration") @exported
 Declaration public(Declaration declaration);
 
+/// Emits a function inline at its call sites: `@inline public i64 square(i64 x) { ... }`.
+@core("@inline declaration") @inline
+Declaration inlineDeclaration(Declaration declaration);
+
 /// Where the program starts.
 @core("result main() { body ... }") @entry
 Declaration main(Type<void> result, @body Statement body);
@@ -230,6 +234,11 @@ Member publicMember(Member member);
 /// Makes a member private: only the class's own code can use it.
 @core("private member") @private
 Member privateMember(Member member);
+
+/// Emits a member function, operator or property inline: `@inline public T get(i64 index) { ... }`.
+/// An `@inline` member can't be overridden by a subclass.
+@core("@inline member") @inline
+Member inlineMember(Member member);
 
 /// A field. `value` is its initial value in every new object.
 @core("type name = value;")

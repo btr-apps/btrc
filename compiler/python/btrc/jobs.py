@@ -179,6 +179,8 @@ def check(job: dict) -> bytes:
         # What only a type has is left out of every other result, which keeps the saved graph small.
         if checker.owner is not None:
             forward["depth"] = len(checker.types.chain(checker.owner))  # how many types its type extends, and one
+        if job["own"].get("inline"):
+            forward["inline"] = True
         more = {"entries": entries} if entries else {}
     except symbol_table.CheckError as error:
         return encode({"diagnostics": [lowering.located(error)]})

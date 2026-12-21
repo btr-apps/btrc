@@ -113,6 +113,8 @@ def resolve(language, feature: Feature, split, a) -> None:
     access = [name for name in ACCESS if feature.annotation(name) is not None]
     if len(access) > 1 or (access and not declares and "code" not in [each.takes for each in feature.parameters]):
         raise LanguageError(f"{where}: a feature has one of @exported and @private, for what its code declares")
+    if feature.annotation("inline") is not None and "code" not in [each.takes for each in feature.parameters]:
+        raise LanguageError(f"{where}: @inline goes on a feature that wraps a declaration")
     kinds = [(each.takes, each.kind, each.of) for each in feature.parameters]
     if temporary and (len(kinds) != 3 or kinds[0][::2] != ("Variable", kinds[1][1])
                       or kinds[2][:2] != ("value", feature.result)):
