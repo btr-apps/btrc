@@ -107,7 +107,7 @@ def resolve(language, feature: Feature, split, a) -> None:
             each.has("body") for each in feature.parameters)):
         raise LanguageError(f"{where}: a @native feature declares a function, and has no @body")
     access = [name for name in ACCESS if feature.annotation(name) is not None]
-    if len(access) > 1 or (access and "code" not in [each.takes for each in feature.parameters]):
+    if len(access) > 1 or (access and not declares and "code" not in [each.takes for each in feature.parameters]):
         raise LanguageError(f"{where}: a feature has one of @exported and @private, for what its code declares")
     kinds = [(each.takes, each.kind, each.of) for each in feature.parameters]
     if temporary and (len(kinds) != 3 or kinds[0][::2] != ("Variable", kinds[1][1])
@@ -121,6 +121,23 @@ def resolve(language, feature: Feature, split, a) -> None:
                             f"of its body")
     feature.error = error.texts() if error and shorthand else None  # an overload that is an error to use
     parse_pattern(feature, syntax, names, where)
+    contextual = feature.annotation("contextual")
+    if contextual is not None:
+        texts, literals = contextual.texts(), set(part_literals(feature.parts))
+        if len(texts) != len(contextual.values) or any(not t.isidentifier() or t not in literals for t in texts):
+            raise LanguageError(f"{where}: @contextual names identifier literals from the feature's pattern")
+        feature.contextual = frozenset(texts)
+    prop = feature.annotation("property")
+    if prop is not None:
+        if "Property" not in declares:
+            raise LanguageError(f"{where}: @property goes on a feature that declares a `Property`")
+        words = prop.words()
+        feature.property_storage, feature.property_private_set = "storage" in words, "privateSet" in words
+    for parameter in feature.parameters:
+        if parameter.has("property") and ("Property" not in declares or (
+                parameter.takes == "Number" and not parameter.has("virtual"))):
+            raise LanguageError(f"{where}: @property on a parameter goes on a `Property`-declaring feature's "
+                                f"`Variable` or `@virtual` `Number`")
     feature.loops = any(parameter.has("loop") for parameter in feature.parameters)
     feature.setter_for = str(setter.values[0]) if setter else None
     if setter and feature.kind != VALUE:
@@ -128,6 +145,7 @@ def resolve(language, feature: Feature, split, a) -> None:
     feature.unwritten = [index for index, parameter in enumerate(feature.parameters)
                          if parameter.has("self") or parameter.has("virtual") or parameter.has("count")
                          or parameter.has("given") or parameter.has("overload")
+                         or (parameter.has("property") and parameter.takes == "Variable")
                          or (parameter.has("extended") and not parameter.has("memberOf"))]
     feature.cast, feature.table = bool(implicit and "subtype" in implicit.words()), table is not None
     feature.inherits = any(parameter.has("extended") and not parameter.has("memberOf")
@@ -164,7 +182,7 @@ def resolve(language, feature: Feature, split, a) -> None:
         if used and not any(each.has("self") for each in feature.parameters):
             raise LanguageError(f"{where}: @{name} is for a function that is called on an object, so the "
                                 f"feature has a parameter for that object")
-        if used and name != "extended" and "Function" not in declares:
+        if used and name != "extended" and "Function" not in declares and "Property" not in declares:
             raise LanguageError(f"{where}: @{name} goes on a feature that declares a function")
     if feature.annotation("is") and "TypeName" not in declares:
         raise LanguageError(f"{where}: @is goes on a feature that declares a type")
@@ -248,7 +266,7 @@ def parse_pattern(feature: Feature, syntax, names: list[str], where: str) -> Non
     feature.repeats = {index for pos, part in enumerate(parts) for index in part_parameters(part)
                        if part[0] in (SEVERAL, REPEAT) or feature.optional(pos)}
     for parameter in (feature.parameters[index] for index in feature.repeats):
-        if parameter.has("declares") or parameter.takes in ("Variable", "Function", "Character"):
+        if parameter.has("declares") or parameter.takes in ("Variable", "Function", "Property", "Character"):
             raise LanguageError(f"{where}: '{parameter.name}' is one name, so its pattern has it once and not "
                                 f"in a part that a program can leave out")
     for index, parameter in enumerate(feature.parameters):

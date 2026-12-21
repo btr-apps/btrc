@@ -1,0 +1,215 @@
+"""Properties on classes and interfaces: computed, auto-properties, inheritance and optional reads.
+
+From the repository root:
+    nix develop -c python3 -B -m unittest discover -s tests
+"""
+
+import unittest
+
+from test_language import Case
+
+NOTE = (
+    "class Note {\n"
+    "\tpublic i64 value;\n\n"
+    "\tpublic Note(i64 value) {\n"
+    "\t\tself.value = value;\n"
+    "\t}\n\n"
+    "\t~Note() {\n"
+    "\t\tConsole.print(0 - self.value);\n"
+    "\t}\n"
+    "}\n\n"
+)
+
+
+class Properties(Case):
+    def test_computed_and_auto_properties_with_refcounting_and_optional_reads(self):
+        before = (
+            NOTE
+            + "class Track {\n"
+            "\tprivate i64 raw = 0;\n"
+            "\tprivate i64 hidden { get; set; } = 7;\n"
+            "\tpublic i64 plays { get; set; } = 0;\n"
+            "\tpublic i64 locked { get; private set; }\n"
+            "\tpublic Note item { get; set; }\n"
+            "\tpublic Note? extra { get; set; } = null;\n\n"
+            "\tpublic Track(i64 locked, Note item) {\n"
+            "\t\tself.locked = locked;\n"
+            "\t\tself.item = item;\n"
+            "\t}\n\n"
+            "\tpublic i64 doubled { get => self.plays * 2; }\n\n"
+            "\tpublic i64 level {\n"
+            "\t\tget { return self.raw; }\n"
+            "\t\tset {\n"
+            "\t\t\tif (value < 0) {\n"
+            "\t\t\t\tself.raw = 0;\n"
+            "\t\t\t\treturn;\n"
+            "\t\t\t}\n"
+            "\t\t\tself.raw = value;\n"
+            "\t\t}\n"
+            "\t}\n\n"
+            "\tpublic i64 clamped {\n"
+            "\t\tget => self.raw + 1;\n"
+            "\t\tset { self.raw = value; }\n"
+            "\t}\n\n"
+            "\tpublic string summary { get => f\"p={self.plays}\"; }\n\n"
+            "\tpublic void bump() {\n"
+            "\t\tself.locked += 1;\n"
+            "\t\tself.hidden += 3;\n"
+            "\t}\n\n"
+            "\tpublic i64 secretTotal() {\n"
+            "\t\treturn self.hidden;\n"
+            "\t}\n"
+            "}\n\n"
+            "class Holder<T> {\n"
+            "\tpublic T item { get; set; }\n"
+            "\tpublic T copy { get => self.item; }\n\n"
+            "\tpublic Holder(T item) {\n"
+            "\t\tself.item = item;\n"
+            "\t}\n"
+            "}\n\n"
+            "Track? maybeTrack(bool ok, Track t) {\n"
+            "\treturn ok ? t : null;\n"
+            "}\n\n"
+        )
+        self.prints(
+            ["0", "4", "8", "10", "11", "10", "0", "6", "7", "p=4", "10", "-10", "20",
+             "4", "-1", "99", "30", "1", "2", "-30", "-20"],
+            "Track t = Track(10, Note(10));",
+            "Console.print(t.plays);",
+            "t.plays = 3;",
+            "t.plays++;",
+            "Console.print(t.plays);",
+            "Console.print(t.doubled);",
+            "Console.print(t.locked);",
+            "t.bump();",
+            "Console.print(t.locked);",
+            "Console.print(t.secretTotal());",
+            "t.level = -5;",
+            "Console.print(t.level);",
+            "t.clamped = 6;",
+            "Console.print(t.level);",
+            "Console.print(t.clamped);",
+            "Console.print(t.summary);",
+            "Console.print(t.item.value);",
+            "t.item = t.item;",
+            "t.item = Note(20);",
+            "Console.print(t.item.value);",
+            "Track? present = maybeTrack(true, t);",
+            "Track? missing = maybeTrack(false, t);",
+            "Console.print(present.plays || -1);",
+            "Console.print(missing.plays || -1);",
+            "Holder<i64> hi = Holder<i64>(99);",
+            "Console.print(hi.copy);",
+            "Holder<Note> hn = Holder<Note>(Note(30));",
+            "Console.print(hn.copy.value);",
+            "i64 get = 1;",
+            "i64 set = 2;",
+            "Console.print(get);",
+            "Console.print(set);",
+            before=before, corpus="Gallery")
+
+    def test_override_abstract_and_interface_properties(self):
+        before = (
+            "interface INamed {\n"
+            "\ti64 score { get; set; }\n"
+            "\ti64 doubled { get; }\n"
+            "}\n\n"
+            "abstract class Base {\n"
+            "\tpublic abstract i64 weight { get; }\n"
+            "\tpublic abstract i64 meter { get; set; }\n"
+            "\tpublic i64 bonus { get => 10; }\n"
+            "}\n\n"
+            "class Child extends Base implements INamed {\n"
+            "\tprivate i64 w;\n"
+            "\tpublic i64 score { get; set; } = 0;\n"
+            "\tpublic override i64 meter { get; set; } = 5;\n\n"
+            "\tpublic Child(i64 w) {\n"
+            "\t\tself.w = w;\n"
+            "\t}\n\n"
+            "\tpublic override i64 weight { get => self.w; }\n"
+            "\tpublic override i64 bonus { get => 25; }\n"
+            "\tpublic i64 doubled { get => self.score * 2; }\n"
+            "}\n\n"
+            "class GrandChild extends Child {\n"
+            "\tpublic GrandChild(i64 w) {\n"
+            "\t\tsuper(w);\n"
+            "\t}\n\n"
+            "\tpublic override i64 meter {\n"
+            "\t\tget { return self.weight + 100; }\n"
+            "\t\tset { self.score = value; }\n"
+            "\t}\n"
+            "}\n\n"
+        )
+        self.prints(
+            ["7", "5", "12", "25", "9", "18", "103", "42"],
+            "Base b = Child(7);",
+            "Console.print(b.weight);",
+            "Console.print(b.meter);",
+            "b.meter += 7;",
+            "Console.print(b.meter);",
+            "Console.print(b.bonus);",
+            "INamed n = Child(1);",
+            "n.score = 9;",
+            "Console.print(n.score);",
+            "Console.print(n.doubled);",
+            "GrandChild g = GrandChild(3);",
+            "Base bg = g;",
+            "Console.print(bg.meter);",
+            "bg.meter = 42;",
+            "Console.print(g.score);",
+            before=before)
+
+    def test_property_misuses_report_real_names(self):
+        track = (
+            "class Track {\n"
+            "\tprivate i64 secret { get; set; } = 1;\n"
+            "\tpublic i64 plays { get; private set; } = 0;\n"
+            "\tpublic i64 fixed { get => 10; }\n"
+            "}\n\n"
+        )
+        for expected, before, line, corpus in (
+                ("Program.btrc:8:24: error E0115: 'secret' is private to 'Track'",
+                 track, "Console.print(Track().secret);", "Hello"),
+                ("Program.btrc:8:16: error E0115: 'plays' is private to 'Track'",
+                 track, "Track().plays = 5;", "Hello"),
+                ("Program.btrc:8:16: error E0108: 'fixed' has no setter, so it can't be assigned",
+                 track, "Track().fixed = 5;", "Hello"),
+                ("Program.btrc:3:19: error E0101: 'length' is a property of 'Vector', not a function",
+                 "", "Vector<i64> xs = [1, 2];\n\tConsole.print(xs.length());", "Gallery"),
+                ("Program.btrc:3:9: error E0116: the constructor must set 'plays'",
+                 "class A {\n\tpublic i64 plays { get; set; }\n\tpublic A() {}\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:5:17: error E0116: 'self' can't be used until the constructor sets 'plays'",
+                 "class A {\n\tpublic i64 plays { get; set; }\n\tpublic i64 x = 0;\n"
+                 "\tpublic A() {\n\t\tConsole.print(self.x);\n\t\tself.plays = 1;\n\t}\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:2:14: error E0103: 'bad' can't be void, which has no values",
+                 "class A {\n\tpublic void bad { get; set; }\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:2:13: error E0109: 'bad' returns i64, but it can reach its end without returning",
+                 "class A {\n\tpublic i64 bad { get { if (true) { return 1; } } }\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:2:43: error E0103: 'return' can't have a value here: this function returns nothing",
+                 "class A {\n\tpublic i64 bad { get { return 1; } set { return 1; } }\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:5:22: error E0128: 'x' must match 'x' of 'A': the same type and the same access",
+                 "class A {\n\tpublic i64 x { get => 1; }\n}\n"
+                 "class B extends A {\n\tpublic override i64 x { get { return 1; } set {} }\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:4:7: error E0130: 'A' needs code for 'x' of 'IX'",
+                 "interface IX {\n\ti64 x { get; set; }\n}\n"
+                 "class A implements IX {\n\tpublic i64 x { get => 1; }\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:3:13: error E0111: 'A.x' is already declared in Hello.Program",
+                 "class A {\n\tpublic i64 x { get; set; } = 0;\n\tpublic i64 x() { return 1; }\n}\n\n",
+                 "Console.print(true);", "Hello"),
+                ("Program.btrc:5:13: error E0127: 'x' is already a member of 'A'",
+                 "class A {\n\tpublic i64 x { get; set; } = 0;\n}\n"
+                 "class B extends A {\n\tpublic i64 x() { return 1; }\n}\n\n",
+                 "Console.print(true);", "Hello")):
+            with self.subTest(expected):
+                self.reports(expected, line, before=before, corpus=corpus)
+
+
+if __name__ == "__main__":
+    unittest.main()

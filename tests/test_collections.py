@@ -26,7 +26,7 @@ class Collections(Case):
         before = (
             "i64 total(Vector<i64> xs) {\n"
             "\ti64 sum = 0;\n"
-            "\tfor (i64 i = 0; i < xs.length(); i += 1) {\n"
+            "\tfor (i64 i = 0; i < xs.length; i += 1) {\n"
             "\t\tsum += xs.get(i);\n"
             "\t}\n"
             "\treturn sum;\n"
@@ -38,12 +38,12 @@ class Collections(Case):
         self.prints(
             ["2", "kick", "snare", "6", "0", "30", "3", "true", "false", "10", "3", "2"],
             'var names = ["kick", "snare"];',
-            "Console.print(names.length());",
+            "Console.print(names.length);",
             "Console.print(names.get(0));",
             "Console.print(names.get(1));",
             "Vector<i64> numbers = [1, 2, 3];",
             "Console.print(total(numbers));",
-            "Console.print(empty().length());",
+            "Console.print(empty().length);",
             "Console.print(total([10, 20]));",
             "var widened = [i32(1), i64(2)];",
             "Console.print(total(widened));",
@@ -53,9 +53,9 @@ class Collections(Case):
             "Vector<Vector<i64>> grid = [[1, 2], [3, 4]];",
             "Console.print(total(grid.get(0)) + total(grid.get(1)));",
             "Vector<i64>? optional = [1, 2, 3];",
-            "Console.print(optional?.length() || 0);",
+            "Console.print(optional.length);",
             "numbers = [100, 200];",
-            "Console.print(numbers.length());",
+            "Console.print(numbers.length);",
             before=before, corpus="Gallery")
 
     def test_vector_literals_stay_expressions_under_short_circuit_and_release_objects(self):
@@ -95,9 +95,7 @@ class Collections(Case):
             "\t\tself.start = start;\n"
             "\t\tself.count = count;\n"
             "\t}\n\n"
-            "\tpublic i64 length() {\n"
-            "\t\treturn self.count;\n"
-            "\t}\n\n"
+            "\tpublic i64 length { get => self.count; }\n\n"
             "\tpublic i64 get(i64 index) {\n"
             "\t\treturn self.start + index;\n"
             "\t}\n"
@@ -198,12 +196,12 @@ class Collections(Case):
         self.prints(
             ["2", "kick: 3", "snare: 1", "0", "3", "size=1", "2", "b: 1", "10", "-1", "-1", "-2", "-3"],
             'Map<string, i64> plays = {"kick": 3, "snare": 1};',
-            "Console.print(plays.length());",
+            "Console.print(plays.length);",
             "for name, count in plays {",
             '\tConsole.print(f"{name}: {count}");',
             "}",
             "Map<string, i64> empty = {};",
-            "Console.print(empty.length());",
+            "Console.print(empty.length);",
             'var widened = {"a": i32(1), "b": i64(2)};',
             "i64 total = 0;",
             "for key, value in widened {",
@@ -211,7 +209,7 @@ class Collections(Case):
             "}",
             "Console.print(total);",
             # A map literal inside an f-string's braces nests braces properly.
-            'Console.print(f"size={ {"x": i64(1)}.length() }");',
+            'Console.print(f"size={ {"x": i64(1)}.length }");',
             # Reference-counted values and short-circuiting release cleanly.
             'var notes = {"one": Note(1), "two": Note(2), "three": Note(3)};',
             "Console.print(findByName(notes));",

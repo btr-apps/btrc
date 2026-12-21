@@ -16,13 +16,11 @@ public class StringBuilder {
 	}
 
 	/// How many bytes have been appended so far.
-	public i64 length() {
-		return self.storage.count;
-	}
+	public i64 length { get => self.storage.count; }
 
 	/// Appends `text`.
 	public void append(string text) {
-		i64 added = text.length();
+		i64 added = text.length;
 		if (added == 0) {
 			return;
 		}

@@ -102,6 +102,42 @@ class LanguageFilesMore(Case):
             with self.subTest(expected):
                 self.refused(expected, added)
 
+    def test_contextual_and_property_can_declare_a_new_property_form_in_btrd(self):
+        added = (
+            '\n@shorthand("type name reads value;") @contextual("reads")\n'
+            'Member readProp<O : object, T>(@self O self, Type<T> type, @declares Property<T> name, @body T value,\n'
+            '\t@virtual Number place) {\n'
+            '\ttype name { get { return value; } }\n'
+            '}\n'
+        )
+        before = (
+            "class Box {\n"
+            "\tpublic i64 x;\n"
+            "\tpublic Box(i64 x) { self.x = x; }\n"
+            "\tpublic i64 doubled reads self.x * 2;\n"
+            "}\n\n"
+        )
+        self.prints(
+            ["14", "5"],
+            "i64 reads = 5;",
+            "Console.print(Box(7).doubled);",
+            "Console.print(reads);",
+            language=added, before=before)
+
+    def test_contextual_and_property_misuses_are_reported(self):
+        for expected, added in (
+                (f"btrc.btrd:{ADDED}: 'bad': @contextual names identifier literals from the feature's pattern",
+                 '\n@core("bad x") @contextual("missing")\ni64 bad(i64 x);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @contextual names identifier literals from the feature's pattern",
+                 '\n@core("bad + x") @contextual("+")\ni64 bad(i64 x);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @property goes on a feature that declares a `Property`",
+                 '\n@core("bad x") @property(storage)\ni64 bad(i64 x);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': @property on a parameter goes on a `Property`-declaring feature's "
+                 "`Variable` or `@virtual` `Number`",
+                 '\n@core("bad x")\ni64 bad(@property Number x);\n')):
+            with self.subTest(expected):
+                self.refused(expected, added)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -79,7 +79,8 @@ def named(types: list) -> set[str]:
 
 def members(shape: dict) -> set[str]:
     """The types that a type's members name, and the types that it inherits from."""
-    found = [shape["extends"], *shape["implements"], *(field[0] for field in shape["fields"].values())]
+    found = [shape["extends"], *shape["implements"], *(field[0] for field in shape["fields"].values()),
+             *(prop["result"] for prop in shape.get("properties", {}).values())]
     for overloads in [shape["constructors"], *shape["functions"].values()]:
         for each in overloads:
             found += [*each["parameters"], each["result"]]
@@ -212,11 +213,28 @@ class Stages(Run):
                 variables[interface["name"]] = {"access": each["access"], "type": interface["result"]}
                 continue
             if interface["kind"] == "TypeName":
+                props = {prop["name"]: {
+                    "name": f"{interface['name']}.{prop['name']}", "decl": interface["name"], "n": 0,
+                    "result": prop["type"], "access": prop["access"], "set_access": prop["set_access"],
+                    "setter": prop["setter"], "storage": True, "uninitialized": prop["uninitialized"],
+                    "generics": interface["generics"], "virtual": prop["virtual"] and prop["access"] != "private",
+                    "set_virtual": prop["virtual"] and prop["setter"] and prop["set_access"] != "private",
+                    "overrides": prop["overrides"], "abstract": False} for prop in interface["properties"]}
                 types[interface["name"]] = {
-                    "access": each["access"], "functions": {}, "extends": interface.get("extends"),
+                    "access": each["access"], "functions": {}, "properties": props, "extends": interface.get("extends"),
                     "implements": interface.get("implements", []), "abstract": interface.get("abstract", False),
                     **{name: interface[name] for name in ("fields", "categories", "reference_counted", "feature",
                                                           "generics")}}
+                continue
+            if interface["kind"] == "Property" and owner in types:
+                acc, set_acc = each["access"], interface.get("set_access", each["access"])
+                has_set, virt = bool(interface.get("setter")), bool(interface.get("virtual"))
+                types[owner]["properties"][interface["name"]] = {
+                    "name": each["label"], "decl": each["label"], "n": each["n"], "result": interface["result"],
+                    "access": acc, "set_access": set_acc, "setter": has_set, "storage": False, "uninitialized": False,
+                    "generics": interface["generics"], "virtual": virt and acc != "private",
+                    "set_virtual": virt and has_set and set_acc != "private",
+                    "overrides": bool(interface.get("overrides")), "abstract": not interface.get("body")}
                 continue
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
                          **{name: interface[name] for name in ("parameters", "result", "object", "generics")}}
@@ -294,6 +312,10 @@ class Stages(Run):
                          "generics": {generic[name]: category for name, category in type["generics"]},
                          "fields": {name: [full(visible, written, generic), access, uninitialized]
                                     for name, written, access, uninitialized in type["fields"]},
+                         "properties": {name: {
+                             **prop, "module": module, "result": full(visible, prop["result"], generic),
+                             "generics": {generic[g]: c for g, c in prop["generics"]}}
+                             for name, prop in type["properties"].items()},
                          "functions": {name: [qualified(module, visible, each) for each in signatures]
                                        for name, signatures in type["functions"].items()}}
 
@@ -381,7 +403,7 @@ class Stages(Run):
             arity = (len(declaration["declares"]["parameters"])
                      if declaration["owner"] and name in self.language.operators else None)
             slot = (declaration["label"], arity)
-            if name is not None and slot in seen:
+            if name is not None and (slot in seen or (declaration["n"] and arity is None)):
                 again = f"'{declaration['label']}' is already declared in {module}"
             elif not declaration["owner"] and name in scope["inside"]:
                 again = f"'{name}' is already declared: {module}.{name} is a module"

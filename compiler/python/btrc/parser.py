@@ -40,7 +40,7 @@ NODE, LEAF, MANY, PARAMETER, MEMBER = range(5)
 # and (GROUP_EACH, steps, separator) any number of a repeating group of literals and parameters,
 # and (FUNCTION_NAME,) either a declared operator name or a plain function name.
 CODE, WORD, PATH, EACH, OPTIONAL, GROUP_EACH, FUNCTION_NAME = range(7)
-WORDS = {"Variable": NAME, "Function": NAME, "TypeName": NAME, "Field": NAME, "OfType": NAME,
+WORDS = {"Variable": NAME, "Function": NAME, "TypeName": NAME, "Field": NAME, "Property": NAME, "OfType": NAME,
          "Number": NUMBER, "Character": CHARACTER, "String": STRING}
 EXPECTED = {NAME: "a name", NUMBER: "a number", CHARACTER: "a character", STRING: "a string"}
 

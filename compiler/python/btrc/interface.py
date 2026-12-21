@@ -1,0 +1,271 @@
+"""Declaration interfaces and mentions: the parse-time passes over a file's syntax trees.
+
+Three passes over a file's trees need no type check and no other file, so the parse job runs them:
+which members of a type are checked by themselves, each declaration's interface, and the names it
+uses from other declarations.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from .loader import ACCESS, TYPE, TYPE_NAME, Language
+from .parser import LEAF, MANY, MEMBER, NODE
+
+
+def children(language: Language, node: list) -> list[tuple]:
+    """A node's children, each with the parameter it was written for. Overloads differ only in the
+    types of their parameters and in the parts they leave out, and the first overload of the node's
+    pattern is the one that the children are for."""
+    feature = language.grammar.patterns[node[1]][0]
+    return [(feature.parameters[index], child) for index, child in zip(feature.order, node[4])]
+
+
+def nodes(child: list) -> list:
+    return child[1] if child[0] == MANY else [child]
+
+
+def written(language: Language, node: list, leaf: Callable = lambda child, context: child[2], context=None) -> str:
+    """The type that type code writes. The result of each feature of that kind says which type it
+    writes, from the types that its own parameters write. `leaf` gives the type of a name: the
+    name itself, unless the caller knows better."""
+    if node[0] == MANY:  # each of several, as the arguments of a generic type are written
+        return ",".join(written(language, each, leaf, context) for each in node[1])
+    if node[0] != NODE:
+        return leaf(node, context)
+    feature = language.grammar.patterns[node[1]][0]
+    found = {feature.parameters[index].of: written(language, child, leaf, context)
+             for index, child in zip(feature.order, node[4])}
+    return found.get(feature.of) or language.flat(
+        TYPE_NAME.sub(lambda name: found.get(name.group(), name.group()), feature.of))
+
+
+def by_itself(language: Language, node: list) -> list | None:
+    """The node with a @body, or with a new function or non-storage property, that this node is or
+    wraps: a member of a type that is checked by itself."""
+    feature = language.grammar.patterns[node[1]][0]
+    for parameter, child in children(language, node):
+        if parameter.has("body") or (parameter.has("declares") and (
+                parameter.kind == "Function" or (parameter.kind == "Property" and not feature.property_storage))):
+            return node
+    for parameter, child in children(language, node):
+        for each in nodes(child):
+            found = each[0] == NODE and by_itself(language, each)
+            if found:
+                return found
+    return None
+
+
+def members(language: Language, node: list, owner: str | None, found: list) -> None:
+    """Moves the members that have a @body or declare a function out of a type's declaration, so
+    each is checked by itself, and leaves a MEMBER node where each was. `found` gets each one with
+    that node, which the parse completes with the member's label and number."""
+    parameters = children(language, node)
+    declared = (child[2] for parameter, child in parameters
+                if parameter.has("declares") and parameter.kind == "TypeName")
+    owner = next(declared, owner)
+    for position, (parameter, child) in enumerate(parameters):
+        if parameter.has("body"):
+            continue
+        inside = child[1] if child[0] == MANY else node[4]
+        for index in range(len(inside)) if child[0] == MANY else [position]:
+            each = inside[index]
+            member = owner is not None and each[0] == NODE and by_itself(language, each)
+            if member:
+                inside[index] = [MEMBER, member[1], each[2]]
+                found.append((each, inside[index]))
+            elif each[0] == NODE:
+                members(language, each, owner, found)
+
+
+def blank(language: Language, annotation: str, names: int = 0) -> dict[str, list]:
+    """By kind of code: the tree of a feature that has this annotation, written with nothing in
+    the parts of its pattern that repeat, and None for each of the `names` that it declares. Only
+    a feature whose pattern has nothing else can be written so."""
+    found: dict[str, list] = {}
+    for pattern, overloads in enumerate(language.grammar.patterns):
+        feature = overloads[0]
+        named = [index for index in feature.order if index not in feature.repeats]
+        if feature.annotation(annotation) is not None and len(named) == names and all(
+                feature.parameters[index].has("declares") for index in named):
+            found.setdefault(feature.kind, [NODE, pattern, 0, 0, [
+                [MANY, []] if index in feature.repeats else None for index in feature.order]])
+    return found
+
+
+def renumber(node: list, number: Callable[[int], int]) -> list:
+    """Maps every token number in a tree through `number`, and gives the tree back."""
+    if node[0] == NODE:
+        node[2], node[3] = number(node[2]), number(node[3])
+    position = 1 if node[0] == LEAF else 2
+    for each in node[4] if node[0] == NODE else node[1] if node[0] == MANY else []:
+        renumber(each, number)
+    if node[0] not in (NODE, MANY):
+        node[position] = number(node[position])
+    return node
+
+
+def interface(language: Language, node: list, found: dict, access: str = "") -> dict:
+    """A declaration's interface, which is all that other declarations see of it: the function or
+    type it declares, the types of its parameters, its result and its fields as written, and the
+    token of its name. Nothing in a @body is read. `access` is who can use what the node
+    declares: the annotation of the feature around it that says so, or "" for its package."""
+    feature = language.grammar.patterns[node[1]][0]
+    said = next((name for name in ACCESS if feature.annotation(name) is not None), "")
+    if said and access:
+        found["errors"].append([node[2], f"a declaration says once who can use it, and '{feature.label}' says it "
+                                         f"again"])
+    access = said or access
+    parameters = children(language, node)
+    types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
+    if any(parameter.has("body") or parameter.has("declares") for parameter in feature.parameters):
+        found.update(label=found["label"] or feature.label,
+                     entry=found["entry"] or feature.annotation("entry") is not None)
+    found["object"] = found["object"] or any(parameter.has("self") for parameter in feature.parameters)
+    # What few declarations are is left out of the others, so that what a build saves of each stays small.
+    found.update({name: True for name in ("constructor", "abstract", "overrides") if feature.annotation(name)})
+    found.update({name: True for name in ("virtual", "body") if any(each.has(name) for each in feature.parameters)})
+    if feature.annotation("native") is not None:  # the target's template names the function's parameters
+        found["names"] = []
+    for parameter, child in parameters:
+        if parameter.has("body"):
+            continue
+        category = [nodes(each) for other, each in parameters if other.kind == "OfType" and other.of == parameter.of]
+        if parameter.has("declares") and parameter.kind == "TypeName" and category:
+            found["generics"].append([child[2], category[0][0][2] if category[0] else None, child[1]])
+        elif parameter.has("declares") and (parameter.kind in ("Function", "TypeName") or feature.kind == language.top):
+            found.update(name=child[2], token=child[1], kind=parameter.kind, access=access, feature=feature.name,
+                         result=types.get(parameter.of, parameter.of),
+                         categories=[feature.generics.get(parameter.of), *feature.categories],
+                         reference_counted=feature.annotation("referenceCounted") is not None,
+                         constructed=language.constructed in [each.kind for each in feature.parameters])
+            access = "" if parameter.kind == "TypeName" else access  # each member of a type says who can use it
+        elif parameter.has("declares") and parameter.kind == "Field":
+            uninitialized = not any(each.takes == "value" for each in feature.parameters)
+            found["fields"].append([child[2], types.get(parameter.of, parameter.of), access, uninitialized, child[1]])
+        elif parameter.has("declares") and parameter.kind == "Property":
+            has_set = (feature.property_storage or feature.property_private_set
+                       or any(each.has("property") for each in feature.parameters)
+                       or sum(1 for each in feature.parameters if each.has("body")) > 1)
+            set_access = "private" if feature.property_private_set else access
+            if feature.property_storage:
+                uninitialized = not any(each.takes == "value" and not each.has("self") for each in feature.parameters)
+                found["properties"].append({
+                    "name": child[2], "type": types.get(parameter.of, parameter.of), "access": access,
+                    "set_access": set_access, "setter": has_set, "storage": True, "uninitialized": uninitialized,
+                    "virtual": any(each.has("virtual") for each in feature.parameters),
+                    "overrides": feature.annotation("overrides") is not None, "token": child[1]})
+            else:
+                found.update(name=child[2], token=child[1], kind="Property", access=access, feature=feature.name,
+                             result=types.get(parameter.of, parameter.of), setter=has_set, set_access=set_access,
+                             categories=[feature.generics.get(parameter.of), *feature.categories],
+                             reference_counted=False, constructed=False)
+        elif parameter.has("declares"):
+            found["parameters"].append(types.get(parameter.of, parameter.of))
+            found.get("names", []).append(child[2])
+        elif parameter.has("extends") and types[parameter.of]:
+            found["extends"] = types[parameter.of]
+        elif parameter.has("implements") and types[parameter.of]:
+            found.setdefault("implements", []).append(types[parameter.of])
+        for each in nodes(child):
+            if each[0] == NODE:
+                interface(language, each, found, access)
+    if said and feature.kind == language.top and found["name"] is None:
+        found["errors"].append([node[2], f"'{feature.label}' is for a declaration with a name, which other code "
+                                         f"can use"])
+    if feature.annotation("abstract") is not None and found.get("kind") != "TypeName":
+        found["errors"].append([node[2], f"'{feature.label}' is for the declaration of a type"])
+    return found
+
+
+def mentioned(language: Language) -> list[list[tuple]]:
+    """For each pattern: the children that are the name of a function, a type or a module that the
+    pattern uses without declaring it, each as its position, which of those it names, and for a
+    module that is @inside another the position of that one. A name that any overload reads as a
+    type is looked up as a type. So is a name read as a variable, so that a type's name used as a
+    variable gets its own error message."""
+    found = []
+    for overloads, orders in zip(language.grammar.patterns, language.grammar.orders):
+        names = set()
+        for feature, (order, _) in zip(overloads, orders):
+            inside = {parameter.name: str(parameter.annotation("inside").values[0])
+                      for parameter in feature.parameters if parameter.has("inside")}
+            places = {feature.parameters[index].name: position for position, index in enumerate(order)
+                      if index is not None}
+            for name, position in places.items():
+                parameter = feature.parameters[order[position]]
+                used = not parameter.has("declares") and not parameter.has("memberOf")
+                if parameter.kind == "Module" and name not in inside.values():
+                    names.add((position, parameter.kind, places.get(inside.get(name), -1)))
+                elif used and parameter.kind in ("Function", "TypeName", "Variable"):
+                    names.add((position, "TypeName" if parameter.kind == "Variable" else parameter.kind, -1))
+        found.append(sorted(names))
+    return found
+
+
+def body_prelude(language: Language, node, names: set[str], patterns: set[int]) -> None:
+    """Collects @prelude type names and pattern numbers referenced inside a shorthand's body."""
+    if node is None:
+        return
+    if node[0] == LEAF and node[2] in language.prelude:
+        names.add(language.prelude[node[2]])
+    elif node[0] == MANY:
+        for each in node[1]:
+            body_prelude(language, each, names, patterns)
+    elif node[0] == NODE:
+        patterns.add(node[1])
+        for child in node[4]:
+            body_prelude(language, child, names, patterns)
+
+
+def prelude_uses(language: Language) -> list[tuple[str, ...]]:
+    """For each feature: the @prelude types it requires. For each pattern: the @prelude types any
+    of its overloads or their shorthand bodies may use."""
+    known = set(language.prelude.values())
+    required, possible, refs = {}, {}, {}
+    for feature in language.features:
+        direct = {name for each in [feature.result, *(p.kind for p in feature.parameters),
+                                    *(p.of for p in feature.parameters if p.of)]
+                  if each for name in TYPE_NAME.findall(each) if name in known}
+        patterns: set[int] = set()
+        if feature.tree is not None:
+            body_prelude(language, feature.tree, direct, patterns)
+        for step in feature.steps or []:
+            for each in step[1:]:
+                if isinstance(each, list):
+                    body_prelude(language, each, direct, patterns)
+        required[feature.name], possible[feature.name], refs[feature.name] = set(direct), set(direct), patterns
+    changed = True
+    while changed:
+        changed = False
+        for feature in language.features:
+            for pattern in refs[feature.name]:
+                overloads = language.grammar.patterns[pattern]
+                must = set.intersection(*(required[each.name] for each in overloads))
+                may = set().union(*(possible[each.name] for each in overloads))
+                if not must <= required[feature.name] or not may <= possible[feature.name]:
+                    required[feature.name] |= must
+                    possible[feature.name] |= may
+                    changed = True
+    for feature in language.features:
+        feature.prelude = tuple(sorted(required[feature.name]))
+    return [tuple(sorted({name for feature in overloads for name in possible[feature.name]}))
+            for overloads in language.grammar.patterns]
+
+
+def mentions(language: Language, node: list, found: dict[str, set], modules: list[list]) -> None:
+    """The functions and types a declaration uses without declaring them, and the modules it names,
+    with their tokens."""
+    if language.pattern_prelude[node[1]]:
+        found.setdefault("Prelude", set()).update(language.pattern_prelude[node[1]])
+    for position, kind, outer in language.mentioned[node[1]]:
+        prefix = "" if outer < 0 else f"{node[4][outer][2]}."
+        for each in nodes(node[4][position]):
+            if each[0] == LEAF and kind != "Module":
+                found[kind].add(each[2])
+            elif each[0] == LEAF and [prefix + each[2], each[1]] not in modules:
+                modules.append([prefix + each[2], each[1]])
+    for child in node[4]:
+        for each in nodes(child):
+            if each[0] == NODE:
+                mentions(language, each, found, modules)

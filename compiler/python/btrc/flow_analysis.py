@@ -15,12 +15,13 @@ after it.
 
 from __future__ import annotations
 
-from .inference import Core, Inference
+from .inference import Core
+from .members import Members
 from .parser import LEAF, MANY, NODE, PARAMETER
 from .symbol_table import CheckError, Expansion, Local, Word
 
 
-class Flow(Inference):
+class Flow(Members):
     """The part of the type checker that follows what tests tell. types.py has the rest."""
     narrowed: frozenset = frozenset()  # the variables that are narrowed where the checker is
     unwraps = False  # whether the declaration has read a narrowed variable so far

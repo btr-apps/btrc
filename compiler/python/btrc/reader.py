@@ -87,6 +87,9 @@ class Feature:
         self.overload_category: str | None = None  # category added to types declaring this operator for themselves
         self.derived = False  # whether this @shorthand is a derived @overload that yields to direct overloads
         self.setter_for: str | None = None  # the @assignable core feature whose assignments redirect here
+        self.contextual: frozenset[str] = frozenset()  # identifier literals that stay free as program names
+        self.property_storage = False  # whether this property feature has a backing field in its type
+        self.property_private_set = False  # whether this property feature's setter is private to its type
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.condition: int | None = None  # where in the pattern's order the expression is that @where and @unless name
         # What a core feature assigns: each parameter that is a place, with the one for the value it keeps there.

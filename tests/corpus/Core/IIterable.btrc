@@ -1,9 +1,9 @@
 //! IIterable: what `for ... in` iterates over.
 
-/// A sequence of values of type T, indexed from 0 up to `length()`.
+/// A sequence of values of type T, indexed from 0 up to `length`.
 public interface IIterable<T> {
 	/// How many values there are.
-	i64 length();
+	i64 length { get; }
 
 	/// The value at an index.
 	T get(i64 index);

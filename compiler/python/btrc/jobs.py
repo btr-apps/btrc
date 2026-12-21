@@ -9,11 +9,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import code_generator, loader, lowering, rules, symbol_table, templates
+from . import code_generator, interface as declarations, loader, lowering, rules, symbol_table, templates
+from .interface import renumber
 from .lexer import NAME, LexError, lex, location
 from .parser import LEAF, Grammar, ParseError, Parser
 from .store import key
-from .symbol_table import renumber
 from .types import Checker
 
 _languages: dict[tuple[str, str], loader.Language] = {}
@@ -30,14 +30,14 @@ def language(job: dict) -> loader.Language:
         loaded.target = templates.load(loaded)
         # A type that declares no constructor gets one with no parameters and an empty body, if its
         # declaration takes the kind of code that a constructor is.
-        constructors = symbol_table.blank(loaded, "constructor", 1)
+        constructors = declarations.blank(loaded, "constructor", 1)
         loaded.constructed, loaded.default_constructor = next(iter(constructors.items()), (None, None))
-        loaded.defaults = symbol_table.blank(loaded, "default")  # by kind of code: what a program can leave out
+        loaded.defaults = declarations.blank(loaded, "default")  # by kind of code: what a program can leave out
         for feature in loaded.features:
             feature.defaulted = [index for index, parameter in enumerate(feature.parameters)
                                  if parameter.kind in loaded.defaults]
-        loaded.mentioned = symbol_table.mentioned(loaded)
-        loaded.pattern_prelude = symbol_table.prelude_uses(loaded)
+        loaded.mentioned = declarations.mentioned(loaded)
+        loaded.pattern_prelude = declarations.prelude_uses(loaded)
         loader.bind_overloads(loaded)
         _languages[known] = loaded
     return _languages[known]
@@ -71,7 +71,7 @@ def parse(job: dict) -> bytes:
     file = Declarations(loaded, source, tokens, diagnostics)
     for base, whole in found:
         members: list = []
-        symbol_table.members(loaded, whole, None, members)
+        declarations.members(loaded, whole, None, members)
         # A type's declaration without its members has its tokens numbered as if the members
         # weren't there, so its tree stays the same when a member's body changes.
         own = sorted(numbers(whole, set())) if members else None
@@ -109,14 +109,14 @@ class Declarations:
         loaded, starts = self.loaded, self.tokens.starts
         word, generics = (outer["declares"]["name"], [*outer["declares"]["generics"]]) if outer else (None, [])
         owner = f"{word}<{','.join(each for each, _ in generics)}>" if generics else word
-        empty = {"name": None, "label": "", "entry": False, "parameters": [], "fields": [], "object": False,
-                 "access": "", "generics": [], "errors": []}
-        interface = symbol_table.interface(loaded, tree, empty, "exported" if implicit else "")
+        empty = {"name": None, "label": "", "entry": False, "parameters": [], "fields": [], "properties": [],
+                 "object": False, "access": "", "generics": [], "errors": []}
+        interface = declarations.interface(loaded, tree, empty, "exported" if implicit else "")
         for token, message in interface.pop("errors"):
             where = location(self.source, starts[first + (table[token] if table else token)])
             self.diagnostics.append([*where, "E0122", message])
-        names, modules, fields = {"Function": set(), "TypeName": set()}, [], []
-        symbol_table.mentions(loaded, tree, names, modules)
+        names, modules, fields, props = {"Function": set(), "TypeName": set()}, [], [], []
+        declarations.mentions(loaded, tree, names, modules)
         self.imports += [[module, *location(self.source, starts[first + token])] for module, token in modules]
         label = ".".join(filter(None, [word, interface["name"] or interface["label"]
                                        or loaded.grammar.patterns[tree[1]][0].label]))
@@ -129,12 +129,19 @@ class Declarations:
                 fields.append([name, type, access, uninitialized])
             else:  # a field's second declaration is an error, and the name still refers to the first
                 self.again(name, interface["name"], first + (table[token] if table else token))
+        for prop in interface["properties"]:
+            member, token = f"{interface['name']}.{prop['name']}", prop.pop("token")
+            self.counts[member] = self.counts.get(member, 0) + 1
+            if self.counts[member] == 1:
+                props.append(prop)
+            else:
+                self.again(prop["name"], interface["name"], first + (table[token] if table else token))
         for name, category, token in interface["generics"]:  # and so is a type parameter's
             if all(name != known for known, _ in generics):
                 generics.append([name, category])
             else:
                 self.again(name, label, first + (table[token] if table else token))
-        interface["fields"], interface["generics"] = fields, generics
+        interface["fields"], interface["properties"], interface["generics"] = fields, props, generics
         self.counts[label] = self.counts.get(label, 0) + 1
         mentions = {kind: sorted(found) for kind, found in names.items()}
         self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": tree, "declares": interface,

@@ -910,7 +910,7 @@ class LanguageFiles(Case):
                     "\tlist.push(value)\n}\n"
                     '\n@shorthand("gather { steps ... }")\nVector<i64> gatherSteps(Step steps) {\n'
                     "\tvar list = Vector<i64>(0);\n\tsteps;\n\treturn list;\n}\n")
-        self.prints(["3", "20"], "var xs = gather { put 10 put 20 put 30 };", "Console.print(xs.length());",
+        self.prints(["3", "20"], "var xs = gather { put 10 put 20 put 30 };", "Console.print(xs.length);",
                     "Console.print(xs.get(1));", language=language, corpus="Gallery")
         # Misuses of @lowers and @given are refused.
         self.refused("btrc: @lowers on 'Step' names another kind of code", "\n@lowers(Missing)\nkind Step;\n")

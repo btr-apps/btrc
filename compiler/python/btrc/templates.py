@@ -115,7 +115,8 @@ class Emit:
         # What a use of the feature needs in the sections of its file, like a helper function. A feature
         # that declares a function or a type puts its own forward declarations there instead, and one that a
         # virtual table is written from the lines for a function that the program doesn't use.
-        declares = any(each.has("declares") and each.takes in ("Function", "TypeName") for each in feature.parameters)
+        declares = any(each.has("declares") and each.takes in ("Function", "TypeName", "Property")
+                       for each in feature.parameters)
         self.needs = [] if declares or feature.table else [
             (name, self.named[name]) for name in target.sections if name in self.named]
 
@@ -284,7 +285,7 @@ class Target:
                 precedence = max(precedence, self.unary_precedence)
         return precedence, operator
 
-    def symbol(self, module: str, name: str, types: list[str] | tuple = (), n: int = 0) -> str:
+    def symbol(self, module: str, name: str, types: list[str] | tuple = (), n: int = 0, suffix: str = "") -> str:
         """The name in the target of a function or a type: its module's parts and its own, joined
         by the separator. Non-identifier operator names are hex-encoded with a trailing underscore
         so they never collide with program identifiers."""
@@ -292,7 +293,10 @@ class Target:
                  for part in [*module.split("."), *name.split(".")]]
         if n:
             parts.append(f"{n}_")
-        return self.separator.join(parts + [str(len(types)), *map(self.identifier, types)] if types else parts)
+        tail = [str(len(types)), *map(self.identifier, types)] if types else []
+        if suffix:
+            tail.append(suffix)
+        return self.separator.join(parts + tail)
 
     def identifier(self, type: str) -> str:
         """A type as part of a name in the target: its own parts, how many type arguments it has,

@@ -195,10 +195,11 @@ helper abstract;
 // it after the parent's constructor. `embedded`, `finalizes` and `drops` are what a class that
 // extends this one writes for it, and `id` is what tells the class from every other type.
 
-@emit("void {name}__finalize__(void *finalized) {{\n\t{members.ending:\n}\n\t{parent.finalizes:\n}\n}}\n\nvoid {name}__drop__(void *dropped) {{\n\t{name} *object = dropped;\n\t{members.last:\n}\n\t{parent.drops:\n}\n}}\n\nstatic const {helper.inherited} {name}__inherits__[] = {{\n\t{members.inherited:\n}\n}};\n\nconst {helper.slot} {name}__class__[] = {{\n\t{{ .function = (void (*)(void)){name}__finalize__ }},\n\t{{ .function = (void (*)(void)){name}__drop__ }},\n\t{{ .data = {name}__inherits__ }},\n\t{members.slot:\n}\n}};\n\nvoid {name}__start__({name} *made) {{\n\t(({helper.object} *)made)->class__ = {name}__class__;\n\t{members.start:\n}\n}}\n\n{name} *{name}__new__(void) {{\n\t{name} *made = calloc(1, sizeof({name}));\n\tif (made == NULL) {{\n\t\tabort();\n\t}}\n\t(({helper.object} *)made)->references__ = 1;\n\treturn made;\n}}\n\n{name} *{name}__retain__({name} *object) {{\n\tif (object != NULL) {{\n\t\t(({helper.object} *)object)->references__ = (({helper.object} *)object)->references__ + 1;\n\t}}\n\treturn object;\n}}\n\nvoid {name}__release__({name} *object) {{\n\t{helper.release}(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{helper.release}(old);\n\treturn object;\n}}",
+@emit("void {name}__finalize__(void *finalized) {{\n\t{members.ending:\n}\n\t{parent.finalizes:\n}\n}}\n\nvoid {name}__drop__(void *dropped) {{\n\t{name} *object = dropped;\n\t{members.last:\n}\n\t{parent.drops:\n}\n}}\n\nstatic const {helper.inherited} {name}__inherits__[] = {{\n\t{members.inherited:\n}\n}};\n\nconst {helper.slot} {name}__class__[] = {{\n\t{{ .function = (void (*)(void)){name}__finalize__ }},\n\t{{ .function = (void (*)(void)){name}__drop__ }},\n\t{{ .data = {name}__inherits__ }},\n\t{members.slot:\n}\n}};\n\nvoid {name}__start__({name} *made) {{\n\t(({helper.object} *)made)->class__ = {name}__class__;\n\t{members.start:\n}\n}}\n\n{name} *{name}__new__(void) {{\n\t{name} *made = calloc(1, sizeof({name}));\n\tif (made == NULL) {{\n\t\tabort();\n\t}}\n\t(({helper.object} *)made)->references__ = 1;\n\treturn made;\n}}\n\n{name} *{name}__retain__({name} *object) {{\n\tif (object != NULL) {{\n\t\t(({helper.object} *)object)->references__ = (({helper.object} *)object)->references__ + 1;\n\t}}\n\treturn object;\n}}\n\nvoid {name}__release__({name} *object) {{\n\t{helper.release}(object);\n}}\n\n{name} *{name}__store__({name} **target, {name} *object) {{\n\t{name} *old = *target;\n\t*target = object;\n\t{helper.release}(old);\n\treturn object;\n}}\n\n{members.memberCode:\n}",
 	types = "typedef struct {name} {name};",
 	layouts = "struct {name} {{\n\tunion {{\n\t\t{helper.object} object__;\n\t\t{parent.embedded:\n}\n\t}};\n\t{members:\n}\n}};",
-	declarations = "extern const {helper.slot} {name}__class__[];\nvoid {name}__finalize__(void *finalized);\nvoid {name}__drop__(void *dropped);\nvoid {name}__start__({name} *made);\n{name} *{name}__new__(void);\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);",
+	declarations = "extern const {helper.slot} {name}__class__[];\nvoid {name}__finalize__(void *finalized);\nvoid {name}__drop__(void *dropped);\nvoid {name}__start__({name} *made);\n{name} *{name}__new__(void);\n{name} *{name}__retain__({name} *object);\nvoid {name}__release__({name} *object);\n{name} *{name}__store__({name} **target, {name} *object);\n{members.memberDeclarations:\n}",
+	helpers = "{members.memberHelpers:\n}",
 	type = "{name} *", new = "{name}__new__", start = "{name}__start__", destroy = "{name}__destroy__",
 	store = "{name}__store__", drop = "{name}__release__", keep = "{name}__retain__",
 	retain = "{name}__retain__({value})", release = "{name}__release__({value});",
@@ -245,8 +246,8 @@ core signature;
 @emit("{member}")
 core publicMember;
 
-// A private method is never replaced, so its name is its code.
-@emit("{member}", helpers = "{member.direct}")
+// A private method or property is never replaced, so its name is its code.
+@emit("{member}", helpers = "{member.direct}", memberHelpers = "{member.direct}")
 core privateMember;
 
 @when(T, referenceCounted)
@@ -492,6 +493,154 @@ core indexGet;
 
 @emit("{op}({object}, {index}, {value})")
 core indexSet;
+
+// Properties.
+
+@when(T, referenceCounted)
+@emit("{type} {name}__field__;",
+	start = "made->{name}__field__ = {value};",
+	last = "{T.drop}(object->{name}__field__);",
+	memberCode = "{type} {name}__direct__(void *self__) {{\n\t{O} object__ = self__;\n\treturn {T.keep}(object__->{name}__field__);\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} value) {{\n\t{O} object__ = self__;\n\t{T.store}(&object__->{name}__field__, {T.keep}(value));\n}}",
+	memberDeclarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} value);",
+	memberHelpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}\n\nstatic inline void {name}__setter(void *self__, {type} value) {{\n\t((void (*)(void *, {type}))(({helper.object} *)self__)->class__[3 + {setPlace}].function)(self__, value);\n}}",
+	direct = "#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__")
+core autoProperty;
+
+@emit("{type} {name}__field__;",
+	start = "made->{name}__field__ = {value};",
+	memberCode = "{type} {name}__direct__(void *self__) {{\n\t{O} object__ = self__;\n\treturn object__->{name}__field__;\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} value) {{\n\t{O} object__ = self__;\n\tobject__->{name}__field__ = value;\n}}",
+	memberDeclarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} value);",
+	memberHelpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}\n\nstatic inline void {name}__setter(void *self__, {type} value) {{\n\t((void (*)(void *, {type}))(({helper.object} *)self__)->class__[3 + {setPlace}].function)(self__, value);\n}}",
+	direct = "#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__")
+core autoProperty;
+
+@when(T, referenceCounted)
+@emit("{type} {name}__field__;",
+	last = "{T.drop}(object->{name}__field__);",
+	memberCode = "{type} {name}__direct__(void *self__) {{\n\t{O} object__ = self__;\n\treturn {T.keep}(object__->{name}__field__);\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} value) {{\n\t{O} object__ = self__;\n\t{T.store}(&object__->{name}__field__, {T.keep}(value));\n}}",
+	memberDeclarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} value);",
+	memberHelpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}\n\nstatic inline void {name}__setter(void *self__, {type} value) {{\n\t((void (*)(void *, {type}))(({helper.object} *)self__)->class__[3 + {setPlace}].function)(self__, value);\n}}",
+	direct = "#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__")
+core uninitializedAutoProperty;
+
+@emit("{type} {name}__field__;",
+	memberCode = "{type} {name}__direct__(void *self__) {{\n\t{O} object__ = self__;\n\treturn object__->{name}__field__;\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} value) {{\n\t{O} object__ = self__;\n\tobject__->{name}__field__ = value;\n}}",
+	memberDeclarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} value);",
+	memberHelpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}\n\nstatic inline void {name}__setter(void *self__, {type} value) {{\n\t((void (*)(void *, {type}))(({helper.object} *)self__)->class__[3 + {setPlace}].function)(self__, value);\n}}",
+	direct = "#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__")
+core uninitializedAutoProperty;
+
+@when(T, referenceCounted)
+@emit("{type} {name}__field__;",
+	start = "made->{name}__field__ = {value};",
+	last = "{T.drop}(object->{name}__field__);",
+	memberCode = "{type} {name}__direct__(void *self__) {{\n\t{O} object__ = self__;\n\treturn {T.keep}(object__->{name}__field__);\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} value) {{\n\t{O} object__ = self__;\n\t{T.store}(&object__->{name}__field__, {T.keep}(value));\n}}",
+	memberDeclarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} value);",
+	memberHelpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}\n#define {name}__setter {name}__setter__direct__",
+	direct = "#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__")
+core autoPropertyPrivateSet;
+
+@emit("{type} {name}__field__;",
+	start = "made->{name}__field__ = {value};",
+	memberCode = "{type} {name}__direct__(void *self__) {{\n\t{O} object__ = self__;\n\treturn object__->{name}__field__;\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} value) {{\n\t{O} object__ = self__;\n\tobject__->{name}__field__ = value;\n}}",
+	memberDeclarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} value);",
+	memberHelpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}\n#define {name}__setter {name}__setter__direct__",
+	direct = "#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__")
+core autoPropertyPrivateSet;
+
+@when(T, referenceCounted)
+@emit("{type} {name}__field__;",
+	last = "{T.drop}(object->{name}__field__);",
+	memberCode = "{type} {name}__direct__(void *self__) {{\n\t{O} object__ = self__;\n\treturn {T.keep}(object__->{name}__field__);\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} value) {{\n\t{O} object__ = self__;\n\t{T.store}(&object__->{name}__field__, {T.keep}(value));\n}}",
+	memberDeclarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} value);",
+	memberHelpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}\n#define {name}__setter {name}__setter__direct__",
+	direct = "#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__")
+core uninitializedAutoPropertyPrivateSet;
+
+@emit("{type} {name}__field__;",
+	memberCode = "{type} {name}__direct__(void *self__) {{\n\t{O} object__ = self__;\n\treturn object__->{name}__field__;\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} value) {{\n\t{O} object__ = self__;\n\tobject__->{name}__field__ = value;\n}}",
+	memberDeclarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} value);",
+	memberHelpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}\n#define {name}__setter {name}__setter__direct__",
+	direct = "#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__")
+core uninitializedAutoPropertyPrivateSet;
+
+@when(T, referenceCounted)
+@emit("{type} {name}__field__;",
+	start = "made->{name}__field__ = {value};",
+	last = "{T.drop}(object->{name}__field__);",
+	memberCode = "{type} {name}__direct__(void *self__) {{\n\t{O} object__ = self__;\n\treturn {T.keep}(object__->{name}__field__);\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} value) {{\n\t{O} object__ = self__;\n\t{T.store}(&object__->{name}__field__, {T.keep}(value));\n}}",
+	memberDeclarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} value);")
+core overrideAutoProperty;
+
+@emit("{type} {name}__field__;",
+	start = "made->{name}__field__ = {value};",
+	memberCode = "{type} {name}__direct__(void *self__) {{\n\t{O} object__ = self__;\n\treturn object__->{name}__field__;\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} value) {{\n\t{O} object__ = self__;\n\tobject__->{name}__field__ = value;\n}}",
+	memberDeclarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} value);")
+core overrideAutoProperty;
+
+@when(T, referenceCounted)
+@emit("{type} {name}__field__;",
+	last = "{T.drop}(object->{name}__field__);",
+	memberCode = "{type} {name}__direct__(void *self__) {{\n\t{O} object__ = self__;\n\treturn {T.keep}(object__->{name}__field__);\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} value) {{\n\t{O} object__ = self__;\n\t{T.store}(&object__->{name}__field__, {T.keep}(value));\n}}",
+	memberDeclarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} value);")
+core overrideUninitializedAutoProperty;
+
+@emit("{type} {name}__field__;",
+	memberCode = "{type} {name}__direct__(void *self__) {{\n\t{O} object__ = self__;\n\treturn object__->{name}__field__;\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} value) {{\n\t{O} object__ = self__;\n\tobject__->{name}__field__ = value;\n}}",
+	memberDeclarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} value);")
+core overrideUninitializedAutoProperty;
+
+@emit("{type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	declarations = "{type} {name}__direct__(void *self__);",
+	helpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}",
+	direct = "#define {name} {name}__direct__")
+core computedProperty;
+
+@emit("{type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{getter:\n}\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} {value}) {{\n\t{O} {self} = self__;\n\t{setter:\n}\n}}",
+	declarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} {value});",
+	helpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}\n\nstatic inline void {name}__setter(void *self__, {type} {value}) {{\n\t((void (*)(void *, {type}))(({helper.object} *)self__)->class__[3 + {setPlace}].function)(self__, {value});\n}}",
+	direct = "#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__")
+core computedPropertyWrite;
+
+@emit("{type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{getter:\n}\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} {value}) {{\n\t{O} {self} = self__;\n\t{setter:\n}\n}}",
+	declarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} {value});",
+	helpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}\n#define {name}__setter {name}__setter__direct__",
+	direct = "#define {name} {name}__direct__\n#define {name}__setter {name}__setter__direct__")
+core computedPropertyPrivateSet;
+
+@emit("{type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
+	declarations = "{type} {name}__direct__(void *self__);")
+core overrideProperty;
+
+@emit("{type} {name}__direct__(void *self__) {{\n\t{O} {self} = self__;\n\t{getter:\n}\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} {value}) {{\n\t{O} {self} = self__;\n\t{setter:\n}\n}}",
+	declarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} {value});")
+core overridePropertyWrite;
+
+@emit("{type} {name}__direct__(void *self__) {{\n\t{helper.abstract}();\n}}",
+	declarations = "{type} {name}__direct__(void *self__);",
+	helpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}")
+core abstractProperty;
+
+@emit("{type} {name}__direct__(void *self__) {{\n\t{helper.abstract}();\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} value) {{\n\t{helper.abstract}();\n}}",
+	declarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} value);",
+	helpers = "static inline {type} {name}(void *self__) {{\n\treturn (({type} (*)(void *))(({helper.object} *)self__)->class__[3 + {place}].function)(self__);\n}}\n\nstatic inline void {name}__setter(void *self__, {type} value) {{\n\t((void (*)(void *, {type}))(({helper.object} *)self__)->class__[3 + {setPlace}].function)(self__, value);\n}}")
+core abstractPropertyWrite;
+
+@emit("{type} {name}__direct__(void *self__) {{\n\t{helper.abstract}();\n}}",
+	declarations = "{type} {name}__direct__(void *self__);",
+	helpers = "static inline {type} {name}(void *self__) {{\n\tconst {helper.slot} *class = (({helper.object} *)self__)->class__;\n\treturn (({type} (*)(void *))class[3 + {helper.first}(class, {O.id}) + {place}].function)(self__);\n}}")
+core interfaceProperty;
+
+@emit("{type} {name}__direct__(void *self__) {{\n\t{helper.abstract}();\n}}\n\nvoid {name}__setter__direct__(void *self__, {type} value) {{\n\t{helper.abstract}();\n}}",
+	declarations = "{type} {name}__direct__(void *self__);\nvoid {name}__setter__direct__(void *self__, {type} value);",
+	helpers = "static inline {type} {name}(void *self__) {{\n\tconst {helper.slot} *class = (({helper.object} *)self__)->class__;\n\treturn (({type} (*)(void *))class[3 + {helper.first}(class, {O.id}) + {place}].function)(self__);\n}}\n\nstatic inline void {name}__setter(void *self__, {type} value) {{\n\tconst {helper.slot} *class = (({helper.object} *)self__)->class__;\n\t((void (*)(void *, {type}))class[3 + {helper.first}(class, {O.id}) + {setPlace}].function)(self__, value);\n}}")
+core interfacePropertyWrite;
+
+@emit("{field}({object})")
+core readProperty;
+
+@emit("{field}({object}, {value})")
+core writeProperty;
 
 @emit("printf(\"%\" {T.format} \"\\n\", ({T}){value})") @include("inttypes.h", "stdio.h")
 core print;

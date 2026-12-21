@@ -28,9 +28,7 @@ public class string implements IFormattable {
 	}
 
 	/// How many bytes the string has.
-	public i64 length() {
-		return self.bytes;
-	}
+	public i64 length { get => self.bytes; }
 
 	/// The byte at an index.
 	public u8 byteAt(i64 index) {

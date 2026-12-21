@@ -27,8 +27,8 @@ from .templates import Slot, Target
 
 
 def calls(parameter: Parameter) -> bool:
-    """Whether a parameter names a function that its feature calls."""
-    return parameter.takes == "Function" and not parameter.has("declares")
+    """Whether a parameter names a function or property accessor that its feature calls."""
+    return parameter.takes in ("Function", "Property") and not parameter.has("declares")
 
 
 def owns(feature: Feature) -> bool:
@@ -87,7 +87,10 @@ class Writer:
         """One of a node's named templates, filled: what the node puts in a section of the file, or
         what a template around it asks for with {parameter.name}. A node whose main template only
         passes one parameter through uses that parameter's named template."""
-        feature, emit = core.feature, self.target.emit(core, self.types)
+        feature = core.feature
+        if feature.name not in self.target.emits:
+            return ""
+        emit = self.target.emit(core, self.types)
         template, main = emit.named.get(name), emit.template
         if template is not None:
             self.includes.update(emit.includes)
@@ -191,15 +194,16 @@ class Writer:
             if parameter.has("declares") and owned and value not in self.scopes[-1]:
                 self.scopes[-1].append(value)
             return self.local(value), 0, ""
-        if parameter.takes == "Function":  # an instance of a generic function has its types in its name
+        if parameter.takes in ("Function", "Property"):  # an instance of a generic member has its types in its name
             types = value["types"] if parameter.has("declares") else [core.resolve(name)[1]
-                                                                    for name in value.get("generics", {})]
-            use = (value["module"], value["name"], value["n"], *types)
-            if core.feature.table and types and len(core.use) > 3:  # the program uses it only if a call reaches it
+                                                                      for name in value.get("generics", {})]
+            decl = value.get("decl", value["name"])
+            use = (value["module"], decl, value["n"], *types)
+            if core.feature.table and types and len(core.use) > 3 and not value.get("storage"):
                 self.entries.setdefault(use, []).append(core)
-            else:
+            elif not (parameter.has("declares") and decl != value["name"]):
                 self.uses.add(use)
-            return self.target.symbol(value["module"], value["name"], types, value["n"]), 0, ""
+            return self.target.symbol(value["module"], value["name"], types, value["n"], value.get("suffix", "")), 0, ""
         if parameter.takes == "Field":  # a field with a reserved name has the separator after it
             return value.text + self.target.separator * self.target.reserves(value.text), 0, ""
         if parameter.takes == "String":

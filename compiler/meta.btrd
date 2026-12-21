@@ -249,6 +249,17 @@ annotation setter;
 @on(feature, Function) @takes(0, any) @named(category)
 annotation overload;
 
+/// Words in this feature's pattern that stay free as names in programs (such as `get` and `set`),
+/// instead of becoming reserved keywords.
+@on(feature) @takes(1, any)
+annotation contextual;
+
+/// Marks a property member feature (`storage` for an auto-property with a backing field,
+/// `privateSet` for a private setter), an unwritten setter value `Variable` parameter bound in
+/// the second `@body` scope, or a setter's `@virtual` `Number` slot parameter.
+@on(feature, Variable, Number) @takes(0, any) @words(storage, privateSet)
+annotation property;
+
 /// Who can use what the code in this feature declares. With @exported, every package can. With
 /// @private, only the type it is a member of can. A declaration in neither is for its own
 /// package, which can be in at most one of them. One that a file is a list of declares a name.
@@ -369,7 +380,7 @@ annotation leaves;
 /// declares type parameters, the new type is generic: each instance of it is a type, and its
 /// member functions are generic functions of those type parameters. On a `Field<T>` it is a field
 /// of that type, of type T.
-@on(Variable, Function, TypeName, Field)
+@on(Variable, Function, TypeName, Field, Property)
 annotation declares;
 
 /// Member access: the name is looked up in the type of another parameter. `@memberOf(object)` on a
@@ -379,7 +390,7 @@ annotation declares;
 /// the name is looked up in that type, as `@memberOf(O)` does beside an `Optional<O> object`.
 /// A member of a type is also a member of every type that inherits from it. A field that is found
 /// in a type that the object's type extends is read from the object as that type.
-@on(Field, Function) @takes(1)
+@on(Field, Function, Property) @takes(1)
 annotation memberOf;
 
 /// The function is one of the type that this declaration's type extends. With @memberOf, it is
@@ -452,7 +463,7 @@ annotation scope;
 
 /// The code in this parameter is the declaration's body. No other declaration sees it, so a change
 /// to it rebuilds no other declaration.
-@on(code)
+@on(code, value)
 annotation body;
 
 /// The code in this parameter is the body of a loop: it can run more than once. An expression of
@@ -635,6 +646,9 @@ kind Function;
 
 /// The name of a field. `Field<T>` has type T. With @declares it is a new one.
 kind Field;
+
+/// The name of a property of a type. `Property<T>` has type T. With @declares it is a new one.
+kind Property;
 
 /// The name of a category, as `integer` is in `T : integer`. An `OfType<T>` parameter beside a
 /// `@declares TypeName<T>` one makes that new name a type parameter of the declaration's function

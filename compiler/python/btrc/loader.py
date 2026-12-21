@@ -95,6 +95,7 @@ class Language:
         self.pattern_operators: dict[int, tuple] = {}  # pattern id -> (op_name, arity, category, result)
         self.setter_operators: dict[str, tuple] = {}  # setter feature name -> (op_name, arity, result)
         self.method_call: Feature | None = None  # the core feature that calls a method on an object
+        self.void_type = ""  # the name of the language's @void type, if any
 
     def typed(self, type: str | None, generics: dict) -> bool:
         """Whether a feature's signature names a type here: a type, a @prelude type, one of the
@@ -249,9 +250,10 @@ def load(directory: Path) -> Language:
             if feature.overload_category:
                 language.operator_categories[name] = feature.overload_category
         literals = part_literals(feature.parts)
-        keywords.update(literal for literal in literals if literal.isidentifier())
-        symbols.update(literal for literal in literals if literal not in keywords)
+        keywords.update(literal for literal in literals if literal.isidentifier() and literal not in feature.contextual)
+        symbols.update(literal for literal in literals if not literal.isidentifier())
     language.symbols, language.keywords = tuple(sorted(symbols)), frozenset(keywords)
+    language.void_type = next((name for name, t in language.types.items() if t.void), "")
     by_name = {feature.name: feature for feature in language.features}
     for feature in language.features:
         if feature.setter_for is None:

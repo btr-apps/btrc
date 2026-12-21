@@ -123,7 +123,8 @@ def check_uses(language: Language, feature: Feature, where: str) -> None:
     for index, parameter in enumerate(feature.parameters):
         kept = keeps and parameter.takes == "value" and parameter.guard is None and index not in feature.repeats
         again = counts[index] > 1 and (kept or parameter.has("assignable"))
-        must_use = parameter.takes in ("value", "Arguments", "TypeArguments") or parameter.kind in language.lowers
+        must_use = not parameter.has("self") and (
+            parameter.takes in ("value", "Arguments", "TypeArguments") or parameter.kind in language.lowers)
         if must_use and counts[index] != 1 and not again:
             raise LanguageError(f"{where}: its body must use '{parameter.name}' once, and uses it {counts[index]} "
                                 f"times")
