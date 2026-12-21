@@ -161,6 +161,8 @@ class Target:
         self.probe = probe.text() if probe is not None else ""
         self.partial = bool(declaration.all("partial"))
         fmt = optional_only(declaration, "format")
+        if fmt is not None and not fmt.words():
+            raise LanguageError(f"{fmt.where}: @format takes 'words' or 'bitstream'")
         self.format = next(iter(fmt.words())) if fmt is not None else ""
         if self.format and self.probe:
             raise LanguageError(f"{declaration.where}: {name} can't combine @format with @probe")

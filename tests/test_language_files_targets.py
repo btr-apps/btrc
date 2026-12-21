@@ -312,11 +312,83 @@ class MultiTargetEngine(unittest.TestCase):
         self.assertEqual(int.from_bytes(wbytes[:4], "little"), 0xCAFEBABE)
         self.assertEqual(bbytes[:4], b"TINY")
         self.assertIn(b"DATA", bbytes)
-        # Malformed S-expression from a broken binary template reports E0900 cleanly instead of crashing.
-        (lang / "binw.btrd").write_text((lang / "binw.btrd").read_text().replace("(res 30 %t_f32 {a} {b})", "(res 30"))
-        bad = build(pkg, store, language=lang, target="binw")
-        self.assertEqual(len(bad.diagnostics), 1)
-        self.assertIn("error E0900: binw encoder failed: unclosed '('", bad.diagnostics[0])
+        # Malformed S-expression, trailing garbage, and short forms report E0900 cleanly instead of crashing.
+        for broken, substr in (("(res 30", "unclosed '('"), ('(res 30 %t_f32 {a} {b}) \\"', "unexpected token"),
+                               ("(proc)", "encoder failed")):
+            with self.subTest(broken=broken):
+                lang_b, pkg_b, store_b = self.make_mini()
+                (pkg_b / "Math.mini").write_text("fn sum32(f32 a, f32 b) -> f32 {\n\treturn a + b;\n}\n")
+                tpl = (
+                    '@partial\n@format(words)\n@separator("_q")\n'
+                    '@file("(cfg (word_header 16 1) (id_base 1) (sec_const 2) (term 11 12) '
+                    '(tpl fn_begin (ins 13 $ret $fn 0 $fnt)) (tpl fn_param (ins 14 $pt $pn)) (tpl fn_end (ins 15)) '
+                    '(tpl label (ins 6 $lbl)) (tpl ret_void (ins 11)) (tpl ret_val (ins 12 $val)))\\n'
+                    '(raw 0xCAFEBABE $bound)\\n(once t_f32 1 (ins 20 %t_f32))\\n{definitions:\\n}\\n", extension = "wbin")\n'
+                    'target binw;\n@emit("%t_f32") type f32;\n@emit("(%t_f32 %p_{name})") core param;\n'
+                    '@emit("(proc 3 %t_f32 %fn_{name} %ft ({params: }) {body:\\n})") core func;\n'
+                    '@emit("(retv {value})") core ret;\n@emit("%p_{name}") core readVar;\n'
+                    '@emit("(res 30 %t_f32 {a} {b})") core add;\n@emit("{a}") core group;\n'
+                    '@emit("(res 31 %t_f32 {a})") core neg;\n'
+                    '@emit("(res 16 %t_f32 %fn_{function} {arguments: })") core call;\n'
+                )
+                (lang_b / "binw.btrd").write_text(
+                    tpl.replace("(proc 3 %t_f32 %fn_{name} %ft ({params: }) {body:\\n})", "(proc)")
+                    if broken == "(proc)" else tpl.replace("(res 30 %t_f32 {a} {b})", broken)
+                )
+                bad = build(pkg_b, store_b, language=lang_b, target="binw")
+                self.assertEqual(len(bad.diagnostics), 1)
+                self.assertIn(substr, bad.diagnostics[0])
+
+    def test_default_target_switch_preserves_prior_outputs_and_loads_target_once(self):
+        from btrc import jobs, templates
+        lang, pkg, store = self.make_mini()
+        calls = []
+        orig_load = templates.load
+        with mock.patch.object(templates, "load", side_effect=lambda l, n="": (calls.append(n), orig_load(l, n))[1]):
+            r1 = build(pkg, store, jobs=1, language=lang)
+        self.assertEqual(r1.diagnostics, [])
+        self.assertEqual(len(calls), 1, f"templates.load ran {calls!r} instead of once")
+        old_out = Path(r1.outputs[0])
+        self.assertTrue(old_out.exists())
+        # Moving @default from ir to alt must NOT delete build/ir outputs.
+        (lang / "ir.btrd").write_text(MINI_IR.replace("@default\n", ""))
+        (lang / "alt.btrd").write_text("@default\n" + MINI_ALT)
+        r2 = build(pkg, store, jobs=1, language=lang)
+        self.assertEqual(r2.diagnostics, [])
+        self.assertTrue(old_out.exists(), "switching @default deleted previous target's output")
+        self.assertTrue(Path(r2.outputs[0]).exists())
+
+    def test_non_c_dependency_error_and_root_helper_dedup_and_format_string_misuse(self):
+        lang, pkg, store = self.make_mini()
+        # Non-C build with string @format("words") reports clean E0003 instead of StopIteration.
+        (lang / "badstr.btrd").write_text(
+            '@partial\n@format("words")\n@separator("_q")\n@file("{definitions:\\n}", extension = "x")\n'
+            'target badstr;\n@emit("1") type f32;\n'
+        )
+        r_fmt = build(pkg, store, language=lang, target="badstr")
+        self.assertEqual(len(r_fmt.diagnostics), 1)
+        self.assertIn("@format takes 'words' or 'bitstream'", r_fmt.diagnostics[0])
+        # Non-C build with syntax error in an imported non-prelude dependency package reports the error (not silent OK).
+        root = pkg.parent
+        dep = root / "Dep"
+        dep.mkdir()
+        (dep / "package.btrd").write_text("package Dep;\n")
+        (dep / "Bad.btrc").write_text("public f32 broken( { }\n")
+        shader = root / "App"
+        shader.mkdir()
+        (shader / "package.btrd").write_text(f'package App;\n@path("{dep}")\ndependency Dep;\n')
+        (shader / "Main.btrc").write_text("import Dep.Bad;\n@gpu(compute) public void k() {}\n")
+        r_dep = build(shader, store, target="metal")
+        self.assertGreaterEqual(len(r_dep.diagnostics), 1)
+        self.assertTrue(any("Bad.btrc" in d for d in r_dep.diagnostics), r_dep.diagnostics)
+        # Error in a root helper called by another root module is reported once (no duplicates).
+        (dep / "Bad.btrc").write_text("public f32 ok(f32 x) { return x; }\n")
+        (shader / "Helper.btrc").write_text("public f32 bad(f32 x) { return missing; }\n")
+        (shader / "Main.btrc").write_text(
+            "import App.Helper;\n@gpu(compute) public void k(f32 x) { f32 y = bad(x); }\n")
+        r_dup = build(shader, store, target="metal")
+        self.assertEqual(len(r_dup.diagnostics), len(set(r_dup.diagnostics)), r_dup.diagnostics)
+        self.assertGreaterEqual(len(r_dup.diagnostics), 1)
 
     def test_default_and_explicit_target_share_cache_and_run_rejects_non_executable(self):
         lang, pkg, store = self.make_mini()

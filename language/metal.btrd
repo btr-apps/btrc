@@ -48,8 +48,8 @@ target metal;
 @emit("{T}2") type Vec2;
 @emit("{T}3") type Vec3;
 @emit("{T}4") type Vec4;
-@emit("{T}3x3") type Mat3;
-@emit("{T}4x4") type Mat4;
+@when(T, f32, f16) @emit("{T}3x3") type Mat3;
+@when(T, f32, f16) @emit("{T}4x4") type Mat4;
 @emit("const device {T}*") type ReadBuffer;
 @emit("device {T}*") type ReadWriteBuffer;
 
@@ -79,11 +79,11 @@ core constant;
 
 @emit("{type} {name}") core parameter;
 
-@emit("{type} {name}", name = "{name}", implParam = "const device {E}* {name}", gpuParam = "const device {E}* {name} [[buffer({n})]]")
+@emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "const device {E}* {name}", gpuParam = "const device {E}* {name} [[buffer({n})]]")
 core gpuReadBufferParam;
-@emit("{type} {name}", name = "{name}", implParam = "device {E}* {name}", gpuParam = "device {E}* {name} [[buffer({n})]]")
+@emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "device {E}* {name}", gpuParam = "device {E}* {name} [[buffer({n})]]")
 core gpuRwBufferParam;
-@emit("{type} {name}", name = "{name}", implParam = "constant {T}& {name}", gpuParam = "constant {T}& {name} [[buffer({n})]]")
+@emit("{type} {name}", name = "{name}_qin", gpuInit = "{T} {name} = {name}_qin;", implParam = "{T} {name}", gpuParam = "constant {T}& {name}_qin [[buffer({n})]]")
 core gpuValueParam;
 
 @emit("static inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}",
@@ -97,11 +97,11 @@ core function;
 	inlineHelpers = "static inline {result} {name}({parameters:, }) {{\n\t{body:\n}\n}}")
 core staticMethod;
 
-@emit("kernel void {name}(uint3 btrc_qgid [[thread_position_in_grid]], uint3 btrc_qlid [[thread_position_in_threadgroup]], uint3 btrc_qwgid [[threadgroup_position_in_grid]]{parameters.gpuParam+:, }) {{\n\t{body:\n}\n}}")
+@emit("kernel void {name}(uint3 btrc_qgid [[thread_position_in_grid]], uint3 btrc_qlid [[thread_position_in_threadgroup]], uint3 btrc_qwgid [[threadgroup_position_in_grid]]{parameters.gpuParam+:, }) {{\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
 core gpuCompute;
 @emit("static inline {result} {name}_qimpl(uint btrc_qvid, uint btrc_qiid{parameters.implParam+:, }) {{\n\t{body:\n}\n}}\n\nvertex {helper.vout} {name}(uint btrc_qvid [[vertex_id]], uint btrc_qiid [[instance_id]]{parameters.gpuParam+:, }) {{\n\treturn {helper.vout}{{ {name}_qimpl(btrc_qvid, btrc_qiid{parameters.name+:, }) }};\n}}")
 core gpuVertex;
-@emit("fragment {result} {name}(float4 btrc_qfpos [[position]]{parameters.gpuParam+:, }) {{\n\t{body:\n}\n}}")
+@emit("fragment {result} {name}(float4 btrc_qfpos [[position]]{parameters.gpuParam+:, }) {{\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
 core gpuPixel;
 
 // Statements.
@@ -189,16 +189,14 @@ core conditional;
 
 // Native MSL vectors, matrices, swizzles, buffers, and stage intrinsics.
 
-@emit("{Vec2<T>}({s})") core splat2;
-@emit("{Vec3<T>}({s})") core splat3;
-@emit("{Vec4<T>}({s})") core splat4;
+@emit("{Vec2<T>}({a}, {b})") core vec2Of;
+@emit("{Vec3<T>}({a}, {b}, {c})") core vec3Of;
+@emit("{Vec4<T>}({a}, {b}, {c}, {d})") core vec4Of;
 @emit("{Vec2<T>}({values:, })") core vec2New;
 @emit("{Vec3<T>}({values:, })") core vec3New;
 @emit("{Vec4<T>}({values:, })") core vec4New;
 @emit("{Mat3<T>}({columns:, })") core mat3New;
 @emit("{Mat4<T>}({columns:, })") core mat4New;
-@emit("{Mat3<T>}({s})") core mat3Diag;
-@emit("{Mat4<T>}({s})") core mat4Diag;
 
 @emit("{vector}.{lane}") core lane1;
 @emit("{vector}.{lane}") core lane2;
@@ -233,10 +231,15 @@ core mat3Eq;
 	helpers = "static inline bool btrc_qeqm4_q{Mat4<T>}({Mat4<T>} a_q, {Mat4<T>} b_q) {{ return all(a_q[0] == b_q[0]) && all(a_q[1] == b_q[1]) && all(a_q[2] == b_q[2]) && all(a_q[3] == b_q[3]); }}")
 core mat4Eq;
 
+@when(T, bf16) @emit("bfloat(dot(float2({a}), float2({b})))") core dot2;
 @emit("dot({a}, {b})") core dot2;
+@when(T, bf16) @emit("bfloat(dot(float3({a}), float3({b})))") core dot3;
 @emit("dot({a}, {b})") core dot3;
+@when(T, bf16) @emit("bfloat(dot(float4({a}), float4({b})))") core dot4;
 @emit("dot({a}, {b})") core dot4;
+@when(T, bf16) @emit("bfloat3(cross(float3({a}), float3({b})))") core cross3;
 @emit("cross({a}, {b})") core cross3;
+@when(T, bf16) @emit("bfloat(sqrt(float({x})))") core sqrtScalar;
 @emit("sqrt({x})") core sqrtScalar;
 @emit("{a} * {b}") core mat3MulVec;
 @emit("{a} * {b}") core mat4MulVec;

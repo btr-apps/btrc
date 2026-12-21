@@ -75,10 +75,7 @@ target cuda;
 core inlineDeclaration;
 @emit("", declarations = "{member.inlineDeclarations}", helpers = "{member.inlineHelpers}")
 core inlineMember;
-@when(T, f16, bf16)
 @emit("", declarations = "__device__ static const {type} {name} = {value};")
-core constant;
-@emit("", declarations = "__device__ static constexpr {type} {name} = {value};")
 core constant;
 @emit("{type} {name}") core parameter;
 @emit("const {E}* {name}") core gpuReadBufferParam;
@@ -125,29 +122,31 @@ core forStep;
 
 // Literals, conversions, variables, and calls.
 
-@when(T, f16) @emit("__float2half({digits}f)") core numberLiteral;
-@when(T, bf16) @emit("__float2bfloat16({digits}f)") core numberLiteral;
+@when(T, f16) @emit("__double2half((double){digits})") core numberLiteral;
+@when(T, bf16) @emit("__double2bfloat16((double){digits})") core numberLiteral;
 @emit("{digits}{T.suffix}") core numberLiteral;
-@when(T, f16) @emit("__float2half(-{digits}f)") core negativeLiteral;
-@when(T, bf16) @emit("__float2bfloat16(-{digits}f)") core negativeLiteral;
+@when(T, f16) @emit("__double2half(-(double){digits})") core negativeLiteral;
+@when(T, bf16) @emit("__double2bfloat16(-(double){digits})") core negativeLiteral;
 @when(T, floating) @emit("-{digits}{T.suffix}") core negativeLiteral;
 @emit("({T})-({T.math}){digits}U") core negativeLiteral;
 @when(From, f16) @emit("({To})__half2float({value})") core widen;
 @when(From, bf16) @emit("({To})__bfloat162float({value})") core widen;
-@when(To, f16) @emit("__float2half((float){value})") core widen;
-@when(To, bf16) @emit("__float2bfloat16((float){value})") core widen;
+@when(To, f16) @emit("__double2half((double){value})") core widen;
+@when(To, bf16) @emit("__double2bfloat16((double){value})") core widen;
 @emit("({To}){value}") core widen;
 @emit("({T}){value}") core numberAs;
 @when(From, f16) @when(To, f16) @emit("{value}") core narrow;
 @when(From, bf16) @when(To, bf16) @emit("{value}") core narrow;
 @when(From, f16) @when(To, bf16) @emit("__float2bfloat16(__half2float({value}))") core narrow;
 @when(From, bf16) @when(To, f16) @emit("__float2half(__bfloat162float({value}))") core narrow;
+@when(From, f32) @when(To, f16) @emit("__float2half({value})") core narrow;
+@when(From, f32) @when(To, bf16) @emit("__float2bfloat16({value})") core narrow;
 @when(From, f64) @when(To, f16) @emit("__double2half({value})") core narrow;
 @when(From, f64) @when(To, bf16) @emit("__double2bfloat16({value})") core narrow;
 @when(From, f16) @emit("({To})__half2float({value})") core narrow;
 @when(From, bf16) @emit("({To})__bfloat162float({value})") core narrow;
-@when(To, f16) @emit("__float2half((float){value})") core narrow;
-@when(To, bf16) @emit("__float2bfloat16((float){value})") core narrow;
+@when(To, f16) @emit("__double2half((double){value})") core narrow;
+@when(To, bf16) @emit("__double2bfloat16((double){value})") core narrow;
 @emit("({To}){value}") core narrow;
 @emit("{result}", before = "{V} {name} = {value};") core temporaryValue;
 @emit("{result}", before = "{first};") core sequenceValue;
@@ -202,26 +201,14 @@ core conditional;
 
 // CUDA vector, matrix, swizzle, buffer, and compute intrinsics (array-backed lanes: zero pointer UB).
 
-@emit("btrc_qsplat2_q{Vec2<T>}({s})",
-	helpers = "static __device__ inline {Vec2<T>} btrc_qsplat2_q{Vec2<T>}({T} s_q) {{ return {Vec2<T>}{{ {{ s_q, s_q }} }}; }}")
-core splat2;
-@emit("btrc_qsplat3_q{Vec3<T>}({s})",
-	helpers = "static __device__ inline {Vec3<T>} btrc_qsplat3_q{Vec3<T>}({T} s_q) {{ return {Vec3<T>}{{ {{ s_q, s_q, s_q, ({T})0 }} }}; }}")
-core splat3;
-@emit("btrc_qsplat4_q{Vec4<T>}({s})",
-	helpers = "static __device__ inline {Vec4<T>} btrc_qsplat4_q{Vec4<T>}({T} s_q) {{ return {Vec4<T>}{{ {{ s_q, s_q, s_q, s_q }} }}; }}")
-core splat4;
+@emit("{Vec2<T>}{{ {{ {a}, {b} }} }}") core vec2Of;
+@emit("{Vec3<T>}{{ {{ {a}, {b}, {c}, ({T})0 }} }}") core vec3Of;
+@emit("{Vec4<T>}{{ {{ {a}, {b}, {c}, {d} }} }}") core vec4Of;
 @emit("{Vec2<T>}{{ {{ {values:, } }} }}") core vec2New;
 @emit("{Vec3<T>}{{ {{ {values:, }, ({T})0 }} }}") core vec3New;
 @emit("{Vec4<T>}{{ {{ {values:, } }} }}") core vec4New;
 @emit("{Mat3<T>}{{ {{ {columns:, } }} }}") core mat3New;
 @emit("{Mat4<T>}{{ {{ {columns:, } }} }}") core mat4New;
-@emit("btrc_qm3d_q{Mat3<T>}({s})",
-	helpers = "static __device__ inline {Mat3<T>} btrc_qm3d_q{Mat3<T>}({T} s_q) {{ {T} z_q = ({T})0; return {Mat3<T>}{{ {{ {{ {{ s_q, z_q, z_q, z_q }} }}, {{ {{ z_q, s_q, z_q, z_q }} }}, {{ {{ z_q, z_q, s_q, z_q }} }} }} }}; }}")
-core mat3Diag;
-@emit("btrc_qm4d_q{Mat4<T>}({s})",
-	helpers = "static __device__ inline {Mat4<T>} btrc_qm4d_q{Mat4<T>}({T} s_q) {{ {T} z_q = ({T})0; return {Mat4<T>}{{ {{ {{ {{ s_q, z_q, z_q, z_q }} }}, {{ {{ z_q, s_q, z_q, z_q }} }}, {{ {{ z_q, z_q, s_q, z_q }} }}, {{ {{ z_q, z_q, z_q, s_q }} }} }} }}; }}")
-core mat4Diag;
 
 @emit("{vector}.lane[{i0}]") core lane1;
 @emit("btrc_qsw2_q{V}({vector}, {i0}, {i1})",

@@ -101,8 +101,9 @@ class Program(Stages):
         """Every instance the program uses, by the module that declares its generic function. A
         function that only the virtual table of a type names is one of them only if the program
         uses a function whose call can reach that entry of the table: see @generated(virtualTable)."""
-        [modules] = yield [("reachable",)]
-        used = yield [("used", path) for path in modules]
+        table, modules = yield [("table",), ("reachable",)]
+        seeds = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
+        used = yield [("used", path) for path in seeds]
         found = {tuple(use) for uses, _ in used for use in uses}
         entries, made = [entry for _, entries in used for entry in entries], [None]
         while made:  # an entry's function can use a type whose table has entries of its own
@@ -162,7 +163,7 @@ class Program(Stages):
             return text.encode()
         try:
             return encoder.encode(self.target, text)
-        except ValueError as err:
+        except (ValueError, KeyError, IndexError, TypeError) as err:
             raise BuildError("E0900", f"{self.target.name} encoder failed: {err}") from None
 
     def format_diags(self, path: str, parsed: dict, items: list[tuple]) -> list[list]:
@@ -306,8 +307,9 @@ class Program(Stages):
             if self.compiles:
                 yield Start(query for path in wanted for query in (("diagnostics", path), ("object", path)))
             else:
-                yield Start(query for path in wanted if table["owner"][path] == root_idx
-                            for query in (("diagnostics", path), ("text", path)))
+                yield Start(query for path in wanted if not table["prelude"][table["owner"][path]]
+                            for query in ((("diagnostics", path), ("text", path))
+                                          if table["owner"][path] == root_idx else (("diagnostics", path),)))
             scopes = yield [("scope", path) for path in wanted]
             wanted = [other for other in dict.fromkeys(other for scope in scopes for other in scope["visible"])
                       if other not in found]
@@ -338,8 +340,22 @@ class Program(Stages):
         mods = yield [("module effects", path) for path in active]
         if not any(m and m["has_forbids"] for m in mods):
             return []
-        raw = effects.verify([(p, m["module"], m) for p, m in zip(active, mods) if m and m["module"]],
-                             self.language.error_effect)
+        entries = [(p, m["module"], m) for p, m in zip(active, mods) if m and m["module"]]
+        if not self.compiles:
+            seen_m = {m for _, m, _ in entries}
+            q_mods = [c[0] for _, _, info in entries for *_, d in info["items"]
+                      for c in d.get("calls", ()) if c[0] not in seen_m and c[0] in table["names"]]
+            while q_mods:
+                batch = sorted(set(q_mods) - seen_m)
+                seen_m |= set(batch)
+                extra = yield [("module effects", table["names"][m]) for m in batch]
+                q_mods = []
+                for m_name, m_info in zip(batch, extra):
+                    if m_info and m_info["module"]:
+                        entries.append((table["names"][m_name], m_info["module"], m_info))
+                        q_mods += [c[0] for *_, d in m_info["items"] for c in d.get("calls", ())
+                                   if c[0] not in seen_m and c[0] in table["names"]]
+        raw = effects.verify(entries, self.language.error_effect)
         if not raw:
             return []
         by_path = {}
@@ -361,13 +377,18 @@ class Program(Stages):
         packages = yield [("package", root) for root in self.roots]
         table, modules = yield [("table",), ("reachable",)]
         if not self.compiles:
-            active = [p for p in modules if table["owner"][p] == len(table["uses"]) - 1]
-            answers = yield [*(("diagnostics", path) for path in active), *(("text", path) for path in active),
-                             ("effect diagnostics",)]
-            n = len(active)
-            diagnostics, texts, eff_diags = answers[:n], answers[n:2 * n], answers[-1]
+            root_mods = [p for p in modules if table["owner"][p] == len(table["uses"]) - 1]
+            non_pre = [p for p in modules if not table["prelude"][table["owner"][p]]]
+            pre_mods = [p for p in modules if table["prelude"][table["owner"][p]]]
+            answers = yield [*(("diagnostics", path) for path in non_pre), *(("text", path) for path in root_mods),
+                             *(("parsed ok", path) for path in pre_mods), ("effect diagnostics",)]
+            n, nr = len(non_pre), len(root_mods)
+            diagnostics, texts, pre_ok, eff_diags = answers[:n], answers[n:n + nr], answers[n + nr:-1], answers[-1]
+            bad_pre = [p for p, ok in zip(pre_mods, pre_ok) if not ok]
+            pre_diags = ([d for each in (yield [("parse", p) for p in bad_pre]) for d in each["diagnostics"]]
+                         if bad_pre else [])
             bundle_diags = [d for each in texts if each for d in each.get("diagnostics", ())]
-            extra_diags = eff_diags + bundle_diags
+            extra_diags = eff_diags + bundle_diags + pre_diags
             if any(diagnostics) or extra_diags or any(package["diagnostics"] for package in [table, *packages]):
                 return {"executable": None, "outputs": [], "diagnostics": extra_diags}
             outputs = [found["path"] for found in texts if found and found.get("path")]
@@ -398,10 +419,11 @@ class Program(Stages):
         # The toolchain is asked for here, where nothing waits on it, so its probe starts at once.
         top = [("table",), ("reachable",), *([("toolchain",)] if self.compiles else [])]
         table, modules, *_ = yield top
-        active = modules if self.compiles else [p for p in modules if table["owner"][p] == len(table["uses"]) - 1]
+        active = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
         answers = yield [*(("diagnostics", path) for path in active), ("program",)]
         found = [diagnostic for package in packages for diagnostic in package["diagnostics"]] + table["diagnostics"]
         found += [diagnostic for each in answers[:-1] for diagnostic in each] + answers[-1]["diagnostics"]
+        found = list(dict.fromkeys(tuple(d) for d in found))
         found.sort(key=lambda diagnostic: (diagnostic[0], diagnostic[1], diagnostic[2], diagnostic[3]))
         return {"diagnostics": [describe(*diagnostic) for diagnostic in found],
                 "executable": answers[-1]["executable"], "outputs": answers[-1].get("outputs", [])}

@@ -35,6 +35,9 @@ def parse_sexp(text: str) -> list:
             stack.pop()
         else:
             stack[-1].append(tok)
+    tail = text[pos:]
+    if tail.strip() and not all(ln.lstrip().startswith(";") for ln in tail.splitlines() if ln.strip()):
+        raise ValueError(f"unexpected trailing token {tail!r}")
     if len(stack) != 1:
         raise ValueError("unclosed '('")
     return stack[0]
@@ -184,7 +187,8 @@ class Lowerer:
         sec_id, ret_t, fn_sym, fn_t, params, stmts = int(form[1]), form[2], form[3], form[4], form[5], form[6:]
         self.proc_seq += 1
         self.scope_pfx = f"%f{self.proc_seq}_"
-        self.cur_proc, self.entry_vars, self.blocks, self.term, self.loops, self.env = fn_sym, [], [], False, [], {}
+        self.cur_proc, self.entry_vars, self.blocks, self.term, self.has_retv = fn_sym, [], [], False, False
+        self.loops, self.env = [], {}
         self.proc_refs.setdefault(fn_sym, set())
         self.proc_calls.setdefault(fn_sym, set())
         scoped_params = [(p[0], self.bind_local(p[1])) for p in params]
@@ -192,9 +196,7 @@ class Lowerer:
         for s in stmts:
             self.stmt(s)
         if not self.term:
-            ret_ops = {int(s[1]) for s in self.tpl.get("ret_val", ())}
-            has_retv = any(op in ret_ops for _, ins in self.blocks for _, op, _ in ins)
-            self.emit_tpl("unreach" if has_retv and "unreach" in self.tpl else "ret_void", {})
+            self.emit_tpl("unreach" if self.has_retv and "unreach" in self.tpl else "ret_void", {})
         self.blocks[0][1][:0] = self.entry_vars
         if self.mode == "bitstream":
             blk_id, abw, decl_code = self.cfg["fn_blk"]
@@ -215,8 +217,7 @@ class Lowerer:
         self.cur_proc = self.scope_pfx = ""
 
     def bind_local(self, sym: str) -> str:
-        self.seq += 1
-        scoped = f"{self.scope_pfx}{sym.lstrip('%')}_{self.seq}"
+        scoped = self.fresh(f"{self.scope_pfx}{sym.lstrip('%')}_")
         self.env[sym] = scoped
         return scoped
 
@@ -258,6 +259,7 @@ class Lowerer:
             ops = [self.arg(a) for a in node[3:3 + n_lit]] + [f"rel:{self.arg(a)}" for a in node[3 + n_lit:]]
             self.emit_fn(int(node[1]), ops)
         elif h == "retv" and not self.term:
+            self.has_retv = True
             self.emit_tpl("ret_val", {"$val": self.expr(node[1])})
         elif h == "sel" and not self.term:
             cond, then_s, else_s = self.expr(node[1]), node[2], node[3] if len(node) > 3 else []

@@ -239,6 +239,11 @@ def summarize(checker, declaration: Core) -> dict:
                 ref_forbids = sorted(checker.types[item.type].forbids)
                 val = next((v for p, v in zip(feat.parameters, item.values)
                             if p.takes == "Function" and not p.has("declares") and isinstance(v, dict)), None)
+                if val is not None:
+                    for eff in val.get("effects", ()):
+                        if eff in val.get("forbids", ()):
+                            raise CheckError(item.word, "E0136",
+                                             f"'{val['name']}' has effect '{eff}', so it can't be called directly")
                 if ref_forbids and val is not None and "names" not in val and val.get("module"):
                     is_virt = bool((val.get("virtual") or val.get("abstract")) and not val.get("inline")
                                    and val.get("access") != "private")
@@ -264,6 +269,9 @@ def summarize(checker, declaration: Core) -> dict:
                                       and val.get("access") != "private" and not param.has("extended")
                                       and not feat.default_argument)
                     for eff in val.get("effects", ()):
+                        if eff in fn_forbids:
+                            raise CheckError(item.word, "E0136",
+                                             f"'{val['name']}' has effect '{eff}', so it can't be called directly")
                         record(eff, item.word, val["name"], is_caught)
                     if is_virtual:
                         into_vcalls.append([val["name"], list(fn_forbids), origin(item.word), is_caught])

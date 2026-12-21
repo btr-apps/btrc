@@ -175,7 +175,12 @@ class Vectors(Case):
         # Single-rounding f64/i64/u64 -> f16/bf16 (no double rounding via f32!), subnormals,
         # scalar compound broadcast ops, and Atomic<f16>.
         self.prints(
-            ["true", "true", "true", "true", "true", "true", "true", "true"],
+            ["true", "true", "true", "true", "true", "true", "true", "true", "true", "true"],
+            # Single-rounding f16/bf16 literals (zero double rounding via f32!).
+            "f16 litF16 = 1.0014648428186774;",
+            "Console.print(f32(litF16) == 1.0009765625);",
+            "bf16 litBf16 = 1.0117187490686774;",
+            "Console.print(f32(litBf16) == 1.0078125);",
             # 1.0 + 2^-11 - 2^-30 = 1.0004882803186774 -> exact f16 is 1.0 (double rounding via f32 would give 1.0009765625!)
             "f64 trapF16 = 1.0004882803186774;",
             "Console.print(f32(f16(trapF16)) == 1.0);",
@@ -230,9 +235,15 @@ class Vectors(Case):
                      "", before="@gpu(vertex) void b() {}\n\n")
         self.reports("Program.btrc:1:13: error E0103: expected a gpucolor, found void",
                      "", before="@gpu(pixel) void b() {}\n\n")
-        # Shader-to-shader calls are forbidden via @effect(gpuEntry) @forbids(..., gpuEntry).
-        self.reports("Program.btrc:2:26: error E0136: 'a' has effect 'gpuEntry', forbidden here (gpuEntry)",
+        # Shader-to-shader, CPU-to-shader, helper-to-shader, and function-value references to @gpu entries are forbidden.
+        self.reports("Program.btrc:2:26: error E0136: 'a' has effect 'gpuEntry', so it can't be called directly",
                      "", before="@gpu(compute) void a() {}\n@gpu(compute) void b() { a(); }\n\n")
+        self.reports("Program.btrc:4:2: error E0136: 'a' has effect 'gpuEntry', so it can't be called directly",
+                     "a();", before="@gpu(compute) void a() {}\n\n")
+        self.reports("Program.btrc:2:12: error E0136: 'a' has effect 'gpuEntry', so it can't be called directly",
+                     "", before="@gpu(compute) void a() {}\nvoid h() { a(); }\n\n")
+        self.reports("Program.btrc:4:23: error E0136: 'a' has effect 'gpuEntry', so it can't be called directly",
+                     "Function<void()> f = a;", before="@gpu(compute) void a() {}\n\n")
         # Bare alias used as a value reports a clear type-not-variable error.
         self.reports("Program.btrc:4:12: error E0101: 'f32x4' is a type, not a variable",
                      "f32x4 x = f32x4;")

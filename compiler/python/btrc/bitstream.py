@@ -20,7 +20,6 @@ MD5_K = (
     0xF4292244, 0x432AFF97, 0xAB9423A7, 0xFC93A039, 0x655B59C3, 0x8F0CCC92, 0xFFEFF47D, 0x85845DD1,
     0x6FA87E4F, 0xFE2CE6E0, 0xA3014314, 0x4E0811A1, 0xF7537E82, 0xBD3AF235, 0x2AD7D2BB, 0xEB86D391,
 )
-SYM_PFX = ("%", "$", "rel:", "blk:", "ty:", "val:", "md:", "md1:")
 
 
 def u32(val: int) -> bytes:
@@ -39,27 +38,27 @@ def pack_flt(fmt: str, val: float) -> int:
 
 
 def pack_f16(val: float) -> int:
-    bits = pack_flt("f", val)
-    sign, exp, mant = (bits >> 16) & 0x8000, ((bits >> 23) & 0xFF) - 127, bits & 0x7FFFFF
-    if exp == 128:
-        return sign | (0x7C00 if mant == 0 else 0x7E00 | (mant >> 13))
+    bits = pack_flt("d", val)
+    sign, exp, mant = (bits >> 48) & 0x8000, ((bits >> 52) & 0x7FF) - 1023, bits & 0xFFFFFFFFFFFFF
+    if exp == 1024:
+        return sign | (0x7C00 if mant == 0 else 0x7E00 | (mant >> 42))
     if exp > 15:
         return sign | 0x7C00
     if exp < -25:
         return sign
     if exp < -14:
-        m, sh = mant | 0x800000, -1 - exp
+        m, sh = mant | (1 << 52), 28 - exp
         q, rem, half = m >> sh, m & ((1 << sh) - 1), 1 << (sh - 1)
         return sign | (q + (1 if rem > half or (rem == half and (q & 1)) else 0))
-    q, rem = mant >> 13, mant & 0x1FFF
-    q += 1 if rem > 0x1000 or (rem == 0x1000 and (q & 1)) else 0
+    q, rem = mant >> 42, mant & ((1 << 42) - 1)
+    q += 1 if rem > (1 << 41) or (rem == (1 << 41) and (q & 1)) else 0
     he = exp + 15 + (1 if q == 0x400 else 0)
     return sign | (0x7C00 if he >= 31 else (he << 10) | (q & 0x3FF))
 
 
 def atom_words(atom: str) -> list[int | str]:
     """Converts one literal or tagged atom into integer word(s) or symbol/placeholder strings."""
-    if atom.startswith(SYM_PFX):
+    if atom.startswith(("%", "$")) or (":" in atom and atom.partition(":")[2].startswith("%")):
         return [atom]
     if atom.startswith("fl32:"):
         return [pack_flt("f", float(atom[5:]))]

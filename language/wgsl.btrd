@@ -21,6 +21,16 @@
 @binary("||", associative, precedence = 12, family = "logical")
 @binary("=", right, precedence = 14, family = "assignment")
 @unary("!", "-", "~", precedence = 2)
+@clarify("logical", "logical")
+@clarify("bitwise", "bitwise")
+@clarify("bitwise", "arithmetic")
+@clarify("bitwise", "shift")
+@clarify("bitwise", "equality")
+@clarify("bitwise", "relational")
+@clarify("shift", "arithmetic")
+@clarify("relational", "relational")
+@clarify("equality", "equality")
+@clarify("equality", "relational")
 @file("// {module}, written by btrc for WebGPU (WGSL). Don't edit.\n\n{bindings:\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
 	extension = "wgsl")
 target wgsl;
@@ -107,8 +117,11 @@ core gpuPixel;
 // Statements.
 
 @emit("{value};") core expressionStatement;
+@when(T, gpuBuffer) @emit("let {name} = {value};") core declare;
 @emit("var {name}: {type} = {value};") core declare;
+@when(T, gpuBuffer) @emit("let {name} = {value};") core declareInferred;
 @emit("var {name}: {T} = {value};") core declareInferred;
+@when(T, gpuBuffer) @emit("let {name} = {value};") core declareConstant;
 @emit("let {name}: {type} = {value};") core declareConstant;
 @emit("{{\n\t{statements:\n}\n}}") core block;
 @emit("{block}") core nested;
@@ -186,20 +199,14 @@ core conditional;
 
 // Native WGSL vectors, matrices, swizzles, buffers, and stage intrinsics.
 
-@emit("{Vec2<T>}({s})") core splat2;
-@emit("{Vec3<T>}({s})") core splat3;
-@emit("{Vec4<T>}({s})") core splat4;
+@emit("{Vec2<T>}({a}, {b})") core vec2Of;
+@emit("{Vec3<T>}({a}, {b}, {c})") core vec3Of;
+@emit("{Vec4<T>}({a}, {b}, {c}, {d})") core vec4Of;
 @emit("{Vec2<T>}({values:, })") core vec2New;
 @emit("{Vec3<T>}({values:, })") core vec3New;
 @emit("{Vec4<T>}({values:, })") core vec4New;
 @emit("{Mat3<T>}({columns:, })") core mat3New;
 @emit("{Mat4<T>}({columns:, })") core mat4New;
-@emit("btrc_qmat3_diag_q{T}({s})",
-	helpers = "fn btrc_qmat3_diag_q{T}(s_q: {T}) -> mat3x3<{T}> {{\n\tlet z_q = {T}(0);\n\treturn mat3x3<{T}>(vec3<{T}>(s_q, z_q, z_q), vec3<{T}>(z_q, s_q, z_q), vec3<{T}>(z_q, z_q, s_q));\n}}")
-core mat3Diag;
-@emit("btrc_qmat4_diag_q{T}({s})",
-	helpers = "fn btrc_qmat4_diag_q{T}(s_q: {T}) -> mat4x4<{T}> {{\n\tlet z_q = {T}(0);\n\treturn mat4x4<{T}>(vec4<{T}>(s_q, z_q, z_q, z_q), vec4<{T}>(z_q, s_q, z_q, z_q), vec4<{T}>(z_q, z_q, s_q, z_q), vec4<{T}>(z_q, z_q, z_q, s_q));\n}}")
-core mat4Diag;
 
 @emit("{vector}.{lane}") core lane1;
 @emit("{vector}.{lane}") core lane2;

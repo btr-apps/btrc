@@ -531,6 +531,21 @@ class GpuTargets(unittest.TestCase):
             with self.subTest(prelude=tgt):
                 res = build(pkg, store, target=tgt)
                 self.assertEqual(res.diagnostics, [])
+                # Unused prelude modules (e.g. Atomic, String, Map) must not be checked on GPU builds.
+                checked_mods = [s for s in res.ran() if s.startswith("check Library.Core.")]
+                self.assertFalse(any("Atomic" in s or "Map" in s or "Vector" in s for s in checked_mods), checked_mods)
+        # Calling a forbidden-effect prelude function from a GPU shader still catches E0136.
+        pre_dir = pkg.parent / "BadPre"
+        pre_dir.mkdir()
+        (pre_dir / "package.btrd").write_text("@prelude\npackage BadPre;\n")
+        (pre_dir / "Io.btrc").write_text("@blocking(io) public f32 slowIo(f32 x) { return x; }\n")
+        bp_e, bs_e = self.make_pkg(
+            {"Kernels.btrc": "@gpu(compute) public void k(ReadWriteBuffer<f32> o) { o[0] = slowIo(1.0); }\n"},
+            deps=(("BadPre", str(pre_dir)),),
+        )
+        r_e = build(bp_e, bs_e, target="metal")
+        self.assertEqual(len(r_e.diagnostics), 1)
+        self.assertIn("error E0136", r_e.diagnostics[0])
         # Per-target E0143 diagnostics (including WGSL refusing storage buffers in non-entry helpers).
         cases = (
             ("metal", "@gpu(compute) public void bad(f64 x) { f64 y = x + 1.0; }\n", "type 'f64'"),
@@ -551,8 +566,9 @@ class GpuTargets(unittest.TestCase):
                 self.assertTrue(any(want in d for d in br.diagnostics), br.diagnostics)
 
     def test_binary_all_stages_md5_vectors_incremental_and_determinism(self):
-        # Independent MD5 verification: RFC 1321 matches stdlib hashlib across all remainder classes;
-        # DXBC framed MD5 matches independent direct spec reference for both rem < 56 and rem >= 56.
+        # Independent MD5 verification + exact single-rounding pack_f16 (zero double rounding via f32).
+        self.assertEqual(bitstream.pack_f16(1.0014648428186774), 0x3C01)
+        self.assertEqual(bitstream.pack_f16(1.0004882803186774), 0x3C00)
         for length in (0, 1, 3, 55, 56, 63, 64, 127, 128):
             msg = bytes((i * 37 + 11) & 0xFF for i in range(length))
             self.assertEqual(bitstream.md5_digest(msg, "rfc"), hashlib.md5(msg).digest())
@@ -562,6 +578,8 @@ class GpuTargets(unittest.TestCase):
             encoder.parse_sexp("(a (b)")
         with self.assertRaises(ValueError):
             encoder.parse_sexp("(a))")
+        with self.assertRaises(ValueError):
+            encoder.parse_sexp('(a b) "')
 
         # Full all-stages binary verification + multi-target coexistence + 0-file no-op + parallel determinism.
         pkg, store = self.make_pkg({"Kernels.btrc": SHADER_ALL_STAGES})
@@ -600,6 +618,117 @@ class GpuTargets(unittest.TestCase):
         cp2, cs2 = self.make_pkg({"Kernels.btrc": SHADER_COMPUTE_ONLY})
         for t in ("metal", "wgsl", "cuda", "spirv", "dxil"):
             self.assertEqual(Path(build(cp2, cs2, jobs=4, target=t).outputs[0]).read_bytes(), outs1[t])
+
+    def test_round2_edge_cases_early_return_forward_const_mut_params_buffers_and_clarify(self):
+        # Forward module consts (vector/matrix/scalar), early void return, local buffer aliases,
+        # mutable @gpu value params, bitwise/logical precedence, and passing buffers to helpers.
+        edge_src = (
+            "@gpu(compute)\n"
+            "public void edge(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, f32 gain, f32x4 bias) {\n"
+            "\tu32 idx = Gpu.globalId().x;\n"
+            "\tvar ro = src;\n"
+            "\tif (idx == 0) {\n"
+            "\t\treturn;\n"
+            "\t}\n"
+            "\tgain = gain + LATER_F;\n"
+            "\tbias.x = bias.x + 1.0;\n"
+            "\tbool cond = ((idx & 3) | 1) != 0 && (idx < 8 || idx > 16);\n"
+            "\tf32x4 v = cond ? matmul(CM, ro[idx]) + CS : -bias;\n"
+            "\tdst[idx] = v * gain;\n"
+            "}\n"
+            "const f32 LATER_F = 2.0;\n"
+            "const f32x4 CS = f32x4(1.0);\n"
+            "const f32x4x4 CM = f32x4x4(1.0);\n"
+        )
+        pkg, store = self.make_pkg({"Kernels.btrc": edge_src})
+        naga = find_oracle("/nix/store/*naga*/bin/naga")
+        spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
+        for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+            with self.subTest(edge=tgt):
+                res = build(pkg, store, target=tgt)
+                self.assertEqual(res.diagnostics, [])
+                out = res.outputs[0]
+                if tgt == "metal":
+                    verify_metal_live(out, ("Shaders_qKernels_qedge",))
+                elif tgt == "wgsl":
+                    wgsl = Path(out).read_text()
+                    self.assertIn("(idx & 3u) | 1u", wgsl)
+                    if naga and not in_sandbox():
+                        p = subprocess.run([naga, out], capture_output=True, text=True, timeout=20)
+                        self.assertEqual(p.returncode, 0, p.stderr)
+                elif tgt == "cuda":
+                    verify_cuda_syntax(out)
+                elif tgt == "spirv":
+                    verify_spirv(Path(out).read_bytes())
+                    if spv_val and not in_sandbox():
+                        p = subprocess.run([spv_val, "--target-env", "vulkan1.2", out],
+                                           capture_output=True, text=True, timeout=20)
+                        self.assertEqual(p.returncode, 0, p.stderr)
+                elif tgt == "dxil":
+                    raw = Path(out).read_bytes()
+                    info = verify_dxil(raw)
+                    ir = verify_dxil_live(raw, info["bc"])
+                    if ir:
+                        # Early `return;` in void kernel must emit `ret void`, NOT `unreachable`!
+                        self.assertNotIn("unreachable", ir)
+                        self.assertIn("ret void", ir)
+
+        # SPIR-V helper taking ReadBuffer + f16x4x4 uniform value param (std140 MatrixStride 16).
+        spv_buf_src = (
+            "f32x4 loadAt(ReadBuffer<f32x4> b, u32 i) { return b[i]; }\n"
+            "@gpu(compute)\n"
+            "public void k(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, f16x4x4 mh) {\n"
+            "\tu32 i = Gpu.globalId().x;\n"
+            "\tdst[i] = loadAt(src, i) + f32x4(f32(mh[0].x));\n"
+            "}\n"
+        )
+        sp, ss = self.make_pkg({"Kernels.btrc": spv_buf_src})
+        r_s = build(sp, ss, target="spirv")
+        self.assertEqual(r_s.diagnostics, [])
+        verify_spirv(Path(r_s.outputs[0]).read_bytes())
+        if spv_val and not in_sandbox():
+            p = subprocess.run([spv_val, "--target-env", "vulkan1.2", r_s.outputs[0]],
+                               capture_output=True, text=True, timeout=20)
+            self.assertEqual(p.returncode, 0, p.stderr)
+
+        # Metal: bf16 dot/cross/sqrt work via float promotion; Mat4<bf16> reports truthful E0143;
+        # mutable vertex/pixel value params compile cleanly.
+        metal_bf16 = (
+            "@gpu(compute)\n"
+            "public void k(ReadBuffer<bf16x3> a, ReadBuffer<bf16x3> b, ReadWriteBuffer<bf16> out) {\n"
+            "\tu32 i = Gpu.globalId().x;\n"
+            "\tbf16x3 c = cross(a[i], b[i]);\n"
+            "\tout[i] = sqrt(dot(c, c));\n"
+            "}\n"
+            "@gpu(vertex)\n"
+            "public f32x4 v(f32x4 pos) { pos.x = pos.x + 1.0; return pos; }\n"
+            "@gpu(pixel)\n"
+            "public f32x4 p(f32x4 tint) { tint = tint * 0.5; return tint; }\n"
+        )
+        mp, ms = self.make_pkg({"Kernels.btrc": metal_bf16})
+        r_m = build(mp, ms, target="metal")
+        self.assertEqual(r_m.diagnostics, [])
+        verify_metal_live(r_m.outputs[0], ("Shaders_qKernels_qk", "Shaders_qKernels_qv", "Shaders_qKernels_qp"))
+        bad_m, bad_ms = self.make_pkg({"Kernels.btrc": "@gpu(compute) public void k(bf16x4x4 m) {}\n"})
+        r_bm = build(bad_m, bad_ms, target="metal")
+        self.assertEqual(len(r_bm.diagnostics), 1)
+        self.assertIn("error E0143: target 'metal' doesn't support type 'bf16x4x4'", r_bm.diagnostics[0])
+
+        # CUDA: const vector/matrix/f16x4 at module scope compile cleanly with clang++.
+        cu_const = (
+            "const f32x4 CS = f32x4(1.0);\n"
+            "const f32x4x4 CM = f32x4x4(2.0);\n"
+            "const f16x4 HV = f16x4(1.0, 2.0, 3.0, 4.0);\n"
+            "@gpu(compute)\n"
+            "public void k(ReadWriteBuffer<f32x4> out) {\n"
+            "\tu32 i = Gpu.globalId().x;\n"
+            "\tout[i] = matmul(CM, CS) + f32x4(f32(HV.x));\n"
+            "}\n"
+        )
+        cp3, cs3 = self.make_pkg({"Kernels.btrc": cu_const})
+        r_cu = build(cp3, cs3, target="cuda")
+        self.assertEqual(r_cu.diagnostics, [])
+        verify_cuda_syntax(r_cu.outputs[0])
 
 
 if __name__ == "__main__":

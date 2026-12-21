@@ -75,7 +75,8 @@ def target_of(job: dict) -> templates.Target:
     """Returns the compiled target requested by `job`, caching each target once per language."""
     loaded, name = language(job), job.get("target", "")
     if name not in loaded.compiled_targets:
-        loaded.compiled_targets[name] = templates.load(loaded, name)
+        compiled = templates.load(loaded, name)
+        loaded.compiled_targets[name] = loaded.compiled_targets.setdefault(compiled.name, compiled)
     return loaded.compiled_targets[name]
 
 

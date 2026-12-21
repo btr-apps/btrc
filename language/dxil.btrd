@@ -100,7 +100,7 @@ helper dx_dis;
 @emit("") core gpuPublic;
 @emit("{declaration}") core inlineDeclaration;
 @emit("{member}") core inlineMember;
-@emit("(const_glb %v_{name} {value})") core constant;
+@emit("", declarations = "(const_glb %v_{name} {value})") core constant;
 
 @when(T, readBuffer)
 @emit("({type} %p_{name})", paramType = "ty:{type}", paramInit = "(alias_sym %v_{name} %p_{name})")
@@ -133,8 +133,11 @@ core gpuPixel;
 // Statements.
 
 @emit("{value}") core expressionStatement;
+@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") core declare;
 @emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") core declare;
+@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") core declareInferred;
 @emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {T} %v_{name}) {value}))") core declareInferred;
+@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") core declareConstant;
 @emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") core declareConstant;
 @emit("(seq {statements:\n})") core block;
 @emit("{block}") core nested;
@@ -255,18 +258,14 @@ core conditional;
 
 // Vectors, matrices, swizzles, buffers, and DXIL stage intrinsics.
 
-@emit("(let_tmp %_s {s} (pack_seq vec_ins (kon 3 {Vec2<T>}) %_s %_s))") core splat2;
-@emit("(let_tmp %_s {s} (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))") core splat3;
-@emit("(let_tmp %_s {s} (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))") core splat4;
+@emit("(pack_seq vec_ins (kon 3 {Vec2<T>}) {a} {b})") core vec2Of;
+@emit("(pack_seq vec_ins (kon 3 {Vec3<T>}) {a} {b} {c})") core vec3Of;
+@emit("(pack_seq vec_ins (kon 3 {Vec4<T>}) {a} {b} {c} {d})") core vec4Of;
 @emit("(pack_seq vec_ins (kon 3 {Vec2<T>}) {values: })") core vec2New;
 @emit("(pack_seq vec_ins (kon 3 {Vec3<T>}) {values: })") core vec3New;
 @emit("(pack_seq vec_ins (kon 3 {Vec4<T>}) {values: })") core vec4New;
 @emit("(pack_seq agg_ins (kon 3 {Mat3<T>}) {columns: })") core mat3New;
 @emit("(pack_seq agg_ins (kon 3 {Mat4<T>}) {columns: })") core mat4New;
-@emit("(let_tmp %_d {s} (pack_seq agg_ins (kon 3 {Mat3<T>}) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_d (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero})) (pack_seq vec_ins (kon 3 {Vec3<T>}) (kon 6 {T} {T.zero}) %_d (kon 6 {T} {T.zero})) (pack_seq vec_ins (kon 3 {Vec3<T>}) (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero}) %_d)))")
-core mat3Diag;
-@emit("(let_tmp %_d {s} (pack_seq agg_ins (kon 3 {Mat4<T>}) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_d (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero})) (pack_seq vec_ins (kon 3 {Vec4<T>}) (kon 6 {T} {T.zero}) %_d (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero})) (pack_seq vec_ins (kon 3 {Vec4<T>}) (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero}) %_d (kon 6 {T} {T.zero})) (pack_seq vec_ins (kon 3 {Vec4<T>}) (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero}) (kon 6 {T} {T.zero}) %_d)))")
-core mat4Diag;
 
 @emit("(op 6 (rel {vector}) (rel (kon 4 %t_i32 svbr:{i0})))") core lane1;
 @emit("(let_tmp %_v {vector} (pack_seq vec_ins (kon 3 {Vec2<T>}) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i0}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i1})))))") core lane2;
@@ -285,9 +284,9 @@ core mat4Diag;
 @emit("(op 2 (rel {a}) (rel {b}) 4)") core vec2Div;
 @emit("(op 2 (rel {a}) (rel {b}) 4)") core vec3Div;
 @emit("(op 2 (rel {a}) (rel {b}) 4)") core vec4Div;
-@emit("(op 2 (rel (kon 2 {Vec2<T>})) (rel {a}) 1)") core vec2Neg;
-@emit("(op 2 (rel (kon 2 {Vec3<T>})) (rel {a}) 1)") core vec3Neg;
-@emit("(op 2 (rel (kon 2 {Vec4<T>})) (rel {a}) 1)") core vec4Neg;
+@emit("(op 2 (rel (pack_seq vec_ins (kon 3 {Vec2<T>}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}))) (rel {a}) 1)") core vec2Neg;
+@emit("(op 2 (rel (pack_seq vec_ins (kon 3 {Vec3<T>}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}))) (rel {a}) 1)") core vec3Neg;
+@emit("(op 2 (rel (pack_seq vec_ins (kon 3 {Vec4<T>}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}))) (rel {a}) 1)") core vec4Neg;
 @emit("(op 2 (rel (kon 2 {Vec2<T>})) (rel {a}) 1)") core vec2NegInt;
 @emit("(op 2 (rel (kon 2 {Vec3<T>})) (rel {a}) 1)") core vec3NegInt;
 @emit("(op 2 (rel (kon 2 {Vec4<T>})) (rel {a}) 1)") core vec4NegInt;
@@ -341,5 +340,5 @@ core gpuVertexIndex;
 core gpuInstanceIndex;
 @emit("(pack_seq vec_ins (kon 3 {Vec4<f32>}) (op_rel 34 2 0 0 {helper.dx_lf32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:0) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:0) (kon 3 %t_i32)) (op_rel 34 2 0 0 {helper.dx_lf32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:0) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:1) (kon 3 %t_i32)) (op_rel 34 2 0 0 {helper.dx_lf32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:0) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:2) (kon 3 %t_i32)) (op_rel 34 2 0 0 {helper.dx_lf32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:0) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:3) (kon 3 %t_i32)))")
 core gpuPixelPosition;
-@emit("(eff_rel 34 2 0 0 {helper.dx_bar} (kon 4 %t_i32 svbr:80) (kon 4 %t_i32 svbr:2))") core workgroupBarrier;
-@emit("(eff_rel 34 2 0 0 {helper.dx_dis} (kon 4 %t_i32 svbr:83) (kon 4 %t_i1 svbr:1))") core discardPixel;
+@emit("(eff_rel 34 2 0 0 {helper.dx_bar} (kon 4 %t_i32 svbr:80) (kon 4 %t_i32 svbr:13))") core workgroupBarrier;
+@emit("(eff_rel 34 2 0 0 {helper.dx_dis} (kon 4 %t_i32 svbr:82) (kon 4 %t_i1 svbr:1))") core discardPixel;

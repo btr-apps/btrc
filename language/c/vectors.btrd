@@ -102,13 +102,13 @@ type ReadWriteBuffer;
 
 // Exact-type overrides for `f16` and `bf16` literals, math, comparisons, conversions, and formatting.
 
-@when(T, f16) @emit("{helper.f32ToF16}({digits}f)")
+@when(T, f16) @emit("{helper.f64ToF16}((double){digits})")
 core numberLiteral;
-@when(T, bf16) @emit("{helper.f32ToBf16}({digits}f)")
+@when(T, bf16) @emit("{helper.f64ToBf16}((double){digits})")
 core numberLiteral;
-@when(T, f16) @emit("{helper.f32ToF16}(-{digits}f)")
+@when(T, f16) @emit("{helper.f64ToF16}(-(double){digits})")
 core negativeLiteral;
-@when(T, bf16) @emit("{helper.f32ToBf16}(-{digits}f)")
+@when(T, bf16) @emit("{helper.f64ToBf16}(-(double){digits})")
 core negativeLiteral;
 
 @when(T, f16) @emit("{helper.f32ToF16}({helper.f16ToF32}({a}) + {helper.f16ToF32}({b}))")
@@ -240,20 +240,14 @@ native Library.Core.Memory.Memory.formatNumber;
 @emit("", declarations = "#define {name} ({value})")
 core constant;
 
-// Vector/matrix construction, splats, and swizzles (all single-evaluation).
+// Vector/matrix construction and swizzles (all single-evaluation).
 
-@emit("btrc__splat2__{Vec2<T>}__({s})",
-	helpers = "static inline {Vec2<T>} btrc__splat2__{Vec2<T>}__({T} s__) {{\n\treturn ({Vec2<T>}){{ {{ s__, s__ }} }};\n}}")
-core splat2;
-
-@emit("btrc__splat3__{Vec3<T>}__({s})",
-	helpers = "static inline {Vec3<T>} btrc__splat3__{Vec3<T>}__({T} s__) {{\n\treturn ({Vec3<T>}){{ {{ s__, s__, s__, ({T})0 }} }};\n}}")
-core splat3;
-
-@emit("btrc__splat4__{Vec4<T>}__({s})",
-	helpers = "static inline {Vec4<T>} btrc__splat4__{Vec4<T>}__({T} s__) {{\n\treturn ({Vec4<T>}){{ {{ s__, s__, s__, s__ }} }};\n}}")
-core splat4;
-
+@emit("({Vec2<T>}){{ {{ {a}, {b} }} }}")
+core vec2Of;
+@emit("({Vec3<T>}){{ {{ {a}, {b}, {c}, ({T})0 }} }}")
+core vec3Of;
+@emit("({Vec4<T>}){{ {{ {a}, {b}, {c}, {d} }} }}")
+core vec4Of;
 @emit("({Vec2<T>}){{ {{ {values:, } }} }}")
 core vec2New;
 @emit("({Vec3<T>}){{ {{ {values:, }, ({T})0 }} }}")
@@ -264,14 +258,6 @@ core vec4New;
 core mat3New;
 @emit("({Mat4<T>}){{ {{ {columns:, } }} }}")
 core mat4New;
-
-@emit("btrc__mat3_diag__{Mat3<T>}__({s})",
-	helpers = "static inline {Mat3<T>} btrc__mat3_diag__{Mat3<T>}__({T} s__) {{\n\t{T} z__ = ({T})0;\n\treturn ({Mat3<T>}){{ {{ {{ {{ s__, z__, z__, z__ }} }}, {{ {{ z__, s__, z__, z__ }} }}, {{ {{ z__, z__, s__, z__ }} }} }} }};\n}}")
-core mat3Diag;
-
-@emit("btrc__mat4_diag__{Mat4<T>}__({s})",
-	helpers = "static inline {Mat4<T>} btrc__mat4_diag__{Mat4<T>}__({T} s__) {{\n\t{T} z__ = ({T})0;\n\treturn ({Mat4<T>}){{ {{ {{ {{ s__, z__, z__, z__ }} }}, {{ {{ z__, s__, z__, z__ }} }}, {{ {{ z__, z__, s__, z__ }} }}, {{ {{ z__, z__, z__, s__ }} }} }} }};\n}}")
-core mat4Diag;
 
 @emit("{vector}.lane[{i0}]")
 core lane1;

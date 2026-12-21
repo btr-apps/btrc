@@ -93,14 +93,29 @@ type ReadWriteBuffer<T : gpuElement>;
 
 // Vector and matrix constructors and scalar splats.
 
-@core("splat2(s)") @contextual("splat2")
-Vec2<T> splat2<T : number>(T s);
+@core("@vec2(a, b)")
+Vec2<T> vec2Of<T : number>(T a, T b);
 
-@core("splat3(s)") @contextual("splat3")
-Vec3<T> splat3<T : number>(T s);
+@core("@vec3(a, b, c)")
+Vec3<T> vec3Of<T : number>(T a, T b, T c);
 
-@core("splat4(s)") @contextual("splat4")
-Vec4<T> splat4<T : number>(T s);
+@core("@vec4(a, b, c, d)")
+Vec4<T> vec4Of<T : number>(T a, T b, T c, T d);
+
+@shorthand("splat2(s)") @contextual("splat2")
+Vec2<T> splat2<T : number>(T s) {
+	@vec2(s, s)
+}
+
+@shorthand("splat3(s)") @contextual("splat3")
+Vec3<T> splat3<T : number>(T s) {
+	@vec3(s, s, s)
+}
+
+@shorthand("splat4(s)") @contextual("splat4")
+Vec4<T> splat4<T : number>(T s) {
+	@vec4(s, s, s, s)
+}
 
 /// Constructs a 2-lane vector from 2 scalar elements.
 @core("type(values, ...)") @arity(values, 2)
@@ -117,19 +132,19 @@ Vec4<T> vec4New<T : number>(TypeName<Vec4<T>> type, T values);
 /// Constructs a 2-lane vector by broadcasting one scalar to both lanes.
 @shorthand("type(s)")
 Vec2<T> vec2Splat<T : number>(TypeName<Vec2<T>> type, T s) {
-	splat2(s)
+	@vec2(s, s)
 }
 
 /// Constructs a 3-lane vector by broadcasting one scalar to all 3 lanes.
 @shorthand("type(s)")
 Vec3<T> vec3Splat<T : number>(TypeName<Vec3<T>> type, T s) {
-	splat3(s)
+	@vec3(s, s, s)
 }
 
 /// Constructs a 4-lane vector by broadcasting one scalar to all 4 lanes.
 @shorthand("type(s)")
 Vec4<T> vec4Splat<T : number>(TypeName<Vec4<T>> type, T s) {
-	splat4(s)
+	@vec4(s, s, s, s)
 }
 
 /// Constructs a column-major 3x3 matrix from 3 column vectors.
@@ -141,12 +156,16 @@ Mat3<T> mat3New<T : floating>(TypeName<Mat3<T>> type, Vec3<T> columns);
 Mat4<T> mat4New<T : floating>(TypeName<Mat4<T>> type, Vec4<T> columns);
 
 /// Constructs a diagonal 3x3 matrix with `s` along the diagonal.
-@core("type(s)")
-Mat3<T> mat3Diag<T : floating>(TypeName<Mat3<T>> type, T s);
+@shorthand("type(s)")
+Mat3<T> mat3Diag<T : floating>(TypeName<Mat3<T>> type, T s) {
+	type(@vec3(s, 0.0, 0.0), @vec3(0.0, s, 0.0), @vec3(0.0, 0.0, s))
+}
 
 /// Constructs a diagonal 4x4 matrix with `s` along the diagonal.
-@core("type(s)")
-Mat4<T> mat4Diag<T : floating>(TypeName<Mat4<T>> type, T s);
+@shorthand("type(s)")
+Mat4<T> mat4Diag<T : floating>(TypeName<Mat4<T>> type, T s) {
+	type(@vec4(s, 0.0, 0.0, 0.0), @vec4(0.0, s, 0.0, 0.0), @vec4(0.0, 0.0, s, 0.0), @vec4(0.0, 0.0, 0.0, s))
+}
 
 // Component access and swizzles (`.x/.y/.z/.w`, `.r/.g/.b/.a`, and 2/3/4-lane swizzles).
 

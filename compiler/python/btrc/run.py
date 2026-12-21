@@ -72,8 +72,7 @@ class Run:
             if self.last is None or self.last.get("target") != self.target_name:
                 found = read_record(self.package, self.target_name)
                 self.last = found if found is not None and found.get("store") == str(self.store.root) else None
-                if self.last is not None:
-                    self.record = self.last
+                self.record = self.last or {"inputs": {}, "outputs": {}, "saved": 0}
             self.compiles = bool(self.probe)
             if self.compiles:
                 if self.inputs.cc is None:
