@@ -26,9 +26,9 @@ class Step:
 
 
 class Result:
-    __slots__ = ("steps", "diagnostics", "executable", "files_read", "lookups", "seconds", "in_workers")
+    __slots__ = ("steps", "diagnostics", "executable", "files_read", "lookups", "seconds", "in_workers", "outputs")
 
-    def __init__(self, steps, diagnostics, executable, files_read, lookups, seconds, in_workers=0):
+    def __init__(self, steps, diagnostics, executable, files_read, lookups, seconds, in_workers=0, outputs=()):
         self.steps: list[Step] = steps
         self.diagnostics: list[str] = diagnostics
         self.executable: str | None = executable
@@ -36,6 +36,7 @@ class Result:
         self.lookups: int = lookups  # jobs looked up in the cache
         self.seconds: float = seconds
         self.in_workers: int = in_workers  # jobs run in subinterpreter workers
+        self.outputs: tuple[str, ...] = tuple(outputs)  # emitted target output files (for non-linked targets)
 
     def ran(self) -> list[str]:
         return [f"{step.stage} {step.name}" for step in self.steps if step.ran]
@@ -44,8 +45,8 @@ class Result:
 class Inputs:
     """Every file a build reads: the engine, the language, each package's sources and the C compiler."""
 
-    def __init__(self, package: str, language: str):
-        self.language, self.roots = language, (package,)
+    def __init__(self, package: str, language: str, target: str = ""):
+        self.language, self.roots, self.target = language, (package,), target
         python, btrd = sorted(engine_files(ENGINE)), sorted(sources(language, language, (".btrd",)))
         self.engine = python + [META] + btrd
         # What each engine file is called in the engine's identity, the same in every checkout.
@@ -64,15 +65,16 @@ class Inputs:
         self.packages = [(root, sorted(sources(root, root, self.suffixes)) if os.path.isdir(root) else [])
                          for root in self.roots]
 
-    def files(self) -> list[str]:
-        return self.engine + [path for _, paths in self.packages for path in paths] + ([self.cc] if self.cc else [])
+    def files(self, compiles: bool = True) -> list[str]:
+        return self.engine + [path for _, paths in self.packages for path in paths] + (
+            [self.cc] if compiles and self.cc else [])
 
 
-def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 30) -> Result:
+def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 30, target: str = "") -> Result:
     started = time.perf_counter()
     package, store, language = (os.path.realpath(path) for path in (package, store, language))
-    last = read_record(package)
-    inputs = Inputs(package, language)
+    last = read_record(package, target)
+    inputs = Inputs(package, language, target)
     # The extension of a package's source files comes from the language, which this module doesn't
     # read: the last build recorded it, and a build that has work to do reads it again.
     suffixes = last and last.get("suffixes")
@@ -80,7 +82,8 @@ def build(package, store, jobs: int = 1, language=LANGUAGE, keep_days: float = 3
         inputs.find(suffixes, last.get("roots"))
         if last is not None and unchanged(last, inputs, store):
             steps = [Step(stage, name, False) for stage, name in last["steps"]]
-            return Result(steps, last["diagnostics"], last["executable"], 0, 0, time.perf_counter() - started)
+            return Result(steps, last["diagnostics"], last["executable"], 0, 0, time.perf_counter() - started,
+                          outputs=last.get("outputs_list", ()))
     from .program import Program
     return Program(package, store, jobs, inputs, keep_days * 86400, last).run(started)
 
@@ -89,7 +92,10 @@ def unchanged(last: dict, inputs: Inputs, store: str) -> bool:
     """Whether every file the last build read or wrote is as it left them. As in git's index, a file
     stamped no earlier than the record counts as changed, so an edit in the same clock tick as the
     last build is never missed."""
-    if last.get("store") != store or last.get("list") != inputs.files() or last["environment"] != inputs.environment:
+    compiles = last.get("compiles", True)
+    if (last.get("store") != store or last.get("target", "") != inputs.target
+            or last.get("list") != inputs.files(compiles)
+            or (compiles and last["environment"] != inputs.environment)):
         return False
     saved = last["saved"]
     for stamps in (last["inputs"], last["outputs"]):
@@ -104,22 +110,22 @@ def unchanged(last: dict, inputs: Inputs, store: str) -> bool:
     return True
 
 
-def record_path(package: str) -> str:
-    return os.path.join(package, "build", "last-build")
+def record_path(package: str, target: str = "") -> str:
+    return os.path.join(package, "build", f"last-build.{target}" if target else "last-build")
 
 
-def read_record(package: str) -> dict | None:
+def read_record(package: str, target: str = "") -> dict | None:
     try:
-        with open(record_path(package), "rb") as file:
+        with open(record_path(package, target), "rb") as file:
             record = marshal.loads(file.read())
     except (OSError, EOFError, ValueError, TypeError):
         return None
     return record if isinstance(record, dict) else None
 
 
-def write_record(package: str, record: dict) -> None:
+def write_record(package: str, record: dict, target: str = "") -> None:
     """Saves what this build read, wrote and reported, in the package's build directory."""
-    path = record_path(package)
+    path = record_path(package, target)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     temporary = f"{path}.{os.getpid()}"
     with open(temporary, "wb") as file:

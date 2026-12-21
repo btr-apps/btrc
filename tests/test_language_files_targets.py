@@ -1,0 +1,239 @@
+"""Multi-target engine, target selection, `@default`, `@unary(..., cast)`, `{enclosing}`,
+`@when` specificity, and Step 12 `.btrd` declarations.
+
+From the repository root:
+    nix develop -c python3 -B -m unittest tests/test_language_files_targets.py
+"""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from test_build import ROOT
+
+import sys
+
+sys.path.insert(0, str(ROOT / "compiler" / "python"))
+
+from btrc.__main__ import main as cli_main  # noqa: E402
+from btrc.build import build  # noqa: E402
+
+
+MINI_LANG = """@files(Declaration)
+language mini;
+
+kind Declaration;
+kind Parameter;
+kind Statement;
+
+@is(number, floating) @range(-3.4e38, 3.4e38) @mantissa(24)
+type f32;
+
+@is(number, floating) @range(-1.7e308, 1.7e308) @mantissa(53)
+type f64;
+
+@core("name")
+Type<T> typeRef<T>(TypeName<T> name);
+
+@core("type name")
+Parameter param<T>(Type<T> type, @declares Variable<T> name);
+
+@core("fn name(params, ...) -> result { body ... }")
+Declaration func<R>(@declares Function<R> name, Parameter params, Type<R> result, @body Statement body);
+
+@core("return value;") @ends
+Statement ret<T>(@result T value);
+
+@core("name")
+T readVar<T>(Variable<T> name);
+
+@core("a + b", precedence = 12)
+T add<T : floating>(T a, T b);
+
+@core("(a)")
+T group<T>(T a);
+
+@core("-a", precedence = 14)
+T neg<T : floating>(T a);
+
+@core("function(arguments, ...)", precedence = 15)
+R call<R>(Function<R> function, Arguments arguments);
+"""
+
+MINI_IR = """@default
+@separator("_q")
+@binary("+", precedence = 4, family = "add")
+@unary("-", precedence = 2)
+@file("; {module}\\n{bindings:\\n}\\n\\n{definitions:\\n\\n}\\n", extension = "ir")
+target ir;
+
+@emit("float32")
+type f32;
+
+@emit("float64")
+type f64;
+
+@emit("{name}: {type}", bind = "bind {enclosing}_qb{n}: {type}")
+core param;
+
+@emit("fn {name}({params:, }) -> {result} {{\\n\\t{body:\\n}\\n}}", bindings = "{params.bind:\\n}")
+core func;
+
+@emit("ret {value}")
+core ret;
+
+@emit("{name}")
+core readVar;
+
+@when(T, floating)
+@emit("add_flt({a}, {b})")
+core add;
+
+@emit("add_any({a}, {b})")
+core add;
+
+@emit("{a}")
+core group;
+
+@emit("-{a}")
+core neg;
+
+@emit("{function}({arguments:, })")
+core call;
+"""
+
+MINI_IR_COMPANION = """@when(T, f32)
+@emit("add_f32({a}, {b})")
+core add;
+"""
+
+MINI_ALT = """@separator("_k")
+@binary("+", precedence = 4, family = "add")
+@unary("-", cast, precedence = 2)
+@file("// {module}\\n{definitions:\\n\\n}\\n", extension = "alt")
+target alt;
+
+@emit("f32")
+type f32;
+
+@emit("f64")
+type f64;
+
+@emit("{type} {name}")
+core param;
+
+@emit("{result} {name}({params:, }) {{ {body: } }}")
+core func;
+
+@emit("return {value};")
+core ret;
+
+@emit("{name}")
+core readVar;
+
+@emit("({T})({a} + {b})")
+core add;
+
+@emit("{a}")
+core group;
+
+@emit("-{a}")
+core neg;
+
+@emit("{function}({arguments:, })")
+core call;
+"""
+
+
+class MultiTargetEngine(unittest.TestCase):
+    def make_mini(self) -> tuple[Path, Path, Path]:
+        tmp = tempfile.TemporaryDirectory(prefix="btrc-target-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        lang, pkg, store = root / "lang", root / "Demo", root / "store"
+        (lang / "ir").mkdir(parents=True)
+        (lang / "mini.btrd").write_text(MINI_LANG)
+        (lang / "ir.btrd").write_text(MINI_IR)
+        (lang / "ir" / "spec.btrd").write_text(MINI_IR_COMPANION)
+        (lang / "alt.btrd").write_text(MINI_ALT)
+        pkg.mkdir()
+        (pkg / "package.btrd").write_text("package Demo;\n")
+        (pkg / "Math.mini").write_text(
+            "fn sum32(f32 a, f32 b) -> f32 {\n\treturn a + b;\n}\n\n"
+            "fn sum64(f64 a, f64 b) -> f64 {\n\treturn a + b;\n}\n"
+        )
+        return lang, pkg, store
+
+    def test_multi_target_coexistence_enclosing_specificity_and_no_cc_needed(self):
+        lang, pkg, store = self.make_mini()
+        # Building non-C targets needs neither `cc` on PATH nor a `main` entry point.
+        with mock.patch.dict(os.environ, {"PATH": ""}):
+            r_ir = build(pkg, store, language=lang)
+            r_alt = build(pkg, store, language=lang, target="alt")
+        self.assertEqual(r_ir.diagnostics, [])
+        self.assertEqual(r_alt.diagnostics, [])
+        self.assertIsNone(r_ir.executable)
+        self.assertEqual(len(r_ir.outputs), 1)
+        self.assertEqual(len(r_alt.outputs), 1)
+        ir_text = Path(r_ir.outputs[0]).read_text()
+        alt_text = Path(r_alt.outputs[0]).read_text()
+        # {enclosing} names each enclosing function's symbol in parameter templates.
+        self.assertIn("bind Demo_qMath_qsum32_qb0: float32", ir_text)
+        self.assertIn("bind Demo_qMath_qsum32_qb1: float32", ir_text)
+        self.assertIn("bind Demo_qMath_qsum64_qb0: float64", ir_text)
+        # Exact-type @when(T, f32) in companion file beats category @when(T, floating).
+        self.assertIn("ret add_f32(a, b)", ir_text)
+        self.assertIn("ret add_flt(a, b)", ir_text)
+        # Second target has its own output, separator, and cast precedence.
+        self.assertIn("f32 Demo_kMath_ksum32(f32 a, f32 b)", alt_text)
+        self.assertIn("return (f32)(a + b);", alt_text)
+        # Both outputs coexist and no-op rebuilds read zero files for each target.
+        r_ir2 = build(pkg, store, language=lang)
+        r_alt2 = build(pkg, store, language=lang, target="alt")
+        self.assertEqual((r_ir2.files_read, r_ir2.lookups, r_ir2.ran()), (0, 0, []))
+        self.assertEqual((r_alt2.files_read, r_alt2.lookups, r_alt2.ran()), (0, 0, []))
+        self.assertEqual(r_ir2.outputs, r_ir.outputs)
+        self.assertEqual(r_alt2.outputs, r_alt.outputs)
+        # Editing one function body re-checks only that function for each target.
+        (pkg / "Math.mini").write_text(
+            "fn sum32(f32 a, f32 b) -> f32 {\n\treturn b + a;\n}\n\n"
+            "fn sum64(f64 a, f64 b) -> f64 {\n\treturn a + b;\n}\n"
+        )
+        r_ir3 = build(pkg, store, language=lang)
+        self.assertEqual(r_ir3.ran(), ["parse Demo.Math", "check Demo.Math.sum32"])
+        self.assertIn("ret add_f32(b, a)", Path(r_ir3.outputs[0]).read_text())
+        # CLI --target works cleanly.
+        rc = cli_main(["build", str(pkg), "--store", str(store), "--language", str(lang), "--target", "alt"])
+        self.assertEqual(rc, 0)
+        self.assertIn("return (f32)(b + a);", Path(r_alt.outputs[0]).read_text())
+
+    def test_target_separator_validation_is_per_target(self):
+        lang, pkg, store = self.make_mini()
+        # `a_kb` violates `alt`'s `_k` separator, while `ir` (`_q`) accepts it!
+        (pkg / "Math.mini").write_text("fn sum32(f32 a_kb, f32 b) -> f32 {\n\treturn a_kb + b;\n}\n")
+        self.assertEqual(build(pkg, store, language=lang, target="ir").diagnostics, [])
+        self.assertEqual(build(pkg, store, language=lang, target="alt").diagnostics, [
+            "Math.mini:1:14: error E0001: a name can't contain `_k` or end with `_`",
+            "Math.mini:2:9: error E0001: a name can't contain `_k` or end with `_`",
+        ])
+
+    def test_include_without_header_is_refused(self):
+        lang, pkg, store = self.make_mini()
+        (lang / "alt.btrd").write_text(MINI_ALT.replace('@emit("f32")\ntype f32;', '@emit("f32") @include("x.h")\ntype f32;'))
+        res = build(pkg, store, language=lang, target="alt")
+        self.assertEqual(len(res.diagnostics), 1)
+        self.assertIn("alt uses @include without @header", res.diagnostics[0])
+
+    def test_unary_without_cast_does_not_force_cast_parentheses(self):
+        lang, pkg, store = self.make_mini()
+        # `@tag(0) {value}` in a target without `cast` on `@unary` should not parenthesize `{a} + {b}` as a cast operand.
+        (lang / "ir.btrd").write_text(MINI_IR.replace('@emit("ret {value}")', '@emit("@ret(0) {value}")'))
+        res = build(pkg, store, language=lang, target="ir")
+        self.assertEqual(res.diagnostics, [])
+        self.assertIn("@ret(0) add_f32(a, b)", Path(res.outputs[0]).read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

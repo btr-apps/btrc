@@ -98,7 +98,7 @@ class Stages(Run):
     def setup(self) -> str:
         self.trees: dict[str, dict[tuple[str, int], str]] = {}
         self.language = jobs.language(self.base)
-        self.target = self.language.target
+        self.target = jobs.target_of(self.base)
         self.flags, self.probe = self.target.flags, self.target.probe
         self.suffix = f".{self.language.name}"  # a language's source files have its name as their extension
         self.roots = self.packages(self.package, [self.package])[1:] + [self.package]
@@ -106,7 +106,7 @@ class Stages(Run):
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
         self.entry = " or ".join(f"`{label}`" for label in entries)
         return (f"import sys\nsys.path.insert(0, {os.path.dirname(ENGINE)!r})\n"
-                f"import btrc.jobs\nbtrc.jobs.language({self.base!r})")
+                f"import btrc.jobs\nbtrc.jobs.target_of({self.base!r})")
 
     def packages(self, root: str, found: list[str]) -> list[str]:
         """Adds the folders of the packages that a package depends on, and of those that they
@@ -447,8 +447,8 @@ class Stages(Run):
             job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
                    "functions": functions, "types": shapes, "type_names": type_names, "variables": variables,
                    "native": native}
-            output = yield Job("check", tag, jobs.check, job, key("check", self.identity, module, declaration["hash"],
-                               own, owner, functions, shapes, type_names, variables, native))
+            output = yield Job("check", tag, jobs.check, job, key("check", self.identity, self.target.name, module,
+                               declaration["hash"], own, owner, functions, shapes, type_names, variables, native))
             result = json.loads(output)
             rest = ([] if retry or not result["diagnostics"] or not member_names
                     else [(e, nm) for e in sorted(shapes) if e != own_type for nm in sorted(member_names)

@@ -633,7 +633,7 @@ class LanguageFilesMore(Case):
             (bad_dir / "c.btrd").write_text(bad_c)
             with self.subTest(expected):
                 with self.assertRaises(loader.LanguageError) as err:
-                    jobs.language({"language": str(bad_dir), "identity": f"bad-{bad_dir.name}"})
+                    jobs.target_of({"language": str(bad_dir), "identity": f"bad-{bad_dir.name}"})
                 self.assertIn(expected, str(err.exception))
 
     def test_ownership_concurrency_and_bounds_annotations_misuse_and_mini_language(self):

@@ -52,6 +52,8 @@ class Run:
         self.store = Store(Path(store))
         self.jobs = jobs
         self.inputs = inputs
+        self.target_name = inputs.target
+        self.compiles = True
         self.keep_seconds = keep_seconds
         self.last = last if last is not None and last.get("store") == str(self.store.root) else None
         self.written: set[str] = set()  # outputs written or confirmed in this build
@@ -61,12 +63,16 @@ class Run:
         self.generated: dict[str, str] = {}
 
     def run(self, started: float) -> Result:
-        steps, in_workers, value = [], 0, None
+        steps, in_workers, value, outputs = [], 0, None, ()
         try:
-            if self.inputs.cc is None:
-                raise BuildError("E0900", "there's no C compiler named cc on the PATH")
             self.identify()
             in_a_worker = self.setup()
+            self.compiles = bool(self.probe)
+            if self.compiles:
+                if self.inputs.cc is None:
+                    raise BuildError("E0900", "there's no C compiler named cc on the PATH")
+                self.stamp([self.inputs.cc])
+                self.compiler = key("cc", self.digests[self.inputs.cc], self.inputs.environment)
             graph, stale = self.prepare()
             pool = Pool(self.store, self.jobs, in_a_worker)
             self.engine = Engine(self.rules(), graph, stale, pool, self.store)
@@ -78,13 +84,13 @@ class Run:
                 in_workers = pool.in_workers
             steps = [Step(*step) for step in sorted(set(self.engine.steps), key=in_order)]
             self.save(value, steps)
-            diagnostics, executable = value["diagnostics"], value["executable"]
+            diagnostics, executable, outputs = value["diagnostics"], value["executable"], value.get("outputs", ())
         except RuntimeError as error:
             code = error.code if isinstance(error, self.failures) else "E0900"
             diagnostics, executable = [f"error {code}: {error}"], None
         self.store.save()
         return Result(steps, diagnostics, executable, self.reads, self.store.lookups,
-                      time.perf_counter() - started, in_workers)
+                      time.perf_counter() - started, in_workers, outputs)
 
     def setup(self) -> str:
         """Loads the language here, and returns the Python a worker runs first to load it there."""
@@ -103,15 +109,15 @@ class Run:
         self.record = self.last or {"inputs": {}, "outputs": {}, "saved": 0}
         self.stamps, self.digests, self.canon = {}, {}, {}
         btrds = {path for path in self.inputs.engine if path.endswith(".btrd")}
-        self.stamp(self.inputs.engine + [self.inputs.cc], btrds)
+        self.stamp(self.inputs.engine, btrds)
         self.identity = key("engine", [[self.inputs.labels[p], self.canon.get(p, self.digests[p])]
                                        for p in self.inputs.engine])
         raw = key("btrd", marshal.version,
                   [[self.inputs.labels[p], self.digests[p]] for p in self.inputs.engine
                    if p in btrds or self.inputs.labels[p] in ("reader.py", "lexer.py")])
-        self.compiler = key("cc", self.digests[self.inputs.cc], self.inputs.environment)
+        self.compiler = ""
         self.base = {"language": self.inputs.language, "identity": self.identity, "raw": raw,
-                     "store": str(self.store.root)}
+                     "store": str(self.store.root), "target": self.target_name}
 
     def stamp(self, paths: list[str], canonicalize: set[str] = frozenset()) -> None:
         """Hashes the files whose stat changed since the last build, and reuses the hashes of the rest."""
@@ -144,8 +150,9 @@ class Run:
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
         if self.last is None or self.last.get("identity") != self.identity:
             return {}, []
+        graph_name = f"graph.{self.target_name}" if self.target_name else "graph"
         try:
-            with open(os.path.join(self.output, "graph"), "rb") as file:
+            with open(os.path.join(self.output, graph_name), "rb") as file:
                 return marshal.loads(file.read())
         except (OSError, EOFError, ValueError, TypeError):
             return {}, []
@@ -174,19 +181,22 @@ class Run:
                 del self.outputs[path]
                 if os.path.exists(path):
                     os.unlink(path)
-        graph = os.path.join(self.output, "graph")
+        graph_name = f"graph.{self.target_name}" if self.target_name else "graph"
+        graph = os.path.join(self.output, graph_name)
         os.makedirs(self.output, exist_ok=True)
         with open(graph + ".new", "wb") as file:
             marshal.dump((self.engine.graph, self.engine.stale()), file)
         os.replace(graph + ".new", graph)
         write_record(self.package, {
             "store": str(self.store.root), "identity": self.identity, "environment": self.inputs.environment,
-            "suffixes": list(self.inputs.suffixes), "roots": self.roots, "list": self.inputs.files(),
+            "target": self.target_name, "compiles": self.compiles, "outputs_list": list(value.get("outputs", ())),
+            "suffixes": list(self.inputs.suffixes), "roots": self.roots, "list": self.inputs.files(self.compiles),
             "inputs": self.stamps,
             "outputs": self.outputs, "saved": time.time_ns(),
             "steps": [(step.stage, step.name) for step in steps], "diagnostics": value["diagnostics"],
-            "executable": value["executable"]})
-        self.store.save_live(self.package, graph)
+            "executable": value["executable"]}, self.target_name)
+        live_key = f"{self.package}:{self.target_name}" if self.target_name else self.package
+        self.store.save_live(live_key, graph)
         self.store.sweep(self.keep_seconds, {action for node in self.engine.graph.values() for action in node[3]})
 
     # Helpers for rules
@@ -313,7 +323,7 @@ class Run:
 
     def compile(self, source: tuple, directory: str):
         made, compiler = yield [source, ("compiler",)]
-        if made is None:
+        if made is None or not made.get("path"):
             return None
         # The object doesn't depend on how the compiler is run, which the probe checked, so a
         # compile doesn't wait for the probe: until it's done, the compiler runs through `cc`.

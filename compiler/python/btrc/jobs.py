@@ -15,7 +15,7 @@ from pathlib import Path
 from . import (bounds, code_generator, effects, interface as declarations, loader, lowering, meta, ownership, reader,
                rules, symbol_table, templates)
 from .interface import renumber
-from .lexer import NAME, LexError, lex, location, number
+from .lexer import NAMED, LexError, lex, location, number
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser
 from .store import key
 from .types import Checker
@@ -50,7 +50,7 @@ def language(job: dict) -> loader.Language:
             loaded = loader.load(directory, meta.Meta(meta_decls), files)
         loaded.grammar = Grammar(loaded)
         lowering.prepare(loaded)
-        loaded.target = templates.load(loaded)
+        loaded.compiled_targets = {}
         # A type that declares no constructor gets one with no parameters and an empty body, if its
         # declaration takes the kind of code that a constructor is.
         constructors = declarations.blank(loaded, "constructor", 1)
@@ -69,6 +69,36 @@ def language(job: dict) -> loader.Language:
             os.replace(tmp, cache)
         _languages[known] = loaded
     return _languages[known]
+
+
+def target_of(job: dict) -> templates.Target:
+    """Returns the compiled target requested by `job`, caching each target once per language."""
+    loaded, name = language(job), job.get("target", "")
+    if name not in loaded.compiled_targets:
+        loaded.compiled_targets[name] = templates.load(loaded, name)
+    loaded.target = loaded.compiled_targets[name]
+    return loaded.target
+
+
+def check_names(loaded: loader.Language, tree: list, target: templates.Target) -> list[list]:
+    """Reports identifier leaves that contain or end with the selected target's separator."""
+    ends = "".join(f" or end with `{each}`" for each in target.endings)
+    bad, found = f"a name can't contain `{target.separator}`{ends}", []
+
+    def walk(node: list, literal: bool = False) -> None:
+        if node[0] == LEAF:
+            if not literal and NAMED.fullmatch(node[2]) and target.unwritable.search(node[2]):
+                found.append([node[1], "E0001", bad])
+        elif node[0] == MANY:
+            for each in node[1]:
+                walk(each, literal)
+        elif node[0] == NODE:
+            for param, child in declarations.children(loaded, node):
+                if child is not None:
+                    walk(child, param.takes in ("String", "Character", "Number"))
+
+    walk(tree)
+    return found
 
 
 def bind_overloads(language: loader.Language) -> None:
@@ -185,21 +215,7 @@ def parse(job: dict) -> bytes:
     except ParseError:
         offset = tokens.starts[parser.furthest.token]
         return encode({"diagnostics": [[*location(source, offset), "E0001", parser.furthest.message(tokens)]]})
-    target, diagnostics = loaded.target, []
-    if target.unwritable.search(source):  # rare: only check parsed identifier leaves when the file contains one
-        ends = "".join(f" or end with `{each}`" for each in target.endings)
-        bad = f"a name can't contain `{target.separator}`{ends}"
-
-        def check_names(base: int, node: list) -> None:
-            if node[0] == LEAF:
-                if tokens.kinds[base + node[1]] == NAME and target.unwritable.search(node[2]):
-                    diagnostics.append([*location(source, tokens.starts[base + node[1]]), "E0001", bad])
-            elif node[0] in (NODE, MANY):
-                for each in node[4 if node[0] == NODE else 1]:
-                    check_names(base, each)
-
-        for base, raw in found:
-            check_names(base, raw)
+    diagnostics: list = []
     file = Declarations(loaded, source, tokens, diagnostics)
     for base, raw in found:
         for whole in lowering.expand_structural(loaded, raw):
@@ -356,13 +372,16 @@ def check(job: dict) -> bytes:
     that the build resolved for the names it uses, and nothing else. An error points at a token of
     the declaration, not at a line, so the result stays valid when the declaration moves in its
     file."""
-    loaded = language(job)
+    loaded, target = language(job), target_of(job)
+    tree = json.loads(job["tree"])
+    if target.unwritable.search(job["tree"]) and (bad := check_names(loaded, tree, target)):
+        return encode({"diagnostics": bad})
     checker = Checker(loaded, symbol_table.SymbolTable(loaded, job))
     own = job["own"]
-    enclosing = loaded.target.symbol(job["module"], own["name"], own["types"], own["n"])
-    writer = code_generator.Writer(loaded.target, checker.types, enclosing)
+    enclosing = target.symbol(job["module"], own["name"], own["types"], own["n"])
+    writer = code_generator.Writer(target, checker.types, enclosing)
     try:
-        checked = checker.declaration(json.loads(job["tree"]))
+        checked = checker.declaration(tree)
         rules.check(checker, checked)
         ownership.check(checker, checked)
         bounds.check(checker, checked)

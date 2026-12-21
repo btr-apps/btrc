@@ -36,7 +36,7 @@
 @binary("||", associative, precedence = 12, family = "logical")
 @binary("?", ":", right, precedence = 13, family = "conditional")
 @binary("=", right, precedence = 14, family = "assignment")
-@unary("!", "-", "~", "&", "*", precedence = 2)
+@unary("!", "-", "~", "&", "*", cast, precedence = 2)
 @clarify("logical", "logical")
 @clarify("bitwise", "bitwise")
 @clarify("bitwise", "equality")
@@ -46,6 +46,7 @@
 @file("// {module}, written by btrc. Don't edit.\n\n{includes:\n}\n\n{types:\n}\n\n{layouts:\n\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
 	extension = "c")
 @header("#include <{name}>")
+@default
 @escape("[ -!#->@-\\[\\]-~]", "\\{octal}")
 target c;
 

@@ -89,6 +89,7 @@ class Writer(Control):
         self.in_inline = False  # True while emitting an `@inline` helper body
         self.in_weak = False  # True while emitting a direct weak field/assignment initializer
         self.skip_weak_id = 0  # id of the weak lvalue Core currently being emitted without weakLoad
+        self.current_word = None  # source token of the Core node currently being emitted
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
         """A declaration's definition; its forward declarations, which are its lines for the
@@ -131,21 +132,22 @@ class Writer(Control):
         emit = self.target.emit(core, self.types)
         template, main = emit.named.get(name), emit.template
         if template is not None:
-            if core.values and (boxed := closure_emit.emit_boxed_bind(self, core, name, template)) is not None:
-                return boxed
-            self.includes.update(emit.includes)
-            if core.values is None:  # the type's own code uses this member
-                self.uses.add(core.use)
             saved_ret, saved_params, saved_weak = self.return_type, self.fn_params, self.in_weak
-            saved_hooks = (self.fn_entered, self.in_inline)
-            self.in_inline = self.in_inline or name == "inlineHelpers"
-            if feature.weak:
-                self.in_weak = True
-            is_fn = bool(core.values and "Function" in feature.declares
-                         and any(p.has("body") for p in feature.parameters))
-            self.return_type, self.fn_params = self.body_return_type(core, name), self.declared_params(core)
-            saved_emitted = {p: p.emitted for p in self.fn_params if p.boxed} if is_fn else {}
+            saved_hooks = (self.fn_entered, self.in_inline, self.current_word)
+            self.current_word, saved_emitted = core.word, {}
             try:
+                if core.values and (boxed := closure_emit.emit_boxed_bind(self, core, name, template)) is not None:
+                    return boxed
+                self.includes.update(emit.includes)
+                if core.values is None:  # the type's own code uses this member
+                    self.uses.add(core.use)
+                self.in_inline = self.in_inline or name == "inlineHelpers"
+                if feature.weak:
+                    self.in_weak = True
+                is_fn = bool(core.values and "Function" in feature.declares
+                             and any(p.has("body") for p in feature.parameters))
+                self.return_type, self.fn_params = self.body_return_type(core, name), self.declared_params(core)
+                saved_emitted = {p: p.emitted for p in self.fn_params if p.boxed} if is_fn else {}
                 clean_key = f"{name}Cleanup" if f"{name}Cleanup" in emit.named else "cleanup"
                 if (not feature.exits and name != "cleanup" and clean_key in emit.named
                         and any(feature.parameters[i].takes == "value" for s in template.slots
@@ -164,7 +166,7 @@ class Writer(Control):
                     p.emitted = old
                     self.boxed_active.discard(p)
                 self.return_type, self.fn_params, self.in_weak = saved_ret, saved_params, saved_weak
-                self.fn_entered, self.in_inline = saved_hooks
+                self.fn_entered, self.in_inline, self.current_word = saved_hooks
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
             return ""
         inner = core.values[feature.by_name[main.slots[0].name]]
@@ -174,6 +176,13 @@ class Writer(Control):
         """A node's code, its precedence, and its operator."""
         if core.values is None:  # a member that is checked by itself: its code is generated with it
             return "", 0, ""
+        prev_word, self.current_word = self.current_word, core.word
+        try:
+            return self.emit_core(core)
+        finally:
+            self.current_word = prev_word
+
+    def emit_core(self, core: Core) -> tuple[str, int, str]:
         called = self.target.calls.get(core.feature.name)
         if called and "names" in (core.values[called[0]] or ()):
             # Only a function that the target supplies has the names of its parameters in its
@@ -271,6 +280,8 @@ class Writer(Control):
         if index is None:
             if slot.name == "n":
                 return self.item_number, 0, ""
+            if slot.name == "enclosing":
+                return self.enclosing, 0, ""
             if slot.name == "visit":
                 return self.visit_slot(core), 0, ""
             if slot.name == "unwind":
@@ -427,20 +438,11 @@ class Writer(Control):
         type = self.types[name]
         if type.base_type is not None:
             return self.type(type.base_type, named, value, number)
-        if type.instance_of is None:  # a type that a program declares: the templates of the feature that declares it
-            emits = self.target.emits[type.feature]
-            f = self.target.language.by_name[type.feature]
-            bound = {p.of: type if p.has("declares") else self.types.get((type.shape or {}).get("underlying"))
-                     for p in f.parameters if p.of and (p.has("declares") or p.has("underlying"))}
-            emit = next((each for each in emits[:-1] if all(each.takes(g, bound.get(g, type)) for g in each.when)),
-                        emits[-1])
+        emit = self.target.type_emit(type, self.types, self.current_word)
+        if type.instance_of is None:
             symbol, template = self.symbol(type), emit.named.get(named or "type")
             self.uses.add((type.module, type.word, 0, *type.arguments.values()))
-        else:  # an instance of a generic type: that type's templates for these type arguments
-            emit = next(each for each in self.target.generic[type.instance_of]
-                        if all(each.takes(g, tuple(self.types[e] for e in arg) if isinstance(arg, tuple)
-                                          else self.types[arg])
-                               for g in each.when for arg in [type.arguments[g]]))
+        else:
             template, symbol = emit.named.get(named) if named else emit.template, self.target.identifier(name)
             if template is None and emit.template.passthrough and emit.template.slots[0].name in type.arguments:
                 return self.type(type.arguments[emit.template.slots[0].name], named, value, number)  # like that type

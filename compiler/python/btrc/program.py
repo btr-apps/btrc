@@ -135,11 +135,26 @@ class Program(Stages):
         made = yield [("check", path, *rest) for rest in mine]
         if None in made:
             return None
-        for (label, _, *types), each in zip(mine, made):
-            # The check for every type finds every error, so one that only an instance has is the compiler's.
+        target_errs = []
+        for (label, n, *types), each in zip(mine, made):
+            # The check for every type finds every error except target-unsupported concrete instances (E0143).
             if each["diagnostics"]:
+                if all(d[1] == "E0143" for d in each["diagnostics"]):
+                    target_errs += [(label, n, *d) for d in each["diagnostics"]]
+                    continue
                 raise BuildError("E0900", f"{module}.{label}<{', '.join(types)}> has an error that its check for "
                                           f"every type didn't find: {each['diagnostics'][0][2]}")
+        if target_errs:
+            [parsed] = yield [("parse", path)]
+            source = self.read(path)
+            starts = lex(source, self.language.symbols).starts
+            dmap = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
+            diags = []
+            for label, n, tok, code, msg in target_errs:
+                first, tbl = dmap.get((label, n), (0, None))
+                diags.append([self.display(path), *location(source, starts[first + (tbl[tok] if tbl else tok)]),
+                              code, msg])
+            return {"label": f"{module} instances", "path": None, "diagnostics": diags}
         text = yield from self.assembled(f"{module} instances", made, {(module, *rest) for rest in mine})
         if text is None:
             return None
@@ -217,7 +232,8 @@ class Program(Stages):
         found, wanted = [], [path for path, index in table["owner"].items() if index == len(table["uses"]) - 1]
         while wanted:
             found += wanted
-            yield Start(query for path in wanted for query in (("diagnostics", path), ("object", path)))
+            stage = "object" if self.compiles else "text"
+            yield Start(query for path in wanted for query in (("diagnostics", path), (stage, path)))
             scopes = yield [("scope", path) for path in wanted]
             wanted = [other for other in dict.fromkeys(other for scope in scopes for other in scope["visible"])
                       if other not in found]
@@ -269,6 +285,17 @@ class Program(Stages):
     def program(self):
         packages = yield [("package", root) for root in self.roots]
         table, modules = yield [("table",), ("reachable",)]
+        if not self.compiles:
+            answers = yield [*(("diagnostics", path) for path in modules), *(("text", path) for path in modules),
+                             *(("instances", path) for path in modules), ("effect diagnostics",)]
+            n = len(modules)
+            diagnostics, texts, insts, eff_diags = answers[:n], answers[n:2 * n], answers[2 * n:3 * n], answers[-1]
+            inst_diags = [d for each in insts if each for d in each.get("diagnostics", ())]
+            extra_diags = eff_diags + inst_diags
+            if any(diagnostics) or extra_diags or any(package["diagnostics"] for package in [table, *packages]):
+                return {"executable": None, "outputs": [], "diagnostics": extra_diags}
+            outputs = [found["path"] for found in (*texts, *insts) if found and found.get("path")]
+            return {"executable": None, "outputs": outputs, "diagnostics": []}
         # Diagnostics and objects are asked for together, so a module compiles once its own checks
         # are done rather than once every module's are.
         answers = yield [*(("diagnostics", path) for path in modules), *(("object", path) for path in modules),
@@ -279,21 +306,23 @@ class Program(Stages):
         entries = [self.display(path) for path, declarations in zip(modules, listed)
                    if any(entry for _, _, entry in declarations)]
         if len(entries) > 1:
-            return {"executable": None, "diagnostics": [["", 0, 0, "E0113", f"a program has one {self.entry}, and "
-                                                                           f"this one has {len(entries)}: "
-                                                                           f"{', '.join(entries)}"]]}
+            return {"executable": None, "outputs": [], "diagnostics": [
+                ["", 0, 0, "E0113", f"a program has one {self.entry}, and this one has {len(entries)}: "
+                                    f"{', '.join(entries)}"]]}
         if (not entries or any(diagnostics) or eff_diags
                 or any(package["diagnostics"] for package in [table, *packages])):
-            return {"executable": None, "diagnostics": eff_diags}
+            return {"executable": None, "outputs": [], "diagnostics": eff_diags}
         executable = yield from self.link(packages[-1]["name"], [found for found in objects if found], compiler)
-        return {"executable": executable, "diagnostics": []}
+        return {"executable": executable, "outputs": [], "diagnostics": []}
 
     def build(self):
         packages = yield [("package", root) for root in self.roots]
         # The toolchain is asked for here, where nothing waits on it, so its probe starts at once.
-        table, modules, _ = yield [("table",), ("reachable",), ("toolchain",)]
+        top = [("table",), ("reachable",), *([("toolchain",)] if self.compiles else [])]
+        table, modules, *_ = yield top
         answers = yield [*(("diagnostics", path) for path in modules), ("program",)]
         found = [diagnostic for package in packages for diagnostic in package["diagnostics"]] + table["diagnostics"]
         found += [diagnostic for each in answers[:-1] for diagnostic in each] + answers[-1]["diagnostics"]
         found.sort(key=lambda diagnostic: (diagnostic[0], diagnostic[1], diagnostic[2], diagnostic[3]))
-        return {"diagnostics": [describe(*diagnostic) for diagnostic in found], "executable": answers[-1]["executable"]}
+        return {"diagnostics": [describe(*diagnostic) for diagnostic in found],
+                "executable": answers[-1]["executable"], "outputs": answers[-1].get("outputs", [])}

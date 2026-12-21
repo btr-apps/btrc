@@ -41,8 +41,8 @@ class Workspace:
         shutil.copytree(ROOT / "language", self.language)
         return self.language
 
-    def build(self, jobs: int = 1, keep_days: float = 30) -> Result:
-        return build(self.package, self.store, jobs=jobs, language=self.language, keep_days=keep_days)
+    def build(self, jobs: int = 1, keep_days: float = 30, target: str = "") -> Result:
+        return build(self.package, self.store, jobs=jobs, language=self.language, keep_days=keep_days, target=target)
 
     def write(self, name: str, text: str) -> None:
         (self.package / name).write_text(text)

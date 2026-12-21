@@ -351,7 +351,10 @@ annotation overrides;
 /// with nothing in it, so the feature's pattern is made of parts that a program can leave out.
 /// The call of the constructor of the type that a type extends is one: a constructor without it
 /// calls that constructor with no arguments.
-@on(feature)
+///
+/// On a `target`: selects this target when a language declares more than one and no `--target`
+/// is given.
+@on(feature, target)
 annotation default;
 
 /// Nothing runs after this feature: it returns from the function. With parameters named, exactly
@@ -647,9 +650,9 @@ annotation probe;
 @on(target) @takes(1, any) @named(precedence, family) @words(associative, right)
 annotation binary;
 
-/// The target's prefix operators. A cast, a type in parentheses before an operand, has the same
-/// precedence.
-@on(target) @takes(1, any) @named(precedence)
+/// The target's prefix operators. With `cast`, a type in parentheses before an operand has the
+/// same precedence.
+@on(target) @takes(1, any) @named(precedence) @words(cast)
 annotation unary;
 
 /// An operator of the second family directly inside one of the first gets parentheses that the
@@ -688,8 +691,8 @@ annotation escape;
 /// A named value is another template of the same feature or type. One with the name of a section
 /// of the @file layout is what a declaration puts in that section, and what any other use of the
 /// feature or the type puts there, once, in the file that uses it: a helper function, for one.
-/// {parameter.name} writes that template of each item of a parameter, with `{n}` set to each item's
-/// 0-based position. On a feature that returns
+/// `{parameter.name}` writes that template of each item of a parameter, with `{n}` set to each item's
+/// 0-based position and `{enclosing}` to the enclosing declaration's target symbol. On a feature that returns
 /// from the function or leaves a loop, `cleanup` is written instead of the main template where the
 /// scope still has references to release, and {cleanup} in it is those releases. On any other
 /// feature with a `cleanup` template, a named template that fills value parameters runs in its own

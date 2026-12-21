@@ -819,11 +819,26 @@ class LanguageFiles(Case):
         self.refused(f"c.btrd:{ADDED_C}: 'differ' has no parameter or type parameter 'c'", self.DIFFER,
                      '\n@emit("{a} != {c}")\ncore differ;\n')
 
-    def test_a_second_target_is_refused_until_the_build_can_choose_one(self):
+    def test_a_second_target_requires_default_or_explicit_selection(self):
         workspace = self.language()
-        (workspace.language / "other.btrd").write_text('@separator("_")\ntarget other;\n')
+        c_file = workspace.language / "c.btrd"
+        c_text = c_file.read_text()
+        (workspace.language / "other.btrd").write_text('@separator("_q")\n@file("{definitions:\\n}", extension = "o")\ntarget other;\n')
+        # With @default on c, building without --target picks c cleanly.
+        self.assertEqual(workspace.build().diagnostics, [])
+        # Removing @default from c makes selection ambiguous unless --target is given.
+        c_file.write_text(c_text.replace("@default\n", ""))
         self.assertEqual(workspace.build().diagnostics,
-                         ["error E0003: btrc: a language has one target for now, and this has 2"])
+                         ["error E0003: btrc: has 2 targets, and none has @default"])
+        self.assertEqual(workspace.build(target="c").diagnostics, [])
+        # Two @default targets are refused.
+        c_file.write_text(c_text)
+        (workspace.language / "other.btrd").write_text('@default\n@separator("_q")\n@file("{definitions:\\n}", extension = "o")\ntarget other;\n')
+        self.assertEqual(workspace.build().diagnostics,
+                         ["error E0003: btrc: more than one target has @default"])
+        # Unknown --target reports cleanly.
+        self.assertEqual(workspace.build(target="missing").diagnostics,
+                         ["error E0003: btrc: unknown target 'missing'"])
 
     def test_a_wrong_shorthand_is_refused(self):
         # A body evaluates each expression it is given exactly once. Only a shorthand that is an expression

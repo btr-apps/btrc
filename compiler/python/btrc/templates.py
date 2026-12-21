@@ -20,13 +20,14 @@ from collections.abc import Callable
 
 from .inference import Core
 from .loader import ACCESS, HELPER, TYPE, VALUE, Language, TargetFile, Type, split
-from .reader import Declaration, Feature, LanguageError, Parameter, qualifiers
+from .reader import Annotation, Declaration, Feature, LanguageError, Parameter, qualifiers
+from .symbol_table import CheckError, Word
 
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
-BUILT_IN = ("value", "n", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell", "params",
-            "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name")
+BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell",
+            "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name")
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n")  # and those of a template of a generic type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
@@ -118,7 +119,8 @@ class Emit:
             ("n", "ret", "expr") if isinstance(feature, Feature) and (feature.handles or feature.effects) else ()) + (
             ("env",) if isinstance(feature, Feature)
             and feature.callable in ("statements", "reference", "bound") else ()) + (
-            ("cell",) if isinstance(feature, Feature) and feature.generated == "cell" else ())
+            ("cell",) if isinstance(feature, Feature) and feature.generated == "cell" else ()) + (
+            ("enclosing",) if isinstance(feature, Feature) and "Variable" in feature.declares else ())
         main_own = (*own[:1], *extra_own)
         self.template = target.template(emit.text(), feature, types, emit.where, main_own)
         self.named = {name: target.template(text, feature, types, emit.where, own or BUILT_IN)
@@ -154,7 +156,13 @@ class Target:
         self.language, self.name = language, name
         self.flags = [text for each in declaration.all("flags") for text in each.texts()]
         self.reserved = [re.compile(text) for each in declaration.all("reserved") for text in each.texts()]
-        self.separator, self.probe = declaration.only("separator").text(), declaration.only("probe").text()
+        self.separator = declaration.only("separator").text()
+        probe = optional_only(declaration, "probe")
+        self.probe = probe.text() if probe is not None else ""
+        self.partial = bool(declaration.all("partial"))
+        fmt = optional_only(declaration, "format")
+        self.format = next(iter(fmt.words())) if fmt is not None else ""
+        self.has_cast = any("cast" in each.words() for each in declaration.all("unary"))
         # Two names joined by the separator must read one way, so no name has it or ends with a start of it.
         self.endings = [self.separator[:size] for size in range(1, len(self.separator))]
         self.unwritable = re.compile("|".join([re.escape(self.separator), *(
@@ -176,7 +184,14 @@ class Target:
         self.identifiers: set[str] = set()  # the identifiers its templates use, which no variable can be named
         layout = declaration.only("file")
         self.file, self.extension = Template(layout.text(), self), layout.named.get("extension", "")
-        self.header = Template(declaration.only("header").text(), self)
+        hdr = optional_only(declaration, "header")
+        self.header = Template(hdr.text(), self) if hdr is not None else None
+        if self.header is None:
+            for group in file.templates.values():
+                for decls in group.values():
+                    for each in decls:
+                        if includes(each):
+                            raise LanguageError(f"{each.where}: {name} uses @include without @header")
         self.sections = [slot.name for slot in self.file.slots if slot.name not in LAYOUT]
         cores = {feature.name: feature for feature in language.features
                  if feature.body is None and feature.kind not in (TYPE, "Function", "Arguments", *language.type_kinds)
@@ -198,13 +213,16 @@ class Target:
             self.helpers[helper] = emits
         self.supplies: dict[str, tuple] = {}  # each function that it supplies: its signature and its feature
         for declared, templates in (({**language.types, **language.generic}, types), (cores, file.templates["core"])):
-            for missing in sorted(set(declared) - set(templates)):
-                raise LanguageError(f"{declaration.where}: {name} has no template for '{missing}'")
+            if not self.partial:
+                for missing in sorted(set(declared) - set(templates)):
+                    raise LanguageError(f"{declaration.where}: {name} has no template for '{missing}'")
             for extra in sorted(set(templates) - set(declared)):
                 raise LanguageError(f"{templates[extra][0].where}: {name} has a template for '{extra}', which the "
                                     f"language doesn't declare")
         self.types = {}  # each type's template, its headers, and what a file that uses it needs in each section
         for type in language.types:
+            if type not in types:
+                continue
             emit = types[type][-1].only("emit")
             if any(each.all("when") for each in types[type]):
                 raise LanguageError(f"{emit.where}: @when goes on a template of a core feature or of a generic "
@@ -212,8 +230,10 @@ class Target:
             self.types[type] = emit, includes(types[type][-1]), [(name, emit.named[name])
                                                                       for name in self.sections if name in emit.named]
         self.emits = {name: self.templates(cores[name], written) for name, written in file.templates["core"].items()}
-        self.generic = {name: self.templates(type, types[name], OF_TYPE) for name, type in language.generic.items()}
-        self.escaped = byte_escapes(declaration, name, cores)
+        self.generic = {name: self.templates(type, types[name], OF_TYPE) for name, type in language.generic.items()
+                        if name in types}
+        active_cores = {n: cores[n] for n in file.templates["core"]} if self.partial else cores
+        self.escaped = byte_escapes(declaration, name, active_cores)
 
     def escape(self, text: str) -> str:
         """The UTF-8 bytes of `text`, escaped as the target's @escape says."""
@@ -242,20 +262,28 @@ class Target:
         return self.supplies[name][1] if written else None
 
     def templates(self, owner: Feature | Type, written: list[Declaration], own: tuple = ()) -> list[Emit]:
-        """The templates of a core feature, or of a generic type: the ones for some types first,
-        in the file's order, then the one for the rest."""
+        """The templates of a core feature, or of a generic type: exact @when templates first, then
+        category @when templates in the file's order, then the one for the rest."""
+        def rank(decl: Declaration) -> tuple[int, int, int]:
+            whens = decl.all("when")
+            if not whens:
+                return (1, 0, 0)
+            exact = sum(1 for w in whens if all(str(v) in self.language.types for v in w.values[1:]))
+            return (0, -exact, -len(whens))
+
         made: list[Emit] = []
-        for each in sorted(written, key=lambda each: not each.all("when")):
+        for each in sorted(written, key=rank):
             made.append(Emit(self, owner, each, list(made), own))
-        if made[-1].when:
+        if made[-1].when and not self.partial:
             raise LanguageError(f"{written[-1].where}: every template of '{owner.name}' has a @when, and one must "
                                 f"be for the rest")
         skip = {*self.sections, *AROUND}
-        for each in made[:-1]:
-            for key, tpl in made[-1].named.items():
-                if key not in skip:
-                    each.named.setdefault(key, tpl)
-        if isinstance(owner, Feature):
+        if not made[-1].when:
+            for each in made[:-1]:
+                for key, tpl in made[-1].named.items():
+                    if key not in skip:
+                        each.named.setdefault(key, tpl)
+        if isinstance(owner, Feature) and not made[-1].when:
             req = (("makeLocal", "declareBox", "makeParam", "makeOwned", "deref", "release", "envRead", "envField",
                     "envParam", "envInit", "envDrop", "plainField", "plainParam", "plainInit", "plainDrop")
                    if owner.generated == "cell" else ("staticDef", "heapDef", "heapPlainDef", "heapExpr")
@@ -287,17 +315,41 @@ class Target:
             if slot.named in ("before", "after") and isinstance(feature, Feature) and slot.name in feature.by_name:
                 continue
             for type in types.get(slot.name, []) if slot.named else []:
-                if slot.named not in self.types[type.name][0].named:
+                if type.name in self.types and slot.named not in self.types[type.name][0].named:
                     raise LanguageError(f"{where}: '{type.name}' has no `{slot.named}`, which '{feature.name}' uses")
         return made
 
     def emit(self, core: Core, types: dict[str, Type]) -> Emit:
         """The template to write a node with: the first that is for the node's types."""
-        emits = self.emits[core.feature.name]
-        for emit in emits if len(emits) > 1 else []:
-            if all(emit.takes(generic, types.get(core.resolve(generic)[1])) for generic in emit.when):
+        emits = self.emits.get(core.feature.name)
+        if emits is None:
+            raise CheckError(core.word, "E0143", f"target '{self.name}' doesn't support '{core.feature.label}'")
+        for emit in emits:
+            if not emit.when or all(emit.takes(g, types.get(core.resolve(g)[1])) for g in emit.when):
                 return emit
-        return emits[-1]
+        raise CheckError(core.word, "E0143",
+                         f"target '{self.name}' doesn't support '{core.feature.label}' for these types")
+
+    def type_emit(self, type: Type, types: dict[str, Type], word: Word) -> Emit:
+        """Resolves the Emit template for a user-declared or generic type, raising E0143 if unsupported."""
+        if type.instance_of is None:
+            if type.shape is None or type.feature not in self.emits:
+                raise CheckError(word, "E0143",
+                                 f"target '{self.name}' doesn't support type '{self.language.spell(type.name)}'")
+            f = self.language.by_name[type.feature]
+            bound = {p.of: type if p.has("declares") else types.get((type.shape or {}).get("underlying"))
+                     for p in f.parameters if p.of and (p.has("declares") or p.has("underlying"))}
+            for emit in self.emits[type.feature]:
+                if not emit.when or all(emit.takes(g, bound.get(g, type)) for g in emit.when):
+                    return emit
+        elif type.instance_of in self.generic:
+            for emit in self.generic[type.instance_of]:
+                if not emit.when or all(emit.takes(g, tuple(types[e] for e in arg) if isinstance(arg, tuple)
+                                                   else types[arg])
+                                        for g in emit.when for arg in [type.arguments[g]]):
+                    return emit
+        raise CheckError(word, "E0143",
+                         f"target '{self.name}' doesn't support type '{self.language.spell(type.name)}'")
 
     def scan(self, tokens: list) -> tuple[int, str]:
         """Scans a template the way the target parses an expression, far enough to find the
@@ -312,7 +364,7 @@ class Target:
                     level, _, right, associative = self.binary[before]
                     token.limit = min(token.limit, level if right or associative else level - 1)
                     token.beside.append(before)
-                elif isinstance(before, str) and (before in self.unary or before == ")"):
+                elif isinstance(before, str) and (before in self.unary or (self.has_cast and before == ")")):
                     token.limit = min(token.limit, self.unary_precedence)
                     token.glue = before if before in self.unary else ""
                 if isinstance(after, str) and after in self.binary:
@@ -326,7 +378,8 @@ class Target:
                 depth += 1
             elif token in (")", "]", "}"):
                 depth -= 1
-                if token == ")" and depth == 0 and after and (after == "(" or ends(after)) and after not in (")", "]"):
+                if self.has_cast and token == ")" and depth == 0 and after and (
+                        after == "(" or ends(after)) and after not in (")", "]"):
                     precedence = max(precedence, self.unary_precedence)  # a cast: `(type)` before an operand
             elif depth == 0 and binary and token in self.binary and self.binary[token][0] >= precedence:
                 precedence, operator = self.binary[token][0], token
@@ -354,10 +407,17 @@ class Target:
 
     def module(self, name: str, headers: list[str], sections: dict[str, list[str]], definitions: list[str]) -> str:
         """One module's file, by the target's @file layout."""
-        values = {"module": [name], "includes": [self.header.fill(lambda slot: header) for header in headers],
-                  "definitions": definitions, **sections}
+        inc = [self.header.fill(lambda slot: header) for header in headers] if self.header else []
+        values = {"module": [name], "includes": inc, "definitions": definitions, **sections}
         text = self.file.fill(lambda slot: slot.separator.join(values[slot.name]) or slot.empty)
         return re.sub(r"\n{3,}", "\n\n", text)
+
+
+def optional_only(declaration: Declaration, name: str) -> Annotation | None:
+    found = declaration.all(name)
+    if len(found) > 1:
+        raise LanguageError(f"{found[1].where}: '{declaration.name}' already has @{name}")
+    return found[0] if found else None
 
 
 def includes(written: Declaration) -> list[str]:
@@ -398,10 +458,21 @@ def byte_escapes(declaration: Declaration, name: str, cores: dict[str, Feature])
                  else escape_byte(texts[1], byte, escapes[0].where) for byte in range(256))
 
 
-def load(language: Language) -> Target:
-    """The language's one target."""
-    if len(language.targets) != 1:
-        raise LanguageError(f"{language.name}: a language has one target for now, and this has "
-                            f"{len(language.targets)}")
-    [(name, file)] = language.targets.items()
-    return Target(language, name, file)
+def load(language: Language, name: str = "") -> Target:
+    """Selects and compiles one target of `language`: `name` if given, the sole target, or the
+    unique `@default` target."""
+    if not language.targets:
+        raise LanguageError(f"{language.name}: no target declared")
+    if name:
+        if name not in language.targets:
+            raise LanguageError(f"{language.name}: unknown target '{name}'")
+        return Target(language, name, language.targets[name])
+    if len(language.targets) == 1:
+        [(only, file)] = language.targets.items()
+        return Target(language, only, file)
+    defaults = [each for each, file in language.targets.items() if file.target.all("default")]
+    if len(defaults) == 1:
+        return Target(language, defaults[0], language.targets[defaults[0]])
+    if len(defaults) > 1:
+        raise LanguageError(f"{language.name}: more than one target has @default")
+    raise LanguageError(f"{language.name}: has {len(language.targets)} targets, and none has @default")
