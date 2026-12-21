@@ -1,33 +1,33 @@
 //! Static interval bounds (`@range`) and provably-safe fast-path rewrites (`@proven`).
 
 /// Constrains an integer parameter to `[low, T.max]`: `@range(min = 1) i64 divisor`.
-@core("@range(min = low) parameter") @contextual("min") @bounds(min)
+@irreducible("@range(min = low) parameter") @contextual("min") @bounds(min)
 Parameter rangeMinParameter(Number<i64> low, Parameter parameter);
 
 /// Constrains an integer parameter to `[low, high]`: `@range(min = 0, max = 100) i64 pct`.
-@core("@range(min = low, max = high) parameter") @contextual("min", "max") @bounds(range)
+@irreducible("@range(min = low, max = high) parameter") @contextual("min", "max") @bounds(range)
 Parameter rangeParameter(Number<i64> low, Number<i64> high, Parameter parameter);
 
 /// Guarantees a member's integer return value is at least `low` (such as `@range(min = 0)` on `length`).
-@core("@range(min = low) member") @contextual("min") @bounds(min)
+@irreducible("@range(min = low) member") @contextual("min") @bounds(min)
 Member rangeMinMember(Number<i64> low, Member member);
 
 /// Guarantees an interface signature's integer return value is at least `low`.
-@core("@range(min = low) signature") @contextual("min") @bounds(min)
+@irreducible("@range(min = low) signature") @contextual("min") @bounds(min)
 Signature rangeMinSignature(Number<i64> low, Signature signature);
 
 /// Guarantees a top-level function's integer return value is at least `low`.
-@core("@range(min = low) declaration") @contextual("min") @bounds(min)
+@irreducible("@range(min = low) declaration") @contextual("min") @bounds(min)
 Declaration rangeMinDeclaration(Number<i64> low, Declaration declaration);
 
 /// Attaches `fast` as the unchecked fast path when `0 <= arg0 < receiver.bound` is proven.
-@core("@proven(index < bound => fast) member") @contextual("index") @proven(index)
+@irreducible("@proven(index < bound => fast) member") @contextual("index") @proven(index)
 Member provenIndexMember(Name bound, Name fast, Member member);
 
 /// Attaches `fast` as the unchecked fast path when `arg1 != 0` is proven.
-@core("@proven(nonzero => fast) member") @contextual("nonzero") @proven(nonzero)
+@irreducible("@proven(nonzero => fast) member") @contextual("nonzero") @proven(nonzero)
 Member provenNonZeroMember(Name fast, Member member);
 
 /// Attaches `fast` as the unchecked fast path when `arg1 != 0 && arg1 != -1` is proven.
-@core("@proven(safeDiv => fast) member") @contextual("safeDiv") @proven(safeDiv)
+@irreducible("@proven(safeDiv => fast) member") @contextual("safeDiv") @proven(safeDiv)
 Member provenSafeDivMember(Name fast, Member member);

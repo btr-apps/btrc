@@ -2,28 +2,28 @@
 
 /// Marks a class field as a weak (non-owning) reference to an optional heap object. Does not keep
 /// its target alive; reads as `null` once the target is destroyed.
-@core("@weak member") @weak(object) @effect(allocates)
+@irreducible("@weak member") @weak(object) @effect(allocates)
 Member weakMember(Member member);
 
 /// Declares a weak local variable holding a non-owning reference to an optional heap object.
-@core("@weak type name = value;") @weak(object) @effect(allocates)
+@irreducible("@weak type name = value;") @weak(object) @effect(allocates)
 Statement weakDeclare<T>(Type<T> type, @declares Variable<T> name, T value);
 
 /// Declares that a class owns `count` initialized elements of type `T` starting at `start`,
 /// so the cycle collector visits them when `T` is reference counted.
-@core("@trace(start, count);")
+@irreducible("@trace(start, count);")
 Member traceBuffer<O : object, T, C : integer>(@self O self, @trace @memberOf(O) Field<Address<T>> start,
 	@memberOf(O) Field<C> count);
 
 /// Marks a method as ending its receiver object's resource obligation. Every object whose type
 /// declares `@closes` methods must have one called, be returned, or be stored on every path.
-@core("@closes member") @closes
+@irreducible("@closes member") @closes
 Member closesMember(Member member);
 
 /// Marks an interface method signature as ending its receiver object's resource obligation.
-@core("@closes signature") @closes
+@irreducible("@closes signature") @closes
 Signature closesSignature(Signature signature);
 
 /// Marks a parameter as taking over the caller's closing obligation for that resource.
-@core("@closes parameter") @closes
+@irreducible("@closes parameter") @closes
 Parameter closesParameter(Parameter parameter);

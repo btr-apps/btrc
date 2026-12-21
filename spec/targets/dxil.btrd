@@ -86,267 +86,267 @@ helper dx_dis;
 
 // Declarations and entry points.
 
-@emit("") core import;
-@emit("") core importSeveral;
-@emit("") core typeParameter;
-@emit("") core dspEffect;
-@emit("") core noThrowEffect;
-@emit("") core realtimeEffect;
-@emit("") core allocNoneEffect;
-@emit("{declaration}") core public;
-@emit("{declaration}") core effectDeclaration;
-@emit("{member}") core effectMember;
-@emit("{declaration}") core producedDeclaration;
-@emit("") core gpuPublic;
-@emit("{declaration}") core inlineDeclaration;
-@emit("{member}") core inlineMember;
+@emit("") irreducible import;
+@emit("") irreducible importSeveral;
+@emit("") irreducible typeParameter;
+@emit("") irreducible dspEffect;
+@emit("") irreducible noThrowEffect;
+@emit("") irreducible realtimeEffect;
+@emit("") irreducible allocNoneEffect;
+@emit("{declaration}") irreducible public;
+@emit("{declaration}") irreducible effectDeclaration;
+@emit("{member}") irreducible effectMember;
+@emit("{declaration}") irreducible producedDeclaration;
+@emit("") irreducible gpuPublic;
+@emit("{declaration}") irreducible inlineDeclaration;
+@emit("{member}") irreducible inlineMember;
 @emit("", declarations = "(const_glb %v_{name} {value})",
-	declarationsCleanup = "(const_glb %v_{name} (seq {before:\n} {value}))") core constant;
+	declarationsCleanup = "(const_glb %v_{name} (seq {before:\n} {value}))") irreducible constant;
 
 @when(T, readBuffer)
 @emit("({type} %p_{name})", paramType = "ty:{type}", paramInit = "(alias_sym %v_{name} %p_{name})")
-core parameter;
+irreducible parameter;
 @when(T, rwBuffer)
 @emit("({type} %p_{name})", paramType = "ty:{type}", paramInit = "(alias_sym %v_{name} %p_{name})")
-core parameter;
+irreducible parameter;
 @emit("({type} %p_{name})", paramType = "ty:{type}", paramInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) %p_{name})")
-core parameter;
+irreducible parameter;
 
 @emit("({type} %p_{name})", paramType = "ty:{type}", paramInit = "(alias_sym %v_{name} %p_{name})")
-core gpuReadBufferParam;
+irreducible gpuReadBufferParam;
 @emit("({type} %p_{name})", paramType = "ty:{type}", paramInit = "(alias_sym %v_{name} %p_{name})")
-core gpuRwBufferParam;
+irreducible gpuRwBufferParam;
 @emit("({type} %p_{name})", paramType = "ty:{type}", paramInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) %p_{name})")
-core gpuValueParam;
+irreducible gpuValueParam;
 
 @emit("(once ft_{name} 1 (def_id ty %ft_{name} (rec 21 0 ty:{result} {parameters.paramType: })) (def_id ty %pft_{name} (rec 8 ty:%ft_{name} 0)))\n(sec 2 (def_id val %fn_{name} (rec 8 ty:%pft_{name} 0 0 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 val:%fn_{name} ascii:\"{name}\"))\n(proc 4 {result} %fn_{name} %ft_{name} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
-core function;
+irreducible function;
 @emit("(once ft_{name} 1 (def_id ty %ft_{name} (rec 21 0 ty:{result} {parameters.paramType: })) (def_id ty %pft_{name} (rec 8 ty:%ft_{name} 0)))\n(sec 2 (def_id val %fn_{name} (rec 8 ty:%pft_{name} 0 0 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 val:%fn_{name} ascii:\"{name}\"))\n(proc 4 {result} %fn_{name} %ft_{name} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
-core staticMethod;
+irreducible staticMethod;
 
 @emit("(prop stage 0x00050060)\n(once ft_{name} 1 (def_id ty %ft_{name} (rec 21 0 ty:%t_void {parameters.paramType: })) (def_id ty %pft_{name} (rec 8 ty:%ft_{name} 0)))\n(sec 2 (def_id val %fn_{name} (rec 8 ty:%pft_{name} 0 0 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 val:%fn_{name} ascii:\"{name}\"))\n(sec 6 (def_id md %md_f_{name} (rec 2 ty:%pft_{name} val:%fn_{name})) (def_id md %md_s_{name} (rec 1 ascii:\"{name}\")) (def_id md %md_ep_{name} (rec 3 md1:%md_f_{name} md1:%md_s_{name} 0 0 0)))\n(sec 7 md:%md_ep_{name})\n(proc 4 %t_void %fn_{name} %ft_{name} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
-core gpuCompute;
+irreducible gpuCompute;
 @emit("(prop stage 0x00010060)\n(once ft_{name} 1 (def_id ty %ft_{name} (rec 21 0 ty:{result} {parameters.paramType: })) (def_id ty %pft_{name} (rec 8 ty:%ft_{name} 0)))\n(sec 2 (def_id val %fn_{name} (rec 8 ty:%pft_{name} 0 0 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 val:%fn_{name} ascii:\"{name}\"))\n(sec 6 (def_id md %md_f_{name} (rec 2 ty:%pft_{name} val:%fn_{name})) (def_id md %md_s_{name} (rec 1 ascii:\"{name}\")) (def_id md %md_ep_{name} (rec 3 md1:%md_f_{name} md1:%md_s_{name} 0 0 0)))\n(sec 7 md:%md_ep_{name})\n(proc 4 {result} %fn_{name} %ft_{name} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
-core gpuVertex;
+irreducible gpuVertex;
 @emit("(prop stage 0x00000060)\n(once ft_{name} 1 (def_id ty %ft_{name} (rec 21 0 ty:{result} {parameters.paramType: })) (def_id ty %pft_{name} (rec 8 ty:%ft_{name} 0)))\n(sec 2 (def_id val %fn_{name} (rec 8 ty:%pft_{name} 0 0 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 val:%fn_{name} ascii:\"{name}\"))\n(sec 6 (def_id md %md_f_{name} (rec 2 ty:%pft_{name} val:%fn_{name})) (def_id md %md_s_{name} (rec 1 ascii:\"{name}\")) (def_id md %md_ep_{name} (rec 3 md1:%md_f_{name} md1:%md_s_{name} 0 0 0)))\n(sec 7 md:%md_ep_{name})\n(proc 4 {result} %fn_{name} %ft_{name} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
-core gpuPixel;
+irreducible gpuPixel;
 @emit("(prop stage 0x00000060)\n(once ft_{name} 1 (def_id ty %ft_{name} (rec 21 0 ty:{result} {parameters.paramType: })) (def_id ty %pft_{name} (rec 8 ty:%ft_{name} 0)))\n(sec 2 (def_id val %fn_{name} (rec 8 ty:%pft_{name} 0 0 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 val:%fn_{name} ascii:\"{name}\"))\n(sec 6 (def_id md %md_f_{name} (rec 2 ty:%pft_{name} val:%fn_{name})) (def_id md %md_s_{name} (rec 1 ascii:\"{name}\")) (def_id md %md_ep_{name} (rec 3 md1:%md_f_{name} md1:%md_s_{name} 0 0 0)))\n(sec 7 md:%md_ep_{name})\n(proc 4 {result} %fn_{name} %ft_{name} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
-core gpuPixel2;
+irreducible gpuPixel2;
 @emit("(prop stage 0x00000060)\n(once ft_{name} 1 (def_id ty %ft_{name} (rec 21 0 ty:{result} {parameters.paramType: })) (def_id ty %pft_{name} (rec 8 ty:%ft_{name} 0)))\n(sec 2 (def_id val %fn_{name} (rec 8 ty:%pft_{name} 0 0 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 val:%fn_{name} ascii:\"{name}\"))\n(sec 6 (def_id md %md_f_{name} (rec 2 ty:%pft_{name} val:%fn_{name})) (def_id md %md_s_{name} (rec 1 ascii:\"{name}\")) (def_id md %md_ep_{name} (rec 3 md1:%md_f_{name} md1:%md_s_{name} 0 0 0)))\n(sec 7 md:%md_ep_{name})\n(proc 4 {result} %fn_{name} %ft_{name} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
-core gpuPixel3;
+irreducible gpuPixel3;
 @emit("(prop stage 0x00000060)\n(once ft_{name} 1 (def_id ty %ft_{name} (rec 21 0 ty:{result} {parameters.paramType: })) (def_id ty %pft_{name} (rec 8 ty:%ft_{name} 0)))\n(sec 2 (def_id val %fn_{name} (rec 8 ty:%pft_{name} 0 0 0 0 0 0 0 0 0)))\n(sec 5 (rec 1 val:%fn_{name} ascii:\"{name}\"))\n(sec 6 (def_id md %md_f_{name} (rec 2 ty:%pft_{name} val:%fn_{name})) (def_id md %md_s_{name} (rec 1 ascii:\"{name}\")) (def_id md %md_ep_{name} (rec 3 md1:%md_f_{name} md1:%md_s_{name} 0 0 0)))\n(sec 7 md:%md_ep_{name})\n(proc 4 {result} %fn_{name} %ft_{name} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
-core gpuPixel4;
+irreducible gpuPixel4;
 
 // Statements.
 
-@emit("{value}") core expressionStatement;
-@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") core declare;
-@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") core declare;
-@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") core declareInferred;
-@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {T} %v_{name}) {value}))") core declareInferred;
-@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") core declareConstant;
-@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") core declareConstant;
-@emit("(seq {statements:\n})") core block;
-@emit("{block}") core nested;
-@emit("(sel {condition} ({then}) ())") core ifThen;
-@emit("(sel {condition} ({then}) ({otherwise}))") core ifElse;
+@emit("{value}") irreducible expressionStatement;
+@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") irreducible declare;
+@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") irreducible declare;
+@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") irreducible declareInferred;
+@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {T} %v_{name}) {value}))") irreducible declareInferred;
+@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") irreducible declareConstant;
+@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") irreducible declareConstant;
+@emit("(seq {statements:\n})") irreducible block;
+@emit("{block}") irreducible nested;
+@emit("(sel {condition} ({then}) ())") irreducible ifThen;
+@emit("(sel {condition} ({then}) ({otherwise}))") irreducible ifElse;
 @emit("(rep () {condition} () ({body}))",
 	hoisted = "(rep ({condition.before:\n}) {condition} () ({body}))")
-core whileLoop;
+irreducible whileLoop;
 @emit("(rep_post ({body}) () {condition})",
 	hoisted = "(rep_post ({body}) ({condition.before:\n}) {condition})")
-core doWhile;
+irreducible doWhile;
 @emit("(rep () {condition} ({step}) ({body}))",
 	hoisted = "(rep ({condition.before:\n}) {condition} ({step.before:\n} {step}) ({body}))")
-core forStep;
-@emit("(exit_loop)") core break;
-@emit("(next_loop)") core continue;
-@emit("(retv {value})") core returnValue;
-@emit("(eff 10)") core returnNothing;
+irreducible forStep;
+@emit("(exit_loop)") irreducible break;
+@emit("(next_loop)") irreducible continue;
+@emit("(retv {value})") irreducible returnValue;
+@emit("(eff 10)") irreducible returnNothing;
 
 // Literals, conversions, variables, and calls.
 
-@when(T, f32) @emit("(kon 6 %t_f32 fl32:{digits})") core numberLiteral;
-@when(T, f16) @emit("(kon 6 %t_f16 fl16:{digits})") core numberLiteral;
-@emit("(kon 4 {T} svbr:{digits})") core numberLiteral;
-@when(T, f32) @emit("(kon 6 %t_f32 fl32:-{digits})") core negativeLiteral;
-@when(T, f16) @emit("(kon 6 %t_f16 fl16:-{digits})") core negativeLiteral;
-@emit("(kon 4 {T} svbr:-{digits})") core negativeLiteral;
+@when(T, f32) @emit("(kon 6 %t_f32 fl32:{digits})") irreducible numberLiteral;
+@when(T, f16) @emit("(kon 6 %t_f16 fl16:{digits})") irreducible numberLiteral;
+@emit("(kon 4 {T} svbr:{digits})") irreducible numberLiteral;
+@when(T, f32) @emit("(kon 6 %t_f32 fl32:-{digits})") irreducible negativeLiteral;
+@when(T, f16) @emit("(kon 6 %t_f16 fl16:-{digits})") irreducible negativeLiteral;
+@emit("(kon 4 {T} svbr:-{digits})") irreducible negativeLiteral;
 
-@when(From, floating) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 8)") core widen;
-@when(From, signed) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 6)") core widen;
-@when(From, unsigned) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 5)") core widen;
-@when(From, signed) @when(To, integer) @emit("(op 3 (rel {value}) ty:{To} 2)") core widen;
-@when(From, unsigned) @when(To, integer) @emit("(op 3 (rel {value}) ty:{To} 1)") core widen;
+@when(From, floating) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 8)") irreducible widen;
+@when(From, signed) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 6)") irreducible widen;
+@when(From, unsigned) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 5)") irreducible widen;
+@when(From, signed) @when(To, integer) @emit("(op 3 (rel {value}) ty:{To} 2)") irreducible widen;
+@when(From, unsigned) @when(To, integer) @emit("(op 3 (rel {value}) ty:{To} 1)") irreducible widen;
 
-@emit("{value}") core numberAs;
+@emit("{value}") irreducible numberAs;
 
-@when(From, i8, u8) @when(To, i8, u8) @emit("{value}") core narrow;
-@when(From, i16, u16) @when(To, i16, u16) @emit("{value}") core narrow;
-@when(From, i32, u32) @when(To, i32, u32) @emit("{value}") core narrow;
-@when(From, i64, u64) @when(To, i64, u64) @emit("{value}") core narrow;
-@when(From, f16) @when(To, f16) @emit("{value}") core narrow;
-@when(From, f32) @when(To, f32) @emit("{value}") core narrow;
-@when(From, f32) @when(To, f16) @emit("(op 3 (rel {value}) ty:{To} 7)") core narrow;
-@when(From, f16) @when(To, f32) @emit("(op 3 (rel {value}) ty:{To} 8)") core narrow;
-@when(From, floating) @when(To, signed) @emit("(op 3 (rel {value}) ty:{To} 4)") core narrow;
-@when(From, floating) @when(To, unsigned) @emit("(op 3 (rel {value}) ty:{To} 3)") core narrow;
-@when(From, signed) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 6)") core narrow;
-@when(From, unsigned) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 5)") core narrow;
-@when(From, i64, u64) @when(To, i32, u32, i16, u16, i8, u8) @emit("(op 3 (rel {value}) ty:{To} 0)") core narrow;
-@when(From, i32, u32) @when(To, i16, u16, i8, u8) @emit("(op 3 (rel {value}) ty:{To} 0)") core narrow;
-@when(From, i16, u16) @when(To, i8, u8) @emit("(op 3 (rel {value}) ty:{To} 0)") core narrow;
-@when(From, signed) @when(To, integer) @emit("(op 3 (rel {value}) ty:{To} 2)") core narrow;
-@when(From, unsigned) @when(To, integer) @emit("(op 3 (rel {value}) ty:{To} 1)") core narrow;
+@when(From, i8, u8) @when(To, i8, u8) @emit("{value}") irreducible narrow;
+@when(From, i16, u16) @when(To, i16, u16) @emit("{value}") irreducible narrow;
+@when(From, i32, u32) @when(To, i32, u32) @emit("{value}") irreducible narrow;
+@when(From, i64, u64) @when(To, i64, u64) @emit("{value}") irreducible narrow;
+@when(From, f16) @when(To, f16) @emit("{value}") irreducible narrow;
+@when(From, f32) @when(To, f32) @emit("{value}") irreducible narrow;
+@when(From, f32) @when(To, f16) @emit("(op 3 (rel {value}) ty:{To} 7)") irreducible narrow;
+@when(From, f16) @when(To, f32) @emit("(op 3 (rel {value}) ty:{To} 8)") irreducible narrow;
+@when(From, floating) @when(To, signed) @emit("(op 3 (rel {value}) ty:{To} 4)") irreducible narrow;
+@when(From, floating) @when(To, unsigned) @emit("(op 3 (rel {value}) ty:{To} 3)") irreducible narrow;
+@when(From, signed) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 6)") irreducible narrow;
+@when(From, unsigned) @when(To, floating) @emit("(op 3 (rel {value}) ty:{To} 5)") irreducible narrow;
+@when(From, i64, u64) @when(To, i32, u32, i16, u16, i8, u8) @emit("(op 3 (rel {value}) ty:{To} 0)") irreducible narrow;
+@when(From, i32, u32) @when(To, i16, u16, i8, u8) @emit("(op 3 (rel {value}) ty:{To} 0)") irreducible narrow;
+@when(From, i16, u16) @when(To, i8, u8) @emit("(op 3 (rel {value}) ty:{To} 0)") irreducible narrow;
+@when(From, signed) @when(To, integer) @emit("(op 3 (rel {value}) ty:{To} 2)") irreducible narrow;
+@when(From, unsigned) @when(To, integer) @emit("(op 3 (rel {value}) ty:{To} 1)") irreducible narrow;
 
-@when(V, gpuBuffer) @emit("{result}", before = "(alias_sym %v_{name} {value})") core temporaryValue;
-@emit("{result}", before = "(seq (var_loc {V.ptrFn} %v_{name}) (st (ld {V} %v_{name}) {value}))") core temporaryValue;
-@emit("{result}", before = "{first}") core sequenceValue;
-@emit("(kon 4 %t_i1 svbr:1)") core true;
-@emit("(kon 4 %t_i1 svbr:0)") core false;
-@when(T, gpuBuffer) @emit("%v_{name}") core read;
-@emit("(ld {T} %v_{name})") core read;
-@when(R, void) @emit("(eff_rel 34 2 0 0 %fn_{function} {arguments: })") core call;
-@emit("(op_rel 34 2 0 0 %fn_{function} {arguments: })") core call;
-@when(R, void) @emit("(eff_rel 34 2 0 0 %fn_{function} {arguments: })") core callStatic;
-@emit("(op_rel 34 2 0 0 %fn_{function} {arguments: })") core callStatic;
+@when(V, gpuBuffer) @emit("{result}", before = "(alias_sym %v_{name} {value})") irreducible temporaryValue;
+@emit("{result}", before = "(seq (var_loc {V.ptrFn} %v_{name}) (st (ld {V} %v_{name}) {value}))") irreducible temporaryValue;
+@emit("{result}", before = "{first}") irreducible sequenceValue;
+@emit("(kon 4 %t_i1 svbr:1)") irreducible true;
+@emit("(kon 4 %t_i1 svbr:0)") irreducible false;
+@when(T, gpuBuffer) @emit("%v_{name}") irreducible read;
+@emit("(ld {T} %v_{name})") irreducible read;
+@when(R, void) @emit("(eff_rel 34 2 0 0 %fn_{function} {arguments: })") irreducible call;
+@emit("(op_rel 34 2 0 0 %fn_{function} {arguments: })") irreducible call;
+@when(R, void) @emit("(eff_rel 34 2 0 0 %fn_{function} {arguments: })") irreducible callStatic;
+@emit("(op_rel 34 2 0 0 %fn_{function} {arguments: })") irreducible callStatic;
 
 // Scalar operators (LLVM 3.7 BINOP=2, CMP2=28, and short-circuiting).
 
-@emit("(op 2 (rel (kon 4 {T} svbr:0)) (rel {a}) 1)") core negate;
-@emit("(op 2 (rel (kon 6 {T} {T.negZero})) (rel {a}) 1)") core negateFloat;
-@emit("(op 2 (rel {a}) (rel (kon 4 %t_i1 svbr:1)) 12)") core not;
-@emit("(op 2 (rel {a}) (rel (kon 4 {T} svbr:-1)) 12)") core bitwiseNot;
-@emit("(op 2 (rel {a}) (rel {b}) 2)") core multiply;
-@emit("(op 2 (rel {a}) (rel {b}) 4)") core divide;
-@when(T, signed) @emit("(op 2 (rel {a}) (rel {b}) 4)") core divideUnchecked;
-@emit("(op 2 (rel {a}) (rel {b}) 3)") core divideUnchecked;
-@when(T, signed) @emit("(op 2 (rel {a}) (rel {b}) 6)") core remainderUnchecked;
-@emit("(op 2 (rel {a}) (rel {b}) 5)") core remainderUnchecked;
-@emit("(op 2 (rel {a}) (rel {b}) 0)") core add;
-@emit("(op 2 (rel {a}) (rel {b}) 1)") core subtract;
-@emit("(op 2 (rel {a}) (rel (op 2 (rel {b}) (rel (kon 4 {T} svbr:{T.mask})) 10)) 7)") core shiftLeft;
-@when(T, signed) @emit("(op 2 (rel {a}) (rel (op 2 (rel {b}) (rel (kon 4 {T} svbr:{T.mask})) 10)) 9)") core shiftRight;
-@emit("(op 2 (rel {a}) (rel (op 2 (rel {b}) (rel (kon 4 {T} svbr:{T.mask})) 10)) 8)") core shiftRight;
-@emit("(op 2 (rel {a}) (rel {b}) 10)") core bitwiseAnd;
-@emit("(op 2 (rel {a}) (rel {b}) 12)") core bitwiseXor;
-@emit("(op 2 (rel {a}) (rel {b}) 11)") core bitwiseOr;
-@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 4)") core less;
-@when(T, signed) @emit("(op 28 (rel {a}) (rel {b}) 40)") core less;
-@emit("(op 28 (rel {a}) (rel {b}) 36)") core less;
-@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 5)") core lessOrEqual;
-@when(T, signed) @emit("(op 28 (rel {a}) (rel {b}) 41)") core lessOrEqual;
-@emit("(op 28 (rel {a}) (rel {b}) 37)") core lessOrEqual;
-@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 2)") core greater;
-@when(T, signed) @emit("(op 28 (rel {a}) (rel {b}) 38)") core greater;
-@emit("(op 28 (rel {a}) (rel {b}) 34)") core greater;
-@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 3)") core greaterOrEqual;
-@when(T, signed) @emit("(op 28 (rel {a}) (rel {b}) 39)") core greaterOrEqual;
-@emit("(op 28 (rel {a}) (rel {b}) 35)") core greaterOrEqual;
-@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 1)") core equal;
-@emit("(op 28 (rel {a}) (rel {b}) 32)") core equal;
-@emit("(op 28 (rel {a}) (rel {b}) 32)") core equalBool;
-@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 14)") core notEqual;
-@emit("(op 28 (rel {a}) (rel {b}) 33)") core notEqual;
-@emit("(op 28 (rel {a}) (rel {b}) 33)") core notEqualBool;
+@emit("(op 2 (rel (kon 4 {T} svbr:0)) (rel {a}) 1)") irreducible negate;
+@emit("(op 2 (rel (kon 6 {T} {T.negZero})) (rel {a}) 1)") irreducible negateFloat;
+@emit("(op 2 (rel {a}) (rel (kon 4 %t_i1 svbr:1)) 12)") irreducible not;
+@emit("(op 2 (rel {a}) (rel (kon 4 {T} svbr:-1)) 12)") irreducible bitwiseNot;
+@emit("(op 2 (rel {a}) (rel {b}) 2)") irreducible multiply;
+@emit("(op 2 (rel {a}) (rel {b}) 4)") irreducible divide;
+@when(T, signed) @emit("(op 2 (rel {a}) (rel {b}) 4)") irreducible divideUnchecked;
+@emit("(op 2 (rel {a}) (rel {b}) 3)") irreducible divideUnchecked;
+@when(T, signed) @emit("(op 2 (rel {a}) (rel {b}) 6)") irreducible remainderUnchecked;
+@emit("(op 2 (rel {a}) (rel {b}) 5)") irreducible remainderUnchecked;
+@emit("(op 2 (rel {a}) (rel {b}) 0)") irreducible add;
+@emit("(op 2 (rel {a}) (rel {b}) 1)") irreducible subtract;
+@emit("(op 2 (rel {a}) (rel (op 2 (rel {b}) (rel (kon 4 {T} svbr:{T.mask})) 10)) 7)") irreducible shiftLeft;
+@when(T, signed) @emit("(op 2 (rel {a}) (rel (op 2 (rel {b}) (rel (kon 4 {T} svbr:{T.mask})) 10)) 9)") irreducible shiftRight;
+@emit("(op 2 (rel {a}) (rel (op 2 (rel {b}) (rel (kon 4 {T} svbr:{T.mask})) 10)) 8)") irreducible shiftRight;
+@emit("(op 2 (rel {a}) (rel {b}) 10)") irreducible bitwiseAnd;
+@emit("(op 2 (rel {a}) (rel {b}) 12)") irreducible bitwiseXor;
+@emit("(op 2 (rel {a}) (rel {b}) 11)") irreducible bitwiseOr;
+@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 4)") irreducible less;
+@when(T, signed) @emit("(op 28 (rel {a}) (rel {b}) 40)") irreducible less;
+@emit("(op 28 (rel {a}) (rel {b}) 36)") irreducible less;
+@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 5)") irreducible lessOrEqual;
+@when(T, signed) @emit("(op 28 (rel {a}) (rel {b}) 41)") irreducible lessOrEqual;
+@emit("(op 28 (rel {a}) (rel {b}) 37)") irreducible lessOrEqual;
+@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 2)") irreducible greater;
+@when(T, signed) @emit("(op 28 (rel {a}) (rel {b}) 38)") irreducible greater;
+@emit("(op 28 (rel {a}) (rel {b}) 34)") irreducible greater;
+@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 3)") irreducible greaterOrEqual;
+@when(T, signed) @emit("(op 28 (rel {a}) (rel {b}) 39)") irreducible greaterOrEqual;
+@emit("(op 28 (rel {a}) (rel {b}) 35)") irreducible greaterOrEqual;
+@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 1)") irreducible equal;
+@emit("(op 28 (rel {a}) (rel {b}) 32)") irreducible equal;
+@emit("(op 28 (rel {a}) (rel {b}) 32)") irreducible equalBool;
+@when(T, floating) @emit("(op 28 (rel {a}) (rel {b}) 14)") irreducible notEqual;
+@emit("(op 28 (rel {a}) (rel {b}) 33)") irreducible notEqual;
+@emit("(op 28 (rel {a}) (rel {b}) 33)") irreducible notEqualBool;
 @emit("",
 	hoisted = "(seq (var_loc %p_i1 %v_cond_q{n}) (st (ld %t_i1 %v_cond_q{n}) (kon 4 %t_i1 svbr:0)) (sel {a} ({b.before:\n} (st (ld %t_i1 %v_cond_q{n}) {b})) ()))",
 	hoistRef = "(ld %t_i1 %v_cond_q{n})")
-core and;
+irreducible and;
 @emit("",
 	hoisted = "(seq (var_loc %p_i1 %v_cond_q{n}) (st (ld %t_i1 %v_cond_q{n}) (kon 4 %t_i1 svbr:1)) (sel {a} () ({b.before:\n} (st (ld %t_i1 %v_cond_q{n}) {b}))))",
 	hoistRef = "(ld %t_i1 %v_cond_q{n})")
-core or;
-@when(T, gpuBuffer) @partial core conditional;
+irreducible or;
+@when(T, gpuBuffer) @partial irreducible conditional;
 @emit("",
 	hoisted = "(seq (var_loc {T.ptrFn} %v_cond_q{n}) (sel {condition} ({then.before:\n} (st (ld {T} %v_cond_q{n}) {then})) ({otherwise.before:\n} (st (ld {T} %v_cond_q{n}) {otherwise}))))",
 	hoistedVoid = "(sel {condition} ({then.before:\n} {then}) ({otherwise.before:\n} {otherwise}))",
 	hoistRef = "(ld {T} %v_cond_q{n})", hoistEmpty = "")
-core conditional;
-@when(T, gpuBuffer) @partial core assign;
-@emit("(st {left} {value})") core assign;
+irreducible conditional;
+@when(T, gpuBuffer) @partial irreducible assign;
+@emit("(st {left} {value})") irreducible assign;
 
 // Vectors, matrices, swizzles, buffers, and DXIL stage intrinsics.
 
-@emit("(pack_seq vec_ins (kon 3 {Vec2<T>}) {a} {b})") core vec2Of;
-@emit("(pack_seq vec_ins (kon 3 {Vec3<T>}) {a} {b} {c})") core vec3Of;
-@emit("(pack_seq vec_ins (kon 3 {Vec4<T>}) {a} {b} {c} {d})") core vec4Of;
-@emit("(pack_seq vec_ins (kon 3 {Vec2<T>}) {values: })") core vec2New;
-@emit("(pack_seq vec_ins (kon 3 {Vec3<T>}) {values: })") core vec3New;
-@emit("(pack_seq vec_ins (kon 3 {Vec4<T>}) {values: })") core vec4New;
-@emit("(pack_seq agg_ins (kon 3 {Mat3<T>}) {columns: })") core mat3New;
-@emit("(pack_seq agg_ins (kon 3 {Mat4<T>}) {columns: })") core mat4New;
+@emit("(pack_seq vec_ins (kon 3 {Vec2<T>}) {a} {b})") irreducible vec2Of;
+@emit("(pack_seq vec_ins (kon 3 {Vec3<T>}) {a} {b} {c})") irreducible vec3Of;
+@emit("(pack_seq vec_ins (kon 3 {Vec4<T>}) {a} {b} {c} {d})") irreducible vec4Of;
+@emit("(pack_seq vec_ins (kon 3 {Vec2<T>}) {values: })") irreducible vec2New;
+@emit("(pack_seq vec_ins (kon 3 {Vec3<T>}) {values: })") irreducible vec3New;
+@emit("(pack_seq vec_ins (kon 3 {Vec4<T>}) {values: })") irreducible vec4New;
+@emit("(pack_seq agg_ins (kon 3 {Mat3<T>}) {columns: })") irreducible mat3New;
+@emit("(pack_seq agg_ins (kon 3 {Mat4<T>}) {columns: })") irreducible mat4New;
 
-@emit("(op 6 (rel {vector}) (rel (kon 4 %t_i32 svbr:{i0})))") core lane1;
-@emit("(let_tmp %_v {vector} (pack_seq vec_ins (kon 3 {Vec2<T>}) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i0}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i1})))))") core lane2;
-@emit("(let_tmp %_v {vector} (pack_seq vec_ins (kon 3 {Vec3<T>}) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i0}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i1}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i2})))))") core lane3;
-@emit("(let_tmp %_v {vector} (pack_seq vec_ins (kon 3 {Vec4<T>}) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i0}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i1}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i2}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i3})))))") core lane4;
+@emit("(op 6 (rel {vector}) (rel (kon 4 %t_i32 svbr:{i0})))") irreducible lane1;
+@emit("(let_tmp %_v {vector} (pack_seq vec_ins (kon 3 {Vec2<T>}) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i0}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i1})))))") irreducible lane2;
+@emit("(let_tmp %_v {vector} (pack_seq vec_ins (kon 3 {Vec3<T>}) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i0}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i1}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i2})))))") irreducible lane3;
+@emit("(let_tmp %_v {vector} (pack_seq vec_ins (kon 3 {Vec4<T>}) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i0}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i1}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i2}))) (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:{i3})))))") irreducible lane4;
 
-@emit("(op 2 (rel {a}) (rel {b}) 0)") core vec2Add;
-@emit("(op 2 (rel {a}) (rel {b}) 0)") core vec3Add;
-@emit("(op 2 (rel {a}) (rel {b}) 0)") core vec4Add;
-@emit("(op 2 (rel {a}) (rel {b}) 1)") core vec2Sub;
-@emit("(op 2 (rel {a}) (rel {b}) 1)") core vec3Sub;
-@emit("(op 2 (rel {a}) (rel {b}) 1)") core vec4Sub;
-@emit("(op 2 (rel {a}) (rel {b}) 2)") core vec2Mul;
-@emit("(op 2 (rel {a}) (rel {b}) 2)") core vec3Mul;
-@emit("(op 2 (rel {a}) (rel {b}) 2)") core vec4Mul;
-@emit("(op 2 (rel {a}) (rel {b}) 4)") core vec2Div;
-@emit("(op 2 (rel {a}) (rel {b}) 4)") core vec3Div;
-@emit("(op 2 (rel {a}) (rel {b}) 4)") core vec4Div;
-@emit("(op 2 (rel (pack_seq vec_ins (kon 3 {Vec2<T>}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}))) (rel {a}) 1)") core vec2Neg;
-@emit("(op 2 (rel (pack_seq vec_ins (kon 3 {Vec3<T>}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}))) (rel {a}) 1)") core vec3Neg;
-@emit("(op 2 (rel (pack_seq vec_ins (kon 3 {Vec4<T>}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}))) (rel {a}) 1)") core vec4Neg;
-@emit("(op 2 (rel (kon 2 {Vec2<T>})) (rel {a}) 1)") core vec2NegInt;
-@emit("(op 2 (rel (kon 2 {Vec3<T>})) (rel {a}) 1)") core vec3NegInt;
-@emit("(op 2 (rel (kon 2 {Vec4<T>})) (rel {a}) 1)") core vec4NegInt;
+@emit("(op 2 (rel {a}) (rel {b}) 0)") irreducible vec2Add;
+@emit("(op 2 (rel {a}) (rel {b}) 0)") irreducible vec3Add;
+@emit("(op 2 (rel {a}) (rel {b}) 0)") irreducible vec4Add;
+@emit("(op 2 (rel {a}) (rel {b}) 1)") irreducible vec2Sub;
+@emit("(op 2 (rel {a}) (rel {b}) 1)") irreducible vec3Sub;
+@emit("(op 2 (rel {a}) (rel {b}) 1)") irreducible vec4Sub;
+@emit("(op 2 (rel {a}) (rel {b}) 2)") irreducible vec2Mul;
+@emit("(op 2 (rel {a}) (rel {b}) 2)") irreducible vec3Mul;
+@emit("(op 2 (rel {a}) (rel {b}) 2)") irreducible vec4Mul;
+@emit("(op 2 (rel {a}) (rel {b}) 4)") irreducible vec2Div;
+@emit("(op 2 (rel {a}) (rel {b}) 4)") irreducible vec3Div;
+@emit("(op 2 (rel {a}) (rel {b}) 4)") irreducible vec4Div;
+@emit("(op 2 (rel (pack_seq vec_ins (kon 3 {Vec2<T>}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}))) (rel {a}) 1)") irreducible vec2Neg;
+@emit("(op 2 (rel (pack_seq vec_ins (kon 3 {Vec3<T>}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}))) (rel {a}) 1)") irreducible vec3Neg;
+@emit("(op 2 (rel (pack_seq vec_ins (kon 3 {Vec4<T>}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}) (kon 6 {T} {T.negZero}))) (rel {a}) 1)") irreducible vec4Neg;
+@emit("(op 2 (rel (kon 2 {Vec2<T>})) (rel {a}) 1)") irreducible vec2NegInt;
+@emit("(op 2 (rel (kon 2 {Vec3<T>})) (rel {a}) 1)") irreducible vec3NegInt;
+@emit("(op 2 (rel (kon 2 {Vec4<T>})) (rel {a}) 1)") irreducible vec4NegInt;
 
-@when(T, floating) @emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 1)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 1)) 10)))") core vec2Eq;
-@emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 32)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 32)) 10)))") core vec2Eq;
-@when(T, floating) @emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 1)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 1)) 10)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 1)) 10)))") core vec3Eq;
-@emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 32)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 32)) 10)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 32)) 10)))") core vec3Eq;
-@when(T, floating) @emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 1)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 1)) 10)) (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 1)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:3)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:3)))) 1)) 10)) 10)))") core vec4Eq;
-@emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 32)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 32)) 10)) (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 32)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:3)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:3)))) 32)) 10)) 10)))") core vec4Eq;
+@when(T, floating) @emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 1)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 1)) 10)))") irreducible vec2Eq;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 32)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 32)) 10)))") irreducible vec2Eq;
+@when(T, floating) @emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 1)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 1)) 10)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 1)) 10)))") irreducible vec3Eq;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 32)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 32)) 10)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 32)) 10)))") irreducible vec3Eq;
+@when(T, floating) @emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 1)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 1)) 10)) (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 1)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:3)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:3)))) 1)) 10)) 10)))") irreducible vec4Eq;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (op 2 (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 32)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 32)) 10)) (rel (op 2 (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 32)) (rel (op 28 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:3)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:3)))) 32)) 10)) 10)))") irreducible vec4Eq;
 
-@emit("(let_tmp %_p (op 2 (rel {a}) (rel {b}) 2) (op 2 (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:1)))) 0))") core dot2;
-@emit("(let_tmp %_p (op 2 (rel {a}) (rel {b}) 2) (op 2 (rel (op 2 (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:1)))) 0)) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:2)))) 0))") core dot3;
-@emit("(let_tmp %_p (op 2 (rel {a}) (rel {b}) 2) (op 2 (rel (op 2 (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:1)))) 0)) (rel (op 2 (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:3)))) 0)) 0))") core dot4;
+@emit("(let_tmp %_p (op 2 (rel {a}) (rel {b}) 2) (op 2 (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:1)))) 0))") irreducible dot2;
+@emit("(let_tmp %_p (op 2 (rel {a}) (rel {b}) 2) (op 2 (rel (op 2 (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:1)))) 0)) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:2)))) 0))") irreducible dot3;
+@emit("(let_tmp %_p (op 2 (rel {a}) (rel {b}) 2) (op 2 (rel (op 2 (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:1)))) 0)) (rel (op 2 (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_p) (rel (kon 4 %t_i32 svbr:3)))) 0)) 0))") irreducible dot4;
 @emit("(let_tmp %_a {a} (let_tmp %_b {b} (pack_seq vec_ins (kon 3 {Vec3<T>}) (op 2 (rel (op 2 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 2)) (rel (op 2 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 2)) 1) (op 2 (rel (op 2 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:2)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 2)) (rel (op 2 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:2)))) 2)) 1) (op 2 (rel (op 2 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:0)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:1)))) 2)) (rel (op 2 (rel (op 6 (rel %_a) (rel (kon 4 %t_i32 svbr:1)))) (rel (op 6 (rel %_b) (rel (kon 4 %t_i32 svbr:0)))) 2)) 1))))")
-core cross3;
-@when(T, f32) @emit("(op_rel 34 2 0 0 {helper.dx_un_f32} (kon 4 %t_i32 svbr:24) {x})") core sqrtScalar;
-@when(T, f16) @emit("(op_rel 34 2 0 0 {helper.dx_un_f16} (kon 4 %t_i32 svbr:24) {x})") core sqrtScalar;
+irreducible cross3;
+@when(T, f32) @emit("(op_rel 34 2 0 0 {helper.dx_un_f32} (kon 4 %t_i32 svbr:24) {x})") irreducible sqrtScalar;
+@when(T, f16) @emit("(op_rel 34 2 0 0 {helper.dx_un_f16} (kon 4 %t_i32 svbr:24) {x})") irreducible sqrtScalar;
 
 @emit("(let_tmp %_m {a} (let_tmp %_v {b} (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_m) 0)) (rel (let_tmp %_s (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_m) 1)) (rel (let_tmp %_s (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 26 (rel %_m) 2)) (rel (let_tmp %_s (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)))")
-core mat3MulVec;
+irreducible mat3MulVec;
 @emit("(let_tmp %_m {a} (let_tmp %_v {b} (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_m) 0)) (rel (let_tmp %_s (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_m) 1)) (rel (let_tmp %_s (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 2 (rel (op 26 (rel %_m) 2)) (rel (let_tmp %_s (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_m) 3)) (rel (let_tmp %_s (op 6 (rel %_v) (rel (kon 4 %t_i32 svbr:3))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) 0)))")
-core mat4MulVec;
+irreducible mat4MulVec;
 @emit("(let_tmp %_a {a} (let_tmp %_b {b} (pack_seq agg_ins (kon 3 {Mat3<T>}) (let_tmp %_c (op 26 (rel %_b) 0) (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 0)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 1)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 26 (rel %_a) 2)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)) (let_tmp %_c (op 26 (rel %_b) 1) (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 0)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 1)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 26 (rel %_a) 2)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)) (let_tmp %_c (op 26 (rel %_b) 2) (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 0)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 1)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 26 (rel %_a) 2)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec3<T>}) %_s %_s %_s))) 2)) 0)))))")
-core mat3MulMat;
+irreducible mat3MulMat;
 @emit("(let_tmp %_a {a} (let_tmp %_b {b} (pack_seq agg_ins (kon 3 {Mat4<T>}) (let_tmp %_c (op 26 (rel %_b) 0) (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 0)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 1)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 2)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 3)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:3))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) 0)) (let_tmp %_c (op 26 (rel %_b) 1) (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 0)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 1)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 2)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 3)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:3))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) 0)) (let_tmp %_c (op 26 (rel %_b) 2) (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 0)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 1)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 2)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 3)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:3))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) 0)) (let_tmp %_c (op 26 (rel %_b) 3) (op 2 (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 0)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:0))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 1)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:1))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) (rel (op 2 (rel (op 2 (rel (op 26 (rel %_a) 2)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:2))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) (rel (op 2 (rel (op 26 (rel %_a) 3)) (rel (let_tmp %_s (op 6 (rel %_c) (rel (kon 4 %t_i32 svbr:3))) (pack_seq vec_ins (kon 3 {Vec4<T>}) %_s %_s %_s %_s))) 2)) 0)) 0)))))")
-core mat4MulMat;
+irreducible mat4MulMat;
 @emit("(let_tmp %_m {m} (pack_seq agg_ins (kon 3 {Mat3<T>}) (pack_seq vec_ins (kon 3 {Vec3<T>}) (op 6 (rel (op 26 (rel %_m) 0)) (rel (kon 4 %t_i32 svbr:0))) (op 6 (rel (op 26 (rel %_m) 1)) (rel (kon 4 %t_i32 svbr:0))) (op 6 (rel (op 26 (rel %_m) 2)) (rel (kon 4 %t_i32 svbr:0)))) (pack_seq vec_ins (kon 3 {Vec3<T>}) (op 6 (rel (op 26 (rel %_m) 0)) (rel (kon 4 %t_i32 svbr:1))) (op 6 (rel (op 26 (rel %_m) 1)) (rel (kon 4 %t_i32 svbr:1))) (op 6 (rel (op 26 (rel %_m) 2)) (rel (kon 4 %t_i32 svbr:1)))) (pack_seq vec_ins (kon 3 {Vec3<T>}) (op 6 (rel (op 26 (rel %_m) 0)) (rel (kon 4 %t_i32 svbr:2))) (op 6 (rel (op 26 (rel %_m) 1)) (rel (kon 4 %t_i32 svbr:2))) (op 6 (rel (op 26 (rel %_m) 2)) (rel (kon 4 %t_i32 svbr:2))))))")
-core transpose3;
+irreducible transpose3;
 @emit("(let_tmp %_m {m} (pack_seq agg_ins (kon 3 {Mat4<T>}) (pack_seq vec_ins (kon 3 {Vec4<T>}) (op 6 (rel (op 26 (rel %_m) 0)) (rel (kon 4 %t_i32 svbr:0))) (op 6 (rel (op 26 (rel %_m) 1)) (rel (kon 4 %t_i32 svbr:0))) (op 6 (rel (op 26 (rel %_m) 2)) (rel (kon 4 %t_i32 svbr:0))) (op 6 (rel (op 26 (rel %_m) 3)) (rel (kon 4 %t_i32 svbr:0)))) (pack_seq vec_ins (kon 3 {Vec4<T>}) (op 6 (rel (op 26 (rel %_m) 0)) (rel (kon 4 %t_i32 svbr:1))) (op 6 (rel (op 26 (rel %_m) 1)) (rel (kon 4 %t_i32 svbr:1))) (op 6 (rel (op 26 (rel %_m) 2)) (rel (kon 4 %t_i32 svbr:1))) (op 6 (rel (op 26 (rel %_m) 3)) (rel (kon 4 %t_i32 svbr:1)))) (pack_seq vec_ins (kon 3 {Vec4<T>}) (op 6 (rel (op 26 (rel %_m) 0)) (rel (kon 4 %t_i32 svbr:2))) (op 6 (rel (op 26 (rel %_m) 1)) (rel (kon 4 %t_i32 svbr:2))) (op 6 (rel (op 26 (rel %_m) 2)) (rel (kon 4 %t_i32 svbr:2))) (op 6 (rel (op 26 (rel %_m) 3)) (rel (kon 4 %t_i32 svbr:2)))) (pack_seq vec_ins (kon 3 {Vec4<T>}) (op 6 (rel (op 26 (rel %_m) 0)) (rel (kon 4 %t_i32 svbr:3))) (op 6 (rel (op 26 (rel %_m) 1)) (rel (kon 4 %t_i32 svbr:3))) (op 6 (rel (op 26 (rel %_m) 2)) (rel (kon 4 %t_i32 svbr:3))) (op 6 (rel (op 26 (rel %_m) 3)) (rel (kon 4 %t_i32 svbr:3))))))")
-core transpose4;
+irreducible transpose4;
 @emit("(let_tmp %_m {m} (let_tmp %_i {index} (op 29 (rel (op 26 (rel %_m) 0)) (rel (op 29 (rel (op 26 (rel %_m) 1)) (rel (op 26 (rel %_m) 2)) (rel (op 28 (rel %_i) (rel (kon 4 %t_i32 svbr:1)) 32)))) (rel (op 28 (rel %_i) (rel (kon 4 %t_i32 svbr:0)) 32)))))")
-core mat3Col;
+irreducible mat3Col;
 @emit("(let_tmp %_m {m} (let_tmp %_i {index} (op 29 (rel (op 26 (rel %_m) 0)) (rel (op 29 (rel (op 26 (rel %_m) 1)) (rel (op 29 (rel (op 26 (rel %_m) 2)) (rel (op 26 (rel %_m) 3)) (rel (op 28 (rel %_i) (rel (kon 4 %t_i32 svbr:2)) 32)))) (rel (op 28 (rel %_i) (rel (kon 4 %t_i32 svbr:1)) 32)))) (rel (op 28 (rel %_i) (rel (kon 4 %t_i32 svbr:0)) 32)))))")
-core mat4Col;
+irreducible mat4Col;
 
-@emit("(ld {T} (op 43 0 ty:{T} (rel {buffer}) (rel {index})))") core readBufferGet;
-@emit("(ld {T} (op 43 0 ty:{T} (rel {buffer}) (rel {index})))") core rwBufferGet;
+@emit("(ld {T} (op 43 0 ty:{T} (rel {buffer}) (rel {index})))") irreducible readBufferGet;
+@emit("(ld {T} (op 43 0 ty:{T} (rel {buffer}) (rel {index})))") irreducible rwBufferGet;
 
 @emit("(pack_seq vec_ins (kon 3 {Vec3<u32>}) (op_rel 34 2 0 0 {helper.dx_tid} (kon 4 %t_i32 svbr:93) (kon 4 %t_i32 svbr:0)) (op_rel 34 2 0 0 {helper.dx_tid} (kon 4 %t_i32 svbr:93) (kon 4 %t_i32 svbr:1)) (op_rel 34 2 0 0 {helper.dx_tid} (kon 4 %t_i32 svbr:93) (kon 4 %t_i32 svbr:2)))")
-core gpuGlobalId;
+irreducible gpuGlobalId;
 @emit("(pack_seq vec_ins (kon 3 {Vec3<u32>}) (op_rel 34 2 0 0 {helper.dx_tidg} (kon 4 %t_i32 svbr:95) (kon 4 %t_i32 svbr:0)) (op_rel 34 2 0 0 {helper.dx_tidg} (kon 4 %t_i32 svbr:95) (kon 4 %t_i32 svbr:1)) (op_rel 34 2 0 0 {helper.dx_tidg} (kon 4 %t_i32 svbr:95) (kon 4 %t_i32 svbr:2)))")
-core gpuLocalId;
+irreducible gpuLocalId;
 @emit("(pack_seq vec_ins (kon 3 {Vec3<u32>}) (op_rel 34 2 0 0 {helper.dx_gid} (kon 4 %t_i32 svbr:94) (kon 4 %t_i32 svbr:0)) (op_rel 34 2 0 0 {helper.dx_gid} (kon 4 %t_i32 svbr:94) (kon 4 %t_i32 svbr:1)) (op_rel 34 2 0 0 {helper.dx_gid} (kon 4 %t_i32 svbr:94) (kon 4 %t_i32 svbr:2)))")
-core gpuWorkgroupId;
+irreducible gpuWorkgroupId;
 @emit("(op_rel 34 2 0 0 {helper.dx_li32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:0) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:0) (kon 3 %t_i32))")
-core gpuVertexIndex;
+irreducible gpuVertexIndex;
 @emit("(op_rel 34 2 0 0 {helper.dx_li32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:1) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:0) (kon 3 %t_i32))")
-core gpuInstanceIndex;
+irreducible gpuInstanceIndex;
 @emit("(pack_seq vec_ins (kon 3 {Vec4<f32>}) (op_rel 34 2 0 0 {helper.dx_lf32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:0) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:0) (kon 3 %t_i32)) (op_rel 34 2 0 0 {helper.dx_lf32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:0) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:1) (kon 3 %t_i32)) (op_rel 34 2 0 0 {helper.dx_lf32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:0) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:2) (kon 3 %t_i32)) (op_rel 34 2 0 0 {helper.dx_lf32} (kon 4 %t_i32 svbr:4) (kon 4 %t_i32 svbr:0) (kon 4 %t_i32 svbr:0) (kon 4 %t_i8 svbr:3) (kon 3 %t_i32)))")
-core gpuPixelPosition;
-@emit("(eff_rel 34 2 0 0 {helper.dx_bar} (kon 4 %t_i32 svbr:80) (kon 4 %t_i32 svbr:13))") core workgroupBarrier;
-@emit("(eff_rel 34 2 0 0 {helper.dx_dis} (kon 4 %t_i32 svbr:82) (kon 4 %t_i1 svbr:1))") core discardPixel;
+irreducible gpuPixelPosition;
+@emit("(eff_rel 34 2 0 0 {helper.dx_bar} (kon 4 %t_i32 svbr:80) (kon 4 %t_i32 svbr:13))") irreducible workgroupBarrier;
+@emit("(eff_rel 34 2 0 0 {helper.dx_dis} (kon 4 %t_i32 svbr:82) (kon 4 %t_i1 svbr:1))") irreducible discardPixel;

@@ -1,7 +1,7 @@
 """Member, argument, name, assignable, operator and setter resolution inside the type checker.
 
 Resolves fields, methods, properties, operators, named/default arguments, assignable targets,
-declaration bindings, and @setter redirections on an object's type.
+declaration bindings, and @assignTarget redirections on an object's type.
 """
 
 from __future__ import annotations
@@ -17,10 +17,10 @@ class Members(Inference):
     """The part of the type checker that resolves member accesses, names, arguments, operators and setters."""
 
     def assignable(self, feature: Feature, target: Core) -> None:
-        """What a feature assigns to must be an @assignable expression: a variable, field, property
+        """What a feature assigns to must be an @lvalue expression: a variable, field, property
         or indexed element. A parameter that refers to an object can't be assigned, because the
         caller owns that reference and releases it."""
-        if target.feature.annotation("assignable") is None:
+        if target.feature.annotation("lvalue") is None:
             raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
         if target.feature.components:
             fp = next(p for p in target.feature.parameters if p.takes == "Field" and p.has("memberOf"))
@@ -31,7 +31,7 @@ class Members(Inference):
             self.assignable(feature, base)
             return
         for value in target.values:
-            if isinstance(value, Local) and value.constant:
+            if isinstance(value, Local) and value.immutable:
                 raise CheckError(target.word, "E0108", f"'{value.text}' is a constant, so it can't be assigned")
             if isinstance(value, Local) and value.borrowed and self.types[value.type].reference_counted:
                 raise CheckError(target.word, "E0108", f"'{value.text}' borrows its object from the caller, so it "
@@ -102,7 +102,7 @@ class Members(Inference):
             raise CheckError(word, "E0102", self.types.instance(bound))
         if field and core.feature.components:
             return self.table.component(core, type, word)
-        declaring, member = self.table.member(type, word, field, parameter.has("extended"), accessor=accessor)
+        declaring, member = self.table.member(type, word, field, parameter.has("super"), accessor=accessor)
         conversion = (self.conversion(type.name, declaring.name, word)
                       if (field or accessor) and declaring is not type else None)
         if conversion and other is not None and other.takes == "value":
@@ -131,7 +131,7 @@ class Members(Inference):
 
     def arguments(self, core: Core, index: int, function: dict | None, value: list, deferred: list) -> None:
         """Checks call arguments, reordering named arguments by parameter label and inserting
-        @generated(defaultArgument) nodes for omitted parameters with default values."""
+        @synthesized(defaultArgument) nodes for omitted parameters with default values."""
         expected = function["parameters"] if function else []
         if function is None:
             if value:
@@ -218,12 +218,12 @@ class Members(Inference):
         found = self.operator_member(recv, op_name, arity, word) if isinstance(recv, UserType) else None
         if not found:
             return None
-        target, vals = ((first, [given[0], *given[1:], found[1]]) if first.annotation("assignable") is not None
+        target, vals = ((first, [given[0], *given[1:], found[1]]) if first.annotation("lvalue") is not None
                         else (self.language.method_call, [given[0], found[1], [], list(given[1:])]))
         return self.finish_operator(target, vals, found[0], found[1], given[1:], word, commit)
 
     def setter_call(self, first: Feature, given: list, word: Word, commit: bool = True) -> Core:
-        """Redirects assignment to an @assignable node whose feature has a @setter."""
+        """Redirects assignment to an @lvalue node whose feature has a @assignTarget."""
         left, recv, setter = given[0], given[0].values[0], self.language.setters[given[0].feature.name]
         while isinstance(recv, Core) and recv.feature.cast:
             recv = recv.values[0]
@@ -303,7 +303,7 @@ class Members(Inference):
             self.prepare_variants(core)
         elif parameter.takes == "Variable":
             made = core.values[index] = self.table.declare(value, type, not self.in_body)
-            made.constant, made.weak = parameter.has("constant"), feature.weak
+            made.immutable, made.weak = parameter.has("immutable"), feature.weak
             if feature.kind == self.language.top:
                 made.module = self.table.module
             elif not self.in_body:

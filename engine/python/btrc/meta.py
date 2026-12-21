@@ -20,7 +20,7 @@ class Meta:
     def __init__(self, parsed: list | None = None) -> None:
         declared = [each for each in (read(META, META.name) if parsed is None else parsed)
                     if isinstance(each, Declaration)]
-        self.kinds = {declaration.name for declaration in declared if declaration.keyword == "kind"}
+        self.kinds = {declaration.name for declaration in declared if declaration.keyword == "node"}
         # annotation -> (where it may be written, least, most, the names of its named values, its words)
         self.rules: dict[str, tuple] = {}
         for declaration in declared:

@@ -171,10 +171,10 @@ class ClosesFlow:
             return self.stmts(next(v for p, v in zip(feat.parameters, node.values) if p.has("scope")), env, node.word)
         if len(node.values) == 1 and feat.parameters[0].takes == "code" and isinstance(node.values[0], Core):
             return self.stmt(node.values[0], env, owned)
-        if (lv := feat.annotation("leaves")) is not None:
+        if (lv := feat.annotation("exits")) is not None:
             self.emit_exit("cont" if "loop" in lv.words() else "brk", env, node.word)
             return None
-        if (end := feat.annotation("ends")) is not None and not end.values and not end.named:
+        if (end := feat.annotation("terminates")) is not None and not end.values and not end.named:
             is_err = bool(self.err_eff and self.err_eff in feat.effects)
             for p, v in zip(feat.parameters, node.values):
                 if p.takes == "value" and isinstance(v, Core):
@@ -347,7 +347,7 @@ class ClosesFlow:
             return join_state(STORED if t_r is None else t_r, STORED if e_r is None else e_r, self.info(node.type)[1])
         if feat.cast or feat in self.checker.language.implicit or feat in self.checker.language.narrowed:
             return self.expr(node.values[0], env, consume)
-        if feat.annotation("assignable") is not None and len(node.values) == 1 and isinstance(node.values[0], Local):
+        if feat.annotation("lvalue") is not None and len(node.values) == 1 and isinstance(node.values[0], Local):
             loc = node.values[0]
             self.check_alive(env, loc, node.word)
             st = env.get(loc)

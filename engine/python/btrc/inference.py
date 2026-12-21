@@ -8,7 +8,7 @@ An expression whose type can't be inferred from the expression itself, like a nu
 Its type is inferred from the overload it is an argument of, or from that overload's own context.
 
 Where an expression has one type and its parameter expects another, the checker looks for an
-@implicit feature that makes the one from the other, as widening makes an `i64` from an `i32`, and
+@coercion feature that makes the one from the other, as widening makes an `i64` from an `i32`, and
 puts the expression inside it. It tries two, one inside the other, where one isn't enough: an
 `i32` becomes an `i64?` by widening and then by the feature that makes an optional. Where two
 expressions give one type parameter different types, the parameter takes the type that the other
@@ -45,7 +45,7 @@ class Core:
         # While an overload is tried: its type parameters that an expression gave a type, which a later
         # expression of a wider type can still change. None once the overload is chosen.
         self.loose: tuple | None = ()
-        self.converted: tuple = ()  # (expression, the @implicit features it goes inside, each with its types)
+        self.converted: tuple = ()  # (expression, the @coercion features it goes inside, each with its types)
         self.narrowed: frozenset | None = None
         self.choices: tuple[Core, ...] = ()
         self.closure: dict | None = None
@@ -149,7 +149,7 @@ class Inference:
 
     def compatible(self, core: Core, deferred: list) -> None:
         """An expression with no type yet must be in the category of the type its parameter
-        expects, or in the category of a type that an @implicit feature makes that type from.
+        expects, or in the category of a type that an @coercion feature makes that type from.
         Otherwise the type parameter takes a type of the expression's category, if an expression
         gave it the type it has and that type converts to this one: in `flag ? count : null` the
         `null` makes an `i64?` of the two."""
@@ -167,7 +167,7 @@ class Inference:
                     wider = f"{generic.name}<{type}>"
                     if found in generic.categories and self.conversion(type, wider, value.word) is not None:
                         raise Wider(name, wider)
-            elif type == core.pending:  # a type that an @implicit feature makes from another can hold both
+            elif type == core.pending:  # a type that an @coercion feature makes from another can hold both
                 wraps = [each for each in (core.category, found) if each in self.language.wraps]
                 narrower = self.narrower(core.category, found) or (wraps[0] if wraps else None)
                 fine, core.category = narrower is not None or found is None, narrower or core.category
@@ -194,7 +194,7 @@ class Inference:
     def expect(self, core: Core, wanted: str, value: Core, deferred: list, assigned: bool = False,
                retry: list | None = None) -> None:
         """Checks an expression against the type its parameter expects: now if the expression has
-        a type, and later if it is deferred. An expression of another type fits if @implicit
+        a type, and later if it is deferred. An expression of another type fits if @coercion
         features convert it, which nothing does to one that is `assigned` to. Otherwise the type
         parameter takes this expression's type, if an expression gave it the type it has and that
         type converts to this one."""
@@ -242,7 +242,7 @@ class Inference:
             raise Wider(name, value.type)
 
     def converts(self, core: Core, wanted: str, type: str, value: Core, subtype_only: bool = False) -> bool:
-        """Whether an @implicit feature makes the type that a function's parameter expects from
+        """Whether an @coercion feature makes the type that a function's parameter expects from
         this expression's, where a type parameter in the expected type has no type yet: a `T?`
         takes an `i64`, and a `Box<T>` takes an object of a type that inherits from a `Box<i64>`.
         The type parameter then takes its type from the expression."""
@@ -281,7 +281,7 @@ class Inference:
         return True
 
     def narrowing(self, value: Core) -> Core | None:
-        """An expression inside the @implicit(narrowed) feature that takes its type, if one does."""
+        """An expression inside the @coercion(narrowed) feature that takes its type, if one does."""
         for feature in self.language.narrowed:
             made = Core(feature, [value], value.word)
             try:
@@ -293,7 +293,7 @@ class Inference:
         return None
 
     def conversion(self, found: str, wanted: str, word: Word, inner: bool = True) -> list[tuple] | None:
-        """The @implicit features that make an expression of one type from an expression of
+        """The @coercion features that make an expression of one type from an expression of
         another, innermost first, each with the types of its type parameters. None if there are
         none. A feature that makes the type from a third type has one more inside it, which makes
         that third type."""
@@ -308,7 +308,7 @@ class Inference:
                     self.bind(made, feature.parameters[0].kind, found, word)
             except CheckError:
                 continue
-            words = feature.annotation("implicit").words()
+            words = feature.annotation("coercion").words()
             if first is not None and ("lossless" not in words or self.types[wanted].holds(self.types[found])) and (
                     "subtype" not in words or self.types.subtype(found, wanted)):
                 return [*first, (feature, made.types)]
@@ -316,7 +316,7 @@ class Inference:
 
     def through(self, type: str, category: str, word: Word) -> tuple | None:
         """For an expression that has no type yet, where a type outside its category is expected:
-        the @implicit feature that makes that type from one in its category, with the types of
+        the @coercion feature that makes that type from one in its category, with the types of
         the feature's type parameters, and that type. None if there is none."""
         for feature in self.language.implicit:
             made = Core(feature, [None], word)
@@ -330,7 +330,7 @@ class Inference:
         return None
 
     def convert(self, core: Core) -> None:
-        """Puts each expression that the overload converts inside its @implicit features. One with
+        """Puts each expression that the overload converts inside its @coercion features. One with
         none is a narrowed variable that is read as it is."""
         for value, conversion in core.converted:
             made = value if conversion is not None else value.values[0]
@@ -391,7 +391,7 @@ class Inference:
                 self.literal(core, value, self.types[type])
             elif known and (value.category is None or value.category in self.types[type].categories):
                 self.infer(value, type)
-            elif known:  # the expression gets a type that an @implicit feature makes this one from
+            elif known:  # the expression gets a type that an @coercion feature makes this one from
                 found = self.through(type, value.category, value.word)
                 if found is None:
                     raise self.unexpected(value, type)
@@ -528,7 +528,7 @@ class Inference:
         return next((each for each in needed if each not in self.types and each not in self.types.generic), None)
 
     def provided_for(self, core: Core, parameter: Parameter):
-        """The most recent variable declared in an enclosing shorthand body that fits a @given parameter."""
+        """The most recent variable declared in an enclosing shorthand body that fits a @context parameter."""
         for local in reversed(self.provided):
             saved = dict(core.types)
             if self.binds(core, parameter.kind, local.type, core.word):

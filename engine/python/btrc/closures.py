@@ -251,7 +251,7 @@ def infer(checker, value: Core, expected_type: str) -> None:
 
 
 def wrap_implicit(core: Core, conversion: list[tuple]) -> Core:
-    """Wraps `core` in an ordered list of `@implicit` conversion features."""
+    """Wraps `core` in an ordered list of `@coercion` conversion features."""
     made = core
     for feat, types in conversion:
         made = inference.Core(feat, [made], core.word)

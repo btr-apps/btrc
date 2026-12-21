@@ -21,44 +21,44 @@ from btrc.__main__ import main as cli_main  # noqa: E402
 from btrc.build import build  # noqa: E402
 
 
-MINI_LANG = """@files(Declaration)
+MINI_LANG = """@root(Declaration)
 language mini;
 
-kind Declaration;
-kind Parameter;
-kind Statement;
+node Declaration;
+node Parameter;
+node Statement;
 
-@is(number, floating) @range(-3.4e38, 3.4e38) @mantissa(24)
+@is(number, floating) @range(-3.4e38, 3.4e38) @precision(24)
 type f32;
 
-@is(number, floating) @range(-1.7e308, 1.7e308) @mantissa(53)
+@is(number, floating) @range(-1.7e308, 1.7e308) @precision(53)
 type f64;
 
-@core("name")
+@irreducible("name")
 Type<T> typeRef<T>(TypeName<T> name);
 
-@core("type name")
+@irreducible("type name")
 Parameter param<T>(Type<T> type, @declares Variable<T> name);
 
-@core("fn name(params, ...) -> result { body ... }")
+@irreducible("fn name(params, ...) -> result { body ... }")
 Declaration func<R>(@declares Function<R> name, Parameter params, Type<R> result, @body Statement body);
 
-@core("return value;") @ends
+@irreducible("return value;") @terminates
 Statement ret<T>(@result T value);
 
-@core("name")
+@irreducible("name")
 T readVar<T>(Variable<T> name);
 
-@core("a + b", precedence = 12)
+@irreducible("a + b", precedence = 12)
 T add<T : floating>(T a, T b);
 
-@core("(a)")
+@irreducible("(a)")
 T group<T>(T a);
 
-@core("-a", precedence = 14)
+@irreducible("-a", precedence = 14)
 T neg<T : floating>(T a);
 
-@core("function(arguments, ...)", precedence = 15)
+@irreducible("function(arguments, ...)", precedence = 15)
 R call<R>(Function<R> function, Arguments arguments);
 """
 
@@ -76,37 +76,37 @@ type f32;
 type f64;
 
 @emit("{name}: {type}", bind = "bind {enclosing}_qb{n}: {type}")
-core param;
+irreducible param;
 
 @emit("fn {name}({params:, }) -> {result} {{\\n\\t{body:\\n}\\n}}", bindings = "{params.bind:\\n}")
-core func;
+irreducible func;
 
 @emit("ret {value}")
-core ret;
+irreducible ret;
 
 @emit("{name}")
-core readVar;
+irreducible readVar;
 
 @when(T, floating)
 @emit("add_flt({a}, {b})")
-core add;
+irreducible add;
 
 @emit("add_any({a}, {b})")
-core add;
+irreducible add;
 
 @emit("{a}")
-core group;
+irreducible group;
 
 @emit("-{a}")
-core neg;
+irreducible neg;
 
 @emit("{function}({arguments:, })")
-core call;
+irreducible call;
 """
 
 MINI_IR_COMPANION = """@when(T, f32)
 @emit("add_f32({a}, {b})")
-core add;
+irreducible add;
 """
 
 MINI_ALT = """@separator("_k")
@@ -122,28 +122,28 @@ type f32;
 type f64;
 
 @emit("{type} {name}")
-core param;
+irreducible param;
 
 @emit("{result} {name}({params:, }) {{ {body: } }}")
-core func;
+irreducible func;
 
 @emit("return {value};")
-core ret;
+irreducible ret;
 
 @emit("{name}")
-core readVar;
+irreducible readVar;
 
 @emit("({T})({a} + {b})")
-core add;
+irreducible add;
 
 @emit("{a}")
-core group;
+irreducible group;
 
 @emit("-{a}")
-core neg;
+irreducible neg;
 
 @emit("{function}({arguments:, })")
-core call;
+irreducible call;
 """
 
 
@@ -240,11 +240,11 @@ class MultiTargetEngine(unittest.TestCase):
                 ('@alias("f32") @is(value) type bad;\n', "@alias on a type takes one type string"),
                 ('@components(0) type Bad<T>;\n', "@components on a type takes one positive whole number"),
                 ('@components(2) type Bad;\n', "@components on a type takes one positive whole number"),
-                ('@core("mk(x)") @arity(x, 2)\nf32 mk(f32 x);\n', "@arity names a repeating parameter"),
-                ('@core("mk(x, ...)") @arity(x, 0)\nf32 mk(f32 x);\n', "@arity names a repeating parameter"),
-                ('@core("get v.f") @components("xy", "rgb")\nf32 getLane(f32 v, @memberOf(v) Field<f32> f, @components Number i);\n',
+                ('@irreducible("mk(x)") @arity(x, 2)\nf32 mk(f32 x);\n', "@arity names a repeating parameter"),
+                ('@irreducible("mk(x, ...)") @arity(x, 0)\nf32 mk(f32 x);\n', "@arity names a repeating parameter"),
+                ('@irreducible("get v.f") @components("xy", "rgb")\nf32 getLane(f32 v, @memberOf(v) Field<f32> f, @components Number i);\n',
                  "@components takes equal-length component alphabets"),
-                ('@core("get v.f")\nf32 getLane(f32 v, @memberOf(v) Field<f32> f, @components Number i);\n',
+                ('@irreducible("get v.f")\nf32 getLane(f32 v, @memberOf(v) Field<f32> f, @components Number i);\n',
                  "@components on a parameter goes on a @components feature")):
             with self.subTest(expected):
                 lang, pkg, store = self.make_mini()
@@ -279,14 +279,14 @@ class MultiTargetEngine(unittest.TestCase):
             '(raw 0xCAFEBABE $bound)\\n(once t_f32 1 (ins 20 %t_f32))\\n{definitions:\\n}\\n", extension = "wbin")\n'
             'target binw;\n'
             '@emit("%t_f32") type f32;\n'
-            '@emit("(%t_f32 %p_{name})") core param;\n'
-            '@emit("(proc 3 %t_f32 %fn_{name} %ft ({params: }) {body:\\n})") core func;\n'
-            '@emit("(retv {value})") core ret;\n'
-            '@emit("%p_{name}") core readVar;\n'
-            '@emit("(res 30 %t_f32 {a} {b})") core add;\n'
-            '@emit("{a}") core group;\n'
-            '@emit("(res 31 %t_f32 {a})") core neg;\n'
-            '@emit("(res 16 %t_f32 %fn_{function} {arguments: })") core call;\n'
+            '@emit("(%t_f32 %p_{name})") irreducible param;\n'
+            '@emit("(proc 3 %t_f32 %fn_{name} %ft ({params: }) {body:\\n})") irreducible func;\n'
+            '@emit("(retv {value})") irreducible ret;\n'
+            '@emit("%p_{name}") irreducible readVar;\n'
+            '@emit("(res 30 %t_f32 {a} {b})") irreducible add;\n'
+            '@emit("{a}") irreducible group;\n'
+            '@emit("(res 31 %t_f32 {a})") irreducible neg;\n'
+            '@emit("(res 16 %t_f32 %fn_{function} {arguments: })") irreducible call;\n'
         )
         (lang / "binb.btrd").write_text(
             '@partial\n@format(bitstream)\n@separator("_q")\n'
@@ -295,14 +295,14 @@ class MultiTargetEngine(unittest.TestCase):
             '(part \\"DATA\\" (raw 0x11223344) (sub 8 3 (emit_sec 1))))\\n", extension = "bbin")\n'
             'target binb;\n'
             '@emit("1") type f32;\n'
-            '@emit("1") core param;\n'
-            '@emit("(sec 1 (rec 5 ascii:\\"{name}\\"))") core func;\n'
-            '@emit("") core ret;\n'
-            '@emit("") core readVar;\n'
-            '@emit("") core add;\n'
-            '@emit("") core group;\n'
-            '@emit("") core neg;\n'
-            '@emit("") core call;\n'
+            '@emit("1") irreducible param;\n'
+            '@emit("(sec 1 (rec 5 ascii:\\"{name}\\"))") irreducible func;\n'
+            '@emit("") irreducible ret;\n'
+            '@emit("") irreducible readVar;\n'
+            '@emit("") irreducible add;\n'
+            '@emit("") irreducible group;\n'
+            '@emit("") irreducible neg;\n'
+            '@emit("") irreducible call;\n'
         )
         rw = build(pkg, store, language=lang, target="binw")
         rb = build(pkg, store, language=lang, target="binb")
@@ -324,12 +324,12 @@ class MultiTargetEngine(unittest.TestCase):
                     '(tpl fn_begin (ins 13 $ret $fn 0 $fnt)) (tpl fn_param (ins 14 $pt $pn)) (tpl fn_end (ins 15)) '
                     '(tpl label (ins 6 $lbl)) (tpl ret_void (ins 11)) (tpl ret_val (ins 12 $val)))\\n'
                     '(raw 0xCAFEBABE $bound)\\n(once t_f32 1 (ins 20 %t_f32))\\n{definitions:\\n}\\n", extension = "wbin")\n'
-                    'target binw;\n@emit("%t_f32") type f32;\n@emit("(%t_f32 %p_{name})") core param;\n'
-                    '@emit("(proc 3 %t_f32 %fn_{name} %ft ({params: }) {body:\\n})") core func;\n'
-                    '@emit("(retv {value})") core ret;\n@emit("%p_{name}") core readVar;\n'
-                    '@emit("(res 30 %t_f32 {a} {b})") core add;\n@emit("{a}") core group;\n'
-                    '@emit("(res 31 %t_f32 {a})") core neg;\n'
-                    '@emit("(res 16 %t_f32 %fn_{function} {arguments: })") core call;\n'
+                    'target binw;\n@emit("%t_f32") type f32;\n@emit("(%t_f32 %p_{name})") irreducible param;\n'
+                    '@emit("(proc 3 %t_f32 %fn_{name} %ft ({params: }) {body:\\n})") irreducible func;\n'
+                    '@emit("(retv {value})") irreducible ret;\n@emit("%p_{name}") irreducible readVar;\n'
+                    '@emit("(res 30 %t_f32 {a} {b})") irreducible add;\n@emit("{a}") irreducible group;\n'
+                    '@emit("(res 31 %t_f32 {a})") irreducible neg;\n'
+                    '@emit("(res 16 %t_f32 %fn_{function} {arguments: })") irreducible call;\n'
                 )
                 (lang_b / "binw.btrd").write_text(
                     tpl.replace("(proc 3 %t_f32 %fn_{name} %ft ({params: }) {body:\\n})", "(proc)")
@@ -439,7 +439,7 @@ class MultiTargetEngine(unittest.TestCase):
         )
         res3 = build(pkg, store, language=lang, target="badwhen")
         self.assertEqual(len(res3.diagnostics), 1)
-        self.assertIn("@when goes on a template of a core feature or of a generic type", res3.diagnostics[0])
+        self.assertIn("@when goes on a template of an irreducible feature or of a generic type", res3.diagnostics[0])
 
 
 if __name__ == "__main__":

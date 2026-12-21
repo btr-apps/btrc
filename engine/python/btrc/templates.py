@@ -219,14 +219,14 @@ class Target:
                 each.param = next(iter(generics), None)
             self.helpers[helper] = emits
         self.supplies: dict[str, tuple] = {}  # each function that it supplies: its signature and its feature
-        for declared, templates in (({**language.types, **language.generic}, types), (cores, file.templates["core"])):
+        for declared, tpls in (({**language.types, **language.generic}, types), (cores, file.templates["irreducible"])):
             if not self.partial:
-                for missing in sorted(set(declared) - set(templates)):
+                for missing in sorted(set(declared) - set(tpls)):
                     raise LanguageError(f"{declaration.where}: {name} has no template for '{missing}'")
-            for extra in sorted(set(templates) - set(declared)):
-                raise LanguageError(f"{templates[extra][0].where}: {name} has a template for '{extra}', which the "
+            for extra in sorted(set(tpls) - set(declared)):
+                raise LanguageError(f"{tpls[extra][0].where}: {name} has a template for '{extra}', which the "
                                     f"language doesn't declare")
-        for decls in (types, file.templates["core"]):
+        for decls in (types, file.templates["irreducible"]):
             for item, written in decls.items():
                 if any(e.all("partial") and (e.all("emit") or (not e.all("when") and len(written) > 1))
                        for e in written):
@@ -236,13 +236,13 @@ class Target:
             if type not in types or (types[type][0].all("partial") and not any(e.all("when") for e in types[type])):
                 continue
             if (bad := next((each for each in types[type] if each.all("when")), None)) is not None:
-                raise LanguageError(f"{bad.where}: @when goes on a template of a core feature or of a "
+                raise LanguageError(f"{bad.where}: @when goes on a template of an irreducible feature or of a "
                                     f"generic type, and '{type}' is neither")
             emit = types[type][-1].only("emit")
             self.types[type] = emit, includes(types[type][-1]), [(name, emit.named[name])
                                                                       for name in self.sections if name in emit.named]
-        self.emits = {name: self.templates(cores[name], written) for name, written in file.templates["core"].items()
-                      if not (written[0].all("partial") and not written[0].all("when"))}
+        self.emits = {name: self.templates(cores[name], w) for name, w in file.templates["irreducible"].items()
+                      if not (w[0].all("partial") and not w[0].all("when"))}
         self.generic = {name: self.templates(type, types[name], OF_TYPE) for name, type in language.generic.items()
                         if name in types and not (types[name][0].all("partial") and not types[name][0].all("when"))}
         active_cores = {n: cores[n] for n in self.emits}

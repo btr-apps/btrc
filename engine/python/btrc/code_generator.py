@@ -97,7 +97,7 @@ class Writer(Control):
         what its definition needs in the sections of its own file, like a helper function; and the
         entries of its virtual table that are instances of generic functions. Each of those is the
         functions whose call can reach the entry, the entry's function, and the lines that the
-        entry's node has for the sections of the file: see @generated(virtualTable)."""
+        entry's node has for the sections of the file: see @synthesized(virtualTable)."""
         definition = closure_emit.prepend_closures(self, self.emit(core)[0])
         entries = [[sorted({node.use for node in nodes}), use, {
             name: text for name in self.target.sections for text in [self.named(nodes[0], name)] if text}]
@@ -221,10 +221,10 @@ class Writer(Control):
         for index, around in emit.around:  # a line before the statement that the node is in, or one after it
             self.statements[-1][index].append(around.fill(lambda slot: self.slot(core, slot)[0]))
         if core.feature.exits:
-            if core.feature.annotation("leaves") is not None and (left := self.emit_leave(core)) is not None:
+            if core.feature.annotation("exits") is not None and (left := self.emit_leave(core)) is not None:
                 return left
             err = self.target.language.error_effect
-            if (core.feature.annotation("ends") is not None and not (err and err in core.feature.effects)
+            if (core.feature.annotation("terminates") is not None and not (err and err in core.feature.effects)
                     and (ret := self.emit_return(core, emit)) is not None):
                 return ret
         if cleanup is not None:  # evaluate slots once, then pick cleanup or plain exit template
@@ -411,10 +411,10 @@ class Writer(Control):
                 owns(source.feature) or ownership.is_weak_expr(self.types, source))
             passed = (core.feature.name in self.target.supplies or core.feature.callable == "apply"
                       or any(calls(each) for each in core.feature.parameters))
-            boxed_recv = (core.feature.annotation("assignable") is not None
+            boxed_recv = (core.feature.annotation("lvalue") is not None
                           and any(isinstance(each, Local) and each.boxed for each in source.values))
             from_field = (not hoisted and not new and (boxed_recv or (
-                passed and source.feature.annotation("assignable") is not None
+                passed and source.feature.annotation("lvalue") is not None
                 and not any(isinstance(each, Local) and not each.boxed for each in source.values))))
             if stored and not new and source.feature.parameters:  # what takes nothing, like `null`, has no reference
                 text, precedence, operator = self.type(type.name, "retain", text), 1, ""

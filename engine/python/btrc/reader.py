@@ -54,7 +54,7 @@ class Parameter:
         self.name, self.kind, self.annotations = name, kind, annotations
         self.of = of  # the T in `Kind<T>`
         self.takes = ""  # what a program writes for it: `code`, a `value`, or one name or number of its kind
-        self.guard: bool | None = None  # with @where, True: it runs only where the feature's condition is true
+        self.guard: bool | None = None  # with @whenTrue, True: it runs only where the feature's condition is true
         self.subtype: str | None = None  # with @subtype(T): qualified base type that a Type parameter must satisfy
         first = {annotation.name: annotation for annotation in reversed(annotations)}
         # `has(name)` is whether it has an annotation of that name, and `annotation(name)` is the first one or None.
@@ -83,10 +83,10 @@ class Feature:
         self.unwritten: list[int] = []  # its parameters that no program writes, which the type checker fills
         self.callee: int | None = None  # index of the written Function parameter this feature calls, if any
         self.categories: list[str] = []  # the categories of the type it declares, after the one its name requires: @is
-        self.cast = self.table = self.exits = False  # @implicit(subtype), @generated(virtualTable), @ends/@leaves
-        self.generated = self.logic = ""  # @generated role and @logic role
+        self.cast = self.table = self.exits = False  # @coercion(subtype), @synthesized(virtualTable), exits/terminates
+        self.generated = self.logic = ""  # @synthesized role and @logic role
         self.declares: list[str] = []  # what each of its @declares parameters is: a `Function`, a `Variable`
-        self.inherits = False  # whether it calls a constructor of the type that its type extends: @extended
+        self.inherits = False  # whether it calls a constructor of the type that its type extends: @super
         self.defaulted: list[int] = []  # its parameters for code that a program can leave out: @default
         self.label = ""  # its name in an error message: the keywords its pattern starts with, or its first symbol
         self.tree: list | None = None  # a shorthand's body, once parsed
@@ -95,8 +95,8 @@ class Feature:
         self.steps: list | None = None  # an expression shorthand's statement steps, when its body has statements
         self.overloads: tuple[str, ...] = ()  # expression patterns this operator Function feature overloads
         self.overload_category: str | None = None  # category added to types declaring this operator for themselves
-        self.derived = False  # whether this @shorthand is a derived @overload that yields to direct overloads
-        self.setter_for: str | None = None  # the @assignable core feature whose assignments redirect here
+        self.derived = False  # whether this @reducible is a derived @overload that yields to direct overloads
+        self.setter_for: str | None = None  # the @lvalue core feature whose assignments redirect here
         self.contextual: frozenset[str] = frozenset()  # identifier literals that stay free as program names
         self.accessor = ""  # @accessor role: "get", "set", or ""
         self.default_value = self.named_argument = self.default_argument = False  # default and named arguments
@@ -113,7 +113,7 @@ class Feature:
         self.bounds = self.proven = ""  # @bounds role and @proven fast-path role
         self.scoped = self.owns_result = False  # @scope / @retains on the feature itself
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
-        self.condition: int | None = None  # where in the pattern's order the expression is that @where and @unless name
+        self.condition: int | None = None  # pattern-order index of the expression @whenTrue and @whenFalse name
         # What a core feature assigns: each parameter that is a place, with the one for the value it keeps there.
         self.assigns: list[tuple] = []
         self.language = None  # the Language it is a feature of, once that is loaded

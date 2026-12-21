@@ -180,7 +180,7 @@ class Grammar:
                       and feature.parameters[parts[0][1]].kind == "TypeName")
         left_recursive = first_shape == (CODE, feature.kind) or type_infix
         if left_recursive and (len(parts) < 2 or parts[1][0] != LITERAL or feature.precedence is None):
-            raise LanguageError(f"{where}: a pattern that starts with its own kind continues with a keyword or a "
+            raise LanguageError(f"{where}: a pattern that starts with its own node continues with a keyword or a "
                                 f"symbol, and has a precedence")
         state = (self.infix if left_recursive else self.prefix)[feature.kind]
         for index, part in enumerate(parts):
@@ -424,7 +424,7 @@ class Parser:
                 here, taken = self.position, self.taken
                 try:
                     pattern = self.match(state, [])
-                    return [LEAF, here - self.base, self.grammar.patterns[pattern][0].annotation("core").text()]
+                    return [LEAF, here - self.base, self.grammar.patterns[pattern][0].annotation("irreducible").text()]
                 except ParseError:
                     self.position, self.taken = here, taken
             return [LEAF, token - self.base, self.one(NAME)]

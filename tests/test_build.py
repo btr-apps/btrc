@@ -177,9 +177,9 @@ class Incremental(unittest.TestCase):
         self.assertEqual(workspace.build().ran(), [])
         # Adding a comment above a language error still reports the updated line number.
         base = language.read_text()
-        language.write_text(base + "\n@nope\nkind Broken;\n")
+        language.write_text(base + "\n@nope\nnode Broken;\n")
         first = workspace.build().diagnostics[0]
-        language.write_text(base + "\n// extra line\n@nope\nkind Broken;\n")
+        language.write_text(base + "\n// extra line\n@nope\nnode Broken;\n")
         second = workspace.build().diagnostics[0]
         self.assertEqual(int(second.split(":")[2]) - int(first.split(":")[2]), 1)
 

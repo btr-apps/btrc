@@ -1,7 +1,7 @@
 """Template-driven code generation for closures, function-value thunks, and mutable capture cells.
 
 Knows no target syntax and no btrc names: every emitted fragment is filled from the target's
-`@callable` and `@generated(cell)` templates.
+`@callable` and `@synthesized(cell)` templates.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from .templates import Slot
 
 
 def cell_emit(writer, type_name: str, register: bool = True):
-    """Returns `(emit, cell_id, base_type)` for `@generated(cell)`, registering needs when boxing."""
+    """Returns `(emit, cell_id, base_type)` for `@synthesized(cell)`, registering needs when boxing."""
     cell_feat = writer.target.language.cell
     t_obj = writer.types[type_name]
     base_name = t_obj.base_type or type_name
@@ -35,7 +35,7 @@ def cell_emit(writer, type_name: str, register: bool = True):
 
 
 def fill_cell_slot(writer, slot: Slot, type_name: str, cell_id: str, vals: dict[str, str]) -> str:
-    """Fills one slot inside a `@generated(cell)` template."""
+    """Fills one slot inside a `@synthesized(cell)` template."""
     if slot.name == HELPER:
         return writer.helper(slot.named)
     if slot.name == "cell":
@@ -46,7 +46,7 @@ def fill_cell_slot(writer, slot: Slot, type_name: str, cell_id: str, vals: dict[
 
 
 def fill_cell(writer, type_name: str, named: str, register: bool = True, **vals: str) -> str:
-    """Fills a named template on `@generated(cell)` for `type_name`."""
+    """Fills a named template on `@synthesized(cell)` for `type_name`."""
     emit, cell_id, base_name = cell_emit(writer, type_name, register)
     return emit.named[named].fill(lambda s: fill_cell_slot(writer, s, base_name, cell_id, vals))
 

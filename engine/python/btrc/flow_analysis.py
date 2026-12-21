@@ -1,9 +1,9 @@
 """Flow analysis: what the code that runs before a piece of code tells the type checker about it.
 
 A test can narrow a variable (@narrows): where `next != null` is true, `next` has a value, and a
-read of it goes inside the @implicit(narrowed) feature that takes its type. The features say where
-a test is true. Code under @where runs only where the named expression is true, and code under
-@unless only where it is false. `@logic` (`conjunction`, `disjunction`, `negation`) says what a
+read of it goes inside the @coercion(narrowed) feature that takes its type. The features say where
+a test is true. Code under @whenTrue runs only where the named expression is true, and code under
+@whenFalse only where it is false. `@logic` (`conjunction`, `disjunction`, `negation`) says what a
 feature that is true or false tells about its own parameters. After a feature with such code, a variable is
 narrowed if it is at the end of every path through the feature that goes on: after
 `if (next == null) { return; }`, `next` has a value.
@@ -31,7 +31,7 @@ class Flow(Members):
 
     def is_closure_mutated(self, local: Local) -> bool:
         """Whether `local` is directly assigned inside an inner closure (never safe to narrow)."""
-        if local.constant or local.token < 0:
+        if local.immutable or local.token < 0:
             return False
         if self.closure_mutated_tokens is None:
             mutated: set[int] = set()
@@ -41,7 +41,7 @@ class Flow(Members):
         return local.token in self.closure_mutated_tokens
 
     def assigned_var_name(self, node: list) -> str | None:
-        """Direct variable name targeted by an `@assignable` parse node, unwrapping single-operand grouping."""
+        """Direct variable name targeted by an `@lvalue` parse node, unwrapping single-operand grouping."""
         while node[0] == NODE:
             feat = self.language.grammar.patterns[node[1]][0]
             if feat is self.language.reads and len(node[4]) == 1 and node[4][0][0] == LEAF:
@@ -81,7 +81,7 @@ class Flow(Members):
                 for n, tok in pending:
                     scopes[-1][n] = (new_depth, tok)
                 pending.clear()
-            if param.has("assignable") and (name := self.assigned_var_name(child)) is not None:
+            if param.has("lvalue") and (name := self.assigned_var_name(child)) is not None:
                 found = next((s[name] for s in reversed(scopes) if name in s), None)
                 if found is not None and new_depth > found[0]:
                     mutated.add(found[1])
@@ -123,7 +123,7 @@ class Flow(Members):
         return made, after
 
     def join(self, condition, sides: dict[bool, frozenset | None]) -> None:
-        """After a feature with code under @where or @unless: a variable is narrowed if it is at
+        """After a feature with code under @whenTrue or @whenFalse: a variable is narrowed if it is at
         the end of each path that goes on. `sides` has, for the code that runs where the
         condition is true and for the code that runs where it is false, the variables narrowed at
         its end, or None if nothing runs after it. A side with no code goes on from the condition."""
@@ -134,7 +134,7 @@ class Flow(Members):
             self.narrowed = frozenset.intersection(*reached)
 
     def narrow(self, core):
-        """A read of a narrowed variable, inside the @implicit(narrowed) feature that takes its type."""
+        """A read of a narrowed variable, inside the @coercion(narrowed) feature that takes its type."""
         if variable(core) in self.narrowed:
             self.unwraps = True
             return self.narrowing(core) or core
@@ -146,7 +146,7 @@ class Flow(Members):
 
     def store(self, local: Local, value) -> None:
         """A variable that gets a new value isn't narrowed any more. It is narrowed from here if
-        the value is a narrowed variable, or one of the narrowed type, which an @implicit feature
+        the value is a narrowed variable, or one of the narrowed type, which an @coercion feature
         made the variable's type from: after `next = Track()`, `next` has a value."""
         made = self.narrowing(value) if isinstance(value, Core) and value.feature in self.language.implicit else None
         if (not local.weak and not self.is_closure_mutated(local)
@@ -163,11 +163,11 @@ class Flow(Members):
 
     def assigned(self, node: list, expansion: Expansion, inside: bool, names: set[str]) -> None:
         """The names of the variables that code may assign: every name in what it writes for an
-        @assignable parameter. `inside` is whether the node is in one."""
+        @lvalue parameter. `inside` is whether the node is in one."""
         if node[0] == NODE:
             feature = self.language.grammar.patterns[node[1]][0]
             for index, child in zip(feature.order, node[4]):
-                self.assigned(child, expansion, inside or feature.parameters[index].has("assignable"), names)
+                self.assigned(child, expansion, inside or feature.parameters[index].has("lvalue"), names)
         elif node[0] == MANY:
             for each in node[1]:
                 self.assigned(each, expansion, inside, names)
@@ -182,7 +182,7 @@ class Flow(Members):
             else:  # checked already
                 for each in every(argument):
                     targets = [value for parameter, value in zip(each.feature.parameters, each.values)
-                               if inside or parameter.has("assignable")]
+                               if inside or parameter.has("lvalue")]
                     names.update(value.text for target in targets for inner in every(target)
                                  for value in inner.values if type(value) is Local)
 
@@ -327,11 +327,11 @@ class Flow(Members):
 
     def expressions(self, core: Core, index: int, deferred: list, retry: list | None = None) -> None:
         """Checks the expressions that the program wrote for one parameter: each can have the type
-        the parameter expects, and can be assigned to if the parameter is @assignable. A core
+        the parameter expects, and can be assigned to if the parameter is @lvalue. A core
         feature assigns to the variable itself, whether a test has narrowed it or not."""
         parameter, value = core.feature.parameters[index], core.values[index]
         values = places = value if isinstance(value, list) else [value]
-        if self.unwraps and parameter.has("assignable"):  # a narrowed read is assigned to as the variable it reads
+        if self.unwraps and parameter.has("lvalue"):  # a narrowed read is assigned to as the variable it reads
             places = [self.place(each) for each in values]
             if core.feature.body is None:
                 values, core.values[index] = places, places if isinstance(value, list) else places[0]
@@ -339,15 +339,15 @@ class Flow(Members):
         for pos, (each, place) in enumerate(zip(values, places)):
             if each.feature.named_argument:
                 raise CheckError(each.word, "E0103", "named arguments are only for function calls")
-            if parameter.has("assignable"):
+            if parameter.has("lvalue"):
                 self.assignable(core.feature, place)
             self.expect(core, pack[pos] if pack is not None else parameter.kind, each, deferred,
-                        parameter.has("assignable"), retry)
+                        parameter.has("lvalue"), retry)
 
     def unchecked(self, overloads: list, orders: list, given: list, word: Word, pattern: int = -1,
                   setter: bool = False) -> None:
         """Where no overload fits a node: reports the first of its expressions that isn't narrowed
-        and has to be for an overload to fit. The message is the @error of the @implicit(narrowed)
+        and has to be for an overload to fit. The message is the @compileError of the @coercion(narrowed)
         feature that would narrow it: its first one for a variable, which a test can narrow, and
         its last one for any other expression."""
         rows = [list(value) if isinstance(value, list) else [value] for value in given]
@@ -356,17 +356,17 @@ class Flow(Members):
                 each = row[index]
                 target = each.values[1] if isinstance(each, Core) and each.feature.named_argument else each
                 made = self.narrowing(target) if isinstance(target, Core) and target.type else None
-                if made is not None and made.feature.annotation("error") is not None:
+                if made is not None and made.feature.annotation("compileError") is not None:
                     row[index] = Core(each.feature, [each.values[0], made], each.word) if target is not each else made
                     other = [one if isinstance(value, list) else one[0] for one, value in zip(rows, given)]
                     if self.fits_any(overloads, orders, other, word, pattern, setter):
-                        raise CheckError(target.word, "E0119", made.feature.annotation("error").texts()[
+                        raise CheckError(target.word, "E0119", made.feature.annotation("compileError").texts()[
                             0 if variable(target) else -1])
 
 
 def variable(core, include_weak: bool = False) -> Local | None:
     """The variable that an expression reads, if reading it is all the expression does."""
-    if isinstance(core, Core) and core.values and core.feature.annotation("assignable") is not None:
+    if isinstance(core, Core) and core.values and core.feature.annotation("lvalue") is not None:
         if len(core.values) == 1 and type(core.values[0]) is Local:
             return core.values[0] if include_weak or not core.values[0].weak else None
     return None
@@ -384,13 +384,13 @@ def every(code) -> list[Core]:
 
 
 def escapes(code: Core | list, breaks: bool = True, continues: bool = True) -> bool:
-    """Whether `code` has an uncaptured @leaves targeting outside `code` (`breaks` or `continues`)."""
+    """Whether `code` has an uncaptured @exits targeting outside `code` (`breaks` or `continues`)."""
     if not (breaks or continues):
         return False
     for item in code if isinstance(code, list) else [code]:
         if not isinstance(item, Core) or item.values is None:
             continue
-        if (lv := item.feature.annotation("leaves")) is not None:
+        if (lv := item.feature.annotation("exits")) is not None:
             if continues if "loop" in lv.words() else breaks:
                 return True
         exh = item.feature.annotation("exhaustive")
@@ -403,7 +403,7 @@ def escapes(code: Core | list, breaks: bool = True, continues: bool = True) -> b
 
 
 def has_break(code: Core | list) -> bool:
-    """Whether `code` contains a non-loop @leaves targeting the enclosing branch (ignoring nested ones)."""
+    """Whether `code` contains a non-loop @exits targeting the enclosing branch (ignoring nested ones)."""
     return escapes(code, True, False)
 
 
@@ -412,7 +412,7 @@ def ends(code: Core | list, leaves: str = "") -> bool:
     leaves the function or enclosing loop, and `"any"` includes leaving an enclosing branch."""
     if isinstance(code, list):
         return any(ends(each, leaves) for each in code)
-    if leaves and (lv := code.feature.annotation("leaves")) is not None:
+    if leaves and (lv := code.feature.annotation("exits")) is not None:
         if leaves == "any" or "loop" in lv.words():
             return True
     if code.feature.handles is not None:
@@ -424,7 +424,7 @@ def ends(code: Core | list, leaves: str = "") -> bool:
             if leaves != "any" and escapes(cleanup, True, leaves == ""):
                 return False
         return ends(code.values[g_idx], leaves) and all(ends(h, leaves) for h in code.values[h_idx])
-    annotation = code.feature.annotation("ends")
+    annotation = code.feature.annotation("terminates")
     if annotation is None:
         return False
     parameters = [parameter.name for parameter in code.feature.parameters]
@@ -440,7 +440,7 @@ def analyze_captures(declaration: Core) -> None:
     assigned: set[Local] = set()
     for node in every(declaration):
         for p, v in zip(node.feature.parameters, node.values):
-            if p.has("assignable") and isinstance(v, Core):
+            if p.has("lvalue") and isinstance(v, Core):
                 loc = variable(v, True)
                 if loc is not None and loc.module is None:
                     assigned.add(loc)

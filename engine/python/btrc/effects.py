@@ -83,7 +83,7 @@ def check_contracts(checker, body_raw: tuple | None) -> None:
                 checker.table.open()
                 word = Word(res_param.name, contract_core.word.token, contract_core.word.expansion)
                 local = checker.table.declare(word, checker.result, True)
-                local.constant = True
+                local.immutable = True
                 contract_core.values[res_idx] = local
                 contract_core.types[res_param.of] = checker.result
             else:
@@ -239,7 +239,7 @@ def summarize(checker, declaration: Core) -> dict:
                     if not (is_caught and forbid == err_eff):
                         raise CheckError(item.word, "E0136",
                                          f"call to '{feat.label}' can't guarantee avoiding '{forbid}'")
-            is_raise = feat.annotation("ends") is not None and err_eff and err_eff in feat.effects
+            is_raise = feat.annotation("terminates") is not None and err_eff and err_eff in feat.effects
             if feat.callable in ("reference", "bound") and item.type:
                 ref_forbids = sorted(checker.types[item.type].forbids)
                 val = next((v for p, v in zip(feat.parameters, item.values)
@@ -271,7 +271,7 @@ def summarize(checker, declaration: Core) -> dict:
                         continue
                     fn_forbids = val.get("forbids", ())
                     is_virtual = bool((val.get("virtual") or val.get("abstract")) and not val.get("inline")
-                                      and val.get("access") != "private" and not param.has("extended")
+                                      and val.get("access") != "private" and not param.has("super")
                                       and not feat.default_argument)
                     for eff in val.get("effects", ()):
                         if eff in fn_forbids:

@@ -2,14 +2,14 @@
 //! and `@gpu(compute, vertex, pixel)` shader entry points, buffers, and intrinsics.
 
 // 16-bit floating-point types. Widening (`i8`/`u8` -> `f16`/`bf16` -> `f32` -> `f64`) and
-// exact literal range/mantissa checks work automatically via @range and @mantissa.
+// exact literal range/mantissa checks work automatically via @range and @precision.
 
 /// 16-bit IEEE 754 binary16 floating-point number (5-bit exponent, 11-bit significand).
-@is(value, scalar, number, floating, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(-65504.0, 65504.0) @mantissa(11)
+@is(value, scalar, number, floating, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(-65504.0, 65504.0) @precision(11)
 type f16;
 
 /// 16-bit brain floating-point number (8-bit exponent, 8-bit significand).
-@is(value, scalar, number, floating, gpuElement, gpuParam, IEquatable, IComparable) @range(-3.3895313892515355e38, 3.3895313892515355e38) @mantissa(8)
+@is(value, scalar, number, floating, gpuElement, gpuParam, IEquatable, IComparable) @range(-3.3895313892515355e38, 3.3895313892515355e38) @precision(8)
 type bf16;
 
 // Generic SIMD lane vector and column-major matrix families.
@@ -93,76 +93,76 @@ type ReadWriteBuffer<T : gpuElement>;
 
 // Vector and matrix constructors and scalar splats.
 
-@core("@vec2(a, b)")
+@irreducible("@vec2(a, b)")
 Vec2<T> vec2Of<T : number>(T a, T b);
 
-@core("@vec3(a, b, c)")
+@irreducible("@vec3(a, b, c)")
 Vec3<T> vec3Of<T : number>(T a, T b, T c);
 
-@core("@vec4(a, b, c, d)")
+@irreducible("@vec4(a, b, c, d)")
 Vec4<T> vec4Of<T : number>(T a, T b, T c, T d);
 
-@shorthand("splat2(s)") @contextual("splat2")
+@reducible("splat2(s)") @contextual("splat2")
 Vec2<T> splat2<T : number>(T s) {
 	@vec2(s, s)
 }
 
-@shorthand("splat3(s)") @contextual("splat3")
+@reducible("splat3(s)") @contextual("splat3")
 Vec3<T> splat3<T : number>(T s) {
 	@vec3(s, s, s)
 }
 
-@shorthand("splat4(s)") @contextual("splat4")
+@reducible("splat4(s)") @contextual("splat4")
 Vec4<T> splat4<T : number>(T s) {
 	@vec4(s, s, s, s)
 }
 
 /// Constructs a 2-lane vector from 2 scalar elements.
-@core("type(values, ...)") @arity(values, 2)
+@irreducible("type(values, ...)") @arity(values, 2)
 Vec2<T> vec2New<T : number>(TypeName<Vec2<T>> type, T values);
 
 /// Constructs a 3-lane vector from 3 scalar elements.
-@core("type(values, ...)") @arity(values, 3)
+@irreducible("type(values, ...)") @arity(values, 3)
 Vec3<T> vec3New<T : number>(TypeName<Vec3<T>> type, T values);
 
 /// Constructs a 4-lane vector from 4 scalar elements.
-@core("type(values, ...)") @arity(values, 4)
+@irreducible("type(values, ...)") @arity(values, 4)
 Vec4<T> vec4New<T : number>(TypeName<Vec4<T>> type, T values);
 
 /// Constructs a 2-lane vector by broadcasting one scalar to both lanes.
-@shorthand("type(s)")
+@reducible("type(s)")
 Vec2<T> vec2Splat<T : number>(TypeName<Vec2<T>> type, T s) {
 	@vec2(s, s)
 }
 
 /// Constructs a 3-lane vector by broadcasting one scalar to all 3 lanes.
-@shorthand("type(s)")
+@reducible("type(s)")
 Vec3<T> vec3Splat<T : number>(TypeName<Vec3<T>> type, T s) {
 	@vec3(s, s, s)
 }
 
 /// Constructs a 4-lane vector by broadcasting one scalar to all 4 lanes.
-@shorthand("type(s)")
+@reducible("type(s)")
 Vec4<T> vec4Splat<T : number>(TypeName<Vec4<T>> type, T s) {
 	@vec4(s, s, s, s)
 }
 
 /// Constructs a column-major 3x3 matrix from 3 column vectors.
-@core("type(columns, ...)") @arity(columns, 3)
+@irreducible("type(columns, ...)") @arity(columns, 3)
 Mat3<T> mat3New<T : floating>(TypeName<Mat3<T>> type, Vec3<T> columns);
 
 /// Constructs a column-major 4x4 matrix from 4 column vectors.
-@core("type(columns, ...)") @arity(columns, 4)
+@irreducible("type(columns, ...)") @arity(columns, 4)
 Mat4<T> mat4New<T : floating>(TypeName<Mat4<T>> type, Vec4<T> columns);
 
 /// Constructs a diagonal 3x3 matrix with `s` along the diagonal.
-@shorthand("type(s)")
+@reducible("type(s)")
 Mat3<T> mat3Diag<T : floating>(TypeName<Mat3<T>> type, T s) {
 	type(@vec3(s, 0.0, 0.0), @vec3(0.0, s, 0.0), @vec3(0.0, 0.0, s))
 }
 
 /// Constructs a diagonal 4x4 matrix with `s` along the diagonal.
-@shorthand("type(s)")
+@reducible("type(s)")
 Mat4<T> mat4Diag<T : floating>(TypeName<Mat4<T>> type, T s) {
 	type(@vec4(s, 0.0, 0.0, 0.0), @vec4(0.0, s, 0.0, 0.0), @vec4(0.0, 0.0, s, 0.0), @vec4(0.0, 0.0, 0.0, s))
 }
@@ -170,143 +170,143 @@ Mat4<T> mat4Diag<T : floating>(TypeName<Mat4<T>> type, T s) {
 // Component access and swizzles (`.x/.y/.z/.w`, `.r/.g/.b/.a`, and 2/3/4-lane swizzles).
 
 /// Single-lane vector component access (assignable when the vector expression is assignable).
-@core("vector.lane", precedence = 15) @assignable @components("xyzw", "rgba")
+@irreducible("vector.lane", precedence = 15) @lvalue @components("xyzw", "rgba")
 T lane1<V : vector, T : number>(V vector, @memberOf(vector) Field<T> lane, @components Number i0);
 
 /// 2-lane vector swizzle (for example `v.xy`, `v.rg`, `v.xx`).
-@core("vector.lane", precedence = 15) @components("xyzw", "rgba")
+@irreducible("vector.lane", precedence = 15) @components("xyzw", "rgba")
 Vec2<T> lane2<V : vector, T : number>(V vector, @memberOf(vector) Field<T> lane,
 	@components Number i0, @components Number i1);
 
 /// 3-lane vector swizzle (for example `v.xyz`, `v.rgb`, `v.zyx`).
-@core("vector.lane", precedence = 15) @components("xyzw", "rgba")
+@irreducible("vector.lane", precedence = 15) @components("xyzw", "rgba")
 Vec3<T> lane3<V : vector, T : number>(V vector, @memberOf(vector) Field<T> lane,
 	@components Number i0, @components Number i1, @components Number i2);
 
 /// 4-lane vector swizzle (for example `v.xyzw`, `v.bgra`, `v.xxxx`).
-@core("vector.lane", precedence = 15) @components("xyzw", "rgba")
+@irreducible("vector.lane", precedence = 15) @components("xyzw", "rgba")
 Vec4<T> lane4<V : vector, T : number>(V vector, @memberOf(vector) Field<T> lane,
 	@components Number i0, @components Number i1, @components Number i2, @components Number i3);
 
 // Element-wise vector arithmetic, negation, and equality (`!=` and `+=/-=/*=/=` come free).
 
-@core("a + b", precedence = 12) Vec2<T> vec2Add<T : number>(Vec2<T> a, Vec2<T> b);
-@core("a + b", precedence = 12) Vec3<T> vec3Add<T : number>(Vec3<T> a, Vec3<T> b);
-@core("a + b", precedence = 12) Vec4<T> vec4Add<T : number>(Vec4<T> a, Vec4<T> b);
+@irreducible("a + b", precedence = 12) Vec2<T> vec2Add<T : number>(Vec2<T> a, Vec2<T> b);
+@irreducible("a + b", precedence = 12) Vec3<T> vec3Add<T : number>(Vec3<T> a, Vec3<T> b);
+@irreducible("a + b", precedence = 12) Vec4<T> vec4Add<T : number>(Vec4<T> a, Vec4<T> b);
 
-@core("a - b", precedence = 12) Vec2<T> vec2Sub<T : number>(Vec2<T> a, Vec2<T> b);
-@core("a - b", precedence = 12) Vec3<T> vec3Sub<T : number>(Vec3<T> a, Vec3<T> b);
-@core("a - b", precedence = 12) Vec4<T> vec4Sub<T : number>(Vec4<T> a, Vec4<T> b);
+@irreducible("a - b", precedence = 12) Vec2<T> vec2Sub<T : number>(Vec2<T> a, Vec2<T> b);
+@irreducible("a - b", precedence = 12) Vec3<T> vec3Sub<T : number>(Vec3<T> a, Vec3<T> b);
+@irreducible("a - b", precedence = 12) Vec4<T> vec4Sub<T : number>(Vec4<T> a, Vec4<T> b);
 
-@core("a * b", precedence = 13) Vec2<T> vec2Mul<T : number>(Vec2<T> a, Vec2<T> b);
-@core("a * b", precedence = 13) Vec3<T> vec3Mul<T : number>(Vec3<T> a, Vec3<T> b);
-@core("a * b", precedence = 13) Vec4<T> vec4Mul<T : number>(Vec4<T> a, Vec4<T> b);
+@irreducible("a * b", precedence = 13) Vec2<T> vec2Mul<T : number>(Vec2<T> a, Vec2<T> b);
+@irreducible("a * b", precedence = 13) Vec3<T> vec3Mul<T : number>(Vec3<T> a, Vec3<T> b);
+@irreducible("a * b", precedence = 13) Vec4<T> vec4Mul<T : number>(Vec4<T> a, Vec4<T> b);
 
-@core("a / b", precedence = 13) Vec2<T> vec2Div<T : floating>(Vec2<T> a, Vec2<T> b);
-@core("a / b", precedence = 13) Vec3<T> vec3Div<T : floating>(Vec3<T> a, Vec3<T> b);
-@core("a / b", precedence = 13) Vec4<T> vec4Div<T : floating>(Vec4<T> a, Vec4<T> b);
+@irreducible("a / b", precedence = 13) Vec2<T> vec2Div<T : floating>(Vec2<T> a, Vec2<T> b);
+@irreducible("a / b", precedence = 13) Vec3<T> vec3Div<T : floating>(Vec3<T> a, Vec3<T> b);
+@irreducible("a / b", precedence = 13) Vec4<T> vec4Div<T : floating>(Vec4<T> a, Vec4<T> b);
 
-@core("-a", precedence = 14) Vec2<T> vec2Neg<T : floating>(Vec2<T> a);
-@core("-a", precedence = 14) Vec3<T> vec3Neg<T : floating>(Vec3<T> a);
-@core("-a", precedence = 14) Vec4<T> vec4Neg<T : floating>(Vec4<T> a);
+@irreducible("-a", precedence = 14) Vec2<T> vec2Neg<T : floating>(Vec2<T> a);
+@irreducible("-a", precedence = 14) Vec3<T> vec3Neg<T : floating>(Vec3<T> a);
+@irreducible("-a", precedence = 14) Vec4<T> vec4Neg<T : floating>(Vec4<T> a);
 
-@core("-a", precedence = 14) Vec2<T> vec2NegInt<T : signed>(Vec2<T> a);
-@core("-a", precedence = 14) Vec3<T> vec3NegInt<T : signed>(Vec3<T> a);
-@core("-a", precedence = 14) Vec4<T> vec4NegInt<T : signed>(Vec4<T> a);
+@irreducible("-a", precedence = 14) Vec2<T> vec2NegInt<T : signed>(Vec2<T> a);
+@irreducible("-a", precedence = 14) Vec3<T> vec3NegInt<T : signed>(Vec3<T> a);
+@irreducible("-a", precedence = 14) Vec4<T> vec4NegInt<T : signed>(Vec4<T> a);
 
-@core("a == b", precedence = 6) bool vec2Eq<T : number>(Vec2<T> a, Vec2<T> b);
-@core("a == b", precedence = 6) bool vec3Eq<T : number>(Vec3<T> a, Vec3<T> b);
-@core("a == b", precedence = 6) bool vec4Eq<T : number>(Vec4<T> a, Vec4<T> b);
-@shorthand("a == b", precedence = 6) bool mat3Eq<T : floating>(Mat3<T> a, Mat3<T> b) {
+@irreducible("a == b", precedence = 6) bool vec2Eq<T : number>(Vec2<T> a, Vec2<T> b);
+@irreducible("a == b", precedence = 6) bool vec3Eq<T : number>(Vec3<T> a, Vec3<T> b);
+@irreducible("a == b", precedence = 6) bool vec4Eq<T : number>(Vec4<T> a, Vec4<T> b);
+@reducible("a == b", precedence = 6) bool mat3Eq<T : floating>(Mat3<T> a, Mat3<T> b) {
 	a[0] == b[0] && a[1] == b[1] && a[2] == b[2]
 }
-@shorthand("a == b", precedence = 6) bool mat4Eq<T : floating>(Mat4<T> a, Mat4<T> b) {
+@reducible("a == b", precedence = 6) bool mat4Eq<T : floating>(Mat4<T> a, Mat4<T> b) {
 	a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
 }
 
-// Scalar broadcast shorthands (both `v op s` and `s op v`).
+// Scalar broadcast reducible features (both `v op s` and `s op v`).
 
-@shorthand("a + b", precedence = 12) Vec2<T> vec2AddS<T : number>(Vec2<T> a, T b) { a + splat2(b) }
-@shorthand("a + b", precedence = 12) Vec2<T> vec2SAdd<T : number>(T a, Vec2<T> b) { splat2(a) + b }
-@shorthand("a - b", precedence = 12) Vec2<T> vec2SubS<T : number>(Vec2<T> a, T b) { a - splat2(b) }
-@shorthand("a - b", precedence = 12) Vec2<T> vec2SSub<T : number>(T a, Vec2<T> b) { splat2(a) - b }
-@shorthand("a * b", precedence = 13) Vec2<T> vec2MulS<T : number>(Vec2<T> a, T b) { a * splat2(b) }
-@shorthand("a * b", precedence = 13) Vec2<T> vec2SMul<T : number>(T a, Vec2<T> b) { splat2(a) * b }
-@shorthand("a / b", precedence = 13) Vec2<T> vec2DivS<T : floating>(Vec2<T> a, T b) { a / splat2(b) }
+@reducible("a + b", precedence = 12) Vec2<T> vec2AddS<T : number>(Vec2<T> a, T b) { a + splat2(b) }
+@reducible("a + b", precedence = 12) Vec2<T> vec2SAdd<T : number>(T a, Vec2<T> b) { splat2(a) + b }
+@reducible("a - b", precedence = 12) Vec2<T> vec2SubS<T : number>(Vec2<T> a, T b) { a - splat2(b) }
+@reducible("a - b", precedence = 12) Vec2<T> vec2SSub<T : number>(T a, Vec2<T> b) { splat2(a) - b }
+@reducible("a * b", precedence = 13) Vec2<T> vec2MulS<T : number>(Vec2<T> a, T b) { a * splat2(b) }
+@reducible("a * b", precedence = 13) Vec2<T> vec2SMul<T : number>(T a, Vec2<T> b) { splat2(a) * b }
+@reducible("a / b", precedence = 13) Vec2<T> vec2DivS<T : floating>(Vec2<T> a, T b) { a / splat2(b) }
 
-@shorthand("a + b", precedence = 12) Vec3<T> vec3AddS<T : number>(Vec3<T> a, T b) { a + splat3(b) }
-@shorthand("a + b", precedence = 12) Vec3<T> vec3SAdd<T : number>(T a, Vec3<T> b) { splat3(a) + b }
-@shorthand("a - b", precedence = 12) Vec3<T> vec3SubS<T : number>(Vec3<T> a, T b) { a - splat3(b) }
-@shorthand("a - b", precedence = 12) Vec3<T> vec3SSub<T : number>(T a, Vec3<T> b) { splat3(a) - b }
-@shorthand("a * b", precedence = 13) Vec3<T> vec3MulS<T : number>(Vec3<T> a, T b) { a * splat3(b) }
-@shorthand("a * b", precedence = 13) Vec3<T> vec3SMul<T : number>(T a, Vec3<T> b) { splat3(a) * b }
-@shorthand("a / b", precedence = 13) Vec3<T> vec3DivS<T : floating>(Vec3<T> a, T b) { a / splat3(b) }
+@reducible("a + b", precedence = 12) Vec3<T> vec3AddS<T : number>(Vec3<T> a, T b) { a + splat3(b) }
+@reducible("a + b", precedence = 12) Vec3<T> vec3SAdd<T : number>(T a, Vec3<T> b) { splat3(a) + b }
+@reducible("a - b", precedence = 12) Vec3<T> vec3SubS<T : number>(Vec3<T> a, T b) { a - splat3(b) }
+@reducible("a - b", precedence = 12) Vec3<T> vec3SSub<T : number>(T a, Vec3<T> b) { splat3(a) - b }
+@reducible("a * b", precedence = 13) Vec3<T> vec3MulS<T : number>(Vec3<T> a, T b) { a * splat3(b) }
+@reducible("a * b", precedence = 13) Vec3<T> vec3SMul<T : number>(T a, Vec3<T> b) { splat3(a) * b }
+@reducible("a / b", precedence = 13) Vec3<T> vec3DivS<T : floating>(Vec3<T> a, T b) { a / splat3(b) }
 
-@shorthand("a + b", precedence = 12) Vec4<T> vec4AddS<T : number>(Vec4<T> a, T b) { a + splat4(b) }
-@shorthand("a + b", precedence = 12) Vec4<T> vec4SAdd<T : number>(T a, Vec4<T> b) { splat4(a) + b }
-@shorthand("a - b", precedence = 12) Vec4<T> vec4SubS<T : number>(Vec4<T> a, T b) { a - splat4(b) }
-@shorthand("a - b", precedence = 12) Vec4<T> vec4SSub<T : number>(T a, Vec4<T> b) { splat4(a) - b }
-@shorthand("a * b", precedence = 13) Vec4<T> vec4MulS<T : number>(Vec4<T> a, T b) { a * splat4(b) }
-@shorthand("a * b", precedence = 13) Vec4<T> vec4SMul<T : number>(T a, Vec4<T> b) { splat4(a) * b }
-@shorthand("a / b", precedence = 13) Vec4<T> vec4DivS<T : floating>(Vec4<T> a, T b) { a / splat4(b) }
+@reducible("a + b", precedence = 12) Vec4<T> vec4AddS<T : number>(Vec4<T> a, T b) { a + splat4(b) }
+@reducible("a + b", precedence = 12) Vec4<T> vec4SAdd<T : number>(T a, Vec4<T> b) { splat4(a) + b }
+@reducible("a - b", precedence = 12) Vec4<T> vec4SubS<T : number>(Vec4<T> a, T b) { a - splat4(b) }
+@reducible("a - b", precedence = 12) Vec4<T> vec4SSub<T : number>(T a, Vec4<T> b) { splat4(a) - b }
+@reducible("a * b", precedence = 13) Vec4<T> vec4MulS<T : number>(Vec4<T> a, T b) { a * splat4(b) }
+@reducible("a * b", precedence = 13) Vec4<T> vec4SMul<T : number>(T a, Vec4<T> b) { splat4(a) * b }
+@reducible("a / b", precedence = 13) Vec4<T> vec4DivS<T : floating>(Vec4<T> a, T b) { a / splat4(b) }
 
 // Scalar broadcast compound assignments (`v += s`, `v -= s`, `v *= s`, `v /= s`).
-@shorthand("left += value", precedence = 1) void vec2AddEqS<T : number>(@assignable Vec2<T> left, T value) { left += splat2(value) }
-@shorthand("left -= value", precedence = 1) void vec2SubEqS<T : number>(@assignable Vec2<T> left, T value) { left -= splat2(value) }
-@shorthand("left *= value", precedence = 1) void vec2MulEqS<T : number>(@assignable Vec2<T> left, T value) { left *= splat2(value) }
-@shorthand("left /= value", precedence = 1) void vec2DivEqS<T : floating>(@assignable Vec2<T> left, T value) { left /= splat2(value) }
-@shorthand("left += value", precedence = 1) void vec3AddEqS<T : number>(@assignable Vec3<T> left, T value) { left += splat3(value) }
-@shorthand("left -= value", precedence = 1) void vec3SubEqS<T : number>(@assignable Vec3<T> left, T value) { left -= splat3(value) }
-@shorthand("left *= value", precedence = 1) void vec3MulEqS<T : number>(@assignable Vec3<T> left, T value) { left *= splat3(value) }
-@shorthand("left /= value", precedence = 1) void vec3DivEqS<T : floating>(@assignable Vec3<T> left, T value) { left /= splat3(value) }
-@shorthand("left += value", precedence = 1) void vec4AddEqS<T : number>(@assignable Vec4<T> left, T value) { left += splat4(value) }
-@shorthand("left -= value", precedence = 1) void vec4SubEqS<T : number>(@assignable Vec4<T> left, T value) { left -= splat4(value) }
-@shorthand("left *= value", precedence = 1) void vec4MulEqS<T : number>(@assignable Vec4<T> left, T value) { left *= splat4(value) }
-@shorthand("left /= value", precedence = 1) void vec4DivEqS<T : floating>(@assignable Vec4<T> left, T value) { left /= splat4(value) }
+@reducible("left += value", precedence = 1) void vec2AddEqS<T : number>(@lvalue Vec2<T> left, T value) { left += splat2(value) }
+@reducible("left -= value", precedence = 1) void vec2SubEqS<T : number>(@lvalue Vec2<T> left, T value) { left -= splat2(value) }
+@reducible("left *= value", precedence = 1) void vec2MulEqS<T : number>(@lvalue Vec2<T> left, T value) { left *= splat2(value) }
+@reducible("left /= value", precedence = 1) void vec2DivEqS<T : floating>(@lvalue Vec2<T> left, T value) { left /= splat2(value) }
+@reducible("left += value", precedence = 1) void vec3AddEqS<T : number>(@lvalue Vec3<T> left, T value) { left += splat3(value) }
+@reducible("left -= value", precedence = 1) void vec3SubEqS<T : number>(@lvalue Vec3<T> left, T value) { left -= splat3(value) }
+@reducible("left *= value", precedence = 1) void vec3MulEqS<T : number>(@lvalue Vec3<T> left, T value) { left *= splat3(value) }
+@reducible("left /= value", precedence = 1) void vec3DivEqS<T : floating>(@lvalue Vec3<T> left, T value) { left /= splat3(value) }
+@reducible("left += value", precedence = 1) void vec4AddEqS<T : number>(@lvalue Vec4<T> left, T value) { left += splat4(value) }
+@reducible("left -= value", precedence = 1) void vec4SubEqS<T : number>(@lvalue Vec4<T> left, T value) { left -= splat4(value) }
+@reducible("left *= value", precedence = 1) void vec4MulEqS<T : number>(@lvalue Vec4<T> left, T value) { left *= splat4(value) }
+@reducible("left /= value", precedence = 1) void vec4DivEqS<T : floating>(@lvalue Vec4<T> left, T value) { left /= splat4(value) }
 
 // Dot product, cross product, square root, length, normalize, matrix multiply, and transpose.
 
-@core("dot(a, b)") @contextual("dot") T dot2<T : floating>(Vec2<T> a, Vec2<T> b);
-@core("dot(a, b)") @contextual("dot") T dot3<T : floating>(Vec3<T> a, Vec3<T> b);
-@core("dot(a, b)") @contextual("dot") T dot4<T : floating>(Vec4<T> a, Vec4<T> b);
-@core("cross(a, b)") @contextual("cross") Vec3<T> cross3<T : floating>(Vec3<T> a, Vec3<T> b);
-@core("sqrt(x)") @contextual("sqrt") T sqrtScalar<T : floating>(T x);
-@shorthand("length(v)") @contextual("length") T length2<T : floating>(Vec2<T> v) { sqrt(dot(v, v)) }
-@shorthand("length(v)") @contextual("length") T length3<T : floating>(Vec3<T> v) { sqrt(dot(v, v)) }
-@shorthand("length(v)") @contextual("length") T length4<T : floating>(Vec4<T> v) { sqrt(dot(v, v)) }
-@shorthand("normalize(v)") @contextual("normalize") Vec2<T> norm2<T : floating>(Vec2<T> v) { v / sqrt(dot(v, v)) }
-@shorthand("normalize(v)") @contextual("normalize") Vec3<T> norm3<T : floating>(Vec3<T> v) { v / sqrt(dot(v, v)) }
-@shorthand("normalize(v)") @contextual("normalize") Vec4<T> norm4<T : floating>(Vec4<T> v) { v / sqrt(dot(v, v)) }
+@irreducible("dot(a, b)") @contextual("dot") T dot2<T : floating>(Vec2<T> a, Vec2<T> b);
+@irreducible("dot(a, b)") @contextual("dot") T dot3<T : floating>(Vec3<T> a, Vec3<T> b);
+@irreducible("dot(a, b)") @contextual("dot") T dot4<T : floating>(Vec4<T> a, Vec4<T> b);
+@irreducible("cross(a, b)") @contextual("cross") Vec3<T> cross3<T : floating>(Vec3<T> a, Vec3<T> b);
+@irreducible("sqrt(x)") @contextual("sqrt") T sqrtScalar<T : floating>(T x);
+@reducible("length(v)") @contextual("length") T length2<T : floating>(Vec2<T> v) { sqrt(dot(v, v)) }
+@reducible("length(v)") @contextual("length") T length3<T : floating>(Vec3<T> v) { sqrt(dot(v, v)) }
+@reducible("length(v)") @contextual("length") T length4<T : floating>(Vec4<T> v) { sqrt(dot(v, v)) }
+@reducible("normalize(v)") @contextual("normalize") Vec2<T> norm2<T : floating>(Vec2<T> v) { v / sqrt(dot(v, v)) }
+@reducible("normalize(v)") @contextual("normalize") Vec3<T> norm3<T : floating>(Vec3<T> v) { v / sqrt(dot(v, v)) }
+@reducible("normalize(v)") @contextual("normalize") Vec4<T> norm4<T : floating>(Vec4<T> v) { v / sqrt(dot(v, v)) }
 
-@core("a * b", precedence = 13) Vec3<T> mat3MulVec<T : floating>(Mat3<T> a, Vec3<T> b);
-@core("a * b", precedence = 13) Vec4<T> mat4MulVec<T : floating>(Mat4<T> a, Vec4<T> b);
-@core("a * b", precedence = 13) Mat3<T> mat3MulMat<T : floating>(Mat3<T> a, Mat3<T> b);
-@core("a * b", precedence = 13) Mat4<T> mat4MulMat<T : floating>(Mat4<T> a, Mat4<T> b);
-@shorthand("matmul(a, b)") @contextual("matmul") Vec3<T> matmul3v<T : floating>(Mat3<T> a, Vec3<T> b) { a * b }
-@shorthand("matmul(a, b)") @contextual("matmul") Vec4<T> matmul4v<T : floating>(Mat4<T> a, Vec4<T> b) { a * b }
-@shorthand("matmul(a, b)") @contextual("matmul") Mat3<T> matmul3m<T : floating>(Mat3<T> a, Mat3<T> b) { a * b }
-@shorthand("matmul(a, b)") @contextual("matmul") Mat4<T> matmul4m<T : floating>(Mat4<T> a, Mat4<T> b) { a * b }
-@core("transpose(m)") @contextual("transpose") Mat3<T> transpose3<T : floating>(Mat3<T> m);
-@core("transpose(m)") @contextual("transpose") Mat4<T> transpose4<T : floating>(Mat4<T> m);
-@core("m[index]", precedence = 15) Vec3<T> mat3Col<T : floating>(Mat3<T> m, u32 index);
-@core("m[index]", precedence = 15) Vec4<T> mat4Col<T : floating>(Mat4<T> m, u32 index);
-@shorthand("m[index]", precedence = 15) @overload Vec3<T> mat3ColI<T : floating, I : integer>(Mat3<T> m, I index) { m[u32(index)] }
-@shorthand("m[index]", precedence = 15) @overload Vec4<T> mat4ColI<T : floating, I : integer>(Mat4<T> m, I index) { m[u32(index)] }
+@irreducible("a * b", precedence = 13) Vec3<T> mat3MulVec<T : floating>(Mat3<T> a, Vec3<T> b);
+@irreducible("a * b", precedence = 13) Vec4<T> mat4MulVec<T : floating>(Mat4<T> a, Vec4<T> b);
+@irreducible("a * b", precedence = 13) Mat3<T> mat3MulMat<T : floating>(Mat3<T> a, Mat3<T> b);
+@irreducible("a * b", precedence = 13) Mat4<T> mat4MulMat<T : floating>(Mat4<T> a, Mat4<T> b);
+@reducible("matmul(a, b)") @contextual("matmul") Vec3<T> matmul3v<T : floating>(Mat3<T> a, Vec3<T> b) { a * b }
+@reducible("matmul(a, b)") @contextual("matmul") Vec4<T> matmul4v<T : floating>(Mat4<T> a, Vec4<T> b) { a * b }
+@reducible("matmul(a, b)") @contextual("matmul") Mat3<T> matmul3m<T : floating>(Mat3<T> a, Mat3<T> b) { a * b }
+@reducible("matmul(a, b)") @contextual("matmul") Mat4<T> matmul4m<T : floating>(Mat4<T> a, Mat4<T> b) { a * b }
+@irreducible("transpose(m)") @contextual("transpose") Mat3<T> transpose3<T : floating>(Mat3<T> m);
+@irreducible("transpose(m)") @contextual("transpose") Mat4<T> transpose4<T : floating>(Mat4<T> m);
+@irreducible("m[index]", precedence = 15) Vec3<T> mat3Col<T : floating>(Mat3<T> m, u32 index);
+@irreducible("m[index]", precedence = 15) Vec4<T> mat4Col<T : floating>(Mat4<T> m, u32 index);
+@reducible("m[index]", precedence = 15) @overload Vec3<T> mat3ColI<T : floating, I : integer>(Mat3<T> m, I index) { m[u32(index)] }
+@reducible("m[index]", precedence = 15) @overload Vec4<T> mat4ColI<T : floating, I : integer>(Mat4<T> m, I index) { m[u32(index)] }
 
-// GPU storage buffer indexing (`ReadBuffer` is read-only; `ReadWriteBuffer` is `@assignable`).
+// GPU storage buffer indexing (`ReadBuffer` is read-only; `ReadWriteBuffer` is `@lvalue`).
 
-@core("buffer[index]", precedence = 15)
+@irreducible("buffer[index]", precedence = 15)
 T readBufferGet<T : gpuElement>(ReadBuffer<T> buffer, u32 index);
 
-@shorthand("buffer[index]", precedence = 15) @overload
+@reducible("buffer[index]", precedence = 15) @overload
 T readBufferGetI<T : gpuElement, I : integer>(ReadBuffer<T> buffer, I index) {
 	buffer[u32(index)]
 }
 
-@core("buffer[index]", precedence = 15) @assignable
+@irreducible("buffer[index]", precedence = 15) @lvalue
 T rwBufferGet<T : gpuElement>(ReadWriteBuffer<T> buffer, u32 index);
 
-@shorthand("buffer[index]", precedence = 15) @overload
+@reducible("buffer[index]", precedence = 15) @overload
 T rwBufferGetI<T : gpuElement, I : integer>(ReadWriteBuffer<T> buffer, I index) {
 	buffer[u32(index)]
 }
@@ -314,88 +314,88 @@ T rwBufferGetI<T : gpuElement, I : integer>(ReadWriteBuffer<T> buffer, I index) 
 // Checked `@dsp` (realtime SIMD audio) and `@gpu(compute, vertex, pixel)` entry points and intrinsics.
 
 /// Realtime DSP guarantee: no throws, heap/arena allocations, blocking, or GPU-only intrinsics.
-@core("@dsp") @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuPixelOnly, gpuEntry)
+@irreducible("@dsp") @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuPixelOnly, gpuEntry)
 Effect dspEffect();
 
 /// Optional `public` export marker on a `@gpu(...)` entry point.
-kind GpuExport;
+node GpuExport;
 
-@core("public")
+@irreducible("public")
 GpuExport gpuPublic();
 
 /// A GPU shader entry-point parameter (host-shareable value or storage buffer only: no heap objects or `bool`).
-kind GpuParameter;
+node GpuParameter;
 
-@core("type name")
+@irreducible("type name")
 GpuParameter gpuReadBufferParam<E : gpuElement>(Type<ReadBuffer<E>> type, @declares Variable<ReadBuffer<E>> name);
 
-@core("type name")
+@irreducible("type name")
 GpuParameter gpuRwBufferParam<E : gpuElement>(Type<ReadWriteBuffer<E>> type, @declares Variable<ReadWriteBuffer<E>> name);
 
-@core("type name")
+@irreducible("type name")
 GpuParameter gpuValueParam<T : gpuElement>(Type<T> type, @declares Variable<T> name);
 
 /// GPU compute shader entry point (must return `void`; not callable from shader code).
-@core("@gpu(compute) [[exported]] result name(parameters, ...) { body ... }") @contextual("compute")
+@irreducible("@gpu(compute) [[exported]] result name(parameters, ...) { body ... }") @contextual("compute")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuVertexOnly, gpuPixelOnly, gpuEntry)
 Declaration gpuCompute(GpuExport exported, Type<void> result, @declares Function<void> name,
 	GpuParameter parameters, @body Statement body);
 
 /// GPU vertex shader entry point (must return `f32x4`; not callable from shader code).
-@core("@gpu(vertex) [[exported]] result name(parameters, ...) { body ... }") @contextual("vertex")
+@irreducible("@gpu(vertex) [[exported]] result name(parameters, ...) { body ... }") @contextual("vertex")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuPixelOnly, gpuEntry)
 Declaration gpuVertex(GpuExport exported, Type<Vec4<f32>> result, @declares Function<Vec4<f32>> name,
 	GpuParameter parameters, @body Statement body);
 
 /// GPU pixel (fragment) shader entry point (render-target color scalar or 2/3/4-lane vector).
-@core("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
+@irreducible("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuEntry)
 Declaration gpuPixel<T : gpuColor>(GpuExport exported, Type<T> result, @declares Function<T> name,
 	GpuParameter parameters, @body Statement body);
 
-@core("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
+@irreducible("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuEntry)
 Declaration gpuPixel2<T : gpuColor>(GpuExport exported, Type<Vec2<T>> result, @declares Function<Vec2<T>> name,
 	GpuParameter parameters, @body Statement body);
 
-@core("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
+@irreducible("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuEntry)
 Declaration gpuPixel3<T : gpuColor>(GpuExport exported, Type<Vec3<T>> result, @declares Function<Vec3<T>> name,
 	GpuParameter parameters, @body Statement body);
 
-@core("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
+@irreducible("@gpu(pixel) [[exported]] result name(parameters, ...) { body ... }") @contextual("pixel")
 @effect(gpuEntry) @forbids(throws, allocates, arena, blocks, gpuComputeOnly, gpuVertexOnly, gpuEntry)
 Declaration gpuPixel4<T : gpuColor>(GpuExport exported, Type<Vec4<T>> result, @declares Function<Vec4<T>> name,
 	GpuParameter parameters, @body Statement body);
 
 /// Global invocation ID inside a `@gpu(compute)` shader.
-@core("Gpu.globalId()") @contextual("Gpu", "globalId") @effect(gpuComputeOnly)
+@irreducible("Gpu.globalId()") @contextual("Gpu", "globalId") @effect(gpuComputeOnly)
 Vec3<u32> gpuGlobalId();
 
 /// Local thread ID within a workgroup inside a `@gpu(compute)` shader.
-@core("Gpu.localId()") @contextual("Gpu", "localId") @effect(gpuComputeOnly)
+@irreducible("Gpu.localId()") @contextual("Gpu", "localId") @effect(gpuComputeOnly)
 Vec3<u32> gpuLocalId();
 
 /// Workgroup ID inside a `@gpu(compute)` shader.
-@core("Gpu.workgroupId()") @contextual("Gpu", "workgroupId") @effect(gpuComputeOnly)
+@irreducible("Gpu.workgroupId()") @contextual("Gpu", "workgroupId") @effect(gpuComputeOnly)
 Vec3<u32> gpuWorkgroupId();
 
 /// Vertex index inside a `@gpu(vertex)` shader.
-@core("Gpu.vertexIndex()") @contextual("Gpu", "vertexIndex") @effect(gpuVertexOnly)
+@irreducible("Gpu.vertexIndex()") @contextual("Gpu", "vertexIndex") @effect(gpuVertexOnly)
 u32 gpuVertexIndex();
 
 /// Instance index inside a `@gpu(vertex)` shader.
-@core("Gpu.instanceIndex()") @contextual("Gpu", "instanceIndex") @effect(gpuVertexOnly)
+@irreducible("Gpu.instanceIndex()") @contextual("Gpu", "instanceIndex") @effect(gpuVertexOnly)
 u32 gpuInstanceIndex();
 
 /// Fragment screen-space position inside a `@gpu(pixel)` shader.
-@core("Gpu.pixelPosition()") @contextual("Gpu", "pixelPosition") @effect(gpuPixelOnly)
+@irreducible("Gpu.pixelPosition()") @contextual("Gpu", "pixelPosition") @effect(gpuPixelOnly)
 Vec4<f32> gpuPixelPosition();
 
 /// Workgroup execution and memory barrier inside a `@gpu(compute)` shader.
-@core("workgroupBarrier()") @contextual("workgroupBarrier") @effect(gpuComputeOnly)
+@irreducible("workgroupBarrier()") @contextual("workgroupBarrier") @effect(gpuComputeOnly)
 void workgroupBarrier();
 
 /// Discards the current pixel inside a `@gpu(pixel)` shader.
-@core("discardPixel()") @contextual("discardPixel") @effect(gpuPixelOnly)
+@irreducible("discardPixel()") @contextual("discardPixel") @effect(gpuPixelOnly)
 void discardPixel();

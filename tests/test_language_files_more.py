@@ -42,23 +42,23 @@ class LanguageFilesMore(Case):
 
     def test_overload_and_setter_can_declare_a_new_class_operator_in_btrd(self):
         added = (
-            '\n@core("operator <>") @overload("a <> b", category = ISwappable)\n'
+            '\n@irreducible("operator <>") @overload("a <> b", category = ISwappable)\n'
             'Function<R> operatorSwap<R>();\n'
-            '\n@core("operator #") @overload("object # key")\n'
+            '\n@irreducible("operator #") @overload("object # key")\n'
             'Function<R> operatorAt<R>();\n'
-            '\n@core("operator #=") @overload("atSet")\n'
+            '\n@irreducible("operator #=") @overload("atSet")\n'
             'Function<void> operatorAtSet();\n'
-            '\n@shorthand("a <> b", precedence = 12)\n'
-            '@error("no \'<>\' takes these types")\n'
+            '\n@reducible("a <> b", precedence = 12)\n'
+            '@compileError("no \'<>\' takes these types")\n'
             'T swapFallback<T : number>(T a, T b);\n'
-            '\n@core("object # key", precedence = 15) @assignable\n'
+            '\n@irreducible("object # key", precedence = 15) @lvalue\n'
             'R atGet<O : object, K, R>(O object, K key, @overload Function<R> op);\n'
-            '\n@setter(atGet)\n'
+            '\n@assignTarget(atGet)\n'
             'void atSet<O : object, K, V>(O object, K key, V value, @overload Function<void> op);\n'
         )
         target = (
-            '\n@emit("{op}({object}, {key})")\ncore atGet;\n'
-            '\n@emit("{op}({object}, {key}, {value})")\ncore atSet;\n'
+            '\n@emit("{op}({object}, {key})")\nirreducible atGet;\n'
+            '\n@emit("{op}({object}, {key}, {value})")\nirreducible atSet;\n'
         )
         before = (
             "class Cell {\n"
@@ -85,35 +85,35 @@ class LanguageFilesMore(Case):
 
     def test_overload_and_setter_misuses_are_reported(self):
         for expected, added in (
-                (f"language/btrc.btrd:{ADDED}: 'bad': a feature returning `Function` is a @core @overload feature with no "
+                (f"language/btrc.btrd:{ADDED}: 'bad': a feature returning `Function` is an @irreducible @overload feature with no "
                  "parameters",
-                 '\n@core("operator ^^")\nFunction<R> bad<R>();\n'),
+                 '\n@irreducible("operator ^^")\nFunction<R> bad<R>();\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @overload on a `Function` feature names one or more pattern strings",
-                 '\n@core("operator ^^") @overload\nFunction<R> bad<R>();\n'),
+                 '\n@irreducible("operator ^^") @overload\nFunction<R> bad<R>();\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @overload on a feature goes on a `Function` feature with pattern strings, "
-                 "or on a @shorthand expression with no values",
-                 '\n@core("bad a") @overload("a + b")\ni64 bad(i64 a);\n'),
+                 "or on a @reducible expression with no values",
+                 '\n@irreducible("bad a") @overload("a + b")\ni64 bad(i64 a);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @overload on a feature goes on a `Function` feature with pattern strings, "
-                 "or on a @shorthand expression with no values",
-                 '\n@shorthand("bad a") @overload("a + b")\ni64 bad(i64 a) {\n\ta\n}\n'),
-                (f"language/btrc.btrd:{ADDED}: 'bad': @overload names unknown pattern or @setter 'nope'",
-                 '\n@core("operator ^^") @overload("nope")\nFunction<R> bad<R>();\n'),
-                (f"language/btrc.btrd:{ADDED}: 'bad': @setter names an @assignable @core feature",
-                 '\n@setter(add)\nvoid bad<T>(T a, T b);\n'),
-                ("language/operators.btrd:52: 'indexSet': 'indexGet' already has a @setter",
-                 '\n@setter(indexGet)\nvoid bad<T>(T a, T b);\n'),
-                (f"language/btrc.btrd:{ADDED}: 'bad': a @setter feature is an expression",
-                 '\n@setter(indexGet)\nStatement bad<T>(T a, T b);\n')):
+                 "or on a @reducible expression with no values",
+                 '\n@reducible("bad a") @overload("a + b")\ni64 bad(i64 a) {\n\ta\n}\n'),
+                (f"language/btrc.btrd:{ADDED}: 'bad': @overload names unknown pattern or @assignTarget 'nope'",
+                 '\n@irreducible("operator ^^") @overload("nope")\nFunction<R> bad<R>();\n'),
+                (f"language/btrc.btrd:{ADDED}: 'bad': @assignTarget names an @lvalue @irreducible",
+                 '\n@assignTarget(add)\nvoid bad<T>(T a, T b);\n'),
+                ("language/operators.btrd:52: 'indexSet': 'indexGet' already has an @assignTarget",
+                 '\n@assignTarget(indexGet)\nvoid bad<T>(T a, T b);\n'),
+                (f"language/btrc.btrd:{ADDED}: 'bad': an @assignTarget feature is an expression",
+                 '\n@assignTarget(indexGet)\nStatement bad<T>(T a, T b);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
 
     def test_contextual_and_accessor_can_declare_multi_member_shorthands_in_btrd(self):
         added = (
-            '\n@shorthand("type name reads value;") @contextual("reads")\n'
+            '\n@reducible("type name reads value;") @contextual("reads")\n'
             'Member readProp<T>(Type<T> type, Name name, T value) {\n'
             '\t@get type name() { return value; }\n'
             '}\n'
-            '\n@shorthand("cell type name = init;") @contextual("cell")\n'
+            '\n@reducible("cell type name = init;") @contextual("cell")\n'
             'Member cellProp<T>(Type<T> type, Name name, T init) {\n'
             '\tprivate type store = init;\n'
             '\t@get type name() { return self.store; }\n'
@@ -141,13 +141,13 @@ class LanguageFilesMore(Case):
     def test_contextual_and_accessor_misuses_are_reported(self):
         for expected, added in (
                 (f"language/btrc.btrd:{ADDED}: 'bad': @contextual names identifier literals from the feature's pattern",
-                 '\n@core("bad x") @contextual("missing")\ni64 bad(i64 x);\n'),
+                 '\n@irreducible("bad x") @contextual("missing")\ni64 bad(i64 x);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @contextual names identifier literals from the feature's pattern",
-                 '\n@core("bad + x") @contextual("+")\ni64 bad(i64 x);\n'),
+                 '\n@irreducible("bad + x") @contextual("+")\ni64 bad(i64 x);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @accessor goes on a wrapper feature or a feature accessing a `Function`",
-                 '\n@core("bad x") @accessor(get)\ni64 bad(i64 x);\n'),
+                 '\n@irreducible("bad x") @accessor(get)\ni64 bad(i64 x);\n'),
                 (f"language/btrc.btrd:{ADDED}: @accessor has no word `other`",
-                 '\n@core("bad member") @accessor(other)\nMember bad(Member member);\n')):
+                 '\n@irreducible("bad member") @accessor(other)\nMember bad(Member member);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
 
@@ -156,38 +156,38 @@ class LanguageFilesMore(Case):
         folder = workspace.own_language()
         btrc_path, c_path = folder / "language" / "btrc.btrd", folder / "targets" / "c.btrd"
         # Replace `@namedArgument` with leading-literal `.name = value`, add custom `@defaultValue` whose value
-        # parameter isn't named `value`, use `{T}` in `@generated(defaultArgument)`, add a shorthand calling with
+        # parameter isn't named `value`, use `{T}` in `@synthesized(defaultArgument)`, add a shorthand calling with
         # named args, add a custom `@inline` wrapper `fast`, and add `operator ..` (containing dots).
         btrc_text = btrc_path.read_text().replace(
-            '@core("name = value") @namedArgument', '@core(".name = value") @namedArgument')
+            '@irreducible("name = value") @namedArgument', '@irreducible(".name = value") @namedArgument')
         btrc_text += (
-            '\n@core("type name := expr") @defaultValue\n'
+            '\n@irreducible("type name := expr") @defaultValue\n'
             'Parameter colonDefault<T>(Type<T> type, @declares Variable<T> name, @retains T expr,\n'
             '\t@defaultValue Function<void> owner, @defaultValue Number index);\n'
-            '\n@core("fast declaration") @inline\n'
+            '\n@irreducible("fast declaration") @inline\n'
             'Declaration fastDecl(Declaration declaration);\n'
-            '\n@shorthand("callWith(v)")\n'
+            '\n@reducible("callWith(v)")\n'
             'i64 callWith(i64 v) {\n\tcompute(.b = v)\n}\n'
-            '\n@core("operator ..") @overload("a .. b")\n'
+            '\n@irreducible("operator ..") @overload("a .. b")\n'
             'Function<R> operatorRange<R>();\n'
-            '\n@shorthand("a .. b", precedence = 10)\n'
-            '@error("no \'..\' takes these types")\n'
+            '\n@reducible("a .. b", precedence = 10)\n'
+            '@compileError("no \'..\' takes these types")\n'
             'T rangeFallback<T : number>(T a, T b);\n'
         )
         btrc_path.write_text(btrc_text)
         c_text = c_path.read_text().replace(
-            '@emit("{owner}__default__{index}()")\ncore omittedArgument;',
-            '@emit("(({T}){owner}__default__{index}())")\ncore omittedArgument;')
+            '@emit("{owner}__default__{index}()")\nirreducible omittedArgument;',
+            '@emit("(({T}){owner}__default__{index}())")\nirreducible omittedArgument;')
         c_text += (
             '\n@emit("{type} {name}", name = "{name}", type = "{type}",\n'
             '\tdefaults = "{type} {owner}__default__{index}(void) {{\\n\\treturn {expr};\\n}}",\n'
             '\tcleanup = "{type} {owner}__default__{index}(void) {{\\n\\t{before:\\n}\\n\\t{type} value__default = '
             '{expr};\\n\\t{cleanup:\\n}\\n\\treturn value__default;\\n}}",\n'
             '\tdefaultDeclarations = "{type} {owner}__default__{index}(void);")\n'
-            'core colonDefault;\n'
+            'irreducible colonDefault;\n'
             '\n@emit("{declaration.defaults}", declarations = "{declaration.inlineDeclarations}",\n'
             '\thelpers = "{declaration.inlineHelpers}")\n'
-            'core fastDecl;\n'
+            'irreducible fastDecl;\n'
         )
         c_path.write_text(c_text)
         workspace.write(
@@ -220,41 +220,41 @@ class LanguageFilesMore(Case):
 
     def test_default_value_named_argument_and_default_argument_misuses_are_reported(self):
         for expected, added in (
-                (f"language/btrc.btrd:{ADDED}: 'bad': a feature returning `Arguments` is a @core @namedArgument feature",
-                 '\n@core("name : value")\nArguments bad<T>(Name name, T value);\n'),
+                (f"language/btrc.btrd:{ADDED}: 'bad': a feature returning `Arguments` is an @irreducible @namedArgument feature",
+                 '\n@irreducible("name : value")\nArguments bad<T>(Name name, T value);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': a @namedArgument feature is `Arguments name<T>(Name name, T value)`",
-                 '\n@core("value") @namedArgument\nArguments bad<T>(T value);\n'),
+                 '\n@irreducible("value") @namedArgument\nArguments bad<T>(T value);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': a language has one @namedArgument feature",
-                 '\n@core("name : value") @namedArgument\nArguments bad<T>(Name name, T value);\n'),
-                (f"language/btrc.btrd:{ADDED}: 'bad': a @generated(defaultArgument) feature is `T name<T>(Function<T> owner, Number index)`",
-                 '\n@generated(defaultArgument)\ni64 bad(i64 x);\n'),
-                (f"language/btrc.btrd:{ADDED}: 'bad': a language has one @generated(defaultArgument) feature",
-                 '\n@generated(defaultArgument)\nT bad<T>(Function<T> owner, Number index);\n'),
+                 '\n@irreducible("name : value") @namedArgument\nArguments bad<T>(Name name, T value);\n'),
+                (f"language/btrc.btrd:{ADDED}: 'bad': a @synthesized(defaultArgument) feature is `T name<T>(Function<T> owner, Number index)`",
+                 '\n@synthesized(defaultArgument)\ni64 bad(i64 x);\n'),
+                (f"language/btrc.btrd:{ADDED}: 'bad': a language has one @synthesized(defaultArgument) feature",
+                 '\n@synthesized(defaultArgument)\nT bad<T>(Function<T> owner, Number index);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @defaultValue goes on a feature that declares a `Variable` with a value",
-                 '\n@core("bad x") @defaultValue\ni64 bad(i64 x);\n'),
+                 '\n@irreducible("bad x") @defaultValue\ni64 bad(i64 x);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @defaultValue on a parameter goes on a @defaultValue feature",
-                 '\n@core("bad")\ni64 bad(@defaultValue Number n);\n'),
+                 '\n@irreducible("bad")\ni64 bad(@defaultValue Number n);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @inline goes on a feature that wraps a declaration",
-                 '\n@core("bad x") @inline\ni64 bad(i64 x);\n'),
-                (f"language/btrc.btrd:{ADDED}: 'bad': @generated takes a word",
-                 '\n@generated("temporary")\nT bad<T, V>(Variable<V> name, V value, T result);\n'),
+                 '\n@irreducible("bad x") @inline\ni64 bad(i64 x);\n'),
+                (f"language/btrc.btrd:{ADDED}: 'bad': @synthesized takes a word",
+                 '\n@synthesized("temporary")\nT bad<T, V>(Variable<V> name, V value, T result);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @accessor takes a word",
-                 '\n@core("bad member") @accessor("get")\nMember bad(Member member);\n'),
+                 '\n@irreducible("bad member") @accessor("get")\nMember bad(Member member);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @logic takes a word",
-                 '\n@core("bad a") @logic("negation")\nbool bad(bool a);\n'),
-                (f"language/btrc.btrd:{ADDED}: 'bad': @implicit takes a word",
-                 '\n@implicit("lossless")\ni64 bad(i32 x);\n'),
+                 '\n@irreducible("bad a") @logic("negation")\nbool bad(bool a);\n'),
+                (f"language/btrc.btrd:{ADDED}: 'bad': @coercion takes a word",
+                 '\n@coercion("lossless")\ni64 bad(i32 x);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @referenceCounted goes on a feature that declares a type",
-                 '\n@core("bad x") @referenceCounted\ni64 bad(i64 x);\n'),
+                 '\n@irreducible("bad x") @referenceCounted\ni64 bad(i64 x);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'bad': @referenceCounted on a feature names its code parameters",
-                 '\n@core("bad name") @referenceCounted(name)\nDeclaration bad<T>(@declares TypeName<T> name);\n'),
+                 '\n@irreducible("bad name") @referenceCounted(name)\nDeclaration bad<T>(@declares TypeName<T> name);\n'),
                 (f"language/btrc.btrd:{ADDED}: 'loopProp' is recursive: its body expands to 'loopProp'",
-                 '\n@shorthand("loop type name;") @contextual("loop")\n'
+                 '\n@reducible("loop type name;") @contextual("loop")\n'
                  'Member loopProp<T>(Type<T> type, Name name) {\n\tloop type name;\n}\n'),
                 (f"language/btrc.btrd:{ADDED + 4}: 'loopB' is recursive: its body expands to 'loopA'",
-                 '\n@shorthand("loopA type name;") @contextual("loopA")\n'
+                 '\n@reducible("loopA type name;") @contextual("loopA")\n'
                  'Member loopA<T>(Type<T> type, Name name) {\n\tloopB type name;\n}\n'
-                 '@shorthand("loopB type name;") @contextual("loopB")\n'
+                 '@reducible("loopB type name;") @contextual("loopB")\n'
                  'Member loopB<T>(Type<T> type, Name name) {\n\tloopA type name;\n}\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
@@ -263,7 +263,7 @@ class LanguageFilesMore(Case):
         # A structural shorthand whose literal backing field shares a name (`value`) with a setter parameter
         # must rename only the Field references, leaving the parameter and local variable intact.
         shorthand = (
-            '\n@shorthand("cell type name;") @contextual("cell")\n'
+            '\n@reducible("cell type name;") @contextual("cell")\n'
             'Member cellProp<T>(Type<T> type, Name name) {\n'
             '\tprivate type value;\n'
             '\t@get type name() { return self.value; }\n'
@@ -287,21 +287,21 @@ class LanguageFilesMore(Case):
         lang_dir = workspace.root / "tiny_lang"
         lang_dir.mkdir()
         (lang_dir / "tiny.btrd").write_text(
-            '@files(Decl)\nlanguage tiny;\nkind Decl;\nkind Param;\nkind Stmt;\n'
+            '@root(Decl)\nlanguage tiny;\nnode Decl;\nnode Param;\nnode Stmt;\n'
             '@is(value, number, integer, signed) @range(-2147483648, 2147483647)\ntype num;\n'
             '@void\ntype unit;\n'
-            '@core("name")\nType<T> typeName<T>(TypeName<T> name);\n'
-            '@core("type name")\nParam param<T>(Type<T> type, @declares Variable<T> name);\n'
-            '@core("fn name(params, ...) -> result { body ... }")\n'
+            '@irreducible("name")\nType<T> typeName<T>(TypeName<T> name);\n'
+            '@irreducible("type name")\nParam param<T>(Type<T> type, @declares Variable<T> name);\n'
+            '@irreducible("fn name(params, ...) -> result { body ... }")\n'
             'Decl func<R>(@declares Function<R> name, Param params, Type<R> result, @body Stmt body);\n'
-            '@core("return value;") @ends\nStmt ret<R>(@result R value);\n'
-            '@core("digits")\nT numLit<T : number>(Number<T> digits);\n'
-            '@core("name") @assignable\nT readVar<T>(Variable<T> name);\n'
-            '@core("(a)")\nT group<T>(T a);\n'
-            '@core("a + b", precedence = 12)\nT add<T : number>(T a, T b);\n'
-            '@core("a * b", precedence = 13)\nT mul<T : number>(T a, T b);\n'
-            '@shorthand("twice a", precedence = 14)\nT twice<T : number>(T a) {\n\ta + a\n}\n'
-            '@generated(temporary)\nT hold<T, V>(Variable<V> name, V value, T result);\n'
+            '@irreducible("return value;") @terminates\nStmt ret<R>(@result R value);\n'
+            '@irreducible("digits")\nT numLit<T : number>(Number<T> digits);\n'
+            '@irreducible("name") @lvalue\nT readVar<T>(Variable<T> name);\n'
+            '@irreducible("(a)")\nT group<T>(T a);\n'
+            '@irreducible("a + b", precedence = 12)\nT add<T : number>(T a, T b);\n'
+            '@irreducible("a * b", precedence = 13)\nT mul<T : number>(T a, T b);\n'
+            '@reducible("twice a", precedence = 14)\nT twice<T : number>(T a) {\n\ta + a\n}\n'
+            '@synthesized(temporary)\nT hold<T, V>(Variable<V> name, V value, T result);\n'
         )
         (lang_dir / "ir.btrd").write_text(
             '@reserved("fn", "let")\n@separator("_")\n@probe("")\n'
@@ -312,16 +312,16 @@ class LanguageFilesMore(Case):
             'target ir;\n'
             '@emit("int32")\ntype num;\n'
             '@emit("unit")\ntype unit;\n'
-            '@emit("{name}: {type}")\ncore param;\n'
+            '@emit("{name}: {type}")\nirreducible param;\n'
             '@emit("fn {name}({params:, }) -> {result} {{\\n\\t{body:\\n}\\n}}",\n'
-            '\tprotos = "declare {name}({params:, }) -> {result}")\ncore func;\n'
-            '@emit("ret {value}")\ncore ret;\n'
-            '@emit("{digits}")\ncore numLit;\n'
-            '@emit("{name}")\ncore readVar;\n'
-            '@emit("{a}")\ncore group;\n'
-            '@emit("{a} + {b}")\ncore add;\n'
-            '@emit("{a} * {b}")\ncore mul;\n'
-            '@emit("(let {name} = {value}; {result})")\ncore hold;\n'
+            '\tprotos = "declare {name}({params:, }) -> {result}")\nirreducible func;\n'
+            '@emit("ret {value}")\nirreducible ret;\n'
+            '@emit("{digits}")\nirreducible numLit;\n'
+            '@emit("{name}")\nirreducible readVar;\n'
+            '@emit("{a}")\nirreducible group;\n'
+            '@emit("{a} + {b}")\nirreducible add;\n'
+            '@emit("{a} * {b}")\nirreducible mul;\n'
+            '@emit("(let {name} = {value}; {result})")\nirreducible hold;\n'
         )
         source = "fn scale(num x, num y) -> num {\n\treturn (twice (x + 1) + y) * 3;\n}\n"
         base = {"language": str(lang_dir), "identity": "tiny-ir"}
@@ -346,15 +346,15 @@ class LanguageFilesMore(Case):
         self.assertNotIn("__", text)
         # Companion target file under `<target>/*.btrd` merges templates cleanly and rejects features.
         (lang_dir / "ir").mkdir()
-        (lang_dir / "ir" / "extra.btrd").write_text('@emit("({a} * {b})")\ncore mul;\n')
-        (lang_dir / "ir.btrd").write_text((lang_dir / "ir.btrd").read_text().replace('@emit("{a} * {b}")\ncore mul;\n', ""))
+        (lang_dir / "ir" / "extra.btrd").write_text('@emit("({a} * {b})")\nirreducible mul;\n')
+        (lang_dir / "ir.btrd").write_text((lang_dir / "ir.btrd").read_text().replace('@emit("{a} * {b}")\nirreducible mul;\n', ""))
         base2 = {"language": str(lang_dir), "identity": "tiny-ir-split"}
         checked2 = json.loads(jobs.check({
             **base2, "module": "Demo.Math", "tree": decl["tree"], "own": own, "owner": None,
             "functions": {}, "types": {}, "type_names": {}, "variables": {}, "native": False}))
         self.assertEqual(checked2["diagnostics"], [])
         self.assertIn("((let a = x + 1; a + a) + y) * 3", checked2["definition"])
-        (lang_dir / "ir" / "extra.btrd").write_text('@core("oops")\nnum oops();\n')
+        (lang_dir / "ir" / "extra.btrd").write_text('@irreducible("oops")\nnum oops();\n')
         with self.assertRaises(Exception) as err:
             jobs.language({"language": str(lang_dir), "identity": "tiny-ir-bad"})
         self.assertIn("a target's file declares no features", str(err.exception))
@@ -366,34 +366,34 @@ class LanguageFilesMore(Case):
                 ("language/btrc.btrd:749: @flattens goes on a generic type with one type parameter",
                  "\n@flattens\ntype BadFlat<T...>;\n"),
                 ("language/btrc.btrd:749: 'badPack': variadic parameter 'items' must repeat in the pattern",
-                 '\n@core("pack items")\nvoid badPack<R...>(R items);\n'),
+                 '\n@irreducible("pack items")\nvoid badPack<R...>(R items);\n'),
                 ("language/btrc.btrd:749: 'badBinds': @binds names a type parameter or a `Function` parameter",
-                 '\n@core("badb x")\nStatement badBinds(@binds(Unknown) Binding x);\n'),
+                 '\n@irreducible("badb x")\nStatement badBinds(@binds(Unknown) Binding x);\n'),
                 ("language/btrc.btrd:749: 'badBindNum': @binds on a `Number` parameter takes no values",
-                 '\n@core("badn x")\nBinding badBindNum<T>(@declares Variable<T> x, @binds(T) Number index);\n'),
+                 '\n@irreducible("badn x")\nBinding badBindNum<T>(@declares Variable<T> x, @binds(T) Number index);\n'),
                 ("language/btrc.btrd:749: 'badUnder': @underlying goes once on a feature that declares a type",
-                 '\n@core("badu t")\nStatement badUnder<U : integer>(@underlying Type<U> t);\n'),
+                 '\n@irreducible("badu t")\nStatement badUnder<U : integer>(@underlying Type<U> t);\n'),
                 ("language/btrc.btrd:749: 'badVarCat': @variant(category = ...) goes on a feature that declares a type",
-                 '\n@core("badvc")\nStatement badVarCat(@variant(category = spare) Number n);\n'),
-                ("language/btrc.btrd:749: 'badEndAll': @ends(all = ...) names a repeating code parameter",
-                 '\n@core("bade x") @ends(all = x)\nStatement badEndAll(i64 x);\n'),
+                 '\n@irreducible("badvc")\nStatement badVarCat(@variant(category = spare) Number n);\n'),
+                ("language/btrc.btrd:749: 'badEndAll': @terminates(all = ...) names a repeating code parameter",
+                 '\n@irreducible("bade x") @terminates(all = x)\nStatement badEndAll(i64 x);\n'),
                 ("language/btrc.btrd:749: 'badExh': @exhaustive requires a @matches value and a repeating @matches code "
                  "parameter",
-                 '\n@core("badx x") @exhaustive\nStatement badExh(i64 x);\n'),
-                ("language/btrc.btrd:749: 'badUnreach': a @generated(unreachable) feature is `Kind name()`",
-                 '\n@generated(unreachable)\nStatement badUnreach(i64 x);\n'),
-                ("language/btrc.btrd:749: 'badLeave': @leaves takes a word",
-                 '\n@core("badl;") @leaves("loop")\nStatement badLeave();\n'),
+                 '\n@irreducible("badx x") @exhaustive\nStatement badExh(i64 x);\n'),
+                ("language/btrc.btrd:749: 'badUnreach': a @synthesized(unreachable) feature is `Node name()`",
+                 '\n@synthesized(unreachable)\nStatement badUnreach(i64 x);\n'),
+                ("language/btrc.btrd:749: 'badLeave': @exits takes a word",
+                 '\n@irreducible("badl;") @exits("loop")\nStatement badLeave();\n'),
                 ("language/btrc.btrd:749: 'badVarFeat': @variant on a feature takes no named values",
-                 '\n@core("badvf") @variant(category = spare)\nEnumVariant badVarFeat();\n'),
+                 '\n@irreducible("badvf") @variant(category = spare)\nEnumVariant badVarFeat();\n'),
                 ("language/btrc.btrd:749: 'badMatch': @matches value and code parameters require @exhaustive",
-                 '\n@core("badm x { arms ... }")\nStatement badMatch<T>(@matches T x, @matches Case arms);\n'),
+                 '\n@irreducible("badm x { arms ... }")\nStatement badMatch<T>(@matches T x, @matches Case arms);\n'),
                 ("language/btrc.btrd:749: 'badVarBind': variadic parameter 'b' must repeat in the pattern",
-                 '\n@core("badvb b")\nStatement badVarBind<R...>(@binds(R) Binding b);\n'),
+                 '\n@irreducible("badvb b")\nStatement badVarBind<R...>(@binds(R) Binding b);\n'),
                 ("language/btrc.btrd:749: 'badVarNum': @variant on a `Number` parameter needs a type, @variant, or @memberOf",
-                 '\n@core("badvn;")\nStatement badVarNum(@variant Number n);\n'),
-                ("language/btrc.btrd:749: 'badEndBoth': @ends(all = ...) names a repeating code parameter",
-                 '\n@core("badeb { a ... } { b ... }") @ends(a, all = b)\nStatement badEndBoth(Statement a, Statement b);\n')):
+                 '\n@irreducible("badvn;")\nStatement badVarNum(@variant Number n);\n'),
+                ("language/btrc.btrd:749: 'badEndBoth': @terminates(all = ...) names a repeating code parameter",
+                 '\n@irreducible("badeb { a ... } { b ... }") @terminates(a, all = b)\nStatement badEndBoth(Statement a, Statement b);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
         c_line = len((ROOT / "spec" / "targets" / "c.btrd").read_text().splitlines()) + 2
@@ -406,55 +406,55 @@ class LanguageFilesMore(Case):
     def test_effect_handler_contract_and_subtype_misuse_is_refused(self):
         for expected, added in (
                 ("language/btrc.btrd:749: 'badEff': @effect takes a word",
-                 '\n@core("badeff;") @effect("io")\nStatement badEff();\n'),
+                 '\n@irreducible("badeff;") @effect("io")\nStatement badEff();\n'),
                 ("language/btrc.btrd:749: 'badForb': @forbids takes a word",
-                 '\n@core("badforb;") @forbids("io")\nStatement badForb();\n'),
+                 '\n@irreducible("badforb;") @forbids("io")\nStatement badForb();\n'),
                 ("language/btrc.btrd:749: 'badRet': @retains on a feature goes on an expression",
-                 '\n@core("badret;") @retains\nStatement badRet();\n'),
+                 '\n@irreducible("badret;") @retains\nStatement badRet();\n'),
                 ("language/btrc.btrd:749: 'badSub': @subtype names a declared type",
-                 '\n@core("badsub t;")\nStatement badSub<T>(@subtype(NoSuchType) Type<T> t);\n'),
+                 '\n@irreducible("badsub t;")\nStatement badSub<T>(@subtype(NoSuchType) Type<T> t);\n'),
                 ("language/btrc.btrd:749: 'badHandle': @handles names an effect and distinct `guarded`, `handlers`, `cleanup`",
-                 '\n@core("badh a b") @handles(throws, guarded = a, handlers = a, cleanup = b)\n'
+                 '\n@irreducible("badh a b") @handles(throws, guarded = a, handlers = a, cleanup = b)\n'
                  'Statement badHandle(Block a, Block b);\n'),
                 ("language/btrc.btrd:749: 'badHandle2': @handles `guarded`, `handlers`, `cleanup` are code parameters "
                  "(with `handlers` and `cleanup` repeating)",
-                 '\n@core("badh2 a b c") @handles(throws, guarded = a, handlers = b, cleanup = c)\n'
+                 '\n@irreducible("badh2 a b c") @handles(throws, guarded = a, handlers = b, cleanup = c)\n'
                  'Statement badHandle2(Block a, Block b, Block c);\n'),
                 ("language/btrc.btrd:749: 'badCon': @contract(precondition) wraps code with one condition",
-                 '\n@core("badc x") @contract(precondition)\nStatement badCon(bool x);\n'),
+                 '\n@irreducible("badc x") @contract(precondition)\nStatement badCon(bool x);\n'),
                 ("language/btrc.btrd:749: 'badPost': @contract(postcondition) wraps code with one condition and one @result Variable",
-                 '\n@core("badp x d") @contract(postcondition)\nDeclaration badPost(bool x, Declaration d);\n'),
+                 '\n@irreducible("badp x d") @contract(postcondition)\nDeclaration badPost(bool x, Declaration d);\n'),
                 ("language/btrc.btrd:749: 'badRes': @result on a `Variable` goes on a @contract(postcondition) feature",
-                 '\n@core("badr;")\nStatement badRes<R>(@result Variable<R> x);\n'),
+                 '\n@irreducible("badr;")\nStatement badRes<R>(@result Variable<R> x);\n'),
                 ("language/btrc.btrd:749: 'badHandWord': @handles names an effect and distinct `guarded`, `handlers`, `cleanup`",
-                 '\n@core("badhw a b ... c ...") @handles("throws", guarded = a, handlers = b, cleanup = c)\n'
+                 '\n@irreducible("badhw a b ... c ...") @handles("throws", guarded = a, handlers = b, cleanup = c)\n'
                  'Statement badHandWord(Block a, Block b, Block c);\n'),
                 ("language/errors.btrd:67: 'tryStatement': a language has one @handles feature",
-                 '\n@core("duph a b ... [[end c]]") @handles(throws, guarded = a, handlers = b, cleanup = c)\n'
+                 '\n@irreducible("duph a b ... [[end c]]") @handles(throws, guarded = a, handlers = b, cleanup = c)\n'
                  'Statement dupHand(Block a, Catch b, Block c);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
         # Custom effect, contract (pre + post with custom @result name), custom loop param hoisting, and @subtype.
         custom = (
-            '\n@core("fails;") @effect(customFail)\nStatement doCustomFail();\n'
-            '\n@core("@pure") @forbids(customFail)\nEffect pureEffect();\n'
-            '\n@core("check (cond) d") @contract(precondition)\nDeclaration checkDecl(bool cond, Declaration d);\n'
-            '\n@core("after (cond) d") @contract(postcondition)\n'
+            '\n@irreducible("fails;") @effect(customFail)\nStatement doCustomFail();\n'
+            '\n@irreducible("@pure") @forbids(customFail)\nEffect pureEffect();\n'
+            '\n@irreducible("check (cond) d") @contract(precondition)\nDeclaration checkDecl(bool cond, Declaration d);\n'
+            '\n@irreducible("after (cond) d") @contract(postcondition)\n'
             'Declaration afterDecl<R>(bool cond, @result Variable<R> ans, Declaration d);\n'
-            '\n@core("repeat (guard) body")\nStatement customLoop(bool guard, @loop Block body);\n'
-            '\n@core("must type;")\nStatement mustSub<T : object>(@subtype(Error) Type<T> type);\n'
+            '\n@irreducible("repeat (guard) body")\nStatement customLoop(bool guard, @loop Block body);\n'
+            '\n@irreducible("must type;")\nStatement mustSub<T : object>(@subtype(Error) Type<T> type);\n'
         )
         custom_c = (
-            '\n@emit("(void)0;")\ncore doCustomFail;\n'
-            '\n@emit("")\ncore pureEffect;\n'
-            '\n@emit("{d}", check = "if (!({cond})) {{\\n\\t{helper.contract}(\\"custom check\\");\\n}}")\ncore checkDecl;\n'
+            '\n@emit("(void)0;")\nirreducible doCustomFail;\n'
+            '\n@emit("")\nirreducible pureEffect;\n'
+            '\n@emit("{d}", check = "if (!({cond})) {{\\n\\t{helper.contract}(\\"custom check\\");\\n}}")\nirreducible checkDecl;\n'
             '\n@emit("{d}", check = "if (!({cond})) {{\\n\\t{helper.contract}(\\"custom post\\");\\n}}",'
             ' returnRef = "ans__ret", returnPost = "{{\\n\\t{ret} ans__ret = {value};\\n\\t{check:\\n}\\n\\t{cleanup:\\n}\\n\\treturn ans__ret;\\n}}",'
-            ' returnPostVoid = "{check:\\n}\\n{cleanup:\\n}\\nreturn;")\ncore afterDecl;\n'
+            ' returnPostVoid = "{check:\\n}\\n{cleanup:\\n}\\nreturn;")\nirreducible afterDecl;\n'
             '\n@emit("while ({guard}) {body}",'
             ' hoisted = "for (;;) {{\\n\\t{guard.before:\\n}\\n\\tbool g__{n} = {guard};\\n\\t{guard.after:\\n}\\n\\tif (!g__{n}) break;\\n\\t{body}\\n}}")\n'
-            '@include("stdbool.h")\ncore customLoop;\n'
-            '\n@emit("(void)0;")\ncore mustSub;\n'
+            '@include("stdbool.h")\nirreducible customLoop;\n'
+            '\n@emit("(void)0;")\nirreducible mustSub;\n'
         )
         self.prints(["7", "3"], "Console.print(ok(7));", "i64 n = 0; repeat (step(n) < 3) { n++; } Console.print(n);",
                     "must ArithmeticError;",
@@ -472,18 +472,18 @@ class LanguageFilesMore(Case):
         self.addCleanup(tmp.cleanup)
         mini_dir = Path(tmp.name)
         (mini_dir / "mini.btrd").write_text(
-            '@files(Decl)\nlanguage mini;\nkind Decl;\nkind Stmt;\nkind Param;\n'
+            '@root(Decl)\nlanguage mini;\nnode Decl;\nnode Stmt;\nnode Param;\n'
             '@is(num) @range(-2147483648, 2147483647) type i32;\n'
-            '@core("fn name(params, ...) -> res { body ... }")\n'
+            '@irreducible("fn name(params, ...) -> res { body ... }")\n'
             'Decl fn<R>(@declares Function<R> name, Param params, Type<R> res, @body Stmt body);\n'
-            '@core("type name")\nParam param<T>(Type<T> type, @declares Variable<T> name);\n'
-            '@core("post (cond) d") @contract(postcondition)\n'
+            '@irreducible("type name")\nParam param<T>(Type<T> type, @declares Variable<T> name);\n'
+            '@irreducible("post (cond) d") @contract(postcondition)\n'
             'Decl postDecl<R>(bool cond, @result Variable<R> out, Decl d);\n'
-            '@core("return value;") @ends\nStmt ret<R>(@result R value);\n'
-            '@core("name")\nType<T> tn<T>(TypeName<T> name);\n'
-            '@core("name")\n@assignable T rd<T>(Variable<T> name);\n'
-            '@core("a > b", precedence = 6)\nbool gt(i32 a, i32 b);\n'
-            '@core("n")\nT lit<T : num>(Number<T> n);\n'
+            '@irreducible("return value;") @terminates\nStmt ret<R>(@result R value);\n'
+            '@irreducible("name")\nType<T> tn<T>(TypeName<T> name);\n'
+            '@irreducible("name")\n@lvalue T rd<T>(Variable<T> name);\n'
+            '@irreducible("a > b", precedence = 6)\nbool gt(i32 a, i32 b);\n'
+            '@irreducible("n")\nT lit<T : num>(Number<T> n);\n'
             '@is(bool) type bool;\n'
         )
         (mini_dir / "c.btrd").write_text(
@@ -492,13 +492,13 @@ class LanguageFilesMore(Case):
             '@file("{includes:\\n}\\n{definitions:\\n}", extension = "c")\n@header("#include <{name}>")\n'
             '@escape("[ -~]", "\\\\{octal}")\ntarget c;\n'
             '@emit("int") type i32;\n@emit("int") type bool;\n'
-            '@emit("{type} {name}") core param;\n'
-            '@emit("{res} {name}({params:, }) {{\\n\\t{body:\\n}\\n}}") core fn;\n'
+            '@emit("{type} {name}") irreducible param;\n'
+            '@emit("{res} {name}({params:, }) {{\\n\\t{body:\\n}\\n}}") irreducible fn;\n'
             '@emit("{d}", check = "if (!({cond})) abort();", returnRef = "out_val",'
             ' returnPost = "{{\\n\\t{ret} out_val = {value};\\n\\t{check:\\n}\\n\\t{cleanup:\\n}\\n\\treturn out_val;\\n}}",'
-            ' returnPostVoid = "{check:\\n}\\nreturn;") @include("stdlib.h") core postDecl;\n'
-            '@emit("return {value};") core ret;\n@emit("{name}") core rd;\n'
-            '@emit("{a} > {b}") core gt;\n@emit("{n}") core lit;\n'
+            ' returnPostVoid = "{check:\\n}\\nreturn;") @include("stdlib.h") irreducible postDecl;\n'
+            '@emit("return {value};") irreducible ret;\n@emit("{name}") irreducible rd;\n'
+            '@emit("{a} > {b}") irreducible gt;\n@emit("{n}") irreducible lit;\n'
         )
         mbase = {"language": str(mini_dir), "identity": "mini-post"}
         mp = json.loads(jobs.parse({**mbase, "source": "post (out > 0)\nfn id(i32 x) -> i32 { return x; }\n"}))
@@ -518,13 +518,13 @@ class LanguageFilesMore(Case):
     def test_callable_mini_language_and_misuse_is_refused(self):
         for expected, added in (
                 ("language/btrc.btrd:749: 'badCallExpr': @callable(expression) doesn't match this feature's signature",
-                 '\n@core("badce x") @callable(expression)\nStatement badCallExpr(i64 x);\n'),
+                 '\n@irreducible("badce x") @callable(expression)\nStatement badCallExpr(i64 x);\n'),
                 ("language/btrc.btrd:749: 'badCallApply': @callable(apply) doesn't match this feature's signature",
-                 '\n@core("badca x") @callable(apply)\ni64 badCallApply(i64 x);\n'),
+                 '\n@irreducible("badca x") @callable(apply)\ni64 badCallApply(i64 x);\n'),
                 ("language/btrc.btrd:749: 'badCallRef': @callable(reference) doesn't match this feature's signature",
-                 '\n@core("badcr f") @callable(reference)\nClosure<R> badCallRef<R>(Function<R> f);\n'),
-                ("language/btrc.btrd:749: 'badCell': a @generated(cell) feature is `T name<T>(T value)`",
-                 '\n@generated(cell)\ni64 badCell(i64 a, i64 b);\n'),
+                 '\n@irreducible("badcr f") @callable(reference)\nClosure<R> badCallRef<R>(Function<R> f);\n'),
+                ("language/btrc.btrd:749: 'badCell': a @synthesized(cell) feature is `T name<T>(T value)`",
+                 '\n@synthesized(cell)\ni64 badCell(i64 a, i64 b);\n'),
                 ("language/btrc.btrd:749: @void on a type names one of its type parameters",
                  '\n@void(allow = Z)\ntype BadAllow<T>;\n')):
             with self.subTest(expected):
@@ -534,33 +534,33 @@ class LanguageFilesMore(Case):
         self.addCleanup(tmp.cleanup)
         mini_dir = Path(tmp.name)
         (mini_dir / "mini.btrd").write_text(
-            '@files(Decl)\nlanguage mini;\nkind Decl;\nkind Stmt;\nkind Block;\nkind Param;\n'
-            'kind FnParam;\nkind LamParam;\n'
+            '@root(Decl)\nlanguage mini;\nnode Decl;\nnode Stmt;\nnode Block;\nnode Param;\n'
+            'node FnParam;\nnode LamParam;\n'
             '@is(num) @range(-2147483648, 2147483647) type i32;\n'
             '@void type unit;\n'
             '@is(fn) @referenceCounted @void(allow = R) type BoxFn<R, P...>;\n'
-            '@core("name") Type<T> tn<T>(TypeName<T> name);\n'
-            '@core("type") FnParam fp<T>(Type<T> type);\n'
-            '@core("Func<res(params, ...)>") Type<BoxFn<R, P...>> fnType<R, P...>(Type<R> res, FnParam<P> params);\n'
-            '@core("type name") Param pDecl<T>(Type<T> type, @declares Variable<T> name);\n'
-            '@core("type name") LamParam lpTyped<T>(Type<T> type, @declares Variable<T> name);\n'
-            '@core("name") LamParam lpInf<T>(@declares Variable<T> name);\n'
-            '@core("fn name(params, ...) -> res body")\n'
+            '@irreducible("name") Type<T> tn<T>(TypeName<T> name);\n'
+            '@irreducible("type") FnParam fp<T>(Type<T> type);\n'
+            '@irreducible("Func<res(params, ...)>") Type<BoxFn<R, P...>> fnType<R, P...>(Type<R> res, FnParam<P> params);\n'
+            '@irreducible("type name") Param pDecl<T>(Type<T> type, @declares Variable<T> name);\n'
+            '@irreducible("type name") LamParam lpTyped<T>(Type<T> type, @declares Variable<T> name);\n'
+            '@irreducible("name") LamParam lpInf<T>(@declares Variable<T> name);\n'
+            '@irreducible("fn name(params, ...) -> res body")\n'
             'Decl defFn<R>(@declares Function<R> name, Param params, Type<R> res, @body Block body);\n'
-            '@core("{ body ... }") @scope @ends(body) Block blk(Stmt body);\n'
-            '@core("type name = value;") Stmt declVar<T>(Type<T> type, @declares Variable<T> name, @retains T value);\n'
-            '@core("value;") Stmt exprStmt<T>(T value);\n'
-            '@core("return value;") @ends Stmt retVal<R>(@result R value);\n'
-            '@core("name") @assignable T rd<T>(Variable<T> name);\n'
-            '@core("n") T lit<T : num>(Number<T> n);\n'
-            '@core("a + b", precedence = 12) T add<T : num>(T a, T b);\n'
-            '@core("fn(params, ...) -> body", precedence = 2) @callable(expression)\n'
+            '@irreducible("{ body ... }") @scope @terminates(body) Block blk(Stmt body);\n'
+            '@irreducible("type name = value;") Stmt declVar<T>(Type<T> type, @declares Variable<T> name, @retains T value);\n'
+            '@irreducible("value;") Stmt exprStmt<T>(T value);\n'
+            '@irreducible("return value;") @terminates Stmt retVal<R>(@result R value);\n'
+            '@irreducible("name") @lvalue T rd<T>(Variable<T> name);\n'
+            '@irreducible("n") T lit<T : num>(Number<T> n);\n'
+            '@irreducible("a + b", precedence = 12) T add<T : num>(T a, T b);\n'
+            '@irreducible("fn(params, ...) -> body", precedence = 2) @callable(expression)\n'
             'BoxFn<R, P...> arrLam<R, P...>(LamParam params, @body R body);\n'
-            '@core("fn(params, ...) body", precedence = 2) @callable(statements)\n'
+            '@irreducible("fn(params, ...) body", precedence = 2) @callable(statements)\n'
             'BoxFn<R, P...> blkLam<R, P...>(LamParam params, @body Block body);\n'
-            '@core("target(args, ...)", precedence = 15) @callable(apply)\n'
+            '@irreducible("target(args, ...)", precedence = 15) @callable(apply)\n'
             'R callFn<R, P...>(BoxFn<R, P...> target, P args);\n'
-            '@generated(cell) T cell<T>(T value);\n'
+            '@synthesized(cell) T cell<T>(T value);\n'
         )
         (mini_dir / "c.btrd").write_text(
             '@flags("-std=c11")\n@reserved("return")\n@separator("_")\n@probe("int main(void){return 0;}")\n'
@@ -568,13 +568,13 @@ class LanguageFilesMore(Case):
             '@file("{includes:\\n}\\n{types:\\n}\\n{layouts:\\n}\\n{helpers:\\n}\\n{definitions:\\n}", extension = "c")\n'
             '@header("#include <{name}>")\n@escape("[ -~]", "\\\\{octal}")\ntarget c;\n'
             '@emit("int") type i32;\n@emit("void") type unit;\n'
-            '@emit("{type} {name}") core pDecl;\n@emit("{type} {name}") core lpTyped;\n'
-            '@emit("{T} {name}") core lpInf;\n'
-            '@emit("{res} {name}({params:, }) {body}") core defFn;\n'
-            '@emit("{{\\n\\t{body:\\n}\\n}}") core blk;\n'
-            '@emit("{type} {name} = {value};") core declVar;\n'
-            '@emit("{value};") core exprStmt;\n@emit("return {value};") core retVal;\n'
-            '@emit("{name}") core rd;\n@emit("{n}") core lit;\n@emit("{a} + {b}") core add;\n'
+            '@emit("{type} {name}") irreducible pDecl;\n@emit("{type} {name}") irreducible lpTyped;\n'
+            '@emit("{T} {name}") irreducible lpInf;\n'
+            '@emit("{res} {name}({params:, }) {body}") irreducible defFn;\n'
+            '@emit("{{\\n\\t{body:\\n}\\n}}") irreducible blk;\n'
+            '@emit("{type} {name} = {value};") irreducible declVar;\n'
+            '@emit("{value};") irreducible exprStmt;\n@emit("return {value};") irreducible retVal;\n'
+            '@emit("{name}") irreducible rd;\n@emit("{n}") irreducible lit;\n@emit("{a} + {b}") irreducible add;\n'
             '@emit("struct btrc_obj {{ long ref; void (*drop)(void *); }};") helper obj;\n'
             '@emit("static void drop_obj(void *p) {{ struct btrc_obj *o = p; if (o && o->ref > 0 && --o->ref == 0) {{ if (o->drop) o->drop(o); free(o); }} }}") @include("stdlib.h") helper drop;\n'
             '@emit("{name} *", types = "typedef struct {name} {name};", '
@@ -584,16 +584,16 @@ class LanguageFilesMore(Case):
             'struct = "{name}", call = "{name}_call", empty = "NULL") '
             '@include("stddef.h") type BoxFn;\n'
             '@emit("{T} a_{n}") helper argParam<T>;\n@emit("a_{n}") helper argName<T>;\n'
-            '@emit("{BoxFn<R,P>.call}({target}{args+:, })") core callFn;\n'
-            '@emit("") core arrLam;\n'
+            '@emit("{BoxFn<R,P>.call}({target}{args+:, })") irreducible callFn;\n'
+            '@emit("") irreducible arrLam;\n'
             '@emit("({BoxFn<R,P>})&{env}", '
             'staticDef = "static {R} {env}inv(void *e{params+:, }) {{ (void)e; {body:\\n} }}\\nstatic const {BoxFn<R,P>.struct} {env} = {{ {{-1, NULL}}, {env}inv }};", '
             'heapPlainDef = "typedef struct {{ {BoxFn<R,P>.struct} b; {fields:\\n} }} {env}t;\\nstatic {R} {env}inv(void *raw{params+:, }) {{ {env}t *e = raw; {body:\\n} }}\\nstatic {BoxFn<R,P>} {env}new({envParams:, }) {{ {env}t *c = calloc(1, sizeof(*c)); c->b.o.ref = 1; c->b.f = {env}inv; {inits:\\n} return ({BoxFn<R,P>})c; }}", '
-            'heapDef = "", heapExpr = "{env}new({captureArgs:, })") @include("stdlib.h") core blkLam;\n'
+            'heapDef = "", heapExpr = "{env}new({captureArgs:, })") @include("stdlib.h") irreducible blkLam;\n'
             '@emit("", makeLocal = "", declareBox = "", makeParam = "", makeOwned = "", deref = "{value}", '
             'release = "", envField = "", envParam = "", envInit = "", envDrop = "", '
             'plainField = "{T} {name};", plainParam = "{T} {name}", plainInit = "c->{name} = {name};", '
-            'plainDrop = "", envRead = "e->{name}") core cell;\n'
+            'plainDrop = "", envRead = "e->{name}") irreducible cell;\n'
         )
         mbase = {"language": str(mini_dir), "identity": "mini-fn"}
         src = "fn run(i32 k) -> i32 {\n\tFunc<i32(i32)> addK = fn(x) -> x + k;\n\treturn addK(5);\n}\n"
@@ -610,14 +610,14 @@ class LanguageFilesMore(Case):
         self.assertEqual(mc["diagnostics"], [])
         self.assertIn("M_run_fn_0_new(k)", mc["definition"])
         self.assertIn("BoxFn_2_i32_0_i32_0_call(addK, 5)", mc["definition"])
-        # Load-time cross-feature & target template validation for @callable / @generated(cell).
+        # Load-time cross-feature & target template validation for @callable / @synthesized(cell).
         from btrc import loader
         for bad_lang, bad_c, expected in (
-                ((mini_dir / "mini.btrd").read_text().replace("@generated(cell) T cell<T>(T value);\n", ""),
+                ((mini_dir / "mini.btrd").read_text().replace("@synthesized(cell) T cell<T>(T value);\n", ""),
                  (mini_dir / "c.btrd").read_text(),
-                 "@callable(statements) requires a @generated(cell) feature"),
+                 "@callable(statements) requires a @synthesized(cell) feature"),
                 ((mini_dir / "mini.btrd").read_text().replace(
-                    '@core("fn(params, ...) body", precedence = 2) @callable(statements)\n'
+                    '@irreducible("fn(params, ...) body", precedence = 2) @callable(statements)\n'
                     'BoxFn<R, P...> blkLam<R, P...>(LamParam params, @body Block body);\n', ""),
                  (mini_dir / "c.btrd").read_text(),
                  "@callable(expression) requires @callable(statements)"),
@@ -639,31 +639,31 @@ class LanguageFilesMore(Case):
     def test_ownership_concurrency_and_bounds_annotations_misuse_and_mini_language(self):
         for expected, added in (
                 ("language/btrc.btrd:749: 'badWeakCat': @weak names a declared category",
-                 '\n@core("badw m") @weak(noSuchCat)\nMember badWeakCat(Member m);\n'),
+                 '\n@irreducible("badw m") @weak(noSuchCat)\nMember badWeakCat(Member m);\n'),
                 ("language/btrc.btrd:749: 'badWeakExpr': @weak goes on a wrapper or a variable declaration",
-                 '\n@core("badw2 x") @weak\ni64 badWeakExpr(i64 x);\n'),
+                 '\n@irreducible("badw2 x") @weak\ni64 badWeakExpr(i64 x);\n'),
                 ("language/btrc.btrd:749: 'badClosesExpr': @closes goes on a feature that wraps a member, signature or parameter",
-                 '\n@core("badc x") @closes\ni64 badClosesExpr(i64 x);\n'),
+                 '\n@irreducible("badc x") @closes\ni64 badClosesExpr(i64 x);\n'),
                 ("language/btrc.btrd:749: 'badConstraint': @constraint wraps a member with `TypeName` and `OfType` parameters",
-                 '\n@core("badcon m") @constraint\nMember badConstraint(Member m);\n'),
+                 '\n@irreducible("badcon m") @constraint\nMember badConstraint(Member m);\n'),
                 ("language/btrc.btrd:749: 'badBoundsMin': @bounds(min) wraps code with 1 `Number` parameter(s)",
-                 '\n@core("badmin m") @bounds(min)\nMember badBoundsMin(Member m);\n'),
+                 '\n@irreducible("badmin m") @bounds(min)\nMember badBoundsMin(Member m);\n'),
                 ("language/btrc.btrd:749: 'badBoundsRange': @bounds(range) wraps code with 2 `Number` parameter(s)",
-                 '\n@core("badrng n m") @bounds(range)\nMember badBoundsRange(Number<i64> n, Member m);\n'),
+                 '\n@irreducible("badrng n m") @bounds(range)\nMember badBoundsRange(Number<i64> n, Member m);\n'),
                 ("language/btrc.btrd:749: 'badBoundsLt': @bounds(lt) goes on a two-operand expression",
-                 '\n@core("badlt x") @bounds(lt)\nbool badBoundsLt(i64 x);\n'),
+                 '\n@irreducible("badlt x") @bounds(lt)\nbool badBoundsLt(i64 x);\n'),
                 ("language/btrc.btrd:749: 'badProvenIdx': @proven(index) wraps a member with 2 `Name` parameter(s)",
-                 '\n@core("badpi f m") @proven(index)\nMember badProvenIdx(Name f, Member m);\n'),
+                 '\n@irreducible("badpi f m") @proven(index)\nMember badProvenIdx(Name f, Member m);\n'),
                 ("language/btrc.btrd:749: 'badProvenNz': @proven(nonzero) wraps a member with 1 `Name` parameter(s)",
-                 '\n@core("badpnz m") @proven(nonzero)\nMember badProvenNz(Member m);\n'),
+                 '\n@irreducible("badpnz m") @proven(nonzero)\nMember badProvenNz(Member m);\n'),
                 ("language/btrc.btrd:750: @forbids goes on `feature` or `value`, not on `Name`",
-                 '\n@core("badpf n")\nStatement badParamForbids(@forbids(throws) Name n);\n'),
+                 '\n@irreducible("badpf n")\nStatement badParamForbids(@forbids(throws) Name n);\n'),
                 ("language/btrc.btrd:749: 'badParamForbidsStr': @forbids takes a word",
-                 '\n@core("badpf2 x")\nStatement badParamForbidsStr(@forbids("throws") i64 x);\n'),
+                 '\n@irreducible("badpf2 x")\nStatement badParamForbidsStr(@forbids("throws") i64 x);\n'),
                 ("language/btrc.btrd:749: 'badTrace': @trace goes on a `@memberOf` `Field` parameter",
-                 '\n@core("badtr f")\nMember badTrace(@trace Field<i64> f);\n'),
+                 '\n@irreducible("badtr f")\nMember badTrace(@trace Field<i64> f);\n'),
                 ("language/ownership.btrd:9: 'weakDeclare': a language has one @weak variable declaration feature",
-                 '\n@core("dupw type name = value;") @weak(object)\nStatement dupWeak<T>(Type<T> type, @declares Variable<T> name, T value);\n')):
+                 '\n@irreducible("dupw type name = value;") @weak(object)\nStatement dupWeak<T>(Type<T> type, @declares Variable<T> name, T value);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
         # Missing required @weak target template (`load`/`store`/`release`) is refused at load time.
@@ -676,9 +676,9 @@ class LanguageFilesMore(Case):
                         bad_res.diagnostics)
         # Custom @closes wrapper with a non-btrc keyword (`consumes`) uses its own label in diagnostics.
         ws_cl = self.language(
-            language='\n@core("consumes member") @closes\nMember consumesMember(Member member);\n'
-                     '\n@core("consumes parameter") @closes\nParameter consumesParam(Parameter parameter);\n',
-            target='\n@emit("{member}")\ncore consumesMember;\n@emit("{parameter}")\ncore consumesParam;\n',
+            language='\n@irreducible("consumes member") @closes\nMember consumesMember(Member member);\n'
+                     '\n@irreducible("consumes parameter") @closes\nParameter consumesParam(Parameter parameter);\n',
+            target='\n@emit("{member}")\nirreducible consumesMember;\n@emit("{parameter}")\nirreducible consumesParam;\n',
             corpus="Gallery",
         )
         ws_cl.main("bad(i64(1));", before="void bad(consumes i64 x) {}\n")
@@ -690,19 +690,19 @@ class LanguageFilesMore(Case):
         self.addCleanup(tmp.cleanup)
         mini_dir = Path(tmp.name)
         (mini_dir / "mini.btrd").write_text(
-            '@files(Decl)\nlanguage mini;\nkind Decl;\nkind Stmt;\nkind Param;\n'
+            '@root(Decl)\nlanguage mini;\nnode Decl;\nnode Stmt;\nnode Param;\n'
             '@is(num) @range(-2147483648, 2147483647) type i32;\n@is(bool) type bool;\n'
-            '@core("fn name(params, ...) -> res { body ... }")\n'
+            '@irreducible("fn name(params, ...) -> res { body ... }")\n'
             'Decl fn<R>(@declares Function<R> name, Param params, Type<R> res, @body Stmt body);\n'
-            '@core("atLeast(low) p") @bounds(min)\nParam atLeast(Number<i32> low, Param p);\n'
-            '@core("type name")\nParam param<T>(Type<T> type, @declares Variable<T> name);\n'
-            '@core("when (cond) { yes ... } else { no ... }") @ends(yes, no)\n'
-            'Stmt branch(bool cond, @where(cond) Stmt yes, @unless(cond) Stmt no);\n'
-            '@core("return value;") @ends\nStmt ret<R>(@result R value);\n'
-            '@core("name")\nType<T> tn<T>(TypeName<T> name);\n'
-            '@core("name")\n@assignable T rd<T>(Variable<T> name);\n'
-            '@core("a < b", precedence = 6) @bounds(lt)\nbool lt(i32 a, i32 b);\n'
-            '@core("n")\nT lit<T : num>(Number<T> n);\n'
+            '@irreducible("atLeast(low) p") @bounds(min)\nParam atLeast(Number<i32> low, Param p);\n'
+            '@irreducible("type name")\nParam param<T>(Type<T> type, @declares Variable<T> name);\n'
+            '@irreducible("when (cond) { yes ... } else { no ... }") @terminates(yes, no)\n'
+            'Stmt branch(bool cond, @whenTrue(cond) Stmt yes, @whenFalse(cond) Stmt no);\n'
+            '@irreducible("return value;") @terminates\nStmt ret<R>(@result R value);\n'
+            '@irreducible("name")\nType<T> tn<T>(TypeName<T> name);\n'
+            '@irreducible("name")\n@lvalue T rd<T>(Variable<T> name);\n'
+            '@irreducible("a < b", precedence = 6) @bounds(lt)\nbool lt(i32 a, i32 b);\n'
+            '@irreducible("n")\nT lit<T : num>(Number<T> n);\n'
         )
         (mini_dir / "c.btrd").write_text(
             '@flags("-std=c11")\n@reserved("return")\n@separator("_")\n@probe("int main(void){return 0;}")\n'
@@ -710,11 +710,11 @@ class LanguageFilesMore(Case):
             '@file("{includes:\\n}\\n{definitions:\\n}", extension = "c")\n@header("#include <{name}>")\n'
             '@escape("[ -~]", "\\\\{octal}")\ntarget c;\n'
             '@emit("int") type i32;\n@emit("int") type bool;\n'
-            '@emit("{p}") core atLeast;\n@emit("{type} {name}") core param;\n'
-            '@emit("{res} {name}({params:, }) {{\\n\\t{body:\\n}\\n}}") core fn;\n'
-            '@emit("if ({cond}) {{\\n\\t{yes:\\n}\\n}} else {{\\n\\t{no:\\n}\\n}}") core branch;\n'
-            '@emit("return {value};") core ret;\n@emit("{name}") core rd;\n'
-            '@emit("{a} < {b}") core lt;\n@emit("{n}") core lit;\n'
+            '@emit("{p}") irreducible atLeast;\n@emit("{type} {name}") irreducible param;\n'
+            '@emit("{res} {name}({params:, }) {{\\n\\t{body:\\n}\\n}}") irreducible fn;\n'
+            '@emit("if ({cond}) {{\\n\\t{yes:\\n}\\n}} else {{\\n\\t{no:\\n}\\n}}") irreducible branch;\n'
+            '@emit("return {value};") irreducible ret;\n@emit("{name}") irreducible rd;\n'
+            '@emit("{a} < {b}") irreducible lt;\n@emit("{n}") irreducible lit;\n'
         )
         mbase = {"language": str(mini_dir), "identity": "mini-bnd"}
         src = "fn clamp(atLeast(1) i32 x) -> i32 { when (x < 0) { return 99; } else { return x; } }\n"

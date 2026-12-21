@@ -6,25 +6,25 @@
 type Tuple<T...>;
 
 /// A tuple type of two or more element types: `(i64, string)`.
-@core("(first, second[[, rest]] ...)")
+@irreducible("(first, second[[, rest]] ...)")
 Type<Tuple<A, B, R...>> tupleType<A, B, R...>(Type<A> first, Type<B> second, Type<R> rest);
 
 /// A tuple literal of two or more values: `(7, "riff")`.
-@core("(first, second[[, rest]] ...)")
+@irreducible("(first, second[[, rest]] ...)")
 Tuple<A, B, R...> tupleLiteral<A, B, R...>(@retains A first, @retains B second, @retains R rest);
 
 /// One name or `_` discard inside a destructuring or payload pattern.
-kind Binding;
+node Binding;
 
 /// Discards an element in a destructuring or payload pattern: `var (version, _) = parseHeader();`.
-@core("_") @contextual("_")
+@irreducible("_") @contextual("_")
 Binding discard();
 
 /// Binds an element in a destructuring or payload pattern to a new variable.
-@core("name")
+@irreducible("name")
 Binding bindVariable<T>(@declares Variable<T> name, @binds Number index);
 
 /// Destructures a tuple into local variables: `var (version, kind) = parseHeader();`.
-@core("var (first, second[[, rest]] ...) = value;")
+@irreducible("var (first, second[[, rest]] ...) = value;")
 Statement destructure<A, B, R...>(@binds(A) Binding first, @binds(B) Binding second, @binds(R) Binding rest,
 	Tuple<A, B, R...> value);

@@ -32,7 +32,7 @@ def check_override(language, word: Word, own: dict, base: dict, base_word: str) 
 
 
 def unwrap_opt(checker, type_name: str, word: Word) -> str | None:
-    """Unwraps an optional type via `@implicit(narrowed)`, or returns None."""
+    """Unwraps an optional type via `@coercion(narrowed)`, or returns None."""
     for feat in checker.language.narrowed:
         probe = Core(feat, [None], word)
         if checker.binds(probe, feat.parameters[0].kind, type_name, word):
@@ -147,7 +147,7 @@ def has_rc_edges(types: Types, owner_name: str | None) -> bool:
 
 def is_weak_expr(types: Types, core) -> bool:
     """Whether `core` directly addresses a `@weak` local variable or a `@weak` field."""
-    if not isinstance(core, Core) or core.values is None or core.feature.annotation("assignable") is None:
+    if not isinstance(core, Core) or core.values is None or core.feature.annotation("lvalue") is None:
         return False
     if len(core.values) == 1 and isinstance(core.values[0], Local):
         return core.values[0].weak
@@ -227,7 +227,7 @@ def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
         if node.closure and "captures" in node.closure:
             captured.update(node.closure["captures"])
         for p, v in zip(node.feature.parameters, node.values):
-            if p.has("assignable") and isinstance(v, Core) and (loc := variable(v, True)) is not None:
+            if p.has("lvalue") and isinstance(v, Core) and (loc := variable(v, True)) is not None:
                 assigned.add(loc)
     borrowed: set[Local] = set()
     for node in nodes:

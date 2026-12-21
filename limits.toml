@@ -20,7 +20,7 @@ reflection = ["eval", "exec", "compile", "getattr", "setattr", "delattr", "globa
 [words]              # no string in the compiler's Python may name what belongs in spec/
 # Checked without a list: every keyword in a pattern, and the name of every feature and type that
 # the language files declare. A string that is exactly one of those counts, unless it is also the
-# name of an annotation or a kind that spec/schema.btrd declares, which Python has to read.
+# name of an annotation or a node that spec/schema.btrd declares, which Python has to read.
 # `anywhere` adds btrc and C words that count wherever they appear in a string.
 anywhere = ["class", "enum", "abstract", "implements", "static", "public", "var", "self", "return", "destructor",
     "method", "void", "bool", "i32", "i64", "f32", "f64", "signed", "typedef", "struct", "sizeof", "NULL", "calloc",

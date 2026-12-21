@@ -1,7 +1,7 @@
 """The rules that need a whole declaration. Each is worked out from annotations on core features.
 
-A function that returns a value returns one on every path: a core feature with @ends always
-leaves the function, and one with @ends(parameters) leaves it when the code in each of those
+A function that returns a value returns one on every path: a core feature with @terminates always
+leaves the function, and one with @terminates(parameters) leaves it when the code in each of those
 parameters does, where exactly one of them runs. A @constructor sets every field that has no
 initial value before it uses the object for anything else, and uses the object for nothing before
 the constructor of the type that its type extends has run.
@@ -10,7 +10,7 @@ A type inherits from the type that it @extends and from the ones that it @implem
 inherit from itself, a member of it has a name that no type it extends has, unless it is a
 function that @overrides that one and takes and returns the same, and a type with objects of its
 own has code for every virtual function. This file also works out the virtual table of a type,
-since the same facts say what is in it: see @virtual and @generated(virtualTable).
+since the same facts say what is in it: see @virtual and @synthesized(virtualTable).
 """
 
 from __future__ import annotations
@@ -139,7 +139,7 @@ def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
                 prefix = f"{own_type.word}.{fn['name'].rpartition('.')[2]}."
                 return next((f for f in own_type.fields if f.startswith(prefix)), None)
         for parameter, target in zip(node.feature.parameters, node.values):
-            if parameter.has("assignable") and isinstance(target, Core) and any(matches(v) for v in target.values):
+            if parameter.has("lvalue") and isinstance(target, Core) and any(matches(v) for v in target.values):
                 return next((value.text for each, value in zip(target.feature.parameters, target.values)
                              if each.takes == "Field"), None)
     return None
@@ -217,7 +217,7 @@ def check_exhaustive(checker: Checker, body) -> None:
 
 def returns(core: Core) -> bool:
     """Whether a node always leaves the function normally (excluding error raises)."""
-    annotation = core.feature.annotation("ends")
+    annotation = core.feature.annotation("terminates")
     err = core.feature.language.error_effect
     return annotation is not None and not annotation.values and not annotation.named and not (
         err and err in core.feature.effects)
@@ -359,7 +359,7 @@ def inherits(checker: Checker, core: Core) -> None:
     of it has the name of a member of a type that it extends, and unless it is @abstract it has
     code for every virtual function of the types that it inherits from.
 
-    The type's declaration gets its virtual table, as nodes of the @generated(virtualTable) features
+    The type's declaration gets its virtual table, as nodes of the @synthesized(virtualTable) features
     in the kind of code that they are: one for each type that the type is, with where that type's
     virtual functions start, and one for each virtual function, in the table's order."""
     language, types, parameters = checker.language, checker.types, core.feature.parameters

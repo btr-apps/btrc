@@ -1,5 +1,5 @@
-//! The annotations and kinds that every language and every target is written in. The compiler
-//! reads these and nothing else: a file that uses an annotation or a kind that isn't declared here
+//! The annotations and nodes that every language and every target is written in. The compiler
+//! reads these and nothing else: a file that uses an annotation or a node that isn't declared here
 //! is an error.
 //!
 //! A btrd file is a list of declarations. Each one is its annotations, then one of two forms:
@@ -13,15 +13,15 @@
 //! argument. A feature's signature can name `Optional<T>` with its own type parameter T wherever
 //! it can name a type. `T : category` allows only the types in that category as the type argument.
 //!
-//! A language's files declare one `language`, its `kind`s and `type`s, and its features. A target's
+//! A language's files declare one `language`, its `node`s and `type`s, and its features. A target's
 //! file declares the `target`, and then a template for each of the language's types and core
-//! features: `type name;` and `core name;` in a target's file each carry the target's code for that
+//! features: `type name;` and `irreducible name;` in a target's file each carry the target's code for that
 //! type or core feature, and `native Module.name;` carries it for a function that a package
 //! declares with no code of its own: see @native. `helper name;` (or `helper name<T>;` for a
 //! type-parameterized helper used across variadic type arguments) carries code of the target's own
 //! that its templates share: see @emit. A package's package.btrd declares its `package`, and then
 //! a `dependency` for each package it uses. This file declares every `annotation` and the built-in
-//! `kind`s.
+//! `node`s.
 //!
 //! A language named `btrc` is written in files that end in `.btrc`.
 //!
@@ -67,7 +67,7 @@
 
 /// Where an annotation may be written: on a `feature`; on a declaration, by its keyword; or on a
 /// parameter, by what the parameter takes: `code` for a kind of code, `value` for a type or a type
-/// parameter, or a built-in kind by its name. `template` is a `type`, a `core`, a `native` or a
+/// parameter, or a built-in kind by its name. `template` is a `type`, a `irreducible`, a `native` or a
 /// `helper` declaration in a target's file.
 @on(annotation) @takes(1, any)
 annotation on;
@@ -82,7 +82,7 @@ annotation takes;
 annotation named;
 
 /// The words an annotation takes among its values, each of which changes what it means, as `right`
-/// does in `@core("a = b", precedence = 1, right)`. An annotation without this takes names: of
+/// does in `@irreducible("a = b", precedence = 1, right)`. An annotation without this takes names: of
 /// types, of categories, of parameters.
 @on(annotation) @takes(1, any)
 annotation words;
@@ -93,7 +93,7 @@ annotation words;
 /// `import`. What a module declares itself or imports by name comes first.
 ///
 /// On a type: names the full type (`Module.Type`) that a prelude package declares, which feature
-/// signatures and shorthand bodies in the language's files can name directly. No declaration in a
+/// signatures and reducible bodies in the language's files can name directly. No declaration in a
 /// program can change what it refers to, and a package with no prelude that declares it gets an
 /// error where a feature uses it.
 @on(package, type) @takes(0, 1)
@@ -125,12 +125,12 @@ annotation path;
 /// The kind of code a source file is a list of. Each one is a top-level declaration: the compiler
 /// checks it by itself, in a scope of its own, and it sees only the interfaces of the others.
 @on(language) @takes(1)
-annotation files;
+annotation root;
 
-/// On a `kind`: every feature of this kind is a @shorthand whose body is code of the named kind,
+/// On a `node`: every feature of this kind is a @reducible whose body is code of the named kind,
 /// so lowering replaces each node of this kind with a node of that kind.
-@on(kind) @takes(1)
-annotation lowers;
+@on(node) @takes(1)
+annotation reducesTo;
 
 /// The categories a type is in, which a feature can require with `T : category`. An error message
 /// describes an expression whose type isn't inferred yet by its category: with `T : integer`, as
@@ -148,7 +148,7 @@ annotation range;
 /// A floating-point type's precision in bits: it holds every whole number up to 2 to that power
 /// exactly, and fractions. A number type without it holds whole numbers only.
 @on(type) @takes(1)
-annotation mantissa;
+annotation precision;
 
 /// The void type: it has no values. A function that returns it returns nothing: it may reach its
 /// end without returning, and a feature that returns from it takes no value. No variable can have
@@ -165,7 +165,7 @@ annotation void;
 
 // A feature.
 
-/// A core feature: the target has a template for it. The annotation's value is the pattern.
+/// An irreducible feature: the target has a template for it. The annotation's value is the pattern.
 /// `precedence` orders the features whose pattern starts with a parameter of their own kind, like
 /// `a + b`: a higher number binds tighter, and they are left-associative, or right-associative
 /// with the word `right` after the pattern. A feature whose pattern ends with such a parameter,
@@ -178,23 +178,23 @@ annotation void;
 /// A feature whose result is `Type<...>` is a way to write a type. It has no template, since each
 /// type has its own.
 @on(feature) @takes(1, 2) @named(precedence) @words(right)
-annotation core;
+annotation irreducible;
 
-/// A core feature that the type checker adds itself, so it has no pattern and no program writes
+/// An irreducible feature that the type checker adds itself, so it has no pattern and no program writes
 /// it. Where an expression of its parameter's type is used and its result type is expected, the
 /// expression goes inside the feature. With `lossless`, only where every value of the parameter's
-/// type is exactly a value of the result type, by their @range and @mantissa. With `narrowed`,
+/// type is exactly a value of the result type, by their @range and @precision. With `narrowed`,
 /// only around a read of a variable that a test has narrowed: see @narrows. With `subtype`, only
 /// where the parameter's type inherits from the result type: see @extends. Its value is then the
 /// object that its expression is, so whoever takes the value owns what the expression gave.
 @on(feature) @takes(0, 1) @words(lossless, narrowed, subtype)
-annotation implicit;
+annotation coercion;
 
-/// On an @implicit(narrowed) feature: the message for an expression that isn't narrowed and would
+/// On an @coercion(narrowed) feature: the message for an expression that isn't narrowed and would
 /// fit if it were, as an `i64?` where an `i64` is expected. The first message is for a variable,
 /// which a test can narrow. The second, if there is one, is for any other expression.
 ///
-/// On a @shorthand, in place of its body: an overload that is an error to use. Where it is the
+/// On a @reducible, in place of its body: an overload that is an error to use. Where it is the
 /// overload that fits, the program gets the message, as `||` on a `bool?` does, which could mean
 /// two things. The first message is for a variable in the feature's first parameter, and the
 /// second, if there is one, for any other expression there.
@@ -203,36 +203,36 @@ annotation implicit;
 /// the one with the fewest type parameters. So such an overload is written for the types that
 /// are an error, and a plainer overload still takes the rest.
 @on(feature) @takes(1, 2)
-annotation error;
+annotation compileError;
 
-/// A shorthand: lowering replaces each use of it with its body, which is written in the language
+/// A reducible feature: lowering replaces each use of it with its body, which is written in the language
 /// itself. The code a program writes for a parameter goes where the body uses that parameter. A
 /// name the body declares is local to the body: it never collides with a name in the program. A
 /// body is one statement, block or expression: the kind of code that is the feature's result. A
 /// shorthand of a declaration or member kind may have one or more declarations or members in its
 /// body, expanded at parse time into the enclosing list (with outer modifiers kept unless an
 /// emitted member sets its own access, and literal fields declared in the body scoped to the
-/// enclosing type). A shorthand that is an expression may also have a body of statements ending
-/// in a return statement: variable declarations (lowered to `@generated(temporary)`), expression
-/// statements (lowered to `@generated(sequence)`, and repeated once per item where they use
-/// repeating parameters), and a final return. A body assigns only to an @assignable parameter. It
+/// enclosing type). A reducible feature that is an expression may also have a body of statements ending
+/// in a return statement: variable declarations (lowered to `@synthesized(temporary)`), expression
+/// statements (lowered to `@synthesized(sequence)`, and repeated once per item where they use
+/// repeating parameters), and a final return. A body assigns only to an @lvalue parameter. It
 /// can use its own shorthand with other types, and never with the same ones, which would not end.
 ///
 /// An expression that a program writes for a parameter is evaluated once. So a body uses each
-/// expression parameter once, with one exception: a shorthand that is an expression and has no
+/// expression parameter once, with one exception: a reducible feature that is an expression and has no
 /// code in it can read a parameter more than once, or where code doesn't always run, if the
-/// language has a `@generated(temporary)` feature. The expression is then evaluated first, into a
+/// language has a `@synthesized(temporary)` feature. The expression is then evaluated first, into a
 /// variable of the body's own, unless it only reads a variable or is made of numbers and operators.
-/// A parameter with @where or @unless is used once, and is evaluated where the body uses it.
+/// A parameter with @whenTrue or @whenFalse is used once, and is evaluated where the body uses it.
 @on(feature) @takes(1, 2) @named(precedence) @words(right)
-annotation shorthand;
+annotation reducible;
 
-/// A core feature that no program writes directly because the compiler inserts nodes of it:
+/// An irreducible feature that no program writes directly because the compiler inserts nodes of it:
 /// - `temporary`: `T name<T, V>(Variable<V> name, V value, T result)` gives the variable the value
 ///   and is then `result`, which reads it. Its `before` and `after` templates are a line before the
 ///   statement it is in and one after it (any core feature can have those two templates).
 /// - `sequence`: `T name<A, T>(A first, @retains T result)` evaluates `first` for its effect and is
-///   then `result`, used with `temporary` for statement-bodied expression shorthands.
+///   then `result`, used with `temporary` for statement-bodied expression reducible features.
 /// - `virtualTable`: nodes added to a type's declaration for the target to write its virtual table.
 ///   `Kind name<T>(Type<T> type, Number first)` is a type that the new type is, with where its
 ///   virtual functions start; `Kind name<R>(Function<R> function)` is one virtual function. Extended
@@ -247,21 +247,21 @@ annotation shorthand;
 ///   `@effect` tags on it (such as `@effect(allocates)`) apply to capturing closures and boxed
 ///   locals.
 @on(feature) @takes(1) @words(temporary, sequence, virtualTable, defaultArgument, unreachable, cell)
-annotation generated;
+annotation synthesized;
 
-/// A core feature that no program writes directly: assignment to a node of the named @assignable
+/// An irreducible feature that no program writes directly: assignment to a node of the named @lvalue
 /// feature uses this feature instead, passing that node's operands and the assigned value.
 @on(feature) @takes(1)
-annotation setter;
+annotation assignTarget;
 
-/// On a `@core` feature whose result is `Function` or `Function<T>`: declares an operator name
+/// On a `@irreducible` feature whose result is `Function` or `Function<T>`: declares an operator name
 /// (such as `operator +`) that a type's member function can use, naming the expression pattern(s)
 /// that it overloads and optionally a `category` added to any type that defines it for itself.
 ///
-/// On a `@shorthand` expression feature (with no values): marks a derived overload that yields to
+/// On a `@reducible` expression feature (with no values): marks a derived overload that yields to
 /// direct overloads when both fit.
 ///
-/// On a `Function` parameter of a core or `@setter` feature: an unwritten parameter filled by the
+/// On a `Function` parameter of a core or `@assignTarget` feature: an unwritten parameter filled by the
 /// program-declared operator resolved on the receiver.
 @on(feature, Function) @takes(0, any) @named(category)
 annotation overload;
@@ -271,7 +271,7 @@ annotation overload;
 @on(feature) @takes(1, any)
 annotation contextual;
 
-/// On a `@core` wrapper feature (or an expression/`@setter` feature with a `@memberOf` `Function`
+/// On a `@irreducible` wrapper feature (or an expression/`@assignTarget` feature with a `@memberOf` `Function`
 /// parameter): marks a member function declaration or lookup as a property `get` (0 parameters) or
 /// `set` (1 parameter) accessor instead of a regular method.
 @on(feature) @takes(1) @words(get, set)
@@ -289,7 +289,7 @@ annotation defaultValue;
 @on(code, Number) @takes(0, 1)
 annotation binds;
 
-/// On a `@core` feature whose result is `Arguments`: declares the syntax for a named argument
+/// On a `@irreducible` feature whose result is `Arguments`: declares the syntax for a named argument
 /// (such as `name = value`) inside an `Arguments` list.
 @on(feature)
 annotation namedArgument;
@@ -300,13 +300,13 @@ annotation namedArgument;
 @on(feature)
 annotation inline;
 
-/// Who can use what the code in this feature declares. With @exported, every package can. With
+/// Who can use what the code in this feature declares. With @public, every package can. With
 /// @private, only the type it is a member of can. A declaration in neither is for its own
 /// package, which can be in at most one of them. One that a file is a list of declares a name.
 @on(feature)
-annotation exported;
+annotation public;
 
-/// See @exported.
+/// See @public.
 @on(feature)
 annotation private;
 
@@ -362,16 +362,16 @@ annotation default;
 /// With `all = parameter`, every item of that repeating code parameter runs exclusively, and
 /// nothing runs after the feature only if every item ends.
 @on(feature) @takes(0, any) @named(all)
-annotation ends;
+annotation terminates;
 
 /// On a feature that is true or false: where it is true, the variable that the expression in
 /// this parameter reads is narrowed. A read of a narrowed variable goes inside the
-/// @implicit(narrowed) feature that takes the variable's type, and has that feature's result
+/// @coercion(narrowed) feature that takes the variable's type, and has that feature's result
 /// type: in `if (next != null) { ... }` the block reads `next` as a `Track`, where it is a
 /// `Track?` outside. Where only the variable's own type fits, as in another test of it, the
 /// variable is read as it is. Only a variable is narrowed, since a call can change a field.
 ///
-/// A variable stays narrowed until it is assigned. A core feature assigns to each @assignable
+/// A variable stays narrowed until it is assigned. An irreducible feature assigns to each @lvalue
 /// parameter it has and to each variable it declares. If it also keeps one value of that type
 /// (@retains), it keeps the value in that place, and a variable that gets a value of the
 /// narrowed type is narrowed from there: after `next = Track()`, and after
@@ -392,10 +392,10 @@ annotation logic;
 /// enclosing loop (`continue;`). Nothing runs after it there, and variables in the exited scopes
 /// are released. Its `cleanup` template is written where references need releasing.
 @on(feature) @takes(0, 1) @words(loop)
-annotation leaves;
+annotation exits;
 
 /// On a branching feature: verifies that every variant or value of its `@matches` scrutinee is
-/// handled without duplicates, and appends `@generated(unreachable)` when exhaustive without a
+/// handled without duplicates, and appends `@synthesized(unreachable)` when exhaustive without a
 /// `wildcard` branch. With `wildcard`, marks the catch-all default branch feature.
 @on(feature) @takes(0, 1) @words(wildcard)
 annotation exhaustive;
@@ -438,11 +438,11 @@ annotation memberOf;
 /// feature's `Arguments` pick the one. If the type extends nothing, the feature calls nothing and
 /// takes no arguments.
 @on(Function)
-annotation extended;
+annotation super;
 
 /// The type that the new type extends, if the program writes one. The new type inherits its
 /// fields and its functions, and an object of the new type is an object of that type too. A
-/// constructor of the new type runs one of that type's first: see @extended.
+/// constructor of the new type runs one of that type's first: see @super.
 @on(Type)
 annotation extends;
 
@@ -466,7 +466,7 @@ annotation variant;
 /// virtual functions of its type. A function with this parameter is virtual, unless it is
 /// @private: a call of it runs the function that the object's own type has for it, which is this
 /// one or one that @overrides it. The target's templates find that function at this place in the
-/// part of the type's table that is for the type which declares the function: see `@generated(virtualTable)`.
+/// part of the type's table that is for the type which declares the function: see `@synthesized(virtualTable)`.
 @on(Number)
 annotation virtual;
 
@@ -483,9 +483,9 @@ annotation inside;
 
 /// On a feature: the expression can be assigned to. It is a variable or a field. On a parameter:
 /// the expression written there must be one that can be assigned to, because the feature assigns
-/// to it. A shorthand's body can use an assignable parameter more than once.
+/// to it. A reducible feature's body can use an assignable parameter more than once.
 @on(feature, value)
-annotation assignable;
+annotation lvalue;
 
 /// On a parameter: the feature stores the value of this parameter in a variable or a field, so the
 /// value outlives the feature (the compiler retains it). On a feature: the expression itself
@@ -500,10 +500,10 @@ annotation retains;
 @on(value)
 annotation self;
 
-/// This parameter is a variable of a matching type declared in an enclosing shorthand's body. No
+/// This parameter is a variable of a matching type declared in an enclosing reducible feature's body. No
 /// program writes it, so the pattern doesn't name it.
 @on(value)
-annotation given;
+annotation context;
 
 /// On a `code` parameter or a `feature`: introduces a lexical scope whose declared variables end
 /// with it. On a `feature`, its main `@emit` template may use `{cleanup}` to emit those releases
@@ -517,7 +517,7 @@ annotation scope;
 annotation body;
 
 /// The code in this parameter is the body of a loop: it can run more than once. An expression of
-/// the feature that has @where or @unless runs after the body, as the step of a `for` loop does,
+/// the feature that has @whenTrue or @whenFalse runs after the body, as the step of a `for` loop does,
 /// so a variable that the body assigns isn't narrowed in it.
 @on(code)
 annotation loop;
@@ -527,13 +527,13 @@ annotation loop;
 /// narrowed that a true test narrows: see @narrows. After a feature with such code, a variable is
 /// narrowed if it is at the end of every path through the feature that goes on. In
 /// `if (next == null) { return; }` the one path that goes on is where the test is false, so
-/// `next` is narrowed after it. The @where and @unless of one feature name the same expression.
+/// `next` is narrowed after it. The @whenTrue and @whenFalse of one feature name the same expression.
 @on(code, value) @takes(1)
-annotation where;
+annotation whenTrue;
 
 /// The same, where the expression in the named parameter is false.
 @on(code, value) @takes(1)
-annotation unless;
+annotation whenFalse;
 
 /// On a value parameter: the expression is the function's return value, so it has the function's
 /// return type. On an unwritten `Variable` parameter of a @contract(postcondition) feature: binds
@@ -541,8 +541,8 @@ annotation unless;
 @on(value, Variable)
 annotation result;
 
-/// Effect tag(s) produced by a core feature, carried by a declaration/member/signature wrapper,
-/// or attached to a `@generated(cell)` parameter for mutable-capture tracking. When a wrapper
+/// Effect tag(s) produced by an irreducible feature, carried by a declaration/member/signature wrapper,
+/// or attached to a `@synthesized(cell)` parameter for mutable-capture tracking. When a wrapper
 /// takes code parameters whose features also carry @effect, each child's label specializes that
 /// effect family as `family:label` (for example `blocks:io`).
 @on(feature, value) @takes(1, any)
@@ -609,19 +609,19 @@ annotation bounds;
 @on(feature) @takes(1) @words(index, nonzero, safeDiv)
 annotation proven;
 
-/// On a `type`: declares a shorthand type name that resolves to the named type (including generic
+/// On a `type`: declares a reducible feature type name that resolves to the named type (including generic
 /// instances such as `"Vec4<f32>"`), and is spelled back by its alias in diagnostics.
 @on(type) @takes(1)
 annotation alias;
 
-/// On a `@core` feature: requires the named repeating parameter to receive exactly N arguments
+/// On a `@irreducible` feature: requires the named repeating parameter to receive exactly N arguments
 /// (for example `@arity(values, 4)` on a 4-lane vector constructor).
 @on(feature) @takes(2)
 annotation arity;
 
 /// Declares lane counts and swizzle alphabets for vector component access:
 /// - On a generic `type`: `@components(4)` gives the type's lane count.
-/// - On a `@core` feature taking a receiver, a `@memberOf` `Field`, and K unwritten `@components`
+/// - On a `@irreducible` feature taking a receiver, a `@memberOf` `Field`, and K unwritten `@components`
 ///   `Number` parameters: `@components("xyzw", "rgba")` matches any K-letter component name from
 ///   one alphabet within the receiver's lane count, fills the K `Number`s with 0-based lane
 ///   indices, and normalizes the `Field` text to the first alphabet.
@@ -634,7 +634,7 @@ annotation negative;
 
 /// The new variable is a constant: no code can assign to it.
 @on(Variable)
-annotation constant;
+annotation immutable;
 
 // A target.
 
@@ -709,7 +709,7 @@ annotation header;
 @on(target) @takes(2)
 annotation escape;
 
-/// The target's code for a type or a core feature. The text is a template: {parameter} is what the
+/// The target's code for a type or an irreducible feature. The text is a template: {parameter} is what the
 /// program wrote for a parameter, {T} the type of a type parameter, and {T.name} that type's
 /// template named `name`. A type made of type parameters goes there too: {Optional<T>}.
 /// {parameter:separator} writes a repeating parameter with that text
@@ -757,13 +757,13 @@ annotation escape;
 ///   `dispatchContinue`, `finallyReturn`, `finallyReturnVoid`, `finallyBreak`, `finallyContinue`.
 ///   Main templates on features in a language with `@handles` may use `{unwind}` (and constructors
 ///   may use `{preconditions}` to run preconditions before parent construction).
-/// - Short-circuit expressions and loops with `@where`/`@unless` or `@loop` may define `hoisted`
+/// - Short-circuit expressions and loops with `@whenTrue`/`@whenFalse` or `@loop` may define `hoisted`
 ///   (plus `hoistedVoid`, `hoistRef`, `hoistEmpty`) using `{param.before}` and `{param.after}`
 ///   slots for any value parameter whose evaluation hoisted statements.
 /// - `@callable(statements)` defines `staticDef`, `heapDef`, `heapPlainDef`, and `heapExpr` (with
 ///   `{env}`, `{params}`, `{body}`, `{fields}`, `{drops}`, `{envParams}`, `{inits}`, `{captureArgs}`).
 ///   `@callable(reference)` and `@callable(bound)` define `thunk` (with `{env}`).
-/// - `@generated(cell)` defines `makeLocal`, `declareBox`, `makeParam`, `makeOwned`, `deref`,
+/// - `@synthesized(cell)` defines `makeLocal`, `declareBox`, `makeParam`, `makeOwned`, `deref`,
 ///   `release`, `envRead`, `envField`, `envParam`, `envInit`, `envDrop`, `plainField`, `plainParam`,
 ///   `plainInit`, `plainDrop` (using `{cell}`, `{name}`, `{value}`, `{expr}`), and when `@weak` is
 ///   present, `weakMakeLocal`, `weakEnvField`, `weakEnvParam`, `weakEnvInit`, `weakEnvDrop`,
@@ -775,7 +775,7 @@ annotation escape;
 ///   `weakStartCleanup`, `weakLast`, and `weakVisit` for weak fields.
 /// - Type declarations with cycle tracing may define `visitSlot`, `noVisitSlot`, and `{visit}`
 ///   alongside per-type `visit` templates, and `@callable(statements)` may use `{visits}` with
-///   `@generated(cell)` defining `envVisit`, `plainVisit`, `weakEnvVisit`, and `weakPlainVisit`.
+///   `@synthesized(cell)` defining `envVisit`, `plainVisit`, `weakEnvVisit`, and `weakPlainVisit`.
 /// - Effect features (such as `@realtime`) may define `enter` and `leave` templates emitted on
 ///   function/closure entry and every exit.
 /// - Non-section, non-around named templates omitted on a `@when` variant inherit from the default
@@ -783,11 +783,11 @@ annotation escape;
 @on(template) @takes(1) @named(any)
 annotation emit;
 
-/// The headers that the target's code for a type or a core feature needs.
+/// The headers that the target's code for a type or an irreducible feature needs.
 @on(template) @takes(1, any)
 annotation include;
 
-/// This template of a core feature, or of a generic type, is for some types: it is used
+/// This template of an irreducible feature, or of a generic type, is for some types: it is used
 /// where the type of a type parameter is one of the types or in one of the categories named after
 /// it, as in `@when(T, floating)`, or with `referenceCounted`, where that type is reference
 /// counted. With more than one @when, where each of them holds. Of two that hold, the first in
@@ -800,64 +800,64 @@ annotation when;
 /// A number, as written: whole, or with a fraction or an exponent. `Number<T>` must fit in T, and
 /// one with a fraction or an exponent needs T to be a floating-point type. The target gets it in
 /// decimal.
-kind Number;
+node Number;
 
 /// One character in single quotes. The target gets its code, as a number.
-kind Character;
+node Character;
 
 /// Text in double quotes, or a piece of text inside an interpolated string. The target gets its
 /// UTF-8 bytes escaped as the target's `@escape` says.
-kind String;
+node String;
 
 /// The name of a type. `TypeName<T>` is the type T. With @declares it is a new one. The name of
 /// a generic type that a program declares stands for an instance of it: the one that T already
 /// is, as where a member names its own type, or else the one that the rest of the feature infers,
 /// as where a function is called on the type's name.
-kind TypeName;
+node TypeName;
 
 /// A type, as a program writes it. `Type<T>` is the type T. A program writes one with the
 /// language's features whose result is `Type<...>`: each is a pattern for the type inside the
 /// angle brackets, made from the types its own parameters write. The plainest one writes a type
-/// by its name: `@core("name") Type<T> typeName<T>(TypeName<T> name)`. One that writes an instance
+/// by its name: `@irreducible("name") Type<T> typeName<T>(TypeName<T> name)`. One that writes an instance
 /// of a generic type has a `Type` parameter for each type argument:
-/// `@core("type?") Type<Optional<T>> optionalType<T>(Type<T> type)`. A message writes such a type
+/// `@irreducible("type?") Type<Optional<T>> optionalType<T>(Type<T> type)`. A message writes such a type
 /// by that pattern, so an `Optional<i64>` is an `i64?` there. One that writes an instance of a
 /// generic type that a program declares has a `TypeName` parameter for that type and a `Type`
 /// parameter for its type arguments:
-/// `@core("name<arguments, ...>") Type<G<A>> genericType<G, A>(TypeName<G> name, Type<A> arguments)`.
-kind Type;
+/// `@irreducible("name<arguments, ...>") Type<G<A>> genericType<G, A>(TypeName<G> name, Type<A> arguments)`.
+node Type;
 
 /// The name of a variable. `Variable<T>` has type T. With @declares it is a new one.
-kind Variable;
+node Variable;
 
 /// The name of a function. `Function<R>` returns R. With @declares it is a new one.
-kind Function;
+node Function;
 
 /// The name of a field. `Field<T>` has type T. With @declares it is a new one.
-kind Field;
+node Field;
 
 /// A plain identifier written by the program without symbol lookup, such as a named argument's
 /// parameter label.
-kind Name;
+node Name;
 
 /// The name of a category, as `integer` is in `T : integer`. An `OfType<T>` parameter beside a
 /// `@declares TypeName<T>` one makes that new name a type parameter of the declaration's function
 /// or type, which is then generic: T is any one type of that category, or any one type at all
 /// where the program leaves the category out. The function or the type is checked once, for all
 /// of them, and instantiated once for each type it is used with.
-kind OfType;
+node OfType;
 
 /// The expressions a function is called with: they must fit the parameters of the function that
-/// the feature's `Function` parameter names. A shorthand's body passes them on to a call.
-kind Arguments;
+/// the feature's `Function` parameter names. A reducible feature's body passes them on to a call.
+node Arguments;
 
 /// The types a generic function is called with, where the program writes them: `Box<i64>(5)`.
 /// They are for the type parameters of the function that the feature's `Function` parameter
 /// names, in order, leaving out those that already have a type, as a method's have that are its
-/// class's. With none written, every type parameter is inferred. A shorthand's body passes them
+/// class's. With none written, every type parameter is inferred. A reducible feature's body passes them
 /// on to a call.
-kind TypeArguments;
+node TypeArguments;
 
 /// The name of a module, its parts joined by dots. The declaration can use what that module
 /// exports.
-kind Module;
+node Module;

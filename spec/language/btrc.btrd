@@ -1,39 +1,39 @@
 //! btrc. Every feature of the language is one declaration here: its pattern is the syntax, its
-//! parameter types are the type check, and a shorthand's body is the btrc it is lowered to. What a
-//! core feature becomes in C is in c.btrd, under the same name.
+//! parameter types are the type check, and a reducible feature's body is the btrc it is lowered to. What a
+//! irreducible feature becomes in C is in c.btrd, under the same name.
 //!
 //! spec/schema.btrd explains every annotation and kind used here.
 
 /// btrc. A file is a list of declarations.
-@files(Declaration)
+@root(Declaration)
 language btrc;
 
 /// What a file is made of: imports, functions and classes.
-kind Declaration;
+node Declaration;
 
 /// What a class is made of: fields, a constructor, a destructor and methods.
-kind Member;
+node Member;
 
 /// One interface that a class implements, or that an interface extends.
-kind Implemented;
+node Implemented;
 
 /// What an interface is made of: the functions that every class which implements it has.
-kind Signature;
+node Signature;
 
 /// The call of the parent class's constructor, which a constructor starts with.
-kind ParentCall;
+node ParentCall;
 
 /// One parameter of a function.
-kind Parameter;
+node Parameter;
 
 /// One type parameter of a function.
-kind TypeParameter;
+node TypeParameter;
 
 /// One statement of a function.
-kind Statement;
+node Statement;
 
 /// Statements in braces.
-kind Block;
+node Block;
 
 // Types. Every number type says its size, and there is no `int`.
 
@@ -75,12 +75,12 @@ type u64;
 
 /// A 32-bit floating-point number.
 @is(value, scalar, number, floating, gpuElement, gpuParam, gpuColor, IEquatable, IComparable) @range(-3.4028234663852886e38, 3.4028234663852886e38)
-@mantissa(24)
+@precision(24)
 type f32;
 
 /// A 64-bit floating-point number.
 @is(value, scalar, number, floating, gpuElement, gpuParam, IEquatable, IComparable) @range(-1.7976931348623157e308, 1.7976931348623157e308)
-@mantissa(53)
+@precision(53)
 type f64;
 
 /// The type of a function that returns nothing.
@@ -97,28 +97,28 @@ type Optional<T>;
 type Address<T>;
 
 /// A type by its name.
-@core("name")
+@irreducible("name")
 Type<T> typeName<T>(TypeName<T> name);
 
 /// An optional type: an `i64?` is an `i64`, or no value.
-@core("type?", precedence = 1)
+@irreducible("type?", precedence = 1)
 Type<Optional<T>> optionalType<T>(Type<T> type);
 
 /// A generic class with its type arguments: `Box<i64>`.
-@core("name<arguments, ...>")
+@irreducible("name<arguments, ...>")
 Type<G<A>> genericType<G, A>(TypeName<G> name, Type<A> arguments);
 
 // Declarations.
 
 /// Lets this file use what another file declares: all of it if the two are in one package, and
 /// what is `public` if they aren't.
-@core("import module;")
+@irreducible("import module;")
 Declaration import(Module module);
 
 /// The same for several files whose names start the same way.
 ///
 ///     import Library.{System.Process, System.Platform};
-@core("import prefix.{modules, ...};")
+@irreducible("import prefix.{modules, ...};")
 Declaration importSeveral(Module prefix, @inside(prefix) Module modules);
 
 /// A function. Only its own package can call it, unless it is `public`.
@@ -127,7 +127,7 @@ Declaration importSeveral(Module prefix, @inside(prefix) Module modules);
 /// is checked once, for all of them, and instantiated for each type a program calls it with.
 ///
 ///     T larger<T : integer>(T a, T b) { ... }
-@core("result name[[<typeParameters, ...>]](parameters, ...) { body ... }")
+@irreducible("result name[[<typeParameters, ...>]](parameters, ...) { body ... }")
 Declaration function<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
 	Parameter parameters, @body Statement body);
 
@@ -135,49 +135,49 @@ Declaration function<R>(Type<R> result, @declares Function<R> name, TypeParamete
 /// the function's name. Only a package that says `@native` can declare one.
 ///
 ///     @native i64 clock();
-@core("@native result name[[<typeParameters, ...>]](parameters, ...);") @native
+@irreducible("@native result name[[<typeParameters, ...>]](parameters, ...);") @native
 Declaration nativeFunction<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
 	Parameter parameters);
 
 /// One type parameter of a generic function or a generic class. Inside it the name is a type: any
 /// one type, or with a category any one type of that category.
-@core("name [[: category]]")
+@irreducible("name [[: category]]")
 TypeParameter typeParameter<T>(@declares TypeName<T> name, OfType<T> category);
 
 /// Lets other packages use what the declaration declares.
-@core("public declaration") @exported
+@irreducible("public declaration") @public
 Declaration public(Declaration declaration);
 
 /// Emits a function inline at its call sites: `@inline public i64 square(i64 x) { ... }`.
-@core("@inline declaration") @inline
+@irreducible("@inline declaration") @inline
 Declaration inlineDeclaration(Declaration declaration);
 
 /// Where the program starts.
-@core("result main() { body ... }") @entry
+@irreducible("result main() { body ... }") @entry
 Declaration main(Type<void> result, @body Statement body);
 
 /// One parameter of a function.
-@core("type name")
+@irreducible("type name")
 Parameter parameter<T>(Type<T> type, @declares Variable<T> name);
 
 /// One parameter of a function with a default value: `i64 low = 0`.
-@core("type name = value") @defaultValue
+@irreducible("type name = value") @defaultValue
 Parameter defaultParameter<T>(Type<T> type, @declares Variable<T> name, @retains T value,
 	@defaultValue Function<T> owner, @defaultValue Number index);
 
 /// A named argument in a call: `clampLevel(150, high = 120)`.
-@core("name = value") @namedArgument
+@irreducible("name = value") @namedArgument
 Arguments namedArgument<T>(Name name, T value);
 
 /// Fills an omitted parameter that has a default value.
-@generated(defaultArgument)
+@synthesized(defaultArgument)
 T omittedArgument<T>(Function<T> owner, Number index);
 
 /// A constant of the module: a name for a value that is known when the program is built.
 ///
 ///     const i64 MAX_TRACKS = 128;
-@core("const type name = value;")
-Declaration constant<T : value>(Type<T> type, @declares @constant Variable<T> name, T value);
+@irreducible("const type name = value;")
+Declaration constant<T : value>(Type<T> type, @declares @immutable Variable<T> name, T value);
 
 // Classes.
 
@@ -194,7 +194,7 @@ Declaration constant<T : value>(Type<T> type, @declares @constant Variable<T> na
 /// their fields and methods, and its objects can be used wherever theirs can:
 ///
 ///     class AudioClip extends Clip implements IShape { ... }
-@core("class name[[<typeParameters, ...>]] [[extends parent]] [[implements interfaces, ...]] { members ... }")
+@irreducible("class name[[<typeParameters, ...>]] [[extends parent]] [[implements interfaces, ...]] { members ... }")
 @referenceCounted @is(class)
 Declaration class<T : object, P : class>(@declares TypeName<T> name, TypeParameter typeParameters,
 	@extends Type<P> parent, Implemented interfaces, Member members);
@@ -203,7 +203,7 @@ Declaration class<T : object, P : class>(@declares TypeName<T> name, TypeParamet
 /// can be `abstract`, for those classes to give code.
 ///
 ///     abstract class Clip { public abstract f64 seconds(); }
-@core("abstract declaration") @abstract
+@irreducible("abstract declaration") @abstract
 Declaration abstractDeclaration(Declaration declaration);
 
 /// An interface: the methods that every class which implements it has. A variable of an
@@ -211,41 +211,41 @@ Declaration abstractDeclaration(Declaration declaration);
 /// have type parameters, as a class can.
 ///
 ///     interface IShape { f64 area(); }
-@core("interface name[[<typeParameters, ...>]] [[extends parents, ...]] { functions ... }")
+@irreducible("interface name[[<typeParameters, ...>]] [[extends parents, ...]] { functions ... }")
 @referenceCounted @is(interface) @abstract
 Declaration interface<T : object>(@declares TypeName<T> name, TypeParameter typeParameters, Implemented parents,
 	Signature functions);
 
 /// An interface, where a class says which it implements.
-@core("type")
+@irreducible("type")
 Implemented implemented<I : interface>(@implements Type<I> type);
 
 /// One method of an interface. It has no code: each class that implements the interface has a
 /// public method with this name, these parameters and this result.
-@core("result name(parameters, ...);") @exported
+@irreducible("result name(parameters, ...);") @public
 Signature signature<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, Parameter parameters,
 	@virtual Number place);
 
 /// Lets other packages use a member. Without `public` or `private`, a member is for the class's
 /// own package.
-@core("public member") @exported
+@irreducible("public member") @public
 Member publicMember(Member member);
 
 /// Makes a member private: only the class's own code can use it.
-@core("private member") @private
+@irreducible("private member") @private
 Member privateMember(Member member);
 
 /// Emits a member function, operator or property inline: `@inline public T get(i64 index) { ... }`.
 /// An `@inline` member can't be overridden by a subclass.
-@core("@inline member") @inline
+@irreducible("@inline member") @inline
 Member inlineMember(Member member);
 
 /// A field. `value` is its initial value in every new object.
-@core("type name = value;")
+@irreducible("type name = value;")
 Member field<T>(Type<T> type, @declares Field<T> name, @retains T value);
 
 /// A field with no initial value. The constructor must set it.
-@core("type name;")
+@irreducible("type name;")
 Member uninitializedField<T>(Type<T> type, @declares Field<T> name);
 
 /// The constructor, named after its class. `Counter(5)` makes a new object and runs this on it.
@@ -256,27 +256,27 @@ Member uninitializedField<T>(Type<T> type, @declares Field<T> name);
 /// would read fields which aren't set yet.
 ///
 ///     public AudioClip(string name, f64 length) { super(name); self.length = length; }
-@core("name(parameters, ...) { [[parent]] body ... }") @constructor @effect(allocates)
+@irreducible("name(parameters, ...) { [[parent]] body ... }") @constructor @effect(allocates)
 Member constructor<O : object>(@self O self, @declares Function<O> name, Parameter parameters, ParentCall parent,
 	@body Statement body);
 
 /// Runs the constructor of the parent class on the new object. Its arguments can't use `self`.
-@core("super(arguments, ...);") @default
-ParentCall callParent<O : object, P : class>(@self O self, @extended Function<P> constructor, Arguments arguments);
+@irreducible("super(arguments, ...);") @default
+ParentCall callParent<O : object, P : class>(@self O self, @super Function<P> constructor, Arguments arguments);
 
 /// The destructor, named `~` and its class. It runs when the object's reference count reaches zero.
-@core("~name() { body ... }") @forbids(throws)
+@irreducible("~name() { body ... }") @forbids(throws)
 Member destructor<O : object>(@self O self, TypeName<O> name, @body Statement body);
 
 /// A method: a function called on an object of the class, which its body knows as `self`. A
 /// class that extends this one can replace it with a method that says `override`, and a call then
 /// runs the method of the object's own class. A private method can't be replaced.
-@core("result name(parameters, ...) { body ... }")
+@irreducible("result name(parameters, ...) { body ... }")
 Member method<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, Parameter parameters,
 	@body Statement body, @virtual Number place);
 
 /// A method with type parameters of its own, as a function can have. No class replaces it.
-@core("result name<typeParameters, ...>(parameters, ...) { body ... }")
+@irreducible("result name<typeParameters, ...>(parameters, ...) { body ... }")
 Member genericMethod<O : object, R>(@self O self, Type<R> result, @declares Function<R> name,
 	TypeParameter typeParameters, Parameter parameters, @body Statement body);
 
@@ -284,35 +284,35 @@ Member genericMethod<O : object, R>(@self O self, Type<R> result, @declares Func
 /// that one does, and whoever can use that one can use this one.
 ///
 ///     public override f64 seconds() { return self.length; }
-@core("override result name(parameters, ...) { body ... }") @overrides
+@irreducible("override result name(parameters, ...) { body ... }") @overrides
 Member overrideMethod<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, Parameter parameters,
 	@body Statement body);
 
 /// A method without code, in an abstract class. Each class that extends the class and has
 /// objects of its own replaces it.
-@core("abstract result name(parameters, ...);")
+@irreducible("abstract result name(parameters, ...);")
 Member abstractMethod<O : object, R>(@self O self, Type<R> result, @declares Function<R> name, Parameter parameters,
 	@virtual Number place);
 
 /// One of the types that a class is: itself, each class it extends, and each interface that any
 /// of those implements. `first` is where that type's methods start among the class's.
-@generated(virtualTable)
+@synthesized(virtualTable)
 Member inheritedType<T : object>(Type<T> type, Number first);
 
 /// One method that a call can reach through the object's class: the one that an object of the
 /// class runs.
-@generated(virtualTable)
+@synthesized(virtualTable)
 Member virtualFunction<R>(Function<R> function);
 
 /// A function of the class itself, called on the class's name. It has no `self`.
-@core("static result name[[<typeParameters, ...>]](parameters, ...) { body ... }")
+@irreducible("static result name[[<typeParameters, ...>]](parameters, ...) { body ... }")
 Member staticMethod<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
 	Parameter parameters, @body Statement body);
 
 /// A function of the class itself that the target supplies.
 ///
 ///     @native static Address<T> allocateZeroed<T>(i64 count);
-@core("@native static result name[[<typeParameters, ...>]](parameters, ...);") @native
+@irreducible("@native static result name[[<typeParameters, ...>]](parameters, ...);") @native
 Member nativeStaticMethod<R>(Type<R> result, @declares Function<R> name, TypeParameter typeParameters,
 	Parameter parameters);
 
@@ -320,65 +320,65 @@ Member nativeStaticMethod<R>(Type<R> result, @declares Function<R> name, TypePar
 
 /// A new variable, from here to the end of its block. It is declared before the expression
 /// statement, so that a statement which can be read as either is a new variable.
-@core("type name = value;")
+@irreducible("type name = value;")
 Statement declare<T>(Type<T> type, @declares Variable<T> name, @retains T value);
 
 /// A block where a statement goes. It is declared before the expression statement so that `{ ... }`
 /// is parsed as a block rather than a map literal.
-@core("block") @ends(block)
+@irreducible("block") @terminates(block)
 Statement nested(Block block);
 
 /// An expression run for what it does: a call, or an assignment.
-@core("value;")
+@irreducible("value;")
 Statement expressionStatement<T>(T value);
 
 /// A new variable of the type its value has.
-@core("var name = value;")
+@irreducible("var name = value;")
 Statement declareInferred<T>(@declares Variable<T> name, @retains T value);
 
 /// A variable that is never assigned again.
-@core("const type name = value;")
-Statement declareConstant<T>(Type<T> type, @declares @constant Variable<T> name, @retains T value);
+@irreducible("const type name = value;")
+Statement declareConstant<T>(Type<T> type, @declares @immutable Variable<T> name, @retains T value);
 
 /// Statements in braces, with variables of their own.
-@core("{ statements ... }") @ends(statements)
+@irreducible("{ statements ... }") @terminates(statements)
 Block block(@scope Statement statements);
 
 /// One-way branch.
-@core("if (condition) then")
-Statement ifThen(bool condition, @where(condition) Block then);
+@irreducible("if (condition) then")
+Statement ifThen(bool condition, @whenTrue(condition) Block then);
 
 /// Two-way branch.
-@core("if (condition) then else otherwise") @ends(then, otherwise)
-Statement ifElse(bool condition, @where(condition) Block then, @unless(condition) Block otherwise);
+@irreducible("if (condition) then else otherwise") @terminates(then, otherwise)
+Statement ifElse(bool condition, @whenTrue(condition) Block then, @whenFalse(condition) Block otherwise);
 
 /// Repeats the body while the condition holds.
-@core("while (condition) body")
-Statement whileLoop(bool condition, @where(condition) @loop Block body);
+@irreducible("while (condition) body")
+Statement whileLoop(bool condition, @whenTrue(condition) @loop Block body);
 
 /// Runs the body, and repeats it while the condition holds.
-@core("do body while (condition);")
+@irreducible("do body while (condition);")
 Statement doWhile(@loop Block body, bool condition);
 
 /// Repeats the body while the condition holds, and runs `step` after each round, also after a
 /// `continue`.
-@core("for (; condition; step) body")
-Statement forStep<T>(bool condition, @where(condition) T step, @where(condition) @loop Block body);
+@irreducible("for (; condition; step) body")
+Statement forStep<T>(bool condition, @whenTrue(condition) T step, @whenTrue(condition) @loop Block body);
 
 /// Leaves the loop it is in.
-@core("break;") @leaves
+@irreducible("break;") @exits
 Statement break();
 
 /// Goes on with the next round of the loop it is in.
-@core("continue;") @leaves(loop)
+@irreducible("continue;") @exits(loop)
 Statement continue();
 
 /// Ends the function with its result.
-@core("return value;") @ends
+@irreducible("return value;") @terminates
 Statement returnValue<R>(@result R value);
 
 /// Returns from a function that returns nothing.
-@core("return;") @ends
+@irreducible("return;") @terminates
 Statement returnNothing();
 
 // Expressions. Integer math wraps around when a result is too large for its type, and
@@ -386,75 +386,75 @@ Statement returnNothing();
 
 /// A number: `42`, `0xFF`, `0b1010`, `0o17`, `0.5` or `1e9`. It takes whichever number type the
 /// code around it expects, and must fit in it.
-@core("digits")
+@irreducible("digits")
 T numberLiteral<T : number>(Number<T> digits);
 
 /// A negative number.
-@core("-digits")
+@irreducible("-digits")
 T negativeLiteral<T : number>(@negative Number<T> digits);
 
 /// A character in single quotes is its byte: `'a'` is 97.
-@core("character")
+@irreducible("character")
 u8 characterLiteral(Character character);
 
 /// Widening: a number where a wider number type is expected, as an `i32` where an `i64` is. The
 /// type checker adds it wherever every value of the one type is exactly a value of the other.
-@implicit(lossless)
+@coercion(lossless)
 To widen<From : number, To : number>(From value);
 
 /// No value, where an optional is expected.
-@core("null")
+@irreducible("null")
 Optional<T> missing<T>();
 
 /// A value where an optional is expected is an optional that has that value.
-@implicit
+@coercion
 Optional<T> present<T>(@retains T value);
 
 /// An object where a class that its class extends is expected, or an interface that its class
 /// implements: the same object.
-@implicit(subtype)
+@coercion(subtype)
 To upcast<From : object, To : object>(From value);
 
 /// The same for an object that may be missing: an `AudioClip?` where a `Clip?` is expected.
-@implicit(subtype)
+@coercion(subtype)
 Optional<To> upcastOptional<From : object, To : object>(Optional<From> value);
 
 /// The value of an optional that has one. No program writes it: a variable that a test such as
 /// `!= null` has found to have a value is read through it, until the variable is assigned.
-@implicit(narrowed)
-@error("this may have no value: check it with `!= null` first",
+@coercion(narrowed)
+@compileError("this may have no value: check it with `!= null` first",
 	"this may have no value: put it in a variable, and check that with `!= null` first")
 T unwrap<T>(Optional<T> value);
 
 /// A value that an expression reads more than once is kept in a variable for the length of its
-/// statement. No program writes this: lowering adds it where a shorthand's body needs it, as
+/// statement. No program writes this: lowering adds it where a reducible feature's body needs it, as
 /// `find(name) || fallback` reads what `find` returns to test it and again for its value.
-@generated(temporary)
+@synthesized(temporary)
 T temporaryValue<T, V>(Variable<V> name, @retains V value, @retains T result);
 
 /// Evaluates `first` for what it does, and is then `result`. No program writes this: lowering uses
-/// it alongside `@generated(temporary)` for an expression shorthand whose body has several statements.
-@generated(sequence)
+/// it alongside `@synthesized(temporary)` for an expression reducible feature whose body has several statements.
+@synthesized(sequence)
 T sequenceValue<A, T>(A first, @retains T result);
 
-@core("true")
+@irreducible("true")
 bool true();
 
-@core("false")
+@irreducible("false")
 bool false();
 
 /// Reads a variable.
-@core("name") @assignable
+@irreducible("name") @lvalue
 T read<T>(Variable<T> name);
 
 /// Member access: reads a field of an object.
-@core("object.field", precedence = 15) @assignable
+@irreducible("object.field", precedence = 15) @lvalue
 T member<O : object, T>(O object, @memberOf(object) Field<T> field);
 
 /// A field read through an optional is an optional: `next.title` is a `string?` where `next` is a
 /// `Track?`. Where there is no object, no field is read, so `order.customer.address` stops at the
 /// first one that is missing.
-@shorthand("object.field", precedence = 15)
+@reducible("object.field", precedence = 15)
 Optional<T> readThrough<O : object, T>(Optional<O> object, @memberOf(O) Field<T> field) {
 	object != null ? object.field : null
 }
@@ -468,35 +468,35 @@ Optional<T> readThrough<O : object, T>(Optional<O> object, @memberOf(O) Field<T>
 ///
 /// A name, `<`, types, `>` and `(` are always such a call, as they are in C#: `f(a < b, c > (d))`
 /// calls `a` with two type arguments, so a comparison there goes in parentheses of its own.
-@core("function[[<typeArguments, ...>]](arguments, ...)")
+@irreducible("function[[<typeArguments, ...>]](arguments, ...)")
 R call<R>(Function<R> function, TypeArguments typeArguments, Arguments arguments);
 
 /// A number as that type: `i64(5)` is an `i64`, where a `5` by itself has no type of its own.
-@core("type(value)")
+@irreducible("type(value)")
 T numberAs<T : number>(TypeName<T> type, T value);
 
 /// Narrowing, which a program writes out: `i32(count)`. To an integer type, an integer wraps
 /// around, and a floating-point number loses its fraction and stops at the type's lowest and
 /// highest value, where one that is not a number gives 0. To a floating-point type, a number is
 /// rounded to the nearest value the type has.
-@core("type(value)")
+@irreducible("type(value)")
 To narrow<From : number, To : number>(TypeName<To> type, From value);
 
 /// Calls a method on an object. The type arguments are for the method's own type parameters:
 /// the object's type gives those of its class.
-@core("object.method[[<typeArguments, ...>]](arguments, ...)", precedence = 15)
+@irreducible("object.method[[<typeArguments, ...>]](arguments, ...)", precedence = 15)
 R callMethod<O : object, R>(O object, @memberOf(object) Function<R> method, TypeArguments typeArguments,
 	Arguments arguments);
 
 /// Calls a method as the parent class has it, from a method that replaces it:
 ///
 ///     public override f64 seconds() { return super.seconds() + self.tail; }
-@core("super.method(arguments, ...)", precedence = 15)
-R callInherited<O : object, R>(@self O self, @memberOf(O) @extended Function<R> method, Arguments arguments);
+@irreducible("super.method(arguments, ...)", precedence = 15)
+R callInherited<O : object, R>(@self O self, @memberOf(O) @super Function<R> method, Arguments arguments);
 
 /// A method call on an object that may be missing has to say so.
-@shorthand("object.method[[<typeArguments, ...>]](arguments, ...)", precedence = 15)
-@error("this may have no value: call the method with `?.`, or check it with `!= null` first",
+@reducible("object.method[[<typeArguments, ...>]](arguments, ...)", precedence = 15)
+@compileError("this may have no value: call the method with `?.`, or check it with `!= null` first",
 	"this may have no value: call the method with `?.`")
 R callOnMissing<O : object, R>(Optional<O> object, @memberOf(O) Function<R> method, TypeArguments typeArguments,
 	Arguments arguments);
@@ -504,14 +504,14 @@ R callOnMissing<O : object, R>(Optional<O> object, @memberOf(O) Function<R> meth
 /// Calls a method on an object that may be missing: `next?.play()`. Where there is no object,
 /// nothing is called, and the arguments aren't evaluated. What the method returns is an optional:
 /// `next?.duration() || 0`.
-@shorthand("object?.method[[<typeArguments, ...>]](arguments, ...)", precedence = 15)
+@reducible("object?.method[[<typeArguments, ...>]](arguments, ...)", precedence = 15)
 Optional<R> optionalCall<O : object, R>(Optional<O> object, @memberOf(O) Function<R> method,
 	TypeArguments typeArguments, Arguments arguments) {
 	object != null ? object.method<typeArguments>(arguments) : null
 }
 
 /// Calls a method on a variable's object: the same, where the object is one word.
-@core("variable.method[[<typeArguments, ...>]](arguments, ...)")
+@irreducible("variable.method[[<typeArguments, ...>]](arguments, ...)")
 R callOn<O : object, R>(Variable<O> variable, @memberOf(variable) Function<R> method, TypeArguments typeArguments,
 	Arguments arguments);
 
@@ -520,203 +520,203 @@ R callOn<O : object, R>(Variable<O> variable, @memberOf(variable) Function<R> me
 ///     if (next != null) {
 ///         next.play();
 ///     }
-@shorthand("variable.method[[<typeArguments, ...>]](arguments, ...)")
+@reducible("variable.method[[<typeArguments, ...>]](arguments, ...)")
 R callOnOptional<O : object, R>(Variable<Optional<O>> variable, @memberOf(O) Function<R> method,
 	TypeArguments typeArguments, Arguments arguments) {
 	(variable).method<typeArguments>(arguments)
 }
 
 /// Calls a static function of a type (or constructs a data enum variant) on the type's name.
-@core("type.function[[<typeArguments, ...>]](arguments, ...)")
+@irreducible("type.function[[<typeArguments, ...>]](arguments, ...)")
 R callStatic<O, R>(TypeName<O> type, @memberOf(type) Function<R> function, TypeArguments typeArguments,
 	Arguments arguments);
 
 /// Prints a number on a line of its own.
-@core("Console.print(value)") @effect(blocks)
+@irreducible("Console.print(value)") @effect(blocks)
 void print<T : number>(T value);
 
 /// Prints true or false on a line of its own.
-@core("Console.print(value)") @effect(blocks)
+@irreducible("Console.print(value)") @effect(blocks)
 void printBool(bool value);
 
 /// Negation. Negating the smallest value of an integer type gives it back.
-@core("-a", precedence = 14)
+@irreducible("-a", precedence = 14)
 T negate<T : signed>(T a);
 
-@core("-a", precedence = 14)
+@irreducible("-a", precedence = 14)
 T negateFloat<T : floating>(T a);
 
-@core("!a", precedence = 14) @logic(negation)
+@irreducible("!a", precedence = 14) @logic(negation)
 bool not(bool a);
 
 /// Every bit flipped.
-@core("~a", precedence = 14)
+@irreducible("~a", precedence = 14)
 T bitwiseNot<T : integer>(T a);
 
-@core("a * b", precedence = 13) @bounds(times)
+@irreducible("a * b", precedence = 13) @bounds(times)
 T multiply<T : number>(T a, T b);
 
-@core("a / b", precedence = 13)
+@irreducible("a / b", precedence = 13)
 T divide<T : floating>(T a, T b);
 
-@core("a + b", precedence = 12) @bounds(plus)
+@irreducible("a + b", precedence = 12) @bounds(plus)
 T add<T : number>(T a, T b);
 
-@core("a - b", precedence = 12) @bounds(minus)
+@irreducible("a - b", precedence = 12) @bounds(minus)
 T subtract<T : number>(T a, T b);
 
 /// Shifts the bits left. Only the low bits of the count are used, as on a GPU, so every count has
 /// a result: an `i32` shifts by `b & 31`.
-@core("a << b", precedence = 11)
+@irreducible("a << b", precedence = 11)
 T shiftLeft<T : integer>(T a, T b);
 
 /// Shifts the bits right, and keeps the sign of a signed number. Only the low bits of the count
 /// are used.
-@core("a >> b", precedence = 11)
+@irreducible("a >> b", precedence = 11)
 T shiftRight<T : integer>(T a, T b);
 
 /// The bits that both have. It binds tighter than a comparison, so `a & b == c` is `(a & b) == c`.
-@core("a & b", precedence = 10) @bounds(bitAnd)
+@irreducible("a & b", precedence = 10) @bounds(bitAnd)
 T bitwiseAnd<T : integer>(T a, T b);
 
 /// The bits that exactly one has.
-@core("a ^ b", precedence = 9)
+@irreducible("a ^ b", precedence = 9)
 T bitwiseXor<T : integer>(T a, T b);
 
 /// The bits that either has.
-@core("a | b", precedence = 8)
+@irreducible("a | b", precedence = 8)
 T bitwiseOr<T : integer>(T a, T b);
 
-@core("a < b", precedence = 7) @bounds(lt)
+@irreducible("a < b", precedence = 7) @bounds(lt)
 bool less<T : number>(T a, T b);
 
-@core("a <= b", precedence = 7) @bounds(le)
+@irreducible("a <= b", precedence = 7) @bounds(le)
 bool lessOrEqual<T : number>(T a, T b);
 
-@core("a > b", precedence = 7) @bounds(gt)
+@irreducible("a > b", precedence = 7) @bounds(gt)
 bool greater<T : number>(T a, T b);
 
-@core("a >= b", precedence = 7) @bounds(ge)
+@irreducible("a >= b", precedence = 7) @bounds(ge)
 bool greaterOrEqual<T : number>(T a, T b);
 
-@core("a == b", precedence = 6) @bounds(eq)
+@irreducible("a == b", precedence = 6) @bounds(eq)
 bool equal<T : number>(T a, T b);
 
-@core("a == b", precedence = 6)
+@irreducible("a == b", precedence = 6)
 bool equalBool(bool a, bool b);
 
-@core("a != b", precedence = 6) @bounds(ne)
+@irreducible("a != b", precedence = 6) @bounds(ne)
 bool notEqual<T : number>(T a, T b);
 
-@core("a != b", precedence = 6)
+@irreducible("a != b", precedence = 6)
 bool notEqualBool(bool a, bool b);
 
 /// An optional equals a value where it has one, and that one is equal: `current == 42`.
-@shorthand("a == b", precedence = 6)
+@reducible("a == b", precedence = 6)
 bool equalsPresent<T : IEquatable>(Optional<T> a, T b) {
 	a != null && a == b
 }
 
 /// An optional differs from a value where it has none, or another one.
-@shorthand("a != b", precedence = 6)
+@reducible("a != b", precedence = 6)
 bool differsFromPresent<T : IEquatable>(Optional<T> a, T b) {
 	!(a == b)
 }
 
 /// Whether an optional has a value. Where it does, a variable is read as that value: in
 /// `if (next != null) { ... }` the block reads `next` as a `Track`, not as a `Track?`.
-@core("value != null", precedence = 6) @narrows(value)
+@irreducible("value != null", precedence = 6) @narrows(value)
 bool isPresent<T>(Optional<T> value);
 
 /// The right side runs only when the left one is true.
-@core("a && b", precedence = 5) @logic(conjunction)
-bool and(bool a, @where(a) bool b);
+@irreducible("a && b", precedence = 5) @logic(conjunction)
+bool and(bool a, @whenTrue(a) bool b);
 
 /// The right side runs only when the left one is false.
-@core("a || b", precedence = 4) @logic(disjunction)
-bool or(bool a, @unless(a) bool b);
+@irreducible("a || b", precedence = 4) @logic(disjunction)
+bool or(bool a, @whenFalse(a) bool b);
 
 /// One of two values: `then` when the condition is true, and `otherwise` when it isn't. Only that
 /// one runs.
-@core("condition ? then : otherwise", precedence = 3, right)
-T conditional<T>(bool condition, @where(condition) @retains T then, @unless(condition) @retains T otherwise);
+@irreducible("condition ? then : otherwise", precedence = 3, right)
+T conditional<T>(bool condition, @whenTrue(condition) @retains T then, @whenFalse(condition) @retains T otherwise);
 
 /// The value of an optional, or another value where it has none: `title || "untitled"`. The right
 /// side runs only where the left one has no value.
-@shorthand("value || fallback", precedence = 4)
-T fallback<T>(Optional<T> value, @unless(value) T fallback) {
+@reducible("value || fallback", precedence = 4)
+T fallback<T>(Optional<T> value, @whenFalse(value) T fallback) {
 	value != null ? value : fallback
 }
 
 /// On a `bool?`, `||` could mean that or the `||` of two bools, so it is refused.
-@shorthand("value || fallback", precedence = 4)
-@error("`||` on a `bool?` is ambiguous: write `== true` to test it")
-bool fallbackBool(Optional<bool> value, @unless(value) bool fallback);
+@reducible("value || fallback", precedence = 4)
+@compileError("`||` on a `bool?` is ambiguous: write `== true` to test it")
+bool fallbackBool(Optional<bool> value, @whenFalse(value) bool fallback);
 
 /// Assignment to a variable or a field. It binds loosest and has no value, so `if (a = b)` is an
 /// error. A variable or a field that referred to an object refers to the new one, and the old one
 /// is released.
-@core("left = value", precedence = 1)
-void assign<T>(@assignable T left, @retains T value);
+@irreducible("left = value", precedence = 1)
+void assign<T>(@lvalue T left, @retains T value);
 
 // Shorthands: each has a body written in the features above, and lowering replaces each use with it.
 
 /// An expression in parentheses is that expression. The C that is written has parentheses where C
 /// needs them, which is not always where the program has them.
-@shorthand("(inner)")
+@reducible("(inner)")
 T group<T>(T inner) {
 	inner
 }
 
 /// Whether an optional has no value.
-@shorthand("value == null", precedence = 6)
+@reducible("value == null", precedence = 6)
 bool isMissing<T>(Optional<T> value) {
 	!(value != null)
 }
 
 /// Compound assignment: `total += 5` is `total = total + 5`. Each operator below has one.
-@shorthand("left += value", precedence = 1)
-void addAssign<T>(@assignable T left, T value) {
+@reducible("left += value", precedence = 1)
+void addAssign<T>(@lvalue T left, T value) {
 	left = left + value
 }
 
-@shorthand("left -= value", precedence = 1)
-void subtractAssign<T>(@assignable T left, T value) {
+@reducible("left -= value", precedence = 1)
+void subtractAssign<T>(@lvalue T left, T value) {
 	left = left - value
 }
 
-@shorthand("left *= value", precedence = 1)
-void multiplyAssign<T>(@assignable T left, T value) {
+@reducible("left *= value", precedence = 1)
+void multiplyAssign<T>(@lvalue T left, T value) {
 	left = left * value
 }
 
-@shorthand("left /= value", precedence = 1)
-void divideAssign<T>(@assignable T left, T value) {
+@reducible("left /= value", precedence = 1)
+void divideAssign<T>(@lvalue T left, T value) {
 	left = left / value
 }
 
-@shorthand("left <<= value", precedence = 1)
-void shiftLeftAssign<T : integer>(@assignable T left, T value) {
+@reducible("left <<= value", precedence = 1)
+void shiftLeftAssign<T : integer>(@lvalue T left, T value) {
 	left = left << value
 }
 
-@shorthand("left >>= value", precedence = 1)
-void shiftRightAssign<T : integer>(@assignable T left, T value) {
+@reducible("left >>= value", precedence = 1)
+void shiftRightAssign<T : integer>(@lvalue T left, T value) {
 	left = left >> value
 }
 
-@shorthand("left &= value", precedence = 1)
-void bitwiseAndAssign<T : integer>(@assignable T left, T value) {
+@reducible("left &= value", precedence = 1)
+void bitwiseAndAssign<T : integer>(@lvalue T left, T value) {
 	left = left & value
 }
 
-@shorthand("left ^= value", precedence = 1)
-void bitwiseXorAssign<T : integer>(@assignable T left, T value) {
+@reducible("left ^= value", precedence = 1)
+void bitwiseXorAssign<T : integer>(@lvalue T left, T value) {
 	left = left ^ value
 }
 
-@shorthand("left |= value", precedence = 1)
-void bitwiseOrAssign<T : integer>(@assignable T left, T value) {
+@reducible("left |= value", precedence = 1)
+void bitwiseOrAssign<T : integer>(@lvalue T left, T value) {
 	left = left | value
 }
 
@@ -726,7 +726,7 @@ void bitwiseOrAssign<T : integer>(@assignable T left, T value) {
 ///     for (i32 i = 0; i < 3; i += 1) {
 ///         Console.print(i);
 ///     }
-@shorthand("for (start condition; step) body")
+@reducible("for (start condition; step) body")
 Statement forLoop<T>(Statement start, bool condition, T step, Block body) {
 	{
 		start
@@ -735,13 +735,13 @@ Statement forLoop<T>(Statement start, bool condition, T step, Block body) {
 }
 
 /// Adds one to a variable or a field. It has no value, so it stands alone: `i++;`.
-@shorthand("variable++", precedence = 14)
-void increment<T : number>(@assignable T variable) {
+@reducible("variable++", precedence = 14)
+void increment<T : number>(@lvalue T variable) {
 	variable = variable + 1
 }
 
 /// Takes one from a variable or a field.
-@shorthand("variable--", precedence = 14)
-void decrement<T : number>(@assignable T variable) {
+@reducible("variable--", precedence = 14)
+void decrement<T : number>(@lvalue T variable) {
 	variable = variable - 1
 }

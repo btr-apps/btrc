@@ -248,7 +248,7 @@ class Control:
 
     def emit_leave(self, core: Core) -> tuple[str, int, str] | None:
         """Intercepts `break`/`continue` escaping a cleanup handler frame."""
-        is_cont = "loop" in core.feature.annotation("leaves").words()
+        is_cont = "loop" in core.feature.annotation("exits").words()
         t_depth = (next(i for i in range(len(self.loops) - 1, -1, -1) if self.loops[i][2])
                    if is_cont else len(self.loops) - 1)
         fin = next((h for h in reversed(self.handlers) if h["has_cleanup"] and h["loops"] > t_depth), None)
@@ -445,12 +445,12 @@ class Control:
         return emit.named[key].fill(lambda s: self.slot(core, s)[0]) if key in emit.named else ""
 
     def cleanup_slot(self, core: Core, slot: Slot) -> str:
-        """Fills `{cleanup}` for `@leaves`, `@ends`, constructors, and scoped block features."""
+        """Fills `{cleanup}` for `@exits`, `@terminates`, constructors, and scoped block features."""
         feature = core.feature
-        if (lv := feature.annotation("leaves")) is not None:
+        if (lv := feature.annotation("exits")) is not None:
             frame = next(e for e in reversed(self.loops) if e[2]) if "loop" in lv.words() else self.loops[-1]
             lines = self.cleanup_lines(frame[0], frame[1], True)
-        elif (end := feature.annotation("ends")) is not None and not end.values and not end.named:
+        elif (end := feature.annotation("terminates")) is not None and not end.values and not end.named:
             lines = self.cleanup_lines(0, 0, True)
         else:
             body = next((core.values[i] for i, p in enumerate(feature.parameters) if p.has("body")), None)

@@ -1,7 +1,7 @@
 # btrc-next
 
 The btrc compiler, built as a compiler of compilers. The language and its targets are data: btrd
-files in `spec/language/` and `spec/targets/`, written with the annotations and kinds that
+files in `spec/language/` and `spec/targets/`, written with the annotations and nodes that
 `spec/schema.btrd` declares. The Python in `engine/python/btrc/` reads those files and knows no
 language. btrcpy is this Python compiler. btrcc, the same compiler written in btrc in `engine/`,
 comes later and must emit the same bytes.
@@ -44,22 +44,22 @@ Each phase is one file in `engine/python/btrc/`.
 | Loader | reader.py, meta.py, loader.py, features.py | Reads the language's files into tables. Reports anything that `spec/schema.btrd` doesn't declare. | every file |
 | Lexer | lexer.py | Source text to tokens. | the symbols in the patterns |
 | Parser | parser.py | Tokens to a syntax tree with one kind of node: a use of a feature, with what the program wrote for each of its parameters. | every pattern: declarations, statements, expressions, types |
-| Symbol table | symbol_table.py, interface.py | What each name refers to. Each declaration's interface and the names it uses from other declarations are found in interface.py (after lowering.py expands structural shorthands at parse time); the signatures of those names are part of its check's cache key. A member is looked up in a type, then in the types it extends, then in the ones those implement. | what each feature declares, the scopes it opens, and what a type extends and implements |
-| Types | types.py, inference.py, members.py, flow_analysis.py, closures.py | Overload resolution, member and operator dispatch, type inference, flow narrowing, and first-class callables: picks the feature or function that each use means, gives every expression a type, resolves deferred lambdas and function values, analyzes bottom-up closure captures and mutable capture cells, and puts an expression inside an implicit feature where its type converts to the one expected. | parameter types, type parameters and their categories, the generic types, each number type's range, the implicit features, `@callable` and `@generated(cell)` features, which features are tests and where each feature's code runs |
-| Lowering | lowering.py | Parses shorthand bodies once at load time (rejecting cycles in structural shorthands) and replaces each expression or statement shorthand use with its body, until only core features are left. An expression that a body reads more than once is still evaluated once: it goes into a variable first. | shorthand bodies, the feature that keeps a value in a variable for a statement |
-| Rules | rules.py, ownership.py, closes.py, intervals.py, bounds.py, effects.py | The checks that need a whole declaration or cross-module effect graph. Every path of a function returns a value. A constructor sets every field that has no initial value, after the constructor of the parent class has run. A value type does not contain itself by value. An exhaustive branch handles every variant or value without duplicates or unreachable defaults. A `@handles` statement has a handler or cleanup and no duplicate or shadowed handlers. A class replaces only a method that can be replaced, with matching parameters, result, access, `@closes`, `@range`, and effect guarantees, and has code for every virtual function unless it is abstract. ownership.py checks `@weak` typing, cycle-edge reachability (including private fields on parent classes), and borrowed non-reassigned RC locals; closes.py tracks `@closes` resource obligations; intervals.py and bounds.py validate `@range`/`@proven`, devirtualize `@inline` concrete calls, prove bounds and non-zero divisors to rewrite `@proven` fast paths, and remove statically dead branches; effects.py checks `@contract` conditions and summarizes direct/transitive `@effect` and `@forbids` across modules via BFS. The same facts give a class its virtual table, which this phase adds to the class's declaration as nodes of the `@generated(virtualTable)` features. | annotations on core features |
-| Code generator | templates.py, code_generator.py, unwind.py, closure_emit.py, ownership.py, encoder.py, bitstream.py | A checked declaration to the target's code, by filling the target's templates, which templates.py reads once. A core feature can have one template for some types and one for the rest. A generic type's template is filled once for each instance. A call of a function that the target supplies is filled from that function's template. It retains a reference-counted object where a feature keeps it, and releases it where its variable ends. unwind.py emits structured error unwinding, throwing-call hoisting, `@handles` cleanup dispatch, and `@contract` checks from the target's named templates; closure_emit.py emits hoisted closures, function-value thunks, and mutable capture cells from `@callable` and `@generated(cell)` templates; ownership.py fills `@weak` load/store/release templates and filters release-free `@inline` effect hooks; encoder.py and bitstream.py encode `@format(words)` and `@format(bitstream)` target output into binary modules (used by `spirv` and `dxil`). | the target's file, which values a feature keeps, where a block, loop, or handler ends |
+| Symbol table | symbol_table.py, interface.py | What each name refers to. Each declaration's interface and the names it uses from other declarations are found in interface.py (after lowering.py expands structural reducible features at parse time); the signatures of those names are part of its check's cache key. A member is looked up in a type, then in the types it extends, then in the ones those implement. | what each feature declares, the scopes it opens, and what a type extends and implements |
+| Types | types.py, inference.py, members.py, flow_analysis.py, closures.py | Overload resolution, member and operator dispatch, type inference, flow narrowing, and first-class callables: picks the feature or function that each use means, gives every expression a type, resolves deferred lambdas and function values, analyzes bottom-up closure captures and mutable capture cells, and puts an expression inside a coercion feature where its type converts to the one expected. | parameter types, type parameters and their categories, the generic types, each number type's range, the coercion features, `@callable` and `@synthesized(cell)` features, which features are tests and where each feature's code runs |
+| Lowering | lowering.py | Parses reducible bodies once at load time (rejecting cycles in structural reducible features) and replaces each expression or statement reducible use with its body, until only irreducible features are left. An expression that a body reads more than once is still evaluated once: it goes into a variable first. | reducible bodies, the feature that keeps a value in a variable for a statement |
+| Rules | rules.py, ownership.py, closes.py, intervals.py, bounds.py, effects.py | The checks that need a whole declaration or cross-module effect graph. Every path of a function returns a value. A constructor sets every field that has no initial value, after the constructor of the parent class has run. A value type does not contain itself by value. An exhaustive branch handles every variant or value without duplicates or unreachable defaults. A `@handles` statement has a handler or cleanup and no duplicate or shadowed handlers. A class replaces only a method that can be replaced, with matching parameters, result, access, `@closes`, `@range`, and effect guarantees, and has code for every virtual function unless it is abstract. ownership.py checks `@weak` typing, cycle-edge reachability (including private fields on parent classes), and borrowed non-reassigned RC locals; closes.py tracks `@closes` resource obligations; intervals.py and bounds.py validate `@range`/`@proven`, devirtualize `@inline` concrete calls, prove bounds and non-zero divisors to rewrite `@proven` fast paths, and remove statically dead branches; effects.py checks `@contract` conditions and summarizes direct/transitive `@effect` and `@forbids` across modules via BFS. The same facts give a class its virtual table, which this phase adds to the class's declaration as nodes of the `@synthesized(virtualTable)` features. | annotations on irreducible features |
+| Code generator | templates.py, code_generator.py, unwind.py, closure_emit.py, ownership.py, encoder.py, bitstream.py | A checked declaration to the target's code, by filling the target's templates, which templates.py reads once. An irreducible feature can have one template for some types and one for the rest. A generic type's template is filled once for each instance. A call of a function that the target supplies is filled from that function's template. It retains a reference-counted object where a feature keeps it, and releases it where its variable ends. unwind.py emits structured error unwinding, throwing-call hoisting, `@handles` cleanup dispatch, and `@contract` checks from the target's named templates; closure_emit.py emits hoisted closures, function-value thunks, and mutable capture cells from `@callable` and `@synthesized(cell)` templates; ownership.py fills `@weak` load/store/release templates and filters release-free `@inline` effect hooks; encoder.py and bitstream.py encode `@format(words)` and `@format(bitstream)` target output into binary modules (used by `spirv` and `dxil`). | the target's file, which values a feature keeps, where a block, loop, or handler exits |
 | Build | build.py, run.py, queries.py, scheduler.py, store.py, toolchain.py | Queries over a saved graph, a content-addressed cache, one scheduler, and the C compiler and linker. jobs.py, stages.py and program.py run the phases on it as jobs and queries. A generic function is generated once for each set of types that the program uses it with, and a method of a generic class for the sets that a call can reach it with: directly, through the parent class, or through an interface. | nothing |
 
 The language is btrd files under `spec/language/`: `spec/language/btrc.btrd`, `spec/language/literals.btrd`,
 `spec/language/operators.btrd`, `spec/language/properties.btrd`, `spec/language/tuples.btrd`, `spec/language/enums.btrd`,
 `spec/language/errors.btrd`, `spec/language/effects.btrd`, `spec/language/functions.btrd`, `spec/language/ownership.btrd`,
-`spec/language/concurrency.btrd`, `spec/language/bounds.btrd` and `spec/language/vectors.btrd` declare btrc: its kinds of code, its types
-and its features. A core feature has a template in `spec/targets/c.btrd` (or its companion files `spec/targets/c/runtime.btrd` and `spec/targets/c/vectors.btrd`), the default C target, or in one of the `@partial` GPU targets (`spec/targets/metal.btrd`, `spec/targets/wgsl.btrd`, `spec/targets/cuda.btrd`, `spec/targets/spirv.btrd`, `spec/targets/dxil.btrd`). A shorthand has
+`spec/language/concurrency.btrd`, `spec/language/bounds.btrd` and `spec/language/vectors.btrd` declare btrc: its nodes, its types
+and its features. An irreducible feature has a template in `spec/targets/c.btrd` (or its companion files `spec/targets/c/runtime.btrd` and `spec/targets/c/vectors.btrd`), the default C target, or in one of the `@partial` GPU targets (`spec/targets/metal.btrd`, `spec/targets/wgsl.btrd`, `spec/targets/cuda.btrd`, `spec/targets/spirv.btrd`, `spec/targets/dxil.btrd`). A reducible feature has
 a body written in btrc, which lowering puts in its place.
 
 `spec/schema.btrd` declares everything those files can use: each annotation and each built-in
-kind of parameter, with a doc comment that says what it means. A language file that uses anything
+node, with a doc comment that says what it means. A language file that uses anything
 else is an error.
 
 A package is a folder with a package.btrd and `.btrc` files, like `tests/corpus/Hello`. Each file
@@ -86,8 +86,8 @@ other package reaches memory through its classes.
 1. Write the btrc a user would write and what it prints. Put the sample in the feature's doc
    comment, and the program with its output in `tests/test_language.py`, or in the file for its
    part of the language.
-2. If plainer btrc can say it, it is a `@shorthand` in `spec/language/btrc.btrd`. If only the target
-   can say it, it is a `@core` feature there, with its template in `spec/targets/c.btrd`. Where the
+2. If plainer btrc can say it, it is a `@reducible` in `spec/language/btrc.btrd`. If only the target
+   can say it, it is an `@irreducible` feature there, with its template in `spec/targets/c.btrd`. Where the
    target's code differs by type, the feature has a template with `@when` for those types and one
    for the rest. A helper function the code needs is a named value of the template, and code that
    many templates share is a `helper` declaration in the target's file. Either way it needs no
@@ -145,7 +145,7 @@ One file (plus optional companion files under `spec/targets/<target>/`) listed u
 Python that knows it, the code generator is missing something general. Stop: that is the owner's
 call.
 
-### Add an annotation or a kind of parameter
+### Add an annotation or a built-in node
 
 The owner's call. Once approved, declare it in `spec/schema.btrd` with its doc comment, use it
 in `spec/`, and test it in `tests/test_language_files.py`, in the same commit: what it does, and
@@ -171,7 +171,7 @@ status, roadmap, step plans, and decisions. Read it before you start, and update
 The shared rules say to decide without asking. In this repo, stop and ask before any of these:
 
 - raising a limit in `limits.toml`, or deleting or weakening a test;
-- adding an annotation, a built-in kind of parameter or a form of pattern. Show the btrd an
+- adding an annotation, a built-in node or a form of pattern. Show the btrd an
   author would write with it;
 - what a btrc feature looks like or means, when the owner hasn't said;
 - adding an import, a dependency, or a file that isn't Python, btrc, btrd or Nix.
@@ -180,8 +180,8 @@ The shared rules say to decide without asking. In this repo, stop and ask before
 
 Code, comments, messages, replies and commit messages use the words in this file and in
 `spec/schema.btrd`: lexer, parser, symbol table, types, rules, lowering, code generator;
-feature, core feature, shorthand, pattern, parameter, kind, category, target, template;
-overload, precedence, literal, implicit conversion, widening, narrowing, flow analysis;
+feature, irreducible feature, reducible feature, pattern, parameter, node, category, target, template;
+overload, precedence, literal, coercion, widening, narrowing, flow analysis;
 declaration, a declaration's interface, job, cache, limit; constructor, destructor, method, field, reference
 counted, retain, release, weak, cycle collector, closes, borrowed; class, interface, abstract class, parent class, inherit, extend, implement, override,
 virtual function, virtual table, subtype; enum, variant, underlying type, spare value, tuple, binding, discard,

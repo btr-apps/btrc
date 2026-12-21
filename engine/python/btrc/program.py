@@ -97,7 +97,7 @@ class Program(Stages):
     def instances_used(self):
         """Every instance the program uses, by the module that declares its generic function. A
         function that only the virtual table of a type names is one of them only if the program
-        uses a function whose call can reach that entry of the table: see @generated(virtualTable)."""
+        uses a function whose call can reach that entry of the table: see @synthesized(virtualTable)."""
         table, modules = yield [("table",), ("reachable",)]
         seeds = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
         used = yield [("used", path) for path in seeds]

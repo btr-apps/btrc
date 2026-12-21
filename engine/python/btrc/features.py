@@ -9,7 +9,7 @@ from __future__ import annotations
 from .reader import (GROUP, LITERAL, ONE, PATTERN, REPEAT, SEVERAL, Bare, Feature, LanguageError, parse_pattern,
                      part_literals, part_parameters, qualify_type)
 
-ACCESS = ("exported", "private")  # the annotations of a feature that says who can use what its code declares
+ACCESS = ("public", "private")  # the annotations of a feature that says who can use what its code declares
 VALUE = "Expression"  # the kind of all code that has a type
 TYPE = "Type"  # the kind of the code that writes a type
 
@@ -17,17 +17,17 @@ TYPE = "Type"  # the kind of the code that writes a type
 def resolve(language, feature: Feature, split, a) -> None:
     """Checks a feature's declaration and works out its kind and the parts of its pattern."""
     where, ann = f"{feature.where}: '{feature.name}'", feature.annotation
-    shorthand, implicit, setter, error = (ann(n) for n in ("shorthand", "implicit", "setter", "error"))
-    syntax, overload, gen = ann("core") or shorthand, ann("overload"), ann("generated")
-    for each in (implicit, gen, ann("accessor"), ann("logic"), ann("leaves"), ann("exhaustive"),
+    shorthand, implicit, setter, error = (ann(n) for n in ("reducible", "coercion", "assignTarget", "compileError"))
+    syntax, overload, gen = ann("irreducible") or shorthand, ann("overload"), ann("synthesized")
+    for each in (implicit, gen, ann("accessor"), ann("logic"), ann("exits"), ann("exhaustive"),
                  ann("effect"), ann("forbids"), ann("contract"), ann("callable"), ann("bounds"), ann("proven")):
         if each is not None and len(each.words()) != len(each.values):
             raise LanguageError(f"{where}: @{each.name} takes a word")
     generated = feature.generated = next(iter(gen.words())) if gen is not None else ""
     added = bool(implicit) + bool(setter) + bool(generated)
     if (syntax is None) == (added == 0) or added > 1 or (feature.body is None) != (shorthand is None or bool(error)):
-        raise LanguageError(f"{where} is a @shorthand with a body, or a @core, an @implicit, a @setter or a "
-                            f"@generated feature without one")
+        raise LanguageError(f"{where} is a @reducible with a body, or an @irreducible, a @coercion, an "
+                            f"@assignTarget or a @synthesized feature without one")
     feature.precedence = syntax.number("precedence") if syntax else None
     feature.right = syntax is not None and "right" in syntax.words()
     feature.language = language
@@ -36,23 +36,23 @@ def resolve(language, feature: Feature, split, a) -> None:
         feature.result, feature.of = f"{feature.result}<{feature.of}>", None
     if feature.result == "Function":
         if overload is None or syntax is shorthand or feature.parameters:
-            raise LanguageError(f"{where}: a feature returning `Function` is a @core @overload feature with no "
-                                f"parameters")
+            raise LanguageError(f"{where}: a feature returning `Function` is an @irreducible @overload feature "
+                                f"with no parameters")
         if feature.of is not None and not language.typed(feature.of, feature.generics):
             raise LanguageError(f"{where}: its result, {feature.of}, is no type or type parameter")
         feature.kind = "Function"
     elif feature.result == "Arguments":
         if feature.annotation("namedArgument") is None or syntax is shorthand:
-            raise LanguageError(f"{where}: a feature returning `Arguments` is a @core @namedArgument feature")
+            raise LanguageError(f"{where}: a feature returning `Arguments` is an @irreducible @namedArgument feature")
         feature.kind, feature.named_argument = "Arguments", True
     elif (feature.result == TYPE) != (feature.of is not None) or (feature.of and syntax is shorthand):
-        raise LanguageError(f"{where}: a feature that writes a type is a @core feature with the result `Type<T>`")
+        raise LanguageError(f"{where}: a feature that writes a type is an @irreducible feature with result `Type<T>`")
     else:
         feature.kind = VALUE
         if feature.result in language.kinds or feature.result == TYPE:
             feature.kind = feature.result
         elif not language.typed(feature.result, feature.generics):
-            raise LanguageError(f"{where}: its result, {feature.result}, is no kind, type or type parameter")
+            raise LanguageError(f"{where}: its result, {feature.result}, is no node, type or type parameter")
     if overload is not None:
         texts, category = overload.texts(), overload.named.get("category")
         if feature.kind == "Function":
@@ -65,9 +65,9 @@ def resolve(language, feature: Feature, split, a) -> None:
             feature.derived = True
         else:
             raise LanguageError(f"{where}: @overload on a feature goes on a `Function` feature with pattern strings, "
-                                f"or on a @shorthand expression with no values")
+                                f"or on a @reducible expression with no values")
     if feature.kind in language.lowers and shorthand is None:
-        raise LanguageError(f"{where}: every feature of '{feature.kind}' is a @shorthand")
+        raise LanguageError(f"{where}: every feature of '{feature.kind}' is a @reducible")
     for generic, category in feature.generics.items():
         if generic in language.types or generic in language.generic or generic in language.prelude:
             raise LanguageError(f"{where}: its type parameter '{generic}' has the name of a type")
@@ -95,13 +95,13 @@ def resolve(language, feature: Feature, split, a) -> None:
         parameter.takes = "code" if parameter.kind in language.kinds else "value" if typed else parameter.kind
         known = parameter.of is None or language.typed(parameter.of, feature.generics)
         if not (typed or parameter.kind in language.kinds or parameter.kind in language.meta.kinds) or not known:
-            raise LanguageError(f"{where}: the kind of '{parameter.name}' is no kind, type or type parameter")
+            raise LanguageError(f"{where}: the node of '{parameter.name}' is no node, type or type parameter")
         language.meta.check(parameter.annotations, parameter.takes)
         modules = [each.name for each in feature.parameters if each.kind == "Module" and each is not parameter]
-        for name, allowed, more in (("memberOf", [*names, *feature.generics], " or a type parameter"),
-                                    ("where", names, ""), ("unless", names, ""), ("inside", modules, ", a `Module`")):
-            if parameter.has(name) and str(parameter.annotation(name).values[0]) not in allowed:
-                raise LanguageError(f"{where}: @{name} names another of its parameters{more}")
+        for n, ok, m in (("memberOf", [*names, *feature.generics], " or a type parameter"), ("whenTrue", names, ""),
+                         ("whenFalse", names, ""), ("inside", modules, ", a `Module`")):
+            if parameter.has(n) and str(parameter.annotation(n).values[0]) not in ok:
+                raise LanguageError(f"{where}: @{n} names another of its parameters{m}")
         if (binds := parameter.annotation("binds")) is not None:
             if parameter.takes == "Number":
                 if binds.values:
@@ -119,7 +119,7 @@ def resolve(language, feature: Feature, split, a) -> None:
             if (eann := parameter.annotation(ename)) is not None and len(eann.words()) != len(eann.values):
                 raise LanguageError(f"{where}: @{ename} takes a word")
     if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
-        raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
+        raise LanguageError(f"{where}: a @coercion feature is an expression made from one expression")
     declares = feature.declares = [each.takes for each in feature.parameters if each.has("declares")]
     if feature.annotation("native") and feature.kind != VALUE and ("Function" not in declares or any(
             each.has("body") for each in feature.parameters)):
@@ -127,7 +127,7 @@ def resolve(language, feature: Feature, split, a) -> None:
     takes = [each.takes for each in feature.parameters]
     access = [name for name in ACCESS if ann(name) is not None]
     if len(access) > 1 or (access and not declares and "code" not in takes):
-        raise LanguageError(f"{where}: a feature has one of @exported and @private, for what its code declares")
+        raise LanguageError(f"{where}: a feature has one of @{ACCESS[0]} and @{ACCESS[1]}, for what its code declares")
     if ann("inline") is not None and "code" not in takes:
         raise LanguageError(f"{where}: @inline goes on a feature that wraps a declaration")
     if generated:
@@ -140,15 +140,15 @@ def resolve(language, feature: Feature, split, a) -> None:
             "defaultArgument": (feature.kind == VALUE and takes == ["Function", "Number"] and k[0][2] == r,
                                 "`T name<T>(Function<T> owner, Number index)`"),
             "virtualTable": (takes in ([TYPE, "Number"], ["Function"]),
-                             "`Kind name<T>(Type<T> type, Number first)` or `Kind name<R>(Function<R> function)`"),
-            "unreachable": (not takes and feature.kind in language.kinds, "`Kind name()`"),
+                             "`Node name<T>(Type<T> type, Number first)` or `Node name<R>(Function<R> function)`"),
+            "unreachable": (not takes and feature.kind in language.kinds, "`Node name()`"),
             "cell": (feature.kind == VALUE and len(k) == 1 and k[0][:2] == ("value", r), "`T name<T>(T value)`"),
         }[generated]
         if not ok:
-            raise LanguageError(f"{where}: a @generated({generated}) feature is {desc}")
+            raise LanguageError(f"{where}: a @synthesized({generated}) feature is {desc}")
     if error and not (shorthand or (implicit and "narrowed" in implicit.words())):
-        raise LanguageError(f"{where}: @error goes on an @implicit(narrowed) feature, or on a @shorthand in place "
-                            f"of its body")
+        raise LanguageError(f"{where}: @compileError goes on a @coercion(narrowed) feature, or on a @reducible in "
+                            f"place of its body")
     feature.error = error.texts() if error and shorthand else None  # an overload that is an error to use
     parse_pattern(feature, syntax, names, where)
     if (contextual := feature.annotation("contextual")) is not None:
@@ -171,14 +171,14 @@ def resolve(language, feature: Feature, split, a) -> None:
     feature.loops = any(p.has("loop") for p in feature.parameters)
     feature.setter_for = str(setter.values[0]) if setter else None
     if setter and feature.kind != VALUE:
-        raise LanguageError(f"{where}: a @setter feature is an expression")
+        raise LanguageError(f"{where}: an @assignTarget feature is an expression")
     feature.unwritten = [index for index, p in enumerate(feature.parameters)
-                         if any(p.has(a) for a in ("self", "virtual", "count", "given", "overload", "defaultValue",
+                         if any(p.has(a) for a in ("self", "virtual", "count", "context", "overload", "defaultValue",
                                                    "components"))
                          or (p.has("binds") and p.takes == "Number")
                          or (p.has("variant") and p.takes == "Number")
                          or (p.has("result") and p.takes == "Variable")
-                         or (p.has("extended") and not p.has("memberOf"))]
+                         or (p.has("super") and not p.has("memberOf"))]
     if (var_ann := ann("variant")) is not None and var_ann.named:
         raise LanguageError(f"{where}: @variant on a feature takes no named values")
     underlying = [p for p in feature.parameters if p.has("underlying")]
@@ -200,9 +200,9 @@ def resolve(language, feature: Feature, split, a) -> None:
     feature.callee = next((i for i, p in enumerate(feature.parameters) if p.takes == "Function"
                            and i not in feature.unwritten and not (p.has("declares") or p.has("memberOf"))), None)
     feature.cast, feature.table = bool(implicit and "subtype" in implicit.words()), generated == "virtualTable"
-    ends = ann("ends")
-    feature.exits = (ends is not None and not ends.values and not ends.named) or ann("leaves") is not None
-    feature.inherits = any(p.has("extended") and not p.has("memberOf") for p in feature.parameters)
+    ends = ann("terminates")
+    feature.exits = (ends is not None and not ends.values and not ends.named) or ann("exits") is not None
+    feature.inherits = any(p.has("super") and not p.has("memberOf") for p in feature.parameters)
     for index, parameter in enumerate(feature.parameters):
         if parameter.has("count"):
             target = str(parameter.annotation("count").values[0])
@@ -211,16 +211,16 @@ def resolve(language, feature: Feature, split, a) -> None:
                 raise LanguageError(f"{where}: @count names another parameter that repeats or is a `String`")
     positions = {index: position for position, index in enumerate(feature.order)}
     for index, parameter in enumerate(feature.parameters):
-        named = [str(parameter.annotation(name).values[0]) for name in ("where", "unless") if parameter.has(name)]
+        named = [str(parameter.annotation(n).values[0]) for n in ("whenTrue", "whenFalse") if parameter.has(n)]
         position = positions.get(names.index(named[0])) if named else None
         if named and (len(named) > 1 or position is None or position >= positions.get(index, 0)
                       or feature.parameters[feature.order[position]].takes != "value"
                       or feature.condition not in (None, position)):
-            raise LanguageError(f"{where}: @where and @unless name one expression of the feature, which its "
+            raise LanguageError(f"{where}: @whenTrue and @whenFalse name one expression of the feature, which its "
                                 f"pattern has before the parameters they are on")
         if named:
-            feature.condition, parameter.guard = position, parameter.has("where")
-    places = [index for index, parameter in enumerate(feature.parameters) if parameter.has("assignable") or (
+            feature.condition, parameter.guard = position, parameter.has("whenTrue")
+    places = [index for index, parameter in enumerate(feature.parameters) if parameter.has("lvalue") or (
         parameter.has("declares") and parameter.takes == "Variable")]
     kept = [index for index, parameter in enumerate(feature.parameters) if parameter.has("retains") and places
             and parameter.kind in (feature.parameters[places[0]].kind, feature.parameters[places[0]].of)]
@@ -230,12 +230,12 @@ def resolve(language, feature: Feature, split, a) -> None:
     if syntax is not None and sorted(feature.order) != written:
         raise LanguageError(f"{where}: its pattern names each of its parameters once, except the ones that no "
                             f"program writes")
-    for name in ("virtual", "extended", "overrides"):
+    for name in ("virtual", "super", "overrides"):
         used = feature.annotation(name) or any(each.has(name) for each in feature.parameters)
         if used and not any(each.has("self") for each in feature.parameters):
             raise LanguageError(f"{where}: @{name} is for a function that is called on an object, so the "
                                 f"feature has a parameter for that object")
-        if used and name != "extended" and "Function" not in declares:
+        if used and name != "super" and "Function" not in declares:
             raise LanguageError(f"{where}: @{name} goes on a feature that declares a function")
     if feature.annotation("is") and "TypeName" not in declares:
         raise LanguageError(f"{where}: @is goes on a feature that declares a type")
@@ -246,21 +246,21 @@ def resolve(language, feature: Feature, split, a) -> None:
         if len(rc.words()) != len(rc.values) or any(str(v) not in code_names for v in rc.values):
             raise LanguageError(f"{where}: @referenceCounted on a feature names its code parameters")
     if feature.annotation("default") and (shorthand or not set(feature.order) <= feature.repeats):
-        raise LanguageError(f"{where}: a @default feature is a @core feature that a program can write with "
+        raise LanguageError(f"{where}: a @default feature is an @irreducible feature that a program can write with "
                             f"nothing in it: each parameter in its pattern repeats")
-    for name in ("ends", "narrows"):
+    for name in ("terminates", "narrows"):
         if (ann_obj := feature.annotation(name)) is None:
             continue
         for value in ann_obj.values:
             if value not in names:
                 raise LanguageError(f"{where}: @{name} names its parameters, and '{value}' isn't one")
-        if name == "ends" and "all" in ann_obj.named:
+        if name == "terminates" and "all" in ann_obj.named:
             raw_target = ann_obj.named["all"]
             target = str(raw_target)
             if (ann_obj.values or not isinstance(raw_target, Bare) or target not in names
                     or names.index(target) not in feature.repeats
                     or feature.parameters[names.index(target)].takes != "code"):
-                raise LanguageError(f"{where}: @ends(all = ...) names a repeating code parameter")
+                raise LanguageError(f"{where}: @terminates(all = ...) names a repeating code parameter")
     scrut = next((i for i, p in enumerate(feature.parameters) if p.has("matches") and p.takes == "value"), None)
     arms = any(p.has("matches") and p.takes == "code" and i in feature.repeats
                for i, p in enumerate(feature.parameters))
@@ -357,7 +357,7 @@ def resolve(language, feature: Feature, split, a) -> None:
         pname, count = ar.values
         if (feature.body is not None or not isinstance(pname, Bare) or type(count) is not int or count <= 0
                 or str(pname) not in names or names.index(str(pname)) not in feature.repeats):
-            raise LanguageError(f"{where}: @arity names a repeating parameter and a positive whole number on @core")
+            raise LanguageError(f"{where}: @arity names a repeating parameter and a positive count on @irreducible")
         feature.exact[names.index(str(pname))] = count
     comp_params = [p for p in feature.parameters if p.has("components")]
     if (comp := ann("components")) is not None:
@@ -367,7 +367,7 @@ def resolve(language, feature: Feature, split, a) -> None:
                 or any(len(t) != len(texts[0]) or len(set(t)) != len(t) for t in texts)
                 or not comp_params or not has_field):
             raise LanguageError(f"{where}: @components takes equal-length component alphabets, a `@memberOf` `Field`, "
-                                f"and `@components` `Number` parameters on @core")
+                                f"and `@components` `Number` parameters on @irreducible")
         feature.components = tuple(texts)
     elif comp_params:
         raise LanguageError(f"{where}: @components on a parameter goes on a @components feature")

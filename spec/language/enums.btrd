@@ -2,90 +2,90 @@
 //! and tagged-union data enums (`enum Edit { Trim(f64 start, f64 end), Reverse }`).
 
 /// One variant of a plain enum.
-kind EnumVariant;
+node EnumVariant;
 
 /// A plain enum variant taking the next integer value (starting at 0).
-@core("name") @variant
+@irreducible("name") @variant
 EnumVariant plainVariant<O, U : integer>(@declares Field<O> name, @variant Number value);
 
 /// A plain enum variant with an explicit non-negative integer value.
-@core("name = literal") @variant
+@irreducible("name = literal") @variant
 EnumVariant valuedVariant<O, U : integer>(@declares Field<O> name, Number<U> literal, @variant Number value);
 
 /// A plain enum variant with an explicit negative integer value.
-@core("name = -literal") @variant
+@irreducible("name = -literal") @variant
 EnumVariant negativeVariant<O, U : integer>(@declares Field<O> name, @negative Number<U> literal,
 	@variant Number value);
 
 /// A plain enum whose underlying type defaults to `i32`.
-@shorthand("enum name { variants, ... }")
+@reducible("enum name { variants, ... }")
 Declaration plainEnum<T : value>(@declares TypeName<T> name, EnumVariant variants) {
 	enum name : i32 { variants }
 }
 
 /// A plain enum backed by an explicit integer type: `enum Opcode : u8 { Nop = 0x00, Load = 0x1F }`.
-@core("enum name : underlying { variants, ... }")
+@irreducible("enum name : underlying { variants, ... }")
 @is(value, IEquatable, discrete)
 Declaration sizedEnum<T : value, U : integer>(@declares TypeName<T> name, @underlying Type<U> underlying,
 	EnumVariant variants, @variant(category = spare) Number spare);
 
 /// One variant of a tagged-union data enum.
-kind DataVariant;
+node DataVariant;
 
 /// A data enum variant carrying typed payload fields: `Trim(f64 start, f64 end)`.
-@core("name(parameters, ...)") @variant @scope
+@irreducible("name(parameters, ...)") @variant @scope
 DataVariant payloadVariant<O>(@declares Function<O> name, Parameter parameters, @variant Number tag);
 
 /// A data enum variant with no payload: `Reverse`.
-@core("name") @variant
+@irreducible("name") @variant
 DataVariant unitVariant<O>(@declares Field<O> name, @variant Number tag);
 
 /// A tagged-union enum whose variants carry data: `enum Edit { Trim(f64 start, f64 end), Reverse }`.
-@core("enum name { variants, ... }")
+@irreducible("enum name { variants, ... }")
 @referenceCounted(variants) @is(value, tagged)
 Declaration dataEnum<T : value>(@declares TypeName<T> name, DataVariant variants);
 
 /// Reads a scoped enum variant on its type's name: `Quality.Draft` or `Edit.Reverse`.
-@core("type.field", precedence = 15)
+@irreducible("type.field", precedence = 15)
 T readStatic<O, T>(TypeName<O> type, @memberOf(type) Field<T> field);
 
 /// Value equality on a plain enum: `q == Quality.Full`.
-@core("a == b", precedence = 6)
+@irreducible("a == b", precedence = 6)
 bool equalEnum<T : discrete>(T a, T b);
 
 /// One branch of a `switch` statement.
-kind Case;
+node Case;
 
 /// Matches a data enum payload variant and binds its fields into the branch's scope.
-@core("case type.variant(bindings, ...): body ...") @scope @ends(body)
+@irreducible("case type.variant(bindings, ...): body ...") @scope @terminates(body)
 Case casePayload<O>(@matches TypeName<O> type, @memberOf(type) Function<O> variant,
 	@binds(variant) Binding bindings, Statement body, @variant Number tag);
 
 /// Matches a plain enum variant or a data enum unit variant.
-@core("case type.variant: body ...") @scope @ends(body)
+@irreducible("case type.variant: body ...") @scope @terminates(body)
 Case caseVariant<O>(@matches TypeName<O> type, @memberOf(type) Field<O> variant, Statement body,
 	@variant Number tag);
 
 /// Matches an integer literal or constant value.
-@core("case value: body ...") @scope @ends(body)
+@irreducible("case value: body ...") @scope @terminates(body)
 Case caseValue<T : integer>(@matches T value, Statement body);
 
 /// Catch-all branch for any unhandled value.
-@core("default: body ...") @scope @exhaustive(wildcard) @ends(body)
+@irreducible("default: body ...") @scope @exhaustive(wildcard) @terminates(body)
 Case caseDefault(Statement body);
 
 /// Appended to an exhaustive `switch` without a `default` branch so the target knows no path falls through.
-@generated(unreachable) @ends
+@synthesized(unreachable) @terminates
 Case unreachableCase();
 
 /// Exhaustive multi-way branch over a tagged-union data enum.
-@core("switch (value) { cases ... }") @exhaustive @ends(all = cases)
+@irreducible("switch (value) { cases ... }") @exhaustive @terminates(all = cases)
 Statement switchDataEnum<T : tagged>(@matches T value, @matches Case cases);
 
 /// Exhaustive multi-way branch over a plain enum.
-@core("switch (value) { cases ... }") @exhaustive @ends(all = cases)
+@irreducible("switch (value) { cases ... }") @exhaustive @terminates(all = cases)
 Statement switchPlainEnum<T : discrete>(@matches T value, @matches Case cases);
 
 /// Exhaustive multi-way branch over an integer value.
-@core("switch (value) { cases ... }") @exhaustive @ends(all = cases)
+@irreducible("switch (value) { cases ... }") @exhaustive @terminates(all = cases)
 Statement switchInteger<T : integer>(@matches T value, @matches Case cases);

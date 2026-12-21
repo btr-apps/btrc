@@ -73,7 +73,7 @@ class TargetFile:
 
     def __init__(self) -> None:
         self.target: Declaration | None = None
-        self.templates: dict[str, dict[str, list[Declaration]]] = {"type": {}, "core": {}, "native": {}, HELPER: {}}
+        self.templates: dict[str, dict] = {"type": {}, "irreducible": {}, "native": {}, HELPER: {}}
 
 
 class Language:
@@ -82,7 +82,7 @@ class Language:
         self.name = ""
         self.top = ""  # the kind a file is a list of
         self.kinds: list[str] = []
-        self.lowers: dict[str, str] = {}  # each @lowers kind -> the kind its shorthands lower to
+        self.lowers: dict[str, str] = {}  # each @reducesTo kind -> the kind its shorthands lower to
         self.types: dict[str, Type] = {}
         self.generic: dict[str, Type] = {}  # the generic types, like `Optional<T>`, by name
         self.aliases: dict[str, str] = {}  # @alias type name -> target type string (e.g. f32x4 -> Vec4<f32>)
@@ -101,15 +101,15 @@ class Language:
         self.pattern_prelude: list[tuple[str, ...]] = []  # for each pattern: the @prelude types it may need
         self.pattern_members: list[tuple[str, ...]] = []  # for each pattern: operator member names it may use
         self.pattern_named: set[int] = set()  # patterns that use or expand to @namedArgument
-        self.setters: dict[str, Feature] = {}  # @assignable core feature name -> its @setter feature
+        self.setters: dict[str, Feature] = {}  # @lvalue core feature name -> its @assignTarget feature
         self.operators: dict[str, Feature] = {}  # operator name (e.g. `operator +`) -> its @overload Feature
         self.operator_categories: dict[str, str] = {}  # operator name -> category added to types declaring it
         self.pattern_operators: dict[int, tuple] = {}  # pattern id -> (op_name, arity, category, result)
         self.setter_operators: dict[str, tuple] = {}  # setter feature name -> (op_name, arity, result)
         self.method_call: Feature | None = None  # the core feature that calls a method on an object
         self.named_argument: Feature | None = None  # the @namedArgument feature for `name = value` arguments
-        self.default_argument: Feature | None = None  # the @generated(defaultArgument) feature filling omitted defaults
-        self.unreachable: Feature | None = None  # the @generated(unreachable) case appended to exhaustive switches
+        self.default_argument: Feature | None = None  # @synthesized(defaultArgument) filling omitted defaults
+        self.unreachable: Feature | None = None  # the @synthesized(unreachable) case appended to exhaustive switches
         self.handler: Feature | None = None  # the @handles feature for structured error handling
         self.error_effect = ""  # the effect name handled by `handler`
         self.by_name: dict[str, Feature] = {}  # every feature by name
@@ -117,7 +117,7 @@ class Language:
         self.variant_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @variant items
         self.effect_kinds: frozenset[str] = frozenset()  # code kinds whose features declare @effect or @forbids
         self.void_type = ""  # the name of the language's @void type, if any
-        self.cell: Feature | None = None  # @generated(cell) mutable capture cell feature
+        self.cell: Feature | None = None  # @synthesized(cell) mutable capture cell feature
         self.block_lambda: Feature | None = None  # @callable(statements) feature that expression lambdas lower to
         self.expr_stmt: Feature | None = None  # core statement evaluating one expression (for void arrow lambdas)
         self.return_stmt: Feature | None = None  # core statement returning one @result value (for arrow lambdas)
@@ -127,7 +127,7 @@ class Language:
         self.forbid_labels: list[tuple[frozenset[str], str]] = []  # (forbids, label) sorted largest-first for spelling
         self.weak_declare: Feature | None = None  # @weak feature declaring a weak variable
         self.weak_effects: tuple[str, ...] = ()  # @effect tags produced by creating or storing a @weak reference
-        self.box_effects: frozenset[str] = frozenset()  # @effect tags on `@generated(cell)` value parameter
+        self.box_effects: frozenset[str] = frozenset()  # @effect tags on `@synthesized(cell)` value parameter
         self.heap_categories: frozenset[str] = frozenset()  # categories whose every type is a heap object
 
     def typed(self, type: str | None, generics: dict) -> bool:
@@ -220,14 +220,14 @@ class Language:
         if keyword == "target":
             self.targets[name].target = declaration
         elif keyword == "language" and not self.name:
-            self.name, self.top = name, str(declaration.all("files")[0].values[0]) if declaration.all("files") else ""
-        elif keyword == "kind" and name not in self.kinds and name != VALUE:
+            self.name, self.top = name, str(declaration.all("root")[0].values[0]) if declaration.all("root") else ""
+        elif keyword == "node" and name not in self.kinds and name != VALUE:
             self.kinds.append(name)
-            if declaration.all("lowers"):
-                self.lowers[name] = str(declaration.all("lowers")[0].values[0])
+            if declaration.all("reducesTo"):
+                self.lowers[name] = str(declaration.all("reducesTo")[0].values[0])
         elif keyword == "type" and name not in (*self.types, *self.generic, *self.prelude, *self.aliases):
             self.declare_type(declaration)
-        elif keyword in ("language", "kind", "type"):
+        elif keyword in ("language", "node", "type"):
             raise LanguageError(f"{where}: '{name}' is already declared")
         else:
             raise LanguageError(f"{where}: a language's files don't declare a `{keyword}`")
@@ -250,10 +250,10 @@ class Language:
             return
         categories = [str(value) for each in declaration.all("is") for value in each.values]
         limits = [value for each in declaration.all("range") for value in each.values] or [None, None]
-        mantissa = [value for each in declaration.all("mantissa") for value in each.values]
+        mantissa = [value for each in declaration.all("precision") for value in each.values]
         if any(type(limit) not in (int, float, type(None)) for limit in limits) or any(
                 type(bits) is not int for bits in mantissa):
-            raise LanguageError(f"{where}: @range takes two numbers, and @mantissa a whole number")
+            raise LanguageError(f"{where}: @range takes two numbers, and @precision a whole number")
         made = Type(name, frozenset(categories), *limits, *mantissa)
         made.category = categories[0] if categories else None
         made.generics, made.variadic = declaration.generics, declaration.variadic
@@ -304,11 +304,11 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
                 language.features.append(declaration)
                 names.add(declaration.name)
     if not language.name or language.top not in language.kinds:
-        raise LanguageError(f"{directory.name}: a language declares `@files(Kind) language name;` and that kind")
+        raise LanguageError(f"{directory.name}: a language declares `@root(Node) language name;` and that node")
     for kind, target_kind in language.lowers.items():
         if (target_kind != VALUE and target_kind not in language.kinds) or target_kind == kind or (
                 target_kind in language.lowers):
-            raise LanguageError(f"{language.name}: @lowers on '{kind}' names another kind of code")
+            raise LanguageError(f"{language.name}: @reducesTo on '{kind}' names another node")
     language.categories = {category for type in [*language.types.values(), *language.generic.values()]
                            for category in type.categories}
     validate_aliases(language, split)
@@ -341,7 +341,7 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     for feature in language.features:
         resolve(language, feature, split, a)
         if feature.kind == "Function":
-            name = feature.annotation("core").text()
+            name = feature.annotation("irreducible").text()
             language.operators[name] = feature
             if feature.overload_category:
                 language.operator_categories[name] = feature.overload_category
@@ -362,20 +362,20 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
         if feature.setter_for is None:
             continue
         target = by_name.get(feature.setter_for)
-        if target is None or target.body is not None or target.error or target.annotation("assignable") is None:
-            raise LanguageError(f"{feature.where}: '{feature.name}': @setter names an @assignable @core feature")
+        if target is None or target.body is not None or target.error or target.annotation("lvalue") is None:
+            raise LanguageError(f"{feature.where}: '{feature.name}': @assignTarget names an @lvalue @irreducible")
         if target.name in language.setters:
-            raise LanguageError(f"{feature.where}: '{feature.name}': '{target.name}' already has a @setter")
+            raise LanguageError(f"{feature.where}: '{feature.name}': '{target.name}' already has an @assignTarget")
         language.setters[target.name] = feature
     method_calls = [feature for feature in language.features if feature.body is None and not feature.error
                     and [p.takes for p in feature.parameters] == ["value", "Function", "TypeArguments", "Arguments"]
-                    and feature.parameters[1].has("memberOf") and not feature.parameters[1].has("extended")]
+                    and feature.parameters[1].has("memberOf") and not feature.parameters[1].has("super")]
     language.method_call = method_calls[0] if method_calls else None
     language.tables = once([feature for feature in language.features if feature.table],
                            lambda feature: feature.parameters[0].takes,
-                           "a language has one @generated(virtualTable) feature of each form")
+                           "a language has one @synthesized(virtualTable) feature of each form")
     once([feature for feature in language.features if feature.annotation("default")], lambda feature: feature.kind,
-         "a kind of code has one @default feature")
+         "a node has one @default feature")
     typed = {parameter.kind for feature in language.features if "TypeName" in feature.declares
              for parameter in feature.parameters}
     language.structural = frozenset({language.top} | {p.kind for f in language.features if "TypeName" in f.declares
@@ -384,27 +384,27 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
         if "TypeName" not in feature.declares and feature.kind not in typed and any(
                 each.has(name) for each in feature.parameters):
             raise LanguageError(f"{feature.where}: '{feature.name}': @{name} goes on a feature that declares a type, "
-                                f"or on one of a kind that such a feature takes")
-    implicit = [feature for feature in language.features if feature.annotation("implicit") is not None]
-    language.narrowed = [feature for feature in implicit if "narrowed" in feature.annotation("implicit").words()]
+                                f"or on one of a node that such a feature takes")
+    implicit = [feature for feature in language.features if feature.annotation("coercion") is not None]
+    language.narrowed = [feature for feature in implicit if "narrowed" in feature.annotation("coercion").words()]
     language.implicit = [feature for feature in implicit if feature not in language.narrowed]
     temporary = [feature for feature in language.features if feature.generated == "temporary"]
-    reads = [feature for feature in language.features if feature.annotation("assignable") is not None
+    reads = [feature for feature in language.features if feature.annotation("lvalue") is not None
              and [parameter.takes for parameter in feature.parameters] == ["Variable"]]
     if len(temporary) > 1 or (temporary and not reads):
-        raise LanguageError(f"{temporary[-1].where}: '{temporary[-1].name}': a language has one @generated(temporary) "
-                            f"feature, and an @assignable feature that reads a variable")
+        raise LanguageError(f"{temporary[-1].where}: '{temporary[-1].name}': a language has one "
+                            f"@synthesized(temporary) feature, and an @lvalue feature that reads a variable")
     language.temporary = temporary[0] if temporary else None
     language.reads = reads[0] if reads else None
-    language.sequence = only_one([f for f in language.features if f.generated == "sequence"], "@generated(sequence)")
+    language.sequence = only_one([f for f in language.features if f.generated == "sequence"], "@synthesized(sequence)")
     language.named_argument = only_one([f for f in language.features if f.named_argument], "@namedArgument")
     def_args = [f for f in language.features if f.default_argument]
-    language.default_argument = only_one(def_args, "@generated(defaultArgument)")
+    language.default_argument = only_one(def_args, "@synthesized(defaultArgument)")
     language.unreachable = only_one([f for f in language.features if f.generated == "unreachable"],
-                                    "@generated(unreachable)")
+                                    "@synthesized(unreachable)")
     language.handler = only_one([f for f in language.features if f.handles is not None], "@handles")
     language.error_effect = language.handler.handles[0] if language.handler is not None else ""
-    language.cell = only_one([f for f in language.features if f.generated == "cell"], "@generated(cell)")
+    language.cell = only_one([f for f in language.features if f.generated == "cell"], "@synthesized(cell)")
     language.block_lambda = only_one([f for f in language.features if f.callable == "statements"],
                                      "@callable(statements)")
     language.weak_declare = only_one([f for f in language.features if f.weak and "Variable" in f.declares],
@@ -427,7 +427,7 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     if language.block_lambda is not None:
         if language.cell is None:
             raise LanguageError(f"{language.block_lambda.where}: '{language.block_lambda.name}': "
-                                f"@callable(statements) requires a @generated(cell) feature")
+                                f"@callable(statements) requires a @synthesized(cell) feature")
         bk = next(p.kind for p in language.block_lambda.parameters if p.has("body"))
         language.block_feat = next((f for f in language.features if f.body is None and f.kind == bk
                                     and len(f.parameters) == 1 and (f.scoped or f.parameters[0].has("scope"))), None)

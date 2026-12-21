@@ -74,7 +74,7 @@ def qualified(module: str, visible: dict, signature: dict, named: bool = False) 
 def usable(table: dict, path: str, other: str, declared: dict) -> bool:
     """Whether a module can use what another module declares: every package can use it, or the two
     modules are in one package."""
-    return declared["access"] == "exported" or table["owner"][other] == table["owner"][path]
+    return declared["access"] == "public" or table["owner"][other] == table["owner"][path]
 
 
 def named(types: list) -> set[str]:
@@ -250,7 +250,7 @@ class Stages(Run):
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")
                                                    else not (interface.get("body") or "names" in interface)) else {})}
             if not owner or interface.get("constructor"):
-                if owner and each["access"] == "exported":
+                if owner and each["access"] == "public":
                     signature["access"] = types.get(owner, {}).get("access", "")
                 functions.setdefault(interface["name"], []).append(signature)
             elif owner in types:
@@ -407,7 +407,7 @@ class Stages(Run):
                             bool(named_arg), each == own_type) for each in prelude_asked]
             for each, shape in zip(prelude_asked, found):
                 other = table["names"][each.rpartition(".")[0]]
-                if shape and (shape["access"] == "exported" or table["owner"][other] == owner_index):
+                if shape and (shape["access"] == "public" or table["owner"][other] == owner_index):
                     shapes[each], seen = shape, seen | {each}
                     wanted |= members(shape) - seen
         while wanted:

@@ -134,300 +134,300 @@ helper iid;
 
 // Declarations and entry points.
 
-@emit("") core import;
-@emit("") core importSeveral;
-@emit("") core typeParameter;
-@emit("") core dspEffect;
-@emit("") core noThrowEffect;
-@emit("") core realtimeEffect;
-@emit("") core allocNoneEffect;
-@emit("{declaration}") core public;
-@emit("{declaration}") core effectDeclaration;
-@emit("{member}") core effectMember;
-@emit("{declaration}") core producedDeclaration;
-@emit("") core gpuPublic;
-@emit("{declaration}") core inlineDeclaration;
-@emit("{member}") core inlineMember;
+@emit("") irreducible import;
+@emit("") irreducible importSeveral;
+@emit("") irreducible typeParameter;
+@emit("") irreducible dspEffect;
+@emit("") irreducible noThrowEffect;
+@emit("") irreducible realtimeEffect;
+@emit("") irreducible allocNoneEffect;
+@emit("{declaration}") irreducible public;
+@emit("{declaration}") irreducible effectDeclaration;
+@emit("{member}") irreducible effectMember;
+@emit("{declaration}") irreducible producedDeclaration;
+@emit("") irreducible gpuPublic;
+@emit("{declaration}") irreducible inlineDeclaration;
+@emit("{member}") irreducible inlineMember;
 @emit("", declarations = "(const_glb %v_{name} {value})",
-	declarationsCleanup = "(const_glb %v_{name} (seq {before:\n} {value}))") core constant;
+	declarationsCleanup = "(const_glb %v_{name} (seq {before:\n} {value}))") irreducible constant;
 
 @when(T, readBuffer)
 @emit("({type} %p_{name})", paramType = "{type}", paramInit = "(alias_sym %v_{name} %p_{name})",
 	declarations = "(once cap_varptr 0 (ins 17 4441))")
-core parameter;
+irreducible parameter;
 @when(T, rwBuffer)
 @emit("({type} %p_{name})", paramType = "{type}", paramInit = "(alias_sym %v_{name} %p_{name})",
 	declarations = "(once cap_varptr 0 (ins 17 4441))")
-core parameter;
+irreducible parameter;
 @emit("({type} %p_{name})", paramType = "{type}", paramInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) %p_{name})")
-core parameter;
+irreducible parameter;
 
 @emit("",
 	gpuBind = "(var_glb 8 59 {type} %g_{enclosing}_qb{n} 12)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}) (ins 71 %g_{enclosing}_qb{n} 24))",
 	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
-core gpuReadBufferParam;
+irreducible gpuReadBufferParam;
 
 @emit("",
 	gpuBind = "(var_glb 8 59 {type} %g_{enclosing}_qb{n} 12)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
 	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
-core gpuRwBufferParam;
+irreducible gpuRwBufferParam;
 
 @when(T, matrix)
 @emit("",
 	gpuBind = "(once ubo_st_{enclosing}_qb{n} 6 (ins 30 %ubo_st_{enclosing}_qb{n} {T.uboTy}))\n(once dec_ust_{enclosing}_qb{n} 5 (ins 71 %ubo_st_{enclosing}_qb{n} 2) (ins 72 %ubo_st_{enclosing}_qb{n} 0 35 0) (ins 72 %ubo_st_{enclosing}_qb{n} 0 5) (ins 72 %ubo_st_{enclosing}_qb{n} 0 7 16))\n(once ubo_pt_{enclosing}_qb{n} 6 (ins 32 %ubo_pt_{enclosing}_qb{n} 2 %ubo_st_{enclosing}_qb{n}))\n(var_glb 8 59 %ubo_pt_{enclosing}_qb{n} %g_{enclosing}_qb{n} 2)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
 	gpuInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) (let_tmp %_r (ld {T.uboTy} (res 65 {T.ptrUni} %g_{enclosing}_qb{n} (kon 43 %t_i32 0))) {T.fromMat}))")
-core gpuValueParam;
+irreducible gpuValueParam;
 
 @emit("",
 	gpuBind = "(once ubo_st_{enclosing}_qb{n} 6 (ins 30 %ubo_st_{enclosing}_qb{n} {type}))\n(once dec_ust_{enclosing}_qb{n} 5 (ins 71 %ubo_st_{enclosing}_qb{n} 2) (ins 72 %ubo_st_{enclosing}_qb{n} 0 35 0))\n(once ubo_pt_{enclosing}_qb{n} 6 (ins 32 %ubo_pt_{enclosing}_qb{n} 2 %ubo_st_{enclosing}_qb{n}))\n(var_glb 8 59 %ubo_pt_{enclosing}_qb{n} %g_{enclosing}_qb{n} 2)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
 	gpuInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) (ld {type} (res 65 {T.ptrUni} %g_{enclosing}_qb{n} (kon 43 %t_i32 0))))")
-core gpuValueParam;
+irreducible gpuValueParam;
 
 @emit("(once ft_{result}_{parameters.paramType:_} 6 (ins 33 %ft_{result}_{parameters.paramType:_} {result} {parameters.paramType: }))\n(proc 9 {result} %fn_{name} %ft_{result}_{parameters.paramType:_} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
-core function;
+irreducible function;
 @emit("(once ft_{result}_{parameters.paramType:_} 6 (ins 33 %ft_{result}_{parameters.paramType:_} {result} {parameters.paramType: }))\n(proc 9 {result} %fn_{name} %ft_{result}_{parameters.paramType:_} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n)")
-core staticMethod;
+irreducible staticMethod;
 
 @emit("{parameters.gpuBind:\n}\n(once ft_%t_void_ 6 (ins 33 %ft_%t_void_ %t_void))\n(ent 3 15 5 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 17 64 1 1))\n(proc 9 %t_void %fn_{name} %ft_%t_void_ ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)")
-core gpuCompute;
+irreducible gpuCompute;
 @emit("{parameters.gpuBind:\n}\n(once ft_%t_void_ 6 (ins 33 %ft_%t_void_ %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_vpos_{name} 3)\n(once dec_vpos_{name} 5 (ins 71 %g_vpos_{name} 11 0))\n(once ft_{result}_ 6 (ins 33 %ft_{result}_ {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result}_ ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 0 %fn_{name} zstr:\"{name}\")\n(proc 9 %t_void %fn_{name} %ft_%t_void_ ()\n\t(st %g_vpos_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
-core gpuVertex;
+irreducible gpuVertex;
 @emit("{parameters.gpuBind:\n}\n(once ft_%t_void_ 6 (ins 33 %ft_%t_void_ %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result}_ 6 (ins 33 %ft_{result}_ {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result}_ ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7))\n(proc 9 %t_void %fn_{name} %ft_%t_void_ ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
-core gpuPixel;
+irreducible gpuPixel;
 @emit("{parameters.gpuBind:\n}\n(once ft_%t_void_ 6 (ins 33 %ft_%t_void_ %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result}_ 6 (ins 33 %ft_{result}_ {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result}_ ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7))\n(proc 9 %t_void %fn_{name} %ft_%t_void_ ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
-core gpuPixel2;
+irreducible gpuPixel2;
 @emit("{parameters.gpuBind:\n}\n(once ft_%t_void_ 6 (ins 33 %ft_%t_void_ %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result}_ 6 (ins 33 %ft_{result}_ {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result}_ ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7))\n(proc 9 %t_void %fn_{name} %ft_%t_void_ ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
-core gpuPixel3;
+irreducible gpuPixel3;
 @emit("{parameters.gpuBind:\n}\n(once ft_%t_void_ 6 (ins 33 %ft_%t_void_ %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result}_ 6 (ins 33 %ft_{result}_ {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result}_ ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7))\n(proc 9 %t_void %fn_{name} %ft_%t_void_ ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
-core gpuPixel4;
+irreducible gpuPixel4;
 
 // Statements.
 
-@emit("{value}") core expressionStatement;
-@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") core declare;
-@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") core declare;
-@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") core declareInferred;
-@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {T} %v_{name}) {value}))") core declareInferred;
-@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") core declareConstant;
-@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") core declareConstant;
-@emit("(seq {statements:\n})") core block;
-@emit("{block}") core nested;
-@emit("(sel {condition} ({then}) ())") core ifThen;
-@emit("(sel {condition} ({then}) ({otherwise}))") core ifElse;
+@emit("{value}") irreducible expressionStatement;
+@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") irreducible declare;
+@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") irreducible declare;
+@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") irreducible declareInferred;
+@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {T} %v_{name}) {value}))") irreducible declareInferred;
+@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") irreducible declareConstant;
+@emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") irreducible declareConstant;
+@emit("(seq {statements:\n})") irreducible block;
+@emit("{block}") irreducible nested;
+@emit("(sel {condition} ({then}) ())") irreducible ifThen;
+@emit("(sel {condition} ({then}) ({otherwise}))") irreducible ifElse;
 @emit("(rep () {condition} () ({body}))",
 	hoisted = "(rep ({condition.before:\n}) {condition} () ({body}))")
-core whileLoop;
+irreducible whileLoop;
 @emit("(rep_post ({body}) () {condition})",
 	hoisted = "(rep_post ({body}) ({condition.before:\n}) {condition})")
-core doWhile;
+irreducible doWhile;
 @emit("(rep () {condition} ({step}) ({body}))",
 	hoisted = "(rep ({condition.before:\n}) {condition} ({step.before:\n} {step}) ({body}))")
-core forStep;
-@emit("(exit_loop)") core break;
-@emit("(next_loop)") core continue;
-@emit("(retv {value})") core returnValue;
-@emit("(eff 253)") core returnNothing;
+irreducible forStep;
+@emit("(exit_loop)") irreducible break;
+@emit("(next_loop)") irreducible continue;
+@emit("(retv {value})") irreducible returnValue;
+@emit("(eff 253)") irreducible returnNothing;
 
 // Literals, conversions, variables, and calls.
 
-@when(T, f32) @emit("(kon 43 %t_f32 fl32:{digits})") core numberLiteral;
-@when(T, f16) @emit("(kon 43 %t_f16 fl16:{digits})") core numberLiteral;
-@when(T, i64, u64) @emit("(kon 43 {T} w64:{digits})") core numberLiteral;
-@emit("(kon 43 {T} {digits})") core numberLiteral;
-@when(T, f32) @emit("(kon 43 %t_f32 fl32:-{digits})") core negativeLiteral;
-@when(T, f16) @emit("(kon 43 %t_f16 fl16:-{digits})") core negativeLiteral;
-@when(T, i64) @emit("(kon 43 %t_i64 w64:-{digits})") core negativeLiteral;
-@emit("(kon 43 {T} -{digits})") core negativeLiteral;
+@when(T, f32) @emit("(kon 43 %t_f32 fl32:{digits})") irreducible numberLiteral;
+@when(T, f16) @emit("(kon 43 %t_f16 fl16:{digits})") irreducible numberLiteral;
+@when(T, i64, u64) @emit("(kon 43 {T} w64:{digits})") irreducible numberLiteral;
+@emit("(kon 43 {T} {digits})") irreducible numberLiteral;
+@when(T, f32) @emit("(kon 43 %t_f32 fl32:-{digits})") irreducible negativeLiteral;
+@when(T, f16) @emit("(kon 43 %t_f16 fl16:-{digits})") irreducible negativeLiteral;
+@when(T, i64) @emit("(kon 43 %t_i64 w64:-{digits})") irreducible negativeLiteral;
+@emit("(kon 43 {T} -{digits})") irreducible negativeLiteral;
 
-@when(From, floating) @when(To, floating) @emit("(res 115 {To} {value})") core widen;
-@when(From, signed) @when(To, floating) @emit("(res 111 {To} {value})") core widen;
-@when(From, unsigned) @when(To, floating) @emit("(res 112 {To} {value})") core widen;
-@when(From, signed) @when(To, signed) @emit("(res 114 {To} {value})") core widen;
-@when(From, unsigned) @when(To, unsigned) @emit("(res 113 {To} {value})") core widen;
-@when(From, unsigned) @when(To, signed) @emit("(res 124 {To} (res 113 {To.unsigned} {value}))") core widen;
+@when(From, floating) @when(To, floating) @emit("(res 115 {To} {value})") irreducible widen;
+@when(From, signed) @when(To, floating) @emit("(res 111 {To} {value})") irreducible widen;
+@when(From, unsigned) @when(To, floating) @emit("(res 112 {To} {value})") irreducible widen;
+@when(From, signed) @when(To, signed) @emit("(res 114 {To} {value})") irreducible widen;
+@when(From, unsigned) @when(To, unsigned) @emit("(res 113 {To} {value})") irreducible widen;
+@when(From, unsigned) @when(To, signed) @emit("(res 124 {To} (res 113 {To.unsigned} {value}))") irreducible widen;
 
-@emit("{value}") core numberAs;
+@emit("{value}") irreducible numberAs;
 
-@when(From, i8) @when(To, i8) @emit("{value}") core narrow;
-@when(From, u8) @when(To, u8) @emit("{value}") core narrow;
-@when(From, i16) @when(To, i16) @emit("{value}") core narrow;
-@when(From, u16) @when(To, u16) @emit("{value}") core narrow;
-@when(From, i32) @when(To, i32) @emit("{value}") core narrow;
-@when(From, u32) @when(To, u32) @emit("{value}") core narrow;
-@when(From, i64) @when(To, i64) @emit("{value}") core narrow;
-@when(From, u64) @when(To, u64) @emit("{value}") core narrow;
-@when(From, f16) @when(To, f16) @emit("{value}") core narrow;
-@when(From, f32) @when(To, f32) @emit("{value}") core narrow;
-@when(From, i8) @when(To, u8) @emit("(res 124 {To} {value})") core narrow;
-@when(From, u8) @when(To, i8) @emit("(res 124 {To} {value})") core narrow;
-@when(From, i16) @when(To, u16) @emit("(res 124 {To} {value})") core narrow;
-@when(From, u16) @when(To, i16) @emit("(res 124 {To} {value})") core narrow;
-@when(From, i32) @when(To, u32) @emit("(res 124 {To} {value})") core narrow;
-@when(From, u32) @when(To, i32) @emit("(res 124 {To} {value})") core narrow;
-@when(From, i64) @when(To, u64) @emit("(res 124 {To} {value})") core narrow;
-@when(From, u64) @when(To, i64) @emit("(res 124 {To} {value})") core narrow;
-@when(From, floating) @when(To, floating) @emit("(res 115 {To} {value})") core narrow;
-@when(From, floating) @when(To, signed) @emit("(res 110 {To} {value})") core narrow;
-@when(From, floating) @when(To, unsigned) @emit("(res 109 {To} {value})") core narrow;
-@when(From, signed) @when(To, floating) @emit("(res 111 {To} {value})") core narrow;
-@when(From, unsigned) @when(To, floating) @emit("(res 112 {To} {value})") core narrow;
-@when(From, signed) @when(To, signed) @emit("(res 114 {To} {value})") core narrow;
-@when(From, unsigned) @when(To, unsigned) @emit("(res 113 {To} {value})") core narrow;
-@when(From, signed) @when(To, unsigned) @emit("(res 124 {To} (res 114 {To.signed} {value}))") core narrow;
-@when(From, unsigned) @when(To, signed) @emit("(res 124 {To} (res 113 {To.unsigned} {value}))") core narrow;
+@when(From, i8) @when(To, i8) @emit("{value}") irreducible narrow;
+@when(From, u8) @when(To, u8) @emit("{value}") irreducible narrow;
+@when(From, i16) @when(To, i16) @emit("{value}") irreducible narrow;
+@when(From, u16) @when(To, u16) @emit("{value}") irreducible narrow;
+@when(From, i32) @when(To, i32) @emit("{value}") irreducible narrow;
+@when(From, u32) @when(To, u32) @emit("{value}") irreducible narrow;
+@when(From, i64) @when(To, i64) @emit("{value}") irreducible narrow;
+@when(From, u64) @when(To, u64) @emit("{value}") irreducible narrow;
+@when(From, f16) @when(To, f16) @emit("{value}") irreducible narrow;
+@when(From, f32) @when(To, f32) @emit("{value}") irreducible narrow;
+@when(From, i8) @when(To, u8) @emit("(res 124 {To} {value})") irreducible narrow;
+@when(From, u8) @when(To, i8) @emit("(res 124 {To} {value})") irreducible narrow;
+@when(From, i16) @when(To, u16) @emit("(res 124 {To} {value})") irreducible narrow;
+@when(From, u16) @when(To, i16) @emit("(res 124 {To} {value})") irreducible narrow;
+@when(From, i32) @when(To, u32) @emit("(res 124 {To} {value})") irreducible narrow;
+@when(From, u32) @when(To, i32) @emit("(res 124 {To} {value})") irreducible narrow;
+@when(From, i64) @when(To, u64) @emit("(res 124 {To} {value})") irreducible narrow;
+@when(From, u64) @when(To, i64) @emit("(res 124 {To} {value})") irreducible narrow;
+@when(From, floating) @when(To, floating) @emit("(res 115 {To} {value})") irreducible narrow;
+@when(From, floating) @when(To, signed) @emit("(res 110 {To} {value})") irreducible narrow;
+@when(From, floating) @when(To, unsigned) @emit("(res 109 {To} {value})") irreducible narrow;
+@when(From, signed) @when(To, floating) @emit("(res 111 {To} {value})") irreducible narrow;
+@when(From, unsigned) @when(To, floating) @emit("(res 112 {To} {value})") irreducible narrow;
+@when(From, signed) @when(To, signed) @emit("(res 114 {To} {value})") irreducible narrow;
+@when(From, unsigned) @when(To, unsigned) @emit("(res 113 {To} {value})") irreducible narrow;
+@when(From, signed) @when(To, unsigned) @emit("(res 124 {To} (res 114 {To.signed} {value}))") irreducible narrow;
+@when(From, unsigned) @when(To, signed) @emit("(res 124 {To} (res 113 {To.unsigned} {value}))") irreducible narrow;
 
-@when(V, gpuBuffer) @emit("{result}", before = "(alias_sym %v_{name} {value})") core temporaryValue;
-@emit("{result}", before = "(seq (var_loc {V.ptrFn} %v_{name}) (st (ld {V} %v_{name}) {value}))") core temporaryValue;
-@emit("{result}", before = "{first}") core sequenceValue;
-@emit("(kon 41 %t_bool)") core true;
-@emit("(kon 42 %t_bool)") core false;
-@when(T, gpuBuffer) @emit("%v_{name}") core read;
-@emit("(ld {T} %v_{name})") core read;
-@emit("(res 57 {R} %fn_{function} {arguments: })") core call;
-@emit("(res 57 {R} %fn_{function} {arguments: })") core callStatic;
+@when(V, gpuBuffer) @emit("{result}", before = "(alias_sym %v_{name} {value})") irreducible temporaryValue;
+@emit("{result}", before = "(seq (var_loc {V.ptrFn} %v_{name}) (st (ld {V} %v_{name}) {value}))") irreducible temporaryValue;
+@emit("{result}", before = "{first}") irreducible sequenceValue;
+@emit("(kon 41 %t_bool)") irreducible true;
+@emit("(kon 42 %t_bool)") irreducible false;
+@when(T, gpuBuffer) @emit("%v_{name}") irreducible read;
+@emit("(ld {T} %v_{name})") irreducible read;
+@emit("(res 57 {R} %fn_{function} {arguments: })") irreducible call;
+@emit("(res 57 {R} %fn_{function} {arguments: })") irreducible callStatic;
 
 // Scalar operators (exact SPIR-V 1.5 signed/unsigned/ordered/unordered comparison opcodes and short-circuiting).
 
-@emit("(res 126 {T} {a})") core negate;
-@emit("(res 127 {T} {a})") core negateFloat;
-@emit("(res 168 %t_bool {a})") core not;
-@emit("(res 200 {T} {a})") core bitwiseNot;
-@when(T, floating) @emit("(res 133 {T} {a} {b})") core multiply;
-@emit("(res 132 {T} {a} {b})") core multiply;
-@emit("(res 136 {T} {a} {b})") core divide;
-@when(T, signed) @emit("(res 135 {T} {a} {b})") core divideUnchecked;
-@emit("(res 134 {T} {a} {b})") core divideUnchecked;
-@when(T, signed) @emit("(res 138 {T} {a} {b})") core remainderUnchecked;
-@emit("(res 137 {T} {a} {b})") core remainderUnchecked;
-@when(T, floating) @emit("(res 129 {T} {a} {b})") core add;
-@emit("(res 128 {T} {a} {b})") core add;
-@when(T, floating) @emit("(res 131 {T} {a} {b})") core subtract;
-@emit("(res 130 {T} {a} {b})") core subtract;
-@emit("(res 196 {T} {a} (res 199 {T} {b} (kon 43 {T} {T.kMask})))") core shiftLeft;
-@when(T, signed) @emit("(res 195 {T} {a} (res 199 {T} {b} (kon 43 {T} {T.kMask})))") core shiftRight;
-@emit("(res 194 {T} {a} (res 199 {T} {b} (kon 43 {T} {T.kMask})))") core shiftRight;
-@emit("(res 199 {T} {a} {b})") core bitwiseAnd;
-@emit("(res 198 {T} {a} {b})") core bitwiseXor;
-@emit("(res 197 {T} {a} {b})") core bitwiseOr;
-@when(T, floating) @emit("(res 184 %t_bool {a} {b})") core less;
-@when(T, signed) @emit("(res 177 %t_bool {a} {b})") core less;
-@emit("(res 176 %t_bool {a} {b})") core less;
-@when(T, floating) @emit("(res 188 %t_bool {a} {b})") core lessOrEqual;
-@when(T, signed) @emit("(res 179 %t_bool {a} {b})") core lessOrEqual;
-@emit("(res 178 %t_bool {a} {b})") core lessOrEqual;
-@when(T, floating) @emit("(res 186 %t_bool {a} {b})") core greater;
-@when(T, signed) @emit("(res 173 %t_bool {a} {b})") core greater;
-@emit("(res 172 %t_bool {a} {b})") core greater;
-@when(T, floating) @emit("(res 190 %t_bool {a} {b})") core greaterOrEqual;
-@when(T, signed) @emit("(res 175 %t_bool {a} {b})") core greaterOrEqual;
-@emit("(res 174 %t_bool {a} {b})") core greaterOrEqual;
-@when(T, floating) @emit("(res 180 %t_bool {a} {b})") core equal;
-@emit("(res 170 %t_bool {a} {b})") core equal;
-@emit("(res 164 %t_bool {a} {b})") core equalBool;
-@when(T, floating) @emit("(res 183 %t_bool {a} {b})") core notEqual;
-@emit("(res 171 %t_bool {a} {b})") core notEqual;
-@emit("(res 165 %t_bool {a} {b})") core notEqualBool;
+@emit("(res 126 {T} {a})") irreducible negate;
+@emit("(res 127 {T} {a})") irreducible negateFloat;
+@emit("(res 168 %t_bool {a})") irreducible not;
+@emit("(res 200 {T} {a})") irreducible bitwiseNot;
+@when(T, floating) @emit("(res 133 {T} {a} {b})") irreducible multiply;
+@emit("(res 132 {T} {a} {b})") irreducible multiply;
+@emit("(res 136 {T} {a} {b})") irreducible divide;
+@when(T, signed) @emit("(res 135 {T} {a} {b})") irreducible divideUnchecked;
+@emit("(res 134 {T} {a} {b})") irreducible divideUnchecked;
+@when(T, signed) @emit("(res 138 {T} {a} {b})") irreducible remainderUnchecked;
+@emit("(res 137 {T} {a} {b})") irreducible remainderUnchecked;
+@when(T, floating) @emit("(res 129 {T} {a} {b})") irreducible add;
+@emit("(res 128 {T} {a} {b})") irreducible add;
+@when(T, floating) @emit("(res 131 {T} {a} {b})") irreducible subtract;
+@emit("(res 130 {T} {a} {b})") irreducible subtract;
+@emit("(res 196 {T} {a} (res 199 {T} {b} (kon 43 {T} {T.kMask})))") irreducible shiftLeft;
+@when(T, signed) @emit("(res 195 {T} {a} (res 199 {T} {b} (kon 43 {T} {T.kMask})))") irreducible shiftRight;
+@emit("(res 194 {T} {a} (res 199 {T} {b} (kon 43 {T} {T.kMask})))") irreducible shiftRight;
+@emit("(res 199 {T} {a} {b})") irreducible bitwiseAnd;
+@emit("(res 198 {T} {a} {b})") irreducible bitwiseXor;
+@emit("(res 197 {T} {a} {b})") irreducible bitwiseOr;
+@when(T, floating) @emit("(res 184 %t_bool {a} {b})") irreducible less;
+@when(T, signed) @emit("(res 177 %t_bool {a} {b})") irreducible less;
+@emit("(res 176 %t_bool {a} {b})") irreducible less;
+@when(T, floating) @emit("(res 188 %t_bool {a} {b})") irreducible lessOrEqual;
+@when(T, signed) @emit("(res 179 %t_bool {a} {b})") irreducible lessOrEqual;
+@emit("(res 178 %t_bool {a} {b})") irreducible lessOrEqual;
+@when(T, floating) @emit("(res 186 %t_bool {a} {b})") irreducible greater;
+@when(T, signed) @emit("(res 173 %t_bool {a} {b})") irreducible greater;
+@emit("(res 172 %t_bool {a} {b})") irreducible greater;
+@when(T, floating) @emit("(res 190 %t_bool {a} {b})") irreducible greaterOrEqual;
+@when(T, signed) @emit("(res 175 %t_bool {a} {b})") irreducible greaterOrEqual;
+@emit("(res 174 %t_bool {a} {b})") irreducible greaterOrEqual;
+@when(T, floating) @emit("(res 180 %t_bool {a} {b})") irreducible equal;
+@emit("(res 170 %t_bool {a} {b})") irreducible equal;
+@emit("(res 164 %t_bool {a} {b})") irreducible equalBool;
+@when(T, floating) @emit("(res 183 %t_bool {a} {b})") irreducible notEqual;
+@emit("(res 171 %t_bool {a} {b})") irreducible notEqual;
+@emit("(res 165 %t_bool {a} {b})") irreducible notEqualBool;
 @emit("",
 	hoisted = "(seq (var_loc %pfn_bool %v_cond_q{n}) (st (ld %t_bool %v_cond_q{n}) (kon 42 %t_bool)) (sel {a} ({b.before:\n} (st (ld %t_bool %v_cond_q{n}) {b})) ()))",
 	hoistRef = "(ld %t_bool %v_cond_q{n})")
-core and;
+irreducible and;
 @emit("",
 	hoisted = "(seq (var_loc %pfn_bool %v_cond_q{n}) (st (ld %t_bool %v_cond_q{n}) (kon 41 %t_bool)) (sel {a} () ({b.before:\n} (st (ld %t_bool %v_cond_q{n}) {b}))))",
 	hoistRef = "(ld %t_bool %v_cond_q{n})")
-core or;
-@when(T, gpuBuffer) @partial core conditional;
+irreducible or;
+@when(T, gpuBuffer) @partial irreducible conditional;
 @emit("",
 	hoisted = "(seq (var_loc {T.ptrFn} %v_cond_q{n}) (sel {condition} ({then.before:\n} (st (ld {T} %v_cond_q{n}) {then})) ({otherwise.before:\n} (st (ld {T} %v_cond_q{n}) {otherwise}))))",
 	hoistedVoid = "(sel {condition} ({then.before:\n} {then}) ({otherwise.before:\n} {otherwise}))",
 	hoistRef = "(ld {T} %v_cond_q{n})", hoistEmpty = "")
-core conditional;
-@when(T, gpuBuffer) @partial core assign;
-@emit("(st {left} {value})") core assign;
+irreducible conditional;
+@when(T, gpuBuffer) @partial irreducible assign;
+@emit("(st {left} {value})") irreducible assign;
 
 // SPIR-V vectors, matrices, swizzles, buffers, and stage intrinsics.
 
-@emit("(res 80 {Vec2<T>} {a} {b})") core vec2Of;
-@emit("(res 80 {Vec3<T>} {a} {b} {c})") core vec3Of;
-@emit("(res 80 {Vec4<T>} {a} {b} {c} {d})") core vec4Of;
-@emit("(res 80 {Vec2<T>} {values: })") core vec2New;
-@emit("(res 80 {Vec3<T>} {values: })") core vec3New;
-@emit("(res 80 {Vec4<T>} {values: })") core vec4New;
-@emit("(res 80 {Mat3<T>} {columns: })") core mat3New;
-@emit("(res 80 {Mat4<T>} {columns: })") core mat4New;
+@emit("(res 80 {Vec2<T>} {a} {b})") irreducible vec2Of;
+@emit("(res 80 {Vec3<T>} {a} {b} {c})") irreducible vec3Of;
+@emit("(res 80 {Vec4<T>} {a} {b} {c} {d})") irreducible vec4Of;
+@emit("(res 80 {Vec2<T>} {values: })") irreducible vec2New;
+@emit("(res 80 {Vec3<T>} {values: })") irreducible vec3New;
+@emit("(res 80 {Vec4<T>} {values: })") irreducible vec4New;
+@emit("(res 80 {Mat3<T>} {columns: })") irreducible mat3New;
+@emit("(res 80 {Mat4<T>} {columns: })") irreducible mat4New;
 
-@emit("(res 81 {T} {vector} {i0})") core lane1;
-@emit("(res 79 {Vec2<T>} {vector} $dup {i0} {i1})") core lane2;
-@emit("(res 79 {Vec3<T>} {vector} $dup {i0} {i1} {i2})") core lane3;
-@emit("(res 79 {Vec4<T>} {vector} $dup {i0} {i1} {i2} {i3})") core lane4;
+@emit("(res 81 {T} {vector} {i0})") irreducible lane1;
+@emit("(res 79 {Vec2<T>} {vector} $dup {i0} {i1})") irreducible lane2;
+@emit("(res 79 {Vec3<T>} {vector} $dup {i0} {i1} {i2})") irreducible lane3;
+@emit("(res 79 {Vec4<T>} {vector} $dup {i0} {i1} {i2} {i3})") irreducible lane4;
 
-@when(T, floating) @emit("(res 129 {Vec2<T>} {a} {b})") core vec2Add;
-@emit("(res 128 {Vec2<T>} {a} {b})") core vec2Add;
-@when(T, floating) @emit("(res 129 {Vec3<T>} {a} {b})") core vec3Add;
-@emit("(res 128 {Vec3<T>} {a} {b})") core vec3Add;
-@when(T, floating) @emit("(res 129 {Vec4<T>} {a} {b})") core vec4Add;
-@emit("(res 128 {Vec4<T>} {a} {b})") core vec4Add;
-@when(T, floating) @emit("(res 131 {Vec2<T>} {a} {b})") core vec2Sub;
-@emit("(res 130 {Vec2<T>} {a} {b})") core vec2Sub;
-@when(T, floating) @emit("(res 131 {Vec3<T>} {a} {b})") core vec3Sub;
-@emit("(res 130 {Vec3<T>} {a} {b})") core vec3Sub;
-@when(T, floating) @emit("(res 131 {Vec4<T>} {a} {b})") core vec4Sub;
-@emit("(res 130 {Vec4<T>} {a} {b})") core vec4Sub;
-@when(T, floating) @emit("(res 133 {Vec2<T>} {a} {b})") core vec2Mul;
-@emit("(res 132 {Vec2<T>} {a} {b})") core vec2Mul;
-@when(T, floating) @emit("(res 133 {Vec3<T>} {a} {b})") core vec3Mul;
-@emit("(res 132 {Vec3<T>} {a} {b})") core vec3Mul;
-@when(T, floating) @emit("(res 133 {Vec4<T>} {a} {b})") core vec4Mul;
-@emit("(res 132 {Vec4<T>} {a} {b})") core vec4Mul;
-@emit("(res 136 {Vec2<T>} {a} {b})") core vec2Div;
-@emit("(res 136 {Vec3<T>} {a} {b})") core vec3Div;
-@emit("(res 136 {Vec4<T>} {a} {b})") core vec4Div;
-@emit("(res 127 {Vec2<T>} {a})") core vec2Neg;
-@emit("(res 127 {Vec3<T>} {a})") core vec3Neg;
-@emit("(res 127 {Vec4<T>} {a})") core vec4Neg;
-@emit("(res 126 {Vec2<T>} {a})") core vec2NegInt;
-@emit("(res 126 {Vec3<T>} {a})") core vec3NegInt;
-@emit("(res 126 {Vec4<T>} {a})") core vec4NegInt;
-@when(T, floating) @emit("(res 155 %t_bool (res 180 {helper.v2b} {a} {b}))") core vec2Eq;
-@emit("(res 155 %t_bool (res 170 {helper.v2b} {a} {b}))") core vec2Eq;
-@when(T, floating) @emit("(res 155 %t_bool (res 180 {helper.v3b} {a} {b}))") core vec3Eq;
-@emit("(res 155 %t_bool (res 170 {helper.v3b} {a} {b}))") core vec3Eq;
-@when(T, floating) @emit("(res 155 %t_bool (res 180 {helper.v4b} {a} {b}))") core vec4Eq;
-@emit("(res 155 %t_bool (res 170 {helper.v4b} {a} {b}))") core vec4Eq;
+@when(T, floating) @emit("(res 129 {Vec2<T>} {a} {b})") irreducible vec2Add;
+@emit("(res 128 {Vec2<T>} {a} {b})") irreducible vec2Add;
+@when(T, floating) @emit("(res 129 {Vec3<T>} {a} {b})") irreducible vec3Add;
+@emit("(res 128 {Vec3<T>} {a} {b})") irreducible vec3Add;
+@when(T, floating) @emit("(res 129 {Vec4<T>} {a} {b})") irreducible vec4Add;
+@emit("(res 128 {Vec4<T>} {a} {b})") irreducible vec4Add;
+@when(T, floating) @emit("(res 131 {Vec2<T>} {a} {b})") irreducible vec2Sub;
+@emit("(res 130 {Vec2<T>} {a} {b})") irreducible vec2Sub;
+@when(T, floating) @emit("(res 131 {Vec3<T>} {a} {b})") irreducible vec3Sub;
+@emit("(res 130 {Vec3<T>} {a} {b})") irreducible vec3Sub;
+@when(T, floating) @emit("(res 131 {Vec4<T>} {a} {b})") irreducible vec4Sub;
+@emit("(res 130 {Vec4<T>} {a} {b})") irreducible vec4Sub;
+@when(T, floating) @emit("(res 133 {Vec2<T>} {a} {b})") irreducible vec2Mul;
+@emit("(res 132 {Vec2<T>} {a} {b})") irreducible vec2Mul;
+@when(T, floating) @emit("(res 133 {Vec3<T>} {a} {b})") irreducible vec3Mul;
+@emit("(res 132 {Vec3<T>} {a} {b})") irreducible vec3Mul;
+@when(T, floating) @emit("(res 133 {Vec4<T>} {a} {b})") irreducible vec4Mul;
+@emit("(res 132 {Vec4<T>} {a} {b})") irreducible vec4Mul;
+@emit("(res 136 {Vec2<T>} {a} {b})") irreducible vec2Div;
+@emit("(res 136 {Vec3<T>} {a} {b})") irreducible vec3Div;
+@emit("(res 136 {Vec4<T>} {a} {b})") irreducible vec4Div;
+@emit("(res 127 {Vec2<T>} {a})") irreducible vec2Neg;
+@emit("(res 127 {Vec3<T>} {a})") irreducible vec3Neg;
+@emit("(res 127 {Vec4<T>} {a})") irreducible vec4Neg;
+@emit("(res 126 {Vec2<T>} {a})") irreducible vec2NegInt;
+@emit("(res 126 {Vec3<T>} {a})") irreducible vec3NegInt;
+@emit("(res 126 {Vec4<T>} {a})") irreducible vec4NegInt;
+@when(T, floating) @emit("(res 155 %t_bool (res 180 {helper.v2b} {a} {b}))") irreducible vec2Eq;
+@emit("(res 155 %t_bool (res 170 {helper.v2b} {a} {b}))") irreducible vec2Eq;
+@when(T, floating) @emit("(res 155 %t_bool (res 180 {helper.v3b} {a} {b}))") irreducible vec3Eq;
+@emit("(res 155 %t_bool (res 170 {helper.v3b} {a} {b}))") irreducible vec3Eq;
+@when(T, floating) @emit("(res 155 %t_bool (res 180 {helper.v4b} {a} {b}))") irreducible vec4Eq;
+@emit("(res 155 %t_bool (res 170 {helper.v4b} {a} {b}))") irreducible vec4Eq;
 
-@emit("(res 148 {T} {a} {b})") core dot2;
-@emit("(res 148 {T} {a} {b})") core dot3;
-@emit("(res 148 {T} {a} {b})") core dot4;
-@emit("(ext 12 {helper.glsl450} 68 {Vec3<T>} {a} {b})") core cross3;
-@emit("(ext 12 {helper.glsl450} 31 {T} {x})") core sqrtScalar;
-@emit("(let_tmp %_a {a} (res 145 {Vec3<T>} {Mat3<T>.toMat} {b}))") core mat3MulVec;
-@emit("(let_tmp %_a {a} (res 145 {Vec4<T>} {Mat4<T>.toMat} {b}))") core mat4MulVec;
-@emit("(let_tmp %_a {a} (let_tmp %_b {b} (let_tmp %_r (res 146 {Mat3<T>.uboTy} {Mat3<T>.toMat} {Mat3<T>.toMatB}) {Mat3<T>.fromMat})))") core mat3MulMat;
-@emit("(let_tmp %_a {a} (let_tmp %_b {b} (let_tmp %_r (res 146 {Mat4<T>.uboTy} {Mat4<T>.toMat} {Mat4<T>.toMatB}) {Mat4<T>.fromMat})))") core mat4MulMat;
-@emit("(let_tmp %_a {m} (let_tmp %_r (res 84 {Mat3<T>.uboTy} {Mat3<T>.toMat}) {Mat3<T>.fromMat}))") core transpose3;
-@emit("(let_tmp %_a {m} (let_tmp %_r (res 84 {Mat4<T>.uboTy} {Mat4<T>.toMat}) {Mat4<T>.fromMat}))") core transpose4;
+@emit("(res 148 {T} {a} {b})") irreducible dot2;
+@emit("(res 148 {T} {a} {b})") irreducible dot3;
+@emit("(res 148 {T} {a} {b})") irreducible dot4;
+@emit("(ext 12 {helper.glsl450} 68 {Vec3<T>} {a} {b})") irreducible cross3;
+@emit("(ext 12 {helper.glsl450} 31 {T} {x})") irreducible sqrtScalar;
+@emit("(let_tmp %_a {a} (res 145 {Vec3<T>} {Mat3<T>.toMat} {b}))") irreducible mat3MulVec;
+@emit("(let_tmp %_a {a} (res 145 {Vec4<T>} {Mat4<T>.toMat} {b}))") irreducible mat4MulVec;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (let_tmp %_r (res 146 {Mat3<T>.uboTy} {Mat3<T>.toMat} {Mat3<T>.toMatB}) {Mat3<T>.fromMat})))") irreducible mat3MulMat;
+@emit("(let_tmp %_a {a} (let_tmp %_b {b} (let_tmp %_r (res 146 {Mat4<T>.uboTy} {Mat4<T>.toMat} {Mat4<T>.toMatB}) {Mat4<T>.fromMat})))") irreducible mat4MulMat;
+@emit("(let_tmp %_a {m} (let_tmp %_r (res 84 {Mat3<T>.uboTy} {Mat3<T>.toMat}) {Mat3<T>.fromMat}))") irreducible transpose3;
+@emit("(let_tmp %_a {m} (let_tmp %_r (res 84 {Mat4<T>.uboTy} {Mat4<T>.toMat}) {Mat4<T>.fromMat}))") irreducible transpose4;
 @emit("(let_tmp %_m {m} (let_tmp %_i {index} (res 169 {Vec3<T>} (res 170 %t_bool %_i (kon 43 %t_u32 0)) (res 81 {Vec3<T>} %_m 0) (res 169 {Vec3<T>} (res 170 %t_bool %_i (kon 43 %t_u32 1)) (res 81 {Vec3<T>} %_m 1) (res 81 {Vec3<T>} %_m 2)))))")
-core mat3Col;
+irreducible mat3Col;
 @emit("(let_tmp %_m {m} (let_tmp %_i {index} (res 169 {Vec4<T>} (res 170 %t_bool %_i (kon 43 %t_u32 0)) (res 81 {Vec4<T>} %_m 0) (res 169 {Vec4<T>} (res 170 %t_bool %_i (kon 43 %t_u32 1)) (res 81 {Vec4<T>} %_m 1) (res 169 {Vec4<T>} (res 170 %t_bool %_i (kon 43 %t_u32 2)) (res 81 {Vec4<T>} %_m 2) (res 81 {Vec4<T>} %_m 3))))))")
-core mat4Col;
+irreducible mat4Col;
 
-@when(T, matrix) @emit("(res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index})))") core readBufferGet;
-@emit("(ld {T} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index}))") core readBufferGet;
-@when(T, matrix) @emit("(res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index})))") core rwBufferGet;
-@emit("(ld {T} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index}))") core rwBufferGet;
+@when(T, matrix) @emit("(res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index})))") irreducible readBufferGet;
+@emit("(ld {T} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index}))") irreducible readBufferGet;
+@when(T, matrix) @emit("(res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index})))") irreducible rwBufferGet;
+@emit("(ld {T} (res 65 {T.ptrSb} {buffer} (kon 43 %t_i32 0) {index}))") irreducible rwBufferGet;
 
 @emit("(ld {Vec3<u32>} %g_gid)",
 	declarations = "(once pin_v3u32 6 (ins 32 %pin_v3u32 1 {Vec3<u32>}))\n(var_glb 8 59 %pin_v3u32 %g_gid 1)\n(once dec_gid 5 (ins 71 %g_gid 11 28))")
-core gpuGlobalId;
+irreducible gpuGlobalId;
 @emit("(ld {Vec3<u32>} %g_lid)",
 	declarations = "(once pin_v3u32 6 (ins 32 %pin_v3u32 1 {Vec3<u32>}))\n(var_glb 8 59 %pin_v3u32 %g_lid 1)\n(once dec_lid 5 (ins 71 %g_lid 11 27))")
-core gpuLocalId;
+irreducible gpuLocalId;
 @emit("(ld {Vec3<u32>} %g_wgid)",
 	declarations = "(once pin_v3u32 6 (ins 32 %pin_v3u32 1 {Vec3<u32>}))\n(var_glb 8 59 %pin_v3u32 %g_wgid 1)\n(once dec_wgid 5 (ins 71 %g_wgid 11 26))")
-core gpuWorkgroupId;
-@emit("(ld %t_u32 {helper.vid})") core gpuVertexIndex;
-@emit("(ld %t_u32 {helper.iid})") core gpuInstanceIndex;
+irreducible gpuWorkgroupId;
+@emit("(ld %t_u32 {helper.vid})") irreducible gpuVertexIndex;
+@emit("(ld %t_u32 {helper.iid})") irreducible gpuInstanceIndex;
 @emit("(ld {Vec4<f32>} %g_fpos)",
 	declarations = "(once pin_v4f32 6 (ins 32 %pin_v4f32 1 {Vec4<f32>}))\n(var_glb 8 59 %pin_v4f32 %g_fpos 1)\n(once dec_fpos 5 (ins 71 %g_fpos 11 15))")
-core gpuPixelPosition;
-@emit("(eff 224 (kon 43 %t_u32 2) (kon 43 %t_u32 2) (kon 43 %t_u32 264))") core workgroupBarrier;
-@emit("(eff 252)") core discardPixel;
+irreducible gpuPixelPosition;
+@emit("(eff 224 (kon 43 %t_u32 2) (kon 43 %t_u32 2) (kon 43 %t_u32 264))") irreducible workgroupBarrier;
+@emit("(eff 252)") irreducible discardPixel;

@@ -59,222 +59,222 @@ target wgsl;
 
 // Declarations and entry points with collision-free per-kernel `{enclosing}` bindings.
 
-@emit("") core import;
-@emit("") core importSeveral;
-@emit("") core typeParameter;
-@emit("") core dspEffect;
-@emit("") core noThrowEffect;
-@emit("") core realtimeEffect;
-@emit("") core allocNoneEffect;
-@emit("{declaration}") core public;
-@emit("{declaration}") core effectDeclaration;
-@emit("{member}") core effectMember;
-@emit("{declaration}") core producedDeclaration;
-@emit("") core gpuPublic;
+@emit("") irreducible import;
+@emit("") irreducible importSeveral;
+@emit("") irreducible typeParameter;
+@emit("") irreducible dspEffect;
+@emit("") irreducible noThrowEffect;
+@emit("") irreducible realtimeEffect;
+@emit("") irreducible allocNoneEffect;
+@emit("{declaration}") irreducible public;
+@emit("{declaration}") irreducible effectDeclaration;
+@emit("{member}") irreducible effectMember;
+@emit("{declaration}") irreducible producedDeclaration;
+@emit("") irreducible gpuPublic;
 @emit("", helpers = "{declaration.inlineHelpers}")
-core inlineDeclaration;
+irreducible inlineDeclaration;
 @emit("", helpers = "{member.inlineHelpers}")
-core inlineMember;
+irreducible inlineMember;
 @emit("", declarations = "const {name}: {type} = {value};")
-core constant;
+irreducible constant;
 
-@emit("{name}: {type}") core parameter;
+@emit("{name}: {type}") irreducible parameter;
 
 @emit("",
 	wgslBind = "@group(0) @binding({n}) var<storage, read> {enclosing}_qb{n}: array<{E}>;",
 	wgslInit = "let {name} = &{enclosing}_qb{n};")
-core gpuReadBufferParam;
+irreducible gpuReadBufferParam;
 @emit("",
 	wgslBind = "@group(0) @binding({n}) var<storage, read_write> {enclosing}_qb{n}: array<{E}>;",
 	wgslInit = "let {name} = &{enclosing}_qb{n};")
-core gpuRwBufferParam;
+irreducible gpuRwBufferParam;
 @emit("",
 	wgslBind = "@group(0) @binding({n}) var<uniform> {enclosing}_qb{n}: {T};",
 	wgslInit = "var {name}: {T} = {enclosing}_qb{n};")
-core gpuValueParam;
+irreducible gpuValueParam;
 
 @when(R, void)
 @emit("fn {name}({parameters:, }) {{\n\t{body:\n}\n}}",
 	inlineHelpers = "fn {name}({parameters:, }) {{\n\t{body:\n}\n}}")
-core function;
+irreducible function;
 
 @emit("fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}",
 	inlineHelpers = "fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}")
-core function;
+irreducible function;
 
 @when(R, void)
 @emit("fn {name}({parameters:, }) {{\n\t{body:\n}\n}}",
 	inlineHelpers = "fn {name}({parameters:, }) {{\n\t{body:\n}\n}}")
-core staticMethod;
+irreducible staticMethod;
 
 @emit("fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}",
 	inlineHelpers = "fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}")
-core staticMethod;
+irreducible staticMethod;
 
 @emit("@compute @workgroup_size(64)\nfn {name}(@builtin(global_invocation_id) btrc_qgid_qin: vec3<u32>, @builtin(local_invocation_id) btrc_qlid_qin: vec3<u32>, @builtin(workgroup_id) btrc_qwgid_qin: vec3<u32>) {{\n\t{helper.gid} = btrc_qgid_qin;\n\t{helper.lid} = btrc_qlid_qin;\n\t{helper.wgid} = btrc_qwgid_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
-core gpuCompute;
+irreducible gpuCompute;
 @emit("@vertex\nfn {name}(@builtin(vertex_index) btrc_qvid_qin: u32, @builtin(instance_index) btrc_qiid_qin: u32) -> @builtin(position) {result} {{\n\t{helper.vid} = btrc_qvid_qin;\n\t{helper.iid} = btrc_qiid_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
-core gpuVertex;
+irreducible gpuVertex;
 @emit("@fragment\nfn {name}(@builtin(position) btrc_qfpos_qin: vec4<f32>) -> @location(0) {result} {{\n\t{helper.fpos} = btrc_qfpos_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
-core gpuPixel;
+irreducible gpuPixel;
 @emit("@fragment\nfn {name}(@builtin(position) btrc_qfpos_qin: vec4<f32>) -> @location(0) {result} {{\n\t{helper.fpos} = btrc_qfpos_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
-core gpuPixel2;
+irreducible gpuPixel2;
 @emit("@fragment\nfn {name}(@builtin(position) btrc_qfpos_qin: vec4<f32>) -> @location(0) {result} {{\n\t{helper.fpos} = btrc_qfpos_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
-core gpuPixel3;
+irreducible gpuPixel3;
 @emit("@fragment\nfn {name}(@builtin(position) btrc_qfpos_qin: vec4<f32>) -> @location(0) {result} {{\n\t{helper.fpos} = btrc_qfpos_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
-core gpuPixel4;
+irreducible gpuPixel4;
 
 // Statements.
 
-@emit("{value};") core expressionStatement;
-@when(T, gpuBuffer) @emit("let {name} = {value};") core declare;
-@emit("var {name}: {type} = {value};") core declare;
-@when(T, gpuBuffer) @emit("let {name} = {value};") core declareInferred;
-@emit("var {name}: {T} = {value};") core declareInferred;
-@when(T, gpuBuffer) @emit("let {name} = {value};") core declareConstant;
-@emit("let {name}: {type} = {value};") core declareConstant;
-@emit("{{\n\t{statements:\n}\n}}") core block;
-@emit("{block}") core nested;
-@emit("if ({condition}) {then}") core ifThen;
-@emit("if ({condition}) {then} else {otherwise}") core ifElse;
+@emit("{value};") irreducible expressionStatement;
+@when(T, gpuBuffer) @emit("let {name} = {value};") irreducible declare;
+@emit("var {name}: {type} = {value};") irreducible declare;
+@when(T, gpuBuffer) @emit("let {name} = {value};") irreducible declareInferred;
+@emit("var {name}: {T} = {value};") irreducible declareInferred;
+@when(T, gpuBuffer) @emit("let {name} = {value};") irreducible declareConstant;
+@emit("let {name}: {type} = {value};") irreducible declareConstant;
+@emit("{{\n\t{statements:\n}\n}}") irreducible block;
+@emit("{block}") irreducible nested;
+@emit("if ({condition}) {then}") irreducible ifThen;
+@emit("if ({condition}) {then} else {otherwise}") irreducible ifElse;
 @emit("while ({condition}) {body}",
 	hoisted = "loop {{\n\t{condition.before:\n}\n\tlet loop_q{n}: bool = {condition};\n\t{condition.after:\n}\n\tif (!loop_q{n}) {{ break; }}\n\t{body}\n}}")
-core whileLoop;
+irreducible whileLoop;
 @emit("loop {{\n\t{body}\n\tcontinuing {{\n\t\tbreak if !({condition});\n\t}}\n}}",
 	hoisted = "loop {{\n\t{body}\n\tcontinuing {{\n\t\t{condition.before:\n}\n\t\tlet loop_q{n}: bool = {condition};\n\t\t{condition.after:\n}\n\t\tbreak if !loop_q{n};\n\t}}\n}}")
-core doWhile;
+irreducible doWhile;
 @emit("for (; {condition}; {step}) {body}",
 	hoisted = "loop {{\n\t{condition.before:\n}\n\tlet loop_q{n}: bool = {condition};\n\t{condition.after:\n}\n\tif (!loop_q{n}) {{ break; }}\n\t{body}\n\tcontinuing {{\n\t\t{step.before:\n}\n\t\t{step};\n\t\t{step.after:\n}\n\t}}\n}}")
-core forStep;
-@emit("break;") core break;
-@emit("continue;") core continue;
-@emit("return {value};") core returnValue;
-@emit("return;") core returnNothing;
+irreducible forStep;
+@emit("break;") irreducible break;
+@emit("continue;") irreducible continue;
+@emit("return {value};") irreducible returnValue;
+@emit("return;") irreducible returnNothing;
 
 // Literals, conversions, variables, and calls.
 
-@emit("{digits}{T.suffix}") core numberLiteral;
-@when(T, floating) @emit("-{digits}{T.suffix}") core negativeLiteral;
-@emit("{T}(-{digits})") core negativeLiteral;
-@emit("{To}({value})") core widen;
-@emit("{T}({value})") core numberAs;
-@emit("{To}({value})") core narrow;
-@when(V, gpuBuffer) @emit("{result}", before = "let {name} = {value};") core temporaryValue;
-@emit("{result}", before = "let {name}: {V} = {value};") core temporaryValue;
-@emit("{result}", before = "{first};") core sequenceValue;
-@emit("true") core true;
-@emit("false") core false;
-@emit("{name}") core read;
-@emit("{function}({arguments:, })") core call;
-@emit("{function}({arguments:, })") core callStatic;
+@emit("{digits}{T.suffix}") irreducible numberLiteral;
+@when(T, floating) @emit("-{digits}{T.suffix}") irreducible negativeLiteral;
+@emit("{T}(-{digits})") irreducible negativeLiteral;
+@emit("{To}({value})") irreducible widen;
+@emit("{T}({value})") irreducible numberAs;
+@emit("{To}({value})") irreducible narrow;
+@when(V, gpuBuffer) @emit("{result}", before = "let {name} = {value};") irreducible temporaryValue;
+@emit("{result}", before = "let {name}: {V} = {value};") irreducible temporaryValue;
+@emit("{result}", before = "{first};") irreducible sequenceValue;
+@emit("true") irreducible true;
+@emit("false") irreducible false;
+@emit("{name}") irreducible read;
+@emit("{function}({arguments:, })") irreducible call;
+@emit("{function}({arguments:, })") irreducible callStatic;
 
 // Scalar operators.
 
-@emit("(-{a})") core negate;
-@emit("(-{a})") core negateFloat;
-@emit("(!{a})") core not;
-@emit("(~{a})") core bitwiseNot;
-@emit("{a} * {b}") core multiply;
-@emit("{a} / {b}") core divide;
-@emit("{a} / {b}") core divideUnchecked;
-@emit("{a} % {b}") core remainderUnchecked;
-@emit("{a} + {b}") core add;
-@emit("{a} - {b}") core subtract;
-@emit("{a} << (u32({b}) & ({T.bits} - 1u))") core shiftLeft;
-@emit("{a} >> (u32({b}) & ({T.bits} - 1u))") core shiftRight;
-@emit("{a} & {b}") core bitwiseAnd;
-@emit("{a} ^ {b}") core bitwiseXor;
-@emit("{a} | {b}") core bitwiseOr;
-@emit("{a} < {b}") core less;
-@emit("{a} <= {b}") core lessOrEqual;
-@emit("{a} > {b}") core greater;
-@emit("{a} >= {b}") core greaterOrEqual;
-@emit("{a} == {b}") core equal;
-@emit("{a} == {b}") core equalBool;
-@emit("{a} != {b}") core notEqual;
-@emit("{a} != {b}") core notEqualBool;
+@emit("(-{a})") irreducible negate;
+@emit("(-{a})") irreducible negateFloat;
+@emit("(!{a})") irreducible not;
+@emit("(~{a})") irreducible bitwiseNot;
+@emit("{a} * {b}") irreducible multiply;
+@emit("{a} / {b}") irreducible divide;
+@emit("{a} / {b}") irreducible divideUnchecked;
+@emit("{a} % {b}") irreducible remainderUnchecked;
+@emit("{a} + {b}") irreducible add;
+@emit("{a} - {b}") irreducible subtract;
+@emit("{a} << (u32({b}) & ({T.bits} - 1u))") irreducible shiftLeft;
+@emit("{a} >> (u32({b}) & ({T.bits} - 1u))") irreducible shiftRight;
+@emit("{a} & {b}") irreducible bitwiseAnd;
+@emit("{a} ^ {b}") irreducible bitwiseXor;
+@emit("{a} | {b}") irreducible bitwiseOr;
+@emit("{a} < {b}") irreducible less;
+@emit("{a} <= {b}") irreducible lessOrEqual;
+@emit("{a} > {b}") irreducible greater;
+@emit("{a} >= {b}") irreducible greaterOrEqual;
+@emit("{a} == {b}") irreducible equal;
+@emit("{a} == {b}") irreducible equalBool;
+@emit("{a} != {b}") irreducible notEqual;
+@emit("{a} != {b}") irreducible notEqualBool;
 @emit("{a} && {b}",
 	hoisted = "var cond_q{n}: bool = false;\nif ({a}) {{\n\t{b.before:\n}\n\tcond_q{n} = {b};\n\t{b.after:\n}\n}}",
 	hoistRef = "cond_q{n}")
-core and;
+irreducible and;
 @emit("{a} || {b}",
 	hoisted = "var cond_q{n}: bool = true;\nif (!({a})) {{\n\t{b.before:\n}\n\tcond_q{n} = {b};\n\t{b.after:\n}\n}}",
 	hoistRef = "cond_q{n}")
-core or;
-@when(T, gpuBuffer) @partial core conditional;
+irreducible or;
+@when(T, gpuBuffer) @partial irreducible conditional;
 @emit("",
 	hoisted = "var cond_q{n}: {ret};\nif ({condition}) {{\n\t{then.before:\n}\n\tcond_q{n} = {then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\tcond_q{n} = {otherwise};\n\t{otherwise.after:\n}\n}}",
 	hoistedVoid = "if ({condition}) {{\n\t{then.before:\n}\n\t{then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\t{otherwise};\n\t{otherwise.after:\n}\n}}",
 	hoistRef = "cond_q{n}", hoistEmpty = "")
-core conditional;
-@when(T, gpuBuffer) @partial core assign;
-@emit("{left} = {value}") core assign;
+irreducible conditional;
+@when(T, gpuBuffer) @partial irreducible assign;
+@emit("{left} = {value}") irreducible assign;
 
 // Native WGSL vectors, matrices, swizzles, buffers, and stage intrinsics.
 
-@emit("{Vec2<T>}({a}, {b})") core vec2Of;
-@emit("{Vec3<T>}({a}, {b}, {c})") core vec3Of;
-@emit("{Vec4<T>}({a}, {b}, {c}, {d})") core vec4Of;
-@emit("{Vec2<T>}({values:, })") core vec2New;
-@emit("{Vec3<T>}({values:, })") core vec3New;
-@emit("{Vec4<T>}({values:, })") core vec4New;
-@emit("{Mat3<T>}({columns:, })") core mat3New;
-@emit("{Mat4<T>}({columns:, })") core mat4New;
+@emit("{Vec2<T>}({a}, {b})") irreducible vec2Of;
+@emit("{Vec3<T>}({a}, {b}, {c})") irreducible vec3Of;
+@emit("{Vec4<T>}({a}, {b}, {c}, {d})") irreducible vec4Of;
+@emit("{Vec2<T>}({values:, })") irreducible vec2New;
+@emit("{Vec3<T>}({values:, })") irreducible vec3New;
+@emit("{Vec4<T>}({values:, })") irreducible vec4New;
+@emit("{Mat3<T>}({columns:, })") irreducible mat3New;
+@emit("{Mat4<T>}({columns:, })") irreducible mat4New;
 
-@emit("{vector}.{lane}") core lane1;
-@emit("{vector}.{lane}") core lane2;
-@emit("{vector}.{lane}") core lane3;
-@emit("{vector}.{lane}") core lane4;
+@emit("{vector}.{lane}") irreducible lane1;
+@emit("{vector}.{lane}") irreducible lane2;
+@emit("{vector}.{lane}") irreducible lane3;
+@emit("{vector}.{lane}") irreducible lane4;
 
-@emit("{a} + {b}") core vec2Add;
-@emit("{a} + {b}") core vec3Add;
-@emit("{a} + {b}") core vec4Add;
-@emit("{a} - {b}") core vec2Sub;
-@emit("{a} - {b}") core vec3Sub;
-@emit("{a} - {b}") core vec4Sub;
-@emit("{a} * {b}") core vec2Mul;
-@emit("{a} * {b}") core vec3Mul;
-@emit("{a} * {b}") core vec4Mul;
-@emit("{a} / {b}") core vec2Div;
-@emit("{a} / {b}") core vec3Div;
-@emit("{a} / {b}") core vec4Div;
-@emit("(-{a})") core vec2Neg;
-@emit("(-{a})") core vec3Neg;
-@emit("(-{a})") core vec4Neg;
-@emit("(-{a})") core vec2NegInt;
-@emit("(-{a})") core vec3NegInt;
-@emit("(-{a})") core vec4NegInt;
-@emit("all({a} == {b})") core vec2Eq;
-@emit("all({a} == {b})") core vec3Eq;
-@emit("all({a} == {b})") core vec4Eq;
+@emit("{a} + {b}") irreducible vec2Add;
+@emit("{a} + {b}") irreducible vec3Add;
+@emit("{a} + {b}") irreducible vec4Add;
+@emit("{a} - {b}") irreducible vec2Sub;
+@emit("{a} - {b}") irreducible vec3Sub;
+@emit("{a} - {b}") irreducible vec4Sub;
+@emit("{a} * {b}") irreducible vec2Mul;
+@emit("{a} * {b}") irreducible vec3Mul;
+@emit("{a} * {b}") irreducible vec4Mul;
+@emit("{a} / {b}") irreducible vec2Div;
+@emit("{a} / {b}") irreducible vec3Div;
+@emit("{a} / {b}") irreducible vec4Div;
+@emit("(-{a})") irreducible vec2Neg;
+@emit("(-{a})") irreducible vec3Neg;
+@emit("(-{a})") irreducible vec4Neg;
+@emit("(-{a})") irreducible vec2NegInt;
+@emit("(-{a})") irreducible vec3NegInt;
+@emit("(-{a})") irreducible vec4NegInt;
+@emit("all({a} == {b})") irreducible vec2Eq;
+@emit("all({a} == {b})") irreducible vec3Eq;
+@emit("all({a} == {b})") irreducible vec4Eq;
 
-@emit("dot({a}, {b})") core dot2;
-@emit("dot({a}, {b})") core dot3;
-@emit("dot({a}, {b})") core dot4;
-@emit("cross({a}, {b})") core cross3;
-@emit("sqrt({x})") core sqrtScalar;
-@emit("{a} * {b}") core mat3MulVec;
-@emit("{a} * {b}") core mat4MulVec;
-@emit("{a} * {b}") core mat3MulMat;
-@emit("{a} * {b}") core mat4MulMat;
-@emit("transpose({m})") core transpose3;
-@emit("transpose({m})") core transpose4;
-@emit("{m}[{index}]") core mat3Col;
-@emit("{m}[{index}]") core mat4Col;
-@emit("(*{buffer})[{index}]") core readBufferGet;
-@emit("(*{buffer})[{index}]") core rwBufferGet;
+@emit("dot({a}, {b})") irreducible dot2;
+@emit("dot({a}, {b})") irreducible dot3;
+@emit("dot({a}, {b})") irreducible dot4;
+@emit("cross({a}, {b})") irreducible cross3;
+@emit("sqrt({x})") irreducible sqrtScalar;
+@emit("{a} * {b}") irreducible mat3MulVec;
+@emit("{a} * {b}") irreducible mat4MulVec;
+@emit("{a} * {b}") irreducible mat3MulMat;
+@emit("{a} * {b}") irreducible mat4MulMat;
+@emit("transpose({m})") irreducible transpose3;
+@emit("transpose({m})") irreducible transpose4;
+@emit("{m}[{index}]") irreducible mat3Col;
+@emit("{m}[{index}]") irreducible mat4Col;
+@emit("(*{buffer})[{index}]") irreducible readBufferGet;
+@emit("(*{buffer})[{index}]") irreducible rwBufferGet;
 
-@emit("{helper.gid}") core gpuGlobalId;
-@emit("{helper.lid}") core gpuLocalId;
-@emit("{helper.wgid}") core gpuWorkgroupId;
-@emit("{helper.vid}") core gpuVertexIndex;
-@emit("{helper.iid}") core gpuInstanceIndex;
-@emit("{helper.fpos}") core gpuPixelPosition;
-@emit("workgroupBarrier()") core workgroupBarrier;
-@emit("discard") core discardPixel;
+@emit("{helper.gid}") irreducible gpuGlobalId;
+@emit("{helper.lid}") irreducible gpuLocalId;
+@emit("{helper.wgid}") irreducible gpuWorkgroupId;
+@emit("{helper.vid}") irreducible gpuVertexIndex;
+@emit("{helper.iid}") irreducible gpuInstanceIndex;
+@emit("{helper.fpos}") irreducible gpuPixelPosition;
+@emit("workgroupBarrier()") irreducible workgroupBarrier;
+@emit("discard") irreducible discardPixel;

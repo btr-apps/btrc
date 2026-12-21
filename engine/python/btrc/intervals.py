@@ -18,9 +18,9 @@ SWAP = {"lt": "gt", "gt": "lt", "le": "ge", "ge": "le", "eq": "eq", "ne": "ne"}
 def const_int(checker, core: Core) -> int | None:
     """Compile-time integer value of a constant (literal, character, lossless widening,
     same-type coercion, or literal module constant), or None if not statically foldable."""
-    while (core.feature.annotation("implicit") is not None and len(core.values) == 1
+    while (core.feature.annotation("coercion") is not None and len(core.values) == 1
            and isinstance(core.values[0], Core)):
-        if "lossless" not in core.feature.annotation("implicit").words():
+        if "lossless" not in core.feature.annotation("coercion").words():
             return None
         core = core.values[0]
     if ([p.takes for p in core.feature.parameters] == ["TypeName", "value"]
@@ -84,7 +84,7 @@ def guards(feat) -> tuple[int | None, int | None]:
 
 def unwrap_expr(core: Core) -> Core:
     while isinstance(core, Core) and core.values and len(core.values) == 1 and isinstance(core.values[0], Core):
-        imp = core.feature.annotation("implicit")
+        imp = core.feature.annotation("coercion")
         if not (core.feature.cast or (imp is not None and "lossless" in imp.words())):
             break
         core = core.values[0]

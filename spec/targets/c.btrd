@@ -205,84 +205,84 @@ helper contract;
 // Declarations.
 
 @emit("")
-core import;
+irreducible import;
 @emit("")
-core importSeveral;
+irreducible importSeveral;
 
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}")
-core function;
+irreducible function;
 
 @emit("")
-core nativeFunction;
+irreducible nativeFunction;
 @emit("{declaration}")
-core public;
+irreducible public;
 @emit("{declaration.defaults}", declarations = "{declaration.inlineDeclarations}",
 	helpers = "{declaration.inlineHelpers}")
-core inlineDeclaration;
+irreducible inlineDeclaration;
 @emit("{declaration}")
-core effectDeclaration;
+irreducible effectDeclaration;
 @emit("{member}")
-core effectMember;
+irreducible effectMember;
 @emit("{signature}")
-core effectSignature;
+irreducible effectSignature;
 @emit("{declaration}")
-core producedDeclaration;
+irreducible producedDeclaration;
 @emit("{member}")
-core producedMember;
+irreducible producedMember;
 @emit("{signature}")
-core producedSignature;
+irreducible producedSignature;
 @emit("{declaration}", check = "if (!({condition})) {{\n\t{helper.contract}(\"precondition failed\");\n}}")
-core requiresDeclaration;
+irreducible requiresDeclaration;
 @emit("{member}", check = "if (!({condition})) {{\n\t{helper.contract}(\"precondition failed\");\n}}")
-core requiresMember;
+irreducible requiresMember;
 @emit("{declaration}", check = "if (!({condition})) {{\n\t{helper.contract}(\"postcondition failed\");\n}}",
 	returnRef = "value__return",
 	returnPost = "{{\n\t{ret} value__return = {value};\n\t{check:\n}\n\t{cleanup:\n}\n\treturn value__return;\n}}",
 	returnPostVoid = "{check:\n}\n{cleanup:\n}\nreturn;")
-core ensuresDeclaration;
+irreducible ensuresDeclaration;
 @emit("{member}", check = "if (!({condition})) {{\n\t{helper.contract}(\"postcondition failed\");\n}}",
 	returnRef = "value__return",
 	returnPost = "{{\n\t{ret} value__return = {value};\n\t{check:\n}\n\t{cleanup:\n}\n\treturn value__return;\n}}",
 	returnPostVoid = "{check:\n}\n{cleanup:\n}\nreturn;")
-core ensuresMember;
+irreducible ensuresMember;
 @emit("")
-core blockIo;
+irreducible blockIo;
 @emit("")
-core blockGpuWait;
+irreducible blockGpuWait;
 @emit("")
-core blockThreadWait;
+irreducible blockThreadWait;
 @emit("")
-core blockCompute;
+irreducible blockCompute;
 @emit("")
-core blockSpawn;
+irreducible blockSpawn;
 @emit("")
-core noThrowEffect;
+irreducible noThrowEffect;
 @emit("", enter = "{helper.rtEnter}();", leave = "{helper.rtLeave}();")
-core realtimeEffect;
+irreducible realtimeEffect;
 @emit("")
-core allocNoneEffect;
+irreducible allocNoneEffect;
 @emit("")
-core allocArenaEffect;
+irreducible allocArenaEffect;
 @emit("")
-core uiEffect;
+irreducible uiEffect;
 @emit("")
-core blockingEffect;
+irreducible blockingEffect;
 @emit("")
-core allocatesEffect;
+irreducible allocatesEffect;
 @emit("")
-core arenaAllocatesEffect;
+irreducible arenaAllocatesEffect;
 
 // The program's own `main` defines the thread-local error/realtime state and the cycle collector.
 @emit("_Thread_local void *btrc__error__ = NULL;\n_Thread_local void (*btrc__report__)(void *) = NULL;\n_Thread_local int btrc__rt_depth__ = 0;\n{helper.gcImpl}\n\nstatic void main__(void) {{\n\t{body:\n}\n}}\n\nint main(void) {{\n\tmain__();\n\tif (btrc__error__ != NULL) {{\n\t\tvoid *err__ = btrc__error__;\n\t\tbtrc__error__ = NULL;\n\t\tif (btrc__report__ != NULL) {{\n\t\t\tbtrc__report__(err__);\n\t\t}} else {{\n\t\t\tfputs(\"unhandled error\\n\", stderr);\n\t\t}}\n\t\tif (btrc__error__ != NULL) {{\n\t\t\t{helper.release}(btrc__error__);\n\t\t\tbtrc__error__ = NULL;\n\t\t}}\n\t\t{helper.release}(err__);\n\t\t(void){helper.gcDecl}();\n\t\treturn 1;\n\t}}\n\t(void){helper.gcDecl}();\n\treturn 0;\n}}")
 @include("stddef.h", "stdio.h")
-core main;
+irreducible main;
 
 @emit("")
-core typeParameter;
+irreducible typeParameter;
 
 @when(T, referenceCounted)
 @emit("{type} {name}",
@@ -290,7 +290,7 @@ core typeParameter;
 	payloadRetain = "arm__->p__{n} = {T.keep}(arm__->p__{n});",
 	payloadRelease = "{T.drop}(arm__->p__{n});",
 	payloadVisit = "{T.visit}(arm__->p__{n}, cb__, ctx__);")
-core parameter;
+irreducible parameter;
 
 @emit("{type} {name}", name = "{name}", type = "{type}",
 	payloadField = "{type} p__{n};",
@@ -298,7 +298,7 @@ core parameter;
 	payloadRetain = "",
 	payloadRelease = "",
 	payloadVisit = "")
-core parameter;
+irreducible parameter;
 
 @when(T, referenceCounted)
 @emit("{type} {name}",
@@ -306,7 +306,7 @@ core parameter;
 	payloadRetain = "arm__->p__{n} = {T.keep}(arm__->p__{n});",
 	payloadRelease = "{T.drop}(arm__->p__{n});",
 	payloadVisit = "{T.visit}(arm__->p__{n}, cb__, ctx__);")
-core defaultParameter;
+irreducible defaultParameter;
 
 @emit("{type} {name}", name = "{name}", type = "{type}",
 	defaults = "{type} {owner}__default__{index}(void) {{\n\treturn {value};\n}}",
@@ -317,17 +317,17 @@ core defaultParameter;
 	payloadRetain = "",
 	payloadRelease = "",
 	payloadVisit = "")
-core defaultParameter;
+irreducible defaultParameter;
 
 @emit("{owner}__default__{index}()")
-core omittedArgument;
+irreducible omittedArgument;
 
 // A module's constant is a macro, so that C takes it wherever it takes a number.
 @when(T, tuple, tagged) @emit("", declarations = "#define {name} ({value})")
-core constant;
+irreducible constant;
 
 @emit("", declarations = "#define {name} (({type}){value})")
-core constant;
+irreducible constant;
 
 // Classes. An object is a struct on the heap that starts with what every object starts with, or
 // with the struct of the parent class, which starts with that. `types`, `layouts` and
@@ -352,10 +352,10 @@ core constant;
 	visitSlot = "(void (*)(void)){name}__visit__", noVisitSlot = "NULL",
 	id = "{name}__class__")
 @include("stddef.h", "stdlib.h")
-core class;
+irreducible class;
 
 @emit("{declaration}")
-core abstractDeclaration;
+irreducible abstractDeclaration;
 
 // Interfaces. An object of an interface is an object of a class that implements it, so an
 // interface has no struct of its own: `{name}__type__` is only what a class's table names it by.
@@ -369,10 +369,10 @@ core abstractDeclaration;
 	releaseTemporary = "{name}__store__(&temporary__{n}, NULL);",
 	id = "&{name}__type__")
 @include("stddef.h")
-core interface;
+irreducible interface;
 
 @emit("")
-core implemented;
+irreducible implemented;
 
 // A method of an interface is called through the object's class: the class's table has the
 // interface's methods after where the class's list of types says they start.
@@ -380,27 +380,27 @@ core implemented;
 @emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}{parameters.defaults+:\n\n}",
 	declarations = "void {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
 	helpers = "static inline void {name}(void *self__{parameters+:, }) {{\n\tconst {helper.slot} *class = (({helper.object} *)self__)->class__;\n\t((void (*)(void *{parameters.type+:, }))class[4 + {helper.first}(class, {O.id}) + {place}].function)(self__{parameters.name+:, });\n}}")
-core signature;
+irreducible signature;
 
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
 	helpers = "static inline {result} {name}(void *self__{parameters+:, }) {{\n\tconst {helper.slot} *class = (({helper.object} *)self__)->class__;\n\treturn (({result} (*)(void *{parameters.type+:, }))class[4 + {helper.first}(class, {O.id}) + {place}].function)(self__{parameters.name+:, });\n}}")
-core signature;
+irreducible signature;
 
 @emit("{member}")
-core publicMember;
+irreducible publicMember;
 
 // A private method is never replaced, so its name is its code.
 @emit("{member}", helpers = "{member.direct}")
-core privateMember;
+irreducible privateMember;
 
 @emit("{member.defaults}", declarations = "{member.inlineDeclarations}",
 	helpers = "{member.inlineHelpers}", direct = "{member.inlineHelpers}")
-core inlineMember;
+irreducible inlineMember;
 
 @when(T, referenceCounted)
 @emit("{type} {name};", last = "{T.drop}(object->{name});", visit = "{T.visit}(object->{name}, cb__, ctx__);")
-core field;
+irreducible field;
 @emit("{type} {name};", start = "made->{name} = {value};",
 	cleanup = "{before:\n}\nmade->{name} = {value};\n{cleanup:\n}",
 	visit = "",
@@ -409,29 +409,29 @@ core field;
 	weakStartCleanup = "{before:\n}\nmade->{name} = {helper.weakMake}({value});\n{cleanup:\n}",
 	weakLast = "{helper.weakRelease}(object->{name});",
 	weakVisit = "")
-core field;
+irreducible field;
 @when(T, referenceCounted)
 @emit("{type} {name};", last = "{T.drop}(object->{name});", visit = "{T.visit}(object->{name}, cb__, ctx__);")
-core uninitializedField;
+irreducible uninitializedField;
 @emit("{type} {name};", visit = "", weak = "{helper.weak} *{name};", weakStart = "",
 	weakLast = "{helper.weakRelease}(object->{name});", weakVisit = "")
-core uninitializedField;
+irreducible uninitializedField;
 
 // A constructor. `{name}__set__` runs it on an object: the parent's constructor first, which
 // leaves the object an object of the parent class, then the class's own `start`, then the body.
 @emit("void {name}__set__({O} {self}{parameters+:, }) {{\n\t{preconditions:\n}\n\t{parent:\n}\n\t{O.start}({self});\n\tif ({helper.failed}()) {{\n\t\t{unwind:\n}\n\t}}\n\t{body:\n}\n\t{cleanup:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set__(made{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\t{helper.dropPartial}(made);\n\t\treturn NULL;\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
 	declarations = "void {name}__set__({O} {self}{parameters+:, });\n{O} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}")
-core constructor;
+irreducible constructor;
 
 @when(P, class) @emit("{constructor}__set__(({P}){self}{arguments+:, });\nif ({helper.failed}()) {{\n\t{unwind:\n}\n}}")
-core callParent;
+irreducible callParent;
 @emit("")
-core callParent;
+irreducible callParent;
 
 // The class's `finalize__` runs the destructor.
 @emit("void {O.destroy}({O} {self}) {{\n\t{body:\n}\n}}", ending = "{O.destroy}(finalized);",
 	declarations = "void {O.destroy}({O} {self});")
-core destructor;
+irreducible destructor;
 
 // A method. `{name}__direct__` is its code. `{name}` is how it is called on an object: through
 // the object's class, whose table has the method that the object's own class has for it at
@@ -445,7 +445,7 @@ core destructor;
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline void {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
 	inlineHelpers = "static inline void {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
-core method;
+irreducible method;
 
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
@@ -454,7 +454,7 @@ core method;
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
 	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
-core method;
+irreducible method;
 
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
@@ -462,45 +462,45 @@ core method;
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
 	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
-core genericMethod;
+irreducible genericMethod;
 
 // A method that replaces one has only its code: a call names the method that it replaces.
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });",
 	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__",
 	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
-core overrideMethod;
+irreducible overrideMethod;
 
 @when(R, void)
 @emit("void {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}{parameters.defaults+:\n\n}",
 	declarations = "void {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
 	helpers = "static inline void {name}(void *self__{parameters+:, }) {{\n\t((void (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[4 + {place}].function)(self__{parameters.name+:, });\n}}")
-core abstractMethod;
+irreducible abstractMethod;
 
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{helper.abstract}();\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
 	helpers = "static inline {result} {name}(void *self__{parameters+:, }) {{\n\treturn (({result} (*)(void *{parameters.type+:, }))(({helper.object} *)self__)->class__[4 + {place}].function)(self__{parameters.name+:, });\n}}")
-core abstractMethod;
+irreducible abstractMethod;
 
 // What a class's table is written from.
 @emit("", inherited = "{{ {T.id}, {first} }},")
-core inheritedType;
+irreducible inheritedType;
 
 // A method of a generic class that no code calls for some types is not generated for them. The
 // class's table then has what a method without code has there.
 @emit("", slot = "{{ .function = (void (*)(void)){function}__direct__ }},",
 	helpers = "#define {function}__direct__ {helper.abstract}")
-core virtualFunction;
+irreducible virtualFunction;
 
 @emit("{result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}",
 	inlineHelpers = "static inline {result} {name}({parameters:, |void}) {{\n\t{body:\n}\n}}")
-core staticMethod;
+irreducible staticMethod;
 
 @emit("")
-core nativeStaticMethod;
+irreducible nativeStaticMethod;
 
 // Enums. Plain enums are typed integers with #define constants and an optional spare value;
 // data enums are tagged unions with 1-based tags (0 reserved for zeroed temporaries) and ARC
@@ -510,15 +510,15 @@ core nativeStaticMethod;
 @emit("", types = "typedef {underlying} {name};",
 	declarations = "{variants:\n}\n#define {name}__spare__ (({name})({spare}{underlying.suffix}))",
 	type = "{name}", spare = "{name}__spare__")
-core sizedEnum;
+irreducible sizedEnum;
 @emit("", types = "typedef {underlying} {name};", declarations = "{variants:\n}", type = "{name}")
-core sizedEnum;
+irreducible sizedEnum;
 @emit("#define {O}__{name} (({O})({value}{U.suffix}))")
-core plainVariant;
+irreducible plainVariant;
 @emit("#define {O}__{name} (({O})({literal}{U.suffix}))")
-core valuedVariant;
+irreducible valuedVariant;
 @emit("#define {O}__{name} (({O})-({U.math}){literal}U)")
-core negativeVariant;
+irreducible negativeVariant;
 @emit("{O} {name}({parameters:, }) {{\n\t{O} made__ = {{ 0 }};\n\tmade__.tag__ = {tag};\n\t{O}__v__{tag} *arm__ = &made__.u__.v__{tag};\n\t{parameters.payloadAssign:\n}\n\treturn made__;\n}}{parameters.defaults+:\n\n}",
 	payload = "typedef struct {O}__v__{tag} {{\n\t{parameters.payloadField:\n}\n}} {O}__v__{tag};",
 	arm = "{O}__v__{tag} v__{tag};",
@@ -526,9 +526,9 @@ core negativeVariant;
 	retain = "case {tag}: {{\n\t{O}__v__{tag} *arm__ = &value.u__.v__{tag};\n\t(void)arm__;\n\t{parameters.payloadRetain:\n}\n\tbreak;\n}}",
 	release = "case {tag}: {{\n\t{O}__v__{tag} *arm__ = &value.u__.v__{tag};\n\t(void)arm__;\n\t{parameters.payloadRelease:\n}\n\tbreak;\n}}",
 	visit = "case {tag}: {{\n\t{O}__v__{tag} *arm__ = &value.u__.v__{tag};\n\t(void)arm__;\n\t{parameters.payloadVisit:\n}\n\tbreak;\n}}")
-core payloadVariant;
+irreducible payloadVariant;
 @emit("", declarations = "#define {O}__{name} (({O}){{ .tag__ = {tag} }})")
-core unitVariant;
+irreducible unitVariant;
 @when(T, referenceCounted)
 @emit("{variants:\n\n}\n\n{name} {name}__retain__({name} value) {{\n\tswitch (value.tag__) {{\n\t\t{variants.retain:\n}\n\t\tdefault: break;\n\t}}\n\treturn value;\n}}\n\nvoid {name}__release__({name} value) {{\n\tswitch (value.tag__) {{\n\t\t{variants.release:\n}\n\t\tdefault: break;\n\t}}\n}}\n\nvoid {name}__visit__({name} value, {helper.visitFn} cb__, void *ctx__) {{\n\t(void)cb__;\n\t(void)ctx__;\n\tswitch (value.tag__) {{\n\t\t{variants.visit:\n}\n\t\tdefault: break;\n\t}}\n}}\n\n{name} {name}__store__({name} *target, {name} value) {{\n\t{name} old = *target;\n\t*target = value;\n\t{name}__release__(old);\n\treturn value;\n}}",
 	types = "typedef struct {name} {name};",
@@ -541,72 +541,72 @@ core unitVariant;
 	storeTemporary = "{name}__store__(&temporary__{n}, {value})",
 	releaseTemporary = "{name}__store__(&temporary__{n}, ({name}){{ 0 }});")
 @include("stdint.h")
-core dataEnum;
+irreducible dataEnum;
 @emit("{variants:\n\n}", types = "typedef struct {name} {name};",
 	layouts = "{variants.payload:\n\n}\n\nstruct {name} {{\n\tint32_t tag__;\n\tunion {{\n\t\t{variants.arm:\n}\n\t}} u__;\n}};",
 	declarations = "{variants.declarations:\n}", type = "{name}")
 @include("stdint.h")
-core dataEnum;
+irreducible dataEnum;
 
 // Statements.
 
 @emit("{value};")
-core expressionStatement;
+irreducible expressionStatement;
 @emit("{type} {name} = {value};")
-core declare;
+irreducible declare;
 @emit("{T} {name} = {value};")
-core declareInferred;
+irreducible declareInferred;
 @emit("const {type} {name} = {value};")
-core declareConstant;
+irreducible declareConstant;
 @emit("({Tuple<A,B,R>}){{ {first}, {second}{rest+:, } }}")
-core tupleLiteral;
+irreducible tupleLiteral;
 @emit("", declare = "", assign = "", bind = "")
-core discard;
+irreducible discard;
 @when(T, referenceCounted)
 @emit("", declare = "{T} {name} = {T.empty};", assign = "{name} = {T.keep}(value__.item__{index});",
 	bind = "{T} {name} = {T.keep}(value__.p__{index});")
-core bindVariable;
+irreducible bindVariable;
 @emit("", declare = "{T} {name};", assign = "{name} = value__.item__{index};",
 	bind = "{T} {name} = value__.p__{index};", payloadExpr = "value__.p__{index}")
-core bindVariable;
+irreducible bindVariable;
 @emit("{first.declare}\n{second.declare}\n{rest.declare:\n}\n{{\n\t{Tuple<A,B,R>} value__ = {value};\n\t(void)value__;\n\t{first.assign}\n\t{second.assign}\n\t{rest.assign:\n}\n}}")
-core destructure;
+irreducible destructure;
 @emit("{{\n\t{statements:\n}\n}}")
-core block;
+irreducible block;
 @emit("{block}")
-core nested;
+irreducible nested;
 @emit("if ({condition}) {then}")
-core ifThen;
+irreducible ifThen;
 @emit("if ({condition}) {then} else {otherwise}")
-core ifElse;
+irreducible ifElse;
 @emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__.tag__) {{\n\t\t{cases:\n}\n\t}}\n}}")
-core switchDataEnum;
+irreducible switchDataEnum;
 @emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}")
-core switchPlainEnum;
+irreducible switchPlainEnum;
 @emit("{{\n\t{T} switch__ = {value};\n\tswitch (switch__) {{\n\t\t{cases:\n}\n\t}}\n}}")
-core switchInteger;
+irreducible switchInteger;
 @emit("case {tag}: {{\n\t{O}__v__{tag} value__ = switch__.u__.v__{tag};\n\t(void)value__;\n\t{bindings.bind:\n}\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
-core casePayload;
+irreducible casePayload;
 @when(O, discrete)
 @emit("case {O}__{variant}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
-core caseVariant;
+irreducible caseVariant;
 @emit("case {tag}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
-core caseVariant;
+irreducible caseVariant;
 @emit("case {value}: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
-core caseValue;
+irreducible caseValue;
 @emit("default: {{\n\t{body:\n}\n\t{cleanup:\n}\n\tbreak;\n}}")
-core caseDefault;
+irreducible caseDefault;
 @emit("default: {helper.abstract}();")
-core unreachableCase;
+irreducible unreachableCase;
 
 @emit("{helper.raise}({value}, btrc__report__{fn}__);\n{unwind:\n}",
 	helpers = "static inline void btrc__report__{fn}__(void *err__) {{\n\t{fn}(err__);\n}}")
-core raiseError;
+irreducible raiseError;
 
 @emit("if ({helper.isType}({helper.error}, {E.id})) {{\n\t{type} {name} = ({type}){helper.error};\n\t{helper.error} = NULL;\n\t{body:\n}\n\t{cleanup:\n}\n}}",
 	boxed = "if ({helper.isType}({helper.error}, {E.id})) {{\n\t{expr}\n\t{helper.error} = NULL;\n\t{body:\n}\n\t{cleanup:\n}\n}}",
 	boxedVal = "({type}){helper.error}")
-core catchClause;
+irreducible catchClause;
 
 @emit("{{\n\t{body}\n\tgoto done__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\t{unwind:\n}\n\t}}\ndone__{n}:;\n\t{expr}\n}}",
 	withFinally = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{ret} ret__{n} = ({ret}){{ 0 }};\n\t(void)ret__{n};\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = btrc__report__;\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n\t{expr}\n}}",
@@ -637,132 +637,132 @@ core catchClause;
 	finallyBreak = "{cleanup:\n}\nbreak;",
 	finallyContinue = "{cleanup:\n}\ncontinue;")
 @include("stddef.h")
-core tryStatement;
+irreducible tryStatement;
 
 @emit("while ({condition}) {body}",
 	hoisted = "for (;;) {{\n\t{condition.before:\n}\n\tbool loop__{n} = {condition};\n\t{condition.after:\n}\n\tif (!loop__{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
 @include("stdbool.h")
-core whileLoop;
+irreducible whileLoop;
 @emit("do {body} while ({condition});",
 	hoisted = "for (bool first__{n} = true; ; first__{n} = false) {{\n\tif (!first__{n}) {{\n\t\t{condition.before:\n}\n\t\tbool loop__{n} = {condition};\n\t\t{condition.after:\n}\n\t\tif (!loop__{n}) {{\n\t\t\tbreak;\n\t\t}}\n\t}}\n\t{body}\n}}")
 @include("stdbool.h")
-core doWhile;
+irreducible doWhile;
 @emit("for (; {condition}; {step}) {body}",
 	hoisted = "for (bool first__{n} = true; ; first__{n} = false) {{\n\tif (!first__{n}) {{\n\t\t{step.before:\n}\n\t\t{step};\n\t\t{step.after:\n}\n\t}}\n\t{condition.before:\n}\n\tbool loop__{n} = {condition};\n\t{condition.after:\n}\n\tif (!loop__{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
 @include("stdbool.h")
-core forStep;
+irreducible forStep;
 @emit("break;", cleanup = "{cleanup:\n}\nbreak;")
-core break;
+irreducible break;
 @emit("continue;", cleanup = "{cleanup:\n}\ncontinue;")
-core continue;
+irreducible continue;
 @emit("return {value};", cleanup = "{{\n\t{R} value__return = {value};\n\t{cleanup:\n}\n\treturn value__return;\n}}")
-core returnValue;
+irreducible returnValue;
 @emit("return;", cleanup = "{cleanup:\n}\nreturn;")
-core returnNothing;
+irreducible returnNothing;
 
 // Expressions.
 
 @emit("{digits}{T.suffix}")
-core numberLiteral;
+irreducible numberLiteral;
 @emit("({T})-({T.math}){digits}U")
-core negativeLiteral;
+irreducible negativeLiteral;
 @when(T, floating) @emit("-{digits}{T.suffix}")
-core negativeLiteral;
+irreducible negativeLiteral;
 @emit("{character}")
-core characterLiteral;
+irreducible characterLiteral;
 @emit("(uint8_t *)\"{text}\"") @include("stdint.h")
-core stringBytes;
+irreducible stringBytes;
 @emit("({To}){value}")
-core widen;
+irreducible widen;
 @emit("({To}){value}")
-core upcast;
+irreducible upcast;
 @emit("({Optional<To>}){value}")
-core upcastOptional;
+irreducible upcastOptional;
 @emit("{value}")
-core widenFunction;
+irreducible widenFunction;
 @emit("{value}")
-core widenFunctionOptional;
+irreducible widenFunctionOptional;
 @emit("({To}){helper.cast}({value}, {To.id})")
-core tryCast;
+irreducible tryCast;
 @emit("({To}){helper.cast}({value}, {To.id})")
-core tryCastOptional;
+irreducible tryCastOptional;
 @emit("({T}){value}")
-core numberAs;
+irreducible numberAs;
 @emit("({To}){value}")
-core narrow;
+irreducible narrow;
 
 // C leaves a floating-point number that is out of an integer type's range undefined, so the range
 // is checked first.
 @when(From, floating) @when(To, integer)
 @emit("btrc__to__{To}__({value})",
 	helpers = "static inline {To} btrc__to__{To}__(double value) {{\n\tif (value != value) {{\n\t\treturn 0;\n\t}}\n\tif (value <= (double){To.min}) {{\n\t\treturn {To.min};\n\t}}\n\tif (value >= (double){To.max}) {{\n\t\treturn {To.max};\n\t}}\n\treturn ({To})value;\n}}")
-core narrow;
+irreducible narrow;
 
 @when(T, object, address, closure) @emit("NULL") @include("stddef.h")
-core missing;
+irreducible missing;
 @when(T, spare) @emit("{T.spare}")
-core missing;
+irreducible missing;
 @when(T, void) @emit("(void)0")
-core missing;
+irreducible missing;
 @emit("({Optional<T>}){{ .present = false }}") @include("stdbool.h")
-core missing;
+irreducible missing;
 @when(T, object, address, closure, spare, void) @emit("{value}")
-core present;
+irreducible present;
 @emit("({Optional<T>}){{ .value = {value}, .present = true }}") @include("stdbool.h")
-core present;
+irreducible present;
 @when(T, object, address, closure, spare) @emit("{value}")
-core unwrap;
+irreducible unwrap;
 @emit("{value}.value")
-core unwrap;
+irreducible unwrap;
 
 // The variable is declared before the statement so throwing expressions inside it hoist cleanly.
 @when(V, referenceCounted)
 @emit("{result}", before = "{V} {name} = {value};", after = "{V.store}(&{name}, {V.empty});")
 @include("stddef.h")
-core temporaryValue;
+irreducible temporaryValue;
 @emit("{result}", before = "{V} {name} = {value};")
-core temporaryValue;
+irreducible temporaryValue;
 @emit("{result}", before = "{first};")
-core sequenceValue;
+irreducible sequenceValue;
 
 @emit("true") @include("stdbool.h")
-core true;
+irreducible true;
 @emit("false") @include("stdbool.h")
-core false;
+irreducible false;
 @emit("{name}")
-core read;
+irreducible read;
 @emit("{object}->{field}")
-core member;
+irreducible member;
 @emit("{function}({arguments:, })")
-core call;
+irreducible call;
 @emit("{method}({object}{arguments+:, })")
-core callMethod;
+irreducible callMethod;
 @emit("{method}__direct__({self}{arguments+:, })")
-core callInherited;
+irreducible callInherited;
 @emit("{method}({variable}{arguments+:, })")
-core callOn;
+irreducible callOn;
 @emit("{function}({arguments:, })")
-core callStatic;
+irreducible callStatic;
 @emit("{op}({object}, {index})")
-core indexGet;
+irreducible indexGet;
 @emit("{op}({object}, {index}, {value})")
-core indexSet;
+irreducible indexSet;
 @emit("{member}")
-core getterMember;
+irreducible getterMember;
 @emit("{member}")
-core setterMember;
+irreducible setterMember;
 @emit("{signature}")
-core getterSignature;
+irreducible getterSignature;
 @emit("{signature}")
-core setterSignature;
+irreducible setterSignature;
 @emit("{type} {name}")
-core typedLambdaParameter;
+irreducible typedLambdaParameter;
 @emit("{T} {name}")
-core inferredLambdaParameter;
+irreducible inferredLambdaParameter;
 @emit("{Closure<R,P>.call}({target}{arguments+:, })")
-core invoke;
+irreducible invoke;
 @emit("")
-core arrowLambda;
+irreducible arrowLambda;
 @when(T, referenceCounted)
 @emit("btrc__cell__{cell}____new__({value})",
 	layouts = "typedef struct btrc__cell__{cell}__ {{\n\t{helper.object} object__;\n\t{T} value;\n}} btrc__cell__{cell}__;",
@@ -772,7 +772,7 @@ core arrowLambda;
 	plainInit = "env__->{name} = {T.keep}({name});", plainDrop = "{T.drop}(env__->{name});",
 	plainVisit = "{T.visit}(env__->{name}, cb__, ctx__);")
 @include("stddef.h")
-core captureCell;
+irreducible captureCell;
 @emit("btrc__cell__{cell}____new__({value})",
 	layouts = "typedef struct btrc__cell__{cell}__ {{\n\t{helper.object} object__;\n\t{T} value;\n}} btrc__cell__{cell}__;",
 	helpers = "static inline btrc__cell__{cell}__ *btrc__cell__{cell}____new__({T} val__) {{\n\tbtrc__cell__{cell}__ *cell__ = {helper.alloc}(sizeof(btrc__cell__{cell}__), {helper.plainClass});\n\tcell__->value = val__;\n\treturn cell__;\n}}",
@@ -794,141 +794,141 @@ core captureCell;
 	weakPlainInit = "env__->{name} = {helper.weakRetain}({name});",
 	weakPlainDrop = "{helper.weakRelease}(env__->{name});", weakPlainVisit = "")
 @include("stddef.h")
-core captureCell;
+irreducible captureCell;
 @when(R, void)
 @emit("({Closure<R,P>})&{env}",
 	staticDef = "static void {env}__invoke__(void *env__{params+:, }) {{\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};",
 	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
 	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {helper.plainClass});\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}")
 @include("stddef.h")
-core blockLambda;
+irreducible blockLambda;
 @emit("({Closure<R,P>})&{env}",
 	staticDef = "static {R} {env}__invoke__(void *env__{params+:, }) {{\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};",
 	heapDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{drops:\n}\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t(void)cb__;\n\t(void)ctx__;\n\t{visits:\n}\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
 	heapPlainDef = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{fields:\n}\n}} {env}__env__;\n\nstatic {R} {env}__invoke__(void *raw__{params+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t(void)env__;\n\t{body:\n}\n}}\n\nstatic {Closure<R,P>} {env}__new__({envParams:, }) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {helper.plainClass});\n\tenv__->base__.invoke__ = {env}__invoke__;\n\t{inits:\n}\n\treturn &env__->base__;\n}}",
 	heapExpr = "{env}__new__({captureArgs:, })")
 @include("stddef.h")
-core blockLambda;
+irreducible blockLambda;
 @when(R, void)
 @emit("({Closure<R,P>})&{env}",
 	thunk = "static void {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;\n\t{function}({P.argName:, });\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
 @include("stddef.h")
-core functionValue;
+irreducible functionValue;
 @emit("({Closure<R,P>})&{env}",
 	thunk = "static {R} {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;\n\treturn {function}({P.argName:, });\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
 @include("stddef.h")
-core functionValue;
+irreducible functionValue;
 @when(R, void)
 @emit("({Closure<R,P>})&{env}",
 	thunk = "static void {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;\n\t{function}({P.argName:, });\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
 @include("stddef.h")
-core staticMethodValue;
+irreducible staticMethodValue;
 @emit("({Closure<R,P>})&{env}",
 	thunk = "static {R} {env}__invoke__(void *env__{P.argParam+:, }) {{\n\t(void)env__;\n\treturn {function}({P.argName:, });\n}}\n\nstatic const {Closure<R,P>.struct} {env} = {{\n\t.object__ = {{ .references__ = -1, .class__ = NULL }},\n\t.invoke__ = {env}__invoke__\n}};")
 @include("stddef.h")
-core staticMethodValue;
+irreducible staticMethodValue;
 @when(R, void)
 @emit("{env}__new__({object})",
 	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic void {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\t{method}(env__->receiver__{P.argName+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
 @include("stddef.h")
-core boundMethodValue;
+irreducible boundMethodValue;
 @emit("{env}__new__({object})",
 	thunk = "typedef struct {env}__env__ {{\n\t{Closure<R,P>.struct} base__;\n\t{O} receiver__;\n}} {env}__env__;\n\nstatic void {env}__drop__(void *raw__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.drop}(env__->receiver__);\n}}\n\nstatic void {env}__visit__(void *raw__, {helper.visitFn} cb__, void *ctx__) {{\n\t{env}__env__ *env__ = raw__;\n\t{O.visit}(env__->receiver__, cb__, ctx__);\n}}\n\nstatic const {helper.slot} {env}__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){env}__drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = (void (*)(void)){env}__visit__ }}\n}};\n\nstatic {R} {env}__invoke__(void *raw__{P.argParam+:, }) {{\n\t{env}__env__ *env__ = raw__;\n\treturn {method}(env__->receiver__{P.argName+:, });\n}}\n\nstatic {Closure<R,P>} {env}__new__({O} receiver__) {{\n\t{env}__env__ *env__ = {helper.alloc}(sizeof({env}__env__), {env}__class__);\n\tenv__->base__.invoke__ = {env}__invoke__;\n\tenv__->receiver__ = {O.keep}(receiver__);\n\treturn &env__->base__;\n}}")
 @include("stddef.h")
-core boundMethodValue;
+irreducible boundMethodValue;
 @emit("{field}({object})")
-core readProperty;
+irreducible readProperty;
 @emit("{field}({object}, {value})")
-core writeProperty;
+irreducible writeProperty;
 
 @emit("printf(\"%\" {T.format} \"\\n\", ({T}){value})") @include("inttypes.h", "stdio.h")
-core print;
+irreducible print;
 @when(T, floating)
 @emit("btrc__print__{T}__({value})",
 	helpers = "static inline void btrc__print__{T}__({T} value) {{\n\tchar text[32];\n\tint digits = {T.digits};\n\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\twhile (digits < {T.exact} && {T.parse}(text, NULL) != value) {{\n\t\tdigits = digits + 1;\n\t\tsnprintf(text, sizeof text, \"%.*g\", digits, (double)value);\n\t}}\n\tputs(value != value ? \"nan\" : text);\n}}")
 @include("stdio.h", "stdlib.h")
-core print;
+irreducible print;
 @emit("puts({value} ? \"true\" : \"false\")") @include("stdio.h")
-core printBool;
+irreducible printBool;
 
 @emit("({T})(({T.math})0 - ({T.math}){a})")
-core negate;
+irreducible negate;
 @emit("-{a}")
-core negateFloat;
+irreducible negateFloat;
 @emit("!{a}")
-core not;
+irreducible not;
 @emit("({T})~{a}")
-core bitwiseNot;
+irreducible bitwiseNot;
 @emit("({T})(({T.math}){a} * ({T.math}){b})")
-core multiply;
+irreducible multiply;
 @when(T, floating) @emit("{a} * {b}")
-core multiply;
+irreducible multiply;
 @emit("{a} / {b}")
-core divide;
+irreducible divide;
 @emit("({T})({a} / {b})")
-core divideUnchecked;
+irreducible divideUnchecked;
 @emit("({T})({a} % {b})")
-core remainderUnchecked;
+irreducible remainderUnchecked;
 @emit("({T})(({T.math}){a} + ({T.math}){b})")
-core add;
+irreducible add;
 @when(T, floating) @emit("{a} + {b}")
-core add;
+irreducible add;
 @emit("({T})(({T.math}){a} - ({T.math}){b})")
-core subtract;
+irreducible subtract;
 @when(T, floating) @emit("{a} - {b}")
-core subtract;
+irreducible subtract;
 @emit("({T})(({T.math}){a} << (({T.math}){b} & ({T.bits} - 1)))")
-core shiftLeft;
+irreducible shiftLeft;
 @emit("({T})({a} >> (({T.math}){b} & ({T.bits} - 1)))")
-core shiftRight;
+irreducible shiftRight;
 @emit("{a} & {b}")
-core bitwiseAnd;
+irreducible bitwiseAnd;
 @emit("{a} ^ {b}")
-core bitwiseXor;
+irreducible bitwiseXor;
 @emit("{a} | {b}")
-core bitwiseOr;
+irreducible bitwiseOr;
 @emit("{a} < {b}")
-core less;
+irreducible less;
 @emit("{a} <= {b}")
-core lessOrEqual;
+irreducible lessOrEqual;
 @emit("{a} > {b}")
-core greater;
+irreducible greater;
 @emit("{a} >= {b}")
-core greaterOrEqual;
+irreducible greaterOrEqual;
 @emit("{a} == {b}")
-core equal;
+irreducible equal;
 @emit("{a} == {b}")
-core equalBool;
+irreducible equalBool;
 @emit("{a} == {b}")
-core equalEnum;
+irreducible equalEnum;
 @emit("{type}__{field}")
-core readStatic;
+irreducible readStatic;
 @emit("{a} != {b}")
-core notEqual;
+irreducible notEqual;
 @emit("{a} != {b}")
-core notEqualBool;
+irreducible notEqualBool;
 @when(T, object, address, closure) @emit("{value} != NULL") @include("stddef.h")
-core isPresent;
+irreducible isPresent;
 @when(T, spare) @emit("{value} != {T.spare}")
-core isPresent;
+irreducible isPresent;
 @emit("{value}.present")
-core isPresent;
+irreducible isPresent;
 @emit("{a} && {b}",
 	hoisted = "bool cond__{n} = false;\nif ({a}) {{\n\t{b.before:\n}\n\tcond__{n} = {b};\n\t{b.after:\n}\n}}",
 	hoistRef = "cond__{n}")
 @include("stdbool.h")
-core and;
+irreducible and;
 @emit("{a} || {b}",
 	hoisted = "bool cond__{n} = true;\nif (!({a})) {{\n\t{b.before:\n}\n\tcond__{n} = {b};\n\t{b.after:\n}\n}}",
 	hoistRef = "cond__{n}")
 @include("stdbool.h")
-core or;
+irreducible or;
 @emit("{condition} ? {then} : {otherwise}",
 	hoisted = "{ret} cond__{n} = ({ret}){{ 0 }};\nif ({condition}) {{\n\t{then.before:\n}\n\tcond__{n} = {then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\tcond__{n} = {otherwise};\n\t{otherwise.after:\n}\n}}",
 	hoistedVoid = "if ({condition}) {{\n\t{then.before:\n}\n\t{then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\t{otherwise};\n\t{otherwise.after:\n}\n}}",
 	hoistRef = "cond__{n}", hoistEmpty = "(void)0")
-core conditional;
+irreducible conditional;
 @when(T, referenceCounted) @emit("{T.store}(&{left}, {value})")
-core assign;
+irreducible assign;
 @emit("{left} = {value}")
-core assign;
+irreducible assign;

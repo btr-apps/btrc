@@ -276,7 +276,7 @@ def check(checker, declaration: Core) -> None:
                         drop_local(target_env, loc)
                     drop_matching(target_env, lambda k: isinstance(k, tuple))
             return cur
-        if (lv := feat.annotation("leaves")) is not None:
+        if (lv := feat.annotation("exits")) is not None:
             if "loop" not in lv.words() and break_envs and break_envs[-1] is not None:
                 break_envs[-1].append(cur.copy())
             return cur

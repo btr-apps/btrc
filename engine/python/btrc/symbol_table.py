@@ -53,12 +53,12 @@ class Local:
     """A variable. `borrowed` is whether it is a parameter: a parameter's object belongs to the
     caller. `emitted` is its name in the target, once the code generator picks one. `constant` is
     whether no code can assign to it, and `module` the module of a variable that a module declares."""
-    __slots__ = ("text", "type", "borrowed", "emitted", "constant", "module", "const_value", "boxed", "token", "weak")
+    __slots__ = ("text", "type", "borrowed", "emitted", "immutable", "module", "const_value", "boxed", "token", "weak")
 
     def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None,
                  const_value: int | None = None, token: int = -1):
         self.text, self.type, self.borrowed, self.emitted = text, type, borrowed, ""
-        self.constant, self.module, self.const_value, self.boxed, self.token, self.weak = (
+        self.immutable, self.module, self.const_value, self.boxed, self.token, self.weak = (
             constant, module, const_value, False, token, False)
 
 

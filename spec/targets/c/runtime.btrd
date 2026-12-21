@@ -132,30 +132,30 @@ helper dropPartial;
 
 // Ownership core templates.
 @emit("{member.weak}", start = "{member.weakStart}", last = "{member.weakLast}", visit = "{member.weakVisit}")
-core weakMember;
+irreducible weakMember;
 
 @emit("{helper.weak} *{name} = {helper.weakMake}({value});",
 	load = "({T}){helper.weakLoad}({expr})",
 	store = "{helper.weakStore}(&{expr}, {value})",
 	release = "{helper.weakRelease}({value});")
-core weakDeclare;
+irreducible weakDeclare;
 
 @when(T, referenceCounted)
 @emit("", visit = "for (int64_t slot__ = 0; slot__ < (int64_t)object->{count}; slot__ = slot__ + 1) {{\n\t{T.visit}(object->{start}[slot__], cb__, ctx__);\n}}")
 @include("stdint.h")
-core traceBuffer;
+irreducible traceBuffer;
 
 @emit("", visit = "")
-core traceBuffer;
+irreducible traceBuffer;
 
 @emit("{member}")
-core closesMember;
+irreducible closesMember;
 
 @emit("{signature}")
-core closesSignature;
+irreducible closesSignature;
 
 @emit("{parameter}")
-core closesParameter;
+irreducible closesParameter;
 
 // Concurrency types, core templates, and C11 atomic / pthread helpers.
 @emit("_Atomic({T})")
@@ -166,35 +166,35 @@ type AtomicCell;
 type ThreadSlot;
 
 @emit("{member}", helpers = "{member.direct}")
-core constrainedMember;
+irreducible constrainedMember;
 
 @emit("")
-core sendEffect;
+irreducible sendEffect;
 
 // Static range and proven fast-path passthrough templates.
 @emit("{parameter}")
-core rangeMinParameter;
+irreducible rangeMinParameter;
 
 @emit("{parameter}")
-core rangeParameter;
+irreducible rangeParameter;
 
 @emit("{member}")
-core rangeMinMember;
+irreducible rangeMinMember;
 
 @emit("{signature}")
-core rangeMinSignature;
+irreducible rangeMinSignature;
 
 @emit("{declaration}")
-core rangeMinDeclaration;
+irreducible rangeMinDeclaration;
 
 @emit("{member}")
-core provenIndexMember;
+irreducible provenIndexMember;
 
 @emit("{member}")
-core provenNonZeroMember;
+irreducible provenNonZeroMember;
 
 @emit("{member}")
-core provenSafeDivMember;
+irreducible provenSafeDivMember;
 
 @emit("btrc__mo__",
 	helpers = "static inline memory_order btrc__mo__(int32_t ord__) {{\n\tswitch (ord__) {{\n\tcase 0: return memory_order_relaxed;\n\tcase 1: return memory_order_acquire;\n\tcase 2: return memory_order_release;\n\tcase 3: return memory_order_acq_rel;\n\tdefault: return memory_order_seq_cst;\n\t}}\n}}")

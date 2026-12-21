@@ -1,4 +1,4 @@
-//! Strings, collection literals and loops over collections. Each one is a shorthand that calls
+//! Strings, collection literals and loops over collections. Each one is a reducible feature that calls
 //! the prelude, so the compiler's Python knows none of these types.
 
 /// Text: a sequence of UTF-8 bytes, supplied by the prelude.
@@ -26,24 +26,24 @@ type IIterable<T>;
 type Map<K, V>;
 
 /// The UTF-8 bytes of a string in static storage. Only a package with `@native` and the language's
-/// own shorthands can use it.
-@core("@bytes(text)")
+/// own reducible features can use it.
+@irreducible("@bytes(text)")
 Address<u8> stringBytes(String text);
 
 /// A string literal: `"hello"`.
-@shorthand("text")
+@reducible("text")
 string stringLiteral(String text, @count(text) Number length) {
 	string.literal(@bytes(text), length)
 }
 
 /// Prints text on a line of its own.
-@shorthand("Console.print(value)")
+@reducible("Console.print(value)")
 void printString(string value) {
 	string.printLine(value)
 }
 
 /// A vector literal: `[1, 2, 3]`, or `[]` where its type is known.
-@shorthand("[items, ...]")
+@reducible("[items, ...]")
 Vector<T> vectorLiteral<T>(T items, @count(items) Number count) {
 	var vector = Vector<T>(count);
 	vector.push(items);
@@ -51,7 +51,7 @@ Vector<T> vectorLiteral<T>(T items, @count(items) Number count) {
 }
 
 /// Runs the body once for each item in an iterable, in order.
-@shorthand("for item in items body")
+@reducible("for item in items body")
 Statement forIn<T>(@declares Variable<T> item, IIterable<T> items, Block body) {
 	{
 		var source = items;
@@ -63,7 +63,7 @@ Statement forIn<T>(@declares Variable<T> item, IIterable<T> items, Block body) {
 }
 
 /// A map literal: `{"kick": 3, "snare": 1}`, or `{}` where its type is known.
-@shorthand("{[[keys: values]], ...}")
+@reducible("{[[keys: values]], ...}")
 Map<K, V> mapLiteral<K : IEquatable, V>(K keys, V values, @count(keys) Number count) {
 	var map = Map<K, V>(count);
 	map.set(keys, values);
@@ -71,7 +71,7 @@ Map<K, V> mapLiteral<K : IEquatable, V>(K keys, V values, @count(keys) Number co
 }
 
 /// Runs the body once for each key and value in a map, in order.
-@shorthand("for key, value in map body")
+@reducible("for key, value in map body")
 Statement forInMap<K : IEquatable, V>(@declares Variable<K> key, @declares Variable<V> value, Map<K, V> map, Block body) {
 	{
 		var source = map;
@@ -84,41 +84,41 @@ Statement forInMap<K : IEquatable, V>(@declares Variable<K> key, @declares Varia
 }
 
 /// One piece of an f-string: literal text, or an expression in braces.
-@lowers(Expression)
-kind FormatPart;
+@reducesTo(Expression)
+node FormatPart;
 
 /// Literal text inside an f-string.
-@shorthand("text")
-FormatPart formatText(@given StringBuilder builder, String text) {
+@reducible("text")
+FormatPart formatText(@context StringBuilder builder, String text) {
 	builder.append(text)
 }
 
 /// A string interpolated into an f-string.
-@shorthand("{value}")
-FormatPart formatStringValue(@given StringBuilder builder, string value) {
+@reducible("{value}")
+FormatPart formatStringValue(@context StringBuilder builder, string value) {
 	builder.append(value)
 }
 
 /// A number interpolated into an f-string.
-@shorthand("{value}")
-FormatPart formatNumber<T : number>(@given StringBuilder builder, T value) {
+@reducible("{value}")
+FormatPart formatNumber<T : number>(@context StringBuilder builder, T value) {
 	builder.appendNumber(value)
 }
 
 /// A boolean interpolated into an f-string.
-@shorthand("{value}")
-FormatPart formatBool(@given StringBuilder builder, bool value) {
+@reducible("{value}")
+FormatPart formatBool(@context StringBuilder builder, bool value) {
 	builder.appendBool(value)
 }
 
 /// Any object implementing `IFormattable`, interpolated into an f-string.
-@shorthand("{value}")
-FormatPart formatObject(@given StringBuilder builder, IFormattable value) {
+@reducible("{value}")
+FormatPart formatObject(@context StringBuilder builder, IFormattable value) {
 	builder.appendFormattable(value)
 }
 
 /// An interpolated string: `f"{count} clips, {total} plays"`.
-@shorthand("f\"parts ...\"")
+@reducible("f\"parts ...\"")
 string formatString(FormatPart parts) {
 	var builder = StringBuilder();
 	parts;

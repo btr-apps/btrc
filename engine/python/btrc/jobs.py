@@ -102,12 +102,12 @@ def check_names(loaded: loader.Language, tree: list, target: templates.Target) -
 
 
 def bind_overloads(language: loader.Language) -> None:
-    """Connects each @overload operator feature to the expression patterns and @setter features it
+    """Connects each @overload operator feature to the expression patterns and @assignTarget features it
     overloads, and records the valid parameter counts (arities) of each operator."""
     by_syntax: dict[str, tuple[int, int]] = {}
     for pattern, overloads in enumerate(language.grammar.patterns):
         feature = overloads[0]
-        syntax = feature.annotation("core") or feature.annotation("shorthand")
+        syntax = feature.annotation("irreducible") or feature.annotation("reducible")
         if syntax and feature.kind == loader.VALUE:
             operands = sum(1 for index in feature.order if feature.parameters[index].takes == "value")
             by_syntax.setdefault(syntax.text(), (pattern, operands - 1))
@@ -129,7 +129,7 @@ def bind_overloads(language: loader.Language) -> None:
                 arities.add(arity)
             else:
                 raise reader.LanguageError(f"{feature.where}: '{feature.name}': @overload names unknown pattern or "
-                                           f"@setter '{target}'")
+                                           f"@assignTarget '{target}'")
         feature.arities = frozenset(arities)
 
 
@@ -263,7 +263,7 @@ class Declarations:
         empty = {"name": None, "label": "", "entry": False, "parameters": [], "labels": [], "defaults": [],
                  "fields": [], "object": False, "access": "", "generics": [], "errors": [],
                  "variants": [], "variant_functions": []}
-        interface = declarations.interface(loaded, tree, empty, "exported" if implicit else "")
+        interface = declarations.interface(loaded, tree, empty, "public" if implicit else "")
         for token, message in interface.pop("errors"):
             where = location(self.source, starts[first + (table[token] if table else token)])
             item = [*where, "E0122", message]

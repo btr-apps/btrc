@@ -5,123 +5,123 @@
 type Closure<R, P...>;
 
 /// One parameter in a function type, with an optional name (`i64` or `string name`).
-kind FunctionParameter;
+node FunctionParameter;
 
 /// A named parameter in a function type: `string name`.
-@core("type name")
+@irreducible("type name")
 FunctionParameter namedParameterType<T>(Type<T> type, Name name);
 
 /// An unnamed parameter in a function type: `i64`.
-@core("type")
+@irreducible("type")
 FunctionParameter unnamedParameterType<T>(Type<T> type);
 
 /// Function type: `Function<void()>`, `Function<i64(i64, i64)>`, `Function<void(string name)>`.
-@core("Function<result(parameters, ...)>")
+@irreducible("Function<result(parameters, ...)>")
 Type<Closure<R, P...>> functionType<R, P...>(Type<R> result, FunctionParameter<P> parameters);
 
 /// Effect-qualified function type: `@realtime Function<void(i64)>`, `@noThrow @alloc(none) Function<i64(i64)>`.
-@core("first more... Function<result(parameters, ...)>")
+@irreducible("first more... Function<result(parameters, ...)>")
 Type<Closure<R, P...>> effectFunctionType<R, P...>(Effect first, Effect more, Type<R> result,
 	FunctionParameter<P> parameters);
 
 /// Rejects producer-effect annotations on a function type with `E0139`.
-@core("first more... Function<result(parameters, ...)>")
+@irreducible("first more... Function<result(parameters, ...)>")
 Type<Closure<R, P...>> badEffectFunctionType<R, P...>(ProducedEffect first, Effect more, Type<R> result,
 	FunctionParameter<P> parameters);
 
 /// Widens a function with stricter effect guarantees to one with looser guarantees.
-@implicit(subtype)
+@coercion(subtype)
 To widenFunction<From : closure, To : closure>(From value);
 
 /// Widens an optional function with stricter effect guarantees to one with looser guarantees.
-@implicit(subtype)
+@coercion(subtype)
 Optional<To> widenFunctionOptional<From : closure, To : closure>(Optional<From> value);
 
 /// One parameter of an arrow closure: typed (`i64 x`) or context-inferred (`x`).
-kind LambdaParameter;
+node LambdaParameter;
 
 /// An explicitly typed closure parameter: `i64 x`.
-@core("type name")
+@irreducible("type name")
 LambdaParameter typedLambdaParameter<T>(Type<T> type, @declares Variable<T> name);
 
 /// A context-inferred closure parameter: `x`.
-@core("name")
+@irreducible("name")
 LambdaParameter inferredLambdaParameter<T>(@declares Variable<T> name);
 
 /// Block lambda: `(i64 x) => { return x * 2; }`, `(x) => { ... }`, `() => { ... }`.
 /// Declared before `arrowLambda` so `{ ... }` parses as a block before a map literal.
-@core("(parameters, ...) => body") @retains @scope @callable(statements)
+@irreducible("(parameters, ...) => body") @retains @scope @callable(statements)
 Closure<R, P...> blockLambda<R, P...>(LambdaParameter parameters, @body Block body);
 
 /// Expression lambda: `(i64 x) => x * 2`, `(x) => x * 2`, `() => 1`.
-@core("(parameters, ...) => body") @retains @scope @callable(expression)
+@irreducible("(parameters, ...) => body") @retains @scope @callable(expression)
 Closure<R, P...> arrowLambda<R, P...>(LambdaParameter parameters, @body R body);
 
 /// Shared reference-counted heap cell for mutable captured locals and closure capture templates.
-@generated(cell) @effect(allocates)
+@synthesized(cell) @effect(allocates)
 T captureCell<T>(@effect(sharedMut) T value);
 
 /// Named top-level function value (static constant closure, zero heap allocation).
-@core("function") @callable(reference)
+@irreducible("function") @callable(reference)
 Closure<R, P...> functionValue<R, P...>(Function<R> function);
 
 /// Static method or data enum variant constructor value (static constant closure, zero allocation).
-@core("type.function", precedence = 15) @callable(reference)
+@irreducible("type.function", precedence = 15) @callable(reference)
 Closure<R, P...> staticMethodValue<O, R, P...>(TypeName<O> type, @memberOf(type) Function<R> function);
 
 /// Bound instance method value (heap closure retaining `object`, releasing on drop).
-@core("object.method", precedence = 15) @retains @effect(allocates) @callable(bound)
+@irreducible("object.method", precedence = 15) @retains @effect(allocates) @callable(bound)
 Closure<R, P...> boundMethodValue<O : object, R, P...>(O object, @memberOf(object) Function<R> method);
 
 /// Calls any callable expression: `getFn()(5)`, `handlers[0](e)`, `((i64 x) => x)(1)`.
-@core("target(arguments, ...)", precedence = 15) @retains @callable(apply)
+@irreducible("target(arguments, ...)", precedence = 15) @retains @callable(apply)
 R invoke<R, P...>(Closure<R, P...> target, P arguments);
 
 /// Calls a callable stored in a variable.
-@shorthand("target(arguments, ...)")
+@reducible("target(arguments, ...)")
 R invokeVariable<R, P...>(Variable<Closure<R, P...>> target, P arguments) {
 	(target)(arguments)
 }
 
 /// Calls an optional callable stored in a variable (requires `!= null` narrowing).
-@shorthand("target(arguments, ...)")
+@reducible("target(arguments, ...)")
 R invokeOptionalVariable<R, P...>(Variable<Optional<Closure<R, P...>>> target, P arguments) {
 	(target)(arguments)
 }
 
 /// Calls a callable stored in a field of an expression.
-@shorthand("object.field(arguments, ...)", precedence = 15)
+@reducible("object.field(arguments, ...)", precedence = 15)
 R invokeField<O : object, R, P...>(O object, @memberOf(object) Field<Closure<R, P...>> field, P arguments) {
 	(object.field)(arguments)
 }
 
 /// Calls a callable stored in a field of a variable.
-@shorthand("variable.field(arguments, ...)")
+@reducible("variable.field(arguments, ...)")
 R invokeVariableField<O : object, R, P...>(Variable<O> variable, @memberOf(variable) Field<Closure<R, P...>> field,
 	P arguments) {
 	(variable.field)(arguments)
 }
 
-@shorthand("variable.field(arguments, ...)")
+@reducible("variable.field(arguments, ...)")
 R invokeOptionalVariableField<O : object, R, P...>(Variable<Optional<O>> variable,
 	@memberOf(O) Field<Closure<R, P...>> field, P arguments) {
 	((variable).field)(arguments)
 }
 
 /// Calls a callable returned by a property getter on an expression.
-@shorthand("object.field(arguments, ...)", precedence = 15) @accessor(get)
+@reducible("object.field(arguments, ...)", precedence = 15) @accessor(get)
 R invokeProperty<O : object, R, P...>(O object, @memberOf(object) Function<Closure<R, P...>> field, P arguments) {
 	(object.field)(arguments)
 }
 
 /// Calls a callable returned by a property getter on a variable.
-@shorthand("variable.field(arguments, ...)") @accessor(get)
+@reducible("variable.field(arguments, ...)") @accessor(get)
 R invokeVariableProperty<O : object, R, P...>(Variable<O> variable,
 	@memberOf(variable) Function<Closure<R, P...>> field, P arguments) {
 	(variable.field)(arguments)
 }
 
-@shorthand("variable.field(arguments, ...)") @accessor(get)
+@reducible("variable.field(arguments, ...)") @accessor(get)
 R invokeOptionalVariableProperty<O : object, R, P...>(Variable<Optional<O>> variable,
 	@memberOf(O) Function<Closure<R, P...>> field, P arguments) {
 	((variable).field)(arguments)

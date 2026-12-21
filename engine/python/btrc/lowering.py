@@ -9,7 +9,7 @@ an expansion number of their own, so its variables never collide with the progra
 symbol_table.py). The result has core features only.
 
 An expression shorthand may also have a body of statements ending in a result statement: variable
-declarations lower to @generated(temporary), expression statements lower to @generated(sequence)
+declarations lower to @synthesized(temporary), expression statements lower to @synthesized(sequence)
 (and repeat once per item when they use repeating parameters), and the final result statement gives
 the value.
 
@@ -17,7 +17,7 @@ An expression is evaluated once. The body of a shorthand that is an expression c
 more than once, or where code doesn't always run, as `a || b` reads `a` to test it and again for
 its value. An expression that only reads a variable, or is made of numbers and operators, is
 written at each place. Any other is evaluated before the body, into a variable of the body's own,
-by the language's @generated(temporary) feature, and the body reads that variable.
+by the language's @synthesized(temporary) feature, and the body reads that variable.
 """
 
 from __future__ import annotations
@@ -128,7 +128,7 @@ def prepare_steps(language: Language, feature: Feature, tokens, parameters: dict
         elif declared is not None and len(values) == 1:
             written = next((child for parameter, child in children if parameter.takes == TYPE), None)
             steps.append((LET, written, declared, values[0]))
-        elif len(children) == 1 and len(values) == 1 and stmt_feature.annotation("ends") is None and not (
+        elif len(children) == 1 and len(values) == 1 and stmt_feature.annotation("terminates") is None and not (
                 stmt_feature.declares):
             used = uses(language, values[0], False, False, False, [])
             repeats = tuple(dict.fromkeys(
@@ -145,7 +145,7 @@ def prepare_steps(language: Language, feature: Feature, tokens, parameters: dict
 
 def check_uses(language: Language, feature: Feature, where: str) -> None:
     """Checks that a shorthand's body uses each expression parameter safely and doesn't assign to
-    non-@assignable parameters."""
+    non-@lvalue parameters."""
     found: list[tuple] = []
     if feature.trees is not None:
         for tree in feature.trees:
@@ -164,21 +164,21 @@ def check_uses(language: Language, feature: Feature, where: str) -> None:
     feature.repeated = []
     for index, parameter in enumerate(feature.parameters):
         kept = keeps and parameter.takes == "value" and parameter.guard is None and index not in feature.repeats
-        again = counts[index] > 1 and (kept or parameter.has("assignable"))
+        again = counts[index] > 1 and (kept or parameter.has("lvalue"))
         must_use = not parameter.has("self") and (
             parameter.takes in ("value", "Arguments", "TypeArguments") or parameter.kind in language.lowers)
         if must_use and counts[index] != 1 and not again:
             raise LanguageError(f"{where}: its body must use '{parameter.name}' once, and uses it {counts[index]} "
                                 f"times")
-        if again or (kept and not parameter.has("assignable") and any(use[0] == index and use[3] for use in found)):
+        if again or (kept and not parameter.has("lvalue") and any(use[0] == index and use[3] for use in found)):
             feature.repeated.append(index)
     if (feature.trees is None and feature.steps is None
             and any(use[0] in feature.repeats and not use[1] for use in found)):
         raise LanguageError(f"{where}: its body uses a parameter that repeats where only one node can go")
     for index, _, assigned, _ in found:
-        if assigned and not feature.parameters[index].has("assignable"):
+        if assigned and not feature.parameters[index].has("lvalue"):
             raise LanguageError(f"{where}: its body assigns to '{feature.parameters[index].name}', so that "
-                                f"parameter is @assignable")
+                                f"parameter is @lvalue")
 
 
 def declared_fields(language: Language, nodes: list[list]) -> set[str]:
@@ -226,7 +226,7 @@ def uses(language: Language, node: list, several: bool, assigned: bool, guarded:
         feature = language.grammar.patterns[node[1]][0]
         for index, each in zip(feature.order, node[4]):
             parameter = feature.parameters[index]
-            uses(language, each, False, assigned or parameter.has("assignable"),
+            uses(language, each, False, assigned or parameter.has("lvalue"),
                  guarded or parameter.guard is not None, found)
     return found
 
@@ -259,7 +259,7 @@ def expand(checker: types.Checker, core: Core) -> Core:
     temporaries = []
     for index in core.feature.repeated:
         value = core.values[index]
-        if core.feature.parameters[index].has("assignable"):
+        if core.feature.parameters[index].has("lvalue"):
             if not repeatable(checker.place(value)):
                 raise CheckError(value.word, "E0108", f"'{core.feature.label}' reads this more than once, so it must "
                                                       f"be a variable or a field of one")
@@ -293,8 +293,8 @@ def expand(checker: types.Checker, core: Core) -> Core:
 
 
 def expand_steps(checker: types.Checker, core: Core, expansion: Expansion) -> Core:
-    """Expands a multi-statement expression shorthand body into nested @generated(temporary) and
-    @generated(sequence) nodes."""
+    """Expands a multi-statement expression shorthand body into nested @synthesized(temporary) and
+    @synthesized(sequence) nodes."""
     steps = core.feature.steps
 
     def run(position: int) -> Core:
@@ -355,7 +355,7 @@ def constant(core: Core) -> bool:
     evaluating it again gives the same value and does nothing else."""
     if core.feature.kind != VALUE or core.feature.callable or core.feature.assigns or core.feature.effects:
         return False
-    return all(isinstance(v, (Word, str)) or (isinstance(v, Local) and v.module is not None and v.constant)
+    return all(isinstance(v, (Word, str)) or (isinstance(v, Local) and v.module is not None and v.immutable)
                or (isinstance(v, Core) and constant(v))
                or (isinstance(v, list) and all(isinstance(e, Core) and constant(e) for e in v))
                for v in core.values)
@@ -364,9 +364,9 @@ def constant(core: Core) -> bool:
 def repeatable(core: Core, root: bool = True) -> bool:
     """Whether evaluating an expression twice is the same as evaluating it once: a variable, a
     field of one, or a root property/index whose operands are repeatable or constant."""
-    if core.feature.annotation("implicit") is not None:
+    if core.feature.annotation("coercion") is not None:
         return repeatable(core.values[0], False)
-    if core.feature.annotation("assignable") is None or (not root and any(
+    if core.feature.annotation("lvalue") is None or (not root and any(
             p.takes == "Function" and not p.has("declares") for p in core.feature.parameters)):
         return False
     return all(repeatable(value, False) or constant(value)
@@ -432,7 +432,7 @@ def subst_tree(language: Language, node: list, args: dict[int, list] | None, at:
 
 
 def expand_item(language: Language, node: list, owner: str | None) -> list[list]:
-    """Expands a structural @shorthand (with outer modifier wrappers preserved) into 1+ trees."""
+    """Expands a structural @reducible (with outer modifier wrappers preserved) into 1+ trees."""
     wrappers, inner = peel_wrappers(language, node)
     if inner[0] != NODE or (feat := language.grammar.patterns[inner[1]][0]).trees is None:
         return [node]

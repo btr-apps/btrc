@@ -43,7 +43,7 @@ class Checker(Flow):
         self.breaks = 0  # how many loops or @exhaustive branches the code being checked is inside
         self.matched: str | None = None  # scrutinee type of the innermost @matches branch
         self.expansions = 0  # how many shorthands this declaration has expanded so far
-        self.provided: list[Local] = []  # variables of enclosing shorthand bodies, for @given parameters
+        self.provided: list[Local] = []  # variables of enclosing shorthand bodies, for @context parameters
         self.binding: tuple[str, int] | None = None  # current (type, 0-based index) inside a @binds child
         self.underlying: str | None = None  # @underlying type while checking a type's @variant children
         self.variant_next = 0  # next auto-assigned value or 1-based tag for @variant children
@@ -263,7 +263,7 @@ class Checker(Flow):
                     if parameter.has("count"):
                         core.values[index] = self.count_of(core, parameter)
                         continue
-                    if parameter.has("given"):
+                    if parameter.has("context"):
                         core.values[index] = self.added(self.language.reads, [self.provided_for(core, parameter)],
                                                         core.word)
                         continue
@@ -287,7 +287,7 @@ class Checker(Flow):
                         raise CheckError(core.word, "E0103", f"no '{feature.label}' on this type", False)
                     if parameter.has("memberOf"):
                         function = self.member(core, parameter, value)
-                    elif parameter.has("extended"):  # a constructor of the type that this one's type extends
+                    elif parameter.has("super"):  # a constructor of the type that this one's type extends
                         value = core.word
                         if function is None:
                             continue
@@ -359,7 +359,7 @@ class Checker(Flow):
         if feature.annotation("native") is not None and not self.table.native:
             what = "declare a function with" if "Function" in feature.declares else "use"
             raise CheckError(core.word, "E0123", f"only a package that says @native can {what} '{feature.label}'")
-        if (lv := feature.annotation("leaves")) is not None:
+        if (lv := feature.annotation("exits")) is not None:
             if "loop" in lv.words() and not self.loops:
                 raise CheckError(core.word, "E0117", f"'{feature.label}' is only for the body of a loop")
             if not (self.loops or self.breaks):
@@ -381,7 +381,7 @@ class Checker(Flow):
             return lowering.expand(self, core)
         if feature.unwritten:
             self.bind_self(core)
-        constructor, ends_ann = feature.annotation("constructor") is not None, feature.annotation("ends")
+        constructor, ends_ann = feature.annotation("constructor") is not None, feature.annotation("terminates")
         returns = (ends_ann is not None and not ends_ann.values and not ends_ann.named
                    and not (self.language.error_effect and self.language.error_effect in feature.effects))
         if returns and self.inferred_returns is not None:
