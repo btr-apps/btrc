@@ -18,16 +18,16 @@ TOKEN = re.compile(r'\s*(?:;[^\n]*\n?)*([()]|(?:[A-Za-z0-9_]+:)?"(?:[^"\\]|\\.)*
 
 def parse_sexp(text: str) -> list:
     """Strictly parses S-expression forms into nested lists and atoms, rejecting unbalanced parens."""
-    stack: list[list] = [[]]
-    pos = 0
-    for m in TOKEN.finditer(text):
-        gap = text[pos:m.start()]
+    stack, pos = [[]], 0
+    for m in (*TOKEN.finditer(text), None):
+        gap = text[pos:m.start()] if m else text[pos:]
         if gap.strip() and not all(ln.lstrip().startswith(";") for ln in gap.splitlines() if ln.strip()):
             raise ValueError(f"unexpected token near {gap!r}")
+        if m is None:
+            break
         pos, tok = m.end(), m.group(1)
         if tok == "(":
-            nxt: list = []
-            stack[-1].append(nxt)
+            stack[-1].append(nxt := [])
             stack.append(nxt)
         elif tok == ")":
             if len(stack) == 1:
@@ -35,9 +35,6 @@ def parse_sexp(text: str) -> list:
             stack.pop()
         else:
             stack[-1].append(tok)
-    tail = text[pos:]
-    if tail.strip() and not all(ln.lstrip().startswith(";") for ln in tail.splitlines() if ln.strip()):
-        raise ValueError(f"unexpected trailing token {tail!r}")
     if len(stack) != 1:
         raise ValueError("unclosed '('")
     return stack[0]
@@ -52,8 +49,7 @@ class Lowerer:
         self.containers, self.top_forms, self.procs, self.entries = [], [], [], []
         self.seen_once, self.globals, self.consts = set(), set(), {}
         self.proc_refs, self.proc_calls = {}, {}
-        self.seq = self.proc_seq = 0
-        self.cur_proc = self.scope_pfx = ""
+        self.seq, self.proc_seq, self.cur_proc, self.scope_pfx = 0, 0, "", ""
         self.entry_vars, self.blocks, self.term, self.loops, self.env = [], [], False, [], {}
         for form in forms:
             self.top(form)
@@ -112,17 +108,16 @@ class Lowerer:
         h = form[0]
         if h == "cfg":
             for it in form[1:]:
-                if not isinstance(it, list) or not it:
-                    continue
-                k = it[0]
-                if k == "tpl":
-                    self.tpl[it[1]] = it[2:]
-                elif k in ("term", "bit_cfg", "word_header", "fn_blk"):
-                    self.cfg[k] = tuple(int(x, 0) for x in it[1:])
-                elif k in ("prop_default", "prop_multi"):
-                    self.cfg[f"{k}:{it[1]}"] = int(it[2], 0)
-                else:
-                    self.cfg[k] = int(it[1], 0) if len(it) == 2 else tuple(it[1:])
+                if isinstance(it, list) and it:
+                    k = it[0]
+                    if k == "tpl":
+                        self.tpl[it[1]] = it[2:]
+                    elif k in ("term", "bit_cfg", "word_header", "fn_blk"):
+                        self.cfg[k] = tuple(int(x, 0) for x in it[1:])
+                    elif k in ("prop_default", "prop_multi"):
+                        self.cfg[f"{k}:{it[1]}"] = int(it[2], 0)
+                    else:
+                        self.cfg[k] = int(it[1], 0) if len(it) == 2 else tuple(it[1:])
         elif h == "prop":
             self.props.setdefault(form[1], []).append(int(form[2], 0))
         elif h == "raw":
@@ -340,6 +335,13 @@ class Lowerer:
         if not isinstance(node, list):
             return self.arg(node)
         h = node[0]
+        if h == "seq":
+            old_env = dict(self.env)
+            for s in node[1:-1]:
+                self.stmt(s)
+            val = self.expr(node[-1])
+            self.env = old_env
+            return val
         if h in ("rel", "abs"):
             return ("rel:" if h == "rel" else "val:") + str(self.expr(node[1]))
         if h == "kon":
@@ -386,10 +388,8 @@ class Lowerer:
             return out
         if h in ("res", "ext", "op"):
             start = 3 if h == "res" else 5 if h == "ext" else 2
-            op, ops, prev, out = int(node[1]), [], None, self.fresh()
-            for a in node[start:]:
-                prev = self.arg(a, prev)
-                ops.append(prev)
+            op, prev, out = int(node[1]), None, self.fresh()
+            ops = [prev := self.arg(a, prev) for a in node[start:]]
             if h == "res" and op == self.cfg.get("call_op") and ops and isinstance(ops[0], str) and self.cur_proc:
                 self.proc_calls.setdefault(self.cur_proc, set()).add(ops[0])
             if h == "op":
@@ -430,8 +430,4 @@ class Lowerer:
 def encode(target, text: str) -> bytes:
     """Encodes S-expression target output text into binary bytes per `target.format`."""
     lowerer = Lowerer(parse_sexp(text), target.format)
-    if target.format == "words":
-        return lowerer.pack_words()
-    if target.format == "bitstream":
-        return pack_bitstream(lowerer)
-    return text.encode()
+    return lowerer.pack_words() if target.format == "words" else pack_bitstream(lowerer)

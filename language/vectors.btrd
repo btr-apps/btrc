@@ -217,8 +217,12 @@ Vec4<T> lane4<V : vector, T : number>(V vector, @memberOf(vector) Field<T> lane,
 @core("a == b", precedence = 6) bool vec2Eq<T : number>(Vec2<T> a, Vec2<T> b);
 @core("a == b", precedence = 6) bool vec3Eq<T : number>(Vec3<T> a, Vec3<T> b);
 @core("a == b", precedence = 6) bool vec4Eq<T : number>(Vec4<T> a, Vec4<T> b);
-@core("a == b", precedence = 6) bool mat3Eq<T : floating>(Mat3<T> a, Mat3<T> b);
-@core("a == b", precedence = 6) bool mat4Eq<T : floating>(Mat4<T> a, Mat4<T> b);
+@shorthand("a == b", precedence = 6) bool mat3Eq<T : floating>(Mat3<T> a, Mat3<T> b) {
+	a[0] == b[0] && a[1] == b[1] && a[2] == b[2]
+}
+@shorthand("a == b", precedence = 6) bool mat4Eq<T : floating>(Mat4<T> a, Mat4<T> b) {
+	a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+}
 
 // Scalar broadcast shorthands (both `v op s` and `s op v`).
 

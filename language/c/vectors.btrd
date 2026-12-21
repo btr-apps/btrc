@@ -549,36 +549,6 @@ core vec4Eq;
 @include("stdbool.h")
 core vec4Eq;
 
-@when(T, f16)
-@emit("btrc__eq_m3__{Mat3<T>}__({a}, {b})",
-	helpers = "static inline bool btrc__eq_m3__{Mat3<T>}__({Mat3<T>} a__, {Mat3<T>} b__) {{\n\tfor (int c__ = 0; c__ < 3; c__ = c__ + 1) {{\n\t\tfor (int r__ = 0; r__ < 3; r__ = r__ + 1) {{\n\t\t\tif ({helper.f16ToF32}(a__.col[c__].lane[r__]) != {helper.f16ToF32}(b__.col[c__].lane[r__])) {{\n\t\t\t\treturn false;\n\t\t\t}}\n\t\t}}\n\t}}\n\treturn true;\n}}")
-@include("stdbool.h")
-core mat3Eq;
-@when(T, bf16)
-@emit("btrc__eq_m3__{Mat3<T>}__({a}, {b})",
-	helpers = "static inline bool btrc__eq_m3__{Mat3<T>}__({Mat3<T>} a__, {Mat3<T>} b__) {{\n\tfor (int c__ = 0; c__ < 3; c__ = c__ + 1) {{\n\t\tfor (int r__ = 0; r__ < 3; r__ = r__ + 1) {{\n\t\t\tif ({helper.bf16ToF32}(a__.col[c__].lane[r__]) != {helper.bf16ToF32}(b__.col[c__].lane[r__])) {{\n\t\t\t\treturn false;\n\t\t\t}}\n\t\t}}\n\t}}\n\treturn true;\n}}")
-@include("stdbool.h")
-core mat3Eq;
-@emit("btrc__eq_m3__{Mat3<T>}__({a}, {b})",
-	helpers = "static inline bool btrc__eq_m3__{Mat3<T>}__({Mat3<T>} a__, {Mat3<T>} b__) {{\n\tfor (int c__ = 0; c__ < 3; c__ = c__ + 1) {{\n\t\tfor (int r__ = 0; r__ < 3; r__ = r__ + 1) {{\n\t\t\tif (a__.col[c__].lane[r__] != b__.col[c__].lane[r__]) {{\n\t\t\t\treturn false;\n\t\t\t}}\n\t\t}}\n\t}}\n\treturn true;\n}}")
-@include("stdbool.h")
-core mat3Eq;
-
-@when(T, f16)
-@emit("btrc__eq_m4__{Mat4<T>}__({a}, {b})",
-	helpers = "static inline bool btrc__eq_m4__{Mat4<T>}__({Mat4<T>} a__, {Mat4<T>} b__) {{\n\tfor (int c__ = 0; c__ < 4; c__ = c__ + 1) {{\n\t\tfor (int r__ = 0; r__ < 4; r__ = r__ + 1) {{\n\t\t\tif ({helper.f16ToF32}(a__.col[c__].lane[r__]) != {helper.f16ToF32}(b__.col[c__].lane[r__])) {{\n\t\t\t\treturn false;\n\t\t\t}}\n\t\t}}\n\t}}\n\treturn true;\n}}")
-@include("stdbool.h")
-core mat4Eq;
-@when(T, bf16)
-@emit("btrc__eq_m4__{Mat4<T>}__({a}, {b})",
-	helpers = "static inline bool btrc__eq_m4__{Mat4<T>}__({Mat4<T>} a__, {Mat4<T>} b__) {{\n\tfor (int c__ = 0; c__ < 4; c__ = c__ + 1) {{\n\t\tfor (int r__ = 0; r__ < 4; r__ = r__ + 1) {{\n\t\t\tif ({helper.bf16ToF32}(a__.col[c__].lane[r__]) != {helper.bf16ToF32}(b__.col[c__].lane[r__])) {{\n\t\t\t\treturn false;\n\t\t\t}}\n\t\t}}\n\t}}\n\treturn true;\n}}")
-@include("stdbool.h")
-core mat4Eq;
-@emit("btrc__eq_m4__{Mat4<T>}__({a}, {b})",
-	helpers = "static inline bool btrc__eq_m4__{Mat4<T>}__({Mat4<T>} a__, {Mat4<T>} b__) {{\n\tfor (int c__ = 0; c__ < 4; c__ = c__ + 1) {{\n\t\tfor (int r__ = 0; r__ < 4; r__ = r__ + 1) {{\n\t\t\tif (a__.col[c__].lane[r__] != b__.col[c__].lane[r__]) {{\n\t\t\t\treturn false;\n\t\t\t}}\n\t\t}}\n\t}}\n\treturn true;\n}}")
-@include("stdbool.h")
-core mat4Eq;
-
 // Dot, cross, sqrt, matrix multiply, transpose, and column indexing.
 
 @when(T, f16)

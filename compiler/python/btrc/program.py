@@ -163,18 +163,15 @@ class Program(Stages):
             return text.encode()
         try:
             return encoder.encode(self.target, text)
-        except (ValueError, KeyError, IndexError, TypeError) as err:
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as err:
             raise BuildError("E0900", f"{self.target.name} encoder failed: {err}") from None
 
     def format_diags(self, path: str, parsed: dict, items: list[tuple]) -> list[list]:
         source = self.read(path)
         starts = lex(source, self.language.symbols).starts
         dmap = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
-        out = []
-        for label, n, tok, code, msg in items:
-            first, tbl = dmap.get((label, n), (0, None))
-            out.append([self.display(path), *location(source, starts[first + (tbl[tok] if tbl else tok)]), code, msg])
-        return out
+        return [[self.display(path), *location(source, starts[(p := dmap.get((lbl, n), (0, None)))[0]
+                 + (p[1][tok] if p[1] else tok)]), code, msg] for lbl, n, tok, code, msg in items if code]
 
     def bundled(self, module: str, made: list[dict], seen: set[tuple]):
         """Assembles a self-contained output for a non-linked target, bundling transitively used
@@ -343,8 +340,13 @@ class Program(Stages):
         entries = [(p, m["module"], m) for p, m in zip(active, mods) if m and m["module"]]
         if not self.compiles:
             seen_m = {m for _, m, _ in entries}
-            q_mods = [c[0] for _, _, info in entries for *_, d in info["items"]
-                      for c in d.get("calls", ()) if c[0] not in seen_m and c[0] in table["names"]]
+
+            def callee_mods(info: dict) -> list[str]:
+                return [c[0] for *_, d in info["items"] for c in (
+                    *d.get("calls", ()), *(e for *_, sub in d.get("defaults", ()) for e in sub.get("calls", ())),
+                    *(e for _, ic in d.get("inner", ()) for e in ic)) if c[0] not in seen_m and c[0] in table["names"]]
+
+            q_mods = [m for _, _, info in entries for m in callee_mods(info)]
             while q_mods:
                 batch = sorted(set(q_mods) - seen_m)
                 seen_m |= set(batch)
@@ -353,25 +355,15 @@ class Program(Stages):
                 for m_name, m_info in zip(batch, extra):
                     if m_info and m_info["module"]:
                         entries.append((table["names"][m_name], m_info["module"], m_info))
-                        q_mods += [c[0] for *_, d in m_info["items"] for c in d.get("calls", ())
-                                   if c[0] not in seen_m and c[0] in table["names"]]
-        raw = effects.verify(entries, self.language.error_effect)
+                        q_mods += callee_mods(m_info)
+        active_set = set(active)
+        raw = [item for item in effects.verify(entries, self.language.error_effect) if item[0] in active_set]
         if not raw:
             return []
-        by_path = {}
-        for p, parsed in zip(active, parsed_all):
-            if any(item[0] == p for item in raw):
-                source = self.read(p)
-                starts = lex(source, self.language.symbols).starts
-                decls_map = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
-                by_path[p] = (source, starts, decls_map)
-        out = []
-        for p, lbl, n, token, code, message in raw:
-            source, starts, decls_map = by_path[p]
-            first, tbl = decls_map.get((lbl, n), (0, None))
-            offset = starts[first + (tbl[token] if tbl else token)]
-            out.append([self.display(p), *location(source, offset), code, message])
-        return out
+        by_p: dict[str, list] = {}
+        for p, *rest in raw:
+            by_p.setdefault(p, []).append(tuple(rest))
+        return [d for p, parsed in zip(active, parsed_all) if p in by_p for d in self.format_diags(p, parsed, by_p[p])]
 
     def program(self):
         packages = yield [("package", root) for root in self.roots]
@@ -381,12 +373,16 @@ class Program(Stages):
             non_pre = [p for p in modules if not table["prelude"][table["owner"][p]]]
             pre_mods = [p for p in modules if table["prelude"][table["owner"][p]]]
             answers = yield [*(("diagnostics", path) for path in non_pre), *(("text", path) for path in root_mods),
-                             *(("parsed ok", path) for path in pre_mods), ("effect diagnostics",)]
-            n, nr = len(non_pre), len(root_mods)
-            diagnostics, texts, pre_ok, eff_diags = answers[:n], answers[n:n + nr], answers[n + nr:-1], answers[-1]
+                             *(("parsed ok", path) for path in pre_mods), *(("scope", path) for path in pre_mods),
+                             ("effect diagnostics",)]
+            n, nr, np = len(non_pre), len(root_mods), len(pre_mods)
+            diagnostics, texts = answers[:n], answers[n:n + nr]
+            pre_ok, pre_sc, eff_diags = answers[n + nr:n + nr + np], answers[n + nr + np:-1], answers[-1]
             bad_pre = [p for p, ok in zip(pre_mods, pre_ok) if not ok]
-            pre_diags = ([d for each in (yield [("parse", p) for p in bad_pre]) for d in each["diagnostics"]]
-                         if bad_pre else [])
+            pre_diags = ([[self.display(p), *d] for p, each in zip(bad_pre, (yield [("parse", p) for p in bad_pre]))
+                          if each for d in each["diagnostics"]] if bad_pre else [])
+            pre_diags += [[self.display(p), ln, col, "E0112", f"there's no module '{nm}'"]
+                          for p, ok, sc in zip(pre_mods, pre_ok, pre_sc) if ok for ln, col, nm in sc["unknown"]]
             bundle_diags = [d for each in texts if each for d in each.get("diagnostics", ())]
             extra_diags = eff_diags + bundle_diags + pre_diags
             if any(diagnostics) or extra_diags or any(package["diagnostics"] for package in [table, *packages]):

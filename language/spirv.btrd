@@ -142,7 +142,8 @@ helper iid;
 @emit("") core gpuPublic;
 @emit("{declaration}") core inlineDeclaration;
 @emit("{member}") core inlineMember;
-@emit("", declarations = "(const_glb %v_{name} {value})") core constant;
+@emit("", declarations = "(const_glb %v_{name} {value})",
+	declarationsCleanup = "(const_glb %v_{name} (seq {before:\n} {value}))") core constant;
 
 @when(T, readBuffer)
 @emit("({type} %p_{name})", paramType = "{type}", paramInit = "(alias_sym %v_{name} %p_{name})",
@@ -263,6 +264,7 @@ core forStep;
 @when(From, signed) @when(To, unsigned) @emit("(res 124 {To} (res 114 {To.signed} {value}))") core narrow;
 @when(From, unsigned) @when(To, signed) @emit("(res 124 {To} (res 113 {To.unsigned} {value}))") core narrow;
 
+@when(V, gpuBuffer) @emit("{result}", before = "(alias_sym %v_{name} {value})") core temporaryValue;
 @emit("{result}", before = "(seq (var_loc {V.ptrFn} %v_{name}) (st (ld {V} %v_{name}) {value}))") core temporaryValue;
 @emit("{result}", before = "{first}") core sequenceValue;
 @emit("(kon 41 %t_bool)") core true;
@@ -321,11 +323,13 @@ core and;
 	hoisted = "(seq (var_loc %pfn_bool %v_cond_q{n}) (st (ld %t_bool %v_cond_q{n}) (kon 41 %t_bool)) (sel {a} () ({b.before:\n} (st (ld %t_bool %v_cond_q{n}) {b}))))",
 	hoistRef = "(ld %t_bool %v_cond_q{n})")
 core or;
+@when(T, gpuBuffer) @partial core conditional;
 @emit("",
 	hoisted = "(seq (var_loc {T.ptrFn} %v_cond_q{n}) (sel {condition} ({then.before:\n} (st (ld {T} %v_cond_q{n}) {then})) ({otherwise.before:\n} (st (ld {T} %v_cond_q{n}) {otherwise}))))",
 	hoistedVoid = "(sel {condition} ({then.before:\n} {then}) ({otherwise.before:\n} {otherwise}))",
 	hoistRef = "(ld {T} %v_cond_q{n})", hoistEmpty = "")
 core conditional;
+@when(T, gpuBuffer) @partial core assign;
 @emit("(st {left} {value})") core assign;
 
 // SPIR-V vectors, matrices, swizzles, buffers, and stage intrinsics.
@@ -377,10 +381,6 @@ core conditional;
 @emit("(res 155 %t_bool (res 170 {helper.v3b} {a} {b}))") core vec3Eq;
 @when(T, floating) @emit("(res 155 %t_bool (res 180 {helper.v4b} {a} {b}))") core vec4Eq;
 @emit("(res 155 %t_bool (res 170 {helper.v4b} {a} {b}))") core vec4Eq;
-@emit("(let_tmp %_a {a} (let_tmp %_b {b} (res 167 %t_bool (res 167 %t_bool (res 155 %t_bool (res 180 {helper.v3b} (res 81 {Vec3<T>} %_a 0) (res 81 {Vec3<T>} %_b 0))) (res 155 %t_bool (res 180 {helper.v3b} (res 81 {Vec3<T>} %_a 1) (res 81 {Vec3<T>} %_b 1)))) (res 155 %t_bool (res 180 {helper.v3b} (res 81 {Vec3<T>} %_a 2) (res 81 {Vec3<T>} %_b 2))))))")
-core mat3Eq;
-@emit("(let_tmp %_a {a} (let_tmp %_b {b} (res 167 %t_bool (res 167 %t_bool (res 155 %t_bool (res 180 {helper.v4b} (res 81 {Vec4<T>} %_a 0) (res 81 {Vec4<T>} %_b 0))) (res 155 %t_bool (res 180 {helper.v4b} (res 81 {Vec4<T>} %_a 1) (res 81 {Vec4<T>} %_b 1)))) (res 167 %t_bool (res 155 %t_bool (res 180 {helper.v4b} (res 81 {Vec4<T>} %_a 2) (res 81 {Vec4<T>} %_b 2))) (res 155 %t_bool (res 180 {helper.v4b} (res 81 {Vec4<T>} %_a 3) (res 81 {Vec4<T>} %_b 3)))))))")
-core mat4Eq;
 
 @emit("(res 148 {T} {a} {b})") core dot2;
 @emit("(res 148 {T} {a} {b})") core dot3;

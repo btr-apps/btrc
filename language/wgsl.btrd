@@ -50,6 +50,13 @@ target wgsl;
 @emit("mat4x4<{T}>") type Mat4;
 // ReadBuffer/ReadWriteBuffer omitted as standalone types: WGSL forbids passing storage pointers to helper functions.
 
+@emit("btrc_qgid", declarations = "var<private> btrc_qgid: vec3<u32>;") helper gid;
+@emit("btrc_qlid", declarations = "var<private> btrc_qlid: vec3<u32>;") helper lid;
+@emit("btrc_qwgid", declarations = "var<private> btrc_qwgid: vec3<u32>;") helper wgid;
+@emit("btrc_qvid", declarations = "var<private> btrc_qvid: u32;") helper vid;
+@emit("btrc_qiid", declarations = "var<private> btrc_qiid: u32;") helper iid;
+@emit("btrc_qfpos", declarations = "var<private> btrc_qfpos: vec4<f32>;") helper fpos;
+
 // Declarations and entry points with collision-free per-kernel `{enclosing}` bindings.
 
 @emit("") core import;
@@ -104,13 +111,13 @@ core staticMethod;
 	inlineHelpers = "fn {name}({parameters:, }) -> {result} {{\n\t{body:\n}\n}}")
 core staticMethod;
 
-@emit("@compute @workgroup_size(64)\nfn {name}(@builtin(global_invocation_id) btrc_qgid: vec3<u32>, @builtin(local_invocation_id) btrc_qlid: vec3<u32>, @builtin(workgroup_id) btrc_qwgid: vec3<u32>) {{\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+@emit("@compute @workgroup_size(64)\nfn {name}(@builtin(global_invocation_id) btrc_qgid_qin: vec3<u32>, @builtin(local_invocation_id) btrc_qlid_qin: vec3<u32>, @builtin(workgroup_id) btrc_qwgid_qin: vec3<u32>) {{\n\t{helper.gid} = btrc_qgid_qin;\n\t{helper.lid} = btrc_qlid_qin;\n\t{helper.wgid} = btrc_qwgid_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
 core gpuCompute;
-@emit("@vertex\nfn {name}(@builtin(vertex_index) btrc_qvid: u32, @builtin(instance_index) btrc_qiid: u32) -> @builtin(position) {result} {{\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+@emit("@vertex\nfn {name}(@builtin(vertex_index) btrc_qvid_qin: u32, @builtin(instance_index) btrc_qiid_qin: u32) -> @builtin(position) {result} {{\n\t{helper.vid} = btrc_qvid_qin;\n\t{helper.iid} = btrc_qiid_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
 core gpuVertex;
-@emit("@fragment\nfn {name}(@builtin(position) btrc_qfpos: vec4<f32>) -> @location(0) {result} {{\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+@emit("@fragment\nfn {name}(@builtin(position) btrc_qfpos_qin: vec4<f32>) -> @location(0) {result} {{\n\t{helper.fpos} = btrc_qfpos_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
 core gpuPixel;
 
@@ -149,6 +156,7 @@ core forStep;
 @emit("{To}({value})") core widen;
 @emit("{T}({value})") core numberAs;
 @emit("{To}({value})") core narrow;
+@when(V, gpuBuffer) @emit("{result}", before = "let {name} = {value};") core temporaryValue;
 @emit("{result}", before = "let {name}: {V} = {value};") core temporaryValue;
 @emit("{result}", before = "{first};") core sequenceValue;
 @emit("true") core true;
@@ -190,11 +198,13 @@ core and;
 	hoisted = "var cond_q{n}: bool = true;\nif (!({a})) {{\n\t{b.before:\n}\n\tcond_q{n} = {b};\n\t{b.after:\n}\n}}",
 	hoistRef = "cond_q{n}")
 core or;
+@when(T, gpuBuffer) @partial core conditional;
 @emit("",
 	hoisted = "var cond_q{n}: {ret};\nif ({condition}) {{\n\t{then.before:\n}\n\tcond_q{n} = {then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\tcond_q{n} = {otherwise};\n\t{otherwise.after:\n}\n}}",
 	hoistedVoid = "if ({condition}) {{\n\t{then.before:\n}\n\t{then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\t{otherwise};\n\t{otherwise.after:\n}\n}}",
 	hoistRef = "cond_q{n}", hoistEmpty = "")
 core conditional;
+@when(T, gpuBuffer) @partial core assign;
 @emit("{left} = {value}") core assign;
 
 // Native WGSL vectors, matrices, swizzles, buffers, and stage intrinsics.
@@ -234,12 +244,6 @@ core conditional;
 @emit("all({a} == {b})") core vec2Eq;
 @emit("all({a} == {b})") core vec3Eq;
 @emit("all({a} == {b})") core vec4Eq;
-@emit("btrc_qeqm3_q{T}({a}, {b})",
-	helpers = "fn btrc_qeqm3_q{T}(a_q: mat3x3<{T}>, b_q: mat3x3<{T}>) -> bool {{ return all(a_q[0] == b_q[0]) && all(a_q[1] == b_q[1]) && all(a_q[2] == b_q[2]); }}")
-core mat3Eq;
-@emit("btrc_qeqm4_q{T}({a}, {b})",
-	helpers = "fn btrc_qeqm4_q{T}(a_q: mat4x4<{T}>, b_q: mat4x4<{T}>) -> bool {{ return all(a_q[0] == b_q[0]) && all(a_q[1] == b_q[1]) && all(a_q[2] == b_q[2]) && all(a_q[3] == b_q[3]); }}")
-core mat4Eq;
 
 @emit("dot({a}, {b})") core dot2;
 @emit("dot({a}, {b})") core dot3;
@@ -257,11 +261,11 @@ core mat4Eq;
 @emit("(*{buffer})[{index}]") core readBufferGet;
 @emit("(*{buffer})[{index}]") core rwBufferGet;
 
-@emit("btrc_qgid") core gpuGlobalId;
-@emit("btrc_qlid") core gpuLocalId;
-@emit("btrc_qwgid") core gpuWorkgroupId;
-@emit("btrc_qvid") core gpuVertexIndex;
-@emit("btrc_qiid") core gpuInstanceIndex;
-@emit("btrc_qfpos") core gpuPixelPosition;
+@emit("{helper.gid}") core gpuGlobalId;
+@emit("{helper.lid}") core gpuLocalId;
+@emit("{helper.wgid}") core gpuWorkgroupId;
+@emit("{helper.vid}") core gpuVertexIndex;
+@emit("{helper.iid}") core gpuInstanceIndex;
+@emit("{helper.fpos}") core gpuPixelPosition;
 @emit("workgroupBarrier()") core workgroupBarrier;
 @emit("discard") core discardPixel;

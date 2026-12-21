@@ -75,7 +75,10 @@ target cuda;
 core inlineDeclaration;
 @emit("", declarations = "{member.inlineDeclarations}", helpers = "{member.inlineHelpers}")
 core inlineMember;
-@emit("", declarations = "__device__ static const {type} {name} = {value};")
+@when(T, vector, matrix)
+@emit("", declarations = "#define {name} ({value})")
+core constant;
+@emit("", declarations = "#define {name} (({type})({value}))")
 core constant;
 @emit("{type} {name}") core parameter;
 @emit("const {E}* {name}") core gpuReadBufferParam;
@@ -251,8 +254,6 @@ core lane4;
 @emit("btrc_qeq2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline bool btrc_qeq2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return a_q.lane[0] == b_q.lane[0] && a_q.lane[1] == b_q.lane[1]; }}") core vec2Eq;
 @emit("btrc_qeq3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline bool btrc_qeq3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return a_q.lane[0] == b_q.lane[0] && a_q.lane[1] == b_q.lane[1] && a_q.lane[2] == b_q.lane[2]; }}") core vec3Eq;
 @emit("btrc_qeq4_q{Vec4<T>}({a}, {b})", helpers = "static __device__ inline bool btrc_qeq4_q{Vec4<T>}({Vec4<T>} a_q, {Vec4<T>} b_q) {{ return a_q.lane[0] == b_q.lane[0] && a_q.lane[1] == b_q.lane[1] && a_q.lane[2] == b_q.lane[2] && a_q.lane[3] == b_q.lane[3]; }}") core vec4Eq;
-@emit("btrc_qeqm3_q{Mat3<T>}({a}, {b})", helpers = "static __device__ inline bool btrc_qeqm3_q{Mat3<T>}({Mat3<T>} a_q, {Mat3<T>} b_q) {{ for (int i_q = 0; i_q < 3; i_q = i_q + 1) {{ if (a_q.col[i_q].lane[0] != b_q.col[i_q].lane[0] || a_q.col[i_q].lane[1] != b_q.col[i_q].lane[1] || a_q.col[i_q].lane[2] != b_q.col[i_q].lane[2]) return false; }} return true; }}") core mat3Eq;
-@emit("btrc_qeqm4_q{Mat4<T>}({a}, {b})", helpers = "static __device__ inline bool btrc_qeqm4_q{Mat4<T>}({Mat4<T>} a_q, {Mat4<T>} b_q) {{ for (int i_q = 0; i_q < 4; i_q = i_q + 1) {{ if (a_q.col[i_q].lane[0] != b_q.col[i_q].lane[0] || a_q.col[i_q].lane[1] != b_q.col[i_q].lane[1] || a_q.col[i_q].lane[2] != b_q.col[i_q].lane[2] || a_q.col[i_q].lane[3] != b_q.col[i_q].lane[3]) return false; }} return true; }}") core mat4Eq;
 
 @emit("btrc_qdot2_q{Vec2<T>}({a}, {b})", helpers = "static __device__ inline {T} btrc_qdot2_q{Vec2<T>}({Vec2<T>} a_q, {Vec2<T>} b_q) {{ return a_q.lane[0] * b_q.lane[0] + a_q.lane[1] * b_q.lane[1]; }}") core dot2;
 @emit("btrc_qdot3_q{Vec3<T>}({a}, {b})", helpers = "static __device__ inline {T} btrc_qdot3_q{Vec3<T>}({Vec3<T>} a_q, {Vec3<T>} b_q) {{ return a_q.lane[0] * b_q.lane[0] + a_q.lane[1] * b_q.lane[1] + a_q.lane[2] * b_q.lane[2]; }}") core dot3;

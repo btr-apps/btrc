@@ -119,7 +119,12 @@ def summarize(checker, declaration: Core) -> dict:
     own_forbids, own_effects = list(own.get("forbids", ())), list(own.get("effects", ()))
     decl_word = checker.declared or declaration.word
     decl_name = decl_word.text or own["name"]
-    self_eff, self_forb = set(declaration.feature.effects), list(declaration.feature.forbids)
+    inner = declaration
+    while "Function" not in inner.feature.declares and inner.values and (nxt := next(
+            (v for p, v in zip(inner.feature.parameters, inner.values)
+             if isinstance(v, Core) and p.kind == inner.feature.kind), None)) is not None:
+        inner = nxt
+    self_eff, self_forb = set(inner.feature.effects), list(inner.feature.forbids)
     for eff in own_effects:
         if (forbid := matching_forbid(own_forbids, eff)) is not None:
             if eff in self_eff and matching_forbid(self_forb, eff) is not None:
@@ -241,7 +246,7 @@ def summarize(checker, declaration: Core) -> dict:
                             if p.takes == "Function" and not p.has("declares") and isinstance(v, dict)), None)
                 if val is not None:
                     for eff in val.get("effects", ()):
-                        if eff in val.get("forbids", ()):
+                        if matching_forbid(val.get("forbids", ()), eff) is not None:
                             raise CheckError(item.word, "E0136",
                                              f"'{val['name']}' has effect '{eff}', so it can't be called directly")
                 if ref_forbids and val is not None and "names" not in val and val.get("module"):
@@ -269,7 +274,7 @@ def summarize(checker, declaration: Core) -> dict:
                                       and val.get("access") != "private" and not param.has("extended")
                                       and not feat.default_argument)
                     for eff in val.get("effects", ()):
-                        if eff in fn_forbids:
+                        if matching_forbid(fn_forbids, eff) is not None:
                             raise CheckError(item.word, "E0136",
                                              f"'{val['name']}' has effect '{eff}', so it can't be called directly")
                         record(eff, item.word, val["name"], is_caught)

@@ -730,6 +730,143 @@ class GpuTargets(unittest.TestCase):
         self.assertEqual(r_cu.diagnostics, [])
         verify_cuda_syntax(r_cu.outputs[0])
 
+    def test_round3_prelude_effects_buffer_partial_consts_and_helper_stage_intrinsics(self):
+        # 1. Transitive 2-hop @prelude E0136 (direct + default-arg) & unrelated broken @prelude fn (no KeyError).
+        root = Path(tempfile.mkdtemp(prefix="btrc-r3-"))
+        self.addCleanup(shutil.rmtree, root)
+        pre = root / "Pre"
+        pre.mkdir()
+        (pre / "package.btrd").write_text("@prelude\npackage Pre;\n")
+        (pre / "Mid.btrc").write_text(
+            "public f32 ok(f32 x) { return x + 1.0; }\n"
+            "@blocking(io) public f32 rawIo(f32 x) { return x; }\n"
+            "public f32 wrapIo(f32 x) { return rawIo(x); }\n"
+            "public f32 usesGpu(f32 x) { return x + f32(Gpu.globalId().x); }\n"
+            "@dsp public f32 unrelatedBadDsp(f32 x) { return usesGpu(x); }\n"
+        )
+        # Valid shader calling `ok(1.0)` succeeds despite `unrelatedBadDsp` in the loaded prelude module.
+        p_ok, s_ok = self.make_pkg(
+            {"Kernels.btrc": "@gpu(compute) public void k(ReadWriteBuffer<f32> o) { o[0] = ok(1.0); }\n"},
+            deps=(("Pre", str(pre)),),
+        )
+        r_ok = build(p_ok, s_ok, target="metal")
+        self.assertEqual(r_ok.diagnostics, [])
+        verify_metal_live(r_ok.outputs[0], ("Shaders_qKernels_qk",))
+        # 2-hop direct call into prelude @blocking(io) reports E0136.
+        p_2h, s_2h = self.make_pkg(
+            {"Kernels.btrc": "@gpu(compute) public void k(ReadWriteBuffer<f32> o) { o[0] = wrapIo(1.0); }\n"},
+            deps=(("Pre", str(pre)),),
+        )
+        r_2h = build(p_2h, s_2h, target="metal")
+        self.assertTrue(any("error E0136" in d for d in r_2h.diagnostics), r_2h.diagnostics)
+        # 2-hop default-arg and inner-closure calls into prelude @blocking(io) report E0136 on non-C builds.
+        non_c_lang = root / "lang_non_c"
+        shutil.copytree(ROOT / "language", non_c_lang)
+        c_txt = (non_c_lang / "c.btrd").read_text()
+        (non_c_lang / "c.btrd").write_text("\n".join(ln for ln in c_txt.splitlines() if not ln.startswith("@probe(")))
+        p_def, s_def = self.make_pkg(
+            {"Kernels.btrc": (
+                "f32 helper(f32 x = wrapIo(1.0)) { return x; }\n"
+                "@gpu(compute) public void k(ReadWriteBuffer<f32> o) { o[0] = helper(); }\n"
+            )},
+            deps=(("Pre", str(pre)),),
+        )
+        r_def = build(p_def, s_def, language=non_c_lang, target="c")
+        self.assertTrue(any("error E0136" in d for d in r_def.diagnostics), r_def.diagnostics)
+        p_inn, s_inn = self.make_pkg(
+            {"Kernels.btrc": (
+                "void checkInner() { @noThrow Function<f32(f32)> f = (f32 x) => { return wrapIo(x); }; }\n"
+            )},
+            deps=(("Pre", str(pre)),),
+        )
+        # Note: @noThrow doesn't forbid blocks:io; use @dsp-equivalent (@realtime) to catch prelude blocks:io via inner!
+        (p_inn / "Kernels.btrc").write_text(
+            "void checkInner() { @realtime Function<f32(f32)> f = (f32 x) => { return wrapIo(x); }; }\n"
+        )
+        r_inn = build(p_inn, s_inn, language=non_c_lang, target="c")
+        self.assertTrue(any("error E0136" in d for d in r_inn.diagnostics), r_inn.diagnostics)
+
+        # 2. gpuBuffer reassignment and `?:` ternary report truthful E0143 on wgsl/spirv/dxil,
+        # while working natively as pointers on metal and cuda.
+        buf_assign = (
+            "@gpu(compute)\npublic void k(ReadBuffer<f32> s1, ReadBuffer<f32> s2, ReadWriteBuffer<f32> dst) {\n"
+            "\tu32 i = Gpu.globalId().x;\n\tvar cur = s1;\n\tif (i > 0) { cur = s2; }\n\tdst[i] = cur[i];\n}\n"
+        )
+        buf_param_assign = (
+            "@gpu(compute)\npublic void k(ReadBuffer<f32> s1, ReadBuffer<f32> s2, ReadWriteBuffer<f32> dst) {\n"
+            "\tu32 i = Gpu.globalId().x;\n\tif (i > 0) { s1 = s2; }\n\tdst[i] = s1[i];\n}\n"
+        )
+        buf_tern = (
+            "@gpu(compute)\npublic void k(ReadBuffer<f32> s1, ReadBuffer<f32> s2, ReadWriteBuffer<f32> dst) {\n"
+            "\tu32 i = Gpu.globalId().x;\n\tvar cur = i > 0 ? s2 : s1;\n\tdst[i] = cur[i];\n}\n"
+        )
+        for src in (buf_assign, buf_param_assign, buf_tern):
+            bp, bs = self.make_pkg({"Kernels.btrc": src})
+            for tgt in ("wgsl", "spirv", "dxil"):
+                with self.subTest(buf_e0143=tgt):
+                    br = build(bp, bs, target=tgt)
+                    self.assertGreaterEqual(len(br.diagnostics), 1)
+                    self.assertTrue(all("error E0143" in d for d in br.diagnostics), br.diagnostics)
+            for tgt in ("metal", "cuda"):
+                with self.subTest(buf_ok=tgt):
+                    br = build(bp, bs, target=tgt)
+                    self.assertEqual(br.diagnostics, [])
+                    if tgt == "metal":
+                        verify_metal_live(br.outputs[0], ("Shaders_qKernels_qk",))
+                    else:
+                        verify_cuda_syntax(br.outputs[0])
+
+        # 3. Forward-to-forward consts, shorthand splats/diags over const, vector-op const, matrix-eq const,
+        # and helpers calling stage intrinsics across all 5 GPU targets + live oracles.
+        full_src = (
+            "const f32 B = A + 1.0;\n"
+            "const f32 A = 2.0;\n"
+            "const f32x4 V = f32x4(A + 1.0);\n"
+            "const f32x4 V2 = V + f32x4(2.0);\n"
+            "const f32x4x4 M = f32x4x4(A);\n"
+            "const bool SAME = M == M;\n"
+            "u32 leafId() { return Gpu.globalId().x; }\n"
+            "f32x4 leafStep(f32x4 x) { return SAME ? matmul(M, x) + V2 * B : V; }\n"
+            "@noThrow @gpu(compute)\n"
+            "public void cs(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst) {\n"
+            "\tu32 i = leafId();\n"
+            "\tdst[i] = leafStep(src[i]);\n"
+            "}\n"
+        )
+        stage_helpers = (
+            "u32 leafVid() { return Gpu.vertexIndex() + Gpu.instanceIndex(); }\n"
+            "f32x4 leafPos() { return Gpu.pixelPosition(); }\n"
+            "@gpu(vertex)\npublic f32x4 vs() { return f32x4(f32(leafVid())); }\n"
+            "@gpu(pixel)\npublic f32x4 ps() { return leafPos(); }\n"
+        )
+        naga = find_oracle("/nix/store/*naga*/bin/naga")
+        spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")
+        fp, fs = self.make_pkg({"Kernels.btrc": full_src})
+        fp_gfx, fs_gfx = self.make_pkg({"Kernels.btrc": full_src + stage_helpers})
+        for tgt in ("metal", "wgsl", "cuda", "spirv", "dxil"):
+            with self.subTest(r3_full=tgt):
+                use_p, use_s = (fp, fs) if tgt == "cuda" else (fp_gfx, fs_gfx)
+                res = build(use_p, use_s, target=tgt)
+                self.assertEqual(res.diagnostics, [])
+                out = res.outputs[0]
+                if tgt == "metal":
+                    verify_metal_live(out, ("Shaders_qKernels_qcs", "Shaders_qKernels_qvs", "Shaders_qKernels_qps"))
+                elif tgt == "wgsl" and naga and not in_sandbox():
+                    p = subprocess.run([naga, out], capture_output=True, text=True, timeout=20)
+                    self.assertEqual(p.returncode, 0, p.stderr)
+                elif tgt == "cuda":
+                    verify_cuda_syntax(out)
+                elif tgt == "spirv":
+                    verify_spirv(Path(out).read_bytes())
+                    if spv_val and not in_sandbox():
+                        p = subprocess.run([spv_val, "--target-env", "vulkan1.2", out],
+                                           capture_output=True, text=True, timeout=20)
+                        self.assertEqual(p.returncode, 0, p.stderr)
+                elif tgt == "dxil":
+                    raw = Path(out).read_bytes()
+                    info = verify_dxil(raw)
+                    verify_dxil_live(raw, info["bc"])
+
 
 if __name__ == "__main__":
     unittest.main()

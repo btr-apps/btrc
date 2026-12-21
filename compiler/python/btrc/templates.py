@@ -96,14 +96,17 @@ class Emit:
 
     def __init__(self, target: Target, feature: Feature | Type, written: Declaration, earlier: list[Emit],
                  own: tuple = ()):
-        emit = written.only("emit")
-        self.name, self.param = feature.name, None
+        self.name, self.param, self.partial = feature.name, None, bool(written.all("partial"))
         self.when = {str(each.values[0]): [str(value) for value in each.values[1:]] for each in written.all("when")}
         language = target.language
         for generic, wanted in self.when.items():
             if generic not in feature.generics or set(wanted) - set(language.types) - language.categories - {COUNTED}:
-                raise LanguageError(f"{emit.where}: @when names a type parameter of '{feature.name}', then types "
+                raise LanguageError(f"{written.where}: @when names a type parameter of '{feature.name}', then types "
                                     f"and categories")
+        if self.partial:
+            self.template, self.named, self.around, self.includes, self.needs = None, {}, [], [], []
+            return
+        emit = written.only("emit")
         # The types each type parameter can have where the template is used: those of its category that
         # the template is for, and that no earlier template takes whatever the other types are.
         types = {generic: [type for type in language.types.values()
@@ -225,8 +228,8 @@ class Target:
                                     f"language doesn't declare")
         for decls in (types, file.templates["core"]):
             for item, written in decls.items():
-                if any(e.all("partial") for e in written) and (
-                        len(written) > 1 or any(e.all("emit") or e.all("when") for e in written)):
+                if any(e.all("partial") and (e.all("emit") or (not e.all("when") and len(written) > 1))
+                       for e in written):
                     raise LanguageError(f"{written[0].where}: @partial on '{item}' stands alone without @emit")
         self.types = {}  # each type's template, its headers, and what a file that uses it needs in each section
         for type in language.types:
@@ -239,9 +242,9 @@ class Target:
             self.types[type] = emit, includes(types[type][-1]), [(name, emit.named[name])
                                                                       for name in self.sections if name in emit.named]
         self.emits = {name: self.templates(cores[name], written) for name, written in file.templates["core"].items()
-                      if not written[0].all("partial")}
+                      if not (written[0].all("partial") and not written[0].all("when"))}
         self.generic = {name: self.templates(type, types[name], OF_TYPE) for name, type in language.generic.items()
-                        if name in types and not types[name][0].all("partial")}
+                        if name in types and not (types[name][0].all("partial") and not types[name][0].all("when"))}
         active_cores = {n: cores[n] for n in self.emits}
         self.escaped = byte_escapes(declaration, name, active_cores)
 
@@ -290,9 +293,10 @@ class Target:
         skip = {*self.sections, *AROUND}
         if not made[-1].when:
             for each in made[:-1]:
-                for key, tpl in made[-1].named.items():
-                    if key not in skip:
-                        each.named.setdefault(key, tpl)
+                if not each.partial:
+                    for key, tpl in made[-1].named.items():
+                        if key not in skip:
+                            each.named.setdefault(key, tpl)
         if isinstance(owner, Feature) and not made[-1].when:
             req = (("makeLocal", "declareBox", "makeParam", "makeOwned", "deref", "release", "envRead", "envField",
                     "envParam", "envInit", "envDrop", "plainField", "plainParam", "plainInit", "plainDrop")
@@ -336,28 +340,29 @@ class Target:
             raise CheckError(core.word, "E0143", f"target '{self.name}' doesn't support '{core.feature.label}'")
         for emit in emits:
             if not emit.when or all(emit.takes(g, types.get(core.resolve(g)[1])) for g in emit.when):
+                if emit.partial:
+                    break
                 return emit
         raise CheckError(core.word, "E0143",
                          f"target '{self.name}' doesn't support '{core.feature.label}' for these types")
 
     def type_emit(self, type: Type, types: dict[str, Type], word: Word) -> Emit:
         """Resolves the Emit template for a user-declared or generic type, raising E0143 if unsupported."""
-        if type.instance_of is None:
-            if type.shape is None or type.feature not in self.emits:
-                raise CheckError(word, "E0143",
-                                 f"target '{self.name}' doesn't support type '{self.language.spell(type.name)}'")
+        emits, check = (), None
+        if type.instance_of is None and type.shape is not None and type.feature in self.emits:
             f = self.language.by_name[type.feature]
             bound = {p.of: type if p.has("declares") else types.get((type.shape or {}).get("underlying"))
                      for p in f.parameters if p.of and (p.has("declares") or p.has("underlying"))}
-            for emit in self.emits[type.feature]:
-                if not emit.when or all(emit.takes(g, bound.get(g, type)) for g in emit.when):
-                    return emit
+            emits, check = self.emits[type.feature], lambda e: all(e.takes(g, bound.get(g, type)) for g in e.when)
         elif type.instance_of in self.generic:
-            for emit in self.generic[type.instance_of]:
-                if not emit.when or all(emit.takes(g, tuple(types[e] for e in arg) if isinstance(arg, tuple)
-                                                   else types[arg])
-                                        for g in emit.when for arg in [type.arguments[g]]):
-                    return emit
+            emits = self.generic[type.instance_of]
+            check = lambda e: all(e.takes(g, tuple(types[x] for x in a) if isinstance(a, tuple) else types[a])
+                                  for g in e.when for a in [type.arguments[g]])
+        for emit in emits:
+            if not emit.when or check(emit):
+                if emit.partial:
+                    break
+                return emit
         raise CheckError(word, "E0143",
                          f"target '{self.name}' doesn't support type '{self.language.spell(type.name)}'")
 

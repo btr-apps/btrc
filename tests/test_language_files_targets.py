@@ -389,6 +389,23 @@ class MultiTargetEngine(unittest.TestCase):
         r_dup = build(shader, store, target="metal")
         self.assertEqual(len(r_dup.diagnostics), len(set(r_dup.diagnostics)), r_dup.diagnostics)
         self.assertGreaterEqual(len(r_dup.diagnostics), 1)
+        # @prelude syntax error and unknown import on non-C builds report clean diagnostics (no TypeError / silent drop).
+        pre = root / "BadPre"
+        pre.mkdir()
+        (pre / "package.btrd").write_text("@prelude\npackage BadPre;\n")
+        (pre / "Broken.btrc").write_text("public f32 bad( { }\n")
+        app2 = root / "App2"
+        app2.mkdir()
+        (app2 / "package.btrd").write_text(f'package App2;\n@path("{pre}")\ndependency BadPre;\n')
+        (app2 / "Main.btrc").write_text("@gpu(compute) public void k(ReadWriteBuffer<f32> o) { o[0] = 1.0; }\n")
+        r_psyn = build(app2, store, target="metal")
+        self.assertGreaterEqual(len(r_psyn.diagnostics), 1)
+        self.assertTrue(any("Broken.btrc" in d for d in r_psyn.diagnostics), r_psyn.diagnostics)
+        (pre / "Broken.btrc").write_text("import Missing.Pkg;\npublic f32 helper(f32 x) { return x; }\n")
+        (app2 / "Main.btrc").write_text("@gpu(compute) public void k(ReadWriteBuffer<f32> o) { o[0] = helper(1.0); }\n")
+        r_pimp = build(app2, store, target="metal")
+        self.assertEqual(r_pimp.outputs, ())
+        self.assertTrue(any("error E0112" in d and "Missing.Pkg" in d for d in r_pimp.diagnostics), r_pimp.diagnostics)
 
     def test_default_and_explicit_target_share_cache_and_run_rejects_non_executable(self):
         lang, pkg, store = self.make_mini()
