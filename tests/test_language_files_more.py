@@ -734,9 +734,9 @@ class LanguageFilesMore(Case):
 
     def test_target_profile_flags_and_line_directive_validation(self):
         from btrc.build import build
-        # Valid @flags(..., profile = ...) and @file(..., line = ...) compile cleanly on a custom target.
+        # Valid @flags(..., profile = ...) and @file(..., line = ...) compile cleanly on a copied language.
         ws = self.workspace()
-        c_btrd = ws.language / "targets" / "c.btrd"
+        c_btrd = ws.own_language() / "targets" / "c.btrd"
         c_btrd.write_text(c_btrd.read_text().replace(
             '@flags("-O2", profile = release)',
             '@flags("-O2", profile = release)\n@flags("-O1", profile = custom)', 1))
@@ -744,14 +744,14 @@ class LanguageFilesMore(Case):
         self.assertEqual(res.diagnostics, [])
         # Misuse: invalid @file line placeholder is rejected at load time.
         bad = self.workspace()
-        bad_c = bad.language / "targets" / "c.btrd"
+        bad_c = bad.own_language() / "targets" / "c.btrd"
         bad_c.write_text(bad_c.read_text().replace('line = "#line {line} \\"{file}\\""',
                                                    'line = "#line {lineno} \\"{file}\\""', 1))
         res_bad = build(bad.package, bad.store, language=bad.language)
         self.assertTrue(any("{line}" in d and "{file}" in d for d in res_bad.diagnostics), res_bad.diagnostics)
         # Misuse: empty @flags profile name is rejected at load time.
         bad2 = self.workspace()
-        bad2_c = bad2.language / "targets" / "c.btrd"
+        bad2_c = bad2.own_language() / "targets" / "c.btrd"
         bad2_c.write_text(bad2_c.read_text().replace('@flags("-O2", profile = release)',
                                                      '@flags("-O2", profile = "")', 1))
         res_bad2 = build(bad2.package, bad2.store, language=bad2.language)

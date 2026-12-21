@@ -19,9 +19,7 @@
 	"-Werror=strict-prototypes", "-ffp-contract=off")
 @flags("-O0", profile = default)
 @flags("-O0", "-g", "-fdebug-compilation-dir=.", profile = debug)
-@flags("-O2", profile = "")
-@flags("-O1", profile = custom)
-@flags("-O1", profile = custom)
+@flags("-O2", profile = release)
 @flags("-O0", "-g", "-fPIC", profile = live)
 @reserved("auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
 	"float", "for", "goto", "if", "inline", "int", "long", "register", "restrict", "return", "short", "signed",
@@ -50,7 +48,7 @@
 @clarify("shift", "arithmetic")
 @clarify("relational", "relational")
 @file("// {module}, written by btrc. Don't edit.\n\n{includes:\n}\n\n{types:\n}\n\n{layouts:\n\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
-	extension = "c", line = "#line {lineno} \"{file}\"")
+	extension = "c", line = "#line {line} \"{file}\"")
 @header("#include <{name}>")
 @default
 @escape("[ -!#->@-\\[\\]-~]", "\\{octal}")
