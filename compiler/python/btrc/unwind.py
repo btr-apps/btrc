@@ -401,8 +401,8 @@ class Control:
     def enter_body_hooks(self, body, texts: list[str]) -> tuple[bool, list[str]]:
         """Emits queued effect entry hooks when needed, returning saved `(fn_entered, fn_leave)` state."""
         saved = (self.fn_entered, list(self.fn_leave))
-        active = bool(self.fn_hooks and (not self.in_inline or ownership.body_may_release(
-            self.types, self.borrowed_locals, body)))
+        active = bool(self.fn_hooks and (not self.in_inline or self.preconditions or self.postconditions
+                                         or ownership.body_may_release(self.types, self.borrowed_locals, body)))
         self.fn_entered = active
         self.fn_leave.clear()
         if active:

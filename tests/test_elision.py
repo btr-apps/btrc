@@ -384,6 +384,21 @@ class Elision(Case):
         }
         """)
         self.reports_code("E0142", before="interface IBad { void f(@range(min = 10, max = 5) i64 x); }")
+        self.reports_code("E0136", before="""
+        @realtime i64 tryFinallyBreakDivZero(i64 k) {
+            i64 d = 2;
+            switch (k) { case 0: try { break; } finally { d = 0; } default: return 1; }
+            return 100 / d;
+        }
+        """)
+        self.reports_code("E0142", before="""
+        @noThrow i64 needPos(@range(min = 1) i64 d) { return d; }
+        @noThrow i64 switchTryFinallyBreak(i64 tag) {
+            i64 d = 2;
+            switch (tag) { case 0: try { d = 1; break; } finally { d = 0; } default: d = 3; }
+            return needPos(d);
+        }
+        """)
         extra_before = """
         @range(min = 0) @noThrow i64 getLen() { return 0; }
         @noThrow i64 impureDeadBoth() {
@@ -411,9 +426,18 @@ class Elision(Case):
             switch (b) { case Box.Hold(n): return n.next != null; case Box.Empty: return false; }
         }
         @inline @realtime i64 castCheck(Node n) { return (n as SubNode?) != null ? 1 : 0; }
+        @inline @realtime
+        @requires((n as SubNode?) != null)
+        i64 preCastCheck(Node n) { return 1; }
+        @noThrow i64 switchTryFinallyBranch(i64 tag) {
+            i64 d = 2;
+            switch (tag) { case 0: try { d = 1; break; } finally { d = 0; } default: d = 3; }
+            if (d == 0) { return 999; }
+            return d;
+        }
         """
         ws2 = self.prints(
-            ["1", "0", "999", "0", "false", "1"],
+            ["1", "0", "999", "0", "false", "1", "1", "999"],
             'Console.print(f"{impureDeadBoth()}");',
             'Console.print(f"{impureDeadSingle()}");',
             'Console.print(f"{switchBreakBranch(0)}");',
@@ -422,12 +446,15 @@ class Elision(Case):
             "var nd = SubNode();",
             'Console.print(f"{hasNext(Box.Hold(nd))}");',
             'Console.print(f"{castCheck(nd)}");',
+            'Console.print(f"{preCastCheck(nd)}");',
+            'Console.print(f"{switchTryFinallyBranch(0)}");',
             before=extra_before,
         )
         c2 = ws2.c("Gallery.Program")
         for fn_n in ("Gallery__Program__WeakBox__weakRead__direct__",
                      "Gallery__Program__hasNext",
-                     "Gallery__Program__castCheck"):
+                     "Gallery__Program__castCheck",
+                     "Gallery__Program__preCastCheck"):
             m = re.search(rf"{fn_n}\([^)]*\) \{{.*?\n\}}\n", c2, re.S)
             self.assertIsNotNone(m, f"missing {fn_n}")
             self.assertIn("btrc__rt_enter__", m.group(0))

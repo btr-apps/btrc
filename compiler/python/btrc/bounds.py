@@ -263,12 +263,18 @@ def check(checker, declaration: Core) -> None:
         feat = code.feature
         if feat.handles is not None:
             _, g_i, h_i, c_i = feat.handles
-            for part, multi in ((code.values[g_i], False), (code.values[h_i], True), (code.values[c_i], False)):
+            b_slot = break_envs[-1] if break_envs and break_envs[-1] is not None else None
+            b_start = len(b_slot) if b_slot is not None else 0
+            for idx, (part, multi) in enumerate(((code.values[g_i], False), (code.values[h_i], True),
+                                                 (code.values[c_i], False))):
+                b_fin = len(b_slot) if idx == 2 and b_slot is not None else b_start
                 for sub in (part if multi else (part,)):
                     walk_code(sub, cur.copy(), ret_min)
-                for loc in assigned_locals(part):
-                    drop_local(cur, loc)
-                drop_matching(cur, lambda k: isinstance(k, tuple))
+                part_locs = assigned_locals(part)
+                for target_env in (cur, *(b_slot[b_start:b_fin] if idx == 2 and b_slot is not None and part else ())):
+                    for loc in part_locs:
+                        drop_local(target_env, loc)
+                    drop_matching(target_env, lambda k: isinstance(k, tuple))
             return cur
         if (lv := feat.annotation("leaves")) is not None:
             if "loop" not in lv.words() and break_envs and break_envs[-1] is not None:

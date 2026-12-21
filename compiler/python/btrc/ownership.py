@@ -81,18 +81,11 @@ def private_rc(language, shape_raw: dict, qualify) -> list[str]:
 def body_may_release(types: Types, borrowed: frozenset[Local], body) -> bool:
     """Conservatively detects whether `body` may execute any reference release (or RC temporary)."""
     nodes = every(body)
-    safe_ids: set[int] = set()
-    for node in nodes:
-        feat = node.feature
-        if any(p.takes == "Field" and p.has("memberOf") for p in feat.parameters) and (
-                not node.type or not types[node.type].reference_counted):
-            for p, v in zip(feat.parameters, node.values):
-                if p.takes == "value" and isinstance(v, Core) and any(
-                        pp.takes == "Field" and pp.has("memberOf") for pp in v.feature.parameters):
-                    safe_ids.add(id(v))
-        for p, v in zip(feat.parameters, node.values):
-            if p.has("result") and isinstance(v, Core):
-                safe_ids.add(id(v))
+    safe_ids = {id(v) for node in nodes for p, v in zip(node.feature.parameters, node.values)
+                if isinstance(v, Core) and (p.has("result") or (
+                    p.takes == "value" and (not node.type or not types[node.type].reference_counted)
+                    and any(q.takes == "Field" and q.has("memberOf") for q in node.feature.parameters)
+                    and any(q.takes == "Field" and q.has("memberOf") for q in v.feature.parameters)))}
     for node in nodes:
         feat = node.feature
         if feat.callable == "apply" or is_weak_expr(types, node):
@@ -108,13 +101,9 @@ def body_may_release(types: Types, borrowed: frozenset[Local], body) -> bool:
                     v.weak or v.boxed or (v.type in types and types[v.type].reference_counted)):
                 return True
             if p.takes == "Function" and not p.has("declares") and isinstance(v, dict):
-                if "names" not in v:
-                    return True
-                if (node.type is None or types[node.type].void) and any(
+                if "names" not in v or ((node.type is None or types[node.type].void) and any(
                         isinstance(t, str) and t in types and types[t].reference_counted
-                        for t in node.types.values()):
-                    return True
-                if node.type and types[node.type].reference_counted and id(node) not in safe_ids:
+                        for t in node.types.values())):
                     return True
         if (feat.kind == VALUE and node.type and types[node.type].reference_counted
                 and variable(node) is None and id(node) not in safe_ids):
