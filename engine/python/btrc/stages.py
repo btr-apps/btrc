@@ -57,7 +57,7 @@ class Stages(Run):
         self.probe = self.target.probe
         self.suffix = f".{self.language.name}"  # a language's source files have its name as their extension
         self.roots = self.packages(self.package, [self.package])[1:] + [self.package]
-        self.inputs.find((self.suffix, os.path.splitext(DECLARED)[1]), self.roots)
+        self.inputs.find((self.suffix, os.path.splitext(DECLARED)[1], ".toml", ".lock"), self.roots)
         entries = [feature.label for feature in self.language.features if feature.annotation("entry") is not None]
         self.entry = " or ".join(f"`{label}`" for label in entries)
         return (f"import sys\nsys.path.insert(0, {os.path.dirname(ENGINE)!r})\n"

@@ -89,15 +89,15 @@ typeMap a_uint64;
 // Apple handle families (RC CoreFoundation, ObjC, IOKit scalar handles).
 @map(pattern = "^CFAllocatorRef$", name = "CFAllocator", ownership = "rc", retain = "CFRetain", release = "CFRelease", nullable = "true", rawType = "Address<u8>", cType = "CFAllocatorRef")
 handle apple_cf_allocator;
-@map(pattern = "^(CF|CG|Sec|CV|CM|AX|CT)[A-Za-z0-9_]*Ref$", strip = "Ref", ownership = "rc", retain = "CFRetain", release = "CFRelease", rawType = "Address<u8>")
+@map(pattern = "^(CF|CG|Sec|CV|CM|AX|CT)[A-Za-z0-9_]*Ref$", strip = "Ref", ownership = "rc", retain = "CFRetain", release = "CFRelease", rawType = "Address<u8>", cType = "CFTypeRef")
 handle apple_cf_ref;
-@map(pattern = "^(NS|UI|MTL|AV|CA)[A-Za-z0-9_]+\\s*\\*$", ownership = "rc", retain = "objc_retain", release = "objc_release", rawType = "Address<u8>")
+@map(pattern = "^(NS|UI|MTL|AV|CA)[A-Za-z0-9_]+\\s*\\*$", ownership = "rc", retain = "objc_retain", release = "objc_release", rawType = "Address<u8>", cType = "void *")
 handle apple_objc_obj;
-@map(pattern = "^dispatch_[a-z0-9_]+_t$", ownership = "rc", retain = "dispatch_retain", release = "dispatch_release", rawType = "Address<u8>")
+@map(pattern = "^dispatch_[a-z0-9_]+_t$", ownership = "rc", retain = "dispatch_retain", release = "dispatch_release", rawType = "Address<u8>", cType = "void *")
 handle apple_dispatch;
 @map(pattern = "^IOPMAssertionID$", name = "IOPMAssertion", ownership = "unique", release = "IOPMAssertionRelease", closes = "false", rawType = "u32", cType = "IOPMAssertionID")
 handle apple_iopm_assertion;
-@map(pattern = "^(io_object_t|io_service_t|io_connect_t|io_iterator_t|io_registry_entry_t)$", ownership = "unique", release = "IOObjectRelease", closes = "false", rawType = "u32")
+@map(pattern = "^(io_object_t|io_service_t|io_connect_t|io_iterator_t|io_registry_entry_t)$", ownership = "unique", release = "IOObjectRelease", closes = "false", rawType = "u32", cType = "io_object_t")
 handle apple_io_object;
 
 // Apple Create/Copy vs Get ownership naming rules (CF + Objective-C).
@@ -109,7 +109,7 @@ rule apple_create_copy_rule;
 rule apple_status_nonzero;
 
 // Infallible Apple getters and release/retain helpers.
-@map(kind = "infallible", symbols = "CFStringGetLength,CFRetain,CFRelease,CFGetRetainCount,IOObjectRelease,IOPMAssertionRelease,CFStringCreateWithCString,IOPSCopyPowerSourcesInfo,IOServiceGetMatchingService")
+@map(kind = "infallible", symbols = "CFStringGetLength,CFRetain,CFRelease,CFGetRetainCount,CFStringCreateWithCString,IOPSCopyPowerSourcesInfo,IOServiceGetMatchingService")
 rule apple_infallible;
 
 // Framework header prefix -> macOS/iOS link framework flags.

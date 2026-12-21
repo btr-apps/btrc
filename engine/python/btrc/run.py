@@ -64,6 +64,7 @@ class Run:
         self.reads = 0  # files read from disk
         self.loaded: dict[str, bytes] = {}
         self.generated: dict[str, str] = {}
+        self.extra_inputs: set[str] = set()
 
     def run(self, started: float) -> Result:
         steps, in_workers, value, outputs = [], 0, None, ()
@@ -117,8 +118,8 @@ class Run:
 
     def rules(self) -> dict:
         return {"file": self.file, "files": self.files, "compiler": self.compiler_leaf, "toolchain": self.toolchain,
-                "table": self.table, "module": self.module, "imports": self.imports, "parsed ok": self.parsed_ok,
-                "scope": self.scope, "healthy": self.healthy}
+                "bindings": self.bindings_rule, "table": self.table, "module": self.module, "imports": self.imports,
+                "parsed ok": self.parsed_ok, "scope": self.scope, "healthy": self.healthy}
 
     # Before and after the queries
 
@@ -166,6 +167,9 @@ class Run:
         language are the ones that made it."""
         self.listing = dict(self.inputs.packages)
         self.stamp([path for _, paths in self.inputs.packages for path in paths])
+        prev_extra = [p for p in self.record.get("extra_inputs", ()) if p not in self.digests]
+        if prev_extra:
+            self.stamp(prev_extra)
         self.outputs = dict(self.record["outputs"])  # path -> [size, mtime, inode, digest, the node that wrote it]
         if self.last is None or self.last.get("identity") != self.identity:
             return {}, []
@@ -214,7 +218,7 @@ class Run:
             "target": self.target_name, "profile": self.profile, "compiles": self.compiles,
             "outputs_list": list(value.get("outputs", ())),
             "suffixes": list(self.inputs.suffixes), "roots": self.roots, "list": self.inputs.files(self.compiles),
-            "inputs": self.stamps,
+            "inputs": self.stamps, "extra_inputs": sorted(self.extra_inputs),
             "outputs": self.outputs, "saved": time.time_ns(),
             "steps": [(step.stage, step.name) for step in steps], "diagnostics": value["diagnostics"],
             "executable": value["executable"]}, self.target_name, self.profile)
@@ -259,9 +263,76 @@ class Run:
 
     # Leaves
 
+    def bound_root(self, path: str) -> str | None:
+        for root in self.roots:
+            if path.startswith(os.path.join(root, "build", "bindings") + os.sep):
+                return root
+        return None
+
     def file(self, path: str):
+        owner = self.bound_root(path)
+        if owner is not None:
+            [bound] = yield [("bindings", owner)]
+            return bound["digests"].get(path)
         return self.digests.get(path)
         yield
+
+    def bindings_rule(self, root: str):
+        """Generates safe `.btrc` binding modules for a package when `btrc.toml` exists."""
+        toml_path, lock_path = os.path.join(root, "btrc.toml"), os.path.join(root, "btrc.lock")
+        toml_d, lock_d = yield [("file", toml_path), ("file", lock_path)]
+        empty = {"modules": [], "digests": {}, "link_flags": [], "local_incs": {}, "diagnostics": []}
+        if toml_d is None:
+            return empty
+        from . import bind_gen
+        host = bind_gen.active_os(self.target_name)
+        entries, locks, diags = bind_gen.parse_manifest(root, self.read(toml_path),
+                                                        self.read(lock_path) if lock_d else "", host)
+        if diags or not entries:
+            return {**empty, "diagnostics": diags}
+        modules, digests, flags, local_incs, out_diags, seen_mods = [], {}, [], {}, [], set()
+        for entry in entries:
+            mod_name = entry.get("module", "")
+            if mod_name in seen_mods:
+                out_diags.append(["btrc.toml", 0, 0, "E0144", f"duplicate binding module '{mod_name}'"])
+                continue
+            seen_mods.add(mod_name)
+            files, extras, convs, res_diags = bind_gen.resolve_inputs(root, entry)
+            if res_diags:
+                out_diags.extend(res_diags)
+                continue
+            dep_paths = [real for _, _, real in files] + extras + convs
+            self.stamp(dep_paths)
+            self.extra_inputs.update(dep_paths)
+            dep_digests = yield [("file", p) for p in dep_paths]
+            lock_expected = locks.get(mod_name, "")
+            search_dirs = [os.path.join(root, d) for d in entry.get("include-dirs", [])] + [root]
+            job = {**self.base, "module": mod_name, "conventions": entry.get("conventions", ""),
+                   "files": files, "conv_files": convs, "search_dirs": search_dirs,
+                   "symbols": list(entry.get("symbols", ())), "overrides": dict(entry.get("overrides", {})),
+                   "lock_digest": lock_expected}
+            bkey = key("bind", self.identity, host, mod_name, entry.get("conventions", ""),
+                       entry.get("symbols", []), entry.get("overrides", {}), dep_digests, lock_expected)
+            raw_out = yield Job("bind", mod_name, bind_gen.run_bind_job, job, bkey)
+            res = json.loads(raw_out)
+            if res.get("diagnostics"):
+                out_diags.extend(res["diagnostics"])
+                continue
+            btrc_path = os.path.join(root, "build", "bindings", f"{mod_name}.btrc")
+            rep_path = os.path.join(root, "build", "bindings", f"{mod_name}.report.json")
+            src_bytes, rep_bytes = res["source"].encode("utf-8"), res["report"].encode("utf-8")
+            self.write(btrc_path, src_bytes)
+            self.write(rep_path, rep_bytes)
+            self.loaded[btrc_path] = src_bytes
+            digests[btrc_path] = digest(src_bytes)
+            modules.append([btrc_path, mod_name])
+            flags.extend(res.get("link_flags", ()))
+            local_digs = ([d for (_, is_sdk, _), d in zip(files, dep_digests) if not is_sdk]
+                          + list(dep_digests[len(files):len(files) + len(extras)]))
+            if local_digs:
+                local_incs[btrc_path] = [search_dirs, local_digs]
+        return {"modules": modules, "digests": digests, "link_flags": flags,
+                "local_incs": local_incs, "diagnostics": out_diags}
 
     def files(self, root: str):
         return self.listing.get(root, [])
@@ -274,8 +345,9 @@ class Run:
     # Modules
 
     def table(self):
-        packages = yield [("package", root) for root in self.roots]
-        modules, names, owner = {}, {}, {}
+        answers = yield [*(("package", root) for root in self.roots), *(("bindings", root) for root in self.roots)]
+        packages, bound = answers[:len(self.roots)], answers[len(self.roots):]
+        modules, names, owner, generated, companions, link_flags = {}, {}, {}, [], {}, []
         # For each package, the packages it depends on. One that isn't the package its folder has is an error.
         uses = [[self.roots.index(root) for _, root, _ in package["uses"]] for package in packages]
         wrong = [f"{where}: the package in {self.display(root)} is '{packages[self.roots.index(root)]['name']}', "
@@ -289,6 +361,19 @@ class Run:
                     wrong.append(f"two modules are named '{name}': {self.display(names[name])} and "
                                  f"{self.display(path)}")
                 modules[path], names[name], owner[path] = name, path, index
+        bind_diags, local_incs = [], {}
+        for index, binfo in enumerate(bound):
+            bind_diags.extend(binfo["diagnostics"])
+            link_flags.extend(binfo["link_flags"])
+            local_incs.update(binfo.get("local_incs", {}))
+            for gpath, gname in binfo["modules"]:
+                generated.append(gpath)
+                if gname in names and owner[names[gname]] == index:
+                    comp_name = f"{gname}.Bindings"
+                    modules[gpath], names[comp_name], owner[gpath] = comp_name, gpath, index
+                    companions.setdefault(names[gname], []).append(gpath)
+                else:
+                    modules[gpath], names[gname], owner[gpath] = gname, gpath, index
         inside: dict[str, list[str]] = {}  # for each module that has modules inside it: their names
         for name in names:
             outer, _, last = name.rpartition(".")
@@ -298,10 +383,11 @@ class Run:
         preludes = [[path for path, _ in package["modules"]] * package["prelude"] for package in packages]
         return {"modules": modules, "names": names, "owner": owner, "uses": uses, "inside": inside,
                 "implicit": [[path for other in each for path in preludes[other]] for each in uses],
+                "generated": generated, "companions": companions, "link_flags": link_flags, "local_incs": local_incs,
                 "packages": [package["name"] for package in packages],
                 "prelude": [package["prelude"] for package in packages],
                 "native": [package["native"] for package in packages],
-                "diagnostics": [["", 0, 0, "E0004", message] for message in wrong]}
+                "diagnostics": [["", 0, 0, "E0004", message] for message in wrong] + bind_diags}
 
     def module(self, path: str):
         [table] = yield [("table",)]
@@ -320,7 +406,7 @@ class Run:
         packages that its package depends on, and has imported those of a prelude among them."""
         imports, table = yield [("imports", path), ("table",)]
         own, missing = table["owner"][path], []
-        visible = list(table["implicit"][own])
+        visible = [*table["implicit"][own], *table.get("companions", {}).get(path, ())]
         for name, line, column in imports:
             other = table["names"].get(name)
             if other is not None and table["owner"][other] in (own, *table["uses"][own]):
@@ -348,20 +434,20 @@ class Run:
 
     def compile(self, source: tuple, directory: str):
         made, compiler = yield [source, ("compiler",)]
-        if made is None:
-            return None
-        if made.get("diagnostics"):
-            return made
-        if not made.get("path"):
-            return None
+        if made is None or made.get("diagnostics") or not made.get("path"):
+            return made if made and made.get("diagnostics") else None
         # The object doesn't depend on how the compiler is run, which the probe checked, so a
         # compile doesn't wait for the probe: until it's done, the compiler runs through `cc`.
+        [table] = yield [("table",)]
+        inc_dirs, inc_digs = table.get("local_incs", {}).get(source[1], ((), ())) if source[0] == "text" else ((), ())
+        cflags = [*self.flags, *(f"-I{d}" for d in inc_dirs)] if inc_dirs else self.flags
         [tools] = yield Peek([("toolchain",)])
         job = {"module": made["label"], "text": self.generated.get(made["path"]), "path": made["path"],
-               "cc": self.inputs.cc, "flags": self.flags, "command": tools and tools["compile"]}
+               "cc": self.inputs.cc, "flags": cflags, "command": None if inc_dirs else (tools and tools["compile"])}
+        extra_k = (inc_digs,) if inc_digs else ()
         output = yield Job("compile", made["label"], toolchain.compile_c, job,
-                           key("compile", self.identity, self.target_name, compiler, self.flags, made["digest"]),
-                           process=True)
+                           key("compile", self.identity, self.target_name, compiler, self.flags, made["digest"],
+                               *extra_k), process=True)
         # Objects live in the package's build directory, where no sweep of the store can reach them.
         out_tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
         location = os.path.join(self.output, directory, out_tag, f"{made['label'].split()[0]}.o")
@@ -370,14 +456,16 @@ class Run:
 
     def link(self, name: str, objects: list[dict], compiler: str, link_flags: tuple[str, ...] = ()):
         """Links objects into the program `build/bin/<target>/<name>`."""
+        [table] = yield [("table",)]
+        flags = list(link_flags) or list(table.get("link_flags", ()))
         [tools] = yield Peek([("toolchain",)])
         paths, digests = [found["path"] for found in objects], [found["digest"] for found in objects]
         export_dyn = bool(self.profile and self.profile in self.target.profile_templates)
         job = {"cc": self.inputs.cc, "objects": paths, "command": tools and tools["link"],
-               "export_dynamic": export_dyn, "link_flags": list(link_flags)}
+               "export_dynamic": export_dyn, "link_flags": flags}
         output = yield Job("link", name, toolchain.link, job,
                            key("link", self.identity, self.target_name, compiler, digests, export_dyn,
-                               list(link_flags)), process=True)
+                               flags), process=True)
         out_tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
         location = os.path.join(self.output, "bin", out_tag, name)
         self.write(location, output, executable=True)

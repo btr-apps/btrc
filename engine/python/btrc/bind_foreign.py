@@ -167,12 +167,6 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
     closeable = bool(set(ifaces) & conv.syntax_set("java_closeable"))
     unit.types[simple_cls] = RawType(simple_cls, "contract", closeable=closeable, header=origin)
 
-    s_null = conv.syntax_set("java_nullable")
-    s_nonnull = conv.syntax_set("java_nonnull")
-    s_ui = conv.syntax_set("java_ui_thread")
-    s_work = conv.syntax_set("java_worker_thread")
-    s_avail = conv.syntax_set("java_availability")
-
     # Fields (extract static final ConstantValue entries).
     f_count, off = _u2(data, off)
     for _ in range(f_count):
@@ -225,14 +219,17 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
             continue
         is_static = bool(m_acc & 0x0008)
         p_descs, ret_desc = parse_jvm_descriptor(mdesc)
-        ret_null = next((True if n in s_null else False for n, _ in m_anns if n in s_null or n in s_nonnull), None)
-        thread = next(("ui" if n in s_ui else "worker" for n, _ in m_anns if n in s_ui or n in s_work), "")
-        avail = next((f"api {v.get('api', v.get('value', ''))}" for n, v in m_anns if n in s_avail), "")
+        s_nl, s_nn = conv.syntax_set("java_nullable"), conv.syntax_set("java_nonnull")
+        s_ui, s_wk = conv.syntax_set("java_ui_thread"), conv.syntax_set("java_worker_thread")
+        ret_null = next((n in s_nl for n, _ in m_anns if n in s_nl or n in s_nn), None)
+        thread = next(("ui" if n in s_ui else "worker" for n, _ in m_anns if n in s_ui or n in s_wk), "")
+        avail = next((f"api {v.get('api', v.get('value', ''))}"
+                      for n, v in m_anns if n in conv.syntax_set("java_availability")), "")
         params = []
         for idx, pd in enumerate(p_descs):
             pname = p_names[idx] if idx < len(p_names) and p_names[idx] else f"arg{idx}"
             pa = p_anns[idx] if idx < len(p_anns) else []
-            pn = next((True if n in s_null else False for n, _ in pa if n in s_null or n in s_nonnull), None)
+            pn = next((n in s_nl for n, _ in pa if n in s_nl or n in s_nn), None)
             params.append(RawParam(pname, RawTypeRef(pd, pd, nullable=pn)))
         fn_key = f"{simple_cls}.{mname}"
         unit.functions[fn_key] = RawFunc(
@@ -264,29 +261,22 @@ class WebIdlReader:
     """Convention-driven Web IDL parser emitting `RawUnit`."""
 
     def __init__(self, conv: Convention):
-        self.conv = conv
-        self.unit = RawUnit()
-        self.s_decl = conv.syntax_set("idl_decl")
-        self.s_mod = conv.syntax_set("idl_mod")
-        self.s_mem = conv.syntax_set("idl_member")
-        self.s_prom = conv.syntax_set("idl_promise")
-        self.s_seq = conv.syntax_set("idl_sequence")
-        self.s_exp = conv.syntax_set("idl_exposed")
-        self.s_ui = conv.syntax_set("idl_ui_exposure")
+        self.conv, self.unit = conv, RawUnit()
 
     def read_text(self, text: str, origin: str = "<idl>") -> RawUnit:
         cleaned = IDL_COMMENT.sub(lambda m: m.group() if m.group().startswith('"') else " ", text)
         toks = IDL_TOKEN.findall(cleaned)
         pos, n = 0, len(toks)
+        s_mod, s_decl, s_ui = (self.conv.syntax_set("idl_mod"), self.conv.syntax_set("idl_decl"),
+                               self.conv.syntax_set("idl_ui_exposure"))
         while pos < n:
             ext_attrs, pos = self._read_ext_attrs(toks, pos)
-            thread = "ui" if ext_attrs.get("exposed") in self.s_ui else ""
-            while pos < n and toks[pos] in self.s_mod:
+            thread = "ui" if ext_attrs.get("exposed") in s_ui else ""
+            while pos < n and toks[pos] in s_mod:
                 pos += 1
             if pos >= n:
                 break
-            kw = toks[pos]
-            if kw in self.s_decl:
+            if toks[pos] in s_decl:
                 pos = self._read_decl(toks, pos, thread, origin)
             else:
                 while pos < n and toks[pos] != ";":
@@ -299,38 +289,32 @@ class WebIdlReader:
         if pos >= len(toks) or toks[pos] != "[":
             return out, pos
         end = skip_balanced(toks, pos, "[", "]")
-        inner = toks[pos + 1:end - 1]
+        inner, s_exp = toks[pos + 1:end - 1], self.conv.syntax_set("idl_exposed")
         for i, t in enumerate(inner):
-            if t in self.s_exp and i + 2 < len(inner) and inner[i + 1] == "=":
+            if t in s_exp and i + 2 < len(inner) and inner[i + 1] == "=":
                 out["exposed"] = inner[i + 2]
         return out, end
 
     def _read_decl(self, toks: list[str], pos: int, thread: str, origin: str) -> int:
-        kw = toks[pos]
-        pos += 1
-        while pos < len(toks) and toks[pos] in self.s_mod:
+        kw, pos = toks[pos], pos + 1
+        s_mod = self.conv.syntax_set("idl_mod")
+        while pos < len(toks) and toks[pos] in s_mod:
             pos += 1
         if pos >= len(toks):
             return pos
-        # Alias (`typedef T Name;`)
-        if kw == self.conv.syntax["idl_decl"][4] if len(self.conv.syntax.get("idl_decl", ())) > 4 else False:
+        if len(self.conv.syntax.get("idl_decl", ())) > 4 and kw == self.conv.syntax["idl_decl"][4]:
             end = toks.index(";", pos) if ";" in toks[pos:] else len(toks)
             if end > pos + 1:
-                tname = toks[end - 1]
                 tref, _ = self._parse_type(toks, pos, end - 1)
-                self.unit.types[tname] = RawType(tname, "type_alias", target=tref, header=origin)
+                self.unit.types[toks[end - 1]] = RawType(toks[end - 1], "type_alias", target=tref, header=origin)
             return end + 1
-        name = toks[pos]
-        pos += 1
+        name, pos = toks[pos], pos + 1
         if pos < len(toks) and toks[pos] == ":":
             pos += 2
         if pos >= len(toks) or toks[pos] != "{":
-            while pos < len(toks) and toks[pos] != ";":
-                pos += 1
-            return pos + 1
+            return (toks.index(";", pos) if ";" in toks[pos:] else len(toks)) + 1
         end = skip_balanced(toks, pos, "{", "}")
-        body = toks[pos + 1:end - 1]
-        self._parse_body(kw, name, body, thread, origin)
+        self._parse_body(kw, name, toks[pos + 1:end - 1], thread, origin)
         return end + (1 if end < len(toks) and toks[end] == ";" else 0)
 
     def _parse_body(self, kw: str, owner: str, body: list[str], thread: str, origin: str) -> None:
@@ -339,61 +323,47 @@ class WebIdlReader:
             self.unit.types[owner] = RawType(owner, "choice_set", variants=variants, header=origin)
             return
         self.unit.types.setdefault(owner, RawType(owner, "contract", header=origin))
-        stmts, cur = [], []
-        for t in body:
-            if t == ";":
-                if cur:
-                    stmts.append(cur)
-                cur = []
-            else:
-                cur.append(t)
-        for st in stmts:
+        s_mem = self.conv.syntax_set("idl_member")
+        for st in split_delim(body, ";", "({", ")}"):
             _, i = self._read_ext_attrs(st, 0)
             mods = set()
-            while i < len(st) and st[i] in self.s_mem:
+            while i < len(st) and st[i] in s_mem:
                 mods.add(st[i])
                 i += 1
             if i >= len(st):
                 continue
             if "(" in st[i:]:
-                lp = st.index("(", i)
-                rp = st.index(")", lp)
+                lp, rp = st.index("(", i), st.index(")", st.index("(", i))
                 ret_ref, _ = self._parse_type(st, i, lp - 1)
-                fname = st[lp - 1]
-                params = self._parse_idl_params(st[lp + 1:rp])
-                self.unit.functions[f"{owner}.{fname}"] = RawFunc(
-                    name=fname, result=ret_ref, params=params, kind="idl_fn",
-                    owner=owner, is_static=(len(mods) > 0 and any(m in self.s_mem for m in mods)),
-                    thread=thread, header=origin,
+                self.unit.functions[f"{owner}.{st[lp - 1]}"] = RawFunc(
+                    st[lp - 1], ret_ref, self._parse_idl_params(st[lp + 1:rp]), kind="idl_fn",
+                    owner=owner, is_static=bool(mods & s_mem), thread=thread, header=origin,
                 )
             elif "=" in st[i:]:
                 eq = st.index("=", i)
-                cname = st[eq - 1]
-                self.unit.consts[f"{owner}.{cname}"] = RawConst(cname, " ".join(st[eq + 1:]), " ".join(st[i:eq - 1]),
-                                                                 origin)
+                self.unit.consts[f"{owner}.{st[eq - 1]}"] = RawConst(
+                    st[eq - 1], " ".join(st[eq + 1:]), " ".join(st[i:eq - 1]), origin,
+                )
             elif len(st) - i >= 2:
                 aname = st[-1]
                 tref, _ = self._parse_type(st, i, len(st) - 1)
                 self.unit.functions[f"{owner}.{aname}"] = RawFunc(
-                    name=aname, result=tref, params=[], kind="idl_fn", owner=owner, thread=thread, header=origin,
+                    aname, tref, [], kind="idl_fn", owner=owner, thread=thread, header=origin,
                 )
                 self.unit.types[owner].fields.append(RawParam(aname, tref))
 
     def _parse_idl_params(self, toks: list[str]) -> list[RawParam]:
-        if not toks:
-            return []
-        out = []
+        out, s_mem = [], self.conv.syntax_set("idl_member")
         for ch in split_delim(toks, ",", "<", ">"):
             _, i = self._read_ext_attrs(ch, 0)
             opt = False
-            while i < len(ch) and ch[i] in self.s_mem:
+            while i < len(ch) and ch[i] in s_mem:
                 opt = True
                 i += 1
             end = ch.index("=", i) if "=" in ch[i:] else len(ch)
             if end - i >= 2:
-                pname = ch[end - 1]
                 tref, _ = self._parse_type(ch, i, end - 1)
-                out.append(RawParam(pname, tref, optional=opt))
+                out.append(RawParam(ch[end - 1], tref, optional=opt))
         return out
 
     def _parse_type(self, toks: list[str], start: int, end: int) -> tuple[RawTypeRef, int]:
@@ -401,13 +371,12 @@ class WebIdlReader:
         if not seg:
             return RawTypeRef("", ""), end
         nullable = seg[-1] == "?"
-        if nullable:
-            seg = seg[:-1]
-        if seg and seg[0] in self.s_prom and "<" in seg and seg[-1] == ">":
+        seg = seg[:-1] if nullable else seg
+        if seg and seg[0] in self.conv.syntax_set("idl_promise") and "<" in seg and seg[-1] == ">":
             inner, _ = self._parse_type(seg, 2, len(seg) - 1)
             inner.is_promise = True
             return inner, end
-        if seg and seg[0] in self.s_seq and "<" in seg and seg[-1] == ">":
+        if seg and seg[0] in self.conv.syntax_set("idl_sequence") and "<" in seg and seg[-1] == ">":
             inner_s = " ".join(seg[2:-1])
             return RawTypeRef(f"{seg[0]}<{inner_s}>", inner_s, nullable=nullable or None, seq_elem=inner_s), end
         raw = " ".join(seg)

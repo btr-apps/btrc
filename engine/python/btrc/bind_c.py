@@ -95,6 +95,7 @@ class CReader:
                     self._parse_stmt(stmt, header, assume_nonnull)
 
     def _find_decl_end(self, toks: list[str], pos: int) -> int:
+        is_tag = toks[pos] in self.conv.syntax_union("type_decl", "struct_kw", "union_kw", "enum_kw")
         dp, db = 0, 0
         while pos < len(toks):
             t = toks[pos]
@@ -107,7 +108,7 @@ class CReader:
             elif t == "}" and db > 0:
                 db -= 1
                 nxt = toks[pos + 1] if pos + 1 < len(toks) else ";"
-                if db == 0 and dp == 0 and nxt != ";" and not nxt.isidentifier():
+                if db == 0 and dp == 0 and (not is_tag or (nxt != ";" and not nxt.isidentifier())):
                     return pos + 1
             elif t == ";" and dp == 0 and db == 0:
                 return pos
@@ -169,9 +170,8 @@ class CReader:
                     return None
                 rp = skip_balanced(stmt, i, "(", ")") - 1
                 tail = stmt[rp + 1:]
-                if "{" in tail:
-                    return None
-                return stmt[:i], stmt[i + 1:rp], tail
+                brace = next((k for k, tok in enumerate(tail) if tok == "{"), len(tail))
+                return stmt[:i], stmt[i + 1:rp], tail[:brace]
             i += 1
         return None
 
@@ -222,7 +222,8 @@ class CReader:
             if "," in inner:
                 ci = inner.index(",")
                 under, name = " ".join(inner[:ci]), inner[ci + 1]
-                variants = self._parse_enum_body(toks[rp:], header) if rp < len(toks) and toks[rp] == "{" else []
+                variants = (self._parse_enum_body(toks[rp:], header, under)
+                            if rp < len(toks) and toks[rp] == "{" else [])
                 self.unit.types[name] = RawType(name, "choice_set", variants=variants, underlying=under, header=header)
             return
         if toks[0] in c.syntax_set("enum_kw"):
@@ -261,7 +262,7 @@ class CReader:
         if name:
             self.unit.types[name] = RawType(name, "choice_set", variants=variants, header=header)
 
-    def _parse_enum_body(self, toks: list[str], header: str) -> list[tuple[str, int]]:
+    def _parse_enum_body(self, toks: list[str], header: str, type_hint: str = "int_lit") -> list[tuple[str, int]]:
         if not toks or toks[0] != "{":
             return []
         end = skip_balanced(toks, 0, "{", "}") - 1
@@ -275,7 +276,7 @@ class CReader:
                 if ev is not None:
                     next_val = ev
             self.enum_vals[vname] = next_val
-            self.unit.consts[vname] = RawConst(vname, str(next_val), "int_lit", header)
+            self.unit.consts[vname] = RawConst(vname, str(next_val), type_hint, header)
             items.append((vname, next_val))
             next_val += 1
         return items
@@ -344,7 +345,8 @@ class CReader:
         is_const = any(t in self.s_const for t in toks)
         skip = self.s_const | self.conv.syntax_union("struct_kw", "union_kw", "enum_kw")
         base = " ".join(t for t in toks if t != "*" and t not in skip).strip()
-        raw = " ".join(([next(iter(self.s_const))] if is_const and ptrs else []) + ([base] if base else []))
+        c_tok = self.conv.first_token("const_tok")
+        raw = " ".join(([c_tok] if is_const and ptrs and c_tok else []) + ([base] if base else []))
         if ptrs:
             raw = f"{raw} {'*' * ptrs}"
         if arr_len is not None:

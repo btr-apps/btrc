@@ -94,11 +94,11 @@ Statement externCopyBytes(Address<u8> dst, Address<u8> src, i64 count);
 @surface("//! Generated safe bindings for {module}. Do not edit.\n\n{headers}\n\n{body}\n",
 	sysHeader = "@externHeader(\"{header}\");",
 	localHeader = "@externLocalHeader(\"{header}\");",
-	externFn = "@externFn(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
-	externObjc = "@externObjcMsg(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
-	externJni = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\") {raw_result} {raw_name}({raw_params});",
-	externWasm = "@externWasm(\"{owner}\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
-	externParam = "@abi(\"{c_type}\") {raw_type} {name}",
+	cBridge = "@externFn(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
+	objcBridge = "@externObjcMsg(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
+	jniBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\") {raw_result} {raw_name}({raw_params});",
+	wasmBridge = "@externWasm(\"{owner}\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
+	abiParam = "@abi(\"{c_type}\") {raw_type} {name}",
 	rawPtr = "Address<u8>",
 	rawVoid = "void",
 	rawByte = "u8",
@@ -111,7 +111,7 @@ Statement externCopyBytes(Address<u8> dst, Address<u8> src, i64 count);
 	addrType = "Address<{elem}>",
 	errorType = "PlatformError",
 	fnType = "Function<{ret}({params})>",
-	tupleType = "({elems})")
+	pairType = "({elems})")
 surface module;
 
 @surface("public class {name} {{\n\t{raw_type} raw;\n\tbool closed = false;\n\n\t{name}({raw_type} raw) {{\n\t\tself.raw = raw;\n\t}}\n\n\t~{name}() {{\n\t\t{dtor_body}\n\t}}\n{extra}}}",
@@ -126,41 +126,50 @@ surface handle;
 @surface("{attrs}public {ret_type} {name}({params}) {{\n{body}}}",
 	param = "{type} {name}",
 	nonNegCheck = "\tif ({name} < 0) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
-	strPrep = "\tMemoryRange<u8> {name}__buf = {name}.toNullTerminatedBytes();",
-	optStrPrep = "\tMemoryRange<u8>? {name}__buf = {name} != null ? {name}.toNullTerminatedBytes() : null;\n\tAddress<u8> {name}__raw = {name}__buf != null ? @externRangeStart({name}__buf) : @externNull<u8>();",
-	strArg = "@externRangeStart({name}__buf)",
-	optStrArg = "{name}__raw",
+	strPrep = "\tMemoryRange<u8> {name}_buf = {name}.toNullTerminatedBytes();",
+	optStrPrep = "\tMemoryRange<u8>? {name}_buf = null;\n\tAddress<u8> {name}_raw = @externNull<u8>();\n\tif ({name} != null) {{\n\t\tvar {name}_tmp = {name}.toNullTerminatedBytes();\n\t\t{name}_buf = {name}_tmp;\n\t\t{name}_raw = @externRangeStart({name}_tmp);\n\t}}",
+	strArg = "@externRangeStart({name}_buf)",
+	optStrArg = "{name}_raw",
 	rangeArg = "@externRangeStart({name})",
 	rangeLen = "{name}.length",
 	handleBorrowed = "{name}.rawHandle()",
-	handleOptBorrowed = "{name} != null ? {name}.rawHandle() : @externNull<u8>()",
+	optHandlePrep = "\tAddress<u8> {name}_raw = @externNull<u8>();\n\tif ({name} != null) {{\n\t\t{name}_raw = {name}.rawHandle();\n\t}}",
+	optHandleConsumedRetainPrep = "\tAddress<u8> {name}_raw = @externNull<u8>();\n\tif ({name} != null) {{\n\t\t{name}_raw = {retain_fn}({name}.rawHandle());\n\t}}",
+	optHandleArg = "{name}_raw",
 	handleConsumedRetain = "{retain_fn}({name}.rawHandle())",
 	handleConsumedTake = "{name}.takeRaw()",
-	outInit = "\t{raw_type} {name}__out = {zero};",
-	outArg = "@addressOf({name}__out)",
+	outInit = "\t{raw_type} {name}_out = {zero};",
+	outArg = "@addressOf({name}_out)",
+	outArrInit = "\tMemoryRange<{elem}> {name}_arr = MemoryRange.allocate<{elem}>({count});",
+	outArrArg = "@externRangeStart({name}_arr)",
+	outArrElem = "{name}_arr[{idx}]",
 	callVoid = "\t{raw_name}({args});",
-	callAssign = "\t{raw_result} raw__res = {raw_name}({args});",
-	checkErrno = "\tif (raw__res == {fail_val}) {{\n\t\tthrow PlatformError(\"{op}\", @externErrno);\n\t}}",
-	checkNonZero = "\tif (raw__res != {ok_val}) {{\n\t\tthrow PlatformError(\"{op}\", i32(raw__res));\n\t}}",
-	checkNeg = "\tif (raw__res < 0) {{\n\t\tthrow PlatformError(\"{op}\", i32(raw__res));\n\t}}",
-	checkWinBool = "\tif (raw__res == 0) {{\n\t\tthrow PlatformError(\"{op}\", @externWinError);\n\t}}",
-	checkNullErr = "\tif (@externIsNull(raw__res)) {{\n\t\tthrow PlatformError(\"{op}\", @externErrno);\n\t}}",
+	callAssign = "\t{raw_result} raw_res = {raw_name}({args});",
+	checkErrno = "\tif (raw_res == {fail_val}) {{\n\t\tthrow PlatformError(\"{op}\", @externErrno);\n\t}}",
+	checkNonZero = "\tif (raw_res != {ok_val}) {{\n\t\tthrow PlatformError(\"{op}\", i32(raw_res));\n\t}}",
+	checkNeg = "\tif (raw_res < 0) {{\n\t\tthrow PlatformError(\"{op}\", i32(raw_res));\n\t}}",
+	checkWinBool = "\tif (raw_res == 0) {{\n\t\tthrow PlatformError(\"{op}\", @externWinError);\n\t}}",
+	checkNullErr = "\tif (@externIsNull(raw_res)) {{\n\t\tthrow PlatformError(\"{op}\", @externErrno);\n\t}}",
 	wrapHandle = "{type}({expr})",
-	wrapOptHandle = "@externIsNull({expr}) ? null : {type}({expr})",
 	wrapRetainHandle = "{type}({retain_fn}({expr}))",
-	wrapOptRetainHandle = "@externIsNull({expr}) ? null : {type}({retain_fn}({expr}))",
-	wrapText = "\ti64 str__len = @externStrLen({expr});\n\tMemoryRange<u8> str__buf = MemoryRange.allocate<u8>(str__len);\n\t@externCopyBytes(@externRangeStart(str__buf), {expr}, str__len);\n\tstring str__out = string.fromBytes(str__buf, str__len);",
+	wrapOptHandleStmt = "\t{type}? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\t{out} = {type}({expr});\n\t}}",
+	wrapOptRetainHandleStmt = "\t{type}? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\t{out} = {type}({retain_fn}({expr}));\n\t}}",
+	wrapText = "\ti64 str_len = @externStrLen({expr});\n\tMemoryRange<u8> str_buf = MemoryRange.allocate<u8>(str_len);\n\t@externCopyBytes(@externRangeStart(str_buf), {expr}, str_len);\n\tstring str_out = string.fromBytes(str_buf, str_len);",
+	wrapOptText = "\tstring? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\ti64 {out}_len = @externStrLen({expr});\n\t\tMemoryRange<u8> {out}_buf = MemoryRange.allocate<u8>({out}_len);\n\t\t@externCopyBytes(@externRangeStart({out}_buf), {expr}, {out}_len);\n\t\t{out} = string.fromBytes({out}_buf, {out}_len);\n\t}}",
+	attrUi = "@ui ",
+	attrBlocking = "@blocking({kind}) ",
 	retStmt = "\treturn {expr};",
 	zeroInt = "0",
 	zeroFloat = "0.0",
 	zeroBool = "false",
 	zeroPtr = "@externNull<u8>()")
-surface function;
+surface wrapper;
 
 @surface("public {type} {name}() {{\n\treturn @externConst(\"{symbol}\", {type});\n}}",
-	cstr = "public string {name}() {{\n\tAddress<u8> raw__s = @externConst(\"{symbol}\", Address<u8>);\n\ti64 str__len = @externStrLen(raw__s);\n\tMemoryRange<u8> str__buf = MemoryRange.allocate<u8>(str__len);\n\t@externCopyBytes(@externRangeStart(str__buf), raw__s, str__len);\n\treturn string.fromBytes(str__buf, str__len);\n}}",
-	handle = "public {type} {name}() {{\n\treturn {type}({retain_fn}(@externConst(\"{symbol}\", Address<u8>)));\n}}")
-surface constant;
+	cstr = "public string {name}() {{\n\tAddress<u8> raw_s = @externConst(\"{symbol}\", Address<u8>);\n\ti64 str_len = @externStrLen(raw_s);\n\tMemoryRange<u8> str_buf = MemoryRange.allocate<u8>(str_len);\n\t@externCopyBytes(@externRangeStart(str_buf), raw_s, str_len);\n\treturn string.fromBytes(str_buf, str_len);\n}}",
+	handle = "public {type} {name}() {{\n\treturn {type}({retain_fn}(@externConst(\"{symbol}\", Address<u8>)));\n}}",
+	optHandle = "public {type}? {name}() {{\n\tAddress<u8> raw_c = @externConst(\"{symbol}\", Address<u8>);\n\tif (@externIsNull(raw_c)) {{\n\t\treturn null;\n\t}}\n\treturn {type}({retain_fn}(raw_c));\n}}")
+surface value_const;
 
 @surface("public interface {name} {{\n{methods}}}",
 	method = "\t{ret} {name}({params});\n")
@@ -169,8 +178,8 @@ surface callback;
 @surface("public class {name} {{\n{fields}\n\tpublic {name}({ctor_params}) {{\n{ctor_inits}\t}}\n}}",
 	field = "\tpublic {type} {name};\n",
 	ctorInit = "\t\tself.{name} = {name};\n")
-surface struct;
+surface record_type;
 
 @surface("public enum {name} : {underlying} {{\n{variants}\n}}",
 	variant = "\t{name} = {value}")
-surface enum;
+surface choice_set;

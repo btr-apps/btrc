@@ -191,7 +191,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         found.update(label=found["label"] or feature.label, entry=found["entry"] or bool(feature.annotation("entry")))
     found["object"] = found["object"] or any(p.has("self") for p in feature.parameters)
     found.update({k: True for k, cond in (
-        ("body", any(e.has("body") for e in feature.parameters)),
+        ("body", any(e.has("body") for e in feature.parameters) or feature.annotation("extern") is not None),
         ("constructor", feature.annotation("constructor")), ("abstract", feature.annotation("abstract")),
         ("overrides", feature.annotation("overrides"))) if cond})
     virt = any(e.has("virtual") for e in feature.parameters)
