@@ -38,8 +38,19 @@ def _valid_entry(entry) -> str | None:
     for k in ("os", "sdk-header", "header", "jar", "idl", "include-dirs", "symbols"):
         if k in entry and (not isinstance(entry[k], list) or not all(isinstance(x, str) for x in entry[k])):
             return f"binding field '{k}' must be a list of strings"
-    if "overrides" in entry and not isinstance(entry["overrides"], dict):
-        return "binding field 'overrides' must be a table"
+    if "overrides" in entry:
+        ovs = entry["overrides"]
+        if not isinstance(ovs, dict):
+            return "binding field 'overrides' must be a table"
+        for sym, ov in ovs.items():
+            if not isinstance(ov, dict):
+                return f"override for '{sym}' must be a table"
+            for sk in ("status", "result", "thread", "blocking", "availability"):
+                if sk in ov and not isinstance(ov[sk], str):
+                    return f"override field '{sym}.{sk}' must be a string"
+            if "parameters" in ov and (not isinstance(ov["parameters"], dict)
+                                      or not all(isinstance(v, str) for v in ov["parameters"].values())):
+                return f"override field '{sym}.parameters' must map parameter names to strings"
     return None
 
 
@@ -126,6 +137,7 @@ def run_bind_job(job: dict) -> bytes:
         files = [(name, is_sdk, Path(real)) for name, is_sdk, real in job["files"]]
         type_ranges = {name: (t.lowest, t.highest) for name, t in loaded.types.items()
                        if t.lowest is not None and t.highest is not None and t.mantissa is None}
+        int_types = frozenset(type_ranges.keys())
         byte_types = frozenset(name for name, (lo, hi) in type_ranges.items() if lo >= -128 and hi <= 255)
         if conv.reader == "c":
             c_reader = bind_c.CReader(conv, [Path(d) for d in job.get("search_dirs", ())], type_ranges)
@@ -138,7 +150,7 @@ def run_bind_job(job: dict) -> bytes:
             unit = bind_foreign.read_webidl_files(conv, [real for _, _, real in files])
         reserved = frozenset(loaded.keywords | set(loaded.types) | set(loaded.aliases) | set(loaded.prelude))
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
-        clf = Classifier(job["module"], conv, surf, unit, reserved, job.get("overrides", {}), byte_types)
+        clf = Classifier(job["module"], conv, surf, unit, reserved, job.get("overrides", {}), byte_types, int_types)
         classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in files])
         finalize_report(classified, conv, job.get("overrides", {}))
         expected = job.get("lock_digest", "")
@@ -169,11 +181,15 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     if entry.get("sdk-header") or entry.get("header"):
         yield [("sdkroot",)]
     files, extras, convs, absent, has_sdk, has_local_c, res_diags = resolve_inputs(root, entry, run.language)
+    conv_paths = [real for _, real in convs]
     if res_diags:
-        if absent:
-            yield [("file", p) for p in absent]
-        return {"diagnostics": res_diags, "deps": [], "absent": absent, "link_flags": []}
-    file_paths, conv_paths = [real for _, _, real in files], [real for _, real in convs]
+        if conv_paths:
+            run.stamp(conv_paths)
+        watch = conv_paths + absent
+        if watch:
+            yield [("file", p) for p in watch]
+        return {"diagnostics": res_diags, "deps": conv_paths, "absent": absent, "link_flags": []}
+    file_paths = [real for _, _, real in files]
     dep_paths = file_paths + extras + conv_paths
     run.stamp(dep_paths)
     dep_digests = yield [("file", p) for p in dep_paths]
@@ -186,7 +202,8 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
            "symbols": list(entry.get("symbols", ())), "overrides": dict(entry.get("overrides", {})),
            "lock_digest": lock_expected}
     logicals = [[name, is_sdk] for name, is_sdk, _ in files]
-    bkey = key("bind", run.identity, host, mod_name, entry.get("conventions", ""), logicals,
+    conv_labels = [rel for rel, _ in convs]
+    bkey = key("bind", run.identity, host, mod_name, entry.get("conventions", ""), logicals, conv_labels,
                entry.get("symbols", []), entry.get("overrides", {}), f_digs, e_digs, c_digs, lock_expected)
     res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey)))
     rep_path = str(Path(root) / "build" / "bindings" / f"{mod_name}.report.json")

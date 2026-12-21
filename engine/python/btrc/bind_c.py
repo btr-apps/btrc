@@ -366,15 +366,16 @@ class CReader:
                 end = find_decl_end(toks, pos, self.s_tags)
                 body = toks[pos + 1:end]
                 bpos = skip_balanced(body, 0, "(", ")") if body and body[0] == "(" else 0
-                _, pmeta = self._clean_attrs(body[1:bpos - 1]) if bpos > 1 else ([], {"nullable": None})
+                pattrs = body[1:bpos - 1] if bpos > 1 else []
+                is_cls = bool(set(pattrs) & self.conv.syntax_set("objc_class_prop"))
                 cl, meta = self._clean_attrs(body[bpos:])
-                if meta["nullable"] is None and pmeta["nullable"] is not None:
-                    meta["nullable"] = pmeta["nullable"]
+                if meta["nullable"] is None and pattrs:
+                    meta["nullable"] = self._clean_attrs(pattrs)[1]["nullable"]
                 if len(cl) >= 2 and cl[-1].isidentifier():
                     key = f"{owner}.{cl[-1]}" if owner else cl[-1]
                     self.unit.functions[key] = RawFunc(
                         cl[-1], self._parse_type_ref(cl[:-1], meta, assume_nonnull), [], kind="objc_msg",
-                        owner=owner, header=header,
+                        owner=owner, is_static=is_cls, header=header,
                     )
                 pos = end + 1
             else:
@@ -389,6 +390,11 @@ class CReader:
             ret_clean = [owner, "*"]
         rest, sel_parts, params, tail, i = toks[rp:], [], [], [], 0
         while i < len(rest):
+            if rest[i] in self.s_attr_paren and i + 1 < len(rest) and rest[i + 1] == "(":
+                end = skip_balanced(rest, i + 1, "(", ")")
+                tail.extend(rest[i:end])
+                i = end
+                continue
             if i + 1 < len(rest) and rest[i + 1] == ":" and rest[i].isidentifier():
                 sel_parts.append(rest[i] + ":")
                 i += 2

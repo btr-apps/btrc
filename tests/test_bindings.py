@@ -49,8 +49,9 @@ class BindingGeneratorTests(unittest.TestCase):
     def _classify_emit(self, conv_name: str, unit, symbols: list[str], headers: list[tuple[str, bool]],
                        overrides: dict | None = None):
         conv = self.convs[conv_name]
+        int_types = frozenset(self.type_ranges.keys())
         clf = bind_classify.Classifier(f"Mod.{conv_name}", conv, self.surf, unit, self.reserved,
-                                       overrides or {}, self.byte_types)
+                                       overrides or {}, self.byte_types, int_types)
         mod = clf.classify_all(symbols, headers)
         conventions.finalize_report(mod, conv, overrides or {})
         src = bind_gen.emit_module(self.surf, conv, mod, unit, self.float_types)
@@ -64,6 +65,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertEqual(bind_scan.eval_int("(uint32_t)-1", {}, cw, cr), 0xFFFFFFFF)
         self.assertEqual(bind_scan.eval_int("0b1010", {}), 10)
         self.assertEqual(bind_scan.eval_int("'A'", {}), 65)
+        self.assertEqual(bind_scan.eval_int("'\\033'", {}), 27)
         self.assertEqual(bind_scan.eval_int("'lpcm'", {}), 0x6C70636D)
         self.assertIsNone(bind_scan.eval_int("1 << -1", {}))
         self.assertIsNone(bind_scan.eval_int("(UNKNOWN_MACRO) + 1", {}, cw, cr))
@@ -81,6 +83,11 @@ class BindingGeneratorTests(unittest.TestCase):
             "void takes_2d(int mat[2][3]);\n"
             "int bad_const_ptr(char * const p);\n"
             "int bad_const_pp(int * const *out);\n"
+            "struct BigStruct { int a[64]; };\n"
+            "int bad_struct_buf(struct BigStruct *items, size_t count);\n"
+            "int bad_ptr_len(unsigned char *buf, size_t *len);\n"
+            "typedef char *MutStr;\n"
+            "int bad_const_mutstr(const MutStr s);\n"
             "int default(int x);\n"
         )
         self.assertNotIn("in", rc.unit.consts)
@@ -93,7 +100,8 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public void takes_unsized(MemoryRange<u8> buf)", s_c)
         self.assertIn("public i32 default_p(i32 x)", s_c)
         self.assertEqual([p.role for p in m_c.functions[0].params], ["text", "buffer", "out_scalar"])
-        for bad_sym in ("bad_const_ptr", "bad_const_pp", "takes_2d", "PartialBad"):
+        for bad_sym in ("bad_const_ptr", "bad_const_pp", "takes_2d", "PartialBad",
+                        "bad_struct_buf", "bad_ptr_len", "bad_const_mutstr"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("c", rc.unit, [bad_sym], [("m.h", False)])
 
@@ -104,6 +112,7 @@ class BindingGeneratorTests(unittest.TestCase):
             "int pipe(int [2]);\n"
             "ssize_t read(int, void *, size_t);\n"
             "ssize_t read_with_out(int fd, int *out);\n"
+            "int bad_const_arr(const int pair[2]);\n"
             "extern FILE * const kGlobalFile;\n"
         )
         _, s_p = self._classify_emit("posix", rp.unit, ["getpid", "pipe", "read", "read_with_out"], [("unistd.h", True)])
@@ -112,8 +121,9 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public i64 read(i32 arg0, MemoryRange<u8> arg1)", s_p)
         self.assertIn("public (i64, i32) read_with_out(i32 fd)", s_p)
         self.assertIn("i32 err_code = @externErrno;\n\t\tthrow PlatformError(", s_p)
-        with self.assertRaises(bind_classify.BindingError):
-            self._classify_emit("posix", rp.unit, ["kGlobalFile"], [("stdio.h", True)])
+        for bad_p in ("kGlobalFile", "bad_const_arr"):
+            with self.assertRaises(bind_classify.BindingError):
+                self._classify_emit("posix", rp.unit, [bad_p], [("stdio.h", True)])
 
         # 4. Apple family: CFRetain owned, ObjC prefix-only ownership (`stringWithCopy:` borrowed!), `_Nullable` in nonnull.
         ra = bind_c.CReader(self.convs["apple"], type_ranges=self.type_ranges)
@@ -130,7 +140,8 @@ class BindingGeneratorTests(unittest.TestCase):
             "@interface NSString : NSObject\n"
             "- (NSUInteger)length;\n"
             "- (NSString *)stringWithCopy:(NSString *)other;\n"
-            "+ (instancetype)stringWithUTF8String:(const char *)s;\n"
+            "- (NSString *)mutableCopy;\n"
+            "+ (instancetype)stringWithUTF8String:(const char *)s NS_SWIFT_NAME(init(from:));\n"
             "+ (instancetype)stringWithFormat:(NSString *)fmt, ...;\n"
             "@end\n"
             "CF_ASSUME_NONNULL_END\n"
@@ -139,7 +150,7 @@ class BindingGeneratorTests(unittest.TestCase):
             "apple", ra.unit,
             ["CFRetain", "CFStringCreateWithCString", "CFStringGetCStringPtr", "getRenewedToken", "makeObjcFromC",
              "IOPMAssertionCreateWithName", "IOServiceGetMatchingService", "NSString.length",
-             "NSString.stringWithCopy:", "NSString.stringWithUTF8String:"],
+             "NSString.stringWithCopy:", "NSString.mutableCopy", "NSString.stringWithUTF8String:"],
             [("CoreFoundation/CFString.h", True), ("IOKit/pwr_mgt/IOPMLib.h", True)],
             {"IOServiceGetMatchingService": {"parameters": {"matching": "consumed"}}},
         )
@@ -147,25 +158,43 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public string? CFStringGetCStringPtr(", s_a)  # explicit _Nullable inside ASSUME_NONNULL
         self.assertEqual(m_a.functions[3].ret_ownership, "borrowed")  # getRenewedToken -> borrowed
         self.assertEqual(m_a.functions[8].ret_ownership, "borrowed")  # ObjC stringWithCopy: -> prefix is 'string' -> borrowed!
+        self.assertEqual(m_a.functions[9].ret_ownership, "retained")  # ObjC mutableCopy -> retained!
         self.assertIn("@externObjcRuntime;", s_a)
         self.assertIn("matching_raw = hlp_CFRetain(matching_raw);", s_a)
         self.assertIn("public u64 NSString_length(NSString target)", s_a)
         with self.assertRaises(bind_classify.BindingError):
             self._classify_emit("apple", ra.unit, ["NSString.stringWithFormat:"], [("Foundation/NSString.h", True)])
 
-        # 5. Windows SAL rejections: unmatched _Out_writes_(16), shared len param, multi-byte _Out_writes_bytes_.
+        # 5. Windows SAL rejections: unmatched, shared, self-ref, pointer/float len, struct buf, borrowed consumed, @closes tuple.
         rw = bind_c.CReader(self.convs["windows"], type_ranges=self.type_ranges)
         rw.read_text(
+            "struct BigW { int x[16]; };\n"
             "HRESULT WINAPI FixedWrite(_Out_writes_(16) BYTE *buf);\n"
             "HRESULT WINAPI SharedLen(_In_reads_(n) const BYTE *src, _Out_writes_(n) BYTE *dst, ULONG n);\n"
+            "HRESULT WINAPI SelfLen(_Out_writes_(buf) BYTE *buf);\n"
+            "HRESULT WINAPI PtrLen(_Out_writes_bytes_(pcb) BYTE *buf, ULONG *pcb);\n"
+            "HRESULT WINAPI FloatLen(_Out_writes_(n) BYTE *buf, float n);\n"
+            "HRESULT WINAPI StructBuf(_Out_writes_(n) struct BigW *buf, ULONG n);\n"
             "HRESULT WINAPI WideBytes(_Out_writes_bytes_(cb) DWORD *buf, ULONG cb);\n"
+            "BOOL WINAPI CreatePipe(_Out_ HANDLE *hRead, _Out_ HANDLE *hWrite);\n"
+            "void WINAPI UseHwnd(_In_ HWND w);\n"
             "HRESULT WINAPI OptCom(_COM_Outptr_opt_ ID3D12Device **ppDev);\n"
+            "void * WINAPI OpenNullErr(const char *path, int *out);\n"
         )
-        for bad_sal in ("FixedWrite", "SharedLen", "WideBytes"):
+        for bad_sal in ("FixedWrite", "SharedLen", "SelfLen", "PtrLen", "FloatLen", "StructBuf", "WideBytes", "CreatePipe"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("windows", rw.unit, [bad_sal], [("win.h", True)])
+        with self.assertRaises(bind_classify.BindingError):
+            self._classify_emit("windows", rw.unit, ["UseHwnd"], [("win.h", True)],
+                                {"UseHwnd": {"parameters": {"w": "consumed"}}})
         _, s_opt = self._classify_emit("windows", rw.unit, ["OptCom"], [("win.h", True)])
         self.assertIn("public ID3D12Device? OptCom()", s_opt)
+        # Verify status = "nullErrno" does NOT drop a returned handle when paired with an out-param.
+        ra_ne = bind_c.CReader(self.convs["apple"], type_ranges=self.type_ranges)
+        ra_ne.read_text("CFStringRef open_with_out(const char *p, int *out);\n")
+        _, s_ne = self._classify_emit("apple", ra_ne.unit, ["open_with_out"], [("m.h", False)],
+                                      {"open_with_out": {"status": "nullErrno"}})
+        self.assertIn("public (CFString, i32) open_with_out(string p)", s_ne)
 
     def test_windows_android_and_web_generated_modules_compile_end_to_end(self):
         with tempfile.TemporaryDirectory(prefix="btrc-multi-fam-") as td:
@@ -205,6 +234,7 @@ class BindingGeneratorTests(unittest.TestCase):
                     'symbols = ["WinLongTest", "BCryptGenRandom", "FillRev", "MakeDev", "MakeOptDev", '
                     '"TakeHandleWithName", "TakeOptHandle", "SwapHandles"]\n'
                     '[native.bindings.overrides.TakeHandleWithName]\n'
+                    'thread = "ui"\n'
                     'parameters = { h = "consumed" }\n'
                     '[native.bindings.overrides.TakeOptHandle]\n'
                     'parameters = { h = "consumed" }\n'
@@ -224,7 +254,7 @@ class BindingGeneratorTests(unittest.TestCase):
             res_w = build.build(pkg_win, store, jobs=1, check_only=True)
             self.assertEqual(res_w.diagnostics, [], res_w.diagnostics)
             w_src = (pkg_win / "build" / "bindings" / "WinPkg.Api.btrc").read_text()
-            self.assertIn("public void TakeHandleWithName(@closes WinHandle h, string name)", w_src)
+            self.assertIn("@ui public void TakeHandleWithName(@closes WinHandle h, string name)", w_src)
             self.assertIn("public void TakeOptHandle(@closes WinHandle? h, string name)", w_src)
             self.assertIn("public void SwapHandles(@closes WinHandle a, @closes WinHandle b)", w_src)
 
@@ -261,6 +291,8 @@ class BindingGeneratorTests(unittest.TestCase):
                     "  readonly attribute unsigned long width;\n"
                     "  unsigned long getCount(unsigned long limit, sequence<octet> data);\n"
                     "  Promise<undefined> disconnect(optional DOMString? reason);\n"
+                    "  Element? querySelector(DOMString selector);\n"
+                    "  undefined adoptNode(optional Element? el);\n"
                     "};\n"
                     'enum RequestMode { "same-origin", "no-cors" };\n'
                 ),
@@ -270,7 +302,10 @@ class BindingGeneratorTests(unittest.TestCase):
                     'conventions = "web"\n'
                     'idl = ["battery.idl"]\n'
                     'symbols = ["BatteryManager.MODE_FAST", "BatteryManager.charging", "BatteryManager.width", '
-                    '"BatteryManager.getCount", "BatteryManager.disconnect", "RequestMode"]\n'
+                    '"BatteryManager.getCount", "BatteryManager.disconnect", "BatteryManager.querySelector", '
+                    '"BatteryManager.adoptNode", "RequestMode"]\n'
+                    '[native.bindings.overrides."BatteryManager.adoptNode"]\n'
+                    'parameters = { el = "consumed" }\n'
                 ),
                 "Main.btrc": (
                     "import WebPkg.Dom;\n"
@@ -437,6 +472,8 @@ class BindingGeneratorTests(unittest.TestCase):
                 '[[native.bindings]]\nmodule = "../../Evil"\nconventions = "c"\nheader = ["bad.h"]\nsymbols = ["ok_add"]\n',
                 '[[native.bindings]]\nmodule = 123\nconventions = "c"\nheader = ["bad.h"]\nsymbols = ["ok_add"]\n',
                 '[[native.bindings]]\nmodule = "ErrApp.Bad"\nconventions = "c"\nheader = ["bad.h"]\nsymbols = "ok_add"\n',
+                '[[native.bindings]]\nmodule = "ErrApp.Bad"\nconventions = "c"\nheader = ["bad.h"]\nsymbols = ["ok_add"]\n[native.bindings.overrides]\nok_add = "consumed"\n',
+                '[[native.bindings]]\nmodule = "ErrApp.Bad"\nconventions = "c"\nheader = ["bad.h"]\nsymbols = ["ok_add"]\n[native.bindings.overrides.ok_add]\nparameters = ["consumed"]\n',
                 '[[native.bindings]]\nmodule = "ErrApp.Bad"\nconventions = "android"\njar = ["corrupt.jar"]\nsymbols = ["X.y"]\n',
                 '[[native.bindings]]\nmodule = "ErrApp.Bad"\nconventions = "android"\njar = ["trunc.class"]\nsymbols = ["X.y"]\n',
                 '[[native.bindings]]\nmodule = "ErrApp.Bad"\nconventions = "broken_c"\nconventions-file = "bad_conv.btrd"\nheader = ["bad.h"]\nsymbols = ["ok_add"]\n',
@@ -527,6 +564,27 @@ class BindingGeneratorTests(unittest.TestCase):
             rm3 = build.build(pkg_miss, store, jobs=1)
             self.assertEqual(rm3.diagnostics, [], rm3.diagnostics)
             self.assertEqual(subprocess.check_output([rm3.executable], text=True).strip(), "42")
+
+            # 1b. Editing ONLY `conventions-file` recovers a previously failing `sdk-header` build incrementally!
+            pkg_cfix = make_package(tmp, "ConvFixApp", {
+                "alt_sdk/my_alt.h": "int alt_num(void);\n",
+                "my_conv.btrd": "@extends(c) @reader(c)\nconvention my_alt;\n",
+                "btrc.toml": (
+                    '[[native.bindings]]\nmodule = "ConvFixApp.Alt"\nconventions = "my_alt"\n'
+                    'conventions-file = "my_conv.btrd"\nsdk-header = ["my_alt.h"]\nsymbols = ["alt_num"]\n'
+                ),
+                "Main.btrc": "import ConvFixApp.Alt;\nvoid main() {\n\ti32 x = alt_num();\n}\n",
+            })
+            rcf1 = build.build(pkg_cfix, store, jobs=1)
+            self.assertTrue(any("E0144" in d for d in rcf1.diagnostics), rcf1.diagnostics)
+            alt_dir = str((pkg_cfix / "alt_sdk").resolve())
+            # Edit ONLY `my_conv.btrd` (do NOT touch `btrc.toml`!) so `resolve_inputs` must re-run from conv dep.
+            (pkg_cfix / "my_conv.btrd").write_text(
+                "@extends(c) @reader(c)\nconvention my_alt;\n"
+                f'@map(kind = "sdk_path", root = "abs", pattern = "{alt_dir}/{{name}}")\nrule alt_path;\n'
+            )
+            rcf2 = build.build(pkg_cfix, store, jobs=1, check_only=True)
+            self.assertEqual(rcf2.diagnostics, [], rcf2.diagnostics)
 
             # 2. `sdk-header` resolved via `include-dirs`: passes `-I` and invalidates on header body edit!
             pkg_inc = make_package(tmp, "SdkIncApp", {
@@ -655,9 +713,9 @@ class BindingGeneratorTests(unittest.TestCase):
                     # REAL macOS SDK `Foundation/NSString.h` (NO synthetic stub header!).
                     'sdk-header = ["Foundation/NSString.h"]\n'
                     'os = ["macos"]\n'
-                    'symbols = ["NSString.stringWithUTF8String:", "NSString.length", '
-                    '"NSString.isEqualToString:", "NSString.stringByAppendingString:", '
-                    '"NSString.characterAtIndex:", "NSString.UTF8String"]\n'
+                    'symbols = ["NSString.stringWithUTF8String:", "NSString.stringWithCharacters:length:", '
+                    '"NSString.length", "NSString.isEqualToString:", "NSString.stringByAppendingString:", '
+                    '"NSString.characterAtIndex:", "NSString.UTF8String", "NSString.defaultCStringEncoding"]\n'
                 ),
                 "Main.btrc": (
                     "import MacOS.CFOnly;\n"
@@ -671,6 +729,16 @@ class BindingGeneratorTests(unittest.TestCase):
                     "\tbool hasInfo = info != null;\n"
                     "\tNSString? a = NSString_stringWithUTF8String(\"hello\");\n"
                     "\tNSString? b = NSString_stringWithUTF8String(\"-objc\");\n"
+                    "\tMemoryRange<u16> u16buf = MemoryRange.allocate<u16>(2);\n"
+                    "\tu16buf[0] = 65;\n"
+                    "\tu16buf[1] = 66;\n"
+                    "\tNSString? ab = NSString_stringWithCharacters_length(u16buf);\n"
+                    "\tstring ab_str = \"\";\n"
+                    "\tif (ab != null) {\n"
+                    "\t\tstring? s_ab = NSString_UTF8String(ab);\n"
+                    "\t\tif (s_ab != null) { ab_str = s_ab; }\n"
+                    "\t}\n"
+                    "\tu64 defEnc = NSString_defaultCStringEncoding();\n"
                     "\tu64 nlen = 0;\n"
                     "\tbool eq = true;\n"
                     "\tu16 ch0 = 0;\n"
@@ -685,7 +753,7 @@ class BindingGeneratorTests(unittest.TestCase):
                     "\t\t\tif (raw != null) { utf8 = raw; }\n"
                     "\t\t}\n"
                     "\t}\n"
-                    "\tstring.printLine(f\"len={len} nlen={nlen} eq={eq} ch0={ch0} utf8={utf8} info={hasInfo}\");\n"
+                    "\tstring.printLine(f\"len={len} nlen={nlen} eq={eq} ch0={ch0} utf8={utf8} ab={ab_str} enc={defEnc > 0} info={hasInfo}\");\n"
                     "}\n"
                 ),
             })
@@ -697,7 +765,7 @@ class BindingGeneratorTests(unittest.TestCase):
             rep = json.loads((pkg / "build" / "bindings" / "MacOS.PowerProvider.report.json").read_text())
             self.assertIn("IOKit", rep["link_flags"])
             out = subprocess.check_output([res.executable], text=True).strip()
-            self.assertTrue(out.startswith("len=11 nlen=10 eq=false ch0=104 utf8=hello-objc info="), out)
+            self.assertTrue(out.startswith("len=11 nlen=10 eq=false ch0=104 utf8=hello-objc ab=AB enc=true info="), out)
 
 
 if __name__ == "__main__":

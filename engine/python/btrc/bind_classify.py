@@ -10,24 +10,12 @@ from __future__ import annotations
 import re
 
 from .conventions import (BindingError, BoundConst, BoundFunc, BoundParam, ClassifiedModule, Convention,
-                          HandleSpec, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit, Surface)
+                          HandleSpec, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit, Surface,
+                          pascal_handle)
 
 WRAPPER_LOCALS = frozenset({"raw_res", "res_out", "str_len", "str_buf", "str_out", "err_code", "raw_s", "raw_c",
                             "h_raw", "recv_obj", "cmd_sel", "e_prep"})
 WORD_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z0-9]+")
-
-
-def _pascal_handle(raw_base: str, strip: str) -> str:
-    s = raw_base.strip().rstrip("*").strip()
-    if s.startswith("L") and s.endswith(";"):
-        s = s[1:-1].rsplit("/", 1)[-1].replace("$", "_")
-    if strip and s.endswith(strip) and len(s) > len(strip):
-        s = s[:-len(strip)]
-    if s.endswith("_t") and len(s) > 2:
-        s = s[:-2]
-    if "_" in s:
-        return "".join(p[:1].upper() + p[1:] for p in s.split("_") if p)
-    return s[:1].upper() + s[1:] if s else "Handle"
 
 
 class Classifier:
@@ -35,10 +23,11 @@ class Classifier:
 
     def __init__(self, module: str, conv: Convention, surface: Surface, unit: RawUnit,
                  reserved: frozenset[str], overrides: dict[str, dict],
-                 byte_types: frozenset[str] = frozenset()):
+                 byte_types: frozenset[str] = frozenset(), int_types: frozenset[str] = frozenset()):
         self.module, self.conv, self.surf, self.unit = module, conv, surface, unit
         self.reserved, self.overrides = reserved | WRAPPER_LOCALS, overrides
         self.byte_types = byte_types or frozenset({self._mp("rawByte")})
+        self.int_types = int_types or frozenset({self._mp("rawByte"), self._mp("rawI32"), self._mp("rawI64")})
         self.handles: dict[str, HandleSpec] = {}
         self._rx_handles = [(re.compile(h["pattern"]), h) for h in conv.handles]
         self._infallible = self._rule_words("infallible", "symbols", False)
@@ -72,7 +61,7 @@ class Classifier:
     def _match_handle(self, raw: str) -> HandleSpec | None:
         for rx, spec in self._rx_handles:
             if rx.match(raw):
-                hname = spec.get("name") or _pascal_handle(raw, spec.get("strip", ""))
+                hname = spec.get("name") or pascal_handle(raw, spec.get("strip", ""))
                 h = self.handles.get(hname)
                 if h is None:
                     ut = self.unit.types.get(raw) or self.unit.types.get(hname)
@@ -97,7 +86,8 @@ class Classifier:
                 break
             seen.add(cur.base)
             tgt = td.target
-            ptrs, is_c = cur.pointers + tgt.pointers, cur.is_const or tgt.is_const
+            ptrs = cur.pointers + tgt.pointers
+            is_c = tgt.is_const or (cur.is_const and (cur.pointers > 0 or tgt.pointers == 0))
             raw = tgt.base + (f" {'*' * ptrs}" if ptrs else "")
             if is_c and ptrs and (ct := self.conv.first_token("const_tok")):
                 raw = f"{ct} {raw}"
@@ -114,25 +104,33 @@ class Classifier:
         return any(r.get("direction", direction) == direction and r.get("foreign") == ref.raw
                    for r in self.conv.rules_of("text"))
 
+    def _is_int_len(self, p: RawParam) -> bool:
+        lref = self._resolve_alias(p.type)
+        return lref.pointers == 0 and self.conv.type_maps.get(lref.raw, {}).get("to", "") in self.int_types
+
     def _is_buf_pair(self, nxt: RawParam, ref: RawTypeRef) -> bool:
-        if self._is_text(ref, "inp"):
+        if self._is_text(ref, "inp") or self._buf_elem(ref) is None or not self._is_int_len(nxt):
             return False
         if nxt.name and nxt.name.lower() in self._len_names:
-            return nxt.type.base in self.conv.type_maps
+            return True
         return any(
             ref.raw in {x.strip() for x in r.get("ptrTypes", "").split(",")}
             and nxt.type.raw in {x.strip() for x in r.get("lenTypes", "").split(",")}
             for r in self.conv.rules_of("buffer_unnamed")
         )
 
-    def _buf_elem(self, ref: RawTypeRef) -> str:
+    def _buf_elem(self, ref: RawTypeRef) -> str | None:
         mapped = self.conv.type_maps.get(ref.base, {}).get("to", "")
-        return self._mp("rawByte") if not mapped or mapped == self._mp("rawVoid") else mapped
+        if not mapped:
+            return None
+        return self._mp("rawByte") if mapped == self._mp("rawVoid") else mapped
 
     def _status_rule(self, fn: RawFunc, ov: dict) -> dict[str, str]:
         if "status" in ov:
             st = ov["status"]
-            return {} if st == "none" else {"check": st, "ok": "0", "fail": "-1", "consumes": "t", "tier": "manifest"}
+            return ({} if st == "none" else {
+                "check": st, "ok": "0", "fail": "-1", "consumes": "f" if st == "nullErrno" else "t", "tier": "manifest",
+            })
         if fn.name in self._infallible:
             return {}
         for r in self.conv.rules_of("status"):
@@ -148,15 +146,24 @@ class Classifier:
             return ("retained" if fn.result.ownership_attr == "retained" else "borrowed"), "decl"
         if h.ownership in ("unique", "borrowed"):
             return ("retained" if h.ownership == "unique" else "borrowed"), "convention"
-        words = WORD_SPLIT.findall(fn.name)
+        words = set(WORD_SPLIT.findall(fn.name))
         for r in self.conv.rules_of("ownership_name"):
             if r.get("target") and r["target"] != fn.kind:
                 continue
-            cand = {words[0]} if (r.get("match") == "prefix" and words) else set(words)
-            if cand & {w for w in r.get("owned", "").split(",") if w}:
-                return "retained", "convention"
-            if cand & {w for w in r.get("borrowed", "").split(",") if w}:
-                return "borrowed", "convention"
+            owned = {w for w in r.get("owned", "").split(",") if w}
+            borrowed = {w for w in r.get("borrowed", "").split(",") if w}
+            if r.get("match") == "prefix":
+                match = lambda ws: any(fn.name.startswith(w) and (len(fn.name) == len(w)
+                                       or fn.name[len(w)] in (":", "_") or fn.name[len(w)].isupper()) for w in ws)
+                if match(owned):
+                    return "retained", "convention"
+                if match(borrowed):
+                    return "borrowed", "convention"
+            else:
+                if words & owned:
+                    return "retained", "convention"
+                if words & borrowed:
+                    return "borrowed", "convention"
         return "borrowed", "convention"
 
     def _classify_out(self, pname: str, ref: RawTypeRef, tier: str, orig_idx: int) -> BoundParam | None:
@@ -203,9 +210,9 @@ class Classifier:
         for i, p in enumerate(raw_params):
             if p.type.sal_count and p.type.sal_count in by_name:
                 lidx = by_name[p.type.sal_count]
-                if lidx in used_sal_lens:
-                    raise BindingError("E0144", f"{self.module}: shared SAL length parameter '{p.type.sal_count}' "
-                                                f"in '{sym_key}' is not safely bindable")
+                if lidx == i or lidx in used_sal_lens or not self._is_int_len(raw_params[lidx]):
+                    raise BindingError("E0144", f"{self.module}: invalid SAL length parameter '{p.type.sal_count}' "
+                                                f"in '{sym_key}'")
                 used_sal_lens.add(lidx)
                 sal_pairs[i] = lidx
                 skip.add(lidx)
@@ -242,11 +249,11 @@ class Classifier:
                     params.append(BoundParam(pname, "scalar", bt, bt, ref.raw, ref.raw, "decl",
                                              bool(ref.nullable or p.optional), elem_type=et, orig_idx=i))
                     continue
-            if ref.array_len and (po == "out_array" or any(
-                r.get("elem") == ref.base and int(r.get("count", "0")) == ref.array_len
-                for r in self.conv.rules_of("out_array")
+            if (ref.array_len and not ref.is_const and ref.base in self.conv.type_maps and (
+                po == "out_array" or any(r.get("elem") == ref.base and int(r.get("count", "0")) == ref.array_len
+                                         for r in self.conv.rules_of("out_array"))
             )):
-                elem = self.conv.type_maps.get(ref.base, {}).get("to", self._mp("rawI32"))
+                elem = self.conv.type_maps[ref.base]["to"]
                 params.append(BoundParam(
                     pname, "out_array", elem, self._mp("addrType").format(elem=elem), f"{ref.base} *",
                     ref.raw, "manifest" if po else "convention", elem_type=elem, count=ref.array_len, orig_idx=i,
@@ -256,9 +263,9 @@ class Classifier:
                 not ref.sal_count and i + 1 < n and (i + 1) not in skip and self._is_buf_pair(raw_params[i + 1], ref)
             )):
                 elem = self._buf_elem(ref)
-                if i in sal_pairs and ref.sal_bytes and elem not in self.byte_types:
-                    raise BindingError("E0144", f"{self.module}: byte-counted SAL buffer '{p.name or pname}' of "
-                                                f"'{sym_key}' uses multi-byte element '{elem}'")
+                if elem is None or (i in sal_pairs and ref.sal_bytes and elem not in self.byte_types):
+                    raise BindingError("E0144", f"{self.module}: buffer parameter '{p.name or pname}' of '{sym_key}' "
+                                                f"(type '{p.type.raw}') has unsupported element type")
                 len_idx = sal_pairs.get(i, i + 1)
                 skip.add(len_idx)
                 params.append(BoundParam(
@@ -282,6 +289,9 @@ class Classifier:
             if (h := self._match_handle(ref.raw)) is not None:
                 own = ("consumed" if po in ("consumed", "nullable_consumed") else "borrowed" if po == "borrowed"
                        else ("consumed" if ref.ownership_attr == "consumed" else "borrowed"))
+                if own == "consumed" and not (h.ownership == "unique" or (h.ownership == "rc" and h.retain)):
+                    raise BindingError("E0144", f"{self.module}: parameter '{p.name or pname}' of '{sym_key}' "
+                                                f"cannot consume handle '{h.name}'")
                 tier = "manifest" if po else ("decl" if ref.ownership_attr else "convention")
                 if po == "nonnull":
                     is_null = False
@@ -335,6 +345,8 @@ class Classifier:
             raw_res = self.conv.type_maps[rref.raw]["to"]
             ret_role = "unit" if raw_res == self._mp("rawVoid") else "scalar"
             ret_null = bool(rref.nullable is True)
+            if ret_null and fn.kind in ("c_fn", "objc_msg"):
+                raise BindingError("E0144", f"{self.module}: scalar result of '{sym_key}' cannot be nullable")
             ret_type = self._mp("optType").format(inner=raw_res) if ret_null else raw_res
             if ret_null and fn.kind in ("jvm_fn", "idl_fn"):
                 raw_res = ret_type
@@ -357,6 +369,16 @@ class Classifier:
                 "E0144", f"{self.module}: cannot classify result of '{sym_key}' "
                          f"(type '{fn.result.raw}'): add a convention rule or override in btrc.toml"
             )
+        outs = [p for p in params if p.role in ("out_scalar", "out_handle", "out_array")]
+        if outs:
+            consumes = bool(status) and status.get("consumes", "").startswith("t")
+            has_prim = ret_role != "unit" and not consumes
+            slots = (1 if has_prim else 0) + sum(o.count if o.role == "out_array" else 1 for o in outs)
+            closes_ret = ((has_prim and ret_role == "handle" and self.handles[ret_h].closes)
+                          or any(o.role == "out_handle" and self.handles[o.handle].closes for o in outs))
+            if slots > 1 and closes_ret:
+                raise BindingError("E0144", f"{self.module}: multi-value result of '{sym_key}' contains '@closes' "
+                                            f"handle, which tuples cannot track linearly")
         clean_fn = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_]+", "_", fn.name)).strip("_") or "fn"
         if fn.owner:
             short = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_]+", "_", fn.owner.rsplit("/", 1)[-1])).strip("_")
@@ -380,9 +402,9 @@ class Classifier:
         if any(r.get("foreign") == c.type_hint for r in self.conv.rules_of("text")):
             return BoundConst(safe, c.name, "cstr", self._mp("textType"), value=c.value)
         if (h := self._match_handle(c.type_hint)) is not None:
-            if h.ownership == "unique" and h.release:
-                raise BindingError("E0144", f"{self.module}: global constant '{sym_key}' cannot wrap owning handle "
-                                            f"'{h.name}' with release '{h.release}'")
+            if h.release and not (h.ownership == "rc" and h.retain):
+                raise BindingError("E0144", f"{self.module}: global constant '{sym_key}' cannot wrap releasing handle "
+                                            f"'{h.name}' without retain")
             return BoundConst(safe, c.name, "handle", h.name, h.name, h.nullable, value=c.value)
         if c.type_hint in self.conv.type_maps:
             return BoundConst(safe, c.name, "scalar", self.conv.type_maps[c.type_hint]["to"], value=c.value)

@@ -9,7 +9,7 @@ irreducible externLocalHeader;
 
 @when(T, address)
 @emit("{type} {name}", arg = "({cType})(uintptr_t){name}", abi = "{cType}",
-	objcArg = "({cType})(uintptr_t){name}", objcAbi = "{cType}")
+	objcArg = "(void *)(uintptr_t){name}", objcAbi = "void *")
 @include("stdint.h")
 irreducible externParam;
 

@@ -477,7 +477,10 @@ def merge_generics(base: dict, function: dict, types: dict) -> dict:
     out = {**base, **function.get("generics", {})}
     for gk, gc in function.get("constraints", ()):
         cur = out.get(gk)
-        if cur is None or (gc is not None and {t for t in types.values() if gc in t.categories}
-                           <= {t for t in types.values() if cur in t.categories}):
+        if cur is None:
             out[gk] = gc
+        elif gc is not None:
+            gc_set = {t for t in types.values() if gc in t.categories}
+            if gc_set and gc_set <= {t for t in types.values() if cur in t.categories}:
+                out[gk] = gc
     return out

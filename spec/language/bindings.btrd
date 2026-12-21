@@ -119,11 +119,11 @@ Statement externCopyBytes(Address<u8> dst, Address<u8> src, i64 count);
 	pairType = "({elems})")
 surface module;
 
-@surface("public class {name} {{\n\t{raw_type} raw;\n\tbool closed = false;\n\n\t{name}({raw_type} raw) {{\n\t\tself.raw = raw;\n\t}}\n\n\t~{name}() {{\n\t\t{dtor_body}\n\t}}\n{extra}}}",
+@surface("public class {name} {{\n\t{raw_type} raw;\n\tbool closed = false;\n\n\t@noThrow {name}({raw_type} raw) {{\n\t\tself.raw = raw;\n\t}}\n\n\t~{name}() {{\n\t\t{dtor_body}\n\t}}\n{extra}}}",
 	rcRelease = "if (!self.closed && !@externIsNull(self.raw)) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	scalarRelease = "if (!self.closed) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	noopRelease = "self.closed = true;",
-	closeMethod = "\n\t@closes @noThrow public void close() {{\n\t\t{close_body}\n\t}}\n",
+	closeMethod = "\n\t@closes @noThrow @ui public void close() {{\n\t\t{close_body}\n\t}}\n",
 	rawGetter = "\n\t@ui {raw_type} rawHandle() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n",
 	consumeMethod = "\n\t@noThrow @ui {raw_type} takeRaw() {{\n\t\tself.closed = true;\n\t\treturn self.raw;\n\t}}\n",
 	consumeClosesMethod = "\n\t@closes @noThrow @ui {raw_type} takeRaw() {{\n\t\tself.closed = true;\n\t\treturn self.raw;\n\t}}\n")
@@ -146,7 +146,7 @@ surface handle;
 	handleVal = "\t{name}_raw = {name}.rawHandle();",
 	optHandleVal = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.rawHandle();\n\t}}",
 	handleRetain = "\t{name}_raw = {retain_fn}({name}_raw);",
-	optHandleRetain = "\tif (!@externIsNull({name}_raw)) {{\n\t\t{name}_raw = {retain_fn}({name}_raw);\n\t}}",
+	optHandleRetain = "\tif ({name} != null) {{\n\t\t{name}_raw = {retain_fn}({name}_raw);\n\t}}",
 	handleTake = "\t{name}_raw = {name}.takeRaw();",
 	optHandleTake = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.takeRaw();\n\t}}",
 	handleArg = "{name}_raw",
@@ -175,6 +175,8 @@ surface handle;
 	wrapRetainHandle = "{type}({retain_fn}({expr}))",
 	wrapOptHandleStmt = "\t{type}? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\t{out} = {type}({expr});\n\t}}",
 	wrapOptRetainHandleStmt = "\t{type}? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\t{out} = {type}({retain_fn}({expr}));\n\t}}",
+	wrapOptScalarHandleStmt = "\t{type}? {out} = null;\n\tif ({expr} != 0) {{\n\t\t{out} = {type}({expr});\n\t}}",
+	wrapOptScalarRetainHandleStmt = "\t{type}? {out} = null;\n\tif ({expr} != 0) {{\n\t\t{out} = {type}({retain_fn}({expr}));\n\t}}",
 	wrapText = "\ti64 {out}_len = @externStrLen({expr});\n\tMemoryRange<u8> {out}_buf = MemoryRange.allocate<u8>({out}_len);\n\t@externCopyBytes(@externRangeStart({out}_buf), {expr}, {out}_len);\n\tstring {out} = string.fromBytes({out}_buf, {out}_len);",
 	wrapOptText = "\tstring? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\ti64 {out}_len = @externStrLen({expr});\n\t\tMemoryRange<u8> {out}_buf = MemoryRange.allocate<u8>({out}_len);\n\t\t@externCopyBytes(@externRangeStart({out}_buf), {expr}, {out}_len);\n\t\t{out} = string.fromBytes({out}_buf, {out}_len);\n\t}}",
 	attrUi = "@ui ",

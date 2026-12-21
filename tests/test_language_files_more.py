@@ -802,6 +802,7 @@ class LanguageFilesMore(Case):
             ("conventions/c.btrd", '\n@map(foreign = "x", to = "i32")\nsyntax badMapOnSyn;\n'),
             ("conventions/c.btrd", '\n@syntax("x")\ntypeMap badSynOnMap;\n'),
             ("conventions/c.btrd", '\n@syntax("x", extra = "ignored")\nsyntax badNamedSyn;\n'),
+            ("conventions/c.btrd", '\n@syntax(123)\nsyntax badIntSyn;\n'),
             ("conventions/c.btrd", '\n@map("pos_ignored", foreign = "x", to = "i32")\ntypeMap badPosMap;\n'),
             ("conventions/c.btrd", '\n@reader(invalid_reader)\nconvention badReaderConv;\n'),
             ("conventions/c.btrd", '\n@map(pattern = "[unclosed", ownership = "rc")\nhandle badRegexHandle;\n'),

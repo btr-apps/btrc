@@ -22,7 +22,7 @@ PP_LINE = re.compile(r'^[ \t]*#[ \t]*([A-Za-z_]\w*)[ \t]*(.*)$')
 INC_ARG = re.compile(r'^[<"]([^>"]+)[>"]')
 DEF_ARG = re.compile(r'^([A-Za-z_]\w*)[ \t]+(.*)$')
 INT_LIT = re.compile(r'^(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|\d+)[uUlL]*$')
-CHAR_ESC = {"n": 10, "r": 13, "t": 9, "0": 0, "\\": 92, "'": 39, '"': 34, "a": 7, "b": 8, "f": 12, "v": 11}
+CHAR_ESC = {"n": 10, "r": 13, "t": 9, "\\": 92, "'": 39, '"': 34, "a": 7, "b": 8, "f": 12, "v": 11}
 
 
 def strip_comments(text: str) -> str:
@@ -85,6 +85,15 @@ def _parse_char_lit(tok: str) -> int | None:
             if ch in CHAR_ESC:
                 vals.append(CHAR_ESC[ch])
                 i += 2
+            elif "0" <= ch <= "7":
+                end = i + 1
+                while end < len(s) and end - (i + 1) < 3 and "0" <= s[end] <= "7":
+                    end += 1
+                ov = int(s[i + 1:end], 8)
+                if ov > 255:
+                    return None
+                vals.append(ov)
+                i = end
             elif ch == "x" and i + 3 <= len(s):
                 try:
                     vals.append(int(s[i + 2:i + 4], 16))

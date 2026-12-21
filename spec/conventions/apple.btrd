@@ -15,6 +15,8 @@ syntax objc_protocol;
 syntax objc_end;
 @syntax("@property")
 syntax objc_property;
+@syntax("class")
+syntax objc_class_prop;
 @syntax("@class", "@optional", "@required")
 syntax objc_skip;
 @syntax("instancetype")

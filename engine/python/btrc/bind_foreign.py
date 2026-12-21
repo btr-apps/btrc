@@ -7,6 +7,7 @@ same unified `RawUnit` IR as `bind_c.py`.
 
 from __future__ import annotations
 
+import json
 import re
 import zipfile
 from pathlib import Path
@@ -185,12 +186,14 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
                 cval = pool[int.from_bytes(data[off:off + 2], "big")]
             off += a_len
         if (f_acc & 0x0019) == 0x0019 and cval is not None:
-            fname = pool[f_name_i]
+            fname, fdesc = pool[f_name_i], pool[f_desc_i]
+            if not isinstance(fname, str) or not isinstance(fdesc, str):
+                raise ValueError(f"{origin}: invalid JVM field constant pool reference")
             if isinstance(cval, tuple) and cval[0] == "str_ref":
                 sv = pool[cval[1]] if 0 < cval[1] < len(pool) and isinstance(pool[cval[1]], str) else ""
-                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, f'"{sv}"', "cstr", origin)
+                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, json.dumps(sv), "cstr", origin)
             elif isinstance(cval, int):
-                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, str(cval), pool[f_desc_i], origin)
+                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, str(cval), fdesc, origin)
 
     s_nl, s_nn = conv.syntax_set("java_nullable"), conv.syntax_set("java_nonnull")
     s_ui, s_wk = conv.syntax_set("java_ui_thread"), conv.syntax_set("java_worker_thread")
@@ -226,6 +229,8 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
         if not (m_acc & 0x0001):
             continue
         mname, mdesc = pool[m_name_i], pool[m_desc_i]
+        if not isinstance(mname, str) or not isinstance(mdesc, str):
+            raise ValueError(f"{origin}: invalid JVM member constant pool reference")
         if mname in ("<clinit>", "<init>"):
             continue
         p_descs, ret_desc = parse_jvm_descriptor(mdesc)

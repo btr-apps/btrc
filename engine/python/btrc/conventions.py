@@ -294,6 +294,8 @@ def _extract_raw(head: Declaration, items: list[Declaration]) -> tuple[str, str,
                 raise LanguageError(f"{item.where}: syntax '{item.name}' needs @syntax")
             bucket = syntax.setdefault(item.name, [])
             for ann in anns:
+                if len(ann.texts()) != len(ann.values):
+                    raise LanguageError(f"{ann.where}: @syntax values must be strings")
                 for txt in ann.texts():
                     if txt not in bucket:
                         bucket.append(txt)
@@ -431,3 +433,17 @@ def finalize_report(mod, conv: Convention, overrides: dict[str, dict]) -> None:
     }
     mod.report_json = json.dumps(mod.report, sort_keys=True, indent=2) + "\n"
     mod.digest = hashlib.sha256(mod.report_json.encode("utf-8")).hexdigest()
+
+
+def pascal_handle(raw_base: str, strip: str) -> str:
+    """Derives a clean PascalCase btrc handle name from a foreign C/ObjC/JVM type name."""
+    s = raw_base.strip().rstrip("*").strip()
+    if s.startswith("L") and s.endswith(";"):
+        s = s[1:-1].rsplit("/", 1)[-1].replace("$", "_")
+    if strip and s.endswith(strip) and len(s) > len(strip):
+        s = s[:-len(strip)]
+    if s.endswith("_t") and len(s) > 2:
+        s = s[:-2]
+    if "_" in s:
+        return "".join(p[:1].upper() + p[1:] for p in s.split("_") if p)
+    return s[:1].upper() + s[1:] if s else "Handle"

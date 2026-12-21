@@ -66,7 +66,9 @@ def _emit_handle(surf: Surface, h: HandleSpec) -> str:
 
 def _abi_order(fn: BoundFunc, unit: RawUnit) -> list[tuple[int, BoundParam | str, str]]:
     orig = unit.functions.get(fn.sym_key) or unit.functions.get(fn.name)
-    slots: list[tuple[int, BoundParam | str, str]] = [(p.orig_idx, p, p.c_type) for p in fn.params]
+    slots: list[tuple[int, BoundParam | str, str]] = [
+        (p.orig_idx, p, p.c_type) for p in fn.params if p.role != "objc_self"
+    ]
     for p in fn.params:
         if p.role == "buffer" and p.paired_idx >= 0 and orig and p.paired_idx < len(orig.params):
             slots.append((p.paired_idx, p.name, orig.params[p.paired_idx].type.raw))
@@ -80,8 +82,8 @@ def _emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) 
     if fn.kind == "objc_msg":
         raw_params.append(ap.format(c_type=conv.first_token("objc_id") or ptr, raw_type=ptr, name="recv_obj"))
         raw_params.append(ap.format(c_type=conv.first_token("objc_sel") or ptr, raw_type=ptr, name="cmd_sel"))
-    ordered = (_abi_order(fn, unit) if fn.kind == "c_fn"
-               else [(p.orig_idx, p, p.c_type) for p in fn.params if p.role != "objc_self"])
+    ordered = (_abi_order(fn, unit) if fn.kind in ("c_fn", "objc_msg")
+               else [(p.orig_idx, p, p.c_type) for p in fn.params])
     for _, item, c_type in ordered:
         if isinstance(item, BoundParam):
             raw_params.append(ap.format(c_type=item.c_type, raw_type=item.raw_type, name=item.name))
@@ -190,7 +192,9 @@ def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec]) 
         needs_ret = fn.ret_ownership == "borrowed" and h.ownership == "rc" and bool(h.retain)
         rfn = _hlp_name(h.retain) if h.retain else ""
         if fn.ret_nullable:
-            tpl = "wrapOptRetainHandleStmt" if needs_ret else "wrapOptHandleStmt"
+            is_ptr = h.raw_type == surf.part("module", "rawPtr")
+            tpl = (("wrapOptRetainHandleStmt" if needs_ret else "wrapOptHandleStmt") if is_ptr
+                   else ("wrapOptScalarRetainHandleStmt" if needs_ret else "wrapOptScalarHandleStmt"))
             return fn.ret_type, [wp(tpl).format(type=h.name, out="res_out", expr="raw_res", retain_fn=rfn)], "res_out"
         tpl = "wrapRetainHandle" if needs_ret else "wrapHandle"
         return fn.ret_type, [], wp(tpl).format(type=h.name, retain_fn=rfn, expr="raw_res")
@@ -219,7 +223,9 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
                 r_types.append(o.btrc_type)
                 if o.nullable:
                     out_v = f"{o.name}_wrap"
-                    pre_lines.append(wp("wrapOptHandleStmt").format(type=o.handle, out=out_v, expr=f"{o.name}_out"))
+                    is_ptr = handles[o.handle].raw_type == surf.part("module", "rawPtr")
+                    tpl = "wrapOptHandleStmt" if is_ptr else "wrapOptScalarHandleStmt"
+                    pre_lines.append(wp(tpl).format(type=o.handle, out=out_v, expr=f"{o.name}_out"))
                     r_exprs.append(out_v)
                 else:
                     r_exprs.append(wp("wrapHandle").format(type=o.handle, expr=f"{o.name}_out"))
