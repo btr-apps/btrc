@@ -156,7 +156,7 @@ core parameter;
 core defaultParameter;
 
 @emit("{owner}__default__{index}()")
-core defaultArgument;
+core omittedArgument;
 
 // A module's constant is a macro, so that C takes it wherever it takes a number.
 @emit("", declarations = "#define {name} (({type}){value})")
@@ -489,13 +489,13 @@ core unwrap;
 @when(V, referenceCounted)
 @emit("({V.store}(&{name}, {value}), {result})", before = "{V} {name} = NULL;", after = "{V.store}(&{name}, NULL);")
 @include("stddef.h")
-core temporary;
+core temporaryValue;
 
 @emit("({name} = {value}, {result})", before = "{V} {name};")
-core temporary;
+core temporaryValue;
 
 @emit("({first}, {result})")
-core sequence;
+core sequenceValue;
 
 @emit("true") @include("stdbool.h")
 core true;

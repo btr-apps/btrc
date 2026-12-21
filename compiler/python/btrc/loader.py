@@ -270,8 +270,8 @@ def load(directory: Path) -> Language:
                     and feature.parameters[1].has("memberOf") and not feature.parameters[1].has("extended")]
     language.method_call = method_calls[0] if method_calls else None
     language.tables = once([feature for feature in language.features if feature.table],
-                           lambda feature: feature.parameters[0].takes, "a language has one @virtualTable feature of "
-                                                                        "each form")
+                           lambda feature: feature.parameters[0].takes,
+                           "a language has one @generated(virtualTable) feature of each form")
     once([feature for feature in language.features if feature.annotation("default")], lambda feature: feature.kind,
          "a kind of code has one @default feature")
     typed = {parameter.kind for feature in language.features if "TypeName" in feature.declares
@@ -284,16 +284,17 @@ def load(directory: Path) -> Language:
     implicit = [feature for feature in language.features if feature.annotation("implicit") is not None]
     language.narrowed = [feature for feature in implicit if "narrowed" in feature.annotation("implicit").words()]
     language.implicit = [feature for feature in implicit if feature not in language.narrowed]
-    temporary = [feature for feature in language.features if feature.annotation("temporary") is not None]
+    temporary = [feature for feature in language.features if feature.generated == "temporary"]
     reads = [feature for feature in language.features if feature.annotation("assignable") is not None
              and [parameter.takes for parameter in feature.parameters] == ["Variable"]]
     if len(temporary) > 1 or (temporary and not reads):
-        raise LanguageError(f"{temporary[-1].where}: '{temporary[-1].name}': a language has one @temporary feature, "
-                            f"and an @assignable feature that reads a variable")
+        raise LanguageError(f"{temporary[-1].where}: '{temporary[-1].name}': a language has one @generated(temporary) "
+                            f"feature, and an @assignable feature that reads a variable")
     language.temporary, language.reads = (temporary[0], reads[0]) if temporary else (None, None)
-    language.sequence = only_one([f for f in language.features if f.annotation("sequence")], "@sequence")
+    language.sequence = only_one([f for f in language.features if f.generated == "sequence"], "@generated(sequence)")
     language.named_argument = only_one([f for f in language.features if f.named_argument], "@namedArgument")
-    language.default_argument = only_one([f for f in language.features if f.default_argument], "@defaultArgument")
+    def_args = [f for f in language.features if f.default_argument]
+    language.default_argument = only_one(def_args, "@generated(defaultArgument)")
     results = [feature.kind for feature in language.features if any(p.has("result") for p in feature.parameters)]
     language.statement_kind = results[0] if results else None
     made = [language.generic.get(split(feature.result)[0]) for feature in language.implicit]

@@ -203,34 +203,35 @@ annotation error;
 /// name the body declares is local to the body: it never collides with a name in the program. A
 /// body is one statement, block or expression: the kind of code that is the feature's result. A
 /// shorthand that is an expression may also have a body of statements ending in a return statement:
-/// variable declarations (lowered to `@temporary`), expression statements (lowered to `@sequence`,
-/// and repeated once per item where they use repeating parameters), and a final return. A body
-/// assigns only to an @assignable parameter. It can use its own shorthand with other types, and
-/// never with the same ones, which would not end.
+/// variable declarations (lowered to `@generated(temporary)`), expression statements (lowered to
+/// `@generated(sequence)`, and repeated once per item where they use repeating parameters), and a
+/// final return. A body assigns only to an @assignable parameter. It can use its own shorthand with
+/// other types, and never with the same ones, which would not end.
 ///
 /// An expression that a program writes for a parameter is evaluated once. So a body uses each
 /// expression parameter once, with one exception: a shorthand that is an expression and has no
 /// code in it can read a parameter more than once, or where code doesn't always run, if the
-/// language has a @temporary feature. The expression is then evaluated first, into a variable of
-/// the body's own, unless it only reads a variable or is made of numbers and operators. A
-/// parameter with @where or @unless is used once, and is evaluated where the body uses it.
+/// language has a `@generated(temporary)` feature. The expression is then evaluated first, into a
+/// variable of the body's own, unless it only reads a variable or is made of numbers and operators.
+/// A parameter with @where or @unless is used once, and is evaluated where the body uses it.
 @on(feature) @takes(1, 2) @named(precedence) @words(right)
 annotation shorthand;
 
-/// A core feature that lowering adds itself, so it has no pattern and no program writes it:
-/// `T name<T, V>(Variable<V> name, V value, T result)`. It gives the variable the value, and is
-/// then the result, which reads the variable. Its templates `before` and `after` are a line
-/// before the statement it is in and one after it, where the target declares the variable and
-/// releases what it refers to. Any core feature can have those two templates.
-@on(feature)
-annotation temporary;
-
-/// A core feature that lowering adds itself, so it has no pattern and no program writes it:
-/// `T name<A, T>(A first, @retains T result)`. It evaluates `first` for what it does, and is then
-/// `result`. Lowering uses it with `@temporary` for an expression shorthand whose body is
-/// statements ending in a return.
-@on(feature)
-annotation sequence;
+/// A core feature that no program writes directly because the compiler inserts nodes of it:
+/// - `temporary`: `T name<T, V>(Variable<V> name, V value, T result)` gives the variable the value
+///   and is then `result`, which reads it. Its `before` and `after` templates are a line before the
+///   statement it is in and one after it (any core feature can have those two templates).
+/// - `sequence`: `T name<A, T>(A first, @retains T result)` evaluates `first` for its effect and is
+///   then `result`, used with `temporary` for statement-bodied expression shorthands.
+/// - `virtualTable`: nodes added to a type's declaration for the target to write its virtual table.
+///   `Kind name<T>(Type<T> type, Number first)` is a type that the new type is, with where its
+///   virtual functions start; `Kind name<R>(Function<R> function)` is one virtual function. Extended
+///   types come first down to the type itself, then implemented interfaces, each in name order,
+///   with implemented type nodes before the rest.
+/// - `defaultArgument`: `T name<T>(Function<T> owner, Number index)` fills an omitted parameter
+///   that has a `@defaultValue`, passing the called function and the parameter's 0-based index.
+@on(feature) @takes(1) @words(temporary, sequence, virtualTable, defaultArgument)
+annotation generated;
 
 /// A core feature that no program writes directly: assignment to a node of the named @assignable
 /// feature uses this feature instead, passing that node's operands and the assigned value.
@@ -262,10 +263,7 @@ annotation property;
 
 /// On a `Parameter` feature: declares a parameter with a default value expression.
 /// On an unwritten `Function` or `Number` parameter of that feature: receives the enclosing
-/// function and the parameter's 0-based index, so the target can emit its default helper. A named
-/// template of a `@defaultValue` feature that uses its value expression runs in its own statement
-/// frame; if that expression creates temporaries, the feature's `cleanup` template is written
-/// instead, with `{before}` and `{cleanup}` for those temporaries.
+/// function and the parameter's 0-based index, so the target can emit its default helper.
 @on(feature, Function, Number)
 annotation defaultValue;
 
@@ -273,11 +271,6 @@ annotation defaultValue;
 /// (such as `name = value`) inside an `Arguments` list.
 @on(feature)
 annotation namedArgument;
-
-/// A core feature that no program writes: the type checker adds a node of it for each omitted
-/// parameter that has a default value, passing the called function and the parameter's index.
-@on(feature)
-annotation defaultArgument;
 
 /// Marks a function, method, operator or property with a body to be emitted inline in the
 /// target's helpers section. An @inline member cannot be overridden by a subclass, while still
@@ -338,18 +331,6 @@ annotation overrides;
 @on(feature)
 annotation default;
 
-/// A feature that no program writes: the compiler adds its nodes to a type's declaration, to the
-/// code of the feature's kind, for the target to write the type's virtual table from. It has one
-/// of two forms. `Kind name<T>(Type<T> type, Number first)` is a type that the new type is: itself,
-/// the type it @extends and so on, and each that any of them @implements. `first` is where that
-/// type's virtual functions start in the table. `Kind name<R>(Function<R> function)` is one
-/// function of the table: the one that an object of the new type runs. The table has the
-/// functions of the types that the type extends first, from the first of them down to the type
-/// itself, then those of the types it implements, and each type's own in the order of their
-/// names. The nodes for the types come first, with the implemented ones before the rest.
-@on(feature)
-annotation virtualTable;
-
 /// Nothing runs after this feature: it returns from the function. With parameters named, exactly
 /// one of them runs, and nothing runs after the feature only if that is true of each of them.
 @on(feature) @takes(0, any)
@@ -373,17 +354,11 @@ annotation ends;
 @on(feature) @takes(1)
 annotation narrows;
 
-/// The feature is true only where each of its parameters is true, as `a && b` is.
-@on(feature)
-annotation conjunction;
-
-/// The feature is false only where each of its parameters is false, as `a || b` is.
-@on(feature)
-annotation disjunction;
-
-/// The feature is true where its parameter is false, and false where it is true, as `!a` is.
-@on(feature)
-annotation negation;
+/// How a boolean feature combines or inverts its operands for flow analysis: `conjunction` is true
+/// only where each parameter is true (`a && b`), `disjunction` is false only where each parameter
+/// is false (`a || b`), and `negation` is true where its one parameter is false (`!a`).
+@on(feature) @takes(1) @words(conjunction, disjunction, negation)
+annotation logic;
 
 /// The feature leaves the body of the loop it is in, as `break` and `continue` do: nothing runs
 /// after it there, and the variables the body has declared so far end. A program can write it
@@ -441,7 +416,7 @@ annotation implements;
 /// virtual functions of its type. A function with this parameter is virtual, unless it is
 /// @private: a call of it runs the function that the object's own type has for it, which is this
 /// one or one that @overrides it. The target's templates find that function at this place in the
-/// part of the type's table that is for the type which declares the function: see @virtualTable.
+/// part of the type's table that is for the type which declares the function: see `@generated(virtualTable)`.
 @on(Number)
 annotation virtual;
 
@@ -599,8 +574,10 @@ annotation escape;
 /// of the @file layout is what a declaration puts in that section, and what any other use of the
 /// feature or the type puts there, once, in the file that uses it: a helper function, for one.
 /// {parameter.name} writes that template of each item of a parameter. On a feature that returns
-/// from the function, `cleanup` is written instead of the main template where the function still
-/// has references to release, and {cleanup} in it is those releases. On the feature that declares
+/// from the function or leaves a loop, `cleanup` is written instead of the main template where the
+/// scope still has references to release, and {cleanup} in it is those releases. On any other
+/// feature with a `cleanup` template, a named template that fills value parameters runs in its own
+/// statement frame and uses `cleanup` (with {before} and {cleanup}) if temporaries were created. On the feature that declares
 /// a reference-counted type, `type` is how the type is written, `retain` and `release` raise and
 /// lower an object's reference count, and `temporary`, `storeTemporary` and `releaseTemporary`
 /// keep a new object alive until its statement ends: there {value} is the object, and {n} tells

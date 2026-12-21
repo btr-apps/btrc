@@ -163,8 +163,8 @@ class LanguageFilesMore(Case):
         )
         btrc_path.write_text(btrc_text)
         c_text = c_path.read_text().replace(
-            '@emit("{owner}__default__{index}()")\ncore defaultArgument;',
-            '@emit("(({T}){owner}__default__{index}())")\ncore defaultArgument;')
+            '@emit("{owner}__default__{index}()")\ncore omittedArgument;',
+            '@emit("(({T}){owner}__default__{index}())")\ncore omittedArgument;')
         c_text += (
             '\n@emit("{type} {name}", name = "{name}", type = "{type}",\n'
             '\tdefaults = "{type} {owner}__default__{index}(void) {{\\n\\treturn {expr};\\n}}",\n'
@@ -213,10 +213,10 @@ class LanguageFilesMore(Case):
                  '\n@core("value") @namedArgument\nArguments bad<T>(T value);\n'),
                 (f"btrc.btrd:{ADDED}: 'bad': a language has one @namedArgument feature",
                  '\n@core("name : value") @namedArgument\nArguments bad<T>(Name name, T value);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': a @defaultArgument feature is `T name<T>(Function<T> owner, Number index)`",
-                 '\n@defaultArgument\ni64 bad(i64 x);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': a language has one @defaultArgument feature",
-                 '\n@defaultArgument\nT bad<T>(Function<T> owner, Number index);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': a @generated(defaultArgument) feature is `T name<T>(Function<T> owner, Number index)`",
+                 '\n@generated(defaultArgument)\ni64 bad(i64 x);\n'),
+                (f"btrc.btrd:{ADDED}: 'bad': a language has one @generated(defaultArgument) feature",
+                 '\n@generated(defaultArgument)\nT bad<T>(Function<T> owner, Number index);\n'),
                 (f"btrc.btrd:{ADDED}: 'bad': @defaultValue goes on a feature that declares a `Variable` with a value",
                  '\n@core("bad x") @defaultValue\ni64 bad(i64 x);\n'),
                 (f"btrc.btrd:{ADDED}: 'bad': @defaultValue on a parameter goes on a @defaultValue feature",

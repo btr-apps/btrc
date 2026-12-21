@@ -3,8 +3,8 @@
 A test can narrow a variable (@narrows): where `next != null` is true, `next` has a value, and a
 read of it goes inside the @implicit(narrowed) feature that takes its type. The features say where
 a test is true. Code under @where runs only where the named expression is true, and code under
-@unless only where it is false. @conjunction, @disjunction and @negation say what a feature that
-is true or false tells about its own parameters. After a feature with such code, a variable is
+@unless only where it is false. `@logic` (`conjunction`, `disjunction`, `negation`) says what a
+feature that is true or false tells about its own parameters. After a feature with such code, a variable is
 narrowed if it is at the end of every path through the feature that goes on: after
 `if (next == null) { return; }`, `next` has a value.
 
@@ -31,9 +31,9 @@ class Flow(Members):
         if not isinstance(core, Core):
             return frozenset()
         feature = core.feature
-        if feature.annotation("negation") is not None:
+        if feature.logic == "negation":
             return self.facts(core.values[0], not truth)
-        if feature.annotation("conjunction" if truth else "disjunction") is not None:
+        if feature.logic == ("conjunction" if truth else "disjunction"):
             return frozenset().union(*(self.facts(value, truth) for value in core.values))
         narrows = feature.annotation("narrows")
         if truth and narrows is not None:

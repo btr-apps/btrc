@@ -35,9 +35,9 @@ class LanguageFiles(Case):
 
     TESTS = ('\n@core("exists value", precedence = 14) @narrows(value)\nbool exists<T>(Optional<T> value);\n'
              '\n@core("unless (condition) then")\nStatement unless(bool condition, @unless(condition) Block then);\n'
-             '\n@core("both(a, b)") @conjunction\nbool both(bool a, bool b);\n'
-             '\n@core("either(a, b)") @disjunction\nbool either(bool a, bool b);\n'
-             '\n@core("isnt(a)") @negation\nbool isnt(bool a);\n')
+             '\n@core("both(a, b)") @logic(conjunction)\nbool both(bool a, bool b);\n'
+             '\n@core("either(a, b)") @logic(disjunction)\nbool either(bool a, bool b);\n'
+             '\n@core("isnt(a)") @logic(negation)\nbool isnt(bool a);\n')
     TESTS_C = ('\n@when(T, object) @emit("{value} != NULL")\ncore exists;\n\n@emit("{value}.present")\ncore exists;\n'
                '\n@emit("if (!({condition})) {then}")\ncore unless;\n\n@emit("({a} && {b})")\ncore both;\n'
                '\n@emit("({a} || {b})")\ncore either;\n\n@emit("!({a})")\ncore isnt;\n')
@@ -226,14 +226,14 @@ class LanguageFiles(Case):
                 (f"'unless': {named}", unless.replace("@unless(condition)", "@where(condition) @unless(condition)")),
                 (f"'choose': {named}", '\n@core("choose (a, b) first second")\nStatement choose(bool a, bool b, '
                                        "@where(a) Block first, @where(b) Block second);\n"),
-                ("'unless': @conjunction goes on a feature whose parameters are expressions",
-                 unless.replace('then")', 'then") @conjunction')),
-                ("'both': @negation goes on a feature whose parameters are one expression",
-                 '\n@core("both(a, b)") @negation\nbool both(bool a, bool b);\n'),
+                ("'unless': @logic(conjunction) goes on a feature whose parameters are expressions",
+                 unless.replace('then")', 'then") @logic(conjunction)')),
+                ("'both': @logic(negation) goes on a feature whose parameters are one expression",
+                 '\n@core("both(a, b)") @logic(negation)\nbool both(bool a, bool b);\n'),
                 ("'isnt': @error goes on an @implicit(narrowed) feature, or on a @shorthand in place of its body",
                  '\n@core("isnt(a)") @error("no")\nbool isnt(bool a);\n'),
-                ("'isnt' is a @shorthand with a body, or a @core, an @implicit, a @temporary, a @sequence, a @setter, a @defaultArgument or a "
-                 "@virtualTable feature without one",
+                ("'isnt' is a @shorthand with a body, or a @core, an @implicit, a @setter or a @generated feature "
+                 "without one",
                  '\n@shorthand("isnt(a)") @error("no")\nbool isnt(bool a) {\n\t!a\n}\n'),
                 ("'orElse': it shares its pattern with 'or', so the two may differ only in the types of their parameters",
                  '\n@core("a || b", precedence = 4)\nbool orElse<T : number>(T a, T b);\n')):
@@ -354,15 +354,16 @@ class LanguageFiles(Case):
 
     def test_a_temporary_feature_is_one_variable_one_value_and_one_result(self):
         for expected, added in (
-                ("'hold': a language has one @temporary feature, and an @assignable feature that reads a variable",
-                 "\n@temporary\nT hold<T, V>(Variable<V> name, V value, T result);\n"),
-                ("'hold': a @temporary feature is `T name<T, V>(Variable<V> name, V value, T result)`",
-                 "\n@temporary\nT hold<T>(T value);\n"),
-                ("'hold': a @temporary feature is `T name<T, V>(Variable<V> name, V value, T result)`",
-                 "\n@temporary\nV hold<T, V>(Variable<V> name, V value, T result);\n"),
-                ("'hold' is a @shorthand with a body, or a @core, an @implicit, a @temporary, a @sequence, a @setter, a @defaultArgument or a "
-                 "@virtualTable feature without one",
-                 '\n@temporary @core("hold value")\nT hold<T>(T value);\n')):
+                ("'hold': a language has one @generated(temporary) feature, and an @assignable feature that reads a "
+                 "variable",
+                 "\n@generated(temporary)\nT hold<T, V>(Variable<V> name, V value, T result);\n"),
+                ("'hold': a @generated(temporary) feature is `T name<T, V>(Variable<V> name, V value, T result)`",
+                 "\n@generated(temporary)\nT hold<T>(T value);\n"),
+                ("'hold': a @generated(temporary) feature is `T name<T, V>(Variable<V> name, V value, T result)`",
+                 "\n@generated(temporary)\nV hold<T, V>(Variable<V> name, V value, T result);\n"),
+                ("'hold' is a @shorthand with a body, or a @core, an @implicit, a @setter or a @generated feature "
+                 "without one",
+                 '\n@generated(temporary) @core("hold value")\nT hold<T>(T value);\n')):
             with self.subTest(added):
                 self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
 
@@ -509,8 +510,8 @@ class LanguageFiles(Case):
         self.refused(f"btrc.btrd:{ADDED}: @implicit has no word `exact`", "\n@implicit(exact)" + self.COUNT[0])
         self.refused(f"btrc.btrd:{ADDED}: 'count': an @implicit feature is an expression made from one expression",
                      "\n@implicit\ni32 count(bool value, bool other);\n")
-        self.refused(f"btrc.btrd:{ADDED}: 'count' is a @shorthand with a body, or a @core, an @implicit, a @temporary, "
-                     "a @sequence, a @setter, a @defaultArgument or a @virtualTable feature without one", '\n@implicit @core("count value")' + self.COUNT[0])
+        self.refused(f"btrc.btrd:{ADDED}: 'count' is a @shorthand with a body, or a @core, an @implicit, a @setter "
+                     "or a @generated feature without one", '\n@implicit @core("count value")' + self.COUNT[0])
 
     def test_an_operator_can_be_right_associative(self):
         implies = '\n@core("a => b", precedence = 2, right)\nbool implies(bool a, bool b);\n'
@@ -780,14 +781,14 @@ class LanguageFiles(Case):
                      "@extended Function<P> constructor, Arguments arguments);\n")
 
     def test_a_wrong_virtual_table_feature_is_refused(self):
-        # What the two @virtualTable features of the language do is in test_inheritance.py: a class's table in C.
+        # What the two @generated(virtualTable) features of the language do is in test_inheritance.py: a class's table in C.
         for expected, added in (
-                ("'entry': a @virtualTable feature is `Kind name<T>(Type<T> type, Number first)` or "
-                 "`Kind name<R>(Function<R> function)`", "\n@virtualTable\nMember entry(bool value);\n"),
-                ("'other': a language has one @virtualTable feature of each form, and 'virtualFunction' is one",
-                 "\n@virtualTable\nMember other<R>(Function<R> function);\n"),
-                ("'other' is a @shorthand with a body, or a @core, an @implicit, a @temporary, a @sequence, a @setter, a @defaultArgument or a "
-                 "@virtualTable feature without one", '\n@virtualTable @core("other function")\nMember other<R>(Function<R> function);\n')):
+                ("'entry': a @generated(virtualTable) feature is `Kind name<T>(Type<T> type, Number first)` or "
+                 "`Kind name<R>(Function<R> function)`", "\n@generated(virtualTable)\nMember entry(bool value);\n"),
+                ("'other': a language has one @generated(virtualTable) feature of each form, and 'virtualFunction' is one",
+                 "\n@generated(virtualTable)\nMember other<R>(Function<R> function);\n"),
+                ("'other' is a @shorthand with a body, or a @core, an @implicit, a @setter or a @generated feature "
+                 "without one", '\n@generated(virtualTable) @core("other function")\nMember other<R>(Function<R> function);\n')):
             with self.subTest(added):
                 self.refused(f"btrc.btrd:{ADDED}: {expected}", added)
 
@@ -890,10 +891,12 @@ class LanguageFiles(Case):
         total = ('\n@shorthand("sum(items, ...)")\ni64 sum(i64 items) {\n'
                  "\ti64 total = 0;\n\ttotal += items;\n\treturn total;\n}\n")
         self.prints(["0", "10"], "Console.print(sum());", "Console.print(sum(1, 2, 3, 4));", language=total)
-        # Misuse of @sequence and statement-body rules are refused when the language loads.
+        # Misuse of @generated(sequence) and statement-body rules are refused when the language loads.
         for expected, added in (
-                ("'seq': a language has one @sequence feature", "\n@sequence\nT seq<A, T>(A first, T result);\n"),
-                ("'seq': a @sequence feature is `T name<A, T>(A first, T result)`", "\n@sequence\nT seq<T>(T value);\n"),
+                ("'seq': a language has one @generated(sequence) feature",
+                 "\n@generated(sequence)\nT seq<A, T>(A first, T result);\n"),
+                ("'seq': a @generated(sequence) feature is `T name<A, T>(A first, T result)`",
+                 "\n@generated(sequence)\nT seq<T>(T value);\n"),
                 ("'bad': in its body, only a variable declaration, an expression statement and a final result are allowed",
                  '\n@shorthand("bad x")\ni64 bad(i64 x) {\n\tif (x > 0) {\n\t\treturn x;\n\t}\n\treturn 0;\n}\n'),
                 ("'bad': in its body, the final statement must come last",

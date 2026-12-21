@@ -77,8 +77,8 @@ class Feature:
         self.unwritten: list[int] = []  # its parameters that no program writes, which the type checker fills
         self.callee: int | None = None  # index of the written Function parameter this feature calls, if any
         self.categories: list[str] = []  # the categories of the type it declares, after the one its name requires: @is
-        self.cast = False  # whether its value is the object that its one parameter's is: @implicit(subtype)
-        self.table = False  # whether its nodes are what a type's virtual table is written from: @virtualTable
+        self.cast = self.table = self.exits = False  # @implicit(subtype), @generated(virtualTable), @ends/@leaves
+        self.generated = self.logic = ""  # @generated role and @logic role
         self.declares: list[str] = []  # what each of its @declares parameters is: a `Function`, a `Variable`
         self.inherits = False  # whether it calls a constructor of the type that its type extends: @extended
         self.defaulted: list[int] = []  # its parameters for code that a program can leave out: @default

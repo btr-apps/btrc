@@ -96,8 +96,9 @@ class Writer:
             self.includes.update(emit.includes)
             if core.values is None:  # the type's own code uses this member
                 self.uses.add(core.use)
-            if feature.default_value and "cleanup" in emit.named and any(
-                    s.name in {p.name for p in feature.parameters if p.takes == "value"} for s in template.slots):
+            if (not feature.exits and name != "cleanup" and "cleanup" in emit.named
+                    and any(feature.parameters[i].takes == "value" for s in template.slots
+                            if (i := feature.by_name.get(s.name)) is not None)):
                 self.statements.append(([], []))
                 filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
                 before, after = self.statements.pop()
@@ -125,7 +126,7 @@ class Writer:
             made.types = {name.lstrip("$"): core.resolve(name)[1] for name in function["generics"]}
             core, made.type = made, core.type
         emit = self.target.emit(core, self.types)
-        template, cleanup = emit.template, None if core.feature.default_value else emit.named.get("cleanup")
+        template, cleanup = emit.template, emit.named.get("cleanup") if core.feature.exits else None
         self.includes.update(emit.includes)
         for name, needed in emit.needs:
             self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = None

@@ -21,18 +21,14 @@ TYPE = "Type"  # the kind of the code that writes a type
 
 def resolve(language, feature: Feature, split, a) -> None:
     """Checks a feature's declaration and works out its kind and the parts of its pattern."""
-    where = f"{feature.where}: '{feature.name}'"
-    shorthand, implicit = feature.annotation("shorthand"), feature.annotation("implicit")
-    syntax, temporary = feature.annotation("core") or shorthand, feature.annotation("temporary")
-    sequence, setter = feature.annotation("sequence"), feature.annotation("setter")
-    error, table = feature.annotation("error"), feature.annotation("virtualTable")
-    overload, default_arg = feature.annotation("overload"), feature.annotation("defaultArgument")
-    added = implicit or temporary or sequence or setter or table or default_arg
-    if ((syntax is None) == (added is None)
-            or sum(bool(each) for each in (implicit, temporary, sequence, setter, table, default_arg)) > 1
-            or (feature.body is None) != (shorthand is None or error is not None)):
-        raise LanguageError(f"{where} is a @shorthand with a body, or a @core, an @implicit, a @temporary, a "
-                            f"@sequence, a @setter, a @defaultArgument or a @virtualTable feature without one")
+    where, ann = f"{feature.where}: '{feature.name}'", feature.annotation
+    shorthand, implicit, setter, error = (ann(n) for n in ("shorthand", "implicit", "setter", "error"))
+    syntax, overload, gen = ann("core") or shorthand, ann("overload"), ann("generated")
+    generated = feature.generated = next(iter(gen.words())) if gen is not None else ""
+    added = bool(implicit) + bool(setter) + bool(generated)
+    if (syntax is None) == (added == 0) or added > 1 or (feature.body is None) != (shorthand is None or bool(error)):
+        raise LanguageError(f"{where} is a @shorthand with a body, or a @core, an @implicit, a @setter or a "
+                            f"@generated feature without one")
     feature.precedence = syntax.number("precedence") if syntax else None
     feature.right = syntax is not None and "right" in syntax.words()
     feature.language = language
@@ -110,18 +106,26 @@ def resolve(language, feature: Feature, split, a) -> None:
     if feature.annotation("native") and ("Function" not in declares or any(
             each.has("body") for each in feature.parameters)):
         raise LanguageError(f"{where}: a @native feature declares a function, and has no @body")
-    access = [name for name in ACCESS if feature.annotation(name) is not None]
-    if len(access) > 1 or (access and not declares and "code" not in [each.takes for each in feature.parameters]):
+    takes = [each.takes for each in feature.parameters]
+    access = [name for name in ACCESS if ann(name) is not None]
+    if len(access) > 1 or (access and not declares and "code" not in takes):
         raise LanguageError(f"{where}: a feature has one of @exported and @private, for what its code declares")
-    if feature.annotation("inline") is not None and "code" not in [each.takes for each in feature.parameters]:
+    if ann("inline") is not None and "code" not in takes:
         raise LanguageError(f"{where}: @inline goes on a feature that wraps a declaration")
-    kinds = [(each.takes, each.kind, each.of) for each in feature.parameters]
-    if temporary and (len(kinds) != 3 or kinds[0][::2] != ("Variable", kinds[1][1])
-                      or kinds[2][:2] != ("value", feature.result)):
-        raise LanguageError(f"{where}: a @temporary feature is `T name<T, V>(Variable<V> name, V value, T result)`")
-    if sequence and (feature.kind != VALUE or len(kinds) != 2 or kinds[0][0] != "value"
-                     or kinds[1][:2] != ("value", feature.result)):
-        raise LanguageError(f"{where}: a @sequence feature is `T name<A, T>(A first, T result)`")
+    if generated:
+        k, r = [(e.takes, e.kind, e.of) for e in feature.parameters], feature.result
+        ok, desc = {
+            "temporary": (len(k) == 3 and k[0][::2] == ("Variable", k[1][1]) and k[2][:2] == ("value", r),
+                          "`T name<T, V>(Variable<V> name, V value, T result)`"),
+            "sequence": (feature.kind == VALUE and len(k) == 2 and k[0][0] == "value" and k[1][:2] == ("value", r),
+                         "`T name<A, T>(A first, T result)`"),
+            "defaultArgument": (feature.kind == VALUE and takes == ["Function", "Number"] and k[0][2] == r,
+                                "`T name<T>(Function<T> owner, Number index)`"),
+            "virtualTable": (takes in ([TYPE, "Number"], ["Function"]),
+                             "`Kind name<T>(Type<T> type, Number first)` or `Kind name<R>(Function<R> function)`"),
+        }[generated]
+        if not ok:
+            raise LanguageError(f"{where}: a @generated({generated}) feature is {desc}")
     if error and not (shorthand or (implicit and "narrowed" in implicit.words())):
         raise LanguageError(f"{where}: @error goes on an @implicit(narrowed) feature, or on a @shorthand in place "
                             f"of its body")
@@ -140,19 +144,14 @@ def resolve(language, feature: Feature, split, a) -> None:
            for p in feature.parameters):
         raise LanguageError(f"{where}: @property on a parameter goes on a `Property`-declaring feature's "
                             f"`Variable` or `@virtual` `Number`")
-    takes = [p.takes for p in feature.parameters]
     if feature.annotation("namedArgument") is not None and (not feature.named_argument or takes != ["Name", "value"]):
         raise LanguageError(f"{where}: a @namedArgument feature is `Arguments name<T>(Name name, T value)`")
-    feature.default_argument = default_arg is not None
-    if feature.default_argument and (feature.kind != VALUE or takes != ["Function", "Number"]
-                                     or feature.parameters[0].of != feature.result):
-        raise LanguageError(f"{where}: a @defaultArgument feature is `T name<T>(Function<T> owner, Number index)`")
-    feature.default_value = feature.annotation("defaultValue") is not None
+    feature.default_argument, feature.default_value = generated == "defaultArgument", ann("defaultValue") is not None
     if feature.default_value and ("Variable" not in declares or "value" not in takes):
         raise LanguageError(f"{where}: @defaultValue goes on a feature that declares a `Variable` with a value")
     if any(p.has("defaultValue") for p in feature.parameters) and not feature.default_value:
         raise LanguageError(f"{where}: @defaultValue on a parameter goes on a @defaultValue feature")
-    feature.loops = any(parameter.has("loop") for parameter in feature.parameters)
+    feature.loops = any(p.has("loop") for p in feature.parameters)
     feature.setter_for = str(setter.values[0]) if setter else None
     if setter and feature.kind != VALUE:
         raise LanguageError(f"{where}: a @setter feature is an expression")
@@ -162,9 +161,9 @@ def resolve(language, feature: Feature, split, a) -> None:
                          or (p.has("extended") and not p.has("memberOf"))]
     feature.callee = next((i for i, p in enumerate(feature.parameters) if p.takes == "Function"
                            and i not in feature.unwritten and not (p.has("declares") or p.has("memberOf"))), None)
-    feature.cast, feature.table = bool(implicit and "subtype" in implicit.words()), table is not None
-    feature.inherits = any(parameter.has("extended") and not parameter.has("memberOf")
-                           for parameter in feature.parameters)
+    feature.cast, feature.table = bool(implicit and "subtype" in implicit.words()), generated == "virtualTable"
+    feature.exits = ann("ends") is not None or ann("leaves") is not None
+    feature.inherits = any(p.has("extended") and not p.has("memberOf") for p in feature.parameters)
     for index, parameter in enumerate(feature.parameters):
         if parameter.has("count"):
             target = str(parameter.annotation("count").values[0])
@@ -204,18 +203,18 @@ def resolve(language, feature: Feature, split, a) -> None:
     if feature.annotation("default") and (shorthand or not set(feature.order) <= feature.repeats):
         raise LanguageError(f"{where}: a @default feature is a @core feature that a program can write with "
                             f"nothing in it: each parameter in its pattern repeats")
-    if table and [each.takes for each in feature.parameters] not in ([TYPE, "Number"], ["Function"]):
-        raise LanguageError(f"{where}: a @virtualTable feature is `Kind name<T>(Type<T> type, Number first)` or "
-                            f"`Kind name<R>(Function<R> function)`")
     for name in ("ends", "narrows"):
         for value in (feature.annotation(name).values if feature.annotation(name) else []):
             if value not in names:
                 raise LanguageError(f"{where}: @{name} names its parameters, and '{value}' isn't one")
     expressions = [parameter.takes == "value" for parameter in feature.parameters]
-    for name in ("conjunction", "disjunction", "negation", "narrows"):
-        if feature.annotation(name) and not (all(expressions) and (name != "negation" or len(expressions) == 1)):
-            raise LanguageError(f"{where}: @{name} goes on a feature whose parameters are "
-                                f"{'one expression' if name == 'negation' else 'expressions'}")
+    if feature.annotation("narrows") and not all(expressions):
+        raise LanguageError(f"{where}: @narrows goes on a feature whose parameters are expressions")
+    if (logic := feature.annotation("logic")) is not None:
+        feature.logic = next(iter(logic.words()))
+        if not (all(expressions) and (feature.logic != "negation" or len(expressions) == 1)):
+            raise LanguageError(f"{where}: @logic({feature.logic}) goes on a feature whose parameters are "
+                                f"{'one expression' if feature.logic == 'negation' else 'expressions'}")
     # Qualify @prelude type names in the signature so they always refer to the prelude's own types.
     if feature.kind == VALUE:
         feature.result = language.qualify(feature.result)

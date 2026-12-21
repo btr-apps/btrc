@@ -170,8 +170,8 @@ Parameter defaultParameter<T>(Type<T> type, @declares Variable<T> name, @retains
 Arguments namedArgument<T>(Name name, T value);
 
 /// Fills an omitted parameter that has a default value.
-@defaultArgument
-T defaultArgument<T>(Function<T> owner, Number index);
+@generated(defaultArgument)
+T omittedArgument<T>(Function<T> owner, Number index);
 
 /// A constant of the module: a name for a value that is known when the program is built.
 ///
@@ -296,12 +296,12 @@ Member abstractMethod<O : object, R>(@self O self, Type<R> result, @declares Fun
 
 /// One of the types that a class is: itself, each class it extends, and each interface that any
 /// of those implements. `first` is where that type's methods start among the class's.
-@virtualTable
+@generated(virtualTable)
 Member inheritedType<T : object>(Type<T> type, Number first);
 
 /// One method that a call can reach through the object's class: the one that an object of the
 /// class runs.
-@virtualTable
+@generated(virtualTable)
 Member virtualFunction<R>(Function<R> function);
 
 /// A function of the class itself, called on the class's name. It has no `self`.
@@ -429,13 +429,13 @@ T unwrap<T>(Optional<T> value);
 /// A value that an expression reads more than once is kept in a variable for the length of its
 /// statement. No program writes this: lowering adds it where a shorthand's body needs it, as
 /// `find(name) || fallback` reads what `find` returns to test it and again for its value.
-@temporary
-T temporary<T, V>(Variable<V> name, @retains V value, @retains T result);
+@generated(temporary)
+T temporaryValue<T, V>(Variable<V> name, @retains V value, @retains T result);
 
 /// Evaluates `first` for what it does, and is then `result`. No program writes this: lowering uses
-/// it alongside `@temporary` for an expression shorthand whose body has several statements.
-@sequence
-T sequence<A, T>(A first, @retains T result);
+/// it alongside `@generated(temporary)` for an expression shorthand whose body has several statements.
+@generated(sequence)
+T sequenceValue<A, T>(A first, @retains T result);
 
 @core("true")
 bool true();
@@ -546,7 +546,7 @@ T negate<T : signed>(T a);
 @core("-a", precedence = 14)
 T negateFloat<T : floating>(T a);
 
-@core("!a", precedence = 14) @negation
+@core("!a", precedence = 14) @logic(negation)
 bool not(bool a);
 
 /// Every bit flipped.
@@ -629,11 +629,11 @@ bool differsFromPresent<T : IEquatable>(Optional<T> a, T b) {
 bool isPresent<T>(Optional<T> value);
 
 /// The right side runs only when the left one is true.
-@core("a && b", precedence = 5) @conjunction
+@core("a && b", precedence = 5) @logic(conjunction)
 bool and(bool a, @where(a) bool b);
 
 /// The right side runs only when the left one is false.
-@core("a || b", precedence = 4) @disjunction
+@core("a || b", precedence = 4) @logic(disjunction)
 bool or(bool a, @unless(a) bool b);
 
 /// One of two values: `then` when the condition is true, and `otherwise` when it isn't. Only that
