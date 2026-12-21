@@ -68,12 +68,16 @@ def parse_args(arguments: list[str]) -> tuple[dict, list[str], list[str], list[s
     return vals, pos, deps, batches, None
 
 
+def emit_diags(diags: list[str]) -> bool:
+    for d in diags:
+        print(d, file=sys.stderr)
+    return bool(diags)
+
+
 def cmd_check(pkg: str, vals: dict) -> int:
     res = build(pkg, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
                 vals["--target"], vals["--profile"], check_only=True)
-    for d in res.diagnostics:
-        print(d, file=sys.stderr)
-    return 1 if res.diagnostics else 0
+    return 1 if emit_diags(res.diagnostics) else 0
 
 
 def cmd_fmt(paths: list[str], vals: dict) -> int:
@@ -122,9 +126,7 @@ def cmd_test(pkg: str, vals: dict, raw_deps: list[str]) -> int:
             dep_map[k] = v
     res = build(root, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
                 vals["--target"], vals["--profile"])
-    if res.diagnostics:
-        for d in res.diagnostics:
-            print(d, file=sys.stderr)
+    if emit_diags(res.diagnostics):
         return 1
     if res.executable is not None:
         proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=60)
@@ -143,9 +145,7 @@ def cmd_bundle(pkg: str, vals: dict) -> int:
     profile = vals["--profile"] or "release"
     res = build(pkg, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
                 vals["--target"], profile)
-    for d in res.diagnostics:
-        print(d, file=sys.stderr)
-    if res.diagnostics:
+    if emit_diags(res.diagnostics):
         return 1
     out_dir.mkdir(parents=True, exist_ok=True)
     artifacts: list[dict] = []
@@ -168,9 +168,7 @@ def cmd_debug(pkg: str, vals: dict, batches: list[str]) -> int:
     root = Path(pkg).resolve()
     res = build(root, vals["--store"], vals["--jobs"], vals["--language"], vals["--keep-days"],
                 vals["--target"], "debug")
-    for d in res.diagnostics:
-        print(d, file=sys.stderr)
-    if res.diagnostics or res.executable is None:
+    if emit_diags(res.diagnostics) or res.executable is None:
         return 1
     script = root / "build" / "debug.lldb"
     esc_root = str(root).replace("\\", "\\\\").replace('"', '\\"')
@@ -232,9 +230,7 @@ def dispatch_cmd(cmd: str, rest: list[str], vals: dict, deps: list[str], batches
         if "--trace" in vals["_flags"]:
             for s in res.steps:
                 print(f"{'ran   ' if s.ran else 'cached'}  {s.stage:<8} {s.name}")
-        for d in res.diagnostics:
-            print(d, file=sys.stderr)
-        if res.diagnostics:
+        if emit_diags(res.diagnostics):
             return 1
         if cmd == "run":
             if res.executable is None:

@@ -53,16 +53,9 @@ def extract_samples(doc: str, origin_file: str, base_line: int, lang_name: str) 
             while i < len(lines) and not lines[i].strip().startswith("```"):
                 body.append(lines[i])
                 i += 1
-            mode, expect_code = "run", ""
-            if "ignore" in mods:
-                mode = "ignore"
-            elif "compile-only" in mods:
-                mode = "compile-only"
-            elif "error" in mods:
-                mode = "error"
-                idx = mods.index("error")
-                if idx + 1 < len(mods):
-                    expect_code = mods[idx + 1]
+            mode = ("ignore" if "ignore" in mods else "compile-only" if "compile-only" in mods
+                    else "error" if "error" in mods else "run")
+            expect_code = mods[mods.index("error") + 1] if mode == "error" and mods.index("error") + 1 < len(mods) else ""
             expected = [em.group(1).strip() for ln in body if (em := EXPECT_LINE.search(ln)) is not None]
             samples.append({
                 "file": origin_file, "line": start_line, "mode": mode, "expect_code": expect_code,
@@ -152,6 +145,7 @@ def source_docs(path: Path, loaded: loader.Language, lang_dir: str) -> dict:
     items: list[dict] = []
     samples = extract_samples(overview, str(path), 1, loaded.name)
     owner_name_tok: dict[str, int] = {}
+    seen_decls: set[tuple[int, str]] = set()
     for decl in parsed.get("declarations", []):
         iface = decl["declares"]
         if not iface.get("name"):
@@ -159,9 +153,13 @@ def source_docs(path: Path, loaded: loader.Language, lang_dir: str) -> dict:
         tok = decl["first"] + (decl["tokens"][iface["token"]] if decl["tokens"] else iface["token"])
         if iface.get("kind") == "TypeName":
             owner_name_tok[decl["label"]] = tok
-        # Skip compiler-synthesized default constructors (they sit on the class name token).
+        # Skip compiler-synthesized default constructors and duplicate property accessors at one token.
         if iface.get("constructor") and decl["first"] == owner_name_tok.get(loader.split(decl.get("owner") or "")[0]):
             continue
+        decl_key = (decl["first"], decl["label"])
+        if decl_key in seen_decls:
+            continue
+        seen_decls.add(decl_key)
         doc_ln = location(source, tokens.starts[min(decl["first"], len(tokens.starts) - 1)])[0] if tokens else 1
         ln = location(source, tokens.starts[min(tok, len(tokens.starts) - 1)])[0] if tokens else 1
         doc = extract_doc(source, doc_ln)
@@ -214,9 +212,7 @@ def write_docs(paths: list[str | Path], out_dir: str | Path, language: str | Pat
     dest.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
     index_lines = ["# Documentation", ""]
-    counts: dict[str, int] = {}
-    for entry in entries:
-        counts[entry["title"]] = counts.get(entry["title"], 0) + 1
+    counts = {e["title"]: sum(1 for x in entries if x["title"] == e["title"]) for e in entries}
     used_names: set[str] = set()
     for entry in entries:
         stem = entry["title"]

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -159,6 +160,7 @@ class LiveSession:
         """Polls for changes while the child process runs."""
         errs = self.start(capture=False)
         if errs:
+            print("\n".join(errs), file=sys.stderr)
             return 1
         cycles = 0
         try:

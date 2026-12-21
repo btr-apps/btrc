@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import jobs
 from .build import LANGUAGE
-from .lexer import END, NAME, NUMBER, SYMBOL, LexError, Tokens, lex, location
+from .lexer import END, NAME, NUMBER, STRING, SYMBOL, LexError, Tokens, lex, location
 from .loader import LITERAL, ONE, REPEAT, Language
 from .parser import LEAF, MANY, NODE, ParseError, Parser
 
@@ -90,9 +90,11 @@ def must_separate(tokens: Tokens, prev: int, cur: int, symbols: frozenset[str] |
     pt, ct = tokens.text(prev), tokens.text(cur)
     if (pt[-1].isalnum() or pt[-1] == "_") and (ct[0].isalnum() or ct[0] == "_"):
         return True
+    if tokens.kinds[prev] == NAME and tokens.kinds[cur] == STRING and f'{pt}"' in symbols:
+        return True
     if tokens.kinds[prev] == SYMBOL and tokens.kinds[cur] == SYMBOL:
         joined = pt + ct
-        if joined.startswith("//") or joined in symbols:
+        if joined.startswith("//") or any(joined[:k] in symbols for k in range(len(pt) + 1, len(joined) + 1)):
             return True
     return False
 
@@ -175,13 +177,14 @@ def format_source(source: str, loaded: Language) -> str:
         tag = node[0]
         if tag == LEAF:
             pos = base + node[1]
-            # Multi-segment Module path (e.g. `Hello.Geometry`): step across dotted identifier segments.
-            if tokens.kinds[pos] == NAME and "." in node[2] and tokens.text(pos) != node[2]:
-                parts = node[2].split(".")
-                end = pos + 2 * len(parts) - 1
-                for k in range(pos + 1, min(end, n)):
-                    set_space(k, False)
-                return min(end, bound_end), 0
+            # Multi-token leaf (e.g. dotted Module `Hello.Geometry` or `@overload` `operator []=`):
+            if tokens.kinds[pos] in (NAME, SYMBOL) and tokens.text(pos) != node[2]:
+                leaf_hits = list(pat_re.finditer(node[2]))
+                if len(leaf_hits) > 1:
+                    for j in range(1, len(leaf_hits)):
+                        if pos + j < n:
+                            set_space(pos + j, leaf_hits[j - 1].end() < leaf_hits[j].start())
+                    return min(pos + len(leaf_hits), bound_end), 0
             return pos + 1, 0
         if tag == MANY:
             cur, cur_t = bound_end, taken

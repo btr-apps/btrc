@@ -288,6 +288,15 @@ class IdeTests(unittest.TestCase):
         self.assertIsNotNone(df)
         self.assertEqual(df["line"], 3)
         self.assertEqual(df["symbol"], "x")
+        # Hover on first character of multi-char field `r.width` selects `width`, not `.`.
+        server.open("FieldHover.btrc", (
+            "public class Rect { public i64 width = 5; }\n"
+            "public i64 w(Rect r) { return r.width; }\n"
+        ))
+        fh = server.hover("FieldHover.btrc", 2, 33)
+        self.assertIsNotNone(fh)
+        self.assertEqual(fh["symbol"], "width")
+        self.assertEqual(fh["detail"], "i64 Rect.width")
 
 
 if __name__ == "__main__":

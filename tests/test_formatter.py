@@ -175,6 +175,36 @@ class FormatterTests(unittest.TestCase):
                       formatter.format_source((core / "Storage.btrc").read_text(), self.loaded))
         self.assertIn("SequentiallyConsistent = 4 }",
                       formatter.format_source((core / "Atomic.btrc").read_text(), self.loaded))
+        self.assertIn("operator []", formatter.format_source((core / "Map.btrc").read_text(), self.loaded))
+        self.assertIn("operator []=", formatter.format_source((core / "Map.btrc").read_text(), self.loaded))
+        self.assertIn("operator ==", formatter.format_source((core / "String.btrc").read_text(), self.loaded))
+        # Prefix-symbol separation prevents `- --x` merging into `---x` in a mini-language.
+        with tempfile.TemporaryDirectory(prefix="btrc-sym-fmt-") as d:
+            mini = Path(d)
+            (mini / "mini.btrd").write_text(
+                '@root(Decl)\nlanguage mini;\nnode Decl;\nnode Stmt;\n'
+                '@is(num) @range(-2147483648, 2147483647) type num;\n'
+                '@irreducible("def name(p) { body ... }")\n'
+                'Decl fn(@declares Function<num> name, @declares Variable<num> p, @body Stmt body);\n'
+                '@irreducible("give v;") @terminates\nStmt give(@result num v);\n'
+                '@irreducible("-x", precedence = 9)\nnum neg(num x);\n'
+                '@irreducible("--x", precedence = 9)\nnum dec(num x);\n'
+                '@irreducible("v")\nnum var(Variable<num> v);\n'
+            )
+            (mini / "c.btrd").write_text(
+                '@flags("-std=c11")\n@reserved("return")\n@separator("_")\n'
+                '@probe("int main(void){return 0;}")\n'
+                '@file("{definitions:\\n}", extension = "c")\n@header("#include <{name}>")\n'
+                '@escape("[ -~]", "\\\\{octal}")\ntarget c;\n'
+                '@emit("int") type num;\n@emit("int {name}(int {p}) {{\\n\\t{body:\\n}\\n}}") irreducible fn;\n'
+                '@emit("return {v};") irreducible give;\n@emit("(-({x}))") irreducible neg;\n'
+                '@emit("(({x})-1)") irreducible dec;\n@emit("{v}") irreducible var;\n'
+            )
+            ml = jobs.language({"language": str(mini), "identity": "mini-sym"})
+            msrc = "def f(x) { give - --x; }\n"
+            mout = formatter.format_source(msrc, ml)
+            self.assertIn("- --x", mout)
+            self.assertEqual(ast_of(mout, ml), ast_of(msrc, ml))
         # Constructor with `parent` (`super(...)`) + body statements formats cleanly.
         sup_src = "public class Base { public i64 a; public Base(i64 x) { self.a = x; } }\npublic class Der extends Base { public i64 b; public Der(i64 x) { super(x); self.b = x; } }\n"
         sup_fmt = formatter.format_source(sup_src, self.loaded)

@@ -124,7 +124,14 @@ class DocsTests(unittest.TestCase):
                 "/// ```btrc\n"
                 "/// @noThrow void main() { Console.print(i64(5)); }\n"
                 "/// ```\n"
-                "public class Box<T> { public T x; }\n\n"
+                "public class Box<T> {\n"
+                "\t/// Count property.\n"
+                "\t/// ```btrc\n"
+                "\t/// Console.print(i64(9)); // => 9\n"
+                "\t/// ```\n"
+                "\tpublic i64 count { get; set; } = 0;\n"
+                "\tpublic T x;\n"
+                "}\n\n"
                 "public i64 undoc(i64 n) { return n; }\n"
             )
             b_file.write_text("public i64 other() { return 2; }\n")
@@ -135,11 +142,12 @@ class DocsTests(unittest.TestCase):
             md_a = (out_dir / "subA_Item.md").read_text()
             self.assertIn("## `undoc`", md_a)
             self.assertEqual(md_a.count("Box doc."), 1)
+            self.assertEqual(md_a.count("Count property."), 1)
             results = docs.run_samples([a_file], root / "store",
                                        deps=[("Library.Core", ROOT / "tests" / "corpus" / "Core")])
-            self.assertEqual(len(results), 1)
-            self.assertTrue(results[0]["ok"], results[0]["message"])
-            self.assertEqual(results[0]["output"], ["5"])
+            self.assertEqual(len(results), 2)
+            self.assertTrue(all(r["ok"] for r in results), results)
+            self.assertEqual([r["output"] for r in results], [["5"], ["9"]])
 
 
 if __name__ == "__main__":

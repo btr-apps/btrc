@@ -71,7 +71,7 @@ class IdeWorkspace:
         self.package = os.path.realpath(package)
         self.store_path = os.path.realpath(store)
         self.overlays: dict[str, str] = {}
-        self.facts_cache: dict[str, dict] = {}
+        self.facts_cache: dict[tuple[str, ...], dict] = {}
         self.in_edit = False
         inputs = Inputs(self.package, os.path.realpath(language), target)
         self.prog = OverlayProgram(self.package, self.store_path, inputs, self.overlays)
@@ -266,7 +266,7 @@ class IdeWorkspace:
                 if (sp := tok_span(decl, tokens, tok)) is not None and sp[0] <= off <= sp[1]]
         if not hits:
             return None
-        hits.sort(key=lambda h: (h[1] - h[0], 0 if h[3] else 1))
+        hits.sort(key=lambda h: (0 if h[0] <= off < h[1] else 1, h[1] - h[0], 0 if h[3] else 1))
         s, e, ty, sym, detail = hits[0]
         sl, sc = location(source, s)
         el, ec = location(source, e)
@@ -286,7 +286,7 @@ class IdeWorkspace:
                 if (sp := tok_span(decl, tokens, tok)) is not None and sp[0] <= off <= sp[1]]
         if not hits:
             return None
-        hits.sort(key=lambda d: d[1] - d[0])
+        hits.sort(key=lambda d: (0 if d[0] <= off < d[1] else 1, d[1] - d[0]))
         target = hits[0][2]
         if target[0] == "local":
             dsp = tok_span(decl, tokens, target[1])
