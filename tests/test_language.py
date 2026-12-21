@@ -310,7 +310,7 @@ class Statements(Case):
                     "\t}", "\tif (i > 4) {", "\t\tbreak;", "\t}", "\tConsole.print(i);", "}", "Console.print(i * 100);")
         self.prints(["0", "10", "20"], "for (i32 i = 0; i < 3; i++) {", "\tfor (i32 j = 0; j < 3; j++) {",
                     "\t\tif (j == 1) {", "\t\t\tbreak;", "\t\t}", "\t\tConsole.print(i * 10 + j);", "\t}", "}")
-        self.reports("Program.btrc:4:2: error E0117: 'break' is only for the body of a loop", "break;")
+        self.reports("Program.btrc:4:2: error E0117: 'break' is only for a loop or a branch", "break;")
         self.reports("Program.btrc:5:3: error E0117: 'continue' is only for the body of a loop", "if (true) {",
                      "\tcontinue;", "}")
 
@@ -571,7 +571,7 @@ class Classes(Case):
          "Program.btrc:19:11: error E0103: 'Counter.add' takes 0 arguments, not 1"),
         ("Program.btrc", PRINT, "\tCounter.starting(true);", "Program.btrc:19:19: error E0103: expected i32, found bool"),
         ("Program.btrc", PRINT, "\tConsole.print(Counter.step);",
-         "Program.btrc:19:16: error E0101: 'Counter' is a type, not a variable"),
+         "Program.btrc:19:24: error E0101: 'step' is a field of an object, not of 'Counter' itself"),
         ("Program.btrc", PRINT, "\tcounter = 5;",
          "Program.btrc:19:10: error E0106: no '=' takes (Counter, a number)"),
         ("Program.btrc", PRINT, "\tConsole.print(counter == counter);",
@@ -759,7 +759,7 @@ class Errors(Case):
         for declared in ("package Hello<T>;\n", "package<T> Hello;\n"):
             workspace.write("package.btrd", declared)
             self.assertEqual(workspace.build().diagnostics,
-                             ["error E0004: package.btrd:1: only a type takes type parameters, after its name"])
+                             ["error E0004: package.btrd:1: only a type or helper takes type parameters, after its name"])
         (workspace.package / "package.btrd").unlink()
         self.assertEqual(workspace.build().diagnostics, ["package.btrd: error E0004: a package needs a package.btrd"])
 

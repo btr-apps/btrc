@@ -118,7 +118,7 @@ class Emit:
         # What a use of the feature needs in the sections of its file, like a helper function. A feature
         # that declares a function or a type puts its own forward declarations there instead, and one that a
         # virtual table is written from the lines for a function that the program doesn't use.
-        declares = any(each.has("declares") and each.takes in ("Function", "TypeName")
+        declares = any(each.has("declares") and each.takes in ("Function", "TypeName", "Field")
                        for each in feature.parameters)
         self.needs = [] if declares or feature.table else [
             (name, self.named[name]) for name in target.sections if name in self.named]
@@ -251,7 +251,7 @@ class Target:
             if slot.name not in [*named, HELPER] and not (
                     "<" in slot.name and self.language.typed(slot.name, feature.generics)):
                 raise LanguageError(f"{where}: '{feature.name}' has no parameter or type parameter '{slot.name}'")
-            if slot.named and slot.name == feature.variadic:
+            if slot.named and isinstance(feature, Type) and slot.name == feature.variadic:
                 if slot.named not in self.helpers or self.helpers[slot.named][-1].param is None:
                     raise LanguageError(f"{where}: there's no parameterized helper '{slot.named}' before "
                                         f"'{feature.name}'")

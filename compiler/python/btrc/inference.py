@@ -65,7 +65,8 @@ class Core:
     def described(self, spell) -> str:
         """Its type for an error message. While that isn't inferred: its category, or else what
         is known of the type."""
-        if self.type or ("<" in (self.pending or "") and self.category not in self.feature.language.wraps):
+        if self.type or ("<" in (self.pending or "") and not self.packs
+                         and self.category not in self.feature.language.wraps):
             return spell(self.type or self.pending)
         return a(self.category or "value")
 

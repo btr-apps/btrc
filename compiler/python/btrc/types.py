@@ -64,7 +64,7 @@ class Checker(Flow):
         if self.narrowed and any(feature.loops for feature in overloads):
             # A loop can run its code again: nothing that it assigns is narrowed in it.
             self.narrowed = self.unassigned(self.narrowed, node, expansion)
-        given, fallback_err = self.given(first, node[4], expansion, overloads)
+        given, fallback_err = self.given(first, node[4], expansion, self.language.grammar.type_first[node[1]])
         tried, called = [], []
         if first.named_argument:
             return Core(first, given, word)
@@ -129,12 +129,11 @@ class Checker(Flow):
             raise max(precise or real, key=lambda miss: miss.reached)
         raise CheckError(where, "E0106", f"no '{label}' takes ({described})")
 
-    def given(self, feature: Feature, children: list, expansion: Expansion, overloads: list[Feature] = ()) -> tuple:
+    def given(self, feature: Feature, children: list, expansion: Expansion, type_first: bool = False) -> tuple:
         """A node's children as every overload of its pattern gets them, in the pattern's order:
         expressions checked, names as Words, and code unchecked, since what code means depends on
         what is declared before it. An expression that follows code stays unchecked too."""
         found, after_code, fallback_err = [], False, None
-        type_first = any(f.order and f.parameters[f.order[0]].takes == "TypeName" for f in overloads)
         for pos, (index, child) in enumerate(zip(feature.order, children)):
             param = feature.parameters[index]
             takes = param.takes
@@ -151,7 +150,7 @@ class Checker(Flow):
                 made, after = self.guarded(facts, child, expansion)
                 found.append(made)
                 self.narrowed &= after
-            elif takes in ("value", "Arguments"):
+            elif takes in ("value", "Arguments") or (pos == 0 and type_first and takes == "TypeName"):
                 made, err = self.given_value(child, expansion, pos == 0 and type_first)
                 fallback_err = err or fallback_err
                 found.append(made)
@@ -297,8 +296,7 @@ class Checker(Flow):
                     if not isinstance(value, tuple):  # an expression that follows code: `late` checks it
                         if isinstance(value, Word):
                             raise CheckError(value, "E0101", f"'{value.text}' is a type, not a variable", False)
-                        if parameter.has("matches") and self.matched is not None and not any(
-                                p.has("matches") and p.takes == "code" for p in feature.parameters):
+                        if parameter.has("matches") and self.matched is not None and feature.scrutinee is None:
                             self.bind(core, parameter.kind, self.matched, core.word)
                         self.expressions(core, index, deferred)
             known, result = core.resolve(feature.result)
@@ -373,8 +371,7 @@ class Checker(Flow):
         saves_fn, saves_type = "Function" in feature.declares, "TypeName" in feature.declares
         saved_fn = (self.param_index, self.current_fn) if saves_fn else None
         saved_type = (self.underlying, self.variant_next) if saves_type else None
-        scrut = next((i for i, p in enumerate(feature.parameters) if p.has("matches") and p.takes == "value"
-                      and any(o.has("matches") and o.takes == "code" for o in feature.parameters)), None)
+        scrut = feature.scrutinee
         saved_match = (self.matched, self.breaks) if scrut is not None else None
         if scrut is not None:
             self.matched, self.breaks = core.values[scrut].type, self.breaks + 1

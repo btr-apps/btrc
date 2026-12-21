@@ -131,19 +131,24 @@ class Types(dict):
                 if isinstance(found, UserType):
                     self.add_protocols(found)
 
+    def lookup(self, name: str) -> Type | None:
+        found = self.get(name)
+        if found is None and "<" in name:
+            inst = self.instance(name)
+            return inst if isinstance(inst, Type) else None
+        return found
+
     def resolve_rc(self, name: str, visiting: set[str]) -> bool:
         """Whether `name` is reference counted, resolving field-driven value types transitively."""
-        if name in visiting:
+        if name in visiting or (found := self.lookup(name)) is None:
             return False
         visiting.add(name)
-        found = self.get(name)
-        if found is None:
-            return False
         if not isinstance(found, UserType) or found.shape["reference_counted"] is not None:
             return found.reference_counted
         skip = found.shape.get("variants") or ()
         nested = [ft for fname, (ft, *_) in found.fields.items() if fname not in skip]
-        nested += [found.of(p) for fns in found.functions.values() for fn in fns for p in fn["parameters"]]
+        nested += [found.of(p) for fns in found.functions.values() for fn in fns
+                   if "tag" in fn for p in fn["parameters"]]
         return any(self.resolve_rc(each, visiting) for each in nested)
 
     def __missing__(self, name: str | None) -> Type:
@@ -159,13 +164,14 @@ class Types(dict):
         generic, word = self.generic.get(head), head.rpartition(".")[2]
         if generic is None:
             return f"'{word}' isn't a generic type" if dict.__contains__(self, head) else f"unknown type '{word}'"
-        fixed = len(generic.generics) - (1 if generic.variadic is not None else 0)
+        fixed = max(len(generic.generics) - (1 if generic.variadic is not None else 0), generic.min_args)
         if len(arguments) < fixed or (generic.variadic is None and len(arguments) != fixed):
             need = f"at least {fixed}" if generic.variadic is not None else str(fixed)
             return f"'{word}' takes {need} type argument{'s' * (fixed != 1)}, not {len(arguments)}"
+        split_at = len(generic.generics) - (1 if generic.variadic is not None else 0)
         params = list(generic.generics.items())
         for index, each in enumerate(arguments):
-            parameter, category = params[min(index, fixed)]
+            parameter, category = params[min(index, split_at)]
             argument, spelled, inner = self.get(each), self.language.spell(name), self.language.spell(each)
             if argument is None:
                 return self.instance(each)
@@ -173,9 +179,9 @@ class Types(dict):
                 return f"'{spelled}' is no type: {inner} has no values"
             if category is not None and category not in argument.categories:
                 return f"'{spelled}' is no type: it takes {a(category)}, not {inner}"
-        given = dict(zip(generic.generics, arguments[:fixed]))
+        given = dict(zip(generic.generics, arguments[:split_at]))
         if generic.variadic is not None:
-            given[generic.variadic] = tuple(arguments[fixed:])
+            given[generic.variadic] = tuple(arguments[split_at:])
         if generic.shape is not None:  # an instance of a generic class of the program
             made = self[name] = UserType(name, generic.shape, given, self.language.flat)
             made.described = self.language.spell(name)

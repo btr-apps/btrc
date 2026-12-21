@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from .lexer import number
+from .lexer import number, unescape
 from .loader import ACCESS, TYPE, TYPE_NAME, Language, split
 from .parser import LEAF, MANY, MEMBER, NODE, PARAMETER
 
@@ -251,10 +251,15 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                 val_node = next((c for p, c in parameters if p.takes == "value" and c[0] == NODE), None)
                 if val_node is not None and len(val_node[4]) == 1 and val_node[4][0][0] == LEAF:
                     vfeat = language.grammar.patterns[val_node[1]][0]
-                    if vfeat.parameters and vfeat.parameters[0].kind == "Number":
+                    vp = vfeat.parameters[0] if vfeat.parameters else None
+                    if vp is not None and vp.kind == "Number":
                         parsed = number(val_node[4][0][2])
                         if isinstance(parsed, int):
-                            found["const_value"] = -parsed if vfeat.parameters[0].has("negative") else parsed
+                            found["const_value"] = -parsed if vp.has("negative") else parsed
+                    elif vp is not None and vp.kind == "Character":
+                        found["const_value"] = ord(unescape(val_node[4][0][2]))
+                    elif vp is not None and vp.kind == "Variable":
+                        found["const_alias"] = val_node[4][0][2]
         elif parameter.has("declares") and parameter.kind == "Field":
             uninitialized = not any(each.takes == "value" and nodes(each_child) for each, each_child in parameters)
             found["fields"].append([child[2], types.get(parameter.of, parameter.of), access, uninitialized, child[1]])
@@ -280,8 +285,11 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     if said and feature.kind == language.top and found["name"] is None:
         found["errors"].append([node[2], f"'{feature.label}' is for a declaration with a name, which other code "
                                          f"can use"])
-    if feature.annotation("abstract") is not None and found.get("kind") != "TypeName":
-        found["errors"].append([node[2], f"'{feature.label}' is for the declaration of a type"])
+    if feature.annotation("abstract") is not None and "TypeName" not in feature.declares and (
+            found.get("kind") != "TypeName" or not found.get("constructed")):
+        found["errors"].append([node[2], f"'{feature.label}' is for the declaration of a type"
+                                         if found.get("kind") != "TypeName"
+                                         else f"'{feature.label}' can't go on '{found['name']}'"])
     if is_inline and (not found.get("body") or found.get("constructor") or found["name"] is None
                       or found.get("kind") == "TypeName"):
         found["errors"].append([node[2], f"'{feature.label}' is for a function or property with a body"])
@@ -303,7 +311,7 @@ def variant_interface(language: Language, parameters: list[tuple], found: dict) 
         if parameter.has("declares") and parameter.kind == "Field":
             lit = next(((c[2], p.has("negative")) for p, c in parameters if p.kind == "Number"), (None, False))
             found["fields"].append([child[2], owner, access, False, child[1]])
-            found["variants"].append([child[2], child[1], lit[0], lit[1]])
+            found["variants"].append([child[2], child[1], lit[0], lit[1], None])
         elif parameter.has("declares") and parameter.kind == "Function":
             sub = {"name": child[2], "label": "", "entry": False, "parameters": [], "labels": [], "defaults": [],
                    "fields": [], "object": False, "access": access, "generics": [], "errors": [],
@@ -316,49 +324,8 @@ def variant_interface(language: Language, parameters: list[tuple], found: dict) 
             found["errors"].extend(sub["errors"])
             if not sub["parameters"]:
                 found["errors"].append([child[1], f"'{child[2]}' needs at least one parameter"])
-            found["variant_functions"].append([child[2], sub["parameters"], sub["labels"], sub["defaults"], child[1]])
-            found["variants"].append([child[2], child[1], None, False])
-
-
-def finish_variants(language: Language, found: dict, counts: dict, again) -> None:
-    """Computes variant values or 1-based tags, spare value, and duplicate checks on a type interface."""
-    raw_variants, raw_fns = found.pop("variants"), found.pop("variant_functions")
-    spare_cat = found.pop("spare_category", None)
-    if not raw_variants:
-        return
-    owner, underlying = found["name"], found.get("underlying")
-    backing = language.types.get(underlying) if underlying else None
-    is_int = backing is not None and backing.lowest is not None and backing.mantissa is None
-    variants, next_val = {}, 0 if underlying else 1
-    for name, _, lit, neg in raw_variants:
-        if underlying is not None:
-            parsed = number(lit) if lit is not None else None
-            val = (-parsed if neg else parsed) if isinstance(parsed, int) else next_val
-            next_val = val + 1
-        else:
-            val, next_val = next_val, next_val + 1
-        variants.setdefault(name, val)
-    found["variants"] = variants
-    if is_int:
-        used, spare = set(variants.values()), None
-        if len(used) < backing.highest - backing.lowest + 1:
-            ranges = (range(backing.highest, max(-1, backing.lowest - 1), -1),
-                      range(min(-1, backing.highest), backing.lowest - 1, -1))
-            spare = next((v for r in ranges for v in r if v not in used), None)
-        found["spare"] = spare
-        if spare is not None and spare_cat is not None and spare_cat not in found["categories"]:
-            found["categories"].append(spare_cat)
-    kept_fns = []
-    for name, params, labels, defaults, token in raw_fns:
-        member = f"{owner}.{name}"
-        counts[member] = counts.get(member, 0) + 1
-        if counts[member] == 1:
-            kept_fns.append({"name": name, "parameters": params, "labels": labels, "defaults": defaults,
-                             "tag": variants[name]})
-        else:
-            again(name, owner, token)
-    if kept_fns:
-        found["variant_functions"] = kept_fns
+            found["variants"].append([child[2], child[1], None, False,
+                                      (sub["parameters"], sub["labels"], sub["defaults"])])
 
 
 def mentioned(language: Language) -> list[list[tuple]]:
@@ -460,6 +427,8 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
         found.setdefault("Member", set()).update(language.pattern_members[node[1]])
     if node[1] in language.pattern_named:
         found.setdefault("Arguments", set()).add("1")
+    if language.grammar.patterns[node[1]][0].scrutinee is not None:
+        found.setdefault("Exhaustive", set()).add("1")
     for position, kind, outer in language.mentioned[node[1]]:
         prefix = "" if outer < 0 else f"{node[4][outer][2]}."
         for each in nodes(node[4][position]):

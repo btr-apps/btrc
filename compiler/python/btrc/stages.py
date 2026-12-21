@@ -123,9 +123,9 @@ class Stages(Run):
     def rules(self) -> dict:
         return {**super().rules(), "parse": self.parse, "package": self.package_rule,
                 "declarations": self.declarations, "declaration": self.declaration, "signatures": self.signatures,
-                "names": self.names, "types": self.types, "variables": self.variables, "shape": self.shape,
-                "private members": self.private_members, "has private": self.has_private, "check": self.check,
-                "forward": self.forward, "diagnostics": self.diagnostics}
+                "names": self.names, "types": self.types, "variables": self.variables, "const value": self.const_value,
+                "shape": self.shape, "private members": self.private_members, "has private": self.has_private,
+                "check": self.check, "forward": self.forward, "diagnostics": self.diagnostics}
 
     # Files
 
@@ -220,10 +220,7 @@ class Stages(Run):
             if each["n"] and not (distinct_op or distinct_acc):
                 continue
             if interface["kind"] == "Variable":
-                entry = {"access": each["access"], "type": interface["result"]}
-                if "const_value" in interface:
-                    entry["const_value"] = interface["const_value"]
-                variables[interface["name"]] = entry
+                variables[interface["name"]] = {"access": each["access"], "type": interface["result"]}
                 continue
             if interface["kind"] == "TypeName":
                 owner_name = interface["name"]
@@ -292,11 +289,25 @@ class Stages(Run):
         for other, signatures, visible in zip(files, [*answers[:len(files) - 1], own], answers[len(files) - 1:]):
             for word, variable in signatures["variables"].items():
                 if usable(table, path, other, variable):
-                    item = {"module": table["modules"][other], "type": full(visible, variable["type"])}
-                    if "const_value" in variable:
-                        item["const_value"] = variable["const_value"]
-                    found[word] = item
+                    found[word] = {"module": table["modules"][other], "type": full(visible, variable["type"])}
         return found
+
+    def const_value(self, path: str, word: str, seen: tuple = ()):
+        """Compile-time integer value of a module constant, queried only by declarations with @exhaustive."""
+        [decl] = yield [("declaration", path, word, 0)]
+        if decl is None:
+            return None
+        iface = decl["declares"]
+        if "const_value" in iface:
+            return iface["const_value"]
+        if "const_alias" in iface and (path, word) not in seen:
+            alias = iface["const_alias"]
+            vars_map, table = yield [("variables", path), ("table",)]
+            if alias in vars_map:
+                other = table["names"][vars_map[alias]["module"]]
+                [val] = yield [("const value", other, alias, (*seen, (path, word)))]
+                return val
+        return None
 
     def private_members(self, path: str, word: str):
         """Names of private fields and methods declared on one type, for E0115/E0127 diagnostics."""
@@ -357,6 +368,10 @@ class Stages(Run):
         visible, table = answers[:2]
         functions = {mention: found for mention, found in zip(mentions["Function"], answers[3:]) if found}
         variables = {word: answers[2][word] for word in mentions["TypeName"] if word in answers[2]}
+        if "Exhaustive" in mentions and variables:
+            cvals = yield [("const value", table["names"][info["module"]], word) for word, info in variables.items()]
+            variables = {word: ({**info, "const_value": val} if val is not None else info)
+                         for (word, info), val in zip(variables.items(), cvals)}
         mentioned = {*mentions["TypeName"], split(declaration["owner"] or "")[0],
                      interface["name"] if interface.get("kind") == "TypeName" else None}
         type_names = {word: full(visible, word) for word in sorted(filter(None, mentioned)) if word in visible}

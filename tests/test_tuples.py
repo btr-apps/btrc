@@ -214,6 +214,52 @@ class Tuples(Case):
             before=before,
             corpus="Gallery",
         )
+        # Tuple requires at least 2 type arguments (rejects Tuple<> and Tuple<i64> without crashing or empty struct).
+        self.reports(
+            "Program.btrc:6:2: error E0102: 'Tuple' takes at least 2 type arguments, not 0",
+            "Tuple<> bad = (1, 2);",
+            before=before,
+            corpus="Gallery",
+        )
+        self.reports(
+            "Program.btrc:6:2: error E0102: 'Tuple' takes at least 2 type arguments, not 1",
+            "Tuple<i64> bad = i64(1);",
+            before=before,
+            corpus="Gallery",
+        )
+        # Deferred variadic tuple mismatch reports "a tuple", not internal pack variable names.
+        self.reports(
+            "Program.btrc:6:10: error E0103: expected i64, found a tuple",
+            "i64 x = (i64(1), 2, 3);",
+            before=before,
+            corpus="Gallery",
+        )
+
+    def test_module_const_tuple_and_optional_tuple_fallback(self):
+        before = TRACKED + (
+            "const (i64, i64) ORIGIN = (3, 4);\n\n"
+            "(i64, Tracked)? maybePair(bool ok) {\n"
+            "\treturn ok ? (i64(7), Tracked(7)) : null;\n"
+            "}\n\n"
+        )
+        self.prints(
+            ["3", "4", "7", "7", "9", "9", "5", "-10", "-9", "-7", "-5"],
+            "var (ox, oy) = ORIGIN;",
+            "Console.print(ox);",
+            "Console.print(oy);",
+            "var a = maybePair(true) || (i64(8), Tracked(8));",
+            "var (an, at) = a;",
+            "Console.print(an);",
+            "Console.print(at.id);",
+            "a = (i64(0), Tracked(5));",
+            "var b = maybePair(false) || (i64(9), Tracked(9));",
+            "var (bn, bt) = b;",
+            "Console.print(bn);",
+            "Console.print(bt.id);",
+            "bt = Tracked(10);",
+            "Console.print(i64(5));",
+            before=before,
+        )
 
 
 if __name__ == "__main__":

@@ -32,6 +32,7 @@ class Type:
     functions: dict = {}
     generics: dict = {}
     variadic: str | None = None  # the trailing variadic type parameter, if any (`<T...>`)
+    min_args = 0  # minimum type argument count required by a variadic type's spelling feature
     parameters: tuple = ()
     table = False  # a generic type has templates as a feature has, and is no feature of a virtual table
     instance_of: str | None = None
@@ -141,6 +142,8 @@ class Language:
         if feature is None or not arguments:
             return (head if full else head.rpartition(".")[2]).lstrip("$")
         (generic, names), made = split(feature.of), ""
+        if len(arguments) < len(names) - (1 if feature.variadic else 0):
+            return f"{head}<{', '.join(self.spell(a, full) for a in arguments)}>"
         of = {generic: [head], **dict(zip(names, ([each] for each in arguments)))}
         of[names[-1]] = arguments[len(names) - 1:]  # the last one writes the rest of them
         for part in feature.parts:
@@ -218,7 +221,8 @@ class Language:
         made.counted = tuple(str(v) for each in counted for v in each.values)
         made.valueless = str(void[0].values[0]) if void and void[0].values else None
         made.void = bool(void) and made.valueless is None
-        if counted and (not made.counted or any(v not in made.generics for v in made.counted)):
+        if counted and (not made.counted or any(not isinstance(v, Bare) or str(v) not in made.generics
+                                                for each in counted for v in each.values)):
             raise LanguageError(f"{where}: @referenceCounted on a type names one of its type parameters")
         if void and (made.valueless in made.generics) != (bool(made.generics) or made.valueless is not None):
             raise LanguageError(f"{where}: @{void[0].name} on a type names one of its type parameters")
@@ -263,8 +267,14 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
                     feature.generics.get(parameter.of), *feature.categories)]
     op_cats = {str(f.annotation("overload").named["category"]) for f in language.features
                if f.annotation("overload") and "category" in f.annotation("overload").named}
-    var_cats = {str(p.annotation("variant").named["category"]) for f in language.features for p in f.parameters
-                if p.has("variant") and "category" in p.annotation("variant").named}
+    var_cats = set()
+    for f in language.features:
+        for p in f.parameters:
+            if p.has("variant") and "category" in p.annotation("variant").named:
+                cat = p.annotation("variant").named["category"]
+                if not isinstance(cat, Bare):
+                    raise LanguageError(f"{f.where}: '{f.name}': @variant `category` is a category name")
+                var_cats.add(str(cat))
     language.categories |= {category for _, category in declared} | op_cats | var_cats
     language.counted = ({c for f, c in declared if f.annotation("referenceCounted")} | op_cats
                         | {c for t in language.generic.values() if t.counted for c in t.categories})
@@ -319,7 +329,8 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     if len(temporary) > 1 or (temporary and not reads):
         raise LanguageError(f"{temporary[-1].where}: '{temporary[-1].name}': a language has one @generated(temporary) "
                             f"feature, and an @assignable feature that reads a variable")
-    language.temporary, language.reads = (temporary[0], reads[0]) if temporary else (None, None)
+    language.temporary = temporary[0] if temporary else None
+    language.reads = reads[0] if reads else None
     language.sequence = only_one([f for f in language.features if f.generated == "sequence"], "@generated(sequence)")
     language.named_argument = only_one([f for f in language.features if f.named_argument], "@namedArgument")
     def_args = [f for f in language.features if f.default_argument]

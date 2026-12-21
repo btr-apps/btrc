@@ -123,34 +123,37 @@ def constant(core: Core, code: str = "E0118", message: str = "") -> None:
     """The value of a module's variable is worked out wherever the variable is read, so it calls
     nothing and reads only other such variables."""
     msg = message or "the value of a module's constant is made of numbers, operators and other constants"
+    has_type = any(p.takes == "TypeName" for p in core.feature.parameters)
     for parameter, value in zip(core.feature.parameters, core.values):
-        if parameter.takes in ("Function", "Field") or (isinstance(value, Local) and value.module is None):
+        is_field = parameter.takes == "Field" and not has_type
+        if parameter.takes == "Function" or is_field or (isinstance(value, Local) and value.module is None):
             raise CheckError(core.word, code, msg)
         for each in value if isinstance(value, list) else [value]:
             if isinstance(each, Core):
                 constant(each, code, msg)
 
 
-def const_key(core: Core) -> tuple[object, str]:
-    """A compile-time identity and display text for a constant integer branch value."""
+def const_int(checker: Checker, core: Core) -> int | None:
+    """Compile-time integer value of a branch constant (literal, character, lossless widening,
+    same-type coercion, or literal module constant), or None if not statically foldable."""
     while (core.feature.annotation("implicit") is not None and len(core.values) == 1
            and isinstance(core.values[0], Core)):
+        if "lossless" not in core.feature.annotation("implicit").words():
+            return None
         core = core.values[0]
-    if len(core.feature.parameters) == 1 and core.feature.parameters[0].takes == "Number":
-        val = int(core.values[0].text)
-        val = -val if core.feature.parameters[0].has("negative") else val
-        return val, str(val)
+    if ([p.takes for p in core.feature.parameters] == ["TypeName", "value"]
+            and isinstance(core.values[1], Core) and core.values[1].type == core.type):
+        return const_int(checker, core.values[1])
+    if len(core.feature.parameters) == 1:
+        p, v = core.feature.parameters[0], core.values[0]
+        if p.takes == "Number" and core.type and checker.types[core.type].mantissa is None:
+            val = int(v.text)
+            return -val if p.has("negative") else val
+        if p.takes == "Character":
+            return int(v.text)
     if len(core.values) == 1 and isinstance(core.values[0], Local) and core.values[0].module is not None:
-        local = core.values[0]
-        if local.const_value is not None:
-            return local.const_value, str(local.const_value)
-        return ("constant", local.module, local.text), local.text
-    return ("expr", core.feature.name, tuple(const_key(v)[0] if isinstance(v, Core) else getattr_text(v)
-                                             for v in core.values)), core.word.text
-
-
-def getattr_text(value) -> str:
-    return value.text if isinstance(value, (Word, Local)) else str(value)
+        return core.values[0].const_value
+    return None
 
 
 def check_exhaustive(checker: Checker, body) -> None:
@@ -159,11 +162,11 @@ def check_exhaustive(checker: Checker, body) -> None:
         exh = node.feature.annotation("exhaustive")
         if exh is None or "wildcard" in exh.words():
             continue
-        scrut = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("matches") and p.takes == "value")
+        scrut = node.values[node.feature.scrutinee]
         arms = next(v for p, v in zip(node.feature.parameters, node.values) if p.has("matches") and p.takes == "code")
         scrut_type = checker.types[scrut.type]
         variants = (scrut_type.shape or {}).get("variants")
-        seen_vars, seen_vals, wildcard = set(), {}, None
+        seen_vars, seen_vals, wildcard = set(), set(), None
         for arm in arms:
             arm_exh = arm.feature.annotation("exhaustive")
             if arm_exh is not None and "wildcard" in arm_exh.words():
@@ -172,17 +175,21 @@ def check_exhaustive(checker: Checker, body) -> None:
                 wildcard = arm
             elif variants is not None:
                 vparam = next((v for p, v in zip(arm.feature.parameters, arm.values) if p.has("memberOf")), None)
+                if vparam is None:
+                    raise CheckError(arm.word, "E0135", f"expected a variant of '{scrut_type.word}'")
                 vname = vparam["name"].rpartition(".")[2] if isinstance(vparam, dict) else vparam.text
                 if vname in seen_vars:
                     raise CheckError(arm.word, "E0135", f"duplicate '{scrut_type.word}.{vname}'")
                 seen_vars.add(vname)
             else:
-                val = next(v for p, v in zip(arm.feature.parameters, arm.values) if p.has("matches"))
-                constant(val, "E0135", "branch value must be a constant")
-                ckey, label = const_key(val)
-                if ckey in seen_vals:
-                    raise CheckError(arm.word, "E0135", f"duplicate value {label}")
-                seen_vals[ckey] = label
+                val = next((v for p, v in zip(arm.feature.parameters, arm.values) if p.has("matches")), None)
+                cval = const_int(checker, val) if isinstance(val, Core) else None
+                if cval is None:
+                    where = val.word if isinstance(val, Core) else arm.word
+                    raise CheckError(where, "E0135", "branch value must be an integer constant")
+                if cval in seen_vals:
+                    raise CheckError(arm.word, "E0135", f"duplicate value {cval}")
+                seen_vals.add(cval)
         if variants is not None:
             missing = [name for name in variants if name not in seen_vars]
             if missing and wildcard is None:
@@ -192,8 +199,8 @@ def check_exhaustive(checker: Checker, body) -> None:
                 raise CheckError(wildcard.word, "E0135",
                                  f"default branch is unreachable: all of '{scrut_type.word}' are handled")
         else:
-            total = scrut_type.highest - scrut_type.lowest + 1
-            all_covered = len(seen_vals) == total and all(isinstance(k, int) for k in seen_vals)
+            finite = not scrut_type.abstract and scrut_type.lowest is not None and scrut_type.highest is not None
+            all_covered = finite and len(seen_vals) == scrut_type.highest - scrut_type.lowest + 1
             if not all_covered and wildcard is None:
                 raise CheckError(node.word, "E0135", f"'{node.feature.label}' on {scrut_type.word} needs a default")
             if all_covered and wildcard is not None:
@@ -347,7 +354,7 @@ def inherits(checker: Checker, core: Core) -> None:
         def contains(target_name: str) -> bool:
             if target_name == type.name:
                 return True
-            if target_name in seen_val or (t := types.get(target_name)) is None or t.heap or t.native:
+            if target_name in seen_val or (t := types.lookup(target_name)) is None or t.heap or t.native:
                 return False
             seen_val.add(target_name)
             if t.instance_of is not None:
@@ -357,12 +364,12 @@ def inherits(checker: Checker, core: Core) -> None:
                 return False
             skip = t.shape.get("variants") or ()
             parts = [ft for fname, (ft, *_) in t.fields.items() if fname not in skip]
-            parts += [t.of(p) for fns in t.functions.values() for fn in fns for p in fn["parameters"]]
+            parts += [t.of(p) for fns in t.functions.values() for fn in fns if "tag" in fn for p in fn["parameters"]]
             return any(contains(e) for e in parts)
 
         own_skip = type.shape.get("variants") or ()
         parts = [ft for fname, (ft, *_) in type.fields.items() if fname not in own_skip]
-        parts += [type.of(p) for fns in type.functions.values() for fn in fns for p in fn["parameters"]]
+        parts += [type.of(p) for fns in type.functions.values() for fn in fns if "tag" in fn for p in fn["parameters"]]
         if any(contains(e) for e in parts):
             raise CheckError(name, "E0134", f"'{type.word}' contains itself by value")
     seen_vals: dict[int, str] = {}

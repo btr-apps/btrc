@@ -362,9 +362,27 @@ class LanguageFilesMore(Case):
                  "parameter",
                  '\n@core("badx x") @exhaustive\nStatement badExh(i64 x);\n'),
                 ("btrc.btrd:749: 'badUnreach': a @generated(unreachable) feature is `Kind name()`",
-                 '\n@generated(unreachable)\nStatement badUnreach(i64 x);\n')):
+                 '\n@generated(unreachable)\nStatement badUnreach(i64 x);\n'),
+                ("btrc.btrd:749: 'badLeave': @leaves takes a word",
+                 '\n@core("badl;") @leaves("loop")\nStatement badLeave();\n'),
+                ("btrc.btrd:749: 'badVarFeat': @variant on a feature takes no named values",
+                 '\n@core("badvf") @variant(category = spare)\nEnumVariant badVarFeat();\n'),
+                ("btrc.btrd:749: 'badMatch': @matches value and code parameters require @exhaustive",
+                 '\n@core("badm x { arms ... }")\nStatement badMatch<T>(@matches T x, @matches Case arms);\n'),
+                ("btrc.btrd:749: 'badVarBind': variadic parameter 'b' must repeat in the pattern",
+                 '\n@core("badvb b")\nStatement badVarBind<R...>(@binds(R) Binding b);\n'),
+                ("btrc.btrd:749: 'badVarNum': @variant on a `Number` parameter needs a type, @variant, or @memberOf",
+                 '\n@core("badvn;")\nStatement badVarNum(@variant Number n);\n'),
+                ("btrc.btrd:749: 'badEndBoth': @ends(all = ...) names a repeating code parameter",
+                 '\n@core("badeb { a ... } { b ... }") @ends(a, all = b)\nStatement badEndBoth(Statement a, Statement b);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
+        c_line = len((ROOT / "language" / "c.btrd").read_text().splitlines()) + 2
+        for expected, target_added in (
+                ("helper 'badH' takes at most one type parameter", '\n@emit("")\nhelper badH<A, B>;\n'),
+                ("only a type or helper takes type parameters, after its name", '\n@emit("")\nhelper badV<T...>;\n')):
+            with self.subTest(expected):
+                self.refused(f"c.btrd:{c_line}: {expected}", "", target=target_added)
 
 
 if __name__ == "__main__":

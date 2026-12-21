@@ -167,9 +167,9 @@ class LanguageFiles(Case):
         void = "@void on a type names one of its type parameters"
         for expected, language in (
                 (void, "\n@void(U)\ntype One<T>;\n"), (void, "\n@void\ntype One<T>;\n"), (void, "\n@void(T)\ntype Plain;\n"),
-                ("only a type takes type parameters, after its name", "\nkind Thing<T>;\n"),
-                ("only a type takes type parameters, after its name", "\nkind<T> Thing;\n"),
-                ("only a type takes type parameters, after its name", "\ntype<T> Thing;\n"),
+                ("only a type or helper takes type parameters, after its name", "\nkind Thing<T>;\n"),
+                ("only a type or helper takes type parameters, after its name", "\nkind<T> Thing;\n"),
+                ("only a type or helper takes type parameters, after its name", "\ntype<T> Thing;\n"),
                 ("@flattens goes on a generic type with one type parameter", "\n@flattens\ntype Two<A, B>;\n"),
                 ("@referenceCounted on a type names one of its type parameters", "\n@referenceCounted(U)\ntype One<T>;\n"),
                 ("@referenceCounted on a type names one of its type parameters", "\n@referenceCounted\ntype Plain;\n"),
@@ -532,7 +532,7 @@ class LanguageFiles(Case):
 
     def test_what_the_compiler_doesnt_declare_is_refused(self):
         self.refused(f"btrc.btrd:{ADDED}: there's no annotation @fast", '\n@fast @core("hurry;")\nStatement hurry();\n')
-        self.refused(f"btrc.btrd:{ADDED + 1}: @scope goes on `code`, not on `value`",
+        self.refused(f"btrc.btrd:{ADDED + 1}: @scope goes on `code` or `feature`, not on `value`",
                      '\n@core("keep value;")\nStatement keep(@scope bool value);\n')
         self.refused(f"btrc.btrd:{ADDED}: @entry takes 0 values, and this has 1",
                      '\n@core("keep value;") @entry(1)\nStatement keep(bool value);\n')

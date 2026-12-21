@@ -380,6 +380,53 @@ class Parallel(unittest.TestCase):
         for path in sorted((serial.package / "build" / "c").iterdir()):
             self.assertEqual(path.read_bytes(), (parallel.package / "build" / "c" / path.name).read_bytes())
 
+    def test_step8_incremental_invalidation_and_parallel_determinism(self):
+        # Editing a plain enum (adding variant / losing spare), data enum payload, or const used in switch
+        # invalidates callers cleanly, and jobs=1 vs jobs=4 emit byte-identical C for cross-module layouts.
+        def setup(ws: Workspace) -> None:
+            ws.write("Defs.btrc", (
+                "public const i64 CODE = 10;\n"
+                "public enum Mode { Fast, Full }\n"
+                "public enum Msg { Text(i64 tag), Done }\n"
+                "public (Mode, Msg) packet() {\n\treturn (Mode.Fast, Msg.Text(CODE));\n}\n"
+            ))
+            ws.main(
+                "var (m, msg) = packet();",
+                "Mode? opt = m;",
+                "switch (m) {",
+                "\tcase Mode.Fast: Console.print(i64(1));",
+                "\tcase Mode.Full: Console.print(i64(2));",
+                "}",
+                "switch (msg) {",
+                "\tcase Msg.Text(t):",
+                "\t\tswitch (t) {",
+                "\t\t\tcase CODE: Console.print(i64(10));",
+                "\t\t\tcase 20: Console.print(i64(20));",
+                "\t\t\tdefault: Console.print(i64(0));",
+                "\t\t}",
+                "\tcase Msg.Done: Console.print(i64(3));",
+                "}",
+                "Console.print(opt != null);",
+                before="import Hello.Defs;\n\n",
+            )
+
+        serial, parallel = Workspace(self), Workspace(self)
+        setup(serial)
+        setup(parallel)
+        r1, r4 = serial.build(jobs=1), parallel.build(jobs=4)
+        self.assertEqual((r1.diagnostics, r4.diagnostics), ([], []))
+        self.assertEqual(serial.output(r1), ["1", "10", "true"])
+        for path in sorted((serial.package / "build" / "c").iterdir()):
+            self.assertEqual(path.read_bytes(), (parallel.package / "build" / "c" / path.name).read_bytes())
+        # Adding a variant to Mode invalidates switch in Program (E0135).
+        serial.edit("Defs.btrc", "public enum Mode { Fast, Full }", "public enum Mode { Fast, Full, Ultra }")
+        self.assertEqual(serial.build().diagnostics, ["Program.btrc:6:2: error E0135: missing: 'Mode.Ultra'"])
+        serial.edit("Defs.btrc", "public enum Mode { Fast, Full, Ultra }", "public enum Mode { Fast, Full }")
+        self.assertEqual(serial.build().diagnostics, [])
+        # Changing CODE to 20 invalidates switch in Program (duplicate case value 20).
+        serial.edit("Defs.btrc", "public const i64 CODE = 10;", "public const i64 CODE = 20;")
+        self.assertEqual(serial.build().diagnostics, ["Program.btrc:14:5: error E0135: duplicate value 20"])
+
 
 if __name__ == "__main__":
     unittest.main()

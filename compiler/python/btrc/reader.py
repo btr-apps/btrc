@@ -98,6 +98,7 @@ class Feature:
         self.contextual: frozenset[str] = frozenset()  # identifier literals that stay free as program names
         self.accessor = ""  # @accessor role: "get", "set", or ""
         self.default_value = self.named_argument = self.default_argument = False  # default and named arguments
+        self.scrutinee: int | None = None  # index of the @matches value parameter on an @exhaustive branch
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.condition: int | None = None  # where in the pattern's order the expression is that @where and @unless name
         # What a core feature assigns: each parameter that is a place, with the one for the value it keeps there.

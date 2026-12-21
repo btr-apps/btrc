@@ -129,10 +129,12 @@ class Writer:
         emit = self.target.emit(core, self.types)
         template, cleanup = emit.template, emit.named.get("cleanup") if core.feature.exits else None
         self.includes.update(emit.includes)
-        emit_deps = tuple(sorted({d for t in core.types.values() if isinstance(t, str) and (d := self.value_dep(t))}))
-        emit_meta = ("", emit_deps) if emit_deps else None
-        for name, needed in emit.needs:
-            self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = emit_meta
+        if emit.needs:
+            emit_deps = tuple(sorted({d for t in core.types.values()
+                                      if isinstance(t, str) and (d := self.value_dep(t))}))
+            emit_meta = ("", emit_deps) if emit_deps else None
+            for name, needed in emit.needs:
+                self.needs[name, needed.fill(lambda slot: self.slot(core, slot)[0])] = emit_meta
         for index, around in emit.around:  # a line before the statement that the node is in, or one after it
             line = around.fill(lambda slot: self.slot(core, slot)[0])
             if line not in self.statements[-1][index]:
@@ -311,7 +313,11 @@ class Writer:
         type = self.types[name]
         if type.instance_of is None:  # a type that a program declares: the templates of the feature that declares it
             emits = self.target.emits[type.feature]
-            emit = next((each for each in emits[:-1] if all(each.takes(g, type) for g in each.when)), emits[-1])
+            bound = {p.of: type if p.has("declares") else self.types.get((type.shape or {}).get("underlying"))
+                     for f in self.target.language.features if f.name == type.feature for p in f.parameters
+                     if p.of and (p.has("declares") or p.has("underlying"))}
+            emit = next((each for each in emits[:-1] if all(each.takes(g, bound.get(g, type)) for g in each.when)),
+                        emits[-1])
             symbol, template = self.symbol(type), emit.named.get(named or "type")
             self.uses.add((type.module, type.word, 0, *type.arguments.values()))
         else:  # an instance of a generic type: that type's templates for these type arguments
@@ -346,7 +352,7 @@ class Writer:
 
     def value_dep(self, name: str) -> str | None:
         """Symbol of a non-heap type whose layout/helpers must precede anything containing it by value."""
-        found = self.types.get(name)
+        found = self.types.lookup(name)
         if found is None or found.heap or found.native:
             return None
         if found.instance_of is not None:
@@ -365,15 +371,11 @@ class Writer:
             if type.extends and (parent := self.types.get(type.extends)) is not None:
                 deps.add(self.symbol(parent))
             skip = type.shape.get("variants") or ()
-            for fname, (field_type, *_) in type.fields.items():
-                if fname not in skip and (dep := self.value_dep(field_type)):
-                    deps.add(dep)
+            deps.update(dep for fname, (ft, *_) in type.fields.items()
+                        if fname not in skip and (dep := self.value_dep(ft)))
             if not type.heap:
-                for fns in type.functions.values():
-                    for fn in fns:
-                        for param in fn["parameters"]:
-                            if dep := self.value_dep(type.of(param)):
-                                deps.add(dep)
+                deps.update(dep for fns in type.functions.values() for fn in fns if "tag" in fn
+                            for param in fn["parameters"] if (dep := self.value_dep(type.of(param))))
         return sorted(deps)
 
     def type_helper(self, name: str | None, type_name: str, number: str) -> str:

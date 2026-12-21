@@ -443,13 +443,49 @@ class Enums(Case):
         )
         # Non-constant local variable in case.
         self.reports(
-            "Program.btrc:9:8: error E0135: branch value must be a constant",
+            "Program.btrc:9:8: error E0135: branch value must be an integer constant",
             "i64 x = 5;",
             "switch (i64(1)) {",
             "\tcase x: Console.print(i64(1));",
             "\tdefault: Console.print(i64(2));",
             "}",
             before=before,
+        )
+        # Non-foldable constant / float narrow / character & alias duplicate checks.
+        self.reports(
+            "Program.btrc:8:8: error E0135: branch value must be an integer constant",
+            "switch (i64(1)) {",
+            "\tcase i64(f64(1.5)): Console.print(i64(1));",
+            "\tdefault: Console.print(i64(2));",
+            "}",
+            before=before,
+        )
+        self.reports(
+            "Program.btrc:9:3: error E0135: duplicate value 97",
+            "switch (u8(97)) {",
+            "\tcase 'a': Console.print(i64(1));",
+            "\tcase 97: Console.print(i64(2));",
+            "\tdefault: Console.print(i64(3));",
+            "}",
+            before=before,
+        )
+        self.reports(
+            "Program.btrc:7:3: error E0135: duplicate value 10",
+            "switch (i64(1)) {",
+            "\tcase LIMIT: Console.print(i64(1));",
+            "\tcase ALIAS: Console.print(i64(2));",
+            "\tdefault: Console.print(i64(3));",
+            "}",
+            before="const i64 LIMIT = 10;\nconst i64 ALIAS = LIMIT;\n\n",
+        )
+        self.reports(
+            "Program.btrc:1:1: error E0122: 'abstract' can't go on 'Quality'",
+            before="abstract enum Quality { Draft, Full }\n\n",
+        )
+        # Duplicate variant when payload precedes unit reports on the second (duplicate) variant.
+        self.reports(
+            "Program.btrc:1:25: error E0111: 'A' is already declared in 'DupRev'",
+            before="enum DupRev { A(i64 x), A }\n\n",
         )
         # Out-of-range case literal for u8.
         self.reports(
@@ -529,6 +565,102 @@ class Enums(Case):
             "Console.print(maybe);",
             before=before,
         )
+
+    def test_generic_switch_and_edge_case_enums_and_rc_defaults(self):
+        # Covers: generic T:discrete, T:tagged, T:integer switch; i64 min enum; negative spare on i8;
+        # full-range i8 struct Optional; const plain enum & unit variant; data enum holding only
+        # generic RC payloads (Tuple, Optional, Vector, recursive Box<Tree>); RC default parameter;
+        # and Optional<DataEnum> with || fallback + narrowing.
+        pos_i8 = ", ".join(f"P{i} = {i}" for i in range(128))
+        full_i8 = ", ".join(f"N{i + 128} = {i}" for i in range(-128, 128))
+        before = TRACKED + (
+            "enum Quality { Draft, Full }\n"
+            "const Quality DEFAULT_Q = Quality.Draft;\n"
+            "enum Big : i64 { Low = -9223372036854775808, High = 9223372036854775807 }\n"
+            f"enum PosByte : i8 {{ {pos_i8} }}\n"
+            f"enum FullSigned : i8 {{ {full_i8} }}\n"
+            "class Box<T> {\n"
+            "\tpublic T value;\n"
+            "\tpublic Box(T value) { self.value = value; }\n"
+            "}\n\n"
+            "enum Tree {\n"
+            "\tLeaf(Tracked? item),\n"
+            "\tPair((i64, Tracked) entry),\n"
+            "\tNode(Box<Tree> left, Tracked tag = Tracked(99)),\n"
+            "\tEmpty\n"
+            "}\n\n"
+            "const Tree DEFAULT_TREE = Tree.Empty;\n\n"
+            "i64 pickDiscrete<T : discrete>(T x) {\n"
+            "\tswitch (x) {\n"
+            "\t\tdefault: return 7;\n"
+            "\t}\n"
+            "}\n\n"
+            "i64 pickTagged<T : tagged>(T x) {\n"
+            "\tswitch (x) {\n"
+            "\t\tdefault: return 8;\n"
+            "\t}\n"
+            "}\n\n"
+            "i64 pickInt<T : integer>(T x) {\n"
+            "\tswitch (x) {\n"
+            "\t\tcase 0: return 10;\n"
+            "\t\tdefault: return 20;\n"
+            "\t}\n"
+            "}\n\n"
+            "i64 inspectTree(Tree? maybe) {\n"
+            "\tTree t = maybe || Tree.Empty;\n"
+            "\tswitch (t) {\n"
+            "\t\tcase Tree.Leaf(item): return item != null ? item.id : 0;\n"
+            "\t\tcase Tree.Pair(entry):\n"
+            "\t\t\tvar (n, tr) = entry;\n"
+            "\t\t\treturn n + tr.id;\n"
+            "\t\tcase Tree.Node(left, tag):\n"
+            "\t\t\treturn inspectTree(left.value) + tag.id;\n"
+            "\t\tcase Tree.Empty: return 1;\n"
+            "\t}\n"
+            "}\n\n"
+        )
+        workspace = self.prints(
+            ["true", "true", "true", "true", "7", "8", "10", "20", "1", "-2", "105", "-3", "-99", "1"],
+            "Console.print(DEFAULT_Q == Quality.Draft);",
+            "Big b = Big.Low;",
+            "Console.print(b == Big.Low);",
+            "PosByte? pb = null;",
+            "Console.print((pb || PosByte.P0) == PosByte.P0);",
+            "FullSigned? fs = FullSigned.N0;",
+            "Console.print(fs == FullSigned.N0);",
+            "Console.print(pickDiscrete(Quality.Full));",
+            "Console.print(pickTagged(DEFAULT_TREE));",
+            "Console.print(pickInt(i64(0)));",
+            "Console.print(pickInt(i8(5)));",
+            "Console.print(inspectTree(null));",
+            "Tree.Leaf(Tracked(2));",
+            "var root = Tree.Node(Box<Tree>(Tree.Pair((i64(3), Tracked(3)))));",
+            "Console.print(inspectTree(root));",
+            "root = Tree.Empty;",
+            "Console.print(inspectTree(root));",
+            before=before,
+        )
+        c_text = workspace.c("Hello.Program")
+        # PosByte gets negative spare (-1) with no struct Optional; FullSigned falls back to struct Optional.
+        self.assertIn("PosByte__spare__", c_text)
+        self.assertNotIn("typedef struct Optional__1__Hello__Program__PosByte__0", c_text)
+        self.assertIn("typedef struct Optional__1__Hello__Program__FullSigned__0", c_text)
+        # No duplicate #define for unitVariant Tree.Empty.
+        self.assertEqual(c_text.count("#define Hello__Program__Tree__Empty"), 1)
+
+    def test_mutual_value_cycles_are_rejected(self):
+        workspace = self.workspace()
+        workspace.main(before="enum A { ToB(B b), EndA }\nenum B { ToA(A a), EndB }\n\n")
+        self.assertEqual(workspace.build().diagnostics, [
+            "Program.btrc:1:6: error E0134: 'A' contains itself by value",
+            "Program.btrc:2:6: error E0134: 'B' contains itself by value",
+        ])
+        indirect = self.workspace()
+        indirect.main(before="enum X { Next(Y? y), EndX }\nenum Y { Back((i64, X) p), EndY }\n\n")
+        self.assertEqual(indirect.build().diagnostics, [
+            "Program.btrc:1:6: error E0134: 'X' contains itself by value",
+            "Program.btrc:2:6: error E0134: 'Y' contains itself by value",
+        ])
 
 
 if __name__ == "__main__":

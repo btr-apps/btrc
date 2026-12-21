@@ -28,7 +28,9 @@
 //! A feature is one construct of the language: its syntax and its meaning. Its pattern is the
 //! syntax. Where the pattern has the name of one of the feature's parameters, a program writes
 //! that parameter; `parameter ...` is any number of them in a row, and `parameter, ...` any number
-//! separated by that symbol. Every other word or symbol in the pattern is a keyword or a symbol of
+//! separated by that symbol. A keyword or symbol follows `...` to end it, except an unseparated
+//! trailing `parameter ...` on an auxiliary clause kind (such as `Case`), which ends at the next
+//! clause's leading keyword or the enclosing construct's closing symbol. Every other word or symbol in the pattern is a keyword or a symbol of
 //! the language: it must appear as written, and no name in a program can be a keyword. `@` and a
 //! word are one symbol, as `@native` is, so the word stays free for names. A word followed by `"`
 //! is also one symbol, as `f"` is: it starts interpolated text up to the closing `"`, where `{`
@@ -496,7 +498,8 @@ annotation self;
 annotation given;
 
 /// On a `code` parameter or a `feature`: introduces a lexical scope whose declared variables end
-/// with it.
+/// with it. On a `feature`, its main `@emit` template may use `{cleanup}` to emit those releases
+/// before the feature's exit.
 @on(code, feature)
 annotation scope;
 
@@ -611,7 +614,8 @@ annotation escape;
 /// A named value is another template of the same feature or type. One with the name of a section
 /// of the @file layout is what a declaration puts in that section, and what any other use of the
 /// feature or the type puts there, once, in the file that uses it: a helper function, for one.
-/// {parameter.name} writes that template of each item of a parameter. On a feature that returns
+/// {parameter.name} writes that template of each item of a parameter, with `{n}` set to each item's
+/// 0-based position. On a feature that returns
 /// from the function or leaves a loop, `cleanup` is written instead of the main template where the
 /// scope still has references to release, and {cleanup} in it is those releases. On any other
 /// feature with a `cleanup` template, a named template that fills value parameters runs in its own
@@ -625,7 +629,9 @@ annotation escape;
 /// `helper name;`. A helper is code that many templates share, as every class shares the function
 /// that releases an object. Its template has no parameters, and what it has for the sections of
 /// the @file layout goes there once in each file that uses it, after the lines of the helpers
-/// that it uses itself. A helper uses the helpers before it in the file.
+/// that it uses itself. A helper uses the helpers before it in the file. A parameterized helper
+/// `helper name<T>;` takes one type parameter (and `{n}` for the element's 0-based position) and
+/// is expanded across a variadic generic type's arguments via `{T.name:separator}`.
 ///
 /// The template of a generic type is filled once for each instance of it. {T} is the type
 /// argument for its type parameter T, and {name} a name for the instance, which no other type

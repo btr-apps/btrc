@@ -124,8 +124,11 @@ class Grammar:
                 self.add(feature, [index for index in range(len(feature.parts))
                                    if not any(first <= index < after for first, after in left_out)])
         for state, where in self.open_ends:
-            if not self.prefix[state.stop_kind].literals:
+            prefix = self.prefix[state.stop_kind]
+            if not prefix.literals or prefix.parameters:
                 raise LanguageError(f"{where}: a keyword or a symbol follows `...`, to end it")
+        self.type_first = [any(f.precedence is not None and f.order and f.parameters[f.order[0]].takes == "TypeName"
+                               for f in ovs) for ovs in self.patterns]
 
     def add(self, feature: Feature, written: list[int]) -> None:
         """Adds one pattern of a feature to the trie: the parts of it that are `written`."""

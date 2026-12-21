@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import code_generator, interface as declarations, loader, lowering, meta, reader, rules, symbol_table, templates
 from .interface import renumber
-from .lexer import NAME, LexError, lex, location
+from .lexer import NAME, LexError, lex, location, number
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser
 from .store import key
 from .types import Checker
@@ -159,7 +159,14 @@ class Declarations:
                                        or loaded.grammar.patterns[tree[1]][0].label]))
         if interface.get("constructor"):
             interface["result"] = owner
+        finish_variants(loaded, interface, self.counts,
+                        lambda name, inside, tok: self.again(name, inside, first + (table[tok] if table else tok)))
+        vnames = set(interface.get("variants") or ())
         for name, type, access, uninitialized, token in interface["fields"]:
+            if name in vnames:
+                if all(f[0] != name for f in fields):
+                    fields.append([name, type, access, uninitialized])
+                continue
             member = f"{interface['name']}.{name}"
             self.counts[member] = self.counts.get(member, 0) + 1
             if self.counts[member] == 1:
@@ -172,9 +179,6 @@ class Declarations:
             else:
                 self.again(name, label, first + (table[token] if table else token))
         interface["fields"], interface["generics"] = fields, generics
-        declarations.finish_variants(
-            loaded, interface, self.counts,
-            lambda name, inside, tok: self.again(name, inside, first + (table[tok] if table else tok)))
         self.counts[label] = self.counts.get(label, 0) + 1
         mentions = {kind: sorted(found) for kind, found in names.items()}
         self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": tree, "declares": interface,
@@ -191,6 +195,47 @@ def numbers(node: list, found: set[int]) -> set[int]:
     """Every token number in a tree."""
     renumber(node, lambda token: found.add(token) or token)
     return found
+
+
+def finish_variants(language: loader.Language, found: dict, counts: dict, again) -> None:
+    """Computes variant values or 1-based tags, spare value, and source-order duplicate checks."""
+    raw_variants = found.pop("variants")
+    found.pop("variant_functions", None)
+    spare_cat = found.pop("spare_category", None)
+    if not raw_variants:
+        return
+    owner, underlying = found["name"], found.get("underlying")
+    backing = language.types.get(underlying) if underlying else None
+    is_int = backing is not None and backing.lowest is not None and backing.mantissa is None
+    variants, kept_fns, next_val = {}, [], 0 if underlying else 1
+    for name, token, lit, neg, fn_info in raw_variants:
+        if underlying is not None:
+            parsed = number(lit) if lit is not None else None
+            val = (-parsed if neg else parsed) if isinstance(parsed, int) else next_val
+            next_val = val + 1
+        else:
+            val, next_val = next_val, next_val + 1
+        member = f"{owner}.{name}"
+        counts[member] = counts.get(member, 0) + 1
+        if counts[member] == 1:
+            variants[name] = val
+            if fn_info is not None:
+                kept_fns.append({"name": name, "parameters": fn_info[0], "labels": fn_info[1], "defaults": fn_info[2],
+                                 "tag": val})
+        else:
+            again(name, owner, token)
+    found["variants"] = variants
+    if is_int:
+        used, spare = set(variants.values()), None
+        if len(used) < backing.highest - backing.lowest + 1:
+            ranges = (range(backing.highest, max(-1, backing.lowest - 1), -1),
+                      range(min(-1, backing.highest), backing.lowest - 1, -1))
+            spare = next((v for r in ranges for v in r if v not in used), None)
+        found["spare"] = spare
+        if spare is not None and spare_cat is not None and spare_cat not in found["categories"]:
+            found["categories"].append(spare_cat)
+    if kept_fns:
+        found["variant_functions"] = kept_fns
 
 
 def check(job: dict) -> bytes:

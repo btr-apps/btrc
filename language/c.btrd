@@ -237,6 +237,9 @@ core defaultParameter;
 core omittedArgument;
 
 // A module's constant is a macro, so that C takes it wherever it takes a number.
+@when(T, tuple, tagged) @emit("", declarations = "#define {name} ({value})")
+core constant;
+
 @emit("", declarations = "#define {name} (({type}){value})")
 core constant;
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from .reader import Feature, LanguageError
+from .reader import Bare, Feature, LanguageError
 
 PATTERN = re.compile(r'[A-Za-z_]\w*"|@?[A-Za-z_]\w*|\.\.\.|\[\[|\]\]|[()\[\]{},;]|[^\s\w()\[\]{},;]+')
 # A pattern's parts: (LITERAL, text), (ONE, parameter), (SEVERAL, parameter, separator) and (REPEAT, inner, separator).
@@ -88,6 +88,9 @@ def resolve(language, feature: Feature, split, a) -> None:
                                 f"type of the types that its `Type` parameters write: one of the language's, or "
                                 f"the one that its `TypeName` parameter names")
         language.spelled.setdefault("" if named else head, feature)
+        if not named and head in language.generic:
+            language.generic[head].min_args = max(language.generic[head].min_args,
+                                                  len(written) - (1 if feature.variadic else 0))
     names = [parameter.name for parameter in feature.parameters]
     for parameter in feature.parameters:
         if parameter.kind in generics and parameter.of:
@@ -175,12 +178,18 @@ def resolve(language, feature: Feature, split, a) -> None:
     underlying = [p for p in feature.parameters if p.has("underlying")]
     if len(underlying) > 1 or (underlying and "TypeName" not in declares):
         raise LanguageError(f"{where}: @underlying goes once on a feature that declares a type")
+    has_member = any(p.has("memberOf") for p in feature.parameters)
     for p in feature.parameters:
         if p.has("variant") and "category" in p.annotation("variant").named and "TypeName" not in declares:
             raise LanguageError(f"{where}: @variant(category = ...) goes on a feature that declares a type")
+        if p.has("variant") and p.takes == "Number" and not (
+                "TypeName" in declares or var_ann is not None or has_member):
+            raise LanguageError(f"{where}: @variant on a `Number` parameter needs a type, @variant, or @memberOf")
     if feature.variadic is not None:
         for index, p in enumerate(feature.parameters):
-            if p.kind == feature.variadic and p.takes == "value" and index not in feature.repeats:
+            is_var_bind = (p.has("binds") and p.takes == "code"
+                           and str(p.annotation("binds").values[0]) == feature.variadic)
+            if ((p.kind == feature.variadic and p.takes == "value") or is_var_bind) and index not in feature.repeats:
                 raise LanguageError(f"{where}: variadic parameter '{p.name}' must repeat in the pattern")
     feature.callee = next((i for i, p in enumerate(feature.parameters) if p.takes == "Function"
                            and i not in feature.unwritten and not (p.has("declares") or p.has("memberOf"))), None)
@@ -240,17 +249,23 @@ def resolve(language, feature: Feature, split, a) -> None:
             if value not in names:
                 raise LanguageError(f"{where}: @{name} names its parameters, and '{value}' isn't one")
         if name == "ends" and "all" in ann_obj.named:
-            target = str(ann_obj.named["all"])
-            if target not in names or names.index(target) not in feature.repeats or (
-                    feature.parameters[names.index(target)].takes != "code"):
+            raw_target = ann_obj.named["all"]
+            target = str(raw_target)
+            if (ann_obj.values or not isinstance(raw_target, Bare) or target not in names
+                    or names.index(target) not in feature.repeats
+                    or feature.parameters[names.index(target)].takes != "code"):
                 raise LanguageError(f"{where}: @ends(all = ...) names a repeating code parameter")
-    if (exh := ann("exhaustive")) is not None and "wildcard" not in exh.words():
-        has_scrut = any(p.has("matches") and p.takes == "value" for p in feature.parameters)
-        has_arms = any(p.has("matches") and p.takes == "code" and i in feature.repeats
-                       for i, p in enumerate(feature.parameters))
-        if not (has_scrut and has_arms):
+    scrut = next((i for i, p in enumerate(feature.parameters) if p.has("matches") and p.takes == "value"), None)
+    arms = any(p.has("matches") and p.takes == "code" and i in feature.repeats
+               for i, p in enumerate(feature.parameters))
+    exh = ann("exhaustive")
+    if exh is not None and "wildcard" not in exh.words():
+        if scrut is None or not arms:
             raise LanguageError(f"{where}: @exhaustive requires a @matches value and a repeating @matches code "
                                 f"parameter")
+        feature.scrutinee = scrut
+    elif scrut is not None and arms:
+        raise LanguageError(f"{where}: @matches value and code parameters require @exhaustive")
     expressions = [parameter.takes == "value" for parameter in feature.parameters]
     if feature.annotation("narrows") and not all(expressions):
         raise LanguageError(f"{where}: @narrows goes on a feature whose parameters are expressions")
