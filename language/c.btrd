@@ -465,7 +465,7 @@ core genericMethod;
 // A method that replaces one has only its code: a call names the method that it replaces.
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}",
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });",
-	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });",
+	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__",
 	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")
 core overrideMethod;
 
