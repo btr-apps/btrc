@@ -1,0 +1,99 @@
+//! Windows convention family extending `c`: SAL buffer/out/nullability annotations, Win32/COM
+//! handles, and `HRESULT`/`NTSTATUS`/`BOOL` error reporting.
+
+@extends(c) @reader(c)
+convention windows;
+
+// Windows SAL & calling-convention syntax roles.
+@syntax("_In_", "_In_z_", "_In_opt_", "_In_opt_z_", "_Inout_", "_Inout_opt_")
+syntax sal_in;
+@syntax("_Out_", "_Out_opt_", "_COM_Outptr_", "_COM_Outptr_opt_")
+syntax sal_out;
+@syntax("_In_opt_", "_In_opt_z_", "_Out_opt_", "_Inout_opt_", "_COM_Outptr_opt_", "_Ret_maybenull_", "_Ret_opt_")
+syntax sal_opt;
+@syntax("_In_reads_", "_In_reads_bytes_", "_In_reads_opt_", "_In_reads_bytes_opt_")
+syntax sal_in_reads;
+@syntax("_Out_writes_", "_Out_writes_bytes_", "_Out_writes_opt_", "_Out_writes_bytes_opt_",
+	"_Out_writes_to_", "_Inout_updates_", "_Inout_updates_bytes_")
+syntax sal_out_writes;
+@syntax("_Ret_maybenull_", "_Ret_opt_")
+syntax nullable;
+@syntax("_Ret_notnull_")
+syntax nonnull;
+@syntax("WINAPI", "CALLBACK", "APIENTRY", "NTAPI", "STDAPICALLTYPE", "STDMETHODCALLTYPE",
+	"__stdcall", "__cdecl", "__fastcall", "DECLSPEC_IMPORT", "WINBASEAPI", "WINUSERAPI", "FAR", "NEAR")
+syntax ignored;
+
+// Windows scalar typedefs.
+@map(foreign = "DWORD", to = "u32")
+typeMap w_dword;
+@map(foreign = "ULONG", to = "u32")
+typeMap w_ulong;
+@map(foreign = "UINT", to = "u32")
+typeMap w_uint;
+@map(foreign = "USHORT", to = "u16")
+typeMap w_ushort;
+@map(foreign = "WORD", to = "u16")
+typeMap w_word;
+@map(foreign = "BYTE", to = "u8")
+typeMap w_byte;
+@map(foreign = "UCHAR", to = "u8")
+typeMap w_uchar;
+@map(foreign = "LONG", to = "i32")
+typeMap w_long;
+@map(foreign = "INT", to = "i32")
+typeMap w_int;
+@map(foreign = "SHORT", to = "i16")
+typeMap w_short;
+@map(foreign = "BOOL", to = "i32")
+typeMap w_bool;
+@map(foreign = "BOOLEAN", to = "bool")
+typeMap w_boolean;
+@map(foreign = "SIZE_T", to = "i64", check = "nonNegative")
+typeMap w_size_t;
+@map(foreign = "SSIZE_T", to = "i64")
+typeMap w_ssize_t;
+@map(foreign = "UINT_PTR", to = "u64")
+typeMap w_uint_ptr;
+@map(foreign = "INT_PTR", to = "i64")
+typeMap w_int_ptr;
+@map(foreign = "ULONG_PTR", to = "u64")
+typeMap w_ulong_ptr;
+@map(foreign = "WPARAM", to = "u64")
+typeMap w_wparam;
+@map(foreign = "LPARAM", to = "i64")
+typeMap w_lparam;
+@map(foreign = "LRESULT", to = "i64")
+typeMap w_lresult;
+@map(foreign = "HRESULT", to = "i32")
+typeMap w_hresult;
+@map(foreign = "NTSTATUS", to = "i32")
+typeMap w_ntstatus;
+@map(foreign = "LSTATUS", to = "i32")
+typeMap w_lstatus;
+@map(foreign = "WCHAR", to = "u16")
+typeMap w_wchar;
+
+// Windows text & handles.
+@map(kind = "text", foreign = "LPCSTR", direction = "in")
+rule win_lpcstr_in;
+@map(kind = "text", foreign = "LPCWSTR", direction = "in")
+rule win_lpcwstr_in;
+@map(pattern = "^HANDLE$", name = "WinHandle", ownership = "unique", release = "CloseHandle", closes = "true", rawType = "Address<u8>", cType = "HANDLE")
+handle win_handle;
+@map(pattern = "^HKEY$", name = "RegistryKey", ownership = "unique", release = "RegCloseKey", closes = "true", rawType = "Address<u8>", cType = "HKEY")
+handle win_hkey;
+@map(pattern = "^BCRYPT_ALG_HANDLE$", name = "BCryptAlgHandle", ownership = "unique", release = "BCryptCloseAlgorithmProvider", nullable = "true", rawType = "Address<u8>", cType = "BCRYPT_ALG_HANDLE")
+handle win_bcrypt_alg;
+@map(pattern = "^(HWND|HMODULE|HINSTANCE|HDC)$", ownership = "borrowed", rawType = "Address<u8>")
+handle win_borrowed_handle;
+@map(pattern = "^I[A-Z][A-Za-z0-9_]*\\s*\\*$", ownership = "rc", retain = "IUnknown_AddRef", release = "IUnknown_Release", rawType = "Address<u8>")
+handle win_com_interface;
+
+// Windows failure status families (`HRESULT < 0`, `NTSTATUS < 0`, `BOOL == 0` + `GetLastError`).
+@map(kind = "status", types = "HRESULT,NTSTATUS", check = "negative")
+rule win_hr_ntstatus;
+@map(kind = "status", types = "LSTATUS", check = "nonZero", ok = "0")
+rule win_lstatus_check;
+@map(kind = "status", types = "BOOL", check = "winBool")
+rule win_bool_status;

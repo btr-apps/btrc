@@ -801,6 +801,52 @@ class LanguageFilesMore(Case):
         res_s = build(bad_s.package, bad_s.store, language=bad_s.language)
         self.assertTrue(any("E0003" in d for d in res_s.diagnostics), res_s.diagnostics)
 
+    def test_conventions_inheritance_custom_file_and_error_rejection(self):
+        import tempfile
+        from btrc import conventions
+        from btrc.reader import LanguageError
+        loaded = jobs.language({"language": str(ROOT / "spec"), "identity": "conv-test"})
+        convs = conventions.load_conventions(loaded)
+        self.assertEqual(set(convs), {"c", "posix", "apple", "windows", "android", "web"})
+        self.assertEqual(convs["apple"].reader, "c")
+        self.assertEqual(convs["android"].reader, "java")
+        self.assertEqual(convs["web"].reader, "webidl")
+        # Inheritance apple -> posix -> c merges scalar maps, handles, and syntax tables.
+        self.assertEqual(convs["apple"].type_maps["int"]["to"], "i32")
+        self.assertEqual(convs["apple"].type_maps["pid_t"]["to"], "i32")
+        self.assertEqual(convs["apple"].type_maps["CFIndex"]["to"], "i64")
+        self.assertIn("CF_RETURNS_RETAINED", convs["apple"].syntax_set("returns_retained"))
+        self.assertIn("typedef", convs["apple"].syntax_set("type_decl"))
+        # Surface templates load cleanly.
+        surf = conventions.load_surface(loaded)
+        self.assertIn("{headers}", surf.main("module"))
+        self.assertIn("{dtor_body}", surf.main("handle"))
+        # Package-local custom convention extending `c`.
+        with tempfile.TemporaryDirectory(prefix="btrc-conv-") as tmp:
+            custom = Path(tmp) / "mylib.btrd"
+            custom.write_text(
+                '@extends(c)\nconvention mylib;\n'
+                '@map(foreign = "my_id_t", to = "u64")\ntypeMap m_id;\n'
+                r'@map(pattern = "^MyObj\\s*\\*$", name = "MyObj", ownership = "unique", release = "my_free", rawType = "Address<u8>")' + '\n'
+                'handle m_obj;\n'
+            )
+            with_custom = conventions.load_conventions(loaded, [custom])
+            self.assertEqual(with_custom["mylib"].reader, "c")
+            self.assertEqual(with_custom["mylib"].type_maps["my_id_t"]["to"], "u64")
+            self.assertEqual(with_custom["mylib"].type_maps["size_t"]["to"], "i64")
+            # Cycle rejection (E0003 / LanguageError).
+            cyc_a = Path(tmp) / "cyc_a.btrd"
+            cyc_b = Path(tmp) / "cyc_b.btrd"
+            cyc_a.write_text("@extends(cyc_b)\nconvention cyc_a;\n")
+            cyc_b.write_text("@extends(cyc_a)\nconvention cyc_b;\n")
+            with self.assertRaisesRegex(LanguageError, "cycle"):
+                conventions.load_conventions(loaded, [cyc_a, cyc_b])
+            # Reader conflict rejection.
+            bad_r = Path(tmp) / "bad_r.btrd"
+            bad_r.write_text("@extends(c) @reader(java)\nconvention bad_r;\n")
+            with self.assertRaisesRegex(LanguageError, "conflicts"):
+                conventions.load_conventions(loaded, [bad_r])
+
 
 if __name__ == "__main__":
     unittest.main()

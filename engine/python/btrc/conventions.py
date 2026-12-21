@@ -1,0 +1,201 @@
+"""Loader for declarative binding conventions (`spec/conventions/*.btrd`) and `@surface` templates.
+
+Resolves `@extends` inheritance with cycle rejection (`E0003`), validates `@reader` selection,
+merges syntax/typeMap/handle/rule tables from parent to child, and supports package-local custom
+convention `.btrd` files. Knows no foreign keywords, C types, or btrc syntax.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .meta import Meta
+from .reader import Bare, Declaration, LanguageError, read
+
+
+@dataclass
+class Convention:
+    """Resolved foreign SDK convention family (after `@extends` inheritance merge)."""
+
+    name: str
+    reader: str
+    parent: str = ""
+    syntax: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    type_maps: dict[str, dict[str, str]] = field(default_factory=dict)
+    handles: list[dict[str, str]] = field(default_factory=list)
+    rules: list[dict[str, str]] = field(default_factory=list)
+
+    def syntax_set(self, role: str) -> frozenset[str]:
+        return frozenset(self.syntax.get(role, ()))
+
+    def first_token(self, role: str) -> str:
+        vals = self.syntax.get(role, ())
+        return vals[0] if vals else ""
+
+    def rules_of(self, kind: str) -> list[dict[str, str]]:
+        return [r for r in self.rules if r.get("kind") == kind]
+
+
+@dataclass
+class Surface:
+    """Loaded `@surface` safe-source generation templates from `spec/language/bindings.btrd`."""
+
+    templates: dict[str, tuple[str, dict[str, str]]] = field(default_factory=dict)
+
+    def main(self, role: str) -> str:
+        return self.templates[role][0]
+
+    def part(self, role: str, name: str) -> str:
+        return self.templates[role][1][name]
+
+    def has_part(self, role: str, name: str) -> bool:
+        return role in self.templates and name in self.templates[role][1]
+
+
+def load_surface(language) -> Surface:
+    """Extracts `@surface` templates declared on `language`."""
+    out: dict[str, tuple[str, dict[str, str]]] = {}
+    for name, decl in language.surfaces.items():
+        anns = decl.all("surface")
+        if len(anns) != 1:
+            raise LanguageError(f"{decl.where}: surface '{name}' must have one @surface annotation")
+        ann = anns[0]
+        named = {k: str(v) for k, v in ann.named.items()}
+        out[name] = (ann.text(), named)
+    return Surface(out)
+
+
+def _group_declarations(declarations: list[Declaration]) -> dict[str, tuple[Declaration, list[Declaration]]]:
+    """Groups flat `convention`/`syntax`/`typeMap`/`handle`/`rule` declarations by file & convention."""
+    by_file: dict[str, list[Declaration]] = {}
+    for decl in declarations:
+        origin = decl.where.rsplit(":", 1)[0]
+        by_file.setdefault(origin, []).append(decl)
+    grouped: dict[str, tuple[Declaration, list[Declaration]]] = {}
+    for origin, items in by_file.items():
+        heads = [d for d in items if d.keyword == "convention"]
+        if len(heads) != 1:
+            where = items[0].where if items else origin
+            raise LanguageError(f"{where}: each convention file must declare exactly one `convention`")
+        head = heads[0]
+        if head.name in grouped:
+            raise LanguageError(f"{head.where}: convention '{head.name}' is already declared")
+        grouped[head.name] = (head, [d for d in items if d is not head])
+    return grouped
+
+
+def _extract_raw(head: Declaration, items: list[Declaration]) -> tuple[str, str, dict, dict, list, list]:
+    """Extracts one convention's own (unmerged) reader, parent, syntax, type_maps, handles, rules."""
+    reader_anns = head.all("reader")
+    reader_kind = next(iter(reader_anns[0].words()), "") if reader_anns else ""
+    if len(reader_anns) > 1:
+        raise LanguageError(f"{reader_anns[1].where}: convention '{head.name}' already has @reader")
+    ext_anns = head.all("extends")
+    parent = ""
+    if ext_anns:
+        if len(ext_anns) > 1 or len(ext_anns[0].values) != 1 or not isinstance(ext_anns[0].values[0], Bare):
+            raise LanguageError(f"{ext_anns[0].where}: @extends on convention '{head.name}' names one parent")
+        parent = str(ext_anns[0].values[0])
+    syntax: dict[str, list[str]] = {}
+    type_maps: dict[str, dict[str, str]] = {}
+    handles: list[dict[str, str]] = []
+    rules: list[dict[str, str]] = []
+    for item in items:
+        kw = item.keyword
+        if kw == "syntax":
+            anns = item.all("syntax")
+            if not anns:
+                raise LanguageError(f"{item.where}: syntax '{item.name}' needs @syntax")
+            bucket = syntax.setdefault(item.name, [])
+            for ann in anns:
+                for txt in ann.texts():
+                    if txt not in bucket:
+                        bucket.append(txt)
+        elif kw in ("typeMap", "handle", "rule"):
+            anns = item.all("map")
+            if len(anns) != 1:
+                raise LanguageError(f"{item.where}: {kw} '{item.name}' needs one @map")
+            entry = {k: str(v) for k, v in anns[0].named.items()}
+            entry["_id"] = item.name
+            entry["_where"] = item.where
+            if kw == "typeMap":
+                if "foreign" not in entry or "to" not in entry:
+                    raise LanguageError(f"{item.where}: typeMap '{item.name}' requires `foreign` and `to`")
+                type_maps[entry["foreign"]] = entry
+            elif kw == "handle":
+                if "pattern" not in entry or "ownership" not in entry:
+                    raise LanguageError(f"{item.where}: handle '{item.name}' requires `pattern` and `ownership`")
+                try:
+                    re.compile(entry["pattern"])
+                except re.error as err:
+                    raise LanguageError(f"{item.where}: handle '{item.name}' has invalid regex: {err}") from None
+                handles.append(entry)
+            else:
+                if "kind" not in entry:
+                    raise LanguageError(f"{item.where}: rule '{item.name}' requires `kind`")
+                rules.append(entry)
+    return reader_kind, parent, {k: tuple(v) for k, v in syntax.items()}, type_maps, handles, rules
+
+
+def resolve_conventions(declarations: list[Declaration]) -> dict[str, Convention]:
+    """Resolves all conventions and their `@extends` inheritance chains with cycle rejection."""
+    grouped = _group_declarations(declarations)
+    raw = {name: _extract_raw(head, items) for name, (head, items) in grouped.items()}
+    resolved: dict[str, Convention] = {}
+
+    def build_one(name: str, trail: list[str]) -> Convention:
+        if name in resolved:
+            return resolved[name]
+        if name in trail:
+            cycle = " => ".join([*trail[trail.index(name):], name])
+            raise LanguageError(f"{grouped[name][0].where}: convention inheritance cycle: {cycle}")
+        if name not in raw:
+            raise LanguageError(f"unknown convention '{name}'")
+        reader_kind, parent, syntax, type_maps, handles, rules = raw[name]
+        if parent:
+            if parent not in raw:
+                raise LanguageError(f"{grouped[name][0].where}: convention '{name}' extends unknown '{parent}'")
+            base = build_one(parent, [*trail, name])
+            merged_reader = reader_kind or base.reader
+            if reader_kind and base.reader and reader_kind != base.reader:
+                raise LanguageError(f"{grouped[name][0].where}: convention '{name}' reader '{reader_kind}' "
+                                    f"conflicts with parent '{parent}' reader '{base.reader}'")
+            merged_syntax = {k: list(v) for k, v in base.syntax.items()}
+            for role, toks in syntax.items():
+                dest = merged_syntax.setdefault(role, [])
+                for t in toks:
+                    if t not in dest:
+                        dest.append(t)
+            merged_maps = {**base.type_maps, **type_maps}
+            # Child handles and rules take precedence over parent handles/rules.
+            merged_handles = [*handles, *base.handles]
+            merged_rules = [*rules, *base.rules]
+            conv = Convention(name, merged_reader, parent, {k: tuple(v) for k, v in merged_syntax.items()},
+                              merged_maps, merged_handles, merged_rules)
+        else:
+            if not reader_kind:
+                raise LanguageError(f"{grouped[name][0].where}: convention '{name}' must declare @reader")
+            conv = Convention(name, reader_kind, "", syntax, type_maps, handles, rules)
+        resolved[name] = conv
+        return conv
+
+    for name in sorted(raw):
+        build_one(name, [])
+    return resolved
+
+
+def load_conventions(language, extra_files: list[Path] = ()) -> dict[str, Convention]:
+    """Loads built-in conventions from `language` plus optional package-local `.btrd` convention files."""
+    decls = list(language.conventions_raw)
+    meta: Meta = language.meta
+    for path in extra_files:
+        for item in read(path, str(path)):
+            if not isinstance(item, Declaration):
+                raise LanguageError(f"{item.where}: convention files declare no features")
+            if item.keyword not in ("convention", "syntax", "typeMap", "handle", "rule"):
+                raise LanguageError(f"{item.where}: unexpected `{item.keyword}` in convention file")
+            meta.check(item.annotations, item.keyword)
+            decls.append(item)
+    return resolve_conventions(decls)

@@ -1,0 +1,75 @@
+//! Web convention family: Web IDL declaration reader, DOM/WASM scalar and typed-array mappings,
+//! `Promise<T>` blocking/async handling, and `Exposed=Window` UI thread rules.
+
+@reader(webidl)
+convention web;
+
+// Web IDL lexical tokens and keywords.
+@syntax("interface", "namespace", "dictionary", "enum", "typedef", "callback")
+syntax idl_decl;
+@syntax("partial", "mixin", "includes")
+syntax idl_mod;
+@syntax("attribute", "readonly", "static", "const", "optional", "inherit", "getter", "setter", "deleter", "stringifier", "unrestricted", "unsigned")
+syntax idl_member;
+@syntax("Promise")
+syntax idl_promise;
+@syntax("sequence", "FrozenArray", "ObservableArray")
+syntax idl_sequence;
+@syntax("Exposed")
+syntax idl_exposed;
+@syntax("Window")
+syntax idl_ui_exposure;
+
+// Web IDL scalar, string, and buffer mappings.
+@map(foreign = "undefined", to = "void")
+typeMap w_undef;
+@map(foreign = "void", to = "void")
+typeMap w_void;
+@map(foreign = "boolean", to = "bool")
+typeMap w_bool;
+@map(foreign = "byte", to = "i8")
+typeMap w_byte;
+@map(foreign = "octet", to = "u8")
+typeMap w_octet;
+@map(foreign = "short", to = "i16")
+typeMap w_short;
+@map(foreign = "unsigned short", to = "u16")
+typeMap w_ushort;
+@map(foreign = "long", to = "i32")
+typeMap w_long;
+@map(foreign = "unsigned long", to = "u32")
+typeMap w_ulong;
+@map(foreign = "long long", to = "i64")
+typeMap w_llong;
+@map(foreign = "unsigned long long", to = "u64")
+typeMap w_ullong;
+@map(foreign = "float", to = "f32")
+typeMap w_float;
+@map(foreign = "unrestricted float", to = "f32")
+typeMap w_ufloat;
+@map(foreign = "double", to = "f64")
+typeMap w_double;
+@map(foreign = "unrestricted double", to = "f64")
+typeMap w_udouble;
+@map(foreign = "DOMString", to = "string")
+typeMap w_domstring;
+@map(foreign = "USVString", to = "string")
+typeMap w_usvstring;
+@map(foreign = "ByteString", to = "string")
+typeMap w_bytestring;
+@map(foreign = "ArrayBuffer", to = "MemoryRange<u8>")
+typeMap w_arraybuffer;
+@map(foreign = "Uint8Array", to = "MemoryRange<u8>")
+typeMap w_u8array;
+@map(foreign = "Float32Array", to = "MemoryRange<f32>")
+typeMap w_f32array;
+@map(foreign = "Int32Array", to = "MemoryRange<i32>")
+typeMap w_i32array;
+
+// Web JS object handle pattern.
+@map(pattern = "^[A-Z][A-Za-z0-9_]*$", ownership = "rc", retain = "wasmRetain", release = "wasmRelease", rawType = "u32")
+handle web_js_object;
+
+// Web Window thread rule (`Exposed=Window` -> `@ui`).
+@map(kind = "thread", exposure = "Window", effect = "ui")
+rule web_window_ui;

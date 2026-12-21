@@ -125,6 +125,21 @@ annotation extern;
 @on(surface) @takes(1) @named(any)
 annotation surface;
 
+/// On a `convention` declaration: selects the foreign declaration reader (`c` for C/ObjC/SAL
+/// headers, `java` for JVM class/jar archives, `webidl` for Web IDL). Inherited via `@extends`.
+@on(convention) @takes(1) @words(c, java, webidl)
+annotation reader;
+
+/// On a `syntax` declaration inside a convention file: lexical keywords, attributes, or tokens
+/// belonging to a reader role, keeping foreign syntax tables out of the compiler engine.
+@on(syntax) @takes(1, any) @named(any)
+annotation syntax;
+
+/// On a `typeMap`, `handle`, or `rule` declaration inside a convention file: declarative type
+/// mapping, handle lifecycle, or parameter/status/callback classification parameters.
+@on(typeMap, handle, rule) @takes(0, any) @named(any)
+annotation map;
+
 /// The folder of a package that this one depends on, from this one's folder. A module can import
 /// the modules of its own package and of the packages that its package depends on, and no others.
 @on(dependency) @takes(1)
@@ -450,10 +465,8 @@ annotation memberOf;
 @on(Function)
 annotation super;
 
-/// The type that the new type extends, if the program writes one. The new type inherits its
-/// fields and its functions, and an object of the new type is an object of that type too. A
-/// constructor of the new type runs one of that type's first: see @super.
-@on(Type)
+/// The type that the new type extends, or the parent convention a `convention` inherits rules from.
+@on(Type, convention) @takes(0, 1)
 annotation extends;
 
 /// A type that the new type implements. The new type inherits its functions, which have no code

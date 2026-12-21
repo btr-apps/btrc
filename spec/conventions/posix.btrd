@@ -1,0 +1,47 @@
+//! POSIX convention family extending `c`: POSIX typedefs, unnamed buffer pairs, `pipe` arrays,
+//! `FILE`/`DIR` handles, and `-1` + `errno` error reporting.
+
+@extends(c) @reader(c)
+convention posix;
+
+// POSIX typedef mappings.
+@map(foreign = "pid_t", to = "i32")
+typeMap p_pid_t;
+@map(foreign = "uid_t", to = "u32")
+typeMap p_uid_t;
+@map(foreign = "gid_t", to = "u32")
+typeMap p_gid_t;
+@map(foreign = "off_t", to = "i64")
+typeMap p_off_t;
+@map(foreign = "mode_t", to = "u32")
+typeMap p_mode_t;
+@map(foreign = "time_t", to = "i64")
+typeMap p_time_t;
+@map(foreign = "socklen_t", to = "u32")
+typeMap p_socklen_t;
+@map(foreign = "nfds_t", to = "u32")
+typeMap p_nfds_t;
+@map(foreign = "useconds_t", to = "u32")
+typeMap p_useconds_t;
+@map(foreign = "suseconds_t", to = "i32")
+typeMap p_suseconds_t;
+
+// Standard POSIX handles.
+@map(pattern = "^FILE\\s*\\*$", name = "CFile", ownership = "unique", release = "fclose", closes = "true", rawType = "Address<u8>", cType = "FILE *")
+handle posix_file;
+@map(pattern = "^DIR\\s*\\*$", name = "DirectoryStream", ownership = "unique", release = "closedir", closes = "true", rawType = "Address<u8>", cType = "DIR *")
+handle posix_dir;
+
+// Unnamed adjacent `(void *, size_t)` / `(const void *, size_t)` buffer pairs (e.g. macOS `unistd.h` read/write).
+@map(kind = "buffer_unnamed", ptrTypes = "void *,const void *,char *,const char *,unsigned char *,const unsigned char *,uint8_t *,const uint8_t *", lenTypes = "size_t")
+rule posix_unnamed_buffer;
+
+// Fixed-size output array parameters such as `int pipe(int [2])` -> `(i32, i32)`.
+@map(kind = "out_array", elem = "int", count = "2")
+rule posix_out_array_2;
+
+// POSIX `-1` + `errno` failure status check, excluding infallible getters.
+@map(kind = "status", types = "int,ssize_t,off_t", check = "errno", fail = "-1")
+rule posix_errno_status;
+@map(kind = "infallible", symbols = "getpid,getppid,getuid,geteuid,getgid,getegid,getpgrp,sleep,alarm,_exit")
+rule posix_infallible;

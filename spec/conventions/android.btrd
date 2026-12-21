@@ -1,0 +1,55 @@
+//! Android convention family: JVM `.class`/`.jar` declaration reader, descriptor scalar/array
+//! mappings, nullability and thread annotations, and JNI object lifecycle.
+
+@reader(java)
+convention android;
+
+// JVM annotation names recognized by the classfile reader.
+@syntax("Nullable", "RecentlyNullable", "CheckForNull")
+syntax java_nullable;
+@syntax("NonNull", "NotNull", "Nonnull", "RecentlyNonNull")
+syntax java_nonnull;
+@syntax("UiThread", "MainThread")
+syntax java_ui_thread;
+@syntax("WorkerThread")
+syntax java_worker_thread;
+@syntax("RequiresApi")
+syntax java_availability;
+@syntax("java/io/Closeable", "java/lang/AutoCloseable")
+syntax java_closeable;
+
+// JVM descriptor primitive and built-in reference mappings.
+@map(foreign = "V", to = "void")
+typeMap j_void;
+@map(foreign = "Z", to = "bool")
+typeMap j_bool;
+@map(foreign = "B", to = "i8")
+typeMap j_byte;
+@map(foreign = "C", to = "u16")
+typeMap j_char;
+@map(foreign = "S", to = "i16")
+typeMap j_short;
+@map(foreign = "I", to = "i32")
+typeMap j_int;
+@map(foreign = "J", to = "i64")
+typeMap j_long;
+@map(foreign = "F", to = "f32")
+typeMap j_float;
+@map(foreign = "D", to = "f64")
+typeMap j_double;
+@map(foreign = "Ljava/lang/String;", to = "string")
+typeMap j_string;
+@map(foreign = "[B", to = "MemoryRange<u8>")
+typeMap j_bytes;
+@map(foreign = "[I", to = "MemoryRange<i32>")
+typeMap j_ints;
+@map(foreign = "[F", to = "MemoryRange<f32>")
+typeMap j_floats;
+
+// JVM reference handle pattern (`L...;`).
+@map(pattern = "^L([A-Za-z0-9_/$]+);$", ownership = "rc", retain = "jniRetain", release = "jniRelease", rawType = "Address<u8>")
+handle jni_object;
+
+// Java exception status propagation -> PlatformError.
+@map(kind = "status", types = "*", check = "jniException")
+rule android_exception;

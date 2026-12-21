@@ -1,0 +1,133 @@
+//! Apple convention family extending `posix`: CoreFoundation/IOKit/Objective-C syntax,
+//! Create/Copy vs Get ownership rules, framework linking, and status codes.
+
+@extends(posix) @reader(c)
+convention apple;
+
+// Objective-C & CoreFoundation syntax roles.
+@syntax("@interface")
+syntax objc_interface;
+@syntax("@protocol")
+syntax objc_protocol;
+@syntax("@end")
+syntax objc_end;
+@syntax("@property")
+syntax objc_property;
+@syntax("@class", "@optional", "@required")
+syntax objc_skip;
+@syntax("instancetype")
+syntax objc_instancetype;
+@syntax("CF_ENUM", "NS_ENUM", "CF_OPTIONS", "NS_OPTIONS", "CF_CLOSED_ENUM", "NS_CLOSED_ENUM")
+syntax cf_enum;
+@syntax("CF_ASSUME_NONNULL_BEGIN", "NS_ASSUME_NONNULL_BEGIN")
+syntax assume_nonnull_begin;
+@syntax("CF_ASSUME_NONNULL_END", "NS_ASSUME_NONNULL_END")
+syntax assume_nonnull_end;
+@syntax("CF_RETURNS_RETAINED", "NS_RETURNS_RETAINED")
+syntax returns_retained;
+@syntax("CF_RETURNS_NOT_RETAINED", "NS_RETURNS_NOT_RETAINED")
+syntax returns_not_retained;
+@syntax("CF_CONSUMED", "NS_CONSUMED", "CF_RELEASES_ARGUMENT")
+syntax consumed;
+@syntax("CF_IMPLICIT_BRIDGING_ENABLED", "CF_IMPLICIT_BRIDGING_DISABLED", "CF_EXTERN_C_BEGIN",
+	"CF_EXTERN_C_END", "__BEGIN_DECLS", "__END_DECLS", "NS_ASSUME_NONNULL_BEGIN", "NS_ASSUME_NONNULL_END",
+	"CF_AUDIT_BEGIN", "CF_AUDIT_END", "NS_HEADER_AUDIT_BEGIN", "NS_HEADER_AUDIT_END")
+syntax ignored_blocks;
+
+// Apple scalar typedefs.
+@map(foreign = "CFIndex", to = "i64")
+typeMap a_cfindex;
+@map(foreign = "CFTypeID", to = "u64")
+typeMap a_cftypeid;
+@map(foreign = "CFTimeInterval", to = "f64")
+typeMap a_cftimeinterval;
+@map(foreign = "CFStringEncoding", to = "u32")
+typeMap a_cfstringencoding;
+@map(foreign = "CFOptionFlags", to = "u64")
+typeMap a_cfoptionflags;
+@map(foreign = "CFHashCode", to = "u64")
+typeMap a_cfhashcode;
+@map(foreign = "IOReturn", to = "i32")
+typeMap a_ioreturn;
+@map(foreign = "kern_return_t", to = "i32")
+typeMap a_kern_return;
+@map(foreign = "OSStatus", to = "i32")
+typeMap a_osstatus;
+@map(foreign = "IOPMAssertionLevel", to = "u32")
+typeMap a_iopm_level;
+@map(foreign = "mach_port_t", to = "u32")
+typeMap a_mach_port;
+@map(foreign = "natural_t", to = "u32")
+typeMap a_natural_t;
+@map(foreign = "NSInteger", to = "i64")
+typeMap a_nsinteger;
+@map(foreign = "NSUInteger", to = "u64")
+typeMap a_nsuinteger;
+@map(foreign = "CGFloat", to = "f64")
+typeMap a_cgfloat;
+@map(foreign = "BOOL", to = "bool")
+typeMap a_objc_bool;
+@map(foreign = "Boolean", to = "bool")
+typeMap a_cf_boolean;
+@map(foreign = "UniChar", to = "u16")
+typeMap a_unichar;
+@map(foreign = "FourCharCode", to = "u32")
+typeMap a_fourcc;
+@map(foreign = "UInt32", to = "u32")
+typeMap a_uint32;
+@map(foreign = "SInt32", to = "i32")
+typeMap a_sint32;
+@map(foreign = "UInt16", to = "u16")
+typeMap a_uint16;
+@map(foreign = "UInt8", to = "u8")
+typeMap a_uint8;
+@map(foreign = "SInt64", to = "i64")
+typeMap a_sint64;
+@map(foreign = "UInt64", to = "u64")
+typeMap a_uint64;
+
+// Apple handle families (RC CoreFoundation, ObjC, IOKit scalar handles).
+@map(pattern = "^CFAllocatorRef$", name = "CFAllocator", ownership = "rc", retain = "CFRetain", release = "CFRelease", nullable = "true", rawType = "Address<u8>", cType = "CFAllocatorRef")
+handle apple_cf_allocator;
+@map(pattern = "^(CF|CG|Sec|CV|CM|AX|CT)[A-Za-z0-9_]*Ref$", strip = "Ref", ownership = "rc", retain = "CFRetain", release = "CFRelease", rawType = "Address<u8>")
+handle apple_cf_ref;
+@map(pattern = "^(NS|UI|MTL|AV|CA)[A-Za-z0-9_]+\\s*\\*$", ownership = "rc", retain = "objc_retain", release = "objc_release", rawType = "Address<u8>")
+handle apple_objc_obj;
+@map(pattern = "^dispatch_[a-z0-9_]+_t$", ownership = "rc", retain = "dispatch_retain", release = "dispatch_release", rawType = "Address<u8>")
+handle apple_dispatch;
+@map(pattern = "^IOPMAssertionID$", name = "IOPMAssertion", ownership = "unique", release = "IOPMAssertionRelease", closes = "false", rawType = "u32", cType = "IOPMAssertionID")
+handle apple_iopm_assertion;
+@map(pattern = "^(io_object_t|io_service_t|io_connect_t|io_iterator_t|io_registry_entry_t)$", ownership = "unique", release = "IOObjectRelease", closes = "false", rawType = "u32")
+handle apple_io_object;
+
+// Apple Create/Copy vs Get ownership naming rules (CF + Objective-C).
+@map(kind = "ownership_name", owned = "Create,Copy,alloc,new,copy,mutableCopy", borrowed = "Get,get")
+rule apple_create_copy_rule;
+
+// Apple status codes (`IOReturn`, `kern_return_t`, `OSStatus` != 0 -> PlatformError).
+@map(kind = "status", types = "IOReturn,kern_return_t,OSStatus", check = "nonZero", ok = "0")
+rule apple_status_nonzero;
+
+// Infallible Apple getters and release/retain helpers.
+@map(kind = "infallible", symbols = "CFStringGetLength,CFRetain,CFRelease,CFGetRetainCount,IOObjectRelease,IOPMAssertionRelease,CFStringCreateWithCString,IOPSCopyPowerSourcesInfo,IOServiceGetMatchingService")
+rule apple_infallible;
+
+// Framework header prefix -> macOS/iOS link framework flags.
+@map(kind = "link_framework", prefix = "CoreFoundation/", framework = "CoreFoundation")
+rule apple_fw_cf;
+@map(kind = "link_framework", prefix = "IOKit/", framework = "IOKit,CoreFoundation")
+rule apple_fw_iokit;
+@map(kind = "link_framework", prefix = "Foundation/", framework = "Foundation")
+rule apple_fw_foundation;
+@map(kind = "link_framework", prefix = "Metal/", framework = "Metal,Foundation")
+rule apple_fw_metal;
+@map(kind = "link_framework", prefix = "AppKit/", framework = "AppKit")
+rule apple_fw_appkit;
+@map(kind = "link_framework", prefix = "CoreGraphics/", framework = "CoreGraphics")
+rule apple_fw_cg;
+@map(kind = "link_framework", prefix = "CoreAudio/", framework = "CoreAudio")
+rule apple_fw_ca;
+@map(kind = "link_framework", prefix = "AudioToolbox/", framework = "AudioToolbox")
+rule apple_fw_at;
+@map(kind = "link_framework", prefix = "Security/", framework = "Security")
+rule apple_fw_sec;
