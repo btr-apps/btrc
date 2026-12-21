@@ -1,0 +1,175 @@
+"""Tests for Step 13.2: error-recovering parser, cached incremental IDE queries, and language server."""
+
+import io
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+from btrc import ide  # noqa: E402
+from test_build import Workspace  # noqa: E402
+
+
+class IdeTests(unittest.TestCase):
+    def test_recovering_parser_keeps_valid_declarations_and_statements(self):
+        ws = Workspace(self)
+        ws.write("Broken.btrc", (
+            "public i64 goodFirst(i64 x) {\n"
+            "\treturn x + 1;\n"
+            "}\n\n"
+            "public i64 hasBadStmt(i64 a) {\n"
+            "\ti64 ok = a + 2;\n"
+            "\ti64 = ;\n"
+            "\treturn ok + 3;\n"
+            "}\n\n"
+            "public i64 goodLast(i64 y) {\n"
+            "\treturn y * 2;\n"
+            "}\n"
+        ))
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        diags = server.diagnostics("Broken.btrc")
+        self.assertTrue(any(d["code"] == "E0001" and d["line"] == 7 for d in diags), diags)
+        syms = [s["name"] for s in server.symbols("Broken.btrc")]
+        self.assertIn("goodFirst", syms)
+        self.assertIn("hasBadStmt", syms)
+        self.assertIn("goodLast", syms)
+        # Hover works on both the valid statements inside the broken function AND the function after it.
+        h_in = server.hover("Broken.btrc", 6, 7)
+        self.assertIsNotNone(h_in)
+        self.assertEqual(h_in["type"], "i64")
+        h_after = server.hover("Broken.btrc", 12, 10)
+        self.assertIsNotNone(h_after)
+        self.assertEqual(h_after["type"], "i64")
+
+    def test_hover_definition_completions_and_symbols_across_modules(self):
+        ws = Workspace(self)
+        ws.write("Shapes.btrc", (
+            "/// A rectangle with width and height.\n"
+            "public class Rect {\n"
+            "\tpublic i64 width;\n"
+            "\tpublic i64 height;\n"
+            "\tpublic Rect(i64 w, i64 h) { self.width = w; self.height = h; }\n"
+            "\tpublic i64 area() { return self.width * self.height; }\n"
+            "}\n\n"
+            "/// Doubles a number.\n"
+            "public i64 twice(i64 n) { return n + n; }\n"
+        ))
+        ws.main(
+            "Rect r = Rect(3, 4);",
+            "i64 a = twice(r.area());",
+            "Console.print(a);",
+            before="import Hello.Shapes;\n\n",
+        )
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        self.assertEqual(server.diagnostics("Program.btrc"), [])
+        self.assertEqual(server.diagnostics("Shapes.btrc"), [])
+        # Symbols include doc comments.
+        syms = {s["name"]: s for s in server.symbols("Shapes.btrc")}
+        self.assertIn("Rect", syms)
+        self.assertIn("rectangle", syms["Rect"]["doc"])
+        self.assertIn("Doubles", syms["twice"]["doc"])
+        # Hover on local variable `a` and call `twice`.
+        prog_lines = (ws.package / "Program.btrc").read_text().splitlines()
+        ln_a = next(i for i, l in enumerate(prog_lines, 1) if "i64 a = twice" in l)
+        h_a = server.hover("Program.btrc", ln_a, prog_lines[ln_a - 1].index("a =") + 1)
+        self.assertIsNotNone(h_a)
+        self.assertEqual(h_a["type"], "i64")
+        # Jump to cross-module definition of `twice`.
+        col_twice = prog_lines[ln_a - 1].index("twice") + 1
+        d_twice = server.definition("Program.btrc", ln_a, col_twice)
+        self.assertIsNotNone(d_twice)
+        self.assertEqual(d_twice["path"], "Shapes.btrc")
+        self.assertEqual(d_twice["line"], 10)
+        # Dot completions on `r.` via in-memory overlay (disk file stays untouched).
+        overlay = (ws.package / "Program.btrc").read_text().replace("Console.print(a);", "r.\n\tConsole.print(a);")
+        server.open("Program.btrc", overlay)
+        ov_lines = overlay.splitlines()
+        ln_dot = next(i for i, l in enumerate(ov_lines, 1) if l.strip() == "r.")
+        comps = {c["label"]: c for c in server.completions("Program.btrc", ln_dot, ov_lines[ln_dot - 1].index("r.") + 3)}
+        self.assertIn("width", comps)
+        self.assertIn("height", comps)
+        self.assertIn("area", comps)
+        # Closing overlay restores clean diagnostics from disk.
+        server.close("Program.btrc")
+        self.assertEqual(server.diagnostics("Program.btrc"), [])
+
+    def test_incremental_fact_cache_skips_unchanged_declarations(self):
+        ws = Workspace(self)
+        ws.write("Two.btrc", (
+            "public i64 first(i64 x) { return x + 1; }\n"
+            "public i64 second(i64 y) { return y + 2; }\n"
+        ))
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        self.assertEqual(server.hover("Two.btrc", 1, 34)["type"], "i64")
+        cached_before = len(server.facts_cache)
+        # Editing `second` must hit the cached facts for `first`.
+        server.change("Two.btrc", (
+            "public i64 first(i64 x) { return x + 1; }\n"
+            "public i64 second(i64 y) { return y + 99; }\n"
+        ))
+        self.assertEqual(server.hover("Two.btrc", 1, 34)["type"], "i64")
+        self.assertEqual(len(server.facts_cache), cached_before)
+
+    def test_stdio_server_supports_ndjson_and_content_length_framing(self):
+        ws = Workspace(self)
+        server = ide.IdeWorkspace(ws.package, ws.store, ws.language)
+        self.addCleanup(server.shutdown)
+        # NDJSON session
+        reqs = [
+            {"id": 1, "query": "diagnostics", "params": {"path": "Program.btrc"}},
+            {"id": 2, "query": "symbols", "params": {"path": "Geometry.btrc"}},
+            {"id": 3, "query": "shutdown"},
+        ]
+        out = io.StringIO()
+        rc = ide.serve(server, io.StringIO("\n".join(json.dumps(r) for r in reqs) + "\n"), out)
+        self.assertEqual(rc, 0)
+        resps = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+        self.assertEqual([r["id"] for r in resps], [1, 2, 3])
+        self.assertEqual(resps[0]["result"], [])
+        self.assertIn("square", [s["name"] for s in resps[1]["result"]])
+        # Content-Length framed session
+        msg = json.dumps({"id": 9, "query": "shutdown"})
+        framed_in = io.StringIO(f"Content-Length: {len(msg)}\r\n\r\n{msg}")
+        framed_out = io.StringIO()
+        self.assertEqual(ide.serve(server, framed_in, framed_out), 0)
+        self.assertIn("Content-Length:", framed_out.getvalue())
+        self.assertIn('"id":9', framed_out.getvalue())
+
+    def test_recovering_parser_works_on_non_btrc_mini_language(self):
+        import tempfile
+        from btrc import jobs, recovery
+        with tempfile.TemporaryDirectory(prefix="btrc-mini-ide-") as d:
+            mini = Path(d)
+            (mini / "mini.btrd").write_text(
+                '@root(Decl)\nlanguage mini;\nnode Decl;\nnode Stmt;\n'
+                '@is(num) @range(-2147483648, 2147483647) type num;\n'
+                '@irreducible("def name begin body ... finish")\n'
+                'Decl fn(@declares Function<num> name, @body Stmt body);\n'
+                '@irreducible("give value ~") @terminates\nStmt give(@result num value);\n'
+                '@irreducible("n")\nnum lit(Number<num> n);\n'
+            )
+            (mini / "c.btrd").write_text(
+                '@flags("-std=c11")\n@reserved("return")\n@separator("_")\n'
+                '@probe("int main(void){return 0;}")\n'
+                '@file("{definitions:\\n}", extension = "c")\n@header("#include <{name}>")\n'
+                '@escape("[ -~]", "\\\\{octal}")\ntarget c;\n'
+                '@emit("int") type num;\n'
+                '@emit("int {name}(void) {{\\n\\t{body:\\n}\\n}}") irreducible fn;\n'
+                '@emit("return {value};") irreducible give;\n@emit("{n}") irreducible lit;\n'
+            )
+            loaded = jobs.language({"language": str(mini), "identity": "mini-rec"})
+            src = "def alpha begin give 1 ~ bad stuff ~ give 2 ~ finish\ndef beta begin give 3 ~ finish\n"
+            parsed, _ = recovery.parse_recovering(loaded, src)
+            self.assertEqual([d["label"] for d in parsed["declarations"]], ["alpha", "beta"])
+            self.assertEqual(len(parsed["diagnostics"]), 1)
+            self.assertEqual(parsed["diagnostics"][0][2], "E0001")
+
+
+if __name__ == "__main__":
+    unittest.main()
