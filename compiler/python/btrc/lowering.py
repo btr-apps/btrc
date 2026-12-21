@@ -353,7 +353,7 @@ def expand_steps(checker: types.Checker, core: Core, expansion: Expansion) -> Co
 def constant(core: Core) -> bool:
     """Whether an expression is made of numbers, constants, and pure operators only, so that
     evaluating it again gives the same value and does nothing else."""
-    if core.feature.kind != VALUE or core.feature.callable or core.feature.assigns:
+    if core.feature.kind != VALUE or core.feature.callable or core.feature.assigns or core.feature.effects:
         return False
     return all(isinstance(v, (Word, str)) or (isinstance(v, Local) and v.module is not None and v.constant)
                or (isinstance(v, Core) and constant(v))

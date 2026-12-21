@@ -22,7 +22,7 @@ from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE, Type
 from .reader import Feature, LanguageError, Parameter
-from .symbol_table import Local, Types
+from .symbol_table import CheckError, Local, Types
 from .templates import Slot, Target
 from .unwind import Control
 
@@ -149,17 +149,20 @@ class Writer(Control):
                 self.return_type, self.fn_params = self.body_return_type(core, name), self.declared_params(core)
                 saved_emitted = {p: p.emitted for p in self.fn_params if p.boxed} if is_fn else {}
                 clean_key = f"{name}Cleanup" if f"{name}Cleanup" in emit.named else "cleanup"
-                if (not feature.exits and name != "cleanup" and clean_key in emit.named
+                if (not feature.exits and name != "cleanup" and (clean_key in emit.named or len(self.statements) == 1)
                         and any(feature.parameters[i].takes == "value" for s in template.slots
                                 if (i := feature.by_name.get(s.name)) is not None)):
                     self.statements.append(([], []))
-                    filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
+                    filled = {(s.name, s.named, s.prefix, s.separator): self.slot(core, s)[0] for s in template.slots}
                     before, after = self.statements.pop()
+                    if (before or after) and clean_key not in emit.named:
+                        raise CheckError(core.word, "E0143", f"target '{self.target.name}' doesn't support "
+                                         f"'{feature.label}' with hoisted expressions")
                     chosen = emit.named[clean_key] if before or after else template
                     return chosen.fill(lambda s: s.separator.join(before if s.name == "before" else after)
                                        if s.name in ("before", "cleanup")
-                                       else filled.get((s.name, s.named), "") if (s.name, s.named) in filled
-                                       else self.slot(core, s)[0])
+                                       else filled.get((s.name, s.named, s.prefix, s.separator), "")
+                                       if (s.name, s.named, s.prefix, s.separator) in filled else self.slot(core, s)[0])
                 return template.fill(lambda slot: self.slot(core, slot)[0])
             finally:
                 for p, old in saved_emitted.items():

@@ -149,7 +149,7 @@ def constant(core: Core, code: str = "E0118", message: str = "") -> None:
     """The value of a module's variable is worked out wherever the variable is read, so it calls
     nothing and reads only other such variables."""
     msg = message or "the value of a module's constant is made of numbers, operators and other constants"
-    if core.feature.callable:
+    if core.feature.callable or core.feature.effects:
         raise CheckError(core.word, code, msg)
     has_type = any(p.takes == "TypeName" for p in core.feature.parameters)
     for parameter, value in zip(core.feature.parameters, core.values):

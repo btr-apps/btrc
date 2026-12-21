@@ -267,6 +267,17 @@ class Vectors(Case):
             "",
             before="@blocking(io) @gpu(compute) public void badEff() {}\n\n",
         )
+        # Module const forbids @effect(...) intrinsics, and @inline rejects non-callable @gpu entries.
+        self.reports(
+            "Program.btrc:1:17: error E0118: the value of a module's constant is made of numbers, operators and other constants",
+            "",
+            before="const f32x4 P = Gpu.pixelPosition();\n\n",
+        )
+        self.reports(
+            "Program.btrc:1:1: error E0122: '@inline' is for a function or property with a body",
+            "",
+            before="@inline @gpu(compute) public void badInl() {}\n\n",
+        )
 
 
 if __name__ == "__main__":

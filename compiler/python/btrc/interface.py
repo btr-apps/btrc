@@ -292,7 +292,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
          f"'{feature.label}' is for the declaration of a type" if found.get("kind") != "TypeName"
          else f"'{feature.label}' can't go on '{found['name']}'"),
         (is_inline and (not found.get("body") or found.get("constructor") or found["name"] is None
-                        or found.get("kind") == "TypeName"),
+                        or found.get("kind") == "TypeName"
+                        or any(e in found.get("forbids", ()) for e in found.get("effects", ()))),
          f"'{feature.label}' is for a function or property with a body"),
         (is_effect_wrap and (not by_itself(language, node) or found.get("kind") == "TypeName"
                              or (found["name"] is None and not found.get("body"))),

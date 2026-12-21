@@ -867,6 +867,70 @@ class GpuTargets(unittest.TestCase):
                     info = verify_dxil(raw)
                     verify_dxil_live(raw, info["bc"])
 
+        # 4. Round-4 regressions: helper returning gpuBuffer stored in local on spirv/dxil,
+        # hoisted `?:` in module const rejected truthfully on wgsl, and empty-code dependency/prelude errors.
+        pass_buf = (
+            "ReadBuffer<f32> passBuf(ReadBuffer<f32> b) { return b; }\n"
+            "@gpu(compute)\npublic void k(ReadBuffer<f32> src, ReadWriteBuffer<f32> dst) {\n"
+            "\tu32 i = Gpu.globalId().x;\n\tvar cur = passBuf(src);\n\tdst[i] = cur[i];\n}\n"
+        )
+        pb_p, pb_s = self.make_pkg({"Kernels.btrc": pass_buf})
+        for tgt in ("spirv", "dxil"):
+            with self.subTest(pass_buf=tgt):
+                r_pb = build(pb_p, pb_s, target=tgt)
+                self.assertEqual(r_pb.diagnostics, [])
+                if tgt == "spirv":
+                    verify_spirv(Path(r_pb.outputs[0]).read_bytes())
+                    if spv_val and not in_sandbox():
+                        p = subprocess.run([spv_val, "--target-env", "vulkan1.2", r_pb.outputs[0]],
+                                           capture_output=True, text=True, timeout=20)
+                        self.assertEqual(p.returncode, 0, p.stderr)
+                else:
+                    raw = Path(r_pb.outputs[0]).read_bytes()
+                    verify_dxil_live(raw, verify_dxil(raw)["bc"])
+        hoist_const = (
+            "const f32 A = 1.0;\nconst f32 X = A > 0.0 ? 2.0 : 3.0;\n"
+            "@gpu(compute) public void k(ReadWriteBuffer<f32> dst) { dst[Gpu.globalId().x] = X; }\n"
+        )
+        hc_p, hc_s = self.make_pkg({"Kernels.btrc": hoist_const})
+        r_hc_wgsl = build(hc_p, hc_s, target="wgsl")
+        self.assertEqual(len(r_hc_wgsl.diagnostics), 1)
+        self.assertIn("error E0143: target 'wgsl'", r_hc_wgsl.diagnostics[0])
+        for tgt in ("metal", "cuda", "spirv", "dxil"):
+            with self.subTest(hoist_const=tgt):
+                self.assertEqual(build(hc_p, hc_s, target=tgt).diagnostics, [])
+        # Broken non-prelude dependency (empty-code signature propagation) reports E0101 on dxil, NOT E0900.
+        bdep = root / "BadDep"
+        bdep.mkdir()
+        (bdep / "package.btrd").write_text("package BadDep;\n")
+        (bdep / "A.btrc").write_text(
+            "public MissingType bad(f32 x) { return x; }\n"
+            "public f32 wrap(f32 x) { var y = bad(x); return x; }\n"
+        )
+        bd_p, bd_s = self.make_pkg(
+            {"Kernels.btrc": "import BadDep.A;\n@gpu(compute) public void k(ReadWriteBuffer<f32> o) { o[0] = wrap(1.0); }\n"},
+            deps=(("BadDep", str(bdep)),),
+        )
+        r_bd = build(bd_p, bd_s, target="dxil")
+        self.assertTrue(any("error E0102" in d for d in r_bd.diagnostics), r_bd.diagnostics)
+        self.assertFalse(any("E0900" in d for d in r_bd.diagnostics), r_bd.diagnostics)
+        # Same broken signature in @prelude reports E0102 (both direct and via wrap), never silent empty outputs.
+        bpre = root / "BadPreSig"
+        bpre.mkdir()
+        (bpre / "package.btrd").write_text("@prelude\npackage BadPreSig;\n")
+        (bpre / "A.btrc").write_text(
+            "public MissingType bad(f32 x) { return x; }\n"
+            "public f32 wrap(f32 x) { var y = bad(x); return x; }\n"
+        )
+        for call_expr in ("bad(1.0)", "wrap(1.0)"):
+            bp2, bs2 = self.make_pkg(
+                {"Kernels.btrc": f"@gpu(compute) public void k(ReadWriteBuffer<f32> o) {{ o[0] = {call_expr}; }}\n"},
+                deps=(("BadPreSig", str(bpre)),),
+            )
+            r_bp = build(bp2, bs2, target="metal")
+            self.assertEqual(r_bp.outputs, ())
+            self.assertTrue(any("error E0102" in d for d in r_bp.diagnostics), r_bp.diagnostics)
+
 
 if __name__ == "__main__":
     unittest.main()

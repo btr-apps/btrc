@@ -224,7 +224,7 @@ class Lowerer:
             for s in node[1:]:
                 self.stmt(s)
         elif h == "alias_sym":
-            self.env[node[1]] = self.env.get(node[2], node[2])
+            self.env[node[1]] = self.expr(node[2]) if isinstance(node[2], list) else self.env.get(node[2], node[2])
         elif h == "var_loc":
             sym = self.bind_local(node[2])
             self.emit_tpl("var_loc", {"$vt": node[1], "$vn": sym, "$et": node[3] if len(node) > 3 else node[1]},

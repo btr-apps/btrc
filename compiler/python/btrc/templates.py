@@ -233,12 +233,12 @@ class Target:
                     raise LanguageError(f"{written[0].where}: @partial on '{item}' stands alone without @emit")
         self.types = {}  # each type's template, its headers, and what a file that uses it needs in each section
         for type in language.types:
-            if type not in types or types[type][0].all("partial"):
+            if type not in types or (types[type][0].all("partial") and not any(e.all("when") for e in types[type])):
                 continue
-            emit = types[type][-1].only("emit")
             if any(each.all("when") for each in types[type]):
-                raise LanguageError(f"{emit.where}: @when goes on a template of a core feature or of a generic "
-                                    f"type, and '{type}' is neither")
+                raise LanguageError(f"{types[type][0].where}: @when goes on a template of a core feature or of a "
+                                    f"generic type, and '{type}' is neither")
+            emit = types[type][-1].only("emit")
             self.types[type] = emit, includes(types[type][-1]), [(name, emit.named[name])
                                                                       for name in self.sections if name in emit.named]
         self.emits = {name: self.templates(cores[name], written) for name, written in file.templates["core"].items()

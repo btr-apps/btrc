@@ -432,6 +432,14 @@ class MultiTargetEngine(unittest.TestCase):
         res2 = build(pkg2, store2, language=lang2, target="ir")
         self.assertEqual(len(res2.diagnostics), 1)
         self.assertIn("@alias target 'a1' isn't a valid declared type", res2.diagnostics[0])
+        # @when on a plain non-generic @partial scalar type is rejected cleanly.
+        (lang / "badwhen.btrd").write_text(
+            '@partial\n@separator("_q")\n@file("{definitions:\\n}", extension = "x")\n'
+            'target badwhen;\n@when(T, f32) @partial type f32;\n'
+        )
+        res3 = build(pkg, store, language=lang, target="badwhen")
+        self.assertEqual(len(res3.diagnostics), 1)
+        self.assertIn("@when goes on a template of a core feature or of a generic type", res3.diagnostics[0])
 
 
 if __name__ == "__main__":

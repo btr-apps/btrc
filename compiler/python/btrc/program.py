@@ -166,12 +166,26 @@ class Program(Stages):
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as err:
             raise BuildError("E0900", f"{self.target.name} encoder failed: {err}") from None
 
-    def format_diags(self, path: str, parsed: dict, items: list[tuple]) -> list[list]:
+    def format_diags(self, path: str, parsed: dict, items: list[tuple], default: str = "") -> list[list]:
         source = self.read(path)
         starts = lex(source, self.language.symbols).starts
         dmap = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
         return [[self.display(path), *location(source, starts[(p := dmap.get((lbl, n), (0, None)))[0]
-                 + (p[1][tok] if p[1] else tok)]), code, msg] for lbl, n, tok, code, msg in items if code]
+                 + (p[1][tok] if p[1] else tok)]), code or default, msg]
+                for lbl, n, tok, code, msg in items if code or default]
+
+    def render_module(self, module: str, made: list[dict], forward: list[dict], absent: list[dict] = ()) -> str:
+        forward.sort(key=lambda each: each.get("inline", False))
+        both = [*made, *forward]
+        sections = {name: order_section([
+            *(item for each in both for item in each["needs"].get(name, [])),
+            *([[*each["layout"], each["sections"][name]] if each.get("layout") else each["sections"][name]
+               for each in forward if name in each["sections"]]),
+            *(each[name] for each in absent if name in each)])
+            for name in self.target.sections}
+        headers = sorted({header for each in both for header in each["includes"]})
+        definitions = [each["definition"] for each in made if each["definition"]]
+        return self.target.module(module, headers, sections, definitions)
 
     def bundled(self, module: str, made: list[dict], seen: set[tuple]):
         """Assembles a self-contained output for a non-linked target, bundling transitively used
@@ -183,21 +197,22 @@ class Program(Stages):
             batch = sorted(wanted)
             visited |= wanted
             checks = yield [("check", table["names"][other], *rest) for other, *rest in batch]
-            diags: list[list] = []
-            nxt: set[tuple] = set()
+            diags, deferred, had_err, nxt = [], [], False, set()
             for (other, *rest), each in zip(batch, checks):
                 if each is None:
-                    return None, []
+                    return None, [], []
                 if each["diagnostics"]:
-                    p = table["names"][other]
+                    had_err, p = True, table["names"][other]
                     [parsed] = yield [("parse", p)]
-                    diags += self.format_diags(p, parsed, [(rest[0], rest[1], *d) for d in each["diagnostics"]])
+                    raw_d = [(rest[0], rest[1], *d) for d in each["diagnostics"]]
+                    diags += self.format_diags(p, parsed, raw_d)
+                    deferred += self.format_diags(p, parsed, raw_d, "E0102")
                     continue
                 extra[(other, *rest)] = each
                 order.append((other, *rest))
                 nxt |= {tuple(use) for use in each["uses"]} - visited
-            if diags:
-                return None, diags
+            if had_err:
+                return None, diags, deferred
             wanted = nxt
         placed, done, active = [], set(), set()
 
@@ -214,17 +229,7 @@ class Program(Stages):
         for k in order:
             visit_dep(k)
         all_made = [*placed, *made]
-        forward = [each["forward"] for each in all_made]
-        forward.sort(key=lambda each: each.get("inline", False))
-        both = [*all_made, *forward]
-        sections = {name: order_section([
-            *(item for each in both for item in each["needs"].get(name, [])),
-            *([[*each["layout"], each["sections"][name]] if each.get("layout") else each["sections"][name]
-               for each in forward if name in each["sections"]])])
-            for name in self.target.sections}
-        headers = sorted({header for each in both for header in each["includes"]})
-        definitions = [each["definition"] for each in all_made if each["definition"]]
-        return self.target.module(module, headers, sections, definitions), []
+        return self.render_module(module, all_made, [each["forward"] for each in all_made]), [], []
 
     def instance_objects(self, path: str):
         return (yield from self.compile(("instances", path), os.path.join("objects", "instances")))
@@ -249,18 +254,7 @@ class Program(Stages):
                 return None
             forward += answers
             wanted = {tuple(use) for each in answers for use in each["uses"]} - seen
-        # Non-inline helpers come before inline bodies; layouts and type helpers order topologically.
-        forward.sort(key=lambda each: each.get("inline", False))
-        both = [*made, *forward]
-        sections = {name: order_section([
-            *(item for each in both for item in each["needs"].get(name, [])),
-            *([[*each["layout"], each["sections"][name]] if each.get("layout") else each["sections"][name]
-               for each in forward if name in each["sections"]]),
-            *(each[name] for each in absent if name in each)])
-            for name in self.target.sections}
-        headers = sorted({header for each in [*made, *forward] for header in each["includes"]})
-        definitions = [each["definition"] for each in made if each["definition"]]
-        return self.target.module(module, headers, sections, definitions)
+        return self.render_module(module, made, forward, absent)
 
     def text(self, path: str):
         """One module's file in the target: its headers, the forward declarations it needs, then
@@ -270,15 +264,21 @@ class Program(Stages):
             return None
         made = yield [("check", path, label, n) for label, n, _ in declarations]
         # An error in another module's signature has no code here, since that module reports it.
-        if None in made or any(each["diagnostics"] for each in made):
+        if None in made:
             return None
+        if any(each["diagnostics"] for each in made):
+            return None if self.compiles else {
+                "label": module, "path": None, "diagnostics": [],
+                "deferred": self.format_diags(path, (yield [("parse", path)])[0], [
+                    (lbl, n, *d) for (lbl, n, _), each in zip(declarations, made) for d in each["diagnostics"]],
+                    "E0102")}
         if not any(each["definition"] for each in made):  # nothing to write: imports and generic functions only
             return None
         own_keys = {(module, label, n) for label, n, _ in declarations}
         if not self.compiles:
-            text, diags = yield from self.bundled(module, made, own_keys)
-            if diags:
-                return {"label": module, "path": None, "diagnostics": diags}
+            text, diags, deferred = yield from self.bundled(module, made, own_keys)
+            if diags or deferred:
+                return {"label": module, "path": None, "diagnostics": diags, "deferred": deferred}
         else:
             text = yield from self.assembled(module, made, own_keys)
         if text is None:
@@ -356,12 +356,8 @@ class Program(Stages):
                     if m_info and m_info["module"]:
                         entries.append((table["names"][m_name], m_info["module"], m_info))
                         q_mods += callee_mods(m_info)
-        active_set = set(active)
-        raw = [item for item in effects.verify(entries, self.language.error_effect) if item[0] in active_set]
-        if not raw:
-            return []
         by_p: dict[str, list] = {}
-        for p, *rest in raw:
+        for p, *rest in effects.verify(entries, self.language.error_effect):
             by_p.setdefault(p, []).append(tuple(rest))
         return [d for p, parsed in zip(active, parsed_all) if p in by_p for d in self.format_diags(p, parsed, by_p[p])]
 
@@ -385,6 +381,8 @@ class Program(Stages):
                           for p, ok, sc in zip(pre_mods, pre_ok, pre_sc) if ok for ln, col, nm in sc["unknown"]]
             bundle_diags = [d for each in texts if each for d in each.get("diagnostics", ())]
             extra_diags = eff_diags + bundle_diags + pre_diags
+            if not any(diagnostics) and not extra_diags:
+                extra_diags += [d for each in texts if each for d in each.get("deferred", ())]
             if any(diagnostics) or extra_diags or any(package["diagnostics"] for package in [table, *packages]):
                 return {"executable": None, "outputs": [], "diagnostics": extra_diags}
             outputs = [found["path"] for found in texts if found and found.get("path")]
