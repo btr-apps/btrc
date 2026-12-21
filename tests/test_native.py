@@ -119,6 +119,18 @@ class Native(Case):
         workspace = self.gallery("Console.print(1 < 2);", Clock="public i64 ticks();\n")
         self.assertEqual(workspace.build().diagnostics, ["../Core/Clock.btrc:1:19: error E0001: expected '{', found ';'"])
 
+    def test_an_object_from_a_field_passed_to_a_native_function_is_kept_in_a_temporary(self):
+        holder = NOTE + "class Holder {\n\tpublic Note item;\n\tpublic Holder(Note item) { self.item = item; }\n}\n\n"
+        peek = "public @native i64 peek<T>(T value);\n"
+        target = '\n@emit("((void)({value}), (int64_t)7)")\nnative Library.Core.Peek.peek;\n'
+        workspace = self.gallery("Holder h = Holder(Note(5));", "Console.print(peek(h.item));",
+                                 before=holder, target=target, Peek=peek)
+        result = workspace.build()
+        self.assertEqual((result.diagnostics, workspace.output(result)), ([], ["7", "-5"]))
+        c = workspace.c("Gallery.Program")
+        self.assertIn("Gallery__Program__Note__store__(&temporary__2, Gallery__Program__Note__retain__(h->item))", c)
+        self.assertIn("Gallery__Program__Note__store__(&temporary__2, NULL)", c)
+
 
 if __name__ == "__main__":
     unittest.main()

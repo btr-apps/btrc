@@ -207,6 +207,21 @@ class Incremental(unittest.TestCase):
         third = self.workspace.build()
         self.assertEqual((third.diagnostics, self.workspace.output(third)), ([], ["8"]))
         self.assertFalse(any("Hello.Program" in step.name for step in third.steps), third.steps)
+        # Valid cross-module builds record zero `has private` edges in build/graph.
+        import marshal
+        graph, _ = marshal.loads((self.workspace.package / "build" / "graph").read_bytes())
+        self.assertFalse(any(node[0] == "has private" for node in graph))
+        # Failing private lookups still trigger lazy `has private` checks and update cleanly when fixed.
+        self.workspace.main("Console.print(Counter().helper());", before="import Hello.Counter;\n\n")
+        fourth = self.workspace.build()
+        self.assertEqual(fourth.diagnostics, ["Program.btrc:4:26: error E0115: 'helper' is private to 'Counter'"])
+        self.workspace.write(
+            "Counter.btrc",
+            "public class Counter {\n\tprivate i32 secret = 2;\n\tprivate i64 extra = 3;\n"
+            "\tpublic i64 helper() {\n\t\treturn self.extra * 2;\n\t}\n"
+            "\tpublic i64 value() {\n\t\treturn i64(self.secret) + self.helper();\n\t}\n}\n")
+        fifth = self.workspace.build()
+        self.assertEqual((fifth.diagnostics, self.workspace.output(fifth)), ([], ["6"]))
 
     def test_an_unrelated_generic_instance_recompiles_no_other_vtable_module(self):
         self.workspace.write(

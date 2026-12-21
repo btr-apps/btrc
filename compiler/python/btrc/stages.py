@@ -319,6 +319,16 @@ class Stages(Run):
                                        if (vis := [qualified(module, visible, each, named) for each in signatures
                                                    if own or each["access"] != "private"])}}
 
+    def mark_private(self, table: dict, shapes: dict, pairs: list[tuple[str, str]]):
+        """Populates `shape["private"]` for matching `(type, name)` pairs via per-name queries."""
+        hits = yield [("has private", table["names"][e.rpartition(".")[0]], e.rpartition(".")[2], n) for e, n in pairs]
+        added = False
+        for (each, name), hit in zip(pairs, hits):
+            if hit:
+                shapes[each] = {**shapes[each], "private": sorted({*shapes[each].get("private", ()), name})}
+                added = True
+        return added
+
     # Checking and code generation
 
     def check(self, path: str, label: str, n: int, *types: str):
@@ -341,10 +351,9 @@ class Stages(Run):
             interface["name"] if interface.get("kind") == "TypeName" else "")
         own_type = f"{module}.{own_word}" if own_word else ""
         member_names = set(mentions.get("Member", ()))
-        if declaration["owner"] and interface["name"]:
-            member_names.add(interface["name"])
-        elif interface.get("kind") == "TypeName":
-            member_names.update(f[0] for f in interface["fields"] if "." not in f[0])
+        own_members = ({interface["name"]} if declaration["owner"] and interface["name"]
+                       and not interface.get("constructor") else {f[0] for f in interface["fields"] if "." not in f[0]}
+                       if interface.get("kind") == "TypeName" else set())
         shapes, seen = {}, set()
         wanted = named([*type_names.values(), *types, *(each for found in functions.values() for one in found
                                                         for each in [*one["parameters"], one["result"]])])
@@ -368,13 +377,13 @@ class Stages(Run):
                             bool(named_arg), each == own_type) for each in asked]
             shapes.update((each, shape) for each, shape in zip(asked, found) if shape)
             wanted = {each for shape in found if shape for each in members(shape)} - seen
-        if member_names and any(each != own_type for each in shapes):
-            pairs = [(each, name) for each in sorted(shapes) if each != own_type for name in sorted(member_names)]
-            hits = yield [("has private", table["names"][e.rpartition(".")[0]], e.rpartition(".")[2], n)
-                          for e, n in pairs]
-            for (each, name), hit in zip(pairs, hits):
-                if hit:
-                    shapes[each] = {**shapes[each], "private": [*shapes[each].get("private", ()), name]}
+        ancestors, cur = [], shapes.get(own_type)
+        while cur and (ext := cur.get("extends")) and (parent := split(ext)[0]) in shapes and parent not in ancestors:
+            ancestors.append(parent)
+            cur = shapes[parent]
+        asked_priv = [(each, name) for each in ancestors for name in sorted(own_members)]
+        if asked_priv:
+            yield from self.mark_private(table, shapes, asked_priv)
         own = {"module": module, "package": table["packages"][table["owner"][path]], "name": label, "n": n,
                "parameters": interface["parameters"], "labels": interface.get("labels", []),
                "defaults": interface.get("defaults", []), "inline": bool(interface.get("inline")),
@@ -388,13 +397,19 @@ class Stages(Run):
             raw = self.find(parsed["key"]) or jobs.parse({**self.base, "source": self.read(path)})
             self.trees[path] = {(e["label"], e["n"]): e["tree"] for e in json.loads(raw).get("declarations", [])}
             tree = self.trees[path][(label, n)]
-        job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
-               "functions": functions, "types": shapes, "type_names": type_names, "variables": variables,
-               "native": native}
-        output = yield Job("check", f"{module}.{label}" + (f"<{', '.join(types)}>" if types else ""), jobs.check, job,
-                           key("check", self.identity, module, declaration["hash"], own, owner, functions, shapes,
-                               type_names, variables, native))
-        return json.loads(output)
+        tag = f"{module}.{label}" + (f"<{', '.join(types)}>" if types else "")
+        for retry in range(2):
+            job = {**self.base, "module": module, "tree": tree, "own": own, "owner": owner,
+                   "functions": functions, "types": shapes, "type_names": type_names, "variables": variables,
+                   "native": native}
+            output = yield Job("check", tag, jobs.check, job, key("check", self.identity, module, declaration["hash"],
+                               own, owner, functions, shapes, type_names, variables, native))
+            result = json.loads(output)
+            rest = ([] if retry or not result["diagnostics"] or not member_names
+                    else [(e, nm) for e in sorted(shapes) if e != own_type for nm in sorted(member_names)
+                          if (e, nm) not in asked_priv])
+            if not (rest and (yield from self.mark_private(table, shapes, rest))):
+                return result
 
     def forward(self, path: str, label: str, n: int, *types: str):
         """A declaration's forward declarations: its lines for the sections of the files that use

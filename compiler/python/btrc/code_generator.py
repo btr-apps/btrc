@@ -226,7 +226,8 @@ class Writer:
         type = self.types[value.type] if value.type else None
         if type is not None and type.reference_counted and self.source(core) is core:
             source, stored = self.source(value), parameter.has("retains") or parameter.has("result")
-            new, passed = owns(source.feature), any(calls(each) for each in core.feature.parameters)
+            new = owns(source.feature)
+            passed = core.feature.name in self.target.natives or any(calls(each) for each in core.feature.parameters)
             from_field = (not new and passed and source.feature.annotation("assignable") is not None
                           and not any(isinstance(each, Local) for each in source.values))
             if stored and not new and source.feature.parameters:  # what takes nothing, like `null`, has no reference
