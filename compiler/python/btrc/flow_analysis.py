@@ -149,7 +149,7 @@ class Flow(Members):
         the value is a narrowed variable, or one of the narrowed type, which an @implicit feature
         made the variable's type from: after `next = Track()`, `next` has a value."""
         made = self.narrowing(value) if isinstance(value, Core) and value.feature in self.language.implicit else None
-        if (not self.is_closure_mutated(local)
+        if (not local.weak and not self.is_closure_mutated(local)
                 and (variable(value) in self.narrowed or (made is not None and made.type == value.values[0].type))):
             self.narrowed |= {local}
         elif local in self.narrowed:
@@ -364,10 +364,11 @@ class Flow(Members):
                             0 if variable(target) else -1])
 
 
-def variable(core) -> Local | None:
+def variable(core, include_weak: bool = False) -> Local | None:
     """The variable that an expression reads, if reading it is all the expression does."""
     if isinstance(core, Core) and core.values and core.feature.annotation("assignable") is not None:
-        return core.values[0] if len(core.values) == 1 and type(core.values[0]) is Local else None
+        if len(core.values) == 1 and type(core.values[0]) is Local:
+            return core.values[0] if include_weak or not core.values[0].weak else None
     return None
 
 
@@ -440,7 +441,7 @@ def analyze_captures(declaration: Core) -> None:
     for node in every(declaration):
         for p, v in zip(node.feature.parameters, node.values):
             if p.has("assignable") and isinstance(v, Core):
-                loc = variable(v)
+                loc = variable(v, True)
                 if loc is not None and loc.module is None:
                     assigned.add(loc)
 

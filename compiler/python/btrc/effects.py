@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Iterable
 
+from . import ownership
 from .flow_analysis import every
 from .inference import Core
 from .symbol_table import CheckError, Local, TypeParameter, Word
@@ -133,6 +134,7 @@ def summarize(checker, declaration: Core) -> dict:
     effect_kinds, op_cats = checker.language.effect_kinds, set(checker.language.operator_categories.values())
     op_feats = {f.name for p in checker.language.pattern_operators for f in checker.language.grammar.patterns[p]}
     cell_effs = checker.language.cell.effects if checker.language.cell is not None else ()
+    weak_effs = checker.language.weak_effects
 
     def collect(node, into_direct: dict, into_calls: dict, into_vcalls: list,
                 enforced: list[str], caught: bool) -> None:
@@ -194,6 +196,9 @@ def summarize(checker, declaration: Core) -> dict:
                     record(eff, item.word, feat.label, is_caught)
             if feat.kind not in effect_kinds and "Function" not in feat.declares and "TypeName" not in feat.declares:
                 for eff in feat.effects:
+                    record(eff, item.word, feat.label, is_caught)
+            if weak_effs and feat.assigns and ownership.is_weak_expr(checker.types, item.values[feat.assigns[0][0]]):
+                for eff in weak_effs:
                     record(eff, item.word, feat.label, is_caught)
             if feat.callable == "apply":
                 target = next(v for p, v in zip(feat.parameters, item.values)

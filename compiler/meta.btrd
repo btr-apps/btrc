@@ -574,6 +574,11 @@ annotation subtype;
 @on(feature) @takes(1) @words(expression, statements, reference, bound, apply)
 annotation callable;
 
+/// Marks a member wrapper or variable declaration as a weak (non-owning) reference. With an
+/// optional category name, requires the unwrapped inner type to belong to that category.
+@on(feature) @takes(0, 1)
+annotation weak;
+
 /// The number is written after a minus sign, so it is its negative that must fit in the type.
 @on(Number)
 annotation negative;
@@ -700,9 +705,14 @@ annotation escape;
 ///   `@callable(reference)` and `@callable(bound)` define `thunk` (with `{env}`).
 /// - `@generated(cell)` defines `makeLocal`, `declareBox`, `makeParam`, `makeOwned`, `deref`,
 ///   `release`, `envRead`, `envField`, `envParam`, `envInit`, `envDrop`, `plainField`, `plainParam`,
-///   `plainInit`, `plainDrop` (using `{cell}`, `{name}`, `{value}`, `{expr}`). Handler clauses that
+///   `plainInit`, `plainDrop` (using `{cell}`, `{name}`, `{value}`, `{expr}`), and when `@weak` is
+///   present, `weakMakeLocal`, `weakEnvField`, `weakEnvParam`, `weakEnvInit`, `weakEnvDrop`,
+///   `weakPlainField`, `weakPlainParam`, `weakPlainInit`, `weakPlainDrop`. Handler clauses that
 ///   declare a variable may also define `boxed` and `boxedVal`, and binding features may define
 ///   `payloadExpr` for boxing enum-payload variables.
+/// - `@weak` variable declaration features define `load` (`{T}`, `{expr}`), `store` (`{expr}`,
+///   `{value}`), and `release` (`{value}`). Field features define `weak`, `weakStart`,
+///   `weakStartCleanup`, and `weakLast` for weak fields.
 /// - Non-section, non-around named templates omitted on a `@when` variant inherit from the default
 ///   (unconditional) template of the same feature or generic type.
 @on(template) @takes(1) @named(any)

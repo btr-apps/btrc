@@ -316,7 +316,7 @@ class Stages(Run):
         type = own["types"].get(word)
         if not type:
             return []
-        return sorted({n for n, _, a, _ in type["fields"] if a == "private" and "." not in n}
+        return sorted({n for n, _, a, *_ in type["fields"] if a == "private" and "." not in n}
                       | {n for n, fns in type["functions"].items() if any(f["access"] == "private" for f in fns)})
 
     def has_private(self, path: str, word: str, name: str):
@@ -339,8 +339,8 @@ class Stages(Run):
                          "constructors": [{**qualified(module, visible, each, named), "package": package}
                                           for each in sig["functions"].get(word, [])],
                          "generics": {generic[name]: category for name, category in type["generics"]},
-                         "fields": {name: [full(visible, written, generic), access, uninitialized]
-                                    for name, written, access, uninitialized in type["fields"]
+                         "fields": {name: [full(visible, written, generic), access, uninitialized, weak]
+                                    for name, written, access, uninitialized, weak in type["fields"]
                                     if own or access != "private"},
                          "functions": {name: vis for name, signatures in type["functions"].items()
                                        if (vis := [qualified(module, visible, each, named) for each in signatures

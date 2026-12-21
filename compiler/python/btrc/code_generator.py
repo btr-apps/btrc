@@ -17,7 +17,7 @@ The code generator does three things itself, so that no template has to:
 
 from __future__ import annotations
 
-from . import closure_emit, flow_analysis
+from . import closure_emit, flow_analysis, ownership
 from .inference import Core
 from .lexer import unescape
 from .loader import HELPER, TYPE, VALUE, Type
@@ -81,6 +81,8 @@ class Writer(Control):
         self.raw_cell = False  # True when reading a boxed local's raw cell pointer for capture passing
         self.fn_params: list[Local] = []  # parameters of the enclosing function/constructor for entry boxing
         self.saved_emitted: dict[Local, str] = {}  # original parameter emitted names before entry boxing
+        self.in_weak = False  # True while emitting a direct weak field/assignment initializer
+        self.skip_weak_id = 0  # id of the weak lvalue Core currently being emitted without weakLoad
 
     def declaration(self, core: Core) -> tuple[str, dict, dict, list]:
         """A declaration's definition; its forward declarations, which are its lines for the
@@ -125,19 +127,22 @@ class Writer(Control):
             self.includes.update(emit.includes)
             if core.values is None:  # the type's own code uses this member
                 self.uses.add(core.use)
-            saved_ret, saved_params = self.return_type, self.fn_params
+            saved_ret, saved_params, saved_weak = self.return_type, self.fn_params, self.in_weak
+            if feature.weak:
+                self.in_weak = True
             is_fn = bool(core.values and "Function" in feature.declares
                          and any(p.has("body") for p in feature.parameters))
             self.return_type, self.fn_params = self.body_return_type(core, name), self.declared_params(core)
             saved_emitted = {p: p.emitted for p in self.fn_params if p.boxed} if is_fn else {}
             try:
-                if (not feature.exits and name != "cleanup" and "cleanup" in emit.named
+                clean_key = f"{name}Cleanup" if f"{name}Cleanup" in emit.named else "cleanup"
+                if (not feature.exits and name != "cleanup" and clean_key in emit.named
                         and any(feature.parameters[i].takes == "value" for s in template.slots
                                 if (i := feature.by_name.get(s.name)) is not None)):
                     self.statements.append(([], []))
                     filled = {(s.name, s.named): self.slot(core, s)[0] for s in template.slots}
                     before, after = self.statements.pop()
-                    chosen = emit.named["cleanup"] if before or after else template
+                    chosen = emit.named[clean_key] if before or after else template
                     return chosen.fill(lambda s: s.separator.join(before if s.name == "before" else after)
                                        if s.name in ("before", "cleanup")
                                        else filled.get((s.name, s.named), "") if (s.name, s.named) in filled
@@ -147,7 +152,7 @@ class Writer(Control):
                 for p, old in saved_emitted.items():
                     p.emitted = old
                     self.boxed_active.discard(p)
-                self.return_type, self.fn_params = saved_ret, saved_params
+                self.return_type, self.fn_params, self.in_weak = saved_ret, saved_params, saved_weak
         if core.values is None or not main.passthrough or main.slots[0].name in feature.generics:
             return ""
         inner = core.values[feature.by_name[main.slots[0].name]]
@@ -176,6 +181,8 @@ class Writer(Control):
             return closure_emit.emit_callable(self, core, emit)
         if core.feature.kind != VALUE and (boxed := closure_emit.emit_boxed_stmt(self, core, emit)) is not None:
             return boxed
+        if core.feature.assigns and ownership.is_weak_expr(self.types, core.values[core.feature.assigns[0][0]]):
+            return ownership.emit_weak_assign(self, core)
         if core.feature.handles is not None:
             return self.emit_handles(core, emit)
         if "hoisted" in emit.named and (core.feature.condition is not None or core.feature.loops):
@@ -203,7 +210,7 @@ class Writer(Control):
                 return text, 0, ""
             return template.fill(lambda s: filled[(s.name, s.named)]), template.precedence, template.operator
         if template.passthrough:
-            return self.slot(core, template.slots[0])
+            return ownership.maybe_weak_load(self, core, self.slot(core, template.slots[0]))
         saved_ret, saved_params, prev_saved = self.return_type, self.fn_params, self.saved_emitted
         is_fn = bool(core.values and "Function" in core.feature.declares
                      and any(p.has("body") for p in core.feature.parameters))
@@ -221,6 +228,8 @@ class Writer(Control):
             self.scopes.append([])
         try:
             text = template.fill(lambda slot: self.slot(core, slot)[0])
+            if id(core) != self.skip_weak_id and not self.raw_cell and ownership.is_weak_expr(self.types, core):
+                return ownership.maybe_weak_load(self, core, (text, template.precedence, template.operator))
             if self.throws(core):
                 return self.hoist_call(core, text)
             return text, template.precedence, template.operator
@@ -343,7 +352,8 @@ class Writer(Control):
                     and value not in self.scopes[-1] and value not in self.pending_locals):
                 (self.pending_locals if self.defer_locals else self.scopes[-1]).append(value)
             text = self.local(value)
-            if (not parameter.has("declares") and value.boxed and self.types[value.type].reference_counted
+            if (not parameter.has("declares") and value.boxed and not value.weak
+                    and self.types[value.type].reference_counted
                     and any(calls(each) for each in core.feature.parameters)):
                 return self.hold_temp(value.type, text, True), 1, ""
             return text, 0, ""
@@ -364,15 +374,19 @@ class Writer(Control):
             return self.target.escape(unescape(value.text)), 0, ""
         if not isinstance(value, Core):
             return value.text, 0, ""
+        saved_weak, self.in_weak = self.in_weak, False
         text, precedence, operator = self.emit(value)
+        self.in_weak = saved_weak
         type = self.types[value.type] if value.type else None
         tpl = self.target.emit(core, self.types).template
         is_pass = core.feature.cast or (tpl.passthrough and tpl.slots[0].name == parameter.name)
         if type is not None and type.reference_counted and not is_pass:
-            source, stored = self.source(value), parameter.has("retains") or parameter.has("result")
+            source, stored = self.source(value), (not self.in_weak) and (
+                parameter.has("retains") or parameter.has("result"))
             hoisted = id(source) in self.hoisted
             static_fn = source.feature.callable == "statements" and not source.closure["captures"]
-            new = False if (hoisted or static_fn) else owns(source.feature)
+            new = False if (hoisted or static_fn) else (
+                owns(source.feature) or ownership.is_weak_expr(self.types, source))
             passed = (core.feature.name in self.target.supplies or core.feature.callable == "apply"
                       or any(calls(each) for each in core.feature.parameters))
             boxed_recv = (core.feature.annotation("assignable") is not None
@@ -391,20 +405,6 @@ class Writer(Control):
         if value.feature.kind == VALUE and (precedence > slot.limit or clarified or glued):
             return f"({text})", 0, ""
         return text, precedence, operator
-
-    def source(self, core: Core) -> Core:
-        """The expression that this one only passes through, as parentheses do: the target writes
-        the two the same way. An object as a type that it inherits from is that object too."""
-        feature, template = core.feature, self.target.emit(core, self.types).template
-        if feature.cast or (template.passthrough and template.slots[0].name not in feature.generics):
-            inner = core.values[0 if feature.cast else feature.by_name[template.slots[0].name]]
-            return self.source(inner) if isinstance(inner, Core) else core
-        return core
-
-    def release(self, local: Local) -> str:
-        if local.boxed:
-            return closure_emit.fill_cell(self, local.type, "release", value=self.raw_local(local))
-        return self.type(local.type, "release", self.local(local))
 
     def type(self, name: str, named: str | None, value: str = "", number: str = "") -> str:
         """A type in the target's code, or one of its named templates, filled: how the type is

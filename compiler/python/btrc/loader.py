@@ -120,6 +120,9 @@ class Language:
         self.closure_category = ""  # category of the callable type accepting effect qualifiers
         self.type_kinds: frozenset[str] = frozenset()  # helper code kinds used only inside Type features
         self.forbid_labels: list[tuple[frozenset[str], str]] = []  # (forbids, label) sorted largest-first for spelling
+        self.weak_declare: Feature | None = None  # @weak feature declaring a weak variable
+        self.weak_effects: tuple[str, ...] = ()  # @effect tags produced by creating or storing a @weak reference
+        self.heap_categories: frozenset[str] = frozenset()  # categories whose every type is a heap object
 
     def typed(self, type: str | None, generics: dict) -> bool:
         """Whether a feature's signature names a type here: a type, a @prelude type, one of the
@@ -316,6 +319,12 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.categories |= {category for _, category in declared if category is not None} | op_cats | var_cats
     language.counted = ({c for f, c in declared if f.annotation("referenceCounted")} | op_cats
                         | {c for t in language.generic.values() if t.counted or t.heap for c in t.categories})
+    non_heap_cats = {c for t in language.types.values() if not t.heap for c in t.categories} | {
+        c for f, c in declared if not f.annotation("referenceCounted") or f.annotation("referenceCounted").values}
+    heap_cats = ({c for f, c in declared if f.annotation("referenceCounted")
+                  and not f.annotation("referenceCounted").values}
+                 | {c for t in language.generic.values() if t.heap for c in t.categories})
+    language.heap_categories = frozenset(heap_cats - non_heap_cats - {None})
     symbols, keywords = set(ALONE) | {"."}, set()
     for feature in language.features:
         resolve(language, feature, split, a)
@@ -386,6 +395,9 @@ def load(directory: Path, meta: Meta | None = None, parsed: list[tuple[str, list
     language.cell = only_one([f for f in language.features if f.generated == "cell"], "@generated(cell)")
     language.block_lambda = only_one([f for f in language.features if f.callable == "statements"],
                                      "@callable(statements)")
+    language.weak_declare = only_one([f for f in language.features if f.weak and "Variable" in f.declares],
+                                     "@weak variable declaration")
+    language.weak_effects = tuple(dict.fromkeys(e for f in language.features if f.weak for e in f.effects))
     language.forbid_labels = sorted(
         [(frozenset(f.forbids), f.label) for f in language.features if f.forbids and f.kind in language.effect_kinds],
         key=lambda item: (-len(item[0]), item[1]))

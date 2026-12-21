@@ -12,7 +12,7 @@ import os
 import threading
 from pathlib import Path
 
-from . import (code_generator, effects, interface as declarations, loader, lowering, meta, reader, rules,
+from . import (code_generator, effects, interface as declarations, loader, lowering, meta, ownership, reader, rules,
                symbol_table, templates)
 from .interface import renumber
 from .lexer import NAME, LexError, lex, location, number
@@ -197,15 +197,15 @@ class Declarations:
         finish_variants(loaded, interface, self.counts,
                         lambda name, inside, tok: self.again(name, inside, first + (table[tok] if table else tok)))
         vnames = set(interface.get("variants") or ())
-        for name, type, access, uninitialized, token in interface["fields"]:
+        for name, type, access, uninitialized, token, weak in interface["fields"]:
             if name in vnames:
                 if all(f[0] != name for f in fields):
-                    fields.append([name, type, access, uninitialized])
+                    fields.append([name, type, access, uninitialized, weak])
                 continue
             member = f"{interface['name']}.{name}"
             self.counts[member] = self.counts.get(member, 0) + 1
             if self.counts[member] == 1:
-                fields.append([name, type, access, uninitialized])
+                fields.append([name, type, access, uninitialized, weak])
             elif "." not in name:  # a field's second declaration is an error; dotted backing fields duplicate on getter
                 self.again(name, interface["name"], first + (table[token] if table else token))
         for name, category, token in interface["generics"]:  # and so is a type parameter's
@@ -286,6 +286,7 @@ def check(job: dict) -> bytes:
     try:
         checked = checker.declaration(json.loads(job["tree"]))
         rules.check(checker, checked)
+        ownership.check(checker, checked)
         eff = effects.summarize(checker, checked)
         extra = {"effects": eff} if eff else {}
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance

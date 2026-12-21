@@ -70,7 +70,7 @@ def check(checker: Checker, declaration: Core) -> None:
     # Until every field with no initial value is set, a statement of the constructor may assign to
     # a field of the object, and may not use the object for anything else.
     own_type = checker.types[object.type]
-    unset = [field for field, (type, _, uninitialized) in own_type.fields.items()
+    unset = [field for field, (type, _, uninitialized, *_) in own_type.fields.items()
              if uninitialized and type in checker.types and not checker.types[type].void]
     for statement in body if unset else []:
         nodes = every(statement)

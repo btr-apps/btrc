@@ -1,0 +1,10 @@
+//! Ownership modifiers: non-owning `@weak` references.
+
+/// Marks a class field as a weak (non-owning) reference to an optional heap object. Does not keep
+/// its target alive; reads as `null` once the target is destroyed.
+@core("@weak member") @weak(object) @effect(allocates)
+Member weakMember(Member member);
+
+/// Declares a weak local variable holding a non-owning reference to an optional heap object.
+@core("@weak type name = value;") @weak(object) @effect(allocates)
+Statement weakDeclare<T>(Type<T> type, @declares Variable<T> name, T value);

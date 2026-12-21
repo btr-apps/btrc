@@ -259,7 +259,8 @@ class Target:
                     "envParam", "envInit", "envDrop", "plainField", "plainParam", "plainInit", "plainDrop")
                    if owner.generated == "cell" else ("staticDef", "heapDef", "heapPlainDef", "heapExpr")
                    if owner.callable == "statements"
-                   else ("thunk",) if owner.callable in ("reference", "bound") else ())
+                   else ("thunk",) if owner.callable in ("reference", "bound")
+                   else ("load", "store", "release") if owner.weak and "Variable" in owner.declares else ())
             for key in req:
                 if key not in made[-1].named:
                     raise LanguageError(f"{written[-1].where}: '{owner.name}' requires named template `{key}`")

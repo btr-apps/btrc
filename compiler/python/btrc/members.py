@@ -287,7 +287,7 @@ class Members(Inference):
             self.prepare_variants(core)
         elif parameter.takes == "Variable":
             made = core.values[index] = self.table.declare(value, type, not self.in_body)
-            made.constant = parameter.has("constant")
+            made.constant, made.weak = parameter.has("constant"), feature.weak
             if feature.kind == self.language.top:
                 made.module = self.table.module
             elif not self.in_body:

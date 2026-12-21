@@ -1,4 +1,102 @@
-//! C11 runtime and `@native` templates companion to `language/c.btrd`.
+//! C11 runtime, atomic reference counting, weak control blocks, and `@native` templates companion
+//! to `language/c.btrd`.
+
+// Atomic reference-counted object header and lazy weak control blocks.
+
+@emit("btrc__weak__", types = "typedef struct btrc__weak__ btrc__weak__;",
+	layouts = "struct btrc__weak__ {{\n\t_Atomic int64_t count__;\n\tatomic_flag lock__;\n\tstruct btrc__object__ *target__;\n}};")
+@include("stdatomic.h", "stdint.h")
+helper weak;
+
+@emit("btrc__object__", types = "typedef struct btrc__object__ btrc__object__;",
+	layouts = "struct btrc__object__ {{\n\t_Atomic int64_t references__;\n\tconst {helper.slot} *class__;\n\t_Atomic({helper.weak} *) weak__;\n\t_Atomic uint32_t gc_flags__;\n\tint32_t gc_slot__;\n}};")
+@include("stdatomic.h", "stdint.h")
+helper object;
+
+@emit("btrc__weak_release__",
+	helpers = "static inline void btrc__weak_release__({helper.weak} *cb__) {{\n\tif (cb__ != NULL && atomic_fetch_sub_explicit(&cb__->count__, 1, memory_order_acq_rel) == 1) {{\n\t\tfree(cb__);\n\t}}\n}}")
+@include("stdatomic.h", "stddef.h", "stdlib.h")
+helper weakRelease;
+
+@emit("btrc__weak_retain__",
+	helpers = "static inline {helper.weak} *btrc__weak_retain__({helper.weak} *cb__) {{\n\tif (cb__ != NULL) {{\n\t\tatomic_fetch_add_explicit(&cb__->count__, 1, memory_order_relaxed);\n\t}}\n\treturn cb__;\n}}")
+@include("stdatomic.h", "stddef.h")
+helper weakRetain;
+
+@emit("btrc__weak_make__",
+	helpers = "static inline {helper.weak} *btrc__weak_make__(void *raw__) {{\n\t{helper.object} *obj__ = raw__;\n\tif (obj__ == NULL || atomic_load_explicit(&obj__->references__, memory_order_relaxed) < 0) {{\n\t\treturn NULL;\n\t}}\n\t{helper.weak} *cb__ = atomic_load_explicit(&obj__->weak__, memory_order_acquire);\n\tif (cb__ == NULL) {{\n\t\t{helper.weak} *fresh__ = calloc(1, sizeof({helper.weak}));\n\t\tif (fresh__ == NULL) {{\n\t\t\tabort();\n\t\t}}\n\t\tatomic_init(&fresh__->count__, 2);\n\t\tatomic_flag_clear_explicit(&fresh__->lock__, memory_order_relaxed);\n\t\tfresh__->target__ = obj__;\n\t\t{helper.weak} *expected__ = NULL;\n\t\tif (atomic_compare_exchange_strong_explicit(&obj__->weak__, &expected__, fresh__, memory_order_acq_rel, memory_order_acquire)) {{\n\t\t\treturn fresh__;\n\t\t}}\n\t\tfree(fresh__);\n\t\tcb__ = expected__;\n\t}}\n\tatomic_fetch_add_explicit(&cb__->count__, 1, memory_order_relaxed);\n\treturn cb__;\n}}")
+@include("stdatomic.h", "stddef.h", "stdlib.h")
+helper weakMake;
+
+@emit("btrc__weak_load__",
+	helpers = "static inline void *btrc__weak_load__({helper.weak} *cb__) {{\n\tif (cb__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\twhile (atomic_flag_test_and_set_explicit(&cb__->lock__, memory_order_acquire)) {{\n\t}}\n\t{helper.object} *obj__ = cb__->target__;\n\tvoid *out__ = NULL;\n\tif (obj__ != NULL) {{\n\t\tint64_t r__ = atomic_load_explicit(&obj__->references__, memory_order_relaxed);\n\t\twhile (r__ > 0) {{\n\t\t\tif (atomic_compare_exchange_weak_explicit(&obj__->references__, &r__, r__ + 1, memory_order_acq_rel, memory_order_relaxed)) {{\n\t\t\t\tout__ = obj__;\n\t\t\t\tbreak;\n\t\t\t}}\n\t\t}}\n\t}}\n\tatomic_flag_clear_explicit(&cb__->lock__, memory_order_release);\n\treturn out__;\n}}")
+@include("stdatomic.h", "stddef.h", "stdint.h")
+helper weakLoad;
+
+@emit("btrc__weak_store__",
+	helpers = "static inline void btrc__weak_store__({helper.weak} **slot__, void *val__) {{\n\t{helper.weak} *old__ = *slot__;\n\t*slot__ = {helper.weakMake}(val__);\n\t{helper.weakRelease}(old__);\n}}")
+@include("stddef.h")
+helper weakStore;
+
+@emit("btrc__weak_clear__",
+	helpers = "static inline void btrc__weak_clear__({helper.object} *obj__) {{\n\t{helper.weak} *cb__ = atomic_exchange_explicit(&obj__->weak__, NULL, memory_order_acq_rel);\n\tif (cb__ == NULL) {{\n\t\treturn;\n\t}}\n\twhile (atomic_flag_test_and_set_explicit(&cb__->lock__, memory_order_acquire)) {{\n\t}}\n\tcb__->target__ = NULL;\n\tatomic_flag_clear_explicit(&cb__->lock__, memory_order_release);\n\t{helper.weakRelease}(cb__);\n}}")
+@include("stdatomic.h", "stddef.h")
+helper weakClear;
+
+@emit("btrc__retain__",
+	helpers = "static inline void *btrc__retain__(void *retained__) {{\n\t{helper.object} *object__ = retained__;\n\tif (object__ != NULL && atomic_load_explicit(&object__->references__, memory_order_relaxed) >= 0) {{\n\t\tatomic_fetch_add_explicit(&object__->references__, 1, memory_order_relaxed);\n\t}}\n\treturn retained__;\n}}")
+@include("stdatomic.h", "stddef.h")
+helper retain;
+
+@emit("btrc__release__",
+	helpers = "static inline void btrc__release__(void *released) {{\n\t{helper.object} *object = released;\n\tif (object == NULL || atomic_load_explicit(&object->references__, memory_order_relaxed) < 0) {{\n\t\treturn;\n\t}}\n\tif (atomic_fetch_sub_explicit(&object->references__, 1, memory_order_acq_rel) != 1) {{\n\t\treturn;\n\t}}\n\t{helper.weakClear}(object);\n\tif (object->class__ == NULL) {{\n\t\tfree(object);\n\t\treturn;\n\t}}\n\tatomic_store_explicit(&object->references__, 1, memory_order_release);\n\t((void (*)(void *))object->class__[0].function)(object);\n\tif (atomic_fetch_sub_explicit(&object->references__, 1, memory_order_acq_rel) != 1) {{\n\t\treturn;\n\t}}\n\t{helper.weakClear}(object);\n\t((void (*)(void *))object->class__[1].function)(object);\n\tfree(object);\n}}")
+@include("stdatomic.h", "stddef.h", "stdlib.h")
+helper release;
+
+@emit("btrc__alloc__",
+	helpers = "static inline void *btrc__alloc__(size_t size__, const {helper.slot} *cls__) {{\n\t{helper.object} *obj__ = calloc(1, size__);\n\tif (obj__ == NULL) {{\n\t\tabort();\n\t}}\n\tatomic_init(&obj__->references__, 1);\n\tobj__->class__ = cls__;\n\tatomic_init(&obj__->weak__, NULL);\n\tatomic_init(&obj__->gc_flags__, 0);\n\tobj__->gc_slot__ = -1;\n\treturn obj__;\n}}")
+@include("stdatomic.h", "stddef.h", "stdlib.h")
+helper alloc;
+
+@emit("btrc__plain__class__",
+	helpers = "static const {helper.slot} btrc__plain__class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .data = NULL }}\n}};")
+@include("stddef.h")
+helper plainClass;
+
+@emit("btrc__weak_cell__",
+	layouts = "typedef struct btrc__weak_cell__ {{\n\t{helper.object} object__;\n\t{helper.weak} *value;\n}} btrc__weak_cell__;",
+	helpers = "static void btrc__weak_cell____drop__(void *raw__) {{\n\tbtrc__weak_cell__ *cell__ = raw__;\n\t{helper.weakRelease}(cell__->value);\n}}\n\nstatic const {helper.slot} btrc__weak_cell____class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void))btrc__weak_cell____drop__ }},\n\t{{ .data = NULL }}\n}};\n\nstatic inline btrc__weak_cell__ *btrc__weak_cell____new__({helper.weak} *val__) {{\n\tbtrc__weak_cell__ *cell__ = {helper.alloc}(sizeof(btrc__weak_cell__), btrc__weak_cell____class__);\n\tcell__->value = val__;\n\treturn cell__;\n}}")
+@include("stddef.h")
+helper weakCell;
+
+@emit("btrc__is__",
+	helpers = "static inline bool btrc__is__(const void *object__, const void *type__) {{\n\tif (object__ == NULL) {{\n\t\treturn false;\n\t}}\n\tconst {helper.inherited} *inherited__ = ((const {helper.object} *)object__)->class__[2].data;\n\twhile (inherited__->type != NULL) {{\n\t\tif (inherited__->type == type__) {{\n\t\t\treturn true;\n\t\t}}\n\t\tinherited__ = inherited__ + 1;\n\t}}\n\treturn false;\n}}")
+@include("stdbool.h", "stddef.h")
+helper isType;
+
+@emit("btrc__cast__",
+	helpers = "static inline void *btrc__cast__(void *object__, const void *type__) {{\n\tif (!{helper.isType}(object__, type__)) {{\n\t\treturn NULL;\n\t}}\n\treturn {helper.retain}(object__);\n}}")
+@include("stddef.h")
+helper cast;
+
+@emit("btrc__raise__",
+	helpers = "static inline void btrc__raise__(void *err__, void (*report__)(void *)) {{\n\t{helper.release}({helper.error});\n\t{helper.error} = err__;\n\tbtrc__report__ = report__;\n}}")
+helper raise;
+
+@emit("btrc__drop_partial__",
+	helpers = "static inline void btrc__drop_partial__(void *partial__) {{\n\t{helper.object} *object__ = partial__;\n\tif (object__ == NULL) {{\n\t\treturn;\n\t}}\n\t{helper.weakClear}(object__);\n\tif (object__->class__ != NULL) {{\n\t\t((void (*)(void *))object__->class__[1].function)(object__);\n\t}}\n\tfree(object__);\n}}")
+@include("stddef.h", "stdlib.h")
+helper dropPartial;
+
+// Ownership core templates.
+@emit("{member.weak}", start = "{member.weakStart}", last = "{member.weakLast}")
+core weakMember;
+
+@emit("{helper.weak} *{name} = {helper.weakMake}({value});",
+	load = "({T}){helper.weakLoad}({expr})",
+	store = "{helper.weakStore}(&{expr}, {value})",
+	release = "{helper.weakRelease}({value});")
+core weakDeclare;
 
 // Runtime functions supplied by C under `@native`.
 @emit("btrc__allocate__({count}, sizeof({T}))",

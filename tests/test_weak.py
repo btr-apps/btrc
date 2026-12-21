@@ -1,0 +1,354 @@
+"""Tests for atomic ARC and `@weak` optional heap-object fields and locals."""
+
+from __future__ import annotations
+
+import unittest
+
+from test_language import Case
+
+
+class WeakCase(Case):
+    def prints(self, expected, *lines, before="", corpus="Gallery", **modules):
+        return super().prints(expected, *lines, before=before, corpus=corpus, **modules)
+
+    def reports_code(self, code, *lines, before="", contains="", corpus="Gallery", **modules):
+        result = self.program(lines, before, corpus, modules).build()
+        self.assertIsNone(result.executable)
+        self.assertTrue(result.diagnostics, f"expected {code}, got clean build")
+        self.assertTrue(any(f"error {code}:" in d for d in result.diagnostics),
+                        f"expected {code}, got {result.diagnostics}")
+        if contains:
+            self.assertTrue(any(contains in d for d in result.diagnostics),
+                            f"expected {contains!r} in {result.diagnostics}")
+
+
+class WeakReferences(WeakCase):
+    def test_back_pointer_breaks_cycle_and_expires_on_drop(self):
+        before = """
+class Album {
+    public string title;
+    public Track? first = null;
+    public Album(string title) { self.title = title; }
+    ~Album() { Console.print(self.title); }
+}
+
+class Track {
+    public string name;
+    @weak public Album? album = null;
+    public @weak Album? backup = null;
+    public Track(string name) { self.name = name; }
+    ~Track() { Console.print(self.name); }
+}
+"""
+        self.prints(
+            ["live:Kind of Blue", "backup:Kind of Blue", "Kind of Blue", "expired", "So What"],
+            'var track = Track("So What");',
+            "{",
+            '    var album = Album("Kind of Blue");',
+            "    album.first = track;",
+            "    track.album = album;",
+            "    track.backup = album;",
+            "    var a = track.album;",
+            '    if (a != null) { Console.print(f"live:{a.title}"); }',
+            '    string bt = track.backup.title || "none";',
+            '    Console.print(f"backup:{bt}");',
+            "}",
+            'if (track.album == null && track.backup == null) { Console.print("expired"); }',
+            before=before,
+        )
+
+    def test_weak_local_promotion_optional_chain_and_temporary_expiry(self):
+        before = """
+class Node {
+    public string label;
+    public Node(string label) { self.label = label; }
+    public string describe() { return f"node:{self.label}"; }
+    ~Node() { Console.print(self.label); }
+}
+"""
+        self.prints(
+            ["node:A", "A", "A", "A", "none", "fallback", "temp", "temp_expired", "fallback", "end"],
+            "@weak Node? ref = null;",
+            "{",
+            '    var n = Node("A");',
+            "    ref = n;",
+            '    Console.print(ref?.describe() || "none");',
+            '    Console.print(ref.label || "none");',
+            "    var strong = ref;",
+            "    if (strong != null) { Console.print(strong.label); }",
+            "}",
+            'Console.print(ref?.describe() || "none");',
+            'var fb = ref || Node("fallback");',
+            "Console.print(fb.label);",
+            '@weak Node? ephemeral = Node("temp");',
+            'if (ephemeral == null) { Console.print("temp_expired"); }',
+            'fb = Node("end");',
+            before=before,
+        )
+
+    def test_weak_cleared_before_destructor_runs(self):
+        before = """
+class Spy {
+    @weak public Box? selfRef = null;
+    public Spy() {}
+}
+
+class Box {
+    public string tag;
+    public Spy spy;
+    public Box(string tag, Spy spy) { self.tag = tag; self.spy = spy; }
+    ~Box() {
+        Console.print(self.tag);
+        Console.print(self.spy.selfRef == null ? "dtor_sees_null" : "dtor_sees_live");
+    }
+}
+"""
+        self.prints(
+            ["live", "x", "dtor_sees_null"],
+            "var spy = Spy();",
+            "{",
+            '    var b = Box("x", spy);',
+            "    spy.selfRef = b;",
+            '    Console.print(spy.selfRef != null ? "live" : "null");',
+            "}",
+            before=before,
+        )
+
+    def test_weak_cross_module_throwing_init_and_generic_method(self):
+        lib = """
+public class Target {
+    public string name;
+    public Target(string name) { self.name = name; }
+    ~Target() { Console.print(self.name); }
+}
+
+public class Holder {
+    @weak public Target? ref = null;
+    public Holder() {}
+}
+
+public class WeakBox<T : object> {
+    @weak public T? item = null;
+    public WeakBox(T? v) { self.item = v; }
+    public T? get() { return self.item; }
+}
+"""
+        before = """
+import Gallery.Lib;
+
+Target? maybeMake(bool fail) {
+    if (fail) { throw Error("boom"); }
+    return Target("ok");
+}
+"""
+        self.prints(
+            ["t1", "t1", "t1", "gone", "caught:boom", "ok", "ok_expired"],
+            "var h = Holder();",
+            "var wb = WeakBox<Target>(null);",
+            "{",
+            '    var t = Target("t1");',
+            "    h.ref = t;",
+            "    wb.item = t;",
+            '    Console.print(h.ref.name || "gone");',
+            '    Console.print(wb.get().name || "gone");',
+            "}",
+            'Console.print(h.ref.name || "gone");',
+            "try {",
+            "    @weak Target? bad = maybeMake(true);",
+            '    Console.print(bad.name || "unreachable");',
+            "} catch (Error e) {",
+            '    Console.print(f"caught:{e.message()}");',
+            "}",
+            "@weak Target? eph = maybeMake(false);",
+            'if (eph == null) { Console.print("ok_expired"); }',
+            before=before,
+            Lib=lib,
+        )
+
+    def test_weak_interface_inheritance_uninitialized_and_generic(self):
+        before = """
+interface ILabeled {
+    string label();
+}
+
+class Item implements ILabeled {
+    public string text;
+    public Item(string text) { self.text = text; }
+    public string label() { return self.text; }
+    ~Item() { Console.print(self.text); }
+}
+
+class BaseRef {
+    @weak public ILabeled? target;
+    public BaseRef(ILabeled? target) { self.target = target; }
+}
+
+class SubRef extends BaseRef {
+    public SubRef(ILabeled? target) { super(target); }
+}
+
+class WeakBox<T : object> {
+    @weak public T? value = null;
+    public WeakBox(T? v) { self.value = v; }
+}
+"""
+        self.prints(
+            ["hello", "hello", "hello", "gone", "gone"],
+            "var sub = SubRef(null);",
+            "var box = WeakBox<Item>(null);",
+            "{",
+            '    var item = Item("hello");',
+            "    sub.target = item;",
+            "    box.value = item;",
+            '    Console.print(sub.target?.label() || "gone");',
+            '    Console.print(box.value?.label() || "gone");',
+            "}",
+            'Console.print(sub.target?.label() || "gone");',
+            'Console.print(box.value?.label() || "gone");',
+            before=before,
+        )
+
+    def test_weak_closures_immutable_and_mutable_captures(self):
+        before = """
+class Tag {
+    public string name;
+    public Tag(string name) { self.name = name; }
+    ~Tag() { Console.print(self.name); }
+}
+"""
+        self.prints(
+            ["live:one", "one", "dead", "live:two", "cleared", "two"],
+            "@weak Tag? imm = null;",
+            "@weak Tag? mut = null;",
+            'var readImm = () => imm.name || "dead";',
+            "var clearMut = () => { mut = null; };",
+            'var readMut = () => mut.name || "cleared";',
+            "{",
+            '    var t1 = Tag("one");',
+            "    @weak Tag? w1 = t1;",
+            '    var peek = () => w1.name || "dead";',
+            '    Console.print(f"live:{peek()}");',
+            "    imm = t1;",
+            "}",
+            "Console.print(readImm());",
+            "{",
+            '    var t2 = Tag("two");',
+            "    mut = t2;",
+            '    Console.print(f"live:{readMut()}");',
+            "    clearMut();",
+            "    Console.print(readMut());",
+            "}",
+            before=before,
+        )
+
+    def test_weak_field_initializer_conditional_and_self_overwrite(self):
+        before = """
+class Thing {
+    public i64 id;
+    public Thing(i64 id) { self.id = id; }
+    ~Thing() { Console.print(self.id); }
+}
+
+class Wrapper {
+    @weak public Thing? item = Thing(99);
+    public Wrapper() {}
+}
+"""
+        self.prints(
+            ["99", "init_expired", "1", "2", "2", "1"],
+            "var w = Wrapper();",
+            'if (w.item == null) { Console.print("init_expired"); }',
+            "var a = Thing(1);",
+            "var b = Thing(2);",
+            "w.item = true ? a : b;",
+            "Console.print(w.item.id || i64(0));",
+            "w.item = w.item;",
+            "w.item = false ? a : b;",
+            "Console.print(w.item.id || i64(0));",
+            before=before,
+        )
+
+    def test_weak_never_narrows_to_prevent_toctou(self):
+        before = """
+class Album {
+    public string title;
+    public Album(string title) { self.title = title; }
+}
+
+void take(Album a) { Console.print(a.title); }
+"""
+        self.reports_code(
+            "E0119",
+            'var a = Album("x");',
+            "@weak Album? w = a;",
+            "if (w != null) { take(w); }",
+            before=before,
+            contains="put it in a variable",
+        )
+        self.reports_code(
+            "E0119",
+            'var a = Album("x");',
+            "@weak Album? w = null;",
+            "w = a;",
+            "take(w);",
+            before=before,
+            contains="put it in a variable",
+        )
+
+    def test_weak_effects_ui_allowed_realtime_and_alloc_none_forbidden(self):
+        before = """
+class Node {
+    @weak public Node? parent = null;
+    public Node() {}
+}
+
+@ui void linkUi(Node child, Node parent) {
+    child.parent = parent;
+    @weak Node? tmp = parent;
+    var p = tmp;
+    if (p != null) { return; }
+}
+"""
+        self.prints(["ok"], "var a = Node();", "var b = Node();", "linkUi(a, b);", 'Console.print("ok");', before=before)
+        # Assigning a @weak field allocates a lazy control block -> forbidden in @realtime and @alloc(none).
+        self.reports_code(
+            "E0136",
+            "var a = Node();",
+            before="class Node { @weak public Node? parent = null; public Node() {} }\n"
+                   "@realtime void bad(Node c, Node p) { c.parent = p; }\n",
+            contains="allocates",
+        )
+        self.reports_code(
+            "E0136",
+            "var a = Node();",
+            before="class Node { @weak public Node? parent = null; public Node() {} }\n"
+                   "@alloc(none) void bad(Node p) { @weak Node? w = p; }\n",
+            contains="allocates",
+        )
+
+    def test_weak_rejects_invalid_types_and_members(self):
+        # Non-optional class field / local
+        self.reports_code("E0140", "var a = A();",
+                          before="class A { public A() {} }\nclass B { @weak public A a; public B(A a) { self.a = a; } }\n")
+        self.reports_code("E0140", "var a = A();", "@weak A w = a;", before="class A { public A() {} }\n")
+        # Optional value types: integer, data enum, tuple, closure
+        self.reports_code("E0140", "@weak i64? x = null;")
+        self.reports_code("E0140", "@weak (i64, i64)? p = null;")
+        self.reports_code("E0140", "@weak Edit? e = null;", before="enum Edit { None, Add(i64 n) }\n")
+        self.reports_code("E0140", "@weak Function<void()>? f = null;")
+        self.reports_code("E0140", "var c = C();", before="class C { @weak public i64? n = null; public C() {} }\n")
+        # Unconstrained generic type parameter
+        self.reports_code("E0140", "var b = Bad<i64>();",
+                          before="class Bad<T> { @weak public T? x = null; public Bad() {} }\n")
+        # Non-field members and duplicate @weak
+        self.reports_code("E0140", "var c = C();", before="class C { public C() {} @weak public void f() {} }\n")
+        self.reports_code("E0140", "var c = C();", before="class C { public C() {} public @weak void f() {} }\n")
+        self.reports_code("E0140", "var c = C();", before="class C { @weak public C() {} }\n")
+        self.reports_code("E0140", "var c = C();", before="class C { public C() {} @weak ~C() {} }\n")
+        self.reports_code("E0140", "var c = C();", before="class C { @weak @weak public C? p = null; public C() {} }\n")
+        self.reports_code("E0140", "var c = C();",
+                          before="class C { @weak public C? p { get; set; } public C() { self.p = null; } }\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

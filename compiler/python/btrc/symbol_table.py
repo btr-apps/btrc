@@ -53,13 +53,13 @@ class Local:
     """A variable. `borrowed` is whether it is a parameter: a parameter's object belongs to the
     caller. `emitted` is its name in the target, once the code generator picks one. `constant` is
     whether no code can assign to it, and `module` the module of a variable that a module declares."""
-    __slots__ = ("text", "type", "borrowed", "emitted", "constant", "module", "const_value", "boxed", "token")
+    __slots__ = ("text", "type", "borrowed", "emitted", "constant", "module", "const_value", "boxed", "token", "weak")
 
     def __init__(self, text: str, type: str, borrowed: bool, constant: bool = False, module: str | None = None,
                  const_value: int | None = None, token: int = -1):
         self.text, self.type, self.borrowed, self.emitted = text, type, borrowed, ""
-        self.constant, self.module, self.const_value, self.boxed, self.token = (
-            constant, module, const_value, False, token)
+        self.constant, self.module, self.const_value, self.boxed, self.token, self.weak = (
+            constant, module, const_value, False, token, False)
 
 
 class UserType(Type):
@@ -102,14 +102,14 @@ class TypeParameter(Type):
     and it is reference counted if any of them can be."""
     abstract = True
 
-    def __init__(self, name: str, category: str | None, types: list[Type], reference_counted: bool):
+    def __init__(self, name: str, category: str | None, types: list[Type], reference_counted: bool, heap: bool = False):
         numbers = bool(types) and all(type.lowest is not None for type in types)
         floating = numbers and all(type.mantissa is not None for type in types)
         shared = frozenset.intersection(*(type.categories for type in types)) if types else frozenset()
         super().__init__(name, shared | ({category} - {None}), max(type.lowest for type in types) if numbers else None,
                          min(type.highest for type in types) if numbers else None,
                          min(type.mantissa for type in types) if floating else None)
-        self.word, self.reference_counted = name.rpartition(".")[2], reference_counted
+        self.word, self.reference_counted, self.heap = name.rpartition(".")[2], reference_counted, heap
         self.described = f"every type {self.word} can be"
 
 
@@ -312,7 +312,8 @@ class SymbolTable:
             if type is None:
                 counted = category is None or category in language.counted
                 types = [] if counted else [each for each in language.types.values() if category in each.categories]
-                self.types[self.type_names[name]] = TypeParameter(self.type_names[name], category, types, counted)
+                heap = category in language.heap_categories
+                self.types[self.type_names[name]] = TypeParameter(self.type_names[name], category, types, counted, heap)
         # The type this declaration is a member of, if it is one: a generic class with these type parameters.
         self.owner: str | None = job["owner"] and TYPE_NAME.sub(
             lambda found: self.type_names.get(found.group(), found.group()), job["owner"])

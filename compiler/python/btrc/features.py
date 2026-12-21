@@ -326,6 +326,13 @@ def resolve(language, feature: Feature, split, a) -> None:
         }[feature.callable]
         if not ok_call:
             raise LanguageError(f"{where}: @callable({feature.callable}) doesn't match this feature's signature")
+    if (weak := ann("weak")) is not None:
+        if weak.values and (len(weak.words()) != 1 or str(weak.values[0]) not in language.categories):
+            raise LanguageError(f"{where}: @weak names a declared category")
+        if "Variable" not in declares and "code" not in takes:
+            raise LanguageError(f"{where}: @weak goes on a wrapper or a variable declaration")
+        feature.weak = True
+        feature.weak_category = str(weak.values[0]) if weak.values else None
     # Qualify @prelude type names in the signature so they always refer to the prelude's own types.
     if feature.kind == VALUE:
         feature.result = language.qualify(feature.result)

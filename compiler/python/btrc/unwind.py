@@ -6,7 +6,7 @@ named templates on the language's `@handles`, `@contract`, and hoisted expressio
 
 from __future__ import annotations
 
-from . import flow_analysis
+from . import closure_emit, flow_analysis, ownership
 from .inference import Core
 from .loader import HELPER, VALUE, Type
 from .symbol_table import Local
@@ -360,6 +360,23 @@ class Control:
         for section, needed in emit.needs:
             self.needs[section, needed.fill(lambda slot: self.helper(slot.named))] = None
         return emit.template.fill(lambda slot: self.helper(slot.named))
+
+    def source(self, core: Core) -> Core:
+        """The expression that this one only passes through, as parentheses do: the target writes
+        the two the same way. An object as a type that it inherits from is that object too."""
+        feature, template = core.feature, self.target.emit(core, self.types).template
+        if feature.cast or (template.passthrough and template.slots[0].name not in feature.generics):
+            inner = core.values[0 if feature.cast else feature.by_name[template.slots[0].name]]
+            return self.source(inner) if isinstance(inner, Core) else core
+        return core
+
+    def release(self, local: Local) -> str:
+        if local.boxed:
+            return closure_emit.fill_cell(self, local.type, "release", register=not local.weak,
+                                          value=self.raw_local(local))
+        if local.weak:
+            return ownership.fill_weak(self, "release", value=self.local(local))[0]
+        return self.type(local.type, "release", self.local(local))
 
     def symbol(self, type: Type) -> str:
         """The name in the target of a type that a program declares. An instance of a generic class

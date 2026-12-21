@@ -52,7 +52,7 @@ def emit_local(writer, local: Local) -> str:
     """Emits a `Local` read/write expression, dereferencing active boxed capture cells."""
     base = writer.raw_local(local)
     if local in writer.boxed_active and not writer.raw_cell:
-        return fill_cell(writer, local.type, "deref", value=base)
+        return fill_cell(writer, local.type, "deref", register=not local.weak, value=base)
     return base
 
 
@@ -90,7 +90,8 @@ def emit_boxed_stmt(writer, core: Core, emit) -> tuple[str, int, str] | None:
         writer.boxed_active.add(local)
         if writer.scopes and local not in writer.scopes[-1] and local not in writer.pending_locals:
             (writer.pending_locals if writer.defer_locals else writer.scopes[-1]).append(local)
-        return fill_cell(writer, local.type, "makeLocal", name=raw, value=val_text), 0, ""
+        return fill_cell(writer, local.type, "weakMakeLocal" if local.weak else "makeLocal",
+                         register=not local.weak, name=raw, value=val_text), 0, ""
     if "boxed" in emit.named and "boxedVal" in emit.named:
         raw = writer.raw_local(local)
         val_text = emit.named["boxedVal"].fill(lambda s: writer.slot(core, s)[0])
@@ -191,18 +192,20 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
     for i, cap in enumerate(captures):
         cname = f"c{sep}{i}"
         if cap.boxed:
-            fields.append(fill_cell(writer, cap.type, "envField", name=cname))
-            env_params.append(fill_cell(writer, cap.type, "envParam", name=cname))
-            inits.append(fill_cell(writer, cap.type, "envInit", name=cname))
-            drops.append(fill_cell(writer, cap.type, "envDrop", name=cname))
+            pfx, reg = ("weakEnv", False) if cap.weak else ("env", True)
+            fields.append(fill_cell(writer, cap.type, f"{pfx}Field", register=reg, name=cname))
+            env_params.append(fill_cell(writer, cap.type, f"{pfx}Param", register=reg, name=cname))
+            inits.append(fill_cell(writer, cap.type, f"{pfx}Init", register=reg, name=cname))
+            drops.append(fill_cell(writer, cap.type, f"{pfx}Drop", register=reg, name=cname))
             writer.raw_cell = True
             cap_args.append(emit_local(writer, cap))
             writer.raw_cell = False
         else:
-            fields.append(fill_cell(writer, cap.type, "plainField", register=False, name=cname))
-            env_params.append(fill_cell(writer, cap.type, "plainParam", register=False, name=cname))
-            inits.append(fill_cell(writer, cap.type, "plainInit", register=False, name=cname))
-            if drop := fill_cell(writer, cap.type, "plainDrop", register=False, name=cname):
+            pfx = "weakPlain" if cap.weak else "plain"
+            fields.append(fill_cell(writer, cap.type, f"{pfx}Field", register=False, name=cname))
+            env_params.append(fill_cell(writer, cap.type, f"{pfx}Param", register=False, name=cname))
+            inits.append(fill_cell(writer, cap.type, f"{pfx}Init", register=False, name=cname))
+            if drop := fill_cell(writer, cap.type, f"{pfx}Drop", register=False, name=cname):
                 drops.append(drop)
             cap_args.append(emit_local(writer, cap))
     extra = {"fields": fields, "drops": drops, "envParams": env_params, "inits": inits, "captureArgs": cap_args}
