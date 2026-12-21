@@ -71,6 +71,7 @@ class Writer(Control):
         self.handlers: list[dict] = []  # stack of active `@handles` (`try`/`catch`/`finally`) frames
         self.preconditions: list[Core] = []  # queued `@contract(precondition)` wrappers for the current body
         self.postconditions: list[Core] = []  # queued `@contract(postcondition)` wrappers for the current body
+        self.pre_done = False  # True once `{preconditions}` was emitted explicitly before `@body`
         self.pending_locals: list[Local] = []  # RC locals declared by the current statement, active after it runs
         self.defer_locals = False  # True while emitting a statement with a value initializer
 
@@ -86,7 +87,8 @@ class Writer(Control):
             name: text for name in self.target.sections for text in [self.named(nodes[0], name)] if text}]
             for use, nodes in sorted(self.entries.items())]
         saved, self.includes, self.uses, self.needs = (self.includes, self.uses, self.needs), set(), set(), {}
-        self.temporaries = 0
+        self.temporaries, self.pre_done = 0, False
+        self.hoisted.clear()
         sections = {name: self.named(core, name) for name in self.target.sections}
         forward = {"sections": {name: text for name, text in sections.items() if text},
                    "includes": sorted(self.includes), "uses": sorted(self.uses), "needs": grouped(self.needs)}
@@ -207,7 +209,10 @@ class Writer(Control):
             if slot.name == "n":
                 return self.item_number, 0, ""
             if slot.name == "unwind":
-                return slot.separator.join(self.unwind(True)), 0, ""
+                return slot.separator.join(self.unwind(core.feature.exits)), 0, ""
+            if slot.name == "preconditions":
+                self.pre_done = True
+                return slot.separator.join(self.emit_contracts(self.preconditions)), 0, ""
             if (lv := feature.annotation("leaves")) is not None:
                 frame = (next(e for e in reversed(self.loops) if e[2]) if "loop" in lv.words() else self.loops[-1])
                 lines = self.cleanup_lines(frame[0], frame[1], True)
@@ -234,7 +239,7 @@ class Writer(Control):
         branch = feature.annotation("exhaustive") is not None and parameter.has("matches")
         if scoped:
             self.scopes.append([])
-        if parameter.has("body") and self.preconditions:
+        if parameter.has("body") and self.preconditions and not self.pre_done:
             texts += self.emit_contracts(self.preconditions)
         if branch:
             self.loops.append((len(self.scopes), len(self.statements), False))

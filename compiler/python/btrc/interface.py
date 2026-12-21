@@ -234,29 +234,25 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     inlined, accessor, parameters = is_inline or inlined, acc or accessor, children(language, node)
     is_effect_wrap = (bool(feature.order) and feature.parameters[feature.order[-1]].kind == feature.kind
                       and any(p.kind in language.effect_kinds for p in feature.parameters[:-1]))
-    eff_label = ""
     if is_effect_wrap:
-        for p, child in parameters[:-1]:
-            if p.kind in language.effect_kinds and child[0] == NODE:
-                eff_label = collect_effects(language, child, found.setdefault("effects", []),
-                                            found.setdefault("forbids", []))
-    elif feature.effects or feature.forbids:
-        found.setdefault("effects", []).extend(e for e in feature.effects if e not in found.get("effects", ()))
-        found.setdefault("forbids", []).extend(f for f in feature.forbids if f not in found.get("forbids", ()))
+        eff_label = next((collect_effects(language, c, found.setdefault("effects", []), found.setdefault("forbids", []))
+                          for p, c in parameters[:-1] if p.kind in language.effect_kinds and c[0] == NODE), "")
+    for key, vals in (("effects", feature.effects), ("forbids", feature.forbids)):
+        if vals and not is_effect_wrap:
+            found.setdefault(key, []).extend(v for v in vals if v not in found.get(key, ()))
     before = len(found["errors"])
     types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
     if any(p.has("body") or p.has("declares") for p in feature.parameters):
         found.update(label=found["label"] or feature.label, entry=found["entry"] or bool(feature.annotation("entry")))
     found["object"] = found["object"] or any(p.has("self") for p in feature.parameters)
     found.update({name: True for name in ("constructor", "abstract", "overrides") if feature.annotation(name)})
-    has_body, virt = any(e.has("body") for e in feature.parameters), any(e.has("virtual") for e in feature.parameters)
-    if has_body:
+    virt = any(e.has("virtual") for e in feature.parameters)
+    if any(e.has("body") for e in feature.parameters):
         found["body"] = True
     if feature.annotation("native") is not None:  # the target's template names the function's parameters
         found["names"] = []
     if feature.annotation("variant") is not None:
-        variant_interface(language, parameters, found)
-        return found
+        return variant_interface(language, parameters, found) or found
     for parameter, child in parameters:
         if parameter.has("body") or (is_effect_wrap and parameter.kind != feature.kind):
             continue
@@ -301,12 +297,11 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             if feature.default_value:
                 found["defaults"].append(len(found["parameters"]) - 1)
             found.get("names", []).append(child[2])
-        elif parameter.has("extends") and types[parameter.of]:
-            found["extends"] = types[parameter.of]
-        elif parameter.has("implements") and types[parameter.of]:
+        for k, fn in (("extends", "extends"), ("underlying", "underlying")):
+            if parameter.has(fn) and types[parameter.of]:
+                found[k] = types[parameter.of]
+        if parameter.has("implements") and types[parameter.of]:
             found.setdefault("implements", []).append(types[parameter.of])
-        elif parameter.has("underlying") and types[parameter.of]:
-            found["underlying"] = types[parameter.of]
         if parameter.kind in language.variant_kinds and not nodes(child):
             found["errors"].append([node[2], f"'{found['name']}' needs at least one variant"])
         if parameter.takes == "value":

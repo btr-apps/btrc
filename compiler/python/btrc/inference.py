@@ -182,7 +182,8 @@ class Inference:
                 return inner
         return None
 
-    def expect(self, core: Core, wanted: str, value: Core, deferred: list, assigned: bool = False) -> None:
+    def expect(self, core: Core, wanted: str, value: Core, deferred: list, assigned: bool = False,
+               retry: list | None = None) -> None:
         """Checks an expression against the type its parameter expects: now if the expression has
         a type, and later if it is deferred. An expression of another type fits if @implicit
         features convert it, which nothing does to one that is `assigned` to. Otherwise the type
@@ -205,6 +206,11 @@ class Inference:
                 # A feature's own type parameter takes an expression's type as it is, except subtype inheritance.
                 if assigned or not self.converts(core, wanted, type, value,
                                                  not set(given).isdisjoint(core.feature.generics)):
+                    if (retry is not None and not assigned and type in core.feature.generics
+                            and core.generics.get(type)
+                            and sum(1 for p in core.feature.parameters if p.kind == type) > 1):
+                        retry.append((wanted, value))
+                        return
                     raise
             if not assigned and core.loose is not None:
                 core.loose += given

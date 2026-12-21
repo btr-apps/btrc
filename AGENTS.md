@@ -186,7 +186,7 @@ overload, precedence, literal, implicit conversion, widening, narrowing, flow an
 declaration, a declaration's interface, job, cache, limit; constructor, destructor, method, field, reference
 counted, retain, release; class, interface, abstract class, parent class, inherit, extend, implement, override,
 virtual function, virtual table, subtype; enum, variant, underlying type, spare value, tuple, binding, discard,
-exhaustive switch; generic function, generic class, generic type, variadic type parameter, type parameter, type argument, instance, optional, entry
+exhaustive switch; effect, contract, precondition, postcondition, handler; generic function, generic class, generic type, variadic type parameter, type parameter, type argument, instance, optional, entry
 point, package, prelude, a function that the target supplies. A test narrows a variable, and a program narrows a number when it writes `i32(count)`. If
 something has a name in C, Swift or Go, use that name. Never coin a word, and that goes for the name of a function, a file or an
 annotation too. Explain with btrc code.

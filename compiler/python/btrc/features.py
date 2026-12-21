@@ -123,7 +123,7 @@ def resolve(language, feature: Feature, split, a) -> None:
     if implicit and (feature.kind != VALUE or [each.takes for each in feature.parameters] != ["value"]):
         raise LanguageError(f"{where}: an @implicit feature is an expression made from one expression")
     declares = feature.declares = [each.takes for each in feature.parameters if each.has("declares")]
-    if feature.annotation("native") and ("Function" not in declares or any(
+    if feature.annotation("native") and feature.kind != VALUE and ("Function" not in declares or any(
             each.has("body") for each in feature.parameters)):
         raise LanguageError(f"{where}: a @native feature declares a function, and has no @body")
     takes = [each.takes for each in feature.parameters]

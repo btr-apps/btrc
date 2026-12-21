@@ -25,8 +25,7 @@ from .reader import Declaration, Feature, LanguageError, Parameter
 SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
-BUILT_IN = ("value", "n", "before", "cleanup", "unwind", "expr", "ret", "check", "after",
-            "a_before", "a_after", "b_before", "b_after", "c_before", "c_after", "s_before", "s_after")
+BUILT_IN = ("value", "n", "before", "cleanup", "unwind", "expr", "ret", "check", "after")
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n")  # and those of a template of a generic type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
@@ -110,8 +109,10 @@ class Emit:
                            and not any(list(each.when) == [generic] and each.takes(generic, type) for each in earlier)]
                  for generic, category in feature.generics.items()}
         extra_own = (("cleanup",) if isinstance(feature, Feature) and feature.scoped else ()) + (
-            ("unwind", "n", "ret", "expr")
-            if isinstance(feature, Feature) and (feature.handles or feature.effects) else ())
+            ("preconditions",) if isinstance(feature, Feature) and feature.annotation("constructor") else ()) + (
+            ("unwind",) if isinstance(feature, Feature) and language.handler is not None
+            and feature.kind != VALUE else ()) + (
+            ("n", "ret", "expr") if isinstance(feature, Feature) and (feature.handles or feature.effects) else ())
         main_own = (*own[:1], *extra_own)
         self.template = target.template(emit.text(), feature, types, emit.where, main_own)
         self.named = {name: target.template(text, feature, types, emit.where, own or BUILT_IN)
@@ -258,6 +259,8 @@ class Target:
                 if slot.named not in self.helpers or self.helpers[slot.named][-1].param is None:
                     raise LanguageError(f"{where}: there's no parameterized helper '{slot.named}' before "
                                         f"'{feature.name}'")
+                continue
+            if slot.named in ("before", "after") and isinstance(feature, Feature) and slot.name in feature.by_name:
                 continue
             for type in types.get(slot.name, []) if slot.named else []:
                 if slot.named not in self.types[type.name][0].named:

@@ -298,6 +298,85 @@ class Effects(Case):
         for mod in ("Gallery.Program", "Gallery.Helper"):
             self.assertEqual(ws1.c(mod), ws4.c(mod))
 
+    def test_step9_effect_and_contract_regressions(self):
+        # 1. @ensures throw from return inside try/catch must escape function (not caught by own catch).
+        before_post = (
+            "bool badPost(i64 v) { throw Error(\"post-boom\"); }\n\n"
+            "@ensures(badPost(result))\n"
+            "i64 sneaky() {\n"
+            "\ttry {\n"
+            "\t\treturn 5;\n"
+            "\t} catch (IError e) {\n"
+            "\t\treturn 99;\n"
+            "\t}\n"
+            "}\n\n"
+        )
+        self.prints(["outer:post-boom"],
+                    "try { Console.print(sneaky()); } catch (IError e) { Console.print(f\"outer:{e.message()}\"); }",
+                    before=before_post, corpus="Gallery")
+        # 2. Generic protocol operators (IEquatable): rejected on @noThrow generic, caught via instance BFS on callers,
+        #    and allowed when instantiated with pure primitive types like i64.
+        self.reports(
+            "Program.btrc:2:48: error E0136: call to '==' can't guarantee avoiding 'throws'",
+            "Console.print(same(i64(1), i64(1)));",
+            before="@noThrow\nbool same<T : IEquatable>(T a, T b) { return a == b; }\n\n", corpus="Gallery")
+        self.reports(
+            "Program.btrc:6:45: error E0136: 'test' forbids 'throws', reached unguaranteed call via test > same > Bomb.operator ==",
+            "Console.print(test(Bomb(), Bomb()));",
+            before="class Bomb { public bool operator ==(Bomb o) { throw Error(\"eq\"); } }\n"
+                   "bool same<T : IEquatable>(T a, T b) { return a == b; }\n\n\n\n"
+                   "@noThrow bool test(Bomb a, Bomb b) { return same(a, b); }\n\n", corpus="Gallery")
+        self.reports(
+            "Program.btrc:7:45: error E0136: 'test' forbids 'throws', reached 'throws' via test > same > Bomb.operator == > sneaky",
+            "Console.print(test(Bomb(), Bomb()));",
+            before="void sneaky() { throw Error(\"eq\"); }\n"
+                   "class Bomb { @inline public bool operator ==(Bomb o) { sneaky(); return true; } }\n"
+                   "bool same<T : IEquatable>(T a, T b) { return a == b; }\n\n\n\n"
+                   "@noThrow bool test(Bomb a, Bomb b) { return same(a, b); }\n\n", corpus="Gallery")
+        self.prints(["true"], "Console.print(fast(i64(3), i64(3)));",
+                    before="bool same<T : IEquatable>(T a, T b) { return a == b; }\n"
+                           "@realtime bool fast(i64 a, i64 b) { return same(a, b); }\n\n", corpus="Gallery")
+        # 3. Data enum payload variant defaults checked per-variant.
+        self.reports(
+            "Program.btrc:3:27: error E0136: 'bad' forbids 'throws', reached 'throws' via bad > E.Bad > ArithmeticError.divideSigned",
+            "E e = bad();",
+            before="enum E { Bad(i64 x = i64(10) / i64(0)), Good(i64 y = 1) }\n\n"
+                   "@noThrow E bad() { return E.Bad(); }\n\n", corpus="Gallery")
+        self.prints(["1"], "E e = good(); switch (e) { case E.Bad(x): Console.print(x); case E.Good(y): Console.print(y); }",
+                    before="enum E { Bad(i64 x = i64(10) / i64(0)), Good(i64 y = 1) }\n"
+                           "@realtime E good() { return E.Good(); }\n\n", corpus="Gallery")
+        # 4. Constructor @requires forbids `self`, runs before `super(...)`, and @ensures drops mutated narrowing.
+        self.reports("Program.btrc:3:12: error E0116: 'self' can't be used in a constructor's precondition",
+                     'Person p = Person("a");',
+                     before="class Person {\n\tpublic string name;\n\t@requires(self.name.length > 0)\n"
+                            "\tpublic Person(string name) { self.name = name; }\n}\n\n", corpus="Gallery")
+        _, pre_super = self.run_program(
+            "Sub s = Sub(0);",
+            before="class Base { public i64 v; public Base(i64 v) { self.v = v; } }\n"
+                   "class Sub extends Base {\n\t@requires(n > 0)\n\tpublic Sub(i64 n) { super(i64(10) / n); }\n}\n\n")
+        self.assertEqual(pre_super.returncode, 1)
+        self.assertEqual(pre_super.stderr.splitlines(), ["precondition failed"])
+        self.reports(
+            "Program.btrc:2:10: error E0119: this may have no value: check it with `!= null` first",
+            "bad(i64(1));",
+            before="@requires(x != null)\n@ensures(x + 1 > 0)\nvoid bad(i64? x) { x = null; }\n\n", corpus="Gallery")
+        # 5. Shorthand (`for x in xs`) at EOF unwinds to source token (no IndexError, both local and transitive).
+        ws_eof = self.workspace("Gallery")
+        ws_eof.write("Program.btrc", "void main() {}\n@noThrow\nvoid bad(Vector<i64> xs) {\n\tfor x in xs {}\n}\n")
+        self.assertEqual(ws_eof.build().diagnostics, [
+            "Program.btrc:4:2: error E0136: call to 'IIterable.length' can't guarantee avoiding 'throws', "
+            "in the body of 'for'"])
+        ws_tr = self.workspace("Gallery")
+        ws_tr.write("Program.btrc", "void main() {}\n@noThrow\nvoid bad() {\n\ti64 x = i64(1) / i64(2);\n}\n")
+        self.assertEqual(ws_tr.build().diagnostics, [
+            "Program.btrc:4:17: error E0136: 'bad' forbids 'throws', reached 'throws' via "
+            "bad > ArithmeticError.divideSigned"])
+        # 6. Entry point self-conflict names 'main', not ''.
+        ws_main = self.workspace("Gallery")
+        ws_main.write("Program.btrc", "@ui\n@blocking(io)\nvoid main() {}\n")
+        self.assertEqual(ws_main.build().diagnostics, [
+            "Program.btrc:1:1: error E0136: effect 'blocks:io' conflicts with restriction 'blocks' on 'main'"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -60,6 +60,23 @@ class Members(Inference):
         elif parameter.takes == "Number":
             deferred.append((parameter.of, value))
 
+    def check_function_ref(self, core: Core, function: dict, word: Word) -> None:
+        """Validates a @memberOf `Function` parameter without `Arguments` against the feature's values."""
+        feature = core.feature
+        if (feature.accessor != "" or feature.setter_for is not None
+                or any(p.takes == "Arguments" or p.has("binds") for p in feature.parameters)):
+            return
+        vals = [core.values[i] for i, p in enumerate(feature.parameters)
+                if p.takes == "value" and isinstance(core.values[i], Core) and core.values[i].type]
+        expected = function["parameters"]
+        if len(expected) != len(vals):
+            raise CheckError(word, "E0103", f"'{function['name']}' takes {len(expected)} argument"
+                                            f"{'s' * (len(expected) != 1)}, not {len(vals)}")
+        for exp, arg in zip(expected, vals):
+            known, exp_t = core.resolve(exp)
+            if known and exp_t != arg.type and self.conversion(arg.type, exp_t, arg.word) is None:
+                raise self.mismatch(arg.word, exp_t, arg.type)
+
     def member(self, core: Core, parameter: Parameter, word: Word):
         """Member lookup: what a name refers to in the type that @memberOf names, which is the type
         of another parameter or a type parameter: a field's type, a property accessor, or a

@@ -29,8 +29,9 @@
 //! syntax. Where the pattern has the name of one of the feature's parameters, a program writes
 //! that parameter; `parameter ...` is any number of them in a row, and `parameter, ...` any number
 //! separated by that symbol. A keyword or symbol follows `...` to end it, except an unseparated
-//! trailing `parameter ...` on an auxiliary clause kind (such as `Case`), which ends at the next
-//! clause's leading keyword or the enclosing construct's closing symbol. Every other word or symbol in the pattern is a keyword or a symbol of
+//! trailing `parameter ...` on an auxiliary clause kind (such as `Case` or `Catch`), which ends
+//! when the next token no longer starts a clause of that kind (such as the next clause's leading
+//! keyword or the enclosing construct's closing symbol). Every other word or symbol in the pattern is a keyword or a symbol of
 //! the language: it must appear as written, and no name in a program can be a keyword. `@` and a
 //! word are one symbol, as `@native` is, so the word stays free for names. A word followed by `"`
 //! is also one symbol, as `f"` is: it starts interpolated text up to the closing `"`, where `{`
@@ -664,6 +665,21 @@ annotation escape;
 /// has. An instance that is reference counted has `retain`, `release` and the rest as well. Where
 /// the template is one type parameter and nothing else, as {T} is, the instance is written as
 /// that type argument is, in every way that it has no template of its own for.
+///
+/// Control-flow and contract features use named templates too:
+/// - `@contract(precondition)` and `@contract(postcondition)` define `check` (emitted at entry or
+///   before return). `@contract(postcondition)` also defines `returnRef`, `returnPost`, and
+///   `returnPostVoid` (with `{ret}`, `{value}`, `{check}`, `{cleanup}`) for wrapping returns.
+/// - `@handles` defines `withFinally`, `withFinallyVoid`, `unreachable`, `catchLabel`,
+///   `finallyErrLabel`, `retRef`, `hoistVoid`, `hoistValue`, `hoistRef`, `hoistEmpty`,
+///   `unwindReturn`, `unwindVoid`, `unwindGoto`, `saveRet`, `saveVoid`, `saveBreak`,
+///   `saveContinue`, `releaseSaved`, `releaseRet`, `dispatchErr`, `dispatchRet`, `dispatchBreak`,
+///   `dispatchContinue`, `finallyReturn`, `finallyReturnVoid`, `finallyBreak`, `finallyContinue`.
+///   Main templates on features in a language with `@handles` may use `{unwind}` (and constructors
+///   may use `{preconditions}` to run preconditions before parent construction).
+/// - Short-circuit expressions and loops with `@where`/`@unless` or `@loop` may define `hoisted`
+///   (plus `hoistedVoid`, `hoistRef`, `hoistEmpty`) using `{param.before}` and `{param.after}`
+///   slots for any value parameter whose evaluation hoisted statements.
 @on(template) @takes(1) @named(any)
 annotation emit;
 

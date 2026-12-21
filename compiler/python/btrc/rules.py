@@ -57,6 +57,10 @@ def check(checker: Checker, declaration: Core) -> None:
     object = next(value for parameter, value in zip(parameters, function.values) if parameter.has("self"))
     before = [each for parameter, value in zip(parameters, function.values) if parameter.takes == "code"
               and not parameter.has("body") for each in value]
+    for node in every(checker.preconditions):
+        if any(value is object and not parameter.has("self")
+               for parameter, value in zip(node.feature.parameters, node.values)):
+            raise CheckError(node.word, "E0116", f"'{object.text}' can't be used in a constructor's precondition")
     for node in every(before):  # what runs before the body: the constructor of the type that this one extends
         if any(value is object and not parameter.has("self")
                for parameter, value in zip(node.feature.parameters, node.values)):
@@ -70,7 +74,8 @@ def check(checker: Checker, declaration: Core) -> None:
     for statement in body if unset else []:
         nodes = every(statement)
         used = [each for each in nodes if object in each.values]
-        field = len(used) == 1 and assigned_field(nodes, used[0], own_type)
+        direct = not any(p.takes == "code" for p in statement.feature.parameters)
+        field = direct and len(used) == 1 and assigned_field(nodes, used[0], own_type)
         if field:
             unset = [each for each in unset if each != field]
         elif used:

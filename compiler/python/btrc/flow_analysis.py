@@ -291,20 +291,28 @@ def every(code) -> list[Core]:
     return found
 
 
-def has_break(code: Core | list) -> bool:
-    """Whether `code` contains a non-loop @leaves targeting the enclosing branch (ignoring nested ones)."""
+def escapes(code: Core | list, breaks: bool = True, continues: bool = True) -> bool:
+    """Whether `code` has an uncaptured @leaves targeting outside `code` (`breaks` or `continues`)."""
+    if not (breaks or continues):
+        return False
     for item in code if isinstance(code, list) else [code]:
         if not isinstance(item, Core) or item.values is None:
             continue
-        if (lv := item.feature.annotation("leaves")) is not None and "loop" not in lv.words():
-            return True
+        if (lv := item.feature.annotation("leaves")) is not None:
+            if continues if "loop" in lv.words() else breaks:
+                return True
         exh = item.feature.annotation("exhaustive")
-        if exh is not None and "wildcard" not in exh.words():
-            continue
+        branch = exh is not None and "wildcard" not in exh.words()
         for param, val in zip(item.feature.parameters, item.values):
-            if not param.has("loop") and isinstance(val, (Core, list)) and has_break(val):
+            if not param.has("loop") and isinstance(val, (Core, list)) and escapes(
+                    val, False if branch else breaks, continues):
                 return True
     return False
+
+
+def has_break(code: Core | list) -> bool:
+    """Whether `code` contains a non-loop @leaves targeting the enclosing branch (ignoring nested ones)."""
+    return escapes(code, True, False)
 
 
 def ends(code: Core | list, leaves: str = "") -> bool:
@@ -318,8 +326,11 @@ def ends(code: Core | list, leaves: str = "") -> bool:
     if code.feature.handles is not None:
         _, g_idx, h_idx, c_idx = code.feature.handles
         cleanup = code.values[c_idx]
-        if cleanup and ends(cleanup, leaves):
-            return True
+        if cleanup:
+            if ends(cleanup, leaves):
+                return True
+            if leaves != "any" and escapes(cleanup, True, leaves == ""):
+                return False
         return ends(code.values[g_idx], leaves) and all(ends(h, leaves) for h in code.values[h_idx])
     annotation = code.feature.annotation("ends")
     if annotation is None:

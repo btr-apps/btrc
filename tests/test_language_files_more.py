@@ -4,8 +4,13 @@ From the repository root:
     nix develop -c python3 -B -m unittest discover -s tests
 """
 
+import json
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 
+from btrc import jobs
 from test_build import ROOT, Workspace
 from test_language import Case
 
@@ -404,27 +409,91 @@ class LanguageFilesMore(Case):
                 ("btrc.btrd:749: 'badCon': @contract(precondition) wraps code with one condition",
                  '\n@core("badc x") @contract(precondition)\nStatement badCon(bool x);\n'),
                 ("btrc.btrd:749: 'badPost': @contract(postcondition) wraps code with one condition and one @result Variable",
-                 '\n@core("badp x d") @contract(postcondition)\nDeclaration badPost(bool x, Declaration d);\n')):
+                 '\n@core("badp x d") @contract(postcondition)\nDeclaration badPost(bool x, Declaration d);\n'),
+                ("btrc.btrd:749: 'badRes': @result on a `Variable` goes on a @contract(postcondition) feature",
+                 '\n@core("badr;")\nStatement badRes<R>(@result Variable<R> x);\n'),
+                ("btrc.btrd:749: 'badHandWord': @handles names an effect and distinct `guarded`, `handlers`, `cleanup`",
+                 '\n@core("badhw a b ... c ...") @handles("throws", guarded = a, handlers = b, cleanup = c)\n'
+                 'Statement badHandWord(Block a, Block b, Block c);\n'),
+                ("errors.btrd:67: 'tryStatement': a language has one @handles feature",
+                 '\n@core("duph a b ... [[end c]]") @handles(throws, guarded = a, handlers = b, cleanup = c)\n'
+                 'Statement dupHand(Block a, Catch b, Block c);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
-        # Custom effect, contract, and @forbids defined purely in .btrd (no btrc words in Python).
+        # Custom effect, contract (pre + post with custom @result name), custom loop param hoisting, and @subtype.
         custom = (
             '\n@core("fails;") @effect(customFail)\nStatement doCustomFail();\n'
             '\n@core("@pure") @forbids(customFail)\nEffect pureEffect();\n'
             '\n@core("check (cond) d") @contract(precondition)\nDeclaration checkDecl(bool cond, Declaration d);\n'
+            '\n@core("after (cond) d") @contract(postcondition)\n'
+            'Declaration afterDecl<R>(bool cond, @result Variable<R> ans, Declaration d);\n'
+            '\n@core("repeat (guard) body")\nStatement customLoop(bool guard, @loop Block body);\n'
         )
         custom_c = (
             '\n@emit("(void)0;")\ncore doCustomFail;\n'
             '\n@emit("")\ncore pureEffect;\n'
             '\n@emit("{d}", check = "if (!({cond})) {{\\n\\t{helper.contract}(\\"custom check\\");\\n}}")\ncore checkDecl;\n'
+            '\n@emit("{d}", check = "if (!({cond})) {{\\n\\t{helper.contract}(\\"custom post\\");\\n}}",'
+            ' returnRef = "ans__ret", returnPost = "{{\\n\\t{ret} ans__ret = {value};\\n\\t{check:\\n}\\n\\t{cleanup:\\n}\\n\\treturn ans__ret;\\n}}",'
+            ' returnPostVoid = "{check:\\n}\\n{cleanup:\\n}\\nreturn;")\ncore afterDecl;\n'
+            '\n@emit("while ({guard}) {body}",'
+            ' hoisted = "for (;;) {{\\n\\t{guard.before:\\n}\\n\\tbool g__{n} = {guard};\\n\\t{guard.after:\\n}\\n\\tif (!g__{n}) break;\\n\\t{body}\\n}}")\n'
+            '@include("stdbool.h")\ncore customLoop;\n'
         )
-        self.prints(["7"], "Console.print(ok(7));",
-                    before="check (x > 0)\n@pure\ni64 ok(i64 x) {\n\treturn x;\n}\n\n",
+        self.prints(["7", "3"], "Console.print(ok(7));", "i64 n = 0; repeat (step(n) < 3) { n++; } Console.print(n);",
+                    before="i64 step(i64 v) { return v; }\ncheck (x > 0)\nafter (ans == x)\n@pure\ni64 ok(i64 x) {\n\treturn x;\n}\n\n",
                     language=custom, target=custom_c)
         ws = self.language(custom, custom_c)
         ws.main("bad();", before="@pure\nvoid bad() {\n\tfails;\n}\n\n")
         self.assertEqual(ws.build().diagnostics,
                          ["Program.btrc:3:2: error E0136: 'fails' has effect 'customFail', forbidden here (customFail)"])
+        # Standalone mini-language with @contract(postcondition) + @result and NO @handles feature at all.
+        tmp = tempfile.TemporaryDirectory(prefix="btrc-mini-post-")
+        self.addCleanup(tmp.cleanup)
+        mini_dir = Path(tmp.name)
+        (mini_dir / "mini.btrd").write_text(
+            '@files(Decl)\nlanguage mini;\nkind Decl;\nkind Stmt;\nkind Param;\n'
+            '@is(num) @range(-2147483648, 2147483647) type i32;\n'
+            '@core("fn name(params, ...) -> res { body ... }")\n'
+            'Decl fn<R>(@declares Function<R> name, Param params, Type<R> res, @body Stmt body);\n'
+            '@core("type name")\nParam param<T>(Type<T> type, @declares Variable<T> name);\n'
+            '@core("post (cond) d") @contract(postcondition)\n'
+            'Decl postDecl<R>(bool cond, @result Variable<R> out, Decl d);\n'
+            '@core("return value;") @ends\nStmt ret<R>(@result R value);\n'
+            '@core("name")\nType<T> tn<T>(TypeName<T> name);\n'
+            '@core("name")\nT rd<T>(Variable<T> name);\n'
+            '@core("a > b", precedence = 6)\nbool gt(i32 a, i32 b);\n'
+            '@core("n")\nT lit<T : num>(Number<T> n);\n'
+            '@is(bool) type bool;\n'
+        )
+        (mini_dir / "c.btrd").write_text(
+            '@flags("-std=c11")\n@reserved("return")\n@separator("_")\n@probe("int main(void){return 0;}")\n'
+            '@binary(">", precedence = 6, family = "rel")\n'
+            '@file("{includes:\\n}\\n{definitions:\\n}", extension = "c")\n@header("#include <{name}>")\n'
+            '@escape("[ -~]", "\\\\{octal}")\ntarget c;\n'
+            '@emit("int") type i32;\n@emit("int") type bool;\n'
+            '@emit("{type} {name}") core param;\n'
+            '@emit("{res} {name}({params:, }) {{\\n\\t{body:\\n}\\n}}") core fn;\n'
+            '@emit("{d}", check = "if (!({cond})) abort();", returnRef = "out_val",'
+            ' returnPost = "{{\\n\\t{ret} out_val = {value};\\n\\t{check:\\n}\\n\\t{cleanup:\\n}\\n\\treturn out_val;\\n}}",'
+            ' returnPostVoid = "{check:\\n}\\nreturn;") @include("stdlib.h") core postDecl;\n'
+            '@emit("return {value};") core ret;\n@emit("{name}") core rd;\n'
+            '@emit("{a} > {b}") core gt;\n@emit("{n}") core lit;\n'
+        )
+        mbase = {"language": str(mini_dir), "identity": "mini-post"}
+        mp = json.loads(jobs.parse({**mbase, "source": "post (out > 0)\nfn id(i32 x) -> i32 { return x; }\n"}))
+        self.assertEqual(mp["diagnostics"], [])
+        md = mp["declarations"][0]
+        mown = {"module": "M", "package": "M", "name": md["label"], "n": 0,
+                "parameters": md["declares"]["parameters"], "labels": md["declares"]["labels"],
+                "defaults": [], "inline": False, "accessor": "", "result": md["declares"]["result"],
+                "generics": [], "types": []}
+        mc = json.loads(jobs.check({
+            **mbase, "module": "M", "tree": md["tree"], "own": mown, "owner": None,
+            "functions": {}, "types": {}, "type_names": {}, "variables": {}, "native": False}))
+        self.assertEqual(mc["diagnostics"], [])
+        self.assertIn("out_val = x;", mc["definition"])
+        self.assertIn("if (!(out_val > 0)) abort();", mc["definition"])
 
 
 if __name__ == "__main__":

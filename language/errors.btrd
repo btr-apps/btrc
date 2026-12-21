@@ -14,11 +14,11 @@ type Error;
 type ArithmeticError;
 
 /// Unchecked integer division used inside checked arithmetic helpers once divisor/overflow are handled.
-@core("@divideUnchecked(a, b)")
+@core("@divideUnchecked(a, b)") @native
 T divideUnchecked<T : integer>(T a, T b);
 
 /// Unchecked integer remainder used inside checked arithmetic helpers once divisor/overflow are handled.
-@core("@remainderUnchecked(a, b)")
+@core("@remainderUnchecked(a, b)") @native
 T remainderUnchecked<T : integer>(T a, T b);
 
 /// Checked signed integer division: throws `ArithmeticError` on zero; wraps `MIN / -1` to `MIN`.

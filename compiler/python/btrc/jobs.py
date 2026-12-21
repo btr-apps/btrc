@@ -124,7 +124,8 @@ def parse(job: dict) -> bytes:
     for each in file.declarations:  # each tree as one string, now that it is whole
         each["tree"] = written(each["tree"])
         each["hash"] = key(each["tree"])
-    return encode({"declarations": file.declarations, "imports": file.imports, "diagnostics": diagnostics})
+    return encode({"declarations": file.declarations, "imports": file.imports, "diagnostics": diagnostics,
+                   "has_forbids": any(d["declares"].get("forbids") for d in file.declarations)})
 
 
 class Declarations:

@@ -486,6 +486,73 @@ class Errors(Case):
         caller_body = c.split("int64_t Gallery__Program__caller(int64_t x) {")[1].split("\n}\n")[0]
         self.assertNotIn("btrc__failed__", caller_body)
 
+    def test_step9_soundness_regressions(self):
+        # 1. super(Note(25)) must release its argument when the parent constructor throws (no leak).
+        before_super = (
+            self.NOTE +
+            "class ParentFail {\n"
+            "\tpublic Note p;\n"
+            "\tpublic ParentFail(Note p) { self.p = p; throw Error(\"parent-fails\"); }\n"
+            "\t~ParentFail() { Console.print(i64(9999)); }\n"
+            "}\n\n"
+            "class ChildFail extends ParentFail {\n"
+            "\tpublic ChildFail() { super(Note(25)); }\n"
+            "}\n\n"
+        )
+        self.prints(["-25", "caught-parent"],
+                    "try { ChildFail c = ChildFail(); } catch (IError e) { Console.print(\"caught-parent\"); }",
+                    before=before_super, corpus="Gallery")
+        # 2. finally escaping with break cancels pending return: E0109 caught in btrc, outer RC local released!
+        self.reports(
+            "Program.btrc:1:5: error E0109: 'badBreak' returns i64, but it can reach its end without returning",
+            "Console.print(badBreak(0));",
+            before="i64 badBreak(i64 x) {\n\tswitch (x) {\n\t\tcase 0:\n\t\t\ttry { return 1; } finally { break; }\n"
+                   "\t\tdefault:\n\t\t\treturn 2;\n\t}\n}\n\n", corpus="Gallery")
+        before_leak = (
+            self.NOTE +
+            "void breakReleases(i64 x) {\n"
+            "\tNote n = Note(31);\n"
+            "\tswitch (x) {\n"
+            "\t\tcase 0:\n"
+            "\t\t\ttry { return; } finally { break; }\n"
+            "\t\tdefault:\n"
+            "\t\t\treturn;\n"
+            "\t}\n"
+            "}\n\n"
+            "i64 innerLoopBreakOk() {\n"
+            "\ttry {\n"
+            "\t\treturn 7;\n"
+            "\t} finally {\n"
+            "\t\twhile (true) { break; }\n"
+            "\t}\n"
+            "}\n\n"
+        )
+        self.prints(["-31", "7"], "breakReleases(0);", "Console.print(innerLoopBreakOk());",
+                    before=before_leak, corpus="Gallery")
+        # 3. Symmetric numeric widening on checked / and %.
+        self.prints(["5", "1", "2", "2", "5", "1"],
+                    "u8 a = 10; i64 b = 2; Console.print(a / b); Console.print(b * 5 / a);",
+                    "u8 a2 = 10; i64 b2 = 4; Console.print(a2 % b2); Console.print(b2 % a2 == 4 ? i64(2) : i64(0));",
+                    "i32 i = 10; f64 f = 2.0; Console.print(i / f); Console.print((f * 5.0) / i);",
+                    before="", corpus="Gallery")
+        # 4. @raise validates reporter signature and never collides across different error types.
+        self.reports(
+            "Program.btrc:3:23: error E0103: 'A.f' takes 0 arguments, not 1",
+            '@raise(Error("x"), A.f)',
+            before="class A { public static void f() {} }\n", corpus="Gallery")
+        self.prints(["arith", "err"],
+                    "try { @raise(ArithmeticError(\"arith\"), Error.report) } catch (IError e) { Console.print(e.message()); }",
+                    "try { throw Error(\"err\"); } catch (IError e) { Console.print(e.message()); }",
+                    before="", corpus="Gallery")
+        # 5. @divideUnchecked / @remainderUnchecked are restricted to @native packages.
+        self.reports("Program.btrc:2:16: error E0123: only a package that says @native can use '@divideUnchecked'",
+                     "Console.print(@divideUnchecked(i64(4), i64(2)));", before="", corpus="Gallery")
+        # 6. Constructor uninitialized field cannot be satisfied solely inside try/catch.
+        self.reports("Program.btrc:4:9: error E0116: 'self' can't be used until the constructor sets 'item'",
+                     "BadInit b = BadInit();",
+                     before="class BadInit {\n\tpublic string item;\n\tpublic BadInit() {\n"
+                            "\t\ttry { self.item = \"ok\"; } catch (IError e) {}\n\t}\n}\n\n", corpus="Gallery")
+
 
 if __name__ == "__main__":
     unittest.main()

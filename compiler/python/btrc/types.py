@@ -46,7 +46,8 @@ class Checker(Flow):
         self.underlying: str | None = None  # @underlying type while checking a type's @variant children
         self.variant_next = 0  # next auto-assigned value or 1-based tag for @variant children
         self.current_fn: dict | None = None  # active function dict for @defaultValue parameter ownership
-        self.contracts: list[tuple[Core, int]] = []  # queued @contract wrappers checked right before @body
+        self.contracts: list[tuple[Core, int]] = []  # queued @contract wrappers checked right before parent/body
+        self.preconditions: list[Core] = []  # checked @contract(precondition) cores for constructor rules
         self.has_exhaustive = self.has_handles = False  # fast-path flags for rules.py
 
     def declaration(self, tree: list) -> Core:
@@ -226,7 +227,7 @@ class Checker(Flow):
         return tried
 
     def fitted(self, core: Core, function: dict | None) -> Core | CheckError:
-        feature, deferred, index = core.feature, [], 0
+        feature, deferred, retry, index = core.feature, [], [], 0
         if feature.variadic is not None:
             self.setup_variadic(core)
         try:
@@ -287,6 +288,8 @@ class Checker(Flow):
                     for each in [*function["parameters"], function["result"]]:
                         self.known(core, each, value)
                     self.bind(core, parameter.of, function["result"], value)
+                    if parameter.has("memberOf") and feature.body is None:
+                        self.check_function_ref(core, function, value)
                 elif parameter.takes == "TypeArguments":  # for the type parameters that nothing has given a type
                     own = [name for name in function.get("generics", {}) if name not in core.types] if value else []
                     if len(value) != len(own):
@@ -310,7 +313,12 @@ class Checker(Flow):
                             raise CheckError(value, "E0101", f"'{value.text}' is a type, not a variable", False)
                         if parameter.has("matches") and self.matched is not None and feature.scrutinee is None:
                             self.bind(core, parameter.kind, self.matched, core.word)
-                        self.expressions(core, index, deferred)
+                        self.expressions(core, index, deferred, retry)
+            for wanted, val in retry:
+                if not core.resolve(wanted)[0]:
+                    self.bind(core, wanted, val.type, val.word)
+                else:
+                    self.expect(core, wanted, val, deferred)
             known, result = core.resolve(feature.result)
             if not known:
                 core.pending, core.category = result, self.category(core, result)
@@ -326,7 +334,7 @@ class Checker(Flow):
             return error
         return core
 
-    def expressions(self, core: Core, index: int, deferred: list) -> None:
+    def expressions(self, core: Core, index: int, deferred: list, retry: list | None = None) -> None:
         """Checks the expressions that the program wrote for one parameter: each can have the type
         the parameter expects, and can be assigned to if the parameter is @assignable. A core
         feature assigns to the variable itself, whether a test has narrowed it or not."""
@@ -343,7 +351,7 @@ class Checker(Flow):
             if parameter.has("assignable"):
                 self.assignable(core.feature, place)
             self.expect(core, pack[pos] if pack is not None else parameter.kind, each, deferred,
-                        parameter.has("assignable"))
+                        parameter.has("assignable"), retry)
 
     def commit(self, core: Core) -> Core:
         """Makes the overload that fits the node's meaning. It infers the deferred types that depend
@@ -351,8 +359,8 @@ class Checker(Flow):
         its parameters, in the pattern's order."""
         feature, types, core.loose = core.feature, self.types, None
         if feature.annotation("native") is not None and not self.table.native:
-            raise CheckError(core.word, "E0123", f"only a package that says @native can declare a function with "
-                                                 f"'{feature.label}'")
+            what = "declare a function with" if "Function" in feature.declares else "use"
+            raise CheckError(core.word, "E0123", f"only a package that says @native can {what} '{feature.label}'")
         if (lv := feature.annotation("leaves")) is not None:
             if "loop" in lv.words() and not self.loops:
                 raise CheckError(core.word, "E0117", f"'{feature.label}' is only for the body of a loop")
@@ -415,8 +423,8 @@ class Checker(Flow):
                     elif isinstance(value, tuple) and parameter.has("matches"):
                         self.commit_matches(core, index, value)
                     elif isinstance(value, tuple):  # code, or an expression that follows code
-                        if parameter.has("body") and self.contracts:
-                            effects.check_contracts(self)
+                        if self.contracts and (parameter.has("body") or (constructor and index in feature.defaulted)):
+                            effects.check_contracts(self, value if parameter.has("body") else None)
                         self.commit_code(core, index, parameter, value, sides)
         finally:
             if scoped:

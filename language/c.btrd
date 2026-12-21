@@ -172,7 +172,7 @@ helper first;
 helper abstract;
 
 @emit("btrc__is__",
-	helpers = "static inline bool btrc__is__(const void *object__, const void *type__) {{\n\tif (object__ == NULL) {{\n\t\treturn false;\n\t}}\n\tconst {helper.inherited} *inherited__ = (({helper.object} *)object__)->class__[2].data;\n\twhile (inherited__->type != NULL) {{\n\t\tif (inherited__->type == type__) {{\n\t\t\treturn true;\n\t\t}}\n\t\tinherited__ = inherited__ + 1;\n\t}}\n\treturn false;\n}}")
+	helpers = "static inline bool btrc__is__(const void *object__, const void *type__) {{\n\tif (object__ == NULL) {{\n\t\treturn false;\n\t}}\n\tconst {helper.inherited} *inherited__ = ((const {helper.object} *)object__)->class__[2].data;\n\twhile (inherited__->type != NULL) {{\n\t\tif (inherited__->type == type__) {{\n\t\t\treturn true;\n\t\t}}\n\t\tinherited__ = inherited__ + 1;\n\t}}\n\treturn false;\n}}")
 @include("stdbool.h", "stddef.h")
 helper isType;
 
@@ -235,9 +235,15 @@ core effectSignature;
 core requiresDeclaration;
 @emit("{member}", check = "if (!({condition})) {{\n\t{helper.contract}(\"precondition failed\");\n}}")
 core requiresMember;
-@emit("{declaration}", check = "if (!({condition})) {{\n\t{helper.contract}(\"postcondition failed\");\n}}")
+@emit("{declaration}", check = "if (!({condition})) {{\n\t{helper.contract}(\"postcondition failed\");\n}}",
+	returnRef = "value__return",
+	returnPost = "{{\n\t{ret} value__return = {value};\n\t{check:\n}\n\t{cleanup:\n}\n\treturn value__return;\n}}",
+	returnPostVoid = "{check:\n}\n{cleanup:\n}\nreturn;")
 core ensuresDeclaration;
-@emit("{member}", check = "if (!({condition})) {{\n\t{helper.contract}(\"postcondition failed\");\n}}")
+@emit("{member}", check = "if (!({condition})) {{\n\t{helper.contract}(\"postcondition failed\");\n}}",
+	returnRef = "value__return",
+	returnPost = "{{\n\t{ret} value__return = {value};\n\t{check:\n}\n\t{cleanup:\n}\n\treturn value__return;\n}}",
+	returnPostVoid = "{check:\n}\n{cleanup:\n}\nreturn;")
 core ensuresMember;
 @emit("")
 core blockIo;
@@ -402,11 +408,11 @@ core uninitializedField;
 
 // A constructor. `{name}__set__` runs it on an object: the parent's constructor first, which
 // leaves the object an object of the parent class, then the class's own `start`, then the body.
-@emit("void {name}__set__({O} {self}{parameters+:, }) {{\n\t{parent:\n}\n\t{O.start}({self});\n\tif ({helper.failed}()) {{\n\t\treturn;\n\t}}\n\t{body:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set__(made{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\t{helper.dropPartial}(made);\n\t\treturn NULL;\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
+@emit("void {name}__set__({O} {self}{parameters+:, }) {{\n\t{preconditions:\n}\n\t{parent:\n}\n\t{O.start}({self});\n\tif ({helper.failed}()) {{\n\t\treturn;\n\t}}\n\t{body:\n}\n}}\n\n{O} {name}({parameters:, |void}) {{\n\t{O} made = {O.new}();\n\t{name}__set__(made{parameters.name+:, });\n\tif ({helper.failed}()) {{\n\t\t{helper.dropPartial}(made);\n\t\treturn NULL;\n\t}}\n\treturn made;\n}}{parameters.defaults+:\n\n}",
 	declarations = "void {name}__set__({O} {self}{parameters+:, });\n{O} {name}({parameters:, |void});{parameters.defaultDeclarations+:\n}")
 core constructor;
 
-@when(P, class) @emit("{constructor}__set__(({P}){self}{arguments+:, });\nif ({helper.failed}()) {{\n\treturn;\n}}")
+@when(P, class) @emit("{constructor}__set__(({P}){self}{arguments+:, });\nif ({helper.failed}()) {{\n\t{unwind:\n}\n}}")
 core callParent;
 @emit("")
 core callParent;
@@ -597,8 +603,8 @@ core caseDefault;
 @emit("default: {helper.abstract}();")
 core unreachableCase;
 
-@emit("{helper.raise}({value}, btrc__report__{fn});\n{unwind:\n}",
-	helpers = "static void btrc__report__{fn}(void *err__) {{\n\t{fn}(({E})err__);\n}}")
+@emit("{helper.raise}({value}, btrc__report__{fn}__);\n{unwind:\n}",
+	helpers = "static inline void btrc__report__{fn}__(void *err__) {{\n\t{fn}(err__);\n}}")
 core raiseError;
 
 @emit("if ({helper.isType}({helper.error}, {E.id})) {{\n\t{type} {name} = ({type}){helper.error};\n\t{helper.error} = NULL;\n\t{body:\n}\n\t{cleanup:\n}\n}}")
@@ -608,6 +614,9 @@ core catchClause;
 	withFinally = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{ret} ret__{n} = ({ret}){{ 0 }};\n\t(void)ret__{n};\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = btrc__report__;\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n\t{expr}\n}}",
 	withFinallyVoid = "{{\n\tint action__{n} = 0;\n\tvoid *saved__{n} = NULL;\n\tvoid (*saved_report__{n})(void *) = NULL;\n\t{body}\n\tgoto finally__{n};\ncatch__{n}:;\n\t{catches: else |if (0) ;} else {{\n\t\tgoto finally_err__{n};\n\t}}\n\tgoto finally__{n};\nfinally_err__{n}:;\n\tsaved__{n} = {helper.error};\n\tsaved_report__{n} = btrc__report__;\n\t{helper.error} = NULL;\n\taction__{n} = 4;\nfinally__{n}:;\n\t{after}\n\t{check:\n}\n}}",
 	unreachable = "{helper.abstract}();",
+	catchLabel = "catch__{n}",
+	finallyErrLabel = "finally_err__{n}",
+	retRef = "ret__{n}",
 	hoistVoid = "{expr};\nif ({helper.failed}()) {{\n\t{unwind:\n}\n}}",
 	hoistValue = "{ret} call__{n} = {expr};\nif ({helper.failed}()) {{\n\t{unwind:\n}\n}}",
 	hoistRef = "call__{n}",
@@ -628,22 +637,20 @@ core catchClause;
 	finallyReturn = "{check:\n}\n{cleanup:\n}\nreturn ret__{n};",
 	finallyReturnVoid = "{check:\n}\n{cleanup:\n}\nreturn;",
 	finallyBreak = "{cleanup:\n}\nbreak;",
-	finallyContinue = "{cleanup:\n}\ncontinue;",
-	returnPost = "{{\n\t{ret} value__return = {value};\n\t{check:\n}\n\t{cleanup:\n}\n\treturn value__return;\n}}",
-	returnPostVoid = "{check:\n}\n{cleanup:\n}\nreturn;")
+	finallyContinue = "{cleanup:\n}\ncontinue;")
 @include("stddef.h")
 core tryStatement;
 
 @emit("while ({condition}) {body}",
-	hoisted = "for (;;) {{\n\t{c_before:\n}\n\tbool loop__{n} = {condition};\n\t{c_after:\n}\n\tif (!loop__{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
+	hoisted = "for (;;) {{\n\t{condition.before:\n}\n\tbool loop__{n} = {condition};\n\t{condition.after:\n}\n\tif (!loop__{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
 @include("stdbool.h")
 core whileLoop;
 @emit("do {body} while ({condition});",
-	hoisted = "for (bool first__{n} = true; ; first__{n} = false) {{\n\tif (!first__{n}) {{\n\t\t{c_before:\n}\n\t\tbool loop__{n} = {condition};\n\t\t{c_after:\n}\n\t\tif (!loop__{n}) {{\n\t\t\tbreak;\n\t\t}}\n\t}}\n\t{body}\n}}")
+	hoisted = "for (bool first__{n} = true; ; first__{n} = false) {{\n\tif (!first__{n}) {{\n\t\t{condition.before:\n}\n\t\tbool loop__{n} = {condition};\n\t\t{condition.after:\n}\n\t\tif (!loop__{n}) {{\n\t\t\tbreak;\n\t\t}}\n\t}}\n\t{body}\n}}")
 @include("stdbool.h")
 core doWhile;
 @emit("for (; {condition}; {step}) {body}",
-	hoisted = "for (bool first__{n} = true; ; first__{n} = false) {{\n\tif (!first__{n}) {{\n\t\t{s_before:\n}\n\t\t{step};\n\t\t{s_after:\n}\n\t}}\n\t{c_before:\n}\n\tbool loop__{n} = {condition};\n\t{c_after:\n}\n\tif (!loop__{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
+	hoisted = "for (bool first__{n} = true; ; first__{n} = false) {{\n\tif (!first__{n}) {{\n\t\t{step.before:\n}\n\t\t{step};\n\t\t{step.after:\n}\n\t}}\n\t{condition.before:\n}\n\tbool loop__{n} = {condition};\n\t{condition.after:\n}\n\tif (!loop__{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
 @include("stdbool.h")
 core forStep;
 @emit("break;", cleanup = "{cleanup:\n}\nbreak;")
@@ -824,18 +831,18 @@ core isPresent;
 @emit("{value}.present")
 core isPresent;
 @emit("{a} && {b}",
-	hoisted = "bool cond__{n} = false;\nif ({a}) {{\n\t{b_before:\n}\n\tcond__{n} = {b};\n\t{b_after:\n}\n}}",
+	hoisted = "bool cond__{n} = false;\nif ({a}) {{\n\t{b.before:\n}\n\tcond__{n} = {b};\n\t{b.after:\n}\n}}",
 	hoistRef = "cond__{n}")
 @include("stdbool.h")
 core and;
 @emit("{a} || {b}",
-	hoisted = "bool cond__{n} = true;\nif (!({a})) {{\n\t{b_before:\n}\n\tcond__{n} = {b};\n\t{b_after:\n}\n}}",
+	hoisted = "bool cond__{n} = true;\nif (!({a})) {{\n\t{b.before:\n}\n\tcond__{n} = {b};\n\t{b.after:\n}\n}}",
 	hoistRef = "cond__{n}")
 @include("stdbool.h")
 core or;
 @emit("{condition} ? {then} : {otherwise}",
-	hoisted = "{ret} cond__{n} = ({ret}){{ 0 }};\nif ({condition}) {{\n\t{a_before:\n}\n\tcond__{n} = {then};\n\t{a_after:\n}\n}} else {{\n\t{b_before:\n}\n\tcond__{n} = {otherwise};\n\t{b_after:\n}\n}}",
-	hoistedVoid = "if ({condition}) {{\n\t{a_before:\n}\n\t{then};\n\t{a_after:\n}\n}} else {{\n\t{b_before:\n}\n\t{otherwise};\n\t{b_after:\n}\n}}",
+	hoisted = "{ret} cond__{n} = ({ret}){{ 0 }};\nif ({condition}) {{\n\t{then.before:\n}\n\tcond__{n} = {then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\tcond__{n} = {otherwise};\n\t{otherwise.after:\n}\n}}",
+	hoistedVoid = "if ({condition}) {{\n\t{then.before:\n}\n\t{then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\t{otherwise};\n\t{otherwise.after:\n}\n}}",
 	hoistRef = "cond__{n}", hoistEmpty = "(void)0")
 core conditional;
 @when(T, referenceCounted) @emit("{T.store}(&{left}, {value})")
@@ -845,7 +852,7 @@ core assign;
 
 // Runtime functions supplied by C under `@native`.
 @emit("btrc__allocate__({count}, sizeof({T}))",
-	helpers = "static inline void *btrc__allocate__(int64_t slots__, size_t size__) {{\n\tif (slots__ < 0) {{\n\t\treturn NULL;\n\t}}\n\tsize_t count__ = slots__ > 0 ? (size_t)slots__ : 1;\n\tif (size__ > 0 && count__ > SIZE_MAX / size__) {{\n\t\treturn NULL;\n\t}}\n\treturn calloc(count__, size__);\n}}")
+	helpers = "static inline void *btrc__allocate__(int64_t slots__, size_t size__) {{\n\tif (slots__ < 0 || (uint64_t)slots__ > SIZE_MAX) {{\n\t\treturn NULL;\n\t}}\n\tsize_t count__ = slots__ > 0 ? (size_t)slots__ : 1;\n\tif (size__ > 0 && count__ > SIZE_MAX / size__) {{\n\t\treturn NULL;\n\t}}\n\treturn calloc(count__, size__);\n}}")
 @include("stddef.h", "stdint.h", "stdlib.h")
 native Library.Core.Memory.Memory.allocateZeroed;
 @emit("free({start})") @include("stdlib.h")

@@ -224,18 +224,25 @@ class Program(Stages):
         return found
 
     def module_effects(self, path: str):
-        """Effect summary for every checked declaration in one module, with early cutoff on body edits."""
-        module, decls = yield [("module", path), ("declarations", path)]
-        if module is None or not decls:
+        """Effect summary for checked declarations and concrete generic instances in one module."""
+        module, decls, insts = yield [("module", path), ("declarations", path), ("instances of", path)]
+        if module is None or not (decls or insts):
             return {"module": module, "has_forbids": False, "items": []}
-        made = yield [("check", path, label, n) for label, n, _ in decls]
-        items = [[label, n, eff] for (label, n, _), each in zip(decls, made)
+        checks = [*(("check", path, label, n) for label, n, _ in decls),
+                  *(("check", path, *rest) for rest in insts)]
+        made = yield checks
+        items = [[label, n, [], eff] for (label, n, _), each in zip(decls, made[:len(decls)])
                  if each and not each["diagnostics"] and (eff := each.get("effects"))]
-        return {"module": module, "has_forbids": any(info.get("forbids") for _, _, info in items), "items": items}
+        items += [[rest[0], rest[1], list(rest[2:]), each.get("effects", {})]
+                  for rest, each in zip(insts, made[len(decls):]) if each and not each["diagnostics"]]
+        return {"module": module, "has_forbids": any(info.get("forbids") for *_, info in items), "items": items}
 
     def effect_diagnostics(self):
         """Cross-module transitive effect violations (`E0136`). Zero cost when no declaration uses @forbids."""
         [modules] = yield [("reachable",)]
+        parsed_all = yield [("parse", path) for path in modules]
+        if not any(p and p.get("has_forbids") for p in parsed_all):
+            return []
         mods = yield [("module effects", path) for path in modules]
         if not any(m and m["has_forbids"] for m in mods):
             return []
@@ -243,14 +250,13 @@ class Program(Stages):
                              self.language.error_effect)
         if not raw:
             return []
-        bad_paths = sorted({item[0] for item in raw})
-        parsed_list = yield [("parse", p) for p in bad_paths]
         by_path = {}
-        for p, parsed in zip(bad_paths, parsed_list):
-            source = self.read(p)
-            starts = lex(source, self.language.symbols).starts
-            decls_map = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
-            by_path[p] = (source, starts, decls_map)
+        for p, parsed in zip(modules, parsed_all):
+            if any(item[0] == p for item in raw):
+                source = self.read(p)
+                starts = lex(source, self.language.symbols).starts
+                decls_map = {(d["label"], d["n"]): (d["first"], d["tokens"]) for d in parsed["declarations"]}
+                by_path[p] = (source, starts, decls_map)
         out = []
         for p, lbl, n, token, code, message in raw:
             source, starts, decls_map = by_path[p]
