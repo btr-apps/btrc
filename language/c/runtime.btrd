@@ -158,6 +158,28 @@ core constrainedMember;
 @emit("")
 core sendEffect;
 
+// Static range and proven fast-path passthrough templates.
+@emit("{parameter}")
+core rangeMinParameter;
+
+@emit("{parameter}")
+core rangeParameter;
+
+@emit("{member}")
+core rangeMinMember;
+
+@emit("{declaration}")
+core rangeMinDeclaration;
+
+@emit("{member}")
+core provenIndexMember;
+
+@emit("{member}")
+core provenNonZeroMember;
+
+@emit("{member}")
+core provenSafeDivMember;
+
 @emit("btrc__mo__",
 	helpers = "static inline memory_order btrc__mo__(int32_t ord__) {{\n\tswitch (ord__) {{\n\tcase 0: return memory_order_relaxed;\n\tcase 1: return memory_order_acquire;\n\tcase 2: return memory_order_release;\n\tcase 3: return memory_order_acq_rel;\n\tdefault: return memory_order_seq_cst;\n\t}}\n}}")
 @include("stdatomic.h", "stdint.h")

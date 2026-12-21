@@ -16,9 +16,18 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// How many values the list has.
-	@inline @realtime public i64 length { get => self.storage.count; }
+	@inline @realtime @range(min = 0) public i64 length { get => self.storage.count; }
+
+	@inline @realtime T getUnchecked(i64 index) {
+		return Memory.read(self.storage.start, index);
+	}
+
+	@inline @realtime void setUnchecked(i64 index, T value) {
+		Memory.write(self.storage.start, index, value);
+	}
 
 	/// The value at an index.
+	@proven(index < length => getUnchecked)
 	@inline @ui public T get(i64 index) {
 		if (index < 0 || index >= self.storage.count) {
 			throw IndexError(index, self.storage.count);
@@ -27,7 +36,8 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// Replaces the value at an index.
-	@ui public void set(i64 index, T value) {
+	@proven(index < length => setUnchecked)
+	@inline @ui public void set(i64 index, T value) {
 		if (index < 0 || index >= self.storage.count) {
 			throw IndexError(index, self.storage.count);
 		}
@@ -35,6 +45,7 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// Reads the value at an index: `items[0]`.
+	@proven(index < length => getUnchecked)
 	@inline @ui public T operator [](i64 index) {
 		if (index < 0 || index >= self.storage.count) {
 			throw IndexError(index, self.storage.count);
@@ -43,7 +54,8 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// Replaces the value at an index: `items[0] = value`.
-	@ui public void operator []=(i64 index, T value) {
+	@proven(index < length => setUnchecked)
+	@inline @ui public void operator []=(i64 index, T value) {
 		if (index < 0 || index >= self.storage.count) {
 			throw IndexError(index, self.storage.count);
 		}

@@ -553,16 +553,16 @@ bool not(bool a);
 @core("~a", precedence = 14)
 T bitwiseNot<T : integer>(T a);
 
-@core("a * b", precedence = 13)
+@core("a * b", precedence = 13) @bounds(times)
 T multiply<T : number>(T a, T b);
 
 @core("a / b", precedence = 13)
 T divide<T : floating>(T a, T b);
 
-@core("a + b", precedence = 12)
+@core("a + b", precedence = 12) @bounds(plus)
 T add<T : number>(T a, T b);
 
-@core("a - b", precedence = 12)
+@core("a - b", precedence = 12) @bounds(minus)
 T subtract<T : number>(T a, T b);
 
 /// Shifts the bits left. Only the low bits of the count are used, as on a GPU, so every count has
@@ -576,7 +576,7 @@ T shiftLeft<T : integer>(T a, T b);
 T shiftRight<T : integer>(T a, T b);
 
 /// The bits that both have. It binds tighter than a comparison, so `a & b == c` is `(a & b) == c`.
-@core("a & b", precedence = 10)
+@core("a & b", precedence = 10) @bounds(bitAnd)
 T bitwiseAnd<T : integer>(T a, T b);
 
 /// The bits that exactly one has.
@@ -587,25 +587,25 @@ T bitwiseXor<T : integer>(T a, T b);
 @core("a | b", precedence = 8)
 T bitwiseOr<T : integer>(T a, T b);
 
-@core("a < b", precedence = 7)
+@core("a < b", precedence = 7) @bounds(lt)
 bool less<T : number>(T a, T b);
 
-@core("a <= b", precedence = 7)
+@core("a <= b", precedence = 7) @bounds(le)
 bool lessOrEqual<T : number>(T a, T b);
 
-@core("a > b", precedence = 7)
+@core("a > b", precedence = 7) @bounds(gt)
 bool greater<T : number>(T a, T b);
 
-@core("a >= b", precedence = 7)
+@core("a >= b", precedence = 7) @bounds(ge)
 bool greaterOrEqual<T : number>(T a, T b);
 
-@core("a == b", precedence = 6)
+@core("a == b", precedence = 6) @bounds(eq)
 bool equal<T : number>(T a, T b);
 
 @core("a == b", precedence = 6)
 bool equalBool(bool a, bool b);
 
-@core("a != b", precedence = 6)
+@core("a != b", precedence = 6) @bounds(ne)
 bool notEqual<T : number>(T a, T b);
 
 @core("a != b", precedence = 6)

@@ -242,7 +242,8 @@ class Stages(Run):
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
                          **{k: interface[k] for k in ("labels", "defaults", "virtual", "inline", "overrides",
                                                       "accessor", "effects", "forbids", "constructor", "closes",
-                                                      "closes_params", "constraints")
+                                                      "closes_params", "constraints", "param_ranges", "result_range",
+                                                      "proven")
                             if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")
@@ -425,6 +426,8 @@ class Stages(Run):
                "generics": interface["generics"], "types": list(types),
                "constructor": bool(interface.get("constructor")), "closes": bool(interface.get("closes")),
                "closes_params": interface.get("closes_params", []), "constraints": interface.get("constraints", []),
+               "param_ranges": interface.get("param_ranges", []), "result_range": interface.get("result_range"),
+               "proven": interface.get("proven", []),
                "effects": interface.get("effects", []), "forbids": interface.get("forbids", [])}
         owner = declaration["owner"] and full(visible, declaration["owner"])
         native = table["native"][table["owner"][path]]

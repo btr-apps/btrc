@@ -159,7 +159,7 @@ def collect_effects(language: Language, node: list, effects_out: list[str], forb
 
 
 def interface(language: Language, node: list, found: dict, access: str = "", inlined: bool = False,
-              accessor: str = "", weak: bool = False, closes: bool = False) -> dict:
+              accessor: str = "", weak: bool = False, closes: bool = False, rng: list | None = None) -> dict:
     """A declaration's interface, which is all that other declarations see of it: the function or
     type it declares, the types of its parameters, its result and its fields as written, and the
     token of its name. Nothing in a @body is read. `access` is who can use what the node
@@ -201,6 +201,13 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         if len(cons) == 2:
             t_c, cat_c = (cons[0][1], cons[1][1]) if cons[0][0] == "TypeName" else (cons[1][1], cons[0][1])
             found.setdefault("constraints", []).append([t_c[2], cat_c[2], t_c[1]])
+    if feature.bounds in ("min", "range"):
+        nums = [number(c[2]) for p, c in parameters if p.takes == "Number" and c[0] == LEAF]
+        if all(isinstance(v, int) for v in nums) and len(nums) == (1 if feature.bounds == "min" else 2):
+            rng = [nums[0], None if len(nums) == 1 else nums[1]]
+    if feature.proven:
+        pnames = [c[2] for p, c in parameters if p.takes == "Name" and c[0] == LEAF]
+        found.setdefault("proven", []).append([feature.proven, pnames[0] if len(pnames) == 2 else "", pnames[-1]])
     if feature.annotation("variant") is not None:
         return variant_interface(language, parameters, found) or found
     for parameter, child in parameters:
@@ -220,9 +227,11 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                 is_virt = virt and access != "private" and not inlined and not found.get("constraints")
                 found.update({k: v for k, v in (("virtual", is_virt), ("inline", inlined),
                                                 ("accessor", accessor), ("closes", closes)) if v})
-                closes = False
+                if rng is not None:
+                    found["result_range"] = rng
+                closes, rng = False, None
             if parameter.kind == "TypeName":  # each member says its own access, @inline, @accessor, @weak, @closes
-                access, inlined, accessor, weak, closes = "", False, "", False, False
+                access, inlined, accessor, weak, closes, rng = "", False, "", False, False, None
                 spare = next((str(p.annotation("variant").named["category"]) for p in feature.parameters
                               if p.has("variant") and "category" in p.annotation("variant").named), None)
                 if spare is not None:
@@ -251,6 +260,8 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             found["labels"].append(child[2])
             if closes:
                 found.setdefault("closes_params", []).append(len(found["parameters"]) - 1)
+            if rng is not None:
+                found.setdefault("param_ranges", []).append([len(found["parameters"]) - 1, rng[0], rng[1]])
             if feature.default_value:
                 found["defaults"].append(len(found["parameters"]) - 1)
             found.get("names", []).append(child[2])
@@ -265,7 +276,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             continue
         for each in nodes(child):
             if each[0] == NODE:
-                interface(language, each, found, access, inlined, accessor, weak, closes)
+                interface(language, each, found, access, inlined, accessor, weak, closes, rng)
     bad_acc = (acc and len(found["errors"]) == before and (
         found.get("kind") != "Function" or not found["object"] or found.get("constructor")
         or found["generics"] or found["defaults"] or found["name"] in language.operators
@@ -297,6 +308,13 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             or (by_itself(language, node) and found.get("kind") == "Function" and found["object"]
                 and not found.get("constructor") and not accessor)),
          f"'{feature.label}' is for an object function or parameter"),
+        (feature.bounds in ("min", "range") and len(found["errors"]) == before and not (
+            (not by_itself(language, node) and len(found["parameters"]) > before_params)
+            or (by_itself(language, node) and found.get("kind") == "Function" and not found.get("constructor"))),
+         f"'{feature.label}' is for a function, property or parameter"),
+        (feature.proven and len(found["errors"]) == before and (
+            not by_itself(language, node) or found.get("kind") != "Function" or found.get("constructor")),
+         f"'{feature.label}' is for a member function"),
         (bad_acc, f"'{feature.label}' is for an object property {role}"),
     ]
     found["errors"].extend([node[2], msg] for bad, msg in checks if bad)

@@ -362,12 +362,12 @@ class Effects(Case):
             before="@requires(x != null)\n@ensures(x + 1 > 0)\nvoid bad(i64? x) { x = null; }\n\n", corpus="Gallery")
         # 5. Shorthand (`for x in xs`) at EOF unwinds to source token (no IndexError, both local and transitive).
         ws_eof = self.workspace("Gallery")
-        ws_eof.write("Program.btrc", "void main() {}\n@noThrow\nvoid bad(Vector<i64> xs) {\n\tfor x in xs {}\n}\n")
+        ws_eof.write("Program.btrc", "void main() {}\n@noThrow\nvoid bad(IIterable<i64> xs) {\n\tfor x in xs {}\n}\n")
         self.assertEqual(ws_eof.build().diagnostics, [
             "Program.btrc:4:2: error E0136: call to 'IIterable.length' can't guarantee avoiding 'throws', "
             "in the body of 'for'"])
         ws_tr = self.workspace("Gallery")
-        ws_tr.write("Program.btrc", "void main() {}\n@noThrow\nvoid bad() {\n\ti64 x = i64(1) / i64(2);\n}\n")
+        ws_tr.write("Program.btrc", "void main() {}\n@noThrow\nvoid bad(i64 d) {\n\ti64 x = i64(1) / d;\n}\n")
         self.assertEqual(ws_tr.build().diagnostics, [
             "Program.btrc:4:17: error E0136: 'bad' forbids 'throws', reached 'throws' via "
             "bad > ArithmeticError.divideSigned"])

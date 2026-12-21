@@ -52,8 +52,10 @@ class Writer(Control):
     variables, the headers the code needs, the other declarations the code uses, and the references
     the function has to release at each point."""
 
-    def __init__(self, target: Target, types: Types, enclosing: str = ""):
+    def __init__(self, target: Target, types: Types, enclosing: str = "",
+                 borrowed: frozenset[Local] = frozenset()):
         self.target, self.types, self.enclosing = target, types, enclosing
+        self.borrowed_locals = borrowed
         self.counts: dict[str, int] = {}
         self.includes: set[str] = set()
         self.uses: set[tuple] = set()  # the functions and types the code uses, each as (module, label, n, types...)
@@ -343,7 +345,8 @@ class Writer(Control):
                 return self.symbol(self.types[type]), 0, ""
             return self.type(type, slot.named), 0, ""
         if parameter.takes == "Variable" or parameter.has("self"):
-            owned = self.scopes and not value.borrowed and (self.types[value.type].reference_counted or value.boxed)
+            owned = (self.scopes and not value.borrowed and value not in self.borrowed_locals
+                     and (self.types[value.type].reference_counted or value.boxed))
             if (parameter.has("declares") and owned and core.feature.kind != VALUE
                     and value not in self.scopes[-1] and value not in self.pending_locals):
                 (self.pending_locals if self.defer_locals else self.scopes[-1]).append(value)
@@ -377,7 +380,10 @@ class Writer(Control):
         tpl = self.target.emit(core, self.types).template
         is_pass = core.feature.cast or (tpl.passthrough and tpl.slots[0].name == parameter.name)
         if type is not None and type.reference_counted and not is_pass:
-            source, stored = self.source(value), (not self.in_weak) and (
+            borrow_decl = (core.feature.kind != VALUE and any(
+                p.has("declares") and isinstance(v, Local) and v in self.borrowed_locals
+                for p, v in zip(core.feature.parameters, core.values)))
+            source, stored = self.source(value), (not self.in_weak and not borrow_decl) and (
                 parameter.has("retains") or parameter.has("result"))
             hoisted = id(source) in self.hoisted
             static_fn = source.feature.callable == "statements" and not source.closure["captures"]

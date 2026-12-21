@@ -393,7 +393,8 @@ def peel_wrappers(language: Language, node: list) -> tuple[list[tuple], list]:
     wrappers, inner = [], node
     while inner[0] == NODE:
         feat = language.grammar.patterns[inner[1]][0]
-        is_fn_wrap = (feat.contract or any(p.kind in language.effect_kinds for p in feat.parameters[:-1]))
+        is_fn_wrap = (feat.contract or feat.bounds in ("min", "range") or feat.proven
+                      or any(p.kind in language.effect_kinds for p in feat.parameters[:-1]))
         if feat.order and feat.parameters[feat.order[-1]].kind == feat.kind and feat.body is None and (
                 len(feat.order) == 1 or is_fn_wrap):
             is_acc = any(feat.annotation(a) is not None for a in ACCESS)

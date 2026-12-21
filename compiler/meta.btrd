@@ -590,6 +590,17 @@ annotation closes;
 @on(feature)
 annotation constraint;
 
+/// Declares a feature's role for static interval and bounds proofs: comparison (`lt`, `le`, `gt`,
+/// `ge`, `eq`, `ne`), integer arithmetic (`plus`, `minus`, `times`, `bitAnd`), or range wrapper
+/// (`min`, `range`).
+@on(feature) @takes(1) @words(lt, le, gt, ge, eq, ne, plus, minus, times, bitAnd, min, range)
+annotation bounds;
+
+/// Marks a member wrapper that attaches a provably-safe fast-path replacement (`index`, `nonzero`,
+/// or `safeDiv`) to a checked function or operator, rewritten before effect verification.
+@on(feature) @takes(1) @words(index, nonzero, safeDiv)
+annotation proven;
+
 /// The number is written after a minus sign, so it is its negative that must fit in the type.
 @on(Number)
 annotation negative;

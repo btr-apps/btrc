@@ -24,8 +24,9 @@ class Control:
             for p, c in zip(feat.parameters, core.values):
                 if p.takes == "code" and not p.has("body") and isinstance(c, list):
                     for item in c:
-                        while isinstance(item, Core) and item.feature.closes and item.values:
-                            item = item.values[0]
+                        while (isinstance(item, Core) and item.values
+                               and (item.feature.closes or item.feature.bounds in ("min", "range"))):
+                            item = item.values[-1]
                         if isinstance(item, Core) and item.values:
                             out += [v for pp, v in zip(item.feature.parameters, item.values)
                                     if pp.has("declares") and isinstance(v, Local)]

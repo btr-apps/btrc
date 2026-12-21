@@ -20,7 +20,7 @@ def resolve(language, feature: Feature, split, a) -> None:
     shorthand, implicit, setter, error = (ann(n) for n in ("shorthand", "implicit", "setter", "error"))
     syntax, overload, gen = ann("core") or shorthand, ann("overload"), ann("generated")
     for each in (implicit, gen, ann("accessor"), ann("logic"), ann("leaves"), ann("exhaustive"),
-                 ann("effect"), ann("forbids"), ann("contract"), ann("callable")):
+                 ann("effect"), ann("forbids"), ann("contract"), ann("callable"), ann("bounds"), ann("proven")):
         if each is not None and len(each.words()) != len(each.values):
             raise LanguageError(f"{where}: @{each.name} takes a word")
     generated = feature.generated = next(iter(gen.words())) if gen is not None else ""
@@ -338,6 +338,20 @@ def resolve(language, feature: Feature, split, a) -> None:
         if "TypeName" not in takes or "OfType" not in takes or "code" not in takes:
             raise LanguageError(f"{where}: @constraint wraps a member with `TypeName` and `OfType` parameters")
         feature.constraint = True
+    if (bnd := ann("bounds")) is not None:
+        feature.bounds = next(iter(bnd.words()))
+        need = {"min": (1, True), "range": (2, True)}.get(feature.bounds)
+        if need is not None:
+            if takes.count("Number") != need[0] or "code" not in takes:
+                msg = f"{where}: @bounds({feature.bounds}) wraps code with {need[0]} `Number` parameter(s)"
+                raise LanguageError(msg)
+        elif feature.kind != VALUE or takes != ["value", "value"]:
+            raise LanguageError(f"{where}: @bounds({feature.bounds}) goes on a two-operand expression")
+    if (prv := ann("proven")) is not None:
+        feature.proven = next(iter(prv.words()))
+        need_n = 2 if feature.proven == "index" else 1
+        if "code" not in takes or takes.count("Name") != need_n:
+            raise LanguageError(f"{where}: @proven({feature.proven}) wraps a member with {need_n} `Name` parameter(s)")
     # Qualify @prelude type names in the signature so they always refer to the prelude's own types.
     if feature.kind == VALUE:
         feature.result = language.qualify(feature.result)

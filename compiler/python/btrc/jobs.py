@@ -12,8 +12,8 @@ import os
 import threading
 from pathlib import Path
 
-from . import (code_generator, effects, interface as declarations, loader, lowering, meta, ownership, reader, rules,
-               symbol_table, templates)
+from . import (bounds, code_generator, effects, interface as declarations, loader, lowering, meta, ownership, reader,
+               rules, symbol_table, templates)
 from .interface import renumber
 from .lexer import NAME, LexError, lex, location, number
 from .parser import LEAF, MANY, NODE, Grammar, ParseError, Parser
@@ -365,12 +365,14 @@ def check(job: dict) -> bytes:
         checked = checker.declaration(json.loads(job["tree"]))
         rules.check(checker, checked)
         ownership.check(checker, checked)
+        bounds.check(checker, checked)
         eff = effects.summarize(checker, checked)
         extra = {"effects": eff} if eff else {}
         if job["own"]["generics"] and not job["own"]["types"]:  # a generic function: code is generated per instance
             forward = {"sections": {}, "includes": [], "uses": [], "needs": {}}
             return encode({"definition": "", "forward": forward, "includes": [], "uses": [], "needs": {},
                            "diagnostics": [], **extra})
+        writer.borrowed_locals = ownership.borrowed_locals(checker, checked)
         definition, forward, needs, entries = writer.declaration(checked)
         # What only a type has is left out of every other result, which keeps the saved graph small.
         if checker.owner is not None:

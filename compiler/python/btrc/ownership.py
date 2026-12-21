@@ -8,7 +8,7 @@ language's `.btrd` definitions and fills named templates from the language's `@w
 from __future__ import annotations
 
 from . import closes
-from .flow_analysis import every
+from .flow_analysis import every, variable
 from .inference import Core
 from .loader import ACCESS, HELPER
 from .symbol_table import CheckError, Local, Types, UserType, Word
@@ -135,6 +135,48 @@ def check(checker, declaration: Core) -> None:
                 raise CheckError(node.word, "E0140", f"'{feat.label}' only goes on a field or local variable")
             check_weak_type(checker, inner.resolve(fparam.of)[1], feat.weak_category, feat.label, node.word)
     closes.check(checker, declaration, all_nodes, closes_info)
+
+
+def borrowed_locals(checker, declaration: Core) -> frozenset[Local]:
+    """Identifies non-reassigned, non-weak, non-boxed RC locals initialized directly from a borrowed
+    parameter or non-reassigned outer local so codegen skips redundant retain and release."""
+    nodes = every(declaration)
+    assigned: set[Local] = set()
+    captured: set[Local] = set()
+    for node in nodes:
+        if node.closure and "captures" in node.closure:
+            captured.update(node.closure["captures"])
+        for p, v in zip(node.feature.parameters, node.values):
+            if p.has("assignable") and isinstance(v, Core) and (loc := variable(v, True)) is not None:
+                assigned.add(loc)
+    borrowed: set[Local] = set()
+    for node in nodes:
+        feat = node.feature
+        if feat.kind == "Expression" or feat.weak or feat.handles is not None:
+            continue
+        loc = next((v for p, v in zip(feat.parameters, node.values)
+                    if p.has("declares") and p.takes == "Variable" and isinstance(v, Local)), None)
+        if (loc is None or loc.borrowed or loc.module is not None or loc.weak or loc.boxed
+                or loc in assigned or loc in captured or not checker.types[loc.type].reference_counted):
+            continue
+        inits = [v for p, v in zip(feat.parameters, node.values)
+                 if p.takes == "value" and p.has("retains") and isinstance(v, Core)]
+        if len(inits) != 1:
+            continue
+        cur = inits[0]
+        while isinstance(cur, Core) and cur.values:
+            if cur.feature.cast:
+                cur = cur.values[0]
+            elif (cur.feature in checker.language.narrowed and isinstance(cur.values[0], Core)
+                  and checker.types[cur.values[0].type].heap):
+                cur = cur.values[0]
+            else:
+                break
+        src = variable(cur)
+        if (src is not None and src.module is None and not src.boxed and not src.weak
+                and src not in assigned and checker.types[src.type].reference_counted):
+            borrowed.add(loc)
+    return frozenset(borrowed)
 
 
 def fill_weak(writer, named: str, type_name: str = "", **vals: str) -> tuple[str, int, str]:
