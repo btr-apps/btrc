@@ -230,11 +230,10 @@ class Checker(Flow):
                     raise CheckError(core.word, "E0103", f"expected one value here, found {len(value)}")
                 if parameter.annotations:
                     if parameter.has("self"):
-                        owner = self.table.owner or (self.owner if feature.property_storage else None)
-                        if owner is None:
+                        if self.table.owner is None:
                             raise CheckError(core.word, "E0101", f"'{feature.label}' is for a function that is called "
                                                                  f"on an object")
-                        self.bind(core, parameter.kind, owner, core.word)
+                        self.bind(core, parameter.kind, self.table.owner, core.word)
                         continue
                     if parameter.has("count"):
                         core.values[index] = self.count_of(core, parameter)
@@ -243,8 +242,7 @@ class Checker(Flow):
                         core.values[index] = self.added(self.language.reads, [self.provided_for(core, parameter)],
                                                         core.word)
                         continue
-                    if (parameter.has("declares") or parameter.has("virtual") or parameter.has("defaultValue")
-                            or (parameter.has("property") and parameter.takes == "Variable")):
+                    if parameter.has("declares") or parameter.has("virtual") or parameter.has("defaultValue"):
                         continue
                 if parameter.takes in ("code", "Module", "Character", "String", "Name"):
                     continue
@@ -252,7 +250,7 @@ class Checker(Flow):
                     local = value if isinstance(value, Local) else self.table.variable(value)
                     core.values[index] = local if feature.body is None else value
                     self.bind(core, parameter.of, local.type, core.word)
-                elif parameter.takes in ("Function", "Property"):
+                elif parameter.takes == "Function":
                     if parameter.has("overload"):
                         raise CheckError(core.word, "E0103", f"no '{feature.label}' on this type", False)
                     if parameter.has("memberOf"):
@@ -376,9 +374,7 @@ class Checker(Flow):
         if returns and self.result is not None and not any(each.has("result") for each in feature.parameters):
             raise CheckError(core.word, "E0109", f"'{feature.label}' needs a value here: '{self.declared.text}' "
                                                  f"returns {self.language.spell(self.result)}")
-        prop_val = (next((i for i, p in enumerate(feature.parameters) if p.has("property") and p.takes == "Variable"),
-                         None) if "Property" in feature.declares else None)
-        sides, bodies, saved_param = {}, 0, self.param_index
+        sides, saved_param = {}, self.param_index
         if "Function" in feature.declares:
             self.param_index = 0
         for index in feature.order:
@@ -388,8 +384,7 @@ class Checker(Flow):
             elif parameter.takes == "Character" and value.text[0] == "'":  # as every target can write it
                 value.text = str(ord(unescape(value.text)))
             elif isinstance(value, tuple):  # code, or an expression that follows code
-                bodies += parameter.has("body")
-                self.commit_code(core, index, parameter, value, prop_val, bodies, sides)
+                self.commit_code(core, index, parameter, value, sides)
         if "Function" in feature.declares:
             self.param_index = saved_param
         for index in feature.defaulted:  # code that the program left out: see @default

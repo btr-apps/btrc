@@ -97,7 +97,8 @@ class Language:
         self.setter_operators: dict[str, tuple] = {}  # setter feature name -> (op_name, arity, result)
         self.method_call: Feature | None = None  # the core feature that calls a method on an object
         self.named_argument: Feature | None = None  # the @namedArgument feature for `name = value` arguments
-        self.default_argument: Feature | None = None  # the @defaultArgument feature filling omitted defaults
+        self.default_argument: Feature | None = None  # the @generated(defaultArgument) feature filling omitted defaults
+        self.structural: frozenset[str] = frozenset()  # declaration/member kinds expanded at parse time
         self.void_type = ""  # the name of the language's @void type, if any
 
     def typed(self, type: str | None, generics: dict) -> bool:
@@ -276,6 +277,8 @@ def load(directory: Path) -> Language:
          "a kind of code has one @default feature")
     typed = {parameter.kind for feature in language.features if "TypeName" in feature.declares
              for parameter in feature.parameters}
+    language.structural = frozenset({language.top} | {p.kind for f in language.features if "TypeName" in f.declares
+                                                      for p in f.parameters if p.takes == "code"})
     for feature, name in ((feature, name) for feature in language.features for name in ("extends", "implements")):
         if "TypeName" not in feature.declares and feature.kind not in typed and any(
                 each.has(name) for each in feature.parameters):

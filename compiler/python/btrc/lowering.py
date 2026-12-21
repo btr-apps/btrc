@@ -28,7 +28,7 @@ from .flow_analysis import variable
 from .inference import Core
 from .lexer import END, LexError, lex
 from .loader import TYPE, VALUE, Language
-from .parser import CODE, MANY, NODE, PARAMETER, ParseError, Parser, shape
+from .parser import CODE, LEAF, MANY, NODE, PARAMETER, ParseError, Parser, shape
 from .reader import Feature, LanguageError
 from .symbol_table import CheckError, Expansion, Local, Word
 
@@ -50,14 +50,26 @@ def prepare(language: Language) -> None:
             raise LanguageError(f"{where}: in its body, {error}") from None
         body_kind = language.lowers.get(feature.kind, feature.kind)
         parser = Parser(tokens, language.grammar, parameters)
-        try:
-            feature.tree = parser.node(body_kind)
-            if parser.tokens.kinds[parser.position] != END:
-                parser.fail("the end of the body")
-        except ParseError:
-            if not (body_kind == VALUE and language.temporary and language.sequence and language.statement_kind):
+        if body_kind in language.structural:
+            trees = []
+            try:
+                while tokens.kinds[parser.position] != END:
+                    trees.append(parser.node(body_kind))
+            except ParseError:
                 raise LanguageError(f"{where}: in its body, {parser.furthest.message(tokens)}") from None
-            feature.steps = prepare_steps(language, feature, tokens, parameters, parser.furthest, where)
+            if not trees:
+                raise LanguageError(f"{where}: its body can't be empty")
+            feature.trees = trees
+            feature.literal_fields = frozenset(declared_fields(language, trees))
+        else:
+            try:
+                feature.tree = parser.node(body_kind)
+                if parser.tokens.kinds[parser.position] != END:
+                    parser.fail("the end of the body")
+            except ParseError:
+                if not (body_kind == VALUE and language.temporary and language.sequence and language.statement_kind):
+                    raise LanguageError(f"{where}: in its body, {parser.furthest.message(tokens)}") from None
+                feature.steps = prepare_steps(language, feature, tokens, parameters, parser.furthest, where)
         check_uses(language, feature, where)
     for feature in shorthands:
         feature.loops = any(loops(language, node, set()) for node in body_nodes(feature))
@@ -108,7 +120,10 @@ def check_uses(language: Language, feature: Feature, where: str) -> None:
     """Checks that a shorthand's body uses each expression parameter safely and doesn't assign to
     non-@assignable parameters."""
     found: list[tuple] = []
-    if feature.steps is None:
+    if feature.trees is not None:
+        for tree in feature.trees:
+            uses(language, tree, False, False, False, found)
+    elif feature.steps is None:
         uses(language, feature.tree, False, False, False, found)
     else:
         for step in feature.steps:
@@ -130,7 +145,8 @@ def check_uses(language: Language, feature: Feature, where: str) -> None:
                                 f"times")
         if again or (kept and not parameter.has("assignable") and any(use[0] == index and use[3] for use in found)):
             feature.repeated.append(index)
-    if feature.steps is None and any(use[0] in feature.repeats and not use[1] for use in found):
+    if (feature.trees is None and feature.steps is None
+            and any(use[0] in feature.repeats and not use[1] for use in found)):
         raise LanguageError(f"{where}: its body uses a parameter that repeats where only one node can go")
     for index, _, assigned, _ in found:
         if assigned and not feature.parameters[index].has("assignable"):
@@ -138,8 +154,26 @@ def check_uses(language: Language, feature: Feature, where: str) -> None:
                                 f"parameter is @assignable")
 
 
+def declared_fields(language: Language, nodes: list[list]) -> set[str]:
+    """Literal `@declares Field` names declared inside a structural shorthand's body."""
+    found: set[str] = set()
+    for node in nodes:
+        if node[0] == MANY:
+            found |= declared_fields(language, node[1])
+        elif node[0] == NODE:
+            feat = language.grammar.patterns[node[1]][0]
+            for i, child in zip(feat.order, node[4]):
+                if feat.parameters[i].has("declares") and feat.parameters[i].kind == "Field" and child[0] == LEAF:
+                    found.add(child[2])
+                elif child[0] in (NODE, MANY):
+                    found |= declared_fields(language, [child])
+    return found
+
+
 def body_nodes(feature: Feature) -> list[list]:
     """Every parsed tree belonging to a shorthand's body."""
+    if feature.trees is not None:
+        return feature.trees
     if feature.tree is not None:
         return [feature.tree]
     if feature.steps is None:
@@ -300,7 +334,7 @@ def repeatable(core: Core, root: bool = True) -> bool:
     if core.feature.annotation("implicit") is not None:
         return repeatable(core.values[0], False)
     if core.feature.annotation("assignable") is None or (not root and any(
-            p.takes in ("Function", "Property") and not p.has("declares") for p in core.feature.parameters)):
+            p.takes == "Function" and not p.has("declares") for p in core.feature.parameters)):
         return False
     return all(repeatable(value, False) or constant(value)
                for parameter, value in zip(core.feature.parameters, core.values) if parameter.takes == "value")

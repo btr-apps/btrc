@@ -69,23 +69,24 @@ def parse(job: dict) -> bytes:
                                 f"a name can't contain `{target.separator}`{ends}"])
             last = index
     file = Declarations(loaded, source, tokens, diagnostics)
-    for base, whole in found:
-        members: list = []
-        declarations.members(loaded, whole, None, members)
-        # A type's declaration without its members has its tokens numbered as if the members
-        # weren't there, so its tree stays the same when a member's body changes.
-        own = sorted(numbers(whole, set())) if members else None
-        type, constructor = file.add(None, renumber(whole, own.index) if members else whole, base, own), False
-        for each, stub in members:  # where a member was, the type's tree names the declaration that it became
-            first = each[3]
-            added = file.add(type, renumber(each, lambda token: token - first), base + first, None)
-            stub += [added["label"], added["n"]]
-            constructor = constructor or added["declares"].get("constructor")
-        default, declared = loaded.default_constructor, type["declares"]
-        if declared.get("kind") == "TypeName" and declared["constructed"] and not constructor:
-            name, token = declared["name"], declared["token"]  # a type with no constructor gets the default one
-            tree = [*default[:4], [child or [LEAF, 0, name] for child in default[4]]]
-            file.add(type, tree, base + (own[token] if own else token), None, True)
+    for base, raw in found:
+        for whole in declarations.expand_structural(loaded, raw):
+            members: list = []
+            declarations.members(loaded, whole, None, members)
+            # A type's declaration without its members has its tokens numbered as if the members
+            # weren't there, so its tree stays the same when a member's body changes.
+            own = sorted(numbers(whole, set())) if members else None
+            type, constructor = file.add(None, renumber(whole, own.index) if members else whole, base, own), False
+            for each, stub in members:  # where a member was, the type's tree names the declaration that it became
+                first = each[3]
+                added = file.add(type, renumber(each, lambda token: token - first), base + first, None)
+                stub += [added["label"], added["n"]]
+                constructor = constructor or added["declares"].get("constructor")
+            default, declared = loaded.default_constructor, type["declares"]
+            if declared.get("kind") == "TypeName" and declared["constructed"] and not constructor:
+                name, token = declared["name"], declared["token"]  # a type with no constructor gets the default one
+                tree = [*default[:4], [child or [LEAF, 0, name] for child in default[4]]]
+                file.add(type, tree, base + (own[token] if own else token), None, True)
     for each in file.declarations:  # each tree as one string, now that it is whole
         each["tree"] = written(each["tree"])
         each["hash"] = key(each["tree"])
@@ -110,12 +111,12 @@ class Declarations:
         word, generics = (outer["declares"]["name"], [*outer["declares"]["generics"]]) if outer else (None, [])
         owner = f"{word}<{','.join(each for each, _ in generics)}>" if generics else word
         empty = {"name": None, "label": "", "entry": False, "parameters": [], "labels": [], "defaults": [],
-                 "fields": [], "properties": [], "object": False, "access": "", "generics": [], "errors": []}
+                 "fields": [], "object": False, "access": "", "generics": [], "errors": []}
         interface = declarations.interface(loaded, tree, empty, "exported" if implicit else "")
         for token, message in interface.pop("errors"):
             where = location(self.source, starts[first + (table[token] if table else token)])
             self.diagnostics.append([*where, "E0122", message])
-        names, modules, fields, props = {"Function": set(), "TypeName": set()}, [], [], []
+        names, modules, fields = {"Function": set(), "TypeName": set()}, [], []
         declarations.mentions(loaded, tree, names, modules)
         self.imports += [[module, *location(self.source, starts[first + token])] for module, token in modules]
         label = ".".join(filter(None, [word, interface["name"] or interface["label"]
@@ -127,21 +128,14 @@ class Declarations:
             self.counts[member] = self.counts.get(member, 0) + 1
             if self.counts[member] == 1:
                 fields.append([name, type, access, uninitialized])
-            else:  # a field's second declaration is an error, and the name still refers to the first
+            elif "." not in name:  # a field's second declaration is an error; dotted backing fields duplicate on getter
                 self.again(name, interface["name"], first + (table[token] if table else token))
-        for prop in interface["properties"]:
-            member, token = f"{interface['name']}.{prop['name']}", prop.pop("token")
-            self.counts[member] = self.counts.get(member, 0) + 1
-            if self.counts[member] == 1:
-                props.append(prop)
-            else:
-                self.again(prop["name"], interface["name"], first + (table[token] if table else token))
         for name, category, token in interface["generics"]:  # and so is a type parameter's
             if all(name != known for known, _ in generics):
                 generics.append([name, category])
             else:
                 self.again(name, label, first + (table[token] if table else token))
-        interface["fields"], interface["properties"], interface["generics"] = fields, props, generics
+        interface["fields"], interface["generics"] = fields, generics
         self.counts[label] = self.counts.get(label, 0) + 1
         mentions = {kind: sorted(found) for kind, found in names.items()}
         self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": tree, "declares": interface,

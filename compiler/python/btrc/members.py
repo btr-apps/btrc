@@ -61,18 +61,18 @@ class Members(Inference):
             raise CheckError(word, "E0104", "can't infer the type that this is a member of")
         # A generic class by its name has the functions that every instance of it has.
         type = self.types.get(bound) or self.types.generic.get(split(bound)[0])
-        field, prop = parameter.takes == "Field", parameter.takes == "Property"
+        field, accessor = parameter.takes == "Field", core.feature.accessor
         if type is None:
             raise CheckError(word, "E0102", self.types.instance(bound))
-        declaring, member = self.table.member(type, word, field, parameter.has("extended"), prop=prop)
+        declaring, member = self.table.member(type, word, field, parameter.has("extended"), accessor=accessor)
         conversion = (self.conversion(type.name, declaring.name, word)
-                      if (field or prop) and declaring is not type else None)
+                      if (field or accessor) and declaring is not type else None)
         if conversion and other is not None and other.takes == "value":
             core.converted += ((core.values[core.feature.parameters.index(other)], conversion),)
             core.types[generic] = declaring.name
-        if not field:  # a function or property of a generic class has the class's type parameters
+        if not field:  # a function of a generic class has the class's type parameters
             core.types.update(declaring.arguments)
-        if not field and not prop and member["object"] != (other is None or other.takes != "TypeName"):
+        if not field and not accessor and member["object"] != (other is None or other.takes != "TypeName"):
             raise CheckError(word, "E0101", f"'{word.text}' is called on an object, not on '{type.word}' itself"
                              if member["object"] else f"'{word.text}' is called on '{type.word}' itself, not on an "
                                                       f"object")
@@ -180,7 +180,7 @@ class Members(Inference):
         if setter.name not in self.language.setter_operators:
             prop_name = left.values[1]["name"].rpartition(".")[2]
             declaring, fn = self.table.member(recv_type, Word(prop_name, word.token, word.expansion),
-                                              False, False, prop=True, write=True)
+                                              False, False, accessor=setter.accessor)
             return self.finish_operator(setter, [recv, fn, given[1]], declaring, fn, [given[1]], word, commit)
         op_name, arity, _ = self.language.setter_operators[setter.name]
         found = self.operator_member(recv_type, op_name, arity, word) if isinstance(recv_type, UserType) else None
@@ -213,11 +213,10 @@ class Members(Inference):
     def bind_self(self, core: Core) -> None:
         """Declares or binds unwritten @self parameters on a member feature."""
         feature = core.feature
-        for index in () if feature.property_storage else feature.unwritten:
+        for index in feature.unwritten:
             if not (parameter := feature.parameters[index]).has("self"):
                 continue
-            if ("Function" in feature.declares or "Property" in feature.declares
-                    or any(each.has("body") for each in feature.parameters)):
+            if "Function" in feature.declares or any(each.has("body") for each in feature.parameters):
                 exp = next((core.values[i].expansion for i, p in enumerate(feature.parameters)
                             if p.has("declares") and isinstance(core.values[i], Word)), core.word.expansion)
                 self.object = self.table.declare(Word(parameter.name, core.word.token, exp),
@@ -227,15 +226,14 @@ class Members(Inference):
             core.values[index] = self.object
 
     def declare_item(self, core: Core, index: int, parameter: Parameter, value: Word, constructor: bool) -> None:
-        """Declares a property, function, type, or variable (and default parameter metadata) in commit()."""
+        """Declares a function, type, field, or variable (and default parameter metadata) in commit()."""
         feature, types, type = core.feature, self.types, core.resolve(parameter.of)[1]
-        if type is not None and parameter.takes in ("Variable", "Field", "Property") and types[type].void:
+        check_void = ((parameter.takes == "Variable" and (self.in_body or self.table.own.get("accessor") != "set"))
+                      or (parameter.takes == "Field" and "." not in value.text)
+                      or (parameter.takes == "Function" and self.table.own.get("accessor") == "get"))
+        if check_void and type is not None and types[type].void:
             raise CheckError(value, "E0103", f"'{value.text}' can't be {types[type].word}, which has no values")
-        if parameter.takes == "Property" and feature.property_storage:
-            core.values[index] = {"module": self.table.module, "name": f"{self.table.own['name']}.{value.text}",
-                                  "decl": self.table.own["name"], "n": 0, "types": self.table.own["types"],
-                                  "token": value.token}
-        elif parameter.takes in ("Function", "Property"):
+        if parameter.takes == "Function":
             self.declared, core.values[index] = value, self.table.own
             self.result = None if constructor or type is None or types[type].void else type
             if constructor and value.text != types[type].word:

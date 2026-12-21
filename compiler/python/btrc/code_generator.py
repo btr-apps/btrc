@@ -27,8 +27,8 @@ from .templates import Slot, Target
 
 
 def calls(parameter: Parameter) -> bool:
-    """Whether a parameter names a function or property accessor that its feature calls."""
-    return parameter.takes in ("Function", "Property") and not parameter.has("declares")
+    """Whether a parameter names a function that its feature calls."""
+    return parameter.takes == "Function" and not parameter.has("declares")
 
 
 def owns(feature: Feature) -> bool:
@@ -205,18 +205,18 @@ class Writer:
             if parameter.has("declares") and owned and value not in self.scopes[-1]:
                 self.scopes[-1].append(value)
             return self.local(value), 0, ""
-        if parameter.takes in ("Function", "Property"):  # an instance of a generic member has its types in its name
+        if parameter.takes == "Function":  # an instance of a generic member has its types in its name
             own_fn = parameter.has("declares") or parameter.has("defaultValue")
             types = value["types"] if own_fn else [core.resolve(name)[1] for name in value.get("generics", {})]
-            decl = value.get("decl", value["name"])
-            use = (value["module"], decl, value["n"], *types)
-            if core.feature.table and types and len(core.use) > 3 and not value.get("storage"):
+            use = (value["module"], value["name"], value["n"], *types)
+            if core.feature.table and types and len(core.use) > 3:
                 self.entries.setdefault(use, []).append(core)
-            elif not (own_fn and (parameter.has("defaultValue") or decl != value["name"])):
+            elif not (own_fn and parameter.has("defaultValue")):
                 self.uses.add(use)
-            return self.target.symbol(value["module"], value["name"], types, value["n"],
-                                      bool(value.get("write"))), 0, ""
-        if parameter.takes == "Field":  # a field with a reserved name has the separator after it
+            return self.target.symbol(value["module"], value["name"], types, value["n"]), 0, ""
+        if parameter.takes == "Field":  # a field with a reserved name or dotted synthetic name uses the separator
+            if "." in value.text:
+                return self.target.separator.join(value.text.split(".")) + self.target.separator, 0, ""
             return value.text + self.target.separator * self.target.reserves(value.text), 0, ""
         if parameter.takes == "String":
             return self.target.escape(unescape(value.text)), 0, ""

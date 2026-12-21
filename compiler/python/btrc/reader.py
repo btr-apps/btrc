@@ -84,13 +84,15 @@ class Feature:
         self.defaulted: list[int] = []  # its parameters for code that a program can leave out: @default
         self.label = ""  # its name in an error message: the keywords its pattern starts with, or its first symbol
         self.tree: list | None = None  # a shorthand's body, once parsed
+        self.trees: list[list] | None = None  # structural shorthand's 1+ trees, expanded at parse time
+        self.literal_fields: frozenset[str] = frozenset()  # literal @declares Field names inside `trees`
         self.steps: list | None = None  # an expression shorthand's statement steps, when its body has statements
         self.overloads: tuple[str, ...] = ()  # expression patterns this operator Function feature overloads
         self.overload_category: str | None = None  # category added to types declaring this operator for themselves
         self.derived = False  # whether this @shorthand is a derived @overload that yields to direct overloads
         self.setter_for: str | None = None  # the @assignable core feature whose assignments redirect here
         self.contextual: frozenset[str] = frozenset()  # identifier literals that stay free as program names
-        self.property_storage = self.property_private_set = False  # backing field / private setter on a property
+        self.accessor = ""  # @accessor role: "get", "set", or ""
         self.default_value = self.named_argument = self.default_argument = False  # default and named arguments
         self.loops = False  # whether it has a loop: a @loop parameter, or a body that uses a feature which has one
         self.condition: int | None = None  # where in the pattern's order the expression is that @where and @unless name

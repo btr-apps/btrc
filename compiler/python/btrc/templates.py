@@ -22,7 +22,7 @@ from .inference import Core
 from .loader import HELPER, TYPE, VALUE, Language, TargetFile, Type, split
 from .reader import Declaration, Feature, LanguageError, Parameter
 
-SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?([+?])?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
+SLOT = re.compile(r"\{\{|\}\}|\{(\w+(?:<[\w<>,]+>)?)(?:\.(\w+))?(\+)?(?::([^{}|]*)(?:\|([^{}]*))?)?\}")
 FREE = 99  # a slot that accepts any expression without parentheses
 LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout that aren't sections
 BUILT_IN = ("value", "n", "before", "cleanup")  # the slots of a named template that the code generator fills itself
@@ -37,11 +37,11 @@ class Slot:
     `limit` is the loosest precedence an expression can have and go there without parentheses,
     `beside` the operators next to the slot, and `glue` a prefix operator right before it, which
     an expression that starts with the same character would merge with."""
-    __slots__ = ("name", "named", "prefix", "optional", "separator", "empty", "limit", "beside", "glue")
+    __slots__ = ("name", "named", "prefix", "separator", "empty", "limit", "beside", "glue")
 
     def __init__(self, name: str, named: str | None, prefix: str | None, separator: str | None, empty: str | None):
         self.name, self.named, self.separator, self.empty = name, named, separator or "", empty or ""
-        self.prefix, self.optional = prefix == "+", prefix == "?"  # `+`: prefix each item; `?`: drop line if empty
+        self.prefix = prefix == "+"  # `+`: prefix each item instead of placing between items
         self.limit, self.beside, self.glue = FREE, [], ""
 
 
@@ -67,7 +67,6 @@ class Template:
         self.lines: list[tuple[str, list]] = [(line[0][:len(line[0]) - len(line[0].lstrip())], line) for line in lines]
         # One slot and nothing else, which a parameter fills.
         self.passthrough = len(tokens) == 1 and len(self.slots) == 1 and self.slots[0].name != HELPER
-        self.has_optional = any(slot.optional for slot in self.slots)
         self.precedence, self.operator = target.scan(tokens)
         words = [token for token in tokens if isinstance(token, str)]
         target.identifiers.update(word for word in words if word[0].isalpha() or word[0] == "_")
@@ -75,19 +74,11 @@ class Template:
     def fill(self, value: Callable[[Slot], str]) -> str:
         """The text with `value(slot)` in each slot."""
         made = []
-        if not self.has_optional:
-            for indent, line in self.lines:
-                text = ("".join(p if isinstance(p, str) else value(p).replace("\n", "\n" + indent) for p in line)
-                        if indent else "".join(p if isinstance(p, str) else value(p) for p in line))
-                if text.strip() or len(line) == 1:
-                    made.append(text)
-            return "\n".join(made)
         for indent, line in self.lines:
-            parts = [p if isinstance(p, str) else (p.optional, value(p)) for p in line]
-            if not any(isinstance(p, tuple) and p[0] and not p[1] for p in parts):
-                text = "".join(p if isinstance(p, str) else p[1].replace("\n", "\n" + indent) for p in parts)
-                if text.strip() or len(line) == 1:
-                    made.append(text)
+            text = ("".join(p if isinstance(p, str) else value(p).replace("\n", "\n" + indent) for p in line)
+                    if indent else "".join(p if isinstance(p, str) else value(p) for p in line))
+            if text.strip() or len(line) == 1:
+                made.append(text)
         return "\n".join(made)
 
 
@@ -125,7 +116,7 @@ class Emit:
         # What a use of the feature needs in the sections of its file, like a helper function. A feature
         # that declares a function or a type puts its own forward declarations there instead, and one that a
         # virtual table is written from the lines for a function that the program doesn't use.
-        declares = any(each.has("declares") and each.takes in ("Function", "TypeName", "Property")
+        declares = any(each.has("declares") and each.takes in ("Function", "TypeName")
                        for each in feature.parameters)
         self.needs = [] if declares or feature.table else [
             (name, self.named[name]) for name in target.sections if name in self.named]
@@ -295,14 +286,14 @@ class Target:
                 precedence = max(precedence, self.unary_precedence)
         return precedence, operator
 
-    def symbol(self, module: str, name: str, types: list[str] | tuple = (), n: int = 0, write: bool = False) -> str:
-        """The name in the target of a function, property or type: its module's parts and its own,
-        joined by the separator. Non-identifier operator names and overload numbers are encoded
-        with a leading digit so they never collide with program identifiers on any target."""
+    def symbol(self, module: str, name: str, types: list[str] | tuple = (), n: int = 0) -> str:
+        """The name in the target of a function or type: its module's parts and its own, joined by
+        the separator. Non-identifier operator names and overload numbers are encoded with a leading
+        digit so they never collide with program identifiers on any target."""
         parts = [part if part.isidentifier() else "0x" + "x".join(f"{ord(c):x}" for c in part)
                  for part in [*module.split("."), *(name.split(".", 1) if "." in name else [name])]]
         parts += [f"0n{n}"] * bool(n) + ([str(len(types)), *map(self.identifier, types)] if types else [])
-        return self.separator.join(parts + ["setter"] * write)
+        return self.separator.join(parts)
 
     def identifier(self, type: str) -> str:
         """A type as part of a name in the target: its own parts, how many type arguments it has,

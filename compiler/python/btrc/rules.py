@@ -60,11 +60,8 @@ def check(checker: Checker, declaration: Core) -> None:
     # Until every field with no initial value is set, a statement of the constructor may assign to
     # a field of the object, and may not use the object for anything else.
     own_type = checker.types[object.type]
-    unset = ([field for field, (type, _, uninitialized) in own_type.fields.items()
-              if uninitialized and type in checker.types and not checker.types[type].void]
-             + [name for name, prop in own_type.properties.items()
-                if prop.get("uninitialized") and prop["result"] in checker.types
-                and not checker.types[prop["result"]].void])
+    unset = [field for field, (type, _, uninitialized) in own_type.fields.items()
+             if uninitialized and type in checker.types and not checker.types[type].void]
     for statement in body if unset else []:
         nodes = every(statement)
         used = [each for each in nodes if object in each.values]
@@ -73,12 +70,18 @@ def check(checker: Checker, declaration: Core) -> None:
             unset = [each for each in unset if each != field]
         elif used:
             raise CheckError(used[0].word, "E0116", f"'{object.text}' can't be used until the constructor sets "
-                                                    f"'{unset[0]}'")
+                                                    f"'{field_label(unset[0])}'")
         returned = next((each for each in nodes if returns(each)), None)
         if returned is not None and unset:
-            raise CheckError(returned.word, "E0116", f"the constructor returns before it sets '{unset[0]}'")
+            raise CheckError(returned.word, "E0116",
+                             f"the constructor returns before it sets '{field_label(unset[0])}'")
     if unset:
-        raise CheckError(checker.declared, "E0116", f"the constructor must set '{unset[0]}'")
+        raise CheckError(checker.declared, "E0116", f"the constructor must set '{field_label(unset[0])}'")
+
+
+def field_label(name: str) -> str:
+    """The user-facing name of a field (or of a synthetic backing field `Owner.prop.slot`)."""
+    return name.split(".")[1] if "." in name else name
 
 
 def within(core: Core, wanted: Callable[[Parameter], bool]) -> Core | None:
@@ -96,18 +99,18 @@ def within(core: Core, wanted: Callable[[Parameter], bool]) -> Core | None:
 
 
 def assigned_field(nodes: list[Core], read: Core, own_type) -> str | None:
-    """The field or own storage property that a statement assigns to, if `read` is the object that
-    it belongs to: the object itself, or the object as a type that it inherits from."""
+    """The field (or own backing field written via its @accessor(set)) that a statement assigns to,
+    if `read` is the object that it belongs to: the object itself, or as a type it inherits from."""
     def matches(value) -> bool:
         return value is read or (isinstance(value, Core) and value.feature.cast and value.values[0] is read)
 
     for node in nodes:
-        if node.feature.setter_for is not None and matches(node.values[0]):
-            prop = next((value for each, value in zip(node.feature.parameters, node.values)
-                         if each.takes == "Property" and isinstance(value, dict)), None)
-            if prop is not None:
-                name = prop["name"].rpartition(".")[2]
-                return name if own_type.properties.get(name, {}).get("storage") else None
+        if node.feature.setter_for is not None and node.feature.accessor == "set" and matches(node.values[0]):
+            fn = next((v for p, v in zip(node.feature.parameters, node.values)
+                       if p.takes == "Function" and isinstance(v, dict)), None)
+            if fn is not None:
+                prefix = f"{own_type.word}.{fn['name'].rpartition('.')[2]}."
+                return next((f for f in own_type.fields if f.startswith(prefix)), None)
         for parameter, target in zip(node.feature.parameters, node.values):
             if parameter.has("assignable") and isinstance(target, Core) and any(matches(v) for v in target.values):
                 return next((value.text for each, value in zip(target.feature.parameters, target.values)
@@ -188,8 +191,9 @@ def check_override(checker: Checker, type, word: Word, own: dict, inherited, rep
     if not overrides and inherited is not None:
         said = next((feature.label for feature in checker.language.features if feature.annotation("overrides")), "")
         who = "a member" if is_prop else "a function"
+        can_replace = replaced and replaced.get("virtual") and replaced.get("accessor", "") == own.get("accessor", "")
         raise CheckError(word, "E0127", f"'{word.text}' is already a member of '{inherited.word}'" + (
-            f": {who} that replaces it says '{said}'" if replaced and replaced.get("virtual") and said else ""))
+            f": {who} that replaces it says '{said}'" if can_replace and said else ""))
     if overrides and (replaced is None or replaced.get("inline")
                       or not (replaced.get("virtual") or replaced.get("overrides"))):
         what = "a property" if is_prop else "a function"
@@ -212,35 +216,12 @@ def set_virtual(node: Core, word: Word, place: Callable[[Parameter], int]) -> No
             node.values[index] = Word(str(place(parameter)), word.token, word.expansion)
 
 
-def property_slots(checker: Checker, node: Core, type, extended: list, word: Word, own: dict) -> None:
-    """Fills @virtual slot numbers on a property declaration and checks its override and collision
-    rules against extended types."""
-    *before, (_, last) = checker.types.virtual(type.name)[:len(extended) + 1]
-    base, slots = sum(len(functions) for _, functions in before), [(name, bool(fn.get("write"))) for name, fn in last]
-    set_virtual(node, word, lambda p: base + (slots.index(k) if (k := (word.text, p.has("property"))) in slots else 0))
-    inherited = next((e for e in extended if any(word.text in m for m in (e.fields, e.functions, e.properties))), None)
-    replaced = inherited.properties.get(word.text) if inherited else None
-    has_set = bool(replaced and (replaced["set_virtual"] or (replaced["overrides"] and replaced["setter"])))
-    same = bool(replaced) and (own["access"], type.of(own["result"]), own["setter"]) == (
-        replaced["access"], inherited.of(replaced["result"]), has_set) and (
-        not own["setter"] or own["set_access"] == replaced["set_access"])
-    check_override(checker, type, word, own, inherited, replaced, True, same)
-
-
 def replaces(checker: Checker, declaration: Core) -> None:
-    """A member function or property among the members of the types that its type extends. It has
-    the name of one of them only if it @overrides that one, and then it takes and returns what that
-    one does. A virtual member gets its place among the virtual entries of its type."""
+    """A member function (method, operator, or @accessor) among the members of the types that its
+    type extends. It has the name of one of them only if it @overrides that one, and then it takes
+    and returns what that one does. A virtual function gets its place in its type's table."""
     types, word = checker.types, checker.declared
     type, *extended = types.chain(checker.table.owner)
-    prop_node = within(declaration, lambda p: p.has("declares") and p.takes == "Property")
-    if prop_node is not None:
-        own = type.properties.get(word.text)
-        if own is not None and own["n"] == checker.table.own["n"] and own["decl"] == checker.table.own["name"]:
-            property_slots(checker, prop_node, type, extended, word, own)
-        else:
-            set_virtual(prop_node, word, lambda _: 0)
-        return
     nargs, fns = len(checker.table.own["parameters"]), type.functions.get(word.text, [])
     own = next((fn for fn in fns if fn["n"] == checker.table.own["n"]), fns[0] if fns else None)
     virtual = within(declaration, lambda parameter: parameter.has("virtual"))
@@ -248,21 +229,29 @@ def replaces(checker: Checker, declaration: Core) -> None:
         return virtual and set_virtual(virtual, word, lambda _: 0)
     if virtual is not None:
         *before, (_, last) = types.virtual(type.name)[:len(extended) + 1]
-        slots, key = [(name, fn["n"], "write" in fn) for name, fn in last], (word.text, own["n"], False)
+        slots, key = [(name, fn["n"]) for name, fn in last], (word.text, own["n"])
         set_virtual(virtual, word, lambda _: sum(len(f) for _, f in before) + (slots.index(key) if key in slots else 0))
-    is_op = word.text in checker.language.operators
+    is_op, acc = word.text in checker.language.operators, own.get("accessor", "")
 
     def match(each, exact: bool = False):
         found = each.functions.get(word.text, [])
-        same = next((fn for fn in found if len(fn["parameters"]) == nargs), None)
-        return same or (found[0] if not exact and len(found) == 1 and (not is_op or own.get("overrides")) else None)
+        if acc:
+            same = next((fn for fn in found if fn.get("accessor") == acc), None)
+            return same or (found[0] if not exact and found else None)
+        same = next((fn for fn in found if not fn.get("accessor") and len(fn["parameters"]) == nargs), None)
+        return same or (found[0] if not exact and found and (not is_op or own.get("overrides")) else None)
 
-    inherited = (next((e for e in extended if match(e, True) is not None), None) if is_op else None) or next(
-        (e for e in extended if word.text in e.fields or word.text in e.properties or match(e) is not None), None)
-    replaced = match(inherited, is_op and match(inherited, True) is not None) if inherited else None
-    same = bool(replaced) and (own["access"], type.signature(own)) == (
+    inherited = (next((e for e in extended if match(e, True) is not None), None) if (is_op or acc) else None) or next(
+        (e for e in extended if word.text in e.fields or match(e) is not None), None)
+    replaced = match(inherited, (is_op or bool(acc)) and match(inherited, True) is not None) if inherited else None
+    same = bool(replaced) and replaced.get("accessor", "") == acc and (own["access"], type.signature(own)) == (
         replaced["access"], inherited.signature(replaced))
-    check_override(checker, type, word, own, inherited, replaced, False, same)
+    if acc == "get" and own.get("overrides") and inherited and same:
+        parent_set = next((fn for fn in inherited.functions.get(word.text, []) if fn.get("accessor") == "set"), None)
+        if parent_set and (parent_set.get("virtual") or parent_set.get("overrides")) and not any(
+                fn.get("accessor") == "set" for fn in fns):
+            same = False
+    check_override(checker, type, word, own, inherited, replaced, bool(acc), same)
 
 
 def inherits(checker: Checker, core: Core) -> None:
@@ -281,16 +270,11 @@ def inherits(checker: Checker, core: Core) -> None:
             raise CheckError(name, "E0129", f"'{type.word}' can't inherit from itself")
     for node in every(core):
         for parameter, value in zip(node.feature.parameters, node.values):
-            if parameter.takes == "Field" and parameter.has("declares") and extended:
-                inherited = next((each for each in extended if value.text in each.fields or value.text in each.functions
-                                  or value.text in each.properties), None)
+            if parameter.takes == "Field" and parameter.has("declares") and extended and "." not in value.text:
+                inherited = next((each for each in extended
+                                  if value.text in each.fields or value.text in each.functions), None)
                 if inherited is not None:
                     raise CheckError(value, "E0127", f"'{value.text}' is already a member of '{inherited.word}'")
-            elif parameter.takes == "Property" and parameter.has("declares") and isinstance(value, dict):
-                prop_name = value["name"].rpartition(".")[2]
-                if prop_name in type.properties:
-                    property_slots(checker, node, type, extended,
-                                   Word(prop_name, value["token"], node.word.expansion), type.properties[prop_name])
     entry, slot = language.tables.get(TYPE), language.tables.get("Function")
     entries, slots, first = [], [], 0
     for declaring, functions in types.virtual(type.name):
@@ -299,9 +283,8 @@ def inherits(checker: Checker, core: Core) -> None:
                                         Word(str(first), name.token, name.expansion)], name))
             entries[-1].types = {entry.parameters[0].of: declaring.name}
         for word, function in functions:
-            is_prop = "write" in function
             used = types.used(type.name, word, len(function["parameters"]) if word in language.operators else None,
-                              is_prop, bool(function.get("write")))
+                              function.get("accessor", ""))
             if used is None or not (used[1].get("virtual") or used[1].get("overrides") or used[1].get("inline")):
                 used = (declaring, function)
             if not type.shape["abstract"] and used[1].get("abstract") and used[0] is not type:
@@ -315,7 +298,7 @@ def inherits(checker: Checker, core: Core) -> None:
                 slots.append(Core(slot, [used[1]], name))
                 slots[-1].types, slots[-1].generics = dict(used[0].arguments), used[1]["generics"]
                 # The function as the type that declares it has it: a call of that one can reach this entry.
-                slots[-1].use = (function["module"], function.get("decl", function["name"]), function["n"],
+                slots[-1].use = (function["module"], function["name"], function["n"],
                                  *(declaring.arguments[each] for each in function["generics"]))
         first += len(functions)
     for parameter, value in zip(parameters, core.values):

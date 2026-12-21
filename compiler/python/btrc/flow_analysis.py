@@ -144,17 +144,12 @@ class Flow(Members):
         return any(isinstance(core, Core) for feature, order in zip(overloads, orders)
                    for core in self.fit(feature, order, other, word, []))
 
-    def commit_code(self, core: Core, index: int, parameter, value: tuple, prop_val: int | None,
-                    bodies: int, sides: dict) -> None:
-        """Checks one code or late-expression child inside commit(), handling scopes, loops and property setters."""
-        feature, setter_body, saved = core.feature, bodies == 2 and prop_val is not None, self.result
-        self.in_body, self.result = self.in_body or parameter.has("body"), None if setter_body else self.result
+    def commit_code(self, core: Core, index: int, parameter, value: tuple, sides: dict) -> None:
+        """Checks one code or late-expression child inside commit(), handling scopes and loops."""
+        feature = core.feature
+        self.in_body = self.in_body or parameter.has("body")
         if parameter.has("scope"):
             self.table.open()
-        if setter_body:
-            vp, exp = feature.parameters[prop_val], self.declared.expansion if self.declared else core.word.expansion
-            core.values[prop_val] = self.table.declare(
-                Word(vp.name, core.word.token, exp), core.resolve(vp.of)[1], True)
         self.loops += parameter.has("loop")
         facts = frozenset() if parameter.guard is None else self.facts(
             core.values[feature.order[feature.condition]], parameter.guard)
@@ -167,8 +162,6 @@ class Flow(Members):
             sides[parameter.guard] = None if ends(core.values[index], True) else after
         if parameter.has("scope"):
             self.table.close()
-        if setter_body:
-            self.result = saved
         if parameter.takes == "value":
             self.late(core, index)
 

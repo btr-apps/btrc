@@ -40,7 +40,7 @@ NODE, LEAF, MANY, PARAMETER, MEMBER = range(5)
 # and (GROUP_EACH, steps, separator) any number of a repeating group of literals and parameters,
 # and (FUNCTION_NAME,) either a declared operator name or a plain function name.
 CODE, WORD, PATH, EACH, OPTIONAL, GROUP_EACH, FUNCTION_NAME, ARGUMENT = range(8)
-WORDS = {"Variable": NAME, "Function": NAME, "TypeName": NAME, "Field": NAME, "Property": NAME, "Name": NAME,
+WORDS = {"Variable": NAME, "Function": NAME, "TypeName": NAME, "Field": NAME, "Name": NAME,
          "OfType": NAME, "Number": NUMBER, "Character": CHARACTER, "String": STRING}
 EXPECTED = {NAME: "a name", NUMBER: "a number", CHARACTER: "a character", STRING: "a string"}
 
@@ -338,6 +338,10 @@ class Parser:
                     self.position, self.taken = here, taken
             return self.node(VALUE, 0)
         if wanted[0] == FUNCTION_NAME:
+            passed = self.parameters.get(self.word())
+            if passed is not None and passed[1] in (wanted, (WORD, NAME)):
+                self.position += 1
+                return [PARAMETER, passed[0], token - self.base]
             state = self.grammar.prefix["Function"]
             if self.word() in state.literals:
                 here, taken = self.position, self.taken

@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from .loader import ACCESS, TYPE, TYPE_NAME, Language
-from .parser import LEAF, MANY, MEMBER, NODE
+from .parser import LEAF, MANY, MEMBER, NODE, PARAMETER
 
 
 def children(language: Language, node: list) -> list[tuple]:
@@ -40,13 +40,82 @@ def written(language: Language, node: list, leaf: Callable = lambda child, conte
         TYPE_NAME.sub(lambda name: found.get(name.group(), name.group()), feature.of))
 
 
+def peel_wrappers(language: Language, node: list) -> tuple[list[tuple], list]:
+    """Peels single-child same-kind core wrapper nodes (such as `public`, `private`, `@inline`)."""
+    wrappers, inner = [], node
+    while inner[0] == NODE:
+        feat = language.grammar.patterns[inner[1]][0]
+        if len(feat.order) == 1 and feat.parameters[feat.order[0]].kind == feat.kind and feat.body is None:
+            wrappers.append((inner[1], inner[2], inner[3], any(feat.annotation(a) is not None for a in ACCESS)))
+            inner = inner[4][0]
+            continue
+        break
+    return wrappers, inner
+
+
+def subst_tree(node: list, args: dict[int, list] | None, at: int = 0, first: int = 0,
+               rename: dict[str, str] | None = None) -> list:
+    """Clones a tree; when `args` is given, substitutes PARAMETER nodes and renames literal fields."""
+    if args is not None and node[0] == PARAMETER:
+        return subst_tree(args[node[1]], None)
+    if node[0] == LEAF:
+        return [LEAF, at, rename.get(node[2], node[2])] if args is not None else list(node)
+    if node[0] == MANY:
+        return [MANY, [item for each in node[1] for item in (
+            [subst_tree(e, None) for e in args[each[1]][1]]
+            if args is not None and each[0] == PARAMETER and args[each[1]][0] == MANY
+            else [subst_tree(each, args, at, first, rename)])]]
+    if node[0] != NODE:
+        return list(node)
+    return [NODE, node[1], at if args is not None else node[2], first if args is not None else node[3],
+            [subst_tree(c, args, at, first, rename) for c in node[4]]]
+
+
+def expand_item(language: Language, node: list, owner: str | None, depth: int = 0) -> list[list]:
+    """Expands a structural @shorthand (with outer modifier wrappers preserved) into 1+ trees."""
+    wrappers, inner = peel_wrappers(language, node)
+    if inner[0] != NODE or depth > 16 or (feat := language.grammar.patterns[inner[1]][0]).trees is None:
+        return [node]
+    args = dict(zip(feat.order, inner[4]))
+    name_leaf = next((args[i] for i in feat.order if feat.parameters[i].kind == "Name" and args[i][0] == LEAF), None)
+    at, first = name_leaf[1] if name_leaf else inner[2], wrappers[0][2] if wrappers else inner[3]
+    rename = {name: f"{owner or '0'}.{name_leaf[2] if name_leaf else feat.name}.{name}" for name in feat.literal_fields}
+    expanded = []
+    for tree in feat.trees:
+        made = subst_tree(tree, args, at, first, rename)
+        already = any(is_acc for *_, is_acc in peel_wrappers(language, made)[0])
+        for w_pat, w_at, _, is_acc in reversed(wrappers):
+            if not (already and is_acc):
+                made = [NODE, w_pat, w_at, first, [made]]
+        expanded.extend(expand_item(language, made, owner, depth + 1))
+    return expanded
+
+
+def expand_structural(language: Language, node: list, owner: str | None = None) -> list[list]:
+    """Expands declaration/member structural shorthands across a parsed tree before member splitting."""
+    items = expand_item(language, node, owner)
+    for item in items:
+        if item[0] != NODE:
+            continue
+        feat = language.grammar.patterns[item[1]][0]
+        if not any(p.takes == "code" and not p.has("body") for p in feat.parameters):
+            continue
+        params = children(language, item)
+        next_owner = next((c[2] for p, c in params if p.has("declares") and p.kind == "TypeName"), owner)
+        for p, child in params:
+            if not p.has("body") and p.takes == "code":
+                if child[0] == MANY and p.kind in language.structural:
+                    child[1] = [out for each in child[1] for out in expand_structural(language, each, next_owner)]
+                elif child[0] == NODE:
+                    expand_structural(language, child, next_owner)
+    return items
+
+
 def by_itself(language: Language, node: list) -> list | None:
-    """The node with a @body, or with a new function or non-storage property, that this node is or
-    wraps: a member of a type that is checked by itself."""
-    feature = language.grammar.patterns[node[1]][0]
+    """The node with a @body, or declaring a Function, that this node is or wraps: a member of a
+    type that is checked by itself."""
     for parameter, child in children(language, node):
-        if parameter.has("body") or (parameter.has("declares") and (
-                parameter.kind == "Function" or (parameter.kind == "Property" and not feature.property_storage))):
+        if parameter.has("body") or (parameter.has("declares") and parameter.kind == "Function"):
             return node
     for parameter, child in children(language, node):
         for each in nodes(child):
@@ -110,7 +179,8 @@ def operator_arity(language: Language, owner: str | None, declared: dict) -> int
     return len(declared["parameters"]) if owner and declared["name"] in language.operators else None
 
 
-def interface(language: Language, node: list, found: dict, access: str = "", inlined: bool = False) -> dict:
+def interface(language: Language, node: list, found: dict, access: str = "", inlined: bool = False,
+              accessor: str = "") -> dict:
     """A declaration's interface, which is all that other declarations see of it: the function or
     type it declares, the types of its parameters, its result and its fields as written, and the
     token of its name. Nothing in a @body is read. `access` is who can use what the node
@@ -123,7 +193,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
     access, is_inline = said or access, feature.annotation("inline") is not None
     if is_inline and inlined:
         found["errors"].append([node[2], f"'{feature.label}' is already on this declaration"])
-    inlined, parameters = is_inline or inlined, children(language, node)
+    inlined, accessor, parameters = is_inline or inlined, feature.accessor or accessor, children(language, node)
     types = {parameter.of: written(language, child) for parameter, child in parameters if parameter.kind == TYPE}
     if any(p.has("body") or p.has("declares") for p in feature.parameters):
         found.update(label=found["label"] or feature.label, entry=found["entry"] or bool(feature.annotation("entry")))
@@ -149,30 +219,13 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             if parameter.kind == "Function":
                 found.update({k: True for k, v in (("virtual", virt and access != "private" and not inlined),
                                                    ("inline", inlined)) if v})
-            if parameter.kind == "TypeName":  # each member of a type says its own access and @inline
-                access, inlined = "", False
+                if accessor:
+                    found["accessor"] = accessor
+            if parameter.kind == "TypeName":  # each member of a type says its own access, @inline and @accessor
+                access, inlined, accessor = "", False, ""
         elif parameter.has("declares") and parameter.kind == "Field":
             uninitialized = not any(each.takes == "value" and nodes(each_child) for each, each_child in parameters)
             found["fields"].append([child[2], types.get(parameter.of, parameter.of), access, uninitialized, child[1]])
-        elif parameter.has("declares") and parameter.kind == "Property":
-            has_set = (feature.property_storage or feature.property_private_set
-                       or any(each.has("property") for each in feature.parameters)
-                       or sum(each.has("body") for each in feature.parameters) > 1)
-            set_acc = "private" if feature.property_private_set else access
-            uninit = feature.property_storage and not any(
-                e.takes == "value" and not e.has("self") and nodes(c) for e, c in parameters)
-            prop = {"name": child[2], "result": types.get(parameter.of, parameter.of), "access": access,
-                    "set_access": set_acc, "setter": has_set, "storage": feature.property_storage,
-                    "uninitialized": uninit, "virtual": virt and access != "private" and not inlined,
-                    "set_virtual": virt and has_set and set_acc != "private" and not inlined,
-                    "inline": inlined and not feature.property_storage,
-                    "overrides": bool(feature.annotation("overrides")),
-                    "abstract": not feature.property_storage and not has_body}
-            if feature.property_storage:
-                found["properties"].append({**prop, "token": child[1]})
-            else:
-                found.update(**prop, token=child[1], kind="Property", feature=feature.name, reference_counted=False,
-                             categories=[feature.generics.get(parameter.of), *feature.categories], constructed=False)
         elif parameter.has("declares"):
             found["parameters"].append(types.get(parameter.of, parameter.of))
             found["labels"].append(child[2])
@@ -187,7 +240,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
             continue
         for each in nodes(child):
             if each[0] == NODE:
-                interface(language, each, found, access, inlined)
+                interface(language, each, found, access, inlined, accessor)
     if said and feature.kind == language.top and found["name"] is None:
         found["errors"].append([node[2], f"'{feature.label}' is for a declaration with a name, which other code "
                                          f"can use"])
@@ -248,7 +301,7 @@ def prelude_uses(language: Language) -> list[tuple[str, ...]]:
         specs = [feature.result, *(p.kind for p in feature.parameters), *(p.of for p in feature.parameters if p.of)]
         direct = {name for each in specs if each for name in TYPE_NAME.findall(each) if name in known}
         patterns: set[int] = set()
-        for each in ([feature.tree] if feature.tree is not None else []) + [
+        for each in ([feature.tree] if feature.tree is not None else []) + list(feature.trees or ()) + [
                 part for step in (feature.steps or ()) for part in step[1:] if isinstance(part, list)]:
             body_prelude(language, each, direct, patterns)
         required[feature.name], possible[feature.name], refs[feature.name] = set(direct), set(direct), patterns

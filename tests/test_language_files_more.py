@@ -102,39 +102,47 @@ class LanguageFilesMore(Case):
             with self.subTest(expected):
                 self.refused(expected, added)
 
-    def test_contextual_and_property_can_declare_a_new_property_form_in_btrd(self):
+    def test_contextual_and_accessor_can_declare_multi_member_shorthands_in_btrd(self):
         added = (
             '\n@shorthand("type name reads value;") @contextual("reads")\n'
-            'Member readProp<O : object, T>(@self O self, Type<T> type, @declares Property<T> name, @body T value,\n'
-            '\t@virtual Number place) {\n'
-            '\ttype name { get { return value; } }\n'
+            'Member readProp<T>(Type<T> type, Name name, T value) {\n'
+            '\t@get type name() { return value; }\n'
+            '}\n'
+            '\n@shorthand("cell type name = init;") @contextual("cell")\n'
+            'Member cellProp<T>(Type<T> type, Name name, T init) {\n'
+            '\tprivate type store = init;\n'
+            '\t@get type name() { return self.store; }\n'
+            '\t@set void name(type value) { self.store = value; }\n'
             '}\n'
         )
         before = (
             "class Box {\n"
-            "\tpublic i64 x;\n"
-            "\tpublic Box(i64 x) { self.x = x; }\n"
+            "\tpublic cell i64 x = 7;\n"
             "\tpublic i64 doubled reads self.x * 2;\n"
             "}\n\n"
         )
         self.prints(
-            ["14", "5"],
+            ["14", "20", "5", "6"],
             "i64 reads = 5;",
-            "Console.print(Box(7).doubled);",
+            "i64 cell = 6;",
+            "Box b = Box();",
+            "Console.print(b.doubled);",
+            "b.x = 10;",
+            "Console.print(b.doubled);",
             "Console.print(reads);",
+            "Console.print(cell);",
             language=added, before=before)
 
-    def test_contextual_and_property_misuses_are_reported(self):
+    def test_contextual_and_accessor_misuses_are_reported(self):
         for expected, added in (
                 (f"btrc.btrd:{ADDED}: 'bad': @contextual names identifier literals from the feature's pattern",
                  '\n@core("bad x") @contextual("missing")\ni64 bad(i64 x);\n'),
                 (f"btrc.btrd:{ADDED}: 'bad': @contextual names identifier literals from the feature's pattern",
                  '\n@core("bad + x") @contextual("+")\ni64 bad(i64 x);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @property goes on a feature that declares a `Property`",
-                 '\n@core("bad x") @property(storage)\ni64 bad(i64 x);\n'),
-                (f"btrc.btrd:{ADDED}: 'bad': @property on a parameter goes on a `Property`-declaring feature's "
-                 "`Variable` or `@virtual` `Number`",
-                 '\n@core("bad x")\ni64 bad(@property Number x);\n')):
+                (f"btrc.btrd:{ADDED}: 'bad': @accessor goes on a wrapper feature or a feature accessing a `Function`",
+                 '\n@core("bad x") @accessor(get)\ni64 bad(i64 x);\n'),
+                (f"btrc.btrd:{ADDED}: @accessor has no word `other`",
+                 '\n@core("bad member") @accessor(other)\nMember bad(Member member);\n')):
             with self.subTest(expected):
                 self.refused(expected, added)
 

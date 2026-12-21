@@ -73,24 +73,14 @@ class UserType(Type):
         self.module, self.word, self.feature = shape["module"], shape["word"], shape["feature"]
         self.reference_counted, self.shape, self.category = shape["reference_counted"], shape, shape["categories"][0]
         self.fields, self.functions, self.flat = shape["fields"], shape["functions"], flat
-        self.properties = shape.get("properties", {})
         self.extends, self.implements = shape["extends"], shape["implements"]
         if arguments is None:
             self.generics = shape["generics"]
             return
         self.arguments = arguments
         self.fields = {field: [self.of(type), *rest] for field, (type, *rest) in shape["fields"].items()}
-        self.properties = {name: {**prop, "result": self.of(prop["result"])} for name, prop in self.properties.items()}
         self.extends = self.extends and self.of(self.extends)
         self.implements = [self.of(each) for each in self.implements]
-
-    def accessor(self, prop: dict, setter: bool = False, void_type: str = "") -> dict:
-        """A property's getter or setter as a function signature dict."""
-        return {**{k: prop[k] for k in ("module", "name", "decl", "n", "generics", "overrides", "abstract", "storage")},
-                "write": setter, "parameters": [prop["result"]] if setter else [], "object": True,
-                "result": void_type if setter else prop["result"], "inline": prop.get("inline", False),
-                "access": prop["set_access"] if setter else prop["access"],
-                "virtual": prop["set_virtual"] if setter else prop["virtual"]}
 
     def of(self, written: str) -> str:
         """A type that a member of this type names, with this type's type arguments where its type
@@ -221,31 +211,18 @@ class Types(dict):
             user.categories |= extra
 
     def virtual(self, name: str) -> list[tuple]:
-        """The virtual functions and property accessors of a type, as its table has them: for each
-        type that the type is, the ones it extends first and the ones it implements last."""
+        """The virtual functions of a type, as its table has them: for each type that the type is,
+        the ones it extends first and the ones it implements last."""
         chain = self.chain(name)
-        found = []
-        for type in [*reversed(chain), *self.inherited(name)[len(chain) - 1:]]:
-            items = [(word, fn) for word in sorted(type.functions) for fn in type.functions[word] if fn.get("virtual")]
-            for word in sorted(type.properties):
-                prop = type.properties[word]
-                if prop["virtual"]:
-                    items.append((word, type.accessor(prop)))
-                if prop["set_virtual"]:
-                    items.append((word, type.accessor(prop, True, self.language.void_type)))
-            found.append((type, items))
-        return found
+        return [(type, [(word, fn) for word in sorted(type.functions) for fn in type.functions[word]
+                        if fn.get("virtual")])
+                for type in [*reversed(chain), *self.inherited(name)[len(chain) - 1:]]]
 
-    def used(self, name: str, word: str, arity: int | None = None, prop: bool = False,
-             write: bool = False) -> tuple | None:
-        """The function or property accessor that an object of a type runs: the type's own, or that
-        of the nearest type it extends that has one. With its type."""
-        if prop:
-            return next(((type, type.accessor(type.properties[word], write, self.language.void_type))
-                         for type in self.chain(name) if word in type.properties
-                         and (not write or type.properties[word]["setter"])), None)
+    def used(self, name: str, word: str, arity: int | None = None, accessor: str = "") -> tuple | None:
+        """The function that an object of a type runs: the type's own, or that of the nearest type
+        it extends that has one. With its type."""
         return next(((type, fn) for type in self.chain(name) for fn in type.functions.get(word, [])
-                     if arity is None or len(fn["parameters"]) == arity), None)
+                     if fn.get("accessor", "") == accessor and (arity is None or len(fn["parameters"]) == arity)), None)
 
     def get(self, name: str | None, default: Type | None = None) -> Type | None:
         found = dict.get(self, name, default)
@@ -295,29 +272,17 @@ class SymbolTable:
         return None
 
     def member(self, type: Type, word: Word, field: bool, extended: bool, arity: int | None = None,
-               prop: bool = False, write: bool = False) -> tuple:
-        """What a name refers to in a type, with the type that declares it: a field, a property
-        accessor, or a function. The type itself is searched, then the types it extends, nearest
-        first, then the ones that those implement."""
+               accessor: str = "") -> tuple:
+        """What a name refers to in a type, with the type that declares it: a field or a function
+        (regular method, operator, or @accessor getter/setter). The type itself is searched, then
+        the types it extends, nearest first, then the ones that those implement."""
         chain = self.types.chain(type.name) or [type]
         searched = chain[1:] if extended else [chain[0], *self.types.inherited(type.name)]
-        if prop:
-            for each in searched:
-                found = each.properties.get(word.text)
-                if found is None or found["overrides"]:
-                    continue
-                if write and not found["setter"]:
-                    raise CheckError(word, "E0108", f"'{word.text}' has no setter, so it can't be assigned")
-                access = found["set_access"] if write else found["access"]
-                hidden = self.hidden(word, word.text, access, each.shape["package"], each.name)
-                if hidden is not None:
-                    raise hidden
-                return each, each.accessor(found, write, self.types.language.void_type)
-            raise CheckError(word, "E0101", f"'{type.word}' has no member '{word.text}'", False)
         for each in searched:
             found = (each.fields if field else each.functions).get(word.text)
-            if not field and found is not None and arity is not None:
-                found = [fn for fn in found if len(fn["parameters"]) == arity] or None
+            if not field and found is not None:
+                found = [fn for fn in found if fn.get("accessor", "") == accessor
+                         and (arity is None or len(fn["parameters"]) == arity)] or None
             if found is not None and (field or extended or not found[0].get("overrides")):
                 access = found[1] if field else found[0]["access"]
                 hidden = self.hidden(word, word.text, access, each.shape["package"], each.name)
@@ -326,7 +291,12 @@ class SymbolTable:
                 return each, found[0]
         if not searched:
             raise CheckError(word, "E0101", f"'{type.word}' extends no type that '{word.text}' could be in")
-        if any(word.text in each.properties for each in searched):
+        if accessor == "set" and any(any(fn.get("accessor") == "get" for fn in each.functions.get(word.text, []))
+                                     for each in searched):
+            raise CheckError(word, "E0108", f"'{word.text}' has no setter, so it can't be assigned")
+        if accessor:
+            raise CheckError(word, "E0101", f"'{type.word}' has no member '{word.text}'", False)
+        if any(any(fn.get("accessor") for fn in each.functions.get(word.text, [])) for each in searched):
             raise CheckError(word, "E0101", f"'{word.text}' is a property of '{type.word}', not a field" if field
                              else f"'{word.text}' is a property of '{type.word}', not a function", not field)
         if not any(word.text in (each.functions if field else each.fields) for each in searched):

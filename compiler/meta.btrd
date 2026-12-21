@@ -202,11 +202,14 @@ annotation error;
 /// itself. The code a program writes for a parameter goes where the body uses that parameter. A
 /// name the body declares is local to the body: it never collides with a name in the program. A
 /// body is one statement, block or expression: the kind of code that is the feature's result. A
-/// shorthand that is an expression may also have a body of statements ending in a return statement:
-/// variable declarations (lowered to `@generated(temporary)`), expression statements (lowered to
-/// `@generated(sequence)`, and repeated once per item where they use repeating parameters), and a
-/// final return. A body assigns only to an @assignable parameter. It can use its own shorthand with
-/// other types, and never with the same ones, which would not end.
+/// shorthand of a declaration or member kind may have one or more declarations or members in its
+/// body, expanded at parse time into the enclosing list (with outer modifiers kept unless an
+/// emitted member sets its own access, and literal fields declared in the body scoped to the
+/// enclosing type). A shorthand that is an expression may also have a body of statements ending
+/// in a return statement: variable declarations (lowered to `@generated(temporary)`), expression
+/// statements (lowered to `@generated(sequence)`, and repeated once per item where they use
+/// repeating parameters), and a final return. A body assigns only to an @assignable parameter. It
+/// can use its own shorthand with other types, and never with the same ones, which would not end.
 ///
 /// An expression that a program writes for a parameter is evaluated once. So a body uses each
 /// expression parameter once, with one exception: a shorthand that is an expression and has no
@@ -255,11 +258,11 @@ annotation overload;
 @on(feature) @takes(1, any)
 annotation contextual;
 
-/// Marks a property member feature (`storage` for an auto-property with a backing field,
-/// `privateSet` for a private setter), an unwritten setter value `Variable` parameter bound in
-/// the second `@body` scope, or a setter's `@virtual` `Number` slot parameter.
-@on(feature, Variable, Number) @takes(0, any) @words(storage, privateSet)
-annotation property;
+/// On a `@core` wrapper feature (or an expression/`@setter` feature with a `@memberOf` `Function`
+/// parameter): marks a member function declaration or lookup as a property `get` (0 parameters) or
+/// `set` (1 parameter) accessor instead of a regular method.
+@on(feature) @takes(1) @words(get, set)
+annotation accessor;
 
 /// On a `Parameter` feature: declares a parameter with a default value expression.
 /// On an unwritten `Function` or `Number` parameter of that feature: receives the enclosing
@@ -380,7 +383,7 @@ annotation leaves;
 /// declares type parameters, the new type is generic: each instance of it is a type, and its
 /// member functions are generic functions of those type parameters. On a `Field<T>` it is a field
 /// of that type, of type T.
-@on(Variable, Function, TypeName, Field, Property)
+@on(Variable, Function, TypeName, Field)
 annotation declares;
 
 /// Member access: the name is looked up in the type of another parameter. `@memberOf(object)` on a
@@ -390,7 +393,7 @@ annotation declares;
 /// the name is looked up in that type, as `@memberOf(O)` does beside an `Optional<O> object`.
 /// A member of a type is also a member of every type that inherits from it. A field that is found
 /// in a type that the object's type extends is read from the object as that type.
-@on(Field, Function, Property) @takes(1)
+@on(Field, Function) @takes(1)
 annotation memberOf;
 
 /// The function is one of the type that this declaration's type extends. With @memberOf, it is
@@ -565,8 +568,7 @@ annotation escape;
 /// template named `name`. A type made of type parameters goes there too: {Optional<T>}.
 /// {parameter:separator} writes a repeating parameter with that text
 /// between its items, {parameter+:prefix} with it before each one, {parameter:separator|empty}
-/// writes `empty` when there are none, {parameter?} writes an optional parameter and leaves out
-/// its line when there is none, and {{ and }} are braces. The code generator adds the
+/// writes `empty` when there are none, and {{ and }} are braces. The code generator adds the
 /// parentheses an expression needs where it is written, and keeps a parameter's lines at the
 /// indent of its `{`.
 ///
@@ -649,11 +651,6 @@ kind Function;
 
 /// The name of a field. `Field<T>` has type T. With @declares it is a new one.
 kind Field;
-
-/// The name of a property of a type. `Property<T>` has type T. With @declares it is a new one.
-/// The target names a property's getter as a function, and its setter with the target's separator
-/// and `setter` after that name.
-kind Property;
 
 /// A plain identifier written by the program without symbol lookup, such as a named argument's
 /// parameter label.

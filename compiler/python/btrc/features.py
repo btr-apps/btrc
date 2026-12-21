@@ -136,14 +136,11 @@ def resolve(language, feature: Feature, split, a) -> None:
         if len(texts) != len(contextual.values) or any(not t.isidentifier() or t not in literals for t in texts):
             raise LanguageError(f"{where}: @contextual names identifier literals from the feature's pattern")
         feature.contextual = frozenset(texts)
-    if (prop := feature.annotation("property")) is not None:
-        if "Property" not in declares:
-            raise LanguageError(f"{where}: @property goes on a feature that declares a `Property`")
-        feature.property_storage, feature.property_private_set = "storage" in prop.words(), "privateSet" in prop.words()
-    if any(p.has("property") and ("Property" not in declares or (p.takes == "Number" and not p.has("virtual")))
-           for p in feature.parameters):
-        raise LanguageError(f"{where}: @property on a parameter goes on a `Property`-declaring feature's "
-                            f"`Variable` or `@virtual` `Number`")
+    if (acc := ann("accessor")) is not None:
+        has_fn_member = any(p.takes == "Function" and p.has("memberOf") for p in feature.parameters)
+        if not ("code" in takes or "Function" in declares or has_fn_member):
+            raise LanguageError(f"{where}: @accessor goes on a wrapper feature or a feature accessing a `Function`")
+        feature.accessor = next(iter(acc.words()))
     if feature.annotation("namedArgument") is not None and (not feature.named_argument or takes != ["Name", "value"]):
         raise LanguageError(f"{where}: a @namedArgument feature is `Arguments name<T>(Name name, T value)`")
     feature.default_argument, feature.default_value = generated == "defaultArgument", ann("defaultValue") is not None
@@ -157,7 +154,6 @@ def resolve(language, feature: Feature, split, a) -> None:
         raise LanguageError(f"{where}: a @setter feature is an expression")
     feature.unwritten = [index for index, p in enumerate(feature.parameters)
                          if any(p.has(a) for a in ("self", "virtual", "count", "given", "overload", "defaultValue"))
-                         or (p.has("property") and p.takes == "Variable")
                          or (p.has("extended") and not p.has("memberOf"))]
     feature.callee = next((i for i, p in enumerate(feature.parameters) if p.takes == "Function"
                            and i not in feature.unwritten and not (p.has("declares") or p.has("memberOf"))), None)
@@ -196,7 +192,7 @@ def resolve(language, feature: Feature, split, a) -> None:
         if used and not any(each.has("self") for each in feature.parameters):
             raise LanguageError(f"{where}: @{name} is for a function that is called on an object, so the "
                                 f"feature has a parameter for that object")
-        if used and name != "extended" and "Function" not in declares and "Property" not in declares:
+        if used and name != "extended" and "Function" not in declares:
             raise LanguageError(f"{where}: @{name} goes on a feature that declares a function")
     if feature.annotation("is") and "TypeName" not in declares:
         raise LanguageError(f"{where}: @is goes on a feature that declares a type")
@@ -280,7 +276,7 @@ def parse_pattern(feature: Feature, syntax, names: list[str], where: str) -> Non
     feature.repeats = {index for pos, part in enumerate(parts) for index in part_parameters(part)
                        if part[0] in (SEVERAL, REPEAT) or feature.optional(pos)}
     for parameter in (feature.parameters[index] for index in feature.repeats):
-        if parameter.has("declares") or parameter.takes in ("Variable", "Function", "Property", "Name", "Character"):
+        if parameter.has("declares") or parameter.takes in ("Variable", "Function", "Name", "Character"):
             raise LanguageError(f"{where}: '{parameter.name}' is one name, so its pattern has it once and not "
                                 f"in a part that a program can leave out")
     for index, parameter in enumerate(feature.parameters):

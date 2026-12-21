@@ -81,8 +81,7 @@ def named(types: list) -> set[str]:
 
 def members(shape: dict) -> set[str]:
     """The types that a type's members name, and the types that it inherits from."""
-    found = [shape["extends"], *shape["implements"], *(field[0] for field in shape["fields"].values()),
-             *(prop["result"] for prop in shape.get("properties", {}).values())]
+    found = [shape["extends"], *shape["implements"], *(field[0] for field in shape["fields"].values())]
     for overloads in [shape["constructors"], *shape["functions"].values()]:
         for each in overloads:
             found += [*each["parameters"], each["result"]]
@@ -206,33 +205,27 @@ class Stages(Run):
             interface, owner = each["declares"], split(each["owner"] or "")[0]
             if interface["name"] is None:
                 continue
-            arity = decls.operator_arity(self.language, owner, interface)
-            distinct_op = (each["n"] and arity is not None and owner in types
-                           and all(len(old["parameters"]) != arity
-                                   for old in types[owner]["functions"].get(interface["name"], [])))
-            if each["n"] and not distinct_op:
+            arity, acc = decls.operator_arity(self.language, owner, interface), interface.get("accessor")
+            existing = types[owner]["functions"].get(interface["name"], []) if owner in types else []
+            distinct_op = each["n"] and arity is not None and owner in types and all(
+                len(old["parameters"]) != arity for old in existing)
+            distinct_acc = (each["n"] and acc and owner in types and existing
+                            and all(old.get("accessor") and old.get("accessor") != acc for old in existing))
+            if each["n"] and not (distinct_op or distinct_acc):
                 continue
             if interface["kind"] == "Variable":
                 variables[interface["name"]] = {"access": each["access"], "type": interface["result"]}
                 continue
             if interface["kind"] == "TypeName":
-                props = {p["name"]: {**p, "name": f"{interface['name']}.{p['name']}", "decl": interface["name"],
-                                     "n": 0, "generics": interface["generics"]} for p in interface["properties"]}
                 types[interface["name"]] = {
-                    "access": each["access"], "functions": {}, "properties": props, "extends": interface.get("extends"),
+                    "access": each["access"], "functions": {}, "extends": interface.get("extends"),
                     "implements": interface.get("implements", []), "abstract": interface.get("abstract", False),
                     **{k: interface[k] for k in ("fields", "categories", "reference_counted", "feature", "generics")}}
                 continue
-            if interface["kind"] == "Property" and owner in types:
-                keys = ("result", "access", "set_access", "setter", "storage", "uninitialized", "generics", "virtual",
-                        "set_virtual", "inline", "overrides", "abstract")
-                types[owner]["properties"][interface["name"]] = {
-                    **{k: interface[k] for k in keys}, "name": each["label"], "decl": each["label"], "n": each["n"]}
-                continue
             signature = {"name": each["label"], "n": each["n"], "access": each["access"],
                          **{k: interface[k] for k in ("parameters", "result", "object", "generics")},
-                         **{k: interface[k] for k in ("labels", "defaults", "virtual", "inline", "overrides")
-                            if interface.get(k)},
+                         **{k: interface[k] for k in ("labels", "defaults", "virtual", "inline", "overrides",
+                                                      "accessor") if interface.get(k)},
                          **({"names": interface["names"]} if "names" in interface else {}),
                          **({"abstract": True} if (types.get(owner, {}).get("abstract") if interface.get("constructor")
                                                    else not (interface.get("body") or "names" in interface)) else {})}
@@ -300,10 +293,6 @@ class Stages(Run):
                          "generics": {generic[name]: category for name, category in type["generics"]},
                          "fields": {name: [full(visible, written, generic), access, uninitialized]
                                     for name, written, access, uninitialized in type["fields"]},
-                         "properties": {name: {
-                             **prop, "module": module, "result": full(visible, prop["result"], generic),
-                             "generics": {generic[g]: c for g, c in prop["generics"]}}
-                             for name, prop in type["properties"].items()},
                          "functions": {name: [qualified(module, visible, each, named) for each in signatures]
                                        for name, signatures in type["functions"].items()}}
 
@@ -351,7 +340,8 @@ class Stages(Run):
         own = {"module": module, "package": table["packages"][table["owner"][path]], "name": label, "n": n,
                "parameters": interface["parameters"], "labels": interface.get("labels", []),
                "defaults": interface.get("defaults", []), "inline": bool(interface.get("inline")),
-               "result": interface.get("result"), "generics": interface["generics"], "types": list(types)}
+               "accessor": interface.get("accessor", ""), "result": interface.get("result"),
+               "generics": interface["generics"], "types": list(types)}
         owner = declaration["owner"] and full(visible, declaration["owner"])
         native = table["native"][table["owner"][path]]
         job = {**self.base, "module": module, "tree": declaration["tree"], "own": own, "owner": owner,
@@ -382,24 +372,31 @@ class Stages(Run):
         for line, column, name in scope["unknown"]:
             found.append([file, line, column, "E0112", f"there's no module '{name}'"])
         made = yield [("check", path, each["label"], each["n"]) for each in parsed["declarations"]]
-        errors, entries, seen = [], 0, set()  # each error with its token, counted from the start of the file
+        errors, entries, seen = [], 0, {}  # each error with its token, counted from the start of the file
         for declaration, each in zip(parsed["declarations"], made):
             # A type's declaration numbers its tokens without its members: `table` maps them back.
             first, table = declaration["first"], declaration["tokens"]
             for token, code, message in each["diagnostics"] if each else []:
                 if code:  # an error without a code is reported by the declaration it is about
-                    errors.append([first + (table[token] if table else token), code, message])
+                    item = [first + (table[token] if table else token), code, message]
+                    if item not in errors:
+                        errors.append(item)
             name, again = declaration["declares"]["name"], None
             arity = decls.operator_arity(self.language, declaration["owner"], declaration["declares"])
-            slot = (declaration["label"], arity)
-            if name is not None and (slot in seen or (declaration["n"] and arity is None)):
+            acc = declaration["declares"].get("accessor", "")
+            prev = seen.get(declaration["label"])
+            ok_pair = (acc and prev is not None and all(p and p != acc for p in prev)
+                       ) or (arity is not None and prev is not None and arity not in prev)
+            if name is not None and prev is not None and not ok_pair:
                 again = f"'{declaration['label']}' is already declared in {module}"
             elif not declaration["owner"] and name in scope["inside"]:
                 again = f"'{name}' is already declared: {module}.{name} is a module"
-            seen.add(slot)
+            seen.setdefault(declaration["label"], []).append(arity if arity is not None else acc)
             if again:
                 token = declaration["declares"]["token"]
-                errors.append([first + (table[token] if table else token), "E0111", again])
+                item = [first + (table[token] if table else token), "E0111", again]
+                if item not in errors:
+                    errors.append(item)
             entries += declaration["entry"]
             if declaration["entry"] and entries > 1:
                 errors.append([first, "E0113", f"a program has one {self.entry}, and this is one more"])
