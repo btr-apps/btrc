@@ -142,8 +142,8 @@ def sync_cast_graph(name: str, unit_types: dict, conv: Convention, base_ranges: 
                 q.extend(alias_deps.get(cur, ()))
 
 
-def topo_order_defs(seeds: set[str], sym_defs: dict[str, set[str]],
-                    active_defs: dict[str, tuple]) -> tuple[set[str], list[tuple]]:
+def topo_order_defs(seeds: set[str], sym_defs: dict[str, set[str]], active_defs: dict[str, tuple],
+                    def_ord: dict[str, int] | None = None) -> tuple[set[str], list[tuple]]:
     """Computes reachable active macros from `seeds` in Kahn topological order (cycles omitted from ordered list)."""
     q, dirty = list(seeds), set()
     while q:
@@ -153,7 +153,9 @@ def topo_order_defs(seeds: set[str], sym_defs: dict[str, set[str]],
                 q.append(dn)
     if not dirty:
         return dirty, []
-    indeg = {dn: sum(1 for tk in active_defs[dn][4] if tk in dirty) for dn in dirty}
+    indeg = {dn: sum(1 for tk in active_defs[dn][4]
+                     if tk in dirty or (def_ord is not None and tk in active_defs and tk not in def_ord))
+             for dn in dirty}
     ready = [(active_defs[dn][0], dn) for dn, deg in indeg.items() if deg == 0]
     heapq.heapify(ready)
     ordered = []
@@ -168,6 +170,22 @@ def topo_order_defs(seeds: set[str], sym_defs: dict[str, set[str]],
     return dirty, ordered
 
 
+def _peek_hi(u: str, ord_out: dict[str, set[str]], def_ord: dict[str, int],
+             ord_min: dict[str, list[tuple[int, str]]]) -> int | None:
+    outs, h = ord_out.get(u), ord_min.get(u)
+    if not outs or not h:
+        return None
+    while h:
+        r, v = h[0]
+        if v not in outs or v not in def_ord:
+            heapq.heappop(h)
+        elif (cur := def_ord[v]) > r:
+            heapq.heapreplace(h, (cur, v))
+        else:
+            return r
+    return None
+
+
 def _drop_ord_edges(dn: str, active_defs: dict[str, tuple], ord_out: dict[str, set[str]]) -> None:
     if dn in active_defs:
         for tk in active_defs[dn][4]:
@@ -176,12 +194,14 @@ def _drop_ord_edges(dn: str, active_defs: dict[str, tuple], ord_out: dict[str, s
 
 
 def _unrank_cone(root: str, active_defs: dict[str, tuple], def_ord: dict[str, int],
-                 ord_out: dict[str, set[str]]) -> None:
+                 ord_out: dict[str, set[str]], ord_min: dict[str, list[tuple[int, str]]]) -> None:
     def_ord.pop(root, None)
     _drop_ord_edges(root, active_defs, ord_out)
     q = [root]
     while q:
-        for v in ord_out.pop(q.pop(), ()):
+        u = q.pop()
+        ord_min.pop(u, None)
+        for v in ord_out.pop(u, ()):
             if v in def_ord:
                 del def_ord[v]
                 _drop_ord_edges(v, active_defs, ord_out)
@@ -201,28 +221,31 @@ def drop_active_def(dn: str, active_defs: dict[str, tuple], sym_defs: dict[str, 
 
 def set_active_def(dn: str, seq: int, db: str, hdr: str, real, deps: frozenset[str], old_ord: int | None,
                    active_defs: dict[str, tuple], sym_defs: dict[str, set[str]], def_ord: dict[str, int],
-                   ord_out: dict[str, set[str]], def_gap: dict[str, tuple[int, int, int]]) -> bool:
+                   ord_out: dict[str, set[str]], ord_min: dict[str, list[tuple[int, str]]],
+                   def_gap: dict[str, tuple[int, int, int]]) -> bool:
     """Registers `dn`'s dependencies and updates dynamic topological ranks; returns `True` if `dn` may close a cycle."""
     if not deps:
         return False
     active_defs[dn] = (seq, db, hdr, real, deps)
     for tk in deps:
         sym_defs.setdefault(tk, set()).add(dn)
-    if sync_def_ord(dn, deps, old_ord, active_defs, def_ord, ord_out, def_gap):
+    if sync_def_ord(dn, deps, old_ord, active_defs, def_ord, ord_out, ord_min, def_gap):
         return True
+    rd = def_ord[dn]
     for tk in deps:
         ord_out.setdefault(tk, set()).add(dn)
+        heapq.heappush(ord_min.setdefault(tk, []), (rd, dn))
     return False
 
 
 def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs: dict[str, tuple],
                  def_ord: dict[str, int], ord_out: dict[str, set[str]],
-                 def_gap: dict[str, tuple[int, int, int]]) -> bool:
+                 ord_min: dict[str, list[tuple[int, str]]], def_gap: dict[str, tuple[int, int, int]]) -> bool:
     """Maintains dynamic topological ranks on active macros, returning `True` if `dn` may close a cycle."""
     if not deps:
         return False
     if dn in deps or any(tk in active_defs and tk not in def_ord for tk in deps):
-        _unrank_cone(dn, active_defs, def_ord, ord_out)
+        _unrank_cone(dn, active_defs, def_ord, ord_out, ord_min)
         return True
     lo = max((def_ord[tk] for tk in deps if tk in def_ord), default=None)
     if not ord_out.get(dn):
@@ -231,32 +254,32 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
     if old_ord is not None and (lo is None or old_ord > lo):
         def_ord[dn] = old_ord
         return False
-    if old_ord is None:
-        hi = min((def_ord[v] for v in ord_out.get(dn, ())), default=None)
-        if lo is None:
-            def_ord[dn] = 0 if hi is None else hi - 1
-            return False
-        if hi is None or lo + 1 < hi:
-            def_ord[dn] = lo + 1 if hi is None else (lo + hi) // 2
-            return False
-        b_top = hi - 1
-    else:
-        b_top = old_ord
+    hi = _peek_hi(dn, ord_out, def_ord, ord_min)
+    if hi is None:
+        def_ord[dn] = 0 if lo is None else lo + 1
+        return False
+    if lo is None:
+        def_ord[dn] = hi - 1
+        return False
+    if lo + 1 < hi:
+        def_ord[dn] = (lo + hi) // 2
+        return False
     prev_gap, bwd_cap, bwd_used = def_gap.get(dn, (1, 0, 0))
     gap = min(prev_gap * 2, max(2, len(active_defs)))
     probe = bwd_used if bwd_used >= bwd_cap else 0
     f_req, f_heap, f_work = {dn: lo + gap}, [(lo, dn)], 0
-    b_req, b_heap, b_work = {dn: b_top}, [(-b_top - 1, dn)], 0
+    b_req, b_heap, b_work = {dn: hi - 1}, [(-hi, dn)], 0
     while f_heap and b_heap:
         fu, bw = f_heap[0][1], b_heap[0][1]
-        fcs = ord_out.get(fu, ())
+        fh = _peek_hi(fu, ord_out, def_ord, ord_min)
+        fcs = () if (fh is None or fh > f_req[fu]) else ord_out.get(fu, ())
         bps = deps if bw == dn else (active_defs[bw][4] if bw in active_defs else ())
         if f_work + len(fcs) + 1 <= max(b_work + len(bps) + 1, probe):
             heapq.heappop(f_heap)
             ru, f_work = f_req[fu], f_work + len(fcs) + 1
             for v in fcs:
                 if v in deps:
-                    _unrank_cone(dn, active_defs, def_ord, ord_out)
+                    _unrank_cone(dn, active_defs, def_ord, ord_out, ord_min)
                     return True
                 if def_ord[v] <= ru:
                     if v not in f_req:
@@ -269,7 +292,7 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
             rw, b_work = b_req[bw], b_work + len(bps) + 1
             for p in bps:
                 if p == dn:
-                    _unrank_cone(dn, active_defs, def_ord, ord_out)
+                    _unrank_cone(dn, active_defs, def_ord, ord_out, ord_min)
                     return True
                 if p in def_ord and def_ord[p] >= rw:
                     if p not in b_req:
@@ -281,6 +304,10 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
         nbu = bwd_used + b_work
         def_gap[dn] = (prev_gap, max(bwd_cap * 2, nbu * 2) if probe else bwd_cap, nbu)
         def_ord.update(b_req)
+        for v, rv in b_req.items():
+            if v != dn and v in active_defs:
+                for tk in active_defs[v][4]:
+                    heapq.heappush(ord_min.setdefault(tk, []), (rv, v))
     else:
         def_gap[dn] = (gap, f_work, 0)
         def_ord.update(f_req)
@@ -288,15 +315,19 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
 
 
 def restore_def_ords(dirty: set[str], ordered: list[tuple], seeds: set[str], active_defs: dict[str, tuple],
-                     def_ord: dict[str, int], ord_out: dict[str, set[str]]) -> None:
+                     def_ord: dict[str, int], ord_out: dict[str, set[str]],
+                     ord_min: dict[str, list[tuple[int, str]]]) -> None:
     """Restores topological ranks for unranked acyclic seeds and acyclic macros replayed in Kahn order."""
     for dn in dirty:
         def_ord.pop(dn, None)
+        ord_min.pop(dn, None)
         _drop_ord_edges(dn, active_defs, ord_out)
-    for dn in (*(s for s in seeds if s not in def_ord), *(item[0] for item in ordered)):
+    for dn in (*(s for s in seeds if s not in def_ord and s not in dirty), *(item[0] for item in ordered)):
         if dn in active_defs:
             deps = active_defs[dn][4]
             if all(tk not in active_defs or tk in def_ord for tk in deps):
-                def_ord[dn] = max((def_ord[tk] for tk in deps if tk in def_ord), default=-1) + 1
+                rd = max((def_ord[tk] for tk in deps if tk in def_ord), default=-1) + 1
+                def_ord[dn] = rd
                 for tk in deps:
                     ord_out.setdefault(tk, set()).add(dn)
+                    heapq.heappush(ord_min.setdefault(tk, []), (rd, dn))

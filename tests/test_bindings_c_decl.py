@@ -692,6 +692,17 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("fanout_cyc_nodep_3200", "windows", "#define BASE 1\n#define M (BASE + 0)\n"
              + "\n".join(f"#define C_{i} (M + 0)" for i in range(3200)) + "\n"
              + "#define M (M + 0)\n#define M 1\n#define M (BASE + 0)\n" * 3200, ("C_0", "1")),
+            # Round-40: ord_min lazy min-heap eliminates O(N^2) high-fanout U pull-down/push-up & rank blowup.
+            ("single_U_1600", "windows", "#define BASE 1\n#define U (BASE + 0)\n"
+             + "\n".join(f"#define C_{i} (U + 0)" for i in range(3210)) + "\n#define B_0 (BASE + 0)\n"
+             + "\n".join(f"#define B_{i} (B_{i-1} + 0)" for i in range(1, 1600)) + "\n"
+             + "#define B_0 (U + 0)\n#define B_0 (BASE + 0)\n#define U (B_1599 + 0)\n#define U (BASE + 0)\n" * 1600, None),
+            ("fresh_A_bwd_1600", "windows", "#define BASE 1\n#define U (BASE + 0)\n"
+             + "\n".join(f"#define C_{i} (U + 0)" for i in range(3210)) + "\n#define B_0 (BASE + 0)\n"
+             + "\n".join(f"#define B_{i} (B_{i-1} + 0)" for i in range(1, 1600)) + "\n"
+             + "".join(f"#define B_0 (U + 0)\n#define B_0 (BASE + 0)\n#define U (A_{t} + 0)\n"
+                       f"#define A_{t} (BASE + 0)\n#define A_{t} (B_1599 + 0)\n#define U (BASE + 0)\n"
+                       f"#define A_{t} (BASE + 0)\n" for t in range(1600)), None),
             ("fanout_nodep_1500", "windows", "#define BASE 1\n#define M (BASE + 0)\n"
              + "\n".join(f"#define C_{i} (M + 0)" for i in range(1500)) + "\n"
              + "#define M 1\n#define M (BASE + 0)\n" * 1000, ("C_0", "1")),
@@ -715,7 +726,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as td:
                 for nm, hdr, syms, clean in (
                     ("disp", "#include <dispatch/dispatch.h>\nstatic inline size_t my_buf_fn(const uint8_t *buffer, size_t size) { return size; }\n",
-                     ["my_buf_fn"], ("buffer", "size", "offset", "region")),
+                     ["my_buf_fn", "dispatch_get_main_queue", "dispatch_get_global_queue"], ("buffer", "size", "offset", "region")),
                     ("nsex", "#include <Foundation/NSException.h>\n",
                      ["NSException.reason"], ("NSException", "exception")),
                     ("metal", "#include <Metal/Metal.h>\n",
@@ -747,6 +758,17 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             self.assertNotIn("CG_AVAILABLE_STARTING", u_cg.functions)
             self.assertIn("kCGColorSpaceSRGB", u_cg.consts)
             self.assertNotEqual(u_cg.functions["CGColorSpaceCreateDeviceRGB"].availability, "")
+            self.assertNotIn("NS_ENUM", u_ak.functions)
+            self.assertNotIn("NSColor.NS_SWIFT_UI_ACTOR", u_ak.functions)
+            self.assertIn("NSColor.ignoresAlpha", u_ak.functions)
+            self.assertIn("NSHapticFeedbackPattern", u_ak.types)
+            # Round-40: stale cast / CFSTR cyclic macros must not retain evaluated values.
+            for csrc in ('typedef int T;\n#define A ((T)1)\n#define T (A + T)\n',
+                         'typedef int T;\n#define T (T + 0)\n#define A ((T)1)\n',
+                         '#define CFSTR (CFSTR + 0)\n#define A CFSTR("hi")\n'):
+                rc_st = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+                rc_st.read_text(csrc)
+                self.assertNotIn("A", rc_st.unit.consts, csrc)
             bind_classify.Classifier(
                 "M.CG", self.convs["apple"], self.surf, u_cg, self.res, {},
                 self.byt, self.ints, self.sigs, self.tr).classify_all(
