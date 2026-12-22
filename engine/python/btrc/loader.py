@@ -96,8 +96,8 @@ class Language:
         self.targets: dict[str, TargetFile] = {}  # by target
         self.symbols: tuple[str, ...] = ()
         self.keywords: frozenset[str] = frozenset()  # the words in its patterns, which no name can be
-        self.grammar = None  # the parser, the lowering and the code generator each store here what they build once
-        self.target = None
+        self.grammar = self.target = None  # parser, lowering, and code generator caches
+        self.pruned_targets = False
         self.flattens: frozenset[str] = frozenset()  # the generic types that have @flattens
         self.pattern_prelude: list[tuple[str, ...]] = []  # for each pattern: the @prelude types it may need
         self.pattern_members: list[tuple[str, ...]] = []  # for each pattern: operator member names it may use

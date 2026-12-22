@@ -44,55 +44,54 @@ def language(job: dict) -> loader.Language:
             if not cache.exists():
                 _write_cache(cache, loaded._packed)
         return loaded
-    if known not in _languages:
-        directory = Path(job["language"])
-        chosen, selected = req, None
-        cache = store_dir / f"{raw_id}-{req}" if store_dir is not None and req else None
-        cached, packed = None, None
-        if cache is None or not cache.exists():
-            picked = meta.select_btrd_files(directory, req)
-            if picked is not None:
-                chosen, selected = picked
-                cache = store_dir / f"{raw_id}-{chosen}" if store_dir is not None else None
-        if cache is not None and cache.exists():
-            try:
-                packed = cache.read_bytes()
-                meta_raw, files_raw = marshal.loads(packed)
-                cached = (meta.Meta(reader.unpack(meta_raw)), [(rel, reader.unpack(r)) for rel, r in files_raw])
-            except (OSError, EOFError, ValueError, TypeError, IndexError):
-                cached, packed = None, None
-        if cached is not None:
-            loaded = loader.load(directory, cached[0], cached[1])
-        else:
-            meta_decls = reader.read(meta.META, meta.META.name)
-            scan = selected if selected is not None else [
-                p for p in sorted(directory.rglob("*.btrd")) if str(p.relative_to(directory)) != meta.META.name]
-            files = [(rel := str(p.relative_to(directory)), reader.read(p, rel)) for p in scan]
-            if cache is not None:
-                packed = marshal.dumps((reader.pack(meta_decls), [(rel, reader.pack(d)) for rel, d in files]))
-            loaded = loader.load(directory, meta.Meta(meta_decls), files)
-        loaded.grammar = Grammar(loaded)
-        lowering.prepare(loaded)
-        loaded.compiled_targets = {}
-        # A type that declares no constructor gets one with no parameters and an empty body, if its
-        # declaration takes the kind of code that a constructor is.
-        constructors = declarations.blank(loaded, "constructor", 1)
-        loaded.constructed, loaded.default_constructor = next(iter(constructors.items()), (None, None))
-        loaded.defaults = declarations.blank(loaded, "default")  # by kind of code: what a program can leave out
-        for feature in loaded.features:
-            feature.defaulted = [index for index, parameter in enumerate(feature.parameters)
-                                 if parameter.kind in loaded.defaults]
-        loaded.mentioned = declarations.mentioned(loaded)
-        bind_overloads(loaded)
-        loaded.pattern_prelude = prelude_uses(loaded)
-        loaded.pattern_heads = overload_heads(loaded)
-        loaded._packed, loaded._cache_target = packed, chosen
-        if packed is not None and cache is not None and not cache.exists():
-            _write_cache(cache, packed)
-        _languages[known] = loaded
-        if chosen and chosen != req:
-            _languages[job["language"], raw_id, chosen] = loaded
-    return _languages[known]
+    directory = Path(job["language"])
+    chosen, selected = req, None
+    cache = store_dir / f"{raw_id}-{req}" if store_dir is not None and req else None
+    cached, packed, pruned = None, None, False
+    if cache is None or not cache.exists():
+        picked = meta.select_btrd_files(directory, req)
+        if picked is not None:
+            chosen, selected = picked
+            cache = store_dir / f"{raw_id}-{chosen}" if store_dir is not None else None
+    if cache is not None and cache.exists():
+        try:
+            packed = cache.read_bytes()
+            meta_raw, files_raw, pruned = marshal.loads(packed)
+            cached = (meta.Meta(reader.unpack(meta_raw)), [(rel, reader.unpack(r)) for rel, r in files_raw], pruned)
+        except (OSError, EOFError, ValueError, TypeError, IndexError):
+            cached, packed, pruned = None, None, False
+    if cached is not None:
+        loaded, pruned = loader.load(directory, cached[0], cached[1]), bool(cached[2])
+    else:
+        meta_decls = reader.read(meta.META, meta.META.name)
+        scan, pruned = meta.resolve_scan(directory, selected)
+        files = [(rel := str(p.relative_to(directory)), reader.read(p, rel)) for p in scan]
+        if cache is not None:
+            packed = marshal.dumps((reader.pack(meta_decls), [(rel, reader.pack(d)) for rel, d in files], pruned))
+        loaded = loader.load(directory, meta.Meta(meta_decls), files)
+    loaded.pruned_targets = pruned
+    loaded.grammar = Grammar(loaded)
+    lowering.prepare(loaded)
+    loaded.compiled_targets = {}
+    # A type that declares no constructor gets one with no parameters and an empty body, if its
+    # declaration takes the kind of code that a constructor is.
+    constructors = declarations.blank(loaded, "constructor", 1)
+    loaded.constructed, loaded.default_constructor = next(iter(constructors.items()), (None, None))
+    loaded.defaults = declarations.blank(loaded, "default")  # by kind of code: what a program can leave out
+    for feature in loaded.features:
+        feature.defaulted = [index for index, parameter in enumerate(feature.parameters)
+                             if parameter.kind in loaded.defaults]
+    loaded.mentioned = declarations.mentioned(loaded)
+    bind_overloads(loaded)
+    loaded.pattern_prelude = prelude_uses(loaded)
+    loaded.pattern_heads = overload_heads(loaded)
+    loaded._packed, loaded._cache_target = packed, chosen
+    if packed is not None and cache is not None and not cache.exists():
+        _write_cache(cache, packed)
+    _languages[known] = loaded
+    if chosen and chosen != req:
+        _languages[job["language"], raw_id, chosen] = loaded
+    return loaded
 
 
 def overload_heads(loaded: loader.Language) -> list[tuple]:

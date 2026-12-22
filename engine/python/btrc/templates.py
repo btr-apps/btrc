@@ -159,7 +159,7 @@ class Target:
                  identifiers: set[str] | None = None):
         declaration = file.target
         self.language, self.name, self.partial = language, name, bool(declaration.all("partial"))
-        self.default = bool(declaration.all("default")) or len(language.targets) == 1
+        self.default = bool(declaration.all("default")) or (not language.pruned_targets and len(language.targets) == 1)
         ext = optional_only(declaration, "extends")
         self.extends = str(ext.values[0]) if ext is not None and ext.values else ""
         (self.base_flags, self.profile_flags, self.base_link_flags,

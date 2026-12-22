@@ -338,7 +338,7 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
                     x["name"] for k in ("records", "delegates", "com-sinks") for x in entry.get(k, ())}})
     ptr_handles = ({h.name for h in mod.handles.values() if h.raw_type == raw_ptr}
                    | {x["name"] for k in ("records", "delegates", "com-sinks") for x in entry.get(k, ())})
-    cb_names = {c["name"] for c in entry.get("callbacks", ())}
+    cb_names = {c["name"] for c in entry.get("callbacks", ()) if c.get("mode", "c") == "c"}
     rep = {"records": [], "callbacks": [], "delegates": [], "com_sinks": [], "com_calls": []}
     for cb in entry.get("callbacks", ()):
         bs, r = _emit_callback(surf, conv, cb, mod, unit, reserved, scalar_types, type_ranges, used_top)

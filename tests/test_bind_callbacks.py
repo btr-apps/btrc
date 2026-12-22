@@ -529,8 +529,10 @@ class BindCallbackTests(unittest.TestCase):
         release-owned record takeRaw(), alloc-record return rejection, mid_const alias, and cstr pointer check."""
         hdr = (
             "#include <stdint.h>\n"
+            "#include <stdio.h>\n"
             "#include <stdlib.h>\n"
-            "typedef struct { int32_t v; char *ptr_str; char * const cptr_str; } box_t;\n"
+            "struct my_ctx { int32_t tag; };\n"
+            "typedef struct { int32_t v; char *ptr_str; char * const cptr_str; char * restrict rptr_str; } box_t;\n"
             "typedef struct sink_obj *sink_t;\n"
             "typedef char *pchar_t;\n"
             "typedef const char *cpchar_t;\n"
@@ -538,6 +540,8 @@ class BindCallbackTests(unittest.TestCase):
             "typedef int32_t (**dbl_cb_t)(void *ctx, int32_t x);\n"
             "typedef void (*(*ret_fn_t)(int32_t x))(void *ctx, int32_t y);\n"
             "typedef int32_t (*ok_cb_t)(void *ctx, int32_t x);\n"
+            "typedef int32_t (*ctx_cb_t)(struct my_ctx *ctx, int32_t x);\n"
+            "typedef int32_t (*bad_ctx_cb_t)(int32_t ctx, int32_t x);\n"
             "static inline box_t *box_make(int32_t v) { box_t *b = (box_t *)calloc(1, sizeof(box_t)); b->v = v; return b; }\n"
             "static inline void box_out(box_t **out) { *out = 0; }\n"
             "static inline sink_t sink_get(void) { return 0; }\n"
@@ -546,8 +550,10 @@ class BindCallbackTests(unittest.TestCase):
             "static inline int32_t scalar_fn(int32_t x) { return x; }\n"
             "static inline int32_t reg_var(ok_cb_t fn, void *ctx, ...) { (void)fn; (void)ctx; return 0; }\n"
             "static inline int32_t run_kw(ok_cb_t in, void *var, int32_t x) { return in(var, x); }\n"
+            "static inline int32_t run_struct_ctx(ctx_cb_t fn, struct my_ctx *ctx, int32_t x) { return fn(ctx, x); }\n"
+            "static inline int32_t run_bad_ctx(bad_ctx_cb_t fn, int32_t ctx, int32_t x) { return fn(ctx, x); }\n"
         )
-        # 1. Release-owned record supports takeRaw() and consumed parameter handoff cleanly, AND keyword fn/ctx params sanitize cleanly.
+        # 1. Release-owned record + keyword fn/ctx params + C-macro param (`EOF`) + struct ctx tag all compile & run cleanly.
         toml_rel = (
             '[[native.bindings]]\n'
             'module = "RelApp.Raw"\nconventions = "c"\nheader = ["box.h"]\n'
@@ -555,6 +561,9 @@ class BindCallbackTests(unittest.TestCase):
             '[native.bindings.overrides.box_consume.parameters]\nb = "consumed"\n'
             '[[native.bindings.callbacks]]\nname = "KwCb"\nsig-type = "ok_cb_t"\n'
             'calls = [{ symbol = "run_kw", fn = "in", ctx = "var", fn-c-type = "ok_cb_t" }]\n'
+            '[[native.bindings.callbacks]]\nname = "CtxCb"\nc-result = "int32_t"\nresult = "i32"\n'
+            'params = [{ name = "ctx", c-type = "struct my_ctx *", role = "context" }, { name = "EOF", c-type = "int32_t", type = "i32" }]\n'
+            'calls = [{ symbol = "run_struct_ctx", fn = "fn", ctx = "ctx", fn-c-type = "ctx_cb_t" }]\n'
             '[[native.bindings.records]]\n'
             'name = "BoxRec"\nc-type = "box_t"\nrelease = "box_free"\n'
             'fields = [{ name = "v", btrc = "val", type = "i32", read-only = true }]\n'
@@ -566,17 +575,19 @@ class BindCallbackTests(unittest.TestCase):
                 "Main.btrc": (
                     "import RelApp.Raw;\n"
                     "void main() {\n"
-                    "\ti32 k = 0;\n"
+                    "\ti32 k = 0; i32 k2 = 0;\n"
                     "\tKwCb cb = KwCb((i32 x) => x + 5);\n"
                     "\ttry { k = run_kw(cb, 10); } finally { cb.close(); }\n"
+                    "\tCtxCb cb2 = CtxCb((i32 x) => x * 3);\n"
+                    "\ttry { k2 = run_struct_ctx(cb2, 4); } finally { cb2.close(); }\n"
                     "\tBoxRec? b = box_make(77);\n"
-                    "\tif (b != null) { Console.print(f\"{box_consume(b)}:{k}\"); }\n"
+                    "\tif (b != null) { Console.print(f\"{box_consume(b)}:{k}:{k2}\"); }\n"
                     "}\n"
                 ),
             })
             res, out = _run_pkg(pkg, tmp / "store")
             self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out.strip(), "77:15")
+            self.assertEqual(out.strip(), "77:15:12")
 
             # 2. Invalid overrides & injections must fail with E0144.
             bad_tomls = [
@@ -633,14 +644,35 @@ class BindCallbackTests(unittest.TestCase):
                 ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
                  '[[native.bindings.delegates]]\nname = "D"\nobjc-name = "BtrcD"\n'
                  'methods = [{ name = "f", selector = "foo", encoding = "v@:\\" ); abort(); //" }]\n'),
+                # c-type = "void" with scalar type rejected in params and record fields (R3 M2)
+                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
+                 '[[native.bindings.callbacks]]\nname = "Cb"\nc-result = "int32_t"\nresult = "i32"\n'
+                 'params = [{ name = "c", c-type = "void *", role = "context" }, { name = "x", c-type = "void", type = "i32" }]\n'),
+                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
+                 '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'
+                 'fields = [{ name = "v", btrc = "val", type = "i32", c-type = "void" }]\n'),
+                # Non-pointer context C type rejected in callback params and emit_cb_call (R3 M3)
+                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
+                 '[[native.bindings.callbacks]]\nname = "Cb"\nc-result = "int32_t"\nresult = "i32"\n'
+                 'params = [{ name = "c", c-type = "int32_t", role = "context" }]\n'),
+                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
+                 '[[native.bindings.callbacks]]\nname = "Cb"\nc-result = "int32_t"\nresult = "i32"\n'
+                 'params = [{ name = "c", c-type = "void *", role = "context" }, { name = "x", c-type = "int32_t", type = "i32" }]\n'
+                 'calls = [{ symbol = "run_bad_ctx", fn = "fn", ctx = "ctx", fn-c-type = "bad_ctx_cb_t" }]\n'),
+                # objcBlock callback cannot be bound to record callback field (R3 m3)
+                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
+                 '[[native.bindings.callbacks]]\nname = "Blk"\nmode = "objcBlock"\nc-result = "int32_t"\nresult = "i32"\n'
+                 'params = [{ name = "x", c-type = "int32_t", type = "i32" }]\n'
+                 '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'
+                 'fields = [{ name = "v", btrc = "setH", kind = "callback", callback = "Blk", fn-c-type = "ok_cb_t" }]\n'),
             ]
             for idx, bt in enumerate(bad_tomls):
                 bp = _make_pkg(tmp, f"Bad{idx}", {"box.h": hdr, "btrc.toml": bt, "Main.btrc": "void main() {}\n"})
                 rb = build.build(bp, tmp / f"store_b{idx}", language=LANGUAGE)
                 self.assertTrue(any("E0144" in d for d in rb.diagnostics), (idx, rb.diagnostics))
 
-            # 3. cstr on char*, char* const, and int32_t fields ALL rejected by C11 _Generic compile-time check (M7).
-            for fidx, bad_f in enumerate(("ptr_str", "cptr_str", "v")):
+            # 3. cstr on char*, char* const, char* restrict, and int32_t fields ALL rejected by C11 _Generic array-pointer whitelist.
+            for fidx, bad_f in enumerate(("ptr_str", "cptr_str", "rptr_str", "v")):
                 cstr_toml = (
                     '[[native.bindings]]\nmodule = "BadCstr.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
                     '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'

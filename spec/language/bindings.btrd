@@ -165,27 +165,27 @@ bool externCbClosed(Address<u8> slot);
 
 /// A regular foreign parameter forwarded into a callback trampoline's btrc dispatcher.
 @extern @irreducible("@cbParam(cType) type name")
-ExternCbParam externCbParam<T>(String cType, Type<T> type, Name name);
+ExternCbParam externCbParam<T>(String cType, Type<T> type, @declares Variable<T> name);
 
 /// The foreign context pointer parameter carrying `btrc__cb_slot__ *`.
 @extern @irreducible("@cbCtx(cType) name")
-ExternCbParam externCbCtx(String cType, Name name);
+ExternCbParam externCbCtx(String cType, @declares Variable<Address<u8>> name);
 
 /// The foreign Objective-C block pointer parameter carrying `btrc__cb_slot__ *` in its block literal.
 @extern @irreducible("@cbBlockCtx name")
-ExternCbParam externCbBlockCtx(Name name);
+ExternCbParam externCbBlockCtx(@declares Variable<Address<u8>> name);
 
 /// The Objective-C `self` receiver parameter whose `_btrc_slot` ivar carries `btrc__cb_slot__ *`.
 @extern @irreducible("@cbObjcSelf name")
-ExternCbParam externCbObjcSelf(Name name);
+ExternCbParam externCbObjcSelf(@declares Variable<Address<u8>> name);
 
 /// The Objective-C `_cmd` selector parameter ignored when forwarding to the btrc dispatcher.
 @extern @irreducible("@cbObjcCmd name")
-ExternCbParam externCbObjcCmd(Name name);
+ExternCbParam externCbObjcCmd(@declares Variable<Address<u8>> name);
 
 /// The COM `self` pointer parameter whose `btrc__com_obj__` carries `btrc__cb_slot__ *`.
 @extern @irreducible("@cbComSelf name")
-ExternCbParam externCbComSelf(Name name);
+ExternCbParam externCbComSelf(@declares Variable<Address<u8>> name);
 
 /// Declares a C11 callback trampoline invoking a private `@noThrow` btrc dispatcher through `btrc__cb_slot__`.
 @extern @forbids(throws) @irreducible("@externCbTrampoline(cResult, fallback, dispatch) result name(parameters, ...);")

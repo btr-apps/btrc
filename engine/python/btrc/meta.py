@@ -191,6 +191,12 @@ def strip_braces(data: bytes) -> bytes:
     return bytes(out)
 
 
+def resolve_scan(directory: Path, selected: list[Path] | None) -> tuple[list[Path], bool]:
+    """Returns `(files_to_read, pruned_targets)` for full or selectively pruned `.btrd` loads."""
+    all_btrd = [p for p in sorted(directory.rglob("*.btrd")) if str(p.relative_to(directory)) != META.name]
+    return (selected, len(selected) < len(all_btrd)) if selected is not None else (all_btrd, False)
+
+
 def select_btrd_files(directory: Path, requested: str = "") -> tuple[str, list[Path]] | None:
     """Finds the `.btrd` files needed for one target without parsing unselected targets. Returns
     `(target_name, paths)`, or None when errors/ambiguity require loading every file."""

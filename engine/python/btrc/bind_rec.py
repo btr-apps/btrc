@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from .bind_rules import check_status_compat, format_c_abi, resolve_alias, safe_ident
+from .bind_rules import check_status_compat, format_c_abi, resolve_alias, safe_param_name
 from .conventions import C_ABI_RE, BindingError, ClassifiedModule, Convention, RawUnit, Surface
 
 C_FIELD_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
@@ -92,15 +92,17 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, allow_ctx: boo
         if role == "context":
             if not allow_ctx or ctx_seen:
                 raise BindingError("E0144", f"invalid or duplicate context parameter '{pname}'")
+            ctx_c = norm_c_abi(p.get("c-type", ""), "type")
+            if "*" not in ctx_c:
+                raise BindingError("E0144", f"context parameter '{pname}' requires pointer C type, got '{ctx_c}'")
             ctx_seen = True
-            out.append({"name": pname, "role": "context", "c_type": norm_c_abi(p.get("c-type", ""), "type"),
-                        "type": surf.part("module", "rawPtr")})
+            out.append({"name": pname, "role": "context", "c_type": ctx_c, "type": surf.part("module", "rawPtr")})
             continue
         if role != "value":
             raise BindingError("E0144", f"unknown parameter role '{role}' on '{pname}'")
         ct = norm_c_abi(p.get("c-type", ""), "type")
-        if "*" in ct:
-            raise BindingError("E0144", f"pointer C type '{ct}' not allowed for scalar parameter '{pname}'")
+        if "*" in ct or ct == raw_void:
+            raise BindingError("E0144", f"invalid C type '{ct}' for scalar parameter '{pname}'")
         bt = p.get("type", "") or conv.type_maps.get(ct, {}).get("to", "")
         check_scalar_type(bt, scalar_types, raw_void, False, f"parameter '{pname}'")
         out.append({"name": pname, "role": "value", "c_type": ct, "type": bt})
@@ -168,8 +170,8 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
                 if not raw_fc:
                     raise BindingError("E0144", f"record '{name}.{fname}' requires explicit 'c-type'")
                 fct = norm_c_abi(raw_fc, "field type")
-                if "*" in fct:
-                    raise BindingError("E0144", f"pointer C type '{fct}' not allowed on scalar '{name}.{fname}'")
+                if "*" in fct or fct == raw_void:
+                    raise BindingError("E0144", f"invalid C type '{fct}' on scalar '{name}.{fname}'")
                 methods.append(cp("recSetScalar").format(setter=sname, type=bt, c_type=ct, field=fname, field_c=fct))
             rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "type": bt, "read_only": ro, "c_type": fct})
         elif kind == "cstr":
@@ -242,11 +244,10 @@ def emit_cb_call(surf: Surface, conv: Convention, cb_name: str, mode: str, call_
     rb = surf.part("module", "rawBool")
     c_tok, ap = conv.first_token("const_tok"), surf.part("module", "abiParam")
     abi_ps, safe_ps, call_args, preps, rep_ps = [], [wp("param").format(type=cb_name, name="cb_tok")], [], [], []
-    seen_fn, seen_ctx, fn_c_used, taken = False, not bool(ctx_p), "", {"cb_tok", "raw_res"}
+    seen_fn, seen_ctx, fn_c_used, taken = False, not bool(ctx_p), "", set(reserved) | {"cb_tok", "raw_res"}
     for idx, p in enumerate(fn.params):
         pname = p.name or f"arg{idx}"
-        sname = safe_ident(pname, reserved | taken, f"arg{idx}")
-        taken.add(sname)
+        sname = safe_param_name(pname, idx, taken)
         if pname == fn_p:
             seen_fn = True
             if mode == "objcBlock":
@@ -262,7 +263,11 @@ def emit_cb_call(surf: Surface, conv: Convention, cb_name: str, mode: str, call_
                 call_args.append(cp("tokFnArg").format(name="cb_tok"))
         elif ctx_p and pname == ctx_p:
             seen_ctx = True
-            abi_ps.append(ap.format(c_type=norm_c_abi(p.type.raw, "ctx"), raw_type=raw_ptr, name=sname))
+            pr = resolve_alias(p.type, unit, conv, lambda _r, _ct="": False, type_ranges, rb)
+            if pr.pointers < 1 or pr.array_len is not None:
+                raise BindingError("E0144", f"callback call '{sym}' ctx '{pname}' requires pointer C type")
+            abi_ps.append(ap.format(c_type=norm_c_abi(format_c_abi(pr.raw, pr.c_tag, c_tok), "ctx"),
+                                    raw_type=raw_ptr, name=sname))
             call_args.append(cp("tokSlotArg").format(name="cb_tok"))
         else:
             pr = resolve_alias(p.type, unit, conv, lambda _r, _ct="": False, type_ranges, rb)

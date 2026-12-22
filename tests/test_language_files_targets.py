@@ -276,6 +276,19 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
                 res_ro2 = build.build(str(ro_app), str(td / "store_ro"), 1, str(SPEC), target="c")
                 self.assertEqual(res_ro2.diagnostics, [], res_ro2.diagnostics)
                 self.assertEqual(subprocess.run([res_ro2.executable], check=True, capture_output=True, text=True).stdout.strip(), "42")
+
+                # Standalone non-default target (`metal`) keeps default=False under selective loading and isolates build/bindings/metal.
+                from btrc import jobs
+                for _pass in range(2):
+                    mt = jobs.target_of({"language": str(SPEC), "identity": "r3", "store": str(td / "store_m"), "target": "metal"})
+                    self.assertFalse(mt.default)
+                res_m = build.build(str(ro_app), str(td / "store_ro"), 1, str(SPEC), target="metal")
+                self.assertTrue((ro_app / "build" / "bindings" / "metal").is_dir())
+                # Subsequent target="c" build hits fast unchanged() path (0 files read, 0 store lookups).
+                res_c_fast = build.build(str(ro_app), str(td / "store_ro"), 1, str(SPEC), target="c")
+                self.assertEqual(res_c_fast.diagnostics, [])
+                self.assertEqual(res_c_fast.files_read, 0)
+                self.assertEqual(res_c_fast.lookups, 0)
             finally:
                 ro_dep.chmod(0o755)
 
