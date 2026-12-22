@@ -158,6 +158,8 @@ def invalidate_macro(root: str, raw_macros: dict, ev_state: dict[str, int],
         for d in ev_deps.pop(root, ()):
             if (s := ev_out.get(d)):
                 s.discard(root)
+                if not s:
+                    del ev_out[d]
     q = list(ev_out.pop(root, ()))
     while q:
         v = q.pop()
@@ -170,6 +172,8 @@ def invalidate_macro(root: str, raw_macros: dict, ev_state: dict[str, int],
             for d in ev_deps.pop(v, ()):
                 if (s := ev_out.get(d)):
                     s.discard(v)
+                    if not s:
+                        del ev_out[d]
             q.extend(ev_out.pop(v, ()))
 
 

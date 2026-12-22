@@ -821,13 +821,19 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                 rc_st.read_text(csrc)
                 self.assertNotIn(sym, rc_st.unit.consts, csrc)
                 self.assertNotIn(sym, rc_st.enum_vals, csrc)
-            # Round-42: enum / const shadowing un-evaluated macros + same-enum macro invalidation.
+            # Round-42/43: enum/const shadowing, plain-enum underlying promotion, and multi-declarator typedef casts.
             for esrc, want in (
                 ("#define A 5\nenum { A = 10, E2 = A };\n", {"A": "10", "E2": "10"}),
                 ("#define A 5\n#define B (A + 1)\nenum { A = 10, E2 = B };\n", {"A": "10", "B": "11", "E2": "11"}),
                 ("#define X 5\nconst int X = X + 1;\n", {"X": "6"}),
                 ("#define X 5\n#define Y (X + 1)\nextern const int X;\n", {"X": "X"}),
                 ("#define B (E1 + 1)\nenum { E1 = 0, E2 = B, E3 = UNKNOWN };\n", {}),
+                ("#define B (E1 - 1)\nenum { E1 = 0, E2 = (B + 2), E3 = 0x80000000U };\nenum { AFTER = B };\n",
+                 {"B": "4294967295", "AFTER": "4294967295"}),
+                ("#define B2 (F1 + 0)\nenum { F1 = 1, F2 = B2, F3 = -1, F4 = 0x100000000LL };\nenum { AFTER2 = (B2 << 32) };\n",
+                 {"B2": "1", "AFTER2": "4294967296"}),
+                ("#define B3 (G1 - 1)\nenum { G1 = 0, G2 = (B3 + 2), G3 = 0x100000000ULL };\nenum { AFTER3 = B3 };\n",
+                 {"B3": "18446744073709551615", "AFTER3": "18446744073709551615"}),
             ):
                 rc_e = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
                 rc_e.read_text(esrc)
@@ -836,6 +842,19 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                 if not want:
                     self.assertNotIn("B", rc_e.unit.consts)
                     self.assertNotIn("E1", rc_e.unit.consts)
+            # Round-43: immediate _sync_cast invalidation inside multi-declarator typedefs.
+            rc_td1 = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+            rc_td1.read_text("#define M ((T) 5)\n")
+            rc_td1.read_text("typedef int T, Arr[M];\n")
+            self.assertEqual(rc_td1.unit.types["Arr"].target.array_len, 5)
+            for tsrc, exp_len in (
+                ("typedef uint8_t T;\n#define M ((T)256)\nenum { E = M };\ntypedef int32_t T, Y[M + 1];\n", 257),
+                ("typedef uint8_t T;\n#define M ((T)256)\nenum { E = M };\ntypedef struct S { int a; } T, Y[M + 1];\n", 0),
+                ("typedef int T;\n#define M (((T) -1) >> 28)\n#define N (M + 20)\nenum { INIT = N };\ntypedef unsigned int T, Y[N];\n", 35),
+            ):
+                rc_td = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+                rc_td.read_text(tsrc)
+                self.assertEqual(rc_td.unit.types["Y"].target.array_len, exp_len, tsrc)
             bind_classify.Classifier(
                 "M.CG", self.convs["apple"], self.surf, u_cg, self.res, {},
                 self.byt, self.ints, self.sigs, self.tr).classify_all(

@@ -184,7 +184,10 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
                 drop(vn)
         else:
             for vn, vv in items:
-                enum_vals[vn] = (vv, ek)
+                if enum_vals.get(vn) != (vv, ek):
+                    enum_vals[vn] = (vv, ek)
+                    if on_def is not None:
+                        on_def(vn)
     return items, failed, names
 
 

@@ -25,7 +25,7 @@ class CReader:
         self.hdr_parents, self.top_aliases, self.enum_vals, self.macros = {}, {}, {}, {}
         self._raw_macros, self._ev_state, self._ev_deps, self._ev_out, self._pending = {}, {}, {}, {}, set()
         self._alias_deps, self._alias_base, self._cast_state, self._aliases = {}, {}, {}, bind_graph.AliasForest()
-        self._non_int, self._dirty_casts = set(), set()
+        self._non_int = set()
         self._m_g = (self._raw_macros, self._ev_state, self._ev_deps, self._ev_out, self._pending)
         self.objc_types = set(conv.syntax_union("objc_id", "objc_sel", "objc_instancetype"))
         self._objc_res = bind_scan.compile_objc_patterns(conv, self.objc_types)
@@ -201,9 +201,6 @@ class CReader:
                 end = bind_scan.find_decl_end(toks, pos, self.s_tags, self.s_attr_paren, self.s_objc_if, self._ptr_ops)
                 if toks[pos:end]:
                     self._parse_stmt(toks[pos:end], header, assume_nonnull, real)
-                    for cn in self._dirty_casts:
-                        self._inv_macro(cn, False)
-                    self._dirty_casts.clear()
                 pos = end + (1 if end < n and toks[end] == ";" else 0)
         saw_objc |= self._flush_pp(dirs, di, n, header, real, depth, cur_dir, is_sdk)[1]
         if saw_objc and real is None:
@@ -274,9 +271,12 @@ class CReader:
 
     def _sync_cast(self, name: str) -> None:
         self._aliases.sync(name, self.unit.types.get(name))
+        dirty: set[str] = set()
         bind_graph.sync_cast_graph(name, self.unit.types, self.conv, self._base_cast_ranges, self.cast_ranges,
                                    self._non_int, self.cast_words, self._bad_cast_toks, self._alias_deps,
-                                   self._alias_base, self._cast_state, self._dirty_casts)
+                                   self._alias_base, self._cast_state, dirty)
+        for cn in dirty:
+            self._inv_macro(cn, False)
 
     def _mark_unbindable(self, toks: list[str], header: str, raw: bool = False) -> None:
         ids = (bind_scan.collect_failed_ids(toks, self._unb_skip) if raw
