@@ -310,18 +310,20 @@ def parse_variadic_types(c_types: list[str], conv: Convention) -> list[RawParam]
 
 
 def parse_callable_sig(reader, name: str, base_spec: list[str], decl_toks: list[str], dm: dict,
-                       assume_nonnull: bool) -> RawFunc:
-    """Parses a `typedef R (*Name)(params...)` callable declarator into its full `RawFunc` signature."""
-    lp, rp = -1, -1
-    for i, t in enumerate(decl_toks):
-        if t == "(" and matched_close(decl_toks, i, "(", ")") == len(decl_toks):
-            lp, rp = i, len(decl_toks) - 1
-            break
-    lead = []
-    for t in decl_toks[:lp if lp >= 0 else len(decl_toks)]:
-        if t == "(":
-            break
-        lead.append(t)
-    ret = reader._parse_type_ref(base_spec + lead, dm, assume_nonnull)
-    params, variadic = parse_c_params(reader, decl_toks[lp + 1:rp], assume_nonnull) if lp >= 0 else ([], False)
+                       assume_nonnull: bool) -> RawFunc | None:
+    """Parses a simple `typedef R (*Name)(params...)` callable declarator into its `RawFunc`."""
+    lp = next((i for i, t in enumerate(decl_toks)
+               if t == "(" and matched_close(decl_toks, i, "(", ")") == len(decl_toks)), -1)
+    if lp < 4 or decl_toks[lp - 1] != ")":
+        return None
+    gl = next((i for i in range(lp - 1, -1, -1)
+               if decl_toks[i] == "(" and matched_close(decl_toks, i, "(", ")") == lp), -1)
+    if gl < 0 or any(t in ("(", ")") for t in decl_toks[:gl]):
+        return None
+    inner = decl_toks[gl + 1:lp - 1]
+    if len(inner) < 2 or inner[0] not in reader._ptr_ops or inner[-1] != name or any(
+            t not in reader.drop_quals for t in inner[1:-1]):
+        return None
+    ret = reader._parse_type_ref(base_spec + decl_toks[:gl], dm, assume_nonnull)
+    params, variadic = parse_c_params(reader, decl_toks[lp + 1:-1], assume_nonnull)
     return RawFunc(name, ret, params, variadic, "c_fn")

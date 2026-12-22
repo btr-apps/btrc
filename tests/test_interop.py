@@ -483,11 +483,12 @@ class InteropPackagesTests(unittest.TestCase):
                 '\tstring loc = normalizeLocaleTag("EN_us");\n'
                 '\tstring loc2 = normalizeLocaleTag("zh_Hans_cn");\n'
                 '\tstring loc3 = normalizeLocaleTag("de_DE_x_FOO");\n'
+                '\tstring loc4 = normalizeLocaleTag("x_ab_cd");\n'
                 '\tstring meth = methodName(HttpMethod.Post);\n'
                 '\tbool sec1 = isSecureOrigin("https://example.com") && isSecureOrigin("http://localhost:8080/a") && isSecureOrigin("https://[::1]:443");\n'
-                '\tbool sec2 = isSecureOrigin("http://example.com") || isSecureOrigin("http://localhost.evil.com") || isSecureOrigin("http://127.0.0.1.evil.com") || isSecureOrigin("http://localhost@evil.com") || isSecureOrigin("https://");\n'
+                '\tbool sec2 = isSecureOrigin("http://example.com") || isSecureOrigin("http://localhost.evil.com") || isSecureOrigin("http://127.0.0.1.evil.com") || isSecureOrigin("http://localhost@evil.com") || isSecureOrigin("https://") || isSecureOrigin("https://?foo") || isSecureOrigin("https://#bar") || isSecureOrigin("http://localhost:99999") || isSecureOrigin("https://[not!ipv6]");\n'
                 '\tstring hdr = normalizeHeaderName("Content-Type");\n'
-                '\tConsole.print(f"{w1.length}:{w1[0]}:{w1[1]}:{w1[2]}:{w1[3]}:{r1 == s1}:{wr.length}:{wr[0]}:{wr[1]}:{r2 == rocket}:{repOk && ovlOk}:{wempty.length == 1 && wempty[0] == 0}:{loc}:{loc2}:{loc3}:{meth}:{sec1}:{sec2}:{hdr}");\n'
+                '\tConsole.print(f"{w1.length}:{w1[0]}:{w1[1]}:{w1[2]}:{w1[3]}:{r1 == s1}:{wr.length}:{wr[0]}:{wr[1]}:{r2 == rocket}:{repOk && ovlOk}:{wempty.length == 1 && wempty[0] == 0}:{loc}:{loc2}:{loc3}:{loc4}:{meth}:{sec1}:{sec2}:{hdr}");\n'
                 "}\n"
             )
             pkg = _make_consumer(tmp, "PureInteropApp", [
@@ -499,7 +500,7 @@ class InteropPackagesTests(unittest.TestCase):
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertIsNotNone(res.executable)
             out = subprocess.check_output([res.executable], text=True).strip()
-            self.assertEqual(out, "4:65:233:20013:0:true:3:55357:56960:true:true:true:en-US:zh-Hans-CN:de-DE-x-foo:POST:true:false:content-type")
+            self.assertEqual(out, "4:65:233:20013:0:true:3:55357:56960:true:true:true:en-US:zh-Hans-CN:de-DE-x-foo:x-ab-cd:POST:true:false:content-type")
 
     def test_cross_emit_and_c11_oracle_for_linux_windows_android_web(self):
         """Cross-emits Interop.{Posix, Windows, Android, Web} and verifies strict ISO C11

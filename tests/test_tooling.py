@@ -124,7 +124,7 @@ class ToolingTests(unittest.TestCase):
             "}",
             before="import Hello.LiveMod;\n\n",
         )
-        sess = live.LiveSession(ws.package, ws.store, ws.language)
+        sess = live.LiveSession(ws.package, ws.store, ws.language, target="c")
         self.addCleanup(sess.stop)
         self.assertEqual(sess.start(), [])
         time.sleep(0.05)

@@ -168,7 +168,7 @@ class Classifier:
         if ref.pointers < 1 or ref.is_const or ref.array_len is not None or ref.fn_ptr is not None:
             return None
         inner = ref.base if ref.pointers == 1 else f"{ref.base} {'*' * (ref.pointers - 1)}"
-        if (bh := self._match_handle(inner, ref.c_tag)) is not None and not (
+        if (bh := self._match_handle(inner, ref.c_tag)) is not None and bh.ownership != "rec_alloc" and not (
                 self.conv.reader == "c" and ref.pointers == 1 and br.is_ptr_union_val(ref.base, ref.c_tag, self.unit)):
             nl = bool(ref.inner_null is True or (bh.raw_type == self._mp("rawPtr") and ref.inner_null is not False))
             at = self._mp("addrType").format(elem=bh.raw_type)
@@ -385,12 +385,12 @@ class Classifier:
             return BoundConst(safe, c.name, "cstr", self._opt(self._mp("textType"), is_null),
                               nullable=is_null, value=c.value)
         if (h := self._match_handle(cref.raw, cref.c_tag)) is not None:
-            if inline_lit or (self.conv.reader == "c" and cref.pointers == 0
-                              and br.is_ptr_union_val(cref.base, cref.c_tag, self.unit)):
+            if inline_lit or h.ownership == "rec_alloc" or (self.conv.reader == "c" and cref.pointers == 0
+                                                            and br.is_ptr_union_val(cref.base, cref.c_tag, self.unit)):
                 raise self._err(f"{'' if inline_lit else 'union '}handle constant '{sym_key}' is not bindable")
             if h.release and not (h.ownership == "rc" and h.retain):
                 raise self._err(f"global constant '{sym_key}' cannot wrap releasing handle '{h.name}' without retain")
-            is_null = False if c.is_macro else bool(cref.nullable is True or (
+            is_null = not c.is_macro and bool(cref.nullable is True or (
                 h.raw_type == self._mp("rawPtr") and cref.nullable is not False and not cref.in_nonnull_region))
             return BoundConst(safe, c.name, "handle", self._opt(h.name, is_null), h.name, is_null, value=c.value)
         if not cref.c_tag and (tm := self.conv.type_maps.get(cref.raw)) and (bt := tm["to"]) != self._mp("rawVoid"):

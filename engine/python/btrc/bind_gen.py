@@ -23,9 +23,9 @@ from .store import digest, key
 def bind_dir(run, root: str) -> str:
     """Writable target- and package-scoped directory under the consumer's `build/bindings`."""
     base = Path(run.output) / "bindings"
-    if run.inputs.target:
+    if not run.target.default:
         base = base / run.target_name
-    return str(base if root == run.package else (base / f"dep-{run.roots.index(root)}"))
+    return str(base if root == run.package else (base / f"dep-{digest(root.encode())[:12]}"))
 
 
 def active_os(surf: conventions.Surface, target_name: str = "") -> str:
@@ -250,11 +250,14 @@ def run_bind_job(job: dict) -> bytes:
         clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}),
                          byte_types, int_types, signed_types, type_ranges)
         classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in files])
-        scalar_types = int_types | float_types | frozenset({
+        native_floats = frozenset(name for name, t in loaded.types.items()
+                                  if t.mantissa is not None and t.mantissa >= 24)
+        scalar_types = int_types | native_floats | frozenset({
             surf.part("module", "rawBool"), surf.part("module", "rawVoid"),
         })
         extra_blocks, cb_rep = bind_cb.emit_extras(
-            surf, aug_conv, extras_cfg, classified, unit, reserved, scalar_types, type_ranges)
+            surf, aug_conv, extras_cfg, classified, unit, reserved, scalar_types, type_ranges,
+            signed_types, int_types)
         finalize_report(classified, aug_conv, job.get("overrides", {}), cb_rep)
         expected = job.get("lock_digest", "")
         if expected and expected != classified.digest:

@@ -259,6 +259,23 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
                 self.assertEqual(res_ro.diagnostics, [], res_ro.diagnostics)
                 self.assertEqual(subprocess.run([res_ro.executable], check=True, capture_output=True, text=True).stdout.strip(), "42")
                 self.assertFalse((ro_dep / "build").exists())
+                # Switching target="" -> target="c" AND inserting a new dependency before RoDep keeps local headers valid.
+                dep0 = td / "DepZero"
+                dep0.mkdir()
+                (dep0 / "package.btrd").write_text(
+                    f'package DepZero;\n@path("{CORPUS / "Core"}")\ndependency Library.Core;\n'
+                )
+                (dep0 / "Zero.btrc").write_text("public i64 zeroVal() {\n\treturn 0;\n}\n")
+                (ro_app / "package.btrd").write_text(
+                    f'package RoApp;\n@path("{CORPUS / "Core"}")\ndependency Library.Core;\n'
+                    f'@path("{dep0}")\ndependency DepZero;\n'
+                    f'@path("{ro_dep}")\ndependency RoDep;\n'
+                )
+                for obj in (ro_app / "build").rglob("*.o"):
+                    obj.unlink()
+                res_ro2 = build.build(str(ro_app), str(td / "store_ro"), 1, str(SPEC), target="c")
+                self.assertEqual(res_ro2.diagnostics, [], res_ro2.diagnostics)
+                self.assertEqual(subprocess.run([res_ro2.executable], check=True, capture_output=True, text=True).stdout.strip(), "42")
             finally:
                 ro_dep.chmod(0o755)
 

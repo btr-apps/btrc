@@ -194,9 +194,9 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
         seen.add(cur.base)
         tgt = td.target
         ptrs = cur.pointers + tgt.pointers
-        mid_c = (cur.pointers == 1 and cur.is_const and tgt.pointers == 1 and not tgt.is_const)
-        is_c = (tgt.is_const or (cur.pointers > 0 and tgt.top_const)
-                or (cur.is_const and not mid_c and (cur.pointers > 0 or tgt.pointers == 0)))
+        mid_c = cur.pointers == 1 and cur.is_const and tgt.pointers == 1
+        is_c = (tgt.is_const or mid_c or (cur.pointers > 0 and tgt.top_const)
+                or (cur.is_const and (cur.pointers > 0 or tgt.pointers == 0)))
         top_c = cur.top_const if cur.pointers > 0 else (cur.top_const or tgt.top_const)
         arr_len = (0 if cur.array_len is not None and tgt.array_len is not None
                    else (cur.array_len if cur.array_len is not None else tgt.array_len))
@@ -204,7 +204,7 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
         if tgt.seq_elem and not tgt.base:
             raw = tgt.raw
         elif mid_c and c_tok:
-            raw = f"{tgt.base} * {c_tok} *"
+            raw = f"{c_tok + ' ' if tgt.is_const else ''}{tgt.base} * {c_tok} *"
         else:
             raw = f"{ct + ' ' if ct else ''}{tgt.base}{' ' + '*' * ptrs if ptrs else ''}"
             raw = f"{raw} [{arr_len}]" if arr_len is not None else raw

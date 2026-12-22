@@ -76,6 +76,7 @@ bool startsWithAscii(string text, string prefix) {
 
 bool isValidPortTail(string text, i64 start) {
 	i64 digits = 0;
+	i64 port = 0;
 	for (i64 i = start; i < text.length; i += 1) {
 		u8 ch = text.byteAt(i);
 		if (ch == 47) {
@@ -85,8 +86,16 @@ bool isValidPortTail(string text, i64 start) {
 			return false;
 		}
 		digits += 1;
+		if (digits > 5) {
+			return false;
+		}
+		port = port * 10 + i64(ch - 48);
 	}
-	return digits > 0;
+	return digits > 0 && port <= 65535;
+}
+
+bool isHexByte(u8 ch) {
+	return (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102);
 }
 
 bool isLoopbackOrigin(string origin, string prefix) {
@@ -113,14 +122,19 @@ bool isHttpsOrigin(string origin) {
 	i64 i = 8;
 	if (origin.byteAt(8) == 91) {
 		i = 9;
+		bool hasColon = false;
 		while (i < origin.length && origin.byteAt(i) != 93) {
 			u8 ch = origin.byteAt(i);
-			if (ch <= 32 || ch >= 127 || ch == 47 || ch == 64) {
-				return false;
+			if (ch == 58) {
+				hasColon = true;
+			} else {
+				if (!isHexByte(ch) && ch != 46) {
+					return false;
+				}
 			}
 			i += 1;
 		}
-		if (i == 9 || i >= origin.length) {
+		if (!hasColon || i == 9 || i >= origin.length) {
 			return false;
 		}
 		i += 1;
@@ -138,7 +152,7 @@ bool isHttpsOrigin(string origin) {
 		if (ch == 58) {
 			return hostLen > 0 && isValidPortTail(origin, i + 1);
 		}
-		if (ch <= 32 || ch >= 127 || ch == 64) {
+		if (ch <= 32 || ch >= 127 || ch == 64 || ch == 63 || ch == 35 || ch == 92) {
 			return false;
 		}
 		hostLen += 1;

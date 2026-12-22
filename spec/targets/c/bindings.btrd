@@ -291,7 +291,7 @@ irreducible externCbParam;
 @include("stdint.h")
 irreducible externCbCtx;
 
-@emit("void *{name}", ctx = "((const {helper.cbBlock} *)({name}))->slot__", pass = "")
+@emit("void *{name}", ctx = "(({name}) != NULL ? ((const {helper.cbBlock} *)({name}))->slot__ : NULL)", pass = "")
 irreducible externCbBlockCtx;
 
 @emit("void *{name}", ctx = "{helper.objcDelegate}({name})", pass = "")
@@ -300,7 +300,7 @@ irreducible externCbObjcSelf;
 @emit("void *{name}", ctx = "", pass = "")
 irreducible externCbObjcCmd;
 
-@emit("void *{name}", ctx = "((const {helper.comSink} *)({name}))->slot__", pass = "")
+@emit("void *{name}", ctx = "(({name}) != NULL ? ((const {helper.comSink} *)({name}))->slot__ : NULL)", pass = "")
 irreducible externCbComSelf;
 
 @when(R, void)
@@ -410,7 +410,7 @@ irreducible externRecordSetFn;
 @include("stddef.h", "stdint.h")
 irreducible externRecordFieldAddr;
 
-@emit("(sizeof(char[_Generic(&((({cType} *)0)->{fieldName}), char **: -1, const char **: -1, default: 1)]) ? btrc__cstr_len__((const uint8_t *)&((({cType} *)(uintptr_t)({ptr}))->{fieldName}), sizeof((({cType} *)0)->{fieldName})) : 0)",
+@emit("(sizeof(char[_Generic((({cType} *)0)->{fieldName}, char *: 1, const char *: 1, unsigned char *: 1, const unsigned char *: 1, signed char *: 1, const signed char *: 1, default: -1)]) && sizeof(char[_Generic(&((({cType} *)0)->{fieldName}), char **: -1, const char **: -1, char * const *: -1, const char * const *: -1, unsigned char **: -1, const unsigned char **: -1, unsigned char * const *: -1, const unsigned char * const *: -1, signed char **: -1, const signed char **: -1, signed char * const *: -1, const signed char * const *: -1, default: 1)]) ? btrc__cstr_len__((const uint8_t *)&((({cType} *)(uintptr_t)({ptr}))->{fieldName}), sizeof((({cType} *)0)->{fieldName})) : 0)",
 	helpers = "static inline int64_t btrc__cstr_len__(const uint8_t *raw__, size_t max__) {{\n\tif (raw__ == NULL) {{\n\t\treturn 0;\n\t}}\n\tsize_t i__ = 0U;\n\twhile (i__ < max__ && raw__[i__] != 0U) {{\n\t\ti__ = i__ + 1U;\n\t}}\n\treturn (int64_t)i__;\n}}")
 @include("stddef.h", "stdint.h")
 irreducible externRecordCstrLen;

@@ -78,14 +78,15 @@ def compile_patch(source_path: Path, output_lib: Path, language: Path = Path(LAN
         return f"no C compiler '{custom or 'cc'}' found"
     lang_job = {"language": str(language.resolve()), "identity": "live"}
     loaded = jobs.language(lang_job)
-    if not target_name and loaded.surfaces:
+    tgt = jobs.target_of({**lang_job, "target": target_name})
+    if not tgt.extends and loaded.surfaces:
         host = bind_gen.active_os(conventions.load_surface(loaded))
         try:
-            tgt = jobs.target_of({**lang_job, "target": host})
+            cand = jobs.target_of({**lang_job, "target": host})
+            if cand.extends == tgt.name:
+                tgt = cand
         except reader.LanguageError:
-            tgt = jobs.target_of({**lang_job, "target": ""})
-    else:
-        tgt = jobs.target_of({**lang_job, "target": target_name})
+            pass
     flags = tgt.flags_for("patch")
     if flags is None:
         return f"target '{tgt.name}' has no patch profile"

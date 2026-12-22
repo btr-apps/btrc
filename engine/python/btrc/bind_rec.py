@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from .bind_rules import format_c_abi, safe_ident
+from .bind_rules import check_status_compat, format_c_abi, resolve_alias, safe_ident
 from .conventions import C_ABI_RE, BindingError, ClassifiedModule, Convention, RawUnit, Surface
 
 C_FIELD_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\Z")
@@ -60,6 +60,18 @@ def check_scalar_type(bt: str, scalar_types: frozenset[str], raw_void: str, allo
     return bt
 
 
+def resolve_scalar_result(c_raw: str, b_raw: str, conv: Convention, scalar_types: frozenset[str],
+                          raw_void: str, what: str) -> tuple[str, str]:
+    c_res = norm_c_abi(c_raw or raw_void, what)
+    if "*" in c_res:
+        raise BindingError("E0144", f"pointer C type '{c_res}' not allowed for scalar {what}")
+    res_t = b_raw or (raw_void if c_res == raw_void else conv.type_maps.get(c_res, {}).get("to", ""))
+    check_scalar_type(res_t, scalar_types, raw_void, True, what)
+    if (c_res == raw_void) != (res_t == raw_void):
+        raise BindingError("E0144", f"type mismatch between '{c_res}' and '{res_t}' on {what}")
+    return c_res, res_t
+
+
 def resolve_params(raw_ps: list, conv: Convention, surf: Surface, allow_ctx: bool,
                    scalar_types: frozenset[str], reserved: frozenset[str],
                    forbid_names: frozenset[str] = frozenset()) -> list[dict]:
@@ -87,6 +99,8 @@ def resolve_params(raw_ps: list, conv: Convention, surf: Surface, allow_ctx: boo
         if role != "value":
             raise BindingError("E0144", f"unknown parameter role '{role}' on '{pname}'")
         ct = norm_c_abi(p.get("c-type", ""), "type")
+        if "*" in ct:
+            raise BindingError("E0144", f"pointer C type '{ct}' not allowed for scalar parameter '{pname}'")
         bt = p.get("type", "") or conv.type_maps.get(ct, {}).get("to", "")
         check_scalar_type(bt, scalar_types, raw_void, False, f"parameter '{pname}'")
         out.append({"name": pname, "role": "value", "c_type": ct, "type": bt})
@@ -104,8 +118,9 @@ def _reverse_c_type(bt: str, conv: Convention) -> str:
     return ""
 
 
-def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str], emitted_hlp: set[str],
-                unit: RawUnit, scalar_types: frozenset[str], reserved: frozenset[str]) -> tuple[list[str], dict]:
+def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
+                emitted_hlp: dict[tuple[str, str], str], unit: RawUnit, scalar_types: frozenset[str],
+                reserved: frozenset[str]) -> tuple[list[str], dict]:
     """Emits a safe RC-managed btrc wrapper class for one C record (`[[native.bindings.records]]`)."""
     cp = lambda k: surf.part("cb", k)
     name, ct = rec["name"], norm_c_abi(rec["c-type"], "record type")
@@ -115,14 +130,17 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str], 
         raise BindingError("E0144", f"record '{name}' cannot combine 'release' with alloc = true")
     blocks, pins, methods, rep_fields, used_m, used_pins = [], [], [], [], {"close", "rawHandle", "takeRaw"}, set()
     raw_void, raw_ptr = surf.part("module", "rawVoid"), surf.part("module", "rawPtr")
+    hlp_for: dict[str, str] = {}
     for sym in (dest, rel):
         if sym:
             check_c_helper(sym, f"record '{name}'", unit)
-            if sym not in emitted_hlp:
-                emitted_hlp.add(sym)
+            if (sym, ct) not in emitted_hlp:
+                used_n = sum(1 for s, _ in emitted_hlp if s == sym)
+                emitted_hlp[(sym, ct)] = f"hlp_cb_{sym}" if used_n == 0 else f"hlp_cb_{sym}_{used_n}"
                 ap = surf.part("module", "abiParam").format(c_type=f"{ct} *", raw_type=raw_ptr, name="h_raw")
                 blocks.append(surf.part("module", "cBridge").format(
-                    symbol=sym, c_result=raw_void, raw_result=raw_void, raw_name=f"hlp_cb_{sym}", raw_params=ap))
+                    symbol=sym, c_result=raw_void, raw_result=raw_void, raw_name=emitted_hlp[(sym, ct)], raw_params=ap))
+            hlp_for[sym] = emitted_hlp[(sym, ct)]
     raw_fields = rec.get("fields", ())
     if not isinstance(raw_fields, (list, tuple)):
         raise BindingError("E0144", f"record '{name}' fields must be a list of tables")
@@ -150,6 +168,8 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str], 
                 if not raw_fc:
                     raise BindingError("E0144", f"record '{name}.{fname}' requires explicit 'c-type'")
                 fct = norm_c_abi(raw_fc, "field type")
+                if "*" in fct:
+                    raise BindingError("E0144", f"pointer C type '{fct}' not allowed on scalar '{name}.{fname}'")
                 methods.append(cp("recSetScalar").format(setter=sname, type=bt, c_type=ct, field=fname, field_c=fct))
             rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "type": bt, "read_only": ro, "c_type": fct})
         elif kind == "cstr":
@@ -187,10 +207,10 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str], 
         else:
             raise BindingError("E0144", f"record '{name}.{fname}' has unknown kind '{kind}'")
     if alloc:
-        dcall = cp("recDestroyCall").format(destroy_fn=f"hlp_cb_{dest}") if dest else ""
+        dcall = cp("recDestroyCall").format(destroy_fn=hlp_for[dest]) if dest else ""
         dtor = cp("recFreeDtor").format(destroy_call=dcall)
     elif rel:
-        dtor = surf.part("handle", "rcRelease").format(release_fn=f"hlp_cb_{rel}")
+        dtor = surf.part("handle", "rcRelease").format(release_fn=hlp_for[rel])
         cm = "consumeClosesMethod" if rec.get("closes") else "consumeMethod"
         methods.append(surf.part("handle", cm).format(raw_type=raw_ptr, name=name))
     else:
@@ -206,27 +226,31 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str], 
 
 def emit_cb_call(surf: Surface, conv: Convention, cb_name: str, mode: str, call_spec: dict,
                  mod: ClassifiedModule, unit: RawUnit, reserved: frozenset[str],
-                 used_top: set[str]) -> tuple[list[str], dict]:
+                 type_ranges: dict[str, tuple[int, int]], used_top: set[str]) -> tuple[list[str], dict]:
     """Emits a safe wrapper for a C function accepting a declared callback token `(fn, ctx)` or block."""
     if not isinstance(call_spec, dict):
         raise BindingError("E0144", f"callback '{cb_name}' call entry must be a table")
     if extra := sorted(set(call_spec) - CALL_KEYS):
         raise BindingError("E0144", f"callback '{cb_name}' call has unknown key '{extra[0]}'")
     sym = call_spec.get("symbol", "")
-    if not is_id(sym) or sym not in unit.functions:
-        raise BindingError("E0144", f"callback '{cb_name}' call symbol '{sym}' not found in headers")
+    check_c_helper(sym, f"callback '{cb_name}' call", unit)
     fn, fn_p, ctx_p = unit.functions[sym], call_spec.get("fn", ""), call_spec.get("ctx", "")
+    if fn.variadic:
+        raise BindingError("E0144", f"callback call '{sym}' cannot target variadic C entry")
     cp, wp = lambda k: surf.part("cb", k), lambda k: surf.part("wrapper", k)
     raw_void, raw_ptr = surf.part("module", "rawVoid"), surf.part("module", "rawPtr")
+    rb = surf.part("module", "rawBool")
     c_tok, ap = conv.first_token("const_tok"), surf.part("module", "abiParam")
     abi_ps, safe_ps, call_args, preps, rep_ps = [], [wp("param").format(type=cb_name, name="cb_tok")], [], [], []
-    seen_fn, seen_ctx, fn_c_used, taken = False, not bool(ctx_p), "", {"cb_tok"}
+    seen_fn, seen_ctx, fn_c_used, taken = False, not bool(ctx_p), "", {"cb_tok", "raw_res"}
     for idx, p in enumerate(fn.params):
         pname = p.name or f"arg{idx}"
+        sname = safe_ident(pname, reserved | taken, f"arg{idx}")
+        taken.add(sname)
         if pname == fn_p:
             seen_fn = True
             if mode == "objcBlock":
-                abi_ps.append(ap.format(c_type=cp("cVoidPtr"), raw_type=raw_ptr, name=pname))
+                abi_ps.append(ap.format(c_type=cp("cVoidPtr"), raw_type=raw_ptr, name=sname))
                 call_args.append(cp("tokRawArg").format(name="cb_tok"))
                 fn_c_used = cp("cVoidPtr")
             else:
@@ -234,18 +258,17 @@ def emit_cb_call(surf: Surface, conv: Convention, cb_name: str, mode: str, call_
                 if not valid_fnptr(fct):
                     raise BindingError("E0144", f"callback call '{sym}' has unsafe fn C type '{fct}'")
                 fn_c_used = " ".join(fct.split())
-                abi_ps.append(ap.format(c_type=fn_c_used, raw_type=cp("foreignFn"), name=pname))
+                abi_ps.append(ap.format(c_type=fn_c_used, raw_type=cp("foreignFn"), name=sname))
                 call_args.append(cp("tokFnArg").format(name="cb_tok"))
         elif ctx_p and pname == ctx_p:
             seen_ctx = True
-            abi_ps.append(ap.format(c_type=norm_c_abi(p.type.raw, "ctx"), raw_type=raw_ptr, name=pname))
+            abi_ps.append(ap.format(c_type=norm_c_abi(p.type.raw, "ctx"), raw_type=raw_ptr, name=sname))
             call_args.append(cp("tokSlotArg").format(name="cb_tok"))
         else:
-            sname = safe_ident(pname, reserved | taken, f"arg{idx}")
-            taken.add(sname)
-            ct = norm_c_abi(format_c_abi(p.type.raw, p.type.c_tag, c_tok), "param")
-            if p.type.pointers == 0 and p.type.raw in conv.type_maps:
-                bt = conv.type_maps[p.type.raw]["to"]
+            pr = resolve_alias(p.type, unit, conv, lambda _r, _ct="": False, type_ranges, rb)
+            ct = norm_c_abi(format_c_abi(pr.raw, pr.c_tag, c_tok), "param")
+            if pr.pointers == 0 and not pr.c_tag and pr.raw in conv.type_maps and (
+                    bt := conv.type_maps[pr.raw]["to"]) != raw_void:
                 abi_ps.append(ap.format(c_type=ct, raw_type=bt, name=sname))
                 safe_ps.append(wp("param").format(type=bt, name=sname))
                 call_args.append(sname)
@@ -260,10 +283,10 @@ def emit_cb_call(surf: Surface, conv: Convention, cb_name: str, mode: str, call_
                 raise BindingError("E0144", f"callback call '{sym}' param '{pname}' ({p.type.raw}) not bindable")
     if not seen_fn or not seen_ctx:
         raise BindingError("E0144", f"callback call '{sym}' missing fn/ctx parameter")
-    r_ct = norm_c_abi(format_c_abi(fn.result.raw, fn.result.c_tag, c_tok), "result")
-    r_bt = conv.type_maps.get(fn.result.raw, {}).get("to", "")
-    if not r_bt:
+    rr = resolve_alias(fn.result, unit, conv, lambda _r, _ct="": False, type_ranges, rb)
+    if rr.pointers > 0 or rr.c_tag or rr.raw not in conv.type_maps:
         raise BindingError("E0144", f"callback call '{sym}' result '{fn.result.raw}' not bindable")
+    r_ct, r_bt = norm_c_abi(format_c_abi(rr.raw, rr.c_tag, c_tok), "result"), conv.type_maps[rr.raw]["to"]
     out_name = call_spec.get("name", sym)
     if not is_id(out_name) or out_name in reserved or out_name in used_top:
         raise BindingError("E0144", f"invalid or colliding callback call name '{out_name}'")
@@ -283,20 +306,21 @@ def emit_cb_call(surf: Surface, conv: Convention, cb_name: str, mode: str, call_
 
 
 def emit_com_call(surf: Surface, conv: Convention, spec: dict, scalar_types: frozenset[str],
-                  reserved: frozenset[str], known_handles: set[str], used_top: set[str]) -> tuple[list[str], dict]:
+                  reserved: frozenset[str], ptr_handles: set[str], signed_types: frozenset[str],
+                  int_types: frozenset[str], used_top: set[str]) -> tuple[list[str], dict]:
     """Emits a safe `@externComCall` vtable bridge and wrapper for one `[[native.bindings.com-calls]]` entry."""
     cp, wp = lambda k: surf.part("cb", k), lambda k: surf.part("wrapper", k)
     raw_void, raw_ptr = surf.part("module", "rawVoid"), surf.part("module", "rawPtr")
     name, handle, slot = spec["name"], spec["handle"], spec["slot"]
     if name in reserved or name in used_top:
         raise BindingError("E0144", f"com-call '{name}' collides with reserved or existing symbol")
-    if handle not in known_handles:
-        raise BindingError("E0144", f"com-call '{name}' references unknown handle '{handle}'")
+    if handle not in ptr_handles:
+        raise BindingError("E0144", f"com-call '{name}' references unknown or non-pointer handle '{handle}'")
     used_top.add(name)
-    c_res = norm_c_abi(spec.get("c-result", raw_void), "com-call result")
-    res_t = check_scalar_type(spec.get("result", "") or conv.type_maps.get(c_res, {}).get("to", raw_void),
-                              scalar_types, raw_void, True, f"com-call '{name}' result")
-    ps = resolve_params(spec.get("params", []), conv, surf, False, scalar_types, reserved, frozenset({"target"}))
+    c_res, res_t = resolve_scalar_result(spec.get("c-result", ""), spec.get("result", ""), conv, scalar_types,
+                                         raw_void, f"com-call '{name}' result")
+    ps = resolve_params(spec.get("params", []), conv, surf, False, scalar_types, reserved,
+                        frozenset({"target", "target_raw", "raw_res", "err_code"}))
     ap = surf.part("module", "abiParam")
     raw_ps = [ap.format(c_type=cp("cVoidPtr"), raw_type=raw_ptr, name="target_raw")]
     safe_ps, args = [wp("param").format(type=handle, name="target")], ["target_raw"]
@@ -312,6 +336,9 @@ def emit_com_call(surf: Surface, conv: Convention, spec: dict, scalar_types: fro
     if st and st != "none":
         if st not in STATUS_TPL:
             raise BindingError("E0144", f"com-call '{name}' has unknown status '{st}'")
+        ret_role = "unit" if res_t == raw_void else "scalar"
+        if check_status_compat(st, "c_fn", ret_role, res_t, raw_ptr, signed_types, int_types):
+            raise BindingError("E0144", f"com-call '{name}' status '{st}' incompatible with '{res_t}'")
         chk = wp(STATUS_TPL[st]).format(fail_val="-1", ok_val="0", op=name) + "\n"
     if res_t == raw_void:
         wrap = cp("comCallVoid").format(name=name, params=", ".join(safe_ps), preps="".join(preps),

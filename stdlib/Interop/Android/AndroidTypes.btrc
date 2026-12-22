@@ -72,7 +72,7 @@ public string normalizeLocaleTag(string raw) {
 				}
 			}
 		}
-		if (subIdx > 0 && segLen == 1) {
+		if (segLen == 1) {
 			inExtension = true;
 		}
 		subIdx += 1;

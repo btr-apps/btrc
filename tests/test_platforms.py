@@ -48,7 +48,7 @@ class PlatformTargetsTests(unittest.TestCase):
         self.assertEqual(templates.load(loaded, "windows").probe_ext, "exe")
         self.assertEqual(templates.load(loaded, "web").probe_ext, "wasm")
         self.assertIn("-lkernel32", templates.load(loaded, "windows").link_flags_for(""))
-        self.assertIn("-rdynamic", templates.load(loaded, "linux").link_flags_for("live"))
+        self.assertEqual(templates.load(loaded, "linux").link_flags_for("live").count("-rdynamic"), 1)
         self.assertIn("-undefined", templates.load(loaded, "macos").flags_for("patch"))
 
     def test_native_host_target_builds_and_runs_and_foreign_targets_cross_emit(self):

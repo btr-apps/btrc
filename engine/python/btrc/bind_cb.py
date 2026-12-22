@@ -9,13 +9,13 @@ from __future__ import annotations
 import re
 
 from .bind_rec import (
-    check_scalar_type,
     emit_cb_call,
     emit_com_call,
     emit_record,
     is_id,
     norm_c_abi,
     resolve_params,
+    resolve_scalar_result,
 )
 from .bind_rules import format_c_abi, resolve_alias
 from .conventions import C_ABI_RE, BindingError, ClassifiedModule, Convention, RawFunc, RawUnit, Surface
@@ -64,8 +64,8 @@ def validate_entry(entry: dict) -> str | None:
                 return f"binding '{key}' entry requires valid identifier 'name'"
             if key in ("callbacks", "delegates") and it.get("thread", "") not in THREAD_VALS:
                 return f"binding '{key}' entry '{it['name']}' has unknown thread '{it.get('thread')}'"
-            if key == "records" and not C_ABI_RE.match(str(it.get("c-type", ""))):
-                return f"record '{it['name']}' requires valid C type 'c-type'"
+            if key == "records" and (not C_ABI_RE.match(str(it.get("c-type", ""))) or "*" in str(it.get("c-type", ""))):
+                return f"record '{it['name']}' requires valid non-pointer C type 'c-type'"
             if key == "callbacks" and it.get("mode", "c") not in ("c", "objcBlock"):
                 return f"callback '{it['name']}' has unknown mode '{it.get('mode')}'"
             if key == "delegates":
@@ -117,7 +117,7 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface) -> tuple[Co
                 except re.error as err:
                     raise BindingError("E0144", f"invalid handle-pattern on '{it['name']}': {err}") from None
                 hc = norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type")
-                extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "borrowed",
+                extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "rec_alloc",
                                       "rawType": ptr_t, "cType": hc})
     if not extra_handles:
         return conv, skip
@@ -155,6 +155,8 @@ def _norm_closed(val, is_void: bool, surf: Surface) -> str:
 def _from_raw_func(fn: RawFunc, conv: Convention, surf: Surface, unit: RawUnit,
                    type_ranges: dict[str, tuple[int, int]], allow_ctx: bool,
                    what: str) -> tuple[str, str, list[dict]]:
+    if fn.variadic or (not allow_ctx and fn.is_static):
+        raise BindingError("E0144", f"{what}: variadic or non-instance callable is not bindable")
     c_tok, rb = conv.first_token("const_tok"), surf.part("module", "rawBool")
     c_vp = surf.part("cb", "cVoidPtr")
     res_r = resolve_alias(fn.result, unit, conv, lambda _r, _ct="": False, type_ranges, rb)
@@ -187,17 +189,18 @@ def _emit_callback(surf: Surface, conv: Convention, cb: dict, mod: ClassifiedMod
     used_top.add(name)
     rt, thread = bool(cb.get("realtime")), cb.get("thread", "")
     c_res, res_t, raw_ps = cb.get("c-result", ""), cb.get("result", ""), cb.get("params")
-    if (td := cb.get("sig-type", "")) and raw_ps is None:
+    if td := cb.get("sig-type", ""):
+        if raw_ps is not None:
+            raise BindingError("E0144", f"callback '{name}' cannot specify both 'sig-type' and 'params'")
         u_td = unit.types.get(td)
         if u_td is None or u_td.kind != "callable_sig" or u_td.target is None or u_td.target.fn_ptr is None:
             raise BindingError("E0144", f"callback '{name}' sig-type '{td}' not found as function pointer")
         dc, db, raw_ps = _from_raw_func(u_td.target.fn_ptr, conv, surf, unit, type_ranges,
                                         mode == "c", f"callback '{name}'")
         c_res, res_t = c_res or dc, res_t or db
-    c_res = norm_c_abi(c_res or raw_void, "callback result")
-    res_t = check_scalar_type(res_t or conv.type_maps.get(c_res, {}).get("to", raw_void),
-                              scalar_types, raw_void, True, f"callback '{name}' result")
-    ps = resolve_params(raw_ps or [], conv, surf, mode == "c", scalar_types, reserved, frozenset({"cb_handler"}))
+    c_res, res_t = resolve_scalar_result(c_res, res_t, conv, scalar_types, raw_void, f"callback '{name}' result")
+    ps = resolve_params(raw_ps or [], conv, surf, mode == "c", scalar_types, reserved,
+                        frozenset({"cb_handler", "blk_ctx"}))
     if mode == "c" and not any(p["role"] == "context" for p in ps):
         raise BindingError("E0144", f"callback '{name}' requires one parameter with role = 'context'")
     val_ps, eff = [p for p in ps if p["role"] == "value"], _eff_prefix(surf, rt, thread)
@@ -223,7 +226,7 @@ def _emit_callback(surf: Surface, conv: Convention, cb: dict, mod: ClassifiedMod
     if not isinstance(raw_calls, (list, tuple)):
         raise BindingError("E0144", f"callback '{name}' calls must be a list of tables")
     for cs in raw_calls:
-        cb_blks, rc = emit_cb_call(surf, conv, name, mode, cs, mod, unit, reserved, used_top)
+        cb_blks, rc = emit_cb_call(surf, conv, name, mode, cs, mod, unit, reserved, type_ranges, used_top)
         blocks.extend(cb_blks)
         rep_calls.append(rc)
     return blocks, {"name": name, "mode": mode, "c_result": c_res, "result": res_t, "closed_value": closed_r,
@@ -271,10 +274,10 @@ def _emit_multi_sink(surf: Surface, conv: Convention, kind: str, spec: dict, uni
                 raise BindingError("E0144", f"delegate '{name}' selector '{sel}' not found in headers")
             dc, db, raw_ps = _from_raw_func(pfn, conv, surf, unit, type_ranges, False, f"delegate '{name}.{mname}'")
             c_res, res_t = c_res or dc, res_t or db
-        c_res = norm_c_abi(c_res or raw_void, "entry result")
-        res_t = check_scalar_type(res_t or conv.type_maps.get(c_res, {}).get("to", raw_void),
-                                  scalar_types, raw_void, True, f"{kind} '{name}.{mname}' result")
-        ps = resolve_params(raw_ps or [], conv, surf, False, scalar_types, reserved, frozenset({"cb_hold"}))
+        c_res, res_t = resolve_scalar_result(c_res, res_t, conv, scalar_types, raw_void,
+                                             f"{kind} '{name}.{mname}' result")
+        ps = resolve_params(raw_ps or [], conv, surf, False, scalar_types, reserved,
+                            frozenset({"cb_hold", "self_obj", "cmd_sel"}))
         fn_t = cp("fnType").format(effects=eff, ret=res_t, params=", ".join(p["type"] for p in ps))
         h_fields.append(cp("holdField").format(type=fn_t, name=mname))
         h_params.append(f"{fn_t} {mname}")
@@ -326,14 +329,15 @@ def _emit_multi_sink(surf: Surface, conv: Convention, kind: str, spec: dict, uni
 
 def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedModule, unit: RawUnit,
                 reserved: frozenset[str], scalar_types: frozenset[str],
-                type_ranges: dict[str, tuple[int, int]]) -> tuple[list[str], dict]:
+                type_ranges: dict[str, tuple[int, int]], signed_types: frozenset[str] = frozenset(),
+                int_types: frozenset[str] = frozenset()) -> tuple[list[str], dict]:
     """Emits safe btrc blocks and canonical report data for records, callbacks, delegates, and COM."""
-    blocks, emitted_hlp = [], set()
+    blocks, emitted_hlp, raw_ptr = [], {}, surf.part("module", "rawPtr")
     used_top = ({f.safe_name for f in mod.functions} | {c.name for c in mod.consts}
                 | {e[0] for e in mod.enums} | {h for h in mod.handles if h not in {
                     x["name"] for k in ("records", "delegates", "com-sinks") for x in entry.get(k, ())}})
-    known_handles = set(mod.handles) | {x["name"] for k in ("records", "delegates", "com-sinks")
-                                        for x in entry.get(k, ())}
+    ptr_handles = ({h.name for h in mod.handles.values() if h.raw_type == raw_ptr}
+                   | {x["name"] for k in ("records", "delegates", "com-sinks") for x in entry.get(k, ())})
     cb_names = {c["name"] for c in entry.get("callbacks", ())}
     rep = {"records": [], "callbacks": [], "delegates": [], "com_sinks": [], "com_calls": []}
     for cb in entry.get("callbacks", ()):
@@ -356,7 +360,7 @@ def emit_extras(surf: Surface, conv: Convention, entry: dict, mod: ClassifiedMod
         blocks.extend(bs)
         rep["com_sinks"].append(r)
     for cc in entry.get("com-calls", ()):
-        bs, r = emit_com_call(surf, conv, cc, scalar_types, reserved, known_handles, used_top)
+        bs, r = emit_com_call(surf, conv, cc, scalar_types, reserved, ptr_handles, signed_types, int_types, used_top)
         blocks.extend(bs)
         rep["com_calls"].append(r)
     return blocks, {k: v for k, v in rep.items() if v}

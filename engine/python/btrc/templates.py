@@ -158,7 +158,8 @@ class Target:
     def __init__(self, language: Language, name: str, file: TargetFile, lazy: bool = False,
                  identifiers: set[str] | None = None):
         declaration = file.target
-        self.language, self.name = language, name
+        self.language, self.name, self.partial = language, name, bool(declaration.all("partial"))
+        self.default = bool(declaration.all("default")) or len(language.targets) == 1
         ext = optional_only(declaration, "extends")
         self.extends = str(ext.values[0]) if ext is not None and ext.values else ""
         (self.base_flags, self.profile_flags, self.base_link_flags,
@@ -167,12 +168,10 @@ class Target:
         self.reserved = [re.compile(text) for each in declaration.all("reserved") for text in each.texts()]
         self.separator = declaration.only("separator").text()
         probe = optional_only(declaration, "probe")
-        self.probe = probe.text() if probe is not None else ""
-        raw_ext = probe.named.get("extension", "") if probe is not None else ""
+        self.probe, raw_ext = (probe.text(), probe.named.get("extension", "")) if probe is not None else ("", "")
         if raw_ext and not isinstance(raw_ext, str):
             raise LanguageError(f"{probe.where}: @probe `extension` must be a string")
         self.probe_ext = raw_ext or ""
-        self.partial = bool(declaration.all("partial"))
         fmt = optional_only(declaration, "format")
         if fmt is not None and not fmt.words():
             raise LanguageError(f"{fmt.where}: @format takes 'words' or 'bitstream'")
