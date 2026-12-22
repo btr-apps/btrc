@@ -1,0 +1,87 @@
+"""Objective-C `@interface`/`@protocol` declaration parser driven by `apple.btrd` syntax roles."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from .bind_scan import find_decl_end, skip_balanced
+from .conventions import RawFunc, RawParam
+
+
+def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonnull: bool,
+                     real: Path | None) -> tuple[int, bool]:
+    """Parses one Objective-C `@interface`/`@protocol` block, recording methods and properties."""
+    pos += 1
+    k = pos
+    while k < len(toks) and (toks[k].isidentifier() or toks[k] == ","):
+        k += 1
+    if k < len(toks) and toks[k] == ";":
+        return k + 1, assume_nonnull
+    owner = toks[pos] if pos < len(toks) and toks[pos].isidentifier() else ""
+    s_end, s_prop, s_getter = (reader.conv.syntax_set(r) for r in ("objc_end", "objc_property", "objc_getter"))
+    s_nb, s_ne = reader.conv.syntax_set("assume_nonnull_begin"), reader.conv.syntax_set("assume_nonnull_end")
+    while pos < len(toks) and toks[pos] not in s_end:
+        t = toks[pos]
+        if t == "{":
+            pos = skip_balanced(toks, pos, "{", "}")
+        elif t in s_nb or t in s_ne:
+            assume_nonnull, pos = (t in s_nb), pos + 1
+        elif t in ("-", "+") and pos + 1 < len(toks) and toks[pos + 1] == "(":
+            end = find_decl_end(toks, pos, reader.s_tags, reader.s_attr_paren, s_end)
+            _parse_objc_method(reader, toks[pos + 1:end], owner, t == "+", header, assume_nonnull, real)
+            pos = end + (1 if end < len(toks) and toks[end] == ";" else 0)
+        elif t in s_prop:
+            end = find_decl_end(toks, pos, reader.s_tags, reader.s_attr_paren, s_end)
+            body = toks[pos + 1:end]
+            bpos = skip_balanced(body, 0, "(", ")") if body and body[0] == "(" else 0
+            pattrs = body[1:bpos - 1] if bpos > 1 else []
+            getter = next((pattrs[j + 2] for j in range(len(pattrs) - 2)
+                           if pattrs[j] in s_getter and pattrs[j + 1] == "=" and pattrs[j + 2].isidentifier()), "")
+            cl, meta = reader._clean_attrs(body[bpos:])
+            if meta["nullable"] is None and pattrs:
+                meta["nullable"] = reader._clean_attrs(pattrs)[1]["nullable"]
+            if len(cl) >= 2 and cl[-1].isidentifier():
+                reader.unit.functions[f"{owner}.{cl[-1]}" if owner else cl[-1]] = RawFunc(
+                    getter or cl[-1], reader._parse_type_ref(cl[:-1], meta, assume_nonnull), [], kind="objc_msg",
+                    owner=owner, is_static=bool(set(pattrs) & reader.conv.syntax_set("objc_class_prop")),
+                    header=header, header_path=real)
+            pos = end + (1 if end < len(toks) and toks[end] == ";" else 0)
+        else:
+            pos += 1
+    return pos + (1 if pos < len(toks) and toks[pos] in s_end else 0), assume_nonnull
+
+
+def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, header: str,
+                       assume_nonnull: bool, real: Path | None) -> None:
+    rp = skip_balanced(toks, 0, "(", ")")
+    ret_clean, ret_meta = reader._clean_attrs(toks[1:rp - 1])
+    if owner and len(ret_clean) == 1 and ret_clean[0] in reader.conv.syntax_set("objc_instancetype"):
+        ret_clean = [owner, "*"]
+    rest, sel_parts, params, tail, i = toks[rp:], [], [], [], 0
+    while i < len(rest):
+        if rest[i] in reader.s_attr_paren and i + 1 < len(rest) and rest[i + 1] == "(":
+            end = skip_balanced(rest, i + 1, "(", ")")
+            tail.extend(rest[i:end])
+            i = end
+        elif i + 1 < len(rest) and rest[i + 1] == ":" and rest[i].isidentifier():
+            sel_parts.append(rest[i] + ":")
+            i += 2
+            if i < len(rest) and rest[i] == "(":
+                prp = skip_balanced(rest, i, "(", ")")
+                pc, pm = reader._clean_attrs(rest[i + 1:prp - 1])
+                has_name = prp < len(rest) and rest[prp].isidentifier() and rest[prp] not in reader.s_attr_paren
+                params.append(RawParam(rest[prp] if has_name else f"arg{len(params)}",
+                                       reader._parse_type_ref(pc, pm, assume_nonnull)))
+                i = prp + (1 if has_name else 0)
+        else:
+            (sel_parts if not sel_parts and rest[i].isidentifier() and rest[i] not in reader.s_attr_paren
+             else tail).append(rest[i])
+            i += 1
+    variadic = any(t in reader.conv.syntax_set("varargs") for t in tail)
+    _, tmeta = reader._clean_attrs(tail)
+    ret_meta.update({k: tmeta[k] for k in ("own", "avail") if tmeta[k]})
+    if sel_parts:
+        sel = "".join(sel_parts)
+        reader.unit.functions[f"{owner}.{sel}" if owner else sel] = RawFunc(
+            sel, reader._parse_type_ref(ret_clean, ret_meta, assume_nonnull), params, variadic, "objc_msg",
+            owner=owner, is_static=is_static, availability=ret_meta["avail"], header=header, header_path=real)

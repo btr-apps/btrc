@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_c, bind_classify, bind_foreign, bind_scan, conventions, jobs  # noqa: E402
+from btrc import bind_c, bind_classify, bind_emit, bind_foreign, bind_scan, conventions, jobs  # noqa: E402
 
 
 def build_synthetic_classfile() -> bytes:
@@ -295,6 +295,52 @@ class BindingReaderTests(unittest.TestCase):
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all(["use_ns_box"], [("r13.h", False)])
         self.assertEqual(m_box.handles, {})
         self.assertEqual(m_box.functions[0].params[0].btrc_type, "i32")
+        # 7. Round-14: typedef type_maps/reorder, qual/attr inline tags, 2D arrays, aliased/overflow enums, octal IDL.
+        mr4 = bind_c.CReader(self.convs["apple"], type_ranges=tr_all, bool_type=surf.part("module", "rawBool"))
+        mr4.read_text(
+            "typedef unsigned long CFIndex, *CFIndexPtrRef;\n"
+            "typedef int unsigned NSBadInt;\n"
+            "typedef const struct _S { int v; } CFConstSValRef;\n"
+            "typedef const enum { E0 = 0 } *CFConstEPtrRef;\n"
+            "typedef const struct { int v; } NSConstS;\n"
+            "typedef __attribute__((packed)) struct _P { int v; } CFPackedValRef;\n"
+            "typedef uint32_t MyU32;\n"
+            "typedef NS_OPTIONS(MyU32, AliasedOpts) { AO_A = 1, AO_B = ((~AO_A) >> 16) + 3 };\n"
+            "typedef NS_OPTIONS(uint32_t, Opts32Over) { O_Max = 0xFFFFFFFFU, O_Over };\n"
+            "typedef CF_ENUM(uint8_t, SmallOver) { S_One = 1, S_Over = 256 };\n"
+            "typedef NS_ENUM(uint8_t, U8AutoOver) { U8A = 255, U8B };\n"
+            "enum MixedSign { MNeg = -1, MHuge = 0xFFFFFFFFFFFFFFFFULL };\n"
+            "enum DerivedBad { DVal = MNeg + 0 };\n"
+            "void take_idx(CFIndexPtrRef x);\nvoid take_u(NSBadInt *x);\nvoid take_csval(CFConstSValRef x);\n"
+            "void take_ceptr(CFConstEPtrRef x);\nvoid take_nscs(NSConstS *x);\nvoid take_packed(CFPackedValRef x);\n"
+        )
+        self.assertEqual(mr4.unit.consts["AO_B"].value, "65538")
+        for bad_e in ("Opts32Over", "SmallOver", "U8AutoOver", "MixedSign", "DerivedBad"):
+            self.assertTrue(mr4.unit.types[bad_e].eval_failed, bad_e)
+        for fn_nm in ("take_idx", "take_u", "take_csval", "take_ceptr", "take_nscs", "take_packed"):
+            clf = bind_classify.Classifier("Mod.R14", self.convs["apple"], surf, mr4.unit, reserved, {},
+                                           byt_ts, int_ts, sig_ts, tr_full)
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                clf.classify_all([fn_nm], [("r14.h", False)])
+        rw_ul = bind_c.CReader(self.convs["windows"], type_ranges=tr_all)
+        rw_ul.read_text("typedef unsigned long ULONG, *PULONG;\nHRESULT GetSize(_Out_ PULONG outSize);\n")
+        m_ul = bind_classify.Classifier("Mod.WinUL", self.convs["windows"], surf, rw_ul.unit, reserved, {},
+                                        byt_ts, int_ts, sig_ts, tr_full).classify_all(["GetSize"], [("w.h", False)])
+        self.assertEqual(m_ul.functions[0].params[0].role, "out_scalar")
+        rp_2d = bind_c.CReader(self.convs["posix"], type_ranges=tr_all)
+        rp_2d.read_text("typedef int (TwoArr[2])[2];\ntypedef int Int3[3];\nint f1(TwoArr a);\nint f2(Int3 b[2]);\n")
+        for fn_nm in ("f1", "f2"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.P2D", self.convs["posix"], surf, rp_2d.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("p.h", False)])
+        u_oct = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
+            "interface Oct { const unsigned long OK = 010; const unsigned long BAD = 08; };", "oct.idl")
+        m_oct = bind_classify.Classifier("Mod.Oct", self.convs["web"], surf, u_oct, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all(["Oct.OK"], [("oct.idl", False)])
+        self.assertIn("return 8;", bind_emit.emit_module(surf, self.convs["web"], m_oct, u_oct))
+        with self.assertRaises(bind_classify.BindingError):
+            bind_classify.Classifier("Mod.OctB", self.convs["web"], surf, u_oct, reserved, {},
+                                     byt_ts, int_ts, sig_ts, tr_full).classify_all(["Oct.BAD"], [("oct.idl", False)])
         rw_en = bind_c.CReader(self.convs["windows"], type_ranges=tr_all)
         rw_en.read_text("enum IMyEnum { IME_A = 1 };\nvoid use_win_enum(enum IMyEnum *p);\n")
         clf_w = bind_classify.Classifier("Mod.WinE", self.convs["windows"], surf, rw_en.unit, reserved, {},

@@ -90,7 +90,8 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
         tgt = td.target
         ptrs = cur.pointers + tgt.pointers
         is_c = tgt.is_const or (cur.is_const and (cur.pointers > 0 or tgt.pointers == 0))
-        arr_len = cur.array_len if cur.array_len is not None else tgt.array_len
+        arr_len = (0 if cur.array_len is not None and tgt.array_len is not None
+                   else (cur.array_len if cur.array_len is not None else tgt.array_len))
         ct = conv.first_token("const_tok") if is_c and ptrs else ""
         if tgt.seq_elem and not tgt.base:
             raw = tgt.raw

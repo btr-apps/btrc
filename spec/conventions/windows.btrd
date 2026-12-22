@@ -35,6 +35,8 @@ typeMap w_c_long;
 typeMap w_c_long_int;
 @map(foreign = "signed long", to = "i32")
 typeMap w_c_slong;
+@map(foreign = "signed long int", to = "i32")
+typeMap w_c_slong_int;
 @map(foreign = "unsigned long", to = "u32")
 typeMap w_c_ulong;
 @map(foreign = "unsigned long int", to = "u32")

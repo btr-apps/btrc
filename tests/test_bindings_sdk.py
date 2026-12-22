@@ -630,6 +630,18 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             rl = build.build(pkg_len, store, jobs=1)
             self.assertEqual(rl.diagnostics, [], rl.diagnostics)
             self.assertEqual(subprocess.check_output([rl.executable], text=True).strip(), "sum=40 trap=sum_u8")
+            # 5. Reader/input-key mismatch (e.g. `idl = ["api.h"]` under `conventions = "c"`) -> E0144 (never E0900).
+            pkg_mis = make_package(tmp, "MisKeyApp", {
+                "api.h": "static inline int api_ok(void) { return 1; }\n",
+                "btrc.toml": (
+                    '[[native.bindings]]\nmodule = "MisKeyApp.Mod"\nconventions = "c"\n'
+                    'idl = ["api.h"]\nsymbols = ["api_ok"]\n'
+                ),
+                "Main.btrc": "import MisKeyApp.Mod;\nvoid main() {}\n",
+            })
+            rm = build.build(pkg_mis, store, jobs=1)
+            self.assertTrue(any("E0144" in d for d in rm.diagnostics), rm.diagnostics)
+            self.assertFalse(any("E0900" in d for d in rm.diagnostics), rm.diagnostics)
 
 
 if __name__ == "__main__":

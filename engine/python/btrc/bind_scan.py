@@ -113,7 +113,11 @@ def parse_c_type_ref(toks: list[str], meta: dict, assume_nonnull: bool, conv: Co
     is_const = any(t in s_const for t in (toks[:last_star] if ptrs else toks))
     c_tag = next((t for t in toks if t in s_c_tags), "")
     skip = s_const | s_c_tags | conv.syntax_set("ptr_drop_qual")
-    base = " ".join(t for t in toks if t != "*" and t not in skip).strip()
+    base_toks = [t for t in toks if t != "*" and t not in skip]
+    base = " ".join(base_toks).strip()
+    if len(base_toks) > 1 and base not in conv.type_maps:
+        sb = tuple(sorted(base_toks))
+        base = next((k for k in conv.type_maps if " " in k and tuple(sorted(k.split())) == sb), base)
     c_tok = conv.first_token("const_tok")
     raw = " ".join(([c_tok] if is_const and ptrs and c_tok else []) + ([base] if base else []))
     raw = f"{raw} {'*' * ptrs}" if ptrs else raw
@@ -242,7 +246,7 @@ def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str
                        s_c_tags: frozenset[str]) -> tuple[list[str], list[str]]:
     """Splits a C11 typedef's first declarator into `(base_specifiers, declarator_tokens)`."""
     cv = s_const | conv.syntax_set("ptr_drop_qual")
-    tmods = conv.syntax_set("qualifiers") - cv
+    spec_words = (conv.syntax_set("qualifiers") - cv) | {w for k in conv.type_maps if " " in k for w in k.split()}
     k, n = 0, len(toks)
     while k < n and toks[k] in cv:
         k += 1
@@ -250,10 +254,9 @@ def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str
         k += 1
         if k < n and toks[k].isidentifier():
             k += 1
-    elif k < n and toks[k] in tmods:
-        while k < n and toks[k] in (tmods | cv):
-            k += 1
-        if k < n and toks[k] in conv.type_maps:
+    elif k < n and toks[k] in spec_words:
+        k += 1
+        while k + 1 < n and toks[k] in (spec_words | cv):
             k += 1
     elif k < n and toks[k].isidentifier():
         k += 1
@@ -284,8 +287,8 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         if suf and suf[0] == "(":
             return name, ptrs + sp, "callable", None, False
         if suf and suf[0] == "[":
-            if sp > 0 or sk != "plain":
-                return name, ptrs + sp, "ptr_array" if sk == "plain" else sk, 0, True
+            if sp > 0 or sk != "plain" or sh:
+                return name, ptrs + sp, "ptr_array" if (sp > 0 and sk == "plain") else sk, 0, True
             _, alen, harr = strip_array_dims(["_"] + suf, eval_fn)
             return name, ptrs, "plain", alen, harr
         return name, ptrs + sp, "callable" if is_blk else sk, sa, sh

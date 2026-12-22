@@ -143,6 +143,13 @@ def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool
         conv = all_convs.get(entry.get("conventions", ""))
     except reader.LanguageError:
         pass
+    if conv is not None:
+        allowed = {"c": ("sdk-header", "header"), "java": ("jar",), "webidl": ("idl",)}.get(conv.reader, ())
+        for k in ("sdk-header", "header", "jar", "idl"):
+            if entry.get(k) and k not in allowed:
+                diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: '{k}' is not valid for '{conv.reader}' conventions"])
+    if diags:
+        return files, [], convs, sorted(set(absent)), [[], []], has_sdk, has_local_c, diags
     for key_name, is_sdk in (("sdk-header", True), ("header", False)):
         for h in entry.get(key_name, []):
             p, missed, _ = bind_scan.resolve_header_traced(

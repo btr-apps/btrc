@@ -75,6 +75,8 @@ typeMap c_short;
 typeMap c_short_int;
 @map(foreign = "signed short", to = "i16")
 typeMap c_sshort;
+@map(foreign = "signed short int", to = "i16")
+typeMap c_sshort_int;
 @map(foreign = "unsigned short", to = "u16")
 typeMap c_ushort;
 @map(foreign = "unsigned short int", to = "u16")
@@ -95,6 +97,8 @@ typeMap c_long;
 typeMap c_long_int;
 @map(foreign = "signed long", to = "i64")
 typeMap c_slong;
+@map(foreign = "signed long int", to = "i64")
+typeMap c_slong_int;
 @map(foreign = "unsigned long", to = "u64")
 typeMap c_ulong;
 @map(foreign = "unsigned long int", to = "u64")
@@ -105,6 +109,8 @@ typeMap c_llong;
 typeMap c_llong_int;
 @map(foreign = "signed long long", to = "i64")
 typeMap c_sllong;
+@map(foreign = "signed long long int", to = "i64")
+typeMap c_sllong_int;
 @map(foreign = "unsigned long long", to = "u64")
 typeMap c_ullong;
 @map(foreign = "unsigned long long int", to = "u64")

@@ -13,7 +13,7 @@ from .conventions import Convention
 EVAL_TOKEN = re.compile(r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB][01]+[uUlL]*|\d+[uUlL]*|'
                         r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\.\.\.|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
 INT_LIT = re.compile(r'^(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|\d+)[uUlL]*$')
-DEC_INT = re.compile(r'^-?\d+$')
+DEC_INT = re.compile(r'^-?(?:0|[1-9]\d*)$')
 CHAR_ESC = {"n": 10, "r": 13, "t": 9, "\\": 92, "'": 39, '"': 34, "a": 7, "b": 8, "f": 12, "v": 11}
 
 
@@ -68,14 +68,26 @@ def next_enum_val(val: int, k: int) -> tuple[int, int] | None:
     return nv, k
 
 
-def enum_underlying_kind(items: list[tuple[str, int]]) -> int:
+def convert_enum_val(val: int, rng: tuple[int, int], is_explicit: bool) -> tuple[int, int] | None:
+    """Checks fixed-underlying enum representability (no auto-increment wrap; rejects out-of-range)."""
+    lo, hi = rng
+    if not is_explicit:
+        return convert_c_const(val, rng) if lo <= val <= hi else None
+    if lo == 0 and hi > 0:
+        return convert_c_const(val, rng) if -(hi + 1) // 2 <= val <= hi else None
+    return convert_c_const(val, rng)
+
+
+def enum_underlying_kind(items: list[tuple[str, int]]) -> int | None:
     """Chooses Clang/C11 underlying arithmetic kind for a plain C enum from its enumerator values."""
     lo, hi = min(v for _, v in items), max(v for _, v in items)
     if -0x80000000 <= lo and hi <= 0x7FFFFFFF:
         return 0
     if 0 <= lo and hi <= 0xFFFFFFFF:
         return 1
-    return 2 if (-0x8000000000000000 <= lo and hi <= 0x7FFFFFFFFFFFFFFF) else 3
+    if -0x8000000000000000 <= lo and hi <= 0x7FFFFFFFFFFFFFFF:
+        return 2
+    return 3 if lo >= 0 else None
 
 
 def _parse_char_lit(tok: str) -> int | None:

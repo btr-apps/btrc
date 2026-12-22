@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .bind_eval import cast_spec, convert_c_const, enum_underlying_kind, eval_int_typed, next_enum_val
+from .bind_eval import (cast_spec, convert_c_const, convert_enum_val, enum_underlying_kind, eval_int_typed,
+                        next_enum_val)
+from .bind_objc import parse_objc_block
 from .bind_scan import (clean_attrs, find_decl_end, parse_c_declarator, parse_c_type_ref, resolve_header,
                         resolve_header_traced, scan_c_source, skip_balanced, split_delim, split_fn_proto,
                         split_typedef_base, walk_graph)
@@ -148,12 +150,22 @@ class CReader:
     def _clean_attrs(self, toks: list[str]) -> tuple[list[str], dict]:
         return clean_attrs(toks, self.conv, self.s_ign)
 
+    def _resolve_scalar(self, name: str) -> str:
+        cur, seen = self._parse_type_ref(name.split(), {}, False).raw, set()
+        while cur and cur not in seen and cur not in self.cast_ranges:
+            td = self.unit.types.get(cur)
+            if td is None or td.kind != "type_alias" or td.target is None or td.target.pointers > 0:
+                break
+            seen.add(cur)
+            cur = td.target.raw
+        return cur
+
     def _parse_cf_enum(self, toks: list[str], header: str, real: Path | None) -> None:
         if len(toks) > 4 and toks[1] == "(":
             rp = skip_balanced(toks, 1, "(", ")")
             inner = toks[2:rp - 1]
             if "," in inner and (ci := inner.index(",")) + 1 < len(inner):
-                under, name = " ".join(inner[:ci]), inner[ci + 1]
+                under, name = self._parse_type_ref(inner[:ci], {}, False).raw, inner[ci + 1]
                 variants, failed = (self._parse_enum_body(toks[rp:], header, real, under)
                                     if rp < len(toks) and toks[rp] == "{" else ([], False))
                 self.unit.types[name] = RawType(name, "choice_set", variants=variants, underlying=under,
@@ -186,9 +198,10 @@ class CReader:
                 and any(t in self.s_const for t in lhs[:-1])):
             tref, cn = self._parse_type_ref(lhs[:-1], meta, assume_nonnull), lhs[-1]
             tv = self._eval_typed(" ".join(clean[eq_i + 1:])) if eq_i < len(clean) else None
-            is_b = bool(self.bool_type and self.conv.type_maps.get(tref.raw, {}).get("to") == self.bool_type)
-            cv = (convert_c_const(tv[0], self.cast_ranges.get(tref.raw), is_b)
-                  if tref.pointers == 0 and tref.raw in self.conv.type_maps and tv is not None else None)
+            res = self._resolve_scalar(tref.raw) if tref.pointers == 0 else ""
+            is_b = bool(self.bool_type and self.conv.type_maps.get(res, {}).get("to") == self.bool_type)
+            cv = (convert_c_const(tv[0], self.cast_ranges.get(res), is_b)
+                  if res in self.conv.type_maps and tv is not None else None)
             if cv is not None:
                 self.enum_vals[cn] = cv
                 self.unit.consts[cn] = RawConst(cn, str(cv[0]), tref.raw, header, False, True, tref.c_tag, False, real)
@@ -223,11 +236,15 @@ class CReader:
             return
         if toks[0] in c.syntax_set("cf_enum"):
             return self._parse_cf_enum(toks, header, real)
-        if "{" in toks:
-            if toks[0] in c.syntax_set("enum_kw"):
-                return self._parse_enum(toks, header, real, is_typedef=True)
-            if toks[0] in c.syntax_set("struct_kw") or toks[0] in c.syntax_set("union_kw"):
-                return self._parse_struct(toks, header, False, is_typedef=True)
+        if (lb := next((i for i, t in enumerate(toks) if t == "{"), -1)) >= 0:
+            pre, _ = self._clean_attrs(toks[:lb])
+            j = next((i for i, t in enumerate(pre) if t not in self.drop_quals), len(pre))
+            if j < len(pre):
+                rebuilt = pre[j:] + toks[lb:]
+                if pre[j] in c.syntax_set("enum_kw"):
+                    return self._parse_enum(rebuilt, header, real, is_typedef=True)
+                if pre[j] in c.syntax_set("struct_kw") or pre[j] in c.syntax_set("union_kw"):
+                    return self._parse_struct(rebuilt, header, False, is_typedef=True)
         decls = split_delim(toks, ",")
         if not decls:
             return
@@ -266,18 +283,22 @@ class CReader:
         if not toks or toks[0] != "{":
             return [], False
         end = skip_balanced(toks, 0, "{", "}") - 1
-        under_rng = self.cast_ranges.get(type_hint)
+        fixed = type_hint != "int_lit"
+        under_rng = self.cast_ranges.get(self._resolve_scalar(type_hint)) if fixed else None
+        if fixed and self.cast_ranges and under_rng is None:
+            return [], True
         items, failed = [], False
-        next_pair: tuple[int, int] | None = convert_c_const(0, under_rng) if under_rng else (0, 0)
+        next_pair: tuple[int, int] | None = convert_enum_val(0, under_rng, True) if under_rng else (0, 0)
         for cur in split_delim(toks[1:end], ",", "(", ")"):
             if not cur[0].isidentifier():
                 continue
             vname = cur[0]
             if "=" in cur:
                 tv = self._eval_typed(" ".join(cur[cur.index("=") + 1:]))
-                cur_pair = (convert_c_const(tv[0], under_rng) if under_rng else tv) if tv is not None else None
+                cur_pair = (convert_enum_val(tv[0], under_rng, True) if under_rng else tv) if tv is not None else None
             else:
-                cur_pair = (convert_c_const(next_pair[0], under_rng) if under_rng else next_pair) if next_pair else None
+                cur_pair = (convert_enum_val(next_pair[0], under_rng, False)
+                            if under_rng else next_pair) if next_pair else None
             if cur_pair is None:
                 failed, next_pair = True, None
                 continue
@@ -287,9 +308,13 @@ class CReader:
             items.append((vname, cur_pair[0]))
             next_pair = next_enum_val(cur_pair[0], cur_pair[1])
         if under_rng is None and not failed and items:
-            ek = enum_underlying_kind(items)
-            for vn, vv in items:
-                self.enum_vals[vn] = (vv, ek)
+            if (ek := enum_underlying_kind(items)) is None:
+                failed = True
+                for vn, _ in items:
+                    self.enum_vals.pop(vn, None)
+            else:
+                for vn, vv in items:
+                    self.enum_vals[vn] = (vv, ek)
         return items, failed
 
     def _parse_struct(self, toks: list[str], header: str, assume_nonnull: bool, is_typedef: bool = False) -> None:
@@ -351,79 +376,7 @@ class CReader:
 
     def _parse_objc(self, toks: list[str], pos: int, header: str, assume_nonnull: bool,
                     real: Path | None) -> tuple[int, bool]:
-        pos += 1
-        k = pos
-        while k < len(toks) and (toks[k].isidentifier() or toks[k] == ","):
-            k += 1
-        if k < len(toks) and toks[k] == ";":
-            return k + 1, assume_nonnull
-        owner = toks[pos] if pos < len(toks) and toks[pos].isidentifier() else ""
-        s_end, s_prop, s_getter = (self.conv.syntax_set(r) for r in ("objc_end", "objc_property", "objc_getter"))
-        s_nb, s_ne = self.conv.syntax_set("assume_nonnull_begin"), self.conv.syntax_set("assume_nonnull_end")
-        while pos < len(toks) and toks[pos] not in s_end:
-            t = toks[pos]
-            if t == "{":
-                pos = skip_balanced(toks, pos, "{", "}")
-            elif t in s_nb or t in s_ne:
-                assume_nonnull, pos = (t in s_nb), pos + 1
-            elif t in ("-", "+") and pos + 1 < len(toks) and toks[pos + 1] == "(":
-                end = find_decl_end(toks, pos, self.s_tags, self.s_attr_paren, s_end)
-                self._parse_objc_method(toks[pos + 1:end], owner, t == "+", header, assume_nonnull, real)
-                pos = end + (1 if end < len(toks) and toks[end] == ";" else 0)
-            elif t in s_prop:
-                end = find_decl_end(toks, pos, self.s_tags, self.s_attr_paren, s_end)
-                body = toks[pos + 1:end]
-                bpos = skip_balanced(body, 0, "(", ")") if body and body[0] == "(" else 0
-                pattrs = body[1:bpos - 1] if bpos > 1 else []
-                getter = next((pattrs[j + 2] for j in range(len(pattrs) - 2)
-                               if pattrs[j] in s_getter and pattrs[j + 1] == "=" and pattrs[j + 2].isidentifier()), "")
-                cl, meta = self._clean_attrs(body[bpos:])
-                if meta["nullable"] is None and pattrs:
-                    meta["nullable"] = self._clean_attrs(pattrs)[1]["nullable"]
-                if len(cl) >= 2 and cl[-1].isidentifier():
-                    self.unit.functions[f"{owner}.{cl[-1]}" if owner else cl[-1]] = RawFunc(
-                        getter or cl[-1], self._parse_type_ref(cl[:-1], meta, assume_nonnull), [], kind="objc_msg",
-                        owner=owner, is_static=bool(set(pattrs) & self.conv.syntax_set("objc_class_prop")),
-                        header=header, header_path=real)
-                pos = end + (1 if end < len(toks) and toks[end] == ";" else 0)
-            else:
-                pos += 1
-        return pos + (1 if pos < len(toks) and toks[pos] in s_end else 0), assume_nonnull
-
-    def _parse_objc_method(self, toks: list[str], owner: str, is_static: bool, header: str,
-                           assume_nonnull: bool, real: Path | None) -> None:
-        rp = skip_balanced(toks, 0, "(", ")")
-        ret_clean, ret_meta = self._clean_attrs(toks[1:rp - 1])
-        if owner and len(ret_clean) == 1 and ret_clean[0] in self.conv.syntax_set("objc_instancetype"):
-            ret_clean = [owner, "*"]
-        rest, sel_parts, params, tail, i = toks[rp:], [], [], [], 0
-        while i < len(rest):
-            if rest[i] in self.s_attr_paren and i + 1 < len(rest) and rest[i + 1] == "(":
-                end = skip_balanced(rest, i + 1, "(", ")")
-                tail.extend(rest[i:end])
-                i = end
-            elif i + 1 < len(rest) and rest[i + 1] == ":" and rest[i].isidentifier():
-                sel_parts.append(rest[i] + ":")
-                i += 2
-                if i < len(rest) and rest[i] == "(":
-                    prp = skip_balanced(rest, i, "(", ")")
-                    pc, pm = self._clean_attrs(rest[i + 1:prp - 1])
-                    has_name = prp < len(rest) and rest[prp].isidentifier() and rest[prp] not in self.s_attr_paren
-                    params.append(RawParam(rest[prp] if has_name else f"arg{len(params)}",
-                                           self._parse_type_ref(pc, pm, assume_nonnull)))
-                    i = prp + (1 if has_name else 0)
-            else:
-                (sel_parts if not sel_parts and rest[i].isidentifier() and rest[i] not in self.s_attr_paren
-                 else tail).append(rest[i])
-                i += 1
-        variadic = any(t in self.conv.syntax_set("varargs") for t in tail)
-        _, tmeta = self._clean_attrs(tail)
-        ret_meta.update({k: tmeta[k] for k in ("own", "avail") if tmeta[k]})
-        if sel_parts:
-            sel = "".join(sel_parts)
-            self.unit.functions[f"{owner}.{sel}" if owner else sel] = RawFunc(
-                sel, self._parse_type_ref(ret_clean, ret_meta, assume_nonnull), params, variadic, "objc_msg",
-                owner=owner, is_static=is_static, availability=ret_meta["avail"], header=header, header_path=real)
+        return parse_objc_block(self, toks, pos, header, assume_nonnull, real)
 
 
 def read_c_headers(conv: Convention, headers: list[tuple[str, bool]], search_dirs: list[Path] = (),
