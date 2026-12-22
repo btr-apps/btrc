@@ -284,12 +284,12 @@ def _group_declarations(declarations: list[Declaration],
     return grouped
 
 
-C_ABI_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*+)*\Z")
+C_ABI_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*)*\Z")
 BTRC_TYPE_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:<[A-Za-z_][A-Za-z0-9_]*>)?\Z")
-DEC_INT_RE = re.compile(r"\A-?(?:0|[1-9]\d*)\Z")
+DEC_INT_RE = re.compile(r"\A-?(?:0|[1-9][0-9]*)\Z")
 LINK_LIB_RE = re.compile(r"\A-l[A-Za-z0-9_][A-Za-z0-9_+-]*\Z")
 FW_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
-SDK_PAT_RE = re.compile(r"\A(?:[^{}]+|\{(?:name|head|rest)\})+\Z")
+SDK_PAT_RE = re.compile(r"\A(?:[^{}]|\{(?:name|head|rest)\})+\Z")
 OWN_KINDS = frozenset({"rc", "unique", "borrowed"})
 STATUS_CHECKS = frozenset({"errno", "nonZero", "negative", "winBool", "nullErrno", "jniException"})
 

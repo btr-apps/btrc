@@ -206,7 +206,7 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
 
 
 def is_ptr_only_union(raw_members: list[list[str]], clean_fn, parse_ref, assume_nonnull: bool, outer: list[str],
-                      s_tu_mac: frozenset[str], s_tu_attr: frozenset[str], s_ign: frozenset[str], skip_bal) -> bool:
+                      s_tu_mac: frozenset[str], s_tu_attr: frozenset[str], s_gnu: frozenset[str], skip_bal) -> bool:
     """True iff a C union has a transparent-union attr/macro without other `(...)` attrs and only pointer fields."""
     has_tu, i = False, 0
     while i < len(outer):
@@ -215,8 +215,8 @@ def is_ptr_only_union(raw_members: list[list[str]], clean_fn, parse_ref, assume_
         elif outer[i] == "(":
             rp = skip_bal(outer, i, "(", ")")
             inner = outer[i + 1:rp - 1]
-            if (i == 0 or outer[i - 1] not in s_ign or not any(t in s_tu_attr for t in inner)
-                    or any(t not in ("(", ")") and t not in s_tu_attr for t in inner)):
+            if (i == 0 or outer[i - 1] not in s_gnu or len(inner) < 3 or inner[0] != "(" or inner[-1] != ")"
+                    or not all(t in s_tu_attr for t in inner[1:-1])):
                 return False
             has_tu, i = True, rp
         else:

@@ -62,6 +62,8 @@ syntax ulong_type;
 syntax c_type_kw;
 @syntax("_Atomic")
 syntax atomic_kw;
+@syntax("__attribute__")
+syntax gnu_attr;
 @syntax("__transparent_union__", "transparent_union")
 syntax transparent_union_attr;
 

@@ -100,7 +100,7 @@ class Classifier:
             if rx.match(raw) and not is_non_handle_type(
                     raw, self.unit, self.conv, no_agg, c_tag, rt, rp, rv, allow_agg, no_tag):
                 hname = spec.get("name") or pascal_handle(raw, spec.get("strip", ""))
-                if not hname.isidentifier() or hname in self.reserved:
+                if not (hname.isascii() and hname.isidentifier()) or hname in self.reserved:
                     raise self._err(f"handle name '{hname}' (for '{raw}') conflicts with reserved or prelude type")
                 sig = (norm_handle_key(raw, self.conv.first_token("const_tok")), c_tag, spec["pattern"])
                 if (h := self.handles.get(hname)) is not None:

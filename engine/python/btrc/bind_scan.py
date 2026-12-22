@@ -128,8 +128,7 @@ def skip_balanced(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int
     """Advances past a balanced bracket group starting at `pos`."""
     depth = 0
     while pos < len(toks):
-        depth += 1 if toks[pos] == open_ch else (-1 if toks[pos] == close_ch else 0)
-        pos += 1
+        depth, pos = depth + (1 if toks[pos] == open_ch else (-1 if toks[pos] == close_ch else 0)), pos + 1
         if depth == 0:
             return pos
     return pos
@@ -139,10 +138,7 @@ def split_delim(toks: list[str], delim: str, opens: str = "([", closes: str = ")
     """Splits `toks` on top-level occurrences of `delim`."""
     chunks, cur, depth = [], [], 0
     for t in [*toks, delim]:
-        if t in opens:
-            depth += 1
-        elif t in closes and depth > 0:
-            depth -= 1
+        depth += 1 if t in opens else (-1 if t in closes and depth > 0 else 0)
         if t == delim and depth == 0:
             if cur:
                 chunks.append(cur)
@@ -154,9 +150,9 @@ def split_delim(toks: list[str], delim: str, opens: str = "([", closes: str = ")
 
 def _iter_c11_lines(text: str, conv: Convention):
     """Yields `(pp_kw_or_empty, rest_or_line)` skipping inactive C11/ABI preprocessor branches."""
-    s_if, s_ifdef, s_ifndef = conv.syntax_set("pp_if"), conv.syntax_set("pp_ifdef"), conv.syntax_set("pp_ifndef")
-    s_elif, s_else, s_endif = conv.syntax_set("pp_elif"), conv.syntax_set("pp_else"), conv.syntax_set("pp_endif")
-    s_t, s_f, s_def = conv.syntax_set("pp_true"), conv.syntax_set("pp_false"), conv.syntax_set("pp_defined")
+    s_if, s_ifdef, s_ifndef, s_elif, s_else, s_endif, s_t, s_f, s_def = (
+        conv.syntax_set(r) for r in ("pp_if", "pp_ifdef", "pp_ifndef", "pp_elif", "pp_else", "pp_endif",
+                                     "pp_true", "pp_false", "pp_defined"))
     stack: list[list[int]] = []
     for line in strip_comments(text).splitlines():
         m = PP_LINE.match(line)
@@ -172,19 +168,13 @@ def _iter_c11_lines(text: str, conv: Convention):
         elif kw in s_if:
             v = eval_pp_cond(C_TOKEN.findall(rest), s_t, s_f, s_def)
             stack.append([0 if v == -1 else 1, 1 if v == 1 else 0])
-        elif kw in s_else:
-            if stack:
-                stack[-1][0] = 0 if stack[-1][1] else 1
-        elif kw in s_elif:
-            if stack:
-                if stack[-1][1]:
-                    stack[-1][0] = 0
-                else:
-                    v = eval_pp_cond(C_TOKEN.findall(rest), s_t, s_f, s_def)
-                    stack[-1][0], stack[-1][1] = (0 if v == -1 else 1), (1 if v == 1 else 0)
-        elif kw in s_endif:
-            if stack:
-                stack.pop()
+        elif kw in s_else and stack:
+            stack[-1][0] = 0 if stack[-1][1] else 1
+        elif kw in s_elif and stack:
+            v = -1 if stack[-1][1] else eval_pp_cond(C_TOKEN.findall(rest), s_t, s_f, s_def)
+            stack[-1][0], stack[-1][1] = (0 if v == -1 else 1), (1 if (stack[-1][1] or v == 1) else 0)
+        elif kw in s_endif and stack:
+            stack.pop()
         elif all(st[0] for st in stack):
             yield kw, rest
 
@@ -242,29 +232,15 @@ def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str
         k += 1
     if not saw_at_spec:
         if k < n and toks[k] in s_c_tags:
-            k += 1
-            if k < n and toks[k].isidentifier():
-                k += 1
+            k += 2 if k + 1 < n and toks[k + 1].isidentifier() else 1
         elif k < n and toks[k] in spec_words:
             while k + 1 < n and toks[k] in (spec_words | t_quals):
-                is_at = toks[k] in s_at
-                k += 1
-                if is_at and k < n and toks[k] == "(":
-                    k = skip_balanced(toks, k, "(", ")")
+                k = skip_balanced(toks, k + 1, "(", ")") if toks[k] in s_at and toks[k + 1] == "(" else k + 1
         elif k < n and toks[k].isidentifier():
             k += 1
     while k < n and toks[k] in t_quals:
         k += 1
     return toks[:k], toks[k:]
-
-
-def trailing_paren(toks: list[str]) -> tuple[int, list[str]]:
-    """Returns `(open_idx, inner_tokens)` for a token list ending in `)`."""
-    lp, dep = len(toks) - 1, 1
-    while lp > 0 and dep > 0:
-        lp -= 1
-        dep += 1 if toks[lp] == ")" else (-1 if toks[lp] == "(" else 0)
-    return lp, toks[lp + 1:-1]
 
 
 def top_group_ops(toks: list[str]) -> tuple[bool, int]:
@@ -276,8 +252,7 @@ def top_group_ops(toks: list[str]) -> tuple[bool, int]:
         elif x in ")]" and dep > 0:
             dep -= 1
         elif dep == 0:
-            comma = comma or x == ","
-            last_p = j if x in ("*", "^") else last_p
+            comma, last_p = (comma or x == ","), (j if x in ("*", "^") else last_p)
     return comma, last_p
 
 
@@ -287,18 +262,20 @@ def failed_decl_names(toks: list[str], skip_toks: frozenset[str],
     out, i, saw_id, prev_ptr_g = [], 0, False, False
     while i < len(toks):
         t = toks[i]
-        if t == "[":
-            i, prev_ptr_g = skip_balanced(toks, i, "[", "]"), False
+        if t in ("[", "{"):
+            i, prev_ptr_g = skip_balanced(toks, i, t, "]" if t == "[" else "}"), False
         elif t == "(":
             rp = skip_balanced(toks, i, "(", ")")
             inner = toks[i + 1:rp - 1]
             has_comma, last_p = top_group_ops(inner)
             has_ptr = last_p >= 0
-            bad_tail = (len(inner) > 1 and inner[0] not in skip_toks
-                        and (inner[1] == "[" or (inner[1] == "(" and (len(inner) <= 2 or inner[2] not in ("*", "^")))))
+            k0 = next((idx for idx, x in enumerate(inner) if x not in skip_toks), len(inner))
+            t0 = inner[k0] if k0 < len(inner) else ""
+            bad_tail = (k0 + 1 < len(inner) and t0 not in known
+                        and (inner[k0 + 1] == "[" or (inner[k0 + 1] == "("
+                             and (k0 + 2 >= len(inner) or inner[k0 + 2] not in ("*", "^")))))
             tail_ok = (rp == len(toks) and not prev_ptr_g and bool(inner) and not has_comma
-                       and (has_ptr or (inner[0].isidentifier() and inner[0] not in known and inner[0] not in skip_toks)
-                            or bad_tail))
+                       and (has_ptr or (t0.isidentifier() and t0 not in known) or bad_tail))
             if (not saw_id or (inner and inner[0] in ("*", "^", "("))
                     or (rp < len(toks) and toks[rp] in ("(", "[")) or tail_ok):
                 src = inner[last_p + 1:] if (tail_ok and has_ptr and inner[0] not in ("*", "^", "(")) else inner
@@ -316,10 +293,28 @@ def failed_decl_names(toks: list[str], skip_toks: frozenset[str],
     return out
 
 
+def _valid_fn_suf(suf: list[str], known_fn, quals: frozenset[str], is_fnptr: bool) -> bool:
+    if skip_balanced(suf, 0, "(", ")") != len(suf):
+        return False
+    inner = suf[1:-1]
+    if not inner:
+        return True
+    if inner[0] in ("*", "^", "("):
+        return False
+    k0 = next((idx for idx, x in enumerate(inner) if x not in quals), len(inner))
+    t0 = inner[k0] if k0 < len(inner) else ""
+    if k0 + 1 < len(inner) and t0.isidentifier() and inner[k0 + 1] == "(":
+        if k0 + 2 >= len(inner) or inner[k0 + 2] not in ("*", "^") or (known_fn and not known_fn(t0)):
+            return False
+    if is_fnptr or top_group_ops(inner)[0]:
+        return True
+    return not (t0.isidentifier() and known_fn is not None and not known_fn(t0))
+
+
 def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: frozenset[str],
                        eval_fn, s_const: frozenset[str] = frozenset(),
-                       forbid: frozenset[str] = frozenset(), bad_quals: frozenset[str] = frozenset()
-                       ) -> tuple[str, int, str, int | None, bool, bool, bool] | None:
+                       forbid: frozenset[str] = frozenset(), bad_quals: frozenset[str] = frozenset(),
+                       known_fn=None) -> tuple[str, int, str, int | None, bool, bool, bool] | None:
     """Recursively parses one C/ObjC declarator into `(name, ptrs, kind, arr_len, had_arr, ptr_const, top_const)`."""
     i, ptrs, is_blk, c_seen, p_const, has_bad = 0, 0, False, False, False, False
     while i < len(toks) and (toks[i] == "*" or toks[i] in block_ops or toks[i] in drop_quals or toks[i] in bad_quals):
@@ -331,12 +326,12 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         elif toks[i] in s_const:
             c_seen = True
         i += 1
-    core = toks[i:]
+    core, quals = toks[i:], drop_quals | bad_quals | s_const
     if not core:
         return None
     if core[0] == "(":
         rp = skip_balanced(core, 0, "(", ")")
-        sub = parse_c_declarator(core[1:rp - 1], block_ops, drop_quals, eval_fn, s_const, forbid, bad_quals)
+        sub = parse_c_declarator(core[1:rp - 1], block_ops, drop_quals, eval_fn, s_const, forbid, bad_quals, known_fn)
         if sub is None:
             return None
         name, sp, sk, sa, sh, spc, stc = sub
@@ -344,8 +339,7 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         rk = "unbindable" if (has_bad or sk == "unbindable") else sk
         suf = core[rp:]
         if suf and suf[0] == "(":
-            if (skip_balanced(suf, 0, "(", ")") != len(suf) or (len(suf) > 2 and suf[1] in ("*", "^", "("))
-                    or (len(suf) > 3 and suf[1].isidentifier() and suf[2] in ("(", "["))):
+            if not _valid_fn_suf(suf, known_fn, quals, sp > 0 or is_blk):
                 return None
             return name, ptrs + sp, "unbindable" if rk == "unbindable" else "callable", None, False, pc, tc
         if suf and suf[0] == "[":
@@ -361,8 +355,7 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         return None
     name, suf = core[0], core[1:]
     if suf and suf[0] == "(":
-        if (skip_balanced(suf, 0, "(", ")") != len(suf) or (len(suf) > 2 and suf[1] in ("*", "^", "("))
-                or (len(suf) > 3 and suf[1].isidentifier() and suf[2] in ("(", "["))):
+        if not _valid_fn_suf(suf, known_fn, quals, False):
             return None
         return name, ptrs, "unbindable" if has_bad else "callable", None, False, p_const, c_seen
     if is_blk:

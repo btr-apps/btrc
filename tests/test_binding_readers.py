@@ -748,6 +748,7 @@ class BindingReaderTests(unittest.TestCase):
             "typedef void (MY_CALLCONV *MyCb)(size_t);\nsize_t get_len(void);\n"
             "typedef const struct __CFString *CFStringRef;\n"
             "typedef void MY_ATTR (*UnrelatedCb)(CFStringRef);\nvoid use_str(CFStringRef s);\n"
+            "typedef const struct __CFData *CFDataRef;\n"
             "typedef void MyCallback(CFDataRef);\ntypedef void (*MyPtrCb)(CFDataRef d);\nvoid use_data(CFDataRef d);\n"
             "typedef int MY_ATTR (*CFBadPtrRef);\nvoid b2_1(CFBadPtrRef p);\n"
             "typedef int MY_ATTR (CFBadArrRef[4]);\nvoid b2_2(CFBadArrRef p);\n"
