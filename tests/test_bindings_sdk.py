@@ -768,13 +768,45 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 with self.assertRaises(conventions.BindingError, msg=tu_hdr):
                     bind_classify.Classifier("Mod.TU1", convs_l["apple"], surf_l, r_tu.unit, res_l, {},
                                              byt_l, int_l, sig_l, tr_l).classify_all(["f1"], [("tu.h", False)])
-            # Round-25 ReDoS & Unicode-digit direct guards.
+            # Round-25/26 ReDoS, Unicode-digit, and targeted `_replay_defs` speed guards.
             import time as _time
+            from btrc import bind_eval
             t0 = _time.monotonic()
             self.assertIsNone(conventions.C_ABI_RE.match("a" + "*" * 40 + "!"))
             self.assertIsNone(conventions.SDK_PAT_RE.match("a" * 40 + "{"))
             self.assertLess(_time.monotonic() - t0, 0.05)
             self.assertIsNone(conventions.DEC_INT_RE.match("-1\u0662"))
+            self.assertIsNone(bind_eval.parse_const_int("-1\u0662"))
+            self.assertIsNone(bind_eval.eval_int("1\u0662 + 0\u0667", {}))
+            r_ud = bind_c.CReader(convs_l["c"], type_ranges=tr_l)
+            r_ud.read_text("#define BAD_U 1\u0662\nenum EU { EVU = 1\u0662 };\n")
+            self.assertNotIn("BAD_U", r_ud.unit.consts)
+            self.assertTrue(r_ud.unit.tags["EU"].eval_failed)
+            # Adversarial 1,000 macros + 25 reverse chain + 200 typedefs stays sub-second.
+            adv_lines = [f"#define M_{i} {i}" for i in range(1000)]
+            adv_lines += [f"#define R_{i} (R_{i + 1} + 1)" for i in range(25)]
+            adv_lines += ["#define R_25 (LONG)-1", "typedef uint8_t LONG;"]
+            adv_lines += [f"typedef int T_{i};" for i in range(200)]
+            t1 = _time.monotonic()
+            r_adv = bind_c.CReader(convs_l["windows"], type_ranges=tr_l)
+            r_adv.read_text("\n".join(adv_lines) + "\n")
+            self.assertLess(_time.monotonic() - t1, 0.5)
+            self.assertEqual(r_adv.unit.consts["R_0"].value, "280")
+            # Round-26: `opaque_ptr_macro` calls `_sync_cast` & `#include` source-order + transitive alias `cast_ranges`.
+            r_op = bind_c.CReader(convs_l["apple"], type_ranges=tr_l)
+            r_op.read_text("#define K1 (size_t)-1\nDISPATCH_DECL(size);\nenum E { EV = K1 };\n")
+            self.assertNotIn("K1", r_op.unit.consts)
+            self.assertTrue(r_op.unit.tags["E"].eval_failed)
+            xh26 = Path(tmp) / "xh26"
+            xh26.mkdir()
+            (xh26 / "sub.h").write_text("typedef LONG MY_LONG;\n#define K1 (MY_LONG)-1\nenum E_SUB { EV_SUB = K1 };\n")
+            (xh26 / "ok.h").write_text("typedef uint8_t LONG;\n#include \"sub.h\"\nenum E_TOP { EV_TOP = K1 };\n")
+            (xh26 / "bad.h").write_text("typedef int *LONG;\n#include \"sub.h\"\nenum E_TOP { EV_TOP = K1 };\n")
+            u26_ok = bind_c.read_c_headers(convs_l["windows"], [("ok.h", False)], [xh26], tr_l)
+            self.assertEqual([u26_ok.consts[k].value for k in ("K1", "EV_SUB", "EV_TOP")], ["255", "255", "255"])
+            u26_bad = bind_c.read_c_headers(convs_l["windows"], [("bad.h", False)], [xh26], tr_l)
+            self.assertTrue(u26_bad.tags["E_SUB"].eval_failed and u26_bad.tags["E_TOP"].eval_failed)
+            self.assertNotIn("K1", u26_bad.consts)
             # Round-24/25 #2: 5-hop forward, reverse multi-hop, cross-header `#define` replay & pointer-shadow purge.
             chain_body = (
                 "#define K1 (LONG)-1\nenum E1 { EV1 = K1 };\n#define K2 (EV1 + 1)\nenum E2 { EV2 = K2 };\n"
@@ -824,6 +856,23 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 ("apple", "typedef int (MY_ATTR (CFBadArrRef))[4];\nvoid f(CFBadArrRef p);\n"),
                 ("apple", "typedef void DECLARE_CB(CFMyCallbackRef);\nvoid f(CFMyCallbackRef p);\n"),
                 ("apple", "typedef int MY_ATTR (const CFBadQRef);\nvoid f(CFBadQRef p);\n"),
+                ("apple", "typedef int MY_ATTR (const (CFBadRef));\nvoid f(CFBadRef p);\n"),
+                ("apple", "typedef int MY_ATTR (const *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
+                ("apple", "typedef int MY_ATTR (volatile *CFBadVRef);\nvoid f(CFBadVRef p);\n"),
+                ("apple", "typedef int MY_ATTR (_Atomic *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
+                ("apple", "typedef int *MY_ATTR (restrict *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
+                ("apple", "typedef struct _S { int x; } MY_ATTR (const (CFBadStructRef));\nvoid f(CFBadStructRef p);\n"),
+                ("apple", "typedef enum { E_A = 1 } MY_ATTR (const (CFBadEnumRef));\nvoid f(CFBadEnumRef p);\n"),
+                ("apple", "typedef int MY_ATTR (CFBadCommaRef, 16);\nvoid f(CFBadCommaRef p);\n"),
+                ("apple", "typedef int MY_ATTR (16, CFBadC2Ref);\nvoid f(CFBadC2Ref p);\n"),
+                ("apple", "typedef int MY_ATTR (CFBadSufRef) MY_SUFFIX;\nvoid f(CFBadSufRef p);\n"),
+                ("apple", "typedef int MY_ATTR (CFBadRef *);\nvoid f(CFBadRef p);\n"),
+                ("apple", "typedef int (*MY_ATTR)(const (CFBadPtrGRef));\nvoid f(CFBadPtrGRef p);\n"),
+                ("apple", "typedef int (*MY_ATTR)(const *IOPMAssertionID);\nvoid f(IOPMAssertionID p);\n"),
+                ("windows", "typedef int MY_ATTR (const (HANDLE));\nvoid f(HANDLE h);\n"),
+                ("windows", "typedef int MY_ATTR (const *HANDLE);\nvoid f(HANDLE h);\n"),
+                ("windows", "typedef int MY_ALIGN(16, HANDLE);\nvoid f(HANDLE h);\n"),
+                ("windows", "typedef int MY_ATTR (HANDLE) MY_AVAIL(10_0);\nvoid f(HANDLE h);\n"),
             ):
                 rb = bind_c.CReader(convs_l[cn], type_ranges=tr_l)
                 rb.read_text(hdr)
@@ -839,7 +888,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 "typedef void MY_ATTR MyCb4(void (*fn)(dispatch_queue_t));\n"
                 "typedef void *MyCb5(dispatch_queue_t);\n"
                 "typedef void MyArr1(size_t [4]);\ntypedef void MyArr2(CFStringRef [4]);\n"
-                "typedef MY_ATTR struct _S25 { size_t n; CFStringRef s; } MyS25;\n"
+                "typedef MY_ATTR struct _S25 { int a, b; size_t n; CFStringRef s; } MyS25;\n"
                 "size_t get_len(void);\nvoid use_str(CFStringRef s);\nconst char *q_lbl(dispatch_queue_t q);\n"
             )
             m_ok24 = bind_classify.Classifier("Mod.OK24", convs_l["apple"], surf_l, r_ok24.unit, res_l, {},

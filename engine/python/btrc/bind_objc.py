@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .bind_scan import find_decl_end, skip_balanced
+from .bind_c_decl import find_decl_end
+from .bind_scan import skip_balanced
 from .conventions import RawFunc, RawParam
 
 

@@ -10,10 +10,10 @@ import re
 
 from .conventions import Convention, RawConst
 
-EVAL_TOKEN = re.compile(r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB][01]+[uUlL]*|\d+[uUlL]*|'
+EVAL_TOKEN = re.compile(r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB][01]+[uUlL]*|[0-9]+[uUlL]*|'
                         r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\.\.\.|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
-INT_LIT = re.compile(r'^(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|\d+)[uUlL]*$')
-DEC_INT = re.compile(r'^-?(?:0|[1-9]\d*)$')
+INT_LIT = re.compile(r'\A(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|[0-9]+)[uUlL]*\Z')
+DEC_INT = re.compile(r'\A-?(?:0|[1-9][0-9]*)\Z')
 CHAR_ESC = {"n": 10, "r": 13, "t": 9, "\\": 92, "'": 39, '"': 34, "a": 7, "b": 8, "f": 12, "v": 11}
 
 
@@ -325,7 +325,7 @@ def _parse_int_lit(tok: str, ul_w: int = -1) -> tuple[int, int] | None:
         return None
     digits = tok.rstrip("uUlL")
     suf = tok[len(digits):].lower()
-    is_oct = len(digits) > 1 and digits[0] == "0" and digits[1].isdigit()
+    is_oct = len(digits) > 1 and digits[0] == "0" and "0" <= digits[1] <= "9"
     is_nondec = is_oct or digits.startswith(("0x", "0X", "0b", "0B"))
     try:
         v = int(digits, 8) if is_oct else int(digits, 0)
