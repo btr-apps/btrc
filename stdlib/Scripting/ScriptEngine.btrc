@@ -1,0 +1,73 @@
+//! ScriptEngine: high-level sandboxed scripting facade with host callbacks and output capture.
+
+import Library.Scripting.ScriptBytecode;
+import Library.Scripting.ScriptCompiler;
+import Library.Scripting.ScriptError;
+import Library.Scripting.ScriptPermissions;
+import Library.Scripting.ScriptVM;
+import Library.Scripting.ScriptValue;
+
+/// High-level sandboxed scripting engine combining compilation, VM execution, globals, and host callbacks.
+public class ScriptEngine {
+	ScriptVM vm;
+
+	/// Creates a scripting engine governed by `permissions` (defaults to `ScriptPermissions.standard()`).
+	public ScriptEngine(ScriptPermissions? permissions = null) {
+		ScriptPermissions perms = permissions != null ? permissions : ScriptPermissions.standard();
+		self.vm = ScriptVM(perms);
+	}
+
+	/// Active sandbox permissions policy.
+	public ScriptPermissions permissions { get => self.vm.permissions; }
+
+	/// Registers a first-class host callback callable from scripts under `name`.
+	public void registerHostFunction(string name, Function<ScriptValue(Vector<ScriptValue>)> callback) {
+		self.vm.hostFunctions[name] = callback;
+	}
+
+	/// Defines or updates a global variable visible to scripts.
+	public void setGlobal(string name, ScriptValue value) {
+		self.vm.globals[name] = value;
+	}
+
+	/// Reads a global variable by `name`, or `null` if absent.
+	public ScriptValue? getGlobal(string name) {
+		return self.vm.globals.get(name);
+	}
+
+	/// Compiles `source` into reusable bytecode without executing it.
+	public CompiledScript compile(string source) {
+		return ScriptCompiler.compile(source);
+	}
+
+	/// Executes a precompiled `CompiledScript` and returns its result value.
+	public ScriptValue run(CompiledScript script) {
+		return self.vm.run(script);
+	}
+
+	/// Compiles and executes `source` in one call, returning its result value.
+	public ScriptValue eval(string source) {
+		CompiledScript compiled = self.compile(source);
+		return self.vm.run(compiled);
+	}
+
+	/// Calls a script function previously defined in globals with `args`.
+	public ScriptValue call(string fnName, Vector<ScriptValue> args) {
+		return self.vm.callFunction(fnName, args);
+	}
+
+	/// Returns all lines captured from script `print(...)` calls.
+	public Vector<string> output() {
+		return self.vm.output.clone();
+	}
+
+	/// Clears the captured `print(...)` output buffer.
+	public void clearOutput() {
+		self.vm.output.clear();
+	}
+
+	/// Number of bytecode instructions executed during the most recent `run`/`eval`/`call`.
+	public i64 instructionsUsed() {
+		return self.vm.instructionsExecuted;
+	}
+}

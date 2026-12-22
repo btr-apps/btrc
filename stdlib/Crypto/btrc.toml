@@ -1,0 +1,54 @@
+# Library.Crypto declarative constant tables and OS CSPRNG bindings.
+# SECURITY: Never place AES S-box, AES T-tables, or GHASH lookup tables here.
+
+[[generate]]
+module = "Library.Crypto.SHA256Table"
+schema = ["tables/sha256_constants.btrd"]
+template = "tables/sha256_emit.btrd"
+
+[[generate]]
+module = "Library.Crypto.SHA512Table"
+schema = ["tables/sha512_constants.btrd"]
+template = "tables/sha512_emit.btrd"
+
+[[generate]]
+module = "Library.Crypto.BLAKE2bTable"
+schema = ["tables/blake2b_sigma.btrd"]
+template = "tables/blake2b_emit.btrd"
+
+[[generate]]
+module = "Library.Crypto.SchemeTable"
+schema = ["tables/oid_schemes.btrd"]
+template = "tables/oid_schemes_emit.btrd"
+
+[[native.bindings]]
+module = "Library.Crypto.RawRandomApple"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = ["stdlib.h"]
+symbols = ["arc4random_buf"]
+
+[[native.bindings]]
+module = "Library.Crypto.RawRandomLinux"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/random.h", "errno.h"]
+symbols = ["getrandom", "EINTR"]
+
+[[generate]]
+module = "Library.Crypto.RandomBackend"
+os = ["macos", "ios", "ipados"]
+schema = ["tables/random_backend.btrd"]
+template = "tables/random_apple.btrd"
+
+[[generate]]
+module = "Library.Crypto.RandomBackend"
+os = ["linux", "android"]
+schema = ["tables/random_backend.btrd"]
+template = "tables/random_linux.btrd"
+
+[[generate]]
+module = "Library.Crypto.RandomBackend"
+os = ["windows", "web"]
+schema = ["tables/random_backend.btrd"]
+template = "tables/random_fallback.btrd"

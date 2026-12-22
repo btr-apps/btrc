@@ -1,0 +1,263 @@
+//! SHA512: FIPS 180-4 SHA-512 and SHA-384 sharing one 64-bit compression core.
+
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Digest;
+import Library.Crypto.Hex;
+import Library.Crypto.SHA512Table;
+
+/// Shared 64-bit FIPS 180-4 compression engine for SHA-512 and SHA-384.
+class SHA512Core {
+	MemoryRange<u64> state;
+	MemoryRange<u8> block;
+	MemoryRange<u64> schedule;
+	Atomic<u64> wipeFence;
+	i64 blockLen = 0;
+	u64 totalLo = 0;
+	u64 totalHi = 0;
+	bool is384;
+
+	SHA512Core(bool is384) {
+		self.is384 = is384;
+		self.state = MemoryRange.allocate<u64>(8);
+		self.block = MemoryRange.allocate<u8>(128);
+		self.schedule = MemoryRange.allocate<u64>(80);
+		self.wipeFence = Atomic<u64>(0);
+		self.reset();
+	}
+
+	~SHA512Core() {
+		ConstantTime.wipeU64WithFence(self.state, self.wipeFence);
+		ConstantTime.wipeWithFence(self.block, self.wipeFence);
+		ConstantTime.wipeU64WithFence(self.schedule, self.wipeFence);
+	}
+
+	void reset() {
+		for (i64 i = 0; i < 8; i += 1) {
+			self.state[i] = self.is384 ? sha384Iv(i) : sha512Iv(i);
+		}
+		self.blockLen = 0;
+		self.totalLo = 0;
+		self.totalHi = 0;
+	}
+
+	private void compress(MemoryRange<u8> src, i64 offset) {
+		MemoryRange<u64> w = self.schedule;
+		for (i64 i = 0; i < 16; i += 1) {
+			w[i] = Endian.readBE64(src, offset + i * 8);
+		}
+		for (i64 i = 16; i < 80; i += 1) {
+			u64 s0 = Endian.rotr64(w[i - 15], 1) ^ Endian.rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
+			u64 s1 = Endian.rotr64(w[i - 2], 19) ^ Endian.rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+			w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+		}
+		u64 a = self.state[0];
+		u64 b = self.state[1];
+		u64 c = self.state[2];
+		u64 d = self.state[3];
+		u64 e = self.state[4];
+		u64 f = self.state[5];
+		u64 g = self.state[6];
+		u64 h = self.state[7];
+		for (i64 i = 0; i < 80; i += 1) {
+			u64 bigS1 = Endian.rotr64(e, 14) ^ Endian.rotr64(e, 18) ^ Endian.rotr64(e, 41);
+			u64 ch = (e & f) ^ (~e & g);
+			u64 temp1 = h + bigS1 + ch + sha512K(i) + w[i];
+			u64 bigS0 = Endian.rotr64(a, 28) ^ Endian.rotr64(a, 34) ^ Endian.rotr64(a, 39);
+			u64 maj = (a & b) ^ (a & c) ^ (b & c);
+			u64 temp2 = bigS0 + maj;
+			h = g;
+			g = f;
+			f = e;
+			e = d + temp1;
+			d = c;
+			c = b;
+			b = a;
+			a = temp1 + temp2;
+		}
+		self.state[0] = self.state[0] + a;
+		self.state[1] = self.state[1] + b;
+		self.state[2] = self.state[2] + c;
+		self.state[3] = self.state[3] + d;
+		self.state[4] = self.state[4] + e;
+		self.state[5] = self.state[5] + f;
+		self.state[6] = self.state[6] + g;
+		self.state[7] = self.state[7] + h;
+	}
+
+	void update(MemoryRange<u8> data) {
+		i64 len = data.length;
+		if (len == 0) {
+			return;
+		}
+		u64 prevLo = self.totalLo;
+		self.totalLo = self.totalLo + u64(len);
+		if (self.totalLo < prevLo) {
+			self.totalHi += 1;
+		}
+		i64 pos = 0;
+		if (self.blockLen > 0) {
+			i64 need = 128 - self.blockLen;
+			i64 take = len < need ? len : need;
+			for (i64 i = 0; i < take; i += 1) {
+				self.block[self.blockLen + i] = data[i];
+			}
+			self.blockLen += take;
+			pos += take;
+			if (self.blockLen == 128) {
+				self.compress(self.block, 0);
+				self.blockLen = 0;
+			}
+		}
+		while (len - pos >= 128) {
+			self.compress(data, pos);
+			pos += 128;
+		}
+		while (pos < len) {
+			self.block[self.blockLen] = data[pos];
+			self.blockLen += 1;
+			pos += 1;
+		}
+	}
+
+	MemoryRange<u8> finishWords(i64 wordCount) {
+		u64 bitsLo = self.totalLo << 3;
+		u64 bitsHi = (self.totalHi << 3) | (self.totalLo >> 61);
+		self.block[self.blockLen] = 0x80;
+		self.blockLen += 1;
+		if (self.blockLen > 112) {
+			while (self.blockLen < 128) {
+				self.block[self.blockLen] = 0;
+				self.blockLen += 1;
+			}
+			self.compress(self.block, 0);
+			self.blockLen = 0;
+		}
+		while (self.blockLen < 112) {
+			self.block[self.blockLen] = 0;
+			self.blockLen += 1;
+		}
+		Endian.writeBE64(self.block, 112, bitsHi);
+		Endian.writeBE64(self.block, 120, bitsLo);
+		self.compress(self.block, 0);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(wordCount * 8);
+		for (i64 i = 0; i < wordCount; i += 1) {
+			Endian.writeBE64(out, i * 8, self.state[i]);
+		}
+		self.reset();
+		return out;
+	}
+}
+
+/// Streaming FIPS 180-4 SHA-512 hasher.
+public class SHA512 implements IDigest {
+	SHA512Core core;
+
+	/// Creates a new SHA-512 hasher.
+	public SHA512() {
+		self.core = SHA512Core(false);
+	}
+
+	/// Resets the hasher without reallocating internal buffers.
+	public void reset() {
+		self.core.reset();
+	}
+
+	/// Returns `64`, the SHA-512 digest length in bytes.
+	@realtime public i64 digestSize() {
+		return 64;
+	}
+
+	/// Returns `128`, the SHA-512 block length in bytes.
+	@realtime public i64 blockSize() {
+		return 128;
+	}
+
+	/// Absorbs `data` into the SHA-512 digest state.
+	public void update(MemoryRange<u8> data) {
+		self.core.update(data);
+	}
+
+	/// Finalizes and returns the 64-byte SHA-512 digest, resetting for reuse.
+	public MemoryRange<u8> finish() {
+		return self.core.finishWords(8);
+	}
+
+	/// Computes the 64-byte SHA-512 digest of `data`.
+	public static MemoryRange<u8> hash(MemoryRange<u8> data) {
+		SHA512 hasher = SHA512();
+		hasher.update(data);
+		return hasher.finish();
+	}
+
+	/// Computes the 64-byte SHA-512 digest of `text`.
+	public static MemoryRange<u8> hashString(string text) {
+		return SHA512.hash(text.toBytes());
+	}
+
+	/// Computes the lowercase hex SHA-512 digest of `data`.
+	public static string hashHex(MemoryRange<u8> data) {
+		return Hex.encode(SHA512.hash(data));
+	}
+
+	/// Computes the lowercase hex SHA-512 digest of `text`.
+	public static string hashStringHex(string text) {
+		return Hex.encode(SHA512.hashString(text));
+	}
+}
+
+/// Streaming FIPS 180-4 SHA-384 hasher.
+public class SHA384 implements IDigest {
+	SHA512Core core;
+
+	/// Creates a new SHA-384 hasher.
+	public SHA384() {
+		self.core = SHA512Core(true);
+	}
+
+	/// Resets the hasher without reallocating internal buffers.
+	public void reset() {
+		self.core.reset();
+	}
+
+	/// Returns `48`, the SHA-384 digest length in bytes.
+	@realtime public i64 digestSize() {
+		return 48;
+	}
+
+	/// Returns `128`, the SHA-384 block length in bytes.
+	@realtime public i64 blockSize() {
+		return 128;
+	}
+
+	/// Absorbs `data` into the SHA-384 digest state.
+	public void update(MemoryRange<u8> data) {
+		self.core.update(data);
+	}
+
+	/// Finalizes and returns the 48-byte SHA-384 digest, resetting for reuse.
+	public MemoryRange<u8> finish() {
+		return self.core.finishWords(6);
+	}
+
+	/// Computes the 48-byte SHA-384 digest of `data`.
+	public static MemoryRange<u8> hash(MemoryRange<u8> data) {
+		SHA384 hasher = SHA384();
+		hasher.update(data);
+		return hasher.finish();
+	}
+
+	/// Computes the 48-byte SHA-384 digest of `text`.
+	public static MemoryRange<u8> hashString(string text) {
+		return SHA384.hash(text.toBytes());
+	}
+
+	/// Computes the lowercase hex SHA-384 digest of `data`.
+	public static string hashHex(MemoryRange<u8> data) {
+		return Hex.encode(SHA384.hash(data));
+	}
+
+	/// Computes the lowercase hex SHA-384 digest of `text`.
+	public static string hashStringHex(string text) {
+		return Hex.encode(SHA384.hashString(text));
+	}
+}

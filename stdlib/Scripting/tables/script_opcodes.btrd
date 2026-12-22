@@ -1,0 +1,56 @@
+//! Declarative bytecode opcodes, operand counts, stack effects, and disassembly names.
+
+@schema(fields = "code, label, operands, stack_effect",
+	required = "code, label, operands, stack_effect",
+	types = "code:num, label:text, operands:num, stack_effect:num")
+schema opcode;
+
+@row("opcode", code = 0, label = "NOP", operands = 0, stack_effect = 0) row Nop;
+@row("opcode", code = 1, label = "CONST", operands = 1, stack_effect = 1) row Const;
+@row("opcode", code = 2, label = "LOAD_NULL", operands = 0, stack_effect = 1) row LoadNull;
+@row("opcode", code = 3, label = "LOAD_TRUE", operands = 0, stack_effect = 1) row LoadTrue;
+@row("opcode", code = 4, label = "LOAD_FALSE", operands = 0, stack_effect = 1) row LoadFalse;
+@row("opcode", code = 5, label = "POP", operands = 0, stack_effect = -1) row Pop;
+@row("opcode", code = 6, label = "DUP", operands = 0, stack_effect = 1) row Dup;
+
+@row("opcode", code = 10, label = "GET_LOCAL", operands = 1, stack_effect = 1) row GetLocal;
+@row("opcode", code = 11, label = "SET_LOCAL", operands = 1, stack_effect = 0) row SetLocal;
+@row("opcode", code = 12, label = "GET_UPVALUE", operands = 1, stack_effect = 1) row GetUpvalue;
+@row("opcode", code = 13, label = "SET_UPVALUE", operands = 1, stack_effect = 0) row SetUpvalue;
+@row("opcode", code = 14, label = "GET_GLOBAL", operands = 1, stack_effect = 1) row GetGlobal;
+@row("opcode", code = 15, label = "SET_GLOBAL", operands = 1, stack_effect = 0) row SetGlobal;
+@row("opcode", code = 16, label = "DEFINE_GLOBAL", operands = 1, stack_effect = -1) row DefineGlobal;
+
+@row("opcode", code = 20, label = "ADD", operands = 0, stack_effect = -1) row Add;
+@row("opcode", code = 21, label = "SUB", operands = 0, stack_effect = -1) row Sub;
+@row("opcode", code = 22, label = "MUL", operands = 0, stack_effect = -1) row Mul;
+@row("opcode", code = 23, label = "DIV", operands = 0, stack_effect = -1) row Div;
+@row("opcode", code = 24, label = "MOD", operands = 0, stack_effect = -1) row Mod;
+@row("opcode", code = 25, label = "NEG", operands = 0, stack_effect = 0) row Neg;
+@row("opcode", code = 26, label = "NOT", operands = 0, stack_effect = 0) row Not;
+
+@row("opcode", code = 30, label = "EQ", operands = 0, stack_effect = -1) row Eq;
+@row("opcode", code = 31, label = "NEQ", operands = 0, stack_effect = -1) row Neq;
+@row("opcode", code = 32, label = "LT", operands = 0, stack_effect = -1) row Lt;
+@row("opcode", code = 33, label = "LE", operands = 0, stack_effect = -1) row Le;
+@row("opcode", code = 34, label = "GT", operands = 0, stack_effect = -1) row Gt;
+@row("opcode", code = 35, label = "GE", operands = 0, stack_effect = -1) row Ge;
+
+@row("opcode", code = 40, label = "JUMP", operands = 1, stack_effect = 0) row Jump;
+@row("opcode", code = 41, label = "JUMP_IF_FALSE", operands = 1, stack_effect = -1) row JumpIfFalse;
+@row("opcode", code = 42, label = "JUMP_IF_FALSE_PEEK", operands = 1, stack_effect = 0) row JumpIfFalsePeek;
+@row("opcode", code = 43, label = "JUMP_IF_TRUE_PEEK", operands = 1, stack_effect = 0) row JumpIfTruePeek;
+
+@row("opcode", code = 50, label = "MAKE_LIST", operands = 1, stack_effect = 1) row MakeList;
+@row("opcode", code = 51, label = "MAKE_MAP", operands = 1, stack_effect = 1) row MakeMap;
+@row("opcode", code = 52, label = "GET_INDEX", operands = 0, stack_effect = -1) row GetIndex;
+@row("opcode", code = 53, label = "SET_INDEX", operands = 0, stack_effect = -2) row SetIndex;
+@row("opcode", code = 54, label = "LEN", operands = 0, stack_effect = 0) row Len;
+
+@row("opcode", code = 60, label = "MAKE_CLOSURE", operands = 1, stack_effect = 1) row MakeClosure;
+@row("opcode", code = 61, label = "CALL", operands = 1, stack_effect = 0) row Call;
+@row("opcode", code = 62, label = "RETURN", operands = 0, stack_effect = -1) row Return;
+
+@row("opcode", code = 70, label = "PUSH_TRY", operands = 2, stack_effect = 0) row PushTry;
+@row("opcode", code = 71, label = "POP_TRY", operands = 0, stack_effect = 0) row PopTry;
+@row("opcode", code = 72, label = "THROW", operands = 0, stack_effect = -1) row Throw;

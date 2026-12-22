@@ -1,0 +1,118 @@
+//! HMAC: RFC 2104 / RFC 4231 keyed-hash message authentication code parameterized by `HashAlgorithm`.
+
+import Library.Crypto.BLAKE2b;
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Digest;
+import Library.Crypto.Errors;
+import Library.Crypto.SHA256;
+import Library.Crypto.SHA512;
+
+/// Creates a fresh `IDigest` instance for the requested `HashAlgorithm`.
+public IDigest createDigest(HashAlgorithm algo) {
+	switch (algo) {
+		case HashAlgorithm.SHA256:
+			return SHA256();
+		case HashAlgorithm.SHA384:
+			return SHA384();
+		case HashAlgorithm.SHA512:
+			return SHA512();
+		case HashAlgorithm.BLAKE2b256:
+			return BLAKE2b(32);
+		case HashAlgorithm.BLAKE2b512:
+			return BLAKE2b(64);
+	}
+}
+
+/// Computes a one-shot digest of `data` using `algo`.
+public MemoryRange<u8> hashWith(HashAlgorithm algo, MemoryRange<u8> data) {
+	IDigest d = createDigest(algo);
+	d.update(data);
+	return d.finish();
+}
+
+/// Streaming and one-shot RFC 2104 HMAC supporting any `HashAlgorithm`.
+public class HMAC {
+	HashAlgorithm algorithm;
+	IDigest inner;
+	IDigest outer;
+	MemoryRange<u8> ipad;
+	MemoryRange<u8> opad;
+	Atomic<u64> wipeFence;
+
+	/// Initializes a reusable HMAC context with `algo` and `key`.
+	public HMAC(HashAlgorithm algo, MemoryRange<u8> key) {
+		IDigest innerDigest = createDigest(algo);
+		IDigest outerDigest = createDigest(algo);
+		i64 blockLen = innerDigest.blockSize();
+		MemoryRange<u8> keyBlock = MemoryRange.allocate<u8>(blockLen);
+		if (key.length > blockLen) {
+			MemoryRange<u8> hashed = hashWith(algo, key);
+			keyBlock.copyFrom(hashed);
+			ConstantTime.wipe(hashed);
+		} else {
+			keyBlock.copyFrom(key);
+		}
+		MemoryRange<u8> ipadBuf = MemoryRange.allocate<u8>(blockLen);
+		MemoryRange<u8> opadBuf = MemoryRange.allocate<u8>(blockLen);
+		for (i64 i = 0; i < blockLen; i += 1) {
+			ipadBuf[i] = keyBlock[i] ^ 0x36;
+			opadBuf[i] = keyBlock[i] ^ 0x5c;
+		}
+		ConstantTime.wipe(keyBlock);
+		self.algorithm = algo;
+		self.inner = innerDigest;
+		self.outer = outerDigest;
+		self.ipad = ipadBuf;
+		self.opad = opadBuf;
+		self.wipeFence = Atomic<u64>(0);
+		self.reset();
+	}
+
+	~HMAC() {
+		ConstantTime.wipeWithFence(self.ipad, self.wipeFence);
+		ConstantTime.wipeWithFence(self.opad, self.wipeFence);
+	}
+
+	/// Resets this HMAC context for a new message under the same key without reallocating pads.
+	public void reset() {
+		self.inner.reset();
+		self.outer.reset();
+		self.inner.update(self.ipad);
+		self.outer.update(self.opad);
+	}
+
+	/// Absorbs `data` into the HMAC calculation.
+	public void update(MemoryRange<u8> data) {
+		self.inner.update(data);
+	}
+
+	/// Finalizes and returns the MAC tag, resetting the context for reuse.
+	public MemoryRange<u8> finish() {
+		MemoryRange<u8> innerDigest = self.inner.finish();
+		self.outer.update(innerDigest);
+		ConstantTime.wipe(innerDigest);
+		MemoryRange<u8> tag = self.outer.finish();
+		self.reset();
+		return tag;
+	}
+
+	/// Output MAC length in bytes.
+	public i64 tagSize() {
+		return self.inner.digestSize();
+	}
+
+	/// Computes `HMAC(algo, key, message)` in one shot.
+	public static MemoryRange<u8> compute(HashAlgorithm algo, MemoryRange<u8> key, MemoryRange<u8> message) {
+		HMAC mac = HMAC(algo, key);
+		mac.update(message);
+		return mac.finish();
+	}
+
+	/// Verifies `expectedTag` against `HMAC(algo, key, message)` in constant time.
+	public static bool verify(HashAlgorithm algo, MemoryRange<u8> key, MemoryRange<u8> message, MemoryRange<u8> expectedTag) {
+		MemoryRange<u8> actual = HMAC.compute(algo, key, message);
+		bool ok = ConstantTime.equals(actual, expectedTag);
+		ConstantTime.wipe(actual);
+		return ok;
+	}
+}

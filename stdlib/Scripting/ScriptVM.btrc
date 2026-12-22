@@ -1,0 +1,585 @@
+//! ScriptVM: stack-based sandboxed bytecode VM with exhaustive opcode dispatch and uncatchable budgets.
+
+import Library.Scripting.OpcodeTable;
+import Library.Scripting.ScriptBuiltins;
+import Library.Scripting.ScriptBytecode;
+import Library.Scripting.ScriptError;
+import Library.Scripting.ScriptPermissions;
+import Library.Scripting.ScriptValue;
+
+/// Stack-based bytecode virtual machine enforcing strict instruction, call-depth, stack, and memory quotas.
+public class ScriptVM {
+	public ScriptPermissions permissions;
+	public Map<string, ScriptValue> globals;
+	public Map<string, Function<ScriptValue(Vector<ScriptValue>)>> hostFunctions;
+	public Vector<string> output;
+	public i64 instructionsExecuted = 0;
+	public i64 allocatedItems = 0;
+	Vector<CompiledFunction> functions;
+	Vector<ScriptClosure> closures;
+	Vector<ScriptValue> stack;
+	Vector<CallFrame> frames;
+	Vector<TryHandler> tryHandlers;
+
+	/// Creates a VM configured with `permissions`.
+	public ScriptVM(ScriptPermissions permissions) {
+		self.permissions = permissions;
+		self.globals = Map<string, ScriptValue>();
+		self.hostFunctions = Map<string, Function<ScriptValue(Vector<ScriptValue>)>>();
+		self.output = Vector<string>();
+		self.functions = Vector<CompiledFunction>();
+		self.closures = Vector<ScriptClosure>();
+		self.stack = Vector<ScriptValue>();
+		self.frames = Vector<CallFrame>();
+		self.tryHandlers = Vector<TryHandler>();
+	}
+
+	private void chargeMemory(i64 items) {
+		self.allocatedItems += items;
+		if (self.allocatedItems > self.permissions.maxMemoryItems) {
+			throw ScriptBudgetError(f"memory item budget exceeded ({self.permissions.maxMemoryItems})");
+		}
+	}
+
+	private void chargeBytes(i64 byteCount) {
+		i64 units = (byteCount + 63) / 64;
+		self.chargeMemory(units < 1 ? 1 : units);
+	}
+
+	private void push(ScriptValue val) {
+		i64 stackCap = self.permissions.maxCallDepth * 32;
+		if (stackCap < 1024) {
+			stackCap = 1024;
+		}
+		if (self.stack.length >= stackCap) {
+			throw ScriptBudgetError(f"operand stack limit exceeded ({stackCap})");
+		}
+		self.stack.push(val);
+	}
+
+	private ScriptValue pop() {
+		ScriptValue? top = self.stack.pop();
+		if (top == null) {
+			throw ScriptRuntimeError("VM stack underflow");
+		}
+		return top;
+	}
+
+	private ScriptValue peek(i64 distance = 0) {
+		i64 idx = self.stack.length - 1 - distance;
+		if (idx < 0) {
+			throw ScriptRuntimeError("VM stack underflow");
+		}
+		return self.stack[idx];
+	}
+
+	/// Routes a catchable `ScriptRuntimeError` to the innermost script `try/catch`, or rethrows it.
+	/// `ScriptSandboxError` and `ScriptBudgetError` NEVER enter this path and cannot be caught by scripts.
+	private void raiseCatchable(string msg, i64 line) {
+		TryHandler? handler = self.tryHandlers.pop();
+		if (handler == null) {
+			throw ScriptRuntimeError(msg, line);
+		}
+		while (self.frames.length > handler.frameDepth) {
+			self.frames.pop();
+		}
+		while (self.stack.length > handler.stackDepth) {
+			self.stack.pop();
+		}
+		CallFrame frame = self.frames[self.frames.length - 1];
+		frame.locals[handler.catchSlot].value = ScriptValue.ofText(msg);
+		frame.ip = handler.catchIp;
+	}
+
+	private void pushCallFrame(ScriptClosure closure, Vector<ScriptValue> args, i64 line) {
+		if (self.frames.length >= self.permissions.maxCallDepth) {
+			throw ScriptBudgetError(f"call stack depth exceeded ({self.permissions.maxCallDepth})", line);
+		}
+		CompiledFunction fn = self.functions[closure.funcIndex];
+		if (args.length != fn.arity) {
+			self.raiseCatchable(f"function '{fn.name}' expects {fn.arity} arguments, got {args.length}", line);
+			return;
+		}
+		CallFrame frame = CallFrame(closure, fn, self.stack.length);
+		for (i64 i = 0; i < args.length; i += 1) {
+			frame.locals[i].value = args[i];
+		}
+		self.frames.push(frame);
+	}
+
+	private void executeCall(i64 argCount, i64 line) {
+		if (argCount < 0 || self.stack.length == 0 || argCount > self.stack.length - 1) {
+			self.raiseCatchable("VM stack underflow in call", line);
+			return;
+		}
+		Vector<ScriptValue> args = Vector<ScriptValue>(argCount);
+		i64 argBase = self.stack.length - argCount;
+		for (i64 i = 0; i < argCount; i += 1) {
+			args.push(self.stack[argBase + i]);
+		}
+		for (i64 i = 0; i < argCount; i += 1) {
+			self.stack.pop();
+		}
+		ScriptValue callee = self.pop();
+		switch (callee.data) {
+			case ScriptData.Func(closureId):
+				if (closureId < 0 || closureId >= self.closures.length) {
+					self.raiseCatchable("invalid closure reference", line);
+					return;
+				}
+				self.pushCallFrame(self.closures[closureId], args, line);
+			case ScriptData.Native(name):
+				Function<ScriptValue(Vector<ScriptValue>)>? hostFn = self.hostFunctions.get(name);
+				if (hostFn != null) {
+					try {
+						self.push(hostFn(args));
+					} catch (ScriptRuntimeError err) {
+						self.raiseCatchable(err.text, line);
+					}
+					return;
+				}
+				if (ScriptBuiltins.isBuiltin(name)) {
+					try {
+						ScriptValue res = ScriptBuiltins.invoke(name, args, self.permissions, self.output, (i64 n) => {
+							self.chargeMemory(n);
+						});
+						self.push(res);
+					} catch (ScriptRuntimeError err) {
+						self.raiseCatchable(err.text, line);
+					}
+					return;
+				}
+				self.raiseCatchable(f"unknown native function '{name}'", line);
+			default:
+				self.raiseCatchable(f"value of type '{callee.typeName()}' is not callable", line);
+		}
+	}
+
+	private void executeBinaryArith(ScriptOpcode op, i64 line) {
+		ScriptValue b = self.pop();
+		ScriptValue a = self.pop();
+		if (op == ScriptOpcode.Add && (a.isText() || b.isText())) {
+			string aStr = a.isText() ? a.asText() : a.toStringWithBudget((i64 u) => {
+				self.chargeMemory(u);
+			});
+			string bStr = b.isText() ? b.asText() : b.toStringWithBudget((i64 u) => {
+				self.chargeMemory(u);
+			});
+			self.chargeBytes(aStr.length + bStr.length);
+			self.push(ScriptValue.ofText(aStr + bStr));
+			return;
+		}
+		if (a.isInt() && b.isInt()) {
+			i64 ai = a.asInt();
+			i64 bi = b.asInt();
+			if ((op == ScriptOpcode.Div || op == ScriptOpcode.Mod) && bi == 0) {
+				self.raiseCatchable("division by zero", line);
+				return;
+			}
+			if ((op == ScriptOpcode.Div || op == ScriptOpcode.Mod) && ai == (-9223372036854775807 - 1) && bi == -1) {
+				self.raiseCatchable("integer division overflow", line);
+				return;
+			}
+			i64 res = op == ScriptOpcode.Add ? ai + bi : (op == ScriptOpcode.Sub ? ai - bi : (op == ScriptOpcode.Mul ? ai * bi : (op == ScriptOpcode.Div ? ai / bi : ai % bi)));
+			self.push(ScriptValue.ofInt(res));
+			return;
+		}
+		if (a.isNumber() && b.isNumber()) {
+			f64 af = a.asNumber();
+			f64 bf = b.asNumber();
+			if (op == ScriptOpcode.Div && bf == 0.0) {
+				self.raiseCatchable("division by zero", line);
+				return;
+			}
+			if (op == ScriptOpcode.Mod) {
+				self.raiseCatchable("modulo requires integer operands", line);
+				return;
+			}
+			f64 res = op == ScriptOpcode.Add ? af + bf : (op == ScriptOpcode.Sub ? af - bf : (op == ScriptOpcode.Mul ? af * bf : af / bf));
+			self.push(ScriptValue.ofFloat(res));
+			return;
+		}
+		self.raiseCatchable(f"invalid operands '{a.typeName()}' and '{b.typeName()}'", line);
+	}
+
+	private void executeCompare(ScriptOpcode op, i64 line) {
+		ScriptValue b = self.pop();
+		ScriptValue a = self.pop();
+		if (a.isInt() && b.isInt()) {
+			i64 ai = a.asInt();
+			i64 bi = b.asInt();
+			bool res = op == ScriptOpcode.Lt ? ai < bi : (op == ScriptOpcode.Le ? ai <= bi : (op == ScriptOpcode.Gt ? ai > bi : ai >= bi));
+			self.push(ScriptValue.ofBool(res));
+			return;
+		}
+		if (a.isNumber() && b.isNumber()) {
+			f64 af = a.asNumber();
+			f64 bf = b.asNumber();
+			bool res = op == ScriptOpcode.Lt ? af < bf : (op == ScriptOpcode.Le ? af <= bf : (op == ScriptOpcode.Gt ? af > bf : af >= bf));
+			self.push(ScriptValue.ofBool(res));
+			return;
+		}
+		if (a.isText() && b.isText()) {
+			string aStr = a.asText();
+			string bStr = b.asText();
+			bool res = op == ScriptOpcode.Lt ? aStr < bStr : (op == ScriptOpcode.Le ? aStr <= bStr : (op == ScriptOpcode.Gt ? aStr > bStr : aStr >= bStr));
+			self.push(ScriptValue.ofBool(res));
+			return;
+		}
+		self.raiseCatchable(f"cannot order '{a.typeName()}' and '{b.typeName()}'", line);
+	}
+
+	private void executeGetIndex(i64 line) {
+		ScriptValue key = self.pop();
+		ScriptValue target = self.pop();
+		switch (target.data) {
+			case ScriptData.List(items):
+				if (!key.isInt()) {
+					self.raiseCatchable("list index must be an integer", line);
+					return;
+				}
+				i64 idx = key.asInt();
+				if (idx < 0 || idx >= items.length) {
+					self.raiseCatchable(f"list index {idx} out of range (length {items.length})", line);
+					return;
+				}
+				self.push(items[idx]);
+			case ScriptData.Map(entries):
+				if (!key.isText()) {
+					self.raiseCatchable("map key must be a string", line);
+					return;
+				}
+				ScriptValue? found = entries.get(key.asText());
+				self.push(found != null ? found : ScriptValue.ofNull());
+			case ScriptData.Text(s):
+				if (!key.isInt()) {
+					self.raiseCatchable("string index must be an integer", line);
+					return;
+				}
+				i64 idx = key.asInt();
+				if (idx < 0 || idx >= s.length) {
+					self.raiseCatchable(f"string index {idx} out of range", line);
+					return;
+				}
+				self.push(ScriptValue.ofText(s.slice(idx, idx + 1)));
+			default:
+				self.raiseCatchable(f"cannot index value of type '{target.typeName()}'", line);
+		}
+	}
+
+	private void executeSetIndex(i64 line) {
+		if (!self.permissions.allowMutation) {
+			throw ScriptSandboxError("index assignment is disallowed in read-only sandbox", line);
+		}
+		ScriptValue val = self.pop();
+		ScriptValue key = self.pop();
+		ScriptValue target = self.pop();
+		switch (target.data) {
+			case ScriptData.List(items):
+				if (!key.isInt()) {
+					self.raiseCatchable("list index must be an integer", line);
+					return;
+				}
+				i64 idx = key.asInt();
+				if (idx < 0 || idx >= items.length) {
+					self.raiseCatchable(f"list index {idx} out of range", line);
+					return;
+				}
+				items[idx] = val;
+				self.push(val);
+			case ScriptData.Map(entries):
+				if (!key.isText()) {
+					self.raiseCatchable("map key must be a string", line);
+					return;
+				}
+				string k = key.asText();
+				if (!entries.has(k)) {
+					self.chargeMemory(1);
+				}
+				entries[k] = val;
+				self.push(val);
+			default:
+				self.raiseCatchable(f"cannot assign index on '{target.typeName()}'", line);
+		}
+	}
+
+	private void executeMakeCollection(bool isMap, i64 count, i64 line) {
+		if (count < 0 || count > (isMap ? self.stack.length / 2 : self.stack.length)) {
+			self.raiseCatchable("VM stack underflow constructing collection", line);
+			return;
+		}
+		i64 needed = isMap ? count * 2 : count;
+		self.chargeMemory(count + 1);
+		i64 base = self.stack.length - needed;
+		if (isMap) {
+			Map<string, ScriptValue> m = Map<string, ScriptValue>(count);
+			for (i64 i = 0; i < count; i += 1) {
+				ScriptValue kVal = self.stack[base + i * 2];
+				if (!kVal.isText()) {
+					self.raiseCatchable("map key must be a string", line);
+					return;
+				}
+				m[kVal.asText()] = self.stack[base + i * 2 + 1];
+			}
+			for (i64 i = 0; i < needed; i += 1) {
+				self.stack.pop();
+			}
+			self.push(ScriptValue.ofMap(m));
+		} else {
+			Vector<ScriptValue> items = Vector<ScriptValue>(count);
+			for (i64 i = 0; i < count; i += 1) {
+				items.push(self.stack[base + i]);
+			}
+			for (i64 i = 0; i < count; i += 1) {
+				self.stack.pop();
+			}
+			self.push(ScriptValue.ofList(items));
+		}
+	}
+
+	private void executeStep(CallFrame frame, ScriptChunk chunk, ScriptInstruction inst) {
+		switch (inst.op) {
+			case ScriptOpcode.Nop:
+				i64 nop = 0;
+			case ScriptOpcode.Const:
+				self.push(chunk.constants[inst.a]);
+			case ScriptOpcode.LoadNull:
+				self.push(ScriptValue.ofNull());
+			case ScriptOpcode.LoadTrue:
+				self.push(ScriptValue.ofBool(true));
+			case ScriptOpcode.LoadFalse:
+				self.push(ScriptValue.ofBool(false));
+			case ScriptOpcode.Pop:
+				self.pop();
+			case ScriptOpcode.Dup:
+				self.push(self.peek(0));
+			case ScriptOpcode.GetLocal:
+				self.push(frame.locals[inst.a].value);
+			case ScriptOpcode.SetLocal:
+				frame.locals[inst.a].value = self.peek(0);
+			case ScriptOpcode.GetUpvalue:
+				self.push(frame.closure.upvalues[inst.a].value);
+			case ScriptOpcode.SetUpvalue:
+				frame.closure.upvalues[inst.a].value = self.peek(0);
+			case ScriptOpcode.GetGlobal:
+				string name = chunk.constants[inst.a].asText();
+				ScriptValue? g = self.globals.get(name);
+				if (g != null) {
+					self.push(g);
+				} else {
+					if (self.hostFunctions.has(name) || ScriptBuiltins.isBuiltin(name)) {
+						self.push(ScriptValue.ofNative(name));
+					} else {
+						self.raiseCatchable(f"undefined variable '{name}'", inst.line);
+					}
+				}
+			case ScriptOpcode.SetGlobal:
+				if (!self.permissions.allowMutation) {
+					throw ScriptSandboxError("global mutation is disallowed in read-only sandbox", inst.line);
+				}
+				string name = chunk.constants[inst.a].asText();
+				if (!self.globals.has(name)) {
+					self.raiseCatchable(f"undefined variable '{name}'", inst.line);
+				} else {
+					self.globals[name] = self.peek(0);
+				}
+			case ScriptOpcode.DefineGlobal:
+				string name = chunk.constants[inst.a].asText();
+				if (self.globals.has(name)) {
+					if (!self.permissions.allowMutation) {
+						throw ScriptSandboxError(f"redefining existing global '{name}' is disallowed in read-only sandbox", inst.line);
+					}
+				} else {
+					self.chargeMemory(1);
+				}
+				self.globals[name] = self.pop();
+			case ScriptOpcode.Add:
+				self.executeBinaryArith(ScriptOpcode.Add, inst.line);
+			case ScriptOpcode.Sub:
+				self.executeBinaryArith(ScriptOpcode.Sub, inst.line);
+			case ScriptOpcode.Mul:
+				self.executeBinaryArith(ScriptOpcode.Mul, inst.line);
+			case ScriptOpcode.Div:
+				self.executeBinaryArith(ScriptOpcode.Div, inst.line);
+			case ScriptOpcode.Mod:
+				self.executeBinaryArith(ScriptOpcode.Mod, inst.line);
+			case ScriptOpcode.Neg:
+				ScriptValue v = self.pop();
+				if (v.isInt()) {
+					self.push(ScriptValue.ofInt(-v.asInt()));
+				} else {
+					if (v.isFloat()) {
+						self.push(ScriptValue.ofFloat(-v.asNumber()));
+					} else {
+						self.raiseCatchable(f"cannot negate '{v.typeName()}'", inst.line);
+					}
+				}
+			case ScriptOpcode.Not:
+				self.push(ScriptValue.ofBool(!self.pop().isTruthy()));
+			case ScriptOpcode.Eq:
+				ScriptValue b = self.pop();
+				ScriptValue a = self.pop();
+				self.push(ScriptValue.ofBool(a == b));
+			case ScriptOpcode.Neq:
+				ScriptValue b = self.pop();
+				ScriptValue a = self.pop();
+				self.push(ScriptValue.ofBool(!(a == b)));
+			case ScriptOpcode.Lt:
+				self.executeCompare(ScriptOpcode.Lt, inst.line);
+			case ScriptOpcode.Le:
+				self.executeCompare(ScriptOpcode.Le, inst.line);
+			case ScriptOpcode.Gt:
+				self.executeCompare(ScriptOpcode.Gt, inst.line);
+			case ScriptOpcode.Ge:
+				self.executeCompare(ScriptOpcode.Ge, inst.line);
+			case ScriptOpcode.Jump:
+				frame.ip = inst.a;
+			case ScriptOpcode.JumpIfFalse:
+				if (!self.pop().isTruthy()) {
+					frame.ip = inst.a;
+				}
+			case ScriptOpcode.JumpIfFalsePeek:
+				if (!self.peek(0).isTruthy()) {
+					frame.ip = inst.a;
+				}
+			case ScriptOpcode.JumpIfTruePeek:
+				if (self.peek(0).isTruthy()) {
+					frame.ip = inst.a;
+				}
+			case ScriptOpcode.MakeList:
+				self.executeMakeCollection(false, inst.a, inst.line);
+			case ScriptOpcode.MakeMap:
+				self.executeMakeCollection(true, inst.a, inst.line);
+			case ScriptOpcode.GetIndex:
+				self.executeGetIndex(inst.line);
+			case ScriptOpcode.SetIndex:
+				self.executeSetIndex(inst.line);
+			case ScriptOpcode.Len:
+				ScriptValue target = self.pop();
+				switch (target.data) {
+					case ScriptData.List(items):
+						self.push(ScriptValue.ofInt(items.length));
+					case ScriptData.Text(s):
+						self.push(ScriptValue.ofInt(s.length));
+					case ScriptData.Map(entries):
+						self.push(ScriptValue.ofInt(entries.length));
+					default:
+						self.raiseCatchable(f"cannot iterate over '{target.typeName()}'", inst.line);
+				}
+			case ScriptOpcode.MakeClosure:
+				i64 fnIdx = inst.a + frame.closure.funcOffset;
+				CompiledFunction targetFn = self.functions[fnIdx];
+				Vector<ScriptCell> upvals = Vector<ScriptCell>(targetFn.captureSlots.length);
+				for (i64 i = 0; i < targetFn.captureSlots.length; i += 1) {
+					i64 slot = targetFn.captureSlots[i];
+					upvals.push(targetFn.captureIsLocal[i] ? frame.locals[slot] : frame.closure.upvalues[slot]);
+				}
+				self.chargeMemory(1);
+				i64 closureId = self.closures.length;
+				self.closures.push(ScriptClosure(fnIdx, frame.closure.funcOffset, upvals));
+				self.push(ScriptValue.ofFunc(closureId));
+			case ScriptOpcode.Call:
+				self.executeCall(inst.a, inst.line);
+			case ScriptOpcode.Return:
+				ScriptValue ret = self.pop();
+				self.unwindFrame(self.frames.length, frame.stackBase);
+				self.push(ret);
+			case ScriptOpcode.PushTry:
+				self.tryHandlers.push(TryHandler(self.frames.length, self.stack.length, inst.a, inst.b));
+			case ScriptOpcode.PopTry:
+				TryHandler? th = self.tryHandlers.last();
+				if (th == null || th.frameDepth != self.frames.length) {
+					self.raiseCatchable("unbalanced PopTry in active frame", inst.line);
+				} else {
+					self.tryHandlers.pop();
+				}
+			case ScriptOpcode.Throw:
+				string msg = self.pop().toStringWithBudget((i64 u) => {
+					self.chargeMemory(u);
+				});
+				self.raiseCatchable(msg, inst.line);
+		}
+	}
+
+	private void unwindFrame(i64 exitingDepth, i64 stackBase) {
+		while (self.tryHandlers.length > 0) {
+			TryHandler? th = self.tryHandlers.last();
+			if (th == null || th.frameDepth < exitingDepth) {
+				break;
+			}
+			self.tryHandlers.pop();
+		}
+		self.frames.pop();
+		while (self.stack.length > stackBase) {
+			self.stack.pop();
+		}
+	}
+
+	private ScriptValue runFrames() {
+		while (self.frames.length > 0) {
+			self.instructionsExecuted += 1;
+			if (self.instructionsExecuted > self.permissions.maxInstructions) {
+				throw ScriptBudgetError(f"instruction budget exceeded ({self.permissions.maxInstructions})");
+			}
+			CallFrame frame = self.frames[self.frames.length - 1];
+			ScriptChunk chunk = frame.fn.chunk;
+			if (frame.ip >= chunk.code.length) {
+				self.unwindFrame(self.frames.length, frame.stackBase);
+				if (self.frames.length == 0) {
+					return ScriptValue.ofNull();
+				}
+				self.push(ScriptValue.ofNull());
+				continue;
+			}
+			ScriptInstruction inst = chunk.code[frame.ip];
+			frame.ip += 1;
+			try {
+				self.executeStep(frame, chunk, inst);
+			} catch (ScriptRuntimeError err) {
+				self.raiseCatchable(err.text, inst.line);
+			}
+			if (self.frames.length == 0) {
+				return self.stack.length > 0 ? self.pop() : ScriptValue.ofNull();
+			}
+		}
+		return ScriptValue.ofNull();
+	}
+
+	/// Verifies and executes a `CompiledScript` from its top-level entry point and returns its result.
+	public ScriptValue run(CompiledScript script) {
+		script.verify();
+		i64 baseFunc = self.functions.length;
+		for (i64 i = 0; i < script.functions.length; i += 1) {
+			self.functions.push(script.functions[i]);
+		}
+		self.instructionsExecuted = 0;
+		self.stack.clear();
+		self.frames.clear();
+		self.tryHandlers.clear();
+		ScriptClosure entry = ScriptClosure(baseFunc, baseFunc, Vector<ScriptCell>());
+		self.pushCallFrame(entry, Vector<ScriptValue>(), 0);
+		return self.runFrames();
+	}
+
+	/// Invokes a named script function stored in `globals` with `args`.
+	public ScriptValue callFunction(string fnName, Vector<ScriptValue> args) {
+		ScriptValue? found = self.globals.get(fnName);
+		if (found == null) {
+			throw ScriptRuntimeError(f"undefined script function '{fnName}'");
+		}
+		self.instructionsExecuted = 0;
+		self.stack.clear();
+		self.frames.clear();
+		self.tryHandlers.clear();
+		switch (found.data) {
+			case ScriptData.Func(closureId):
+				if (closureId < 0 || closureId >= self.closures.length) {
+					throw ScriptRuntimeError(f"invalid closure reference for '{fnName}'");
+				}
+				self.pushCallFrame(self.closures[closureId], args, 0);
+				return self.runFrames();
+			default:
+				throw ScriptRuntimeError(f"global '{fnName}' is not a script function");
+		}
+	}
+}

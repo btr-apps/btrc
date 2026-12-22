@@ -1,0 +1,293 @@
+//! Ed25519: RFC 8032 Edwards-curve Digital Signature Algorithm with strict canonical validation.
+
+import Library.Crypto.BigInt;
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Errors;
+import Library.Crypto.Field25519;
+import Library.Crypto.Hex;
+import Library.Crypto.SHA512;
+import Library.Crypto.SystemRandom;
+
+/// Extended twisted Edwards point `(X, Y, Z, T)` with `x = X/Z`, `y = Y/Z`, `x*y = T/Z`.
+class EdPoint {
+	public Field25519 x;
+	public Field25519 y;
+	public Field25519 z;
+	public Field25519 t;
+
+	public EdPoint(Field25519 x, Field25519 y, Field25519 z, Field25519 t) {
+		self.x = x;
+		self.y = y;
+		self.z = z;
+		self.t = t;
+	}
+
+	static EdPoint identity() {
+		return EdPoint(Field25519.zero(), Field25519.one(), Field25519.one(), Field25519.zero());
+	}
+
+	static Field25519 curveD() {
+		Field25519 num = Field25519.fromSmall(121665).neg();
+		Field25519 den = Field25519.fromSmall(121666).inv();
+		return num.mul(den);
+	}
+
+	static Field25519 sqrtM1() {
+		// sqrt(-1) = 2^((p - 1) / 4) mod p (RFC 8032 §5.1).
+		return Field25519.fromBytes(Hex.decode("b0a00e4a271beec478e42fad0618432fa7d7fb3d99004d2b0bdfc14f8024832b"));
+	}
+
+	static EdPoint basePoint() {
+		Field25519 by = Field25519.fromSmall(4).mul(Field25519.fromSmall(5).inv());
+		EdPoint? decoded = EdPoint.decode(by.toBytes());
+		if (decoded == null) {
+			throw CryptoError("internal error: Ed25519 base point decode failed");
+		}
+		return decoded;
+	}
+
+	EdPoint doublePoint() {
+		Field25519 a = self.x.sq();
+		Field25519 b = self.y.sq();
+		Field25519 z2 = self.z.sq();
+		Field25519 c = z2.add(z2);
+		Field25519 h = a.add(b);
+		Field25519 xy = self.x.add(self.y);
+		Field25519 e = h.sub(xy.sq());
+		Field25519 g = a.sub(b);
+		Field25519 f = c.add(g);
+		return EdPoint(e.mul(f), g.mul(h), f.mul(g), e.mul(h));
+	}
+
+	EdPoint addPoint(EdPoint other, Field25519 d2) {
+		Field25519 a = self.y.sub(self.x).mul(other.y.sub(other.x));
+		Field25519 b = self.y.add(self.x).mul(other.y.add(other.x));
+		Field25519 c = self.t.mul(d2).mul(other.t);
+		Field25519 z12 = self.z.mul(other.z);
+		Field25519 d = z12.add(z12);
+		Field25519 e = b.sub(a);
+		Field25519 f = d.sub(c);
+		Field25519 g = d.add(c);
+		Field25519 h = b.add(a);
+		return EdPoint(e.mul(f), g.mul(h), f.mul(g), e.mul(h));
+	}
+
+	static (EdPoint, EdPoint) cswap(i64 swap, EdPoint a, EdPoint b) {
+		var (ax, bx) = Field25519.cswap(swap, a.x, b.x);
+		var (ay, by) = Field25519.cswap(swap, a.y, b.y);
+		var (az, bz) = Field25519.cswap(swap, a.z, b.z);
+		var (at, bt) = Field25519.cswap(swap, a.t, b.t);
+		return (EdPoint(ax, ay, az, at), EdPoint(bx, by, bz, bt));
+	}
+
+	static EdPoint scalarMult(EdPoint point, MemoryRange<u8> scalar32) {
+		Field25519 d = EdPoint.curveD();
+		Field25519 d2 = d.add(d);
+		EdPoint r0 = EdPoint.identity();
+		EdPoint r1 = point;
+		for (i64 i = 255; i >= 0; i -= 1) {
+			i64 bit = i64((scalar32[i >> 3] >> u8(i & 7)) & 1);
+			var (s0, s1) = EdPoint.cswap(bit, r0, r1);
+			EdPoint sum = s0.addPoint(s1, d2);
+			EdPoint dbl = s0.doublePoint();
+			var (n0, n1) = EdPoint.cswap(bit, dbl, sum);
+			r0 = n0;
+			r1 = n1;
+		}
+		return r0;
+	}
+
+	MemoryRange<u8> encode() {
+		Field25519 zInv = self.z.inv();
+		Field25519 x = self.x.mul(zInv);
+		Field25519 y = self.y.mul(zInv);
+		MemoryRange<u8> out = y.toBytes();
+		out[31] = out[31] | (x.isNegative() << 7);
+		return out;
+	}
+
+	/// Strictly decodes a 32-byte RFC 8032 point encoding, rejecting non-canonical `y >= p` and `-0`.
+	static EdPoint? decode(MemoryRange<u8> bytes) {
+		if (bytes.length != 32) {
+			return null;
+		}
+		// Reject non-canonical y >= 2^255 - 19!
+		bool allHighFF = (bytes[31] & 0x7f) == 0x7f;
+		for (i64 i = 1; i < 31; i += 1) {
+			if (bytes[i] != 0xff) {
+				allHighFF = false;
+			}
+		}
+		if (allHighFF && bytes[0] >= 0xed) {
+			return null;
+		}
+		u8 xSign = (bytes[31] >> 7) & 1;
+		Field25519 y = Field25519.fromBytes(bytes);
+		Field25519 d = EdPoint.curveD();
+		Field25519 y2 = y.sq();
+		Field25519 u = y2.sub(Field25519.one());
+		Field25519 v = d.mul(y2).add(Field25519.one());
+		Field25519 v2 = v.sq();
+		Field25519 v3 = v2.mul(v);
+		Field25519 v7 = v3.sq().mul(v);
+		Field25519 x = u.mul(v3).mul(u.mul(v7).pow22523());
+
+		Field25519 check = v.mul(x.sq());
+		if (!check.equals(u)) {
+			if (!check.equals(u.neg())) {
+				return null;
+			}
+			x = x.mul(EdPoint.sqrtM1());
+		}
+		if (x.isZero() && xSign == 1) {
+			return null;
+		}
+		if (x.isNegative() != xSign) {
+			x = x.neg();
+		}
+		return EdPoint(x, y, Field25519.one(), x.mul(y));
+	}
+}
+
+/// RFC 8032 Ed25519 digital signature scheme with strict canonical verification.
+public class Ed25519 {
+	private static MemoryRange<u8> clampScalar(MemoryRange<u8> digest) {
+		MemoryRange<u8> a = MemoryRange.allocate<u8>(32);
+		for (i64 i = 0; i < 32; i += 1) {
+			a[i] = digest[i];
+		}
+		a[0] = a[0] & 248;
+		a[31] = (a[31] & 127) | 64;
+		return a;
+	}
+
+	private static BigInt groupOrder() {
+		return BigInt.fromHex("1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed");
+	}
+
+	/// Derives the 32-byte Ed25519 public key from a 32-byte private seed.
+	public static MemoryRange<u8> publicKeyFromSeed(MemoryRange<u8> seed) {
+		if (seed.length != 32) {
+			throw InvalidKeyError("Ed25519 seed must be 32 bytes");
+		}
+		MemoryRange<u8> h = SHA512.hash(seed);
+		MemoryRange<u8> a = Ed25519.clampScalar(h);
+		MemoryRange<u8> pub = EdPoint.scalarMult(EdPoint.basePoint(), a).encode();
+		ConstantTime.wipe(h);
+		ConstantTime.wipe(a);
+		return pub;
+	}
+
+	/// Derives `(publicKey32, secretKey64)` from a 32-byte seed (`secretKey64 = seed || publicKey`).
+	public static (MemoryRange<u8>, MemoryRange<u8>) keyPairFromSeed(MemoryRange<u8> seed) {
+		MemoryRange<u8> pub = Ed25519.publicKeyFromSeed(seed);
+		MemoryRange<u8> sk = MemoryRange.allocate<u8>(64);
+		for (i64 i = 0; i < 32; i += 1) {
+			sk[i] = seed[i];
+			sk[32 + i] = pub[i];
+		}
+		return (pub, sk);
+	}
+
+	/// Generates a fresh `(publicKey32, secretKey64)` key pair from `SystemRandom`.
+	public static (MemoryRange<u8>, MemoryRange<u8>) generateKeyPair() {
+		MemoryRange<u8> seed = SystemRandom.bytes(32);
+		var (pub, sk) = Ed25519.keyPairFromSeed(seed);
+		ConstantTime.wipe(seed);
+		return (pub, sk);
+	}
+
+	/// Signs `message` using either a 32-byte seed or a 64-byte `seed || publicKey` secret key.
+	public static MemoryRange<u8> sign(MemoryRange<u8> seedOrSecretKey, MemoryRange<u8> message) {
+		if (seedOrSecretKey.length != 32 && seedOrSecretKey.length != 64) {
+			throw InvalidKeyError("Ed25519 signing key must be 32-byte seed or 64-byte secret key");
+		}
+		MemoryRange<u8> seed = seedOrSecretKey.slice(0, 32);
+		MemoryRange<u8> h = SHA512.hash(seed);
+		MemoryRange<u8> aBytes = Ed25519.clampScalar(h);
+		MemoryRange<u8> prefix = h.slice(32, 32);
+		MemoryRange<u8> rDigest = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> rBytes = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> kDigest = MemoryRange.allocate<u8>(0);
+		BigInt rScalar = BigInt.zero();
+		BigInt kScalar = BigInt.zero();
+		BigInt aScalar = BigInt.zero();
+		BigInt sScalar = BigInt.zero();
+		try {
+			MemoryRange<u8> pub = seedOrSecretKey.length == 64 ? seedOrSecretKey.slice(32, 32) : EdPoint.scalarMult(EdPoint.basePoint(), aBytes).encode();
+			BigInt order = Ed25519.groupOrder();
+			SHA512 rHash = SHA512();
+			rHash.update(prefix);
+			rHash.update(message);
+			rDigest = rHash.finish();
+			rScalar = BigInt.fromLittleEndian(rDigest).mod(order);
+			rBytes = rScalar.toLittleEndian(32);
+			MemoryRange<u8> rEnc = EdPoint.scalarMult(EdPoint.basePoint(), rBytes).encode();
+
+			SHA512 kHash = SHA512();
+			kHash.update(rEnc);
+			kHash.update(pub);
+			kHash.update(message);
+			kDigest = kHash.finish();
+			kScalar = BigInt.fromLittleEndian(kDigest).mod(order);
+			aScalar = BigInt.fromLittleEndian(aBytes);
+			sScalar = rScalar.modAdd(kScalar.modMul(aScalar, order), order);
+			MemoryRange<u8> sEnc = sScalar.toLittleEndian(32);
+
+			MemoryRange<u8> sig = MemoryRange.allocate<u8>(64);
+			for (i64 i = 0; i < 32; i += 1) {
+				sig[i] = rEnc[i];
+				sig[32 + i] = sEnc[i];
+			}
+			return sig;
+		} finally {
+			rScalar.wipe();
+			kScalar.wipe();
+			aScalar.wipe();
+			sScalar.wipe();
+			ConstantTime.wipe(h);
+			ConstantTime.wipe(aBytes);
+			ConstantTime.wipe(rDigest);
+			ConstantTime.wipe(rBytes);
+			ConstantTime.wipe(kDigest);
+		}
+	}
+
+	/// Strictly verifies a 64-byte Ed25519 `signature` over `message` under 32-byte `publicKey`.
+	///
+	/// Rejects non-canonical `S >= L`, non-canonical point encodings (`y >= p` or `-0`), and bad curve points.
+	public static bool verify(MemoryRange<u8> publicKey, MemoryRange<u8> message, MemoryRange<u8> signature) {
+		if (publicKey.length != 32 || signature.length != 64) {
+			return false;
+		}
+		MemoryRange<u8> rEnc = signature.slice(0, 32);
+		MemoryRange<u8> sEnc = signature.slice(32, 32);
+		BigInt order = Ed25519.groupOrder();
+		BigInt sVal = BigInt.fromLittleEndian(sEnc);
+		if (sVal.compare(order) >= 0) {
+			return false;
+		}
+		EdPoint? aPt = EdPoint.decode(publicKey);
+		if (aPt == null) {
+			return false;
+		}
+		EdPoint? rPt = EdPoint.decode(rEnc);
+		if (rPt == null) {
+			return false;
+		}
+		SHA512 kHash = SHA512();
+		kHash.update(rEnc);
+		kHash.update(publicKey);
+		kHash.update(message);
+		MemoryRange<u8> kDigest = kHash.finish();
+		BigInt kScalar = BigInt.fromLittleEndian(kDigest).mod(order);
+		MemoryRange<u8> kBytes = kScalar.toLittleEndian(32);
+
+		Field25519 d = EdPoint.curveD();
+		Field25519 d2 = d.add(d);
+		EdPoint lhs = EdPoint.scalarMult(EdPoint.basePoint(), sEnc);
+		EdPoint kA = EdPoint.scalarMult(aPt, kBytes);
+		EdPoint rhs = rPt.addPoint(kA, d2);
+		return ConstantTime.equals(lhs.encode(), rhs.encode());
+	}
+}

@@ -1,0 +1,434 @@
+//! Field25519: constant-time GF(2^255 - 19) arithmetic using 10 signed radix-2^25.5 `i64` limbs.
+
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Errors;
+
+/// Element of the prime field GF(2^255 - 19) represented as 10 alternating 26/25-bit `i64` limbs.
+public class Field25519 {
+	public i64 h0;
+	public i64 h1;
+	public i64 h2;
+	public i64 h3;
+	public i64 h4;
+	public i64 h5;
+	public i64 h6;
+	public i64 h7;
+	public i64 h8;
+	public i64 h9;
+
+	/// Creates a field element from 10 explicit limbs.
+	public Field25519(i64 h0, i64 h1, i64 h2, i64 h3, i64 h4, i64 h5, i64 h6, i64 h7, i64 h8, i64 h9) {
+		self.h0 = h0;
+		self.h1 = h1;
+		self.h2 = h2;
+		self.h3 = h3;
+		self.h4 = h4;
+		self.h5 = h5;
+		self.h6 = h6;
+		self.h7 = h7;
+		self.h8 = h8;
+		self.h9 = h9;
+	}
+
+	/// Additive identity `0`.
+	public static Field25519 zero() {
+		return Field25519(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+	}
+
+	/// Multiplicative identity `1`.
+	public static Field25519 one() {
+		return Field25519(1, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+	}
+
+	/// Constructs a small non-negative field element `v` (`0 <= v < 2^25`).
+	public static Field25519 fromSmall(i64 v) {
+		return Field25519(v, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+	}
+
+	private static u64 load3(MemoryRange<u8> s, i64 off) {
+		return u64(s[off]) | (u64(s[off + 1]) << 8) | (u64(s[off + 2]) << 16);
+	}
+
+	private static u64 load4(MemoryRange<u8> s, i64 off) {
+		return u64(s[off]) | (u64(s[off + 1]) << 8) | (u64(s[off + 2]) << 16) | (u64(s[off + 3]) << 24);
+	}
+
+	private static Field25519 carryReduce(i64 l0, i64 l1, i64 l2, i64 l3, i64 l4, i64 l5, i64 l6, i64 l7, i64 l8, i64 l9) {
+		i64 h0 = l0;
+		i64 h1 = l1;
+		i64 h2 = l2;
+		i64 h3 = l3;
+		i64 h4 = l4;
+		i64 h5 = l5;
+		i64 h6 = l6;
+		i64 h7 = l7;
+		i64 h8 = l8;
+		i64 h9 = l9;
+
+		i64 c = (h0 + 33554432) >> 26;
+		h1 += c;
+		h0 -= c << 26;
+		c = (h1 + 16777216) >> 25;
+		h2 += c;
+		h1 -= c << 25;
+		c = (h2 + 33554432) >> 26;
+		h3 += c;
+		h2 -= c << 26;
+		c = (h3 + 16777216) >> 25;
+		h4 += c;
+		h3 -= c << 25;
+		c = (h4 + 33554432) >> 26;
+		h5 += c;
+		h4 -= c << 26;
+		c = (h5 + 16777216) >> 25;
+		h6 += c;
+		h5 -= c << 25;
+		c = (h6 + 33554432) >> 26;
+		h7 += c;
+		h6 -= c << 26;
+		c = (h7 + 16777216) >> 25;
+		h8 += c;
+		h7 -= c << 25;
+		c = (h8 + 33554432) >> 26;
+		h9 += c;
+		h8 -= c << 26;
+		c = (h9 + 16777216) >> 25;
+		h0 += c * 19;
+		h9 -= c << 25;
+		c = (h0 + 33554432) >> 26;
+		h1 += c;
+		h0 -= c << 26;
+
+		return Field25519(h0, h1, h2, h3, h4, h5, h6, h7, h8, h9);
+	}
+
+	/// Decodes 32 little-endian bytes (ignoring bit 255 per RFC 7748 / RFC 8032).
+	public static Field25519 fromBytes(MemoryRange<u8> s) {
+		if (s.length != 32) {
+			throw InvalidKeyError("Field25519 byte encoding must be 32 bytes");
+		}
+		i64 h0 = i64(Field25519.load4(s, 0));
+		i64 h1 = i64(Field25519.load3(s, 4) << 6);
+		i64 h2 = i64(Field25519.load3(s, 7) << 5);
+		i64 h3 = i64(Field25519.load3(s, 10) << 3);
+		i64 h4 = i64(Field25519.load3(s, 13) << 2);
+		i64 h5 = i64(Field25519.load4(s, 16));
+		i64 h6 = i64(Field25519.load3(s, 20) << 7);
+		i64 h7 = i64(Field25519.load3(s, 23) << 5);
+		i64 h8 = i64(Field25519.load3(s, 26) << 4);
+		i64 h9 = i64((Field25519.load3(s, 29) & 0x7fffff) << 2);
+		return Field25519.carryReduce(h0, h1, h2, h3, h4, h5, h6, h7, h8, h9);
+	}
+
+	/// Field addition `self + other`.
+	public Field25519 add(Field25519 other) {
+		return Field25519(self.h0 + other.h0, self.h1 + other.h1, self.h2 + other.h2, self.h3 + other.h3, self.h4 + other.h4, self.h5 + other.h5, self.h6 + other.h6, self.h7 + other.h7, self.h8 + other.h8, self.h9 + other.h9);
+	}
+
+	/// Field subtraction `self - other`.
+	public Field25519 sub(Field25519 other) {
+		return Field25519(self.h0 - other.h0, self.h1 - other.h1, self.h2 - other.h2, self.h3 - other.h3, self.h4 - other.h4, self.h5 - other.h5, self.h6 - other.h6, self.h7 - other.h7, self.h8 - other.h8, self.h9 - other.h9);
+	}
+
+	/// Field negation `-self`.
+	public Field25519 neg() {
+		return Field25519(-self.h0, -self.h1, -self.h2, -self.h3, -self.h4, -self.h5, -self.h6, -self.h7, -self.h8, -self.h9);
+	}
+
+	/// Field multiplication `self * other` modulo `2^255 - 19`.
+	public Field25519 mul(Field25519 g) {
+		i64 f0 = self.h0;
+		i64 f1 = self.h1;
+		i64 f2 = self.h2;
+		i64 f3 = self.h3;
+		i64 f4 = self.h4;
+		i64 f5 = self.h5;
+		i64 f6 = self.h6;
+		i64 f7 = self.h7;
+		i64 f8 = self.h8;
+		i64 f9 = self.h9;
+
+		i64 g0 = g.h0;
+		i64 g1 = g.h1;
+		i64 g2 = g.h2;
+		i64 g3 = g.h3;
+		i64 g4 = g.h4;
+		i64 g5 = g.h5;
+		i64 g6 = g.h6;
+		i64 g7 = g.h7;
+		i64 g8 = g.h8;
+		i64 g9 = g.h9;
+
+		i64 g1_19 = 19 * g1;
+		i64 g2_19 = 19 * g2;
+		i64 g3_19 = 19 * g3;
+		i64 g4_19 = 19 * g4;
+		i64 g5_19 = 19 * g5;
+		i64 g6_19 = 19 * g6;
+		i64 g7_19 = 19 * g7;
+		i64 g8_19 = 19 * g8;
+		i64 g9_19 = 19 * g9;
+
+		i64 f1_2 = 2 * f1;
+		i64 f3_2 = 2 * f3;
+		i64 f5_2 = 2 * f5;
+		i64 f7_2 = 2 * f7;
+		i64 f9_2 = 2 * f9;
+
+		i64 l0 = f0 * g0 + f1_2 * g9_19 + f2 * g8_19 + f3_2 * g7_19 + f4 * g6_19 + f5_2 * g5_19 + f6 * g4_19 + f7_2 * g3_19 + f8 * g2_19 + f9_2 * g1_19;
+		i64 l1 = f0 * g1 + f1 * g0 + f2 * g9_19 + f3 * g8_19 + f4 * g7_19 + f5 * g6_19 + f6 * g5_19 + f7 * g4_19 + f8 * g3_19 + f9 * g2_19;
+		i64 l2 = f0 * g2 + f1_2 * g1 + f2 * g0 + f3_2 * g9_19 + f4 * g8_19 + f5_2 * g7_19 + f6 * g6_19 + f7_2 * g5_19 + f8 * g4_19 + f9_2 * g3_19;
+		i64 l3 = f0 * g3 + f1 * g2 + f2 * g1 + f3 * g0 + f4 * g9_19 + f5 * g8_19 + f6 * g7_19 + f7 * g6_19 + f8 * g5_19 + f9 * g4_19;
+		i64 l4 = f0 * g4 + f1_2 * g3 + f2 * g2 + f3_2 * g1 + f4 * g0 + f5_2 * g9_19 + f6 * g8_19 + f7_2 * g7_19 + f8 * g6_19 + f9_2 * g5_19;
+		i64 l5 = f0 * g5 + f1 * g4 + f2 * g3 + f3 * g2 + f4 * g1 + f5 * g0 + f6 * g9_19 + f7 * g8_19 + f8 * g7_19 + f9 * g6_19;
+		i64 l6 = f0 * g6 + f1_2 * g5 + f2 * g4 + f3_2 * g3 + f4 * g2 + f5_2 * g1 + f6 * g0 + f7_2 * g9_19 + f8 * g8_19 + f9_2 * g7_19;
+		i64 l7 = f0 * g7 + f1 * g6 + f2 * g5 + f3 * g4 + f4 * g3 + f5 * g2 + f6 * g1 + f7 * g0 + f8 * g9_19 + f9 * g8_19;
+		i64 l8 = f0 * g8 + f1_2 * g7 + f2 * g6 + f3_2 * g5 + f4 * g4 + f5_2 * g3 + f6 * g2 + f7_2 * g1 + f8 * g0 + f9_2 * g9_19;
+		i64 l9 = f0 * g9 + f1 * g8 + f2 * g7 + f3 * g6 + f4 * g5 + f5 * g4 + f6 * g3 + f7 * g2 + f8 * g1 + f9 * g0;
+
+		return Field25519.carryReduce(l0, l1, l2, l3, l4, l5, l6, l7, l8, l9);
+	}
+
+	/// Multiplies by the small X25519 curve constant `a24 = 121665`.
+	public Field25519 mul121665() {
+		return Field25519.carryReduce(self.h0 * 121665, self.h1 * 121665, self.h2 * 121665, self.h3 * 121665, self.h4 * 121665, self.h5 * 121665, self.h6 * 121665, self.h7 * 121665, self.h8 * 121665, self.h9 * 121665);
+	}
+
+	/// Field squaring `self^2` modulo `2^255 - 19`.
+	public Field25519 sq() {
+		return self.mul(self);
+	}
+
+	private Field25519 sqN(i64 times) {
+		Field25519 acc = self;
+		for (i64 i = 0; i < times; i += 1) {
+			acc = acc.sq();
+		}
+		return acc;
+	}
+
+	/// Computes `self^(2^255 - 21) = self^(-1) mod p` (`0 -> 0`).
+	public Field25519 inv() {
+		Field25519 z2 = self.sq();
+		Field25519 z9 = z2.sq().sq().mul(self);
+		Field25519 z11 = z9.mul(z2);
+		Field25519 t0 = z11.sq().mul(z9);
+		Field25519 t1 = t0.sqN(5).mul(t0);
+		Field25519 t2 = t1.sqN(10).mul(t1);
+		Field25519 t3 = t2.sqN(20).mul(t2);
+		Field25519 t4 = t3.sqN(10).mul(t1);
+		Field25519 t5 = t4.sqN(50).mul(t4);
+		Field25519 t6 = t5.sqN(100).mul(t5);
+		Field25519 t7 = t6.sqN(50).mul(t4);
+		return t7.sqN(5).mul(z11);
+	}
+
+	/// Computes `self^(2^252 - 3) = self^((p - 5) / 8) mod p` for Ed25519 square roots.
+	public Field25519 pow22523() {
+		Field25519 z2 = self.sq();
+		Field25519 z9 = z2.sq().sq().mul(self);
+		Field25519 z11 = z9.mul(z2);
+		Field25519 t0 = z11.sq().mul(z9);
+		Field25519 t1 = t0.sqN(5).mul(t0);
+		Field25519 t2 = t1.sqN(10).mul(t1);
+		Field25519 t3 = t2.sqN(20).mul(t2);
+		Field25519 t4 = t3.sqN(10).mul(t1);
+		Field25519 t5 = t4.sqN(50).mul(t4);
+		Field25519 t6 = t5.sqN(100).mul(t5);
+		Field25519 t7 = t6.sqN(50).mul(t4);
+		return t7.sqN(2).mul(self);
+	}
+
+	/// Constant-time conditional swap of `(a, b)` when `swap & 1 == 1`.
+	public static (Field25519, Field25519) cswap(i64 swap, Field25519 a, Field25519 b) {
+		var (a0, b0) = ConstantTime.cswapI64(swap, a.h0, b.h0);
+		var (a1, b1) = ConstantTime.cswapI64(swap, a.h1, b.h1);
+		var (a2, b2) = ConstantTime.cswapI64(swap, a.h2, b.h2);
+		var (a3, b3) = ConstantTime.cswapI64(swap, a.h3, b.h3);
+		var (a4, b4) = ConstantTime.cswapI64(swap, a.h4, b.h4);
+		var (a5, b5) = ConstantTime.cswapI64(swap, a.h5, b.h5);
+		var (a6, b6) = ConstantTime.cswapI64(swap, a.h6, b.h6);
+		var (a7, b7) = ConstantTime.cswapI64(swap, a.h7, b.h7);
+		var (a8, b8) = ConstantTime.cswapI64(swap, a.h8, b.h8);
+		var (a9, b9) = ConstantTime.cswapI64(swap, a.h9, b.h9);
+		return (Field25519(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9), Field25519(b0, b1, b2, b3, b4, b5, b6, b7, b8, b9));
+	}
+
+	/// Encodes this field element canonically in `[0, 2^255 - 20]` as 32 little-endian bytes.
+	public MemoryRange<u8> toBytes() {
+		// Step 1: reduce into signed small limbs in (-0.52 * 2^255, +0.52 * 2^255).
+		Field25519 red = Field25519.carryReduce(self.h0, self.h1, self.h2, self.h3, self.h4, self.h5, self.h6, self.h7, self.h8, self.h9);
+		// Step 2: add p = 2^255 - 19 so the value is guaranteed positive, then floor-carry propagate.
+		i64 h0 = red.h0 - 19;
+		i64 h1 = red.h1;
+		i64 h2 = red.h2;
+		i64 h3 = red.h3;
+		i64 h4 = red.h4;
+		i64 h5 = red.h5;
+		i64 h6 = red.h6;
+		i64 h7 = red.h7;
+		i64 h8 = red.h8;
+		i64 h9 = red.h9 + 33554432;
+
+		for (i64 pass = 0; pass < 2; pass += 1) {
+			i64 c = h0 >> 26;
+			h0 -= c << 26;
+			h1 += c;
+			c = h1 >> 25;
+			h1 -= c << 25;
+			h2 += c;
+			c = h2 >> 26;
+			h2 -= c << 26;
+			h3 += c;
+			c = h3 >> 25;
+			h3 -= c << 25;
+			h4 += c;
+			c = h4 >> 26;
+			h4 -= c << 26;
+			h5 += c;
+			c = h5 >> 25;
+			h5 -= c << 25;
+			h6 += c;
+			c = h6 >> 26;
+			h6 -= c << 26;
+			h7 += c;
+			c = h7 >> 25;
+			h7 -= c << 25;
+			h8 += c;
+			c = h8 >> 26;
+			h8 -= c << 26;
+			h9 += c;
+			c = h9 >> 25;
+			h9 -= c << 25;
+			h0 += c * 19;
+		}
+		// Final carry sweep from h0..h9 (now strictly in [0, 2^255 - 1]).
+		i64 fc = h0 >> 26;
+		h0 -= fc << 26;
+		h1 += fc;
+		fc = h1 >> 25;
+		h1 -= fc << 25;
+		h2 += fc;
+		fc = h2 >> 26;
+		h2 -= fc << 26;
+		h3 += fc;
+		fc = h3 >> 25;
+		h3 -= fc << 25;
+		h4 += fc;
+		fc = h4 >> 26;
+		h4 -= fc << 26;
+		h5 += fc;
+		fc = h5 >> 25;
+		h5 -= fc << 25;
+		h6 += fc;
+		fc = h6 >> 26;
+		h6 -= fc << 26;
+		h7 += fc;
+		fc = h7 >> 25;
+		h7 -= fc << 25;
+		h8 += fc;
+		fc = h8 >> 26;
+		h8 -= fc << 26;
+		h9 += fc;
+
+		// Step 3: branchlessly subtract p = 2^255 - 19 iff value >= p (i.e. value + 19 >= 2^255).
+		i64 t0 = h0 + 19;
+		i64 tc = t0 >> 26;
+		t0 = t0 & 0x3ffffff;
+		i64 t1 = h1 + tc;
+		tc = t1 >> 25;
+		t1 = t1 & 0x1ffffff;
+		i64 t2 = h2 + tc;
+		tc = t2 >> 26;
+		t2 = t2 & 0x3ffffff;
+		i64 t3 = h3 + tc;
+		tc = t3 >> 25;
+		t3 = t3 & 0x1ffffff;
+		i64 t4 = h4 + tc;
+		tc = t4 >> 26;
+		t4 = t4 & 0x3ffffff;
+		i64 t5 = h5 + tc;
+		tc = t5 >> 25;
+		t5 = t5 & 0x1ffffff;
+		i64 t6 = h6 + tc;
+		tc = t6 >> 26;
+		t6 = t6 & 0x3ffffff;
+		i64 t7 = h7 + tc;
+		tc = t7 >> 25;
+		t7 = t7 & 0x1ffffff;
+		i64 t8 = h8 + tc;
+		tc = t8 >> 26;
+		t8 = t8 & 0x3ffffff;
+		i64 t9 = h9 + tc;
+		u64 carry = u64(t9 >> 25) & 1;
+		t9 = t9 & 0x1ffffff;
+
+		u64 mask = 0 - carry;
+		u64 u0 = ConstantTime.selectU64Mask(mask, u64(t0), u64(h0));
+		u64 u1 = ConstantTime.selectU64Mask(mask, u64(t1), u64(h1));
+		u64 u2 = ConstantTime.selectU64Mask(mask, u64(t2), u64(h2));
+		u64 u3 = ConstantTime.selectU64Mask(mask, u64(t3), u64(h3));
+		u64 u4 = ConstantTime.selectU64Mask(mask, u64(t4), u64(h4));
+		u64 u5 = ConstantTime.selectU64Mask(mask, u64(t5), u64(h5));
+		u64 u6 = ConstantTime.selectU64Mask(mask, u64(t6), u64(h6));
+		u64 u7 = ConstantTime.selectU64Mask(mask, u64(t7), u64(h7));
+		u64 u8v = ConstantTime.selectU64Mask(mask, u64(t8), u64(h8));
+		u64 u9 = ConstantTime.selectU64Mask(mask, u64(t9), u64(h9));
+
+		MemoryRange<u8> s = MemoryRange.allocate<u8>(32);
+		s[0] = u8(u0 & 0xff);
+		s[1] = u8((u0 >> 8) & 0xff);
+		s[2] = u8((u0 >> 16) & 0xff);
+		s[3] = u8(((u0 >> 24) | (u1 << 2)) & 0xff);
+		s[4] = u8((u1 >> 6) & 0xff);
+		s[5] = u8((u1 >> 14) & 0xff);
+		s[6] = u8(((u1 >> 22) | (u2 << 3)) & 0xff);
+		s[7] = u8((u2 >> 5) & 0xff);
+		s[8] = u8((u2 >> 13) & 0xff);
+		s[9] = u8(((u2 >> 21) | (u3 << 5)) & 0xff);
+		s[10] = u8((u3 >> 3) & 0xff);
+		s[11] = u8((u3 >> 11) & 0xff);
+		s[12] = u8(((u3 >> 19) | (u4 << 6)) & 0xff);
+		s[13] = u8((u4 >> 2) & 0xff);
+		s[14] = u8((u4 >> 10) & 0xff);
+		s[15] = u8((u4 >> 18) & 0xff);
+		s[16] = u8(u5 & 0xff);
+		s[17] = u8((u5 >> 8) & 0xff);
+		s[18] = u8((u5 >> 16) & 0xff);
+		s[19] = u8(((u5 >> 24) | (u6 << 1)) & 0xff);
+		s[20] = u8((u6 >> 7) & 0xff);
+		s[21] = u8((u6 >> 15) & 0xff);
+		s[22] = u8(((u6 >> 23) | (u7 << 3)) & 0xff);
+		s[23] = u8((u7 >> 5) & 0xff);
+		s[24] = u8((u7 >> 13) & 0xff);
+		s[25] = u8(((u7 >> 21) | (u8v << 4)) & 0xff);
+		s[26] = u8((u8v >> 4) & 0xff);
+		s[27] = u8((u8v >> 12) & 0xff);
+		s[28] = u8(((u8v >> 20) | (u9 << 6)) & 0xff);
+		s[29] = u8((u9 >> 2) & 0xff);
+		s[30] = u8((u9 >> 10) & 0xff);
+		s[31] = u8((u9 >> 18) & 0xff);
+		return s;
+	}
+
+	/// Returns `1` if the canonical representative of `self` is odd ("negative" in Ed25519), else `0`.
+	public u8 isNegative() {
+		MemoryRange<u8> bytes = self.toBytes();
+		return bytes[0] & 1;
+	}
+
+	/// Returns `true` if `self == 0 (mod p)` in constant time.
+	public bool isZero() {
+		MemoryRange<u8> bytes = self.toBytes();
+		u8 acc = 0;
+		for (i64 i = 0; i < 32; i += 1) {
+			acc = acc | bytes[i];
+		}
+		return ConstantTime.isZeroU8(acc) == 1;
+	}
+
+	/// Constant-time field equality `self == other (mod p)`.
+	public bool equals(Field25519 other) {
+		return self.sub(other).isZero();
+	}
+}

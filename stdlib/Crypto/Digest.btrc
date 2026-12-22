@@ -1,0 +1,97 @@
+//! Digest: streaming hash interface and endian byte-encoding helpers for `Library.Crypto`.
+
+/// Streaming cryptographic digest interface.
+public interface IDigest {
+	/// Absorbs `data` into the running digest state.
+	void update(MemoryRange<u8> data);
+
+	/// Finalizes the digest and returns the resulting bytes without mutating future `reset()` calls.
+	MemoryRange<u8> finish();
+
+	/// Resets the digest state to its initial IV without reallocating internal buffers.
+	void reset();
+
+	/// Output digest length in bytes.
+	i64 digestSize();
+
+	/// Internal compression block size in bytes.
+	i64 blockSize();
+}
+
+/// Byte-order helpers for big-endian and little-endian fixed-width words.
+public class Endian {
+	/// Reads a big-endian `u32` from `buf` starting at `offset`.
+	@inline public static u32 readBE32(MemoryRange<u8> buf, i64 offset) {
+		return (u32(buf[offset]) << 24) | (u32(buf[offset + 1]) << 16) | (u32(buf[offset + 2]) << 8) | u32(buf[offset + 3]);
+	}
+
+	/// Writes a big-endian `u32` into `buf` starting at `offset`.
+	@inline public static void writeBE32(MemoryRange<u8> buf, i64 offset, u32 value) {
+		buf[offset] = u8((value >> 24) & 0xFF);
+		buf[offset + 1] = u8((value >> 16) & 0xFF);
+		buf[offset + 2] = u8((value >> 8) & 0xFF);
+		buf[offset + 3] = u8(value & 0xFF);
+	}
+
+	/// Reads a big-endian `u64` from `buf` starting at `offset`.
+	@inline public static u64 readBE64(MemoryRange<u8> buf, i64 offset) {
+		return (u64(buf[offset]) << 56) | (u64(buf[offset + 1]) << 48) | (u64(buf[offset + 2]) << 40) | (u64(buf[offset + 3]) << 32) | (u64(buf[offset + 4]) << 24) | (u64(buf[offset + 5]) << 16) | (u64(buf[offset + 6]) << 8) | u64(buf[offset + 7]);
+	}
+
+	/// Writes a big-endian `u64` into `buf` starting at `offset`.
+	@inline public static void writeBE64(MemoryRange<u8> buf, i64 offset, u64 value) {
+		buf[offset] = u8((value >> 56) & 0xFF);
+		buf[offset + 1] = u8((value >> 48) & 0xFF);
+		buf[offset + 2] = u8((value >> 40) & 0xFF);
+		buf[offset + 3] = u8((value >> 32) & 0xFF);
+		buf[offset + 4] = u8((value >> 24) & 0xFF);
+		buf[offset + 5] = u8((value >> 16) & 0xFF);
+		buf[offset + 6] = u8((value >> 8) & 0xFF);
+		buf[offset + 7] = u8(value & 0xFF);
+	}
+
+	/// Reads a little-endian `u32` from `buf` starting at `offset`.
+	@inline public static u32 readLE32(MemoryRange<u8> buf, i64 offset) {
+		return u32(buf[offset]) | (u32(buf[offset + 1]) << 8) | (u32(buf[offset + 2]) << 16) | (u32(buf[offset + 3]) << 24);
+	}
+
+	/// Writes a little-endian `u32` into `buf` starting at `offset`.
+	@inline public static void writeLE32(MemoryRange<u8> buf, i64 offset, u32 value) {
+		buf[offset] = u8(value & 0xFF);
+		buf[offset + 1] = u8((value >> 8) & 0xFF);
+		buf[offset + 2] = u8((value >> 16) & 0xFF);
+		buf[offset + 3] = u8((value >> 24) & 0xFF);
+	}
+
+	/// Reads a little-endian `u64` from `buf` starting at `offset`.
+	@inline public static u64 readLE64(MemoryRange<u8> buf, i64 offset) {
+		return u64(buf[offset]) | (u64(buf[offset + 1]) << 8) | (u64(buf[offset + 2]) << 16) | (u64(buf[offset + 3]) << 24) | (u64(buf[offset + 4]) << 32) | (u64(buf[offset + 5]) << 40) | (u64(buf[offset + 6]) << 48) | (u64(buf[offset + 7]) << 56);
+	}
+
+	/// Writes a little-endian `u64` into `buf` starting at `offset`.
+	@inline public static void writeLE64(MemoryRange<u8> buf, i64 offset, u64 value) {
+		buf[offset] = u8(value & 0xFF);
+		buf[offset + 1] = u8((value >> 8) & 0xFF);
+		buf[offset + 2] = u8((value >> 16) & 0xFF);
+		buf[offset + 3] = u8((value >> 24) & 0xFF);
+		buf[offset + 4] = u8((value >> 32) & 0xFF);
+		buf[offset + 5] = u8((value >> 40) & 0xFF);
+		buf[offset + 6] = u8((value >> 48) & 0xFF);
+		buf[offset + 7] = u8((value >> 56) & 0xFF);
+	}
+
+	/// Rotates a 32-bit unsigned word right by `bits` (`0..31`).
+	@inline @realtime public static u32 rotr32(u32 x, u32 bits) {
+		return (x >> bits) | (x << (32 - bits));
+	}
+
+	/// Rotates a 32-bit unsigned word left by `bits` (`0..31`).
+	@inline @realtime public static u32 rotl32(u32 x, u32 bits) {
+		return (x << bits) | (x >> (32 - bits));
+	}
+
+	/// Rotates a 64-bit unsigned word right by `bits` (`0..63`).
+	@inline @realtime public static u64 rotr64(u64 x, u64 bits) {
+		return (x >> bits) | (x << (64 - bits));
+	}
+}

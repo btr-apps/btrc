@@ -1,0 +1,317 @@
+//! ScriptBuiltins: sandboxed standard built-in functions with permission and memory-budget checks.
+
+import Library.Scripting.ScriptError;
+import Library.Scripting.ScriptPermissions;
+import Library.Scripting.ScriptValue;
+
+/// Safe built-in function library gated by `ScriptPermissions` and allocation accounting.
+public class ScriptBuiltins {
+	/// Returns whether `name` is a built-in function supplied by `Library.Scripting`.
+	@noThrow public static bool isBuiltin(string name) {
+		if (name == "len" || name == "type" || name == "str" || name == "int" || name == "float") {
+			return true;
+		}
+		if (name == "abs" || name == "min" || name == "max" || name == "push" || name == "pop") {
+			return true;
+		}
+		if (name == "keys" || name == "values" || name == "contains" || name == "split" || name == "join") {
+			return true;
+		}
+		return name == "slice" || name == "range" || name == "print";
+	}
+
+	private static void checkArity(string name, Vector<ScriptValue> args, i64 expected) {
+		if (args.length != expected) {
+			throw ScriptRuntimeError(f"builtin '{name}' expects {expected} arguments, got {args.length}");
+		}
+	}
+
+	private static void chargeBytes(i64 byteCount, Function<void(i64)> chargeMemory) {
+		i64 units = (byteCount + 63) / 64;
+		chargeMemory(units < 1 ? 1 : units);
+	}
+
+	/// Invokes built-in `name`, enforcing `perms` (uncatchable `ScriptSandboxError`/`ScriptBudgetError`).
+	public static ScriptValue invoke(string name, Vector<ScriptValue> args, ScriptPermissions perms, Vector<string> output, Function<void(i64)> chargeMemory) {
+		if (!perms.isBuiltinAllowed(name)) {
+			throw ScriptSandboxError(f"builtin '{name}' is disallowed by sandbox policy");
+		}
+		if (name == "len") {
+			ScriptBuiltins.checkArity(name, args, 1);
+			switch (args[0].data) {
+				case ScriptData.Text(s):
+					return ScriptValue.ofInt(s.length);
+				case ScriptData.List(items):
+					return ScriptValue.ofInt(items.length);
+				case ScriptData.Map(entries):
+					return ScriptValue.ofInt(entries.length);
+				default:
+					throw ScriptRuntimeError(f"len() unsupported on {args[0].typeName()}");
+			}
+		}
+		if (name == "type") {
+			ScriptBuiltins.checkArity(name, args, 1);
+			return ScriptValue.ofText(args[0].typeName());
+		}
+		if (name == "str") {
+			ScriptBuiltins.checkArity(name, args, 1);
+			return ScriptValue.ofText(args[0].toStringWithBudget(chargeMemory));
+		}
+		if (name == "int") {
+			ScriptBuiltins.checkArity(name, args, 1);
+			switch (args[0].data) {
+				case ScriptData.Int(i):
+					return ScriptValue.ofInt(i);
+				case ScriptData.Float(f):
+					if (!Math.isFinite(f) || f < -9223372036854775808.0 || f >= 9223372036854775808.0) {
+						throw ScriptRuntimeError("float value is outside 64-bit integer range");
+					}
+					return ScriptValue.ofInt(i64(f));
+				case ScriptData.Bool(b):
+					return ScriptValue.ofInt(b ? 1 : 0);
+				case ScriptData.Text(s):
+					i64? parsed = s.trim().parseI64();
+					if (parsed == null) {
+						throw ScriptRuntimeError(f"cannot parse '{s}' as int");
+					}
+					return ScriptValue.ofInt(parsed);
+				default:
+					throw ScriptRuntimeError(f"cannot convert {args[0].typeName()} to int");
+			}
+		}
+		if (name == "float") {
+			ScriptBuiltins.checkArity(name, args, 1);
+			switch (args[0].data) {
+				case ScriptData.Int(i):
+					return ScriptValue.ofFloat(f64(i));
+				case ScriptData.Float(f):
+					return ScriptValue.ofFloat(f);
+				case ScriptData.Text(s):
+					f64? parsed = s.trim().parseF64();
+					if (parsed == null) {
+						throw ScriptRuntimeError(f"cannot parse '{s}' as float");
+					}
+					return ScriptValue.ofFloat(parsed);
+				default:
+					throw ScriptRuntimeError(f"cannot convert {args[0].typeName()} to float");
+			}
+		}
+		if (name == "abs") {
+			ScriptBuiltins.checkArity(name, args, 1);
+			switch (args[0].data) {
+				case ScriptData.Int(i):
+					if (i == (-9223372036854775807 - 1)) {
+						throw ScriptRuntimeError("integer overflow in abs()");
+					}
+					return ScriptValue.ofInt(i < 0 ? -i : i);
+				case ScriptData.Float(f):
+					return ScriptValue.ofFloat(Math.absFloat(f));
+				default:
+					throw ScriptRuntimeError("abs() expects a number");
+			}
+		}
+		if (name == "min" || name == "max") {
+			ScriptBuiltins.checkArity(name, args, 2);
+			bool wantMin = name == "min";
+			if (args[0].isInt() && args[1].isInt()) {
+				i64 a = args[0].asInt();
+				i64 b = args[1].asInt();
+				return ScriptValue.ofInt(wantMin ? (a < b ? a : b) : (a > b ? a : b));
+			}
+			f64 a = args[0].asNumber();
+			f64 b = args[1].asNumber();
+			return ScriptValue.ofFloat(wantMin ? (a < b ? a : b) : (a > b ? a : b));
+		}
+		if (name == "push") {
+			ScriptBuiltins.checkArity(name, args, 2);
+			if (!perms.allowMutation) {
+				throw ScriptSandboxError("push() is disallowed in read-only sandbox");
+			}
+			chargeMemory(1);
+			Vector<ScriptValue> items = args[0].asList();
+			items.push(args[1]);
+			return ScriptValue.ofInt(items.length);
+		}
+		if (name == "pop") {
+			ScriptBuiltins.checkArity(name, args, 1);
+			if (!perms.allowMutation) {
+				throw ScriptSandboxError("pop() is disallowed in read-only sandbox");
+			}
+			Vector<ScriptValue> items = args[0].asList();
+			ScriptValue? popped = items.pop();
+			return popped != null ? popped : ScriptValue.ofNull();
+		}
+		if (name == "keys") {
+			ScriptBuiltins.checkArity(name, args, 1);
+			Map<string, ScriptValue> m = args[0].asMap();
+			chargeMemory(m.length + 1);
+			Vector<ScriptValue> out = Vector<ScriptValue>(m.length);
+			for (i64 i = 0; i < m.length; i += 1) {
+				out.push(ScriptValue.ofText(m.keyAt(i)));
+			}
+			return ScriptValue.ofList(out);
+		}
+		if (name == "values") {
+			ScriptBuiltins.checkArity(name, args, 1);
+			Map<string, ScriptValue> m = args[0].asMap();
+			chargeMemory(m.length + 1);
+			Vector<ScriptValue> out = Vector<ScriptValue>(m.length);
+			for (i64 i = 0; i < m.length; i += 1) {
+				out.push(m.valueAt(i));
+			}
+			return ScriptValue.ofList(out);
+		}
+		if (name == "contains") {
+			ScriptBuiltins.checkArity(name, args, 2);
+			switch (args[0].data) {
+				case ScriptData.Text(s):
+					return ScriptValue.ofBool(s.contains(args[1].asText()));
+				case ScriptData.Map(m):
+					return ScriptValue.ofBool(m.has(args[1].asText()));
+				case ScriptData.List(items):
+					for (i64 i = 0; i < items.length; i += 1) {
+						if (items[i] == args[1]) {
+							return ScriptValue.ofBool(true);
+						}
+					}
+					return ScriptValue.ofBool(false);
+				default:
+					throw ScriptRuntimeError(f"contains() unsupported on {args[0].typeName()}");
+			}
+		}
+		if (name == "split") {
+			ScriptBuiltins.checkArity(name, args, 2);
+			string src = args[0].asText();
+			string sep = args[1].asText();
+			ScriptBuiltins.chargeBytes(src.length, chargeMemory);
+			Vector<string> parts = src.split(sep);
+			chargeMemory(parts.length + 1);
+			Vector<ScriptValue> out = Vector<ScriptValue>(parts.length);
+			for (i64 i = 0; i < parts.length; i += 1) {
+				out.push(ScriptValue.ofText(parts[i]));
+			}
+			return ScriptValue.ofList(out);
+		}
+		if (name == "join") {
+			ScriptBuiltins.checkArity(name, args, 2);
+			Vector<ScriptValue> items = args[0].asList();
+			string sep = args[1].asText();
+			TraverseBudget budget = TraverseBudget(2048, chargeMemory);
+			StringBuilder sb = StringBuilder();
+			for (i64 i = 0; i < items.length; i += 1) {
+				if (i > 0) {
+					budget.accountBytes(sep.length);
+					sb.append(sep);
+				}
+				sb.append(items[i].toStringBounded(0, budget));
+			}
+			if (budget.chargedUnits == 0) {
+				chargeMemory(1);
+			}
+			return ScriptValue.ofText(sb.toString());
+		}
+		if (name == "slice") {
+			if (args.length != 2 && args.length != 3) {
+				throw ScriptRuntimeError("slice() expects 2 or 3 arguments");
+			}
+			i64 start = args[1].asInt();
+			switch (args[0].data) {
+				case ScriptData.Text(s):
+					i64 end = args.length == 3 ? args[2].asInt() : s.length;
+					if (start < 0) {
+						start = 0;
+					}
+					if (end > s.length) {
+						end = s.length;
+					}
+					if (end < start) {
+						end = start;
+					}
+					ScriptBuiltins.chargeBytes(end - start, chargeMemory);
+					return ScriptValue.ofText(s.slice(start, end));
+				case ScriptData.List(items):
+					i64 end = args.length == 3 ? args[2].asInt() : items.length;
+					if (start < 0) {
+						start = 0;
+					}
+					if (end > items.length) {
+						end = items.length;
+					}
+					if (end < start) {
+						end = start;
+					}
+					chargeMemory((end - start) + 1);
+					return ScriptValue.ofList(items.slice(start, end));
+				default:
+					throw ScriptRuntimeError(f"slice() unsupported on {args[0].typeName()}");
+			}
+		}
+		if (name == "range") {
+			i64 start = 0;
+			i64 stop = 0;
+			i64 step = 1;
+			if (args.length == 1) {
+				stop = args[0].asInt();
+			} else {
+				if (args.length == 2) {
+					start = args[0].asInt();
+					stop = args[1].asInt();
+				} else {
+					if (args.length == 3) {
+						start = args[0].asInt();
+						stop = args[1].asInt();
+						step = args[2].asInt();
+					} else {
+						throw ScriptRuntimeError("range() expects 1 to 3 arguments");
+					}
+				}
+			}
+			if (step == 0) {
+				throw ScriptRuntimeError("range() step cannot be 0");
+			}
+			Vector<ScriptValue> out = Vector<ScriptValue>();
+			if (step > 0) {
+				if (start < stop) {
+					i64 cur = start;
+					while (true) {
+						chargeMemory(1);
+						out.push(ScriptValue.ofInt(cur));
+						if (u64(stop) - u64(cur) <= u64(step)) {
+							break;
+						}
+						cur += step;
+					}
+				}
+			} else {
+				if (start > stop) {
+					i64 cur = start;
+					u64 negStep = 0 - u64(step);
+					while (true) {
+						chargeMemory(1);
+						out.push(ScriptValue.ofInt(cur));
+						if (u64(cur) - u64(stop) <= negStep) {
+							break;
+						}
+						cur += step;
+					}
+				}
+			}
+			return ScriptValue.ofList(out);
+		}
+		if (name == "print") {
+			TraverseBudget budget = TraverseBudget(2048, chargeMemory);
+			StringBuilder sb = StringBuilder();
+			for (i64 i = 0; i < args.length; i += 1) {
+				if (i > 0) {
+					budget.accountBytes(1);
+					sb.append(" ");
+				}
+				sb.append(args[i].toStringBounded(0, budget));
+			}
+			chargeMemory(1);
+			output.push(sb.toString());
+			return ScriptValue.ofNull();
+		}
+		throw ScriptRuntimeError(f"unknown builtin '{name}'");
+	}
+}

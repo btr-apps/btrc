@@ -1,0 +1,11 @@
+# Library.Scripting declarative token and VM opcode tables.
+
+[[generate]]
+module = "Library.Scripting.TokenTable"
+schema = ["tables/script_tokens.btrd"]
+template = "tables/script_tokens_emit.btrd"
+
+[[generate]]
+module = "Library.Scripting.OpcodeTable"
+schema = ["tables/script_opcodes.btrd"]
+template = "tables/script_opcodes_emit.btrd"

@@ -1,0 +1,530 @@
+//! ScriptBytecode: typed bytecode chunks, constant pools, compiled functions, disassembly, and compile state.
+
+import Library.Scripting.OpcodeTable;
+import Library.Scripting.ScriptError;
+import Library.Scripting.ScriptLexer;
+import Library.Scripting.ScriptValue;
+import Library.Scripting.TokenTable;
+
+/// One typed VM bytecode instruction with up to two operands and source line metadata.
+public class ScriptInstruction {
+	public ScriptOpcode op;
+	public i64 a;
+	public i64 b;
+	public i64 line;
+
+	public ScriptInstruction(ScriptOpcode op, i64 a = 0, i64 b = 0, i64 line = 0) {
+		self.op = op;
+		self.a = a;
+		self.b = b;
+		self.line = line;
+	}
+}
+
+/// Sequence of bytecode instructions and its associated constant pool.
+public class ScriptChunk {
+	public Vector<ScriptInstruction> code;
+	public Vector<ScriptValue> constants;
+
+	/// Creates an empty bytecode chunk.
+	public ScriptChunk() {
+		self.code = Vector<ScriptInstruction>();
+		self.constants = Vector<ScriptValue>();
+	}
+
+	/// Appends an instruction and returns its instruction index.
+	public i64 emit(ScriptOpcode op, i64 a = 0, i64 b = 0, i64 line = 0) {
+		i64 idx = self.code.length;
+		self.code.push(ScriptInstruction(op, a, b, line));
+		return idx;
+	}
+
+	/// Interns a constant value by exact variant and bit pattern, returning its pool index.
+	public i64 addConstant(ScriptValue value) {
+		for (i64 i = 0; i < self.constants.length; i += 1) {
+			if (self.constants[i].sameConstant(value)) {
+				return i;
+			}
+		}
+		i64 idx = self.constants.length;
+		self.constants.push(value);
+		return idx;
+	}
+
+	/// Patches operand `a` of instruction at `index` (used for jump backpatching).
+	public void patchA(i64 index, i64 value) {
+		self.code[index].a = value;
+	}
+
+	/// Current code length (next instruction IP).
+	public i64 length { get => self.code.length; }
+
+	/// Produces a human-readable disassembly using generated `OpcodeTable` names.
+	public string disassemble(string title) {
+		StringBuilder sb = StringBuilder();
+		sb.appendLine(f"== {title} ==");
+		for (i64 i = 0; i < self.code.length; i += 1) {
+			ScriptInstruction inst = self.code[i];
+			string name = opcodeName(inst.op);
+			i64 ops = opcodeOperands(inst.op);
+			if (ops == 0) {
+				sb.appendLine(f"{i}: {name} (L{inst.line})");
+			} else {
+				if (ops == 1) {
+					sb.appendLine(f"{i}: {name} {inst.a} (L{inst.line})");
+				} else {
+					sb.appendLine(f"{i}: {name} {inst.a}, {inst.b} (L{inst.line})");
+				}
+			}
+		}
+		return sb.toString();
+	}
+}
+
+/// Compiled script function or top-level module body with closure capture descriptors.
+public class CompiledFunction {
+	public string name;
+	public Vector<string> params;
+	public ScriptChunk chunk;
+	public Vector<i64> captureSlots;
+	public Vector<bool> captureIsLocal;
+	public i64 localCount = 0;
+
+	public CompiledFunction(string name) {
+		self.name = name;
+		self.params = Vector<string>();
+		self.chunk = ScriptChunk();
+		self.captureSlots = Vector<i64>();
+		self.captureIsLocal = Vector<bool>();
+	}
+
+	/// Number of declared formal parameters.
+	public i64 arity { get => self.params.length; }
+}
+
+/// Complete compiled bytecode artifact (`functions[0]` is the top-level entry body).
+public class CompiledScript {
+	public Vector<CompiledFunction> functions;
+
+	public CompiledScript(Vector<CompiledFunction> functions) {
+		self.functions = functions;
+	}
+
+	/// Disassembles every function in this script.
+	public string disassemble() {
+		StringBuilder sb = StringBuilder();
+		for (i64 i = 0; i < self.functions.length; i += 1) {
+			CompiledFunction fn = self.functions[i];
+			sb.append(fn.chunk.disassemble(f"{fn.name}#{i}"));
+		}
+		return sb.toString();
+	}
+
+	/// Validates every function and instruction operand before VM execution, throwing `ScriptRuntimeError` on malformed bytecode.
+	public void verify() {
+		if (self.functions.length == 0) {
+			throw ScriptRuntimeError("invalid bytecode: compiled script has no entry function");
+		}
+		if (self.functions[0].captureSlots.length != 0) {
+			throw ScriptRuntimeError("invalid bytecode: entry function cannot capture upvalues");
+		}
+		for (i64 f = 0; f < self.functions.length; f += 1) {
+			CompiledFunction fn = self.functions[f];
+			if (fn.localCount < fn.params.length) {
+				throw ScriptRuntimeError(f"invalid bytecode: localCount < arity in '{fn.name}'");
+			}
+			if (fn.captureSlots.length != fn.captureIsLocal.length) {
+				throw ScriptRuntimeError(f"invalid bytecode: mismatched capture metadata in '{fn.name}'");
+			}
+		}
+		for (i64 f = 0; f < self.functions.length; f += 1) {
+			CompiledFunction fn = self.functions[f];
+			i64 codeLen = fn.chunk.code.length;
+			i64 constLen = fn.chunk.constants.length;
+			for (i64 pc = 0; pc < codeLen; pc += 1) {
+				ScriptInstruction inst = fn.chunk.code[pc];
+				switch (inst.op) {
+					case ScriptOpcode.Const:
+						if (inst.a < 0 || inst.a >= constLen) {
+							throw ScriptRuntimeError("invalid bytecode: constant index out of range", inst.line);
+						}
+					case ScriptOpcode.GetGlobal:
+						if (inst.a < 0 || inst.a >= constLen || !fn.chunk.constants[inst.a].isText()) {
+							throw ScriptRuntimeError("invalid bytecode: GetGlobal name constant invalid", inst.line);
+						}
+					case ScriptOpcode.SetGlobal:
+						if (inst.a < 0 || inst.a >= constLen || !fn.chunk.constants[inst.a].isText()) {
+							throw ScriptRuntimeError("invalid bytecode: SetGlobal name constant invalid", inst.line);
+						}
+					case ScriptOpcode.DefineGlobal:
+						if (inst.a < 0 || inst.a >= constLen || !fn.chunk.constants[inst.a].isText()) {
+							throw ScriptRuntimeError("invalid bytecode: DefineGlobal name constant invalid", inst.line);
+						}
+					case ScriptOpcode.GetLocal:
+						if (inst.a < 0 || inst.a >= fn.localCount) {
+							throw ScriptRuntimeError("invalid bytecode: GetLocal slot out of range", inst.line);
+						}
+					case ScriptOpcode.SetLocal:
+						if (inst.a < 0 || inst.a >= fn.localCount) {
+							throw ScriptRuntimeError("invalid bytecode: SetLocal slot out of range", inst.line);
+						}
+					case ScriptOpcode.GetUpvalue:
+						if (inst.a < 0 || inst.a >= fn.captureSlots.length) {
+							throw ScriptRuntimeError("invalid bytecode: GetUpvalue slot out of range", inst.line);
+						}
+					case ScriptOpcode.SetUpvalue:
+						if (inst.a < 0 || inst.a >= fn.captureSlots.length) {
+							throw ScriptRuntimeError("invalid bytecode: SetUpvalue slot out of range", inst.line);
+						}
+					case ScriptOpcode.Jump:
+						if (inst.a < 0 || inst.a > codeLen) {
+							throw ScriptRuntimeError("invalid bytecode: Jump target out of range", inst.line);
+						}
+					case ScriptOpcode.JumpIfFalse:
+						if (inst.a < 0 || inst.a > codeLen) {
+							throw ScriptRuntimeError("invalid bytecode: JumpIfFalse target out of range", inst.line);
+						}
+					case ScriptOpcode.JumpIfFalsePeek:
+						if (inst.a < 0 || inst.a > codeLen) {
+							throw ScriptRuntimeError("invalid bytecode: JumpIfFalsePeek target out of range", inst.line);
+						}
+					case ScriptOpcode.JumpIfTruePeek:
+						if (inst.a < 0 || inst.a > codeLen) {
+							throw ScriptRuntimeError("invalid bytecode: JumpIfTruePeek target out of range", inst.line);
+						}
+					case ScriptOpcode.PushTry:
+						if (inst.a < 0 || inst.a > codeLen || inst.b < 0 || inst.b >= fn.localCount) {
+							throw ScriptRuntimeError("invalid bytecode: PushTry target or catch slot out of range", inst.line);
+						}
+					case ScriptOpcode.MakeList:
+						if (inst.a < 0) {
+							throw ScriptRuntimeError("invalid bytecode: negative MakeList count", inst.line);
+						}
+					case ScriptOpcode.MakeMap:
+						if (inst.a < 0) {
+							throw ScriptRuntimeError("invalid bytecode: negative MakeMap count", inst.line);
+						}
+					case ScriptOpcode.Call:
+						if (inst.a < 0) {
+							throw ScriptRuntimeError("invalid bytecode: negative Call arg count", inst.line);
+						}
+					case ScriptOpcode.MakeClosure:
+						if (inst.a < 0 || inst.a >= self.functions.length) {
+							throw ScriptRuntimeError("invalid bytecode: MakeClosure function index out of range", inst.line);
+						}
+						CompiledFunction child = self.functions[inst.a];
+						for (i64 c = 0; c < child.captureSlots.length; c += 1) {
+							i64 slot = child.captureSlots[c];
+							i64 capLimit = child.captureIsLocal[c] ? fn.localCount : fn.captureSlots.length;
+							if (slot < 0 || slot >= capLimit) {
+								throw ScriptRuntimeError("invalid bytecode: MakeClosure capture slot out of range", inst.line);
+							}
+						}
+					default:
+						i64 ok = 0;
+				}
+			}
+		}
+	}
+}
+
+/// Local variable binding inside a compiled function frame.
+public class LocalBinding {
+	public string name;
+	public i64 depth;
+	public i64 slot;
+
+	public LocalBinding(string name, i64 depth, i64 slot) {
+		self.name = name;
+		self.depth = depth;
+		self.slot = slot;
+	}
+}
+
+/// Active loop control metadata for `break` and `continue` patching.
+public class LoopScope {
+	public i64 continueTarget;
+	public Vector<i64> breakJumps;
+	public Vector<i64> continueJumps;
+	public i64 scopeDepth;
+	public i64 tryDepth;
+
+	public LoopScope(i64 continueTarget, i64 scopeDepth, i64 tryDepth) {
+		self.continueTarget = continueTarget;
+		self.breakJumps = Vector<i64>();
+		self.continueJumps = Vector<i64>();
+		self.scopeDepth = scopeDepth;
+		self.tryDepth = tryDepth;
+	}
+}
+
+/// Per-function compiler scope state tracking locals, upvalues, loops, and enclosing function.
+public class FuncCompileState {
+	public CompiledFunction fn;
+	public i64 funcIndex;
+	public FuncCompileState? enclosing;
+	public Vector<LocalBinding> locals;
+	public i64 scopeDepth = 0;
+	public i64 nextSlot = 0;
+	public i64 tryDepth = 0;
+	public Vector<LoopScope> loops;
+
+	public FuncCompileState(CompiledFunction fn, i64 funcIndex, FuncCompileState? enclosing) {
+		self.fn = fn;
+		self.funcIndex = funcIndex;
+		self.enclosing = enclosing;
+		self.locals = Vector<LocalBinding>();
+		self.loops = Vector<LoopScope>();
+	}
+}
+
+/// Shared cursor, function table, and expression/statement compilation context.
+public class ScriptCompileState {
+	public Vector<ScriptToken> tokens;
+	public i64 pos = 0;
+	public Vector<CompiledFunction> functions;
+	public FuncCompileState current;
+	public Function<void(ScriptCompileState)>? compileBlockFn = null;
+	public i64 nestingDepth = 0;
+
+	/// Enters a nested parser/compiler construct, rejecting nesting deeper than 64 levels.
+	public void enterNesting(i64 line, i64 col) {
+		self.nestingDepth += 1;
+		if (self.nestingDepth > 64) {
+			throw ScriptCompileError("expression or statement nesting too deep (max 64)", line, col);
+		}
+	}
+
+	/// Leaves a nested parser/compiler construct.
+	public void leaveNesting() {
+		if (self.nestingDepth > 0) {
+			self.nestingDepth -= 1;
+		}
+	}
+
+	public ScriptCompileState(Vector<ScriptToken> tokens) {
+		Vector<CompiledFunction> fns = Vector<CompiledFunction>();
+		CompiledFunction top = CompiledFunction("<script>");
+		fns.push(top);
+		self.tokens = tokens;
+		self.functions = fns;
+		self.current = FuncCompileState(top, 0, null);
+	}
+
+	/// Returns the token at `pos + offset`, clamping at `Eof`.
+	public ScriptToken peek(i64 offset = 0) {
+		i64 idx = self.pos + offset;
+		if (idx < 0) {
+			idx = 0;
+		}
+		if (idx >= self.tokens.length) {
+			return self.tokens[self.tokens.length - 1];
+		}
+		return self.tokens[idx];
+	}
+
+	/// Advances and returns the current token.
+	public ScriptToken advance() {
+		ScriptToken tok = self.peek(0);
+		if (self.pos < self.tokens.length - 1) {
+			self.pos += 1;
+		}
+		return tok;
+	}
+
+	/// Whether the current token has kind `kind`.
+	public bool check(ScriptTokenKind kind) {
+		return self.peek(0).kind == kind;
+	}
+
+	/// Consumes the current token if it matches `kind`.
+	public bool match(ScriptTokenKind kind) {
+		if (self.check(kind)) {
+			self.advance();
+			return true;
+		}
+		return false;
+	}
+
+	/// Consumes a token of kind `kind` or throws `ScriptCompileError`.
+	public ScriptToken expect(ScriptTokenKind kind, string message) {
+		if (self.check(kind)) {
+			return self.advance();
+		}
+		ScriptToken tok = self.peek(0);
+		throw ScriptCompileError(f"{message} (got '{tokenLabel(tok.kind)}')", tok.line, tok.column);
+	}
+
+	/// Emits one instruction into the active function chunk.
+	public i64 emit(ScriptOpcode op, i64 a = 0, i64 b = 0, i64 line = 0) {
+		i64 ln = line > 0 ? line : self.peek(0).line;
+		return self.current.fn.chunk.emit(op, a, b, ln);
+	}
+
+	/// Adds a constant to the active function chunk and returns its index.
+	public i64 addConst(ScriptValue value) {
+		return self.current.fn.chunk.addConstant(value);
+	}
+
+	/// Opens a lexical block scope.
+	public void beginScope() {
+		self.current.scopeDepth += 1;
+	}
+
+	/// Closes a lexical block scope, popping expired local bindings.
+	public void endScope() {
+		i64 depth = self.current.scopeDepth;
+		self.current.scopeDepth -= 1;
+		while (self.current.locals.length > 0) {
+			LocalBinding? last = self.current.locals.last();
+			if (last == null || last.depth < depth) {
+				break;
+			}
+			self.current.locals.pop();
+		}
+	}
+
+	/// Allocates a new local slot in the active function and binds `name` at the current scope depth.
+	public i64 addLocal(string name, i64 line, i64 col) {
+		for (i64 i = self.current.locals.length - 1; i >= 0; i -= 1) {
+			LocalBinding b = self.current.locals[i];
+			if (b.depth < self.current.scopeDepth) {
+				break;
+			}
+			if (b.name == name) {
+				throw ScriptCompileError(f"duplicate variable '{name}' in the same scope", line, col);
+			}
+		}
+		i64 slot = self.current.nextSlot;
+		self.current.nextSlot += 1;
+		if (self.current.nextSlot > self.current.fn.localCount) {
+			self.current.fn.localCount = self.current.nextSlot;
+		}
+		self.current.locals.push(LocalBinding(name, self.current.scopeDepth, slot));
+		return slot;
+	}
+
+	/// Allocates an unnamed compiler temporary slot in the active function.
+	public i64 allocTempSlot() {
+		i64 slot = self.current.nextSlot;
+		self.current.nextSlot += 1;
+		if (self.current.nextSlot > self.current.fn.localCount) {
+			self.current.fn.localCount = self.current.nextSlot;
+		}
+		return slot;
+	}
+
+	/// Resolves `name` in `fnState`'s local bindings, returning its slot or `-1`.
+	public static i64 resolveLocal(FuncCompileState fnState, string name) {
+		for (i64 i = fnState.locals.length - 1; i >= 0; i -= 1) {
+			if (fnState.locals[i].name == name) {
+				return fnState.locals[i].slot;
+			}
+		}
+		return -1;
+	}
+
+	private static i64 addUpvalue(FuncCompileState fnState, i64 slot, bool isLocal) {
+		CompiledFunction fn = fnState.fn;
+		for (i64 i = 0; i < fn.captureSlots.length; i += 1) {
+			if (fn.captureSlots[i] == slot && fn.captureIsLocal[i] == isLocal) {
+				return i;
+			}
+		}
+		i64 idx = fn.captureSlots.length;
+		fn.captureSlots.push(slot);
+		fn.captureIsLocal.push(isLocal);
+		return idx;
+	}
+
+	/// Resolves `name` as a captured upvalue from enclosing functions, returning upvalue index or `-1`.
+	public static i64 resolveUpvalue(FuncCompileState fnState, string name) {
+		FuncCompileState? enc = fnState.enclosing;
+		if (enc == null) {
+			return -1;
+		}
+		i64 localSlot = ScriptCompileState.resolveLocal(enc, name);
+		if (localSlot >= 0) {
+			return ScriptCompileState.addUpvalue(fnState, localSlot, true);
+		}
+		i64 upIdx = ScriptCompileState.resolveUpvalue(enc, name);
+		if (upIdx >= 0) {
+			return ScriptCompileState.addUpvalue(fnState, upIdx, false);
+		}
+		return -1;
+	}
+
+	/// Pushes a nested function compiler state and returns its `CompiledFunction` index.
+	public i64 pushFunction(string name) {
+		CompiledFunction fn = CompiledFunction(name);
+		i64 idx = self.functions.length;
+		self.functions.push(fn);
+		self.current = FuncCompileState(fn, idx, self.current);
+		return idx;
+	}
+
+	/// Pops the active nested function state back to its enclosing function.
+	public void popFunction() {
+		FuncCompileState? enc = self.current.enclosing;
+		if (enc != null) {
+			self.current = enc;
+		}
+	}
+}
+
+/// Shared mutable storage slot enabling first-class lexical closures.
+public class ScriptCell {
+	public ScriptValue value;
+
+	public ScriptCell(ScriptValue value) {
+		self.value = value;
+	}
+}
+
+/// Runtime closure binding a `CompiledFunction` index to its captured upvalue cells.
+public class ScriptClosure {
+	public i64 funcIndex;
+	public i64 funcOffset;
+	public Vector<ScriptCell> upvalues;
+
+	public ScriptClosure(i64 funcIndex, i64 funcOffset, Vector<ScriptCell> upvalues) {
+		self.funcIndex = funcIndex;
+		self.funcOffset = funcOffset;
+		self.upvalues = upvalues;
+	}
+}
+
+/// Active call frame on the VM call stack.
+public class CallFrame {
+	public ScriptClosure closure;
+	public CompiledFunction fn;
+	public Vector<ScriptCell> locals;
+	public i64 ip = 0;
+	public i64 stackBase;
+
+	public CallFrame(ScriptClosure closure, CompiledFunction fn, i64 stackBase) {
+		self.closure = closure;
+		self.fn = fn;
+		self.stackBase = stackBase;
+		Vector<ScriptCell> cells = Vector<ScriptCell>(fn.localCount);
+		for (i64 i = 0; i < fn.localCount; i += 1) {
+			cells.push(ScriptCell(ScriptValue.ofNull()));
+		}
+		self.locals = cells;
+	}
+}
+
+/// Active script `try/catch` handler (catches ONLY `ScriptRuntimeError`, NEVER sandbox/budget errors).
+public class TryHandler {
+	public i64 frameDepth;
+	public i64 stackDepth;
+	public i64 catchIp;
+	public i64 catchSlot;
+
+	public TryHandler(i64 frameDepth, i64 stackDepth, i64 catchIp, i64 catchSlot) {
+		self.frameDepth = frameDepth;
+		self.stackDepth = stackDepth;
+		self.catchIp = catchIp;
+		self.catchSlot = catchSlot;
+	}
+}

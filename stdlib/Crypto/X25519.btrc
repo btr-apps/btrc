@@ -1,0 +1,88 @@
+//! X25519: RFC 7748 Curve25519 Diffie-Hellman key agreement using the constant-time Montgomery ladder.
+
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Errors;
+import Library.Crypto.Field25519;
+import Library.Crypto.SystemRandom;
+
+/// RFC 7748 X25519 elliptic-curve Diffie-Hellman key exchange.
+public class X25519 {
+	/// Raw RFC 7748 X25519 scalar multiplication `scalar * uCoord` (returns 32 bytes; does not reject zero).
+	public static MemoryRange<u8> scalarMultRaw(MemoryRange<u8> scalar, MemoryRange<u8> uCoord) {
+		if (scalar.length != 32) {
+			throw InvalidKeyError("X25519 scalar must be 32 bytes");
+		}
+		if (uCoord.length != 32) {
+			throw InvalidKeyError("X25519 u-coordinate must be 32 bytes");
+		}
+		MemoryRange<u8> k = MemoryRange.allocate<u8>(32);
+		k.copyFrom(scalar);
+		k[0] = k[0] & 248;
+		k[31] = (k[31] & 127) | 64;
+
+		Field25519 x1 = Field25519.fromBytes(uCoord);
+		Field25519 x2 = Field25519.one();
+		Field25519 z2 = Field25519.zero();
+		Field25519 x3 = x1;
+		Field25519 z3 = Field25519.one();
+		i64 swap = 0;
+
+		for (i64 t = 254; t >= 0; t -= 1) {
+			i64 kt = i64((k[t >> 3] >> u8(t & 7)) & 1);
+			swap = swap ^ kt;
+			var (nx2, nx3) = Field25519.cswap(swap, x2, x3);
+			var (nz2, nz3) = Field25519.cswap(swap, z2, z3);
+			x2 = nx2;
+			x3 = nx3;
+			z2 = nz2;
+			z3 = nz3;
+			swap = kt;
+
+			Field25519 a = x2.add(z2);
+			Field25519 aa = a.sq();
+			Field25519 b = x2.sub(z2);
+			Field25519 bb = b.sq();
+			Field25519 e = aa.sub(bb);
+			Field25519 c = x3.add(z3);
+			Field25519 d = x3.sub(z3);
+			Field25519 da = d.mul(a);
+			Field25519 cb = c.mul(b);
+			x3 = da.add(cb).sq();
+			z3 = x1.mul(da.sub(cb).sq());
+			x2 = aa.mul(bb);
+			z2 = e.mul(aa.add(e.mul121665()));
+		}
+		var (fx2, _) = Field25519.cswap(swap, x2, x3);
+		var (fz2, _) = Field25519.cswap(swap, z2, z3);
+		ConstantTime.wipe(k);
+		return fx2.mul(fz2.inv()).toBytes();
+	}
+
+	/// Computes the X25519 shared secret and rejects all-zero low-order peer points with `InvalidKeyError`.
+	public static MemoryRange<u8> scalarMult(MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey) {
+		MemoryRange<u8> shared = X25519.scalarMultRaw(privateKey, peerPublicKey);
+		u8 acc = 0;
+		for (i64 i = 0; i < 32; i += 1) {
+			acc = acc | shared[i];
+		}
+		if (ConstantTime.isZeroU8(acc) == 1) {
+			ConstantTime.wipe(shared);
+			throw InvalidKeyError("X25519 peer public key produced all-zero low-order shared secret");
+		}
+		return shared;
+	}
+
+	/// Computes the 32-byte X25519 public key from a 32-byte private key (`scalar * 9`).
+	public static MemoryRange<u8> publicKey(MemoryRange<u8> privateKey) {
+		MemoryRange<u8> base = MemoryRange.allocate<u8>(32);
+		base[0] = 9;
+		return X25519.scalarMultRaw(privateKey, base);
+	}
+
+	/// Generates a fresh `(privateKey, publicKey)` X25519 key pair using `SystemRandom`.
+	public static (MemoryRange<u8>, MemoryRange<u8>) generateKeyPair() {
+		MemoryRange<u8> priv = SystemRandom.bytes(32);
+		MemoryRange<u8> pub = X25519.publicKey(priv);
+		return (priv, pub);
+	}
+}

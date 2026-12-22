@@ -1,0 +1,20 @@
+//! Renderer for `Library.Scripting.OpcodeTable`.
+
+@render("file", body = "//! Generated VM opcode enum, operand counts, stack deltas, and disassembly names.\n\n/// Bytecode VM opcodes for `Library.Scripting`.\npublic enum ScriptOpcode : u8 {{\n{@variants}\n}}\n\n/// Returns the disassembly mnemonic for `op`.\n@noThrow public string opcodeName(ScriptOpcode op) {{\n\tswitch (op) {{\n{@name_cases}\n\t}}\n}}\n\n/// Returns the operand count (`0..2`) for `op`.\n@realtime public i64 opcodeOperands(ScriptOpcode op) {{\n\tswitch (op) {{\n{@op_cases}\n\t}}\n}}\n\n/// Returns the nominal stack delta for `op`.\n@realtime public i64 opcodeStackEffect(ScriptOpcode op) {{\n\tswitch (op) {{\n{@stack_cases}\n\t}}\n}}\n")
+render file;
+
+@render("variants", each = "opcode", sort = "code", sep = ",\n",
+	body = "\t{name} = {code}")
+render variants;
+
+@render("name_cases", each = "opcode", sort = "code", sep = "\n",
+	body = "\t\tcase ScriptOpcode.{name}: return \"{label:escape}\";")
+render name_cases;
+
+@render("op_cases", each = "opcode", sort = "code", sep = "\n",
+	body = "\t\tcase ScriptOpcode.{name}: return {operands};")
+render op_cases;
+
+@render("stack_cases", each = "opcode", sort = "code", sep = "\n",
+	body = "\t\tcase ScriptOpcode.{name}: return {stack_effect};")
+render stack_cases;

@@ -1,0 +1,70 @@
+//! HKDF: RFC 5869 HMAC-based Extract-and-Expand Key Derivation Function.
+
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Errors;
+import Library.Crypto.HMAC;
+
+/// RFC 5869 HKDF parameterized by `HashAlgorithm`.
+public class HKDF {
+	/// HKDF-Extract: derives a fixed-length pseudorandom key from `salt` and input keying material `ikm`.
+	public static MemoryRange<u8> extract(HashAlgorithm algo, MemoryRange<u8> salt, MemoryRange<u8> ikm) {
+		if (salt.length == 0) {
+			MemoryRange<u8> zeroSalt = MemoryRange.allocate<u8>(hashDigestSize(algo));
+			return HMAC.compute(algo, zeroSalt, ikm);
+		}
+		return HMAC.compute(algo, salt, ikm);
+	}
+
+	/// HKDF-Expand: expands pseudorandom key `prk` with context `info` into `length` output bytes.
+	public static MemoryRange<u8> expand(HashAlgorithm algo, MemoryRange<u8> prk, MemoryRange<u8> info, i64 length) {
+		i64 hashLen = hashDigestSize(algo);
+		if (prk.length < hashLen) {
+			throw InvalidKeyError("HKDF PRK must be at least HashLen bytes");
+		}
+		if (length < 0 || length > 255 * hashLen) {
+			throw InvalidArgumentError("HKDF output length out of range (0..255*HashLen)");
+		}
+		MemoryRange<u8> okm = MemoryRange.allocate<u8>(length);
+		if (length == 0) {
+			return okm;
+		}
+		HMAC mac = HMAC(algo, prk);
+		MemoryRange<u8> prev = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> counter = MemoryRange.allocate<u8>(1);
+		i64 written = 0;
+		i64 step = 1;
+		while (written < length) {
+			mac.reset();
+			if (prev.length > 0) {
+				mac.update(prev);
+			}
+			if (info.length > 0) {
+				mac.update(info);
+			}
+			counter[0] = u8(step);
+			mac.update(counter);
+			MemoryRange<u8> block = mac.finish();
+			i64 take = length - written;
+			if (take > hashLen) {
+				take = hashLen;
+			}
+			for (i64 i = 0; i < take; i += 1) {
+				okm[written + i] = block[i];
+			}
+			ConstantTime.wipe(prev);
+			prev = block;
+			written += take;
+			step += 1;
+		}
+		ConstantTime.wipe(prev);
+		return okm;
+	}
+
+	/// One-shot HKDF-Extract followed by HKDF-Expand, wiping the intermediate PRK.
+	public static MemoryRange<u8> deriveKey(HashAlgorithm algo, MemoryRange<u8> ikm, MemoryRange<u8> salt, MemoryRange<u8> info, i64 length) {
+		MemoryRange<u8> prk = HKDF.extract(algo, salt, ikm);
+		MemoryRange<u8> okm = HKDF.expand(algo, prk, info, length);
+		ConstantTime.wipe(prk);
+		return okm;
+	}
+}

@@ -1,0 +1,292 @@
+//! ChaCha20: RFC 8439 ChaCha20, HChaCha20, ChaCha20-Poly1305, and XChaCha20-Poly1305 AEAD.
+
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Digest;
+import Library.Crypto.Errors;
+import Library.Crypto.Poly1305;
+
+const u32 CHACHA_C0 = 0x61707865;
+const u32 CHACHA_C1 = 0x3320646e;
+const u32 CHACHA_C2 = 0x79622d32;
+const u32 CHACHA_C3 = 0x6b206574;
+
+/// RFC 8439 ChaCha20 stream cipher and HChaCha20 subkey derivation.
+public class ChaCha20 {
+	private static void quarterRound(MemoryRange<u32> st, i64 a, i64 b, i64 c, i64 d) {
+		st[a] = st[a] + st[b];
+		st[d] = Endian.rotl32(st[d] ^ st[a], 16);
+		st[c] = st[c] + st[d];
+		st[b] = Endian.rotl32(st[b] ^ st[c], 12);
+		st[a] = st[a] + st[b];
+		st[d] = Endian.rotl32(st[d] ^ st[a], 8);
+		st[c] = st[c] + st[d];
+		st[b] = Endian.rotl32(st[b] ^ st[c], 7);
+	}
+
+	private static void coreRounds(MemoryRange<u32> st) {
+		for (i64 r = 0; r < 10; r += 1) {
+			ChaCha20.quarterRound(st, 0, 4, 8, 12);
+			ChaCha20.quarterRound(st, 1, 5, 9, 13);
+			ChaCha20.quarterRound(st, 2, 6, 10, 14);
+			ChaCha20.quarterRound(st, 3, 7, 11, 15);
+			ChaCha20.quarterRound(st, 0, 5, 10, 15);
+			ChaCha20.quarterRound(st, 1, 6, 11, 12);
+			ChaCha20.quarterRound(st, 2, 7, 8, 13);
+			ChaCha20.quarterRound(st, 3, 4, 9, 14);
+		}
+	}
+
+	/// Computes one 64-byte ChaCha20 keystream block into `out` (at least 64 bytes).
+	public static void blockInto(MemoryRange<u8> key, u32 counter, MemoryRange<u8> nonce, MemoryRange<u8> out) {
+		if (key.length != 32) {
+			throw InvalidKeyError("ChaCha20 key must be 32 bytes");
+		}
+		if (nonce.length != 12) {
+			throw InvalidKeyError("ChaCha20 nonce must be 12 bytes");
+		}
+		if (out.length < 64) {
+			throw InvalidArgumentError("ChaCha20 block output must be at least 64 bytes");
+		}
+		MemoryRange<u32> init = MemoryRange.allocate<u32>(16);
+		MemoryRange<u32> work = MemoryRange.allocate<u32>(16);
+		init[0] = CHACHA_C0;
+		init[1] = CHACHA_C1;
+		init[2] = CHACHA_C2;
+		init[3] = CHACHA_C3;
+		for (i64 i = 0; i < 8; i += 1) {
+			init[4 + i] = Endian.readLE32(key, i * 4);
+		}
+		init[12] = counter;
+		init[13] = Endian.readLE32(nonce, 0);
+		init[14] = Endian.readLE32(nonce, 4);
+		init[15] = Endian.readLE32(nonce, 8);
+		for (i64 i = 0; i < 16; i += 1) {
+			work[i] = init[i];
+		}
+		ChaCha20.coreRounds(work);
+		for (i64 i = 0; i < 16; i += 1) {
+			Endian.writeLE32(out, i * 4, work[i] + init[i]);
+		}
+		ConstantTime.wipeU32(init);
+		ConstantTime.wipeU32(work);
+	}
+
+	/// Computes one 64-byte ChaCha20 keystream block.
+	public static MemoryRange<u8> block(MemoryRange<u8> key, u32 counter, MemoryRange<u8> nonce) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(64);
+		ChaCha20.blockInto(key, counter, nonce, out);
+		return out;
+	}
+
+	/// XORs `input` with ChaCha20 keystream starting at `counter` and writes the result into `output`.
+	public static void xorInto(MemoryRange<u8> key, u32 counter, MemoryRange<u8> nonce, MemoryRange<u8> input, MemoryRange<u8> output) {
+		if (key.length != 32) {
+			throw InvalidKeyError("ChaCha20 key must be 32 bytes");
+		}
+		if (nonce.length != 12) {
+			throw InvalidKeyError("ChaCha20 nonce must be 12 bytes");
+		}
+		if (output.length < input.length) {
+			throw InvalidArgumentError("ChaCha20 output buffer smaller than input");
+		}
+		MemoryRange<u8> ks = MemoryRange.allocate<u8>(64);
+		u32 ctr = counter;
+		i64 pos = 0;
+		while (pos < input.length) {
+			ChaCha20.blockInto(key, ctr, nonce, ks);
+			ctr = ctr + 1;
+			i64 rem = input.length - pos;
+			i64 take = rem < 64 ? rem : 64;
+			for (i64 i = 0; i < take; i += 1) {
+				output[pos + i] = input[pos + i] ^ ks[i];
+			}
+			pos += take;
+		}
+		ConstantTime.wipe(ks);
+	}
+
+	/// Encrypts or decrypts `data` with ChaCha20 starting at `counter`.
+	public static MemoryRange<u8> xorKeystream(MemoryRange<u8> key, u32 counter, MemoryRange<u8> nonce, MemoryRange<u8> data) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(data.length);
+		ChaCha20.xorInto(key, counter, nonce, data, out);
+		return out;
+	}
+
+	/// Derives a 32-byte subkey via HChaCha20 from a 32-byte `key` and 16-byte `nonce`.
+	public static MemoryRange<u8> hChaCha20(MemoryRange<u8> key, MemoryRange<u8> nonce16) {
+		if (key.length != 32) {
+			throw InvalidKeyError("HChaCha20 key must be 32 bytes");
+		}
+		if (nonce16.length != 16) {
+			throw InvalidKeyError("HChaCha20 nonce must be 16 bytes");
+		}
+		MemoryRange<u32> st = MemoryRange.allocate<u32>(16);
+		st[0] = CHACHA_C0;
+		st[1] = CHACHA_C1;
+		st[2] = CHACHA_C2;
+		st[3] = CHACHA_C3;
+		for (i64 i = 0; i < 8; i += 1) {
+			st[4 + i] = Endian.readLE32(key, i * 4);
+		}
+		for (i64 i = 0; i < 4; i += 1) {
+			st[12 + i] = Endian.readLE32(nonce16, i * 4);
+		}
+		ChaCha20.coreRounds(st);
+		MemoryRange<u8> subkey = MemoryRange.allocate<u8>(32);
+		for (i64 i = 0; i < 4; i += 1) {
+			Endian.writeLE32(subkey, i * 4, st[i]);
+			Endian.writeLE32(subkey, 16 + i * 4, st[12 + i]);
+		}
+		ConstantTime.wipeU32(st);
+		return subkey;
+	}
+}
+
+/// RFC 8439 ChaCha20-Poly1305 AEAD (32-byte key, 12-byte nonce, 16-byte tag).
+public class ChaCha20Poly1305 {
+	private static void computeTag(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertext, MemoryRange<u8> aad, MemoryRange<u8> tagOut) {
+		MemoryRange<u8> block0 = MemoryRange.allocate<u8>(64);
+		ChaCha20.blockInto(key, 0, nonce, block0);
+		Poly1305 poly = Poly1305(block0.slice(0, 32));
+		ConstantTime.wipe(block0);
+		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(16);
+		if (aad.length > 0) {
+			poly.update(aad);
+			i64 padAad = (16 - (aad.length & 15)) & 15;
+			if (padAad > 0) {
+				poly.update(zeros.slice(0, padAad));
+			}
+		}
+		if (ciphertext.length > 0) {
+			poly.update(ciphertext);
+			i64 padCt = (16 - (ciphertext.length & 15)) & 15;
+			if (padCt > 0) {
+				poly.update(zeros.slice(0, padCt));
+			}
+		}
+		MemoryRange<u8> lens = MemoryRange.allocate<u8>(16);
+		Endian.writeLE64(lens, 0, u64(aad.length));
+		Endian.writeLE64(lens, 8, u64(ciphertext.length));
+		poly.update(lens);
+		poly.finishInto(tagOut);
+	}
+
+	/// Encrypts `plaintext` with `aad` into `out` (must be `plaintext.length + 16` bytes: ciphertext || tag).
+	public static void sealInto(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad, MemoryRange<u8> out) {
+		if (key.length != 32) {
+			throw InvalidKeyError("ChaCha20Poly1305 key must be 32 bytes");
+		}
+		if (nonce.length != 12) {
+			throw InvalidKeyError("ChaCha20Poly1305 nonce must be 12 bytes");
+		}
+		if (out.length < plaintext.length + 16) {
+			throw InvalidArgumentError("ChaCha20Poly1305 output buffer too small");
+		}
+		MemoryRange<u8> ctSlice = out.slice(0, plaintext.length);
+		MemoryRange<u8> tagSlice = out.slice(plaintext.length, 16);
+		ChaCha20.xorInto(key, 1, nonce, plaintext, ctSlice);
+		ChaCha20Poly1305.computeTag(key, nonce, ctSlice, aad, tagSlice);
+	}
+
+	/// Encrypts `plaintext` with `aad`, returning `ciphertext || tag`.
+	public static MemoryRange<u8> seal(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + 16);
+		ChaCha20Poly1305.sealInto(key, nonce, plaintext, aad, out);
+		return out;
+	}
+
+	/// Verifies the tag in constant time BEFORE decrypting into `out`; throws `AuthenticationError` on failure.
+	public static void openInto(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad, MemoryRange<u8> out) {
+		if (key.length != 32) {
+			throw InvalidKeyError("ChaCha20Poly1305 key must be 32 bytes");
+		}
+		if (nonce.length != 12) {
+			throw InvalidKeyError("ChaCha20Poly1305 nonce must be 12 bytes");
+		}
+		if (ciphertextAndTag.length < 16) {
+			throw AuthenticationError("ciphertext shorter than 16-byte Poly1305 tag");
+		}
+		i64 ctLen = ciphertextAndTag.length - 16;
+		if (out.length < ctLen) {
+			throw InvalidArgumentError("ChaCha20Poly1305 plaintext buffer too small");
+		}
+		MemoryRange<u8> ctSlice = ciphertextAndTag.slice(0, ctLen);
+		MemoryRange<u8> givenTag = ciphertextAndTag.slice(ctLen, 16);
+		MemoryRange<u8> expectedTag = MemoryRange.allocate<u8>(16);
+		ChaCha20Poly1305.computeTag(key, nonce, ctSlice, aad, expectedTag);
+		bool ok = ConstantTime.equals(expectedTag, givenTag);
+		ConstantTime.wipe(expectedTag);
+		if (!ok) {
+			ConstantTime.wipe(out.slice(0, ctLen));
+			throw AuthenticationError("ChaCha20Poly1305 tag verification failed");
+		}
+		ChaCha20.xorInto(key, 1, nonce, ctSlice, out);
+	}
+
+	/// Verifies and decrypts `ciphertextAndTag` with `aad`, throwing `AuthenticationError` with zero leak on failure.
+	public static MemoryRange<u8> open(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad) {
+		if (ciphertextAndTag.length < 16) {
+			throw AuthenticationError("ciphertext shorter than 16-byte Poly1305 tag");
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(ciphertextAndTag.length - 16);
+		ChaCha20Poly1305.openInto(key, nonce, ciphertextAndTag, aad, out);
+		return out;
+	}
+}
+
+/// XChaCha20-Poly1305 extended-nonce AEAD (32-byte key, 24-byte nonce, 16-byte tag).
+public class XChaCha20Poly1305 {
+	private static (MemoryRange<u8>, MemoryRange<u8>) deriveSubkeyNonce(MemoryRange<u8> key, MemoryRange<u8> nonce24) {
+		if (key.length != 32) {
+			throw InvalidKeyError("XChaCha20Poly1305 key must be 32 bytes");
+		}
+		if (nonce24.length != 24) {
+			throw InvalidKeyError("XChaCha20Poly1305 nonce must be 24 bytes");
+		}
+		MemoryRange<u8> subkey = ChaCha20.hChaCha20(key, nonce24.slice(0, 16));
+		MemoryRange<u8> subNonce = MemoryRange.allocate<u8>(12);
+		for (i64 i = 0; i < 8; i += 1) {
+			subNonce[4 + i] = nonce24[16 + i];
+		}
+		return (subkey, subNonce);
+	}
+
+	/// Encrypts `plaintext` with `aad` using a 24-byte nonce, writing `ciphertext || tag` into `out`.
+	public static void sealInto(MemoryRange<u8> key, MemoryRange<u8> nonce24, MemoryRange<u8> plaintext, MemoryRange<u8> aad, MemoryRange<u8> out) {
+		var (subkey, subNonce) = XChaCha20Poly1305.deriveSubkeyNonce(key, nonce24);
+		try {
+			ChaCha20Poly1305.sealInto(subkey, subNonce, plaintext, aad, out);
+		} finally {
+			ConstantTime.wipe(subkey);
+			ConstantTime.wipe(subNonce);
+		}
+	}
+
+	/// Encrypts `plaintext` with `aad` using a 24-byte nonce, returning `ciphertext || tag`.
+	public static MemoryRange<u8> seal(MemoryRange<u8> key, MemoryRange<u8> nonce24, MemoryRange<u8> plaintext, MemoryRange<u8> aad) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + 16);
+		XChaCha20Poly1305.sealInto(key, nonce24, plaintext, aad, out);
+		return out;
+	}
+
+	/// Verifies and decrypts `ciphertextAndTag` into `out` using a 24-byte nonce.
+	public static void openInto(MemoryRange<u8> key, MemoryRange<u8> nonce24, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad, MemoryRange<u8> out) {
+		var (subkey, subNonce) = XChaCha20Poly1305.deriveSubkeyNonce(key, nonce24);
+		try {
+			ChaCha20Poly1305.openInto(subkey, subNonce, ciphertextAndTag, aad, out);
+		} finally {
+			ConstantTime.wipe(subkey);
+			ConstantTime.wipe(subNonce);
+		}
+	}
+
+	/// Verifies and decrypts `ciphertextAndTag` using a 24-byte nonce, throwing `AuthenticationError` on tamper.
+	public static MemoryRange<u8> open(MemoryRange<u8> key, MemoryRange<u8> nonce24, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad) {
+		if (ciphertextAndTag.length < 16) {
+			throw AuthenticationError("ciphertext shorter than 16-byte tag");
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(ciphertextAndTag.length - 16);
+		XChaCha20Poly1305.openInto(key, nonce24, ciphertextAndTag, aad, out);
+		return out;
+	}
+}

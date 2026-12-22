@@ -1,0 +1,24 @@
+//! Renderer for `Library.Scripting.TokenTable`.
+
+@render("file", body = "//! Generated token kinds, keyword table, and Pratt precedence table for `Library.Scripting`.\n\n/// Lexical token kinds for the scripting language.\npublic enum ScriptTokenKind : i32 {{\n{@variants}\n}}\n\n/// Looks up whether `word` is a reserved keyword.\n@noThrow public ScriptTokenKind? lookupKeyword(string word) {{\n{@kw_ifs}\n\treturn null;\n}}\n\n/// Pratt infix/postfix binding precedence for `kind` (`0` means non-infix).\n@realtime public i64 infixPrecedence(ScriptTokenKind kind) {{\n\tswitch (kind) {{\n{@prec_cases}\n\t}}\n}}\n\n/// Whether `kind` binds right-associatively in the Pratt parser.\n@realtime public bool isRightAssoc(ScriptTokenKind kind) {{\n\tswitch (kind) {{\n{@rassoc_cases}\n\t}}\n}}\n\n/// Human-readable display label for `kind`.\n@noThrow public string tokenLabel(ScriptTokenKind kind) {{\n\tswitch (kind) {{\n{@label_cases}\n\t}}\n}}\n")
+render file;
+
+@render("variants", each = "token", sort = "code", sep = ",\n",
+	body = "\t{name} = {code}")
+render variants;
+
+@render("kw_ifs", each = "token", filter = "keyword!=", sep = "\n",
+	body = "\tif (word == \"{keyword:escape}\") {{ return ScriptTokenKind.{name}; }}")
+render kw_ifs;
+
+@render("prec_cases", each = "token", sort = "code", sep = "\n",
+	body = "\t\tcase ScriptTokenKind.{name}: return {prec};")
+render prec_cases;
+
+@render("rassoc_cases", each = "token", sort = "code", sep = "\n",
+	body = "\t\tcase ScriptTokenKind.{name}: return {right_assoc};")
+render rassoc_cases;
+
+@render("label_cases", each = "token", sort = "code", sep = "\n",
+	body = "\t\tcase ScriptTokenKind.{name}: return \"{label:escape}\";")
+render label_cases;

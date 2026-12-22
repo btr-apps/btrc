@@ -1,0 +1,33 @@
+//! SystemRandom: OS-backed cryptographically secure pseudorandom number generator.
+
+import Library.Crypto.Digest;
+import Library.Crypto.Errors;
+import Library.Crypto.RandomBackend;
+
+/// Cryptographically secure OS random source (`arc4random_buf` on Apple, `getrandom` on Linux/Android).
+public class SystemRandom {
+	/// Fills `out` with cryptographically secure random bytes from the operating system.
+	public static void fill(MemoryRange<u8> out) {
+		if (out.length == 0) {
+			return;
+		}
+		fillPlatformRandom(out);
+	}
+
+	/// Allocates and returns `count` cryptographically secure random bytes.
+	public static MemoryRange<u8> bytes(i64 count) {
+		if (count < 0) {
+			throw InvalidArgumentError("random byte count must be non-negative");
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
+		SystemRandom.fill(out);
+		return out;
+	}
+
+	/// Returns a cryptographically secure random 64-bit unsigned integer.
+	public static u64 nextU64() {
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(8);
+		SystemRandom.fill(buf);
+		return Endian.readLE64(buf, 0);
+	}
+}

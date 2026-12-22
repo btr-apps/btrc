@@ -1,0 +1,374 @@
+//! AESGCM: FIPS 197 AES-128/AES-256 + NIST SP 800-38D GCM with ZERO lookup tables.
+//!
+//! Security: SubBytes is computed via branchless GF(2^8) inversion (`x^254`) and affine transform;
+//! GHASH is computed via branchless bit-by-bit GF(2^128) multiplication with constant-time masking.
+//! No S-box, T-table, or GHASH lookup array exists anywhere in memory.
+
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Digest;
+import Library.Crypto.Errors;
+
+/// Pre-expanded AES-128 or AES-256 key with precomputed GHASH subkey `H = AES_K(0^128)`.
+public class AESGCMKey {
+	MemoryRange<u32> roundKeys;
+	Atomic<u64> wipeFence;
+	i64 rounds;
+	u64 hHi;
+	u64 hLo;
+
+	/// Expands a 16-byte (AES-128) or 32-byte (AES-256) key and precomputes the GHASH subkey `H`.
+	public AESGCMKey(MemoryRange<u8> key) {
+		if (key.length != 16 && key.length != 32) {
+			throw InvalidKeyError("AES-GCM key must be 16 (AES-128) or 32 (AES-256) bytes");
+		}
+		i64 nk = key.length >> 2;
+		i64 nr = nk + 6;
+		i64 totalWords = 4 * (nr + 1);
+		MemoryRange<u32> w = MemoryRange.allocate<u32>(totalWords);
+		for (i64 i = 0; i < nk; i += 1) {
+			w[i] = Endian.readBE32(key, i * 4);
+		}
+		u8 rcon = 0x01;
+		for (i64 i = nk; i < totalWords; i += 1) {
+			u32 temp = w[i - 1];
+			if (i % nk == 0) {
+				u32 rot = (temp << 8) | (temp >> 24);
+				temp = AESGCM.subWord(rot) ^ (u32(rcon) << 24);
+				rcon = AESGCM.gf256Xtime(rcon);
+			} else {
+				if (nk == 8 && (i % nk) == 4) {
+					temp = AESGCM.subWord(temp);
+				}
+			}
+			w[i] = w[i - nk] ^ temp;
+		}
+		MemoryRange<u8> zeroBlock = MemoryRange.allocate<u8>(16);
+		MemoryRange<u8> hBlock = MemoryRange.allocate<u8>(16);
+		AESGCM.encryptBlockRaw(w, nr, zeroBlock, hBlock);
+		self.roundKeys = w;
+		self.wipeFence = Atomic<u64>(0);
+		self.rounds = nr;
+		self.hHi = Endian.readBE64(hBlock, 0);
+		self.hLo = Endian.readBE64(hBlock, 8);
+		ConstantTime.wipeWithFence(hBlock, self.wipeFence);
+	}
+
+	~AESGCMKey() {
+		ConstantTime.wipeU32WithFence(self.roundKeys, self.wipeFence);
+		self.hHi = 0;
+		self.hLo = 0;
+	}
+
+	/// Encrypts a single 16-byte block `src` into `dst` using this pre-expanded key.
+	public void encryptBlock(MemoryRange<u8> src, MemoryRange<u8> dst) {
+		if (src.length < 16 || dst.length < 16) {
+			throw InvalidArgumentError("AES block buffers must be at least 16 bytes");
+		}
+		AESGCM.encryptBlockRaw(self.roundKeys, self.rounds, src, dst);
+	}
+
+	/// Encrypts `plaintext` with `nonce` and `aad`, returning `ciphertext || 16-byte tag`.
+	public MemoryRange<u8> seal(MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad) {
+		return AESGCM.sealWithKey(self, nonce, plaintext, aad);
+	}
+
+	/// Verifies and decrypts `ciphertextAndTag` with `nonce` and `aad`, throwing `AuthenticationError` on tamper.
+	public MemoryRange<u8> open(MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad) {
+		return AESGCM.openWithKey(self, nonce, ciphertextAndTag, aad);
+	}
+}
+
+/// Branchless table-free FIPS 197 AES + NIST SP 800-38D GCM AEAD.
+public class AESGCM {
+	/// Branchless GF(2^8) multiplication by `x` modulo `x^8 + x^4 + x^3 + x + 1` (`0x11B`).
+	@inline @realtime public static u8 gf256Xtime(u8 a) {
+		u8 hi = 0 - ((a >> 7) & 1);
+		return u8((a << 1) ^ (hi & 0x1B));
+	}
+
+	/// Branchless constant-time GF(2^8) multiplication (`a * b mod 0x11B`) with zero lookup tables.
+	@realtime public static u8 gf256Mul(u8 a, u8 b) {
+		u8 p = 0;
+		u8 aa = a;
+		u8 bb = b;
+		for (i64 i = 0; i < 8; i += 1) {
+			u8 mask = 0 - (bb & 1);
+			p = p ^ (aa & mask);
+			aa = AESGCM.gf256Xtime(aa);
+			bb = bb >> 1;
+		}
+		return p;
+	}
+
+	/// Branchless GF(2^8) multiplicative inverse via `x^254` squaring/multiply chain (`0 -> 0`).
+	@realtime public static u8 gf256Inv(u8 x) {
+		u8 x2 = AESGCM.gf256Mul(x, x);
+		u8 x3 = AESGCM.gf256Mul(x2, x);
+		u8 x6 = AESGCM.gf256Mul(x3, x3);
+		u8 x12 = AESGCM.gf256Mul(x6, x6);
+		u8 x15 = AESGCM.gf256Mul(x12, x3);
+		u8 x30 = AESGCM.gf256Mul(x15, x15);
+		u8 x60 = AESGCM.gf256Mul(x30, x30);
+		u8 x120 = AESGCM.gf256Mul(x60, x60);
+		u8 x126 = AESGCM.gf256Mul(x120, x6);
+		u8 x127 = AESGCM.gf256Mul(x126, x);
+		return AESGCM.gf256Mul(x127, x127);
+	}
+
+	/// Branchless FIPS 197 AES SubBytes S-box: GF(2^8) inversion followed by the affine transform.
+	@realtime public static u8 sbox(u8 x) {
+		u8 s = AESGCM.gf256Inv(x);
+		u8 r1 = u8((s << 1) | (s >> 7));
+		u8 r2 = u8((s << 2) | (s >> 6));
+		u8 r3 = u8((s << 3) | (s >> 5));
+		u8 r4 = u8((s << 4) | (s >> 4));
+		return s ^ r1 ^ r2 ^ r3 ^ r4 ^ 0x63;
+	}
+
+	/// Applies branchless `sbox` to each of the 4 bytes of `word`.
+	@realtime public static u32 subWord(u32 word) {
+		u8 b0 = AESGCM.sbox(u8((word >> 24) & 0xFF));
+		u8 b1 = AESGCM.sbox(u8((word >> 16) & 0xFF));
+		u8 b2 = AESGCM.sbox(u8((word >> 8) & 0xFF));
+		u8 b3 = AESGCM.sbox(u8(word & 0xFF));
+		return (u32(b0) << 24) | (u32(b1) << 16) | (u32(b2) << 8) | u32(b3);
+	}
+
+	private static void addRoundKey(MemoryRange<u8> st, MemoryRange<u32> w, i64 round) {
+		i64 base = round * 4;
+		for (i64 c = 0; c < 4; c += 1) {
+			u32 rk = w[base + c];
+			st[c * 4] = st[c * 4] ^ u8((rk >> 24) & 0xFF);
+			st[c * 4 + 1] = st[c * 4 + 1] ^ u8((rk >> 16) & 0xFF);
+			st[c * 4 + 2] = st[c * 4 + 2] ^ u8((rk >> 8) & 0xFF);
+			st[c * 4 + 3] = st[c * 4 + 3] ^ u8(rk & 0xFF);
+		}
+	}
+
+	private static void shiftRows(MemoryRange<u8> st) {
+		u8 t1 = st[1];
+		st[1] = st[5];
+		st[5] = st[9];
+		st[9] = st[13];
+		st[13] = t1;
+
+		u8 t2a = st[2];
+		u8 t2b = st[6];
+		st[2] = st[10];
+		st[6] = st[14];
+		st[10] = t2a;
+		st[14] = t2b;
+
+		u8 t3 = st[15];
+		st[15] = st[11];
+		st[11] = st[7];
+		st[7] = st[3];
+		st[3] = t3;
+	}
+
+	private static void mixColumns(MemoryRange<u8> st) {
+		for (i64 c = 0; c < 4; c += 1) {
+			i64 o = c * 4;
+			u8 s0 = st[o];
+			u8 s1 = st[o + 1];
+			u8 s2 = st[o + 2];
+			u8 s3 = st[o + 3];
+			u8 t = s0 ^ s1 ^ s2 ^ s3;
+			st[o] = s0 ^ t ^ AESGCM.gf256Xtime(s0 ^ s1);
+			st[o + 1] = s1 ^ t ^ AESGCM.gf256Xtime(s1 ^ s2);
+			st[o + 2] = s2 ^ t ^ AESGCM.gf256Xtime(s2 ^ s3);
+			st[o + 3] = s3 ^ t ^ AESGCM.gf256Xtime(s3 ^ s0);
+		}
+	}
+
+	static void encryptBlockRaw(MemoryRange<u32> w, i64 rounds, MemoryRange<u8> src, MemoryRange<u8> dst) {
+		for (i64 i = 0; i < 16; i += 1) {
+			dst[i] = src[i];
+		}
+		AESGCM.addRoundKey(dst, w, 0);
+		for (i64 r = 1; r < rounds; r += 1) {
+			for (i64 i = 0; i < 16; i += 1) {
+				dst[i] = AESGCM.sbox(dst[i]);
+			}
+			AESGCM.shiftRows(dst);
+			AESGCM.mixColumns(dst);
+			AESGCM.addRoundKey(dst, w, r);
+		}
+		for (i64 i = 0; i < 16; i += 1) {
+			dst[i] = AESGCM.sbox(dst[i]);
+		}
+		AESGCM.shiftRows(dst);
+		AESGCM.addRoundKey(dst, w, rounds);
+	}
+
+	/// Branchless bit-by-bit GF(2^128) multiplication (NIST SP 800-38D §6.3) with ZERO lookup tables.
+	@realtime public static (u64, u64) gf128Mul(u64 xHi, u64 xLo, u64 yHi, u64 yLo) {
+		u64 zHi = 0;
+		u64 zLo = 0;
+		u64 vHi = yHi;
+		u64 vLo = yLo;
+		for (i64 i = 0; i < 64; i += 1) {
+			u64 bit = (xHi >> u64(63 - i)) & 1;
+			u64 mask = 0 - bit;
+			zHi = zHi ^ (vHi & mask);
+			zLo = zLo ^ (vLo & mask);
+			u64 rMask = 0 - (vLo & 1);
+			vLo = (vLo >> 1) | ((vHi & 1) << 63);
+			vHi = (vHi >> 1) ^ (0xE100000000000000 & rMask);
+		}
+		for (i64 i = 0; i < 64; i += 1) {
+			u64 bit = (xLo >> u64(63 - i)) & 1;
+			u64 mask = 0 - bit;
+			zHi = zHi ^ (vHi & mask);
+			zLo = zLo ^ (vLo & mask);
+			u64 rMask = 0 - (vLo & 1);
+			vLo = (vLo >> 1) | ((vHi & 1) << 63);
+			vHi = (vHi >> 1) ^ (0xE100000000000000 & rMask);
+		}
+		return (zHi, zLo);
+	}
+
+	private static (u64, u64) ghashUpdate(u64 yHi, u64 yLo, u64 hHi, u64 hLo, MemoryRange<u8> data) {
+		u64 curHi = yHi;
+		u64 curLo = yLo;
+		i64 pos = 0;
+		while (data.length - pos >= 16) {
+			curHi = curHi ^ Endian.readBE64(data, pos);
+			curLo = curLo ^ Endian.readBE64(data, pos + 8);
+			var (nh, nl) = AESGCM.gf128Mul(curHi, curLo, hHi, hLo);
+			curHi = nh;
+			curLo = nl;
+			pos += 16;
+		}
+		if (pos < data.length) {
+			MemoryRange<u8> tail = MemoryRange.allocate<u8>(16);
+			for (i64 i = 0; i < data.length - pos; i += 1) {
+				tail[i] = data[pos + i];
+			}
+			curHi = curHi ^ Endian.readBE64(tail, 0);
+			curLo = curLo ^ Endian.readBE64(tail, 8);
+			var (nh, nl) = AESGCM.gf128Mul(curHi, curLo, hHi, hLo);
+			curHi = nh;
+			curLo = nl;
+			ConstantTime.wipe(tail);
+		}
+		return (curHi, curLo);
+	}
+
+	private static MemoryRange<u8> buildJ0(AESGCMKey key, MemoryRange<u8> nonce) {
+		if (nonce.length == 0) {
+			throw InvalidKeyError("AES-GCM nonce must not be empty");
+		}
+		MemoryRange<u8> j0 = MemoryRange.allocate<u8>(16);
+		if (nonce.length == 12) {
+			for (i64 i = 0; i < 12; i += 1) {
+				j0[i] = nonce[i];
+			}
+			j0[15] = 1;
+			return j0;
+		}
+		var (ghHi, ghLo) = AESGCM.ghashUpdate(0, 0, key.hHi, key.hLo, nonce);
+		u64 nBits = u64(nonce.length) << 3;
+		var (fHi, fLo) = AESGCM.gf128Mul(ghHi, ghLo ^ nBits, key.hHi, key.hLo);
+		Endian.writeBE64(j0, 0, fHi);
+		Endian.writeBE64(j0, 8, fLo);
+		return j0;
+	}
+
+	private static void inc32(MemoryRange<u8> counter) {
+		u32 v = Endian.readBE32(counter, 12) + 1;
+		Endian.writeBE32(counter, 12, v);
+	}
+
+	private static void gctr(AESGCMKey key, MemoryRange<u8> icb, MemoryRange<u8> input, MemoryRange<u8> output) {
+		MemoryRange<u8> cb = MemoryRange.allocate<u8>(16);
+		MemoryRange<u8> ks = MemoryRange.allocate<u8>(16);
+		cb.copyFrom(icb);
+		i64 pos = 0;
+		while (pos < input.length) {
+			key.encryptBlock(cb, ks);
+			AESGCM.inc32(cb);
+			i64 rem = input.length - pos;
+			i64 take = rem < 16 ? rem : 16;
+			for (i64 i = 0; i < take; i += 1) {
+				output[pos + i] = input[pos + i] ^ ks[i];
+			}
+			pos += take;
+		}
+		ConstantTime.wipe(cb);
+		ConstantTime.wipe(ks);
+	}
+
+	private static void computeTag(AESGCMKey key, MemoryRange<u8> j0, MemoryRange<u8> aad, MemoryRange<u8> ct, MemoryRange<u8> tagOut) {
+		var (yHi, yLo) = AESGCM.ghashUpdate(0, 0, key.hHi, key.hLo, aad);
+		var (y2Hi, y2Lo) = AESGCM.ghashUpdate(yHi, yLo, key.hHi, key.hLo, ct);
+		u64 aadBits = u64(aad.length) << 3;
+		u64 ctBits = u64(ct.length) << 3;
+		var (sHi, sLo) = AESGCM.gf128Mul(y2Hi ^ aadBits, y2Lo ^ ctBits, key.hHi, key.hLo);
+		MemoryRange<u8> sBlock = MemoryRange.allocate<u8>(16);
+		MemoryRange<u8> eJ0 = MemoryRange.allocate<u8>(16);
+		Endian.writeBE64(sBlock, 0, sHi);
+		Endian.writeBE64(sBlock, 8, sLo);
+		key.encryptBlock(j0, eJ0);
+		for (i64 i = 0; i < 16; i += 1) {
+			tagOut[i] = sBlock[i] ^ eJ0[i];
+		}
+		ConstantTime.wipe(sBlock);
+		ConstantTime.wipe(eJ0);
+	}
+
+	/// Encrypts `plaintext` with `aad` using pre-expanded `key`, returning `ciphertext || 16-byte tag`.
+	public static MemoryRange<u8> sealWithKey(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad) {
+		MemoryRange<u8> j0 = AESGCM.buildJ0(key, nonce);
+		MemoryRange<u8> icb = MemoryRange.allocate<u8>(16);
+		icb.copyFrom(j0);
+		AESGCM.inc32(icb);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + 16);
+		MemoryRange<u8> ctSlice = out.slice(0, plaintext.length);
+		MemoryRange<u8> tagSlice = out.slice(plaintext.length, 16);
+		AESGCM.gctr(key, icb, plaintext, ctSlice);
+		AESGCM.computeTag(key, j0, aad, ctSlice, tagSlice);
+		ConstantTime.wipe(j0);
+		ConstantTime.wipe(icb);
+		return out;
+	}
+
+	/// Verifies the tag in constant time BEFORE decrypting; throws `AuthenticationError` on failure.
+	public static MemoryRange<u8> openWithKey(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad) {
+		if (ciphertextAndTag.length < 16) {
+			throw AuthenticationError("AES-GCM ciphertext shorter than 16-byte tag");
+		}
+		MemoryRange<u8> j0 = AESGCM.buildJ0(key, nonce);
+		i64 ctLen = ciphertextAndTag.length - 16;
+		MemoryRange<u8> ctSlice = ciphertextAndTag.slice(0, ctLen);
+		MemoryRange<u8> givenTag = ciphertextAndTag.slice(ctLen, 16);
+		MemoryRange<u8> expectedTag = MemoryRange.allocate<u8>(16);
+		AESGCM.computeTag(key, j0, aad, ctSlice, expectedTag);
+		bool ok = ConstantTime.equals(expectedTag, givenTag);
+		ConstantTime.wipe(expectedTag);
+		if (!ok) {
+			ConstantTime.wipe(j0);
+			throw AuthenticationError("AES-GCM tag verification failed");
+		}
+		MemoryRange<u8> icb = MemoryRange.allocate<u8>(16);
+		icb.copyFrom(j0);
+		AESGCM.inc32(icb);
+		MemoryRange<u8> pt = MemoryRange.allocate<u8>(ctLen);
+		AESGCM.gctr(key, icb, ctSlice, pt);
+		ConstantTime.wipe(j0);
+		ConstantTime.wipe(icb);
+		return pt;
+	}
+
+	/// One-shot AES-128-GCM / AES-256-GCM authenticated encryption returning `ciphertext || 16-byte tag`.
+	public static MemoryRange<u8> seal(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad) {
+		AESGCMKey expanded = AESGCMKey(key);
+		return AESGCM.sealWithKey(expanded, nonce, plaintext, aad);
+	}
+
+	/// One-shot AES-128-GCM / AES-256-GCM authenticated decryption; throws `AuthenticationError` on tamper.
+	public static MemoryRange<u8> open(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad) {
+		AESGCMKey expanded = AESGCMKey(key);
+		return AESGCM.openWithKey(expanded, nonce, ciphertextAndTag, aad);
+	}
+}

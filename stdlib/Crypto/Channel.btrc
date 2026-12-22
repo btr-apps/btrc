@@ -1,0 +1,160 @@
+//! Channel: `@closes` authenticated, rekeying bidirectional `SecureChannel` over `SecretStream`.
+
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Errors;
+import Library.Crypto.HKDF;
+import Library.Crypto.SecretStream;
+
+/// Result of receiving and authenticating a frame from a `SecureChannel`.
+public enum ChannelReceive { Message(MemoryRange<u8> payload), Rekeyed, Closed }
+
+/// Linear `@closes` authenticated encrypted channel built over directional `SecretStream` instances.
+public class SecureChannel {
+	MemoryRange<u8> sendKey;
+	MemoryRange<u8> recvKey;
+	MemoryRange<u8> localHeader;
+	Atomic<u64> wipeFence;
+	SecretStreamPush? sender = null;
+	SecretStreamPull? receiver = null;
+	bool closed = false;
+
+	SecureChannel(MemoryRange<u8> sendKey, MemoryRange<u8> recvKey, SecretStreamPush sender, MemoryRange<u8> header) {
+		self.sendKey = sendKey;
+		self.recvKey = recvKey;
+		self.sender = sender;
+		self.localHeader = header;
+		self.wipeFence = Atomic<u64>(0);
+	}
+
+	~SecureChannel() {
+		self.wipeInternal();
+	}
+
+	@noThrow private void wipeInternal() {
+		ConstantTime.wipeWithFence(self.sendKey, self.wipeFence);
+		ConstantTime.wipeWithFence(self.recvKey, self.wipeFence);
+		ConstantTime.wipeWithFence(self.localHeader, self.wipeFence);
+		self.sender = null;
+		self.receiver = null;
+		self.closed = true;
+	}
+
+	private static (MemoryRange<u8>, MemoryRange<u8>) deriveDirectionalKeys(MemoryRange<u8> sharedSecret, bool isInitiator) {
+		if (sharedSecret.length != 32) {
+			throw InvalidKeyError("SecureChannel shared secret must be 32 bytes");
+		}
+		MemoryRange<u8> salt = "btrc-secure-channel-v1".toBytes();
+		MemoryRange<u8> c2s = HKDF.deriveKey(HashAlgorithm.SHA256, sharedSecret, salt, "c2s".toBytes(), 32);
+		MemoryRange<u8> s2c = HKDF.deriveKey(HashAlgorithm.SHA256, sharedSecret, salt, "s2c".toBytes(), 32);
+		if (isInitiator) {
+			return (c2s, s2c);
+		}
+		return (s2c, c2s);
+	}
+
+	/// Creates the initiator side of a `SecureChannel` from a 32-byte `sharedSecret`.
+	public static SecureChannel createInitiator(MemoryRange<u8> sharedSecret) {
+		var (sKey, rKey) = SecureChannel.deriveDirectionalKeys(sharedSecret, true);
+		var (pushStream, header) = SecretStreamPush.init(sKey);
+		return SecureChannel(sKey, rKey, pushStream, header);
+	}
+
+	/// Creates the responder side of a `SecureChannel` from a 32-byte `sharedSecret`.
+	public static SecureChannel createResponder(MemoryRange<u8> sharedSecret) {
+		var (sKey, rKey) = SecureChannel.deriveDirectionalKeys(sharedSecret, false);
+		var (pushStream, header) = SecretStreamPush.init(sKey);
+		return SecureChannel(sKey, rKey, pushStream, header);
+	}
+
+	/// Returns the 24-byte outbound stream header to send to the peer during handshake.
+	public MemoryRange<u8> outboundHeader() {
+		if (self.closed) {
+			throw StateError("SecureChannel is closed");
+		}
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(self.localHeader.length);
+		copy.copyFrom(self.localHeader);
+		return copy;
+	}
+
+	/// Accepts the peer's 24-byte handshake header to activate inbound decryption.
+	public void acceptPeerHeader(MemoryRange<u8> peerHeader) {
+		if (self.closed) {
+			throw StateError("SecureChannel is closed");
+		}
+		self.receiver = SecretStreamPull.init(self.recvKey, peerHeader);
+	}
+
+	/// Encrypts `payload` into an authenticated channel frame.
+	public MemoryRange<u8> send(MemoryRange<u8> payload) {
+		if (self.closed) {
+			throw StateError("SecureChannel is closed");
+		}
+		SecretStreamPush? s = self.sender;
+		if (s == null) {
+			throw StateError("SecureChannel sender not initialized");
+		}
+		MemoryRange<u8> emptyAad = MemoryRange.allocate<u8>(0);
+		return s.push(payload, emptyAad, SecretStreamTag.Message);
+	}
+
+	/// Emits an authenticated rekey frame and ratchets the outbound stream key forward.
+	public MemoryRange<u8> sendRekey() {
+		if (self.closed) {
+			throw StateError("SecureChannel is closed");
+		}
+		SecretStreamPush? s = self.sender;
+		if (s == null) {
+			throw StateError("SecureChannel sender not initialized");
+		}
+		MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
+		return s.push(empty, empty, SecretStreamTag.Rekey);
+	}
+
+	/// Emits an authenticated final close frame over the channel.
+	public MemoryRange<u8> sendClose() {
+		if (self.closed) {
+			throw StateError("SecureChannel is closed");
+		}
+		SecretStreamPush? s = self.sender;
+		if (s == null) {
+			throw StateError("SecureChannel sender not initialized");
+		}
+		MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
+		return s.push(empty, empty, SecretStreamTag.Final);
+	}
+
+	/// Authenticates and decrypts an inbound channel frame, returning `ChannelReceive`.
+	public ChannelReceive receive(MemoryRange<u8> frame) {
+		if (self.closed) {
+			throw StateError("SecureChannel is closed");
+		}
+		SecretStreamPull? r = self.receiver;
+		if (r == null) {
+			throw StateError("SecureChannel peer header has not been accepted");
+		}
+		MemoryRange<u8> emptyAad = MemoryRange.allocate<u8>(0);
+		var (pt, tag) = r.pull(frame, emptyAad);
+		switch (tag) {
+			case SecretStreamTag.Message:
+				return ChannelReceive.Message(pt);
+			case SecretStreamTag.Push:
+				return ChannelReceive.Message(pt);
+			case SecretStreamTag.Rekey:
+				return ChannelReceive.Rekeyed;
+			case SecretStreamTag.Final:
+				return ChannelReceive.Closed;
+		}
+	}
+
+	/// Whether this channel has been closed.
+	@noThrow public bool isClosed() {
+		return self.closed;
+	}
+
+	/// Closes the channel and wipes all directional key material.
+	@closes @noThrow public void close() {
+		if (!self.closed) {
+			self.wipeInternal();
+		}
+	}
+}

@@ -1,0 +1,49 @@
+//! ScriptError: error hierarchy for `Library.Scripting`, with uncatchable sandbox and budget errors.
+
+/// Base error for scripting compilation, execution, and sandbox enforcement.
+public class ScriptError extends Error {
+	public i64 line;
+	public i64 column;
+
+	/// Creates a `ScriptError` optionally tagged with 1-based `line` and `column`.
+	public ScriptError(string text = "script error", i64 line = 0, i64 column = 0) {
+		super(text);
+		self.line = line;
+		self.column = column;
+	}
+
+	public override string message() {
+		if (self.line > 0) {
+			return f"line {self.line}:{self.column}: {self.text}";
+		}
+		return self.text;
+	}
+}
+
+/// Thrown when lexing or compiling script source code fails.
+public class ScriptCompileError extends ScriptError {
+	public ScriptCompileError(string text = "script compile error", i64 line = 0, i64 column = 0) {
+		super(text, line, column);
+	}
+}
+
+/// Thrown for ordinary script runtime errors; catchable by script `try { ... } catch (e) { ... }`.
+public class ScriptRuntimeError extends ScriptError {
+	public ScriptRuntimeError(string text = "script runtime error", i64 line = 0, i64 column = 0) {
+		super(text, line, column);
+	}
+}
+
+/// Thrown when a script violates sandbox permissions. NEVER catchable by script `try/catch`.
+public class ScriptSandboxError extends ScriptError {
+	public ScriptSandboxError(string text = "script sandbox violation", i64 line = 0, i64 column = 0) {
+		super(text, line, column);
+	}
+}
+
+/// Thrown when a script exceeds instruction, call-depth, or memory budgets. NEVER catchable by script `try/catch`.
+public class ScriptBudgetError extends ScriptSandboxError {
+	public ScriptBudgetError(string text = "script budget exceeded", i64 line = 0, i64 column = 0) {
+		super(text, line, column);
+	}
+}

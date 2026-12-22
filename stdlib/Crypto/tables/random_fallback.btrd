@@ -1,0 +1,4 @@
+//! Fallback CSPRNG backend template for targets without a bound OS random source.
+
+@render("file", body = "//! Generated fallback CSPRNG backend.\n\nimport Library.Crypto.Errors;\n\n/// Fails explicitly when no OS CSPRNG backend is bound for the active target.\npublic void fillPlatformRandom(MemoryRange<u8> out) {{\n\tif (out.length > 0) {{\n\t\tthrow RandomSourceError(\"no OS CSPRNG backend bound for this target\");\n\t}}\n}}\n")
+render file;

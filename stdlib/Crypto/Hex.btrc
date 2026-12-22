@@ -1,0 +1,76 @@
+//! Hex: RFC 4648 base16 encoding and decoding with branchless constant-time nibble conversion.
+
+import Library.Crypto.ConstantTime;
+
+/// Branchless RFC 4648 hexadecimal encoder and decoder safe for cryptographic keys.
+public class Hex {
+	/// Converts a 4-bit nibble (`0..15`) to lowercase ASCII hex without tables or branches.
+	@inline @realtime public static u8 encodeNibbleLower(u8 nibble) {
+		u8 n = nibble & 0x0F;
+		u8 gt9 = u8((u32(9) - u32(n)) >> 31);
+		return u8(48 + n + gt9 * 39);
+	}
+
+	/// Converts a 4-bit nibble (`0..15`) to uppercase ASCII hex without tables or branches.
+	@inline @realtime public static u8 encodeNibbleUpper(u8 nibble) {
+		u8 n = nibble & 0x0F;
+		u8 gt9 = u8((u32(9) - u32(n)) >> 31);
+		return u8(48 + n + gt9 * 7);
+	}
+
+	/// Decodes one ASCII hex byte branchlessly, returning `(nibble, validFlag)` where `validFlag` is `1` or `0`.
+	@inline @realtime public static (u8, u8) decodeNibble(u8 ch) {
+		u8 isDigit = ConstantTime.inRangeU8(ch, 48, 57);
+		u8 isLower = ConstantTime.inRangeU8(ch, 97, 102);
+		u8 isUpper = ConstantTime.inRangeU8(ch, 65, 70);
+		u8 mDigit = 0 - isDigit;
+		u8 mLower = 0 - isLower;
+		u8 mUpper = 0 - isUpper;
+		u8 val = (mDigit & u8(ch - 48)) | (mLower & u8(ch - 87)) | (mUpper & u8(ch - 55));
+		u8 valid = isDigit | isLower | isUpper;
+		return (val, valid);
+	}
+
+	/// Encodes `data` into a lowercase hexadecimal string.
+	public static string encode(MemoryRange<u8> data) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(data.length * 2);
+		for (i64 i = 0; i < data.length; i += 1) {
+			u8 b = data[i];
+			out[i * 2] = Hex.encodeNibbleLower(b >> 4);
+			out[i * 2 + 1] = Hex.encodeNibbleLower(b & 0x0F);
+		}
+		return string.fromBytes(out, out.length);
+	}
+
+	/// Encodes `data` into an uppercase hexadecimal string.
+	public static string encodeUpper(MemoryRange<u8> data) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(data.length * 2);
+		for (i64 i = 0; i < data.length; i += 1) {
+			u8 b = data[i];
+			out[i * 2] = Hex.encodeNibbleUpper(b >> 4);
+			out[i * 2 + 1] = Hex.encodeNibbleUpper(b & 0x0F);
+		}
+		return string.fromBytes(out, out.length);
+	}
+
+	/// Decodes a hexadecimal string into raw bytes, throwing `FormatError` on invalid input.
+	public static MemoryRange<u8> decode(string hex) {
+		if ((hex.length & 1) != 0) {
+			throw FormatError("hex string must have even length");
+		}
+		i64 outLen = hex.length >> 1;
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(outLen);
+		u8 allValid = 1;
+		for (i64 i = 0; i < outLen; i += 1) {
+			var (hi, okHi) = Hex.decodeNibble(hex.byteAt(i * 2));
+			var (lo, okLo) = Hex.decodeNibble(hex.byteAt(i * 2 + 1));
+			out[i] = u8((hi << 4) | lo);
+			allValid = allValid & okHi & okLo;
+		}
+		if (allValid == 0) {
+			ConstantTime.wipe(out);
+			throw FormatError("invalid hexadecimal character");
+		}
+		return out;
+	}
+}

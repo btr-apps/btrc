@@ -1,0 +1,346 @@
+//! ScriptLexer: source-location-tracking tokenizer driven by generated `TokenTable`.
+
+import Library.Scripting.ScriptError;
+import Library.Scripting.TokenTable;
+
+/// One lexical token with source coordinates.
+public class ScriptToken {
+	public ScriptTokenKind kind;
+	public string text;
+	public i64 line;
+	public i64 column;
+
+	public ScriptToken(ScriptTokenKind kind, string text, i64 line, i64 column) {
+		self.kind = kind;
+		self.text = text;
+		self.line = line;
+		self.column = column;
+	}
+}
+
+/// Tokenizer for `Library.Scripting` supporting comments, escapes, hex/decimal/float numbers, and keywords.
+public class ScriptLexer {
+	string source;
+	i64 pos = 0;
+	i64 line = 1;
+	i64 col = 1;
+
+	/// Creates a lexer over `source`.
+	public ScriptLexer(string source) {
+		self.source = source;
+	}
+
+	/// Tokenizes `source` into a vector ending with `ScriptTokenKind.Eof`.
+	public static Vector<ScriptToken> tokenize(string source) {
+		ScriptLexer lexer = ScriptLexer(source);
+		return lexer.scanAll();
+	}
+
+	private bool atEnd() {
+		return self.pos >= self.source.length;
+	}
+
+	private u8 peek(i64 offset = 0) {
+		i64 idx = self.pos + offset;
+		if (idx < 0 || idx >= self.source.length) {
+			return 0;
+		}
+		return self.source.byteAt(idx);
+	}
+
+	private u8 advance() {
+		u8 ch = self.source.byteAt(self.pos);
+		self.pos += 1;
+		if (ch == 10) {
+			self.line += 1;
+			self.col = 1;
+		} else {
+			self.col += 1;
+		}
+		return ch;
+	}
+
+	private static bool isDigit(u8 ch) {
+		return ch >= 48 && ch <= 57;
+	}
+
+	private static bool isHexDigit(u8 ch) {
+		return (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102);
+	}
+
+	private static bool isIdentStart(u8 ch) {
+		return (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95;
+	}
+
+	private static bool isIdentPart(u8 ch) {
+		return ScriptLexer.isIdentStart(ch) || ScriptLexer.isDigit(ch);
+	}
+
+	private void skipTrivia() {
+		while (!self.atEnd()) {
+			u8 ch = self.peek();
+			if (ch == 32 || ch == 9 || ch == 10 || ch == 13) {
+				self.advance();
+				continue;
+			}
+			if (ch == 47 && self.peek(1) == 47) {
+				while (!self.atEnd() && self.peek() != 10) {
+					self.advance();
+				}
+				continue;
+			}
+			if (ch == 47 && self.peek(1) == 42) {
+				i64 startLine = self.line;
+				i64 startCol = self.col;
+				self.advance();
+				self.advance();
+				bool closed = false;
+				while (!self.atEnd()) {
+					if (self.peek() == 42 && self.peek(1) == 47) {
+						self.advance();
+						self.advance();
+						closed = true;
+						break;
+					}
+					self.advance();
+				}
+				if (!closed) {
+					throw ScriptCompileError("unterminated block comment", startLine, startCol);
+				}
+				continue;
+			}
+			break;
+		}
+	}
+
+	private ScriptToken scanString(u8 quote) {
+		i64 startLine = self.line;
+		i64 startCol = self.col;
+		self.advance();
+		StringBuilder sb = StringBuilder();
+		while (!self.atEnd()) {
+			u8 ch = self.advance();
+			if (ch == quote) {
+				return ScriptToken(ScriptTokenKind.StringLit, sb.toString(), startLine, startCol);
+			}
+			if (ch == 92) {
+				if (self.atEnd()) {
+					throw ScriptCompileError("unterminated string escape", startLine, startCol);
+				}
+				u8 esc = self.advance();
+				switch (esc) {
+					case 110:
+						sb.appendByte(10);
+					case 114:
+						sb.appendByte(13);
+					case 116:
+						sb.appendByte(9);
+					case 92:
+						sb.appendByte(92);
+					case 34:
+						sb.appendByte(34);
+					case 39:
+						sb.appendByte(39);
+					case 48:
+						sb.appendByte(0);
+					default:
+						throw ScriptCompileError("unknown string escape sequence", self.line, self.col);
+				}
+			} else {
+				sb.appendByte(ch);
+			}
+		}
+		throw ScriptCompileError("unterminated string literal", startLine, startCol);
+	}
+
+	private ScriptToken scanNumber() {
+		i64 startPos = self.pos;
+		i64 startLine = self.line;
+		i64 startCol = self.col;
+		if (self.peek() == 48 && (self.peek(1) == 120 || self.peek(1) == 88)) {
+			self.advance();
+			self.advance();
+			if (!ScriptLexer.isHexDigit(self.peek())) {
+				throw ScriptCompileError("expected hexadecimal digits after 0x", startLine, startCol);
+			}
+			while (!self.atEnd() && ScriptLexer.isHexDigit(self.peek())) {
+				self.advance();
+			}
+			return ScriptToken(ScriptTokenKind.IntLit, self.source.slice(startPos, self.pos), startLine, startCol);
+		}
+		bool isFloat = false;
+		while (!self.atEnd() && ScriptLexer.isDigit(self.peek())) {
+			self.advance();
+		}
+		if (self.peek() == 46 && ScriptLexer.isDigit(self.peek(1))) {
+			isFloat = true;
+			self.advance();
+			while (!self.atEnd() && ScriptLexer.isDigit(self.peek())) {
+				self.advance();
+			}
+		}
+		if (self.peek() == 101 || self.peek() == 69) {
+			isFloat = true;
+			self.advance();
+			if (self.peek() == 43 || self.peek() == 45) {
+				self.advance();
+			}
+			if (!ScriptLexer.isDigit(self.peek())) {
+				throw ScriptCompileError("expected exponent digits", startLine, startCol);
+			}
+			while (!self.atEnd() && ScriptLexer.isDigit(self.peek())) {
+				self.advance();
+			}
+		}
+		ScriptTokenKind kind = isFloat ? ScriptTokenKind.FloatLit : ScriptTokenKind.IntLit;
+		return ScriptToken(kind, self.source.slice(startPos, self.pos), startLine, startCol);
+	}
+
+	private ScriptToken scanIdent() {
+		i64 startPos = self.pos;
+		i64 startLine = self.line;
+		i64 startCol = self.col;
+		while (!self.atEnd() && ScriptLexer.isIdentPart(self.peek())) {
+			self.advance();
+		}
+		string word = self.source.slice(startPos, self.pos);
+		ScriptTokenKind? kw = lookupKeyword(word);
+		if (kw != null) {
+			return ScriptToken(kw, word, startLine, startCol);
+		}
+		return ScriptToken(ScriptTokenKind.Ident, word, startLine, startCol);
+	}
+
+	/// Scans all tokens from `source`, terminating with `ScriptTokenKind.Eof`.
+	public Vector<ScriptToken> scanAll() {
+		Vector<ScriptToken> tokens = Vector<ScriptToken>();
+		while (true) {
+			self.skipTrivia();
+			if (self.atEnd()) {
+				tokens.push(ScriptToken(ScriptTokenKind.Eof, "", self.line, self.col));
+				return tokens;
+			}
+			u8 ch = self.peek();
+			if (ch == 34 || ch == 39) {
+				tokens.push(self.scanString(ch));
+				continue;
+			}
+			if (ScriptLexer.isDigit(ch)) {
+				tokens.push(self.scanNumber());
+				continue;
+			}
+			if (ScriptLexer.isIdentStart(ch)) {
+				tokens.push(self.scanIdent());
+				continue;
+			}
+			i64 sl = self.line;
+			i64 sc = self.col;
+			self.advance();
+			u8 nxt = self.peek();
+			switch (ch) {
+				case 40:
+					tokens.push(ScriptToken(ScriptTokenKind.LParen, "(", sl, sc));
+				case 41:
+					tokens.push(ScriptToken(ScriptTokenKind.RParen, ")", sl, sc));
+				case 123:
+					tokens.push(ScriptToken(ScriptTokenKind.LBrace, "{", sl, sc));
+				case 125:
+					tokens.push(ScriptToken(ScriptTokenKind.RBrace, "}", sl, sc));
+				case 91:
+					tokens.push(ScriptToken(ScriptTokenKind.LBracket, "[", sl, sc));
+				case 93:
+					tokens.push(ScriptToken(ScriptTokenKind.RBracket, "]", sl, sc));
+				case 44:
+					tokens.push(ScriptToken(ScriptTokenKind.Comma, ",", sl, sc));
+				case 46:
+					tokens.push(ScriptToken(ScriptTokenKind.Dot, ".", sl, sc));
+				case 58:
+					tokens.push(ScriptToken(ScriptTokenKind.Colon, ":", sl, sc));
+				case 59:
+					tokens.push(ScriptToken(ScriptTokenKind.Semicolon, ";", sl, sc));
+				case 63:
+					tokens.push(ScriptToken(ScriptTokenKind.Question, "?", sl, sc));
+				case 37:
+					tokens.push(ScriptToken(ScriptTokenKind.Percent, "%", sl, sc));
+				case 43:
+					if (nxt == 61) {
+						self.advance();
+						tokens.push(ScriptToken(ScriptTokenKind.PlusAssign, "+=", sl, sc));
+					} else {
+						tokens.push(ScriptToken(ScriptTokenKind.Plus, "+", sl, sc));
+					}
+				case 45:
+					if (nxt == 61) {
+						self.advance();
+						tokens.push(ScriptToken(ScriptTokenKind.MinusAssign, "-=", sl, sc));
+					} else {
+						tokens.push(ScriptToken(ScriptTokenKind.Minus, "-", sl, sc));
+					}
+				case 42:
+					if (nxt == 61) {
+						self.advance();
+						tokens.push(ScriptToken(ScriptTokenKind.StarAssign, "*=", sl, sc));
+					} else {
+						tokens.push(ScriptToken(ScriptTokenKind.Star, "*", sl, sc));
+					}
+				case 47:
+					if (nxt == 61) {
+						self.advance();
+						tokens.push(ScriptToken(ScriptTokenKind.SlashAssign, "/=", sl, sc));
+					} else {
+						tokens.push(ScriptToken(ScriptTokenKind.Slash, "/", sl, sc));
+					}
+				case 61:
+					if (nxt == 61) {
+						self.advance();
+						tokens.push(ScriptToken(ScriptTokenKind.EqEq, "==", sl, sc));
+					} else {
+						if (nxt == 62) {
+							self.advance();
+							tokens.push(ScriptToken(ScriptTokenKind.Arrow, "=>", sl, sc));
+						} else {
+							tokens.push(ScriptToken(ScriptTokenKind.Assign, "=", sl, sc));
+						}
+					}
+				case 33:
+					if (nxt == 61) {
+						self.advance();
+						tokens.push(ScriptToken(ScriptTokenKind.BangEq, "!=", sl, sc));
+					} else {
+						tokens.push(ScriptToken(ScriptTokenKind.Bang, "!", sl, sc));
+					}
+				case 60:
+					if (nxt == 61) {
+						self.advance();
+						tokens.push(ScriptToken(ScriptTokenKind.LtEq, "<=", sl, sc));
+					} else {
+						tokens.push(ScriptToken(ScriptTokenKind.Lt, "<", sl, sc));
+					}
+				case 62:
+					if (nxt == 61) {
+						self.advance();
+						tokens.push(ScriptToken(ScriptTokenKind.GtEq, ">=", sl, sc));
+					} else {
+						tokens.push(ScriptToken(ScriptTokenKind.Gt, ">", sl, sc));
+					}
+				case 38:
+					if (nxt == 38) {
+						self.advance();
+						tokens.push(ScriptToken(ScriptTokenKind.And, "&&", sl, sc));
+					} else {
+						throw ScriptCompileError("expected '&&'", sl, sc);
+					}
+				case 124:
+					if (nxt == 124) {
+						self.advance();
+						tokens.push(ScriptToken(ScriptTokenKind.Or, "||", sl, sc));
+					} else {
+						throw ScriptCompileError("expected '||'", sl, sc);
+					}
+				default:
+					throw ScriptCompileError(f"unexpected character '{string.fromByte(ch)}'", sl, sc);
+			}
+		}
+		return tokens;
+	}
+}

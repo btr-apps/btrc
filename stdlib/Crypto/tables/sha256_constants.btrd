@@ -1,0 +1,81 @@
+//! FIPS 180-4 SHA-256 initial hash values (IV) and 64 round constants (K).
+
+@schema(fields = "idx, val", required = "idx, val", types = "idx:num, val:num")
+schema iv;
+
+@schema(fields = "idx, val", required = "idx, val", types = "idx:num, val:num")
+schema k;
+
+@row("iv", idx = 0, val = 0x6a09e667) row iv0;
+@row("iv", idx = 1, val = 0xbb67ae85) row iv1;
+@row("iv", idx = 2, val = 0x3c6ef372) row iv2;
+@row("iv", idx = 3, val = 0xa54ff53a) row iv3;
+@row("iv", idx = 4, val = 0x510e527f) row iv4;
+@row("iv", idx = 5, val = 0x9b05688c) row iv5;
+@row("iv", idx = 6, val = 0x1f83d9ab) row iv6;
+@row("iv", idx = 7, val = 0x5be0cd19) row iv7;
+
+@row("k", idx = 0, val = 0x428a2f98) row k0;
+@row("k", idx = 1, val = 0x71374491) row k1;
+@row("k", idx = 2, val = 0xb5c0fbcf) row k2;
+@row("k", idx = 3, val = 0xe9b5dba5) row k3;
+@row("k", idx = 4, val = 0x3956c25b) row k4;
+@row("k", idx = 5, val = 0x59f111f1) row k5;
+@row("k", idx = 6, val = 0x923f82a4) row k6;
+@row("k", idx = 7, val = 0xab1c5ed5) row k7;
+@row("k", idx = 8, val = 0xd807aa98) row k8;
+@row("k", idx = 9, val = 0x12835b01) row k9;
+@row("k", idx = 10, val = 0x243185be) row k10;
+@row("k", idx = 11, val = 0x550c7dc3) row k11;
+@row("k", idx = 12, val = 0x72be5d74) row k12;
+@row("k", idx = 13, val = 0x80deb1fe) row k13;
+@row("k", idx = 14, val = 0x9bdc06a7) row k14;
+@row("k", idx = 15, val = 0xc19bf174) row k15;
+@row("k", idx = 16, val = 0xe49b69c1) row k16;
+@row("k", idx = 17, val = 0xefbe4786) row k17;
+@row("k", idx = 18, val = 0x0fc19dc6) row k18;
+@row("k", idx = 19, val = 0x240ca1cc) row k19;
+@row("k", idx = 20, val = 0x2de92c6f) row k20;
+@row("k", idx = 21, val = 0x4a7484aa) row k21;
+@row("k", idx = 22, val = 0x5cb0a9dc) row k22;
+@row("k", idx = 23, val = 0x76f988da) row k23;
+@row("k", idx = 24, val = 0x983e5152) row k24;
+@row("k", idx = 25, val = 0xa831c66d) row k25;
+@row("k", idx = 26, val = 0xb00327c8) row k26;
+@row("k", idx = 27, val = 0xbf597fc7) row k27;
+@row("k", idx = 28, val = 0xc6e00bf3) row k28;
+@row("k", idx = 29, val = 0xd5a79147) row k29;
+@row("k", idx = 30, val = 0x06ca6351) row k30;
+@row("k", idx = 31, val = 0x14292967) row k31;
+@row("k", idx = 32, val = 0x27b70a85) row k32;
+@row("k", idx = 33, val = 0x2e1b2138) row k33;
+@row("k", idx = 34, val = 0x4d2c6dfc) row k34;
+@row("k", idx = 35, val = 0x53380d13) row k35;
+@row("k", idx = 36, val = 0x650a7354) row k36;
+@row("k", idx = 37, val = 0x766a0abb) row k37;
+@row("k", idx = 38, val = 0x81c2c92e) row k38;
+@row("k", idx = 39, val = 0x92722c85) row k39;
+@row("k", idx = 40, val = 0xa2bfe8a1) row k40;
+@row("k", idx = 41, val = 0xa81a664b) row k41;
+@row("k", idx = 42, val = 0xc24b8b70) row k42;
+@row("k", idx = 43, val = 0xc76c51a3) row k43;
+@row("k", idx = 44, val = 0xd192e819) row k44;
+@row("k", idx = 45, val = 0xd6990624) row k45;
+@row("k", idx = 46, val = 0xf40e3585) row k46;
+@row("k", idx = 47, val = 0x106aa070) row k47;
+@row("k", idx = 48, val = 0x19a4c116) row k48;
+@row("k", idx = 49, val = 0x1e376c08) row k49;
+@row("k", idx = 50, val = 0x2748774c) row k50;
+@row("k", idx = 51, val = 0x34b0bcb5) row k51;
+@row("k", idx = 52, val = 0x391c0cb3) row k52;
+@row("k", idx = 53, val = 0x4ed8aa4a) row k53;
+@row("k", idx = 54, val = 0x5b9cca4f) row k54;
+@row("k", idx = 55, val = 0x682e6ff3) row k55;
+@row("k", idx = 56, val = 0x748f82ee) row k56;
+@row("k", idx = 57, val = 0x78a5636f) row k57;
+@row("k", idx = 58, val = 0x84c87814) row k58;
+@row("k", idx = 59, val = 0x8cc70208) row k59;
+@row("k", idx = 60, val = 0x90befffa) row k60;
+@row("k", idx = 61, val = 0xa4506ceb) row k61;
+@row("k", idx = 62, val = 0xbef9a3f7) row k62;
+@row("k", idx = 63, val = 0xc67178f2) row k63;

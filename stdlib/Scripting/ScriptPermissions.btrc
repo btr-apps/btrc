@@ -1,0 +1,63 @@
+//! ScriptPermissions: sandbox capability allowlist and execution resource budgets.
+
+/// Sandbox policy governing instruction budgets, call depth, allocations, mutations, and builtins.
+public class ScriptPermissions {
+	public i64 maxInstructions = 100000;
+	public i64 maxCallDepth = 64;
+	public i64 maxMemoryItems = 10000;
+	public bool allowMutation = true;
+	public bool allowAllBuiltins = true;
+	public Set<string> allowedBuiltins;
+	public Set<string> deniedBuiltins;
+
+	/// Creates a permissions policy with safe defaults (100k instructions, depth 64, 10k items).
+	public ScriptPermissions() {
+		self.allowedBuiltins = Set<string>();
+		self.deniedBuiltins = Set<string>();
+	}
+
+	/// Standard sandbox profile allowing pure builtins and mutations within default quotas.
+	public static ScriptPermissions standard() {
+		return ScriptPermissions();
+	}
+
+	/// Strict sandbox profile with explicit resource quotas and an empty builtin allowlist (opt-in only).
+	public static ScriptPermissions strict(i64 maxInstructions, i64 maxCallDepth, i64 maxMemoryItems) {
+		ScriptPermissions p = ScriptPermissions();
+		p.maxInstructions = maxInstructions;
+		p.maxCallDepth = maxCallDepth;
+		p.maxMemoryItems = maxMemoryItems;
+		p.allowAllBuiltins = false;
+		return p;
+	}
+
+	/// Read-only sandbox profile disallowing list/map mutations (`SetIndex`, `push`, `pop`).
+	public static ScriptPermissions readOnly() {
+		ScriptPermissions p = ScriptPermissions();
+		p.allowMutation = false;
+		return p;
+	}
+
+	/// Explicitly allows calling built-in function `name`.
+	public void allowBuiltin(string name) {
+		self.deniedBuiltins.remove(name);
+		self.allowedBuiltins.add(name);
+	}
+
+	/// Explicitly denies calling built-in function `name`.
+	public void denyBuiltin(string name) {
+		self.allowedBuiltins.remove(name);
+		self.deniedBuiltins.add(name);
+	}
+
+	/// Whether built-in function `name` is permitted under this policy.
+	public bool isBuiltinAllowed(string name) {
+		if (self.deniedBuiltins.has(name)) {
+			return false;
+		}
+		if (self.allowAllBuiltins) {
+			return true;
+		}
+		return self.allowedBuiltins.has(name);
+	}
+}

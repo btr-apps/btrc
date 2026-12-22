@@ -1,0 +1,60 @@
+//! PBKDF2: RFC 2898 / RFC 6070 password-based key derivation function using HMAC.
+
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Digest;
+import Library.Crypto.Errors;
+import Library.Crypto.HMAC;
+
+/// RFC 2898 PBKDF2-HMAC parameterized by `HashAlgorithm`.
+public class PBKDF2 {
+	/// Derives `dkLen` bytes from `password` and `salt` using `iterations` rounds of HMAC.
+	public static MemoryRange<u8> deriveKey(HashAlgorithm algo, MemoryRange<u8> password, MemoryRange<u8> salt, i64 iterations, i64 dkLen) {
+		if (iterations < 1) {
+			throw InvalidArgumentError("PBKDF2 iterations must be at least 1");
+		}
+		if (dkLen < 0) {
+			throw InvalidArgumentError("PBKDF2 output length must be non-negative");
+		}
+		MemoryRange<u8> dk = MemoryRange.allocate<u8>(dkLen);
+		if (dkLen == 0) {
+			return dk;
+		}
+		i64 hLen = hashDigestSize(algo);
+		i64 blockCount = (dkLen + hLen - 1) / hLen;
+		HMAC mac = HMAC(algo, password);
+		MemoryRange<u8> intBlock = MemoryRange.allocate<u8>(4);
+		MemoryRange<u8> acc = MemoryRange.allocate<u8>(hLen);
+		i64 written = 0;
+		for (i64 b = 1; b <= blockCount; b += 1) {
+			Endian.writeBE32(intBlock, 0, u32(b));
+			mac.reset();
+			mac.update(salt);
+			mac.update(intBlock);
+			MemoryRange<u8> u = mac.finish();
+			for (i64 i = 0; i < hLen; i += 1) {
+				acc[i] = u[i];
+			}
+			for (i64 iter = 2; iter <= iterations; iter += 1) {
+				mac.reset();
+				mac.update(u);
+				MemoryRange<u8> next = mac.finish();
+				ConstantTime.wipe(u);
+				u = next;
+				for (i64 i = 0; i < hLen; i += 1) {
+					acc[i] = acc[i] ^ u[i];
+				}
+			}
+			ConstantTime.wipe(u);
+			i64 take = dkLen - written;
+			if (take > hLen) {
+				take = hLen;
+			}
+			for (i64 i = 0; i < take; i += 1) {
+				dk[written + i] = acc[i];
+			}
+			written += take;
+		}
+		ConstantTime.wipe(acc);
+		return dk;
+	}
+}

@@ -1,0 +1,5 @@
+//! Library.Scripting: pure-btrc sandboxed bytecode scripting compiler and virtual machine.
+
+package Library.Scripting;
+
+dependency Library.Core;

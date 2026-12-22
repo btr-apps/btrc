@@ -1,0 +1,16 @@
+//! Renderer for `Library.Crypto.SHA512Table`.
+
+@render("file", body = "//! Generated FIPS 180-4 SHA-512 and SHA-384 constants.\n\n/// Returns the SHA-512 initial hash word `index` (`0..7`).\n@realtime public u64 sha512Iv(i64 index) {{\n\tswitch (index) {{\n{@iv512_cases}\n\t\tdefault: return 0;\n\t}}\n}}\n\n/// Returns the SHA-384 initial hash word `index` (`0..7`).\n@realtime public u64 sha384Iv(i64 index) {{\n\tswitch (index) {{\n{@iv384_cases}\n\t\tdefault: return 0;\n\t}}\n}}\n\n/// Returns the SHA-512/SHA-384 round constant `K[index]` (`0..79`).\n@realtime public u64 sha512K(i64 index) {{\n\tswitch (index) {{\n{@k_cases}\n\t\tdefault: return 0;\n\t}}\n}}\n")
+render file;
+
+@render("iv512_cases", each = "iv512", sort = "idx", sep = "\n",
+	body = "\t\tcase {idx}: return {val};")
+render iv512_cases;
+
+@render("iv384_cases", each = "iv384", sort = "idx", sep = "\n",
+	body = "\t\tcase {idx}: return {val};")
+render iv384_cases;
+
+@render("k_cases", each = "k", sort = "idx", sep = "\n",
+	body = "\t\tcase {idx}: return {val};")
+render k_cases;
