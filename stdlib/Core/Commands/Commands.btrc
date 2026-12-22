@@ -151,10 +151,10 @@ public class CommandHistory {
 	@inline @realtime @range(min = 0) public i64 redoCount { get => self.redoStack.length; }
 
 	/// Whether `undo()` can be performed.
-	@inline @realtime public bool canUndo { get => self.undoStack.length > 0; }
+	@inline @realtime public bool canUndo { get => !self.inTransaction && self.undoStack.length > 0; }
 
 	/// Whether `redo()` can be performed.
-	@inline @realtime public bool canRedo { get => self.redoStack.length > 0; }
+	@inline @realtime public bool canRedo { get => !self.inTransaction && self.redoStack.length > 0; }
 
 	/// Allocates the next monotonic record identifier.
 	public i64 allocateId() {

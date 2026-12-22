@@ -1,0 +1,321 @@
+"""Ported non-C-compat corpus test suite covering all 14 language and stdlib categories
+(`algorithms`, `basics`, `classes`, `collections`, `concurrency`, `control_flow`, `enums`,
+`functions`, `generics`, `memory`, `stdlib`, `strings`, `threads`, `tuples`).
+
+From the repository root:
+    nix develop -c python3 -B -m unittest tests/test_corpus_ported.py
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+from btrc.build import build  # noqa: E402
+
+
+def _run(code: str, deps: tuple[str, ...] = ("Library.Core",)) -> list[str]:
+    with tempfile.TemporaryDirectory() as raw:
+        td = Path(raw)
+        pkg = td / "CorpusPort"
+        pkg.mkdir()
+        dep_lines = "".join(f"dependency {d};\n" for d in deps)
+        (pkg / "package.btrd").write_text(f"package CorpusPort;\n{dep_lines}")
+        (pkg / "Main.btrc").write_text(code)
+        res = build(pkg, td / "store", jobs=2)
+        if res.diagnostics:
+            raise AssertionError("\n".join(res.diagnostics))
+        out = subprocess.run([res.executable], check=True, capture_output=True, text=True).stdout
+        return out.splitlines()
+
+
+class TestCorpusPorted(unittest.TestCase):
+    def test_algorithms_quicksort_tree_and_hash_table(self):
+        lines = _run("""class TreeNode {
+	public i64 value;
+	public TreeNode? left;
+	public TreeNode? right;
+	public TreeNode(i64 value, TreeNode? left = null, TreeNode? right = null) {
+		self.value = value;
+		self.left = left;
+		self.right = right;
+	}
+	public i64 sum() {
+		i64 total = self.value;
+		TreeNode? l = self.left;
+		if (l != null) { total += l.sum(); }
+		TreeNode? r = self.right;
+		if (r != null) { total += r.sum(); }
+		return total;
+	}
+}
+
+void quicksort(Vector<i64> xs, i64 lo, i64 hi) {
+	if (lo >= hi) { return; }
+	i64 pivot = xs[hi];
+	i64 i = lo;
+	for (i64 j = lo; j < hi; j += 1) {
+		if (xs[j] <= pivot) {
+			i64 tmp = xs[i];
+			xs[i] = xs[j];
+			xs[j] = tmp;
+			i += 1;
+		}
+	}
+	i64 tmp2 = xs[i];
+	xs[i] = xs[hi];
+	xs[hi] = tmp2;
+	quicksort(xs, lo, i - 1);
+	quicksort(xs, i + 1, hi);
+}
+
+void main() {
+	Vector<i64> xs = [9, 3, 7, 1, 8, 2, 5, 4, 6];
+	quicksort(xs, 0, xs.length - 1);
+	Console.print(f"{xs[0]},{xs[4]},{xs[8]}");
+	TreeNode root = TreeNode(10, TreeNode(4, TreeNode(1), TreeNode(3)), TreeNode(6));
+	Console.print(root.sum());
+	Map<string, i64> freqs = Map<string, i64>();
+	Vector<string> words = ["a", "b", "a", "c", "a", "b"];
+	for w in words {
+		freqs[w] = freqs.getOr(w, 0) + 1;
+	}
+	Console.print(f"{freqs.getOr("a", 0)}:{freqs.getOr("b", 0)}:{freqs.getOr("c", 0)}");
+}
+""")
+        self.assertEqual(lines, ["1,5,9", "24", "3:2:1"])
+
+    def test_basics_control_flow_enums_and_tuples(self):
+        lines = _run("""enum Token {
+	Num(i64 v),
+	Pair(i64 a, i64 b),
+	Empty
+}
+
+enum Flags : u8 {
+	None = 0,
+	Read = 1,
+	Write = 2,
+	Exec = 4
+}
+
+(i64, string) stats(Vector<i64> xs) {
+	i64 sum = 0;
+	for x in xs {
+		if (x < 0) { continue; }
+		if (x > 100) { break; }
+		sum += x;
+	}
+	return (sum, sum > 10 ? "big" : "small");
+}
+
+i64 evalToken(Token t) {
+	switch (t) {
+		case Token.Num(v): return v;
+		case Token.Pair(a, b): return a * 10 + b;
+		case Token.Empty: return 0;
+	}
+}
+
+u8 flagBit(Flags f) {
+	switch (f) {
+		case Flags.None: return 0;
+		case Flags.Read: return 1;
+		case Flags.Write: return 2;
+		case Flags.Exec: return 4;
+	}
+}
+
+void main() {
+	var (total, label) = stats([3, -5, 4, 8, 200, 99]);
+	Console.print(f"{total}:{label}");
+	Console.print(evalToken(Token.Num(7)) + evalToken(Token.Pair(3, 5)) + evalToken(Token.Empty));
+	u8 mask = flagBit(Flags.Read) | flagBit(Flags.Exec);
+	Flags? optFlag = Flags.Write;
+	Console.print(optFlag != null && optFlag == Flags.Write ? mask : 0);
+	// Break inside switch inside loop breaks only the switch, not the outer loop.
+	i64 hits = 0;
+	for (i64 i = 0; i < 4; i += 1) {
+		switch (i) {
+			case 0: hits += 1; break;
+			case 2: hits += 10; break;
+			default: hits += 100; break;
+		}
+	}
+	Console.print(hits);
+}
+""")
+        self.assertEqual(lines, ["15:big", "42", "5", "211"])
+
+    def test_classes_inheritance_generics_and_functions(self):
+        lines = _run("""interface IScorer {
+	i64 score { get; }
+	i64 bonus(i64 mult = 2);
+}
+
+abstract class BaseEntity implements IScorer {
+	public i64 baseVal;
+	public BaseEntity(i64 baseVal) { self.baseVal = baseVal; }
+	public abstract i64 extra();
+	public i64 score { get => self.baseVal + self.extra(); }
+	public i64 bonus(i64 mult = 2) { return self.score * mult; }
+}
+
+class Hero extends BaseEntity {
+	private i64 boost;
+	public Hero(i64 baseVal, i64 boost = 5) {
+		super(baseVal);
+		self.boost = boost;
+	}
+	public override i64 extra() { return self.boost; }
+}
+
+class Box<T> {
+	public T value;
+	public Box(T value) { self.value = value; }
+	public Box<U> map<U>(Function<U(T)> fn) { return Box<U>(fn(self.value)); }
+}
+
+void main() {
+	IScorer h = Hero(10);
+	Console.print(h.score);
+	Console.print(h.bonus());
+	Console.print(h.bonus(mult = 3));
+	Box<i64> b = Box<i64>(20);
+	Box<string> s = b.map((x) => f"v={x + 1}");
+	Console.print(s.value);
+	// Closure mutable capture + nested lambda.
+	i64 acc = 0;
+	Function<void(i64)> add = (i64 n) => { acc += n; };
+	add(5);
+	add(17);
+	Console.print(acc);
+}
+""")
+        self.assertEqual(lines, ["15", "30", "45", "v=21", "22"])
+
+    def test_memory_arc_cycles_weak_and_exceptions(self):
+        lines = _run("""class Node {
+	public string name;
+	public Node? next = null;
+	@weak public Node? back = null;
+	public Node(string name) { self.name = name; }
+}
+
+class CycleNode {
+	public CycleNode? peer = null;
+	public CycleNode() {}
+}
+
+i64 runGuarded(bool fail) {
+	i64 state = 0;
+	try {
+		state = 1;
+		if (fail) {
+			throw InvalidArgumentError("bad");
+		}
+		state = 2;
+	} catch (InvalidArgumentError e) {
+		state = 10;
+	} finally {
+		state += 100;
+	}
+	return state;
+}
+
+void main() {
+	// Weak back-reference avoids leaks and expires cleanly.
+	{
+		Node a = Node("a");
+		Node b = Node("b");
+		a.next = b;
+		b.back = a;
+		Node? check = b.back;
+		Console.print(check != null ? check.name : "gone");
+	}
+	Console.print(Runtime.collectCycles());
+	// Deliberate strong cycle is reclaimed by cycle collector.
+	{
+		CycleNode c1 = CycleNode();
+		CycleNode c2 = CycleNode();
+		c1.peer = c2;
+		c2.peer = c1;
+	}
+	Console.print(Runtime.collectCycles() >= 2);
+	Console.print(runGuarded(false));
+	Console.print(runGuarded(true));
+}
+""")
+        self.assertEqual(lines, ["a", "0", "true", "102", "110"])
+
+    def test_concurrency_threads_atomic_and_parallel_for(self):
+        lines = _run("""void main() {
+	Atomic<i64> sum = Atomic<i64>(0);
+	Vector<i64> nums = Vector<i64>(64);
+	for (i64 i = 1; i <= 64; i += 1) {
+		nums.push(i);
+	}
+	parallel for n in nums {
+		sum.add(n);
+	}
+	Console.print(sum.get());
+	Task<i64> t1 = spawn(() => 20 + 1);
+	Task<i64> t2 = spawn(() => 20 + 1);
+	Console.print(t1.join() + t2.join());
+}
+""")
+        self.assertEqual(lines, ["2080", "42"])
+
+    def test_stdlib_cross_package_all_five(self):
+        lines = _run("""import Library.Core.Data.JSON;
+import Library.Core.Compression.Zip;
+import Library.Core.Text.Regex;
+import Library.Core.Time.DateTime;
+import Library.System.Path;
+import Library.Net.Url;
+import Library.Net.MimeType;
+import Library.Net.HttpStatus;
+import Library.Crypto.SHA256;
+import Library.Scripting.ScriptEngine;
+
+void main() {
+	// All five Step 16 stdlib packages linked and running together cleanly.
+	JSONValue doc = JSON.parse("{\\"b\\":1,\\"a\\":[2,3]}");
+	Console.print(JSON.stringify(doc, true));
+	Console.print(SHA256.hashHex("abc".toBytes()));
+	ZipWriter zw = ZipWriter();
+	zw.addText("hello.txt", "hello from zip", true);
+	MemoryRange<u8> archive = zw.finish();
+	ZipReader zr = ZipReader.open(archive);
+	Console.print(zr.readText("hello.txt"));
+	Regex re = Regex.compile("^[a-z]+-[0-9]{2,4}$");
+	Console.print(re.isMatch("item-2026") && !re.isMatch("ITEM-1"));
+	DateTime dt = DateTime.fromUnixSeconds(0);
+	Console.print(dt.formatISO8601());
+	Console.print(Path.normalize("/a/b/../c/./app.json"));
+	Url u = Url.parse("https://example.com:8443/api/v1?x=1");
+	Console.print(f"{u.host}:{u.effectivePort()}:{MimeType.fromPath("/c/app.json")}:{HttpStatus.reasonPhrase(200)}");
+	ScriptEngine eng = ScriptEngine();
+	Console.print(eng.eval("let xs = [1, 2, 3, 4]; let s = 0; for (let x in xs) { s = s + x * x; } s;").toString());
+}
+""", deps=("Library.Core", "Library.System", "Library.Net", "Library.Crypto", "Library.Scripting"))
+        self.assertEqual(lines, [
+            '{"a": [2, 3], "b": 1}',
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "hello from zip",
+            "true",
+            "1970-01-01T00:00:00Z",
+            "/a/c/app.json",
+            "example.com:8443:application/json:OK",
+            "30",
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()
