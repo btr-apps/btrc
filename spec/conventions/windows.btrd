@@ -32,7 +32,7 @@ syntax nullable;
 syntax nonnull;
 @syntax("WINAPI", "CALLBACK", "APIENTRY", "NTAPI", "STDAPICALLTYPE", "STDMETHODCALLTYPE",
 	"__stdcall", "__cdecl", "__fastcall", "DECLSPEC_IMPORT", "WINBASEAPI", "WINUSERAPI", "FAR", "NEAR")
-syntax ignored;
+syntax bare_ignored;
 
 // Windows LLP64 scalar overrides (`long` is 32-bit on Windows) and Win32 typedefs.
 @map(foreign = "long", to = "i32")

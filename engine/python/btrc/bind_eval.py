@@ -194,19 +194,19 @@ def has_alias_cycle(base: str, dname: str, unit_types: dict) -> bool:
 
 
 def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_ranges: dict, enum_vals: dict,
-                   consts: dict, resolve_fn, eval_fn, skip_bal, split_fn) -> tuple[list[tuple[str, int]], bool]:
+                   consts: dict, resolve_fn, eval_fn, skip_bal, split_fn) -> tuple[list, bool, list[str]]:
     """Evaluates C/ObjC enum enumerators with fixed-underlying or plain ISO C11 §6.7.2.2 typing."""
     if not toks or toks[0] != "{":
-        return [], False
+        return [], False, []
     end = skip_bal(toks, 0, "{", "}") - 1
     chunks = [cur for cur in split_fn(toks[1:end], ",", "(", ")") if cur[0].isidentifier()]
-    fixed = type_hint != "<int_lit>"
+    fixed, names = type_hint != "<int_lit>", [cur[0] for cur in chunks]
     under_rng = cast_ranges.get(resolve_fn(type_hint)) if fixed else None
     drop = lambda nm: (enum_vals.pop(nm, None), consts.pop(nm, None))
     if fixed and cast_ranges and under_rng is None:
-        for cur in chunks:
-            drop(cur[0])
-        return [], True
+        for nm in names:
+            drop(nm)
+        return [], True, names
     items, failed = [], False
     next_pair: tuple[int, int] | None = convert_enum_val(0, under_rng, True) if under_rng else (0, 0)
     for cur in chunks:
@@ -234,7 +234,7 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
         else:
             for vn, vv in items:
                 enum_vals[vn] = (vv, ek)
-    return items, failed
+    return items, failed, names
 
 
 def convert_c_const(val: int, rng: tuple[int, int] | None, is_bool: bool = False) -> tuple[int, int] | None:

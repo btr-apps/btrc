@@ -14,8 +14,8 @@ from .bind_c_decl import (clean_attrs, failed_decl_names, is_ptr_only_union, par
 from .bind_eval import (cast_spec, convert_c_const, eval_enum_body, eval_int_typed, has_alias_cycle,
                         match_str_macro, resolve_scalar_type, sync_cast_graph)
 from .bind_objc import parse_objc_block
-from .bind_scan import (C_TOKEN, find_decl_end, resolve_header, resolve_header_traced, scan_c_source, skip_balanced,
-                        split_delim, split_fn_proto, walk_graph)
+from .bind_scan import (C_TOKEN, compile_objc_patterns, find_decl_end, resolve_header, resolve_header_traced,
+                        scan_c_source, skip_balanced, split_delim, split_fn_proto, topo_order_defs, walk_graph)
 from .conventions import Convention, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
 
 
@@ -31,27 +31,29 @@ class CReader:
         self.hdr_children, self.hdr_parents, self.top_aliases = {}, {}, {}
         self.enum_vals, self.macros, self._active_defs, self._sym_defs = {}, {}, {}, {}
         self._alias_deps, self._alias_base, self._cast_state = {}, {}, {}
-        self._non_int, self._dirty_casts, self.objc_types = set(), set(), set()
+        self._non_int, self._dirty_casts, self._all_alias_targets = set(), set(), set()
+        self.objc_types = set(conv.syntax_union("objc_id", "objc_sel", "objc_instancetype"))
+        self._objc_res = compile_objc_patterns(conv, self.objc_types)
         cw, self.cast_ranges, self.drop_quals = cast_spec(conv, type_ranges)
         self.cast_words, self._base_cast_ranges = set(cw), dict(self.cast_ranges)
-        self._scalar_types = frozenset(conv.type_maps)
         cs = conv.syntax_set
         self.s_tu_mac, self.s_gnu_attr, self.s_tu_attr, self.s_op_mac, self.s_at = (
             cs("transparent_union_macro"), cs("gnu_attr"), cs("transparent_union_attr"),
             cs("opaque_ptr_macro"), cs("atomic_kw"))
         self.s_ign = conv.syntax_union("ignored", "ignored_blocks", "objc_skip", "transparent_union_macro")
-        self.s_const = conv.syntax_union("const_tok", "const_kw")
+        self.s_bare, self.s_const = cs("bare_ignored"), conv.syntax_union("const_tok", "const_kw")
         self.s_objc_if = conv.syntax_union("objc_interface", "objc_protocol", "objc_class_fwd")
         self.s_c_tags, self.s_block = conv.syntax_union("struct_kw", "union_kw", "enum_kw"), cs("block_op")
+        self._ptr_ops = frozenset({"*"}) | self.s_block
         self.s_tags, self.s_forbid = cs("type_decl") | self.s_c_tags, self.s_c_tags | cs("c_type_kw")
         self.s_bad_qual = (cs("qualifiers") - self.s_forbid - self.drop_quals) | self.s_at
         self._p_ctx = (self.drop_quals | self.s_bad_qual, self.s_forbid - self.s_c_tags - self.s_at, self.s_c_tags,
-                       self.s_at, self._known_type, bool(self.s_objc_if), self._scalar_types)
+                       self.s_at, self._known_type, bool(self.s_objc_if), self._is_objc_type, self._ptr_ops)
         self._decl_args = (self.s_block, self.drop_quals, self._eval, self.s_const, self.s_forbid, self.s_bad_qual,
                            self._p_ctx)
         self._unb_skip = self.s_forbid | self.drop_quals | self.s_bad_qual
         self._bad_cast_toks = cs("c_type_kw") | self.s_bad_qual
-        self.s_attr_paren = self.s_ign | conv.syntax_union("storage", "avail_macro", "sal_in_reads", "sal_out_writes")
+        self.s_attr_paren = self.s_ign | conv.syntax_union("avail_macro", "sal_in_reads", "sal_out_writes")
         self._const_macros = {r["macro"]: r["type"] for r in conv.rules_of("const_macro")
                               if "macro" in r and "type" in r}
 
@@ -72,7 +74,8 @@ class CReader:
         if real not in self.seen_files:
             self.seen_files.add(real)
             self.unit.files_read.append(real)
-        if self._feed(real.read_text(errors="replace"), logical, follow_depth, real.parent, is_sdk, real):
+        toks, dirs = scan_c_source(real.read_text(errors="replace"), self.conv, follow_depth > 0)
+        if self._parse_tokens(toks, logical, real, dirs, follow_depth, real.parent, is_sdk):
             self._mark_objc(real)
             return True
         if top_level or real in self.unit.c_included_paths:
@@ -87,16 +90,11 @@ class CReader:
             self._refresh_c_included()
 
     def _refresh_c_included(self) -> None:
-        self.unit.c_included_paths.clear()
-        self.unit.c_included_paths.update(walk_graph(self.top_paths, self.hdr_children, self.unit.objc_paths))
+        self.unit.c_included_paths = walk_graph(self.top_paths, self.hdr_children, self.unit.objc_paths)
 
     def read_text(self, text: str, logical: str = "<memory>") -> None:
-        self._feed(text, logical, 0, None, False)
-
-    def _feed(self, text: str, logical: str, follow_depth: int, current_dir: Path | None,
-              is_sdk: bool, real: Path | None = None) -> bool:
-        toks, dirs = scan_c_source(text, self.conv, follow_depth > 0)
-        return self._parse_tokens(toks, logical, real, dirs, follow_depth, current_dir, is_sdk)
+        toks, dirs = scan_c_source(text, self.conv, False)
+        self._parse_tokens(toks, logical, None, dirs)
 
     def _eval_typed(self, expr: str) -> tuple[int, int] | None:
         return eval_int_typed(expr, self.enum_vals, self.cast_words, self.cast_ranges, self.drop_quals)
@@ -117,19 +115,23 @@ class CReader:
             self.unit.consts[name] = RawConst(name, ref.value, ref.type_hint, header,
                                               ref.nullable, ref.is_macro, ref.c_tag, ref.in_nonnull, real)
 
-    def _drop_def(self, dn: str, clear_val: bool = True) -> None:
+    def _drop_def(self, dn: str, clear_val: bool = True) -> bool:
         for tk in (self._active_defs.pop(dn, None) or (0, "", "", None, ()))[4]:
             self._sym_defs[tk].discard(dn)
-        if clear_val:
-            for tbl in (self.macros, self.enum_vals, self.unit.consts):
-                tbl.pop(dn, None)
+        if (had := self.macros.pop(dn, None) is not None) and clear_val:
+            self.enum_vals.pop(dn, None)
+            self.unit.consts.pop(dn, None)
+        return had
 
     def _flush_pp(self, dirs: list[tuple[int, str, object]], di: int, upto: int, hdr: str, real: Path | None,
                   depth: int, cur_dir: Path | None, is_sdk: bool) -> tuple[int, bool]:
-        has_objc = False
+        has_objc, pend = False, set()
         while di < len(dirs) and dirs[di][0] <= upto:
             _, kind, payload = dirs[di]
             if kind == "inc":
+                if pend:
+                    self._replay_defs(pend)
+                    pend.clear()
                 inc_name, inc_sdk = payload
                 inc_path, _, hit_sdk = resolve_header_traced(
                     inc_name, inc_sdk, self.search_dirs, None if inc_sdk else cur_dir, self.conv,
@@ -142,9 +144,8 @@ class CReader:
                     nxt = min(depth - 1, 1) if c_sdk and not is_sdk else depth - 1
                     has_objc = self.read_header(inc_name, inc_path, nxt, c_sdk, False) or has_objc
             elif kind == "undef":
-                self._drop_def(payload, True)
-                if self._sym_defs.get(payload):
-                    self._replay_defs({payload})
+                if self._drop_def(payload, True) and self._sym_defs.get(payload):
+                    pend.add(payload)
             else:
                 dn, db = payload
                 prev_v = (self.enum_vals.get(dn), self.unit.consts.get(dn))
@@ -157,30 +158,19 @@ class CReader:
                     for tk in deps:
                         self._sym_defs.setdefault(tk, set()).add(dn)
                 if self._sym_defs.get(dn) and (self.enum_vals.get(dn), self.unit.consts.get(dn)) != prev_v:
-                    self._replay_defs({dn})
+                    pend.add(dn)
             di += 1
+        if pend:
+            self._replay_defs(pend)
         return di, has_objc
 
     def _replay_defs(self, changed: set[str]) -> None:
-        q, dirty = list(changed), set()
-        while q:
-            for dn in self._sym_defs.get(q.pop(), ()):
-                if dn not in dirty:
-                    dirty.add(dn)
-                    q.append(dn)
-        if not dirty:
-            return
-        recs = sorted((self._active_defs[dn][0], dn, *self._active_defs[dn][1:4]) for dn in dirty)
-        for _, dn, _, _, _ in recs:
+        dirty, ordered = topo_order_defs(changed, self._sym_defs, self._active_defs)
+        for dn in dirty:
             self.enum_vals.pop(dn, None)
             self.unit.consts.pop(dn, None)
-        snap = lambda: {dn: (self.enum_vals.get(dn), self.unit.consts.get(dn)) for _, dn, _, _, _ in recs}
-        for _ in range(min(len(recs) + 1, 32)):
-            prev = snap()
-            for _, dn, db, hdr, real in recs:
-                self._record_macro(dn, db, hdr, real)
-            if snap() == prev:
-                break
+        for dn, db, hdr, real in ordered:
+            self._record_macro(dn, db, hdr, real)
 
     def _parse_tokens(self, toks: list[str], header: str, real: Path | None,
                       dirs: list[tuple[int, str, object]] = (), depth: int = 0,
@@ -192,7 +182,7 @@ class CReader:
             di, inc_o = self._flush_pp(dirs, di, pos, header, real, depth, cur_dir, is_sdk)
             saw_objc = saw_objc or inc_o
             tok = toks[pos]
-            if tok in (";", "}"):
+            if tok in (";", "}") or tok in self.s_bare:
                 pos += 1
             elif tok in s_stor and pos + 1 < n and toks[pos + 1].startswith('"'):
                 pos += 3 if pos + 2 < n and toks[pos + 2] == "{" else 2
@@ -207,7 +197,7 @@ class CReader:
             elif tok == "{":
                 pos = skip_balanced(toks, pos, "{", "}")
             else:
-                end = find_decl_end(toks, pos, self.s_tags, self.s_attr_paren, self.s_objc_if)
+                end = find_decl_end(toks, pos, self.s_tags, self.s_attr_paren, self.s_objc_if, self._ptr_ops)
                 if toks[pos:end]:
                     self._parse_stmt(toks[pos:end], header, assume_nonnull, real)
                     if self._dirty_casts:
@@ -248,9 +238,8 @@ class CReader:
         if stmt[0] in self.s_op_mac and len(stmt) >= 4 and stmt[1] == "(" and stmt[2].isidentifier():
             s, nm = stmt[2], f"{stmt[2]}_t"
             self.unit.types[nm] = RawType(nm, "type_alias", target=RawTypeRef(f"{s}_s *", f"{s}_s", 1), header=header)
-            self._sync_cast(nm)
-            return
-        if (split := split_fn_proto(stmt, self.s_attr_paren)) is not None:
+            return self._sync_cast(nm)
+        if (split := split_fn_proto(stmt, self.s_attr_paren, self._ptr_ops)) is not None:
             head, meta = self._clean_attrs(split[0])
             meta.update({k: v for k, v in self._clean_attrs(split[2])[1].items()
                          if k in ("own", "avail", "nullable") and v not in (None, "")})
@@ -270,6 +259,7 @@ class CReader:
         if (len(lhs) >= 2 and not ({"{", "(", ","} & set(lhs)) and lhs[-1].isidentifier()
                 and any(t in self.s_const for t in lhs[:-1])):
             tref, cn = self._parse_type_ref(lhs[:-1], meta, assume_nonnull), lhs[-1]
+            prev_v = (self.enum_vals.get(cn), self.unit.consts.get(cn))
             self._drop_def(cn, False)
             tv = self._eval_typed(" ".join(clean[eq_i + 1:])) if eq_i < len(clean) else None
             res = self._resolve_scalar(tref.raw) if tref.pointers == 0 and not tref.c_tag else ""
@@ -283,6 +273,8 @@ class CReader:
                 self.enum_vals.pop(cn, None)
                 nl = True if (tv is not None and tv[0] == 0) else tref.nullable
                 self.unit.consts[cn] = RawConst(cn, cn, tref.raw, header, nl, False, tref.c_tag, assume_nonnull, real)
+            if self._sym_defs.get(cn) and (self.enum_vals.get(cn), self.unit.consts.get(cn)) != prev_v:
+                self._replay_defs({cn})
 
     def _sync_cast(self, name: str) -> None:
         sync_cast_graph(name, self.unit.types, self.conv, self._base_cast_ranges, self.cast_ranges, self._non_int,
@@ -294,10 +286,13 @@ class CReader:
             self.unit.types[name] = RawType(name, "unbindable", header=header)
             self._sync_cast(name)
 
+    def _is_objc_type(self, name: str) -> bool:
+        return name in self.objc_types or (name not in self.unit.types and name not in self.conv.type_maps
+                                           and any(rx.match(f"{name} *") for rx in self._objc_res))
+
     def _known_type(self, name: str) -> bool:
-        ut = self.unit.types.get(name)
-        return (name in self._unb_skip or name in self._scalar_types or name in self.objc_types
-                or (ut is not None and ut.kind != "unbindable"))
+        return (name in self._unb_skip or name in self.conv.type_maps or name in self.objc_types
+                or ((ut := self.unit.types.get(name)) is not None and ut.kind != "unbindable"))
 
     def _store_decl(self, base_spec: list[str], decl_toks: list[str], dm: dict, header: str,
                     assume_nonnull: bool = False, plain_fn=None) -> str | None:
@@ -321,19 +316,21 @@ class CReader:
             ct = [self.conv.first_token("const_tok")] if p_const and ptrs and self.conv.first_token("const_tok") else []
             tref = self._parse_type_ref(base_spec + ct + ["*"] * ptrs, dm, assume_nonnull,
                                         alen if harr else None, top_const=t_const)
-            if not tref.c_tag and has_alias_cycle(tref.base, dname, self.unit.types):
+            if (not tref.c_tag and (dname == tref.base or dname in self._all_alias_targets)
+                    and has_alias_cycle(tref.base, dname, self.unit.types)):
                 if not (ptrs == 0 and not harr and dname in self.unit.types):
                     self.unit.types[dname] = RawType(dname, "unbindable", header=header)
             else:
+                if not tref.c_tag:
+                    self._all_alias_targets.add(tref.base)
                 self.unit.types[dname] = RawType(dname, "type_alias", target=tref, header=header)
         self._sync_cast(dname)
         return ret
 
     def _parse_typedef(self, toks: list[str], header: str, real: Path | None) -> None:
-        c = self.conv
         if not toks:
             return
-        if toks[0] in c.syntax_set("cf_enum"):
+        if toks[0] in self.conv.syntax_set("cf_enum"):
             return self._parse_cf_enum(toks, header, real)
         if (lb := next((i for i, t in enumerate(toks) if t == "{"), -1)) >= 0:
             pre, all_q = self._clean_attrs(toks[:lb])[0], self.drop_quals | self.s_bad_qual
@@ -341,15 +338,15 @@ class CReader:
             if j < len(pre):
                 rebuilt = pre[j:] + toks[lb:]
                 lc, bq = any(t in self.s_const for t in pre[:j]), any(t in self.s_bad_qual for t in pre[:j])
-                if pre[j] in c.syntax_set("enum_kw"):
+                if pre[j] in self.conv.syntax_set("enum_kw"):
                     return self._parse_enum(rebuilt, header, real, is_typedef=True, lead_const=lc, bad_qual=bq)
-                if pre[j] in c.syntax_set("struct_kw") or pre[j] in c.syntax_set("union_kw"):
+                if pre[j] in self.conv.syntax_set("struct_kw") or pre[j] in self.conv.syntax_set("union_kw"):
                     return self._parse_struct(rebuilt, header, False, is_typedef=True, lead_const=lc, bad_qual=bq,
                                               raw_pre=toks[:lb])
-        if not (decls := split_delim(toks, ",")):
+        if not (decls := split_delim(toks, ",", allow_angle=bool(self.s_objc_if))):
             return
         c0, m0 = self._clean_attrs(decls[0])
-        base_spec, d0 = split_typedef_base(c0, self.conv, self.s_const, self.s_c_tags)
+        base_spec, d0 = split_typedef_base(c0, self.conv, self.s_const, self.s_c_tags, bool(self.s_objc_if))
         if not base_spec or self._store_decl(base_spec, d0, m0, header) is None:
             for dt in (*([d0] if d0 else []), *(self._clean_attrs(dk)[0] for dk in decls[1:])):
                 self._mark_unbindable(dt, header)
@@ -397,18 +394,23 @@ class CReader:
 
     def _parse_enum_body(self, toks: list[str], header: str, real: Path | None,
                          type_hint: str = "<int_lit>") -> tuple[list[tuple[str, int]], bool]:
-        return eval_enum_body(toks, header, real, type_hint, self.cast_ranges, self.enum_vals, self.unit.consts,
-                              self._resolve_scalar, self._eval_typed, skip_balanced, split_delim)
+        items, failed, names = eval_enum_body(toks, header, real, type_hint, self.cast_ranges, self.enum_vals,
+                                              self.unit.consts, self._resolve_scalar, self._eval_typed,
+                                              skip_balanced, split_delim)
+        for vn in names:
+            self._drop_def(vn, False)
+        if chg := {vn for vn in names if self._sym_defs.get(vn)}:
+            self._replay_defs(chg)
+        return items, failed
 
     def _parse_struct(self, toks: list[str], header: str, assume_nonnull: bool, is_typedef: bool = False,
                       lead_const: bool = False, bad_qual: bool = False, raw_pre: list[str] | None = None) -> None:
         if (lb := next((i for i, t in enumerate(toks) if t == "{"), -1)) < 0:
             return
-        rb = skip_balanced(toks, lb, "{", "}")
+        rb, head = skip_balanced(toks, lb, "{", "}"), self._clean_attrs(toks[:lb])[0]
         raw_m = split_delim(toks[lb + 1:rb - 1], ";", "{(", "})")
         fields = [RawParam(cl[-1], self._parse_type_ref(cl[:-1], meta, assume_nonnull))
                   for cur in raw_m for cl, meta in [self._clean_attrs(cur)] if len(cl) >= 2 and cl[-1].isidentifier()]
-        head = self._clean_attrs(toks[:lb])[0]
         tag = head[1] if len(head) > 1 and head[1].isidentifier() else ""
         is_u = bool(head) and head[0] in self.conv.syntax_set("union_kw")
         is_pu = is_u and is_ptr_only_union(raw_m, self._clean_attrs, self._parse_type_ref, assume_nonnull,
@@ -419,8 +421,8 @@ class CReader:
         if tag:
             self.unit.tags[tag] = mk(tag)
         if is_typedef:
-            bt = head if tag else [head[0], "__anon_s"]
-            self._parse_tag_decls(toks[rb:], bt, bool(tag), mk, header, assume_nonnull, lead_const, bad_qual)
+            self._parse_tag_decls(toks[rb:], head if tag else [head[0], "__anon_s"], bool(tag), mk,
+                                  header, assume_nonnull, lead_const, bad_qual)
 
     def _parse_type_ref(self, toks: list[str], meta: dict, assume_nonnull: bool, arr_len: int | None = None,
                         extra_ptrs: int = 0, top_const: bool = False) -> RawTypeRef:

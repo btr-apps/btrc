@@ -60,6 +60,30 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("apple", "typedef void __autoreleasing (*CFBadRef)(int);\nvoid f(CFBadRef x);\n"),
             ("apple", "typedef void __kindof (*CFBadRef)(int);\nvoid f(CFBadRef x);\n"),
             ("apple", "typedef void NS_NOESCAPE (^CFBadRef)(int);\nvoid f(CFBadRef x);\n"),
+            ("apple", "typedef void DISPATCH_NOESCAPE (^CFBadRef)(int);\nvoid f(CFBadRef x);\n"),
+            ("windows", "typedef void WINAPI (*HANDLE)(int);\nvoid f(HANDLE x);\n"),
+            ("windows", "typedef void CALLBACK (*HANDLE)(int);\nvoid f(HANDLE x);\n"),
+            ("windows", "typedef void __stdcall (*HANDLE)(int);\nvoid f(HANDLE x);\n"),
+            ("windows", "typedef void __cdecl (*HANDLE)(int);\nvoid f(HANDLE x);\n"),
+            ("windows", "typedef void FAR (*HANDLE)(int);\nvoid f(HANDLE x);\n"),
+            ("windows", "typedef int __extension__ (*DWORD);\nvoid f(DWORD x);\n"),
+            # Nested failed macro groups & leading qualifiers before `*`.
+            ("windows", "typedef int MY_ATTR (MY_WRAP(void *, HANDLE))[4];\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (MY_WRAP(void *, HANDLE))(int);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (16, MY_WRAP(void *, HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (*)(MY_WRAP(void *, HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef MY_TYPEDEF(16, MY_WRAP(int, HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (const *MY_WRAP(void *, HANDLE));\nvoid f(HANDLE h);\n"),
+            # Non-ObjC `^` and over-permissive ObjC `<...>` rejections.
+            ("windows", "typedef int MY_ATTR (int, DWORD ^ HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (DWORD ^ HANDLE) MY_TAIL;\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (int (^HANDLE)) MY_TAIL;\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (int (^HANDLE)(int));\nvoid f(HANDLE h);\n"),
+            ("apple", "typedef int MY_ATTR (int, Foo < CFBadRef >);\nvoid f(CFBadRef p);\n"),
+            ("apple", "typedef int MY_ATTR (int a, X < CFBadRef > Y);\nvoid f(CFBadRef p);\n"),
+            ("apple", "typedef int MY_ATTR (int, CFBadRef < int >);\nvoid f(CFBadRef p);\n"),
+            ("apple", "@class NSArray;\ntypedef int MY_ATTR (NSArray < int, CFBadRef >);\nvoid f(CFBadRef p);\n"),
+            ("apple", "typedef uint32_t MyU32;\ntypedef int MY_ATTR (int, MyU32 < CFBadRef >);\nvoid f(CFBadRef p);\n"),
             # C11 §6.7.2.4p3 `_Atomic`, duplicate specifiers, non-ObjC `<...>`, nested failed macros.
             ("windows", "typedef int MY_ATTR (_Atomic(int) int HANDLE);\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int MY_ATTR (struct Foo int HANDLE);\nvoid f(HANDLE h);\n"),
@@ -90,22 +114,35 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         self.assertEqual(r_out.unit.functions["f"].params[0].type.pointers, 2)
         self.assertEqual(len(r_out.unit.functions["foo"].params), 1)
         self.assertIsNotNone(r_out.unit.functions["bar"].params[0].type.fn_ptr)
-        # Valid C11 parenthesized declarators and nested ObjC `>>` generics must not poison siblings.
+        for cn, hdr, exp_p in (
+            ("c", "void f(const char * __null_terminated (*out));\n", 2),
+            ("c", "void f(int __unused (*out));\n", 1),
+            ("windows", "void f(int __stdcall (*out));\n", 1),
+            ("windows", "void f(int FAR (*out));\n", 1),
+            ("apple", "void f(NSString * DISPATCH_NOESCAPE (*out));\n", 2),
+        ):
+            r_bq = bind_c.CReader(self.convs[cn], type_ranges=self.tr)
+            r_bq.read_text(hdr)
+            self.assertEqual(r_bq.unit.functions["f"].params[0].type.pointers, exp_p, (cn, hdr))
+        # Valid C11 parenthesized declarators, `_Atomic(const int (*)(...))`, `id`, and ObjC `>>` generics.
         for hdr in (
             "typedef void MY_ATTR MyCb(int (a), HANDLE h);\nvoid f(HANDLE h);\n",
             "typedef void MY_ATTR MyCb(int (a)[4], HANDLE h);\nvoid f(HANDLE h);\n",
             "typedef void MY_ATTR MyCb(void (*(int))(int), HANDLE h);\nvoid f(HANDLE h);\n",
+            "typedef void MY_ATTR MyCb(_Atomic(const int (*)(int)) p, HANDLE h);\nvoid f(HANDLE h);\n",
+            "typedef void MY_ATTR MyCb(_Atomic(const int (*)[4]) p, HANDLE h);\nvoid f(HANDLE h);\n",
         ):
             self._classify("windows", hdr, ["f"])
         r_gg = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
         r_gg.read_text(
-            "@class NSArray, NSString;\n"
+            "@class NSArray, NSString;\n@protocol NSCopying;\n"
+            "typedef void MyIdH(id x);\ntypedef void MyIdP(id<NSCopying> x);\n"
             "typedef void MyArrHandler(NSArray<NSString *> *items);\n"
             "typedef void (^Block)(NSDictionary<NSString *, id<NSSecureCoding>> *dict, NSError *error);\n"
         )
-        self.assertEqual(r_gg.unit.types["MyArrHandler"].kind, "callable_sig")
-        self.assertEqual(r_gg.unit.types["Block"].kind, "callable_sig")
-        for nm in ("NSArray", "NSString", "NSDictionary", "NSError"):
+        for fn_t in ("MyIdH", "MyIdP", "MyArrHandler", "Block"):
+            self.assertEqual(r_gg.unit.types[fn_t].kind, "callable_sig", fn_t)
+        for nm in ("id", "NSArray", "NSString", "NSDictionary", "NSError"):
             self.assertNotIn(nm, r_gg.unit.types)
 
     def test_macro_invalidation_downstream_replay_and_scalar_to_unknown_purge(self) -> None:
@@ -127,12 +164,26 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             self.assertTrue(r.unit.tags["E"].eval_failed, src)
         for src, kname, exp in (
             ("#define K1 (LONG)-1\nstatic const int K1 = 7;\ntypedef uint8_t LONG;\n", "K1", "7"),
+            ("#define K1 (LONG)-1\n#define K2 (K1 + 1)\nstatic const int K1 = 7;\ntypedef uint8_t LONG;\nenum E { EV = K2 };\n", "EV", "8"),
+            ("#define K1 (LONG)-1\n#define K2 (K1 + 1)\nenum { K1 = 7 };\ntypedef uint8_t LONG;\nenum E { EV = K2 };\n", "EV", "8"),
+            ("#define K1 (LONG)-1\ntypedef enum : int { K1 = 7 } MyE;\ntypedef uint8_t LONG;\nenum E { EV = K1 };\n", "EV", "7"),
+            ("enum E { FOO = 42 };\n#undef FOO\n", "FOO", "42"),
+            ("static const int BAR = 7;\n#undef BAR\n", "BAR", "7"),
+            ("extern const int BAZ;\n#undef BAZ\n", "BAZ", "BAZ"),
+            ("enum E { FOO = 42 };\n#define FOO(x) ((x)+1)\n", "FOO", "42"),
             ("#define K1 (LONG)-1\n#define K2 (K1 + 1)\n#define K1 42\ntypedef uint8_t LONG;\nenum E { EV = K2 };\n", "EV", "43"),
             ("#define K3 (K2 + 1)\n#define K2 (K1 + 1)\n#define K1 (LONG)-1\n#define K2 10\ntypedef uint8_t LONG;\nenum E { EV = K3 };\n", "EV", "11"),
         ):
             r = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
             r.read_text(src)
             self.assertEqual(r.unit.consts[kname].value, exp, src)
+        for src in (
+            "#define K1 10\n#define K2 (K1 + 1)\nstatic const int *K1 = 0;\nenum E { EV = K2 };\n",
+            "#define K1 (LONG)-1\nenum { K1 = UNKNOWN_SYM };\ntypedef uint8_t LONG;\nenum E { EV = K1 };\n",
+        ):
+            r = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+            r.read_text(src)
+            self.assertTrue(r.unit.tags["E"].eval_failed, src)
 
     def test_recursion_guards_linear_scaling_and_live_macos_sdks(self) -> None:
         # Deeply nested inputs must never trigger RecursionError / E0900.
@@ -152,19 +203,29 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         nested = "16"
         for k in range(200):
             nested = f"int a, int (*p{k})({nested})"
-        for label, src in (
-            ("unk_chain_500", "\n".join(f"typedef T_{i+1} T_{i};" for i in range(500)) + "\ntypedef int *T_500;\n"),
-            ("ptr_chain_800", "\n".join(f"typedef P_{i+1} *P_{i};" for i in range(800)) + "\n"),
-            ("nested_fail_200", f"typedef void MY_ATTR ({nested});\n"),
-            ("wide_params_8000", "typedef void f(" + ", ".join(["int"] * 8000) + ");\n"),
-            ("proto_2000", "#define A (LONG)-1\n" + "\n".join(f"typedef int T_{i};" for i in range(2000))
-             + "\n" + "\n".join(f"int f_{i}(int x);" for i in range(2000)) + "\n"),
+        for label, cn, src, check_c in (
+            ("unk_chain_500", "windows", "\n".join(f"typedef T_{i+1} T_{i};" for i in range(500)) + "\ntypedef int *T_500;\n", None),
+            ("ptr_chain_800", "windows", "\n".join(f"typedef P_{i+1} *P_{i};" for i in range(800)) + "\n", None),
+            ("nested_fail_200", "windows", f"typedef void MY_ATTR ({nested});\n", None),
+            ("wide_params_8000", "windows", "typedef void f(" + ", ".join(["int"] * 8000) + ");\n", None),
+            ("proto_2000", "windows", "#define A (LONG)-1\n" + "\n".join(f"typedef int T_{i};" for i in range(2000))
+             + "\n" + "\n".join(f"int f_{i}(int x);" for i in range(2000)) + "\n", None),
+            ("exp_size_t_35", "apple", "typedef void f(" + "size_t (" * 35 + "int" + ")" * 35 + ");\n", None),
+            ("exp_dword_30", "windows", "typedef void f(int (" + "DWORD (" * 30 + "16" + ")" * 31 + ");\n", None),
+            ("undef_spam_500", "windows", "\n".join(f"#define M_{i} (M_{i-1} + 1)" for i in range(1, 500))
+             + "\n" + "#undef M_0\n" * 300, None),
+            ("toggle_rev_200", "windows", "\n".join(f"#define M_{i} (M_{i-1} + 1)" for i in range(199, 0, -1))
+             + "\n#define M_0 1\n" + "".join(f"#undef M_0\n#define M_0 {k}\n" for k in range(50)), ("M_199", "248")),
+            ("rev_unk_4000", "windows", "\n".join(f"typedef T_{i-1} T_{i};" for i in range(1, 4000)) + "\n", None),
+            ("rev_ptr_2000", "windows", "\n".join(f"typedef P_{i-1} *P_{i};" for i in range(1, 2000)) + "\n", None),
         ):
             t0 = time.monotonic()
-            r = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+            r = bind_c.CReader(self.convs[cn], type_ranges=self.tr)
             r.read_text(src)
             self.assertLess(time.monotonic() - t0, 0.5, label)
-        # Live macOS SDK cleanliness: dispatch, NSException, Metal, AppKit, CoreGraphics.
+            if check_c is not None:
+                self.assertEqual(r.unit.consts[check_c[0]].value, check_c[1], label)
+        # Live macOS SDK cleanliness: dispatch, NSException, Metal, AppKit (incl. umbrella), CoreGraphics.
         if sys.platform == "darwin" and os.environ.get("SDKROOT"):
             with tempfile.TemporaryDirectory() as td:
                 for nm, hdr, syms, clean in (
@@ -176,7 +237,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                      ["MTLBinaryArchive.addComputePipelineFunctionsWithDescriptor:error:"],
                      ("NSError", "MTLRenderPipelineState", "MTLComputePipelineState")),
                     ("appkit", "#include <AppKit/NSCollectionViewCompositionalLayout.h>\n",
-                     [], ("NSArray",)),
+                     ["NSCollectionLayoutGroupCustomItem.zIndex"], ("NSArray", "NSCollectionLayoutGroupCustomItem", "NSObject")),
                     ("cg", "#include <CoreGraphics/CGPattern.h>\n", [], ("info", "context")),
                 ):
                     hp = Path(td) / f"{nm}.h"
@@ -189,6 +250,14 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                         bind_classify.Classifier(
                             f"M.{nm}", self.convs["apple"], self.surf, r.unit, self.res, {},
                             self.byt, self.ints, self.sigs, self.tr).classify_all(syms, [(f"{nm}.h", False)])
+            u_ak = bind_c.read_c_headers(self.convs["apple"], [("AppKit/AppKit.h", True)], [], self.tr)
+            for fb in ("NSObject", "NSSecureCoding", "NSArray", "NSError"):
+                self.assertFalse(fb in u_ak.types and u_ak.types[fb].kind == "unbindable", fb)
+            bind_classify.Classifier(
+                "M.AK", self.convs["apple"], self.surf, u_ak, self.res, {},
+                self.byt, self.ints, self.sigs, self.tr).classify_all(
+                ["NSProtocolChecker.target", "NSObject.attemptRecoveryFromError:optionIndex:"],
+                [("AppKit/AppKit.h", True)])
 
 
 if __name__ == "__main__":

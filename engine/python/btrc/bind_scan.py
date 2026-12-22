@@ -7,6 +7,7 @@ graph walking. All directive and SDK search-path rules come declaratively from `
 
 from __future__ import annotations
 
+import heapq
 import os
 import re
 from pathlib import Path
@@ -95,6 +96,32 @@ def walk_graph(seeds, edges: dict[Path, set[Path]], stop: set[Path]) -> set[Path
     return seen
 
 
+def topo_order_defs(seeds: set[str], sym_defs: dict[str, set[str]],
+                    active_defs: dict[str, tuple]) -> tuple[set[str], list[tuple]]:
+    """Computes reachable active macros from `seeds` in Kahn topological order (cycles omitted from ordered list)."""
+    q, dirty = list(seeds), set()
+    while q:
+        for dn in sym_defs.get(q.pop(), ()):
+            if dn not in dirty:
+                dirty.add(dn)
+                q.append(dn)
+    if not dirty:
+        return dirty, []
+    indeg = {dn: sum(1 for tk in active_defs[dn][4] if tk in dirty) for dn in dirty}
+    ready = [(active_defs[dn][0], dn) for dn, deg in indeg.items() if deg == 0]
+    heapq.heapify(ready)
+    ordered = []
+    while ready:
+        _, dn = heapq.heappop(ready)
+        ordered.append((dn, *active_defs[dn][1:4]))
+        for dep in sym_defs.get(dn, ()):
+            if dep in indeg:
+                indeg[dep] -= 1
+                if indeg[dep] == 0:
+                    heapq.heappush(ready, (active_defs[dep][0], dep))
+    return dirty, ordered
+
+
 def skip_balanced(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int:
     """Advances past a balanced bracket group starting at `pos`."""
     depth = 0
@@ -105,12 +132,22 @@ def skip_balanced(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int
     return pos
 
 
-def split_delim(toks: list[str], delim: str, opens: str = "([{", closes: str = ")]}") -> list[list[str]]:
-    """Splits `toks` on top-level occurrences of `delim`."""
-    chunks, cur, depth = [], [], 0
+def split_delim(toks: list[str], delim: str, opens: str = "([{", closes: str = ")]}",
+                allow_angle: bool = False) -> list[list[str]]:
+    """Splits `toks` on top-level occurrences of `delim`, optionally balancing ObjC `<...>`."""
+    chunks, cur, depth, adep = [], [], 0, 0
     for t in [*toks, delim]:
-        depth += 1 if t in opens else (-1 if t in closes and depth > 0 else 0)
-        if t == delim and depth == 0:
+        if t in opens:
+            depth += 1
+        elif t in closes and depth > 0:
+            depth -= 1
+        elif allow_angle and depth == 0 and t == "<":
+            adep += 1
+        elif allow_angle and depth == 0 and t == ">" and adep > 0:
+            adep -= 1
+        elif allow_angle and depth == 0 and t == ">>" and adep > 0:
+            adep = max(0, adep - 2)
+        if t == delim and depth == 0 and adep == 0:
             if cur:
                 chunks.append(cur)
             cur = []
@@ -174,14 +211,28 @@ def skip_angle(toks: list[str], pos: int) -> tuple[int, list[str]] | None:
     return None
 
 
-def has_top_ptr(toks: list[str]) -> bool:
-    """True iff `toks` contains a top-level `*` or `^` outside `([{}])`."""
-    dep = 0
+def has_top_tok(toks: list[str], targets: frozenset[str] | tuple[str, ...], allow_angle: bool = False) -> bool:
+    """True iff `toks` contains any token in `targets` at delimiter depth 0."""
+    dep, adep = 0, 0
     for x in toks:
-        dep += 1 if x in "([{" else (-1 if x in ")]}" and dep > 0 else 0)
-        if dep == 0 and x in ("*", "^"):
+        if x in "([{":
+            dep += 1
+        elif x in ")]}" and dep > 0:
+            dep -= 1
+        elif allow_angle and dep == 0 and x == "<":
+            adep += 1
+        elif allow_angle and dep == 0 and x == ">" and adep > 0:
+            adep -= 1
+        elif allow_angle and dep == 0 and x == ">>" and adep > 0:
+            adep = max(0, adep - 2)
+        elif dep == 0 and adep == 0 and x in targets:
             return True
     return False
+
+
+def compile_objc_patterns(conv: Convention, objc_types: set[str]) -> tuple[re.Pattern, ...]:
+    """Compiles handle regexes whose foreign C type is an Objective-C object type (`id`)."""
+    return tuple(re.compile(h["pattern"]) for h in conv.handles if h.get("cType") in objc_types and h.get("pattern"))
 
 
 def collect_failed_ids(toks: list[str], skip_toks: frozenset[str]) -> list[str]:
@@ -199,7 +250,8 @@ def collect_failed_ids(toks: list[str], skip_toks: frozenset[str]) -> list[str]:
 
 
 def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str],
-                  attr_paren: frozenset[str] = frozenset(), stop_kws: frozenset[str] = frozenset()) -> int:
+                  attr_paren: frozenset[str] = frozenset(), stop_kws: frozenset[str] = frozenset(),
+                  ptr_ops: frozenset[str] = frozenset({"*"})) -> int:
     """Finds the end index of a C/ObjC declaration statement starting at `pos`."""
     start, is_tag, saw_brace, dp, db = pos, toks[pos] in tag_kws, False, 0, 0
     while pos < len(toks):
@@ -222,7 +274,7 @@ def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str],
             db -= 1
             nxt = toks[pos + 1] if pos + 1 < len(toks) else ";"
             if (db == 0 and dp == 0
-                    and (not is_tag or (nxt not in (";", "*", ",", "(", "^") and not nxt.isidentifier()))):
+                    and (not is_tag or (nxt not in (";", ",", "(") and nxt not in ptr_ops and not nxt.isidentifier()))):
                 return pos + 1
         elif t == ";" and dp == 0 and db == 0:
             return pos
@@ -230,7 +282,8 @@ def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str],
     return pos
 
 
-def split_fn_proto(stmt: list[str], attr_paren: frozenset[str]) -> tuple[list[str], list[str], list[str]] | None:
+def split_fn_proto(stmt: list[str], attr_paren: frozenset[str],
+                   ptr_ops: frozenset[str] = frozenset({"*"})) -> tuple[list[str], list[str], list[str]] | None:
     """Splits a C prototype into `(head, param_toks, tail)` without stripping param attrs."""
     i, n = 0, len(stmt)
     while i < n:
@@ -241,7 +294,7 @@ def split_fn_proto(stmt: list[str], attr_paren: frozenset[str]) -> tuple[list[st
             i = skip_balanced(stmt, i + 1, "(", ")")
             continue
         if t == "(":
-            if i == 0 or not stmt[i - 1].isidentifier() or (i + 1 < n and stmt[i + 1] in ("*", "^")):
+            if i == 0 or not stmt[i - 1].isidentifier() or (i + 1 < n and stmt[i + 1] in ptr_ops):
                 return None
             rp = skip_balanced(stmt, i, "(", ")") - 1
             if rp + 1 < n and stmt[rp + 1] in ("(", "["):

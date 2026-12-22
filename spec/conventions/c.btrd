@@ -19,10 +19,11 @@ syntax ptr_drop_qual;
 @syntax("extern", "static", "inline", "__inline", "__inline__", "__extension__")
 syntax storage;
 @syntax("__attribute__", "__asm", "__asm__", "__declspec", "__typeof__", "_Alignas", "alignas",
-	"__BEGIN_DECLS", "__END_DECLS", "__printflike", "__scanflike", "__dead2", "__pure2",
-	"__cold", "__deprecated", "__unavailable", "__unused", "__warn_unused_result", "__result_use_check",
-	"__header_always_inline", "__sized_by", "__counted_by", "__ended_by", "__null_terminated")
+	"__printflike", "__scanflike", "__sized_by", "__counted_by", "__ended_by")
 syntax ignored;
+@syntax("__BEGIN_DECLS", "__END_DECLS", "__dead2", "__pure2", "__cold", "__deprecated", "__unavailable",
+	"__unused", "__warn_unused_result", "__result_use_check", "__header_always_inline", "__null_terminated")
+syntax bare_ignored;
 @syntax("include")
 syntax pp_include;
 @syntax("define")
