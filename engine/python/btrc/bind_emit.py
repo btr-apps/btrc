@@ -15,6 +15,9 @@ STATUS_TPL = {
 }
 
 
+LIT_STR_RE = re.compile(r'\A"(?:\\["\\nrt0]|[^"\\\r\n])*"\Z')
+
+
 def _check_lit(val: str, what: str) -> str:
     if any(ch in '"\\\n\r' or ord(ch) < 32 for ch in val):
         raise BindingError("E0144", f"unsafe character in emitted {what}")
@@ -323,6 +326,8 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
 def _emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[str, HandleSpec]) -> str:
     if reader_kind != "c" or not c.symbol:
         if c.kind == "cstr":
+            if not LIT_STR_RE.match(c.value) or any(ord(ch) < 32 for ch in c.value):
+                raise BindingError("E0144", f"non-C constant '{c.symbol}' has unsafe text literal")
             return surf.part("value_const", "litStr").format(name=c.name, value=c.value)
         if c.kind != "scalar":
             raise BindingError("E0144", f"non-C constant '{c.symbol}' of kind '{c.kind}' is not supported")

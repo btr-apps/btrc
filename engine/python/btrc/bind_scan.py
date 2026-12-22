@@ -274,17 +274,24 @@ def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str
 
 
 def failed_decl_name(toks: list[str], skip_toks: frozenset[str]) -> str:
-    """Extracts the probable declarator name from an unparsed C declarator without touching C/typeMap names."""
-    i = 0
+    """Extracts the declarator name from an unparsed C declarator before parameter/array suffixes."""
+    i, last = 0, ""
     while i < len(toks):
         t = toks[i]
-        if t in ("*", "^", "(", ")") or t in skip_toks:
-            i += 1
-        elif t.isidentifier():
-            return t
-        else:
-            i += 1
-    return ""
+        if t == "[":
+            break
+        if t == "(":
+            if last:
+                break
+            rp = skip_balanced(toks, i, "(", ")")
+            if sub := failed_decl_name(toks[i + 1:rp - 1], skip_toks):
+                return sub
+            i = rp
+            continue
+        if t.isidentifier() and t not in skip_toks:
+            last = t
+        i += 1
+    return last
 
 
 def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: frozenset[str],

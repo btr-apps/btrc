@@ -14,8 +14,8 @@ from pathlib import Path
 from .bind_webidl import WebIdlReader, read_webidl_files  # noqa: F401
 from .conventions import Convention, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
 
-JVM_CLS_RE = re.compile(r"^[A-Za-z0-9_$]+(?:/[A-Za-z0-9_$]+)*$")
-JVM_ID_RE = re.compile(r"^[A-Za-z0-9_$<>]+$")
+JVM_CLS_RE = re.compile(r"\A[A-Za-z0-9_$]+(?:/[A-Za-z0-9_$]+)*\Z")
+JVM_ID_RE = re.compile(r"\A[A-Za-z0-9_$<>]+\Z")
 STR_ESC = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t", "\0": "\\0"}
 
 
@@ -223,7 +223,7 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
                 sv = _cp(pool, cval[1], origin)
                 if fdesc not in s_jstr or not isinstance(sv, str):
                     raise ValueError(f"{origin}: invalid JVM text ConstantValue")
-                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, _btrc_str_lit(sv, origin), "cstr",
+                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, _btrc_str_lit(sv, origin), "<cstr>",
                                                                 origin, False, True)
             elif isinstance(cval, tuple) and cval[0] in ("int", "long"):
                 if fdesc in s_jstr or fdesc not in conv.type_maps:

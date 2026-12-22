@@ -112,9 +112,9 @@ class CReader:
         self.macros[name] = body
         if (tv := self._eval_typed(body)) is not None:
             self.enum_vals[name] = tv
-            self.unit.consts[name] = RawConst(name, str(tv[0]), "int_lit", header, False, True, header_path=real)
+            self.unit.consts[name] = RawConst(name, str(tv[0]), "<int_lit>", header, False, True, header_path=real)
         elif body.startswith('"') and body.endswith('"'):
-            self.unit.consts[name] = RawConst(name, body, "cstr", header, False, True, header_path=real)
+            self.unit.consts[name] = RawConst(name, body, "<cstr>", header, False, True, header_path=real)
         elif (hit := next(((m, t) for m, t in self._const_macros.items()
                            if body.startswith(f"{m}(") and body.endswith(")")), None)):
             self.unit.consts[name] = RawConst(name, body[len(hit[0]) + 1:-1].strip(), hit[1], header, False, True,
@@ -173,7 +173,8 @@ class CReader:
             rp = skip_balanced(toks, 1, "(", ")")
             inner = toks[2:rp - 1]
             if "," in inner and (ci := inner.index(",")) + 1 < len(inner):
-                under, name = self._parse_type_ref(inner[:ci], {}, False).raw, inner[ci + 1]
+                utr = self._parse_type_ref(inner[:ci], {}, False)
+                under, name = (f"{utr.c_tag} {utr.raw}" if utr.c_tag else utr.raw), inner[ci + 1]
                 variants, failed = (self._parse_enum_body(toks[rp:], header, real, under)
                                     if rp < len(toks) and toks[rp] == "{" else ([], False))
                 self.unit.types[name] = RawType(name, "choice_set", variants=variants, underlying=under,
@@ -306,8 +307,9 @@ class CReader:
         head, under = self._clean_attrs(toks[:lb])[0], ""
         if ":" in head:
             ci = head.index(":")
-            under, head = self._parse_type_ref(head[ci + 1:], {}, False).raw, head[:ci]
-        variants, failed = self._parse_enum_body(toks[lb:rb], header, real, under or "int_lit")
+            utr = self._parse_type_ref(head[ci + 1:], {}, False)
+            under, head = (f"{utr.c_tag} {utr.raw}" if utr.c_tag else utr.raw), head[:ci]
+        variants, failed = self._parse_enum_body(toks[lb:rb], header, real, under or "<int_lit>")
         tag = head[1] if len(head) > 1 and head[1].isidentifier() else ""
         mk = lambda nm: RawType(nm, "choice_set", variants=variants, underlying=under,
                                 eval_failed=failed, header=header)
@@ -318,11 +320,11 @@ class CReader:
             self._parse_tag_decls(toks[rb:], bt, bool(tag), mk, header, False, lead_const, bad_qual)
 
     def _parse_enum_body(self, toks: list[str], header: str, real: Path | None,
-                         type_hint: str = "int_lit") -> tuple[list[tuple[str, int]], bool]:
+                         type_hint: str = "<int_lit>") -> tuple[list[tuple[str, int]], bool]:
         if not toks or toks[0] != "{":
             return [], False
         end = skip_balanced(toks, 0, "{", "}") - 1
-        fixed = type_hint != "int_lit"
+        fixed = type_hint != "<int_lit>"
         under_rng = self.cast_ranges.get(self._resolve_scalar(type_hint)) if fixed else None
         if fixed and self.cast_ranges and under_rng is None:
             return [], True

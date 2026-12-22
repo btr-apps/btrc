@@ -121,15 +121,20 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozens
         td = unit.types[cur]
         if td.kind == "unbindable":
             return True
+        if conv.reader == "c" and td.kind != "type_alias":
+            return True
         if td.kind != "type_alias" or td.target is None:
             return False
         seen.add(cur)
-        if td.target.base not in conv.type_maps and any(
-                p in bad_toks or not p.isidentifier() for p in td.target.base.split()):
+        tgt = td.target
+        if conv.reader == "c" and (tgt.pointers > 0 or tgt.array_len is not None
+                                   or tgt.fn_ptr is not None or tgt.c_tag):
             return True
-        if td.target.c_tag:
+        if tgt.base not in conv.type_maps and any(p in bad_toks or not p.isidentifier() for p in tgt.base.split()):
+            return True
+        if tgt.c_tag:
             return False
-        cur = td.target.base
+        cur = tgt.base
     return False
 
 
@@ -145,7 +150,8 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
     seen, cur, bad_toks = set(), ref, _bad_c_tokens(conv)
     while not cur.c_tag and cur.base in unit.types and cur.base not in seen:
         td = unit.types[cur.base]
-        if td.kind == "unbindable":
+        if td.kind == "unbindable" or (conv.reader == "c" and td.kind != "type_alias"
+                                       and (cur.raw in conv.type_maps or cur.base in conv.type_maps)):
             return RawTypeRef("<unbindable>", "<unbindable>")
         out_h = cur.pointers >= 2 and has_specific_handle(f"{cur.base} {'*' * (cur.pointers - 1)}", cur.c_tag)
         in_tm = (cur.raw in conv.type_maps or cur.base in conv.type_maps) and not _has_bad_alias(
@@ -259,8 +265,11 @@ def pascal_handle(raw_base: str, strip: str) -> str:
     if s.endswith("_t") and len(s) > 2:
         s = s[:-2]
     if "_" in s:
-        return "".join(p[:1].upper() + p[1:] for p in s.split("_") if p)
-    return s[:1].upper() + s[1:] if s else "Handle"
+        out = "".join(p[:1].upper() + p[1:] for p in s.split("_") if p)
+    else:
+        out = s[:1].upper() + s[1:] if s else ""
+    out = f"H_{out}" if out and out[0].isdigit() else out
+    return out if out and out.isidentifier() else "Handle"
 
 
 def is_callback_ref(ref: RawTypeRef, unit: RawUnit) -> bool:
@@ -279,13 +288,13 @@ def norm_handle_key(raw: str, const_tok: str) -> str:
 
 def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: bool = False,
                        c_tag: str = "", is_ptr_handle: bool = False, raw_void: str = "",
-                       allow_aggregate: bool = False) -> bool:
+                       allow_aggregate: bool = False, no_tag: bool = False) -> bool:
     """True when `raw` names (directly or via aliases) an enum, callback, array, scalar, or C aggregate."""
     s = raw.strip()
     ptrs = s.count("*")
     has_ptr = s.endswith("*")
-    enum_kw = conv.first_token("enum_kw")
-    if ((no_aggregate or (is_ptr_handle and ptrs == 0)) and c_tag) or (enum_kw and c_tag == enum_kw):
+    bad_tag = {t for t in (conv.first_token("enum_kw"), conv.first_token("union_kw")) if t}
+    if ((no_aggregate or no_tag or (is_ptr_handle and ptrs == 0)) and c_tag) or c_tag in bad_tag:
         return True
     base, bad_toks = norm_handle_key(s.rstrip("*").strip(), conv.first_token("const_tok")), _bad_c_tokens(conv)
     cur, seen, in_tag = base, set(), bool(c_tag)
@@ -310,7 +319,7 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
         tgt = td.target
         new_ptrs = ptrs + tgt.pointers
         if (tgt.fn_ptr is not None or tgt.array_len is not None or (has_ptr and (tgt.pointers > 0 or tgt.is_const))
-                or (is_ptr_handle and new_ptrs >= 2) or (enum_kw and tgt.c_tag == enum_kw)
+                or (is_ptr_handle and new_ptrs >= 2) or tgt.c_tag in bad_tag
                 or (tgt.c_tag and (no_aggregate or (is_ptr_handle and new_ptrs == 0)))):
             return True
         ptrs, cur, in_tag = new_ptrs, tgt.base, bool(tgt.c_tag)

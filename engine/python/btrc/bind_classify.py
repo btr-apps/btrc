@@ -38,7 +38,7 @@ class Classifier:
         self._rx_handles = [
             (re.compile(h["pattern"]), h, h.get("catchAll", "").startswith("t"),
              h.get("noAggregate", "").startswith("t"), h.get("rawType", raw_ptr) == raw_ptr,
-             bool(h.get("abiType"))) for h in conv.handles
+             bool(h.get("abiType")), h.get("noTag", "").startswith("t")) for h in conv.handles
         ]
         self._blocking_kinds = frozenset(
             s.strip() for s in surface.part("host", "blockingKinds").split(",") if s.strip())
@@ -91,18 +91,18 @@ class Classifier:
     def _has_handle(self, raw: str, include_fallback: bool = True, c_tag: str = "") -> bool:
         rv = self._mp("rawVoid")
         return any((include_fallback or not fb) and rx.match(raw)
-                   and not is_non_handle_type(raw, self.unit, self.conv, no_agg, c_tag, is_ptr, rv, allow_agg)
-                   for rx, _, fb, no_agg, is_ptr, allow_agg in self._rx_handles)
+                   and not is_non_handle_type(raw, self.unit, self.conv, no_agg, c_tag, is_ptr, rv, allow_agg, no_tag)
+                   for rx, _, fb, no_agg, is_ptr, allow_agg, no_tag in self._rx_handles)
 
     def _match_handle(self, raw: str, c_tag: str = "") -> HandleSpec | None:
         ut, rv = self.unit.types.get(raw), self._mp("rawVoid")
-        for rx, spec, _, no_agg, is_ptr, allow_agg in self._rx_handles:
+        for rx, spec, _, no_agg, is_ptr, allow_agg, no_tag in self._rx_handles:
             if rx.match(raw) and not is_non_handle_type(
-                    raw, self.unit, self.conv, no_agg, c_tag, is_ptr, rv, allow_agg):
+                    raw, self.unit, self.conv, no_agg, c_tag, is_ptr, rv, allow_agg, no_tag):
                 hname = spec.get("name") or pascal_handle(raw, spec.get("strip", ""))
-                if hname in self.reserved:
+                if not hname.isidentifier() or hname in self.reserved:
                     raise self._err(f"handle name '{hname}' (for '{raw}') conflicts with reserved or prelude type")
-                sig = (norm_handle_key(raw, self.conv.first_token("const_tok")), spec["pattern"])
+                sig = (norm_handle_key(raw, self.conv.first_token("const_tok")), c_tag, spec["pattern"])
                 if (h := self.handles.get(hname)) is not None:
                     if self._handle_raw[hname] != sig:
                         raise self._err(f"handle '{hname}' collides for '{self._handle_raw[hname][0]}' and '{raw}'")
@@ -361,7 +361,7 @@ class Classifier:
 
     def classify_const(self, c: RawConst, sym_key: str, inline_lit: bool = False) -> BoundConst:
         safe = self._alloc_top_name(c.name, "item")
-        if c.type_hint == "int_lit":
+        if c.type_hint == "<int_lit>":
             bt, cerr = int_lit_type(c.value, sym_key, self._mp("rawI64"), self._mp("rawU64"), self.type_ranges)
             if cerr is not None:
                 raise self._err(cerr)
@@ -369,7 +369,7 @@ class Classifier:
         cref = self._resolve_alias(RawTypeRef(c.type_hint, c.type_hint, nullable=c.nullable,
                                               in_nonnull_region=c.in_nonnull,
                                               c_tag=c.c_tag if self.conv.reader == "c" else ""))
-        if c.type_hint == "cstr" or self._is_text(cref, "out") or self._is_text(cref, "inp"):
+        if c.type_hint == "<cstr>" or self._is_text(cref, "out") or self._is_text(cref, "inp"):
             if inline_lit:
                 raise self._err(f"constant '{sym_key}' from non-C11 header cannot be inlined")
             is_null = False if c.is_macro else (

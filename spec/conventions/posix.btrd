@@ -47,9 +47,9 @@ typeMap p_useconds_t;
 typeMap p_suseconds_t;
 
 // Standard POSIX handles.
-@map(pattern = "^FILE\\s*\\*$", name = "CFile", ownership = "unique", release = "fclose", closes = "true", rawType = "Address<u8>", cType = "FILE *")
+@map(pattern = "^FILE\\s*\\*$", name = "CFile", ownership = "unique", release = "fclose", closes = "true", noTag = "true", rawType = "Address<u8>", cType = "FILE *")
 handle posix_file;
-@map(pattern = "^DIR\\s*\\*$", name = "DirectoryStream", ownership = "unique", release = "closedir", closes = "true", rawType = "Address<u8>", cType = "DIR *")
+@map(pattern = "^DIR\\s*\\*$", name = "DirectoryStream", ownership = "unique", release = "closedir", closes = "true", noTag = "true", rawType = "Address<u8>", cType = "DIR *")
 handle posix_dir;
 
 // Unnamed adjacent `(void *, size_t)` / `(const void *, size_t)` buffer pairs (e.g. macOS `unistd.h` read/write).

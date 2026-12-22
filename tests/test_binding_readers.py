@@ -532,11 +532,61 @@ class BindingReaderTests(unittest.TestCase):
                 bind_classify.Classifier("Mod.R8PB", self.convs["posix"], surf, mr8p.unit, reserved, {},
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r18p.h", False)])
         # JVM descriptor & class-name injection rejection (no @extern breakout!).
-        for bad_desc in ("()V\") void pwn(); //", "(I", "I", "(Lbad name;)V", "(Q)V"):
+        for bad_desc in ("()V\") void pwn(); //", "(I", "I", "(Lbad name;)V", "(Q)V", "(Lcom/example/Foo\n;)V"):
             with self.assertRaises(ValueError, msg=bad_desc):
                 bind_foreign.parse_jvm_descriptor(bad_desc)
+        self.assertIsNone(bind_foreign.JVM_CLS_RE.match("com/example/Foo\n"))
+        self.assertIsNone(bind_foreign.JVM_ID_RE.match("FOO\n"))
         with self.assertRaises(conventions.BindingError):
             bind_emit._check_lit('a", "b") @externFn("x","y")', "owner")
+        # 12. Round-19: <cstr>/<int_lit> sentinels, _has_bad_alias non-scalars, failed_decl_name, union/struct tag spoofing, pascal_handle.
+        mr9c = bind_c.CReader(self.convs["c"], type_ranges=tr_all)
+        mr9c.read_text("typedef int cstr;\nstatic const cstr MY_NUM = 42;\ntypedef int int_lit;\nextern const int_lit N;\n")
+        m9c = bind_classify.Classifier("Mod.R9C", self.convs["c"], surf, mr9c.unit, reserved, {},
+                                       byt_ts, int_ts, sig_ts, tr_full).classify_all(["MY_NUM", "N"], [("r19.h", False)])
+        self.assertEqual([c.btrc_type for c in m9c.consts], ["i32", "i32"])
+        u_ev = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
+            'interface Evil { const cstr PWN = true ? "x" : "y"; const cstr NL = "a\nb"; };', "ev.idl")
+        for sym in ("Evil.PWN", "Evil.NL"):
+            with self.assertRaises(bind_classify.BindingError, msg=sym):
+                bind_classify.Classifier("Mod.Ev", self.convs["web"], surf, u_ev, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([sym], [("ev.idl", False)])
+        mr9w = bind_c.CReader(self.convs["windows"], type_ranges=tr_all)
+        mr9w.read_text(
+            "typedef struct Big { char pad[256]; } WORD;\nvoid fill_word(WORD *out);\n"
+            "typedef int *DWORD;\nvoid take_ptr(DWORD p);\n"
+            "union IUnknown { int a; };\nunion IUnknown *make_u(void);\n"
+        )
+        for fn_nm in ("fill_word", "take_ptr", "make_u"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R9W", self.convs["windows"], surf, mr9w.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r19w.h", False)])
+        mr9a = bind_c.CReader(self.convs["apple"], type_ranges=tr_all)
+        mr9a.read_text(
+            "typedef void (__cdecl *CFBadFnRef)(int);\nvoid use_cb(CFBadFnRef cb);\n"
+            "typedef int *MY_ATTR CFBadPtrRef;\nvoid use_bp(CFBadPtrRef p);\n"
+            "typedef int *CFIndex;\nvoid take_cfi(CFIndex x);\n"
+            "enum BadTagU : struct T { BTU_A = 1 };\n"
+        )
+        self.assertTrue(mr9a.unit.tags["BadTagU"].eval_failed)
+        for fn_nm in ("use_cb", "use_bp", "take_cfi"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R9A", self.convs["apple"], surf, mr9a.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r19a.h", False)])
+        mr9p = bind_c.CReader(self.convs["posix"], type_ranges=tr_all)
+        mr9p.read_text(
+            "struct FILE { int x; };\nstruct FILE *make_sf(void);\n"
+            "union FILE { int x; };\nunion FILE *make_uf(void);\n"
+            "struct DIR { int x; };\nstruct DIR *make_sd(void);\n"
+        )
+        for fn_nm in ("make_sf", "make_uf", "make_sd"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R9P", self.convs["posix"], surf, mr9p.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r19p.h", False)])
+        for desc, exp in (("Lfoo/bar/123;", "H_123"), ("Lfoo/bar/$1;", "H_1"), ("Lfoo/bar/$$;", "Handle")):
+            got = bind_classify.pascal_handle(desc, "")
+            self.assertEqual(got, exp)
+            self.assertTrue(got.isidentifier())
         rw_en = bind_c.CReader(self.convs["windows"], type_ranges=tr_all)
         rw_en.read_text("enum IMyEnum { IME_A = 1 };\nvoid use_win_enum(enum IMyEnum *p);\n")
         clf_w = bind_classify.Classifier("Mod.WinE", self.convs["windows"], surf, rw_en.unit, reserved, {},
