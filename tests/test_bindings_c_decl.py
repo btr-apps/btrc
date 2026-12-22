@@ -682,6 +682,16 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
              + "\n#define P (BASE + 0)\n#define Q (BASE + 0)\n"
              + "".join(f"#define Z_0 (A_{t} + 0)\n#define Q (BASE + 0)\n#define P (Z_0 + 0)\n#define Q (P + 0)\n"
                        f"#define P (BASE + 0)\n#define A_{t} (Q + 0)\n#define A_{t} (BASE + 0)\n" for t in range(1600)), None),
+            # Round-39: ord_out ranked-dependent index eliminates O(N^2) unranked fanout cycle toggles.
+            ("fanout_cyc_toggle_3200", "windows", "#define BASE 1\n#define M (BASE + 0)\n"
+             + "\n".join(f"#define C_{i} (M + 0)" for i in range(3200)) + "\n"
+             + "#define M (M + 0)\n#define M (BASE + 0)\n" * 3200, ("C_0", "1")),
+            ("unranked_cyc_toggle_3200", "windows", "#define BASE 1\n#define CYC (CYC + 0)\n#define M (BASE + 0)\n"
+             + "\n".join(f"#define C_{i} (M + CYC)" for i in range(3200)) + "\n"
+             + "#define M (CYC + 0)\n#define M (BASE + 0)\n" * 3200, None),
+            ("fanout_cyc_nodep_3200", "windows", "#define BASE 1\n#define M (BASE + 0)\n"
+             + "\n".join(f"#define C_{i} (M + 0)" for i in range(3200)) + "\n"
+             + "#define M (M + 0)\n#define M 1\n#define M (BASE + 0)\n" * 3200, ("C_0", "1")),
             ("fanout_nodep_1500", "windows", "#define BASE 1\n#define M (BASE + 0)\n"
              + "\n".join(f"#define C_{i} (M + 0)" for i in range(1500)) + "\n"
              + "#define M 1\n#define M (BASE + 0)\n" * 1000, ("C_0", "1")),
@@ -734,10 +744,13 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             u_cg = bind_c.read_c_headers(self.convs["apple"], [("CoreGraphics/CoreGraphics.h", True)], [], self.tr)
             for fb in ("CGPoint", "CGSize", "CGVector", "CGRect"):
                 self.assertFalse(fb in u_cg.types and u_cg.types[fb].kind == "unbindable", fb)
+            self.assertNotIn("CG_AVAILABLE_STARTING", u_cg.functions)
+            self.assertIn("kCGColorSpaceSRGB", u_cg.consts)
+            self.assertNotEqual(u_cg.functions["CGColorSpaceCreateDeviceRGB"].availability, "")
             bind_classify.Classifier(
                 "M.CG", self.convs["apple"], self.surf, u_cg, self.res, {},
                 self.byt, self.ints, self.sigs, self.tr).classify_all(
-                ["CGColorSpaceCreateDeviceRGB"], [("CoreGraphics/CoreGraphics.h", True)])
+                ["CGColorSpaceCreateDeviceRGB", "kCGColorSpaceSRGB"], [("CoreGraphics/CoreGraphics.h", True)])
             fn_ax = u_ak.functions["NSAccessibilityPostNotificationWithUserInfo"]
             self.assertEqual((len(fn_ax.params), fn_ax.params[2].name, fn_ax.params[2].type.base,
                               fn_ax.params[2].type.pointers), (3, "userInfo", "NSDictionary", 1))

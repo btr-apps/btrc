@@ -168,56 +168,71 @@ def topo_order_defs(seeds: set[str], sym_defs: dict[str, set[str]],
     return dirty, ordered
 
 
-def _unrank_cone(root: str, sym_defs: dict[str, set[str]], def_ord: dict[str, int]) -> None:
+def _drop_ord_edges(dn: str, active_defs: dict[str, tuple], ord_out: dict[str, set[str]]) -> None:
+    if dn in active_defs:
+        for tk in active_defs[dn][4]:
+            if (s := ord_out.get(tk)):
+                s.discard(dn)
+
+
+def _unrank_cone(root: str, active_defs: dict[str, tuple], def_ord: dict[str, int],
+                 ord_out: dict[str, set[str]]) -> None:
     def_ord.pop(root, None)
+    _drop_ord_edges(root, active_defs, ord_out)
     q = [root]
     while q:
-        for v in sym_defs.get(q.pop(), ()):
+        for v in ord_out.pop(q.pop(), ()):
             if v in def_ord:
                 del def_ord[v]
+                _drop_ord_edges(v, active_defs, ord_out)
                 q.append(v)
 
 
 def drop_active_def(dn: str, active_defs: dict[str, tuple], sym_defs: dict[str, set[str]],
-                    def_ord: dict[str, int]) -> tuple[int | None, bool]:
+                    def_ord: dict[str, int], ord_out: dict[str, set[str]]) -> tuple[int | None, bool]:
     """Removes `dn` from active deps (keeping its cached rank) and returns `(old_ord, was_unranked)`."""
     old = active_defs.pop(dn, None)
     for tk in (old or (0, "", "", None, ()))[4]:
         sym_defs[tk].discard(dn)
+        if (s := ord_out.get(tk)):
+            s.discard(dn)
     return def_ord.get(dn), (old is not None and dn not in def_ord)
 
 
 def set_active_def(dn: str, seq: int, db: str, hdr: str, real, deps: frozenset[str], old_ord: int | None,
-                   was_unr: bool, active_defs: dict[str, tuple], sym_defs: dict[str, set[str]],
-                   def_ord: dict[str, int], def_gap: dict[str, tuple[int, int, int]]) -> bool:
+                   active_defs: dict[str, tuple], sym_defs: dict[str, set[str]], def_ord: dict[str, int],
+                   ord_out: dict[str, set[str]], def_gap: dict[str, tuple[int, int, int]]) -> bool:
     """Registers `dn`'s dependencies and updates dynamic topological ranks; returns `True` if `dn` may close a cycle."""
     if not deps:
         return False
     active_defs[dn] = (seq, db, hdr, real, deps)
     for tk in deps:
         sym_defs.setdefault(tk, set()).add(dn)
-    return sync_def_ord(dn, deps, old_ord, active_defs, sym_defs, def_ord, def_gap, was_unr)
+    if sync_def_ord(dn, deps, old_ord, active_defs, def_ord, ord_out, def_gap):
+        return True
+    for tk in deps:
+        ord_out.setdefault(tk, set()).add(dn)
+    return False
 
 
 def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs: dict[str, tuple],
-                 sym_defs: dict[str, set[str]], def_ord: dict[str, int],
-                 def_gap: dict[str, tuple[int, int, int]], was_unr: bool = False) -> bool:
+                 def_ord: dict[str, int], ord_out: dict[str, set[str]],
+                 def_gap: dict[str, tuple[int, int, int]]) -> bool:
     """Maintains dynamic topological ranks on active macros, returning `True` if `dn` may close a cycle."""
     if not deps:
         return False
     if dn in deps or any(tk in active_defs and tk not in def_ord for tk in deps):
-        if not was_unr:
-            _unrank_cone(dn, sym_defs, def_ord)
+        _unrank_cone(dn, active_defs, def_ord, ord_out)
         return True
     lo = max((def_ord[tk] for tk in deps if tk in def_ord), default=None)
-    if not sym_defs.get(dn):
+    if not ord_out.get(dn):
         def_ord[dn] = 0 if lo is None else lo + 1
         return False
     if old_ord is not None and (lo is None or old_ord > lo):
         def_ord[dn] = old_ord
         return False
     if old_ord is None:
-        hi = min((def_ord[v] for v in sym_defs.get(dn, ()) if v in def_ord), default=None)
+        hi = min((def_ord[v] for v in ord_out.get(dn, ())), default=None)
         if lo is None:
             def_ord[dn] = 0 if hi is None else hi - 1
             return False
@@ -234,16 +249,16 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
     b_req, b_heap, b_work = {dn: b_top}, [(-b_top - 1, dn)], 0
     while f_heap and b_heap:
         fu, bw = f_heap[0][1], b_heap[0][1]
-        fcs = sym_defs.get(fu, ())
+        fcs = ord_out.get(fu, ())
         bps = deps if bw == dn else (active_defs[bw][4] if bw in active_defs else ())
         if f_work + len(fcs) + 1 <= max(b_work + len(bps) + 1, probe):
             heapq.heappop(f_heap)
             ru, f_work = f_req[fu], f_work + len(fcs) + 1
             for v in fcs:
-                if v == dn:
-                    _unrank_cone(dn, sym_defs, def_ord)
+                if v in deps:
+                    _unrank_cone(dn, active_defs, def_ord, ord_out)
                     return True
-                if v in def_ord and def_ord[v] <= ru:
+                if def_ord[v] <= ru:
                     if v not in f_req:
                         f_req[v] = ru + 1
                         heapq.heappush(f_heap, (def_ord[v], v))
@@ -254,7 +269,7 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
             rw, b_work = b_req[bw], b_work + len(bps) + 1
             for p in bps:
                 if p == dn:
-                    _unrank_cone(dn, sym_defs, def_ord)
+                    _unrank_cone(dn, active_defs, def_ord, ord_out)
                     return True
                 if p in def_ord and def_ord[p] >= rw:
                     if p not in b_req:
@@ -272,11 +287,16 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
     return False
 
 
-def restore_def_ords(ordered: list[tuple], seeds: set[str], active_defs: dict[str, tuple],
-                     def_ord: dict[str, int]) -> None:
+def restore_def_ords(dirty: set[str], ordered: list[tuple], seeds: set[str], active_defs: dict[str, tuple],
+                     def_ord: dict[str, int], ord_out: dict[str, set[str]]) -> None:
     """Restores topological ranks for unranked acyclic seeds and acyclic macros replayed in Kahn order."""
+    for dn in dirty:
+        def_ord.pop(dn, None)
+        _drop_ord_edges(dn, active_defs, ord_out)
     for dn in (*(s for s in seeds if s not in def_ord), *(item[0] for item in ordered)):
         if dn in active_defs:
             deps = active_defs[dn][4]
             if all(tk not in active_defs or tk in def_ord for tk in deps):
                 def_ord[dn] = max((def_ord[tk] for tk in deps if tk in def_ord), default=-1) + 1
+                for tk in deps:
+                    ord_out.setdefault(tk, set()).add(dn)

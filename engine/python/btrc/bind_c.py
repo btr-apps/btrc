@@ -23,7 +23,7 @@ class CReader:
             conv, list(search_dirs), list(quote_dirs), RawUnit(), bool_type)
         self.visited, self.seen_files, self.top_paths, self._def_seq, self.hdr_children = {}, set(), set(), 0, {}
         self.hdr_parents, self.top_aliases, self.enum_vals, self.macros = {}, {}, {}, {}
-        self._active_defs, self._sym_defs, self._def_ord, self._def_gap = {}, {}, {}, {}
+        self._active_defs, self._sym_defs, self._def_ord, self._ord_out, self._def_gap = {}, {}, {}, {}, {}
         self._alias_deps, self._alias_base, self._cast_state, self._aliases = {}, {}, {}, bind_graph.AliasForest()
         self._non_int, self._dirty_casts = set(), set()
         self.objc_types = set(conv.syntax_union("objc_id", "objc_sel", "objc_instancetype"))
@@ -114,7 +114,8 @@ class CReader:
                                               ref.nullable, ref.is_macro, ref.c_tag, ref.in_nonnull, real)
 
     def _drop_def(self, dn: str, clear_val: bool = True) -> tuple[bool, int | None, bool]:
-        old_ord, was_unr = bind_graph.drop_active_def(dn, self._active_defs, self._sym_defs, self._def_ord)
+        old_ord, was_unr = bind_graph.drop_active_def(
+            dn, self._active_defs, self._sym_defs, self._def_ord, self._ord_out)
         if (had := self.macros.pop(dn, None) is not None) and clear_val:
             self.enum_vals.pop(dn, None)
             self.unit.consts.pop(dn, None)
@@ -150,8 +151,8 @@ class CReader:
                 deps = (frozenset(tk for tk in bind_scan.C_TOKEN.findall(db) if tk.isidentifier())
                         if any(ch.isalpha() or ch == "_" for ch in db) else frozenset())
                 self._def_seq += 1 if deps else 0
-                cyc = bind_graph.set_active_def(dn, self._def_seq, db, hdr, real, deps, old_ord, was_unr,
-                                                self._active_defs, self._sym_defs, self._def_ord, self._def_gap)
+                cyc = bind_graph.set_active_def(dn, self._def_seq, db, hdr, real, deps, old_ord, self._active_defs,
+                                                self._sym_defs, self._def_ord, self._ord_out, self._def_gap)
                 cur_v = (self.enum_vals.get(dn), self.unit.consts.get(dn))
                 if self._sym_defs.get(dn) and (
                         cur_v != prev_v or (cyc and cur_v != (None, None)) or (was_unr and not cyc)):
@@ -166,10 +167,9 @@ class CReader:
         for dn in dirty:
             self.enum_vals.pop(dn, None)
             self.unit.consts.pop(dn, None)
-            self._def_ord.pop(dn, None)
         for dn, db, hdr, real in ordered:
             self._record_macro(dn, db, hdr, real)
-        bind_graph.restore_def_ords(ordered, changed, self._active_defs, self._def_ord)
+        bind_graph.restore_def_ords(dirty, ordered, changed, self._active_defs, self._def_ord, self._ord_out)
         changed.clear()
 
     def _parse_tokens(self, toks: list[str], header: str, real: Path | None,
