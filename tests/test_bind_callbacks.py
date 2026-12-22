@@ -1,0 +1,504 @@
+"""End-to-end live ISO C11 `-pedantic-errors` tests for callbacks, ObjC delegates/blocks,
+COM vtables/calls, C records, variadic overrides, `str_array`, and `wide_text` (Step 15.3).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+from btrc import bind_c, bind_classify, bind_emit, build, conventions, loader  # noqa: E402
+
+LANGUAGE, CORE = ROOT / "spec", ROOT / "tests" / "corpus" / "Core"
+
+
+def _make_pkg(tmp: Path, name: str, files: dict[str, str]) -> Path:
+    pkg = (tmp / name).resolve()
+    pkg.mkdir(parents=True, exist_ok=True)
+    rel_core = os.path.relpath(CORE.resolve(), pkg)
+    (pkg / "package.btrd").write_text(f"package {name};\n@path(\"{rel_core}\") dependency Library.Core;\n")
+    for rel, text in files.items():
+        p = pkg / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    return pkg
+
+
+def _run_pkg(pkg: Path, store: Path, target: str = "") -> tuple[build.Result, str]:
+    kw = {"target": target} if target else {}
+    res = build.build(pkg, store, language=LANGUAGE, **kw)
+    out = ""
+    if not res.diagnostics and res.executable is not None:
+        proc = subprocess.run([str(res.executable)], capture_output=True, text=True, timeout=30)
+        if proc.returncode != 0:
+            raise AssertionError(f"executable failed ({proc.returncode}): {proc.stderr}")
+        out = proc.stdout
+    return res, out
+
+
+class BindCallbackTests(unittest.TestCase):
+    def test_c_callbacks_self_close_realtime_and_effects(self):
+        """Live C callbacks: normal dispatch, post-close fallback, self-close without deadlock,
+        @realtime callback enforcement, and static E0136 rejections."""
+        hdr = (
+            "#include <stdint.h>\n"
+            "#include <string.h>\n"
+            "typedef int32_t (*math_cb_t)(void *ctx, int32_t x);\n"
+            "typedef struct {\n"
+            "    math_cb_t fn;\n"
+            "    void *ctx;\n"
+            "    char label[32];\n"
+            "    uint16_t wlabel[16];\n"
+            "    uint8_t tag[4];\n"
+            "} cb_table_t;\n"
+            "static inline int32_t invoke_direct(math_cb_t fn, void *ctx, int32_t x) {\n"
+            "    return fn(ctx, x);\n"
+            "}\n"
+            "static inline int32_t invoke_table(cb_table_t *tbl, int32_t x) {\n"
+            "    return tbl->fn(tbl->ctx, x);\n"
+            "}\n"
+            "static inline void fill_table_labels(cb_table_t *tbl) {\n"
+            "    memcpy(tbl->label, \"audio-ok\", 9);\n"
+            "    tbl->wlabel[0] = 65; tbl->wlabel[1] = 66; tbl->wlabel[2] = 0;\n"
+            "    tbl->tag[0] = 1; tbl->tag[1] = 2; tbl->tag[2] = 3; tbl->tag[3] = 4;\n"
+            "}\n"
+        )
+        toml = (
+            '[[native.bindings]]\n'
+            'module = "CbApp.Raw"\n'
+            'conventions = "c"\n'
+            'header = ["cb_probe.h"]\n'
+            'symbols = ["invoke_table", "fill_table_labels"]\n'
+            '\n'
+            '[[native.bindings.callbacks]]\n'
+            'name = "MathCb"\n'
+            'c-result = "int32_t"\n'
+            'result = "i32"\n'
+            'closed-value = "-99"\n'
+            'params = [\n'
+            '    { name = "ctx", c-type = "void *", role = "context" },\n'
+            '    { name = "x", c-type = "int32_t", type = "i32" },\n'
+            ']\n'
+            'calls = [{ symbol = "invoke_direct", fn = "fn", ctx = "ctx", fn-c-type = "math_cb_t" }]\n'
+            '\n'
+            '[[native.bindings.callbacks]]\n'
+            'name = "RtCb"\n'
+            'c-result = "int32_t"\n'
+            'result = "i32"\n'
+            'closed-value = "-1"\n'
+            'realtime = true\n'
+            'params = [\n'
+            '    { name = "ctx", c-type = "void *", role = "context" },\n'
+            '    { name = "x", c-type = "int32_t", type = "i32" },\n'
+            ']\n'
+            'calls = [{ name = "invoke_rt", symbol = "invoke_direct", fn = "fn", ctx = "ctx", fn-c-type = "math_cb_t" }]\n'
+            '\n'
+            '[[native.bindings.records]]\n'
+            'name = "CbTable"\n'
+            'c-type = "cb_table_t"\n'
+            'fields = [\n'
+            '    { name = "fn", btrc = "setHandler", kind = "callback", callback = "MathCb", ctx-field = "ctx", fn-c-type = "math_cb_t" },\n'
+            '    { name = "label", btrc = "label", kind = "cstr" },\n'
+            '    { name = "wlabel", btrc = "wlabel", kind = "wstr", max-len = 16 },\n'
+            '    { name = "tag", btrc = "tag", kind = "bytes", max-len = 4 },\n'
+            ']\n'
+        )
+        main_ok = (
+            "import CbApp.Raw;\n"
+            "void main() {\n"
+            "\ti32 scale = 3;\n"
+            "\ti32 a = 0; i32 b = 0; i32 after = 0;\n"
+            "\tCbTable tbl = CbTable();\n"
+            "\tMathCb cb = MathCb((i32 x) => x * scale);\n"
+            "\ttry {\n"
+            "\t\ta = invoke_direct(cb, 7);\n"
+            "\t\ttbl.setHandler(cb);\n"
+            "\t\tb = invoke_table(tbl, 10);\n"
+            "\t} finally {\n"
+            "\t\tcb.close();\n"
+            "\t}\n"
+            "\tafter = invoke_table(tbl, 10);\n"
+            "\tfill_table_labels(tbl);\n"
+            "\tstring lbl = tbl.label();\n"
+            "\tMemoryRange<u16> wl = tbl.wlabel();\n"
+            "\tMemoryRange<u8> tg = tbl.tag();\n"
+            "\tMemoryRange<u8> ntg = MemoryRange.allocate<u8>(4);\n"
+            "\tntg[0] = 9; ntg[1] = 8; ntg[2] = 7; ntg[3] = 6;\n"
+            "\ttbl.setTag(ntg);\n"
+            "\tMemoryRange<u8> tg2 = tbl.tag();\n"
+            "\t// Self-close inside callback must not deadlock.\n"
+            "\tMathCb? holder = null;\n"
+            "\ti32 s1 = 0;\n"
+            "\ttry {\n"
+            "\t\tholder = MathCb((i32 v) => {\n"
+            "\t\t\tif (holder != null) {\n"
+            "\t\t\t\tholder.close();\n"
+            "\t\t\t}\n"
+            "\t\t\treturn v + 5;\n"
+            "\t\t});\n"
+            "\t\tif (holder != null) {\n"
+            "\t\t\ts1 = invoke_direct(holder, 12);\n"
+            "\t\t}\n"
+            "\t} finally {\n"
+            "\t\tif (holder != null) {\n"
+            "\t\t\tholder.close();\n"
+            "\t\t}\n"
+            "\t}\n"
+            "\t// Realtime callback execution.\n"
+            "\ti32 r1 = 0;\n"
+            "\tRtCb rt = RtCb((i32 v) => v + 100);\n"
+            "\ttry {\n"
+            "\t\tr1 = invoke_rt(rt, 23);\n"
+            "\t} finally {\n"
+            "\t\trt.close();\n"
+            "\t}\n"
+            "\tConsole.print(f\"{a},{b},{after},{lbl},{wl.length},{wl[0]},{tg[3]},{tg2[0]},{s1},{r1}\");\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            pkg = _make_pkg(tmp, "CbApp", {"cb_probe.h": hdr, "btrc.toml": toml, "Main.btrc": main_ok})
+            res, out = _run_pkg(pkg, tmp / "store")
+            self.assertEqual(res.diagnostics, [], res.diagnostics)
+            self.assertEqual(out.strip(), "21,30,-99,audio-ok,2,65,4,9,17,123")
+
+            # Verify lock drift (E0145) when callbacks/records change.
+            rep_path = pkg / "build" / "bindings" / "CbApp.Raw.report.json"
+            self.assertTrue(rep_path.is_file())
+            (pkg / "btrc.lock").write_text('[bindings]\n"CbApp.Raw" = "deadbeef"\n')
+            res_lock = build.build(pkg, tmp / "store", language=LANGUAGE)
+            self.assertTrue(any("E0145" in d for d in res_lock.diagnostics), res_lock.diagnostics)
+            (pkg / "btrc.lock").unlink()
+
+            # Effect safety: throwing callback must be rejected statically (E0136).
+            bad_throw = (
+                "import CbApp.Raw;\n"
+                "i32 boom(i32 x) { throw Error(\"no\"); }\n"
+                "void main() {\n"
+                "\tMathCb cb = MathCb((i32 x) => boom(x));\n"
+                "\tcb.close();\n"
+                "}\n"
+            )
+            (pkg / "Main.btrc").write_text(bad_throw)
+            res_bad = build.build(pkg, tmp / "store", language=LANGUAGE)
+            self.assertTrue(any("E0136" in d for d in res_bad.diagnostics), res_bad.diagnostics)
+
+            # Effect safety: @realtime function cannot call @blocking(threadWait) cb.close() (E0136).
+            bad_rt_close = (
+                "import CbApp.Raw;\n"
+                "@realtime void badClose(@closes RtCb cb) {\n"
+                "\tcb.close();\n"
+                "}\n"
+                "void main() {\n"
+                "\tRtCb rt = RtCb((i32 v) => v);\n"
+                "\tbadClose(rt);\n"
+                "}\n"
+            )
+            (pkg / "Main.btrc").write_text(bad_rt_close)
+            res_rt = build.build(pkg, tmp / "store", language=LANGUAGE)
+            self.assertTrue(any("E0136" in d for d in res_rt.diagnostics), res_rt.diagnostics)
+
+            # Effect safety: @realtime callback rejects allocating closure (E0136).
+            bad_rt_alloc = (
+                "import CbApp.Raw;\n"
+                "void main() {\n"
+                "\tRtCb rt = RtCb((i32 v) => {\n"
+                "\t\tVector<i32> tmp = Vector<i32>();\n"
+                "\t\ttmp.push(v);\n"
+                "\t\treturn tmp[0];\n"
+                "\t});\n"
+                "\trt.close();\n"
+                "}\n"
+            )
+            (pkg / "Main.btrc").write_text(bad_rt_alloc)
+            res_alloc = build.build(pkg, tmp / "store", language=LANGUAGE)
+            self.assertTrue(any("E0136" in d for d in res_alloc.diagnostics), res_alloc.diagnostics)
+
+    def test_com_sink_and_com_calls_live_c11(self):
+        """Live pure ISO C11 COM IUnknown sink (multi-IID QueryInterface, AddRef/Release,
+        custom vtable methods) invoked through `@externComCall` with HRESULT status checks."""
+        hdr = (
+            "#include <stdint.h>\n"
+            "typedef struct probe_com_obj *probe_com_t;\n"
+            "static inline int32_t probe_qi(probe_com_t obj, int use_custom) {\n"
+            "    const uint8_t custom[16] = { 204, 138, 145, 36, 179, 100, 193, 55, 140, 169, 116, 166, 110, 153, 87, 168 };\n"
+            "    const uint8_t iunk[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 192, 0, 0, 0, 0, 0, 0, 70 };\n"
+            "    const uint8_t bad[16] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };\n"
+            "    const uint8_t *riid = use_custom == 1 ? custom : (use_custom == 0 ? iunk : bad);\n"
+            "    typedef struct { void (* const *lpVtbl)(void); } iface_t;\n"
+            "    const iface_t *o = (const iface_t *)obj;\n"
+            "    void *out = 0;\n"
+            "    int32_t hr = ((int32_t (*)(void *, const void *, void **))o->lpVtbl[0])(obj, riid, &out);\n"
+            "    if (hr == 0 && out != 0) {\n"
+            "        ((uint32_t (*)(void *))o->lpVtbl[2])(out);\n"
+            "    }\n"
+            "    return hr;\n"
+            "}\n"
+        )
+        toml = (
+            '[[native.bindings]]\n'
+            'module = "ComApp.Raw"\n'
+            'conventions = "c"\n'
+            'header = ["com_probe.h"]\n'
+            'symbols = ["probe_qi"]\n'
+            '\n'
+            '[[native.bindings.com-sinks]]\n'
+            'name = "CalcSink"\n'
+            'iids = ["24918ACC-64B3-37C1-8CA9-74A66E9957A8"]\n'
+            "handle-pattern = '^probe_com_t$'\n"
+            'handle-c-type = "probe_com_t"\n'
+            'methods = [\n'
+            '    { name = "addPair", c-result = "int32_t", result = "i32", closed-value = "-7", params = [{ name = "a", c-type = "int32_t", type = "i32" }, { name = "b", c-type = "int32_t", type = "i32" }] },\n'
+            '    { name = "checkHr", c-result = "int32_t", result = "i32", closed-value = "-2147467259", params = [{ name = "code", c-type = "int32_t", type = "i32" }] },\n'
+            ']\n'
+            '\n'
+            '[[native.bindings.com-calls]]\n'
+            'name = "callAddPair"\n'
+            'handle = "CalcSink"\n'
+            'slot = 3\n'
+            'c-result = "int32_t"\n'
+            'result = "i32"\n'
+            'params = [{ name = "a", c-type = "int32_t", type = "i32" }, { name = "b", c-type = "int32_t", type = "i32" }]\n'
+            '\n'
+            '[[native.bindings.com-calls]]\n'
+            'name = "callCheckHr"\n'
+            'handle = "CalcSink"\n'
+            'slot = 4\n'
+            'c-result = "int32_t"\n'
+            'result = "i32"\n'
+            'status = "negative"\n'
+            'params = [{ name = "code", c-type = "int32_t", type = "i32" }]\n'
+        )
+        main_src = (
+            "import ComApp.Raw;\n"
+            "void main() {\n"
+            "\ti32 sum = 0; i32 q0 = -1; i32 q1 = -1; i32 q2 = 0; i32 caught = 0;\n"
+            "\tCalcSink sink = CalcSink((i32 a, i32 b) => a + b * 10, (i32 code) => code);\n"
+            "\ttry {\n"
+            "\t\tsum = callAddPair(sink, 4, 5);\n"
+            "\t\tq0 = probe_qi(sink, 0);\n"
+            "\t\tq1 = probe_qi(sink, 1);\n"
+            "\t\tq2 = probe_qi(sink, 2);\n"
+            "\t\tcallCheckHr(sink, 0);\n"
+            "\t\ttry {\n"
+            "\t\t\tcallCheckHr(sink, -5);\n"
+            "\t\t} catch (PlatformError e) {\n"
+            "\t\t\tcaught = e.code;\n"
+            "\t\t}\n"
+            "\t} finally {\n"
+            "\t\tsink.close();\n"
+            "\t}\n"
+            "\tConsole.print(f\"{sum},{q0},{q1},{q2 < 0},{caught}\");\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            pkg = _make_pkg(tmp, "ComApp", {"com_probe.h": hdr, "btrc.toml": toml, "Main.btrc": main_src})
+            res, out = _run_pkg(pkg, tmp / "store")
+            self.assertEqual(res.diagnostics, [], res.diagnostics)
+            self.assertEqual(out.strip(), "54,0,0,true,-5")
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Objective-C runtime and POSIX SDK test")
+    def test_macos_objc_delegate_block_posix_records_variadic_and_str_array(self):
+        """Live macOS: ObjC dynamic delegate + @protocol auto-lookup + Block ABI + POSIX
+        `clock_gettime` (`struct timespec`), `pthread_mutex_t`, `open` (`variadic`), `posix_spawn` (`str_array`)."""
+        objc_hdr = (
+            "#include <objc/message.h>\n"
+            "#include <objc/runtime.h>\n"
+            "#include <stdint.h>\n"
+            "typedef struct probe_del_obj *probe_del_t;\n"
+            "struct btrc_probe_blk { void *isa; int flags; int res; void (*invoke)(void); };\n"
+            "static inline int32_t run_objc_probe(probe_del_t del, int32_t x) {\n"
+            "    return ((int32_t (*)(id, SEL, int32_t))objc_msgSend)((id)del, sel_registerName(\"computeValue:\"), x);\n"
+            "}\n"
+            "static inline int32_t run_blk_probe(void *blk, int32_t x) {\n"
+            "    struct btrc_probe_blk *b = (struct btrc_probe_blk *)blk;\n"
+            "    return ((int32_t (*)(void *, int32_t))b->invoke)(blk, x);\n"
+            "}\n"
+        )
+        proto_hdr = (
+            "@protocol ProbeMathProto\n"
+            "- (int)computeValue:(int)x;\n"
+            "@end\n"
+        )
+        toml = (
+            '[[native.bindings]]\n'
+            'module = "MacApp.ObjC"\n'
+            'conventions = "apple"\n'
+            'sdk-header = ["Foundation/NSObject.h"]\n'
+            'header = ["objc_probe.h", "proto_probe.h"]\n'
+            'symbols = ["run_objc_probe"]\n'
+            '\n'
+            '[[native.bindings.delegates]]\n'
+            'name = "MathDelegate"\n'
+            'objc-name = "BtrcTestMathDelegate"\n'
+            'super = "NSObject"\n'
+            'protocols = ["ProbeMathProto"]\n'
+            "handle-pattern = '^probe_del_t$'\n"
+            'handle-c-type = "probe_del_t"\n'
+            'methods = [\n'
+            '    { selector = "computeValue:", name = "compute", closed-value = "-3" },\n'
+            ']\n'
+            '\n'
+            '[[native.bindings.callbacks]]\n'
+            'name = "MathBlock"\n'
+            'mode = "objcBlock"\n'
+            'c-result = "int32_t"\n'
+            'result = "i32"\n'
+            'closed-value = "-4"\n'
+            'params = [{ name = "x", c-type = "int32_t", type = "i32" }]\n'
+            'calls = [{ symbol = "run_blk_probe", fn = "blk" }]\n'
+            '\n'
+            '[[native.bindings]]\n'
+            'module = "MacApp.Posix"\n'
+            'conventions = "posix"\n'
+            'sdk-header = ["time.h", "pthread.h", "fcntl.h", "unistd.h", "spawn.h", "sys/wait.h"]\n'
+            'symbols = ["CLOCK_MONOTONIC", "clock_gettime", "pthread_mutex_init", "pthread_mutex_lock",\n'
+            '           "pthread_mutex_unlock", "O_CREAT", "O_RDWR", "O_TRUNC", "open", "write", "close",\n'
+            '           "posix_spawn", "waitpid"]\n'
+            '\n'
+            '[native.bindings.overrides.open]\n'
+            'variadic = ["mode_t"]\n'
+            '\n'
+            '[native.bindings.overrides.pthread_mutex_init.parameters]\n'
+            'arg1 = "nullable"\n'
+            '\n'
+            '[native.bindings.overrides.posix_spawn]\n'
+            'status = "nonZero"\n'
+            '[native.bindings.overrides.posix_spawn.parameters]\n'
+            'arg0 = "out"\n'
+            'arg2 = "nullable"\n'
+            'arg3 = "nullable"\n'
+            '__envp = "nullable_str_array"\n'
+            '\n'
+            '[native.bindings.overrides.waitpid.parameters]\n'
+            'arg1 = "out"\n'
+            '\n'
+            '[[native.bindings.records]]\n'
+            'name = "Timespec"\n'
+            'c-type = "struct timespec"\n'
+            'fields = [\n'
+            '    { name = "tv_sec", btrc = "sec", type = "i64", c-type = "time_t" },\n'
+            '    { name = "tv_nsec", btrc = "nsec", type = "i64", c-type = "long" },\n'
+            ']\n'
+            '\n'
+            '[[native.bindings.records]]\n'
+            'name = "PthreadMutex"\n'
+            'c-type = "pthread_mutex_t"\n'
+            'destroy = "pthread_mutex_destroy"\n'
+            '\n'
+            '[[native.bindings.records]]\n'
+            'name = "PthreadMutexAttr"\n'
+            'c-type = "pthread_mutexattr_t"\n'
+            '\n'
+            '[[native.bindings.records]]\n'
+            'name = "SpawnFileActions"\n'
+            'c-type = "posix_spawn_file_actions_t"\n'
+            'alloc = false\n'
+            '\n'
+            '[[native.bindings.records]]\n'
+            'name = "SpawnAttr"\n'
+            'c-type = "posix_spawnattr_t"\n'
+            'alloc = false\n'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            out_file = str(tmp / "var_test.txt")
+            main_src = (
+                "import MacApp.ObjC;\n"
+                "import MacApp.Posix;\n"
+                "void main() {\n"
+                "\ti32 d1 = 0; i32 b1 = 0;\n"
+                "\tMathDelegate del = MathDelegate((i32 x) => x * 4 + 1);\n"
+                "\ttry {\n"
+                "\t\td1 = run_objc_probe(del, 9);\n"
+                "\t} finally {\n"
+                "\t\tdel.close();\n"
+                "\t}\n"
+                "\tMathBlock blk = MathBlock((i32 x) => x + 50);\n"
+                "\ttry {\n"
+                "\t\tb1 = run_blk_probe(blk, 8);\n"
+                "\t} finally {\n"
+                "\t\tblk.close();\n"
+                "\t}\n"
+                "\tTimespec ts = Timespec();\n"
+                "\ti32 cg = clock_gettime(i32(CLOCK_MONOTONIC()), ts);\n"
+                "\tbool tsOk = cg == 0 && ts.sec() > 0;\n"
+                "\tPthreadMutex mu = PthreadMutex();\n"
+                "\ti32 m1 = pthread_mutex_init(mu, null);\n"
+                "\ti32 m2 = pthread_mutex_lock(mu);\n"
+                "\ti32 m3 = pthread_mutex_unlock(mu);\n"
+                f"\ti32 fd = open(\"{out_file}\", i32(O_CREAT() | O_RDWR() | O_TRUNC()), 420);\n"
+                "\tMemoryRange<u8> payload = \"ok\".toNullTerminatedBytes();\n"
+                "\ti64 wn = write(fd, payload.slice(0, 2));\n"
+                "\tclose(fd);\n"
+                "\tVector<string> argv = Vector<string>();\n"
+                "\targv.push(\"/usr/bin/true\");\n"
+                "\ti32 pid = posix_spawn(\"/usr/bin/true\", null, null, argv, null);\n"
+                "\tvar (wp, wstat) = waitpid(pid, 0);\n"
+                "\tConsole.print(f\"{d1},{b1},{tsOk},{m1 == 0 && m2 == 0 && m3 == 0},{wn},{wp == pid && wstat == 0}\");\n"
+                "}\n"
+            )
+            pkg = _make_pkg(tmp, "MacApp", {"objc_probe.h": objc_hdr, "proto_probe.h": proto_hdr,
+                                            "btrc.toml": toml, "Main.btrc": main_src})
+            res, out = _run_pkg(pkg, tmp / "store", target="macos")
+            self.assertEqual(res.diagnostics, [], res.diagnostics)
+            self.assertEqual(out.strip(), "37,58,true,true,2,true")
+            self.assertEqual(Path(out_file).read_text(), "ok")
+
+    def test_windows_wide_text_and_wsa_status_emission(self):
+        """Verifies opt-in `wide_text` (`LPCWSTR` -> `MemoryRange<u16>` + NUL check) and `wsa`/`invalidWin`/`nullWin`."""
+        lang = loader.load(LANGUAGE)
+        convs = conventions.load_conventions(lang)
+        surf = conventions.load_surface(lang)
+        tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
+              if t.lowest is not None and t.highest is not None and t.mantissa is None}
+        int_t = frozenset(tr)
+        signed_t = frozenset(n for n, (lo, _) in tr.items() if lo < 0)
+        byte_t = frozenset(n for n, (lo, hi) in tr.items() if lo >= -128 and hi <= 255)
+        reserved = frozenset(lang.keywords | set(lang.types) | set(lang.aliases) | set(lang.prelude) | set(lang.generic))
+        rw = bind_c.CReader(convs["windows"], type_ranges=tr)
+        rw.read_text(
+            "typedef const WCHAR *LPCWSTR;\n"
+            "typedef UINT_PTR SOCKET;\n"
+            "typedef void *HANDLE;\n"
+            "typedef void *HINTERNET;\n"
+            "BOOL WINAPI CloseHandle(HANDLE h);\n"
+            "int WINAPI closesocket(SOCKET s);\n"
+            "BOOL WINAPI WinHttpCloseHandle(HINTERNET h);\n"
+            "HANDLE WINAPI CreateFileW(_In_ LPCWSTR lpFileName, _In_ DWORD dwDesiredAccess);\n"
+            "HINTERNET WINAPI WinHttpOpen(_In_opt_ LPCWSTR agent, _In_ DWORD access);\n"
+            "SOCKET WINAPI socket(int af, int type, int proto);\n"
+            "int WINAPI send(SOCKET s, const BYTE *buf, int len, int flags);\n"
+        )
+        ovs = {
+            "CreateFileW": {"status": "invalidWin", "parameters": {"lpFileName": "wide_text"}},
+            "WinHttpOpen": {"status": "nullWin", "parameters": {"agent": "nullable_wide_text"}},
+            "send": {"status": "wsa"},
+        }
+        clf = bind_classify.Classifier("Win.Test", convs["windows"], surf, rw.unit, reserved, ovs,
+                                       byte_t, int_t, signed_t, tr)
+        mod = clf.classify_all(["CreateFileW", "WinHttpOpen", "socket", "send"], [("winsock2.h", True), ("winhttp.h", True)])
+        conventions.finalize_report(mod, convs["windows"], ovs)
+        src = bind_emit.emit_module(surf, convs["windows"], mod, rw.unit, frozenset({"f32", "f64"}), tr)
+        self.assertIn("public WinHandle CreateFileW(MemoryRange<u16> lpFileName, u32 dwDesiredAccess)", src)
+        self.assertIn("lpFileName[lpFileName.length - 1] != 0", src)
+        self.assertIn("@externIsInvalidHandle(raw_res)", src)
+        self.assertIn("public WinHttpHandle WinHttpOpen(MemoryRange<u16>? agent, u32 access)", src)
+        self.assertIn("@externIsNull(raw_res)", src)
+        self.assertIn("public Socket socket(i32 af, i32 type, i32 proto)", src)
+        self.assertIn("raw_res == 18446744073709551615", src)
+        self.assertIn("@externWsaError", src)
+        self.assertIn("public i32 send(Socket s, MemoryRange<u8> buf, i32 flags)", src)
+        self.assertEqual(mod.link_flags, ["-lws2_32", "-lwinhttp"])
+
+
+if __name__ == "__main__":
+    unittest.main()

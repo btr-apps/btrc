@@ -35,12 +35,12 @@ class Classifier:
         self.handles, self._handle_raw, raw_ptr = {}, {}, self._mp("rawPtr")
         self._rx_handles = [(re.compile(h["pattern"]), h, h.get("catchAll", "").startswith("t"),
                              h.get("noAggregate", "").startswith("t"), h.get("rawType", raw_ptr),
-                             bool(h.get("abiType")), h.get("noTag", "").startswith("t")) for h in conv.handles]
-        self._blocking_kinds = frozenset(
-            s.strip() for s in surface.part("host", "blockingKinds").split(",") if s.strip())
-        self._infallible = self._rule_words("infallible", "symbols", False)
-        self._out_names, self._len_names = (
-            self._rule_words("out_name", "names", True), self._rule_words("buffer_pair", "lenNames", True))
+                             bool(h.get("abiType")), h.get("noTag", "").startswith("t"),
+                             h.get("isRecord", "").startswith("t")) for h in conv.handles]
+        self._blocking_kinds = frozenset(t for s in surface.part("host", "blockingKinds").split(",") if (t := s.strip()))
+        self._infallible, self._out_names, self._len_names = (
+            self._rule_words("infallible", "symbols", False), self._rule_words("out_name", "names", True),
+            self._rule_words("buffer_pair", "lenNames", True))
         self._used_ov, self._used_fns = set(), set()
 
     def _err(self, msg: str) -> BindingError:
@@ -57,18 +57,15 @@ class Classifier:
         return self._mp("optType").format(inner=inner) if is_null else inner
 
     def _alloc_top_name(self, raw: str, fallback: str = "fn", reserve_raw: bool = False) -> str:
-        cand = base = br.safe_ident(raw, self.reserved, fallback)
-        suf = 1
+        cand, suf = (base := br.safe_ident(raw, self.reserved, fallback)), 1
         while cand in self._used_fns or (reserve_raw and f"raw_{cand}" in self._used_fns):
             cand, suf = f"{base}_{suf}", suf + 1
         self._used_fns.update((cand, f"raw_{cand}") if reserve_raw else (cand,))
         return cand
 
     def _seq_elem_type(self, raw_elem: str) -> str:
-        if raw_elem.endswith("?"):
-            return ""
-        res = self._resolve_alias(RawTypeRef(raw_elem, raw_elem))
-        if res.seq_elem or res.is_promise or res.nullable is True or res.fn_ptr is not None:
+        res = None if raw_elem.endswith("?") else self._resolve_alias(RawTypeRef(raw_elem, raw_elem))
+        if res is None or res.seq_elem or res.is_promise or res.nullable is True or res.fn_ptr is not None:
             return ""
         return self.conv.type_maps.get(res.raw, {}).get("to", "") or (
             sh.name if (sh := self._match_handle(res.raw)) else "")
@@ -84,15 +81,15 @@ class Classifier:
 
     def _has_handle(self, raw: str, include_fallback: bool = True, c_tag: str = "") -> bool:
         rp, rv = self._mp("rawPtr"), self._mp("rawVoid")
-        return any((include_fallback or not fb) and rx.match(raw) and not br.is_non_handle_type(
-            raw, self.unit, self.conv, no_agg, c_tag, rt, rp, rv, allow_agg, no_tag)
-            for rx, _, fb, no_agg, rt, allow_agg, no_tag in self._rx_handles)
+        return any((include_fallback or not fb) and rx.match(raw) and (is_rec or not br.is_non_handle_type(
+            raw, self.unit, self.conv, no_agg, c_tag, rt, rp, rv, allow_agg, no_tag))
+            for rx, _, fb, no_agg, rt, allow_agg, no_tag, is_rec in self._rx_handles)
 
     def _match_handle(self, raw: str, c_tag: str = "") -> HandleSpec | None:
         ut, rp, rv = self.unit.types.get(raw), self._mp("rawPtr"), self._mp("rawVoid")
-        for rx, spec, _, no_agg, rt, allow_agg, no_tag in self._rx_handles:
-            if rx.match(raw) and not br.is_non_handle_type(
-                    raw, self.unit, self.conv, no_agg, c_tag, rt, rp, rv, allow_agg, no_tag):
+        for rx, spec, _, no_agg, rt, allow_agg, no_tag, is_rec in self._rx_handles:
+            if rx.match(raw) and (is_rec or not br.is_non_handle_type(
+                    raw, self.unit, self.conv, no_agg, c_tag, rt, rp, rv, allow_agg, no_tag)):
                 hname = spec.get("name") or pascal_handle(raw, spec.get("strip", ""))
                 if not (hname.isascii() and hname.isidentifier()) or hname in self.reserved:
                     raise self._err(f"handle name '{hname}' (for '{raw}') conflicts with reserved or prelude type")
@@ -231,8 +228,8 @@ class Classifier:
             if okey := (p.name if p.name in p_ov else (pname if pname in p_ov else "")):
                 seen_ov.add(okey)
             if ref.is_promise or br.is_callback_ref(ref, self.unit):
-                raise self._err(f"{'Promise' if ref.is_promise else 'callback'} parameter "
-                                f"'{p.name or pname}' of '{sym_key}' ({p.type.raw}) not bindable")
+                k = "Promise" if ref.is_promise else "callback"
+                raise self._err(f"{k} parameter '{p.name or pname}' of '{sym_key}' ({p.type.raw}) not bindable")
             if ref.array_len is not None:
                 if not br.is_valid_out_array(ref, po, self.conv, raw_void):
                     raise self._err(f"fixed-size array '{p.name or pname}' of '{sym_key}' ({p.type.raw}) not bindable")
@@ -272,14 +269,16 @@ class Classifier:
                 params.append(self._buf_param(pname, ref, self._buf_elem(ref), "convention", i, i + 1,
                                               raw_params[i + 1]))
                 continue
-            if ref.pointers == 0 and not ref.c_tag and ref.raw in self.conv.type_maps:
-                tm, is_null = self.conv.type_maps[ref.raw], bool(ref.nullable is True or p.optional or po == "nullable")
-                if tm["to"] == raw_void or (po and po != "nullable") or (is_null and fn.kind in ("c_fn", "objc_msg")):
+            if ref.pointers == 0 and not ref.c_tag and (
+                    (tm := self.conv.type_maps.get(ref.raw)) or (es := br.enum_scalar(ref, self.conv, self.unit))):
+                to_t, chk_s = (tm["to"], tm.get("check", "")) if tm else (es, "")
+                is_null = bool(ref.nullable is True or p.optional or po == "nullable")
+                if to_t == raw_void or (po and po != "nullable") or (is_null and fn.kind in ("c_fn", "objc_msg")):
                     raise self._err(f"invalid scalar parameter '{p.name or pname}' of '{sym_key}'")
-                bt = self._opt(tm["to"], is_null)
-                params.append(BoundParam(pname, "scalar", bt, bt if fn.kind in ("jvm_fn", "idl_fn") else tm["to"],
+                bt = self._opt(to_t, is_null)
+                params.append(BoundParam(pname, "scalar", bt, bt if fn.kind in ("jvm_fn", "idl_fn") else to_t,
                                          self._c_abi(ref), ref.raw, "manifest" if po else "convention", is_null,
-                                         check=tm.get("check", ""), orig_idx=i))
+                                         check=chk_s, orig_idx=i))
                 continue
             if (h := self._match_handle(ref.raw, ref.c_tag)) is not None:
                 own = ("consumed" if po in ("consumed", "nullable_consumed") else "borrowed" if po == "borrowed"

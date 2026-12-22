@@ -63,16 +63,11 @@ def _emit_helper(surf: Surface, conv: Convention, reader_kind: str, sym: str, un
                                                raw_name=hname, raw_params=p_str)
     fn = unit.functions.get(sym)
     actual_c_ret = fn.result.raw if fn is not None else c_ret
-    if explicit_c_arg or fn is None or not fn.params:
-        actual_c_arg = c_arg
-    else:
-        pt = fn.params[0].type
-        actual_c_arg = format_c_abi(pt.raw, pt.c_tag, conv.first_token("const_tok"))
+    actual_c_arg = (c_arg if (explicit_c_arg or fn is None or not fn.params)
+                    else format_c_abi(fn.params[0].type.raw, fn.params[0].type.c_tag, conv.first_token("const_tok")))
     p_str = ap.format(c_type=_check_c_abi(actual_c_arg), raw_type=raw_arg, name="h_raw")
-    return surf.part("module", "cBridge").format(
-        symbol=_check_c_sym(sym), c_result=_check_c_abi(actual_c_ret),
-        raw_result=raw_ret, raw_name=hname, raw_params=p_str,
-    )
+    return surf.part("module", "cBridge").format(symbol=_check_c_sym(sym), c_result=_check_c_abi(actual_c_ret),
+                                                 raw_result=raw_ret, raw_name=hname, raw_params=p_str)
 
 
 def _emit_handle(surf: Surface, h: HandleSpec) -> str:
@@ -254,12 +249,9 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
                     pre_closes.append(f"{o.name}_wrap")
     if fn.status and (tpl := STATUS_TPL.get(fn.status.get("check", ""))):
         st_blk = wp(tpl).format(fail_val=fn.status.get("fail", "-1"), ok_val=fn.status.get("ok", "0"), op=fn.name)
-        if pre_closes:
-            ind = "\n".join("\t" + ln for ln in st_blk.splitlines())
-            cl_lines = "\n".join(wp("closeOptParam").format(name=nm) for nm in pre_closes)
-            body_lines.append(wp("guardBlock").format(body=ind, closes=cl_lines))
-        else:
-            body_lines.append(st_blk)
+        body_lines.append(wp("guardBlock").format(
+            body="\n".join("\t" + ln for ln in st_blk.splitlines()),
+            closes="\n".join(wp("closeOptParam").format(name=nm) for nm in pre_closes)) if pre_closes else st_blk)
     if has_c:
         body_lines.extend(wp("outArrGuard").format(name=o.name, op=fn.name) for o in outs if o.role == "out_array")
     ret_type, ret_lines = _emit_return(surf, fn, outs, handles, pre_wrapped)
@@ -403,7 +395,8 @@ def _emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[st
 
 def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: RawUnit,
                 float_types: frozenset[str] = frozenset(),
-                type_ranges: dict[str, tuple[int, int]] | None = None) -> str:
+                type_ranges: dict[str, tuple[int, int]] | None = None,
+                skip_handles: frozenset[str] = frozenset(), extra_blocks: list[str] = ()) -> str:
     """Renders the complete safe `.btrc` source for `mod` using `@surface` templates."""
     hdrs = [surf.part("module", "sysHeader" if is_sdk else "localHeader").format(
                 header=_check_lit(h, "header", "<>" if is_sdk else ""))
@@ -413,6 +406,8 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     rt_rules = [({s.strip() for s in r.get("symbols", "").split(",") if s.strip()}, r.get("role", ""))
                 for r in conv.rules_of("runtime_prelude")]
     for h in sorted(mod.handles.values(), key=lambda x: x.name):
+        if h.name in skip_handles:
+            continue
         for sym in (h.retain, h.release):
             if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type,
                                    emitted_hlp, h.explicit_c_type)):
@@ -425,7 +420,9 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         if fn.safe_name not in emitted_raw:
             emitted_raw.add(fn.safe_name)
             blocks.append(_emit_extern(surf, conv, fn, unit))
-    blocks.extend(_emit_handle(surf, h) for h in sorted(mod.handles.values(), key=lambda x: x.name))
+    blocks.extend(_emit_handle(surf, h) for h in sorted(mod.handles.values(), key=lambda x: x.name)
+                  if h.name not in skip_handles)
+    blocks.extend(extra_blocks)
     for ename, under, variants in mod.enums:
         vlines = ",\n".join(surf.part("choice_set", "variant").format(name=vn, value=vv) for vn, vv in variants)
         blocks.append(surf.main("choice_set").format(name=ename, underlying=under, variants=vlines))

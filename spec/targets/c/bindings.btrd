@@ -1,6 +1,9 @@
 //! ISO C11 `-pedantic-errors` templates for `@extern` binding bridge features in
 //! `spec/language/bindings.btrd`, companion to `spec/targets/c.btrd`.
 
+@emit("btrc__fn_ptr__", types = "typedef struct btrc__fn_ptr__ {\n\tvoid (*fn)(void);\n} btrc__fn_ptr__;")
+type ForeignFn;
+
 @emit("", types = "#include <{header}>")
 irreducible externHeader;
 
@@ -11,6 +14,11 @@ irreducible externLocalHeader;
 @emit("{type} {name}", name = "{name}", arg = "({cType})(uintptr_t){name}", abi = "{cType}",
 	objcArg = "(void *)(uintptr_t){name}", objcAbi = "void *", jniVal = "{{ .l = (jobject)(uintptr_t){name} }}")
 @include("stdint.h")
+irreducible externParam;
+
+@when(T, foreignFn)
+@emit("{type} {name}", name = "{name}", arg = "({cType})({name}.fn)", abi = "{cType}",
+	objcArg = "(void (*)(void))({name}.fn)", objcAbi = "void (*)(void)", jniVal = "{{ .j = 0 }}")
 irreducible externParam;
 
 @when(T, bool)
@@ -212,3 +220,151 @@ irreducible externRangeStart;
 @emit("if (({count}) > 0) {{\n\tmemmove((void *)({dst}), (const void *)({src}), (size_t)({count}));\n}}")
 @include("stddef.h", "string.h")
 irreducible externCopyBytes;
+
+@emit("btrc__wstr_len__(({ptr}), ({maxLen}))",
+	helpers = "static inline int64_t btrc__wstr_len__(const uint8_t *raw__, int64_t max__) {{\n\tif (raw__ == NULL || max__ <= 0) {{\n\t\treturn 0;\n\t}}\n\tint64_t i__ = 0;\n\twhile (i__ < max__) {{\n\t\tuint16_t ch__ = 0;\n\t\tmemcpy(&ch__, raw__ + (size_t)i__ * 2U, 2U);\n\t\tif (ch__ == 0U) {{\n\t\t\tbreak;\n\t\t}}\n\t\ti__ = i__ + 1;\n\t}}\n\treturn i__;\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externWstrLen;
+
+@emit("if (({count}) > 0) {{\n\tmemmove((void *)({dst}), (const void *)({src}), (size_t)({count}) * sizeof(uint16_t));\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externCopyU16;
+
+@emit("((uint8_t *){helper.cbSlot}__new__((void *)({closure}), ({extRefs}), ({realtime})))")
+@include("stdint.h")
+irreducible externCbNew;
+
+@emit("btrc__cb_close__(({helper.cbSlot} *)(uintptr_t)({slot}));")
+@include("stdint.h")
+irreducible externCbClose;
+
+@when(T, address)
+@emit("{cType} {name}", pass = ", ({type})(uintptr_t){name}", ctx = "")
+@include("stdint.h")
+irreducible externCbParam;
+
+@emit("{cType} {name}", pass = ", ({type}){name}", ctx = "")
+irreducible externCbParam;
+
+@emit("{cType} {name}", ctx = "({helper.cbSlot} *)(uintptr_t)({name})", pass = "")
+@include("stdint.h")
+irreducible externCbCtx;
+
+@emit("void *{name}", ctx = "((const {helper.cbBlock} *)({name}))->slot", pass = "")
+irreducible externCbBlockCtx;
+
+@emit("void *{name}", ctx = "{helper.objcDelegate}({name})", pass = "")
+irreducible externCbObjcSelf;
+
+@emit("void *{name}", ctx = "", pass = "")
+irreducible externCbObjcCmd;
+
+@emit("void *{name}", ctx = "((const {helper.comSink} *)({name}))->slot__", pass = "")
+irreducible externCbComSelf;
+
+@when(R, void)
+@emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\t{helper.cbSlot} *slot__ = {parameters.ctx:};\n\tvoid *cl__ = btrc__cb_try_enter__(slot__);\n\tif (cl__ == NULL) {{\n\t\t(void)\"{fallback}\";\n\t\treturn;\n\t}}\n\t{dispatch}(cl__{parameters.pass:});\n\tbtrc__cb_leave__(slot__);\n}}",
+	declarations = "{cResult} {name}__tramp__({parameters:, |void});")
+@include("stddef.h")
+irreducible externCbTrampoline;
+
+@when(R, address)
+@emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\t{helper.cbSlot} *slot__ = {parameters.ctx:};\n\tvoid *cl__ = btrc__cb_try_enter__(slot__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})(uintptr_t)({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\tbtrc__cb_leave__(slot__);\n\treturn ({cResult})(uintptr_t)res__;\n}}",
+	declarations = "{cResult} {name}__tramp__({parameters:, |void});")
+@include("stddef.h", "stdint.h")
+irreducible externCbTrampoline;
+
+@emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\t{helper.cbSlot} *slot__ = {parameters.ctx:};\n\tvoid *cl__ = btrc__cb_try_enter__(slot__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\tbtrc__cb_leave__(slot__);\n\treturn ({cResult})res__;\n}}",
+	declarations = "{cResult} {name}__tramp__({parameters:, |void});")
+@include("stddef.h")
+irreducible externCbTrampoline;
+
+@emit("((btrc__fn_ptr__){{ .fn = (void (*)(void)){trampoline}__tramp__ }})")
+irreducible externCbFn;
+
+@emit("((void)sizeof({helper.cbBlock}), btrc__cb_block_new__((void (*)(void)){trampoline}__tramp__, ({slot})))")
+irreducible externCbBlockNew;
+
+@emit("{{\n\t(void)sizeof({helper.cbBlock});\n\tbtrc__cb_block_release__(({block}));\n}}")
+irreducible externCbBlockRelease;
+
+@emit("{{\n\tProtocol *p__ = objc_getProtocol(\"{protoName}\");\n\tif (p__ != NULL) {{\n\t\tclass_addProtocol(c__, p__);\n\t}}\n}}")
+irreducible externObjcProto;
+
+@emit("class_addMethod(c__, sel_registerName(\"{selector}\"), (IMP){trampoline}__tramp__, \"{encoding}\");")
+irreducible externObjcMethod;
+
+@emit("uint8_t *{name}({slot}) {{\n\t(void){helper.objcDelegate};\n#if defined(__APPLE__)\n\tstatic _Atomic(Class) cls__ = NULL;\n\tstatic atomic_flag lock__ = ATOMIC_FLAG_INIT;\n\tClass c__ = atomic_load_explicit(&cls__, memory_order_acquire);\n\tif (c__ == NULL) {{\n\t\twhile (atomic_flag_test_and_set_explicit(&lock__, memory_order_acquire)) {{\n\t\t}}\n\t\tc__ = atomic_load_explicit(&cls__, memory_order_relaxed);\n\t\tif (c__ == NULL) {{\n\t\t\tc__ = objc_getClass(\"{clsName}\");\n\t\t\tif (c__ == NULL) {{\n\t\t\t\tClass sup__ = objc_getClass(\"{superName}\");\n\t\t\t\tif (sup__ != NULL) {{\n\t\t\t\t\tc__ = objc_allocateClassPair(sup__, \"{clsName}\", 0);\n\t\t\t\t\tif (c__ != NULL) {{\n\t\t\t\t\t\tuint8_t al__ = (sizeof(void *) >= 8U) ? 3U : 2U;\n\t\t\t\t\t\tclass_addIvar(c__, \"_btrc_slot\", sizeof(void *), al__, \"^v\");\n\t\t\t\t\t\tclass_addMethod(c__, sel_registerName(\"dealloc\"), (IMP)btrc__objc_dealloc__, \"v@:\");\n\t\t\t\t\t\t{protos:\n}\n\t\t\t\t\t\t{methods:\n}\n\t\t\t\t\t\tobjc_registerClassPair(c__);\n\t\t\t\t\t}}\n\t\t\t\t}}\n\t\t\t}}\n\t\t\tatomic_store_explicit(&cls__, c__, memory_order_release);\n\t\t}}\n\t\tatomic_flag_clear_explicit(&lock__, memory_order_release);\n\t}}\n\tif (c__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\tid obj__ = ((id (*)(id, SEL))objc_msgSend)((id)c__, sel_registerName(\"new\"));\n\tif (obj__ != NULL) {{\n\t\tIvar iv__ = class_getInstanceVariable(c__, \"_btrc_slot\");\n\t\tif (iv__ != NULL) {{\n\t\t\t*({helper.cbSlot} **)((char *)obj__ + ivar_getOffset(iv__)) = ({helper.cbSlot} *)(uintptr_t){slot.name};\n\t\t}}\n\t}}\n\treturn (uint8_t *)(uintptr_t)obj__;\n#else\n\t(void)\"{clsName}:{superName}\";\n\treturn {slot.name};\n#endif\n}}",
+	declarations = "uint8_t *{name}({slot});")
+@include("stdatomic.h", "stddef.h", "stdint.h")
+irreducible externObjcDelegate;
+
+@emit("{{\n\t(void){helper.objcDelegate};\n\tbtrc__objc_release_obj__(({obj}));\n}}")
+irreducible externObjcRelease;
+
+@emit("{{ {bytes} }}")
+irreducible externComIid;
+
+@emit("(void (*)(void)){trampoline}__tramp__")
+irreducible externComMethod;
+
+@emit("static void (* const {name}__vtbl__[])(void) = {{\n\t(void (*)(void))btrc__com_qi__,\n\t(void (*)(void))btrc__com_addref__,\n\t(void (*)(void))btrc__com_release__{methods+:, }\n}};\nstatic const uint8_t {name}__iids__[][16] = {{ {{ 0 }}{iids+:, } }};\nuint8_t *{name}({slot}) {{\n\t(void)sizeof({helper.comSink});\n\treturn btrc__com_new__({name}__vtbl__, {name}__iids__ + 1, (size_t){iidCount}, {slot.name});\n}}",
+	declarations = "uint8_t *{name}({slot});")
+@include("stddef.h", "stdint.h")
+irreducible externComVtbl;
+
+@emit("if (({ptr}) != NULL) {{\n\tconst {helper.comIface} *com__ = (const {helper.comIface} *)(uintptr_t)({ptr});\n\t(void)((uint32_t (*)(void *))com__->lpVtbl[2])((void *)(uintptr_t)({ptr}));\n}}")
+@include("stddef.h", "stdint.h")
+irreducible externComRelease;
+
+@when(R, void)
+@emit("{result} {name}({selfObj}{parameters+:, }) {{\n\tconst {helper.comIface} *com__ = (const {helper.comIface} *)(uintptr_t)({selfObj.name});\n\t((void (*)({selfObj.abi}{parameters.abi+:, }))com__->lpVtbl[{slotIndex}])({selfObj.arg}{parameters.arg+:, });\n}}",
+	declarations = "{result} {name}({selfObj}{parameters+:, });")
+@include("stdint.h")
+irreducible externComCall;
+
+@when(R, address)
+@emit("{result} {name}({selfObj}{parameters+:, }) {{\n\tconst {helper.comIface} *com__ = (const {helper.comIface} *)(uintptr_t)({selfObj.name});\n\treturn ({result})(uintptr_t)((({cResult} (*)({selfObj.abi}{parameters.abi+:, }))com__->lpVtbl[{slotIndex}])({selfObj.arg}{parameters.arg+:, }));\n}}",
+	declarations = "{result} {name}({selfObj}{parameters+:, });")
+@include("stdint.h")
+irreducible externComCall;
+
+@emit("{result} {name}({selfObj}{parameters+:, }) {{\n\tconst {helper.comIface} *com__ = (const {helper.comIface} *)(uintptr_t)({selfObj.name});\n\treturn ({result})((({cResult} (*)({selfObj.abi}{parameters.abi+:, }))com__->lpVtbl[{slotIndex}])({selfObj.arg}{parameters.arg+:, }));\n}}",
+	declarations = "{result} {name}({selfObj}{parameters+:, });")
+@include("stdint.h")
+irreducible externComCall;
+
+@emit("((uint8_t *)btrc__rec_alloc__(sizeof({cType})))",
+	helpers = "static inline void *btrc__rec_alloc__(size_t sz__) {{\n\tvoid *p__ = calloc(1, sz__ > 0 ? sz__ : 1);\n\tif (p__ == NULL) {{\n\t\tabort();\n\t}}\n\treturn p__;\n}}")
+@include("stddef.h", "stdint.h", "stdlib.h")
+irreducible externRecordAlloc;
+
+@emit("free((void *)({ptr}));")
+@include("stdlib.h")
+irreducible externRecordFree;
+
+@when(T, address)
+@emit("(({type})(uintptr_t)((({cType} *)(uintptr_t)({ptr}))->{fieldName}))")
+@include("stdint.h")
+irreducible externRecordGet;
+
+@emit("(({type})((({cType} *)(uintptr_t)({ptr}))->{fieldName}))")
+@include("stdint.h")
+irreducible externRecordGet;
+
+@when(T, address)
+@emit("((({cType} *)(uintptr_t)({ptr}))->{fieldName}) = ({fieldCType})(uintptr_t)({value});")
+@include("stdint.h")
+irreducible externRecordSet;
+
+@emit("((({cType} *)(uintptr_t)({ptr}))->{fieldName}) = ({fieldCType})({value});")
+@include("stdint.h")
+irreducible externRecordSet;
+
+@emit("((({cType} *)(uintptr_t)({ptr}))->{fieldName}) = ({fnCType})(({fn}).fn);")
+@include("stdint.h")
+irreducible externRecordSetFn;
+
+@emit("((uint8_t *)&((({cType} *)(uintptr_t)({ptr}))->{fieldName}))")
+@include("stdint.h")
+irreducible externRecordFieldAddr;

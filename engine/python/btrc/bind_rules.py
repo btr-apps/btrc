@@ -154,6 +154,13 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozens
     return False
 
 
+def enum_scalar(ref: RawTypeRef, conv: Convention, unit: RawUnit) -> str:
+    """Maps a valid C `choice_set` enum explicitly listed in convention `enum_scalar` rules."""
+    hit = "" if (ref.pointers != 0 or ref.c_tag) else next(
+        (r.get("to", "") for r in conv.rules_of("enum_scalar") if r.get("foreign") == ref.raw), "")
+    return hit if (hit and (td := find_choice_type(ref.base, unit)) and not td.eval_failed) else ""
+
+
 def find_choice_type(sym: str, unit: RawUnit):
     """Finds a `choice_set` by symbol name, checking ordinary typedefs before C enum tags."""
     if (td := unit.types.get(sym)) is not None and td.kind == "choice_set":

@@ -285,7 +285,7 @@ def parse_c_params(reader, toks: list[str], assume_nonnull: bool, depth: int = 0
         arr_len, decayed = None, 0
         if cl.count("[") == 1 and cl[-1] == "]":
             bi = cl.index("[")
-            if not (inner_b := cl[bi + 1:-1]):
+            if not (inner_b := [t for t in cl[bi + 1:-1] if t not in reader.drop_quals]):
                 decayed, cl = 1, cl[:bi]
             elif (arr_len := reader._eval(" ".join(inner_b))) is not None:
                 cl = cl[:bi]

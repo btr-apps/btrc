@@ -12,8 +12,27 @@ type PlatformError;
 @prelude(Library.Core.MemoryRange.MemoryRange)
 type MemoryRange<T>;
 
-/// One ABI-typed parameter of an `@externFn`, `@externObjcMsg`, `@externJni`, or `@externWasm` declaration.
+/// Opaque C11 function pointer value (ISO C11 §6.3.2.3p8 safe struct wrapper; never cast to `void *`).
+@native @is(foreignFn)
+type ForeignFn;
+
+/// One ABI-typed parameter of an `@externFn`, `@externObjcMsg`, `@externJni`, `@externWasm`, or `@externComCall` declaration.
 node ExternParam;
+
+/// One foreign-to-btrc parameter of an `@externCbTrampoline` declaration.
+node ExternCbParam;
+
+/// One Objective-C protocol name inside an `@externObjcDelegate` declaration.
+node ExternObjcProto;
+
+/// One Objective-C method entry inside an `@externObjcDelegate` declaration.
+node ExternObjcMethod;
+
+/// One COM interface IID byte-list entry inside an `@externComVtbl` declaration.
+node ExternComIid;
+
+/// One COM vtable method entry inside an `@externComVtbl` declaration.
+node ExternComMethod;
 
 /// Includes a system SDK header privately in a generated binding module.
 @extern @irreducible("@externHeader(header);")
@@ -118,6 +137,126 @@ Address<T> externRangeStart<T>(MemoryRange<T> range);
 /// Copies `count` bytes between two raw foreign byte addresses (overlap-safe).
 @extern @irreducible("@externCopyBytes(dst, src, count);")
 Statement externCopyBytes(Address<u8> dst, Address<u8> src, i64 count);
+
+/// Length in UTF-16 code units of a NUL-terminated wide string bounded by `maxLen`.
+@extern @irreducible("@externWstrLen(ptr, maxLen)")
+i64 externWstrLen(Address<u8> ptr, i64 maxLen);
+
+/// Copies `count` UTF-16 code units from a foreign address into a `u16` address (overlap-safe).
+@extern @irreducible("@externCopyU16(dst, src, count);")
+Statement externCopyU16(Address<u16> dst, Address<u8> src, i64 count);
+
+/// Creates a refcounted ISO C11 callback slot retaining `closure` with `extRefs` external owners.
+@extern @irreducible("@externCbNew(closure, extRefs, realtime)")
+Address<u8> externCbNew<T>(T closure, i64 extRefs, bool realtime);
+
+/// Closes a callback slot, draining concurrent in-flight callers (self-close safe) and dropping its closure.
+@extern @irreducible("@externCbClose(slot);")
+Statement externCbClose(Address<u8> slot);
+
+/// A regular foreign parameter forwarded into a callback trampoline's btrc dispatcher.
+@extern @irreducible("@cbParam(cType) type name")
+ExternCbParam externCbParam<T>(String cType, Type<T> type, Name name);
+
+/// The foreign context pointer parameter carrying `btrc__cb_slot__ *`.
+@extern @irreducible("@cbCtx(cType) name")
+ExternCbParam externCbCtx(String cType, Name name);
+
+/// The foreign Objective-C block pointer parameter carrying `btrc__cb_slot__ *` in its block literal.
+@extern @irreducible("@cbBlockCtx name")
+ExternCbParam externCbBlockCtx(Name name);
+
+/// The Objective-C `self` receiver parameter whose `_btrc_slot` ivar carries `btrc__cb_slot__ *`.
+@extern @irreducible("@cbObjcSelf name")
+ExternCbParam externCbObjcSelf(Name name);
+
+/// The Objective-C `_cmd` selector parameter ignored when forwarding to the btrc dispatcher.
+@extern @irreducible("@cbObjcCmd name")
+ExternCbParam externCbObjcCmd(Name name);
+
+/// The COM `self` pointer parameter whose `btrc__com_obj__` carries `btrc__cb_slot__ *`.
+@extern @irreducible("@cbComSelf name")
+ExternCbParam externCbComSelf(Name name);
+
+/// Declares a C11 callback trampoline invoking a private `@noThrow` btrc dispatcher through `btrc__cb_slot__`.
+@extern @forbids(throws) @irreducible("@externCbTrampoline(cResult, fallback, dispatch) result name(parameters, ...);")
+Declaration externCbTrampoline<R>(String cResult, String fallback, Function<R> dispatch, Type<R> result,
+	@declares Function<R> name, ExternCbParam parameters);
+
+/// Returns the C11 `ForeignFn` address of an `@externCbTrampoline` declaration.
+@extern @irreducible("@externCbFn(trampoline)")
+ForeignFn externCbFn<R>(Function<R> trampoline);
+
+/// Allocates a heap-copied Apple Objective-C Block literal invoking `trampoline` with `slot`.
+@extern @irreducible("@externCbBlockNew(trampoline, slot)")
+Address<u8> externCbBlockNew<R>(Function<R> trampoline, Address<u8> slot);
+
+/// Releases an Objective-C Block allocated by `@externCbBlockNew`.
+@extern @irreducible("@externCbBlockRelease(block);")
+Statement externCbBlockRelease(Address<u8> block);
+
+/// Registers one Objective-C protocol conformance on a dynamic delegate class.
+@extern @irreducible("@objcProto(protoName)")
+ExternObjcProto externObjcProto(String protoName);
+
+/// Registers one Objective-C IMP trampoline for `selector` with ObjC type encoding `encoding`.
+@extern @irreducible("@objcMethod(selector, encoding, trampoline)")
+ExternObjcMethod externObjcMethod<R>(String selector, String encoding, Function<R> trampoline);
+
+/// Declares a pure-C11 `<objc/runtime.h>` dynamic Objective-C delegate or subclass factory.
+@extern @forbids(throws) @irreducible("@externObjcDelegate(clsName, superName[[, protos, ...]]) name(slot[[, methods, ...]]);")
+Declaration externObjcDelegate(String clsName, String superName, ExternObjcProto protos,
+	@declares Function<Address<u8>> name, ExternParam slot, ExternObjcMethod methods);
+
+/// Releases an Objective-C object owned by a delegate token (`objc_release` under Apple targets).
+@extern @irreducible("@externObjcRelease(obj);")
+Statement externObjcRelease(Address<u8> obj);
+
+/// One 16-byte COM IID initializer inside `@externComVtbl`.
+@extern @irreducible("@comIid(bytes)")
+ExternComIid externComIid(String bytes);
+
+/// One COM vtable method trampoline entry inside `@externComVtbl`.
+@extern @irreducible("@comMethod(trampoline)")
+ExternComMethod externComMethod<R>(Function<R> trampoline);
+
+/// Declares a pure-C11 COM `IUnknown` sink factory with atomic `AddRef`/`Release` and multi-IID `QueryInterface`.
+@extern @forbids(throws) @irreducible("@externComVtbl([[iids, ...]]) name(slot[[, methods, ...]]);")
+Declaration externComVtbl(ExternComIid iids, @count(iids) Number iidCount,
+	@declares Function<Address<u8>> name, ExternParam slot, ExternComMethod methods);
+
+/// Invokes COM `IUnknown::Release` (vtable slot 2) on a non-null COM object pointer.
+@extern @irreducible("@externComRelease(ptr);")
+Statement externComRelease(Address<u8> ptr);
+
+/// Declares a pure-C11 COM vtable method call dispatching slot `slotIndex` on `selfObj->lpVtbl`.
+@extern @forbids(throws) @irreducible("@externComCall(slotIndex, cResult) result name(selfObj[[, parameters, ...]]);")
+Declaration externComCall<R>(Number<i64> slotIndex, String cResult, Type<R> result, @declares Function<R> name,
+	ExternParam selfObj, ExternParam parameters);
+
+/// Allocates a zero-initialized C record of type `cType`.
+@extern @irreducible("@externRecordAlloc(cType)")
+Address<u8> externRecordAlloc(String cType);
+
+/// Frees a C record allocated by `@externRecordAlloc`.
+@extern @irreducible("@externRecordFree(ptr);")
+Statement externRecordFree(Address<u8> ptr);
+
+/// Reads scalar or pointer field `fieldName` from a C record of type `cType`.
+@extern @irreducible("@externRecordGet(cType, fieldName, type, ptr)")
+T externRecordGet<T>(String cType, String fieldName, Type<T> type, Address<u8> ptr);
+
+/// Writes scalar or pointer field `fieldName` on a C record of type `cType`.
+@extern @irreducible("@externRecordSet(cType, fieldName, fieldCType, ptr, value);")
+Statement externRecordSet<T>(String cType, String fieldName, String fieldCType, Address<u8> ptr, T value);
+
+/// Writes a `ForeignFn` callback pointer into field `fieldName` on a C record of type `cType`.
+@extern @irreducible("@externRecordSetFn(cType, fieldName, fnCType, ptr, fn);")
+Statement externRecordSetFn(String cType, String fieldName, String fnCType, Address<u8> ptr, ForeignFn fn);
+
+/// Returns the starting byte address of field `fieldName` inside a C record of type `cType`.
+@extern @irreducible("@externRecordFieldAddr(cType, fieldName, ptr)")
+Address<u8> externRecordFieldAddr(String cType, String fieldName, Address<u8> ptr);
 
 // Declarative safe-btrc surface templates used by `bind_gen.py`.
 
@@ -264,3 +403,60 @@ surface value_const;
 @surface("public enum {name} : {underlying} {{\n{variants}\n}}",
 	variant = "\t{name} = {value}")
 surface choice_set;
+
+@surface("",
+	fnType = "{effects}Function<{ret}({params})>",
+	foreignFn = "ForeignFn",
+	cVoidPtr = "void *",
+	handlePrep = "\t{raw_type} {name}_raw = {name}.rawHandle();\n",
+	tokFnArg = "{name}.fnPtr()",
+	tokSlotArg = "{name}.slotRaw()",
+	tokRawArg = "{name}.rawHandle()",
+	effNoThrow = "@noThrow ",
+	effRealtime = "@realtime ",
+	effUi = "@noThrow @ui ",
+	objcEnc = "void:v,bool:B,i8:c,u8:C,i16:s,u16:S,i32:i,u32:I,i64:q,u64:Q,f32:f,f64:d,Address<u8>:@",
+	cbParam = "@cbParam(\"{c_type}\") {raw_type} {name}",
+	cbCtx = "@cbCtx(\"{c_type}\") {name}",
+	cbBlockCtx = "@cbBlockCtx {name}",
+	cbObjcSelf = "@cbObjcSelf {name}",
+	cbObjcCmd = "@cbObjcCmd {name}",
+	cbComSelf = "@cbComSelf {name}",
+	trampDecl = "@externCbTrampoline(\"{c_result}\", \"{fallback}\", {dispatch}) {raw_result} {name}({params});",
+	dispFn = "{attrs}{raw_result} {name}({fn_type} handler{extra_params}) {{\n\t{call}\n}}",
+	dispCallRet = "return handler({args});",
+	dispCallVoid = "handler({args});",
+	dispHoldFn = "{attrs}{raw_result} {name}({holder} hold{extra_params}) {{\n\t{call}\n}}",
+	dispHoldCallRet = "return hold.{field}({args});",
+	dispHoldCallVoid = "hold.{field}({args});",
+	cbClass = "public class {name} {{\n\tprivate Address<u8> slot;\n\tprivate bool closed = false;\n\n\tpublic {name}({fn_type} handler) {{\n\t\tself.slot = @externCbNew(handler, 0, {rt_flag});\n\t}}\n\n\t~{name}() {{\n\t\tif (!self.closed) {{\n\t\t\t@externCbClose(self.slot);\n\t\t\tself.closed = true;\n\t\t}}\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tif (!self.closed) {{\n\t\t\t@externCbClose(self.slot);\n\t\t\tself.closed = true;\n\t\t}}\n\t}}\n\n\tForeignFn fnPtr() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn @externCbFn({tramp});\n\t}}\n\n\t@ui Address<u8> slotRaw() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.slot;\n\t}}\n}}",
+	blkClass = "public class {name} {{\n\tprivate Address<u8> slot;\n\tprivate Address<u8> raw;\n\tprivate bool closed = false;\n\n\tpublic {name}({fn_type} handler) {{\n\t\tAddress<u8> s = @externCbNew(handler, 0, {rt_flag});\n\t\tself.slot = s;\n\t\tself.raw = @externCbBlockNew({tramp}, s);\n\t}}\n\n\t~{name}() {{\n\t\tif (!self.closed) {{\n\t\t\t@externCbClose(self.slot);\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t\tself.closed = true;\n\t\t}}\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tif (!self.closed) {{\n\t\t\t@externCbClose(self.slot);\n\t\t\t@externCbBlockRelease(self.raw);\n\t\t\tself.closed = true;\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
+	holdClass = "class {name} {{\n{fields}\n\n\t{name}({params}) {{\n{assigns}\n\t}}\n}}",
+	holdField = "\t{type} {name};",
+	holdAssign = "\t\tself.{name} = {name};",
+	objcProto = "@objcProto(\"{name}\")",
+	objcMethod = "@objcMethod(\"{selector}\", \"{encoding}\", {tramp})",
+	objcDecl = "@externObjcDelegate(\"{cls_name}\", \"{super_name}\"{protos}) {factory}(@abi(\"void *\") Address<u8> slot{methods});",
+	objcClass = "public class {name} {{\n\tprivate Address<u8> slot;\n\tprivate Address<u8> raw;\n\tprivate bool closed = false;\n\n\tpublic {name}({params}) {{\n\t\t{holder} hold = {holder}({args});\n\t\tAddress<u8> s = @externCbNew(hold, 1, false);\n\t\tself.slot = s;\n\t\tself.raw = {factory}(s);\n\t}}\n\n\t~{name}() {{\n\t\tif (!self.closed) {{\n\t\t\t@externCbClose(self.slot);\n\t\t\t@externObjcRelease(self.raw);\n\t\t\tself.closed = true;\n\t\t}}\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tif (!self.closed) {{\n\t\t\t@externCbClose(self.slot);\n\t\t\t@externObjcRelease(self.raw);\n\t\t\tself.closed = true;\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
+	comIid = "@comIid(\"{bytes}\")",
+	comMethod = "@comMethod({tramp})",
+	comDecl = "@externComVtbl({iids}) {factory}(@abi(\"void *\") Address<u8> slot{methods});",
+	comClass = "public class {name} {{\n\tprivate Address<u8> slot;\n\tprivate Address<u8> raw;\n\tprivate bool closed = false;\n\n\tpublic {name}({params}) {{\n\t\t{holder} hold = {holder}({args});\n\t\tAddress<u8> s = @externCbNew(hold, 1, false);\n\t\tself.slot = s;\n\t\tself.raw = {factory}(s);\n\t}}\n\n\t~{name}() {{\n\t\tif (!self.closed) {{\n\t\t\t@externCbClose(self.slot);\n\t\t\t@externComRelease(self.raw);\n\t\t\tself.closed = true;\n\t\t}}\n\t}}\n\n\t@closes @noThrow @blocking(threadWait) public void close() {{\n\t\tif (!self.closed) {{\n\t\t\t@externCbClose(self.slot);\n\t\t\t@externComRelease(self.raw);\n\t\t\tself.closed = true;\n\t\t}}\n\t}}\n\n\t@ui Address<u8> rawHandle() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
+	comCallBridge = "@externComCall({slot}, \"{c_result}\") {raw_result} {raw_name}({raw_params});",
+	comCallVoid = "public void {name}({params}) {{\n{preps}\t{raw_name}({args});\n{checks}}}",
+	comCallRet = "public {ret_type} {name}({params}) {{\n{preps}\t{raw_result} raw_res = {raw_name}({args});\n{checks}{ret}}}",
+	recClass = "public class {name} {{\n\tprivate Address<u8> raw;\n\tprivate bool closed = false;\n{pins}{ctor}\n\t~{name}() {{\n\t\t{dtor_body}\n\t}}\n{methods}\n\t@ui Address<u8> rawHandle() {{\n\t\tif (self.closed) {{\n\t\t\tthrow PlatformError(\"{name}\", -1);\n\t\t}}\n\t\treturn self.raw;\n\t}}\n}}",
+	recAllocCtor = "\n\tpublic {name}() {{\n\t\tself.raw = @externRecordAlloc(\"{c_type}\");\n\t}}\n",
+	recWrapCtor = "\n\t@noThrow {name}(Address<u8> raw) {{\n\t\tself.raw = raw;\n\t}}\n",
+	recFreeDtor = "if (!self.closed && !@externIsNull(self.raw)) {{\n\t\t\t{destroy_call}@externRecordFree(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
+	recDestroyCall = "{destroy_fn}(self.raw);\n\t\t\t",
+	recPinField = "\tprivate {cb_type}? pin_{field} = null;\n",
+	recGetScalar = "\n\tpublic {type} {btrc}() {{\n\t\treturn @externRecordGet(\"{c_type}\", \"{field}\", {type}, self.rawHandle());\n\t}}\n",
+	recSetScalar = "\n\tpublic void {setter}({type} value) {{\n\t\t@externRecordSet(\"{c_type}\", \"{field}\", \"{field_c}\", self.rawHandle(), value);\n\t}}\n",
+	recGetCstr = "\n\tpublic string {btrc}() {{\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", self.rawHandle());\n\t\ti64 n = @externStrLen(ptr);\n\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>(n);\n\t\t@externCopyBytes(@externRangeStart(buf), ptr, n);\n\t\treturn string.fromBytes(buf, n);\n\t}}\n",
+	recGetWstr = "\n\tpublic MemoryRange<u16> {btrc}() {{\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", self.rawHandle());\n\t\ti64 n = @externWstrLen(ptr, {max_len});\n\t\tMemoryRange<u16> buf = MemoryRange.allocate<u16>(n);\n\t\t@externCopyU16(@externRangeStart(buf), ptr, n);\n\t\treturn buf;\n\t}}\n",
+	recGetBytes = "\n\tpublic MemoryRange<u8> {btrc}() {{\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", self.rawHandle());\n\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>({max_len});\n\t\t@externCopyBytes(@externRangeStart(buf), ptr, {max_len});\n\t\treturn buf;\n\t}}\n",
+	recSetBytes = "\n\tpublic void {setter}(MemoryRange<u8> value) {{\n\t\tif (value.length != {max_len}) {{\n\t\t\tthrow PlatformError(\"{setter}\", -1);\n\t\t}}\n\t\tAddress<u8> ptr = @externRecordFieldAddr(\"{c_type}\", \"{field}\", self.rawHandle());\n\t\t@externCopyBytes(ptr, @externRangeStart(value), {max_len});\n\t}}\n",
+	recSetCb = "\n\tpublic void {btrc}({cb_type} cb) {{\n\t\tAddress<u8> r = self.rawHandle();\n\t\tForeignFn f = cb.fnPtr();\n\t\tAddress<u8> ctx = cb.slotRaw();\n\t\tself.pin_{field} = cb;\n\t\t@externRecordSetFn(\"{c_type}\", \"{field}\", \"{fn_c}\", r, f);\n{ctx_set}\t}}\n",
+	recSetCbCtx = "\t\t@externRecordSet(\"{c_type}\", \"{ctx_field}\", \"void *\", r, ctx);\n")
+surface cb;

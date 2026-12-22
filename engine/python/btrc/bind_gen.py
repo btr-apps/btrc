@@ -12,7 +12,7 @@ import tomllib
 import zipfile
 from pathlib import Path
 
-from . import bind_c, bind_emit, bind_foreign, bind_scan, conventions, jobs, reader
+from . import bind_c, bind_cb, bind_emit, bind_foreign, bind_scan, conventions, jobs, reader
 from .bind_classify import Classifier
 from .bind_emit import emit_module  # noqa: F401
 from .bind_rules import validate_override
@@ -45,7 +45,7 @@ def _valid_entry(entry, blocking_kinds: frozenset[str]) -> str | None:
         for sym, ov in ovs.items():
             if (err := validate_override(sym, ov, blocking_kinds)) is not None:
                 return err
-    return None
+    return bind_cb.validate_entry(entry)
 
 
 def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str,
@@ -230,10 +230,13 @@ def run_bind_job(job: dict) -> bytes:
         reserved = frozenset(loaded.keywords | set(loaded.types) | set(loaded.aliases)
                              | set(loaded.prelude) | set(loaded.generic))
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
-        clf = Classifier(job["module"], conv, surf, unit, reserved, job.get("overrides", {}),
+        extras_cfg = job.get("extras", {})
+        aug_conv, skip_h = bind_cb.prepare_convention(conv, extras_cfg, surf)
+        clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}),
                          byte_types, int_types, signed_types, type_ranges)
         classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in files])
-        finalize_report(classified, conv, job.get("overrides", {}))
+        extra_blocks, cb_rep = bind_cb.emit_extras(surf, aug_conv, extras_cfg, classified, unit, reserved)
+        finalize_report(classified, aug_conv, job.get("overrides", {}), cb_rep)
         expected = job.get("lock_digest", "")
         if expected and expected != classified.digest:
             msg = (f"{job['module']}: binding digest mismatch (lock has {expected[:12]}, "
@@ -242,7 +245,8 @@ def run_bind_job(job: dict) -> bytes:
                 "report": classified.report_json, "digest": classified.digest,
                 "diagnostics": [["btrc.lock", 0, 0, "E0145", msg]],
             }, sort_keys=True).encode()
-        source = bind_emit.emit_module(surf, conv, classified, unit, float_types, type_ranges)
+        source = bind_emit.emit_module(surf, aug_conv, classified, unit, float_types, type_ranges,
+                                       frozenset(skip_h), extra_blocks)
     except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError, zipfile.BadZipFile) as err:
         code = err.code if isinstance(err, BindingError) else "E0144"
         return json.dumps({"diagnostics": [["btrc.toml", 0, 0, code, str(err)]]}).encode()
@@ -278,14 +282,16 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     f_digs, e_digs, c_digs = dep_digests[:nf], dep_digests[nf:nf + ne], dep_digests[nf + ne:nf + ne + nc]
     custom_inc = [str(Path(root) / d) for d in entry.get("include-dirs", [])]
     quote_dirs = [root] if has_local_c else []
+    extras_cfg = {k: entry[k] for k in ("records", "callbacks", "delegates", "com-sinks", "com-calls") if k in entry}
     job = {**run.base, "module": mod_name, "conventions": entry.get("conventions", ""),
            "files": files, "conv_files": convs, "search_dirs": custom_inc, "quote_dirs": quote_dirs,
            "symbols": list(entry.get("symbols", ())), "overrides": dict(entry.get("overrides", {})),
-           "lock_digest": lock_expected}
+           "extras": extras_cfg, "lock_digest": lock_expected}
     logicals = [[name, is_sdk] for name, is_sdk, _ in files]
     conv_labels = [rel for rel, _ in convs]
     bkey = key("bind", run.identity, host, mod_name, entry.get("conventions", ""), logicals, conv_labels,
-               entry.get("symbols", []), entry.get("overrides", {}), f_digs, e_digs, c_digs, edges, lock_expected)
+               entry.get("symbols", []), entry.get("overrides", {}), extras_cfg,
+               f_digs, e_digs, c_digs, edges, lock_expected)
     res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey)))
     rep_path = str(Path(root) / "build" / "bindings" / f"{mod_name}.report.json")
     if res.get("report"):

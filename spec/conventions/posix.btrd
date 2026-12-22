@@ -22,10 +22,10 @@ syntax bare_avail;
 	"__OSX_AVAILABLE_BUT_DEPRECATED_MSG", "__IOS_AVAILABLE", "__TVOS_AVAILABLE",
 	"__WATCHOS_AVAILABLE", "__API_AVAILABLE", "__API_DEPRECATED", "__API_DEPRECATED_WITH_REPLACEMENT",
 	"__API_UNAVAILABLE", "API_AVAILABLE", "API_DEPRECATED", "API_DEPRECATED_WITH_REPLACEMENT", "API_UNAVAILABLE",
-	"__SPI_AVAILABLE", "__SWIFT_NAME", "__NTH")
+	"__SPI_AVAILABLE", "__SWIFT_NAME", "__NTH", "__PTHREAD_SWIFT_UNAVAILABLE_FROM_ASYNC")
 syntax ignored;
 @syntax("__IOS_PROHIBITED", "__TVOS_PROHIBITED", "__WATCHOS_PROHIBITED", "__WATCHOS_UNAVAILABLE",
-	"__TVOS_UNAVAILABLE", "__SWIFT_UNAVAILABLE", "__THROW", "__wur",
+	"__TVOS_UNAVAILABLE", "__SWIFT_UNAVAILABLE", "__THROW", "__wur", "__CLOCK_AVAILABILITY",
 	"AVAILABLE_MAC_OS_X_VERSION_10_0_AND_LATER", "AVAILABLE_MAC_OS_X_VERSION_10_1_AND_LATER",
 	"AVAILABLE_MAC_OS_X_VERSION_10_2_AND_LATER", "AVAILABLE_MAC_OS_X_VERSION_10_3_AND_LATER",
 	"AVAILABLE_MAC_OS_X_VERSION_10_4_AND_LATER", "AVAILABLE_MAC_OS_X_VERSION_10_5_AND_LATER",
@@ -53,6 +53,8 @@ typeMap p_nfds_t;
 typeMap p_useconds_t;
 @map(foreign = "suseconds_t", to = "i32")
 typeMap p_suseconds_t;
+@map(kind = "enum_scalar", foreign = "clockid_t", to = "i32")
+rule posix_clockid_enum;
 
 // Standard POSIX handles.
 @map(pattern = "^FILE\\s*\\*$", name = "CFile", ownership = "unique", release = "fclose", closes = "true", noTag = "true", rawType = "Address<u8>", cType = "FILE *")

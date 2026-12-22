@@ -460,7 +460,7 @@ def collect_link_flags(conv: Convention, headers: list[tuple[str, bool]]) -> lis
     return out
 
 
-def finalize_report(mod, conv: Convention, overrides: dict[str, dict]) -> None:
+def finalize_report(mod, conv: Convention, overrides: dict[str, dict], extra: dict | None = None) -> None:
     """Attaches declarative link flags, canonical path-free JSON report, and SHA-256 digest."""
     mod.link_flags = collect_link_flags(conv, mod.headers)
     mod.report = {
@@ -481,10 +481,12 @@ def finalize_report(mod, conv: Convention, overrides: dict[str, dict]) -> None:
         "enums": [{"name": n, "underlying": u, "variants": [[vn, vv] for vn, vv in vs]} for n, u, vs in mod.enums],
         "overrides": {k: overrides[k] for k in sorted(overrides)},
         "link_flags": list(mod.link_flags),
+        **(extra or {}),
     }
     mod.report_json = json.dumps(mod.report, sort_keys=True, indent=2) + "\n"
     mod.digest = hashlib.sha256(mod.report_json.encode("utf-8")).hexdigest()
 
 
 ENTRY_KEYS = frozenset({"module", "conventions", "conventions-file", "os", "sdk-header", "header",
-                        "jar", "idl", "include-dirs", "symbols", "overrides"})
+                        "jar", "idl", "include-dirs", "symbols", "overrides",
+                        "records", "callbacks", "delegates", "com-sinks", "com-calls"})
