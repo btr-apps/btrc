@@ -59,52 +59,6 @@ def resolve_scalar_type(name: str, unit_types: dict, parse_ref) -> str:
     return cur
 
 
-def _scalar_alias_base(td) -> str:
-    return (td.target.raw if td is not None and td.kind == "type_alias" and td.target and td.target.pointers == 0
-            and not td.target.c_tag and td.target.array_len is None and td.target.fn_ptr is None else "")
-
-
-def sync_cast_graph(name: str, unit_types: dict, conv: Convention, base_ranges: dict[str, tuple[int, int]],
-                    cur_ranges: dict[str, tuple[int, int]], non_int: set[str], cur_words: set[str],
-                    bad_toks: frozenset[str], alias_deps: dict[str, set[str]], alias_base: dict[str, str],
-                    cast_state: dict[str, str], dirty_casts: set[str]) -> None:
-    """Updates scalar-alias dependency edges and propagates cast-range state transitions in O(changed)."""
-    if (old_b := alias_base.pop(name, "")) and old_b in alias_deps:
-        alias_deps[old_b].discard(name)
-    if base := _scalar_alias_base(unit_types.get(name)):
-        alias_base[name] = base
-        alias_deps.setdefault(base, set()).add(name)
-    q, seen = [name], set()
-    while q:
-        if (cur := q.pop()) not in seen:
-            seen.add(cur)
-            old_r, old_s = cur_ranges.get(cur), cast_state.get(cur, "unk")
-            if (td := unit_types.get(cur)) is None:
-                new_s = "int" if cur in cur_ranges else ("non" if cur in non_int else "unk")
-            else:
-                b = _scalar_alias_base(td)
-                if b and b not in non_int and b in cur_ranges:
-                    non_int.discard(cur)
-                    cur_ranges[cur] = cur_ranges[b]
-                    cur_words.add(cur)
-                    new_s = "int"
-                elif (not b or b in non_int or b in conv.type_maps
-                      or any(p in bad_toks or not p.isidentifier() for p in b.split())):
-                    cur_ranges.pop(cur, None)
-                    non_int.add(cur)
-                    new_s = "non"
-                else:
-                    non_int.discard(cur)
-                    if old_s == "int" or cur not in base_ranges or cur_ranges.get(cur) != base_ranges[cur]:
-                        cur_ranges.pop(cur, None)
-                    new_s = "unk"
-            cast_state[cur] = new_s
-            if (new_r := cur_ranges.get(cur)) != old_r:
-                dirty_casts.add(cur)
-            if new_r != old_r or new_s != old_s:
-                q.extend(alias_deps.get(cur, ()))
-
-
 def match_str_macro(body: str, tok_rx, skip_bal, const_macros: dict[str, str]) -> tuple[str, str] | None:
     """Matches a C string-literal or `const_macro("...")` `#define` body into `(value, type_hint)`."""
     btoks = tok_rx.findall(body)
@@ -177,20 +131,6 @@ def eval_pp_cond(toks: list[str], s_true: frozenset[str], s_false: frozenset[str
 
     res = parse_or()
     return res if pos == n else 0
-
-
-def has_def_cycle(root: str, active_defs: dict[str, tuple]) -> bool:
-    """True iff `root` reaches itself along active `#define` identifier dependencies."""
-    if root not in active_defs:
-        return False
-    seen, stack = set(), list(active_defs[root][4])
-    while stack:
-        if (cur := stack.pop()) == root:
-            return True
-        if cur not in seen and cur in active_defs:
-            seen.add(cur)
-            stack.extend(active_defs[cur][4])
-    return False
 
 
 def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_ranges: dict, enum_vals: dict,

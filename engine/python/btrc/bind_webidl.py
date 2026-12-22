@@ -8,7 +8,7 @@ from pathlib import Path
 from .bind_scan import skip_balanced, split_delim
 from .conventions import Convention, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
 
-IDL_COMMENT = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', re.DOTALL)
+IDL_COMMENT = re.compile(r'//[^\n]*|/\*[^*]*(?:\*(?!/)[^*]*)*(?:\*/|$)|"(?:\\.|[^"\\])*"', re.DOTALL)
 IDL_TOKEN = re.compile(r'[A-Za-z_][\w-]*|0[xX][0-9A-Fa-f]+|-?\d+(?:\.\d+)?|"(?:\\.|[^"\\])*"|[^\s]')
 
 

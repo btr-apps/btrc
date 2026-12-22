@@ -62,18 +62,39 @@ def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonn
     return pos + (1 if pos < len(toks) and toks[pos] in s_end else 0), assume_nonnull
 
 
+def _eat_param_attrs(reader, rest: list[str], i: int, s_skip: frozenset[str], pm: dict) -> int:
+    pattr = []
+    while i < len(rest):
+        if rest[i] in reader.s_attr_paren and i + 1 < len(rest) and rest[i + 1] == "(":
+            end = skip_balanced(rest, i + 1, "(", ")")
+            pattr.extend(rest[i:end])
+            i = end
+        elif rest[i] in s_skip:
+            pattr.append(rest[i])
+            i += 1
+        else:
+            break
+    if pattr:
+        _, am = reader._clean_attrs(pattr)
+        if pm.get("nullable") is None and am["nullable"] is not None:
+            pm["nullable"] = am["nullable"]
+        if not pm.get("own") and am["own"]:
+            pm["own"] = am["own"]
+    return i
+
+
 def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, header: str,
                        assume_nonnull: bool, real: Path | None) -> None:
     rp = skip_balanced(toks, 0, "(", ")")
     ret_clean, ret_meta = reader._clean_attrs(toks[1:rp - 1])
     if owner and len(ret_clean) == 1 and ret_clean[0] in reader.conv.syntax_set("objc_instancetype"):
         ret_clean = [owner, "*"]
-    rest, sel_parts, params, tail, i = toks[rp:], [], [], [], 0
+    rest, sel_parts, params, pre_attrs, tail, i = toks[rp:], [], [], [], [], 0
     s_skip = reader.s_attr_paren | reader.s_bare | reader.s_bare_avail | reader.s_stor | reader.s_bare_attr
     while i < len(rest):
         if rest[i] in reader.s_attr_paren and i + 1 < len(rest) and rest[i + 1] == "(":
             end = skip_balanced(rest, i + 1, "(", ")")
-            tail.extend(rest[i:end])
+            (pre_attrs if not sel_parts else tail).extend(rest[i:end])
             i = end
         elif (i + 1 < len(rest) and rest[i + 1] == ":" and rest[i].isidentifier()) or rest[i] == ":":
             named = rest[i] != ":"
@@ -82,25 +103,31 @@ def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, hea
             if i < len(rest) and rest[i] == "(":
                 prp = skip_balanced(rest, i, "(", ")")
                 pc, pm = reader._clean_attrs(rest[i + 1:prp - 1])
-                has_name = prp < len(rest) and rest[prp].isidentifier() and rest[prp] not in s_skip
-                params.append(RawParam(rest[prp] if has_name else f"arg{len(params)}",
-                                       reader._parse_type_ref(pc, pm, assume_nonnull)))
-                i = prp + (1 if has_name else 0)
+                i = _eat_param_attrs(reader, rest, prp, s_skip, pm)
             else:
-                has_name = i < len(rest) and rest[i].isidentifier() and rest[i] not in s_skip
                 oid = reader.conv.first_token("objc_id")
-                params.append(RawParam(rest[i] if has_name else f"arg{len(params)}",
-                                       reader._parse_type_ref([oid] if oid else [], {}, assume_nonnull)))
-                i += 1 if has_name else 0
+                pc, pm = ([oid] if oid else []), {}
+                i = _eat_param_attrs(reader, rest, i, s_skip, pm)
+            has_name = i < len(rest) and rest[i].isidentifier() and rest[i] not in s_skip
+            params.append(RawParam(rest[i] if has_name else f"arg{len(params)}",
+                                   reader._parse_type_ref(pc, pm, assume_nonnull)))
+            i += 1 if has_name else 0
         else:
-            (sel_parts if not sel_parts and rest[i].isidentifier() and rest[i] not in s_skip
-             else tail).append(rest[i])
+            if not sel_parts and rest[i].isidentifier() and rest[i] not in s_skip:
+                sel_parts.append(rest[i])
+            else:
+                (pre_attrs if not sel_parts else tail).append(rest[i])
             i += 1
     variadic = any(t in reader.conv.syntax_set("varargs") for t in tail)
+    _, pmeta = reader._clean_attrs(pre_attrs)
     _, tmeta = reader._clean_attrs(tail)
-    ret_meta.update({k: tmeta[k] for k in ("own", "avail") if tmeta[k]})
-    if ret_meta["nullable"] is None and tmeta["nullable"] is not None:
-        ret_meta["nullable"] = tmeta["nullable"]
+    for src, allow_nl in ((pmeta, True), (tmeta, False)):
+        if src["own"] in ("retained", "not_retained"):
+            ret_meta["own"] = src["own"]
+        if src["avail"]:
+            ret_meta["avail"] = src["avail"]
+        if allow_nl and ret_meta["nullable"] is None and src["nullable"] is not None:
+            ret_meta["nullable"] = src["nullable"]
     if sel_parts:
         sel = "".join(sel_parts)
         reader.unit.functions[f"{owner}.{sel}" if owner else sel] = RawFunc(

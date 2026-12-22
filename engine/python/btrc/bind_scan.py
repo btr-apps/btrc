@@ -7,13 +7,15 @@ graph walking. All directive and SDK search-path rules come declaratively from `
 
 from __future__ import annotations
 
-import heapq
 import os
 import re
 from pathlib import Path
 
 from .bind_eval import cast_spec, eval_int, eval_int_typed, eval_pp_cond  # noqa: F401
 from .conventions import Convention
+
+BRACKET_PAIR = {"(": ")", "[": "]", "{": "}"}
+BRACKET_CLOSE = frozenset(")]}")
 
 C_COMMENT = re.compile(
     r'//[^\n]*|/\*[^*]*(?:\*(?!/)[^*]*)*(?:\*/|$)|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.DOTALL)
@@ -78,114 +80,6 @@ def resolve_header(name: str, is_sdk: bool, search_dirs: list[Path], current_dir
     return resolve_header_traced(name, is_sdk, search_dirs, current_dir, conv, quote_dirs=quote_dirs)[0]
 
 
-def walk_graph(seeds, edges: dict[Path, set[Path]], stop: set[Path]) -> set[Path]:
-    """Computes reachable nodes in a directed header graph starting from `seeds` without crossing `stop`."""
-    seen, stack = set(), [p for p in seeds if p not in stop]
-    while stack:
-        if (rp := stack.pop()) not in seen and rp not in stop:
-            seen.add(rp)
-            stack.extend(edges.get(rp, ()))
-    return seen
-
-
-class AliasForest:
-    """Link-cut forest for O(log N) amortized typedef cycle and ptr/array-modifier checks."""
-
-    def __init__(self) -> None:
-        self.lc, self.rc, self.p, self.w, self.sw, self.edge = {}, {}, {}, {}, {}, {}
-
-    def _is_root(self, x: str) -> bool:
-        return not (px := self.p.get(x, "")) or (self.lc.get(px, "") != x and self.rc.get(px, "") != x)
-
-    def _pull(self, x: str) -> None:
-        self.sw[x] = bool(self.w.get(x) or self.sw.get(self.lc.get(x, "")) or self.sw.get(self.rc.get(x, "")))
-
-    def _rot(self, x: str) -> None:
-        y, z = self.p[x], self.p.get(self.p[x], "")
-        if not self._is_root(y):
-            (self.lc if self.lc.get(z, "") == y else self.rc)[z] = x
-        self.p[x], side = z, (self.lc.get(y, "") == x)
-        b = (self.rc if side else self.lc).get(x, "")
-        (self.lc if side else self.rc)[y], (self.rc if side else self.lc)[x] = b, y
-        if b:
-            self.p[b] = y
-        self.p[y] = x
-        self._pull(y)
-        self._pull(x)
-
-    def _splay(self, x: str) -> None:
-        while not self._is_root(x):
-            y = self.p[x]
-            if not self._is_root(y):
-                z = self.p[y]
-                self._rot(y if (self.lc.get(z, "") == y) == (self.lc.get(y, "") == x) else x)
-            self._rot(x)
-
-    def _access(self, x: str) -> None:
-        last, y = "", x
-        while y:
-            self._splay(y)
-            self.rc[y] = last
-            self._pull(y)
-            last, y = y, self.p.get(y, "")
-        self._splay(x)
-
-    def cut(self, x: str) -> None:
-        if x in self.edge:
-            del self.edge[x]
-            self._access(x)
-            if l := self.lc.get(x, ""):
-                self.p[l], self.lc[x] = "", ""
-            self.w[x] = False
-            self._pull(x)
-
-    def check(self, dname: str, base: str) -> int:
-        """Returns `0` (acyclic), `1` (pure 0-ptr/0-arr cycle), or `2` (cycle with ptr/array edge)."""
-        if dname == base:
-            return 1
-        self._access(base)
-        self._splay(dname)
-        return 0 if self._is_root(base) else (2 if self.sw.get(self.rc.get(dname, ""), False) else 1)
-
-    def sync(self, name: str, td) -> None:
-        """Synchronizes `name`'s outgoing non-tag alias edge with `unit.types[name]`."""
-        t = td.target if td is not None and td.kind == "type_alias" else None
-        if t is None or t.c_tag or not t.base or t.base == name:
-            return self.cut(name)
-        mod = t.pointers > 0 or t.array_len is not None or t.fn_ptr is not None
-        if self.edge.get(name) != (t.base, mod):
-            self.cut(name)
-            self._access(name)
-            self.p[name], self.w[name], self.edge[name] = t.base, mod, (t.base, mod)
-            self._pull(name)
-
-
-def topo_order_defs(seeds: set[str], sym_defs: dict[str, set[str]],
-                    active_defs: dict[str, tuple]) -> tuple[set[str], list[tuple]]:
-    """Computes reachable active macros from `seeds` in Kahn topological order (cycles omitted from ordered list)."""
-    q, dirty = list(seeds), set()
-    while q:
-        for dn in sym_defs.get(q.pop(), ()):
-            if dn not in dirty:
-                dirty.add(dn)
-                q.append(dn)
-    if not dirty:
-        return dirty, []
-    indeg = {dn: sum(1 for tk in active_defs[dn][4] if tk in dirty) for dn in dirty}
-    ready = [(active_defs[dn][0], dn) for dn, deg in indeg.items() if deg == 0]
-    heapq.heapify(ready)
-    ordered = []
-    while ready:
-        _, dn = heapq.heappop(ready)
-        ordered.append((dn, *active_defs[dn][1:4]))
-        for dep in sym_defs.get(dn, ()):
-            if dep in indeg:
-                indeg[dep] -= 1
-                if indeg[dep] == 0:
-                    heapq.heappush(ready, (active_defs[dep][0], dep))
-    return dirty, ordered
-
-
 def skip_balanced(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int:
     """Advances past a balanced bracket group starting at `pos`."""
     if pos < len(toks) and toks[pos] != open_ch:
@@ -193,15 +87,36 @@ def skip_balanced(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int
     return len(toks) if (end := matched_close(toks, pos, open_ch, close_ch)) < 0 else end
 
 
+def match_brackets(toks: list[str]) -> dict[int, int]:
+    """Maps every matched, properly nested `(`, `[`, `{` open index to its exclusive end index in O(N)."""
+    out, stack = {}, []
+    for i, t in enumerate(toks):
+        if t in BRACKET_PAIR:
+            stack.append((i, BRACKET_PAIR[t]))
+        elif t in BRACKET_CLOSE:
+            if stack and stack[-1][1] == t:
+                out[stack.pop()[0]] = i + 1
+            else:
+                stack.clear()
+    return out
+
+
 def matched_close(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int:
-    """Returns index after a matched `open_ch..close_ch` group at `pos`, or `-1` if unbalanced."""
+    """Returns index after a matched, properly nested `open_ch..close_ch` group at `pos`, or `-1`."""
     if pos >= len(toks) or toks[pos] != open_ch:
         return -1
-    depth = 0
+    stack, pos = [close_ch], pos + 1
     while pos < len(toks):
-        depth, pos = depth + (1 if toks[pos] == open_ch else (-1 if toks[pos] == close_ch else 0)), pos + 1
-        if depth == 0:
-            return pos
+        t = toks[pos]
+        if t in BRACKET_PAIR:
+            stack.append(BRACKET_PAIR[t])
+        elif t in BRACKET_CLOSE:
+            if not stack or stack[-1] != t:
+                return -1
+            stack.pop()
+            if not stack:
+                return pos + 1
+        pos += 1
     return -1
 
 
@@ -232,29 +147,51 @@ def split_delim(toks: list[str], delim: str, opens: str = "([{", closes: str = "
 
 
 def split_commas_strict(toks: list[str], allow_angle: bool = False) -> list[list[str]] | None:
-    """Splits `toks` on top-level commas in O(N), rejecting empty segments or unbalanced delimiters."""
-    chunks, cur, dep, adep = [], [], 0, 0
+    """Splits `toks` on top-level commas in O(N), rejecting empty segments or unbalanced/mismatched delimiters."""
+    chunks, cur, stack, adep = [], [], [], 0
     for t in [*toks, ","] if toks else ():
-        if t in "([{":
-            dep += 1
-        elif t in ")]}" and dep > 0:
-            dep -= 1
-        elif allow_angle and dep == 0 and t == "<":
+        if t in BRACKET_PAIR:
+            stack.append(BRACKET_PAIR[t])
+        elif t in BRACKET_CLOSE:
+            if not stack or stack[-1] != t:
+                return None
+            stack.pop()
+        elif allow_angle and not stack and t == "<":
             adep += 1
-        elif allow_angle and dep == 0 and t == ">" and adep > 0:
+        elif allow_angle and not stack and t == ">" and adep > 0:
             adep -= 1
-        elif allow_angle and dep == 0 and t == ">>":
+        elif allow_angle and not stack and t == ">>":
             if adep < 2:
                 return None
             adep -= 2
-        if t == "," and dep == 0 and adep == 0:
+        if t == "," and not stack and adep == 0:
             if not cur:
                 return None
             chunks.append(cur)
             cur = []
         else:
             cur.append(t)
-    return None if (dep or adep) else chunks
+    return None if (stack or adep) else chunks
+
+
+def match_angles(toks: list[str]) -> dict[int, int]:
+    """Maps every matched non-empty `<...>` open index to its exclusive end index in O(N)."""
+    angles, stack = {}, []
+    for i, t in enumerate(toks):
+        if t == "<":
+            stack.append(i)
+        elif t == ">":
+            if stack and i > (o := stack.pop()) + 1:
+                angles[o] = i + 1
+        elif t == ">>":
+            if len(stack) >= 2:
+                o1, o2 = stack.pop(), stack.pop()
+                if i > o1 + 1:
+                    angles[o1] = i + 1
+                angles[o2] = i + 1
+            else:
+                stack.clear()
+    return angles
 
 
 def skip_angle(toks: list[str], pos: int) -> tuple[int, list[str]] | None:
@@ -283,13 +220,13 @@ def skip_angle(toks: list[str], pos: int) -> tuple[int, list[str]] | None:
 
 
 def strip_angles(toks: list[str]) -> list[str]:
-    """Strips balanced ObjC `<...>` generic/protocol clauses from a token list."""
-    if "<" not in toks:
+    """Strips balanced ObjC `<...>` generic/protocol clauses from a token list in O(N)."""
+    if "<" not in toks or not (ang := match_angles(toks)):
         return toks
     flat, i = [], 0
     while i < len(toks):
-        if toks[i] == "<" and (ang := skip_angle(toks, i)) is not None:
-            i = ang[0]
+        if i in ang:
+            i = ang[i]
         else:
             flat.append(toks[i])
             i += 1
@@ -297,45 +234,26 @@ def strip_angles(toks: list[str]) -> list[str]:
 
 
 def strip_array_dims(toks: list[str], eval_fn) -> tuple[list[str], int | None, bool]:
-    """Strips trailing `[...]` array dimensions from a C declarator, returning `(head, len, had_arr)`."""
-    dims, cur = [], toks
-    while cur and cur[-1] == "]":
-        depth, bi = 0, len(cur) - 1
+    """Strips trailing balanced `[...]` array dimensions from a C declarator in O(N)."""
+    dims, end = [], len(toks)
+    while end > 0 and toks[end - 1] == "]":
+        depth, bi = 0, end - 1
         while bi >= 0:
-            depth += 1 if cur[bi] == "]" else (-1 if cur[bi] == "[" else 0)
+            depth += 1 if toks[bi] == "]" else (-1 if toks[bi] == "[" else 0)
             if depth == 0:
                 break
             bi -= 1
-        if bi < 0:
-            break
-        dims.append(cur[bi + 1:-1])
-        cur = cur[:bi]
+        if bi < 0 or matched_close(toks, bi, "[", "]") != end:
+            return toks, None, False
+        dims.append((bi + 1, end - 1))
+        end = bi
     if not dims:
         return toks, None, False
-    if len(dims) == 1 and dims[0] and (ev := eval_fn(" ".join(dims[0]))) is not None and ev > 0:
-        return cur, ev, True
-    return cur, 0, True
-
-
-def is_ptr_group(inner: list[str], ptr_ops: frozenset[str], allow_angle: bool,
-                 skip_toks: frozenset[str] = frozenset(), known_fn=None) -> int:
-    """Returns `2` for leading-ptr group `(*f)`, `1` for calling-conv ptr group `(CC *f)`, else `0`."""
-    cur = inner
-    while cur and cur[0] == "(" and matched_close(cur, 0, "(", ")") == len(cur):
-        cur = cur[1:-1]
-    if not cur or has_top_tok(cur, (",",), allow_angle):
-        return 0
-    if cur[0] in ptr_ops:
-        return 2
-    j = 0
-    while (j < len(cur) and cur[j].isidentifier() and cur[j] not in skip_toks
-           and (known_fn is None or not known_fn(cur[j]))):
-        j += 1
-    if 0 < j < len(cur) - 1 and cur[j] in ptr_ops and (
-            cur[j + 1] in ptr_ops or cur[j + 1] == "("
-            or (cur[j + 1].isidentifier() and (cur[j + 1] not in skip_toks or j + 2 < len(cur)))):
-        return 1
-    return 0
+    head = toks[:end]
+    if len(dims) == 1 and dims[0][0] < dims[0][1]:
+        if (ev := eval_fn(" ".join(toks[dims[0][0]:dims[0][1]]))) is not None and ev > 0:
+            return head, ev, True
+    return head, 0, True
 
 
 def has_top_tok(toks: list[str], targets: frozenset[str] | tuple[str, ...], allow_angle: bool = False) -> bool:
@@ -363,12 +281,12 @@ def compile_objc_patterns(conv: Convention, objc_types: set[str]) -> tuple[re.Pa
 
 
 def collect_failed_ids(toks: list[str], skip_toks: frozenset[str]) -> list[str]:
-    """Iteratively collects non-keyword identifiers in `toks`, skipping `[...]` and `{...}`."""
-    out, i = [], 0
+    """Iteratively collects non-keyword identifiers in `toks` in O(N), skipping balanced `[...]` and `{...}`."""
+    br, out, i = match_brackets(toks), [], 0
     while i < len(toks):
         t = toks[i]
-        if t in ("[", "{"):
-            i = skip_balanced(toks, i, t, "]" if t == "[" else "}")
+        if t in ("[", "{") and i in br:
+            i = br[i]
         else:
             if t.isidentifier() and t not in skip_toks:
                 out.append(t)

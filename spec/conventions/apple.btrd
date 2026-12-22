@@ -62,7 +62,7 @@ syntax ignored;
 	"NS_AUTOMATED_REFCOUNT_WEAK_UNAVAILABLE", "NS_REQUIRES_PROPERTY_DEFINITIONS",
 	"CF_IMPLICIT_BRIDGING_ENABLED", "CF_IMPLICIT_BRIDGING_DISABLED", "CF_EXTERN_C_BEGIN",
 	"CF_EXTERN_C_END", "CF_AUDIT_BEGIN", "CF_AUDIT_END",
-	"NS_NOESCAPE", "__kindof", "__strong", "__weak", "__unsafe_unretained", "__autoreleasing")
+	"NS_NOESCAPE", "NS_REFINED_FOR_SWIFT", "__kindof", "__strong", "__weak", "__unsafe_unretained", "__autoreleasing")
 syntax bare_ignored;
 @syntax("DISPATCH_TRANSPARENT_UNION")
 syntax transparent_union_macro;

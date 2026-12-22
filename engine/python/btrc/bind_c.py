@@ -9,14 +9,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .bind_c_decl import (check_typedef_base, clean_attrs, failed_decl_names, is_ptr_only_union,
-                          parse_c_declarator, parse_c_params, parse_c_type_ref, split_typedef_base)
-from .bind_eval import (cast_spec, convert_c_const, eval_enum_body, eval_int_typed, has_def_cycle,
-                        match_str_macro, resolve_scalar_type, sync_cast_graph)
+from .bind_c_decl import (clean_attrs, is_ptr_only_union, parse_c_declarator, parse_c_params,
+                          parse_c_type_ref, split_typedef_base)
+from .bind_c_valid import check_typedef_base, failed_decl_names
+from .bind_eval import (cast_spec, convert_c_const, eval_enum_body, eval_int_typed, match_str_macro,
+                        resolve_scalar_type)
+from .bind_graph import (AliasForest, drop_active_def, restore_def_ords, set_active_def, sync_cast_graph,
+                         topo_order_defs, walk_graph)
 from .bind_objc import parse_objc_block
-from .bind_scan import (C_TOKEN, AliasForest, collect_failed_ids, compile_objc_patterns, find_decl_end,
-                        resolve_header, resolve_header_traced, scan_c_source, skip_balanced, split_delim,
-                        split_fn_proto, topo_order_defs, walk_graph)
+from .bind_scan import (C_TOKEN, collect_failed_ids, compile_objc_patterns, find_decl_end, resolve_header,
+                        resolve_header_traced, scan_c_source, skip_balanced, split_delim, split_fn_proto)
 from .conventions import Convention, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
 
 
@@ -30,7 +32,7 @@ class CReader:
             conv, list(search_dirs), list(quote_dirs), RawUnit(), bool_type)
         self.visited, self.seen_files, self.top_paths, self._def_seq = {}, set(), set(), 0
         self.hdr_children, self.hdr_parents, self.top_aliases = {}, {}, {}
-        self.enum_vals, self.macros, self._active_defs, self._sym_defs = {}, {}, {}, {}
+        self.enum_vals, self.macros, self._active_defs, self._sym_defs, self._def_ord = {}, {}, {}, {}, {}
         self._alias_deps, self._alias_base, self._cast_state = {}, {}, {}
         self._non_int, self._dirty_casts, self._aliases = set(), set(), AliasForest()
         self.objc_types = set(conv.syntax_union("objc_id", "objc_sel", "objc_instancetype"))
@@ -48,10 +50,11 @@ class CReader:
         self.s_objc_if = conv.syntax_union("objc_interface", "objc_protocol", "objc_class_fwd")
         self.s_c_tags, self.s_block = conv.syntax_union("struct_kw", "union_kw", "enum_kw"), cs("block_op")
         self._ptr_ops = frozenset({"*"}) | self.s_block
-        self.s_tags, self.s_forbid = cs("type_decl") | self.s_c_tags, self.s_c_tags | cs("c_type_kw")
+        self.s_tags, self.s_forbid = cs("type_decl") | self.s_c_tags, self.s_c_tags | cs("c_type_kw") | self.s_typeof
         self.s_bad_qual = (cs("qualifiers") - self.s_forbid - self.drop_quals) | self.s_at
-        self._p_ctx = (self.drop_quals | self.s_bad_qual, self.s_forbid - self.s_c_tags - self.s_at, self.s_c_tags,
-                       self.s_at, self._known_type, bool(self.s_objc_if), self._is_objc_type, self._ptr_ops)
+        self._p_ctx = (self.drop_quals | self.s_bad_qual, self.s_forbid - self.s_c_tags - self.s_at - self.s_typeof,
+                       self.s_c_tags, self.s_at, self._known_type, bool(self.s_objc_if), self._is_objc_type,
+                       self._ptr_ops, self.s_typeof)
         self._decl_args = (self.s_block, self.drop_quals, self._eval, self.s_const, self.s_forbid, self.s_bad_qual,
                            self._p_ctx)
         self._unb_skip, self._bad_cast_toks = (self.s_forbid | self.drop_quals | self.s_bad_qual), (
@@ -117,14 +120,12 @@ class CReader:
             self.unit.consts[name] = RawConst(name, ref.value, ref.type_hint, header,
                                               ref.nullable, ref.is_macro, ref.c_tag, ref.in_nonnull, real)
 
-    def _drop_def(self, dn: str, clear_val: bool = True) -> tuple[bool, frozenset[str]]:
-        pdeps = (self._active_defs.pop(dn, None) or (0, "", "", None, frozenset()))[4]
-        for tk in pdeps:
-            self._sym_defs[tk].discard(dn)
+    def _drop_def(self, dn: str, clear_val: bool = True) -> tuple[bool, int | None]:
+        old_ord = drop_active_def(dn, self._active_defs, self._sym_defs, self._def_ord)
         if (had := self.macros.pop(dn, None) is not None) and clear_val:
             self.enum_vals.pop(dn, None)
             self.unit.consts.pop(dn, None)
-        return had, pdeps
+        return had, old_ord
 
     def _flush_pp(self, dirs: list[tuple[int, str, object]], di: int, upto: int, hdr: str, real: Path | None,
                   depth: int, cur_dir: Path | None, is_sdk: bool) -> tuple[int, bool]:
@@ -146,23 +147,20 @@ class CReader:
                     nxt = min(depth - 1, 1) if c_sdk and not is_sdk else depth - 1
                     has_objc = self.read_header(payload[0], inc_path, nxt, c_sdk, False) or has_objc
             elif kind == "undef":
-                if self._drop_def(payload, True)[0] and self._sym_defs.get(payload):
+                had_v = payload in self.enum_vals or payload in self.unit.consts
+                if self._drop_def(payload, True)[0] and had_v and self._sym_defs.get(payload):
                     pend.add(payload)
             else:
                 dn, db = payload
-                prev_v = (self.enum_vals.get(dn), self.unit.consts.get(dn))
-                _, prev_deps = self._drop_def(dn, False)
+                prev_v, (_, old_ord) = (self.enum_vals.get(dn), self.unit.consts.get(dn)), self._drop_def(dn, False)
                 self._record_macro(dn, db, hdr, real)
                 deps = (frozenset(tk for tk in C_TOKEN.findall(db) if tk.isidentifier())
                         if any(ch.isalpha() or ch == "_" for ch in db) else frozenset())
-                if deps:
-                    self._def_seq += 1
-                    self._active_defs[dn] = (self._def_seq, db, hdr, real, deps)
-                    for tk in deps:
-                        self._sym_defs.setdefault(tk, set()).add(dn)
+                self._def_seq += 1 if deps else 0
+                cyc = set_active_def(dn, self._def_seq, db, hdr, real, deps, old_ord,
+                                     self._active_defs, self._sym_defs, self._def_ord)
                 cur_v = (self.enum_vals.get(dn), self.unit.consts.get(dn))
-                if self._sym_defs.get(dn) and (cur_v != prev_v or (
-                        cur_v != (None, None) and deps != prev_deps and has_def_cycle(dn, self._active_defs))):
+                if self._sym_defs.get(dn) and (cur_v != prev_v or (cyc and cur_v != (None, None))):
                     pend.add(dn)
             di += 1
         if pend:
@@ -174,8 +172,10 @@ class CReader:
         for dn in dirty:
             self.enum_vals.pop(dn, None)
             self.unit.consts.pop(dn, None)
+            self._def_ord.pop(dn, None)
         for dn, db, hdr, real in ordered:
             self._record_macro(dn, db, hdr, real)
+        restore_def_ords(ordered, self._active_defs, self._def_ord)
 
     def _parse_tokens(self, toks: list[str], header: str, real: Path | None,
                       dirs: list[tuple[int, str, object]] = (), depth: int = 0,

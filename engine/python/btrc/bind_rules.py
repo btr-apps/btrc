@@ -152,7 +152,7 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozens
             if conv.reader == "c" and tm_e and not _compat_scalar(tm_e, conv.type_maps[tgt.base]["to"],
                                                                   type_ranges, raw_bool):
                 return True
-        elif any(p in bad_toks or not p.isidentifier() for p in tgt.base.split()):
+        elif not tgt.base or any(p in bad_toks or not p.isidentifier() for p in tgt.base.split()):
             return True
         if tgt.c_tag:
             return False
@@ -354,7 +354,8 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
             break
         tgt = td.target
         new_ptrs = ptrs + tgt.pointers
-        if (tgt.fn_ptr is not None or tgt.array_len is not None or (has_ptr and (tgt.pointers > 0 or tgt.is_const))
+        if (not tgt.base or tgt.fn_ptr is not None or tgt.array_len is not None
+                or (has_ptr and (tgt.pointers > 0 or tgt.is_const))
                 or (c_scalar_h and (new_ptrs > 0 or tgt.c_tag)) or (is_ptr_h and new_ptrs >= 2)
                 or tgt.c_tag in bad_tag or (tgt.c_tag and (no_aggregate or (is_ptr_h and new_ptrs == 0)))
                 or tgt.seq_elem or tgt.is_promise
