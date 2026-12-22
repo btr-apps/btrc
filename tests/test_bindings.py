@@ -69,6 +69,8 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertEqual(bind_scan.eval_int("~(0U)", {}), 0xFFFFFFFF)
         self.assertEqual(bind_scan.eval_int("-1U", {}), 0xFFFFFFFF)
         self.assertEqual(bind_scan.eval_int("~(0ULL)", {}), 0xFFFFFFFFFFFFFFFF)
+        self.assertEqual(bind_scan.eval_int("1UL << 0", {}), 1)
+        self.assertEqual(bind_scan.eval_int("1UL << 32", {}, cw, cr, dq), 1 << 32)
         self.assertIsNone(bind_scan.eval_int("~0UL", {}))
         self.assertEqual(bind_scan.eval_int("0b1010", {}), 10)
         self.assertEqual(bind_scan.eval_int("'A'", {}), 65)
@@ -108,6 +110,9 @@ class BindingGeneratorTests(unittest.TestCase):
             "uint32_t unsigned_ret(void);\n"
             "struct Foo { int z; };\n"
             "typedef struct __attribute__((packed)) _PackedHdr { int a; } PackedHdr, *PPackedHdr;\n"
+            "typedef struct { int v; } *OnlyPtr;\n"
+            "#define kOtherConst 77\n"
+            "static const int kAliasConst = kOtherConst;\n"
             "static inline struct Foo *make_foo(int x) { (void)x; return 0; }\n"
             "int after_foo(int y);\n"
             "extern const char * _Nullable kOptStr;\n"
@@ -117,16 +122,23 @@ class BindingGeneratorTests(unittest.TestCase):
             "int foo(void);\nint raw_foo(void);\n"
             "#if !defined(__OBJC__)\nint c11_ok(int v);\n#elif defined(OTHER)\n@interface DeadElif : NSObject\n@end\n#endif\n"
             "#if defined(__OBJC__) && !defined(SWIFT)\n@interface DeadAnd : NSObject\n@end\n#endif\n"
+            "#if (defined(__OBJC__) && !defined(SWIFT))\n@interface DeadParen : NSObject\n@end\n#else\nint real_c11(void);\n#endif\n"
             "int default(int x);\n"
         )
         self.assertNotIn("in", rc.unit.consts)
         self.assertNotIn("PoisonC", rc.unit.consts)
+        self.assertEqual(rc.unit.consts["kOtherConst"].value, "77")
+        self.assertEqual(rc.unit.consts["kAliasConst"].value, "77")
         self.assertEqual(rc.unit.types["OVERLAPPED"].kind, "aggregate")
         self.assertEqual(rc.unit.types["LPOVERLAPPED"].kind, "type_alias")
+        self.assertIn("_PackedHdr", rc.unit.types)
+        self.assertNotIn("__attribute__", rc.unit.types)
         self.assertIn("PackedHdr", rc.unit.types)
-        self.assertIn("PPackedHdr", rc.unit.types)
+        self.assertEqual(rc.unit.types["PPackedHdr"].target.raw, "_PackedHdr *")
+        self.assertNotIn("OnlyPtr", rc.unit.types)
         self.assertIn("getpwuid", rc.unit.functions)
         self.assertIn("after_foo", rc.unit.functions)
+        self.assertIn("real_c11", rc.unit.functions)
         self.assertNotIn("<memory>", rc.unit.objc_headers)
         m_c, s_c = self._classify_emit("c", rc.unit, ["measure", "takes_unsized", "default", "after_foo", "c11_ok",
                                                       "kOptStr", "kUnannStr", "col_str", "col_buf", "foo", "raw_foo"],
@@ -201,6 +213,9 @@ class BindingGeneratorTests(unittest.TestCase):
             "typedef uint32_t MyLen32;\n"
             "typedef CFErrorRef MyErrorRef;\n"
             "typedef NSString * _Nullable OptNSStr;\n"
+            "typedef void (*CFMyCallbackRef)(void *ctx);\n"
+            "CFMyCallbackRef get_cb_ref(void);\n"
+            "CFStringRef CFStringCreatePair(CFStringRef _Nonnull * _Nonnull outValue);\n"
             "CFTypeRef CFRetain(CFTypeRef cf);\n"
             "CFStringRef CFStringCreateWithCString(CFAllocatorRef _Nullable alloc, const char *cStr, CFStringEncoding enc);\n"
             "const char * _Nullable CFStringGetCStringPtr(CFStringRef str, CFStringEncoding enc);\n"
@@ -228,6 +243,8 @@ class BindingGeneratorTests(unittest.TestCase):
             "- (NSString *)mutableCopy;\n"
             "- (instancetype)initWithUTF8String:(const char *)s;\n"
             "- (void)initCache;\n"
+            "- (CFStringRef)initCFName;\n"
+            "- (IOPMAssertionID)initAssertion;\n"
             "- (BOOL)saveLead:(nonnull NSError **)error;\n"
             "- (BOOL)writeToFile:(NSString *)path error:(NSError * _Nullable * _Nonnull)outError;\n"
             "- (void)fill:(uint8_t *)buf len:(MyLen32)len;\n"
@@ -240,18 +257,22 @@ class BindingGeneratorTests(unittest.TestCase):
             "@end\n"
             "NSString *after_nonnull_end(void);\n"
             "@interface WKWebView : NSObject\n"
-            "- (void)reload;\n"
+            "- (void)reload\n"
+            "@end\n"
+            "@interface NSNext : NSObject\n"
+            "- (NSInteger)ping;\n"
             "@end\n"
         )
         m_a, s_a = self._classify_emit(
             "apple", ra.unit,
             ["CFRetain", "CFStringCreateWithCString", "CFStringGetCStringPtr", "getRenewedToken", "makeObjcFromC",
              "get_opt_td", "use_opt_td", "td_err_out", "sec_check_err", "pair_io", "after_nonnull_end",
-             "c_helper_err", "c_outer_nn_err", "copy_cert_err", "c_cf_null_out", "fetch_text_and_ref", "kWeakKey",
-             "IOPMAssertionCreateWithName", "IOServiceGetMatchingService", "NSString.length",
-             "NSString.stringWithCopy:", "NSString.mutableCopy", "NSString.initWithUTF8String:", "NSString.initCache",
-             "NSString.saveLead:", "NSString.writeToFile:error:", "NSString.fill:len:", "NSString.dup", "NSString.dup:",
-             "NSString.compiled", "NSString.stringWithUTF8String:"],
+             "CFStringCreatePair", "c_helper_err", "c_outer_nn_err", "copy_cert_err", "c_cf_null_out",
+             "fetch_text_and_ref", "kWeakKey", "IOPMAssertionCreateWithName", "IOServiceGetMatchingService",
+             "NSString.length", "NSString.stringWithCopy:", "NSString.mutableCopy", "NSString.initWithUTF8String:",
+             "NSString.initCache", "NSString.initCFName", "NSString.initAssertion", "NSString.saveLead:",
+             "NSString.writeToFile:error:", "NSString.fill:len:", "NSString.dup", "NSString.dup:",
+             "NSString.compiled", "NSString.stringWithUTF8String:", "NSNext.ping"],
             [("CoreFoundation/CFString.h", True), ("IOKit/pwr_mgt/IOPMLib.h", True)],
             {"IOServiceGetMatchingService": {"parameters": {"matching": "consumed"}},
              "pair_io": {"parameters": {"a": "nullable_consumed", "b": "nullable_consumed"}}},
@@ -265,9 +286,18 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public NSString? after_nonnull_end()", s_a)
         self.assertIn("public (bool, NSError?) NSString_saveLead(NSString target)", s_a)
         self.assertIn("if (a != null && b != null && a_raw == b_raw)", s_a)
-        # Non-object `initCache` MUST NOT retain/leak `self`!
-        fn_ic = s_a[s_a.index("public void NSString_initCache"):]
-        self.assertNotIn("hlp_objc_retain", fn_ic[:fn_ic.index("\n}\n")])
+        # Non-object / cross-family `init...` MUST NOT retain/leak `self`!
+        for fn_hdr in ("public void NSString_initCache", "public CFString NSString_initCFName",
+                       "public IOPMAssertion NSString_initAssertion"):
+            blk = s_a[s_a.index(fn_hdr):]
+            self.assertNotIn("hlp_objc_retain(target_raw)", blk[:blk.index("\n}\n")])
+        # Primary handle MUST be wrapped in RC local BEFORE throwing `outHandleGuard`!
+        fn_pair = s_a[s_a.index("public (CFString, CFString) CFStringCreatePair"):]
+        self.assertLess(fn_pair.index("CFString res_out = CFString(raw_res);"),
+                        fn_pair.index("if (outValue_wrap == null)"))
+        self.assertIn("public i64 NSNext_ping(NSNext target)", s_a)
+        with self.assertRaises(bind_classify.BindingError):
+            self._classify_emit("apple", ra.unit, ["get_cb_ref"], [("CoreFoundation/CFString.h", True)])
         # Status-throwing `sec_check_err` MUST wrap `error_out` BEFORE status check throw (zero CFError leak!).
         fn_sc = s_a[s_a.index("public CFError? sec_check_err"):]
         self.assertLess(fn_sc.index("error_wrap = CFError(error_out);"), fn_sc.index("if (raw_res != 0)"))
@@ -290,8 +320,8 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("raw_NSString_dup_1(", s_a)
         self.assertIn("public void NSString_dup_1(NSString target, i64 x)", s_a)
         self.assertIn("hlp_objc_retain(error_out);", s_a)
-        self.assertEqual(m_a.functions[19].ret_ownership, "borrowed")
-        self.assertEqual(m_a.functions[20].ret_ownership, "retained")
+        self.assertEqual(m_a.functions[20].ret_ownership, "borrowed")
+        self.assertEqual(m_a.functions[21].ret_ownership, "retained")
         self.assertIn("public (bool, NSError?) NSString_writeToFile_error(", s_a)
         self.assertIn("hlp_objc_retain(outError_out);", s_a)
         self.assertIn('@abi("MyLen32") u32 buf_len', s_a)
@@ -332,13 +362,14 @@ class BindingGeneratorTests(unittest.TestCase):
             "BOOL WINAPI CreatePipe(_Out_ HANDLE *hRead, _Out_ HANDLE *hWrite);\n"
             "HRESULT WINAPI WeirdSal(_In_ BYTE *buf, _Out_writes_(n) ULONG len, ULONG n);\n"
             "HRESULT WINAPI BadSalArr(_Out_writes_(n) BYTE *buf[2], ULONG n);\n"
+            "HRESULT WINAPI UpdateInOut(_Inout_ DWORD *result);\n"
             "void WINAPI UseHwnd(_In_ HWND w);\n"
             "HRESULT WINAPI NonNullCom(_COM_Outptr_ ID3D12Device **ppDev);\n"
             "HRESULT WINAPI OptCom(_COM_Outptr_opt_ ID3D12Device **ppDev);\n"
         )
         for bad_sal in ("FixedWrite", "SharedLen", "SelfLen", "PtrLen", "FloatLen", "StructBuf", "WideBytes",
                         "BadScalarSal", "BadLpcstrSal", "BadFixedText", "CreateFileW", "CreatePipe",
-                        "WeirdSal", "BadSalArr"):
+                        "WeirdSal", "BadSalArr", "UpdateInOut"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("windows", rw.unit, [bad_sal], [("win.h", True)])
         with self.assertRaises(bind_classify.BindingError):
@@ -357,6 +388,7 @@ class BindingGeneratorTests(unittest.TestCase):
             'typedef DOMString? OptStr;\n'
             'typedef Promise<unsigned long> AsyncU32;\n'
             'callback EventHandler = undefined (long code);\n'
+            'callback interface EventListener { undefined handleEvent(Element e); };\n'
             'enum RequestMode { "same-origin", "no-cors" };\n'
             'interface BadW {\n'
             '  const Element E = 1;\n'
@@ -364,6 +396,10 @@ class BindingGeneratorTests(unittest.TestCase):
             '  const boolean OK = true;\n'
             '  const unsigned short MODE = 1;\n'
             '  Promise<undefined?> badRet();\n'
+            '  Promise<Element>? optProm();\n'
+            '  EventHandler getHandler();\n'
+            '  undefined setHandlers(sequence<EventHandler> list);\n'
+            '  undefined setListener(EventListener l);\n'
             '  undefined send(sequence<octet> data);\n'
             '  undefined draw(GLenum mode, sequence<GLenum> extras);\n'
             '  undefined bad2d(sequence<ByteSeq> rows);\n'
@@ -377,15 +413,17 @@ class BindingGeneratorTests(unittest.TestCase):
             "bad.idl",
         )
         _, s_wgl = self._classify_emit("web", uw_bad, ["BadW.draw", "BadW.OK", "BadW.TRIANGLES",
-                                                       "BadW.MODE", "OtherW.MODE"], [("bad.idl", False)])
+                                                       "BadW.MODE", "OtherW.MODE", "BadW.optProm"], [("bad.idl", False)])
         self.assertIn("public void BadW_draw(BadW target, u32 mode, MemoryRange<u32> extras)", s_wgl)
         self.assertIn("public u32 TRIANGLES() {\n\treturn 4;\n}", s_wgl)
         self.assertIn("public bool OK() {\n\treturn true;\n}", s_wgl)
         self.assertIn("public u16 MODE()", s_wgl)
         self.assertIn("public u16 MODE_1()", s_wgl)
+        self.assertIn("@blocking(io) public Element? BadW_optProm(BadW target)", s_wgl)
         self.assertNotIn("class GLenum", s_wgl)
         for bad_w in ("BadW.badRet", "BadW.E", "BadW.badPromiseParam", "BadW.badEnumParam",
-                      "BadW.bad2d", "BadW.badOptSeq", "BadW.badPromSeq", "BadW.onEvent"):
+                      "BadW.bad2d", "BadW.badOptSeq", "BadW.badPromSeq", "BadW.onEvent",
+                      "BadW.getHandler", "BadW.setHandlers", "BadW.setListener"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("web", uw_bad, [bad_w], [("bad.idl", False)])
         with self.assertRaises(bind_classify.BindingError):
@@ -419,11 +457,16 @@ class BindingGeneratorTests(unittest.TestCase):
                     "typedef int BOOL;\n"
                     "typedef long HRESULT;\n"
                     "typedef long NTSTATUS;\n"
+                    "typedef long LSTATUS;\n"
                     "typedef void *HANDLE;\n"
+                    "typedef void *HKEY;\n"
                     "typedef void *BCRYPT_ALG_HANDLE;\n"
                     "typedef const char *LPCSTR;\n"
                     "typedef struct ID3D12Device ID3D12Device;\n"
                     "BOOL WINAPI CloseHandle(HANDLE h);\n"
+                    "LSTATUS WINAPI RegCloseKey(HKEY k);\n"
+                    "LSTATUS WINAPI RegOpenKeyA(_In_ HKEY base, _In_ LPCSTR sub, _Out_ HKEY *result);\n"
+                    "BOOL WINAPI GetFileSizeEx(_In_ HANDLE h, _Out_ int64_t *out);\n"
                     "long WinLongTest(long x);\n"
                     "NTSTATUS WINAPI BCryptGenRandom(_In_opt_ BCRYPT_ALG_HANDLE hAlgorithm, "
                     "_Out_writes_bytes_(cbBuffer) BYTE *pbBuffer, _In_ ULONG cbBuffer, _In_ ULONG dwFlags);\n"
@@ -440,7 +483,7 @@ class BindingGeneratorTests(unittest.TestCase):
                     'conventions = "windows"\n'
                     'header = ["win_api.h"]\n'
                     'symbols = ["WinLongTest", "BCryptGenRandom", "FillRev", "MakeDev", "MakeOptDev", '
-                    '"TakeHandleWithName", "TakeOptHandle", "SwapHandles"]\n'
+                    '"TakeHandleWithName", "TakeOptHandle", "SwapHandles", "RegOpenKeyA", "GetFileSizeEx"]\n'
                     '[native.bindings.overrides.TakeHandleWithName]\n'
                     'thread = "ui"\n'
                     'parameters = { h = "consumed" }\n'
@@ -577,6 +620,7 @@ class BindingGeneratorTests(unittest.TestCase):
                 "static inline int box_tag_combine(FakeBoxRef a, UniqueTagPtr t) { return a->id + t->id; }\n"
                 "static inline int get_retains(void) { return g_retains; }\n"
                 "static inline OwnResPtr res_open(int id) { return id == 1 ? &g_res1 : &g_res2; }\n"
+                "static inline int res_open_fail(OwnResPtr *out) { *out = &g_res1; return -1; }\n"
                 "static inline void res_close(OwnResPtr r) { (void)r; g_closes += 1; }\n"
                 "static inline int res_consume_with_name(OwnResPtr r, const char *name) { (void)name; g_closes += 1; return r->id; }\n"
                 "static inline int res_consume_opt(OwnResPtr r, const char *name) { (void)name; if (r) { g_closes += 1; return r->id; } return 0; }\n"
@@ -611,9 +655,11 @@ class BindingGeneratorTests(unittest.TestCase):
                 'conventions-file = "fake.btrd"\n'
                 'header = ["fake.h"]\n'
                 'symbols = ["box_make", "box_fail_out", "get_releases", "tag_make", "tag_make2", "tag_consume", '
-                '"tag_swap", "box_tag_combine", "get_retains", "res_open", "res_consume_with_name", "res_consume_opt", '
-                '"get_closes", "com_get", "com_read", "wl_connect", "wl_flush", "anon_get", "anon_read"]\n'
+                '"tag_swap", "box_tag_combine", "get_retains", "res_open", "res_open_fail", "res_consume_with_name", '
+                '"res_consume_opt", "get_closes", "com_get", "com_read", "wl_connect", "wl_flush", "anon_get", "anon_read"]\n'
                 '[native.bindings.overrides.box_fail_out]\n'
+                'status = "negative"\n'
+                '[native.bindings.overrides.res_open_fail]\n'
                 'status = "negative"\n'
                 '[native.bindings.overrides.tag_consume]\n'
                 'parameters = { t = "consumed" }\n'
@@ -680,20 +726,23 @@ class BindingGeneratorTests(unittest.TestCase):
                     "\ti32 rel_before = get_releases();\n"
                     "\ttry { box_fail_out(); } catch (PlatformError e) {}\n"
                     "\ti32 rel_delta = get_releases() - rel_before;\n"
+                    "\ti32 cl_before = get_closes();\n"
+                    "\ttry { OwnRes? ro = res_open_fail(); if (ro != null) { ro.close(); } } catch (PlatformError e) {}\n"
+                    "\ti32 cl_delta = get_closes() - cl_before;\n"
                     "\tComObj? co = com_get();\n"
                     "\ti32 cid = co != null ? com_read(co) : -1;\n"
                     "\tWlDisplay? wd = wl_connect();\n"
                     "\ti32 wfd = wd != null ? wl_flush(wd) : -1;\n"
                     "\tAnonRec? ar = anon_get();\n"
                     "\ti32 av = ar != null ? anon_read(ar) : -1;\n"
-                    "\tstring.printLine(f\"g1={got1} g2={got2} atrap={atrap} dtrap={dtrap} mtrap={mtrap} leaked={r_after - r_before} rel={rel_delta} cid={cid} wfd={wfd} av={av}\");\n"
+                    "\tstring.printLine(f\"g1={got1} g2={got2} atrap={atrap} dtrap={dtrap} mtrap={mtrap} leaked={r_after - r_before} rel={rel_delta} cl={cl_delta} cid={cid} wfd={wfd} av={av}\");\n"
                     "}\n"
                 ),
             })
             res_ok = build.build(pkg_ok, store, jobs=1)
             self.assertEqual(res_ok.diagnostics, [], res_ok.diagnostics)
             out = subprocess.check_output([res_ok.executable], text=True).strip()
-            self.assertEqual(out, "g1=10 g2=20 atrap=tag_swap dtrap=UniqueTag mtrap=UniqueTag leaked=0 rel=1 cid=42 wfd=55 av=88")
+            self.assertEqual(out, "g1=10 g2=20 atrap=tag_swap dtrap=UniqueTag mtrap=UniqueTag leaked=0 rel=1 cl=1 cid=42 wfd=55 av=88")
 
     def test_truthful_E0144_rejections_corrupt_inputs_and_E0145_report(self):
         with tempfile.TemporaryDirectory(prefix="btrc-bind-err-") as td:

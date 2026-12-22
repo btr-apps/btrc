@@ -73,6 +73,8 @@ def cast_spec(conv: Convention, type_ranges: dict[str, tuple[int, int]] | None =
         for k, entry in conv.type_maps.items():
             if (rng := type_ranges.get(entry.get("to", ""))) is not None:
                 ranges[k] = rng
+        if (ul_k := conv.first_token("ulong_type")) and ul_k in ranges:
+            ranges["__ul__"] = ranges[ul_k]
     return frozenset(words), ranges, drop
 
 
@@ -114,14 +116,14 @@ def _parse_char_lit(tok: str) -> int | None:
     return out
 
 
-def _parse_int_lit(tok: str) -> tuple[int, int] | None:
+def _parse_int_lit(tok: str, ul_w: int = -1) -> tuple[int, int] | None:
     if tok.startswith("'"):
         return None if (cv := _parse_char_lit(tok)) is None else (cv, 0)
     if not INT_LIT.match(tok):
         return None
-    suf = tok[len(tok.rstrip("uUlL")):].lower()
     digits = tok.rstrip("uUlL")
-    uw = 0 if "u" not in suf else (64 if "ll" in suf else (-1 if "l" in suf else 32))
+    suf = tok[len(digits):].lower()
+    uw = 0 if "u" not in suf else (64 if "ll" in suf else (ul_w if "l" in suf else 32))
     try:
         v = int(digits, 8) if (len(digits) > 1 and digits[0] == "0" and digits[1].isdigit()) else int(digits, 0)
         return v, uw
@@ -129,9 +131,9 @@ def _parse_int_lit(tok: str) -> tuple[int, int] | None:
         return None
 
 
-def _wrap_u(val: int, uw: int) -> tuple[int, int] | None:
+def _wrap_u(val: int, uw: int, strict: bool = False) -> tuple[int, int] | None:
     if uw < 0:
-        return None
+        return None if (strict or val < 0 or val > 0xFFFFFFFF) else (val, -1)
     if uw == 32:
         return val & 0xFFFFFFFF, 32
     if uw == 64:
@@ -146,6 +148,8 @@ def eval_int(expr: str, known: dict[str, int], cast_types: frozenset[str] = froz
     toks = C_TOKEN.findall(expr.strip())
     if not toks or len(toks) > 48:
         return None
+    ul_rng = cast_ranges.get("__ul__") if cast_ranges else None
+    ul_w = (-1 if not ul_rng else (64 if ul_rng[1] == 0xFFFFFFFFFFFFFFFF else (32 if ul_rng[1] == 0xFFFFFFFF else -1)))
     pos, prec = 0, (("|",), ("^",), ("&",), ("<<", ">>"), ("+", "-"), ("*",))
 
     def parse_level(lvl: int) -> tuple[int, int] | None:
@@ -177,7 +181,7 @@ def eval_int(expr: str, known: dict[str, int], cast_types: frozenset[str] = froz
             if t == "+":
                 return v
             raw = -v[0] if t == "-" else ~v[0]
-            return _wrap_u(raw, v[1]) if v[1] else (raw, 0)
+            return _wrap_u(raw, v[1], True) if v[1] else (raw, 0)
         if t == "(":
             end = skip_balanced(toks, pos, "(", ")")
             inner = toks[pos + 1:end - 1]
@@ -201,7 +205,7 @@ def eval_int(expr: str, known: dict[str, int], cast_types: frozenset[str] = froz
             pos += 1
             return v
         pos += 1
-        if (lit := _parse_int_lit(t)) is not None:
+        if (lit := _parse_int_lit(t, ul_w)) is not None:
             return lit
         return (known[t], 0) if t in known else None
 
@@ -241,13 +245,15 @@ def split_delim(toks: list[str], delim: str, opens: str = "([", closes: str = ")
 
 
 def _objc_cond(rtoks: list[str], s_objc: frozenset[str]) -> int:
+    while len(rtoks) >= 2 and rtoks[0] == "(" and skip_balanced(rtoks, 0, "(", ")") == len(rtoks):
+        rtoks = rtoks[1:-1]
     if not s_objc or "||" in rtoks or not any(t in s_objc for t in rtoks):
         return 0
     parts = split_delim(rtoks, "&&")
     for part in parts:
-        if any(t in s_objc for t in part) and "!" not in part:
+        if any(t in s_objc for t in part) and not ({"!", "==", "!="} & set(part)):
             return 1
-    return -1 if len(parts) == 1 else 0
+    return -1 if (len(parts) == 1 and not ({"&&", "==", "!="} & set(rtoks))) else 0
 
 
 def _iter_c11_lines(text: str, conv: Convention):

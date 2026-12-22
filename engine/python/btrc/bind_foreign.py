@@ -109,24 +109,20 @@ def _read_annotation(data: bytes, off: int, pool: list) -> tuple[tuple[str, dict
     return (simple, vals), off
 
 
-def _read_annotations_attr(data: bytes, pool: list) -> list[tuple[str, dict[str, int]]]:
-    count, off = _u(data, 0, 2)
+def _read_ann_list(data: bytes, off: int, pool: list) -> tuple[list[tuple[str, dict[str, int]]], int]:
+    count, off = _u(data, off, 2)
     out = []
     for _ in range(count):
         ann, off = _read_annotation(data, off, pool)
         out.append(ann)
-    return out
+    return out, off
 
 
 def _read_param_annotations_attr(data: bytes, pool: list) -> list[list[tuple[str, dict[str, int]]]]:
     num_p, off = _u(data, 0, 1)
     res = []
     for _ in range(num_p):
-        count, off = _u(data, off, 2)
-        anns = []
-        for _ in range(count):
-            ann, off = _read_annotation(data, off, pool)
-            anns.append(ann)
+        anns, off = _read_ann_list(data, off, pool)
         res.append(anns)
     return res
 
@@ -188,8 +184,8 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
     for _ in range(iface_count):
         ii, off = _u(data, off, 2)
         ifaces.append(cp_class(ii))
-    closeable = bool(set(ifaces) & conv.syntax_set("java_closeable"))
-    unit.types[simple_cls] = RawType(simple_cls, "contract", closeable=closeable, header=origin)
+    unit.types[simple_cls] = RawType(simple_cls, "contract",
+                                     closeable=bool(set(ifaces) & conv.syntax_set("java_closeable")), header=origin)
     unit.types[f"L{this_cls};"] = unit.types[simple_cls]
 
     s_jstr = conv.syntax_set("java_string_desc")
@@ -241,7 +237,7 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
             end = _skip(data, off, a_len)
             a_name, blob = _cp(pool, an_i, origin), data[off:end]
             if a_name in ("RuntimeVisibleAnnotations", "RuntimeInvisibleAnnotations"):
-                m_anns.extend(_read_annotations_attr(blob, pool))
+                m_anns.extend(_read_ann_list(blob, 0, pool)[0])
             elif a_name in ("RuntimeVisibleParameterAnnotations", "RuntimeInvisibleParameterAnnotations"):
                 got = _read_param_annotations_attr(blob, pool)
                 while len(p_anns) < len(got):
@@ -253,13 +249,10 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
                 for _ in range(pc):
                     pni, poff = _u(blob, poff, 2)
                     poff = _skip(blob, poff, 2)
-                    if pni:
-                        pn = _cp(pool, pni, origin)
-                        if not isinstance(pn, str):
-                            raise ValueError(f"{origin}: invalid JVM parameter name reference")
-                        p_names.append(pn)
-                    else:
-                        p_names.append("")
+                    pn = _cp(pool, pni, origin) if pni else ""
+                    if not isinstance(pn, str):
+                        raise ValueError(f"{origin}: invalid JVM parameter name reference")
+                    p_names.append(pn)
             off = end
         if not (m_acc & 0x0001):
             continue
@@ -359,10 +352,18 @@ class WebIdlReader:
                 tref, _ = self._parse_type(toks, pos, end - 1)
                 self.unit.types[toks[end - 1]] = RawType(toks[end - 1], "type_alias", target=tref, header=origin)
             return end + 1
-        name, pos = toks[pos], pos + 1
-        if kw in self.conv.syntax_set("idl_callback") and (pos >= len(toks) or toks[pos] != "{"):
+        if kw in self.conv.syntax_set("idl_callback"):
+            if pos < len(toks) and toks[pos] in self.conv.syntax_set("idl_decl"):
+                pos += 1
+            if pos >= len(toks):
+                return pos
+            name, pos = toks[pos], pos + 1
             self.unit.types[name] = RawType(name, "callable_sig", header=origin)
+            if pos < len(toks) and toks[pos] == "{":
+                end = skip_balanced(toks, pos, "{", "}")
+                return end + (1 if end < len(toks) and toks[end] == ";" else 0)
             return (toks.index(";", pos) if ";" in toks[pos:] else len(toks)) + 1
+        name, pos = toks[pos], pos + 1
         if pos < len(toks) and toks[pos] == ":":
             pos += 2
         if pos >= len(toks) or toks[pos] != "{":
@@ -431,6 +432,8 @@ class WebIdlReader:
         if seg and seg[0] in self.conv.syntax_set("idl_promise") and "<" in seg and seg[-1] == ">":
             inner, _ = self._parse_type(seg, 2, len(seg) - 1)
             inner.is_promise = True
+            if nullable:
+                inner.nullable = True
             return inner, end
         if seg and seg[0] in self.conv.syntax_set("idl_sequence") and "<" in seg and seg[-1] == ">":
             inner_s = " ".join(seg[2:-1])

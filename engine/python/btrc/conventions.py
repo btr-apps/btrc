@@ -196,6 +196,7 @@ class RawUnit:
     consts: dict[str, RawConst] = field(default_factory=dict)
     files_read: list[Path] = field(default_factory=list)
     objc_headers: set[str] = field(default_factory=set)
+    c_included_headers: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -444,21 +445,6 @@ def finalize_report(mod, conv: Convention, overrides: dict[str, dict]) -> None:
     }
     mod.report_json = json.dumps(mod.report, sort_keys=True, indent=2) + "\n"
     mod.digest = hashlib.sha256(mod.report_json.encode("utf-8")).hexdigest()
-
-
-def pascal_handle(raw_base: str, strip: str) -> str:
-    """Derives a clean PascalCase btrc handle name from a foreign C/ObjC/JVM type name."""
-    s = raw_base.strip().rstrip("*").strip()
-    if s.startswith("L") and s.endswith(";"):
-        s = s[1:-1].rsplit("/", 1)[-1].replace("$", "_")
-    s = s.rsplit(None, 1)[-1] if " " in s else s
-    if strip and s.endswith(strip) and len(s) > len(strip):
-        s = s[:-len(strip)]
-    if s.endswith("_t") and len(s) > 2:
-        s = s[:-2]
-    if "_" in s:
-        return "".join(p[:1].upper() + p[1:] for p in s.split("_") if p)
-    return s[:1].upper() + s[1:] if s else "Handle"
 
 
 ENTRY_KEYS = frozenset({"module", "conventions", "conventions-file", "os", "sdk-header", "header",

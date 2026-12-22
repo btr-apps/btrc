@@ -114,6 +114,41 @@ def ret_ownership(fn: RawFunc, h: HandleSpec, ov: dict, conv: Convention) -> tup
     return "borrowed", "convention"
 
 
+def is_valid_out_array(ref: RawTypeRef, po: str, conv: Convention, raw_void: str) -> bool:
+    """True when a fixed-size C array parameter qualifies as a safe non-const scalar `out_array`."""
+    return (not ref.sal_count and ref.pointers == 0 and (ref.array_len or 0) > 0 and not ref.is_const
+            and po in ("", "out_array") and ref.base in conv.type_maps
+            and conv.type_maps[ref.base]["to"] != raw_void and (
+                po == "out_array" or any(r.get("elem") == ref.base and int(r.get("count", "0")) == ref.array_len
+                                         for r in conv.rules_of("out_array"))))
+
+
+def check_status_compat(chk: str, fn_kind: str, ret_role: str, raw_res: str, raw_ptr: str,
+                        signed_types: frozenset[str], int_types: frozenset[str]) -> bool:
+    """True when `chk` is incompatible with the function's kind and classified result type."""
+    return bool(
+        (chk == "nullErrno" and raw_res != raw_ptr)
+        or (chk == "jniException" and fn_kind != "jvm_fn")
+        or (chk in ("errno", "negative") and (ret_role != "scalar" or raw_res not in signed_types))
+        or (chk in ("nonZero", "winBool") and (ret_role != "scalar" or raw_res not in int_types))
+    )
+
+
+def pascal_handle(raw_base: str, strip: str) -> str:
+    """Derives a clean PascalCase btrc handle name from a foreign C/ObjC/JVM type name."""
+    s = raw_base.strip().rstrip("*").strip()
+    if s.startswith("L") and s.endswith(";"):
+        s = s[1:-1].rsplit("/", 1)[-1].replace("$", "_")
+    s = s.rsplit(None, 1)[-1] if " " in s else s
+    if strip and s.endswith(strip) and len(s) > len(strip):
+        s = s[:-len(strip)]
+    if s.endswith("_t") and len(s) > 2:
+        s = s[:-2]
+    if "_" in s:
+        return "".join(p[:1].upper() + p[1:] for p in s.split("_") if p)
+    return s[:1].upper() + s[1:] if s else "Handle"
+
+
 def check_const_scalar(c: RawConst, sym_key: str, bt: str, surf: Surface,
                        type_ranges: dict[str, tuple[int, int]]) -> str | None:
     """Validates a non-C scalar constant literal against target ranges and JVM tag width."""

@@ -20,7 +20,8 @@ class CReader:
     def __init__(self, conv: Convention, search_dirs: list[Path] = (),
                  type_ranges: dict[str, tuple[int, int]] | None = None):
         self.conv, self.search_dirs, self.unit = conv, list(search_dirs), RawUnit()
-        self.visited, self.objc_paths, self.enum_vals, self.macros = set(), set(), {}, {}
+        self.visited, self.objc_paths, self.hdr_children = set(), set(), {}
+        self.enum_vals, self.macros = {}, {}
         self.cast_words, self.cast_ranges, self.drop_quals = cast_spec(conv, type_ranges)
         self.s_ign = conv.syntax_union("ignored", "ignored_blocks", "objc_skip")
         self.s_const = conv.syntax_union("const_tok", "const_kw")
@@ -31,33 +32,53 @@ class CReader:
         self._const_macros = {r["macro"]: r["type"] for r in conv.rules_of("const_macro")
                               if "macro" in r and "type" in r}
 
-    def read_header(self, logical: str, path: Path, follow_depth: int = 2, is_sdk: bool = False) -> bool:
+    def read_header(self, logical: str, path: Path, follow_depth: int = 2, is_sdk: bool = False,
+                    top_level: bool = True) -> bool:
         real = path.resolve()
         if real in self.visited:
             if real in self.objc_paths:
                 self.unit.objc_headers.add(logical)
+            elif top_level:
+                self._mark_c_included(logical, real)
             return real in self.objc_paths
         self.visited.add(real)
         self.unit.files_read.append(real)
-        if self._feed(real.read_text(errors="replace"), logical, follow_depth, real.parent, is_sdk):
+        has_objc = self._feed(real.read_text(errors="replace"), logical, follow_depth, real.parent, is_sdk, real)
+        if has_objc:
             self.objc_paths.add(real)
             self.unit.objc_headers.add(logical)
             return True
+        if top_level:
+            self._mark_c_included(logical, real)
         return False
+
+    def _mark_c_included(self, logical: str, root: Path) -> None:
+        seen, stack = set(), [(logical, root)]
+        while stack:
+            lg, rp = stack.pop()
+            if rp in seen:
+                continue
+            seen.add(rp)
+            self.unit.c_included_headers.add(lg)
+            stack.extend(self.hdr_children.get(rp, ()))
 
     def read_text(self, text: str, logical: str = "<memory>") -> None:
         self._feed(text, logical, 0, None, False)
 
-    def _feed(self, text: str, logical: str, follow_depth: int, current_dir: Path | None, is_sdk: bool) -> bool:
+    def _feed(self, text: str, logical: str, follow_depth: int, current_dir: Path | None,
+              is_sdk: bool, real: Path | None = None) -> bool:
         toks, includes, defines = scan_c_source(text, self.conv, follow_depth > 0)
-        has_objc = False
+        has_objc, kids = False, []
         for inc_name, inc_sdk in includes:
             use_sdk = inc_sdk or is_sdk
             inc_path = resolve_header(inc_name, use_sdk, self.search_dirs, None if use_sdk else current_dir, self.conv)
             if inc_path is not None:
+                kids.append((inc_name, inc_path.resolve()))
                 nxt = min(follow_depth - 1, 1) if use_sdk and not is_sdk else follow_depth - 1
-                if self.read_header(inc_name, inc_path, nxt, use_sdk):
+                if self.read_header(inc_name, inc_path, nxt, use_sdk, False):
                     has_objc = True
+        if real is not None:
+            self.hdr_children[real] = kids
         for name, body in defines:
             self._record_macro(name, body, logical)
         self._parse_tokens(toks, logical)
@@ -78,7 +99,8 @@ class CReader:
             self.unit.consts[name] = RawConst(name, body[len(hit[0]) + 1:-1].strip(), hit[1], header, False, True)
         elif body.isidentifier() and body in self.unit.consts:
             ref = self.unit.consts[body]
-            self.unit.consts[name] = RawConst(name, ref.value, ref.type_hint, header, ref.nullable, ref.is_macro)
+            self.unit.consts[name] = RawConst(name, ref.value, ref.type_hint, header,
+                                              ref.nullable, ref.is_macro, ref.c_tag, ref.in_nonnull)
 
     def _parse_tokens(self, toks: list[str], header: str) -> None:
         pos, n, assume_nonnull = 0, len(toks), False
@@ -143,13 +165,19 @@ class CReader:
         if stmt[0] in c.syntax_set("struct_kw") or stmt[0] in c.syntax_set("union_kw"):
             return self._parse_struct(stmt, header, assume_nonnull)
         clean, meta = self._clean_attrs(stmt)
-        if len(clean) >= 2 and "{" not in clean and clean[-1].isidentifier() and any(
-            t in self.s_const for t in clean[:-1]
-        ):
-            tref = self._parse_type_ref(clean[:-1], meta, assume_nonnull)
-            self.unit.consts[clean[-1]] = RawConst(
-                clean[-1], clean[-1], tref.raw, header, tref.nullable, False, tref.c_tag, assume_nonnull,
-            )
+        eq_i = clean.index("=") if "=" in clean else len(clean)
+        lhs = clean[:eq_i]
+        if (len(lhs) >= 2 and not ({"{", "(", ","} & set(lhs)) and lhs[-1].isidentifier()
+                and any(t in self.s_const for t in lhs[:-1])):
+            tref = self._parse_type_ref(lhs[:-1], meta, assume_nonnull)
+            ev = self._eval(" ".join(clean[eq_i + 1:])) if eq_i < len(clean) else None
+            if ev is not None:
+                self.enum_vals[lhs[-1]] = ev
+                self.unit.consts[lhs[-1]] = RawConst(lhs[-1], str(ev), tref.raw, header, False, True, tref.c_tag)
+            else:
+                self.unit.consts[lhs[-1]] = RawConst(
+                    lhs[-1], lhs[-1], tref.raw, header, tref.nullable, False, tref.c_tag, assume_nonnull,
+                )
 
     def _parse_typedef(self, toks: list[str], header: str) -> None:
         c = self.conv
@@ -186,8 +214,10 @@ class CReader:
             return
         rb = skip_balanced(toks, lb, "{", "}")
         variants, failed = self._parse_enum_body(toks[lb:rb], header)
-        name = toks[rb] if rb < len(toks) and toks[rb].isidentifier() else (
-            toks[1] if lb > 1 and toks[1].isidentifier() else "")
+        head, _ = self._clean_attrs(toks[:lb])
+        tail, _ = self._clean_attrs(toks[rb:])
+        name = (tail[0] if tail and tail[0].isidentifier()
+                else (head[1] if len(head) > 1 and head[1].isidentifier() else ""))
         if name:
             self.unit.types[name] = RawType(name, "choice_set", variants=variants, eval_failed=failed, header=header)
 
@@ -210,7 +240,7 @@ class CReader:
             elif not valid:
                 continue
             self.enum_vals[vname] = next_val
-            self.unit.consts[vname] = RawConst(vname, str(next_val), type_hint, header)
+            self.unit.consts[vname] = RawConst(vname, str(next_val), type_hint, header, False, True)
             items.append((vname, next_val))
             next_val += 1
         return items, failed
@@ -229,12 +259,13 @@ class CReader:
             cl, meta = self._clean_attrs(cur)
             if len(cl) >= 2 and cl[-1].isidentifier():
                 fields.append(RawParam(cl[-1], self._parse_type_ref(cl[:-1], meta, assume_nonnull)))
-        tag = toks[1] if lb > 1 and toks[1].isidentifier() else ""
+        head, _ = self._clean_attrs(toks[:lb])
+        tag = head[1] if len(head) > 1 and head[1].isidentifier() else ""
         if tag:
             self.unit.types[tag] = RawType(tag, "aggregate", fields=fields, header=header)
         if not is_typedef:
             return
-        base_toks = toks[:lb]
+        base_toks = head if tag else []
         for decl in split_delim(toks[rb:], ","):
             cl, meta = self._clean_attrs(decl)
             if not cl or not cl[-1].isidentifier():
@@ -242,8 +273,9 @@ class CReader:
             dname, ptr_part = cl[-1], cl[:-1]
             if not ptr_part:
                 self.unit.types[dname] = RawType(dname, "aggregate", fields=fields, header=header)
-                base_toks = base_toks if tag else [dname]
-            else:
+                if not base_toks:
+                    base_toks = [dname]
+            elif base_toks:
                 tref = self._parse_type_ref(base_toks + ptr_part, meta, assume_nonnull)
                 self.unit.types[dname] = RawType(dname, "type_alias", target=tref, header=header)
 
@@ -330,7 +362,7 @@ class CReader:
             elif t in ("-", "+") and pos + 1 < len(toks) and toks[pos + 1] == "(":
                 end = find_decl_end(toks, pos, self.s_tags, self.s_attr_paren, s_end)
                 self._parse_objc_method(toks[pos + 1:end], owner, t == "+", header, assume_nonnull)
-                pos = end + 1
+                pos = end + (1 if end < len(toks) and toks[end] == ";" else 0)
             elif t in s_prop:
                 end = find_decl_end(toks, pos, self.s_tags, self.s_attr_paren, s_end)
                 body = toks[pos + 1:end]
@@ -348,7 +380,7 @@ class CReader:
                         getter or cl[-1], self._parse_type_ref(cl[:-1], meta, assume_nonnull), [], kind="objc_msg",
                         owner=owner, is_static=is_cls, header=header,
                     )
-                pos = end + 1
+                pos = end + (1 if end < len(toks) and toks[end] == ";" else 0)
             else:
                 pos += 1
         return pos + (1 if pos < len(toks) and toks[pos] in s_end else 0), assume_nonnull

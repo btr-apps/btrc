@@ -242,7 +242,8 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     '"NSString.length", "NSString.isEqualToString:", "NSString.stringByAppendingString:", '
                     '"NSString.characterAtIndex:", "NSString.UTF8String", "NSString.defaultCStringEncoding", '
                     '"NSFileManager.defaultManager", "NSFileManager.currentDirectoryPath", '
-                    '"NSError.domain", "NSError.code", "NSURL.URLWithString:", "NSURL.absoluteString"]\n'
+                    '"NSError.domain", "NSError.code", "NSURL.URLWithString:", "NSURL.absoluteString", '
+                    '"NSOrderedAscending", "NSDirectoryEnumerationOptions"]\n'
                     '\n'
                     '[[native.bindings]]\n'
                     'module = "MacOS.DispatchAndSec"\n'
@@ -283,6 +284,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     "\tDispatchQueue? dq = dispatch_queue_create(\"btrc.test\", null);\n"
                     "\tbool hasDq = dq != null;\n"
                     "\tu64 dt = dispatch_time(0, 1000);\n"
+                    "\ti64 ordAsc = NSOrderedAscending();\n"
                     "\tbool hasUrl = false;\n"
                     "\tNSString? us = NSString_stringWithUTF8String(\"https://example.com\");\n"
                     "\tif (us != null) {\n"
@@ -304,7 +306,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     "\t\t\tif (raw != null) { utf8 = raw; }\n"
                     "\t\t}\n"
                     "\t}\n"
-                    "\tstring.printLine(f\"len={len} nlen={nlen} eq={eq} ch0={ch0} utf8={utf8} ab={ab_str} enc={defEnc > 0} cwd={hasCwd} dq={hasDq} dt={dt > 0} url={hasUrl} info={hasInfo}\");\n"
+                    "\tstring.printLine(f\"len={len} nlen={nlen} eq={eq} ch0={ch0} utf8={utf8} ab={ab_str} enc={defEnc > 0} cwd={hasCwd} dq={hasDq} dt={dt > 0} asc={ordAsc} url={hasUrl} info={hasInfo}\");\n"
                     "}\n"
                 ),
             })
@@ -322,8 +324,20 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertIn("IOKit", rep["link_flags"])
             out = subprocess.check_output([res.executable], text=True).strip()
             self.assertTrue(out.startswith(
-                "len=11 nlen=10 eq=false ch0=104 utf8=hello-objc ab=AB enc=true cwd=true dq=true dt=true url=true info="
+                "len=11 nlen=10 eq=false ch0=104 utf8=hello-objc ab=AB enc=true cwd=true dq=true dt=true asc=-1 url=true info="
             ), out)
+            # Transitive C fn from skipped ObjC header MUST fail E0144 (never E0900 in cc!).
+            pkg_bad_objc = make_package(tmp, "BadObjcC", {
+                "btrc.toml": (
+                    '[[native.bindings]]\nmodule = "BadObjcC.Mod"\nconventions = "apple"\n'
+                    'sdk-header = ["Foundation/NSURL.h"]\nos = ["macos"]\n'
+                    'symbols = ["CFCharacterSetGetTypeID"]\n'
+                ),
+                "Main.btrc": "import BadObjcC.Mod;\nvoid main() {}\n",
+            })
+            rb = build.build(pkg_bad_objc, store, jobs=1)
+            self.assertTrue(any("E0144" in d for d in rb.diagnostics), rb.diagnostics)
+            self.assertFalse(any("E0900" in d for d in rb.diagnostics), rb.diagnostics)
 
 
 if __name__ == "__main__":

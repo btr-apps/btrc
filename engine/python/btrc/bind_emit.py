@@ -170,9 +170,11 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
             if pa.handle == pb.handle and "consumed" in (pa.ownership, pb.ownership):
                 if handles[pa.handle].raw_type == raw_ptr:
                     preps.append(wp("aliasCheckPtr").format(a=pa.name, b=pb.name, op=fn.name))
+                elif pa.nullable and pb.nullable:
+                    preps.append(wp("aliasCheckScalarOpt2").format(a=pa.name, b=pb.name, op=fn.name))
                 elif pa.nullable or pb.nullable:
-                    guard = " && ".join(f"{p.name} != null" for p in (pa, pb) if p.nullable)
-                    preps.append(wp("aliasCheckOptScalar").format(guard=guard, a=pa.name, b=pb.name, op=fn.name))
+                    opt = pa.name if pa.nullable else pb.name
+                    preps.append(wp("aliasCheckScalarOpt1").format(opt=opt, a=pa.name, b=pb.name, op=fn.name))
                 else:
                     preps.append(wp("aliasCheckScalar").format(a=pa.name, b=pb.name, op=fn.name))
     args = [arg_by_idx[idx] for idx in sorted(arg_by_idx)]
@@ -193,15 +195,23 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
     else:
         lines.append(wp("callAssign").format(raw_result=fn.raw_result, raw_name=f"raw_{fn.safe_name}",
                                              args=", ".join(args)))
-    pre_wrapped: set[str] = set()
+    pre_wrapped, pre_closes = set(), []
     for o in outs:
         if o.role == "out_handle":
             oh = handles[o.handle]
             if oh.raw_type == raw_ptr and oh.release and not oh.out_retain:
                 lines.append(wp("wrapOptHandleStmt").format(type=o.handle, out=f"{o.name}_wrap", expr=f"{o.name}_out"))
                 pre_wrapped.add(o.name)
+                if oh.closes:
+                    pre_closes.append(f"{o.name}_wrap")
     if fn.status and (tpl := STATUS_TPL.get(fn.status.get("check", ""))):
-        lines.append(wp(tpl).format(fail_val=fn.status.get("fail", "-1"), ok_val=fn.status.get("ok", "0"), op=fn.name))
+        st_blk = wp(tpl).format(fail_val=fn.status.get("fail", "-1"), ok_val=fn.status.get("ok", "0"), op=fn.name)
+        if pre_closes:
+            ind = "\n".join("\t" + ln for ln in st_blk.splitlines())
+            cl_lines = "\n".join(wp("closeOptParam").format(name=nm) for nm in pre_closes)
+            lines.append(wp("guardBlock").format(body=ind, closes=cl_lines))
+        else:
+            lines.append(st_blk)
     if has_c:
         lines.extend(wp("outArrGuard").format(name=o.name, op=fn.name) for o in outs if o.role == "out_array")
     ret_type, ret_lines = _emit_return(surf, fn, outs, handles, pre_wrapped)
@@ -238,12 +248,22 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
     wp = lambda k: surf.part("wrapper", k)
     status_consumes = consumes_result(fn.status, bool(outs))
     if outs:
-        r_types, r_exprs, handle_pre, text_pre = [], [], [], []
+        r_types, r_exprs, handle_pre, guard_pre, text_pre = [], [], [], [], []
+        has_throw_after = any(o.role == "out_handle" and o.name in pre_wrapped and not o.nullable for o in outs)
         if fn.ret_role != "unit" and not status_consumes:
             pt, pl, pe = _wrap_primary(surf, fn, handles)
             r_types.append(pt)
-            (text_pre if fn.ret_role == "text" else handle_pre).extend(pl)
-            r_exprs.append(pe)
+            if fn.ret_role == "text":
+                has_throw_after = True
+                text_pre.extend(pl)
+                r_exprs.append(pe)
+            elif fn.ret_role == "handle" and not fn.ret_nullable and has_throw_after:
+                handle_pre.extend(pl)
+                handle_pre.append(wp("wrapHandleLocal").format(type=fn.ret_handle, out="res_out", expr="raw_res"))
+                r_exprs.append("res_out")
+            else:
+                handle_pre.extend(pl)
+                r_exprs.append(pe)
         for o in outs:
             if o.role == "out_array":
                 r_types.extend([o.elem_type] * o.count)
@@ -256,7 +276,7 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
                 out_v = f"{o.name}_wrap"
                 if o.name in pre_wrapped:
                     if not o.nullable:
-                        handle_pre.append(wp("outHandleGuard").format(out=out_v, op=fn.name))
+                        guard_pre.append(wp("outHandleGuard").format(out=out_v, op=fn.name))
                     r_exprs.append(out_v)
                 elif o.nullable:
                     is_ptr = oh.raw_type == surf.part("module", "rawPtr")
@@ -267,7 +287,7 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
                 else:
                     if needs_ret:
                         handle_pre.append(wp("retainStmt").format(retain_fn=rfn, expr=f"{o.name}_out"))
-                    if text_pre:
+                    if has_throw_after:
                         handle_pre.append(wp("wrapHandleLocal").format(type=o.handle, out=out_v, expr=f"{o.name}_out"))
                         r_exprs.append(out_v)
                     else:
@@ -275,7 +295,7 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
             else:
                 r_types.append(o.btrc_type)
                 r_exprs.append(f"{o.name}_out")
-        pre_lines = [*handle_pre, *text_pre]
+        pre_lines = [*handle_pre, *guard_pre, *text_pre]
         if len(r_types) == 1:
             return r_types[0], [*pre_lines, wp("retStmt").format(expr=r_exprs[0])]
         pt = surf.part("module", "pairType")

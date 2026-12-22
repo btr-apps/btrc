@@ -412,6 +412,9 @@ class ClosesFlow:
 
     def assign_expr(self, node: Core, env: dict[Local, int]) -> int:
         p_idx, v_idx = node.feature.assigns[0]
+        if v_idx is None:
+            self.expr(node.values[p_idx], env, False)
+            return STORED
         left, rhs = node.values[p_idx], node.values[v_idx]
         if (loc := flow_analysis.variable(left, True)) is not None:
             st = self.eval_init(rhs, env)

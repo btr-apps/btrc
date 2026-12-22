@@ -53,6 +53,8 @@ syntax const_tok;
 syntax void_tok;
 @syntax("...")
 syntax varargs;
+@syntax("unsigned long")
+syntax ulong_type;
 
 // Scalar type mappings from C types to btrc types (LP64 defaults; Windows overrides LLP64 `long`).
 @map(foreign = "void", to = "void")
