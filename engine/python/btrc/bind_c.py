@@ -25,8 +25,9 @@ class CReader:
         self.hdr_parents, self.top_aliases, self.enum_vals, self.macros = {}, {}, {}, {}
         self._active_defs, self._sym_defs, self._def_ord, self._ord_out, self._def_gap = {}, {}, {}, {}, {}
         self._alias_deps, self._alias_base, self._cast_state, self._aliases = {}, {}, {}, bind_graph.AliasForest()
-        self._non_int, self._dirty_casts, self._ord_min = set(), set(), {}
-        self._def_g = (self._active_defs, self._sym_defs, self._def_ord, self._ord_out, self._ord_min, self._def_gap)
+        self._non_int, self._dirty_casts, self._ord_min, self._ord_ver = set(), set(), {}, {}
+        self._def_g = (self._active_defs, self._sym_defs, self._def_ord, self._ord_out, self._ord_min,
+                       self._ord_ver, self._def_gap, self.enum_vals, self.unit.consts)
         self.objc_types = set(conv.syntax_union("objc_id", "objc_sel", "objc_instancetype"))
         self._objc_res = bind_scan.compile_objc_patterns(conv, self.objc_types)
         self._objc_no_angle = conv.syntax_union("objc_sel", "objc_instancetype")
@@ -170,7 +171,7 @@ class CReader:
             self.unit.consts.pop(dn, None)
         for dn, db, hdr, real in ordered:
             self._record_macro(dn, db, hdr, real)
-        bind_graph.restore_def_ords(dirty, ordered, changed, self._active_defs, *self._def_g[2:5])
+        bind_graph.restore_def_ords(dirty, ordered, changed, self._active_defs, *self._def_g[2:6])
         changed.clear()
 
     def _parse_tokens(self, toks: list[str], header: str, real: Path | None,
@@ -327,10 +328,8 @@ class CReader:
         return ret
 
     def _parse_typedef(self, toks: list[str], header: str, real: Path | None) -> None:
-        if not toks:
-            return
-        if toks[0] in self.conv.syntax_set("cf_enum"):
-            return self._parse_cf_enum(toks, header, real)
+        if not toks or toks[0] in self.conv.syntax_set("cf_enum"):
+            return self._parse_cf_enum(toks, header, real) if toks else None
         if (lb := bind_scan.find_top_tok(toks, ("{",))) >= 0:
             pre, all_q = self._clean_attrs(toks[:lb])[0], self.drop_quals | self.s_bad_qual
             j = next((i for i, t in enumerate(pre) if t not in all_q), len(pre))

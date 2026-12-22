@@ -703,6 +703,16 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
              + "".join(f"#define B_0 (U + 0)\n#define B_0 (BASE + 0)\n#define U (A_{t} + 0)\n"
                        f"#define A_{t} (BASE + 0)\n#define A_{t} (B_1599 + 0)\n#define U (BASE + 0)\n"
                        f"#define A_{t} (BASE + 0)\n" for t in range(1600)), None),
+            # Round-41: ord_ver dedup/compaction & _pop_affected 1-edge lockstep drain.
+            ("ord_min_dup_3200", "windows", "#define BASE 1\n#define TK (BASE + 0)\n#define D_0 (BASE + 0)\n"
+             + "\n".join(f"#define D_{i} (D_{i-1} + 0)" for i in range(1, 6402)) + "\n"
+             + "".join(f"#define V (TK + D_{2*t})\n#define TK (D_{2*t - 1} + 0)\n" for t in range(1, 3200)), None),
+            ("fresh_A_bwd_L_1600", "windows", "#define BASE 1\n#define U (BASE + 0)\n"
+             + "\n".join(f"#define C_{i} (U + 0)" for i in range(3210)) + "\n#define B_0 (BASE + 0)\n"
+             + "\n".join(f"#define B_{i} (B_{i-1} + 0)" for i in range(1, 1600)) + "\n"
+             + "".join(f"#define L_{t} (U + 0)\n#define B_0 (U + 0)\n#define B_0 (BASE + 0)\n#define U (A_{t} + 0)\n"
+                       f"#define A_{t} (BASE + 0)\n#define A_{t} (B_1599 + 0)\n#define U (BASE + 0)\n"
+                       f"#define A_{t} (BASE + 0)\n" for t in range(1600)), None),
             ("fanout_nodep_1500", "windows", "#define BASE 1\n#define M (BASE + 0)\n"
              + "\n".join(f"#define C_{i} (M + 0)" for i in range(1500)) + "\n"
              + "#define M 1\n#define M (BASE + 0)\n" * 1000, ("C_0", "1")),
@@ -721,6 +731,8 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             self.assertLessEqual(max((abs(v).bit_length() for v in r._def_ord.values()), default=0), 20, label)
             if check_c is not None:
                 self.assertEqual(r.unit.consts[check_c[0]].value, check_c[1], label)
+            if label == "ord_min_dup_3200":
+                self.assertLessEqual(len(r._ord_min.get("TK", ())), 16, label)
         # Live macOS SDK cleanliness: dispatch, NSException, Metal, AppKit (incl. umbrella), CoreGraphics.
         if sys.platform == "darwin" and os.environ.get("SDKROOT"):
             with tempfile.TemporaryDirectory() as td:
@@ -762,13 +774,18 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             self.assertNotIn("NSColor.NS_SWIFT_UI_ACTOR", u_ak.functions)
             self.assertIn("NSColor.ignoresAlpha", u_ak.functions)
             self.assertIn("NSHapticFeedbackPattern", u_ak.types)
-            # Round-40: stale cast / CFSTR cyclic macros must not retain evaluated values.
-            for csrc in ('typedef int T;\n#define A ((T)1)\n#define T (A + T)\n',
-                         'typedef int T;\n#define T (T + 0)\n#define A ((T)1)\n',
-                         '#define CFSTR (CFSTR + 0)\n#define A CFSTR("hi")\n'):
+            # Round-40/41: stale cast / CFSTR cyclic macros (incl. mid-batch rewiring) must not retain values.
+            for csrc, sym in (
+                ('typedef int T;\n#define A ((T)1)\n#define T (A + T)\n', "A"),
+                ('typedef int T;\n#define T (T + 0)\n#define A ((T)1)\n', "A"),
+                ('#define CFSTR (CFSTR + 0)\n#define A CFSTR("hi")\n', "A"),
+                ('#define CFSTR (A + 0)\n#define B CFSTR("hi")\n#define A (B + 0)\n#define CFSTR (B + 0)\n', "B"),
+                ('typedef int D;\n#define D (A + 0)\n#define B ((D)1)\n#define A (B + 0)\n#define D (B + 0)\n', "B"),
+            ):
                 rc_st = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
                 rc_st.read_text(csrc)
-                self.assertNotIn("A", rc_st.unit.consts, csrc)
+                self.assertNotIn(sym, rc_st.unit.consts, csrc)
+                self.assertNotIn(sym, rc_st.enum_vals, csrc)
             bind_classify.Classifier(
                 "M.CG", self.convs["apple"], self.surf, u_cg, self.res, {},
                 self.byt, self.ints, self.sigs, self.tr).classify_all(
