@@ -11,11 +11,11 @@ import re
 import zipfile
 from pathlib import Path
 
-from .bind_scan import skip_balanced, split_delim
+from .bind_webidl import WebIdlReader, read_webidl_files  # noqa: F401
 from .conventions import Convention, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
 
-IDL_COMMENT = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', re.DOTALL)
-IDL_TOKEN = re.compile(r'[A-Za-z_][\w-]*|0[xX][0-9A-Fa-f]+|-?\d+(?:\.\d+)?|"(?:\\.|[^"\\])*"|[^\s]')
+JVM_CLS_RE = re.compile(r"^[A-Za-z0-9_$]+(?:/[A-Za-z0-9_$]+)*$")
+JVM_ID_RE = re.compile(r"^[A-Za-z0-9_$<>]+$")
 STR_ESC = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t", "\0": "\\0"}
 
 
@@ -49,26 +49,36 @@ def _cp(pool: list, idx: int, origin: str):
     return pool[idx]
 
 
-def _parse_jvm_type(desc: str, pos: int) -> tuple[str, int]:
+def _parse_jvm_type(desc: str, pos: int, allow_void: bool = False) -> tuple[str, int]:
+    if pos >= len(desc):
+        raise ValueError(f"truncated JVM descriptor '{desc}'")
     ch = desc[pos]
     if ch == "[":
-        inner, end = _parse_jvm_type(desc, pos + 1)
+        inner, end = _parse_jvm_type(desc, pos + 1, False)
         return "[" + inner, end
     if ch == "L":
         semi = desc.index(";", pos)
+        if not JVM_CLS_RE.match(desc[pos + 1:semi]):
+            raise ValueError(f"invalid JVM type descriptor '{desc[pos:semi + 1]}'")
         return desc[pos:semi + 1], semi + 1
-    return ch, pos + 1
+    if ch in "BCDFIJSZ" or (allow_void and ch == "V"):
+        return ch, pos + 1
+    raise ValueError(f"invalid JVM descriptor char '{ch}'")
 
 
 def parse_jvm_descriptor(desc: str) -> tuple[list[str], str]:
     """Splits a JVM method descriptor `(P1P2...)R` into `([param_descs], ret_desc)`."""
     if not desc.startswith("("):
-        return [], desc
+        raise ValueError(f"invalid JVM signature '{desc}'")
     pos, params = 1, []
     while pos < len(desc) and desc[pos] != ")":
         t, pos = _parse_jvm_type(desc, pos)
         params.append(t)
-    ret, _ = _parse_jvm_type(desc, pos + 1)
+    if pos >= len(desc) or desc[pos] != ")":
+        raise ValueError(f"unterminated JVM signature '{desc}'")
+    ret, end = _parse_jvm_type(desc, pos + 1, True)
+    if end != len(desc):
+        raise ValueError(f"trailing characters in JVM signature '{desc}'")
     return params, ret
 
 
@@ -178,6 +188,8 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
     this_idx, off = _u(data, off, 2)
     _, off = _u(data, off, 2)
     this_cls = cp_class(this_idx)
+    if not JVM_CLS_RE.match(this_cls):
+        raise ValueError(f"{origin}: invalid JVM type name '{this_cls}'")
     simple_cls = this_cls.rsplit("/", 1)[-1].replace("$", "_")
     iface_count, off = _u(data, off, 2)
     ifaces = []
@@ -205,7 +217,7 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
             off = end
         if (f_acc & 0x0019) == 0x0019 and cval is not None:
             fname, fdesc = _cp(pool, f_name_i, origin), _cp(pool, f_desc_i, origin)
-            if not isinstance(fname, str) or not isinstance(fdesc, str):
+            if not isinstance(fname, str) or not isinstance(fdesc, str) or not JVM_ID_RE.match(fname):
                 raise ValueError(f"{origin}: invalid JVM constant pool reference")
             if isinstance(cval, tuple) and cval[0] == "str_ref":
                 sv = _cp(pool, cval[1], origin)
@@ -257,7 +269,7 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
         if not (m_acc & 0x0001):
             continue
         mname, mdesc = _cp(pool, m_name_i, origin), _cp(pool, m_desc_i, origin)
-        if not isinstance(mname, str) or not isinstance(mdesc, str):
+        if not isinstance(mname, str) or not isinstance(mdesc, str) or not JVM_ID_RE.match(mname):
             raise ValueError(f"{origin}: invalid JVM member constant pool reference")
         if mname in ("<clinit>", "<init>"):
             continue
@@ -296,157 +308,3 @@ def read_java_files(conv: Convention, paths: list[Path]) -> RawUnit:
         else:
             parse_class_bytes(real.read_bytes(), conv, unit, real.name)
     return unit
-
-
-class WebIdlReader:
-    """Convention-driven Web IDL parser emitting `RawUnit`."""
-
-    def __init__(self, conv: Convention):
-        self.conv, self.unit = conv, RawUnit()
-        self._thread_map = {r["exposure"]: r["effect"] for r in conv.rules_of("thread")
-                            if "exposure" in r and "effect" in r}
-
-    def read_text(self, text: str, origin: str = "<idl>") -> RawUnit:
-        cleaned = IDL_COMMENT.sub(lambda m: m.group() if m.group().startswith('"') else " ", text)
-        toks = IDL_TOKEN.findall(cleaned)
-        pos, n = 0, len(toks)
-        s_mod, s_decl = self.conv.syntax_set("idl_mod"), self.conv.syntax_set("idl_decl")
-        while pos < n:
-            exposed, pos = self._read_ext_attrs(toks, pos)
-            thread = next((self._thread_map[e] for e in exposed if e in self._thread_map), "")
-            while pos < n and toks[pos] in s_mod:
-                pos += 1
-            if pos >= n:
-                break
-            if toks[pos] in s_decl:
-                pos = self._read_decl(toks, pos, thread, origin)
-            else:
-                pos = (toks.index(";", pos) if ";" in toks[pos:] else n - 1) + 1
-        return self.unit
-
-    def _read_ext_attrs(self, toks: list[str], pos: int) -> tuple[list[str], int]:
-        exposed: list[str] = []
-        if pos >= len(toks) or toks[pos] != "[":
-            return exposed, pos
-        end = skip_balanced(toks, pos, "[", "]")
-        inner, s_exp = toks[pos + 1:end - 1], self.conv.syntax_set("idl_exposed")
-        for i, t in enumerate(inner):
-            if t in s_exp and i + 2 < len(inner) and inner[i + 1] == "=":
-                if inner[i + 2] == "(":
-                    rp = skip_balanced(inner, i + 2, "(", ")")
-                    exposed.extend(x for x in inner[i + 3:rp - 1] if x.isidentifier())
-                else:
-                    exposed.append(inner[i + 2])
-        return exposed, end
-
-    def _read_decl(self, toks: list[str], pos: int, thread: str, origin: str) -> int:
-        kw, pos = toks[pos], pos + 1
-        s_mod = self.conv.syntax_set("idl_mod")
-        while pos < len(toks) and toks[pos] in s_mod:
-            pos += 1
-        if pos >= len(toks):
-            return pos
-        if kw in self.conv.syntax_set("idl_typedef"):
-            end = toks.index(";", pos) if ";" in toks[pos:] else len(toks)
-            if end > pos + 1:
-                tref, _ = self._parse_type(toks, pos, end - 1)
-                self.unit.types[toks[end - 1]] = RawType(toks[end - 1], "type_alias", target=tref, header=origin)
-            return end + 1
-        if kw in self.conv.syntax_set("idl_callback"):
-            if pos < len(toks) and toks[pos] in self.conv.syntax_set("idl_decl"):
-                pos += 1
-            if pos >= len(toks):
-                return pos
-            name, pos = toks[pos], pos + 1
-            self.unit.types[name] = RawType(name, "callable_sig", header=origin)
-            if pos < len(toks) and toks[pos] == "{":
-                end = skip_balanced(toks, pos, "{", "}")
-                return end + (1 if end < len(toks) and toks[end] == ";" else 0)
-            return (toks.index(";", pos) if ";" in toks[pos:] else len(toks)) + 1
-        name, pos = toks[pos], pos + 1
-        if pos < len(toks) and toks[pos] == ":":
-            pos += 2
-        if pos >= len(toks) or toks[pos] != "{":
-            return (toks.index(";", pos) if ";" in toks[pos:] else len(toks)) + 1
-        end = skip_balanced(toks, pos, "{", "}")
-        self._parse_body(kw, name, toks[pos + 1:end - 1], thread, origin)
-        return end + (1 if end < len(toks) and toks[end] == ";" else 0)
-
-    def _parse_body(self, kw: str, owner: str, body: list[str], thread: str, origin: str) -> None:
-        if kw in self.conv.syntax_set("idl_enum"):
-            variants = [(t.strip('"'), idx) for idx, t in enumerate(t for t in body if t.startswith('"'))]
-            self.unit.types[owner] = RawType(owner, "choice_set", variants=variants, header=origin)
-            return
-        self.unit.types.setdefault(owner, RawType(owner, "contract", header=origin))
-        s_stat = self.conv.syntax_set("idl_static")
-        s_mem = self.conv.syntax_set("idl_member_mod") | s_stat
-        for st in split_delim(body, ";", "({", ")}"):
-            _, i = self._read_ext_attrs(st, 0)
-            is_stat = False
-            while i < len(st) and st[i] in s_mem:
-                is_stat = is_stat or (st[i] in s_stat)
-                i += 1
-            if i >= len(st):
-                continue
-            if "(" in st[i:]:
-                lp = st.index("(", i)
-                rp = skip_balanced(st, lp, "(", ")") - 1
-                ret_ref, _ = self._parse_type(st, i, lp - 1)
-                self.unit.functions[f"{owner}.{st[lp - 1]}"] = RawFunc(
-                    st[lp - 1], ret_ref, self._parse_idl_params(st[lp + 1:rp]), kind="idl_fn",
-                    owner=owner, is_static=is_stat, thread=thread, header=origin,
-                )
-            elif "=" in st[i:]:
-                eq = st.index("=", i)
-                self.unit.consts[f"{owner}.{st[eq - 1]}"] = RawConst(
-                    st[eq - 1], " ".join(st[eq + 1:]), " ".join(st[i:eq - 1]), origin,
-                )
-            elif len(st) - i >= 2:
-                aname = st[-1]
-                tref, _ = self._parse_type(st, i, len(st) - 1)
-                self.unit.functions[f"{owner}.{aname}"] = RawFunc(
-                    aname, tref, [], kind="idl_fn", owner=owner, is_static=is_stat, thread=thread, header=origin,
-                )
-                self.unit.types[owner].fields.append(RawParam(aname, tref))
-
-    def _parse_idl_params(self, toks: list[str]) -> list[RawParam]:
-        out, s_opt = [], self.conv.syntax_set("idl_optional")
-        for ch in split_delim(toks, ",", "<([", ">)]"):
-            _, i = self._read_ext_attrs(ch, 0)
-            opt = False
-            while i < len(ch) and ch[i] in s_opt:
-                opt = True
-                i += 1
-            end = ch.index("=", i) if "=" in ch[i:] else len(ch)
-            if end - i >= 2:
-                tref, _ = self._parse_type(ch, i, end - 1)
-                out.append(RawParam(ch[end - 1], tref, optional=opt))
-        return out
-
-    def _parse_type(self, toks: list[str], start: int, end: int) -> tuple[RawTypeRef, int]:
-        seg = toks[start:end]
-        if not seg:
-            return RawTypeRef("", ""), end
-        nullable = seg[-1] == "?"
-        seg = seg[:-1] if nullable else seg
-        if seg and seg[0] in self.conv.syntax_set("idl_promise") and "<" in seg and seg[-1] == ">":
-            inner, _ = self._parse_type(seg, 2, len(seg) - 1)
-            inner.is_promise = True
-            if nullable:
-                inner.nullable = True
-            return inner, end
-        if seg and seg[0] in self.conv.syntax_set("idl_sequence") and "<" in seg and seg[-1] == ">":
-            inner_s = " ".join(seg[2:-1])
-            return RawTypeRef(f"{seg[0]}<{inner_s}>", "", nullable=True if nullable else None, seq_elem=inner_s), end
-        raw = " ".join(seg)
-        return RawTypeRef(raw, raw, nullable=True if nullable else None), end
-
-
-def read_webidl_files(conv: Convention, paths: list[Path]) -> RawUnit:
-    """Reads one or more Web IDL files into a `RawUnit`."""
-    reader = WebIdlReader(conv)
-    for p in paths:
-        real = p.resolve()
-        reader.unit.files_read.append(real)
-        reader.read_text(real.read_text(errors="replace"), real.name)
-    return reader.unit

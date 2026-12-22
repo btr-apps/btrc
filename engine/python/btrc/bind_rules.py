@@ -88,7 +88,48 @@ def is_top_const_alias(name: str, unit: RawUnit) -> bool:
             return tgt.top_const
         if tgt.is_const:
             return True
+        if tgt.c_tag:
+            return False
         cur = tgt.base
+    return False
+
+
+def alias_nullable(name: str, unit: RawUnit) -> bool | None:
+    """Returns explicit outer nullability declared on typedef `name` (or its alias chain)."""
+    cur, seen = name, set()
+    while cur in unit.types and cur not in seen:
+        td = unit.types[cur]
+        if td.kind != "type_alias" or td.target is None:
+            return None
+        seen.add(cur)
+        if td.target.nullable is not None:
+            return td.target.nullable
+        if td.target.c_tag:
+            return None
+        cur = td.target.base
+    return None
+
+
+def _bad_c_tokens(conv: Convention) -> frozenset[str]:
+    return conv.syntax_set("c_type_kw") | (
+        conv.syntax_set("qualifiers") - conv.syntax_union("const_tok", "const_kw", "ptr_drop_qual"))
+
+
+def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozenset[str]) -> bool:
+    cur, seen = name, set()
+    while cur in unit.types and cur not in seen:
+        td = unit.types[cur]
+        if td.kind == "unbindable":
+            return True
+        if td.kind != "type_alias" or td.target is None:
+            return False
+        seen.add(cur)
+        if td.target.base not in conv.type_maps and any(
+                p in bad_toks or not p.isidentifier() for p in td.target.base.split()):
+            return True
+        if td.target.c_tag:
+            return False
+        cur = td.target.base
     return False
 
 
@@ -101,20 +142,27 @@ def find_choice_type(sym: str, unit: RawUnit):
 
 def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific_handle) -> RawTypeRef:
     """Unfolds foreign `type_alias` chains until reaching a specific handle, `typeMap`, or leaf type."""
-    seen, cur = set(), ref
+    seen, cur, bad_toks = set(), ref, _bad_c_tokens(conv)
     while not cur.c_tag and cur.base in unit.types and cur.base not in seen:
-        out_h = cur.pointers >= 2 and has_specific_handle(f"{cur.base} {'*' * (cur.pointers - 1)}", cur.c_tag)
-        if (has_specific_handle(cur.raw, cur.c_tag) or has_specific_handle(cur.base, cur.c_tag) or out_h
-                or cur.raw in conv.type_maps or cur.base in conv.type_maps):
-            if ((cur.pointers > 0 or cur.array_len is not None) and not cur.is_const
-                    and is_top_const_alias(cur.base, unit)):
-                c_tok = conv.first_token("const_tok")
-                raw = f"{c_tok} {cur.raw}" if c_tok and cur.pointers else cur.raw
-                cur = RawTypeRef(raw, cur.base, cur.pointers, True, cur.nullable, cur.array_len, cur.fn_ptr,
-                                 cur.sal_dir, cur.sal_count, cur.ownership_attr, cur.is_promise, cur.seq_elem,
-                                 cur.in_nonnull_region, cur.sal_bytes, cur.inner_null, cur.c_tag, cur.top_const)
-            break
         td = unit.types[cur.base]
+        if td.kind == "unbindable":
+            return RawTypeRef("<unbindable>", "<unbindable>")
+        out_h = cur.pointers >= 2 and has_specific_handle(f"{cur.base} {'*' * (cur.pointers - 1)}", cur.c_tag)
+        in_tm = (cur.raw in conv.type_maps or cur.base in conv.type_maps) and not _has_bad_alias(
+            cur.base, unit, conv, bad_toks)
+        if has_specific_handle(cur.raw, cur.c_tag) or has_specific_handle(cur.base, cur.c_tag) or out_h or in_tm:
+            mk_c = ((cur.pointers > 0 or cur.array_len is not None) and not cur.is_const
+                    and is_top_const_alias(cur.base, unit))
+            nl = cur.nullable if (cur.nullable is not None or cur.pointers > 0) else alias_nullable(cur.base, unit)
+            in_nl = cur.inner_null if (cur.inner_null is not None or cur.pointers == 0) else alias_nullable(
+                cur.base, unit)
+            if mk_c or nl != cur.nullable or in_nl != cur.inner_null:
+                c_tok = conv.first_token("const_tok")
+                raw = f"{c_tok} {cur.raw}" if mk_c and c_tok and cur.pointers else cur.raw
+                cur = RawTypeRef(raw, cur.base, cur.pointers, cur.is_const or mk_c, nl, cur.array_len, cur.fn_ptr,
+                                 cur.sal_dir, cur.sal_count, cur.ownership_attr, cur.is_promise, cur.seq_elem,
+                                 cur.in_nonnull_region, cur.sal_bytes, in_nl, cur.c_tag, cur.top_const)
+            break
         if td.kind != "type_alias" or td.target is None:
             break
         seen.add(cur.base)
@@ -230,7 +278,8 @@ def norm_handle_key(raw: str, const_tok: str) -> str:
 
 
 def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: bool = False,
-                       c_tag: str = "", is_ptr_handle: bool = False, raw_void: str = "") -> bool:
+                       c_tag: str = "", is_ptr_handle: bool = False, raw_void: str = "",
+                       allow_aggregate: bool = False) -> bool:
     """True when `raw` names (directly or via aliases) an enum, callback, array, scalar, or C aggregate."""
     s = raw.strip()
     ptrs = s.count("*")
@@ -238,21 +287,23 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
     enum_kw = conv.first_token("enum_kw")
     if ((no_aggregate or (is_ptr_handle and ptrs == 0)) and c_tag) or (enum_kw and c_tag == enum_kw):
         return True
-    base = norm_handle_key(s.rstrip("*").strip(), conv.first_token("const_tok"))
+    base, bad_toks = norm_handle_key(s.rstrip("*").strip(), conv.first_token("const_tok")), _bad_c_tokens(conv)
     cur, seen, in_tag = base, set(), bool(c_tag)
     while cur and cur not in seen:
+        is_void = not in_tag and cur in conv.type_maps and raw_void and conv.type_maps[cur].get("to") == raw_void
         if not in_tag and cur in conv.type_maps:
-            mapped = conv.type_maps[cur].get("to", "")
-            if has_ptr or (is_ptr_handle and (ptrs == 0 or (raw_void and mapped != raw_void))):
+            if has_ptr or (is_ptr_handle and (ptrs == 0 or not is_void)):
                 return True
+        if conv.reader == "c" and any(p in bad_toks or not p.isidentifier() for p in cur.split()) and not is_void:
+            return True
         tbl = unit.tags if in_tag else unit.types
         if cur not in tbl:
             break
         seen.add(cur)
         td = tbl[cur]
-        if td.kind in ("choice_set", "callable_sig"):
+        if td.kind in ("choice_set", "callable_sig", "unbindable"):
             return True
-        if (no_aggregate or (is_ptr_handle and ptrs == 0)) and td.kind == "aggregate":
+        if (no_aggregate or (is_ptr_handle and ptrs == 0 and not allow_aggregate)) and td.kind == "aggregate":
             return True
         if in_tag or td.kind != "type_alias" or td.target is None:
             break

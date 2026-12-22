@@ -355,7 +355,7 @@ class BindingReaderTests(unittest.TestCase):
         )
         self.assertTrue(mr5.unit.tags["AfterPF"].eval_failed)
         self.assertEqual(mr5.unit.types["LD2"].target.raw, "long double")
-        self.assertNotIn("BI2", mr5.unit.types)
+        self.assertEqual(mr5.unit.types["BI2"].kind, "unbindable")
         for fn_nm in ("get_ld", "get_bi", "inspect_cfp", "inspect_cfp2", "take_cf", "take_cf2"):
             with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
                 bind_classify.Classifier("Mod.R15", self.convs["posix"], surf, mr5.unit, reserved, {},
@@ -475,6 +475,68 @@ class BindingReaderTests(unittest.TestCase):
             with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
                 bind_classify.Classifier("Mod.R17W", self.convs["windows"], surf, mr7w.unit, reserved, {},
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r17w.h", False)])
+        # 11. Round-18: _Nullable handle alias, _Atomic/unmapped/dropped typedefs, volatile, char lits, enum : T, tag params.
+        self.assertIsNone(bind_scan.eval_int("'\\xff'", {}))
+        self.assertIsNone(bind_scan.eval_int("'\\200'", {}))
+        self.assertEqual(bind_scan.eval_int("'\\x0001'", {}), 1)
+        self.assertIsNone(bind_scan.eval_int("'\\x100'", {}))
+        self.assertEqual(bind_scan.eval_int("'\\x80\\x00\\x00\\x00' | 0", {}), -2147483648)
+        self.assertIsNone(bind_scan.eval_int("'€'", {}))
+        mr8a = bind_c.CReader(self.convs["apple"], type_ranges=tr_all)
+        mr8a.read_text(
+            "enum MyWide : uint64_t { MW_A = 1, MW_B = (~MW_A) >> 1 };\n"
+            "typedef enum MyU8 : uint8_t { U8_A = 1, U8_B = 2 } MyU8;\n"
+            "typedef const struct __CFString * _Nullable CFNullableStrRef;\n"
+            "CF_ASSUME_NONNULL_BEGIN\n"
+            "CFNullableStrRef CFGetMaybeStr(void);\nvoid CFUseMaybeStr(CFNullableStrRef s);\n"
+            "CF_ASSUME_NONNULL_END\n"
+            "typedef _Atomic int32_t (AtmP1);\ntypedef _Atomic uint64_t (*AtmP2);\n"
+            "int32_t ok_a32(int32_t x);\nuint64_t ok_a64(uint64_t x);\n"
+            "typedef long double CFLongDblRef;\ntypedef double _Complex CFComplexRef;\n"
+            "typedef _Atomic(int) CFAtom1Ref;\ntypedef _Atomic int32_t CFAtom2Ref;\n"
+            "typedef int32_t _Atomic CFAtom3Ref;\ntypedef _Atomic struct __CFString * CFAtom4Ref;\n"
+            "typedef struct __CFString * _Atomic CFAtom5Ref;\ntypedef _Atomic const int32_t CFIndex;\n"
+            "typedef int CFBadArrRef[4] CUSTOM_ATTR;\ntypedef int (*CFBadFnRef)(int) CUSTOM_ATTR;\n"
+            "typedef int Bad0[4] EXTRA, CFSecondRef;\ntypedef long double NSLongDbl;\n"
+            "void ba1(CFLongDblRef x);\nvoid ba2(CFComplexRef x);\nvoid ba3(CFAtom1Ref x);\n"
+            "void ba4(CFAtom2Ref x);\nvoid ba5(CFAtom3Ref x);\nvoid ba6(CFAtom4Ref x);\n"
+            "void ba7(CFAtom5Ref x);\nvoid ba8(CFIndex *out);\nvoid ba9(CFBadArrRef x);\n"
+            "void ba10(CFBadFnRef x);\nvoid ba11(CFSecondRef x);\nvoid ba12(NSLongDbl *p);\n"
+            "void ba13(volatile NSString **out);\n"
+        )
+        m8a = bind_classify.Classifier("Mod.R8A", self.convs["apple"], surf, mr8a.unit, reserved, {},
+                                       byt_ts, int_ts, sig_ts, tr_full).classify_all(
+            ["MyWide", "MyU8", "CFGetMaybeStr", "CFUseMaybeStr", "ok_a32", "ok_a64"], [("r18.h", False)])
+        self.assertEqual(m8a.enums[0], ("MyWide", "u64", [("MW_A", 1), ("MW_B", 9223372036854775807)]))
+        self.assertEqual(m8a.enums[1][1], "u8")
+        self.assertTrue(m8a.functions[0].ret_nullable)
+        self.assertTrue(m8a.functions[1].params[0].nullable)
+        for fn_nm in (f"ba{k}" for k in range(1, 14)):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R8AB", self.convs["apple"], surf, mr8a.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r18.h", False)])
+        mr8p = bind_c.CReader(self.convs["posix"], type_ranges=tr_all)
+        mr8p.read_text(
+            "struct stat { int st_size; };\nstruct out { int x; };\nstruct len { int x; };\n"
+            "int my_fstat(int fd, int stat);\nvoid my_out(int *out);\nssize_t my_rd(const void *buf, size_t len);\n"
+            "void v1(volatile FILE **out);\nconst volatile char *v2(void);\nvolatile FILE *v3(void);\n"
+            "int v4(volatile int a[2]);\ntypedef volatile struct _F FILE;\nvoid v5(FILE *p);\n"
+        )
+        m8p = bind_classify.Classifier("Mod.R8P", self.convs["posix"], surf, mr8p.unit, reserved, {},
+                                       byt_ts, int_ts, sig_ts, tr_full).classify_all(
+            ["my_fstat", "my_out", "my_rd"], [("r18p.h", False)])
+        self.assertEqual(m8p.functions[1].params[0].role, "out_scalar")
+        self.assertEqual(m8p.functions[2].params[0].role, "buffer")
+        for fn_nm in ("v1", "v2", "v3", "v4", "v5"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R8PB", self.convs["posix"], surf, mr8p.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r18p.h", False)])
+        # JVM descriptor & class-name injection rejection (no @extern breakout!).
+        for bad_desc in ("()V\") void pwn(); //", "(I", "I", "(Lbad name;)V", "(Q)V"):
+            with self.assertRaises(ValueError, msg=bad_desc):
+                bind_foreign.parse_jvm_descriptor(bad_desc)
+        with self.assertRaises(conventions.BindingError):
+            bind_emit._check_lit('a", "b") @externFn("x","y")', "owner")
         rw_en = bind_c.CReader(self.convs["windows"], type_ranges=tr_all)
         rw_en.read_text("enum IMyEnum { IME_A = 1 };\nvoid use_win_enum(enum IMyEnum *p);\n")
         clf_w = bind_classify.Classifier("Mod.WinE", self.convs["windows"], surf, rw_en.unit, reserved, {},

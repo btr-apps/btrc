@@ -108,18 +108,25 @@ def _parse_char_lit(tok: str) -> int | None:
                     return None
                 vals.append(ov)
                 i = end
-            elif ch == "x" and i + 3 <= len(s):
-                try:
-                    vals.append(int(s[i + 2:i + 4], 16))
-                except ValueError:
+            elif ch == "x":
+                end = i + 2
+                while end < len(s) and s[end] in "0123456789abcdefABCDEF":
+                    end += 1
+                if end == i + 2 or (hv := int(s[i + 2:end], 16)) > 255:
                     return None
-                i += 4
+                vals.append(hv)
+                i = end
             else:
                 return None
         else:
-            vals.append(ord(s[i]))
+            if (o := ord(s[i])) > 127:
+                return None
+            vals.append(o)
             i += 1
-    return int.from_bytes(vals, "big") if 1 <= len(vals) <= 4 else None
+    if not (1 <= len(vals) <= 4) or (len(vals) == 1 and vals[0] >= 128):
+        return None
+    val = int.from_bytes(vals, "big")
+    return val - 0x100000000 if val >= 0x80000000 else val
 
 
 def _parse_int_lit(tok: str, ul_w: int = -1) -> tuple[int, int] | None:

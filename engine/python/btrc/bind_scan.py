@@ -246,39 +246,59 @@ def strip_array_dims(toks: list[str], eval_fn) -> tuple[list[str], int | None, b
 def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str],
                        s_c_tags: frozenset[str]) -> tuple[list[str], list[str]]:
     """Splits a C11 typedef's first declarator into `(base_specifiers, declarator_tokens)`."""
-    cv, s_at = s_const | conv.syntax_set("ptr_drop_qual"), conv.syntax_set("atomic_kw")
-    spec_words = ((conv.syntax_set("qualifiers") - cv) | conv.syntax_set("c_type_kw")
-                  | {w for k in conv.type_maps if " " in k for w in k.split()})
-    k, n = 0, len(toks)
-    while k < n and toks[k] in cv:
+    s_at, s_tkw = conv.syntax_set("atomic_kw"), conv.syntax_set("c_type_kw")
+    t_quals = (conv.syntax_set("qualifiers") - s_tkw) | s_const | s_at
+    spec_words = s_tkw | {w for k in conv.type_maps if " " in k for w in k.split()}
+    k, n, saw_at_spec = 0, len(toks), False
+    while k < n and toks[k] in t_quals:
+        if toks[k] in s_at and k + 1 < n and toks[k + 1] == "(":
+            k, saw_at_spec = skip_balanced(toks, k + 1, "(", ")"), True
+            break
         k += 1
-    if k < n and toks[k] in s_c_tags:
-        k += 1
-        if k < n and toks[k].isidentifier():
+    if not saw_at_spec:
+        if k < n and toks[k] in s_c_tags:
             k += 1
-    elif k < n and toks[k] in spec_words:
-        while k + 1 < n and toks[k] in (spec_words | cv):
-            is_at = toks[k] in s_at
+            if k < n and toks[k].isidentifier():
+                k += 1
+        elif k < n and toks[k] in spec_words:
+            while k + 1 < n and toks[k] in (spec_words | t_quals):
+                is_at = toks[k] in s_at
+                k += 1
+                if is_at and k < n and toks[k] == "(":
+                    k = skip_balanced(toks, k, "(", ")")
+        elif k < n and toks[k].isidentifier():
             k += 1
-            if is_at and k < n and toks[k] == "(":
-                k = skip_balanced(toks, k, "(", ")")
-    elif k < n and toks[k].isidentifier():
-        k += 1
-    while k < n and toks[k] in cv:
+    while k < n and toks[k] in t_quals:
         k += 1
     return toks[:k], toks[k:]
 
 
+def failed_decl_name(toks: list[str], skip_toks: frozenset[str]) -> str:
+    """Extracts the probable declarator name from an unparsed C declarator without touching C/typeMap names."""
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t in ("*", "^", "(", ")") or t in skip_toks:
+            i += 1
+        elif t.isidentifier():
+            return t
+        else:
+            i += 1
+    return ""
+
+
 def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: frozenset[str],
                        eval_fn, s_const: frozenset[str] = frozenset(),
-                       forbid: frozenset[str] = frozenset()
+                       forbid: frozenset[str] = frozenset(), bad_quals: frozenset[str] = frozenset()
                        ) -> tuple[str, int, str, int | None, bool, bool, bool] | None:
     """Recursively parses one C/ObjC declarator into `(name, ptrs, kind, arr_len, had_arr, ptr_const, top_const)`."""
-    i, ptrs, is_blk, c_seen, p_const = 0, 0, False, False, False
-    while i < len(toks) and (toks[i] == "*" or toks[i] in block_ops or toks[i] in drop_quals):
+    i, ptrs, is_blk, c_seen, p_const, has_bad = 0, 0, False, False, False, False
+    while i < len(toks) and (toks[i] == "*" or toks[i] in block_ops or toks[i] in drop_quals or toks[i] in bad_quals):
         if toks[i] == "*" or toks[i] in block_ops:
             is_blk = is_blk or toks[i] in block_ops
             p_const, ptrs, c_seen = (p_const or c_seen), ptrs + 1, False
+        elif toks[i] in bad_quals:
+            has_bad = True
         elif toks[i] in s_const:
             c_seen = True
         i += 1
@@ -287,38 +307,41 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         return None
     if core[0] == "(":
         rp = skip_balanced(core, 0, "(", ")")
-        sub = parse_c_declarator(core[1:rp - 1], block_ops, drop_quals, eval_fn, s_const, forbid)
+        sub = parse_c_declarator(core[1:rp - 1], block_ops, drop_quals, eval_fn, s_const, forbid, bad_quals)
         if sub is None:
             return None
         name, sp, sk, sa, sh, spc, stc = sub
-        pc = p_const or spc or (c_seen and sp > 0)
-        tc = stc if sp > 0 else (stc or c_seen)
+        pc, tc = (p_const or spc or (c_seen and sp > 0)), (stc if sp > 0 else (stc or c_seen))
+        rk = "unbindable" if (has_bad or sk == "unbindable") else sk
         suf = core[rp:]
         if suf and suf[0] == "(":
             if skip_balanced(suf, 0, "(", ")") != len(suf):
                 return None
-            return name, ptrs + sp, "callable", None, False, pc, tc
+            return name, ptrs + sp, "unbindable" if rk == "unbindable" else "callable", None, False, pc, tc
         if suf and suf[0] == "[":
             head, alen, harr = strip_array_dims(["_"] + suf, eval_fn)
             if not harr or head != ["_"]:
                 return None
-            if sp > 0 or sk != "plain" or sh:
-                return name, ptrs + sp, "ptr_array" if (sp > 0 and sk == "plain") else sk, 0, True, pc, tc
+            if sp > 0 or rk != "plain" or sh:
+                return name, ptrs + sp, "ptr_array" if (sp > 0 and rk == "plain") else rk, 0, True, pc, tc
             return name, ptrs, "plain", alen, harr, pc, tc
-        return (name, ptrs + sp, "callable" if is_blk else sk, sa, sh, pc, tc) if not suf else None
+        k_out = "unbindable" if rk == "unbindable" else ("callable" if is_blk else rk)
+        return (name, ptrs + sp, k_out, sa, sh, pc, tc) if not suf else None
     if not core[0].isidentifier() or core[0] in forbid:
         return None
     name, suf = core[0], core[1:]
     if suf and suf[0] == "(":
         if skip_balanced(suf, 0, "(", ")") != len(suf):
             return None
-        return name, ptrs, "callable", None, False, p_const, c_seen
+        return name, ptrs, "unbindable" if has_bad else "callable", None, False, p_const, c_seen
     if is_blk:
-        return (name, ptrs, "callable", None, False, p_const, c_seen) if not suf else None
+        return (name, ptrs, "unbindable" if has_bad else "callable", None, False, p_const, c_seen) if not suf else None
     if suf and suf[0] == "[":
         head, alen, harr = strip_array_dims([name] + suf, eval_fn)
-        return (name, ptrs, "plain", alen, harr, p_const, c_seen) if harr and head == [name] else None
-    return (name, ptrs, "plain", None, False, p_const, c_seen) if not suf else None
+        if not harr or head != [name]:
+            return None
+        return name, ptrs, "unbindable" if has_bad else "plain", alen, harr, p_const, c_seen
+    return (name, ptrs, "unbindable" if has_bad else "plain", None, False, p_const, c_seen) if not suf else None
 
 
 def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str],

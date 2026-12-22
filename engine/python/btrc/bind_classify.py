@@ -37,7 +37,8 @@ class Classifier:
         self.handles, self._handle_raw, raw_ptr = {}, {}, self._mp("rawPtr")
         self._rx_handles = [
             (re.compile(h["pattern"]), h, h.get("catchAll", "").startswith("t"),
-             h.get("noAggregate", "").startswith("t"), h.get("rawType", raw_ptr) == raw_ptr) for h in conv.handles
+             h.get("noAggregate", "").startswith("t"), h.get("rawType", raw_ptr) == raw_ptr,
+             bool(h.get("abiType"))) for h in conv.handles
         ]
         self._blocking_kinds = frozenset(
             s.strip() for s in surface.part("host", "blockingKinds").split(",") if s.strip())
@@ -90,13 +91,14 @@ class Classifier:
     def _has_handle(self, raw: str, include_fallback: bool = True, c_tag: str = "") -> bool:
         rv = self._mp("rawVoid")
         return any((include_fallback or not fb) and rx.match(raw)
-                   and not is_non_handle_type(raw, self.unit, self.conv, no_agg, c_tag, is_ptr, rv)
-                   for rx, _, fb, no_agg, is_ptr in self._rx_handles)
+                   and not is_non_handle_type(raw, self.unit, self.conv, no_agg, c_tag, is_ptr, rv, allow_agg)
+                   for rx, _, fb, no_agg, is_ptr, allow_agg in self._rx_handles)
 
     def _match_handle(self, raw: str, c_tag: str = "") -> HandleSpec | None:
         ut, rv = self.unit.types.get(raw), self._mp("rawVoid")
-        for rx, spec, _, no_agg, is_ptr in self._rx_handles:
-            if rx.match(raw) and not is_non_handle_type(raw, self.unit, self.conv, no_agg, c_tag, is_ptr, rv):
+        for rx, spec, _, no_agg, is_ptr, allow_agg in self._rx_handles:
+            if rx.match(raw) and not is_non_handle_type(
+                    raw, self.unit, self.conv, no_agg, c_tag, is_ptr, rv, allow_agg):
                 hname = spec.get("name") or pascal_handle(raw, spec.get("strip", ""))
                 if hname in self.reserved:
                     raise self._err(f"handle name '{hname}' (for '{raw}') conflicts with reserved or prelude type")

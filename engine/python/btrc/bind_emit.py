@@ -15,6 +15,12 @@ STATUS_TPL = {
 }
 
 
+def _check_lit(val: str, what: str) -> str:
+    if any(ch in '"\\\n\r' or ord(ch) < 32 for ch in val):
+        raise BindingError("E0144", f"unsafe character in emitted {what}")
+    return val
+
+
 def _hlp_name(sym: str) -> str:
     clean = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_]+", "_", sym)).strip("_") or "fn"
     return f"hlp_{clean}"
@@ -35,9 +41,10 @@ def _emit_helper(surf: Surface, conv: Convention, reader_kind: str, sym: str, un
     emitted.add(sym)
     hname, ap = _hlp_name(sym), surf.part("module", "abiParam")
     if reader_kind in ("java", "webidl"):
-        p_str = ap.format(c_type=raw_arg, raw_type=raw_arg, name="h_raw")
+        p_str = ap.format(c_type=_check_lit(raw_arg, "abi"), raw_type=raw_arg, name="h_raw")
         tpl = "jniHelperBridge" if reader_kind == "java" else "wasmHelperBridge"
-        return surf.part("module", tpl).format(symbol=sym, raw_result=raw_ret, raw_name=hname, raw_params=p_str)
+        return surf.part("module", tpl).format(symbol=_check_lit(sym, "symbol"), raw_result=raw_ret,
+                                               raw_name=hname, raw_params=p_str)
     fn = unit.functions.get(sym)
     actual_c_ret = fn.result.raw if fn is not None else c_ret
     if explicit_c_arg or fn is None or not fn.params:
@@ -45,9 +52,10 @@ def _emit_helper(surf: Surface, conv: Convention, reader_kind: str, sym: str, un
     else:
         pt = fn.params[0].type
         actual_c_arg = format_c_abi(pt.raw, pt.c_tag, conv.first_token("const_tok"))
-    p_str = ap.format(c_type=actual_c_arg, raw_type=raw_arg, name="h_raw")
+    p_str = ap.format(c_type=_check_lit(actual_c_arg, "abi"), raw_type=raw_arg, name="h_raw")
     return surf.part("module", "cBridge").format(
-        symbol=sym, c_result=actual_c_ret, raw_result=raw_ret, raw_name=hname, raw_params=p_str,
+        symbol=_check_lit(sym, "symbol"), c_result=_check_lit(actual_c_ret, "abi"),
+        raw_result=raw_ret, raw_name=hname, raw_params=p_str,
     )
 
 
@@ -88,14 +96,15 @@ def _emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) 
     raw_i64 = surf.part("module", "rawI64")
     for _, item, c_type, len_btrc in ordered:
         if isinstance(item, BoundParam):
-            raw_params.append(ap.format(c_type=item.c_type, raw_type=item.raw_type, name=item.name))
+            raw_params.append(ap.format(c_type=_check_lit(item.c_type, "abi"), raw_type=item.raw_type, name=item.name))
         else:
             len_t = (len_btrc or raw_i64) if fn.kind == "objc_msg" else raw_i64
-            raw_params.append(ap.format(c_type=c_type, raw_type=len_t, name=f"{item}_len"))
+            raw_params.append(ap.format(c_type=_check_lit(c_type, "abi"), raw_type=len_t, name=f"{item}_len"))
     bridges = {"c_fn": "cBridge", "objc_msg": "objcBridge", "jvm_fn": "jniBridge", "idl_fn": "wasmBridge"}
     return surf.part("module", bridges.get(fn.kind, "wasmBridge")).format(
-        owner=fn.owner, symbol=fn.name, sig=fn.jni_sig, c_result=fn.c_result,
-        raw_result=fn.raw_result, raw_name=f"raw_{fn.safe_name}", raw_params=", ".join(raw_params),
+        owner=_check_lit(fn.owner, "owner"), symbol=_check_lit(fn.name, "symbol"), sig=_check_lit(fn.jni_sig, "sig"),
+        c_result=_check_lit(fn.c_result, "abi"), raw_result=fn.raw_result, raw_name=f"raw_{fn.safe_name}",
+        raw_params=", ".join(raw_params),
     )
 
 
@@ -183,8 +192,8 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
                     preps.append(wp("aliasCheckScalar").format(a=pa.name, b=pb.name, op=fn.name))
     args = [arg_by_idx[idx] for idx in sorted(arg_by_idx)]
     if fn.kind == "objc_msg":
-        recv = objc_recv or wp("objcClassRecv").format(owner=fn.owner)
-        args = [recv, wp("objcSel").format(selector=fn.name), *args]
+        recv = objc_recv or wp("objcClassRecv").format(owner=_check_lit(fn.owner, "owner"))
+        args = [recv, wp("objcSel").format(selector=_check_lit(fn.name, "symbol")), *args]
     lines = list(decls)
     if has_c and preps:
         ind = "\n".join("\t" + ln for blk in preps for ln in blk.splitlines())
@@ -332,7 +341,8 @@ def _emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[st
             raise BindingError("E0144", f"non-C constant '{c.symbol}' has non-literal value '{c.value}'")
         return surf.part("value_const", "lit").format(type=c.btrc_type, name=c.name, value=str(ev))
     if c.kind == "cstr":
-        return surf.part("value_const", "optCstr" if c.nullable else "cstr").format(name=c.name, symbol=c.symbol)
+        return surf.part("value_const", "optCstr" if c.nullable else "cstr").format(
+            name=c.name, symbol=_check_lit(c.symbol, "symbol"))
     if c.kind == "handle" and c.handle in handles:
         h = handles[c.handle]
         has_ret, is_ptr = h.ownership == "rc" and bool(h.retain), h.raw_type == surf.part("module", "rawPtr")
@@ -342,17 +352,17 @@ def _emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[st
         else:
             tpl = "handle" if has_ret else "handleDirect"
         return surf.part("value_const", tpl).format(
-            type=h.name, name=c.name, symbol=c.symbol, raw_type=h.raw_type,
+            type=h.name, name=c.name, symbol=_check_lit(c.symbol, "symbol"), raw_type=h.raw_type,
             retain_fn=_hlp_name(h.retain) if h.retain else "",
         )
-    return surf.main("value_const").format(type=c.btrc_type, name=c.name, symbol=c.symbol)
+    return surf.main("value_const").format(type=c.btrc_type, name=c.name, symbol=_check_lit(c.symbol, "symbol"))
 
 
 def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: RawUnit,
                 float_types: frozenset[str] = frozenset(),
                 type_ranges: dict[str, tuple[int, int]] | None = None) -> str:
     """Renders the complete safe `.btrc` source for `mod` using `@surface` templates."""
-    hdrs = [surf.part("module", "sysHeader" if is_sdk else "localHeader").format(header=h)
+    hdrs = [surf.part("module", "sysHeader" if is_sdk else "localHeader").format(header=_check_lit(h, "header"))
             for h, is_sdk in mod.headers if mod.reader == "c" and (h, is_sdk) not in unit.objc_headers]
     blocks, emitted_hlp, emitted_raw, preludes = [], set(), set(), set()
     raw_void = surf.part("module", "rawVoid")

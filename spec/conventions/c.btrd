@@ -14,7 +14,7 @@ syntax union_kw;
 syntax enum_kw;
 @syntax("const", "volatile", "restrict", "__restrict", "__restrict__", "signed", "unsigned", "long", "short", "register")
 syntax qualifiers;
-@syntax("volatile", "restrict", "__restrict", "__restrict__", "register")
+@syntax("restrict", "__restrict", "__restrict__", "register")
 syntax ptr_drop_qual;
 @syntax("extern", "static", "inline", "__inline", "__inline__", "__extension__")
 syntax storage;
