@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from . import bind_scan
+from .bind_rules import consumes_result, format_c_abi
 from .conventions import (BindingError, BoundConst, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawUnit, Surface)
 
@@ -27,8 +28,8 @@ def _zero_for(surf: Surface, btrc_type: str, float_types: frozenset[str]) -> str
     return surf.part("wrapper", "zeroFloat" if btrc_type in float_types else "zeroInt")
 
 
-def _emit_helper(surf: Surface, reader_kind: str, sym: str, unit: RawUnit, raw_ret: str, c_ret: str,
-                 raw_arg: str, c_arg: str, emitted: set[str], explicit_c_arg: bool = False) -> str | None:
+def _emit_helper(surf: Surface, conv: Convention, reader_kind: str, sym: str, unit: RawUnit, raw_ret: str,
+                 c_ret: str, raw_arg: str, c_arg: str, emitted: set[str], explicit_c_arg: bool = False) -> str | None:
     if not sym or sym in emitted:
         return None
     emitted.add(sym)
@@ -43,7 +44,7 @@ def _emit_helper(surf: Surface, reader_kind: str, sym: str, unit: RawUnit, raw_r
         actual_c_arg = c_arg
     else:
         pt = fn.params[0].type
-        actual_c_arg = f"{pt.c_tag} {pt.raw}" if pt.c_tag else pt.raw
+        actual_c_arg = format_c_abi(pt.raw, pt.c_tag, conv.first_token("const_tok"))
     p_str = ap.format(c_type=actual_c_arg, raw_type=raw_arg, name="h_raw")
     return surf.part("module", "cBridge").format(
         symbol=sym, c_result=actual_c_ret, raw_result=raw_ret, raw_name=hname, raw_params=p_str,
@@ -167,8 +168,13 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
     for idx_a, pa in enumerate(u_handles):
         for pb in u_handles[idx_a + 1:]:
             if pa.handle == pb.handle and "consumed" in (pa.ownership, pb.ownership):
-                tpl = "aliasCheckPtr" if handles[pa.handle].raw_type == raw_ptr else "aliasCheckScalar"
-                preps.append(wp(tpl).format(a=pa.name, b=pb.name, op=fn.name))
+                if handles[pa.handle].raw_type == raw_ptr:
+                    preps.append(wp("aliasCheckPtr").format(a=pa.name, b=pb.name, op=fn.name))
+                elif pa.nullable or pb.nullable:
+                    guard = " && ".join(f"{p.name} != null" for p in (pa, pb) if p.nullable)
+                    preps.append(wp("aliasCheckOptScalar").format(guard=guard, a=pa.name, b=pb.name, op=fn.name))
+                else:
+                    preps.append(wp("aliasCheckScalar").format(a=pa.name, b=pb.name, op=fn.name))
     args = [arg_by_idx[idx] for idx in sorted(arg_by_idx)]
     if fn.kind == "objc_msg":
         recv = objc_recv or wp("objcClassRecv").format(owner=fn.owner)
@@ -187,11 +193,18 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
     else:
         lines.append(wp("callAssign").format(raw_result=fn.raw_result, raw_name=f"raw_{fn.safe_name}",
                                              args=", ".join(args)))
+    pre_wrapped: set[str] = set()
+    for o in outs:
+        if o.role == "out_handle":
+            oh = handles[o.handle]
+            if oh.raw_type == raw_ptr and oh.release and not oh.out_retain:
+                lines.append(wp("wrapOptHandleStmt").format(type=o.handle, out=f"{o.name}_wrap", expr=f"{o.name}_out"))
+                pre_wrapped.add(o.name)
     if fn.status and (tpl := STATUS_TPL.get(fn.status.get("check", ""))):
         lines.append(wp(tpl).format(fail_val=fn.status.get("fail", "-1"), ok_val=fn.status.get("ok", "0"), op=fn.name))
     if has_c:
         lines.extend(wp("outArrGuard").format(name=o.name, op=fn.name) for o in outs if o.role == "out_array")
-    ret_type, ret_lines = _emit_return(surf, fn, outs, handles)
+    ret_type, ret_lines = _emit_return(surf, fn, outs, handles, pre_wrapped)
     lines.extend(ret_lines)
     attrs = (wp("attrUi") if fn.thread == "ui" else "") + (
         wp("attrBlocking").format(kind=fn.blocking) if fn.blocking else ""
@@ -221,9 +234,9 @@ def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec]) 
 
 
 def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
-                 handles: dict[str, HandleSpec]) -> tuple[str, list[str]]:
+                 handles: dict[str, HandleSpec], pre_wrapped: set[str] = frozenset()) -> tuple[str, list[str]]:
     wp = lambda k: surf.part("wrapper", k)
-    status_consumes = bool(fn.status) and fn.status.get("consumes", "").startswith("t")
+    status_consumes = consumes_result(fn.status, bool(outs))
     if outs:
         r_types, r_exprs, handle_pre, text_pre = [], [], [], []
         if fn.ret_role != "unit" and not status_consumes:
@@ -241,7 +254,11 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
                 needs_ret = oh.out_retain and bool(oh.retain)
                 rfn = _hlp_name(oh.retain) if oh.retain else ""
                 out_v = f"{o.name}_wrap"
-                if o.nullable:
+                if o.name in pre_wrapped:
+                    if not o.nullable:
+                        handle_pre.append(wp("outHandleGuard").format(out=out_v, op=fn.name))
+                    r_exprs.append(out_v)
+                elif o.nullable:
                     is_ptr = oh.raw_type == surf.part("module", "rawPtr")
                     tpl = (("wrapOptRetainHandleStmt" if needs_ret else "wrapOptHandleStmt") if is_ptr
                            else ("wrapOptScalarRetainHandleStmt" if needs_ret else "wrapOptScalarHandleStmt"))
@@ -295,12 +312,17 @@ def _emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[st
     if c.kind == "handle" and c.handle in handles:
         h = handles[c.handle]
         has_ret, is_ptr = h.ownership == "rc" and bool(h.retain), h.raw_type == surf.part("module", "rawPtr")
-        tpl = (("optHandle" if has_ret else "optHandleDirect") if (c.nullable and is_ptr)
-               else ("handle" if has_ret else "handleDirect"))
+        if c.nullable:
+            tpl = (("optHandle" if has_ret else "optHandleDirect") if is_ptr
+                   else ("optScalarHandle" if has_ret else "optScalarHandleDirect"))
+        else:
+            tpl = "handle" if has_ret else "handleDirect"
         return surf.part("value_const", tpl).format(
             type=h.name, name=c.name, symbol=c.symbol, raw_type=h.raw_type,
             retain_fn=_hlp_name(h.retain) if h.retain else "",
         )
+    if not c.symbol:
+        return surf.part("value_const", "lit").format(type=c.btrc_type, name=c.name, value=c.value)
     return surf.main("value_const").format(type=c.btrc_type, name=c.name, symbol=c.symbol)
 
 
@@ -315,7 +337,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
                 for r in conv.rules_of("runtime_prelude")]
     for h in sorted(mod.handles.values(), key=lambda x: x.name):
         for sym in (h.retain, h.release):
-            if (ln := _emit_helper(surf, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type,
+            if (ln := _emit_helper(surf, conv, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type,
                                    emitted_hlp, h.explicit_c_type)):
                 blocks.append(ln)
                 for syms, role in rt_rules:

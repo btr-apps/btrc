@@ -157,6 +157,8 @@ surface handle;
 	optHandleTake = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.takeRaw();\n\t}}",
 	aliasCheckPtr = "\tif (!@externIsNull({a}_raw) && @externSamePtr({a}_raw, {b}_raw)) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	aliasCheckScalar = "\tif ({a}_raw == {b}_raw) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	aliasCheckOptScalar = "\tif ({guard} && {a}_raw == {b}_raw) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	outHandleGuard = "\tif ({out} == null) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	handleArg = "{name}_raw",
 	objcClassRecv = "@externObjcClass(\"{owner}\")",
 	objcSel = "@externObjcSel(\"{selector}\")",
@@ -206,7 +208,9 @@ surface wrapper;
 	handle = "public {type} {name}() {{\n\t{raw_type} raw_c = @externConst(\"{symbol}\", {raw_type});\n\t{retain_fn}(raw_c);\n\treturn {type}(raw_c);\n}}",
 	handleDirect = "public {type} {name}() {{\n\treturn {type}(@externConst(\"{symbol}\", {raw_type}));\n}}",
 	optHandle = "public {type}? {name}() {{\n\t{raw_type} raw_c = @externConst(\"{symbol}\", {raw_type});\n\tif (@externIsNull(raw_c)) {{\n\t\treturn null;\n\t}}\n\t{retain_fn}(raw_c);\n\treturn {type}(raw_c);\n}}",
-	optHandleDirect = "public {type}? {name}() {{\n\t{raw_type} raw_c = @externConst(\"{symbol}\", {raw_type});\n\tif (@externIsNull(raw_c)) {{\n\t\treturn null;\n\t}}\n\treturn {type}(raw_c);\n}}")
+	optHandleDirect = "public {type}? {name}() {{\n\t{raw_type} raw_c = @externConst(\"{symbol}\", {raw_type});\n\tif (@externIsNull(raw_c)) {{\n\t\treturn null;\n\t}}\n\treturn {type}(raw_c);\n}}",
+	optScalarHandle = "public {type}? {name}() {{\n\t{raw_type} raw_c = @externConst(\"{symbol}\", {raw_type});\n\tif (raw_c == 0) {{\n\t\treturn null;\n\t}}\n\t{retain_fn}(raw_c);\n\treturn {type}(raw_c);\n}}",
+	optScalarHandleDirect = "public {type}? {name}() {{\n\t{raw_type} raw_c = @externConst(\"{symbol}\", {raw_type});\n\tif (raw_c == 0) {{\n\t\treturn null;\n\t}}\n\treturn {type}(raw_c);\n}}")
 surface value_const;
 
 @surface("public enum {name} : {underlying} {{\n{variants}\n}}",

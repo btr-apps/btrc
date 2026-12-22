@@ -34,6 +34,7 @@ class HandleSpec:
     nullable: bool = False
     out_retain: bool = False
     explicit_c_type: bool = False
+    abi_type: str = ""
 
 
 @dataclass
@@ -79,6 +80,7 @@ class BoundFunc:
     availability: str = ""
     header: str = ""
     safe_name: str = ""
+    emitted_result: str = ""
 
 
 @dataclass
@@ -167,6 +169,7 @@ class RawConst:
     nullable: bool | None = None
     is_macro: bool = False
     c_tag: str = ""
+    in_nonnull: bool = False
 
 
 @dataclass
@@ -427,7 +430,7 @@ def finalize_report(mod, conv: Convention, overrides: dict[str, dict]) -> None:
                      "retain": h.retain, "release": h.release, "closes": h.closes}
                     for h in sorted(mod.handles.values(), key=lambda x: x.name)],
         "functions": [{
-            "name": f.sym_key, "kind": f.kind, "result": f.ret_type, "result_role": f.ret_role,
+            "name": f.sym_key, "kind": f.kind, "result": f.emitted_result or f.ret_type, "result_role": f.ret_role,
             "result_raw": f.c_result, "result_ownership": f.ret_ownership, "result_tier": f.ret_tier,
             "status": f.status.get("check", ""), "thread": f.thread, "blocking": f.blocking,
             "availability": f.availability,
@@ -448,6 +451,7 @@ def pascal_handle(raw_base: str, strip: str) -> str:
     s = raw_base.strip().rstrip("*").strip()
     if s.startswith("L") and s.endswith(";"):
         s = s[1:-1].rsplit("/", 1)[-1].replace("$", "_")
+    s = s.rsplit(None, 1)[-1] if " " in s else s
     if strip and s.endswith(strip) and len(s) > len(strip):
         s = s[:-len(strip)]
     if s.endswith("_t") and len(s) > 2:

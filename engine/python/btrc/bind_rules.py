@@ -20,6 +20,33 @@ def prefix_hit(name: str, words: set[str]) -> bool:
                                        or name[len(w)].isupper()) for w in words)
 
 
+def format_c_abi(raw: str, c_tag: str, const_tok: str) -> str:
+    """Formats a C ABI type string with `const` placed before `struct`/`union`/`enum` tags."""
+    if not c_tag:
+        return raw
+    if const_tok and raw.startswith(const_tok + " "):
+        return f"{const_tok} {c_tag} {raw[len(const_tok) + 1:]}"
+    return f"{c_tag} {raw}"
+
+
+def consumes_result(status: dict[str, str], has_outs: bool) -> bool:
+    """True when `status` consumes the foreign return value into a throw check."""
+    mode = status.get("consumes", "")
+    return mode.startswith("t") or (has_outs and mode == "withOuts")
+
+
+def compute_emitted_result(ret_role: str, ret_type: str, status: dict[str, str],
+                           outs: list, surf: Surface) -> str:
+    """Computes the exact btrc return type emitted by `bind_emit` for `report.json` alignment."""
+    sc = consumes_result(status, bool(outs))
+    if outs:
+        r_types = ([] if ret_role == "unit" or sc else [ret_type])
+        for o in outs:
+            r_types.extend([o.elem_type] * o.count if o.role == "out_array" else [o.btrc_type])
+        return r_types[0] if len(r_types) == 1 else surf.part("module", "pairType").format(elems=", ".join(r_types))
+    return surf.part("module", "rawVoid") if (ret_role == "unit" or sc) else ret_type
+
+
 def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific_handle) -> RawTypeRef:
     """Unfolds foreign `type_alias` chains until reaching a specific handle, `typeMap`, or leaf type."""
     seen, cur = set(), ref
@@ -39,7 +66,8 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
         raw = f"{ct + ' ' if ct else ''}{tgt.base}{' ' + '*' * ptrs if ptrs else ''}"
         raw = f"{raw} [{arr_len}]" if arr_len is not None else raw
         in_nl = (cur.inner_null if cur.inner_null is not None
-                 else (tgt.nullable if cur.pointers > 0 and tgt.pointers == 0 else tgt.inner_null))
+                 else ((tgt.nullable if tgt.nullable is not None else tgt.inner_null)
+                       if cur.pointers > 0 else tgt.inner_null))
         cur = RawTypeRef(
             raw, tgt.base, ptrs, is_c, cur.nullable if cur.nullable is not None else tgt.nullable,
             arr_len, cur.fn_ptr or tgt.fn_ptr, cur.sal_dir, cur.sal_count, cur.ownership_attr,

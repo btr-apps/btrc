@@ -48,7 +48,9 @@ syntax avail_macro;
 	"DISPATCH_EXPORT", "DISPATCH_MALLOC", "DISPATCH_WARN_RESULT", "DISPATCH_NOTHROW", "DISPATCH_PURE",
 	"DISPATCH_COLD", "DISPATCH_REFINED_FOR_SWIFT", "DISPATCH_SWIFT_NAME", "DISPATCH_UNSAFE_INDEXABLE",
 	"DISPATCH_NONNULL_ALL", "DISPATCH_NONNULL1", "DISPATCH_NONNULL2", "DISPATCH_NONNULL3",
-	"DISPATCH_ASSUME_ABI_SINGLE_BEGIN", "DISPATCH_ASSUME_ABI_SINGLE_END")
+	"DISPATCH_ASSUME_ABI_SINGLE_BEGIN", "DISPATCH_ASSUME_ABI_SINGLE_END",
+	"NS_SWIFT_SENDABLE", "NS_SWIFT_NONSENDABLE", "NS_ROOT_CLASS", "NS_CLASS_AVAILABLE",
+	"NS_AUTOMATED_REFCOUNT_WEAK_UNAVAILABLE", "NS_REQUIRES_PROPERTY_DEFINITIONS")
 syntax ignored;
 @syntax("CF_IMPLICIT_BRIDGING_ENABLED", "CF_IMPLICIT_BRIDGING_DISABLED", "CF_EXTERN_C_BEGIN",
 	"CF_EXTERN_C_END", "CF_AUDIT_BEGIN", "CF_AUDIT_END", "NS_HEADER_AUDIT_BEGIN", "NS_HEADER_AUDIT_END")
@@ -111,6 +113,8 @@ typeMap a_uint8;
 typeMap a_sint64;
 @map(foreign = "UInt64", to = "u64")
 typeMap a_uint64;
+@map(foreign = "mode_t", to = "u16")
+typeMap a_mode_t;
 
 // Apple handle families (RC CoreFoundation, ObjC, IOKit scalar handles).
 @map(pattern = "^CFAllocatorRef$", name = "CFAllocator", ownership = "rc", retain = "CFRetain", release = "CFRelease", nullable = "true", rawType = "Address<u8>", cType = "CFTypeRef")
@@ -119,7 +123,9 @@ handle apple_cf_allocator;
 handle apple_cf_ref;
 @map(pattern = "^(NS|UI|MTL|AV|CA)[A-Za-z0-9_]+\\s*\\*$", ownership = "rc", retain = "objc_retain", release = "objc_release", outRetain = "true", rawType = "Address<u8>", cType = "id")
 handle apple_objc_obj;
-@map(pattern = "^dispatch_[a-z0-9_]+_t$", strip = "_t", ownership = "rc", retain = "dispatch_retain", release = "dispatch_release", rawType = "Address<u8>", cType = "void *")
+@map(pattern = "^dispatch_object_t$", strip = "_t", ownership = "rc", retain = "dispatch_retain", release = "dispatch_release", rawType = "Address<u8>", cType = "void *", abiType = "void *")
+handle apple_dispatch_obj;
+@map(pattern = "^dispatch_(queue|queue_attr|queue_global|queue_serial|queue_concurrent|queue_main|group|source|semaphore|data|io|workloop)_t$", strip = "_t", ownership = "rc", retain = "dispatch_retain", release = "dispatch_release", rawType = "Address<u8>", cType = "void *")
 handle apple_dispatch;
 @map(pattern = "^IOPMAssertionID$", name = "IOPMAssertion", ownership = "unique", release = "IOPMAssertionRelease", closes = "false", rawType = "u32", cType = "IOPMAssertionID")
 handle apple_iopm_assertion;

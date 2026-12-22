@@ -66,6 +66,9 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertEqual(bind_scan.eval_int("(uint32_t)-1", {}, cw, cr, dq), 0xFFFFFFFF)
         self.assertEqual(bind_scan.eval_int("(const uint8_t)300", {}, cw, cr, dq), 44)
         self.assertEqual(bind_scan.eval_int("~0U", {}), 0xFFFFFFFF)
+        self.assertEqual(bind_scan.eval_int("~(0U)", {}), 0xFFFFFFFF)
+        self.assertEqual(bind_scan.eval_int("-1U", {}), 0xFFFFFFFF)
+        self.assertEqual(bind_scan.eval_int("~(0ULL)", {}), 0xFFFFFFFFFFFFFFFF)
         self.assertIsNone(bind_scan.eval_int("~0UL", {}))
         self.assertEqual(bind_scan.eval_int("0b1010", {}), 10)
         self.assertEqual(bind_scan.eval_int("'A'", {}), 65)
@@ -104,24 +107,32 @@ class BindingGeneratorTests(unittest.TestCase):
             "int bad_int_text(int *p);\n"
             "uint32_t unsigned_ret(void);\n"
             "struct Foo { int z; };\n"
+            "typedef struct __attribute__((packed)) _PackedHdr { int a; } PackedHdr, *PPackedHdr;\n"
             "static inline struct Foo *make_foo(int x) { (void)x; return 0; }\n"
             "int after_foo(int y);\n"
             "extern const char * _Nullable kOptStr;\n"
             "extern const char *kUnannStr;\n"
             "const char *col_str(int str_out_len);\n"
             "void col_buf(const char *a, int a_buf, unsigned char *buf, size_t len, int buf_len);\n"
-            "#if !defined(__OBJC__)\nint c11_ok(int v);\n#else\n@interface NotC11 : NSObject\n@end\n#endif\n"
+            "int foo(void);\nint raw_foo(void);\n"
+            "#if !defined(__OBJC__)\nint c11_ok(int v);\n#elif defined(OTHER)\n@interface DeadElif : NSObject\n@end\n#endif\n"
+            "#if defined(__OBJC__) && !defined(SWIFT)\n@interface DeadAnd : NSObject\n@end\n#endif\n"
             "int default(int x);\n"
         )
         self.assertNotIn("in", rc.unit.consts)
         self.assertNotIn("PoisonC", rc.unit.consts)
         self.assertEqual(rc.unit.types["OVERLAPPED"].kind, "aggregate")
         self.assertEqual(rc.unit.types["LPOVERLAPPED"].kind, "type_alias")
+        self.assertIn("PackedHdr", rc.unit.types)
+        self.assertIn("PPackedHdr", rc.unit.types)
         self.assertIn("getpwuid", rc.unit.functions)
         self.assertIn("after_foo", rc.unit.functions)
         self.assertNotIn("<memory>", rc.unit.objc_headers)
         m_c, s_c = self._classify_emit("c", rc.unit, ["measure", "takes_unsized", "default", "after_foo", "c11_ok",
-                                                      "kOptStr", "kUnannStr", "col_str", "col_buf"], [("m.h", False)])
+                                                      "kOptStr", "kUnannStr", "col_str", "col_buf", "foo", "raw_foo"],
+                                       [("m.h", False)])
+        self.assertIn("public i32 foo()", s_c)
+        self.assertIn("public i32 raw_foo_1()", s_c)
         self.assertIn("public (i32, i32) measure(string label, MemoryRange<u8> buf)", s_c)
         self.assertIn("public void takes_unsized(MemoryRange<u8> buf)", s_c)
         self.assertIn("public i32 default_p(i32 x)", s_c)
@@ -151,6 +162,7 @@ class BindingGeneratorTests(unittest.TestCase):
         rp = bind_c.CReader(self.convs["posix"], type_ranges=self.type_ranges)
         rp.read_text(
             "pid_t getpid(void);\n"
+            "int dup(int oldfd);\n"
             "int pipe(int [2]);\n"
             "ssize_t read(int, void *, size_t);\n"
             "ssize_t read_with_out(int fd, int *out);\n"
@@ -161,9 +173,13 @@ class BindingGeneratorTests(unittest.TestCase):
             "int takes_file(FILE *f);\n"
             "extern FILE * const kGlobalFile;\n"
         )
-        _, s_p = self._classify_emit("posix", rp.unit, ["getpid", "pipe", "read", "read_with_out"], [("unistd.h", True)])
+        m_p, s_p = self._classify_emit("posix", rp.unit, ["getpid", "dup", "pipe", "read", "read_with_out"],
+                                       [("unistd.h", True)])
         self.assertIn("public i32 getpid()", s_p)
+        self.assertIn("public i32 dup(i32 oldfd)", s_p)
         self.assertIn("public (i32, i32) pipe()", s_p)
+        self.assertEqual(m_p.report["functions"][1]["result"], "i32")
+        self.assertEqual(m_p.report["functions"][2]["result"], "(i32, i32)")
         self.assertIn("public i64 read(i32 arg0, MemoryRange<u8> arg1)", s_p)
         self.assertIn("public (i64, i32) read_with_out(i32 fd)", s_p)
         self.assertIn("i32 err_code = @externErrno;\n\t\tthrow PlatformError(", s_p)
@@ -183,11 +199,18 @@ class BindingGeneratorTests(unittest.TestCase):
         ra.read_text(
             "CF_ASSUME_NONNULL_BEGIN\n"
             "typedef uint32_t MyLen32;\n"
+            "typedef CFErrorRef MyErrorRef;\n"
+            "typedef NSString * _Nullable OptNSStr;\n"
             "CFTypeRef CFRetain(CFTypeRef cf);\n"
             "CFStringRef CFStringCreateWithCString(CFAllocatorRef _Nullable alloc, const char *cStr, CFStringEncoding enc);\n"
             "const char * _Nullable CFStringGetCStringPtr(CFStringRef str, CFStringEncoding enc);\n"
             "CFStringRef getRenewedToken(void);\n"
             "NSString * _Nullable makeObjcFromC(void);\n"
+            "OptNSStr get_opt_td(void);\n"
+            "void use_opt_td(OptNSStr s, OptNSStr * _Nonnull outValue);\n"
+            "void td_err_out(MyErrorRef *error);\n"
+            "OSStatus sec_check_err(CFDataRef d, CFErrorRef *error);\n"
+            "void pair_io(io_object_t a, io_object_t b);\n"
             "BOOL c_helper_err(NSError **error);\n"
             "BOOL c_outer_nn_err(NSError ** _Nonnull error);\n"
             "CFDataRef _Nullable copy_cert_err(SecCertificateRef cert, CFErrorRef *error);\n"
@@ -199,11 +222,13 @@ class BindingGeneratorTests(unittest.TestCase):
             "io_service_t IOServiceGetMatchingService(mach_port_t mainPort, CFDictionaryRef matching);\n"
             "@protocol ForwardProto;\n"
             "@protocol ForwardA, ForwardB;\n"
-            "@interface NSString : NSObject\n"
+            "NS_FUTURE_UNKNOWN_MACRO @interface NSString : NSObject\n"
             "- (NSUInteger)length;\n"
             "- (NSString *)stringWithCopy:(NSString *)other;\n"
             "- (NSString *)mutableCopy;\n"
             "- (instancetype)initWithUTF8String:(const char *)s;\n"
+            "- (void)initCache;\n"
+            "- (BOOL)saveLead:(nonnull NSError **)error;\n"
             "- (BOOL)writeToFile:(NSString *)path error:(NSError * _Nullable * _Nonnull)outError;\n"
             "- (void)fill:(uint8_t *)buf len:(MyLen32)len;\n"
             "- (void)dup;\n"
@@ -211,26 +236,41 @@ class BindingGeneratorTests(unittest.TestCase):
             "@property (readonly, getter=isCompiled) BOOL compiled;\n"
             "+ (instancetype)stringWithUTF8String:(const char *)s NS_SWIFT_NAME(init(from:));\n"
             "+ (instancetype)stringWithFormat:(NSString *)fmt, ...;\n"
+            "CF_ASSUME_NONNULL_END\n"
             "@end\n"
+            "NSString *after_nonnull_end(void);\n"
             "@interface WKWebView : NSObject\n"
             "- (void)reload;\n"
             "@end\n"
-            "CF_ASSUME_NONNULL_END\n"
         )
         m_a, s_a = self._classify_emit(
             "apple", ra.unit,
             ["CFRetain", "CFStringCreateWithCString", "CFStringGetCStringPtr", "getRenewedToken", "makeObjcFromC",
+             "get_opt_td", "use_opt_td", "td_err_out", "sec_check_err", "pair_io", "after_nonnull_end",
              "c_helper_err", "c_outer_nn_err", "copy_cert_err", "c_cf_null_out", "fetch_text_and_ref", "kWeakKey",
              "IOPMAssertionCreateWithName", "IOServiceGetMatchingService", "NSString.length",
-             "NSString.stringWithCopy:", "NSString.mutableCopy", "NSString.initWithUTF8String:",
-             "NSString.writeToFile:error:", "NSString.fill:len:", "NSString.dup", "NSString.dup:",
+             "NSString.stringWithCopy:", "NSString.mutableCopy", "NSString.initWithUTF8String:", "NSString.initCache",
+             "NSString.saveLead:", "NSString.writeToFile:error:", "NSString.fill:len:", "NSString.dup", "NSString.dup:",
              "NSString.compiled", "NSString.stringWithUTF8String:"],
             [("CoreFoundation/CFString.h", True), ("IOKit/pwr_mgt/IOPMLib.h", True)],
-            {"IOServiceGetMatchingService": {"parameters": {"matching": "consumed"}}},
+            {"IOServiceGetMatchingService": {"parameters": {"matching": "consumed"}},
+             "pair_io": {"parameters": {"a": "nullable_consumed", "b": "nullable_consumed"}}},
         )
         self.assertEqual(m_a.functions[0].ret_ownership, "retained")
         self.assertIn("public string? CFStringGetCStringPtr(", s_a)
         self.assertEqual(m_a.functions[3].ret_ownership, "borrowed")
+        self.assertIn("public NSString? get_opt_td()", s_a)
+        self.assertIn("public NSString? use_opt_td(NSString? s)", s_a)
+        self.assertIn("public CFError? td_err_out()", s_a)
+        self.assertIn("public NSString? after_nonnull_end()", s_a)
+        self.assertIn("public (bool, NSError?) NSString_saveLead(NSString target)", s_a)
+        self.assertIn("if (a != null && b != null && a_raw == b_raw)", s_a)
+        # Non-object `initCache` MUST NOT retain/leak `self`!
+        fn_ic = s_a[s_a.index("public void NSString_initCache"):]
+        self.assertNotIn("hlp_objc_retain", fn_ic[:fn_ic.index("\n}\n")])
+        # Status-throwing `sec_check_err` MUST wrap `error_out` BEFORE status check throw (zero CFError leak!).
+        fn_sc = s_a[s_a.index("public CFError? sec_check_err"):]
+        self.assertLess(fn_sc.index("error_wrap = CFError(error_out);"), fn_sc.index("if (raw_res != 0)"))
         self.assertIn("public (bool, NSError?) c_helper_err()", s_a)
         self.assertIn("public (bool, NSError?) c_outer_nn_err()", s_a)
         self.assertIn("public (CFData?, CFError?) copy_cert_err(", s_a)
@@ -250,8 +290,8 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("raw_NSString_dup_1(", s_a)
         self.assertIn("public void NSString_dup_1(NSString target, i64 x)", s_a)
         self.assertIn("hlp_objc_retain(error_out);", s_a)
-        self.assertEqual(m_a.functions[13].ret_ownership, "borrowed")
-        self.assertEqual(m_a.functions[14].ret_ownership, "retained")
+        self.assertEqual(m_a.functions[19].ret_ownership, "borrowed")
+        self.assertEqual(m_a.functions[20].ret_ownership, "retained")
         self.assertIn("public (bool, NSError?) NSString_writeToFile_error(", s_a)
         self.assertIn("hlp_objc_retain(outError_out);", s_a)
         self.assertIn('@abi("MyLen32") u32 buf_len', s_a)
@@ -310,26 +350,42 @@ class BindingGeneratorTests(unittest.TestCase):
         _, s_com = self._classify_emit("windows", rw.unit, ["NonNullCom", "OptCom"], [("win.h", True)])
         self.assertIn("public ID3D12Device NonNullCom()", s_com)
         self.assertIn("public ID3D12Device? OptCom()", s_com)
-        # WebIDL typedefs (`GLenum`), `sequence<GLenum>`, enum non-hijacking, Promise param rejection.
+        # WebIDL typedefs (`GLenum`), `const GLenum`, 2D/nullable/Promise sequences, callbacks, duplicate consts.
         uw_bad = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
             'typedef unsigned long GLenum;\n'
+            'typedef sequence<octet> ByteSeq;\n'
+            'typedef DOMString? OptStr;\n'
+            'typedef Promise<unsigned long> AsyncU32;\n'
+            'callback EventHandler = undefined (long code);\n'
             'enum RequestMode { "same-origin", "no-cors" };\n'
             'interface BadW {\n'
             '  const Element E = 1;\n'
+            '  const GLenum TRIANGLES = 4;\n'
             '  const boolean OK = true;\n'
+            '  const unsigned short MODE = 1;\n'
             '  Promise<undefined?> badRet();\n'
             '  undefined send(sequence<octet> data);\n'
             '  undefined draw(GLenum mode, sequence<GLenum> extras);\n'
+            '  undefined bad2d(sequence<ByteSeq> rows);\n'
+            '  undefined badOptSeq(sequence<OptStr> msgs);\n'
+            '  sequence<AsyncU32> badPromSeq();\n'
+            '  undefined onEvent(EventHandler cb);\n'
             '  undefined badPromiseParam(Promise<unsigned long> p);\n'
             '  undefined badEnumParam(RequestMode m);\n'
-            '};\n',
+            '};\n'
+            'interface OtherW { const unsigned short MODE = 2; };\n',
             "bad.idl",
         )
-        _, s_wgl = self._classify_emit("web", uw_bad, ["BadW.draw", "BadW.OK"], [("bad.idl", False)])
+        _, s_wgl = self._classify_emit("web", uw_bad, ["BadW.draw", "BadW.OK", "BadW.TRIANGLES",
+                                                       "BadW.MODE", "OtherW.MODE"], [("bad.idl", False)])
         self.assertIn("public void BadW_draw(BadW target, u32 mode, MemoryRange<u32> extras)", s_wgl)
+        self.assertIn("public u32 TRIANGLES() {\n\treturn 4;\n}", s_wgl)
         self.assertIn("public bool OK() {\n\treturn true;\n}", s_wgl)
+        self.assertIn("public u16 MODE()", s_wgl)
+        self.assertIn("public u16 MODE_1()", s_wgl)
         self.assertNotIn("class GLenum", s_wgl)
-        for bad_w in ("BadW.badRet", "BadW.E", "BadW.badPromiseParam", "BadW.badEnumParam"):
+        for bad_w in ("BadW.badRet", "BadW.E", "BadW.badPromiseParam", "BadW.badEnumParam",
+                      "BadW.bad2d", "BadW.badOptSeq", "BadW.badPromSeq", "BadW.onEvent"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("web", uw_bad, [bad_w], [("bad.idl", False)])
         with self.assertRaises(bind_classify.BindingError):
@@ -492,21 +548,27 @@ class BindingGeneratorTests(unittest.TestCase):
                 "typedef OwnRes *OwnResPtr;\n"
                 "typedef struct ComObj { int id; } ComObj;\n"
                 "struct WlDisplay { int fd; };\n"
+                "typedef struct { int v; } AnonRec, *AnonRecPtr;\n"
                 "static FakeBox g_box1 = {1};\n"
                 "static UniqueTag g_tag1 = {7}, g_tag2 = {9};\n"
                 "static OwnRes g_res1 = {10}, g_res2 = {20};\n"
                 "static ComObj g_com1 = {42};\n"
                 "static struct WlDisplay g_wl1 = {55};\n"
+                "static AnonRec g_anon1 = {88};\n"
                 "static inline void box_retain(FakeBoxRef b) { (void)b; g_retains += 1; }\n"
                 "static inline void box_release(FakeBoxRef b) { (void)b; g_releases += 1; }\n"
                 "static inline FakeBoxRef box_make(void) { return &g_box1; }\n"
+                "static inline int box_fail_out(FakeBoxRef *out) { *out = &g_box1; return -1; }\n"
+                "static inline int get_releases(void) { return g_releases; }\n"
                 "static inline unsigned long com_addref(ComObj *c) { (void)c; g_retains += 1; return 2UL; }\n"
                 "static inline unsigned long com_release(ComObj *c) { (void)c; g_releases += 1; return 1UL; }\n"
                 "static inline ComObj *com_get(void) { return &g_com1; }\n"
                 "static inline int com_read(ComObj *c) { return c->id; }\n"
                 "static inline struct WlDisplay *wl_connect(void) { return &g_wl1; }\n"
-                "static inline int wl_flush(struct WlDisplay *d) { return d->fd; }\n"
+                "static inline int wl_flush(const struct WlDisplay *d) { return d->fd; }\n"
                 "static inline void wl_disconnect(struct WlDisplay *d) { (void)d; }\n"
+                "static inline AnonRecPtr anon_get(void) { return &g_anon1; }\n"
+                "static inline int anon_read(AnonRecPtr p) { return p->v; }\n"
                 "static inline UniqueTagPtr tag_make(void) { return &g_tag1; }\n"
                 "static inline UniqueTagPtr tag_make2(void) { return &g_tag2; }\n"
                 "static inline void tag_free(UniqueTagPtr t) { (void)t; }\n"
@@ -535,9 +597,12 @@ class BindingGeneratorTests(unittest.TestCase):
                 '@map(pattern = "^ComObj\\\\s*\\\\*$", name = "ComObj", ownership = "rc", retain = "com_addref", '
                 'release = "com_release", closes = "false", rawType = "Address<u8>", cType = "ComObj *")\n'
                 "handle h_com;\n"
-                '@map(pattern = "^WlDisplay\\\\s*\\\\*$", name = "WlDisplay", ownership = "unique", '
+                '@map(pattern = "^(const )?WlDisplay\\\\s*\\\\*$", name = "WlDisplay", ownership = "unique", '
                 'release = "wl_disconnect", closes = "false", rawType = "Address<u8>")\n'
                 "handle h_wl;\n"
+                '@map(pattern = "^AnonRec\\\\s*\\\\*$", name = "AnonRec", ownership = "borrowed", '
+                'rawType = "Address<u8>")\n'
+                "handle h_anon;\n"
             )
             toml = (
                 '[[native.bindings]]\n'
@@ -545,9 +610,11 @@ class BindingGeneratorTests(unittest.TestCase):
                 'conventions = "fake_handles"\n'
                 'conventions-file = "fake.btrd"\n'
                 'header = ["fake.h"]\n'
-                'symbols = ["box_make", "tag_make", "tag_make2", "tag_consume", "tag_swap", "box_tag_combine", '
-                '"get_retains", "res_open", "res_consume_with_name", "res_consume_opt", "get_closes", '
-                '"com_get", "com_read", "wl_connect", "wl_flush"]\n'
+                'symbols = ["box_make", "box_fail_out", "get_releases", "tag_make", "tag_make2", "tag_consume", '
+                '"tag_swap", "box_tag_combine", "get_retains", "res_open", "res_consume_with_name", "res_consume_opt", '
+                '"get_closes", "com_get", "com_read", "wl_connect", "wl_flush", "anon_get", "anon_read"]\n'
+                '[native.bindings.overrides.box_fail_out]\n'
+                'status = "negative"\n'
                 '[native.bindings.overrides.tag_consume]\n'
                 'parameters = { t = "consumed" }\n'
                 '[native.bindings.overrides.tag_swap]\n'
@@ -610,18 +677,23 @@ class BindingGeneratorTests(unittest.TestCase):
                     "\t\t}\n"
                     "\t}\n"
                     "\ti32 r_after = get_retains();\n"
+                    "\ti32 rel_before = get_releases();\n"
+                    "\ttry { box_fail_out(); } catch (PlatformError e) {}\n"
+                    "\ti32 rel_delta = get_releases() - rel_before;\n"
                     "\tComObj? co = com_get();\n"
                     "\ti32 cid = co != null ? com_read(co) : -1;\n"
                     "\tWlDisplay? wd = wl_connect();\n"
                     "\ti32 wfd = wd != null ? wl_flush(wd) : -1;\n"
-                    "\tstring.printLine(f\"g1={got1} g2={got2} atrap={atrap} dtrap={dtrap} mtrap={mtrap} leaked={r_after - r_before} cid={cid} wfd={wfd}\");\n"
+                    "\tAnonRec? ar = anon_get();\n"
+                    "\ti32 av = ar != null ? anon_read(ar) : -1;\n"
+                    "\tstring.printLine(f\"g1={got1} g2={got2} atrap={atrap} dtrap={dtrap} mtrap={mtrap} leaked={r_after - r_before} rel={rel_delta} cid={cid} wfd={wfd} av={av}\");\n"
                     "}\n"
                 ),
             })
             res_ok = build.build(pkg_ok, store, jobs=1)
             self.assertEqual(res_ok.diagnostics, [], res_ok.diagnostics)
             out = subprocess.check_output([res_ok.executable], text=True).strip()
-            self.assertEqual(out, "g1=10 g2=20 atrap=tag_swap dtrap=UniqueTag mtrap=UniqueTag leaked=0 cid=42 wfd=55")
+            self.assertEqual(out, "g1=10 g2=20 atrap=tag_swap dtrap=UniqueTag mtrap=UniqueTag leaked=0 rel=1 cid=42 wfd=55 av=88")
 
     def test_truthful_E0144_rejections_corrupt_inputs_and_E0145_report(self):
         with tempfile.TemporaryDirectory(prefix="btrc-bind-err-") as td:
@@ -694,304 +766,6 @@ class BindingGeneratorTests(unittest.TestCase):
             self.assertTrue(any("E0145" in d and "ErrApp.Bad" in d for d in res4.diagnostics), res4.diagnostics)
             self.assertTrue(rep_path.is_file())
             self.assertEqual(json.loads(rep_path.read_text())["functions"][0]["result"], "i64")
-
-    def test_memory_range_safety_and_vector_pinning(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-memrange-") as td:
-            tmp = Path(td)
-            store = tmp / "store"
-            pkg_bad = make_package(tmp, "BadRange", {
-                "Main.btrc": "void main() {\n\tMemoryRange<string> r = MemoryRange.allocate<string>(2);\n}\n",
-            })
-            self.assertTrue(build.build(pkg_bad, store, jobs=1).diagnostics)
-
-            pkg_ok = make_package(tmp, "PinRange", {
-                "Main.btrc": (
-                    "void main() {\n"
-                    "\tVector<string> v = Vector<string>();\n"
-                    "\tv.push(\"a\");\n"
-                    "\tv.push(\"b\");\n"
-                    "\tstring caught = \"no\";\n"
-                    "\t{\n"
-                    "\t\tMemoryRange<string> r = v.memoryRange();\n"
-                    "\t\ttry {\n"
-                    "\t\t\tv.push(\"c\");\n"
-                    "\t\t} catch (Error e) {\n"
-                    "\t\t\tcaught = \"pinned\";\n"
-                    "\t\t}\n"
-                    "\t}\n"
-                    "\tv.push(\"c\");\n"
-                    "\tMemoryRange<i64> nums = MemoryRange.allocate<i64>(5);\n"
-                    "\tfor (i64 i = 0; i < 5; i += 1) { nums[i] = i + 1; }\n"
-                    "\tnums.slice(1, 3).copyFrom(nums.slice(0, 3));\n"
-                    "\tstring.printLine(f\"{caught} len={v.length} vals={nums[0]},{nums[1]},{nums[2]},{nums[3]},{nums[4]}\");\n"
-                    "}\n"
-                ),
-            })
-            res_ok = build.build(pkg_ok, store, jobs=1)
-            self.assertEqual(res_ok.diagnostics, [], res_ok.diagnostics)
-            self.assertEqual(subprocess.check_output([res_ok.executable], text=True).strip(),
-                             "pinned len=3 vals=1,1,2,3,5")
-
-    def test_incremental_caching_missing_recovery_and_sdk_include_dirs(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-bind-inc-") as td:
-            tmp = Path(td)
-            store = tmp / "store"
-
-            # 1. Missing input cache recovery: build fails E0144 -> no-op stays cached -> creating header recovers!
-            pkg_miss = make_package(tmp, "MissApp", {
-                "btrc.toml": (
-                    '[[native.bindings]]\nmodule = "MissApp.Api"\nconventions = "c"\n'
-                    'header = ["later.h"]\nsymbols = ["inc"]\n'
-                ),
-                "Main.btrc": "import MissApp.Api;\nvoid main() {\n\tstring.printLine(f\"{inc(41)}\");\n}\n",
-            })
-            rm1 = build.build(pkg_miss, store, jobs=1)
-            self.assertTrue(any("E0144" in d for d in rm1.diagnostics), rm1.diagnostics)
-            rm2 = build.build(pkg_miss, store, jobs=1)
-            self.assertEqual(rm2.files_read, 0)
-            (pkg_miss / "later.h").write_text("static inline int inc(int x) { return x + 1; }\n")
-            rm3 = build.build(pkg_miss, store, jobs=1)
-            self.assertEqual(res_msg := rm3.diagnostics, [], res_msg)
-            self.assertEqual(subprocess.check_output([rm3.executable], text=True).strip(), "42")
-
-            # 1a. Missing TRANSITIVE local `#include "helper.h"` recovery without touching parent header or btrc.toml!
-            pkg_tmiss = make_package(tmp, "TransMissApp", {
-                "parent.h": '#include "helper.h"\n',
-                "btrc.toml": (
-                    '[[native.bindings]]\nmodule = "TransMissApp.Api"\nconventions = "c"\n'
-                    'header = ["parent.h"]\nsymbols = ["tinc"]\n'
-                ),
-                "Main.btrc": "import TransMissApp.Api;\nvoid main() {\n\tstring.printLine(f\"{tinc(40)}\");\n}\n",
-            })
-            rt1 = build.build(pkg_tmiss, store, jobs=1)
-            self.assertTrue(any("E0144" in d for d in rt1.diagnostics), rt1.diagnostics)
-            rt2 = build.build(pkg_tmiss, store, jobs=1)
-            self.assertEqual(rt2.files_read, 0)
-            (pkg_tmiss / "helper.h").write_text("static inline int tinc(int x) { return x + 2; }\n")
-            rt3 = build.build(pkg_tmiss, store, jobs=1)
-            self.assertEqual(rt3.diagnostics, [], rt3.diagnostics)
-            self.assertEqual(subprocess.check_output([rt3.executable], text=True).strip(), "42")
-
-            # 1b. Editing ONLY `conventions-file` recovers a previously failing `sdk-header` full build end-to-end!
-            if sys.platform == "darwin" and os.environ.get("SDKROOT"):
-                pkg_cfix = make_package(tmp, "ConvFixApp", {
-                    "my_conv.btrd": "@extends(nonexistent_conv)\nconvention my_alt;\n",
-                    "btrc.toml": (
-                        '[[native.bindings]]\nmodule = "ConvFixApp.Alt"\nconventions = "my_alt"\n'
-                        'conventions-file = "my_conv.btrd"\nsdk-header = ["unistd.h"]\nsymbols = ["getpid"]\n'
-                    ),
-                    "Main.btrc": "import ConvFixApp.Alt;\nvoid main() {\n\tstring.printLine(f\"{getpid() > 0}\");\n}\n",
-                })
-                rcf1 = build.build(pkg_cfix, store, jobs=1)
-                self.assertTrue(any("E0144" in d for d in rcf1.diagnostics), rcf1.diagnostics)
-                # Edit ONLY `my_conv.btrd` (do NOT touch `btrc.toml`!) and run full build (verifies unchanged() + Salsa).
-                (pkg_cfix / "my_conv.btrd").write_text("@extends(posix)\nconvention my_alt;\n")
-                rcf2 = build.build(pkg_cfix, store, jobs=1)
-                self.assertEqual(rcf2.diagnostics, [], rcf2.diagnostics)
-                self.assertEqual(subprocess.check_output([rcf2.executable], text=True).strip(), "true")
-
-            # 2. `sdk-header` resolved via `include-dirs`: passes `-I` and invalidates on header body edit!
-            pkg_inc = make_package(tmp, "SdkIncApp", {
-                "inc/ext_api.h": "static inline int ext_val(void) { return 7; }\n",
-                "btrc.toml": (
-                    '[[native.bindings]]\nmodule = "SdkIncApp.Ext"\nconventions = "c"\n'
-                    'include-dirs = ["inc"]\nsdk-header = ["ext_api.h"]\nsymbols = ["ext_val"]\n'
-                ),
-                "Main.btrc": "import SdkIncApp.Ext;\nvoid main() {\n\tstring.printLine(f\"{ext_val()}\");\n}\n",
-            })
-            rs1 = build.build(pkg_inc, store, jobs=1)
-            self.assertEqual(rs1.diagnostics, [], rs1.diagnostics)
-            self.assertEqual(subprocess.check_output([rs1.executable], text=True).strip(), "7")
-            (pkg_inc / "inc" / "ext_api.h").write_text("static inline int ext_val(void) { return 9; }\n")
-            rs2 = build.build(pkg_inc, store, jobs=1)
-            self.assertEqual(rs2.diagnostics, [], rs2.diagnostics)
-            self.assertEqual(subprocess.check_output([rs2.executable], text=True).strip(), "9")
-
-            # 3. Multi-build extra_inputs persistence + 2-hop transitive header + parallel binding entries.
-            pkg = make_package(tmp, "IncApp", {
-                "custom.btrd": (
-                    "@extends(c) @reader(c)\nconvention custom_math;\n"
-                    '@map(foreign = "my_scalar", to = "i32")\ntypeMap tm_my_scalar;\n'
-                ),
-                "leaf.h": "#define SCALE_FACTOR 3\n",
-                "sub.h": '#include "leaf.h"\ntypedef int my_scalar;\n',
-                "mathlib.h": '#include "sub.h"\nstatic inline my_scalar triple(my_scalar x) { return x * SCALE_FACTOR; }\n',
-                "aux.h": "static inline int bump(int x) { return x + 10; }\n",
-                "btrc.toml": (
-                    '[[native.bindings]]\nmodule = "IncApp.Math"\nconventions = "custom_math"\n'
-                    'conventions-file = "custom.btrd"\nheader = ["mathlib.h"]\nsymbols = ["triple"]\n\n'
-                    '[[native.bindings]]\nmodule = "IncApp.Aux"\nconventions = "c"\n'
-                    'header = ["aux.h"]\nsymbols = ["bump"]\n'
-                ),
-                "Math.btrc": "public i32 compute(i32 v) {\n\treturn triple(v) + 1;\n}\n",
-                "Main.btrc": "import IncApp.Math;\nimport IncApp.Aux;\nvoid main() {\n\tstring.printLine(f\"{compute(7) + bump(0)}\");\n}\n",
-            })
-            r1 = build.build(pkg, store, jobs=2)
-            self.assertEqual(r1.diagnostics, [], r1.diagnostics)
-            self.assertIn("bind IncApp.Math", r1.ran())
-            self.assertIn("bind IncApp.Aux", r1.ran())
-            self.assertEqual(subprocess.check_output([r1.executable], text=True).strip(), "32")
-            r2 = build.build(pkg, store, jobs=2)
-            self.assertEqual(r2.ran(), [])
-            self.assertEqual(r2.files_read, 0)
-            (pkg / "Math.btrc").write_text("public i32 compute(i32 v) {\n\treturn triple(v) + 2;\n}\n")
-            r3 = build.build(pkg, store, jobs=2)
-            self.assertNotIn("bind IncApp.Math", r3.ran())
-            (pkg / "Math.btrc").write_text("public i32 compute(i32 v) {\n\treturn triple(v) + 3;\n}\n")
-            r4 = build.build(pkg, store, jobs=2)
-            self.assertNotIn("bind IncApp.Math", r4.ran())
-            self.assertNotIn("compile IncApp.Math.Bindings", r4.ran())
-            self.assertEqual(subprocess.check_output([r4.executable], text=True).strip(), "34")
-            (pkg / "leaf.h").write_text("#define SCALE_FACTOR 5\n")
-            r5 = build.build(pkg, store, jobs=2)
-            self.assertEqual(r5.diagnostics, [], r5.diagnostics)
-            self.assertIn("bind IncApp.Math", r5.ran())
-            self.assertNotIn("compile IncApp.Aux", r5.ran())
-            self.assertEqual(subprocess.check_output([r5.executable], text=True).strip(), "48")
-
-    @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
-    def test_live_macos_sdk_posix_unistd_and_stdio_restrict_end_to_end(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-posix-") as td:
-            tmp = Path(td)
-            store = tmp / "store"
-            pkg = make_package(tmp, "PosixDemo", {
-                "btrc.toml": (
-                    '[[native.bindings]]\nmodule = "PosixDemo.Unistd"\nconventions = "posix"\n'
-                    'sdk-header = ["unistd.h", "stdio.h"]\nos = ["macos", "linux"]\n'
-                    'symbols = ["getpid", "pipe", "read", "write", "close", "fopen"]\n'
-                ),
-                "Main.btrc": (
-                    "import PosixDemo.Unistd;\n"
-                    "void main() {\n"
-                    "\ti32 pid = getpid();\n"
-                    "\tvar (rfd, wfd) = pipe();\n"
-                    "\tMemoryRange<u8> msg = \"btrc-ok\".toNullTerminatedBytes();\n"
-                    "\ti64 wrote = write(wfd, msg.slice(0, 7));\n"
-                    "\tMemoryRange<u8> buf = MemoryRange.allocate<u8>(16);\n"
-                    "\ti64 got = read(rfd, buf.slice(0, 7));\n"
-                    "\tstring back = string.fromBytes(buf, got);\n"
-                    "\tclose(rfd);\n"
-                    "\tclose(wfd);\n"
-                    "\tstring caught = \"none\";\n"
-                    "\ttry { close(-1); } catch (PlatformError err) { caught = f\"{err.operation}:{err.code > 0}\"; }\n"
-                    "\tCFile? f = fopen(\"/dev/null\", \"r\");\n"
-                    "\tbool opened = false;\n"
-                    "\tif (f != null) { opened = true; f.close(); }\n"
-                    "\tstring.printLine(f\"pid={pid > 0} wrote={wrote} got={got} back={back} err={caught} devnull={opened}\");\n"
-                    "}\n"
-                ),
-            })
-            res = build.build(pkg, store, jobs=2)
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            out = subprocess.check_output([res.executable], text=True).strip()
-            self.assertEqual(out, "pid=true wrote=7 got=7 back=btrc-ok err=close:true devnull=true")
-
-    @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
-    def test_live_macos_sdk_cfstring_alone_iokit_and_real_foundation_nsstring_end_to_end(self):
-        with tempfile.TemporaryDirectory(prefix="btrc-apple-") as td:
-            tmp = Path(td)
-            store = tmp / "store"
-            pkg = make_package(tmp, "ApplePower", {
-                "btrc.toml": (
-                    '[[native.bindings]]\n'
-                    'module = "MacOS.CFOnly"\n'
-                    'conventions = "apple"\n'
-                    # CFString.h ALONE (without CFBase.h listed first) proves `#ifdef __OBJC__` does not poison it!
-                    'sdk-header = ["CoreFoundation/CFString.h"]\n'
-                    'os = ["macos"]\n'
-                    'symbols = ["CFStringCreateWithCString", "CFStringGetLength", "kCFStringEncodingUTF8"]\n'
-                    '\n'
-                    '[[native.bindings]]\n'
-                    'module = "MacOS.PowerProvider"\n'
-                    'conventions = "apple"\n'
-                    'sdk-header = ["IOKit/pwr_mgt/IOPMLib.h", "IOKit/ps/IOPowerSources.h", "IOKit/IOKitLib.h"]\n'
-                    'os = ["macos"]\n'
-                    'symbols = ["IOPMAssertionCreateWithName", "IOPSCopyPowerSourcesInfo", '
-                    '"IOServiceGetMatchingService", "kIOPMAssertPreventUserIdleDisplaySleep", "kIOPMAssertionLevelOn"]\n'
-                    '[native.bindings.overrides.IOServiceGetMatchingService]\n'
-                    'parameters = { matching = "consumed" }\n'
-                    '\n'
-                    '[[native.bindings]]\n'
-                    'module = "MacOS.ObjCBridge"\n'
-                    'conventions = "apple"\n'
-                    # REAL macOS SDK `Foundation/NSString.h`, `NSFileManager.h` (forward @protocol!), `dispatch/dispatch.h`!
-                    'sdk-header = ["Foundation/NSString.h", "Foundation/NSFileManager.h"]\n'
-                    'os = ["macos"]\n'
-                    'symbols = ["NSString.stringWithUTF8String:", "NSString.stringWithCharacters:length:", '
-                    '"NSString.length", "NSString.isEqualToString:", "NSString.stringByAppendingString:", '
-                    '"NSString.characterAtIndex:", "NSString.UTF8String", "NSString.defaultCStringEncoding", '
-                    '"NSFileManager.defaultManager", "NSFileManager.currentDirectoryPath"]\n'
-                    '\n'
-                    '[[native.bindings]]\n'
-                    'module = "MacOS.DispatchAndSec"\n'
-                    'conventions = "apple"\n'
-                    'sdk-header = ["dispatch/dispatch.h", "Security/SecCertificate.h"]\n'
-                    'os = ["macos"]\n'
-                    'symbols = ["dispatch_queue_create", "SecCertificateCopySerialNumberData"]\n'
-                ),
-                "Main.btrc": (
-                    "import MacOS.CFOnly;\n"
-                    "import MacOS.PowerProvider;\n"
-                    "import MacOS.ObjCBridge;\n"
-                    "import MacOS.DispatchAndSec;\n"
-                    "void main() {\n"
-                    "\tvar s = CFStringCreateWithCString(null, \"antigravity\", kCFStringEncodingUTF8());\n"
-                    "\ti64 len = 0;\n"
-                    "\tif (s != null) { len = CFStringGetLength(s); }\n"
-                    "\tCFType? info = IOPSCopyPowerSourcesInfo();\n"
-                    "\tbool hasInfo = info != null;\n"
-                    "\tNSString? a = NSString_stringWithUTF8String(\"hello\");\n"
-                    "\tNSString? b = NSString_stringWithUTF8String(\"-objc\");\n"
-                    "\tMemoryRange<u16> u16buf = MemoryRange.allocate<u16>(2);\n"
-                    "\tu16buf[0] = 65;\n"
-                    "\tu16buf[1] = 66;\n"
-                    "\tNSString? ab = NSString_stringWithCharacters_length(u16buf);\n"
-                    "\tstring ab_str = \"\";\n"
-                    "\tif (ab != null) {\n"
-                    "\t\tstring? s_ab = NSString_UTF8String(ab);\n"
-                    "\t\tif (s_ab != null) { ab_str = s_ab; }\n"
-                    "\t}\n"
-                    "\tNSFileManager? fm = NSFileManager_defaultManager();\n"
-                    "\tbool hasCwd = false;\n"
-                    "\tif (fm != null) {\n"
-                    "\t\tNSString? cwd = NSFileManager_currentDirectoryPath(fm);\n"
-                    "\t\tif (cwd != null) { hasCwd = NSString_length(cwd) > 0; }\n"
-                    "\t}\n"
-                    "\tDispatchQueue? dq = dispatch_queue_create(\"btrc.test\", null);\n"
-                    "\tbool hasDq = dq != null;\n"
-                    "\tu64 defEnc = NSString_defaultCStringEncoding();\n"
-                    "\tu64 nlen = 0;\n"
-                    "\tbool eq = true;\n"
-                    "\tu16 ch0 = 0;\n"
-                    "\tstring utf8 = \"\";\n"
-                    "\tif (a != null && b != null) {\n"
-                    "\t\teq = NSString_isEqualToString(a, b);\n"
-                    "\t\tNSString? joined = NSString_stringByAppendingString(a, b);\n"
-                    "\t\tif (joined != null) {\n"
-                    "\t\t\tnlen = NSString_length(joined);\n"
-                    "\t\t\tch0 = NSString_characterAtIndex(joined, 0);\n"
-                    "\t\t\tstring? raw = NSString_UTF8String(joined);\n"
-                    "\t\t\tif (raw != null) { utf8 = raw; }\n"
-                    "\t\t}\n"
-                    "\t}\n"
-                    "\tstring.printLine(f\"len={len} nlen={nlen} eq={eq} ch0={ch0} utf8={utf8} ab={ab_str} enc={defEnc > 0} cwd={hasCwd} dq={hasDq} info={hasInfo}\");\n"
-                    "}\n"
-                ),
-            })
-            res = build.build(pkg, store, jobs=2)
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertIsNotNone(res.executable)
-            cf_btrc = (pkg / "build" / "bindings" / "MacOS.CFOnly.btrc").read_text()
-            self.assertIn('@externHeader("CoreFoundation/CFString.h");', cf_btrc)
-            ds_btrc = (pkg / "build" / "bindings" / "MacOS.DispatchAndSec.btrc").read_text()
-            self.assertIn("public (CFData?, CFError?) SecCertificateCopySerialNumberData(", ds_btrc)
-            self.assertIn('@abi("void *") Address<u8> h_raw', ds_btrc)
-            rep = json.loads((pkg / "build" / "bindings" / "MacOS.PowerProvider.report.json").read_text())
-            self.assertIn("IOKit", rep["link_flags"])
-            out = subprocess.check_output([res.executable], text=True).strip()
-            self.assertTrue(out.startswith(
-                "len=11 nlen=10 eq=false ch0=104 utf8=hello-objc ab=AB enc=true cwd=true dq=true info="
-            ), out)
 
 
 if __name__ == "__main__":

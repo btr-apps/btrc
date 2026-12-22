@@ -31,22 +31,22 @@ def _btrc_str_lit(sv: str, origin: str) -> str:
     return '"' + "".join(out) + '"'
 
 
-def _u1(b: bytes, off: int) -> tuple[int, int]:
-    if off + 1 > len(b):
+def _u(b: bytes, off: int, n: int) -> tuple[int, int]:
+    if off + n > len(b):
         raise ValueError("truncated JVM binary")
-    return b[off], off + 1
+    return int.from_bytes(b[off:off + n], "big"), off + n
 
 
-def _u2(b: bytes, off: int) -> tuple[int, int]:
-    if off + 2 > len(b):
+def _skip(b: bytes, off: int, n: int) -> int:
+    if off + n > len(b):
         raise ValueError("truncated JVM binary")
-    return int.from_bytes(b[off:off + 2], "big"), off + 2
+    return off + n
 
 
-def _u4(b: bytes, off: int) -> tuple[int, int]:
-    if off + 4 > len(b):
-        raise ValueError("truncated JVM binary")
-    return int.from_bytes(b[off:off + 4], "big"), off + 4
+def _cp(pool: list, idx: int, origin: str):
+    if not (0 < idx < len(pool)):
+        raise ValueError(f"{origin}: JVM constant pool index out of range")
+    return pool[idx]
 
 
 def _parse_jvm_type(desc: str, pos: int) -> tuple[str, int]:
@@ -73,35 +73,36 @@ def parse_jvm_descriptor(desc: str) -> tuple[list[str], str]:
 
 
 def _skip_elem_value(data: bytes, off: int) -> int:
-    tag, off = _u1(data, off)
+    tag, off = _u(data, off, 1)
     ch = chr(tag)
     if ch in "BCDFIJSZs" or ch == "c":
-        return off + 2
+        return _skip(data, off, 2)
     if ch == "e":
-        return off + 4
+        return _skip(data, off, 4)
     if ch == "@":
         _, off = _read_annotation(data, off, [])
         return off
     if ch == "[":
-        count, off = _u2(data, off)
+        count, off = _u(data, off, 2)
         for _ in range(count):
             off = _skip_elem_value(data, off)
         return off
-    return off
+    raise ValueError(f"unknown JVM annotation tag '{ch}'")
 
 
 def _read_annotation(data: bytes, off: int, pool: list) -> tuple[tuple[str, dict[str, int]], int]:
-    type_idx, off = _u2(data, off)
-    num_pairs, off = _u2(data, off)
-    tname = pool[type_idx] if type_idx < len(pool) and isinstance(pool[type_idx], str) else ""
+    type_idx, off = _u(data, off, 2)
+    num_pairs, off = _u(data, off, 2)
+    tname = pool[type_idx] if 0 < type_idx < len(pool) and isinstance(pool[type_idx], str) else ""
     simple = tname.strip("L;").rsplit("/", 1)[-1].rsplit("$", 1)[-1]
     vals: dict[str, int] = {}
     for _ in range(num_pairs):
-        name_idx, off = _u2(data, off)
-        aname = pool[name_idx] if name_idx < len(pool) and isinstance(pool[name_idx], str) else ""
-        if chr(data[off]) == "I":
-            ci, off = _u2(data, off + 1)
-            if ci < len(pool) and isinstance(pool[ci], tuple) and pool[ci][0] == "int":
+        name_idx, off = _u(data, off, 2)
+        aname = pool[name_idx] if 0 < name_idx < len(pool) and isinstance(pool[name_idx], str) else ""
+        tag, next_off = _u(data, off, 1)
+        if chr(tag) == "I":
+            ci, off = _u(data, next_off, 2)
+            if 0 < ci < len(pool) and isinstance(pool[ci], tuple) and pool[ci][0] == "int":
                 vals[aname] = pool[ci][1]
         else:
             off = _skip_elem_value(data, off)
@@ -109,7 +110,7 @@ def _read_annotation(data: bytes, off: int, pool: list) -> tuple[tuple[str, dict
 
 
 def _read_annotations_attr(data: bytes, pool: list) -> list[tuple[str, dict[str, int]]]:
-    count, off = _u2(data, 0)
+    count, off = _u(data, 0, 2)
     out = []
     for _ in range(count):
         ann, off = _read_annotation(data, off, pool)
@@ -118,10 +119,10 @@ def _read_annotations_attr(data: bytes, pool: list) -> list[tuple[str, dict[str,
 
 
 def _read_param_annotations_attr(data: bytes, pool: list) -> list[list[tuple[str, dict[str, int]]]]:
-    num_p, off = _u1(data, 0)
+    num_p, off = _u(data, 0, 1)
     res = []
     for _ in range(num_p):
-        count, off = _u2(data, off)
+        count, off = _u(data, off, 2)
         anns = []
         for _ in range(count):
             ann, off = _read_annotation(data, off, pool)
@@ -132,47 +133,41 @@ def _read_param_annotations_attr(data: bytes, pool: list) -> list[list[tuple[str
 
 def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str = "<jvm>") -> None:
     """Parses one JVM `.class` binary blob into `unit` using `conv.syntax` annotation roles."""
-    magic, off = _u4(data, 0)
+    magic, off = _u(data, 0, 4)
     if magic != 0xCAFEBABE:
         raise ValueError(f"{origin}: invalid JVM binary magic 0x{magic:08x}")
-    if off + 4 > len(data):
-        raise ValueError(f"{origin}: truncated JVM binary")
-    off += 4
-    cp_count, off = _u2(data, off)
+    off = _skip(data, off, 4)
+    cp_count, off = _u(data, off, 2)
     pool: list = [None] * cp_count
     i = 1
     while i < cp_count:
-        tag, off = _u1(data, off)
+        tag, off = _u(data, off, 1)
         if tag == 1:  # Utf8
-            ln, off = _u2(data, off)
-            if off + ln > len(data):
-                raise ValueError(f"{origin}: truncated JVM binary")
-            pool[i] = data[off:off + ln].decode("utf-8", errors="replace")
-            off += ln
+            ln, off = _u(data, off, 2)
+            end = _skip(data, off, ln)
+            pool[i] = data[off:end].decode("utf-8", errors="replace")
+            off = end
         elif tag == 3:  # Integer
-            v, off = _u4(data, off)
+            v, off = _u(data, off, 4)
             pool[i] = ("int", v - 0x100000000 if v >= 0x80000000 else v)
         elif tag == 4:  # Float (unsupported ConstantValue)
-            off += 4
+            off = _skip(data, off, 4)
         elif tag == 5:  # Long (2 slots)
-            if off + 8 > len(data):
-                raise ValueError(f"{origin}: truncated JVM binary")
-            pool[i] = ("long", int.from_bytes(data[off:off + 8], "big", signed=True))
-            off += 8
-            i += 1
+            end = _skip(data, off, 8)
+            pool[i] = ("long", int.from_bytes(data[off:end], "big", signed=True))
+            off, i = end, i + 1
         elif tag == 6:  # Double (2 slots, unsupported ConstantValue)
-            off += 8
-            i += 1
+            off, i = _skip(data, off, 8), i + 1
         elif tag == 8:  # String -> tagged tuple pointing to Utf8 slot
-            si, off = _u2(data, off)
+            si, off = _u(data, off, 2)
             pool[i] = ("str_ref", si)
         elif tag in (7, 16, 19, 20):  # Class, MethodType, Module, Package
-            ri, off = _u2(data, off)
+            ri, off = _u(data, off, 2)
             pool[i] = ("ref", ri)
         elif tag in (9, 10, 11, 12, 17, 18):
-            off += 4
+            off = _skip(data, off, 4)
         elif tag == 15:
-            off += 3
+            off = _skip(data, off, 3)
         else:
             raise ValueError(f"{origin}: unknown JVM constant pool tag {tag}")
         i += 1
@@ -183,45 +178,45 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
             return pool[ni] if 0 < ni < len(pool) and isinstance(pool[ni], str) else ""
         return ""
 
-    _, off = _u2(data, off)
-    this_idx, off = _u2(data, off)
-    _, off = _u2(data, off)
+    _, off = _u(data, off, 2)
+    this_idx, off = _u(data, off, 2)
+    _, off = _u(data, off, 2)
     this_cls = cp_class(this_idx)
     simple_cls = this_cls.rsplit("/", 1)[-1].replace("$", "_")
-    iface_count, off = _u2(data, off)
+    iface_count, off = _u(data, off, 2)
     ifaces = []
     for _ in range(iface_count):
-        ii, off = _u2(data, off)
+        ii, off = _u(data, off, 2)
         ifaces.append(cp_class(ii))
     closeable = bool(set(ifaces) & conv.syntax_set("java_closeable"))
     unit.types[simple_cls] = RawType(simple_cls, "contract", closeable=closeable, header=origin)
     unit.types[f"L{this_cls};"] = unit.types[simple_cls]
 
     s_jstr = conv.syntax_set("java_string_desc")
-    f_count, off = _u2(data, off)
+    f_count, off = _u(data, off, 2)
     for _ in range(f_count):
-        f_acc, off = _u2(data, off)
-        f_name_i, off = _u2(data, off)
-        f_desc_i, off = _u2(data, off)
-        a_count, off = _u2(data, off)
+        f_acc, off = _u(data, off, 2)
+        f_name_i, off = _u(data, off, 2)
+        f_desc_i, off = _u(data, off, 2)
+        a_count, off = _u(data, off, 2)
         cval = None
         for _ in range(a_count):
-            an_i, off = _u2(data, off)
-            a_len, off = _u4(data, off)
-            if off + a_len > len(data):
-                raise ValueError(f"{origin}: truncated JVM attribute")
-            if pool[an_i] == "ConstantValue" and a_len == 2:
-                cval = pool[int.from_bytes(data[off:off + 2], "big")]
-            off += a_len
+            an_i, off = _u(data, off, 2)
+            a_len, off = _u(data, off, 4)
+            end = _skip(data, off, a_len)
+            if _cp(pool, an_i, origin) == "ConstantValue" and a_len == 2:
+                cval = _cp(pool, int.from_bytes(data[off:end], "big"), origin)
+            off = end
         if (f_acc & 0x0019) == 0x0019 and cval is not None:
-            fname, fdesc = pool[f_name_i], pool[f_desc_i]
+            fname, fdesc = _cp(pool, f_name_i, origin), _cp(pool, f_desc_i, origin)
             if not isinstance(fname, str) or not isinstance(fdesc, str):
                 raise ValueError(f"{origin}: invalid JVM constant pool reference")
             if isinstance(cval, tuple) and cval[0] == "str_ref":
-                if fdesc not in s_jstr or not (0 < cval[1] < len(pool) and isinstance(pool[cval[1]], str)):
+                sv = _cp(pool, cval[1], origin)
+                if fdesc not in s_jstr or not isinstance(sv, str):
                     raise ValueError(f"{origin}: invalid JVM text ConstantValue")
-                lit = _btrc_str_lit(pool[cval[1]], origin)
-                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, lit, "cstr", origin, False, True)
+                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, _btrc_str_lit(sv, origin), "cstr",
+                                                                origin, False, True)
             elif isinstance(cval, tuple) and cval[0] in ("int", "long"):
                 if fdesc in s_jstr or fdesc not in conv.type_maps:
                     raise ValueError(f"{origin}: mismatched JVM numeric ConstantValue")
@@ -233,21 +228,18 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
     s_nl, s_nn = conv.syntax_set("java_nullable"), conv.syntax_set("java_nonnull")
     s_ui, s_wk = conv.syntax_set("java_ui_thread"), conv.syntax_set("java_worker_thread")
     s_av = conv.syntax_set("java_availability")
-    m_count, off = _u2(data, off)
+    m_count, off = _u(data, off, 2)
     for _ in range(m_count):
-        m_acc, off = _u2(data, off)
-        m_name_i, off = _u2(data, off)
-        m_desc_i, off = _u2(data, off)
-        a_count, off = _u2(data, off)
-        m_anns: list[tuple[str, dict[str, int]]] = []
-        p_anns: list[list[tuple[str, dict[str, int]]]] = []
-        p_names: list[str] = []
+        m_acc, off = _u(data, off, 2)
+        m_name_i, off = _u(data, off, 2)
+        m_desc_i, off = _u(data, off, 2)
+        a_count, off = _u(data, off, 2)
+        m_anns, p_anns, p_names = [], [], []
         for _ in range(a_count):
-            an_i, off = _u2(data, off)
-            a_len, off = _u4(data, off)
-            if off + a_len > len(data):
-                raise ValueError(f"{origin}: truncated JVM attribute")
-            a_name, blob = pool[an_i], data[off:off + a_len]
+            an_i, off = _u(data, off, 2)
+            a_len, off = _u(data, off, 4)
+            end = _skip(data, off, a_len)
+            a_name, blob = _cp(pool, an_i, origin), data[off:end]
             if a_name in ("RuntimeVisibleAnnotations", "RuntimeInvisibleAnnotations"):
                 m_anns.extend(_read_annotations_attr(blob, pool))
             elif a_name in ("RuntimeVisibleParameterAnnotations", "RuntimeInvisibleParameterAnnotations"):
@@ -257,20 +249,21 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
                 for idx, extra in enumerate(got):
                     p_anns[idx].extend(extra)
             elif a_name == "MethodParameters":
-                pc, poff = _u1(blob, 0)
+                pc, poff = _u(blob, 0, 1)
                 for _ in range(pc):
-                    pni, poff = _u2(blob, poff)
-                    poff += 2
+                    pni, poff = _u(blob, poff, 2)
+                    poff = _skip(blob, poff, 2)
                     if pni:
-                        if pni >= len(pool) or not isinstance(pool[pni], str):
+                        pn = _cp(pool, pni, origin)
+                        if not isinstance(pn, str):
                             raise ValueError(f"{origin}: invalid JVM parameter name reference")
-                        p_names.append(pool[pni])
+                        p_names.append(pn)
                     else:
                         p_names.append("")
-            off += a_len
+            off = end
         if not (m_acc & 0x0001):
             continue
-        mname, mdesc = pool[m_name_i], pool[m_desc_i]
+        mname, mdesc = _cp(pool, m_name_i, origin), _cp(pool, m_desc_i, origin)
         if not isinstance(mname, str) or not isinstance(mdesc, str):
             raise ValueError(f"{origin}: invalid JVM member constant pool reference")
         if mname in ("<clinit>", "<init>"):
@@ -367,6 +360,9 @@ class WebIdlReader:
                 self.unit.types[toks[end - 1]] = RawType(toks[end - 1], "type_alias", target=tref, header=origin)
             return end + 1
         name, pos = toks[pos], pos + 1
+        if kw in self.conv.syntax_set("idl_callback") and (pos >= len(toks) or toks[pos] != "{"):
+            self.unit.types[name] = RawType(name, "callable_sig", header=origin)
+            return (toks.index(";", pos) if ";" in toks[pos:] else len(toks)) + 1
         if pos < len(toks) and toks[pos] == ":":
             pos += 2
         if pos >= len(toks) or toks[pos] != "{":
@@ -438,7 +434,7 @@ class WebIdlReader:
             return inner, end
         if seg and seg[0] in self.conv.syntax_set("idl_sequence") and "<" in seg and seg[-1] == ">":
             inner_s = " ".join(seg[2:-1])
-            return RawTypeRef(f"{seg[0]}<{inner_s}>", inner_s, nullable=nullable or None, seq_elem=inner_s), end
+            return RawTypeRef(f"{seg[0]}<{inner_s}>", "", nullable=True if nullable else None, seq_elem=inner_s), end
         raw = " ".join(seg)
         return RawTypeRef(raw, raw, nullable=True if nullable else None), end
 

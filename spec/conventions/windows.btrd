@@ -95,7 +95,7 @@ rule win_lpcstr_in;
 handle win_handle;
 @map(pattern = "^HKEY$", name = "RegistryKey", ownership = "unique", release = "RegCloseKey", closes = "true", rawType = "Address<u8>", cType = "HKEY")
 handle win_hkey;
-@map(pattern = "^BCRYPT_ALG_HANDLE$", name = "BCryptAlgHandle", ownership = "unique", release = "BCryptCloseAlgorithmProvider", nullable = "true", rawType = "Address<u8>", cType = "BCRYPT_ALG_HANDLE")
+@map(pattern = "^BCRYPT_ALG_HANDLE$", name = "BCryptAlgHandle", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "BCRYPT_ALG_HANDLE")
 handle win_bcrypt_alg;
 @map(pattern = "^(HWND|HMODULE|HINSTANCE|HDC)$", ownership = "borrowed", rawType = "Address<u8>")
 handle win_borrowed_handle;

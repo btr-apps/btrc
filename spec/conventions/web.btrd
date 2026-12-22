@@ -11,6 +11,8 @@ syntax idl_decl;
 syntax idl_typedef;
 @syntax("enum")
 syntax idl_enum;
+@syntax("callback")
+syntax idl_callback;
 @syntax("partial", "mixin", "includes")
 syntax idl_mod;
 @syntax("static")

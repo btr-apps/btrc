@@ -114,18 +114,29 @@ def _parse_char_lit(tok: str) -> int | None:
     return out
 
 
-def _parse_int_lit(tok: str) -> int | None:
+def _parse_int_lit(tok: str) -> tuple[int, int] | None:
     if tok.startswith("'"):
-        return _parse_char_lit(tok)
+        return None if (cv := _parse_char_lit(tok)) is None else (cv, 0)
     if not INT_LIT.match(tok):
         return None
+    suf = tok[len(tok.rstrip("uUlL")):].lower()
     digits = tok.rstrip("uUlL")
+    uw = 0 if "u" not in suf else (64 if "ll" in suf else (-1 if "l" in suf else 32))
     try:
-        if len(digits) > 1 and digits[0] == "0" and digits[1].isdigit():
-            return int(digits, 8)
-        return int(digits, 0)
+        v = int(digits, 8) if (len(digits) > 1 and digits[0] == "0" and digits[1].isdigit()) else int(digits, 0)
+        return v, uw
     except ValueError:
         return None
+
+
+def _wrap_u(val: int, uw: int) -> tuple[int, int] | None:
+    if uw < 0:
+        return None
+    if uw == 32:
+        return val & 0xFFFFFFFF, 32
+    if uw == 64:
+        return val & 0xFFFFFFFFFFFFFFFF, 64
+    return val, 0
 
 
 def eval_int(expr: str, known: dict[str, int], cast_types: frozenset[str] = frozenset(),
@@ -135,81 +146,67 @@ def eval_int(expr: str, known: dict[str, int], cast_types: frozenset[str] = froz
     toks = C_TOKEN.findall(expr.strip())
     if not toks or len(toks) > 48:
         return None
-    pos = 0
+    pos, prec = 0, (("|",), ("^",), ("&",), ("<<", ">>"), ("+", "-"), ("*",))
 
-    def parse_bin(ops: tuple[str, ...], sub):
+    def parse_level(lvl: int) -> tuple[int, int] | None:
         nonlocal pos
-        lv = sub()
-        while lv is not None and pos < len(toks) and toks[pos] in ops:
-            op = toks[pos]
-            pos += 1
-            rv = sub()
-            if rv is None or (op in ("<<", ">>") and (rv < 0 or rv > 128)):
+        if lvl == len(prec):
+            return atom()
+        lv = parse_level(lvl + 1)
+        while lv is not None and pos < len(toks) and toks[pos] in prec[lvl]:
+            op, pos = toks[pos], pos + 1
+            rv = parse_level(lvl + 1)
+            if rv is None or (op in ("<<", ">>") and (rv[0] < 0 or rv[0] > 128)):
                 return None
-            lv = {"|": lv | rv, "^": lv ^ rv, "&": lv & rv, "<<": lv << rv if op == "<<" else 0,
-                  ">>": lv >> rv if op == ">>" else 0, "+": lv + rv, "-": lv - rv, "*": lv * rv}[op]
+            uw = -1 if (lv[1] < 0 or rv[1] < 0) else max(lv[1], rv[1])
+            l, r = lv[0], rv[0]
+            raw = {"|": l | r, "^": l ^ r, "&": l & r, "<<": l << r if op == "<<" else 0,
+                   ">>": l >> r if op == ">>" else 0, "+": l + r, "-": l - r, "*": l * r}[op]
+            lv = _wrap_u(raw, uw) if uw else (raw, 0)
         return lv
 
-    def atom() -> int | None:
+    def atom() -> tuple[int, int] | None:
         nonlocal pos
         if pos >= len(toks):
             return None
         t = toks[pos]
         if t in ("-", "+", "~"):
             pos += 1
-            nxt_tok = toks[pos] if pos < len(toks) else ""
-            v = atom()
-            if v is None:
+            if (v := atom()) is None:
                 return None
-            if t == "~" and INT_LIT.match(nxt_tok) and ("u" in nxt_tok or "U" in nxt_tok):
-                low = nxt_tok.lower()
-                if "ll" in low:
-                    return (~v) & 0xFFFFFFFFFFFFFFFF
-                return None if "l" in low else ((~v) & 0xFFFFFFFF)
-            return -v if t == "-" else (~v if t == "~" else v)
+            if t == "+":
+                return v
+            raw = -v[0] if t == "-" else ~v[0]
+            return _wrap_u(raw, v[1]) if v[1] else (raw, 0)
         if t == "(":
             end = skip_balanced(toks, pos, "(", ")")
             inner = toks[pos + 1:end - 1]
             if (inner and end < len(toks) and cast_types and all(w in cast_types for w in inner)
                     and not any(w in known for w in inner)):
                 pos = end
-                v = atom()
-                if v is None:
+                if (v := atom()) is None:
                     return None
                 core = " ".join(w for w in inner if w not in drop_quals)
                 if not cast_ranges or (rng := cast_ranges.get(core)) is None:
                     return None
                 lo, hi = rng
-                return (v & hi) if (lo == 0 and hi > 0) else (v if lo <= v <= hi else None)
+                if lo == 0 and hi > 0:
+                    uw = 32 if hi == 0xFFFFFFFF else (64 if hi == 0xFFFFFFFFFFFFFFFF else 0)
+                    return v[0] & hi, uw
+                return (v[0], 0) if lo <= v[0] <= hi else None
             pos += 1
-            v = expr_or()
+            v = parse_level(0)
             if v is None or pos >= len(toks) or toks[pos] != ")":
                 return None
             pos += 1
             return v
         pos += 1
-        return lit if (lit := _parse_int_lit(t)) is not None else known.get(t)
+        if (lit := _parse_int_lit(t)) is not None:
+            return lit
+        return (known[t], 0) if t in known else None
 
-    def expr_mul():
-        return parse_bin(("*",), atom)
-
-    def expr_add():
-        return parse_bin(("+", "-"), expr_mul)
-
-    def expr_shift():
-        return parse_bin(("<<", ">>"), expr_add)
-
-    def expr_and():
-        return parse_bin(("&",), expr_shift)
-
-    def expr_xor():
-        return parse_bin(("^",), expr_and)
-
-    def expr_or():
-        return parse_bin(("|",), expr_xor)
-
-    val = expr_or()
-    return val if val is not None and pos == len(toks) else None
+    res = parse_level(0)
+    return res[0] if res is not None and pos == len(toks) else None
 
 
 def skip_balanced(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int:
@@ -244,11 +241,13 @@ def split_delim(toks: list[str], delim: str, opens: str = "([", closes: str = ")
 
 
 def _objc_cond(rtoks: list[str], s_objc: frozenset[str]) -> int:
-    if not s_objc or not any(t in s_objc for t in rtoks):
+    if not s_objc or "||" in rtoks or not any(t in s_objc for t in rtoks):
         return 0
-    if "!" in rtoks and "&&" not in rtoks and "||" not in rtoks:
-        return -1
-    return 1 if ("!" not in rtoks and "||" not in rtoks) else 0
+    parts = split_delim(rtoks, "&&")
+    for part in parts:
+        if any(t in s_objc for t in part) and "!" not in part:
+            return 1
+    return -1 if len(parts) == 1 else 0
 
 
 def _iter_c11_lines(text: str, conv: Convention):
@@ -260,7 +259,7 @@ def _iter_c11_lines(text: str, conv: Convention):
     for line in strip_comments(text).splitlines():
         m = PP_LINE.match(line)
         if not m:
-            if 1 not in stack:
+            if not any(s in (1, 2) for s in stack):
                 yield "", line
             continue
         kw, rest = m.group(1), m.group(2).strip()
@@ -271,15 +270,14 @@ def _iter_c11_lines(text: str, conv: Convention):
             stack.append(_objc_cond(C_TOKEN.findall(rest), s_objc))
         elif kw in s_else:
             if stack:
-                stack[-1] = -stack[-1]
+                stack[-1] = 2 if stack[-1] in (-1, 2) else (0 if stack[-1] == 1 else 0)
         elif kw in s_elif:
             if stack:
-                c = _objc_cond(C_TOKEN.findall(rest), s_objc)
-                stack[-1] = c if c else (0 if stack[-1] == 1 else stack[-1])
+                stack[-1] = 2 if stack[-1] in (-1, 2) else _objc_cond(C_TOKEN.findall(rest), s_objc)
         elif kw in s_endif:
             if stack:
                 stack.pop()
-        elif 1 not in stack:
+        elif not any(s in (1, 2) for s in stack):
             yield kw, rest
 
 
@@ -332,11 +330,17 @@ def collect_includes(roots: list[tuple[bool, Path]], conv: Convention, search_di
     return extras, missing
 
 
-def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str]) -> int:
+def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str],
+                  attr_paren: frozenset[str] = frozenset(), stop_kws: frozenset[str] = frozenset()) -> int:
     """Finds the end index of a C/ObjC declaration statement starting at `pos`."""
-    is_tag, saw_brace, dp, db = toks[pos] in tag_kws, False, 0, 0
+    start, is_tag, saw_brace, dp, db = pos, toks[pos] in tag_kws, False, 0, 0
     while pos < len(toks):
         t = toks[pos]
+        if pos > start and dp == 0 and db == 0 and t in stop_kws:
+            return pos
+        if dp == 0 and db == 0 and t in attr_paren and pos + 1 < len(toks) and toks[pos + 1] == "(":
+            pos = skip_balanced(toks, pos + 1, "(", ")")
+            continue
         if t == "(":
             if not saw_brace and db == 0:
                 is_tag = False
@@ -404,7 +408,7 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str]) -> tup
             nv = t in s_nl
             if t in s_out:
                 meta["inner_null"], meta["sal_dir"] = nv, "out"
-            elif last_star >= 0 and i < last_star:
+            elif last_star >= 0 and i < last_star and out:
                 meta["inner_null"] = nv
             else:
                 meta["nullable"] = nv
