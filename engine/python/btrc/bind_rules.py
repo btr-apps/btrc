@@ -195,36 +195,38 @@ def norm_handle_key(raw: str, const_tok: str) -> str:
 
 
 def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: bool = False,
-                       c_tag: str = "", is_ptr_handle: bool = False) -> bool:
+                       c_tag: str = "", is_ptr_handle: bool = False, raw_void: str = "") -> bool:
     """True when `raw` names (directly or via aliases) an enum, callback, array, scalar, or C aggregate."""
-    if no_aggregate and c_tag:
-        return True
     s = raw.strip()
+    ptrs = s.count("*")
     has_ptr = s.endswith("*")
-    base = norm_handle_key(s.rstrip("*").strip(), conv.first_token("const_tok"))
-    if (has_ptr or is_ptr_handle) and base in conv.type_maps:
+    if (no_aggregate or (is_ptr_handle and ptrs == 0)) and c_tag:
         return True
-    seen: set[str] = set()
-    for start in ((s, base) if has_ptr and base != s else (s,)):
-        cur, ptr_mode, saw_ptr = start, has_ptr and start == base, has_ptr
-        while cur and cur not in seen:
-            if (ptr_mode or (is_ptr_handle and not saw_ptr)) and cur in conv.type_maps:
+    base = norm_handle_key(s.rstrip("*").strip(), conv.first_token("const_tok"))
+    enum_kw = conv.first_token("enum_kw")
+    cur, seen = base, set()
+    while cur and cur not in seen:
+        if cur in conv.type_maps:
+            mapped = conv.type_maps[cur].get("to", "")
+            if has_ptr or (is_ptr_handle and (ptrs == 0 or (raw_void and mapped != raw_void))):
                 return True
-            if cur not in unit.types:
-                break
-            seen.add(cur)
-            td = unit.types[cur]
-            if td.kind in ("choice_set", "callable_sig"):
-                return True
-            if (no_aggregate or (is_ptr_handle and not saw_ptr)) and td.kind == "aggregate":
-                return True
-            if td.kind != "type_alias" or td.target is None:
-                break
-            if td.target.fn_ptr is not None or td.target.array_len is not None or (
-                    ptr_mode and td.target.pointers > 0) or (no_aggregate and td.target.c_tag):
-                return True
-            saw_ptr = saw_ptr or td.target.pointers > 0
-            cur = td.target.base
+        if cur not in unit.types:
+            break
+        seen.add(cur)
+        td = unit.types[cur]
+        if td.kind in ("choice_set", "callable_sig"):
+            return True
+        if (no_aggregate or (is_ptr_handle and ptrs == 0)) and td.kind == "aggregate":
+            return True
+        if td.kind != "type_alias" or td.target is None:
+            break
+        tgt = td.target
+        new_ptrs = ptrs + tgt.pointers
+        if (tgt.fn_ptr is not None or tgt.array_len is not None or (has_ptr and tgt.pointers > 0)
+                or (is_ptr_handle and new_ptrs >= 2) or (enum_kw and tgt.c_tag == enum_kw)
+                or (tgt.c_tag and (no_aggregate or (is_ptr_handle and new_ptrs == 0)))):
+            return True
+        ptrs, cur = new_ptrs, tgt.base
     return False
 
 

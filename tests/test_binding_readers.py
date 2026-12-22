@@ -200,6 +200,36 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(mr.unit.consts["U64_HI"].value, str(0xFFFFFFFF00000000))
         self.assertEqual(mr.unit.consts["INVBIT31"].value, str(0x7FFFFFFF))
         self.assertEqual(mr.unit.consts["OptBoth"].value, str(0x180000000))
+        # 5. Round-12: signed overflow, UB left shifts, size_t unsigned cast, static const conversion, enum promo.
+        self.assertIsNone(bind_scan.eval_int("1 << 31", {}))
+        self.assertIsNone(bind_scan.eval_int("(-1) << 1", {}))
+        self.assertIsNone(bind_scan.eval_int("0x7FFFFFFF + 1", {}))
+        self.assertIsNone(bind_scan.eval_int("1000000 * 1000000", {}))
+        self.assertIsNone(bind_scan.eval_int("1LL << 63", {}))
+        self.assertIsNone(bind_scan.eval_int("0x7FFFFFFFFFFFFFFFLL + 1", {}))
+        self.assertEqual(bind_scan.eval_int("(size_t)-1", {}, cw, cr, dq), 0xFFFFFFFFFFFFFFFF)
+        self.assertEqual(bind_scan.eval_int("~(size_t)0", {}, cw, cr, dq), 0xFFFFFFFFFFFFFFFF)
+        self.assertEqual(bind_scan.eval_int("((size_t)-1) >> 1", {}, cw, cr, dq), 0x7FFFFFFFFFFFFFFF)
+        tr_all = {"i8": (-128, 127), "u8": (0, 255), "i32": (-(1 << 31), (1 << 31) - 1), "u32": (0, (1 << 32) - 1),
+                  "i64": (-(1 << 63), (1 << 63) - 1), "u64": (0, (1 << 64) - 1)}
+        mr2 = bind_c.CReader(self.convs["apple"], type_ranges=tr_all)
+        mr2.read_text(
+            "static const uint64_t kAll = ~0;\n"
+            "static const uint32_t kMask = -1;\n"
+            "static const uint8_t kByte = 300;\n"
+            "static const uint8_t kNegB = -1;\n"
+            "typedef NS_OPTIONS(uint64_t, BigOpts) {\n"
+            "  kHalf = kAll >> 1, kWide = kMask | 0ULL, kBPlus = kNegB + 0,\n"
+            "  OptMax32 = 0xFFFFFFFFU, OptNext, OptComb = OptNext | 1\n"
+            "};\n"
+            "static const int64_t E2_INV = ~OptNext;\n"
+        )
+        self.assertEqual(mr2.unit.consts["kHalf"].value, str(0x7FFFFFFFFFFFFFFF))
+        self.assertEqual(mr2.unit.consts["kWide"].value, str(0xFFFFFFFF))
+        self.assertEqual(mr2.unit.consts["kByte"].value, "44")
+        self.assertEqual(mr2.unit.consts["kBPlus"].value, "255")
+        self.assertEqual(mr2.unit.consts["OptComb"].value, str(0x100000001))
+        self.assertEqual(mr2.unit.consts["E2_INV"].value, str(~0x100000000))
 
     def test_jvm_classfile_and_jar_reader(self):
         class_bytes = build_synthetic_classfile()

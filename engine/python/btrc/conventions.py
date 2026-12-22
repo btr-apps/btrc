@@ -197,7 +197,7 @@ class RawUnit:
     types: dict[str, RawType] = field(default_factory=dict)
     consts: dict[str, RawConst] = field(default_factory=dict)
     files_read: list[Path] = field(default_factory=list)
-    objc_headers: set[str] = field(default_factory=set)
+    objc_headers: set[tuple[str, bool]] = field(default_factory=set)
     objc_paths: set[Path] = field(default_factory=set)
     c_included_paths: set[Path] = field(default_factory=set)
 

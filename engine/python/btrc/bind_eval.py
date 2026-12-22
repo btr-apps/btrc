@@ -35,10 +35,30 @@ def cast_spec(conv: Convention, type_ranges: dict[str, tuple[int, int]] | None =
     if type_ranges:
         for k, entry in conv.type_maps.items():
             if (rng := type_ranges.get(entry.get("to", ""))) is not None:
-                ranges[k] = rng
+                ranges[k] = (0, rng[1] - rng[0]) if entry.get("check") == "nonNegative" and rng[0] < 0 else rng
         if (ul_k := conv.first_token("ulong_type")) and ul_k in ranges:
             ranges["__ul__"] = ranges[ul_k]
     return frozenset(words), ranges, drop
+
+
+def convert_c_const(val: int, rng: tuple[int, int] | None, fallback_k: int) -> tuple[int, int] | None:
+    """Converts an evaluated constant value to a declared C scalar type's range and arithmetic kind."""
+    if rng is None:
+        return val, fallback_k
+    lo, hi = rng
+    if lo == 0 and hi > 0:
+        return val & hi, (3 if hi == 0xFFFFFFFFFFFFFFFF else (1 if hi == 0xFFFFFFFF else 0))
+    return (val, 2 if hi > 0x7FFFFFFF else 0) if lo <= val <= hi else None
+
+
+def next_enum_val(val: int, k: int) -> tuple[int, int]:
+    """Advances an enum value by 1, promoting its arithmetic kind across 32/64-bit boundaries."""
+    nv = val + 1
+    if (k == 0 and nv > 0x7FFFFFFF) or (k == 1 and nv > 0xFFFFFFFF):
+        return nv, 2
+    if k == 2 and nv > 0x7FFFFFFFFFFFFFFF:
+        return nv, 3
+    return nv, k
 
 
 def _parse_char_lit(tok: str) -> int | None:
@@ -120,8 +140,12 @@ def _uac(lk: int, rk: int) -> int:
 
 
 def _wrap_int(val: int, k: int, strict: bool = False) -> tuple[int, int] | None:
+    if k == 0:
+        return (val, 0) if -0x80000000 <= val <= 0x7FFFFFFF else None
     if k == 1:
         return val & 0xFFFFFFFF, 1
+    if k == 2:
+        return (val, 2) if -0x8000000000000000 <= val <= 0x7FFFFFFFFFFFFFFF else None
     if k == 3:
         return val & 0xFFFFFFFFFFFFFFFF, 3
     if k == -2:
@@ -155,7 +179,8 @@ def eval_int_typed(expr: str, known: dict[str, int | tuple[int, int]],
                 return None
             if op in ("<<", ">>"):
                 k = lv[1]
-                if (k in (0, 1, -1, -2) and rv[0] >= 32) or (k in (2, 3) and rv[0] >= 64):
+                if ((k in (0, 1, -1, -2) and rv[0] >= 32) or (k in (2, 3) and rv[0] >= 64)
+                        or (op == "<<" and k in (0, 2, -1) and lv[0] < 0)):
                     return None
             else:
                 k = _uac(lv[1], rv[1])

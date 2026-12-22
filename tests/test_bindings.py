@@ -147,7 +147,7 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("getpwuid", rc.unit.functions)
         self.assertIn("after_foo", rc.unit.functions)
         self.assertIn("real_c11", rc.unit.functions)
-        self.assertNotIn("<memory>", rc.unit.objc_headers)
+        self.assertNotIn(("<memory>", False), rc.unit.objc_headers)
         m_c, s_c = self._classify_emit("c", rc.unit, ["measure", "takes_unsized", "default", "after_foo", "c11_ok",
                                                       "kOptStr", "kUnannStr", "kNullText", "col_str", "col_buf",
                                                       "foo", "raw_foo"], [("m.h", False)])
@@ -297,6 +297,17 @@ class BindingGeneratorTests(unittest.TestCase):
             "typedef int NSMyInt, *NSMyIntPtr;\n"
             "typedef int CFBadScalarRef;\n"
             "typedef struct { int x; } CFBadStructRef;\n"
+            "typedef struct _CFVal CFValRef;\n"
+            "typedef int *CFIntPtrRef;\n"
+            "typedef struct __CFString **CFStrPPRef;\n"
+            "enum _NSKind { KA = 0 };\ntypedef enum _NSKind NSKind;\n"
+            "enum _CFKind { KB = 0 };\ntypedef enum _CFKind CFKindRef;\n"
+            "typedef struct _CFRange (*CFRangeFnRef)(int x);\n"
+            "typedef struct _NSBox (*NSBoxFn)(int x);\n"
+            "typedef struct _NSBox2 { int x; } NSBoxArr[4];\n"
+            "typedef int (*CFMatrixRef)[4];\n"
+            "typedef enum { EA = 0 } *CFMyEPtrRef;\n"
+            "typedef void (*NSRetFn(int))(double);\n"
             "typedef struct __sFILE FILE;\n"
             "UInt8 *get_mut_bytes(CFDataRef d);\n"
             "BOOL scan_enc(NSStringEncoding *out);\n"
@@ -314,6 +325,10 @@ class BindingGeneratorTests(unittest.TestCase):
             "void bad_multi_int(NSMyInt *p);\n"
             "void bad_cf_scalar(CFBadScalarRef x);\n"
             "void bad_cf_struct(CFBadStructRef x);\n"
+            "void bad_cf_val(CFValRef v);\nvoid bad_cf_intptr(CFIntPtrRef p);\nvoid bad_cf_strpp(CFStrPPRef p);\n"
+            "void bad_fwd_enum(NSKind *p);\nvoid bad_cf_enum(CFKindRef k);\nvoid bad_s_fn(CFRangeFnRef cb);\n"
+            "void bad_ns_sfn(NSBoxFn *cb);\nvoid bad_s_arr(NSBoxArr *p);\nvoid bad_mat(CFMatrixRef m);\n"
+            "void bad_eptr(CFMyEPtrRef p);\nvoid bad_retfn(NSRetFn *p);\n"
             "int open_file_out(const char *p, FILE **out);\n"
             "void take_foo_under(NSFoo_Bar *a);\n"
             "void take_foo_camel(NSFooBar *b);\n"
@@ -370,7 +385,8 @@ class BindingGeneratorTests(unittest.TestCase):
                       "bad_enum_ptr", "bad_cb_ptr", "bad_range_ptr", "bad_zone_ptr",
                       "NSSetUncaughtExceptionHandler", "bad_blk_ptr", "bad_fnpp", "bad_cf_blk",
                       "bad_inline_blk", "bad_arr_ptr", "bad_multi_struct", "bad_multi_int",
-                      "bad_cf_struct"):
+                      "bad_cf_struct", "bad_cf_val", "bad_cf_intptr", "bad_cf_strpp", "bad_fwd_enum",
+                      "bad_cf_enum", "bad_s_fn", "bad_ns_sfn", "bad_s_arr", "bad_mat", "bad_eptr", "bad_retfn"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("apple", ra.unit, [bad_a], [("CoreFoundation/CFString.h", True)])
         with self.assertRaises(bind_classify.BindingError):

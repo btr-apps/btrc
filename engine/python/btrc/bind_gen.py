@@ -78,7 +78,8 @@ def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str,
 
 
 def collect_includes(roots: list[tuple[bool, Path]], conv: conventions.Convention, search_dirs: list[Path],
-                     local_depth: int = 8, sdk_depth: int = 2) -> tuple[list[Path], list[Path], list]:
+                     quote_dirs: list[Path] = (), local_depth: int = 8,
+                     sdk_depth: int = 2) -> tuple[list[Path], list[Path], list]:
     """Collects transitive `#include` targets, missing/shadowed local candidates, and graph edges."""
     s_inc = conv.syntax_set("pp_include")
     visited: dict[tuple[Path, bool], int] = {}
@@ -102,8 +103,9 @@ def collect_includes(roots: list[tuple[bool, Path]], conv: conventions.Conventio
             if kw not in s_inc or not (im := bind_scan.INC_ARG.match(rest)):
                 continue
             inc_sdk = rest.startswith("<") or cur_sdk
-            target, missed = bind_scan.resolve_header_traced(im.group(1), inc_sdk, search_dirs,
-                                                             None if inc_sdk else cur.parent, conv)
+            target, missed, hit_sdk = bind_scan.resolve_header_traced(
+                im.group(1), inc_sdk, search_dirs, None if inc_sdk else cur.parent, conv,
+                sdk_fallback=True, quote_dirs=quote_dirs)
             new_m = [c for c in missed if c not in miss_seen]
             miss_seen.update(new_m)
             missing.extend(new_m)
@@ -111,10 +113,10 @@ def collect_includes(roots: list[tuple[bool, Path]], conv: conventions.Conventio
                 if target not in idx_of:
                     idx_of[target] = len(roots) + len(extras)
                     extras.append(target)
-                edges.append([pidx, idx_of[target], im.group(1), inc_sdk])
-                nxt_depth = min(depth - 1, sdk_depth - 1) if inc_sdk and not cur_sdk else depth - 1
-                if visited.get((target, inc_sdk), -1) < nxt_depth:
-                    found.append((target, inc_sdk, nxt_depth))
+                edges.append([pidx, idx_of[target], im.group(1), hit_sdk])
+                nxt_depth = min(depth - 1, sdk_depth - 1) if hit_sdk and not cur_sdk else depth - 1
+                if visited.get((target, hit_sdk), -1) < nxt_depth:
+                    found.append((target, hit_sdk, nxt_depth))
         stack.extend(reversed(found))
     return extras, missing, edges
 
@@ -124,7 +126,9 @@ def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool
     """Resolves headers/jars/idls, recursive `#include`s, conventions, and absent candidate paths."""
     root_p, files, convs, absent, diags = Path(root), [], [], [], []
     mod = entry.get("module", "<unnamed>")
-    inc_dirs = [root_p / d for d in entry.get("include-dirs", [])] + [root_p]
+    has_sdk, has_local_c = bool(entry.get("sdk-header")), bool(entry.get("header"))
+    inc_dirs = [root_p / d for d in entry.get("include-dirs", [])]
+    quote_dirs = [root_p] if has_local_c else []
     if cf := entry.get("conventions-file", ""):
         p = (root_p / cf).resolve()
         if p.is_file():
@@ -138,14 +142,13 @@ def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool
         conv = all_convs.get(entry.get("conventions", ""))
     except reader.LanguageError:
         pass
-    has_sdk, has_local_c = False, False
     for key_name, is_sdk in (("sdk-header", True), ("header", False)):
         for h in entry.get(key_name, []):
-            has_sdk, has_local_c = has_sdk or is_sdk, has_local_c or (not is_sdk)
-            p, missed = bind_scan.resolve_header_traced(h, is_sdk, inc_dirs, None if is_sdk else root_p, conv)
+            p, missed, _ = bind_scan.resolve_header_traced(
+                h, is_sdk, inc_dirs, None if is_sdk else root_p, conv, quote_dirs=quote_dirs)
             absent.extend(str(c) for c in missed)
             if p is None:
-                cands = bind_scan.header_candidates(h, is_sdk, inc_dirs, None if is_sdk else root_p, conv)
+                cands = bind_scan.header_candidates(h, is_sdk, inc_dirs, None if is_sdk else root_p, conv, quote_dirs)
                 absent.extend(str(c) for c in cands)
                 diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: cannot locate {key_name} '{h}'"])
             else:
@@ -161,7 +164,7 @@ def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool
     extras, edges = [], []
     if not diags and (has_sdk or has_local_c) and conv is not None and conv.reader == "c":
         roots = [(is_sdk, Path(real)) for _, is_sdk, real in files]
-        found_ex, missing_ex, edges = collect_includes(roots, conv, inc_dirs)
+        found_ex, missing_ex, edges = collect_includes(roots, conv, inc_dirs, quote_dirs)
         extras = [str(p) for p in found_ex]
         absent.extend(str(p) for p in missing_ex)
     return files, extras, convs, sorted(set(absent)), edges, has_sdk, has_local_c, diags
@@ -183,7 +186,8 @@ def run_bind_job(job: dict) -> bytes:
         signed_types = frozenset(name for name, (lo, _) in type_ranges.items() if lo < 0)
         byte_types = frozenset(name for name, (lo, hi) in type_ranges.items() if lo >= -128 and hi <= 255)
         if conv.reader == "c":
-            c_reader = bind_c.CReader(conv, [Path(d) for d in job.get("search_dirs", ())], type_ranges)
+            c_reader = bind_c.CReader(conv, [Path(d) for d in job.get("search_dirs", ())], type_ranges,
+                                      [Path(d) for d in job.get("quote_dirs", ())])
             for name, is_sdk, real in files:
                 c_reader.read_header(name, real, 2 if is_sdk else 8, is_sdk)
             unit = c_reader.unit
@@ -241,9 +245,9 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     nf, ne, nc = len(file_paths), len(extras), len(conv_paths)
     f_digs, e_digs, c_digs = dep_digests[:nf], dep_digests[nf:nf + ne], dep_digests[nf + ne:nf + ne + nc]
     custom_inc = [str(Path(root) / d) for d in entry.get("include-dirs", [])]
-    search_dirs = custom_inc + [root]
+    quote_dirs = [root] if has_local_c else []
     job = {**run.base, "module": mod_name, "conventions": entry.get("conventions", ""),
-           "files": files, "conv_files": convs, "search_dirs": search_dirs,
+           "files": files, "conv_files": convs, "search_dirs": custom_inc, "quote_dirs": quote_dirs,
            "symbols": list(entry.get("symbols", ())), "overrides": dict(entry.get("overrides", {})),
            "lock_digest": lock_expected}
     logicals = [[name, is_sdk] for name, is_sdk, _ in files]
@@ -260,8 +264,8 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     src_bytes = res["source"].encode("utf-8")
     run.write(btrc_path, src_bytes)
     run.loaded[btrc_path] = src_bytes
-    inc_flags = search_dirs if has_local_c else custom_inc
-    local_inc = [inc_flags, list(f_digs) + list(e_digs)] if (has_sdk or has_local_c) else None
+    inc_flags = (["-iquote", root] if has_local_c else []) + [f"-I{d}" for d in custom_inc]
+    local_inc = [inc_flags, [list(f_digs) + list(e_digs), edges]] if (has_sdk or has_local_c) else None
     return {"module": [btrc_path, mod_name], "digest": digest(src_bytes), "deps": dep_paths, "absent": absent,
             "link_flags": res.get("link_flags", []), "local_inc": local_inc, "diagnostics": []}
 

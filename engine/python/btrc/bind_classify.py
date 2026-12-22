@@ -88,14 +88,15 @@ class Classifier:
                           paired_idx=lidx, orig_idx=orig_idx, len_type=self._int_len_type(len_p))
 
     def _has_handle(self, raw: str, include_fallback: bool = True, c_tag: str = "") -> bool:
+        rv = self._mp("rawVoid")
         return any((include_fallback or not fb) and rx.match(raw)
-                   and not is_non_handle_type(raw, self.unit, self.conv, no_agg, c_tag, is_ptr)
+                   and not is_non_handle_type(raw, self.unit, self.conv, no_agg, c_tag, is_ptr, rv)
                    for rx, _, fb, no_agg, is_ptr in self._rx_handles)
 
     def _match_handle(self, raw: str, c_tag: str = "") -> HandleSpec | None:
-        ut = self.unit.types.get(raw)
+        ut, rv = self.unit.types.get(raw), self._mp("rawVoid")
         for rx, spec, _, no_agg, is_ptr in self._rx_handles:
-            if rx.match(raw) and not is_non_handle_type(raw, self.unit, self.conv, no_agg, c_tag, is_ptr):
+            if rx.match(raw) and not is_non_handle_type(raw, self.unit, self.conv, no_agg, c_tag, is_ptr, rv):
                 hname = spec.get("name") or pascal_handle(raw, spec.get("strip", ""))
                 if hname in self.reserved:
                     raise self._err(f"handle name '{hname}' (for '{raw}') conflicts with reserved or prelude type")

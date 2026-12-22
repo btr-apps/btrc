@@ -434,7 +434,7 @@ class Run:
         inc_dirs, inc_digs = (), ()
         if source[0] == "text" and (owner := self.bound_root(source[1])) is not None:
             [inc_dirs, inc_digs] = (yield [("bind inc", owner, source[1])])[0]
-        cflags = [*self.flags, *(f"-I{d}" for d in inc_dirs)] if inc_dirs else self.flags
+        cflags = [*self.flags, *inc_dirs] if inc_dirs else self.flags
         [tools] = yield Peek([("toolchain",)])
         job = {"module": made["label"], "text": self.generated.get(made["path"]), "path": made["path"],
                "cc": self.inputs.cc, "flags": cflags, "command": None if inc_dirs else (tools and tools["compile"])}

@@ -348,7 +348,7 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
                 float_types: frozenset[str] = frozenset()) -> str:
     """Renders the complete safe `.btrc` source for `mod` using `@surface` templates."""
     hdrs = [surf.part("module", "sysHeader" if is_sdk else "localHeader").format(header=h)
-            for h, is_sdk in mod.headers if mod.reader == "c" and h not in unit.objc_headers]
+            for h, is_sdk in mod.headers if mod.reader == "c" and (h, is_sdk) not in unit.objc_headers]
     blocks, emitted_hlp, emitted_raw, preludes = [], set(), set(), set()
     raw_void = surf.part("module", "rawVoid")
     rt_rules = [({s.strip() for s in r.get("symbols", "").split(",") if s.strip()}, r.get("role", ""))

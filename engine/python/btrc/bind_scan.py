@@ -31,8 +31,12 @@ def strip_comments(text: str) -> str:
 
 
 def _local_candidates(name: str, is_sdk: bool, search_dirs: list[Path],
-                      current_dir: Path | None = None) -> list[Path]:
-    cands: list[Path] = ([] if is_sdk or current_dir is None else [current_dir / name])
+                      current_dir: Path | None = None, quote_dirs: list[Path] = ()) -> list[Path]:
+    cands: list[Path] = []
+    if not is_sdk:
+        if current_dir is not None:
+            cands.append(current_dir / name)
+        cands.extend(qd / name for qd in quote_dirs if qd != current_dir)
     cands.extend(base / name for base in search_dirs)
     return cands
 
@@ -60,33 +64,34 @@ def _sdk_candidates(name: str, conv: Convention | None) -> list[Path]:
 
 
 def header_candidates(name: str, is_sdk: bool, search_dirs: list[Path], current_dir: Path | None = None,
-                      conv: Convention | None = None) -> list[Path]:
+                      conv: Convention | None = None, quote_dirs: list[Path] = ()) -> list[Path]:
     """Candidate paths for a local or SDK header using declarative `sdk_path` convention rules."""
-    cands = _local_candidates(name, is_sdk, search_dirs, current_dir)
+    cands = _local_candidates(name, is_sdk, search_dirs, current_dir, quote_dirs)
     if is_sdk:
         cands.extend(_sdk_candidates(name, conv))
     return cands
 
 
 def resolve_header_traced(name: str, is_sdk: bool, search_dirs: list[Path], current_dir: Path | None = None,
-                          conv: Convention | None = None) -> tuple[Path | None, list[Path]]:
-    """Resolves a header and returns `(resolved_or_None, missing_local_candidates_checked_before_hit)`."""
+                          conv: Convention | None = None, sdk_fallback: bool = False,
+                          quote_dirs: list[Path] = ()) -> tuple[Path | None, list[Path], bool]:
+    """Resolves a header, returning `(resolved_or_None, missing_local_candidates, resolved_as_sdk)`."""
     missed: list[Path] = []
-    for c in _local_candidates(name, is_sdk, search_dirs, current_dir):
+    for c in _local_candidates(name, is_sdk, search_dirs, current_dir, quote_dirs):
         if c.is_file():
-            return c.resolve(), missed
+            return c.resolve(), missed, is_sdk
         missed.append(c)
-    if is_sdk:
+    if is_sdk or sdk_fallback:
         for c in _sdk_candidates(name, conv):
             if c.is_file():
-                return c.resolve(), missed
-    return None, missed
+                return c.resolve(), missed, True
+    return None, missed, is_sdk
 
 
 def resolve_header(name: str, is_sdk: bool, search_dirs: list[Path], current_dir: Path | None = None,
-                   conv: Convention | None = None) -> Path | None:
+                   conv: Convention | None = None, quote_dirs: list[Path] = ()) -> Path | None:
     """Resolves a system SDK or local header using `header_candidates`."""
-    return resolve_header_traced(name, is_sdk, search_dirs, current_dir, conv)[0]
+    return resolve_header_traced(name, is_sdk, search_dirs, current_dir, conv, quote_dirs=quote_dirs)[0]
 
 
 def walk_graph(seeds, edges: dict[Path, set[Path]], stop: set[Path]) -> set[Path]:
@@ -233,22 +238,25 @@ def strip_array_dims(toks: list[str], eval_fn) -> tuple[list[str], int | None, b
     return cur, 0, True
 
 
-def split_callable_typedef(toks: list[str], block_ops: frozenset[str]) -> tuple[str, list[str], list[str]] | None:
-    """Extracts `(name, ret_toks, param_toks)` from fn-ptr, ptr-to-fn-ptr, block, or bare-fn typedefs."""
+def split_callable_typedef(toks: list[str], block_ops: frozenset[str]
+                           ) -> tuple[str, str, list[str], list[str]] | None:
+    """Extracts `(name, kind, ret_toks, param_toks)` from fn-ptr, block, bare-fn, or ptr-to-array typedefs."""
     lp = next((i for i, t in enumerate(toks) if t == "("), -1)
     if lp <= 0:
         return None
     rp1 = skip_balanced(toks, lp, "(", ")")
-    if rp1 < len(toks) and toks[rp1] == "(":
+    if rp1 < len(toks) and toks[rp1] in ("(", "["):
         inner = toks[lp + 1:rp1 - 1]
         if any(t == "*" or t in block_ops for t in inner):
-            cut = inner.index("[") if "[" in inner else len(inner)
+            cut = next((i for i, t in enumerate(inner) if t in ("[", "(")), len(inner))
             ids = [t for t in inner[:cut] if t.isidentifier()]
             if ids:
+                if toks[rp1] == "[":
+                    return ids[-1], "ptr_array", toks[:lp], []
                 rp2 = skip_balanced(toks, rp1, "(", ")") - 1
-                return ids[-1], toks[:lp], toks[rp1 + 1:rp2]
+                return ids[-1], "callable_sig", toks[:lp], toks[rp1 + 1:rp2]
     elif lp > 1 and toks[lp - 1].isidentifier() and rp1 == len(toks):
-        return toks[lp - 1], toks[:lp - 1], toks[lp + 1:rp1 - 1]
+        return toks[lp - 1], "callable_sig", toks[:lp - 1], toks[lp + 1:rp1 - 1]
     return None
 
 
