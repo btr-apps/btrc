@@ -519,7 +519,7 @@ class GpuTargets(unittest.TestCase):
     def test_prelude_package_and_unsupported_e0143_checks(self):
         # Shaders depending on Library.Core can use constant-divisor `/` and `%` on all 5 GPU targets
         # without unused prelude modules (`Atomic.btrc`) triggering E0143.
-        core = ROOT / "tests" / "corpus" / "Core"
+        core = ROOT / "stdlib" / "Core"
         src = (
             "@gpu(compute)\npublic void halfIdx(ReadBuffer<i32> src, ReadWriteBuffer<i32> dst) {\n"
             "\tu32 i = Gpu.globalId().x;\n"

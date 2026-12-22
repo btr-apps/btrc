@@ -23,7 +23,7 @@ class PlatformTargetsTests(unittest.TestCase):
         pkg = td / "PlatDemo"
         pkg.mkdir(parents=True, exist_ok=True)
         (pkg / "package.btrd").write_text(
-            f'package PlatDemo;\n\n@path("{CORPUS / "Core"}")\ndependency Library.Core;\n'
+            f'package PlatDemo;\n\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
         )
         (pkg / "Program.btrc").write_text(
             "i32 main(Vector<string> args) {\n"

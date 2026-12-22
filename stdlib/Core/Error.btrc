@@ -141,3 +141,38 @@ public class PlatformError extends Error {
 		return f"{self.operation} failed ({self.code})";
 	}
 }
+
+/// Thrown when a caller supplies an invalid argument value.
+public class InvalidArgumentError extends Error {
+	public InvalidArgumentError(string text = "invalid argument") {
+		super(text);
+	}
+}
+
+/// Thrown when an operation is invalid for the receiver's current state.
+public class StateError extends Error {
+	public StateError(string text = "invalid state") {
+		super(text);
+	}
+}
+
+/// Thrown when parsing structured text or binary data fails.
+public class FormatError extends Error {
+	public FormatError(string text = "invalid format") {
+		super(text);
+	}
+}
+
+/// Thrown when a collection cannot relocate while a `MemoryRange` pins its storage.
+public class RangeOpenError extends StateError {
+	public RangeOpenError(string text = "cannot relocate vector while a MemoryRange is open") {
+		super(text);
+	}
+}
+
+/// Thrown when compression or decompression encounters invalid or truncated input.
+public class CompressionError extends Error {
+	public CompressionError(string text = "compression error") {
+		super(text);
+	}
+}

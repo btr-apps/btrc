@@ -1,0 +1,3 @@
+//! Library.Core: the btrc runtime prelude and foundational standard library.
+@prelude @native
+package Library.Core;

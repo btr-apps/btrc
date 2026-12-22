@@ -2,5 +2,4 @@
 
 package Interop.Windows;
 
-@path("../../../tests/corpus/Core")
 dependency Library.Core;

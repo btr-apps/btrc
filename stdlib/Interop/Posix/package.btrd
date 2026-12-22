@@ -2,5 +2,4 @@
 
 package Interop.Posix;
 
-@path("../../../tests/corpus/Core")
 dependency Library.Core;

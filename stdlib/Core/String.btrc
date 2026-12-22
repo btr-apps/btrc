@@ -1,0 +1,568 @@
+//! Text: an immutable sequence of UTF-8 bytes.
+
+import Library.Core.Error;
+import Library.Core.IFormattable;
+import Library.Core.IHashable;
+import Library.Core.Memory;
+import Library.Core.MemoryRange;
+import Library.Core.Storage;
+import Library.Core.StringBuilder;
+import Library.Core.Vector;
+
+/// Text: an immutable sequence of UTF-8 bytes. Literals borrow static storage; slices share backing storage O(1).
+public class string implements IFormattable, IHashable {
+	Storage<u8>? owned;
+	Address<u8> start;
+	i64 bytes;
+
+	string(Storage<u8>? owned, Address<u8> start, i64 bytes) {
+		self.owned = owned;
+		self.start = start;
+		self.bytes = bytes;
+	}
+
+	/// A string whose bytes live in static storage.
+	public static string literal(Address<u8> start, i64 length) {
+		return string(null, start, length);
+	}
+
+	/// A string that owns its bytes in `storage`.
+	static string fromStorage(Storage<u8> storage, i64 length) {
+		return string(storage, storage.start, length);
+	}
+
+	/// How many UTF-8 bytes the string has.
+	@inline @realtime @range(min = 0) public i64 length { get => self.bytes; }
+
+	/// Whether the string has zero bytes.
+	@inline @realtime public bool isEmpty { get => self.bytes == 0; }
+
+	@inline @realtime u8 byteAtUnchecked(i64 index) {
+		return Memory.read(self.start, index);
+	}
+
+	/// The byte at an index.
+	@proven(index < length => byteAtUnchecked)
+	@inline public u8 byteAt(i64 index) {
+		if (index < 0 || index >= self.bytes) {
+			throw IndexError(index, self.bytes);
+		}
+		return Memory.read(self.start, index);
+	}
+
+	/// Copies this string's bytes into `target` at `offset`.
+	@noThrow void copyInto(Address<u8> target, i64 offset) {
+		if (self.bytes > 0) {
+			Memory.move(Memory.offset(target, offset), self.start, self.bytes);
+		}
+	}
+
+	/// Copies this string's bytes into a fresh zero-terminated `MemoryRange<u8>`.
+	@ui public MemoryRange<u8> toNullTerminatedBytes() {
+		Storage<u8> storage = Storage<u8>(self.bytes + 1);
+		if (self.bytes > 0) {
+			Memory.move(storage.start, self.start, self.bytes);
+		}
+		storage.count = self.bytes + 1;
+		return MemoryRange<u8>(storage, storage.start, self.bytes + 1, 0);
+	}
+
+	/// Copies this string's UTF-8 bytes into a fresh `MemoryRange<u8>` (not null-terminated).
+	public MemoryRange<u8> toBytes() {
+		Storage<u8> storage = Storage<u8>(self.bytes);
+		if (self.bytes > 0) {
+			Memory.move(storage.start, self.start, self.bytes);
+		}
+		storage.count = self.bytes;
+		return MemoryRange<u8>(storage, storage.start, self.bytes, 0);
+	}
+
+	/// Builds an owned string by copying the first `length` UTF-8 bytes from `bytes`.
+	@ui public static string fromBytes(MemoryRange<u8> bytes, i64 length) {
+		if (length < 0 || length > bytes.length) {
+			throw IndexError(length, bytes.length);
+		}
+		Storage<u8> storage = Storage<u8>(length);
+		if (length > 0) {
+			Memory.move(storage.start, bytes.rangeAddr, length);
+		}
+		storage.count = length;
+		return string.fromStorage(storage, length);
+	}
+
+	/// Builds a single-byte string from `byte`.
+	public static string fromByte(u8 byte) {
+		Storage<u8> storage = Storage<u8>(1);
+		Memory.initialize(storage.start, 0, byte);
+		storage.count = 1;
+		return string.fromStorage(storage, 1);
+	}
+
+	/// Prints text on a line of its own.
+	public static void printLine(string value) {
+		Memory.writeLine(value.start, value.bytes, false);
+	}
+
+	/// Prints text to standard error on a line of its own.
+	public static void printError(string value) {
+		Memory.writeLine(value.start, value.bytes, true);
+	}
+
+	/// A string is already text.
+	@noThrow public string toString() {
+		return self;
+	}
+
+	/// FNV-1a 64-bit hash over UTF-8 bytes.
+	@noThrow public u64 hashCode() {
+		u64 h = 14695981039346656037;
+		for (i64 i = 0; i < self.bytes; i += 1) {
+			h = (h ^ u64(Memory.read(self.start, i))) * 1099511628211;
+		}
+		return h;
+	}
+
+	/// Concatenates two strings into a new string.
+	public string operator +(string other) {
+		if (self.bytes == 0) {
+			return other;
+		}
+		if (other.bytes == 0) {
+			return self;
+		}
+		i64 total = self.bytes + other.bytes;
+		Storage<u8> storage = Storage<u8>(total);
+		self.copyInto(storage.start, 0);
+		other.copyInto(storage.start, self.bytes);
+		storage.count = total;
+		return string.fromStorage(storage, total);
+	}
+
+	/// Zero-copy slice covering byte range `[start, end)`.
+	public string slice(i64 start, i64 end) {
+		if (start < 0 || end < start || end > self.bytes) {
+			throw IndexError(start < 0 ? start : end, self.bytes);
+		}
+		if (start == 0 && end == self.bytes) {
+			return self;
+		}
+		if (start == end) {
+			return "";
+		}
+		return string(self.owned, Memory.offset(self.start, start), end - start);
+	}
+
+	/// Zero-copy slice starting at `start` of `count` bytes.
+	public string substring(i64 start, i64 count) {
+		if (start < 0 || count < 0 || start > self.bytes - count) {
+			throw IndexError(start, self.bytes);
+		}
+		return self.slice(start, start + count);
+	}
+
+	/// Whether this string starts with `prefix`.
+	@noThrow public bool startsWith(string prefix) {
+		if (prefix.bytes > self.bytes) {
+			return false;
+		}
+		for (i64 i = 0; i < prefix.bytes; i += 1) {
+			if (Memory.read(self.start, i) != Memory.read(prefix.start, i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Whether this string ends with `suffix`.
+	@noThrow public bool endsWith(string suffix) {
+		if (suffix.bytes > self.bytes) {
+			return false;
+		}
+		i64 off = self.bytes - suffix.bytes;
+		for (i64 i = 0; i < suffix.bytes; i += 1) {
+			if (Memory.read(self.start, off + i) != Memory.read(suffix.start, i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// First byte offset of `needle` at or after `from`, or `-1` if absent.
+	@noThrow public i64 indexOf(string needle, i64 from = 0) {
+		i64 start = from < 0 ? 0 : from;
+		if (needle.bytes == 0) {
+			return start <= self.bytes ? start : -1;
+		}
+		if (needle.bytes > self.bytes || start > self.bytes - needle.bytes) {
+			return -1;
+		}
+		u8 first = Memory.read(needle.start, 0);
+		i64 limit = self.bytes - needle.bytes;
+		for (i64 i = start; i <= limit; i += 1) {
+			if (Memory.read(self.start, i) == first) {
+				bool ok = true;
+				for (i64 j = 1; j < needle.bytes; j += 1) {
+					if (Memory.read(self.start, i + j) != Memory.read(needle.start, j)) {
+						ok = false;
+						break;
+					}
+				}
+				if (ok) {
+					return i;
+				}
+			}
+		}
+		return -1;
+	}
+
+	/// Last byte offset of `needle`, or `-1` if absent.
+	@noThrow public i64 lastIndexOf(string needle) {
+		if (needle.bytes == 0) {
+			return self.bytes;
+		}
+		if (needle.bytes > self.bytes) {
+			return -1;
+		}
+		u8 first = Memory.read(needle.start, 0);
+		for (i64 i = self.bytes - needle.bytes; i >= 0; i -= 1) {
+			if (Memory.read(self.start, i) == first) {
+				bool ok = true;
+				for (i64 j = 1; j < needle.bytes; j += 1) {
+					if (Memory.read(self.start, i + j) != Memory.read(needle.start, j)) {
+						ok = false;
+						break;
+					}
+				}
+				if (ok) {
+					return i;
+				}
+			}
+		}
+		return -1;
+	}
+
+	/// Whether `needle` occurs anywhere in this string.
+	@noThrow public bool contains(string needle) {
+		return self.indexOf(needle, 0) >= 0;
+	}
+
+	private static bool isAsciiSpace(u8 ch) {
+		return ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 11 || ch == 12;
+	}
+
+	/// Zero-copy slice with leading ASCII whitespace removed.
+	public string trimStart() {
+		i64 i = 0;
+		while (i < self.bytes && string.isAsciiSpace(Memory.read(self.start, i))) {
+			i += 1;
+		}
+		return self.slice(i, self.bytes);
+	}
+
+	/// Zero-copy slice with trailing ASCII whitespace removed.
+	public string trimEnd() {
+		i64 end = self.bytes;
+		while (end > 0 && string.isAsciiSpace(Memory.read(self.start, end - 1))) {
+			end -= 1;
+		}
+		return self.slice(0, end);
+	}
+
+	/// Zero-copy slice with leading and trailing ASCII whitespace removed.
+	public string trim() {
+		i64 i = 0;
+		while (i < self.bytes && string.isAsciiSpace(Memory.read(self.start, i))) {
+			i += 1;
+		}
+		i64 end = self.bytes;
+		while (end > i && string.isAsciiSpace(Memory.read(self.start, end - 1))) {
+			end -= 1;
+		}
+		return self.slice(i, end);
+	}
+
+	/// Returns a copy with ASCII uppercase bytes (`A`..`Z`) lowered.
+	public string toLowerAscii() {
+		Storage<u8> storage = Storage<u8>(self.bytes);
+		for (i64 i = 0; i < self.bytes; i += 1) {
+			u8 ch = Memory.read(self.start, i);
+			Memory.initialize(storage.start, i, (ch >= 65 && ch <= 90) ? u8(ch + 32) : ch);
+		}
+		storage.count = self.bytes;
+		return string.fromStorage(storage, self.bytes);
+	}
+
+	/// Returns a copy with ASCII lowercase bytes (`a`..`z`) uppercased.
+	public string toUpperAscii() {
+		Storage<u8> storage = Storage<u8>(self.bytes);
+		for (i64 i = 0; i < self.bytes; i += 1) {
+			u8 ch = Memory.read(self.start, i);
+			Memory.initialize(storage.start, i, (ch >= 97 && ch <= 122) ? u8(ch - 32) : ch);
+		}
+		storage.count = self.bytes;
+		return string.fromStorage(storage, self.bytes);
+	}
+
+	/// Splits this string on every non-overlapping occurrence of `separator`.
+	public Vector<string> split(string separator) {
+		Vector<string> out = Vector<string>();
+		if (separator.bytes == 0) {
+			for (i64 i = 0; i < self.bytes; i += 1) {
+				out.push(self.slice(i, i + 1));
+			}
+			return out;
+		}
+		i64 pos = 0;
+		while (pos <= self.bytes) {
+			i64 hit = self.indexOf(separator, pos);
+			if (hit < 0) {
+				out.push(self.slice(pos, self.bytes));
+				break;
+			}
+			out.push(self.slice(pos, hit));
+			pos = hit + separator.bytes;
+		}
+		return out;
+	}
+
+	/// Replaces every non-overlapping occurrence of `target` with `replacement`.
+	public string replace(string target, string replacement) {
+		if (target.bytes == 0 || self.bytes == 0) {
+			return self;
+		}
+		i64 hit = self.indexOf(target, 0);
+		if (hit < 0) {
+			return self;
+		}
+		StringBuilder sb = StringBuilder();
+		i64 pos = 0;
+		while (hit >= 0) {
+			if (hit > pos) {
+				sb.append(self.slice(pos, hit));
+			}
+			sb.append(replacement);
+			pos = hit + target.bytes;
+			hit = self.indexOf(target, pos);
+		}
+		if (pos < self.bytes) {
+			sb.append(self.slice(pos, self.bytes));
+		}
+		return sb.toString();
+	}
+
+	/// Repeats this string `count` times.
+	public string repeat(i64 count) {
+		if (count < 0) {
+			throw InvalidArgumentError("repeat count must be non-negative");
+		}
+		if (count == 0 || self.bytes == 0) {
+			return "";
+		}
+		if (count == 1) {
+			return self;
+		}
+		i64 total = self.bytes * count;
+		Storage<u8> storage = Storage<u8>(total);
+		for (i64 i = 0; i < count; i += 1) {
+			self.copyInto(storage.start, i * self.bytes);
+		}
+		storage.count = total;
+		return string.fromStorage(storage, total);
+	}
+
+	/// Joins `parts` with `separator` between adjacent items.
+	public static string join(Vector<string> parts, string separator) {
+		if (parts.length == 0) {
+			return "";
+		}
+		if (parts.length == 1) {
+			return parts.get(0);
+		}
+		StringBuilder sb = StringBuilder();
+		for (i64 i = 0; i < parts.length; i += 1) {
+			if (i > 0 && separator.bytes > 0) {
+				sb.append(separator);
+			}
+			sb.append(parts.get(i));
+		}
+		return sb.toString();
+	}
+
+	/// Parses a base-10 signed 64-bit integer, returning `null` on invalid syntax or overflow.
+	@noThrow public i64? parseI64() {
+		if (self.bytes == 0) {
+			return null;
+		}
+		i64 i = 0;
+		bool neg = false;
+		u8 first = Memory.read(self.start, 0);
+		if (first == 45) {
+			neg = true;
+			i = 1;
+		} else {
+			if (first == 43) {
+				i = 1;
+			}
+		}
+		if (i >= self.bytes) {
+			return null;
+		}
+		u64 limit = neg ? 9223372036854775808 : 9223372036854775807;
+		u64 acc = 0;
+		while (i < self.bytes) {
+			u8 ch = Memory.read(self.start, i);
+			if (ch < 48 || ch > 57) {
+				return null;
+			}
+			u64 d = u64(ch - 48);
+			if (acc > (limit - d) / 10) {
+				return null;
+			}
+			acc = acc * 10 + d;
+			i += 1;
+		}
+		if (neg) {
+			if (acc == 9223372036854775808) {
+				return -9223372036854775808;
+			}
+			return -i64(acc);
+		}
+		return i64(acc);
+	}
+
+	/// Parses a base-10 unsigned 64-bit integer, returning `null` on invalid syntax or overflow.
+	@noThrow public u64? parseU64() {
+		if (self.bytes == 0) {
+			return null;
+		}
+		u64 maxU = 18446744073709551615;
+		u64 acc = 0;
+		for (i64 i = 0; i < self.bytes; i += 1) {
+			u8 ch = Memory.read(self.start, i);
+			if (ch < 48 || ch > 57) {
+				return null;
+			}
+			u64 d = u64(ch - 48);
+			if (acc > (maxU - d) / 10) {
+				return null;
+			}
+			acc = acc * 10 + d;
+		}
+		return acc;
+	}
+
+	/// Parses a decimal floating-point number (`[+-]digits[.digits][e[+-]digits]`), or `null` if invalid.
+	@noThrow public f64? parseF64() {
+		if (self.bytes == 0) {
+			return null;
+		}
+		i64 i = 0;
+		bool neg = false;
+		u8 first = Memory.read(self.start, 0);
+		if (first == 45) {
+			neg = true;
+			i = 1;
+		} else {
+			if (first == 43) {
+				i = 1;
+			}
+		}
+		f64 val = 0.0;
+		bool sawDigit = false;
+		while (i < self.bytes) {
+			u8 ch = Memory.read(self.start, i);
+			if (ch < 48 || ch > 57) {
+				break;
+			}
+			sawDigit = true;
+			val = val * 10.0 + f64(ch - 48);
+			i += 1;
+		}
+		if (i < self.bytes && Memory.read(self.start, i) == 46) {
+			i += 1;
+			f64 scale = 0.1;
+			while (i < self.bytes) {
+				u8 ch = Memory.read(self.start, i);
+				if (ch < 48 || ch > 57) {
+					break;
+				}
+				sawDigit = true;
+				val = val + f64(ch - 48) * scale;
+				scale = scale * 0.1;
+				i += 1;
+			}
+		}
+		if (!sawDigit) {
+			return null;
+		}
+		if (i < self.bytes && (Memory.read(self.start, i) == 101 || Memory.read(self.start, i) == 69)) {
+			i += 1;
+			bool expNeg = false;
+			if (i < self.bytes && Memory.read(self.start, i) == 45) {
+				expNeg = true;
+				i += 1;
+			} else {
+				if (i < self.bytes && Memory.read(self.start, i) == 43) {
+					i += 1;
+				}
+			}
+			i64 expVal = 0;
+			bool sawExp = false;
+			while (i < self.bytes) {
+				u8 ch = Memory.read(self.start, i);
+				if (ch < 48 || ch > 57) {
+					return null;
+				}
+				sawExp = true;
+				if (expVal < 1000) {
+					expVal = expVal * 10 + i64(ch - 48);
+				}
+				i += 1;
+			}
+			if (!sawExp) {
+				return null;
+			}
+			f64 factor = 1.0;
+			f64 base10 = 10.0;
+			i64 e = expVal;
+			while (e > 0) {
+				if ((e & 1) != 0) {
+					factor = factor * base10;
+				}
+				base10 = base10 * base10;
+				e = e >> 1;
+			}
+			val = expNeg ? (val / factor) : (val * factor);
+		}
+		if (i != self.bytes) {
+			return null;
+		}
+		return neg ? -val : val;
+	}
+
+	/// Whether two strings have the same UTF-8 bytes.
+	@noThrow public bool operator ==(string other) {
+		if (self.bytes != other.bytes) {
+			return false;
+		}
+		for (i64 index = 0; index < self.bytes; index += 1) {
+			if (Memory.read(self.start, index) != Memory.read(other.start, index)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Lexicographic ordering by UTF-8 bytes.
+	@noThrow public bool operator <(string other) {
+		i64 limit = self.bytes < other.bytes ? self.bytes : other.bytes;
+		for (i64 index = 0; index < limit; index += 1) {
+			u8 left = Memory.read(self.start, index);
+			u8 right = Memory.read(other.start, index);
+			if (left != right) {
+				return left < right;
+			}
+		}
+		return self.bytes < other.bytes;
+	}
+}

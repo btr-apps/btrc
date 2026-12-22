@@ -2,5 +2,4 @@
 
 package Interop.Web;
 
-@path("../../../tests/corpus/Core")
 dependency Library.Core;

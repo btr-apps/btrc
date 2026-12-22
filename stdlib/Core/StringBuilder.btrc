@@ -1,0 +1,153 @@
+//! StringBuilder: builds text in one growable byte buffer.
+
+import Library.Core.Error;
+import Library.Core.IFormattable;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.MemoryRange;
+import Library.Core.Storage;
+import Library.Core.String;
+
+/// Builds text without copying on every append.
+public class StringBuilder {
+	Storage<u8> storage;
+
+	/// An empty builder with optional initial byte `capacity`.
+	public StringBuilder(i64 capacity = 0) {
+		self.storage = Storage<u8>(capacity);
+	}
+
+	/// How many bytes have been appended so far.
+	@realtime @range(min = 0) public i64 length { get => self.storage.count; }
+
+	/// Whether zero bytes have been appended.
+	@realtime public bool isEmpty { get => self.storage.count == 0; }
+
+	/// Ensures room for at least `additional` more bytes without reallocating.
+	public void reserveCapacity(i64 additional) {
+		if (additional > 0) {
+			self.reserve(additional);
+		}
+	}
+
+	/// Resets the accumulated length to zero while retaining allocated capacity.
+	public void clear() {
+		self.storage.count = 0;
+	}
+
+	/// Appends `text`.
+	public void append(string text) {
+		i64 added = text.length;
+		if (added == 0) {
+			return;
+		}
+		self.reserve(added);
+		text.copyInto(self.storage.start, self.storage.count);
+		self.storage.count += added;
+	}
+
+	/// Appends `text` followed by a newline (`\n`).
+	public void appendLine(string text = "") {
+		self.append(text);
+		self.appendByte(10);
+	}
+
+	/// Appends a single byte.
+	public void appendByte(u8 byte) {
+		self.reserve(1);
+		Memory.initialize(self.storage.start, self.storage.count, byte);
+		self.storage.count += 1;
+	}
+
+	/// Appends a Unicode scalar value encoded as UTF-8 (substituting U+FFFD for invalid code points).
+	public void appendChar(i32 codePoint) {
+		i32 cp = codePoint;
+		if (cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+			cp = 0xFFFD;
+		}
+		if (cp < 0x80) {
+			self.appendByte(u8(cp));
+			return;
+		}
+		if (cp < 0x800) {
+			self.reserve(2);
+			Memory.initialize(self.storage.start, self.storage.count, u8(0xC0 | (cp >> 6)));
+			Memory.initialize(self.storage.start, self.storage.count + 1, u8(0x80 | (cp & 0x3F)));
+			self.storage.count += 2;
+			return;
+		}
+		if (cp < 0x10000) {
+			self.reserve(3);
+			Memory.initialize(self.storage.start, self.storage.count, u8(0xE0 | (cp >> 12)));
+			Memory.initialize(self.storage.start, self.storage.count + 1, u8(0x80 | ((cp >> 6) & 0x3F)));
+			Memory.initialize(self.storage.start, self.storage.count + 2, u8(0x80 | (cp & 0x3F)));
+			self.storage.count += 3;
+			return;
+		}
+		self.reserve(4);
+		Memory.initialize(self.storage.start, self.storage.count, u8(0xF0 | (cp >> 18)));
+		Memory.initialize(self.storage.start, self.storage.count + 1, u8(0x80 | ((cp >> 12) & 0x3F)));
+		Memory.initialize(self.storage.start, self.storage.count + 2, u8(0x80 | ((cp >> 6) & 0x3F)));
+		Memory.initialize(self.storage.start, self.storage.count + 3, u8(0x80 | (cp & 0x3F)));
+		self.storage.count += 4;
+	}
+
+	/// Appends the first `length` bytes from `bytes`.
+	public void appendBytes(MemoryRange<u8> bytes, i64 length) {
+		if (length < 0 || length > bytes.length) {
+			throw IndexError(length, bytes.length);
+		}
+		if (length == 0) {
+			return;
+		}
+		self.reserve(length);
+		Memory.move(Memory.offset(self.storage.start, self.storage.count), bytes.rangeAddr, length);
+		self.storage.count += length;
+	}
+
+	/// Appends a number formatted in decimal.
+	public void appendNumber<T : number>(T value) {
+		self.reserve(32);
+		i64 written = Memory.formatNumber(Memory.offset(self.storage.start, self.storage.count), 32, value);
+		self.storage.count += written;
+	}
+
+	/// Appends `true` or `false`.
+	public void appendBool(bool value) {
+		self.append(value ? "true" : "false");
+	}
+
+	/// Appends the result of `value.toString()`.
+	public void appendFormattable(IFormattable value) {
+		self.append(value.toString());
+	}
+
+	/// The built text as an immutable string.
+	public string toString() {
+		i64 count = self.storage.count;
+		Storage<u8> copy = Storage<u8>(count);
+		if (count > 0) {
+			Memory.move(copy.start, self.storage.start, count);
+		}
+		copy.count = count;
+		return string.fromStorage(copy, count);
+	}
+
+	private void reserve(i64 added) {
+		i64 needed = self.storage.count + added;
+		if (needed <= self.storage.capacity) {
+			return;
+		}
+		i64 capacity = Math.max(16, self.storage.capacity * 2);
+		while (capacity < needed) {
+			capacity = capacity * 2;
+		}
+		Storage<u8> larger = Storage<u8>(capacity);
+		if (self.storage.count > 0) {
+			Memory.move(larger.start, self.storage.start, self.storage.count);
+		}
+		larger.count = self.storage.count;
+		self.storage.count = 0;
+		self.storage = larger;
+	}
+}

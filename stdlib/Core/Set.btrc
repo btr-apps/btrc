@@ -1,0 +1,91 @@
+//! Set: O(1) amortized insertion-order hash set.
+
+import Library.Core.IIterable;
+import Library.Core.Map;
+import Library.Core.Vector;
+
+/// Unique values stored in insertion order with O(1) amortized membership checks.
+public class Set<T : IEquatable> implements IIterable<T> {
+	Map<T, bool> items;
+
+	/// An empty set with optional initial `capacity`.
+	public Set(i64 capacity = 0) {
+		self.items = Map<T, bool>(capacity);
+	}
+
+	/// Number of unique elements in the set.
+	@inline @realtime @range(min = 0) public i64 length { get => self.items.length; }
+
+	/// Whether the set is empty.
+	@inline @realtime public bool isEmpty { get => self.items.isEmpty; }
+
+	/// Adds `value`, returning `true` if it was newly inserted.
+	public bool add(T value) {
+		if (self.items.has(value)) {
+			return false;
+		}
+		self.items.set(value, true);
+		return true;
+	}
+
+	/// Whether `value` is in the set.
+	public bool has(T value) {
+		return self.items.has(value);
+	}
+
+	/// Removes `value`, returning `true` if it was present.
+	public bool remove(T value) {
+		return self.items.remove(value) != null;
+	}
+
+	/// Removes all elements from the set.
+	public void clear() {
+		self.items.clear();
+	}
+
+	/// Element at insertion-order `index`.
+	public T get(i64 index) {
+		return self.items.keyAt(index);
+	}
+
+	/// Snapshot of all elements in insertion order.
+	public Vector<T> toVector() {
+		return self.items.keysList();
+	}
+
+	/// Returns a new set containing elements present in either this set or `other`.
+	public Set<T> unionWith(Set<T> other) {
+		Set<T> out = Set<T>(self.length + other.length);
+		for (i64 i = 0; i < self.length; i += 1) {
+			out.add(self.get(i));
+		}
+		for (i64 i = 0; i < other.length; i += 1) {
+			out.add(other.get(i));
+		}
+		return out;
+	}
+
+	/// Returns a new set containing elements present in both this set and `other`.
+	public Set<T> intersectWith(Set<T> other) {
+		Set<T> out = Set<T>();
+		for (i64 i = 0; i < self.length; i += 1) {
+			T item = self.get(i);
+			if (other.has(item)) {
+				out.add(item);
+			}
+		}
+		return out;
+	}
+
+	/// Returns a new set containing elements in this set that are absent from `other`.
+	public Set<T> differenceWith(Set<T> other) {
+		Set<T> out = Set<T>();
+		for (i64 i = 0; i < self.length; i += 1) {
+			T item = self.get(i);
+			if (!other.has(item)) {
+				out.add(item);
+			}
+		}
+		return out;
+	}
+}

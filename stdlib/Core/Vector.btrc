@@ -1,0 +1,407 @@
+//! Vector: a growable contiguous list of values.
+
+import Library.Core.Error;
+import Library.Core.IIterable;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.MemoryRange;
+import Library.Core.Storage;
+
+/// A list that grows at the end. An index must be at least 0 and less than the length.
+public class Vector<T> implements IIterable<T> {
+	Storage<T> storage;
+
+	/// An empty list with room for `capacity` values.
+	public Vector(i64 capacity = 0) {
+		self.storage = Storage<T>(capacity);
+	}
+
+	/// How many values the list has.
+	@inline @realtime @range(min = 0) public i64 length { get => self.storage.count; }
+
+	/// Whether the list has zero elements.
+	@inline @realtime public bool isEmpty { get => self.storage.count == 0; }
+
+	/// Allocated slot capacity before reallocation.
+	@inline @realtime @range(min = 0) public i64 capacity { get => self.storage.capacity; }
+
+	@inline @realtime T getUnchecked(i64 index) {
+		return Memory.read(self.storage.start, index);
+	}
+
+	@inline @realtime void setUnchecked(i64 index, T value) {
+		Memory.write(self.storage.start, index, value);
+	}
+
+	/// The value at an index.
+	@proven(index < length => getUnchecked)
+	@inline @ui public T get(i64 index) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
+		return Memory.read(self.storage.start, index);
+	}
+
+	/// Replaces the value at an index.
+	@proven(index < length => setUnchecked)
+	@inline @ui public void set(i64 index, T value) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
+		Memory.write(self.storage.start, index, value);
+	}
+
+	/// Reads the value at an index: `items[0]`.
+	@proven(index < length => getUnchecked)
+	@inline @ui public T operator [](i64 index) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
+		return Memory.read(self.storage.start, index);
+	}
+
+	/// Replaces the value at an index: `items[0] = value`.
+	@proven(index < length => setUnchecked)
+	@inline @ui public void operator []=(i64 index, T value) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
+		Memory.write(self.storage.start, index, value);
+	}
+
+	/// Returns the first element, or `null` when empty.
+	@inline public T? first() {
+		if (self.storage.count == 0) {
+			return null;
+		}
+		return Memory.read(self.storage.start, 0);
+	}
+
+	/// Returns the last element, or `null` when empty.
+	@inline public T? last() {
+		if (self.storage.count == 0) {
+			return null;
+		}
+		return Memory.read(self.storage.start, self.storage.count - 1);
+	}
+
+	/// Adds a value at the end, and moves to larger storage when this one is full.
+	@ui public void push(T value) {
+		if (self.storage.pinned > 0) {
+			throw RangeOpenError();
+		}
+		if (self.storage.count == self.storage.capacity) {
+			self.grow();
+		}
+		Memory.initialize(self.storage.start, self.storage.count, value);
+		self.storage.count += 1;
+	}
+
+	/// Removes and returns the last element, or `null` when empty.
+	public T? pop() {
+		if (self.storage.pinned > 0) {
+			throw RangeOpenError();
+		}
+		if (self.storage.count == 0) {
+			return null;
+		}
+		i64 lastIdx = self.storage.count - 1;
+		T val = Memory.read(self.storage.start, lastIdx);
+		Memory.destroy(Memory.offset(self.storage.start, lastIdx), 1);
+		self.storage.count = lastIdx;
+		return val;
+	}
+
+	/// Inserts `value` at `index`, shifting trailing elements right.
+	public void insert(i64 index, T value) {
+		if (self.storage.pinned > 0) {
+			throw RangeOpenError();
+		}
+		if (index < 0 || index > self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
+		if (self.storage.count == self.storage.capacity) {
+			self.grow();
+		}
+		i64 tail = self.storage.count - index;
+		if (tail > 0) {
+			Memory.move(Memory.offset(self.storage.start, index + 1), Memory.offset(self.storage.start, index), tail);
+		}
+		Memory.initialize(self.storage.start, index, value);
+		self.storage.count += 1;
+	}
+
+	/// Removes and returns the element at `index`, preserving order of remaining elements.
+	public T removeAt(i64 index) {
+		if (self.storage.pinned > 0) {
+			throw RangeOpenError();
+		}
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
+		T removed = Memory.read(self.storage.start, index);
+		Memory.destroy(Memory.offset(self.storage.start, index), 1);
+		i64 tail = self.storage.count - index - 1;
+		if (tail > 0) {
+			Memory.move(Memory.offset(self.storage.start, index), Memory.offset(self.storage.start, index + 1), tail);
+		}
+		self.storage.count -= 1;
+		return removed;
+	}
+
+	/// O(1) removal: replaces slot `index` with the last element and returns the removed value.
+	public T swapRemove(i64 index) {
+		if (self.storage.pinned > 0) {
+			throw RangeOpenError();
+		}
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
+		T removed = Memory.read(self.storage.start, index);
+		i64 lastIdx = self.storage.count - 1;
+		if (index != lastIdx) {
+			Memory.write(self.storage.start, index, Memory.read(self.storage.start, lastIdx));
+		}
+		Memory.destroy(Memory.offset(self.storage.start, lastIdx), 1);
+		self.storage.count = lastIdx;
+		return removed;
+	}
+
+	/// Destroys all elements while keeping allocated capacity.
+	public void clear() {
+		if (self.storage.pinned > 0) {
+			throw RangeOpenError();
+		}
+		self.storage.clear();
+	}
+
+	/// Ensures capacity for at least `minCapacity` total elements.
+	public void reserve(i64 minCapacity) {
+		if (minCapacity <= self.storage.capacity) {
+			return;
+		}
+		if (self.storage.pinned > 0) {
+			throw RangeOpenError();
+		}
+		Storage<T> larger = Storage<T>(minCapacity);
+		if (self.storage.count > 0) {
+			Memory.move(larger.start, self.storage.start, self.storage.count);
+		}
+		larger.count = self.storage.count;
+		self.storage.count = 0;
+		self.storage = larger;
+	}
+
+	/// Resizes to `newLength`, filling new slots with `fill` or destroying excess elements.
+	public void resize(i64 newLength, T fill) {
+		if (newLength < 0) {
+			throw IndexError(newLength, self.storage.count);
+		}
+		if (self.storage.pinned > 0) {
+			throw RangeOpenError();
+		}
+		if (newLength > self.storage.count) {
+			self.reserve(newLength);
+			for (i64 i = self.storage.count; i < newLength; i += 1) {
+				Memory.initialize(self.storage.start, i, fill);
+			}
+			self.storage.count = newLength;
+		} else {
+			if (newLength < self.storage.count) {
+				Memory.destroy(Memory.offset(self.storage.start, newLength), self.storage.count - newLength);
+				self.storage.count = newLength;
+			}
+		}
+	}
+
+	/// Reverses the elements of this vector in place.
+	public void reverse() {
+		i64 lo = 0;
+		i64 hi = self.storage.count - 1;
+		while (lo < hi) {
+			T tmp = Memory.read(self.storage.start, lo);
+			Memory.write(self.storage.start, lo, Memory.read(self.storage.start, hi));
+			Memory.write(self.storage.start, hi, tmp);
+			lo += 1;
+			hi -= 1;
+		}
+	}
+
+	/// Returns a shallow copy of this vector.
+	public Vector<T> clone() {
+		Vector<T> copy = Vector<T>(self.storage.count);
+		for (i64 i = 0; i < self.storage.count; i += 1) {
+			copy.push(Memory.read(self.storage.start, i));
+		}
+		return copy;
+	}
+
+	/// Appends every element from `items` to the end of this vector.
+	public void extend(IIterable<T> items) {
+		i64 add = items.length;
+		if (add <= 0) {
+			return;
+		}
+		self.reserve(self.storage.count + add);
+		for (i64 i = 0; i < add; i += 1) {
+			self.push(items.get(i));
+		}
+	}
+
+	/// Returns a new vector containing elements in `[start, end)`.
+	public Vector<T> slice(i64 start, i64 end) {
+		if (start < 0 || end < start || end > self.storage.count) {
+			throw IndexError(start < 0 ? start : end, self.storage.count);
+		}
+		Vector<T> out = Vector<T>(end - start);
+		for (i64 i = start; i < end; i += 1) {
+			out.push(Memory.read(self.storage.start, i));
+		}
+		return out;
+	}
+
+	/// Index of the first element equal to `target`, or `-1` if absent.
+	@when(T : IEquatable) public i64 indexOf(T target) {
+		for (i64 i = 0; i < self.storage.count; i += 1) {
+			if (Memory.read(self.storage.start, i) == target) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/// Whether any element equals `target`.
+	@when(T : IEquatable) public bool contains(T target) {
+		return self.indexOf(target) >= 0;
+	}
+
+	/// Stable in-place ascending sort using `<` (`O(n log n)` bottom-up merge sort).
+	@when(T : IComparable) public void sort() {
+		self.sortBy((a, b) => a < b ? -1 : (b < a ? 1 : 0));
+	}
+
+	/// Stable in-place sort ordered by `compare(a, b)` returning `< 0`, `0`, or `> 0`.
+	public void sortBy(Function<i64(T, T)> compare) {
+		i64 n = self.storage.count;
+		if (n <= 1) {
+			return;
+		}
+		if (self.storage.pinned > 0) {
+			throw RangeOpenError();
+		}
+		// Insertion sort small runs of size 16 for cache locality.
+		i64 run = 16;
+		for (i64 start = 0; start < n; start += run) {
+			i64 end = Math.min(start + run, n);
+			for (i64 i = start + 1; i < end; i += 1) {
+				T key = Memory.read(self.storage.start, i);
+				i64 j = i - 1;
+				while (j >= start && compare(key, Memory.read(self.storage.start, j)) < 0) {
+					Memory.write(self.storage.start, j + 1, Memory.read(self.storage.start, j));
+					j -= 1;
+				}
+				Memory.write(self.storage.start, j + 1, key);
+			}
+		}
+		if (n <= run) {
+			return;
+		}
+		Storage<T> scratch = Storage<T>(n);
+		for (i64 i = 0; i < n; i += 1) {
+			Memory.initialize(scratch.start, i, Memory.read(self.storage.start, i));
+		}
+		scratch.count = n;
+		i64 width = run;
+		while (width < n) {
+			for (i64 left = 0; left < n; left += width * 2) {
+				i64 mid = Math.min(left + width, n);
+				i64 right = Math.min(left + width * 2, n);
+				if (mid >= right) {
+					continue;
+				}
+				i64 i = left;
+				i64 j = mid;
+				i64 k = left;
+				while (i < mid && j < right) {
+					T a = Memory.read(self.storage.start, i);
+					T b = Memory.read(self.storage.start, j);
+					if (compare(b, a) < 0) {
+						Memory.write(scratch.start, k, b);
+						j += 1;
+					} else {
+						Memory.write(scratch.start, k, a);
+						i += 1;
+					}
+					k += 1;
+				}
+				while (i < mid) {
+					Memory.write(scratch.start, k, Memory.read(self.storage.start, i));
+					i += 1;
+					k += 1;
+				}
+				while (j < right) {
+					Memory.write(scratch.start, k, Memory.read(self.storage.start, j));
+					j += 1;
+					k += 1;
+				}
+				for (i64 m = left; m < right; m += 1) {
+					Memory.write(self.storage.start, m, Memory.read(scratch.start, m));
+				}
+			}
+			width = width * 2;
+		}
+	}
+
+	/// Transforms each element with `transform`, returning a new vector.
+	public Vector<U> map<U>(Function<U(T)> transform) {
+		Vector<U> result = Vector<U>(self.storage.count);
+		for (i64 i = 0; i < self.storage.count; i += 1) {
+			result.push(transform(Memory.read(self.storage.start, i)));
+		}
+		return result;
+	}
+
+	/// Keeps elements where `predicate` returns `true`, returning a new vector.
+	public Vector<T> filter(Function<bool(T)> predicate) {
+		Vector<T> result = Vector<T>();
+		for (i64 i = 0; i < self.storage.count; i += 1) {
+			T item = Memory.read(self.storage.start, i);
+			if (predicate(item)) {
+				result.push(item);
+			}
+		}
+		return result;
+	}
+
+	/// Calls `visit` on each element in order.
+	public void each(Function<void(T)> visit) {
+		for (i64 i = 0; i < self.storage.count; i += 1) {
+			visit(Memory.read(self.storage.start, i));
+		}
+	}
+
+	/// Folds all elements into one value starting from `initial`.
+	public U reduce<U>(U initial, Function<U(U, T)> combine) {
+		U acc = initial;
+		for (i64 i = 0; i < self.storage.count; i += 1) {
+			acc = combine(acc, Memory.read(self.storage.start, i));
+		}
+		return acc;
+	}
+
+	/// Returns a bounds-checked `MemoryRange<T>` over the elements currently in this vector.
+	public MemoryRange<T> memoryRange() {
+		return MemoryRange<T>(self.storage, self.storage.start, self.storage.count, 0);
+	}
+
+	private void grow() {
+		if (self.storage.pinned > 0) {
+			throw RangeOpenError();
+		}
+		Storage<T> larger = Storage<T>(Math.max(8, self.storage.capacity * 2));
+		Memory.move(larger.start, self.storage.start, self.storage.count);
+		larger.count = self.storage.count;
+		self.storage.count = 0;
+		self.storage = larger;
+	}
+}

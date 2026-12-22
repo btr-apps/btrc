@@ -30,7 +30,7 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
         pkg = td / name
         pkg.mkdir(parents=True, exist_ok=True)
         (pkg / "package.btrd").write_text(
-            f'package {name};\n\n@path("{CORPUS / "Core"}")\ndependency Library.Core;\n'
+            f'package {name};\n\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
         )
         for rel, body in files.items():
             p = pkg / rel
@@ -218,7 +218,7 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             pre_pkg = td / "PlatPre"
             pre_pkg.mkdir()
             (pre_pkg / "package.btrd").write_text(
-                f'@prelude\npackage PlatPre;\n@path("{CORPUS / "Core"}")\ndependency Library.Core;\n'
+                f'@prelude\npackage PlatPre;\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
             )
             (pre_pkg / "btrc.toml").write_text(
                 f'[[platform.modules]]\nos = ["{other_os}"]\nmodules = ["BadOther.btrc"]\n'
@@ -228,7 +228,7 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             app_pre = td / "UsePlatPre"
             app_pre.mkdir()
             (app_pre / "package.btrd").write_text(
-                f'package UsePlatPre;\n@path("{CORPUS / "Core"}")\ndependency Library.Core;\n'
+                f'package UsePlatPre;\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
                 f'@path("{pre_pkg}")\ndependency PlatPre;\n'
             )
             (app_pre / "Program.btrc").write_text("void main() {\n\tConsole.print(preVal());\n}\n")
@@ -240,7 +240,7 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             ro_dep = td / "RoDep"
             ro_dep.mkdir()
             (ro_dep / "package.btrd").write_text(
-                f'package RoDep;\n@path("{CORPUS / "Core"}")\ndependency Library.Core;\n'
+                f'package RoDep;\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
             )
             (ro_dep / "ro.h").write_text("static inline int ro_add(int a, int b) { return a + b; }\n")
             (ro_dep / "btrc.toml").write_text(
@@ -251,7 +251,7 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
                 ro_app = td / "RoApp"
                 ro_app.mkdir()
                 (ro_app / "package.btrd").write_text(
-                    f'package RoApp;\n@path("{CORPUS / "Core"}")\ndependency Library.Core;\n'
+                    f'package RoApp;\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
                     f'@path("{ro_dep}")\ndependency RoDep;\n'
                 )
                 (ro_app / "Program.btrc").write_text("import RoDep.Raw;\nvoid main() {\n\tConsole.print(ro_add(19, 23));\n}\n")
@@ -263,11 +263,11 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
                 dep0 = td / "DepZero"
                 dep0.mkdir()
                 (dep0 / "package.btrd").write_text(
-                    f'package DepZero;\n@path("{CORPUS / "Core"}")\ndependency Library.Core;\n'
+                    f'package DepZero;\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
                 )
                 (dep0 / "Zero.btrc").write_text("public i64 zeroVal() {\n\treturn 0;\n}\n")
                 (ro_app / "package.btrd").write_text(
-                    f'package RoApp;\n@path("{CORPUS / "Core"}")\ndependency Library.Core;\n'
+                    f'package RoApp;\n@path("{ROOT / "stdlib" / "Core"}")\ndependency Library.Core;\n'
                     f'@path("{dep0}")\ndependency DepZero;\n'
                     f'@path("{ro_dep}")\ndependency RoDep;\n'
                 )

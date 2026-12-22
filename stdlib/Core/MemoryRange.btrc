@@ -1,0 +1,166 @@
+//! MemoryRange: a bounds-checked contiguous view over elements of type `T`.
+
+import Library.Core.Error;
+import Library.Core.IIterable;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.Storage;
+
+/// Contiguous bounds-checked range over `count` elements of type `T`, keeping its backing storage alive.
+public class MemoryRange<T> implements IIterable<T> {
+	IStoragePin? owned;
+	Address<T> rangeAddr;
+	i64 count;
+	i64 baseOffset;
+
+	MemoryRange(IStoragePin? owned, Address<T> rangeAddr, i64 count, i64 baseOffset = 0) {
+		self.owned = owned;
+		self.rangeAddr = rangeAddr;
+		self.count = count;
+		self.baseOffset = baseOffset;
+		if (owned != null) {
+			owned.pin();
+		}
+	}
+
+	~MemoryRange() {
+		IStoragePin? s = self.owned;
+		if (s != null) {
+			s.unpin();
+		}
+	}
+
+	/// Allocates a new zero-initialized range of `count` scalar elements.
+	@when(T : scalar) public static MemoryRange<T> allocate(i64 count) {
+		Storage<T> storage = Storage<T>(count);
+		storage.count = count;
+		return MemoryRange<T>(storage, storage.start, count, 0);
+	}
+
+	/// Number of elements in the range.
+	@inline @realtime @range(min = 0) public i64 length { get => self.count; }
+
+	/// Whether the range contains zero elements.
+	@inline @realtime public bool isEmpty { get => self.count == 0; }
+
+	@inline @realtime T getUnchecked(i64 index) {
+		return Memory.read(self.rangeAddr, index);
+	}
+
+	@inline @realtime void setUnchecked(i64 index, T value) {
+		Memory.write(self.rangeAddr, index, value);
+	}
+
+	/// Reads the element at `index`.
+	@proven(index < length => getUnchecked)
+	@inline public T get(i64 index) {
+		if (index < 0 || index >= self.count) {
+			throw IndexError(index, self.count);
+		}
+		return Memory.read(self.rangeAddr, index);
+	}
+
+	/// Reads the element at `index`.
+	@proven(index < length => getUnchecked)
+	@inline public T operator [](i64 index) {
+		if (index < 0 || index >= self.count) {
+			throw IndexError(index, self.count);
+		}
+		return Memory.read(self.rangeAddr, index);
+	}
+
+	/// Writes `value` at `index`.
+	@proven(index < length => setUnchecked)
+	@inline public void operator []=(i64 index, T value) {
+		if (index < 0 || index >= self.count) {
+			throw IndexError(index, self.count);
+		}
+		Memory.write(self.rangeAddr, index, value);
+	}
+
+	/// Returns a sub-range starting at `offset` with `length` elements.
+	public MemoryRange<T> slice(i64 offset, i64 length) {
+		if (offset < 0 || length < 0 || offset > self.count - length) {
+			throw IndexError(offset, self.count);
+		}
+		return MemoryRange<T>(self.owned, Memory.offset(self.rangeAddr, offset), length, self.baseOffset + offset);
+	}
+
+	/// Returns a sub-range from `offset` through the end of this range.
+	public MemoryRange<T> sliceFrom(i64 offset) {
+		if (offset < 0 || offset > self.count) {
+			throw IndexError(offset, self.count);
+		}
+		return self.slice(offset, self.count - offset);
+	}
+
+	/// Returns a sub-range of the first `length` elements.
+	public MemoryRange<T> sliceTo(i64 length) {
+		if (length < 0 || length > self.count) {
+			throw IndexError(length, self.count);
+		}
+		return self.slice(0, length);
+	}
+
+	/// Fills every slot of this range with `value`.
+	public void fill(T value) {
+		for (i64 i = 0; i < self.count; i += 1) {
+			Memory.write(self.rangeAddr, i, value);
+		}
+	}
+
+	/// Copies elements from `source` into this range (up to the shorter length), safe for overlapping slices.
+	public void copyFrom(MemoryRange<T> source) {
+		i64 n = Math.min(self.count, source.count);
+		if (n <= 0) {
+			return;
+		}
+		u64 dstAddr = @addressInt(self.rangeAddr);
+		u64 srcAddr = @addressInt(source.rangeAddr);
+		u64 byteLen = u64(n) * u64(@sizeOf<T>());
+		bool reverse = dstAddr > srcAddr && (dstAddr - srcAddr) < byteLen;
+		if (reverse) {
+			for (i64 i = n - 1; i >= 0; i -= 1) {
+				Memory.write(self.rangeAddr, i, Memory.read(source.rangeAddr, i));
+			}
+		} else {
+			for (i64 i = 0; i < n; i += 1) {
+				Memory.write(self.rangeAddr, i, Memory.read(source.rangeAddr, i));
+			}
+		}
+	}
+
+	/// Zero-copy byte view over scalar elements, keeping the underlying storage pinned.
+	@when(T : scalar) public MemoryRange<u8> asBytes() {
+		i64 elemBytes = @sizeOf<T>();
+		i64 total = self.count * elemBytes;
+		return MemoryRange<u8>(self.owned, @reinterpretAddress<u8>(self.rangeAddr), total, self.baseOffset * elemBytes);
+	}
+
+	/// Zero-copy aligned scalar reinterpretation, checking byte-length divisibility and alignment.
+	@when(T : scalar) public MemoryRange<U> reinterpret<U : scalar>() {
+		i64 srcSize = @sizeOf<T>();
+		i64 dstSize = @sizeOf<U>();
+		i64 totalBytes = self.count * srcSize;
+		if (totalBytes % dstSize != 0) {
+			throw InvalidArgumentError("byte length is not divisible by target element size");
+		}
+		if (@addressInt(self.rangeAddr) % u64(dstSize) != 0) {
+			throw InvalidArgumentError("memory address is not aligned to target element size");
+		}
+		return MemoryRange<U>(self.owned, @reinterpretAddress<U>(self.rangeAddr), totalBytes / dstSize, 0);
+	}
+
+	/// Elementwise equality comparison against `other`.
+	@when(T : IEquatable) public bool equals(MemoryRange<T> other) {
+		if (self.count != other.count) {
+			return false;
+		}
+		for (i64 i = 0; i < self.count; i += 1) {
+			if (Memory.read(self.rangeAddr, i) != Memory.read(other.rangeAddr, i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+}

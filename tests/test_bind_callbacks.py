@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import bind_c, bind_classify, bind_emit, build, conventions, loader  # noqa: E402
 
-LANGUAGE, CORE = ROOT / "spec", ROOT / "tests" / "corpus" / "Core"
+LANGUAGE, CORE = ROOT / "spec", ROOT / "stdlib" / "Core"
 
 
 def _make_pkg(tmp: Path, name: str, files: dict[str, str]) -> Path:

@@ -16,6 +16,7 @@ import tomllib
 from pathlib import Path
 
 from . import bind_gen, conventions, jobs, reader
+from .run import BuildError
 from .scheduler import Job
 from .store import digest, key
 
@@ -29,10 +30,8 @@ SNAKE_RE = re.compile(r"([a-z0-9])([A-Z])")
 MAX_DEPTH = 32
 
 
-class GenError(RuntimeError):
-    def __init__(self, code: str, message: str):
-        super().__init__(message)
-        self.code = code
+class GenError(BuildError):
+    pass
 
 
 def _csv(raw) -> list[str]:
@@ -55,13 +54,11 @@ def _transform(val: str, op: str) -> str:
     if op == "pascal":
         return "".join(p[:1].upper() + p[1:] for p in re.split(r"[^A-Za-z0-9]+", val) if p)
     if op == "camel":
-        p = _transform(val, "pascal")
-        return (p[:1].lower() + p[1:]) if p else ""
+        return (p[:1].lower() + p[1:]) if (p := _transform(val, "pascal")) else ""
     if op == "snake":
         return SNAKE_RE.sub(r"\1_\2", re.sub(r"[^A-Za-z0-9]+", "_", val)).strip("_").lower()
     if op == "escape":
-        return (val.replace("\\", "\\\\").replace('"', '\\"')
-                .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t"))
+        return json.dumps(val, ensure_ascii=False)[1:-1]
     if op == "num":
         try:
             return str(int(val, 0))
@@ -122,19 +119,17 @@ def _load_tables(schema_files: list[tuple[str, str]], data_files: list[tuple[str
     flags, raw_rows = frozenset({true_s, false_s, "yes", "no", "1", "0"}), []
     for label, text in (*schema_files, *data_files):
         for decl in reader.Reader(text, label).declarations():
-            if not isinstance(decl, reader.Declaration):
-                raise GenError("E0144", f"{decl.where}: table files allow declarations only")
+            if not isinstance(decl, reader.Declaration) or decl.keyword not in ("schema", "row"):
+                raise GenError("E0144", f"{decl.where}: table files allow `schema` and `row` declarations only")
             if decl.keyword == "schema":
                 if decl.name in schemas:
                     raise GenError("E0144", f"{decl.where}: duplicate schema '{decl.name}'")
                 schemas[decl.name], rows[decl.name] = _parse_schema(decl, true_s), []
-            elif decl.keyword == "row":
+            else:
                 anns = decl.all("row")
                 if len(anns) != 1:
                     raise GenError("E0144", f"{decl.where}: row '{decl.name}' requires one @row")
                 raw_rows.append((anns[0].text(), decl.name, dict(anns[0].named), decl.where))
-            else:
-                raise GenError("E0144", f"{decl.where}: unexpected '{decl.keyword}' in table file")
     for sname, sc in schemas.items():
         if sc["parent"] and (sc["parent"] not in schemas or sc["parent"] == sname):
             raise GenError("E0144", f"{sc['where']}: schema '{sname}' references invalid parent '{sc['parent']}'")
@@ -367,8 +362,7 @@ def gen_entry(run, root: str, host: str, entry_json: str):
         out["diagnostics"].append([run.display(os.path.join(root, "btrc.toml")), 0, 0, err.code, str(err)])
         return out
     all_paths = [p for _, p in (*s_refs, *d_refs, t_ref)]
-    present = [p for p in all_paths if os.path.isfile(p)]
-    absent = [p for p in all_paths if not os.path.isfile(p)]
+    present, absent = [p for p in all_paths if os.path.isfile(p)], [p for p in all_paths if not os.path.isfile(p)]
     if present:
         run.stamp(present)
     yield [("file", p) for p in all_paths]
@@ -411,42 +405,54 @@ def _valid_entry(run, entry) -> str | None:
     return None
 
 
+def gen_file(run, owner: str, path: str):
+    """Returns digest for a generated module, evaluating dependency entries lazily on first import."""
+    [ginfo] = yield [("generated", owner)]
+    if path in ginfo["digests"]:
+        return ginfo["digests"][path]
+    if path in ginfo.get("lazy", ()):
+        [res] = yield [("gen entry", owner, *ginfo["lazy"][path])]
+        if res["diagnostics"]:
+            d = res["diagnostics"][0]
+            raise GenError(d[3], f"{d[0]}: {d[4]}" if d[0] else d[4])
+        return res["digest"] or None
+    return None
+
+
 def generated(run, root: str, toml_path: str):
-    """Evaluates all active `[[generate]]` entries in `btrc.toml` in parallel."""
-    out = {"modules": [], "digests": {}, "deps": [], "absent": [], "diagnostics": []}
+    """Evaluates active `[[generate]]` entries (eagerly for root package, lazily for dependencies)."""
+    out = {"modules": [], "digests": {}, "lazy": {}, "deps": [], "absent": [], "diagnostics": []}
     try:
         entries = tomllib.loads(run.read(toml_path)).get("generate", [])
     except (OSError, tomllib.TOMLDecodeError):
         return out
     if not entries:
         return out
+    disp = run.display(toml_path)
     if not isinstance(entries, list):
-        out["diagnostics"].append([run.display(toml_path), 0, 0, "E0144", "`generate` must be an array of tables"])
-        return out
-    host = bind_gen.active_os(conventions.load_surface(run.language), run.target_name)
-    active, seen = [], set()
+        return {**out, "diagnostics": [[disp, 0, 0, "E0144", "`generate` must be an array of tables"]]}
+    host, active, seen = bind_gen.active_os(conventions.load_surface(run.language), run.target_name), [], set()
     for entry in entries:
         if (err := _valid_entry(run, entry)) is not None:
-            out["diagnostics"].append([run.display(toml_path), 0, 0, "E0144", err])
-            return out
+            return {**out, "diagnostics": [[disp, 0, 0, "E0144", err]]}
         if entry.get("os") is not None and host not in entry["os"]:
             continue
         mod = entry["module"]
         if mod in seen:
-            out["diagnostics"].append([run.display(toml_path), 0, 0, "E0144", f"duplicate generate module '{mod}'"])
-            return out
+            return {**out, "diagnostics": [[disp, 0, 0, "E0144", f"duplicate generate module '{mod}'"]]}
         seen.add(mod)
         active.append((mod, json.dumps(entry, sort_keys=True)))
     if not active:
         return out
+    if root != run.package:
+        gdir = Path(run.scoped_dir("generated", root))
+        out["modules"] = [[str(gdir / f"{m}{run.suffix}"), m] for m, _ in active]
+        out["lazy"] = {str(gdir / f"{m}{run.suffix}"): [m, host, ej] for m, ej in active}
+        return out
     results = yield [("gen entry", root, mod, host, ej) for mod, ej in active]
-    deps, absent = set(), set()
-    for r in results:
-        deps.update(r["deps"])
-        absent.update(r["absent"])
-        out["diagnostics"].extend(r["diagnostics"])
-        if r["path"]:
-            out["modules"].append([r["path"], r["module"]])
-            out["digests"][r["path"]] = r["digest"]
-    out["deps"], out["absent"] = sorted(deps), sorted(absent)
+    out["deps"] = sorted({p for r in results for p in r["deps"]})
+    out["absent"] = sorted({p for r in results for p in r["absent"]})
+    out["diagnostics"] = [d for r in results for d in r["diagnostics"]]
+    out["modules"] = [[r["path"], r["module"]] for r in results if r["path"]]
+    out["digests"] = {r["path"]: r["digest"] for r in results if r["path"]}
     return out

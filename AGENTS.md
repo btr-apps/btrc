@@ -72,10 +72,10 @@ from the packages its package depends on. A folder inside a package with a packa
 own is another package. A build reads the package's modules and the modules those import. A
 module is named by its package, its folders and its file, and each of those is a name of the
 language. A module can't declare the name of a module inside it.
-A package with `@prelude`, as `tests/corpus/Core` has, needs no `import`: every module of a
-package that depends on it has imported all of its modules.
+A package with `@prelude`, as `stdlib/Core` has, needs no `import`: every module of a
+package that depends on it has imported all of its top-level modules (subfolders remain opt-in).
 
-That package stands in for the runtime package until the standard library is written. It says
+`stdlib/Core` is the standard library's runtime package. It says
 `@native` too, so its modules can declare a function with no code, for the target to supply:
 `@native static T read<T>(Address<T> start, i64 index);`. The function's code is a `native`
 template in the target's file, under the function's full name: its module, its class, then its

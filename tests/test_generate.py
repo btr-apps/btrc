@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 
-CORE = ROOT / "tests" / "corpus" / "Core"
+CORE = ROOT / "stdlib" / "Core"
 
 
 def _write(base: Path, rel: str, text: str) -> Path:
@@ -267,6 +267,32 @@ void main() {
         _write(usr, "Main.btrc", "void main() { Console.print(@sizeOf<i64>()); }\n")
         bad = build(usr, self.store)
         self.assertTrue(any("E0123" in d for d in bad.diagnostics), bad.diagnostics)
+
+    def test_lazy_dependency_generate_skips_unused_tables(self):
+        dep = self._pkg("BigDep")
+        _write(dep, "btrc.toml",
+               '[[generate]]\nmodule = "BigDep.Used"\nschema = ["t/used.btrd"]\ntemplate = "t/e.btrd"\n'
+               '[[generate]]\nmodule = "BigDep.Unused"\nschema = ["t/missing.btrd"]\ntemplate = "t/e.btrd"\n')
+        _write(dep, "t/used.btrd", '@schema(fields = "v", types = "v:num")\nschema s;\n@row("s", v = 7)\nrow a;\n')
+        _write(dep, "t/e.btrd",
+               '@render("file", body = "public i64 num() {{ return {@v}; }}\\n")\nrender file;\n'
+               '@render("v", each = "s", body = "{v}")\nrender v;\n')
+        _write(dep, "Plain.btrc", "public i64 plain() { return 1; }\n")
+        app = self._pkg("LazyApp", extra_deps=f'@path("{dep}") dependency BigDep;\n')
+        _write(app, "Main.btrc", "import BigDep.Plain;\nvoid main() { Console.print(plain()); }\n")
+        # Neither Used nor Unused is imported -> zero generate steps run!
+        r0 = build(app, self.store)
+        self.assertEqual(r0.diagnostics, [])
+        self.assertFalse(any(s.startswith("generate ") for s in r0.ran()), r0.ran())
+        # Importing BigDep.Used generates ONLY BigDep.Used and succeeds!
+        _write(app, "Main.btrc", "import BigDep.Used;\nvoid main() { Console.print(num()); }\n")
+        r1 = build(app, self.store)
+        self.assertEqual(r1.diagnostics, [])
+        self.assertEqual(_run_exe(r1.executable).strip(), "7")
+        # Importing BigDep.Unused triggers its E0144 error cleanly!
+        _write(app, "Main.btrc", "import BigDep.Unused;\nvoid main() { Console.print(num()); }\n")
+        r2 = build(app, self.store)
+        self.assertTrue(any("E0144" in d and "missing generate input" in d for d in r2.diagnostics), r2.diagnostics)
 
 
 if __name__ == "__main__":

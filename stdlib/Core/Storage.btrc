@@ -3,8 +3,14 @@
 import Library.Core.Error;
 import Library.Core.Memory;
 
+/// Package-private pin contract allowing `MemoryRange<U>` views to keep underlying `Storage<T>` alive.
+interface IStoragePin {
+	@realtime void pin();
+	@realtime void unpin();
+}
+
 /// `capacity` slots, of which the first `count` hold values.
-class Storage<T> {
+class Storage<T> implements IStoragePin {
 	Address<T> start;
 	i64 capacity;
 	i64 count = 0;
@@ -28,5 +34,20 @@ class Storage<T> {
 		Memory.free(self.start);
 		self.count = 0;
 		self.capacity = 0;
+	}
+
+	@realtime public void pin() {
+		self.pinned += 1;
+	}
+
+	@realtime public void unpin() {
+		self.pinned -= 1;
+	}
+
+	void clear() {
+		if (self.count > 0) {
+			Memory.destroy(self.start, self.count);
+			self.count = 0;
+		}
 	}
 }

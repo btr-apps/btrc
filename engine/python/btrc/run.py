@@ -209,7 +209,7 @@ class Run:
         os.replace(graph + ".new", graph)
         live_extra, live_absent = (
             sorted({p for node, entry in self.engine.graph.items()
-                    if node[0] in ("bindings", "generated") for p in entry[0].get(field, ())})
+                    if node[0] in ("bindings", "generated", "gen entry") for p in entry[0].get(field, ())})
             for field in ("deps", "absent"))
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
         live_stamps = {p: s for p, s in self.stamps.items() if p in base_files}
@@ -276,9 +276,11 @@ class Run:
         return next((root for root in self.roots if parent == self.scoped_dir(kind, root)), None)
 
     def file(self, path: str):
-        for kind, rule in (("bindings", "bindings"), ("generated", "generated")):
-            if (owner := self.owned_root(path, kind)) is not None:
-                return (yield [(rule, owner)])[0]["digests"].get(path)
+        if (owner := self.owned_root(path, "bindings")) is not None:
+            return (yield [("bindings", owner)])[0]["digests"].get(path)
+        if (owner := self.owned_root(path, "generated")) is not None:
+            from . import gen_btrd
+            return (yield from gen_btrd.gen_file(self, owner, path))
         return self.digests.get(path)
         yield
 

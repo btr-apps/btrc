@@ -168,7 +168,7 @@ class FormatterTests(unittest.TestCase):
         self.assertEqual(formatter.format_source(m_fmt, self.loaded), m_fmt)
         self.assertEqual(ast_of(m_fmt, self.loaded), ast_of(more, self.loaded))
         # Real Core corpus formatting checks (constructors, @blocking, implements, enums).
-        core = ROOT / "tests" / "corpus" / "Core"
+        core = ROOT / "stdlib" / "Core"
         self.assertIn("@blocking(spawn, threadWait)", formatter.format_source((core / "Parallel.btrc").read_text(), self.loaded))
         self.assertIn("implements IIterable<T> {", formatter.format_source((core / "Vector.btrc").read_text(), self.loaded))
         self.assertIn("\tStorage(i64 capacity) {\n\t\tif (capacity < 0) {",

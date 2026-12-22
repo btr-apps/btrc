@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc import bind_c, bind_classify, bind_foreign, bind_gen, bind_scan, build, conventions, jobs  # noqa: E402
 from tests.test_binding_readers import build_synthetic_classfile  # noqa: E402
 
-CORE = ROOT / "tests" / "corpus" / "Core"
+CORE = ROOT / "stdlib" / "Core"
 
 
 def make_package(tmp: Path, pkg_name: str, files: dict[str, str], use_core: bool = True) -> Path:

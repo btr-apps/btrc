@@ -1,0 +1,266 @@
+//! Map: O(1) amortized insertion-order hash map.
+
+import Library.Core.Error;
+import Library.Core.IHashable;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.Storage;
+import Library.Core.Vector;
+
+/// Keys paired with values in insertion order, indexed by an open-addressing hash table.
+public class Map<K : IEquatable, V> {
+	Vector<K> entryKeys;
+	Vector<V> entryValues;
+	Vector<u64> entryHashes;
+	Vector<bool> entryAlive;
+	Storage<i64> buckets;
+	i64 liveCount = 0;
+	i64 usedSlots = 0;
+	bool dirty = false;
+
+	/// An empty map with room for `capacity` entries.
+	public Map(i64 capacity = 0) {
+		self.entryKeys = Vector<K>(capacity);
+		self.entryValues = Vector<V>(capacity);
+		self.entryHashes = Vector<u64>(capacity);
+		self.entryAlive = Vector<bool>(capacity);
+		self.buckets = Storage<i64>(0);
+	}
+
+	/// How many live entries the map contains.
+	@inline @realtime @range(min = 0) public i64 length { get => self.liveCount; }
+
+	/// Whether the map contains zero entries.
+	@inline @realtime public bool isEmpty { get => self.liveCount == 0; }
+
+	private u64 hashKey(K key) {
+		IHashable? h = @tryAs<IHashable>(key);
+		if (h != null) {
+			return h.hashCode();
+		}
+		return @hashBits(key);
+	}
+
+	private i64 findSlot(K key, u64 hash) {
+		i64 cap = self.buckets.capacity;
+		if (cap == 0) {
+			return -1;
+		}
+		u64 mask = u64(cap - 1);
+		i64 slot = i64(hash & mask);
+		for (i64 step = 0; step < cap; step += 1) {
+			i64 raw = Memory.read(self.buckets.start, slot);
+			if (raw == 0) {
+				return -1;
+			}
+			if (raw > 0) {
+				i64 idx = raw - 1;
+				if (self.entryHashes.get(idx) == hash && self.entryKeys.get(idx) == key) {
+					return slot;
+				}
+			}
+			slot = i64((u64(slot) + 1) & mask);
+		}
+		return -1;
+	}
+
+	private void rehash(i64 newCap) {
+		i64 cap = 8;
+		while (cap < newCap) {
+			cap = cap * 2;
+		}
+		Storage<i64> next = Storage<i64>(cap);
+		next.count = cap;
+		u64 mask = u64(cap - 1);
+		i64 used = 0;
+		for (i64 idx = 0; idx < self.entryKeys.length; idx += 1) {
+			if (!self.entryAlive.get(idx)) {
+				continue;
+			}
+			i64 slot = i64(self.entryHashes.get(idx) & mask);
+			while (Memory.read(next.start, slot) != 0) {
+				slot = i64((u64(slot) + 1) & mask);
+			}
+			Memory.write(next.start, slot, idx + 1);
+			used += 1;
+		}
+		self.buckets = next;
+		self.usedSlots = used;
+	}
+
+	private void compact() {
+		if (!self.dirty) {
+			return;
+		}
+		Vector<K> nextKeys = Vector<K>(self.liveCount);
+		Vector<V> nextVals = Vector<V>(self.liveCount);
+		Vector<u64> nextHashes = Vector<u64>(self.liveCount);
+		Vector<bool> nextAlive = Vector<bool>(self.liveCount);
+		for (i64 i = 0; i < self.entryKeys.length; i += 1) {
+			if (self.entryAlive.get(i)) {
+				nextKeys.push(self.entryKeys.get(i));
+				nextVals.push(self.entryValues.get(i));
+				nextHashes.push(self.entryHashes.get(i));
+				nextAlive.push(true);
+			}
+		}
+		self.entryKeys = nextKeys;
+		self.entryValues = nextVals;
+		self.entryHashes = nextHashes;
+		self.entryAlive = nextAlive;
+		self.dirty = false;
+		if (self.liveCount > 0) {
+			self.rehash(Math.max(8, self.liveCount * 2));
+		} else {
+			self.buckets = Storage<i64>(0);
+			self.usedSlots = 0;
+		}
+	}
+
+	/// Adds a key and its value, or updates the value if the key is already present.
+	public void set(K key, V value) {
+		u64 hash = self.hashKey(key);
+		if (self.buckets.capacity == 0) {
+			self.rehash(8);
+		} else {
+			if ((self.usedSlots + 1) * 10 >= self.buckets.capacity * 7) {
+				if (self.dirty && self.entryKeys.length > self.liveCount * 2) {
+					self.compact();
+				} else {
+					self.rehash(Math.max(self.buckets.capacity * 2, self.liveCount * 2 + 8));
+				}
+			}
+		}
+		i64 cap = self.buckets.capacity;
+		u64 mask = u64(cap - 1);
+		i64 slot = i64(hash & mask);
+		i64 firstTomb = -1;
+		for (i64 step = 0; step < cap; step += 1) {
+			i64 raw = Memory.read(self.buckets.start, slot);
+			if (raw == 0) {
+				i64 dst = firstTomb >= 0 ? firstTomb : slot;
+				i64 idx = self.entryKeys.length;
+				self.entryKeys.push(key);
+				self.entryValues.push(value);
+				self.entryHashes.push(hash);
+				self.entryAlive.push(true);
+				Memory.write(self.buckets.start, dst, idx + 1);
+				self.liveCount += 1;
+				if (firstTomb < 0) {
+					self.usedSlots += 1;
+				}
+				return;
+			}
+			if (raw < 0) {
+				if (firstTomb < 0) {
+					firstTomb = slot;
+				}
+			} else {
+				i64 idx = raw - 1;
+				if (self.entryHashes.get(idx) == hash && self.entryKeys.get(idx) == key) {
+					self.entryValues.set(idx, value);
+					return;
+				}
+			}
+			slot = i64((u64(slot) + 1) & mask);
+		}
+		// Fallback if table had only tombstones.
+		self.compact();
+		self.set(key, value);
+	}
+
+	/// Whether `key` is currently present in the map.
+	public bool has(K key) {
+		return self.findSlot(key, self.hashKey(key)) >= 0;
+	}
+
+	/// The value for `key`, or `null` if the key is not present.
+	public V? get(K key) {
+		i64 slot = self.findSlot(key, self.hashKey(key));
+		if (slot < 0) {
+			return null;
+		}
+		return self.entryValues.get(Memory.read(self.buckets.start, slot) - 1);
+	}
+
+	/// The value for `key`, or `fallback` if the key is not present.
+	public V getOr(K key, V fallback) {
+		i64 slot = self.findSlot(key, self.hashKey(key));
+		if (slot < 0) {
+			return fallback;
+		}
+		return self.entryValues.get(Memory.read(self.buckets.start, slot) - 1);
+	}
+
+	/// The value for `key`, or `null` if the key is not present.
+	public V? operator [](K key) {
+		return self.get(key);
+	}
+
+	/// Adds or replaces the value for `key`.
+	public void operator []=(K key, V value) {
+		self.set(key, value);
+	}
+
+	/// Removes `key` if present, returning its previous value or `null`.
+	public V? remove(K key) {
+		i64 slot = self.findSlot(key, self.hashKey(key));
+		if (slot < 0) {
+			return null;
+		}
+		i64 idx = Memory.read(self.buckets.start, slot) - 1;
+		V prev = self.entryValues.get(idx);
+		self.entryAlive.set(idx, false);
+		Memory.write(self.buckets.start, slot, -1);
+		self.liveCount -= 1;
+		self.dirty = true;
+		if (self.entryKeys.length > 16 && self.liveCount * 2 < self.entryKeys.length) {
+			self.compact();
+		}
+		return prev;
+	}
+
+	/// Removes all entries from the map.
+	public void clear() {
+		self.entryKeys.clear();
+		self.entryValues.clear();
+		self.entryHashes.clear();
+		self.entryAlive.clear();
+		self.buckets = Storage<i64>(0);
+		self.liveCount = 0;
+		self.usedSlots = 0;
+		self.dirty = false;
+	}
+
+	/// The key at insertion-order `index`.
+	public K keyAt(i64 index) {
+		if (self.dirty) {
+			self.compact();
+		}
+		return self.entryKeys.get(index);
+	}
+
+	/// The value at insertion-order `index`.
+	public V valueAt(i64 index) {
+		if (self.dirty) {
+			self.compact();
+		}
+		return self.entryValues.get(index);
+	}
+
+	/// Snapshot of all keys in insertion order.
+	public Vector<K> keysList() {
+		if (self.dirty) {
+			self.compact();
+		}
+		return self.entryKeys.clone();
+	}
+
+	/// Snapshot of all values in insertion order.
+	public Vector<V> valuesList() {
+		if (self.dirty) {
+			self.compact();
+		}
+		return self.entryValues.clone();
+	}
+}

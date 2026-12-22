@@ -52,7 +52,7 @@ def write_package(root: Path, modules: int, functions: int) -> Path:
 def write_realistic_package(root: Path, modules: int, functions: int) -> Path:
     """A realistic workload with prelude types (string, Vector, Map), interfaces, generic classes,
     properties, operators, @inline accessors, and private helpers across modules."""
-    shutil.copytree(ROOT / "tests" / "corpus" / "Core", root / "Core")
+    shutil.copytree(ROOT / "stdlib" / "Core", root / "Core", ignore=shutil.ignore_patterns("build"))
     package = root / "Realistic"
     package.mkdir(parents=True)
     (package / "package.btrd").write_text('package Realistic;\n@path("../Core")\ndependency Library.Core;\n')

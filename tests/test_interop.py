@@ -20,7 +20,7 @@ from btrc import build  # noqa: E402
 from tests.test_bindings import build_synthetic_classfile  # noqa: E402
 
 SPEC = ROOT / "spec"
-CORE = ROOT / "tests" / "corpus" / "Core"
+CORE = ROOT / "stdlib" / "Core"
 STDLIB = ROOT / "stdlib"
 
 

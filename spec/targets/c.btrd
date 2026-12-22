@@ -476,6 +476,7 @@ irreducible method;
 @emit("{result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}{parameters.defaults+:\n\n}",
 	declarations = "{result} {name}__direct__(void *self__{parameters+:, });{parameters.defaultDeclarations+:\n}",
 	helpers = "#define {name} {name}__direct__",
+	direct = "#define {name} {name}__direct__",
 	defaults = "{parameters.defaults:\n\n}",
 	inlineDeclarations = "static inline {result} {name}__direct__(void *self__{parameters+:, });\n#define {name} {name}__direct__{parameters.defaultDeclarations+:\n}",
 	inlineHelpers = "static inline {result} {name}__direct__(void *self__{parameters+:, }) {{\n\t{O} {self} = self__;\n\t{body:\n}\n}}")

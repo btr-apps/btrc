@@ -56,7 +56,7 @@ class DocsTests(unittest.TestCase):
                 "/// ```\n"
                 "public i64 inc(i64 n) { return n + 1; }\n"
             )
-            results = docs.run_samples([src], store, deps=[("Library.Core", ROOT / "tests" / "corpus" / "Core")])
+            results = docs.run_samples([src], store, deps=[("Library.Core", ROOT / "stdlib" / "Core")])
             self.assertEqual(len(results), 5)
             for item in results:
                 self.assertTrue(item["ok"], f"sample at line {item['line']} failed: {item['message']}")
@@ -144,7 +144,7 @@ class DocsTests(unittest.TestCase):
             self.assertEqual(md_a.count("Box doc."), 1)
             self.assertEqual(md_a.count("Count property."), 1)
             results = docs.run_samples([a_file], root / "store",
-                                       deps=[("Library.Core", ROOT / "tests" / "corpus" / "Core")])
+                                       deps=[("Library.Core", ROOT / "stdlib" / "Core")])
             self.assertEqual(len(results), 2)
             self.assertTrue(all(r["ok"] for r in results), results)
             self.assertEqual([r["output"] for r in results], [["5"], ["9"]])

@@ -1,2 +1,2 @@
 package Tables;
-@path("../Core") dependency Library.Core;
+dependency Library.Core;

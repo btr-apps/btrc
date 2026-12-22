@@ -1,24 +1,21 @@
-//! Task: background threads created by `spawn(...)` that return a value (`Task<T>`) or nothing (`VoidTask`).
+//! Task: structured background tasks with automatic join on destruction and error propagation.
 
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Memory;
 import Library.Core.Thread;
 
+/// Single-slot result holder shared between `Task<T>` and its background worker thread.
 class TaskBox<T> {
-	public Address<T> slot;
-	public i64 count = 0;
+	Address<T> slot;
+	i64 count = 0;
 
-	@trace(slot, count);
-
-	public TaskBox(Address<T> slot) {
+	TaskBox(Address<T> slot) {
 		self.slot = slot;
 	}
 
-	public ~TaskBox() {
-		if (self.count > 0) {
-			Memory.destroy(self.slot, self.count);
-		}
+	~TaskBox() {
+		Memory.destroy(self.slot, self.count);
 		Memory.free(self.slot);
 		self.count = 0;
 	}

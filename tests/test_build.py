@@ -32,6 +32,8 @@ class Workspace:
         self.root = Path(directory.name)
         self.package = self.root / corpus
         shutil.copytree(ROOT / "tests" / "corpus", self.root, dirs_exist_ok=True)
+        shutil.copytree(ROOT / "stdlib" / "Core", self.root / "Core",
+                        ignore=shutil.ignore_patterns("build"), dirs_exist_ok=True)
         self.store = store or self.root / "store"
         self.language = ROOT / "spec"
 

@@ -1,0 +1,418 @@
+//! Math: deterministic numeric utilities and pure-btrc IEEE-754 transcendental functions.
+
+/// Mathematical constants and functions.
+public class Math {
+	/// Ratio of a circle's circumference to its diameter (`pi`).
+	@inline @realtime public static f64 pi() { return 3.14159265358979323846; }
+
+	/// Full turn in radians (`2 * pi`).
+	@inline @realtime public static f64 tau() { return 6.28318530717958647692; }
+
+	/// Euler's number (`e`).
+	@inline @realtime public static f64 e() { return 2.71828182845904523536; }
+
+	/// Natural logarithm of 2.
+	@inline @realtime public static f64 ln2() { return 0.69314718055994530942; }
+
+	/// Natural logarithm of 10.
+	@inline @realtime public static f64 ln10() { return 2.30258509299404568402; }
+
+	/// Square root of 2.
+	@inline @realtime public static f64 sqrt2() { return 1.41421356237309504880; }
+
+	/// Positive IEEE-754 infinity.
+	@inline @realtime public static f64 inf() {
+		return @fromF64Bits(0x7FF0000000000000);
+	}
+
+	/// Canonical quiet NaN.
+	@inline @realtime public static f64 nan() {
+		return @fromF64Bits(0x7FF8000000000000);
+	}
+
+	/// The larger of two numbers.
+	@realtime public static T max<T : number>(T a, T b) {
+		if (a > b) {
+			return a;
+		}
+		return b;
+	}
+
+	/// The smaller of two numbers.
+	@realtime public static T min<T : number>(T a, T b) {
+		if (a < b) {
+			return a;
+		}
+		return b;
+	}
+
+	/// Clamps `value` into `[low, high]`.
+	@realtime public static T clamp<T : number>(T value, T low, T high) {
+		if (value < low) {
+			return low;
+		}
+		if (value > high) {
+			return high;
+		}
+		return value;
+	}
+
+	/// Absolute value of a number.
+	@realtime public static T abs<T : number>(T x) {
+		if (x < 0) {
+			return 0 - x;
+		}
+		return x;
+	}
+
+	/// Absolute value of an `f64` (clears sign bit, turning `-0.0` into `+0.0`).
+	@inline @realtime public static f64 absFloat(f64 x) {
+		return @fromF64Bits(@f64Bits(x) & 0x7FFFFFFFFFFFFFFF);
+	}
+
+	/// Linear interpolation `a + (b - a) * t`.
+	@inline @realtime public static f64 lerp(f64 a, f64 b, f64 t) {
+		return a + (b - a) * t;
+	}
+
+	/// Whether `x` is IEEE-754 NaN.
+	@inline @realtime public static bool isNaN(f64 x) {
+		return x != x;
+	}
+
+	/// Whether `x` is `+inf` or `-inf`.
+	@inline @realtime public static bool isInfinite(f64 x) {
+		return (@f64Bits(x) & 0x7FFFFFFFFFFFFFFF) == 0x7FF0000000000000;
+	}
+
+	/// Whether `x` is neither NaN nor infinite.
+	@inline @realtime public static bool isFinite(f64 x) {
+		return ((@f64Bits(x) >> 52) & 0x7FF) != 0x7FF;
+	}
+
+	/// Bitwise reinterpret of `f32` as IEEE-754 `u32`.
+	@inline @realtime public static u32 f32ToBits(f32 x) {
+		return @f32Bits(x);
+	}
+
+	/// Bitwise reinterpret of IEEE-754 `u32` as `f32`.
+	@inline @realtime public static f32 f32FromBits(u32 bits) {
+		return @fromF32Bits(bits);
+	}
+
+	/// Bitwise reinterpret of `f64` as IEEE-754 `u64`.
+	@inline @realtime public static u64 f64ToBits(f64 x) {
+		return @f64Bits(x);
+	}
+
+	/// Bitwise reinterpret of IEEE-754 `u64` as `f64`.
+	@inline @realtime public static f64 f64FromBits(u64 bits) {
+		return @fromF64Bits(bits);
+	}
+
+	/// Truncates fractional part toward zero.
+	@realtime public static f64 trunc(f64 x) {
+		if (!Math.isFinite(x) || Math.absFloat(x) >= 4503599627370496.0) {
+			return x;
+		}
+		i64 n = i64(x);
+		return f64(n);
+	}
+
+	/// Largest integral value `<= x`.
+	@realtime public static f64 floor(f64 x) {
+		if (!Math.isFinite(x) || Math.absFloat(x) >= 4503599627370496.0) {
+			return x;
+		}
+		f64 t = Math.trunc(x);
+		if (x < t) {
+			return t - 1.0;
+		}
+		return t;
+	}
+
+	/// Smallest integral value `>= x`.
+	@realtime public static f64 ceil(f64 x) {
+		if (!Math.isFinite(x) || Math.absFloat(x) >= 4503599627370496.0) {
+			return x;
+		}
+		f64 t = Math.trunc(x);
+		if (x > t) {
+			return t + 1.0;
+		}
+		return t;
+	}
+
+	/// Rounds to nearest integer, ties away from zero.
+	@realtime public static f64 round(f64 x) {
+		if (!Math.isFinite(x) || Math.absFloat(x) >= 4503599627370496.0) {
+			return x;
+		}
+		return x >= 0.0 ? Math.floor(x + 0.5) : Math.ceil(x - 0.5);
+	}
+
+	/// Exact IEEE-754 power-of-two scaling `x * 2^exp`.
+	@realtime public static f64 ldexp(f64 x, i64 exp) {
+		if (x == 0.0 || !Math.isFinite(x) || exp == 0) {
+			return x;
+		}
+		f64 out = x;
+		i64 e = exp;
+		while (e > 1023) {
+			out = out * @fromF64Bits(u64(2046) << 52);
+			e -= 1023;
+		}
+		while (e < -1022) {
+			out = out * @fromF64Bits(u64(1) << 52);
+			e += 1022;
+		}
+		return out * @fromF64Bits(u64(e + 1023) << 52);
+	}
+
+	/// Square root using bit-seeded Newton-Raphson refinement (full double precision).
+	@realtime public static f64 sqrt(f64 x) {
+		if (Math.isNaN(x) || x < 0.0) {
+			return Math.nan();
+		}
+		if (x == 0.0 || Math.isInfinite(x)) {
+			return x;
+		}
+		// Rescale subnormals before seeding.
+		f64 v = x;
+		i64 shift = 0;
+		if (v < 2.2250738585072014e-308) {
+			v = Math.ldexp(v, 54);
+			shift = -27;
+		}
+		u64 bits = @f64Bits(v);
+		f64 y = @fromF64Bits((bits >> 1) + 0x1FF8000000000000);
+		for (i64 i = 0; i < 6; i += 1) {
+			y = 0.5 * (y + v / y);
+		}
+		return shift != 0 ? Math.ldexp(y, shift) : y;
+	}
+
+	/// Exponential function `e^x`.
+	@realtime public static f64 exp(f64 x) {
+		if (Math.isNaN(x)) {
+			return x;
+		}
+		if (x > 709.782712893384) {
+			return Math.inf();
+		}
+		if (x < -745.1332191019412) {
+			return 0.0;
+		}
+		i64 k = i64(Math.floor(x / Math.ln2() + 0.5));
+		f64 r = x - f64(k) * 0.693147180369123816490 - f64(k) * 1.90821492927058770002e-10;
+		f64 p = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666666666666666 + r * (0.041666666666666664
+			+ r * (0.008333333333333333 + r * (0.001388888888888889 + r * (0.0001984126984126984
+			+ r * (0.0000248015873015873 + r * (2.755731922398589e-6 + r * (2.755731922398589e-7
+			+ r * (2.505210838544172e-8 + r * (2.08767569878681e-9 + r * 1.6059043836821613e-10))))))))))));
+		return Math.ldexp(p, k);
+	}
+
+	/// Natural logarithm `ln(x)`.
+	@realtime public static f64 log(f64 x) {
+		if (Math.isNaN(x) || x < 0.0) {
+			return Math.nan();
+		}
+		if (x == 0.0) {
+			return -Math.inf();
+		}
+		if (Math.isInfinite(x)) {
+			return Math.inf();
+		}
+		f64 v = x;
+		i64 k = 0;
+		if (v < 2.2250738585072014e-308) {
+			v = Math.ldexp(v, 54);
+			k -= 54;
+		}
+		u64 bits = @f64Bits(v);
+		i64 exp = i64((bits >> 52) & 0x7FF) - 1023;
+		k += exp;
+		f64 m = @fromF64Bits((bits & 0x000FFFFFFFFFFFFF) | 0x3FF0000000000000);
+		if (m > Math.sqrt2()) {
+			m = m * 0.5;
+			k += 1;
+		}
+		f64 s = (m - 1.0) / (m + 1.0);
+		f64 s2 = s * s;
+		f64 poly = 2.0 * s * (1.0 + s2 * (0.3333333333333333 + s2 * (0.2 + s2 * (0.14285714285714285
+			+ s2 * (0.1111111111111111 + s2 * (0.09090909090909091 + s2 * (0.07692307692307693
+			+ s2 * 0.06666666666666667)))))));
+		return f64(k) * Math.ln2() + poly;
+	}
+
+	/// Base-2 logarithm.
+	@realtime public static f64 log2(f64 x) {
+		return Math.log(x) / Math.ln2();
+	}
+
+	/// Base-10 logarithm.
+	@realtime public static f64 log10(f64 x) {
+		return Math.log(x) / Math.ln10();
+	}
+
+	/// Raises `base` to the power `exponent`.
+	@realtime public static f64 pow(f64 base, f64 exponent) {
+		if (exponent == 0.0) {
+			return 1.0;
+		}
+		if (Math.isNaN(base) || Math.isNaN(exponent)) {
+			return Math.nan();
+		}
+		if (base == 1.0) {
+			return 1.0;
+		}
+		if (base == 0.0) {
+			return exponent > 0.0 ? 0.0 : Math.inf();
+		}
+		if (base < 0.0) {
+			f64 t = Math.trunc(exponent);
+			if (t != exponent) {
+				return Math.nan();
+			}
+			f64 mag = Math.exp(exponent * Math.log(-base));
+			i64 parity = i64(t) & 1;
+			return parity != 0 ? -mag : mag;
+		}
+		return Math.exp(exponent * Math.log(base));
+	}
+
+	private static f64 sinKernel(f64 r) {
+		f64 r2 = r * r;
+		return r * (1.0 + r2 * (-0.16666666666666666 + r2 * (0.008333333333333333
+			+ r2 * (-0.0001984126984126984 + r2 * (2.755731922398589e-6
+			+ r2 * (-2.505210838544172e-8 + r2 * (1.6059043836821613e-10
+			+ r2 * (-7.647163731819816e-13 + r2 * 2.8114572543455206e-15))))))));
+	}
+
+	private static f64 cosKernel(f64 r) {
+		f64 r2 = r * r;
+		return 1.0 + r2 * (-0.5 + r2 * (0.041666666666666664 + r2 * (-0.001388888888888889
+			+ r2 * (0.0000248015873015873 + r2 * (-2.755731922398589e-7 + r2 * (2.08767569878681e-9
+			+ r2 * (-1.1470745597729725e-11 + r2 * 4.779477332387385e-14)))))));
+	}
+
+	/// Sine of `x` in radians.
+	@realtime public static f64 sin(f64 x) {
+		if (!Math.isFinite(x)) {
+			return Math.nan();
+		}
+		f64 halfPi = 1.57079632679489661923;
+		f64 qf = Math.floor(x / halfPi + 0.5);
+		f64 r = x - qf * 1.57079632673412561417 - qf * 6.07710050650619224932e-11;
+		i64 q = i64(qf) & 3;
+		if (q == 0) {
+			return Math.sinKernel(r);
+		}
+		if (q == 1) {
+			return Math.cosKernel(r);
+		}
+		if (q == 2) {
+			return -Math.sinKernel(r);
+		}
+		return -Math.cosKernel(r);
+	}
+
+	/// Cosine of `x` in radians.
+	@realtime public static f64 cos(f64 x) {
+		if (!Math.isFinite(x)) {
+			return Math.nan();
+		}
+		return Math.sin(x + 1.57079632679489661923);
+	}
+
+	/// Tangent of `x` in radians.
+	@realtime public static f64 tan(f64 x) {
+		return Math.sin(x) / Math.cos(x);
+	}
+
+	/// Arctangent of `x` in radians in `[-PI/2, PI/2]`.
+	@realtime public static f64 atan(f64 x) {
+		if (Math.isNaN(x)) {
+			return x;
+		}
+		bool neg = x < 0.0;
+		f64 a = Math.absFloat(x);
+		if (Math.isInfinite(a)) {
+			return neg ? -1.57079632679489661923 : 1.57079632679489661923;
+		}
+		// Range reduction to [0, tan(PI/12)] = [0, 0.26795] for fast full-precision series.
+		bool inv = a > 1.0;
+		if (inv) {
+			a = 1.0 / a;
+		}
+		bool shifted = a > 0.2679491924311227;
+		if (shifted) {
+			f64 sq3 = 1.73205080756887729353;
+			a = (sq3 * a - 1.0) / (sq3 + a);
+		}
+		f64 a2 = a * a;
+		f64 res = a * (1.0 + a2 * (-0.3333333333333333 + a2 * (0.2 + a2 * (-0.14285714285714285
+			+ a2 * (0.1111111111111111 + a2 * (-0.09090909090909091 + a2 * (0.07692307692307693
+			+ a2 * (-0.06666666666666667 + a2 * (0.058823529411764705 + a2 * (-0.05263157894736842
+			+ a2 * (0.047619047619047616 + a2 * (-0.043478260869565216 + a2 * 0.04))))))))))));
+		if (shifted) {
+			res = res + 0.52359877559829887308;
+		}
+		if (inv) {
+			res = 1.57079632679489661923 - res;
+		}
+		return neg ? -res : res;
+	}
+
+	/// Two-argument arctangent `atan2(y, x)` in `[-PI, PI]`.
+	@realtime public static f64 atan2(f64 y, f64 x) {
+		if (Math.isNaN(y) || Math.isNaN(x)) {
+			return Math.nan();
+		}
+		if (x > 0.0) {
+			return Math.atan(y / x);
+		}
+		if (x < 0.0) {
+			return y >= 0.0 ? (Math.atan(y / x) + Math.pi()) : (Math.atan(y / x) - Math.pi());
+		}
+		if (y > 0.0) {
+			return 1.57079632679489661923;
+		}
+		if (y < 0.0) {
+			return -1.57079632679489661923;
+		}
+		return 0.0;
+	}
+
+	/// Arcsine of `x` in `[-PI/2, PI/2]`.
+	@realtime public static f64 asin(f64 x) {
+		if (Math.isNaN(x) || x < -1.0 || x > 1.0) {
+			return Math.nan();
+		}
+		return Math.atan2(x, Math.sqrt(1.0 - x * x));
+	}
+
+	/// Arccosine of `x` in `[0, PI]`.
+	@realtime public static f64 acos(f64 x) {
+		if (Math.isNaN(x) || x < -1.0 || x > 1.0) {
+			return Math.nan();
+		}
+		return Math.atan2(Math.sqrt(1.0 - x * x), x);
+	}
+
+	/// Overflow-safe Euclidean hypotenuse `sqrt(x*x + y*y)`.
+	@realtime public static f64 hypot(f64 x, f64 y) {
+		f64 ax = Math.absFloat(x);
+		f64 ay = Math.absFloat(y);
+		if (Math.isInfinite(ax) || Math.isInfinite(ay)) {
+			return Math.inf();
+		}
+		f64 hi = ax > ay ? ax : ay;
+		f64 lo = ax > ay ? ay : ax;
+		if (hi == 0.0) {
+			return 0.0;
+		}
+		f64 r = lo / hi;
+		return hi * Math.sqrt(1.0 + r * r);
+	}
+}
