@@ -71,6 +71,26 @@ i32 externErrno();
 @extern @irreducible("@externWinError")
 i32 externWinError();
 
+/// Reads the calling thread's Winsock last-error code.
+@extern @irreducible("@externWsaError")
+i32 externWsaError();
+
+/// True when a foreign address equals the Win32 `INVALID_HANDLE_VALUE` sentinel (`(uintptr_t)-1`).
+@extern @irreducible("@externIsInvalidHandle(ptr)")
+bool externIsInvalidHandle<T>(Address<T> ptr);
+
+/// Allocates a zero-initialized native pointer array of `count` slots for NUL-terminated string lists.
+@extern @irreducible("@externPtrListAlloc(count)")
+Address<Address<u8>> externPtrListAlloc(i64 count);
+
+/// Stores one raw byte address at `index` inside a pointer array allocated by `@externPtrListAlloc`.
+@extern @irreducible("@externPtrListSet(list, index, ptr);")
+Statement externPtrListSet(Address<Address<u8>> list, i64 index, Address<u8> ptr);
+
+/// Frees a pointer array allocated by `@externPtrListAlloc` (no-op when null).
+@extern @irreducible("@externPtrListFree(list);")
+Statement externPtrListFree(Address<Address<u8>> list);
+
 /// Takes the address of a local variable for foreign out-parameters.
 @extern @irreducible("@addressOf(target)")
 Address<T> addressOf<T>(@lvalue T target);
@@ -115,12 +135,15 @@ Statement externCopyBytes(Address<u8> dst, Address<u8> src, i64 count);
 	rawPtr = "Address<u8>",
 	rawVoid = "void",
 	rawByte = "u8",
+	rawU16 = "u16",
 	rawI32 = "i32",
 	rawI64 = "i64",
 	rawU64 = "u64",
 	rawBool = "bool",
 	textType = "string",
 	rangeType = "MemoryRange<{elem}>",
+	vecType = "Vector<{elem}>",
+	ptrListType = "Address<Address<u8>>",
 	optType = "{inner}?",
 	addrType = "Address<{elem}>",
 	pairType = "({elems})")
@@ -156,6 +179,16 @@ surface handle;
 	strPrep = "\tMemoryRange<u8> {name}_buf = {name}.toNullTerminatedBytes();",
 	strArg = "@externRangeStart({name}_buf)",
 	optStrArg = "{name}_raw",
+	wideCheck = "\tif ({name}.length == 0 || {name}[{name}.length - 1] != 0) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	optWideDecl = "\tAddress<u16> {name}_raw = @externNull<u16>();",
+	optWideFill = "\tif ({name} != null) {{\n\t\tif ({name}.length == 0 || {name}[{name}.length - 1] != 0) {{\n\t\t\tthrow PlatformError(\"{op}\", -1);\n\t\t}}\n\t\t{name}_raw = @externRangeStart({name});\n\t}}",
+	optWideArg = "{name}_raw",
+	strArrDecl = "\tVector<MemoryRange<u8>> {name}_bufs = Vector<MemoryRange<u8>>();\n\tAddress<Address<u8>> {name}_ptrs = @externNull<Address<u8>>();",
+	strArrFill = "\t{name}_ptrs = @externPtrListAlloc({name}.length + 1);\n\tfor (i64 {name}_i = 0; {name}_i < {name}.length; {name}_i += 1) {{\n\t\tvar {name}_tmp = {name}[{name}_i].toNullTerminatedBytes();\n\t\t{name}_bufs.push({name}_tmp);\n\t\t@externPtrListSet({name}_ptrs, {name}_i, @externRangeStart({name}_tmp));\n\t}}\n\t@externPtrListSet({name}_ptrs, {name}.length, @externNull<u8>());",
+	optStrArrFill = "\tif ({name} != null) {{\n\t\t{name}_ptrs = @externPtrListAlloc({name}.length + 1);\n\t\tfor (i64 {name}_i = 0; {name}_i < {name}.length; {name}_i += 1) {{\n\t\t\tvar {name}_tmp = {name}[{name}_i].toNullTerminatedBytes();\n\t\t\t{name}_bufs.push({name}_tmp);\n\t\t\t@externPtrListSet({name}_ptrs, {name}_i, @externRangeStart({name}_tmp));\n\t\t}}\n\t\t@externPtrListSet({name}_ptrs, {name}.length, @externNull<u8>());\n\t}}",
+	strArrArg = "{name}_ptrs",
+	strArrFree = "\t\t@externPtrListFree({name}_ptrs);",
+	finallyBlock = "\ttry {{\n{body}\n\t}} finally {{\n{cleanups}\n\t}}",
 	rangeArg = "@externRangeStart({name})",
 	rangeLen = "{name}.length",
 	rangeLenCast = "{len_type}({name}.length)",
@@ -192,6 +225,9 @@ surface handle;
 	checkNonZero = "\tif (raw_res != {ok_val}) {{\n\t\tthrow PlatformError(\"{op}\", i32(raw_res));\n\t}}",
 	checkNeg = "\tif (raw_res < 0) {{\n\t\tthrow PlatformError(\"{op}\", i32(raw_res));\n\t}}",
 	checkWinBool = "\tif (raw_res == 0) {{\n\t\ti32 err_code = @externWinError;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
+	checkNullWin = "\tif (@externIsNull(raw_res)) {{\n\t\ti32 err_code = @externWinError;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
+	checkInvalidWin = "\tif (@externIsInvalidHandle(raw_res)) {{\n\t\ti32 err_code = @externWinError;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
+	checkWsa = "\tif (raw_res == {fail_val}) {{\n\t\ti32 err_code = @externWsaError;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
 	checkNullErr = "\tif (@externIsNull(raw_res)) {{\n\t\ti32 err_code = @externErrno;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
 	retainStmt = "\t{retain_fn}({expr});",
 	wrapHandle = "{type}({expr})",

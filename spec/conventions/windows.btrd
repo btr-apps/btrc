@@ -95,25 +95,89 @@ typeMap w_ntstatus;
 typeMap w_lstatus;
 @map(foreign = "WCHAR", to = "u16")
 typeMap w_wchar;
+@map(foreign = "DWORD_PTR", to = "u64")
+typeMap w_dword_ptr;
+@map(foreign = "LONG_PTR", to = "i64")
+typeMap w_long_ptr;
+@map(foreign = "LONGLONG", to = "i64")
+typeMap w_longlong;
+@map(foreign = "ULONGLONG", to = "u64")
+typeMap w_ulonglong;
+@map(foreign = "INTERNET_PORT", to = "u16")
+typeMap w_inet_port;
 
-// Windows text & handles (UTF-16LE `LPCWSTR` requires explicit wide-string marshaling, rejected with E0144).
+// Windows text & handles (UTF-16LE `LPCWSTR` requires explicit `wide_text` override, rejected by default with E0144).
 @map(kind = "text", foreign = "LPCSTR", direction = "inp")
 rule win_lpcstr_in;
+@map(kind = "wide_text", foreign = "LPCWSTR", direction = "inp")
+rule win_lpcwstr_in;
+@map(kind = "wide_text", foreign = "LPWSTR", direction = "inp")
+rule win_lpwstr_in;
+@map(kind = "wide_text", foreign = "const WCHAR *", direction = "inp")
+rule win_cwchar_in;
+@map(kind = "wide_text", foreign = "WCHAR *", direction = "inp")
+rule win_wchar_in;
+@map(kind = "buffer_pair", lenNames = "dwSize,dwLen,cb,cbSize,cbInput,cbOutput,cbData,nNumberOfBytesToRead,nNumberOfBytesToWrite,cchWideChar,cbMultiByte,dwBufferLength")
+rule win_buffer_pair;
 @map(pattern = "^HANDLE$", name = "WinHandle", ownership = "unique", release = "CloseHandle", closes = "true", rawType = "Address<u8>", cType = "HANDLE")
 handle win_handle;
+@map(pattern = "^SOCKET$", name = "Socket", ownership = "unique", release = "closesocket", closes = "true", rawType = "u64", cType = "SOCKET")
+handle win_socket;
+@map(pattern = "^HINTERNET$", name = "WinHttpHandle", ownership = "unique", release = "WinHttpCloseHandle", closes = "true", rawType = "Address<u8>", cType = "HINTERNET")
+handle win_hinternet;
+@map(pattern = "^HPCON$", name = "PseudoConsole", ownership = "unique", release = "ClosePseudoConsole", closes = "true", rawType = "Address<u8>", cType = "HPCON")
+handle win_hpcon;
+@map(pattern = "^HCERTSTORE$", name = "CertStore", ownership = "unique", release = "CertCloseStore", closes = "true", rawType = "Address<u8>", cType = "HCERTSTORE")
+handle win_hcertstore;
+@map(pattern = "^HLOCAL$", name = "LocalMem", ownership = "unique", release = "LocalFree", closes = "true", rawType = "Address<u8>", cType = "HLOCAL")
+handle win_hlocal;
 @map(pattern = "^HKEY$", name = "RegistryKey", ownership = "unique", release = "RegCloseKey", closes = "true", rawType = "Address<u8>", cType = "HKEY")
 handle win_hkey;
 @map(pattern = "^BCRYPT_ALG_HANDLE$", name = "BCryptAlgHandle", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "BCRYPT_ALG_HANDLE")
 handle win_bcrypt_alg;
+@map(pattern = "^BCRYPT_HASH_HANDLE$", name = "BCryptHash", ownership = "unique", release = "BCryptDestroyHash", closes = "true", rawType = "Address<u8>", cType = "BCRYPT_HASH_HANDLE")
+handle win_bcrypt_hash;
+@map(pattern = "^BCRYPT_KEY_HANDLE$", name = "BCryptKey", ownership = "unique", release = "BCryptDestroyKey", closes = "true", rawType = "Address<u8>", cType = "BCRYPT_KEY_HANDLE")
+handle win_bcrypt_key;
 @map(pattern = "^(HWND|HMODULE|HINSTANCE|HDC)$", ownership = "borrowed", rawType = "Address<u8>")
 handle win_borrowed_handle;
 @map(pattern = "^I[A-Z][A-Za-z0-9_]*\\s*\\*$", ownership = "rc", retain = "IUnknown_AddRef", release = "IUnknown_Release", rawType = "Address<u8>", cType = "IUnknown *")
 handle win_com_interface;
 
-// Windows failure status families (`HRESULT < 0`, `NTSTATUS < 0`, `BOOL == 0` + `GetLastError`).
+// Windows failure status families (`HRESULT < 0`, `NTSTATUS < 0`, `BOOL == 0` + `GetLastError`, `SOCKET == INVALID_SOCKET` + `WSAGetLastError`).
 @map(kind = "status", types = "HRESULT,NTSTATUS", check = "negative", consumes = "true")
 rule win_hr_ntstatus;
 @map(kind = "status", types = "LSTATUS", check = "nonZero", ok = "0", consumes = "true")
 rule win_lstatus_check;
 @map(kind = "status", types = "BOOL", check = "winBool", consumes = "true")
 rule win_bool_status;
+@map(kind = "status", types = "SOCKET", check = "wsa", fail = "18446744073709551615", consumes = "false")
+rule win_socket_status;
+
+// Declarative Win32 linker library rules keyed by header prefix.
+@map(kind = "link_flags", prefix = "winsock2.h", flags = "-lws2_32")
+rule win_lib_ws2;
+@map(kind = "link_flags", prefix = "ws2tcpip.h", flags = "-lws2_32")
+rule win_lib_ws2_tcpip;
+@map(kind = "link_flags", prefix = "winhttp.h", flags = "-lwinhttp")
+rule win_lib_winhttp;
+@map(kind = "link_flags", prefix = "bcrypt.h", flags = "-lbcrypt")
+rule win_lib_bcrypt;
+@map(kind = "link_flags", prefix = "wincrypt.h", flags = "-lcrypt32")
+rule win_lib_crypt32;
+@map(kind = "link_flags", prefix = "ole32.h", flags = "-lole32")
+rule win_lib_ole32;
+@map(kind = "link_flags", prefix = "combaseapi.h", flags = "-lole32")
+rule win_lib_combase;
+@map(kind = "link_flags", prefix = "shellapi.h", flags = "-lshell32")
+rule win_lib_shell32;
+@map(kind = "link_flags", prefix = "winuser.h", flags = "-luser32")
+rule win_lib_user32;
+@map(kind = "link_flags", prefix = "wingdi.h", flags = "-lgdi32")
+rule win_lib_gdi32;
+@map(kind = "link_flags", prefix = "dwmapi.h", flags = "-ldwmapi")
+rule win_lib_dwmapi;
+@map(kind = "link_flags", prefix = "d3d12.h", flags = "-ld3d12,-ldxgi")
+rule win_lib_d3d12;
+@map(kind = "link_flags", prefix = "iphlpapi.h", flags = "-liphlpapi")
+rule win_lib_iphlpapi;

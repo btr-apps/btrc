@@ -8,12 +8,39 @@ irreducible externHeader;
 irreducible externLocalHeader;
 
 @when(T, address)
-@emit("{type} {name}", arg = "({cType})(uintptr_t){name}", abi = "{cType}",
-	objcArg = "(void *)(uintptr_t){name}", objcAbi = "void *")
+@emit("{type} {name}", name = "{name}", arg = "({cType})(uintptr_t){name}", abi = "{cType}",
+	objcArg = "(void *)(uintptr_t){name}", objcAbi = "void *", jniVal = "{{ .l = (jobject)(uintptr_t){name} }}")
 @include("stdint.h")
 irreducible externParam;
 
-@emit("{type} {name}", arg = "({cType}){name}", abi = "{cType}", objcArg = "{name}", objcAbi = "{type}")
+@when(T, bool)
+@emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .z = (jboolean)({name} ? 1 : 0) }}")
+irreducible externParam;
+
+@when(T, f32)
+@emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .f = (jfloat){name} }}")
+irreducible externParam;
+
+@when(T, f64)
+@emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .d = (jdouble){name} }}")
+irreducible externParam;
+
+@when(T, i64, u64)
+@emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .j = (jlong){name} }}")
+irreducible externParam;
+
+@when(T, integer)
+@emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .i = (jint){name} }}")
+irreducible externParam;
+
+@emit("{type} {name}", name = "{name}", arg = "({cType}){name}", abi = "{cType}",
+	objcArg = "{name}", objcAbi = "{type}", jniVal = "{{ .l = (jobject)(uintptr_t){name} }}")
+@include("stdint.h")
 irreducible externParam;
 
 @when(R, void)
@@ -63,21 +90,64 @@ irreducible externObjcSel;
 @include("objc/runtime.h", "stdint.h")
 irreducible externObjcClass;
 
-@when(R, void)
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{owner}.{symbol}{sig}\";\n}}",
-	declarations = "{result} {name}({parameters:, |void});")
-irreducible externJni;
-
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n}}",
-	declarations = "{result} {name}({parameters:, |void});")
-irreducible externJni;
+@emit("btrc__jni_env__",
+	helpers = "#if defined(__ANDROID__)\n#include <jni.h>\nstatic JavaVM *btrc__jni_vm__ = NULL;\nstatic inline JNIEnv *btrc__jni_env__(void) {{\n\tif (btrc__jni_vm__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\tJNIEnv *env__ = NULL;\n\tif ((*btrc__jni_vm__)->GetEnv(btrc__jni_vm__, (void **)&env__, JNI_VERSION_1_6) == JNI_EDETACHED) {{\n\t\t(*btrc__jni_vm__)->AttachCurrentThread(btrc__jni_vm__, &env__, NULL);\n\t}}\n\treturn env__;\n}}\n#else\nstatic inline void *btrc__jni_env__(void) {{\n\treturn NULL;\n}}\n#endif")
+@include("stddef.h", "string.h")
+helper jniEnv;
 
 @when(R, void)
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{moduleName}.{symbol}\";\n}}",
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tif (strcmp(\"{owner}\", \"btrc/jni\") == 0) {{\n\t\tif (strcmp(\"{symbol}\", \"jni_release\") == 0 && args__[1].l != NULL) {{\n\t\t\t(*env__)->DeleteGlobalRef(env__, args__[1].l);\n\t\t}}\n\t\treturn;\n\t}}\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn;\n\t}}\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\t(*env__)->CallStaticVoidMethodA(env__, cls__, sm__, args__ + 1);\n\t}} else {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\t(*env__)->CallVoidMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n#endif\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externJni;
+
+@when(R, address)
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn NULL;\n\t}}\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tjobject out__ = NULL;\n\tif (sm__ != NULL) {{\n\t\tout__ = (*env__)->CallStaticObjectMethodA(env__, cls__, sm__, args__ + 1);\n\t}} else {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tout__ = (*env__)->CallObjectMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\treturn ({result})(uintptr_t)(out__ != NULL ? (*env__)->NewGlobalRef(env__, out__) : NULL);\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externJni;
+
+@when(R, bool)
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn false;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn false;\n\t}}\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\treturn (*env__)->CallStaticBooleanMethodA(env__, cls__, sm__, args__ + 1) != 0;\n\t}}\n\t(*env__)->ExceptionClear(env__);\n\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\treturn im__ != NULL ? ((*env__)->CallBooleanMethodA(env__, args__[1].l, im__, args__ + 2) != 0) : false;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn false;\n#endif\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+@include("stdbool.h", "stddef.h", "stdint.h", "string.h")
+irreducible externJni;
+
+@when(R, i64, u64)
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn 0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0;\n\t}}\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\treturn ({result})(*env__)->CallStaticLongMethodA(env__, cls__, sm__, args__ + 1);\n\t}}\n\t(*env__)->ExceptionClear(env__);\n\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\treturn im__ != NULL ? ({result})(*env__)->CallLongMethodA(env__, args__[1].l, im__, args__ + 2) : 0;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externJni;
+
+@when(R, f32)
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn 0.0f;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0.0f;\n\t}}\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\treturn ({result})(*env__)->CallStaticFloatMethodA(env__, cls__, sm__, args__ + 1);\n\t}}\n\t(*env__)->ExceptionClear(env__);\n\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\treturn im__ != NULL ? ({result})(*env__)->CallFloatMethodA(env__, args__[1].l, im__, args__ + 2) : 0.0f;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externJni;
+
+@when(R, f64)
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn 0.0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0.0;\n\t}}\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\treturn ({result})(*env__)->CallStaticDoubleMethodA(env__, cls__, sm__, args__ + 1);\n\t}}\n\t(*env__)->ExceptionClear(env__);\n\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\treturn im__ != NULL ? ({result})(*env__)->CallDoubleMethodA(env__, args__[1].l, im__, args__ + 2) : 0.0;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externJni;
+
+@when(R, integer)
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn 0;\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn 0;\n\t}}\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tif (sm__ != NULL) {{\n\t\treturn ({result})(*env__)->CallStaticIntMethodA(env__, cls__, sm__, args__ + 1);\n\t}}\n\t(*env__)->ExceptionClear(env__);\n\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\treturn im__ != NULL ? ({result})(*env__)->CallIntMethodA(env__, args__[1].l, im__, args__ + 2) : 0;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externJni;
+
+@emit("{result} {name}({parameters:, |void}) {{\n#if defined(__ANDROID__)\n\tJNIEnv *env__ = {helper.jniEnv}();\n\tif (env__ == NULL) {{\n\t\treturn ({result}){{ 0 }};\n\t}}\n\tjvalue args__[] = {{ {{ .j = 0 }}{parameters.jniVal+:, } }};\n\tjclass cls__ = (*env__)->FindClass(env__, \"{owner}\");\n\tif (cls__ == NULL) {{\n\t\treturn ({result}){{ 0 }};\n\t}}\n\tjmethodID sm__ = (*env__)->GetStaticMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\tjobject out__ = NULL;\n\tif (sm__ != NULL) {{\n\t\tout__ = (*env__)->CallStaticObjectMethodA(env__, cls__, sm__, args__ + 1);\n\t}} else {{\n\t\t(*env__)->ExceptionClear(env__);\n\t\tjmethodID im__ = (*env__)->GetMethodID(env__, cls__, \"{symbol}\", \"{sig}\");\n\t\tif (im__ != NULL) {{\n\t\t\tout__ = (*env__)->CallObjectMethodA(env__, args__[1].l, im__, args__ + 2);\n\t\t}}\n\t}}\n\treturn ({result})(uintptr_t)out__;\n#else\n\t(void)\"{owner}.{symbol}{sig}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
+	declarations = "{result} {name}({parameters:, |void});")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible externJni;
+
+@when(R, void)
+@emit("#if defined(__wasm__)\n__attribute__((import_module(\"{moduleName}\"), import_name(\"{symbol}\")))\nextern {result} {name}__wasm__({parameters:, |void});\n#endif\n{result} {name}({parameters:, |void}) {{\n#if defined(__wasm__)\n\t{name}__wasm__({parameters.name:, });\n#else\n\t(void)\"{moduleName}.{symbol}\";\n#endif\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 irreducible externWasm;
 
-@emit("{result} {name}({parameters:, |void}) {{\n\t(void)\"{moduleName}.{symbol}\";\n\treturn ({result}){{ 0 }};\n}}",
+@emit("#if defined(__wasm__)\n__attribute__((import_module(\"{moduleName}\"), import_name(\"{symbol}\")))\nextern {result} {name}__wasm__({parameters:, |void});\n#endif\n{result} {name}({parameters:, |void}) {{\n#if defined(__wasm__)\n\treturn {name}__wasm__({parameters.name:, });\n#else\n\t(void)\"{moduleName}.{symbol}\";\n\treturn ({result}){{ 0 }};\n#endif\n}}",
 	declarations = "{result} {name}({parameters:, |void});")
 irreducible externWasm;
 
@@ -96,6 +166,27 @@ irreducible externErrno;
 @emit("((int32_t)GetLastError())")
 @include("stdint.h")
 irreducible externWinError;
+
+@emit("((int32_t)WSAGetLastError())")
+@include("stdint.h")
+irreducible externWsaError;
+
+@emit("((uintptr_t)({ptr}) == (uintptr_t)-1)")
+@include("stdint.h")
+irreducible externIsInvalidHandle;
+
+@emit("((uint8_t **)btrc__ptr_list_alloc__({count}))",
+	helpers = "static inline void *btrc__ptr_list_alloc__(int64_t n__) {{\n\tsize_t c__ = n__ > 0 ? (size_t)n__ : 1;\n\tvoid *p__ = calloc(c__, sizeof(char *));\n\tif (p__ == NULL) {{\n\t\tabort();\n\t}}\n\treturn p__;\n}}")
+@include("stddef.h", "stdint.h", "stdlib.h")
+irreducible externPtrListAlloc;
+
+@emit("((uint8_t **)({list}))[({index})] = (uint8_t *)({ptr});")
+@include("stdint.h")
+irreducible externPtrListSet;
+
+@emit("free((void *)({list}));")
+@include("stdlib.h")
+irreducible externPtrListFree;
 
 @emit("(&({target}))")
 irreducible addressOf;

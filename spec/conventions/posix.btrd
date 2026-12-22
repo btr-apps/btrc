@@ -61,8 +61,14 @@ handle posix_file;
 handle posix_dir;
 
 // Unnamed adjacent `(void *, size_t)` / `(const void *, size_t)` buffer pairs (e.g. macOS `unistd.h` read/write).
-@map(kind = "buffer_unnamed", ptrTypes = "void *,const void *,char *,const char *,unsigned char *,const unsigned char *,uint8_t *,const uint8_t *", lenTypes = "size_t")
+@map(kind = "buffer_unnamed", ptrTypes = "void *,const void *,char *,const char *,unsigned char *,const unsigned char *,uint8_t *,const uint8_t *", lenTypes = "size_t,socklen_t")
 rule posix_unnamed_buffer;
+
+// NUL-terminated string arrays (`char *const argv[]`, `const char *const envp[]`) for `posix_spawn` / `execve`.
+@map(kind = "str_array", foreign = "char * const *", direction = "inp")
+rule posix_str_array;
+@map(kind = "str_array", foreign = "const char * const *", direction = "inp")
+rule posix_cstr_array;
 
 // Fixed-size output array parameters such as `int pipe(int [2])` -> `(i32, i32)`.
 @map(kind = "out_array", elem = "int", count = "2")
@@ -73,5 +79,5 @@ rule posix_out_array_2;
 rule posix_errno_int_status;
 @map(kind = "status", types = "ssize_t,off_t", check = "errno", fail = "-1", consumes = "false")
 rule posix_errno_val_status;
-@map(kind = "infallible", symbols = "getpid,getppid,getuid,geteuid,getgid,getegid,getpgrp,sleep,alarm,_exit")
+@map(kind = "infallible", symbols = "getpid,getppid,getuid,geteuid,getgid,getegid,getpgrp,sleep,alarm,_exit,isatty,umask,htonl,htons,ntohl,ntohs")
 rule posix_infallible;

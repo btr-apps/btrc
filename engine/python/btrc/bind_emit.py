@@ -12,6 +12,7 @@ from .conventions import (C_ABI_RE, BindingError, BoundConst, BoundFunc, BoundPa
 STATUS_TPL = {
     "errno": "checkErrno", "nonZero": "checkNonZero", "negative": "checkNeg",
     "winBool": "checkWinBool", "nullErrno": "checkNullErr",
+    "wsa": "checkWsa", "nullWin": "checkNullWin", "invalidWin": "checkInvalidWin",
 }
 
 
@@ -134,7 +135,7 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
     closes_ps = [p for p in fn.params if p.role == "handle" and p.ownership == "consumed"
                  and handles[p.handle].closes and handles[p.handle].ownership == "unique"]
     has_c = bool(closes_ps)
-    safe_params, decls, preps, commits, outs, arg_by_idx = [], [], [], [], [], {}
+    safe_params, decls, preps, commits, outs, arg_by_idx, str_arrs = [], [], [], [], [], {}, []
     objc_recv = ""
     for p in fn.params:
         if p.role in ("out_scalar", "out_handle"):
@@ -164,6 +165,19 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
             else:
                 preps.append(wp("strPrep").format(name=p.name))
                 arg_by_idx[p.orig_idx] = wp("strArg").format(name=p.name)
+        elif p.role == "wide_text":
+            if p.nullable:
+                decls.append(wp("optWideDecl").format(name=p.name))
+                preps.append(wp("optWideFill").format(name=p.name, op=fn.name))
+                arg_by_idx[p.orig_idx] = wp("optWideArg").format(name=p.name)
+            else:
+                preps.append(wp("wideCheck").format(name=p.name, op=fn.name))
+                arg_by_idx[p.orig_idx] = wp("rangeArg").format(name=p.name)
+        elif p.role == "str_array":
+            decls.append(wp("strArrDecl").format(name=p.name))
+            preps.append(wp("optStrArrFill" if p.nullable else "strArrFill").format(name=p.name))
+            arg_by_idx[p.orig_idx] = wp("strArrArg").format(name=p.name)
+            str_arrs.append(p.name)
         elif p.role == "buffer":
             arg_by_idx[p.orig_idx] = wp("rangeArg").format(name=p.name)
             if p.paired_idx >= 0:
@@ -214,25 +228,27 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
         recv = objc_recv or wp("objcClassRecv").format(owner=_check_lit(fn.owner, "owner"))
         args = [recv, wp("objcSel").format(selector=_check_lit(fn.name, "symbol")), *args]
     lines = list(decls)
+    body_lines: list[str] = []
     if has_c and preps:
         ind = "\n".join("\t" + ln for blk in preps for ln in blk.splitlines())
         cl_lines = "\n".join(wp("closeOptParam" if cp.nullable else "closeParam").format(name=cp.name)
                              for cp in closes_ps)
-        lines.append(wp("guardBlock").format(body=ind, closes=cl_lines))
+        body_lines.append(wp("guardBlock").format(body=ind, closes=cl_lines))
     else:
-        lines.extend(preps)
-    lines.extend(commits)
+        body_lines.extend(preps)
+    body_lines.extend(commits)
     if fn.raw_result == surf.part("module", "rawVoid"):
-        lines.append(wp("callVoid").format(raw_name=f"raw_{fn.safe_name}", args=", ".join(args)))
+        body_lines.append(wp("callVoid").format(raw_name=f"raw_{fn.safe_name}", args=", ".join(args)))
     else:
-        lines.append(wp("callAssign").format(raw_result=fn.raw_result, raw_name=f"raw_{fn.safe_name}",
-                                             args=", ".join(args)))
+        body_lines.append(wp("callAssign").format(raw_result=fn.raw_result, raw_name=f"raw_{fn.safe_name}",
+                                                  args=", ".join(args)))
     pre_wrapped, pre_closes = set(), []
     for o in outs:
         if o.role == "out_handle":
             oh = handles[o.handle]
             if oh.raw_type == raw_ptr and oh.release and not oh.out_retain:
-                lines.append(wp("wrapOptHandleStmt").format(type=o.handle, out=f"{o.name}_wrap", expr=f"{o.name}_out"))
+                body_lines.append(wp("wrapOptHandleStmt").format(
+                    type=o.handle, out=f"{o.name}_wrap", expr=f"{o.name}_out"))
                 pre_wrapped.add(o.name)
                 if oh.closes:
                     pre_closes.append(f"{o.name}_wrap")
@@ -241,13 +257,19 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
         if pre_closes:
             ind = "\n".join("\t" + ln for ln in st_blk.splitlines())
             cl_lines = "\n".join(wp("closeOptParam").format(name=nm) for nm in pre_closes)
-            lines.append(wp("guardBlock").format(body=ind, closes=cl_lines))
+            body_lines.append(wp("guardBlock").format(body=ind, closes=cl_lines))
         else:
-            lines.append(st_blk)
+            body_lines.append(st_blk)
     if has_c:
-        lines.extend(wp("outArrGuard").format(name=o.name, op=fn.name) for o in outs if o.role == "out_array")
+        body_lines.extend(wp("outArrGuard").format(name=o.name, op=fn.name) for o in outs if o.role == "out_array")
     ret_type, ret_lines = _emit_return(surf, fn, outs, handles, pre_wrapped)
-    lines.extend(ret_lines)
+    body_lines.extend(ret_lines)
+    if str_arrs:
+        ind = "\n".join("\t" + ln for blk in body_lines for ln in blk.splitlines())
+        frees = "\n".join(wp("strArrFree").format(name=nm) for nm in str_arrs)
+        lines.append(wp("finallyBlock").format(body=ind, cleanups=frees))
+    else:
+        lines.extend(body_lines)
     attrs = (wp("attrUi") if fn.thread == "ui" else "") + (
         wp("attrBlocking").format(kind=fn.blocking) if fn.blocking else ""
     )

@@ -7,6 +7,8 @@ convention `.btrd` files. Knows no foreign keywords, C types, or btrc syntax.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -202,6 +204,7 @@ class RawUnit:
     objc_headers: set[tuple[str, bool]] = field(default_factory=set)
     objc_paths: set[Path] = field(default_factory=set)
     c_included_paths: set[Path] = field(default_factory=set)
+    protocols: dict[str, dict[str, RawFunc]] = field(default_factory=dict)
 
 
 @dataclass
@@ -224,14 +227,10 @@ class Convention:
         return self._sets.get(role, frozenset())
 
     def syntax_union(self, *roles: str) -> frozenset[str]:
-        out: set[str] = set()
-        for r in roles:
-            out.update(self._sets.get(r, ()))
-        return frozenset(out)
+        return frozenset().union(*(self._sets.get(r, ()) for r in roles))
 
     def first_token(self, role: str) -> str:
-        vals = self.syntax.get(role, ())
-        return vals[0] if vals else ""
+        return self.syntax[role][0] if self.syntax.get(role) else ""
 
     def rules_of(self, kind: str) -> list[dict[str, str]]:
         return [r for r in self.rules if r.get("kind") == kind]
@@ -291,7 +290,8 @@ LINK_LIB_RE = re.compile(r"\A-l[A-Za-z0-9_][A-Za-z0-9_+-]*\Z")
 FW_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 SDK_PAT_RE = re.compile(r"\A(?:[^{}]|\{(?:name|head|rest)\})+\Z")
 OWN_KINDS = frozenset({"rc", "unique", "borrowed"})
-STATUS_CHECKS = frozenset({"errno", "nonZero", "negative", "winBool", "nullErrno", "jniException"})
+STATUS_CHECKS = frozenset({"errno", "nonZero", "negative", "winBool", "nullErrno", "jniException",
+                           "wsa", "nullWin", "invalidWin"})
 
 
 def _valid_link_flags(raw: str) -> bool:
@@ -462,8 +462,6 @@ def collect_link_flags(conv: Convention, headers: list[tuple[str, bool]]) -> lis
 
 def finalize_report(mod, conv: Convention, overrides: dict[str, dict]) -> None:
     """Attaches declarative link flags, canonical path-free JSON report, and SHA-256 digest."""
-    import hashlib
-    import json
     mod.link_flags = collect_link_flags(conv, mod.headers)
     mod.report = {
         "convention": mod.convention, "module": mod.module, "reader": mod.reader,

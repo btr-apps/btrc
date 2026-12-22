@@ -11,6 +11,7 @@ from .conventions import RawFunc, RawParam
 def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonnull: bool,
                      real: Path | None) -> tuple[int, bool]:
     """Parses one Objective-C `@interface`/`@protocol`/`@class` block, recording types, methods, and properties."""
+    is_proto = toks[pos] in reader.conv.syntax_set("objc_protocol")
     pos += 1
     k, fwd = pos, []
     while k < len(toks):
@@ -29,6 +30,8 @@ def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonn
     owner = toks[pos] if pos < len(toks) and toks[pos].isidentifier() else ""
     if owner:
         reader.objc_types.add(owner)
+        if is_proto:
+            reader.unit.protocols.setdefault(owner, {})
     s_end, s_prop, s_getter = (reader.conv.syntax_set(r) for r in ("objc_end", "objc_property", "objc_getter"))
     s_nb, s_ne = reader.conv.syntax_set("assume_nonnull_begin"), reader.conv.syntax_set("assume_nonnull_end")
     while pos < len(toks) and toks[pos] not in s_end:
@@ -39,7 +42,7 @@ def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonn
             assume_nonnull, pos = (t in s_nb), pos + 1
         elif t in ("-", "+") and pos + 1 < len(toks) and toks[pos + 1] == "(":
             end = find_decl_end(toks, pos, reader.s_tags, reader.s_attr_paren, s_end)
-            _parse_objc_method(reader, toks[pos + 1:end], owner, t == "+", header, assume_nonnull, real)
+            _parse_objc_method(reader, toks[pos + 1:end], owner, t == "+", header, assume_nonnull, real, is_proto)
             pos = end + (1 if end < len(toks) and toks[end] == ";" else 0)
         elif t in s_prop:
             end = find_decl_end(toks, pos, reader.s_tags, reader.s_attr_paren, s_end)
@@ -53,10 +56,13 @@ def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonn
                 if meta["nullable"] is None and pattrs:
                     meta["nullable"] = reader._clean_attrs(pattrs)[1]["nullable"]
                 if len(cl) >= 2 and cl[-1].isidentifier():
-                    reader.unit.functions[f"{owner}.{cl[-1]}" if owner else cl[-1]] = RawFunc(
+                    fn = RawFunc(
                         getter or cl[-1], reader._parse_type_ref(cl[:-1], meta, assume_nonnull), [], kind="objc_msg",
                         owner=owner, is_static=bool(set(pattrs) & reader.conv.syntax_set("objc_class_prop")),
                         header=header, header_path=real)
+                    reader.unit.functions[f"{owner}.{cl[-1]}" if owner else cl[-1]] = fn
+                    if is_proto and owner:
+                        reader.unit.protocols.setdefault(owner, {})[fn.name] = fn
             pos = end + (1 if end < len(toks) and toks[end] == ";" else 0)
         else:
             pos += 1
@@ -86,7 +92,7 @@ def _eat_param_attrs(reader, rest: list[str], i: int, s_p_paren: frozenset[str],
 
 
 def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, header: str,
-                       assume_nonnull: bool, real: Path | None) -> None:
+                       assume_nonnull: bool, real: Path | None, is_proto: bool = False) -> None:
     if (rp := matched_close(toks, 0, "(", ")")) < 0:
         return
     ret_clean, ret_meta = reader._clean_attrs(toks[1:rp - 1])
@@ -137,6 +143,9 @@ def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, hea
             ret_meta["nullable"] = src["nullable"]
     if sel_parts:
         sel = "".join(sel_parts)
-        reader.unit.functions[f"{owner}.{sel}" if owner else sel] = RawFunc(
+        fn = RawFunc(
             sel, reader._parse_type_ref(ret_clean, ret_meta, assume_nonnull), params, variadic, "objc_msg",
             owner=owner, is_static=is_static, availability=ret_meta["avail"], header=header, header_path=real)
+        reader.unit.functions[f"{owner}.{sel}" if owner else sel] = fn
+        if is_proto and owner:
+            reader.unit.protocols.setdefault(owner, {})[sel] = fn

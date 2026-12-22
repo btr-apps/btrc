@@ -8,7 +8,7 @@ recursive C/ObjC declarators and parameter lists, and collects unbindable declar
 from __future__ import annotations
 
 from .bind_c_valid import valid_param_list
-from .bind_scan import (match_angles, matched_close, skip_angle, skip_balanced, split_delim, strip_angles,
+from .bind_scan import (C_TOKEN, match_angles, matched_close, skip_angle, skip_balanced, split_delim, strip_angles,
                         strip_array_dims)
 from .conventions import Convention, RawFunc, RawParam, RawTypeRef
 
@@ -18,9 +18,14 @@ def parse_c_type_ref(toks: list[str], meta: dict, assume_nonnull: bool, conv: Co
                      extra_ptrs: int = 0, top_const: bool = False, allow_angle: bool = False) -> RawTypeRef:
     """Builds a `RawTypeRef` from cleaned C/ObjC/SAL type tokens and extracted attribute metadata."""
     toks = strip_angles(toks) if allow_angle else toks
-    last_star = len(toks) if extra_ptrs else max((i for i, t in enumerate(toks) if t == "*"), default=len(toks))
-    ptrs = sum(1 for t in toks if t == "*") + extra_ptrs
-    is_const = any(t in s_const for t in (toks[:last_star] if ptrs else toks))
+    stars = [i for i, t in enumerate(toks) if t == "*"]
+    ptrs = len(stars) + extra_ptrs
+    first_star = stars[0] if stars else len(toks)
+    last_star = len(toks) if extra_ptrs else (stars[-1] if stars else len(toks))
+    base_const = any(t in s_const for t in (toks[:first_star] if ptrs else toks))
+    mid_const = ptrs == 2 and bool(stars) and any(
+        t in s_const for t in toks[first_star + 1:(stars[1] if len(stars) >= 2 else len(toks))])
+    is_const = base_const or mid_const or any(t in s_const for t in (toks[:last_star] if ptrs else toks))
     tc = top_const or (ptrs > 0 and not extra_ptrs and any(t in s_const for t in toks[last_star + 1:]))
     c_tag = next((t for t in toks if t in s_c_tags), "")
     skip = s_const | s_c_tags | conv.syntax_set("ptr_drop_qual")
@@ -30,8 +35,11 @@ def parse_c_type_ref(toks: list[str], meta: dict, assume_nonnull: bool, conv: Co
         sb = tuple(sorted(base_toks))
         base = next((k for k in conv.type_maps if " " in k and tuple(sorted(k.split())) == sb), base)
     c_tok = conv.first_token("const_tok")
-    raw = " ".join(([c_tok] if is_const and ptrs and c_tok else []) + ([base] if base else []))
-    raw = f"{raw} {'*' * ptrs}" if ptrs else raw
+    if mid_const and c_tok:
+        raw = " ".join(([c_tok] if base_const else []) + ([base] if base else []) + ["*", c_tok, "*"])
+    else:
+        raw = " ".join(([c_tok] if is_const and ptrs and c_tok else []) + ([base] if base else []))
+        raw = f"{raw} {'*' * ptrs}" if ptrs else raw
     raw = f"{raw} [{arr_len}]" if arr_len is not None else raw
     inner_null, outer_null = meta.get("inner_null"), meta.get("nullable")
     nv = outer_null if ptrs >= 2 else (outer_null if outer_null is not None else inner_null)
@@ -288,3 +296,14 @@ def parse_c_params(reader, toks: list[str], assume_nonnull: bool, depth: int = 0
             pname, cl = cl[-1], cl[:-1]
         params.append(RawParam(pname, reader._parse_type_ref(cl, meta, assume_nonnull, arr_len, decayed)))
     return params, variadic
+
+
+def parse_variadic_types(c_types: list[str], conv: Convention) -> list[RawParam]:
+    """Parses explicit manifest `variadic = [...]` C type strings into `RawParam` entries."""
+    s_const = conv.syntax_union("const_tok", "const_kw")
+    s_c_tags = conv.syntax_union("struct_kw", "union_kw", "enum_kw")
+    out: list[RawParam] = []
+    for idx, spec in enumerate(c_types):
+        toks = C_TOKEN.findall(spec)
+        out.append(RawParam(f"varg{idx}", parse_c_type_ref(toks, {}, False, conv, s_const, s_c_tags)))
+    return out

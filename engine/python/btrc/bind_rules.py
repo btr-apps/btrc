@@ -9,10 +9,10 @@ from __future__ import annotations
 import re
 
 from .bind_eval import parse_const_int
-from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawTypeRef, RawUnit, Surface
+from .conventions import C_ABI_RE, Convention, HandleSpec, RawConst, RawFunc, RawTypeRef, RawUnit, Surface
 
 WORD_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z0-9]+")
-SYNTH_SUFFIXES = ("raw", "buf", "tmp", "out", "arr", "wrap", "len")
+SYNTH_SUFFIXES = ("raw", "buf", "bufs", "ptrs", "tmp", "out", "arr", "wrap", "len", "i")
 
 
 def safe_ident(raw: str, reserved: frozenset[str], fallback: str = "item") -> str:
@@ -84,12 +84,8 @@ def is_top_const_alias(name: str, unit: RawUnit) -> bool:
             return False
         seen.add(cur)
         tgt = td.target
-        if tgt.pointers > 0:
-            return tgt.top_const
-        if tgt.is_const:
-            return True
-        if tgt.c_tag:
-            return False
+        if tgt.pointers > 0 or tgt.is_const or tgt.c_tag:
+            return tgt.top_const if tgt.pointers > 0 else (tgt.is_const and not tgt.c_tag)
         cur = tgt.base
     return False
 
@@ -102,10 +98,8 @@ def alias_nullable(name: str, unit: RawUnit) -> bool | None:
         if td.kind != "type_alias" or td.target is None:
             return None
         seen.add(cur)
-        if td.target.nullable is not None:
+        if td.target.nullable is not None or td.target.c_tag:
             return td.target.nullable
-        if td.target.c_tag:
-            return None
         cur = td.target.base
     return None
 
@@ -225,10 +219,9 @@ def status_rule(fn: RawFunc, ov: dict, conv: Convention, infallible: set[str]) -
     """Resolves the active error-status checking rule from manifest override or convention."""
     if "status" in ov:
         st = ov["status"]
-        return ({} if st == "none" else {
-            "check": st, "ok": "0", "fail": "-1",
-            "consumes": "f" if st in ("nullErrno", "jniException", "errno") else "t", "tier": "manifest",
-        })
+        non_c = ("nullErrno", "nullWin", "invalidWin", "jniException", "errno", "wsa")
+        return {} if st == "none" else {"check": st, "ok": "0", "fail": "-1",
+                                        "consumes": "f" if st in non_c else "t", "tier": "manifest"}
     if fn.name in infallible:
         return {}
     for r in conv.rules_of("status"):
@@ -270,8 +263,10 @@ def check_status_compat(chk: str, fn_kind: str, ret_role: str, raw_res: str, raw
                         signed_types: frozenset[str], int_types: frozenset[str]) -> bool:
     """True when `chk` is incompatible with the function's kind and classified result type."""
     return bool(
-        (chk == "nullErrno" and raw_res != raw_ptr)
+        (chk in ("nullErrno", "nullWin", "invalidWin") and raw_res != raw_ptr)
         or (chk == "jniException" and fn_kind != "jvm_fn")
+        or (chk == "wsa" and not ((ret_role == "scalar" and raw_res in signed_types)
+                                  or (ret_role == "handle" and raw_res in int_types)))
         or (chk in ("errno", "negative") and (ret_role != "scalar" or raw_res not in signed_types))
         or (chk in ("nonZero", "winBool") and (ret_role != "scalar" or raw_res not in int_types))
     )
@@ -445,12 +440,14 @@ def check_helper_headers(handles: dict[str, HandleSpec], conv: Convention, unit:
 
 
 OV_VALUES = {
-    "status": frozenset({"none", "errno", "nonZero", "negative", "winBool", "nullErrno", "jniException"}),
+    "status": frozenset({"none", "errno", "nonZero", "negative", "winBool", "nullErrno", "jniException",
+                         "wsa", "nullWin", "invalidWin"}),
     "result": frozenset({"retained", "borrowed", "owned"}),
     "thread": frozenset({"", "ui", "worker"}),
 }
-PARAM_OV_VALUES = frozenset({"text", "nullable_text", "out", "out_array", "consumed", "nullable_consumed",
-                             "borrowed", "nonnull", "nullable"})
+PARAM_OV_VALUES = frozenset({"text", "nullable_text", "wide_text", "nullable_wide_text",
+                             "str_array", "nullable_str_array",
+                             "out", "out_array", "consumed", "nullable_consumed", "borrowed", "nonnull", "nullable"})
 
 
 def validate_override(sym: str, ov, blocking_kinds: frozenset[str] = frozenset()) -> str | None:
@@ -461,9 +458,11 @@ def validate_override(sym: str, ov, blocking_kinds: frozenset[str] = frozenset()
         if k == "parameters":
             if not isinstance(v, dict):
                 return f"override field '{sym}.parameters' must be a table"
-            for pk, pv in v.items():
-                if not isinstance(pv, str) or pv not in PARAM_OV_VALUES:
-                    return f"override '{sym}.parameters.{pk}' has unknown value '{pv}'"
+            if bad := next((pk for pk, pv in v.items() if not isinstance(pv, str) or pv not in PARAM_OV_VALUES), ""):
+                return f"override '{sym}.parameters.{bad}' has unknown value '{v[bad]}'"
+        elif k == "variadic":
+            if not isinstance(v, list) or not all(isinstance(x, str) and C_ABI_RE.match(x) for x in v):
+                return f"override field '{sym}.variadic' must be a list of C ABI types"
         elif k not in OV_VALUES and k not in ("availability", "blocking"):
             return f"override for '{sym}' has unknown field '{k}'"
         elif (not isinstance(v, str) or (k == "blocking" and v and v not in blocking_kinds)
@@ -475,19 +474,17 @@ def validate_override(sym: str, ov, blocking_kinds: frozenset[str] = frozenset()
 def check_const_scalar(c: RawConst, sym_key: str, bt: str, surf: Surface,
                        type_ranges: dict[str, tuple[int, int]]) -> str | None:
     """Validates a non-C scalar constant literal against target ranges and JVM tag width."""
+    ev = parse_const_int(c.value)
     if bt == surf.part("module", "rawBool"):
         if c.value in (surf.part("wrapper", "trueBool"), surf.part("wrapper", "zeroBool")):
             return None
-        ev = parse_const_int(c.value)
-        if ev is None or c.c_tag == "long" or ev not in (0, 1):
-            return f"constant '{sym_key}' has invalid flag literal '{c.value}'"
-        return None
-    ev = parse_const_int(c.value)
+        return None if (ev in (0, 1) and c.c_tag != "long") else (
+            f"constant '{sym_key}' has invalid flag literal '{c.value}'")
     if ev is None:
         return f"non-C constant '{sym_key}' has non-literal value '{c.value}'"
     if (rng := type_ranges.get(bt)) is None:
         return f"non-C constant '{sym_key}' cannot use scalar type '{bt}'"
-    lo, hi = rng
-    if not (lo <= ev <= hi) or (c.c_tag == "long" and hi < (1 << 62)) or (c.c_tag == "int" and hi >= (1 << 62)):
+    if not (rng[0] <= ev <= rng[1]) or (c.c_tag == "long" and rng[1] < (1 << 62)) or (
+            c.c_tag == "int" and rng[1] >= (1 << 62)):
         return f"constant '{sym_key}' value '{c.value}' mismatches type '{bt}'"
     return None
