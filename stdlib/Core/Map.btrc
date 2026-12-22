@@ -135,6 +135,9 @@ public class Map<K : IEquatable, V> {
 			if ((self.usedSlots + 1) * 10 >= self.buckets.capacity * 7) {
 				if (self.dirty && self.entries.length > self.liveCount * 2) {
 					self.compact();
+					if (self.buckets.capacity == 0) {
+						self.rehash(8);
+					}
 				} else {
 					self.rehash(Math.max(self.buckets.capacity * 2, self.liveCount * 2 + 8));
 				}

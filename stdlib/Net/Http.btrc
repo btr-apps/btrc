@@ -547,7 +547,7 @@ public class HttpCodec {
 	/// Serializes an `HttpRequest` to HTTP/1.1 wire bytes (Content-Length or chunked).
 	public static MemoryRange<u8> encodeRequest(HttpRequest req, bool chunked = false) {
 		validateRequestToken(req.target, "request target");
-		validateRequestToken(req.version, "version");
+		validateHttpVersion(req.version);
 		StringBuilder sb = StringBuilder();
 		sb.append(httpMethodName(req.method));
 		sb.append(" ");
@@ -618,8 +618,8 @@ public class HttpCodec {
 
 	/// Serializes an `HttpResponse` to HTTP/1.1 wire bytes (Content-Length or chunked).
 	public static MemoryRange<u8> encodeResponse(HttpResponse resp, bool chunked = false) {
-		validateRequestToken(resp.version, "version");
-		validateNoCrlfOrNul(resp.reasonPhrase, "reason phrase");
+		validateHttpVersion(resp.version);
+		validateHeaderValue(resp.reasonPhrase);
 		StringBuilder sb = StringBuilder();
 		sb.append(resp.version);
 		sb.append(" ");
@@ -683,6 +683,10 @@ public class HttpCodec {
 		i64 sp2 = afterVer.indexOf(" ");
 		string codeStr = sp2 >= 0 ? afterVer.slice(0, sp2) : afterVer;
 		string reason = sp2 >= 0 ? afterVer.slice(sp2 + 1, afterVer.length) : "";
+		validateHeaderValue(reason);
+		if (codeStr.length != 3) {
+			throw FormatError(f"invalid HTTP status code '{codeStr}'");
+		}
 		i64 codeNum = HttpCodec.parseDecimalLength(codeStr, "HTTP status code");
 		if (codeNum < 100 || codeNum > 999) {
 			throw FormatError(f"invalid HTTP status code '{codeStr}'");

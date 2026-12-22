@@ -314,12 +314,16 @@ void main() {
 	f64? norm = "0.0000000001e310".parseF64();
 	Console.print(z400 != null && !Math.isNaN(z400) && z400 == 0.0 && sub != null && sub > 0.0 && sub < 1e-308 && norm != null && Math.isFinite(norm) && Math.absFloat(norm - 1e300) < 1e286);
 
-	// IEEE-754 Math: ldexp huge exp O(1), Payne-Hanek sin(1e20)/sin(1e308), hypot(NaN,0), pow, atan2(Inf,Inf), round.
+	// IEEE-754 Math: ldexp huge exp O(1), Payne-Hanek sin(1e20)/sin(1e308) + near-zero precision, atan(-0.0), hypot, pow, atan2, round.
 	f64 ldBig = Math.ldexp(1.0, 1000000000000);
 	f64 s20 = Math.sin(1e20);
 	f64 c20 = Math.cos(1e20);
 	f64 s308 = Math.sin(1e308);
-	bool trigOk = Math.absFloat(s20) <= 1.0 && Math.absFloat(s308) <= 1.0 && Math.absFloat(s20 * s20 + c20 * c20 - 1.0) < 1e-13;
+	f64 nearZeroX = Math.f64FromBits(4681810650962603288);
+	f64 sNear = Math.sin(nearZeroX);
+	bool nearOk = Math.absFloat(sNear - (-4.012922631446047e-12)) < 1e-24;
+	bool atanNegZ = (Math.f64ToBits(Math.atan(-0.0)) >> 63) == 1 && Math.atan(-0.0) == 0.0;
+	bool trigOk = Math.absFloat(s20) <= 1.0 && Math.absFloat(s308) <= 1.0 && Math.absFloat(s20 * s20 + c20 * c20 - 1.0) < 1e-13 && nearOk && atanNegZ;
 	bool hypOk = Math.isNaN(Math.hypot(Math.nan(), 0.0)) && Math.isNaN(Math.hypot(0.0, Math.nan())) && Math.isInfinite(Math.hypot(Math.inf(), Math.nan()));
 	bool powOk = Math.pow(-1.0, Math.inf()) == 1.0 && Math.pow(-1.0, 1e19) == 1.0 && Math.pow(1.0, Math.nan()) == 1.0 && Math.isInfinite(Math.pow(-Math.inf(), 0.5)) && Math.pow(-Math.inf(), 0.5) > 0.0;
 	bool at2Ok = Math.absFloat(Math.atan2(Math.inf(), Math.inf()) - Math.pi() / 4.0) < 1e-14 && Math.absFloat(Math.atan2(-Math.inf(), -Math.inf()) + 3.0 * Math.pi() / 4.0) < 1e-14;
@@ -331,6 +335,21 @@ void main() {
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             out = subprocess.run([res.executable], capture_output=True, text=True, check=True, timeout=15)
             self.assertEqual(out.stdout.strip().splitlines(), ["true"] * 7)
+
+            # Negative compile check: MemoryRange<bool>.asBytes() is refused to prevent mutable _Bool aliasing UB.
+            bad_pkg = td / "BoolBytesBad"
+            bad_pkg.mkdir()
+            (bad_pkg / "package.btrd").write_text("package BoolBytesBad;\ndependency Library.Core;\n")
+            (bad_pkg / "Main.btrc").write_text(
+                "void main() {\n"
+                "\tMemoryRange<bool> bm = MemoryRange.allocate<bool>(4);\n"
+                "\tMemoryRange<u8> bs = bm.asBytes();\n"
+                "\tConsole.print(bs.length);\n"
+                "}\n"
+            )
+            bad_res = build(bad_pkg, td / "store_bad", language=SPEC)
+            self.assertIsNone(bad_res.executable)
+            self.assertTrue(any("asBytes" in d for d in bad_res.diagnostics), bad_res.diagnostics)
 
 
 if __name__ == "__main__":

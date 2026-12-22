@@ -92,22 +92,24 @@ public class WeightedCache<K : IEquatable, V> {
 				self.removeSlot(slot);
 				return false;
 			}
-			self.usedWeight = self.usedWeight - self.weights.get(slot) + weight;
+			self.usedWeight -= self.weights.get(slot);
+			self.weights.set(slot, 0);
+			self.moveToFront(slot);
+			self.evictUntilFits(weight, slot);
 			self.vals.set(slot, value);
 			self.weights.set(slot, weight);
-			self.moveToFront(slot);
-			self.evictOverflow();
+			self.usedWeight += weight;
 			return true;
 		}
 		if (weight > self.budget) {
 			return false;
 		}
+		self.evictUntilFits(weight, -1);
 		i64 slot = self.allocSlot(key, value, weight);
 		self.keyToSlot.set(key, slot);
 		self.linkFront(slot);
 		self.usedWeight += weight;
 		self.liveCount += 1;
-		self.evictOverflow();
 		return true;
 	}
 
@@ -211,8 +213,11 @@ public class WeightedCache<K : IEquatable, V> {
 		return v;
 	}
 
-	private void evictOverflow() {
-		while (self.usedWeight > self.budget && self.tail >= 0) {
+	private void evictUntilFits(i64 needed, i64 protectSlot) {
+		while (needed > self.budget - self.usedWeight && self.tail >= 0) {
+			if (self.tail == protectSlot) {
+				break;
+			}
 			self.removeSlot(self.tail);
 			self.evictionCount += 1;
 		}

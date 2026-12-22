@@ -66,7 +66,7 @@ class TestStdlibCrypto(_SharedStoreTestCase):
         # First 4 classic AES S-box entries (0x63, 0x7c, 0x77, 0x7b) must never appear as a table.
         sbox_sig = re.compile(r"0x63\s*,\s*0x7[cC]\s*,\s*0x77\s*,\s*0x7[bB]")
         for path in sorted(crypto_root.rglob("*")):
-            if not path.is_file() or "build" in path.parts:
+            if not path.is_file() or "build" in path.relative_to(crypto_root).parts:
                 continue
             text = path.read_text()
             self.assertNotRegex(text, sbox_sig, f"AES S-box table forbidden in {path}")

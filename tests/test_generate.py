@@ -298,10 +298,28 @@ void main() {
         self.assertTrue(any("Other.btrc" in d and "E0103" in d for d in r2.diagnostics), r2.diagnostics)
         self.assertFalse(any("error E0144:" in d and d.count("error E0144:") > 1 for d in r2.diagnostics), r2.diagnostics)
         self.assertFalse(Path(r1.executable).exists(), "stale executable must be deleted on lazy generate failure")
+        # Non-compiling target (metal) must also report failing lazy [[generate]] in a @prelude dependency,
+        # both during full target build and check_only mode (never silently drop E0144).
+        pre_dep = self._pkg("PreGenDep")
+        _write(pre_dep, "package.btrd", "@prelude\npackage PreGenDep;\n")
+        _write(pre_dep, "btrc.toml",
+               '[[generate]]\nmodule = "PreGenDep.Broken"\nschema = ["missing.btrd"]\ntemplate = "missing_t.btrd"\n')
+        _write(pre_dep, "Ok.btrc", "public i64 okVal() { return 1; }\n")
+        gpu_app = self._pkg("GpuUsesPre", extra_deps=f'@path("{pre_dep}") dependency PreGenDep;\n')
+        _write(gpu_app, "Main.btrc", "import PreGenDep.Broken;\npublic i64 k() { return 0; }\n")
+        r_metal = build(gpu_app, self.store, target="metal")
+        self.assertTrue(any("E0144" in d and "missing generate input" in d for d in r_metal.diagnostics),
+                        r_metal.diagnostics)
+        r_metal_chk = build(gpu_app, self.store, target="metal", check_only=True)
+        self.assertTrue(any("E0144" in d and "missing generate input" in d for d in r_metal_chk.diagnostics),
+                        r_metal_chk.diagnostics)
         # IdeWorkspace must not crash with unhandled GenError on failing lazy dependency generate.
         from btrc.ide import IdeWorkspace
         ws = IdeWorkspace(app, self.store)
-        self.assertIsInstance(ws.diagnostics(app / "Main.btrc"), list)
+        try:
+            self.assertIsInstance(ws.diagnostics(app / "Main.btrc"), list)
+        finally:
+            ws.shutdown()
 
     def test_meta_validation_parent_scoping_and_cache_labels(self):
         # Parented child_a/child_b must NEVER leak rows across distinct parents in _resolve_col.

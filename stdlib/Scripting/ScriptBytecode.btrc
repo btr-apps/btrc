@@ -133,8 +133,8 @@ public class CompiledScript {
 			if (fn.localCount < fn.params.length || fn.localCount > 1024) {
 				throw ScriptRuntimeError(f"invalid bytecode: localCount out of bounds in '{fn.name}'");
 			}
-			if (fn.captureSlots.length != fn.captureIsLocal.length) {
-				throw ScriptRuntimeError(f"invalid bytecode: mismatched capture metadata in '{fn.name}'");
+			if (fn.captureSlots.length != fn.captureIsLocal.length || fn.captureSlots.length > 256) {
+				throw ScriptRuntimeError(f"invalid bytecode: invalid capture metadata in '{fn.name}'");
 			}
 			for (i64 ci = 0; ci < fn.chunk.constants.length; ci += 1) {
 				switch (fn.chunk.constants[ci].data) {

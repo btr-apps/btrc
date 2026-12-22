@@ -52,9 +52,9 @@ f64 fromFloat64Bits(u64 bits);
 @native @irreducible("@sizeOf<type>()")
 i64 sizeOf<T>(Type<T> type);
 
-/// Reinterprets `Address<T>` as `Address<U>` for checked numeric/byte views (`@native` only).
+/// Reinterprets `Address<T>` as `Address<U>` for checked numeric/byte views (`@native` only; excludes `bool`).
 @native @irreducible("@reinterpretAddress<type>(address)")
-Address<U> reinterpretAddress<T : scalar, U : number>(Type<U> type, Address<T> address);
+Address<U> reinterpretAddress<T : number, U : number>(Type<U> type, Address<T> address);
 
 /// Strict-aliasing-safe element load from `Address<T>` (`@native` only; uses `memcpy` for numbers).
 @native @retains @irreducible("@loadElement(address, index)")

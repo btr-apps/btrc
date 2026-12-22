@@ -127,14 +127,15 @@ public class MemoryRange<T> implements IIterable<T> {
 		}
 	}
 
-	/// Zero-copy byte view over scalar elements, keeping the underlying storage pinned.
-	@when(T : scalar) public MemoryRange<u8> asBytes() {
+	/// Zero-copy byte view over numeric scalar elements (excludes `bool`), keeping the underlying storage pinned.
+	@when(T : number) public MemoryRange<u8> asBytes() {
 		i64 elemBytes = @sizeOf<T>();
 		if (elemBytes > 1 && self.count > 9223372036854775807 / elemBytes) {
 			throw InvalidArgumentError("byte length overflow");
 		}
 		i64 total = self.count * elemBytes;
-		return MemoryRange<u8>(self.owned, @reinterpretAddress<u8>(self.rangeAddr), total, self.baseOffset * elemBytes);
+		i64 byteOff = self.baseOffset < 0 ? -1 : self.baseOffset * elemBytes;
+		return MemoryRange<u8>(self.owned, @reinterpretAddress<u8>(self.rangeAddr), total, byteOff);
 	}
 
 	/// Zero-copy aligned numeric scalar reinterpretation (excludes `bool`), checking divisibility and alignment.
@@ -151,7 +152,7 @@ public class MemoryRange<T> implements IIterable<T> {
 		if (@addressInt(self.rangeAddr) % u64(dstSize) != 0) {
 			throw InvalidArgumentError("memory address is not aligned to target element size");
 		}
-		return MemoryRange<U>(self.owned, @reinterpretAddress<U>(self.rangeAddr), totalBytes / dstSize, 0);
+		return MemoryRange<U>(self.owned, @reinterpretAddress<U>(self.rangeAddr), totalBytes / dstSize, self.baseOffset == 0 ? 0 : -1);
 	}
 
 	/// Elementwise equality comparison against `other`.
@@ -173,6 +174,13 @@ public class MemoryRange<T> implements IIterable<T> {
 
 	@inline @realtime bool coversFullBacking() {
 		IStoragePin? s = self.owned;
-		return self.baseOffset == 0 && s != null && s.backingCapacity() == self.count;
+		if (self.baseOffset != 0 || s == null) {
+			return false;
+		}
+		i64 elemBytes = @sizeOf<T>();
+		if (elemBytes > 1 && self.count > 9223372036854775807 / elemBytes) {
+			return false;
+		}
+		return @addressInt(self.rangeAddr) == s.backingStartAddress() && (self.count * elemBytes) == s.backingByteCapacity();
 	}
 }

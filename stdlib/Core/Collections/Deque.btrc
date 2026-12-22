@@ -17,6 +17,9 @@ public class Deque<T> implements IIterable<T> {
 		if (capacity < 0) {
 			throw IndexError(capacity, 0);
 		}
+		if (capacity > 4611686018427387904) {
+			throw OutOfMemory(capacity);
+		}
 		i64 cap = 0;
 		if (capacity > 0) {
 			cap = 8;
@@ -54,7 +57,10 @@ public class Deque<T> implements IIterable<T> {
 		if (minCapacity <= self.slots.capacity) {
 			return;
 		}
-		i64 newCap = Math.max(8, self.slots.capacity * 2);
+		if (minCapacity > 4611686018427387904) {
+			throw OutOfMemory(minCapacity);
+		}
+		i64 newCap = self.slots.capacity > 2305843009213693952 ? 4611686018427387904 : Math.max(8, self.slots.capacity * 2);
 		while (newCap < minCapacity) {
 			newCap = newCap * 2;
 		}

@@ -185,7 +185,7 @@ def collect_docs(paths: list[str | Path], language: str | Path = LANGUAGE) -> li
         p = Path(raw)
         if p.is_dir():
             for child in sorted(p.rglob("*")):
-                if child.is_file() and child.suffix in (".btrd", suffix) and "build" not in child.parts:
+                if child.is_file() and child.suffix in (".btrd", suffix) and "build" not in child.relative_to(p).parts:
                     if child.name != "package.btrd" and child.name != "schema.btrd":
                         files.append(child)
         elif p.is_file():

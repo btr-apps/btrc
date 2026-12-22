@@ -439,11 +439,15 @@ public class Math {
 		u64 s0 = l0 + h1 + c1;
 		i64 q = i64((s0 >> 62) & 3);
 		u64 fhi = s0 & 0x3FFFFFFFFFFFFFFF;
-		u64 flo = s1 >> 10;
-		f64 frac = f64(fhi) * 2.1684043449710089e-19 + f64(flo) * 1.2037062152420224e-35;
-		if (frac >= 0.5) {
-			frac = frac - 1.0;
+		f64 frac = 0.0;
+		if ((fhi & 0x2000000000000000) != 0) {
+			u64 negS1 = 0 - s1;
+			u64 borrow = negS1 != 0 ? 1 : 0;
+			u64 negFhi = (0x4000000000000000 - fhi - borrow) & 0x3FFFFFFFFFFFFFFF;
+			frac = -(f64(negFhi) * 2.1684043449710089e-19 + f64(negS1 >> 10) * 1.2037062152420224e-35);
 			q = (q + 1) & 3;
+		} else {
+			frac = f64(fhi) * 2.1684043449710089e-19 + f64(s1 >> 10) * 1.2037062152420224e-35;
 		}
 		f64 r = frac * halfPi;
 		if (x < 0.0) {
@@ -498,7 +502,7 @@ public class Math {
 		if (Math.isNaN(x)) {
 			return x;
 		}
-		bool neg = x < 0.0;
+		bool neg = (@f64Bits(x) >> 63) != 0;
 		f64 a = Math.absFloat(x);
 		if (Math.isInfinite(a)) {
 			return neg ? -1.57079632679489661923 : 1.57079632679489661923;

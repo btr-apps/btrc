@@ -470,12 +470,12 @@ public class ScriptVM {
 			case ScriptOpcode.MakeClosure:
 				i64 fnIdx = inst.a + frame.closure.funcOffset;
 				CompiledFunction targetFn = self.functions[fnIdx];
+				self.chargeMemory(targetFn.captureSlots.length + 1);
 				Vector<ScriptCell> upvals = Vector<ScriptCell>(targetFn.captureSlots.length);
 				for (i64 i = 0; i < targetFn.captureSlots.length; i += 1) {
 					i64 slot = targetFn.captureSlots[i];
 					upvals.push(targetFn.captureIsLocal[i] ? frame.locals[slot] : frame.closure.upvalues[slot]);
 				}
-				self.chargeMemory(1);
 				i64 closureId = self.closures.length;
 				self.closures.push(ScriptClosure(fnIdx, frame.closure.funcOffset, upvals));
 				self.push(ScriptValue.ofFunc(closureId));

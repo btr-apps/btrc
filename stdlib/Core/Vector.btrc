@@ -238,6 +238,9 @@ public class Vector<T> implements IIterable<T> {
 		if (add <= 0) {
 			return;
 		}
+		if (add > 9223372036854775807 - self.storage.count) {
+			throw OutOfMemory(add);
+		}
 		self.reserve(self.storage.count + add);
 		for (i64 i = 0; i < add; i += 1) {
 			self.push(items.get(i));

@@ -479,21 +479,27 @@ public class BigInt {
 			throw InvalidArgumentError("modPowConstantTime requires an odd modulus > 1");
 		}
 		i64 width = bitWidth > 0 ? bitWidth : m.bitLength();
-		if (width < exp.bitLength()) {
-			throw InvalidArgumentError("modPowConstantTime bitWidth smaller than exponent bit length");
-		}
 		i64 n = m.limbs.length;
 		i64 expLimbs = (width + 31) >> 5;
 		MemoryRange<u32> expArr = MemoryRange.allocate<u32>(expLimbs);
-		for (i64 i = 0; i < expLimbs; i += 1) {
-			expArr[i] = exp.limbAt(i);
-		}
-		MontgomeryContext ctx = MontgomeryContext(m);
-		MemoryRange<u32> r0 = ctx.toMont(BigInt.one());
-		MemoryRange<u32> r1 = ctx.toMontDoubleWidth(self);
+		MemoryRange<u32> r0 = MemoryRange.allocate<u32>(0);
+		MemoryRange<u32> r1 = MemoryRange.allocate<u32>(0);
 		MemoryRange<u32> prod = MemoryRange.allocate<u32>(n);
 		MemoryRange<u32> sq = MemoryRange.allocate<u32>(n);
 		try {
+			if (exp.limbCount() > expLimbs) {
+				throw InvalidArgumentError("modPowConstantTime bitWidth smaller than exponent width");
+			}
+			for (i64 i = 0; i < expLimbs; i += 1) {
+				expArr[i] = exp.limbAt(i);
+			}
+			i64 topRem = width & 31;
+			if (topRem != 0 && expLimbs > 0 && (expArr[expLimbs - 1] >> u32(topRem)) != 0) {
+				throw InvalidArgumentError("modPowConstantTime bitWidth smaller than exponent bit length");
+			}
+			MontgomeryContext ctx = MontgomeryContext(m);
+			r0 = ctx.toMont(BigInt.one());
+			r1 = ctx.toMontDoubleWidth(self);
 			for (i64 i = width - 1; i >= 0; i -= 1) {
 				u32 bit = (expArr[i >> 5] >> u32(i & 31)) & 1;
 				ctx.cswap(bit, r0, r1);

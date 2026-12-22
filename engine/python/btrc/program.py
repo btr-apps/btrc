@@ -410,37 +410,40 @@ class Program(Stages):
             by_p.setdefault(p, []).append(tuple(rest))
         return [d for p, parsed in zip(active, parsed_all) if p in by_p for d in self.format_diags(p, parsed, by_p[p])]
 
+    def prelude_diags(self, pre_mods: list[str], pre_ok: list[bool], pre_sc: list[dict]):
+        bad = [p for p, ok in zip(pre_mods, pre_ok) if not ok]
+        out = [d for each in (yield [("diagnostics", p) for p in bad]) for d in each] if bad else []
+        return out + [[self.display(p), ln, col, "E0112", f"there's no module '{nm}'"]
+                      for p, ok, sc in zip(pre_mods, pre_ok, pre_sc) if ok for ln, col, nm in sc["unknown"]]
+
+    def entry_error(self, entries: list[str]) -> list:
+        return ["", 0, 0, "E0113",
+                f"a program has one {self.entry}, and this one has {len(entries)}: {', '.join(entries)}"]
+
     def program(self):
         packages = yield [("package", root) for root in self.roots]
         table, modules = yield [("table",), ("reachable",)]
+        non_pre = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
+        pre_mods = [] if self.compiles else [p for p in modules if table["prelude"][table["owner"][p]]]
         if self.check_only:
-            active = modules if self.compiles else [p for p in modules if not table["prelude"][table["owner"][p]]]
-            answers = yield [*(("diagnostics", path) for path in active),
-                             *(("declarations", path) for path in active), ("effect diagnostics",)]
-            listed, eff_diags = answers[len(active):-1], answers[-1]
-            entries = [self.display(p) for p, decls in zip(active, listed) if any(e for _, _, e in decls)]
-            extra_diags = list(eff_diags)
-            if len(entries) > 1:
-                extra_diags.append(["", 0, 0, "E0113",
-                                    f"a program has one {self.entry}, and this one has {len(entries)}: "
-                                    f"{', '.join(entries)}"])
-            return {"executable": None, "outputs": [], "diagnostics": extra_diags}
+            n, np = len(non_pre), len(pre_mods)
+            answers = yield [*(("diagnostics", p) for p in non_pre), *(("declarations", p) for p in non_pre),
+                             *(("parsed ok", p) for p in pre_mods), *(("scope", p) for p in pre_mods),
+                             ("effect diagnostics",)]
+            listed, pre_ok = answers[n:2 * n], answers[2 * n:2 * n + np]
+            pre_diags = yield from self.prelude_diags(pre_mods, pre_ok, answers[2 * n + np:-1])
+            entries = [self.display(p) for p, decls in zip(non_pre, listed) if any(e for _, _, e in decls)]
+            extra = list(answers[-1]) + pre_diags + ([self.entry_error(entries)] if len(entries) > 1 else [])
+            return {"executable": None, "outputs": [], "diagnostics": extra}
         if not self.compiles:
             root_mods = [p for p in modules if table["owner"][p] == len(table["uses"]) - 1]
-            non_pre, pre_mods = ([p for p in modules if not table["prelude"][table["owner"][p]]],
-                                 [p for p in modules if table["prelude"][table["owner"][p]]])
             answers = yield [*(("diagnostics", path) for path in non_pre), *(("text", path) for path in root_mods),
                              *(("parsed ok", path) for path in pre_mods), *(("scope", path) for path in pre_mods),
                              ("effect diagnostics",)]
             n, nr, np = len(non_pre), len(root_mods), len(pre_mods)
             diagnostics, texts = answers[:n], answers[n:n + nr]
-            pre_ok, pre_sc, eff_diags = answers[n + nr:n + nr + np], answers[n + nr + np:-1], answers[-1]
-            bad_pre = [p for p, ok in zip(pre_mods, pre_ok) if not ok]
-            pre_diags = ([[self.display(p), *d] for p, each in zip(bad_pre, (yield [("parse", p) for p in bad_pre]))
-                          if each for d in each["diagnostics"]] if bad_pre else [])
-            pre_diags += [[self.display(p), ln, col, "E0112", f"there's no module '{nm}'"]
-                          for p, ok, sc in zip(pre_mods, pre_ok, pre_sc) if ok for ln, col, nm in sc["unknown"]]
-            extra_diags = eff_diags + [d for e in texts if e for d in e.get("diagnostics", ())] + pre_diags
+            pre_diags = yield from self.prelude_diags(pre_mods, answers[n + nr:n + nr + np], answers[n + nr + np:-1])
+            extra_diags = answers[-1] + [d for e in texts if e for d in e.get("diagnostics", ())] + pre_diags
             if not any(diagnostics) and not extra_diags:
                 extra_diags += [d for each in texts if each for d in each.get("deferred", ())]
             if any(diagnostics) or extra_diags or any(package["diagnostics"] for package in [table, *packages]):
@@ -457,9 +460,7 @@ class Program(Stages):
         entries = [self.display(path) for path, declarations in zip(modules, listed)
                    if any(entry for _, _, entry in declarations)]
         if len(entries) > 1:
-            return {"executable": None, "outputs": [], "diagnostics": [
-                ["", 0, 0, "E0113", f"a program has one {self.entry}, and this one has {len(entries)}: "
-                                    f"{', '.join(entries)}"]]}
+            return {"executable": None, "outputs": [], "diagnostics": [self.entry_error(entries)]}
         cross = any(found and found.get("cross") for found in objects)
         if (not (entries or cross) or any(diagnostics) or extra_diags
                 or any(package["diagnostics"] for package in [table, *packages])):

@@ -8,7 +8,8 @@ import Library.Core.Memory;
 interface IStoragePin {
 	@realtime @send void pin();
 	@realtime @send void unpin();
-	@realtime @send i64 backingCapacity();
+	@realtime @send u64 backingStartAddress();
+	@realtime @send i64 backingByteCapacity();
 }
 
 /// `capacity` slots, of which the first `count` hold values.
@@ -47,8 +48,16 @@ class Storage<T> implements IStoragePin {
 		self.pinned.add(-1);
 	}
 
-	@realtime @send public i64 backingCapacity() {
-		return self.capacity;
+	@realtime @send public u64 backingStartAddress() {
+		return @addressInt(self.start);
+	}
+
+	@realtime @send public i64 backingByteCapacity() {
+		i64 elemBytes = @sizeOf<T>();
+		if (elemBytes > 1 && self.capacity > 9223372036854775807 / elemBytes) {
+			return -1;
+		}
+		return self.capacity * elemBytes;
 	}
 
 	void clear() {

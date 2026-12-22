@@ -88,7 +88,7 @@ def cmd_fmt(paths: list[str], vals: dict) -> int:
     for raw in paths:
         p = Path(raw)
         if p.is_dir():
-            files += [c for c in sorted(p.rglob(f"*{suffix}")) if "build" not in c.parts]
+            files += [c for c in sorted(p.rglob(f"*{suffix}")) if "build" not in c.relative_to(p).parts]
         else:
             files.append(p)
     dirty = 0

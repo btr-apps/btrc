@@ -77,8 +77,8 @@ def _parse_schema(decl: reader.Declaration, flags: frozenset[str], true_s: str) 
     if len(anns) != 1:
         raise GenError("E0144", f"{decl.where}: schema '{decl.name}' requires one @schema")
     ann = anns[0]
-    if ann.texts():
-        raise GenError("E0144", f"{ann.where}: @schema does not accept string positional arguments")
+    if any(not isinstance(v, reader.Bare) for v in ann.values):
+        raise GenError("E0144", f"{ann.where}: @schema positional argument must be a word")
     if "complete" in ann.named and _s(ann.named["complete"]).lower() not in flags:
         raise GenError("E0144", f"{ann.where}: invalid @schema complete value '{ann.named['complete']}'")
     fields = tuple(_csv(ann.named.get("fields", "")))

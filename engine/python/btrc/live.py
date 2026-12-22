@@ -53,7 +53,7 @@ def entry_module_stems(root: Path, suffix: str, language: Path) -> set[str]:
         return set()
     stems: set[str] = set()
     for p in root.rglob(f"*{suffix}"):
-        if "build" in p.parts:
+        if "build" in p.relative_to(root).parts:
             continue
         parsed = json.loads(jobs.parse({"source": p.read_text(), "language": str(language), "identity": "live"}))
         if any(d["declares"].get("entry") for d in parsed.get("declarations", ())):

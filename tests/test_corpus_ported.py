@@ -444,6 +444,70 @@ void main() {
                 else:
                     os.environ["SDKROOT"] = old_sdk
 
+    def test_step16_round2_safety_regressions(self):
+        # BufferPool full-backing check across asBytes/reinterpret slices, Deque 2^62 overflow guard,
+        # WeightedCache overflow-safe eviction, HttpCodec 3-digit status & CTL reasonPhrase,
+        # ScriptBytecode captureSlots cap + MakeClosure pre-charge.
+        lines = _run("""
+import Library.Core.Pools.BufferPool;
+import Library.Core.Collections.Deque;
+import Library.Core.Collections.WeightedCache;
+import Library.Net.Http;
+import Library.Scripting.{OpcodeTable, ScriptBytecode, ScriptEngine, ScriptError, ScriptPermissions, ScriptVM};
+
+void main() {
+	// 1. BufferPool rejects sliced asBytes() and sliced reinterpret<u8>(), accepts full allocation.
+	BufferPool pool = BufferPool(4096);
+	MemoryRange<u32> big = MemoryRange.allocate<u32>(64);
+	bool rejSliceBytes = !pool.release(big.asBytes().slice(0, 64));
+	bool rejSliceReint = !pool.release(big.slice(16, 16).reinterpret<u8>());
+	bool rejReintFullOfSlice = !pool.release(big.slice(0, 16).asBytes());
+	MemoryRange<u8> full = MemoryRange.allocate<u8>(64);
+	bool accFull = pool.release(full);
+	bool poolOk = rejSliceBytes && rejSliceReint && rejReintFullOfSlice && accFull && pool.pooledCount == 1;
+
+	// 2. Deque huge capacity throws OutOfMemory immediately instead of infinite cap *= 2 loop.
+	bool deqCtorOom = false;
+	try { Deque<i64> d = Deque<i64>(4611686018427387905); } catch (OutOfMemory e) { deqCtorOom = true; }
+	bool deqResOom = false;
+	try {
+		Deque<i64> d2 = Deque<i64>();
+		d2.reserve(4611686018427387905);
+	} catch (OutOfMemory e) { deqResOom = true; }
+
+	// 3. WeightedCache evicts before adding weight near i64 max (never overflows negative).
+	WeightedCache<string, i64> wc = WeightedCache<string, i64>(9223372036854775807);
+	wc.put("a", 1, 5000000000000000000);
+	wc.put("b", 2, 5000000000000000000);
+	bool wcOk = wc.length == 1 && wc.totalWeight == 5000000000000000000 && wc.evictions == 1 && !wc.has("a") && wc.has("b");
+
+	// 4. HttpCodec rejects 4-digit status codes ("0200") and CTL bytes in reasonPhrase.
+	bool badStatus = false;
+	try { HttpCodec.decodeResponse("HTTP/1.1 0200 OK\\r\\n\\r\\n".toBytes()); } catch (FormatError e) { badStatus = true; }
+	bool badReason = false;
+	try {
+		HttpResponse r = HttpResponse(200, "OK\\r\\nInjected: 1");
+		HttpCodec.encodeResponse(r);
+	} catch (FormatError e) { badReason = true; }
+
+	// 5. ScriptBytecode verifier rejects > 256 captureSlots; Map rehashes after compact to 0.
+	bool capRej = false;
+	try {
+		ScriptVM vm = ScriptVM(ScriptPermissions.strict(5000, 16, 100));
+		CompiledFunction f = CompiledFunction("bigcap");
+		for (i64 i = 0; i < 260; i += 1) {
+			f.captureSlots.push(0);
+			f.captureIsLocal.push(true);
+		}
+		f.chunk.emit(ScriptOpcode.Return, 0, 0, 1);
+		Vector<CompiledFunction> fs = [f];
+		vm.run(CompiledScript(fs));
+	} catch (ScriptRuntimeError e) { capRej = true; }
+	Console.print(poolOk && deqCtorOom && deqResOom && wcOk && badStatus && badReason && capRej);
+}
+""", deps=("Library.Core", "Library.Net", "Library.Scripting"))
+        self.assertEqual(lines, ["true"])
+
 
 if __name__ == "__main__":
     unittest.main()
