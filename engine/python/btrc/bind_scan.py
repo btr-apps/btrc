@@ -367,7 +367,7 @@ def split_fn_proto(stmt: list[str], attr_paren: frozenset[str],
             if (rp := matched_close(stmt, i, "(", ")") - 1) < i or (rp + 1 < n and stmt[rp + 1] in ("(", "[")):
                 return None
             tail = stmt[rp + 1:]
-            brace = next((k for k, tok in enumerate(tail) if tok == "{"), len(tail))
+            brace = len(tail) if (bi := find_top_tok(tail, ("{",))) < 0 else bi
             return None if has_top_tok(tail[:brace], ("=",)) else (stmt[:i], stmt[i + 1:rp], tail[:brace])
         i += 1
     return None

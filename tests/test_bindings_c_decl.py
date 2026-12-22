@@ -274,6 +274,14 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("windows", "typedef int (* (*cb)(HANDLE))(16);\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int (* (*cb)(HANDLE))(int) const;\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int (* (*cb)(HANDLE) MY_SUFFIX)(int);\nvoid f(HANDLE h);\n"),
+            # Round-38: C11 §6.7.2.4p4 `_Atomic(` after `*` in parse_c_declarator.
+            ("windows", "typedef int * _Atomic(*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int * _Atomic(*cb)(DWORD);\nvoid f(DWORD x);\n"),
+            ("windows", "typedef int * _Atomic(cb)(DWORD);\nvoid f(DWORD x);\n"),
+            ("windows", "typedef int A, * _Atomic(*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef struct S { int x; } * _Atomic(*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (* _Atomic(*cb)(int))(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (* _Atomic(cb))(HANDLE);\nvoid f(HANDLE h);\n"),
             # C11 §6.7.2.4p3 `_Atomic`, duplicate specifiers, non-ObjC `<...>`, nested failed macros.
             ("windows", "typedef int MY_ATTR (_Atomic(int) int HANDLE);\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int MY_ATTR (struct Foo int HANDLE);\nvoid f(HANDLE h);\n"),
@@ -418,6 +426,21 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         self.assertEqual(r_init.unit.consts["X"].value, "10")
         self.assertEqual([f.name for f in r_init.unit.tags["RealS"].fields], ["a", "b"])
         self.assertEqual(r_init.unit.tags["RealU"].kind, "ptr_union")
+        # Round-38: depth-0 `{` scan in split_fn_proto preserves return ownership/nullability/avail and rejects `= 0`.
+        r_fn = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_fn.read_text(
+            'int f_not_fn(int x) MY_ATTR({ 1 }) = 0;\n'
+            'int f_avail(int x) MY_ATTR({ 1 }) CF_AVAILABLE(10, 11);\n'
+            'CFStringRef CreateFoo(void) __attribute__((aligned(sizeof(struct S { int x; })))) CF_RETURNS_NOT_RETAINED;\n'
+            'NSString *getFoo(void) __attribute__((aligned(sizeof(struct S { int x; })))) NS_RETURNS_RETAINED;\n'
+            'NS_ASSUME_NONNULL_BEGIN\n'
+            'CFStringRef getBar(void) __attribute__((aligned(sizeof(struct S { int x; })))) _Nullable;\n'
+            'NS_ASSUME_NONNULL_END\n')
+        self.assertNotIn("f_not_fn", r_fn.unit.functions)
+        self.assertEqual(r_fn.unit.functions["f_avail"].availability, "10 , 11")
+        self.assertEqual(r_fn.unit.functions["CreateFoo"].result.ownership_attr, "not_retained")
+        self.assertEqual(r_fn.unit.functions["getFoo"].result.ownership_attr, "retained")
+        self.assertTrue(r_fn.unit.functions["getBar"].result.nullable)
         self.assertNotIn("NSFoo.__deprecated", r_ob.unit.functions)
         self.assertEqual(r_ob.unit.functions["NSFoo.foo:"].params[0].name, "arg0")
         self.assertEqual(r_ob.unit.functions["NSFoo.bar:"].params[0].name, "arg0")
@@ -636,6 +659,29 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
              + "".join(f"#define A_{t} (BASE + 0)\n#define Z_0 (A_{t} + 0)\n#define Q (BASE + 0)\n#define P (Z_0 + 0)\n"
                        f"#define Q (P + 0)\n#define P (BASE + 0)\n#define A_{t} (P + 0)\n#define A_{t} (BASE + 0)\n"
                        for t in range(1600)), None),
+            # Round-38: work-balanced lockstep + backoff probe + old_ord fast path + was_unr skip.
+            ("fresh_bwd_cyc_1600", "windows", "#define BASE 1\n#define M (BASE + 0)\n#define Z_0 (M + 0)\n"
+             + "\n".join(f"#define Z_{i} (Z_{i-1} + 0)" for i in range(1, 1600)) + "\n"
+             + "#define H_0 (BASE + 0)\n#define H_1 (H_0 + 0)\n#define H_2 (H_1 + 0)\n#define M (H_2 + 0)\n#define B_0 (H_2 + 0)\n"
+             + "\n".join(f"#define B_{i} (B_{i-1} + 0)" for i in range(1, 1590)) + "\n"
+             + "".join(f"#define A_{i} (BASE + 0)\n#define C_{i} (A_{i} + 0)\n#define A_{i} (B_1589 + C_{i})\n" for i in range(1600)), None),
+            ("acyclic_hi_scan_3200", "windows", "#define BASE 1\n#define M (BASE + 0)\n"
+             + "\n".join(f"#define C_{i} (M + 0)" for i in range(3200)) + "\n#define H_0 (BASE + 0)\n"
+             + "\n".join(f"#define H_{i} (H_{i-1} + 0)" for i in range(1, 50)) + "\n"
+             + "#define P (BASE + 0)\n#define D (H_49 + 0)\n#define E (D + 0)\n#define D (P + 0)\n"
+             + "#define Q (H_5 + 0)\n#define M (Q + 0)\n#define M (BASE + 0)\n"
+             + ("#define P (H_30 + 0)\n#define P (BASE + 0)\n#define M (P + 0)\n#define M (BASE + 0)\n") * 1598, None),
+            ("unranked_fanout_1600", "windows", "#define BASE 1\n#define M (BASE + 0)\n#define CYC (CYC + 0)\n"
+             + "\n".join(f"#define C_{i} (M + CYC)" for i in range(1600)) + "\n#define H_0 (BASE + 0)\n"
+             + "\n".join(f"#define H_{i} (H_{i-1} + 0)" for i in range(1, 1600)) + "\n"
+             + "\n".join(f"#define M (H_{i} + 0)" for i in range(1600)) + "\n", None),
+            ("preseed_fwd_A_1600", "windows", "#define BASE 1\n"
+             + "".join(f"#define A_{t} (BASE + 0)\n#define T_{t} (A_{t} + 0)\n#define B_{t} (T_{t} + 0)\n"
+                       f"#define B_{t} (BASE + 0)\n#define A_{t} (B_{t} + 0)\n#define A_{t} (BASE + 0)\n" for t in range(1600))
+             + "#define Z_0 (BASE + 0)\n" + "\n".join(f"#define Z_{i} (Z_{i-1} + 0)" for i in range(1, 1600))
+             + "\n#define P (BASE + 0)\n#define Q (BASE + 0)\n"
+             + "".join(f"#define Z_0 (A_{t} + 0)\n#define Q (BASE + 0)\n#define P (Z_0 + 0)\n#define Q (P + 0)\n"
+                       f"#define P (BASE + 0)\n#define A_{t} (Q + 0)\n#define A_{t} (BASE + 0)\n" for t in range(1600)), None),
             ("fanout_nodep_1500", "windows", "#define BASE 1\n#define M (BASE + 0)\n"
              + "\n".join(f"#define C_{i} (M + 0)" for i in range(1500)) + "\n"
              + "#define M 1\n#define M (BASE + 0)\n" * 1000, ("C_0", "1")),
@@ -685,6 +731,13 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             u_sec = bind_c.read_c_headers(self.convs["apple"], [("Security/Security.h", True)], [], self.tr)
             for fb in ("size_t", "Boolean", "SecCertificateRef", "CFErrorDomain"):
                 self.assertFalse(fb in u_sec.types and u_sec.types[fb].kind == "unbindable", fb)
+            u_cg = bind_c.read_c_headers(self.convs["apple"], [("CoreGraphics/CoreGraphics.h", True)], [], self.tr)
+            for fb in ("CGPoint", "CGSize", "CGVector", "CGRect"):
+                self.assertFalse(fb in u_cg.types and u_cg.types[fb].kind == "unbindable", fb)
+            bind_classify.Classifier(
+                "M.CG", self.convs["apple"], self.surf, u_cg, self.res, {},
+                self.byt, self.ints, self.sigs, self.tr).classify_all(
+                ["CGColorSpaceCreateDeviceRGB"], [("CoreGraphics/CoreGraphics.h", True)])
             fn_ax = u_ak.functions["NSAccessibilityPostNotificationWithUserInfo"]
             self.assertEqual((len(fn_ax.params), fn_ax.params[2].name, fn_ax.params[2].type.base,
                               fn_ax.params[2].type.pointers), (3, "userInfo", "NSDictionary", 1))

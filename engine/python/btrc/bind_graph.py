@@ -188,25 +188,26 @@ def drop_active_def(dn: str, active_defs: dict[str, tuple], sym_defs: dict[str, 
 
 
 def set_active_def(dn: str, seq: int, db: str, hdr: str, real, deps: frozenset[str], old_ord: int | None,
-                   active_defs: dict[str, tuple], sym_defs: dict[str, set[str]], def_ord: dict[str, int],
-                   def_gap: dict[str, tuple[int, int, int]]) -> bool:
+                   was_unr: bool, active_defs: dict[str, tuple], sym_defs: dict[str, set[str]],
+                   def_ord: dict[str, int], def_gap: dict[str, tuple[int, int, int]]) -> bool:
     """Registers `dn`'s dependencies and updates dynamic topological ranks; returns `True` if `dn` may close a cycle."""
     if not deps:
         return False
     active_defs[dn] = (seq, db, hdr, real, deps)
     for tk in deps:
         sym_defs.setdefault(tk, set()).add(dn)
-    return sync_def_ord(dn, deps, old_ord, active_defs, sym_defs, def_ord, def_gap)
+    return sync_def_ord(dn, deps, old_ord, active_defs, sym_defs, def_ord, def_gap, was_unr)
 
 
 def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs: dict[str, tuple],
                  sym_defs: dict[str, set[str]], def_ord: dict[str, int],
-                 def_gap: dict[str, tuple[int, int, int]]) -> bool:
+                 def_gap: dict[str, tuple[int, int, int]], was_unr: bool = False) -> bool:
     """Maintains dynamic topological ranks on active macros, returning `True` if `dn` may close a cycle."""
     if not deps:
         return False
     if dn in deps or any(tk in active_defs and tk not in def_ord for tk in deps):
-        _unrank_cone(dn, sym_defs, def_ord)
+        if not was_unr:
+            _unrank_cone(dn, sym_defs, def_ord)
         return True
     lo = max((def_ord[tk] for tk in deps if tk in def_ord), default=None)
     if not sym_defs.get(dn):
@@ -215,25 +216,43 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
     if old_ord is not None and (lo is None or old_ord > lo):
         def_ord[dn] = old_ord
         return False
-    hi = min((def_ord[v] for v in sym_defs.get(dn, ()) if v in def_ord), default=None)
-    if lo is None:
-        def_ord[dn] = 0 if hi is None else hi - 1
-        return False
-    if hi is None or lo + 1 < hi:
-        def_ord[dn] = lo + 1 if hi is None else (lo + hi) // 2
-        return False
-    known, g_cred = dn in def_gap, def_gap.get("", (0, 0, 0))[1]
-    prev_gap, fwd_bud, bwd_used = def_gap[dn] if known else (1, 0, 0)
-    if (rem := (fwd_bud - bwd_used) if known else g_cred) > 0:
-        b_req, b_heap, b_edges, aborted = {dn: hi - 1}, [(-hi, dn)], 0, False
-        while b_heap:
-            _, w = heapq.heappop(b_heap)
-            rw, ps = b_req[w], (deps if w == dn else (active_defs[w][4] if w in active_defs else ()))
-            if b_edges + len(ps) > rem:
-                aborted = True
-                break
-            b_edges += len(ps)
-            for p in ps:
+    if old_ord is None:
+        hi = min((def_ord[v] for v in sym_defs.get(dn, ()) if v in def_ord), default=None)
+        if lo is None:
+            def_ord[dn] = 0 if hi is None else hi - 1
+            return False
+        if hi is None or lo + 1 < hi:
+            def_ord[dn] = lo + 1 if hi is None else (lo + hi) // 2
+            return False
+        b_top = hi - 1
+    else:
+        b_top = old_ord
+    prev_gap, bwd_cap, bwd_used = def_gap.get(dn, (1, 0, 0))
+    gap = min(prev_gap * 2, max(2, len(active_defs)))
+    probe = bwd_used if bwd_used >= bwd_cap else 0
+    f_req, f_heap, f_work = {dn: lo + gap}, [(lo, dn)], 0
+    b_req, b_heap, b_work = {dn: b_top}, [(-b_top - 1, dn)], 0
+    while f_heap and b_heap:
+        fu, bw = f_heap[0][1], b_heap[0][1]
+        fcs = sym_defs.get(fu, ())
+        bps = deps if bw == dn else (active_defs[bw][4] if bw in active_defs else ())
+        if f_work + len(fcs) + 1 <= max(b_work + len(bps) + 1, probe):
+            heapq.heappop(f_heap)
+            ru, f_work = f_req[fu], f_work + len(fcs) + 1
+            for v in fcs:
+                if v == dn:
+                    _unrank_cone(dn, sym_defs, def_ord)
+                    return True
+                if v in def_ord and def_ord[v] <= ru:
+                    if v not in f_req:
+                        f_req[v] = ru + 1
+                        heapq.heappush(f_heap, (def_ord[v], v))
+                    elif ru + 1 > f_req[v]:
+                        f_req[v] = ru + 1
+        else:
+            heapq.heappop(b_heap)
+            rw, b_work = b_req[bw], b_work + len(bps) + 1
+            for p in bps:
                 if p == dn:
                     _unrank_cone(dn, sym_defs, def_ord)
                     return True
@@ -243,33 +262,13 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
                         heapq.heappush(b_heap, (-def_ord[p], p))
                     elif rw - 1 < b_req[p]:
                         b_req[p] = rw - 1
-        if not known:
-            def_gap[""] = (0, max(0, g_cred - max(b_edges, 1)), 0)
-        if not b_heap and not aborted:
-            def_ord.update(b_req)
-            if known:
-                def_gap[dn] = (prev_gap, fwd_bud, bwd_used + max(b_edges, 1))
-            return False
-    gap = min(prev_gap * 2, max(2, len(active_defs)))
-    req, f_heap, f_edges = {dn: lo + gap}, [(lo, dn)], 0
-    while f_heap:
-        _, u = heapq.heappop(f_heap)
-        ru = req[u]
-        for v in sym_defs.get(u, ()):
-            f_edges += 1
-            if v == dn:
-                _unrank_cone(dn, sym_defs, def_ord)
-                return True
-            if v in def_ord and def_ord[v] <= ru:
-                if v not in req:
-                    req[v] = ru + 1
-                    heapq.heappush(f_heap, (def_ord[v], v))
-                elif ru + 1 > req[v]:
-                    req[v] = ru + 1
-    earned = max(f_edges, 1)
-    def_gap[dn] = (gap, earned, 0)
-    def_gap[""] = (0, def_gap.get("", (0, 0, 0))[1] + earned, 0)
-    def_ord.update(req)
+    if not b_heap:
+        nbu = bwd_used + b_work
+        def_gap[dn] = (prev_gap, max(bwd_cap * 2, nbu * 2) if probe else bwd_cap, nbu)
+        def_ord.update(b_req)
+    else:
+        def_gap[dn] = (gap, f_work, 0)
+        def_ord.update(f_req)
     return False
 
 

@@ -86,6 +86,8 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         if toks[i] == "*" or toks[i] in block_ops:
             is_blk, p_const, ptrs, c_seen = (is_blk or toks[i] in block_ops), (p_const or c_seen), ptrs + 1, False
         elif toks[i] in bad_quals:
+            if toks[i] in p_ctx[3] and i + 1 < len(toks) and toks[i + 1] == "(":
+                return None
             has_bad = True
         elif toks[i] in s_const:
             c_seen = True

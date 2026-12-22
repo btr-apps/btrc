@@ -150,7 +150,7 @@ class CReader:
                 deps = (frozenset(tk for tk in bind_scan.C_TOKEN.findall(db) if tk.isidentifier())
                         if any(ch.isalpha() or ch == "_" for ch in db) else frozenset())
                 self._def_seq += 1 if deps else 0
-                cyc = bind_graph.set_active_def(dn, self._def_seq, db, hdr, real, deps, old_ord,
+                cyc = bind_graph.set_active_def(dn, self._def_seq, db, hdr, real, deps, old_ord, was_unr,
                                                 self._active_defs, self._sym_defs, self._def_ord, self._def_gap)
                 cur_v = (self.enum_vals.get(dn), self.unit.consts.get(dn))
                 if self._sym_defs.get(dn) and (
