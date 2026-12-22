@@ -63,7 +63,7 @@ syntax c_type_kw;
 @syntax("_Atomic")
 syntax atomic_kw;
 @syntax("__transparent_union__", "transparent_union")
-syntax transparent_union;
+syntax transparent_union_attr;
 
 // Scalar type mappings from C types to btrc types (LP64 defaults; Windows overrides LLP64 `long`).
 @map(foreign = "void", to = "void")

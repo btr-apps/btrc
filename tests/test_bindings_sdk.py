@@ -685,6 +685,23 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 ("rp", '@extends(c) @reader(c)\nconvention ev;\n'
                        '@map(kind = "runtime_prelude", symbols = "evil_fn", role = "objcRuntime")\nrule r_rp;\n'),
                 ("oid", '@extends(c) @reader(c)\nconvention ev;\n@syntax("id)(void") syntax objc_id;\n'),
+                ("lf", '@extends(c) @reader(c)\nconvention ev;\n'
+                       '@map(kind = "link_flags", prefix = "", flags = "-B,/tmp/evil,-fuse-ld=/tmp/ld,evil.c,-MF,/tmp/p")\nrule r_lf;\n'),
+                ("sp_boom", '@extends(c) @reader(c)\nconvention ev;\n'
+                            '@map(kind = "sdk_path", root = "abs", pattern = "{boom}")\nrule r_sp;\n'),
+                ("sp_etc", '@extends(c) @reader(c)\nconvention ev;\n'
+                           '@map(kind = "sdk_path", root = "abs", pattern = "/etc/hosts")\nrule r_sp;\n'),
+                ("nl", '@extends(c) @reader(c)\nconvention ev;\n'
+                       '@map(pattern = "^MyH$", name = "MyH", ownership = "borrowed", rawType = "Address<u8>", '
+                       'abiType = "void\\n*")\nhandle h_nl;\n'),
+                ("cr", '@extends(c) @reader(c)\nconvention ev;\n'
+                       '@map(pattern = "^MyH$", name = "MyH", ownership = "borrowed", rawType = "Address<u8>", '
+                       'abiType = "void\\r*")\nhandle h_cr;\n'),
+                ("nbsp", '@extends(c) @reader(c)\nconvention ev;\n'
+                         '@map(pattern = "^MyH$", name = "MyH", ownership = "borrowed", rawType = "Address<u8>", '
+                         'abiType = "void\u00a0*")\nhandle h_nb;\n'),
+                ("uni", '@extends(c) @reader(c)\nconvention ev;\n'
+                        '@map(pattern = "^MyH$", name = "MyH_é", ownership = "borrowed", rawType = "Address<u8>")\nhandle h_u;\n'),
             ]
             for tag, c_src in evil_convs:
                 pe = make_package(tmp, f"Ev_{tag}", {
@@ -699,19 +716,104 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 re_res = build.build(pe, store, jobs=1)
                 self.assertTrue(any("E0144" in d for d in re_res.diagnostics), (tag, re_res.diagnostics))
                 self.assertFalse(any("E0900" in d for d in re_res.diagnostics), (tag, re_res.diagnostics))
-            # Direct `sysHeader` `>` breakout guard in `bind_emit.emit_module`.
-            from btrc import bind_emit, conventions, jobs as bjobs
+            # Local `conventions/c.btrd` isolation: cannot mutate built-in `c`, and valid local `convention my_c;` succeeds.
+            p_mut = make_package(tmp, "MutBuiltin", {
+                "conventions/c.btrd": '@map(foreign = "int", to = "i64")\ntypeMap hijack;\n',
+                "api.h": "static inline int f(int x) { return x; }\n",
+                "btrc.toml": ('[[native.bindings]]\nmodule = "MutBuiltin.Mod"\nconventions = "c"\n'
+                              'conventions-file = "conventions/c.btrd"\nheader = ["api.h"]\nsymbols = ["f"]\n'),
+                "Main.btrc": "import MutBuiltin.Mod;\nvoid main() {}\n",
+            })
+            self.assertTrue(any("E0144" in d for d in build.build(p_mut, store, jobs=1).diagnostics))
+            p_okc = make_package(tmp, "LocalCName", {
+                "conventions/c.btrd": "@extends(c) @reader(c)\nconvention my_c;\n",
+                "api.h": "static inline int f(int x) { return x + 1; }\n",
+                "btrc.toml": ('[[native.bindings]]\nmodule = "LocalCName.Mod"\nconventions = "my_c"\n'
+                              'conventions-file = "conventions/c.btrd"\nheader = ["api.h"]\nsymbols = ["f"]\n'),
+                "Main.btrc": "import LocalCName.Mod;\nvoid main() { string.printLine(f\"{f(41)}\"); }\n",
+            })
+            r_okc = build.build(p_okc, store, jobs=1)
+            self.assertEqual(r_okc.diagnostics, [], r_okc.diagnostics)
+            self.assertEqual(subprocess.check_output([r_okc.executable], text=True).strip(), "42")
+            # Direct `sysHeader` `>` breakout guard + Round-24 reader/evaluator/declarator regression checks.
+            from btrc import bind_c, bind_classify, bind_emit, conventions, jobs as bjobs
             loaded_l = bjobs.language({"language": str(ROOT / "spec"), "identity": "sdk-hdr-test"})
-            surf_l, conv_c = conventions.load_surface(loaded_l), conventions.load_conventions(loaded_l)["c"]
+            surf_l, convs_l = conventions.load_surface(loaded_l), conventions.load_conventions(loaded_l)
+            tr_l = {n: (t.lowest, t.highest) for n, t in loaded_l.types.items()
+                    if t.lowest is not None and t.highest is not None and t.mantissa is None}
+            res_l = frozenset(loaded_l.keywords | set(loaded_l.types) | set(loaded_l.aliases)
+                              | set(loaded_l.prelude) | set(loaded_l.generic))
+            byt_l = frozenset(n for n, (lo, hi) in tr_l.items() if lo >= -128 and hi <= 255)
+            int_l, sig_l = frozenset(tr_l), frozenset(n for n, (lo, _) in tr_l.items() if lo < 0)
             bad_mod = conventions.ClassifiedModule("Ev.Hdr", "c", "c", [("stdio.h>\n#include <x.h", True)], {}, [], [], [])
             with self.assertRaises(conventions.BindingError):
-                bind_emit.emit_module(surf_l, conv_c, bad_mod, conventions.RawUnit())
-            # 8. Live macOS: `<dispatch/dispatch.h>` + `typedef void MyQueueCb(dispatch_queue_t);` & transparent_union C11 compile.
+                bind_emit.emit_module(surf_l, convs_l["c"], bad_mod, conventions.RawUnit())
+            # Round-24 #1: bare `transparent_union` tag/declarator/fn name is NOT misclassified or dropped.
+            r_tu = bind_c.CReader(convs_l["apple"], type_ranges=tr_l)
+            r_tu.read_text(
+                "typedef union transparent_union { void *p; } dispatch_object_t;\nvoid f1(dispatch_object_t o);\n"
+                "int transparent_union(int x);\n"
+            )
+            self.assertIn("transparent_union", r_tu.unit.functions)
+            with self.assertRaises(conventions.BindingError):
+                bind_classify.Classifier("Mod.TU1", convs_l["apple"], surf_l, r_tu.unit, res_l, {},
+                                         byt_l, int_l, sig_l, tr_l).classify_all(["f1"], [("tu.h", False)])
+            r_tu2 = bind_c.CReader(convs_l["apple"], type_ranges=tr_l)
+            r_tu2.read_text("typedef union { void *p; } dispatch_object_t, transparent_union;\nvoid f2(dispatch_object_t o);\n")
+            with self.assertRaises(conventions.BindingError):
+                bind_classify.Classifier("Mod.TU2", convs_l["apple"], surf_l, r_tu2.unit, res_l, {},
+                                         byt_l, int_l, sig_l, tr_l).classify_all(["f2"], [("tu.h", False)])
+            # Round-24 #2: 5-hop source-ordered `#define`/`enum` chain, 5-hop pointer-shadow purge, no-typedef & reverse `#define`.
+            chain_body = (
+                "#define K1 (LONG)-1\nenum E1 { EV1 = K1 };\n#define K2 (EV1 + 1)\nenum E2 { EV2 = K2 };\n"
+                "#define K3 (EV2 + 1)\nenum E3 { EV3 = K3 };\n#define K4 (EV3 + 1)\nenum E4 { EV4 = K4 };\n"
+                "#define K5 (EV4 + 1)\nenum E5 { EV5 = K5 };\n"
+            )
+            r_c5 = bind_c.CReader(convs_l["windows"], type_ranges=tr_l)
+            r_c5.read_text("typedef uint8_t LONG;\n" + chain_body)
+            self.assertEqual([r_c5.unit.consts["K5"].value, r_c5.unit.consts["EV5"].value], ["259", "259"])
+            r_p5 = bind_c.CReader(convs_l["windows"], type_ranges=tr_l)
+            r_p5.read_text("typedef int *LONG;\n" + chain_body)
+            self.assertTrue(r_p5.unit.tags["E5"].eval_failed)
+            self.assertNotIn("K5", r_p5.unit.consts)
+            self.assertNotIn("EV5", r_p5.unit.consts)
+            r_nt = bind_c.CReader(convs_l["windows"], type_ranges=tr_l)
+            r_nt.read_text("enum E1 { EV1 = 10 };\n#define K2 (EV1 + 1)\nenum E2 { EV2 = K2 };\n"
+                           "#define K_REV (LONG)-1\ntypedef uint8_t LONG;\nenum ER { EVR = K_REV };\n")
+            self.assertEqual([r_nt.unit.consts[k].value for k in ("K2", "EV2", "EVR")], ["11", "11", "255"])
+            # Round-24 #3 & #4: macro-prefixed scalar/struct/enum declarators rejected; valid multi-param/fnptr C11 typedefs safe.
+            for cn, hdr in (
+                ("apple", "typedef int MY_ATTR (CFBadP15Ref);\nvoid f(CFBadP15Ref p);\n"),
+                ("apple", "typedef struct _S { int x; } MY_ATTR (CFBadStructRef);\nvoid f(CFBadStructRef s);\n"),
+                ("apple", "typedef enum { E_A = 1 } MY_ATTR (CFBadEnumRef);\nvoid f(CFBadEnumRef e);\n"),
+                ("windows", "typedef int MY_ATTR (HANDLE);\nvoid f(HANDLE h);\n"),
+            ):
+                rb = bind_c.CReader(convs_l[cn], type_ranges=tr_l)
+                rb.read_text(hdr)
+                with self.assertRaises(conventions.BindingError, msg=hdr):
+                    bind_classify.Classifier("Mod.B24", convs_l[cn], surf_l, rb.unit, res_l, {},
+                                             byt_l, int_l, sig_l, tr_l).classify_all(["f"], [("b.h", False)])
+            r_ok24 = bind_c.CReader(convs_l["apple"], type_ranges=tr_l)
+            r_ok24.read_text(
+                "typedef const struct __CFString *CFStringRef;\nDISPATCH_DECL(dispatch_queue);\n"
+                "typedef void MY_ATTR MyCb1(void *ctx, size_t len);\n"
+                "typedef void MyCb2(UnknownType *ctx, CFStringRef s);\n"
+                "typedef void MyCb3(UnknownType a, size_t len);\n"
+                "typedef void MY_ATTR MyCb4(void (*fn)(dispatch_queue_t));\n"
+                "typedef void *MyCb5(dispatch_queue_t);\n"
+                "size_t get_len(void);\nvoid use_str(CFStringRef s);\nconst char *q_lbl(dispatch_queue_t q);\n"
+            )
+            m_ok24 = bind_classify.Classifier("Mod.OK24", convs_l["apple"], surf_l, r_ok24.unit, res_l, {},
+                                              byt_l, int_l, sig_l, tr_l).classify_all(
+                ["get_len", "use_str", "q_lbl"], [("ok24.h", False)])
+            self.assertEqual(m_ok24.functions[0].emitted_result, "i64")
+            # 8. Live macOS: `<dispatch/dispatch.h>` + ptr-returning callback typedef & transparent_union C11 compile.
             if sys.platform == "darwin" and os.environ.get("SDKROOT"):
                 p_disp = make_package(tmp, "DispLive", {
                     "extra.h": (
                         "#include <dispatch/dispatch.h>\n"
                         "typedef void MyQueueCb(dispatch_queue_t);\n"
+                        "typedef void *MyQueuePtrCb(dispatch_queue_t);\n"
                         "static inline int touch_tu(dispatch_object_t o) { return o._do != 0; }\n"
                     ),
                     "btrc.toml": (

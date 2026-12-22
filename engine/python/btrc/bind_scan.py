@@ -42,23 +42,16 @@ def _local_candidates(name: str, is_sdk: bool, search_dirs: list[Path],
 
 
 def _sdk_candidates(name: str, conv: Convention | None) -> list[Path]:
-    if conv is None:
-        return []
     sdk, out = os.environ.get("SDKROOT", ""), []
-    for r in conv.rules_of("sdk_path"):
-        root_kind, pat, sp = r.get("root", ""), r.get("pattern", ""), r.get("split", "")
-        if not pat:
+    for r in (conv.rules_of("sdk_path") if conv else ()):
+        rk, pat, sp = r.get("root", ""), r.get("pattern", ""), r.get("split", "")
+        if not pat or (sp and sp not in name):
             continue
-        if sp:
-            if sp not in name:
-                continue
-            head, _, rest = name.partition(sp)
-            rel = pat.format(name=name, head=head, rest=rest)
-        else:
-            rel = pat.format(name=name)
-        if root_kind == "sdk" and sdk:
+        head, _, rest = name.partition(sp) if sp else ("", "", "")
+        rel = pat.format(name=name, head=head, rest=rest)
+        if rk == "sdk" and sdk:
             out.append(Path(sdk) / rel)
-        elif root_kind == "abs":
+        elif rk == "abs":
             out.append(Path(rel))
     return out
 
@@ -197,22 +190,20 @@ def _iter_c11_lines(text: str, conv: Convention):
 
 
 def scan_c_source(text: str, conv: Convention, collect_includes: bool) -> tuple[list[str], list[tuple[str, bool]],
-                                                                               list[tuple[str, str]]]:
-    """Strips comments and `#ifdef __OBJC__` blocks, extracts `#include`/`#define`, and tokenizes."""
-    code_lines: list[str] = []
-    includes: list[tuple[str, bool]] = []
-    defines: list[tuple[str, str]] = []
+                                                                               list[tuple[int, str, str]]]:
+    """Strips comments and `#ifdef __OBJC__` blocks, extracts `#include`/source-ordered `#define`, and tokenizes."""
+    toks, includes, defines = [], [], []
     s_inc, s_def = conv.syntax_set("pp_include"), conv.syntax_set("pp_define")
     for kw, rest in _iter_c11_lines(text, conv):
         if not kw:
-            code_lines.append(rest)
+            toks.extend(C_TOKEN.findall(rest))
         elif kw in s_inc and collect_includes:
             if im := INC_ARG.match(rest):
                 includes.append((im.group(1), rest.startswith("<")))
         elif kw in s_def:
             if (dm := DEF_ARG.match(rest)) and rest[len(dm.group(1)):len(dm.group(1)) + 1] != "(":
-                defines.append((dm.group(1), dm.group(2).strip()))
-    return C_TOKEN.findall("\n".join(code_lines)), includes, defines
+                defines.append((len(toks), dm.group(1), dm.group(2).strip()))
+    return toks, includes, defines
 
 
 def strip_array_dims(toks: list[str], eval_fn) -> tuple[list[str], int | None, bool]:
@@ -267,6 +258,29 @@ def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str
     return toks[:k], toks[k:]
 
 
+def trailing_paren(toks: list[str]) -> tuple[int, list[str]]:
+    """Returns `(open_idx, inner_tokens)` for a token list ending in `)`."""
+    lp, dep = len(toks) - 1, 1
+    while lp > 0 and dep > 0:
+        lp -= 1
+        dep += 1 if toks[lp] == ")" else (-1 if toks[lp] == "(" else 0)
+    return lp, toks[lp + 1:-1]
+
+
+def top_group_ops(toks: list[str]) -> tuple[bool, int]:
+    """Returns `(has_top_comma, last_top_ptr_idx)` scanning `toks` at parenthesis/bracket depth 0."""
+    dep, comma, last_p = 0, False, -1
+    for j, x in enumerate(toks):
+        if x in "([":
+            dep += 1
+        elif x in ")]" and dep > 0:
+            dep -= 1
+        elif dep == 0:
+            comma = comma or x == ","
+            last_p = j if x in ("*", "^") else last_p
+    return comma, last_p
+
+
 def failed_decl_names(toks: list[str], skip_toks: frozenset[str],
                       known: frozenset[str] = frozenset()) -> list[str]:
     """Collects candidate declarator identifiers from an unparsed C declarator."""
@@ -278,14 +292,16 @@ def failed_decl_names(toks: list[str], skip_toks: frozenset[str],
         elif t == "(":
             rp = skip_balanced(toks, i, "(", ")")
             inner = toks[i + 1:rp - 1]
-            has_ptr = any(x in ("*", "^") for x in inner)
-            tail_ok = (rp == len(toks) and not prev_ptr_g and bool(inner)
-                       and (has_ptr or (inner[0].isidentifier() and inner[0] not in known)
-                            or (len(inner) > 1 and inner[1] in ("[", "("))))
+            has_comma, last_p = top_group_ops(inner)
+            has_ptr = last_p >= 0
+            bad_tail = (len(inner) > 1 and inner[0] not in skip_toks
+                        and (inner[1] == "[" or (inner[1] == "(" and (len(inner) <= 2 or inner[2] not in ("*", "^")))))
+            tail_ok = (rp == len(toks) and not prev_ptr_g and bool(inner) and not has_comma
+                       and (has_ptr or (inner[0].isidentifier() and inner[0] not in known and inner[0] not in skip_toks)
+                            or bad_tail))
             if (not saw_id or (inner and inner[0] in ("*", "^", "("))
                     or (rp < len(toks) and toks[rp] in ("(", "[")) or tail_ok):
-                src = (inner[max(j for j, x in enumerate(inner) if x in ("*", "^")) + 1:]
-                       if (tail_ok and has_ptr and inner[0] not in ("*", "^", "(")) else inner)
+                src = inner[last_p + 1:] if (tail_ok and has_ptr and inner[0] not in ("*", "^", "(")) else inner
                 sub = failed_decl_names(src, skip_toks, known)
                 out.extend(sub)
                 saw_id = saw_id or bool(sub)
@@ -419,12 +435,11 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str]) -> tup
     out = []
     meta = {"nullable": None, "inner_null": None, "own": "", "sal_dir": "", "sal_count": "", "sal_bytes": False,
             "avail": ""}
-    s_in_r, s_out_w = conv.syntax_set("sal_in_reads"), conv.syntax_set("sal_out_writes")
-    s_in, s_out, s_opt = conv.syntax_set("sal_in"), conv.syntax_set("sal_out"), conv.syntax_set("sal_opt")
-    s_nl, s_nn = conv.syntax_set("nullable"), conv.syntax_set("nonnull")
-    s_sbytes, s_avail, s_stor = conv.syntax_set("sal_bytes"), conv.syntax_set("avail_macro"), conv.syntax_set("storage")
-    last_star = max((idx for idx, tk in enumerate(toks) if tk == "*"), default=-1)
-    i, n = 0, len(toks)
+    (s_in_r, s_out_w, s_in, s_out, s_opt, s_nl, s_nn, s_sbytes, s_avail, s_stor, s_rr, s_rnr, s_co) = (
+        conv.syntax_set(r) for r in ("sal_in_reads", "sal_out_writes", "sal_in", "sal_out", "sal_opt", "nullable",
+                                     "nonnull", "sal_bytes", "avail_macro", "storage", "returns_retained",
+                                     "returns_not_retained", "consumed"))
+    last_star, i, n = max((idx for idx, tk in enumerate(toks) if tk == "*"), default=-1), 0, len(toks)
     while i < n:
         t = toks[i]
         if t in s_nl or t in s_nn:
@@ -436,21 +451,13 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str]) -> tup
             else:
                 meta["nullable"] = nv
             i += 1
-        elif t in conv.syntax_set("returns_retained"):
-            meta["own"], i = "retained", i + 1
-        elif t in conv.syntax_set("returns_not_retained"):
-            meta["own"], i = "not_retained", i + 1
-        elif t in conv.syntax_set("consumed"):
-            meta["own"], i = "consumed", i + 1
+        elif t in s_rr or t in s_rnr or t in s_co:
+            meta["own"], i = ("retained" if t in s_rr else ("not_retained" if t in s_rnr else "consumed")), i + 1
         elif t in s_in_r or t in s_out_w or t in s_in or t in s_out:
             meta["sal_dir"] = "out" if (t in s_out_w or t in s_out) else "inp"
             if t in s_opt:
-                meta["nullable"] = True
-                if t in s_out:
-                    meta["inner_null"] = True
-            if t in s_sbytes:
-                meta["sal_bytes"] = True
-            i += 1
+                meta["nullable"], meta["inner_null"] = True, (True if t in s_out else meta["inner_null"])
+            meta["sal_bytes"], i = (meta["sal_bytes"] or t in s_sbytes), i + 1
             if (t in s_in_r or t in s_out_w) and i < n and toks[i] == "(":
                 end = skip_balanced(toks, i, "(", ")")
                 meta["sal_count"], i = "".join(toks[i + 1:end - 1]).strip(), end

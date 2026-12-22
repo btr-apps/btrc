@@ -259,27 +259,24 @@ def load_surface(language) -> Surface:
         return language.surface_cache
     out: dict[str, tuple[str, dict[str, str]]] = {}
     for name, decl in language.surfaces.items():
-        anns = decl.all("surface")
-        if len(anns) != 1:
+        if len(anns := decl.all("surface")) != 1:
             raise LanguageError(f"{decl.where}: surface '{name}' must have one @surface annotation")
-        ann = anns[0]
-        named = {k: str(v) for k, v in ann.named.items()}
-        out[name] = (ann.text(), named)
+        out[name] = (anns[0].text(), {k: str(v) for k, v in anns[0].named.items()})
     return Surface(out)
 
 
-def _group_declarations(declarations: list[Declaration]) -> dict[str, tuple[Declaration, list[Declaration]]]:
+def _group_declarations(declarations: list[Declaration],
+                        local_ids: frozenset[int] = frozenset()) -> dict[str, tuple[Declaration, list[Declaration]]]:
     """Groups flat `convention`/`syntax`/`typeMap`/`handle`/`rule` declarations by file & convention."""
-    by_file: dict[str, list[Declaration]] = {}
+    by_file: dict[tuple[bool, str], list[Declaration]] = {}
     for decl in declarations:
-        origin = decl.where.rsplit(":", 1)[0]
-        by_file.setdefault(origin, []).append(decl)
+        by_file.setdefault((id(decl) in local_ids, decl.where.rsplit(":", 1)[0]), []).append(decl)
     grouped: dict[str, tuple[Declaration, list[Declaration]]] = {}
-    for origin, items in by_file.items():
+    for (_, origin), items in by_file.items():
         heads = [d for d in items if d.keyword == "convention"]
         if len(heads) != 1:
-            where = items[0].where if items else origin
-            raise LanguageError(f"{where}: each convention file must declare exactly one `convention`")
+            wh = items[0].where if items else origin
+            raise LanguageError(f"{wh}: each convention file must declare one `convention`")
         head = heads[0]
         if head.name in grouped:
             raise LanguageError(f"{head.where}: convention '{head.name}' is already declared")
@@ -287,35 +284,45 @@ def _group_declarations(declarations: list[Declaration]) -> dict[str, tuple[Decl
     return grouped
 
 
-C_ABI_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:(?:\s+|\s*\*+\s*)[A-Za-z_][A-Za-z0-9_]*)*(?:\s*\*+)*\Z")
+C_ABI_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:(?: +| *\*+ *)[A-Za-z_][A-Za-z0-9_]*)*(?: *\*+)*\Z")
 BTRC_TYPE_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:<[A-Za-z_][A-Za-z0-9_]*>)?\Z")
 DEC_INT_RE = re.compile(r"\A-?(?:0|[1-9]\d*)\Z")
+LINK_LIB_RE = re.compile(r"\A-l[A-Za-z0-9_][A-Za-z0-9_+-]*\Z")
+FW_NAME_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
+SDK_PAT_RE = re.compile(r"\A(?:[^{}]+|\{(?:name|head|rest)\})+\Z")
 OWN_KINDS = frozenset({"rc", "unique", "borrowed"})
 STATUS_CHECKS = frozenset({"errno", "nonZero", "negative", "winBool", "nullErrno", "jniException"})
+
+
+def _valid_link_flags(raw: str) -> bool:
+    toks, i = [x.strip() for x in raw.split(",") if x.strip()], 0
+    while i < len(toks):
+        if toks[i] == "-framework" and i + 1 < len(toks) and FW_NAME_RE.match(toks[i + 1]):
+            i += 2
+        elif LINK_LIB_RE.match(toks[i]):
+            i += 1
+        else:
+            return False
+    return True
 
 
 def _extract_raw(head: Declaration, items: list[Declaration],
                  local_ids: frozenset[int] = frozenset()) -> tuple[str, str, dict, dict, list, list]:
     """Extracts one convention's own (unmerged) reader, parent, syntax, type_maps, handles, rules."""
-    reader_anns = head.all("reader")
-    reader_kind = next(iter(reader_anns[0].words()), "") if reader_anns else ""
-    if len(reader_anns) > 1:
+    if len(reader_anns := head.all("reader")) > 1:
         raise LanguageError(f"{reader_anns[1].where}: convention '{head.name}' already has @reader")
-    ext_anns = head.all("extends")
+    reader_kind = next(iter(reader_anns[0].words()), "") if reader_anns else ""
     parent = ""
-    if ext_anns:
+    if ext_anns := head.all("extends"):
         if len(ext_anns) > 1 or len(ext_anns[0].values) != 1 or not isinstance(ext_anns[0].values[0], Bare):
             raise LanguageError(f"{ext_anns[0].where}: @extends on convention '{head.name}' names one parent")
         parent = str(ext_anns[0].values[0])
-    syntax: dict[str, list[str]] = {}
-    type_maps: dict[str, dict[str, str]] = {}
-    handles: list[dict[str, str]] = []
-    rules: list[dict[str, str]] = []
+    syntax, type_maps, handles, rules = {}, {}, [], []
+    is_id = lambda s: s.isascii() and s.isidentifier()
     for item in items:
         kw = item.keyword
         if kw == "syntax":
-            anns = item.all("syntax")
-            if not anns:
+            if not (anns := item.all("syntax")):
                 raise LanguageError(f"{item.where}: syntax '{item.name}' needs @syntax")
             bucket = syntax.setdefault(item.name, [])
             for ann in anns:
@@ -327,12 +334,9 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                     if txt not in bucket:
                         bucket.append(txt)
         elif kw in ("typeMap", "handle", "rule"):
-            anns = item.all("map")
-            if len(anns) != 1:
+            if len(anns := item.all("map")) != 1:
                 raise LanguageError(f"{item.where}: {kw} '{item.name}' needs one @map")
-            entry = {k: str(v) for k, v in anns[0].named.items()}
-            entry["_id"] = item.name
-            entry["_where"] = item.where
+            entry = {**{k: str(v) for k, v in anns[0].named.items()}, "_id": item.name, "_where": item.where}
             if kw == "typeMap":
                 if "foreign" not in entry or "to" not in entry or not BTRC_TYPE_RE.match(entry["to"]):
                     raise LanguageError(f"{item.where}: typeMap '{item.name}' requires `foreign` and valid `to`")
@@ -344,25 +348,30 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                     re.compile(entry["pattern"])
                 except re.error as err:
                     raise LanguageError(f"{item.where}: handle '{item.name}' has invalid regex: {err}") from None
-                if ("name" in entry and not entry["name"].isidentifier()) or (
+                if ("name" in entry and not is_id(entry["name"])) or (
                         "rawType" in entry and not BTRC_TYPE_RE.match(entry["rawType"])):
                     raise LanguageError(f"{item.where}: handle '{item.name}' has invalid `name` or `rawType`")
-                if (any(entry.get(k) and not entry[k].isidentifier() for k in ("retain", "release"))
+                if (any(entry.get(k) and not is_id(entry[k]) for k in ("retain", "release"))
                         or any(entry.get(k) and not C_ABI_RE.match(entry[k]) for k in ("cType", "abiType"))):
                     raise LanguageError(f"{item.where}: handle '{item.name}' has unsafe helper or C ABI attribute")
                 handles.append(entry)
             else:
-                if "kind" not in entry:
+                rk = entry.get("kind", "")
+                if not rk:
                     raise LanguageError(f"{item.where}: rule '{item.name}' requires `kind`")
-                if entry["kind"] == "runtime_prelude":
-                    if id(item) in local_ids:
-                        raise LanguageError(f"{item.where}: local convention cannot declare `runtime_prelude`")
-                    if any(not s.strip().isidentifier() for s in entry.get("symbols", "").split(",") if s.strip()):
-                        raise LanguageError(f"{item.where}: invalid symbol in `runtime_prelude`")
-                elif entry["kind"] == "status":
-                    if (entry.get("check") and entry["check"] not in STATUS_CHECKS) or any(
-                            k in entry and not DEC_INT_RE.match(entry[k]) for k in ("ok", "fail")):
-                        raise LanguageError(f"{item.where}: rule '{item.name}' has invalid status `check`/`ok`/`fail`")
+                if rk in ("runtime_prelude", "sdk_path") and id(item) in local_ids:
+                    raise LanguageError(f"{item.where}: local convention cannot declare `{rk}`")
+                if rk == "runtime_prelude" and any(
+                        not is_id(s.strip()) for s in entry.get("symbols", "").split(",") if s.strip()):
+                    raise LanguageError(f"{item.where}: invalid symbol in `runtime_prelude`")
+                if rk == "sdk_path" and (entry.get("root") not in ("sdk", "abs")
+                                         or not SDK_PAT_RE.match(entry.get("pattern", ""))):
+                    raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `sdk_path`")
+                if rk == "link_flags" and not _valid_link_flags(entry.get("flags", "")):
+                    raise LanguageError(f"{item.where}: rule '{item.name}' has unsafe `link_flags`")
+                if rk == "status" and ((entry.get("check") and entry["check"] not in STATUS_CHECKS) or any(
+                        k in entry and not DEC_INT_RE.match(entry[k]) for k in ("ok", "fail"))):
+                    raise LanguageError(f"{item.where}: rule '{item.name}' has invalid status `check`/`ok`/`fail`")
                 rules.append(entry)
     return reader_kind, parent, {k: tuple(v) for k, v in syntax.items()}, type_maps, handles, rules
 
@@ -370,7 +379,7 @@ def _extract_raw(head: Declaration, items: list[Declaration],
 def resolve_conventions(declarations: list[Declaration],
                         local_ids: frozenset[int] = frozenset()) -> dict[str, Convention]:
     """Resolves all conventions and their `@extends` inheritance chains with cycle rejection."""
-    grouped = _group_declarations(declarations)
+    grouped = _group_declarations(declarations, local_ids)
     raw = {name: _extract_raw(head, items, local_ids) for name, (head, items) in grouped.items()}
     resolved: dict[str, Convention] = {}
 

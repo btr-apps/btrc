@@ -20,8 +20,7 @@ CHAR_ESC = {"n": 10, "r": 13, "t": 9, "\\": 92, "'": 39, '"': 34, "a": 7, "b": 8
 def _skip_parens(toks: list[str], pos: int) -> int:
     depth = 0
     while pos < len(toks):
-        depth += 1 if toks[pos] == "(" else (-1 if toks[pos] == ")" else 0)
-        pos += 1
+        depth, pos = depth + (1 if toks[pos] == "(" else (-1 if toks[pos] == ")" else 0)), pos + 1
         if depth == 0:
             return pos
     return pos
@@ -171,10 +170,10 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
     chunks = [cur for cur in split_fn(toks[1:end], ",", "(", ")") if cur[0].isidentifier()]
     fixed = type_hint != "<int_lit>"
     under_rng = cast_ranges.get(resolve_fn(type_hint)) if fixed else None
+    drop = lambda nm: (enum_vals.pop(nm, None), consts.pop(nm, None))
     if fixed and cast_ranges and under_rng is None:
         for cur in chunks:
-            enum_vals.pop(cur[0], None)
-            consts.pop(cur[0], None)
+            drop(cur[0])
         return [], True
     items, failed = [], False
     next_pair: tuple[int, int] | None = convert_enum_val(0, under_rng, True) if under_rng else (0, 0)
@@ -188,8 +187,7 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
             cur_pair = (convert_enum_val(next_pair[0], under_rng, False)
                         if under_rng else next_pair) if next_pair else None
         if cur_pair is None:
-            enum_vals.pop(vname, None)
-            consts.pop(vname, None)
+            drop(vname)
             failed, next_pair = True, None
             continue
         enum_vals[vname] = cur_pair
@@ -200,28 +198,31 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
         if failed or (ek := enum_underlying_kind(items)) is None:
             failed = True
             for vn, _ in items:
-                enum_vals.pop(vn, None)
-                consts.pop(vn, None)
+                drop(vn)
         else:
             for vn, vv in items:
                 enum_vals[vn] = (vv, ek)
     return items, failed
 
 
-def is_ptr_only_union(raw_members: list[list[str]], clean_fn, parse_ref, assume_nonnull: bool,
-                      outer: list[str], s_tu: frozenset[str], skip_bal) -> bool:
-    """True iff a C union has a transparent-union marker without other `(...)` attrs and only pointer fields."""
-    if not s_tu or not any(t in s_tu for t in outer):
-        return False
-    i = 0
+def is_ptr_only_union(raw_members: list[list[str]], clean_fn, parse_ref, assume_nonnull: bool, outer: list[str],
+                      s_tu_mac: frozenset[str], s_tu_attr: frozenset[str], s_ign: frozenset[str], skip_bal) -> bool:
+    """True iff a C union has a transparent-union attr/macro without other `(...)` attrs and only pointer fields."""
+    has_tu, i = False, 0
     while i < len(outer):
-        if outer[i] == "(":
+        if outer[i] in s_tu_mac:
+            has_tu, i = True, i + 1
+        elif outer[i] == "(":
             rp = skip_bal(outer, i, "(", ")")
-            if any(t not in ("(", ")") and t not in s_tu for t in outer[i + 1:rp - 1]):
+            inner = outer[i + 1:rp - 1]
+            if (i == 0 or outer[i - 1] not in s_ign or not any(t in s_tu_attr for t in inner)
+                    or any(t not in ("(", ")") and t not in s_tu_attr for t in inner)):
                 return False
-            i = rp
+            has_tu, i = True, rp
         else:
             i += 1
+    if not has_tu:
+        return False
     count = 0
     for cur in raw_members:
         if "(" in cur:
@@ -356,11 +357,8 @@ def _parse_int_lit(tok: str, ul_w: int = -1) -> tuple[int, int] | None:
 def _uac(lk: int, rk: int) -> int:
     if lk >= 0 and rk >= 0:
         return max(lk, rk)
-    if 3 in (lk, rk):
-        return 3
-    if 2 in (lk, rk):
-        return -2 if -2 in (lk, rk) else 2
-    return -2 if (-2 in (lk, rk) or 1 in (lk, rk)) else -1
+    return 3 if 3 in (lk, rk) else ((-2 if -2 in (lk, rk) else 2) if 2 in (lk, rk)
+                                    else (-2 if (-2 in (lk, rk) or 1 in (lk, rk)) else -1))
 
 
 def _wrap_int(val: int, k: int, strict: bool = False) -> tuple[int, int] | None:

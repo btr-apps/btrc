@@ -31,7 +31,7 @@ def _check_c_abi(val: str, what: str = "abi") -> str:
 
 
 def _check_c_sym(val: str, what: str = "symbol") -> str:
-    if not val.isidentifier():
+    if not (val.isascii() and val.isidentifier()):
         raise BindingError("E0144", f"unsafe C {what} '{val}'")
     return val
 
