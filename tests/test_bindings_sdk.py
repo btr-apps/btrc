@@ -326,18 +326,48 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertTrue(out.startswith(
                 "len=11 nlen=10 eq=false ch0=104 utf8=hello-objc ab=AB enc=true cwd=true dq=true dt=true asc=-1 url=true info="
             ), out)
-            # Transitive C fn from skipped ObjC header MUST fail E0144 (never E0900 in cc!).
-            pkg_bad_objc = make_package(tmp, "BadObjcC", {
+            # Transitive C fn, missing helper header, duplicate enum, & huge ObjC int_lit MUST fail E0144 (never E0900!).
+            for bname, btoml in (
+                ("BadObjcC", '[[native.bindings]]\nmodule = "BadObjcC.Mod"\nconventions = "apple"\n'
+                             'sdk-header = ["Foundation/NSURL.h"]\nos = ["macos"]\nsymbols = ["CFCharacterSetGetTypeID"]\n'),
+                ("BadHelper", '[[native.bindings]]\nmodule = "BadHelper.Mod"\nconventions = "apple"\n'
+                              'sdk-header = ["Foundation/NSOperation.h"]\nos = ["macos"]\n'
+                              'symbols = ["NSOperationQueue.underlyingQueue"]\n'),
+                ("BadDupEnum", '[[native.bindings]]\nmodule = "BadDupEnum.Mod"\nconventions = "apple"\n'
+                               'sdk-header = ["CoreFoundation/CFString.h"]\nos = ["macos"]\n'
+                               'symbols = ["CFStringBuiltInEncodings"]\n'),
+                ("BadHugeInt", '[[native.bindings]]\nmodule = "BadHugeInt.Mod"\nconventions = "apple"\n'
+                               'sdk-header = ["Foundation/NSURL.h"]\nos = ["macos"]\n'
+                               'symbols = ["DISPATCH_TIME_FOREVER"]\n'),
+            ):
+                pkg_b = make_package(tmp, bname, {
+                    "btrc.toml": btoml,
+                    "Main.btrc": f"import {bname}.Mod;\nvoid main() {{}}\n",
+                })
+                rb = build.build(pkg_b, store, jobs=1)
+                self.assertTrue(any("E0144" in d for d in rb.diagnostics), (bname, rb.diagnostics))
+                self.assertFalse(any("E0900" in d for d in rb.diagnostics), (bname, rb.diagnostics))
+            # Reversed ObjC+CF header order AND ObjC+C shared header spelling alias MUST succeed!
+            pkg_ord = make_package(tmp, "OrderApp", {
+                "sub.h": "static inline int sub_ok(void) { return 9; }\n",
+                "objc_a.h": '#include "sub.h"\n@interface DummyA : NSObject\n@end\nstatic const BOOL kObjcFlag = 1;\n',
+                "c_b.h": '#include "./sub.h"\n',
                 "btrc.toml": (
-                    '[[native.bindings]]\nmodule = "BadObjcC.Mod"\nconventions = "apple"\n'
-                    'sdk-header = ["Foundation/NSURL.h"]\nos = ["macos"]\n'
-                    'symbols = ["CFCharacterSetGetTypeID"]\n'
+                    '[[native.bindings]]\nmodule = "OrderApp.Rev"\nconventions = "apple"\n'
+                    'sdk-header = ["Foundation/NSURL.h", "CoreFoundation/CFCharacterSet.h"]\nos = ["macos"]\n'
+                    'symbols = ["NSURL.URLWithString:", "CFCharacterSetGetTypeID"]\n\n'
+                    '[[native.bindings]]\nmodule = "OrderApp.Alias"\nconventions = "apple"\n'
+                    'header = ["objc_a.h", "c_b.h"]\nsymbols = ["sub_ok", "kObjcFlag"]\n'
                 ),
-                "Main.btrc": "import BadObjcC.Mod;\nvoid main() {}\n",
+                "Main.btrc": (
+                    "import OrderApp.Rev;\nimport OrderApp.Alias;\n"
+                    "void main() {\n\tu64 tid = CFCharacterSetGetTypeID();\n"
+                    "\tstring.printLine(f\"tid={tid > 0} sub={sub_ok()} fl={kObjcFlag()}\");\n}\n"
+                ),
             })
-            rb = build.build(pkg_bad_objc, store, jobs=1)
-            self.assertTrue(any("E0144" in d for d in rb.diagnostics), rb.diagnostics)
-            self.assertFalse(any("E0900" in d for d in rb.diagnostics), rb.diagnostics)
+            ro = build.build(pkg_ord, store, jobs=2)
+            self.assertEqual(ro.diagnostics, [], ro.diagnostics)
+            self.assertEqual(subprocess.check_output([ro.executable], text=True).strip(), "tid=true sub=9 fl=true")
 
 
 if __name__ == "__main__":

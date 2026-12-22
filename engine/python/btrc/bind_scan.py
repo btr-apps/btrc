@@ -126,6 +126,8 @@ def _parse_int_lit(tok: str, ul_w: int = -1) -> tuple[int, int] | None:
     uw = 0 if "u" not in suf else (64 if "ll" in suf else (ul_w if "l" in suf else 32))
     try:
         v = int(digits, 8) if (len(digits) > 1 and digits[0] == "0" and digits[1].isdigit()) else int(digits, 0)
+        if uw in (32, -1) and v > 0xFFFFFFFF:
+            uw = 64
         return v, uw
     except ValueError:
         return None
@@ -162,7 +164,12 @@ def eval_int(expr: str, known: dict[str, int], cast_types: frozenset[str] = froz
             rv = parse_level(lvl + 1)
             if rv is None or (op in ("<<", ">>") and (rv[0] < 0 or rv[0] > 128)):
                 return None
-            uw = -1 if (lv[1] < 0 or rv[1] < 0) else max(lv[1], rv[1])
+            if op in ("<<", ">>"):
+                uw = lv[1]
+                if (uw == 32 and rv[0] >= 32) or (uw == 64 and rv[0] >= 64) or (uw < 0 and rv[0] >= 32):
+                    return None
+            else:
+                uw = -1 if (lv[1] < 0 or rv[1] < 0) else max(lv[1], rv[1])
             l, r = lv[0], rv[0]
             raw = {"|": l | r, "^": l ^ r, "&": l & r, "<<": l << r if op == "<<" else 0,
                    ">>": l >> r if op == ">>" else 0, "+": l + r, "-": l - r, "*": l * r}[op]
@@ -388,15 +395,6 @@ def split_fn_proto(stmt: list[str], attr_paren: frozenset[str]) -> tuple[list[st
     return None
 
 
-def safe_ident(raw: str, reserved: frozenset[str], fallback: str = "item") -> str:
-    """Sanitizes a foreign symbol/parameter name into a safe, non-reserved btrc identifier."""
-    clean = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_]+", "_", raw)).strip("_")
-    if clean and clean[0].isdigit():
-        clean = f"v_{clean}"
-    cand = clean if clean and clean.isidentifier() else fallback
-    return f"{cand}_p" if cand in reserved else cand
-
-
 def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str]) -> tuple[list[str], dict]:
     """Extracts nullability, ownership, SAL, and availability attrs while keeping pointee vs outer nullability."""
     out = []
@@ -447,25 +445,3 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str]) -> tup
             out.append(t)
             i += 1
     return out, meta
-
-
-SYNTH_SUFFIXES = ("raw", "buf", "tmp", "out", "arr", "wrap", "len")
-
-
-def safe_param_name(name: str, idx: int, taken: set[str]) -> str:
-    """Produces a unique safe parameter name whose synthetic wrapper locals cannot collide with siblings."""
-    cand = safe_ident(name, taken, f"arg{idx}")
-    while cand in taken or any(f"{cand}_{s}" in taken for s in SYNTH_SUFFIXES):
-        cand = f"{cand}_{idx}"
-    taken.add(cand)
-    taken.update(f"{cand}_{s}" for s in SYNTH_SUFFIXES)
-    return cand
-
-
-def safe_name(name: str, idx: int, used: set[str], reserved: frozenset[str]) -> str:
-    """Produces a unique safe identifier for an enum variant or symbol."""
-    cand = safe_ident(name, reserved, f"arg{idx}")
-    while cand in used:
-        cand = f"{cand}_{idx}"
-    used.add(cand)
-    return cand

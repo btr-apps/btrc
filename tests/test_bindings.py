@@ -71,6 +71,10 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertEqual(bind_scan.eval_int("~(0ULL)", {}), 0xFFFFFFFFFFFFFFFF)
         self.assertEqual(bind_scan.eval_int("1UL << 0", {}), 1)
         self.assertEqual(bind_scan.eval_int("1UL << 32", {}, cw, cr, dq), 1 << 32)
+        self.assertEqual(bind_scan.eval_int("0x100000000U | 1", {}), 0x100000001)
+        self.assertEqual(bind_scan.eval_int("-1 >> 1U", {}), -1)
+        cw_w, cr_w, dq_w = bind_scan.cast_spec(self.convs["windows"], self.type_ranges)
+        self.assertIsNone(bind_scan.eval_int("1UL << 32", {}, cw_w, cr_w, dq_w))
         self.assertIsNone(bind_scan.eval_int("~0UL", {}))
         self.assertEqual(bind_scan.eval_int("0b1010", {}), 10)
         self.assertEqual(bind_scan.eval_int("'A'", {}), 65)
@@ -113,6 +117,10 @@ class BindingGeneratorTests(unittest.TestCase):
             "typedef struct { int v; } *OnlyPtr;\n"
             "#define kOtherConst 77\n"
             "static const int kAliasConst = kOtherConst;\n"
+            "static const char * const kNullText = 0;\n"
+            "enum DupEnum { DupA = 0, DupB = 0 };\n"
+            "enum BigEnum { BigVal = 0x80000000U };\n"
+            "typedef uint64_t MyU64;\n"
             "static inline struct Foo *make_foo(int x) { (void)x; return 0; }\n"
             "int after_foo(int y);\n"
             "extern const char * _Nullable kOptStr;\n"
@@ -141,8 +149,12 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("real_c11", rc.unit.functions)
         self.assertNotIn("<memory>", rc.unit.objc_headers)
         m_c, s_c = self._classify_emit("c", rc.unit, ["measure", "takes_unsized", "default", "after_foo", "c11_ok",
-                                                      "kOptStr", "kUnannStr", "col_str", "col_buf", "foo", "raw_foo"],
-                                       [("m.h", False)])
+                                                      "kOptStr", "kUnannStr", "kNullText", "col_str", "col_buf",
+                                                      "foo", "raw_foo"], [("m.h", False)])
+        self.assertIn("public string? kNullText()", s_c)
+        for bad_en in ("DupEnum", "BigEnum"):
+            with self.assertRaises(bind_classify.BindingError):
+                self._classify_emit("c", rc.unit, [bad_en], [("m.h", False)])
         self.assertIn("public i32 foo()", s_c)
         self.assertIn("public i32 raw_foo_1()", s_c)
         self.assertIn("public (i32, i32) measure(string label, MemoryRange<u8> buf)", s_c)
@@ -214,7 +226,14 @@ class BindingGeneratorTests(unittest.TestCase):
             "typedef CFErrorRef MyErrorRef;\n"
             "typedef NSString * _Nullable OptNSStr;\n"
             "typedef void (*CFMyCallbackRef)(void *ctx);\n"
+            "typedef void (*RawCb)(void *ctx);\n"
+            "typedef RawCb CFMyAliasedCbRef;\n"
             "CFMyCallbackRef get_cb_ref(void);\n"
+            "CFMyAliasedCbRef get_aliased_cb(void);\n"
+            "typedef uint64_t MyU64;\n"
+            "typedef CF_ENUM(MyU64, MyU64Flags) { MyU64Hi = 1ULL << 40 };\n"
+            "typedef CF_ENUM(CFIndex, FwdEmptyEnum);\n"
+            "static const CFStringRef kNullCF = 0;\n"
             "CFStringRef CFStringCreatePair(CFStringRef _Nonnull * _Nonnull outValue);\n"
             "CFTypeRef CFRetain(CFTypeRef cf);\n"
             "CFStringRef CFStringCreateWithCString(CFAllocatorRef _Nullable alloc, const char *cStr, CFStringEncoding enc);\n"
@@ -272,7 +291,7 @@ class BindingGeneratorTests(unittest.TestCase):
              "NSString.length", "NSString.stringWithCopy:", "NSString.mutableCopy", "NSString.initWithUTF8String:",
              "NSString.initCache", "NSString.initCFName", "NSString.initAssertion", "NSString.saveLead:",
              "NSString.writeToFile:error:", "NSString.fill:len:", "NSString.dup", "NSString.dup:",
-             "NSString.compiled", "NSString.stringWithUTF8String:", "NSNext.ping"],
+             "NSString.compiled", "NSString.stringWithUTF8String:", "NSNext.ping", "MyU64Flags", "kNullCF"],
             [("CoreFoundation/CFString.h", True), ("IOKit/pwr_mgt/IOPMLib.h", True)],
             {"IOServiceGetMatchingService": {"parameters": {"matching": "consumed"}},
              "pair_io": {"parameters": {"a": "nullable_consumed", "b": "nullable_consumed"}}},
@@ -296,8 +315,11 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertLess(fn_pair.index("CFString res_out = CFString(raw_res);"),
                         fn_pair.index("if (outValue_wrap == null)"))
         self.assertIn("public i64 NSNext_ping(NSNext target)", s_a)
-        with self.assertRaises(bind_classify.BindingError):
-            self._classify_emit("apple", ra.unit, ["get_cb_ref"], [("CoreFoundation/CFString.h", True)])
+        self.assertIn("public enum MyU64Flags : u64", s_a)
+        self.assertIn("public CFString? kNullCF()", s_a)
+        for bad_a in ("get_cb_ref", "get_aliased_cb", "FwdEmptyEnum"):
+            with self.assertRaises(bind_classify.BindingError):
+                self._classify_emit("apple", ra.unit, [bad_a], [("CoreFoundation/CFString.h", True)])
         # Status-throwing `sec_check_err` MUST wrap `error_out` BEFORE status check throw (zero CFError leak!).
         fn_sc = s_a[s_a.index("public CFError? sec_check_err"):]
         self.assertLess(fn_sc.index("error_wrap = CFError(error_out);"), fn_sc.index("if (raw_res != 0)"))
@@ -363,6 +385,7 @@ class BindingGeneratorTests(unittest.TestCase):
             "HRESULT WINAPI WeirdSal(_In_ BYTE *buf, _Out_writes_(n) ULONG len, ULONG n);\n"
             "HRESULT WINAPI BadSalArr(_Out_writes_(n) BYTE *buf[2], ULONG n);\n"
             "HRESULT WINAPI UpdateInOut(_Inout_ DWORD *result);\n"
+            "BOOL WINAPI ReadItem(_Out_ DWORD *result, DWORD count);\n"
             "void WINAPI UseHwnd(_In_ HWND w);\n"
             "HRESULT WINAPI NonNullCom(_COM_Outptr_ ID3D12Device **ppDev);\n"
             "HRESULT WINAPI OptCom(_COM_Outptr_opt_ ID3D12Device **ppDev);\n"
@@ -378,9 +401,10 @@ class BindingGeneratorTests(unittest.TestCase):
         with self.assertRaises(bind_classify.BindingError):
             self._classify_emit("windows", rw.unit, ["UseHwnd"], [("win.h", True)],
                                 {"UseHwnd": {"parameters": {"w": "consumed"}}})
-        _, s_com = self._classify_emit("windows", rw.unit, ["NonNullCom", "OptCom"], [("win.h", True)])
+        _, s_com = self._classify_emit("windows", rw.unit, ["NonNullCom", "OptCom", "ReadItem"], [("win.h", True)])
         self.assertIn("public ID3D12Device NonNullCom()", s_com)
         self.assertIn("public ID3D12Device? OptCom()", s_com)
+        self.assertIn("public u32 ReadItem(u32 count)", s_com)
         # WebIDL typedefs (`GLenum`), `const GLenum`, 2D/nullable/Promise sequences, callbacks, duplicate consts.
         uw_bad = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
             'typedef unsigned long GLenum;\n'
@@ -409,11 +433,15 @@ class BindingGeneratorTests(unittest.TestCase):
             '  undefined badPromiseParam(Promise<unsigned long> p);\n'
             '  undefined badEnumParam(RequestMode m);\n'
             '};\n'
+            '[Exposed=Window]\n'
+            'interface AsyncW { AsyncU32 fetch(); };\n'
             'interface OtherW { const unsigned short MODE = 2; };\n',
             "bad.idl",
         )
         _, s_wgl = self._classify_emit("web", uw_bad, ["BadW.draw", "BadW.OK", "BadW.TRIANGLES",
-                                                       "BadW.MODE", "OtherW.MODE", "BadW.optProm"], [("bad.idl", False)])
+                                                       "BadW.MODE", "OtherW.MODE", "BadW.optProm", "AsyncW.fetch"],
+                                       [("bad.idl", False)])
+        self.assertIn("@blocking(io) public u32 AsyncW_fetch(AsyncW target)", s_wgl)
         self.assertIn("public void BadW_draw(BadW target, u32 mode, MemoryRange<u32> extras)", s_wgl)
         self.assertIn("public u32 TRIANGLES() {\n\treturn 4;\n}", s_wgl)
         self.assertIn("public bool OK() {\n\treturn true;\n}", s_wgl)
@@ -465,6 +493,8 @@ class BindingGeneratorTests(unittest.TestCase):
                     "typedef struct ID3D12Device ID3D12Device;\n"
                     "BOOL WINAPI CloseHandle(HANDLE h);\n"
                     "LSTATUS WINAPI RegCloseKey(HKEY k);\n"
+                    "ULONG WINAPI IUnknown_AddRef(void *p);\n"
+                    "ULONG WINAPI IUnknown_Release(void *p);\n"
                     "LSTATUS WINAPI RegOpenKeyA(_In_ HKEY base, _In_ LPCSTR sub, _Out_ HKEY *result);\n"
                     "BOOL WINAPI GetFileSizeEx(_In_ HANDLE h, _Out_ int64_t *out);\n"
                     "long WinLongTest(long x);\n"

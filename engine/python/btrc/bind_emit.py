@@ -308,7 +308,7 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
 
 
 def _emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[str, HandleSpec]) -> str:
-    if reader_kind != "c":
+    if reader_kind != "c" or not c.symbol:
         if c.kind == "cstr":
             return surf.part("value_const", "litStr").format(name=c.name, value=c.value)
         if c.kind != "scalar":
@@ -341,8 +341,6 @@ def _emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[st
             type=h.name, name=c.name, symbol=c.symbol, raw_type=h.raw_type,
             retain_fn=_hlp_name(h.retain) if h.retain else "",
         )
-    if not c.symbol:
-        return surf.part("value_const", "lit").format(type=c.btrc_type, name=c.name, value=c.value)
     return surf.main("value_const").format(type=c.btrc_type, name=c.name, symbol=c.symbol)
 
 

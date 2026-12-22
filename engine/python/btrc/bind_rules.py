@@ -12,6 +12,34 @@ from .bind_scan import eval_int
 from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawTypeRef, RawUnit, Surface
 
 WORD_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z0-9]+")
+SYNTH_SUFFIXES = ("raw", "buf", "tmp", "out", "arr", "wrap", "len")
+
+
+def safe_ident(raw: str, reserved: frozenset[str], fallback: str = "item") -> str:
+    """Sanitizes a foreign symbol/parameter name into a safe, non-reserved btrc identifier."""
+    clean = re.sub(r"_+", "_", re.sub(r"[^A-Za-z0-9_]+", "_", raw)).strip("_")
+    clean = f"v_{clean}" if clean and clean[0].isdigit() else clean
+    cand = clean if clean and clean.isidentifier() else fallback
+    return f"{cand}_p" if cand in reserved else cand
+
+
+def safe_param_name(name: str, idx: int, taken: set[str]) -> str:
+    """Produces a unique safe parameter name whose synthetic wrapper locals cannot collide with siblings."""
+    cand = safe_ident(name, taken, f"arg{idx}")
+    while cand in taken or any(f"{cand}_{s}" in taken for s in SYNTH_SUFFIXES):
+        cand = f"{cand}_{idx}"
+    taken.add(cand)
+    taken.update(f"{cand}_{s}" for s in SYNTH_SUFFIXES)
+    return cand
+
+
+def safe_name(name: str, idx: int, used: set[str], reserved: frozenset[str]) -> str:
+    """Produces a unique safe identifier for an enum variant or symbol."""
+    cand = safe_ident(name, reserved, f"arg{idx}")
+    while cand in used:
+        cand = f"{cand}_{idx}"
+    used.add(cand)
+    return cand
 
 
 def prefix_hit(name: str, words: set[str]) -> bool:
@@ -147,6 +175,60 @@ def pascal_handle(raw_base: str, strip: str) -> str:
     if "_" in s:
         return "".join(p[:1].upper() + p[1:] for p in s.split("_") if p)
     return s[:1].upper() + s[1:] if s else "Handle"
+
+
+def is_non_handle_type(raw: str, unit: RawUnit) -> bool:
+    """True when `raw` names (directly or through `type_alias` chains) an enum or callback type."""
+    seen, cur = set(), raw
+    while cur in unit.types and cur not in seen:
+        seen.add(cur)
+        td = unit.types[cur]
+        if td.kind in ("choice_set", "callable_sig"):
+            return True
+        if td.kind != "type_alias" or td.target is None:
+            return False
+        if td.target.fn_ptr is not None:
+            return True
+        cur = td.target.base
+    return False
+
+
+def validate_choice_set(td, sym: str, conv: Convention, raw_i32: str, int_types: frozenset[str],
+                        type_ranges: dict[str, tuple[int, int]], alias_fn) -> tuple[str | None, str | None]:
+    """Validates a foreign `choice_set` enum's underlying type, non-emptiness, uniqueness, and range."""
+    if td.eval_failed:
+        return None, f"choice type '{sym}' has unevaluable variant expr"
+    if not td.variants:
+        return None, f"choice type '{sym}' has no variants"
+    if td.underlying:
+        uref = alias_fn(RawTypeRef(td.underlying, td.underlying))
+        under = conv.type_maps.get(uref.raw, {}).get("to", "")
+        if under not in int_types:
+            return None, f"choice type '{sym}' has unsupported underlying type '{td.underlying}'"
+    else:
+        under = raw_i32
+    seen_vals, rng = set(), type_ranges.get(under)
+    for vn, vv in td.variants:
+        if vv in seen_vals:
+            return None, f"choice type '{sym}' has duplicate variant value {vv} on '{vn}'"
+        seen_vals.add(vv)
+        if rng is not None and not (rng[0] <= vv <= rng[1]):
+            return None, f"choice type '{sym}' variant '{vn}' value {vv} does not fit in '{under}'"
+    return under, None
+
+
+def check_helper_headers(handles: dict[str, HandleSpec], conv: Convention, unit: RawUnit) -> str | None:
+    """Verifies every emitted C retain/release helper is declared in a C11-included header or runtime prelude."""
+    preludes = {s.strip() for r in conv.rules_of("runtime_prelude")
+                for s in r.get("symbols", "").split(",") if s.strip()}
+    for h in handles.values():
+        for sym in (h.retain, h.release):
+            if not sym or sym in preludes:
+                continue
+            hfn = unit.functions.get(sym)
+            if hfn is None or hfn.header in unit.objc_headers or hfn.header not in unit.c_included_headers:
+                return f"handle '{h.name}' helper '{sym}' is not declared in any C11-included header"
+    return None
 
 
 def check_const_scalar(c: RawConst, sym_key: str, bt: str, surf: Surface,
