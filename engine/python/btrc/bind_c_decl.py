@@ -147,19 +147,21 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str], s_bare
         conv.syntax_set(r) for r in ("sal_in_reads", "sal_out_writes", "sal_in", "sal_out", "sal_opt", "nullable",
                                      "nonnull", "sal_bytes", "avail_macro", "bare_avail", "storage",
                                      "returns_retained", "returns_not_retained", "consumed"))
+    s_skip_p = s_ign | s_avail | s_in_r | s_out_w
     ang = match_angles(toks) if (allow_angle and "<" in toks) else {}
     last_star, idx, n = -1, 0, len(toks)
     while idx < n:
         if idx in ang:
             idx = ang[idx]
+        elif toks[idx] in s_skip_p and idx + 1 < n and toks[idx + 1] == "(":
+            idx = skip_balanced(toks, idx + 1, "(", ")")
         else:
             last_star, idx = (idx if toks[idx] == "*" else last_star), idx + 1
     i = 0
     while i < n:
         t = toks[i]
-        if i in ang:
-            inner = skip_angle(toks, i)[1]
-            out.extend(("<", *clean_attrs(inner, conv, s_ign, s_bare, False)[0], ">"))
+        if i in ang and (sa := skip_angle(toks, i)) is not None:
+            out.extend(("<", *clean_attrs(sa[1], conv, s_ign, s_bare, False)[0], ">"))
             i = ang[i]
         elif t in s_nl or t in s_nn:
             nv = t in s_nl
@@ -244,6 +246,8 @@ def parse_c_params(reader, toks: list[str], assume_nonnull: bool, depth: int = 0
             variadic = True
             continue
         cl, meta = reader._clean_attrs(ch)
+        if reader.s_objc_if and "<" in cl:
+            cl = strip_angles(cl)
         if not cl:
             continue
         lp = next((i for i, t in enumerate(cl) if t == "("), -1)

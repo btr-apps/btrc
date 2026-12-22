@@ -10,8 +10,10 @@ import re
 
 from .conventions import Convention, RawConst
 
-EVAL_TOKEN = re.compile(r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB][01]+[uUlL]*|[0-9]+[uUlL]*|'
-                        r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\.\.\.|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
+EVAL_TOKEN = re.compile(
+    r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB][01]+[uUlL]*|[0-9]+[uUlL]*|'
+    r'"(?:\\[^\n]|[^"\\\n])*(?:"|\\?(?:\n|$))|\'(?:\\[^\n]|[^\'\\\n])*(?:\'|\\?(?:\n|$))|'
+    r'\.\.\.|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
 INT_LIT = re.compile(r'\A(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|[0-9]+)[uUlL]*\Z')
 DEC_INT = re.compile(r'\A-?(?:0|[1-9][0-9]*)\Z')
 CHAR_ESC = {"n": 10, "r": 13, "t": 9, "\\": 92, "'": 39, '"': 34, "a": 7, "b": 8, "f": 12, "v": 11}

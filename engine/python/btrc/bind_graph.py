@@ -179,33 +179,38 @@ def _unrank_cone(root: str, sym_defs: dict[str, set[str]], def_ord: dict[str, in
 
 
 def drop_active_def(dn: str, active_defs: dict[str, tuple], sym_defs: dict[str, set[str]],
-                    def_ord: dict[str, int]) -> int | None:
-    """Removes `dn` from the active macro dependency graph and returns its previous rank."""
-    for tk in (active_defs.pop(dn, None) or (0, "", "", None, ()))[4]:
+                    def_ord: dict[str, int]) -> tuple[int | None, bool]:
+    """Removes `dn` from active deps (keeping its cached rank) and returns `(old_ord, was_unranked)`."""
+    old = active_defs.pop(dn, None)
+    for tk in (old or (0, "", "", None, ()))[4]:
         sym_defs[tk].discard(dn)
-    return def_ord.pop(dn, None)
+    return def_ord.get(dn), (old is not None and dn not in def_ord)
 
 
 def set_active_def(dn: str, seq: int, db: str, hdr: str, real, deps: frozenset[str], old_ord: int | None,
-                   active_defs: dict[str, tuple], sym_defs: dict[str, set[str]], def_ord: dict[str, int]) -> bool:
+                   active_defs: dict[str, tuple], sym_defs: dict[str, set[str]], def_ord: dict[str, int],
+                   def_gap: dict[str, int]) -> bool:
     """Registers `dn`'s dependencies and updates dynamic topological ranks; returns `True` if `dn` may close a cycle."""
     if not deps:
         return False
     active_defs[dn] = (seq, db, hdr, real, deps)
     for tk in deps:
         sym_defs.setdefault(tk, set()).add(dn)
-    return sync_def_ord(dn, deps, old_ord, active_defs, sym_defs, def_ord)
+    return sync_def_ord(dn, deps, old_ord, active_defs, sym_defs, def_ord, def_gap)
 
 
 def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs: dict[str, tuple],
-                 sym_defs: dict[str, set[str]], def_ord: dict[str, int]) -> bool:
+                 sym_defs: dict[str, set[str]], def_ord: dict[str, int], def_gap: dict[str, int]) -> bool:
     """Maintains dynamic topological ranks on active macros, returning `True` if `dn` may close a cycle."""
     if not deps:
         return False
     if dn in deps or any(tk in active_defs and tk not in def_ord for tk in deps):
         _unrank_cone(dn, sym_defs, def_ord)
         return True
-    lo = max((def_ord[tk] for tk in deps if tk in active_defs), default=None)
+    lo = max((def_ord[tk] for tk in deps if tk in def_ord), default=None)
+    if not sym_defs.get(dn):
+        def_ord[dn], _ = (0 if lo is None else lo + 1), def_gap.pop(dn, None)
+        return False
     if old_ord is not None and (lo is None or old_ord > lo):
         def_ord[dn] = old_ord
         return False
@@ -216,8 +221,8 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
     if hi is None or lo + 1 < hi:
         def_ord[dn] = lo + 1 if hi is None else (lo + hi) // 2
         return False
-    need = lo + 1
-    req, heap = {dn: need}, [(lo, dn)]
+    def_gap[dn] = (gap := def_gap.get(dn, 1) * 2)
+    req, heap = {dn: lo + gap}, [(lo, dn)]
     while heap:
         _, u = heapq.heappop(heap)
         ru = req[u]
@@ -235,10 +240,11 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
     return False
 
 
-def restore_def_ords(ordered: list[tuple], active_defs: dict[str, tuple], def_ord: dict[str, int]) -> None:
-    """Restores topological ranks for acyclic macros replayed in Kahn order."""
-    for dn, *_ in ordered:
+def restore_def_ords(ordered: list[tuple], seeds: set[str], active_defs: dict[str, tuple],
+                     def_ord: dict[str, int]) -> None:
+    """Restores topological ranks for unranked acyclic seeds and acyclic macros replayed in Kahn order."""
+    for dn in (*(s for s in seeds if s not in def_ord), *(item[0] for item in ordered)):
         if dn in active_defs:
             deps = active_defs[dn][4]
             if all(tk not in active_defs or tk in def_ord for tk in deps):
-                def_ord[dn] = max((def_ord[tk] for tk in deps if tk in active_defs), default=-1) + 1
+                def_ord[dn] = max((def_ord[tk] for tk in deps if tk in def_ord), default=-1) + 1

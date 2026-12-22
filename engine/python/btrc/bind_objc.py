@@ -62,14 +62,15 @@ def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonn
     return pos + (1 if pos < len(toks) and toks[pos] in s_end else 0), assume_nonnull
 
 
-def _eat_param_attrs(reader, rest: list[str], i: int, s_skip: frozenset[str], pm: dict) -> int:
+def _eat_param_attrs(reader, rest: list[str], i: int, s_p_paren: frozenset[str],
+                     s_p_skip: frozenset[str], pm: dict) -> int:
     pattr = []
     while i < len(rest):
-        if rest[i] in reader.s_attr_paren and i + 1 < len(rest) and rest[i + 1] == "(":
+        if rest[i] in s_p_paren and i + 1 < len(rest) and rest[i + 1] == "(":
             end = skip_balanced(rest, i + 1, "(", ")")
             pattr.extend(rest[i:end])
             i = end
-        elif rest[i] in s_skip:
+        elif rest[i] in s_p_skip:
             pattr.append(rest[i])
             i += 1
         else:
@@ -91,6 +92,9 @@ def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, hea
         ret_clean = [owner, "*"]
     rest, sel_parts, params, pre_attrs, tail, i = toks[rp:], [], [], [], [], 0
     s_skip = reader.s_attr_paren | reader.s_bare | reader.s_bare_avail | reader.s_stor | reader.s_bare_attr
+    s_avail_p = reader.conv.syntax_set("avail_macro")
+    s_ret_own = reader.conv.syntax_union("returns_retained", "returns_not_retained")
+    s_p_paren, s_p_skip = reader.s_attr_paren - s_avail_p, s_skip - s_ret_own - s_avail_p - reader.s_bare_avail
     while i < len(rest):
         if rest[i] in reader.s_attr_paren and i + 1 < len(rest) and rest[i + 1] == "(":
             end = skip_balanced(rest, i + 1, "(", ")")
@@ -103,11 +107,11 @@ def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, hea
             if i < len(rest) and rest[i] == "(":
                 prp = skip_balanced(rest, i, "(", ")")
                 pc, pm = reader._clean_attrs(rest[i + 1:prp - 1])
-                i = _eat_param_attrs(reader, rest, prp, s_skip, pm)
+                i = _eat_param_attrs(reader, rest, prp, s_p_paren, s_p_skip, pm)
             else:
                 oid = reader.conv.first_token("objc_id")
                 pc, pm = ([oid] if oid else []), {}
-                i = _eat_param_attrs(reader, rest, i, s_skip, pm)
+                i = _eat_param_attrs(reader, rest, i, s_p_paren, s_p_skip, pm)
             has_name = i < len(rest) and rest[i].isidentifier() and rest[i] not in s_skip
             params.append(RawParam(rest[i] if has_name else f"arg{len(params)}",
                                    reader._parse_type_ref(pc, pm, assume_nonnull)))

@@ -8,8 +8,17 @@ from pathlib import Path
 from .bind_scan import skip_balanced, split_delim
 from .conventions import Convention, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
 
-IDL_COMMENT = re.compile(r'//[^\n]*|/\*[^*]*(?:\*(?!/)[^*]*)*(?:\*/|$)|"(?:\\.|[^"\\])*"', re.DOTALL)
-IDL_TOKEN = re.compile(r'[A-Za-z_][\w-]*|0[xX][0-9A-Fa-f]+|-?\d+(?:\.\d+)?|"(?:\\.|[^"\\])*"|[^\s]')
+IDL_COMMENT = re.compile(
+    r'//[^\n]*|/\*[^*]*(?:\*(?!/)[^*]*)*(?:\*/|$)|"(?:\\[^\n]|[^"\\\n])*(?:"|\\?(?:\n|$))', re.DOTALL)
+IDL_TOKEN = re.compile(
+    r'[A-Za-z_][\w-]*|0[xX][0-9A-Fa-f]+|-?\d+(?:\.\d+)?|"(?:\\[^\n]|[^"\\\n])*(?:"|\\?(?:\n|$))|[^\s]')
+
+
+def _find_semi(toks: list[str], pos: int) -> int:
+    try:
+        return toks.index(";", pos)
+    except ValueError:
+        return len(toks)
 
 
 class WebIdlReader:
@@ -35,7 +44,7 @@ class WebIdlReader:
             if toks[pos] in s_decl:
                 pos = self._read_decl(toks, pos, thread, origin)
             else:
-                pos = (toks.index(";", pos) if ";" in toks[pos:] else n - 1) + 1
+                pos = _find_semi(toks, pos) + 1
         return self.unit
 
     def _read_ext_attrs(self, toks: list[str], pos: int) -> tuple[list[str], int]:
@@ -61,7 +70,7 @@ class WebIdlReader:
         if pos >= len(toks):
             return pos
         if kw in self.conv.syntax_set("idl_typedef"):
-            end = toks.index(";", pos) if ";" in toks[pos:] else len(toks)
+            end = _find_semi(toks, pos)
             if end > pos + 1:
                 tref, _ = self._parse_type(toks, pos, end - 1)
                 self.unit.types[toks[end - 1]] = RawType(toks[end - 1], "type_alias", target=tref, header=origin)
@@ -76,12 +85,12 @@ class WebIdlReader:
             if pos < len(toks) and toks[pos] == "{":
                 end = skip_balanced(toks, pos, "{", "}")
                 return end + (1 if end < len(toks) and toks[end] == ";" else 0)
-            return (toks.index(";", pos) if ";" in toks[pos:] else len(toks)) + 1
+            return _find_semi(toks, pos) + 1
         name, pos = toks[pos], pos + 1
         if pos < len(toks) and toks[pos] == ":":
             pos += 2
         if pos >= len(toks) or toks[pos] != "{":
-            return (toks.index(";", pos) if ";" in toks[pos:] else len(toks)) + 1
+            return _find_semi(toks, pos) + 1
         end = skip_balanced(toks, pos, "{", "}")
         self._parse_body(kw, name, toks[pos + 1:end - 1], thread, origin)
         return end + (1 if end < len(toks) and toks[end] == ";" else 0)

@@ -11,7 +11,7 @@ from .bind_scan import collect_failed_ids, has_top_tok, match_brackets, matched_
 
 
 def valid_c_decl(rest: list[str], ctx: tuple, allow_name: bool, known_spec: bool,
-                 in_atomic: bool = False, had_qual: bool = False, depth: int = 0) -> str:
+                 in_atomic: bool = False, had_qual: bool = False, depth: int = 0, req_name: bool = False) -> str:
     """Validates a C11/ObjC declarator tail, returning `""` (invalid) or outer shape `plain`/`ptr`/`fn`/`arr`."""
     if depth > 64:
         return ""
@@ -25,7 +25,7 @@ def valid_c_decl(rest: list[str], ctx: tuple, allow_name: bool, known_spec: bool
     if in_atomic and last_qual:
         return ""
     if i == n:
-        return "" if (in_atomic and had_qual and not seen_ptr) else ("ptr" if seen_ptr else "plain")
+        return "" if (req_name or (in_atomic and had_qual and not seen_ptr)) else ("ptr" if seen_ptr else "plain")
     has_ptr_group, shape = False, "plain"
     if rest[i].isidentifier() and allow_name and rest[i] not in bad_id:
         if in_atomic and had_qual and not seen_ptr:
@@ -37,21 +37,21 @@ def valid_c_decl(rest: list[str], ctx: tuple, allow_name: bool, known_spec: bool
         inner = rest[i + 1:rp - 1]
         if inner and inner[0] in ptr_ops:
             has_ptr_group = True
-            if not (shape := valid_c_decl(inner, ctx, allow_name, known_spec, in_atomic, False, depth + 1)):
+            if not (shape := valid_c_decl(inner, ctx, allow_name, known_spec, in_atomic, False, depth + 1, req_name)):
                 return ""
         elif in_atomic or not known_spec:
             return ""
         elif not inner or inner[0] in (p_quals | type_kw | tag_kw) or (
                 known_fn is not None and known_fn(inner[0])) or has_top_tok(inner, (",",), allow_angle):
-            if not valid_param_list(inner, ctx, False, depth + 1):
+            if req_name or not valid_param_list(inner, ctx, False, depth + 1):
                 return ""
             shape = "fn"
-        elif not (shape := valid_c_decl(inner, ctx, allow_name, known_spec, False, False, depth + 1)):
+        elif not (shape := valid_c_decl(inner, ctx, allow_name, known_spec, False, False, depth + 1, req_name)):
             return ""
         if in_atomic and had_qual and not (seen_ptr or has_ptr_group):
             return ""
         i = rp
-    elif rest[i] != "[" or in_atomic:
+    elif rest[i] != "[" or in_atomic or req_name:
         return ""
     while i < n:
         if rest[i] not in ("[", "(") or (in_atomic and not has_ptr_group):
@@ -164,45 +164,26 @@ def _peel_parens(cur: list[str]) -> list[str]:
     return cur[min_d:len(cur) - min_d] if (min_d > 0 and d == lo) else cur
 
 
-def _has_decl_name(toks: list[str], p_quals: frozenset[str], ptr_ops: frozenset[str], skip: frozenset[str]) -> bool:
-    cur = toks
-    for _ in range(65):
-        i = 0
-        while i < len(cur) and (cur[i] in ptr_ops or (i > 0 and cur[i] in p_quals)):
-            i += 1
-        if i >= len(cur):
-            return False
-        if cur[i].isidentifier():
-            return cur[i] not in skip
-        if cur[i] != "(" or (rp := matched_close(cur, i, "(", ")")) < 0:
-            return False
-        cur = cur[i + 1:rp - 1]
-    return False
-
-
 def _ptr_group_kind(inner: list[str], ctx: tuple, skip_toks: frozenset[str]) -> int:
     """Returns `2` for valid named `(*f)` group, `1` for calling-conv `(CC *f)` group, else `0`."""
-    p_quals, _, _, _, known_fn, allow_angle, _, ptr_ops, _ = ctx
+    _, _, _, _, known_fn, allow_angle, _, ptr_ops, _ = ctx
     cur = _peel_parens(inner)
     if not cur or has_top_tok(cur, (",",), allow_angle):
         return 0
     if cur[0] in ptr_ops:
-        ok = valid_c_decl(cur, ctx, True, True) == "ptr" and _has_decl_name(cur, p_quals, ptr_ops, skip_toks)
-        return 2 if ok else 0
+        return 2 if valid_c_decl(cur, ctx, True, True, req_name=True) == "ptr" else 0
     j = 0
     while (j < len(cur) and cur[j].isidentifier() and cur[j] not in skip_toks
            and (known_fn is None or not known_fn(cur[j]))):
         j += 1
-    if 0 < j < len(cur) - 1 and cur[j] in ptr_ops:
-        tail = cur[j:]
-        if valid_c_decl(tail, ctx, True, True) == "ptr" and _has_decl_name(tail, p_quals, ptr_ops, skip_toks):
-            return 1
+    if 0 < j < len(cur) - 1 and cur[j] in ptr_ops and valid_c_decl(cur[j:], ctx, True, True, req_name=True) == "ptr":
+        return 1
     return 0
 
 
 def failed_decl_names(toks: list[str], ctx: tuple, depth: int = 0) -> list[str]:
     """Collects candidate declarator identifiers from an unparsed C declarator in O(N)."""
-    p_quals, type_kw, tag_kw, _, _, allow_angle, _, ptr_ops, s_to = ctx
+    p_quals, type_kw, tag_kw, _, known_fn, allow_angle, _, ptr_ops, s_to = ctx
     skip_toks = p_quals | type_kw | tag_kw | s_to
     if depth > 64:
         return collect_failed_ids(toks, skip_toks)
@@ -220,12 +201,14 @@ def failed_decl_names(toks: list[str], ctx: tuple, depth: int = 0) -> list[str]:
                     out.extend(collect_failed_ids(inner, skip_toks))
                 i, saw_id, prev_ptr_g, after_grp = rp, False, False, True
             else:
-                recurse = (mc >= 0 and not after_grp and bool(inner) and inner[0] not in p_quals
+                recurse = (mc >= 0 and not after_grp and bool(inner) and inner[0] not in skip_toks
+                           and (known_fn is None or not known_fn(inner[0]))
                            and not has_top_tok(inner, (",",), allow_angle) and (not has_suf or inner[0] in ptr_ops))
                 sub = failed_decl_names(inner, ctx, depth + 1) if recurse else collect_failed_ids(inner, skip_toks)
                 out.extend(sub)
                 pg = _ptr_group_kind(inner, ctx, skip_toks) if mc >= 0 else 0
-                i, saw_id, prev_ptr_g, after_grp = rp, (pg == 1 and not saw_id and not prev_ptr_g), (pg == 2), True
+                i, saw_id, prev_ptr_g, after_grp = (
+                    rp, (pg == 1 and not saw_id and not prev_ptr_g and not after_grp), (pg == 2), True)
         else:
             if t.isidentifier() and t not in skip_toks:
                 out.append(t)

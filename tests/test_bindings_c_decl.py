@@ -187,6 +187,22 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("windows", "typedef Foo _Atomic(int (*p)(HANDLE));\nvoid f(HANDLE h);\n"),
             ("windows", "typedef _Atomic(int) _Atomic(int (*p)(HANDLE));\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int MY_ATTR (int a, __typeof__(*HANDLE));\nvoid f(HANDLE h);\n"),
+            # Round-33: req_name abstract ptr groups, failed_decl_names known_fn/after_grp, _parse_tag_decls _Atomic(.
+            ("windows", "typedef int (*(DWORD x))(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (*(DWORD *))(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (*(DWORD [4]))(HANDLE);\nvoid f(DWORD x);\n"),
+            ("windows", "typedef int (*(int [4]))(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (*(DWORD a, int b))(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (int (*p)(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (struct S (*p)(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (DWORD (*p)(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int * _Atomic(int (*p)(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int * __typeof__(int (*p)(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int * MY_ALIGN(16) (A * B) (DWORD);\nvoid f(DWORD x);\n"),
+            ("windows", "typedef int [4] (A * B) (DWORD);\nvoid f(DWORD x);\n"),
+            ("windows", "typedef struct S { int x; } _Atomic(*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef struct S { int x; } _Atomic(int (*p)(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef enum E { A } _Atomic(*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
             # C11 §6.7.2.4p3 `_Atomic`, duplicate specifiers, non-ObjC `<...>`, nested failed macros.
             ("windows", "typedef int MY_ATTR (_Atomic(int) int HANDLE);\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int MY_ATTR (struct Foo int HANDLE);\nvoid f(HANDLE h);\n"),
@@ -235,18 +251,35 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             "- (NSString *)pAttr:(int)_Nonnull;\n- (NSString *)take:(NSString *)NS_CONSUMED obj;\n"
             "- (NSString *)named:(NSString *)_Nonnull x;\n"
             "- (NSString *)NS_RETURNS_RETAINED retAndTake:(NSString *)NS_CONSUMED;\n"
+            "- (NSString *)newFoo:(int) NS_RETURNS_NOT_RETAINED;\n"
+            "- (NSString *)getFoo:(int) NS_RETURNS_RETAINED;\n"
+            "- (NSString *)availFoo:(int) API_AVAILABLE(macos(10.15));\n"
             "NS_ASSUME_NONNULL_BEGIN\n- (NSArray<NSString * _Nullable> *)nonnullArr;\n"
             "- (NSString *)inNonnull:(NSString *)_Nullable;\nNS_ASSUME_NONNULL_END\n"
             "- (NSArray<NSString * _Nonnull> *)unspecArr;\n@end\n"
             "typedef NSArray<NSString * _Nullable> *MyArr;\ntypedef NSArray<NSString *> MyBadNoStar;\n"
             "DISPATCH_DECL(foo);\ntypedef foo_t *foo_s;\n"
             "static const CFStringRef _Nonnull (MY_KEY) = 0;\n"
+            "static const int X_ATTR = __attribute__((1 < 2)) (a < b >> 1);\n"
+            "void f_attr_ang(__attribute__((1 < 2)) NSArray<NSString >> *x);\n"
+            "void f_attr_nl(__attribute__((1 < 2)) NSString * _Nullable *s __attribute__((3 > 1)));\n"
+            "void f_attr_mul(NSString * _Nonnull * _Nullable outError __attribute__((aligned(2 * 4))));\n"
+            "void fn_blk_gen(NSDictionary<NSString *, void (^)(int, int)> *dict, int count);\n"
             "int avail_fn(int x) __attribute__((availability(macos, introduced=10.15)));\n"
             "void dict_fn(NSDictionary<NSString *, NSObject *> *dict);\n"
         )
         self.assertIn("NSFoo.myMethod", r_ob.unit.functions)
         self.assertIn("NSFoo.myMethod2", r_ob.unit.functions)
         self.assertEqual(r_ob.unit.functions["NSFoo.myRetained"].result.ownership_attr, "retained")
+        self.assertEqual(r_ob.unit.functions["NSFoo.newFoo:"].result.ownership_attr, "not_retained")
+        self.assertEqual(r_ob.unit.functions["NSFoo.getFoo:"].result.ownership_attr, "retained")
+        self.assertIn("10", r_ob.unit.functions["NSFoo.availFoo:"].availability)
+        p_anl = r_ob.unit.functions["f_attr_nl"].params[0].type
+        self.assertEqual((p_anl.nullable, p_anl.inner_null), (None, True))
+        p_amul = r_ob.unit.functions["f_attr_mul"].params[0].type
+        self.assertEqual((p_amul.nullable, p_amul.inner_null), (True, False))
+        p_bg = r_ob.unit.functions["fn_blk_gen"].params[0]
+        self.assertEqual((p_bg.name, p_bg.type.base, p_bg.type.pointers, p_bg.type.fn_ptr), ("dict", "NSDictionary", 1, None))
         self.assertNotIn("NSFoo.__deprecated", r_ob.unit.functions)
         self.assertEqual(r_ob.unit.functions["NSFoo.foo:"].params[0].name, "arg0")
         self.assertEqual(r_ob.unit.functions["NSFoo.bar:"].params[0].name, "arg0")
@@ -419,6 +452,29 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("unclosed_lt_td_2000", "apple", "typedef Foo " + "< " * 2000 + "Bar;\n", None),
             ("unclosed_br_2000", "windows", "typedef int " + "[ " * 2000 + "HANDLE;\n", None),
             ("arr_dims_4000", "windows", "typedef int A" + "[1]" * 4000 + ";\n", None),
+            # Round-33 dynamic rank doubling slack, fanout drop/nodep, cycle-break re-rank, and unclosed string regexes.
+            ("fanout_grow_lo_1500", "windows", "#define BASE 1\n#define D_0 (BASE + 0)\n"
+             + "\n".join(f"#define D_{i} (D_{i-1} + 0)" for i in range(1, 1500))
+             + "\n#define M (D_0 + 0)\n" + "\n".join(f"#define C_{i} (M + 0)" for i in range(1500)) + "\n"
+             + "\n".join(f"#define M (D_{i} + 0)" for i in range(1500)) + "\n", ("C_1499", "1")),
+            ("grow_lo_1500", "windows", "#define BASE 1\n#define D_0 (BASE + 0)\n"
+             + "\n".join(f"#define D_{i} (D_{i-1} + 0)" for i in range(1, 1500))
+             + "\n#define M (D_0 + 0)\n#define C_0 (M + 0)\n"
+             + "\n".join(f"#define C_{i} (C_{i-1} + 0)" for i in range(1, 1500)) + "\n"
+             + "\n".join(f"#define M (D_{i} + 0)" for i in range(1500)) + "\n", ("C_1499", "1")),
+            ("ping_pong_1000", "windows", "#define BASE 1\n#define A (BASE + 0)\n#define C_0 (A + 0)\n"
+             + "\n".join(f"#define C_{i} (C_{i-1} + 0)" for i in range(1, 1000)) + "\n#define B (C_999 + 0)\n"
+             + "#define B (BASE + 0)\n#define A (B + 0)\n#define A (BASE + 0)\n#define B (C_999 + 0)\n" * 500, None),
+            ("fanout_nodep_1500", "windows", "#define BASE 1\n#define M (BASE + 0)\n"
+             + "\n".join(f"#define C_{i} (M + 0)" for i in range(1500)) + "\n"
+             + "#define M 1\n#define M (BASE + 0)\n" * 1000, ("C_0", "1")),
+            ("fanout_undef_1500", "windows", "#define M UNDEF\n"
+             + "\n".join(f"#define C_{i} (M + 0)" for i in range(1500)) + "\n"
+             + "#undef M\n#define M UNDEF\n" * 1000, None),
+            ("cyc_break_1500", "windows", "#define A 1\n#define B (A + 0)\n#define A (B + 0)\n#define B 1\nint sep;\n"
+             + "#define D_0 (A + 0)\n" + "\n".join(f"#define D_{i} (D_{i-1} + 0)" for i in range(1, 1500)) + "\n"
+             + "\n".join(f"#define D_0 (A + 0)\nint x_{i};" for i in range(1500)) + "\n", ("D_1499", "1")),
+            ("unclosed_str_3000", "windows", '"' + '\\"' * 3000 + '\\', None),
         ):
             t0 = time.monotonic()
             r = bind_c.CReader(self.convs[cn], type_ranges=self.tr)

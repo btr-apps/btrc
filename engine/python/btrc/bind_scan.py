@@ -18,9 +18,12 @@ BRACKET_PAIR = {"(": ")", "[": "]", "{": "}"}
 BRACKET_CLOSE = frozenset(")]}")
 
 C_COMMENT = re.compile(
-    r'//[^\n]*|/\*[^*]*(?:\*(?!/)[^*]*)*(?:\*/|$)|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.DOTALL)
-C_TOKEN = re.compile(r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB][01]+[uUlL]*|[0-9]+[uUlL]*|'
-                     r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\.\.\.|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
+    r'//[^\n]*|/\*[^*]*(?:\*(?!/)[^*]*)*(?:\*/|$)|"(?:\\[^\n]|[^"\\\n])*(?:"|\\?(?:\n|$))|'
+    r"'(?:\\[^\n]|[^'\\\n])*(?:'|\\?(?:\n|$))", re.DOTALL)
+C_TOKEN = re.compile(
+    r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB][01]+[uUlL]*|[0-9]+[uUlL]*|'
+    r'"(?:\\[^\n]|[^"\\\n])*(?:"|\\?(?:\n|$))|\'(?:\\[^\n]|[^\'\\\n])*(?:\'|\\?(?:\n|$))|'
+    r'\.\.\.|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
 PP_LINE = re.compile(r'^[ \t]*#[ \t]*([A-Za-z_]\w*)[ \t]*(.*)$')
 INC_ARG = re.compile(r'^[<"]([^>"]+)[>"]')
 DEF_NAME = re.compile(r'^([A-Za-z_]\w*)(.*)$')
@@ -175,22 +178,24 @@ def split_commas_strict(toks: list[str], allow_angle: bool = False) -> list[list
 
 
 def match_angles(toks: list[str]) -> dict[int, int]:
-    """Maps every matched non-empty `<...>` open index to its exclusive end index in O(N)."""
-    angles, stack = {}, []
+    """Maps matched non-empty same-frame `<...>` open indices to exclusive end indices in O(N)."""
+    angles, frames = {}, [[]]
     for i, t in enumerate(toks):
-        if t == "<":
-            stack.append(i)
+        if t in BRACKET_PAIR:
+            frames.append([])
+        elif t in BRACKET_CLOSE:
+            frames.pop() if len(frames) > 1 else frames[0].clear()
+        elif t == "<":
+            frames[-1].append(i)
         elif t == ">":
-            if stack and i > (o := stack.pop()) + 1:
+            if frames[-1] and i > (o := frames[-1].pop()) + 1:
                 angles[o] = i + 1
         elif t == ">>":
-            if len(stack) >= 2:
-                o1, o2 = stack.pop(), stack.pop()
-                if i > o1 + 1:
-                    angles[o1] = i + 1
-                angles[o2] = i + 1
+            if len(frames[-1]) >= 2:
+                frames[-1].pop()
+                angles[frames[-1].pop()] = i + 1
             else:
-                stack.clear()
+                frames[-1].clear()
     return angles
 
 
