@@ -443,6 +443,34 @@ def check_helper_headers(handles: dict[str, HandleSpec], conv: Convention, unit:
     return None
 
 
+OV_VALUES = {
+    "status": frozenset({"none", "errno", "nonZero", "negative", "winBool", "nullErrno", "jniException"}),
+    "result": frozenset({"retained", "borrowed", "owned"}),
+    "thread": frozenset({"", "ui", "worker"}),
+}
+PARAM_OV_VALUES = frozenset({"text", "nullable_text", "out", "out_array", "consumed", "nullable_consumed",
+                             "borrowed", "nonnull", "nullable"})
+
+
+def validate_override(sym: str, ov, blocking_kinds: frozenset[str] = frozenset()) -> str | None:
+    """Validates one `[native.bindings.overrides.<sym>]` table; returns an error message or None."""
+    if not isinstance(ov, dict):
+        return f"override for '{sym}' must be a table"
+    for k, v in ov.items():
+        if k == "parameters":
+            if not isinstance(v, dict):
+                return f"override field '{sym}.parameters' must be a table"
+            for pk, pv in v.items():
+                if not isinstance(pv, str) or pv not in PARAM_OV_VALUES:
+                    return f"override '{sym}.parameters.{pk}' has unknown value '{pv}'"
+        elif k not in OV_VALUES and k not in ("availability", "blocking"):
+            return f"override for '{sym}' has unknown field '{k}'"
+        elif (not isinstance(v, str) or (k == "blocking" and v and v not in blocking_kinds)
+              or (k in OV_VALUES and v not in OV_VALUES[k])):
+            return f"override field '{sym}.{k}' has unknown value '{v}'"
+    return None
+
+
 def check_const_scalar(c: RawConst, sym_key: str, bt: str, surf: Surface,
                        type_ranges: dict[str, tuple[int, int]]) -> str | None:
     """Validates a non-C scalar constant literal against target ranges and JVM tag width."""

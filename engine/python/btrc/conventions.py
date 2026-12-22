@@ -287,7 +287,15 @@ def _group_declarations(declarations: list[Declaration]) -> dict[str, tuple[Decl
     return grouped
 
 
-def _extract_raw(head: Declaration, items: list[Declaration]) -> tuple[str, str, dict, dict, list, list]:
+C_ABI_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:(?:\s+|\s*\*+\s*)[A-Za-z_][A-Za-z0-9_]*)*(?:\s*\*+)*\Z")
+BTRC_TYPE_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*(?:<[A-Za-z_][A-Za-z0-9_]*>)?\Z")
+DEC_INT_RE = re.compile(r"\A-?(?:0|[1-9]\d*)\Z")
+OWN_KINDS = frozenset({"rc", "unique", "borrowed"})
+STATUS_CHECKS = frozenset({"errno", "nonZero", "negative", "winBool", "nullErrno", "jniException"})
+
+
+def _extract_raw(head: Declaration, items: list[Declaration],
+                 local_ids: frozenset[int] = frozenset()) -> tuple[str, str, dict, dict, list, list]:
     """Extracts one convention's own (unmerged) reader, parent, syntax, type_maps, handles, rules."""
     reader_anns = head.all("reader")
     reader_kind = next(iter(reader_anns[0].words()), "") if reader_anns else ""
@@ -314,6 +322,8 @@ def _extract_raw(head: Declaration, items: list[Declaration]) -> tuple[str, str,
                 if len(ann.texts()) != len(ann.values):
                     raise LanguageError(f"{ann.where}: @syntax values must be strings")
                 for txt in ann.texts():
+                    if item.name in ("objc_id", "objc_sel") and not C_ABI_RE.match(txt):
+                        raise LanguageError(f"{ann.where}: invalid C ABI token '{txt}' for syntax '{item.name}'")
                     if txt not in bucket:
                         bucket.append(txt)
         elif kw in ("typeMap", "handle", "rule"):
@@ -324,28 +334,44 @@ def _extract_raw(head: Declaration, items: list[Declaration]) -> tuple[str, str,
             entry["_id"] = item.name
             entry["_where"] = item.where
             if kw == "typeMap":
-                if "foreign" not in entry or "to" not in entry:
-                    raise LanguageError(f"{item.where}: typeMap '{item.name}' requires `foreign` and `to`")
+                if "foreign" not in entry or "to" not in entry or not BTRC_TYPE_RE.match(entry["to"]):
+                    raise LanguageError(f"{item.where}: typeMap '{item.name}' requires `foreign` and valid `to`")
                 type_maps[entry["foreign"]] = entry
             elif kw == "handle":
-                if "pattern" not in entry or "ownership" not in entry:
-                    raise LanguageError(f"{item.where}: handle '{item.name}' requires `pattern` and `ownership`")
+                if "pattern" not in entry or entry.get("ownership") not in OWN_KINDS:
+                    raise LanguageError(f"{item.where}: handle '{item.name}' requires `pattern` and valid `ownership`")
                 try:
                     re.compile(entry["pattern"])
                 except re.error as err:
                     raise LanguageError(f"{item.where}: handle '{item.name}' has invalid regex: {err}") from None
+                if ("name" in entry and not entry["name"].isidentifier()) or (
+                        "rawType" in entry and not BTRC_TYPE_RE.match(entry["rawType"])):
+                    raise LanguageError(f"{item.where}: handle '{item.name}' has invalid `name` or `rawType`")
+                if (any(entry.get(k) and not entry[k].isidentifier() for k in ("retain", "release"))
+                        or any(entry.get(k) and not C_ABI_RE.match(entry[k]) for k in ("cType", "abiType"))):
+                    raise LanguageError(f"{item.where}: handle '{item.name}' has unsafe helper or C ABI attribute")
                 handles.append(entry)
             else:
                 if "kind" not in entry:
                     raise LanguageError(f"{item.where}: rule '{item.name}' requires `kind`")
+                if entry["kind"] == "runtime_prelude":
+                    if id(item) in local_ids:
+                        raise LanguageError(f"{item.where}: local convention cannot declare `runtime_prelude`")
+                    if any(not s.strip().isidentifier() for s in entry.get("symbols", "").split(",") if s.strip()):
+                        raise LanguageError(f"{item.where}: invalid symbol in `runtime_prelude`")
+                elif entry["kind"] == "status":
+                    if (entry.get("check") and entry["check"] not in STATUS_CHECKS) or any(
+                            k in entry and not DEC_INT_RE.match(entry[k]) for k in ("ok", "fail")):
+                        raise LanguageError(f"{item.where}: rule '{item.name}' has invalid status `check`/`ok`/`fail`")
                 rules.append(entry)
     return reader_kind, parent, {k: tuple(v) for k, v in syntax.items()}, type_maps, handles, rules
 
 
-def resolve_conventions(declarations: list[Declaration]) -> dict[str, Convention]:
+def resolve_conventions(declarations: list[Declaration],
+                        local_ids: frozenset[int] = frozenset()) -> dict[str, Convention]:
     """Resolves all conventions and their `@extends` inheritance chains with cycle rejection."""
     grouped = _group_declarations(declarations)
-    raw = {name: _extract_raw(head, items) for name, (head, items) in grouped.items()}
+    raw = {name: _extract_raw(head, items, local_ids) for name, (head, items) in grouped.items()}
     resolved: dict[str, Convention] = {}
 
     def build_one(name: str, trail: list[str]) -> Convention:
@@ -393,7 +419,7 @@ def load_conventions(language, extra_files: list[Path | tuple[str, Path]] = ()) 
     """Loads built-in conventions from `language` plus optional package-local `.btrd` convention files."""
     if not extra_files and language.conventions_cache is not None:
         return dict(language.conventions_cache)
-    decls = list(language.conventions_raw)
+    decls, local_ids = list(language.conventions_raw), set()
     meta = language.meta
     for spec in extra_files:
         label, path = spec if isinstance(spec, tuple) else (spec.name, spec)
@@ -403,8 +429,9 @@ def load_conventions(language, extra_files: list[Path | tuple[str, Path]] = ()) 
             if item.keyword not in ("convention", "syntax", "typeMap", "handle", "rule"):
                 raise LanguageError(f"{item.where}: unexpected `{item.keyword}` in convention file")
             meta.check(item.annotations, item.keyword)
+            local_ids.add(id(item))
             decls.append(item)
-    return resolve_conventions(decls)
+    return resolve_conventions(decls, frozenset(local_ids))
 
 
 def collect_link_flags(conv: Convention, headers: list[tuple[str, bool]]) -> list[str]:
@@ -454,35 +481,3 @@ def finalize_report(mod, conv: Convention, overrides: dict[str, dict]) -> None:
 
 ENTRY_KEYS = frozenset({"module", "conventions", "conventions-file", "os", "sdk-header", "header",
                         "jar", "idl", "include-dirs", "symbols", "overrides"})
-OV_VALUES = {
-    "status": frozenset({"none", "errno", "nonZero", "negative", "winBool", "nullErrno", "jniException"}),
-    "result": frozenset({"retained", "borrowed", "owned"}),
-    "thread": frozenset({"", "ui", "worker"}),
-}
-PARAM_OV_VALUES = frozenset({"text", "nullable_text", "out", "out_array", "consumed", "nullable_consumed",
-                             "borrowed", "nonnull", "nullable"})
-
-
-def validate_override(sym: str, ov, blocking_kinds: frozenset[str] = frozenset()) -> str | None:
-    """Validates one `[native.bindings.overrides.<sym>]` table; returns an error message or None."""
-    if not isinstance(ov, dict):
-        return f"override for '{sym}' must be a table"
-    for k, v in ov.items():
-        if k == "parameters":
-            if not isinstance(v, dict):
-                return f"override field '{sym}.parameters' must be a table"
-            for pk, pv in v.items():
-                if not isinstance(pv, str) or pv not in PARAM_OV_VALUES:
-                    return f"override '{sym}.parameters.{pk}' has unknown value '{pv}'"
-        elif k == "availability":
-            if not isinstance(v, str):
-                return f"override field '{sym}.availability' must be a string"
-        elif k == "blocking":
-            if not isinstance(v, str) or (v != "" and v not in blocking_kinds):
-                return f"override field '{sym}.blocking' has unknown value '{v}'"
-        elif k in OV_VALUES:
-            if not isinstance(v, str) or v not in OV_VALUES[k]:
-                return f"override field '{sym}.{k}' has unknown value '{v}'"
-        else:
-            return f"override for '{sym}' has unknown field '{k}'"
-    return None

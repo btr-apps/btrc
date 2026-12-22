@@ -673,6 +673,61 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     self.assertTrue(any("E0144" in d for d in rg3.diagnostics), rg3.diagnostics)
                 finally:
                     os.environ["SDKROOT"] = real_sdk
+            # 7. Package-local `conventions-file` injection guards + sysHeader `>` guard (Round 23).
+            evil_convs = [
+                ("abi", '@extends(c) @reader(c)\nconvention ev;\n'
+                        '@map(pattern = "^MyH$", name = "MyH", ownership = "borrowed", rawType = "Address<u8>", '
+                        'abiType = "MyH)(uintptr_t)p); /* bad */ (MyH")\nhandle h_ev;\n'),
+                ("st", '@extends(c) @reader(c)\nconvention ev;\n'
+                       '@map(kind = "status", types = "int", check = "errno", '
+                       'fail = "-1) { @externNull<u8>(); } if (false")\nrule r_ev;\n'),
+                ("tm", '@extends(c) @reader(c)\nconvention ev;\n@map(foreign = "int", to = "i32; evil()")\ntypeMap t_ev;\n'),
+                ("rp", '@extends(c) @reader(c)\nconvention ev;\n'
+                       '@map(kind = "runtime_prelude", symbols = "evil_fn", role = "objcRuntime")\nrule r_rp;\n'),
+                ("oid", '@extends(c) @reader(c)\nconvention ev;\n@syntax("id)(void") syntax objc_id;\n'),
+            ]
+            for tag, c_src in evil_convs:
+                pe = make_package(tmp, f"Ev_{tag}", {
+                    "ev.btrd": c_src,
+                    "api.h": "typedef struct _MyH *MyH;\nstatic inline int f(MyH p) { return p != 0; }\n",
+                    "btrc.toml": (
+                        f'[[native.bindings]]\nmodule = "Ev_{tag}.Mod"\nconventions = "ev"\n'
+                        'conventions-file = "ev.btrd"\nheader = ["api.h"]\nsymbols = ["f"]\n'
+                    ),
+                    "Main.btrc": f"import Ev_{tag}.Mod;\nvoid main() {{}}\n",
+                })
+                re_res = build.build(pe, store, jobs=1)
+                self.assertTrue(any("E0144" in d for d in re_res.diagnostics), (tag, re_res.diagnostics))
+                self.assertFalse(any("E0900" in d for d in re_res.diagnostics), (tag, re_res.diagnostics))
+            # Direct `sysHeader` `>` breakout guard in `bind_emit.emit_module`.
+            from btrc import bind_emit, conventions, jobs as bjobs
+            loaded_l = bjobs.language({"language": str(ROOT / "spec"), "identity": "sdk-hdr-test"})
+            surf_l, conv_c = conventions.load_surface(loaded_l), conventions.load_conventions(loaded_l)["c"]
+            bad_mod = conventions.ClassifiedModule("Ev.Hdr", "c", "c", [("stdio.h>\n#include <x.h", True)], {}, [], [], [])
+            with self.assertRaises(conventions.BindingError):
+                bind_emit.emit_module(surf_l, conv_c, bad_mod, conventions.RawUnit())
+            # 8. Live macOS: `<dispatch/dispatch.h>` + `typedef void MyQueueCb(dispatch_queue_t);` & transparent_union C11 compile.
+            if sys.platform == "darwin" and os.environ.get("SDKROOT"):
+                p_disp = make_package(tmp, "DispLive", {
+                    "extra.h": (
+                        "#include <dispatch/dispatch.h>\n"
+                        "typedef void MyQueueCb(dispatch_queue_t);\n"
+                        "static inline int touch_tu(dispatch_object_t o) { return o._do != 0; }\n"
+                    ),
+                    "btrc.toml": (
+                        '[[native.bindings]]\nmodule = "DispLive.Mod"\nconventions = "apple"\n'
+                        'header = ["extra.h"]\nsymbols = ["dispatch_queue_get_label", "touch_tu"]\n'
+                    ),
+                    "Main.btrc": (
+                        "import DispLive.Mod;\n"
+                        "void main() {\n"
+                        "\tstring.printLine(\"disp-ok\");\n"
+                        "}\n"
+                    ),
+                })
+                rd = build.build(p_disp, store, jobs=1)
+                self.assertEqual(rd.diagnostics, [], rd.diagnostics)
+                self.assertEqual(subprocess.check_output([rd.executable], text=True).strip(), "disp-ok")
 
 
 if __name__ == "__main__":

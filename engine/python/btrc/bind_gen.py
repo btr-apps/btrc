@@ -15,7 +15,8 @@ from pathlib import Path
 from . import bind_c, bind_emit, bind_foreign, bind_scan, conventions, jobs, reader
 from .bind_classify import Classifier
 from .bind_emit import emit_module  # noqa: F401
-from .conventions import ENTRY_KEYS, BindingError, finalize_report, validate_override
+from .bind_rules import validate_override
+from .conventions import ENTRY_KEYS, BindingError, finalize_report
 from .scheduler import Job
 from .store import digest, key
 

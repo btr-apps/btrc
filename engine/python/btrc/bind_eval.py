@@ -168,28 +168,28 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
     if not toks or toks[0] != "{":
         return [], False
     end = skip_bal(toks, 0, "{", "}") - 1
+    chunks = [cur for cur in split_fn(toks[1:end], ",", "(", ")") if cur[0].isidentifier()]
     fixed = type_hint != "<int_lit>"
     under_rng = cast_ranges.get(resolve_fn(type_hint)) if fixed else None
     if fixed and cast_ranges and under_rng is None:
+        for cur in chunks:
+            enum_vals.pop(cur[0], None)
+            consts.pop(cur[0], None)
         return [], True
     items, failed = [], False
     next_pair: tuple[int, int] | None = convert_enum_val(0, under_rng, True) if under_rng else (0, 0)
-    for cur in split_fn(toks[1:end], ",", "(", ")"):
-        if not cur[0].isidentifier():
-            continue
+    for cur in chunks:
         vname = cur[0]
         if "=" in cur:
             tv = eval_fn(" ".join(cur[cur.index("=") + 1:]))
-            if tv is None:
-                cur_pair = None
-            elif under_rng:
-                cur_pair = convert_enum_val(tv[0], under_rng, True)
-            else:
-                cur_pair = (tv[0], 0) if -0x80000000 <= tv[0] <= 0x7FFFFFFF else tv
+            cur_pair = (None if tv is None else convert_enum_val(tv[0], under_rng, True) if under_rng
+                        else ((tv[0], 0) if -0x80000000 <= tv[0] <= 0x7FFFFFFF else tv))
         else:
             cur_pair = (convert_enum_val(next_pair[0], under_rng, False)
                         if under_rng else next_pair) if next_pair else None
         if cur_pair is None:
+            enum_vals.pop(vname, None)
+            consts.pop(vname, None)
             failed, next_pair = True, None
             continue
         enum_vals[vname] = cur_pair
@@ -201,14 +201,27 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
             failed = True
             for vn, _ in items:
                 enum_vals.pop(vn, None)
+                consts.pop(vn, None)
         else:
             for vn, vv in items:
                 enum_vals[vn] = (vv, ek)
     return items, failed
 
 
-def is_ptr_only_union(raw_members: list[list[str]], clean_fn, parse_ref, assume_nonnull: bool) -> bool:
-    """True iff a C union body has >= 1 member and every raw member is an unaligned single pointer field."""
+def is_ptr_only_union(raw_members: list[list[str]], clean_fn, parse_ref, assume_nonnull: bool,
+                      outer: list[str], s_tu: frozenset[str], skip_bal) -> bool:
+    """True iff a C union has a transparent-union marker without other `(...)` attrs and only pointer fields."""
+    if not s_tu or not any(t in s_tu for t in outer):
+        return False
+    i = 0
+    while i < len(outer):
+        if outer[i] == "(":
+            rp = skip_bal(outer, i, "(", ")")
+            if any(t not in ("(", ")") and t not in s_tu for t in outer[i + 1:rp - 1]):
+                return False
+            i = rp
+        else:
+            i += 1
     count = 0
     for cur in raw_members:
         if "(" in cur:
@@ -217,9 +230,8 @@ def is_ptr_only_union(raw_members: list[list[str]], clean_fn, parse_ref, assume_
         if not cl:
             continue
         count += 1
-        if ({"{", "(", "[", ",", ":"} & set(cl)) or len(cl) < 2 or not cl[-1].isidentifier():
-            return False
-        if parse_ref(cl[:-1], meta, assume_nonnull).pointers < 1:
+        if ({"{", "(", "[", ",", ":"} & set(cl)) or len(cl) < 2 or not cl[-1].isidentifier() or (
+                parse_ref(cl[:-1], meta, assume_nonnull).pointers < 1):
             return False
     return count > 0
 
@@ -241,12 +253,8 @@ def next_enum_val(val: int, k: int) -> tuple[int, int] | None:
     nv = val + 1
     if nv > 0xFFFFFFFFFFFFFFFF:
         return None
-    if k == 0 and nv > 0x7FFFFFFF:
-        return nv, 2
-    if k == 1 and nv > 0xFFFFFFFF:
-        return nv, 3
-    if k == 2 and nv > 0x7FFFFFFFFFFFFFFF:
-        return nv, 3
+    if (k == 0 and nv > 0x7FFFFFFF) or (k == 1 and nv > 0xFFFFFFFF) or (k == 2 and nv > 0x7FFFFFFFFFFFFFFF):
+        return nv, (2 if k == 0 else 3)
     return nv, k
 
 
@@ -265,10 +273,8 @@ def enum_underlying_kind(items: list[tuple[str, int]]) -> int | None:
     lo, hi = min(v for _, v in items), max(v for _, v in items)
     if -0x80000000 <= lo and hi <= 0x7FFFFFFF:
         return 0
-    if 0 <= lo and hi <= 0xFFFFFFFF:
-        return 1
     if lo >= 0:
-        return 3
+        return 1 if hi <= 0xFFFFFFFF else 3
     return 2 if -0x8000000000000000 <= lo and hi <= 0x7FFFFFFFFFFFFFFF else None
 
 
@@ -335,10 +341,8 @@ def _parse_int_lit(tok: str, ul_w: int = -1) -> tuple[int, int] | None:
     if "ll" in suf:
         return v, (3 if is_nondec and v > 0x7FFFFFFFFFFFFFFF else 2)
     if "l" in suf:
-        if v > 0x7FFFFFFFFFFFFFFF:
-            return v, (3 if is_nondec else 2)
         if v > 0xFFFFFFFF:
-            return v, 2
+            return v, (3 if is_nondec and v > 0x7FFFFFFFFFFFFFFF else 2)
         if v > 0x7FFFFFFF:
             return v, (2 if ul_w == 64 or not is_nondec else (1 if ul_w == 32 else -2))
         return v, (2 if ul_w == 64 else (0 if ul_w == 32 else -1))
@@ -435,10 +439,7 @@ def eval_int_typed(expr: str, known: dict[str, int | tuple[int, int]],
                 core = " ".join(w for w in inner if w not in drop_quals)
                 if not cast_ranges or (rng := cast_ranges.get(core)) is None:
                     return None
-                lo, hi = rng
-                if lo == 0 and hi > 0:
-                    return v[0] & hi, (3 if hi == 0xFFFFFFFFFFFFFFFF else (1 if hi == 0xFFFFFFFF else 0))
-                return (v[0], 2 if hi > 0x7FFFFFFF else 0) if lo <= v[0] <= hi else None
+                return convert_c_const(v[0], rng)
             pos += 1
             v = parse_level(0)
             if v is None or pos >= len(toks) or toks[pos] != ")":

@@ -12,10 +12,10 @@ from .bind_rules import (check_const_scalar, check_helper_headers, check_status_
                          find_choice_type, format_c_abi, has_multi_closes, int_lit_type, is_callback_ref,
                          is_non_handle_type, is_ptr_union_val, is_valid_out_array, norm_handle_key, pascal_handle,
                          prefix_hit, resolve_alias, ret_ownership, safe_ident, safe_param_name, status_rule,
-                         validate_choice_set)
+                         validate_choice_set, validate_override)
 from .bind_eval import parse_const_int
 from .conventions import (BindingError, BoundConst, BoundFunc, BoundParam, ClassifiedModule, Convention,
-                          HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface, validate_override)
+                          HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface)
 
 WRAPPER_LOCALS = frozenset({"raw_res", "res_out", "str_len", "str_buf", "str_out", "str_out_len", "str_out_buf",
                             "err_code", "raw_s", "raw_c", "recv_obj", "cmd_sel", "e_prep"})
@@ -321,7 +321,7 @@ class Classifier:
             ret_type = self._opt(raw_res, ret_null)
             raw_res = ret_type if (ret_null and fn.kind in ("jvm_fn", "idl_fn")) else raw_res
         elif (h := self._match_handle(rref.raw, rref.c_tag)) is not None:
-            if fn.kind == "c_fn" and rref.pointers == 0 and is_ptr_union_val(rref.base, rref.c_tag, self.unit):
+            if self.conv.reader == "c" and rref.pointers == 0 and is_ptr_union_val(rref.base, rref.c_tag, self.unit):
                 raise self._err(f"union handle result of '{sym_key}' (type '{fn.result.raw}') is not bindable")
             ret_own, ret_tier = ret_ownership(fn, h, ov, self.conv)
             if ret_own == "borrowed" and h.release and not (h.ownership == "rc" and h.retain):
