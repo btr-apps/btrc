@@ -79,7 +79,8 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
     """Unfolds foreign `type_alias` chains until reaching a specific handle, `typeMap`, or leaf type."""
     seen, cur = set(), ref
     while cur.base in unit.types and cur.base not in seen:
-        if (has_specific_handle(cur.raw, cur.c_tag) or has_specific_handle(cur.base, cur.c_tag)
+        out_h = cur.pointers >= 2 and has_specific_handle(f"{cur.base} {'*' * (cur.pointers - 1)}", cur.c_tag)
+        if (has_specific_handle(cur.raw, cur.c_tag) or has_specific_handle(cur.base, cur.c_tag) or out_h
                 or cur.raw in conv.type_maps or cur.base in conv.type_maps):
             break
         td = unit.types[cur.base]
@@ -185,36 +186,44 @@ def is_callback_ref(ref: RawTypeRef, unit: RawUnit) -> bool:
     return ref.fn_ptr is not None or (ref.base in unit.types and unit.types[ref.base].kind == "callable_sig")
 
 
-def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention,
-                       no_aggregate: bool = False, c_tag: str = "") -> bool:
-    """True when `raw` names (directly or via aliases) an enum, callback, scalar*, or C aggregate."""
+def norm_handle_key(raw: str, const_tok: str) -> str:
+    """Normalizes a foreign handle type spelling for collision detection across distinct foreign types."""
+    s = " ".join(raw.split())
+    if const_tok and s.startswith(const_tok + " "):
+        s = s[len(const_tok) + 1:].strip()
+    return s
+
+
+def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: bool = False,
+                       c_tag: str = "", is_ptr_handle: bool = False) -> bool:
+    """True when `raw` names (directly or via aliases) an enum, callback, array, scalar, or C aggregate."""
     if no_aggregate and c_tag:
         return True
     s = raw.strip()
     has_ptr = s.endswith("*")
-    base = s.rstrip("*").strip()
-    ct = conv.first_token("const_tok")
-    if ct and base.startswith(ct + " "):
-        base = base[len(ct) + 1:].strip()
-    if has_ptr and base in conv.type_maps:
+    base = norm_handle_key(s.rstrip("*").strip(), conv.first_token("const_tok"))
+    if (has_ptr or is_ptr_handle) and base in conv.type_maps:
         return True
     seen: set[str] = set()
     for start in ((s, base) if has_ptr and base != s else (s,)):
-        cur, ptr_mode = start, has_ptr and start == base
+        cur, ptr_mode, saw_ptr = start, has_ptr and start == base, has_ptr
         while cur and cur not in seen:
-            if ptr_mode and cur in conv.type_maps:
+            if (ptr_mode or (is_ptr_handle and not saw_ptr)) and cur in conv.type_maps:
                 return True
             if cur not in unit.types:
                 break
             seen.add(cur)
             td = unit.types[cur]
-            if td.kind in ("choice_set", "callable_sig") or (no_aggregate and td.kind == "aggregate"):
+            if td.kind in ("choice_set", "callable_sig"):
+                return True
+            if (no_aggregate or (is_ptr_handle and not saw_ptr)) and td.kind == "aggregate":
                 return True
             if td.kind != "type_alias" or td.target is None:
                 break
-            if td.target.fn_ptr is not None or (ptr_mode and td.target.pointers > 0) or (
-                    no_aggregate and td.target.c_tag):
+            if td.target.fn_ptr is not None or td.target.array_len is not None or (
+                    ptr_mode and td.target.pointers > 0) or (no_aggregate and td.target.c_tag):
                 return True
+            saw_ptr = saw_ptr or td.target.pointers > 0
             cur = td.target.base
     return False
 
@@ -267,7 +276,8 @@ def check_helper_headers(handles: dict[str, HandleSpec], conv: Convention, unit:
             if not sym or sym in preludes:
                 continue
             hfn = unit.functions.get(sym)
-            if hfn is None or hfn.header in unit.objc_headers or hfn.header not in unit.c_included_headers:
+            if hfn is None or hfn.header_path is None or hfn.header_path in unit.objc_paths or (
+                    hfn.header_path not in unit.c_included_paths):
                 return f"handle '{h.name}' helper '{sym}' is not declared in any C11-included header"
     return None
 

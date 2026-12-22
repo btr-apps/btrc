@@ -27,6 +27,8 @@ syntax objc_instancetype;
 syntax objc_id;
 @syntax("SEL")
 syntax objc_sel;
+@syntax("^")
+syntax block_op;
 @syntax("CF_ENUM", "NS_ENUM", "CF_OPTIONS", "NS_OPTIONS", "CF_CLOSED_ENUM", "NS_CLOSED_ENUM")
 syntax cf_enum;
 @syntax("CF_ASSUME_NONNULL_BEGIN", "NS_ASSUME_NONNULL_BEGIN", "DISPATCH_ASSUME_NONNULL_BEGIN")

@@ -156,6 +156,7 @@ class RawFunc:
     thread: str = ""
     availability: str = ""
     header: str = ""
+    header_path: Path | None = None
 
 
 @dataclass
@@ -170,6 +171,7 @@ class RawConst:
     is_macro: bool = False
     c_tag: str = ""
     in_nonnull: bool = False
+    header_path: Path | None = None
 
 
 @dataclass
@@ -196,7 +198,8 @@ class RawUnit:
     consts: dict[str, RawConst] = field(default_factory=dict)
     files_read: list[Path] = field(default_factory=list)
     objc_headers: set[str] = field(default_factory=set)
-    c_included_headers: set[str] = field(default_factory=set)
+    objc_paths: set[Path] = field(default_factory=set)
+    c_included_paths: set[Path] = field(default_factory=set)
 
 
 @dataclass
@@ -453,13 +456,12 @@ OV_VALUES = {
     "status": frozenset({"none", "errno", "nonZero", "negative", "winBool", "nullErrno", "jniException"}),
     "result": frozenset({"retained", "borrowed", "owned"}),
     "thread": frozenset({"", "ui", "worker"}),
-    "blocking": frozenset({"", "io", "gpuWait", "threadWait", "compute", "spawn"}),
 }
 PARAM_OV_VALUES = frozenset({"text", "nullable_text", "out", "out_array", "consumed", "nullable_consumed",
                              "borrowed", "nonnull", "nullable"})
 
 
-def validate_override(sym: str, ov) -> str | None:
+def validate_override(sym: str, ov, blocking_kinds: frozenset[str] = frozenset()) -> str | None:
     """Validates one `[native.bindings.overrides.<sym>]` table; returns an error message or None."""
     if not isinstance(ov, dict):
         return f"override for '{sym}' must be a table"
@@ -473,6 +475,9 @@ def validate_override(sym: str, ov) -> str | None:
         elif k == "availability":
             if not isinstance(v, str):
                 return f"override field '{sym}.availability' must be a string"
+        elif k == "blocking":
+            if not isinstance(v, str) or (v != "" and v not in blocking_kinds):
+                return f"override field '{sym}.blocking' has unknown value '{v}'"
         elif k in OV_VALUES:
             if not isinstance(v, str) or v not in OV_VALUES[k]:
                 return f"override field '{sym}.{k}' has unknown value '{v}'"

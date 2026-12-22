@@ -148,6 +148,58 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertEqual(rd2.diagnostics, [], rd2.diagnostics)
             self.assertEqual(subprocess.check_output([rd2.executable], text=True).strip(), "22")
 
+            # 2c. Shadowing `absent` invalidation (`include-dirs = ["inc1", "inc2"]`) + missing sdk-header `#include`.
+            pkg_sh = make_package(tmp, "ShadowApp", {
+                "inc2/foo.h": "static inline int sh_v(void) { return 1; }\n",
+                "btrc.toml": (
+                    '[[native.bindings]]\nmodule = "ShadowApp.Api"\nconventions = "c"\n'
+                    'include-dirs = ["inc1", "inc2"]\nheader = ["foo.h"]\nsymbols = ["sh_v"]\n'
+                ),
+                "Main.btrc": "import ShadowApp.Api;\nvoid main() {\n\tstring.printLine(f\"{sh_v()}\");\n}\n",
+            })
+            rsh1 = build.build(pkg_sh, store, jobs=1)
+            self.assertEqual(rsh1.diagnostics, [], rsh1.diagnostics)
+            self.assertEqual(subprocess.check_output([rsh1.executable], text=True).strip(), "1")
+            (pkg_sh / "inc1").mkdir(exist_ok=True)
+            (pkg_sh / "inc1" / "foo.h").write_text("static inline int sh_v(void) { return 2; }\n")
+            rsh2 = build.build(pkg_sh, store, jobs=1)
+            self.assertEqual(rsh2.diagnostics, [], rsh2.diagnostics)
+            self.assertEqual(subprocess.check_output([rsh2.executable], text=True).strip(), "2")
+
+            pkg_sm = make_package(tmp, "SdkMissApp", {
+                "inc/a.h": '#include "sub.h"\n',
+                "btrc.toml": (
+                    '[[native.bindings]]\nmodule = "SdkMissApp.Api"\nconventions = "c"\n'
+                    'include-dirs = ["inc"]\nsdk-header = ["a.h"]\nsymbols = ["sm_v"]\n'
+                ),
+                "Main.btrc": "import SdkMissApp.Api;\nvoid main() {\n\tstring.printLine(f\"{sm_v()}\");\n}\n",
+            })
+            rsm1 = build.build(pkg_sm, store, jobs=1)
+            self.assertTrue(any("E0144" in d for d in rsm1.diagnostics), rsm1.diagnostics)
+            (pkg_sm / "inc" / "sub.h").write_text("static inline int sm_v(void) { return 33; }\n")
+            rsm2 = build.build(pkg_sm, store, jobs=1)
+            self.assertEqual(rsm2.diagnostics, [], rsm2.diagnostics)
+            self.assertEqual(subprocess.check_output([rsm2.executable], text=True).strip(), "33")
+
+            # 2d. `bkey` include-graph topology: moving identical `sub.h` from C11 dir to ObjC dir MUST fail E0144!
+            pkg_mv = make_package(tmp, "MoveEdgeApp", {
+                "d1/a.h": '#include "sub.h"\n',
+                "d1/sub.h": "static inline int mv_fn(void) { return 1; }\n",
+                "d2/b.h": '#include "sub.h"\n@interface MvX : NSObject\n@end\n',
+                "btrc.toml": (
+                    '[[native.bindings]]\nmodule = "MoveEdgeApp.Api"\nconventions = "apple"\n'
+                    'header = ["d1/a.h", "d2/b.h"]\nsymbols = ["mv_fn"]\n'
+                ),
+                "Main.btrc": "import MoveEdgeApp.Api;\nvoid main() {\n\tstring.printLine(f\"{mv_fn()}\");\n}\n",
+            })
+            rmv1 = build.build(pkg_mv, store, jobs=1)
+            self.assertEqual(rmv1.diagnostics, [], rmv1.diagnostics)
+            (pkg_mv / "d2" / "sub.h").write_text((pkg_mv / "d1" / "sub.h").read_text())
+            (pkg_mv / "d1" / "sub.h").unlink()
+            rmv2 = build.build(pkg_mv, store, jobs=1)
+            self.assertTrue(any("E0144" in d for d in rmv2.diagnostics), rmv2.diagnostics)
+            self.assertFalse(any("E0900" in d for d in rmv2.diagnostics), rmv2.diagnostics)
+
             # 3. Multi-build extra_inputs persistence + 2-hop transitive header + parallel binding entries.
             pkg = make_package(tmp, "IncApp", {
                 "custom.btrd": (
@@ -374,6 +426,16 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                                "inc/gleaf.h": "@interface GLeaf : NSObject\n@end\n",
                                "btrc.toml": '[[native.bindings]]\nmodule = "BadUpObjc.Mod"\nconventions = "apple"\n'
                                'include-dirs = ["inc"]\nsdk-header = ["ga.h", "gb.h"]\nsymbols = ["from_ga"]\n'}),
+                ("BadColSub", {"a/top_c.h": '#include "sub.h"\n', "a/sub.h": "static inline int a_fn(void) { return 1; }\n",
+                               "b/top_objc.h": '#include "sub.h"\n@interface ColX : NSObject\n@end\n',
+                               "b/sub.h": "static inline int b_fn(void) { return 2; }\n",
+                               "btrc.toml": '[[native.bindings]]\nmodule = "BadColSub.Mod"\nconventions = "apple"\n'
+                               'header = ["a/top_c.h", "b/top_objc.h"]\nsymbols = ["b_fn"]\n'}),
+                ("BadSdkKey", {"local_a.h": '#include "m.h"\n',
+                               "local_b.h": '#include <m.h>\nstatic inline int from_b(void) { return 1; }\n',
+                               "inc/m.h": '#include "Foundation/NSObject.h"\n',
+                               "btrc.toml": '[[native.bindings]]\nmodule = "BadSdkKey.Mod"\nconventions = "apple"\n'
+                               'include-dirs = ["inc"]\nheader = ["local_a.h", "local_b.h"]\nsymbols = ["from_b"]\n'}),
             ):
                 pkg_b = make_package(tmp, bname, {
                     **bfiles, "Main.btrc": f"import {bname}.Mod;\nvoid main() {{}}\n",
@@ -389,6 +451,10 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 "objc_a.h": '#include "sub.h"\n@interface DummyA : NSObject\n@end\nstatic const BOOL kObjcFlag = 1;\n#define kU64Max (~0ull)\n',
                 "objc_rev.h": '#include "inc/./sub.h"\n@interface DummyR : NSObject\n@end\n',
                 "c_b.h": '#include "./sub.h"\n',
+                "pa/top_objc.h": '#include "sub.h"\n',
+                "pa/sub.h": "@interface PaX : NSObject\n@end\n",
+                "pb/top_c.h": '#include "sub.h"\n',
+                "pb/sub.h": "static inline int pb_ok(void) { return 5; }\n",
                 "btrc.toml": (
                     '[[native.bindings]]\nmodule = "OrderApp.Rev"\nconventions = "apple"\n'
                     'sdk-header = ["Foundation/NSURL.h", "CoreFoundation/CFCharacterSet.h"]\nos = ["macos"]\n'
@@ -397,18 +463,20 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     'header = ["objc_a.h", "c_b.h"]\nsymbols = ["sub_ok", "kObjcFlag", "kU64Max"]\n\n'
                     '[[native.bindings]]\nmodule = "OrderApp.CFirst"\nconventions = "apple"\n'
                     'include-dirs = ["inc"]\nsdk-header = ["sdk_a.h"]\nheader = ["objc_rev.h"]\n'
-                    'symbols = ["from_sub"]\n'
+                    'symbols = ["from_sub"]\n\n'
+                    '[[native.bindings]]\nmodule = "OrderApp.ColSafe"\nconventions = "apple"\n'
+                    'header = ["pa/top_objc.h", "pb/top_c.h"]\nsymbols = ["pb_ok"]\n'
                 ),
                 "Main.btrc": (
-                    "import OrderApp.Rev;\nimport OrderApp.Alias;\nimport OrderApp.CFirst;\n"
+                    "import OrderApp.Rev;\nimport OrderApp.Alias;\nimport OrderApp.CFirst;\nimport OrderApp.ColSafe;\n"
                     "void main() {\n\tu64 tid = CFCharacterSetGetTypeID();\n"
-                    "\tstring.printLine(f\"tid={tid > 0} sub={sub_ok()} fl={kObjcFlag()} u64={kU64Max() > 0} fs={from_sub()}\");\n}\n"
+                    "\tstring.printLine(f\"tid={tid > 0} sub={sub_ok()} fl={kObjcFlag()} u64={kU64Max() > 0} fs={from_sub()} pb={pb_ok()}\");\n}\n"
                 ),
             })
             ro = build.build(pkg_ord, store, jobs=2)
             self.assertEqual(ro.diagnostics, [], ro.diagnostics)
             self.assertEqual(subprocess.check_output([ro.executable], text=True).strip(),
-                             "tid=true sub=9 fl=true u64=true fs=7")
+                             "tid=true sub=9 fl=true u64=true fs=7 pb=5")
 
 
 if __name__ == "__main__":

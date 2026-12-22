@@ -40,7 +40,7 @@ class BindingGeneratorTests(unittest.TestCase):
         cls.surf = conventions.load_surface(cls.loaded)
         cls.convs = conventions.load_conventions(cls.loaded)
         cls.reserved = frozenset(cls.loaded.keywords | set(cls.loaded.types) | set(cls.loaded.aliases)
-                                 | set(cls.loaded.prelude))
+                                 | set(cls.loaded.prelude) | set(cls.loaded.generic))
         cls.float_types = frozenset(name for name, t in cls.loaded.types.items() if t.mantissa is not None)
         cls.type_ranges = {name: (t.lowest, t.highest) for name, t in cls.loaded.types.items()
                            if t.lowest is not None and t.highest is not None and t.mantissa is None}
@@ -288,12 +288,35 @@ class BindingGeneratorTests(unittest.TestCase):
             "typedef struct _NSRange { NSUInteger location; NSUInteger length; } NSRange;\n"
             "typedef struct _NSZone NSZone;\n"
             "typedef NSString *NSNotificationName;\n"
+            "typedef void NSUncaughtExceptionHandler(int code);\n"
+            "typedef void (^NSMyBlock)(int x);\n"
+            "typedef void (**NSMyCbPtr)(int);\n"
+            "typedef void (^CFMyBlockRef)(int x);\n"
+            "typedef uint8_t NSFixedBuf[16];\n"
+            "typedef struct _NSBox NSBox, *NSBoxPtr;\n"
+            "typedef int NSMyInt, *NSMyIntPtr;\n"
+            "typedef int CFBadScalarRef;\n"
+            "typedef struct { int x; } CFBadStructRef;\n"
+            "typedef struct __sFILE FILE;\n"
             "UInt8 *get_mut_bytes(CFDataRef d);\n"
             "BOOL scan_enc(NSStringEncoding *out);\n"
             "void bad_enum_ptr(NSURLRelationship *out);\n"
             "void bad_cb_ptr(NSMyCb *p);\n"
             "void bad_range_ptr(NSRange *r);\n"
             "void bad_zone_ptr(NSZone *z);\n"
+            "void NSSetUncaughtExceptionHandler(NSUncaughtExceptionHandler *h);\n"
+            "void bad_blk_ptr(NSMyBlock *p);\n"
+            "void bad_fnpp(NSMyCbPtr p);\n"
+            "void bad_cf_blk(CFMyBlockRef b);\n"
+            "void bad_inline_blk(void (^cb)(int));\n"
+            "void bad_arr_ptr(NSFixedBuf *p);\n"
+            "void bad_multi_struct(NSBox *b);\n"
+            "void bad_multi_int(NSMyInt *p);\n"
+            "void bad_cf_scalar(CFBadScalarRef x);\n"
+            "void bad_cf_struct(CFBadStructRef x);\n"
+            "int open_file_out(const char *p, FILE **out);\n"
+            "void take_foo_under(NSFoo_Bar *a);\n"
+            "void take_foo_camel(NSFooBar *b);\n"
             "BOOL get_note_name(NSNotificationName *out);\n"
             "@interface NSScanner : NSObject\n"
             "- (BOOL)scanInteger:(nullable NSInteger *)result;\n"
@@ -309,7 +332,7 @@ class BindingGeneratorTests(unittest.TestCase):
              "NSString.initCache", "NSString.initCFName", "NSString.initAssertion", "NSString.saveLead:",
              "NSString.writeToFile:error:", "NSString.fill:len:", "NSString.dup", "NSString.dup:",
              "NSString.compiled", "NSString.stringWithUTF8String:", "NSNext.ping", "MyU64Flags", "kNullCF",
-             "scan_enc", "get_note_name", "NSScanner.scanInteger:"],
+             "scan_enc", "get_note_name", "NSScanner.scanInteger:", "open_file_out", "bad_cf_scalar"],
             [("CoreFoundation/CFString.h", True), ("IOKit/pwr_mgt/IOPMLib.h", True)],
             {"IOServiceGetMatchingService": {"parameters": {"matching": "consumed"}},
              "pair_io": {"parameters": {"a": "nullable_consumed", "b": "nullable_consumed"}}},
@@ -338,12 +361,21 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public (bool, u64) scan_enc()", s_a)
         self.assertIn("public (bool, NSString?) get_note_name()", s_a)
         self.assertIn("public (bool, i64) NSScanner_scanInteger(NSScanner target)", s_a)
+        self.assertIn("public CFile? open_file_out(string p)", s_a)
+        self.assertIn("public void bad_cf_scalar(i32 x)", s_a)
+        self.assertNotIn("class CFBadScalar", s_a)
         self.assertNotIn("class UInt8", s_a)
         self.assertNotIn("class NSInteger", s_a)
         for bad_a in ("get_cb_ref", "get_aliased_cb", "FwdEmptyEnum", "get_mut_bytes",
-                      "bad_enum_ptr", "bad_cb_ptr", "bad_range_ptr", "bad_zone_ptr"):
+                      "bad_enum_ptr", "bad_cb_ptr", "bad_range_ptr", "bad_zone_ptr",
+                      "NSSetUncaughtExceptionHandler", "bad_blk_ptr", "bad_fnpp", "bad_cf_blk",
+                      "bad_inline_blk", "bad_arr_ptr", "bad_multi_struct", "bad_multi_int",
+                      "bad_cf_struct"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("apple", ra.unit, [bad_a], [("CoreFoundation/CFString.h", True)])
+        with self.assertRaises(bind_classify.BindingError):
+            self._classify_emit("apple", ra.unit, ["take_foo_under", "take_foo_camel"],
+                                [("CoreFoundation/CFString.h", True)])
         with self.assertRaises(bind_classify.BindingError):
             self._classify_emit("apple", ra.unit, ["MyU64Flags", "MyU64Flags"], [("CoreFoundation/CFString.h", True)])
         # Status-throwing `sec_check_err` MUST wrap `error_out` BEFORE status check throw (zero CFError leak!).
@@ -417,10 +449,16 @@ class BindingGeneratorTests(unittest.TestCase):
             "HRESULT WINAPI OptCom(_COM_Outptr_opt_ ID3D12Device **ppDev);\n"
             "BOOL WINAPI GetInt(_Out_ INT *out);\n"
             "BOOL WINAPI GetIntPtr(_Out_ INT_PTR *out);\n"
+            "typedef void IMyCallback(int code);\n"
+            "void WINAPI RegCb(IMyCallback *cb);\n"
+            "typedef BYTE IBuf[16];\n"
+            "void WINAPI BadWinArr(IBuf *p);\n"
+            "typedef int IMyInt, *IMyIntPtr;\n"
+            "void WINAPI BadWinMulti(IMyInt *p);\n"
         )
         for bad_sal in ("FixedWrite", "SharedLen", "SelfLen", "PtrLen", "FloatLen", "StructBuf", "WideBytes",
                         "BadScalarSal", "BadLpcstrSal", "BadFixedText", "CreateFileW", "CreatePipe",
-                        "WeirdSal", "BadSalArr", "UpdateInOut"):
+                        "WeirdSal", "BadSalArr", "UpdateInOut", "RegCb", "BadWinArr", "BadWinMulti"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("windows", rw.unit, [bad_sal], [("win.h", True)])
         with self.assertRaises(bind_classify.BindingError):
@@ -470,7 +508,12 @@ class BindingGeneratorTests(unittest.TestCase):
             '};\n'
             '[Exposed=Window]\n'
             'interface AsyncW { AsyncU32 fetch(); };\n'
-            'interface OtherW { const unsigned short MODE = 2; };\n',
+            'interface OtherW { const unsigned short MODE = 2; };\n'
+            'interface Function { readonly attribute unsigned long length; };\n'
+            'interface Console { readonly attribute unsigned long level; };\n'
+            'interface PlatformError { readonly attribute unsigned long code; };\n'
+            'interface MemoryRange { readonly attribute unsigned long length; };\n'
+            'interface Foo { const unsigned long Foo = 1; unsigned long bar(); };\n',
             "bad.idl",
         )
         _, s_wgl = self._classify_emit("web", uw_bad, ["BadW.draw", "BadW.OK", "BadW.TRIANGLES", "BadW.MODE",
@@ -488,9 +531,12 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertNotIn("class GLenum", s_wgl)
         for bad_w in ("BadW.badRet", "BadW.E", "BadW.badPromiseParam", "BadW.badEnumParam",
                       "BadW.bad2d", "BadW.badOptSeq", "BadW.badPromSeq", "BadW.onEvent",
-                      "BadW.getHandler", "BadW.setHandlers", "BadW.setListener"):
+                      "BadW.getHandler", "BadW.setHandlers", "BadW.setListener",
+                      "Function.length", "Console.level", "PlatformError.code", "MemoryRange.length"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("web", uw_bad, [bad_w], [("bad.idl", False)])
+        with self.assertRaises(bind_classify.BindingError):
+            self._classify_emit("web", uw_bad, ["Foo.Foo", "Foo.bar"], [("bad.idl", False)])
         with self.assertRaises(bind_classify.BindingError):
             self._classify_emit("web", uw_bad, ["BadW.send"], [("bad.idl", False)],
                                 {"BadW.send": {"parameters": {"data": "consumed"}}})
@@ -874,6 +920,9 @@ class BindingGeneratorTests(unittest.TestCase):
             rep_text = rep_path.read_text()
             self.assertNotIn(str(tmp), rep_text)
             dig = hashlib.sha256(rep_text.encode("utf-8")).hexdigest()
+            (pkg / "btrc.lock").write_text('[bindings]\n"ErrApp.Bad" = ""\n')
+            res_emp = build.build(pkg, store, jobs=1)
+            self.assertTrue(any("E0145" in d for d in res_emp.diagnostics), res_emp.diagnostics)
             (pkg / "btrc.lock").write_text(f'[bindings]\n"ErrApp.Bad" = "{dig}"\n')
             self.assertEqual(build.build(pkg, store, jobs=1).diagnostics, [])
 

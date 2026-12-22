@@ -19,17 +19,15 @@ from .conventions import ENTRY_KEYS, BindingError, finalize_report, validate_ove
 from .scheduler import Job
 from .store import digest, key
 
-HOST_OS = {"darwin": "macos", "linux": "linux", "win32": "windows"}
-
-
-def active_os(target_name: str = "") -> str:
-    """Selects the active OS name for `os = [...]` filtering in `btrc.toml`."""
-    if target_name in ("macos", "linux", "windows", "ios", "ipados", "android", "web"):
+def active_os(surf: conventions.Surface, target_name: str = "") -> str:
+    """Selects the active OS name declaratively from `surface host` for `os = [...]` filtering."""
+    known = {s.strip() for s in surf.part("host", "targets").split(",") if s.strip()}
+    if target_name in known:
         return target_name
-    return HOST_OS.get(sys.platform, sys.platform)
+    return surf.part("host", sys.platform) if surf.has_part("host", sys.platform) else sys.platform
 
 
-def _valid_entry(entry) -> str | None:
+def _valid_entry(entry, blocking_kinds: frozenset[str]) -> str | None:
     if not isinstance(entry, dict):
         return "binding entry must be a table"
     if extra := sorted(set(entry) - ENTRY_KEYS):
@@ -44,12 +42,13 @@ def _valid_entry(entry) -> str | None:
         if not isinstance(ovs := entry["overrides"], dict):
             return "binding field 'overrides' must be a table"
         for sym, ov in ovs.items():
-            if (err := validate_override(sym, ov)) is not None:
+            if (err := validate_override(sym, ov, blocking_kinds)) is not None:
                 return err
     return None
 
 
-def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str) -> tuple[list[dict], dict[str, str], list]:
+def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str,
+                   blocking_kinds: frozenset[str] = frozenset()) -> tuple[list[dict], dict[str, str], list]:
     """Parses `btrc.toml` (`[[native.bindings]]`) and optional `btrc.lock`."""
     try:
         data = tomllib.loads(toml_text)
@@ -59,8 +58,10 @@ def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str) -> t
     if lock_text:
         try:
             raw_locks = tomllib.loads(lock_text).get("bindings", {})
-            if not isinstance(raw_locks, dict) or not all(isinstance(v, str) for v in raw_locks.values()):
-                return [], {}, [["btrc.lock", 0, 0, "E0145", "invalid btrc.lock: [bindings] must map to strings"]]
+            if not isinstance(raw_locks, dict) or not all(isinstance(v, str) and bool(v.strip())
+                                                          for v in raw_locks.values()):
+                return [], {}, [["btrc.lock", 0, 0, "E0145",
+                                 "invalid btrc.lock: [bindings] must map to non-empty strings"]]
             locks = dict(raw_locks)
         except ValueError as err:
             return [], {}, [["btrc.lock", 0, 0, "E0145", f"invalid btrc.lock: {err}"]]
@@ -69,15 +70,57 @@ def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str) -> t
         return [], {}, [["btrc.toml", 0, 0, "E0144", "invalid btrc.toml: [[native.bindings]] must be tables"]]
     active, diags = [], []
     for e in raw_bs:
-        if (err := _valid_entry(e)) is not None:
+        if (err := _valid_entry(e, blocking_kinds)) is not None:
             diags.append(["btrc.toml", 0, 0, "E0144", f"invalid btrc.toml: {err}"])
         elif not e.get("os") or host_os in e.get("os", ()):
             active.append(e)
     return active, locks, diags
 
 
+def collect_includes(roots: list[tuple[bool, Path]], conv: conventions.Convention, search_dirs: list[Path],
+                     local_depth: int = 8, sdk_depth: int = 2) -> tuple[list[Path], list[Path], list]:
+    """Collects transitive `#include` targets, missing/shadowed local candidates, and graph edges."""
+    s_inc = conv.syntax_set("pp_include")
+    visited: dict[tuple[Path, bool], int] = {}
+    idx_of: dict[Path, int] = {}
+    for i, (_, p) in enumerate(roots):
+        idx_of.setdefault(p.resolve(), i)
+    extras, missing, miss_seen, edges = [], [], set(), []
+    stack: list[tuple[Path, bool, int]] = [
+        (p.resolve(), is_sdk, sdk_depth if is_sdk else local_depth) for is_sdk, p in reversed(roots)
+    ]
+    while stack:
+        cur, cur_sdk, depth = stack.pop()
+        if visited.get((cur, cur_sdk), -1) >= depth:
+            continue
+        visited[(cur, cur_sdk)] = depth
+        if depth <= 0 or not cur.is_file():
+            continue
+        pidx = idx_of[cur]
+        found: list[tuple[Path, bool, int]] = []
+        for kw, rest in bind_scan._iter_c11_lines(cur.read_text(errors="replace"), conv):
+            if kw not in s_inc or not (im := bind_scan.INC_ARG.match(rest)):
+                continue
+            inc_sdk = rest.startswith("<") or cur_sdk
+            target, missed = bind_scan.resolve_header_traced(im.group(1), inc_sdk, search_dirs,
+                                                             None if inc_sdk else cur.parent, conv)
+            new_m = [c for c in missed if c not in miss_seen]
+            miss_seen.update(new_m)
+            missing.extend(new_m)
+            if target is not None:
+                if target not in idx_of:
+                    idx_of[target] = len(roots) + len(extras)
+                    extras.append(target)
+                edges.append([pidx, idx_of[target], im.group(1), inc_sdk])
+                nxt_depth = min(depth - 1, sdk_depth - 1) if inc_sdk and not cur_sdk else depth - 1
+                if visited.get((target, inc_sdk), -1) < nxt_depth:
+                    found.append((target, inc_sdk, nxt_depth))
+        stack.extend(reversed(found))
+    return extras, missing, edges
+
+
 def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool, str]], list[str],
-                                                            list[tuple[str, str]], list[str], bool, bool, list]:
+                                                            list[tuple[str, str]], list[str], list, bool, bool, list]:
     """Resolves headers/jars/idls, recursive `#include`s, conventions, and absent candidate paths."""
     root_p, files, convs, absent, diags = Path(root), [], [], [], []
     mod = entry.get("module", "<unnamed>")
@@ -99,7 +142,9 @@ def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool
     for key_name, is_sdk in (("sdk-header", True), ("header", False)):
         for h in entry.get(key_name, []):
             has_sdk, has_local_c = has_sdk or is_sdk, has_local_c or (not is_sdk)
-            if (p := bind_scan.resolve_header(h, is_sdk, inc_dirs, None if is_sdk else root_p, conv)) is None:
+            p, missed = bind_scan.resolve_header_traced(h, is_sdk, inc_dirs, None if is_sdk else root_p, conv)
+            absent.extend(str(c) for c in missed)
+            if p is None:
                 cands = bind_scan.header_candidates(h, is_sdk, inc_dirs, None if is_sdk else root_p, conv)
                 absent.extend(str(c) for c in cands)
                 diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: cannot locate {key_name} '{h}'"])
@@ -113,13 +158,13 @@ def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool
             else:
                 absent.append(str(p))
                 diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: cannot locate {key_name} file '{rel}'"])
-    extras: list[str] = []
+    extras, edges = [], []
     if not diags and (has_sdk or has_local_c) and conv is not None and conv.reader == "c":
         roots = [(is_sdk, Path(real)) for _, is_sdk, real in files]
-        found_ex, missing_ex = bind_scan.collect_includes(roots, conv, inc_dirs)
+        found_ex, missing_ex, edges = collect_includes(roots, conv, inc_dirs)
         extras = [str(p) for p in found_ex]
         absent.extend(str(p) for p in missing_ex)
-    return files, extras, convs, sorted(set(absent)), has_sdk, has_local_c, diags
+    return files, extras, convs, sorted(set(absent)), edges, has_sdk, has_local_c, diags
 
 
 def run_bind_job(job: dict) -> bytes:
@@ -146,7 +191,8 @@ def run_bind_job(job: dict) -> bytes:
             unit = bind_foreign.read_java_files(conv, [real for _, _, real in files])
         else:
             unit = bind_foreign.read_webidl_files(conv, [real for _, _, real in files])
-        reserved = frozenset(loaded.keywords | set(loaded.types) | set(loaded.aliases) | set(loaded.prelude))
+        reserved = frozenset(loaded.keywords | set(loaded.types) | set(loaded.aliases)
+                             | set(loaded.prelude) | set(loaded.generic))
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
         clf = Classifier(job["module"], conv, surf, unit, reserved, job.get("overrides", {}),
                          byte_types, int_types, signed_types, type_ranges)
@@ -179,7 +225,7 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
                 "deps": [], "absent": [], "link_flags": []}
     if entry.get("sdk-header") or entry.get("header"):
         yield [("sdkroot",)]
-    files, extras, convs, absent, has_sdk, has_local_c, res_diags = resolve_inputs(root, entry, run.language)
+    files, extras, convs, absent, edges, has_sdk, has_local_c, res_diags = resolve_inputs(root, entry, run.language)
     conv_paths = [real for _, real in convs]
     if res_diags:
         if conv_paths:
@@ -203,14 +249,14 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     logicals = [[name, is_sdk] for name, is_sdk, _ in files]
     conv_labels = [rel for rel, _ in convs]
     bkey = key("bind", run.identity, host, mod_name, entry.get("conventions", ""), logicals, conv_labels,
-               entry.get("symbols", []), entry.get("overrides", {}), f_digs, e_digs, c_digs, lock_expected)
+               entry.get("symbols", []), entry.get("overrides", {}), f_digs, e_digs, c_digs, edges, lock_expected)
     res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey)))
     rep_path = str(Path(root) / "build" / "bindings" / f"{mod_name}.report.json")
     if res.get("report"):
         run.write(rep_path, res["report"].encode("utf-8"))
     if res.get("diagnostics"):
         return {"diagnostics": res["diagnostics"], "deps": dep_paths, "absent": absent, "link_flags": []}
-    btrc_path = str(Path(root) / "build" / "bindings" / f"{mod_name}.btrc")
+    btrc_path = str(Path(root) / "build" / "bindings" / f"{mod_name}.{run.language.name}")
     src_bytes = res["source"].encode("utf-8")
     run.write(btrc_path, src_bytes)
     run.loaded[btrc_path] = src_bytes
@@ -224,8 +270,10 @@ def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None)
     """Query generator dispatching all active `[[native.bindings]]` entries concurrently."""
     empty = {"modules": [], "digests": {}, "link_flags": [], "local_incs": {}, "deps": [],
              "absent": [], "diagnostics": []}
-    host = active_os(run.target_name)
-    entries, locks, diags = parse_manifest(root, run.read(toml_path), run.read(lock_path) if lock_d else "", host)
+    surf = conventions.load_surface(run.language)
+    host = active_os(surf, run.target_name)
+    blk = frozenset(s.strip() for s in surf.part("host", "blockingKinds").split(",") if s.strip())
+    entries, locks, diags = parse_manifest(root, run.read(toml_path), run.read(lock_path) if lock_d else "", host, blk)
     if diags or not entries:
         return {**empty, "diagnostics": diags}
     seen_mods, unique, out_diags = set(), [], []

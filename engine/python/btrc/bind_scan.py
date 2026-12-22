@@ -13,7 +13,8 @@ import os
 import re
 from pathlib import Path
 
-from .conventions import Convention
+from .bind_eval import cast_spec, eval_int, eval_int_typed  # noqa: F401
+from .conventions import Convention, RawTypeRef
 
 C_COMMENT = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.DOTALL)
 C_TOKEN = re.compile(r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB][01]+[uUlL]*|\d+[uUlL]*|'
@@ -21,8 +22,6 @@ C_TOKEN = re.compile(r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB]
 PP_LINE = re.compile(r'^[ \t]*#[ \t]*([A-Za-z_]\w*)[ \t]*(.*)$')
 INC_ARG = re.compile(r'^[<"]([^>"]+)[>"]')
 DEF_ARG = re.compile(r'^([A-Za-z_]\w*)[ \t]+(.*)$')
-INT_LIT = re.compile(r'^(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|\d+)[uUlL]*$')
-CHAR_ESC = {"n": 10, "r": 13, "t": 9, "\\": 92, "'": 39, '"': 34, "a": 7, "b": 8, "f": 12, "v": 11}
 
 
 def strip_comments(text: str) -> str:
@@ -31,195 +30,95 @@ def strip_comments(text: str) -> str:
     return C_COMMENT.sub(lambda m: m.group() if m.group()[0] in ('"', "'") else " ", joined)
 
 
+def _local_candidates(name: str, is_sdk: bool, search_dirs: list[Path],
+                      current_dir: Path | None = None) -> list[Path]:
+    cands: list[Path] = ([] if is_sdk or current_dir is None else [current_dir / name])
+    cands.extend(base / name for base in search_dirs)
+    return cands
+
+
+def _sdk_candidates(name: str, conv: Convention | None) -> list[Path]:
+    if conv is None:
+        return []
+    sdk, out = os.environ.get("SDKROOT", ""), []
+    for r in conv.rules_of("sdk_path"):
+        root_kind, pat, sp = r.get("root", ""), r.get("pattern", ""), r.get("split", "")
+        if not pat:
+            continue
+        if sp:
+            if sp not in name:
+                continue
+            head, _, rest = name.partition(sp)
+            rel = pat.format(name=name, head=head, rest=rest)
+        else:
+            rel = pat.format(name=name)
+        if root_kind == "sdk" and sdk:
+            out.append(Path(sdk) / rel)
+        elif root_kind == "abs":
+            out.append(Path(rel))
+    return out
+
+
 def header_candidates(name: str, is_sdk: bool, search_dirs: list[Path], current_dir: Path | None = None,
                       conv: Convention | None = None) -> list[Path]:
     """Candidate paths for a local or SDK header using declarative `sdk_path` convention rules."""
-    candidates: list[Path] = ([] if is_sdk or current_dir is None else [current_dir / name])
-    candidates.extend(base / name for base in search_dirs)
-    if is_sdk and conv is not None:
-        sdk = os.environ.get("SDKROOT", "")
-        for r in conv.rules_of("sdk_path"):
-            root_kind, pat, sp = r.get("root", ""), r.get("pattern", ""), r.get("split", "")
-            if not pat:
-                continue
-            if sp:
-                if sp not in name:
-                    continue
-                head, _, rest = name.partition(sp)
-                rel = pat.format(name=name, head=head, rest=rest)
-            else:
-                rel = pat.format(name=name)
-            if root_kind == "sdk" and sdk:
-                candidates.append(Path(sdk) / rel)
-            elif root_kind == "abs":
-                candidates.append(Path(rel))
-    return candidates
+    cands = _local_candidates(name, is_sdk, search_dirs, current_dir)
+    if is_sdk:
+        cands.extend(_sdk_candidates(name, conv))
+    return cands
+
+
+def resolve_header_traced(name: str, is_sdk: bool, search_dirs: list[Path], current_dir: Path | None = None,
+                          conv: Convention | None = None) -> tuple[Path | None, list[Path]]:
+    """Resolves a header and returns `(resolved_or_None, missing_local_candidates_checked_before_hit)`."""
+    missed: list[Path] = []
+    for c in _local_candidates(name, is_sdk, search_dirs, current_dir):
+        if c.is_file():
+            return c.resolve(), missed
+        missed.append(c)
+    if is_sdk:
+        for c in _sdk_candidates(name, conv):
+            if c.is_file():
+                return c.resolve(), missed
+    return None, missed
 
 
 def resolve_header(name: str, is_sdk: bool, search_dirs: list[Path], current_dir: Path | None = None,
                    conv: Convention | None = None) -> Path | None:
     """Resolves a system SDK or local header using `header_candidates`."""
-    return next((c.resolve() for c in header_candidates(name, is_sdk, search_dirs, current_dir, conv) if c.is_file()),
-                None)
+    return resolve_header_traced(name, is_sdk, search_dirs, current_dir, conv)[0]
 
 
-def cast_spec(conv: Convention, type_ranges: dict[str, tuple[int, int]] | None = None
-              ) -> tuple[frozenset[str], dict[str, tuple[int, int]], frozenset[str]]:
-    """Builds known C scalar cast token words, target `(lo, hi)` ranges, and droppable qualifiers."""
-    words = {w for k in conv.type_maps for w in k.split()} | set(conv.syntax_set("qualifiers"))
-    drop = conv.syntax_union("const_tok", "const_kw", "ptr_drop_qual")
-    ranges: dict[str, tuple[int, int]] = {}
-    if type_ranges:
-        for k, entry in conv.type_maps.items():
-            if (rng := type_ranges.get(entry.get("to", ""))) is not None:
-                ranges[k] = rng
-        if (ul_k := conv.first_token("ulong_type")) and ul_k in ranges:
-            ranges["__ul__"] = ranges[ul_k]
-    return frozenset(words), ranges, drop
+def walk_graph(seeds, edges: dict[Path, set[Path]], stop: set[Path]) -> set[Path]:
+    """Computes reachable nodes in a directed header graph starting from `seeds` without crossing `stop`."""
+    seen, stack = set(), [p for p in seeds if p not in stop]
+    while stack:
+        if (rp := stack.pop()) not in seen and rp not in stop:
+            seen.add(rp)
+            stack.extend(edges.get(rp, ()))
+    return seen
 
 
-def _parse_char_lit(tok: str) -> int | None:
-    if len(tok) < 3 or tok[0] != "'" or tok[-1] != "'":
-        return None
-    s, i, vals = tok[1:-1], 0, []
-    while i < len(s):
-        if s[i] == "\\" and i + 1 < len(s):
-            ch = s[i + 1]
-            if ch in CHAR_ESC:
-                vals.append(CHAR_ESC[ch])
-                i += 2
-            elif "0" <= ch <= "7":
-                end = i + 1
-                while end < len(s) and end - (i + 1) < 3 and "0" <= s[end] <= "7":
-                    end += 1
-                ov = int(s[i + 1:end], 8)
-                if ov > 255:
-                    return None
-                vals.append(ov)
-                i = end
-            elif ch == "x" and i + 3 <= len(s):
-                try:
-                    vals.append(int(s[i + 2:i + 4], 16))
-                except ValueError:
-                    return None
-                i += 4
-            else:
-                return None
-        else:
-            vals.append(ord(s[i]))
-            i += 1
-    return int.from_bytes(vals, "big") if 1 <= len(vals) <= 4 else None
-
-
-def _parse_int_lit(tok: str, ul_w: int = -1) -> tuple[int, int] | None:
-    if tok.startswith("'"):
-        return None if (cv := _parse_char_lit(tok)) is None else (cv, 0)
-    if not INT_LIT.match(tok):
-        return None
-    digits = tok.rstrip("uUlL")
-    suf = tok[len(digits):].lower()
-    is_oct = len(digits) > 1 and digits[0] == "0" and digits[1].isdigit()
-    is_nondec = is_oct or digits.startswith(("0x", "0X", "0b", "0B"))
-    try:
-        v = int(digits, 8) if is_oct else int(digits, 0)
-    except ValueError:
-        return None
-    if v > 0xFFFFFFFFFFFFFFFF:
-        return None if ("u" in suf or is_nondec) else (v, 0)
-    if "u" in suf:
-        return v, (64 if ("ll" in suf or v > 0xFFFFFFFF) else (ul_w if "l" in suf else 32))
-    if is_nondec and v > 0x7FFFFFFFFFFFFFFF:
-        return v, 64
-    if is_nondec and 0x7FFFFFFF < v <= 0xFFFFFFFF:
-        return v, (32 if not suf else (ul_w if suf == "l" and ul_w != 64 else 0))
-    return v, 0
-
-
-def _wrap_u(val: int, uw: int, strict: bool = False) -> tuple[int, int] | None:
-    if uw < 0:
-        return None if (strict or val < 0 or val > 0xFFFFFFFF) else (val, -1)
-    if uw == 32:
-        return val & 0xFFFFFFFF, 32
-    if uw == 64:
-        return val & 0xFFFFFFFFFFFFFFFF, 64
-    return val, 0
-
-
-def eval_int(expr: str, known: dict[str, int], cast_types: frozenset[str] = frozenset(),
-             cast_ranges: dict[str, tuple[int, int]] | None = None,
-             drop_quals: frozenset[str] = frozenset()) -> int | None:
-    """Evaluates C integer constant expressions with proper precedence, parens, and validated casts."""
-    toks = C_TOKEN.findall(expr.strip())
-    if not toks or len(toks) > 48:
-        return None
-    ul_rng = cast_ranges.get("__ul__") if cast_ranges else None
-    ul_w = (-1 if not ul_rng else (64 if ul_rng[1] == 0xFFFFFFFFFFFFFFFF else (32 if ul_rng[1] == 0xFFFFFFFF else -1)))
-    pos, prec = 0, (("|",), ("^",), ("&",), ("<<", ">>"), ("+", "-"), ("*",))
-
-    def parse_level(lvl: int) -> tuple[int, int] | None:
-        nonlocal pos
-        if lvl == len(prec):
-            return atom()
-        lv = parse_level(lvl + 1)
-        while lv is not None and pos < len(toks) and toks[pos] in prec[lvl]:
-            op, pos = toks[pos], pos + 1
-            rv = parse_level(lvl + 1)
-            if rv is None or (op in ("<<", ">>") and (rv[0] < 0 or rv[0] > 128)):
-                return None
-            if op in ("<<", ">>"):
-                uw = lv[1]
-                if (uw == 32 and rv[0] >= 32) or (uw == 64 and rv[0] >= 64) or (uw < 0 and rv[0] >= 32):
-                    return None
-            else:
-                uw = -1 if (lv[1] < 0 or rv[1] < 0) else max(lv[1], rv[1])
-            l, r = lv[0], rv[0]
-            raw = {"|": l | r, "^": l ^ r, "&": l & r, "<<": l << r if op == "<<" else 0,
-                   ">>": l >> r if op == ">>" else 0, "+": l + r, "-": l - r, "*": l * r}[op]
-            lv = _wrap_u(raw, uw) if uw else (raw, 0)
-        return lv
-
-    def atom() -> tuple[int, int] | None:
-        nonlocal pos
-        if pos >= len(toks):
-            return None
-        t = toks[pos]
-        if t in ("-", "+", "~"):
-            pos += 1
-            if (v := atom()) is None:
-                return None
-            if t == "+":
-                return v
-            raw = -v[0] if t == "-" else ~v[0]
-            return _wrap_u(raw, v[1], True) if v[1] else (raw, 0)
-        if t == "(":
-            end = skip_balanced(toks, pos, "(", ")")
-            inner = toks[pos + 1:end - 1]
-            if (inner and end < len(toks) and cast_types and all(w in cast_types for w in inner)
-                    and not any(w in known for w in inner)):
-                pos = end
-                if (v := atom()) is None:
-                    return None
-                core = " ".join(w for w in inner if w not in drop_quals)
-                if not cast_ranges or (rng := cast_ranges.get(core)) is None:
-                    return None
-                lo, hi = rng
-                if lo == 0 and hi > 0:
-                    uw = 32 if hi == 0xFFFFFFFF else (64 if hi == 0xFFFFFFFFFFFFFFFF else 0)
-                    return v[0] & hi, uw
-                return (v[0], 0) if lo <= v[0] <= hi else None
-            pos += 1
-            v = parse_level(0)
-            if v is None or pos >= len(toks) or toks[pos] != ")":
-                return None
-            pos += 1
-            return v
-        pos += 1
-        if (lit := _parse_int_lit(t, ul_w)) is not None:
-            return lit
-        return (known[t], 0) if t in known else None
-
-    res = parse_level(0)
-    return res[0] if res is not None and pos == len(toks) else None
+def parse_c_type_ref(toks: list[str], meta: dict, assume_nonnull: bool, conv: Convention,
+                     s_const: frozenset[str], s_c_tags: frozenset[str],
+                     arr_len: int | None = None, extra_ptrs: int = 0) -> RawTypeRef:
+    """Builds a `RawTypeRef` from cleaned C/ObjC/SAL type tokens and extracted attribute metadata."""
+    last_star = len(toks) if extra_ptrs else max((i for i, t in enumerate(toks) if t == "*"), default=len(toks))
+    ptrs = sum(1 for t in toks if t == "*") + extra_ptrs
+    is_const = any(t in s_const for t in (toks[:last_star] if ptrs else toks))
+    c_tag = next((t for t in toks if t in s_c_tags), "")
+    skip = s_const | s_c_tags | conv.syntax_set("ptr_drop_qual")
+    base = " ".join(t for t in toks if t != "*" and t not in skip).strip()
+    c_tok = conv.first_token("const_tok")
+    raw = " ".join(([c_tok] if is_const and ptrs and c_tok else []) + ([base] if base else []))
+    raw = f"{raw} {'*' * ptrs}" if ptrs else raw
+    raw = f"{raw} [{arr_len}]" if arr_len is not None else raw
+    inner_null, outer_null = meta.get("inner_null"), meta.get("nullable")
+    nv = outer_null if ptrs >= 2 else (outer_null if outer_null is not None else inner_null)
+    nullable = False if (nv is None and assume_nonnull and ptrs == 1) else nv
+    return RawTypeRef(raw, base, ptrs, is_const, nullable, arr_len, None, meta.get("sal_dir", ""),
+                      meta.get("sal_count", ""), meta.get("own", ""), in_nonnull_region=assume_nonnull,
+                      sal_bytes=bool(meta.get("sal_bytes")), inner_null=inner_null, c_tag=c_tag)
 
 
 def skip_balanced(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int:
@@ -312,43 +211,45 @@ def scan_c_source(text: str, conv: Convention, collect_includes: bool) -> tuple[
     return C_TOKEN.findall("\n".join(code_lines)), includes, defines
 
 
-def collect_includes(roots: list[tuple[bool, Path]], conv: Convention, search_dirs: list[Path],
-                     local_depth: int = 8, sdk_depth: int = 2) -> tuple[list[Path], list[Path]]:
-    """Recursively collects transitive `#include` targets and missing local include candidates."""
-    s_inc = conv.syntax_set("pp_include")
-    visited: dict[tuple[Path, bool], int] = {}
-    recorded, miss_seen = {p.resolve() for _, p in roots}, set()
-    extras, missing = [], []
-    stack: list[tuple[Path, bool, int]] = [
-        (p.resolve(), is_sdk, sdk_depth if is_sdk else local_depth) for is_sdk, p in reversed(roots)
-    ]
-    while stack:
-        cur, cur_sdk, depth = stack.pop()
-        if visited.get((cur, cur_sdk), -1) >= depth:
-            continue
-        visited[(cur, cur_sdk)] = depth
-        if depth <= 0 or not cur.is_file():
-            continue
-        found: list[tuple[Path, bool, int]] = []
-        for kw, rest in _iter_c11_lines(cur.read_text(errors="replace"), conv):
-            if kw not in s_inc or not (im := INC_ARG.match(rest)):
-                continue
-            inc_sdk = rest.startswith("<") or cur_sdk
-            target = resolve_header(im.group(1), inc_sdk, search_dirs, None if inc_sdk else cur.parent, conv)
-            if target is not None:
-                if target not in recorded:
-                    recorded.add(target)
-                    extras.append(target)
-                nxt_depth = min(depth - 1, sdk_depth - 1) if inc_sdk and not cur_sdk else depth - 1
-                if visited.get((target, inc_sdk), -1) < nxt_depth:
-                    found.append((target, inc_sdk, nxt_depth))
-            elif not inc_sdk:
-                new_m = [c for c in header_candidates(im.group(1), False, search_dirs, cur.parent, conv)
-                         if c not in miss_seen]
-                miss_seen.update(new_m)
-                missing.extend(new_m)
-        stack.extend(reversed(found))
-    return extras, missing
+def strip_array_dims(toks: list[str], eval_fn) -> tuple[list[str], int | None, bool]:
+    """Strips trailing `[...]` array dimensions from a C declarator, returning `(head, len, had_arr)`."""
+    dims: list[list[str]] = []
+    cur = toks
+    while cur and cur[-1] == "]":
+        depth, bi = 0, len(cur) - 1
+        while bi >= 0:
+            depth += 1 if cur[bi] == "]" else (-1 if cur[bi] == "[" else 0)
+            if depth == 0:
+                break
+            bi -= 1
+        if bi < 0:
+            break
+        dims.append(cur[bi + 1:-1])
+        cur = cur[:bi]
+    if not dims:
+        return toks, None, False
+    if len(dims) == 1 and dims[0] and (ev := eval_fn(" ".join(dims[0]))) is not None and ev > 0:
+        return cur, ev, True
+    return cur, 0, True
+
+
+def split_callable_typedef(toks: list[str], block_ops: frozenset[str]) -> tuple[str, list[str], list[str]] | None:
+    """Extracts `(name, ret_toks, param_toks)` from fn-ptr, ptr-to-fn-ptr, block, or bare-fn typedefs."""
+    lp = next((i for i, t in enumerate(toks) if t == "("), -1)
+    if lp <= 0:
+        return None
+    rp1 = skip_balanced(toks, lp, "(", ")")
+    if rp1 < len(toks) and toks[rp1] == "(":
+        inner = toks[lp + 1:rp1 - 1]
+        if any(t == "*" or t in block_ops for t in inner):
+            cut = inner.index("[") if "[" in inner else len(inner)
+            ids = [t for t in inner[:cut] if t.isidentifier()]
+            if ids:
+                rp2 = skip_balanced(toks, rp1, "(", ")") - 1
+                return ids[-1], toks[:lp], toks[rp1 + 1:rp2]
+    elif lp > 1 and toks[lp - 1].isidentifier() and rp1 == len(toks):
+        return toks[lp - 1], toks[:lp - 1], toks[lp + 1:rp1 - 1]
+    return None
 
 
 def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str],

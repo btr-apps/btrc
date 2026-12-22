@@ -166,6 +166,40 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(bind_scan.eval_int("~0x80000000L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFFFFFFFFFF)}),
                          -2147483649)
         self.assertEqual(bind_scan.eval_int("~0x80000000L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFF)}), 0x7FFFFFFF)
+        # 4. ISO C11 §6.3.1.8 usual arithmetic conversions (s64 + u32 -> s64) and macro type preservation.
+        self.assertEqual(bind_scan.eval_int("0x100000000 | 0x80000000", {}), 0x180000000)
+        self.assertEqual(bind_scan.eval_int("(1LL << 32) | 0x80000000", {}), 0x180000000)
+        self.assertEqual(bind_scan.eval_int("(1LL << 32) | 0xFFFFFFFFU", {}), 0x1FFFFFFFF)
+        self.assertEqual(bind_scan.eval_int("0xFFFFFFFF + 1LL", {}), 0x100000000)
+        self.assertEqual(bind_scan.eval_int("0xFFFFFFFFU + 1LL", {}), 0x100000000)
+        self.assertEqual(bind_scan.eval_int("0x100000000 + 1U", {}), 0x100000001)
+        self.assertEqual(bind_scan.eval_int("-2LL + 1U", {}), -1)
+        self.assertEqual(bind_scan.eval_int("0xFFFFFFFF - 0x100000000", {}), -1)
+        self.assertEqual(bind_scan.eval_int("1LL - 2U", {}), -1)
+        self.assertIsNone(bind_scan.eval_int("0xFFFFFFFF + 1L", {}))
+        self.assertEqual(bind_scan.eval_int("0xFFFFFFFF + 1L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFFFFFFFFFF)}),
+                         0x100000000)
+        self.assertEqual(bind_scan.eval_int("0xFFFFFFFF + 1L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFF)}), 0)
+        self.assertIsNone(bind_scan.eval_int("1L << 32", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFF)}))
+        self.assertEqual(bind_scan.eval_int("1L << 32", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFFFFFFFFFF)}),
+                         0x100000000)
+        cw, cr, dq = bind_scan.cast_spec(self.convs["c"], {"i64": (-(1 << 63), (1 << 63) - 1),
+                                                           "u64": (0, (1 << 64) - 1), "u32": (0, (1 << 32) - 1)})
+        self.assertEqual(bind_scan.eval_int("(int64_t)0x100000000 | 0x80000000U", {}, cw, cr, dq), 0x180000000)
+        mr = bind_c.CReader(self.convs["apple"])
+        mr.read_text(
+            "#define MASK32 0xFFFFFFFFU\n#define INV32 (~MASK32)\n#define WRAP32 (MASK32 + 1)\n"
+            "#define MASK64 (~0ULL)\n#define INV64 (~MASK64)\n"
+            "#define U64_LO 0xFFFFFFFFULL\n#define U64_HI (~U64_LO)\n"
+            "#define BIT31 0x80000000\n#define INVBIT31 (~BIT31)\n"
+            "typedef NS_OPTIONS(uint64_t, MyOpts) { OptBoth = 0x100000000 | 0x80000000 };\n"
+        )
+        self.assertEqual(mr.unit.consts["INV32"].value, "0")
+        self.assertEqual(mr.unit.consts["WRAP32"].value, "0")
+        self.assertEqual(mr.unit.consts["INV64"].value, "0")
+        self.assertEqual(mr.unit.consts["U64_HI"].value, str(0xFFFFFFFF00000000))
+        self.assertEqual(mr.unit.consts["INVBIT31"].value, str(0x7FFFFFFF))
+        self.assertEqual(mr.unit.consts["OptBoth"].value, str(0x180000000))
 
     def test_jvm_classfile_and_jar_reader(self):
         class_bytes = build_synthetic_classfile()

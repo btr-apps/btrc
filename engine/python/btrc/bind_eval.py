@@ -1,0 +1,217 @@
+"""C11 constant-expression evaluator for foreign SDK headers (ISO C11 §6.3.1.8 & §6.4.4.1).
+
+Tracks 32/64-bit integer width and target-dependent `long` width across unary/binary operators,
+validated casts, character/FourCC literals, and macro/enum symbol tables without clang.
+"""
+
+from __future__ import annotations
+
+import re
+
+from .conventions import Convention
+
+EVAL_TOKEN = re.compile(r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB][01]+[uUlL]*|\d+[uUlL]*|'
+                        r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\.\.\.|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
+INT_LIT = re.compile(r'^(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|\d+)[uUlL]*$')
+CHAR_ESC = {"n": 10, "r": 13, "t": 9, "\\": 92, "'": 39, '"': 34, "a": 7, "b": 8, "f": 12, "v": 11}
+
+
+def _skip_parens(toks: list[str], pos: int) -> int:
+    depth = 0
+    while pos < len(toks):
+        depth += 1 if toks[pos] == "(" else (-1 if toks[pos] == ")" else 0)
+        pos += 1
+        if depth == 0:
+            return pos
+    return pos
+
+
+def cast_spec(conv: Convention, type_ranges: dict[str, tuple[int, int]] | None = None
+              ) -> tuple[frozenset[str], dict[str, tuple[int, int]], frozenset[str]]:
+    """Builds known C scalar cast token words, target `(lo, hi)` ranges, and droppable qualifiers."""
+    words = {w for k in conv.type_maps for w in k.split()} | set(conv.syntax_set("qualifiers"))
+    drop = conv.syntax_union("const_tok", "const_kw", "ptr_drop_qual")
+    ranges: dict[str, tuple[int, int]] = {}
+    if type_ranges:
+        for k, entry in conv.type_maps.items():
+            if (rng := type_ranges.get(entry.get("to", ""))) is not None:
+                ranges[k] = rng
+        if (ul_k := conv.first_token("ulong_type")) and ul_k in ranges:
+            ranges["__ul__"] = ranges[ul_k]
+    return frozenset(words), ranges, drop
+
+
+def _parse_char_lit(tok: str) -> int | None:
+    if len(tok) < 3 or tok[0] != "'" or tok[-1] != "'":
+        return None
+    s, i, vals = tok[1:-1], 0, []
+    while i < len(s):
+        if s[i] == "\\" and i + 1 < len(s):
+            ch = s[i + 1]
+            if ch in CHAR_ESC:
+                vals.append(CHAR_ESC[ch])
+                i += 2
+            elif "0" <= ch <= "7":
+                end = i + 1
+                while end < len(s) and end - (i + 1) < 3 and "0" <= s[end] <= "7":
+                    end += 1
+                if (ov := int(s[i + 1:end], 8)) > 255:
+                    return None
+                vals.append(ov)
+                i = end
+            elif ch == "x" and i + 3 <= len(s):
+                try:
+                    vals.append(int(s[i + 2:i + 4], 16))
+                except ValueError:
+                    return None
+                i += 4
+            else:
+                return None
+        else:
+            vals.append(ord(s[i]))
+            i += 1
+    return int.from_bytes(vals, "big") if 1 <= len(vals) <= 4 else None
+
+
+def _parse_int_lit(tok: str, ul_w: int = -1) -> tuple[int, int] | None:
+    if tok.startswith("'"):
+        return None if (cv := _parse_char_lit(tok)) is None else (cv, 0)
+    if not INT_LIT.match(tok):
+        return None
+    digits = tok.rstrip("uUlL")
+    suf = tok[len(digits):].lower()
+    is_oct = len(digits) > 1 and digits[0] == "0" and digits[1].isdigit()
+    is_nondec = is_oct or digits.startswith(("0x", "0X", "0b", "0B"))
+    try:
+        v = int(digits, 8) if is_oct else int(digits, 0)
+    except ValueError:
+        return None
+    if v > 0xFFFFFFFFFFFFFFFF:
+        return None if ("u" in suf or is_nondec) else (v, 2)
+    if "u" in suf:
+        if "ll" in suf or v > 0xFFFFFFFF:
+            return v, 3
+        return (v, 3 if ul_w == 64 else (1 if ul_w == 32 else -2)) if "l" in suf else (v, 1)
+    if "ll" in suf:
+        return v, (3 if is_nondec and v > 0x7FFFFFFFFFFFFFFF else 2)
+    if "l" in suf:
+        if v > 0x7FFFFFFFFFFFFFFF:
+            return v, (3 if is_nondec else 2)
+        if v > 0xFFFFFFFF:
+            return v, 2
+        if v > 0x7FFFFFFF:
+            return v, (2 if ul_w == 64 or not is_nondec else (1 if ul_w == 32 else -2))
+        return v, (2 if ul_w == 64 else (0 if ul_w == 32 else -1))
+    if v <= 0x7FFFFFFF:
+        return v, 0
+    if v <= 0xFFFFFFFF:
+        return v, (1 if is_nondec else 2)
+    return v, (3 if is_nondec and v > 0x7FFFFFFFFFFFFFFF else 2)
+
+
+def _uac(lk: int, rk: int) -> int:
+    if lk >= 0 and rk >= 0:
+        return max(lk, rk)
+    if 3 in (lk, rk):
+        return 3
+    if 2 in (lk, rk):
+        return -2 if -2 in (lk, rk) else 2
+    return -2 if (-2 in (lk, rk) or 1 in (lk, rk)) else -1
+
+
+def _wrap_int(val: int, k: int, strict: bool = False) -> tuple[int, int] | None:
+    if k == 1:
+        return val & 0xFFFFFFFF, 1
+    if k == 3:
+        return val & 0xFFFFFFFFFFFFFFFF, 3
+    if k == -2:
+        return None if (strict or val < 0 or val > 0xFFFFFFFF) else (val, -2)
+    if k == -1:
+        return None if (val < -0x80000000 or val > 0x7FFFFFFF) else (val, -1)
+    return val, k
+
+
+def eval_int_typed(expr: str, known: dict[str, int | tuple[int, int]],
+                   cast_types: frozenset[str] = frozenset(),
+                   cast_ranges: dict[str, tuple[int, int]] | None = None,
+                   drop_quals: frozenset[str] = frozenset()) -> tuple[int, int] | None:
+    """Evaluates C integer constant expressions with C11 §6.3.1.8 conversions and returns `(val, kind)`."""
+    toks = EVAL_TOKEN.findall(expr.strip())
+    if not toks or len(toks) > 48:
+        return None
+    ul_rng = cast_ranges.get("__ul__") if cast_ranges else None
+    ul_w = (-1 if not ul_rng else (64 if ul_rng[1] == 0xFFFFFFFFFFFFFFFF else (32 if ul_rng[1] == 0xFFFFFFFF else -1)))
+    pos, prec = 0, (("|",), ("^",), ("&",), ("<<", ">>"), ("+", "-"), ("*",))
+
+    def parse_level(lvl: int) -> tuple[int, int] | None:
+        nonlocal pos
+        if lvl == len(prec):
+            return atom()
+        lv = parse_level(lvl + 1)
+        while lv is not None and pos < len(toks) and toks[pos] in prec[lvl]:
+            op, pos = toks[pos], pos + 1
+            rv = parse_level(lvl + 1)
+            if rv is None or (op in ("<<", ">>") and (rv[0] < 0 or rv[0] > 128)):
+                return None
+            if op in ("<<", ">>"):
+                k = lv[1]
+                if (k in (0, 1, -1, -2) and rv[0] >= 32) or (k in (2, 3) and rv[0] >= 64):
+                    return None
+            else:
+                k = _uac(lv[1], rv[1])
+            l, r = lv[0], rv[0]
+            raw = {"|": l | r, "^": l ^ r, "&": l & r, "<<": l << r if op == "<<" else 0,
+                   ">>": l >> r if op == ">>" else 0, "+": l + r, "-": l - r, "*": l * r}[op]
+            lv = _wrap_int(raw, k)
+        return lv
+
+    def atom() -> tuple[int, int] | None:
+        nonlocal pos
+        if pos >= len(toks):
+            return None
+        t = toks[pos]
+        if t in ("-", "+", "~"):
+            pos += 1
+            if (v := atom()) is None:
+                return None
+            return v if t == "+" else _wrap_int(-v[0] if t == "-" else ~v[0], v[1], True)
+        if t == "(":
+            end = _skip_parens(toks, pos)
+            inner = toks[pos + 1:end - 1]
+            if (inner and end < len(toks) and cast_types and all(w in cast_types for w in inner)
+                    and not any(w in known for w in inner)):
+                pos = end
+                if (v := atom()) is None:
+                    return None
+                core = " ".join(w for w in inner if w not in drop_quals)
+                if not cast_ranges or (rng := cast_ranges.get(core)) is None:
+                    return None
+                lo, hi = rng
+                if lo == 0 and hi > 0:
+                    return v[0] & hi, (3 if hi == 0xFFFFFFFFFFFFFFFF else (1 if hi == 0xFFFFFFFF else 0))
+                return (v[0], 2 if hi > 0x7FFFFFFF else 0) if lo <= v[0] <= hi else None
+            pos += 1
+            v = parse_level(0)
+            if v is None or pos >= len(toks) or toks[pos] != ")":
+                return None
+            pos += 1
+            return v
+        pos += 1
+        if (lit := _parse_int_lit(t, ul_w)) is not None:
+            return lit
+        if t in known:
+            kv = known[t]
+            return kv if isinstance(kv, tuple) else (kv, 2 if (kv < -0x80000000 or kv > 0x7FFFFFFF) else 0)
+        return None
+
+    res = parse_level(0)
+    return res if res is not None and pos == len(toks) else None
+
+
+def eval_int(expr: str, known: dict[str, int | tuple[int, int]],
+             cast_types: frozenset[str] = frozenset(),
+             cast_ranges: dict[str, tuple[int, int]] | None = None,
+             drop_quals: frozenset[str] = frozenset()) -> int | None:
+    """Evaluates C integer constant expressions and returns the integer value or None."""
+    res = eval_int_typed(expr, known, cast_types, cast_ranges, drop_quals)
+    return None if res is None else res[0]
