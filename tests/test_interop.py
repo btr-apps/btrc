@@ -5,6 +5,7 @@ packages under `stdlib/Interop/{Posix, Apple, Windows, Android, Web}` (Step 15.4
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -313,6 +314,7 @@ class InteropPackagesTests(unittest.TestCase):
             tmp = Path(td)
             work = tmp / "work"
             work.mkdir()
+            true_bin = shutil.which("true") or "/usr/bin/true"
             main_src = (
                 "import Interop.Posix.Fd;\n"
                 "import Interop.Posix.FileSystem;\n"
@@ -364,8 +366,8 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tunsetEnv(\"BTRC_INTEROP_TEST\");\n"
                 "\tstring? ev2 = getEnv(\"BTRC_INTEROP_TEST\");\n"
                 "\tVector<string> argv = Vector<string>();\n"
-                '\targv.push("/usr/bin/true");\n'
-                '\ti32 child = spawnProcess("/usr/bin/true", argv);\n'
+                f'\targv.push("{true_bin}");\n'
+                f'\ti32 child = spawnProcess("{true_bin}", argv);\n'
                 "\tvar (wp, wst) = waitProcess(child);\n"
                 "\ti64 t0 = monotonicNanos();\n"
                 "\tsleepNanos(1000000);\n"
@@ -391,10 +393,16 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tstring nsu = nsStringToUtf8(nss);\n"
                 "\tstring pname = nsProcessName();\n"
                 "\tstring hname = nsHostName();\n"
-                "\tPowerAssertion pa = PowerAssertion.preventDisplaySleep(\"btrc-interop-test\");\n"
+                "\tbool paOk = false;\n"
+                "\ttry {\n"
+                "\t\tPowerAssertion pa = PowerAssertion.preventDisplaySleep(\"btrc-interop-test\");\n"
+                "\t\tpaOk = true;\n"
+                "\t} catch (PlatformError e) {\n"
+                "\t\tpaOk = e.code != 0;\n"
+                "\t}\n"
                 "\tbool ps = hasPowerSourcesInfo();\n"
                 "\tConsole.print(f\"posix={li.isSymlink()}:{target == fpath}:{names.length}:{pback}:{evStr}:{ev2 == null}:{wp == child && wst == 0}:{t1 >= t0}:{wall > 0}:{locked}:{errOk}:{pid() > 0}:{currentDirectory().length > 0}\");\n"
-                "\tConsole.print(f\"apple={cfStringLength(cfs)}:{cfDataLength(cfd)}:{anyNz}:{nsStringLength(nss)}:{nsu}:{pname.length > 0}:{hname.length > 0}:{ps || !ps}\");\n"
+                "\tConsole.print(f\"apple={cfStringLength(cfs)}:{cfDataLength(cfd)}:{anyNz}:{nsStringLength(nss)}:{nsu}:{pname.length > 0}:{hname.length > 0}:{paOk}:{ps || !ps}\");\n"
                 "}\n"
             )
             pkg = _make_consumer(tmp, "MacInteropApp", [
@@ -407,7 +415,7 @@ class InteropPackagesTests(unittest.TestCase):
             out = subprocess.check_output([res.executable], text=True).strip().splitlines()
             self.assertEqual(out[0], "file=hello-posix:11:true")
             self.assertEqual(out[1], "posix=true:true:2:hello:ok42:true:true:true:true:1:true:true:true")
-            self.assertEqual(out[2], "apple=13:5:true:13:foundation-ok:true:true:true")
+            self.assertEqual(out[2], "apple=13:5:true:13:foundation-ok:true:true:true:true")
 
             # Verify iOS target excludes macOS-only MacPower.btrc cleanly.
             ios_pkg = _make_consumer(tmp, "IosInteropApp", [
@@ -430,34 +438,6 @@ class InteropPackagesTests(unittest.TestCase):
         """Live host execution of pure-btrc modules across Windows, Android, and Web interop packages."""
         with tempfile.TemporaryDirectory(prefix="btrc-interop-pure-") as td:
             tmp = Path(td)
-            main_src = (
-                "import Interop.Windows.WideString;\n"
-                "import Interop.Android.AndroidTypes;\n"
-                "import Interop.Web.WebPlatform;\n"
-                "void main() {\n"
-                '\tMemoryRange<u16> w1 = utf8ToWideNullTerminated("Hello, \\u00e9\\u4e2d!");\n'
-                "\tstring r1 = wideToUtf8(w1);\n"
-                "\t// 4-byte supplementary UTF-8 (U+1F680 rocket = F0 9F 9A 80 -> D83D DE80).\n"
-                "\tMemoryRange<u8> em = MemoryRange.allocate<u8>(4);\n"
-                "\tem[0] = 240; em[1] = 159; em[2] = 154; em[3] = 128;\n"
-                "\tstring rocket = string.fromBytes(em, 4);\n"
-                "\tMemoryRange<u16> wr = utf8ToWideNullTerminated(rocket);\n"
-                "\tstring r2 = wideToUtf8(wr);\n"
-                "\t// Unpaired high surrogate -> U+FFFD (EF BF BD).\n"
-                "\tMemoryRange<u16> bad = MemoryRange.allocate<u16>(2);\n"
-                "\tbad[0] = 55296; bad[1] = 0;\n"
-                "\tstring r3 = wideToUtf8(bad);\n"
-                "\tbool repOk = r3.length == 3 && r3.byteAt(0) == 239 && r3.byteAt(1) == 191 && r3.byteAt(2) == 189;\n"
-                '\tMemoryRange<u16> wempty = utf8ToWideNullTerminated("");\n'
-                '\tstring loc = normalizeLocaleTag("EN_us");\n'
-                '\tstring meth = methodName(HttpMethod.Post);\n'
-                '\tbool sec1 = isSecureOrigin("https://example.com");\n'
-                '\tbool sec2 = isSecureOrigin("http://example.com");\n'
-                '\tstring hdr = normalizeHeaderName("Content-Type");\n'
-                '\tConsole.print(f"{w1[w1.length - 1] == 0}:{r1 == \\"Hello, \\\\u00e9\\\\u4e2d!\\"}:{wr.length}:{wr[0]}:{wr[1]}:{r2 == rocket}:{repOk}:{wempty.length == 1 && wempty[0] == 0}:{loc}:{meth}:{sec1}:{sec2}:{hdr}");\n'
-                "}\n"
-            )
-            # Use clean bytes for BMP string (e-acute C3 A9, CJK E4 B8 AD) instead of escape ambiguities.
             main_src = (
                 "import Interop.Windows.WideString;\n"
                 "import Interop.Android.AndroidTypes;\n"

@@ -71,8 +71,8 @@ class Template:
         # One slot and nothing else, which a parameter fills.
         self.passthrough = len(tokens) == 1 and len(self.slots) == 1 and self.slots[0].name != HELPER
         self.precedence, self.operator = target.scan(tokens)
-        words = [token for token in tokens if isinstance(token, str)]
-        target.identifiers.update(word for word in words if word[0].isalpha() or word[0] == "_")
+        target.identifiers.update(w for p, w in zip(["", *tokens], tokens)
+                                  if isinstance(w, str) and (w[0].isalpha() or w[0] == "_") and p != ".")
 
     def fill(self, value: Callable[[Slot], str]) -> str:
         """The text with `value(slot)` in each slot."""

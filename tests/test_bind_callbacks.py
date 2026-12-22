@@ -5,6 +5,7 @@ COM vtables/calls, C records, variadic overrides, `str_array`, and `wide_text` (
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -411,6 +412,7 @@ class BindCallbackTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             out_file = str(tmp / "var_test.txt")
+            true_bin = shutil.which("true") or "/usr/bin/true"
             main_src = (
                 "import MacApp.ObjC;\n"
                 "import MacApp.Posix;\n"
@@ -440,8 +442,8 @@ class BindCallbackTests(unittest.TestCase):
                 "\ti64 wn = write(fd, payload.slice(0, 2));\n"
                 "\tclose(fd);\n"
                 "\tVector<string> argv = Vector<string>();\n"
-                "\targv.push(\"/usr/bin/true\");\n"
-                "\ti32 pid = posix_spawn(\"/usr/bin/true\", null, null, argv, null);\n"
+                f"\targv.push(\"{true_bin}\");\n"
+                f"\ti32 pid = posix_spawn(\"{true_bin}\", null, null, argv, null);\n"
                 "\tvar (wp, wstat) = waitpid(pid, 0);\n"
                 "\tConsole.print(f\"{d1},{b1},{tsOk},{m1 == 0 && m2 == 0 && m3 == 0},{wn},{wp == pid && wstat == 0}\");\n"
                 "}\n"
