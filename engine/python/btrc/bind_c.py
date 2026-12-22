@@ -21,13 +21,12 @@ class CReader:
                  bool_type: str = ""):
         self.conv, self.search_dirs, self.quote_dirs, self.unit, self.bool_type = (
             conv, list(search_dirs), list(quote_dirs), RawUnit(), bool_type)
-        self.visited, self.seen_files, self.top_paths, self._def_seq, self.hdr_children = {}, set(), set(), 0, {}
+        self.visited, self.seen_files, self.top_paths, self.hdr_children = {}, set(), set(), {}
         self.hdr_parents, self.top_aliases, self.enum_vals, self.macros = {}, {}, {}, {}
-        self._active_defs, self._sym_defs, self._def_ord, self._ord_out, self._def_gap = {}, {}, {}, {}, {}
+        self._raw_macros, self._ev_state, self._ev_deps, self._ev_out, self._pending = {}, {}, {}, {}, set()
         self._alias_deps, self._alias_base, self._cast_state, self._aliases = {}, {}, {}, bind_graph.AliasForest()
-        self._non_int, self._dirty_casts, self._ord_min, self._ord_ver = set(), set(), {}, {}
-        self._def_g = (self._active_defs, self._sym_defs, self._def_ord, self._ord_out, self._ord_min,
-                       self._ord_ver, self._def_gap, self.enum_vals, self.unit.consts)
+        self._non_int, self._dirty_casts = set(), set()
+        self._m_g = (self._raw_macros, self._ev_state, self._ev_deps, self._ev_out, self._pending)
         self.objc_types = set(conv.syntax_union("objc_id", "objc_sel", "objc_instancetype"))
         self._objc_res = bind_scan.compile_objc_patterns(conv, self.objc_types)
         self._objc_no_angle = conv.syntax_union("objc_sel", "objc_instancetype")
@@ -70,6 +69,8 @@ class CReader:
         if self.visited.get((real, is_sdk), -1) >= follow_depth:
             if real not in self.unit.objc_paths and (top_level or real in self.unit.c_included_paths):
                 self._refresh_c_included()
+            if top_level:
+                self._finalize_macros()
             return real in self.unit.objc_paths
         self.visited[(real, is_sdk)] = follow_depth
         if real not in self.seen_files:
@@ -78,9 +79,13 @@ class CReader:
         toks, dirs = bind_scan.scan_c_source(real.read_text(errors="replace"), self.conv, follow_depth > 0)
         if self._parse_tokens(toks, logical, real, dirs, follow_depth, real.parent, is_sdk):
             self._mark_objc(real)
+            if top_level:
+                self._finalize_macros()
             return True
         if top_level or real in self.unit.c_included_paths:
             self._refresh_c_included()
+        if top_level:
+            self._finalize_macros()
         return False
 
     def _mark_objc(self, root: Path) -> None:
@@ -96,20 +101,33 @@ class CReader:
     def read_text(self, text: str, logical: str = "<memory>") -> None:
         toks, dirs = bind_scan.scan_c_source(text, self.conv, False)
         self._parse_tokens(toks, logical, None, dirs)
+        self._finalize_macros()
 
-    def _eval_typed(self, expr: str) -> tuple[int, int] | None:
+    def _clear_val(self, name: str) -> None:
+        self.enum_vals.pop(name, None)
+        self.unit.consts.pop(name, None)
+
+    def _inv_macro(self, name: str, clear_root: bool = True) -> None:
+        bind_graph.invalidate_macro(name, *self._m_g, self.enum_vals, self.unit.consts, clear_root)
+
+    def _eval_macros(self, roots) -> None:
+        bind_graph.eval_macros(roots, *self._m_g, bind_scan.C_TOKEN, self._record_macro, self._clear_val)
+
+    def _finalize_macros(self) -> None:
+        if self._pending:
+            self._eval_macros(tuple(self._pending))
+
+    def _eval_typed(self, expr: str, resolve: bool = True) -> tuple[int, int] | None:
+        if resolve and self._pending and any(ch.isalpha() or ch == "_" for ch in expr):
+            self._eval_macros(tk for tk in bind_scan.C_TOKEN.findall(expr) if tk.isidentifier())
         return bind_eval.eval_int_typed(expr, self.enum_vals, self.cast_words, self.cast_ranges, self.drop_quals)
 
     def _eval(self, expr: str) -> int | None:
         return None if (res := self._eval_typed(expr)) is None else res[0]
 
-    def _record_macro(self, name: str, body: str, header: str, real: Path | None, eval_val: bool = True) -> None:
-        self.macros[name] = body
-        self.enum_vals.pop(name, None)
-        self.unit.consts.pop(name, None)
-        if not eval_val:
-            return
-        if (tv := self._eval_typed(body)) is not None:
+    def _record_macro(self, name: str, body: str, header: str, real: Path | None) -> None:
+        self._clear_val(name)
+        if (tv := self._eval_typed(body, False)) is not None:
             self.enum_vals[name] = tv
             self.unit.consts[name] = RawConst(name, str(tv[0]), "<int_lit>", header, False, True, header_path=real)
         elif (hit := bind_eval.match_str_macro(body, bind_scan.C_TOKEN, bind_scan.matched_close, self._c_macros)):
@@ -118,21 +136,26 @@ class CReader:
             self.unit.consts[name] = RawConst(name, ref.value, ref.type_hint, header,
                                               ref.nullable, ref.is_macro, ref.c_tag, ref.in_nonnull, real)
 
-    def _drop_def(self, dn: str, clear_val: bool = True) -> tuple[bool, int | None, bool]:
-        old_ord, was_unr = bind_graph.drop_active_def(dn, *self._def_g[:4])
-        if (had := self.macros.pop(dn, None) is not None) and clear_val:
-            self.enum_vals.pop(dn, None)
-            self.unit.consts.pop(dn, None)
-        return had, old_ord, was_unr
+    def _set_macro(self, dn: str, db: str, hdr: str, real: Path | None) -> None:
+        if self._raw_macros.get(dn) == (db, hdr, real):
+            return
+        self.macros[dn], self._raw_macros[dn] = db, (db, hdr, real)
+        self._inv_macro(dn, True)
+        self._pending.add(dn)
+
+    def _drop_macro(self, dn: str, clear_val: bool = True) -> None:
+        had = self._raw_macros.pop(dn, None) is not None
+        self.macros.pop(dn, None)
+        self._pending.discard(dn)
+        if had or not clear_val:
+            self._inv_macro(dn, clear_val)
 
     def _flush_pp(self, dirs: list[tuple[int, str, object]], di: int, upto: int, hdr: str, real: Path | None,
                   depth: int, cur_dir: Path | None, is_sdk: bool) -> tuple[int, bool]:
-        has_objc, pend = False, set()
+        has_objc = False
         while di < len(dirs) and dirs[di][0] <= upto:
             _, kind, payload = dirs[di]
             if kind == "inc":
-                if pend:
-                    self._replay_defs(pend)
                 inc_path, _, hit_sdk = bind_scan.resolve_header_traced(
                     *payload, self.search_dirs, None if payload[1] else cur_dir, self.conv,
                     sdk_fallback=True, quote_dirs=self.quote_dirs)
@@ -144,35 +167,11 @@ class CReader:
                     nxt = min(depth - 1, 1) if c_sdk and not is_sdk else depth - 1
                     has_objc = self.read_header(payload[0], inc_path, nxt, c_sdk, False) or has_objc
             elif kind == "undef":
-                hv, (hm, _, wu) = (payload in self.enum_vals or payload in self.unit.consts), self._drop_def(payload)
-                if hm and (hv or wu) and self._sym_defs.get(payload):
-                    pend.add(payload)
+                self._drop_macro(payload, True)
             else:
-                dn, db = payload
-                prev_v = (self.enum_vals.get(dn), self.unit.consts.get(dn))
-                _, old_ord, was_unr = self._drop_def(dn, False)
-                deps = (frozenset(tk for tk in bind_scan.C_TOKEN.findall(db) if tk.isidentifier())
-                        if any(ch.isalpha() or ch == "_" for ch in db) else frozenset())
-                self._def_seq += 1 if deps else 0
-                cyc = bind_graph.set_active_def(dn, self._def_seq, db, hdr, real, deps, old_ord, *self._def_g)
-                self._record_macro(dn, db, hdr, real, not cyc)
-                cur_v = (self.enum_vals.get(dn), self.unit.consts.get(dn))
-                if self._sym_defs.get(dn) and (cur_v != prev_v or cyc != was_unr):
-                    pend.add(dn)
+                self._set_macro(payload[0], payload[1], hdr, real)
             di += 1
-        if pend:
-            self._replay_defs(pend)
         return di, has_objc
-
-    def _replay_defs(self, changed: set[str]) -> None:
-        dirty, ordered = bind_graph.topo_order_defs(changed, self._sym_defs, self._active_defs, self._def_ord)
-        for dn in dirty:
-            self.enum_vals.pop(dn, None)
-            self.unit.consts.pop(dn, None)
-        for dn, db, hdr, real in ordered:
-            self._record_macro(dn, db, hdr, real)
-        bind_graph.restore_def_ords(dirty, ordered, changed, self._active_defs, *self._def_g[2:6])
-        changed.clear()
 
     def _parse_tokens(self, toks: list[str], header: str, real: Path | None,
                       dirs: list[tuple[int, str, object]] = (), depth: int = 0,
@@ -202,8 +201,8 @@ class CReader:
                 end = bind_scan.find_decl_end(toks, pos, self.s_tags, self.s_attr_paren, self.s_objc_if, self._ptr_ops)
                 if toks[pos:end]:
                     self._parse_stmt(toks[pos:end], header, assume_nonnull, real)
-                    if self._dirty_casts and self._active_defs:
-                        self._replay_defs(self._dirty_casts)
+                    for cn in self._dirty_casts:
+                        self._inv_macro(cn, False)
                     self._dirty_casts.clear()
                 pos = end + (1 if end < n and toks[end] == ";" else 0)
         saw_objc |= self._flush_pp(dirs, di, n, header, real, depth, cur_dir, is_sdk)[1]
@@ -259,9 +258,8 @@ class CReader:
         if (len(lhs) >= 2 and not ({"{", "(", ","} & set(lhs)) and lhs[-1].isidentifier()
                 and any(t in self.s_const for t in lhs[:-1])):
             tref, cn = self._parse_type_ref(lhs[:-1], meta, assume_nonnull), lhs[-1]
-            prev_v = (self.enum_vals.get(cn), self.unit.consts.get(cn))
-            self._drop_def(cn, False)
             tv = self._eval_typed(" ".join(clean[eq_i + 1:])) if eq_i < len(clean) else None
+            self._drop_macro(cn, False)
             res = self._resolve_scalar(tref.raw) if tref.pointers == 0 and not tref.c_tag else ""
             is_b = bool(self.bool_type and self.conv.type_maps.get(res, {}).get("to") == self.bool_type)
             cv = (bind_eval.convert_c_const(tv[0], self.cast_ranges.get(res), is_b)
@@ -273,8 +271,6 @@ class CReader:
                 self.enum_vals.pop(cn, None)
                 nl = True if (tv is not None and tv[0] == 0) else tref.nullable
                 self.unit.consts[cn] = RawConst(cn, cn, tref.raw, header, nl, False, tref.c_tag, assume_nonnull, real)
-            if self._sym_defs.get(cn) and (self.enum_vals.get(cn), self.unit.consts.get(cn)) != prev_v:
-                self._replay_defs({cn})
 
     def _sync_cast(self, name: str) -> None:
         self._aliases.sync(name, self.unit.types.get(name))
@@ -398,13 +394,10 @@ class CReader:
 
     def _parse_enum_body(self, toks: list[str], header: str, real: Path | None,
                          type_hint: str = "<int_lit>") -> tuple[list[tuple[str, int]], bool]:
-        items, failed, names = bind_eval.eval_enum_body(
+        items, failed, _ = bind_eval.eval_enum_body(
             toks, header, real, type_hint, self.cast_ranges, self.enum_vals, self.unit.consts,
-            self._resolve_scalar, self._eval_typed, bind_scan.matched_close, bind_scan.split_delim)
-        for vn in names:
-            self._drop_def(vn, False)
-        if chg := {vn for vn in names if self._sym_defs.get(vn)}:
-            self._replay_defs(chg)
+            self._resolve_scalar, self._eval_typed, bind_scan.matched_close, bind_scan.split_delim,
+            lambda vn: self._drop_macro(vn, False))
         return items, failed
 
     def _parse_struct(self, toks: list[str], header: str, assume_nonnull: bool, is_typedef: bool = False,

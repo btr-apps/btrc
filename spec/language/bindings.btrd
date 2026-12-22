@@ -135,7 +135,7 @@ surface module;
 	defaultBlocking = "io")
 surface host;
 
-@surface("public class {name} {{\n\t{raw_type} raw;\n\tbool closed = false;\n\n\t@noThrow {name}({raw_type} raw) {{\n\t\tself.raw = raw;\n\t}}\n\n\t~{name}() {{\n\t\t{dtor_body}\n\t}}\n{extra}}}",
+@surface("public class {name} {{\n\tprivate {raw_type} raw;\n\tprivate bool closed = false;\n\n\t@noThrow {name}({raw_type} raw) {{\n\t\tself.raw = raw;\n\t}}\n\n\t~{name}() {{\n\t\t{dtor_body}\n\t}}\n{extra}}}",
 	rcRelease = "if (!self.closed && !@externIsNull(self.raw)) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	scalarRelease = "if (!self.closed) {{\n\t\t\t{release_fn}(self.raw);\n\t\t\tself.closed = true;\n\t\t}}",
 	noopRelease = "self.closed = true;",

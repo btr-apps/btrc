@@ -137,7 +137,8 @@ def eval_pp_cond(toks: list[str], s_true: frozenset[str], s_false: frozenset[str
 
 
 def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_ranges: dict, enum_vals: dict,
-                   consts: dict, resolve_fn, eval_fn, skip_bal, split_fn) -> tuple[list, bool, list[str]]:
+                   consts: dict, resolve_fn, eval_fn, skip_bal, split_fn,
+                   on_def=None) -> tuple[list, bool, list[str]]:
     """Evaluates C/ObjC enum enumerators with fixed-underlying or plain ISO C11 §6.7.2.2 typing."""
     if not toks or toks[0] != "{":
         return [], False, []
@@ -149,6 +150,8 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
     drop = lambda nm: (enum_vals.pop(nm, None), consts.pop(nm, None))
     if fixed and cast_ranges and under_rng is None:
         for nm in names:
+            if on_def is not None:
+                on_def(nm)
             drop(nm)
         return [], True, names
     items, failed = [], False
@@ -162,6 +165,8 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
         else:
             cur_pair = (convert_enum_val(next_pair[0], under_rng, False)
                         if under_rng else next_pair) if next_pair else None
+        if on_def is not None:
+            on_def(vname)
         if cur_pair is None:
             drop(vname)
             failed, next_pair = True, None
@@ -174,6 +179,8 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
         if failed or (ek := enum_underlying_kind(items)) is None:
             failed = True
             for vn, _ in items:
+                if on_def is not None:
+                    on_def(vn)
                 drop(vn)
         else:
             for vn, vv in items:
