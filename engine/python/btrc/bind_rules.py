@@ -449,7 +449,7 @@ def check_helper_headers(handles: dict[str, HandleSpec], conv: Convention, unit:
 OV_VALUES = {
     "status": frozenset({"none", "errno", "nonZero", "negative", "winBool", "nullErrno", "jniException",
                          "wsa", "nullWin", "invalidWin"}),
-    "result": frozenset({"retained", "borrowed", "owned"}),
+    "result": frozenset({"retained", "borrowed", "owned", "text"}),
     "thread": frozenset({"", "ui", "worker"}),
 }
 PARAM_OV_VALUES = frozenset({"text", "nullable_text", "wide_text", "nullable_wide_text",

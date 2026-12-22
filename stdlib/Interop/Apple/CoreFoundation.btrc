@@ -1,0 +1,75 @@
+//! CoreFoundation, Grand Central Dispatch, and Darwin CSPRNG safe wrappers.
+
+import Interop.Apple.RawCore;
+
+/// Creates an RC-managed `CFString` from UTF-8 text.
+public CFString createCFString(string text) {
+	CFString? created = CFStringCreateWithCString(null, text, kCFStringEncodingUTF8());
+	if (created == null) {
+		throw PlatformError("CFStringCreateWithCString", -1);
+	}
+	return created;
+}
+
+/// Returns the UTF-16 code-unit length of a `CFString`.
+public i64 cfStringLength(CFString value) {
+	return CFStringGetLength(value);
+}
+
+/// Creates an RC-managed `CFData` copying bytes from `bytes`.
+public CFData createCFData(MemoryRange<u8> bytes) {
+	CFData? created = CFDataCreate(null, bytes);
+	if (created == null) {
+		throw PlatformError("CFDataCreate", -1);
+	}
+	return created;
+}
+
+/// Returns the byte length of a `CFData`.
+public i64 cfDataLength(CFData value) {
+	return CFDataGetLength(value);
+}
+
+/// Fills `out` with cryptographically strong random bytes via `arc4random_buf`.
+public void fillRandomBytes(MemoryRange<u8> out) {
+	if (out.length > 0) {
+		arc4random_buf(out);
+	}
+}
+
+/// Creates a serial Grand Central Dispatch queue with the given label.
+public DispatchQueue createDispatchQueue(string label) {
+	DispatchQueue? queue = dispatch_queue_create(label, null);
+	if (queue == null) {
+		throw PlatformError("dispatch_queue_create", -1);
+	}
+	return queue;
+}
+
+/// Safe wrapper around an RC-managed `dispatch_semaphore_t`.
+public class Semaphore {
+	DispatchSemaphore inner;
+
+	Semaphore(DispatchSemaphore inner) {
+		self.inner = inner;
+	}
+
+	/// Creates a dispatch semaphore initialized to `initialCount`.
+	public static Semaphore create(i64 initialCount) {
+		DispatchSemaphore? raw = dispatch_semaphore_create(initialCount);
+		if (raw == null) {
+			throw PlatformError("dispatch_semaphore_create", -1);
+		}
+		return Semaphore(raw);
+	}
+
+	/// Increments the semaphore count, returning true if a waiter was woken.
+	public bool signal() {
+		return dispatch_semaphore_signal(self.inner) != 0;
+	}
+
+	/// Decrements the semaphore count, blocking indefinitely until available.
+	public void waitForever() {
+		dispatch_semaphore_wait(self.inner, DISPATCH_TIME_FOREVER());
+	}
+}

@@ -1,0 +1,49 @@
+//! Pure-btrc Android log priority, power info, and BCP-47 locale tag helpers.
+
+/// Android logcat priority levels.
+public enum LogPriority : i32 {
+	Debug = 3,
+	Info = 4,
+	Warn = 5,
+	Error = 6
+}
+
+/// Snapshot of Android device power state.
+public class AndroidPowerInfo {
+	public bool charging;
+	public u8 batteryPercent;
+	public bool lowPowerMode;
+
+	public AndroidPowerInfo(bool charging, u8 batteryPercent, bool lowPowerMode) {
+		self.charging = charging;
+		self.batteryPercent = batteryPercent;
+		self.lowPowerMode = lowPowerMode;
+	}
+}
+
+/// Normalizes a locale tag (such as `"en_us"` or `"EN-us"`) to BCP-47 `"en-US"`.
+public string normalizeLocaleTag(string raw) {
+	if (raw.length == 0) {
+		return "en-US";
+	}
+	MemoryRange<u8> buf = MemoryRange.allocate<u8>(raw.length);
+	bool afterSep = false;
+	for (i64 i = 0; i < raw.length; i += 1) {
+		u8 ch = raw.byteAt(i);
+		if (ch == 95 || ch == 45) {
+			buf[i] = 45;
+			afterSep = true;
+			continue;
+		}
+		if (!afterSep && ch >= 65 && ch <= 90) {
+			buf[i] = u8(ch + 32);
+			continue;
+		}
+		if (afterSep && ch >= 97 && ch <= 122) {
+			buf[i] = u8(ch - 32);
+			continue;
+		}
+		buf[i] = ch;
+	}
+	return string.fromBytes(buf, raw.length);
+}

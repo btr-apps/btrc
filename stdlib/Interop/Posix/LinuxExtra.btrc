@@ -1,0 +1,26 @@
+//! Linux and Android kernel helpers (`eventfd`, `epoll_create1`, `getrandom`).
+
+import Interop.Posix.Fd;
+import Interop.Posix.RawLinux;
+
+/// Creates a close-on-exec, non-blocking `eventfd`.
+public FileDescriptor createEventFd(u32 initialValue = 0) {
+	return FileDescriptor(eventfd(initialValue, i32(EFD_NONBLOCK() | EFD_CLOEXEC())));
+}
+
+/// Creates a close-on-exec `epoll` instance.
+public FileDescriptor createEpoll() {
+	return FileDescriptor(epoll_create1(i32(EPOLL_CLOEXEC())));
+}
+
+/// Fills `out` with cryptographically strong random bytes via `getrandom`.
+public void fillRandomBytes(MemoryRange<u8> out) {
+	i64 offset = 0;
+	while (offset < out.length) {
+		i64 got = getrandom(out.slice(offset, out.length - offset), 0);
+		if (got <= 0) {
+			throw PlatformError("getrandom", 0);
+		}
+		offset += got;
+	}
+}

@@ -1,0 +1,160 @@
+# Safe generated POSIX bindings for macOS, iOS, iPadOS, Linux, and Android.
+
+[[native.bindings]]
+module = "Interop.Posix.Raw"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = [
+	"unistd.h",
+	"fcntl.h",
+	"sys/stat.h",
+	"dirent.h",
+	"stdlib.h",
+	"time.h",
+	"pthread.h",
+	"spawn.h",
+	"sys/wait.h",
+	"signal.h",
+	"sys/socket.h",
+	"poll.h",
+]
+symbols = [
+	"open", "close", "read", "write", "pread", "pwrite", "lseek", "fsync", "ftruncate",
+	"dup", "dup2", "pipe", "unlink", "rmdir", "symlink", "readlink", "getcwd", "chdir", "isatty",
+	"getpid", "getppid", "getuid", "geteuid", "getgid", "gethostname", "sysconf",
+	"stat", "lstat", "fstat", "mkdir", "chmod",
+	"opendir", "readdir", "closedir",
+	"getenv", "setenv", "unsetenv",
+	"clock_gettime", "nanosleep",
+	"pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock",
+	"pthread_cond_init", "pthread_cond_signal", "pthread_cond_broadcast", "pthread_cond_wait",
+	"posix_spawn", "posix_spawnp", "waitpid", "kill",
+	"socket", "shutdown", "poll",
+	"O_RDONLY", "O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND",
+	"SEEK_SET", "SEEK_CUR", "SEEK_END",
+	"S_IFMT", "S_IFDIR", "S_IFREG", "S_IFLNK",
+	"CLOCK_REALTIME", "CLOCK_MONOTONIC", "WNOHANG",
+]
+
+[native.bindings.overrides.open]
+variadic = ["mode_t"]
+
+[native.bindings.overrides.getenv]
+result = "text"
+status = "none"
+
+[native.bindings.overrides.getcwd]
+result = "text"
+status = "none"
+
+[native.bindings.overrides.readdir]
+status = "none"
+
+[native.bindings.overrides.nanosleep.parameters]
+arg1 = "nullable"
+
+[native.bindings.overrides.pthread_mutex_init.parameters]
+arg1 = "nullable"
+
+[native.bindings.overrides.pthread_cond_init.parameters]
+arg1 = "nullable"
+
+[native.bindings.overrides.posix_spawn]
+status = "nonZero"
+[native.bindings.overrides.posix_spawn.parameters]
+arg0 = "out"
+arg2 = "nullable"
+arg3 = "nullable"
+arg5 = "nullable_str_array"
+
+[native.bindings.overrides.posix_spawnp]
+status = "nonZero"
+[native.bindings.overrides.posix_spawnp.parameters]
+arg0 = "out"
+arg2 = "nullable"
+arg3 = "nullable"
+arg5 = "nullable_str_array"
+
+[native.bindings.overrides.waitpid.parameters]
+arg1 = "out"
+
+[[native.bindings.records]]
+name = "StatBuf"
+c-type = "struct stat"
+fields = [
+	{ name = "st_size", btrc = "size", type = "i64", read-only = true },
+	{ name = "st_mode", btrc = "mode", type = "u32", read-only = true },
+	{ name = "st_uid", btrc = "uid", type = "u32", read-only = true },
+	{ name = "st_gid", btrc = "gid", type = "u32", read-only = true },
+	{ name = "st_nlink", btrc = "links", type = "u64", read-only = true },
+	{ name = "st_mtime", btrc = "modifiedSec", type = "i64", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "DirEntry"
+c-type = "struct dirent"
+alloc = false
+fields = [
+	{ name = "d_name", btrc = "name", kind = "cstr" },
+	{ name = "d_type", btrc = "entryType", type = "u8", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "Timespec"
+c-type = "struct timespec"
+fields = [
+	{ name = "tv_sec", btrc = "sec", type = "i64", c-type = "time_t" },
+	{ name = "tv_nsec", btrc = "nsec", type = "i64", c-type = "long" },
+]
+
+[[native.bindings.records]]
+name = "PthreadMutex"
+c-type = "pthread_mutex_t"
+destroy = "pthread_mutex_destroy"
+
+[[native.bindings.records]]
+name = "PthreadMutexAttr"
+c-type = "pthread_mutexattr_t"
+
+[[native.bindings.records]]
+name = "PthreadCond"
+c-type = "pthread_cond_t"
+destroy = "pthread_cond_destroy"
+
+[[native.bindings.records]]
+name = "PthreadCondAttr"
+c-type = "pthread_condattr_t"
+
+[[native.bindings.records]]
+name = "SpawnFileActions"
+c-type = "posix_spawn_file_actions_t"
+alloc = false
+
+[[native.bindings.records]]
+name = "SpawnAttr"
+c-type = "posix_spawnattr_t"
+alloc = false
+
+[[native.bindings.records]]
+name = "PollFd"
+c-type = "struct pollfd"
+fields = [
+	{ name = "fd", btrc = "fd", type = "i32", c-type = "int" },
+	{ name = "events", btrc = "events", type = "i16", c-type = "short" },
+	{ name = "revents", btrc = "revents", type = "i16", read-only = true },
+]
+
+[[native.bindings]]
+module = "Interop.Posix.RawLinux"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = ["sys/eventfd.h", "sys/epoll.h", "sys/random.h"]
+symbols = ["eventfd", "EFD_NONBLOCK", "EFD_CLOEXEC", "epoll_create1", "EPOLL_CLOEXEC", "getrandom"]
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android"]
+modules = ["Fd.btrc", "FileSystem.btrc", "Process.btrc", "Sync.btrc"]
+
+[[platform.modules]]
+os = ["linux", "android"]
+modules = ["LinuxExtra.btrc"]

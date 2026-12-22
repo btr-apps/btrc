@@ -1,0 +1,6 @@
+//! Safe Windows Win32/CNG/Winsock/WinHTTP interop and pure-btrc UTF-16LE codec.
+
+package Interop.Windows;
+
+@path("../../../tests/corpus/Core")
+dependency Library.Core;

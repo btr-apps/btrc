@@ -1,0 +1,676 @@
+"""End-to-end live and cross-target ISO C11 verification for the 5 shared platform interop
+packages under `stdlib/Interop/{Posix, Apple, Windows, Android, Web}` (Step 15.4).
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+from btrc import build  # noqa: E402
+from tests.test_bindings import build_synthetic_classfile  # noqa: E402
+
+SPEC = ROOT / "spec"
+CORE = ROOT / "tests" / "corpus" / "Core"
+STDLIB = ROOT / "stdlib"
+
+
+def _unwrapped_clang() -> str | None:
+    """Finds the unwrapped clang binary (Nix's cc-wrapper injects host-only flags on cross targets)."""
+    for cand in ("clang", "cc"):
+        exe = build.executable_on_path(cand)
+        if not exe:
+            continue
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            if line.startswith("InstalledDir:"):
+                raw = Path(line.split(":", 1)[1].strip()) / "clang"
+                if raw.is_file():
+                    return str(raw)
+    return None
+
+
+def _make_consumer(tmp: Path, name: str, deps: list[tuple[str, Path]], files: dict[str, str]) -> Path:
+    pkg = (tmp / name).resolve()
+    pkg.mkdir(parents=True, exist_ok=True)
+    lines = [f"package {name};", f'@path("{os.path.relpath(CORE.resolve(), pkg)}") dependency Library.Core;']
+    for dep_name, dep_path in deps:
+        lines.append(f'@path("{os.path.relpath(dep_path.resolve(), pkg)}") dependency {dep_name};')
+    (pkg / "package.btrd").write_text("\n".join(lines) + "\n")
+    for rel, text in files.items():
+        p = pkg / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    return pkg
+
+
+def _write_tree(root: Path, files: dict[str, str]) -> None:
+    for rel, text in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+
+
+LINUX_STUB_HEADERS = {
+    "usr/include/unistd.h": (
+        "#include <stddef.h>\n#include <stdint.h>\n"
+        "typedef int32_t pid_t; typedef uint32_t uid_t; typedef uint32_t gid_t;\n"
+        "typedef int64_t off_t; typedef int64_t ssize_t; typedef uint32_t mode_t;\n"
+        "#define SEEK_SET 0\n#define SEEK_CUR 1\n#define SEEK_END 2\n#define _SC_NPROCESSORS_ONLN 84\n"
+        "int close(int fd);\n"
+        "ssize_t read(int fd, void *buf, size_t nbyte);\n"
+        "ssize_t write(int fd, const void *buf, size_t nbyte);\n"
+        "ssize_t pread(int fd, void *buf, size_t nbyte, off_t offset);\n"
+        "ssize_t pwrite(int fd, const void *buf, size_t nbyte, off_t offset);\n"
+        "off_t lseek(int fd, off_t offset, int whence);\n"
+        "int fsync(int fd); int ftruncate(int fd, off_t length);\n"
+        "int dup(int fd); int dup2(int oldfd, int newfd); int pipe(int fds[2]);\n"
+        "int unlink(const char *path); int rmdir(const char *path);\n"
+        "int symlink(const char *target, const char *linkpath);\n"
+        "ssize_t readlink(const char *path, char *buf, size_t bufsize);\n"
+        "char *getcwd(char *buf, size_t size); int chdir(const char *path);\n"
+        "int isatty(int fd); pid_t getpid(void); pid_t getppid(void);\n"
+        "uid_t getuid(void); uid_t geteuid(void); gid_t getgid(void);\n"
+        "int gethostname(char *name, size_t len); long sysconf(int name);\n"
+    ),
+    "usr/include/fcntl.h": (
+        "#define O_RDONLY 0\n#define O_WRONLY 1\n#define O_RDWR 2\n"
+        "#define O_CREAT 64\n#define O_TRUNC 512\n#define O_APPEND 1024\n"
+        "int open(const char *path, int oflag, ...);\n"
+    ),
+    "usr/include/sys/stat.h": (
+        "#include <stdint.h>\n"
+        "#define S_IFMT 61440\n#define S_IFDIR 16384\n#define S_IFREG 32768\n#define S_IFLNK 40960\n"
+        "struct stat { int64_t st_size; uint32_t st_mode; uint32_t st_uid; uint32_t st_gid; uint64_t st_nlink; int64_t st_mtime; };\n"
+        "int stat(const char *path, struct stat *buf);\n"
+        "int lstat(const char *path, struct stat *buf);\n"
+        "int fstat(int fd, struct stat *buf);\n"
+        "int mkdir(const char *path, mode_t mode);\n"
+        "int chmod(const char *path, mode_t mode);\n"
+    ),
+    "usr/include/dirent.h": (
+        "#include <stdint.h>\n"
+        "typedef struct __dirstream DIR;\n"
+        "struct dirent { uint8_t d_type; char d_name[256]; };\n"
+        "DIR *opendir(const char *name); struct dirent *readdir(DIR *dirp); int closedir(DIR *dirp);\n"
+    ),
+    "usr/include/stdlib.h": (
+        "#include <stddef.h>\n"
+        "void *calloc(size_t n, size_t s); void *malloc(size_t s); void *realloc(void *p, size_t s);\n"
+        "void free(void *p); void abort(void); void exit(int code);\n"
+        "char *getenv(const char *name); int setenv(const char *name, const char *value, int overwrite);\n"
+        "int unsetenv(const char *name);\n"
+    ),
+    "usr/include/time.h": (
+        "#include <stdint.h>\n"
+        "typedef int64_t time_t; typedef int32_t clockid_t;\n"
+        "#define CLOCK_REALTIME 0\n#define CLOCK_MONOTONIC 1\n"
+        "struct timespec { time_t tv_sec; long tv_nsec; };\n"
+        "int clock_gettime(clockid_t clk, struct timespec *tp);\n"
+        "int nanosleep(const struct timespec *req, struct timespec *rem);\n"
+    ),
+    "usr/include/pthread.h": (
+        "typedef struct { int __opaque; } pthread_mutex_t;\n"
+        "typedef struct { int __opaque; } pthread_mutexattr_t;\n"
+        "typedef struct { int __opaque; } pthread_cond_t;\n"
+        "typedef struct { int __opaque; } pthread_condattr_t;\n"
+        "typedef struct { int __opaque; } pthread_t;\n"
+        "int pthread_create(pthread_t *t, const void *a, void *(*fn)(void *), void *arg);\n"
+        "int pthread_join(pthread_t t, void **ret);\n"
+        "int pthread_detach(pthread_t t); pthread_t pthread_self(void); int pthread_equal(pthread_t a, pthread_t b);\n"
+        "int pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a);\n"
+        "int pthread_mutex_destroy(pthread_mutex_t *m);\n"
+        "int pthread_mutex_lock(pthread_mutex_t *m);\n"
+        "int pthread_mutex_unlock(pthread_mutex_t *m);\n"
+        "int pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a);\n"
+        "int pthread_cond_destroy(pthread_cond_t *c);\n"
+        "int pthread_cond_signal(pthread_cond_t *c);\n"
+        "int pthread_cond_broadcast(pthread_cond_t *c);\n"
+        "int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m);\n"
+    ),
+    "usr/include/spawn.h": (
+        "typedef struct { int __opaque; } posix_spawn_file_actions_t;\n"
+        "typedef struct { int __opaque; } posix_spawnattr_t;\n"
+        "int posix_spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr, char *const argv[], char *const envp[]);\n"
+        "int posix_spawnp(pid_t *pid, const char *file, const posix_spawn_file_actions_t *fa, const posix_spawnattr_t *attr, char *const argv[], char *const envp[]);\n"
+    ),
+    "usr/include/sys/wait.h": "#define WNOHANG 1\npid_t waitpid(pid_t pid, int *status, int options);\n",
+    "usr/include/signal.h": "int kill(pid_t pid, int sig);\n",
+    "usr/include/sys/socket.h": "int socket(int domain, int type, int proto); int shutdown(int fd, int how);\n",
+    "usr/include/poll.h": (
+        "#include <stdint.h>\n"
+        "typedef uint32_t nfds_t;\n"
+        "struct pollfd { int fd; short events; short revents; };\n"
+        "int poll(struct pollfd *fds, nfds_t nfds, int timeout);\n"
+    ),
+    "usr/include/sys/eventfd.h": (
+        "#define EFD_NONBLOCK 2048\n#define EFD_CLOEXEC 524288\n"
+        "int eventfd(unsigned int initval, int flags);\n"
+    ),
+    "usr/include/sys/epoll.h": "#define EPOLL_CLOEXEC 524288\nint epoll_create1(int flags);\n",
+    "usr/include/sys/random.h": (
+        "#include <stddef.h>\n#include <stdint.h>\n"
+        "typedef int64_t ssize_t;\n"
+        "ssize_t getrandom(void *buf, size_t buflen, unsigned int flags);\n"
+    ),
+    "usr/include/android/log.h": (
+        "#define ANDROID_LOG_DEBUG 3\n#define ANDROID_LOG_INFO 4\n"
+        "#define ANDROID_LOG_WARN 5\n#define ANDROID_LOG_ERROR 6\n"
+        "int __android_log_write(int prio, const char *tag, const char *text);\n"
+    ),
+    "usr/include/jni.h": (
+        "#include <stdint.h>\n"
+        "#define JNI_VERSION_1_6 0x00010006\n#define JNI_EDETACHED (-2)\n"
+        "typedef uint8_t jboolean; typedef int8_t jbyte; typedef uint16_t jchar; typedef int16_t jshort;\n"
+        "typedef int32_t jint; typedef int64_t jlong; typedef float jfloat; typedef double jdouble;\n"
+        "typedef void *jobject; typedef jobject jclass; typedef void *jmethodID;\n"
+        "typedef union jvalue { jboolean z; jbyte b; jchar c; jshort s; jint i; jlong j; jfloat f; jdouble d; jobject l; } jvalue;\n"
+        "struct JNINativeInterface_;\n"
+        "typedef const struct JNINativeInterface_ *JNIEnv;\n"
+        "struct JNIInvokeInterface_;\n"
+        "typedef const struct JNIInvokeInterface_ *JavaVM;\n"
+        "struct JNIInvokeInterface_ {\n"
+        "  jint (*AttachCurrentThread)(JavaVM *, JNIEnv **, void *);\n"
+        "  jint (*GetEnv)(JavaVM *, void **, jint);\n"
+        "};\n"
+        "struct JNINativeInterface_ {\n"
+        "  jclass (*FindClass)(JNIEnv *, const char *);\n"
+        "  jobject (*NewGlobalRef)(JNIEnv *, jobject);\n"
+        "  void (*DeleteGlobalRef)(JNIEnv *, jobject);\n"
+        "  jmethodID (*GetMethodID)(JNIEnv *, jclass, const char *, const char *);\n"
+        "  jmethodID (*GetStaticMethodID)(JNIEnv *, jclass, const char *, const char *);\n"
+        "  void (*ExceptionClear)(JNIEnv *);\n"
+        "  void (*CallVoidMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
+        "  jobject (*CallObjectMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
+        "  jboolean (*CallBooleanMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
+        "  jint (*CallIntMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
+        "  jlong (*CallLongMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
+        "  jfloat (*CallFloatMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
+        "  jdouble (*CallDoubleMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
+        "  void (*CallStaticVoidMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
+        "  jobject (*CallStaticObjectMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
+        "  jboolean (*CallStaticBooleanMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
+        "  jint (*CallStaticIntMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
+        "  jlong (*CallStaticLongMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
+        "  jfloat (*CallStaticFloatMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
+        "  jdouble (*CallStaticDoubleMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
+        "};\n"
+    ),
+    "usr/include/errno.h": "extern int errno;\n",
+    "usr/include/string.h": (
+        "#include <stddef.h>\n"
+        "void *memcpy(void *d, const void *s, size_t n); void *memmove(void *d, const void *s, size_t n);\n"
+        "int memcmp(const void *a, const void *b, size_t n); size_t strlen(const char *s);\n"
+        "int strcmp(const char *a, const char *b);\n"
+    ),
+    "usr/include/stdio.h": (
+        "#include <stddef.h>\n"
+        "typedef struct __file FILE;\n"
+        "extern FILE *stdout; extern FILE *stderr;\n"
+        "size_t fwrite(const void *p, size_t s, size_t n, FILE *f); int fputc(int c, FILE *f);\n"
+        "int fputs(const char *s, FILE *f); int fflush(FILE *f);\n"
+        "int printf(const char *fmt, ...); int fprintf(FILE *f, const char *fmt, ...);\n"
+        "int snprintf(char *b, size_t n, const char *fmt, ...);\n"
+    ),
+    "usr/include/math.h": "double fabs(double x); double floor(double x); double ceil(double x); double sqrt(double x);\n",
+    "usr/include/inttypes.h": (
+        "#include <stdint.h>\n"
+        "#if defined(__LP64__) || defined(_LP64)\n"
+        "#define PRId64 \"ld\"\n#define PRIu64 \"lu\"\n"
+        "#else\n"
+        "#define PRId64 \"lld\"\n#define PRIu64 \"llu\"\n"
+        "#endif\n"
+        "#define PRId8 \"d\"\n#define PRId16 \"d\"\n#define PRId32 \"d\"\n"
+        "#define PRIu8 \"u\"\n#define PRIu16 \"u\"\n#define PRIu32 \"u\"\n"
+    ),
+}
+
+WIN32_STUB_HEADERS = {
+    "usr/include/windows.h": (
+        "#include <stddef.h>\n#include <stdint.h>\n"
+        "typedef uint32_t DWORD; typedef uint32_t ULONG; typedef uint32_t UINT; typedef uint16_t WORD;\n"
+        "typedef uint8_t BYTE; typedef uint8_t UCHAR; typedef int32_t LONG; typedef int32_t BOOL;\n"
+        "typedef int64_t LONGLONG; typedef uint64_t UINT_PTR; typedef uint16_t WCHAR;\n"
+        "typedef const WCHAR *LPCWSTR; typedef WCHAR *LPWSTR; typedef void *HANDLE; typedef void *LPVOID;\n"
+        "typedef const void *LPCVOID; typedef DWORD *LPDWORD; typedef UCHAR *PUCHAR;\n"
+        "typedef struct { void *Ptr; } SRWLOCK; typedef struct { void *Ptr; } CONDITION_VARIABLE;\n"
+        "typedef struct { LONGLONG QuadPart; } LARGE_INTEGER;\n"
+        "typedef struct { BYTE ACLineStatus; BYTE BatteryFlag; BYTE BatteryLifePercent; } SYSTEM_POWER_STATUS;\n"
+        "typedef struct { DWORD nLength; } SECURITY_ATTRIBUTES; typedef SECURITY_ATTRIBUTES *LPSECURITY_ATTRIBUTES;\n"
+        "typedef struct { DWORD Internal; } OVERLAPPED; typedef OVERLAPPED *LPOVERLAPPED;\n"
+        "#define GENERIC_READ 2147483648U\n#define GENERIC_WRITE 1073741824U\n"
+        "#define CREATE_ALWAYS 2U\n#define OPEN_EXISTING 3U\n#define FILE_ATTRIBUTE_NORMAL 128U\n"
+        "#define WINAPI\n#define INFINITE 0xFFFFFFFFU\n#define SRWLOCK_INIT { 0 }\n"
+        "typedef struct { DWORD dwNumberOfProcessors; } SYSTEM_INFO;\n"
+        "typedef DWORD (WINAPI *LPTHREAD_START_ROUTINE)(LPVOID);\n"
+        "DWORD GetLastError(void); DWORD GetCurrentThreadId(void);\n"
+        "HANDLE CreateThread(LPVOID sa, size_t sz, LPTHREAD_START_ROUTINE fn, LPVOID arg, DWORD fl, LPDWORD tid);\n"
+        "DWORD WaitForSingleObject(HANDLE h, DWORD ms);\n"
+        "void GetSystemInfo(SYSTEM_INFO *info);\n"
+        "HANDLE LoadLibraryA(const char *name); void *GetProcAddress(HANDLE mod, const char *name);\n"
+        "HANDLE CreateFileW(LPCWSTR lpFileName, DWORD dwDesiredAccess, DWORD dwShareMode, LPSECURITY_ATTRIBUTES lpSecurityAttributes, DWORD dwCreationDisposition, DWORD dwFlagsAndAttributes, HANDLE hTemplateFile);\n"
+        "BOOL ReadFile(HANDLE hFile, LPVOID lpBuffer, DWORD nNumberOfBytesToRead, LPDWORD lpNumberOfBytesRead, LPOVERLAPPED lpOverlapped);\n"
+        "BOOL WriteFile(HANDLE hFile, LPCVOID lpBuffer, DWORD nNumberOfBytesToWrite, LPDWORD lpNumberOfBytesWritten, LPOVERLAPPED lpOverlapped);\n"
+        "BOOL CloseHandle(HANDLE hObject);\n"
+        "BOOL DeleteFileW(LPCWSTR lpFileName);\n"
+        "BOOL CreateDirectoryW(LPCWSTR lpPathName, LPSECURITY_ATTRIBUTES lpSecurityAttributes);\n"
+        "BOOL RemoveDirectoryW(LPCWSTR lpPathName);\n"
+        "DWORD GetCurrentProcessId(void);\n"
+        "BOOL QueryPerformanceCounter(LARGE_INTEGER *lpPerformanceCount);\n"
+        "BOOL QueryPerformanceFrequency(LARGE_INTEGER *lpFrequency);\n"
+        "void Sleep(DWORD dwMilliseconds);\n"
+        "void InitializeSRWLock(SRWLOCK *SRWLock);\n"
+        "void AcquireSRWLockExclusive(SRWLOCK *SRWLock);\n"
+        "void ReleaseSRWLockExclusive(SRWLOCK *SRWLock);\n"
+        "void InitializeConditionVariable(CONDITION_VARIABLE *ConditionVariable);\n"
+        "void WakeConditionVariable(CONDITION_VARIABLE *ConditionVariable);\n"
+        "void WakeAllConditionVariable(CONDITION_VARIABLE *ConditionVariable);\n"
+        "BOOL SleepConditionVariableSRW(CONDITION_VARIABLE *ConditionVariable, SRWLOCK *SRWLock, DWORD dwMilliseconds, ULONG Flags);\n"
+        "BOOL GetSystemPowerStatus(SYSTEM_POWER_STATUS *lpSystemPowerStatus);\n"
+    ),
+    "usr/include/winsock2.h": (
+        "typedef UINT_PTR SOCKET;\n"
+        "typedef struct { WORD wVersion; } WSADATA;\n"
+        "int WSAGetLastError(void);\n"
+        "int WSAStartup(WORD wVersionRequested, WSADATA *lpWSAData);\n"
+        "int WSACleanup(void);\n"
+        "SOCKET socket(int af, int type, int protocol);\n"
+        "int closesocket(SOCKET s);\n"
+    ),
+    "usr/include/winhttp.h": (
+        "typedef void *HINTERNET;\n"
+        "HINTERNET WinHttpOpen(LPCWSTR pszAgentW, DWORD dwAccessType, LPCWSTR pszProxyW, LPCWSTR pszProxyBypassW, DWORD dwFlags);\n"
+        "BOOL WinHttpCloseHandle(HINTERNET hInternet);\n"
+    ),
+    "usr/include/bcrypt.h": (
+        "typedef void *BCRYPT_ALG_HANDLE;\n"
+        "typedef int32_t NTSTATUS;\n"
+        "#define BCRYPT_USE_SYSTEM_PREFERRED_RNG 2U\n"
+        "NTSTATUS BCryptGenRandom(BCRYPT_ALG_HANDLE hAlgorithm, PUCHAR pbBuffer, ULONG cbBuffer, ULONG dwFlags);\n"
+    ),
+    "usr/include/stdlib.h": LINUX_STUB_HEADERS["usr/include/stdlib.h"],
+    "usr/include/string.h": LINUX_STUB_HEADERS["usr/include/string.h"],
+    "usr/include/stdio.h": LINUX_STUB_HEADERS["usr/include/stdio.h"],
+    "usr/include/math.h": LINUX_STUB_HEADERS["usr/include/math.h"],
+    "usr/include/inttypes.h": LINUX_STUB_HEADERS["usr/include/inttypes.h"],
+    "usr/include/errno.h": LINUX_STUB_HEADERS["usr/include/errno.h"],
+}
+
+
+class InteropPackagesTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
+    def test_live_macos_posix_and_apple_interop(self):
+        """Live build and execute on macOS exercising `Interop.Posix` and `Interop.Apple`."""
+        with tempfile.TemporaryDirectory(prefix="btrc-interop-mac-") as td:
+            tmp = Path(td)
+            work = tmp / "work"
+            work.mkdir()
+            main_src = (
+                "import Interop.Posix.Fd;\n"
+                "import Interop.Posix.FileSystem;\n"
+                "import Interop.Posix.Process;\n"
+                "import Interop.Posix.Sync;\n"
+                "import Interop.Apple.CoreFoundation;\n"
+                "import Interop.Apple.Foundation;\n"
+                "import Interop.Apple.MacPower;\n"
+                "void main() {\n"
+                f'\tstring root = "{work}";\n'
+                '\tstring sub = f"{root}/sub";\n'
+                '\tstring fpath = f"{sub}/data.txt";\n'
+                '\tstring lpath = f"{sub}/link.txt";\n'
+                "\tmakeDirectory(sub);\n"
+                "\tMemoryRange<u8> payload = \"hello-posix\".toNullTerminatedBytes();\n"
+                "\tFileDescriptor fd = createFile(fpath);\n"
+                "\ttry {\n"
+                "\t\tfd.writeAll(payload.slice(0, 11));\n"
+                "\t\tfd.sync();\n"
+                "\t\tfd.seek(0, 0);\n"
+                "\t\tMemoryRange<u8> rb = MemoryRange.allocate<u8>(16);\n"
+                "\t\ti64 got = fd.readBytes(rb.slice(0, 11));\n"
+                "\t\tstring back = string.fromBytes(rb, got);\n"
+                "\t\tFileInfo fi = statFd(fd);\n"
+                "\t\tConsole.print(f\"file={back}:{fi.size}:{fi.isFile()}\");\n"
+                "\t} finally {\n"
+                "\t\tfd.close();\n"
+                "\t}\n"
+                "\tsymlinkPath(fpath, lpath);\n"
+                "\tFileInfo li = lstatPath(lpath);\n"
+                "\tstring target = readLink(lpath);\n"
+                "\tVector<string> names = listDirectory(sub);\n"
+                "\tremoveFile(lpath);\n"
+                "\tremoveFile(fpath);\n"
+                "\tremoveDirectory(sub);\n"
+                "\tstring pback = \"\";\n"
+                "\tPipePair pp = PipePair.create();\n"
+                "\ttry {\n"
+                "\t\tpp.writer.writeAll(payload.slice(0, 5));\n"
+                "\t\tMemoryRange<u8> pb = MemoryRange.allocate<u8>(8);\n"
+                "\t\ti64 pn = pp.reader.readBytes(pb.slice(0, 5));\n"
+                "\t\tpback = string.fromBytes(pb, pn);\n"
+                "\t} finally {\n"
+                "\t\tpp.close();\n"
+                "\t}\n"
+                "\tsetEnv(\"BTRC_INTEROP_TEST\", \"ok42\");\n"
+                "\tstring? ev = getEnv(\"BTRC_INTEROP_TEST\");\n"
+                "\tstring evStr = ev != null ? ev : \"missing\";\n"
+                "\tunsetEnv(\"BTRC_INTEROP_TEST\");\n"
+                "\tstring? ev2 = getEnv(\"BTRC_INTEROP_TEST\");\n"
+                "\tVector<string> argv = Vector<string>();\n"
+                '\targv.push("/usr/bin/true");\n'
+                '\ti32 child = spawnProcess("/usr/bin/true", argv);\n'
+                "\tvar (wp, wst) = waitProcess(child);\n"
+                "\ti64 t0 = monotonicNanos();\n"
+                "\tsleepNanos(1000000);\n"
+                "\ti64 t1 = monotonicNanos();\n"
+                "\ti64 wall = wallNanos();\n"
+                "\tPosixMutex mu = PosixMutex();\n"
+                "\tPosixCondVar cv = PosixCondVar();\n"
+                "\ti32 locked = 0;\n"
+                "\tmu.withLock(() => { locked = 1; cv.signal(); });\n"
+                "\tbool errOk = false;\n"
+                "\ttry { statPath(\"/nonexistent/btrc_missing_path\"); } catch (PlatformError e) { errOk = e.code > 0; }\n"
+                "\tvar cfs = createCFString(\"apple-interop\");\n"
+                "\tvar cfd = createCFData(payload.slice(0, 5));\n"
+                "\tMemoryRange<u8> rnd = MemoryRange.allocate<u8>(32);\n"
+                "\tfillRandomBytes(rnd);\n"
+                "\tbool anyNz = false;\n"
+                "\tfor (i64 i = 0; i < rnd.length; i += 1) { if (rnd[i] != 0) { anyNz = true; } }\n"
+                "\tvar dq = createDispatchQueue(\"btrc.interop.q\");\n"
+                "\tSemaphore sem = Semaphore.create(0);\n"
+                "\tsem.signal();\n"
+                "\tsem.waitForever();\n"
+                "\tvar nss = createNSString(\"foundation-ok\");\n"
+                "\tstring nsu = nsStringToUtf8(nss);\n"
+                "\tstring pname = nsProcessName();\n"
+                "\tstring hname = nsHostName();\n"
+                "\tPowerAssertion pa = PowerAssertion.preventDisplaySleep(\"btrc-interop-test\");\n"
+                "\tbool ps = hasPowerSourcesInfo();\n"
+                "\tConsole.print(f\"posix={li.isSymlink()}:{target == fpath}:{names.length}:{pback}:{evStr}:{ev2 == null}:{wp == child && wst == 0}:{t1 >= t0}:{wall > 0}:{locked}:{errOk}:{pid() > 0}:{currentDirectory().length > 0}\");\n"
+                "\tConsole.print(f\"apple={cfStringLength(cfs)}:{cfDataLength(cfd)}:{anyNz}:{nsStringLength(nss)}:{nsu}:{pname.length > 0}:{hname.length > 0}:{ps || !ps}\");\n"
+                "}\n"
+            )
+            pkg = _make_consumer(tmp, "MacInteropApp", [
+                ("Interop.Posix", STDLIB / "Interop" / "Posix"),
+                ("Interop.Apple", STDLIB / "Interop" / "Apple"),
+            ], {"Main.btrc": main_src})
+            res = build.build(pkg, tmp / "store", jobs=2, language=SPEC, target="macos")
+            self.assertEqual(res.diagnostics, [], res.diagnostics)
+            self.assertIsNotNone(res.executable)
+            out = subprocess.check_output([res.executable], text=True).strip().splitlines()
+            self.assertEqual(out[0], "file=hello-posix:11:true")
+            self.assertEqual(out[1], "posix=true:true:2:hello:ok42:true:true:true:true:1:true:true:true")
+            self.assertEqual(out[2], "apple=13:5:true:13:foundation-ok:true:true:true")
+
+            # Verify iOS target excludes macOS-only MacPower.btrc cleanly.
+            ios_pkg = _make_consumer(tmp, "IosInteropApp", [
+                ("Interop.Apple", STDLIB / "Interop" / "Apple"),
+            ], {
+                "Main.btrc": (
+                    "import Interop.Apple.CoreFoundation;\n"
+                    "import Interop.Apple.Foundation;\n"
+                    "void main() {\n"
+                    "\tvar s = createCFString(\"ios-ok\");\n"
+                    "\tConsole.print(cfStringLength(s));\n"
+                    "}\n"
+                ),
+            })
+            rios = build.build(ios_pkg, tmp / "store_ios", jobs=2, language=SPEC, target="ios")
+            self.assertEqual(rios.diagnostics, [], rios.diagnostics)
+            self.assertFalse(any("MacPower" in p for p in rios.outputs), rios.outputs)
+
+    def test_pure_btrc_windows_android_web_helpers_live(self):
+        """Live host execution of pure-btrc modules across Windows, Android, and Web interop packages."""
+        with tempfile.TemporaryDirectory(prefix="btrc-interop-pure-") as td:
+            tmp = Path(td)
+            main_src = (
+                "import Interop.Windows.WideString;\n"
+                "import Interop.Android.AndroidTypes;\n"
+                "import Interop.Web.WebPlatform;\n"
+                "void main() {\n"
+                '\tMemoryRange<u16> w1 = utf8ToWideNullTerminated("Hello, \\u00e9\\u4e2d!");\n'
+                "\tstring r1 = wideToUtf8(w1);\n"
+                "\t// 4-byte supplementary UTF-8 (U+1F680 rocket = F0 9F 9A 80 -> D83D DE80).\n"
+                "\tMemoryRange<u8> em = MemoryRange.allocate<u8>(4);\n"
+                "\tem[0] = 240; em[1] = 159; em[2] = 154; em[3] = 128;\n"
+                "\tstring rocket = string.fromBytes(em, 4);\n"
+                "\tMemoryRange<u16> wr = utf8ToWideNullTerminated(rocket);\n"
+                "\tstring r2 = wideToUtf8(wr);\n"
+                "\t// Unpaired high surrogate -> U+FFFD (EF BF BD).\n"
+                "\tMemoryRange<u16> bad = MemoryRange.allocate<u16>(2);\n"
+                "\tbad[0] = 55296; bad[1] = 0;\n"
+                "\tstring r3 = wideToUtf8(bad);\n"
+                "\tbool repOk = r3.length == 3 && r3.byteAt(0) == 239 && r3.byteAt(1) == 191 && r3.byteAt(2) == 189;\n"
+                '\tMemoryRange<u16> wempty = utf8ToWideNullTerminated("");\n'
+                '\tstring loc = normalizeLocaleTag("EN_us");\n'
+                '\tstring meth = methodName(HttpMethod.Post);\n'
+                '\tbool sec1 = isSecureOrigin("https://example.com");\n'
+                '\tbool sec2 = isSecureOrigin("http://example.com");\n'
+                '\tstring hdr = normalizeHeaderName("Content-Type");\n'
+                '\tConsole.print(f"{w1[w1.length - 1] == 0}:{r1 == \\"Hello, \\\\u00e9\\\\u4e2d!\\"}:{wr.length}:{wr[0]}:{wr[1]}:{r2 == rocket}:{repOk}:{wempty.length == 1 && wempty[0] == 0}:{loc}:{meth}:{sec1}:{sec2}:{hdr}");\n'
+                "}\n"
+            )
+            # Use clean bytes for BMP string (e-acute C3 A9, CJK E4 B8 AD) instead of escape ambiguities.
+            main_src = (
+                "import Interop.Windows.WideString;\n"
+                "import Interop.Android.AndroidTypes;\n"
+                "import Interop.Web.WebPlatform;\n"
+                "void main() {\n"
+                "\tMemoryRange<u8> bmp = MemoryRange.allocate<u8>(6);\n"
+                "\tbmp[0] = 65; bmp[1] = 195; bmp[2] = 169; bmp[3] = 228; bmp[4] = 184; bmp[5] = 173;\n"
+                "\tstring s1 = string.fromBytes(bmp, 6);\n"
+                "\tMemoryRange<u16> w1 = utf8ToWideNullTerminated(s1);\n"
+                "\tstring r1 = wideToUtf8(w1);\n"
+                "\tMemoryRange<u8> em = MemoryRange.allocate<u8>(4);\n"
+                "\tem[0] = 240; em[1] = 159; em[2] = 154; em[3] = 128;\n"
+                "\tstring rocket = string.fromBytes(em, 4);\n"
+                "\tMemoryRange<u16> wr = utf8ToWideNullTerminated(rocket);\n"
+                "\tstring r2 = wideToUtf8(wr);\n"
+                "\tMemoryRange<u16> bad = MemoryRange.allocate<u16>(2);\n"
+                "\tbad[0] = 55296; bad[1] = 0;\n"
+                "\tstring r3 = wideToUtf8(bad);\n"
+                "\tbool repOk = r3.length == 3 && r3.byteAt(0) == 239 && r3.byteAt(1) == 191 && r3.byteAt(2) == 189;\n"
+                '\tMemoryRange<u16> wempty = utf8ToWideNullTerminated("");\n'
+                '\tstring loc = normalizeLocaleTag("EN_us");\n'
+                '\tstring meth = methodName(HttpMethod.Post);\n'
+                '\tbool sec1 = isSecureOrigin("https://example.com");\n'
+                '\tbool sec2 = isSecureOrigin("http://example.com");\n'
+                '\tstring hdr = normalizeHeaderName("Content-Type");\n'
+                '\tConsole.print(f"{w1.length}:{w1[0]}:{w1[1]}:{w1[2]}:{w1[3]}:{r1 == s1}:{wr.length}:{wr[0]}:{wr[1]}:{r2 == rocket}:{repOk}:{wempty.length == 1 && wempty[0] == 0}:{loc}:{meth}:{sec1}:{sec2}:{hdr}");\n'
+                "}\n"
+            )
+            pkg = _make_consumer(tmp, "PureInteropApp", [
+                ("Interop.Windows", STDLIB / "Interop" / "Windows"),
+                ("Interop.Android", STDLIB / "Interop" / "Android"),
+                ("Interop.Web", STDLIB / "Interop" / "Web"),
+            ], {"Main.btrc": main_src})
+            res = build.build(pkg, tmp / "store", jobs=2, language=SPEC)
+            self.assertEqual(res.diagnostics, [], res.diagnostics)
+            self.assertIsNotNone(res.executable)
+            out = subprocess.check_output([res.executable], text=True).strip()
+            self.assertEqual(out, "4:65:233:20013:0:true:3:55357:56960:true:true:true:en-US:POST:true:false:content-type")
+
+    def test_cross_emit_and_c11_oracle_for_linux_windows_android_web(self):
+        """Cross-emits Interop.{Posix, Windows, Android, Web} and verifies strict ISO C11
+        `-pedantic-errors` compilation with unwrapped clang across foreign target triples."""
+        unw = _unwrapped_clang()
+        with tempfile.TemporaryDirectory(prefix="btrc-interop-cross-") as td:
+            tmp = Path(td)
+            old_sdk = os.environ.get("SDKROOT")
+            try:
+                # 1. Linux target (`Interop.Posix` incl. `LinuxExtra.btrc` + `RawLinux`).
+                lin_sdk = tmp / "linux_sdk"
+                _write_tree(lin_sdk, LINUX_STUB_HEADERS)
+                os.environ["SDKROOT"] = str(lin_sdk)
+                lin_pkg = _make_consumer(tmp, "LinuxApp", [("Interop.Posix", STDLIB / "Interop" / "Posix")], {
+                    "Main.btrc": (
+                        "import Interop.Posix.Fd;\n"
+                        "import Interop.Posix.FileSystem;\n"
+                        "import Interop.Posix.Process;\n"
+                        "import Interop.Posix.Sync;\n"
+                        "import Interop.Posix.LinuxExtra;\n"
+                        "void main() {\n"
+                        "\tFileDescriptor ev = createEventFd(1);\n"
+                        "\ttry {\n"
+                        "\t\tFileDescriptor ep = createEpoll();\n"
+                        "\t\ttry {\n"
+                        "\t\t\tMemoryRange<u8> r = MemoryRange.allocate<u8>(8);\n"
+                        "\t\t\tfillRandomBytes(r);\n"
+                        "\t\t\tConsole.print(pid());\n"
+                        "\t\t} finally { ep.close(); }\n"
+                        "\t} finally { ev.close(); }\n"
+                        "}\n"
+                    ),
+                })
+                r_lin = build.build(lin_pkg, tmp / "store_lin", jobs=2, language=SPEC, target="linux")
+                self.assertEqual(r_lin.diagnostics, [], r_lin.diagnostics)
+                self.assertTrue(any("LinuxExtra" in p for p in r_lin.outputs), r_lin.outputs)
+                if unw:
+                    for c_file in r_lin.outputs:
+                        if "Interop.Posix" in c_file or "LinuxApp" in c_file:
+                            cp = subprocess.run(
+                                [unw, "--target=x86_64-linux-gnu", "-std=c11", "-pedantic-errors",
+                                 "-isystem", str(lin_sdk / "usr" / "include"), "-c", c_file,
+                                 "-o", str(tmp / (Path(c_file).stem + ".lin.o"))],
+                                capture_output=True, text=True,
+                            )
+                            self.assertEqual(cp.returncode, 0, f"{c_file}: {cp.stderr}")
+
+                # 2. Windows target (`Interop.Windows` incl. `Win32.btrc` + `WideString.btrc` + `Raw`).
+                win_sdk = tmp / "win_sdk"
+                _write_tree(win_sdk, WIN32_STUB_HEADERS)
+                os.environ["SDKROOT"] = str(win_sdk)
+                win_pkg = _make_consumer(tmp, "WinApp", [("Interop.Windows", STDLIB / "Interop" / "Windows")], {
+                    "Main.btrc": (
+                        "import Interop.Windows.Win32;\n"
+                        "import Interop.Windows.WideString;\n"
+                        "void main() {\n"
+                        '\tvar h = createFile("C:/test.txt");\n'
+                        "\ttry {\n"
+                        "\t\tMemoryRange<u8> buf = MemoryRange.allocate<u8>(16);\n"
+                        "\t\tfillRandomBytes(buf);\n"
+                        "\t\twriteFile(h, buf);\n"
+                        "\t\tWinSrwLock mu = WinSrwLock();\n"
+                        "\t\tmu.withLock(() => { sleepMillis(1); });\n"
+                        "\t\tPowerSnapshot ps = powerStatus();\n"
+                        "\t\tConsole.print(f\"{currentProcessId()}:{performanceCounter()}:{ps.onAcPower}\");\n"
+                        "\t} finally { h.close(); }\n"
+                        "}\n"
+                    ),
+                })
+                r_win = build.build(win_pkg, tmp / "store_win", jobs=2, language=SPEC, target="windows")
+                self.assertEqual(r_win.diagnostics, [], r_win.diagnostics)
+                self.assertTrue(any("Win32" in p for p in r_win.outputs), r_win.outputs)
+                if unw:
+                    for c_file in r_win.outputs:
+                        if "Interop.Windows" in c_file or "WinApp" in c_file:
+                            cp = subprocess.run(
+                                [unw, "--target=x86_64-pc-windows-gnu", "-std=c11", "-pedantic-errors",
+                                 "-isystem", str(win_sdk / "usr" / "include"), "-c", c_file,
+                                 "-o", str(tmp / (Path(c_file).stem + ".win.o"))],
+                                capture_output=True, text=True,
+                            )
+                            self.assertEqual(cp.returncode, 0, f"{c_file}: {cp.stderr}")
+
+                # 3. Android target (`Interop.Android` incl. `AndroidLog.btrc` + `RawNdk` + live `@externJni` `__ANDROID__` check).
+                os.environ["SDKROOT"] = str(lin_sdk)
+                and_pkg = _make_consumer(tmp, "AndroidApp", [("Interop.Android", STDLIB / "Interop" / "Android")], {
+                    "btrc.toml": (
+                        '[[native.bindings]]\n'
+                        'module = "AndroidApp.Power"\n'
+                        'conventions = "android"\n'
+                        'jar = ["android.jar"]\n'
+                        'symbols = ["PowerManager.newWakeLock", "PowerManager.PARTIAL_WAKE_LOCK"]\n'
+                    ),
+                    "Main.btrc": (
+                        "import Interop.Android.AndroidTypes;\n"
+                        "import Interop.Android.AndroidLog;\n"
+                        "import AndroidApp.Power;\n"
+                        "void main() {\n"
+                        '\tlogWrite(LogPriority.Info, "btrc", normalizeLocaleTag("fr_fr"));\n'
+                        "\tMemoryRange<u8> r = MemoryRange.allocate<u8>(8);\n"
+                        "\tfillRandomBytes(r);\n"
+                        "\tConsole.print(f\"{processId()}:{PARTIAL_WAKE_LOCK()}\");\n"
+                        "}\n"
+                    ),
+                })
+                with zipfile.ZipFile(and_pkg / "android.jar", "w") as zf:
+                    zf.writestr("android/os/PowerManager.class", build_synthetic_classfile())
+                r_and = build.build(and_pkg, tmp / "store_and", jobs=2, language=SPEC, target="android")
+                self.assertEqual(r_and.diagnostics, [], r_and.diagnostics)
+                self.assertTrue(any("AndroidLog" in p for p in r_and.outputs), r_and.outputs)
+                if unw:
+                    for c_file in r_and.outputs:
+                        if "Interop.Android" in c_file or "AndroidApp" in c_file:
+                            cp = subprocess.run(
+                                [unw, "--target=aarch64-linux-android", "-std=c11", "-pedantic-errors",
+                                 "-isystem", str(lin_sdk / "usr" / "include"), "-c", c_file,
+                                 "-o", str(tmp / (Path(c_file).stem + ".and.o"))],
+                                capture_output=True, text=True,
+                            )
+                            self.assertEqual(cp.returncode, 0, f"{c_file}: {cp.stderr}")
+
+                # 4. Web target (`Interop.Web` + synthetic WebIDL binding compiled to WASM32 + live host C11 oracle).
+                web_pkg = _make_consumer(tmp, "WebApp", [("Interop.Web", STDLIB / "Interop" / "Web")], {
+                    "host.webidl": (
+                        "namespace WebHost {\n"
+                        "  undefined logCode(long code);\n"
+                        "  double nowMillis();\n"
+                        "};\n"
+                    ),
+                    "btrc.toml": (
+                        '[[native.bindings]]\n'
+                        'module = "WebApp.Host"\n'
+                        'conventions = "web"\n'
+                        'idl = ["host.webidl"]\n'
+                        'symbols = ["WebHost.logCode", "WebHost.nowMillis"]\n'
+                    ),
+                    "Main.btrc": (
+                        "import Interop.Web.WebPlatform;\n"
+                        "import WebApp.Host;\n"
+                        "void main() {\n"
+                        "\tWebHost_logCode(42);\n"
+                        "\tf64 t = WebHost_nowMillis();\n"
+                        '\tbool sec = isSecureOrigin("https://btr.dev");\n'
+                        '\tstring hdr = normalizeHeaderName("X-Test");\n'
+                        '\tConsole.print(f"{methodName(HttpMethod.Get)}:{sec}:{hdr}:{t >= 0.0}");\n'
+                        "}\n"
+                    ),
+                })
+                r_web = build.build(web_pkg, tmp / "store_web", jobs=2, language=SPEC, target="web")
+                self.assertEqual(r_web.diagnostics, [], r_web.diagnostics)
+                self.assertTrue(r_web.outputs)
+                if unw:
+                    for c_file in r_web.outputs:
+                        if "Interop.Web" in c_file or "WebApp" in c_file:
+                            cp = subprocess.run(
+                                [unw, "--target=wasm32", "-std=c11", "-pedantic-errors",
+                                 "-isystem", str(lin_sdk / "usr" / "include"), "-c", c_file,
+                                 "-o", str(tmp / (Path(c_file).stem + ".wasm.o"))],
+                                capture_output=True, text=True,
+                            )
+                            self.assertEqual(cp.returncode, 0, f"{c_file}: {cp.stderr}")
+                # Live host ISO C11 oracle on the Web cross-emitted outputs.
+                cc = build.executable_on_path("cc")
+                exe = tmp / "web_app_oracle"
+                comp = subprocess.run([cc, "-std=c11", "-pedantic-errors", *r_web.outputs, "-o", str(exe)],
+                                      capture_output=True, text=True)
+                self.assertEqual(comp.returncode, 0, comp.stderr)
+                wout = subprocess.check_output([str(exe)], text=True).strip()
+                self.assertEqual(wout, "GET:true:x-test:true")
+            finally:
+                if old_sdk is None:
+                    os.environ.pop("SDKROOT", None)
+                else:
+                    os.environ["SDKROOT"] = old_sdk
+
+
+if __name__ == "__main__":
+    unittest.main()

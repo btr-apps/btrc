@@ -1,0 +1,103 @@
+//! Safe POSIX process, environment, and monotonic/wall clock helpers.
+
+import Interop.Posix.Raw;
+
+/// Process ID of the current process.
+public i32 pid() {
+	return getpid();
+}
+
+/// Parent process ID.
+public i32 parentPid() {
+	return getppid();
+}
+
+/// Real user ID of the current process.
+public u32 uid() {
+	return getuid();
+}
+
+/// Effective user ID of the current process.
+public u32 effectiveUid() {
+	return geteuid();
+}
+
+/// Real group ID of the current process.
+public u32 gid() {
+	return getgid();
+}
+
+/// Returns the system hostname.
+public string hostName() {
+	MemoryRange<i8> buf = MemoryRange.allocate<i8>(256);
+	gethostname(buf);
+	i64 len = 0;
+	while (len < buf.length && buf[len] != 0) {
+		len += 1;
+	}
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(len);
+	for (i64 i = 0; i < len; i += 1) {
+		bytes[i] = u8(buf[i]);
+	}
+	return string.fromBytes(bytes, len);
+}
+
+/// Reads an environment variable, returning `null` if unset.
+public string? getEnv(string name) {
+	return getenv(name);
+}
+
+/// Sets an environment variable.
+public void setEnv(string name, string value, bool overwrite = true) {
+	setenv(name, value, overwrite ? 1 : 0);
+}
+
+/// Removes an environment variable.
+public void unsetEnv(string name) {
+	unsetenv(name);
+}
+
+/// Spawns a child process at an explicit executable `path` and returns its PID.
+public i32 spawnProcess(string path, Vector<string> argv, Vector<string>? envp = null) {
+	return posix_spawn(path, null, null, argv, envp);
+}
+
+/// Spawns a child process resolving `file` on `PATH` and returns its PID.
+public i32 spawnProcessPath(string file, Vector<string> argv, Vector<string>? envp = null) {
+	return posix_spawnp(file, null, null, argv, envp);
+}
+
+/// Waits for `childPid` and returns `(waitedPid, rawStatus)`.
+public (i32, i32) waitProcess(i32 childPid, i32 options = 0) {
+	return waitpid(childPid, options);
+}
+
+/// Sends POSIX `signal` to `targetPid`.
+public void sendSignal(i32 targetPid, i32 signal) {
+	kill(targetPid, signal);
+}
+
+/// Monotonic clock timestamp in nanoseconds.
+public i64 monotonicNanos() {
+	Timespec ts = Timespec();
+	clock_gettime(i32(CLOCK_MONOTONIC()), ts);
+	return ts.sec() * 1000000000 + ts.nsec();
+}
+
+/// Wall-clock timestamp in nanoseconds since the Unix epoch.
+public i64 wallNanos() {
+	Timespec ts = Timespec();
+	clock_gettime(i32(CLOCK_REALTIME()), ts);
+	return ts.sec() * 1000000000 + ts.nsec();
+}
+
+/// Suspends the calling thread for at least `nanos` nanoseconds.
+public void sleepNanos(i64 nanos) {
+	if (nanos <= 0) {
+		return;
+	}
+	Timespec req = Timespec();
+	req.setSec(nanos / 1000000000);
+	req.setNsec(nanos % 1000000000);
+	nanosleep(req, null);
+}

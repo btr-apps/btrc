@@ -1,0 +1,93 @@
+//! Pure-btrc Web platform types, HTTP method names, origin checks, and header normalization.
+
+/// Browser console severity level.
+public enum ConsoleLevel : i32 {
+	Log = 0,
+	Warn = 1,
+	Error = 2
+}
+
+/// Standard Fetch API HTTP methods.
+public enum HttpMethod : i32 {
+	Get = 0,
+	Post = 1,
+	Put = 2,
+	Delete = 3,
+	Head = 4
+}
+
+/// Browser Web Storage area.
+public enum StorageArea : i32 {
+	Local = 0,
+	Session = 1
+}
+
+/// Snapshot of browser Battery Status API state.
+public class WebPowerState {
+	public bool charging;
+	public u8 levelPercent;
+
+	public WebPowerState(bool charging, u8 levelPercent) {
+		self.charging = charging;
+		self.levelPercent = levelPercent;
+	}
+}
+
+/// Declarative Fetch request payload.
+public class WebRequest {
+	public HttpMethod method;
+	public string url;
+	public string body;
+
+	public WebRequest(HttpMethod method, string url, string body = "") {
+		self.method = method;
+		self.url = url;
+		self.body = body;
+	}
+}
+
+/// Returns the canonical uppercase HTTP method string.
+public string methodName(HttpMethod method) {
+	if (method == HttpMethod.Post) {
+		return "POST";
+	}
+	if (method == HttpMethod.Put) {
+		return "PUT";
+	}
+	if (method == HttpMethod.Delete) {
+		return "DELETE";
+	}
+	if (method == HttpMethod.Head) {
+		return "HEAD";
+	}
+	return "GET";
+}
+
+bool startsWithAscii(string text, string prefix) {
+	if (text.length < prefix.length) {
+		return false;
+	}
+	for (i64 i = 0; i < prefix.length; i += 1) {
+		if (text.byteAt(i) != prefix.byteAt(i)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/// True when `origin` uses `https://` or loopback `http://localhost` / `http://127.0.0.1`.
+public bool isSecureOrigin(string origin) {
+	return startsWithAscii(origin, "https://")
+		|| startsWithAscii(origin, "http://localhost")
+		|| startsWithAscii(origin, "http://127.0.0.1");
+}
+
+/// Lowercases an ASCII HTTP header name per Fetch specification.
+public string normalizeHeaderName(string name) {
+	MemoryRange<u8> buf = MemoryRange.allocate<u8>(name.length);
+	for (i64 i = 0; i < name.length; i += 1) {
+		u8 ch = name.byteAt(i);
+		buf[i] = (ch >= 65 && ch <= 90) ? u8(ch + 32) : ch;
+	}
+	return string.fromBytes(buf, name.length);
+}

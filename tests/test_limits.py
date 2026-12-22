@@ -26,7 +26,7 @@ from btrc.meta import META, Meta  # noqa: E402
 
 LIMITS = tomllib.loads((ROOT / "limits.toml").read_text())
 SIZE, PYTHON, WORDS, TARGET_TEXT = LIMITS["size"], LIMITS["python"], LIMITS["words"], LIMITS["target_text"]
-LANGUAGE, CORPUS = ROOT / "spec", ROOT / "tests" / "corpus"
+LANGUAGE, CORPUS, STDLIB = ROOT / "spec", ROOT / "tests" / "corpus", ROOT / "stdlib"
 QUIET = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER}
 
 
@@ -58,9 +58,10 @@ def declared() -> tuple[set[str], set[str]]:
 
 def unused() -> list[str]:
     """The annotations and kinds that spec/schema.btrd declares and that neither it, the language
-    nor a package of tests/corpus uses."""
+    nor a package of stdlib/ or tests/corpus uses."""
     meta, used = Meta(), set()
-    for path in sorted({META, *LANGUAGE.rglob("*.btrd"), *CORPUS.rglob("*.btrd")}):
+    std_btrd = list(STDLIB.rglob("*.btrd")) if STDLIB.exists() else []
+    for path in sorted({META, *LANGUAGE.rglob("*.btrd"), *std_btrd, *CORPUS.rglob("*.btrd")}):
         for declaration in reader.read(path, path.name):
             parameters = declaration.parameters if isinstance(declaration, reader.Feature) else []
             used |= {parameter.kind for parameter in parameters}
@@ -69,17 +70,18 @@ def unused() -> list[str]:
 
 
 def supplied() -> tuple[list[str], list[str]]:
-    """The functions that a package of tests/corpus declares with @native, and each template of a
-    target's file that is for a function none of them declares."""
+    """The functions that a package of stdlib/ or tests/corpus declares with @native, and each
+    template of a target's file that is for a function none of them declares."""
     language, meta, declared = loader.load(LANGUAGE), Meta(), []
-    for path in sorted(CORPUS.rglob("*.btrc")):
+    std_btrc = list(STDLIB.rglob("*.btrc")) if STDLIB.exists() else []
+    for path in sorted([*std_btrc, *CORPUS.rglob("*.btrc")]):
         root = next(folder for folder in path.parents if (folder / "package.btrd").exists())
         package = loader.package((root / "package.btrd").read_text(), "package.btrd", meta)["name"]
         module = ".".join([package, *path.relative_to(root).with_suffix("").parts])
         parsed = json.loads(jobs.parse({"source": path.read_text(), "language": str(LANGUAGE), "identity": ""}))
         declared += [f"{module}.{each['label']}" for each in parsed.get("declarations", [])
                      if "names" in each["declares"]]
-    extra = [f"{target} has code for {name}, which no package of tests/corpus declares"
+    extra = [f"{target} has code for {name}, which no package of stdlib/ or tests/corpus declares"
              for target, file in language.targets.items() for name in file.templates["native"] if name not in declared]
     return declared, extra
 

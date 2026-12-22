@@ -17,6 +17,8 @@ syntax idl_callback;
 syntax idl_mod;
 @syntax("static")
 syntax idl_static;
+@syntax("namespace")
+syntax idl_namespace;
 @syntax("optional")
 syntax idl_optional;
 @syntax("attribute", "readonly", "const", "inherit", "getter", "setter", "deleter", "stringifier")

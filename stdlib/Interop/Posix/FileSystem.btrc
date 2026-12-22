@@ -1,0 +1,153 @@
+//! Safe POSIX filesystem operations built over generated bindings.
+
+import Interop.Posix.Fd;
+import Interop.Posix.Raw;
+
+/// Metadata snapshot of a POSIX filesystem entry.
+public class FileInfo {
+	public i64 size;
+	public u32 mode;
+	public u32 uid;
+	public u32 gid;
+	public u64 links;
+	public i64 modifiedSec;
+
+	public FileInfo(i64 size, u32 mode, u32 uid, u32 gid, u64 links, i64 modifiedSec) {
+		self.size = size;
+		self.mode = mode;
+		self.uid = uid;
+		self.gid = gid;
+		self.links = links;
+		self.modifiedSec = modifiedSec;
+	}
+
+	/// True when the entry is a directory.
+	public bool isDirectory() {
+		return (self.mode & u32(S_IFMT())) == u32(S_IFDIR());
+	}
+
+	/// True when the entry is a regular file.
+	public bool isFile() {
+		return (self.mode & u32(S_IFMT())) == u32(S_IFREG());
+	}
+
+	/// True when the entry is a symbolic link.
+	public bool isSymlink() {
+		return (self.mode & u32(S_IFMT())) == u32(S_IFLNK());
+	}
+}
+
+FileInfo infoFromStat(StatBuf buf) {
+	return FileInfo(buf.size(), buf.mode(), buf.uid(), buf.gid(), buf.links(), buf.modifiedSec());
+}
+
+/// Opens a file with raw POSIX flags and permission mode.
+public FileDescriptor openFile(string path, i32 flags, u32 mode = 420) {
+	return FileDescriptor(open(path, flags, mode));
+}
+
+/// Opens an existing file read-only.
+public FileDescriptor openRead(string path) {
+	return FileDescriptor(open(path, i32(O_RDONLY()), 0));
+}
+
+/// Creates or truncates a file for reading and writing.
+public FileDescriptor createFile(string path, u32 mode = 420) {
+	return FileDescriptor(open(path, i32(O_CREAT() | O_RDWR() | O_TRUNC()), mode));
+}
+
+/// Reads metadata for `path`, following symbolic links.
+public FileInfo statPath(string path) {
+	StatBuf buf = StatBuf();
+	stat(path, buf);
+	return infoFromStat(buf);
+}
+
+/// Reads metadata for `path` without following a trailing symbolic link.
+public FileInfo lstatPath(string path) {
+	StatBuf buf = StatBuf();
+	lstat(path, buf);
+	return infoFromStat(buf);
+}
+
+/// Reads metadata for an open `FileDescriptor`.
+public FileInfo statFd(FileDescriptor file) {
+	StatBuf buf = StatBuf();
+	fstat(file.raw(), buf);
+	return infoFromStat(buf);
+}
+
+/// Creates a directory at `path` with the given mode (default 0755).
+public void makeDirectory(string path, u32 mode = 493) {
+	mkdir(path, mode);
+}
+
+/// Removes an empty directory at `path`.
+public void removeDirectory(string path) {
+	rmdir(path);
+}
+
+/// Unlinks a file or symbolic link at `path`.
+public void removeFile(string path) {
+	unlink(path);
+}
+
+/// Updates file mode bits on `path`.
+public void setPermissions(string path, u32 mode) {
+	chmod(path, mode);
+}
+
+/// Creates a symbolic link at `linkPath` pointing to `target`.
+public void symlinkPath(string target, string linkPath) {
+	symlink(target, linkPath);
+}
+
+/// Reads the target of a symbolic link.
+public string readLink(string path) {
+	MemoryRange<i8> raw = MemoryRange.allocate<i8>(4096);
+	i64 n = readlink(path, raw);
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(n);
+	for (i64 i = 0; i < n; i += 1) {
+		bytes[i] = u8(raw[i]);
+	}
+	return string.fromBytes(bytes, n);
+}
+
+/// Returns the current working directory.
+public string currentDirectory() {
+	MemoryRange<i8> buf = MemoryRange.allocate<i8>(4096);
+	string? dir = getcwd(buf);
+	if (dir == null) {
+		throw PlatformError("getcwd", 0);
+	}
+	return dir;
+}
+
+/// Changes the current working directory.
+public void changeDirectory(string path) {
+	chdir(path);
+}
+
+/// Lists entry names inside `path`, excluding `.` and `..`.
+public Vector<string> listDirectory(string path) {
+	Vector<string> names = Vector<string>();
+	DirectoryStream? stream = opendir(path);
+	if (stream == null) {
+		throw PlatformError("opendir", 0);
+	}
+	try {
+		while (true) {
+			DirEntry? entry = readdir(stream);
+			if (entry == null) {
+				break;
+			}
+			string name = entry.name();
+			if (name != "." && name != "..") {
+				names.push(name);
+			}
+		}
+	} finally {
+		stream.close();
+	}
+	return names;
+}

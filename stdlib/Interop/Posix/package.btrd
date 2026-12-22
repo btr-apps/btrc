@@ -1,0 +1,6 @@
+//! Safe POSIX system call interop package (macOS, iOS, iPadOS, Linux, Android).
+
+package Interop.Posix;
+
+@path("../../../tests/corpus/Core")
+dependency Library.Core;

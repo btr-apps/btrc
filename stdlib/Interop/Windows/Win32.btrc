@@ -1,0 +1,155 @@
+//! Safe Windows Win32, SRWLOCK, QPC, Power, and CNG RNG wrappers.
+
+import Interop.Windows.Raw;
+import Interop.Windows.WideString;
+
+/// Opens an existing file for reading via `CreateFileW`.
+public WinHandle openRead(string path) {
+	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
+	return CreateFileW(wide, u32(GENERIC_READ()), 1, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null);
+}
+
+/// Creates or truncates a file for reading and writing via `CreateFileW`.
+public WinHandle createFile(string path) {
+	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
+	return CreateFileW(
+		wide,
+		u32(GENERIC_READ() | GENERIC_WRITE()),
+		0,
+		null,
+		u32(CREATE_ALWAYS()),
+		u32(FILE_ATTRIBUTE_NORMAL()),
+		null
+	);
+}
+
+/// Reads bytes from an open Win32 file handle, returning the byte count read.
+public u32 readFile(WinHandle handle, MemoryRange<u8> buffer) {
+	return ReadFile(handle, buffer, null);
+}
+
+/// Writes bytes to an open Win32 file handle, returning the byte count written.
+public u32 writeFile(WinHandle handle, MemoryRange<u8> data) {
+	return WriteFile(handle, data, null);
+}
+
+/// Deletes a file at `path`.
+public void deleteFile(string path) {
+	DeleteFileW(utf8ToWideNullTerminated(path));
+}
+
+/// Creates a directory at `path`.
+public void createDirectory(string path) {
+	CreateDirectoryW(utf8ToWideNullTerminated(path), null);
+}
+
+/// Removes an empty directory at `path`.
+public void removeDirectory(string path) {
+	RemoveDirectoryW(utf8ToWideNullTerminated(path));
+}
+
+/// Returns the current Win32 process identifier.
+public u32 currentProcessId() {
+	return GetCurrentProcessId();
+}
+
+/// Returns the current high-resolution performance counter ticks.
+public i64 performanceCounter() {
+	LargeInteger li = LargeInteger();
+	QueryPerformanceCounter(li);
+	return li.quadPart();
+}
+
+/// Returns the high-resolution performance counter frequency in ticks per second.
+public i64 performanceFrequency() {
+	LargeInteger li = LargeInteger();
+	QueryPerformanceFrequency(li);
+	return li.quadPart();
+}
+
+/// Suspends the calling thread for `millis` milliseconds.
+public void sleepMillis(u32 millis) {
+	Sleep(millis);
+}
+
+/// Fills `out` with cryptographically strong random bytes via `BCryptGenRandom`.
+public void fillRandomBytes(MemoryRange<u8> out) {
+	if (out.length > 0) {
+		BCryptGenRandom(null, out, u32(BCRYPT_USE_SYSTEM_PREFERRED_RNG()));
+	}
+}
+
+/// Lightweight exclusive reader/writer lock backed by Win32 `SRWLOCK`.
+public class WinSrwLock {
+	SrwLock inner;
+
+	public WinSrwLock() {
+		SrwLock s = SrwLock();
+		InitializeSRWLock(s);
+		self.inner = s;
+	}
+
+	/// Acquires exclusive ownership of the lock.
+	public void lock() {
+		AcquireSRWLockExclusive(self.inner);
+	}
+
+	/// Releases exclusive ownership of the lock.
+	public void unlock() {
+		ReleaseSRWLockExclusive(self.inner);
+	}
+
+	/// Runs `action` while holding this lock, always releasing in `finally`.
+	public void withLock(Function<void()> action) {
+		self.lock();
+		try {
+			action();
+		} finally {
+			self.unlock();
+		}
+	}
+}
+
+/// Condition variable backed by Win32 `CONDITION_VARIABLE`.
+public class WinCondVar {
+	ConditionVariable inner;
+
+	public WinCondVar() {
+		ConditionVariable cv = ConditionVariable();
+		InitializeConditionVariable(cv);
+		self.inner = cv;
+	}
+
+	/// Wakes one waiting thread.
+	public void wakeOne() {
+		WakeConditionVariable(self.inner);
+	}
+
+	/// Wakes all waiting threads.
+	public void wakeAll() {
+		WakeAllConditionVariable(self.inner);
+	}
+
+	/// Releases `lock`, waits up to `timeoutMs` milliseconds, and re-acquires `lock`.
+	public void wait(WinSrwLock lock, u32 timeoutMs) {
+		SleepConditionVariableSRW(self.inner, lock.inner, timeoutMs, 0);
+	}
+}
+
+/// Snapshot of Windows AC/battery power status.
+public class PowerSnapshot {
+	public bool onAcPower;
+	public u8 batteryPercent;
+
+	public PowerSnapshot(bool onAcPower, u8 batteryPercent) {
+		self.onAcPower = onAcPower;
+		self.batteryPercent = batteryPercent;
+	}
+}
+
+/// Queries system AC and battery status via `GetSystemPowerStatus`.
+public PowerSnapshot powerStatus() {
+	SystemPowerStatus st = SystemPowerStatus();
+	GetSystemPowerStatus(st);
+	return PowerSnapshot(st.acLineStatus() == 1, st.batteryLifePercent());
+}

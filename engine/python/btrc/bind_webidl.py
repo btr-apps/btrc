@@ -107,11 +107,11 @@ class WebIdlReader:
                                              eval_failed=bad, header=origin)
             return
         self.unit.types.setdefault(owner, RawType(owner, "contract", header=origin))
-        s_stat = self.conv.syntax_set("idl_static")
+        s_stat, is_ns = self.conv.syntax_set("idl_static"), kw in self.conv.syntax_set("idl_namespace")
         s_mem = self.conv.syntax_set("idl_member_mod") | s_stat
         for st in split_delim(body, ";", "({", ")}"):
             _, i = self._read_ext_attrs(st, 0)
-            is_stat = False
+            is_stat = is_ns
             while i < len(st) and st[i] in s_mem:
                 is_stat = is_stat or (st[i] in s_stat)
                 i += 1

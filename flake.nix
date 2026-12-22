@@ -15,12 +15,12 @@
       # The compiler finds the language's files beside it, so they ship together.
       source = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions [ ./engine ./spec ./tests ];
+        fileset = lib.fileset.unions [ ./engine ./spec ./stdlib ./tests ];
       };
       # What the tests read besides: the limits they enforce, and the rules whose paths they check.
       checked = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions [ ./engine ./spec ./tests ./limits.toml ./AGENTS.md ];
+        fileset = lib.fileset.unions [ ./engine ./spec ./stdlib ./tests ./limits.toml ./AGENTS.md ];
       };
     in {
       packages = each (pkgs: rec {

@@ -224,9 +224,9 @@ class Classifier:
             if i in skip:
                 continue
             pname, ref = br.safe_param_name(p.name, i, taken), self._resolve_alias(p.type)
-            po = p_ov.get(p.name, p_ov.get(pname, ""))
-            if okey := (p.name if p.name in p_ov else (pname if pname in p_ov else "")):
+            if okey := next((k for k in (p.name, pname, f"arg{i}") if k in p_ov), ""):
                 seen_ov.add(okey)
+            po = p_ov.get(okey, "")
             if ref.is_promise or br.is_callback_ref(ref, self.unit):
                 k = "Promise" if ref.is_promise else "callback"
                 raise self._err(f"{k} parameter '{p.name or pname}' of '{sym_key}' ({p.type.raw}) not bindable")
@@ -340,12 +340,13 @@ class Classifier:
             ret_null = bool(rref.nullable is True or (
                 h.raw_type == self._mp("rawPtr") and not nonnull_decl and not no_null_chk))
             ret_role, ret_h, raw_res, ret_type = "handle", h.name, h.raw_type, self._opt(h.name, ret_null)
-        elif self._has_rule("text", rref, "out"):
+        elif self._has_rule("text", rref, "out") or (
+                ov.get("result") == "text" and rref.pointers == 1 and self._buf_elem(rref) in self.byte_types):
             ret_null = bool(rref.nullable is True or (rref.nullable is not False and not rref.in_nonnull_region))
             ret_role, raw_res, ret_type = "text", self._mp("rawPtr"), self._opt(self._mp("textType"), ret_null)
         else:
             raise self._err(f"cannot classify result of '{sym_key}' (type '{fn.result.raw}')")
-        if "result" in ov and ret_role != "handle":
+        if "result" in ov and ov["result"] != "text" and ret_role != "handle":
             raise self._err(f"result ownership override on non-handle result of '{sym_key}'")
         if br.check_status_compat(chk := status.get("check", ""), fn.kind, ret_role, raw_res, self._mp("rawPtr"),
                                   self.signed_types, self.int_types):

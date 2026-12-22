@@ -117,7 +117,7 @@ rule win_lpwstr_in;
 rule win_cwchar_in;
 @map(kind = "wide_text", foreign = "WCHAR *", direction = "inp")
 rule win_wchar_in;
-@map(kind = "buffer_pair", lenNames = "dwSize,dwLen,cb,cbSize,cbInput,cbOutput,cbData,nNumberOfBytesToRead,nNumberOfBytesToWrite,cchWideChar,cbMultiByte,dwBufferLength")
+@map(kind = "buffer_pair", lenNames = "dwSize,dwLen,cb,cbSize,cbInput,cbOutput,cbData,cbBuffer,nNumberOfBytesToRead,nNumberOfBytesToWrite,cchWideChar,cbMultiByte,dwBufferLength")
 rule win_buffer_pair;
 @map(pattern = "^HANDLE$", name = "WinHandle", ownership = "unique", release = "CloseHandle", closes = "true", rawType = "Address<u8>", cType = "HANDLE")
 handle win_handle;

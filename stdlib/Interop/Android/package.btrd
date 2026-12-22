@@ -1,0 +1,6 @@
+//! Safe Android NDK and platform types interop package.
+
+package Interop.Android;
+
+@path("../../../tests/corpus/Core")
+dependency Library.Core;

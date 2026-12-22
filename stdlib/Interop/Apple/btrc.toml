@@ -1,0 +1,61 @@
+# Safe generated Apple CoreFoundation, Dispatch, Foundation, and macOS IOKit bindings.
+
+[[native.bindings]]
+module = "Interop.Apple.RawCore"
+os = ["macos", "ios", "ipados"]
+conventions = "apple"
+sdk-header = [
+	"stdlib.h",
+	"CoreFoundation/CFString.h",
+	"CoreFoundation/CFData.h",
+	"dispatch/dispatch.h",
+	"Foundation/NSString.h",
+	"Foundation/NSProcessInfo.h",
+]
+symbols = [
+	"arc4random_buf",
+	"CFStringCreateWithCString",
+	"CFStringGetLength",
+	"kCFStringEncodingUTF8",
+	"CFDataCreate",
+	"CFDataGetLength",
+	"dispatch_queue_create",
+	"dispatch_semaphore_create",
+	"dispatch_semaphore_signal",
+	"dispatch_semaphore_wait",
+	"DISPATCH_TIME_FOREVER",
+	"NSString.stringWithUTF8String:",
+	"NSString.length",
+	"NSString.UTF8String",
+	"NSProcessInfo.processInfo",
+	"NSProcessInfo.processName",
+	"NSProcessInfo.hostName",
+]
+
+[[native.bindings]]
+module = "Interop.Apple.RawMac"
+os = ["macos"]
+conventions = "apple"
+sdk-header = [
+	"stdint.h",
+	"CoreFoundation/CFString.h",
+	"IOKit/pwr_mgt/IOPMLib.h",
+	"IOKit/ps/IOPowerSources.h",
+]
+symbols = [
+	"CFStringCreateWithCString",
+	"kCFStringEncodingUTF8",
+	"IOPMAssertionCreateWithName",
+	"IOPMAssertionRelease",
+	"kIOPMAssertPreventUserIdleDisplaySleep",
+	"kIOPMAssertionLevelOn",
+	"IOPSCopyPowerSourcesInfo",
+]
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados"]
+modules = ["CoreFoundation.btrc", "Foundation.btrc"]
+
+[[platform.modules]]
+os = ["macos"]
+modules = ["MacPower.btrc"]

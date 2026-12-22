@@ -1,0 +1,52 @@
+//! Safe Foundation (`NSString`, `NSProcessInfo`) wrappers over generated ObjC bindings.
+
+import Interop.Apple.RawCore;
+
+/// Creates an RC-managed `NSString` from UTF-8 text.
+public NSString createNSString(string text) {
+	NSString? created = NSString_stringWithUTF8String(text);
+	if (created == null) {
+		throw PlatformError("NSString.stringWithUTF8String:", -1);
+	}
+	return created;
+}
+
+/// Returns the UTF-16 code-unit length of an `NSString`.
+public u64 nsStringLength(NSString value) {
+	return NSString_length(value);
+}
+
+/// Copies an `NSString` into an owned UTF-8 `string`.
+public string nsStringToUtf8(NSString value) {
+	string? utf8 = NSString_UTF8String(value);
+	if (utf8 == null) {
+		return "";
+	}
+	return utf8;
+}
+
+/// Returns the current process name reported by `NSProcessInfo`.
+public string nsProcessName() {
+	NSProcessInfo? info = NSProcessInfo_processInfo();
+	if (info == null) {
+		return "";
+	}
+	NSString? name = NSProcessInfo_processName(info);
+	if (name == null) {
+		return "";
+	}
+	return nsStringToUtf8(name);
+}
+
+/// Returns the system host name reported by `NSProcessInfo`.
+public string nsHostName() {
+	NSProcessInfo? info = NSProcessInfo_processInfo();
+	if (info == null) {
+		return "";
+	}
+	NSString? name = NSProcessInfo_hostName(info);
+	if (name == null) {
+		return "";
+	}
+	return nsStringToUtf8(name);
+}

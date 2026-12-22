@@ -1,0 +1,143 @@
+//! Owned POSIX file descriptors and anonymous pipes.
+
+import Interop.Posix.Raw;
+
+/// An owned POSIX file descriptor closed deterministically via `close()` or on destruction.
+public class FileDescriptor {
+	private i32 fd;
+	private bool closed = false;
+
+	/// Wraps a valid non-negative POSIX file descriptor.
+	public FileDescriptor(i32 fd) {
+		if (fd < 0) {
+			throw PlatformError("FileDescriptor", fd);
+		}
+		self.fd = fd;
+	}
+
+	~FileDescriptor() {
+		if (!self.closed) {
+			self.closed = true;
+			try {
+				close(self.fd);
+			} catch (IError e) {
+			}
+		}
+	}
+
+	/// Raw descriptor number; throws if already closed.
+	public i32 raw() {
+		if (self.closed) {
+			throw PlatformError("FileDescriptor", -1);
+		}
+		return self.fd;
+	}
+
+	/// Whether this descriptor has already been closed.
+	public bool isClosed() {
+		return self.closed;
+	}
+
+	/// Reads up to `buffer.length` bytes, returning the byte count read (0 at EOF).
+	public i64 readBytes(MemoryRange<u8> buffer) {
+		return read(self.raw(), buffer);
+	}
+
+	/// Writes up to `data.length` bytes, returning the byte count written.
+	public i64 writeBytes(MemoryRange<u8> data) {
+		return write(self.raw(), data);
+	}
+
+	/// Writes every byte in `data`, looping on short writes.
+	public void writeAll(MemoryRange<u8> data) {
+		i64 offset = 0;
+		while (offset < data.length) {
+			i64 wrote = write(self.raw(), data.slice(offset, data.length - offset));
+			if (wrote <= 0) {
+				throw PlatformError("writeAll", 0);
+			}
+			offset += wrote;
+		}
+	}
+
+	/// Reads at an explicit byte offset without moving the file cursor.
+	public i64 preadBytes(MemoryRange<u8> buffer, i64 offset) {
+		return pread(self.raw(), buffer, offset);
+	}
+
+	/// Writes at an explicit byte offset without moving the file cursor.
+	public i64 pwriteBytes(MemoryRange<u8> data, i64 offset) {
+		return pwrite(self.raw(), data, offset);
+	}
+
+	/// Moves the descriptor offset relative to `whence` (`SEEK_SET`, `SEEK_CUR`, `SEEK_END`).
+	public i64 seek(i64 offset, i32 whence) {
+		return lseek(self.raw(), offset, whence);
+	}
+
+	/// Flushes modified data and metadata to storage.
+	public void sync() {
+		fsync(self.raw());
+	}
+
+	/// Resizes the open file to `length` bytes.
+	public void truncate(i64 length) {
+		ftruncate(self.raw(), length);
+	}
+
+	/// Duplicates this descriptor into a new owned `FileDescriptor`.
+	public FileDescriptor duplicate() {
+		return FileDescriptor(dup(self.raw()));
+	}
+
+	/// Whether this descriptor refers to a terminal device.
+	public bool isTerminal() {
+		return isatty(self.raw()) != 0;
+	}
+
+	/// Closes the underlying descriptor. Safe to call more than once.
+	@closes @noThrow public void close() {
+		if (!self.closed) {
+			self.closed = true;
+			try {
+				close(self.fd);
+			} catch (IError e) {
+			}
+		}
+	}
+}
+
+/// Pair of owned read/write pipe descriptors.
+public class PipePair {
+	public FileDescriptor reader;
+	public FileDescriptor writer;
+
+	PipePair(@closes FileDescriptor reader, @closes FileDescriptor writer) {
+		self.reader = reader;
+		self.writer = writer;
+	}
+
+	/// Creates a new anonymous POSIX pipe.
+	public static PipePair create() {
+		var (rfd, wfd) = pipe();
+		FileDescriptor? r = FileDescriptor(rfd);
+		try {
+			FileDescriptor w = FileDescriptor(wfd);
+			if (r == null) {
+				w.close();
+				throw PlatformError("pipe", -1);
+			}
+			FileDescriptor rd = r;
+			r = null;
+			return PipePair(rd, w);
+		} finally {
+			r?.close();
+		}
+	}
+
+	/// Closes both ends of the pipe.
+	@closes @noThrow public void close() {
+		self.reader.close();
+		self.writer.close();
+	}
+}

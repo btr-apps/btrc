@@ -1,0 +1,32 @@
+//! macOS-only IOKit power management wrappers (`IOPMAssertion`, power sources query).
+
+import Interop.Apple.RawMac;
+
+/// An owned macOS IOKit power assertion released automatically when dropped.
+public class PowerAssertion {
+	IOPMAssertion assertion;
+
+	PowerAssertion(IOPMAssertion assertion) {
+		self.assertion = assertion;
+	}
+
+	/// Prevents user-idle display sleep for the lifetime of the returned `PowerAssertion`.
+	public static PowerAssertion preventDisplaySleep(string reason) {
+		CFString? cfReason = CFStringCreateWithCString(null, reason, kCFStringEncodingUTF8());
+		if (cfReason == null) {
+			throw PlatformError("CFStringCreateWithCString", -1);
+		}
+		IOPMAssertion id = IOPMAssertionCreateWithName(
+			kIOPMAssertPreventUserIdleDisplaySleep(),
+			u32(kIOPMAssertionLevelOn()),
+			cfReason
+		);
+		return PowerAssertion(id);
+	}
+}
+
+/// Returns whether IOKit reports a power sources snapshot on this Mac.
+public bool hasPowerSourcesInfo() {
+	CFType? info = IOPSCopyPowerSourcesInfo();
+	return info != null;
+}
