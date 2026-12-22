@@ -196,6 +196,7 @@ class RawUnit:
 
     functions: dict[str, RawFunc] = field(default_factory=dict)
     types: dict[str, RawType] = field(default_factory=dict)
+    tags: dict[str, RawType] = field(default_factory=dict)
     consts: dict[str, RawConst] = field(default_factory=dict)
     files_read: list[Path] = field(default_factory=list)
     objc_headers: set[tuple[str, bool]] = field(default_factory=set)

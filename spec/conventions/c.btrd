@@ -56,8 +56,10 @@ syntax varargs;
 @syntax("unsigned long")
 syntax ulong_type;
 @syntax("void", "_Bool", "char", "short", "int", "long", "float", "double", "signed", "unsigned",
-	"_Complex", "_Imaginary")
+	"_Complex", "_Imaginary", "_Atomic")
 syntax c_type_kw;
+@syntax("_Atomic")
+syntax atomic_kw;
 
 // Scalar type mappings from C types to btrc types (LP64 defaults; Windows overrides LLP64 `long`).
 @map(foreign = "void", to = "void")

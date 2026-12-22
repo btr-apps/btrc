@@ -9,9 +9,9 @@ from __future__ import annotations
 import re
 
 from .bind_rules import (check_const_scalar, check_helper_headers, check_status_compat, compute_emitted_result,
-                         consumes_result, format_c_abi, int_lit_type, is_callback_ref, is_non_handle_type,
-                         is_valid_out_array, norm_handle_key, pascal_handle, prefix_hit, resolve_alias, ret_ownership,
-                         safe_ident, safe_param_name, status_rule, validate_choice_set)
+                         consumes_result, find_choice_type, format_c_abi, int_lit_type, is_callback_ref,
+                         is_non_handle_type, is_valid_out_array, norm_handle_key, pascal_handle, prefix_hit,
+                         resolve_alias, ret_ownership, safe_ident, safe_param_name, status_rule, validate_choice_set)
 from .bind_eval import parse_const_int
 from .conventions import (BindingError, BoundConst, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit, Surface,
@@ -409,8 +409,7 @@ class Classifier:
                     consts.append(self.classify_const(c, sym, True))
                 else:
                     consts.append(self.classify_const(c, sym))
-            elif sym in self.unit.types and self.unit.types[sym].kind == "choice_set":
-                td: RawType = self.unit.types[sym]
+            elif (td := find_choice_type(sym, self.unit)) is not None:
                 under, safe_vs, err = validate_choice_set(td, sym, self.conv, self._mp("rawI32"), self.int_types,
                                                           self.type_ranges, self._resolve_alias, self.reserved)
                 if err is not None:

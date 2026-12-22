@@ -246,7 +246,7 @@ def strip_array_dims(toks: list[str], eval_fn) -> tuple[list[str], int | None, b
 def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str],
                        s_c_tags: frozenset[str]) -> tuple[list[str], list[str]]:
     """Splits a C11 typedef's first declarator into `(base_specifiers, declarator_tokens)`."""
-    cv = s_const | conv.syntax_set("ptr_drop_qual")
+    cv, s_at = s_const | conv.syntax_set("ptr_drop_qual"), conv.syntax_set("atomic_kw")
     spec_words = ((conv.syntax_set("qualifiers") - cv) | conv.syntax_set("c_type_kw")
                   | {w for k in conv.type_maps if " " in k for w in k.split()})
     k, n = 0, len(toks)
@@ -257,9 +257,11 @@ def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str
         if k < n and toks[k].isidentifier():
             k += 1
     elif k < n and toks[k] in spec_words:
-        k += 1
         while k + 1 < n and toks[k] in (spec_words | cv):
+            is_at = toks[k] in s_at
             k += 1
+            if is_at and k < n and toks[k] == "(":
+                k = skip_balanced(toks, k, "(", ")")
     elif k < n and toks[k].isidentifier():
         k += 1
     while k < n and toks[k] in cv:
@@ -297,9 +299,11 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
                 return None
             return name, ptrs + sp, "callable", None, False, pc, tc
         if suf and suf[0] == "[":
+            head, alen, harr = strip_array_dims(["_"] + suf, eval_fn)
+            if not harr or head != ["_"]:
+                return None
             if sp > 0 or sk != "plain" or sh:
                 return name, ptrs + sp, "ptr_array" if (sp > 0 and sk == "plain") else sk, 0, True, pc, tc
-            _, alen, harr = strip_array_dims(["_"] + suf, eval_fn)
             return name, ptrs, "plain", alen, harr, pc, tc
         return (name, ptrs + sp, "callable" if is_blk else sk, sa, sh, pc, tc) if not suf else None
     if not core[0].isidentifier() or core[0] in forbid:
@@ -312,8 +316,8 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
     if is_blk:
         return (name, ptrs, "callable", None, False, p_const, c_seen) if not suf else None
     if suf and suf[0] == "[":
-        _, alen, harr = strip_array_dims([name] + suf, eval_fn)
-        return name, ptrs, "plain", alen, harr, p_const, c_seen
+        head, alen, harr = strip_array_dims([name] + suf, eval_fn)
+        return (name, ptrs, "plain", alen, harr, p_const, c_seen) if harr and head == [name] else None
     return (name, ptrs, "plain", None, False, p_const, c_seen) if not suf else None
 
 

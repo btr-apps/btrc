@@ -75,6 +75,30 @@ def compute_emitted_result(ret_role: str, ret_type: str, status: dict[str, str],
     return surf.part("module", "rawVoid") if (ret_role == "unit" or sc) else ret_type
 
 
+def is_top_const_alias(name: str, unit: RawUnit) -> bool:
+    """True when typedef `name` (or its alias chain) is top-level `const` (`T * const` or `const T`)."""
+    cur, seen = name, set()
+    while cur in unit.types and cur not in seen:
+        td = unit.types[cur]
+        if td.kind != "type_alias" or td.target is None:
+            return False
+        seen.add(cur)
+        tgt = td.target
+        if tgt.pointers > 0:
+            return tgt.top_const
+        if tgt.is_const:
+            return True
+        cur = tgt.base
+    return False
+
+
+def find_choice_type(sym: str, unit: RawUnit):
+    """Finds a `choice_set` by symbol name, checking ordinary typedefs before C enum tags."""
+    if (td := unit.types.get(sym)) is not None and td.kind == "choice_set":
+        return td
+    return td if (td := unit.tags.get(sym)) is not None and td.kind == "choice_set" else None
+
+
 def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific_handle) -> RawTypeRef:
     """Unfolds foreign `type_alias` chains until reaching a specific handle, `typeMap`, or leaf type."""
     seen, cur = set(), ref
@@ -82,6 +106,13 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
         out_h = cur.pointers >= 2 and has_specific_handle(f"{cur.base} {'*' * (cur.pointers - 1)}", cur.c_tag)
         if (has_specific_handle(cur.raw, cur.c_tag) or has_specific_handle(cur.base, cur.c_tag) or out_h
                 or cur.raw in conv.type_maps or cur.base in conv.type_maps):
+            if ((cur.pointers > 0 or cur.array_len is not None) and not cur.is_const
+                    and is_top_const_alias(cur.base, unit)):
+                c_tok = conv.first_token("const_tok")
+                raw = f"{c_tok} {cur.raw}" if c_tok and cur.pointers else cur.raw
+                cur = RawTypeRef(raw, cur.base, cur.pointers, True, cur.nullable, cur.array_len, cur.fn_ptr,
+                                 cur.sal_dir, cur.sal_count, cur.ownership_attr, cur.is_promise, cur.seq_elem,
+                                 cur.in_nonnull_region, cur.sal_bytes, cur.inner_null, cur.c_tag, cur.top_const)
             break
         td = unit.types[cur.base]
         if td.kind != "type_alias" or td.target is None:
@@ -186,7 +217,8 @@ def pascal_handle(raw_base: str, strip: str) -> str:
 
 def is_callback_ref(ref: RawTypeRef, unit: RawUnit) -> bool:
     """True when `ref` is a function pointer or names a foreign `callable_sig` typedef."""
-    return ref.fn_ptr is not None or (ref.base in unit.types and unit.types[ref.base].kind == "callable_sig")
+    return ref.fn_ptr is not None or (not ref.c_tag and ref.base in unit.types
+                                      and unit.types[ref.base].kind == "callable_sig")
 
 
 def norm_handle_key(raw: str, const_tok: str) -> str:
@@ -213,10 +245,11 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
             mapped = conv.type_maps[cur].get("to", "")
             if has_ptr or (is_ptr_handle and (ptrs == 0 or (raw_void and mapped != raw_void))):
                 return True
-        if cur not in unit.types:
+        tbl = unit.tags if in_tag else unit.types
+        if cur not in tbl:
             break
         seen.add(cur)
-        td = unit.types[cur]
+        td = tbl[cur]
         if td.kind in ("choice_set", "callable_sig"):
             return True
         if (no_aggregate or (is_ptr_handle and ptrs == 0)) and td.kind == "aggregate":

@@ -288,7 +288,7 @@ class CReader:
         tag = head[1] if len(head) > 1 and head[1].isidentifier() else ""
         mk = lambda nm: RawType(nm, "choice_set", variants=variants, eval_failed=failed, header=header)
         if tag:
-            self.unit.types[tag] = mk(tag)
+            self.unit.tags[tag] = mk(tag)
         if is_typedef:
             bt = head if tag else [head[0], "__anon_e"]
             self._parse_tag_decls(toks[rb:], bt, bool(tag), mk, header, False, lead_const)
@@ -310,7 +310,12 @@ class CReader:
             vname = cur[0]
             if "=" in cur:
                 tv = self._eval_typed(" ".join(cur[cur.index("=") + 1:]))
-                cur_pair = (convert_enum_val(tv[0], under_rng, True) if under_rng else tv) if tv is not None else None
+                if tv is None:
+                    cur_pair = None
+                elif under_rng:
+                    cur_pair = convert_enum_val(tv[0], under_rng, True)
+                else:
+                    cur_pair = (tv[0], 0) if -0x80000000 <= tv[0] <= 0x7FFFFFFF else tv
             else:
                 cur_pair = (convert_enum_val(next_pair[0], under_rng, False)
                             if under_rng else next_pair) if next_pair else None
@@ -344,7 +349,7 @@ class CReader:
         tag = head[1] if len(head) > 1 and head[1].isidentifier() else ""
         mk = lambda nm: RawType(nm, "aggregate", fields=fields, header=header)
         if tag:
-            self.unit.types[tag] = mk(tag)
+            self.unit.tags[tag] = mk(tag)
         if is_typedef:
             bt = head if tag else [head[0], "__anon_s"]
             self._parse_tag_decls(toks[rb:], bt, bool(tag), mk, header, assume_nonnull, lead_const)
@@ -381,7 +386,9 @@ class CReader:
                     cl = cl[:bi]
             pname = ""
             if (len(cl) >= 2 and cl[-1].isidentifier() and cl[-1] not in s_qual and cl[-1] not in s_void
-                    and cl[-1] not in self.conv.type_maps and cl[-1] not in self.unit.types):
+                    and cl[-1] not in self.s_forbid and cl[-1] not in self.drop_quals and cl[-2] not in self.s_c_tags
+                    and cl[-1] not in self.conv.type_maps and cl[-1] not in self.unit.types
+                    and cl[-1] not in self.unit.tags):
                 pname, cl = cl[-1], cl[:-1]
             params.append(RawParam(pname, self._parse_type_ref(cl, meta, assume_nonnull, arr_len, decayed)))
         return params, variadic

@@ -268,12 +268,12 @@ class BindingReaderTests(unittest.TestCase):
             "void use_cf_parfn(CFParFnRef x);\nvoid use_ns_box(NSBox x);\nNSBox *ret_ns_box(void);\n"
             "void use_cfs_val(CFSValRef x);\nvoid use_cf_ppp(CFParenPPRef x);\n"
         )
-        self.assertTrue(mr3.unit.types["EF"].eval_failed)
+        self.assertTrue(mr3.unit.tags["EF"].eval_failed)
         self.assertEqual(mr3.unit.consts["kOkBool"].value, "1")
         self.assertEqual(mr3.unit.consts["U1"].value, str(0x7FFFFFFF))
         self.assertEqual(mr3.unit.consts["C2"].value, str(0x7FFFFFFF7FFFFFFF))
         self.assertEqual(mr3.unit.consts["OptInv"].value, str(0x7FFFFFFFFFFFFFFF))
-        self.assertTrue(mr3.unit.types["E3"].eval_failed)
+        self.assertTrue(mr3.unit.tags["E3"].eval_failed)
         self.assertFalse(mr3.unit.types["OkMax"].eval_failed)
         self.assertNotIn("my_fp", mr3.unit.functions)
         self.assertNotIn("get_cb", mr3.unit.functions)
@@ -316,7 +316,7 @@ class BindingReaderTests(unittest.TestCase):
         )
         self.assertEqual(mr4.unit.consts["AO_B"].value, "65538")
         for bad_e in ("Opts32Over", "SmallOver", "U8AutoOver", "MixedSign", "DerivedBad"):
-            self.assertTrue(mr4.unit.types[bad_e].eval_failed, bad_e)
+            self.assertTrue((mr4.unit.types.get(bad_e) or mr4.unit.tags.get(bad_e)).eval_failed, bad_e)
         for fn_nm in ("take_idx", "take_u", "take_csval", "take_ceptr", "take_nscs", "take_packed"):
             clf = bind_classify.Classifier("Mod.R14", self.convs["apple"], surf, mr4.unit, reserved, {},
                                            byt_ts, int_ts, sig_ts, tr_full)
@@ -353,7 +353,7 @@ class BindingReaderTests(unittest.TestCase):
             "typedef const struct FILE { int fd; } *ConstFile;\nvoid take_cf(ConstFile f);\n"
             "typedef struct FILE { int fd; } const *ConstFile2;\nvoid take_cf2(ConstFile2 f);\n"
         )
-        self.assertTrue(mr5.unit.types["AfterPF"].eval_failed)
+        self.assertTrue(mr5.unit.tags["AfterPF"].eval_failed)
         self.assertEqual(mr5.unit.types["LD2"].target.raw, "long double")
         self.assertNotIn("BI2", mr5.unit.types)
         for fn_nm in ("get_ld", "get_bi", "inspect_cfp", "inspect_cfp2", "take_cf", "take_cf2"):
@@ -413,6 +413,68 @@ class BindingReaderTests(unittest.TestCase):
             with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
                 bind_classify.Classifier("Mod.R16W", self.convs["windows"], surf, mr6w.unit, reserved, {},
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r16w.h", False)])
+        # 10. Round-17: tag/typedef separation, top-const handle/typeMap aliases, plain-enum int narrowing,
+        #     unnamed _Complex/_Atomic/__const params, trailing tokens after [...], and _Atomic(T).
+        mr7a = bind_c.CReader(self.convs["apple"], type_ranges=tr_all)
+        mr7a.read_text(
+            "enum EU { AU = 1U, BU = (~AU) >> 1 };\n"
+            "enum E2I { A2I = 1ULL, B2I = ~A2I };\n"
+            "enum EZ { EZA = 0xFFFFFFFFU, EZB = ~EZA, EZC = ~EZB };\n"
+            "enum E7F { S1 = 0x7FFFFFFFU, S2, S3 = (~S2) >> 1 };\n"
+            "typedef const struct __CFString * CFStringRef;\n"
+            "typedef const CFStringRef CFMyConstRef;\n"
+            "typedef const struct __CFString * const CFConstRef;\n"
+            "typedef const CFStringRef CF1;\ntypedef CF1 CF2Ref;\n"
+            "typedef struct dispatch_queue_s * const dispatch_queue_t;\n"
+            "typedef const uint32_t IOPMAssertionID;\n"
+            "typedef const int32_t CFIndex;\n"
+            "typedef _Atomic(int32_t) (Atm1);\n"
+            "void ok_cf(CFStringRef *out);\nint32_t ok_i32(int32_t x);\n"
+            "void g_cf1(CFMyConstRef *out);\nvoid g_cf2(CFConstRef *out);\nvoid g_cf3(CF2Ref *out);\n"
+            "void g_dq(dispatch_queue_t *out);\nvoid g_io(IOPMAssertionID *out);\nvoid g_cfi(CFIndex *out);\n"
+            "double creal(double _Complex);\nfloat crealf(float _Complex);\nvoid t_im(double _Imaginary);\n"
+            "void t_at(int _Atomic);\n"
+        )
+        self.assertEqual(mr7a.unit.consts["BU"].value, "-1")
+        self.assertEqual(mr7a.unit.consts["B2I"].value, "-2")
+        self.assertEqual(mr7a.unit.consts["EZC"].value, "-1")
+        self.assertEqual(mr7a.unit.consts["S3"].value, "-1073741825")
+        self.assertNotIn("int32_t", mr7a.unit.types)
+        m_ok7 = bind_classify.Classifier("Mod.Ok7", self.convs["apple"], surf, mr7a.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all(["ok_cf", "ok_i32"], [("r17.h", False)])
+        self.assertEqual(m_ok7.functions[0].params[0].role, "out_handle")
+        self.assertEqual(m_ok7.functions[1].ret_type, "i32")
+        for fn_nm in ("g_cf1", "g_cf2", "g_cf3", "g_dq", "g_io", "g_cfi", "creal", "crealf", "t_im", "t_at"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R17A", self.convs["apple"], surf, mr7a.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r17.h", False)])
+        mr7p = bind_c.CReader(self.convs["posix"], type_ranges=tr_all)
+        mr7p.read_text(
+            "typedef const struct FILE FILE;\nstruct FILE { int fd; };\nvoid take_f(FILE *p);\n"
+            "typedef int MyInt;\nstruct MyInt { int x; };\nMyInt get_mi(void);\n"
+            "typedef const long time_t;\nvoid get_tm(time_t *out);\n"
+            "int pipe_ro(int __const [2]);\nvoid t_af(FILE * _Atomic);\n"
+            "typedef int BadArr[4] CUSTOM_ATTR;\nBadArr get_ba(void);\n"
+            "typedef int (BadArr2)[4] CUSTOM_ATTR;\nBadArr2 get_ba2(void);\n"
+            "typedef int BadArr3[4] extra[2];\nint get_ba3(BadArr3 out);\n"
+        )
+        m_mi = bind_classify.Classifier("Mod.MI", self.convs["posix"], surf, mr7p.unit, reserved, {},
+                                        byt_ts, int_ts, sig_ts, tr_full).classify_all(["get_mi"], [("r17p.h", False)])
+        self.assertEqual(m_mi.functions[0].ret_type, "i32")
+        for fn_nm in ("take_f", "get_tm", "pipe_ro", "t_af", "get_ba", "get_ba2", "get_ba3"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R17P", self.convs["posix"], surf, mr7p.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r17p.h", False)])
+        mr7w = bind_c.CReader(self.convs["windows"], type_ranges=tr_all)
+        mr7w.read_text(
+            "typedef const struct IThing IThing;\nstruct IThing { int v; };\nHRESULT take_th(IThing *p);\n"
+            "typedef int IOther;\nstruct IOther { int v; };\nHRESULT take_ip(IOther *p);\n"
+            "typedef void * const HANDLE;\nHRESULT read_h(_Out_ HANDLE *out);\n"
+        )
+        for fn_nm in ("take_th", "take_ip", "read_h"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R17W", self.convs["windows"], surf, mr7w.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r17w.h", False)])
         rw_en = bind_c.CReader(self.convs["windows"], type_ranges=tr_all)
         rw_en.read_text("enum IMyEnum { IME_A = 1 };\nvoid use_win_enum(enum IMyEnum *p);\n")
         clf_w = bind_classify.Classifier("Mod.WinE", self.convs["windows"], surf, rw_en.unit, reserved, {},
