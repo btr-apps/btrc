@@ -14,10 +14,10 @@ from .conventions import Convention, RawFunc, RawParam, RawTypeRef
 
 
 def parse_c_type_ref(toks: list[str], meta: dict, assume_nonnull: bool, conv: Convention,
-                     s_const: frozenset[str], s_c_tags: frozenset[str],
-                     arr_len: int | None = None, extra_ptrs: int = 0, top_const: bool = False) -> RawTypeRef:
+                     s_const: frozenset[str], s_c_tags: frozenset[str], arr_len: int | None = None,
+                     extra_ptrs: int = 0, top_const: bool = False, allow_angle: bool = False) -> RawTypeRef:
     """Builds a `RawTypeRef` from cleaned C/ObjC/SAL type tokens and extracted attribute metadata."""
-    toks = strip_angles(toks)
+    toks = strip_angles(toks) if allow_angle else toks
     last_star = len(toks) if extra_ptrs else max((i for i, t in enumerate(toks) if t == "*"), default=len(toks))
     ptrs = sum(1 for t in toks if t == "*") + extra_ptrs
     is_const = any(t in s_const for t in (toks[:last_star] if ptrs else toks))

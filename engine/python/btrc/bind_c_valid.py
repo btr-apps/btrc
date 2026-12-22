@@ -192,7 +192,7 @@ def failed_decl_names(toks: list[str], ctx: tuple, depth: int = 0) -> list[str]:
     while i < len(toks):
         t = toks[i]
         if t in ("[", "{"):
-            i, saw_id, prev_ptr_g, after_grp = (br[i] if i in br else i + 1), False, False, True
+            i, saw_id, prev_ptr_g, after_grp, seen_ptr = (br[i] if i in br else i + 1), False, False, True, False
         elif t == "(":
             mc = br.get(i, -1)
             rp, inner = (mc, toks[i + 1:mc - 1]) if mc >= 0 else (len(toks), toks[i + 1:])
@@ -200,7 +200,7 @@ def failed_decl_names(toks: list[str], ctx: tuple, depth: int = 0) -> list[str]:
             if mc >= 0 and (saw_id or prev_ptr_g) and not has_suf:
                 if not valid_param_list(inner, ctx, prev_ptr_g):
                     out.extend(collect_failed_ids(inner, skip_toks))
-                i, saw_id, prev_ptr_g, after_grp = rp, False, False, True
+                i, saw_id, prev_ptr_g, after_grp, seen_ptr = rp, False, False, True, False
             else:
                 recurse = (mc >= 0 and not after_grp and bool(inner) and inner[0] not in skip_toks
                            and (known_fn is None or not known_fn(inner[0]))
@@ -209,14 +209,17 @@ def failed_decl_names(toks: list[str], ctx: tuple, depth: int = 0) -> list[str]:
                 out.extend(sub)
                 pg = _ptr_group_kind(inner, ctx, skip_toks) if mc >= 0 else 0
                 fr = not (saw_id or prev_ptr_g or after_grp)
-                i, saw_id, prev_ptr_g, after_grp = rp, (pg == 1 and fr), (pg == 2 and not after_grp), True
+                i, saw_id, prev_ptr_g = rp, (pg == 1 and fr), (pg == 2 and not after_grp)
+                after_grp, seen_ptr = True, False
         elif t in ptr_ops:
             after_grp, seen_ptr, saw_id, prev_ptr_g, i = (after_grp or saw_id), True, False, False, i + 1
         elif seen_ptr and t in p_quals and not (t in s_at and i + 1 < len(toks) and toks[i + 1] == "("):
             saw_id, prev_ptr_g, i = False, False, i + 1
         elif t.isidentifier() and t not in skip_toks:
             out.append(t)
-            saw_id, prev_ptr_g, i = (not after_grp), False, i + 1
+            kn = known_fn is not None and known_fn(t)
+            saw_id, prev_ptr_g, after_grp, seen_ptr, i = (
+                not after_grp and not kn), False, (after_grp or kn), False, i + 1
         else:
-            saw_id, prev_ptr_g, after_grp, i = False, False, True, i + 1
+            saw_id, prev_ptr_g, after_grp, seen_ptr, i = False, False, True, False, i + 1
     return out

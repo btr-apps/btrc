@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_c, bind_classify, conventions, jobs as bjobs
+from btrc import bind_c, bind_classify, bind_webidl, conventions, jobs as bjobs
 
 
 class BindingCDeclAndPerfTests(unittest.TestCase):
@@ -220,6 +220,20 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("windows", "typedef int A, const (*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int * + (*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int MY_ATTR * (*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
+            # Round-35: seen_ptr reset on identifiers, known_fn prefix latch, non-ObjC angle rejection.
+            ("windows", "typedef int * MY_ATTR const * (*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int * MY_ATTR const (*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int * MY_ATTR const (MY_CALLCONV *cb)(DWORD);\nvoid f(DWORD x);\n"),
+            ("windows", "typedef int * MY_ATTR const FOO (DWORD);\nvoid f(DWORD x);\n"),
+            ("windows", "typedef int * MY_ATTR volatile (*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int * MY_ATTR _Atomic const (*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int * MY_ATTR _Atomic * (*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef struct S { int x; } * MY_ATTR const (*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int A, DWORD (*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int DWORD (*cb)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (* DWORD (*cb)(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("apple", "typedef const struct __CFString *CFStringRef;\ntypedef int A, size_t (*cb)(CFStringRef);\nvoid f(CFStringRef s);\n"),
+            ("windows", "void f(HANDLE<int> h);\n"),
             # C11 §6.7.2.4p3 `_Atomic`, duplicate specifiers, non-ObjC `<...>`, nested failed macros.
             ("windows", "typedef int MY_ATTR (_Atomic(int) int HANDLE);\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int MY_ATTR (struct Foo int HANDLE);\nvoid f(HANDLE h);\n"),
@@ -325,6 +339,10 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         self.assertNotIn("BAD_C", r_esc.unit.consts)
         self.assertNotIn("BAD_C2", r_esc.unit.consts)
         self.assertEqual(r_esc.unit.consts["OK_S"].value, '"hi\\\\"')
+        # Multi-variant WebIDL enum with an unclosed escaped string must set eval_failed (never shift indices).
+        for idl in ('enum Bad { "a\\"\n, "ok" };\n', 'enum Bad { "ok", "a\\"\n };\n', 'enum Bad { "a\\"\n "ok" };\n'):
+            u_idl = bind_webidl.WebIdlReader(self.convs["web"]).read_text(idl)
+            self.assertTrue(u_idl.types["Bad"].eval_failed, idl)
         self.assertNotIn("NSFoo.__deprecated", r_ob.unit.functions)
         self.assertEqual(r_ob.unit.functions["NSFoo.foo:"].params[0].name, "arg0")
         self.assertEqual(r_ob.unit.functions["NSFoo.bar:"].params[0].name, "arg0")
@@ -514,6 +532,21 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("leapfrog_4m_2000", "windows", "#define BASE 1\n#define A (BASE + 0)\n#define W (A + 0)\n"
              + "#define B (A + 0)\n#define Z (B + 0)\n"
              + "#define B (BASE + 0)\n#define A (B + 0)\n#define A (BASE + 0)\n#define B (A + 0)\n" * 2000, None),
+            # Round-35: constant-space Fibonacci shift pump & low-rank ancestor chain thrashing.
+            ("bwd_fib_pump_70", "windows", "#define BASE 1\n#define A (BASE + 0)\n#define B (BASE + 0)\n"
+             + "#define CA (A + 0)\n#define CB (B + 0)\n#define R (BASE + 0)\n#define P (BASE + 0)\n#define Q (BASE + 0)\n"
+             + "\n".join(f"#define FA_{i} (A + 0)\n#define FB_{i} (B + 0)" for i in range(400)) + "\n"
+             + "#define H0 (FA_0 + FB_0)\n#define H1 (H0 + 0)\n#define H0 (BASE + 0)\n#define A (H1 + 0)\n#define A (BASE + 0)\n"
+             + "#define B (H1 + 0)\n#define B (BASE + 0)\n#define CA (BASE + 0)\n#define CA (A + 0)\n#define CB (BASE + 0)\n#define CB (B + 0)\n"
+             + ("#define R (BASE + 0)\n#define P (R + CB)\n#define A (P + 0)\n#define A (BASE + 0)\n#define P (BASE + 0)\n"
+                "#define R (BASE + 0)\n#define Q (R + CA)\n#define B (Q + 0)\n#define B (BASE + 0)\n#define Q (BASE + 0)\n") * 70, None),
+            ("bwd_thrash_1600", "windows", "#define BASE 1\n#define P_0 (BASE + 0)\n"
+             + "\n".join(f"#define P_{i} (P_{i-1} + 0)" for i in range(1, 1605)) + "\n"
+             + "#define A (BASE + 0)\n#define C_0 (A + 0)\n"
+             + "\n".join(f"#define C_{i} (C_{i-1} + 0)" for i in range(1, 1600)) + "\n"
+             + "#define B (C_1599 + 0)\n#define Z_0 (B + 0)\n"
+             + "\n".join(f"#define Z_{i} (Z_{i-1} + 0)" for i in range(1, 1600)) + "\n"
+             + "#define B (P_1604 + 0)\n#define A (B + 0)\n#define A (BASE + 0)\n#define B (C_1599 + 0)\n" * 800, None),
             ("fanout_nodep_1500", "windows", "#define BASE 1\n#define M (BASE + 0)\n"
              + "\n".join(f"#define C_{i} (M + 0)" for i in range(1500)) + "\n"
              + "#define M 1\n#define M (BASE + 0)\n" * 1000, ("C_0", "1")),
@@ -529,6 +562,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             r = bind_c.CReader(self.convs[cn], type_ranges=self.tr)
             r.read_text(src)
             self.assertLess(time.monotonic() - t0, 0.5, label)
+            self.assertLessEqual(max((abs(v).bit_length() for v in r._def_ord.values()), default=0), 20, label)
             if check_c is not None:
                 self.assertEqual(r.unit.consts[check_c[0]].value, check_c[1], label)
         # Live macOS SDK cleanliness: dispatch, NSException, Metal, AppKit (incl. umbrella), CoreGraphics.
