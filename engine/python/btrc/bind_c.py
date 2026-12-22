@@ -102,10 +102,13 @@ class CReader:
         before_ranges = dict(self.cast_ranges)
         for name, body in defines:
             self._record_macro(name, body, logical, real)
+        before_vals = dict(self.enum_vals)
         saw_objc = self._parse_tokens(toks, logical, real)
         if defines and self.cast_ranges != before_ranges:
             for name, body in defines:
                 self._record_macro(name, body, logical, real)
+            if any(self.enum_vals.get(n) != before_vals.get(n) for n, _ in defines):
+                saw_objc = self._parse_tokens(toks, logical, real) or saw_objc
         return has_objc or saw_objc
 
     def _eval_typed(self, expr: str) -> tuple[int, int] | None:
@@ -221,7 +224,8 @@ class CReader:
                         self.cast_words, self._parse_type_ref, self._bad_cast_toks)
 
     def _mark_unbindable(self, toks: list[str], header: str) -> None:
-        for name in failed_decl_names(toks, self._unb_skip):
+        known = frozenset(self.conv.type_maps) | frozenset(self.unit.types)
+        for name in failed_decl_names(toks, self._unb_skip, known):
             if name and name not in self._unb_skip:
                 self.unit.types[name] = RawType(name, "unbindable", header=header)
                 self.cast_ranges.pop(name, None)
@@ -231,11 +235,12 @@ class CReader:
         if (parsed := parse_c_declarator(decl_toks, *self._decl_args)) is None:
             return None
         dname, ptrs, kind, alen, harr, p_const, t_const = parsed
-        if (kind == "callable" and len(decl_toks) >= 4 and decl_toks[-3] == "(" and decl_toks[-1] == ")"
-                and decl_toks[-4].isidentifier() and decl_toks[-2].isidentifier()
-                and decl_toks[-2] not in self.s_forbid and decl_toks[-2] not in self.conv.type_maps
-                and decl_toks[-2] not in self.unit.types):
-            return None
+        if (kind == "callable" and "(" in decl_toks
+                and (lp := decl_toks.index("(")) > 0 and decl_toks[lp - 1].isidentifier()):
+            in0 = decl_toks[lp + 1] if lp + 1 < len(decl_toks) else ""
+            if (in0.isidentifier() and in0 not in self._unb_skip and in0 not in self.conv.type_maps
+                    and in0 not in self.unit.types):
+                return None
         ret = ""
         if kind == "unbindable":
             self.unit.types[dname] = RawType(dname, "unbindable", header=header)
@@ -276,7 +281,8 @@ class CReader:
                 if pre[j] in c.syntax_set("enum_kw"):
                     return self._parse_enum(rebuilt, header, real, is_typedef=True, lead_const=lc, bad_qual=bq)
                 if pre[j] in c.syntax_set("struct_kw") or pre[j] in c.syntax_set("union_kw"):
-                    return self._parse_struct(rebuilt, header, False, is_typedef=True, lead_const=lc, bad_qual=bq)
+                    return self._parse_struct(rebuilt, header, False, is_typedef=True, lead_const=lc, bad_qual=bq,
+                                              pre_paren="(" in toks[:lb])
         if not (decls := split_delim(toks, ",")):
             return
         c0, m0 = self._clean_attrs(decls[0])
@@ -338,7 +344,7 @@ class CReader:
                               self._resolve_scalar, self._eval_typed, skip_balanced, split_delim)
 
     def _parse_struct(self, toks: list[str], header: str, assume_nonnull: bool, is_typedef: bool = False,
-                      lead_const: bool = False, bad_qual: bool = False) -> None:
+                      lead_const: bool = False, bad_qual: bool = False, pre_paren: bool = False) -> None:
         if (lb := next((i for i, t in enumerate(toks) if t == "{"), -1)) < 0:
             return
         rb = skip_balanced(toks, lb, "{", "}")
@@ -348,8 +354,9 @@ class CReader:
         head = self._clean_attrs(toks[:lb])[0]
         tag = head[1] if len(head) > 1 and head[1].isidentifier() else ""
         is_u = bool(head) and head[0] in self.conv.syntax_set("union_kw")
-        kind = (("ptr_union" if is_ptr_only_union(raw_m, self._clean_attrs, self._parse_type_ref, assume_nonnull)
-                 else "union_agg") if is_u else "aggregate")
+        no_paren = not pre_paren and "(" not in toks[:lb] and "(" not in toks[rb:]
+        is_pu = no_paren and is_ptr_only_union(raw_m, self._clean_attrs, self._parse_type_ref, assume_nonnull)
+        kind = ("ptr_union" if is_pu else "union_agg") if is_u else "aggregate"
         mk = lambda nm: RawType(nm, kind, fields=fields, header=header)
         if tag:
             self.unit.tags[tag] = mk(tag)

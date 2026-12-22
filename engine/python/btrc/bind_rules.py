@@ -325,7 +325,7 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
     base, bad_toks = norm_handle_key(s.rstrip("*").strip(), conv.first_token("const_tok")), _bad_c_tokens(conv)
     cur, seen, in_tag = base, set(), bool(c_tag)
     while cur:
-        if cur in seen:
+        if (cur, in_tag) in seen:
             return True
         if not in_tag and cur in conv.type_maps:
             mapped = conv.type_maps[cur].get("to", "")
@@ -341,7 +341,7 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
         tbl = unit.tags if in_tag else unit.types
         if cur not in tbl:
             break
-        seen.add(cur)
+        seen.add((cur, in_tag))
         td = tbl[cur]
         if td.kind in ("choice_set", "callable_sig", "unbindable", "union_agg"):
             return True
@@ -356,10 +356,37 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
         new_ptrs = ptrs + tgt.pointers
         if (tgt.fn_ptr is not None or tgt.array_len is not None or (has_ptr and (tgt.pointers > 0 or tgt.is_const))
                 or (c_scalar_h and (new_ptrs > 0 or tgt.c_tag)) or (is_ptr_h and new_ptrs >= 2)
-                or tgt.c_tag in bad_tag or (tgt.c_tag and (no_aggregate or (is_ptr_h and new_ptrs == 0)))):
+                or tgt.c_tag in bad_tag or (tgt.c_tag and (no_aggregate or (is_ptr_h and new_ptrs == 0)))
+                or tgt.seq_elem or tgt.is_promise
+                or (conv.reader == "webidl" and (tgt.nullable is True or not tgt.base.isidentifier()))):
             return True
         ptrs, cur, in_tag = new_ptrs, tgt.base, bool(tgt.c_tag)
     return False
+
+
+def is_ptr_union_val(base: str, c_tag: str, unit: RawUnit) -> bool:
+    """True when `base` (walking typedef aliases) resolves by value to a C transparent pointer union."""
+    cur, in_tag, seen = base, bool(c_tag), set()
+    while cur and (cur, in_tag) not in seen:
+        seen.add((cur, in_tag))
+        td = (unit.tags if in_tag else unit.types).get(cur)
+        if td is None:
+            return False
+        if td.kind == "ptr_union":
+            return True
+        if in_tag or td.kind != "type_alias" or td.target is None or td.target.pointers != 0:
+            return False
+        cur, in_tag = td.target.base, bool(td.target.c_tag)
+    return False
+
+
+def has_multi_closes(ret_role: str, ret_h: str, status: dict, outs: list,
+                     handles: dict[str, HandleSpec]) -> bool:
+    """True when a multi-value return combines >1 slot with a `@closes` handle."""
+    has_prim = ret_role != "unit" and not consumes_result(status, True)
+    slots = (1 if has_prim else 0) + sum(o.count if o.role == "out_array" else 1 for o in outs)
+    return slots > 1 and ((has_prim and ret_role == "handle" and handles[ret_h].closes)
+                          or any(o.role == "out_handle" and handles[o.handle].closes for o in outs))
 
 
 def validate_choice_set(td, sym: str, conv: Convention, raw_i32: str, int_types: frozenset[str],

@@ -9,9 +9,10 @@ from __future__ import annotations
 import re
 
 from .bind_rules import (check_const_scalar, check_helper_headers, check_status_compat, compute_emitted_result,
-                         consumes_result, find_choice_type, format_c_abi, int_lit_type, is_callback_ref,
-                         is_non_handle_type, is_valid_out_array, norm_handle_key, pascal_handle, prefix_hit,
-                         resolve_alias, ret_ownership, safe_ident, safe_param_name, status_rule, validate_choice_set)
+                         find_choice_type, format_c_abi, has_multi_closes, int_lit_type, is_callback_ref,
+                         is_non_handle_type, is_ptr_union_val, is_valid_out_array, norm_handle_key, pascal_handle,
+                         prefix_hit, resolve_alias, ret_ownership, safe_ident, safe_param_name, status_rule,
+                         validate_choice_set)
 from .bind_eval import parse_const_int
 from .conventions import (BindingError, BoundConst, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface, validate_override)
@@ -147,7 +148,8 @@ class Classifier:
         if ref.pointers < 1 or ref.is_const or ref.array_len is not None or ref.fn_ptr is not None:
             return None
         inner = ref.base if ref.pointers == 1 else f"{ref.base} {'*' * (ref.pointers - 1)}"
-        if (bh := self._match_handle(inner, ref.c_tag)) is not None:
+        if (bh := self._match_handle(inner, ref.c_tag)) is not None and not (
+                self.conv.reader == "c" and ref.pointers == 1 and is_ptr_union_val(ref.base, ref.c_tag, self.unit)):
             nl = bool(ref.inner_null is True or (bh.raw_type == self._mp("rawPtr") and ref.inner_null is not False))
             at = self._mp("addrType").format(elem=bh.raw_type)
             return BoundParam(pname, "out_handle", self._opt(bh.name, nl), at, self._c_abi(ref), ref.raw,
@@ -319,6 +321,8 @@ class Classifier:
             ret_type = self._opt(raw_res, ret_null)
             raw_res = ret_type if (ret_null and fn.kind in ("jvm_fn", "idl_fn")) else raw_res
         elif (h := self._match_handle(rref.raw, rref.c_tag)) is not None:
+            if fn.kind == "c_fn" and rref.pointers == 0 and is_ptr_union_val(rref.base, rref.c_tag, self.unit):
+                raise self._err(f"union handle result of '{sym_key}' (type '{fn.result.raw}') is not bindable")
             ret_own, ret_tier = ret_ownership(fn, h, ov, self.conv)
             if ret_own == "borrowed" and h.release and not (h.ownership == "rc" and h.retain):
                 raise self._err(f"borrowed result '{sym_key}' cannot wrap releasing handle '{h.name}' without retain")
@@ -341,13 +345,8 @@ class Classifier:
                                self.signed_types, self.int_types):
             raise self._err(f"status check '{chk}' is incompatible with result '{raw_res}' of '{sym_key}'")
         outs = [p for p in params if p.role in ("out_scalar", "out_handle", "out_array")]
-        if outs:
-            has_prim = ret_role != "unit" and not consumes_result(status, True)
-            slots = (1 if has_prim else 0) + sum(o.count if o.role == "out_array" else 1 for o in outs)
-            closes_ret = ((has_prim and ret_role == "handle" and self.handles[ret_h].closes)
-                          or any(o.role == "out_handle" and self.handles[o.handle].closes for o in outs))
-            if slots > 1 and closes_ret:
-                raise self._err(f"multi-value result of '{sym_key}' contains '@closes' handle")
+        if outs and has_multi_closes(ret_role, ret_h, status, outs, self.handles):
+            raise self._err(f"multi-value result of '{sym_key}' contains '@closes' handle")
         owner_base = fn.owner.rsplit("/", 1)[-1] if fn.owner else ""
         sname = self._alloc_top_name(f"{owner_base}_{fn.name}" if owner_base else fn.name, "fn", True)
         c_res = (self.handles[ret_h].abi_type if (ret_role == "handle" and self.handles[ret_h].abi_type)
@@ -377,6 +376,8 @@ class Classifier:
             return BoundConst(safe, c.name, "cstr", self._opt(self._mp("textType"), is_null),
                               nullable=is_null, value=c.value)
         if (h := self._match_handle(cref.raw, cref.c_tag)) is not None:
+            if self.conv.reader == "c" and cref.pointers == 0 and is_ptr_union_val(cref.base, cref.c_tag, self.unit):
+                raise self._err(f"union handle constant '{sym_key}' (type '{c.type_hint}') is not bindable")
             if inline_lit:
                 raise self._err(f"handle constant '{sym_key}' from non-C11 header cannot be inlined")
             if h.release and not (h.ownership == "rc" and h.retain):
@@ -405,12 +406,10 @@ class Classifier:
                 funcs.append(self.classify_func(fn, sym))
             elif sym in self.unit.consts:
                 c = self.unit.consts[sym]
-                if enforce_c_hdr and not_c11(c.header_path):
-                    if not (c.is_macro and parse_const_int(c.value) is not None):
-                        raise self._err(f"C constant '{sym}' comes from non-C11 header '{c.header}'")
-                    consts.append(self.classify_const(c, sym, True))
-                else:
-                    consts.append(self.classify_const(c, sym))
+                inline = enforce_c_hdr and not_c11(c.header_path)
+                if inline and not (c.is_macro and parse_const_int(c.value) is not None):
+                    raise self._err(f"C constant '{sym}' comes from non-C11 header '{c.header}'")
+                consts.append(self.classify_const(c, sym, inline))
             elif (td := find_choice_type(sym, self.unit)) is not None:
                 under, safe_vs, err = validate_choice_set(td, sym, self.conv, self._mp("rawI32"), self.int_types,
                                                           self.type_ranges, self._resolve_alias, self.reserved)

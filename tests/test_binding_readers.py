@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_c, bind_classify, bind_emit, bind_foreign, bind_scan, conventions, jobs  # noqa: E402
+from btrc import bind_c, bind_classify, bind_emit, bind_eval, bind_foreign, bind_scan, conventions, jobs  # noqa: E402
 
 
 def build_synthetic_classfile() -> bytes:
@@ -730,6 +730,88 @@ class BindingReaderTests(unittest.TestCase):
                                          byt_ts, int_ts, sig_ts, tr_full)
         with self.assertRaises(bind_classify.BindingError):
             clf_w.classify_all(["use_win_enum"], [("w.h", False)])
+        # 15. Round-22: tag/typedef same-name handles, non-poisoning failed_decl_names & macro-prefixed parens,
+        #     same-header #define->enum/const re-eval, Kleene fn-like & ternary pp, WebIDL typedefs, ptr_union ABI.
+        for cname, hdr, sym, exp_ct in (
+            ("posix", "typedef struct FILE FILE;\nint use_f(FILE *f);\n", "use_f", "FILE *"),
+            ("apple", "typedef struct CFMyRef *CFMyRef;\nvoid use_cf(CFMyRef x);\n", "use_cf", "CFMyRef"),
+            ("windows", "typedef struct HANDLE *HANDLE;\nvoid use_h(HANDLE h);\n", "use_h", "HANDLE"),
+            ("windows", "typedef struct IUnknown IUnknown;\nHRESULT CreateDev(IUnknown *dev);\n", "CreateDev", "IUnknown *"),
+        ):
+            r_sn = bind_c.CReader(self.convs[cname], type_ranges=tr_full)
+            r_sn.read_text(hdr)
+            m_sn = bind_classify.Classifier(f"Mod.SN_{sym}", self.convs[cname], surf, r_sn.unit, reserved, {},
+                                            byt_ts, int_ts, sig_ts, tr_full).classify_all([sym], [("sn.h", False)])
+            self.assertEqual(m_sn.functions[0].params[0].c_type, exp_ct)
+        mr2a = bind_c.CReader(self.convs["apple"], type_ranges=tr_full)
+        mr2a.read_text(
+            "typedef void (MY_CALLCONV *MyCb)(size_t);\nsize_t get_len(void);\n"
+            "typedef const struct __CFString *CFStringRef;\n"
+            "typedef void MY_ATTR (*UnrelatedCb)(CFStringRef);\nvoid use_str(CFStringRef s);\n"
+            "typedef int MY_ATTR (*CFBadPtrRef);\nvoid b2_1(CFBadPtrRef p);\n"
+            "typedef int MY_ATTR (CFBadArrRef[4]);\nvoid b2_2(CFBadArrRef p);\n"
+            "typedef void *MY_ATTR (**CFBadPPRef);\nvoid b2_3(CFBadPPRef p);\n"
+            "typedef void MY_ATTR (CFBadFnRef(int));\nvoid b2_4(CFBadFnRef p);\n"
+            "typedef int MY_ATTR ((CFBadP4Ref));\nvoid b2_5(CFBadP4Ref p);\n"
+            "typedef int (MY_ATTR)(*CFBadP5Ref);\nvoid b2_6(CFBadP5Ref p);\n"
+        )
+        m2_ok = bind_classify.Classifier("Mod.R22OK", self.convs["apple"], surf, mr2a.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all(["get_len", "use_str"], [("r22.h", False)])
+        self.assertEqual(m2_ok.functions[0].emitted_result, "i64")
+        for fn_nm in ("b2_1", "b2_2", "b2_3", "b2_4", "b2_5", "b2_6"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R22B", self.convs["apple"], surf, mr2a.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r22.h", False)])
+        mr2w = bind_c.CReader(self.convs["windows"], type_ranges=tr_full)
+        mr2w.read_text(
+            "typedef uint8_t LONG;\n#define K_B (LONG)-1\nenum E_B { EV_B = K_B };\n"
+            "typedef uint16_t DWORD;\n#define K_SHAD (DWORD)-1\n"
+            "enum E_SHAD : uint64_t { E_S = K_SHAD };\nstatic const int64_t K_REF = K_SHAD;\n"
+        )
+        self.assertEqual([mr2w.unit.consts["EV_B"].value, mr2w.unit.consts["E_S"].value, mr2w.unit.consts["K_REF"].value],
+                         ["255", "65535", "65535"])
+        mr2wp = bind_c.CReader(self.convs["windows"], type_ranges=tr_full)
+        mr2wp.read_text("typedef int *LONG;\n#define K_PTR (LONG)-1\nenum E_PTR { E_P = K_PTR };\n")
+        self.assertTrue(mr2wp.unit.tags["E_PTR"].eval_failed)
+        s_t, s_f, s_d = (self.convs["apple"].syntax_set("pp_true"),
+                         self.convs["apple"].syntax_set("pp_false"),
+                         self.convs["apple"].syntax_set("pp_defined"))
+        for expr, exp in (
+            ("FOO == 1 ? 1 : 0 && __OBJC__", 0), ("FOO == 1 ? 0 : 1 || __LP64__", 0),
+            ("__OBJC__ && __has_attribute(ns_returns_retained)", -1),
+            ("__has_feature(modules) || !__OBJC__", 1), ("__LP64__ || __has_feature(foo)", 1),
+        ):
+            self.assertEqual(bind_eval.eval_pp_cond(bind_c.C_TOKEN.findall(expr), s_t, s_f, s_d), exp, expr)
+        u_w22 = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
+            "typedef sequence<unsigned long> MySeq;\ninterface MySeq { void f(); };\n"
+            "typedef Promise<HTMLElement> MyProm;\ntypedef (DOMString or long) MyUnion;\n"
+            "typedef HTMLElement? MyOpt;\ninterface MyOpt { void f(); };\n"
+            "interface Api22 { void use_p(MyProm p); void use_u(MyUnion u); MyOpt get(); };\n", "w22.idl")
+        for sym in ("MySeq.f", "MyOpt.f", "Api22.use_p", "Api22.use_u"):
+            with self.assertRaises(bind_classify.BindingError, msg=sym):
+                bind_classify.Classifier("Mod.W22", self.convs["web"], surf, u_w22, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([sym], [("w22.idl", False)])
+        m_w22 = bind_classify.Classifier("Mod.W22OK", self.convs["web"], surf, u_w22, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all(["Api22.get"], [("w22.idl", False)])
+        self.assertEqual(m_w22.functions[0].emitted_result, "HTMLElement?")
+        for u_hdr, sym in (
+            ("typedef union { void *p; _Alignas(256) void *q; } dispatch_object_t; void f(dispatch_object_t x);", "f"),
+            ("typedef union __attribute__((aligned(256))) { void *p; } dispatch_object_t; void f(dispatch_object_t x);", "f"),
+            ("typedef union { void *p; } dispatch_object_t; dispatch_object_t make_obj(void);", "make_obj"),
+            ("typedef union { void *p; } _u; typedef _u dispatch_object_t; dispatch_object_t make_obj(void);", "make_obj"),
+            ("typedef union { void *p; } dispatch_object_t; void get_obj(dispatch_object_t *out);", "get_obj"),
+            ("typedef union { void *p; } dispatch_object_t; extern dispatch_object_t kMyObj;", "kMyObj"),
+        ):
+            ru2 = bind_c.CReader(self.convs["apple"], type_ranges=tr_full)
+            ru2.read_text(u_hdr)
+            with self.assertRaises(bind_classify.BindingError, msg=u_hdr):
+                bind_classify.Classifier("Mod.R22U", self.convs["apple"], surf, ru2.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([sym], [("u22.h", False)])
+        ru_ok = bind_c.CReader(self.convs["apple"], type_ranges=tr_full)
+        ru_ok.read_text("typedef union { void *p; void *q; } dispatch_object_t; void dispatch_resume(dispatch_object_t o);")
+        m_uok = bind_classify.Classifier("Mod.R22UOK", self.convs["apple"], surf, ru_ok.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all(["dispatch_resume"], [("u22.h", False)])
+        self.assertEqual(m_uok.functions[0].params[0].c_type, "void *")
 
     def test_jvm_classfile_and_jar_reader(self):
         class_bytes = build_synthetic_classfile()
@@ -829,6 +911,8 @@ class BindingReaderTests(unittest.TestCase):
             frozenset(tr_full), frozenset(n for n, (lo, _) in tr_full.items() if lo < 0), tr_full,
         ).classify_all(["NSArray.count"], [("Foundation/NSArray.h", True)])
         self.assertEqual(m_nsa.functions[0].emitted_result, "u64")
+        u_proto = bind_c.read_c_headers(self.convs["apple"], [("objc/Protocol.h", True)], type_ranges=tr_full)
+        self.assertEqual(u_proto.objc_paths, set())
 
 
 if __name__ == "__main__":

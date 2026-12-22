@@ -267,8 +267,9 @@ def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str
     return toks[:k], toks[k:]
 
 
-def failed_decl_names(toks: list[str], skip_toks: frozenset[str]) -> list[str]:
-    """Collects candidate declarator identifiers from an unparsed C declarator (skipping `[...]`/trailing `(...)`)."""
+def failed_decl_names(toks: list[str], skip_toks: frozenset[str],
+                      known: frozenset[str] = frozenset()) -> list[str]:
+    """Collects candidate declarator identifiers from an unparsed C declarator."""
     out, i, saw_id = [], 0, False
     while i < len(toks):
         t = toks[i]
@@ -277,11 +278,13 @@ def failed_decl_names(toks: list[str], skip_toks: frozenset[str]) -> list[str]:
         elif t == "(":
             rp = skip_balanced(toks, i, "(", ")")
             inner = toks[i + 1:rp - 1]
+            after_close = i > 0 and toks[i - 1] == ")"
+            tail_decl = (not after_close and bool(inner) and inner[0].isidentifier() and inner[0] not in known
+                         and (len(inner) == 1 or inner[1] in ("[", "(")))
             is_decl = (not saw_id or (inner and inner[0] in ("*", "^", "("))
-                       or (rp < len(toks) and toks[rp] in ("(", "["))
-                       or (rp == len(toks) and len(inner) == 1 and inner[0].isidentifier()))
+                       or (rp < len(toks) and toks[rp] in ("(", "[")) or (rp == len(toks) and tail_decl))
             if is_decl:
-                sub = failed_decl_names(inner, skip_toks)
+                sub = failed_decl_names(inner, skip_toks, known)
                 out.extend(sub)
                 saw_id = saw_id or bool(sub)
             i = rp
@@ -323,7 +326,7 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         rk = "unbindable" if (has_bad or sk == "unbindable") else sk
         suf = core[rp:]
         if suf and suf[0] == "(":
-            if skip_balanced(suf, 0, "(", ")") != len(suf):
+            if skip_balanced(suf, 0, "(", ")") != len(suf) or (len(suf) > 2 and suf[1] in ("*", "^", "(")):
                 return None
             return name, ptrs + sp, "unbindable" if rk == "unbindable" else "callable", None, False, pc, tc
         if suf and suf[0] == "[":
@@ -339,7 +342,8 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         return None
     name, suf = core[0], core[1:]
     if suf and suf[0] == "(":
-        if skip_balanced(suf, 0, "(", ")") != len(suf):
+        if (skip_balanced(suf, 0, "(", ")") != len(suf) or (len(suf) > 2 and suf[1] in ("*", "^", "("))
+                or (len(suf) > 3 and suf[1].isidentifier() and suf[2] == "(")):
             return None
         return name, ptrs, "unbindable" if has_bad else "callable", None, False, p_const, c_seen
     if is_blk:

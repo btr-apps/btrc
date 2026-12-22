@@ -111,18 +111,20 @@ def eval_pp_cond(toks: list[str], s_true: frozenset[str], s_false: frozenset[str
         if t in s_def:
             pos += 1
             paren = pos < n and toks[pos] == "("
-            pos += 1 if paren else 0
+            pos += int(paren)
             sym = toks[pos] if pos < n else ""
-            pos += 1 if pos < n else 0
-            if paren and pos < n and toks[pos] == ")":
-                pos += 1
+            pos += int(pos < n) + int(paren and pos + 1 < n and toks[pos + 1] == ")")
             return 1 if sym in s_true else (-1 if sym in s_false else 0)
         pos += 1
+        if pos < n and toks[pos] == "(":
+            pos, val = _skip_parens(toks, pos), 0
+        else:
+            val = 1 if t in s_true else (-1 if (t in s_false or t == "0") else 0)
         if pos < n and toks[pos] in PP_CMP:
-            while pos < n and toks[pos] not in ("&&", "||", ")"):
+            while pos < n and toks[pos] not in ("&&", "||", ")", "?", ":", ","):
                 pos = _skip_parens(toks, pos) if toks[pos] == "(" else pos + 1
             return 0
-        return 1 if t in s_true else (-1 if (t in s_false or t == "0") else 0)
+        return val
 
     def parse_and() -> int:
         nonlocal pos
@@ -206,9 +208,11 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
 
 
 def is_ptr_only_union(raw_members: list[list[str]], clean_fn, parse_ref, assume_nonnull: bool) -> bool:
-    """True iff a C union body has >= 1 member and every non-empty member is a single pointer field."""
+    """True iff a C union body has >= 1 member and every raw member is an unaligned single pointer field."""
     count = 0
     for cur in raw_members:
+        if "(" in cur:
+            return False
         cl, meta = clean_fn(cur)
         if not cl:
             continue
