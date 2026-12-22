@@ -120,17 +120,17 @@ class Classifier:
         return resolve_alias(ref, self.unit, self.conv, lambda r, ct="": self._has_handle(r, False, ct))
 
     def _is_text(self, ref: RawTypeRef, direction: str) -> bool:
-        return any(r.get("direction", direction) == direction and r.get("foreign") == ref.raw
-                   for r in self.conv.rules_of("text"))
+        return not ref.c_tag and any(r.get("direction", direction) == direction and r.get("foreign") == ref.raw
+                                     for r in self.conv.rules_of("text"))
 
     def _int_len_type(self, p: RawParam) -> str:
         lref = self._resolve_alias(p.type)
-        bt = ("" if lref.pointers != 0 or lref.array_len is not None or lref.sal_count
+        bt = ("" if lref.c_tag or lref.pointers != 0 or lref.array_len is not None or lref.sal_count
               else self.conv.type_maps.get(lref.raw, {}).get("to", ""))
         return bt if bt in self.int_types else ""
 
     def _buf_elem(self, ref: RawTypeRef) -> str | None:
-        mapped = self.conv.type_maps.get(ref.base, {}).get("to", "")
+        mapped = "" if ref.c_tag else self.conv.type_maps.get(ref.base, {}).get("to", "")
         return None if not mapped else (self._mp("rawByte") if mapped == self._mp("rawVoid") else mapped)
 
     def _is_buf_pair(self, nxt: RawParam, ref: RawTypeRef) -> bool:
@@ -150,7 +150,7 @@ class Classifier:
             at = self._mp("addrType").format(elem=bh.raw_type)
             return BoundParam(pname, "out_handle", self._opt(bh.name, nl), at, self._c_abi(ref), ref.raw,
                               tier, nl, handle=bh.name, elem_type=bh.raw_type, orig_idx=orig_idx)
-        if ref.pointers == 1 and ref.base in self.conv.type_maps and (
+        if ref.pointers == 1 and not ref.c_tag and ref.base in self.conv.type_maps and (
                 sc := self.conv.type_maps[ref.base]["to"]) != self._mp("rawVoid"):
             return BoundParam(pname, "out_scalar", sc, self._mp("addrType").format(elem=sc),
                               self._c_abi(ref), ref.raw, tier, elem_type=sc, orig_idx=orig_idx)
@@ -254,7 +254,7 @@ class Classifier:
                 bp = self._buf_param(pname, ref, self._buf_elem(ref), "convention", i, i + 1, raw_params[i + 1])
                 params.append(bp)
                 continue
-            if ref.pointers == 0 and ref.raw in self.conv.type_maps:
+            if ref.pointers == 0 and not ref.c_tag and ref.raw in self.conv.type_maps:
                 tm = self.conv.type_maps[ref.raw]
                 if tm["to"] == raw_void or (po and po != "nullable"):
                     raise self._err(f"invalid scalar parameter '{p.name or pname}' of '{sym_key}'")
@@ -309,7 +309,7 @@ class Classifier:
             ret_role, ret_null = "scalar", bool(rref.nullable is True)
             ret_type = self._opt(raw_res, ret_null)
             raw_res = ret_type if fn.kind in ("jvm_fn", "idl_fn") else raw_res
-        elif rref.pointers == 0 and rref.raw in self.conv.type_maps:
+        elif rref.pointers == 0 and not rref.c_tag and rref.raw in self.conv.type_maps:
             raw_res = self.conv.type_maps[rref.raw]["to"]
             ret_role, ret_null = ("unit" if raw_res == raw_void else "scalar"), bool(rref.nullable is True)
             if ret_null and (ret_role == "unit" or fn.kind in ("c_fn", "objc_msg")):
@@ -365,8 +365,9 @@ class Classifier:
                 raise self._err(cerr)
             return BoundConst(safe, "" if inline_lit else c.name, "scalar", bt, value=c.value)
         cref = self._resolve_alias(RawTypeRef(c.type_hint, c.type_hint, nullable=c.nullable,
-                                              in_nonnull_region=c.in_nonnull, c_tag=c.c_tag))
-        if c.type_hint == "cstr" or any(r.get("foreign") == cref.raw for r in self.conv.rules_of("text")):
+                                              in_nonnull_region=c.in_nonnull,
+                                              c_tag=c.c_tag if self.conv.reader == "c" else ""))
+        if c.type_hint == "cstr" or self._is_text(cref, "out") or self._is_text(cref, "inp"):
             if inline_lit:
                 raise self._err(f"constant '{sym_key}' from non-C11 header cannot be inlined")
             is_null = False if c.is_macro else (
@@ -382,8 +383,8 @@ class Classifier:
             is_null = False if c.is_macro else bool(
                 cref.nullable is True or (is_ptr and cref.nullable is not False and not cref.in_nonnull_region))
             return BoundConst(safe, c.name, "handle", self._opt(h.name, is_null), h.name, is_null, value=c.value)
-        if cref.raw in self.conv.type_maps and self.conv.type_maps[cref.raw]["to"] != self._mp("rawVoid"):
-            bt = self.conv.type_maps[cref.raw]["to"]
+        if not cref.c_tag and (tm := self.conv.type_maps.get(cref.raw)) and tm["to"] != self._mp("rawVoid"):
+            bt = tm["to"]
             if (self.conv.reader != "c" or inline_lit) and (
                     cerr := check_const_scalar(c, sym_key, bt, self.surf, self.type_ranges)):
                 raise self._err(cerr)

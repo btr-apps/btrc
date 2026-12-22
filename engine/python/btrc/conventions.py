@@ -130,6 +130,7 @@ class RawTypeRef:
     sal_bytes: bool = False
     inner_null: bool | None = None
     c_tag: str = ""
+    top_const: bool = False
 
 
 @dataclass

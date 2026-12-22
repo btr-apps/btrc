@@ -85,9 +85,9 @@ def enum_underlying_kind(items: list[tuple[str, int]]) -> int | None:
         return 0
     if 0 <= lo and hi <= 0xFFFFFFFF:
         return 1
-    if -0x8000000000000000 <= lo and hi <= 0x7FFFFFFFFFFFFFFF:
-        return 2
-    return 3 if lo >= 0 else None
+    if lo >= 0:
+        return 3
+    return 2 if -0x8000000000000000 <= lo and hi <= 0x7FFFFFFFFFFFFFFF else None
 
 
 def _parse_char_lit(tok: str) -> int | None:

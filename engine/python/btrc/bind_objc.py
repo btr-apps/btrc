@@ -74,6 +74,12 @@ def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, hea
                 params.append(RawParam(rest[prp] if has_name else f"arg{len(params)}",
                                        reader._parse_type_ref(pc, pm, assume_nonnull)))
                 i = prp + (1 if has_name else 0)
+            else:
+                has_name = i < len(rest) and rest[i].isidentifier() and rest[i] not in reader.s_attr_paren
+                oid = reader.conv.first_token("objc_id")
+                params.append(RawParam(rest[i] if has_name else f"arg{len(params)}",
+                                       reader._parse_type_ref([oid] if oid else [], {}, assume_nonnull)))
+                i += 1 if has_name else 0
         else:
             (sel_parts if not sel_parts and rest[i].isidentifier() and rest[i] not in reader.s_attr_paren
              else tail).append(rest[i])

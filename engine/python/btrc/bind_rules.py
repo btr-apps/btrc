@@ -78,7 +78,7 @@ def compute_emitted_result(ret_role: str, ret_type: str, status: dict[str, str],
 def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific_handle) -> RawTypeRef:
     """Unfolds foreign `type_alias` chains until reaching a specific handle, `typeMap`, or leaf type."""
     seen, cur = set(), ref
-    while cur.base in unit.types and cur.base not in seen:
+    while not cur.c_tag and cur.base in unit.types and cur.base not in seen:
         out_h = cur.pointers >= 2 and has_specific_handle(f"{cur.base} {'*' * (cur.pointers - 1)}", cur.c_tag)
         if (has_specific_handle(cur.raw, cur.c_tag) or has_specific_handle(cur.base, cur.c_tag) or out_h
                 or cur.raw in conv.type_maps or cur.base in conv.type_maps):
@@ -89,7 +89,9 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
         seen.add(cur.base)
         tgt = td.target
         ptrs = cur.pointers + tgt.pointers
-        is_c = tgt.is_const or (cur.is_const and (cur.pointers > 0 or tgt.pointers == 0))
+        is_c = (tgt.is_const or (cur.pointers > 0 and tgt.top_const)
+                or (cur.is_const and (cur.pointers > 0 or tgt.pointers == 0)))
+        top_c = cur.top_const if cur.pointers > 0 else (cur.top_const or tgt.top_const)
         arr_len = (0 if cur.array_len is not None and tgt.array_len is not None
                    else (cur.array_len if cur.array_len is not None else tgt.array_len))
         ct = conv.first_token("const_tok") if is_c and ptrs else ""
@@ -106,7 +108,7 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
             arr_len, cur.fn_ptr or tgt.fn_ptr, cur.sal_dir, cur.sal_count, cur.ownership_attr,
             cur.is_promise or tgt.is_promise, cur.seq_elem or tgt.seq_elem,
             cur.in_nonnull_region or tgt.in_nonnull_region, cur.sal_bytes or tgt.sal_bytes,
-            in_nl, cur.c_tag or tgt.c_tag,
+            in_nl, cur.c_tag or tgt.c_tag, top_c,
         )
     return cur
 
@@ -123,7 +125,7 @@ def status_rule(fn: RawFunc, ov: dict, conv: Convention, infallible: set[str]) -
         return {}
     for r in conv.rules_of("status"):
         types = {t.strip() for t in r.get("types", "").split(",") if t.strip()}
-        if "*" in types or fn.result.base in types or fn.result.raw in types:
+        if "*" in types or (not fn.result.c_tag and (fn.result.base in types or fn.result.raw in types)):
             return {**r, "tier": "convention"}
     return {}
 
@@ -149,7 +151,7 @@ def ret_ownership(fn: RawFunc, h: HandleSpec, ov: dict, conv: Convention) -> tup
 
 def is_valid_out_array(ref: RawTypeRef, po: str, conv: Convention, raw_void: str) -> bool:
     """True when a fixed-size C array parameter qualifies as a safe non-const scalar `out_array`."""
-    return (not ref.sal_count and ref.pointers == 0 and (ref.array_len or 0) > 0 and not ref.is_const
+    return (not ref.c_tag and not ref.sal_count and ref.pointers == 0 and (ref.array_len or 0) > 0 and not ref.is_const
             and po in ("", "out_array") and ref.base in conv.type_maps
             and conv.type_maps[ref.base]["to"] != raw_void and (
                 po == "out_array" or any(r.get("elem") == ref.base and int(r.get("count", "0")) == ref.array_len
@@ -205,9 +207,9 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
     if ((no_aggregate or (is_ptr_handle and ptrs == 0)) and c_tag) or (enum_kw and c_tag == enum_kw):
         return True
     base = norm_handle_key(s.rstrip("*").strip(), conv.first_token("const_tok"))
-    cur, seen = base, set()
+    cur, seen, in_tag = base, set(), bool(c_tag)
     while cur and cur not in seen:
-        if cur in conv.type_maps:
+        if not in_tag and cur in conv.type_maps:
             mapped = conv.type_maps[cur].get("to", "")
             if has_ptr or (is_ptr_handle and (ptrs == 0 or (raw_void and mapped != raw_void))):
                 return True
@@ -219,15 +221,15 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
             return True
         if (no_aggregate or (is_ptr_handle and ptrs == 0)) and td.kind == "aggregate":
             return True
-        if td.kind != "type_alias" or td.target is None:
+        if in_tag or td.kind != "type_alias" or td.target is None:
             break
         tgt = td.target
         new_ptrs = ptrs + tgt.pointers
-        if (tgt.fn_ptr is not None or tgt.array_len is not None or (has_ptr and tgt.pointers > 0)
+        if (tgt.fn_ptr is not None or tgt.array_len is not None or (has_ptr and (tgt.pointers > 0 or tgt.is_const))
                 or (is_ptr_handle and new_ptrs >= 2) or (enum_kw and tgt.c_tag == enum_kw)
                 or (tgt.c_tag and (no_aggregate or (is_ptr_handle and new_ptrs == 0)))):
             return True
-        ptrs, cur = new_ptrs, tgt.base
+        ptrs, cur, in_tag = new_ptrs, tgt.base, bool(tgt.c_tag)
     return False
 
 
@@ -241,7 +243,7 @@ def validate_choice_set(td, sym: str, conv: Convention, raw_i32: str, int_types:
         return "", [], f"choice type '{sym}' has no variants"
     if td.underlying:
         uref = alias_fn(RawTypeRef(td.underlying, td.underlying))
-        under = conv.type_maps.get(uref.raw, {}).get("to", "")
+        under = "" if uref.c_tag else conv.type_maps.get(uref.raw, {}).get("to", "")
         if under not in int_types:
             return "", [], f"choice type '{sym}' has unsupported underlying type '{td.underlying}'"
     else:

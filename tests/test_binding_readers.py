@@ -347,14 +347,16 @@ class BindingReaderTests(unittest.TestCase):
             "enum PartialFail { PF_A = 1, PF_B = 0xFFFFFFFFU, PF_C = (sizeof(int) > 0 ? 2 : 3) };\n"
             "enum AfterPF { AFTER_X = (~PF_A) >> 16 };\n"
             "typedef long double LD, LD2;\nLD2 get_ld(void);\n"
+            "typedef _BitInt(128) BI1, BI2;\nBI2 get_bi(void);\n"
             "typedef FILE * const * ConstFilePtr;\nvoid inspect_cfp(ConstFilePtr out);\n"
             "typedef FILE * const (*ConstFilePtr2);\nvoid inspect_cfp2(ConstFilePtr2 out);\n"
             "typedef const struct FILE { int fd; } *ConstFile;\nvoid take_cf(ConstFile f);\n"
             "typedef struct FILE { int fd; } const *ConstFile2;\nvoid take_cf2(ConstFile2 f);\n"
         )
         self.assertTrue(mr5.unit.types["AfterPF"].eval_failed)
-        self.assertNotIn("LD2", mr5.unit.types)
-        for fn_nm in ("get_ld", "inspect_cfp", "inspect_cfp2", "take_cf", "take_cf2"):
+        self.assertEqual(mr5.unit.types["LD2"].target.raw, "long double")
+        self.assertNotIn("BI2", mr5.unit.types)
+        for fn_nm in ("get_ld", "get_bi", "inspect_cfp", "inspect_cfp2", "take_cf", "take_cf2"):
             with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
                 bind_classify.Classifier("Mod.R15", self.convs["posix"], surf, mr5.unit, reserved, {},
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r15.h", False)])
@@ -363,6 +365,54 @@ class BindingReaderTests(unittest.TestCase):
         self.assertNotIn("NSFoo.doThing:", mr5o.unit.functions)
         self.assertIn("NSFoo.doThing::", mr5o.unit.functions)
         self.assertEqual(len(mr5o.unit.functions["NSFoo.doThing::"].params), 2)
+        # 9. Round-16: unsigned 64-bit plain enum, long double multi-decl, top_const, const struct, tag namespace, ObjC omitted type.
+        mr6a = bind_c.CReader(self.convs["apple"], type_ranges=tr_all)
+        mr6a.read_text(
+            "enum E64 { A64 = 0xFFFFFFFFU, B64, C64 = (~B64) >> 1 };\n"
+            "typedef NS_ENUM(uint64_t, Der64) { D64 = (~B64) >> 1 };\n"
+            "typedef long double (*LDP)(int), LD2, *LDPtr;\n"
+            "typedef long double (LDWrap), LD3;\n"
+            "typedef double _Complex (*CP)(int), CD2;\n"
+            "LD2 get_ld2(void);\nvoid fill_ld(LDPtr buf, size_t len);\nLD3 get_ld3(void);\nCD2 get_cd2(void);\n"
+            "double ok_sin(double x);\n"
+            "typedef NSString * const ConstNS;\nvoid read_ns(ConstNS *out);\n"
+            "@interface NSBar\n- (void)doThing:(NSString *)a :b;\n- (void)doOther:(NSString *)a withObj:b;\n@end\n"
+        )
+        self.assertEqual(mr6a.unit.consts["D64"].value, str(0x7FFFFFFF7FFFFFFF))
+        self.assertNotIn("double", mr6a.unit.types)
+        m_sin = bind_classify.Classifier("Mod.Sin", self.convs["apple"], surf, mr6a.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all(["ok_sin"], [("r16.h", False)])
+        self.assertEqual(m_sin.functions[0].ret_type, "f64")
+        self.assertEqual(len(mr6a.unit.functions["NSBar.doThing::"].params), 2)
+        self.assertEqual(len(mr6a.unit.functions["NSBar.doOther:withObj:"].params), 2)
+        for fn_nm in ("get_ld2", "fill_ld", "get_ld3", "get_cd2", "read_ns",
+                      "NSBar.doThing::", "NSBar.doOther:withObj:"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R16A", self.convs["apple"], surf, mr6a.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r16.h", False)])
+        mr6p = bind_c.CReader(self.convs["posix"], type_ranges=tr_all)
+        mr6p.read_text(
+            "typedef FILE * const CF1;\ntypedef CF1 CF2;\ntypedef CF1 *CFPtr;\n"
+            "void ins1(CF1 *out);\nvoid ins2(CF2 *out);\nvoid ins3(CFPtr out);\n"
+            "typedef const struct { int fd; } FILE, *ConstFile;\nvoid f_cf(ConstFile x);\nvoid f_file(FILE *x);\n"
+            "struct time_t { long sec; long nsec; };\n"
+            "struct time_t make_t(struct time_t x);\nvoid fill_t(struct time_t *buf, size_t len);\n"
+            "void get_t(struct time_t *out);\n"
+            "enum time_t { T0 = 0 };\nvoid get_et(enum time_t *out);\n"
+        )
+        for fn_nm in ("ins1", "ins2", "ins3", "f_cf", "f_file", "make_t", "fill_t", "get_t", "get_et"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R16P", self.convs["posix"], surf, mr6p.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r16p.h", False)])
+        mr6w = bind_c.CReader(self.convs["windows"], type_ranges=tr_all)
+        mr6w.read_text(
+            "typedef const struct _IThing { int v; } IThing;\nHRESULT take_th(IThing *p);\n"
+            "typedef const struct _IOther IOther;\nHRESULT take_oth(IOther *p);\n"
+        )
+        for fn_nm in ("take_th", "take_oth"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R16W", self.convs["windows"], surf, mr6w.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r16w.h", False)])
         rw_en = bind_c.CReader(self.convs["windows"], type_ranges=tr_all)
         rw_en.read_text("enum IMyEnum { IME_A = 1 };\nvoid use_win_enum(enum IMyEnum *p);\n")
         clf_w = bind_classify.Classifier("Mod.WinE", self.convs["windows"], surf, rw_en.unit, reserved, {},

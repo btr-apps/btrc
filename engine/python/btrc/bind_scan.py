@@ -106,11 +106,12 @@ def walk_graph(seeds, edges: dict[Path, set[Path]], stop: set[Path]) -> set[Path
 
 def parse_c_type_ref(toks: list[str], meta: dict, assume_nonnull: bool, conv: Convention,
                      s_const: frozenset[str], s_c_tags: frozenset[str],
-                     arr_len: int | None = None, extra_ptrs: int = 0) -> RawTypeRef:
+                     arr_len: int | None = None, extra_ptrs: int = 0, top_const: bool = False) -> RawTypeRef:
     """Builds a `RawTypeRef` from cleaned C/ObjC/SAL type tokens and extracted attribute metadata."""
     last_star = len(toks) if extra_ptrs else max((i for i, t in enumerate(toks) if t == "*"), default=len(toks))
     ptrs = sum(1 for t in toks if t == "*") + extra_ptrs
     is_const = any(t in s_const for t in (toks[:last_star] if ptrs else toks))
+    tc = top_const or (ptrs > 0 and not extra_ptrs and any(t in s_const for t in toks[last_star + 1:]))
     c_tag = next((t for t in toks if t in s_c_tags), "")
     skip = s_const | s_c_tags | conv.syntax_set("ptr_drop_qual")
     base_toks = [t for t in toks if t != "*" and t not in skip]
@@ -127,7 +128,7 @@ def parse_c_type_ref(toks: list[str], meta: dict, assume_nonnull: bool, conv: Co
     nullable = False if (nv is None and assume_nonnull and ptrs == 1) else nv
     return RawTypeRef(raw, base, ptrs, is_const, nullable, arr_len, None, meta.get("sal_dir", ""),
                       meta.get("sal_count", ""), meta.get("own", ""), in_nonnull_region=assume_nonnull,
-                      sal_bytes=bool(meta.get("sal_bytes")), inner_null=inner_null, c_tag=c_tag)
+                      sal_bytes=bool(meta.get("sal_bytes")), inner_null=inner_null, c_tag=c_tag, top_const=tc)
 
 
 def skip_balanced(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int:
@@ -246,7 +247,8 @@ def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str
                        s_c_tags: frozenset[str]) -> tuple[list[str], list[str]]:
     """Splits a C11 typedef's first declarator into `(base_specifiers, declarator_tokens)`."""
     cv = s_const | conv.syntax_set("ptr_drop_qual")
-    spec_words = (conv.syntax_set("qualifiers") - cv) | {w for k in conv.type_maps if " " in k for w in k.split()}
+    spec_words = ((conv.syntax_set("qualifiers") - cv) | conv.syntax_set("c_type_kw")
+                  | {w for k in conv.type_maps if " " in k for w in k.split()})
     k, n = 0, len(toks)
     while k < n and toks[k] in cv:
         k += 1
@@ -266,9 +268,10 @@ def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str
 
 
 def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: frozenset[str],
-                       eval_fn, s_const: frozenset[str] = frozenset()
-                       ) -> tuple[str, int, str, int | None, bool, bool] | None:
-    """Recursively parses one C/ObjC declarator into `(name, ptrs, kind, arr_len, had_arr, ptr_const)`."""
+                       eval_fn, s_const: frozenset[str] = frozenset(),
+                       forbid: frozenset[str] = frozenset()
+                       ) -> tuple[str, int, str, int | None, bool, bool, bool] | None:
+    """Recursively parses one C/ObjC declarator into `(name, ptrs, kind, arr_len, had_arr, ptr_const, top_const)`."""
     i, ptrs, is_blk, c_seen, p_const = 0, 0, False, False, False
     while i < len(toks) and (toks[i] == "*" or toks[i] in block_ops or toks[i] in drop_quals):
         if toks[i] == "*" or toks[i] in block_ops:
@@ -282,29 +285,36 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         return None
     if core[0] == "(":
         rp = skip_balanced(core, 0, "(", ")")
-        sub = parse_c_declarator(core[1:rp - 1], block_ops, drop_quals, eval_fn, s_const)
+        sub = parse_c_declarator(core[1:rp - 1], block_ops, drop_quals, eval_fn, s_const, forbid)
         if sub is None:
             return None
-        name, sp, sk, sa, sh, spc = sub
+        name, sp, sk, sa, sh, spc, stc = sub
         pc = p_const or spc or (c_seen and sp > 0)
+        tc = stc if sp > 0 else (stc or c_seen)
         suf = core[rp:]
         if suf and suf[0] == "(":
-            return name, ptrs + sp, "callable", None, False, pc
+            if skip_balanced(suf, 0, "(", ")") != len(suf):
+                return None
+            return name, ptrs + sp, "callable", None, False, pc, tc
         if suf and suf[0] == "[":
             if sp > 0 or sk != "plain" or sh:
-                return name, ptrs + sp, "ptr_array" if (sp > 0 and sk == "plain") else sk, 0, True, pc
+                return name, ptrs + sp, "ptr_array" if (sp > 0 and sk == "plain") else sk, 0, True, pc, tc
             _, alen, harr = strip_array_dims(["_"] + suf, eval_fn)
-            return name, ptrs, "plain", alen, harr, pc
-        return name, ptrs + sp, "callable" if is_blk else sk, sa, sh, pc
-    if not core[0].isidentifier():
+            return name, ptrs, "plain", alen, harr, pc, tc
+        return (name, ptrs + sp, "callable" if is_blk else sk, sa, sh, pc, tc) if not suf else None
+    if not core[0].isidentifier() or core[0] in forbid:
         return None
     name, suf = core[0], core[1:]
-    if is_blk or (suf and suf[0] == "("):
-        return name, ptrs, "callable", None, False, p_const
+    if suf and suf[0] == "(":
+        if skip_balanced(suf, 0, "(", ")") != len(suf):
+            return None
+        return name, ptrs, "callable", None, False, p_const, c_seen
+    if is_blk:
+        return (name, ptrs, "callable", None, False, p_const, c_seen) if not suf else None
     if suf and suf[0] == "[":
         _, alen, harr = strip_array_dims([name] + suf, eval_fn)
-        return name, ptrs, "plain", alen, harr, p_const
-    return (name, ptrs, "plain", None, False, p_const) if not suf else None
+        return name, ptrs, "plain", alen, harr, p_const, c_seen
+    return (name, ptrs, "plain", None, False, p_const, c_seen) if not suf else None
 
 
 def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str],

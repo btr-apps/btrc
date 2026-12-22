@@ -35,6 +35,7 @@ class CReader:
         self.s_objc_if = conv.syntax_union("objc_interface", "objc_protocol")
         self.s_tags = conv.syntax_union("type_decl", "struct_kw", "union_kw", "enum_kw")
         self.s_c_tags, self.s_block = conv.syntax_union("struct_kw", "union_kw", "enum_kw"), conv.syntax_set("block_op")
+        self.s_forbid = self.s_c_tags | conv.syntax_set("c_type_kw")
         self.s_attr_paren = self.s_ign | conv.syntax_union("storage", "avail_macro", "sal_in_reads", "sal_out_writes")
         self._const_macros = {r["macro"]: r["type"] for r in conv.rules_of("const_macro")
                               if "macro" in r and "type" in r}
@@ -151,10 +152,13 @@ class CReader:
         return clean_attrs(toks, self.conv, self.s_ign)
 
     def _resolve_scalar(self, name: str) -> str:
-        cur, seen = self._parse_type_ref(name.split(), {}, False).raw, set()
+        tr = self._parse_type_ref(name.split(), {}, False)
+        if tr.c_tag or tr.pointers > 0:
+            return ""
+        cur, seen = tr.raw, set()
         while cur and cur not in seen and cur not in self.cast_ranges:
             td = self.unit.types.get(cur)
-            if td is None or td.kind != "type_alias" or td.target is None or td.target.pointers > 0:
+            if td is None or td.kind != "type_alias" or td.target is None or td.target.pointers > 0 or td.target.c_tag:
                 break
             seen.add(cur)
             cur = td.target.raw
@@ -198,7 +202,7 @@ class CReader:
                 and any(t in self.s_const for t in lhs[:-1])):
             tref, cn = self._parse_type_ref(lhs[:-1], meta, assume_nonnull), lhs[-1]
             tv = self._eval_typed(" ".join(clean[eq_i + 1:])) if eq_i < len(clean) else None
-            res = self._resolve_scalar(tref.raw) if tref.pointers == 0 else ""
+            res = self._resolve_scalar(tref.raw) if tref.pointers == 0 and not tref.c_tag else ""
             is_b = bool(self.bool_type and self.conv.type_maps.get(res, {}).get("to") == self.bool_type)
             cv = (convert_c_const(tv[0], self.cast_ranges.get(res), is_b)
                   if res in self.conv.type_maps and tv is not None else None)
@@ -211,10 +215,10 @@ class CReader:
 
     def _store_decl(self, base_spec: list[str], decl_toks: list[str], dm: dict, header: str,
                     assume_nonnull: bool = False, plain_fn=None) -> str | None:
-        parsed = parse_c_declarator(decl_toks, self.s_block, self.drop_quals, self._eval, self.s_const)
+        parsed = parse_c_declarator(decl_toks, self.s_block, self.drop_quals, self._eval, self.s_const, self.s_forbid)
         if parsed is None:
             return None
-        dname, ptrs, kind, alen, harr, p_const = parsed
+        dname, ptrs, kind, alen, harr, p_const, t_const = parsed
         if kind == "callable":
             fn_stub = RawFunc(dname, RawTypeRef("", ""))
             tref = RawTypeRef(" ".join(base_spec + decl_toks), dname, max(ptrs, 1), fn_ptr=fn_stub)
@@ -227,7 +231,8 @@ class CReader:
             return dname
         else:
             ct = [self.conv.first_token("const_tok")] if p_const and ptrs and self.conv.first_token("const_tok") else []
-            tref = self._parse_type_ref(base_spec + ct + ["*"] * ptrs, dm, assume_nonnull, alen if harr else None)
+            tref = self._parse_type_ref(base_spec + ct + ["*"] * ptrs, dm, assume_nonnull,
+                                        alen if harr else None, top_const=t_const)
             self.unit.types[dname] = RawType(dname, "type_alias", target=tref, header=header)
         return ""
 
@@ -269,7 +274,8 @@ class CReader:
                 if any(t in self.s_const for t in cl[:j]) and c_tok and not ct:
                     ct, bt = [c_tok], [c_tok] + base_toks
                 cl = cl[j:]
-            if (plain := self._store_decl(bt, cl, dm, header, assume_nonnull, plain_fn)) and not has_tag:
+            pfn = None if ct else plain_fn
+            if (plain := self._store_decl(bt, cl, dm, header, assume_nonnull, pfn)) and not has_tag:
                 bt, has_tag = ct + [plain], True
 
     def _parse_enum(self, toks: list[str], header: str, real: Path | None, is_typedef: bool = False,
@@ -380,9 +386,10 @@ class CReader:
             params.append(RawParam(pname, self._parse_type_ref(cl, meta, assume_nonnull, arr_len, decayed)))
         return params, variadic
 
-    def _parse_type_ref(self, toks: list[str], meta: dict, assume_nonnull: bool,
-                        arr_len: int | None = None, extra_ptrs: int = 0) -> RawTypeRef:
-        return parse_c_type_ref(toks, meta, assume_nonnull, self.conv, self.s_const, self.s_c_tags, arr_len, extra_ptrs)
+    def _parse_type_ref(self, toks: list[str], meta: dict, assume_nonnull: bool, arr_len: int | None = None,
+                        extra_ptrs: int = 0, top_const: bool = False) -> RawTypeRef:
+        return parse_c_type_ref(toks, meta, assume_nonnull, self.conv, self.s_const, self.s_c_tags,
+                                arr_len, extra_ptrs, top_const)
 
     def _parse_objc(self, toks: list[str], pos: int, header: str, assume_nonnull: bool,
                     real: Path | None) -> tuple[int, bool]:
