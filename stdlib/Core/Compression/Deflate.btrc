@@ -1,0 +1,383 @@
+//! Deflate: pure-btrc RFC 1951 raw Deflate decompressor (stored, fixed & dynamic Huffman) and LZ77+fixed Huffman compressor.
+
+import Library.Core.Bytes.BitStream;
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Compression.DeflateTables;
+import Library.Core.Error;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+
+class HuffmanDecoder {
+	public Vector<i64> counts;
+	public Vector<i64> symbols;
+
+	public HuffmanDecoder(Vector<i64> lengths, i64 numSyms) {
+		Vector<i64> cnt = Vector<i64>(16);
+		cnt.resize(16, 0);
+		i64 maxLen = 0;
+		for (i64 i = 0; i < numSyms; i += 1) {
+			i64 len = lengths.get(i);
+			if (len < 0 || len > 15) {
+				throw CompressionError("invalid Huffman code length");
+			}
+			if (len > 0) {
+				cnt.set(len, cnt.get(len) + 1);
+				if (len > maxLen) {
+					maxLen = len;
+				}
+			}
+		}
+		// Check for oversubscribed tree.
+		i64 left = 1;
+		for (i64 len = 1; len <= 15; len += 1) {
+			left = (left << 1) - cnt.get(len);
+			if (left < 0) {
+				throw CompressionError("oversubscribed Huffman code tree");
+			}
+		}
+		Vector<i64> offsets = Vector<i64>(16);
+		offsets.resize(16, 0);
+		i64 total = 0;
+		for (i64 len = 1; len <= 15; len += 1) {
+			offsets.set(len, total);
+			total += cnt.get(len);
+		}
+		Vector<i64> syms = Vector<i64>(total);
+		syms.resize(total, 0);
+		for (i64 sym = 0; sym < numSyms; sym += 1) {
+			i64 len = lengths.get(sym);
+			if (len > 0) {
+				i64 pos = offsets.get(len);
+				syms.set(pos, sym);
+				offsets.set(len, pos + 1);
+			}
+		}
+		self.counts = cnt;
+		self.symbols = syms;
+	}
+
+	/// Decodes one canonical Huffman symbol from `reader` (LSB-first bitstream, MSB-first codes).
+	public i64 decode(BitReader reader) {
+		i64 code = 0;
+		i64 first = 0;
+		i64 index = 0;
+		for (i64 len = 1; len <= 15; len += 1) {
+			code = (code << 1) | i64(reader.readBitsLSB(1));
+			i64 count = self.counts.get(len);
+			if (code - count < first) {
+				return self.symbols.get(index + (code - first));
+			}
+			index += count;
+			first = (first + count) << 1;
+		}
+		throw CompressionError("invalid Huffman code in Deflate stream");
+	}
+}
+
+/// Pure-btrc RFC 1951 raw Deflate compressor and decompressor.
+public class Deflate {
+	private static HuffmanDecoder fixedLitTree() {
+		Vector<i64> lens = Vector<i64>(288);
+		for (i64 i = 0; i < 288; i += 1) {
+			lens.push(deflateFixedLitBits(i));
+		}
+		return HuffmanDecoder(lens, 288);
+	}
+
+	private static HuffmanDecoder fixedDistTree() {
+		Vector<i64> lens = Vector<i64>(32);
+		for (i64 i = 0; i < 32; i += 1) {
+			lens.push(5);
+		}
+		return HuffmanDecoder(lens, 32);
+	}
+
+	private static (HuffmanDecoder, HuffmanDecoder) readDynamicTrees(BitReader br) {
+		i64 hlit = i64(br.readBitsLSB(5)) + 257;
+		i64 hdist = i64(br.readBitsLSB(5)) + 1;
+		i64 hclen = i64(br.readBitsLSB(4)) + 4;
+		if (hlit > 286 || hdist > 30) {
+			throw CompressionError("invalid dynamic Huffman header counts");
+		}
+		Vector<i64> clLens = Vector<i64>(19);
+		clLens.resize(19, 0);
+		for (i64 i = 0; i < hclen; i += 1) {
+			clLens.set(deflateCodeLenOrder(i), i64(br.readBitsLSB(3)));
+		}
+		HuffmanDecoder clTree = HuffmanDecoder(clLens, 19);
+		i64 total = hlit + hdist;
+		Vector<i64> lengths = Vector<i64>(total);
+		while (lengths.length < total) {
+			i64 sym = clTree.decode(br);
+			if (sym < 16) {
+				lengths.push(sym);
+			} else {
+				if (sym == 16) {
+					if (lengths.length == 0) {
+						throw CompressionError("repeat code 16 with no previous length");
+					}
+					i64 prev = lengths.get(lengths.length - 1);
+					i64 rep = i64(br.readBitsLSB(2)) + 3;
+					if (lengths.length + rep > total) {
+						throw CompressionError("code length repeat exceeds total");
+					}
+					for (i64 k = 0; k < rep; k += 1) {
+						lengths.push(prev);
+					}
+				} else {
+					if (sym == 17) {
+						i64 rep = i64(br.readBitsLSB(3)) + 3;
+						if (lengths.length + rep > total) {
+							throw CompressionError("zero repeat 17 exceeds total");
+						}
+						for (i64 k = 0; k < rep; k += 1) {
+							lengths.push(0);
+						}
+					} else {
+						if (sym == 18) {
+							i64 rep = i64(br.readBitsLSB(7)) + 11;
+							if (lengths.length + rep > total) {
+								throw CompressionError("zero repeat 18 exceeds total");
+							}
+							for (i64 k = 0; k < rep; k += 1) {
+								lengths.push(0);
+							}
+						} else {
+							throw CompressionError("invalid code-length symbol");
+						}
+					}
+				}
+			}
+		}
+		Vector<i64> litLens = lengths.slice(0, hlit);
+		Vector<i64> distLens = lengths.slice(hlit, total);
+		return (HuffmanDecoder(litLens, hlit), HuffmanDecoder(distLens, hdist));
+	}
+
+	private static void decodeHuffmanBlock(BitReader br, HuffmanDecoder litTree, HuffmanDecoder distTree, ByteBuffer out) {
+		while (true) {
+			i64 sym = litTree.decode(br);
+			if (sym < 256) {
+				out.pushU8(u8(sym));
+			} else {
+				if (sym == 256) {
+					return;
+				}
+				i64 lenIdx = sym - 257;
+				if (lenIdx < 0 || lenIdx >= 29) {
+					throw CompressionError("invalid Deflate length symbol");
+				}
+				i64 length = deflateLenBase(lenIdx) + i64(br.readBitsLSB(deflateLenExtra(lenIdx)));
+				i64 distSym = distTree.decode(br);
+				if (distSym < 0 || distSym >= 30) {
+					throw CompressionError("invalid Deflate distance symbol");
+				}
+				i64 dist = deflateDistBase(distSym) + i64(br.readBitsLSB(deflateDistExtra(distSym)));
+				if (dist <= 0 || dist > out.length) {
+					throw CompressionError("Deflate backreference distance exceeds output buffer");
+				}
+				for (i64 i = 0; i < length; i += 1) {
+					u8 b = out[out.length - dist];
+					out.pushU8(b);
+				}
+			}
+		}
+	}
+
+	/// Decompresses a raw RFC 1951 Deflate stream, returning `(output, bytesConsumed)`.
+	public static (MemoryRange<u8>, i64) decompressWithConsumed(MemoryRange<u8> input) {
+		BitReader br = BitReader(input);
+		ByteBuffer out = ByteBuffer(input.length * 2 + 16);
+		bool isFinal = false;
+		while (!isFinal) {
+			isFinal = br.readBitsLSB(1) != 0;
+			u64 btype = br.readBitsLSB(2);
+			if (btype == 0) {
+				br.alignToByte();
+				u16 len = u16(br.readAlignedByte()) | (u16(br.readAlignedByte()) << 8);
+				u16 nlen = u16(br.readAlignedByte()) | (u16(br.readAlignedByte()) << 8);
+				if ((len ^ nlen) != 0xFFFF) {
+					throw CompressionError("corrupt Deflate stored block length complement");
+				}
+				MemoryRange<u8> raw = br.readAlignedBytes(i64(len));
+				out.writeBytes(raw);
+			} else {
+				if (btype == 1) {
+					Deflate.decodeHuffmanBlock(br, Deflate.fixedLitTree(), Deflate.fixedDistTree(), out);
+				} else {
+					if (btype == 2) {
+						var (lt, dt) = Deflate.readDynamicTrees(br);
+						Deflate.decodeHuffmanBlock(br, lt, dt, out);
+					} else {
+						throw CompressionError("reserved Deflate block type 3");
+					}
+				}
+			}
+		}
+		br.alignToByte();
+		return (out.toMemoryRange(), br.bytePosition);
+	}
+
+	/// Decompresses a raw RFC 1951 Deflate stream.
+	public static MemoryRange<u8> decompress(MemoryRange<u8> input) {
+		var (out, _) = Deflate.decompressWithConsumed(input);
+		return out;
+	}
+
+	/// Compresses `input` using RFC 1951 stored (uncompressed) Deflate blocks.
+	public static MemoryRange<u8> compressStored(MemoryRange<u8> input) {
+		ByteBuffer out = ByteBuffer(input.length + 16);
+		i64 n = input.length;
+		if (n == 0) {
+			out.pushU8(0x01);
+			out.writeU16LE(0);
+			out.writeU16LE(0xFFFF);
+			return out.toMemoryRange();
+		}
+		i64 off = 0;
+		while (off < n) {
+			i64 chunk = n - off;
+			if (chunk > 65535) {
+				chunk = 65535;
+			}
+			bool last = (off + chunk) == n;
+			out.pushU8(last ? u8(0x01) : u8(0x00));
+			u16 ulen = u16(chunk);
+			out.writeU16LE(ulen);
+			out.writeU16LE(u16(~ulen));
+			out.writeBytes(input.slice(off, chunk));
+			off += chunk;
+		}
+		return out.toMemoryRange();
+	}
+
+	private static void writeFixedLit(BitWriter bw, i64 sym) {
+		if (sym <= 143) {
+			u32 rev = Bits.bitReverseLow(u32(0x30 + sym), 8);
+			bw.writeBitsLSB(u64(rev), 8);
+		} else {
+			if (sym <= 255) {
+				u32 rev = Bits.bitReverseLow(u32(0x190 + (sym - 144)), 9);
+				bw.writeBitsLSB(u64(rev), 9);
+			} else {
+				if (sym <= 279) {
+					u32 rev = Bits.bitReverseLow(u32(sym - 256), 7);
+					bw.writeBitsLSB(u64(rev), 7);
+				} else {
+					u32 rev = Bits.bitReverseLow(u32(0xC0 + (sym - 280)), 8);
+					bw.writeBitsLSB(u64(rev), 8);
+				}
+			}
+		}
+	}
+
+	private static void writeLengthDistance(BitWriter bw, i64 length, i64 dist) {
+		i64 lenIdx = 28;
+		if (length < 258) {
+			for (i64 i = 0; i < 28; i += 1) {
+				i64 base = deflateLenBase(i);
+				i64 nextBase = deflateLenBase(i + 1);
+				if (length >= base && length < nextBase) {
+					lenIdx = i;
+					break;
+				}
+			}
+		}
+		Deflate.writeFixedLit(bw, 257 + lenIdx);
+		i64 lExtra = deflateLenExtra(lenIdx);
+		if (lExtra > 0) {
+			bw.writeBitsLSB(u64(length - deflateLenBase(lenIdx)), lExtra);
+		}
+		i64 distIdx = 29;
+		for (i64 i = 0; i < 29; i += 1) {
+			if (dist >= deflateDistBase(i) && dist < deflateDistBase(i + 1)) {
+				distIdx = i;
+				break;
+			}
+		}
+		u32 revDist = Bits.bitReverseLow(u32(distIdx), 5);
+		bw.writeBitsLSB(u64(revDist), 5);
+		i64 dExtra = deflateDistExtra(distIdx);
+		if (dExtra > 0) {
+			bw.writeBitsLSB(u64(dist - deflateDistBase(distIdx)), dExtra);
+		}
+	}
+
+	private static i64 hash3(MemoryRange<u8> data, i64 pos) {
+		u32 h = (u32(data[pos]) << 10) ^ (u32(data[pos + 1]) << 5) ^ u32(data[pos + 2]);
+		return i64((h * 2654435761) >> 18) & 16383;
+	}
+
+	/// Compresses `input` into a raw RFC 1951 Deflate stream using LZ77 matching + fixed Huffman codes.
+	public static MemoryRange<u8> compress(MemoryRange<u8> input) {
+		i64 n = input.length;
+		if (n == 0) {
+			BitWriter bw = BitWriter(4);
+			bw.writeBitsLSB(1, 1);
+			bw.writeBitsLSB(1, 2);
+			Deflate.writeFixedLit(bw, 256);
+			return bw.finishLSB();
+		}
+		BitWriter bw = BitWriter(n + 16);
+		bw.writeBitsLSB(1, 1); // BFINAL = 1
+		bw.writeBitsLSB(1, 2); // BTYPE = 01 (fixed Huffman)
+		MemoryRange<i64> head = MemoryRange.allocate<i64>(16384);
+		head.fill(-1);
+		MemoryRange<i64> prev = MemoryRange.allocate<i64>(32768);
+		prev.fill(-1);
+		i64 pos = 0;
+		while (pos < n) {
+			i64 bestLen = 0;
+			i64 bestDist = 0;
+			if (pos + 3 <= n) {
+				i64 h = Deflate.hash3(input, pos);
+				i64 cand = head[h];
+				prev[pos & 32767] = cand;
+				head[h] = pos;
+				i64 steps = 0;
+				while (cand >= 0 && steps < 32) {
+					i64 dist = pos - cand;
+					if (dist <= 0 || dist > 32768) {
+						break;
+					}
+					i64 maxMatch = n - pos;
+					if (maxMatch > 258) {
+						maxMatch = 258;
+					}
+					if (input[cand] == input[pos] && input[cand + 1] == input[pos + 1] && input[cand + 2] == input[pos + 2]) {
+						i64 mlen = 3;
+						while (mlen < maxMatch && input[cand + mlen] == input[pos + mlen]) {
+							mlen += 1;
+						}
+						if (mlen > bestLen) {
+							bestLen = mlen;
+							bestDist = dist;
+							if (bestLen == maxMatch) {
+								break;
+							}
+						}
+					}
+					cand = prev[cand & 32767];
+					steps += 1;
+				}
+			}
+			if (bestLen >= 3) {
+				Deflate.writeLengthDistance(bw, bestLen, bestDist);
+				// Insert skipped positions into the hash chain for better compression ratio.
+				for (i64 k = 1; k < bestLen && pos + k + 3 <= n; k += 1) {
+					i64 p = pos + k;
+					i64 hk = Deflate.hash3(input, p);
+					prev[p & 32767] = head[hk];
+					head[hk] = p;
+				}
+				pos += bestLen;
+			} else {
+				Deflate.writeFixedLit(bw, i64(input[pos]));
+				pos += 1;
+			}
+		}
+		Deflate.writeFixedLit(bw, 256);
+		return bw.finishLSB();
+	}
+}

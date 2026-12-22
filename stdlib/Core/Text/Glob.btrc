@@ -1,0 +1,231 @@
+//! Glob: pure-btrc linear-time glob matching supporting `*`, `**`, `?`, `[a-z]`, `[!a-z]`, and escapes.
+
+import Library.Core.String;
+import Library.Core.Vector;
+
+enum GlobTokenKind : u8 { Literal = 0, AnyChar = 1, Star = 2, GlobStar = 3, GlobStarDir = 4, CharClass = 5 }
+
+class GlobToken {
+	public GlobTokenKind kind;
+	public u8 ch;
+	public bool negated;
+	public Vector<u8> rangeLo;
+	public Vector<u8> rangeHi;
+
+	public GlobToken(GlobTokenKind kind, u8 ch = 0) {
+		self.kind = kind;
+		self.ch = ch;
+		self.negated = false;
+		self.rangeLo = Vector<u8>();
+		self.rangeHi = Vector<u8>();
+	}
+
+	public bool matchesByte(u8 b, bool pathMode) {
+		if (self.kind == GlobTokenKind.Literal) {
+			return b == self.ch;
+		}
+		if (self.kind == GlobTokenKind.AnyChar) {
+			return !pathMode || b != 47;
+		}
+		if (self.kind == GlobTokenKind.CharClass) {
+			if (pathMode && b == 47) {
+				return false;
+			}
+			bool found = false;
+			for (i64 i = 0; i < self.rangeLo.length; i += 1) {
+				if (b >= self.rangeLo.get(i) && b <= self.rangeHi.get(i)) {
+					found = true;
+					break;
+				}
+			}
+			return self.negated ? !found : found;
+		}
+		return false;
+	}
+}
+
+/// Pure-btrc linear-time glob matcher (zero catastrophic backtracking).
+public class Glob {
+	private static Vector<GlobToken> tokenize(string pattern, bool pathMode) {
+		Vector<GlobToken> tokens = Vector<GlobToken>();
+		i64 i = 0;
+		i64 n = pattern.length;
+		while (i < n) {
+			u8 c = pattern.byteAt(i);
+			if (c == 92 && i + 1 < n) {
+				tokens.push(GlobToken(GlobTokenKind.Literal, pattern.byteAt(i + 1)));
+				i += 2;
+				continue;
+			}
+			if (c == 42) {
+				i64 starStart = i;
+				bool isDouble = false;
+				while (i + 1 < n && pattern.byteAt(i + 1) == 42) {
+					isDouble = true;
+					i += 1;
+				}
+				if (isDouble && pathMode && (starStart == 0 || pattern.byteAt(starStart - 1) == 47) && i + 1 < n && pattern.byteAt(i + 1) == 47) {
+					// `**/` at path-segment start matches zero or more complete directory segments ending in `/`.
+					tokens.push(GlobToken(GlobTokenKind.GlobStarDir));
+					i += 2;
+					continue;
+				}
+				if (isDouble || !pathMode) {
+					tokens.push(GlobToken(GlobTokenKind.GlobStar));
+				} else {
+					tokens.push(GlobToken(GlobTokenKind.Star));
+				}
+				i += 1;
+				continue;
+			}
+			if (c == 63) {
+				tokens.push(GlobToken(GlobTokenKind.AnyChar));
+				i += 1;
+				continue;
+			}
+			if (c == 91) {
+				i64 j = i + 1;
+				bool neg = false;
+				if (j < n && (pattern.byteAt(j) == 33 || pattern.byteAt(j) == 94)) {
+					neg = true;
+					j += 1;
+				}
+				GlobToken tok = GlobToken(GlobTokenKind.CharClass);
+				tok.negated = neg;
+				bool closed = false;
+				bool first = true;
+				while (j < n) {
+					u8 ch = pattern.byteAt(j);
+					if (ch == 93 && !first) {
+						closed = true;
+						j += 1;
+						break;
+					}
+					first = false;
+					if (ch == 92 && j + 1 < n) {
+						j += 1;
+						ch = pattern.byteAt(j);
+					}
+					if (j + 2 < n && pattern.byteAt(j + 1) == 45 && pattern.byteAt(j + 2) != 93) {
+						u8 endCh = pattern.byteAt(j + 2);
+						i64 nextJ = j + 3;
+						if (endCh == 92 && j + 3 < n) {
+							endCh = pattern.byteAt(j + 3);
+							nextJ = j + 4;
+						}
+						tok.rangeLo.push(ch <= endCh ? ch : endCh);
+						tok.rangeHi.push(ch <= endCh ? endCh : ch);
+						j = nextJ;
+					} else {
+						tok.rangeLo.push(ch);
+						tok.rangeHi.push(ch);
+						j += 1;
+					}
+				}
+				if (closed) {
+					tokens.push(tok);
+					i = j;
+					continue;
+				}
+				tokens.push(GlobToken(GlobTokenKind.Literal, 91));
+				i += 1;
+				continue;
+			}
+			tokens.push(GlobToken(GlobTokenKind.Literal, c));
+			i += 1;
+		}
+		return tokens;
+	}
+
+	/// Matches `text` against `pattern` in path mode (`*` stops at `/`, `**` crosses `/`, `**/` matches
+	/// zero or more whole directory segments without ever consuming a partial filename prefix).
+	public static bool matchPath(string pattern, string text) {
+		return Glob.run(pattern, text, true);
+	}
+
+	/// Matches `text` against `pattern` (`*` and `**` both match any characters including `/`).
+	public static bool match(string pattern, string text) {
+		return Glob.run(pattern, text, false);
+	}
+
+	private static bool run(string pattern, string text, bool pathMode) {
+		Vector<GlobToken> tokens = Glob.tokenize(pattern, pathMode);
+		i64 m = tokens.length;
+		// `cur[k]` = at start/boundary of token k; `mid[k]` = inside a consumed non-'/' segment of GlobStarDir k.
+		Vector<bool> cur = Vector<bool>(m + 1);
+		cur.resize(m + 1, false);
+		Vector<bool> mid = Vector<bool>(m + 1);
+		mid.resize(m + 1, false);
+		Vector<bool> nxt = Vector<bool>(m + 1);
+		nxt.resize(m + 1, false);
+		Vector<bool> nxtMid = Vector<bool>(m + 1);
+		nxtMid.resize(m + 1, false);
+		cur.set(0, true);
+		Glob.expand(tokens, cur);
+		for (i64 i = 0; i < text.length; i += 1) {
+			u8 b = text.byteAt(i);
+			for (i64 k = 0; k <= m; k += 1) {
+				nxt.set(k, false);
+				nxtMid.set(k, false);
+			}
+			for (i64 k = 0; k < m; k += 1) {
+				GlobToken tok = tokens.get(k);
+				if (mid.get(k)) {
+					if (b == 47) {
+						// Completed a directory segment; return to boundary of token k (which can skip to k+1).
+						nxt.set(k, true);
+					} else {
+						nxtMid.set(k, true);
+					}
+				}
+				if (!cur.get(k)) {
+					continue;
+				}
+				if (tok.kind == GlobTokenKind.GlobStarDir) {
+					if (b == 47) {
+						nxt.set(k, true);
+					} else {
+						nxtMid.set(k, true);
+					}
+				} else {
+					if (tok.kind == GlobTokenKind.GlobStar) {
+						nxt.set(k, true);
+						nxt.set(k + 1, true);
+					} else {
+						if (tok.kind == GlobTokenKind.Star) {
+							if (b != 47) {
+								nxt.set(k, true);
+								nxt.set(k + 1, true);
+							}
+						} else {
+							if (tok.matchesByte(b, pathMode)) {
+								nxt.set(k + 1, true);
+							}
+						}
+					}
+				}
+			}
+			Glob.expand(tokens, nxt);
+			Vector<bool> tmpC = cur;
+			cur = nxt;
+			nxt = tmpC;
+			Vector<bool> tmpM = mid;
+			mid = nxtMid;
+			nxtMid = tmpM;
+		}
+		return cur.get(m);
+	}
+
+	private static void expand(Vector<GlobToken> tokens, Vector<bool> states) {
+		i64 m = tokens.length;
+		for (i64 k = 0; k < m; k += 1) {
+			if (!states.get(k)) {
+				continue;
+			}
+			GlobTokenKind kind = tokens.get(k).kind;
+			if (kind == GlobTokenKind.Star || kind == GlobTokenKind.GlobStar || kind == GlobTokenKind.GlobStarDir) {
+				states.set(k + 1, true);
+			}
+		}
+	}
+}

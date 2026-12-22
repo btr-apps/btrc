@@ -1,0 +1,180 @@
+//! IntervalIndex: augmented interval tree for point and range overlap queries.
+
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Vector;
+
+class SpanEntry<T> {
+	public i64 start;
+	public i64 end;
+	public i64 order;
+	public T value;
+
+	public SpanEntry(i64 start, i64 end, i64 order, T value) {
+		self.start = start;
+		self.end = end;
+		self.order = order;
+		self.value = value;
+	}
+}
+
+/// Index over half-open intervals `[start, end)` supporting O(log n + k) point and range queries.
+///
+/// Built lazily as a flat augmented binary search tree (storing subtree `maxEnd`) using integer
+/// node indices, avoiding reference cycles while pruning non-overlapping subtrees.
+public class IntervalIndex<T> {
+	Vector<SpanEntry<T>> entries;
+	Vector<i64> treeLeft;
+	Vector<i64> treeRight;
+	Vector<i64> treeMaxEnd;
+	i64 root = -1;
+	bool dirty = false;
+
+	/// Creates an empty interval index.
+	public IntervalIndex(i64 capacity = 0) {
+		self.entries = Vector<SpanEntry<T>>(capacity);
+		self.treeLeft = Vector<i64>();
+		self.treeRight = Vector<i64>();
+		self.treeMaxEnd = Vector<i64>();
+	}
+
+	/// Number of indexed intervals.
+	@inline @realtime @range(min = 0) public i64 length { get => self.entries.length; }
+
+	/// Whether zero intervals are stored.
+	@inline @realtime public bool isEmpty { get => self.entries.isEmpty; }
+
+	/// Inserts half-open interval `[start, end)` mapped to `value`. Requires `start <= end`.
+	public void insert(i64 start, i64 end, T value) {
+		if (end < start) {
+			throw InvalidArgumentError("interval end must be >= start");
+		}
+		self.entries.push(SpanEntry<T>(start, end, self.entries.length, value));
+		self.dirty = true;
+	}
+
+	/// Removes all intervals from the index.
+	public void clear() {
+		self.entries.clear();
+		self.treeLeft.clear();
+		self.treeRight.clear();
+		self.treeMaxEnd.clear();
+		self.root = -1;
+		self.dirty = false;
+	}
+
+	/// Returns all values whose interval contains `pos` (`start <= pos && pos < end`, or `start == end == pos`).
+	public Vector<T> queryPoint(i64 pos) {
+		self.ensureBuilt();
+		Vector<T> hits = Vector<T>();
+		if (self.root >= 0) {
+			self.searchPoint(self.root, pos, hits);
+		}
+		return hits;
+	}
+
+	/// Returns all values whose interval overlaps `[start, end)`.
+	public Vector<T> queryRange(i64 start, i64 end) {
+		if (end < start) {
+			throw InvalidArgumentError("query range end must be >= start");
+		}
+		self.ensureBuilt();
+		Vector<T> hits = Vector<T>();
+		if (self.root >= 0) {
+			self.searchRange(self.root, start, end, hits);
+		}
+		return hits;
+	}
+
+	private void ensureBuilt() {
+		if (!self.dirty) {
+			return;
+		}
+		self.entries.sortBy((a, b) => {
+			if (a.start != b.start) {
+				return a.start < b.start ? -1 : 1;
+			}
+			if (a.end != b.end) {
+				return a.end < b.end ? -1 : 1;
+			}
+			return a.order < b.order ? -1 : (a.order > b.order ? 1 : 0);
+		});
+		i64 n = self.entries.length;
+		self.treeLeft.resize(n, -1);
+		self.treeRight.resize(n, -1);
+		self.treeMaxEnd.resize(n, -9223372036854775808);
+		self.root = self.buildSubtree(0, n);
+		self.dirty = false;
+	}
+
+	private i64 buildSubtree(i64 lo, i64 hi) {
+		if (lo >= hi) {
+			return -1;
+		}
+		i64 mid = lo + ((hi - lo) >> 1);
+		i64 l = self.buildSubtree(lo, mid);
+		i64 r = self.buildSubtree(mid + 1, hi);
+		self.treeLeft.set(mid, l);
+		self.treeRight.set(mid, r);
+		i64 mx = self.entries.get(mid).end;
+		if (l >= 0) {
+			mx = Math.max(mx, self.treeMaxEnd.get(l));
+		}
+		if (r >= 0) {
+			mx = Math.max(mx, self.treeMaxEnd.get(r));
+		}
+		self.treeMaxEnd.set(mid, mx);
+		return mid;
+	}
+
+	private void searchPoint(i64 node, i64 pos, Vector<T> out) {
+		if (node < 0 || self.treeMaxEnd.get(node) < pos) {
+			return;
+		}
+		i64 l = self.treeLeft.get(node);
+		if (l >= 0 && self.treeMaxEnd.get(l) >= pos) {
+			self.searchPoint(l, pos, out);
+		}
+		SpanEntry<T> e = self.entries.get(node);
+		bool hit = (e.start < e.end) ? (e.start <= pos && pos < e.end) : (e.start == pos);
+		if (hit) {
+			out.push(e.value);
+		}
+		if (e.start <= pos) {
+			i64 r = self.treeRight.get(node);
+			if (r >= 0) {
+				self.searchPoint(r, pos, out);
+			}
+		}
+	}
+
+	private void searchRange(i64 node, i64 qStart, i64 qEnd, Vector<T> out) {
+		if (node < 0 || self.treeMaxEnd.get(node) < qStart) {
+			return;
+		}
+		i64 l = self.treeLeft.get(node);
+		if (l >= 0 && self.treeMaxEnd.get(l) >= qStart) {
+			self.searchRange(l, qStart, qEnd, out);
+		}
+		SpanEntry<T> e = self.entries.get(node);
+		bool overlap = false;
+		if (e.start == e.end) {
+			overlap = (qStart < qEnd) ? (qStart <= e.start && e.start < qEnd) : (e.start == qStart);
+		} else {
+			if (qStart == qEnd) {
+				overlap = e.start <= qStart && qStart < e.end;
+			} else {
+				overlap = e.start < qEnd && qStart < e.end;
+			}
+		}
+		if (overlap) {
+			out.push(e.value);
+		}
+		if (e.start <= qEnd) {
+			i64 r = self.treeRight.get(node);
+			if (r >= 0) {
+				self.searchRange(r, qStart, qEnd, out);
+			}
+		}
+	}
+}

@@ -1,0 +1,183 @@
+//! Array: fixed-length contiguous array implementing `IIterable<T>`.
+
+import Library.Core.Error;
+import Library.Core.IIterable;
+import Library.Core.Memory;
+import Library.Core.MemoryRange;
+import Library.Core.Storage;
+
+/// A fixed-length contiguous array allocated once at construction.
+public class Array<T> implements IIterable<T> {
+	Storage<T> storage;
+
+	/// Creates an array of `length` elements initialized to `initial` (may be omitted only when `length == 0`).
+	public Array(i64 length, T? initial = null) {
+		if (length < 0) {
+			throw IndexError(length, 0);
+		}
+		Storage<T> buf = Storage<T>(length);
+		if (length > 0) {
+			if (initial == null) {
+				throw InvalidArgumentError("non-empty Array requires an initial value");
+			}
+			for (i64 i = 0; i < length; i += 1) {
+				Memory.initialize(buf.start, i, initial);
+			}
+			buf.count = length;
+		}
+		self.storage = buf;
+	}
+
+	/// Creates an empty zero-length array.
+	public static Array<T> empty() {
+		return Array<T>(0);
+	}
+
+	/// Creates a zero-initialized fixed array of `length` scalar elements.
+	@when(T : scalar) public static Array<T> zeroed(i64 length) {
+		if (length < 0) {
+			throw IndexError(length, 0);
+		}
+		Array<T> out = Array<T>(0);
+		if (length == 0) {
+			return out;
+		}
+		Storage<T> buf = Storage<T>(length);
+		buf.count = length;
+		out.storage = buf;
+		return out;
+	}
+
+	/// Creates a fixed array copied from any `IIterable<T>`.
+	public static Array<T> fromIterable(IIterable<T> items) {
+		i64 n = items.length;
+		Array<T> out = Array<T>(0);
+		if (n == 0) {
+			return out;
+		}
+		Storage<T> buf = Storage<T>(n);
+		for (i64 i = 0; i < n; i += 1) {
+			Memory.initialize(buf.start, i, items.get(i));
+		}
+		buf.count = n;
+		out.storage = buf;
+		return out;
+	}
+
+	/// Number of elements in the array.
+	@inline @realtime @range(min = 0) public i64 length { get => self.storage.count; }
+
+	/// Whether the array has zero elements.
+	@inline @realtime public bool isEmpty { get => self.storage.count == 0; }
+
+	@inline @realtime T getUnchecked(i64 index) {
+		return Memory.read(self.storage.start, index);
+	}
+
+	@inline @realtime void setUnchecked(i64 index, T value) {
+		Memory.write(self.storage.start, index, value);
+	}
+
+	/// Reads the element at `index`.
+	@proven(index < length => getUnchecked) @inline @ui public T get(i64 index) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
+		return Memory.read(self.storage.start, index);
+	}
+
+	/// Replaces the element at `index`.
+	@proven(index < length => setUnchecked) @inline @ui public void set(i64 index, T value) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
+		Memory.write(self.storage.start, index, value);
+	}
+
+	/// Reads the element at `index`: `arr[i]`.
+	@proven(index < length => getUnchecked) @inline @ui public T operator [](i64 index) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
+		return Memory.read(self.storage.start, index);
+	}
+
+	/// Replaces the element at `index`: `arr[i] = value`.
+	@proven(index < length => setUnchecked) @inline @ui public void operator []=(i64 index, T value) {
+		if (index < 0 || index >= self.storage.count) {
+			throw IndexError(index, self.storage.count);
+		}
+		Memory.write(self.storage.start, index, value);
+	}
+
+	/// Overwrites every element with `value`.
+	public void fill(T value) {
+		for (i64 i = 0; i < self.storage.count; i += 1) {
+			Memory.write(self.storage.start, i, value);
+		}
+	}
+
+	/// Copies `count` elements from `source` starting at `srcOffset` into `dstOffset`.
+	public void copyFrom(i64 dstOffset, Array<T> source, i64 srcOffset, i64 count) {
+		if (count < 0 || dstOffset < 0 || srcOffset < 0 || dstOffset > self.storage.count - count || srcOffset > source.storage.count - count) {
+			throw IndexError(dstOffset, self.storage.count);
+		}
+		if (count == 0) {
+			return;
+		}
+		bool same = @addressInt(self.storage.start) == @addressInt(source.storage.start);
+		if (same && dstOffset > srcOffset) {
+			for (i64 i = count - 1; i >= 0; i -= 1) {
+				Memory.write(self.storage.start, dstOffset + i, Memory.read(source.storage.start, srcOffset + i));
+			}
+		} else {
+			for (i64 i = 0; i < count; i += 1) {
+				Memory.write(self.storage.start, dstOffset + i, Memory.read(source.storage.start, srcOffset + i));
+			}
+		}
+	}
+
+	/// Returns a new array containing elements in `[start, end)`.
+	public Array<T> slice(i64 start, i64 end) {
+		if (start < 0 || end < start || end > self.storage.count) {
+			throw IndexError(start < 0 ? start : end, self.storage.count);
+		}
+		i64 n = end - start;
+		Array<T> out = Array<T>(0);
+		if (n == 0) {
+			return out;
+		}
+		Storage<T> buf = Storage<T>(n);
+		for (i64 i = 0; i < n; i += 1) {
+			Memory.initialize(buf.start, i, Memory.read(self.storage.start, start + i));
+		}
+		buf.count = n;
+		out.storage = buf;
+		return out;
+	}
+
+	/// Returns a shallow copy of this array.
+	public Array<T> clone() {
+		return self.slice(0, self.storage.count);
+	}
+
+	/// Index of first element equal to `target`, or `-1` if absent.
+	@when(T : IEquatable) public i64 indexOf(T target) {
+		for (i64 i = 0; i < self.storage.count; i += 1) {
+			if (Memory.read(self.storage.start, i) == target) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	/// Whether any element equals `target`.
+	@when(T : IEquatable) public bool contains(T target) {
+		return self.indexOf(target) >= 0;
+	}
+
+	/// Returns a bounds-checked `MemoryRange<T>` pinning this array's storage.
+	public MemoryRange<T> memoryRange() {
+		return MemoryRange<T>(self.storage, self.storage.start, self.storage.count, 0);
+	}
+}

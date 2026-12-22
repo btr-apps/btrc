@@ -1,0 +1,50 @@
+//! Declarative JSON/TOML escape maps and POSIX regex character classes.
+@schema(fields = "byte, esc", required = "byte, esc", types = "byte:num, esc:num")
+schema json_esc;
+@schema(fields = "byte, esc", required = "byte, esc", types = "byte:num, esc:num")
+schema toml_esc;
+@schema(fields = "cls, lo, hi", required = "cls, lo, hi", types = "cls:text, lo:num, hi:num")
+schema posix_range;
+
+@row("json_esc", byte = 34, esc = 34) row je_0;
+@row("json_esc", byte = 92, esc = 92) row je_1;
+@row("json_esc", byte = 8, esc = 98) row je_2;
+@row("json_esc", byte = 12, esc = 102) row je_3;
+@row("json_esc", byte = 10, esc = 110) row je_4;
+@row("json_esc", byte = 13, esc = 114) row je_5;
+@row("json_esc", byte = 9, esc = 116) row je_6;
+@row("toml_esc", byte = 34, esc = 34) row te_0;
+@row("toml_esc", byte = 92, esc = 92) row te_1;
+@row("toml_esc", byte = 8, esc = 98) row te_2;
+@row("toml_esc", byte = 9, esc = 116) row te_3;
+@row("toml_esc", byte = 10, esc = 110) row te_4;
+@row("toml_esc", byte = 12, esc = 102) row te_5;
+@row("toml_esc", byte = 13, esc = 114) row te_6;
+@row("posix_range", cls = "alnum", lo = 48, hi = 57) row pr_0;
+@row("posix_range", cls = "alnum", lo = 65, hi = 90) row pr_1;
+@row("posix_range", cls = "alnum", lo = 97, hi = 122) row pr_2;
+@row("posix_range", cls = "alpha", lo = 65, hi = 90) row pr_3;
+@row("posix_range", cls = "alpha", lo = 97, hi = 122) row pr_4;
+@row("posix_range", cls = "ascii", lo = 0, hi = 127) row pr_5;
+@row("posix_range", cls = "blank", lo = 9, hi = 9) row pr_6;
+@row("posix_range", cls = "blank", lo = 32, hi = 32) row pr_7;
+@row("posix_range", cls = "cntrl", lo = 0, hi = 31) row pr_8;
+@row("posix_range", cls = "cntrl", lo = 127, hi = 127) row pr_9;
+@row("posix_range", cls = "digit", lo = 48, hi = 57) row pr_10;
+@row("posix_range", cls = "graph", lo = 33, hi = 126) row pr_11;
+@row("posix_range", cls = "lower", lo = 97, hi = 122) row pr_12;
+@row("posix_range", cls = "print", lo = 32, hi = 126) row pr_13;
+@row("posix_range", cls = "punct", lo = 33, hi = 47) row pr_14;
+@row("posix_range", cls = "punct", lo = 58, hi = 64) row pr_15;
+@row("posix_range", cls = "punct", lo = 91, hi = 96) row pr_16;
+@row("posix_range", cls = "punct", lo = 123, hi = 126) row pr_17;
+@row("posix_range", cls = "space", lo = 9, hi = 13) row pr_18;
+@row("posix_range", cls = "space", lo = 32, hi = 32) row pr_19;
+@row("posix_range", cls = "upper", lo = 65, hi = 90) row pr_20;
+@row("posix_range", cls = "word", lo = 48, hi = 57) row pr_21;
+@row("posix_range", cls = "word", lo = 65, hi = 90) row pr_22;
+@row("posix_range", cls = "word", lo = 95, hi = 95) row pr_23;
+@row("posix_range", cls = "word", lo = 97, hi = 122) row pr_24;
+@row("posix_range", cls = "xdigit", lo = 48, hi = 57) row pr_25;
+@row("posix_range", cls = "xdigit", lo = 65, hi = 70) row pr_26;
+@row("posix_range", cls = "xdigit", lo = 97, hi = 102) row pr_27;

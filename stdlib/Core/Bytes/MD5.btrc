@@ -1,0 +1,165 @@
+//! MD5: RFC 1321 streaming MD5 message digest backed by `Bytes.Tables`.
+
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.Tables;
+import Library.Core.MemoryRange;
+import Library.Core.String;
+
+/// RFC 1321 incremental MD5 message digest (128-bit / 16-byte output).
+public class MD5 {
+	u32 a = 0x67452301;
+	u32 b = 0xEFCDAB89;
+	u32 c = 0x98BADCFE;
+	u32 d = 0x10325476;
+	u64 totalBytes = 0;
+	MemoryRange<u8> block;
+	MemoryRange<u32> words;
+	i64 blockLen = 0;
+
+	/// Creates a new streaming MD5 hasher.
+	public MD5() {
+		self.block = MemoryRange.allocate<u8>(64);
+		self.words = MemoryRange.allocate<u32>(16);
+	}
+
+	/// Resets the hasher to its initial RFC 1321 state.
+	public void reset() {
+		self.a = 0x67452301;
+		self.b = 0xEFCDAB89;
+		self.c = 0x98BADCFE;
+		self.d = 0x10325476;
+		self.totalBytes = 0;
+		self.blockLen = 0;
+	}
+
+	/// Feeds `data` into the running MD5 hash.
+	public void update(MemoryRange<u8> data) {
+		i64 n = data.length;
+		self.totalBytes += u64(n);
+		i64 off = 0;
+		while (off < n) {
+			i64 take = 64 - self.blockLen;
+			if (take > n - off) {
+				take = n - off;
+			}
+			for (i64 i = 0; i < take; i += 1) {
+				self.block[self.blockLen + i] = data[off + i];
+			}
+			self.blockLen += take;
+			off += take;
+			if (self.blockLen == 64) {
+				self.compressBlock(self.block);
+				self.blockLen = 0;
+			}
+		}
+	}
+
+	/// Feeds the UTF-8 bytes of `text` into the running MD5 hash.
+	public void updateString(string text) {
+		self.update(text.toBytes());
+	}
+
+	/// Finalizes and returns the 16-byte MD5 digest without mutating the running hasher state.
+	public MemoryRange<u8> finish() {
+		MD5 snap = MD5();
+		snap.a = self.a;
+		snap.b = self.b;
+		snap.c = self.c;
+		snap.d = self.d;
+		snap.totalBytes = self.totalBytes;
+		snap.blockLen = self.blockLen;
+		for (i64 i = 0; i < self.blockLen; i += 1) {
+			snap.block[i] = self.block[i];
+		}
+		u64 bitLen = snap.totalBytes * 8;
+		snap.block[snap.blockLen] = 0x80;
+		snap.blockLen += 1;
+		if (snap.blockLen > 56) {
+			while (snap.blockLen < 64) {
+				snap.block[snap.blockLen] = 0;
+				snap.blockLen += 1;
+			}
+			snap.compressBlock(snap.block);
+			snap.blockLen = 0;
+		}
+		while (snap.blockLen < 56) {
+			snap.block[snap.blockLen] = 0;
+			snap.blockLen += 1;
+		}
+		for (i64 i = 0; i < 8; i += 1) {
+			snap.block[56 + i] = u8((bitLen >> u64(i * 8)) & 0xFF);
+		}
+		snap.compressBlock(snap.block);
+		ByteBuffer out = ByteBuffer(16);
+		out.writeU32LE(snap.a);
+		out.writeU32LE(snap.b);
+		out.writeU32LE(snap.c);
+		out.writeU32LE(snap.d);
+		return out.toMemoryRange();
+	}
+
+	/// Finalizes and returns the lowercase 32-character hexadecimal MD5 digest.
+	public string finishHex() {
+		return Bytes.hexEncode(self.finish(), false);
+	}
+
+	/// One-shot 16-byte MD5 digest over `data`.
+	public static MemoryRange<u8> digest(MemoryRange<u8> data) {
+		MD5 h = MD5();
+		h.update(data);
+		return h.finish();
+	}
+
+	/// One-shot lowercase hexadecimal MD5 digest over `data`.
+	public static string hex(MemoryRange<u8> data) {
+		return Bytes.hexEncode(MD5.digest(data), false);
+	}
+
+	/// One-shot lowercase hexadecimal MD5 digest over UTF-8 `text`.
+	public static string hexString(string text) {
+		return MD5.hex(text.toBytes());
+	}
+
+	private void compressBlock(MemoryRange<u8> blk) {
+		MemoryRange<u32> m = self.words;
+		for (i64 i = 0; i < 16; i += 1) {
+			i64 p = i * 4;
+			m[i] = u32(blk[p]) | (u32(blk[p + 1]) << 8) | (u32(blk[p + 2]) << 16) | (u32(blk[p + 3]) << 24);
+		}
+		u32 aa = self.a;
+		u32 bb = self.b;
+		u32 cc = self.c;
+		u32 dd = self.d;
+		for (i64 i = 0; i < 64; i += 1) {
+			u32 f = 0;
+			i64 g = 0;
+			if (i < 16) {
+				f = (bb & cc) | ((~bb) & dd);
+				g = i;
+			} else {
+				if (i < 32) {
+					f = (dd & bb) | ((~dd) & cc);
+					g = (5 * i + 1) & 15;
+				} else {
+					if (i < 48) {
+						f = bb ^ cc ^ dd;
+						g = (3 * i + 5) & 15;
+					} else {
+						f = cc ^ (bb | (~dd));
+						g = (7 * i) & 15;
+					}
+				}
+			}
+			u32 sum = aa + f + md5K(i) + m[g];
+			aa = dd;
+			dd = cc;
+			cc = bb;
+			bb = bb + Bits.rotl32(sum, md5Shift(i));
+		}
+		self.a = self.a + aa;
+		self.b = self.b + bb;
+		self.c = self.c + cc;
+		self.d = self.d + dd;
+	}
+}

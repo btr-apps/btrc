@@ -1,0 +1,197 @@
+//! Timer: pure-btrc `ManualClock`, `Stopwatch`, `BudgetTimer`, and `Deadline` helpers built on `Duration`.
+
+import Library.Core.Error;
+import Library.Core.Time.Duration;
+
+/// Deterministic monotonic nanosecond clock source suitable for simulations, frame budgets, and tests.
+public class ManualClock {
+	i64 currentNanos;
+
+	/// Creates a manual clock starting at `initialNanos`.
+	public ManualClock(i64 initialNanos = 0) {
+		self.currentNanos = initialNanos;
+	}
+
+	/// Current monotonic timestamp in nanoseconds.
+	@inline @realtime public i64 nowNanos() {
+		return self.currentNanos;
+	}
+
+	/// Advances the clock forward by `delta` (throws `InvalidArgumentError` if negative).
+	public void advance(Duration delta) {
+		if (delta.totalNanos < 0) {
+			throw InvalidArgumentError("monotonic clock cannot move backwards");
+		}
+		self.currentNanos += delta.totalNanos;
+	}
+
+	/// Advances the clock forward by `nanos` nanoseconds.
+	public void advanceNanos(i64 nanos) {
+		if (nanos < 0) {
+			throw InvalidArgumentError("monotonic clock cannot move backwards");
+		}
+		self.currentNanos += nanos;
+	}
+
+	/// Returns a callable clock source compatible with `Stopwatch`, `BudgetTimer`, and `Deadline`.
+	public Function<i64()> source() {
+		return () => self.currentNanos;
+	}
+}
+
+/// Pausable, lap-capable monotonic stopwatch backed by any nanosecond clock source.
+public class Stopwatch {
+	Function<i64()> clock;
+	bool running = false;
+	i64 startNanos = 0;
+	i64 accumulatedNanos = 0;
+
+	/// Creates a stopped stopwatch reading timestamps from `clock`.
+	public Stopwatch(Function<i64()> clock) {
+		self.clock = clock;
+	}
+
+	/// Creates and immediately starts a stopwatch reading timestamps from `clock`.
+	public static Stopwatch startNew(Function<i64()> clock) {
+		Stopwatch sw = Stopwatch(clock);
+		sw.start();
+		return sw;
+	}
+
+	/// Whether the stopwatch is currently running.
+	@inline @realtime public bool isRunning { get => self.running; }
+
+	/// Starts or resumes timing.
+	public void start() {
+		if (!self.running) {
+			self.startNanos = self.clock();
+			self.running = true;
+		}
+	}
+
+	/// Pauses timing and accumulates elapsed nanoseconds.
+	public void stop() {
+		if (self.running) {
+			i64 now = self.clock();
+			if (now > self.startNanos) {
+				self.accumulatedNanos += now - self.startNanos;
+			}
+			self.running = false;
+		}
+	}
+
+	/// Resets elapsed time to zero and stops the stopwatch.
+	public void reset() {
+		self.running = false;
+		self.startNanos = 0;
+		self.accumulatedNanos = 0;
+	}
+
+	/// Resets elapsed time to zero and immediately starts timing.
+	public void restart() {
+		self.accumulatedNanos = 0;
+		self.startNanos = self.clock();
+		self.running = true;
+	}
+
+	/// Total elapsed duration measured so far.
+	public Duration elapsed() {
+		i64 total = self.accumulatedNanos;
+		if (self.running) {
+			i64 now = self.clock();
+			if (now > self.startNanos) {
+				total += now - self.startNanos;
+			}
+		}
+		return Duration(total);
+	}
+
+	/// Returns the elapsed duration since the start/last lap and resets the lap accumulator while staying running.
+	public Duration lap() {
+		Duration d = self.elapsed();
+		self.accumulatedNanos = 0;
+		self.startNanos = self.clock();
+		return d;
+	}
+}
+
+/// Frame or operation budget tracker built on `Duration` and a monotonic nanosecond clock source.
+public class BudgetTimer {
+	Function<i64()> clock;
+	Duration budgetDuration;
+	i64 startNanos;
+
+	/// Creates a budget timer armed for `budget` starting immediately at `clock()`.
+	public BudgetTimer(Duration budget, Function<i64()> clock) {
+		if (budget.totalNanos < 0) {
+			throw InvalidArgumentError("budget must be non-negative");
+		}
+		self.clock = clock;
+		self.budgetDuration = budget;
+		self.startNanos = clock();
+	}
+
+	/// Configured budget duration.
+	@inline @realtime public Duration budget { get => self.budgetDuration; }
+
+	/// Resets the start timestamp to `clock()`.
+	public void reset() {
+		self.startNanos = self.clock();
+	}
+
+	/// Elapsed duration since creation or the last `reset()`.
+	public Duration elapsed() {
+		i64 delta = self.clock() - self.startNanos;
+		return Duration(delta > 0 ? delta : 0);
+	}
+
+	/// Remaining duration in the budget (clamped at zero once expired).
+	public Duration remaining() {
+		i64 rem = self.budgetDuration.totalNanos - self.elapsed().totalNanos;
+		return Duration(rem > 0 ? rem : 0);
+	}
+
+	/// Whether the configured budget has been reached or exceeded.
+	public bool isExpired() {
+		return self.elapsed().totalNanos >= self.budgetDuration.totalNanos;
+	}
+
+	/// Fraction of the budget consumed (`0.0` at start, `>= 1.0` when expired).
+	public f64 utilization() {
+		if (self.budgetDuration.totalNanos == 0) {
+			return 1.0;
+		}
+		return f64(self.elapsed().totalNanos) / f64(self.budgetDuration.totalNanos);
+	}
+}
+
+/// Monotonic deadline point derived from a `Duration` timeout.
+public class Deadline {
+	Function<i64()> clock;
+	i64 targetNanos;
+
+	/// Creates a deadline at absolute monotonic timestamp `targetNanos`.
+	public Deadline(i64 targetNanos, Function<i64()> clock) {
+		self.targetNanos = targetNanos;
+		self.clock = clock;
+	}
+
+	/// Creates a deadline expiring `timeout` from `clock()`.
+	public static Deadline after(Duration timeout, Function<i64()> clock) {
+		return Deadline(clock() + timeout.totalNanos, clock);
+	}
+
+	/// Absolute monotonic target timestamp in nanoseconds.
+	@inline @realtime public i64 deadlineNanos { get => self.targetNanos; }
+
+	/// Remaining duration until expiration, clamped to zero once reached.
+	public Duration remaining() {
+		i64 rem = self.targetNanos - self.clock();
+		return Duration(rem > 0 ? rem : 0);
+	}
+
+	/// Whether `clock()` has reached or passed the deadline.
+	public bool isExpired() {
+		return self.clock() >= self.targetNanos;
+	}
+}

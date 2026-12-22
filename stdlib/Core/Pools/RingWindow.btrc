@@ -1,0 +1,109 @@
+//! RingWindow: fixed-capacity sliding window retaining the most recent elements in O(1).
+
+import Library.Core.Error;
+import Library.Core.IIterable;
+import Library.Core.Memory;
+import Library.Core.Storage;
+
+/// Fixed-capacity sliding window storing the most recent `capacity` pushed elements.
+///
+/// Pushing when full overwrites the oldest element in O(1) without allocating.
+public class RingWindow<T> implements IIterable<T> {
+	Storage<T?> slots;
+	i64 cap;
+	i64 writePos = 0;
+	i64 count = 0;
+	i64 pushed = 0;
+
+	/// Creates a sliding window holding at most `capacity` elements.
+	public RingWindow(i64 capacity) {
+		if (capacity <= 0) {
+			throw InvalidArgumentError("RingWindow capacity must be positive");
+		}
+		self.cap = capacity;
+		Storage<T?> buf = Storage<T?>(capacity);
+		for (i64 i = 0; i < capacity; i += 1) {
+			Memory.initialize(buf.start, i, null);
+		}
+		buf.count = capacity;
+		self.slots = buf;
+	}
+
+	/// Maximum number of elements retained in the window.
+	@inline @realtime @range(min = 1) public i64 capacity { get => self.cap; }
+
+	/// Current number of elements in the window (`<= capacity`).
+	@inline @realtime @range(min = 0) public i64 length { get => self.count; }
+
+	/// Whether zero elements have been pushed since creation or `clear()`.
+	@inline @realtime public bool isEmpty { get => self.count == 0; }
+
+	/// Whether the window has reached its fixed `capacity`.
+	@inline @realtime public bool isFull { get => self.count == self.cap; }
+
+	/// Cumulative count of elements pushed since creation or `clear()`.
+	@inline @realtime @range(min = 0) public i64 totalPushed { get => self.pushed; }
+
+	/// Pushes `value` as the newest element, evicting the oldest if full, in O(1) without allocating.
+	@realtime public void push(T value) {
+		Memory.write(self.slots.start, self.writePos, value);
+		self.writePos += 1;
+		if (self.writePos == self.cap) {
+			self.writePos = 0;
+		}
+		if (self.count < self.cap) {
+			self.count += 1;
+		}
+		self.pushed += 1;
+	}
+
+	/// Reads the element at logical `index` (`0` = oldest, `length - 1` = newest).
+	public T get(i64 index) {
+		if (index < 0 || index >= self.count) {
+			throw IndexError(index, self.count);
+		}
+		i64 oldestPos = self.count < self.cap ? 0 : self.writePos;
+		i64 phys = oldestPos + index;
+		if (phys >= self.cap) {
+			phys -= self.cap;
+		}
+		T? val = Memory.read(self.slots.start, phys);
+		if (val == null) {
+			throw StateError("corrupt RingWindow slot");
+		}
+		return val;
+	}
+
+	/// Reads the element at logical `index`: `win[i]`.
+	public T operator [](i64 index) {
+		return self.get(index);
+	}
+
+	/// Returns the oldest element currently in the window, or `null` if empty.
+	@inline @realtime public T? oldest() {
+		if (self.count == 0) {
+			return null;
+		}
+		i64 pos = self.count < self.cap ? 0 : self.writePos;
+		return Memory.read(self.slots.start, pos);
+	}
+
+	/// Returns the most recently pushed element, or `null` if empty.
+	@inline @realtime public T? newest() {
+		if (self.count == 0) {
+			return null;
+		}
+		i64 pos = self.writePos == 0 ? (self.cap - 1) : (self.writePos - 1);
+		return Memory.read(self.slots.start, pos);
+	}
+
+	/// Clears all elements from the window and releases stored references.
+	@realtime public void clear() {
+		for (i64 i = 0; i < self.cap; i += 1) {
+			Memory.write(self.slots.start, i, null);
+		}
+		self.writePos = 0;
+		self.count = 0;
+		self.pushed = 0;
+	}
+}

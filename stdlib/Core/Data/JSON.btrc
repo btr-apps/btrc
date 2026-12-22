@@ -1,0 +1,464 @@
+//! JSON: strict RFC 8259 parser and Python `json.dumps`-compatible serializer.
+
+import Library.Core.Bytes.Tables;
+import Library.Core.Error;
+import Library.Core.Map;
+import Library.Core.Math;
+import Library.Core.String;
+import Library.Core.StringBuilder;
+import Library.Core.Text.SyntaxTables;
+import Library.Core.Text.UTF8;
+import Library.Core.Vector;
+
+/// Tagged-union representation of any JSON value.
+public enum JSONValue { Null, Bool(bool b), Number(f64 n), Int(i64 i), Text(string s), Array(Vector<JSONValue> items), Object(Map<string, JSONValue> fields) }
+
+class JSONParser {
+	string src;
+	i64 pos = 0;
+	i64 maxDepth;
+
+	public JSONParser(string src, i64 maxDepth) {
+		self.src = src;
+		self.maxDepth = maxDepth;
+	}
+
+	public JSONValue parseRoot() {
+		self.skipWs();
+		JSONValue val = self.parseValue(0);
+		self.skipWs();
+		if (self.pos != self.src.length) {
+			throw FormatError("trailing characters after JSON root value");
+		}
+		return val;
+	}
+
+	private void skipWs() {
+		i64 n = self.src.length;
+		while (self.pos < n) {
+			u8 c = self.src.byteAt(self.pos);
+			if (c == 32 || c == 9 || c == 10 || c == 13) {
+				self.pos += 1;
+			} else {
+				break;
+			}
+		}
+	}
+
+	private JSONValue parseValue(i64 depth) {
+		if (depth > self.maxDepth) {
+			throw FormatError("JSON nesting depth exceeded");
+		}
+		if (self.pos >= self.src.length) {
+			throw FormatError("unexpected end of JSON input");
+		}
+		u8 c = self.src.byteAt(self.pos);
+		if (c == 110) {
+			self.expectLiteral("null");
+			return JSONValue.Null;
+		}
+		if (c == 116) {
+			self.expectLiteral("true");
+			return JSONValue.Bool(true);
+		}
+		if (c == 102) {
+			self.expectLiteral("false");
+			return JSONValue.Bool(false);
+		}
+		if (c == 34) {
+			return JSONValue.Text(self.parseString());
+		}
+		if (c == 91) {
+			return self.parseArray(depth + 1);
+		}
+		if (c == 123) {
+			return self.parseObject(depth + 1);
+		}
+		if (c == 45 || (c >= 48 && c <= 57)) {
+			return self.parseNumber();
+		}
+		throw FormatError("unexpected token in JSON");
+	}
+
+	private void expectLiteral(string lit) {
+		if (self.pos + lit.length > self.src.length || self.src.slice(self.pos, self.pos + lit.length) != lit) {
+			throw FormatError(f"expected JSON literal '{lit}'");
+		}
+		self.pos += lit.length;
+	}
+
+	private i32 parseHex4() {
+		if (self.pos + 4 > self.src.length) {
+			throw FormatError("truncated \\uXXXX escape in JSON string");
+		}
+		i32 val = 0;
+		for (i64 i = 0; i < 4; i += 1) {
+			u8 ch = self.src.byteAt(self.pos + i);
+			i32 d = -1;
+			if (ch >= 48 && ch <= 57) {
+				d = i32(ch - 48);
+			} else {
+				if (ch >= 65 && ch <= 70) {
+					d = i32(ch - 55);
+				} else {
+					if (ch >= 97 && ch <= 102) {
+						d = i32(ch - 87);
+					}
+				}
+			}
+			if (d < 0) {
+				throw FormatError("invalid hex digit in JSON \\uXXXX escape");
+			}
+			val = (val << 4) | d;
+		}
+		self.pos += 4;
+		return val;
+	}
+
+	private string parseString() {
+		self.pos += 1;
+		StringBuilder sb = StringBuilder();
+		i64 n = self.src.length;
+		while (self.pos < n) {
+			u8 c = self.src.byteAt(self.pos);
+			if (c == 34) {
+				self.pos += 1;
+				return sb.toString();
+			}
+			if (c < 0x20) {
+				throw FormatError("unescaped control character in JSON string");
+			}
+			if (c == 92) {
+				self.pos += 1;
+				if (self.pos >= n) {
+					throw FormatError("unterminated escape sequence in JSON string");
+				}
+				u8 esc = self.src.byteAt(self.pos);
+				self.pos += 1;
+				if (esc == 117) {
+					i32 u = self.parseHex4();
+					if (u >= 0xD800 && u <= 0xDBFF) {
+						if (self.pos + 2 > n || self.src.byteAt(self.pos) != 92 || self.src.byteAt(self.pos + 1) != 117) {
+							throw FormatError("unpaired high surrogate in JSON string");
+						}
+						self.pos += 2;
+						i32 low = self.parseHex4();
+						if (low < 0xDC00 || low > 0xDFFF) {
+							throw FormatError("invalid low surrogate in JSON string");
+						}
+						i32 cp = 0x10000 + (((u - 0xD800) << 10) | (low - 0xDC00));
+						sb.appendChar(cp);
+					} else {
+						if (u >= 0xDC00 && u <= 0xDFFF) {
+							throw FormatError("unpaired low surrogate in JSON string");
+						}
+						sb.appendChar(u);
+					}
+				} else {
+					i32 mapped = jsonUnescapeByte(esc);
+					if (mapped < 0) {
+						throw FormatError("invalid JSON escape sequence");
+					}
+					sb.appendByte(u8(mapped));
+				}
+			} else {
+				sb.appendByte(c);
+				self.pos += 1;
+			}
+		}
+		throw FormatError("unterminated JSON string");
+	}
+
+	private JSONValue parseNumber() {
+		i64 start = self.pos;
+		i64 n = self.src.length;
+		if (self.src.byteAt(self.pos) == 45) {
+			self.pos += 1;
+		}
+		if (self.pos >= n) {
+			throw FormatError("invalid JSON number");
+		}
+		u8 first = self.src.byteAt(self.pos);
+		if (first == 48) {
+			self.pos += 1;
+			if (self.pos < n && self.src.byteAt(self.pos) >= 48 && self.src.byteAt(self.pos) <= 57) {
+				throw FormatError("leading zero in JSON number");
+			}
+		} else {
+			if (first >= 49 && first <= 57) {
+				while (self.pos < n && self.src.byteAt(self.pos) >= 48 && self.src.byteAt(self.pos) <= 57) {
+					self.pos += 1;
+				}
+			} else {
+				throw FormatError("invalid JSON number");
+			}
+		}
+		bool isFloat = false;
+		if (self.pos < n && self.src.byteAt(self.pos) == 46) {
+			isFloat = true;
+			self.pos += 1;
+			if (self.pos >= n || self.src.byteAt(self.pos) < 48 || self.src.byteAt(self.pos) > 57) {
+				throw FormatError("missing digits after decimal point in JSON number");
+			}
+			while (self.pos < n && self.src.byteAt(self.pos) >= 48 && self.src.byteAt(self.pos) <= 57) {
+				self.pos += 1;
+			}
+		}
+		if (self.pos < n && (self.src.byteAt(self.pos) == 101 || self.src.byteAt(self.pos) == 69)) {
+			isFloat = true;
+			self.pos += 1;
+			if (self.pos < n && (self.src.byteAt(self.pos) == 43 || self.src.byteAt(self.pos) == 45)) {
+				self.pos += 1;
+			}
+			if (self.pos >= n || self.src.byteAt(self.pos) < 48 || self.src.byteAt(self.pos) > 57) {
+				throw FormatError("missing exponent digits in JSON number");
+			}
+			while (self.pos < n && self.src.byteAt(self.pos) >= 48 && self.src.byteAt(self.pos) <= 57) {
+				self.pos += 1;
+			}
+		}
+		string raw = self.src.slice(start, self.pos);
+		if (!isFloat) {
+			i64? iv = raw.parseI64();
+			if (iv != null) {
+				return JSONValue.Int(iv);
+			}
+		}
+		f64? fv = raw.parseF64();
+		if (fv == null) {
+			throw FormatError("failed to parse JSON number");
+		}
+		return JSONValue.Number(fv);
+	}
+
+	private JSONValue parseArray(i64 depth) {
+		if (depth > self.maxDepth) {
+			throw FormatError("JSON nesting depth exceeded");
+		}
+		self.pos += 1;
+		self.skipWs();
+		Vector<JSONValue> items = Vector<JSONValue>();
+		if (self.pos < self.src.length && self.src.byteAt(self.pos) == 93) {
+			self.pos += 1;
+			return JSONValue.Array(items);
+		}
+		while (self.pos < self.src.length) {
+			self.skipWs();
+			items.push(self.parseValue(depth));
+			self.skipWs();
+			if (self.pos >= self.src.length) {
+				throw FormatError("unterminated JSON array");
+			}
+			u8 sep = self.src.byteAt(self.pos);
+			if (sep == 93) {
+				self.pos += 1;
+				return JSONValue.Array(items);
+			}
+			if (sep != 44) {
+				throw FormatError("expected ',' or ']' in JSON array");
+			}
+			self.pos += 1;
+		}
+		throw FormatError("unterminated JSON array");
+	}
+
+	private JSONValue parseObject(i64 depth) {
+		if (depth > self.maxDepth) {
+			throw FormatError("JSON nesting depth exceeded");
+		}
+		self.pos += 1;
+		self.skipWs();
+		Map<string, JSONValue> fields = Map<string, JSONValue>();
+		if (self.pos < self.src.length && self.src.byteAt(self.pos) == 125) {
+			self.pos += 1;
+			return JSONValue.Object(fields);
+		}
+		while (self.pos < self.src.length) {
+			self.skipWs();
+			if (self.pos >= self.src.length || self.src.byteAt(self.pos) != 34) {
+				throw FormatError("expected string key in JSON object");
+			}
+			string key = self.parseString();
+			self.skipWs();
+			if (self.pos >= self.src.length || self.src.byteAt(self.pos) != 58) {
+				throw FormatError("expected ':' after JSON object key");
+			}
+			self.pos += 1;
+			self.skipWs();
+			fields.set(key, self.parseValue(depth));
+			self.skipWs();
+			if (self.pos >= self.src.length) {
+				throw FormatError("unterminated JSON object");
+			}
+			u8 sep = self.src.byteAt(self.pos);
+			if (sep == 125) {
+				self.pos += 1;
+				return JSONValue.Object(fields);
+			}
+			if (sep != 44) {
+				throw FormatError("expected ',' or '}' in JSON object");
+			}
+			self.pos += 1;
+		}
+		throw FormatError("unterminated JSON object");
+	}
+}
+
+/// Strict RFC 8259 JSON parser and serializer with exact Python `json.dumps` formatting parity.
+public class JSON {
+	/// Parses a strict RFC 8259 JSON document, enforcing `maxDepth` nesting limit.
+	public static JSONValue parse(string text, i64 maxDepth = 128) {
+		JSONParser p = JSONParser(text, maxDepth);
+		return p.parseRoot();
+	}
+
+	/// Serializes `value` to JSON matching Python `json.dumps(obj, sort_keys=sortKeys, indent=..., ensure_ascii=escapeNonAscii)`.
+	public static string stringify(JSONValue value, bool sortKeys = false, i64 indent = -1, bool escapeNonAscii = false) {
+		StringBuilder sb = StringBuilder();
+		JSON.writeValue(sb, value, sortKeys, indent, escapeNonAscii, 0);
+		return sb.toString();
+	}
+
+	private static void writeIndent(StringBuilder sb, i64 spaces) {
+		for (i64 i = 0; i < spaces; i += 1) {
+			sb.appendByte(32);
+		}
+	}
+
+	private static void writeHex4(StringBuilder sb, i32 codeUnit) {
+		string hex = hexLowerAlphabet();
+		sb.append("\\u");
+		sb.appendByte(hex.byteAt(i64((codeUnit >> 12) & 15)));
+		sb.appendByte(hex.byteAt(i64((codeUnit >> 8) & 15)));
+		sb.appendByte(hex.byteAt(i64((codeUnit >> 4) & 15)));
+		sb.appendByte(hex.byteAt(i64(codeUnit & 15)));
+	}
+
+	private static void writeString(StringBuilder sb, string text, bool escapeNonAscii) {
+		sb.appendByte(34);
+		i64 i = 0;
+		while (i < text.length) {
+			u8 b = text.byteAt(i);
+			if (b < 0x80) {
+				u8 named = jsonEscapeChar(b);
+				if (named != 0) {
+					sb.appendByte(92);
+					sb.appendByte(named);
+				} else {
+					if (b < 0x20) {
+						JSON.writeHex4(sb, i32(b));
+					} else {
+						sb.appendByte(b);
+					}
+				}
+				i += 1;
+			} else {
+				var (cp, step) = UTF8.decodeNextString(text, i);
+				if (cp < 0 || step <= 0) {
+					if (escapeNonAscii) {
+						JSON.writeHex4(sb, 0xFFFD);
+					} else {
+						sb.appendChar(0xFFFD);
+					}
+					i += 1;
+				} else {
+					if (escapeNonAscii) {
+						if (cp <= 0xFFFF) {
+							JSON.writeHex4(sb, cp);
+						} else {
+							i32 v = cp - 0x10000;
+							JSON.writeHex4(sb, 0xD800 | (v >> 10));
+							JSON.writeHex4(sb, 0xDC00 | (v & 0x3FF));
+						}
+					} else {
+						sb.appendChar(cp);
+					}
+					i += step;
+				}
+			}
+		}
+		sb.appendByte(34);
+	}
+
+	private static void writeFloat(StringBuilder sb, f64 n) {
+		if (!Math.isFinite(n)) {
+			throw FormatError("cannot serialize non-finite float to strict JSON");
+		}
+		StringBuilder tmp = StringBuilder(32);
+		tmp.appendNumber(n);
+		string s = tmp.toString();
+		sb.append(s);
+		if (!s.contains(".") && !s.contains("e") && !s.contains("E")) {
+			sb.append(".0");
+		}
+	}
+
+	private static void writeValue(StringBuilder sb, JSONValue value, bool sortKeys, i64 indent, bool escapeNonAscii, i64 depth) {
+		switch (value) {
+			case JSONValue.Null:
+				sb.append("null");
+			case JSONValue.Bool(b):
+				sb.append(b ? "true" : "false");
+			case JSONValue.Int(i):
+				sb.appendNumber(i);
+			case JSONValue.Number(n):
+				JSON.writeFloat(sb, n);
+			case JSONValue.Text(s):
+				JSON.writeString(sb, s, escapeNonAscii);
+			case JSONValue.Array(items):
+				if (items.length == 0) {
+					sb.append("[]");
+					return;
+				}
+				sb.appendByte(91);
+				for (i64 idx = 0; idx < items.length; idx += 1) {
+					if (idx > 0) {
+						sb.append(indent >= 0 ? "," : ", ");
+					}
+					if (indent >= 0) {
+						sb.appendByte(10);
+						JSON.writeIndent(sb, (depth + 1) * indent);
+					}
+					JSON.writeValue(sb, items.get(idx), sortKeys, indent, escapeNonAscii, depth + 1);
+				}
+				if (indent >= 0) {
+					sb.appendByte(10);
+					JSON.writeIndent(sb, depth * indent);
+				}
+				sb.appendByte(93);
+			case JSONValue.Object(fields):
+				if (fields.length == 0) {
+					sb.append("{}");
+					return;
+				}
+				Vector<string> keys = fields.keysList();
+				if (sortKeys) {
+					keys.sort();
+				}
+				sb.appendByte(123);
+				for (i64 idx = 0; idx < keys.length; idx += 1) {
+					if (idx > 0) {
+						sb.append(indent >= 0 ? "," : ", ");
+					}
+					if (indent >= 0) {
+						sb.appendByte(10);
+						JSON.writeIndent(sb, (depth + 1) * indent);
+					}
+					string k = keys.get(idx);
+					JSON.writeString(sb, k, escapeNonAscii);
+					sb.append(": ");
+					JSONValue? v = fields.get(k);
+					if (v != null) {
+						JSON.writeValue(sb, v, sortKeys, indent, escapeNonAscii, depth + 1);
+					} else {
+						sb.append("null");
+					}
+				}
+				if (indent >= 0) {
+					sb.appendByte(10);
+					JSON.writeIndent(sb, depth * indent);
+				}
+				sb.appendByte(125);
+		}
+	}
+}

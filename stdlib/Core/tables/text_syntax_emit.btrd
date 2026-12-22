@@ -1,0 +1,16 @@
+//! Renderer for Library.Core.Text.SyntaxTables.
+
+@render("file", body = "//! Generated JSON/TOML escape maps and POSIX regex character classes.\n\nimport Library.Core.String;\n\n/// Returns the JSON escape suffix byte for `b`, or `0` if not a named escape.\n@inline @realtime public u8 jsonEscapeChar(u8 b) {{\n\tswitch (b) {{\n{@je}\n\t\tdefault: return 0;\n\t}}\n}}\n\n/// Returns the unescaped byte for a JSON escape char (`\"`, `\\`, `/`, `b`, `f`, `n`, `r`, `t`), or `-1`.\n@inline @realtime public i32 jsonUnescapeByte(u8 esc) {{\n\tif (esc == 47) {{ return 47; }}\n\tswitch (esc) {{\n{@ju}\n\t\tdefault: return -1;\n\t}}\n}}\n\n/// Returns the unescaped byte for a TOML basic-string escape char, or `-1`.\n@inline @realtime public i32 tomlUnescapeByte(u8 esc) {{\n\tswitch (esc) {{\n{@tu}\n\t\tdefault: return -1;\n\t}}\n}}\n\n/// Whether ASCII byte `ch` belongs to POSIX character class `name` (e.g. `alnum`, `xdigit`).\n@noThrow public bool posixClassContains(string name, u8 ch) {{\n{@pr}\n\treturn false;\n}}\n")
+render file;
+
+@render("je", each = "json_esc", sort = "byte", sep = "\n", body = "\t\tcase {byte}: return {esc};")
+render je;
+
+@render("ju", each = "json_esc", sort = "esc", sep = "\n", body = "\t\tcase {esc}: return {byte};")
+render ju;
+
+@render("tu", each = "toml_esc", sort = "esc", sep = "\n", body = "\t\tcase {esc}: return {byte};")
+render tu;
+
+@render("pr", each = "posix_range", sep = "\n", body = "\tif (name == \"{cls:escape}\" && ch >= {lo} && ch <= {hi}) {{ return true; }}")
+render pr;

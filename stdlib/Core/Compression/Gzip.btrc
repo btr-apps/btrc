@@ -1,0 +1,114 @@
+//! Gzip: RFC 1952 Gzip compression and decompression wrapping `Deflate` + `CRC32`.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.CRC32;
+import Library.Core.Compression.Deflate;
+import Library.Core.Error;
+import Library.Core.MemoryRange;
+import Library.Core.String;
+
+/// Pure-btrc RFC 1952 Gzip framing codec.
+public class Gzip {
+	/// Compresses `input` into a standard RFC 1952 Gzip stream with optional `filename`.
+	public static MemoryRange<u8> compress(MemoryRange<u8> input, string filename = "") {
+		MemoryRange<u8> deflated = Deflate.compress(input);
+		u32 crc = CRC32.compute(input);
+		u32 isize = u32(input.length & 0xFFFFFFFF);
+		bool hasName = filename.length > 0;
+		ByteBuffer out = ByteBuffer(deflated.length + 18 + (hasName ? filename.length + 1 : 0));
+		out.pushU8(0x1F);
+		out.pushU8(0x8B);
+		out.pushU8(8); // CM = Deflate
+		out.pushU8(hasName ? u8(0x08) : u8(0x00)); // FLG
+		out.writeU32LE(0); // MTIME
+		out.pushU8(0); // XFL
+		out.pushU8(0xFF); // OS = unknown
+		if (hasName) {
+			out.writeString(filename);
+			out.pushU8(0);
+		}
+		out.writeBytes(deflated);
+		out.writeU32LE(crc);
+		out.writeU32LE(isize);
+		return out.toMemoryRange();
+	}
+
+	/// Decompresses an RFC 1952 Gzip stream, validating magic, optional headers, CRC-32, and ISIZE.
+	public static MemoryRange<u8> decompress(MemoryRange<u8> input) {
+		if (input.length < 18) {
+			throw CompressionError("truncated Gzip stream");
+		}
+		if (input[0] != 0x1F || input[1] != 0x8B) {
+			throw CompressionError("invalid Gzip magic header");
+		}
+		if (input[2] != 8) {
+			throw CompressionError("unsupported Gzip compression method");
+		}
+		u8 flg = input[3];
+		if ((flg & 0xE0) != 0) {
+			throw CompressionError("reserved Gzip header flag bits set");
+		}
+		i64 pos = 10;
+		// FEXTRA
+		if ((flg & 0x04) != 0) {
+			if (pos + 2 > input.length) {
+				throw CompressionError("truncated Gzip FEXTRA length");
+			}
+			i64 xlen = i64(u16(input[pos]) | (u16(input[pos + 1]) << 8));
+			pos += 2 + xlen;
+			if (pos > input.length) {
+				throw CompressionError("truncated Gzip FEXTRA payload");
+			}
+		}
+		// FNAME
+		if ((flg & 0x08) != 0) {
+			while (pos < input.length && input[pos] != 0) {
+				pos += 1;
+			}
+			if (pos >= input.length) {
+				throw CompressionError("unterminated Gzip FNAME");
+			}
+			pos += 1;
+		}
+		// FCOMMENT
+		if ((flg & 0x10) != 0) {
+			while (pos < input.length && input[pos] != 0) {
+				pos += 1;
+			}
+			if (pos >= input.length) {
+				throw CompressionError("unterminated Gzip FCOMMENT");
+			}
+			pos += 1;
+		}
+		// FHCRC: verify lower 16 bits of IEEE CRC-32 over all preceding header bytes.
+		if ((flg & 0x02) != 0) {
+			if (pos + 2 > input.length) {
+				throw CompressionError("truncated Gzip FHCRC");
+			}
+			u16 expectedHcrc = u16(input[pos]) | (u16(input[pos + 1]) << 8);
+			u16 actualHcrc = u16(CRC32.compute(input.slice(0, pos)) & 0xFFFF);
+			if (actualHcrc != expectedHcrc) {
+				throw CompressionError("Gzip FHCRC checksum mismatch");
+			}
+			pos += 2;
+		}
+		if (pos + 8 > input.length) {
+			throw CompressionError("truncated Gzip payload");
+		}
+		MemoryRange<u8> payload = input.slice(pos, input.length - pos - 8);
+		var (plain, consumed) = Deflate.decompressWithConsumed(payload);
+		i64 trailer = pos + consumed;
+		if (trailer + 8 > input.length) {
+			throw CompressionError("truncated Gzip CRC32/ISIZE trailer");
+		}
+		u32 expectedCrc = u32(input[trailer]) | (u32(input[trailer + 1]) << 8) | (u32(input[trailer + 2]) << 16) | (u32(input[trailer + 3]) << 24);
+		u32 expectedSize = u32(input[trailer + 4]) | (u32(input[trailer + 5]) << 8) | (u32(input[trailer + 6]) << 16) | (u32(input[trailer + 7]) << 24);
+		if (CRC32.compute(plain) != expectedCrc) {
+			throw CompressionError("Gzip CRC-32 checksum mismatch");
+		}
+		if (u32(plain.length & 0xFFFFFFFF) != expectedSize) {
+			throw CompressionError("Gzip ISIZE mismatch");
+		}
+		return plain;
+	}
+}

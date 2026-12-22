@@ -1,0 +1,115 @@
+//! RangeMaximum: iterative segment tree for `@realtime` O(log n) range-max queries and updates.
+
+import Library.Core.Error;
+import Library.Core.IIterable;
+import Library.Core.Memory;
+import Library.Core.Storage;
+
+/// Iterative segment tree over `i64` values supporting `@realtime` O(log n) range maxima and updates.
+public class RangeMaximum {
+	Storage<i64> tree;
+	i64 base;
+	i64 count;
+
+	/// Creates a segment tree of `length` elements, each initialized to `initial`.
+	public RangeMaximum(i64 length, i64 initial = -9223372036854775808) {
+		if (length < 0) {
+			throw IndexError(length, 0);
+		}
+		self.count = length;
+		i64 width = 1;
+		while (width < length) {
+			width = width * 2;
+		}
+		self.base = width;
+		Storage<i64> buf = Storage<i64>(width * 2);
+		buf.count = width * 2;
+		i64 negInf = -9223372036854775808;
+		for (i64 i = 0; i < width * 2; i += 1) {
+			Memory.write(buf.start, i, negInf);
+		}
+		for (i64 i = 0; i < length; i += 1) {
+			Memory.write(buf.start, width + i, initial);
+		}
+		for (i64 i = width - 1; i > 0; i -= 1) {
+			i64 a = Memory.read(buf.start, i * 2);
+			i64 b = Memory.read(buf.start, i * 2 + 1);
+			Memory.write(buf.start, i, a > b ? a : b);
+		}
+		self.tree = buf;
+	}
+
+	/// Builds a `RangeMaximum` from any `IIterable<i64>` in O(n) time.
+	public static RangeMaximum fromValues(IIterable<i64> values) {
+		i64 n = values.length;
+		RangeMaximum rm = RangeMaximum(n);
+		for (i64 i = 0; i < n; i += 1) {
+			Memory.write(rm.tree.start, rm.base + i, values.get(i));
+		}
+		for (i64 i = rm.base - 1; i > 0; i -= 1) {
+			i64 a = Memory.read(rm.tree.start, i * 2);
+			i64 b = Memory.read(rm.tree.start, i * 2 + 1);
+			Memory.write(rm.tree.start, i, a > b ? a : b);
+		}
+		return rm;
+	}
+
+	/// Number of tracked values.
+	@inline @realtime @range(min = 0) public i64 length { get => self.count; }
+
+	/// Reads the value at `index`, or `i64.MIN` if out of range (`@realtime`, never throws).
+	@inline @realtime public i64 get(i64 index) {
+		if (index < 0 || index >= self.count) {
+			return -9223372036854775808;
+		}
+		return Memory.read(self.tree.start, self.base + index);
+	}
+
+	/// Updates leaf `index` to `value` and refreshes ancestor maxima in O(log n) without allocating.
+	@realtime public void update(i64 index, i64 value) {
+		if (index < 0 || index >= self.count) {
+			return;
+		}
+		i64 pos = self.base + index;
+		Memory.write(self.tree.start, pos, value);
+		pos = pos >> 1;
+		while (pos > 0) {
+			i64 a = Memory.read(self.tree.start, pos * 2);
+			i64 b = Memory.read(self.tree.start, pos * 2 + 1);
+			Memory.write(self.tree.start, pos, a > b ? a : b);
+			pos = pos >> 1;
+		}
+	}
+
+	/// Returns the maximum value in half-open `[left, right)` in `@realtime` O(log n) time.
+	/// Clamped to `[0, length)`; returns `i64.MIN` (`-9223372036854775808`) when empty.
+	@realtime public i64 query(i64 left, i64 right) {
+		i64 result = -9223372036854775808;
+		i64 l = left < 0 ? 0 : left;
+		i64 r = right > self.count ? self.count : right;
+		if (l >= r) {
+			return result;
+		}
+		i64 lo = self.base + l;
+		i64 hi = self.base + r;
+		while (lo < hi) {
+			if ((lo & 1) != 0) {
+				i64 v = Memory.read(self.tree.start, lo);
+				if (v > result) {
+					result = v;
+				}
+				lo += 1;
+			}
+			if ((hi & 1) != 0) {
+				hi -= 1;
+				i64 v = Memory.read(self.tree.start, hi);
+				if (v > result) {
+					result = v;
+				}
+			}
+			lo = lo >> 1;
+			hi = hi >> 1;
+		}
+		return result;
+	}
+}

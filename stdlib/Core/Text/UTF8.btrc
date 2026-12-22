@@ -1,0 +1,306 @@
+//! UTF8: strict RFC 3629 UTF-8 validation/encoding/decoding and UTF-16LE interop.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Error;
+import Library.Core.IIterable;
+import Library.Core.MemoryRange;
+import Library.Core.String;
+import Library.Core.StringBuilder;
+import Library.Core.Vector;
+
+/// Strict RFC 3629 UTF-8 codec and UTF-16LE conversion utilities.
+public class UTF8 {
+	/// Decodes the next UTF-8 scalar value at `offset` in `bytes`.
+	/// Returns `(codePoint, bytesConsumed)` on success, or `(-1, 1)` on malformed input.
+	public static (i32, i64) decodeNext(MemoryRange<u8> bytes, i64 offset) {
+		i64 n = bytes.length;
+		if (offset < 0 || offset >= n) {
+			return (-1, 0);
+		}
+		u8 b0 = bytes[offset];
+		if (b0 < 0x80) {
+			return (i32(b0), 1);
+		}
+		if (b0 >= 0xC2 && b0 <= 0xDF) {
+			if (offset + 1 >= n) {
+				return (-1, 1);
+			}
+			u8 b1 = bytes[offset + 1];
+			if ((b1 & 0xC0) != 0x80) {
+				return (-1, 1);
+			}
+			i32 cp = (i32(b0 & 0x1F) << 6) | i32(b1 & 0x3F);
+			return (cp, 2);
+		}
+		if (b0 >= 0xE0 && b0 <= 0xEF) {
+			if (offset + 2 >= n) {
+				return (-1, 1);
+			}
+			u8 b1 = bytes[offset + 1];
+			u8 b2 = bytes[offset + 2];
+			if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) {
+				return (-1, 1);
+			}
+			if (b0 == 0xE0 && b1 < 0xA0) {
+				return (-1, 1);
+			}
+			if (b0 == 0xED && b1 >= 0xA0) {
+				return (-1, 1);
+			}
+			i32 cp = (i32(b0 & 0x0F) << 12) | (i32(b1 & 0x3F) << 6) | i32(b2 & 0x3F);
+			return (cp, 3);
+		}
+		if (b0 >= 0xF0 && b0 <= 0xF4) {
+			if (offset + 3 >= n) {
+				return (-1, 1);
+			}
+			u8 b1 = bytes[offset + 1];
+			u8 b2 = bytes[offset + 2];
+			u8 b3 = bytes[offset + 3];
+			if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) {
+				return (-1, 1);
+			}
+			if (b0 == 0xF0 && b1 < 0x90) {
+				return (-1, 1);
+			}
+			if (b0 == 0xF4 && b1 > 0x8F) {
+				return (-1, 1);
+			}
+			i32 cp = (i32(b0 & 0x07) << 18) | (i32(b1 & 0x3F) << 12) | (i32(b2 & 0x3F) << 6) | i32(b3 & 0x3F);
+			return (cp, 4);
+		}
+		return (-1, 1);
+	}
+
+	/// Decodes the next UTF-8 scalar value at byte `offset` in `text`.
+	public static (i32, i64) decodeNextString(string text, i64 offset) {
+		i64 n = text.length;
+		if (offset < 0 || offset >= n) {
+			return (-1, 0);
+		}
+		u8 b0 = text.byteAt(offset);
+		if (b0 < 0x80) {
+			return (i32(b0), 1);
+		}
+		if (b0 >= 0xC2 && b0 <= 0xDF) {
+			if (offset + 1 >= n) {
+				return (-1, 1);
+			}
+			u8 b1 = text.byteAt(offset + 1);
+			if ((b1 & 0xC0) != 0x80) {
+				return (-1, 1);
+			}
+			return ((i32(b0 & 0x1F) << 6) | i32(b1 & 0x3F), 2);
+		}
+		if (b0 >= 0xE0 && b0 <= 0xEF) {
+			if (offset + 2 >= n) {
+				return (-1, 1);
+			}
+			u8 b1 = text.byteAt(offset + 1);
+			u8 b2 = text.byteAt(offset + 2);
+			if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) {
+				return (-1, 1);
+			}
+			if (b0 == 0xE0 && b1 < 0xA0) {
+				return (-1, 1);
+			}
+			if (b0 == 0xED && b1 >= 0xA0) {
+				return (-1, 1);
+			}
+			return ((i32(b0 & 0x0F) << 12) | (i32(b1 & 0x3F) << 6) | i32(b2 & 0x3F), 3);
+		}
+		if (b0 >= 0xF0 && b0 <= 0xF4) {
+			if (offset + 3 >= n) {
+				return (-1, 1);
+			}
+			u8 b1 = text.byteAt(offset + 1);
+			u8 b2 = text.byteAt(offset + 2);
+			u8 b3 = text.byteAt(offset + 3);
+			if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) {
+				return (-1, 1);
+			}
+			if (b0 == 0xF0 && b1 < 0x90) {
+				return (-1, 1);
+			}
+			if (b0 == 0xF4 && b1 > 0x8F) {
+				return (-1, 1);
+			}
+			return ((i32(b0 & 0x07) << 18) | (i32(b1 & 0x3F) << 12) | (i32(b2 & 0x3F) << 6) | i32(b3 & 0x3F), 4);
+		}
+		return (-1, 1);
+	}
+
+	/// Strictly validates `bytes` against RFC 3629 (rejects overlongs, surrogates, and > U+10FFFF).
+	public static bool isValid(MemoryRange<u8> bytes) {
+		i64 i = 0;
+		while (i < bytes.length) {
+			var (cp, step) = UTF8.decodeNext(bytes, i);
+			if (cp < 0 || step <= 0) {
+				return false;
+			}
+			i += step;
+		}
+		return true;
+	}
+
+	/// Strictly validates that `text` contains only valid RFC 3629 UTF-8 sequences.
+	public static bool isValidString(string text) {
+		i64 i = 0;
+		while (i < text.length) {
+			var (cp, step) = UTF8.decodeNextString(text, i);
+			if (cp < 0 || step <= 0) {
+				return false;
+			}
+			i += step;
+		}
+		return true;
+	}
+
+	/// Encodes a Unicode scalar value to UTF-8 bytes, throwing `FormatError` for surrogates or out-of-range values.
+	public static MemoryRange<u8> encode(i32 codePoint) {
+		if (codePoint < 0 || codePoint > 0x10FFFF || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) {
+			throw FormatError("invalid Unicode scalar value");
+		}
+		ByteBuffer buf = ByteBuffer(4);
+		if (codePoint < 0x80) {
+			buf.pushU8(u8(codePoint));
+		} else {
+			if (codePoint < 0x800) {
+				buf.pushU8(u8(0xC0 | (codePoint >> 6)));
+				buf.pushU8(u8(0x80 | (codePoint & 0x3F)));
+			} else {
+				if (codePoint < 0x10000) {
+					buf.pushU8(u8(0xE0 | (codePoint >> 12)));
+					buf.pushU8(u8(0x80 | ((codePoint >> 6) & 0x3F)));
+					buf.pushU8(u8(0x80 | (codePoint & 0x3F)));
+				} else {
+					buf.pushU8(u8(0xF0 | (codePoint >> 18)));
+					buf.pushU8(u8(0x80 | ((codePoint >> 12) & 0x3F)));
+					buf.pushU8(u8(0x80 | ((codePoint >> 6) & 0x3F)));
+					buf.pushU8(u8(0x80 | (codePoint & 0x3F)));
+				}
+			}
+		}
+		return buf.toMemoryRange();
+	}
+
+	/// Decodes `bytes` into valid UTF-8, replacing malformed byte sequences with U+FFFD.
+	public static string decodeLossy(MemoryRange<u8> bytes) {
+		StringBuilder sb = StringBuilder(bytes.length);
+		i64 i = 0;
+		while (i < bytes.length) {
+			var (cp, step) = UTF8.decodeNext(bytes, i);
+			if (cp < 0) {
+				sb.appendChar(0xFFFD);
+				i += 1;
+			} else {
+				sb.appendChar(cp);
+				i += step;
+			}
+		}
+		return sb.toString();
+	}
+
+	/// Counts Unicode scalar values in `text` (malformed bytes count as one replacement unit each).
+	public static i64 codePointCount(string text) {
+		i64 count = 0;
+		i64 i = 0;
+		while (i < text.length) {
+			var (cp, step) = UTF8.decodeNextString(text, i);
+			count += 1;
+			i += (cp < 0 || step <= 0) ? 1 : step;
+		}
+		return count;
+	}
+
+	/// Decodes `text` into a `Vector<i32>` of Unicode scalar values (substituting U+FFFD for invalid bytes).
+	public static Vector<i32> toCodePoints(string text) {
+		Vector<i32> out = Vector<i32>(text.length);
+		i64 i = 0;
+		while (i < text.length) {
+			var (cp, step) = UTF8.decodeNextString(text, i);
+			if (cp < 0) {
+				out.push(0xFFFD);
+				i += 1;
+			} else {
+				out.push(cp);
+				i += step;
+			}
+		}
+		return out;
+	}
+
+	/// Encodes a sequence of Unicode scalar values into a UTF-8 `string`.
+	public static string fromCodePoints(IIterable<i32> codePoints) {
+		StringBuilder sb = StringBuilder(codePoints.length);
+		for (i64 i = 0; i < codePoints.length; i += 1) {
+			sb.appendChar(codePoints.get(i));
+		}
+		return sb.toString();
+	}
+
+	/// Encodes UTF-8 `text` as little-endian UTF-16 bytes (`UTF-16LE`, with surrogate pairs for U+10000..U+10FFFF).
+	public static MemoryRange<u8> encodeUTF16LE(string text) {
+		ByteBuffer out = ByteBuffer(text.length * 2);
+		i64 i = 0;
+		while (i < text.length) {
+			var (cp, step) = UTF8.decodeNextString(text, i);
+			i32 ch = cp < 0 ? 0xFFFD : cp;
+			i += (cp < 0 || step <= 0) ? 1 : step;
+			if (ch < 0x10000) {
+				out.writeU16LE(u16(ch));
+			} else {
+				i32 v = ch - 0x10000;
+				u16 hi = u16(0xD800 | (v >> 10));
+				u16 lo = u16(0xDC00 | (v & 0x3FF));
+				out.writeU16LE(hi);
+				out.writeU16LE(lo);
+			}
+		}
+		return out.toMemoryRange();
+	}
+
+	/// Decodes little-endian UTF-16 bytes into a UTF-8 `string`, rejecting odd byte lengths or unpaired surrogates.
+	public static string decodeUTF16LE(MemoryRange<u8> bytes, bool lossy = false) {
+		if ((bytes.length & 1) != 0) {
+			if (!lossy) {
+				throw FormatError("UTF-16LE byte length must be even");
+			}
+		}
+		i64 units = bytes.length >> 1;
+		StringBuilder sb = StringBuilder(units);
+		i64 i = 0;
+		while (i < units) {
+			u16 u = u16(bytes[i * 2]) | (u16(bytes[i * 2 + 1]) << 8);
+			i += 1;
+			if (u >= 0xD800 && u <= 0xDBFF) {
+				if (i < units) {
+					u16 low = u16(bytes[i * 2]) | (u16(bytes[i * 2 + 1]) << 8);
+					if (low >= 0xDC00 && low <= 0xDFFF) {
+						i += 1;
+						i32 cp = 0x10000 + ((i32(u - 0xD800) << 10) | i32(low - 0xDC00));
+						sb.appendChar(cp);
+						continue;
+					}
+				}
+				if (!lossy) {
+					throw FormatError("unpaired high UTF-16 surrogate");
+				}
+				sb.appendChar(0xFFFD);
+			} else {
+				if (u >= 0xDC00 && u <= 0xDFFF) {
+					if (!lossy) {
+						throw FormatError("unpaired low UTF-16 surrogate");
+					}
+					sb.appendChar(0xFFFD);
+				} else {
+					sb.appendChar(i32(u));
+				}
+			}
+		}
+		if (lossy && (bytes.length & 1) != 0) {
+			sb.appendChar(0xFFFD);
+		}
+		return sb.toString();
+	}
+}

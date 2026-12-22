@@ -1,0 +1,455 @@
+//! Reactive: explicit `ReactiveGraph`, `StateCell<T>`, `ComputedCell<T>`, `@weak`-safe subscriptions,
+//! diamond glitch-free propagation, and cycle detection.
+
+import Library.Core.Error;
+import Library.Core.IError;
+import Library.Core.Map;
+import Library.Core.Set;
+import Library.Core.Vector;
+
+class ListenerEntry {
+	public i64 id;
+	public Function<bool()> notify;
+
+	public ListenerEntry(i64 id, Function<bool()> notify) {
+		self.id = id;
+		self.notify = notify;
+	}
+}
+
+class WeakHolder<O : object> {
+	@weak public O? target;
+
+	public WeakHolder(O target) {
+		self.target = target;
+	}
+}
+
+class ReactiveNode {
+	public i64 id;
+	public i64 depth = 0;
+	public bool dirty = false;
+	public bool evaluating = false;
+	public Vector<i64> deps;
+	public Vector<i64> dependents;
+	public Function<void()>? recomputeFn = null;
+	public Vector<ListenerEntry> listeners;
+
+	public ReactiveNode(i64 id) {
+		self.id = id;
+		self.deps = Vector<i64>();
+		self.dependents = Vector<i64>();
+		self.listeners = Vector<ListenerEntry>();
+	}
+
+	public void addDependent(i64 childId) {
+		if (!self.dependents.contains(childId)) {
+			self.dependents.push(childId);
+		}
+	}
+
+	public void removeDependent(i64 childId) {
+		i64 idx = self.dependents.indexOf(childId);
+		if (idx >= 0) {
+			self.dependents.swapRemove(idx);
+		}
+	}
+
+	public void removeListener(i64 subId) {
+		for (i64 i = 0; i < self.listeners.length; i += 1) {
+			if (self.listeners.get(i).id == subId) {
+				self.listeners.removeAt(i);
+				return;
+			}
+		}
+	}
+}
+
+/// Disposable handle for a reactive subscription (holds a `@weak` reference to its owning graph).
+public class Subscription {
+	@weak ReactiveGraph? graph;
+	i64 nodeId;
+	i64 subId;
+	bool active = true;
+
+	Subscription(ReactiveGraph graph, i64 nodeId, i64 subId) {
+		self.graph = graph;
+		self.nodeId = nodeId;
+		self.subId = subId;
+	}
+
+	/// Whether this subscription is still active and its owning graph is alive.
+	public bool isActive { get => self.active && self.graph != null; }
+
+	/// Unsubscribes the listener immediately. Safe to call multiple times.
+	public void dispose() {
+		if (!self.active) {
+			return;
+		}
+		self.active = false;
+		ReactiveGraph? g = self.graph;
+		if (g != null) {
+			g.unsubscribe(self.nodeId, self.subId);
+		}
+		self.graph = null;
+	}
+}
+
+/// Explicit dependency graph providing topological diamond glitch-free propagation and cycle detection.
+public class ReactiveGraph {
+	Map<i64, ReactiveNode> nodes;
+	Vector<i64> evalStack;
+	Vector<i64> pendingDirty;
+	i64 nextNodeId = 1;
+	i64 nextSubId = 1;
+	i64 batchDepth = 0;
+
+	/// Creates a new isolated reactive dependency graph.
+	public ReactiveGraph() {
+		self.nodes = Map<i64, ReactiveNode>();
+		self.evalStack = Vector<i64>();
+		self.pendingDirty = Vector<i64>();
+	}
+
+	/// Runs `action` inside a batch; all state mutations coalesce into one glitch-free flush on exit,
+	/// even when `action` throws an error.
+	public void batch(Function<void()> action) {
+		self.batchDepth += 1;
+		try {
+			action();
+		} catch (IError err) {
+			self.batchDepth -= 1;
+			if (self.batchDepth == 0) {
+				self.flush();
+			}
+			throw err;
+		}
+		self.batchDepth -= 1;
+		if (self.batchDepth == 0) {
+			self.flush();
+		}
+	}
+
+	i64 registerNode(Function<void()>? recomputeFn = null) {
+		i64 id = self.nextNodeId;
+		self.nextNodeId += 1;
+		ReactiveNode node = ReactiveNode(id);
+		node.recomputeFn = recomputeFn;
+		self.nodes.set(id, node);
+		return id;
+	}
+
+	void setRecompute(i64 nodeId, Function<void()> recomputeFn) {
+		ReactiveNode? node = self.nodes.get(nodeId);
+		if (node != null) {
+			node.recomputeFn = recomputeFn;
+		}
+	}
+
+	void recordRead(i64 sourceId) {
+		if (self.evalStack.length == 0) {
+			return;
+		}
+		i64 consumerId = self.evalStack.get(self.evalStack.length - 1);
+		if (consumerId == sourceId) {
+			throw StateError("reactive dependency cycle detected");
+		}
+		ReactiveNode? consumer = self.nodes.get(consumerId);
+		ReactiveNode? source = self.nodes.get(sourceId);
+		if (consumer == null || source == null) {
+			return;
+		}
+		if (!consumer.deps.contains(sourceId)) {
+			consumer.deps.push(sourceId);
+			source.addDependent(consumerId);
+		}
+		if (source.depth + 1 > consumer.depth) {
+			consumer.depth = source.depth + 1;
+		}
+	}
+
+	void beginEvaluate(i64 nodeId) {
+		ReactiveNode? node = self.nodes.get(nodeId);
+		if (node == null) {
+			return;
+		}
+		if (node.evaluating) {
+			throw StateError("reactive dependency cycle detected");
+		}
+		// Detach old dependency links before re-tracking fresh reads.
+		for (i64 i = 0; i < node.deps.length; i += 1) {
+			ReactiveNode? oldDep = self.nodes.get(node.deps.get(i));
+			if (oldDep != null) {
+				oldDep.removeDependent(nodeId);
+			}
+		}
+		node.deps.clear();
+		node.depth = 1;
+		node.evaluating = true;
+		self.evalStack.push(nodeId);
+	}
+
+	void endEvaluate(i64 nodeId, bool succeeded) {
+		if (self.evalStack.length > 0 && self.evalStack.get(self.evalStack.length - 1) == nodeId) {
+			self.evalStack.pop();
+		}
+		ReactiveNode? node = self.nodes.get(nodeId);
+		if (node != null) {
+			node.evaluating = false;
+			if (succeeded) {
+				node.dirty = false;
+			}
+		}
+	}
+
+	bool isNodeDirty(i64 nodeId) {
+		ReactiveNode? node = self.nodes.get(nodeId);
+		return node != null && node.dirty;
+	}
+
+	void markChanged(i64 sourceId) {
+		if (!self.pendingDirty.contains(sourceId)) {
+			self.pendingDirty.push(sourceId);
+		}
+		if (self.batchDepth == 0) {
+			self.flush();
+		}
+	}
+
+	Subscription addListener(i64 nodeId, Function<bool()> notify) {
+		ReactiveNode? node = self.nodes.get(nodeId);
+		if (node == null) {
+			throw StateError("unknown reactive node");
+		}
+		i64 subId = self.nextSubId;
+		self.nextSubId += 1;
+		node.listeners.push(ListenerEntry(subId, notify));
+		return Subscription(self, nodeId, subId);
+	}
+
+	void unsubscribe(i64 nodeId, i64 subId) {
+		ReactiveNode? node = self.nodes.get(nodeId);
+		if (node != null) {
+			node.removeListener(subId);
+		}
+	}
+
+	private void flush() {
+		if (self.pendingDirty.length == 0) {
+			return;
+		}
+		Vector<i64> seeds = self.pendingDirty.clone();
+		self.pendingDirty.clear();
+		// BFS/DFS all reachable downstream nodes and mark computed dependents dirty.
+		Set<i64> affected = Set<i64>();
+		Vector<i64> queue = Vector<i64>();
+		for (i64 i = 0; i < seeds.length; i += 1) {
+			i64 s = seeds.get(i);
+			if (affected.add(s)) {
+				queue.push(s);
+			}
+		}
+		i64 qPos = 0;
+		while (qPos < queue.length) {
+			i64 curId = queue.get(qPos);
+			qPos += 1;
+			ReactiveNode? cur = self.nodes.get(curId);
+			if (cur == null) {
+				continue;
+			}
+			for (i64 i = 0; i < cur.dependents.length; i += 1) {
+				i64 depId = cur.dependents.get(i);
+				ReactiveNode? depNode = self.nodes.get(depId);
+				if (depNode != null) {
+					depNode.dirty = true;
+					if (cur.depth + 1 > depNode.depth) {
+						depNode.depth = cur.depth + 1;
+					}
+					if (affected.add(depId)) {
+						queue.push(depId);
+					}
+				}
+			}
+		}
+		// Sort affected nodes by topological depth ascending so every upstream dependency
+		// settles before any downstream computed node or subscriber runs (zero diamond glitches!).
+		Vector<i64> ordered = affected.toVector();
+		ordered.sortBy((a, b) => {
+			ReactiveNode? na = self.nodes.get(a);
+			ReactiveNode? nb = self.nodes.get(b);
+			i64 da = na != null ? na.depth : 0;
+			i64 db = nb != null ? nb.depth : 0;
+			if (da != db) {
+				return da < db ? -1 : 1;
+			}
+			return a < b ? -1 : (a > b ? 1 : 0);
+		});
+		// Phase 1: Recompute all dirty computed cells in topological order.
+		for (i64 i = 0; i < ordered.length; i += 1) {
+			ReactiveNode? node = self.nodes.get(ordered.get(i));
+			if (node != null && node.dirty) {
+				Function<void()>? rf = node.recomputeFn;
+				if (rf != null) {
+					rf();
+				}
+			}
+		}
+		// Phase 2: Notify every affected node's subscribers at most once with final settled values,
+		// pruning any expired `@weak` observers automatically.
+		for (i64 i = 0; i < ordered.length; i += 1) {
+			ReactiveNode? node = self.nodes.get(ordered.get(i));
+			if (node == null || node.listeners.length == 0) {
+				continue;
+			}
+			Vector<ListenerEntry> snapshot = node.listeners.clone();
+			Vector<i64> dead = Vector<i64>();
+			for (i64 j = 0; j < snapshot.length; j += 1) {
+				ListenerEntry entry = snapshot.get(j);
+				if (!entry.notify()) {
+					dead.push(entry.id);
+				}
+			}
+			for (i64 j = 0; j < dead.length; j += 1) {
+				node.removeListener(dead.get(j));
+			}
+		}
+	}
+}
+
+/// Mutable reactive source cell inside a `ReactiveGraph`.
+public class StateCell<T> {
+	ReactiveGraph graph;
+	i64 nodeId;
+	T current;
+
+	/// Creates a state cell in `graph` with `initial` value.
+	public StateCell(ReactiveGraph graph, T initial) {
+		self.graph = graph;
+		self.current = initial;
+		self.nodeId = graph.registerNode(null);
+	}
+
+	/// Reads the current value, automatically registering a dependency if inside a `ComputedCell`.
+	public T get() {
+		self.graph.recordRead(self.nodeId);
+		return self.current;
+	}
+
+	/// Reads the current value without recording a reactive dependency.
+	@inline @realtime public T peek() {
+		return self.current;
+	}
+
+	/// Updates the cell value and propagates changes glitch-free through the graph.
+	public void set(T value) {
+		self.current = value;
+		self.graph.markChanged(self.nodeId);
+	}
+
+	/// Subscribes `listener` to updates on this cell, returning a disposable `Subscription` with zero ARC cycles.
+	public Subscription subscribe(Function<void(T)> listener) {
+		WeakHolder<StateCell<T>> weakSelf = WeakHolder<StateCell<T>>(self);
+		return self.graph.addListener(self.nodeId, () => {
+			StateCell<T>? cell = weakSelf.target;
+			if (cell == null) {
+				return false;
+			}
+			listener(cell.current);
+			return true;
+		});
+	}
+
+	/// Subscribes with a `@weak` reference to `owner`; auto-unsubscribes once `owner` or this cell is dropped.
+	public Subscription subscribeWeak<O : object>(O owner, Function<void(O, T)> listener) {
+		WeakHolder<O> weakOwner = WeakHolder<O>(owner);
+		WeakHolder<StateCell<T>> weakSelf = WeakHolder<StateCell<T>>(self);
+		return self.graph.addListener(self.nodeId, () => {
+			O? live = weakOwner.target;
+			StateCell<T>? cell = weakSelf.target;
+			if (live == null || cell == null) {
+				return false;
+			}
+			listener(live, cell.current);
+			return true;
+		});
+	}
+}
+
+/// Memoized derived reactive cell that tracks dependencies automatically and stays glitch-free across diamonds.
+public class ComputedCell<T> {
+	ReactiveGraph graph;
+	i64 nodeId;
+	Function<T()> compute;
+	T? cached = null;
+	bool initialized = false;
+
+	/// Creates a computed cell in `graph` evaluated by `compute`.
+	public ComputedCell(ReactiveGraph graph, Function<T()> compute) {
+		self.graph = graph;
+		self.compute = compute;
+		self.nodeId = graph.registerNode(null);
+		WeakHolder<ComputedCell<T>> weakSelf = WeakHolder<ComputedCell<T>>(self);
+		graph.setRecompute(self.nodeId, () => {
+			ComputedCell<T>? cell = weakSelf.target;
+			if (cell != null) {
+				cell.recompute();
+			}
+		});
+		self.recompute();
+	}
+
+	/// Returns the up-to-date computed value, registering a dependency if read inside another `ComputedCell`.
+	public T get() {
+		if (!self.initialized || self.graph.isNodeDirty(self.nodeId)) {
+			self.recompute();
+		}
+		self.graph.recordRead(self.nodeId);
+		T? v = self.cached;
+		if (v == null) {
+			throw StateError("computed cell has no value");
+		}
+		return v;
+	}
+
+	/// Subscribes `listener` to settled recomputations of this computed cell with zero ARC cycles.
+	public Subscription subscribe(Function<void(T)> listener) {
+		WeakHolder<ComputedCell<T>> weakSelf = WeakHolder<ComputedCell<T>>(self);
+		return self.graph.addListener(self.nodeId, () => {
+			ComputedCell<T>? cell = weakSelf.target;
+			if (cell == null) {
+				return false;
+			}
+			T val = cell.get();
+			listener(val);
+			return true;
+		});
+	}
+
+	/// Subscribes with a `@weak` reference to `owner`; auto-unsubscribes once `owner` or this cell is dropped.
+	public Subscription subscribeWeak<O : object>(O owner, Function<void(O, T)> listener) {
+		WeakHolder<O> weakOwner = WeakHolder<O>(owner);
+		WeakHolder<ComputedCell<T>> weakSelf = WeakHolder<ComputedCell<T>>(self);
+		return self.graph.addListener(self.nodeId, () => {
+			O? live = weakOwner.target;
+			ComputedCell<T>? cell = weakSelf.target;
+			if (live == null || cell == null) {
+				return false;
+			}
+			listener(live, cell.get());
+			return true;
+		});
+	}
+
+	private void recompute() {
+		self.graph.beginEvaluate(self.nodeId);
+		try {
+			T next = self.compute();
+			self.cached = next;
+			self.initialized = true;
+			self.graph.endEvaluate(self.nodeId, true);
+		} catch (IError err) {
+			self.graph.endEvaluate(self.nodeId, false);
+			throw err;
+		}
+	}
+}

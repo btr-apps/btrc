@@ -1,0 +1,369 @@
+//! Zip: pure-btrc ZIP/JAR archive reader and writer supporting Store (method 0) and Deflate (method 8).
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.CRC32;
+import Library.Core.Compression.Deflate;
+import Library.Core.Error;
+import Library.Core.Map;
+import Library.Core.MemoryRange;
+import Library.Core.String;
+import Library.Core.Vector;
+
+/// ZIP compression method 0 (uncompressed stored bytes).
+public const u16 ZIP_METHOD_STORE = 0;
+
+/// ZIP compression method 8 (RFC 1951 raw Deflate).
+public const u16 ZIP_METHOD_DEFLATE = 8;
+
+/// Metadata for one entry inside a ZIP archive.
+public class ZipEntry {
+	public string name;
+	public u16 method;
+	public u32 crc32;
+	public i64 compressedSize;
+	public i64 uncompressedSize;
+	public i64 localHeaderOffset;
+
+	public ZipEntry(string name, u16 method, u32 crc32, i64 compressedSize, i64 uncompressedSize, i64 localHeaderOffset) {
+		self.name = name;
+		self.method = method;
+		self.crc32 = crc32;
+		self.compressedSize = compressedSize;
+		self.uncompressedSize = uncompressedSize;
+		self.localHeaderOffset = localHeaderOffset;
+	}
+}
+
+/// Pure-btrc ZIP archive reader supporting Store (0) and Deflate (8) entries with Zip-Slip and bounds protection.
+public class ZipReader {
+	MemoryRange<u8> data;
+	Vector<ZipEntry> list;
+	Map<string, i64> byName;
+
+	ZipReader(MemoryRange<u8> data, Vector<ZipEntry> list, Map<string, i64> byName) {
+		self.data = data;
+		self.list = list;
+		self.byName = byName;
+	}
+
+	/// Validates that a ZIP entry path cannot escape an extraction root (rejects empty, absolute paths,
+	/// backslashes, NUL bytes, Windows drive prefixes, and `..` path traversal segments).
+	public static bool isSafeEntryName(string name) {
+		i64 n = name.length;
+		if (n == 0) {
+			return false;
+		}
+		u8 first = name.byteAt(0);
+		if (first == 47 || first == 92) {
+			return false;
+		}
+		if (n >= 2 && name.byteAt(1) == 58) {
+			return false;
+		}
+		i64 segStart = 0;
+		for (i64 i = 0; i <= n; i += 1) {
+			bool endSeg = i == n;
+			if (!endSeg) {
+				u8 ch = name.byteAt(i);
+				if (ch == 0 || ch == 92) {
+					return false;
+				}
+				if (ch == 47) {
+					endSeg = true;
+				}
+			}
+			if (endSeg) {
+				i64 segLen = i - segStart;
+				if (segLen == 2 && name.byteAt(segStart) == 46 && name.byteAt(segStart + 1) == 46) {
+					return false;
+				}
+				segStart = i + 1;
+			}
+		}
+		return true;
+	}
+
+	/// Parses the End-of-Central-Directory and Central Directory of `archive`.
+	/// Rejects unsafe Zip-Slip entry paths unless `allowUnsafePaths` is explicitly set to `true`.
+	public static ZipReader open(MemoryRange<u8> archive, bool allowUnsafePaths = false) {
+		try {
+			return ZipReader.openInner(archive, allowUnsafePaths);
+		} catch (FormatError err) {
+			throw CompressionError(err.message());
+		} catch (IndexError err) {
+			throw CompressionError(err.message());
+		}
+	}
+
+	private static ZipReader openInner(MemoryRange<u8> archive, bool allowUnsafePaths) {
+		i64 n = archive.length;
+		if (n < 22) {
+			throw CompressionError("ZIP archive too short for EOCD");
+		}
+		i64 minPos = n - 65557;
+		if (minPos < 0) {
+			minPos = 0;
+		}
+		i64 eocdPos = -1;
+		for (i64 p = n - 22; p >= minPos; p -= 1) {
+			if (archive[p] == 0x50 && archive[p + 1] == 0x4B && archive[p + 2] == 0x05 && archive[p + 3] == 0x06) {
+				i64 commentLen = i64(u16(archive[p + 20]) | (u16(archive[p + 21]) << 8));
+				if (p + 22 + commentLen == n) {
+					eocdPos = p;
+					break;
+				}
+			}
+		}
+		if (eocdPos < 0) {
+			throw CompressionError("ZIP End-of-Central-Directory signature not found");
+		}
+		BinaryReader er = BinaryReader(archive);
+		er.seek(eocdPos + 4);
+		u16 diskNum = er.readU16LE();
+		u16 cdDisk = er.readU16LE();
+		u16 entriesOnDisk = er.readU16LE();
+		u16 totalEntries = er.readU16LE();
+		u32 cdSizeU32 = er.readU32LE();
+		u32 cdOffsetU32 = er.readU32LE();
+		if (diskNum == 0xFFFF || cdDisk == 0xFFFF || entriesOnDisk == 0xFFFF || totalEntries == 0xFFFF || cdSizeU32 == 0xFFFFFFFF || cdOffsetU32 == 0xFFFFFFFF) {
+			throw CompressionError("ZIP64 archives are not supported");
+		}
+		if (diskNum != 0 || cdDisk != 0 || entriesOnDisk != totalEntries) {
+			throw CompressionError("multi-disk ZIP archives are not supported");
+		}
+		i64 entryCount = i64(totalEntries);
+		i64 cdSize = i64(cdSizeU32);
+		i64 cdOffset = i64(cdOffsetU32);
+		if (cdOffset < 0 || cdSize < 0 || cdOffset > eocdPos || cdSize > eocdPos - cdOffset) {
+			throw CompressionError("ZIP Central Directory bounds out of range");
+		}
+		i64 cdEnd = cdOffset + cdSize;
+		Vector<ZipEntry> entries = Vector<ZipEntry>(entryCount);
+		Map<string, i64> index = Map<string, i64>(entryCount);
+		BinaryReader cr = BinaryReader(archive);
+		cr.seek(cdOffset);
+		for (i64 i = 0; i < entryCount; i += 1) {
+			if (cdEnd - cr.position < 46) {
+				throw CompressionError("truncated ZIP Central Directory header");
+			}
+			if (cr.readU32LE() != 0x02014B50) {
+				throw CompressionError("invalid ZIP Central Directory header signature");
+			}
+			cr.skip(6); // version made/needed + flags
+			u16 method = cr.readU16LE();
+			cr.skip(4); // mtime + mdate
+			u32 crc = cr.readU32LE();
+			u32 compU32 = cr.readU32LE();
+			u32 uncompU32 = cr.readU32LE();
+			i64 nameLen = i64(cr.readU16LE());
+			i64 extraLen = i64(cr.readU16LE());
+			i64 commentLen = i64(cr.readU16LE());
+			cr.skip(8); // disk start + attrs
+			u32 localOffU32 = cr.readU32LE();
+			if (compU32 == 0xFFFFFFFF || uncompU32 == 0xFFFFFFFF || localOffU32 == 0xFFFFFFFF) {
+				throw CompressionError("ZIP64 entries are not supported");
+			}
+			if (nameLen + extraLen + commentLen > cdEnd - cr.position) {
+				throw CompressionError("ZIP Central Directory entry exceeds directory bounds");
+			}
+			string name = cr.readString(nameLen);
+			cr.skip(extraLen + commentLen);
+			if (!allowUnsafePaths && !ZipReader.isSafeEntryName(name)) {
+				throw CompressionError(f"unsafe ZIP entry path: {name}");
+			}
+			entries.push(ZipEntry(name, method, crc, i64(compU32), i64(uncompU32), i64(localOffU32)));
+			index.set(name, i);
+		}
+		return ZipReader(archive, entries, index);
+	}
+
+	/// Number of entries in the archive.
+	@inline @realtime @range(min = 0) public i64 length { get => self.list.length; }
+
+	/// Returns metadata for all archive entries in Central Directory order.
+	public Vector<ZipEntry> entries() {
+		return self.list.clone();
+	}
+
+	/// Whether an entry named `name` exists in the archive.
+	public bool has(string name) {
+		return self.byName.has(name);
+	}
+
+	/// Returns metadata for `name`, or `null` if absent.
+	public ZipEntry? entry(string name) {
+		i64? idx = self.byName.get(name);
+		if (idx == null) {
+			return null;
+		}
+		return self.list.get(idx);
+	}
+
+	/// Extracts and verifies the raw bytes of `entry`.
+	public MemoryRange<u8> readEntryData(ZipEntry entry) {
+		try {
+			return self.readEntryDataInner(entry);
+		} catch (FormatError err) {
+			throw CompressionError(err.message());
+		} catch (IndexError err) {
+			throw CompressionError(err.message());
+		}
+	}
+
+	private MemoryRange<u8> readEntryDataInner(ZipEntry entry) {
+		if (entry.localHeaderOffset < 0 || self.data.length < 30 || entry.localHeaderOffset > self.data.length - 30) {
+			throw CompressionError("ZIP local file header out of bounds");
+		}
+		BinaryReader lr = BinaryReader(self.data);
+		lr.seek(entry.localHeaderOffset);
+		if (lr.readU32LE() != 0x04034B50) {
+			throw CompressionError("invalid ZIP local file header signature");
+		}
+		lr.skip(22);
+		i64 nameLen = i64(lr.readU16LE());
+		i64 extraLen = i64(lr.readU16LE());
+		if (nameLen + extraLen > self.data.length - lr.position) {
+			throw CompressionError("ZIP local file header variable fields exceed archive bounds");
+		}
+		lr.skip(nameLen + extraLen);
+		if (entry.compressedSize < 0 || entry.compressedSize > self.data.length - lr.position) {
+			throw CompressionError("ZIP entry data out of bounds");
+		}
+		MemoryRange<u8> raw = self.data.slice(lr.position, entry.compressedSize);
+		MemoryRange<u8> plain = raw;
+		if (entry.method == ZIP_METHOD_STORE) {
+			plain = raw;
+		} else {
+			if (entry.method == ZIP_METHOD_DEFLATE) {
+				plain = Deflate.decompress(raw);
+			} else {
+				throw CompressionError("unsupported ZIP compression method");
+			}
+		}
+		if (plain.length != entry.uncompressedSize) {
+			throw CompressionError("ZIP entry uncompressed size mismatch");
+		}
+		if (CRC32.compute(plain) != entry.crc32) {
+			throw CompressionError("ZIP entry CRC-32 checksum mismatch");
+		}
+		return plain;
+	}
+
+	/// Extracts and verifies the bytes of entry `name`, throwing `CompressionError` if missing.
+	public MemoryRange<u8> readEntry(string name) {
+		ZipEntry? e = self.entry(name);
+		if (e == null) {
+			throw CompressionError(f"ZIP entry not found: {name}");
+		}
+		return self.readEntryData(e);
+	}
+
+	/// Extracts entry `name` as a UTF-8 string.
+	public string readText(string name) {
+		MemoryRange<u8> bytes = self.readEntry(name);
+		return string.fromBytes(bytes, bytes.length);
+	}
+}
+
+/// Pure-btrc ZIP archive writer emitting Store (0) and Deflate (8) entries.
+public class ZipWriter {
+	ByteBuffer body;
+	Vector<ZipEntry> central;
+
+	/// Creates an empty ZIP archive writer.
+	public ZipWriter() {
+		self.body = ByteBuffer(256);
+		self.central = Vector<ZipEntry>();
+	}
+
+	/// Appends an entry `name` with raw `data`, compressing with Deflate when `compress` shrinks the payload.
+	public void addEntry(string name, MemoryRange<u8> data, bool compress = true) {
+		if (name.length > 65535) {
+			throw CompressionError("ZIP entry name exceeds 65535 bytes");
+		}
+		if (self.central.length >= 65535) {
+			throw CompressionError("ZIP32 archive entry count exceeds 65535");
+		}
+		if (data.length >= 0xFFFFFFFF) {
+			throw CompressionError("ZIP32 entry uncompressed size exceeds 4 GiB limit");
+		}
+		u32 crc = CRC32.compute(data);
+		u16 method = ZIP_METHOD_STORE;
+		MemoryRange<u8> payload = data;
+		if (compress && data.length > 0) {
+			MemoryRange<u8> deflated = Deflate.compress(data);
+			if (deflated.length < data.length) {
+				method = ZIP_METHOD_DEFLATE;
+				payload = deflated;
+			}
+		}
+		if (payload.length >= 0xFFFFFFFF) {
+			throw CompressionError("ZIP32 entry compressed size exceeds 4 GiB limit");
+		}
+		i64 localOff = self.body.length;
+		if (localOff >= 0xFFFFFFFF) {
+			throw CompressionError("ZIP32 local header offset exceeds 4 GiB limit");
+		}
+		self.body.writeU32LE(0x04034B50);
+		self.body.writeU16LE(20); // version needed 2.0
+		self.body.writeU16LE(0); // flags
+		self.body.writeU16LE(method);
+		self.body.writeU16LE(0); // mtime
+		self.body.writeU16LE(0); // mdate
+		self.body.writeU32LE(crc);
+		self.body.writeU32LE(u32(payload.length));
+		self.body.writeU32LE(u32(data.length));
+		self.body.writeU16LE(u16(name.length));
+		self.body.writeU16LE(0); // extra length
+		self.body.writeString(name);
+		self.body.writeBytes(payload);
+		self.central.push(ZipEntry(name, method, crc, payload.length, data.length, localOff));
+	}
+
+	/// Appends a UTF-8 text entry `name`.
+	public void addText(string name, string text, bool compress = true) {
+		self.addEntry(name, text.toBytes(), compress);
+	}
+
+	/// Finalizes the Central Directory and EOCD record and returns the complete ZIP archive bytes.
+	public MemoryRange<u8> finish() {
+		i64 cdOffset = self.body.length;
+		if (cdOffset >= 0xFFFFFFFF) {
+			throw CompressionError("ZIP32 Central Directory offset exceeds 4 GiB limit");
+		}
+		for (i64 i = 0; i < self.central.length; i += 1) {
+			ZipEntry e = self.central.get(i);
+			self.body.writeU32LE(0x02014B50);
+			self.body.writeU16LE(20); // version made by
+			self.body.writeU16LE(20); // version needed
+			self.body.writeU16LE(0); // flags
+			self.body.writeU16LE(e.method);
+			self.body.writeU16LE(0); // mtime
+			self.body.writeU16LE(0); // mdate
+			self.body.writeU32LE(e.crc32);
+			self.body.writeU32LE(u32(e.compressedSize));
+			self.body.writeU32LE(u32(e.uncompressedSize));
+			self.body.writeU16LE(u16(e.name.length));
+			self.body.writeU16LE(0); // extra
+			self.body.writeU16LE(0); // comment
+			self.body.writeU16LE(0); // disk start
+			self.body.writeU16LE(0); // internal attrs
+			self.body.writeU32LE(0); // external attrs
+			self.body.writeU32LE(u32(e.localHeaderOffset));
+			self.body.writeString(e.name);
+		}
+		i64 cdSize = self.body.length - cdOffset;
+		if (cdSize >= 0xFFFFFFFF) {
+			throw CompressionError("ZIP32 Central Directory size exceeds 4 GiB limit");
+		}
+		self.body.writeU32LE(0x06054B50);
+		self.body.writeU16LE(0); // disk number
+		self.body.writeU16LE(0); // cd disk
+		self.body.writeU16LE(u16(self.central.length));
+		self.body.writeU16LE(u16(self.central.length));
+		self.body.writeU32LE(u32(cdSize));
+		self.body.writeU32LE(u32(cdOffset));
+		self.body.writeU16LE(0); // comment len
+		return self.body.toMemoryRange();
+	}
+}

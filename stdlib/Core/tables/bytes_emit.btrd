@@ -1,0 +1,34 @@
+//! Renderer for Library.Core.Bytes.Tables.
+
+@render("file", body = "//! Generated lookup tables for Bytes, Bits, Base64, CRC32, and MD5.\n\nimport Library.Core.String;\n\n{@consts32}\n{@consts64}\n\n{@alphabets}\n\n@inline @realtime public u32 crc32Byte(u8 index) {{\n\tswitch (index) {{\n{@crc_ieee}\n\t}}\n}}\n\n@inline @realtime public u32 crc32cByte(u8 index) {{\n\tswitch (index) {{\n{@crc_cast}\n\t}}\n}}\n\n@inline @realtime public i64 deBruijnCtz64(u8 index) {{\n\tswitch (index) {{\n{@debruijn}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public u32 md5K(i64 index) {{\n\tswitch (index) {{\n{@md5_k}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public u32 md5Shift(i64 index) {{\n\tswitch (index) {{\n{@md5_s}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public u8 reverseNibble(u8 nibble) {{\n\tswitch (nibble) {{\n{@nib}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public i64 base64DecodeChar(u8 ch, bool urlSafe) {{\n\tif (urlSafe) {{\n\t\tif (ch == 45) {{ return 62; }}\n\t\tif (ch == 95) {{ return 63; }}\n\t}} else {{\n\t\tif (ch == 43) {{ return 62; }}\n\t\tif (ch == 47) {{ return 63; }}\n\t}}\n\tswitch (ch) {{\n{@b64}\n\t\tdefault: return -1;\n\t}}\n}}\n")
+render file;
+
+@render("consts32", each = "constant_u32", sep = "\n", body = "public const u32 {name} = {val};")
+render consts32;
+
+@render("consts64", each = "constant_u64", sep = "\n", body = "public const u64 {name} = {val};")
+render consts64;
+
+@render("alphabets", each = "alphabet", sep = "\n", body = "@inline @noThrow public string {name}() {{ return \"{chars:escape}\"; }}")
+render alphabets;
+
+@render("crc_ieee", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ieee};")
+render crc_ieee;
+
+@render("crc_cast", each = "crc_byte", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {castagnoli};")
+render crc_cast;
+
+@render("debruijn", each = "debruijn_ctz", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {bit};")
+render debruijn;
+
+@render("md5_k", each = "md5_round", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {k};")
+render md5_k;
+
+@render("md5_s", each = "md5_round", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {shift};")
+render md5_s;
+
+@render("nib", each = "nibble_rev", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {rev};")
+render nib;
+
+@render("b64", each = "b64_common", sort = "ascii", sep = "\n", body = "\t\tcase {ascii}: return {val};")
+render b64;

@@ -1,0 +1,189 @@
+//! HandleTable: generational `(gen << 32) | slot` handle table with `@realtime` O(1) lookup.
+
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.Storage;
+import Library.Core.Vector;
+
+/// Dense slot table indexed by 64-bit generational handles `(generation << 32) | slot`.
+///
+/// Handle `0` is always invalid (`generation == 0`). Releasing a handle bumps the slot's
+/// generation so stale handles never alias newly inserted values.
+public class HandleTable<T> {
+	Storage<T?> values;
+	Storage<u32> generations;
+	Storage<bool> alive;
+	Vector<i64> freeSlots;
+	i64 slotCount = 0;
+	i64 liveCount = 0;
+
+	/// Creates an empty handle table with optional initial slot `capacity`.
+	public HandleTable(i64 capacity = 0) {
+		if (capacity < 0) {
+			throw IndexError(capacity, 0);
+		}
+		self.freeSlots = Vector<i64>();
+		Storage<T?> vals = capacity == 0 ? Storage<T?>(0) : HandleTable.allocNulls<T>(capacity);
+		Storage<u32> gens = Storage<u32>(capacity);
+		gens.count = capacity;
+		Storage<bool> alv = Storage<bool>(capacity);
+		alv.count = capacity;
+		self.values = vals;
+		self.generations = gens;
+		self.alive = alv;
+	}
+
+	private static Storage<T?> allocNulls(i64 cap) {
+		Storage<T?> buf = Storage<T?>(cap);
+		for (i64 i = 0; i < cap; i += 1) {
+			Memory.initialize(buf.start, i, null);
+		}
+		buf.count = cap;
+		return buf;
+	}
+
+	/// Number of live handles currently stored.
+	@inline @realtime @range(min = 0) public i64 length { get => self.liveCount; }
+
+	/// Whether zero handles are currently live.
+	@inline @realtime public bool isEmpty { get => self.liveCount == 0; }
+
+	/// Total allocated slot capacity.
+	@inline @realtime @range(min = 0) public i64 capacity { get => self.values.capacity; }
+
+	/// Extracts the 32-bit slot index from a handle.
+	@inline @realtime public static i64 handleSlot(u64 handle) {
+		return i64(handle & 0xFFFFFFFF);
+	}
+
+	/// Extracts the 32-bit generation from a handle.
+	@inline @realtime public static u32 handleGeneration(u64 handle) {
+		return u32(handle >> 32);
+	}
+
+	/// Packs `(generation, slot)` into a 64-bit generational handle.
+	@inline @realtime public static u64 makeHandle(u32 generation, i64 slot) {
+		return (u64(generation) << 32) | (u64(slot) & 0xFFFFFFFF);
+	}
+
+	/// Returns whether `handle` refers to a currently live entry in O(1) without allocating or throwing.
+	@inline @realtime public bool isValid(u64 handle) {
+		u32 gen = u32(handle >> 32);
+		if (gen == 0) {
+			return false;
+		}
+		i64 slot = i64(handle & 0xFFFFFFFF);
+		if (slot < 0 || slot >= self.slotCount) {
+			return false;
+		}
+		return Memory.read(self.alive.start, slot) && Memory.read(self.generations.start, slot) == gen;
+	}
+
+	/// Looks up `handle` in O(1) without allocating or throwing; returns `null` when invalid or stale.
+	@inline @realtime public T? get(u64 handle) {
+		u32 gen = u32(handle >> 32);
+		if (gen == 0) {
+			return null;
+		}
+		i64 slot = i64(handle & 0xFFFFFFFF);
+		if (slot < 0 || slot >= self.slotCount) {
+			return null;
+		}
+		if (!Memory.read(self.alive.start, slot) || Memory.read(self.generations.start, slot) != gen) {
+			return null;
+		}
+		return Memory.read(self.values.start, slot);
+	}
+
+	/// Inserts `value` and returns its unique generational handle.
+	public u64 insert(T value) {
+		i64? recycled = self.freeSlots.pop();
+		if (recycled != null) {
+			i64 slot = recycled;
+			u32 gen = Memory.read(self.generations.start, slot);
+			if (gen == 0) {
+				gen = 1;
+				Memory.write(self.generations.start, slot, gen);
+			}
+			Memory.write(self.values.start, slot, value);
+			Memory.write(self.alive.start, slot, true);
+			self.liveCount += 1;
+			return HandleTable.makeHandle<T>(gen, slot);
+		}
+		if (self.slotCount == self.values.capacity) {
+			self.grow();
+		}
+		i64 slot = self.slotCount;
+		self.slotCount += 1;
+		Memory.write(self.generations.start, slot, u32(1));
+		Memory.write(self.values.start, slot, value);
+		Memory.write(self.alive.start, slot, true);
+		self.liveCount += 1;
+		return HandleTable.makeHandle<T>(u32(1), slot);
+	}
+
+	/// Replaces the value at a live `handle`, returning `true` if updated or `false` if stale.
+	public bool set(u64 handle, T value) {
+		if (!self.isValid(handle)) {
+			return false;
+		}
+		i64 slot = i64(handle & 0xFFFFFFFF);
+		Memory.write(self.values.start, slot, value);
+		return true;
+	}
+
+	/// Removes `handle` if live, bumping its slot generation, releasing the stored value, and returning it.
+	public T? remove(u64 handle) {
+		if (!self.isValid(handle)) {
+			return null;
+		}
+		i64 slot = i64(handle & 0xFFFFFFFF);
+		T? old = Memory.read(self.values.start, slot);
+		Memory.write(self.values.start, slot, null);
+		Memory.write(self.alive.start, slot, false);
+		u32 nextGen = Memory.read(self.generations.start, slot) + 1;
+		if (nextGen == 0) {
+			nextGen = 1;
+		}
+		Memory.write(self.generations.start, slot, nextGen);
+		self.freeSlots.push(slot);
+		self.liveCount -= 1;
+		return old;
+	}
+
+	/// Invalidates all live handles and recycles all slots.
+	public void clear() {
+		self.freeSlots.clear();
+		for (i64 i = 0; i < self.slotCount; i += 1) {
+			if (Memory.read(self.alive.start, i)) {
+				Memory.write(self.values.start, i, null);
+				Memory.write(self.alive.start, i, false);
+				u32 nextGen = Memory.read(self.generations.start, i) + 1;
+				if (nextGen == 0) {
+					nextGen = 1;
+				}
+				Memory.write(self.generations.start, i, nextGen);
+			}
+			self.freeSlots.push(i);
+		}
+		self.liveCount = 0;
+	}
+
+	private void grow() {
+		i64 newCap = Math.max(8, self.values.capacity * 2);
+		Storage<T?> nextVals = HandleTable.allocNulls<T>(newCap);
+		Storage<u32> nextGens = Storage<u32>(newCap);
+		nextGens.count = newCap;
+		Storage<bool> nextAlive = Storage<bool>(newCap);
+		nextAlive.count = newCap;
+		for (i64 i = 0; i < self.slotCount; i += 1) {
+			Memory.write(nextVals.start, i, Memory.read(self.values.start, i));
+			Memory.write(nextGens.start, i, Memory.read(self.generations.start, i));
+			Memory.write(nextAlive.start, i, Memory.read(self.alive.start, i));
+		}
+		self.values = nextVals;
+		self.generations = nextGens;
+		self.alive = nextAlive;
+	}
+}

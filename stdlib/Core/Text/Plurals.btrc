@@ -1,0 +1,211 @@
+//! Plurals: CLDR cardinal plural category selection backed by `PluralTables`.
+
+import Library.Core.String;
+import Library.Core.Text.PluralTables;
+
+/// CLDR plural categories.
+public enum PluralCategory : u8 { Zero = 0, One = 1, Two = 2, Few = 3, Many = 4, Other = 5 }
+
+/// CLDR cardinal plural category lookup across major world language families.
+public class Plurals {
+	private static i64 resolveRule(string locale) {
+		string clean = locale.trim().toLowerAscii().replace("_", "-");
+		if (clean.length == 0) {
+			return PLURAL_RULE_ONE_IS_1;
+		}
+		// Check full locale tag first (e.g. `pt-br`).
+		if (clean == "pt-br") {
+			return pluralRuleForLanguage("pt-br");
+		}
+		i64 dash = clean.indexOf("-");
+		string primary = dash >= 0 ? clean.slice(0, dash) : clean;
+		return pluralRuleForLanguage(primary);
+	}
+
+	/// Returns the CLDR cardinal `PluralCategory` for integer `count` in `locale` (e.g. `"en-US"`, `"ru"`, `"ar"`).
+	public static PluralCategory pluralCategory(string locale, i64 count) {
+		u64 n = count < 0 ? (u64(0) - u64(count)) : u64(count);
+		u64 m10 = n % 10;
+		u64 m100 = n % 100;
+		i64 rule = Plurals.resolveRule(locale);
+		switch (rule) {
+			case PLURAL_RULE_OTHER:
+				return PluralCategory.Other;
+			case PLURAL_RULE_ONE_IS_1:
+				return n == 1 ? PluralCategory.One : PluralCategory.Other;
+			case PLURAL_RULE_ONE_IS_01:
+				return (n == 0 || n == 1) ? PluralCategory.One : PluralCategory.Other;
+			case PLURAL_RULE_SLAVIC:
+				if (m10 == 1 && m100 != 11) {
+					return PluralCategory.One;
+				}
+				if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) {
+					return PluralCategory.Few;
+				}
+				return PluralCategory.Many;
+			case PLURAL_RULE_POLISH:
+				if (n == 1) {
+					return PluralCategory.One;
+				}
+				if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) {
+					return PluralCategory.Few;
+				}
+				return PluralCategory.Many;
+			case PLURAL_RULE_CZECH:
+				if (n == 1) {
+					return PluralCategory.One;
+				}
+				if (n >= 2 && n <= 4) {
+					return PluralCategory.Few;
+				}
+				return PluralCategory.Other;
+			case PLURAL_RULE_LITHUANIAN:
+				if (m10 == 1 && (m100 < 11 || m100 > 19)) {
+					return PluralCategory.One;
+				}
+				if (m10 >= 2 && m10 <= 9 && (m100 < 11 || m100 > 19)) {
+					return PluralCategory.Few;
+				}
+				return PluralCategory.Other;
+			case PLURAL_RULE_LATVIAN:
+				if (m10 == 0 || (m100 >= 11 && m100 <= 19)) {
+					return PluralCategory.Zero;
+				}
+				if (m10 == 1 && m100 != 11) {
+					return PluralCategory.One;
+				}
+				return PluralCategory.Other;
+			case PLURAL_RULE_SLOVENIAN:
+				if (m100 == 1) {
+					return PluralCategory.One;
+				}
+				if (m100 == 2) {
+					return PluralCategory.Two;
+				}
+				if (m100 == 3 || m100 == 4) {
+					return PluralCategory.Few;
+				}
+				return PluralCategory.Other;
+			case PLURAL_RULE_ROMANIAN:
+				if (n == 1) {
+					return PluralCategory.One;
+				}
+				if (n == 0 || (m100 >= 1 && m100 <= 19)) {
+					return PluralCategory.Few;
+				}
+				return PluralCategory.Other;
+			case PLURAL_RULE_ARABIC:
+				if (n == 0) {
+					return PluralCategory.Zero;
+				}
+				if (n == 1) {
+					return PluralCategory.One;
+				}
+				if (n == 2) {
+					return PluralCategory.Two;
+				}
+				if (m100 >= 3 && m100 <= 10) {
+					return PluralCategory.Few;
+				}
+				if (m100 >= 11 && m100 <= 99) {
+					return PluralCategory.Many;
+				}
+				return PluralCategory.Other;
+			case PLURAL_RULE_WELSH:
+				if (n == 0) {
+					return PluralCategory.Zero;
+				}
+				if (n == 1) {
+					return PluralCategory.One;
+				}
+				if (n == 2) {
+					return PluralCategory.Two;
+				}
+				if (n == 3) {
+					return PluralCategory.Few;
+				}
+				if (n == 6) {
+					return PluralCategory.Many;
+				}
+				return PluralCategory.Other;
+			case PLURAL_RULE_IRISH:
+				if (n == 1) {
+					return PluralCategory.One;
+				}
+				if (n == 2) {
+					return PluralCategory.Two;
+				}
+				if (n >= 3 && n <= 6) {
+					return PluralCategory.Few;
+				}
+				if (n >= 7 && n <= 10) {
+					return PluralCategory.Many;
+				}
+				return PluralCategory.Other;
+			case PLURAL_RULE_SCOTTISH_GAELIC:
+				if (n == 1 || n == 11) {
+					return PluralCategory.One;
+				}
+				if (n == 2 || n == 12) {
+					return PluralCategory.Two;
+				}
+				if ((n >= 3 && n <= 10) || (n >= 13 && n <= 19)) {
+					return PluralCategory.Few;
+				}
+				return PluralCategory.Other;
+			case PLURAL_RULE_BRETON:
+				if (m10 == 1 && m100 != 11 && m100 != 71 && m100 != 91) {
+					return PluralCategory.One;
+				}
+				if (m10 == 2 && m100 != 12 && m100 != 72 && m100 != 92) {
+					return PluralCategory.Two;
+				}
+				if ((m10 == 3 || m10 == 4 || m10 == 9) && !((m100 >= 10 && m100 <= 19) || (m100 >= 70 && m100 <= 79) || (m100 >= 90 && m100 <= 99))) {
+					return PluralCategory.Few;
+				}
+				if (n != 0 && (n % 1000000) == 0) {
+					return PluralCategory.Many;
+				}
+				return PluralCategory.Other;
+			case PLURAL_RULE_MALTESE:
+				if (n == 1) {
+					return PluralCategory.One;
+				}
+				if (n == 0 || (m100 >= 2 && m100 <= 10)) {
+					return PluralCategory.Few;
+				}
+				if (m100 >= 11 && m100 <= 19) {
+					return PluralCategory.Many;
+				}
+				return PluralCategory.Other;
+			case PLURAL_RULE_ICELANDIC:
+				return (m10 == 1 && m100 != 11) ? PluralCategory.One : PluralCategory.Other;
+			case PLURAL_RULE_HEBREW:
+				if (n == 1) {
+					return PluralCategory.One;
+				}
+				if (n == 2) {
+					return PluralCategory.Two;
+				}
+				if (n > 10 && m10 == 0) {
+					return PluralCategory.Many;
+				}
+				return PluralCategory.Other;
+			case PLURAL_RULE_MACEDONIAN:
+				return ((m10 == 1 && m100 != 11) || (m10 == 2 && m100 != 12)) ? PluralCategory.One : PluralCategory.Other;
+			case PLURAL_RULE_MANX:
+				if (m10 == 1) {
+					return PluralCategory.One;
+				}
+				if (m10 == 2) {
+					return PluralCategory.Two;
+				}
+				if (m100 == 0 || m100 == 20 || m100 == 40 || m100 == 60 || m100 == 80) {
+					return PluralCategory.Few;
+				}
+				return PluralCategory.Other;
+			default:
+				return n == 1 ? PluralCategory.One : PluralCategory.Other;
+		}
+	}
+}

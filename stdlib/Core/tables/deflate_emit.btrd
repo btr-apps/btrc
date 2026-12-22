@@ -1,0 +1,22 @@
+//! Renderer for Library.Core.Compression.DeflateTables.
+
+@render("file", body = "//! Generated RFC 1951 Deflate lookup tables.\n\n@inline @realtime public i64 deflateLenBase(i64 idx) {{\n\tswitch (idx) {{\n{@lb}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public i64 deflateLenExtra(i64 idx) {{\n\tswitch (idx) {{\n{@le}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public i64 deflateDistBase(i64 idx) {{\n\tswitch (idx) {{\n{@db}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public i64 deflateDistExtra(i64 idx) {{\n\tswitch (idx) {{\n{@de}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public i64 deflateCodeLenOrder(i64 idx) {{\n\tswitch (idx) {{\n{@cl}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public i64 deflateFixedLitBits(i64 sym) {{\n{@fl}\n\treturn 0;\n}}\n")
+render file;
+
+@render("lb", each = "len_code", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {base};")
+render lb;
+
+@render("le", each = "len_code", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {extra};")
+render le;
+
+@render("db", each = "dist_code", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {base};")
+render db;
+
+@render("de", each = "dist_code", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {extra};")
+render de;
+
+@render("cl", each = "cl_order", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {sym};")
+render cl;
+
+@render("fl", each = "fixed_lit", sort = "lo", sep = "\n", body = "\tif (sym >= {lo} && sym <= {hi}) {{ return {bits}; }}")
+render fl;

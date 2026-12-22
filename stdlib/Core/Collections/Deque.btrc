@@ -1,0 +1,170 @@
+//! Deque: O(1) amortized circular ring double-ended queue.
+
+import Library.Core.Error;
+import Library.Core.IIterable;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.Storage;
+
+/// Double-ended queue backed by a power-of-two circular ring buffer.
+public class Deque<T> implements IIterable<T> {
+	Storage<T?> slots;
+	i64 head = 0;
+	i64 count = 0;
+
+	/// Creates an empty deque with room for at least `capacity` elements.
+	public Deque(i64 capacity = 0) {
+		if (capacity < 0) {
+			throw IndexError(capacity, 0);
+		}
+		i64 cap = 0;
+		if (capacity > 0) {
+			cap = 8;
+			while (cap < capacity) {
+				cap = cap * 2;
+			}
+		}
+		self.slots = cap == 0 ? Storage<T?>(0) : Deque.allocNullStorage<T>(cap);
+	}
+
+	private static Storage<T?> allocNullStorage(i64 cap) {
+		Storage<T?> s = Storage<T?>(cap);
+		for (i64 i = 0; i < cap; i += 1) {
+			Memory.initialize(s.start, i, null);
+		}
+		s.count = cap;
+		return s;
+	}
+
+	/// Number of elements currently in the deque.
+	@inline @realtime @range(min = 0) public i64 length { get => self.count; }
+
+	/// Whether the deque has zero elements.
+	@inline @realtime public bool isEmpty { get => self.count == 0; }
+
+	/// Current ring buffer capacity.
+	@inline @realtime @range(min = 0) public i64 capacity { get => self.slots.capacity; }
+
+	private i64 physicalIndex(i64 logical) {
+		return i64((u64(self.head) + u64(logical)) & u64(self.slots.capacity - 1));
+	}
+
+	/// Ensures capacity for at least `minCapacity` elements.
+	public void reserve(i64 minCapacity) {
+		if (minCapacity <= self.slots.capacity) {
+			return;
+		}
+		i64 newCap = Math.max(8, self.slots.capacity * 2);
+		while (newCap < minCapacity) {
+			newCap = newCap * 2;
+		}
+		Storage<T?> next = Deque.allocNullStorage<T>(newCap);
+		i64 oldMask = self.slots.capacity - 1;
+		for (i64 i = 0; i < self.count; i += 1) {
+			i64 src = i64((u64(self.head) + u64(i)) & u64(oldMask));
+			Memory.write(next.start, i, Memory.read(self.slots.start, src));
+		}
+		self.slots = next;
+		self.head = 0;
+	}
+
+	/// Inserts `value` at the front of the deque in O(1) amortized time.
+	public void pushFront(T value) {
+		if (self.count == self.slots.capacity) {
+			self.reserve(self.count + 1);
+		}
+		i64 mask = self.slots.capacity - 1;
+		self.head = i64((u64(self.head) - 1) & u64(mask));
+		Memory.write(self.slots.start, self.head, value);
+		self.count += 1;
+	}
+
+	/// Appends `value` at the back of the deque in O(1) amortized time.
+	public void pushBack(T value) {
+		if (self.count == self.slots.capacity) {
+			self.reserve(self.count + 1);
+		}
+		i64 idx = self.physicalIndex(self.count);
+		Memory.write(self.slots.start, idx, value);
+		self.count += 1;
+	}
+
+	/// Removes and returns the front element, or `null` if empty.
+	public T? popFront() {
+		if (self.count == 0) {
+			return null;
+		}
+		T? val = Memory.read(self.slots.start, self.head);
+		Memory.write(self.slots.start, self.head, null);
+		self.head = i64((u64(self.head) + 1) & u64(self.slots.capacity - 1));
+		self.count -= 1;
+		return val;
+	}
+
+	/// Removes and returns the back element, or `null` if empty.
+	public T? popBack() {
+		if (self.count == 0) {
+			return null;
+		}
+		i64 idx = self.physicalIndex(self.count - 1);
+		T? val = Memory.read(self.slots.start, idx);
+		Memory.write(self.slots.start, idx, null);
+		self.count -= 1;
+		return val;
+	}
+
+	/// Returns the front element without removing it, or `null` if empty.
+	public T? peekFront() {
+		if (self.count == 0) {
+			return null;
+		}
+		return Memory.read(self.slots.start, self.head);
+	}
+
+	/// Returns the back element without removing it, or `null` if empty.
+	public T? peekBack() {
+		if (self.count == 0) {
+			return null;
+		}
+		return Memory.read(self.slots.start, self.physicalIndex(self.count - 1));
+	}
+
+	/// Returns the element at logical `index` (0 = front).
+	public T get(i64 index) {
+		if (index < 0 || index >= self.count) {
+			throw IndexError(index, self.count);
+		}
+		T? item = Memory.read(self.slots.start, self.physicalIndex(index));
+		if (item == null) {
+			throw StateError("corrupt deque slot");
+		}
+		return item;
+	}
+
+	/// Replaces the element at logical `index` (0 = front).
+	public void set(i64 index, T value) {
+		if (index < 0 || index >= self.count) {
+			throw IndexError(index, self.count);
+		}
+		Memory.write(self.slots.start, self.physicalIndex(index), value);
+	}
+
+	/// Reads the element at logical `index`: `dq[i]`.
+	public T operator [](i64 index) {
+		return self.get(index);
+	}
+
+	/// Replaces the element at logical `index`: `dq[i] = value`.
+	public void operator []=(i64 index, T value) {
+		self.set(index, value);
+	}
+
+	/// Removes all elements while retaining allocated ring capacity.
+	public void clear() {
+		for (i64 i = 0; i < self.count; i += 1) {
+			Memory.write(self.slots.start, self.physicalIndex(i), null);
+		}
+		self.head = 0;
+		self.count = 0;
+	}
+}

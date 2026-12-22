@@ -1,0 +1,220 @@
+//! WeightedCache: index-based LRU cache with a maximum weight budget and zero ARC cycles.
+
+import Library.Core.Error;
+import Library.Core.Map;
+import Library.Core.Vector;
+
+/// Least-recently-used cache bounded by total weight.
+///
+/// The doubly-linked recency list is stored as integer indices inside flat vectors, so the cache
+/// forms zero reference cycles and releases evicted entries immediately on drop.
+public class WeightedCache<K : IEquatable, V> {
+	i64 budget;
+	i64 usedWeight = 0;
+	i64 liveCount = 0;
+	i64 evictionCount = 0;
+	i64 head = -1;
+	i64 tail = -1;
+	Map<K, i64> keyToSlot;
+	Vector<K?> keys;
+	Vector<V?> vals;
+	Vector<i64> weights;
+	Vector<i64> prev;
+	Vector<i64> next;
+	Vector<bool> alive;
+	Vector<i64> freeSlots;
+
+	/// Creates a cache allowing entries whose combined weight does not exceed `maxWeight`.
+	public WeightedCache(i64 maxWeight) {
+		if (maxWeight < 0) {
+			throw InvalidArgumentError("maxWeight must be non-negative");
+		}
+		self.budget = maxWeight;
+		self.keyToSlot = Map<K, i64>();
+		self.keys = Vector<K?>();
+		self.vals = Vector<V?>();
+		self.weights = Vector<i64>();
+		self.prev = Vector<i64>();
+		self.next = Vector<i64>();
+		self.alive = Vector<bool>();
+		self.freeSlots = Vector<i64>();
+	}
+
+	/// Number of live entries in the cache.
+	@inline @realtime @range(min = 0) public i64 length { get => self.liveCount; }
+
+	/// Whether the cache is empty.
+	@inline @realtime public bool isEmpty { get => self.liveCount == 0; }
+
+	/// Combined weight of all live entries.
+	@inline @realtime @range(min = 0) public i64 totalWeight { get => self.usedWeight; }
+
+	/// Maximum allowed combined weight.
+	@inline @realtime @range(min = 0) public i64 maxWeight { get => self.budget; }
+
+	/// Total number of entries evicted to stay within `maxWeight`.
+	@inline @realtime @range(min = 0) public i64 evictions { get => self.evictionCount; }
+
+	/// Whether `key` is currently cached (does not change recency).
+	public bool has(K key) {
+		return self.keyToSlot.has(key);
+	}
+
+	/// Reads the value for `key` without modifying recency, or `null` if absent.
+	public V? peek(K key) {
+		i64? slot = self.keyToSlot.get(key);
+		if (slot == null) {
+			return null;
+		}
+		return self.vals.get(slot);
+	}
+
+	/// Reads the value for `key` and promotes it to most-recently-used, or `null` if absent.
+	public V? get(K key) {
+		i64? slot = self.keyToSlot.get(key);
+		if (slot == null) {
+			return null;
+		}
+		self.moveToFront(slot);
+		return self.vals.get(slot);
+	}
+
+	/// Inserts or updates `key` with `value` and `weight`, evicting LRU entries as needed.
+	/// Returns `true` if retained, or `false` if `weight` alone exceeds `maxWeight`.
+	public bool put(K key, V value, i64 weight = 1) {
+		if (weight < 0) {
+			throw InvalidArgumentError("entry weight must be non-negative");
+		}
+		i64? existing = self.keyToSlot.get(key);
+		if (existing != null) {
+			i64 slot = existing;
+			if (weight > self.budget) {
+				self.removeSlot(slot);
+				return false;
+			}
+			self.usedWeight = self.usedWeight - self.weights.get(slot) + weight;
+			self.vals.set(slot, value);
+			self.weights.set(slot, weight);
+			self.moveToFront(slot);
+			self.evictOverflow();
+			return true;
+		}
+		if (weight > self.budget) {
+			return false;
+		}
+		i64 slot = self.allocSlot(key, value, weight);
+		self.keyToSlot.set(key, slot);
+		self.linkFront(slot);
+		self.usedWeight += weight;
+		self.liveCount += 1;
+		self.evictOverflow();
+		return true;
+	}
+
+	/// Removes `key` if present and returns its previous value, or `null`.
+	public V? remove(K key) {
+		i64? slot = self.keyToSlot.get(key);
+		if (slot == null) {
+			return null;
+		}
+		return self.removeSlot(slot);
+	}
+
+	/// Removes all entries and releases stored references.
+	public void clear() {
+		self.keyToSlot.clear();
+		self.keys.clear();
+		self.vals.clear();
+		self.weights.clear();
+		self.prev.clear();
+		self.next.clear();
+		self.alive.clear();
+		self.freeSlots.clear();
+		self.head = -1;
+		self.tail = -1;
+		self.usedWeight = 0;
+		self.liveCount = 0;
+	}
+
+	private i64 allocSlot(K key, V value, i64 weight) {
+		i64? recycled = self.freeSlots.pop();
+		if (recycled != null) {
+			i64 slot = recycled;
+			self.keys.set(slot, key);
+			self.vals.set(slot, value);
+			self.weights.set(slot, weight);
+			self.prev.set(slot, -1);
+			self.next.set(slot, -1);
+			self.alive.set(slot, true);
+			return slot;
+		}
+		i64 slot = self.keys.length;
+		self.keys.push(key);
+		self.vals.push(value);
+		self.weights.push(weight);
+		self.prev.push(-1);
+		self.next.push(-1);
+		self.alive.push(true);
+		return slot;
+	}
+
+	private void linkFront(i64 slot) {
+		self.prev.set(slot, -1);
+		self.next.set(slot, self.head);
+		if (self.head >= 0) {
+			self.prev.set(self.head, slot);
+		} else {
+			self.tail = slot;
+		}
+		self.head = slot;
+	}
+
+	private void unlink(i64 slot) {
+		i64 p = self.prev.get(slot);
+		i64 n = self.next.get(slot);
+		if (p >= 0) {
+			self.next.set(p, n);
+		} else {
+			self.head = n;
+		}
+		if (n >= 0) {
+			self.prev.set(n, p);
+		} else {
+			self.tail = p;
+		}
+		self.prev.set(slot, -1);
+		self.next.set(slot, -1);
+	}
+
+	private void moveToFront(i64 slot) {
+		if (self.head == slot) {
+			return;
+		}
+		self.unlink(slot);
+		self.linkFront(slot);
+	}
+
+	private V? removeSlot(i64 slot) {
+		K? k = self.keys.get(slot);
+		V? v = self.vals.get(slot);
+		if (k != null) {
+			self.keyToSlot.remove(k);
+		}
+		self.unlink(slot);
+		self.usedWeight -= self.weights.get(slot);
+		self.liveCount -= 1;
+		self.keys.set(slot, null);
+		self.vals.set(slot, null);
+		self.weights.set(slot, 0);
+		self.alive.set(slot, false);
+		self.freeSlots.push(slot);
+		return v;
+	}
+
+	private void evictOverflow() {
+		while (self.usedWeight > self.budget && self.tail >= 0) {
+			self.removeSlot(self.tail);
+			self.evictionCount += 1;
+		}
+	}
+}

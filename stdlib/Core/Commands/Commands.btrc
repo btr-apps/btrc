@@ -1,0 +1,509 @@
+//! Commands: universal command specifications, undo/redo history with gesture coalescing & transactions,
+//! typed dispatcher with MCP JSON invocation, and append-only audit journal.
+
+import Library.Core.Data.JSON;
+import Library.Core.Error;
+import Library.Core.IError;
+import Library.Core.Map;
+import Library.Core.String;
+import Library.Core.Vector;
+
+/// Declarative metadata describing an application command exposed both locally and over MCP.
+public class CommandSpec {
+	public string name;
+	public string description;
+	public bool undoable;
+	public string coalesceKey;
+	public string paramsSchemaJson;
+
+	public CommandSpec(string name, string description = "", bool undoable = true, string coalesceKey = "", string paramsSchemaJson = "{}") {
+		self.name = name;
+		self.description = description;
+		self.undoable = undoable;
+		self.coalesceKey = coalesceKey;
+		self.paramsSchemaJson = paramsSchemaJson;
+	}
+
+	/// Serializes this command spec to a `JSONValue.Object` suitable for MCP tool discovery.
+	public JSONValue toJSON() {
+		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		obj.set("name", JSONValue.Text(self.name));
+		obj.set("description", JSONValue.Text(self.description));
+		obj.set("undoable", JSONValue.Bool(self.undoable));
+		obj.set("coalesceKey", JSONValue.Text(self.coalesceKey));
+		obj.set("schema", JSON.parse(self.paramsSchemaJson));
+		return JSONValue.Object(obj);
+	}
+}
+
+/// One undoable/redoable command execution record stored in `CommandHistory`.
+public class CommandRecord {
+	public i64 id;
+	public string name;
+	public string paramsJson;
+	public string coalesceKey;
+	public i64 timestampNanos;
+	public bool sealed = false;
+	public Function<void()> undoAction;
+	public Function<void()> redoAction;
+
+	public CommandRecord(i64 id, string name, Function<void()> undoAction, Function<void()> redoAction, string paramsJson = "{}", string coalesceKey = "", i64 timestampNanos = 0) {
+		self.id = id;
+		self.name = name;
+		self.undoAction = undoAction;
+		self.redoAction = redoAction;
+		self.paramsJson = paramsJson;
+		self.coalesceKey = coalesceKey;
+		self.timestampNanos = timestampNanos;
+	}
+}
+
+/// One entry in the append-only `CommandJournal`.
+public class JournalEntry {
+	public i64 sequence;
+	public string kind;
+	public string commandName;
+	public string detailJson;
+	public i64 timestampNanos;
+
+	public JournalEntry(i64 sequence, string kind, string commandName, string detailJson, i64 timestampNanos) {
+		self.sequence = sequence;
+		self.kind = kind;
+		self.commandName = commandName;
+		self.detailJson = detailJson;
+		self.timestampNanos = timestampNanos;
+	}
+}
+
+/// Append-only structured audit log of executed, undone, and redone commands.
+public class CommandJournal {
+	Vector<JournalEntry> items;
+	i64 nextSeq = 1;
+
+	/// Creates an empty command journal.
+	public CommandJournal() {
+		self.items = Vector<JournalEntry>();
+	}
+
+	/// Number of recorded journal entries.
+	@inline @realtime @range(min = 0) public i64 length { get => self.items.length; }
+
+	/// Appends a journal entry and returns its assigned sequence number.
+	public i64 append(string kind, string commandName, string detailJson = "{}", i64 timestampNanos = 0) {
+		i64 seq = self.nextSeq;
+		self.nextSeq += 1;
+		self.items.push(JournalEntry(seq, kind, commandName, detailJson, timestampNanos));
+		return seq;
+	}
+
+	/// Returns a snapshot of all recorded entries.
+	public Vector<JournalEntry> entries() {
+		return self.items.clone();
+	}
+
+	/// Clears all journal entries.
+	public void clear() {
+		self.items.clear();
+	}
+
+	/// Exports the journal as a JSON array string.
+	public string toJSON() {
+		Vector<JSONValue> arr = Vector<JSONValue>(self.items.length);
+		for (i64 i = 0; i < self.items.length; i += 1) {
+			JournalEntry e = self.items.get(i);
+			Map<string, JSONValue> obj = Map<string, JSONValue>();
+			obj.set("seq", JSONValue.Int(e.sequence));
+			obj.set("kind", JSONValue.Text(e.kind));
+			obj.set("name", JSONValue.Text(e.commandName));
+			obj.set("detail", JSONValue.Text(e.detailJson));
+			obj.set("ts", JSONValue.Int(e.timestampNanos));
+			arr.push(JSONValue.Object(obj));
+		}
+		return JSON.stringify(JSONValue.Array(arr), sortKeys = true);
+	}
+}
+
+/// Undo/redo command history supporting gesture coalescing, atomic transactions, and bounded depth.
+public class CommandHistory {
+	Vector<CommandRecord> undoStack;
+	Vector<CommandRecord> redoStack;
+	i64 maxDepth;
+	i64 coalesceWindowNanos;
+	string activeGestureKey = "";
+	bool inTransaction = false;
+	string txName = "";
+	Vector<CommandRecord> txBuffer;
+	i64 nextRecordId = 1;
+
+	/// Creates a command history with optional maximum stack depth (`0` = unbounded) and coalescing window.
+	public CommandHistory(i64 maxDepth = 512, i64 coalesceWindowNanos = 500000000) {
+		self.undoStack = Vector<CommandRecord>();
+		self.redoStack = Vector<CommandRecord>();
+		self.maxDepth = maxDepth;
+		self.coalesceWindowNanos = coalesceWindowNanos;
+		self.txBuffer = Vector<CommandRecord>();
+	}
+
+	/// Number of undoable steps currently on the stack.
+	@inline @realtime @range(min = 0) public i64 undoCount { get => self.undoStack.length; }
+
+	/// Number of redoable steps currently on the stack.
+	@inline @realtime @range(min = 0) public i64 redoCount { get => self.redoStack.length; }
+
+	/// Whether `undo()` can be performed.
+	@inline @realtime public bool canUndo { get => self.undoStack.length > 0; }
+
+	/// Whether `redo()` can be performed.
+	@inline @realtime public bool canRedo { get => self.redoStack.length > 0; }
+
+	/// Allocates the next monotonic record identifier.
+	public i64 allocateId() {
+		i64 id = self.nextRecordId;
+		self.nextRecordId += 1;
+		return id;
+	}
+
+	/// Begins an explicit continuous gesture; seals any prior top record so earlier edits never merge into it.
+	public void beginGesture(string coalesceKey) {
+		if (self.undoStack.length > 0) {
+			self.undoStack.get(self.undoStack.length - 1).sealed = true;
+		}
+		self.activeGestureKey = coalesceKey;
+	}
+
+	/// Ends the current gesture and seals the top undo record so subsequent commands never coalesce into it.
+	public void endGesture() {
+		self.activeGestureKey = "";
+		if (self.undoStack.length > 0) {
+			self.undoStack.get(self.undoStack.length - 1).sealed = true;
+		}
+	}
+
+	/// Runs `body` inside an atomic transaction: commits on normal return and rolls back automatically on error.
+	public void transaction(string name, Function<void()> body) {
+		self.beginTransaction(name);
+		try {
+			body();
+		} catch (IError err) {
+			self.rollbackTransaction();
+			throw err;
+		}
+		self.commitTransaction();
+	}
+
+	/// Starts an atomic transaction grouping all pushed commands into a single undo/redo entry on commit.
+	public void beginTransaction(string name) {
+		if (self.inTransaction) {
+			throw StateError("nested CommandHistory transactions are not supported");
+		}
+		self.inTransaction = true;
+		self.txName = name;
+		self.txBuffer.clear();
+	}
+
+	/// Commits the open transaction as a single compound undo/redo record.
+	public void commitTransaction() {
+		if (!self.inTransaction) {
+			throw StateError("no open transaction to commit");
+		}
+		self.inTransaction = false;
+		if (self.txBuffer.length == 0) {
+			return;
+		}
+		Vector<CommandRecord> steps = self.txBuffer.clone();
+		self.txBuffer.clear();
+		string label = self.txName;
+		CommandRecord compound = CommandRecord(self.allocateId(), label, () => {
+			for (i64 i = steps.length - 1; i >= 0; i -= 1) {
+				steps.get(i).undoAction();
+			}
+		}, () => {
+			for (i64 i = 0; i < steps.length; i += 1) {
+				steps.get(i).redoAction();
+			}
+		}, "{}", "", steps.get(steps.length - 1).timestampNanos);
+		self.pushCommitted(compound);
+	}
+
+	/// Rolls back the open transaction, undoing every command already buffered in reverse order.
+	public void rollbackTransaction() {
+		if (!self.inTransaction) {
+			throw StateError("no open transaction to roll back");
+		}
+		self.inTransaction = false;
+		for (i64 i = self.txBuffer.length - 1; i >= 0; i -= 1) {
+			self.txBuffer.get(i).undoAction();
+		}
+		self.txBuffer.clear();
+	}
+
+	/// Pushes a command record, coalescing with the top entry when part of the same unsealed gesture or window.
+	public void push(CommandRecord record) {
+		if (self.inTransaction) {
+			self.txBuffer.push(record);
+			return;
+		}
+		self.pushCommitted(record);
+	}
+
+	private void pushCommitted(CommandRecord record) {
+		self.redoStack.clear();
+		if (self.undoStack.length > 0 && record.coalesceKey.length > 0) {
+			CommandRecord top = self.undoStack.get(self.undoStack.length - 1);
+			bool sameKey = !top.sealed && top.coalesceKey == record.coalesceKey;
+			bool inGesture = self.activeGestureKey.length > 0 && self.activeGestureKey == record.coalesceKey;
+			bool withinWindow = record.timestampNanos >= top.timestampNanos && (record.timestampNanos - top.timestampNanos) <= self.coalesceWindowNanos;
+			if (sameKey && (inGesture || withinWindow)) {
+				top.redoAction = record.redoAction;
+				top.paramsJson = record.paramsJson;
+				top.timestampNanos = record.timestampNanos;
+				return;
+			}
+		}
+		self.undoStack.push(record);
+		if (self.maxDepth > 0 && self.undoStack.length > self.maxDepth) {
+			self.undoStack.removeAt(0);
+		}
+	}
+
+	/// Undoes the most recent command step, keeping the stack intact if the undo action throws.
+	public bool undo() {
+		if (self.inTransaction) {
+			throw StateError("cannot undo while a transaction is open");
+		}
+		if (self.undoStack.length == 0) {
+			return false;
+		}
+		CommandRecord rec = self.undoStack.get(self.undoStack.length - 1);
+		rec.undoAction();
+		self.undoStack.pop();
+		self.redoStack.push(rec);
+		return true;
+	}
+
+	/// Redoes the most recently undone command step, keeping the stack intact if the redo action throws.
+	public bool redo() {
+		if (self.inTransaction) {
+			throw StateError("cannot redo while a transaction is open");
+		}
+		if (self.redoStack.length == 0) {
+			return false;
+		}
+		CommandRecord rec = self.redoStack.get(self.redoStack.length - 1);
+		rec.redoAction();
+		self.redoStack.pop();
+		self.undoStack.push(rec);
+		return true;
+	}
+
+	/// Clears both undo and redo stacks.
+	public void clear() {
+		self.undoStack.clear();
+		self.redoStack.clear();
+		self.txBuffer.clear();
+		self.inTransaction = false;
+		self.activeGestureKey = "";
+	}
+}
+
+/// Return bundle produced by a registered command handler: result value plus optional undo/redo thunks.
+public class CommandOutcome {
+	public JSONValue result;
+	public Function<void()>? undoAction;
+	public Function<void()>? redoAction;
+
+	public CommandOutcome(JSONValue result, Function<void()>? undoAction = null, Function<void()>? redoAction = null) {
+		self.result = result;
+		self.undoAction = undoAction;
+		self.redoAction = redoAction;
+	}
+}
+
+class RegisteredCommand {
+	public CommandSpec spec;
+	public Function<CommandOutcome(JSONValue)> handler;
+
+	public RegisteredCommand(CommandSpec spec, Function<CommandOutcome(JSONValue)> handler) {
+		self.spec = spec;
+		self.handler = handler;
+	}
+}
+
+/// Central command registry & dispatcher supporting typed execution, automatic undo history, journaling, and MCP JSON.
+public class CommandDispatcher {
+	Map<string, RegisteredCommand> commands;
+	public CommandHistory history;
+	public CommandJournal journal;
+
+	/// Creates a command dispatcher with its own `CommandHistory` and `CommandJournal`.
+	public CommandDispatcher(i64 maxHistory = 512, i64 coalesceWindowNanos = 500000000) {
+		self.commands = Map<string, RegisteredCommand>();
+		self.history = CommandHistory(maxHistory, coalesceWindowNanos);
+		self.journal = CommandJournal();
+	}
+
+	/// Registers a command specification and its handler.
+	public void register(CommandSpec spec, Function<CommandOutcome(JSONValue)> handler) {
+		self.commands.set(spec.name, RegisteredCommand(spec, handler));
+	}
+
+	/// Whether a command named `name` is registered.
+	public bool has(string name) {
+		return self.commands.has(name);
+	}
+
+	private static void validateSchema(CommandSpec spec, Map<string, JSONValue> paramFields) {
+		if (spec.paramsSchemaJson.length <= 2) {
+			return;
+		}
+		JSONValue schema = JSON.parse(spec.paramsSchemaJson);
+		switch (schema) {
+			case JSONValue.Object(sf):
+				JSONValue? reqVal = sf.get("required");
+				if (reqVal != null) {
+					switch (reqVal) {
+						case JSONValue.Array(reqList):
+							for (i64 i = 0; i < reqList.length; i += 1) {
+								switch (reqList.get(i)) {
+									case JSONValue.Text(reqKey):
+										if (!paramFields.has(reqKey)) {
+											throw InvalidArgumentError(f"missing required parameter '{reqKey}'");
+										}
+									default:
+										break;
+								}
+							}
+						default:
+							break;
+					}
+				}
+			default:
+				break;
+		}
+	}
+
+	/// Invokes command `name` with `params`, recording undo history and journal audit entries.
+	public JSONValue invoke(string name, JSONValue params, i64 timestampNanos = 0) {
+		RegisteredCommand? reg = self.commands.get(name);
+		if (reg == null) {
+			throw InvalidArgumentError(f"unknown command '{name}'");
+		}
+		switch (params) {
+			case JSONValue.Object(pf):
+				CommandDispatcher.validateSchema(reg.spec, pf);
+			default:
+				throw InvalidArgumentError("command params must be a JSON object");
+		}
+		CommandOutcome outcome = reg.handler(params);
+		string paramsText = JSON.stringify(params, sortKeys = true);
+		Function<void()>? undoFn = outcome.undoAction;
+		Function<void()>? redoFn = outcome.redoAction;
+		if (reg.spec.undoable && undoFn != null && redoFn != null) {
+			CommandRecord rec = CommandRecord(self.history.allocateId(), name, undoFn, redoFn, paramsText, reg.spec.coalesceKey, timestampNanos);
+			self.history.push(rec);
+		}
+		self.journal.append("exec", name, paramsText, timestampNanos);
+		return outcome.result;
+	}
+
+	/// Undoes the latest command and logs the undo in the journal.
+	public bool undo(i64 timestampNanos = 0) {
+		bool ok = self.history.undo();
+		if (ok) {
+			self.journal.append("undo", "", "{}", timestampNanos);
+		}
+		return ok;
+	}
+
+	/// Redoes the latest undone command and logs the redo in the journal.
+	public bool redo(i64 timestampNanos = 0) {
+		bool ok = self.history.redo();
+		if (ok) {
+			self.journal.append("redo", "", "{}", timestampNanos);
+		}
+		return ok;
+	}
+
+	/// Handles an MCP-style JSON request `{"method": "...", "params": {...}}`, returning JSON `{"ok": ..., ...}`.
+	public string invokeJSON(string requestJson, i64 timestampNanos = 0) {
+		try {
+			JSONValue req = JSON.parse(requestJson);
+			switch (req) {
+				case JSONValue.Object(fields):
+					JSONValue? methodVal = fields.get("method");
+					if (methodVal == null) {
+						return CommandDispatcher.errorEnvelope("missing 'method' field");
+					}
+					string method = "";
+					switch (methodVal) {
+						case JSONValue.Text(s):
+							method = s;
+						default:
+							return CommandDispatcher.errorEnvelope("'method' must be a string");
+					}
+					JSONValue params = JSONValue.Object(Map<string, JSONValue>());
+					if (fields.has("params")) {
+						JSONValue? rawParams = fields.get("params");
+						if (rawParams == null) {
+							return CommandDispatcher.errorEnvelope("'params' must be a JSON object");
+						}
+						switch (rawParams) {
+							case JSONValue.Object(pf):
+								params = JSONValue.Object(pf);
+							default:
+								return CommandDispatcher.errorEnvelope("'params' must be a JSON object");
+						}
+					}
+					if (method == "history.undo") {
+						bool undone = self.undo(timestampNanos);
+						return CommandDispatcher.okEnvelope(JSONValue.Bool(undone));
+					}
+					if (method == "history.redo") {
+						bool redone = self.redo(timestampNanos);
+						return CommandDispatcher.okEnvelope(JSONValue.Bool(redone));
+					}
+					if (method == "commands.list") {
+						return CommandDispatcher.okEnvelope(self.listSpecsValue());
+					}
+					JSONValue result = self.invoke(method, params, timestampNanos);
+					return CommandDispatcher.okEnvelope(result);
+				default:
+					return CommandDispatcher.errorEnvelope("MCP command request must be a JSON object");
+			}
+		} catch (IError err) {
+			return CommandDispatcher.errorEnvelope(err.message());
+		}
+	}
+
+	/// Returns all registered command specs serialized as a JSON array string.
+	public string listSpecsJSON() {
+		return JSON.stringify(self.listSpecsValue(), sortKeys = true);
+	}
+
+	private JSONValue listSpecsValue() {
+		Vector<JSONValue> arr = Vector<JSONValue>(self.commands.length);
+		Vector<string> names = self.commands.keysList();
+		names.sort();
+		for (i64 i = 0; i < names.length; i += 1) {
+			RegisteredCommand? reg = self.commands.get(names.get(i));
+			if (reg != null) {
+				arr.push(reg.spec.toJSON());
+			}
+		}
+		return JSONValue.Array(arr);
+	}
+
+	private static string okEnvelope(JSONValue result) {
+		Map<string, JSONValue> resp = Map<string, JSONValue>();
+		resp.set("ok", JSONValue.Bool(true));
+		resp.set("result", result);
+		return JSON.stringify(JSONValue.Object(resp), sortKeys = true);
+	}
+
+	private static string errorEnvelope(string msg) {
+		Map<string, JSONValue> resp = Map<string, JSONValue>();
+		resp.set("ok", JSONValue.Bool(false));
+		resp.set("error", JSONValue.Text(msg));
+		return JSON.stringify(JSONValue.Object(resp), sortKeys = true);
+	}
+}

@@ -1,0 +1,553 @@
+//! Brotli: RFC 7932 Brotli framing/meta-block decompressor and uncompressed/Huffman compressor.
+
+import Library.Core.Bytes.BitStream;
+import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Error;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+
+class BrotliTables {
+	public Vector<i64> insBase;
+	public Vector<i64> insExtra;
+	public Vector<i64> cpyBase;
+	public Vector<i64> cpyExtra;
+	public Vector<i64> rIns;
+	public Vector<i64> rCpy;
+	public Vector<i64> clOrder;
+
+	public BrotliTables() {
+		self.insBase = [0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594];
+		self.insExtra = [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24];
+		self.cpyBase = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118];
+		self.cpyExtra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24];
+		self.rIns = [0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16];
+		self.rCpy = [0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16];
+		self.clOrder = [1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+	}
+}
+
+class BrotliPrefixTree {
+	public Vector<i64> counts;
+	public Vector<i64> symbols;
+	public i64 singleSym;
+	public bool isSingle;
+
+	public BrotliPrefixTree(Vector<i64> lengths, i64 alphabetSize) {
+		i64 nonZero = 0;
+		i64 only = 0;
+		Vector<i64> cnt = Vector<i64>(16);
+		cnt.resize(16, 0);
+		for (i64 i = 0; i < alphabetSize; i += 1) {
+			i64 l = lengths.get(i);
+			if (l < 0 || l > 15) {
+				throw CompressionError("invalid Brotli prefix code length");
+			}
+			if (l > 0) {
+				nonZero += 1;
+				only = i;
+				cnt.set(l, cnt.get(l) + 1);
+			}
+		}
+		self.counts = cnt;
+		bool single = false;
+		i64 singleS = 0;
+		Vector<i64> syms = Vector<i64>();
+		if (nonZero == 0) {
+			single = true;
+			singleS = 0;
+		} else {
+			if (nonZero == 1) {
+				// RFC 7932 §3.5: a single-symbol complex code has code length 1 and decodes in 0 bits.
+				if (cnt.get(1) != 1) {
+					throw CompressionError("invalid single-symbol Brotli prefix code length");
+				}
+				single = true;
+				singleS = only;
+			} else {
+				i64 left = 1;
+				for (i64 l = 1; l <= 15; l += 1) {
+					left = (left << 1) - cnt.get(l);
+					if (left < 0) {
+						throw CompressionError("oversubscribed Brotli prefix code tree");
+					}
+				}
+				if (left != 0) {
+					throw CompressionError("incomplete Brotli prefix code tree");
+				}
+				Vector<i64> offsets = Vector<i64>(16);
+				offsets.resize(16, 0);
+				i64 total = 0;
+				for (i64 l = 1; l <= 15; l += 1) {
+					offsets.set(l, total);
+					total += cnt.get(l);
+				}
+				syms = Vector<i64>(total);
+				syms.resize(total, 0);
+				for (i64 s = 0; s < alphabetSize; s += 1) {
+					i64 l = lengths.get(s);
+					if (l > 0) {
+						i64 p = offsets.get(l);
+						syms.set(p, s);
+						offsets.set(l, p + 1);
+					}
+				}
+			}
+		}
+		self.isSingle = single;
+		self.singleSym = singleS;
+		self.symbols = syms;
+	}
+
+	public static BrotliPrefixTree fromSingle(i64 sym) {
+		Vector<i64> empty = Vector<i64>();
+		BrotliPrefixTree t = BrotliPrefixTree(empty, 0);
+		t.isSingle = true;
+		t.singleSym = sym;
+		return t;
+	}
+
+	public i64 decode(BitReader br) {
+		if (self.isSingle) {
+			return self.singleSym;
+		}
+		i64 code = 0;
+		i64 first = 0;
+		i64 index = 0;
+		for (i64 l = 1; l <= 15; l += 1) {
+			code = (code << 1) | i64(br.readBitsLSB(1));
+			i64 c = self.counts.get(l);
+			if (code - c < first) {
+				return self.symbols.get(index + (code - first));
+			}
+			index += c;
+			first = (first + c) << 1;
+		}
+		throw CompressionError("invalid Brotli Huffman code");
+	}
+}
+
+/// Pure-btrc RFC 7932 Brotli framing, meta-block, and simple/canonical Huffman codec.
+public class Brotli {
+	private static i64 decodeWindowBits(BitReader br) {
+		if (br.readBitsLSB(1) == 0) {
+			return 16;
+		}
+		i64 n = i64(br.readBitsLSB(3));
+		if (n != 0) {
+			return 17 + n;
+		}
+		i64 m = i64(br.readBitsLSB(3));
+		if (m != 0) {
+			return 8 + m;
+		}
+		return 17;
+	}
+
+	private static i64 decodeVarInt256(BitReader br) {
+		if (br.readBitsLSB(1) == 0) {
+			return 1;
+		}
+		i64 nbits = i64(br.readBitsLSB(3));
+		if (nbits == 0) {
+			return 2;
+		}
+		return (1 << nbits) + i64(br.readBitsLSB(nbits)) + 1;
+	}
+
+	private static i64 alphabetBits(i64 alphabetSize) {
+		i64 bits = 0;
+		i64 v = alphabetSize - 1;
+		while (v > 0) {
+			bits += 1;
+			v = v >> 1;
+		}
+		return bits > 0 ? bits : 1;
+	}
+
+	private static BrotliPrefixTree readPrefixCode(BitReader br, i64 alphabetSize, BrotliTables tbl) {
+		i64 hskip = i64(br.readBitsLSB(2));
+		if (hskip == 1) {
+			// RFC 7932 §3.4: Simple Prefix Code (1..4 unique symbols).
+			i64 nsym = i64(br.readBitsLSB(2)) + 1;
+			i64 abits = Brotli.alphabetBits(alphabetSize);
+			Vector<i64> syms = Vector<i64>(nsym);
+			for (i64 i = 0; i < nsym; i += 1) {
+				i64 s = i64(br.readBitsLSB(abits));
+				if (s >= alphabetSize) {
+					throw CompressionError("Brotli simple prefix symbol out of range");
+				}
+				if (syms.contains(s)) {
+					throw CompressionError("duplicate symbol in Brotli simple prefix code");
+				}
+				syms.push(s);
+			}
+			if (nsym == 1) {
+				return BrotliPrefixTree.fromSingle(syms.get(0));
+			}
+			Vector<i64> lens = Vector<i64>(alphabetSize);
+			lens.resize(alphabetSize, 0);
+			if (nsym == 2) {
+				lens.set(syms.get(0), 1);
+				lens.set(syms.get(1), 1);
+			} else {
+				if (nsym == 3) {
+					lens.set(syms.get(0), 1);
+					lens.set(syms.get(1), 2);
+					lens.set(syms.get(2), 2);
+				} else {
+					i64 treeSelect = i64(br.readBitsLSB(1));
+					if (treeSelect == 0) {
+						lens.set(syms.get(0), 2);
+						lens.set(syms.get(1), 2);
+						lens.set(syms.get(2), 2);
+						lens.set(syms.get(3), 2);
+					} else {
+						lens.set(syms.get(0), 1);
+						lens.set(syms.get(1), 2);
+						lens.set(syms.get(2), 3);
+						lens.set(syms.get(3), 3);
+					}
+				}
+			}
+			return BrotliPrefixTree(lens, alphabetSize);
+		}
+		// RFC 7932 §3.5: Complex Prefix Code.
+		Vector<i64> clLens = Vector<i64>(18);
+		clLens.resize(18, 0);
+		i64 space = 32;
+		i64 numCodes = 0;
+		i64 onlyClSym = 0;
+		for (i64 i = hskip; i < 18 && space > 0; i += 1) {
+			i64 codeLen = Brotli.readCodeLenSymbol(br);
+			i64 clSym = tbl.clOrder.get(i);
+			clLens.set(clSym, codeLen);
+			if (codeLen != 0) {
+				space -= 32 >> codeLen;
+				numCodes += 1;
+				onlyClSym = clSym;
+			}
+		}
+		if (numCodes == 0 || space < 0 || (numCodes != 1 && space != 0)) {
+			throw CompressionError("invalid Brotli code-length prefix tree");
+		}
+		BrotliPrefixTree clTree = numCodes == 1 ? BrotliPrefixTree.fromSingle(onlyClSym) : BrotliPrefixTree(clLens, 18);
+		Vector<i64> lens = Vector<i64>(alphabetSize);
+		lens.resize(alphabetSize, 0);
+		i64 sym = 0;
+		i64 prevLen = 8;
+		i64 repeat = 0;
+		i64 prevRepeatSym = 0;
+		i64 remSpace = 32768;
+		i64 symCount = 0;
+		while (sym < alphabetSize && remSpace > 0) {
+			i64 code = clTree.decode(br);
+			if (code < 16) {
+				lens.set(sym, code);
+				sym += 1;
+				repeat = 0;
+				if (code != 0) {
+					prevLen = code;
+					symCount += 1;
+					remSpace -= 32768 >> code;
+				}
+			} else {
+				i64 extraBits = code == 16 ? 2 : 3;
+				i64 newVal = code == 16 ? prevLen : 0;
+				if (prevRepeatSym != code) {
+					repeat = 0;
+					prevRepeatSym = code;
+				}
+				i64 oldRep = repeat;
+				if (repeat > 0) {
+					if (repeat > alphabetSize) {
+						throw CompressionError("Brotli prefix repeat count overflow");
+					}
+					repeat = (repeat - 2) << extraBits;
+				}
+				repeat += i64(br.readBitsLSB(extraBits)) + 3;
+				i64 delta = repeat - oldRep;
+				if (delta < 0 || sym + delta > alphabetSize) {
+					throw CompressionError("Brotli prefix code repeat exceeds alphabet");
+				}
+				for (i64 k = 0; k < delta; k += 1) {
+					lens.set(sym, newVal);
+					sym += 1;
+				}
+				if (newVal != 0) {
+					symCount += delta;
+					remSpace -= delta * (32768 >> newVal);
+				}
+			}
+		}
+		if (symCount < 2 || remSpace != 0) {
+			throw CompressionError("incomplete or oversubscribed Brotli complex prefix code");
+		}
+		return BrotliPrefixTree(lens, alphabetSize);
+	}
+
+	private static i64 readCodeLenSymbol(BitReader br) {
+		// RFC 7932 §3.5 fixed code-length symbol prefix table (LSB-first bit order).
+		u64 p = br.peekBitsLSB(4);
+		i64 low2 = i64(p & 3);
+		if (low2 == 0) {
+			br.dropBitsLSB(2);
+			return 0;
+		}
+		if (low2 == 1) {
+			br.dropBitsLSB(2);
+			return 4;
+		}
+		if (low2 == 2) {
+			br.dropBitsLSB(2);
+			return 3;
+		}
+		i64 b2 = i64((p >> 2) & 1);
+		if (b2 == 0) {
+			br.dropBitsLSB(3);
+			return 2;
+		}
+		i64 b3 = i64((p >> 3) & 1);
+		br.dropBitsLSB(4);
+		return b3 == 0 ? 1 : 5;
+	}
+
+	private static (i64, i64) decodeInsertCopy(BitReader br, i64 cmd, BrotliTables tbl) {
+		i64 rangeIdx = cmd >> 6;
+		if (rangeIdx < 0 || rangeIdx >= 11) {
+			throw CompressionError("invalid Brotli insert-and-copy command");
+		}
+		i64 insCode = tbl.rIns.get(rangeIdx) + ((cmd >> 3) & 7);
+		i64 cpyCode = tbl.rCpy.get(rangeIdx) + (cmd & 7);
+		i64 insLen = tbl.insBase.get(insCode) + i64(br.readBitsLSB(tbl.insExtra.get(insCode)));
+		i64 cpyLen = tbl.cpyBase.get(cpyCode) + i64(br.readBitsLSB(tbl.cpyExtra.get(cpyCode)));
+		return (insLen, cpyLen);
+	}
+
+	/// Decompresses an RFC 7932 Brotli stream (uncompressed, metadata, and prefix-coded compressed meta-blocks).
+	public static MemoryRange<u8> decompress(MemoryRange<u8> input) {
+		if (input.length == 0) {
+			throw CompressionError("empty Brotli stream");
+		}
+		BrotliTables tbl = BrotliTables();
+		BitReader br = BitReader(input);
+		Brotli.decodeWindowBits(br);
+		ByteBuffer out = ByteBuffer(input.length * 2 + 16);
+		bool isLast = false;
+		while (!isLast) {
+			isLast = br.readBitsLSB(1) != 0;
+			if (isLast && br.readBitsLSB(1) != 0) {
+				break; // ISLASTEMPTY
+			}
+			i64 mnibblesCode = i64(br.readBitsLSB(2));
+			if (mnibblesCode == 3) {
+				if (br.readBitsLSB(1) != 0) {
+					throw CompressionError("non-zero reserved bit in Brotli metadata block");
+				}
+				i64 mskipBytes = i64(br.readBitsLSB(2));
+				if (mskipBytes > 0) {
+					i64 mskipLen = i64(br.readBitsLSB(mskipBytes * 8)) + 1;
+					br.readAlignedBytes(mskipLen);
+				} else {
+					br.alignToByte();
+				}
+				continue;
+			}
+			i64 mnibbles = mnibblesCode + 4;
+			i64 mlen = i64(br.readBitsLSB(mnibbles * 4)) + 1;
+			bool isUncompressed = false;
+			if (!isLast) {
+				isUncompressed = br.readBitsLSB(1) != 0;
+			}
+			if (isUncompressed) {
+				br.alignToByte();
+				out.writeBytes(br.readAlignedBytes(mlen));
+				continue;
+			}
+			i64 nblL = Brotli.decodeVarInt256(br);
+			if (nblL != 1) {
+				throw CompressionError("multi-block-type Brotli stream requires full context switching");
+			}
+			i64 nblI = Brotli.decodeVarInt256(br);
+			i64 nblD = Brotli.decodeVarInt256(br);
+			if (nblI != 1 || nblD != 1) {
+				throw CompressionError("multi-block-type Brotli stream requires full context switching");
+			}
+			i64 npostfix = i64(br.readBitsLSB(2));
+			i64 ndirect = i64(br.readBitsLSB(4)) << npostfix;
+			br.readBitsLSB(2); // context mode for literal block type 0
+			i64 ntreesL = Brotli.decodeVarInt256(br);
+			i64 ntreesD = Brotli.decodeVarInt256(br);
+			if (ntreesL != 1 || ntreesD != 1) {
+				throw CompressionError("multi-tree Brotli context maps not supported");
+			}
+			BrotliPrefixTree litTree = Brotli.readPrefixCode(br, 256, tbl);
+			BrotliPrefixTree cmdTree = Brotli.readPrefixCode(br, 704, tbl);
+			i64 distAlpha = 16 + ndirect + (48 << npostfix);
+			BrotliPrefixTree distTree = Brotli.readPrefixCode(br, distAlpha, tbl);
+			i64 written = 0;
+			i64 lastDist = 4;
+			while (written < mlen) {
+				i64 cmd = cmdTree.decode(br);
+				var (insLen, cpyLen) = Brotli.decodeInsertCopy(br, cmd, tbl);
+				for (i64 k = 0; k < insLen && written < mlen; k += 1) {
+					out.pushU8(u8(litTree.decode(br)));
+					written += 1;
+				}
+				if (written >= mlen) {
+					break;
+				}
+				i64 dist = lastDist;
+				if (cmd >= 128) {
+					i64 dsym = distTree.decode(br);
+					if (dsym == 0) {
+						dist = lastDist;
+					} else {
+						if (dsym >= 16 && dsym < 16 + ndirect) {
+							dist = dsym - 15;
+						} else {
+							i64 adj = dsym - 16 - ndirect;
+							if (adj < 0) {
+								throw CompressionError("unsupported Brotli distance ring code");
+							}
+							i64 hcode = adj >> npostfix;
+							i64 lcode = adj & ((1 << npostfix) - 1);
+							i64 nbits = 1 + (hcode >> 1);
+							i64 offset = ((2 + (hcode & 1)) << nbits) - 4;
+							i64 extra = i64(br.readBitsLSB(nbits));
+							dist = ((offset + extra) << npostfix) + lcode + ndirect + 1;
+						}
+					}
+					lastDist = dist;
+				}
+				if (dist <= 0 || dist > out.length) {
+					throw CompressionError("Brotli backreference distance out of bounds");
+				}
+				for (i64 k = 0; k < cpyLen && written < mlen; k += 1) {
+					out.pushU8(out[out.length - dist]);
+					written += 1;
+				}
+			}
+		}
+		return out.toMemoryRange();
+	}
+
+	/// Compresses `input` into a valid RFC 7932 Brotli stream using uncompressed meta-blocks.
+	public static MemoryRange<u8> compressStored(MemoryRange<u8> input) {
+		BitWriter bw = BitWriter(input.length + 16);
+		bw.writeBitsLSB(0, 1); // WBITS = 16
+		i64 n = input.length;
+		i64 off = 0;
+		while (off < n) {
+			i64 chunk = n - off;
+			if (chunk > 65536) {
+				chunk = 65536;
+			}
+			bw.writeBitsLSB(0, 1); // ISLAST = 0
+			bw.writeBitsLSB(0, 2); // MNIBBLES = 4 (16-bit MLEN-1)
+			bw.writeBitsLSB(u64(chunk - 1), 16);
+			bw.writeBitsLSB(1, 1); // ISUNCOMPRESSED = 1
+			bw.writeAlignedBytes(input.slice(off, chunk));
+			off += chunk;
+		}
+		bw.writeBitsLSB(1, 1); // ISLAST = 1
+		bw.writeBitsLSB(1, 1); // ISLASTEMPTY = 1
+		return bw.finishLSB();
+	}
+
+	private static void writeSimpleTree(BitWriter bw, Vector<i64> syms, i64 abits) {
+		bw.writeBitsLSB(1, 2); // hskip = 1 (simple prefix code)
+		bw.writeBitsLSB(u64(syms.length - 1), 2);
+		for (i64 i = 0; i < syms.length; i += 1) {
+			bw.writeBitsLSB(u64(syms.get(i)), abits);
+		}
+		if (syms.length == 4) {
+			bw.writeBitsLSB(0, 1); // balanced 2-bit tree
+		}
+	}
+
+	/// Compresses `input` into a valid RFC 7932 Brotli stream (uses simple Huffman for <= 4 unique byte alphabets,
+	/// else uncompressed RFC 7932 meta-blocks).
+	public static MemoryRange<u8> compress(MemoryRange<u8> input) {
+		i64 n = input.length;
+		if (n == 0 || n > 65536) {
+			return Brotli.compressStored(input);
+		}
+		Vector<i64> unique = Vector<i64>(5);
+		for (i64 i = 0; i < n; i += 1) {
+			i64 b = i64(input[i]);
+			if (!unique.contains(b)) {
+				unique.push(b);
+				if (unique.length > 4) {
+					break;
+				}
+			}
+		}
+		if (unique.length > 4 || n < 8) {
+			return Brotli.compressStored(input);
+		}
+		BrotliTables tbl = BrotliTables();
+		BitWriter bw = BitWriter(n + 16);
+		bw.writeBitsLSB(0, 1); // WBITS = 16
+		bw.writeBitsLSB(1, 1); // ISLAST = 1
+		bw.writeBitsLSB(0, 1); // ISLASTEMPTY = 0
+		bw.writeBitsLSB(0, 2); // MNIBBLES = 4
+		bw.writeBitsLSB(u64(n - 1), 16);
+		bw.writeBitsLSB(0, 1); // NBLTYPESL = 1
+		bw.writeBitsLSB(0, 1); // NBLTYPESI = 1
+		bw.writeBitsLSB(0, 1); // NBLTYPESD = 1
+		bw.writeBitsLSB(0, 2); // NPOSTFIX = 0
+		bw.writeBitsLSB(0, 4); // NDIRECT = 0
+		bw.writeBitsLSB(0, 2); // context mode 0
+		bw.writeBitsLSB(0, 1); // NTREESL = 1
+		bw.writeBitsLSB(0, 1); // NTREESD = 1
+		unique.sort();
+		Brotli.writeSimpleTree(bw, unique, 8);
+		i64 chosenCode = 23;
+		for (i64 ic = 0; ic < 23; ic += 1) {
+			if (n >= tbl.insBase.get(ic) && n < tbl.insBase.get(ic + 1)) {
+				chosenCode = ic;
+				break;
+			}
+		}
+		i64 cmd = 0;
+		if (chosenCode < 8) {
+			cmd = chosenCode * 8;
+		} else {
+			if (chosenCode < 16) {
+				cmd = 4 * 64 + (chosenCode - 8) * 8;
+			} else {
+				cmd = 7 * 64 + (chosenCode - 16) * 8;
+			}
+		}
+		i64 extraBits = tbl.insExtra.get(chosenCode);
+		i64 extraVal = n - tbl.insBase.get(chosenCode);
+		Vector<i64> cmdSyms = [cmd];
+		Brotli.writeSimpleTree(bw, cmdSyms, 10);
+		Vector<i64> distSyms = [0];
+		Brotli.writeSimpleTree(bw, distSyms, 6);
+		if (extraBits > 0) {
+			bw.writeBitsLSB(u64(extraVal), extraBits);
+		}
+		if (unique.length > 1) {
+			for (i64 i = 0; i < n; i += 1) {
+				i64 idx = unique.indexOf(i64(input[i]));
+				if (unique.length == 2) {
+					bw.writeBitsLSB(u64(idx), 1);
+				} else {
+					if (unique.length == 3) {
+						if (idx == 0) {
+							bw.writeBitsLSB(0, 1);
+						} else {
+							bw.writeBitsLSB(idx == 1 ? u64(1) : u64(3), 2);
+						}
+					} else {
+						u32 rev = Bits.bitReverseLow(u32(idx), 2);
+						bw.writeBitsLSB(u64(rev), 2);
+					}
+				}
+			}
+		}
+		return bw.finishLSB();
+	}
+}

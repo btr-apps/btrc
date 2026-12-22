@@ -1,0 +1,120 @@
+//! BufferPool: power-of-two bucketed reusable `MemoryRange<u8>` buffer pool.
+
+import Library.Core.Error;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+
+class PoolBucket {
+	public Vector<MemoryRange<u8>> items;
+
+	public PoolBucket() {
+		self.items = Vector<MemoryRange<u8>>();
+	}
+}
+
+/// Bucketed pool of power-of-two sized `MemoryRange<u8>` buffers with a retained-bytes cap.
+public class BufferPool {
+	i64 maxBytes;
+	i64 retained = 0;
+	i64 idleCount = 0;
+	i64 hits = 0;
+	i64 misses = 0;
+	Vector<PoolBucket> buckets;
+
+	/// Creates a buffer pool retaining up to `maxRetainedBytes` of idle buffers (default 16 MiB).
+	public BufferPool(i64 maxRetainedBytes = 16777216) {
+		if (maxRetainedBytes < 0) {
+			throw InvalidArgumentError("maxRetainedBytes must be non-negative");
+		}
+		self.maxBytes = maxRetainedBytes;
+		self.buckets = Vector<PoolBucket>(32);
+		for (i64 i = 0; i < 32; i += 1) {
+			self.buckets.push(PoolBucket());
+		}
+	}
+
+	/// Total bytes currently retained idle in the pool.
+	@inline @realtime @range(min = 0) public i64 retainedBytes { get => self.retained; }
+
+	/// Total idle buffers currently pooled.
+	@inline @realtime @range(min = 0) public i64 pooledCount { get => self.idleCount; }
+
+	/// Number of `acquire` calls satisfied by reusing a pooled buffer.
+	@inline @realtime @range(min = 0) public i64 reuseHits { get => self.hits; }
+
+	/// Number of `acquire` calls that allocated a fresh buffer.
+	@inline @realtime @range(min = 0) public i64 allocations { get => self.misses; }
+
+	private static (i64, i64) bucketFor(i64 minBytes) {
+		i64 size = 64;
+		i64 idx = 0;
+		while (size < minBytes && idx < 31) {
+			size = size * 2;
+			idx += 1;
+		}
+		if (size < minBytes) {
+			return (-1, minBytes);
+		}
+		return (idx, size);
+	}
+
+	private static i64 exactBucket(i64 length) {
+		if (length < 64 || (length & (length - 1)) != 0) {
+			return -1;
+		}
+		i64 size = 64;
+		i64 idx = 0;
+		while (size < length && idx < 31) {
+			size = size * 2;
+			idx += 1;
+		}
+		return size == length ? idx : -1;
+	}
+
+	/// Acquires a reusable buffer of at least `minBytes` (rounded up to a power-of-two bucket >= 64).
+	public MemoryRange<u8> acquire(i64 minBytes) {
+		if (minBytes < 0) {
+			throw InvalidArgumentError("buffer size must be non-negative");
+		}
+		var (idx, size) = BufferPool.bucketFor(minBytes);
+		if (idx < 0) {
+			self.misses += 1;
+			return MemoryRange.allocate<u8>(size);
+		}
+		PoolBucket bucket = self.buckets.get(idx);
+		MemoryRange<u8>? recycled = bucket.items.pop();
+		if (recycled != null) {
+			self.retained -= recycled.length;
+			self.idleCount -= 1;
+			self.hits += 1;
+			return recycled;
+		}
+		self.misses += 1;
+		return MemoryRange.allocate<u8>(size);
+	}
+
+	/// Returns `buf` to its power-of-two bucket if eligible and within `maxRetainedBytes`.
+	/// Returns `true` if cached in the pool, or `false` if dropped.
+	public bool release(MemoryRange<u8> buf) {
+		i64 idx = BufferPool.exactBucket(buf.length);
+		if (idx < 0) {
+			return false;
+		}
+		if (self.retained + buf.length > self.maxBytes) {
+			return false;
+		}
+		self.buckets.get(idx).items.push(buf);
+		self.retained += buf.length;
+		self.idleCount += 1;
+		return true;
+	}
+
+	/// Drops all retained idle buffers from the pool.
+	public void clear() {
+		for (i64 i = 0; i < self.buckets.length; i += 1) {
+			self.buckets.get(i).items.clear();
+		}
+		self.retained = 0;
+		self.idleCount = 0;
+	}
+}

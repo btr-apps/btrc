@@ -1,0 +1,200 @@
+//! Duration: signed nanosecond time span with arithmetic, comparisons, and human-readable formatting.
+
+import Library.Core.Error;
+import Library.Core.IFormattable;
+import Library.Core.IHashable;
+import Library.Core.String;
+import Library.Core.StringBuilder;
+
+/// Nanoseconds in one microsecond (`1,000`).
+public const i64 NANOS_PER_MICRO = 1000;
+
+/// Nanoseconds in one millisecond (`1,000,000`).
+public const i64 NANOS_PER_MILLI = 1000000;
+
+/// Nanoseconds in one second (`1,000,000,000`).
+public const i64 NANOS_PER_SECOND = 1000000000;
+
+/// Nanoseconds in one minute (`60,000,000,000`).
+public const i64 NANOS_PER_MINUTE = 60000000000;
+
+/// Nanoseconds in one hour (`3,600,000,000,000`).
+public const i64 NANOS_PER_HOUR = 3600000000000;
+
+/// Nanoseconds in one 24-hour day (`86,400,000,000,000`).
+public const i64 NANOS_PER_DAY = 86400000000000;
+
+/// Signed nanosecond duration supporting up to ~292 years in either direction.
+public class Duration implements IFormattable, IHashable {
+	public i64 totalNanos;
+
+	/// Creates a `Duration` from a signed nanosecond count.
+	public Duration(i64 totalNanos = 0) {
+		self.totalNanos = totalNanos;
+	}
+
+	/// Zero duration.
+	public static Duration zero() {
+		return Duration(0);
+	}
+
+	/// Creates a `Duration` from nanoseconds.
+	public static Duration fromNanos(i64 nanos) {
+		return Duration(nanos);
+	}
+
+	/// Creates a `Duration` from microseconds.
+	public static Duration fromMicros(i64 micros) {
+		return Duration(micros * NANOS_PER_MICRO);
+	}
+
+	/// Creates a `Duration` from milliseconds.
+	public static Duration fromMillis(i64 millis) {
+		return Duration(millis * NANOS_PER_MILLI);
+	}
+
+	/// Creates a `Duration` from seconds.
+	public static Duration fromSeconds(i64 seconds) {
+		return Duration(seconds * NANOS_PER_SECOND);
+	}
+
+	/// Creates a `Duration` from minutes.
+	public static Duration fromMinutes(i64 minutes) {
+		return Duration(minutes * NANOS_PER_MINUTE);
+	}
+
+	/// Creates a `Duration` from hours.
+	public static Duration fromHours(i64 hours) {
+		return Duration(hours * NANOS_PER_HOUR);
+	}
+
+	/// Creates a `Duration` from 24-hour days.
+	public static Duration fromDays(i64 days) {
+		return Duration(days * NANOS_PER_DAY);
+	}
+
+	/// Whether this duration is zero.
+	@inline @realtime public bool isZero { get => self.totalNanos == 0; }
+
+	/// Whether this duration is strictly negative.
+	@inline @realtime public bool isNegative { get => self.totalNanos < 0; }
+
+	/// Whole microseconds (truncated toward zero).
+	@inline @realtime public i64 inMicros() {
+		return self.totalNanos / 1000;
+	}
+
+	/// Whole milliseconds (truncated toward zero).
+	@inline @realtime public i64 inMillis() {
+		return self.totalNanos / 1000000;
+	}
+
+	/// Whole seconds (truncated toward zero).
+	@inline @realtime public i64 inSeconds() {
+		return self.totalNanos / 1000000000;
+	}
+
+	/// Floating-point seconds.
+	@inline @realtime public f64 asSeconds() {
+		return f64(self.totalNanos) / 1000000000.0;
+	}
+
+	/// Absolute duration (saturates `i64.min` to `i64.max` rather than overflowing).
+	public Duration abs() {
+		if (self.totalNanos == -9223372036854775808) {
+			return Duration(9223372036854775807);
+		}
+		return Duration(self.totalNanos < 0 ? -self.totalNanos : self.totalNanos);
+	}
+
+	/// Adds two durations.
+	public Duration operator +(Duration other) {
+		return Duration(self.totalNanos + other.totalNanos);
+	}
+
+	/// Subtracts `other` from this duration.
+	public Duration operator -(Duration other) {
+		return Duration(self.totalNanos - other.totalNanos);
+	}
+
+	/// Negates this duration.
+	public Duration operator -() {
+		return Duration(-self.totalNanos);
+	}
+
+	/// Scales this duration by integer `factor`.
+	public Duration operator *(i64 factor) {
+		return Duration(self.totalNanos * factor);
+	}
+
+	/// Divides this duration by integer `divisor`.
+	public Duration operator /(i64 divisor) {
+		if (divisor == 0) {
+			throw ArithmeticError("Duration division by zero");
+		}
+		return Duration(self.totalNanos / divisor);
+	}
+
+	/// Value equality.
+	@inline @realtime public bool operator ==(Duration other) {
+		return self.totalNanos == other.totalNanos;
+	}
+
+	/// Ordering comparison.
+	@inline @realtime public bool operator <(Duration other) {
+		return self.totalNanos < other.totalNanos;
+	}
+
+	/// 64-bit hash code.
+	@inline @realtime public u64 hashCode() {
+		return u64(self.totalNanos) * 0x9E3779B97F4A7C15;
+	}
+
+	/// Formats this duration with adaptive units (`ns`, `us`, `ms`, `s`).
+	public string toString() {
+		if (self.totalNanos == 0) {
+			return "0s";
+		}
+		StringBuilder sb = StringBuilder();
+		u64 mag = u64(self.totalNanos);
+		if (self.totalNanos < 0) {
+			sb.appendByte(45);
+			mag = u64(0) - u64(self.totalNanos);
+		}
+		if (mag < 1000) {
+			sb.appendNumber(mag);
+			sb.append("ns");
+			return sb.toString();
+		}
+		if (mag < 1000000) {
+			Duration.appendScaled(sb, mag, 1000, "us");
+			return sb.toString();
+		}
+		if (mag < 1000000000) {
+			Duration.appendScaled(sb, mag, 1000000, "ms");
+			return sb.toString();
+		}
+		Duration.appendScaled(sb, mag, 1000000000, "s");
+		return sb.toString();
+	}
+
+	private static void appendScaled(StringBuilder sb, u64 ns, u64 unit, string suffix) {
+		u64 whole = ns / unit;
+		u64 frac = ((ns % unit) * 1000) / unit;
+		sb.appendNumber(whole);
+		if (frac > 0) {
+			sb.appendByte(46);
+			u64 d1 = frac / 100;
+			u64 d2 = (frac / 10) % 10;
+			u64 d3 = frac % 10;
+			sb.appendByte(u8(48 + d1));
+			if (d2 != 0 || d3 != 0) {
+				sb.appendByte(u8(48 + d2));
+				if (d3 != 0) {
+					sb.appendByte(u8(48 + d3));
+				}
+			}
+		}
+		sb.append(suffix);
+	}
+}

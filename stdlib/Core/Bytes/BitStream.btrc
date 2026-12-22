@@ -1,0 +1,234 @@
+//! BitStream: LSB-first and MSB-first `BitReader` and `BitWriter` for compression codecs.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Error;
+import Library.Core.MemoryRange;
+
+/// Bit-level stream reader supporting both LSB-first (Deflate, Brotli) and MSB-first orders.
+public class BitReader {
+	MemoryRange<u8> data;
+	i64 bytePos = 0;
+	u64 bitBuf = 0;
+	i64 bitCount = 0;
+
+	/// Creates a bit reader starting at bit 0 of `data`.
+	public BitReader(MemoryRange<u8> data) {
+		self.data = data;
+	}
+
+	/// Current whole-byte cursor (excluding buffered unread bits).
+	@inline @realtime public i64 bytePosition { get => self.bytePos - (self.bitCount >> 3); }
+
+	/// Total unread bits remaining in the input.
+	@inline @realtime public i64 bitsRemaining { get => (self.data.length - self.bytePos) * 8 + self.bitCount; }
+
+	/// Whether zero unread bits remain.
+	@inline @realtime public bool isEOF { get => self.bitsRemaining == 0; }
+
+	/// Ensures at least `n` LSB-first bits are loaded into the buffer (best-effort up to EOF).
+	public void fillLSB(i64 n) {
+		while (self.bitCount < n && self.bytePos < self.data.length) {
+			self.bitBuf = self.bitBuf | (u64(self.data[self.bytePos]) << u64(self.bitCount));
+			self.bytePos += 1;
+			self.bitCount += 8;
+		}
+	}
+
+	/// Peeks the next `n` LSB-first bits (`0..56`) without advancing; pads missing EOF bits with zero.
+	public u64 peekBitsLSB(i64 n) {
+		if (n <= 0) {
+			return 0;
+		}
+		if (n > 56) {
+			throw InvalidArgumentError("peekBitsLSB supports at most 56 bits");
+		}
+		self.fillLSB(n);
+		return self.bitBuf & ((u64(1) << u64(n)) - 1);
+	}
+
+	/// Consumes `n` LSB-first bits previously peeked or read, throwing `CompressionError` on underflow.
+	public void dropBitsLSB(i64 n) {
+		if (n == 0) {
+			return;
+		}
+		if (n < 0 || n > 56) {
+			throw InvalidArgumentError("dropBitsLSB requires 0 <= n <= 56");
+		}
+		self.fillLSB(n);
+		if (self.bitCount < n) {
+			throw CompressionError("unexpected end of bit stream");
+		}
+		self.bitBuf = self.bitBuf >> u64(n);
+		self.bitCount -= n;
+	}
+
+	/// Reads and consumes `n` LSB-first bits (`0..56`).
+	public u64 readBitsLSB(i64 n) {
+		if (n == 0) {
+			return 0;
+		}
+		if (n < 0 || n > 56) {
+			throw InvalidArgumentError("readBitsLSB requires 0 <= n <= 56");
+		}
+		self.fillLSB(n);
+		if (self.bitCount < n) {
+			throw CompressionError("unexpected end of bit stream");
+		}
+		u64 mask = (u64(1) << u64(n)) - 1;
+		u64 val = self.bitBuf & mask;
+		self.bitBuf = self.bitBuf >> u64(n);
+		self.bitCount -= n;
+		return val;
+	}
+
+	/// Discards `0..7` bits to reach the next byte boundary.
+	public void alignToByte() {
+		i64 rem = self.bitCount & 7;
+		if (rem > 0) {
+			self.bitBuf = self.bitBuf >> u64(rem);
+			self.bitCount -= rem;
+		}
+	}
+
+	/// Reads one byte from a byte-aligned LSB-first stream.
+	public u8 readAlignedByte() {
+		self.alignToByte();
+		if (self.bitCount >= 8) {
+			u8 b = u8(self.bitBuf & 0xFF);
+			self.bitBuf = self.bitBuf >> 8;
+			self.bitCount -= 8;
+			return b;
+		}
+		if (self.bytePos >= self.data.length) {
+			throw CompressionError("unexpected end of byte-aligned stream");
+		}
+		u8 b = self.data[self.bytePos];
+		self.bytePos += 1;
+		return b;
+	}
+
+	/// Reads `count` bytes from a byte-aligned LSB-first stream.
+	public MemoryRange<u8> readAlignedBytes(i64 count) {
+		self.alignToByte();
+		// Rewind any whole buffered bytes back onto the byte cursor.
+		while (self.bitCount >= 8) {
+			self.bytePos -= 1;
+			self.bitCount -= 8;
+		}
+		self.bitBuf = 0;
+		if (count < 0 || count > self.data.length - self.bytePos) {
+			throw CompressionError("unexpected end of byte-aligned stream");
+		}
+		MemoryRange<u8> out = self.data.slice(self.bytePos, count);
+		self.bytePos += count;
+		return out;
+	}
+
+	/// Reads `n` MSB-first bits (`0..56`) using a dedicated MSB shift convention.
+	public u64 readBitsMSB(i64 n) {
+		if (n == 0) {
+			return 0;
+		}
+		if (n < 0 || n > 56) {
+			throw InvalidArgumentError("readBitsMSB requires 0 <= n <= 56");
+		}
+		while (self.bitCount < n && self.bytePos < self.data.length) {
+			self.bitBuf = (self.bitBuf << 8) | u64(self.data[self.bytePos]);
+			self.bytePos += 1;
+			self.bitCount += 8;
+		}
+		if (self.bitCount < n) {
+			throw CompressionError("unexpected end of MSB bit stream");
+		}
+		i64 shift = self.bitCount - n;
+		u64 mask = (u64(1) << u64(n)) - 1;
+		u64 val = (self.bitBuf >> u64(shift)) & mask;
+		self.bitCount = shift;
+		self.bitBuf = shift == 0 ? u64(0) : (self.bitBuf & ((u64(1) << u64(shift)) - 1));
+		return val;
+	}
+}
+
+/// Bit-level stream writer supporting LSB-first and MSB-first bit packing.
+public class BitWriter {
+	ByteBuffer out;
+	u64 bitBuf = 0;
+	i64 bitCount = 0;
+
+	/// Creates an empty bit writer with optional initial byte capacity.
+	public BitWriter(i64 capacity = 64) {
+		self.out = ByteBuffer(capacity);
+	}
+
+	/// Number of whole bytes already flushed to the output buffer.
+	@inline @realtime public i64 byteLength { get => self.out.length; }
+
+	/// Appends the low `n` bits of `value` (`0..56`) in LSB-first order (Deflate/Brotli).
+	public void writeBitsLSB(u64 value, i64 n) {
+		if (n == 0) {
+			return;
+		}
+		if (n < 0 || n > 56) {
+			throw InvalidArgumentError("writeBitsLSB requires 0 <= n <= 56");
+		}
+		u64 mask = (u64(1) << u64(n)) - 1;
+		self.bitBuf = self.bitBuf | ((value & mask) << u64(self.bitCount));
+		self.bitCount += n;
+		while (self.bitCount >= 8) {
+			self.out.pushU8(u8(self.bitBuf & 0xFF));
+			self.bitBuf = self.bitBuf >> 8;
+			self.bitCount -= 8;
+		}
+	}
+
+	/// Pads the current LSB-first byte with zero bits if not already byte-aligned.
+	public void alignLSB() {
+		if (self.bitCount > 0) {
+			self.out.pushU8(u8(self.bitBuf & 0xFF));
+			self.bitBuf = 0;
+			self.bitCount = 0;
+		}
+	}
+
+	/// Writes raw bytes directly after byte-aligning an LSB-first stream.
+	public void writeAlignedBytes(MemoryRange<u8> bytes) {
+		self.alignLSB();
+		self.out.writeBytes(bytes);
+	}
+
+	/// Flushes any trailing LSB-first bits (zero-padded) and returns the encoded bytes.
+	public MemoryRange<u8> finishLSB() {
+		self.alignLSB();
+		return self.out.toMemoryRange();
+	}
+
+	/// Appends the low `n` bits of `value` (`0..56`) in MSB-first order.
+	public void writeBitsMSB(u64 value, i64 n) {
+		if (n == 0) {
+			return;
+		}
+		if (n < 0 || n > 56) {
+			throw InvalidArgumentError("writeBitsMSB requires 0 <= n <= 56");
+		}
+		u64 mask = (u64(1) << u64(n)) - 1;
+		self.bitBuf = (self.bitBuf << u64(n)) | (value & mask);
+		self.bitCount += n;
+		while (self.bitCount >= 8) {
+			self.bitCount -= 8;
+			u8 b = u8((self.bitBuf >> u64(self.bitCount)) & 0xFF);
+			self.out.pushU8(b);
+			self.bitBuf = self.bitCount == 0 ? u64(0) : (self.bitBuf & ((u64(1) << u64(self.bitCount)) - 1));
+		}
+	}
+
+	/// Flushes any trailing MSB-first bits (zero-padded on the right) and returns the encoded bytes.
+	public MemoryRange<u8> finishMSB() {
+		if (self.bitCount > 0) {
+			u8 b = u8((self.bitBuf << u64(8 - self.bitCount)) & 0xFF);
+			self.out.pushU8(b);
+			self.bitBuf = 0;
+			self.bitCount = 0;
+		}
+		return self.out.toMemoryRange();
+	}
+}

@@ -1,0 +1,366 @@
+//! DateTime: Howard Hinnant O(1) proleptic Gregorian civil calendar with pre-1970 Euclidean floor and ISO-8601.
+
+import Library.Core.Error;
+import Library.Core.IFormattable;
+import Library.Core.IHashable;
+import Library.Core.String;
+import Library.Core.StringBuilder;
+import Library.Core.Time.Duration;
+
+/// UTC calendar timestamp in the proleptic Gregorian calendar with nanosecond sub-second precision.
+public class DateTime implements IFormattable, IHashable {
+	public i64 year;
+	public i64 month;
+	public i64 day;
+	public i64 hour;
+	public i64 minute;
+	public i64 second;
+	public i32 nanosecond;
+
+	/// Creates a validated UTC `DateTime`.
+	public DateTime(i64 year, i64 month, i64 day, i64 hour = 0, i64 minute = 0, i64 second = 0, i32 nanosecond = 0) {
+		if (month < 1 || month > 12) {
+			throw InvalidArgumentError("month must be in 1..12");
+		}
+		i64 dim = DateTime.daysInMonth(year, month);
+		if (day < 1 || day > dim) {
+			throw InvalidArgumentError("day out of range for month/year");
+		}
+		if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 || nanosecond < 0 || nanosecond >= 1000000000) {
+			throw InvalidArgumentError("time component out of range");
+		}
+		self.year = year;
+		self.month = month;
+		self.day = day;
+		self.hour = hour;
+		self.minute = minute;
+		self.second = second;
+		self.nanosecond = nanosecond;
+	}
+
+	/// Euclidean floor division (`floor(a / b)` for positive `b`), exact for negative `a`.
+	@inline @realtime public static i64 floorDiv(i64 a, i64 b) {
+		if (b <= 0) {
+			return 0;
+		}
+		i64 q = a / b;
+		i64 r = a % b;
+		if (r < 0) {
+			q -= 1;
+		}
+		return q;
+	}
+
+	/// Euclidean modulo (`a mod b` in `[0, b)` for positive `b`), exact for negative `a`.
+	@inline @realtime public static i64 floorMod(i64 a, i64 b) {
+		if (b <= 0) {
+			return 0;
+		}
+		i64 r = a % b;
+		return r < 0 ? (r + b) : r;
+	}
+
+	/// Whether `year` is a proleptic Gregorian leap year.
+	@inline @realtime public static bool isLeapYear(i64 year) {
+		return DateTime.floorMod(year, 4) == 0 && (DateTime.floorMod(year, 100) != 0 || DateTime.floorMod(year, 400) == 0);
+	}
+
+	/// Number of calendar days in `(year, month)` (`month` in `1..12`).
+	@realtime public static i64 daysInMonth(i64 year, i64 month) {
+		switch (month) {
+			case 1:
+				return 31;
+			case 2:
+				return DateTime.isLeapYear(year) ? 29 : 28;
+			case 3:
+				return 31;
+			case 4:
+				return 30;
+			case 5:
+				return 31;
+			case 6:
+				return 30;
+			case 7:
+				return 31;
+			case 8:
+				return 31;
+			case 9:
+				return 30;
+			case 10:
+				return 31;
+			case 11:
+				return 30;
+			case 12:
+				return 31;
+			default:
+				return 0;
+		}
+	}
+
+	/// Howard Hinnant O(1) days since Unix epoch (`1970-01-01` -> `0`, `1969-12-31` -> `-1`).
+	@realtime public static i64 daysFromCivil(i64 year, i64 month, i64 day) {
+		i64 y = year - (month <= 2 ? 1 : 0);
+		i64 era = DateTime.floorDiv(y, 400);
+		i64 yoe = y - era * 400;
+		i64 mp = month + (month > 2 ? -3 : 9);
+		i64 doy = (153 * mp + 2) / 5 + day - 1;
+		i64 doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+		return era * 146097 + doe - 719468;
+	}
+
+	/// Howard Hinnant O(1) civil `(year, month, day)` from days since Unix epoch `1970-01-01`.
+	@realtime public static (i64, i64, i64) civilFromDays(i64 days) {
+		i64 z = days + 719468;
+		i64 era = DateTime.floorDiv(z, 146097);
+		i64 doe = z - era * 146097;
+		i64 yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+		i64 y = yoe + era * 400;
+		i64 doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+		i64 mp = (5 * doy + 2) / 153;
+		i64 d = doy - (153 * mp + 2) / 5 + 1;
+		i64 m = mp + (mp < 10 ? 3 : -9);
+		if (m <= 2) {
+			y += 1;
+		}
+		return (y, m, d);
+	}
+
+	/// Converts signed Unix seconds (exact for pre-1970 negative timestamps) and `nanos` into UTC `DateTime`.
+	public static DateTime fromUnixSeconds(i64 unixSeconds, i32 nanos = 0) {
+		i64 extraSecs = DateTime.floorDiv(i64(nanos), 1000000000);
+		i32 normNanos = i32(DateTime.floorMod(i64(nanos), 1000000000));
+		i64 totalSecs = unixSeconds + extraSecs;
+		i64 days = DateTime.floorDiv(totalSecs, 86400);
+		i64 secOfDay = DateTime.floorMod(totalSecs, 86400);
+		var (y, m, d) = DateTime.civilFromDays(days);
+		i64 hr = secOfDay / 3600;
+		i64 min = (secOfDay % 3600) / 60;
+		i64 sec = secOfDay % 60;
+		return DateTime(y, m, d, hr, min, sec, normNanos);
+	}
+
+	/// Converts signed Unix milliseconds into UTC `DateTime`.
+	public static DateTime fromUnixMillis(i64 millis) {
+		i64 secs = DateTime.floorDiv(millis, 1000);
+		i32 nanos = i32(DateTime.floorMod(millis, 1000) * 1000000);
+		return DateTime.fromUnixSeconds(secs, nanos);
+	}
+
+	/// Whole signed seconds since `1970-01-01T00:00:00Z`.
+	@realtime public i64 toUnixSeconds() {
+		i64 days = DateTime.daysFromCivil(self.year, self.month, self.day);
+		return days * 86400 + self.hour * 3600 + self.minute * 60 + self.second;
+	}
+
+	/// Whole signed milliseconds since `1970-01-01T00:00:00Z`.
+	@realtime public i64 toUnixMillis() {
+		return self.toUnixSeconds() * 1000 + i64(self.nanosecond / 1000000);
+	}
+
+	/// Day of week (`0 = Sunday`, `1 = Monday`, ..., `6 = Saturday`).
+	@realtime public i64 dayOfWeek() {
+		i64 days = DateTime.daysFromCivil(self.year, self.month, self.day);
+		return DateTime.floorMod(days + 4, 7);
+	}
+
+	/// 1-based ordinal day of the year (`1..366`).
+	@realtime public i64 dayOfYear() {
+		return DateTime.daysFromCivil(self.year, self.month, self.day) - DateTime.daysFromCivil(self.year, 1, 1) + 1;
+	}
+
+	/// Returns a new `DateTime` shifted by `delta`.
+	public DateTime add(Duration delta) {
+		i64 dSecs = DateTime.floorDiv(delta.totalNanos, 1000000000);
+		i64 dNanos = DateTime.floorMod(delta.totalNanos, 1000000000);
+		return DateTime.fromUnixSeconds(self.toUnixSeconds() + dSecs, self.nanosecond + i32(dNanos));
+	}
+
+	/// Signed duration `self - other`.
+	public Duration diff(DateTime other) {
+		i64 ds = self.toUnixSeconds() - other.toUnixSeconds();
+		i64 dn = i64(self.nanosecond) - i64(other.nanosecond);
+		return Duration(ds * 1000000000 + dn);
+	}
+
+	/// Value equality.
+	@inline @realtime public bool operator ==(DateTime other) {
+		return self.year == other.year && self.month == other.month && self.day == other.day && self.hour == other.hour && self.minute == other.minute && self.second == other.second && self.nanosecond == other.nanosecond;
+	}
+
+	/// Chronological ordering.
+	@realtime public bool operator <(DateTime other) {
+		i64 a = self.toUnixSeconds();
+		i64 b = other.toUnixSeconds();
+		if (a != b) {
+			return a < b;
+		}
+		return self.nanosecond < other.nanosecond;
+	}
+
+	/// 64-bit hash code.
+	@realtime public u64 hashCode() {
+		return (u64(self.toUnixSeconds()) * 0x9E3779B97F4A7C15) ^ u64(self.nanosecond);
+	}
+
+	private static void appendPadded(StringBuilder sb, i64 val, i64 width) {
+		StringBuilder tmp = StringBuilder();
+		tmp.appendNumber(val);
+		string s = tmp.toString();
+		for (i64 i = s.length; i < width; i += 1) {
+			sb.appendByte(48);
+		}
+		sb.append(s);
+	}
+
+	/// Formats this timestamp as canonical ISO-8601 UTC (`YYYY-MM-DDTHH:MM:SSZ` or with fractional seconds).
+	public string formatISO8601() {
+		StringBuilder sb = StringBuilder(32);
+		if (self.year < 0) {
+			sb.appendByte(45);
+			DateTime.appendPadded(sb, -self.year, 4);
+		} else {
+			DateTime.appendPadded(sb, self.year, 4);
+		}
+		sb.appendByte(45);
+		DateTime.appendPadded(sb, self.month, 2);
+		sb.appendByte(45);
+		DateTime.appendPadded(sb, self.day, 2);
+		sb.appendByte(84);
+		DateTime.appendPadded(sb, self.hour, 2);
+		sb.appendByte(58);
+		DateTime.appendPadded(sb, self.minute, 2);
+		sb.appendByte(58);
+		DateTime.appendPadded(sb, self.second, 2);
+		if (self.nanosecond > 0) {
+			sb.appendByte(46);
+			StringBuilder frac = StringBuilder(9);
+			DateTime.appendPadded(frac, i64(self.nanosecond), 9);
+			string fs = frac.toString();
+			i64 end = fs.length;
+			while (end > 1 && fs.byteAt(end - 1) == 48) {
+				end -= 1;
+			}
+			sb.append(fs.slice(0, end));
+		}
+		sb.appendByte(90);
+		return sb.toString();
+	}
+
+	/// Formats as ISO-8601 UTC.
+	public string toString() {
+		return self.formatISO8601();
+	}
+
+	private static i64 parseDigits(string s, i64 start, i64 count) {
+		if (start < 0 || start + count > s.length) {
+			throw FormatError("truncated ISO-8601 date/time");
+		}
+		i64 acc = 0;
+		for (i64 i = 0; i < count; i += 1) {
+			u8 ch = s.byteAt(start + i);
+			if (ch < 48 || ch > 57) {
+				throw FormatError("invalid digit in ISO-8601 date/time");
+			}
+			acc = acc * 10 + i64(ch - 48);
+		}
+		return acc;
+	}
+
+	/// Parses an ISO-8601 UTC or offset timestamp (`YYYY-MM-DD`, `YYYY-MM-DDTHH:MM:SS[.fff](Z|+HH:MM|-HH:MM)`).
+	public static DateTime parseISO8601(string text) {
+		i64 pos = 0;
+		bool negYear = false;
+		if (pos < text.length && text.byteAt(pos) == 45) {
+			negYear = true;
+			pos += 1;
+		}
+		i64 year = DateTime.parseDigits(text, pos, 4);
+		if (negYear) {
+			year = -year;
+		}
+		pos += 4;
+		if (pos >= text.length || text.byteAt(pos) != 45) {
+			throw FormatError("expected '-' in ISO-8601 date");
+		}
+		pos += 1;
+		i64 month = DateTime.parseDigits(text, pos, 2);
+		pos += 2;
+		if (pos >= text.length || text.byteAt(pos) != 45) {
+			throw FormatError("expected '-' in ISO-8601 date");
+		}
+		pos += 1;
+		i64 day = DateTime.parseDigits(text, pos, 2);
+		pos += 2;
+		if (pos == text.length) {
+			return DateTime(year, month, day, 0, 0, 0, 0);
+		}
+		u8 sep = text.byteAt(pos);
+		if (sep != 84 && sep != 116 && sep != 32) {
+			throw FormatError("expected 'T' separator in ISO-8601 timestamp");
+		}
+		pos += 1;
+		i64 hour = DateTime.parseDigits(text, pos, 2);
+		pos += 2;
+		if (pos >= text.length || text.byteAt(pos) != 58) {
+			throw FormatError("expected ':' in ISO-8601 time");
+		}
+		pos += 1;
+		i64 minute = DateTime.parseDigits(text, pos, 2);
+		pos += 2;
+		if (pos >= text.length || text.byteAt(pos) != 58) {
+			throw FormatError("expected ':' in ISO-8601 time");
+		}
+		pos += 1;
+		i64 second = DateTime.parseDigits(text, pos, 2);
+		pos += 2;
+		i32 nanos = 0;
+		if (pos < text.length && text.byteAt(pos) == 46) {
+			pos += 1;
+			i64 scale = 100000000;
+			i64 fracStart = pos;
+			while (pos < text.length && text.byteAt(pos) >= 48 && text.byteAt(pos) <= 57) {
+				if (scale > 0) {
+					nanos += i32(i64(text.byteAt(pos) - 48) * scale);
+					scale = scale / 10;
+				}
+				pos += 1;
+			}
+			if (pos == fracStart) {
+				throw FormatError("empty fractional seconds in ISO-8601 timestamp");
+			}
+		}
+		i64 offsetSecs = 0;
+		if (pos < text.length) {
+			u8 tz = text.byteAt(pos);
+			if (tz == 90 || tz == 122) {
+				pos += 1;
+			} else {
+				if (tz == 43 || tz == 45) {
+					i64 sign = tz == 43 ? 1 : -1;
+					pos += 1;
+					i64 tzH = DateTime.parseDigits(text, pos, 2);
+					pos += 2;
+					if (pos < text.length && text.byteAt(pos) == 58) {
+						pos += 1;
+					}
+					i64 tzM = DateTime.parseDigits(text, pos, 2);
+					pos += 2;
+					if (tzH > 23 || tzM > 59) {
+						throw FormatError("ISO-8601 timezone offset out of range");
+					}
+					offsetSecs = sign * (tzH * 3600 + tzM * 60);
+				} else {
+					throw FormatError("unexpected trailing character in ISO-8601 timestamp");
+				}
+			}
+		}
+		if (pos != text.length) {
+			throw FormatError("trailing characters in ISO-8601 timestamp");
+		}
+		DateTime dt = DateTime(year, month, day, hour, minute, second, nanos);
+		if (offsetSecs != 0) {
+			return DateTime.fromUnixSeconds(dt.toUnixSeconds() - offsetSecs, nanos);
+		}
+		return dt;
+	}
+}

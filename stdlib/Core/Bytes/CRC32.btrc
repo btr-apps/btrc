@@ -1,0 +1,95 @@
+//! CRC32: incremental IEEE CRC-32 and Castagnoli CRC-32C backed by `Bytes.Tables`.
+
+import Library.Core.Bytes.Tables;
+import Library.Core.MemoryRange;
+import Library.Core.String;
+
+/// Incremental 32-bit cyclic redundancy check supporting IEEE (`0xEDB88320`) and Castagnoli (`0x82F63B78`).
+public class CRC32 {
+	u32 state = 0xFFFFFFFF;
+	bool castagnoli;
+
+	/// Creates a streaming CRC-32 hasher (`castagnoli = false` for IEEE, `true` for CRC-32C).
+	public CRC32(bool castagnoli = false) {
+		self.castagnoli = castagnoli;
+	}
+
+	/// Resets the running checksum to its initial state.
+	@inline @realtime public void reset() {
+		self.state = 0xFFFFFFFF;
+	}
+
+	/// Feeds a single byte into the checksum.
+	@inline @realtime public void updateByte(u8 byte) {
+		u8 idx = u8((self.state ^ u32(byte)) & 0xFF);
+		u32 tbl = self.castagnoli ? crc32cByte(idx) : crc32Byte(idx);
+		self.state = (self.state >> 8) ^ tbl;
+	}
+
+	/// Feeds all bytes of `data` into the checksum.
+	public void update(MemoryRange<u8> data) {
+		u32 c = self.state;
+		if (self.castagnoli) {
+			for (i64 i = 0; i < data.length; i += 1) {
+				u8 idx = u8((c ^ u32(data[i])) & 0xFF);
+				c = (c >> 8) ^ crc32cByte(idx);
+			}
+		} else {
+			for (i64 i = 0; i < data.length; i += 1) {
+				u8 idx = u8((c ^ u32(data[i])) & 0xFF);
+				c = (c >> 8) ^ crc32Byte(idx);
+			}
+		}
+		self.state = c;
+	}
+
+	/// Feeds the UTF-8 bytes of `text` into the checksum.
+	public void updateString(string text) {
+		u32 c = self.state;
+		if (self.castagnoli) {
+			for (i64 i = 0; i < text.length; i += 1) {
+				u8 idx = u8((c ^ u32(text.byteAt(i))) & 0xFF);
+				c = (c >> 8) ^ crc32cByte(idx);
+			}
+		} else {
+			for (i64 i = 0; i < text.length; i += 1) {
+				u8 idx = u8((c ^ u32(text.byteAt(i))) & 0xFF);
+				c = (c >> 8) ^ crc32Byte(idx);
+			}
+		}
+		self.state = c;
+	}
+
+	/// Returns the finalized 32-bit CRC without modifying internal state.
+	@inline @realtime public u32 finish() {
+		return self.state ^ 0xFFFFFFFF;
+	}
+
+	/// One-shot IEEE CRC-32 over `data`.
+	public static u32 compute(MemoryRange<u8> data) {
+		CRC32 h = CRC32(false);
+		h.update(data);
+		return h.finish();
+	}
+
+	/// One-shot IEEE CRC-32 over UTF-8 `text`.
+	public static u32 computeString(string text) {
+		CRC32 h = CRC32(false);
+		h.updateString(text);
+		return h.finish();
+	}
+
+	/// One-shot Castagnoli CRC-32C over `data`.
+	public static u32 computeC(MemoryRange<u8> data) {
+		CRC32 h = CRC32(true);
+		h.update(data);
+		return h.finish();
+	}
+
+	/// One-shot Castagnoli CRC-32C over UTF-8 `text`.
+	public static u32 computeCString(string text) {
+		CRC32 h = CRC32(true);
+		h.updateString(text);
+		return h.finish();
+	}
+}

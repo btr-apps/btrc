@@ -1,0 +1,106 @@
+//! Heap: binary priority heap ordered by a comparator function.
+
+import Library.Core.Vector;
+
+/// Binary heap storing the minimum element according to `compare(a, b) < 0` at the root.
+public class Heap<T> {
+	Vector<T> items;
+	Function<i64(T, T)> compare;
+
+	/// Creates an empty heap ordered by `compare(a, b)` (`< 0` means `a` has higher priority than `b`).
+	public Heap(Function<i64(T, T)> compare, i64 capacity = 0) {
+		self.items = Vector<T>(capacity);
+		self.compare = compare;
+	}
+
+	/// Creates a min-heap ordered by `<` for any `IComparable` type.
+	@when(T : IComparable) public static Heap<T> minHeap(i64 capacity = 0) {
+		return Heap<T>((a, b) => a < b ? -1 : (b < a ? 1 : 0), capacity);
+	}
+
+	/// Creates a max-heap ordered by `>` for any `IComparable` type.
+	@when(T : IComparable) public static Heap<T> maxHeap(i64 capacity = 0) {
+		return Heap<T>((a, b) => b < a ? -1 : (a < b ? 1 : 0), capacity);
+	}
+
+	/// Number of elements in the heap.
+	@inline @realtime @range(min = 0) public i64 length { get => self.items.length; }
+
+	/// Whether the heap is empty.
+	@inline @realtime public bool isEmpty { get => self.items.isEmpty; }
+
+	/// Inserts `value` into the heap in O(log n) time.
+	public void push(T value) {
+		self.items.push(value);
+		self.siftUp(self.items.length - 1);
+	}
+
+	/// Returns the highest-priority element without removing it, or `null` if empty.
+	public T? peek() {
+		if (self.items.length == 0) {
+			return null;
+		}
+		return self.items.get(0);
+	}
+
+	/// Removes and returns the highest-priority element in O(log n) time, or `null` if empty.
+	public T? pop() {
+		i64 n = self.items.length;
+		if (n == 0) {
+			return null;
+		}
+		T top = self.items.get(0);
+		T? last = self.items.pop();
+		if (n > 1 && last != null) {
+			self.items.set(0, last);
+			self.siftDown(0);
+		}
+		return top;
+	}
+
+	/// Removes all elements from the heap.
+	public void clear() {
+		self.items.clear();
+	}
+
+	private void siftUp(i64 idx) {
+		i64 i = idx;
+		while (i > 0) {
+			i64 parent = (i - 1) >> 1;
+			T cur = self.items.get(i);
+			T par = self.items.get(parent);
+			if (self.compare(cur, par) < 0) {
+				self.items.set(i, par);
+				self.items.set(parent, cur);
+				i = parent;
+			} else {
+				break;
+			}
+		}
+	}
+
+	private void siftDown(i64 idx) {
+		i64 n = self.items.length;
+		i64 i = idx;
+		while (true) {
+			i64 left = i * 2 + 1;
+			if (left >= n) {
+				break;
+			}
+			i64 best = left;
+			i64 right = left + 1;
+			if (right < n && self.compare(self.items.get(right), self.items.get(left)) < 0) {
+				best = right;
+			}
+			T cur = self.items.get(i);
+			T child = self.items.get(best);
+			if (self.compare(child, cur) < 0) {
+				self.items.set(i, child);
+				self.items.set(best, cur);
+				i = best;
+			} else {
+				break;
+			}
+		}
+	}
+}

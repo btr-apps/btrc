@@ -1,0 +1,111 @@
+//! AOP: composable around-advice interception (`CallSite`, `AroundAdvice`, `AspectChain`).
+
+import Library.Core.Map;
+import Library.Core.String;
+import Library.Core.Vector;
+
+/// Mutable invocation context passed through an `AspectChain`.
+public class CallSite {
+	public string operation;
+	public string payload;
+	public Map<string, string> attributes;
+	public i64 depth = 0;
+
+	/// Creates a call site for `operation` with optional `payload`.
+	public CallSite(string operation, string payload = "") {
+		self.operation = operation;
+		self.payload = payload;
+		self.attributes = Map<string, string>();
+	}
+
+	/// Sets a string attribute on this call site (e.g. trace ID, auth principal, timing metadata).
+	public void setAttr(string key, string value) {
+		self.attributes.set(key, value);
+	}
+
+	/// Reads a string attribute, or `fallback` if absent.
+	public string attrOr(string key, string fallback = "") {
+		return self.attributes.getOr(key, fallback);
+	}
+}
+
+/// Named around-advice interceptor with ordering priority (higher priority runs outermost first).
+public class AroundAdvice {
+	public string name;
+	public i64 priority;
+	public i64 order;
+	public Function<string(CallSite, Function<string(CallSite)>)> intercept;
+
+	/// Creates an around-advice wrapper.
+	public AroundAdvice(string name, Function<string(CallSite, Function<string(CallSite)>)> intercept, i64 priority = 0, i64 order = 0) {
+		self.name = name;
+		self.intercept = intercept;
+		self.priority = priority;
+		self.order = order;
+	}
+}
+
+/// Composable ordered chain of around-advice interceptors wrapping target operations.
+public class AspectChain {
+	Vector<AroundAdvice> advices;
+	i64 nextOrder = 0;
+
+	/// Creates an empty aspect chain.
+	public AspectChain() {
+		self.advices = Vector<AroundAdvice>();
+	}
+
+	/// Number of registered around-advice layers.
+	@inline @realtime @range(min = 0) public i64 length { get => self.advices.length; }
+
+	/// Whether zero advice layers are registered.
+	@inline @realtime public bool isEmpty { get => self.advices.isEmpty; }
+
+	/// Registers an `AroundAdvice` layer, keeping the chain sorted by descending `priority` (stable by insertion order).
+	public void add(AroundAdvice advice) {
+		AroundAdvice entry = AroundAdvice(advice.name, advice.intercept, advice.priority, self.nextOrder);
+		self.nextOrder += 1;
+		self.advices.push(entry);
+		self.advices.sortBy((a, b) => {
+			if (a.priority != b.priority) {
+				return a.priority > b.priority ? -1 : 1;
+			}
+			return a.order < b.order ? -1 : (a.order > b.order ? 1 : 0);
+		});
+	}
+
+	/// Convenience method to add an around-advice closure directly by `name` and optional `priority`.
+	public void addAround(string name, Function<string(CallSite, Function<string(CallSite)>)> intercept, i64 priority = 0) {
+		self.add(AroundAdvice(name, intercept, priority, 0));
+	}
+
+	/// Removes the first advice matching `name`, returning `true` if removed.
+	public bool remove(string name) {
+		for (i64 i = 0; i < self.advices.length; i += 1) {
+			if (self.advices.get(i).name == name) {
+				self.advices.removeAt(i);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Removes all registered advice layers.
+	public void clear() {
+		self.advices.clear();
+	}
+
+	/// Invokes `target` wrapped by every advice layer in outer-to-inner order.
+	public string invoke(CallSite site, Function<string(CallSite)> target) {
+		return self.dispatch(0, site, target);
+	}
+
+	private string dispatch(i64 index, CallSite site, Function<string(CallSite)> target) {
+		if (index >= self.advices.length) {
+			return target(site);
+		}
+		AroundAdvice adv = self.advices.get(index);
+		site.depth = index;
+		return adv.intercept(site, (CallSite nextSite) => self.dispatch(index + 1, nextSite, target));
+	}
+}
