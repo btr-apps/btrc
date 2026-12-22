@@ -210,7 +210,7 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
         return True
     lo = max((def_ord[tk] for tk in deps if tk in def_ord), default=None)
     if not sym_defs.get(dn):
-        def_ord[dn], _ = (0 if lo is None else lo + 1), def_gap.pop(dn, None)
+        def_ord[dn] = 0 if lo is None else lo + 1
         return False
     if old_ord is not None and (lo is None or old_ord > lo):
         def_ord[dn] = old_ord
@@ -222,14 +222,17 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
     if hi is None or lo + 1 < hi:
         def_ord[dn] = lo + 1 if hi is None else (lo + hi) // 2
         return False
-    prev_gap, fwd_bud, bwd_used = def_gap.get(dn, (1, 0, 0))
-    if bwd_used < fwd_bud:
-        b_req, b_heap, b_edges, rem = {dn: hi - 1}, [(-hi, dn)], 0, fwd_bud - bwd_used
-        while b_heap and b_edges <= rem:
+    known, g_cred = dn in def_gap, def_gap.get("", (0, 0, 0))[1]
+    prev_gap, fwd_bud, bwd_used = def_gap[dn] if known else (1, 0, 0)
+    if (rem := (fwd_bud - bwd_used) if known else g_cred) > 0:
+        b_req, b_heap, b_edges, aborted = {dn: hi - 1}, [(-hi, dn)], 0, False
+        while b_heap:
             _, w = heapq.heappop(b_heap)
             rw, ps = b_req[w], (deps if w == dn else (active_defs[w][4] if w in active_defs else ()))
-            if (b_edges := b_edges + len(ps)) > rem:
+            if b_edges + len(ps) > rem:
+                aborted = True
                 break
+            b_edges += len(ps)
             for p in ps:
                 if p == dn:
                     _unrank_cone(dn, sym_defs, def_ord)
@@ -240,9 +243,12 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
                         heapq.heappush(b_heap, (-def_ord[p], p))
                     elif rw - 1 < b_req[p]:
                         b_req[p] = rw - 1
-        if not b_heap and b_edges <= rem:
+        if not known:
+            def_gap[""] = (0, max(0, g_cred - max(b_edges, 1)), 0)
+        if not b_heap and not aborted:
             def_ord.update(b_req)
-            def_gap[dn] = (prev_gap, fwd_bud, bwd_used + max(b_edges, 1))
+            if known:
+                def_gap[dn] = (prev_gap, fwd_bud, bwd_used + max(b_edges, 1))
             return False
     gap = min(prev_gap * 2, max(2, len(active_defs)))
     req, f_heap, f_edges = {dn: lo + gap}, [(lo, dn)], 0
@@ -260,7 +266,9 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
                     heapq.heappush(f_heap, (def_ord[v], v))
                 elif ru + 1 > req[v]:
                     req[v] = ru + 1
-    def_gap[dn] = (gap, max(f_edges, 1), 0)
+    earned = max(f_edges, 1)
+    def_gap[dn] = (gap, earned, 0)
+    def_gap[""] = (0, def_gap.get("", (0, 0, 0))[1] + earned, 0)
     def_ord.update(req)
     return False
 

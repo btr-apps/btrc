@@ -272,10 +272,12 @@ def strip_array_dims(toks: list[str], eval_fn) -> tuple[list[str], int | None, b
     return head, 0, True
 
 
-def has_top_tok(toks: list[str], targets: frozenset[str] | tuple[str, ...], allow_angle: bool = False) -> bool:
-    """True iff `toks` contains any token in `targets` at delimiter depth 0."""
+def find_top_tok(toks: list[str], targets: frozenset[str] | tuple[str, ...], allow_angle: bool = False) -> int:
+    """Returns the index of the first token in `targets` at delimiter depth 0, or `-1`."""
     dep, adep = 0, 0
-    for x in toks:
+    for i, x in enumerate(toks):
+        if dep == 0 and adep == 0 and x in targets:
+            return i
         if x in "([{":
             dep += 1
         elif x in ")]}" and dep > 0:
@@ -286,9 +288,12 @@ def has_top_tok(toks: list[str], targets: frozenset[str] | tuple[str, ...], allo
             adep -= 1
         elif allow_angle and dep == 0 and x == ">>" and adep > 0:
             adep = max(0, adep - 2)
-        elif dep == 0 and adep == 0 and x in targets:
-            return True
-    return False
+    return -1
+
+
+def has_top_tok(toks: list[str], targets: frozenset[str] | tuple[str, ...], allow_angle: bool = False) -> bool:
+    """True iff `toks` contains any token in `targets` at delimiter depth 0."""
+    return find_top_tok(toks, targets, allow_angle) >= 0
 
 
 def compile_objc_patterns(conv: Convention, objc_types: set[str]) -> tuple[re.Pattern, ...]:

@@ -187,9 +187,11 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str], s_bare
                 else:
                     i = n
         elif t in s_avail:
-            has_p = i + 1 < n and toks[i + 1] == "("
-            end = skip_balanced(toks, i + 1, "(", ")") if has_p else i + 1
-            meta["avail"], i = (" ".join(toks[i + 2:end - 1]) if has_p else t), end
+            if i + 1 < n and toks[i + 1] == "(":
+                end = matched_close(toks, i + 1, "(", ")")
+                meta["avail"], i = (" ".join(toks[i + 2:end - 1]), end) if end > 0 else (meta["avail"], n)
+            else:
+                meta["avail"], i = t, i + 1
         elif t in s_bavail:
             meta["avail"], i = t, i + 1
         elif t in s_bare or t in s_stor:

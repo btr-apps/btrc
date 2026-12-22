@@ -42,7 +42,7 @@ class CReader:
         self.s_c_tags, self.s_enum, self.s_block = (
             conv.syntax_union("struct_kw", "union_kw", "enum_kw"), cs("enum_kw"), cs("block_op"))
         self._ptr_ops = frozenset({"*"}) | self.s_block
-        self._tag_stop = frozenset({"(", "[", ","}) | self._ptr_ops
+        self._tag_stop = frozenset({"(", ")", "[", "]", ",", "="}) | self._ptr_ops
         self.s_tags, self.s_forbid = cs("type_decl") | self.s_c_tags, self.s_c_tags | cs("c_type_kw") | self.s_typeof
         self.s_bad_qual = (cs("qualifiers") - self.s_forbid - self.drop_quals) | self.s_at
         self._p_ctx = (self.drop_quals | self.s_bad_qual, self.s_forbid - self.s_c_tags - self.s_at - self.s_typeof,
@@ -107,8 +107,7 @@ class CReader:
         if (tv := self._eval_typed(body)) is not None:
             self.enum_vals[name] = tv
             self.unit.consts[name] = RawConst(name, str(tv[0]), "<int_lit>", header, False, True, header_path=real)
-        elif (hit := bind_eval.match_str_macro(body, bind_scan.C_TOKEN, bind_scan.matched_close,
-                                               self._c_macros)) is not None:
+        elif (hit := bind_eval.match_str_macro(body, bind_scan.C_TOKEN, bind_scan.matched_close, self._c_macros)):
             self.unit.consts[name] = RawConst(name, hit[0], hit[1], header, False, True, header_path=real)
         elif (ref := self.unit.consts.get(body)) is not None and body.isidentifier():
             self.unit.consts[name] = RawConst(name, ref.value, ref.type_hint, header,
@@ -234,7 +233,8 @@ class CReader:
             return self._parse_typedef(stmt[1:], header, real)
         if stmt[0] in self.conv.syntax_set("cf_enum"):
             return self._parse_cf_enum(stmt, header, real)
-        if stmt[0] in self.s_op_mac and len(stmt) >= 4 and stmt[1] == "(" and stmt[2].isidentifier():
+        if (stmt[0] in self.s_op_mac and len(stmt) >= 4 and stmt[1] == "(" and stmt[2].isidentifier()
+                and bind_scan.matched_close(stmt, 1, "(", ")") > 0):
             s, nm = f"{stmt[2]}_s", f"{stmt[2]}_t"
             self.unit.types[nm] = (RawType(nm, "unbindable", header=header) if self._aliases.check(nm, s)
                                    else RawType(nm, "type_alias", target=RawTypeRef(f"{s} *", s, 1), header=header))
@@ -330,7 +330,7 @@ class CReader:
             return
         if toks[0] in self.conv.syntax_set("cf_enum"):
             return self._parse_cf_enum(toks, header, real)
-        if (lb := next((i for i, t in enumerate(toks) if t == "{"), -1)) >= 0:
+        if (lb := bind_scan.find_top_tok(toks, ("{",))) >= 0:
             pre, all_q = self._clean_attrs(toks[:lb])[0], self.drop_quals | self.s_bad_qual
             j = next((i for i, t in enumerate(pre) if t not in all_q), len(pre))
             if j < len(pre) and not (self._tag_stop & set(pre[j:])):
@@ -342,8 +342,7 @@ class CReader:
         if not (decls := bind_scan.split_delim(toks, ",", allow_angle=bool(self.s_objc_if))):
             return
         c0, m0 = self._clean_attrs(decls[0])
-        base_spec, d0 = bind_c_decl.split_typedef_base(
-            c0, self.conv, self.s_const, self.s_c_tags, bool(self.s_objc_if))
+        base_spec, d0 = bind_c_decl.split_typedef_base(c0, self.conv, self.s_const, self.s_c_tags, bool(self.s_objc_if))
         bc = bind_c_valid.check_typedef_base(base_spec, self._p_ctx, self.s_at, self.s_typeof)
         if bc or self._store_decl(base_spec, d0, m0, header) is None:
             raw0 = bc == 2 or not d0
@@ -382,17 +381,20 @@ class CReader:
 
     def _parse_enum(self, toks: list[str], header: str, real: Path | None, is_typedef: bool = False,
                     lead_const: bool = False, bad_qual: bool = False) -> None:
-        if (lb := next((i for i, t in enumerate(toks) if t == "{"), -1)) < 0:
+        if (lb := bind_scan.find_top_tok(toks, ("{",))) < 0:
             return
-        head, rb, under = self._clean_attrs(toks[:lb])[0], bind_scan.skip_balanced(toks, lb, "{", "}"), ""
+        head, rb, under = self._clean_attrs(toks[:lb])[0], bind_scan.matched_close(toks, lb, "{", "}"), ""
         if self._tag_stop & set(head):
             return
         if ":" in head:
             utr = self._parse_type_ref(head[(ci := head.index(":")) + 1:], {}, False)
             under, head = (f"{utr.c_tag} {utr.raw}" if utr.c_tag else utr.raw), head[:ci]
-        vs, failed = self._parse_enum_body(toks[lb:rb], header, real, under or "<int_lit>")
+        vs, failed = ([], True) if rb < 0 else self._parse_enum_body(toks[lb:rb], header, real, under or "<int_lit>")
         mk = lambda nm: RawType(nm, "choice_set", variants=vs, underlying=under, eval_failed=failed, header=header)
-        self._finish_tag(head, toks[rb:], "__anon_e", mk, header, False, is_typedef, lead_const, bad_qual)
+        self._finish_tag(head, [] if rb < 0 else toks[rb:], "__anon_e", mk, header, False, is_typedef,
+                         lead_const, bad_qual)
+        if rb < 0 and is_typedef:
+            self._mark_unbindable(toks[lb:], header, raw=True)
 
     def _parse_enum_body(self, toks: list[str], header: str, real: Path | None,
                          type_hint: str = "<int_lit>") -> tuple[list[tuple[str, int]], bool]:
@@ -407,7 +409,7 @@ class CReader:
 
     def _parse_struct(self, toks: list[str], header: str, assume_nonnull: bool, is_typedef: bool = False,
                       lead_const: bool = False, bad_qual: bool = False, raw_pre: list[str] | None = None) -> None:
-        if (lb := next((i for i, t in enumerate(toks) if t == "{"), -1)) < 0:
+        if (lb := bind_scan.find_top_tok(toks, ("{",))) < 0:
             return
         head, rb = self._clean_attrs(toks[:lb])[0], bind_scan.matched_close(toks, lb, "{", "}")
         if rb < 0 or (self._tag_stop & set(head)):

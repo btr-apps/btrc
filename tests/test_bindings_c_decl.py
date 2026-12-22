@@ -255,6 +255,25 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("windows", "typedef int (MY_CC *cb)(DWORD) const;\nvoid f(DWORD y);\n"),
             ("windows", "typedef int A, MY_ATTR (DWORD) *;\nvoid f(DWORD y);\n"),
             ("windows", "typedef struct S { int x; } MY_ATTR (DWORD) *;\nvoid f(DWORD y);\n"),
+            # Round-37: _parse_enum mismatched/ifdef body poisoning + nested/trailing failed_decl_names bypasses.
+            ("windows", "typedef enum { E1 = (\n#ifdef FOO\n1)\n#else\n2)\n#endif\n} HANDLE;\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int DWORD;\ntypedef enum { A = (1] } DWORD;\nvoid f(DWORD x);\n"),
+            ("windows", "typedef int (* MY_ATTR (DWORD))(int) MY_SUFFIX;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int (* MY_ATTR1 MY_ATTR2 (DWORD))[4];\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int (* MY_ATTR1 MY_ATTR2 (DWORD))(int);\nvoid f(DWORD y);\n"),
+            ("windows", "typedef void * (MY_ATTR1 MY_ATTR2 (DWORD));\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int (* MY_ATTR (DWORD))(int) *;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int (* MY_ATTR (DWORD))[4] *;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int (* MY_ATTR (DWORD))(int) const;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int (* MY_ATTR (DWORD))(int) + 1;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int (* MY_ATTR (DWORD)) [;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int (* MY_ATTR (DWORD))(16);\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int (* (*cb)(HANDLE))(int) *;\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (* (*cb)(HANDLE))[4] *;\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (* (MY_CC *cb)(DWORD))(int) *;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int (* (*cb)(HANDLE))(16);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (* (*cb)(HANDLE))(int) const;\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (* (*cb)(HANDLE) MY_SUFFIX)(int);\nvoid f(HANDLE h);\n"),
             # C11 §6.7.2.4p3 `_Atomic`, duplicate specifiers, non-ObjC `<...>`, nested failed macros.
             ("windows", "typedef int MY_ATTR (_Atomic(int) int HANDLE);\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int MY_ATTR (struct Foo int HANDLE);\nvoid f(HANDLE h);\n"),
@@ -375,12 +394,30 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         r_uce.read_text('enum BadE { A = 1, B\n')
         r_uc2 = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
         r_uc2.read_text('CF_ENUM(int, BadCF, garbage\n')
+        r_uc3 = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_uc3.read_text('DISPATCH_DECL(bad_op, extra\n')
+        r_uc4 = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_uc4.read_text('int f_av(void) CF_AVAILABLE(10, 11\n')
+        r_init = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_init.read_text(
+            'enum RealE { X = 10, Y = 20 };\nenum RealE g = { X };\nenum RealE const g2 = { X };\n'
+            'enum RealE _Alignas(enum Fake { A = 1, B = 2 }) g3;\n'
+            'enum RealE __attribute__((aligned(sizeof(enum Fake2 { A2 = 1, B2 = 2 })))) g4;\n'
+            'struct RealS { int a; int b; };\nstruct RealS gs = { 1, 2 };\n'
+            'struct RealS __attribute__((aligned(sizeof(struct FakeS { int z; })))) gs2;\n'
+            'union RealU { void *p; } __attribute__((__transparent_union__));\nunion RealU gu = { 0 };\n')
         self.assertNotIn("BAD_CF1", r_uc.unit.consts)
         self.assertNotIn("BAD_CF2", r_uc.unit.consts)
         self.assertTrue(r_uce.unit.tags["BadE"].eval_failed)
         self.assertNotEqual(r_uc.unit.tags["BadU"].kind, "ptr_union")
         self.assertNotIn("Stolen", r_uc.unit.tags)
         self.assertNotIn("BadCF", r_uc2.unit.types)
+        self.assertNotIn("bad_op_t", r_uc3.unit.types)
+        self.assertEqual(r_uc4.unit.functions["f_av"].availability, "")
+        self.assertEqual(r_init.unit.tags["RealE"].variants, [("X", 10), ("Y", 20)])
+        self.assertEqual(r_init.unit.consts["X"].value, "10")
+        self.assertEqual([f.name for f in r_init.unit.tags["RealS"].fields], ["a", "b"])
+        self.assertEqual(r_init.unit.tags["RealU"].kind, "ptr_union")
         self.assertNotIn("NSFoo.__deprecated", r_ob.unit.functions)
         self.assertEqual(r_ob.unit.functions["NSFoo.foo:"].params[0].name, "arg0")
         self.assertEqual(r_ob.unit.functions["NSFoo.bar:"].params[0].name, "arg0")
@@ -589,6 +626,16 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("bwd_indeg_2000", "windows", "#define BASE 1\n#define P0 (BASE + 0)\n#define W (P0 + "
              + " + ".join(f"X{i}" for i in range(2000)) + ")\n#define A (BASE + 0)\n#define C (A + 0)\n"
              + "#define P0 (C + 0)\n#define P0 (BASE + 0)\n#define A (W + 0)\n#define A (BASE + 0)\n" * 2000, None),
+            # Round-37: reset_A & fresh_A global forward-credit amortization (`O(N^2)` -> `O(N)`).
+            ("reset_A_1600", "windows", "#define BASE 1\n#define Z_0 (BASE + 0)\n"
+             + "\n".join(f"#define Z_{i} (Z_{i-1} + 0)" for i in range(1, 1600)) + "\n#define P (BASE + 0)\n#define Q (BASE + 0)\n"
+             + ("#define Z_0 (BASE + 0)\n#define A (BASE + 0)\n#define Z_0 (A + 0)\n#define Q (BASE + 0)\n"
+                "#define P (Z_0 + 0)\n#define Q (P + 0)\n#define P (BASE + 0)\n#define A (P + 0)\n#define A (BASE + 0)\n") * 1600, None),
+            ("fresh_A_1600", "windows", "#define BASE 1\n#define Z_0 (BASE + 0)\n"
+             + "\n".join(f"#define Z_{i} (Z_{i-1} + 0)" for i in range(1, 1600)) + "\n#define P (BASE + 0)\n#define Q (BASE + 0)\n"
+             + "".join(f"#define A_{t} (BASE + 0)\n#define Z_0 (A_{t} + 0)\n#define Q (BASE + 0)\n#define P (Z_0 + 0)\n"
+                       f"#define Q (P + 0)\n#define P (BASE + 0)\n#define A_{t} (P + 0)\n#define A_{t} (BASE + 0)\n"
+                       for t in range(1600)), None),
             ("fanout_nodep_1500", "windows", "#define BASE 1\n#define M (BASE + 0)\n"
              + "\n".join(f"#define C_{i} (M + 0)" for i in range(1500)) + "\n"
              + "#define M 1\n#define M (BASE + 0)\n" * 1000, ("C_0", "1")),
@@ -617,7 +664,7 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                      ["NSException.reason"], ("NSException", "exception")),
                     ("metal", "#include <Metal/Metal.h>\n",
                      ["MTLBinaryArchive.addComputePipelineFunctionsWithDescriptor:error:"],
-                     ("NSError", "MTLRenderPipelineState", "MTLComputePipelineState")),
+                     ("NSError", "MTLRenderPipelineState", "MTLComputePipelineState", "MTLDeviceNotificationName")),
                     ("appkit", "#include <AppKit/NSCollectionViewCompositionalLayout.h>\n",
                      ["NSCollectionLayoutGroupCustomItem.zIndex"], ("NSArray", "NSCollectionLayoutGroupCustomItem", "NSObject")),
                     ("cg", "#include <CoreGraphics/CGPattern.h>\n", [], ("info", "context")),

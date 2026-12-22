@@ -181,12 +181,10 @@ def _ptr_group_kind(inner: list[str], ctx: tuple, skip_toks: frozenset[str]) -> 
     return 0
 
 
-def failed_decl_names(toks: list[str], ctx: tuple, depth: int = 0) -> list[str]:
+def failed_decl_names(toks: list[str], ctx: tuple) -> list[str]:
     """Collects candidate declarator identifiers from an unparsed C declarator in O(N)."""
-    p_quals, type_kw, tag_kw, s_at, known_fn, allow_angle, _, ptr_ops, s_to = ctx
+    p_quals, type_kw, tag_kw, s_at, known_fn, _, _, ptr_ops, s_to = ctx
     skip_toks = p_quals | type_kw | tag_kw | s_to
-    if depth > 64:
-        return collect_failed_ids(toks, skip_toks)
     br, out, i = match_brackets(toks), [], 0
     saw_id = prev_ptr_g = from_pg = after_grp = seen_ptr = False
     while i < len(toks):
@@ -197,7 +195,6 @@ def failed_decl_names(toks: list[str], ctx: tuple, depth: int = 0) -> list[str]:
         elif t == "(":
             mc = br.get(i, -1)
             rp, inner = (mc, toks[i + 1:mc - 1]) if mc >= 0 else (len(toks), toks[i + 1:])
-            has_suf = mc >= 0 and rp < len(toks) and toks[rp] in ("(", "[")
             ok_tail = rp == len(toks) or (from_pg and all(
                 x.isidentifier() and x not in skip_toks and (known_fn is None or not known_fn(x)) for x in toks[rp:]))
             if mc >= 0 and (saw_id or prev_ptr_g) and ok_tail:
@@ -205,12 +202,7 @@ def failed_decl_names(toks: list[str], ctx: tuple, depth: int = 0) -> list[str]:
                     out.extend(collect_failed_ids(inner, skip_toks))
                 i, saw_id, prev_ptr_g, from_pg, after_grp, seen_ptr = rp, False, False, False, True, False
             else:
-                recurse = (mc >= 0 and not after_grp and bool(inner) and inner[0] not in skip_toks
-                           and (known_fn is None or not known_fn(inner[0]))
-                           and not has_top_tok(inner, (",",), allow_angle)
-                           and (rp == len(toks) or (has_suf and inner[0] in ptr_ops)))
-                sub = failed_decl_names(inner, ctx, depth + 1) if recurse else collect_failed_ids(inner, skip_toks)
-                out.extend(sub)
+                out.extend(collect_failed_ids(inner, skip_toks))
                 pg = _ptr_group_kind(inner, ctx, skip_toks) if mc >= 0 else 0
                 fr = not (saw_id or prev_ptr_g or after_grp)
                 p1, p2 = (pg == 1 and fr), (pg == 2 and not after_grp)
