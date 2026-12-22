@@ -1,0 +1,33 @@
+//! WebAssembly (Web/WASI) target overlay extending `c`: single-threaded ISO C11 helpers with
+//! zero `<pthread.h>`, `<unistd.h>`, or `<dlfcn.h>` dependencies and `.wasm` output suffix.
+
+@extends(c)
+@flags("-std=c11", "-pedantic-errors", "-Werror=return-type", "-Werror=uninitialized",
+	"-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
+	"-Werror=strict-prototypes", "-ffp-contract=off", replace)
+@probe("#if !defined(__wasm__)\n#error not WebAssembly\n#endif\nint main(void) {\n\treturn 0;\n}\n", extension = "wasm")
+target web;
+
+@emit("struct btrc__thread__",
+	layouts = "struct btrc__thread__ {{\n\t{helper.object} object__;\n\tvoid *err__;\n}};",
+	helpers = "static void btrc__thread____drop__(void *raw__) {{\n\tstruct btrc__thread__ *th__ = raw__;\n\t{helper.release}(th__->err__);\n}}\n\nstatic const {helper.slot} btrc__thread____class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void))btrc__thread____drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = NULL }}\n}};")
+@include("stddef.h")
+helper threadState;
+
+@emit("btrc__thread_start__",
+	helpers = "static inline {helper.threadState} *btrc__thread_start__(void *entry__, void (*invoke__)(void *)) {{\n\t{helper.threadState} *th__ = {helper.alloc}(sizeof({helper.threadState}), btrc__thread____class__);\n\tvoid *saved_err__ = {helper.error};\n\tvoid (*saved_rep__)(void *) = (*btrc__report_slot__());\n\t{helper.error} = NULL;\n\t(*btrc__report_slot__()) = NULL;\n\tvoid *kept__ = {helper.retain}(entry__);\n\tinvoke__(kept__);\n\tth__->err__ = {helper.error};\n\t{helper.error} = NULL;\n\t(*btrc__report_slot__()) = NULL;\n\t{helper.release}(kept__);\n\tif ({helper.error} != NULL) {{\n\t\t{helper.release}({helper.error});\n\t}}\n\t{helper.error} = saved_err__;\n\t(*btrc__report_slot__()) = saved_rep__;\n\treturn th__;\n}}")
+@include("stddef.h")
+helper threadStart;
+
+@emit("btrc__thread_join__",
+	helpers = "static inline void *btrc__thread_join__({helper.threadState} *th__, bool release_handle__) {{\n\tvoid *err__ = release_handle__ ? NULL : {helper.retain}(th__->err__);\n\tif (release_handle__) {{\n\t\t{helper.release}(th__);\n\t}}\n\treturn err__;\n}}")
+@include("stdbool.h", "stddef.h")
+helper threadJoin;
+
+@emit("((int64_t)1)")
+@include("stdint.h")
+helper cpuCountImpl;
+
+@emit("btrc__live_fn__ btrc__live_lookup__(const char *name__, btrc__live_fn__ fallback__) {{\n\t(void)name__;\n\treturn fallback__;\n}}",
+	types = "typedef void (*btrc__live_fn__)(void);")
+helper liveImpl;

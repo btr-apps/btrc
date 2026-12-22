@@ -1,0 +1,7 @@
+//! iOS target overlay extending `c`: Darwin POSIX extensions and iOS SDK probe guard.
+
+@extends(c)
+@flags("-D_DARWIN_C_SOURCE")
+@flags("-lpthread", stage = link)
+@probe("#include <TargetConditionals.h>\n#if !defined(__APPLE__) || !TARGET_OS_IOS\n#error not iOS\n#endif\nint main(void) {\n\treturn 0;\n}\n")
+target ios;

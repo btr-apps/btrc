@@ -1,0 +1,8 @@
+//! Linux target overlay extending `c`: GNU/POSIX extensions, ELF dynamic-export live flag, and Linux probe guard.
+
+@extends(c)
+@flags("-D_GNU_SOURCE")
+@flags("-lpthread", "-ldl", "-lm", stage = link)
+@flags("-rdynamic", stage = link, profile = live)
+@probe("#if !defined(__linux__) || defined(__ANDROID__)\n#error not Linux\n#endif\nint main(void) {\n\treturn 0;\n}\n")
+target linux;

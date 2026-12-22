@@ -1,0 +1,8 @@
+//! macOS target overlay extending `c`: Darwin POSIX extensions, pthread link flag, and live patch flags.
+
+@extends(c)
+@flags("-D_DARWIN_C_SOURCE")
+@flags("-lpthread", stage = link)
+@flags("-undefined", "dynamic_lookup", profile = patch)
+@probe("#include <TargetConditionals.h>\n#if !defined(__APPLE__) || !TARGET_OS_OSX\n#error not macOS\n#endif\nint main(void) {\n\treturn 0;\n}\n")
+target macos;

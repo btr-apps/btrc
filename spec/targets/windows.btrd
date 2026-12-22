@@ -1,0 +1,37 @@
+//! Windows target overlay extending `c`: Win32 `<windows.h>` threading, CPU count, and live DLL loader
+//! in ISO C11, with `.exe` output suffix and zero hand-written C shims.
+
+@extends(c)
+@flags("-std=c11", "-pedantic-errors", "-D_CRT_SECURE_NO_WARNINGS", "-DWIN32_LEAN_AND_MEAN",
+	"-Werror=return-type", "-Werror=uninitialized", "-Werror=format", "-Werror=sign-compare",
+	"-Werror=shift-count-overflow", "-Werror=shift-count-negative", "-Werror=strict-prototypes",
+	"-ffp-contract=off", replace)
+@flags("-lkernel32", "-lws2_32", stage = link)
+@probe("#if !defined(_WIN32)\n#error not Windows\n#endif\nint main(void) {\n\treturn 0;\n}\n", extension = "exe")
+target windows;
+
+@emit("struct btrc__thread__",
+	layouts = "struct btrc__thread__ {{\n\t{helper.object} object__;\n\tHANDLE tid__;\n\tDWORD tid_id__;\n\tSRWLOCK mu__;\n\tCONDITION_VARIABLE cv__;\n\tbool done__;\n\tbool joining__;\n\tbool joined__;\n\tvoid (*invoke__)(void *);\n\tvoid *entry__;\n\tvoid *err__;\n}};",
+	helpers = "static void btrc__thread____drop__(void *raw__) {{\n\tstruct btrc__thread__ *th__ = raw__;\n\t{helper.release}(th__->err__);\n\tif (th__->tid__ != NULL) {{\n\t\tCloseHandle(th__->tid__);\n\t}}\n}}\n\nstatic const {helper.slot} btrc__thread____class__[] = {{\n\t{{ .function = (void (*)(void)){helper.noop} }},\n\t{{ .function = (void (*)(void))btrc__thread____drop__ }},\n\t{{ .data = NULL }},\n\t{{ .function = NULL }}\n}};")
+@include("windows.h", "stdbool.h", "stddef.h")
+helper threadState;
+
+@emit("btrc__thread_start__",
+	helpers = "static DWORD WINAPI btrc__thread_run__(LPVOID raw__) {{\n\t{helper.threadState} *th__ = raw__;\n\tAcquireSRWLockExclusive(&th__->mu__);\n\tReleaseSRWLockExclusive(&th__->mu__);\n\tth__->invoke__(th__->entry__);\n\tvoid *err__ = {helper.error};\n\t{helper.error} = NULL;\n\t(*btrc__report_slot__()) = NULL;\n\t{helper.release}(th__->entry__);\n\tth__->entry__ = NULL;\n\tif ({helper.error} != NULL) {{\n\t\t{helper.release}({helper.error});\n\t\t{helper.error} = NULL;\n\t\t(*btrc__report_slot__()) = NULL;\n\t}}\n\tAcquireSRWLockExclusive(&th__->mu__);\n\tth__->err__ = err__;\n\tth__->done__ = true;\n\tWakeAllConditionVariable(&th__->cv__);\n\tReleaseSRWLockExclusive(&th__->mu__);\n\t{helper.release}(th__);\n\tatomic_fetch_sub_explicit(&{helper.liveThreads}, 1, memory_order_release);\n\treturn 0;\n}}\nstatic inline {helper.threadState} *btrc__thread_start__(void *entry__, void (*invoke__)(void *)) {{\n\t{helper.threadState} *th__ = {helper.alloc}(sizeof({helper.threadState}), btrc__thread____class__);\n\tInitializeSRWLock(&th__->mu__);\n\tInitializeConditionVariable(&th__->cv__);\n\tth__->invoke__ = invoke__;\n\tth__->entry__ = {helper.retain}(entry__);\n\tatomic_fetch_add_explicit(&th__->object__.references__, 1, memory_order_relaxed);\n\tatomic_fetch_add_explicit(&{helper.liveThreads}, 1, memory_order_acq_rel);\n\tAcquireSRWLockExclusive(&th__->mu__);\n\tth__->tid__ = CreateThread(NULL, 0, btrc__thread_run__, th__, 0, &th__->tid_id__);\n\tReleaseSRWLockExclusive(&th__->mu__);\n\tif (th__->tid__ == NULL) {{\n\t\tatomic_fetch_sub_explicit(&{helper.liveThreads}, 1, memory_order_release);\n\t\t{helper.release}(th__->entry__);\n\t\tth__->entry__ = NULL;\n\t\tth__->joined__ = true;\n\t\tth__->done__ = true;\n\t\tfree(th__);\n\t\treturn NULL;\n\t}}\n\treturn th__;\n}}")
+@include("windows.h", "stdatomic.h", "stdbool.h", "stddef.h", "stdlib.h")
+helper threadStart;
+
+@emit("btrc__thread_join__",
+	helpers = "static inline void *btrc__thread_join__({helper.threadState} *th__, bool release_handle__) {{\n\tAcquireSRWLockExclusive(&th__->mu__);\n\tif (!th__->done__ && GetCurrentThreadId() == th__->tid_id__) {{\n\t\tif (release_handle__ && !th__->joined__) {{\n\t\t\tth__->joined__ = true;\n\t\t}}\n\t\tReleaseSRWLockExclusive(&th__->mu__);\n\t\tif (release_handle__) {{\n\t\t\t{helper.release}(th__);\n\t\t}}\n\t\treturn NULL;\n\t}}\n\twhile (!th__->done__ || th__->joining__) {{\n\t\tSleepConditionVariableSRW(&th__->cv__, &th__->mu__, INFINITE, 0);\n\t}}\n\tif (!th__->joined__) {{\n\t\tth__->joining__ = true;\n\t\tReleaseSRWLockExclusive(&th__->mu__);\n\t\tif (th__->tid__ != NULL) {{\n\t\t\t(void)WaitForSingleObject(th__->tid__, INFINITE);\n\t\t}}\n\t\tAcquireSRWLockExclusive(&th__->mu__);\n\t\tth__->joined__ = true;\n\t\tth__->joining__ = false;\n\t\tWakeAllConditionVariable(&th__->cv__);\n\t}}\n\tvoid *err__ = release_handle__ ? NULL : {helper.retain}(th__->err__);\n\tReleaseSRWLockExclusive(&th__->mu__);\n\tif (release_handle__) {{\n\t\t{helper.release}(th__);\n\t}}\n\treturn err__;\n}}")
+@include("windows.h", "stdbool.h", "stddef.h")
+helper threadJoin;
+
+@emit("btrc__cpu_count__()",
+	helpers = "static inline int64_t btrc__cpu_count__(void) {{\n\tSYSTEM_INFO si__;\n\tGetSystemInfo(&si__);\n\treturn si__.dwNumberOfProcessors > 0 ? (int64_t)si__.dwNumberOfProcessors : 1;\n}}")
+@include("windows.h", "stdint.h")
+helper cpuCountImpl;
+
+@emit("static int64_t btrc__live_gen__ = 0;\nstatic HMODULE *btrc__live_handles__ = NULL;\nstatic size_t btrc__live_count__ = 0;\nstatic size_t btrc__live_cap__ = 0;\nstatic SRWLOCK btrc__live_mu__ = SRWLOCK_INIT;\n\nbtrc__live_fn__ btrc__live_lookup__(const char *name__, btrc__live_fn__ fallback__) {{\n\tconst char *manifest__ = getenv(\"BTRC_LIVE_MANIFEST\");\n\tif (manifest__ == NULL || manifest__[0] == '\\0') {{\n\t\treturn fallback__;\n\t}}\n\tAcquireSRWLockExclusive(&btrc__live_mu__);\n\tFILE *fp__ = fopen(manifest__, \"r\");\n\tif (fp__ != NULL) {{\n\t\tlong long gen__ = 0;\n\t\tchar path__[1024];\n\t\tif (fscanf(fp__, \"%lld\\n\", &gen__) == 1 && (int64_t)gen__ > btrc__live_gen__) {{\n\t\t\tbtrc__live_gen__ = (int64_t)gen__;\n\t\t\twhile (fgets(path__, (int)sizeof(path__), fp__) != NULL) {{\n\t\t\t\tsize_t len__ = strlen(path__);\n\t\t\t\twhile (len__ > 0 && (path__[len__ - 1] == '\\n' || path__[len__ - 1] == '\\r')) {{\n\t\t\t\t\tpath__[--len__] = '\\0';\n\t\t\t\t}}\n\t\t\t\tif (len__ == 0) {{\n\t\t\t\t\tcontinue;\n\t\t\t\t}}\n\t\t\t\tHMODULE h__ = LoadLibraryA(path__);\n\t\t\t\tif (h__ != NULL) {{\n\t\t\t\t\tif (btrc__live_count__ == btrc__live_cap__) {{\n\t\t\t\t\t\tsize_t ncap__ = btrc__live_cap__ ? btrc__live_cap__ * 2 : 16;\n\t\t\t\t\t\tHMODULE *grown__ = realloc(btrc__live_handles__, ncap__ * sizeof(HMODULE));\n\t\t\t\t\t\tif (grown__ == NULL) {{\n\t\t\t\t\t\t\tFreeLibrary(h__);\n\t\t\t\t\t\t\tcontinue;\n\t\t\t\t\t\t}}\n\t\t\t\t\t\tbtrc__live_handles__ = grown__;\n\t\t\t\t\t\tbtrc__live_cap__ = ncap__;\n\t\t\t\t\t}}\n\t\t\t\t\tbtrc__live_handles__[btrc__live_count__++] = h__;\n\t\t\t\t}}\n\t\t\t}}\n\t\t}}\n\t\tfclose(fp__);\n\t}}\n\tbtrc__live_fn__ found__ = fallback__;\n\tfor (size_t i__ = btrc__live_count__; i__ > 0; i__ = i__ - 1) {{\n\t\tFARPROC sym__ = GetProcAddress(btrc__live_handles__[i__ - 1], name__);\n\t\tif (sym__ != NULL) {{\n\t\t\tfound__ = (btrc__live_fn__)sym__;\n\t\t\tbreak;\n\t\t}}\n\t}}\n\tReleaseSRWLockExclusive(&btrc__live_mu__);\n\treturn found__;\n}}",
+	types = "typedef void (*btrc__live_fn__)(void);")
+@include("windows.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "string.h")
+helper liveImpl;

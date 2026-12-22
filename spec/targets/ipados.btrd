@@ -1,0 +1,4 @@
+//! iPadOS target overlay extending `ios` (multi-level target inheritance: `ipados -> ios -> c`).
+
+@extends(ios)
+target ipados;
