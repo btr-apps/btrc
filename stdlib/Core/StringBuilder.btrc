@@ -134,12 +134,23 @@ public class StringBuilder {
 	}
 
 	private void reserve(i64 added) {
+		if (added < 0) {
+			throw InvalidArgumentError("reserve size must be non-negative");
+		}
+		if (added > 9223372036854775807 - self.storage.count) {
+			throw OutOfMemory(added);
+		}
 		i64 needed = self.storage.count + added;
 		if (needed <= self.storage.capacity) {
 			return;
 		}
-		i64 capacity = Math.max(16, self.storage.capacity * 2);
+		i64 halfMax = 4611686018427387903;
+		i64 capacity = self.storage.capacity > halfMax ? needed : Math.max(16, self.storage.capacity * 2);
 		while (capacity < needed) {
+			if (capacity > halfMax) {
+				capacity = needed;
+				break;
+			}
 			capacity = capacity * 2;
 		}
 		Storage<u8> larger = Storage<u8>(capacity);

@@ -63,7 +63,7 @@ class Meta:
         if not root.is_dir():
             return found
         for pkg_file in sorted(root.rglob("package.btrd")):
-            if "build" in pkg_file.parts:
+            if "build" in pkg_file.relative_to(root).parts:
                 continue
             try:
                 decls = read(pkg_file, str(pkg_file))

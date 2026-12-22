@@ -409,6 +409,26 @@ irreducible sizeOf;
 @emit("(({U} *)(void *)({address}))")
 irreducible reinterpretAddress;
 
+@when(T, number)
+@emit("btrc__load__{T}__({address}, {index})",
+	helpers = "static inline {T} btrc__load__{T}__(const void *p__, int64_t i__) {{\n\t{T} v__;\n\tmemcpy(&v__, (const unsigned char *)p__ + (size_t)i__ * sizeof({T}), sizeof({T}));\n\treturn v__;\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible loadElement;
+@when(T, referenceCounted) @emit("{T.keep}({address}[{index}])")
+irreducible loadElement;
+@emit("{address}[{index}]")
+irreducible loadElement;
+
+@when(T, number)
+@emit("btrc__store__{T}__({address}, {index}, {value})",
+	helpers = "static inline void btrc__store__{T}__(void *p__, int64_t i__, {T} v__) {{\n\tunsigned char b__[sizeof({T})];\n\tmemcpy(b__, &v__, sizeof({T}));\n\tmemcpy((unsigned char *)p__ + (size_t)i__ * sizeof({T}), b__, sizeof({T}));\n}}")
+@include("stddef.h", "stdint.h", "string.h")
+irreducible storeElement;
+@when(T, referenceCounted) @emit("{T.store}(&{address}[{index}], {T.keep}({value}))")
+irreducible storeElement;
+@emit("{address}[{index}] = {value}")
+irreducible storeElement;
+
 @emit("((uint64_t)(uintptr_t)({address}))")
 @include("stdint.h")
 irreducible addressInt;

@@ -441,7 +441,7 @@ class LanguageFilesMore(Case):
             '\n@irreducible("check (cond) d") @contract(precondition)\nDeclaration checkDecl(bool cond, Declaration d);\n'
             '\n@irreducible("after (cond) d") @contract(postcondition)\n'
             'Declaration afterDecl<R>(bool cond, @result Variable<R> ans, Declaration d);\n'
-            '\n@irreducible("repeat (guard) body")\nStatement customLoop(bool guard, @loop Block body);\n'
+            '\n@irreducible("repeatWhile (guard) body")\nStatement customLoop(bool guard, @loop Block body);\n'
             '\n@irreducible("must type;")\nStatement mustSub<T : object>(@subtype(Error) Type<T> type);\n'
         )
         custom_c = (
@@ -456,7 +456,7 @@ class LanguageFilesMore(Case):
             '@include("stdbool.h")\nirreducible customLoop;\n'
             '\n@emit("(void)0;")\nirreducible mustSub;\n'
         )
-        self.prints(["7", "3"], "Console.print(ok(7));", "i64 n = 0; repeat (step(n) < 3) { n++; } Console.print(n);",
+        self.prints(["7", "3"], "Console.print(ok(7));", "i64 n = 0; repeatWhile (step(n) < 3) { n++; } Console.print(n);",
                     "must ArithmeticError;",
                     before="i64 step(i64 v) { return v; }\ncheck (x > 0)\nafter (ans == x)\n@pure\ni64 ok(i64 x) {\n\treturn x;\n}\n\n",
                     language=custom, target=custom_c, corpus="Gallery")
@@ -859,6 +859,40 @@ class LanguageFilesMore(Case):
             bad_r.write_text("@extends(c) @reader(java)\nconvention bad_r;\n")
             with self.assertRaisesRegex(LanguageError, "conflicts"):
                 conventions.load_conventions(loaded, [bad_r])
+
+    def test_generate_schema_row_render_meta_misuse_is_refused(self):
+        import json
+        from btrc import gen_btrd
+
+        base = {"language": str(ROOT / "spec"), "identity": "gen-meta-test", "module": "T.M",
+                "data": [], "target_rows": []}
+        ok_tpl = ("t.btrd", '@render("file", body = "public i64 f() {{ return 0; }}\\n")\nrender file;\n')
+        ok_sch = ("s.btrd", '@schema(fields = "v")\nschema s;\n')
+        for label, schemas, tpl, expected in (
+                ("undeclared ann on schema", [("s.btrd", '@bogusAnn\n@schema(fields = "v")\nschema s;\n')],
+                 ok_tpl, "no annotation @bogusAnn"),
+                ("string positional on schema", [("s.btrd", '@schema("junk", fields = "v")\nschema s;\n')],
+                 ok_tpl, "string positional"),
+                ("unknown word on schema", [("s.btrd", '@schema(typo, fields = "v")\nschema s;\n')],
+                 ok_tpl, "no word `typo`"),
+                ("unknown named on schema", [("s.btrd", '@schema(fields = "v", badKey = "1")\nschema s;\n')],
+                 ok_tpl, "no value named `badKey`"),
+                ("invalid complete flag", [("s.btrd", '@schema(fields = "v", join = "a", complete = "maybe")\nschema s;\n')],
+                 ok_tpl, "invalid @schema complete"),
+                ("undeclared ann on row", [("s.btrd", '@schema(fields = "v")\nschema s;\n@fake\n@row("s", v = "1")\nrow a;\n')],
+                 ok_tpl, "no annotation @fake"),
+                ("extra pos on row", [("s.btrd", '@schema(fields = "v")\nschema s;\n@row("s", "extra", v = "1")\nrow a;\n')],
+                 ok_tpl, "takes 1 values"),
+                ("undeclared ann on render", [ok_sch],
+                 ("t.btrd", '@fake\n@render("file", body = "")\nrender file;\n'), "no annotation @fake"),
+                ("unknown named on render", [ok_sch],
+                 ("t.btrd", '@render("file", body = "", badOpt = "1")\nrender file;\n'), "no value named `badOpt`"),
+                ("extra pos on render", [ok_sch],
+                 ("t.btrd", '@render("file", "extra", body = "")\nrender file;\n'), "takes 1 values"),
+        ):
+            with self.subTest(label):
+                res = json.loads(gen_btrd.run_gen_job({**base, "schemas": schemas, "template": tpl}))
+                self.assertTrue(any(expected in d[4] for d in res["diagnostics"]), res["diagnostics"])
 
 
 if __name__ == "__main__":

@@ -137,6 +137,9 @@ public class ZipReader {
 		if (cdOffset < 0 || cdSize < 0 || cdOffset > eocdPos || cdSize > eocdPos - cdOffset) {
 			throw CompressionError("ZIP Central Directory bounds out of range");
 		}
+		if (entryCount > cdSize / 46) {
+			throw CompressionError("ZIP Central Directory entry count exceeds directory size");
+		}
 		i64 cdEnd = cdOffset + cdSize;
 		Vector<ZipEntry> entries = Vector<ZipEntry>(entryCount);
 		Map<string, i64> index = Map<string, i64>(entryCount);
@@ -235,7 +238,7 @@ public class ZipReader {
 			plain = raw;
 		} else {
 			if (entry.method == ZIP_METHOD_DEFLATE) {
-				plain = Deflate.decompress(raw);
+				plain = Deflate.decompress(raw, entry.uncompressedSize);
 			} else {
 				throw CompressionError("unsupported ZIP compression method");
 			}

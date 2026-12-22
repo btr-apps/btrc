@@ -83,7 +83,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Adds a value at the end, and moves to larger storage when this one is full.
 	@ui public void push(T value) {
-		if (self.storage.pinned > 0) {
+		if (self.storage.pinned.get() > 0) {
 			throw RangeOpenError();
 		}
 		if (self.storage.count == self.storage.capacity) {
@@ -95,7 +95,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Removes and returns the last element, or `null` when empty.
 	public T? pop() {
-		if (self.storage.pinned > 0) {
+		if (self.storage.pinned.get() > 0) {
 			throw RangeOpenError();
 		}
 		if (self.storage.count == 0) {
@@ -110,7 +110,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Inserts `value` at `index`, shifting trailing elements right.
 	public void insert(i64 index, T value) {
-		if (self.storage.pinned > 0) {
+		if (self.storage.pinned.get() > 0) {
 			throw RangeOpenError();
 		}
 		if (index < 0 || index > self.storage.count) {
@@ -129,7 +129,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Removes and returns the element at `index`, preserving order of remaining elements.
 	public T removeAt(i64 index) {
-		if (self.storage.pinned > 0) {
+		if (self.storage.pinned.get() > 0) {
 			throw RangeOpenError();
 		}
 		if (index < 0 || index >= self.storage.count) {
@@ -147,7 +147,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// O(1) removal: replaces slot `index` with the last element and returns the removed value.
 	public T swapRemove(i64 index) {
-		if (self.storage.pinned > 0) {
+		if (self.storage.pinned.get() > 0) {
 			throw RangeOpenError();
 		}
 		if (index < 0 || index >= self.storage.count) {
@@ -165,7 +165,7 @@ public class Vector<T> implements IIterable<T> {
 
 	/// Destroys all elements while keeping allocated capacity.
 	public void clear() {
-		if (self.storage.pinned > 0) {
+		if (self.storage.pinned.get() > 0) {
 			throw RangeOpenError();
 		}
 		self.storage.clear();
@@ -176,7 +176,7 @@ public class Vector<T> implements IIterable<T> {
 		if (minCapacity <= self.storage.capacity) {
 			return;
 		}
-		if (self.storage.pinned > 0) {
+		if (self.storage.pinned.get() > 0) {
 			throw RangeOpenError();
 		}
 		Storage<T> larger = Storage<T>(minCapacity);
@@ -193,7 +193,7 @@ public class Vector<T> implements IIterable<T> {
 		if (newLength < 0) {
 			throw IndexError(newLength, self.storage.count);
 		}
-		if (self.storage.pinned > 0) {
+		if (self.storage.pinned.get() > 0) {
 			throw RangeOpenError();
 		}
 		if (newLength > self.storage.count) {
@@ -282,69 +282,77 @@ public class Vector<T> implements IIterable<T> {
 		if (n <= 1) {
 			return;
 		}
-		if (self.storage.pinned > 0) {
+		if (self.storage.pinned.get() > 0) {
 			throw RangeOpenError();
 		}
-		// Insertion sort small runs of size 16 for cache locality.
-		i64 run = 16;
-		for (i64 start = 0; start < n; start += run) {
-			i64 end = Math.min(start + run, n);
-			for (i64 i = start + 1; i < end; i += 1) {
-				T key = Memory.read(self.storage.start, i);
-				i64 j = i - 1;
-				while (j >= start && compare(key, Memory.read(self.storage.start, j)) < 0) {
-					Memory.write(self.storage.start, j + 1, Memory.read(self.storage.start, j));
-					j -= 1;
-				}
-				Memory.write(self.storage.start, j + 1, key);
-			}
-		}
-		if (n <= run) {
-			return;
-		}
-		Storage<T> scratch = Storage<T>(n);
-		for (i64 i = 0; i < n; i += 1) {
-			Memory.initialize(scratch.start, i, Memory.read(self.storage.start, i));
-		}
-		scratch.count = n;
-		i64 width = run;
-		while (width < n) {
-			for (i64 left = 0; left < n; left += width * 2) {
-				i64 mid = Math.min(left + width, n);
-				i64 right = Math.min(left + width * 2, n);
-				if (mid >= right) {
-					continue;
-				}
-				i64 i = left;
-				i64 j = mid;
-				i64 k = left;
-				while (i < mid && j < right) {
-					T a = Memory.read(self.storage.start, i);
-					T b = Memory.read(self.storage.start, j);
-					if (compare(b, a) < 0) {
-						Memory.write(scratch.start, k, b);
-						j += 1;
-					} else {
-						Memory.write(scratch.start, k, a);
-						i += 1;
+		self.storage.pin();
+		try {
+			// Insertion sort small runs of size 16 for cache locality.
+			i64 run = 16;
+			for (i64 start = 0; start < n; start += run) {
+				i64 end = Math.min(start + run, n);
+				for (i64 i = start + 1; i < end; i += 1) {
+					T key = Memory.read(self.storage.start, i);
+					i64 j = i - 1;
+					try {
+						while (j >= start && compare(key, Memory.read(self.storage.start, j)) < 0) {
+							Memory.write(self.storage.start, j + 1, Memory.read(self.storage.start, j));
+							j -= 1;
+						}
+					} finally {
+						Memory.write(self.storage.start, j + 1, key);
 					}
-					k += 1;
-				}
-				while (i < mid) {
-					Memory.write(scratch.start, k, Memory.read(self.storage.start, i));
-					i += 1;
-					k += 1;
-				}
-				while (j < right) {
-					Memory.write(scratch.start, k, Memory.read(self.storage.start, j));
-					j += 1;
-					k += 1;
-				}
-				for (i64 m = left; m < right; m += 1) {
-					Memory.write(self.storage.start, m, Memory.read(scratch.start, m));
 				}
 			}
-			width = width * 2;
+			if (n <= run) {
+				return;
+			}
+			Storage<T> scratch = Storage<T>(n);
+			for (i64 i = 0; i < n; i += 1) {
+				Memory.initialize(scratch.start, i, Memory.read(self.storage.start, i));
+			}
+			scratch.count = n;
+			i64 width = run;
+			while (width < n) {
+				for (i64 left = 0; left < n; left += width * 2) {
+					i64 mid = Math.min(left + width, n);
+					i64 right = Math.min(left + width * 2, n);
+					if (mid >= right) {
+						continue;
+					}
+					i64 i = left;
+					i64 j = mid;
+					i64 k = left;
+					while (i < mid && j < right) {
+						T a = Memory.read(self.storage.start, i);
+						T b = Memory.read(self.storage.start, j);
+						if (compare(b, a) < 0) {
+							Memory.write(scratch.start, k, b);
+							j += 1;
+						} else {
+							Memory.write(scratch.start, k, a);
+							i += 1;
+						}
+						k += 1;
+					}
+					while (i < mid) {
+						Memory.write(scratch.start, k, Memory.read(self.storage.start, i));
+						i += 1;
+						k += 1;
+					}
+					while (j < right) {
+						Memory.write(scratch.start, k, Memory.read(self.storage.start, j));
+						j += 1;
+						k += 1;
+					}
+					for (i64 m = left; m < right; m += 1) {
+						Memory.write(self.storage.start, m, Memory.read(scratch.start, m));
+					}
+				}
+				width = width * 2;
+			}
+		} finally {
+			self.storage.unpin();
 		}
 	}
 
@@ -386,12 +394,12 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// Returns a bounds-checked `MemoryRange<T>` over the elements currently in this vector.
-	public MemoryRange<T> memoryRange() {
+	@send public MemoryRange<T> memoryRange() {
 		return MemoryRange<T>(self.storage, self.storage.start, self.storage.count, 0);
 	}
 
 	private void grow() {
-		if (self.storage.pinned > 0) {
+		if (self.storage.pinned.get() > 0) {
 			throw RangeOpenError();
 		}
 		Storage<T> larger = Storage<T>(Math.max(8, self.storage.capacity * 2));

@@ -100,6 +100,7 @@ public class ScriptVM {
 			self.raiseCatchable(f"function '{fn.name}' expects {fn.arity} arguments, got {args.length}", line);
 			return;
 		}
+		self.chargeMemory(fn.localCount + 1);
 		CallFrame frame = CallFrame(closure, fn, self.stack.length);
 		for (i64 i = 0; i < args.length; i += 1) {
 			frame.locals[i].value = args[i];
@@ -485,6 +486,11 @@ public class ScriptVM {
 				self.unwindFrame(self.frames.length, frame.stackBase);
 				self.push(ret);
 			case ScriptOpcode.PushTry:
+				i64 maxHandlers = self.permissions.maxCallDepth * 4;
+				if (self.tryHandlers.length >= maxHandlers) {
+					throw ScriptBudgetError(f"try handler depth exceeded ({maxHandlers})", inst.line);
+				}
+				self.chargeMemory(1);
 				self.tryHandlers.push(TryHandler(self.frames.length, self.stack.length, inst.a, inst.b));
 			case ScriptOpcode.PopTry:
 				TryHandler? th = self.tryHandlers.last();

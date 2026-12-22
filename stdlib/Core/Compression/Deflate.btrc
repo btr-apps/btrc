@@ -97,7 +97,7 @@ public class Deflate {
 		i64 hlit = i64(br.readBitsLSB(5)) + 257;
 		i64 hdist = i64(br.readBitsLSB(5)) + 1;
 		i64 hclen = i64(br.readBitsLSB(4)) + 4;
-		if (hlit > 286 || hdist > 30) {
+		if (hlit > 286 || hdist > 32) {
 			throw CompressionError("invalid dynamic Huffman header counts");
 		}
 		Vector<i64> clLens = Vector<i64>(19);
@@ -155,10 +155,13 @@ public class Deflate {
 		return (HuffmanDecoder(litLens, hlit), HuffmanDecoder(distLens, hdist));
 	}
 
-	private static void decodeHuffmanBlock(BitReader br, HuffmanDecoder litTree, HuffmanDecoder distTree, ByteBuffer out) {
+	private static void decodeHuffmanBlock(BitReader br, HuffmanDecoder litTree, HuffmanDecoder distTree, ByteBuffer out, i64 maxOutputBytes) {
 		while (true) {
 			i64 sym = litTree.decode(br);
 			if (sym < 256) {
+				if (maxOutputBytes >= 0 && out.length >= maxOutputBytes) {
+					throw CompressionError("Deflate output exceeds maximum allowed size");
+				}
 				out.pushU8(u8(sym));
 			} else {
 				if (sym == 256) {
@@ -177,6 +180,9 @@ public class Deflate {
 				if (dist <= 0 || dist > out.length) {
 					throw CompressionError("Deflate backreference distance exceeds output buffer");
 				}
+				if (maxOutputBytes >= 0 && length > maxOutputBytes - out.length) {
+					throw CompressionError("Deflate output exceeds maximum allowed size");
+				}
 				for (i64 i = 0; i < length; i += 1) {
 					u8 b = out[out.length - dist];
 					out.pushU8(b);
@@ -185,10 +191,14 @@ public class Deflate {
 		}
 	}
 
-	/// Decompresses a raw RFC 1951 Deflate stream, returning `(output, bytesConsumed)`.
-	public static (MemoryRange<u8>, i64) decompressWithConsumed(MemoryRange<u8> input) {
+	/// Decompresses a raw RFC 1951 Deflate stream with an optional output byte cap (`maxOutputBytes < 0` means uncapped).
+	public static (MemoryRange<u8>, i64) decompressWithConsumed(MemoryRange<u8> input, i64 maxOutputBytes = -1) {
 		BitReader br = BitReader(input);
-		ByteBuffer out = ByteBuffer(input.length * 2 + 16);
+		i64 initCap = input.length * 2 + 16;
+		if (maxOutputBytes >= 0 && initCap > maxOutputBytes) {
+			initCap = maxOutputBytes;
+		}
+		ByteBuffer out = ByteBuffer(initCap);
 		bool isFinal = false;
 		while (!isFinal) {
 			isFinal = br.readBitsLSB(1) != 0;
@@ -200,15 +210,18 @@ public class Deflate {
 				if ((len ^ nlen) != 0xFFFF) {
 					throw CompressionError("corrupt Deflate stored block length complement");
 				}
+				if (maxOutputBytes >= 0 && i64(len) > maxOutputBytes - out.length) {
+					throw CompressionError("Deflate output exceeds maximum allowed size");
+				}
 				MemoryRange<u8> raw = br.readAlignedBytes(i64(len));
 				out.writeBytes(raw);
 			} else {
 				if (btype == 1) {
-					Deflate.decodeHuffmanBlock(br, Deflate.fixedLitTree(), Deflate.fixedDistTree(), out);
+					Deflate.decodeHuffmanBlock(br, Deflate.fixedLitTree(), Deflate.fixedDistTree(), out, maxOutputBytes);
 				} else {
 					if (btype == 2) {
 						var (lt, dt) = Deflate.readDynamicTrees(br);
-						Deflate.decodeHuffmanBlock(br, lt, dt, out);
+						Deflate.decodeHuffmanBlock(br, lt, dt, out, maxOutputBytes);
 					} else {
 						throw CompressionError("reserved Deflate block type 3");
 					}
@@ -219,9 +232,9 @@ public class Deflate {
 		return (out.toMemoryRange(), br.bytePosition);
 	}
 
-	/// Decompresses a raw RFC 1951 Deflate stream.
-	public static MemoryRange<u8> decompress(MemoryRange<u8> input) {
-		var (out, _) = Deflate.decompressWithConsumed(input);
+	/// Decompresses a raw RFC 1951 Deflate stream with an optional maximum output byte limit.
+	public static MemoryRange<u8> decompress(MemoryRange<u8> input, i64 maxOutputBytes = -1) {
+		var (out, _) = Deflate.decompressWithConsumed(input, maxOutputBytes);
 		return out;
 	}
 

@@ -102,6 +102,9 @@ class RegexCompiler {
 	}
 
 	private i64 emit(RegexInst inst) {
+		if (self.code.length >= 4096) {
+			throw FormatError("regex pattern exceeds maximum NFA instruction budget");
+		}
 		i64 idx = self.code.length;
 		self.code.push(inst);
 		return idx;
@@ -164,6 +167,10 @@ class RegexCompiler {
 	}
 
 	private (i64, Vector<i64>) cloneSub(i64 fromIdx, i64 toIdx, Vector<i64> origExits) {
+		i64 subLen = toIdx - fromIdx;
+		if (subLen > 4096 - self.code.length) {
+			throw FormatError("regex pattern exceeds maximum NFA instruction budget");
+		}
 		i64 base = self.code.length;
 		i64 delta = base - fromIdx;
 		for (i64 i = fromIdx; i < toIdx; i += 1) {
@@ -277,6 +284,11 @@ class RegexCompiler {
 	private (i64, Vector<i64>) buildBoundedRepeat(i64 fromIdx, i64 toIdx, i64 firstStart, Vector<i64> firstExits, i64 minR, i64 maxR) {
 		if (minR == 0 && maxR == 0) {
 			return self.emptyFrag();
+		}
+		i64 subLen = toIdx - fromIdx;
+		i64 copies = maxR < 0 ? (minR + 1) : maxR;
+		if (copies > 1 && subLen > 0 && (copies - 1) > (4096 - self.code.length) / subLen) {
+			throw FormatError("regex pattern exceeds maximum NFA instruction budget");
 		}
 		bool started = false;
 		i64 chainStart = 0;

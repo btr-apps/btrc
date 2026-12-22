@@ -490,7 +490,7 @@ public class BigInt {
 		}
 		MontgomeryContext ctx = MontgomeryContext(m);
 		MemoryRange<u32> r0 = ctx.toMont(BigInt.one());
-		MemoryRange<u32> r1 = ctx.toMont(self);
+		MemoryRange<u32> r1 = ctx.toMontDoubleWidth(self);
 		MemoryRange<u32> prod = MemoryRange.allocate<u32>(n);
 		MemoryRange<u32> sq = MemoryRange.allocate<u32>(n);
 		try {
@@ -604,6 +604,49 @@ public class BigInt {
 		}
 		return t0;
 	}
+
+	/// Constant-time fixed-width modular reduction `self mod m` for odd `m > 1` and `self < R^2`.
+	public BigInt modReduceConstantTime(BigInt m) {
+		MontgomeryContext ctx = MontgomeryContext(m);
+		MemoryRange<u32> mx = ctx.toMontDoubleWidth(self);
+		try {
+			return ctx.fromMont(mx);
+		} finally {
+			ConstantTime.wipeU32(mx);
+		}
+	}
+
+	/// Constant-time modular multiplication `(self * other) mod m` for odd `m > 1`.
+	public BigInt modMulConstantTime(BigInt other, BigInt m) {
+		MontgomeryContext ctx = MontgomeryContext(m);
+		MemoryRange<u32> ma = ctx.toMontDoubleWidth(self);
+		MemoryRange<u32> mb = ctx.toMontDoubleWidth(other);
+		MemoryRange<u32> prod = MemoryRange.allocate<u32>(ctx.n);
+		try {
+			ctx.mulInto(ma, mb, prod);
+			return ctx.fromMont(prod);
+		} finally {
+			ConstantTime.wipeU32(ma);
+			ConstantTime.wipeU32(mb);
+			ConstantTime.wipeU32(prod);
+		}
+	}
+
+	/// Constant-time modular addition `(self + other) mod m` for odd `m > 1`.
+	public BigInt modAddConstantTime(BigInt other, BigInt m) {
+		MontgomeryContext ctx = MontgomeryContext(m);
+		MemoryRange<u32> ma = ctx.toMontDoubleWidth(self);
+		MemoryRange<u32> mb = ctx.toMontDoubleWidth(other);
+		MemoryRange<u32> sum = MemoryRange.allocate<u32>(0);
+		try {
+			sum = ctx.add(ma, mb);
+			return ctx.fromMont(sum);
+		} finally {
+			ConstantTime.wipeU32(ma);
+			ConstantTime.wipeU32(mb);
+			ConstantTime.wipeU32(sum);
+		}
+	}
 }
 
 /// Reusable branchless constant-time CIOS Montgomery arithmetic context over an odd modulus > 1.
@@ -613,11 +656,12 @@ public class MontgomeryContext {
 	BigInt modulus;
 	MemoryRange<u32> mArr;
 	MemoryRange<u32> r2Arr;
+	MemoryRange<u32> r3Arr;
 	MemoryRange<u32> oneArr;
 	MemoryRange<u32> scratch;
 	Atomic<u64> wipeFence;
 
-	/// Precomputes `m' = -m^(-1) mod 2^32` and `R^2 mod m` for odd `modulus > 1`.
+	/// Precomputes `m' = -m^(-1) mod 2^32`, `R^2 mod m`, and `R^3 mod m` for odd `modulus > 1`.
 	public MontgomeryContext(BigInt modulus) {
 		if (modulus.compare(BigInt.one()) <= 0 || !modulus.isOdd()) {
 			throw InvalidArgumentError("MontgomeryContext requires an odd modulus > 1");
@@ -632,6 +676,11 @@ public class MontgomeryContext {
 		for (i64 i = 0; i < limbLen; i += 1) {
 			r2Buf[i] = r2.limbAt(i);
 		}
+		BigInt r3 = BigInt.one().shiftLeft(limbLen * 96).mod(modulus);
+		MemoryRange<u32> r3Buf = MemoryRange.allocate<u32>(limbLen);
+		for (i64 i = 0; i < limbLen; i += 1) {
+			r3Buf[i] = r3.limbAt(i);
+		}
 		MemoryRange<u32> oneBuf = MemoryRange.allocate<u32>(limbLen);
 		oneBuf[0] = 1;
 		self.n = limbLen;
@@ -639,6 +688,7 @@ public class MontgomeryContext {
 		self.modulus = modulus;
 		self.mArr = mBuf;
 		self.r2Arr = r2Buf;
+		self.r3Arr = r3Buf;
 		self.oneArr = oneBuf;
 		self.scratch = MemoryRange.allocate<u32>(limbLen + 2);
 		self.wipeFence = Atomic<u64>(0);
@@ -647,7 +697,33 @@ public class MontgomeryContext {
 	~MontgomeryContext() {
 		ConstantTime.wipeU32WithFence(self.mArr, self.wipeFence);
 		ConstantTime.wipeU32WithFence(self.r2Arr, self.wipeFence);
+		ConstantTime.wipeU32WithFence(self.r3Arr, self.wipeFence);
 		ConstantTime.wipeU32WithFence(self.scratch, self.wipeFence);
+	}
+
+	/// Branchless constant-time conversion of `0 <= x < R^2` into Montgomery domain `x * R mod m`.
+	public MemoryRange<u32> toMontDoubleWidth(BigInt x) {
+		if (x.limbCount() > self.n * 2) {
+			throw InvalidArgumentError("toMontDoubleWidth input exceeds 2*n limbs");
+		}
+		MemoryRange<u32> lo = MemoryRange.allocate<u32>(self.n);
+		MemoryRange<u32> hi = MemoryRange.allocate<u32>(self.n);
+		MemoryRange<u32> loM = MemoryRange.allocate<u32>(self.n);
+		MemoryRange<u32> hiM = MemoryRange.allocate<u32>(self.n);
+		try {
+			for (i64 i = 0; i < self.n; i += 1) {
+				lo[i] = x.limbAt(i);
+				hi[i] = x.limbAt(self.n + i);
+			}
+			BigInt.montMulInto(lo, self.r2Arr, self.mArr, self.n0Inv, self.n, self.scratch, loM);
+			BigInt.montMulInto(hi, self.r3Arr, self.mArr, self.n0Inv, self.n, self.scratch, hiM);
+			return self.add(loM, hiM);
+		} finally {
+			ConstantTime.wipeU32WithFence(lo, self.wipeFence);
+			ConstantTime.wipeU32WithFence(hi, self.wipeFence);
+			ConstantTime.wipeU32WithFence(loM, self.wipeFence);
+			ConstantTime.wipeU32WithFence(hiM, self.wipeFence);
+		}
 	}
 
 	/// Converts `x` into Montgomery representation `x * R mod m`.
@@ -708,6 +784,7 @@ public class MontgomeryContext {
 		for (i64 i = 0; i < self.n; i += 1) {
 			diff[i] = ConstantTime.selectU32Mask(keepSumMask, sum[i], diff[i]);
 		}
+		ConstantTime.wipeU32WithFence(sum, self.wipeFence);
 		return diff;
 	}
 

@@ -84,9 +84,21 @@ void validateHeaderName(string name) {
 void validateHeaderValue(string value) {
 	for (i64 i = 0; i < value.length; i += 1) {
 		u8 ch = value.byteAt(i);
-		if (ch == 0 || ch == 10 || ch == 13) {
-			throw FormatError("HTTP header value contains forbidden CR, LF, or NUL byte");
+		if ((ch < 32 && ch != 9) || ch == 127) {
+			throw FormatError("HTTP header value contains forbidden control byte");
 		}
+	}
+}
+
+void validateHttpVersion(string version) {
+	if (version.length != 8 || !version.startsWith("HTTP/")) {
+		throw FormatError(f"invalid HTTP version '{version}'");
+	}
+	u8 maj = version.byteAt(5);
+	u8 dot = version.byteAt(6);
+	u8 min = version.byteAt(7);
+	if (maj < 48 || maj > 57 || dot != 46 || min < 48 || min > 57) {
+		throw FormatError(f"invalid HTTP version '{version}'");
 	}
 }
 
@@ -412,6 +424,12 @@ public class HttpCodec {
 					}
 					string trLine = string.fromBytes(raw.slice(pos, trEnd - pos), trEnd - pos);
 					validateNoCrlfOrNul(trLine, "chunk trailer");
+					i64 trColon = trLine.indexOf(":");
+					if (trColon <= 0) {
+						throw FormatError(f"malformed HTTP chunk trailer line '{trLine}'");
+					}
+					validateHeaderName(trLine.slice(0, trColon));
+					validateHeaderValue(HttpCodec.trimOws(trLine.slice(trColon + 1, trLine.length)));
 					pos = trEnd + 2;
 				}
 				if (!sawEnd) {
@@ -451,8 +469,9 @@ public class HttpCodec {
 				throw FormatError(f"malformed HTTP header line '{line}'");
 			}
 			// Do NOT trim header name: RFC 9112 §5.1 forbids whitespace before ':'.
+			// Strip only RFC 9110 OWS (SP and HTAB), never VT/FF.
 			string name = line.slice(0, colon);
-			string val = line.slice(colon + 1, line.length).trim();
+			string val = HttpCodec.trimOws(line.slice(colon + 1, line.length));
 			into.add(name, val);
 		}
 	}
@@ -589,9 +608,7 @@ public class HttpCodec {
 		string target = reqParts[1];
 		string version = reqParts[2];
 		validateRequestToken(target, "request target");
-		if (!version.startsWith("HTTP/")) {
-			throw FormatError(f"invalid HTTP version '{version}'");
-		}
+		validateHttpVersion(version);
 		HttpHeaders headers = HttpHeaders();
 		HttpCodec.parseHeaderLines(lines, 1, headers);
 		MemoryRange<u8> tail = raw.slice(headEnd + 4, raw.length - (headEnd + 4));
@@ -661,9 +678,7 @@ public class HttpCodec {
 			throw FormatError(f"malformed HTTP status line '{statusLine}'");
 		}
 		string version = statusLine.slice(0, sp1);
-		if (!version.startsWith("HTTP/")) {
-			throw FormatError(f"invalid HTTP version '{version}'");
-		}
+		validateHttpVersion(version);
 		string afterVer = statusLine.slice(sp1 + 1, statusLine.length);
 		i64 sp2 = afterVer.indexOf(" ");
 		string codeStr = sp2 >= 0 ? afterVer.slice(0, sp2) : afterVer;

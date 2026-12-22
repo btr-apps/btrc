@@ -1,12 +1,14 @@
 //! Storage: the one owner of heap memory.
 
+import Library.Core.Atomic;
 import Library.Core.Error;
 import Library.Core.Memory;
 
 /// Package-private pin contract allowing `MemoryRange<U>` views to keep underlying `Storage<T>` alive.
 interface IStoragePin {
-	@realtime void pin();
-	@realtime void unpin();
+	@realtime @send void pin();
+	@realtime @send void unpin();
+	@realtime @send i64 backingCapacity();
 }
 
 /// `capacity` slots, of which the first `count` hold values.
@@ -14,7 +16,7 @@ class Storage<T> implements IStoragePin {
 	Address<T> start;
 	i64 capacity;
 	i64 count = 0;
-	i64 pinned = 0;
+	Atomic<i64> pinned;
 	@trace(start, count);
 
 	Storage(i64 capacity) {
@@ -27,6 +29,7 @@ class Storage<T> implements IStoragePin {
 		}
 		self.start = start;
 		self.capacity = capacity;
+		self.pinned = Atomic<i64>(0);
 	}
 
 	~Storage() {
@@ -36,12 +39,16 @@ class Storage<T> implements IStoragePin {
 		self.capacity = 0;
 	}
 
-	@realtime public void pin() {
-		self.pinned += 1;
+	@realtime @send public void pin() {
+		self.pinned.add(1);
 	}
 
-	@realtime public void unpin() {
-		self.pinned -= 1;
+	@realtime @send public void unpin() {
+		self.pinned.add(-1);
+	}
+
+	@realtime @send public i64 backingCapacity() {
+		return self.capacity;
 	}
 
 	void clear() {

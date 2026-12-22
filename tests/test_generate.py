@@ -289,10 +289,65 @@ void main() {
         r1 = build(app, self.store)
         self.assertEqual(r1.diagnostics, [])
         self.assertEqual(_run_exe(r1.executable).strip(), "7")
-        # Importing BigDep.Unused triggers its E0144 error cleanly!
+        # Importing BigDep.Unused triggers its E0144 error cleanly without losing other modules or stale exe cleanup!
         _write(app, "Main.btrc", "import BigDep.Unused;\nvoid main() { Console.print(num()); }\n")
+        _write(app, "Other.btrc", "public i64 badOther() { return \"nope\"; }\n")
         r2 = build(app, self.store)
+        self.assertIsNone(r2.executable)
         self.assertTrue(any("E0144" in d and "missing generate input" in d for d in r2.diagnostics), r2.diagnostics)
+        self.assertTrue(any("Other.btrc" in d and "E0103" in d for d in r2.diagnostics), r2.diagnostics)
+        self.assertFalse(any("error E0144:" in d and d.count("error E0144:") > 1 for d in r2.diagnostics), r2.diagnostics)
+        self.assertFalse(Path(r1.executable).exists(), "stale executable must be deleted on lazy generate failure")
+        # IdeWorkspace must not crash with unhandled GenError on failing lazy dependency generate.
+        from btrc.ide import IdeWorkspace
+        ws = IdeWorkspace(app, self.store)
+        self.assertIsInstance(ws.diagnostics(app / "Main.btrc"), list)
+
+    def test_meta_validation_parent_scoping_and_cache_labels(self):
+        # Parented child_a/child_b must NEVER leak rows across distinct parents in _resolve_col.
+        pkg = self._pkg("ParentScope")
+        _write(pkg, "btrc.toml",
+               '[[generate]]\nmodule = "ParentScope.Out"\nschema = ["t/s.btrd"]\ntemplate = "t/e.btrd"\n')
+        _write(pkg, "t/s.btrd",
+               '@schema(fields = "k")\nschema p;\n'
+               '@schema(fields = "v", parent = "p")\nschema child_a;\n'
+               '@schema(fields = "note", parent = "p")\nschema child_b;\n'
+               '@row("p", k = "1")\nrow p1;\n@row("p", k = "2")\nrow p2;\n'
+               '@row("child_a", parent = "p1", v = "a")\nrow x;\n'
+               '@row("child_b", parent = "p2", note = "FROM_P2")\nrow x;\n')
+        _write(pkg, "t/e.btrd",
+               '@render("file", body = "public string val() {{ return \\"{@rows}\\"; }}\\n")\nrender file;\n'
+               '@render("rows", each = "child_a", body = "{parent}:{name}:{child_b.note|NONE}")\nrender rows;\n')
+        _write(pkg, "Main.btrc", "import ParentScope.Out;\nvoid main() { Console.print(val()); }\n")
+        res = build(pkg, self.store)
+        self.assertEqual(res.diagnostics, [])
+        self.assertEqual(_run_exe(res.executable).strip(), "p1:x:NONE")
+
+        # Duplicate from-targets must be refused.
+        dup = self._pkg("DupTargets")
+        _write(dup, "btrc.toml",
+               '[[generate]]\nmodule = "DupTargets.Out"\nschema = ["t/s.btrd"]\ntemplate = "t/e.btrd"\n'
+               'from-targets = ["c", "c"]\n')
+        _write(dup, "t/s.btrd", '@schema(fields = "v")\nschema s;\n')
+        _write(dup, "t/e.btrd", '@render("file", body = "public i64 x() {{ return 0; }}\\n")\nrender file;\n')
+        _write(dup, "Main.btrc", "import DupTargets.Out;\nvoid main() { Console.print(x()); }\n")
+        r_dup = build(dup, self.store)
+        self.assertTrue(any("duplicate from-targets" in d for d in r_dup.diagnostics), r_dup.diagnostics)
+
+        # Renaming a failing .btrd file must report the new filename (cache key includes relative labels).
+        ren = self._pkg("RenameLbl")
+        _write(ren, "btrc.toml",
+               '[[generate]]\nmodule = "RenameLbl.Out"\nschema = ["t/old.btrd"]\ntemplate = "t/e.btrd"\n')
+        _write(ren, "t/old.btrd", '@totallyBogus\n@schema(fields = "v")\nschema s;\n')
+        _write(ren, "t/e.btrd", '@render("file", body = "")\nrender file;\n')
+        _write(ren, "Main.btrc", "void main() {}\n")
+        r_old = build(ren, self.store)
+        self.assertTrue(any("t/old.btrd" in d and "totallyBogus" in d for d in r_old.diagnostics), r_old.diagnostics)
+        (ren / "t/old.btrd").rename(ren / "t/new.btrd")
+        _write(ren, "btrc.toml",
+               '[[generate]]\nmodule = "RenameLbl.Out"\nschema = ["t/new.btrd"]\ntemplate = "t/e.btrd"\n')
+        r_new = build(ren, self.store)
+        self.assertTrue(any("t/new.btrd" in d and "totallyBogus" in d for d in r_new.diagnostics), r_new.diagnostics)
 
 
 if __name__ == "__main__":

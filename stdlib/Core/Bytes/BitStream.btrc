@@ -25,8 +25,11 @@ public class BitReader {
 	/// Whether zero unread bits remain.
 	@inline @realtime public bool isEOF { get => self.bitsRemaining == 0; }
 
-	/// Ensures at least `n` LSB-first bits are loaded into the buffer (best-effort up to EOF).
+	/// Ensures at least `n` LSB-first bits (`0..56`) are loaded into the buffer (best-effort up to EOF).
 	public void fillLSB(i64 n) {
+		if (n < 0 || n > 56) {
+			throw InvalidArgumentError("fillLSB requires 0 <= n <= 56");
+		}
 		while (self.bitCount < n && self.bytePos < self.data.length) {
 			self.bitBuf = self.bitBuf | (u64(self.data[self.bytePos]) << u64(self.bitCount));
 			self.bytePos += 1;

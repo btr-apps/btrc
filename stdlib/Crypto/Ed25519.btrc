@@ -209,9 +209,12 @@ public class Ed25519 {
 		MemoryRange<u8> rDigest = MemoryRange.allocate<u8>(0);
 		MemoryRange<u8> rBytes = MemoryRange.allocate<u8>(0);
 		MemoryRange<u8> kDigest = MemoryRange.allocate<u8>(0);
+		BigInt rRaw = BigInt.zero();
+		BigInt kRaw = BigInt.zero();
 		BigInt rScalar = BigInt.zero();
 		BigInt kScalar = BigInt.zero();
 		BigInt aScalar = BigInt.zero();
+		BigInt kaProd = BigInt.zero();
 		BigInt sScalar = BigInt.zero();
 		try {
 			MemoryRange<u8> pub = seedOrSecretKey.length == 64 ? seedOrSecretKey.slice(32, 32) : EdPoint.scalarMult(EdPoint.basePoint(), aBytes).encode();
@@ -220,7 +223,8 @@ public class Ed25519 {
 			rHash.update(prefix);
 			rHash.update(message);
 			rDigest = rHash.finish();
-			rScalar = BigInt.fromLittleEndian(rDigest).mod(order);
+			rRaw = BigInt.fromLittleEndian(rDigest);
+			rScalar = rRaw.modReduceConstantTime(order);
 			rBytes = rScalar.toLittleEndian(32);
 			MemoryRange<u8> rEnc = EdPoint.scalarMult(EdPoint.basePoint(), rBytes).encode();
 
@@ -229,9 +233,11 @@ public class Ed25519 {
 			kHash.update(pub);
 			kHash.update(message);
 			kDigest = kHash.finish();
-			kScalar = BigInt.fromLittleEndian(kDigest).mod(order);
+			kRaw = BigInt.fromLittleEndian(kDigest);
+			kScalar = kRaw.modReduceConstantTime(order);
 			aScalar = BigInt.fromLittleEndian(aBytes);
-			sScalar = rScalar.modAdd(kScalar.modMul(aScalar, order), order);
+			kaProd = kScalar.modMulConstantTime(aScalar, order);
+			sScalar = rScalar.modAddConstantTime(kaProd, order);
 			MemoryRange<u8> sEnc = sScalar.toLittleEndian(32);
 
 			MemoryRange<u8> sig = MemoryRange.allocate<u8>(64);
@@ -241,9 +247,12 @@ public class Ed25519 {
 			}
 			return sig;
 		} finally {
+			rRaw.wipe();
+			kRaw.wipe();
 			rScalar.wipe();
 			kScalar.wipe();
 			aScalar.wipe();
+			kaProd.wipe();
 			sScalar.wipe();
 			ConstantTime.wipe(h);
 			ConstantTime.wipe(aBytes);

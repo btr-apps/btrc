@@ -146,8 +146,8 @@ public class Dns {
 		if (packet.length < 12) {
 			return out;
 		}
-		// Require QR=1 (response) and RCODE=0 (NOERROR).
-		if ((packet[2] & 0x80) == 0 || (packet[3] & 0x0F) != 0) {
+		// Require QR=1 (response), TC=0 (not truncated), and RCODE=0 (NOERROR).
+		if ((packet[2] & 0x80) == 0 || (packet[2] & 0x02) != 0 || (packet[3] & 0x0F) != 0) {
 			return out;
 		}
 		if (expectedTxId >= 0) {

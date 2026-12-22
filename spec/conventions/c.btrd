@@ -176,5 +176,7 @@ rule c_out_param_names;
 // Base SDK header search locations (relative to `$SDKROOT` or host `/usr/include`).
 @map(kind = "sdk_path", root = "sdk", pattern = "usr/include/{name}")
 rule c_sdk_usr_include;
+@map(kind = "sdk_path", root = "sdk", pattern = "include/{name}")
+rule c_sdk_include;
 @map(kind = "sdk_path", root = "abs", pattern = "/usr/include/{name}")
 rule c_abs_usr_include;

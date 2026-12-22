@@ -310,7 +310,7 @@ void main() {
 	Console.print(big.success && big.stdout.length == 32500 && big.stderr.length == 32500);
 
 	// Spawn + tryWait + killByName("SIGTERM") + wait
-	ChildProcess child = Process.spawn("/bin/sleep", ["10"]);
+	ChildProcess child = Process.spawn("sleep", ["10"]);
 	try {
 		Console.print(child.pid() > 0 && child.tryWait() == null);
 		child.killByName("SIGTERM");
@@ -913,6 +913,43 @@ void main() {
             for pkg_name in ("System", "Net"):
                 self.assertFalse((ROOT / "stdlib" / pkg_name / "build").exists(),
                                  f"{pkg_name} left build/ directory behind in repo")
+
+    def test_http_round1_smuggling_and_ctl_hardening(self):
+        lines = _run_prog("""import Library.Net.Http;
+
+bool reqFails(MemoryRange<u8> raw) {
+	try { HttpCodec.decodeRequest(raw); return false; } catch (FormatError e) { return true; }
+}
+
+bool chunkFails(MemoryRange<u8> raw) {
+	try { HttpCodec.decodeChunked(raw); return false; } catch (FormatError e) { return true; }
+}
+
+void main() {
+	// 1. VT (0x0B) / FF (0x0C) in Content-Length must be rejected (OWS is SP/HTAB only).
+	MemoryRange<u8> vtReq = "POST / HTTP/1.1\\r\\nContent-Length: X5Y\\r\\n\\r\\nhello".toBytes();
+	vtReq[33] = 0x0B;
+	vtReq[35] = 0x0C;
+	Console.print(reqFails(vtReq));
+
+	// 2. CTL bytes (0x01, 0x7F) in header values must be rejected per RFC 9110 §5.5.
+	MemoryRange<u8> ctlReq = "GET / HTTP/1.1\\r\\nX-Foo: aXbYc\\r\\n\\r\\n".toBytes();
+	ctlReq[24] = 0x01;
+	ctlReq[26] = 0x7F;
+	Console.print(reqFails(ctlReq));
+
+	// 3. Malformed chunked trailer without valid header syntax must be rejected.
+	Console.print(chunkFails("0\\r\\nnot-a-header\\r\\n\\r\\n".toBytes()));
+
+	// 4. Valid chunked trailer passes.
+	MemoryRange<u8> okChunk = HttpCodec.decodeChunked("5\\r\\nhello\\r\\n0\\r\\nX-Check: ok\\r\\n\\r\\n".toBytes());
+	Console.print(string.fromBytes(okChunk, okChunk.length) == "hello");
+
+	// 5. Invalid HTTP version token rejected.
+	Console.print(reqFails("GET / HTTP/abc\\r\\n\\r\\n".toBytes()));
+}
+""", deps=("Library.Core", "Library.System", "Library.Net"))
+        self.assertEqual(lines, ["true"] * 5)
 
 
 if __name__ == "__main__":

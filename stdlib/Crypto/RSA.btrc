@@ -210,9 +210,11 @@ public class RSA {
 	/// Signs `message` with RSASSA-PSS (SHA-256, MGF1-SHA256) using a fresh 32-byte OS random salt.
 	public static MemoryRange<u8> signPss(RSAPrivateKey key, MemoryRange<u8> message) {
 		MemoryRange<u8> salt = SystemRandom.bytes(32);
-		MemoryRange<u8> sig = RSA.signPssWithSalt(key, message, salt);
-		ConstantTime.wipe(salt);
-		return sig;
+		try {
+			return RSA.signPssWithSalt(key, message, salt);
+		} finally {
+			ConstantTime.wipe(salt);
+		}
 	}
 
 	/// Verifies an RSASSA-PSS (SHA-256, MGF1-SHA256) signature per RFC 8017 §9.1.2.

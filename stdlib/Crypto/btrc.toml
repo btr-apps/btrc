@@ -35,6 +35,23 @@ conventions = "posix"
 sdk-header = ["sys/random.h", "errno.h"]
 symbols = ["getrandom", "EINTR"]
 
+[[native.bindings]]
+module = "Library.Crypto.RawRandomWindows"
+os = ["windows"]
+conventions = "windows"
+sdk-header = ["windows.h", "bcrypt.h"]
+symbols = ["BCryptGenRandom", "BCRYPT_USE_SYSTEM_PREFERRED_RNG"]
+
+[native.bindings.overrides.BCryptGenRandom.parameters]
+arg0 = "nullable"
+
+[[native.bindings]]
+module = "Library.Crypto.RawRandomWeb"
+os = ["web"]
+conventions = "web"
+idl = ["tables/web_crypto.webidl"]
+symbols = ["WebCrypto.getRandomValues"]
+
 [[generate]]
 module = "Library.Crypto.RandomBackend"
 os = ["macos", "ios", "ipados"]
@@ -49,6 +66,12 @@ template = "tables/random_linux.btrd"
 
 [[generate]]
 module = "Library.Crypto.RandomBackend"
-os = ["windows", "web"]
+os = ["windows"]
 schema = ["tables/random_backend.btrd"]
-template = "tables/random_fallback.btrd"
+template = "tables/random_windows.btrd"
+
+[[generate]]
+module = "Library.Crypto.RandomBackend"
+os = ["web"]
+schema = ["tables/random_backend.btrd"]
+template = "tables/random_web.btrd"

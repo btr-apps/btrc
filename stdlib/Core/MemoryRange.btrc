@@ -44,27 +44,27 @@ public class MemoryRange<T> implements IIterable<T> {
 	@inline @realtime public bool isEmpty { get => self.count == 0; }
 
 	@inline @realtime T getUnchecked(i64 index) {
-		return Memory.read(self.rangeAddr, index);
+		return @loadElement(self.rangeAddr, index);
 	}
 
 	@inline @realtime void setUnchecked(i64 index, T value) {
-		Memory.write(self.rangeAddr, index, value);
+		@storeElement(self.rangeAddr, index, value);
 	}
 
 	/// Reads the element at `index`.
-	@proven(index < length => getUnchecked) @inline public T get(i64 index) {
+	@proven(index < length => getUnchecked) @inline @send public T get(i64 index) {
 		if (index < 0 || index >= self.count) {
 			throw IndexError(index, self.count);
 		}
-		return Memory.read(self.rangeAddr, index);
+		return @loadElement(self.rangeAddr, index);
 	}
 
 	/// Reads the element at `index`.
-	@proven(index < length => getUnchecked) @inline public T operator [](i64 index) {
+	@proven(index < length => getUnchecked) @inline @send public T operator [](i64 index) {
 		if (index < 0 || index >= self.count) {
 			throw IndexError(index, self.count);
 		}
-		return Memory.read(self.rangeAddr, index);
+		return @loadElement(self.rangeAddr, index);
 	}
 
 	/// Writes `value` at `index`.
@@ -72,11 +72,11 @@ public class MemoryRange<T> implements IIterable<T> {
 		if (index < 0 || index >= self.count) {
 			throw IndexError(index, self.count);
 		}
-		Memory.write(self.rangeAddr, index, value);
+		@storeElement(self.rangeAddr, index, value);
 	}
 
 	/// Returns a sub-range starting at `offset` with `length` elements.
-	public MemoryRange<T> slice(i64 offset, i64 length) {
+	@send public MemoryRange<T> slice(i64 offset, i64 length) {
 		if (offset < 0 || length < 0 || offset > self.count - length) {
 			throw IndexError(offset, self.count);
 		}
@@ -84,7 +84,7 @@ public class MemoryRange<T> implements IIterable<T> {
 	}
 
 	/// Returns a sub-range from `offset` through the end of this range.
-	public MemoryRange<T> sliceFrom(i64 offset) {
+	@send public MemoryRange<T> sliceFrom(i64 offset) {
 		if (offset < 0 || offset > self.count) {
 			throw IndexError(offset, self.count);
 		}
@@ -92,7 +92,7 @@ public class MemoryRange<T> implements IIterable<T> {
 	}
 
 	/// Returns a sub-range of the first `length` elements.
-	public MemoryRange<T> sliceTo(i64 length) {
+	@send public MemoryRange<T> sliceTo(i64 length) {
 		if (length < 0 || length > self.count) {
 			throw IndexError(length, self.count);
 		}
@@ -102,7 +102,7 @@ public class MemoryRange<T> implements IIterable<T> {
 	/// Fills every slot of this range with `value`.
 	public void fill(T value) {
 		for (i64 i = 0; i < self.count; i += 1) {
-			Memory.write(self.rangeAddr, i, value);
+			@storeElement(self.rangeAddr, i, value);
 		}
 	}
 
@@ -118,11 +118,11 @@ public class MemoryRange<T> implements IIterable<T> {
 		bool reverse = dstAddr > srcAddr && (dstAddr - srcAddr) < byteLen;
 		if (reverse) {
 			for (i64 i = n - 1; i >= 0; i -= 1) {
-				Memory.write(self.rangeAddr, i, Memory.read(source.rangeAddr, i));
+				@storeElement(self.rangeAddr, i, @loadElement(source.rangeAddr, i));
 			}
 		} else {
 			for (i64 i = 0; i < n; i += 1) {
-				Memory.write(self.rangeAddr, i, Memory.read(source.rangeAddr, i));
+				@storeElement(self.rangeAddr, i, @loadElement(source.rangeAddr, i));
 			}
 		}
 	}
@@ -130,14 +130,20 @@ public class MemoryRange<T> implements IIterable<T> {
 	/// Zero-copy byte view over scalar elements, keeping the underlying storage pinned.
 	@when(T : scalar) public MemoryRange<u8> asBytes() {
 		i64 elemBytes = @sizeOf<T>();
+		if (elemBytes > 1 && self.count > 9223372036854775807 / elemBytes) {
+			throw InvalidArgumentError("byte length overflow");
+		}
 		i64 total = self.count * elemBytes;
 		return MemoryRange<u8>(self.owned, @reinterpretAddress<u8>(self.rangeAddr), total, self.baseOffset * elemBytes);
 	}
 
-	/// Zero-copy aligned scalar reinterpretation, checking byte-length divisibility and alignment.
-	@when(T : scalar) public MemoryRange<U> reinterpret<U : scalar>() {
+	/// Zero-copy aligned numeric scalar reinterpretation (excludes `bool`), checking divisibility and alignment.
+	@when(T : number) public MemoryRange<U> reinterpret<U : number>() {
 		i64 srcSize = @sizeOf<T>();
 		i64 dstSize = @sizeOf<U>();
+		if (srcSize > 1 && self.count > 9223372036854775807 / srcSize) {
+			throw InvalidArgumentError("byte length overflow");
+		}
 		i64 totalBytes = self.count * srcSize;
 		if (totalBytes % dstSize != 0) {
 			throw InvalidArgumentError("byte length is not divisible by target element size");
@@ -154,10 +160,19 @@ public class MemoryRange<T> implements IIterable<T> {
 			return false;
 		}
 		for (i64 i = 0; i < self.count; i += 1) {
-			if (Memory.read(self.rangeAddr, i) != Memory.read(other.rangeAddr, i)) {
+			if (@loadElement(self.rangeAddr, i) != @loadElement(other.rangeAddr, i)) {
 				return false;
 			}
 		}
 		return true;
+	}
+
+	@inline @realtime u64 addressIdentity() {
+		return @addressInt(self.rangeAddr);
+	}
+
+	@inline @realtime bool coversFullBacking() {
+		IStoragePin? s = self.owned;
+		return self.baseOffset == 0 && s != null && s.backingCapacity() == self.count;
 	}
 }

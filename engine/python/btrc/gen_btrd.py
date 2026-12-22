@@ -21,12 +21,17 @@ from .scheduler import Job
 from .store import digest, key
 
 GEN_KEYS = frozenset({"module", "os", "schema", "data", "template", "from-targets"})
-SCHEMA_KEYS = frozenset({"fields", "required", "types", "parent", "join", "complete"})
 RENDER_KEYS = frozenset({"body", "each", "when", "unless", "sep", "empty", "sort", "filter", "unique"})
 COL_TYPES = frozenset({"text", "num", "flag", "ident", "list"})
 AUTO_COLS = frozenset({"name", "short", "parent", "index", "count"})
 PLACEHOLDER = re.compile(r"\{\{|\}\}|\{([^{}]+)\}")
 SNAKE_RE = re.compile(r"([a-z0-9])([A-Z])")
+ESCAPE_TAB = str.maketrans({"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t", "\0": "\\0"})
+TRANSFORMS = {
+    "upper": str.upper, "lower": str.lower, "escape": lambda v: v.translate(ESCAPE_TAB),
+    "pascal": lambda v: "".join(p[:1].upper() + p[1:] for p in re.split(r"[^A-Za-z0-9]+", v) if p),
+    "snake": lambda v: SNAKE_RE.sub(r"\1_\2", re.sub(r"[^A-Za-z0-9]+", "_", v)).strip("_").lower(),
+}
 MAX_DEPTH = 32
 
 
@@ -42,23 +47,11 @@ def _s(val) -> str:
     return "" if val is None else str(val)
 
 
-def _truthy(val: str, falsy: frozenset[str]) -> bool:
-    return bool(val) and val.lower() not in falsy
-
-
 def _transform(val: str, op: str) -> str:
-    if op == "upper":
-        return val.upper()
-    if op == "lower":
-        return val.lower()
-    if op == "pascal":
-        return "".join(p[:1].upper() + p[1:] for p in re.split(r"[^A-Za-z0-9]+", val) if p)
+    if fn := TRANSFORMS.get(op):
+        return fn(val)
     if op == "camel":
-        return (p[:1].lower() + p[1:]) if (p := _transform(val, "pascal")) else ""
-    if op == "snake":
-        return SNAKE_RE.sub(r"\1_\2", re.sub(r"[^A-Za-z0-9]+", "_", val)).strip("_").lower()
-    if op == "escape":
-        return json.dumps(val, ensure_ascii=False)[1:-1]
+        return (p[:1].lower() + p[1:]) if (p := TRANSFORMS["pascal"](val)) else ""
     if op == "num":
         try:
             return str(int(val, 0))
@@ -79,13 +72,15 @@ def _check_val(col: str, val: str, ctype: str, flags: frozenset[str], where: str
         raise GenError("E0144", f"{where}: column '{col}' expects ident, got '{val}'")
 
 
-def _parse_schema(decl: reader.Declaration, true_s: str) -> dict:
+def _parse_schema(decl: reader.Declaration, flags: frozenset[str], true_s: str) -> dict:
     anns = decl.all("schema")
     if len(anns) != 1:
         raise GenError("E0144", f"{decl.where}: schema '{decl.name}' requires one @schema")
     ann = anns[0]
-    if extra := sorted(set(ann.named) - SCHEMA_KEYS):
-        raise GenError("E0144", f"{ann.where}: unknown @schema key '{extra[0]}'")
+    if ann.texts():
+        raise GenError("E0144", f"{ann.where}: @schema does not accept string positional arguments")
+    if "complete" in ann.named and _s(ann.named["complete"]).lower() not in flags:
+        raise GenError("E0144", f"{ann.where}: invalid @schema complete value '{ann.named['complete']}'")
     fields = tuple(_csv(ann.named.get("fields", "")))
     if bad := [f for f in fields if f in AUTO_COLS]:
         raise GenError("E0144", f"{ann.where}: column '{bad[0]}' is reserved")
@@ -108,7 +103,7 @@ def _parse_schema(decl: reader.Declaration, true_s: str) -> dict:
 
 
 def _load_tables(schema_files: list[tuple[str, str]], data_files: list[tuple[str, str]],
-                 target_rows: list[dict], true_s: str, false_s: str) -> tuple[dict, dict[str, list[dict]], dict]:
+                 target_rows: list[dict], true_s: str, false_s: str, meta) -> tuple[dict, dict[str, list[dict]], dict]:
     """Parses and validates `@schema` and `@row` declarations, joins, and `complete` parity."""
     schemas: dict[str, dict] = {}
     rows: dict[str, list[dict]] = {}
@@ -121,22 +116,23 @@ def _load_tables(schema_files: list[tuple[str, str]], data_files: list[tuple[str
         for decl in reader.Reader(text, label).declarations():
             if not isinstance(decl, reader.Declaration) or decl.keyword not in ("schema", "row"):
                 raise GenError("E0144", f"{decl.where}: table files allow `schema` and `row` declarations only")
+            meta.check(decl.annotations, decl.keyword)
             if decl.keyword == "schema":
                 if decl.name in schemas:
                     raise GenError("E0144", f"{decl.where}: duplicate schema '{decl.name}'")
-                schemas[decl.name], rows[decl.name] = _parse_schema(decl, true_s), []
+                schemas[decl.name], rows[decl.name] = _parse_schema(decl, flags, true_s), []
             else:
                 anns = decl.all("row")
-                if len(anns) != 1:
-                    raise GenError("E0144", f"{decl.where}: row '{decl.name}' requires one @row")
-                raw_rows.append((anns[0].text(), decl.name, dict(anns[0].named), decl.where))
+                if len(anns) != 1 or len(anns[0].texts()) != 1 or not anns[0].texts()[0]:
+                    raise GenError("E0144", f"{decl.where}: row '{decl.name}' requires one @row(\"schema\", ...)")
+                raw_rows.append((anns[0].texts()[0], decl.name, dict(anns[0].named), decl.where))
     for sname, sc in schemas.items():
         if sc["parent"] and (sc["parent"] not in schemas or sc["parent"] == sname):
             raise GenError("E0144", f"{sc['where']}: schema '{sname}' references invalid parent '{sc['parent']}'")
         for j in sc["joins"]:
             if j not in schemas or j == sname:
                 raise GenError("E0144", f"{sc['where']}: schema '{sname}' references invalid join '{j}'")
-    by_key: dict[str, dict[tuple[str, str], dict]] = {s: {} for s in schemas}
+    by_key: dict[str, dict[tuple[str, str], dict]] = {s: {("", r["name"]): r for r in rows[s]} for s in schemas}
     for sname, rname, vals, where in raw_rows:
         if sname not in schemas:
             raise GenError("E0144", f"{where}: row '{rname}' references unknown schema '{sname}'")
@@ -168,7 +164,10 @@ def _load_tables(schema_files: list[tuple[str, str]], data_files: list[tuple[str
                 if r["parent"] not in by_name[p]:
                     raise GenError("E0144", f"row '{r['name']}' in '{sname}' has unknown parent '{r['parent']}'")
         for j in sc["joins"]:
-            keyed = bool(sc["parent"] and schemas[j]["parent"] == sc["parent"])
+            jp = schemas[j]["parent"]
+            if sc["parent"] and jp and jp != sc["parent"]:
+                raise GenError("E0144", f"{sc['where']}: schema '{sname}' join '{j}' has incompatible parent '{jp}'")
+            keyed = bool(sc["parent"] and jp == sc["parent"])
             bset = by_key[j] if keyed else by_name[j]
             cset = by_key[sname] if keyed else by_name[sname]
             if sc["complete"]:
@@ -178,21 +177,20 @@ def _load_tables(schema_files: list[tuple[str, str]], data_files: list[tuple[str
                     raise GenError("E0146", f"schema '{sname}' has extra row '{extra[0]}' absent from join '{j}'")
             elif extra := [k for k in cset if k not in bset]:
                 raise GenError("E0144", f"row '{extra[0]}' in '{sname}' not found in joined schema '{j}'")
-    return schemas, rows, {"key": by_key, "name": by_name}
+    return schemas, rows, {"key": by_key, "name": by_name, "parent": {s: sc["parent"] for s, sc in schemas.items()}}
 
 
-def _load_rules(label: str, text: str) -> dict[str, list[dict]]:
+def _load_rules(label: str, text: str, meta) -> dict[str, list[dict]]:
     rules: dict[str, list[dict]] = {}
     for decl in reader.Reader(text, label).declarations():
         if not isinstance(decl, reader.Declaration) or decl.keyword != "render":
             raise GenError("E0144", f"{decl.where}: template files allow `render` declarations only")
+        meta.check(decl.annotations, decl.keyword)
         anns = decl.all("render")
-        if len(anns) != 1:
-            raise GenError("E0144", f"{decl.where}: render '{decl.name}' requires one @render")
+        if len(anns) != 1 or len(anns[0].texts()) != 1 or not anns[0].texts()[0]:
+            raise GenError("E0144", f"{decl.where}: render '{decl.name}' requires one @render(\"rule\", ...)")
         ann = anns[0]
-        if extra := sorted(set(ann.named) - RENDER_KEYS):
-            raise GenError("E0144", f"{ann.where}: unknown @render key '{extra[0]}'")
-        rules.setdefault(ann.text(), []).append({k: _s(ann.named.get(k, "")) for k in RENDER_KEYS})
+        rules.setdefault(ann.texts()[0], []).append({k: _s(ann.named.get(k, "")) for k in RENDER_KEYS})
     if "file" not in rules:
         raise GenError("E0144", f"{label}: render template requires a `@render(\"file\", ...)` rule")
     return rules
@@ -204,9 +202,8 @@ def _resolve_col(expr: str, ctx: dict, idx: dict) -> str | None:
     if "." in expr:
         sch, col = expr.split(".", 1)
         if sch in idx["key"]:
-            rec = idx["key"][sch].get((ctx.get("parent", ""), ctx.get("name", "")))
-            if rec is None:
-                rec = idx["name"][sch].get(ctx.get("name", ""))
+            rec = (idx["key"][sch].get((ctx.get("parent", ""), ctx.get("name", "")))
+                   if idx["parent"].get(sch) else idx["name"][sch].get(ctx.get("name", "")))
             return rec.get(col) if rec is not None else None
     return None
 
@@ -221,16 +218,14 @@ def _matches(cond: str, ctx: dict, idx: dict, falsy: frozenset[str]) -> bool:
             k, want = (s.strip() for s in clause.split("=", 1))
             if (_resolve_col(k, ctx, idx) or "") != want:
                 return False
-        elif not _truthy(_resolve_col(clause, ctx, idx) or "", falsy):
+        elif not ((v := _resolve_col(clause, ctx, idx) or "") and v.lower() not in falsy):
             return False
     return True
 
 
 def _col_type(expr: str, cur_schema: str, schemas: dict) -> str:
-    if "." in expr:
-        sch, col = expr.split(".", 1)
-        return schemas.get(sch, {}).get("types", {}).get(col, "text")
-    return schemas.get(cur_schema, {}).get("types", {}).get(expr, "text")
+    sch, col = expr.split(".", 1) if "." in expr else (cur_schema, expr)
+    return schemas.get(sch, {}).get("types", {}).get(col, "text")
 
 
 def _render(rule_name: str, rules: dict, schemas: dict, rows: dict, idx: dict,
@@ -246,21 +241,16 @@ def _render(rule_name: str, rules: dict, schemas: dict, rows: dict, idx: dict,
         return ""
     if each := chosen["each"]:
         cur_s = ""
-        if each.startswith("."):
-            cur_s = each[1:]
-            if cur_s not in rows:
-                raise GenError("E0144", f"render '{rule_name}' iterates unknown child schema '{cur_s}'")
-            items = [dict(r) for r in rows[cur_s] if r["parent"] == ctx.get("name", "")]
-        elif each.startswith("#"):
+        if each.startswith("#"):
             raw = _resolve_col(each[1:], ctx, idx)
             if raw is None:
                 raise GenError("E0144", f"render '{rule_name}' iterates unknown list '{each}'")
             items = [{**ctx, "item": it} for it in _csv(raw)]
         else:
-            cur_s = each
+            child, cur_s = each.startswith("."), each.lstrip(".")
             if cur_s not in rows:
                 raise GenError("E0144", f"render '{rule_name}' iterates unknown schema '{cur_s}'")
-            items = [dict(r) for r in rows[cur_s]]
+            items = [dict(r) for r in rows[cur_s] if not child or r["parent"] == ctx.get("name", "")]
         if flt := chosen["filter"]:
             items = [it for it in items if _matches(flt, it, idx, falsy)]
         if uniq := chosen["unique"]:
@@ -274,11 +264,9 @@ def _render(rule_name: str, rules: dict, schemas: dict, rows: dict, idx: dict,
         if not items:
             return chosen["empty"]
         total = str(len(items))
-        parts = []
-        for i, it in enumerate(items):
-            it["index"], it["count"] = str(i), total
-            parts.append(_fill(chosen["body"], rules, schemas, rows, idx, it, falsy, depth + 1))
-        return chosen["sep"].join(parts)
+        return chosen["sep"].join(
+            _fill(chosen["body"], rules, schemas, rows, idx, {**it, "index": str(i), "count": total}, falsy, depth + 1)
+            for i, it in enumerate(items))
     return _fill(chosen["body"], rules, schemas, rows, idx, ctx, falsy, depth + 1)
 
 
@@ -305,11 +293,12 @@ def _fill(body: str, rules: dict, schemas: dict, rows: dict, idx: dict,
 def run_gen_job(job: dict) -> bytes:
     """Worker entry point: validates schemas/rows and renders safe module source text."""
     try:
-        surf = conventions.load_surface(jobs.language(job))
+        lang = jobs.language(job)
+        surf = conventions.load_surface(lang)
         true_s, false_s = surf.part("wrapper", "trueBool"), surf.part("wrapper", "zeroBool")
         falsy = frozenset({false_s.lower(), "no", "0", ""})
-        schemas, rows, idx = _load_tables(job["schemas"], job["data"], job["target_rows"], true_s, false_s)
-        rules = _load_rules(job["template"][0], job["template"][1])
+        schemas, rows, idx = _load_tables(job["schemas"], job["data"], job["target_rows"], true_s, false_s, lang.meta)
+        rules = _load_rules(job["template"][0], job["template"][1], lang.meta)
         text = _render("file", rules, schemas, rows, idx, {}, falsy)
         return json.dumps({"source": text, "diagnostics": []}, sort_keys=True).encode()
     except (GenError, reader.LanguageError, ValueError, KeyError) as err:
@@ -328,15 +317,20 @@ def _resolve_ref(root: str, pkg_roots: dict[str, str], spec: str) -> tuple[str, 
     else:
         base, rel = root, spec
     base_res = os.path.realpath(base)
-    full = os.path.realpath(os.path.join(base_res, rel))
-    if full != base_res and not full.startswith(base_res + os.sep):
+    raw = os.path.normpath(os.path.join(base_res, rel))
+    full = os.path.realpath(raw)
+    if ((raw != base_res and not raw.startswith(base_res + os.sep))
+            or (full != base_res and not full.startswith(base_res + os.sep))):
         raise GenError("E0144", f"generate path '{spec}' escapes package root")
-    return spec, full
+    return spec, raw
 
 
 def _target_rows(run, names: list[str]) -> list[dict]:
-    out = []
+    out, seen = [], set()
     for tname in names:
+        if tname in seen:
+            raise GenError("E0144", f"duplicate from-targets entry '{tname}'")
+        seen.add(tname)
         try:
             tgt = jobs.target_of({**run.base, "target": tname})
         except reader.LanguageError:
@@ -351,8 +345,7 @@ def gen_entry(run, root: str, host: str, entry_json: str):
     entry = json.loads(entry_json)
     out = {"path": "", "module": entry["module"], "digest": "", "deps": [], "absent": [], "diagnostics": []}
     [pkg_info] = yield [("package", root)]
-    pkg_roots = {name: dep_root for name, dep_root, _ in pkg_info.get("uses", ())}
-    pkg_roots[pkg_info["name"]] = root
+    pkg_roots = {**{name: dep_root for name, dep_root, _ in pkg_info.get("uses", ())}, pkg_info["name"]: root}
     try:
         s_refs = [_resolve_ref(root, pkg_roots, s) for s in entry["schema"]]
         d_refs = [_resolve_ref(root, pkg_roots, s) for s in entry.get("data", ())]
@@ -376,7 +369,7 @@ def gen_entry(run, root: str, host: str, entry_json: str):
            "target_rows": t_rows}
     res = json.loads((yield Job("generate", entry["module"], run_gen_job, job,
                                 key("generate", run.identity, entry["module"], host,
-                                    [run.digests[p] for p in present], t_rows))))
+                                    [[lbl, run.digests[p]] for lbl, p in (*s_refs, *d_refs, t_ref)], t_rows))))
     if res["diagnostics"]:
         out["diagnostics"] = [[run.display(os.path.join(root, d[0])) if d[0] else "", *d[1:]]
                               for d in res["diagnostics"]]
@@ -411,12 +404,17 @@ def gen_file(run, owner: str, path: str):
     if path in ginfo["digests"]:
         return ginfo["digests"][path]
     if path in ginfo.get("lazy", ()):
-        [res] = yield [("gen entry", owner, *ginfo["lazy"][path])]
-        if res["diagnostics"]:
-            d = res["diagnostics"][0]
-            raise GenError(d[3], f"{d[0]}: {d[4]}" if d[0] else d[4])
-        return res["digest"] or None
+        return (yield [("gen entry", owner, *ginfo["lazy"][path])])[0]["digest"] or None
     return None
+
+
+def missing_diagnostics(run, path: str):
+    """Returns diagnostics when `path` is a lazy `[[generate]]` module that failed to generate."""
+    if (owner := run.owned_root(path, "generated")) is not None:
+        [ginfo] = yield [("generated", owner)]
+        if path in ginfo.get("lazy", ()):
+            return list((yield [("gen entry", owner, *ginfo["lazy"][path])])[0]["diagnostics"])
+    return []
 
 
 def generated(run, root: str, toml_path: str):
@@ -450,9 +448,8 @@ def generated(run, root: str, toml_path: str):
         out["lazy"] = {str(gdir / f"{m}{run.suffix}"): [m, host, ej] for m, ej in active}
         return out
     results = yield [("gen entry", root, mod, host, ej) for mod, ej in active]
-    out["deps"] = sorted({p for r in results for p in r["deps"]})
-    out["absent"] = sorted({p for r in results for p in r["absent"]})
-    out["diagnostics"] = [d for r in results for d in r["diagnostics"]]
-    out["modules"] = [[r["path"], r["module"]] for r in results if r["path"]]
-    out["digests"] = {r["path"]: r["digest"] for r in results if r["path"]}
-    return out
+    return {"modules": [[r["path"], r["module"]] for r in results if r["path"]],
+            "digests": {r["path"]: r["digest"] for r in results if r["path"]}, "lazy": {},
+            "deps": sorted({p for r in results for p in r["deps"]}),
+            "absent": sorted({p for r in results for p in r["absent"]}),
+            "diagnostics": [d for r in results for d in r["diagnostics"]]}

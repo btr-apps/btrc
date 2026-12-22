@@ -143,7 +143,7 @@ annotation map;
 /// On a `schema` declaration in a `.btrd` table file: declares row columns, required columns,
 /// value types (`text`, `num`, `flag`, `ident`, `list`), parent nesting (`parent`), cross-table
 /// joins (`join`), and strict 1-to-1 parity (`complete` -> `E0146`).
-@on(schema) @takes(0, any) @named(any)
+@on(schema) @takes(0, 1) @named(fields, required, types, parent, join, complete) @words(complete)
 annotation schema;
 
 /// On a `row` declaration in a `.btrd` table file: supplies one typed data record conforming to
@@ -154,7 +154,7 @@ annotation row;
 /// On a `render` declaration in a `.btrd` template file: declares a pure text-generation rule
 /// over validated schema rows (`body`, `each`, `when`, `unless`, `sep`, `empty`, `sort`, `filter`,
 /// `unique`).
-@on(render) @takes(1) @named(any)
+@on(render) @takes(1) @named(body, each, when, unless, sep, empty, sort, filter, unique)
 annotation render;
 
 /// The folder of a package that this one depends on, from this one's folder. A module can import

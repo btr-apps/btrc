@@ -184,8 +184,13 @@ public class ScriptBuiltins {
 			string src = args[0].asText();
 			string sep = args[1].asText();
 			ScriptBuiltins.chargeBytes(src.length, chargeMemory);
+			if (sep.isEmpty) {
+				chargeMemory(src.length + 1);
+			}
 			Vector<string> parts = src.split(sep);
-			chargeMemory(parts.length + 1);
+			if (!sep.isEmpty) {
+				chargeMemory(parts.length + 1);
+			}
 			Vector<ScriptValue> out = Vector<ScriptValue>(parts.length);
 			for (i64 i = 0; i < parts.length; i += 1) {
 				out.push(ScriptValue.ofText(parts[i]));
@@ -221,6 +226,9 @@ public class ScriptBuiltins {
 					if (start < 0) {
 						start = 0;
 					}
+					if (start > s.length) {
+						start = s.length;
+					}
 					if (end > s.length) {
 						end = s.length;
 					}
@@ -233,6 +241,9 @@ public class ScriptBuiltins {
 					i64 end = args.length == 3 ? args[2].asInt() : items.length;
 					if (start < 0) {
 						start = 0;
+					}
+					if (start > items.length) {
+						start = items.length;
 					}
 					if (end > items.length) {
 						end = items.length;

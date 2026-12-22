@@ -28,6 +28,7 @@ sdk-header = [
 	"sys/socket.h",
 	"netinet/in.h",
 	"poll.h",
+	"fcntl.h",
 ]
 symbols = [
 	"socket",
@@ -44,6 +45,9 @@ symbols = [
 	"getsockname",
 	"getpeername",
 	"poll",
+	"fcntl",
+	"F_SETFD",
+	"FD_CLOEXEC",
 	"AF_INET",
 	"AF_INET6",
 	"SOCK_STREAM",
@@ -61,6 +65,9 @@ symbols = [
 	"POLLERR",
 	"POLLHUP",
 ]
+
+[native.bindings.overrides.fcntl]
+variadic = ["int"]
 
 [native.bindings.overrides.accept.parameters]
 arg1 = "nullable"

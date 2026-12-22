@@ -34,20 +34,23 @@ public class ECDSA {
 		}
 		BigInt n = P256Point.order();
 		BigInt d = BigInt.fromBigEndian(privateKey);
-		if (d.isZero() || d.compare(n) >= 0) {
-			throw InvalidKeyError("ECDSA P-256 private key must satisfy 1 <= d < n");
-		}
-		BigInt z = BigInt.fromBigEndian(hash32);
-		BigInt zMod = z.mod(n);
-		MemoryRange<u8> xBytes = d.toBigEndian(32);
-		MemoryRange<u8> hBytes = zMod.toBigEndian(32);
-		MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
-
-		// RFC 6979 §3.2 deterministic HMAC-DRBG initialization (SHA-256, qlen == hlen == 256).
-		MemoryRange<u8> v = MemoryRange.allocate<u8>(32);
-		v.fill(0x01);
-		MemoryRange<u8> kKey = MemoryRange.allocate<u8>(32);
+		MemoryRange<u8> xBytes = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> v = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> kKey = MemoryRange.allocate<u8>(0);
 		try {
+			if (d.isZero() || d.compare(n) >= 0) {
+				throw InvalidKeyError("ECDSA P-256 private key must satisfy 1 <= d < n");
+			}
+			BigInt z = BigInt.fromBigEndian(hash32);
+			BigInt zMod = z.mod(n);
+			xBytes = d.toBigEndian(32);
+			MemoryRange<u8> hBytes = zMod.toBigEndian(32);
+			MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
+
+			// RFC 6979 §3.2 deterministic HMAC-DRBG initialization (SHA-256, qlen == hlen == 256).
+			v = MemoryRange.allocate<u8>(32);
+			v.fill(0x01);
+			kKey = MemoryRange.allocate<u8>(32);
 			MemoryRange<u8> nextK = ECDSA.hmacConcat(kKey, v, 0x00, xBytes, hBytes);
 			ConstantTime.wipe(kKey);
 			kKey = nextK;
@@ -68,16 +71,25 @@ public class ECDSA {
 				ConstantTime.wipe(v);
 				v = nextV;
 				BigInt k = BigInt.fromBigEndian(v);
+				P256Point rPt = P256Point.infinity();
+				BigInt rx = BigInt.zero();
+				BigInt ry = BigInt.zero();
+				BigInt kInv = BigInt.zero();
+				BigInt rd = BigInt.zero();
+				BigInt zPlusRd = BigInt.zero();
 				try {
 					if (!k.isZero() && k.compare(n) < 0) {
-						P256Point rPt = g.scalarMult(k);
+						rPt = g.scalarMult(k);
 						if (!rPt.isInfinity()) {
-							var (rx, _) = rPt.toAffine();
-							BigInt r = rx.mod(n);
+							var (ax, ay) = rPt.toAffineConstantTime();
+							rx = ax;
+							ry = ay;
+							BigInt r = rx.modReduceConstantTime(n);
 							if (!r.isZero()) {
-								BigInt kInv = k.modPowConstantTime(nMinus2, n, 256);
-								BigInt s = kInv.modMul(zMod.modAdd(r.modMul(d, n), n), n);
-								kInv.wipe();
+								kInv = k.modPowConstantTime(nMinus2, n, 256);
+								rd = r.modMulConstantTime(d, n);
+								zPlusRd = zMod.modAddConstantTime(rd, n);
+								BigInt s = kInv.modMulConstantTime(zPlusRd, n);
 								if (!s.isZero()) {
 									MemoryRange<u8> rOut = r.toBigEndian(32);
 									MemoryRange<u8> sOut = s.toBigEndian(32);
@@ -93,6 +105,12 @@ public class ECDSA {
 					}
 				} finally {
 					k.wipe();
+					rPt.wipe();
+					rx.wipe();
+					ry.wipe();
+					kInv.wipe();
+					rd.wipe();
+					zPlusRd.wipe();
 				}
 				nextK = ECDSA.hmacConcat(kKey, v, 0x00, empty, empty);
 				ConstantTime.wipe(kKey);

@@ -319,18 +319,24 @@ public class AESGCM {
 
 	/// Encrypts `plaintext` with `aad` using pre-expanded `key`, returning `ciphertext || 16-byte tag`.
 	public static MemoryRange<u8> sealWithKey(AESGCMKey key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad) {
+		if (plaintext.length > 68719476704) {
+			throw InvalidArgumentError("AES-GCM plaintext exceeds NIST SP 800-38D 32-bit counter limit");
+		}
 		MemoryRange<u8> j0 = AESGCM.buildJ0(key, nonce);
 		MemoryRange<u8> icb = MemoryRange.allocate<u8>(16);
-		icb.copyFrom(j0);
-		AESGCM.inc32(icb);
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + 16);
-		MemoryRange<u8> ctSlice = out.slice(0, plaintext.length);
-		MemoryRange<u8> tagSlice = out.slice(plaintext.length, 16);
-		AESGCM.gctr(key, icb, plaintext, ctSlice);
-		AESGCM.computeTag(key, j0, aad, ctSlice, tagSlice);
-		ConstantTime.wipe(j0);
-		ConstantTime.wipe(icb);
-		return out;
+		try {
+			icb.copyFrom(j0);
+			AESGCM.inc32(icb);
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + 16);
+			MemoryRange<u8> ctSlice = out.slice(0, plaintext.length);
+			MemoryRange<u8> tagSlice = out.slice(plaintext.length, 16);
+			AESGCM.gctr(key, icb, plaintext, ctSlice);
+			AESGCM.computeTag(key, j0, aad, ctSlice, tagSlice);
+			return out;
+		} finally {
+			ConstantTime.wipe(j0);
+			ConstantTime.wipe(icb);
+		}
 	}
 
 	/// Verifies the tag in constant time BEFORE decrypting; throws `AuthenticationError` on failure.
@@ -338,26 +344,30 @@ public class AESGCM {
 		if (ciphertextAndTag.length < 16) {
 			throw AuthenticationError("AES-GCM ciphertext shorter than 16-byte tag");
 		}
-		MemoryRange<u8> j0 = AESGCM.buildJ0(key, nonce);
 		i64 ctLen = ciphertextAndTag.length - 16;
-		MemoryRange<u8> ctSlice = ciphertextAndTag.slice(0, ctLen);
-		MemoryRange<u8> givenTag = ciphertextAndTag.slice(ctLen, 16);
-		MemoryRange<u8> expectedTag = MemoryRange.allocate<u8>(16);
-		AESGCM.computeTag(key, j0, aad, ctSlice, expectedTag);
-		bool ok = ConstantTime.equals(expectedTag, givenTag);
-		ConstantTime.wipe(expectedTag);
-		if (!ok) {
-			ConstantTime.wipe(j0);
-			throw AuthenticationError("AES-GCM tag verification failed");
+		if (ctLen > 68719476704) {
+			throw InvalidArgumentError("AES-GCM ciphertext exceeds NIST SP 800-38D 32-bit counter limit");
 		}
+		MemoryRange<u8> j0 = AESGCM.buildJ0(key, nonce);
 		MemoryRange<u8> icb = MemoryRange.allocate<u8>(16);
-		icb.copyFrom(j0);
-		AESGCM.inc32(icb);
-		MemoryRange<u8> pt = MemoryRange.allocate<u8>(ctLen);
-		AESGCM.gctr(key, icb, ctSlice, pt);
-		ConstantTime.wipe(j0);
-		ConstantTime.wipe(icb);
-		return pt;
+		MemoryRange<u8> expectedTag = MemoryRange.allocate<u8>(16);
+		try {
+			MemoryRange<u8> ctSlice = ciphertextAndTag.slice(0, ctLen);
+			MemoryRange<u8> givenTag = ciphertextAndTag.slice(ctLen, 16);
+			AESGCM.computeTag(key, j0, aad, ctSlice, expectedTag);
+			if (!ConstantTime.equals(expectedTag, givenTag)) {
+				throw AuthenticationError("AES-GCM tag verification failed");
+			}
+			icb.copyFrom(j0);
+			AESGCM.inc32(icb);
+			MemoryRange<u8> pt = MemoryRange.allocate<u8>(ctLen);
+			AESGCM.gctr(key, icb, ctSlice, pt);
+			return pt;
+		} finally {
+			ConstantTime.wipe(expectedTag);
+			ConstantTime.wipe(j0);
+			ConstantTime.wipe(icb);
+		}
 	}
 
 	/// One-shot AES-128-GCM / AES-256-GCM authenticated encryption returning `ciphertext || 16-byte tag`.

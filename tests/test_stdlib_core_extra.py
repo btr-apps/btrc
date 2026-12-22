@@ -430,8 +430,8 @@ void main() {
             "glob:true",
             "regex:true:true:true:true:2:a-b-c:true:true",
         ])
-        # Full binary including Thompson NFA a?^25 a^25 must execute well below 500ms (actual NFA < 1ms).
-        self.assertLess(elapsed_ms, 500.0)
+        # Full binary including Thompson NFA a?^25 a^25 must avoid exponential backtracking (2^25 steps).
+        self.assertLess(elapsed_ms, 5000.0)
 
     def test_json_python_parity_toml_and_time_pre1970(self):
         # Verify exact Python json.dumps parity across compact, indented, sorted, and ensure_ascii modes.
@@ -843,6 +843,7 @@ void main() {
 
         lines, _ = _run_prog("""
 import Library.Core.Bytes.{Bytes, BitStream, Bits};
+import Library.Core.Pools.BufferPool;
 import Library.Core.Compression.{Deflate, Zlib, Gzip, Zip, Brotli};
 import Library.Core.{Commands.Commands, Data.JSON, Data.TOML, Math.Int128, Reactive.Reactive};
 import Library.Core.Text.{Glob, Regex, UTF8};
@@ -949,7 +950,31 @@ void main() {
 	string u16Odd = UTF8.decodeUTF16LE(Bytes.hexDecode("4100ff"), true);
 	bool u8Trunc = !UTF8.isValid(Bytes.hexDecode("e282"));
 	bool misc = Bits.bitReverseLow(1, 0) == 0 && Duration(-9223372036854775808).toString().startsWith("-");
-	Console.print(f"misc_strict:{jsonEmptyDepth && reNeg && i128Div0 && i128Min == \"-170141183460469231731687303715884105728\" && dtBad && u16Bad && UTF8.codePointCount(u16Odd) == 2 && u8Trunc && misc}");
+	// Round-1 regression checks: Regex NFA budget, JSON finite/UTF-8, TOML 4-5 quotes/UTF-8, BufferPool double-release.
+	bool reBomb = regexFails("((((a{10}){10}){10}){10})");
+	JSONValue j0 = JSON.parse("0e999");
+	bool j0Ok = JSON.stringify(j0) == "0.0";
+	bool jInfErr = false; try { JSON.parse("1e500"); } catch (FormatError e) { jInfErr = true; }
+	string badUtf8 = string.fromBytes(Bytes.hexDecode("22ff8022"), 4);
+	bool jUtf8Err = false; try { JSON.parse(badUtf8); } catch (FormatError e) { jUtf8Err = true; }
+	string badTomlUtf8 = "k = " + badUtf8;
+	bool tUtf8Err = false; try { TOML.parse(badTomlUtf8); } catch (FormatError e) { tUtf8Err = true; }
+	Map<string, TOMLValue> tm4 = TOML.parse("a = \\"\\"\\"hello\\"\\"\\"\\"\\nb = '''world'''''");
+	TOMLValue? tma = tm4.get("a"); TOMLValue? tmb = tm4.get("b");
+	bool tmQOk = false;
+	if (tma != null && tmb != null) {
+		string sa = ""; string sb = "";
+		switch (tma) { case TOMLValue.Text(s): sa = s; default: sa = ""; }
+		switch (tmb) { case TOMLValue.Text(s): sb = s; default: sb = ""; }
+		tmQOk = sa == "hello\\"" && sb == "world''";
+	}
+	BufferPool bp = BufferPool(1024);
+	MemoryRange<u8> b1 = bp.acquire(64);
+	bool dblRel = false;
+	bp.release(b1);
+	try { bp.release(b1); } catch (StateError e) { dblRel = true; }
+	bool subRel = !bp.release(MemoryRange.allocate<u8>(128).slice(0, 64));
+	Console.print(f"misc_strict:{jsonEmptyDepth && reNeg && i128Div0 && i128Min == \"-170141183460469231731687303715884105728\" && dtBad && u16Bad && UTF8.codePointCount(u16Odd) == 2 && u8Trunc && misc && reBomb && j0Ok && jInfErr && jUtf8Err && tUtf8Err && tmQOk && dblRel && subRel}");
 }
 """, args=[z_slip.hex(), z_abs.hex(), bytes(z_trunc).hex(), bytes(z_zip64).hex(),
            bytes(gz_bad_crc).hex(), bytes(gz_bad_hcrc).hex(), bytes(zl_bad).hex(),

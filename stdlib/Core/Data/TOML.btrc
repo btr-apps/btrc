@@ -7,6 +7,7 @@ import Library.Core.Math;
 import Library.Core.String;
 import Library.Core.StringBuilder;
 import Library.Core.Text.SyntaxTables;
+import Library.Core.Text.UTF8;
 import Library.Core.Vector;
 
 /// Tagged-union representation of a TOML v1.0 value.
@@ -420,7 +421,17 @@ class TOMLParser {
 			u8 c = self.src.byteAt(self.pos);
 			if (multiline) {
 				if (c == 34 && self.pos + 2 < n && self.src.byteAt(self.pos + 1) == 34 && self.src.byteAt(self.pos + 2) == 34) {
-					self.pos += 3;
+					i64 qCount = 3;
+					while (self.pos + qCount < n && self.src.byteAt(self.pos + qCount) == 34) {
+						qCount += 1;
+					}
+					if (qCount > 5) {
+						throw FormatError("too many consecutive quotes in multiline TOML basic string");
+					}
+					for (i64 qi = 3; qi < qCount; qi += 1) {
+						sb.appendByte(34);
+					}
+					self.pos += qCount;
 					return sb.toString();
 				}
 				if ((c < 0x20 && c != 9 && c != 10 && c != 13) || c == 0x7F) {
@@ -502,8 +513,15 @@ class TOMLParser {
 			u8 c = self.src.byteAt(self.pos);
 			if (multiline) {
 				if (c == 39 && self.pos + 2 < n && self.src.byteAt(self.pos + 1) == 39 && self.src.byteAt(self.pos + 2) == 39) {
-					string out = self.src.slice(start, self.pos);
-					self.pos += 3;
+					i64 qCount = 3;
+					while (self.pos + qCount < n && self.src.byteAt(self.pos + qCount) == 39) {
+						qCount += 1;
+					}
+					if (qCount > 5) {
+						throw FormatError("too many consecutive quotes in multiline TOML literal string");
+					}
+					string out = self.src.slice(start, self.pos + (qCount - 3));
+					self.pos += qCount;
 					return out;
 				}
 				if ((c < 0x20 && c != 9 && c != 10 && c != 13) || c == 0x7F) {
@@ -795,6 +813,9 @@ class TOMLParser {
 public class TOML {
 	/// Parses a TOML v1.0 document into its root table map, enforcing `maxDepth` nesting and strict v1.0 rules.
 	public static Map<string, TOMLValue> parse(string text, i64 maxDepth = 64) {
+		if (!UTF8.isValidString(text)) {
+			throw FormatError("invalid UTF-8 in TOML input");
+		}
 		TOMLParser p = TOMLParser(text, maxDepth);
 		return p.parseDocument();
 	}

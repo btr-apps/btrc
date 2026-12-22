@@ -130,11 +130,27 @@ public class CompiledScript {
 		}
 		for (i64 f = 0; f < self.functions.length; f += 1) {
 			CompiledFunction fn = self.functions[f];
-			if (fn.localCount < fn.params.length) {
-				throw ScriptRuntimeError(f"invalid bytecode: localCount < arity in '{fn.name}'");
+			if (fn.localCount < fn.params.length || fn.localCount > 1024) {
+				throw ScriptRuntimeError(f"invalid bytecode: localCount out of bounds in '{fn.name}'");
 			}
 			if (fn.captureSlots.length != fn.captureIsLocal.length) {
 				throw ScriptRuntimeError(f"invalid bytecode: mismatched capture metadata in '{fn.name}'");
+			}
+			for (i64 ci = 0; ci < fn.chunk.constants.length; ci += 1) {
+				switch (fn.chunk.constants[ci].data) {
+					case ScriptData.Null:
+						i64 okNull = 0;
+					case ScriptData.Bool(_):
+						i64 okBool = 0;
+					case ScriptData.Int(_):
+						i64 okInt = 0;
+					case ScriptData.Float(_):
+						i64 okFloat = 0;
+					case ScriptData.Text(_):
+						i64 okText = 0;
+					default:
+						throw ScriptRuntimeError(f"invalid bytecode: forbidden runtime value in constant pool of '{fn.name}'");
+				}
 			}
 		}
 		for (i64 f = 0; f < self.functions.length; f += 1) {

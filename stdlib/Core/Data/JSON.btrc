@@ -225,7 +225,7 @@ class JSONParser {
 			}
 		}
 		f64? fv = raw.parseF64();
-		if (fv == null) {
+		if (fv == null || !Math.isFinite(fv)) {
 			throw FormatError("failed to parse JSON number");
 		}
 		return JSONValue.Number(fv);
@@ -308,6 +308,9 @@ class JSONParser {
 public class JSON {
 	/// Parses a strict RFC 8259 JSON document, enforcing `maxDepth` nesting limit.
 	public static JSONValue parse(string text, i64 maxDepth = 128) {
+		if (!UTF8.isValidString(text)) {
+			throw FormatError("invalid UTF-8 in JSON input");
+		}
 		JSONParser p = JSONParser(text, maxDepth);
 		return p.parseRoot();
 	}

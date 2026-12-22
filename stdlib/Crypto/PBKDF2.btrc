@@ -24,37 +24,43 @@ public class PBKDF2 {
 		HMAC mac = HMAC(algo, password);
 		MemoryRange<u8> intBlock = MemoryRange.allocate<u8>(4);
 		MemoryRange<u8> acc = MemoryRange.allocate<u8>(hLen);
-		i64 written = 0;
-		for (i64 b = 1; b <= blockCount; b += 1) {
-			Endian.writeBE32(intBlock, 0, u32(b));
-			mac.reset();
-			mac.update(salt);
-			mac.update(intBlock);
-			MemoryRange<u8> u = mac.finish();
-			for (i64 i = 0; i < hLen; i += 1) {
-				acc[i] = u[i];
-			}
-			for (i64 iter = 2; iter <= iterations; iter += 1) {
+		MemoryRange<u8> u = MemoryRange.allocate<u8>(0);
+		try {
+			i64 written = 0;
+			for (i64 b = 1; b <= blockCount; b += 1) {
+				Endian.writeBE32(intBlock, 0, u32(b));
 				mac.reset();
-				mac.update(u);
-				MemoryRange<u8> next = mac.finish();
-				ConstantTime.wipe(u);
-				u = next;
+				mac.update(salt);
+				mac.update(intBlock);
+				u = mac.finish();
 				for (i64 i = 0; i < hLen; i += 1) {
-					acc[i] = acc[i] ^ u[i];
+					acc[i] = u[i];
 				}
+				for (i64 iter = 2; iter <= iterations; iter += 1) {
+					mac.reset();
+					mac.update(u);
+					MemoryRange<u8> next = mac.finish();
+					ConstantTime.wipe(u);
+					u = next;
+					for (i64 i = 0; i < hLen; i += 1) {
+						acc[i] = acc[i] ^ u[i];
+					}
+				}
+				ConstantTime.wipe(u);
+				u = MemoryRange.allocate<u8>(0);
+				i64 take = dkLen - written;
+				if (take > hLen) {
+					take = hLen;
+				}
+				for (i64 i = 0; i < take; i += 1) {
+					dk[written + i] = acc[i];
+				}
+				written += take;
 			}
+			return dk;
+		} finally {
 			ConstantTime.wipe(u);
-			i64 take = dkLen - written;
-			if (take > hLen) {
-				take = hLen;
-			}
-			for (i64 i = 0; i < take; i += 1) {
-				dk[written + i] = acc[i];
-			}
-			written += take;
+			ConstantTime.wipe(acc);
 		}
-		ConstantTime.wipe(acc);
-		return dk;
 	}
 }

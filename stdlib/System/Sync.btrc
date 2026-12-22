@@ -137,6 +137,14 @@ public class BlockingQueue<T> {
 	}
 
 	~BlockingQueue() {
+		QueueNode<T>? cur = self.head;
+		self.head = null;
+		self.tail = null;
+		while (cur != null) {
+			QueueNode<T>? nxt = cur.next;
+			cur.next = null;
+			cur = nxt;
+		}
 		try {
 			close(self.emptyRfd);
 		} catch (IError ignored) {}

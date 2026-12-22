@@ -52,6 +52,8 @@
       checks = each (pkgs: {
         tests = pkgs.runCommand "btrc-next-tests" {
           nativeBuildInputs = [ pkgs.python314 pkgs.stdenv.cc ];
+          buildInputs = lib.optionals pkgs.stdenv.isDarwin [ pkgs.apple-sdk ];
+          SDKROOT = lib.optionalString pkgs.stdenv.isLinux "${pkgs.stdenv.cc.libc.dev}";
         } ''
           cp -r ${checked} work
           chmod -R u+w work

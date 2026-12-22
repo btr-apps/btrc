@@ -52,58 +52,42 @@ public class File {
 		self.fd.close();
 	}
 
-	/// Opens an existing file for reading.
-	public static File openRead(string path) {
+	private static File openChecked(string path, i32 flags, u32 mode) {
 		try {
-			FileDescriptor fd = FileDescriptor(open(path, i32(O_RDONLY()), 0));
+			i32 raw = open(path, flags, mode);
+			try {
+				fcntl(raw, i32(F_SETFD()), i32(FD_CLOEXEC()));
+			} catch (IError ignored) {}
+			FileDescriptor fd = FileDescriptor(raw);
 			return File(fd, path);
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, path);
 		}
+	}
+
+	/// Opens an existing file for reading.
+	public static File openRead(string path) {
+		return File.openChecked(path, i32(O_RDONLY()), 0);
 	}
 
 	/// Opens or creates a file for writing (truncating any existing contents).
 	public static File openWrite(string path, u32 mode = 0o644) {
-		try {
-			i32 flags = i32(O_WRONLY() | O_CREAT() | O_TRUNC());
-			FileDescriptor fd = FileDescriptor(open(path, flags, mode));
-			return File(fd, path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		return File.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_TRUNC()), mode);
 	}
 
 	/// Opens or creates a file for appending at the end.
 	public static File openAppend(string path, u32 mode = 0o644) {
-		try {
-			i32 flags = i32(O_WRONLY() | O_CREAT() | O_APPEND());
-			FileDescriptor fd = FileDescriptor(open(path, flags, mode));
-			return File(fd, path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		return File.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_APPEND()), mode);
 	}
 
 	/// Creates or truncates a file for reading and writing.
 	public static File create(string path, u32 mode = 0o644) {
-		try {
-			i32 flags = i32(O_CREAT() | O_RDWR() | O_TRUNC());
-			FileDescriptor fd = FileDescriptor(open(path, flags, mode));
-			return File(fd, path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		return File.openChecked(path, i32(O_CREAT() | O_RDWR() | O_TRUNC()), mode);
 	}
 
 	/// Creates a brand-new file exclusively (failing with `AlreadyExists` if present).
 	static File createExclusive(string path, u32 mode = 0o600) {
-		try {
-			i32 flags = i32(O_RDWR() | O_CREAT() | O_EXCL());
-			FileDescriptor fd = FileDescriptor(open(path, flags, mode));
-			return File(fd, path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		return File.openChecked(path, i32(O_RDWR() | O_CREAT() | O_EXCL()), mode);
 	}
 
 	/// Whether this file handle has been closed.

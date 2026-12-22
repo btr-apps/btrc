@@ -316,6 +316,134 @@ void main() {
             "30",
         ])
 
+    def test_crypto_and_scripting_round1_hardening(self):
+        lines = _run(r"""import Library.Crypto.{Channel, Errors};
+import Library.Scripting.{OpcodeTable, ScriptBytecode, ScriptEngine, ScriptError, ScriptPermissions, ScriptVM, ScriptValue};
+
+void main() {
+	// 1. SecureChannel rejects replay via second acceptPeerHeader() call.
+	MemoryRange<u8> shared = MemoryRange.allocate<u8>(32);
+	shared[0] = 0x42;
+	SecureChannel a = SecureChannel.createInitiator(shared);
+	bool chOk = false;
+	try {
+		SecureChannel b = SecureChannel.createResponder(shared);
+		try {
+			MemoryRange<u8> hdrA = a.outboundHeader();
+			b.acceptPeerHeader(hdrA);
+			MemoryRange<u8> f1 = a.send("pay $100".toBytes());
+			ChannelReceive r1 = b.receive(f1);
+			bool firstOk = false;
+			switch (r1) {
+				case ChannelReceive.Message(p):
+					firstOk = string.fromBytes(p, p.length) == "pay $100";
+				default:
+					firstOk = false;
+			}
+			bool secondRejected = false;
+			try {
+				b.acceptPeerHeader(hdrA);
+			} catch (StateError e) {
+				secondRejected = true;
+			}
+			chOk = firstOk && secondRejected;
+		} finally {
+			b.close();
+		}
+	} finally {
+		a.close();
+	}
+	Console.print(chOk);
+
+	// 2. Scripting slice(start > len), localCount/PushTry/split("") budgets, and forged Func constant pool.
+	ScriptEngine eng = ScriptEngine();
+	ScriptVM vm = ScriptVM(ScriptPermissions.strict(5000, 16, 200));
+	string slStr = eng.eval("slice(\"abc\", 10)").toString();
+	string slLst = eng.eval("str(slice([1, 2], 5))").toString();
+	bool forgedLocals = false;
+	try {
+		CompiledFunction f = CompiledFunction("big");
+		f.localCount = 50000;
+		f.chunk.emit(ScriptOpcode.LoadNull, 0, 0, 1);
+		f.chunk.emit(ScriptOpcode.Return, 0, 0, 1);
+		Vector<CompiledFunction> fs = [f];
+		vm.run(CompiledScript(fs));
+	} catch (ScriptRuntimeError e) { forgedLocals = true; }
+	bool recLocalsHit = false;
+	try {
+		ScriptEngine eLim = ScriptEngine(ScriptPermissions.strict(10000, 16, 20));
+		eLim.eval("fn f(n) { let a=1; let b=2; let c=3; let d=4; let e=5; let g=6; if (n > 0) { return f(n - 1); } return a+b+c+d+e+g; } f(10)");
+	} catch (ScriptBudgetError e) { recLocalsHit = true; }
+	bool pushTryHit = false;
+	try {
+		ScriptVM vmLim = ScriptVM(ScriptPermissions.strict(5000, 4, 20));
+		CompiledFunction f = CompiledFunction("pt");
+		f.localCount = 1;
+		f.chunk.emit(ScriptOpcode.PushTry, 0, 0, 1);
+		f.chunk.emit(ScriptOpcode.Jump, 0, 0, 1);
+		Vector<CompiledFunction> fs = [f];
+		vmLim.run(CompiledScript(fs));
+	} catch (ScriptBudgetError e) { pushTryHit = true; }
+	bool forgedFuncConst = false;
+	try {
+		CompiledFunction f = CompiledFunction("steal");
+		f.chunk.constants.push(ScriptValue.ofFunc(0));
+		f.chunk.emit(ScriptOpcode.Const, 0, 0, 1);
+		f.chunk.emit(ScriptOpcode.Call, 0, 0, 1);
+		f.chunk.emit(ScriptOpcode.Return, 0, 0, 1);
+		Vector<CompiledFunction> fs = [f];
+		vm.run(CompiledScript(fs));
+	} catch (ScriptRuntimeError e) { forgedFuncConst = true; }
+	bool splitEmptyHit = false;
+	try {
+		ScriptPermissions sp = ScriptPermissions.strict(5000, 16, 20);
+		sp.allowBuiltin("split");
+		ScriptEngine eSplit = ScriptEngine(sp);
+		eSplit.eval("split(\"abcdefghijklmnopqrstuvwxyz0123456789\", \"\")");
+	} catch (ScriptBudgetError e) { splitEmptyHit = true; }
+	Console.print(slStr == "" && slLst == "[]" && forgedLocals && recLocalsHit && pushTryHit && forgedFuncConst && splitEmptyHit);
+}
+""", deps=("Library.Core", "Library.Crypto", "Library.Scripting"))
+        self.assertEqual(lines, ["true", "true"])
+
+        # 3. Cross-target verify Web (WebCrypto WebIDL) and Windows (BCryptGenRandom) CSPRNG backends.
+        import os
+        with tempfile.TemporaryDirectory() as raw:
+            td = Path(raw)
+            pkg = td / "CryptoCross"
+            pkg.mkdir()
+            (pkg / "package.btrd").write_text("package CryptoCross;\ndependency Library.Core;\ndependency Library.Crypto;\n")
+            (pkg / "Main.btrc").write_text(
+                "import Library.Crypto.SystemRandom;\n"
+                "void main() {\n"
+                "\tMemoryRange<u8> r = SystemRandom.bytes(32);\n"
+                "\tConsole.print(r.length);\n"
+                "}\n"
+            )
+            r_web = build(pkg, td / "store_web", target="web", jobs=2, check_only=True)
+            self.assertEqual(r_web.diagnostics, [], r_web.diagnostics)
+            win_sdk = td / "win_sdk"
+            (win_sdk / "usr" / "include").mkdir(parents=True)
+            (win_sdk / "usr" / "include" / "windows.h").write_text(
+                "typedef unsigned char UCHAR; typedef UCHAR *PUCHAR;\n"
+                "typedef unsigned long ULONG; typedef long NTSTATUS;\n"
+            )
+            (win_sdk / "usr" / "include" / "bcrypt.h").write_text(
+                "typedef void *BCRYPT_ALG_HANDLE;\n"
+                "#define BCRYPT_USE_SYSTEM_PREFERRED_RNG 2U\n"
+                "NTSTATUS BCryptGenRandom(BCRYPT_ALG_HANDLE hAlgorithm, PUCHAR pbBuffer, ULONG cbBuffer, ULONG dwFlags);\n"
+            )
+            old_sdk = os.environ.get("SDKROOT")
+            try:
+                os.environ["SDKROOT"] = str(win_sdk)
+                r_win = build(pkg, td / "store_win", target="windows", jobs=2, check_only=True)
+                self.assertEqual(r_win.diagnostics, [], r_win.diagnostics)
+            finally:
+                if old_sdk is None:
+                    os.environ.pop("SDKROOT", None)
+                else:
+                    os.environ["SDKROOT"] = old_sdk
+
 
 if __name__ == "__main__":
     unittest.main()

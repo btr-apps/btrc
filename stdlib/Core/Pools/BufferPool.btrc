@@ -94,16 +94,27 @@ public class BufferPool {
 	}
 
 	/// Returns `buf` to its power-of-two bucket if eligible and within `maxRetainedBytes`.
-	/// Returns `true` if cached in the pool, or `false` if dropped.
+	/// Throws `StateError` on double release of an already-pooled buffer.
+	/// Returns `true` if cached in the pool, or `false` if dropped (or if `buf` is a sub-slice).
 	public bool release(MemoryRange<u8> buf) {
+		if (!buf.coversFullBacking()) {
+			return false;
+		}
 		i64 idx = BufferPool.exactBucket(buf.length);
 		if (idx < 0) {
 			return false;
 		}
-		if (self.retained + buf.length > self.maxBytes) {
+		PoolBucket bucket = self.buckets.get(idx);
+		u64 addr = buf.addressIdentity();
+		for (i64 i = 0; i < bucket.items.length; i += 1) {
+			if (bucket.items.get(i).addressIdentity() == addr) {
+				throw StateError("BufferPool: double release of buffer");
+			}
+		}
+		if (buf.length > self.maxBytes - self.retained) {
 			return false;
 		}
-		self.buckets.get(idx).items.push(buf);
+		bucket.items.push(buf);
 		self.retained += buf.length;
 		self.idleCount += 1;
 		return true;

@@ -13,7 +13,7 @@ public class RangeMaximum {
 
 	/// Creates a segment tree of `length` elements, each initialized to `initial`.
 	public RangeMaximum(i64 length, i64 initial = -9223372036854775808) {
-		if (length < 0) {
+		if (length < 0 || length > 1152921504606846976) {
 			throw IndexError(length, 0);
 		}
 		self.count = length;

@@ -179,6 +179,9 @@ public class ChaCha20Poly1305 {
 		if (nonce.length != 12) {
 			throw InvalidKeyError("ChaCha20Poly1305 nonce must be 12 bytes");
 		}
+		if (plaintext.length > 274877906880) {
+			throw InvalidArgumentError("ChaCha20Poly1305 plaintext exceeds RFC 8439 counter limit");
+		}
 		if (out.length < plaintext.length + 16) {
 			throw InvalidArgumentError("ChaCha20Poly1305 output buffer too small");
 		}
@@ -207,6 +210,9 @@ public class ChaCha20Poly1305 {
 			throw AuthenticationError("ciphertext shorter than 16-byte Poly1305 tag");
 		}
 		i64 ctLen = ciphertextAndTag.length - 16;
+		if (ctLen > 274877906880) {
+			throw InvalidArgumentError("ChaCha20Poly1305 ciphertext exceeds RFC 8439 counter limit");
+		}
 		if (out.length < ctLen) {
 			throw InvalidArgumentError("ChaCha20Poly1305 plaintext buffer too small");
 		}

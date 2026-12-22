@@ -48,14 +48,30 @@ public class P256Point {
 		return self.z.isZero();
 	}
 
-	/// Converts this homogeneous projective point `(X : Y : Z)` to affine `(X/Z, Y/Z)` (throws on infinity).
-	public (BigInt, BigInt) toAffine() {
+	/// Converts this homogeneous projective point `(X : Y : Z)` to affine `(X/Z, Y/Z)` in constant time.
+	public (BigInt, BigInt) toAffineConstantTime() {
 		if (self.z.isZero()) {
 			throw InvalidKeyError("cannot convert point at infinity to affine coordinates");
 		}
 		BigInt p = P256Point.prime();
-		BigInt zInv = self.z.modPow(p.sub(BigInt.fromU64(2)), p);
-		return (self.x.modMul(zInv, p), self.y.modMul(zInv, p));
+		BigInt zInv = self.z.modPowConstantTime(p.sub(BigInt.fromU64(2)), p, 256);
+		try {
+			return (self.x.modMulConstantTime(zInv, p), self.y.modMulConstantTime(zInv, p));
+		} finally {
+			zInv.wipe();
+		}
+	}
+
+	/// Wipes projective coordinates in place.
+	public void wipe() {
+		self.x.wipe();
+		self.y.wipe();
+		self.z.wipe();
+	}
+
+	/// Converts this homogeneous projective point `(X : Y : Z)` to affine `(X/Z, Y/Z)` (throws on infinity).
+	public (BigInt, BigInt) toAffine() {
+		return self.toAffineConstantTime();
 	}
 
 	/// Complete Renes-Costello-Batina (2015) Algorithm 4 projective addition for `a = -3` (zero special cases).
@@ -273,16 +289,24 @@ public class ECDH {
 	/// Computes the 32-byte P-256 ECDH shared secret (affine X coordinate), validating the peer point.
 	public static MemoryRange<u8> sharedSecretP256(MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey) {
 		BigInt d = ECDH.validateP256Scalar(privateKey);
+		P256Point shared = P256Point.infinity();
+		BigInt sx = BigInt.zero();
+		BigInt sy = BigInt.zero();
 		try {
 			P256Point peer = P256Point.decodeUncompressed(peerPublicKey);
-			P256Point shared = peer.scalarMult(d);
+			shared = peer.scalarMult(d);
 			if (shared.isInfinity()) {
 				throw InvalidKeyError("P-256 ECDH produced point at infinity");
 			}
-			var (sx, _) = shared.toAffine();
+			var (ax, ay) = shared.toAffineConstantTime();
+			sx = ax;
+			sy = ay;
 			return sx.toBigEndian(32);
 		} finally {
 			d.wipe();
+			shared.wipe();
+			sx.wipe();
+			sy.wipe();
 		}
 	}
 

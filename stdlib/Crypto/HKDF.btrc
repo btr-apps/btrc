@@ -60,11 +60,13 @@ public class HKDF {
 		return okm;
 	}
 
-	/// One-shot HKDF-Extract followed by HKDF-Expand, wiping the intermediate PRK.
+	/// One-shot HKDF-Extract followed by HKDF-Expand, wiping the intermediate PRK even on error.
 	public static MemoryRange<u8> deriveKey(HashAlgorithm algo, MemoryRange<u8> ikm, MemoryRange<u8> salt, MemoryRange<u8> info, i64 length) {
 		MemoryRange<u8> prk = HKDF.extract(algo, salt, ikm);
-		MemoryRange<u8> okm = HKDF.expand(algo, prk, info, length);
-		ConstantTime.wipe(prk);
-		return okm;
+		try {
+			return HKDF.expand(algo, prk, info, length);
+		} finally {
+			ConstantTime.wipe(prk);
+		}
 	}
 }
