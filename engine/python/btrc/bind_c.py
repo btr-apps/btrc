@@ -46,7 +46,8 @@ class CReader:
         self._unb_skip = self.s_forbid | self.drop_quals | self.s_bad_qual
         self._bad_cast_toks = cs("c_type_kw") | self.s_bad_qual
         self.s_attr_paren = self.s_ign | conv.syntax_union("storage", "avail_macro", "sal_in_reads", "sal_out_writes")
-        self._const_macros = {r["macro"]: r["type"] for r in conv.rules_of("const_macro") if r.get("macro") and r.get("type")}
+        self._const_macros = {r["macro"]: r["type"] for r in conv.rules_of("const_macro")
+                              if "macro" in r and "type" in r}
 
     def read_header(self, logical: str, path: Path, follow_depth: int = 2, is_sdk: bool = False,
                     top_level: bool = True) -> bool:
