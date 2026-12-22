@@ -153,6 +153,8 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str], s_bare
     while idx < n:
         if idx in ang:
             idx = ang[idx]
+        elif toks[idx] == "[":
+            idx = skip_balanced(toks, idx, "[", "]")
         elif toks[idx] in s_skip_p and idx + 1 < n and toks[idx + 1] == "(":
             idx = skip_balanced(toks, idx + 1, "(", ")")
         else:

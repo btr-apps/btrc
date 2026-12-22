@@ -183,11 +183,12 @@ def _ptr_group_kind(inner: list[str], ctx: tuple, skip_toks: frozenset[str]) -> 
 
 def failed_decl_names(toks: list[str], ctx: tuple, depth: int = 0) -> list[str]:
     """Collects candidate declarator identifiers from an unparsed C declarator in O(N)."""
-    p_quals, type_kw, tag_kw, _, known_fn, allow_angle, _, ptr_ops, s_to = ctx
+    p_quals, type_kw, tag_kw, s_at, known_fn, allow_angle, _, ptr_ops, s_to = ctx
     skip_toks = p_quals | type_kw | tag_kw | s_to
     if depth > 64:
         return collect_failed_ids(toks, skip_toks)
-    br, out, i, saw_id, prev_ptr_g, after_grp = match_brackets(toks), [], 0, False, False, False
+    br, out, i = match_brackets(toks), [], 0
+    saw_id = prev_ptr_g = after_grp = seen_ptr = False
     while i < len(toks):
         t = toks[i]
         if t in ("[", "{"):
@@ -207,13 +208,15 @@ def failed_decl_names(toks: list[str], ctx: tuple, depth: int = 0) -> list[str]:
                 sub = failed_decl_names(inner, ctx, depth + 1) if recurse else collect_failed_ids(inner, skip_toks)
                 out.extend(sub)
                 pg = _ptr_group_kind(inner, ctx, skip_toks) if mc >= 0 else 0
-                i, saw_id, prev_ptr_g, after_grp = (
-                    rp, (pg == 1 and not saw_id and not prev_ptr_g and not after_grp), (pg == 2), True)
+                fr = not (saw_id or prev_ptr_g or after_grp)
+                i, saw_id, prev_ptr_g, after_grp = rp, (pg == 1 and fr), (pg == 2 and not after_grp), True
+        elif t in ptr_ops:
+            after_grp, seen_ptr, saw_id, prev_ptr_g, i = (after_grp or saw_id), True, False, False, i + 1
+        elif seen_ptr and t in p_quals and not (t in s_at and i + 1 < len(toks) and toks[i + 1] == "("):
+            saw_id, prev_ptr_g, i = False, False, i + 1
+        elif t.isidentifier() and t not in skip_toks:
+            out.append(t)
+            saw_id, prev_ptr_g, i = (not after_grp), False, i + 1
         else:
-            if t.isidentifier() and t not in skip_toks:
-                out.append(t)
-                saw_id = True
-            else:
-                saw_id = False
-            i, prev_ptr_g = i + 1, False
+            saw_id, prev_ptr_g, after_grp, i = False, False, True, i + 1
     return out

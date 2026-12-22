@@ -178,48 +178,59 @@ def split_commas_strict(toks: list[str], allow_angle: bool = False) -> list[list
 
 
 def match_angles(toks: list[str]) -> dict[int, int]:
-    """Maps matched non-empty same-frame `<...>` open indices to exclusive end indices in O(N)."""
-    angles, frames = {}, [[]]
+    """Maps matched non-empty depth-0 `<...>` open indices to exclusive end indices in O(N)."""
+    angles, stack, bdep = {}, [], 0
     for i, t in enumerate(toks):
         if t in BRACKET_PAIR:
-            frames.append([])
+            bdep += 1
         elif t in BRACKET_CLOSE:
-            frames.pop() if len(frames) > 1 else frames[0].clear()
-        elif t == "<":
-            frames[-1].append(i)
-        elif t == ">":
-            if frames[-1] and i > (o := frames[-1].pop()) + 1:
-                angles[o] = i + 1
-        elif t == ">>":
-            if len(frames[-1]) >= 2:
-                frames[-1].pop()
-                angles[frames[-1].pop()] = i + 1
+            if bdep > 0:
+                bdep -= 1
             else:
-                frames[-1].clear()
+                stack.clear()
+        elif bdep == 0:
+            if t == "<":
+                stack.append(i)
+            elif t == ">":
+                if stack and i > (o := stack.pop()) + 1:
+                    angles[o] = i + 1
+            elif t == ">>":
+                if len(stack) >= 2:
+                    stack.pop()
+                    angles[stack.pop()] = i + 1
+                else:
+                    stack.clear()
     return angles
 
 
 def skip_angle(toks: list[str], pos: int) -> tuple[int, list[str]] | None:
-    """Parses a balanced `<...>` ObjC generic/protocol list at `pos`, splitting `>>` tokens."""
+    """Parses a balanced `<...>` ObjC generic/protocol list at `pos`, ignoring `<`/`>` inside brackets."""
     if pos >= len(toks) or toks[pos] != "<":
         return None
-    adep, inner = 1, []
+    adep, bdep, inner = 1, 0, []
     for i in range(pos + 1, len(toks)):
         t = toks[i]
-        if t == "<":
-            adep += 1
-        elif t == ">":
-            adep -= 1
-            if adep == 0:
-                return (i + 1, inner) if inner else None
-        elif t == ">>":
-            if adep < 2:
+        if t in BRACKET_PAIR:
+            bdep += 1
+        elif t in BRACKET_CLOSE:
+            if bdep == 0:
                 return None
-            if adep == 2:
-                return i + 1, [*inner, ">"]
-            adep -= 2
-            inner.extend((">", ">"))
-            continue
+            bdep -= 1
+        elif bdep == 0:
+            if t == "<":
+                adep += 1
+            elif t == ">":
+                adep -= 1
+                if adep == 0:
+                    return (i + 1, inner) if inner else None
+            elif t == ">>":
+                if adep < 2:
+                    return None
+                if adep == 2:
+                    return i + 1, [*inner, ">"]
+                adep -= 2
+                inner.extend((">", ">"))
+                continue
         inner.append(t)
     return None
 

@@ -97,8 +97,10 @@ class WebIdlReader:
 
     def _parse_body(self, kw: str, owner: str, body: list[str], thread: str, origin: str) -> None:
         if kw in self.conv.syntax_set("idl_enum"):
-            variants = [(t.strip('"'), idx) for idx, t in enumerate(t for t in body if t.startswith('"'))]
-            self.unit.types[owner] = RawType(owner, "choice_set", variants=variants, header=origin)
+            lits = [t[1:-1] for t in body if len(t) >= 2 and t[0] == '"' and t[-1] == '"'
+                    and (len(t) - 1 - len(t[:-1].rstrip("\\"))) % 2 == 0]
+            self.unit.types[owner] = RawType(owner, "choice_set", variants=[(v, i) for i, v in enumerate(lits)],
+                                             header=origin)
             return
         self.unit.types.setdefault(owner, RawType(owner, "contract", header=origin))
         s_stat = self.conv.syntax_set("idl_static")

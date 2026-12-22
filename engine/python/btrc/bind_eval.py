@@ -64,7 +64,8 @@ def resolve_scalar_type(name: str, unit_types: dict, parse_ref) -> str:
 def match_str_macro(body: str, tok_rx, skip_bal, const_macros: dict[str, str]) -> tuple[str, str] | None:
     """Matches a C string-literal or `const_macro("...")` `#define` body into `(value, type_hint)`."""
     btoks = tok_rx.findall(body)
-    is_str = lambda ts: bool(ts) and all(len(t) >= 2 and t[0] == '"' and t[-1] == '"' for t in ts)
+    is_str = lambda ts: bool(ts) and all(
+        len(t) >= 2 and t[0] == '"' and t[-1] == '"' and (len(t) - 1 - len(t[:-1].rstrip("\\"))) % 2 == 0 for t in ts)
     if is_str(btoks):
         return body, "<cstr>"
     if (len(btoks) >= 4 and btoks[0] in const_macros and btoks[1] == "("
@@ -226,7 +227,9 @@ def _parse_char_lit(tok: str) -> int | None:
         return None
     s, i, vals = tok[1:-1], 0, []
     while i < len(s):
-        if s[i] == "\\" and i + 1 < len(s):
+        if s[i] == "\\":
+            if i + 1 >= len(s):
+                return None
             ch = s[i + 1]
             if ch in CHAR_ESC:
                 vals.append(CHAR_ESC[ch])

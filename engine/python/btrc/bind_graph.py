@@ -189,7 +189,7 @@ def drop_active_def(dn: str, active_defs: dict[str, tuple], sym_defs: dict[str, 
 
 def set_active_def(dn: str, seq: int, db: str, hdr: str, real, deps: frozenset[str], old_ord: int | None,
                    active_defs: dict[str, tuple], sym_defs: dict[str, set[str]], def_ord: dict[str, int],
-                   def_gap: dict[str, int]) -> bool:
+                   def_gap: dict[str, tuple[int, int, int]]) -> bool:
     """Registers `dn`'s dependencies and updates dynamic topological ranks; returns `True` if `dn` may close a cycle."""
     if not deps:
         return False
@@ -200,7 +200,8 @@ def set_active_def(dn: str, seq: int, db: str, hdr: str, real, deps: frozenset[s
 
 
 def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs: dict[str, tuple],
-                 sym_defs: dict[str, set[str]], def_ord: dict[str, int], def_gap: dict[str, int]) -> bool:
+                 sym_defs: dict[str, set[str]], def_ord: dict[str, int],
+                 def_gap: dict[str, tuple[int, int, int]]) -> bool:
     """Maintains dynamic topological ranks on active macros, returning `True` if `dn` may close a cycle."""
     if not deps:
         return False
@@ -221,21 +222,44 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
     if hi is None or lo + 1 < hi:
         def_ord[dn] = lo + 1 if hi is None else (lo + hi) // 2
         return False
-    def_gap[dn] = (gap := def_gap.get(dn, 1) * 2)
-    req, heap = {dn: lo + gap}, [(lo, dn)]
-    while heap:
-        _, u = heapq.heappop(heap)
+    prev_gap, fwd_bud, bwd_used = def_gap.get(dn, (1, 0, 0))
+    if bwd_used < fwd_bud:
+        b_vis = {tk for tk in deps if tk in def_ord and def_ord[tk] >= hi - 1}
+        b_stack, edges, rem = list(b_vis), 0, fwd_bud - bwd_used
+        while b_stack and edges <= rem:
+            w = b_stack.pop()
+            if w in active_defs:
+                for p in active_defs[w][4]:
+                    edges += 1
+                    if p == dn:
+                        _unrank_cone(dn, sym_defs, def_ord)
+                        return True
+                    if p in def_ord and p not in b_vis:
+                        b_vis.add(p)
+                        b_stack.append(p)
+        if not b_stack:
+            shift = lo - (hi - 2)
+            for w in b_vis:
+                def_ord[w] -= shift
+            def_ord[dn], def_gap[dn] = hi - 1, (prev_gap, fwd_bud, bwd_used + max(edges, 1))
+            return False
+    gap = min(prev_gap * 2, max(2, len(active_defs)))
+    req, f_heap, f_edges = {dn: lo + gap}, [(lo, dn)], 0
+    while f_heap:
+        _, u = heapq.heappop(f_heap)
         ru = req[u]
         for v in sym_defs.get(u, ()):
+            f_edges += 1
             if v == dn:
                 _unrank_cone(dn, sym_defs, def_ord)
                 return True
             if v in def_ord and def_ord[v] <= ru:
                 if v not in req:
                     req[v] = ru + 1
-                    heapq.heappush(heap, (def_ord[v], v))
+                    heapq.heappush(f_heap, (def_ord[v], v))
                 elif ru + 1 > req[v]:
                     req[v] = ru + 1
+    def_gap[dn] = (gap, max(f_edges, 1), 0)
     def_ord.update(req)
     return False
 
