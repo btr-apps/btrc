@@ -210,11 +210,11 @@ class CReader:
                 self.unit.consts[cn] = RawConst(cn, cn, tref.raw, header, nl, False, tref.c_tag, assume_nonnull, real)
 
     def _store_decl(self, base_spec: list[str], decl_toks: list[str], dm: dict, header: str,
-                    assume_nonnull: bool = False, plain_fn=None) -> str:
-        parsed = parse_c_declarator(decl_toks, self.s_block, self.drop_quals, self._eval)
+                    assume_nonnull: bool = False, plain_fn=None) -> str | None:
+        parsed = parse_c_declarator(decl_toks, self.s_block, self.drop_quals, self._eval, self.s_const)
         if parsed is None:
-            return ""
-        dname, ptrs, kind, alen, harr = parsed
+            return None
+        dname, ptrs, kind, alen, harr, p_const = parsed
         if kind == "callable":
             fn_stub = RawFunc(dname, RawTypeRef("", ""))
             tref = RawTypeRef(" ".join(base_spec + decl_toks), dname, max(ptrs, 1), fn_ptr=fn_stub)
@@ -226,7 +226,8 @@ class CReader:
             self.unit.types[dname] = plain_fn(dname)
             return dname
         else:
-            tref = self._parse_type_ref(base_spec + ["*"] * ptrs, dm, assume_nonnull, alen if harr else None)
+            ct = [self.conv.first_token("const_tok")] if p_const and ptrs and self.conv.first_token("const_tok") else []
+            tref = self._parse_type_ref(base_spec + ct + ["*"] * ptrs, dm, assume_nonnull, alen if harr else None)
             self.unit.types[dname] = RawType(dname, "type_alias", target=tref, header=header)
         return ""
 
@@ -240,31 +241,39 @@ class CReader:
             pre, _ = self._clean_attrs(toks[:lb])
             j = next((i for i, t in enumerate(pre) if t not in self.drop_quals), len(pre))
             if j < len(pre):
-                rebuilt = pre[j:] + toks[lb:]
+                rebuilt, lc = pre[j:] + toks[lb:], any(t in self.s_const for t in pre[:j])
                 if pre[j] in c.syntax_set("enum_kw"):
-                    return self._parse_enum(rebuilt, header, real, is_typedef=True)
+                    return self._parse_enum(rebuilt, header, real, is_typedef=True, lead_const=lc)
                 if pre[j] in c.syntax_set("struct_kw") or pre[j] in c.syntax_set("union_kw"):
-                    return self._parse_struct(rebuilt, header, False, is_typedef=True)
+                    return self._parse_struct(rebuilt, header, False, is_typedef=True, lead_const=lc)
         decls = split_delim(toks, ",")
         if not decls:
             return
         c0, m0 = self._clean_attrs(decls[0])
         base_spec, d0 = split_typedef_base(c0, self.conv, self.s_const, self.s_c_tags)
-        if not base_spec:
+        if not base_spec or self._store_decl(base_spec, d0, m0, header) is None:
             return
-        self._store_decl(base_spec, d0, m0, header)
         for dk in decls[1:]:
             ck, dm = self._clean_attrs(dk)
             self._store_decl(base_spec, ck, dm, header)
 
     def _parse_tag_decls(self, tail: list[str], base_toks: list[str], has_tag: bool, plain_fn,
-                         header: str, assume_nonnull: bool) -> None:
-        for decl in split_delim(tail, ","):
+                         header: str, assume_nonnull: bool, lead_const: bool = False) -> None:
+        c_tok = self.conv.first_token("const_tok")
+        ct = [c_tok] if lead_const and c_tok else []
+        bt = ct + base_toks
+        for idx, decl in enumerate(split_delim(tail, ",")):
             cl, dm = self._clean_attrs(decl)
-            if (plain := self._store_decl(base_toks, cl, dm, header, assume_nonnull, plain_fn)) and not has_tag:
-                base_toks, has_tag = [plain], True
+            if idx == 0:
+                j = next((i for i, t in enumerate(cl) if t not in self.drop_quals), len(cl))
+                if any(t in self.s_const for t in cl[:j]) and c_tok and not ct:
+                    ct, bt = [c_tok], [c_tok] + base_toks
+                cl = cl[j:]
+            if (plain := self._store_decl(bt, cl, dm, header, assume_nonnull, plain_fn)) and not has_tag:
+                bt, has_tag = ct + [plain], True
 
-    def _parse_enum(self, toks: list[str], header: str, real: Path | None, is_typedef: bool = False) -> None:
+    def _parse_enum(self, toks: list[str], header: str, real: Path | None, is_typedef: bool = False,
+                    lead_const: bool = False) -> None:
         if (lb := next((i for i, t in enumerate(toks) if t == "{"), -1)) < 0:
             return
         rb = skip_balanced(toks, lb, "{", "}")
@@ -276,7 +285,7 @@ class CReader:
             self.unit.types[tag] = mk(tag)
         if is_typedef:
             bt = head if tag else [head[0], "__anon_e"]
-            self._parse_tag_decls(toks[rb:], bt, bool(tag), mk, header, False)
+            self._parse_tag_decls(toks[rb:], bt, bool(tag), mk, header, False, lead_const)
 
     def _parse_enum_body(self, toks: list[str], header: str, real: Path | None,
                          type_hint: str = "int_lit") -> tuple[list[tuple[str, int]], bool]:
@@ -307,8 +316,8 @@ class CReader:
                 vname, str(cur_pair[0]), type_hint, header, False, True, header_path=real)
             items.append((vname, cur_pair[0]))
             next_pair = next_enum_val(cur_pair[0], cur_pair[1])
-        if under_rng is None and not failed and items:
-            if (ek := enum_underlying_kind(items)) is None:
+        if under_rng is None and items:
+            if failed or (ek := enum_underlying_kind(items)) is None:
                 failed = True
                 for vn, _ in items:
                     self.enum_vals.pop(vn, None)
@@ -317,7 +326,8 @@ class CReader:
                     self.enum_vals[vn] = (vv, ek)
         return items, failed
 
-    def _parse_struct(self, toks: list[str], header: str, assume_nonnull: bool, is_typedef: bool = False) -> None:
+    def _parse_struct(self, toks: list[str], header: str, assume_nonnull: bool, is_typedef: bool = False,
+                      lead_const: bool = False) -> None:
         if (lb := next((i for i, t in enumerate(toks) if t == "{"), -1)) < 0:
             return
         rb = skip_balanced(toks, lb, "{", "}")
@@ -331,7 +341,7 @@ class CReader:
             self.unit.types[tag] = mk(tag)
         if is_typedef:
             bt = head if tag else [head[0], "__anon_s"]
-            self._parse_tag_decls(toks[rb:], bt, bool(tag), mk, header, assume_nonnull)
+            self._parse_tag_decls(toks[rb:], bt, bool(tag), mk, header, assume_nonnull, lead_const)
 
     def _parse_params(self, toks: list[str], assume_nonnull: bool) -> tuple[list[RawParam], bool]:
         chunks, s_void = split_delim(toks, ","), self.conv.syntax_set("void_tok")

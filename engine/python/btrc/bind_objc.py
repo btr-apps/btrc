@@ -63,9 +63,10 @@ def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, hea
             end = skip_balanced(rest, i + 1, "(", ")")
             tail.extend(rest[i:end])
             i = end
-        elif i + 1 < len(rest) and rest[i + 1] == ":" and rest[i].isidentifier():
-            sel_parts.append(rest[i] + ":")
-            i += 2
+        elif (i + 1 < len(rest) and rest[i + 1] == ":" and rest[i].isidentifier()) or rest[i] == ":":
+            named = rest[i] != ":"
+            sel_parts.append((rest[i] + ":") if named else ":")
+            i += 2 if named else 1
             if i < len(rest) and rest[i] == "(":
                 prp = skip_balanced(rest, i, "(", ")")
                 pc, pm = reader._clean_attrs(rest[i + 1:prp - 1])

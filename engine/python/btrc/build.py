@@ -113,9 +113,11 @@ def unchanged(last: dict, inputs: Inputs, store: str, target: str, profile: str 
     stamped no earlier than the record counts as changed, so an edit in the same clock tick as the
     last build is never missed."""
     compiles = last.get("compiles", True)
+    cur_env = (inputs.environment if compiles else
+               ({"SDKROOT": os.environ.get("SDKROOT", "")} if last.get("environment") else {}))
     if (last.get("store") != store or last.get("target", "") != target or last.get("profile", "") != profile
             or last.get("list") != inputs.files(compiles)
-            or (compiles and last["environment"] != inputs.environment)
+            or last.get("environment") != cur_env
             or any(os.path.exists(p) for p in last.get("absent_inputs", ()))):
         return False
     saved = last["saved"]

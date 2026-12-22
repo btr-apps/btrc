@@ -341,6 +341,28 @@ class BindingReaderTests(unittest.TestCase):
         with self.assertRaises(bind_classify.BindingError):
             bind_classify.Classifier("Mod.OctB", self.convs["web"], surf, u_oct, reserved, {},
                                      byt_ts, int_ts, sig_ts, tr_full).classify_all(["Oct.BAD"], [("oct.idl", False)])
+        # 8. Round-15: partial-fail plain enum purge, multi-decl parse abort, pointee const typedefs, ObjC anon colon.
+        mr5 = bind_c.CReader(self.convs["posix"], type_ranges=tr_all, bool_type=surf.part("module", "rawBool"))
+        mr5.read_text(
+            "enum PartialFail { PF_A = 1, PF_B = 0xFFFFFFFFU, PF_C = (sizeof(int) > 0 ? 2 : 3) };\n"
+            "enum AfterPF { AFTER_X = (~PF_A) >> 16 };\n"
+            "typedef long double LD, LD2;\nLD2 get_ld(void);\n"
+            "typedef FILE * const * ConstFilePtr;\nvoid inspect_cfp(ConstFilePtr out);\n"
+            "typedef FILE * const (*ConstFilePtr2);\nvoid inspect_cfp2(ConstFilePtr2 out);\n"
+            "typedef const struct FILE { int fd; } *ConstFile;\nvoid take_cf(ConstFile f);\n"
+            "typedef struct FILE { int fd; } const *ConstFile2;\nvoid take_cf2(ConstFile2 f);\n"
+        )
+        self.assertTrue(mr5.unit.types["AfterPF"].eval_failed)
+        self.assertNotIn("LD2", mr5.unit.types)
+        for fn_nm in ("get_ld", "inspect_cfp", "inspect_cfp2", "take_cf", "take_cf2"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R15", self.convs["posix"], surf, mr5.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r15.h", False)])
+        mr5o = bind_c.CReader(self.convs["apple"], type_ranges=tr_all)
+        mr5o.read_text("@interface NSFoo\n- (void)doThing:(NSString *)a :(NSString *)b;\n@end\n")
+        self.assertNotIn("NSFoo.doThing:", mr5o.unit.functions)
+        self.assertIn("NSFoo.doThing::", mr5o.unit.functions)
+        self.assertEqual(len(mr5o.unit.functions["NSFoo.doThing::"].params), 2)
         rw_en = bind_c.CReader(self.convs["windows"], type_ranges=tr_all)
         rw_en.read_text("enum IMyEnum { IME_A = 1 };\nvoid use_win_enum(enum IMyEnum *p);\n")
         clf_w = bind_classify.Classifier("Mod.WinE", self.convs["windows"], surf, rw_en.unit, reserved, {},

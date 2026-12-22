@@ -223,9 +223,11 @@ class Run:
                               if node[0] == "bindings" for p in entry[0].get("absent", ())})
         base_files = set(self.inputs.files(self.compiles)) | set(live_extra)
         live_stamps = {p: s for p, s in self.stamps.items() if p in base_files}
+        env = (self.inputs.environment if self.compiles else
+               ({"SDKROOT": os.environ.get("SDKROOT", "")} if ("sdkroot",) in self.engine.graph else {}))
         write_record(self.package, {
             "store": str(self.store.root), "identity": self.identity,
-            "environment": self.inputs.environment if self.compiles else {},
+            "environment": env,
             "target": self.target_name, "profile": self.profile, "compiles": self.compiles,
             "outputs_list": list(value.get("outputs", ())),
             "suffixes": list(self.inputs.suffixes), "roots": self.roots, "list": self.inputs.files(self.compiles),

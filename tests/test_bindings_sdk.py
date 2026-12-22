@@ -642,6 +642,37 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             rm = build.build(pkg_mis, store, jobs=1)
             self.assertTrue(any("E0144" in d for d in rm.diagnostics), rm.diagnostics)
             self.assertFalse(any("E0900" in d for d in rm.diagnostics), rm.diagnostics)
+            # 6. Fast-path `unchanged()` invalidates non-compiling GPU targets (`compiles=False`) when `SDKROOT` changes.
+            if sys.platform == "darwin" and os.environ.get("SDKROOT"):
+                real_sdk = os.environ["SDKROOT"]
+                dep_p = make_package(tmp, "GpuDep", {
+                    "Helper.btrc": "public f32 id(f32 x) { return x; }\n",
+                    "btrc.toml": (
+                        '[[native.bindings]]\nmodule = "GpuDep.Posix"\nconventions = "posix"\n'
+                        'sdk-header = ["unistd.h"]\nsymbols = ["getpid"]\n'
+                    ),
+                })
+                gpu_p = make_package(tmp, "GpuApp", {
+                    "Shader.btrc": (
+                        "import GpuDep.Helper;\n"
+                        "@gpu(compute)\npublic void k(ReadBuffer<f32> a, ReadWriteBuffer<f32> b) { b[0] = id(a[0]); }\n"
+                    ),
+                })
+                (gpu_p / "package.btrd").write_text(
+                    (gpu_p / "package.btrd").read_text() + f'\n@path("{dep_p}")\ndependency GpuDep;\n'
+                )
+                try:
+                    os.environ["SDKROOT"] = ""
+                    rg1 = build.build(gpu_p, store, target="metal", jobs=1)
+                    self.assertTrue(any("E0144" in d for d in rg1.diagnostics), rg1.diagnostics)
+                    os.environ["SDKROOT"] = real_sdk
+                    rg2 = build.build(gpu_p, store, target="metal", jobs=1)
+                    self.assertEqual(rg2.diagnostics, [], rg2.diagnostics)
+                    os.environ["SDKROOT"] = ""
+                    rg3 = build.build(gpu_p, store, target="metal", jobs=1)
+                    self.assertTrue(any("E0144" in d for d in rg3.diagnostics), rg3.diagnostics)
+                finally:
+                    os.environ["SDKROOT"] = real_sdk
 
 
 if __name__ == "__main__":
