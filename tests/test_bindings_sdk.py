@@ -930,7 +930,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 "typedef void MY_ATTR MyCb4(void (*fn)(dispatch_queue_t));\n"
                 "typedef void *MyCb5(dispatch_queue_t);\n"
                 "typedef void MY_ATTR MyCb6(size_t *);\ntypedef void MY_ATTR MyCb7(CFStringRef *);\n"
-                "typedef void MY_ATTR MyCb8(dispatch_queue_t *);\ntypedef void MyCb9(size_t *) MY_SUFFIX;\n"
+                "typedef void MY_ATTR MyCb8(dispatch_queue_t *);\ntypedef void (*MyCb9)(size_t *) MY_SUFFIX;\n"
                 "typedef void MY_ATTR MyCb10(const uint8_t *buf);\ntypedef void MY_ATTR MyCb11(int [4], IOPMAssertionID);\n"
                 "typedef void MY_ATTR MyCb12(int [1 < 2 ? 4 : 8], CFDataRef d);\n"
                 "typedef void MyArr1(size_t [4]);\ntypedef void MyArr2(CFStringRef [4]);\n"

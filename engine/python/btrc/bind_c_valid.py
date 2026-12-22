@@ -188,38 +188,43 @@ def failed_decl_names(toks: list[str], ctx: tuple, depth: int = 0) -> list[str]:
     if depth > 64:
         return collect_failed_ids(toks, skip_toks)
     br, out, i = match_brackets(toks), [], 0
-    saw_id = prev_ptr_g = after_grp = seen_ptr = False
+    saw_id = prev_ptr_g = from_pg = after_grp = seen_ptr = False
     while i < len(toks):
         t = toks[i]
         if t in ("[", "{"):
-            i, saw_id, prev_ptr_g, after_grp, seen_ptr = (br[i] if i in br else i + 1), False, False, True, False
+            i, saw_id, prev_ptr_g, from_pg, after_grp, seen_ptr = (
+                br[i] if i in br else i + 1), False, False, False, True, False
         elif t == "(":
             mc = br.get(i, -1)
             rp, inner = (mc, toks[i + 1:mc - 1]) if mc >= 0 else (len(toks), toks[i + 1:])
             has_suf = mc >= 0 and rp < len(toks) and toks[rp] in ("(", "[")
-            if mc >= 0 and (saw_id or prev_ptr_g) and not has_suf:
+            ok_tail = rp == len(toks) or (from_pg and all(
+                x.isidentifier() and x not in skip_toks and (known_fn is None or not known_fn(x)) for x in toks[rp:]))
+            if mc >= 0 and (saw_id or prev_ptr_g) and ok_tail:
                 if not valid_param_list(inner, ctx, prev_ptr_g):
                     out.extend(collect_failed_ids(inner, skip_toks))
-                i, saw_id, prev_ptr_g, after_grp, seen_ptr = rp, False, False, True, False
+                i, saw_id, prev_ptr_g, from_pg, after_grp, seen_ptr = rp, False, False, False, True, False
             else:
                 recurse = (mc >= 0 and not after_grp and bool(inner) and inner[0] not in skip_toks
                            and (known_fn is None or not known_fn(inner[0]))
-                           and not has_top_tok(inner, (",",), allow_angle) and (not has_suf or inner[0] in ptr_ops))
+                           and not has_top_tok(inner, (",",), allow_angle)
+                           and (rp == len(toks) or (has_suf and inner[0] in ptr_ops)))
                 sub = failed_decl_names(inner, ctx, depth + 1) if recurse else collect_failed_ids(inner, skip_toks)
                 out.extend(sub)
                 pg = _ptr_group_kind(inner, ctx, skip_toks) if mc >= 0 else 0
                 fr = not (saw_id or prev_ptr_g or after_grp)
-                i, saw_id, prev_ptr_g = rp, (pg == 1 and fr), (pg == 2 and not after_grp)
-                after_grp, seen_ptr = True, False
+                p1, p2 = (pg == 1 and fr), (pg == 2 and not after_grp)
+                i, saw_id, prev_ptr_g, from_pg, after_grp, seen_ptr = rp, p1, p2, (p1 or p2), True, False
         elif t in ptr_ops:
-            after_grp, seen_ptr, saw_id, prev_ptr_g, i = (after_grp or saw_id), True, False, False, i + 1
+            after_grp, seen_ptr, i = (after_grp or saw_id), True, i + 1
+            saw_id = prev_ptr_g = from_pg = False
         elif seen_ptr and t in p_quals and not (t in s_at and i + 1 < len(toks) and toks[i + 1] == "("):
-            saw_id, prev_ptr_g, i = False, False, i + 1
+            saw_id, prev_ptr_g, from_pg, i = False, False, False, i + 1
         elif t.isidentifier() and t not in skip_toks:
             out.append(t)
             kn = known_fn is not None and known_fn(t)
-            saw_id, prev_ptr_g, after_grp, seen_ptr, i = (
-                not after_grp and not kn), False, (after_grp or kn), False, i + 1
+            saw_id, prev_ptr_g, from_pg, after_grp, seen_ptr, i = (
+                not after_grp and not kn), False, False, (after_grp or kn), False, i + 1
         else:
-            saw_id, prev_ptr_g, after_grp, seen_ptr, i = False, False, True, False, i + 1
+            saw_id, prev_ptr_g, from_pg, after_grp, seen_ptr, i = False, False, False, True, False, i + 1
     return out

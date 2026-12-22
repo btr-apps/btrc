@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .bind_scan import find_decl_end, skip_angle, skip_balanced
+from .bind_scan import find_decl_end, matched_close, skip_angle, skip_balanced
 from .conventions import RawFunc, RawParam
 
 
@@ -44,18 +44,19 @@ def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonn
         elif t in s_prop:
             end = find_decl_end(toks, pos, reader.s_tags, reader.s_attr_paren, s_end)
             body = toks[pos + 1:end]
-            bpos = skip_balanced(body, 0, "(", ")") if body and body[0] == "(" else 0
-            pattrs = body[1:bpos - 1] if bpos > 1 else []
-            getter = next((pattrs[j + 2] for j in range(len(pattrs) - 2)
-                           if pattrs[j] in s_getter and pattrs[j + 1] == "=" and pattrs[j + 2].isidentifier()), "")
-            cl, meta = reader._clean_attrs(body[bpos:])
-            if meta["nullable"] is None and pattrs:
-                meta["nullable"] = reader._clean_attrs(pattrs)[1]["nullable"]
-            if len(cl) >= 2 and cl[-1].isidentifier():
-                reader.unit.functions[f"{owner}.{cl[-1]}" if owner else cl[-1]] = RawFunc(
-                    getter or cl[-1], reader._parse_type_ref(cl[:-1], meta, assume_nonnull), [], kind="objc_msg",
-                    owner=owner, is_static=bool(set(pattrs) & reader.conv.syntax_set("objc_class_prop")),
-                    header=header, header_path=real)
+            bpos = matched_close(body, 0, "(", ")") if body and body[0] == "(" else 0
+            if bpos >= 0:
+                pattrs = body[1:bpos - 1] if bpos > 1 else []
+                getter = next((pattrs[j + 2] for j in range(len(pattrs) - 2)
+                               if pattrs[j] in s_getter and pattrs[j + 1] == "=" and pattrs[j + 2].isidentifier()), "")
+                cl, meta = reader._clean_attrs(body[bpos:])
+                if meta["nullable"] is None and pattrs:
+                    meta["nullable"] = reader._clean_attrs(pattrs)[1]["nullable"]
+                if len(cl) >= 2 and cl[-1].isidentifier():
+                    reader.unit.functions[f"{owner}.{cl[-1]}" if owner else cl[-1]] = RawFunc(
+                        getter or cl[-1], reader._parse_type_ref(cl[:-1], meta, assume_nonnull), [], kind="objc_msg",
+                        owner=owner, is_static=bool(set(pattrs) & reader.conv.syntax_set("objc_class_prop")),
+                        header=header, header_path=real)
             pos = end + (1 if end < len(toks) and toks[end] == ";" else 0)
         else:
             pos += 1
@@ -86,7 +87,8 @@ def _eat_param_attrs(reader, rest: list[str], i: int, s_p_paren: frozenset[str],
 
 def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, header: str,
                        assume_nonnull: bool, real: Path | None) -> None:
-    rp = skip_balanced(toks, 0, "(", ")")
+    if (rp := matched_close(toks, 0, "(", ")")) < 0:
+        return
     ret_clean, ret_meta = reader._clean_attrs(toks[1:rp - 1])
     if owner and len(ret_clean) == 1 and ret_clean[0] in reader.conv.syntax_set("objc_instancetype"):
         ret_clean = [owner, "*"]
@@ -105,7 +107,8 @@ def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, hea
             sel_parts.append((rest[i] + ":") if named else ":")
             i += 2 if named else 1
             if i < len(rest) and rest[i] == "(":
-                prp = skip_balanced(rest, i, "(", ")")
+                if (prp := matched_close(rest, i, "(", ")")) < 0:
+                    return
                 pc, pm = reader._clean_attrs(rest[i + 1:prp - 1])
                 i = _eat_param_attrs(reader, rest, prp, s_p_paren, s_p_skip, pm)
             else:

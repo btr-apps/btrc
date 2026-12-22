@@ -68,7 +68,7 @@ def match_str_macro(body: str, tok_rx, skip_bal, const_macros: dict[str, str]) -
         len(t) >= 2 and t[0] == '"' and t[-1] == '"' and (len(t) - 1 - len(t[:-1].rstrip("\\"))) % 2 == 0 for t in ts)
     if is_str(btoks):
         return body, "<cstr>"
-    if (len(btoks) >= 4 and btoks[0] in const_macros and btoks[1] == "("
+    if (len(btoks) >= 4 and btoks[0] in const_macros and btoks[1] == "(" and btoks[-1] == ")"
             and skip_bal(btoks, 1, "(", ")") == len(btoks) and is_str(btoks[2:-1])):
         return " ".join(btoks[2:-1]), const_macros[btoks[0]]
     return None
@@ -141,7 +141,8 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
     """Evaluates C/ObjC enum enumerators with fixed-underlying or plain ISO C11 §6.7.2.2 typing."""
     if not toks or toks[0] != "{":
         return [], False, []
-    end = skip_bal(toks, 0, "{", "}") - 1
+    if (end := skip_bal(toks, 0, "{", "}") - 1) <= 0 or toks[end] != "}":
+        return [], True, []
     chunks = [cur for cur in split_fn(toks[1:end], ",", "(", ")") if cur[0].isidentifier()]
     fixed, names = type_hint != "<int_lit>", [cur[0] for cur in chunks]
     under_rng = cast_ranges.get(resolve_fn(type_hint)) if fixed else None

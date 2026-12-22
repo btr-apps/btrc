@@ -802,7 +802,7 @@ class BindingReaderTests(unittest.TestCase):
             ("__OBJC__ && __has_attribute(ns_returns_retained)", -1),
             ("__has_feature(modules) || !__OBJC__", 1), ("__LP64__ || __has_feature(foo)", 1),
         ):
-            self.assertEqual(bind_eval.eval_pp_cond(bind_c.C_TOKEN.findall(expr), s_t, s_f, s_d), exp, expr)
+            self.assertEqual(bind_eval.eval_pp_cond(bind_scan.C_TOKEN.findall(expr), s_t, s_f, s_d), exp, expr)
         u_w22 = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
             "typedef sequence<unsigned long> MySeq;\ninterface MySeq { void f(); };\n"
             "typedef Promise<HTMLElement> MyProm;\ntypedef (DOMString or long) MyUnion;\n"

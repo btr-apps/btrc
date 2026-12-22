@@ -182,8 +182,10 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str], s_bare
                 meta["nullable"], meta["inner_null"] = True, (True if t in s_out else meta["inner_null"])
             meta["sal_bytes"], i = (meta["sal_bytes"] or t in s_sbytes), i + 1
             if (t in s_in_r or t in s_out_w) and i < n and toks[i] == "(":
-                end = skip_balanced(toks, i, "(", ")")
-                meta["sal_count"], i = "".join(toks[i + 1:end - 1]).strip(), end
+                if (end := matched_close(toks, i, "(", ")")) > 0:
+                    meta["sal_count"], i = "".join(toks[i + 1:end - 1]).strip(), end
+                else:
+                    i = n
         elif t in s_avail:
             has_p = i + 1 < n and toks[i + 1] == "("
             end = skip_balanced(toks, i + 1, "(", ")") if has_p else i + 1
@@ -209,7 +211,8 @@ def is_ptr_only_union(raw_members: list[list[str]], reader, assume_nonnull: bool
         if outer[i] in s_tu_mac:
             has_tu, i = True, i + 1
         elif outer[i] == "(":
-            rp = skip_balanced(outer, i, "(", ")")
+            if (rp := matched_close(outer, i, "(", ")")) < 0:
+                return False
             inner = outer[i + 1:rp - 1]
             if (i == 0 or outer[i - 1] not in s_gnu or len(inner) < 3 or inner[0] != "(" or inner[-1] != ")"
                     or not all(t in s_tu_attr for t in inner[1:-1])):
@@ -254,18 +257,19 @@ def parse_c_params(reader, toks: list[str], assume_nonnull: bool, depth: int = 0
             continue
         lp = next((i for i, t in enumerate(cl) if t == "("), -1)
         if lp > 0 and lp + 1 < len(cl) and (cl[lp + 1] == "*" or cl[lp + 1] in reader.s_block):
-            rp1 = skip_balanced(cl, lp, "(", ")")
-            if (rp1 < len(cl) and cl[rp1] == "(") or cl[lp + 1] in reader.s_block:
-                pname = cl[lp + 2] if lp + 2 < rp1 - 1 and cl[lp + 2].isidentifier() else ""
-                rp2 = skip_balanced(cl, rp1, "(", ")") - 1 if rp1 < len(cl) and cl[rp1] == "(" else rp1
-                fp_p, fp_v = (parse_c_params(reader, cl[rp1 + 1:rp2], assume_nonnull, depth + 1)
-                              if rp2 > rp1 else ([], False))
-                fn = RawFunc(pname, reader._parse_type_ref(cl[:lp], {}, assume_nonnull), fp_p, fp_v, "c_fn")
-                tref = RawTypeRef(" ".join(cl), pname or "cb", 1, fn_ptr=fn, nullable=meta["nullable"])
-                params.append(RawParam(pname, tref))
-                continue
-            if rp1 == len(cl):
-                cl = cl[:lp] + cl[lp + 1:rp1 - 1]
+            if (rp1 := matched_close(cl, lp, "(", ")")) > 0:
+                if (rp1 < len(cl) and cl[rp1] == "(") or cl[lp + 1] in reader.s_block:
+                    pname = cl[lp + 2] if lp + 2 < rp1 - 1 and cl[lp + 2].isidentifier() else ""
+                    rp2 = (matched_close(cl, rp1, "(", ")") - 1
+                           if rp1 < len(cl) and cl[rp1] == "(" else rp1)
+                    fp_p, fp_v = (parse_c_params(reader, cl[rp1 + 1:rp2], assume_nonnull, depth + 1)
+                                  if rp2 > rp1 else ([], False))
+                    fn = RawFunc(pname, reader._parse_type_ref(cl[:lp], {}, assume_nonnull), fp_p, fp_v, "c_fn")
+                    tref = RawTypeRef(" ".join(cl), pname or "cb", 1, fn_ptr=fn, nullable=meta["nullable"])
+                    params.append(RawParam(pname, tref))
+                    continue
+                if rp1 == len(cl):
+                    cl = cl[:lp] + cl[lp + 1:rp1 - 1]
         arr_len, decayed = None, 0
         if cl.count("[") == 1 and cl[-1] == "]":
             bi = cl.index("[")

@@ -234,6 +234,27 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("windows", "typedef int (* DWORD (*cb)(HANDLE));\nvoid f(HANDLE h);\n"),
             ("apple", "typedef const struct __CFString *CFStringRef;\ntypedef int A, size_t (*cb)(CFStringRef);\nvoid f(CFStringRef s);\n"),
             ("windows", "void f(HANDLE<int> h);\n"),
+            # Round-36: nested `{` in param/later decls, trailing tokens after `)` in failed_decl_names.
+            ("windows", "typedef struct S (*HANDLE)(struct T { int x; });\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef struct S (*DWORD)(struct T { int x; });\nvoid f(DWORD x);\n"),
+            ("windows", "typedef struct S *DWORD, (*p)(struct T { int x; });\nvoid f(DWORD x);\n"),
+            ("windows", "typedef enum E (*HANDLE)(struct T { int x; });\nvoid f(HANDLE h);\n"),
+            ("apple", "typedef struct __CFString *CFStringRef;\ntypedef struct S (*CFStringRef)(struct T { int x; });\nvoid f(CFStringRef s);\n"),
+            ("windows", "typedef int MY_ATTR (DWORD) *;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int MY_ATTR (DWORD) *x;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int MY_ATTR (int, HANDLE) *x;\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (DWORD) const;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int MY_ATTR (DWORD) + 1;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int MY_ATTR (DWORD) MyAlias;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int MY_ATTR (int, HANDLE) MyAlias;\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (*cb)(HANDLE) *x;\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (*cb)(HANDLE) const;\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (MY_ATTR (DWORD)) *;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int (* MY_ATTR (DWORD)) *;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int (MY_CC *cb)(DWORD) *;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int (MY_CC *cb)(DWORD) const;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef int A, MY_ATTR (DWORD) *;\nvoid f(DWORD y);\n"),
+            ("windows", "typedef struct S { int x; } MY_ATTR (DWORD) *;\nvoid f(DWORD y);\n"),
             # C11 §6.7.2.4p3 `_Atomic`, duplicate specifiers, non-ObjC `<...>`, nested failed macros.
             ("windows", "typedef int MY_ATTR (_Atomic(int) int HANDLE);\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int MY_ATTR (struct Foo int HANDLE);\nvoid f(HANDLE h);\n"),
@@ -340,9 +361,26 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         self.assertNotIn("BAD_C2", r_esc.unit.consts)
         self.assertEqual(r_esc.unit.consts["OK_S"].value, '"hi\\\\"')
         # Multi-variant WebIDL enum with an unclosed escaped string must set eval_failed (never shift indices).
-        for idl in ('enum Bad { "a\\"\n, "ok" };\n', 'enum Bad { "ok", "a\\"\n };\n', 'enum Bad { "a\\"\n "ok" };\n'):
+        for idl in ('enum Bad { "a\\"\n, "ok" };\n', 'enum Bad { "ok", "a\\"\n };\n', 'enum Bad { "a\\"\n "ok" };\n',
+                    'enum Bad { "ok", "a\\" };\n', 'enum Bad { "a\\" };\n', 'enum Bad { "ok", "bad"\n',
+                    'enum Bad { "ok" "bad" };\n', 'enum Bad { , "ok" };\n', 'enum Bad { "ok", , "bad" };\n'):
             u_idl = bind_webidl.WebIdlReader(self.convs["web"]).read_text(idl)
             self.assertTrue(u_idl.types["Bad"].eval_failed, idl)
+        # Unclosed CFSTR / C enum / CF_ENUM / transparent union / standalone tag theft must all fail closed.
+        r_uc = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_uc.read_text('#define BAD_CF1 CFSTR("hello" "world"\n#define BAD_CF2 CFSTR("hello" "bad\\" )\n'
+                       'enum Stolen (*fn_p)(enum Inner { X = 1, Y = 2 });\n'
+                       'union BadU { void *p; } __attribute__((__transparent_union__) __bad;\n')
+        r_uce = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_uce.read_text('enum BadE { A = 1, B\n')
+        r_uc2 = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_uc2.read_text('CF_ENUM(int, BadCF, garbage\n')
+        self.assertNotIn("BAD_CF1", r_uc.unit.consts)
+        self.assertNotIn("BAD_CF2", r_uc.unit.consts)
+        self.assertTrue(r_uce.unit.tags["BadE"].eval_failed)
+        self.assertNotEqual(r_uc.unit.tags["BadU"].kind, "ptr_union")
+        self.assertNotIn("Stolen", r_uc.unit.tags)
+        self.assertNotIn("BadCF", r_uc2.unit.types)
         self.assertNotIn("NSFoo.__deprecated", r_ob.unit.functions)
         self.assertEqual(r_ob.unit.functions["NSFoo.foo:"].params[0].name, "arg0")
         self.assertEqual(r_ob.unit.functions["NSFoo.bar:"].params[0].name, "arg0")
@@ -547,6 +585,10 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
              + "#define B (C_1599 + 0)\n#define Z_0 (B + 0)\n"
              + "\n".join(f"#define Z_{i} (Z_{i-1} + 0)" for i in range(1, 1600)) + "\n"
              + "#define B (P_1604 + 0)\n#define A (B + 0)\n#define A (BASE + 0)\n#define B (C_1599 + 0)\n" * 800, None),
+            # Round-36: high-indegree backward inner-loop budget check (`O(D * K)` -> `O(D + K)`).
+            ("bwd_indeg_2000", "windows", "#define BASE 1\n#define P0 (BASE + 0)\n#define W (P0 + "
+             + " + ".join(f"X{i}" for i in range(2000)) + ")\n#define A (BASE + 0)\n#define C (A + 0)\n"
+             + "#define P0 (C + 0)\n#define P0 (BASE + 0)\n#define A (W + 0)\n#define A (BASE + 0)\n" * 2000, None),
             ("fanout_nodep_1500", "windows", "#define BASE 1\n#define M (BASE + 0)\n"
              + "\n".join(f"#define C_{i} (M + 0)" for i in range(1500)) + "\n"
              + "#define M 1\n#define M (BASE + 0)\n" * 1000, ("C_0", "1")),
@@ -591,8 +633,11 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
                             f"M.{nm}", self.convs["apple"], self.surf, r.unit, self.res, {},
                             self.byt, self.ints, self.sigs, self.tr).classify_all(syms, [(f"{nm}.h", False)])
             u_ak = bind_c.read_c_headers(self.convs["apple"], [("AppKit/AppKit.h", True)], [], self.tr)
-            for fb in ("NSObject", "NSSecureCoding", "NSArray", "NSError"):
+            for fb in ("NSObject", "NSSecureCoding", "NSArray", "NSError", "NSExceptionName"):
                 self.assertFalse(fb in u_ak.types and u_ak.types[fb].kind == "unbindable", fb)
+            u_sec = bind_c.read_c_headers(self.convs["apple"], [("Security/Security.h", True)], [], self.tr)
+            for fb in ("size_t", "Boolean", "SecCertificateRef", "CFErrorDomain"):
+                self.assertFalse(fb in u_sec.types and u_sec.types[fb].kind == "unbindable", fb)
             fn_ax = u_ak.functions["NSAccessibilityPostNotificationWithUserInfo"]
             self.assertEqual((len(fn_ax.params), fn_ax.params[2].name, fn_ax.params[2].type.base,
                               fn_ax.params[2].type.pointers), (3, "userInfo", "NSDictionary", 1))

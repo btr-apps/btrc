@@ -227,9 +227,10 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
         b_req, b_heap, b_edges, rem = {dn: hi - 1}, [(-hi, dn)], 0, fwd_bud - bwd_used
         while b_heap and b_edges <= rem:
             _, w = heapq.heappop(b_heap)
-            rw = b_req[w]
-            for p in (deps if w == dn else (active_defs[w][4] if w in active_defs else ())):
-                b_edges += 1
+            rw, ps = b_req[w], (deps if w == dn else (active_defs[w][4] if w in active_defs else ()))
+            if (b_edges := b_edges + len(ps)) > rem:
+                break
+            for p in ps:
                 if p == dn:
                     _unrank_cone(dn, sym_defs, def_ord)
                     return True
@@ -239,7 +240,7 @@ def sync_def_ord(dn: str, deps: frozenset[str], old_ord: int | None, active_defs
                         heapq.heappush(b_heap, (-def_ord[p], p))
                     elif rw - 1 < b_req[p]:
                         b_req[p] = rw - 1
-        if not b_heap:
+        if not b_heap and b_edges <= rem:
             def_ord.update(b_req)
             def_gap[dn] = (prev_gap, fwd_bud, bwd_used + max(b_edges, 1))
             return False

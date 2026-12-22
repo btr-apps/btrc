@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .bind_scan import skip_balanced, split_delim
+from .bind_scan import matched_close, skip_balanced, split_delim
 from .conventions import Convention, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
 
 IDL_COMMENT = re.compile(
@@ -51,13 +51,14 @@ class WebIdlReader:
         exposed: list[str] = []
         if pos >= len(toks) or toks[pos] != "[":
             return exposed, pos
-        end = skip_balanced(toks, pos, "[", "]")
+        if (end := matched_close(toks, pos, "[", "]")) < 0:
+            return exposed, len(toks)
         inner, s_exp = toks[pos + 1:end - 1], self.conv.syntax_set("idl_exposed")
         for i, t in enumerate(inner):
             if t in s_exp and i + 2 < len(inner) and inner[i + 1] == "=":
                 if inner[i + 2] == "(":
-                    rp = skip_balanced(inner, i + 2, "(", ")")
-                    exposed.extend(x for x in inner[i + 3:rp - 1] if x.isidentifier())
+                    if (rp := matched_close(inner, i + 2, "(", ")")) > 0:
+                        exposed.extend(x for x in inner[i + 3:rp - 1] if x.isidentifier())
                 else:
                     exposed.append(inner[i + 2])
         return exposed, end
@@ -91,16 +92,17 @@ class WebIdlReader:
             pos += 2
         if pos >= len(toks) or toks[pos] != "{":
             return _find_semi(toks, pos) + 1
-        end = skip_balanced(toks, pos, "{", "}")
-        self._parse_body(kw, name, toks[pos + 1:end - 1], thread, origin)
-        return end + (1 if end < len(toks) and toks[end] == ";" else 0)
+        end = matched_close(toks, pos, "{", "}")
+        self._parse_body(kw, name, toks[pos + 1:end - 1] if end >= 0 else toks[pos + 1:], thread, origin, end < 0)
+        return (end + (1 if end < len(toks) and toks[end] == ";" else 0)) if end >= 0 else len(toks)
 
-    def _parse_body(self, kw: str, owner: str, body: list[str], thread: str, origin: str) -> None:
+    def _parse_body(self, kw: str, owner: str, body: list[str], thread: str, origin: str,
+                    unclosed: bool = False) -> None:
         if kw in self.conv.syntax_set("idl_enum"):
             ok = lambda t: (len(t) >= 2 and t[0] == '"' and t[-1] == '"'
                             and (len(t) - 1 - len(t[:-1].rstrip("\\"))) % 2 == 0)
             lits = [t[1:-1] for t in body if ok(t)]
-            bad = any(t != "," and not ok(t) for t in body)
+            bad = unclosed or any((t != "," if i % 2 else not ok(t)) for i, t in enumerate(body))
             self.unit.types[owner] = RawType(owner, "choice_set", variants=[(v, i) for i, v in enumerate(lits)],
                                              eval_failed=bad, header=origin)
             return
@@ -117,7 +119,8 @@ class WebIdlReader:
                 continue
             if "(" in st[i:]:
                 lp = st.index("(", i)
-                rp = skip_balanced(st, lp, "(", ")") - 1
+                if (rp := matched_close(st, lp, "(", ")") - 1) < lp:
+                    continue
                 ret_ref, _ = self._parse_type(st, i, lp - 1)
                 self.unit.functions[f"{owner}.{st[lp - 1]}"] = RawFunc(
                     st[lp - 1], ret_ref, self._parse_idl_params(st[lp + 1:rp]), kind="idl_fn",
