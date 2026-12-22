@@ -179,17 +179,17 @@ def eval_pp_cond(toks: list[str], s_true: frozenset[str], s_false: frozenset[str
     return res if pos == n else 0
 
 
-def has_alias_cycle(base: str, dname: str, unit_types: dict) -> bool:
-    """True when defining `dname` as an alias of `base` would create a typedef cycle."""
-    cur, seen = base, set()
-    while cur and cur not in seen:
-        if cur == dname:
+def has_def_cycle(root: str, active_defs: dict[str, tuple]) -> bool:
+    """True iff `root` reaches itself along active `#define` identifier dependencies."""
+    if root not in active_defs:
+        return False
+    seen, stack = set(), list(active_defs[root][4])
+    while stack:
+        if (cur := stack.pop()) == root:
             return True
-        td = unit_types.get(cur)
-        if td is None or td.kind != "type_alias" or td.target is None or td.target.c_tag:
-            return False
-        seen.add(cur)
-        cur = td.target.base
+        if cur not in seen and cur in active_defs:
+            seen.add(cur)
+            stack.extend(active_defs[cur][4])
     return False
 
 

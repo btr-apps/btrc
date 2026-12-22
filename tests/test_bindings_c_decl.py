@@ -7,9 +7,10 @@ import time
 import unittest
 from pathlib import Path
 
-from btrc import bind_c, bind_classify, conventions, jobs as bjobs
-
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+from btrc import bind_c, bind_classify, conventions, jobs as bjobs
 
 
 class BindingCDeclAndPerfTests(unittest.TestCase):
@@ -111,6 +112,47 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("windows", "typedef int MY_ATTR (int (void)(HANDLE));\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int MY_ATTR (int [4](HANDLE));\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int MY_ATTR (int (*p)(void)(HANDLE));\nvoid f(HANDLE h);\n"),
+            # Round-31: parenthesized fn-ret-fn/arr-of-fn, failed_decl_names saw_id resets, bad base_spec, typeof, cycles.
+            ("windows", "typedef int MY_ATTR (int (p(void))(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (int ((*p)(void))(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (int ((void))(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (int (p[4])(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (int ([4])(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (int ((*p)[4])(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (int (HANDLE(void))[4]);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (foo(void))(int, HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (foo(void))(DWORD);\nvoid f(DWORD x);\n"),
+            ("windows", "typedef int ((*p)(void))(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (foo[4])(int, HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int ((*p)[4])(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (foo(void))[4];\nvoid f(foo h);\n"),
+            ("windows", "typedef int * MY_ALIGN(16) (DWORD);\nvoid f(DWORD x);\n"),
+            ("apple", "typedef int * MY_ALIGN(16) (size_t);\nvoid f(size_t x);\n"),
+            ("apple", "typedef int * MY_ALIGN(16) (CFStringRef);\nvoid f(CFStringRef x);\n"),
+            ("windows", "typedef int (*p)(void)(int, HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (*p)(void)(DWORD);\nvoid f(DWORD x);\n"),
+            ("windows", "typedef int p[4](int, HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR(void)(int, HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (16, *FOO)(DWORD);\nvoid f(DWORD x);\n"),
+            ("windows", "typedef int (16, *FOO)(int, HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (*FOO, 16)(int, HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef _Atomic(MY_WRAP(int, HANDLE)) MyAlias;\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int _Atomic(HANDLE) MyAlias;\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef _Atomic(MY_WRAP(int, HANDLE)) (16);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int _Atomic(16, HANDLE) *;\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef _Atomic(const *DWORD) (16);\nvoid f(DWORD x);\n"),
+            ("apple", "typedef Foo < 16, CFBadRef > MyAlias;\nvoid f(CFBadRef x);\n"),
+            ("apple", "typedef size_t < 16, CFBadRef > MyAlias;\nvoid f(CFBadRef x);\n"),
+            ("apple", "typedef NSArray < 16, CFBadRef > *MyAlias;\nvoid f(CFBadRef x);\n"),
+            ("apple", "typedef Foo < 16, CFBadRef > *;\nvoid f(CFBadRef x);\n"),
+            ("apple", "typedef Foo < 16, CFBadRef > (16);\nvoid f(CFBadRef x);\n"),
+            ("apple", "typedef int MY_ATTR (instancetype < NSString * > x);\nvoid f(NSString *x);\n"),
+            ("windows", "typedef __typeof__(x) (DWORD);\nvoid f(DWORD x);\n"),
+            ("windows", "typedef void *HANDLE;\ntypedef __typeof__(x) (HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int B;\ntypedef B *A;\ntypedef A B;\nvoid f(B x);\n"),
+            ("windows", "typedef int B;\ntypedef B A[4];\ntypedef A B;\nvoid f(B x);\n"),
+            ("windows", "typedef int B;\ntypedef B *C;\ntypedef C A;\ntypedef A B;\nvoid f(B x);\n"),
+            ("apple", "typedef void __SWIFT_UNAVAILABLE (*CFBadRef)(int);\nvoid f(CFBadRef x);\n"),
             # C11 §6.7.2.4p3 `_Atomic`, duplicate specifiers, non-ObjC `<...>`, nested failed macros.
             ("windows", "typedef int MY_ATTR (_Atomic(int) int HANDLE);\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int MY_ATTR (struct Foo int HANDLE);\nvoid f(HANDLE h);\n"),
@@ -153,15 +195,32 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             r_bq.read_text(hdr)
             self.assertEqual(r_bq.unit.functions["f"].params[0].type.pointers, exp_p, (cn, hdr))
         r_ob = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
-        r_ob.read_text("@interface NSFoo\n- (void)__deprecated myMethod;\n- (void)NS_RETURNS_INNER_POINTER myMethod2;\n"
-                       "- (void)foo:(int)__unused;\n@end\ntypedef NSArray<NSString *> *MyArr;\n"
-                       "typedef NSArray<NSString *> MyBadNoStar;\nDISPATCH_DECL(foo);\ntypedef foo_t *foo_s;\n")
+        r_ob.read_text(
+            "@interface NSFoo\n- (void)__deprecated myMethod;\n- (void)NS_RETURNS_INNER_POINTER myMethod2;\n"
+            "- (id)NS_RETURNS_RETAINED myRetained;\n- (void)foo:(int)__unused;\n- (void)bar:(int)_Nonnull;\n"
+            "NS_ASSUME_NONNULL_BEGIN\n- (NSArray<NSString * _Nullable> *)nonnullArr;\nNS_ASSUME_NONNULL_END\n"
+            "- (NSArray<NSString * _Nonnull> *)unspecArr;\n@end\n"
+            "typedef NSArray<NSString * _Nullable> *MyArr;\ntypedef NSArray<NSString *> MyBadNoStar;\n"
+            "DISPATCH_DECL(foo);\ntypedef foo_t *foo_s;\n"
+            "static const CFStringRef _Nonnull (MY_KEY) = 0;\n"
+            "int avail_fn(int x) __attribute__((availability(macos, introduced=10.15)));\n"
+        )
         self.assertIn("NSFoo.myMethod", r_ob.unit.functions)
         self.assertIn("NSFoo.myMethod2", r_ob.unit.functions)
+        self.assertEqual(r_ob.unit.functions["NSFoo.myRetained"].result.ownership_attr, "retained")
         self.assertNotIn("NSFoo.__deprecated", r_ob.unit.functions)
         self.assertEqual(r_ob.unit.functions["NSFoo.foo:"].params[0].name, "arg0")
+        self.assertEqual(r_ob.unit.functions["NSFoo.bar:"].params[0].name, "arg0")
+        self.assertFalse(r_ob.unit.functions["NSFoo.nonnullArr"].result.nullable)
+        self.assertIsNone(r_ob.unit.functions["NSFoo.unspecArr"].result.nullable)
         self.assertEqual((r_ob.unit.types["MyArr"].target.pointers, r_ob.unit.types["MyBadNoStar"].target.pointers), (1, 0))
         self.assertEqual(r_ob.unit.types["foo_s"].kind, "unbindable")
+        self.assertNotIn("_Nonnull", r_ob.unit.functions)
+        self.assertIn("avail_fn", r_ob.unit.functions)
+        # Unbalanced `(` inside `[...]` rejected in parse_c_declarator; pure 0-ptr self-equiv cycle preserved.
+        r_cyc = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+        r_cyc.read_text("typedef int A;\ntypedef A B;\ntypedef B A;\ntypedef int (bad[(]);\n")
+        self.assertEqual((r_cyc.unit.types["A"].kind, r_cyc.unit.types["bad"].kind), ("type_alias", "unbindable"))
         r_sp = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
         r_sp.read_text("unsigned int WINAPI (my_var);\nstatic const unsigned int __unused (MY_CONST) = 42;\n"
                        "unsigned int __extension__ (my_var2);\ntypedef int (const);\n")
@@ -275,6 +334,21 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("dsu_ptr_3000", "windows", "\n".join(f"typedef P_{i-1} *P_{i};" for i in range(1, 3000)) + "\n"
              + "\n".join(f"typedef Q_{i} *R_{i};" for i in range(3000)) + "\n"
              + "\n".join(f"typedef P_2999 *Q_{i};" for i in range(3000)) + "\n", None),
+            # Round-31 O(N^2) macro replay & Link-Cut Tree dynamic alias stress tests.
+            ("rev_undef_1200", "windows", "\n".join(f"#define M_{i} (M_{i-1} + 1)\nint d_{i};" for i in range(1200, 0, -1))
+             + "\n", None),
+            ("noop_redef_500", "windows", "#define BASE 1\n#define M_0 (BASE + 0)\n"
+             + "\n".join(f"#define M_{i} (M_{i-1} + 1)" for i in range(1, 500)) + "\n"
+             + "\n".join(f"#define M_0 (BASE + 0)\nint x_{i};" for i in range(500)) + "\n", ("M_499", "500")),
+            ("dup_alias_4000", "windows", "\n".join(f"typedef P_{i-1} *P_{i};" for i in range(1, 4000)) + "\n"
+             + "typedef P_3998 *P_3999;\n" * 4000, None),
+            ("realias_3000", "windows", "\n".join(f"typedef P_{i-1} *P_{i};" for i in range(1, 3000)) + "\n"
+             + "\n".join(f"typedef P_0 *Q_{i};\ntypedef P_2999 *Q_{i};" for i in range(3000)) + "\n", None),
+            ("sink_cyc_3000", "windows", "\n".join(f"typedef T_{i-1} *T_{i};" for i in range(1, 3000)) + "\n"
+             + "typedef T_2999 *T_0;\n" * 3000, None),
+            ("alt_reparent_3000", "windows", "\n".join(f"typedef T_{i-1} *T_{i};" for i in range(1, 3000))
+             + "\ntypedef T_0 *M;\ntypedef M *K;\n"
+             + "\n".join(f"typedef T_{2999 - (i & 1)} *M;" for i in range(3000)) + "\n", None),
         ):
             t0 = time.monotonic()
             r = bind_c.CReader(self.convs[cn], type_ranges=self.tr)

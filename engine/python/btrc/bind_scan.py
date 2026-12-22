@@ -32,27 +32,20 @@ def strip_comments(text: str) -> str:
 
 def _local_candidates(name: str, is_sdk: bool, search_dirs: list[Path],
                       current_dir: Path | None = None, quote_dirs: list[Path] = ()) -> list[Path]:
-    cands: list[Path] = []
-    if not is_sdk:
-        if current_dir is not None:
-            cands.append(current_dir / name)
-        cands.extend(qd / name for qd in quote_dirs if qd != current_dir)
-    cands.extend(base / name for base in search_dirs)
-    return cands
+    cands = ([] if is_sdk else (([current_dir / name] if current_dir is not None else [])
+                                + [qd / name for qd in quote_dirs if qd != current_dir]))
+    return cands + [base / name for base in search_dirs]
 
 
 def _sdk_candidates(name: str, conv: Convention | None) -> list[Path]:
     sdk, out = os.environ.get("SDKROOT", ""), []
     for r in (conv.rules_of("sdk_path") if conv else ()):
         rk, pat, sp = r.get("root", ""), r.get("pattern", ""), r.get("split", "")
-        if not pat or (sp and sp not in name):
-            continue
-        head, _, rest = name.partition(sp) if sp else ("", "", "")
-        rel = pat.format(name=name, head=head, rest=rest)
-        if rk == "sdk" and sdk:
-            out.append(Path(sdk) / rel)
-        elif rk == "abs":
-            out.append(Path(rel))
+        if pat and (not sp or sp in name):
+            head, _, rest = name.partition(sp) if sp else ("", "", "")
+            rel = pat.format(name=name, head=head, rest=rest)
+            if (rk == "sdk" and sdk) or rk == "abs":
+                out.append(Path(sdk) / rel if rk == "sdk" else Path(rel))
     return out
 
 
@@ -60,9 +53,7 @@ def header_candidates(name: str, is_sdk: bool, search_dirs: list[Path], current_
                       conv: Convention | None = None, quote_dirs: list[Path] = ()) -> list[Path]:
     """Candidate paths for a local or SDK header using declarative `sdk_path` convention rules."""
     cands = _local_candidates(name, is_sdk, search_dirs, current_dir, quote_dirs)
-    if is_sdk:
-        cands.extend(_sdk_candidates(name, conv))
-    return cands
+    return cands + _sdk_candidates(name, conv) if is_sdk else cands
 
 
 def resolve_header_traced(name: str, is_sdk: bool, search_dirs: list[Path], current_dir: Path | None = None,
@@ -97,25 +88,76 @@ def walk_graph(seeds, edges: dict[Path, set[Path]], stop: set[Path]) -> set[Path
     return seen
 
 
-def uf_find(uf: dict[str, str], x: str) -> str:
-    """Path-compressing union-find root lookup for O(alpha(N)) typedef cycle filtering."""
-    root = x
-    while (p := uf.get(root)) is not None and p != root:
-        root = p
-    while (p := uf.get(x)) is not None and p != root:
-        uf[x], x = root, p
-    return root
+class AliasForest:
+    """Link-cut forest for O(log N) amortized typedef cycle and ptr/array-modifier checks."""
 
+    def __init__(self) -> None:
+        self.lc, self.rc, self.p, self.w, self.sw, self.edge = {}, {}, {}, {}, {}, {}
 
-def alias_cycle_check(dname: str, base: str, uf: dict[str, str], unit_types: dict, cycle_fn) -> bool:
-    """Checks whether adding `dname -> base` forms a typedef cycle in O(alpha(N)) amortized time."""
-    if dname == base:
-        return True
-    r_d, r_b = uf_find(uf, dname), uf_find(uf, base)
-    if r_d == r_b:
-        return cycle_fn(base, dname, unit_types)
-    uf[r_d] = r_b
-    return False
+    def _is_root(self, x: str) -> bool:
+        return not (px := self.p.get(x, "")) or (self.lc.get(px, "") != x and self.rc.get(px, "") != x)
+
+    def _pull(self, x: str) -> None:
+        self.sw[x] = bool(self.w.get(x) or self.sw.get(self.lc.get(x, "")) or self.sw.get(self.rc.get(x, "")))
+
+    def _rot(self, x: str) -> None:
+        y, z = self.p[x], self.p.get(self.p[x], "")
+        if not self._is_root(y):
+            (self.lc if self.lc.get(z, "") == y else self.rc)[z] = x
+        self.p[x], side = z, (self.lc.get(y, "") == x)
+        b = (self.rc if side else self.lc).get(x, "")
+        (self.lc if side else self.rc)[y], (self.rc if side else self.lc)[x] = b, y
+        if b:
+            self.p[b] = y
+        self.p[y] = x
+        self._pull(y)
+        self._pull(x)
+
+    def _splay(self, x: str) -> None:
+        while not self._is_root(x):
+            y = self.p[x]
+            if not self._is_root(y):
+                z = self.p[y]
+                self._rot(y if (self.lc.get(z, "") == y) == (self.lc.get(y, "") == x) else x)
+            self._rot(x)
+
+    def _access(self, x: str) -> None:
+        last, y = "", x
+        while y:
+            self._splay(y)
+            self.rc[y] = last
+            self._pull(y)
+            last, y = y, self.p.get(y, "")
+        self._splay(x)
+
+    def cut(self, x: str) -> None:
+        if x in self.edge:
+            del self.edge[x]
+            self._access(x)
+            if l := self.lc.get(x, ""):
+                self.p[l], self.lc[x] = "", ""
+            self.w[x] = False
+            self._pull(x)
+
+    def check(self, dname: str, base: str) -> int:
+        """Returns `0` (acyclic), `1` (pure 0-ptr/0-arr cycle), or `2` (cycle with ptr/array edge)."""
+        if dname == base:
+            return 1
+        self._access(base)
+        self._splay(dname)
+        return 0 if self._is_root(base) else (2 if self.sw.get(self.rc.get(dname, ""), False) else 1)
+
+    def sync(self, name: str, td) -> None:
+        """Synchronizes `name`'s outgoing non-tag alias edge with `unit.types[name]`."""
+        t = td.target if td is not None and td.kind == "type_alias" else None
+        if t is None or t.c_tag or not t.base or t.base == name:
+            return self.cut(name)
+        mod = t.pointers > 0 or t.array_len is not None or t.fn_ptr is not None
+        if self.edge.get(name) != (t.base, mod):
+            self.cut(name)
+            self._access(name)
+            self.p[name], self.w[name], self.edge[name] = t.base, mod, (t.base, mod)
+            self._pull(name)
 
 
 def topo_order_defs(seeds: set[str], sym_defs: dict[str, set[str]],
@@ -146,12 +188,21 @@ def topo_order_defs(seeds: set[str], sym_defs: dict[str, set[str]],
 
 def skip_balanced(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int:
     """Advances past a balanced bracket group starting at `pos`."""
+    if pos < len(toks) and toks[pos] != open_ch:
+        return pos + 1
+    return len(toks) if (end := matched_close(toks, pos, open_ch, close_ch)) < 0 else end
+
+
+def matched_close(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int:
+    """Returns index after a matched `open_ch..close_ch` group at `pos`, or `-1` if unbalanced."""
+    if pos >= len(toks) or toks[pos] != open_ch:
+        return -1
     depth = 0
     while pos < len(toks):
         depth, pos = depth + (1 if toks[pos] == open_ch else (-1 if toks[pos] == close_ch else 0)), pos + 1
         if depth == 0:
             return pos
-    return pos
+    return -1
 
 
 def split_delim(toks: list[str], delim: str, opens: str = "([{", closes: str = ")]}",
@@ -210,28 +261,24 @@ def skip_angle(toks: list[str], pos: int) -> tuple[int, list[str]] | None:
     """Parses a balanced `<...>` ObjC generic/protocol list at `pos`, splitting `>>` tokens."""
     if pos >= len(toks) or toks[pos] != "<":
         return None
-    adep, inner, i = 1, [], pos + 1
-    while i < len(toks):
+    adep, inner = 1, []
+    for i in range(pos + 1, len(toks)):
         t = toks[i]
         if t == "<":
             adep += 1
-            inner.append(t)
         elif t == ">":
             adep -= 1
             if adep == 0:
                 return (i + 1, inner) if inner else None
-            inner.append(t)
         elif t == ">>":
             if adep < 2:
                 return None
             if adep == 2:
-                inner.append(">")
-                return i + 1, inner
+                return i + 1, [*inner, ">"]
             adep -= 2
             inner.extend((">", ">"))
-        else:
-            inner.append(t)
-        i += 1
+            continue
+        inner.append(t)
     return None
 
 
@@ -270,12 +317,25 @@ def strip_array_dims(toks: list[str], eval_fn) -> tuple[list[str], int | None, b
     return cur, 0, True
 
 
-def is_ptr_group(inner: list[str], ptr_ops: frozenset[str], allow_angle: bool) -> bool:
-    """True iff `inner` is a parenthesized leading-pointer/block declarator group without top-level commas."""
+def is_ptr_group(inner: list[str], ptr_ops: frozenset[str], allow_angle: bool,
+                 skip_toks: frozenset[str] = frozenset(), known_fn=None) -> int:
+    """Returns `2` for leading-ptr group `(*f)`, `1` for calling-conv ptr group `(CC *f)`, else `0`."""
     cur = inner
-    while cur and cur[0] == "(" and skip_balanced(cur, 0, "(", ")") == len(cur) and cur[-1] == ")":
+    while cur and cur[0] == "(" and matched_close(cur, 0, "(", ")") == len(cur):
         cur = cur[1:-1]
-    return bool(cur) and cur[0] in ptr_ops and not has_top_tok(cur, (",",), allow_angle)
+    if not cur or has_top_tok(cur, (",",), allow_angle):
+        return 0
+    if cur[0] in ptr_ops:
+        return 2
+    j = 0
+    while (j < len(cur) and cur[j].isidentifier() and cur[j] not in skip_toks
+           and (known_fn is None or not known_fn(cur[j]))):
+        j += 1
+    if 0 < j < len(cur) - 1 and cur[j] in ptr_ops and (
+            cur[j + 1] in ptr_ops or cur[j + 1] == "("
+            or (cur[j + 1].isidentifier() and (cur[j + 1] not in skip_toks or j + 2 < len(cur)))):
+        return 1
+    return 0
 
 
 def has_top_tok(toks: list[str], targets: frozenset[str] | tuple[str, ...], allow_angle: bool = False) -> bool:
@@ -365,12 +425,11 @@ def split_fn_proto(stmt: list[str], attr_paren: frozenset[str],
             if (i == 0 or not stmt[i - 1].isidentifier() or stmt[i - 1] in non_fn_names
                     or (i + 1 < n and stmt[i + 1] in ptr_ops)):
                 return None
-            rp = skip_balanced(stmt, i, "(", ")") - 1
-            if rp + 1 < n and stmt[rp + 1] in ("(", "["):
+            if (rp := matched_close(stmt, i, "(", ")") - 1) < i or (rp + 1 < n and stmt[rp + 1] in ("(", "[")):
                 return None
             tail = stmt[rp + 1:]
             brace = next((k for k, tok in enumerate(tail) if tok == "{"), len(tail))
-            return stmt[:i], stmt[i + 1:rp], tail[:brace]
+            return None if has_top_tok(tail[:brace], ("=",)) else (stmt[:i], stmt[i + 1:rp], tail[:brace])
         i += 1
     return None
 
@@ -414,19 +473,14 @@ def scan_c_source(text: str, conv: Convention,
     for kw, rest in _iter_c11_lines(text, conv):
         if not kw:
             toks.extend(C_TOKEN.findall(rest))
-        elif kw in s_inc and collect_includes:
-            if im := INC_ARG.match(rest):
-                dirs.append((len(toks), "inc", (im.group(1), rest.startswith("<"))))
-        elif kw in s_def:
-            if dm := DEF_NAME.match(rest):
-                dn, tail = dm.group(1), dm.group(2)
-                if tail.startswith("("):
-                    dirs.append((len(toks), "undef", dn))
-                elif not tail.strip():
-                    dirs.append((len(toks), "def", (dn, "")))
-                elif tail[0] in (" ", "\t"):
-                    dirs.append((len(toks), "def", (dn, tail.strip())))
-        elif kw in s_undef:
-            if dm := DEF_NAME.match(rest):
-                dirs.append((len(toks), "undef", dm.group(1)))
+        elif kw in s_inc and collect_includes and (im := INC_ARG.match(rest)):
+            dirs.append((len(toks), "inc", (im.group(1), rest.startswith("<"))))
+        elif kw in s_def and (dm := DEF_NAME.match(rest)):
+            dn, tail = dm.group(1), dm.group(2)
+            if tail.startswith("("):
+                dirs.append((len(toks), "undef", dn))
+            elif not tail.strip() or tail[0] in (" ", "\t"):
+                dirs.append((len(toks), "def", (dn, tail.strip())))
+        elif kw in s_undef and (dm := DEF_NAME.match(rest)):
+            dirs.append((len(toks), "undef", dm.group(1)))
     return toks, dirs

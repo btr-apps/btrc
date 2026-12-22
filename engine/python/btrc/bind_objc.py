@@ -69,7 +69,7 @@ def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, hea
     if owner and len(ret_clean) == 1 and ret_clean[0] in reader.conv.syntax_set("objc_instancetype"):
         ret_clean = [owner, "*"]
     rest, sel_parts, params, tail, i = toks[rp:], [], [], [], 0
-    s_skip = reader.s_attr_paren | reader.s_bare | reader.s_bare_avail | reader.s_stor
+    s_skip = reader.s_attr_paren | reader.s_bare | reader.s_bare_avail | reader.s_stor | reader.s_bare_attr
     while i < len(rest):
         if rest[i] in reader.s_attr_paren and i + 1 < len(rest) and rest[i + 1] == "(":
             end = skip_balanced(rest, i + 1, "(", ")")
@@ -99,6 +99,8 @@ def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, hea
     variadic = any(t in reader.conv.syntax_set("varargs") for t in tail)
     _, tmeta = reader._clean_attrs(tail)
     ret_meta.update({k: tmeta[k] for k in ("own", "avail") if tmeta[k]})
+    if ret_meta["nullable"] is None and tmeta["nullable"] is not None:
+        ret_meta["nullable"] = tmeta["nullable"]
     if sel_parts:
         sel = "".join(sel_parts)
         reader.unit.functions[f"{owner}.{sel}" if owner else sel] = RawFunc(
