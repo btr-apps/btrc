@@ -37,7 +37,7 @@ class Classifier:
                              h.get("noAggregate", "").startswith("t"), h.get("rawType", raw_ptr),
                              bool(h.get("abiType")), h.get("noTag", "").startswith("t"),
                              h.get("isRecord", "").startswith("t")) for h in conv.handles]
-        self._blocking_kinds = frozenset(t for s in surface.part("host", "blockingKinds").split(",") if (t := s.strip()))
+        self._blocking_kinds = frozenset(s.strip() for s in surface.part("host", "blockingKinds").split(",") if s)
         self._infallible, self._out_names, self._len_names = (
             self._rule_words("infallible", "symbols", False), self._rule_words("out_name", "names", True),
             self._rule_words("buffer_pair", "lenNames", True))
