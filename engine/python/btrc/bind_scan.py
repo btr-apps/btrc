@@ -15,7 +15,8 @@ from pathlib import Path
 from .bind_eval import cast_spec, eval_int, eval_int_typed, eval_pp_cond  # noqa: F401
 from .conventions import Convention
 
-C_COMMENT = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.DOTALL)
+C_COMMENT = re.compile(
+    r'//[^\n]*|/\*[^*]*(?:\*(?!/)[^*]*)*(?:\*/|$)|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.DOTALL)
 C_TOKEN = re.compile(r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB][01]+[uUlL]*|[0-9]+[uUlL]*|'
                      r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\.\.\.|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
 PP_LINE = re.compile(r'^[ \t]*#[ \t]*([A-Za-z_]\w*)[ \t]*(.*)$')
@@ -96,6 +97,27 @@ def walk_graph(seeds, edges: dict[Path, set[Path]], stop: set[Path]) -> set[Path
     return seen
 
 
+def uf_find(uf: dict[str, str], x: str) -> str:
+    """Path-compressing union-find root lookup for O(alpha(N)) typedef cycle filtering."""
+    root = x
+    while (p := uf.get(root)) is not None and p != root:
+        root = p
+    while (p := uf.get(x)) is not None and p != root:
+        uf[x], x = root, p
+    return root
+
+
+def alias_cycle_check(dname: str, base: str, uf: dict[str, str], unit_types: dict, cycle_fn) -> bool:
+    """Checks whether adding `dname -> base` forms a typedef cycle in O(alpha(N)) amortized time."""
+    if dname == base:
+        return True
+    r_d, r_b = uf_find(uf, dname), uf_find(uf, base)
+    if r_d == r_b:
+        return cycle_fn(base, dname, unit_types)
+    uf[r_d] = r_b
+    return False
+
+
 def topo_order_defs(seeds: set[str], sym_defs: dict[str, set[str]],
                     active_defs: dict[str, tuple]) -> tuple[set[str], list[tuple]]:
     """Computes reachable active macros from `seeds` in Kahn topological order (cycles omitted from ordered list)."""
@@ -153,6 +175,8 @@ def split_delim(toks: list[str], delim: str, opens: str = "([{", closes: str = "
             cur = []
         else:
             cur.append(t)
+    if cur:
+        chunks.append(cur[:-1] if cur[-1] == delim else cur)
     return chunks
 
 
@@ -209,6 +233,49 @@ def skip_angle(toks: list[str], pos: int) -> tuple[int, list[str]] | None:
             inner.append(t)
         i += 1
     return None
+
+
+def strip_angles(toks: list[str]) -> list[str]:
+    """Strips balanced ObjC `<...>` generic/protocol clauses from a token list."""
+    if "<" not in toks:
+        return toks
+    flat, i = [], 0
+    while i < len(toks):
+        if toks[i] == "<" and (ang := skip_angle(toks, i)) is not None:
+            i = ang[0]
+        else:
+            flat.append(toks[i])
+            i += 1
+    return flat
+
+
+def strip_array_dims(toks: list[str], eval_fn) -> tuple[list[str], int | None, bool]:
+    """Strips trailing `[...]` array dimensions from a C declarator, returning `(head, len, had_arr)`."""
+    dims, cur = [], toks
+    while cur and cur[-1] == "]":
+        depth, bi = 0, len(cur) - 1
+        while bi >= 0:
+            depth += 1 if cur[bi] == "]" else (-1 if cur[bi] == "[" else 0)
+            if depth == 0:
+                break
+            bi -= 1
+        if bi < 0:
+            break
+        dims.append(cur[bi + 1:-1])
+        cur = cur[:bi]
+    if not dims:
+        return toks, None, False
+    if len(dims) == 1 and dims[0] and (ev := eval_fn(" ".join(dims[0]))) is not None and ev > 0:
+        return cur, ev, True
+    return cur, 0, True
+
+
+def is_ptr_group(inner: list[str], ptr_ops: frozenset[str], allow_angle: bool) -> bool:
+    """True iff `inner` is a parenthesized leading-pointer/block declarator group without top-level commas."""
+    cur = inner
+    while cur and cur[0] == "(" and skip_balanced(cur, 0, "(", ")") == len(cur) and cur[-1] == ")":
+        cur = cur[1:-1]
+    return bool(cur) and cur[0] in ptr_ops and not has_top_tok(cur, (",",), allow_angle)
 
 
 def has_top_tok(toks: list[str], targets: frozenset[str] | tuple[str, ...], allow_angle: bool = False) -> bool:
@@ -283,7 +350,8 @@ def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str],
 
 
 def split_fn_proto(stmt: list[str], attr_paren: frozenset[str],
-                   ptr_ops: frozenset[str] = frozenset({"*"})) -> tuple[list[str], list[str], list[str]] | None:
+                   ptr_ops: frozenset[str] = frozenset({"*"}),
+                   non_fn_names: frozenset[str] = frozenset()) -> tuple[list[str], list[str], list[str]] | None:
     """Splits a C prototype into `(head, param_toks, tail)` without stripping param attrs."""
     i, n = 0, len(stmt)
     while i < n:
@@ -294,7 +362,8 @@ def split_fn_proto(stmt: list[str], attr_paren: frozenset[str],
             i = skip_balanced(stmt, i + 1, "(", ")")
             continue
         if t == "(":
-            if i == 0 or not stmt[i - 1].isidentifier() or (i + 1 < n and stmt[i + 1] in ptr_ops):
+            if (i == 0 or not stmt[i - 1].isidentifier() or stmt[i - 1] in non_fn_names
+                    or (i + 1 < n and stmt[i + 1] in ptr_ops)):
                 return None
             rp = skip_balanced(stmt, i, "(", ")") - 1
             if rp + 1 < n and stmt[rp + 1] in ("(", "["):
@@ -351,8 +420,10 @@ def scan_c_source(text: str, conv: Convention,
         elif kw in s_def:
             if dm := DEF_NAME.match(rest):
                 dn, tail = dm.group(1), dm.group(2)
-                if tail.startswith("(") or not tail.strip():
+                if tail.startswith("("):
                     dirs.append((len(toks), "undef", dn))
+                elif not tail.strip():
+                    dirs.append((len(toks), "def", (dn, "")))
                 elif tail[0] in (" ", "\t"):
                     dirs.append((len(toks), "def", (dn, tail.strip())))
         elif kw in s_undef:

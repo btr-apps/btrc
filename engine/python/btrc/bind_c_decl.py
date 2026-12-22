@@ -7,7 +7,8 @@ recursive C/ObjC declarators and parameter lists, and collects unbindable declar
 
 from __future__ import annotations
 
-from .bind_scan import collect_failed_ids, has_top_tok, skip_angle, skip_balanced, split_commas_strict, split_delim
+from .bind_scan import (collect_failed_ids, has_top_tok, is_ptr_group, skip_angle, skip_balanced, split_commas_strict,
+                        split_delim, strip_angles, strip_array_dims)
 from .conventions import Convention, RawFunc, RawParam, RawTypeRef
 
 
@@ -15,6 +16,7 @@ def parse_c_type_ref(toks: list[str], meta: dict, assume_nonnull: bool, conv: Co
                      s_const: frozenset[str], s_c_tags: frozenset[str],
                      arr_len: int | None = None, extra_ptrs: int = 0, top_const: bool = False) -> RawTypeRef:
     """Builds a `RawTypeRef` from cleaned C/ObjC/SAL type tokens and extracted attribute metadata."""
+    toks = strip_angles(toks)
     last_star = len(toks) if extra_ptrs else max((i for i, t in enumerate(toks) if t == "*"), default=len(toks))
     ptrs = sum(1 for t in toks if t == "*") + extra_ptrs
     is_const = any(t in s_const for t in (toks[:last_star] if ptrs else toks))
@@ -36,28 +38,6 @@ def parse_c_type_ref(toks: list[str], meta: dict, assume_nonnull: bool, conv: Co
     return RawTypeRef(raw, base, ptrs, is_const, nullable, arr_len, None, meta.get("sal_dir", ""),
                       meta.get("sal_count", ""), meta.get("own", ""), in_nonnull_region=assume_nonnull,
                       sal_bytes=bool(meta.get("sal_bytes")), inner_null=inner_null, c_tag=c_tag, top_const=tc)
-
-
-def strip_array_dims(toks: list[str], eval_fn) -> tuple[list[str], int | None, bool]:
-    """Strips trailing `[...]` array dimensions from a C declarator, returning `(head, len, had_arr)`."""
-    dims: list[list[str]] = []
-    cur = toks
-    while cur and cur[-1] == "]":
-        depth, bi = 0, len(cur) - 1
-        while bi >= 0:
-            depth += 1 if cur[bi] == "]" else (-1 if cur[bi] == "[" else 0)
-            if depth == 0:
-                break
-            bi -= 1
-        if bi < 0:
-            break
-        dims.append(cur[bi + 1:-1])
-        cur = cur[:bi]
-    if not dims:
-        return toks, None, False
-    if len(dims) == 1 and dims[0] and (ev := eval_fn(" ".join(dims[0]))) is not None and ev > 0:
-        return cur, ev, True
-    return cur, 0, True
 
 
 def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str],
@@ -102,7 +82,7 @@ def _valid_c_decl(rest: list[str], ctx: tuple, allow_name: bool, known_spec: boo
         return False
     if i == n:
         return not (in_atomic and had_qual and not seen_ptr)
-    has_ptr_group = False
+    has_ptr_group, saw_fn, saw_arr = False, False, False
     if rest[i].isidentifier() and allow_name and rest[i] not in (p_quals | type_kw | tag_kw):
         if in_atomic and had_qual and not seen_ptr:
             return False
@@ -122,6 +102,7 @@ def _valid_c_decl(rest: list[str], ctx: tuple, allow_name: bool, known_spec: boo
                 known_fn is not None and known_fn(inner[0])) or has_top_tok(inner, (",",), allow_angle):
             if not _valid_param_list(inner, ctx, False, depth + 1):
                 return False
+            saw_fn = True
         elif not _valid_c_decl(inner, ctx, allow_name, known_spec, False, False, depth + 1):
             return False
         if in_atomic and had_qual and not (seen_ptr or has_ptr_group):
@@ -132,12 +113,18 @@ def _valid_c_decl(rest: list[str], ctx: tuple, allow_name: bool, known_spec: boo
     while i < n:
         if rest[i] not in ("[", "(") or (in_atomic and not has_ptr_group):
             return False
+        if saw_fn or (saw_arr and rest[i] == "("):
+            return False
         close = "]" if rest[i] == "[" else ")"
         end = skip_balanced(rest, i, rest[i], close)
         if end <= i + 1 or rest[end - 1] != close:
             return False
-        if rest[i] == "(" and not _valid_param_list(rest[i + 1:end - 1], ctx, True, depth + 1):
-            return False
+        if rest[i] == "(":
+            if not _valid_param_list(rest[i + 1:end - 1], ctx, True, depth + 1):
+                return False
+            saw_fn = True
+        else:
+            saw_arr = True
         i = end
     return True
 
@@ -195,6 +182,8 @@ def _valid_c_param(ch: list[str], ctx: tuple, req_known: bool, allow_name: bool 
                 k = ang[0]
         else:
             break
+    if objc_only:
+        return seen_spec and all(x == "*" or x in p_quals for x in ch[k:])
     return seen_spec and _valid_c_decl(ch[k:], ctx, allow_name, known_spec, in_atomic, had_qual, depth + 1)
 
 
@@ -232,7 +221,7 @@ def failed_decl_names(toks: list[str], ctx: tuple, depth: int = 0) -> list[str]:
                 sub = (failed_decl_names(inner, ctx, depth + 1) if recurse else collect_failed_ids(inner, skip_toks))
                 out.extend(sub)
                 saw_id = saw_id or bool(sub)
-            i, prev_ptr_g = rp, has_top_tok(inner, ptr_ops)
+            i, prev_ptr_g = rp, is_ptr_group(inner, ptr_ops, allow_angle)
         else:
             if t.isidentifier() and t not in skip_toks:
                 out.append(t)
@@ -269,6 +258,8 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         return None
     if core[0] == "(":
         rp = skip_balanced(core, 0, "(", ")")
+        if rp <= 1 or core[rp - 1] != ")":
+            return None
         sub = parse_c_declarator(core[1:rp - 1], block_ops, drop_quals, eval_fn, s_const, forbid, bad_quals,
                                  p_ctx, depth + 1)
         if sub is None:
@@ -290,7 +281,7 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
             return name, ptrs, "plain", alen, harr, pc, tc
         k_out = "unbindable" if rk == "unbindable" else ("callable" if is_blk else rk)
         return (name, ptrs + sp, k_out, sa, sh, pc, tc) if not suf else None
-    if not core[0].isidentifier() or core[0] in forbid:
+    if not core[0].isidentifier() or core[0] in forbid or core[0] in drop_quals or core[0] in bad_quals:
         return None
     name, suf = core[0], core[1:]
     if suf and suf[0] == "(":
@@ -307,15 +298,16 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
     return (name, ptrs, "unbindable" if has_bad else "plain", None, False, p_const, c_seen) if not suf else None
 
 
-def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str]) -> tuple[list[str], dict]:
+def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str],
+                s_bare: frozenset[str] = frozenset()) -> tuple[list[str], dict]:
     """Extracts nullability, ownership, SAL, and availability attrs while keeping pointee vs outer nullability."""
     out = []
     meta = {"nullable": None, "inner_null": None, "own": "", "sal_dir": "", "sal_count": "", "sal_bytes": False,
             "avail": ""}
-    (s_in_r, s_out_w, s_in, s_out, s_opt, s_nl, s_nn, s_sbytes, s_avail, s_stor, s_rr, s_rnr, s_co, s_bare) = (
+    (s_in_r, s_out_w, s_in, s_out, s_opt, s_nl, s_nn, s_sbytes, s_avail, s_bavail, s_stor, s_rr, s_rnr, s_co) = (
         conv.syntax_set(r) for r in ("sal_in_reads", "sal_out_writes", "sal_in", "sal_out", "sal_opt", "nullable",
-                                     "nonnull", "sal_bytes", "avail_macro", "storage", "returns_retained",
-                                     "returns_not_retained", "consumed", "bare_ignored"))
+                                     "nonnull", "sal_bytes", "avail_macro", "bare_avail", "storage",
+                                     "returns_retained", "returns_not_retained", "consumed"))
     last_star, i, n = max((idx for idx, tk in enumerate(toks) if tk == "*"), default=-1), 0, len(toks)
     while i < n:
         t = toks[i]
@@ -342,6 +334,8 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str]) -> tup
             has_p = i + 1 < n and toks[i + 1] == "("
             end = skip_balanced(toks, i + 1, "(", ")") if has_p else i + 1
             meta["avail"], i = (" ".join(toks[i + 2:end - 1]) if has_p else t), end
+        elif t in s_bavail:
+            meta["avail"], i = t, i + 1
         elif t in s_bare or t in s_stor:
             i += 1
         elif t in s_ign:

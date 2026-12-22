@@ -69,6 +69,7 @@ def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, hea
     if owner and len(ret_clean) == 1 and ret_clean[0] in reader.conv.syntax_set("objc_instancetype"):
         ret_clean = [owner, "*"]
     rest, sel_parts, params, tail, i = toks[rp:], [], [], [], 0
+    s_skip = reader.s_attr_paren | reader.s_bare | reader.s_bare_avail | reader.s_stor
     while i < len(rest):
         if rest[i] in reader.s_attr_paren and i + 1 < len(rest) and rest[i + 1] == "(":
             end = skip_balanced(rest, i + 1, "(", ")")
@@ -81,18 +82,18 @@ def _parse_objc_method(reader, toks: list[str], owner: str, is_static: bool, hea
             if i < len(rest) and rest[i] == "(":
                 prp = skip_balanced(rest, i, "(", ")")
                 pc, pm = reader._clean_attrs(rest[i + 1:prp - 1])
-                has_name = prp < len(rest) and rest[prp].isidentifier() and rest[prp] not in reader.s_attr_paren
+                has_name = prp < len(rest) and rest[prp].isidentifier() and rest[prp] not in s_skip
                 params.append(RawParam(rest[prp] if has_name else f"arg{len(params)}",
                                        reader._parse_type_ref(pc, pm, assume_nonnull)))
                 i = prp + (1 if has_name else 0)
             else:
-                has_name = i < len(rest) and rest[i].isidentifier() and rest[i] not in reader.s_attr_paren
+                has_name = i < len(rest) and rest[i].isidentifier() and rest[i] not in s_skip
                 oid = reader.conv.first_token("objc_id")
                 params.append(RawParam(rest[i] if has_name else f"arg{len(params)}",
                                        reader._parse_type_ref([oid] if oid else [], {}, assume_nonnull)))
                 i += 1 if has_name else 0
         else:
-            (sel_parts if not sel_parts and rest[i].isidentifier() and rest[i] not in reader.s_attr_paren
+            (sel_parts if not sel_parts and rest[i].isidentifier() and rest[i] not in s_skip
              else tail).append(rest[i])
             i += 1
     variadic = any(t in reader.conv.syntax_set("varargs") for t in tail)

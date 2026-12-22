@@ -14,8 +14,9 @@ from .bind_c_decl import (clean_attrs, failed_decl_names, is_ptr_only_union, par
 from .bind_eval import (cast_spec, convert_c_const, eval_enum_body, eval_int_typed, has_alias_cycle,
                         match_str_macro, resolve_scalar_type, sync_cast_graph)
 from .bind_objc import parse_objc_block
-from .bind_scan import (C_TOKEN, compile_objc_patterns, find_decl_end, resolve_header, resolve_header_traced,
-                        scan_c_source, skip_balanced, split_delim, split_fn_proto, topo_order_defs, walk_graph)
+from .bind_scan import (C_TOKEN, alias_cycle_check, collect_failed_ids, compile_objc_patterns, find_decl_end,
+                        resolve_header, resolve_header_traced, scan_c_source, skip_balanced, split_delim,
+                        split_fn_proto, topo_order_defs, walk_graph)
 from .conventions import Convention, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit
 
 
@@ -31,17 +32,19 @@ class CReader:
         self.hdr_children, self.hdr_parents, self.top_aliases = {}, {}, {}
         self.enum_vals, self.macros, self._active_defs, self._sym_defs = {}, {}, {}, {}
         self._alias_deps, self._alias_base, self._cast_state = {}, {}, {}
-        self._non_int, self._dirty_casts, self._all_alias_targets = set(), set(), set()
+        self._non_int, self._dirty_casts, self._alias_uf = set(), set(), {}
         self.objc_types = set(conv.syntax_union("objc_id", "objc_sel", "objc_instancetype"))
-        self._objc_res = compile_objc_patterns(conv, self.objc_types)
+        self._objc_res, self._objc_no_angle = compile_objc_patterns(conv, self.objc_types), conv.syntax_set("objc_sel")
         cw, self.cast_ranges, self.drop_quals = cast_spec(conv, type_ranges)
         self.cast_words, self._base_cast_ranges = set(cw), dict(self.cast_ranges)
         cs = conv.syntax_set
         self.s_tu_mac, self.s_gnu_attr, self.s_tu_attr, self.s_op_mac, self.s_at = (
             cs("transparent_union_macro"), cs("gnu_attr"), cs("transparent_union_attr"),
             cs("opaque_ptr_macro"), cs("atomic_kw"))
-        self.s_ign = conv.syntax_union("ignored", "ignored_blocks", "objc_skip", "transparent_union_macro")
-        self.s_bare, self.s_const = cs("bare_ignored"), conv.syntax_union("const_tok", "const_kw")
+        self.s_ign = conv.syntax_union("ignored", "ignored_blocks")
+        self.s_bare = conv.syntax_union("bare_ignored", "transparent_union_macro", "objc_skip")
+        self.s_bare_avail, self.s_stor, self.s_const = (
+            cs("bare_avail"), cs("storage"), conv.syntax_union("const_tok", "const_kw"))
         self.s_objc_if = conv.syntax_union("objc_interface", "objc_protocol", "objc_class_fwd")
         self.s_c_tags, self.s_block = conv.syntax_union("struct_kw", "union_kw", "enum_kw"), cs("block_op")
         self._ptr_ops = frozenset({"*"}) | self.s_block
@@ -54,8 +57,8 @@ class CReader:
         self._unb_skip = self.s_forbid | self.drop_quals | self.s_bad_qual
         self._bad_cast_toks = cs("c_type_kw") | self.s_bad_qual
         self.s_attr_paren = self.s_ign | conv.syntax_union("avail_macro", "sal_in_reads", "sal_out_writes")
-        self._const_macros = {r["macro"]: r["type"] for r in conv.rules_of("const_macro")
-                              if "macro" in r and "type" in r}
+        self._non_fn_names = self._unb_skip | self.s_bare | self.s_bare_avail | self.s_stor
+        self._c_macros = {r["macro"]: r["type"] for r in conv.rules_of("const_macro") if "macro" in r and "type" in r}
 
     def read_header(self, logical: str, path: Path, follow_depth: int = 2, is_sdk: bool = False,
                     top_level: bool = True) -> bool:
@@ -65,12 +68,11 @@ class CReader:
             self.top_aliases.setdefault(real, set()).add((logical, is_sdk))
             if real in self.unit.objc_paths:
                 self.unit.objc_headers.add((logical, is_sdk))
-        vkey = (real, is_sdk)
-        if self.visited.get(vkey, -1) >= follow_depth:
+        if self.visited.get((real, is_sdk), -1) >= follow_depth:
             if real not in self.unit.objc_paths and (top_level or real in self.unit.c_included_paths):
                 self._refresh_c_included()
             return real in self.unit.objc_paths
-        self.visited[vkey] = follow_depth
+        self.visited[(real, is_sdk)] = follow_depth
         if real not in self.seen_files:
             self.seen_files.add(real)
             self.unit.files_read.append(real)
@@ -109,7 +111,7 @@ class CReader:
         if (tv := self._eval_typed(body)) is not None:
             self.enum_vals[name] = tv
             self.unit.consts[name] = RawConst(name, str(tv[0]), "<int_lit>", header, False, True, header_path=real)
-        elif (hit := match_str_macro(body, C_TOKEN, skip_balanced, self._const_macros)) is not None:
+        elif (hit := match_str_macro(body, C_TOKEN, skip_balanced, self._c_macros)) is not None:
             self.unit.consts[name] = RawConst(name, hit[0], hit[1], header, False, True, header_path=real)
         elif (ref := self.unit.consts.get(body)) is not None and body.isidentifier():
             self.unit.consts[name] = RawConst(name, ref.value, ref.type_hint, header,
@@ -132,9 +134,8 @@ class CReader:
                 if pend:
                     self._replay_defs(pend)
                     pend.clear()
-                inc_name, inc_sdk = payload
                 inc_path, _, hit_sdk = resolve_header_traced(
-                    inc_name, inc_sdk, self.search_dirs, None if inc_sdk else cur_dir, self.conv,
+                    *payload, self.search_dirs, None if payload[1] else cur_dir, self.conv,
                     sdk_fallback=True, quote_dirs=self.quote_dirs)
                 if inc_path is not None:
                     kid, c_sdk = inc_path.resolve(), hit_sdk or is_sdk
@@ -142,7 +143,7 @@ class CReader:
                         self.hdr_children.setdefault(real, set()).add(kid)
                         self.hdr_parents.setdefault(kid, set()).add(real)
                     nxt = min(depth - 1, 1) if c_sdk and not is_sdk else depth - 1
-                    has_objc = self.read_header(inc_name, inc_path, nxt, c_sdk, False) or has_objc
+                    has_objc = self.read_header(payload[0], inc_path, nxt, c_sdk, False) or has_objc
             elif kind == "undef":
                 if self._drop_def(payload, True) and self._sym_defs.get(payload):
                     pend.add(payload)
@@ -157,7 +158,8 @@ class CReader:
                     self._active_defs[dn] = (self._def_seq, db, hdr, real, deps)
                     for tk in deps:
                         self._sym_defs.setdefault(tk, set()).add(dn)
-                if self._sym_defs.get(dn) and (self.enum_vals.get(dn), self.unit.consts.get(dn)) != prev_v:
+                if self._sym_defs.get(dn) and (
+                        dn in self._active_defs or (self.enum_vals.get(dn), self.unit.consts.get(dn)) != prev_v):
                     pend.add(dn)
             di += 1
         if pend:
@@ -176,15 +178,15 @@ class CReader:
                       dirs: list[tuple[int, str, object]] = (), depth: int = 0,
                       cur_dir: Path | None = None, is_sdk: bool = False) -> bool:
         pos, n, assume_nonnull, saw_objc, di = 0, len(toks), False, False, 0
-        s_nb, s_ne, s_stor, s_oskip = (self.conv.syntax_set(r) for r in (
-            "assume_nonnull_begin", "assume_nonnull_end", "storage", "objc_skip"))
+        s_nb, s_ne, s_oskip = (
+            self.conv.syntax_set(r) for r in ("assume_nonnull_begin", "assume_nonnull_end", "objc_skip"))
         while pos < n:
             di, inc_o = self._flush_pp(dirs, di, pos, header, real, depth, cur_dir, is_sdk)
             saw_objc = saw_objc or inc_o
             tok = toks[pos]
             if tok in (";", "}") or tok in self.s_bare:
-                pos += 1
-            elif tok in s_stor and pos + 1 < n and toks[pos + 1].startswith('"'):
+                saw_objc, pos = (saw_objc or tok in s_oskip), pos + 1
+            elif tok in self.s_stor and pos + 1 < n and toks[pos + 1].startswith('"'):
                 pos += 3 if pos + 2 < n and toks[pos + 2] == "{" else 2
             elif tok in s_nb or tok in s_ne:
                 assume_nonnull, pos = (tok in s_nb), pos + 1
@@ -192,7 +194,6 @@ class CReader:
                 saw_objc = True
                 pos, assume_nonnull = parse_objc_block(self, toks, pos, header, assume_nonnull, real)
             elif tok in self.s_ign:
-                saw_objc = saw_objc or tok in s_oskip
                 pos = skip_balanced(toks, pos + 1, "(", ")") if pos + 1 < n and toks[pos + 1] == "(" else pos + 1
             elif tok == "{":
                 pos = skip_balanced(toks, pos, "{", "}")
@@ -211,7 +212,7 @@ class CReader:
         return saw_objc
 
     def _clean_attrs(self, toks: list[str]) -> tuple[list[str], dict]:
-        return clean_attrs(toks, self.conv, self.s_ign)
+        return clean_attrs(toks, self.conv, self.s_ign, self.s_bare)
 
     def _resolve_scalar(self, name: str) -> str:
         res = resolve_scalar_type(name, self.unit.types, self._parse_type_ref)
@@ -236,10 +237,12 @@ class CReader:
         if stmt[0] in c.syntax_set("cf_enum"):
             return self._parse_cf_enum(stmt, header, real)
         if stmt[0] in self.s_op_mac and len(stmt) >= 4 and stmt[1] == "(" and stmt[2].isidentifier():
-            s, nm = stmt[2], f"{stmt[2]}_t"
-            self.unit.types[nm] = RawType(nm, "type_alias", target=RawTypeRef(f"{s}_s *", f"{s}_s", 1), header=header)
+            s, nm = f"{stmt[2]}_s", f"{stmt[2]}_t"
+            cyc = alias_cycle_check(nm, s, self._alias_uf, self.unit.types, has_alias_cycle)
+            self.unit.types[nm] = (RawType(nm, "unbindable", header=header) if cyc
+                                   else RawType(nm, "type_alias", target=RawTypeRef(f"{s} *", s, 1), header=header))
             return self._sync_cast(nm)
-        if (split := split_fn_proto(stmt, self.s_attr_paren, self._ptr_ops)) is not None:
+        if (split := split_fn_proto(stmt, self.s_attr_paren, self._ptr_ops, self._non_fn_names)) is not None:
             head, meta = self._clean_attrs(split[0])
             meta.update({k: v for k, v in self._clean_attrs(split[2])[1].items()
                          if k in ("own", "avail", "nullable") and v not in (None, "")})
@@ -281,14 +284,15 @@ class CReader:
                         self.cast_words, self._bad_cast_toks, self._alias_deps, self._alias_base,
                         self._cast_state, self._dirty_casts)
 
-    def _mark_unbindable(self, toks: list[str], header: str) -> None:
-        for name in failed_decl_names(toks, self._p_ctx):
+    def _mark_unbindable(self, toks: list[str], header: str, raw: bool = False) -> None:
+        for name in (collect_failed_ids(toks, self._unb_skip) if raw else failed_decl_names(toks, self._p_ctx)):
             self.unit.types[name] = RawType(name, "unbindable", header=header)
             self._sync_cast(name)
 
     def _is_objc_type(self, name: str) -> bool:
-        return name in self.objc_types or (name not in self.unit.types and name not in self.conv.type_maps
-                                           and any(rx.match(f"{name} *") for rx in self._objc_res))
+        return name not in self._objc_no_angle and (
+            name in self.objc_types or (name not in self.unit.types and name not in self.conv.type_maps
+                                        and any(rx.match(f"{name} *") for rx in self._objc_res)))
 
     def _known_type(self, name: str) -> bool:
         return (name in self._unb_skip or name in self.conv.type_maps or name in self.objc_types
@@ -316,13 +320,10 @@ class CReader:
             ct = [self.conv.first_token("const_tok")] if p_const and ptrs and self.conv.first_token("const_tok") else []
             tref = self._parse_type_ref(base_spec + ct + ["*"] * ptrs, dm, assume_nonnull,
                                         alen if harr else None, top_const=t_const)
-            if (not tref.c_tag and (dname == tref.base or dname in self._all_alias_targets)
-                    and has_alias_cycle(tref.base, dname, self.unit.types)):
+            if not tref.c_tag and alias_cycle_check(dname, tref.base, self._alias_uf, self.unit.types, has_alias_cycle):
                 if not (ptrs == 0 and not harr and dname in self.unit.types):
                     self.unit.types[dname] = RawType(dname, "unbindable", header=header)
             else:
-                if not tref.c_tag:
-                    self._all_alias_targets.add(tref.base)
                 self.unit.types[dname] = RawType(dname, "type_alias", target=tref, header=header)
         self._sync_cast(dname)
         return ret
@@ -348,8 +349,8 @@ class CReader:
         c0, m0 = self._clean_attrs(decls[0])
         base_spec, d0 = split_typedef_base(c0, self.conv, self.s_const, self.s_c_tags, bool(self.s_objc_if))
         if not base_spec or self._store_decl(base_spec, d0, m0, header) is None:
-            for dt in (*([d0] if d0 else []), *(self._clean_attrs(dk)[0] for dk in decls[1:])):
-                self._mark_unbindable(dt, header)
+            for i, dt in enumerate((d0 or c0, *(self._clean_attrs(dk)[0] for dk in decls[1:]))):
+                self._mark_unbindable(dt, header, raw=(i == 0 and not d0))
             return
         for dk in decls[1:]:
             ck, dm = self._clean_attrs(dk)
@@ -359,8 +360,7 @@ class CReader:
     def _parse_tag_decls(self, tail: list[str], base_toks: list[str], has_tag: bool, plain_fn,
                          header: str, assume_nonnull: bool, lead_const: bool = False, bad_qual: bool = False) -> None:
         c_tok, all_q = self.conv.first_token("const_tok"), self.drop_quals | self.s_bad_qual
-        ct = [c_tok] if lead_const and c_tok else []
-        bt = ct + base_toks
+        ct, bt = ([c_tok] if lead_const and c_tok else []), ([c_tok] if lead_const and c_tok else []) + base_toks
         for idx, decl in enumerate(split_delim(tail, ",")):
             cl, dm = self._clean_attrs(decl)
             if idx == 0:

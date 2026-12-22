@@ -84,6 +84,33 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("apple", "typedef int MY_ATTR (int, CFBadRef < int >);\nvoid f(CFBadRef p);\n"),
             ("apple", "@class NSArray;\ntypedef int MY_ATTR (NSArray < int, CFBadRef >);\nvoid f(CFBadRef p);\n"),
             ("apple", "typedef uint32_t MyU32;\ntypedef int MY_ATTR (int, MyU32 < CFBadRef >);\nvoid f(CFBadRef p);\n"),
+            # Round-30: qualifiers as declarator names, unclosed `<`, bare_avail/ignored_blocks/__extension__/__typeof__.
+            ("windows", "typedef int (const (int, HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (volatile)(void *, HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (restrict)(void *, HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (const(void *, HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef struct S { int x; } A, const(void *, HANDLE);\nvoid f(HANDLE h);\n"),
+            ("apple", "typedef Foo < Bar, CFBadRef;\nvoid f(CFBadRef x);\n"),
+            ("apple", "typedef int OK, Foo < Bar, CFBadRef;\nvoid f(CFBadRef x);\n"),
+            ("apple", "typedef void AVAILABLE_MAC_OS_X_VERSION_10_6_AND_LATER (*CFBadRef)(int);\nvoid f(CFBadRef x);\n"),
+            ("apple", "typedef void DISPATCH_TRANSPARENT_UNION (*CFBadRef)(int);\nvoid f(CFBadRef x);\n"),
+            ("apple", "typedef void CF_EXTERN_C_BEGIN (*CFBadRef)(int);\nvoid f(CFBadRef x);\n"),
+            ("windows", "__extension__ typedef int (*HANDLE)(void);\nvoid f(HANDLE h);\n"),
+            ("windows", "__extension__ typedef int *DWORD;\nvoid f(DWORD x);\n"),
+            ("windows", "typedef __typeof__(int *) DWORD;\nvoid f(DWORD x);\n"),
+            ("apple", "typedef int MY_ATTR (id < id (int, CFBadRef) > x);\nvoid f(CFBadRef p);\n"),
+            ("apple", "@class NSArray;\ntypedef int MY_ATTR (NSArray < id (*)(int, CFBadRef) > *x);\nvoid f(CFBadRef p);\n"),
+            ("apple", "typedef int MY_ATTR (SEL < id (int, CFBadRef) > x);\nvoid f(CFBadRef p);\n"),
+            ("apple", "typedef Foo < 16, CFBadRef >;\nvoid f(CFBadRef p);\n"),
+            ("windows", "typedef _Atomic(MY_WRAP(int, HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int _Atomic(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (void *)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (16 * 4)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int (16, *FOO)(HANDLE);\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (int ()(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (int (void)(HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (int [4](HANDLE));\nvoid f(HANDLE h);\n"),
+            ("windows", "typedef int MY_ATTR (int (*p)(void)(HANDLE));\nvoid f(HANDLE h);\n"),
             # C11 §6.7.2.4p3 `_Atomic`, duplicate specifiers, non-ObjC `<...>`, nested failed macros.
             ("windows", "typedef int MY_ATTR (_Atomic(int) int HANDLE);\nvoid f(HANDLE h);\n"),
             ("windows", "typedef int MY_ATTR (struct Foo int HANDLE);\nvoid f(HANDLE h);\n"),
@@ -120,10 +147,26 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
             ("windows", "void f(int __stdcall (*out));\n", 1),
             ("windows", "void f(int FAR (*out));\n", 1),
             ("apple", "void f(NSString * DISPATCH_NOESCAPE (*out));\n", 2),
+            ("apple", "void f(int AVAILABLE_MAC_OS_X_VERSION_10_6_AND_LATER (*out));\n", 1),
         ):
             r_bq = bind_c.CReader(self.convs[cn], type_ranges=self.tr)
             r_bq.read_text(hdr)
             self.assertEqual(r_bq.unit.functions["f"].params[0].type.pointers, exp_p, (cn, hdr))
+        r_ob = bind_c.CReader(self.convs["apple"], type_ranges=self.tr)
+        r_ob.read_text("@interface NSFoo\n- (void)__deprecated myMethod;\n- (void)NS_RETURNS_INNER_POINTER myMethod2;\n"
+                       "- (void)foo:(int)__unused;\n@end\ntypedef NSArray<NSString *> *MyArr;\n"
+                       "typedef NSArray<NSString *> MyBadNoStar;\nDISPATCH_DECL(foo);\ntypedef foo_t *foo_s;\n")
+        self.assertIn("NSFoo.myMethod", r_ob.unit.functions)
+        self.assertIn("NSFoo.myMethod2", r_ob.unit.functions)
+        self.assertNotIn("NSFoo.__deprecated", r_ob.unit.functions)
+        self.assertEqual(r_ob.unit.functions["NSFoo.foo:"].params[0].name, "arg0")
+        self.assertEqual((r_ob.unit.types["MyArr"].target.pointers, r_ob.unit.types["MyBadNoStar"].target.pointers), (1, 0))
+        self.assertEqual(r_ob.unit.types["foo_s"].kind, "unbindable")
+        r_sp = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+        r_sp.read_text("unsigned int WINAPI (my_var);\nstatic const unsigned int __unused (MY_CONST) = 42;\n"
+                       "unsigned int __extension__ (my_var2);\ntypedef int (const);\n")
+        self.assertNotIn("int", r_sp.unit.functions)
+        self.assertNotIn("const", r_sp.unit.types)
         # Valid C11 parenthesized declarators, `_Atomic(const int (*)(...))`, `id`, and ObjC `>>` generics.
         for hdr in (
             "typedef void MY_ATTR MyCb(int (a), HANDLE h);\nvoid f(HANDLE h);\n",
@@ -180,10 +223,19 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
         for src in (
             "#define K1 10\n#define K2 (K1 + 1)\nstatic const int *K1 = 0;\nenum E { EV = K2 };\n",
             "#define K1 (LONG)-1\nenum { K1 = UNKNOWN_SYM };\ntypedef uint8_t LONG;\nenum E { EV = K1 };\n",
+            "#define A 2\n#define B (A + 0)\n#define A (B + 0)\nenum E { EV = A };\n",
+            "#define A 1\n#define B (A + 1)\n#define C (B + 1)\n#define A (C - 2)\nenum E { EV = A };\n",
+            "enum E1 { FOO = 42 };\n#define FOO\nenum E { EV = FOO };\n",
+            "static const int BAR = 7;\n#define BAR\nenum E { EV = BAR };\n",
+            "enum E1 { FOO = 42 };\n#define K (FOO + 1)\n#define FOO\nenum E { EV = K };\n",
         ):
             r = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
             r.read_text(src)
             self.assertTrue(r.unit.tags["E"].eval_failed, src)
+        r_sc = bind_c.CReader(self.convs["windows"], type_ranges=self.tr)
+        r_sc.read_text('#define S1 "hi"\n#define S2 S1\n#define S1 S2\n')
+        self.assertNotIn("S1", r_sc.unit.consts)
+        self.assertNotIn("S2", r_sc.unit.consts)
 
     def test_recursion_guards_linear_scaling_and_live_macos_sdks(self) -> None:
         # Deeply nested inputs must never trigger RecursionError / E0900.
@@ -218,6 +270,11 @@ class BindingCDeclAndPerfTests(unittest.TestCase):
              + "\n#define M_0 1\n" + "".join(f"#undef M_0\n#define M_0 {k}\n" for k in range(50)), ("M_199", "248")),
             ("rev_unk_4000", "windows", "\n".join(f"typedef T_{i-1} T_{i};" for i in range(1, 4000)) + "\n", None),
             ("rev_ptr_2000", "windows", "\n".join(f"typedef P_{i-1} *P_{i};" for i in range(1, 2000)) + "\n", None),
+            ("dsu_fwd_4000", "windows", "\n".join(f"typedef T_{i} *D_{i};" for i in range(1, 4000)) + "\n"
+             + "\n".join(f"typedef T_{i-1} T_{i};" for i in range(1, 4000)) + "\n", None),
+            ("dsu_ptr_3000", "windows", "\n".join(f"typedef P_{i-1} *P_{i};" for i in range(1, 3000)) + "\n"
+             + "\n".join(f"typedef Q_{i} *R_{i};" for i in range(3000)) + "\n"
+             + "\n".join(f"typedef P_2999 *Q_{i};" for i in range(3000)) + "\n", None),
         ):
             t0 = time.monotonic()
             r = bind_c.CReader(self.convs[cn], type_ranges=self.tr)
