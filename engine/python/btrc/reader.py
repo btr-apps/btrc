@@ -351,9 +351,16 @@ def package(source: str, file: str, meta) -> dict:
     for each in declared[0].all("prelude"):
         if each.values:
             raise LanguageError(f"{each.where}: @prelude takes 0 values, and this has {len(each.values)}")
+    std, uses = None, []
+    for each in declared[1:]:
+        if each.all("path"):
+            uses.append([each.name, each.only("path").text(), each.where])
+        else:
+            std = meta.stdlib_packages() if std is None else std
+            uses.append([each.name, std[each.name], each.where] if each.name in std
+                        else [each.name, each.only("path").text(), each.where])
     return {"name": declared[0].name, "where": declared[0].where, "prelude": bool(declared[0].all("prelude")),
-            "native": bool(declared[0].all("native")),
-            "uses": [[each.name, each.only("path").text(), each.where] for each in declared[1:]]}
+            "native": bool(declared[0].all("native")), "uses": uses}
 
 
 def pack(declarations: list) -> list:

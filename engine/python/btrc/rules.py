@@ -231,7 +231,8 @@ def default_parameters(checker: Checker, declaration: Core, own: dict | None = N
     if not defaults:
         return
     all_nodes = every(declaration)
-    native = next((node for node in all_nodes if node.feature.annotation("native") is not None), None)
+    native = next((node for node in all_nodes
+                   if node.feature.annotation("native") is not None and "Function" in node.feature.declares), None)
     if native is not None:
         raise CheckError(word, "E0103", f"'{word.text}' can't declare default values with '{native.feature.label}'")
     if any(node.feature.annotation("overrides") is not None for node in all_nodes):

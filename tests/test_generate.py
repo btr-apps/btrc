@@ -1,0 +1,273 @@
+"""Tests for compile-time `.btrd` schema/table/join/render generation, stdlib resolution,
+top-level-only `@prelude`, and Core `@native` `.btrd` intrinsics.
+
+From the repository root:
+    nix develop -c python3 -B -m unittest tests/test_generate.py
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+from btrc.build import build  # noqa: E402
+
+CORE = ROOT / "tests" / "corpus" / "Core"
+
+
+def _write(base: Path, rel: str, text: str) -> Path:
+    path = base / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def _run_exe(exe: str) -> str:
+    return subprocess.run([exe], check=True, capture_output=True, text=True).stdout
+
+
+class TestGenerate(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.store = self.tmp / "store"
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _pkg(self, name: str = "Demo", extra_deps: str = "", native: bool = False, prelude: bool = False) -> Path:
+        root = self.tmp / name
+        root.mkdir(parents=True, exist_ok=True)
+        anns = "".join(a for a, on in (("@prelude ", prelude), ("@native ", native)) if on)
+        _write(root, "package.btrd", f'{anns}package {name};\n@path("{CORE}") dependency Library.Core;\n{extra_deps}')
+        return root
+
+    def test_corpus_tables_and_incremental_cache(self):
+        copy = self.tmp / "Tables"
+        shutil.copytree(ROOT / "tests" / "corpus" / "Tables", copy)
+        _write(copy, "package.btrd", f'package Tables;\n@path("{CORE}") dependency Library.Core;\n')
+        first = build(copy, self.store, jobs=2)
+        self.assertEqual(first.diagnostics, [])
+        self.assertIsNotNone(first.executable)
+        self.assertEqual(_run_exe(first.executable), "3\n")
+        second = build(copy, self.store, jobs=2)
+        self.assertEqual(second.diagnostics, [])
+        self.assertEqual(second.files_read, 0)
+        self.assertEqual(second.lookups, 0)
+        # Edit the `.btrd` table and verify rebuild reflects new data.
+        _write(copy, "tables/colors.btrd", (copy / "tables/colors.btrd").read_text().replace("code = 2", "code = 10"))
+        third = build(copy, self.store, jobs=2)
+        self.assertEqual(third.diagnostics, [])
+        self.assertEqual(_run_exe(third.executable), "11\n")
+
+    def test_parent_child_joins_complete_and_transforms(self):
+        pkg = self._pkg("App")
+        _write(pkg, "btrc.toml",
+               '[[generate]]\nmodule = "App.Spec"\nschema = ["t/schema.btrd"]\n'
+               'data = ["t/data.btrd"]\ntemplate = "t/emit.btrd"\n')
+        _write(pkg, "t/schema.btrd",
+               '@schema(fields = "code, tags, active", required = "code", types = "code:num, tags:list, active:flag")\n'
+               'schema widget;\n'
+               '@schema(fields = "label", required = "label", parent = "widget")\n'
+               'schema prop;\n'
+               '@schema(fields = "title", required = "title", join = "widget", complete)\n'
+               'schema doc;\n')
+        _write(pkg, "t/data.btrd",
+               '@row("widget", code = 10, tags = "alpha, beta", active = "true")\nrow btn_ok;\n'
+               '@row("widget", code = 2, tags = "gamma", active = "false")\nrow btn_cancel;\n'
+               '@row("prop", parent = "btn_ok", label = "size")\nrow x;\n'
+               '@row("prop", parent = "btn_cancel", label = "tint")\nrow x;\n'
+               '@row("doc", title = "OK \\"btn\\"")\nrow btn_ok;\n'
+               '@row("doc", title = "Cancel")\nrow btn_cancel;\n')
+        _write(pkg, "t/emit.btrd",
+               '@render("file", body = "public i64 total() {{\\n\\treturn {@sum};\\n}}\\n'
+               'public string desc() {{\\n\\treturn \\"{@desc}\\";\\n}}\\n")\nrender file;\n'
+               '@render("sum", each = "widget", sort = "code", sep = " + ", body = "{code:num}")\nrender sum;\n'
+               '@render("desc", each = "widget", sort = "code", sep = "|", '
+               'body = "{name:pascal}:{name:camel}:{name:upper}:{doc.title:escape}:{@act}:{@props}:{@tags}")\n'
+               'render desc;\n'
+               '@render("act", when = "active", body = "ON")\nrender actOn;\n'
+               '@render("act", body = "OFF")\nrender actOff;\n'
+               '@render("props", each = ".prop", sep = ",", empty = "none", body = "{name}={label}")\nrender props;\n'
+               '@render("tags", each = "#tags", sep = "+", body = "{item:snake}")\nrender tags;\n')
+        _write(pkg, "Main.btrc",
+               'import App.Spec;\nvoid main() {\n\tConsole.print(total());\n\tConsole.print(desc());\n}\n')
+        res = build(pkg, self.store, jobs=2)
+        self.assertEqual(res.diagnostics, [])
+        out = _run_exe(res.executable).splitlines()
+        self.assertEqual(out[0], "12")
+        # Numeric sort puts code=2 (btn_cancel) BEFORE code=10 (btn_ok)!
+        self.assertEqual(out[1], 'BtnCancel:btnCancel:BTN_CANCEL:Cancel:OFF:x=tint:gamma|'
+                                 'BtnOk:btnOk:BTN_OK:OK "btn":ON:x=size:alpha+beta')
+
+    def test_complete_join_rejects_missing_and_extra_with_e0146(self):
+        pkg = self._pkg("Comp")
+        _write(pkg, "btrc.toml", '[[generate]]\nmodule = "Comp.T"\nschema = ["t/s.btrd"]\ntemplate = "t/e.btrd"\n')
+        _write(pkg, "t/e.btrd", '@render("file", body = "public i64 ok() {{ return 1; }}\\n")\nrender file;\n')
+        _write(pkg, "Main.btrc", 'import Comp.T;\nvoid main() { Console.print(ok()); }\n')
+        # Missing row in complete join
+        _write(pkg, "t/s.btrd",
+               '@schema(fields = "k")\nschema base;\n'
+               '@schema(fields = "v", join = "base", complete)\nschema ext;\n'
+               '@row("base", k = "1")\nrow A;\n@row("base", k = "2")\nrow B;\n'
+               '@row("ext", v = "1")\nrow A;\n')
+        res = build(pkg, self.store)
+        self.assertTrue(any("E0146" in d and "missing row" in d for d in res.diagnostics), res.diagnostics)
+        # Extra row in complete join
+        _write(pkg, "t/s.btrd",
+               '@schema(fields = "k")\nschema base;\n'
+               '@schema(fields = "v", join = "base", complete)\nschema ext;\n'
+               '@row("base", k = "1")\nrow A;\n'
+               '@row("ext", v = "1")\nrow A;\n@row("ext", v = "2")\nrow Extra;\n')
+        res2 = build(pkg, self.store)
+        self.assertTrue(any("E0146" in d and "extra row" in d for d in res2.diagnostics), res2.diagnostics)
+
+    def test_validation_errors_filter_unique_and_from_targets(self):
+        pkg = self._pkg("Meta")
+        _write(pkg, "btrc.toml",
+               '[[generate]]\nmodule = "Meta.Targets"\nschema = ["t/s.btrd"]\n'
+               'template = "t/e.btrd"\nfrom-targets = ["c", "metal", "wgsl"]\n')
+        _write(pkg, "t/s.btrd",
+               '@schema(fields = "grp, k", types = "k:ident")\nschema item;\n'
+               '@row("item", grp = "a", k = "one")\nrow r1;\n'
+               '@row("item", grp = "a", k = "two")\nrow r2;\n'
+               '@row("item", grp = "b", k = "three")\nrow r3;\n')
+        _write(pkg, "t/e.btrd",
+               '@render("file", body = "public string info() {{\\n\\treturn \\"{@tgts}|{@grps}\\";\\n}}\\n")\nrender file;\n'
+               '@render("tgts", each = "target", sort = "name", sep = ",", body = "{name}:{extension}:{is_default}")\n'
+               'render tgts;\n'
+               '@render("grps", each = "item", filter = "grp!=z", unique = "grp", sort = "-grp", sep = ",", '
+               'body = "{grp}:{k|none}")\nrender grps;\n')
+        _write(pkg, "Main.btrc", 'import Meta.Targets;\nvoid main() { Console.print(info()); }\n')
+        res = build(pkg, self.store)
+        self.assertEqual(res.diagnostics, [])
+        self.assertEqual(_run_exe(res.executable).strip(), "c:c:yes,metal:metal:no,wgsl:wgsl:no|b:three,a:one")
+        # Invalid ident column fails with E0144
+        _write(pkg, "t/s.btrd",
+               '@schema(fields = "k", types = "k:ident")\nschema item;\n@row("item", k = "123bad")\nrow r1;\n')
+        bad = build(pkg, self.store)
+        self.assertTrue(any("E0144" in d and "expects ident" in d for d in bad.diagnostics), bad.diagnostics)
+
+    def test_cross_package_ref_escape_rejection_and_absent_creation(self):
+        base_pkg = self._pkg("Base")
+        _write(base_pkg, "tables/base.btrd",
+               '@schema(fields = "v", types = "v:num")\nschema num;\n@row("num", v = 41)\nrow answer;\n')
+        _write(base_pkg, "Stub.btrc", "public i64 stub() { return 0; }\n")
+        app = self._pkg("Consumer", extra_deps=f'@path("{base_pkg}") dependency Base;\n')
+        _write(app, "btrc.toml",
+               '[[generate]]\nmodule = "Consumer.Gen"\nschema = ["@Base:tables/base.btrd"]\n'
+               'data = ["tables/extra.btrd"]\ntemplate = "tables/emit.btrd"\n')
+        _write(app, "tables/emit.btrd",
+               '@render("file", body = "public i64 val() {{ return {@sum}; }}\\n")\nrender file;\n'
+               '@render("sum", each = "num", sep = " + ", body = "{v}")\nrender sum;\n')
+        _write(app, "Main.btrc", 'import Consumer.Gen;\nvoid main() { Console.print(val()); }\n')
+        # First build fails because tables/extra.btrd is absent.
+        miss = build(app, self.store)
+        self.assertTrue(any("E0144" in d and "missing generate input" in d for d in miss.diagnostics), miss.diagnostics)
+        # Creating the previously absent file invalidates Salsa and succeeds!
+        _write(app, "tables/extra.btrd", '@row("num", v = 1)\nrow bonus;\n')
+        ok = build(app, self.store)
+        self.assertEqual(ok.diagnostics, [])
+        self.assertEqual(_run_exe(ok.executable).strip(), "42")
+        # Path traversal outside dependency root is rejected.
+        _write(app, "btrc.toml",
+               '[[generate]]\nmodule = "Consumer.Gen"\nschema = ["@Base:../Consumer/package.btrd"]\n'
+               'template = "tables/emit.btrd"\n')
+        esc = build(app, self.store)
+        self.assertTrue(any("E0144" in d and "escapes package root" in d for d in esc.diagnostics), esc.diagnostics)
+
+    def test_generated_module_forbids_extern_e0123(self):
+        pkg = self._pkg("UnsafeGen")
+        _write(pkg, "btrc.toml", '[[generate]]\nmodule = "UnsafeGen.Bad"\nschema = ["s.btrd"]\ntemplate = "e.btrd"\n')
+        _write(pkg, "s.btrd", '@schema(fields = "x")\nschema s;\n')
+        _write(pkg, "e.btrd", '@render("file", body = "@externHeader(\\"stdlib.h\\");\\n")\nrender file;\n')
+        _write(pkg, "Main.btrc", 'import UnsafeGen.Bad;\nvoid main() { Console.print(0); }\n')
+        res = build(pkg, self.store)
+        self.assertTrue(any("E0123" in d for d in res.diagnostics), res.diagnostics)
+
+    def test_stdlib_auto_resolution_and_top_level_only_prelude(self):
+        # 1. Dependency on Interop.Web without @path resolves automatically from stdlib/
+        pkg = self._pkg("StdUse", extra_deps="dependency Interop.Web;\n")
+        _write(pkg, "Main.btrc",
+               'import Interop.Web.WebPlatform;\nvoid main() {\n'
+               '\tConsole.print(isSecureOrigin("https://example.com"));\n}\n')
+        res = build(pkg, self.store)
+        self.assertEqual(res.diagnostics, [])
+        self.assertEqual(_run_exe(res.executable).strip(), "true")
+        # 2. Top-level-only @prelude: subfolder module is NOT auto-imported until explicitly imported.
+        pre = self._pkg("MyPre", prelude=True)
+        _write(pre, "Top.btrc", "public i64 topVal() { return 7; }\n")
+        _write(pre, "Sub/Opt.btrc", "public i64 optVal() { return 35; }\n")
+        use = self._pkg("PreUser", extra_deps=f'@path("{pre}") dependency MyPre;\n')
+        _write(use, "Main.btrc", "void main() { Console.print(topVal() + optVal()); }\n")
+        blocked = build(use, self.store)
+        self.assertTrue(any("optVal" in d for d in blocked.diagnostics), blocked.diagnostics)
+        _write(use, "Main.btrc", "import MyPre.Sub.Opt;\nvoid main() { Console.print(topVal() + optVal()); }\n")
+        ok = build(use, self.store)
+        self.assertEqual(ok.diagnostics, [])
+        self.assertEqual(_run_exe(ok.executable).strip(), "42")
+
+    def test_core_native_intrinsics_and_e0123_gate(self):
+        # Inside a @native package (a copy of Core), all Core .btrd intrinsics compile, run, and work in defaulted fns.
+        nat = self.tmp / "NatCore"
+        shutil.copytree(CORE, nat)
+        _write(nat, "Main.btrc", """import Library.Core.Memory;
+enum Color : u8 { Red = 1, Blue = 2 }
+interface IKey { u64 keyHash(); }
+class Box implements IKey {
+\tpublic u64 v;
+\tBox(u64 v) { self.v = v; }
+\tpublic u64 keyHash() { return self.v; }
+}
+enum Plain { Item(i64 x) }
+
+u64 hashOf<T>(T value, u64 seed = 0) {
+\tIKey? k = @tryAs<IKey>(value);
+\tif (k != null) { return k.keyHash() + seed; }
+\treturn @hashBits(value) + seed;
+}
+
+void main() {
+\tu32 f32b = @f32Bits(f32(1.5));
+\tf32 f32r = @fromF32Bits(f32b);
+\tu64 f64b = @f64Bits(-2.25);
+\tf64 f64r = @fromF64Bits(f64b);
+\ti64 sz = @sizeOf<u64>();
+\tConsole.print(f32r == f32(1.5));
+\tConsole.print(f64r == -2.25);
+\tConsole.print(sz);
+\tConsole.print(hashOf(Box(99)) == 99);
+\tConsole.print(hashOf(f64(0.0)) == hashOf(f64(-0.0)));
+\tConsole.print(hashOf(f16(0.0)) == hashOf(f16(-0.0)));
+\tConsole.print(hashOf(bf16(0.0)) == hashOf(bf16(-0.0)));
+\tConsole.print(hashOf(true) != hashOf(false));
+\tConsole.print(hashOf(Color.Red) != hashOf(Color.Blue));
+\tConsole.print(hashOf(Plain.Item(5)) == 0);
+\tAddress<u64>? a = Memory.allocateZeroed<u64>(2);
+\tif (a != null) {
+\t\tAddress<u8> b = @reinterpretAddress<u8>(a);
+\t\tConsole.print(@addressInt(a) == @addressInt(b));
+\t\tMemory.free(a);
+\t}
+}
+""")
+        res = build(nat, self.store)
+        self.assertEqual(res.diagnostics, [])
+        self.assertEqual(_run_exe(res.executable).splitlines(),
+                         ["true", "true", "8", "true", "true", "true", "true", "true", "true", "true", "true"])
+        # Outside a @native package, @floatBits / @sizeOf / @tryAs / @hashBits fail with E0123.
+        usr = self._pkg("UsrPkg", native=False)
+        _write(usr, "Main.btrc", "void main() { Console.print(@sizeOf<i64>()); }\n")
+        bad = build(usr, self.store)
+        self.assertTrue(any("E0123" in d for d in bad.diagnostics), bad.diagnostics)
+
+
+if __name__ == "__main__":
+    unittest.main()

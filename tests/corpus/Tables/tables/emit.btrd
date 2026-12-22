@@ -1,0 +1,6 @@
+@render("file", body = "public i64 colorCode(i64 idx) {{\n{@cases}\n\treturn 0;\n}}\n")
+render file;
+
+@render("cases", each = "color", sort = "code", sep = "\n",
+	body = "\tif (idx == {index}) {{ return {code}; }}")
+render cases;

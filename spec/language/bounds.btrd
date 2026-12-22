@@ -31,3 +31,39 @@ Member provenNonZeroMember(Name fast, Member member);
 /// Attaches `fast` as the unchecked fast path when `arg1 != 0 && arg1 != -1` is proven.
 @irreducible("@proven(safeDiv => fast) member") @contextual("safeDiv") @proven(safeDiv)
 Member provenSafeDivMember(Name fast, Member member);
+
+/// Reinterprets an `f32` value's IEEE-754 representation as a `u32` bit pattern (`@native` only).
+@native @irreducible("@f32Bits(value)")
+u32 float32Bits(f32 value);
+
+/// Reinterprets an `f64` value's IEEE-754 representation as a `u64` bit pattern (`@native` only).
+@native @irreducible("@f64Bits(value)")
+u64 float64Bits(f64 value);
+
+/// Reinterprets a `u32` IEEE-754 bit pattern as an `f32` value (`@native` only).
+@native @irreducible("@fromF32Bits(bits)")
+f32 fromFloat32Bits(u32 bits);
+
+/// Reinterprets a `u64` IEEE-754 bit pattern as an `f64` value (`@native` only).
+@native @irreducible("@fromF64Bits(bits)")
+f64 fromFloat64Bits(u64 bits);
+
+/// Byte size of type `T` on the active target (`@native` only).
+@native @irreducible("@sizeOf<type>()")
+i64 sizeOf<T>(Type<T> type);
+
+/// Reinterprets `Address<T>` as `Address<U>` for checked byte/scalar views (`@native` only).
+@native @irreducible("@reinterpretAddress<type>(address)")
+Address<U> reinterpretAddress<T : scalar, U : scalar>(Type<U> type, Address<T> address);
+
+/// Integer address of `Address<T>` for alignment verification (`@native` only).
+@native @irreducible("@addressInt(address)")
+u64 addressInt<T>(Address<T> address);
+
+/// Checked runtime cast from any type `T` to optional object `To?` (`null` for non-objects; `@native` only).
+@native @retains @irreducible("@tryAs<target>(value)")
+Optional<To> tryAs<T, To : object>(Type<To> target, T value);
+
+/// Value hash for scalars/enums/floats, or `0` for non-scalar types (`@native` only).
+@native @irreducible("@hashBits(value)")
+u64 hashBits<T>(T value);

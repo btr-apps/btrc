@@ -22,10 +22,7 @@ from .store import digest, key
 
 def bind_dir(run, root: str) -> str:
     """Writable target- and package-scoped directory under the consumer's `build/bindings`."""
-    base = Path(run.output) / "bindings"
-    if not run.target.default:
-        base = base / run.target_name
-    return str(base if root == run.package else (base / f"dep-{digest(root.encode())[:12]}"))
+    return run.scoped_dir("bindings", root)
 
 
 def active_os(surf: conventions.Surface, target_name: str = "") -> str:

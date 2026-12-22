@@ -195,7 +195,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
         ("constructor", feature.annotation("constructor")), ("abstract", feature.annotation("abstract")),
         ("overrides", feature.annotation("overrides"))) if cond})
     virt = any(e.has("virtual") for e in feature.parameters)
-    if feature.annotation("native") is not None:  # the target's template names the function's parameters
+    if feature.annotation("native") is not None and "Function" in feature.declares:
         found["names"] = []
     if feature.constraint:
         cons = [(p.takes, c) for p, c in parameters if p.takes in ("TypeName", "OfType")]
