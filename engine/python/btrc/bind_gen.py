@@ -49,33 +49,54 @@ def _valid_entry(entry, blocking_kinds: frozenset[str]) -> str | None:
 
 
 def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str,
-                   blocking_kinds: frozenset[str] = frozenset()) -> tuple[list[dict], dict[str, str], list]:
-    """Parses `btrc.toml` (`[[native.bindings]]`) and optional `btrc.lock`."""
+                   blocking_kinds: frozenset[str] = frozenset(),
+                   pkg_files: set[str] | None = None) -> tuple[list[dict], dict[str, str], list[str],
+                                                               list[str], list]:
+    """Parses `btrc.toml` (`[[native.bindings]]`, `[[platform.modules]]`) and optional `btrc.lock`."""
     try:
         data = tomllib.loads(toml_text)
     except ValueError as err:
-        return [], {}, [["btrc.toml", 0, 0, "E0144", f"invalid btrc.toml: {err}"]]
+        return [], {}, [], [], [["btrc.toml", 0, 0, "E0144", f"invalid btrc.toml: {err}"]]
     locks: dict[str, str] = {}
     if lock_text:
         try:
             raw_locks = tomllib.loads(lock_text).get("bindings", {})
             if not isinstance(raw_locks, dict) or not all(isinstance(v, str) and bool(v.strip())
                                                           for v in raw_locks.values()):
-                return [], {}, [["btrc.lock", 0, 0, "E0145",
-                                 "invalid btrc.lock: [bindings] must map to non-empty strings"]]
+                return [], {}, [], [], [["btrc.lock", 0, 0, "E0145",
+                                         "invalid btrc.lock: [bindings] must map to non-empty strings"]]
             locks = dict(raw_locks)
         except ValueError as err:
-            return [], {}, [["btrc.lock", 0, 0, "E0145", f"invalid btrc.lock: {err}"]]
+            return [], {}, [], [], [["btrc.lock", 0, 0, "E0145", f"invalid btrc.lock: {err}"]]
     nat = data.get("native", {})
     if not isinstance(nat, dict) or not isinstance(raw_bs := nat.get("bindings", []), list):
-        return [], {}, [["btrc.toml", 0, 0, "E0144", "invalid btrc.toml: [[native.bindings]] must be tables"]]
-    active, diags = [], []
+        return [], {}, [], [], [["btrc.toml", 0, 0, "E0144", "invalid btrc.toml: [[native.bindings]] must be tables"]]
+    plat = data.get("platform", {})
+    if not isinstance(plat, dict) or not isinstance(raw_pm := plat.get("modules", []), list):
+        return [], {}, [], [], [["btrc.toml", 0, 0, "E0144", "invalid btrc.toml: [[platform.modules]] must be tables"]]
+    active, diags, all_pm, active_pm, absent_pm = [], [], set(), set(), []
     for e in raw_bs:
         if (err := _valid_entry(e, blocking_kinds)) is not None:
             diags.append(["btrc.toml", 0, 0, "E0144", f"invalid btrc.toml: {err}"])
         elif not e.get("os") or host_os in e.get("os", ()):
             active.append(e)
-    return active, locks, diags
+    for pm in raw_pm:
+        if (not isinstance(pm, dict) or (set(pm) - {"os", "modules"})
+                or not isinstance(pm.get("os"), list) or not pm["os"] or not all(isinstance(x, str) for x in pm["os"])
+                or not isinstance(pm.get("modules"), list) or not all(isinstance(x, str) for x in pm["modules"])):
+            diags.append(["btrc.toml", 0, 0, "E0144",
+                          "invalid btrc.toml: [[platform.modules]] needs 'os' and 'modules' string lists"])
+            continue
+        paths = [str((Path(root) / rel).resolve()) for rel in pm["modules"]]
+        all_pm.update(paths)
+        if host_os in pm["os"]:
+            active_pm.update(paths)
+            for rel, real in zip(pm["modules"], paths):
+                exists = (real in pkg_files) if pkg_files is not None else Path(real).is_file()
+                if not exists:
+                    absent_pm.append(real)
+                    diags.append(["btrc.toml", 0, 0, "E0144", f"cannot locate platform module '{rel}'"])
+    return active, locks, sorted(all_pm - active_pm), sorted(set(absent_pm)), diags
 
 
 def collect_includes(roots: list[tuple[bool, Path]], conv: conventions.Convention, search_dirs: list[Path],
@@ -145,7 +166,7 @@ def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool
     except reader.LanguageError:
         pass
     if conv is not None:
-        allowed = {"c": ("sdk-header", "header"), "java": ("jar",), "webidl": ("idl",)}.get(conv.reader, ())
+        allowed = ("sdk-header", "header") if conv.reader == "c" else (("jar",) if conv.reader == "java" else ("idl",))
         for k in ("sdk-header", "header", "jar", "idl"):
             if entry.get(k) and k not in allowed:
                 diags.append(["btrc.toml", 0, 0, "E0144", f"{mod}: '{k}' is not valid for '{conv.reader}' conventions"])
@@ -284,13 +305,16 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
 def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None):
     """Query generator dispatching all active `[[native.bindings]]` entries concurrently."""
     empty = {"modules": [], "digests": {}, "link_flags": [], "local_incs": {}, "deps": [],
-             "absent": [], "diagnostics": []}
+             "absent": [], "excluded": [], "diagnostics": []}
     surf = conventions.load_surface(run.language)
     host = active_os(surf, run.target_name)
     blk = frozenset(s.strip() for s in surf.part("host", "blockingKinds").split(",") if s.strip())
-    entries, locks, diags = parse_manifest(root, run.read(toml_path), run.read(lock_path) if lock_d else "", host, blk)
+    toml_text = run.read(toml_path)
+    pkg_files = {str(Path(p).resolve()) for p in (yield [("files", root)])[0]} if "platform" in toml_text else None
+    entries, locks, excluded, absent_pm, diags = parse_manifest(
+        root, toml_text, run.read(lock_path) if lock_d else "", host, blk, pkg_files)
     if diags or not entries:
-        return {**empty, "diagnostics": diags}
+        return {**empty, "excluded": excluded, "absent": absent_pm, "diagnostics": diags}
     seen_mods, unique, out_diags = set(), [], []
     for idx, entry in enumerate(entries):
         mod_name = entry.get("module", "")
@@ -300,7 +324,7 @@ def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None)
         seen_mods.add(mod_name)
         unique.append((mod_name or str(idx), entry, locks.get(mod_name, "")))
     results = yield [("bind entry", root, mk, host, json.dumps(e, sort_keys=True), lk) for mk, e, lk in unique]
-    modules, digests, flags, local_incs, deps, absent = [], {}, [], {}, [], []
+    modules, digests, flags, local_incs, deps, absent = [], {}, [], {}, [], list(absent_pm)
     for res in results:
         out_diags.extend(res["diagnostics"])
         deps.extend(res["deps"])
@@ -313,4 +337,4 @@ def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None)
             if res.get("local_inc") is not None:
                 local_incs[btrc_path] = res["local_inc"]
     return {"modules": modules, "digests": digests, "link_flags": flags, "local_incs": local_incs,
-            "deps": sorted(set(deps)), "absent": sorted(set(absent)), "diagnostics": out_diags}
+            "deps": sorted(set(deps)), "absent": sorted(set(absent)), "excluded": excluded, "diagnostics": out_diags}

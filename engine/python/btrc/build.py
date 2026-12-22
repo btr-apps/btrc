@@ -15,7 +15,8 @@ LANGUAGE = os.path.join(ROOT, "spec")
 
 # Environment the C compiler reads besides its arguments: Nix's compiler wrapper takes flags from
 # these, so they're part of the compiler's identity.
-COMPILER_ENVIRONMENT = ("NIX_CFLAGS", "NIX_LDFLAGS", "NIX_CC", "NIX_HARDENING", "SDKROOT", "MACOSX_DEPLOYMENT_TARGET")
+COMPILER_ENVIRONMENT = ("BTRC_CC", "NIX_CFLAGS", "NIX_LDFLAGS", "NIX_CC", "NIX_HARDENING",
+                        "SDKROOT", "MACOSX_DEPLOYMENT_TARGET")
 
 
 class Step:
@@ -63,7 +64,13 @@ class Inputs:
     @property
     def cc(self) -> str | None:
         if not self._cc_done:
-            self._cc, self._cc_done = executable_on_path("cc"), True
+            custom = os.environ.get("BTRC_CC", "").strip()
+            if custom:
+                found = os.path.realpath(custom) if os.sep in custom and os.access(custom, os.X_OK) else (
+                    executable_on_path(custom) if os.sep not in custom else None)
+            else:
+                found = executable_on_path("cc")
+            self._cc, self._cc_done = found, True
         return self._cc
 
     @property

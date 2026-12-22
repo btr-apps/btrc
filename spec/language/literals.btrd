@@ -30,6 +30,40 @@ type Map<K, V>;
 @irreducible("@bytes(text)")
 Address<u8> stringBytes(String text);
 
+/// Where the program starts and returns a process exit status code.
+@irreducible("result main() { body ... }") @entry
+Declaration mainExit(Type<i32> result, @body Statement body);
+
+/// Number of process arguments passed to the entry point.
+@irreducible("@argCount")
+i64 argCount();
+
+/// Static-lifetime UTF-8 bytes of process argument `index`.
+@irreducible("@argBytes(index)")
+Address<u8> argBytes(i64 index);
+
+/// Byte length of process argument `index`.
+@irreducible("@argLength(index)")
+i64 argLength(i64 index);
+
+/// Process argument `index` as a string.
+@reducible("@arg(index)")
+string argAt(i64 index) {
+	string.literal(@argBytes(index), @argLength(index))
+}
+
+/// Where the program starts with command-line arguments and an exit status code.
+@reducible("result main(type args) { body ... }")
+Declaration mainArgs(Type<i32> result, Type<Vector<string>> type, Name args, @body Statement body) {
+	result main() {
+		type args = Vector<string>(@argCount);
+		for (i64 argIdx = 0; argIdx < @argCount; argIdx += 1) {
+			args.push(@arg(argIdx));
+		}
+		body
+	}
+}
+
 /// A string literal: `"hello"`.
 @reducible("text")
 string stringLiteral(String text, @count(text) Number length) {

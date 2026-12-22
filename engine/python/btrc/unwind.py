@@ -100,15 +100,15 @@ class Control:
         """Non-void return type for a declaration's body, default helper, or start helper."""
         feat = core.feature
         if feat.default_value and name == "defaults":
-            tp = next(p for p in feat.parameters if p.has("declares") and p.takes == "Variable")
-            return core.resolve(tp.of)[1]
-        if name == "start":
-            return None
-        if "Function" in feat.declares and any(p.has("body") for p in feat.parameters):
-            fp = next(p for p in feat.parameters if p.has("declares") and p.takes == "Function")
-            rt = core.resolve(fp.of)[1]
+            return core.resolve(next(p for p in feat.parameters if p.has("declares") and p.takes == "Variable").of)[1]
+        if name == "start" or not any(p.has("body") for p in feat.parameters):
+            return None if name == "start" else self.return_type
+        tp = next((p for p in feat.parameters if (p.has("declares") and p.takes == "Function")
+                   or (feat.annotation("entry") is not None and p.kind == "Type" and p.of)), None)
+        if tp is not None:
+            rt = core.resolve(tp.of)[1]
             return None if feat.annotation("constructor") or self.types[rt].void else rt
-        return None if name is None and any(p.has("body") for p in feat.parameters) else self.return_type
+        return None if name is None else self.return_type
 
     def handler_emit(self) -> Emit | None:
         h = self.target.language.handler

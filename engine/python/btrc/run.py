@@ -75,7 +75,7 @@ class Run:
             chosen_flags = self.target.flags_for(self.profile)
             if chosen_flags is None:
                 raise BuildError("E0004", f"target '{self.target_name}' has no profile '{self.profile}'")
-            self.flags = chosen_flags
+            self.flags, self.link_flags = chosen_flags, self.target.link_flags_for(self.profile)
             self.emit_lines = bool(self.target.line_template
                                    and ((self.profile or "default") in self.target.line_profiles
                                         or "*" in self.target.line_profiles))
@@ -345,10 +345,13 @@ class Run:
         wrong = [f"{where}: the package in {self.display(root)} is '{packages[self.roots.index(root)]['name']}', "
                  f"not '{name}'" for package in packages for name, root, where in package["uses"]
                  if packages[self.roots.index(root)]["name"] not in (None, name)]
+        excluded = {p for binfo in bound for p in binfo.get("excluded", ())}
         for index, package in enumerate(packages):
             if package["name"] is None:
                 continue
             for path, name in package["modules"]:
+                if path in excluded:
+                    continue
                 if name in names:  # as a package `Library` with a folder Core has, beside a package `Library.Core`
                     wrong.append(f"two modules are named '{name}': {self.display(names[name])} and "
                                  f"{self.display(path)}")
@@ -424,9 +427,10 @@ class Run:
 
     def toolchain(self):
         [compiler] = yield [("compiler",)]
-        job = {"cc": self.inputs.cc, "flags": self.flags, "program": self.probe}
+        job = {"cc": self.inputs.cc, "flags": self.flags, "link_flags": self.link_flags, "program": self.probe}
         output = yield Job("probe", "cc", toolchain.probe, job,
-                           key("toolchain", self.identity, compiler, self.flags, self.probe), process=True)
+                           key("toolchain", self.identity, compiler, self.flags, self.link_flags, self.probe),
+                           process=True)
         return json.loads(output)
 
     def compile(self, source: tuple, directory: str):
@@ -437,7 +441,9 @@ class Run:
         if source[0] == "text" and (owner := self.bound_root(source[1])) is not None:
             [inc_dirs, inc_digs] = (yield [("bind inc", owner, source[1])])[0]
         cflags = [*self.flags, *inc_dirs] if inc_dirs else self.flags
-        [tools] = yield Peek([("toolchain",)])
+        [tools] = yield ([("toolchain",)] if self.target.extends else Peek([("toolchain",)]))
+        if self.target.extends and not tools.get("ok", True):
+            return {"path": made["path"], "cross": True}
         job = {"module": made["label"], "text": self.generated.get(made["path"]), "path": made["path"],
                "cc": self.inputs.cc, "flags": cflags, "command": None if inc_dirs else (tools and tools["compile"])}
         extra_k = (inc_digs,) if inc_digs else ()
@@ -455,13 +461,14 @@ class Run:
         [tools] = yield Peek([("toolchain",)])
         paths, digests = [found["path"] for found in objects], [found["digest"] for found in objects]
         export_dyn = bool(self.profile and self.profile in self.target.profile_templates)
-        job = {"cc": self.inputs.cc, "objects": paths, "command": tools and tools["link"],
-               "export_dynamic": export_dyn, "link_flags": flags}
+        ext = self.target.probe_ext
+        job = {"cc": self.inputs.cc, "objects": paths, "command": tools and tools["link"], "ext": ext,
+               "export_dynamic": export_dyn, "link_flags": flags, "target_link_flags": self.link_flags}
         output = yield Job("link", name, toolchain.link, job,
                            key("link", self.identity, self.target_name, compiler, digests, export_dyn,
-                               flags), process=True)
+                               self.link_flags, flags, ext), process=True)
         out_tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
-        location = os.path.join(self.output, "bin", out_tag, name)
+        location = os.path.join(self.output, "bin", out_tag, f"{name}.{ext}" if ext else name)
         self.write(location, output, executable=True)
         return location
 

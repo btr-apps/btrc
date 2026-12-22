@@ -159,12 +159,19 @@ class Target:
                  identifiers: set[str] | None = None):
         declaration = file.target
         self.language, self.name = language, name
-        self.base_flags, self.profile_flags, self.line_profiles = parse_flags(declaration)
+        ext = optional_only(declaration, "extends")
+        self.extends = str(ext.values[0]) if ext is not None and ext.values else ""
+        (self.base_flags, self.profile_flags, self.base_link_flags,
+         self.profile_link_flags, self.line_profiles) = parse_flags(declaration)
         self.flags = self.flags_for("") or []
         self.reserved = [re.compile(text) for each in declaration.all("reserved") for text in each.texts()]
         self.separator = declaration.only("separator").text()
         probe = optional_only(declaration, "probe")
         self.probe = probe.text() if probe is not None else ""
+        raw_ext = probe.named.get("extension", "") if probe is not None else ""
+        if raw_ext and not isinstance(raw_ext, str):
+            raise LanguageError(f"{probe.where}: @probe `extension` must be a string")
+        self.probe_ext = raw_ext or ""
         self.partial = bool(declaration.all("partial"))
         fmt = optional_only(declaration, "format")
         if fmt is not None and not fmt.words():
@@ -271,6 +278,10 @@ class Target:
         if profile not in self.profile_flags:
             return None
         return [*self.base_flags, *self.profile_flags[profile]]
+
+    def link_flags_for(self, profile: str = "") -> list[str]:
+        """Target linker flags for `profile` (or default when empty)."""
+        return [*self.base_link_flags, *self.profile_link_flags.get(profile or "default", ())]
 
     def escape(self, text: str) -> str:
         """The UTF-8 bytes of `text`, escaped as the target's @escape says."""

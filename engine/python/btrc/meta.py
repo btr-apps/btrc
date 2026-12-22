@@ -8,12 +8,14 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from .reader import COMMENTS, Annotation, Declaration, LanguageError, read
+from .reader import COMMENTS, Annotation, Bare, Declaration, LanguageError, read
 
 META = Path(__file__).resolve().parents[3] / "spec" / "schema.btrd"
 ANY = "any"
 TARGET_DECL = re.compile(rb"(?:^|[;})\s])target\s+([A-Za-z_]\w*)\s*;")
 DEFAULT_ANN = re.compile(rb"@default\b")
+EXTENDS_ANN = re.compile(rb"@extends\s*\(\s*([A-Za-z_]\w*)\s*\)")
+SINGLE_TARGET_ANN = frozenset({"separator", "probe", "file", "header", "escape", "format"})
 
 
 class Meta:
@@ -90,6 +92,53 @@ def validate_aliases(language, split) -> None:
             language.surface_cache = conventions.load_surface(language)
         if language.conventions_raw:
             language.conventions_cache = conventions.resolve_conventions(language.conventions_raw)
+    resolve_targets(language)
+
+
+def resolve_targets(language) -> None:
+    """Resolves `@extends(parent)` inheritance across `language.targets`, merging annotations and templates."""
+    parents: dict[str, tuple[str, str]] = {}
+    for name, tfile in language.targets.items():
+        if tfile.target is None:
+            continue
+        exts = tfile.target.all("extends")
+        if len(exts) > 1:
+            raise LanguageError(f"{exts[1].where}: target '{name}' already has @extends")
+        if exts:
+            vals = exts[0].values
+            if len(vals) != 1 or not isinstance(vals[0], Bare):
+                raise LanguageError(f"{exts[0].where}: @extends on target '{name}' names one parent target")
+            pname = str(vals[0])
+            if pname not in language.targets or language.targets[pname].target is None:
+                raise LanguageError(f"{exts[0].where}: target '{name}' extends unknown target '{pname}'")
+            parents[name] = (pname, exts[0].where)
+    done, visiting = set(), set()
+
+    def resolve_one(name: str) -> None:
+        if name in done or name not in parents:
+            done.add(name)
+            return
+        pname, where = parents[name]
+        if name in visiting:
+            raise LanguageError(f"{where}: target '{name}' has a cyclic @extends chain")
+        visiting.add(name)
+        resolve_one(pname)
+        visiting.remove(name)
+        pfile, cfile = language.targets[pname], language.targets[name]
+        pdecl, cdecl = pfile.target, cfile.target
+        c_single = {a.name for a in cdecl.annotations if a.name in SINGLE_TARGET_ANN}
+        inherited = [a for a in pdecl.annotations if a.name not in ("default", "extends") and a.name not in c_single]
+        cfile.target = Declaration(cdecl.keyword, cdecl.name, inherited + list(cdecl.annotations),
+                                   cdecl.generics, cdecl.variadic, cdecl.where)
+        for group, pmap in pfile.templates.items():
+            merged = {k: list(v) for k, v in pmap.items()}
+            for k, v in cfile.templates[group].items():
+                merged[k] = list(v)
+            cfile.templates[group] = merged
+        done.add(name)
+
+    for name in list(language.targets):
+        resolve_one(name)
 
 
 def type_components(declaration: Declaration) -> int:
@@ -128,7 +177,7 @@ def select_btrd_files(directory: Path, requested: str = "") -> tuple[str, list[P
     """Finds the `.btrd` files needed for one target without parsing unselected targets. Returns
     `(target_name, paths)`, or None when errors/ambiguity require loading every file."""
     paths = [p for p in sorted(directory.rglob("*.btrd")) if str(p.relative_to(directory)) != META.name]
-    targets: dict[str, tuple[Path, Path, bool]] = {}
+    targets: dict[str, tuple[Path, Path, bool, str]] = {}
     for p in paths:
         raw = p.read_bytes()
         if b"target" not in raw:
@@ -142,8 +191,11 @@ def select_btrd_files(directory: Path, requested: str = "") -> tuple[str, list[P
             if name in targets:
                 return None
             prev = max(clean.rfind(b";", 0, found[0].start()), clean.rfind(b"}", 0, found[0].start()))
-            is_def = bool(DEFAULT_ANN.search(clean[prev + 1:found[0].start()]))
-            targets[name] = (p, p.relative_to(directory).parent / name, is_def)
+            head = clean[prev + 1:found[0].start()]
+            is_def = bool(DEFAULT_ANN.search(head))
+            em = EXTENDS_ANN.search(head)
+            par = em.group(1).decode("ascii") if em else ""
+            targets[name] = (p, p.relative_to(directory).parent / name, is_def, par)
     if not targets:
         return None
     if requested:
@@ -153,12 +205,18 @@ def select_btrd_files(directory: Path, requested: str = "") -> tuple[str, list[P
     elif len(targets) == 1:
         chosen = next(iter(targets))
     else:
-        defs = [name for name, (*_, is_def) in targets.items() if is_def]
+        defs = [name for name, (*_, is_def, _) in targets.items() if is_def]
         if len(defs) != 1:
             return None
         chosen = defs[0]
-    skip_files = {tp for n, (tp, _, _) in targets.items() if n != chosen}
-    skip_dirs = {td for n, (_, td, _) in targets.items() if n != chosen}
+    keep, cur = {chosen}, chosen
+    while parent := targets[cur][3]:
+        if parent not in targets or parent in keep:
+            return None
+        keep.add(parent)
+        cur = parent
+    skip_files = {tp for n, (tp, *_) in targets.items() if n not in keep}
+    skip_dirs = {td for n, (_, td, *_) in targets.items() if n not in keep}
     return chosen, [p for p in paths if p not in skip_files and p.relative_to(directory).parent not in skip_dirs]
 
 
@@ -228,25 +286,43 @@ def includes(written: Declaration) -> list[str]:
     return [text for each in written.all("include") for text in each.texts()]
 
 
-def parse_flags(declaration: Declaration) -> tuple[list[str], dict[str, list[str]], frozenset[str]]:
-    """Splits a target's `@flags` into base flags, per-profile flags, and line-emitting profiles."""
-    base: list[str] = []
-    by_profile: dict[str, list[str]] = {}
-    line_profiles: set[str] = set()
+def parse_flags(declaration: Declaration) -> tuple[list[str], dict[str, list[str]], list[str], dict[str, list[str]],
+                                                   frozenset[str]]:
+    """Splits a target's `@flags` into compile/link base and per-profile flags plus line-emitting profiles."""
+    c_base, c_prof, l_base, l_prof, line_profiles = [], {}, [], {}, set()
     for each in declaration.all("flags"):
+        stage = str(each.named.get("stage", "compile"))
+        if stage not in ("compile", "link"):
+            raise LanguageError(f"{each.where}: @flags `stage` must be `compile` or `link`, not `{stage}`")
+        words, texts = each.words(), each.texts()
+        is_rep, has_lines = "replace" in words, "lines" in words
+        if stage == "link" and has_lines:
+            raise LanguageError(f"{each.where}: @flags `lines` is only valid for `stage = compile`")
+        if not texts and not is_rep and not has_lines:
+            raise LanguageError(f"{each.where}: @flags needs at least one flag or `replace`")
+        base, by_prof = (c_base, c_prof) if stage == "compile" else (l_base, l_prof)
         prof = each.named.get("profile")
         if prof is None:
-            base.extend(each.texts())
-            if "lines" in each.words():
+            if is_rep:
+                base.clear()
+                if stage == "compile":
+                    line_profiles.discard("*")
+            base.extend(texts)
+            if has_lines:
                 line_profiles.add("*")
         else:
             name = str(prof)
             if not name:
                 raise LanguageError(f"{each.where}: @flags `profile` must be a non-empty name")
-            by_profile.setdefault(name, []).extend(each.texts())
-            if "lines" in each.words():
+            if is_rep:
+                by_prof[name] = list(texts)
+                if stage == "compile":
+                    line_profiles.discard(name)
+            else:
+                by_prof.setdefault(name, []).extend(texts)
+            if has_lines:
                 line_profiles.add(name)
-    return base, by_profile, frozenset(line_profiles)
+    return c_base, c_prof, l_base, l_prof, frozenset(line_profiles)
 
 
 def validate_line_template(layout: Annotation, name: str) -> str:

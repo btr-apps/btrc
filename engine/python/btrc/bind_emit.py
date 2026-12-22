@@ -55,7 +55,7 @@ def _emit_helper(surf: Surface, conv: Convention, reader_kind: str, sym: str, un
         return None
     emitted.add(sym)
     hname, ap = _hlp_name(sym), surf.part("module", "abiParam")
-    if reader_kind in ("java", "webidl"):
+    if reader_kind != "c":
         p_str = ap.format(c_type=_check_lit(raw_arg, "abi"), raw_type=raw_arg, name="h_raw")
         tpl = "jniHelperBridge" if reader_kind == "java" else "wasmHelperBridge"
         return surf.part("module", tpl).format(symbol=_check_lit(sym, "symbol"), raw_result=raw_ret,

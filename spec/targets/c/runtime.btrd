@@ -297,6 +297,9 @@ native Library.Core.Thread.Thread.join;
 @emit("btrc__cpu_count__()",
 	helpers = "static inline int64_t btrc__cpu_count__(void) {{\n#if defined(_SC_NPROCESSORS_ONLN)\n\tlong n__ = sysconf(_SC_NPROCESSORS_ONLN);\n\treturn n__ > 0 ? (int64_t)n__ : 1;\n#else\n\treturn 1;\n#endif\n}}")
 @include("stdint.h", "unistd.h")
+helper cpuCountImpl;
+
+@emit("{helper.cpuCountImpl}")
 native Library.Core.Thread.Thread.cpuCount;
 
 // Live function hot-reload lookup table (emitted only under `profile = live`).
@@ -310,3 +313,29 @@ helper liveDecl;
 	types = "typedef void (*btrc__live_fn__)(void);")
 @include("dlfcn.h", "pthread.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "string.h")
 helper liveImpl;
+
+@emit("static _Thread_local void *btrc__error__ = NULL;\nstatic _Thread_local void (*btrc__report__)(void *) = NULL;\nstatic _Thread_local int btrc__rt_depth__ = 0;\nint btrc__argc__ = 0;\nchar **btrc__argv__ = NULL;\nvoid **btrc__error_slot__(void) {{\n\treturn &btrc__error__;\n}}\nvoid (**btrc__report_slot__(void))(void *) {{\n\treturn &btrc__report__;\n}}\nint *btrc__rt_depth_slot__(void) {{\n\treturn &btrc__rt_depth__;\n}}\n{helper.gcImpl}")
+@include("stddef.h")
+helper entryState;
+
+@emit("btrc__entry_finish__",
+	helpers = "static inline int btrc__entry_finish__(int32_t code__) {{\n\tif ({helper.error} != NULL) {{\n\t\tvoid *err__ = {helper.error};\n\t\t{helper.error} = NULL;\n\t\tif ((*btrc__report_slot__()) != NULL) {{\n\t\t\t(*btrc__report_slot__())(err__);\n\t\t}} else {{\n\t\t\tfputs(\"unhandled error\\n\", stderr);\n\t\t}}\n\t\tif ({helper.error} != NULL) {{\n\t\t\t{helper.release}({helper.error});\n\t\t\t{helper.error} = NULL;\n\t\t}}\n\t\t{helper.release}(err__);\n\t\t(void){helper.gcDecl}();\n\t\treturn 1;\n\t}}\n\t(void){helper.gcDecl}();\n\treturn (int)code__;\n}}")
+@include("stddef.h", "stdint.h", "stdio.h")
+helper entryFinish;
+
+@emit("{helper.entryState}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\nint main(int argc__, char **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = argv__;\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}",
+	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\nint main(int argc__, char **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = argv__;\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}")
+@include("stddef.h", "stdint.h", "stdio.h")
+irreducible mainExit;
+
+@emit("((int64_t)btrc__argc__)", declarations = "extern int btrc__argc__;")
+@include("stdint.h")
+irreducible argCount;
+
+@emit("((uint8_t *)btrc__argv__[{index}])", declarations = "extern char **btrc__argv__;")
+@include("stdint.h")
+irreducible argBytes;
+
+@emit("((int64_t)strlen(btrc__argv__[{index}]))", declarations = "extern char **btrc__argv__;")
+@include("stdint.h", "string.h")
+irreducible argLength;

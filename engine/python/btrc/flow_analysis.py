@@ -222,6 +222,10 @@ class Flow(Members):
         """Checks one code or late-expression child inside commit(), handling scopes and loops."""
         feature = core.feature
         self.in_body = self.in_body or parameter.has("body")
+        if parameter.has("body") and feature.annotation("entry") is not None and self.result is None:
+            rt = next((core.resolve(p.of)[1] for p in feature.parameters if p.kind == "Type" and p.of), None)
+            if rt is not None and rt in self.types and not self.types[rt].void:
+                self.result, self.declared = rt, Word(feature.label, core.word.token, core.word.expansion)
         if parameter.has("scope"):
             self.table.open()
         self.loops += parameter.has("loop")

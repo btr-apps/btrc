@@ -359,7 +359,7 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
                 or (c_scalar_h and (new_ptrs > 0 or tgt.c_tag)) or (is_ptr_h and new_ptrs >= 2)
                 or tgt.c_tag in bad_tag or (tgt.c_tag and (no_aggregate or (is_ptr_h and new_ptrs == 0)))
                 or tgt.seq_elem or tgt.is_promise
-                or (conv.reader == "webidl" and (tgt.nullable is True or not tgt.base.isidentifier()))):
+                or (conv.reader not in ("c", "java") and (tgt.nullable is True or not tgt.base.isidentifier()))):
             return True
         ptrs, cur, in_tag = new_ptrs, tgt.base, bool(tgt.c_tag)
     return False

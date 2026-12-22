@@ -24,10 +24,10 @@ OUTPUT, OBJECT = "{btrc output}", "{btrc object}"  # where a command takes its o
 
 def probe(job: dict) -> bytes:
     """The commands that compile C from standard input and link objects, checked against `cc`,
-    each None where only `cc` will do. Steps that don't wait on each other run at once, so the
-    probe takes about as long as compiling and linking a small program through `cc`."""
-    cc, flags, program = job["cc"], job["flags"], job["program"]
-    found = {"compile": None, "link": None}
+    each None where only `cc` will do. `ok` is True iff `cc` both compiles and links the target
+    probe program with the target's compile and link flags."""
+    cc, flags, link_flags, program = job["cc"], job["flags"], job.get("link_flags", []), job["program"]
+    found = {"compile": None, "link": None, "ok": False}
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         first, second = Path(directory, "first"), Path(directory, "second")
         first.mkdir()
@@ -36,14 +36,18 @@ def probe(job: dict) -> bytes:
         stand_in.write_bytes(b"")  # the driver only checks that its inputs exist
         compiled = Background(lambda: run([cc, *flags, "-x", "c", "-", "-c", "-o", str(wrapped)], first, program))
         compiler = Background(lambda: driver([cc, *flags, "-x", "c", "-", "-c", "-o", str(first / "out.o")], first))
-        linkers = Background(lambda: candidates(driver([cc, str(stand_in), "-o", str(first / "out")], first), first))
+        linkers = Background(lambda: candidates(
+            driver([cc, str(stand_in), *link_flags, "-o", str(first / "out")], first), first))
         if compiled.result() is None:
             return json.dumps(found).encode()
-        linked = Background(lambda: run([cc, str(wrapped), "-o", str(first / "program")], first))
+        linked = Background(lambda: run([cc, str(wrapped), *link_flags, "-o", str(first / "program")], first))
         # Tries run in another directory, so a command that depends on where it runs is caught.
         compile = template(compiler.result(), {str(first / "out.o"): OUTPUT})
         if compile and same(wrapped, run(fill(compile, second / "probe.o"), second, program)):
             found["compile"] = compile
+        if linked.result() is None:
+            return json.dumps(found).encode()
+        found["ok"] = True
         for command in linkers.result():
             link = template(command, {str(stand_in): OBJECT, str(first / "out"): OUTPUT})
             # It has the same file name as the reference: an ad-hoc signature contains the file name.
@@ -101,15 +105,18 @@ def compile_shared(job: dict) -> str | None:
 def link(job: dict) -> bytes:
     """Links the object files at `objects` into an executable and returns its bytes."""
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
-        output = Path(directory) / "program"
-        link_flags = job.get("link_flags") or []
-        if link_flags or (job.get("export_dynamic") and sys.platform.startswith("linux")):
-            extra = ["-rdynamic"] if job.get("export_dynamic") and sys.platform.startswith("linux") else []
-            command = [job["cc"], *extra, *job["objects"], *link_flags, "-o", str(output)]
+        ext = job.get("ext") or ""
+        output = Path(directory) / (f"program.{ext}" if ext else "program")
+        extra_flags, target_flags = job.get("link_flags") or [], job.get("target_link_flags") or []
+        posix_elf = bool(job.get("export_dynamic") and os.name == "posix" and sys.platform != "darwin"
+                         and "-rdynamic" not in target_flags)
+        if extra_flags or posix_elf:
+            extra = ["-rdynamic"] if posix_elf else []
+            command = [job["cc"], *extra, *job["objects"], *target_flags, *extra_flags, "-o", str(output)]
         elif job["command"]:
             command = fill(job["command"], output, job["objects"])
         else:
-            command = [job["cc"], *job["objects"], "-o", str(output)]
+            command = [job["cc"], *job["objects"], *target_flags, "-o", str(output)]
         process = start(command)
         if process.returncode != 0:
             raise RuntimeError(f"the linker failed:\n{process.stderr}")

@@ -427,8 +427,8 @@ class Program(Stages):
             return {"executable": None, "outputs": [], "diagnostics": extra_diags}
         if not self.compiles:
             root_mods = [p for p in modules if table["owner"][p] == len(table["uses"]) - 1]
-            non_pre = [p for p in modules if not table["prelude"][table["owner"][p]]]
-            pre_mods = [p for p in modules if table["prelude"][table["owner"][p]]]
+            non_pre, pre_mods = ([p for p in modules if not table["prelude"][table["owner"][p]]],
+                                 [p for p in modules if table["prelude"][table["owner"][p]]])
             answers = yield [*(("diagnostics", path) for path in non_pre), *(("text", path) for path in root_mods),
                              *(("parsed ok", path) for path in pre_mods), *(("scope", path) for path in pre_mods),
                              ("effect diagnostics",)]
@@ -440,14 +440,12 @@ class Program(Stages):
                           if each for d in each["diagnostics"]] if bad_pre else [])
             pre_diags += [[self.display(p), ln, col, "E0112", f"there's no module '{nm}'"]
                           for p, ok, sc in zip(pre_mods, pre_ok, pre_sc) if ok for ln, col, nm in sc["unknown"]]
-            bundle_diags = [d for each in texts if each for d in each.get("diagnostics", ())]
-            extra_diags = eff_diags + bundle_diags + pre_diags
+            extra_diags = eff_diags + [d for e in texts if e for d in e.get("diagnostics", ())] + pre_diags
             if not any(diagnostics) and not extra_diags:
                 extra_diags += [d for each in texts if each for d in each.get("deferred", ())]
             if any(diagnostics) or extra_diags or any(package["diagnostics"] for package in [table, *packages]):
                 return {"executable": None, "outputs": [], "diagnostics": extra_diags}
-            outputs = [found["path"] for found in texts if found and found.get("path")]
-            return {"executable": None, "outputs": outputs, "diagnostics": []}
+            return {"executable": None, "outputs": [f["path"] for f in texts if f and f.get("path")], "diagnostics": []}
         # Diagnostics and objects are asked for together, so a module compiles once its own checks
         # are done rather than once every module's are.
         answers = yield [*(("diagnostics", path) for path in modules), *(("object", path) for path in modules),
@@ -455,19 +453,22 @@ class Program(Stages):
                          *(("declarations", path) for path in modules), ("effect diagnostics",), ("compiler",)]
         diagnostics, objects = answers[:len(modules)], answers[len(modules):3 * len(modules)]
         listed, eff_diags, compiler = answers[3 * len(modules):-2], answers[-2], answers[-1]
-        inst_diags = [d for each in objects if each for d in each.get("diagnostics", ())]
-        extra_diags = eff_diags + inst_diags
+        extra_diags = eff_diags + [d for each in objects if each for d in each.get("diagnostics", ())]
         entries = [self.display(path) for path, declarations in zip(modules, listed)
                    if any(entry for _, _, entry in declarations)]
         if len(entries) > 1:
             return {"executable": None, "outputs": [], "diagnostics": [
                 ["", 0, 0, "E0113", f"a program has one {self.entry}, and this one has {len(entries)}: "
                                     f"{', '.join(entries)}"]]}
-        if (not entries or any(diagnostics) or extra_diags
+        cross = any(found and found.get("cross") for found in objects)
+        if (not (entries or cross) or any(diagnostics) or extra_diags
                 or any(package["diagnostics"] for package in [table, *packages])):
             return {"executable": None, "outputs": [], "diagnostics": extra_diags}
-        executable = yield from self.link(packages[-1]["name"], [found for found in objects if found], compiler)
-        return {"executable": executable, "outputs": [], "diagnostics": []}
+        if cross:
+            return {"executable": None, "outputs": [f["path"] for f in objects if f and f.get("path")],
+                    "diagnostics": []}
+        exe = yield from self.link(packages[-1]["name"], [f for f in objects if f], compiler)
+        return {"executable": exe, "outputs": [], "diagnostics": []}
 
     def build(self):
         packages = yield [("package", root) for root in self.roots]
