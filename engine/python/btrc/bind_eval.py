@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from .conventions import Convention
+from .conventions import Convention, RawConst
 
 EVAL_TOKEN = re.compile(r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB][01]+[uUlL]*|\d+[uUlL]*|'
                         r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\.\.\.|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
@@ -84,6 +84,140 @@ def match_str_macro(body: str, tok_rx, skip_bal, const_macros: dict[str, str]) -
             and skip_bal(btoks, 1, "(", ")") == len(btoks) and is_str(btoks[2:-1])):
         return " ".join(btoks[2:-1]), const_macros[btoks[0]]
     return None
+
+
+PP_CMP = frozenset({"==", "!=", "<", ">", "<=", ">=", "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"})
+
+
+def eval_pp_cond(toks: list[str], s_true: frozenset[str], s_false: frozenset[str],
+                 s_def: frozenset[str]) -> int:
+    """3-valued Kleene evaluator for `#if`/`#elif` (`1` true, `-1` false, `0` unknown)."""
+    pos, n = 0, len(toks)
+
+    def atom() -> int:
+        nonlocal pos
+        if pos >= n:
+            return 0
+        t = toks[pos]
+        if t == "!":
+            pos += 1
+            return -atom()
+        if t == "(":
+            pos += 1
+            v = parse_or()
+            if pos < n and toks[pos] == ")":
+                pos += 1
+            return v
+        if t in s_def:
+            pos += 1
+            paren = pos < n and toks[pos] == "("
+            pos += 1 if paren else 0
+            sym = toks[pos] if pos < n else ""
+            pos += 1 if pos < n else 0
+            if paren and pos < n and toks[pos] == ")":
+                pos += 1
+            return 1 if sym in s_true else (-1 if sym in s_false else 0)
+        pos += 1
+        if pos < n and toks[pos] in PP_CMP:
+            while pos < n and toks[pos] not in ("&&", "||", ")"):
+                pos = _skip_parens(toks, pos) if toks[pos] == "(" else pos + 1
+            return 0
+        return 1 if t in s_true else (-1 if (t in s_false or t == "0") else 0)
+
+    def parse_and() -> int:
+        nonlocal pos
+        v = atom()
+        while pos < n and toks[pos] == "&&":
+            pos += 1
+            r = atom()
+            v = -1 if -1 in (v, r) else (1 if v == 1 and r == 1 else 0)
+        return v
+
+    def parse_or() -> int:
+        nonlocal pos
+        v = parse_and()
+        while pos < n and toks[pos] == "||":
+            pos += 1
+            r = parse_and()
+            v = 1 if 1 in (v, r) else (-1 if v == -1 and r == -1 else 0)
+        return v
+
+    res = parse_or()
+    return res if pos == n else 0
+
+
+def has_alias_cycle(base: str, dname: str, unit_types: dict) -> bool:
+    """True when defining `dname` as an alias of `base` would create a typedef cycle."""
+    cur, seen = base, set()
+    while cur and cur not in seen:
+        if cur == dname:
+            return True
+        td = unit_types.get(cur)
+        if td is None or td.kind != "type_alias" or td.target is None or td.target.c_tag:
+            return False
+        seen.add(cur)
+        cur = td.target.base
+    return False
+
+
+def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_ranges: dict, enum_vals: dict,
+                   consts: dict, resolve_fn, eval_fn, skip_bal, split_fn) -> tuple[list[tuple[str, int]], bool]:
+    """Evaluates C/ObjC enum enumerators with fixed-underlying or plain ISO C11 §6.7.2.2 typing."""
+    if not toks or toks[0] != "{":
+        return [], False
+    end = skip_bal(toks, 0, "{", "}") - 1
+    fixed = type_hint != "<int_lit>"
+    under_rng = cast_ranges.get(resolve_fn(type_hint)) if fixed else None
+    if fixed and cast_ranges and under_rng is None:
+        return [], True
+    items, failed = [], False
+    next_pair: tuple[int, int] | None = convert_enum_val(0, under_rng, True) if under_rng else (0, 0)
+    for cur in split_fn(toks[1:end], ",", "(", ")"):
+        if not cur[0].isidentifier():
+            continue
+        vname = cur[0]
+        if "=" in cur:
+            tv = eval_fn(" ".join(cur[cur.index("=") + 1:]))
+            if tv is None:
+                cur_pair = None
+            elif under_rng:
+                cur_pair = convert_enum_val(tv[0], under_rng, True)
+            else:
+                cur_pair = (tv[0], 0) if -0x80000000 <= tv[0] <= 0x7FFFFFFF else tv
+        else:
+            cur_pair = (convert_enum_val(next_pair[0], under_rng, False)
+                        if under_rng else next_pair) if next_pair else None
+        if cur_pair is None:
+            failed, next_pair = True, None
+            continue
+        enum_vals[vname] = cur_pair
+        consts[vname] = RawConst(vname, str(cur_pair[0]), type_hint, header, False, True, header_path=real)
+        items.append((vname, cur_pair[0]))
+        next_pair = next_enum_val(cur_pair[0], cur_pair[1])
+    if under_rng is None and items:
+        if failed or (ek := enum_underlying_kind(items)) is None:
+            failed = True
+            for vn, _ in items:
+                enum_vals.pop(vn, None)
+        else:
+            for vn, vv in items:
+                enum_vals[vn] = (vv, ek)
+    return items, failed
+
+
+def is_ptr_only_union(raw_members: list[list[str]], clean_fn, parse_ref, assume_nonnull: bool) -> bool:
+    """True iff a C union body has >= 1 member and every non-empty member is a single pointer field."""
+    count = 0
+    for cur in raw_members:
+        cl, meta = clean_fn(cur)
+        if not cl:
+            continue
+        count += 1
+        if ({"{", "(", "[", ",", ":"} & set(cl)) or len(cl) < 2 or not cl[-1].isidentifier():
+            return False
+        if parse_ref(cl[:-1], meta, assume_nonnull).pointers < 1:
+            return False
+    return count > 0
 
 
 def convert_c_const(val: int, rng: tuple[int, int] | None, is_bool: bool = False) -> tuple[int, int] | None:

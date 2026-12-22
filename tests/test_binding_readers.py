@@ -663,6 +663,67 @@ class BindingReaderTests(unittest.TestCase):
             with self.assertRaises(bind_classify.BindingError, msg=sym):
                 bind_classify.Classifier("Mod.W20", self.convs["web"], surf, u_w20, reserved, {},
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all([sym], [("w20.idl", False)])
+        # 14. Round-21: LP64 pp_true/pp_false, strict ptr-only union_agg, typedef cycle redecl,
+        #     failed_decl_names macro+paren, same-header #define re-eval, signedness check, web aliased typeMap.
+        mr1a = bind_c.CReader(self.convs["apple"], type_ranges=tr_full)
+        mr1a.read_text(
+            "#if __LP64__ || NS_BUILD_32_LIKE_64\ntypedef long NSInteger;\ntypedef unsigned long NSUInteger;\n"
+            "#else\ntypedef int NSInteger;\ntypedef unsigned int NSUInteger;\n#endif\n"
+            "NSUInteger get_cnt(void);\n"
+            "typedef void MY_CALLCONV (*CFBadF1Ref)(int);\nvoid bf1(CFBadF1Ref p);\n"
+            "typedef void MY_ATTR(1) (*CFBadF2Ref)(int);\nvoid bf2(CFBadF2Ref p);\n"
+            "typedef void (MY_ATTR)(*CFBadF3Ref)(int);\nvoid bf3(CFBadF3Ref p);\n"
+            "typedef int MY_ATTR (*CFBadA1Ref)[4];\nvoid bf4(CFBadA1Ref p);\n"
+            "typedef int *MY_ATTR (CFBadP2Ref);\nvoid bf5(CFBadP2Ref p);\n"
+            "typedef void (*CFMyCycRef)(int);\ntypedef CFMyCycRef CFMyCycRef;\nvoid bf6(CFMyCycRef cb);\n"
+            "typedef CF_ENUM(uint16_t, CFIndex) { DW_A = 1 };\nenum E_CFI : uint64_t { ECFI_X = (CFIndex)-1 };\n"
+        )
+        m1a = bind_classify.Classifier("Mod.R21LP", self.convs["apple"], surf, mr1a.unit, reserved, {},
+                                       byt_ts, int_ts, sig_ts, tr_full).classify_all(["get_cnt"], [("r21.h", False)])
+        self.assertEqual(m1a.functions[0].emitted_result, "u64")
+        self.assertTrue(mr1a.unit.tags["E_CFI"].eval_failed)
+        for fn_nm in ("bf1", "bf2", "bf3", "bf4", "bf5", "bf6"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R21B", self.convs["apple"], surf, mr1a.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r21.h", False)])
+        for u_hdr in (
+            "typedef union { void *p; char pad[256]; } dispatch_object_t; void f(dispatch_object_t *out);",
+            "typedef union { struct { void *p; char pad[256]; } b; } dispatch_object_t; void f(dispatch_object_t *out);",
+            "typedef union { void *p; struct { char pad[256]; }; } dispatch_object_t; void f(dispatch_object_t *out);",
+            "typedef union { void *p; unsigned int bits : 3; } dispatch_object_t; void f(dispatch_object_t *out);",
+            "typedef union { double big, *p; } dispatch_object_t; void f(dispatch_object_t *out);",
+            "typedef struct _B { char p[256]; } IOPMAssertionID; typedef IOPMAssertionID IOPMAssertionID; void f(IOPMAssertionID *out);",
+            "typedef struct _B { char p[256]; } IOPMAssertionID; typedef IOPMAssertionID Al; typedef Al IOPMAssertionID; void f(IOPMAssertionID *out);",
+        ):
+            ru = bind_c.CReader(self.convs["apple"], type_ranges=tr_full)
+            ru.read_text(u_hdr)
+            with self.assertRaises(bind_classify.BindingError, msg=u_hdr):
+                bind_classify.Classifier("Mod.R21U", self.convs["apple"], surf, ru.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all(["f"], [("u21.h", False)])
+        mr1w = bind_c.CReader(self.convs["windows"], type_ranges=tr_full)
+        mr1w.read_text(
+            "typedef uint16_t DWORD;\n#define K_SHAD (DWORD)-1\n"
+            "typedef int *LONG;\n#define K_PTR (LONG)-1\n"
+            '#define X_R 10\n#define X_R "hi"\nenum E_XR { XR_A = X_R };\n'
+            "typedef int32_t ULONG;\nstatic const ULONG K_NEG = -1;\nULONG get_ul(void);\nvoid out_ul(ULONG *out);\n"
+            "typedef struct _Big { char p[256]; } WORD;\ntypedef WORD WORD;\nvoid bad_w(WORD *out);\n"
+        )
+        self.assertEqual(mr1w.unit.consts["K_SHAD"].value, "65535")
+        self.assertNotIn("K_PTR", mr1w.unit.consts)
+        self.assertTrue(mr1w.unit.tags["E_XR"].eval_failed)
+        m_sig = bind_classify.Classifier("Mod.R21S", self.convs["windows"], surf, mr1w.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all(
+            ["K_NEG", "get_ul", "out_ul"], [("w21.h", False)])
+        self.assertEqual([m_sig.consts[0].btrc_type, m_sig.functions[0].emitted_result, m_sig.functions[1].emitted_result],
+                         ["i32", "i32", "i32"])
+        with self.assertRaises(bind_classify.BindingError):
+            bind_classify.Classifier("Mod.R21WB", self.convs["windows"], surf, mr1w.unit, reserved, {},
+                                     byt_ts, int_ts, sig_ts, tr_full).classify_all(["bad_w"], [("w21.h", False)])
+        u_w21 = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
+            "typedef ArrayBuffer MyBuf;\ninterface MyBuf { readonly attribute unsigned long byteLength; };", "w21.idl")
+        with self.assertRaises(bind_classify.BindingError):
+            bind_classify.Classifier("Mod.W21", self.convs["web"], surf, u_w21, reserved, {},
+                                     byt_ts, int_ts, sig_ts, tr_full).classify_all(["MyBuf.byteLength"], [("w21.idl", False)])
         rw_en = bind_c.CReader(self.convs["windows"], type_ranges=tr_all)
         rw_en.read_text("enum IMyEnum { IME_A = 1 };\nvoid use_win_enum(enum IMyEnum *p);\n")
         clf_w = bind_classify.Classifier("Mod.WinE", self.convs["windows"], surf, rw_en.unit, reserved, {},
@@ -756,6 +817,18 @@ class BindingReaderTests(unittest.TestCase):
         self.assertIn("kCFStringEncodingUTF8", u_apple.consts)
         self.assertIn("kIOPMAssertionLevelOn", u_apple.consts)
         self.assertIn("kCFAllocatorDefault", u_apple.consts)
+        tr_full = {n: (t.lowest, t.highest) for n, t in self.loaded.types.items()
+                   if t.lowest is not None and t.highest is not None and t.mantissa is None}
+        surf = conventions.load_surface(self.loaded)
+        reserved = frozenset(self.loaded.keywords | set(self.loaded.types) | set(self.loaded.aliases)
+                             | set(self.loaded.prelude) | set(self.loaded.generic))
+        u_nsa = bind_c.read_c_headers(self.convs["apple"], [("Foundation/NSArray.h", True)], type_ranges=tr_full)
+        m_nsa = bind_classify.Classifier(
+            "Mod.LiveLP64", self.convs["apple"], surf, u_nsa, reserved, {},
+            frozenset(n for n, (lo, hi) in tr_full.items() if lo >= -128 and hi <= 255),
+            frozenset(tr_full), frozenset(n for n, (lo, _) in tr_full.items() if lo < 0), tr_full,
+        ).classify_all(["NSArray.count"], [("Foundation/NSArray.h", True)])
+        self.assertEqual(m_nsa.functions[0].emitted_result, "u64")
 
 
 if __name__ == "__main__":

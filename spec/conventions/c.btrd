@@ -39,8 +39,10 @@ syntax pp_elif;
 syntax pp_else;
 @syntax("endif")
 syntax pp_endif;
-@syntax("__OBJC__")
-syntax objc_macro;
+@syntax("defined")
+syntax pp_defined;
+@syntax("__OBJC__", "__cplusplus")
+syntax pp_false;
 @syntax("_Nullable", "__nullable", "nullable", "__null_unspecified", "_Null_unspecified")
 syntax nullable;
 @syntax("_Nonnull", "__nonnull", "nonnull")

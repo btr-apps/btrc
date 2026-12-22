@@ -4,6 +4,12 @@
 @extends(c) @reader(c)
 convention posix;
 
+// LP64 preprocessor macro truth table (skips dead 32-bit/Win32 `#else` typedef branches).
+@syntax("__LP64__", "_LP64")
+syntax pp_true;
+@syntax("__LLP64__", "_WIN32", "_WIN64")
+syntax pp_false;
+
 // POSIX/Darwin header macro attributes found in `<unistd.h>`, `<stdio.h>`, etc.
 @syntax("API_AVAILABLE", "__API_AVAILABLE", "__OSX_AVAILABLE_STARTING",
 	"AVAILABLE_MAC_OS_X_VERSION_10_6_AND_LATER", "AVAILABLE_MAC_OS_X_VERSION_10_7_AND_LATER")

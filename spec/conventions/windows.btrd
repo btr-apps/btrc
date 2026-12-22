@@ -4,6 +4,12 @@
 @extends(c) @reader(c)
 convention windows;
 
+// LLP64 preprocessor macro truth table.
+@syntax("__LLP64__", "_WIN64", "_WIN32")
+syntax pp_true;
+@syntax("__LP64__", "_LP64")
+syntax pp_false;
+
 // Windows SAL & calling-convention syntax roles.
 @syntax("_In_", "_In_z_", "_In_opt_", "_In_opt_z_", "_Inout_", "_Inout_opt_")
 syntax sal_in;

@@ -115,7 +115,9 @@ def _bad_c_tokens(conv: Convention) -> frozenset[str]:
         conv.syntax_set("qualifiers") - conv.syntax_union("const_tok", "const_kw", "ptr_drop_qual"))
 
 
-def _compat_scalar(exp: str, got: str, type_ranges: dict[str, tuple[int, int]] | None, raw_bool: str) -> bool:
+def _compat_scalar(tm_entry: dict[str, str], got: str, type_ranges: dict[str, tuple[int, int]] | None,
+                   raw_bool: str) -> bool:
+    exp = tm_entry.get("to", "")
     if got == exp:
         return True
     if not type_ranges or got not in type_ranges:
@@ -123,14 +125,17 @@ def _compat_scalar(exp: str, got: str, type_ranges: dict[str, tuple[int, int]] |
     g_span = type_ranges[got][1] - type_ranges[got][0]
     if exp == raw_bool:
         return g_span == 255
-    return exp in type_ranges and (type_ranges[exp][1] - type_ranges[exp][0]) == g_span
+    return (tm_entry.get("check") == "nonNegative" and exp in type_ranges
+            and (type_ranges[exp][1] - type_ranges[exp][0]) == g_span)
 
 
 def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozenset[str],
                    type_ranges: dict[str, tuple[int, int]] | None = None, raw_bool: str = "") -> bool:
-    exp = conv.type_maps.get(name, {}).get("to", "")
+    tm_e = conv.type_maps.get(name, {})
     cur, seen = name, set()
-    while cur in unit.types and cur not in seen:
+    while cur in unit.types:
+        if cur in seen:
+            return True
         td = unit.types[cur]
         if td.kind == "unbindable":
             return True
@@ -144,8 +149,8 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozens
                                    or tgt.fn_ptr is not None or tgt.c_tag):
             return True
         if tgt.base in conv.type_maps:
-            if conv.reader == "c" and exp and not _compat_scalar(exp, conv.type_maps[tgt.base]["to"],
-                                                                 type_ranges, raw_bool):
+            if conv.reader == "c" and tm_e and not _compat_scalar(tm_e, conv.type_maps[tgt.base]["to"],
+                                                                  type_ranges, raw_bool):
                 return True
         elif any(p in bad_toks or not p.isidentifier() for p in tgt.base.split()):
             return True
@@ -319,7 +324,9 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
         return True
     base, bad_toks = norm_handle_key(s.rstrip("*").strip(), conv.first_token("const_tok")), _bad_c_tokens(conv)
     cur, seen, in_tag = base, set(), bool(c_tag)
-    while cur and cur not in seen:
+    while cur:
+        if cur in seen:
+            return True
         if not in_tag and cur in conv.type_maps:
             mapped = conv.type_maps[cur].get("to", "")
             if not seen:
@@ -327,7 +334,7 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
             if is_ptr_h:
                 if has_ptr or ptrs == 0 or (raw_void and mapped != raw_void):
                     return True
-            elif c_scalar_h and (ptrs > 0 or (raw_type and mapped != raw_type)):
+            elif not c_scalar_h or ptrs > 0 or (raw_type and mapped != raw_type):
                 return True
         elif conv.reader == "c" and any(p in bad_toks or not p.isidentifier() for p in cur.split()):
             return True
@@ -336,10 +343,10 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
             break
         seen.add(cur)
         td = tbl[cur]
-        if td.kind in ("choice_set", "callable_sig", "unbindable"):
+        if td.kind in ("choice_set", "callable_sig", "unbindable", "union_agg"):
             return True
-        if td.kind == "union_agg":
-            if not (allow_aggregate and td.fields and all(f.type.pointers >= 1 for f in td.fields)):
+        if td.kind == "ptr_union":
+            if not (is_ptr_h and allow_aggregate):
                 return True
         elif td.kind == "aggregate" and (no_aggregate or c_scalar_h or (is_ptr_h and ptrs == 0)):
             return True

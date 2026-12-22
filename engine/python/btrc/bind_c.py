@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .bind_eval import (cast_spec, convert_c_const, convert_enum_val, enum_underlying_kind, eval_int_typed,
-                        match_str_macro, next_enum_val, resolve_scalar_type, sync_cast_range)
+from .bind_eval import (cast_spec, convert_c_const, eval_enum_body, eval_int_typed, has_alias_cycle,
+                        is_ptr_only_union, match_str_macro, resolve_scalar_type, sync_cast_range)
 from .bind_objc import parse_objc_block
 from .bind_scan import (C_TOKEN, clean_attrs, failed_decl_names, find_decl_end, parse_c_declarator, parse_c_type_ref,
                         resolve_header, resolve_header_traced, scan_c_source, skip_balanced, split_delim,
@@ -99,9 +99,13 @@ class CReader:
                     self.hdr_parents.setdefault(kid, set()).add(real)
                 nxt = min(follow_depth - 1, 1) if child_sdk and not is_sdk else follow_depth - 1
                 has_objc = self.read_header(inc_name, inc_path, nxt, child_sdk, False) or has_objc
+        before_ranges = dict(self.cast_ranges)
         for name, body in defines:
             self._record_macro(name, body, logical, real)
         saw_objc = self._parse_tokens(toks, logical, real)
+        if defines and self.cast_ranges != before_ranges:
+            for name, body in defines:
+                self._record_macro(name, body, logical, real)
         return has_objc or saw_objc
 
     def _eval_typed(self, expr: str) -> tuple[int, int] | None:
@@ -112,6 +116,8 @@ class CReader:
 
     def _record_macro(self, name: str, body: str, header: str, real: Path | None) -> None:
         self.macros[name] = body
+        self.enum_vals.pop(name, None)
+        self.unit.consts.pop(name, None)
         if (tv := self._eval_typed(body)) is not None:
             self.enum_vals[name] = tv
             self.unit.consts[name] = RawConst(name, str(tv[0]), "<int_lit>", header, False, True, header_path=real)
@@ -170,6 +176,7 @@ class CReader:
                                     if rp < len(toks) and toks[rp] == "{" else ([], False))
                 self.unit.types[name] = RawType(name, "choice_set", variants=variants, underlying=under,
                                                 eval_failed=failed, header=header)
+                self._sync_cast(name)
 
     def _parse_stmt(self, stmt: list[str], header: str, assume_nonnull: bool, real: Path | None) -> None:
         c = self.conv
@@ -214,9 +221,7 @@ class CReader:
                         self.cast_words, self._parse_type_ref, self._bad_cast_toks)
 
     def _mark_unbindable(self, toks: list[str], header: str) -> None:
-        parsed = parse_c_declarator(toks, *self._decl_args)
-        names = [parsed[0]] if parsed is not None else failed_decl_names(toks, self._unb_skip)
-        for name in names:
+        for name in failed_decl_names(toks, self._unb_skip):
             if name and name not in self._unb_skip:
                 self.unit.types[name] = RawType(name, "unbindable", header=header)
                 self.cast_ranges.pop(name, None)
@@ -226,6 +231,11 @@ class CReader:
         if (parsed := parse_c_declarator(decl_toks, *self._decl_args)) is None:
             return None
         dname, ptrs, kind, alen, harr, p_const, t_const = parsed
+        if (kind == "callable" and len(decl_toks) >= 4 and decl_toks[-3] == "(" and decl_toks[-1] == ")"
+                and decl_toks[-4].isidentifier() and decl_toks[-2].isidentifier()
+                and decl_toks[-2] not in self.s_forbid and decl_toks[-2] not in self.conv.type_maps
+                and decl_toks[-2] not in self.unit.types):
+            return None
         ret = ""
         if kind == "unbindable":
             self.unit.types[dname] = RawType(dname, "unbindable", header=header)
@@ -243,7 +253,11 @@ class CReader:
             ct = [self.conv.first_token("const_tok")] if p_const and ptrs and self.conv.first_token("const_tok") else []
             tref = self._parse_type_ref(base_spec + ct + ["*"] * ptrs, dm, assume_nonnull,
                                         alen if harr else None, top_const=t_const)
-            self.unit.types[dname] = RawType(dname, "type_alias", target=tref, header=header)
+            if not tref.c_tag and has_alias_cycle(tref.base, dname, self.unit.types):
+                if not (ptrs == 0 and not harr and dname in self.unit.types):
+                    self.unit.types[dname] = RawType(dname, "unbindable", header=header)
+            else:
+                self.unit.types[dname] = RawType(dname, "type_alias", target=tref, header=header)
         self._sync_cast(dname)
         return ret
 
@@ -320,60 +334,23 @@ class CReader:
 
     def _parse_enum_body(self, toks: list[str], header: str, real: Path | None,
                          type_hint: str = "<int_lit>") -> tuple[list[tuple[str, int]], bool]:
-        if not toks or toks[0] != "{":
-            return [], False
-        end = skip_balanced(toks, 0, "{", "}") - 1
-        fixed = type_hint != "<int_lit>"
-        under_rng = self.cast_ranges.get(self._resolve_scalar(type_hint)) if fixed else None
-        if fixed and self.cast_ranges and under_rng is None:
-            return [], True
-        items, failed = [], False
-        next_pair: tuple[int, int] | None = convert_enum_val(0, under_rng, True) if under_rng else (0, 0)
-        for cur in split_delim(toks[1:end], ",", "(", ")"):
-            if not cur[0].isidentifier():
-                continue
-            vname = cur[0]
-            if "=" in cur:
-                tv = self._eval_typed(" ".join(cur[cur.index("=") + 1:]))
-                if tv is None:
-                    cur_pair = None
-                elif under_rng:
-                    cur_pair = convert_enum_val(tv[0], under_rng, True)
-                else:
-                    cur_pair = (tv[0], 0) if -0x80000000 <= tv[0] <= 0x7FFFFFFF else tv
-            else:
-                cur_pair = (convert_enum_val(next_pair[0], under_rng, False)
-                            if under_rng else next_pair) if next_pair else None
-            if cur_pair is None:
-                failed, next_pair = True, None
-                continue
-            self.enum_vals[vname] = cur_pair
-            self.unit.consts[vname] = RawConst(
-                vname, str(cur_pair[0]), type_hint, header, False, True, header_path=real)
-            items.append((vname, cur_pair[0]))
-            next_pair = next_enum_val(cur_pair[0], cur_pair[1])
-        if under_rng is None and items:
-            if failed or (ek := enum_underlying_kind(items)) is None:
-                failed = True
-                for vn, _ in items:
-                    self.enum_vals.pop(vn, None)
-            else:
-                for vn, vv in items:
-                    self.enum_vals[vn] = (vv, ek)
-        return items, failed
+        return eval_enum_body(toks, header, real, type_hint, self.cast_ranges, self.enum_vals, self.unit.consts,
+                              self._resolve_scalar, self._eval_typed, skip_balanced, split_delim)
 
     def _parse_struct(self, toks: list[str], header: str, assume_nonnull: bool, is_typedef: bool = False,
                       lead_const: bool = False, bad_qual: bool = False) -> None:
         if (lb := next((i for i, t in enumerate(toks) if t == "{"), -1)) < 0:
             return
         rb = skip_balanced(toks, lb, "{", "}")
+        raw_m = split_delim(toks[lb + 1:rb - 1], ";", "{(", "})")
         fields = [RawParam(cl[-1], self._parse_type_ref(cl[:-1], meta, assume_nonnull))
-                  for cur in split_delim(toks[lb + 1:rb - 1], ";", "{(", "})")
-                  for cl, meta in [self._clean_attrs(cur)] if len(cl) >= 2 and cl[-1].isidentifier()]
+                  for cur in raw_m for cl, meta in [self._clean_attrs(cur)] if len(cl) >= 2 and cl[-1].isidentifier()]
         head = self._clean_attrs(toks[:lb])[0]
         tag = head[1] if len(head) > 1 and head[1].isidentifier() else ""
-        agg_kind = "union_agg" if head and head[0] in self.conv.syntax_set("union_kw") else "aggregate"
-        mk = lambda nm: RawType(nm, agg_kind, fields=fields, header=header)
+        is_u = bool(head) and head[0] in self.conv.syntax_set("union_kw")
+        kind = (("ptr_union" if is_ptr_only_union(raw_m, self._clean_attrs, self._parse_type_ref, assume_nonnull)
+                 else "union_agg") if is_u else "aggregate")
+        mk = lambda nm: RawType(nm, kind, fields=fields, header=header)
         if tag:
             self.unit.tags[tag] = mk(tag)
         if is_typedef:

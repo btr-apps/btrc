@@ -13,7 +13,7 @@ import os
 import re
 from pathlib import Path
 
-from .bind_eval import cast_spec, eval_int, eval_int_typed  # noqa: F401
+from .bind_eval import cast_spec, eval_int, eval_int_typed, eval_pp_cond  # noqa: F401
 from .conventions import Convention, RawTypeRef
 
 C_COMMENT = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.DOTALL)
@@ -159,46 +159,40 @@ def split_delim(toks: list[str], delim: str, opens: str = "([", closes: str = ")
     return chunks
 
 
-def _objc_cond(rtoks: list[str], s_objc: frozenset[str]) -> int:
-    while len(rtoks) >= 2 and rtoks[0] == "(" and skip_balanced(rtoks, 0, "(", ")") == len(rtoks):
-        rtoks = rtoks[1:-1]
-    if not s_objc or "||" in rtoks or not any(t in s_objc for t in rtoks):
-        return 0
-    parts = split_delim(rtoks, "&&")
-    for part in parts:
-        if any(t in s_objc for t in part) and not ({"!", "==", "!="} & set(part)):
-            return 1
-    return -1 if (len(parts) == 1 and not ({"&&", "==", "!="} & set(rtoks))) else 0
-
-
 def _iter_c11_lines(text: str, conv: Convention):
-    """Yields `(pp_kw_or_empty, rest_or_line)` skipping `#ifdef __OBJC__` blocks inactive under C11."""
+    """Yields `(pp_kw_or_empty, rest_or_line)` skipping inactive C11/ABI preprocessor branches."""
     s_if, s_ifdef, s_ifndef = conv.syntax_set("pp_if"), conv.syntax_set("pp_ifdef"), conv.syntax_set("pp_ifndef")
     s_elif, s_else, s_endif = conv.syntax_set("pp_elif"), conv.syntax_set("pp_else"), conv.syntax_set("pp_endif")
-    s_objc = conv.syntax_set("objc_macro")
-    stack: list[int] = []
+    s_t, s_f, s_def = conv.syntax_set("pp_true"), conv.syntax_set("pp_false"), conv.syntax_set("pp_defined")
+    stack: list[list[int]] = []
     for line in strip_comments(text).splitlines():
         m = PP_LINE.match(line)
         if not m:
-            if not any(s in (1, 2) for s in stack):
+            if all(st[0] for st in stack):
                 yield "", line
             continue
         kw, rest = m.group(1), m.group(2).strip()
         if kw in s_ifdef or kw in s_ifndef:
-            head = rest.split()[:1]
-            stack.append((1 if kw in s_ifdef else -1) if (head and head[0] in s_objc) else 0)
+            sym = (rest.split() or [""])[0]
+            v = (1 if sym in s_t else (-1 if sym in s_f else 0)) * (1 if kw in s_ifdef else -1)
+            stack.append([0 if v == -1 else 1, 1 if v == 1 else 0])
         elif kw in s_if:
-            stack.append(_objc_cond(C_TOKEN.findall(rest), s_objc))
+            v = eval_pp_cond(C_TOKEN.findall(rest), s_t, s_f, s_def)
+            stack.append([0 if v == -1 else 1, 1 if v == 1 else 0])
         elif kw in s_else:
             if stack:
-                stack[-1] = 2 if stack[-1] in (-1, 2) else (0 if stack[-1] == 1 else 0)
+                stack[-1][0] = 0 if stack[-1][1] else 1
         elif kw in s_elif:
             if stack:
-                stack[-1] = 2 if stack[-1] in (-1, 2) else _objc_cond(C_TOKEN.findall(rest), s_objc)
+                if stack[-1][1]:
+                    stack[-1][0] = 0
+                else:
+                    v = eval_pp_cond(C_TOKEN.findall(rest), s_t, s_f, s_def)
+                    stack[-1][0], stack[-1][1] = (0 if v == -1 else 1), (1 if v == 1 else 0)
         elif kw in s_endif:
             if stack:
                 stack.pop()
-        elif not any(s in (1, 2) for s in stack):
+        elif all(st[0] for st in stack):
             yield kw, rest
 
 
@@ -282,8 +276,12 @@ def failed_decl_names(toks: list[str], skip_toks: frozenset[str]) -> list[str]:
             i = skip_balanced(toks, i, "[", "]")
         elif t == "(":
             rp = skip_balanced(toks, i, "(", ")")
-            if not saw_id:
-                sub = failed_decl_names(toks[i + 1:rp - 1], skip_toks)
+            inner = toks[i + 1:rp - 1]
+            is_decl = (not saw_id or (inner and inner[0] in ("*", "^", "("))
+                       or (rp < len(toks) and toks[rp] in ("(", "["))
+                       or (rp == len(toks) and len(inner) == 1 and inner[0].isidentifier()))
+            if is_decl:
+                sub = failed_decl_names(inner, skip_toks)
                 out.extend(sub)
                 saw_id = saw_id or bool(sub)
             i = rp
