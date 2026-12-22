@@ -133,6 +133,7 @@ def run_bind_job(job: dict) -> bytes:
         type_ranges = {name: (t.lowest, t.highest) for name, t in loaded.types.items()
                        if t.lowest is not None and t.highest is not None and t.mantissa is None}
         int_types = frozenset(type_ranges.keys())
+        signed_types = frozenset(name for name, (lo, _) in type_ranges.items() if lo < 0)
         byte_types = frozenset(name for name, (lo, hi) in type_ranges.items() if lo >= -128 and hi <= 255)
         if conv.reader == "c":
             c_reader = bind_c.CReader(conv, [Path(d) for d in job.get("search_dirs", ())], type_ranges)
@@ -145,7 +146,8 @@ def run_bind_job(job: dict) -> bytes:
             unit = bind_foreign.read_webidl_files(conv, [real for _, _, real in files])
         reserved = frozenset(loaded.keywords | set(loaded.types) | set(loaded.aliases) | set(loaded.prelude))
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
-        clf = Classifier(job["module"], conv, surf, unit, reserved, job.get("overrides", {}), byte_types, int_types)
+        clf = Classifier(job["module"], conv, surf, unit, reserved, job.get("overrides", {}),
+                         byte_types, int_types, signed_types)
         classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in files])
         finalize_report(classified, conv, job.get("overrides", {}))
         expected = job.get("lock_digest", "")

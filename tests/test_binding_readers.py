@@ -31,6 +31,9 @@ def build_synthetic_classfile() -> bytes:
     def cint(v: int) -> int:
         return add(b"\x03" + (v & 0xFFFFFFFF).to_bytes(4, "big"))
 
+    def cstr(s: str) -> int:
+        return add(b"\x08" + utf8(s).to_bytes(2, "big"))
+
     this_c = cls("android/os/PowerManager")
     super_c = cls("java/lang/Object")
     closeable_c = cls("java/lang/AutoCloseable")
@@ -38,6 +41,11 @@ def build_synthetic_classfile() -> bytes:
     f_desc = utf8("I")
     cv_attr = utf8("ConstantValue")
     f_val = cint(1)
+    bf_name = utf8("FLAG_ON")
+    bf_desc = utf8("Z")
+    sf_name = utf8("GREET")
+    sf_desc = utf8("Ljava/lang/String;")
+    sf_val = cstr('hi\n"ok" café')
     m_name = utf8("newWakeLock")
     m_desc = utf8("(ILjava/lang/String;)Landroid/os/PowerManager$WakeLock;")
     mp_attr = utf8("MethodParameters")
@@ -52,10 +60,16 @@ def build_synthetic_classfile() -> bytes:
     nn_ann = utf8("Landroidx/annotation/NonNull;")
     nl_ann = utf8("Landroidx/annotation/Nullable;")
 
-    # Field: public static final int PARTIAL_WAKE_LOCK = 1;
-    field_bytes = (
-        (0x0019).to_bytes(2, "big") + f_name.to_bytes(2, "big") + f_desc.to_bytes(2, "big")
-        + (1).to_bytes(2, "big") + cv_attr.to_bytes(2, "big") + (2).to_bytes(4, "big") + f_val.to_bytes(2, "big")
+    def mk_const_field(ni: int, di: int, vi: int) -> bytes:
+        return (
+            (0x0019).to_bytes(2, "big") + ni.to_bytes(2, "big") + di.to_bytes(2, "big")
+            + (1).to_bytes(2, "big") + cv_attr.to_bytes(2, "big") + (2).to_bytes(4, "big") + vi.to_bytes(2, "big")
+        )
+
+    fields_bytes = (
+        mk_const_field(f_name, f_desc, f_val)
+        + mk_const_field(bf_name, bf_desc, f_val)
+        + mk_const_field(sf_name, sf_desc, sf_val)
     )
     # Method attrs: MethodParameters + RuntimeVisibleAnnotations(@UiThread, @RequiresApi(api=29), @Nullable) + ParamAnn
     mp_body = bytes([2]) + p0_name.to_bytes(2, "big") + b"\x00\x00" + p1_name.to_bytes(2, "big") + b"\x00\x00"
@@ -84,7 +98,7 @@ def build_synthetic_classfile() -> bytes:
         + (len(pool) + 1).to_bytes(2, "big") + b"".join(pool)
         + (0x0021).to_bytes(2, "big") + this_c.to_bytes(2, "big") + super_c.to_bytes(2, "big")
         + (1).to_bytes(2, "big") + closeable_c.to_bytes(2, "big")
-        + (1).to_bytes(2, "big") + field_bytes
+        + (3).to_bytes(2, "big") + fields_bytes
         + (1).to_bytes(2, "big") + method_bytes
         + (0).to_bytes(2, "big")
     )
@@ -149,20 +163,33 @@ class BindingReaderTests(unittest.TestCase):
             u = bind_foreign.read_java_files(self.convs["android"], [jar])
         self.assertTrue(u.types["PowerManager"].closeable)
         self.assertEqual(u.consts["PowerManager.PARTIAL_WAKE_LOCK"].value, "1")
+        self.assertEqual(u.consts["PowerManager.FLAG_ON"].type_hint, "Z")
+        self.assertEqual(u.consts["PowerManager.GREET"].value, '"hi\\n\\"ok\\" café"')
         fn = u.functions["PowerManager.newWakeLock"]
         self.assertEqual([p.name for p in fn.params], ["levelAndFlags", "tag"])
         self.assertTrue(fn.result.nullable)
         self.assertFalse(fn.params[1].type.nullable)
         self.assertEqual(fn.thread, "ui")
         self.assertEqual(fn.availability, "api 29")
-        # Corrupt MethodParameters pointing at an Integer pool slot (index 10 = f_val) MUST raise ValueError (E0144).
+        # 1. Corrupt MethodParameters pointing at an Integer pool slot (index 10 = f_val) MUST raise ValueError.
         corrupt = bytearray(class_bytes)
-        mp_sig = bytes([2]) + (14).to_bytes(2, "big") + b"\x00\x00"
+        mp_sig = bytes([2]) + (20).to_bytes(2, "big") + b"\x00\x00"
         idx = corrupt.find(mp_sig)
         self.assertGreater(idx, 0)
         corrupt[idx + 1:idx + 3] = (10).to_bytes(2, "big")
         with self.assertRaises(ValueError):
             bind_foreign.parse_class_bytes(bytes(corrupt), self.convs["android"], conventions.RawUnit(), "corrupt.class")
+        # 2. Corrupt ConstantValue pointing at CONSTANT_Class (slot 2 = this_c) MUST raise ValueError (not bogus int!).
+        corrupt_cv = bytearray(class_bytes)
+        cv_sig = (9).to_bytes(2, "big") + (2).to_bytes(4, "big") + (10).to_bytes(2, "big")
+        cv_idx = corrupt_cv.find(cv_sig)
+        self.assertGreater(cv_idx, 0)
+        corrupt_cv[cv_idx + 6:cv_idx + 8] = (2).to_bytes(2, "big")
+        with self.assertRaises(ValueError):
+            bind_foreign.parse_class_bytes(bytes(corrupt_cv), self.convs["android"], conventions.RawUnit(), "cv.class")
+        # 3. Unsupported control byte (< 0x20, e.g. \x07) in JVM string constant MUST raise ValueError.
+        with self.assertRaises(ValueError):
+            bind_foreign._btrc_str_lit("bad\x07bell", "ctrl.class")
 
     def test_webidl_reader(self):
         idl = (

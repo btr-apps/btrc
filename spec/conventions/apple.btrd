@@ -111,7 +111,7 @@ typeMap a_uint64;
 handle apple_cf_allocator;
 @map(pattern = "^(CF|CG|Sec|CV|CM|AX|CT)[A-Za-z0-9_]*Ref$", strip = "Ref", ownership = "rc", retain = "CFRetain", release = "CFRelease", rawType = "Address<u8>", cType = "CFTypeRef")
 handle apple_cf_ref;
-@map(pattern = "^(NS|UI|MTL|AV|CA)[A-Za-z0-9_]+\\s*\\*$", ownership = "rc", retain = "objc_retain", release = "objc_release", rawType = "Address<u8>", cType = "id")
+@map(pattern = "^(NS|UI|MTL|AV|CA)[A-Za-z0-9_]+\\s*\\*$", ownership = "rc", retain = "objc_retain", release = "objc_release", outRetain = "true", rawType = "Address<u8>", cType = "id")
 handle apple_objc_obj;
 @map(pattern = "^dispatch_[a-z0-9_]+_t$", ownership = "rc", retain = "dispatch_retain", release = "dispatch_release", rawType = "Address<u8>", cType = "void *")
 handle apple_dispatch;
@@ -121,6 +121,8 @@ handle apple_iopm_assertion;
 handle apple_io_object;
 
 // Apple Create/Copy vs Get ownership rules (C/CF word-boundary vs ObjC leading selector prefix).
+@map(kind = "out_name", names = "error")
+rule apple_out_error;
 @map(kind = "ownership_name", target = "c_fn", match = "word", owned = "Create,Copy,Retain,New", borrowed = "Get")
 rule apple_cf_ownership;
 @map(kind = "ownership_name", target = "objc_msg", match = "prefix", owned = "alloc,new,copy,mutableCopy,init", borrowed = "get")

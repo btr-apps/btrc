@@ -35,8 +35,7 @@ class CReader:
         if real in self.visited:
             if real in self.objc_paths:
                 self.unit.objc_headers.add(logical)
-                return True
-            return False
+            return real in self.objc_paths
         self.visited.add(real)
         self.unit.files_read.append(real)
         if self._feed(real.read_text(errors="replace"), logical, follow_depth, real.parent, is_sdk):
@@ -109,7 +108,9 @@ class CReader:
 
     def _clean_attrs(self, toks: list[str]) -> tuple[list[str], dict]:
         c = self.conv
-        out, meta = [], {"nullable": None, "own": "", "sal_dir": "", "sal_count": "", "sal_bytes": False, "avail": ""}
+        out = []
+        meta = {"nullable": None, "first_null": None, "own": "", "sal_dir": "", "sal_count": "", "sal_bytes": False,
+                "avail": ""}
         s_in_r, s_out_w = c.syntax_set("sal_in_reads"), c.syntax_set("sal_out_writes")
         s_in, s_out, s_opt = c.syntax_set("sal_in"), c.syntax_set("sal_out"), c.syntax_set("sal_opt")
         s_sbytes, s_avail, s_stor = c.syntax_set("sal_bytes"), c.syntax_set("avail_macro"), c.syntax_set("storage")
@@ -117,7 +118,12 @@ class CReader:
         while i < n:
             t = toks[i]
             if t in c.syntax_set("nullable") or t in c.syntax_set("nonnull"):
-                meta["nullable"], i = (t in c.syntax_set("nullable")), i + 1
+                nv = t in c.syntax_set("nullable")
+                meta["nullable"], i = nv, i + 1
+                if meta["first_null"] is None:
+                    meta["first_null"] = nv
+                if t in s_out:
+                    meta["sal_dir"] = "out"
             elif t in c.syntax_set("returns_retained"):
                 meta["own"], i = "retained", i + 1
             elif t in c.syntax_set("returns_not_retained"):
@@ -135,12 +141,9 @@ class CReader:
                     end = skip_balanced(toks, i, "(", ")")
                     meta["sal_count"], i = "".join(toks[i + 1:end - 1]).strip(), end
             elif t in s_avail:
-                i += 1
-                if i < n and toks[i] == "(":
-                    end = skip_balanced(toks, i, "(", ")")
-                    meta["avail"], i = " ".join(toks[i + 1:end - 1]), end
-                else:
-                    meta["avail"] = t
+                has_p = i + 1 < n and toks[i + 1] == "("
+                end = skip_balanced(toks, i + 1, "(", ")") if has_p else i + 1
+                meta["avail"], i = (" ".join(toks[i + 2:end - 1]) if has_p else t), end
             elif t in self.s_ign or t in s_stor:
                 i = skip_balanced(toks, i + 1, "(", ")") if i + 1 < n and toks[i + 1] == "(" else i + 1
             else:
@@ -168,9 +171,7 @@ class CReader:
         if (split := split_fn_proto(stmt, self.s_attr_paren)) is not None:
             head, meta = self._clean_attrs(split[0])
             _, tmeta = self._clean_attrs(split[2])
-            meta.update({k: tmeta[k] for k in ("own", "avail") if tmeta[k]})
-            if tmeta["nullable"] is not None:
-                meta["nullable"] = tmeta["nullable"]
+            meta.update({k: tmeta[k] for k in ("own", "avail", "nullable") if tmeta[k] not in (None, "")})
             if len(head) >= 2 and head[-1].isidentifier():
                 params, variadic = self._parse_params(split[1], assume_nonnull)
                 self.unit.functions[head[-1]] = RawFunc(
@@ -280,8 +281,7 @@ class CReader:
             dname, ptr_part = cl[-1], cl[:-1]
             if not ptr_part:
                 self.unit.types[dname] = RawType(dname, "aggregate", fields=fields, header=header)
-                if not tag:
-                    base_toks = [toks[0], dname]
+                base_toks = base_toks if tag else [toks[0], dname]
             else:
                 tref = self._parse_type_ref(base_toks + ptr_part, meta, assume_nonnull)
                 self.unit.types[dname] = RawType(dname, "type_alias", target=tref, header=header)
@@ -329,7 +329,7 @@ class CReader:
 
     def _parse_type_ref(self, toks: list[str], meta: dict, assume_nonnull: bool,
                         arr_len: int | None = None, extra_ptrs: int = 0) -> RawTypeRef:
-        last_star = max((i for i, t in enumerate(toks) if t == "*"), default=len(toks))
+        last_star = len(toks) if extra_ptrs else max((i for i, t in enumerate(toks) if t == "*"), default=len(toks))
         ptrs = sum(1 for t in toks if t == "*") + extra_ptrs
         is_const = any(t in self.s_const for t in (toks[:last_star] if ptrs else toks))
         skip = self.s_const | self.conv.syntax_union("struct_kw", "union_kw", "enum_kw", "ptr_drop_qual")
@@ -338,7 +338,8 @@ class CReader:
         raw = " ".join(([c_tok] if is_const and ptrs and c_tok else []) + ([base] if base else []))
         raw = f"{raw} {'*' * ptrs}" if ptrs else raw
         raw = f"{raw} [{arr_len}]" if arr_len is not None else raw
-        nullable = False if (meta.get("nullable") is None and assume_nonnull and ptrs > 0) else meta.get("nullable")
+        nv = meta.get("first_null") if ptrs >= 2 and meta.get("first_null") is not None else meta.get("nullable")
+        nullable = False if (nv is None and assume_nonnull and ptrs == 1) else nv
         return RawTypeRef(
             raw, base, ptrs, is_const, nullable, arr_len, None, meta.get("sal_dir", ""),
             meta.get("sal_count", ""), meta.get("own", ""), in_nonnull_region=assume_nonnull,
@@ -390,8 +391,7 @@ class CReader:
                 end = skip_balanced(rest, i + 1, "(", ")")
                 tail.extend(rest[i:end])
                 i = end
-                continue
-            if i + 1 < len(rest) and rest[i + 1] == ":" and rest[i].isidentifier():
+            elif i + 1 < len(rest) and rest[i + 1] == ":" and rest[i].isidentifier():
                 sel_parts.append(rest[i] + ":")
                 i += 2
                 if i < len(rest) and rest[i] == "(":
@@ -401,12 +401,10 @@ class CReader:
                     params.append(RawParam(rest[prp] if has_name else f"arg{len(params)}",
                                            self._parse_type_ref(pc, pm, assume_nonnull)))
                     i = prp + (1 if has_name else 0)
-                continue
-            if not sel_parts and rest[i].isidentifier() and rest[i] not in self.s_attr_paren:
-                sel_parts.append(rest[i])
             else:
-                tail.append(rest[i])
-            i += 1
+                (sel_parts if not sel_parts and rest[i].isidentifier() and rest[i] not in self.s_attr_paren
+                 else tail).append(rest[i])
+                i += 1
         variadic = any(t in self.conv.syntax_set("varargs") for t in tail)
         _, tmeta = self._clean_attrs(tail)
         ret_meta.update({k: tmeta[k] for k in ("own", "avail") if tmeta[k]})

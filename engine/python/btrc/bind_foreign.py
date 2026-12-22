@@ -7,7 +7,6 @@ same unified `RawUnit` IR as `bind_c.py`.
 
 from __future__ import annotations
 
-import json
 import re
 import zipfile
 from pathlib import Path
@@ -17,6 +16,19 @@ from .conventions import Convention, RawConst, RawFunc, RawParam, RawType, RawTy
 
 IDL_COMMENT = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', re.DOTALL)
 IDL_TOKEN = re.compile(r'[A-Za-z_][\w-]*|0[xX][0-9A-Fa-f]+|-?\d+(?:\.\d+)?|"(?:\\.|[^"\\])*"|[^\s]')
+STR_ESC = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t", "\0": "\\0"}
+
+
+def _btrc_str_lit(sv: str, origin: str) -> str:
+    out = []
+    for ch in sv:
+        if ch in STR_ESC:
+            out.append(STR_ESC[ch])
+        elif ord(ch) < 32:
+            raise ValueError(f"{origin}: unsupported control byte 0x{ord(ch):02x} in JVM constant")
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
 
 
 def _u1(b: bytes, off: int) -> tuple[int, int]:
@@ -143,7 +155,8 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
             si, off = _u2(data, off)
             pool[i] = ("str_ref", si)
         elif tag in (7, 16, 19, 20):  # Class, MethodType, Module, Package
-            pool[i], off = _u2(data, off)
+            ri, off = _u2(data, off)
+            pool[i] = ("ref", ri)
         elif tag in (9, 10, 11, 12, 17, 18):
             off += 4
         elif tag == 15:
@@ -153,8 +166,8 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
         i += 1
 
     def cp_class(idx: int) -> str:
-        if 0 < idx < len(pool) and isinstance(pool[idx], int):
-            ni = pool[idx]
+        if 0 < idx < len(pool) and isinstance(pool[idx], tuple) and pool[idx][0] == "ref":
+            ni = pool[idx][1]
             return pool[ni] if 0 < ni < len(pool) and isinstance(pool[ni], str) else ""
         return ""
 
@@ -190,11 +203,14 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
             if not isinstance(fname, str) or not isinstance(fdesc, str):
                 raise ValueError(f"{origin}: invalid JVM field constant pool reference")
             if isinstance(cval, tuple) and cval[0] == "str_ref":
-                sv = pool[cval[1]] if 0 < cval[1] < len(pool) and isinstance(pool[cval[1]], str) else ""
-                lit = json.dumps(sv, ensure_ascii=False)
+                if not (0 < cval[1] < len(pool) and isinstance(pool[cval[1]], str)):
+                    raise ValueError(f"{origin}: invalid JVM string constant pool reference")
+                lit = _btrc_str_lit(pool[cval[1]], origin)
                 unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, lit, "cstr", origin)
             elif isinstance(cval, int):
                 unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, str(cval), fdesc, origin)
+            else:
+                raise ValueError(f"{origin}: invalid JVM ConstantValue entry")
 
     s_nl, s_nn = conv.syntax_set("java_nullable"), conv.syntax_set("java_nonnull")
     s_ui, s_wk = conv.syntax_set("java_ui_thread"), conv.syntax_set("java_worker_thread")

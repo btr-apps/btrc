@@ -38,7 +38,7 @@ def _emit_helper(surf: Surface, reader_kind: str, sym: str, unit: RawUnit, raw_r
         tpl = "jniBridge" if reader_kind == "java" else "wasmBridge"
         owner = "btrc/jni" if reader_kind == "java" else "env"
         return surf.part("module", tpl).format(
-            owner=owner, symbol=sym, sig="(J)J", c_result=raw_ret, raw_result=raw_ret,
+            owner=owner, symbol=sym, sig="(J)V", c_result=raw_ret, raw_result=raw_ret,
             raw_name=hname, raw_params=p_str,
         )
     fn = unit.functions.get(sym)
@@ -64,14 +64,14 @@ def _emit_handle(surf: Surface, h: HandleSpec) -> str:
     return surf.main("handle").format(name=h.name, raw_type=h.raw_type, dtor_body=body, extra=extra)
 
 
-def _abi_order(fn: BoundFunc, unit: RawUnit) -> list[tuple[int, BoundParam | str, str]]:
+def _abi_order(fn: BoundFunc, unit: RawUnit) -> list[tuple[int, BoundParam | str, str, str]]:
     orig = unit.functions.get(fn.sym_key) or unit.functions.get(fn.name)
-    slots: list[tuple[int, BoundParam | str, str]] = [
-        (p.orig_idx, p, p.c_type) for p in fn.params if p.role != "objc_self"
+    slots: list[tuple[int, BoundParam | str, str, str]] = [
+        (p.orig_idx, p, p.c_type, "") for p in fn.params if p.role != "objc_self"
     ]
     for p in fn.params:
         if p.role == "buffer" and p.paired_idx >= 0 and orig and p.paired_idx < len(orig.params):
-            slots.append((p.paired_idx, p.name, orig.params[p.paired_idx].type.raw))
+            slots.append((p.paired_idx, p.name, orig.params[p.paired_idx].type.raw, p.len_type))
     slots.sort(key=lambda item: item[0])
     return slots
 
@@ -83,13 +83,13 @@ def _emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) 
         raw_params.append(ap.format(c_type=conv.first_token("objc_id") or ptr, raw_type=ptr, name="recv_obj"))
         raw_params.append(ap.format(c_type=conv.first_token("objc_sel") or ptr, raw_type=ptr, name="cmd_sel"))
     ordered = (_abi_order(fn, unit) if fn.kind in ("c_fn", "objc_msg")
-               else [(p.orig_idx, p, p.c_type) for p in fn.params])
+               else [(p.orig_idx, p, p.c_type, "") for p in fn.params])
     raw_i64 = surf.part("module", "rawI64")
-    for _, item, c_type in ordered:
+    for _, item, c_type, len_btrc in ordered:
         if isinstance(item, BoundParam):
             raw_params.append(ap.format(c_type=item.c_type, raw_type=item.raw_type, name=item.name))
         else:
-            len_t = conv.type_maps.get(c_type, {}).get("to", raw_i64) if fn.kind == "objc_msg" else raw_i64
+            len_t = (len_btrc or raw_i64) if fn.kind == "objc_msg" else raw_i64
             raw_params.append(ap.format(c_type=c_type, raw_type=len_t, name=f"{item}_len"))
     bridges = {"c_fn": "cBridge", "objc_msg": "objcBridge", "jvm_fn": "jniBridge", "idl_fn": "wasmBridge"}
     return surf.part("module", bridges.get(fn.kind, "wasmBridge")).format(
@@ -98,10 +98,9 @@ def _emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) 
     )
 
 
-def _emit_func(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit, handles: dict[str, HandleSpec],
+def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
                float_types: frozenset[str]) -> str:
     wp = lambda k: surf.part("wrapper", k)
-    orig = unit.functions.get(fn.sym_key) or unit.functions.get(fn.name)
     raw_i64 = surf.part("module", "rawI64")
     closes_ps = [p for p in fn.params if p.role == "handle" and p.ownership == "consumed"
                  and handles[p.handle].closes and handles[p.handle].ownership == "unique"]
@@ -139,8 +138,7 @@ def _emit_func(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit, ha
         elif p.role == "buffer":
             arg_by_idx[p.orig_idx] = wp("rangeArg").format(name=p.name)
             if p.paired_idx >= 0:
-                len_c = orig.params[p.paired_idx].type.raw if orig and p.paired_idx < len(orig.params) else ""
-                len_t = conv.type_maps.get(len_c, {}).get("to", raw_i64) if fn.kind == "objc_msg" else raw_i64
+                len_t = (p.len_type or raw_i64) if fn.kind == "objc_msg" else raw_i64
                 if len_t != raw_i64:
                     arg_by_idx[p.paired_idx] = wp("rangeLenCast").format(len_type=len_t, name=p.name)
                 else:
@@ -205,8 +203,8 @@ def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec]) 
             tpl = (("wrapOptRetainHandleStmt" if needs_ret else "wrapOptHandleStmt") if is_ptr
                    else ("wrapOptScalarRetainHandleStmt" if needs_ret else "wrapOptScalarHandleStmt"))
             return fn.ret_type, [wp(tpl).format(type=h.name, out="res_out", expr="raw_res", retain_fn=rfn)], "res_out"
-        tpl = "wrapRetainHandle" if needs_ret else "wrapHandle"
-        return fn.ret_type, [], wp(tpl).format(type=h.name, retain_fn=rfn, expr="raw_res")
+        pre = [wp("retainStmt").format(retain_fn=rfn, expr="raw_res")] if needs_ret else []
+        return fn.ret_type, pre, wp("wrapHandle").format(type=h.name, expr="raw_res")
     if fn.ret_role == "text":
         st = wp("wrapOptText" if fn.ret_nullable else "wrapText").format(out="str_out", expr="raw_res")
         return fn.ret_type, [st], "str_out"
@@ -231,7 +229,7 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
             elif o.role == "out_handle":
                 r_types.append(o.btrc_type)
                 oh = handles[o.handle]
-                needs_ret = fn.kind == "objc_msg" and oh.ownership == "rc" and bool(oh.retain)
+                needs_ret = oh.out_retain and bool(oh.retain)
                 rfn = _hlp_name(oh.retain) if oh.retain else ""
                 if o.nullable:
                     out_v = f"{o.name}_wrap"
@@ -241,8 +239,9 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
                     pre_lines.append(wp(tpl).format(type=o.handle, out=out_v, expr=f"{o.name}_out", retain_fn=rfn))
                     r_exprs.append(out_v)
                 else:
-                    tpl = "wrapRetainHandle" if needs_ret else "wrapHandle"
-                    r_exprs.append(wp(tpl).format(type=o.handle, expr=f"{o.name}_out", retain_fn=rfn))
+                    if needs_ret:
+                        pre_lines.append(wp("retainStmt").format(retain_fn=rfn, expr=f"{o.name}_out"))
+                    r_exprs.append(wp("wrapHandle").format(type=o.handle, expr=f"{o.name}_out"))
             else:
                 r_types.append(o.btrc_type)
                 r_exprs.append(f"{o.name}_out")
@@ -266,7 +265,9 @@ def _emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[st
         ev = bind_scan.eval_int(c.value, {})
         if ev is None:
             raise BindingError("E0144", f"non-C constant '{c.symbol}' has non-literal value '{c.value}'")
-        return surf.part("value_const", "lit").format(type=c.btrc_type, name=c.name, value=str(ev))
+        val_s = (surf.part("wrapper", "trueBool" if ev != 0 else "zeroBool")
+                 if c.btrc_type == surf.part("module", "rawBool") else str(ev))
+        return surf.part("value_const", "lit").format(type=c.btrc_type, name=c.name, value=val_s)
     if c.kind == "cstr":
         return surf.part("value_const", "cstr").format(name=c.name, symbol=c.symbol)
     if c.kind == "handle" and c.handle in handles:
@@ -291,8 +292,8 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
     rt_rules = [({s.strip() for s in r.get("symbols", "").split(",") if s.strip()}, r.get("role", ""))
                 for r in conv.rules_of("runtime_prelude")]
     for h in sorted(mod.handles.values(), key=lambda x: x.name):
-        for sym, r_ret, c_ret in ((h.retain, h.raw_type, h.c_type), (h.release, raw_void, raw_void)):
-            if (ln := _emit_helper(surf, mod.reader, sym, unit, r_ret, c_ret, h.raw_type, h.c_type, emitted_hlp)):
+        for sym in (h.retain, h.release):
+            if (ln := _emit_helper(surf, mod.reader, sym, unit, raw_void, raw_void, h.raw_type, h.c_type, emitted_hlp)):
                 blocks.append(ln)
                 for syms, role in rt_rules:
                     if sym in syms and role and role not in preludes:
@@ -307,5 +308,5 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         vlines = ",\n".join(surf.part("choice_set", "variant").format(name=vn, value=vv) for vn, vv in variants)
         blocks.append(surf.main("choice_set").format(name=ename, underlying=under, variants=vlines))
     blocks.extend(_emit_const(surf, mod.reader, c, mod.handles) for c in mod.consts)
-    blocks.extend(_emit_func(surf, conv, fn, unit, mod.handles, float_types) for fn in mod.functions)
+    blocks.extend(_emit_func(surf, fn, mod.handles, float_types) for fn in mod.functions)
     return surf.main("module").format(module=mod.module, headers="\n".join(hdrs), body="\n\n".join(blocks))

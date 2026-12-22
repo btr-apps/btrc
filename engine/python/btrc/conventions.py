@@ -32,6 +32,7 @@ class HandleSpec:
     release: str = ""
     closes: bool = False
     nullable: bool = False
+    out_retain: bool = False
 
 
 @dataclass
@@ -51,6 +52,7 @@ class BoundParam:
     check: str = ""
     paired_idx: int = -1
     orig_idx: int = -1
+    len_type: str = ""
 
 
 @dataclass

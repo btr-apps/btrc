@@ -145,8 +145,8 @@ surface handle;
 	handleDecl = "\t{raw_type} {name}_raw = {zero};",
 	handleVal = "\t{name}_raw = {name}.rawHandle();",
 	optHandleVal = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.rawHandle();\n\t}}",
-	handleRetain = "\t{name}_raw = {retain_fn}({name}_raw);",
-	optHandleRetain = "\tif ({name} != null) {{\n\t\t{name}_raw = {retain_fn}({name}_raw);\n\t}}",
+	handleRetain = "\t{retain_fn}({name}_raw);",
+	optHandleRetain = "\tif ({name} != null) {{\n\t\t{retain_fn}({name}_raw);\n\t}}",
 	handleTake = "\t{name}_raw = {name}.takeRaw();",
 	optHandleTake = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.takeRaw();\n\t}}",
 	handleArg = "{name}_raw",
@@ -171,12 +171,12 @@ surface handle;
 	checkNeg = "\tif (raw_res < 0) {{\n\t\tthrow PlatformError(\"{op}\", i32(raw_res));\n\t}}",
 	checkWinBool = "\tif (raw_res == 0) {{\n\t\ti32 err_code = @externWinError;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
 	checkNullErr = "\tif (@externIsNull(raw_res)) {{\n\t\ti32 err_code = @externErrno;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
+	retainStmt = "\t{retain_fn}({expr});",
 	wrapHandle = "{type}({expr})",
-	wrapRetainHandle = "{type}({retain_fn}({expr}))",
 	wrapOptHandleStmt = "\t{type}? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\t{out} = {type}({expr});\n\t}}",
-	wrapOptRetainHandleStmt = "\t{type}? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\t{out} = {type}({retain_fn}({expr}));\n\t}}",
+	wrapOptRetainHandleStmt = "\t{type}? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\t{retain_fn}({expr});\n\t\t{out} = {type}({expr});\n\t}}",
 	wrapOptScalarHandleStmt = "\t{type}? {out} = null;\n\tif ({expr} != 0) {{\n\t\t{out} = {type}({expr});\n\t}}",
-	wrapOptScalarRetainHandleStmt = "\t{type}? {out} = null;\n\tif ({expr} != 0) {{\n\t\t{out} = {type}({retain_fn}({expr}));\n\t}}",
+	wrapOptScalarRetainHandleStmt = "\t{type}? {out} = null;\n\tif ({expr} != 0) {{\n\t\t{retain_fn}({expr});\n\t\t{out} = {type}({expr});\n\t}}",
 	wrapText = "\ti64 {out}_len = @externStrLen({expr});\n\tMemoryRange<u8> {out}_buf = MemoryRange.allocate<u8>({out}_len);\n\t@externCopyBytes(@externRangeStart({out}_buf), {expr}, {out}_len);\n\tstring {out} = string.fromBytes({out}_buf, {out}_len);",
 	wrapOptText = "\tstring? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\ti64 {out}_len = @externStrLen({expr});\n\t\tMemoryRange<u8> {out}_buf = MemoryRange.allocate<u8>({out}_len);\n\t\t@externCopyBytes(@externRangeStart({out}_buf), {expr}, {out}_len);\n\t\t{out} = string.fromBytes({out}_buf, {out}_len);\n\t}}",
 	attrUi = "@ui ",
@@ -185,6 +185,7 @@ surface handle;
 	zeroInt = "0",
 	zeroFloat = "0.0",
 	zeroBool = "false",
+	trueBool = "true",
 	zeroPtr = "@externNull<u8>()")
 surface wrapper;
 
@@ -192,9 +193,9 @@ surface wrapper;
 	lit = "public {type} {name}() {{\n\treturn {value};\n}}",
 	litStr = "public string {name}() {{\n\treturn {value};\n}}",
 	cstr = "public string {name}() {{\n\tAddress<u8> raw_s = @externConst(\"{symbol}\", Address<u8>);\n\ti64 str_len = @externStrLen(raw_s);\n\tMemoryRange<u8> str_buf = MemoryRange.allocate<u8>(str_len);\n\t@externCopyBytes(@externRangeStart(str_buf), raw_s, str_len);\n\treturn string.fromBytes(str_buf, str_len);\n}}",
-	handle = "public {type} {name}() {{\n\treturn {type}({retain_fn}(@externConst(\"{symbol}\", {raw_type})));\n}}",
+	handle = "public {type} {name}() {{\n\t{raw_type} raw_c = @externConst(\"{symbol}\", {raw_type});\n\t{retain_fn}(raw_c);\n\treturn {type}(raw_c);\n}}",
 	handleDirect = "public {type} {name}() {{\n\treturn {type}(@externConst(\"{symbol}\", {raw_type}));\n}}",
-	optHandle = "public {type}? {name}() {{\n\t{raw_type} raw_c = @externConst(\"{symbol}\", {raw_type});\n\tif (@externIsNull(raw_c)) {{\n\t\treturn null;\n\t}}\n\treturn {type}({retain_fn}(raw_c));\n}}",
+	optHandle = "public {type}? {name}() {{\n\t{raw_type} raw_c = @externConst(\"{symbol}\", {raw_type});\n\tif (@externIsNull(raw_c)) {{\n\t\treturn null;\n\t}}\n\t{retain_fn}(raw_c);\n\treturn {type}(raw_c);\n}}",
 	optHandleDirect = "public {type}? {name}() {{\n\t{raw_type} raw_c = @externConst(\"{symbol}\", {raw_type});\n\tif (@externIsNull(raw_c)) {{\n\t\treturn null;\n\t}}\n\treturn {type}(raw_c);\n}}")
 surface value_const;
 

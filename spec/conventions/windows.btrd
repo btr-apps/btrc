@@ -22,7 +22,7 @@ syntax sal_out_writes;
 syntax sal_bytes;
 @syntax("_Ret_maybenull_", "_Ret_opt_")
 syntax nullable;
-@syntax("_Ret_notnull_")
+@syntax("_Ret_notnull_", "_COM_Outptr_")
 syntax nonnull;
 @syntax("WINAPI", "CALLBACK", "APIENTRY", "NTAPI", "STDAPICALLTYPE", "STDMETHODCALLTYPE",
 	"__stdcall", "__cdecl", "__fastcall", "DECLSPEC_IMPORT", "WINBASEAPI", "WINUSERAPI", "FAR", "NEAR")
