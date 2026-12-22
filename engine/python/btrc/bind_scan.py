@@ -19,7 +19,7 @@ C_TOKEN = re.compile(r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB]
                      r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\.\.\.|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
 PP_LINE = re.compile(r'^[ \t]*#[ \t]*([A-Za-z_]\w*)[ \t]*(.*)$')
 INC_ARG = re.compile(r'^[<"]([^>"]+)[>"]')
-DEF_ARG = re.compile(r'^([A-Za-z_]\w*)[ \t]+(.*)$')
+DEF_NAME = re.compile(r'^([A-Za-z_]\w*)(.*)$')
 
 
 def strip_comments(text: str) -> str:
@@ -119,6 +119,140 @@ def split_delim(toks: list[str], delim: str, opens: str = "([{", closes: str = "
     return chunks
 
 
+def split_commas_strict(toks: list[str], allow_angle: bool = False) -> list[list[str]] | None:
+    """Splits `toks` on top-level commas in O(N), rejecting empty segments or unbalanced delimiters."""
+    chunks, cur, dep, adep = [], [], 0, 0
+    for t in [*toks, ","] if toks else ():
+        if t in "([{":
+            dep += 1
+        elif t in ")]}" and dep > 0:
+            dep -= 1
+        elif allow_angle and dep == 0 and t == "<":
+            adep += 1
+        elif allow_angle and dep == 0 and t == ">" and adep > 0:
+            adep -= 1
+        elif allow_angle and dep == 0 and t == ">>":
+            if adep < 2:
+                return None
+            adep -= 2
+        if t == "," and dep == 0 and adep == 0:
+            if not cur:
+                return None
+            chunks.append(cur)
+            cur = []
+        else:
+            cur.append(t)
+    return None if (dep or adep) else chunks
+
+
+def skip_angle(toks: list[str], pos: int) -> tuple[int, list[str]] | None:
+    """Parses a balanced `<...>` ObjC generic/protocol list at `pos`, splitting `>>` tokens."""
+    if pos >= len(toks) or toks[pos] != "<":
+        return None
+    adep, inner, i = 1, [], pos + 1
+    while i < len(toks):
+        t = toks[i]
+        if t == "<":
+            adep += 1
+            inner.append(t)
+        elif t == ">":
+            adep -= 1
+            if adep == 0:
+                return (i + 1, inner) if inner else None
+            inner.append(t)
+        elif t == ">>":
+            if adep < 2:
+                return None
+            if adep == 2:
+                inner.append(">")
+                return i + 1, inner
+            adep -= 2
+            inner.extend((">", ">"))
+        else:
+            inner.append(t)
+        i += 1
+    return None
+
+
+def has_top_ptr(toks: list[str]) -> bool:
+    """True iff `toks` contains a top-level `*` or `^` outside `([{}])`."""
+    dep = 0
+    for x in toks:
+        dep += 1 if x in "([{" else (-1 if x in ")]}" and dep > 0 else 0)
+        if dep == 0 and x in ("*", "^"):
+            return True
+    return False
+
+
+def collect_failed_ids(toks: list[str], skip_toks: frozenset[str]) -> list[str]:
+    """Iteratively collects non-keyword identifiers in `toks`, skipping `[...]` and `{...}`."""
+    out, i = [], 0
+    while i < len(toks):
+        t = toks[i]
+        if t in ("[", "{"):
+            i = skip_balanced(toks, i, t, "]" if t == "[" else "}")
+        else:
+            if t.isidentifier() and t not in skip_toks:
+                out.append(t)
+            i += 1
+    return out
+
+
+def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str],
+                  attr_paren: frozenset[str] = frozenset(), stop_kws: frozenset[str] = frozenset()) -> int:
+    """Finds the end index of a C/ObjC declaration statement starting at `pos`."""
+    start, is_tag, saw_brace, dp, db = pos, toks[pos] in tag_kws, False, 0, 0
+    while pos < len(toks):
+        t = toks[pos]
+        if pos > start and dp == 0 and db == 0 and t in stop_kws:
+            return pos
+        if dp == 0 and db == 0 and t in attr_paren and pos + 1 < len(toks) and toks[pos + 1] == "(":
+            pos = skip_balanced(toks, pos + 1, "(", ")")
+            continue
+        if t == "(":
+            if not saw_brace and db == 0:
+                is_tag = False
+            dp += 1
+        elif t == ")" and dp > 0:
+            dp -= 1
+        elif t == "{":
+            saw_brace = True
+            db += 1
+        elif t == "}" and db > 0:
+            db -= 1
+            nxt = toks[pos + 1] if pos + 1 < len(toks) else ";"
+            if (db == 0 and dp == 0
+                    and (not is_tag or (nxt not in (";", "*", ",", "(", "^") and not nxt.isidentifier()))):
+                return pos + 1
+        elif t == ";" and dp == 0 and db == 0:
+            return pos
+        pos += 1
+    return pos
+
+
+def split_fn_proto(stmt: list[str], attr_paren: frozenset[str]) -> tuple[list[str], list[str], list[str]] | None:
+    """Splits a C prototype into `(head, param_toks, tail)` without stripping param attrs."""
+    i, n = 0, len(stmt)
+    while i < n:
+        t = stmt[i]
+        if t in ("{", "="):
+            return None
+        if t in attr_paren and i + 1 < n and stmt[i + 1] == "(":
+            i = skip_balanced(stmt, i + 1, "(", ")")
+            continue
+        if t == "(":
+            if i == 0 or not stmt[i - 1].isidentifier() or (i + 1 < n and stmt[i + 1] in ("*", "^")):
+                return None
+            rp = skip_balanced(stmt, i, "(", ")") - 1
+            if rp + 1 < n and stmt[rp + 1] in ("(", "["):
+                return None
+            tail = stmt[rp + 1:]
+            brace = next((k for k, tok in enumerate(tail) if tok == "{"), len(tail))
+            return stmt[:i], stmt[i + 1:rp], tail[:brace]
+        i += 1
+    return None
+
+
 def _iter_c11_lines(text: str, conv: Convention):
     """Yields `(pp_kw_or_empty, rest_or_line)` skipping inactive C11/ABI preprocessor branches."""
     s_if, s_ifdef, s_ifndef, s_elif, s_else, s_endif, s_t, s_f, s_def = (
@@ -154,7 +288,7 @@ def scan_c_source(text: str, conv: Convention,
                   collect_includes: bool) -> tuple[list[str], list[tuple[int, str, object]]]:
     """Strips comments and inactive `#if` blocks, returning `(tokens, source_ordered_directives)`."""
     toks, dirs = [], []
-    s_inc, s_def = conv.syntax_set("pp_include"), conv.syntax_set("pp_define")
+    s_inc, s_def, s_undef = (conv.syntax_set(r) for r in ("pp_include", "pp_define", "pp_undef"))
     for kw, rest in _iter_c11_lines(text, conv):
         if not kw:
             toks.extend(C_TOKEN.findall(rest))
@@ -162,6 +296,13 @@ def scan_c_source(text: str, conv: Convention,
             if im := INC_ARG.match(rest):
                 dirs.append((len(toks), "inc", (im.group(1), rest.startswith("<"))))
         elif kw in s_def:
-            if (dm := DEF_ARG.match(rest)) and rest[len(dm.group(1)):len(dm.group(1)) + 1] != "(":
-                dirs.append((len(toks), "def", (dm.group(1), dm.group(2).strip())))
+            if dm := DEF_NAME.match(rest):
+                dn, tail = dm.group(1), dm.group(2)
+                if tail.startswith("(") or not tail.strip():
+                    dirs.append((len(toks), "undef", dn))
+                elif tail[0] in (" ", "\t"):
+                    dirs.append((len(toks), "def", (dn, tail.strip())))
+        elif kw in s_undef:
+            if dm := DEF_NAME.match(rest):
+                dirs.append((len(toks), "undef", dm.group(1)))
     return toks, dirs

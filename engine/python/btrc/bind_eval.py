@@ -59,18 +59,50 @@ def resolve_scalar_type(name: str, unit_types: dict, parse_ref) -> str:
     return cur
 
 
-def sync_cast_range(name: str, unit_types: dict, conv: Convention, base_ranges: dict[str, tuple[int, int]],
-                    cur_ranges: dict[str, tuple[int, int]], cur_words: set[str], parse_ref,
-                    bad_toks: frozenset[str]) -> None:
-    """Keeps CReader's dynamic integer cast-range table synchronized when headers define/shadow typedefs."""
-    res = resolve_scalar_type(name, unit_types, parse_ref)
-    if not res:
-        cur_ranges.pop(name, None)
-    elif res in base_ranges:
-        cur_ranges[name] = base_ranges[res]
-        cur_words.add(name)
-    elif res in conv.type_maps or any(p in bad_toks or not p.isidentifier() for p in res.split()):
-        cur_ranges.pop(name, None)
+def _scalar_alias_base(td) -> str:
+    return (td.target.raw if td is not None and td.kind == "type_alias" and td.target and td.target.pointers == 0
+            and not td.target.c_tag and td.target.array_len is None and td.target.fn_ptr is None else "")
+
+
+def sync_cast_graph(name: str, unit_types: dict, conv: Convention, base_ranges: dict[str, tuple[int, int]],
+                    cur_ranges: dict[str, tuple[int, int]], non_int: set[str], cur_words: set[str],
+                    bad_toks: frozenset[str], alias_deps: dict[str, set[str]], alias_base: dict[str, str],
+                    cast_state: dict[str, str], dirty_casts: set[str]) -> None:
+    """Updates scalar-alias dependency edges and propagates cast-range state transitions in O(changed)."""
+    if (old_b := alias_base.pop(name, "")) and old_b in alias_deps:
+        alias_deps[old_b].discard(name)
+    if base := _scalar_alias_base(unit_types.get(name)):
+        alias_base[name] = base
+        alias_deps.setdefault(base, set()).add(name)
+    q, seen = [name], set()
+    while q:
+        if (cur := q.pop()) not in seen:
+            seen.add(cur)
+            old_r, old_s = cur_ranges.get(cur), cast_state.get(cur, "unk")
+            if (td := unit_types.get(cur)) is None:
+                new_s = "int" if cur in cur_ranges else ("non" if cur in non_int else "unk")
+            else:
+                b = _scalar_alias_base(td)
+                if b and b not in non_int and b in cur_ranges:
+                    non_int.discard(cur)
+                    cur_ranges[cur] = cur_ranges[b]
+                    cur_words.add(cur)
+                    new_s = "int"
+                elif (not b or b in non_int or b in conv.type_maps
+                      or any(p in bad_toks or not p.isidentifier() for p in b.split())):
+                    cur_ranges.pop(cur, None)
+                    non_int.add(cur)
+                    new_s = "non"
+                else:
+                    non_int.discard(cur)
+                    if old_s == "int" or cur not in base_ranges or cur_ranges.get(cur) != base_ranges[cur]:
+                        cur_ranges.pop(cur, None)
+                    new_s = "unk"
+            cast_state[cur] = new_s
+            if (new_r := cur_ranges.get(cur)) != old_r:
+                dirty_casts.add(cur)
+            if new_r != old_r or new_s != old_s:
+                q.extend(alias_deps.get(cur, ()))
 
 
 def match_str_macro(body: str, tok_rx, skip_bal, const_macros: dict[str, str]) -> tuple[str, str] | None:
@@ -93,17 +125,17 @@ def eval_pp_cond(toks: list[str], s_true: frozenset[str], s_false: frozenset[str
     """3-valued Kleene evaluator for `#if`/`#elif` (`1` true, `-1` false, `0` unknown)."""
     pos, n = 0, len(toks)
 
-    def atom() -> int:
+    def atom(d: int = 0) -> int:
         nonlocal pos
-        if pos >= n:
+        if pos >= n or d > 64:
             return 0
         t = toks[pos]
         if t == "!":
             pos += 1
-            return -atom()
+            return -atom(d + 1)
         if t == "(":
             pos += 1
-            v = parse_or()
+            v = parse_or(d + 1)
             if pos < n and toks[pos] == ")":
                 pos += 1
             return v
@@ -125,21 +157,21 @@ def eval_pp_cond(toks: list[str], s_true: frozenset[str], s_false: frozenset[str
             return 0
         return val
 
-    def parse_and() -> int:
+    def parse_and(d: int = 0) -> int:
         nonlocal pos
-        v = atom()
+        v = atom(d)
         while pos < n and toks[pos] == "&&":
             pos += 1
-            r = atom()
+            r = atom(d)
             v = -1 if -1 in (v, r) else (1 if v == 1 and r == 1 else 0)
         return v
 
-    def parse_or() -> int:
+    def parse_or(d: int = 0) -> int:
         nonlocal pos
-        v = parse_and()
+        v = parse_and(d)
         while pos < n and toks[pos] == "||":
             pos += 1
-            r = parse_and()
+            r = parse_and(d)
             v = 1 if 1 in (v, r) else (-1 if v == -1 and r == -1 else 0)
         return v
 
@@ -203,38 +235,6 @@ def eval_enum_body(toks: list[str], header: str, real, type_hint: str, cast_rang
             for vn, vv in items:
                 enum_vals[vn] = (vv, ek)
     return items, failed
-
-
-def is_ptr_only_union(raw_members: list[list[str]], clean_fn, parse_ref, assume_nonnull: bool, outer: list[str],
-                      s_tu_mac: frozenset[str], s_tu_attr: frozenset[str], s_gnu: frozenset[str], skip_bal) -> bool:
-    """True iff a C union has a transparent-union attr/macro without other `(...)` attrs and only pointer fields."""
-    has_tu, i = False, 0
-    while i < len(outer):
-        if outer[i] in s_tu_mac:
-            has_tu, i = True, i + 1
-        elif outer[i] == "(":
-            rp = skip_bal(outer, i, "(", ")")
-            inner = outer[i + 1:rp - 1]
-            if (i == 0 or outer[i - 1] not in s_gnu or len(inner) < 3 or inner[0] != "(" or inner[-1] != ")"
-                    or not all(t in s_tu_attr for t in inner[1:-1])):
-                return False
-            has_tu, i = True, rp
-        else:
-            i += 1
-    if not has_tu:
-        return False
-    count = 0
-    for cur in raw_members:
-        if "(" in cur:
-            return False
-        cl, meta = clean_fn(cur)
-        if not cl:
-            continue
-        count += 1
-        if ({"{", "(", "[", ",", ":"} & set(cl)) or len(cl) < 2 or not cl[-1].isidentifier() or (
-                parse_ref(cl[:-1], meta, assume_nonnull).pointers < 1):
-            return False
-    return count > 0
 
 
 def convert_c_const(val: int, rng: tuple[int, int] | None, is_bool: bool = False) -> tuple[int, int] | None:

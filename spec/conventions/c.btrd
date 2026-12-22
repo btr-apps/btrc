@@ -27,6 +27,8 @@ syntax ignored;
 syntax pp_include;
 @syntax("define")
 syntax pp_define;
+@syntax("undef")
+syntax pp_undef;
 @syntax("if")
 syntax pp_if;
 @syntax("ifdef")
@@ -43,7 +45,7 @@ syntax pp_endif;
 syntax pp_defined;
 @syntax("__OBJC__", "__cplusplus")
 syntax pp_false;
-@syntax("_Nullable", "__nullable", "nullable", "__null_unspecified", "_Null_unspecified")
+@syntax("_Nullable", "__nullable", "nullable", "__null_unspecified", "_Null_unspecified", "_Nullable_result")
 syntax nullable;
 @syntax("_Nonnull", "__nonnull", "nonnull")
 syntax nonnull;

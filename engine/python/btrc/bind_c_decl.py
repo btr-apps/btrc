@@ -7,7 +7,7 @@ recursive C/ObjC declarators and parameter lists, and collects unbindable declar
 
 from __future__ import annotations
 
-from .bind_scan import skip_balanced, split_delim
+from .bind_scan import collect_failed_ids, has_top_ptr, skip_angle, skip_balanced, split_commas_strict, split_delim
 from .conventions import Convention, RawFunc, RawParam, RawTypeRef
 
 
@@ -85,47 +85,22 @@ def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str
     return toks[:k], toks[k:]
 
 
-def _split_commas_strict(toks: list[str]) -> list[list[str]] | None:
-    """Splits `toks` on top-level commas, returning `None` on empty segments or unbalanced delimiters."""
-    chunks, cur, dep, adep = [], [], 0, 0
-    for t in [*toks, ","] if toks else ():
-        if t in "([{":
-            dep += 1
-        elif t in ")]}" and dep > 0:
-            dep -= 1
-        elif dep == 0 and t == "<":
-            adep += 1
-        elif dep == 0 and t == ">" and adep > 0:
-            adep -= 1
-        if t == "," and dep == 0 and adep == 0:
-            if not cur:
-                return None
-            chunks, cur = [*chunks, cur], []
-        else:
-            cur.append(t)
-    return None if (dep or adep) else chunks
-
-
-def _has_top_ptr(toks: list[str]) -> bool:
-    dep = 0
-    for x in toks:
-        dep += 1 if x in "([{" else (-1 if x in ")]}" and dep > 0 else 0)
-        if dep == 0 and x in ("*", "^"):
-            return True
-    return False
-
-
-def _valid_c_decl(rest: list[str], p_quals: frozenset[str], type_kw: frozenset[str],
-                  tag_kw: frozenset[str], s_at: frozenset[str], known_fn,
-                  allow_name: bool, known_spec: bool = False) -> bool:
-    """Validates a C11 declarator or abstract declarator token tail."""
-    i, n = 0, len(rest)
-    while i < n and (rest[i] in ("*", "^") or rest[i] in p_quals):
-        if rest[i] in s_at and i + 1 < n and rest[i + 1] == "(":
+def _valid_c_decl(rest: list[str], ctx: tuple, allow_name: bool, known_spec: bool,
+                  in_atomic: bool = False, had_qual: bool = False, depth: int = 0) -> bool:
+    """Validates a C11/ObjC declarator or abstract declarator token tail."""
+    if depth > 64:
+        return False
+    p_quals, type_kw, tag_kw, s_at = ctx[:4]
+    i, n, seen_ptr, last_qual = 0, len(rest), False, False
+    while i < n and (rest[i] in ("*", "^") or (seen_ptr and rest[i] in p_quals)):
+        if rest[i] in s_at and (in_atomic or (i + 1 < n and rest[i + 1] == "(")):
             return False
-        i += 1
+        seen_ptr, last_qual, i = (seen_ptr or rest[i] in ("*", "^")), (rest[i] in p_quals), i + 1
+    if in_atomic and ((had_qual and not seen_ptr) or last_qual):
+        return False
     if i == n:
         return True
+    has_ptr_group = False
     if rest[i].isidentifier() and allow_name and rest[i] not in (p_quals | type_kw | tag_kw):
         i += 1
     elif rest[i] == "(":
@@ -133,45 +108,54 @@ def _valid_c_decl(rest: list[str], p_quals: frozenset[str], type_kw: frozenset[s
         if rp <= i + 1 or rest[rp - 1] != ")":
             return False
         inner = rest[i + 1:rp - 1]
-        ok = (_valid_c_decl(inner, p_quals, type_kw, tag_kw, s_at, known_fn, allow_name)
-              if inner and inner[0] in ("*", "^")
-              else (known_spec and _valid_param_list(inner, p_quals, type_kw, tag_kw, s_at, known_fn, False)))
-        if not ok:
+        if inner and inner[0] in ("*", "^"):
+            has_ptr_group = True
+            if not _valid_c_decl(inner, ctx, allow_name, known_spec, in_atomic, False, depth + 1):
+                return False
+        elif in_atomic or not known_spec:
+            return False
+        elif not (_valid_c_decl(inner, ctx, allow_name, known_spec, False, False, depth + 1)
+                  or _valid_param_list(inner, ctx, False, depth + 1)):
             return False
         i = rp
-    elif rest[i] != "[":
+    elif rest[i] != "[" or in_atomic:
         return False
     while i < n:
-        if rest[i] not in ("[", "("):
+        if rest[i] not in ("[", "(") or (in_atomic and not has_ptr_group):
             return False
         close = "]" if rest[i] == "[" else ")"
         end = skip_balanced(rest, i, rest[i], close)
         if end <= i + 1 or rest[end - 1] != close:
             return False
-        if rest[i] == "(" and not _valid_param_list(
-                rest[i + 1:end - 1], p_quals, type_kw, tag_kw, s_at, known_fn, True):
+        if rest[i] == "(" and not _valid_param_list(rest[i + 1:end - 1], ctx, True, depth + 1):
             return False
         i = end
     return True
 
 
-def _valid_c_param(ch: list[str], p_quals: frozenset[str], type_kw: frozenset[str],
-                   tag_kw: frozenset[str], s_at: frozenset[str], known_fn,
-                   req_known: bool, allow_name: bool = True) -> bool:
+def _valid_c_param(ch: list[str], ctx: tuple, req_known: bool,
+                   allow_name: bool = True, in_atomic: bool = False, depth: int = 0) -> bool:
     """Validates one C11/ObjC parameter declaration or `_Atomic(...)` type-name."""
-    k, n, seen_spec, saw_td, known_spec = 0, len(ch), False, False, False
+    if depth > 64:
+        return False
+    p_quals, type_kw, tag_kw, s_at, known_fn, allow_angle, scalar_types = ctx
+    k, n, seen_spec, saw_td, known_spec, had_qual = 0, len(ch), False, False, False, False
     while k < n:
         t = ch[k]
         if t in s_at and k + 1 < n and ch[k + 1] == "(":
+            if in_atomic:
+                return False
             if seen_spec:
                 break
             rp = skip_balanced(ch, k + 1, "(", ")")
             if rp <= k + 3 or ch[rp - 1] != ")" or not _valid_c_param(
-                    ch[k + 2:rp - 1], p_quals, type_kw, tag_kw, s_at, known_fn, req_known, False):
+                    ch[k + 2:rp - 1], ctx, req_known, False, True, depth + 1):
                 return False
-            seen_spec, known_spec, k = True, True, rp
+            seen_spec, saw_td, known_spec, k = True, True, True, rp
         elif t in p_quals:
-            k += 1
+            if in_atomic and t in s_at:
+                return False
+            had_qual, k = True, k + 1
         elif t in tag_kw and not seen_spec:
             k += 1
             has_tag = k < n and ch[k].isidentifier() and ch[k] not in (p_quals | type_kw | tag_kw)
@@ -184,7 +168,7 @@ def _valid_c_param(ch: list[str], p_quals: frozenset[str], type_kw: frozenset[st
                 k = rb
             if not (has_tag or has_body):
                 return False
-            seen_spec, known_spec = True, True
+            seen_spec, saw_td, known_spec = True, True, True
         elif t in type_kw and not saw_td:
             seen_spec, known_spec, k = True, True, k + 1
         elif not seen_spec and t.isidentifier():
@@ -192,32 +176,29 @@ def _valid_c_param(ch: list[str], p_quals: frozenset[str], type_kw: frozenset[st
             if req_known and not is_kn:
                 return False
             seen_spec, saw_td, known_spec, k = True, True, is_kn, k + 1
-            if not req_known and k < n and ch[k] == "<":
-                rg = skip_balanced(ch, k, "<", ">")
-                if rg <= k + 2 or ch[rg - 1] != ">" or not _valid_param_list(
-                        ch[k + 1:rg - 1], p_quals, type_kw, tag_kw, s_at, known_fn, True):
+            if allow_angle and t not in scalar_types and k < n and ch[k] == "<":
+                if (ang := skip_angle(ch, k)) is None or not _valid_param_list(ang[1], ctx, not req_known, depth + 1):
                     return False
-                k = rg
+                k = ang[0]
         else:
             break
-    return seen_spec and _valid_c_decl(ch[k:], p_quals, type_kw, tag_kw, s_at, known_fn, allow_name, known_spec)
+    return seen_spec and _valid_c_decl(ch[k:], ctx, allow_name, known_spec, in_atomic, had_qual, depth + 1)
 
 
-def _valid_param_list(inner: list[str], p_quals: frozenset[str], type_kw: frozenset[str],
-                      tag_kw: frozenset[str], s_at: frozenset[str], known_fn, is_fnptr: bool) -> bool:
-    if (chunks := _split_commas_strict(inner)) is None:
+def _valid_param_list(inner: list[str], ctx: tuple, is_fnptr: bool, depth: int = 0) -> bool:
+    if depth > 64 or (chunks := split_commas_strict(inner, ctx[5])) is None:
         return False
     req_known = len(chunks) == 1 and not is_fnptr
     return all((ci == len(chunks) - 1 and ch == ["..."])
-               or _valid_c_param(ch, p_quals, type_kw, tag_kw, s_at, known_fn, req_known)
-               for ci, ch in enumerate(chunks))
+               or _valid_c_param(ch, ctx, req_known, True, False, depth + 1) for ci, ch in enumerate(chunks))
 
 
-def failed_decl_names(toks: list[str], p_quals: frozenset[str], type_kw: frozenset[str],
-                      tag_kw: frozenset[str], s_at: frozenset[str], known_fn,
-                      skip_known: bool = False) -> list[str]:
-    """Collects candidate declarator identifiers from an unparsed C declarator."""
+def failed_decl_names(toks: list[str], ctx: tuple, depth: int = 0) -> list[str]:
+    """Collects candidate declarator identifiers from an unparsed C declarator in O(N)."""
+    p_quals, type_kw, tag_kw, s_at = ctx[:4]
     skip_toks = p_quals | type_kw | tag_kw
+    if depth > 64:
+        return collect_failed_ids(toks, skip_toks)
     out, i, saw_id, prev_ptr_g = [], 0, False, False
     while i < len(toks):
         t = toks[i]
@@ -226,15 +207,18 @@ def failed_decl_names(toks: list[str], p_quals: frozenset[str], type_kw: frozens
         elif t == "(":
             rp = skip_balanced(toks, i, "(", ")")
             inner = toks[i + 1:rp - 1]
-            is_valid_params = (saw_id and not (rp < len(toks) and toks[rp] in ("(", "["))
-                               and _valid_param_list(inner, p_quals, type_kw, tag_kw, s_at, known_fn, prev_ptr_g))
-            if not is_valid_params:
-                sub = failed_decl_names(inner, p_quals, type_kw, tag_kw, s_at, known_fn, skip_known or saw_id)
+            if saw_id and not (rp < len(toks) and toks[rp] in ("(", "[")):
+                if not _valid_param_list(inner, ctx, prev_ptr_g):
+                    sub = collect_failed_ids(inner, skip_toks)
+                    out.extend(sub)
+                    saw_id = saw_id or bool(sub)
+            else:
+                sub = failed_decl_names(inner, ctx, depth + 1)
                 out.extend(sub)
                 saw_id = saw_id or bool(sub)
-            i, prev_ptr_g = rp, _has_top_ptr(inner)
+            i, prev_ptr_g = rp, has_top_ptr(inner)
         else:
-            if t.isidentifier() and t not in skip_toks and not (skip_known and known_fn(t)):
+            if t.isidentifier() and t not in skip_toks:
                 out.append(t)
                 saw_id = True
             elif t in ("*", "^", ",") or t in s_at:
@@ -243,19 +227,17 @@ def failed_decl_names(toks: list[str], p_quals: frozenset[str], type_kw: frozens
     return out
 
 
-def _valid_fn_suf(suf: list[str], p_quals: frozenset[str], type_kw: frozenset[str],
-                  tag_kw: frozenset[str], s_at: frozenset[str], known_fn, is_fnptr: bool) -> bool:
+def _valid_fn_suf(suf: list[str], ctx: tuple, is_fnptr: bool, depth: int = 0) -> bool:
     return (skip_balanced(suf, 0, "(", ")") == len(suf) and suf[-1] == ")"
-            and _valid_param_list(suf[1:-1], p_quals, type_kw, tag_kw, s_at, known_fn, is_fnptr))
+            and _valid_param_list(suf[1:-1], ctx, is_fnptr, depth + 1))
 
 
 def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: frozenset[str],
-                       eval_fn, s_const: frozenset[str] = frozenset(),
-                       forbid: frozenset[str] = frozenset(), bad_quals: frozenset[str] = frozenset(),
-                       known_fn=None, s_at: frozenset[str] = frozenset(),
-                       tag_kw: frozenset[str] = frozenset()
-                       ) -> tuple[str, int, str, int | None, bool, bool, bool] | None:
+                       eval_fn, s_const: frozenset[str], forbid: frozenset[str], bad_quals: frozenset[str],
+                       p_ctx: tuple, depth: int = 0) -> tuple[str, int, str, int | None, bool, bool, bool] | None:
     """Recursively parses one C/ObjC declarator into `(name, ptrs, kind, arr_len, had_arr, ptr_const, top_const)`."""
+    if depth > 64:
+        return None
     i, ptrs, is_blk, c_seen, p_const, has_bad = 0, 0, False, False, False, False
     while i < len(toks) and (toks[i] == "*" or toks[i] in block_ops or toks[i] in drop_quals or toks[i] in bad_quals):
         if toks[i] == "*" or toks[i] in block_ops:
@@ -266,13 +248,12 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         elif toks[i] in s_const:
             c_seen = True
         i += 1
-    core, p_quals, type_kw = toks[i:], drop_quals | bad_quals | s_const, forbid - tag_kw - s_at
-    if not core:
+    if not (core := toks[i:]):
         return None
     if core[0] == "(":
         rp = skip_balanced(core, 0, "(", ")")
         sub = parse_c_declarator(core[1:rp - 1], block_ops, drop_quals, eval_fn, s_const, forbid, bad_quals,
-                                 known_fn, s_at, tag_kw)
+                                 p_ctx, depth + 1)
         if sub is None:
             return None
         name, sp, sk, sa, sh, spc, stc = sub
@@ -280,7 +261,7 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         rk = "unbindable" if (has_bad or sk == "unbindable") else sk
         suf = core[rp:]
         if suf and suf[0] == "(":
-            if not _valid_fn_suf(suf, p_quals, type_kw, tag_kw, s_at, known_fn, sp > 0 or is_blk):
+            if not _valid_fn_suf(suf, p_ctx, sp > 0 or is_blk, depth):
                 return None
             return name, ptrs + sp, "unbindable" if rk == "unbindable" else "callable", None, False, pc, tc
         if suf and suf[0] == "[":
@@ -296,7 +277,7 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         return None
     name, suf = core[0], core[1:]
     if suf and suf[0] == "(":
-        if not _valid_fn_suf(suf, p_quals, type_kw, tag_kw, s_at, known_fn, False):
+        if not _valid_fn_suf(suf, p_ctx, False, depth):
             return None
         return name, ptrs, "unbindable" if has_bad else "callable", None, False, p_const, c_seen
     if is_blk:
@@ -309,70 +290,15 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
     return (name, ptrs, "unbindable" if has_bad else "plain", None, False, p_const, c_seen) if not suf else None
 
 
-def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str],
-                  attr_paren: frozenset[str] = frozenset(), stop_kws: frozenset[str] = frozenset()) -> int:
-    """Finds the end index of a C/ObjC declaration statement starting at `pos`."""
-    start, is_tag, saw_brace, dp, db = pos, toks[pos] in tag_kws, False, 0, 0
-    while pos < len(toks):
-        t = toks[pos]
-        if pos > start and dp == 0 and db == 0 and t in stop_kws:
-            return pos
-        if dp == 0 and db == 0 and t in attr_paren and pos + 1 < len(toks) and toks[pos + 1] == "(":
-            pos = skip_balanced(toks, pos + 1, "(", ")")
-            continue
-        if t == "(":
-            if not saw_brace and db == 0:
-                is_tag = False
-            dp += 1
-        elif t == ")" and dp > 0:
-            dp -= 1
-        elif t == "{":
-            saw_brace = True
-            db += 1
-        elif t == "}" and db > 0:
-            db -= 1
-            nxt = toks[pos + 1] if pos + 1 < len(toks) else ";"
-            if (db == 0 and dp == 0
-                    and (not is_tag or (nxt not in (";", "*", ",", "(", "^") and not nxt.isidentifier()))):
-                return pos + 1
-        elif t == ";" and dp == 0 and db == 0:
-            return pos
-        pos += 1
-    return pos
-
-
-def split_fn_proto(stmt: list[str], attr_paren: frozenset[str]) -> tuple[list[str], list[str], list[str]] | None:
-    """Splits a C prototype into `(head, param_toks, tail)` without stripping param attrs."""
-    i, n = 0, len(stmt)
-    while i < n:
-        t = stmt[i]
-        if t in ("{", "="):
-            return None
-        if t in attr_paren and i + 1 < n and stmt[i + 1] == "(":
-            i = skip_balanced(stmt, i + 1, "(", ")")
-            continue
-        if t == "(":
-            if i == 0 or not stmt[i - 1].isidentifier() or (i + 1 < n and stmt[i + 1] in ("*", "^")):
-                return None
-            rp = skip_balanced(stmt, i, "(", ")") - 1
-            if rp + 1 < n and stmt[rp + 1] in ("(", "["):
-                return None
-            tail = stmt[rp + 1:]
-            brace = next((k for k, tok in enumerate(tail) if tok == "{"), len(tail))
-            return stmt[:i], stmt[i + 1:rp], tail[:brace]
-        i += 1
-    return None
-
-
 def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str]) -> tuple[list[str], dict]:
     """Extracts nullability, ownership, SAL, and availability attrs while keeping pointee vs outer nullability."""
     out = []
     meta = {"nullable": None, "inner_null": None, "own": "", "sal_dir": "", "sal_count": "", "sal_bytes": False,
             "avail": ""}
-    (s_in_r, s_out_w, s_in, s_out, s_opt, s_nl, s_nn, s_sbytes, s_avail, s_stor, s_rr, s_rnr, s_co) = (
+    (s_in_r, s_out_w, s_in, s_out, s_opt, s_nl, s_nn, s_sbytes, s_avail, s_stor, s_rr, s_rnr, s_co, s_bare) = (
         conv.syntax_set(r) for r in ("sal_in_reads", "sal_out_writes", "sal_in", "sal_out", "sal_opt", "nullable",
                                      "nonnull", "sal_bytes", "avail_macro", "storage", "returns_retained",
-                                     "returns_not_retained", "consumed"))
+                                     "returns_not_retained", "consumed", "bare_ignored"))
     last_star, i, n = max((idx for idx, tk in enumerate(toks) if tk == "*"), default=-1), 0, len(toks)
     while i < n:
         t = toks[i]
@@ -399,6 +325,8 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str]) -> tup
             has_p = i + 1 < n and toks[i + 1] == "("
             end = skip_balanced(toks, i + 1, "(", ")") if has_p else i + 1
             meta["avail"], i = (" ".join(toks[i + 2:end - 1]) if has_p else t), end
+        elif t in s_bare:
+            i += 1
         elif t in s_ign or t in s_stor:
             i = skip_balanced(toks, i + 1, "(", ")") if i + 1 < n and toks[i + 1] == "(" else i + 1
         else:
@@ -407,8 +335,42 @@ def clean_attrs(toks: list[str], conv: Convention, s_ign: frozenset[str]) -> tup
     return out, meta
 
 
-def parse_c_params(reader, toks: list[str], assume_nonnull: bool) -> tuple[list[RawParam], bool]:
+def is_ptr_only_union(raw_members: list[list[str]], clean_fn, parse_ref, assume_nonnull: bool, outer: list[str],
+                      s_tu_mac: frozenset[str], s_tu_attr: frozenset[str], s_gnu: frozenset[str], skip_bal) -> bool:
+    """True iff a C union has a transparent-union attr/macro without other `(...)` attrs and only pointer fields."""
+    has_tu, i = False, 0
+    while i < len(outer):
+        if outer[i] in s_tu_mac:
+            has_tu, i = True, i + 1
+        elif outer[i] == "(":
+            rp = skip_bal(outer, i, "(", ")")
+            inner = outer[i + 1:rp - 1]
+            if (i == 0 or outer[i - 1] not in s_gnu or len(inner) < 3 or inner[0] != "(" or inner[-1] != ")"
+                    or not all(t in s_tu_attr for t in inner[1:-1])):
+                return False
+            has_tu, i = True, rp
+        else:
+            i += 1
+    if not has_tu:
+        return False
+    count = 0
+    for cur in raw_members:
+        if "(" in cur:
+            return False
+        cl, meta = clean_fn(cur)
+        if not cl:
+            continue
+        count += 1
+        if ({"{", "(", "[", ",", ":"} & set(cl)) or len(cl) < 2 or not cl[-1].isidentifier() or (
+                parse_ref(cl[:-1], meta, assume_nonnull).pointers < 1):
+            return False
+    return count > 0
+
+
+def parse_c_params(reader, toks: list[str], assume_nonnull: bool, depth: int = 0) -> tuple[list[RawParam], bool]:
     """Parses a C function parameter list into `(params, is_variadic)`."""
+    if depth > 64:
+        return [], False
     chunks, s_void = split_delim(toks, ","), reader.conv.syntax_set("void_tok")
     if not chunks or (len(chunks) == 1 and len(chunks[0]) == 1 and chunks[0][0] in s_void):
         return [], False
@@ -424,13 +386,17 @@ def parse_c_params(reader, toks: list[str], assume_nonnull: bool) -> tuple[list[
         lp = next((i for i, t in enumerate(cl) if t == "("), -1)
         if lp > 0 and lp + 1 < len(cl) and (cl[lp + 1] == "*" or cl[lp + 1] in reader.s_block):
             rp1 = skip_balanced(cl, lp, "(", ")")
-            pname = cl[lp + 2] if lp + 2 < rp1 - 1 and cl[lp + 2].isidentifier() else ""
-            rp2 = skip_balanced(cl, rp1, "(", ")") - 1 if rp1 < len(cl) and cl[rp1] == "(" else rp1
-            fp_p, fp_v = parse_c_params(reader, cl[rp1 + 1:rp2], assume_nonnull) if rp2 > rp1 else ([], False)
-            fn = RawFunc(pname, reader._parse_type_ref(cl[:lp], {}, assume_nonnull), fp_p, fp_v, "c_fn")
-            tref = RawTypeRef(" ".join(cl), pname or "cb", 1, fn_ptr=fn, nullable=meta["nullable"])
-            params.append(RawParam(pname, tref))
-            continue
+            if (rp1 < len(cl) and cl[rp1] == "(") or cl[lp + 1] in reader.s_block:
+                pname = cl[lp + 2] if lp + 2 < rp1 - 1 and cl[lp + 2].isidentifier() else ""
+                rp2 = skip_balanced(cl, rp1, "(", ")") - 1 if rp1 < len(cl) and cl[rp1] == "(" else rp1
+                fp_p, fp_v = (parse_c_params(reader, cl[rp1 + 1:rp2], assume_nonnull, depth + 1)
+                              if rp2 > rp1 else ([], False))
+                fn = RawFunc(pname, reader._parse_type_ref(cl[:lp], {}, assume_nonnull), fp_p, fp_v, "c_fn")
+                tref = RawTypeRef(" ".join(cl), pname or "cb", 1, fn_ptr=fn, nullable=meta["nullable"])
+                params.append(RawParam(pname, tref))
+                continue
+            if rp1 == len(cl):
+                cl = cl[:lp] + cl[lp + 1:rp1 - 1]
         arr_len, decayed = None, 0
         if cl.count("[") == 1 and cl[-1] == "]":
             bi = cl.index("[")

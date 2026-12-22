@@ -4,21 +4,31 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .bind_c_decl import find_decl_end
-from .bind_scan import skip_balanced
+from .bind_scan import find_decl_end, skip_angle, skip_balanced
 from .conventions import RawFunc, RawParam
 
 
 def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonnull: bool,
                      real: Path | None) -> tuple[int, bool]:
-    """Parses one Objective-C `@interface`/`@protocol` block, recording methods and properties."""
+    """Parses one Objective-C `@interface`/`@protocol`/`@class` block, recording types, methods, and properties."""
     pos += 1
-    k = pos
-    while k < len(toks) and (toks[k].isidentifier() or toks[k] == ","):
-        k += 1
+    k, fwd = pos, []
+    while k < len(toks):
+        if toks[k].isidentifier():
+            fwd.append(toks[k])
+            k += 1
+        elif toks[k] == ",":
+            k += 1
+        elif toks[k] == "<" and (ang := skip_angle(toks, k)) is not None:
+            k = ang[0]
+        else:
+            break
     if k < len(toks) and toks[k] == ";":
+        reader.objc_types.update(fwd)
         return k + 1, assume_nonnull
     owner = toks[pos] if pos < len(toks) and toks[pos].isidentifier() else ""
+    if owner:
+        reader.objc_types.add(owner)
     s_end, s_prop, s_getter = (reader.conv.syntax_set(r) for r in ("objc_end", "objc_property", "objc_getter"))
     s_nb, s_ne = reader.conv.syntax_set("assume_nonnull_begin"), reader.conv.syntax_set("assume_nonnull_end")
     while pos < len(toks) and toks[pos] not in s_end:
