@@ -79,7 +79,7 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
     """Unfolds foreign `type_alias` chains until reaching a specific handle, `typeMap`, or leaf type."""
     seen, cur = set(), ref
     while cur.base in unit.types and cur.base not in seen:
-        if (has_specific_handle(cur.raw) or has_specific_handle(cur.base)
+        if (has_specific_handle(cur.raw, cur.c_tag) or has_specific_handle(cur.base, cur.c_tag)
                 or cur.raw in conv.type_maps or cur.base in conv.type_maps):
             break
         td = unit.types[cur.base]
@@ -91,8 +91,11 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
         is_c = tgt.is_const or (cur.is_const and (cur.pointers > 0 or tgt.pointers == 0))
         arr_len = cur.array_len if cur.array_len is not None else tgt.array_len
         ct = conv.first_token("const_tok") if is_c and ptrs else ""
-        raw = f"{ct + ' ' if ct else ''}{tgt.base}{' ' + '*' * ptrs if ptrs else ''}"
-        raw = f"{raw} [{arr_len}]" if arr_len is not None else raw
+        if tgt.seq_elem and not tgt.base:
+            raw = tgt.raw
+        else:
+            raw = f"{ct + ' ' if ct else ''}{tgt.base}{' ' + '*' * ptrs if ptrs else ''}"
+            raw = f"{raw} [{arr_len}]" if arr_len is not None else raw
         in_nl = (cur.inner_null if cur.inner_null is not None
                  else ((tgt.nullable if tgt.nullable is not None else tgt.inner_null)
                        if cur.pointers > 0 else tgt.inner_null))
@@ -177,44 +180,82 @@ def pascal_handle(raw_base: str, strip: str) -> str:
     return s[:1].upper() + s[1:] if s else "Handle"
 
 
-def is_non_handle_type(raw: str, unit: RawUnit) -> bool:
-    """True when `raw` names (directly or through `type_alias` chains) an enum or callback type."""
-    seen, cur = set(), raw
-    while cur in unit.types and cur not in seen:
-        seen.add(cur)
-        td = unit.types[cur]
-        if td.kind in ("choice_set", "callable_sig"):
-            return True
-        if td.kind != "type_alias" or td.target is None:
-            return False
-        if td.target.fn_ptr is not None:
-            return True
-        cur = td.target.base
+def is_callback_ref(ref: RawTypeRef, unit: RawUnit) -> bool:
+    """True when `ref` is a function pointer or names a foreign `callable_sig` typedef."""
+    return ref.fn_ptr is not None or (ref.base in unit.types and unit.types[ref.base].kind == "callable_sig")
+
+
+def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention,
+                       no_aggregate: bool = False, c_tag: str = "") -> bool:
+    """True when `raw` names (directly or via aliases) an enum, callback, scalar*, or C aggregate."""
+    if no_aggregate and c_tag:
+        return True
+    s = raw.strip()
+    has_ptr = s.endswith("*")
+    base = s.rstrip("*").strip()
+    ct = conv.first_token("const_tok")
+    if ct and base.startswith(ct + " "):
+        base = base[len(ct) + 1:].strip()
+    if has_ptr and base in conv.type_maps:
+        return True
+    seen: set[str] = set()
+    for start in ((s, base) if has_ptr and base != s else (s,)):
+        cur, ptr_mode = start, has_ptr and start == base
+        while cur and cur not in seen:
+            if ptr_mode and cur in conv.type_maps:
+                return True
+            if cur not in unit.types:
+                break
+            seen.add(cur)
+            td = unit.types[cur]
+            if td.kind in ("choice_set", "callable_sig") or (no_aggregate and td.kind == "aggregate"):
+                return True
+            if td.kind != "type_alias" or td.target is None:
+                break
+            if td.target.fn_ptr is not None or (ptr_mode and td.target.pointers > 0) or (
+                    no_aggregate and td.target.c_tag):
+                return True
+            cur = td.target.base
     return False
 
 
 def validate_choice_set(td, sym: str, conv: Convention, raw_i32: str, int_types: frozenset[str],
-                        type_ranges: dict[str, tuple[int, int]], alias_fn) -> tuple[str | None, str | None]:
+                        type_ranges: dict[str, tuple[int, int]], alias_fn,
+                        reserved: frozenset[str]) -> tuple[str, list[tuple[str, int]], str | None]:
     """Validates a foreign `choice_set` enum's underlying type, non-emptiness, uniqueness, and range."""
     if td.eval_failed:
-        return None, f"choice type '{sym}' has unevaluable variant expr"
+        return "", [], f"choice type '{sym}' has unevaluable variant expr"
     if not td.variants:
-        return None, f"choice type '{sym}' has no variants"
+        return "", [], f"choice type '{sym}' has no variants"
     if td.underlying:
         uref = alias_fn(RawTypeRef(td.underlying, td.underlying))
         under = conv.type_maps.get(uref.raw, {}).get("to", "")
         if under not in int_types:
-            return None, f"choice type '{sym}' has unsupported underlying type '{td.underlying}'"
+            return "", [], f"choice type '{sym}' has unsupported underlying type '{td.underlying}'"
     else:
         under = raw_i32
-    seen_vals, rng = set(), type_ranges.get(under)
-    for vn, vv in td.variants:
+    seen_vals, rng, used_vs, safe_vs = set(), type_ranges.get(under), set(), []
+    for idx, (vn, vv) in enumerate(td.variants):
         if vv in seen_vals:
-            return None, f"choice type '{sym}' has duplicate variant value {vv} on '{vn}'"
+            return "", [], f"choice type '{sym}' has duplicate variant value {vv} on '{vn}'"
         seen_vals.add(vv)
         if rng is not None and not (rng[0] <= vv <= rng[1]):
-            return None, f"choice type '{sym}' variant '{vn}' value {vv} does not fit in '{under}'"
-    return under, None
+            return "", [], f"choice type '{sym}' variant '{vn}' value {vv} does not fit in '{under}'"
+        safe_vs.append((safe_name(vn, idx, used_vs, reserved), vv))
+    return under, safe_vs, None
+
+
+def int_lit_type(val_str: str, sym_key: str, raw_i64: str, raw_u64: str,
+                 type_ranges: dict[str, tuple[int, int]]) -> tuple[str, str | None]:
+    """Selects `raw_i64` then `raw_u64` for an integer macro literal, rejecting out-of-range values."""
+    ev = eval_int(val_str, {})
+    if ev is None:
+        return "", f"constant '{sym_key}' has non-literal value '{val_str}'"
+    for bt in (raw_i64, raw_u64):
+        rng = type_ranges.get(bt)
+        if rng is not None and rng[0] <= ev <= rng[1]:
+            return bt, None
+    return "", f"constant '{sym_key}' value '{val_str}' does not fit in '{raw_i64}' or '{raw_u64}'"
 
 
 def check_helper_headers(handles: dict[str, HandleSpec], conv: Convention, unit: RawUnit) -> str | None:

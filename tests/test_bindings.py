@@ -281,6 +281,23 @@ class BindingGeneratorTests(unittest.TestCase):
             "@interface NSNext : NSObject\n"
             "- (NSInteger)ping;\n"
             "@end\n"
+            "typedef NSUInteger NSStringEncoding;\n"
+            "typedef NS_ENUM(NSInteger, NSURLRelationship) { NSURLRelationshipContains = 0 };\n"
+            "typedef void (*RawCb)(void *);\n"
+            "typedef RawCb NSMyCb;\n"
+            "typedef struct _NSRange { NSUInteger location; NSUInteger length; } NSRange;\n"
+            "typedef struct _NSZone NSZone;\n"
+            "typedef NSString *NSNotificationName;\n"
+            "UInt8 *get_mut_bytes(CFDataRef d);\n"
+            "BOOL scan_enc(NSStringEncoding *out);\n"
+            "void bad_enum_ptr(NSURLRelationship *out);\n"
+            "void bad_cb_ptr(NSMyCb *p);\n"
+            "void bad_range_ptr(NSRange *r);\n"
+            "void bad_zone_ptr(NSZone *z);\n"
+            "BOOL get_note_name(NSNotificationName *out);\n"
+            "@interface NSScanner : NSObject\n"
+            "- (BOOL)scanInteger:(nullable NSInteger *)result;\n"
+            "@end\n"
         )
         m_a, s_a = self._classify_emit(
             "apple", ra.unit,
@@ -291,7 +308,8 @@ class BindingGeneratorTests(unittest.TestCase):
              "NSString.length", "NSString.stringWithCopy:", "NSString.mutableCopy", "NSString.initWithUTF8String:",
              "NSString.initCache", "NSString.initCFName", "NSString.initAssertion", "NSString.saveLead:",
              "NSString.writeToFile:error:", "NSString.fill:len:", "NSString.dup", "NSString.dup:",
-             "NSString.compiled", "NSString.stringWithUTF8String:", "NSNext.ping", "MyU64Flags", "kNullCF"],
+             "NSString.compiled", "NSString.stringWithUTF8String:", "NSNext.ping", "MyU64Flags", "kNullCF",
+             "scan_enc", "get_note_name", "NSScanner.scanInteger:"],
             [("CoreFoundation/CFString.h", True), ("IOKit/pwr_mgt/IOPMLib.h", True)],
             {"IOServiceGetMatchingService": {"parameters": {"matching": "consumed"}},
              "pair_io": {"parameters": {"a": "nullable_consumed", "b": "nullable_consumed"}}},
@@ -317,9 +335,17 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public i64 NSNext_ping(NSNext target)", s_a)
         self.assertIn("public enum MyU64Flags : u64", s_a)
         self.assertIn("public CFString? kNullCF()", s_a)
-        for bad_a in ("get_cb_ref", "get_aliased_cb", "FwdEmptyEnum"):
+        self.assertIn("public (bool, u64) scan_enc()", s_a)
+        self.assertIn("public (bool, NSString?) get_note_name()", s_a)
+        self.assertIn("public (bool, i64) NSScanner_scanInteger(NSScanner target)", s_a)
+        self.assertNotIn("class UInt8", s_a)
+        self.assertNotIn("class NSInteger", s_a)
+        for bad_a in ("get_cb_ref", "get_aliased_cb", "FwdEmptyEnum", "get_mut_bytes",
+                      "bad_enum_ptr", "bad_cb_ptr", "bad_range_ptr", "bad_zone_ptr"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("apple", ra.unit, [bad_a], [("CoreFoundation/CFString.h", True)])
+        with self.assertRaises(bind_classify.BindingError):
+            self._classify_emit("apple", ra.unit, ["MyU64Flags", "MyU64Flags"], [("CoreFoundation/CFString.h", True)])
         # Status-throwing `sec_check_err` MUST wrap `error_out` BEFORE status check throw (zero CFError leak!).
         fn_sc = s_a[s_a.index("public CFError? sec_check_err"):]
         self.assertLess(fn_sc.index("error_wrap = CFError(error_out);"), fn_sc.index("if (raw_res != 0)"))
@@ -389,6 +415,8 @@ class BindingGeneratorTests(unittest.TestCase):
             "void WINAPI UseHwnd(_In_ HWND w);\n"
             "HRESULT WINAPI NonNullCom(_COM_Outptr_ ID3D12Device **ppDev);\n"
             "HRESULT WINAPI OptCom(_COM_Outptr_opt_ ID3D12Device **ppDev);\n"
+            "BOOL WINAPI GetInt(_Out_ INT *out);\n"
+            "BOOL WINAPI GetIntPtr(_Out_ INT_PTR *out);\n"
         )
         for bad_sal in ("FixedWrite", "SharedLen", "SelfLen", "PtrLen", "FloatLen", "StructBuf", "WideBytes",
                         "BadScalarSal", "BadLpcstrSal", "BadFixedText", "CreateFileW", "CreatePipe",
@@ -401,16 +429,21 @@ class BindingGeneratorTests(unittest.TestCase):
         with self.assertRaises(bind_classify.BindingError):
             self._classify_emit("windows", rw.unit, ["UseHwnd"], [("win.h", True)],
                                 {"UseHwnd": {"parameters": {"w": "consumed"}}})
-        _, s_com = self._classify_emit("windows", rw.unit, ["NonNullCom", "OptCom", "ReadItem"], [("win.h", True)])
+        _, s_com = self._classify_emit("windows", rw.unit, ["NonNullCom", "OptCom", "ReadItem", "GetInt", "GetIntPtr"],
+                                       [("win.h", True)])
         self.assertIn("public ID3D12Device NonNullCom()", s_com)
         self.assertIn("public ID3D12Device? OptCom()", s_com)
         self.assertIn("public u32 ReadItem(u32 count)", s_com)
+        self.assertIn("public i32 GetInt()", s_com)
+        self.assertIn("public i64 GetIntPtr()", s_com)
+        self.assertNotIn("class INT", s_com)
         # WebIDL typedefs (`GLenum`), `const GLenum`, 2D/nullable/Promise sequences, callbacks, duplicate consts.
         uw_bad = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
             'typedef unsigned long GLenum;\n'
             'typedef sequence<octet> ByteSeq;\n'
             'typedef DOMString? OptStr;\n'
             'typedef Promise<unsigned long> AsyncU32;\n'
+            'typedef Promise<sequence<octet>> AsyncBytes;\n'
             'callback EventHandler = undefined (long code);\n'
             'callback interface EventListener { undefined handleEvent(Element e); };\n'
             'enum RequestMode { "same-origin", "no-cors" };\n'
@@ -421,6 +454,8 @@ class BindingGeneratorTests(unittest.TestCase):
             '  const unsigned short MODE = 1;\n'
             '  Promise<undefined?> badRet();\n'
             '  Promise<Element>? optProm();\n'
+            '  undefined pushBytes(ByteSeq b);\n'
+            '  AsyncBytes pullBytes();\n'
             '  EventHandler getHandler();\n'
             '  undefined setHandlers(sequence<EventHandler> list);\n'
             '  undefined setListener(EventListener l);\n'
@@ -438,9 +473,11 @@ class BindingGeneratorTests(unittest.TestCase):
             'interface OtherW { const unsigned short MODE = 2; };\n',
             "bad.idl",
         )
-        _, s_wgl = self._classify_emit("web", uw_bad, ["BadW.draw", "BadW.OK", "BadW.TRIANGLES",
-                                                       "BadW.MODE", "OtherW.MODE", "BadW.optProm", "AsyncW.fetch"],
-                                       [("bad.idl", False)])
+        _, s_wgl = self._classify_emit("web", uw_bad, ["BadW.draw", "BadW.OK", "BadW.TRIANGLES", "BadW.MODE",
+                                                       "OtherW.MODE", "BadW.optProm", "AsyncW.fetch",
+                                                       "BadW.pushBytes", "BadW.pullBytes"], [("bad.idl", False)])
+        self.assertIn('@abi("sequence<octet>") MemoryRange<u8> b', s_wgl)
+        self.assertIn('@blocking(io) public MemoryRange<u8> BadW_pullBytes(BadW target)', s_wgl)
         self.assertIn("@blocking(io) public u32 AsyncW_fetch(AsyncW target)", s_wgl)
         self.assertIn("public void BadW_draw(BadW target, u32 mode, MemoryRange<u32> extras)", s_wgl)
         self.assertIn("public u32 TRIANGLES() {\n\treturn 4;\n}", s_wgl)

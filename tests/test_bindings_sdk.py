@@ -127,6 +127,27 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertEqual(rs2.diagnostics, [], rs2.diagnostics)
             self.assertEqual(subprocess.check_output([rs2.executable], text=True).strip(), "9")
 
+            # 2b. Depth-revisit incremental cache invalidation: a->x->y (depth 0) then b->y->z (depth 1 -> z!).
+            pkg_dep = make_package(tmp, "DepthCacheApp", {
+                "inc/a.h": "#include <x.h>\n",
+                "inc/x.h": "#include <y.h>\n",
+                "inc/b.h": "#include <y.h>\n",
+                "inc/y.h": "#include <z.h>\n",
+                "inc/z.h": "#pragma once\nstatic inline int deep_v(void) { return 11; }\n",
+                "btrc.toml": (
+                    '[[native.bindings]]\nmodule = "DepthCacheApp.Api"\nconventions = "c"\n'
+                    'include-dirs = ["inc"]\nsdk-header = ["a.h", "b.h"]\nsymbols = ["deep_v"]\n'
+                ),
+                "Main.btrc": "import DepthCacheApp.Api;\nvoid main() {\n\tstring.printLine(f\"{deep_v()}\");\n}\n",
+            })
+            rd1 = build.build(pkg_dep, store, jobs=1)
+            self.assertEqual(rd1.diagnostics, [], rd1.diagnostics)
+            self.assertEqual(subprocess.check_output([rd1.executable], text=True).strip(), "11")
+            (pkg_dep / "inc" / "z.h").write_text("#pragma once\nstatic inline int deep_v(void) { return 22; }\n")
+            rd2 = build.build(pkg_dep, store, jobs=1)
+            self.assertEqual(rd2.diagnostics, [], rd2.diagnostics)
+            self.assertEqual(subprocess.check_output([rd2.executable], text=True).strip(), "22")
+
             # 3. Multi-build extra_inputs persistence + 2-hop transitive header + parallel binding entries.
             pkg = make_package(tmp, "IncApp", {
                 "custom.btrd": (
@@ -251,7 +272,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     'sdk-header = ["dispatch/dispatch.h", "Security/SecCertificate.h"]\n'
                     'os = ["macos"]\n'
                     'symbols = ["dispatch_queue_create", "dispatch_time", "dispatch_suspend", "dispatch_resume", '
-                    '"SecCertificateCopySerialNumberData"]\n'
+                    '"DISPATCH_TIME_FOREVER", "SecCertificateCopySerialNumberData"]\n'
                 ),
                 "Main.btrc": (
                     "import MacOS.CFOnly;\n"
@@ -284,6 +305,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     "\tDispatchQueue? dq = dispatch_queue_create(\"btrc.test\", null);\n"
                     "\tbool hasDq = dq != null;\n"
                     "\tu64 dt = dispatch_time(0, 1000);\n"
+                    "\tbool foreverOk = DISPATCH_TIME_FOREVER() > dt;\n"
                     "\ti64 ordAsc = NSOrderedAscending();\n"
                     "\tbool hasUrl = false;\n"
                     "\tNSString? us = NSString_stringWithUTF8String(\"https://example.com\");\n"
@@ -306,7 +328,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     "\t\t\tif (raw != null) { utf8 = raw; }\n"
                     "\t\t}\n"
                     "\t}\n"
-                    "\tstring.printLine(f\"len={len} nlen={nlen} eq={eq} ch0={ch0} utf8={utf8} ab={ab_str} enc={defEnc > 0} cwd={hasCwd} dq={hasDq} dt={dt > 0} asc={ordAsc} url={hasUrl} info={hasInfo}\");\n"
+                    "\tstring.printLine(f\"len={len} nlen={nlen} eq={eq} ch0={ch0} utf8={utf8} ab={ab_str} enc={defEnc > 0} cwd={hasCwd} dq={hasDq} dt={dt > 0} fe={foreverOk} asc={ordAsc} url={hasUrl} info={hasInfo}\");\n"
                     "}\n"
                 ),
             })
@@ -318,56 +340,75 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             ds_btrc = (pkg / "build" / "bindings" / "MacOS.DispatchAndSec.btrc").read_text()
             self.assertIn("public (CFData?, CFError?) SecCertificateCopySerialNumberData(", ds_btrc)
             self.assertIn("public u64 dispatch_time(u64 when, i64 delta)", ds_btrc)
+            self.assertIn("public u64 DISPATCH_TIME_FOREVER()", ds_btrc)
             self.assertIn('@abi("void *") Address<u8> object', ds_btrc)
             self.assertIn('@abi("void *") Address<u8> h_raw', ds_btrc)
             rep = json.loads((pkg / "build" / "bindings" / "MacOS.PowerProvider.report.json").read_text())
             self.assertIn("IOKit", rep["link_flags"])
             out = subprocess.check_output([res.executable], text=True).strip()
             self.assertTrue(out.startswith(
-                "len=11 nlen=10 eq=false ch0=104 utf8=hello-objc ab=AB enc=true cwd=true dq=true dt=true asc=-1 url=true info="
+                "len=11 nlen=10 eq=false ch0=104 utf8=hello-objc ab=AB enc=true cwd=true dq=true dt=true fe=true asc=-1 url=true info="
             ), out)
-            # Transitive C fn, missing helper header, duplicate enum, & huge ObjC int_lit MUST fail E0144 (never E0900!).
-            for bname, btoml in (
-                ("BadObjcC", '[[native.bindings]]\nmodule = "BadObjcC.Mod"\nconventions = "apple"\n'
-                             'sdk-header = ["Foundation/NSURL.h"]\nos = ["macos"]\nsymbols = ["CFCharacterSetGetTypeID"]\n'),
-                ("BadHelper", '[[native.bindings]]\nmodule = "BadHelper.Mod"\nconventions = "apple"\n'
-                              'sdk-header = ["Foundation/NSOperation.h"]\nos = ["macos"]\n'
-                              'symbols = ["NSOperationQueue.underlyingQueue"]\n'),
-                ("BadDupEnum", '[[native.bindings]]\nmodule = "BadDupEnum.Mod"\nconventions = "apple"\n'
-                               'sdk-header = ["CoreFoundation/CFString.h"]\nos = ["macos"]\n'
-                               'symbols = ["CFStringBuiltInEncodings"]\n'),
-                ("BadHugeInt", '[[native.bindings]]\nmodule = "BadHugeInt.Mod"\nconventions = "apple"\n'
-                               'sdk-header = ["Foundation/NSURL.h"]\nos = ["macos"]\n'
-                               'symbols = ["DISPATCH_TIME_FOREVER"]\n'),
+            # Transitive C fn, missing helper header, duplicate enum, raw UInt8*, & huge int_lit MUST fail E0144!
+            for bname, bfiles in (
+                ("BadObjcC", {"btrc.toml": '[[native.bindings]]\nmodule = "BadObjcC.Mod"\nconventions = "apple"\n'
+                              'sdk-header = ["Foundation/NSURL.h"]\nos = ["macos"]\nsymbols = ["CFCharacterSetGetTypeID"]\n'}),
+                ("BadHelper", {"btrc.toml": '[[native.bindings]]\nmodule = "BadHelper.Mod"\nconventions = "apple"\n'
+                               'sdk-header = ["Foundation/NSOperation.h"]\nos = ["macos"]\n'
+                               'symbols = ["NSOperationQueue.underlyingQueue"]\n'}),
+                ("BadDupEnum", {"btrc.toml": '[[native.bindings]]\nmodule = "BadDupEnum.Mod"\nconventions = "apple"\n'
+                                'sdk-header = ["CoreFoundation/CFString.h"]\nos = ["macos"]\n'
+                                'symbols = ["CFStringBuiltInEncodings"]\n'}),
+                ("BadMutBytes", {"btrc.toml": '[[native.bindings]]\nmodule = "BadMutBytes.Mod"\nconventions = "apple"\n'
+                                 'sdk-header = ["CoreFoundation/CFData.h"]\nos = ["macos"]\n'
+                                 'symbols = ["CFDataGetMutableBytePtr"]\n'}),
+                ("BadHugeC11", {"huge.h": "#define TOO_BIG 99999999999999999999\n",
+                                "btrc.toml": '[[native.bindings]]\nmodule = "BadHugeC11.Mod"\nconventions = "apple"\n'
+                                'header = ["huge.h"]\nsymbols = ["TOO_BIG"]\n'}),
+                ("BadHugeObjc", {"huge_o.h": "@interface DummyH : NSObject\n@end\n#define TOO_BIG 99999999999999999999\n",
+                                 "btrc.toml": '[[native.bindings]]\nmodule = "BadHugeObjc.Mod"\nconventions = "apple"\n'
+                                 'header = ["huge_o.h"]\nsymbols = ["TOO_BIG"]\n'}),
+                ("BadUpObjc", {"inc/ga.h": "#include <gb.h>\nstatic inline int from_ga(void) { return 1; }\n",
+                               "inc/gb.h": "#include <gc.h>\n",
+                               "inc/gc.h": "#include <gleaf.h>\n",
+                               "inc/gleaf.h": "@interface GLeaf : NSObject\n@end\n",
+                               "btrc.toml": '[[native.bindings]]\nmodule = "BadUpObjc.Mod"\nconventions = "apple"\n'
+                               'include-dirs = ["inc"]\nsdk-header = ["ga.h", "gb.h"]\nsymbols = ["from_ga"]\n'}),
             ):
                 pkg_b = make_package(tmp, bname, {
-                    "btrc.toml": btoml,
-                    "Main.btrc": f"import {bname}.Mod;\nvoid main() {{}}\n",
+                    **bfiles, "Main.btrc": f"import {bname}.Mod;\nvoid main() {{}}\n",
                 })
                 rb = build.build(pkg_b, store, jobs=1)
                 self.assertTrue(any("E0144" in d for d in rb.diagnostics), (bname, rb.diagnostics))
                 self.assertFalse(any("E0900" in d for d in rb.diagnostics), (bname, rb.diagnostics))
-            # Reversed ObjC+CF header order AND ObjC+C shared header spelling alias MUST succeed!
+            # Reversed ObjC+CF order, C11->ObjC alt-spelling revisit, & ObjC inline u64 macro MUST succeed!
             pkg_ord = make_package(tmp, "OrderApp", {
                 "sub.h": "static inline int sub_ok(void) { return 9; }\n",
-                "objc_a.h": '#include "sub.h"\n@interface DummyA : NSObject\n@end\nstatic const BOOL kObjcFlag = 1;\n',
+                "inc/sdk_a.h": '#include "sub.h"\n',
+                "inc/sub.h": "static inline int from_sub(void) { return 7; }\n",
+                "objc_a.h": '#include "sub.h"\n@interface DummyA : NSObject\n@end\nstatic const BOOL kObjcFlag = 1;\n#define kU64Max (~0ull)\n',
+                "objc_rev.h": '#include "inc/./sub.h"\n@interface DummyR : NSObject\n@end\n',
                 "c_b.h": '#include "./sub.h"\n',
                 "btrc.toml": (
                     '[[native.bindings]]\nmodule = "OrderApp.Rev"\nconventions = "apple"\n'
                     'sdk-header = ["Foundation/NSURL.h", "CoreFoundation/CFCharacterSet.h"]\nos = ["macos"]\n'
                     'symbols = ["NSURL.URLWithString:", "CFCharacterSetGetTypeID"]\n\n'
                     '[[native.bindings]]\nmodule = "OrderApp.Alias"\nconventions = "apple"\n'
-                    'header = ["objc_a.h", "c_b.h"]\nsymbols = ["sub_ok", "kObjcFlag"]\n'
+                    'header = ["objc_a.h", "c_b.h"]\nsymbols = ["sub_ok", "kObjcFlag", "kU64Max"]\n\n'
+                    '[[native.bindings]]\nmodule = "OrderApp.CFirst"\nconventions = "apple"\n'
+                    'include-dirs = ["inc"]\nsdk-header = ["sdk_a.h"]\nheader = ["objc_rev.h"]\n'
+                    'symbols = ["from_sub"]\n'
                 ),
                 "Main.btrc": (
-                    "import OrderApp.Rev;\nimport OrderApp.Alias;\n"
+                    "import OrderApp.Rev;\nimport OrderApp.Alias;\nimport OrderApp.CFirst;\n"
                     "void main() {\n\tu64 tid = CFCharacterSetGetTypeID();\n"
-                    "\tstring.printLine(f\"tid={tid > 0} sub={sub_ok()} fl={kObjcFlag()}\");\n}\n"
+                    "\tstring.printLine(f\"tid={tid > 0} sub={sub_ok()} fl={kObjcFlag()} u64={kU64Max() > 0} fs={from_sub()}\");\n}\n"
                 ),
             })
             ro = build.build(pkg_ord, store, jobs=2)
             self.assertEqual(ro.diagnostics, [], ro.diagnostics)
-            self.assertEqual(subprocess.check_output([ro.executable], text=True).strip(), "tid=true sub=9 fl=true")
+            self.assertEqual(subprocess.check_output([ro.executable], text=True).strip(),
+                             "tid=true sub=9 fl=true u64=true fs=7")
 
 
 if __name__ == "__main__":

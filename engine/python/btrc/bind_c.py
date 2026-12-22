@@ -21,7 +21,8 @@ class CReader:
                  type_ranges: dict[str, tuple[int, int]] | None = None):
         self.conv, self.search_dirs, self.unit = conv, list(search_dirs), RawUnit()
         self.visited: dict[Path, int] = {}
-        self.objc_paths, self.hdr_children, self.hdr_aliases = set(), {}, {}
+        self.objc_paths, self.c_included_paths, self.top_paths = set(), set(), set()
+        self.hdr_children, self.hdr_parents, self.hdr_aliases = {}, {}, {}
         self.enum_vals, self.macros = {}, {}
         self.cast_words, self.cast_ranges, self.drop_quals = cast_spec(conv, type_ranges)
         self.s_ign = conv.syntax_union("ignored", "ignored_blocks", "objc_skip")
@@ -37,34 +38,42 @@ class CReader:
                     top_level: bool = True) -> bool:
         real = path.resolve()
         self.hdr_aliases.setdefault(real, set()).add(logical)
-        prev = self.visited.get(real, -1)
-        if prev >= follow_depth:
+        if top_level:
+            self.top_paths.add(real)
+        if (prev := self.visited.get(real, -1)) >= follow_depth:
             if real in self.objc_paths:
                 self.unit.objc_headers.update(self.hdr_aliases[real])
-            elif top_level:
-                self._mark_c_included(real)
+            elif top_level or real in self.c_included_paths:
+                self._refresh_c_included()
             return real in self.objc_paths
         self.visited[real] = follow_depth
         if prev < 0:
             self.unit.files_read.append(real)
-        has_objc = self._feed(real.read_text(errors="replace"), logical, follow_depth, real.parent, is_sdk, real)
-        if has_objc:
-            self.objc_paths.add(real)
-            self.unit.objc_headers.update(self.hdr_aliases[real])
+        if self._feed(real.read_text(errors="replace"), logical, follow_depth, real.parent, is_sdk, real):
+            self._mark_objc(real)
             return True
-        if top_level:
-            self._mark_c_included(real)
+        if top_level or real in self.c_included_paths:
+            self._refresh_c_included()
         return False
 
-    def _mark_c_included(self, root: Path) -> None:
-        seen, stack = set(), [root]
+    def _walk(self, seeds, edges: dict[Path, set[Path]], stop: set[Path]) -> set[Path]:
+        seen, stack = set(), [p for p in seeds if p not in stop]
         while stack:
-            rp = stack.pop()
-            if rp in seen or rp in self.objc_paths:
-                continue
-            seen.add(rp)
-            self.unit.c_included_headers.update(self.hdr_aliases.get(rp, ()))
-            stack.extend(self.hdr_children.get(rp, ()))
+            if (rp := stack.pop()) not in seen and rp not in stop:
+                seen.add(rp)
+                stack.extend(edges.get(rp, ()))
+        return seen
+
+    def _mark_objc(self, root: Path) -> None:
+        added = self._walk([root], self.hdr_parents, self.objc_paths)
+        self.objc_paths.update(added)
+        self.unit.objc_headers.update(a for rp in added for a in self.hdr_aliases.get(rp, ()))
+        if added & self.c_included_paths:
+            self._refresh_c_included()
+
+    def _refresh_c_included(self) -> None:
+        self.c_included_paths = self._walk(self.top_paths, self.hdr_children, self.objc_paths)
+        self.unit.c_included_headers = {a for rp in self.c_included_paths for a in self.hdr_aliases.get(rp, ())}
 
     def read_text(self, text: str, logical: str = "<memory>") -> None:
         self._feed(text, logical, 0, None, False)
@@ -72,17 +81,17 @@ class CReader:
     def _feed(self, text: str, logical: str, follow_depth: int, current_dir: Path | None,
               is_sdk: bool, real: Path | None = None) -> bool:
         toks, includes, defines = scan_c_source(text, self.conv, follow_depth > 0)
-        has_objc, kids = False, []
+        has_objc = False
         for inc_name, inc_sdk in includes:
             use_sdk = inc_sdk or is_sdk
-            inc_path = resolve_header(inc_name, use_sdk, self.search_dirs, None if use_sdk else current_dir, self.conv)
-            if inc_path is not None:
-                kids.append(inc_path.resolve())
+            if (inc_path := resolve_header(inc_name, use_sdk, self.search_dirs,
+                                           None if use_sdk else current_dir, self.conv)) is not None:
+                kid = inc_path.resolve()
+                if real is not None:
+                    self.hdr_children.setdefault(real, set()).add(kid)
+                    self.hdr_parents.setdefault(kid, set()).add(real)
                 nxt = min(follow_depth - 1, 1) if use_sdk and not is_sdk else follow_depth - 1
-                if self.read_header(inc_name, inc_path, nxt, use_sdk, False):
-                    has_objc = True
-        if real is not None:
-            self.hdr_children[real] = kids
+                has_objc = self.read_header(inc_name, inc_path, nxt, use_sdk, False) or has_objc
         for name, body in defines:
             self._record_macro(name, body, logical)
         self._parse_tokens(toks, logical)
@@ -158,10 +167,9 @@ class CReader:
             meta.update({k: tmeta[k] for k in ("own", "avail", "nullable") if tmeta[k] not in (None, "")})
             if len(head) >= 2 and head[-1].isidentifier():
                 params, variadic = self._parse_params(split[1], assume_nonnull)
+                rt = self._parse_type_ref(head[:-1], meta, assume_nonnull)
                 self.unit.functions[head[-1]] = RawFunc(
-                    head[-1], self._parse_type_ref(head[:-1], meta, assume_nonnull), params, variadic, "c_fn",
-                    availability=meta["avail"], header=header,
-                )
+                    head[-1], rt, params, variadic, "c_fn", availability=meta["avail"], header=header)
                 return
         if stmt[0] in c.syntax_set("enum_kw"):
             return self._parse_enum(stmt, header)
@@ -172,17 +180,14 @@ class CReader:
         lhs = clean[:eq_i]
         if (len(lhs) >= 2 and not ({"{", "(", ","} & set(lhs)) and lhs[-1].isidentifier()
                 and any(t in self.s_const for t in lhs[:-1])):
-            tref = self._parse_type_ref(lhs[:-1], meta, assume_nonnull)
-            is_scalar = tref.pointers == 0 and tref.raw in self.conv.type_maps
+            tref, cn = self._parse_type_ref(lhs[:-1], meta, assume_nonnull), lhs[-1]
             ev = self._eval(" ".join(clean[eq_i + 1:])) if eq_i < len(clean) else None
-            if is_scalar and ev is not None:
-                self.enum_vals[lhs[-1]] = ev
-                self.unit.consts[lhs[-1]] = RawConst(lhs[-1], str(ev), tref.raw, header, False, True, tref.c_tag)
+            if tref.pointers == 0 and tref.raw in self.conv.type_maps and ev is not None:
+                self.enum_vals[cn] = ev
+                self.unit.consts[cn] = RawConst(cn, str(ev), tref.raw, header, False, True, tref.c_tag)
             else:
                 nl = True if ev == 0 else tref.nullable
-                self.unit.consts[lhs[-1]] = RawConst(
-                    lhs[-1], lhs[-1], tref.raw, header, nl, False, tref.c_tag, assume_nonnull,
-                )
+                self.unit.consts[cn] = RawConst(cn, cn, tref.raw, header, nl, False, tref.c_tag, assume_nonnull)
 
     def _parse_typedef(self, toks: list[str], header: str) -> None:
         c = self.conv
@@ -208,8 +213,8 @@ class CReader:
                 self.unit.types[name] = RawType(name, "callable_sig", target=tref, header=header)
                 return
         if clean[-1].isidentifier():
-            self.unit.types[clean[-1]] = RawType(clean[-1], "type_alias",
-                                                 target=self._parse_type_ref(clean[:-1], meta, False), header=header)
+            tref = self._parse_type_ref(clean[:-1], meta, False)
+            self.unit.types[clean[-1]] = RawType(clean[-1], "type_alias", target=tref, header=header)
 
     def _parse_enum(self, toks: list[str], header: str) -> None:
         if (lb := next((i for i, t in enumerate(toks) if t == "{"), -1)) < 0:
@@ -332,11 +337,9 @@ class CReader:
         inner_null, outer_null = meta.get("inner_null"), meta.get("nullable")
         nv = outer_null if ptrs >= 2 else (outer_null if outer_null is not None else inner_null)
         nullable = False if (nv is None and assume_nonnull and ptrs == 1) else nv
-        return RawTypeRef(
-            raw, base, ptrs, is_const, nullable, arr_len, None, meta.get("sal_dir", ""),
-            meta.get("sal_count", ""), meta.get("own", ""), in_nonnull_region=assume_nonnull,
-            sal_bytes=bool(meta.get("sal_bytes")), inner_null=inner_null, c_tag=c_tag,
-        )
+        return RawTypeRef(raw, base, ptrs, is_const, nullable, arr_len, None, meta.get("sal_dir", ""),
+                          meta.get("sal_count", ""), meta.get("own", ""), in_nonnull_region=assume_nonnull,
+                          sal_bytes=bool(meta.get("sal_bytes")), inner_null=inner_null, c_tag=c_tag)
 
     def _parse_objc(self, toks: list[str], pos: int, header: str, assume_nonnull: bool) -> tuple[int, bool]:
         self.unit.objc_headers.add(header)
@@ -372,11 +375,9 @@ class CReader:
                 if meta["nullable"] is None and pattrs:
                     meta["nullable"] = self._clean_attrs(pattrs)[1]["nullable"]
                 if len(cl) >= 2 and cl[-1].isidentifier():
-                    key = f"{owner}.{cl[-1]}" if owner else cl[-1]
-                    self.unit.functions[key] = RawFunc(
+                    self.unit.functions[f"{owner}.{cl[-1]}" if owner else cl[-1]] = RawFunc(
                         getter or cl[-1], self._parse_type_ref(cl[:-1], meta, assume_nonnull), [], kind="objc_msg",
-                        owner=owner, is_static=is_cls, header=header,
-                    )
+                        owner=owner, is_static=is_cls, header=header)
                 pos = end + (1 if end < len(toks) and toks[end] == ";" else 0)
             else:
                 pos += 1
@@ -415,8 +416,7 @@ class CReader:
             sel = "".join(sel_parts)
             self.unit.functions[f"{owner}.{sel}" if owner else sel] = RawFunc(
                 sel, self._parse_type_ref(ret_clean, ret_meta, assume_nonnull), params, variadic, "objc_msg",
-                owner=owner, is_static=is_static, availability=ret_meta["avail"], header=header,
-            )
+                owner=owner, is_static=is_static, availability=ret_meta["avail"], header=header)
 
 
 def read_c_headers(conv: Convention, headers: list[tuple[str, bool]], search_dirs: list[Path] = (),

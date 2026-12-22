@@ -122,7 +122,7 @@ typeMap a_mode_t;
 handle apple_cf_allocator;
 @map(pattern = "^(CF|CG|Sec|CV|CM|AX|CT)[A-Za-z0-9_]*Ref$", strip = "Ref", ownership = "rc", retain = "CFRetain", release = "CFRelease", rawType = "Address<u8>", cType = "CFTypeRef")
 handle apple_cf_ref;
-@map(pattern = "^(NS|UI|MTL|AV|CA)[A-Za-z0-9_]+\\s*\\*$", ownership = "rc", retain = "objc_retain", release = "objc_release", outRetain = "true", rawType = "Address<u8>", cType = "id")
+@map(pattern = "^(NS|UI|MTL|AV|CA)[A-Za-z0-9_]+\\s*\\*$", ownership = "rc", retain = "objc_retain", release = "objc_release", outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id")
 handle apple_objc_obj;
 @map(pattern = "^dispatch_object_t$", strip = "_t", ownership = "rc", retain = "dispatch_retain", release = "dispatch_release", rawType = "Address<u8>", cType = "void *", abiType = "void *")
 handle apple_dispatch_obj;

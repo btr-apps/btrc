@@ -108,12 +108,7 @@ def _parse_char_lit(tok: str) -> int | None:
         else:
             vals.append(ord(s[i]))
             i += 1
-    if not vals or len(vals) > 4:
-        return None
-    out = 0
-    for b in vals:
-        out = (out << 8) | (b & 0xFF)
-    return out
+    return int.from_bytes(vals, "big") if 1 <= len(vals) <= 4 else None
 
 
 def _parse_int_lit(tok: str, ul_w: int = -1) -> tuple[int, int] | None:
@@ -123,14 +118,21 @@ def _parse_int_lit(tok: str, ul_w: int = -1) -> tuple[int, int] | None:
         return None
     digits = tok.rstrip("uUlL")
     suf = tok[len(digits):].lower()
-    uw = 0 if "u" not in suf else (64 if "ll" in suf else (ul_w if "l" in suf else 32))
+    is_oct = len(digits) > 1 and digits[0] == "0" and digits[1].isdigit()
+    is_nondec = is_oct or digits.startswith(("0x", "0X", "0b", "0B"))
     try:
-        v = int(digits, 8) if (len(digits) > 1 and digits[0] == "0" and digits[1].isdigit()) else int(digits, 0)
-        if uw in (32, -1) and v > 0xFFFFFFFF:
-            uw = 64
-        return v, uw
+        v = int(digits, 8) if is_oct else int(digits, 0)
     except ValueError:
         return None
+    if v > 0xFFFFFFFFFFFFFFFF:
+        return None if ("u" in suf or is_nondec) else (v, 0)
+    if "u" in suf:
+        return v, (64 if ("ll" in suf or v > 0xFFFFFFFF) else (ul_w if "l" in suf else 32))
+    if is_nondec and v > 0x7FFFFFFFFFFFFFFF:
+        return v, 64
+    if is_nondec and 0x7FFFFFFF < v <= 0xFFFFFFFF:
+        return v, (32 if not suf else (ul_w if suf == "l" and ul_w != 64 else 0))
+    return v, 0
 
 
 def _wrap_u(val: int, uw: int, strict: bool = False) -> tuple[int, int] | None:
@@ -224,13 +226,10 @@ def skip_balanced(toks: list[str], pos: int, open_ch: str, close_ch: str) -> int
     """Advances past a balanced bracket group starting at `pos`."""
     depth = 0
     while pos < len(toks):
-        if toks[pos] == open_ch:
-            depth += 1
-        elif toks[pos] == close_ch:
-            depth -= 1
-            if depth == 0:
-                return pos + 1
+        depth += 1 if toks[pos] == open_ch else (-1 if toks[pos] == close_ch else 0)
         pos += 1
+        if depth == 0:
+            return pos
     return pos
 
 
@@ -317,13 +316,17 @@ def collect_includes(roots: list[tuple[bool, Path]], conv: Convention, search_di
                      local_depth: int = 8, sdk_depth: int = 2) -> tuple[list[Path], list[Path]]:
     """Recursively collects transitive `#include` targets and missing local include candidates."""
     s_inc = conv.syntax_set("pp_include")
-    visited: set[Path] = {p.resolve() for _, p in roots}
+    visited: dict[tuple[Path, bool], int] = {}
+    recorded, miss_seen = {p.resolve() for _, p in roots}, set()
     extras, missing = [], []
     stack: list[tuple[Path, bool, int]] = [
         (p.resolve(), is_sdk, sdk_depth if is_sdk else local_depth) for is_sdk, p in reversed(roots)
     ]
     while stack:
         cur, cur_sdk, depth = stack.pop()
+        if visited.get((cur, cur_sdk), -1) >= depth:
+            continue
+        visited[(cur, cur_sdk)] = depth
         if depth <= 0 or not cur.is_file():
             continue
         found: list[tuple[Path, bool, int]] = []
@@ -332,13 +335,18 @@ def collect_includes(roots: list[tuple[bool, Path]], conv: Convention, search_di
                 continue
             inc_sdk = rest.startswith("<") or cur_sdk
             target = resolve_header(im.group(1), inc_sdk, search_dirs, None if inc_sdk else cur.parent, conv)
-            if target is not None and target not in visited:
-                visited.add(target)
-                extras.append(target)
+            if target is not None:
+                if target not in recorded:
+                    recorded.add(target)
+                    extras.append(target)
                 nxt_depth = min(depth - 1, sdk_depth - 1) if inc_sdk and not cur_sdk else depth - 1
-                found.append((target, inc_sdk, nxt_depth))
-            elif target is None and not inc_sdk:
-                missing.extend(header_candidates(im.group(1), False, search_dirs, cur.parent, conv))
+                if visited.get((target, inc_sdk), -1) < nxt_depth:
+                    found.append((target, inc_sdk, nxt_depth))
+            elif not inc_sdk:
+                new_m = [c for c in header_candidates(im.group(1), False, search_dirs, cur.parent, conv)
+                         if c not in miss_seen]
+                miss_seen.update(new_m)
+                missing.extend(new_m)
         stack.extend(reversed(found))
     return extras, missing
 

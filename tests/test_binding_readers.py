@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_c, bind_foreign, conventions, jobs  # noqa: E402
+from btrc import bind_c, bind_foreign, bind_scan, conventions, jobs  # noqa: E402
 
 
 def build_synthetic_classfile() -> bytes:
@@ -153,6 +153,19 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(bc.params[1].type.sal_dir, "out")
         self.assertEqual(bc.params[1].type.sal_count, "cbBuffer")
         self.assertEqual(win_r.unit.functions["CreateFileW"].result.base, "HANDLE")
+        # 3. ISO C11 §6.4.4.1 unsuffixed hex/octal/binary typing in eval_int.
+        self.assertEqual(bind_scan.eval_int("~0xFFFFFFFF", {}), 0)
+        self.assertEqual(bind_scan.eval_int("~0x80000000", {}), 0x7FFFFFFF)
+        self.assertEqual(bind_scan.eval_int("0xFFFFFFFF + 1", {}), 0)
+        self.assertEqual(bind_scan.eval_int("~0xFFFFFFFFFFFFFFFF", {}), 0)
+        self.assertEqual(bind_scan.eval_int("~020000000000", {}), 0x7FFFFFFF)
+        self.assertEqual(bind_scan.eval_int("~0b10000000000000000000000000000000", {}), 0x7FFFFFFF)
+        self.assertEqual(bind_scan.eval_int("-9223372036854775808", {}), -9223372036854775808)
+        self.assertIsNone(bind_scan.eval_int("0x10000000000000000", {}))
+        self.assertIsNone(bind_scan.eval_int("~0x80000000L", {}))
+        self.assertEqual(bind_scan.eval_int("~0x80000000L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFFFFFFFFFF)}),
+                         -2147483649)
+        self.assertEqual(bind_scan.eval_int("~0x80000000L", {}, cast_ranges={"__ul__": (0, 0xFFFFFFFF)}), 0x7FFFFFFF)
 
     def test_jvm_classfile_and_jar_reader(self):
         class_bytes = build_synthetic_classfile()
