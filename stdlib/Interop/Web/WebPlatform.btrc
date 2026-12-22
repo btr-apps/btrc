@@ -1,26 +1,13 @@
 //! Pure-btrc Web platform types, HTTP method names, origin checks, and header normalization.
 
 /// Browser console severity level.
-public enum ConsoleLevel : i32 {
-	Log = 0,
-	Warn = 1,
-	Error = 2
-}
+public enum ConsoleLevel : i32 { Log = 0, Warn = 1, Error = 2 }
 
 /// Standard Fetch API HTTP methods.
-public enum HttpMethod : i32 {
-	Get = 0,
-	Post = 1,
-	Put = 2,
-	Delete = 3,
-	Head = 4
-}
+public enum HttpMethod : i32 { Get = 0, Post = 1, Put = 2, Delete = 3, Head = 4 }
 
 /// Browser Web Storage area.
-public enum StorageArea : i32 {
-	Local = 0,
-	Session = 1
-}
+public enum StorageArea : i32 { Local = 0, Session = 1 }
 
 /// Snapshot of browser Battery Status API state.
 public class WebPowerState {
@@ -163,10 +150,7 @@ bool isHttpsOrigin(string origin) {
 
 /// True when `origin` uses `https://` with a non-empty host or loopback `http://localhost` / `http://127.0.0.1` / `http://[::1]`.
 public bool isSecureOrigin(string origin) {
-	return isHttpsOrigin(origin)
-		|| isLoopbackOrigin(origin, "http://localhost")
-		|| isLoopbackOrigin(origin, "http://127.0.0.1")
-		|| isLoopbackOrigin(origin, "http://[::1]");
+	return isHttpsOrigin(origin) || isLoopbackOrigin(origin, "http://localhost") || isLoopbackOrigin(origin, "http://127.0.0.1") || isLoopbackOrigin(origin, "http://[::1]");
 }
 
 /// Lowercases an ASCII HTTP header name per Fetch specification.

@@ -59,9 +59,7 @@ public class ArithmeticError extends Error {
 		return @remainderUnchecked(a, b);
 	}
 
-	@proven(safeDiv => divideSignedUnchecked)
-	@proven(nonzero => divideSignedNonZero)
-	@inline public static T divideSigned<T : signed>(T a, T b) {
+	@proven(safeDiv => divideSignedUnchecked) @proven(nonzero => divideSignedNonZero) @inline public static T divideSigned<T : signed>(T a, T b) {
 		if (b == 0) {
 			throw ArithmeticError("division by zero");
 		}
@@ -71,17 +69,14 @@ public class ArithmeticError extends Error {
 		return @divideUnchecked(a, b);
 	}
 
-	@proven(nonzero => divideUnsignedUnchecked)
-	@inline public static T divideUnsigned<T : unsigned>(T a, T b) {
+	@proven(nonzero => divideUnsignedUnchecked) @inline public static T divideUnsigned<T : unsigned>(T a, T b) {
 		if (b == 0) {
 			throw ArithmeticError("division by zero");
 		}
 		return @divideUnchecked(a, b);
 	}
 
-	@proven(safeDiv => remainderSignedUnchecked)
-	@proven(nonzero => remainderSignedNonZero)
-	@inline public static T remainderSigned<T : signed>(T a, T b) {
+	@proven(safeDiv => remainderSignedUnchecked) @proven(nonzero => remainderSignedNonZero) @inline public static T remainderSigned<T : signed>(T a, T b) {
 		if (b == 0) {
 			throw ArithmeticError("remainder by zero");
 		}
@@ -91,8 +86,7 @@ public class ArithmeticError extends Error {
 		return @remainderUnchecked(a, b);
 	}
 
-	@proven(nonzero => remainderUnsignedUnchecked)
-	@inline public static T remainderUnsigned<T : unsigned>(T a, T b) {
+	@proven(nonzero => remainderUnsignedUnchecked) @inline public static T remainderUnsigned<T : unsigned>(T a, T b) {
 		if (b == 0) {
 			throw ArithmeticError("remainder by zero");
 		}

@@ -44,8 +44,7 @@ class Memory {
 	@realtime @native static void atomicStore<T : scalar>(Address<AtomicCell<T>> cell, T value, i32 order);
 
 	/// Atomically replaces `cell` with `desired` when its value equals `expected`, returning whether it swapped.
-	@realtime @native static bool atomicCompareExchange<T : scalar>(Address<AtomicCell<T>> cell, T expected, T desired,
-		i32 order);
+	@realtime @native static bool atomicCompareExchange<T : scalar>(Address<AtomicCell<T>> cell, T expected, T desired, i32 order);
 
 	/// Atomically adds `delta` to `cell` (two's-complement wrap) and returns the previous value.
 	@realtime @native static T atomicFetchAdd<T : integer>(Address<AtomicCell<T>> cell, T delta, i32 order);

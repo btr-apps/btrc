@@ -10,8 +10,7 @@ import Library.Core.Vector;
 /// Multi-threaded collection operations.
 public class Parallel {
 	/// Runs `body` on every element of `items` across worker threads, re-throwing the first error if any occurs.
-	@blocking(spawn, threadWait)
-	public static void forEach<T>(IIterable<T> items, @send Function<void(T)> body) {
+	@blocking(spawn, threadWait) public static void forEach<T>(IIterable<T> items, @send Function<void(T)> body) {
 		i64 total = items.length;
 		if (total <= 0) {
 			return;

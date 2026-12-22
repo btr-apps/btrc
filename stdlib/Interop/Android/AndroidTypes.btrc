@@ -1,12 +1,7 @@
 //! Pure-btrc Android log priority, power info, and BCP-47 locale tag helpers.
 
 /// Android logcat priority levels.
-public enum LogPriority : i32 {
-	Debug = 3,
-	Info = 4,
-	Warn = 5,
-	Error = 6
-}
+public enum LogPriority : i32 { Debug = 3, Info = 4, Warn = 5, Error = 6 }
 
 /// Snapshot of Android device power state.
 public class AndroidPowerInfo {

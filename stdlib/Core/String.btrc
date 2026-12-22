@@ -42,8 +42,7 @@ public class string implements IFormattable, IHashable {
 	}
 
 	/// The byte at an index.
-	@proven(index < length => byteAtUnchecked)
-	@inline public u8 byteAt(i64 index) {
+	@proven(index < length => byteAtUnchecked) @inline public u8 byteAt(i64 index) {
 		if (index < 0 || index >= self.bytes) {
 			throw IndexError(index, self.bytes);
 		}

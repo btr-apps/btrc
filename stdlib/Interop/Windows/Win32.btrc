@@ -12,15 +12,7 @@ public WinHandle openRead(string path) {
 /// Creates or truncates a file for reading and writing via `CreateFileW`.
 public WinHandle createFile(string path) {
 	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
-	return CreateFileW(
-		wide,
-		u32(GENERIC_READ() | GENERIC_WRITE()),
-		0,
-		null,
-		u32(CREATE_ALWAYS()),
-		u32(FILE_ATTRIBUTE_NORMAL()),
-		null
-	);
+	return CreateFileW(wide, u32(GENERIC_READ() | GENERIC_WRITE()), 0, null, u32(CREATE_ALWAYS()), u32(FILE_ATTRIBUTE_NORMAL()), null);
 }
 
 /// Reads bytes from an open Win32 file handle, returning the byte count read.

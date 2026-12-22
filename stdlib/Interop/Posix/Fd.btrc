@@ -20,8 +20,7 @@ public class FileDescriptor {
 			self.closed = true;
 			try {
 				close(self.fd);
-			} catch (IError e) {
-			}
+			} catch (IError e) {}
 		}
 	}
 
@@ -101,8 +100,7 @@ public class FileDescriptor {
 			self.closed = true;
 			try {
 				close(self.fd);
-			} catch (IError e) {
-			}
+			} catch (IError e) {}
 		}
 	}
 }

@@ -16,11 +16,7 @@ public class PowerAssertion {
 		if (cfReason == null) {
 			throw PlatformError("CFStringCreateWithCString", -1);
 		}
-		IOPMAssertion id = IOPMAssertionCreateWithName(
-			kIOPMAssertPreventUserIdleDisplaySleep(),
-			u32(kIOPMAssertionLevelOn()),
-			cfReason
-		);
+		IOPMAssertion id = IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep(), u32(kIOPMAssertionLevelOn()), cfReason);
 		return PowerAssertion(id);
 	}
 }

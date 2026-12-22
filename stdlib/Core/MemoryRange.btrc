@@ -52,8 +52,7 @@ public class MemoryRange<T> implements IIterable<T> {
 	}
 
 	/// Reads the element at `index`.
-	@proven(index < length => getUnchecked)
-	@inline public T get(i64 index) {
+	@proven(index < length => getUnchecked) @inline public T get(i64 index) {
 		if (index < 0 || index >= self.count) {
 			throw IndexError(index, self.count);
 		}
@@ -61,8 +60,7 @@ public class MemoryRange<T> implements IIterable<T> {
 	}
 
 	/// Reads the element at `index`.
-	@proven(index < length => getUnchecked)
-	@inline public T operator [](i64 index) {
+	@proven(index < length => getUnchecked) @inline public T operator [](i64 index) {
 		if (index < 0 || index >= self.count) {
 			throw IndexError(index, self.count);
 		}
@@ -70,8 +68,7 @@ public class MemoryRange<T> implements IIterable<T> {
 	}
 
 	/// Writes `value` at `index`.
-	@proven(index < length => setUnchecked)
-	@inline public void operator []=(i64 index, T value) {
+	@proven(index < length => setUnchecked) @inline public void operator []=(i64 index, T value) {
 		if (index < 0 || index >= self.count) {
 			throw IndexError(index, self.count);
 		}

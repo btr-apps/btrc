@@ -19,8 +19,7 @@ public class PosixMutex {
 			self.initialized = false;
 			try {
 				pthread_mutex_destroy(self.inner);
-			} catch (IError e) {
-			}
+			} catch (IError e) {}
 		}
 	}
 
@@ -62,8 +61,7 @@ public class PosixCondVar {
 			self.initialized = false;
 			try {
 				pthread_cond_destroy(self.inner);
-			} catch (IError e) {
-			}
+			} catch (IError e) {}
 		}
 	}
 

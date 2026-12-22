@@ -4,21 +4,20 @@ import Library.Core.Error;
 import Library.Core.Memory;
 
 /// Memory ordering for atomic operations. Defaults to `AcquireRelease`; pass another only to weaken or strengthen it.
-public enum MemoryOrder : i32 {
-	Relaxed = 0,
-	Acquire = 1,
-	Release = 2,
-	AcquireRelease = 3,
-	SequentiallyConsistent = 4
-}
+public enum MemoryOrder : i32 { Relaxed = 0, Acquire = 1, Release = 2, AcquireRelease = 3, SequentiallyConsistent = 4 }
 
 @inline @realtime i32 memoryOrderCode(MemoryOrder order) {
 	switch (order) {
-		case MemoryOrder.Relaxed: return 0;
-		case MemoryOrder.Acquire: return 1;
-		case MemoryOrder.Release: return 2;
-		case MemoryOrder.AcquireRelease: return 3;
-		case MemoryOrder.SequentiallyConsistent: return 4;
+		case MemoryOrder.Relaxed:
+			return 0;
+		case MemoryOrder.Acquire:
+			return 1;
+		case MemoryOrder.Release:
+			return 2;
+		case MemoryOrder.AcquireRelease:
+			return 3;
+		case MemoryOrder.SequentiallyConsistent:
+			return 4;
 	}
 }
 
