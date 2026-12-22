@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import bind_c, bind_foreign, bind_scan, conventions, jobs  # noqa: E402
+from btrc import bind_c, bind_classify, bind_foreign, bind_scan, conventions, jobs  # noqa: E402
 
 
 def build_synthetic_classfile() -> bytes:
@@ -222,14 +222,85 @@ class BindingReaderTests(unittest.TestCase):
             "  kHalf = kAll >> 1, kWide = kMask | 0ULL, kBPlus = kNegB + 0,\n"
             "  OptMax32 = 0xFFFFFFFFU, OptNext, OptComb = OptNext | 1\n"
             "};\n"
-            "static const int64_t E2_INV = ~OptNext;\n"
+            "static const uint64_t E2_INV = ~OptNext;\n"
         )
         self.assertEqual(mr2.unit.consts["kHalf"].value, str(0x7FFFFFFFFFFFFFFF))
         self.assertEqual(mr2.unit.consts["kWide"].value, str(0xFFFFFFFF))
         self.assertEqual(mr2.unit.consts["kByte"].value, "44")
         self.assertEqual(mr2.unit.consts["kBPlus"].value, "255")
         self.assertEqual(mr2.unit.consts["OptComb"].value, str(0x100000001))
-        self.assertEqual(mr2.unit.consts["E2_INV"].value, str(~0x100000000))
+        self.assertEqual(mr2.unit.consts["E2_INV"].value, str(0xFFFFFFFEFFFFFFFF))
+        # 6. Round-13: huge decimal literals, bool/float static consts, enum underlying kind & overflow, C11 declarators.
+        self.assertIsNone(bind_scan.eval_int("9223372036854775808", {}))
+        self.assertIsNone(bind_scan.eval_int("99999999999999999999 - 99999999999999999999", {}))
+        self.assertEqual(bind_scan.eval_int("-9223372036854775808", {}), -9223372036854775808)
+        surf = conventions.load_surface(self.loaded)
+        mr3 = bind_c.CReader(self.convs["apple"], type_ranges=tr_all, bool_type=surf.part("module", "rawBool"))
+        mr3.read_text(
+            "static const bool kBadBool = 2;\n"
+            "static const bool kOkBool = 1;\n"
+            "static const float kBigFloat = 16777217;\n"
+            "enum EF { FBad = kBadBool + 1, FFloat = kBigFloat + 1 };\n"
+            "enum E1 { A1 = 0x7FFFFFFF, B1 };\n"
+            "static const uint64_t U1 = ~B1;\n"
+            "enum E2 { A2 = 0xFFFFFFFFU, B2, C2 = (~B2) >> 1 };\n"
+            "typedef NS_OPTIONS(uint64_t, U64Opts) { OptA = 1, OptInv = (~OptA) >> 1 };\n"
+            "enum E3 { Big = 0xFFFFFFFFFFFFFFFFULL, Over, Derived = Over - 1 };\n"
+            "typedef NS_OPTIONS(uint64_t, OkMax) { MaxVal = 0xFFFFFFFFFFFFFFFFULL };\n"
+            "extern unsigned int (*my_fp)(int);\n"
+            "unsigned int (*get_cb(int x))(int);\n"
+            "typedef struct _S { int x; } *CFSBadRef[4];\n"
+            "typedef struct _S { int x; } (*CFSMatRef)[4];\n"
+            "typedef enum _E { E0 = 0 } (*CFECbRef)(int);\n"
+            "typedef struct { int x; } *NSMySPtr;\n"
+            "typedef struct _S { int x; } **CFBadPPRef;\n"
+            "typedef void (*CFGoodA)(int), (*CFBadBRef)(int);\n"
+            "typedef int (*CFMatBRef)[4];\n"
+            "typedef int (*(*CFNestFnRef)(int))(double);\n"
+            "typedef int (NSParFn)(int);\n"
+            "typedef int (*CFParFnRef)(int);\n"
+            "typedef int (NSBox);\n"
+            "typedef struct _S (CFSValRef);\n"
+            "typedef struct _S ** (CFParenPPRef);\n"
+            "void use_cfs_bad(CFSBadRef x);\nvoid use_cfs_mat(CFSMatRef x);\nvoid use_cfe_cb(CFECbRef x);\n"
+            "void use_ns_sptr(NSMySPtr x);\nvoid use_cf_pp(CFBadPPRef x);\nvoid use_cf_badb(CFBadBRef x);\n"
+            "void use_cf_matb(CFMatBRef x);\nvoid use_cf_nest(CFNestFnRef x);\nvoid use_ns_parfn(NSParFn x);\n"
+            "void use_cf_parfn(CFParFnRef x);\nvoid use_ns_box(NSBox x);\nNSBox *ret_ns_box(void);\n"
+            "void use_cfs_val(CFSValRef x);\nvoid use_cf_ppp(CFParenPPRef x);\n"
+        )
+        self.assertTrue(mr3.unit.types["EF"].eval_failed)
+        self.assertEqual(mr3.unit.consts["kOkBool"].value, "1")
+        self.assertEqual(mr3.unit.consts["U1"].value, str(0x7FFFFFFF))
+        self.assertEqual(mr3.unit.consts["C2"].value, str(0x7FFFFFFF7FFFFFFF))
+        self.assertEqual(mr3.unit.consts["OptInv"].value, str(0x7FFFFFFFFFFFFFFF))
+        self.assertTrue(mr3.unit.types["E3"].eval_failed)
+        self.assertFalse(mr3.unit.types["OkMax"].eval_failed)
+        self.assertNotIn("my_fp", mr3.unit.functions)
+        self.assertNotIn("get_cb", mr3.unit.functions)
+        reserved = frozenset(self.loaded.keywords | set(self.loaded.types) | set(self.loaded.aliases)
+                             | set(self.loaded.prelude) | set(self.loaded.generic))
+        tr_full = {n: (t.lowest, t.highest) for n, t in self.loaded.types.items()
+                   if t.lowest is not None and t.highest is not None and t.mantissa is None}
+        int_ts = frozenset(tr_full)
+        sig_ts = frozenset(n for n, (lo, _) in tr_full.items() if lo < 0)
+        byt_ts = frozenset(n for n, (lo, hi) in tr_full.items() if lo >= -128 and hi <= 255)
+        for bad_fn in ("use_cfs_bad", "use_cfs_mat", "use_cfe_cb", "use_ns_sptr", "use_cf_pp", "use_cf_badb",
+                       "use_cf_matb", "use_cf_nest", "use_ns_parfn", "use_cf_parfn", "ret_ns_box",
+                       "use_cfs_val", "use_cf_ppp"):
+            clf = bind_classify.Classifier("Mod.R13", self.convs["apple"], surf, mr3.unit, reserved, {},
+                                           byt_ts, int_ts, sig_ts, tr_full)
+            with self.assertRaises(bind_classify.BindingError, msg=bad_fn):
+                clf.classify_all([bad_fn], [("r13.h", False)])
+        m_box = bind_classify.Classifier("Mod.Box", self.convs["apple"], surf, mr3.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all(["use_ns_box"], [("r13.h", False)])
+        self.assertEqual(m_box.handles, {})
+        self.assertEqual(m_box.functions[0].params[0].btrc_type, "i32")
+        rw_en = bind_c.CReader(self.convs["windows"], type_ranges=tr_all)
+        rw_en.read_text("enum IMyEnum { IME_A = 1 };\nvoid use_win_enum(enum IMyEnum *p);\n")
+        clf_w = bind_classify.Classifier("Mod.WinE", self.convs["windows"], surf, rw_en.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full)
+        with self.assertRaises(bind_classify.BindingError):
+            clf_w.classify_all(["use_win_enum"], [("w.h", False)])
 
     def test_jvm_classfile_and_jar_reader(self):
         class_bytes = build_synthetic_classfile()

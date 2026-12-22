@@ -149,6 +149,7 @@ surface handle;
 	param = "{type} {name}",
 	paramCloses = "@closes {type} {name}",
 	nonNegCheck = "\tif ({name} < 0) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	lenMaxCheck = "\tif ({name}.length > {max_val}) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	strDecl = "\tMemoryRange<u8>? {name}_buf = null;\n\tAddress<u8> {name}_raw = @externNull<u8>();",
 	strFill = "\tvar {name}_tmp = {name}.toNullTerminatedBytes();\n\t{name}_buf = {name}_tmp;\n\t{name}_raw = @externRangeStart({name}_tmp);",
 	optStrFill = "\tif ({name} != null) {{\n\t\tvar {name}_tmp = {name}.toNullTerminatedBytes();\n\t\t{name}_buf = {name}_tmp;\n\t\t{name}_raw = @externRangeStart({name}_tmp);\n\t}}",

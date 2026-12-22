@@ -518,6 +518,119 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertEqual(subprocess.check_output([ro.executable], text=True).strip(),
                              "tid=true sub=9 fl=true u64=true fs=7 pb=5 sh=4")
 
+    def test_hermetic_includes_pragma_once_and_narrow_len_guard(self):
+        with tempfile.TemporaryDirectory(prefix="btrc-r13-") as td:
+            tmp = Path(td)
+            store = tmp / "store"
+            # 1. Quoted `#include "sib.h"` inside `sdk-header = ["sub/a.h"]`: edit invalidates cache cleanly.
+            pkg_sib = make_package(tmp, "SibApp", {
+                "inc/sub/a.h": '#include "sib.h"\n',
+                "inc/sub/sib.h": "static inline int sib_val(void) { return 11; }\n",
+                "btrc.toml": (
+                    '[[native.bindings]]\nmodule = "SibApp.Mod"\nconventions = "c"\n'
+                    'include-dirs = ["inc"]\nsdk-header = ["sub/a.h"]\nsymbols = ["sib_val"]\n'
+                ),
+                "Main.btrc": "import SibApp.Mod;\nvoid main() {\n\tstring.printLine(f\"{sib_val()}\");\n}\n",
+            })
+            r1 = build.build(pkg_sib, store, jobs=1)
+            self.assertEqual(r1.diagnostics, [], r1.diagnostics)
+            self.assertEqual(subprocess.check_output([r1.executable], text=True).strip(), "11")
+            (pkg_sib / "inc" / "sub" / "sib.h").write_text("static inline int sib_val(void) { return 22; }\n")
+            r2 = build.build(pkg_sib, store, jobs=1)
+            self.assertEqual(r2.diagnostics, [], r2.diagnostics)
+            self.assertEqual(subprocess.check_output([r2.executable], text=True).strip(), "22")
+            # ObjC inside quoted sibling of sdk-header MUST fail E0144 (never E0900).
+            (pkg_sib / "inc" / "sub" / "sib.h").write_text("@interface SibObj : NSObject\n@end\nstatic inline int sib_val(void) { return 33; }\n")
+            r3 = build.build(pkg_sib, store, jobs=1)
+            self.assertTrue(any("E0144" in d for d in r3.diagnostics), r3.diagnostics)
+            self.assertFalse(any("E0900" in d for d in r3.diagnostics), r3.diagnostics)
+            # `-iquote <root>` ObjC `root/q.h` shadowing `inc/q.h` via quoted include in sdk-header -> E0144.
+            pkg_q = make_package(tmp, "QuoteObjc", {
+                "loc.h": "static inline int loc_fn(void) { return 1; }\n",
+                "q.h": "@interface QObj : NSObject\n@end\nstatic inline int q_fn(void) { return 1; }\n",
+                "inc/sub/a.h": '#include "q.h"\n',
+                "inc/q.h": "static inline int q_fn(void) { return 2; }\n",
+                "btrc.toml": (
+                    '[[native.bindings]]\nmodule = "QuoteObjc.Mod"\nconventions = "apple"\n'
+                    'include-dirs = ["inc"]\nsdk-header = ["sub/a.h"]\nheader = ["loc.h"]\n'
+                    'symbols = ["q_fn"]\n'
+                ),
+                "Main.btrc": "import QuoteObjc.Mod;\nvoid main() {}\n",
+            })
+            rq = build.build(pkg_q, store, jobs=1)
+            self.assertTrue(any("E0144" in d for d in rq.diagnostics), rq.diagnostics)
+            self.assertFalse(any("E0900" in d for d in rq.diagnostics), rq.diagnostics)
+            # 2. Hermetic `compile_c` cwd: caller cwd's `api.h` MUST NOT shadow TargetPkg's `api.h`.
+            caller_dir = tmp / "CallerCwd"
+            caller_dir.mkdir()
+            (caller_dir / "api.h").write_text("static inline int api_num(void) { return 999; }\n")
+            pkg_cwd = make_package(tmp, "TargetPkg", {
+                "api.h": "static inline int api_num(void) { return 42; }\n",
+                "btrc.toml": (
+                    '[[native.bindings]]\nmodule = "TargetPkg.Api"\nconventions = "c"\n'
+                    'header = ["api.h"]\nsymbols = ["api_num"]\n'
+                ),
+                "Main.btrc": "import TargetPkg.Api;\nvoid main() {\n\tstring.printLine(f\"{api_num()}\");\n}\n",
+            })
+            prev_cwd = os.getcwd()
+            try:
+                os.chdir(caller_dir)
+                rc = build.build(pkg_cwd, store, jobs=1)
+            finally:
+                os.chdir(prev_cwd)
+            self.assertEqual(rc.diagnostics, [], rc.diagnostics)
+            self.assertEqual(subprocess.check_output([rc.executable], text=True).strip(), "42")
+            # 3. `#pragma once` cache identity (`root_ids`): same file vs two distinct identical files.
+            dup_body = "#pragma once\nstatic inline int dup_once(void) { return 1; }\n"
+            pkg_po = make_package(tmp, "PragmaApp", {
+                "dup.h": dup_body,
+                "inc/dup.h": dup_body,
+                "btrc.toml": (
+                    '[[native.bindings]]\nmodule = "PragmaApp.Mod"\nconventions = "c"\n'
+                    'include-dirs = ["."]\nsdk-header = ["dup.h"]\nheader = ["dup.h"]\nsymbols = ["dup_once"]\n'
+                ),
+                "Main.btrc": "import PragmaApp.Mod;\nvoid main() {\n\tstring.printLine(f\"{dup_once()}\");\n}\n",
+            })
+            rp1 = build.build(pkg_po, store, jobs=1)
+            self.assertEqual(rp1.diagnostics, [], rp1.diagnostics)
+            (pkg_po / "btrc.toml").write_text(
+                '[[native.bindings]]\nmodule = "PragmaApp.Mod"\nconventions = "c"\n'
+                'include-dirs = ["inc"]\nsdk-header = ["dup.h"]\nheader = ["dup.h"]\nsymbols = ["dup_once"]\n'
+            )
+            rp2 = build.build(pkg_po, store, jobs=1)
+            self.assertTrue(rp2.diagnostics, "distinct identical #pragma once files must not stale-hit cache")
+            # 4. Narrow buffer length `lenMaxCheck` runtime guard (prevents 300 -> 44 u8 truncation!).
+            pkg_len = make_package(tmp, "LenGuardApp", {
+                "sum.h": (
+                    "#include <stdint.h>\n"
+                    "static inline int sum_u8(const uint8_t *buf, uint8_t len) {\n"
+                    "  int s = 0; for (int i = 0; i < (int)len; i++) s += buf[i]; return s;\n}\n"
+                ),
+                "btrc.toml": (
+                    '[[native.bindings]]\nmodule = "LenGuardApp.Sum"\nconventions = "c"\n'
+                    'header = ["sum.h"]\nsymbols = ["sum_u8"]\n'
+                ),
+                "Main.btrc": (
+                    "import LenGuardApp.Sum;\n"
+                    "void main() {\n"
+                    "\tMemoryRange<u8> small = MemoryRange.allocate<u8>(4);\n"
+                    "\tfor (i64 i = 0; i < 4; i += 1) { small[i] = 10; }\n"
+                    "\ti32 s = sum_u8(small);\n"
+                    "\tMemoryRange<u8> big = MemoryRange.allocate<u8>(300);\n"
+                    "\tstring trapped = \"no\";\n"
+                    "\ttry {\n"
+                    "\t\tsum_u8(big);\n"
+                    "\t} catch (PlatformError e) {\n"
+                    "\t\ttrapped = e.operation;\n"
+                    "\t}\n"
+                    "\tstring.printLine(f\"sum={s} trap={trapped}\");\n"
+                    "}\n"
+                ),
+            })
+            rl = build.build(pkg_len, store, jobs=1)
+            self.assertEqual(rl.diagnostics, [], rl.diagnostics)
+            self.assertEqual(subprocess.check_output([rl.executable], text=True).strip(), "sum=40 trap=sum_u8")
+
 
 if __name__ == "__main__":
     unittest.main()

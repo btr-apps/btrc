@@ -102,9 +102,9 @@ def collect_includes(roots: list[tuple[bool, Path]], conv: conventions.Conventio
         for kw, rest in bind_scan._iter_c11_lines(cur.read_text(errors="replace"), conv):
             if kw not in s_inc or not (im := bind_scan.INC_ARG.match(rest)):
                 continue
-            inc_sdk = rest.startswith("<") or cur_sdk
+            angled = rest.startswith("<")
             target, missed, hit_sdk = bind_scan.resolve_header_traced(
-                im.group(1), inc_sdk, search_dirs, None if inc_sdk else cur.parent, conv,
+                im.group(1), angled, search_dirs, None if angled else cur.parent, conv,
                 sdk_fallback=True, quote_dirs=quote_dirs)
             new_m = [c for c in missed if c not in miss_seen]
             miss_seen.update(new_m)
@@ -113,10 +113,11 @@ def collect_includes(roots: list[tuple[bool, Path]], conv: conventions.Conventio
                 if target not in idx_of:
                     idx_of[target] = len(roots) + len(extras)
                     extras.append(target)
-                edges.append([pidx, idx_of[target], im.group(1), hit_sdk])
-                nxt_depth = min(depth - 1, sdk_depth - 1) if hit_sdk and not cur_sdk else depth - 1
-                if visited.get((target, hit_sdk), -1) < nxt_depth:
-                    found.append((target, hit_sdk, nxt_depth))
+                child_sdk = hit_sdk or cur_sdk
+                edges.append([pidx, idx_of[target], im.group(1), child_sdk])
+                nxt_depth = min(depth - 1, sdk_depth - 1) if child_sdk and not cur_sdk else depth - 1
+                if visited.get((target, child_sdk), -1) < nxt_depth:
+                    found.append((target, child_sdk, nxt_depth))
         stack.extend(reversed(found))
     return extras, missing, edges
 
@@ -167,7 +168,9 @@ def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool
         found_ex, missing_ex, edges = collect_includes(roots, conv, inc_dirs, quote_dirs)
         extras = [str(p) for p in found_ex]
         absent.extend(str(p) for p in missing_ex)
-    return files, extras, convs, sorted(set(absent)), edges, has_sdk, has_local_c, diags
+    seen_roots: dict[str, int] = {}
+    root_ids = [seen_roots.setdefault(real, len(seen_roots)) for _, _, real in files]
+    return files, extras, convs, sorted(set(absent)), [root_ids, edges], has_sdk, has_local_c, diags
 
 
 def run_bind_job(job: dict) -> bytes:
@@ -187,7 +190,7 @@ def run_bind_job(job: dict) -> bytes:
         byte_types = frozenset(name for name, (lo, hi) in type_ranges.items() if lo >= -128 and hi <= 255)
         if conv.reader == "c":
             c_reader = bind_c.CReader(conv, [Path(d) for d in job.get("search_dirs", ())], type_ranges,
-                                      [Path(d) for d in job.get("quote_dirs", ())])
+                                      [Path(d) for d in job.get("quote_dirs", ())], surf.part("module", "rawBool"))
             for name, is_sdk, real in files:
                 c_reader.read_header(name, real, 2 if is_sdk else 8, is_sdk)
             unit = c_reader.unit
@@ -210,7 +213,7 @@ def run_bind_job(job: dict) -> bytes:
                 "report": classified.report_json, "digest": classified.digest,
                 "diagnostics": [["btrc.lock", 0, 0, "E0145", msg]],
             }, sort_keys=True).encode()
-        source = bind_emit.emit_module(surf, conv, classified, unit, float_types)
+        source = bind_emit.emit_module(surf, conv, classified, unit, float_types, type_ranges)
     except (BindingError, reader.LanguageError, OSError, ValueError, IndexError, KeyError, zipfile.BadZipFile) as err:
         code = err.code if isinstance(err, BindingError) else "E0144"
         return json.dumps({"diagnostics": [["btrc.toml", 0, 0, code, str(err)]]}).encode()

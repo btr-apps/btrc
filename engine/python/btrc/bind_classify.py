@@ -12,7 +12,7 @@ from .bind_rules import (check_const_scalar, check_helper_headers, check_status_
                          consumes_result, format_c_abi, int_lit_type, is_callback_ref, is_non_handle_type,
                          is_valid_out_array, norm_handle_key, pascal_handle, prefix_hit, resolve_alias, ret_ownership,
                          safe_ident, safe_param_name, status_rule, validate_choice_set)
-from .bind_scan import eval_int
+from .bind_eval import parse_const_int
 from .conventions import (BindingError, BoundConst, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit, Surface,
                           validate_override)
@@ -403,7 +403,7 @@ class Classifier:
             elif sym in self.unit.consts:
                 c = self.unit.consts[sym]
                 if enforce_c_hdr and not_c11(c.header_path):
-                    if not (c.is_macro and eval_int(c.value, {}) is not None):
+                    if not (c.is_macro and parse_const_int(c.value) is not None):
                         raise self._err(f"C constant '{sym}' comes from non-C11 header '{c.header}'")
                     consts.append(self.classify_const(c, sym, True))
                 else:

@@ -13,6 +13,7 @@ from .conventions import Convention
 EVAL_TOKEN = re.compile(r'@[A-Za-z_]\w*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|0[bB][01]+[uUlL]*|\d+[uUlL]*|'
                         r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\.\.\.|<<|>>|<=|>=|==|!=|&&|\|\||[^\s]')
 INT_LIT = re.compile(r'^(?:0[xX][0-9A-Fa-f]+|0[bB][01]+|\d+)[uUlL]*$')
+DEC_INT = re.compile(r'^-?\d+$')
 CHAR_ESC = {"n": 10, "r": 13, "t": 9, "\\": 92, "'": 39, '"': 34, "a": 7, "b": 8, "f": 12, "v": 11}
 
 
@@ -41,24 +42,40 @@ def cast_spec(conv: Convention, type_ranges: dict[str, tuple[int, int]] | None =
     return frozenset(words), ranges, drop
 
 
-def convert_c_const(val: int, rng: tuple[int, int] | None, fallback_k: int) -> tuple[int, int] | None:
+def convert_c_const(val: int, rng: tuple[int, int] | None, is_bool: bool = False) -> tuple[int, int] | None:
     """Converts an evaluated constant value to a declared C scalar type's range and arithmetic kind."""
+    if is_bool:
+        return (val, 0) if val in (0, 1) else None
     if rng is None:
-        return val, fallback_k
+        return None
     lo, hi = rng
     if lo == 0 and hi > 0:
         return val & hi, (3 if hi == 0xFFFFFFFFFFFFFFFF else (1 if hi == 0xFFFFFFFF else 0))
     return (val, 2 if hi > 0x7FFFFFFF else 0) if lo <= val <= hi else None
 
 
-def next_enum_val(val: int, k: int) -> tuple[int, int]:
+def next_enum_val(val: int, k: int) -> tuple[int, int] | None:
     """Advances an enum value by 1, promoting its arithmetic kind across 32/64-bit boundaries."""
     nv = val + 1
-    if (k == 0 and nv > 0x7FFFFFFF) or (k == 1 and nv > 0xFFFFFFFF):
+    if nv > 0xFFFFFFFFFFFFFFFF:
+        return None
+    if k == 0 and nv > 0x7FFFFFFF:
         return nv, 2
+    if k == 1 and nv > 0xFFFFFFFF:
+        return nv, 3
     if k == 2 and nv > 0x7FFFFFFFFFFFFFFF:
         return nv, 3
     return nv, k
+
+
+def enum_underlying_kind(items: list[tuple[str, int]]) -> int:
+    """Chooses Clang/C11 underlying arithmetic kind for a plain C enum from its enumerator values."""
+    lo, hi = min(v for _, v in items), max(v for _, v in items)
+    if -0x80000000 <= lo and hi <= 0x7FFFFFFF:
+        return 0
+    if 0 <= lo and hi <= 0xFFFFFFFF:
+        return 1
+    return 2 if (-0x8000000000000000 <= lo and hi <= 0x7FFFFFFFFFFFFFFF) else 3
 
 
 def _parse_char_lit(tok: str) -> int | None:
@@ -107,11 +124,13 @@ def _parse_int_lit(tok: str, ul_w: int = -1) -> tuple[int, int] | None:
     except ValueError:
         return None
     if v > 0xFFFFFFFFFFFFFFFF:
-        return None if ("u" in suf or is_nondec) else (v, 2)
+        return None
     if "u" in suf:
         if "ll" in suf or v > 0xFFFFFFFF:
             return v, 3
         return (v, 3 if ul_w == 64 else (1 if ul_w == 32 else -2)) if "l" in suf else (v, 1)
+    if not is_nondec and v > 0x7FFFFFFFFFFFFFFF:
+        return None
     if "ll" in suf:
         return v, (3 if is_nondec and v > 0x7FFFFFFFFFFFFFFF else 2)
     if "l" in suf:
@@ -197,6 +216,10 @@ def eval_int_typed(expr: str, known: dict[str, int | tuple[int, int]],
         t = toks[pos]
         if t in ("-", "+", "~"):
             pos += 1
+            if (t == "-" and pos < len(toks) and "u" not in toks[pos].lower()
+                    and toks[pos].rstrip("lL") == "9223372036854775808"):
+                pos += 1
+                return -0x8000000000000000, 2
             if (v := atom()) is None:
                 return None
             return v if t == "+" else _wrap_int(-v[0] if t == "-" else ~v[0], v[1], True)
@@ -240,3 +263,9 @@ def eval_int(expr: str, known: dict[str, int | tuple[int, int]],
     """Evaluates C integer constant expressions and returns the integer value or None."""
     res = eval_int_typed(expr, known, cast_types, cast_ranges, drop_quals)
     return None if res is None else res[0]
+
+
+def parse_const_int(val_str: str) -> int | None:
+    """Parses a pre-evaluated decimal integer string or evaluates a foreign integer literal expression."""
+    s = val_str.strip()
+    return int(s) if DEC_INT.match(s) else eval_int(s, {})

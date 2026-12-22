@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from . import bind_scan
+from . import bind_eval
 from .bind_rules import consumes_result, format_c_abi
 from .conventions import (BindingError, BoundConst, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawUnit, Surface)
@@ -100,7 +100,7 @@ def _emit_extern(surf: Surface, conv: Convention, fn: BoundFunc, unit: RawUnit) 
 
 
 def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
-               float_types: frozenset[str]) -> str:
+               float_types: frozenset[str], type_ranges: dict[str, tuple[int, int]] | None = None) -> str:
     wp = lambda k: surf.part("wrapper", k)
     raw_i64 = surf.part("module", "rawI64")
     closes_ps = [p for p in fn.params if p.role == "handle" and p.ownership == "consumed"
@@ -139,6 +139,10 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
         elif p.role == "buffer":
             arg_by_idx[p.orig_idx] = wp("rangeArg").format(name=p.name)
             if p.paired_idx >= 0:
+                if type_ranges and p.len_type:
+                    lr = type_ranges.get(p.len_type)
+                    if lr is not None and lr[1] < (1 << 63) - 1:
+                        preps.append(wp("lenMaxCheck").format(name=p.name, max_val=lr[1], op=fn.name))
                 len_t = (p.len_type or raw_i64) if fn.kind == "objc_msg" else raw_i64
                 if len_t != raw_i64:
                     arg_by_idx[p.paired_idx] = wp("rangeLenCast").format(len_type=len_t, name=p.name)
@@ -318,12 +322,12 @@ def _emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[st
             if c.value in (tb, fb):
                 val_s = c.value
             else:
-                ev = bind_scan.eval_int(c.value, {})
+                ev = bind_eval.parse_const_int(c.value)
                 if ev not in (0, 1):
                     raise BindingError("E0144", f"non-C constant '{c.symbol}' has invalid literal '{c.value}'")
                 val_s = tb if ev == 1 else fb
             return surf.part("value_const", "lit").format(type=c.btrc_type, name=c.name, value=val_s)
-        ev = bind_scan.eval_int(c.value, {})
+        ev = bind_eval.parse_const_int(c.value)
         if ev is None:
             raise BindingError("E0144", f"non-C constant '{c.symbol}' has non-literal value '{c.value}'")
         return surf.part("value_const", "lit").format(type=c.btrc_type, name=c.name, value=str(ev))
@@ -345,7 +349,8 @@ def _emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[st
 
 
 def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: RawUnit,
-                float_types: frozenset[str] = frozenset()) -> str:
+                float_types: frozenset[str] = frozenset(),
+                type_ranges: dict[str, tuple[int, int]] | None = None) -> str:
     """Renders the complete safe `.btrc` source for `mod` using `@surface` templates."""
     hdrs = [surf.part("module", "sysHeader" if is_sdk else "localHeader").format(header=h)
             for h, is_sdk in mod.headers if mod.reader == "c" and (h, is_sdk) not in unit.objc_headers]
@@ -371,5 +376,5 @@ def emit_module(surf: Surface, conv: Convention, mod: ClassifiedModule, unit: Ra
         vlines = ",\n".join(surf.part("choice_set", "variant").format(name=vn, value=vv) for vn, vv in variants)
         blocks.append(surf.main("choice_set").format(name=ename, underlying=under, variants=vlines))
     blocks.extend(_emit_const(surf, mod.reader, c, mod.handles) for c in mod.consts)
-    blocks.extend(_emit_func(surf, fn, mod.handles, float_types) for fn in mod.functions)
+    blocks.extend(_emit_func(surf, fn, mod.handles, float_types, type_ranges) for fn in mod.functions)
     return surf.main("module").format(module=mod.module, headers="\n".join(hdrs), body="\n\n".join(blocks))

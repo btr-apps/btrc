@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from .bind_scan import eval_int
+from .bind_eval import parse_const_int
 from .conventions import Convention, HandleSpec, RawConst, RawFunc, RawTypeRef, RawUnit, Surface
 
 WORD_SPLIT = re.compile(r"[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z0-9]+")
@@ -200,10 +200,10 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
     s = raw.strip()
     ptrs = s.count("*")
     has_ptr = s.endswith("*")
-    if (no_aggregate or (is_ptr_handle and ptrs == 0)) and c_tag:
+    enum_kw = conv.first_token("enum_kw")
+    if ((no_aggregate or (is_ptr_handle and ptrs == 0)) and c_tag) or (enum_kw and c_tag == enum_kw):
         return True
     base = norm_handle_key(s.rstrip("*").strip(), conv.first_token("const_tok"))
-    enum_kw = conv.first_token("enum_kw")
     cur, seen = base, set()
     while cur and cur not in seen:
         if cur in conv.type_maps:
@@ -259,7 +259,7 @@ def validate_choice_set(td, sym: str, conv: Convention, raw_i32: str, int_types:
 def int_lit_type(val_str: str, sym_key: str, raw_i64: str, raw_u64: str,
                  type_ranges: dict[str, tuple[int, int]]) -> tuple[str, str | None]:
     """Selects `raw_i64` then `raw_u64` for an integer macro literal, rejecting out-of-range values."""
-    ev = eval_int(val_str, {})
+    ev = parse_const_int(val_str)
     if ev is None:
         return "", f"constant '{sym_key}' has non-literal value '{val_str}'"
     for bt in (raw_i64, raw_u64):
@@ -290,11 +290,11 @@ def check_const_scalar(c: RawConst, sym_key: str, bt: str, surf: Surface,
     if bt == surf.part("module", "rawBool"):
         if c.value in (surf.part("wrapper", "trueBool"), surf.part("wrapper", "zeroBool")):
             return None
-        ev = eval_int(c.value, {})
+        ev = parse_const_int(c.value)
         if ev is None or c.c_tag == "long" or ev not in (0, 1):
             return f"constant '{sym_key}' has invalid flag literal '{c.value}'"
         return None
-    ev = eval_int(c.value, {})
+    ev = parse_const_int(c.value)
     if ev is None:
         return f"non-C constant '{sym_key}' has non-literal value '{c.value}'"
     if (rng := type_ranges.get(bt)) is None:

@@ -238,26 +238,66 @@ def strip_array_dims(toks: list[str], eval_fn) -> tuple[list[str], int | None, b
     return cur, 0, True
 
 
-def split_callable_typedef(toks: list[str], block_ops: frozenset[str]
-                           ) -> tuple[str, str, list[str], list[str]] | None:
-    """Extracts `(name, kind, ret_toks, param_toks)` from fn-ptr, block, bare-fn, or ptr-to-array typedefs."""
-    lp = next((i for i, t in enumerate(toks) if t == "("), -1)
-    if lp <= 0:
+def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str],
+                       s_c_tags: frozenset[str]) -> tuple[list[str], list[str]]:
+    """Splits a C11 typedef's first declarator into `(base_specifiers, declarator_tokens)`."""
+    cv = s_const | conv.syntax_set("ptr_drop_qual")
+    tmods = conv.syntax_set("qualifiers") - cv
+    k, n = 0, len(toks)
+    while k < n and toks[k] in cv:
+        k += 1
+    if k < n and toks[k] in s_c_tags:
+        k += 1
+        if k < n and toks[k].isidentifier():
+            k += 1
+    elif k < n and toks[k] in tmods:
+        while k < n and toks[k] in (tmods | cv):
+            k += 1
+        if k < n and toks[k] in conv.type_maps:
+            k += 1
+    elif k < n and toks[k].isidentifier():
+        k += 1
+    while k < n and toks[k] in cv:
+        k += 1
+    return toks[:k], toks[k:]
+
+
+def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: frozenset[str],
+                       eval_fn) -> tuple[str, int, str, int | None, bool] | None:
+    """Recursively parses one C/ObjC declarator into `(name, ptrs, kind, arr_len, had_arr)`."""
+    i, ptrs, is_blk = 0, 0, False
+    while i < len(toks) and (toks[i] == "*" or toks[i] in block_ops or toks[i] in drop_quals):
+        if toks[i] == "*" or toks[i] in block_ops:
+            is_blk = is_blk or toks[i] in block_ops
+            ptrs += 1
+        i += 1
+    core = toks[i:]
+    if not core:
         return None
-    rp1 = skip_balanced(toks, lp, "(", ")")
-    if rp1 < len(toks) and toks[rp1] in ("(", "["):
-        inner = toks[lp + 1:rp1 - 1]
-        if any(t == "*" or t in block_ops for t in inner):
-            cut = next((i for i, t in enumerate(inner) if t in ("[", "(")), len(inner))
-            ids = [t for t in inner[:cut] if t.isidentifier()]
-            if ids:
-                if toks[rp1] == "[":
-                    return ids[-1], "ptr_array", toks[:lp], []
-                rp2 = skip_balanced(toks, rp1, "(", ")") - 1
-                return ids[-1], "callable_sig", toks[:lp], toks[rp1 + 1:rp2]
-    elif lp > 1 and toks[lp - 1].isidentifier() and rp1 == len(toks):
-        return toks[lp - 1], "callable_sig", toks[:lp - 1], toks[lp + 1:rp1 - 1]
-    return None
+    if core[0] == "(":
+        rp = skip_balanced(core, 0, "(", ")")
+        sub = parse_c_declarator(core[1:rp - 1], block_ops, drop_quals, eval_fn)
+        if sub is None:
+            return None
+        name, sp, sk, sa, sh = sub
+        suf = core[rp:]
+        if suf and suf[0] == "(":
+            return name, ptrs + sp, "callable", None, False
+        if suf and suf[0] == "[":
+            if sp > 0 or sk != "plain":
+                return name, ptrs + sp, "ptr_array" if sk == "plain" else sk, 0, True
+            _, alen, harr = strip_array_dims(["_"] + suf, eval_fn)
+            return name, ptrs, "plain", alen, harr
+        return name, ptrs + sp, "callable" if is_blk else sk, sa, sh
+    if not core[0].isidentifier():
+        return None
+    name, suf = core[0], core[1:]
+    if is_blk or (suf and suf[0] == "("):
+        return name, ptrs, "callable", None, False
+    if suf and suf[0] == "[":
+        _, alen, harr = strip_array_dims([name] + suf, eval_fn)
+        return name, ptrs, "plain", alen, harr
+    return (name, ptrs, "plain", None, False) if not suf else None
 
 
 def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str],
@@ -283,7 +323,8 @@ def find_decl_end(toks: list[str], pos: int, tag_kws: frozenset[str],
         elif t == "}" and db > 0:
             db -= 1
             nxt = toks[pos + 1] if pos + 1 < len(toks) else ";"
-            if db == 0 and dp == 0 and (not is_tag or (nxt not in (";", "*", ",") and not nxt.isidentifier())):
+            if (db == 0 and dp == 0
+                    and (not is_tag or (nxt not in (";", "*", ",", "(", "^") and not nxt.isidentifier()))):
                 return pos + 1
         elif t == ";" and dp == 0 and db == 0:
             return pos
@@ -302,9 +343,11 @@ def split_fn_proto(stmt: list[str], attr_paren: frozenset[str]) -> tuple[list[st
             i = skip_balanced(stmt, i + 1, "(", ")")
             continue
         if t == "(":
-            if i == 0 or not stmt[i - 1].isidentifier():
+            if i == 0 or not stmt[i - 1].isidentifier() or (i + 1 < n and stmt[i + 1] in ("*", "^")):
                 return None
             rp = skip_balanced(stmt, i, "(", ")") - 1
+            if rp + 1 < n and stmt[rp + 1] in ("(", "["):
+                return None
             tail = stmt[rp + 1:]
             brace = next((k for k, tok in enumerate(tail) if tok == "{"), len(tail))
             return stmt[:i], stmt[i + 1:rp], tail[:brace]

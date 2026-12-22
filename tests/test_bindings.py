@@ -55,7 +55,7 @@ class BindingGeneratorTests(unittest.TestCase):
                                        overrides or {}, self.byte_types, int_types, self.signed_types, self.type_ranges)
         mod = clf.classify_all(symbols, headers)
         conventions.finalize_report(mod, conv, overrides or {})
-        src = bind_gen.emit_module(self.surf, conv, mod, unit, self.float_types)
+        src = bind_gen.emit_module(self.surf, conv, mod, unit, self.float_types, self.type_ranges)
         return mod, src
 
     def test_all_six_convention_families_and_edge_cases(self):
@@ -92,6 +92,7 @@ class BindingGeneratorTests(unittest.TestCase):
             "enum PartialBad { GoodA = 1, BadB = UNKNOWN_X + 1, PoisonC };\n"
             "struct passwd *getpwuid(int uid);\n"
             "int measure(const char * __restrict label, unsigned char *buf, size_t len, int *outValue);\n"
+            "int measure_u32(unsigned char *buf, unsigned int len);\n"
             "void takes_unsized(unsigned char buf[], size_t len);\n"
             "void takes_2d(int mat[2][3]);\n"
             "int bad_const_ptr(char * const p);\n"
@@ -143,14 +144,16 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertNotIn("__attribute__", rc.unit.types)
         self.assertIn("PackedHdr", rc.unit.types)
         self.assertEqual(rc.unit.types["PPackedHdr"].target.raw, "_PackedHdr *")
-        self.assertNotIn("OnlyPtr", rc.unit.types)
+        self.assertEqual(rc.unit.types["OnlyPtr"].target.base, "__anon_s")
         self.assertIn("getpwuid", rc.unit.functions)
         self.assertIn("after_foo", rc.unit.functions)
         self.assertIn("real_c11", rc.unit.functions)
         self.assertNotIn(("<memory>", False), rc.unit.objc_headers)
-        m_c, s_c = self._classify_emit("c", rc.unit, ["measure", "takes_unsized", "default", "after_foo", "c11_ok",
+        m_c, s_c = self._classify_emit("c", rc.unit, ["measure", "measure_u32", "takes_unsized", "default", "after_foo", "c11_ok",
                                                       "kOptStr", "kUnannStr", "kNullText", "col_str", "col_buf",
                                                       "foo", "raw_foo"], [("m.h", False)])
+        self.assertIn("if (buf.length > 4294967295)", s_c)
+        self.assertNotIn("if (buf.length > 9223372036854775807)", s_c)
         self.assertIn("public string? kNullText()", s_c)
         for bad_en in ("DupEnum", "BigEnum"):
             with self.assertRaises(bind_classify.BindingError):
