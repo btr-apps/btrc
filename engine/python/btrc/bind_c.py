@@ -27,9 +27,9 @@ class CReader:
                  bool_type: str = ""):
         self.conv, self.search_dirs, self.quote_dirs, self.unit, self.bool_type = (
             conv, list(search_dirs), list(quote_dirs), RawUnit(), bool_type)
-        self.visited, self.seen_files, self.top_paths = {}, set(), set()
+        self.visited, self.seen_files, self.top_paths, self._def_seq = {}, set(), set(), 0
         self.hdr_children, self.hdr_parents, self.top_aliases = {}, {}, {}
-        self.enum_vals, self.macros, self._def_recs, self._sym_defs, self._alias_deps = {}, {}, [], {}, {}
+        self.enum_vals, self.macros, self._active_defs, self._sym_defs, self._alias_deps = {}, {}, {}, {}, {}
         cw, self.cast_ranges, self.drop_quals = cast_spec(conv, type_ranges)
         self.cast_words, self._base_cast_ranges = set(cw), dict(self.cast_ranges)
         cs = conv.syntax_set
@@ -44,7 +44,7 @@ class CReader:
         self.s_forbid = self.s_c_tags | cs("c_type_kw")
         self.s_bad_qual = (cs("qualifiers") - self.s_forbid - self.drop_quals) | self.s_at
         self._decl_args = (self.s_block, self.drop_quals, self._eval, self.s_const,
-                           self.s_forbid, self.s_bad_qual, self._known_type, self.s_at)
+                           self.s_forbid, self.s_bad_qual, self._known_type, self.s_at, self.s_c_tags)
         self._unb_skip = self.s_forbid | self.drop_quals | self.s_bad_qual
         self._bad_cast_toks = cs("c_type_kw") | self.s_bad_qual
         self.s_attr_paren = self.s_ign | conv.syntax_union("storage", "avail_macro", "sal_in_reads", "sal_out_writes")
@@ -132,35 +132,36 @@ class CReader:
                     has_objc = self.read_header(inc_name, inc_path, nxt, c_sdk, False) or has_objc
             else:
                 dn, db = payload
+                for tk in (self._active_defs.pop(dn, None) or (0, "", "", None, ()))[4]:
+                    self._sym_defs[tk].discard(dn)
                 self._record_macro(dn, db, hdr, real)
-                if any(ch.isalpha() or ch == "_" for ch in db):
-                    idx = len(self._def_recs)
-                    self._def_recs.append((dn, db, hdr, real))
-                    for tk in C_TOKEN.findall(db):
-                        if tk.isidentifier():
-                            self._sym_defs.setdefault(tk, set()).add(idx)
+                if any(ch.isalpha() or ch == "_" for ch in db) and (
+                        deps := frozenset(tk for tk in C_TOKEN.findall(db) if tk.isidentifier())):
+                    self._def_seq += 1
+                    self._active_defs[dn] = (self._def_seq, db, hdr, real, deps)
+                    for tk in deps:
+                        self._sym_defs.setdefault(tk, set()).add(dn)
             di += 1
         return di, has_objc
 
     def _replay_defs(self, changed: set[str]) -> None:
         q, dirty = list(changed), set()
         while q:
-            for idx in self._sym_defs.get(q.pop(), ()):
-                if idx not in dirty:
-                    dirty.add(idx)
-                    q.append(self._def_recs[idx][0])
+            for dn in self._sym_defs.get(q.pop(), ()):
+                if dn not in dirty:
+                    dirty.add(dn)
+                    q.append(dn)
         if not dirty:
             return
-        recs = [self._def_recs[i] for i in sorted(dirty)]
-        names = {r[0] for r in recs}
-        for dn in names:
+        recs = sorted((self._active_defs[dn][0], dn, *self._active_defs[dn][1:4]) for dn in dirty)
+        for _, dn, _, _, _ in recs:
             self.enum_vals.pop(dn, None)
             self.unit.consts.pop(dn, None)
         for _ in range(min(len(recs) + 1, 32)):
-            prev = {dn: self.enum_vals.get(dn) for dn in names}
-            for rec in recs:
-                self._record_macro(*rec)
-            if {dn: self.enum_vals.get(dn) for dn in names} == prev:
+            prev = {dn: (self.enum_vals.get(dn), self.unit.consts.get(dn)) for _, dn, _, _, _ in recs}
+            for _, dn, db, hdr, real in recs:
+                self._record_macro(dn, db, hdr, real)
+            if {dn: (self.enum_vals.get(dn), self.unit.consts.get(dn)) for _, dn, _, _, _ in recs} == prev:
                 break
 
     def _parse_tokens(self, toks: list[str], header: str, real: Path | None,
@@ -190,7 +191,7 @@ class CReader:
             else:
                 end = find_decl_end(toks, pos, self.s_tags, self.s_attr_paren, self.s_objc_if)
                 if toks[pos:end]:
-                    prev_r = dict(self.cast_ranges) if self._sym_defs else None
+                    prev_r = dict(self.cast_ranges) if self._active_defs else None
                     self._parse_stmt(toks[pos:end], header, assume_nonnull, real)
                     if prev_r is not None and self.cast_ranges != prev_r:
                         chg = {k for k in (prev_r.keys() | self.cast_ranges.keys())
@@ -272,21 +273,19 @@ class CReader:
             self._alias_deps.setdefault(td.target.base, set()).add(name)
         q, seen = [name], set()
         while q:
-            if (cur := q.pop()) in seen:
-                continue
-            seen.add(cur)
-            before = self.cast_ranges.get(cur)
-            sync_cast_range(cur, self.unit.types, self.conv, self._base_cast_ranges, self.cast_ranges,
-                            self.cast_words, self._parse_type_ref, self._bad_cast_toks)
-            if self.cast_ranges.get(cur) != before:
-                q.extend(self._alias_deps.get(cur, ()))
+            if (cur := q.pop()) not in seen:
+                seen.add(cur)
+                before = self.cast_ranges.get(cur)
+                sync_cast_range(cur, self.unit.types, self.conv, self._base_cast_ranges, self.cast_ranges,
+                                self.cast_words, self._parse_type_ref, self._bad_cast_toks)
+                if self.cast_ranges.get(cur) != before or before is None:
+                    q.extend(self._alias_deps.get(cur, ()))
 
     def _mark_unbindable(self, toks: list[str], header: str) -> None:
-        known = frozenset(self.conv.type_maps) | {k for k, v in self.unit.types.items() if v.kind != "unbindable"}
-        for name in failed_decl_names(toks, self._unb_skip, known, self.s_at):
-            if name and name not in self._unb_skip:
-                self.unit.types[name] = RawType(name, "unbindable", header=header)
-                self._sync_cast(name)
+        p_quals, type_kw = self.drop_quals | self.s_bad_qual, self.s_forbid - self.s_c_tags - self.s_at
+        for name in failed_decl_names(toks, p_quals, type_kw, self.s_c_tags, self.s_at, self._known_type):
+            self.unit.types[name] = RawType(name, "unbindable", header=header)
+            self._sync_cast(name)
 
     def _known_type(self, name: str) -> bool:
         ut = self.unit.types.get(name)

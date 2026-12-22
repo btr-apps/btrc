@@ -873,12 +873,54 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 ("windows", "typedef int MY_ATTR (const *HANDLE);\nvoid f(HANDLE h);\n"),
                 ("windows", "typedef int MY_ALIGN(16, HANDLE);\nvoid f(HANDLE h);\n"),
                 ("windows", "typedef int MY_ATTR (HANDLE) MY_AVAIL(10_0);\nvoid f(HANDLE h);\n"),
+                ("apple", "typedef int MY_ATTR (CFBadRef * const);\nvoid f(CFBadRef p);\n"),
+                ("windows", "typedef int MY_ATTR (HANDLE * const) MY_AVAIL(10_0);\nvoid f(HANDLE h);\n"),
+                ("apple", "typedef int MY_ATTR (IOPMAssertionID * volatile);\nvoid f(IOPMAssertionID p);\n"),
+                ("apple", "typedef int MY_ATTR (CFBadRef * restrict);\nvoid f(CFBadRef p);\n"),
+                ("apple", "typedef int MY_ATTR (CFBadRef * _Atomic);\nvoid f(CFBadRef p);\n"),
+                ("apple", "typedef struct _S { int x; } MY_ATTR (CFBadStructRef * const);\nvoid f(CFBadStructRef p);\n"),
+                ("apple", "typedef int (*MY_ATTR)(const *CFBadRef * const);\nvoid f(CFBadRef p);\n"),
+                ("apple", "typedef int MY_ATTR (const (CFBadRef) * const);\nvoid f(CFBadRef p);\n"),
+                ("apple", "typedef int MY_ATTR (_Atomic(CFBadRef));\nvoid f(CFBadRef p);\n"),
+                ("windows", "typedef int MY_ATTR (_Atomic(const *HANDLE));\nvoid f(HANDLE h);\n"),
+                ("windows", "typedef int MY_ATTR (_Atomic(16), HANDLE);\nvoid f(HANDLE h);\n"),
+                ("windows", "typedef int MY_ATTR (_Atomic(int) 16, HANDLE);\nvoid f(HANDLE h);\n"),
+                ("windows", "typedef int MY_ATTR (_Atomic(HANDLE)) MY_SUFFIX;\nvoid f(HANDLE h);\n"),
+                ("windows", "typedef int MY_ATTR (16, _Atomic(HANDLE));\nvoid f(HANDLE h);\n"),
+                ("apple", "typedef int MY_ATTR (_Atomic(CFBadRef) *);\nvoid f(CFBadRef p);\n"),
+                ("windows", "typedef int MY_ATTR (, HANDLE);\nvoid f(HANDLE h);\n"),
+                ("windows", "typedef int MY_ATTR (HANDLE, );\nvoid f(HANDLE h);\n"),
+                ("windows", "typedef int MY_ATTR (int a, 16, _Atomic(HANDLE));\nvoid f(HANDLE h);\n"),
+                ("windows", "typedef int MY_ATTR (size_t < HANDLE >);\nvoid f(HANDLE h);\n"),
             ):
                 rb = bind_c.CReader(convs_l[cn], type_ranges=tr_l)
                 rb.read_text(hdr)
                 with self.assertRaises(conventions.BindingError, msg=hdr):
                     bind_classify.Classifier("Mod.B24", convs_l[cn], surf_l, rb.unit, res_l, {},
                                              byt_l, int_l, sig_l, tr_l).classify_all(["f"], [("b.h", False)])
+            # Round-27: active-def invalidation (no stale #define resurrection) + unknown-base `_sync_cast` purge.
+            for r_src in (
+                "#define K1 (LONG)-1\n#undef K1\n#define K1 42\ntypedef uint8_t LONG;\nenum E { EV = K1 };\n",
+                "#define K1 (LONG)-1\n#define K1 42\ntypedef int *LONG;\nenum E { EV = K1 };\n",
+                "#define OTHER 42\n#define K1 (LONG)-1\n#define K1 OTHER\ntypedef uint8_t LONG;\nenum E { EV = K1 };\n",
+                "#if UNK_C\n#define K1 (LONG)-1\n#else\n#define K1 42\n#endif\ntypedef int *LONG;\nenum E { EV = K1 };\n",
+            ):
+                r_ov = bind_c.CReader(convs_l["windows"], type_ranges=tr_l)
+                r_ov.read_text(r_src)
+                self.assertEqual([r_ov.unit.consts["K1"].value, r_ov.unit.consts["EV"].value], ["42", "42"])
+                self.assertFalse(r_ov.unit.tags["E"].eval_failed)
+            r_cfov = bind_c.CReader(convs_l["apple"], type_ranges=tr_l)
+            r_cfov.read_text('#define K1 (MY_T)-1\n#undef K1\n#define K1 CFSTR("ok")\ntypedef uint8_t MY_T;\n')
+            self.assertEqual((r_cfov.unit.consts["K1"].type_hint, r_cfov.unit.consts["K1"].value), ("CFStringRef", '"ok"'))
+            for cn, s_src in (
+                ("windows", "typedef UNK_T DWORD;\n#define K (DWORD)-1\ntypedef int *UNK_T;\nenum E { EV = K };\n"),
+                ("apple", "typedef __d_sz size_t;\n#define K (size_t)-1\ntypedef float __d_sz;\nenum E { EV = K };\n"),
+                ("apple", "typedef __mid size_t;\ntypedef __leaf __mid;\n#define K (size_t)-1\ntypedef int *__leaf;\nenum E { EV = K };\n"),
+            ):
+                r_sc = bind_c.CReader(convs_l[cn], type_ranges=tr_l)
+                r_sc.read_text(s_src)
+                self.assertNotIn("K", r_sc.unit.consts)
+                self.assertTrue(r_sc.unit.tags["E"].eval_failed)
             r_ok24 = bind_c.CReader(convs_l["apple"], type_ranges=tr_l)
             r_ok24.read_text(
                 "typedef const struct __CFString *CFStringRef;\nDISPATCH_DECL(dispatch_queue);\n"
@@ -887,28 +929,44 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                 "typedef void MyCb3(UnknownType a, size_t len);\n"
                 "typedef void MY_ATTR MyCb4(void (*fn)(dispatch_queue_t));\n"
                 "typedef void *MyCb5(dispatch_queue_t);\n"
+                "typedef void MY_ATTR MyCb6(size_t *);\ntypedef void MY_ATTR MyCb7(CFStringRef *);\n"
+                "typedef void MY_ATTR MyCb8(dispatch_queue_t *);\ntypedef void MyCb9(size_t *) MY_SUFFIX;\n"
+                "typedef void MY_ATTR MyCb10(const uint8_t *buf);\ntypedef void MY_ATTR MyCb11(int [4], IOPMAssertionID);\n"
+                "typedef void MY_ATTR MyCb12(int [1 < 2 ? 4 : 8], CFDataRef d);\n"
                 "typedef void MyArr1(size_t [4]);\ntypedef void MyArr2(CFStringRef [4]);\n"
                 "typedef MY_ATTR struct _S25 { int a, b; size_t n; CFStringRef s; } MyS25;\n"
                 "size_t get_len(void);\nvoid use_str(CFStringRef s);\nconst char *q_lbl(dispatch_queue_t q);\n"
+                "size_t read_b(const uint8_t *buf, size_t len);\nvoid use_d(CFDataRef d);\nint use_a(IOPMAssertionID a);\n"
             )
             m_ok24 = bind_classify.Classifier("Mod.OK24", convs_l["apple"], surf_l, r_ok24.unit, res_l, {},
                                               byt_l, int_l, sig_l, tr_l).classify_all(
-                ["get_len", "use_str", "q_lbl"], [("ok24.h", False)])
+                ["get_len", "use_str", "q_lbl", "read_b", "use_d", "use_a"], [("ok24.h", False)])
             self.assertEqual(m_ok24.functions[0].emitted_result, "i64")
-            # 8. Live macOS: `<dispatch/dispatch.h>` + ptr-returning callback typedefs & transparent_union C11 compile.
+            for cn, ok_h, ok_s in (
+                ("windows", "typedef void MY_ATTR (*MyFn)(void *, HANDLE);\ntypedef void MY_ATTR C2(int, HANDLE);\nint f(HANDLE h);\n", "f"),
+                ("posix", "typedef void MY_ATTR MyCb(const char *, FILE *);\nint f(FILE *fp);\n", "f"),
+            ):
+                r_okw = bind_c.CReader(convs_l[cn], type_ranges=tr_l)
+                r_okw.read_text(ok_h)
+                bind_classify.Classifier("Mod.OKW", convs_l[cn], surf_l, r_okw.unit, res_l, {},
+                                         byt_l, int_l, sig_l, tr_l).classify_all([ok_s], [("okw.h", False)])
+            # 8. Live macOS: `<dispatch/dispatch.h>` + `<Security/SecCertificate.h>` + `<CoreFoundation/CFString.h>`.
             if sys.platform == "darwin" and os.environ.get("SDKROOT"):
                 p_disp = make_package(tmp, "DispLive", {
                     "extra.h": (
                         "#include <dispatch/dispatch.h>\n"
+                        "#include <Security/SecCertificate.h>\n"
+                        "#include <CoreFoundation/CFString.h>\n"
                         "typedef void MyQueueCb(dispatch_queue_t);\n"
                         "typedef void *MyQueuePtrCb(dispatch_queue_t);\n"
                         "typedef void *MyDataPtrCb(dispatch_data_t);\n"
                         "typedef void *MySrcPtrCb(dispatch_source_t);\n"
                         "static inline int touch_tu(dispatch_object_t o) { return o._do != 0; }\n"
+                        "static inline size_t my_copy(const uint8_t *buf, size_t len) { return len; }\n"
                     ),
                     "btrc.toml": (
                         '[[native.bindings]]\nmodule = "DispLive.Mod"\nconventions = "apple"\n'
-                        'header = ["extra.h"]\nsymbols = ["dispatch_queue_get_label", "dispatch_data_get_size", "touch_tu"]\n'
+                        'header = ["extra.h"]\nsymbols = ["dispatch_queue_get_label", "dispatch_data_get_size", "touch_tu", "my_copy"]\n'
                     ),
                     "Main.btrc": (
                         "import DispLive.Mod;\n"

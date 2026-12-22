@@ -85,31 +85,139 @@ def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str
     return toks[:k], toks[k:]
 
 
-def top_group_ops(toks: list[str]) -> tuple[bool, int]:
-    """Returns `(has_top_comma, last_top_ptr_idx)` scanning `toks` at parenthesis/bracket depth 0."""
-    dep, comma, last_p = 0, False, -1
-    for j, x in enumerate(toks):
-        if x in "([":
+def _split_commas_strict(toks: list[str]) -> list[list[str]] | None:
+    """Splits `toks` on top-level commas, returning `None` on empty segments or unbalanced delimiters."""
+    chunks, cur, dep, adep = [], [], 0, 0
+    for t in [*toks, ","] if toks else ():
+        if t in "([{":
             dep += 1
-        elif x in ")]" and dep > 0:
+        elif t in ")]}" and dep > 0:
             dep -= 1
-        elif dep == 0:
-            comma, last_p = (comma or x == ","), (j if x in ("*", "^") else last_p)
-    return comma, last_p
+        elif dep == 0 and t == "<":
+            adep += 1
+        elif dep == 0 and t == ">" and adep > 0:
+            adep -= 1
+        if t == "," and dep == 0 and adep == 0:
+            if not cur:
+                return None
+            chunks, cur = [*chunks, cur], []
+        else:
+            cur.append(t)
+    return None if (dep or adep) else chunks
 
 
-def _param_head(ch: list[str], quals: frozenset[str], s_at: frozenset[str]) -> tuple[int, str, bool]:
-    k0 = 0
-    while k0 < len(ch) and ch[k0] in quals:
-        if ch[k0] in s_at and k0 + 1 < len(ch) and ch[k0 + 1] == "(":
-            return skip_balanced(ch, k0 + 1, "(", ")"), "", True
-        k0 += 1
-    return k0, (ch[k0] if k0 < len(ch) else ""), False
+def _has_top_ptr(toks: list[str]) -> bool:
+    dep = 0
+    for x in toks:
+        dep += 1 if x in "([{" else (-1 if x in ")]}" and dep > 0 else 0)
+        if dep == 0 and x in ("*", "^"):
+            return True
+    return False
 
 
-def failed_decl_names(toks: list[str], skip_toks: frozenset[str],
-                      known: frozenset[str] = frozenset(), s_at: frozenset[str] = frozenset()) -> list[str]:
+def _valid_c_decl(rest: list[str], p_quals: frozenset[str], type_kw: frozenset[str],
+                  tag_kw: frozenset[str], s_at: frozenset[str], known_fn,
+                  allow_name: bool, known_spec: bool = False) -> bool:
+    """Validates a C11 declarator or abstract declarator token tail."""
+    i, n = 0, len(rest)
+    while i < n and (rest[i] in ("*", "^") or rest[i] in p_quals):
+        if rest[i] in s_at and i + 1 < n and rest[i + 1] == "(":
+            return False
+        i += 1
+    if i == n:
+        return True
+    if rest[i].isidentifier() and allow_name and rest[i] not in (p_quals | type_kw | tag_kw):
+        i += 1
+    elif rest[i] == "(":
+        rp = skip_balanced(rest, i, "(", ")")
+        if rp <= i + 1 or rest[rp - 1] != ")":
+            return False
+        inner = rest[i + 1:rp - 1]
+        ok = (_valid_c_decl(inner, p_quals, type_kw, tag_kw, s_at, known_fn, allow_name)
+              if inner and inner[0] in ("*", "^")
+              else (known_spec and _valid_param_list(inner, p_quals, type_kw, tag_kw, s_at, known_fn, False)))
+        if not ok:
+            return False
+        i = rp
+    elif rest[i] != "[":
+        return False
+    while i < n:
+        if rest[i] not in ("[", "("):
+            return False
+        close = "]" if rest[i] == "[" else ")"
+        end = skip_balanced(rest, i, rest[i], close)
+        if end <= i + 1 or rest[end - 1] != close:
+            return False
+        if rest[i] == "(" and not _valid_param_list(
+                rest[i + 1:end - 1], p_quals, type_kw, tag_kw, s_at, known_fn, True):
+            return False
+        i = end
+    return True
+
+
+def _valid_c_param(ch: list[str], p_quals: frozenset[str], type_kw: frozenset[str],
+                   tag_kw: frozenset[str], s_at: frozenset[str], known_fn,
+                   req_known: bool, allow_name: bool = True) -> bool:
+    """Validates one C11/ObjC parameter declaration or `_Atomic(...)` type-name."""
+    k, n, seen_spec, saw_td, known_spec = 0, len(ch), False, False, False
+    while k < n:
+        t = ch[k]
+        if t in s_at and k + 1 < n and ch[k + 1] == "(":
+            if seen_spec:
+                break
+            rp = skip_balanced(ch, k + 1, "(", ")")
+            if rp <= k + 3 or ch[rp - 1] != ")" or not _valid_c_param(
+                    ch[k + 2:rp - 1], p_quals, type_kw, tag_kw, s_at, known_fn, req_known, False):
+                return False
+            seen_spec, known_spec, k = True, True, rp
+        elif t in p_quals:
+            k += 1
+        elif t in tag_kw and not seen_spec:
+            k += 1
+            has_tag = k < n and ch[k].isidentifier() and ch[k] not in (p_quals | type_kw | tag_kw)
+            k += 1 if has_tag else 0
+            has_body = k < n and ch[k] == "{"
+            if has_body:
+                rb = skip_balanced(ch, k, "{", "}")
+                if rb <= k + 1 or ch[rb - 1] != "}":
+                    return False
+                k = rb
+            if not (has_tag or has_body):
+                return False
+            seen_spec, known_spec = True, True
+        elif t in type_kw and not saw_td:
+            seen_spec, known_spec, k = True, True, k + 1
+        elif not seen_spec and t.isidentifier():
+            is_kn = known_fn is None or known_fn(t)
+            if req_known and not is_kn:
+                return False
+            seen_spec, saw_td, known_spec, k = True, True, is_kn, k + 1
+            if not req_known and k < n and ch[k] == "<":
+                rg = skip_balanced(ch, k, "<", ">")
+                if rg <= k + 2 or ch[rg - 1] != ">" or not _valid_param_list(
+                        ch[k + 1:rg - 1], p_quals, type_kw, tag_kw, s_at, known_fn, True):
+                    return False
+                k = rg
+        else:
+            break
+    return seen_spec and _valid_c_decl(ch[k:], p_quals, type_kw, tag_kw, s_at, known_fn, allow_name, known_spec)
+
+
+def _valid_param_list(inner: list[str], p_quals: frozenset[str], type_kw: frozenset[str],
+                      tag_kw: frozenset[str], s_at: frozenset[str], known_fn, is_fnptr: bool) -> bool:
+    if (chunks := _split_commas_strict(inner)) is None:
+        return False
+    req_known = len(chunks) == 1 and not is_fnptr
+    return all((ci == len(chunks) - 1 and ch == ["..."])
+               or _valid_c_param(ch, p_quals, type_kw, tag_kw, s_at, known_fn, req_known)
+               for ci, ch in enumerate(chunks))
+
+
+def failed_decl_names(toks: list[str], p_quals: frozenset[str], type_kw: frozenset[str],
+                      tag_kw: frozenset[str], s_at: frozenset[str], known_fn,
+                      skip_known: bool = False) -> list[str]:
     """Collects candidate declarator identifiers from an unparsed C declarator."""
+    skip_toks = p_quals | type_kw | tag_kw
     out, i, saw_id, prev_ptr_g = [], 0, False, False
     while i < len(toks):
         t = toks[i]
@@ -118,67 +226,34 @@ def failed_decl_names(toks: list[str], skip_toks: frozenset[str],
         elif t == "(":
             rp = skip_balanced(toks, i, "(", ")")
             inner = toks[i + 1:rp - 1]
-            has_comma, last_p = top_group_ops(inner)
-            chunks = split_delim(inner, ",") if inner else []
-            bad_ch = any((not is_at and t0 != "..." and not t0.isidentifier())
-                         for ch in chunks for _, t0, is_at in [_param_head(ch, skip_toks, s_at)])
-            k0, t0, _ = _param_head(inner, skip_toks, s_at)
-            bad_tail = (not has_comma and k0 + 1 < len(inner) and t0 not in known
-                        and (inner[k0 + 1] == "[" or (inner[k0 + 1] == "("
-                             and (k0 + 2 >= len(inner) or inner[k0 + 2] not in ("*", "^")))))
-            tail_ok = (not prev_ptr_g and bool(inner) and not has_comma
-                       and (last_p >= 0 or (t0.isidentifier() and t0 not in known) or bad_tail))
-            if not saw_id or bad_ch or (rp < len(toks) and toks[rp] in ("(", "[")) or tail_ok:
-                if bad_ch and has_comma:
-                    sub = [nm for ch in chunks for _, ct, ia in [_param_head(ch, skip_toks, s_at)]
-                           if not ia and ct not in known for nm in failed_decl_names(ch, skip_toks, known, s_at)]
-                else:
-                    src = (inner[last_p + 1:] if last_p + 1 < len(inner) else inner[:last_p]) if (
-                        (tail_ok or bad_ch) and last_p >= 0 and inner[0] not in ("*", "^", "(")) else inner
-                    sub = failed_decl_names(src, skip_toks, known, s_at)
+            is_valid_params = (saw_id and not (rp < len(toks) and toks[rp] in ("(", "["))
+                               and _valid_param_list(inner, p_quals, type_kw, tag_kw, s_at, known_fn, prev_ptr_g))
+            if not is_valid_params:
+                sub = failed_decl_names(inner, p_quals, type_kw, tag_kw, s_at, known_fn, skip_known or saw_id)
                 out.extend(sub)
                 saw_id = saw_id or bool(sub)
-            i, prev_ptr_g = rp, last_p >= 0
+            i, prev_ptr_g = rp, _has_top_ptr(inner)
         else:
-            if t.isidentifier() and t not in skip_toks:
+            if t.isidentifier() and t not in skip_toks and not (skip_known and known_fn(t)):
                 out.append(t)
                 saw_id = True
-            elif t in ("*", "^"):
+            elif t in ("*", "^", ",") or t in s_at:
                 saw_id = False
             i, prev_ptr_g = i + 1, False
     return out
 
 
-def _valid_fn_suf(suf: list[str], known_fn, quals: frozenset[str], is_fnptr: bool,
-                  s_at: frozenset[str]) -> bool:
-    if skip_balanced(suf, 0, "(", ")") != len(suf):
-        return False
-    inner = suf[1:-1]
-    if not inner:
-        return True
-    chunks = split_delim(inner, ",")
-    if sum(1 for x in inner if x == ",") >= len(chunks) and not any(x in "([{" for x in inner):
-        return False
-    for ci, ch in enumerate(chunks):
-        if ci == len(chunks) - 1 and ch == ["..."]:
-            continue
-        k0, t0, is_at = _param_head(ch, quals, s_at)
-        if is_at:
-            continue
-        if not t0.isidentifier():
-            return False
-        if k0 + 1 < len(ch) and ch[k0 + 1] == "(":
-            if k0 + 2 >= len(ch) or ch[k0 + 2] not in ("*", "^") or (known_fn and not known_fn(t0)):
-                return False
-        if len(chunks) == 1 and not is_fnptr and known_fn is not None and not known_fn(t0):
-            return False
-    return True
+def _valid_fn_suf(suf: list[str], p_quals: frozenset[str], type_kw: frozenset[str],
+                  tag_kw: frozenset[str], s_at: frozenset[str], known_fn, is_fnptr: bool) -> bool:
+    return (skip_balanced(suf, 0, "(", ")") == len(suf) and suf[-1] == ")"
+            and _valid_param_list(suf[1:-1], p_quals, type_kw, tag_kw, s_at, known_fn, is_fnptr))
 
 
 def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: frozenset[str],
                        eval_fn, s_const: frozenset[str] = frozenset(),
                        forbid: frozenset[str] = frozenset(), bad_quals: frozenset[str] = frozenset(),
-                       known_fn=None, s_at: frozenset[str] = frozenset()
+                       known_fn=None, s_at: frozenset[str] = frozenset(),
+                       tag_kw: frozenset[str] = frozenset()
                        ) -> tuple[str, int, str, int | None, bool, bool, bool] | None:
     """Recursively parses one C/ObjC declarator into `(name, ptrs, kind, arr_len, had_arr, ptr_const, top_const)`."""
     i, ptrs, is_blk, c_seen, p_const, has_bad = 0, 0, False, False, False, False
@@ -191,13 +266,13 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         elif toks[i] in s_const:
             c_seen = True
         i += 1
-    core, quals = toks[i:], drop_quals | bad_quals | s_const
+    core, p_quals, type_kw = toks[i:], drop_quals | bad_quals | s_const, forbid - tag_kw - s_at
     if not core:
         return None
     if core[0] == "(":
         rp = skip_balanced(core, 0, "(", ")")
         sub = parse_c_declarator(core[1:rp - 1], block_ops, drop_quals, eval_fn, s_const, forbid, bad_quals,
-                                 known_fn, s_at)
+                                 known_fn, s_at, tag_kw)
         if sub is None:
             return None
         name, sp, sk, sa, sh, spc, stc = sub
@@ -205,7 +280,7 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         rk = "unbindable" if (has_bad or sk == "unbindable") else sk
         suf = core[rp:]
         if suf and suf[0] == "(":
-            if not _valid_fn_suf(suf, known_fn, quals, sp > 0 or is_blk, s_at):
+            if not _valid_fn_suf(suf, p_quals, type_kw, tag_kw, s_at, known_fn, sp > 0 or is_blk):
                 return None
             return name, ptrs + sp, "unbindable" if rk == "unbindable" else "callable", None, False, pc, tc
         if suf and suf[0] == "[":
@@ -221,7 +296,7 @@ def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: f
         return None
     name, suf = core[0], core[1:]
     if suf and suf[0] == "(":
-        if not _valid_fn_suf(suf, known_fn, quals, False, s_at):
+        if not _valid_fn_suf(suf, p_quals, type_kw, tag_kw, s_at, known_fn, False):
             return None
         return name, ptrs, "unbindable" if has_bad else "callable", None, False, p_const, c_seen
     if is_blk:
