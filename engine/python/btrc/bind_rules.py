@@ -48,6 +48,13 @@ def prefix_hit(name: str, words: set[str]) -> bool:
                                        or name[len(w)].isupper()) for w in words)
 
 
+def consumes_self(fn: RawFunc, conv: Convention) -> bool:
+    """True when a convention `ownership_name` rule marks `fn` as consuming its receiver."""
+    return any(r.get("target") == fn.kind
+               and prefix_hit(fn.name, {w for w in r.get("consumesSelf", "").split(",") if w})
+               for r in conv.rules_of("ownership_name"))
+
+
 def format_c_abi(raw: str, c_tag: str, const_tok: str) -> str:
     """Formats a C ABI type string with `const` placed before `struct`/`union`/`enum` tags."""
     if not c_tag:
@@ -75,33 +82,23 @@ def compute_emitted_result(ret_role: str, ret_type: str, status: dict[str, str],
     return surf.part("module", "rawVoid") if (ret_role == "unit" or sc) else ret_type
 
 
-def is_top_const_alias(name: str, unit: RawUnit) -> bool:
-    """True when typedef `name` (or its alias chain) is top-level `const` (`T * const` or `const T`)."""
-    cur, seen = name, set()
+def _alias_props(name: str, unit: RawUnit) -> tuple[bool, bool | None]:
+    """Returns `(is_top_const, explicit_nullable)` across typedef `name`'s alias chain."""
+    cur, seen, top_c, nl = name, set(), None, None
     while cur in unit.types and cur not in seen:
         td = unit.types[cur]
         if td.kind != "type_alias" or td.target is None:
-            return False
+            break
         seen.add(cur)
         tgt = td.target
-        if tgt.pointers > 0 or tgt.is_const or tgt.c_tag:
-            return tgt.top_const if tgt.pointers > 0 else (tgt.is_const and not tgt.c_tag)
+        if top_c is None and (tgt.pointers > 0 or tgt.is_const or tgt.c_tag):
+            top_c = tgt.top_const if tgt.pointers > 0 else (tgt.is_const and not tgt.c_tag)
+        if nl is None and (tgt.nullable is not None or tgt.c_tag):
+            nl = tgt.nullable
+        if (top_c is not None and nl is not None) or tgt.c_tag:
+            break
         cur = tgt.base
-    return False
-
-
-def alias_nullable(name: str, unit: RawUnit) -> bool | None:
-    """Returns explicit outer nullability declared on typedef `name` (or its alias chain)."""
-    cur, seen = name, set()
-    while cur in unit.types and cur not in seen:
-        td = unit.types[cur]
-        if td.kind != "type_alias" or td.target is None:
-            return None
-        seen.add(cur)
-        if td.target.nullable is not None or td.target.c_tag:
-            return td.target.nullable
-        cur = td.target.base
-    return None
+    return bool(top_c), nl
 
 
 def _bad_c_tokens(conv: Convention) -> frozenset[str]:
@@ -181,11 +178,10 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
         in_tm = (cur.raw in conv.type_maps or cur.base in conv.type_maps) and not _has_bad_alias(
             cur.base, unit, conv, bad_toks, type_ranges, raw_bool)
         if has_specific_handle(cur.raw, cur.c_tag) or has_specific_handle(cur.base, cur.c_tag) or out_h or in_tm:
-            mk_c = ((cur.pointers > 0 or cur.array_len is not None) and not cur.is_const
-                    and is_top_const_alias(cur.base, unit))
-            nl = cur.nullable if (cur.nullable is not None or cur.pointers > 0) else alias_nullable(cur.base, unit)
-            in_nl = cur.inner_null if (cur.inner_null is not None or cur.pointers == 0) else alias_nullable(
-                cur.base, unit)
+            a_top_c, a_nl = _alias_props(cur.base, unit)
+            mk_c = (cur.pointers > 0 or cur.array_len is not None) and not cur.is_const and a_top_c
+            nl = cur.nullable if (cur.nullable is not None or cur.pointers > 0) else a_nl
+            in_nl = cur.inner_null if (cur.inner_null is not None or cur.pointers == 0) else a_nl
             if mk_c or nl != cur.nullable or in_nl != cur.inner_null:
                 c_tok = conv.first_token("const_tok")
                 raw = f"{c_tok} {cur.raw}" if mk_c and c_tok and cur.pointers else cur.raw
@@ -198,14 +194,17 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
         seen.add(cur.base)
         tgt = td.target
         ptrs = cur.pointers + tgt.pointers
+        mid_c = (cur.pointers == 1 and cur.is_const and tgt.pointers == 1 and not tgt.is_const)
         is_c = (tgt.is_const or (cur.pointers > 0 and tgt.top_const)
-                or (cur.is_const and (cur.pointers > 0 or tgt.pointers == 0)))
+                or (cur.is_const and not mid_c and (cur.pointers > 0 or tgt.pointers == 0)))
         top_c = cur.top_const if cur.pointers > 0 else (cur.top_const or tgt.top_const)
         arr_len = (0 if cur.array_len is not None and tgt.array_len is not None
                    else (cur.array_len if cur.array_len is not None else tgt.array_len))
-        ct = conv.first_token("const_tok") if is_c and ptrs else ""
+        ct, c_tok = (conv.first_token("const_tok") if is_c and ptrs else ""), conv.first_token("const_tok")
         if tgt.seq_elem and not tgt.base:
             raw = tgt.raw
+        elif mid_c and c_tok:
+            raw = f"{tgt.base} * {c_tok} *"
         else:
             raw = f"{ct + ' ' if ct else ''}{tgt.base}{' ' + '*' * ptrs if ptrs else ''}"
             raw = f"{raw} [{arr_len}]" if arr_len is not None else raw
@@ -224,14 +223,18 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
 
 def status_rule(fn: RawFunc, ov: dict, conv: Convention, infallible: set[str]) -> dict[str, str]:
     """Resolves the active error-status checking rule from manifest override or convention."""
+    rules = conv.rules_of("status")
     if "status" in ov:
         st = ov["status"]
         non_c = ("nullErrno", "nullWin", "invalidWin", "jniException", "errno", "wsa")
-        return {} if st == "none" else {"check": st, "ok": "0", "fail": "-1",
+        res_ts = {fn.result.base, fn.result.raw}
+        fval = next((r.get("fail", "-1") for r in rules if r.get("check") == st and not fn.result.c_tag
+                     and (res_ts & {t.strip() for t in r.get("types", "").split(",")})), "-1")
+        return {} if st == "none" else {"check": st, "ok": "0", "fail": fval,
                                         "consumes": "f" if st in non_c else "t", "tier": "manifest"}
     if fn.name in infallible:
         return {}
-    for r in conv.rules_of("status"):
+    for r in rules:
         types = {t.strip() for t in r.get("types", "").split(",") if t.strip()}
         if "*" in types or (not fn.result.c_tag and (fn.result.base in types or fn.result.raw in types)):
             return {**r, "tier": "convention"}
@@ -289,10 +292,7 @@ def pascal_handle(raw_base: str, strip: str) -> str:
         s = s[:-len(strip)]
     if s.endswith("_t") and len(s) > 2:
         s = s[:-2]
-    if "_" in s:
-        out = "".join(p[:1].upper() + p[1:] for p in s.split("_") if p)
-    else:
-        out = s[:1].upper() + s[1:] if s else ""
+    out = "".join(p[:1].upper() + p[1:] for p in s.split("_") if p)
     out = f"H_{out}" if out and out[0].isdigit() else out
     return out if out and out.isidentifier() else "Handle"
 

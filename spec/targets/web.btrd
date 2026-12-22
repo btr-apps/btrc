@@ -5,6 +5,7 @@
 @flags("-std=c11", "-pedantic-errors", "-Werror=return-type", "-Werror=uninitialized",
 	"-Werror=format", "-Werror=sign-compare", "-Werror=shift-count-overflow", "-Werror=shift-count-negative",
 	"-Werror=strict-prototypes", "-ffp-contract=off", replace)
+@flags(stage = link, profile = live, replace)
 @probe("#if !defined(__wasm__)\n#error not WebAssembly\n#endif\nint main(void) {\n\treturn 0;\n}\n", extension = "wasm")
 target web;
 

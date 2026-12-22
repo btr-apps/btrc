@@ -48,19 +48,18 @@ public class WebRequest {
 
 /// Returns the canonical uppercase HTTP method string.
 public string methodName(HttpMethod method) {
-	if (method == HttpMethod.Post) {
-		return "POST";
+	switch (method) {
+		case HttpMethod.Get:
+			return "GET";
+		case HttpMethod.Post:
+			return "POST";
+		case HttpMethod.Put:
+			return "PUT";
+		case HttpMethod.Delete:
+			return "DELETE";
+		case HttpMethod.Head:
+			return "HEAD";
 	}
-	if (method == HttpMethod.Put) {
-		return "PUT";
-	}
-	if (method == HttpMethod.Delete) {
-		return "DELETE";
-	}
-	if (method == HttpMethod.Head) {
-		return "HEAD";
-	}
-	return "GET";
 }
 
 bool startsWithAscii(string text, string prefix) {
@@ -75,11 +74,85 @@ bool startsWithAscii(string text, string prefix) {
 	return true;
 }
 
-/// True when `origin` uses `https://` or loopback `http://localhost` / `http://127.0.0.1`.
+bool isValidPortTail(string text, i64 start) {
+	i64 digits = 0;
+	for (i64 i = start; i < text.length; i += 1) {
+		u8 ch = text.byteAt(i);
+		if (ch == 47) {
+			break;
+		}
+		if (ch < 48 || ch > 57) {
+			return false;
+		}
+		digits += 1;
+	}
+	return digits > 0;
+}
+
+bool isLoopbackOrigin(string origin, string prefix) {
+	if (!startsWithAscii(origin, prefix)) {
+		return false;
+	}
+	if (origin.length == prefix.length) {
+		return true;
+	}
+	u8 next = origin.byteAt(prefix.length);
+	if (next == 47) {
+		return true;
+	}
+	if (next == 58) {
+		return isValidPortTail(origin, prefix.length + 1);
+	}
+	return false;
+}
+
+bool isHttpsOrigin(string origin) {
+	if (!startsWithAscii(origin, "https://") || origin.length <= 8) {
+		return false;
+	}
+	i64 i = 8;
+	if (origin.byteAt(8) == 91) {
+		i = 9;
+		while (i < origin.length && origin.byteAt(i) != 93) {
+			u8 ch = origin.byteAt(i);
+			if (ch <= 32 || ch >= 127 || ch == 47 || ch == 64) {
+				return false;
+			}
+			i += 1;
+		}
+		if (i == 9 || i >= origin.length) {
+			return false;
+		}
+		i += 1;
+		if (i == origin.length || origin.byteAt(i) == 47) {
+			return true;
+		}
+		return origin.byteAt(i) == 58 && isValidPortTail(origin, i + 1);
+	}
+	i64 hostLen = 0;
+	while (i < origin.length) {
+		u8 ch = origin.byteAt(i);
+		if (ch == 47) {
+			break;
+		}
+		if (ch == 58) {
+			return hostLen > 0 && isValidPortTail(origin, i + 1);
+		}
+		if (ch <= 32 || ch >= 127 || ch == 64) {
+			return false;
+		}
+		hostLen += 1;
+		i += 1;
+	}
+	return hostLen > 0;
+}
+
+/// True when `origin` uses `https://` with a non-empty host or loopback `http://localhost` / `http://127.0.0.1` / `http://[::1]`.
 public bool isSecureOrigin(string origin) {
-	return startsWithAscii(origin, "https://")
-		|| startsWithAscii(origin, "http://localhost")
-		|| startsWithAscii(origin, "http://127.0.0.1");
+	return isHttpsOrigin(origin)
+		|| isLoopbackOrigin(origin, "http://localhost")
+		|| isLoopbackOrigin(origin, "http://127.0.0.1")
+		|| isLoopbackOrigin(origin, "http://[::1]");
 }
 
 /// Lowercases an ASCII HTTP header name per Fetch specification.

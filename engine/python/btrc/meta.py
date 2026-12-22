@@ -127,13 +127,31 @@ def resolve_targets(language) -> None:
         pfile, cfile = language.targets[pname], language.targets[name]
         pdecl, cdecl = pfile.target, cfile.target
         c_single = {a.name for a in cdecl.annotations if a.name in SINGLE_TARGET_ANN}
-        inherited = [a for a in pdecl.annotations if a.name not in ("default", "extends") and a.name not in c_single]
+        inherited = [a for a in pdecl.annotations if a.name not in ("default", "extends", "partial")
+                     and a.name not in c_single]
         cfile.target = Declaration(cdecl.keyword, cdecl.name, inherited + list(cdecl.annotations),
                                    cdecl.generics, cdecl.variadic, cdecl.where)
         for group, pmap in pfile.templates.items():
-            merged = {k: list(v) for k, v in pmap.items()}
-            for k, v in cfile.templates[group].items():
-                merged[k] = list(v)
+            cmap = cfile.templates[group]
+            if group == "helper":
+                merged, done_c, c_keys = {}, set(), list(cmap)
+                for pk, pv in pmap.items():
+                    if pk in cmap:
+                        for ck in c_keys[:c_keys.index(pk)]:
+                            if ck not in done_c and ck not in pmap:
+                                merged[ck] = list(cmap[ck])
+                                done_c.add(ck)
+                        merged[pk] = list(cmap[pk])
+                        done_c.add(pk)
+                    else:
+                        merged[pk] = list(pv)
+                for ck in c_keys:
+                    if ck not in done_c:
+                        merged[ck] = list(cmap[ck])
+            else:
+                merged = {k: list(v) for k, v in pmap.items()}
+                for k, v in cmap.items():
+                    merged[k] = list(v)
             cfile.templates[group] = merged
         done.add(name)
 

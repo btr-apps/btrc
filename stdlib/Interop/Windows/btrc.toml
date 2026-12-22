@@ -6,17 +6,17 @@ os = ["windows"]
 conventions = "windows"
 sdk-header = ["windows.h", "winsock2.h", "winhttp.h", "bcrypt.h"]
 symbols = [
-	"CreateFileW", "ReadFile", "WriteFile", "CloseHandle",
+	"CreateFileW", "ReadFile", "WriteFile",
 	"DeleteFileW", "CreateDirectoryW", "RemoveDirectoryW",
 	"GetCurrentProcessId", "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
 	"InitializeSRWLock", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
 	"InitializeConditionVariable", "WakeConditionVariable", "WakeAllConditionVariable",
 	"SleepConditionVariableSRW", "GetSystemPowerStatus",
-	"WSAStartup", "WSACleanup", "socket", "closesocket",
-	"WinHttpOpen", "WinHttpCloseHandle",
+	"WSAStartup", "WSACleanup", "socket",
+	"WinHttpOpen",
 	"BCryptGenRandom",
 	"GENERIC_READ", "GENERIC_WRITE", "CREATE_ALWAYS", "OPEN_EXISTING",
-	"FILE_ATTRIBUTE_NORMAL", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
+	"FILE_ATTRIBUTE_NORMAL", "ERROR_TIMEOUT", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
 ]
 
 [native.bindings.overrides.CreateFileW]
@@ -55,9 +55,6 @@ arg3 = "nullable_wide_text"
 status = "nonZero"
 
 [native.bindings.overrides.WSACleanup]
-status = "nonZero"
-
-[native.bindings.overrides.closesocket]
 status = "nonZero"
 
 [native.bindings.overrides.BCryptGenRandom.parameters]

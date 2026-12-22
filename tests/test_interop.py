@@ -186,12 +186,16 @@ LINUX_STUB_HEADERS = {
         "  jclass (*FindClass)(JNIEnv *, const char *);\n"
         "  jobject (*NewGlobalRef)(JNIEnv *, jobject);\n"
         "  void (*DeleteGlobalRef)(JNIEnv *, jobject);\n"
+        "  void (*DeleteLocalRef)(JNIEnv *, jobject);\n"
         "  jmethodID (*GetMethodID)(JNIEnv *, jclass, const char *, const char *);\n"
         "  jmethodID (*GetStaticMethodID)(JNIEnv *, jclass, const char *, const char *);\n"
         "  void (*ExceptionClear)(JNIEnv *);\n"
         "  void (*CallVoidMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
         "  jobject (*CallObjectMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
         "  jboolean (*CallBooleanMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
+        "  jbyte (*CallByteMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
+        "  jchar (*CallCharMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
+        "  jshort (*CallShortMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
         "  jint (*CallIntMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
         "  jlong (*CallLongMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
         "  jfloat (*CallFloatMethodA)(JNIEnv *, jobject, jmethodID, const jvalue *);\n"
@@ -199,13 +203,16 @@ LINUX_STUB_HEADERS = {
         "  void (*CallStaticVoidMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
         "  jobject (*CallStaticObjectMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
         "  jboolean (*CallStaticBooleanMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
+        "  jbyte (*CallStaticByteMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
+        "  jchar (*CallStaticCharMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
+        "  jshort (*CallStaticShortMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
         "  jint (*CallStaticIntMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
         "  jlong (*CallStaticLongMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
         "  jfloat (*CallStaticFloatMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
         "  jdouble (*CallStaticDoubleMethodA)(JNIEnv *, jclass, jmethodID, const jvalue *);\n"
         "};\n"
     ),
-    "usr/include/errno.h": "extern int errno;\n",
+    "usr/include/errno.h": "#define EINTR 4\n#define ERANGE 34\nextern int errno;\n",
     "usr/include/string.h": (
         "#include <stddef.h>\n"
         "void *memcpy(void *d, const void *s, size_t n); void *memmove(void *d, const void *s, size_t n);\n"
@@ -248,7 +255,7 @@ WIN32_STUB_HEADERS = {
         "typedef struct { DWORD nLength; } SECURITY_ATTRIBUTES; typedef SECURITY_ATTRIBUTES *LPSECURITY_ATTRIBUTES;\n"
         "typedef struct { DWORD Internal; } OVERLAPPED; typedef OVERLAPPED *LPOVERLAPPED;\n"
         "#define GENERIC_READ 2147483648U\n#define GENERIC_WRITE 1073741824U\n"
-        "#define CREATE_ALWAYS 2U\n#define OPEN_EXISTING 3U\n#define FILE_ATTRIBUTE_NORMAL 128U\n"
+        "#define CREATE_ALWAYS 2U\n#define OPEN_EXISTING 3U\n#define FILE_ATTRIBUTE_NORMAL 128U\n#define ERROR_TIMEOUT 1460U\n"
         "#define WINAPI\n#define INFINITE 0xFFFFFFFFU\n#define SRWLOCK_INIT { 0 }\n"
         "typedef struct { DWORD dwNumberOfProcessors; } SYSTEM_INFO;\n"
         "typedef DWORD (WINAPI *LPTHREAD_START_ROUTINE)(LPVOID);\n"
@@ -379,6 +386,12 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tmu.withLock(() => { locked = 1; cv.signal(); });\n"
                 "\tbool errOk = false;\n"
                 "\ttry { statPath(\"/nonexistent/btrc_missing_path\"); } catch (PlatformError e) { errOk = e.code > 0; }\n"
+                "\tbool dirErrOk = false;\n"
+                "\ttry { listDirectory(\"/nonexistent/btrc_missing_dir\"); } catch (PlatformError e) { dirErrOk = e.code > 0; }\n"
+                "\tbool waitErrOk = false;\n"
+                "\ttry { waitProcess(-99999); } catch (PlatformError e) { waitErrOk = e.code > 0; }\n"
+                "\tbool semErrOk = false;\n"
+                "\ttry { Semaphore.create(-1); } catch (PlatformError e) { semErrOk = e.code > 0; }\n"
                 "\tvar cfs = createCFString(\"apple-interop\");\n"
                 "\tvar cfd = createCFData(payload.slice(0, 5));\n"
                 "\tMemoryRange<u8> rnd = MemoryRange.allocate<u8>(32);\n"
@@ -401,8 +414,8 @@ class InteropPackagesTests(unittest.TestCase):
                 "\t\tpaOk = e.code != 0;\n"
                 "\t}\n"
                 "\tbool ps = hasPowerSourcesInfo();\n"
-                "\tConsole.print(f\"posix={li.isSymlink()}:{target == fpath}:{names.length}:{pback}:{evStr}:{ev2 == null}:{wp == child && wst == 0}:{t1 >= t0}:{wall > 0}:{locked}:{errOk}:{pid() > 0}:{currentDirectory().length > 0}\");\n"
-                "\tConsole.print(f\"apple={cfStringLength(cfs)}:{cfDataLength(cfd)}:{anyNz}:{nsStringLength(nss)}:{nsu}:{pname.length > 0}:{hname.length > 0}:{paOk}:{ps || !ps}\");\n"
+                "\tConsole.print(f\"posix={li.isSymlink()}:{target == fpath}:{names.length}:{pback}:{evStr}:{ev2 == null}:{wp == child && wst == 0}:{t1 >= t0}:{wall > 0}:{locked}:{errOk && dirErrOk && waitErrOk}:{pid() > 0}:{currentDirectory().length > 0}\");\n"
+                "\tConsole.print(f\"apple={cfStringLength(cfs)}:{cfDataLength(cfd)}:{anyNz}:{nsStringLength(nss)}:{nsu}:{pname.length > 0}:{hname.length > 0}:{paOk && semErrOk}:{ps || !ps}\");\n"
                 "}\n"
             )
             pkg = _make_consumer(tmp, "MacInteropApp", [
@@ -416,6 +429,11 @@ class InteropPackagesTests(unittest.TestCase):
             self.assertEqual(out[0], "file=hello-posix:11:true")
             self.assertEqual(out[1], "posix=true:true:2:hello:ok42:true:true:true:true:1:true:true:true")
             self.assertEqual(out[2], "apple=13:5:true:13:foundation-ok:true:true:true:true")
+            # Raw release functions for unique handles must NOT be exported publicly (prevents double-free).
+            raw_posix = next((pkg / "build").rglob("*Interop.Posix.Raw.btrc")).read_text()
+            self.assertNotIn("public i32 closedir(", raw_posix)
+            raw_mac = next((pkg / "build").rglob("*Interop.Apple.RawMac.btrc")).read_text()
+            self.assertNotIn("public void IOPMAssertionRelease(", raw_mac)
 
             # Verify iOS target excludes macOS-only MacPower.btrc cleanly.
             ios_pkg = _make_consumer(tmp, "IosInteropApp", [
@@ -458,12 +476,18 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tstring r3 = wideToUtf8(bad);\n"
                 "\tbool repOk = r3.length == 3 && r3.byteAt(0) == 239 && r3.byteAt(1) == 191 && r3.byteAt(2) == 189;\n"
                 '\tMemoryRange<u16> wempty = utf8ToWideNullTerminated("");\n'
+                "\tMemoryRange<u8> ovl = MemoryRange.allocate<u8>(2);\n"
+                "\tovl[0] = 192; ovl[1] = 175;\n"
+                "\tMemoryRange<u16> wovl = utf8ToWideNullTerminated(string.fromBytes(ovl, 2));\n"
+                "\tbool ovlOk = wovl.length == 3 && wovl[0] == 65533 && wovl[1] == 65533 && wovl[2] == 0;\n"
                 '\tstring loc = normalizeLocaleTag("EN_us");\n'
+                '\tstring loc2 = normalizeLocaleTag("zh_Hans_cn");\n'
+                '\tstring loc3 = normalizeLocaleTag("de_DE_x_FOO");\n'
                 '\tstring meth = methodName(HttpMethod.Post);\n'
-                '\tbool sec1 = isSecureOrigin("https://example.com");\n'
-                '\tbool sec2 = isSecureOrigin("http://example.com");\n'
+                '\tbool sec1 = isSecureOrigin("https://example.com") && isSecureOrigin("http://localhost:8080/a") && isSecureOrigin("https://[::1]:443");\n'
+                '\tbool sec2 = isSecureOrigin("http://example.com") || isSecureOrigin("http://localhost.evil.com") || isSecureOrigin("http://127.0.0.1.evil.com") || isSecureOrigin("http://localhost@evil.com") || isSecureOrigin("https://");\n'
                 '\tstring hdr = normalizeHeaderName("Content-Type");\n'
-                '\tConsole.print(f"{w1.length}:{w1[0]}:{w1[1]}:{w1[2]}:{w1[3]}:{r1 == s1}:{wr.length}:{wr[0]}:{wr[1]}:{r2 == rocket}:{repOk}:{wempty.length == 1 && wempty[0] == 0}:{loc}:{meth}:{sec1}:{sec2}:{hdr}");\n'
+                '\tConsole.print(f"{w1.length}:{w1[0]}:{w1[1]}:{w1[2]}:{w1[3]}:{r1 == s1}:{wr.length}:{wr[0]}:{wr[1]}:{r2 == rocket}:{repOk && ovlOk}:{wempty.length == 1 && wempty[0] == 0}:{loc}:{loc2}:{loc3}:{meth}:{sec1}:{sec2}:{hdr}");\n'
                 "}\n"
             )
             pkg = _make_consumer(tmp, "PureInteropApp", [
@@ -475,7 +499,7 @@ class InteropPackagesTests(unittest.TestCase):
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertIsNotNone(res.executable)
             out = subprocess.check_output([res.executable], text=True).strip()
-            self.assertEqual(out, "4:65:233:20013:0:true:3:55357:56960:true:true:true:en-US:POST:true:false:content-type")
+            self.assertEqual(out, "4:65:233:20013:0:true:3:55357:56960:true:true:true:en-US:zh-Hans-CN:de-DE-x-foo:POST:true:false:content-type")
 
     def test_cross_emit_and_c11_oracle_for_linux_windows_android_web(self):
         """Cross-emits Interop.{Posix, Windows, Android, Web} and verifies strict ISO C11

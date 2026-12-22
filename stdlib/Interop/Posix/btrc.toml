@@ -7,6 +7,7 @@ conventions = "posix"
 sdk-header = [
 	"unistd.h",
 	"fcntl.h",
+	"errno.h",
 	"sys/stat.h",
 	"dirent.h",
 	"stdlib.h",
@@ -23,14 +24,15 @@ symbols = [
 	"dup", "dup2", "pipe", "unlink", "rmdir", "symlink", "readlink", "getcwd", "chdir", "isatty",
 	"getpid", "getppid", "getuid", "geteuid", "getgid", "gethostname", "sysconf",
 	"stat", "lstat", "fstat", "mkdir", "chmod",
-	"opendir", "readdir", "closedir",
+	"opendir", "readdir",
 	"getenv", "setenv", "unsetenv",
 	"clock_gettime", "nanosleep",
-	"pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock",
-	"pthread_cond_init", "pthread_cond_signal", "pthread_cond_broadcast", "pthread_cond_wait",
+	"pthread_mutex_init", "pthread_mutex_destroy", "pthread_mutex_lock", "pthread_mutex_unlock",
+	"pthread_cond_init", "pthread_cond_destroy", "pthread_cond_signal", "pthread_cond_broadcast", "pthread_cond_wait",
 	"posix_spawn", "posix_spawnp", "waitpid", "kill",
 	"socket", "shutdown", "poll",
 	"O_RDONLY", "O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND",
+	"EINTR", "ERANGE",
 	"SEEK_SET", "SEEK_CUR", "SEEK_END",
 	"S_IFMT", "S_IFDIR", "S_IFREG", "S_IFLNK",
 	"CLOCK_REALTIME", "CLOCK_MONOTONIC", "WNOHANG",
@@ -45,7 +47,10 @@ status = "none"
 
 [native.bindings.overrides.getcwd]
 result = "text"
-status = "none"
+status = "nullErrno"
+
+[native.bindings.overrides.opendir]
+status = "nullErrno"
 
 [native.bindings.overrides.readdir]
 status = "none"
@@ -53,11 +58,36 @@ status = "none"
 [native.bindings.overrides.nanosleep.parameters]
 arg1 = "nullable"
 
+[native.bindings.overrides.pthread_mutex_init]
+status = "nonZero"
 [native.bindings.overrides.pthread_mutex_init.parameters]
 arg1 = "nullable"
 
+[native.bindings.overrides.pthread_mutex_destroy]
+status = "none"
+
+[native.bindings.overrides.pthread_mutex_lock]
+status = "nonZero"
+
+[native.bindings.overrides.pthread_mutex_unlock]
+status = "nonZero"
+
+[native.bindings.overrides.pthread_cond_init]
+status = "nonZero"
 [native.bindings.overrides.pthread_cond_init.parameters]
 arg1 = "nullable"
+
+[native.bindings.overrides.pthread_cond_destroy]
+status = "none"
+
+[native.bindings.overrides.pthread_cond_signal]
+status = "nonZero"
+
+[native.bindings.overrides.pthread_cond_broadcast]
+status = "nonZero"
+
+[native.bindings.overrides.pthread_cond_wait]
+status = "nonZero"
 
 [native.bindings.overrides.posix_spawn]
 status = "nonZero"
@@ -65,7 +95,6 @@ status = "nonZero"
 arg0 = "out"
 arg2 = "nullable"
 arg3 = "nullable"
-arg5 = "nullable_str_array"
 
 [native.bindings.overrides.posix_spawnp]
 status = "nonZero"
@@ -73,7 +102,6 @@ status = "nonZero"
 arg0 = "out"
 arg2 = "nullable"
 arg3 = "nullable"
-arg5 = "nullable_str_array"
 
 [native.bindings.overrides.waitpid.parameters]
 arg1 = "out"
@@ -110,7 +138,6 @@ fields = [
 [[native.bindings.records]]
 name = "PthreadMutex"
 c-type = "pthread_mutex_t"
-destroy = "pthread_mutex_destroy"
 
 [[native.bindings.records]]
 name = "PthreadMutexAttr"
@@ -119,7 +146,6 @@ c-type = "pthread_mutexattr_t"
 [[native.bindings.records]]
 name = "PthreadCond"
 c-type = "pthread_cond_t"
-destroy = "pthread_cond_destroy"
 
 [[native.bindings.records]]
 name = "PthreadCondAttr"

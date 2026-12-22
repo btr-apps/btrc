@@ -21,29 +21,65 @@ public class AndroidPowerInfo {
 	}
 }
 
-/// Normalizes a locale tag (such as `"en_us"` or `"EN-us"`) to BCP-47 `"en-US"`.
+bool isAsciiLetter(u8 ch) {
+	return (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122);
+}
+
+u8 toLowerAscii(u8 ch) {
+	return (ch >= 65 && ch <= 90) ? u8(ch + 32) : ch;
+}
+
+u8 toUpperAscii(u8 ch) {
+	return (ch >= 97 && ch <= 122) ? u8(ch - 32) : ch;
+}
+
+/// Normalizes a locale tag (such as `"en_us"` or `"zh_hans_cn"`) to BCP-47 casing (`"en-US"`, `"zh-Hans-CN"`).
 public string normalizeLocaleTag(string raw) {
 	if (raw.length == 0) {
 		return "en-US";
 	}
 	MemoryRange<u8> buf = MemoryRange.allocate<u8>(raw.length);
-	bool afterSep = false;
-	for (i64 i = 0; i < raw.length; i += 1) {
-		u8 ch = raw.byteAt(i);
-		if (ch == 95 || ch == 45) {
-			buf[i] = 45;
-			afterSep = true;
-			continue;
+	i64 pos = 0;
+	i64 subIdx = 0;
+	bool inExtension = false;
+	while (pos < raw.length) {
+		i64 start = pos;
+		while (pos < raw.length) {
+			u8 c = raw.byteAt(pos);
+			if (c == 95 || c == 45) {
+				break;
+			}
+			pos += 1;
 		}
-		if (!afterSep && ch >= 65 && ch <= 90) {
-			buf[i] = u8(ch + 32);
-			continue;
+		i64 segLen = pos - start;
+		bool allAlpha = segLen > 0;
+		for (i64 k = start; k < pos; k += 1) {
+			if (!isAsciiLetter(raw.byteAt(k))) {
+				allAlpha = false;
+			}
 		}
-		if (afterSep && ch >= 97 && ch <= 122) {
-			buf[i] = u8(ch - 32);
-			continue;
+		bool isScript = subIdx > 0 && !inExtension && segLen == 4 && allAlpha;
+		bool isRegion = subIdx > 0 && !inExtension && segLen == 2 && allAlpha;
+		for (i64 k = start; k < pos; k += 1) {
+			u8 ch = raw.byteAt(k);
+			if (isRegion) {
+				buf[k] = toUpperAscii(ch);
+			} else {
+				if (isScript && k == start) {
+					buf[k] = toUpperAscii(ch);
+				} else {
+					buf[k] = toLowerAscii(ch);
+				}
+			}
 		}
-		buf[i] = ch;
+		if (subIdx > 0 && segLen == 1) {
+			inExtension = true;
+		}
+		subIdx += 1;
+		if (pos < raw.length) {
+			buf[pos] = 45;
+			pos += 1;
+		}
 	}
 	return string.fromBytes(buf, raw.length);
 }

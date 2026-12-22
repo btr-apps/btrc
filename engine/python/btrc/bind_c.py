@@ -303,8 +303,8 @@ class CReader:
         if kind == "unbindable":
             self.unit.types[dname] = RawType(dname, "unbindable", header=header)
         elif kind == "callable":
-            tref = RawTypeRef(" ".join(base_spec + decl_toks), dname, max(ptrs, 1),
-                              fn_ptr=RawFunc(dname, RawTypeRef("", "")))
+            fn_sig = bind_c_decl.parse_callable_sig(self, dname, base_spec, decl_toks, dm, assume_nonnull)
+            tref = RawTypeRef(" ".join(base_spec + decl_toks), dname, max(ptrs, 1), fn_ptr=fn_sig)
             self.unit.types[dname] = RawType(dname, "callable_sig", target=tref, header=header)
         elif kind == "ptr_array":
             tref = RawTypeRef(" ".join(base_spec + decl_toks), dname, max(ptrs, 1), array_len=0)

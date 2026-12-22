@@ -64,13 +64,7 @@ class Inputs:
     @property
     def cc(self) -> str | None:
         if not self._cc_done:
-            custom = os.environ.get("BTRC_CC", "").strip()
-            if custom:
-                found = os.path.realpath(custom) if os.sep in custom and os.access(custom, os.X_OK) else (
-                    executable_on_path(custom) if os.sep not in custom else None)
-            else:
-                found = executable_on_path("cc")
-            self._cc, self._cc_done = found, True
+            self._cc, self._cc_done = resolve_cc(), True
         return self._cc
 
     @property
@@ -207,3 +201,13 @@ def executable_on_path(name: str) -> str | None:
         if os.path.isfile(path) and os.access(path, os.X_OK):
             return os.path.realpath(path)
     return None
+
+
+def resolve_cc() -> str | None:
+    """Resolves the active C compiler from `BTRC_CC` (path or name on PATH) or default `cc`."""
+    custom = os.environ.get("BTRC_CC", "").strip()
+    if not custom:
+        return executable_on_path("cc")
+    if os.sep in custom:
+        return os.path.realpath(custom) if os.path.isfile(custom) and os.access(custom, os.X_OK) else None
+    return executable_on_path(custom)

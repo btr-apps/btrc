@@ -27,20 +27,23 @@ def probe(job: dict) -> bytes:
     each None where only `cc` will do. `ok` is True iff `cc` both compiles and links the target
     probe program with the target's compile and link flags."""
     cc, flags, link_flags, program = job["cc"], job["flags"], job.get("link_flags", []), job["program"]
+    ext = job.get("ext") or ""
+    sfx = f".{ext}" if ext else ""
     found = {"compile": None, "link": None, "ok": False}
     with tempfile.TemporaryDirectory(prefix="btrc-") as directory:
         first, second = Path(directory, "first"), Path(directory, "second")
         first.mkdir()
         second.mkdir()
         wrapped, stand_in = first / "probe.o", first / "stand-in.o"
+        out_bin, prog1, prog2 = first / f"out{sfx}", first / f"program{sfx}", second / f"program{sfx}"
         stand_in.write_bytes(b"")  # the driver only checks that its inputs exist
         compiled = Background(lambda: run([cc, *flags, "-x", "c", "-", "-c", "-o", str(wrapped)], first, program))
         compiler = Background(lambda: driver([cc, *flags, "-x", "c", "-", "-c", "-o", str(first / "out.o")], first))
         linkers = Background(lambda: candidates(
-            driver([cc, str(stand_in), *link_flags, "-o", str(first / "out")], first), first))
+            driver([cc, str(stand_in), *link_flags, "-o", str(out_bin)], first), first))
         if compiled.result() is None:
             return json.dumps(found).encode()
-        linked = Background(lambda: run([cc, str(wrapped), *link_flags, "-o", str(first / "program")], first))
+        linked = Background(lambda: run([cc, str(wrapped), *link_flags, "-o", str(prog1)], first))
         # Tries run in another directory, so a command that depends on where it runs is caught.
         compile = template(compiler.result(), {str(first / "out.o"): OUTPUT})
         if compile and same(wrapped, run(fill(compile, second / "probe.o"), second, program)):
@@ -49,12 +52,12 @@ def probe(job: dict) -> bytes:
             return json.dumps(found).encode()
         found["ok"] = True
         for command in linkers.result():
-            link = template(command, {str(stand_in): OBJECT, str(first / "out"): OUTPUT})
+            link = template(command, {str(stand_in): OBJECT, str(out_bin): OUTPUT})
             # It has the same file name as the reference: an ad-hoc signature contains the file name.
-            if link and same(linked.result(), run(fill(link, second / "program", [str(wrapped)]), second)):
+            if link and same(linked.result(), run(fill(link, prog2, [str(wrapped)]), second)):
                 found["link"] = link
                 break
-            (second / "program").unlink(missing_ok=True)
+            prog2.unlink(missing_ok=True)
     return json.dumps(found).encode()
 
 
@@ -97,8 +100,7 @@ def compile_c(job: dict) -> bytes:
 
 def compile_shared(job: dict) -> str | None:
     """Compiles a generated module source file into a reloadable shared library via `cc`."""
-    extra = ["-undefined", "dynamic_lookup"] if sys.platform == "darwin" else []
-    process = start([job["cc"], *job["flags"], *extra, job["source"], "-o", job["output"]])
+    process = start([job["cc"], *job["flags"], job["source"], "-o", job["output"]])
     return None if process.returncode == 0 else process.stderr.strip()
 
 
@@ -108,11 +110,8 @@ def link(job: dict) -> bytes:
         ext = job.get("ext") or ""
         output = Path(directory) / (f"program.{ext}" if ext else "program")
         extra_flags, target_flags = job.get("link_flags") or [], job.get("target_link_flags") or []
-        posix_elf = bool(job.get("export_dynamic") and os.name == "posix" and sys.platform != "darwin"
-                         and "-rdynamic" not in target_flags)
-        if extra_flags or posix_elf:
-            extra = ["-rdynamic"] if posix_elf else []
-            command = [job["cc"], *extra, *job["objects"], *target_flags, *extra_flags, "-o", str(output)]
+        if extra_flags:
+            command = [job["cc"], *job["objects"], *target_flags, *extra_flags, "-o", str(output)]
         elif job["command"]:
             command = fill(job["command"], output, job["objects"])
         else:

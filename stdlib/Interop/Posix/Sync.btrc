@@ -5,30 +5,33 @@ import Interop.Posix.Raw;
 /// Mutual-exclusion lock backed by an owned `pthread_mutex_t`.
 public class PosixMutex {
 	PthreadMutex inner;
+	bool initialized = false;
 
 	public PosixMutex() {
 		PthreadMutex m = PthreadMutex();
-		i32 rc = pthread_mutex_init(m, null);
-		if (rc != 0) {
-			throw PlatformError("pthread_mutex_init", rc);
-		}
+		pthread_mutex_init(m, null);
 		self.inner = m;
+		self.initialized = true;
+	}
+
+	~PosixMutex() {
+		if (self.initialized) {
+			self.initialized = false;
+			try {
+				pthread_mutex_destroy(self.inner);
+			} catch (IError e) {
+			}
+		}
 	}
 
 	/// Acquires the lock.
 	public void lock() {
-		i32 rc = pthread_mutex_lock(self.inner);
-		if (rc != 0) {
-			throw PlatformError("pthread_mutex_lock", rc);
-		}
+		pthread_mutex_lock(self.inner);
 	}
 
 	/// Releases the lock.
 	public void unlock() {
-		i32 rc = pthread_mutex_unlock(self.inner);
-		if (rc != 0) {
-			throw PlatformError("pthread_mutex_unlock", rc);
-		}
+		pthread_mutex_unlock(self.inner);
 	}
 
 	/// Runs `action` while holding this mutex, always unlocking in `finally`.
@@ -45,37 +48,37 @@ public class PosixMutex {
 /// Condition variable backed by an owned `pthread_cond_t`.
 public class PosixCondVar {
 	PthreadCond inner;
+	bool initialized = false;
 
 	public PosixCondVar() {
 		PthreadCond c = PthreadCond();
-		i32 rc = pthread_cond_init(c, null);
-		if (rc != 0) {
-			throw PlatformError("pthread_cond_init", rc);
-		}
+		pthread_cond_init(c, null);
 		self.inner = c;
+		self.initialized = true;
+	}
+
+	~PosixCondVar() {
+		if (self.initialized) {
+			self.initialized = false;
+			try {
+				pthread_cond_destroy(self.inner);
+			} catch (IError e) {
+			}
+		}
 	}
 
 	/// Wakes one thread waiting on this condition variable.
 	public void signal() {
-		i32 rc = pthread_cond_signal(self.inner);
-		if (rc != 0) {
-			throw PlatformError("pthread_cond_signal", rc);
-		}
+		pthread_cond_signal(self.inner);
 	}
 
 	/// Wakes all threads waiting on this condition variable.
 	public void broadcast() {
-		i32 rc = pthread_cond_broadcast(self.inner);
-		if (rc != 0) {
-			throw PlatformError("pthread_cond_broadcast", rc);
-		}
+		pthread_cond_broadcast(self.inner);
 	}
 
 	/// Atomically unlocks `mutex`, waits for a signal, and re-acquires `mutex`.
 	public void wait(PosixMutex mutex) {
-		i32 rc = pthread_cond_wait(self.inner, mutex.inner);
-		if (rc != 0) {
-			throw PlatformError("pthread_cond_wait", rc);
-		}
+		pthread_cond_wait(self.inner, mutex.inner);
 	}
 }

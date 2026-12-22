@@ -57,6 +57,7 @@ class BoundParam:
     paired_idx: int = -1
     orig_idx: int = -1
     len_type: str = ""
+    len_c_type: str = ""
 
 
 @dataclass

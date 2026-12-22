@@ -49,9 +49,13 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
                 '@flags("-DBTRC_CHILD_A=1")\n'
                 '@flags("-O1", profile = default, replace)\n'
                 '@flags(stage = link, "-lm")\n'
+                '@flags(stage = link, "-lm", profile = linkonly)\n'
                 '@probe("int main(void) { return 0; }\\n", extension = "binx")\n'
                 'target child_a;\n'
-                '@emit("btrc__cpu_count__()", helpers = "static inline int64_t btrc__cpu_count__(void) {{ return 77; }}")\n'
+                '@emit("btrc__child_first__()", helpers = "static inline int64_t btrc__child_first__(void) {{ return 77; }}")\n'
+                '@include("stdint.h")\n'
+                'helper childFirst;\n'
+                '@emit("btrc__cpu_count__()", helpers = "static inline int64_t btrc__cpu_count__(void) {{ return {helper.childFirst}; }}")\n'
                 '@include("stdint.h")\n'
                 'helper cpuCountImpl;\n'
             )
@@ -60,6 +64,8 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
                 '@flags("-DBTRC_GRAND_B=1")\n'
                 'target grand_b;\n'
             )
+            (sp / "targets" / "part_parent.btrd").write_text('@extends(c)\n@partial\ntarget part_parent;\n')
+            (sp / "targets" / "part_child.btrd").write_text('@extends(part_parent)\ntarget part_child;\n')
             # Selective file loader keeps only grand_b -> child_a -> c and skips metal/wgsl/etc.
             chosen, kept = meta.select_btrd_files(sp, "grand_b")
             self.assertEqual(chosen, "grand_b")
@@ -81,6 +87,10 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             self.assertIn("-O1", tb.flags_for(""))
             self.assertNotIn("-O0", tb.flags_for(""))
             self.assertEqual(tb.link_flags_for(""), ["-lm"])
+            self.assertIsNotNone(tb.flags_for("linkonly"))
+            self.assertEqual(tb.link_flags_for("linkonly"), ["-lm", "-lm"])
+            self.assertTrue(templates.load(loaded, "part_parent").partial)
+            self.assertFalse(templates.load(loaded, "part_child").partial)
 
             pkg = self._make_pkg(td, {"Program.btrc": "void main() {\n\tConsole.print(Thread.cpuCount());\n}\n"})
             res = build.build(str(pkg), str(td / "store"), 1, str(sp), target="grand_b")
@@ -161,6 +171,17 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             out = subprocess.run([res3.executable], check=True, capture_output=True, text=True).stdout.strip()
             self.assertEqual(out, "2")
 
+            # BTRC_CC pointing to a directory fails cleanly with E0900 (no IsADirectoryError).
+            os.environ["BTRC_CC"] = str(td)
+            try:
+                res_dir_cc = build.build(str(pkg), str(td / "store_dir_cc"), 1, str(sp), target="foreign_os")
+            finally:
+                if old_cc is None:
+                    os.environ.pop("BTRC_CC", None)
+                else:
+                    os.environ["BTRC_CC"] = old_cc
+            self.assertTrue(any("E0900" in d for d in res_dir_cc.diagnostics), res_dir_cc.diagnostics)
+
     def test_platform_modules_filtering(self):
         with tempfile.TemporaryDirectory() as raw:
             td = Path(raw)
@@ -185,6 +206,61 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             (pkg / "HostOnly.btrc").unlink()
             res_miss = build.build(str(pkg), str(td / "store"), 1, str(SPEC))
             self.assertTrue(any("E0144" in d and "HostOnly.btrc" in d for d in res_miss.diagnostics), res_miss.diagnostics)
+
+            # Path traversal outside package root in [[platform.modules]] fails with E0144.
+            pkg_esc = self._make_pkg(td, {
+                "Program.btrc": "void main() {\n\tConsole.print(1);\n}\n",
+            }, name="EscapePlat", toml=f'[[platform.modules]]\nos = ["{host_os}"]\nmodules = ["../outside.btrc"]\n')
+            res_esc = build.build(str(pkg_esc), str(td / "store_esc"), 1, str(SPEC))
+            self.assertTrue(any("E0144" in d for d in res_esc.diagnostics), res_esc.diagnostics)
+
+            # @prelude package with [[platform.modules]] excludes inactive OS prelude file cleanly.
+            pre_pkg = td / "PlatPre"
+            pre_pkg.mkdir()
+            (pre_pkg / "package.btrd").write_text(
+                f'@prelude\npackage PlatPre;\n@path("{CORPUS / "Core"}")\ndependency Library.Core;\n'
+            )
+            (pre_pkg / "btrc.toml").write_text(
+                f'[[platform.modules]]\nos = ["{other_os}"]\nmodules = ["BadOther.btrc"]\n'
+            )
+            (pre_pkg / "BadOther.btrc").write_text("syntax error in inactive prelude module\n")
+            (pre_pkg / "GoodPre.btrc").write_text("public i64 preVal() {\n\treturn 99;\n}\n")
+            app_pre = td / "UsePlatPre"
+            app_pre.mkdir()
+            (app_pre / "package.btrd").write_text(
+                f'package UsePlatPre;\n@path("{CORPUS / "Core"}")\ndependency Library.Core;\n'
+                f'@path("{pre_pkg}")\ndependency PlatPre;\n'
+            )
+            (app_pre / "Program.btrc").write_text("void main() {\n\tConsole.print(preVal());\n}\n")
+            res_pre = build.build(str(app_pre), str(td / "store_pre"), 1, str(SPEC))
+            self.assertEqual(res_pre.diagnostics, [], res_pre.diagnostics)
+            self.assertEqual(subprocess.run([res_pre.executable], check=True, capture_output=True, text=True).stdout.strip(), "99")
+
+            # Read-only dependency package with [[native.bindings]] builds cleanly into consumer build/bindings.
+            ro_dep = td / "RoDep"
+            ro_dep.mkdir()
+            (ro_dep / "package.btrd").write_text(
+                f'package RoDep;\n@path("{CORPUS / "Core"}")\ndependency Library.Core;\n'
+            )
+            (ro_dep / "ro.h").write_text("static inline int ro_add(int a, int b) { return a + b; }\n")
+            (ro_dep / "btrc.toml").write_text(
+                '[[native.bindings]]\nmodule = "RoDep.Raw"\nconventions = "c"\nheader = ["ro.h"]\nsymbols = ["ro_add"]\n'
+            )
+            ro_dep.chmod(0o555)
+            try:
+                ro_app = td / "RoApp"
+                ro_app.mkdir()
+                (ro_app / "package.btrd").write_text(
+                    f'package RoApp;\n@path("{CORPUS / "Core"}")\ndependency Library.Core;\n'
+                    f'@path("{ro_dep}")\ndependency RoDep;\n'
+                )
+                (ro_app / "Program.btrc").write_text("import RoDep.Raw;\nvoid main() {\n\tConsole.print(ro_add(19, 23));\n}\n")
+                res_ro = build.build(str(ro_app), str(td / "store_ro"), 1, str(SPEC))
+                self.assertEqual(res_ro.diagnostics, [], res_ro.diagnostics)
+                self.assertEqual(subprocess.run([res_ro.executable], check=True, capture_output=True, text=True).stdout.strip(), "42")
+                self.assertFalse((ro_dep / "build").exists())
+            finally:
+                ro_dep.chmod(0o755)
 
     def test_entry_exit_code_and_cli_args(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -223,6 +299,30 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             pkg4 = self._make_pkg(td, {"Program.btrc": "i32 main(i64 args) {\n\treturn 0;\n}\n"}, name="BadArg")
             r4 = build.build(str(pkg4), str(td / "store"), 1, str(SPEC))
             self.assertTrue(r4.diagnostics, "expected error for main(i64 args)")
+
+            # void main(Vector<string> args) rejected
+            pkg5 = self._make_pkg(td, {"Program.btrc": "void main(Vector<string> args) {\n\tConsole.print(args.length);\n}\n"}, name="VoidArgs")
+            r5 = build.build(str(pkg5), str(td / "store"), 1, str(SPEC))
+            self.assertTrue(r5.diagnostics, "expected error for void main(Vector<string> args)")
+
+            # Unhygienic argIdx shadowing prevented AND @arg OOB throws IndexError cleanly
+            pkg6 = self._make_pkg(td, {
+                "Program.btrc": (
+                    "i32 main(Vector<string> argIdx) {\n"
+                    "\tbool negOob = false;\n"
+                    "\tbool hiOob = false;\n"
+                    "\ttry { string x = @arg(-1); Console.print(x); } catch (IndexError e) { negOob = true; }\n"
+                    "\ttry { string y = @arg(999); Console.print(y); } catch (IndexError e) { hiOob = true; }\n"
+                    "\tbool safeLen = @argLength(-1) == 0 && @argLength(999) == 0;\n"
+                    "\tConsole.print(f\"{argIdx.length}:{negOob}:{hiOob}:{safeLen}\");\n"
+                    "\treturn 0;\n"
+                    "}\n"
+                ),
+            }, name="ArgSafety")
+            r6 = build.build(str(pkg6), str(td / "store"), 1, str(SPEC))
+            self.assertEqual(r6.diagnostics, [], r6.diagnostics)
+            p6 = subprocess.run([r6.executable, "one"], check=True, capture_output=True, text=True)
+            self.assertEqual(p6.stdout.strip(), "2:true:true:true")
 
 
 if __name__ == "__main__":

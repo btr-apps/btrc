@@ -32,6 +32,12 @@ symbols = [
 	"NSProcessInfo.hostName",
 ]
 
+[native.bindings.overrides.dispatch_queue_create]
+status = "nullErrno"
+
+[native.bindings.overrides.dispatch_semaphore_create]
+status = "nullErrno"
+
 [[native.bindings]]
 module = "Interop.Apple.RawMac"
 os = ["macos"]
@@ -46,7 +52,6 @@ symbols = [
 	"CFStringCreateWithCString",
 	"kCFStringEncodingUTF8",
 	"IOPMAssertionCreateWithName",
-	"IOPMAssertionRelease",
 	"kIOPMAssertPreventUserIdleDisplaySleep",
 	"kIOPMAssertionLevelOn",
 	"IOPSCopyPowerSourcesInfo",

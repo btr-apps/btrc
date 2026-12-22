@@ -20,6 +20,14 @@ from .conventions import ENTRY_KEYS, BindingError, finalize_report
 from .scheduler import Job
 from .store import digest, key
 
+def bind_dir(run, root: str) -> str:
+    """Writable target- and package-scoped directory under the consumer's `build/bindings`."""
+    base = Path(run.output) / "bindings"
+    if run.inputs.target:
+        base = base / run.target_name
+    return str(base if root == run.package else (base / f"dep-{run.roots.index(root)}"))
+
+
 def active_os(surf: conventions.Surface, target_name: str = "") -> str:
     """Selects the active OS name declaratively from `surface host` for `os = [...]` filtering."""
     known = {s.strip() for s in surf.part("host", "targets").split(",") if s.strip()}
@@ -80,6 +88,7 @@ def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str,
             diags.append(["btrc.toml", 0, 0, "E0144", f"invalid btrc.toml: {err}"])
         elif not e.get("os") or host_os in e.get("os", ()):
             active.append(e)
+    root_res = Path(root).resolve()
     for pm in raw_pm:
         if (not isinstance(pm, dict) or (set(pm) - {"os", "modules"})
                 or not isinstance(pm.get("os"), list) or not pm["os"] or not all(isinstance(x, str) for x in pm["os"])
@@ -87,11 +96,17 @@ def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str,
             diags.append(["btrc.toml", 0, 0, "E0144",
                           "invalid btrc.toml: [[platform.modules]] needs 'os' and 'modules' string lists"])
             continue
-        paths = [str((Path(root) / rel).resolve()) for rel in pm["modules"]]
-        all_pm.update(paths)
+        paths = []
+        for rel in pm["modules"]:
+            real_p = (root_res / rel).resolve()
+            if not real_p.is_relative_to(root_res):
+                diags.append(["btrc.toml", 0, 0, "E0144", f"platform module '{rel}' escapes package root"])
+                continue
+            paths.append((rel, str(real_p)))
+            all_pm.add(str(real_p))
         if host_os in pm["os"]:
-            active_pm.update(paths)
-            for rel, real in zip(pm["modules"], paths):
+            for rel, real in paths:
+                active_pm.add(real)
                 exists = (real in pkg_files) if pkg_files is not None else Path(real).is_file()
                 if not exists:
                     absent_pm.append(real)
@@ -235,7 +250,11 @@ def run_bind_job(job: dict) -> bytes:
         clf = Classifier(job["module"], aug_conv, surf, unit, reserved, job.get("overrides", {}),
                          byte_types, int_types, signed_types, type_ranges)
         classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in files])
-        extra_blocks, cb_rep = bind_cb.emit_extras(surf, aug_conv, extras_cfg, classified, unit, reserved)
+        scalar_types = int_types | float_types | frozenset({
+            surf.part("module", "rawBool"), surf.part("module", "rawVoid"),
+        })
+        extra_blocks, cb_rep = bind_cb.emit_extras(
+            surf, aug_conv, extras_cfg, classified, unit, reserved, scalar_types, type_ranges)
         finalize_report(classified, aug_conv, job.get("overrides", {}), cb_rep)
         expected = job.get("lock_digest", "")
         if expected and expected != classified.digest:
@@ -293,12 +312,13 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
                entry.get("symbols", []), entry.get("overrides", {}), extras_cfg,
                f_digs, e_digs, c_digs, edges, lock_expected)
     res = json.loads((yield Job("bind", mod_name, run_bind_job, job, bkey)))
-    rep_path = str(Path(root) / "build" / "bindings" / f"{mod_name}.report.json")
+    out_dir = Path(bind_dir(run, root))
+    rep_path = str(out_dir / f"{mod_name}.report.json")
     if res.get("report"):
         run.write(rep_path, res["report"].encode("utf-8"))
     if res.get("diagnostics"):
         return {"diagnostics": res["diagnostics"], "deps": dep_paths, "absent": absent, "link_flags": []}
-    btrc_path = str(Path(root) / "build" / "bindings" / f"{mod_name}.{run.language.name}")
+    btrc_path = str(out_dir / f"{mod_name}.{run.language.name}")
     src_bytes = res["source"].encode("utf-8")
     run.write(btrc_path, src_bytes)
     run.loaded[btrc_path] = src_bytes
@@ -316,7 +336,12 @@ def bindings(run, root: str, toml_path: str, lock_path: str, lock_d: str | None)
     host = active_os(surf, run.target_name)
     blk = frozenset(s.strip() for s in surf.part("host", "blockingKinds").split(",") if s.strip())
     toml_text = run.read(toml_path)
-    pkg_files = {str(Path(p).resolve()) for p in (yield [("files", root)])[0]} if "platform" in toml_text else None
+    has_plat = False
+    try:
+        has_plat = "platform" in tomllib.loads(toml_text)
+    except ValueError:
+        pass
+    pkg_files = {str(Path(p).resolve()) for p in (yield [("files", root)])[0]} if has_plat else None
     entries, locks, excluded, absent_pm, diags = parse_manifest(
         root, toml_text, run.read(lock_path) if lock_d else "", host, blk, pkg_files)
     if diags or not entries:

@@ -59,12 +59,14 @@ public void unsetEnv(string name) {
 
 /// Spawns a child process at an explicit executable `path` and returns its PID.
 public i32 spawnProcess(string path, Vector<string> argv, Vector<string>? envp = null) {
-	return posix_spawn(path, null, null, argv, envp);
+	Vector<string> env = envp != null ? envp : Vector<string>();
+	return posix_spawn(path, null, null, argv, env);
 }
 
 /// Spawns a child process resolving `file` on `PATH` and returns its PID.
 public i32 spawnProcessPath(string file, Vector<string> argv, Vector<string>? envp = null) {
-	return posix_spawnp(file, null, null, argv, envp);
+	Vector<string> env = envp != null ? envp : Vector<string>();
+	return posix_spawnp(file, null, null, argv, env);
 }
 
 /// Waits for `childPid` and returns `(waitedPid, rawStatus)`.
@@ -91,13 +93,25 @@ public i64 wallNanos() {
 	return ts.sec() * 1000000000 + ts.nsec();
 }
 
-/// Suspends the calling thread for at least `nanos` nanoseconds.
+/// Suspends the calling thread for at least `nanos` nanoseconds, retrying on `EINTR`.
 public void sleepNanos(i64 nanos) {
 	if (nanos <= 0) {
 		return;
 	}
 	Timespec req = Timespec();
+	Timespec rem = Timespec();
 	req.setSec(nanos / 1000000000);
 	req.setNsec(nanos % 1000000000);
-	nanosleep(req, null);
+	while (true) {
+		try {
+			nanosleep(req, rem);
+			return;
+		} catch (PlatformError e) {
+			if (e.code != i32(EINTR())) {
+				throw e;
+			}
+			req.setSec(rem.sec());
+			req.setNsec(rem.nsec());
+		}
+	}
 }

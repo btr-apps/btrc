@@ -307,3 +307,21 @@ def parse_variadic_types(c_types: list[str], conv: Convention) -> list[RawParam]
         toks = C_TOKEN.findall(spec)
         out.append(RawParam(f"varg{idx}", parse_c_type_ref(toks, {}, False, conv, s_const, s_c_tags)))
     return out
+
+
+def parse_callable_sig(reader, name: str, base_spec: list[str], decl_toks: list[str], dm: dict,
+                       assume_nonnull: bool) -> RawFunc:
+    """Parses a `typedef R (*Name)(params...)` callable declarator into its full `RawFunc` signature."""
+    lp, rp = -1, -1
+    for i, t in enumerate(decl_toks):
+        if t == "(" and matched_close(decl_toks, i, "(", ")") == len(decl_toks):
+            lp, rp = i, len(decl_toks) - 1
+            break
+    lead = []
+    for t in decl_toks[:lp if lp >= 0 else len(decl_toks)]:
+        if t == "(":
+            break
+        lead.append(t)
+    ret = reader._parse_type_ref(base_spec + lead, dm, assume_nonnull)
+    params, variadic = parse_c_params(reader, decl_toks[lp + 1:rp], assume_nonnull) if lp >= 0 else ([], False)
+    return RawFunc(name, ret, params, variadic, "c_fn")

@@ -25,6 +25,10 @@ type IIterable<T>;
 @prelude(Library.Core.Map.Map)
 type Map<K, V>;
 
+/// Runtime utilities, supplied by the prelude.
+@prelude(Library.Core.Runtime.Runtime)
+type Runtime;
+
 /// The UTF-8 bytes of a string in static storage. Only a package with `@native` and the language's
 /// own reducible features can use it.
 @irreducible("@bytes(text)")
@@ -46,20 +50,20 @@ Address<u8> argBytes(i64 index);
 @irreducible("@argLength(index)")
 i64 argLength(i64 index);
 
-/// Process argument `index` as a string.
+/// Process argument `index` as a string (bounds-checked against `@argCount`).
 @reducible("@arg(index)")
 string argAt(i64 index) {
-	string.literal(@argBytes(index), @argLength(index))
+	Runtime.arg(index)
 }
 
 /// Where the program starts with command-line arguments and an exit status code.
-@reducible("result main(type args) { body ... }")
-Declaration mainArgs(Type<i32> result, Type<Vector<string>> type, Name args, @body Statement body) {
+@reducible("result main(type param) { body ... }")
+Declaration mainArgs(Type<i32> result, Type<Vector<string>> type, Name param, @body Statement body) {
 	result main() {
-		type args = Vector<string>(@argCount);
-		for (i64 argIdx = 0; argIdx < @argCount; argIdx += 1) {
-			args.push(@arg(argIdx));
+		{
+			result r = 0;
 		}
+		type param = Runtime.args();
 		body
 	}
 }

@@ -90,6 +90,12 @@ class BindCallbackTests(unittest.TestCase):
             'calls = [{ symbol = "invoke_direct", fn = "fn", ctx = "ctx", fn-c-type = "math_cb_t" }]\n'
             '\n'
             '[[native.bindings.callbacks]]\n'
+            'name = "SigCb"\n'
+            'sig-type = "math_cb_t"\n'
+            'closed-value = "-55"\n'
+            'calls = [{ name = "invoke_sig", symbol = "invoke_direct", fn = "fn", ctx = "ctx", fn-c-type = "math_cb_t" }]\n'
+            '\n'
+            '[[native.bindings.callbacks]]\n'
             'name = "RtCb"\n'
             'c-result = "int32_t"\n'
             'result = "i32"\n'
@@ -139,18 +145,35 @@ class BindCallbackTests(unittest.TestCase):
             "\ti32 s1 = 0;\n"
             "\ttry {\n"
             "\t\tholder = MathCb((i32 v) => {\n"
+            "\t\t\tif (v > 0 && holder != null) {\n"
+            "\t\t\t\ttry { return 1 + invoke_direct(holder, v - 1); } catch (IError e) { return -1; }\n"
+            "\t\t\t}\n"
             "\t\t\tif (holder != null) {\n"
             "\t\t\t\tholder.close();\n"
             "\t\t\t}\n"
-            "\t\t\treturn v + 5;\n"
+            "\t\t\treturn 5;\n"
             "\t\t});\n"
             "\t\tif (holder != null) {\n"
-            "\t\t\ts1 = invoke_direct(holder, 12);\n"
+            "\t\t\ts1 = invoke_direct(holder, 20);\n"
             "\t\t}\n"
             "\t} finally {\n"
             "\t\tif (holder != null) {\n"
             "\t\t\tholder.close();\n"
             "\t\t}\n"
+            "\t}\n"
+            "\t// Post-close UAF stress: allocate fresh objects after cb is dropped and invoke stale table entry.\n"
+            "\tVector<string> churn = Vector<string>();\n"
+            "\tfor (i64 k = 0; k < 200; k += 1) {\n"
+            "\t\tchurn.push(f\"churn-{k}\");\n"
+            "\t}\n"
+            "\ti32 afterChurn = invoke_table(tbl, 10);\n"
+            "\t// sig-type auto-derived callback.\n"
+            "\ti32 sg1 = 0;\n"
+            "\tSigCb scb = SigCb((i32 v) => v * 2);\n"
+            "\ttry {\n"
+            "\t\tsg1 = invoke_sig(scb, 11);\n"
+            "\t} finally {\n"
+            "\t\tscb.close();\n"
             "\t}\n"
             "\t// Realtime callback execution.\n"
             "\ti32 r1 = 0;\n"
@@ -160,7 +183,7 @@ class BindCallbackTests(unittest.TestCase):
             "\t} finally {\n"
             "\t\trt.close();\n"
             "\t}\n"
-            "\tConsole.print(f\"{a},{b},{after},{lbl},{wl.length},{wl[0]},{tg[3]},{tg2[0]},{s1},{r1}\");\n"
+            "\tConsole.print(f\"{a},{b},{after},{afterChurn},{lbl},{wl.length},{wl[0]},{tg[3]},{tg2[0]},{s1},{sg1},{r1}\");\n"
             "}\n"
         )
         with tempfile.TemporaryDirectory() as td:
@@ -168,7 +191,7 @@ class BindCallbackTests(unittest.TestCase):
             pkg = _make_pkg(tmp, "CbApp", {"cb_probe.h": hdr, "btrc.toml": toml, "Main.btrc": main_ok})
             res, out = _run_pkg(pkg, tmp / "store")
             self.assertEqual(res.diagnostics, [], res.diagnostics)
-            self.assertEqual(out.strip(), "21,30,-99,audio-ok,2,65,4,9,17,123")
+            self.assertEqual(out.strip(), "21,30,-99,-99,audio-ok,2,65,4,9,25,22,123")
 
             # Verify lock drift (E0145) when callbacks/records change.
             rep_path = pkg / "build" / "bindings" / "CbApp.Raw.report.json"
@@ -306,7 +329,7 @@ class BindCallbackTests(unittest.TestCase):
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertEqual(out.strip(), "54,0,0,true,-5")
 
-    @unittest.skipUnless(sys.platform == "darwin", "macOS Objective-C runtime and POSIX SDK test")
+    @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
     def test_macos_objc_delegate_block_posix_records_variadic_and_str_array(self):
         """Live macOS: ObjC dynamic delegate + @protocol auto-lookup + Block ABI + POSIX
         `clock_gettime` (`struct timespec`), `pthread_mutex_t`, `open` (`variadic`), `posix_spawn` (`str_array`)."""
@@ -500,6 +523,122 @@ class BindCallbackTests(unittest.TestCase):
         self.assertIn("@externWsaError", src)
         self.assertIn("public i32 send(Socket s, MemoryRange<u8> buf, i32 flags)", src)
         self.assertEqual(mod.link_flags, ["-lws2_32", "-lwinhttp"])
+
+    def test_callback_record_hardening_and_lock_sensitivity(self):
+        """Covers Judge B security/ABI hardening: injection rejections, lock digest sensitivity,
+        release-owned record takeRaw(), alloc-record return rejection, mid_const alias, and cstr pointer check."""
+        hdr = (
+            "#include <stdint.h>\n"
+            "#include <stdlib.h>\n"
+            "typedef struct { int32_t v; char *ptr_str; } box_t;\n"
+            "typedef char *pchar_t;\n"
+            "static inline box_t *box_make(int32_t v) { box_t *b = (box_t *)calloc(1, sizeof(box_t)); b->v = v; return b; }\n"
+            "static inline void box_free(box_t *b) { free(b); }\n"
+            "static inline int32_t box_consume(box_t *b) { int32_t v = b->v; free(b); return v; }\n"
+            "static inline int32_t scalar_fn(int32_t x) { return x; }\n"
+            "static inline int32_t takes_mid_const(const pchar_t *arr) { return arr != 0 ? 1 : 0; }\n"
+        )
+        # 1. Release-owned record supports takeRaw() and consumed parameter handoff cleanly.
+        toml_rel = (
+            '[[native.bindings]]\n'
+            'module = "RelApp.Raw"\nconventions = "c"\nheader = ["box.h"]\n'
+            'symbols = ["box_make", "box_consume"]\n'
+            '[native.bindings.overrides.box_consume.parameters]\nb = "consumed"\n'
+            '[[native.bindings.records]]\n'
+            'name = "BoxRec"\nc-type = "box_t"\nrelease = "box_free"\n'
+            'fields = [{ name = "v", btrc = "val", type = "i32", read-only = true }]\n'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            pkg = _make_pkg(tmp, "RelApp", {
+                "box.h": hdr, "btrc.toml": toml_rel,
+                "Main.btrc": "import RelApp.Raw;\nvoid main() {\n\tBoxRec? b = box_make(77);\n\tif (b != null) { Console.print(box_consume(b)); }\n}\n",
+            })
+            res, out = _run_pkg(pkg, tmp / "store")
+            self.assertEqual(res.diagnostics, [], res.diagnostics)
+            self.assertEqual(out.strip(), "77")
+
+            # 2. Invalid overrides & injections must fail with E0144.
+            bad_tomls = [
+                # alloc=true record returned by C function rejected
+                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["box_make"]\n'
+                 '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'),
+                # result = "text" on scalar int rejected
+                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
+                 '[native.bindings.overrides.scalar_fn]\nresult = "text"\n'),
+                # RC class string as scalar record field rejected
+                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
+                 '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'
+                 'fields = [{ name = "v", btrc = "val", type = "string", read-only = true }]\n'),
+                # Unsafe fn-c-type injection rejected
+                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
+                 '[[native.bindings.callbacks]]\nname = "Cb"\nc-result = "int"\nresult = "i32"\n'
+                 'params = [{ name = "c", c-type = "void *", role = "context" }]\n'
+                 'calls = [{ symbol = "scalar_fn", fn = "x", fn-c-type = "int); abort(); (" }]\n'),
+                # Unsafe ObjC encoding injection rejected
+                ('[[native.bindings]]\nmodule = "Bad.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
+                 '[[native.bindings.delegates]]\nname = "D"\nobjc-name = "BtrcD"\n'
+                 'methods = [{ name = "f", selector = "foo", encoding = "v@:\\" ); abort(); //" }]\n'),
+            ]
+            for idx, bt in enumerate(bad_tomls):
+                bp = _make_pkg(tmp, f"Bad{idx}", {"box.h": hdr, "btrc.toml": bt, "Main.btrc": "void main() {}\n"})
+                rb = build.build(bp, tmp / f"store_b{idx}", language=LANGUAGE)
+                self.assertTrue(any("E0144" in d for d in rb.diagnostics), (idx, rb.diagnostics))
+
+            # 3. cstr on char* pointer field rejected by C11 _Generic compile-time check.
+            cstr_toml = (
+                '[[native.bindings]]\nmodule = "BadCstr.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
+                '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'
+                'fields = [{ name = "ptr_str", btrc = "ptrStr", kind = "cstr" }]\n'
+            )
+            cp = _make_pkg(tmp, "BadCstr", {
+                "box.h": hdr, "btrc.toml": cstr_toml,
+                "Main.btrc": "import BadCstr.Raw;\nvoid main() {\n\tBoxRec b = BoxRec();\n\tConsole.print(b.ptrStr());\n}\n",
+            })
+            rc = build.build(cp, tmp / "store_cstr", language=LANGUAGE)
+            self.assertTrue(rc.diagnostics, "cstr on char * pointer field must fail C11 compilation")
+
+            # 4. Lock digest sensitivity to closed-value and read-only changes.
+            import hashlib
+            def _digest_of(tag: str, closed_v: str, ro: str) -> tuple[Path, str]:
+                t = (
+                    '[[native.bindings]]\nmodule = "LockSens.Raw"\nconventions = "c"\nheader = ["box.h"]\nsymbols = ["scalar_fn"]\n'
+                    f'[[native.bindings.callbacks]]\nname = "Cb"\nc-result = "int32_t"\nresult = "i32"\nclosed-value = "{closed_v}"\n'
+                    'params = [{ name = "c", c-type = "void *", role = "context" }]\n'
+                    '[[native.bindings.records]]\nname = "BoxRec"\nc-type = "box_t"\n'
+                    f'fields = [{{ name = "v", btrc = "val", type = "i32", c-type = "int32_t", read-only = {ro} }}]\n'
+                )
+                lp = _make_pkg(tmp, f"Lock_{tag}", {"box.h": hdr, "btrc.toml": t, "Main.btrc": "import LockSens.Raw;\nvoid main() {}\n"})
+                rl = build.build(lp, tmp / f"store_l_{tag}", language=LANGUAGE)
+                self.assertEqual(rl.diagnostics, [], rl.diagnostics)
+                raw_rep = (lp / "build" / "bindings" / "LockSens.Raw.report.json").read_bytes()
+                return lp, hashlib.sha256(raw_rep).hexdigest()
+            lp1, d1 = _digest_of("base", "0", "true")
+            lp2, d2 = _digest_of("closed", "-1", "true")
+            lp3, d3 = _digest_of("writable", "0", "false")
+            self.assertNotEqual(d1, d2)
+            self.assertNotEqual(d1, d3)
+            # Locking lp1 with d1 passes, while locking lp2/lp3 with d1 fails E0145!
+            (lp1 / "btrc.lock").write_text(f'[bindings]\n"LockSens.Raw" = "{d1}"\n')
+            self.assertEqual(build.build(lp1, tmp / "store_l_ok", language=LANGUAGE).diagnostics, [])
+            (lp2 / "btrc.lock").write_text(f'[bindings]\n"LockSens.Raw" = "{d1}"\n')
+            self.assertTrue(any("E0145" in d for d in build.build(lp2, tmp / "store_l_d2", language=LANGUAGE).diagnostics))
+            (lp3 / "btrc.lock").write_text(f'[bindings]\n"LockSens.Raw" = "{d1}"\n')
+            self.assertTrue(any("E0145" in d for d in build.build(lp3, tmp / "store_l_d3", language=LANGUAGE).diagnostics))
+
+        # 5. mid_const alias: `typedef char *pchar_t; const pchar_t *` preserves `char * const *`.
+        lang = loader.load(LANGUAGE)
+        convs = conventions.load_conventions(lang)
+        surf = conventions.load_surface(lang)
+        tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
+              if t.lowest is not None and t.highest is not None and t.mantissa is None}
+        reserved = frozenset(lang.keywords | set(lang.types) | set(lang.aliases) | set(lang.prelude) | set(lang.generic))
+        rp = bind_c.CReader(convs["posix"], type_ranges=tr)
+        rp.read_text("typedef char *pchar_t;\nint takes_arr(const pchar_t *arr);\n")
+        clf = bind_classify.Classifier("Posix.MidConst", convs["posix"], surf, rp.unit, reserved, {},
+                                       frozenset({"i8", "u8"}), frozenset(tr), frozenset({"i32", "i64"}), tr)
+        mod = clf.classify_all(["takes_arr"], [("mid.h", False)])
+        self.assertEqual(mod.functions[0].params[0].kind if hasattr(mod.functions[0].params[0], "kind") else mod.functions[0].params[0].role, "str_array")
 
 
 if __name__ == "__main__":

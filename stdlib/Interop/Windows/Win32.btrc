@@ -131,8 +131,17 @@ public class WinCondVar {
 	}
 
 	/// Releases `lock`, waits up to `timeoutMs` milliseconds, and re-acquires `lock`.
-	public void wait(WinSrwLock lock, u32 timeoutMs) {
-		SleepConditionVariableSRW(self.inner, lock.inner, timeoutMs, 0);
+	/// Returns `true` when woken, or `false` if the timeout elapsed (`ERROR_TIMEOUT`).
+	public bool wait(WinSrwLock lock, u32 timeoutMs) {
+		try {
+			SleepConditionVariableSRW(self.inner, lock.inner, timeoutMs, 0);
+			return true;
+		} catch (PlatformError e) {
+			if (e.code == i32(ERROR_TIMEOUT())) {
+				return false;
+			}
+			throw e;
+		}
 	}
 }
 

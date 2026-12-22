@@ -90,8 +90,11 @@ def _abi_order(fn: BoundFunc, unit: RawUnit) -> list[tuple[int, BoundParam | str
         (p.orig_idx, p, p.c_type, "") for p in fn.params if p.role != "objc_self"
     ]
     for p in fn.params:
-        if p.role == "buffer" and p.paired_idx >= 0 and orig and p.paired_idx < len(orig.params):
-            slots.append((p.paired_idx, p.name, orig.params[p.paired_idx].type.raw, p.len_type))
+        if p.role == "buffer" and p.paired_idx >= 0:
+            lc = p.len_c_type or (orig.params[p.paired_idx].type.raw
+                                  if orig and p.paired_idx < len(orig.params) else "")
+            if lc:
+                slots.append((p.paired_idx, p.name, lc, p.len_type))
     slots.sort(key=lambda item: item[0])
     return slots
 

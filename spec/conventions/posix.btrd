@@ -83,7 +83,7 @@ rule posix_out_array_2;
 // POSIX `-1` + `errno` failure status check, excluding infallible getters.
 @map(kind = "status", types = "int", check = "errno", fail = "-1", consumes = "withOuts")
 rule posix_errno_int_status;
-@map(kind = "status", types = "ssize_t,off_t", check = "errno", fail = "-1", consumes = "false")
+@map(kind = "status", types = "ssize_t,off_t,pid_t", check = "errno", fail = "-1", consumes = "false")
 rule posix_errno_val_status;
 @map(kind = "infallible", symbols = "getpid,getppid,getuid,geteuid,getgid,getegid,getpgrp,sleep,alarm,_exit,isatty,umask,htonl,htons,ntohl,ntohs")
 rule posix_infallible;

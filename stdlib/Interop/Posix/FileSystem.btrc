@@ -102,25 +102,39 @@ public void symlinkPath(string target, string linkPath) {
 	symlink(target, linkPath);
 }
 
-/// Reads the target of a symbolic link.
+/// Reads the target of a symbolic link without truncating long paths.
 public string readLink(string path) {
-	MemoryRange<i8> raw = MemoryRange.allocate<i8>(4096);
-	i64 n = readlink(path, raw);
-	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(n);
-	for (i64 i = 0; i < n; i += 1) {
-		bytes[i] = u8(raw[i]);
+	i64 cap = 4096;
+	while (cap <= 65536) {
+		MemoryRange<i8> raw = MemoryRange.allocate<i8>(cap);
+		i64 n = readlink(path, raw);
+		if (n < cap) {
+			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(n);
+			for (i64 i = 0; i < n; i += 1) {
+				bytes[i] = u8(raw[i]);
+			}
+			return string.fromBytes(bytes, n);
+		}
+		cap = cap * 2;
 	}
-	return string.fromBytes(bytes, n);
+	throw PlatformError("readlink", i32(ERANGE()));
 }
 
-/// Returns the current working directory.
+/// Returns the current working directory, growing the buffer on `ERANGE`.
 public string currentDirectory() {
-	MemoryRange<i8> buf = MemoryRange.allocate<i8>(4096);
-	string? dir = getcwd(buf);
-	if (dir == null) {
-		throw PlatformError("getcwd", 0);
+	i64 cap = 4096;
+	while (cap <= 65536) {
+		MemoryRange<i8> buf = MemoryRange.allocate<i8>(cap);
+		try {
+			return getcwd(buf);
+		} catch (PlatformError e) {
+			if (e.code != i32(ERANGE())) {
+				throw e;
+			}
+		}
+		cap = cap * 2;
 	}
-	return dir;
+	throw PlatformError("getcwd", i32(ERANGE()));
 }
 
 /// Changes the current working directory.
@@ -131,10 +145,7 @@ public void changeDirectory(string path) {
 /// Lists entry names inside `path`, excluding `.` and `..`.
 public Vector<string> listDirectory(string path) {
 	Vector<string> names = Vector<string>();
-	DirectoryStream? stream = opendir(path);
-	if (stream == null) {
-		throw PlatformError("opendir", 0);
-	}
+	DirectoryStream stream = opendir(path);
 	try {
 		while (true) {
 			DirEntry? entry = readdir(stream);

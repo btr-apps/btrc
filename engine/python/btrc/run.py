@@ -87,7 +87,9 @@ class Run:
             self.compiles = bool(self.probe)
             if self.compiles and not self.check_only:
                 if self.inputs.cc is None:
-                    raise BuildError("E0900", "there's no C compiler named cc on the PATH")
+                    custom = os.environ.get("BTRC_CC", "").strip()
+                    raise BuildError("E0900", f"there's no executable C compiler '{custom}' (from BTRC_CC)" if custom
+                                     else "there's no C compiler named cc on the PATH")
                 self.stamp([self.inputs.cc])
                 self.compiler = key("cc", self.digests[self.inputs.cc], self.inputs.environment)
             graph, stale = self.prepare()
@@ -277,10 +279,9 @@ class Run:
     # Leaves
 
     def bound_root(self, path: str) -> str | None:
-        for root in self.roots:
-            if path.startswith(os.path.join(root, "build", "bindings") + os.sep):
-                return root
-        return None
+        from . import bind_gen
+        parent = os.path.dirname(path)
+        return next((root for root in self.roots if parent == bind_gen.bind_dir(self, root)), None)
 
     def file(self, path: str):
         owner = self.bound_root(path)
@@ -296,7 +297,7 @@ class Run:
         toml_d, lock_d = yield [("file", toml_path), ("file", lock_path)]
         if toml_d is None:
             return {"modules": [], "digests": {}, "link_flags": [], "local_incs": {}, "deps": [],
-                    "absent": [], "diagnostics": []}
+                    "absent": [], "excluded": [], "diagnostics": []}
         from . import bind_gen
         return (yield from bind_gen.bindings(self, root, toml_path, lock_path, lock_d))
 
@@ -345,12 +346,12 @@ class Run:
         wrong = [f"{where}: the package in {self.display(root)} is '{packages[self.roots.index(root)]['name']}', "
                  f"not '{name}'" for package in packages for name, root, where in package["uses"]
                  if packages[self.roots.index(root)]["name"] not in (None, name)]
-        excluded = {p for binfo in bound for p in binfo.get("excluded", ())}
+        pkg_excl = [set(binfo.get("excluded", ())) for binfo in bound]
         for index, package in enumerate(packages):
             if package["name"] is None:
                 continue
             for path, name in package["modules"]:
-                if path in excluded:
+                if path in pkg_excl[index]:
                     continue
                 if name in names:  # as a package `Library` with a folder Core has, beside a package `Library.Core`
                     wrong.append(f"two modules are named '{name}': {self.display(names[name])} and "
@@ -380,7 +381,8 @@ class Run:
             if outer in names:
                 inside.setdefault(names[outer], []).append(last)
         # For each package, the modules that each of its own imports unasked: those of the preludes it depends on.
-        preludes = [[path for path, _ in package["modules"]] * package["prelude"] for package in packages]
+        preludes = [[path for path, _ in package["modules"] if path not in pkg_excl[index]] * package["prelude"]
+                    for index, package in enumerate(packages)]
         return {"modules": modules, "names": names, "owner": owner, "uses": uses, "inside": inside,
                 "implicit": [[path for other in each for path in preludes[other]] for each in uses],
                 "generated": generated, "companions": companions,
@@ -427,9 +429,11 @@ class Run:
 
     def toolchain(self):
         [compiler] = yield [("compiler",)]
-        job = {"cc": self.inputs.cc, "flags": self.flags, "link_flags": self.link_flags, "program": self.probe}
+        ext = self.target.probe_ext
+        job = {"cc": self.inputs.cc, "flags": self.flags, "link_flags": self.link_flags,
+               "program": self.probe, "ext": ext}
         output = yield Job("probe", "cc", toolchain.probe, job,
-                           key("toolchain", self.identity, compiler, self.flags, self.link_flags, self.probe),
+                           key("toolchain", self.identity, compiler, self.flags, self.link_flags, self.probe, ext),
                            process=True)
         return json.loads(output)
 
@@ -460,12 +464,11 @@ class Run:
         flags = list(link_flags) or list((yield [("link flags",)])[0])
         [tools] = yield Peek([("toolchain",)])
         paths, digests = [found["path"] for found in objects], [found["digest"] for found in objects]
-        export_dyn = bool(self.profile and self.profile in self.target.profile_templates)
         ext = self.target.probe_ext
         job = {"cc": self.inputs.cc, "objects": paths, "command": tools and tools["link"], "ext": ext,
-               "export_dynamic": export_dyn, "link_flags": flags, "target_link_flags": self.link_flags}
+               "link_flags": flags, "target_link_flags": self.link_flags}
         output = yield Job("link", name, toolchain.link, job,
-                           key("link", self.identity, self.target_name, compiler, digests, export_dyn,
+                           key("link", self.identity, self.target_name, compiler, digests,
                                self.link_flags, flags, ext), process=True)
         out_tag = f"{self.target_name}-{self.profile}" if self.profile else self.target_name
         location = os.path.join(self.output, "bin", out_tag, f"{name}.{ext}" if ext else name)

@@ -30,17 +30,17 @@ class Classifier:
         self.module, self.conv, self.surf, self.unit = module, conv, surface, unit
         self.reserved, self.overrides, self.type_ranges = reserved | WRAPPER_LOCALS, overrides, type_ranges or {}
         self.byte_types = byte_types or frozenset({self._mp("rawByte")})
-        self.int_types = int_types or frozenset({self._mp("rawByte"), self._mp("rawI32"), self._mp("rawI64")})
         self.signed_types = signed_types or frozenset({self._mp("rawI32"), self._mp("rawI64")})
+        self.int_types = int_types or (self.byte_types | self.signed_types)
         self.handles, self._handle_raw, raw_ptr = {}, {}, self._mp("rawPtr")
         self._rx_handles = [(re.compile(h["pattern"]), h, h.get("catchAll", "").startswith("t"),
                              h.get("noAggregate", "").startswith("t"), h.get("rawType", raw_ptr),
                              bool(h.get("abiType")), h.get("noTag", "").startswith("t"),
-                             h.get("isRecord", "").startswith("t")) for h in conv.handles]
+                             h.get("recTag", "")) for h in conv.handles]
         self._blocking_kinds = frozenset(s.strip() for s in surface.part("host", "blockingKinds").split(",") if s)
-        self._infallible, self._out_names, self._len_names = (
-            self._rule_words("infallible", "symbols", False), self._rule_words("out_name", "names", True),
-            self._rule_words("buffer_pair", "lenNames", True))
+        self._infallible = self._rule_words("infallible", "symbols", False)
+        self._out_names = self._rule_words("out_name", "names", True)
+        self._len_names = self._rule_words("buffer_pair", "lenNames", True)
         self._used_ov, self._used_fns = set(), set()
 
     def _err(self, msg: str) -> BindingError:
@@ -77,19 +77,24 @@ class Classifier:
                    lidx: int, len_p: RawParam) -> BoundParam:
         rt, at = self._mp("rangeType").format(elem=elem), self._mp("addrType").format(elem=elem)
         return BoundParam(pname, "buffer", rt, at, self._c_abi(ref), ref.raw, tier, elem_type=elem,
-                          paired_idx=lidx, orig_idx=orig_idx, len_type=self._int_len_type(len_p))
+                          paired_idx=lidx, orig_idx=orig_idx, len_type=self._int_len_type(len_p),
+                          len_c_type=len_p.type.raw)
+
+    def _handle_hit(self, entry: tuple, raw: str, c_tag: str) -> bool:
+        rx, _, _, no_agg, rt, allow_agg, no_tag, rtag = entry
+        return bool(rx.match(raw) and (
+            (c_tag != self.conv.first_token("enum_kw") and (rtag == "*" or c_tag == rtag)) if rtag
+            else not br.is_non_handle_type(raw, self.unit, self.conv, no_agg, c_tag, rt,
+                                           self._mp("rawPtr"), self._mp("rawVoid"), allow_agg, no_tag)))
 
     def _has_handle(self, raw: str, include_fallback: bool = True, c_tag: str = "") -> bool:
-        rp, rv = self._mp("rawPtr"), self._mp("rawVoid")
-        return any((include_fallback or not fb) and rx.match(raw) and (is_rec or not br.is_non_handle_type(
-            raw, self.unit, self.conv, no_agg, c_tag, rt, rp, rv, allow_agg, no_tag))
-            for rx, _, fb, no_agg, rt, allow_agg, no_tag, is_rec in self._rx_handles)
+        return any((include_fallback or not e[2]) and self._handle_hit(e, raw, c_tag) for e in self._rx_handles)
 
     def _match_handle(self, raw: str, c_tag: str = "") -> HandleSpec | None:
-        ut, rp, rv = self.unit.types.get(raw), self._mp("rawPtr"), self._mp("rawVoid")
-        for rx, spec, _, no_agg, rt, allow_agg, no_tag, is_rec in self._rx_handles:
-            if rx.match(raw) and (is_rec or not br.is_non_handle_type(
-                    raw, self.unit, self.conv, no_agg, c_tag, rt, rp, rv, allow_agg, no_tag)):
+        ut, rp = self.unit.types.get(raw), self._mp("rawPtr")
+        for entry in self._rx_handles:
+            if self._handle_hit(entry, raw, c_tag):
+                spec = entry[1]
                 hname = spec.get("name") or pascal_handle(raw, spec.get("strip", ""))
                 if not (hname.isascii() and hname.isidentifier()) or hname in self.reserved:
                     raise self._err(f"handle name '{hname}' (for '{raw}') conflicts with reserved or prelude type")
@@ -142,7 +147,7 @@ class Classifier:
                 else ("str_array" if not po and self._has_rule("str_array", ref, "inp") else ""))
         if not kind:
             return None
-        u16 = self._mp("rawU16")
+        u16, rp = self._mp("rawU16"), self._mp("rawPtr")
         ok = (self._has_rule(kind, ref, "inp")
               or (kind == "text" and ref.pointers == 1 and not self._has_handle(ref.raw, c_tag=ref.c_tag)
                   and self._buf_elem(ref) in self.byte_types)
@@ -152,11 +157,10 @@ class Classifier:
             raise self._err(f"{kind} override on incompatible '{p.name or pname}' of '{sym_key}'")
         is_null = po.startswith("nullable_") or bool(ref.nullable is True or (not po and p.optional))
         bt, raw_t, elem = (
-            (self._mp("textType"), self._mp("rawPtr"), "") if kind == "text"
-            else (self._mp("rangeType").format(elem=u16), self._mp("addrType").format(elem=u16), u16)
-            if kind == "wide_text"
-            else (self._mp("vecType").format(elem=self._mp("textType")), self._mp("ptrListType"), "")
-        )
+            (self._mp("textType"), rp, "") if kind == "text" else
+            (self._mp("rangeType").format(elem=u16), self._mp("addrType").format(elem=u16), u16)
+            if kind == "wide_text" else (self._mp("vecType").format(elem=self._mp("textType")),
+                                         self._mp("ptrListType"), ""))
         return BoundParam(pname, kind, self._opt(bt, is_null), raw_t, ref.raw, ref.raw,
                           "manifest" if po else "convention", is_null, elem_type=elem, orig_idx=idx)
 
@@ -179,19 +183,17 @@ class Classifier:
     def _add_receiver(self, fn: RawFunc, sym_key: str, taken: set[str], params: list[BoundParam]) -> None:
         if not fn.owner or fn.is_static:
             return
-        raw_own, role = ((f"{fn.owner} *", "objc_self") if fn.kind == "objc_msg"
-                         else ((f"L{fn.owner};" if fn.kind == "jvm_fn" else fn.owner), "handle")
-                         if fn.kind in ("jvm_fn", "idl_fn") else ("", ""))
+        raw_own, role = (
+            (f"{fn.owner} *", "objc_self") if fn.kind == "objc_msg"
+            else ((f"L{fn.owner};" if fn.kind == "jvm_fn" else fn.owner), "handle")
+            if fn.kind in ("jvm_fn", "idl_fn") else ("", ""))
         if not raw_own:
             return
         if (oh := self._match_handle(raw_own)) is None:
             raise self._err(f"cannot classify receiver '{fn.owner}' of '{sym_key}'")
         rh = self._match_handle((rref := self._resolve_alias(fn.result)).raw, rref.c_tag) if (
             role == "objc_self" and oh.retain) else None
-        own = ("consumed" if rh is not None and rh.retain == oh.retain and any(
-            r.get("target") == fn.kind and br.prefix_hit(fn.name, {w for w in r.get("consumesSelf", "").split(",")
-                                                                   if w})
-            for r in self.conv.rules_of("ownership_name")) else "borrowed")
+        own = "consumed" if (rh and rh.retain == oh.retain and br.consumes_self(fn, self.conv)) else "borrowed"
         c_abi = (self.conv.first_token("objc_id") or oh.c_type) if role == "objc_self" else oh.raw_type
         params.append(BoundParam(br.safe_param_name("target", 0, taken), role, oh.name, oh.raw_type, c_abi, raw_own,
                                  "decl", ownership=own, handle=oh.name, orig_idx=-2))
@@ -203,22 +205,21 @@ class Classifier:
             self._used_ov.add(ov_key)
             if (oerr := br.validate_override(sym_key, ov, self._blocking_kinds)) is not None:
                 raise self._err(oerr)
-        if fn.variadic != ("variadic" in ov):
+        if fn.variadic != ("variadic" in ov) or ("variadic" in ov and fn.kind != "c_fn"):
             raise self._err(f"variadic function '{sym_key}' cannot be bound directly" if fn.variadic
-                            else f"variadic override on non-variadic function '{sym_key}'")
+                            else f"variadic override on incompatible function '{sym_key}'")
         p_ov = ov.get("parameters", {})
         raw_params = [*fn.params, *parse_variadic_types(ov["variadic"], self.conv)] if fn.variadic else fn.params
-        taken, params, skip, seen_ov, sal_pairs, used_sal = set(self.reserved), [], set(), set(), {}, set()
+        taken, params, skip, seen_ov, sal_pairs = set(self.reserved), [], set(), set(), {}
         self._add_receiver(fn, sym_key, taken, params)
         by_name = {q.name: j for j, q in enumerate(raw_params) if q.name}
         for i, p in enumerate(raw_params):
             if p.type.sal_count and p.type.sal_count in by_name:
                 lidx = by_name[p.type.sal_count]
-                if lidx == i or lidx in used_sal or not self._int_len_type(raw_params[lidx]):
+                if lidx == i or lidx in skip or not self._int_len_type(raw_params[lidx]):
                     raise self._err(f"invalid SAL length parameter '{p.type.sal_count}' in '{sym_key}'")
-                used_sal.add(lidx)
+                skip.add(lidx)
                 sal_pairs[i] = lidx
-        skip.update(used_sal)
         n, raw_void = len(raw_params), self._mp("rawVoid")
         for i, p in enumerate(raw_params):
             if i in skip:
@@ -310,12 +311,13 @@ class Classifier:
         return self._finish_func(fn, sym_key, params, ov)
 
     def _finish_func(self, fn: RawFunc, sym_key: str, params: list[BoundParam], ov: dict) -> BoundFunc:
-        rref = self._resolve_alias(fn.result)
-        status, raw_void = br.status_rule(fn, ov, self.conv, self._infallible), self._mp("rawVoid")
+        rref, raw_void = self._resolve_alias(fn.result), self._mp("rawVoid")
+        status = br.status_rule(fn, ov, self.conv, self._infallible)
         if br.is_callback_ref(rref, self.unit):
             raise self._err(f"callback result of '{sym_key}' (type '{fn.result.raw}') is not bindable")
-        ret_role, ret_type, raw_res = "unit", raw_void, raw_void
-        ret_null, ret_own, ret_h, ret_tier = False, "", "", "convention"
+        ret_role, ret_type, raw_res, ret_null = "unit", raw_void, raw_void, False
+        ret_own, ret_h, ret_tier = "", "", "convention"
+        no_null_chk = status.get("check") in ("nullErrno", "nullWin", "invalidWin")
         if rref.seq_elem:
             if not (et := self._seq_elem_type(rref.seq_elem)) or et == raw_void:
                 raise self._err(f"unknown sequence element '{rref.seq_elem}' in '{sym_key}'")
@@ -330,24 +332,26 @@ class Classifier:
             ret_type = self._opt(raw_res, ret_null)
             raw_res = ret_type if (ret_null and fn.kind in ("jvm_fn", "idl_fn")) else raw_res
         elif (h := self._match_handle(rref.raw, rref.c_tag)) is not None:
-            if self.conv.reader == "c" and rref.pointers == 0 and br.is_ptr_union_val(rref.base, rref.c_tag, self.unit):
-                raise self._err(f"union handle result of '{sym_key}' (type '{fn.result.raw}') is not bindable")
+            if h.ownership == "rec_alloc" or (self.conv.reader == "c" and rref.pointers == 0
+                                              and br.is_ptr_union_val(rref.base, rref.c_tag, self.unit)):
+                raise self._err(f"record/union handle result of '{sym_key}' (type '{fn.result.raw}') is not bindable")
             ret_own, ret_tier = br.ret_ownership(fn, h, ov, self.conv)
             if ret_own == "borrowed" and h.release and not (h.ownership == "rc" and h.retain):
                 raise self._err(f"borrowed result '{sym_key}' cannot wrap releasing handle '{h.name}' without retain")
             nonnull_decl = rref.nullable is False or (rref.in_nonnull_region and rref.nullable is not True)
-            no_null_chk = status.get("check") in ("nullErrno", "nullWin", "invalidWin")
             ret_null = bool(rref.nullable is True or (
                 h.raw_type == self._mp("rawPtr") and not nonnull_decl and not no_null_chk))
             ret_role, ret_h, raw_res, ret_type = "handle", h.name, h.raw_type, self._opt(h.name, ret_null)
         elif self._has_rule("text", rref, "out") or (
                 ov.get("result") == "text" and rref.pointers == 1 and self._buf_elem(rref) in self.byte_types):
-            ret_null = bool(rref.nullable is True or (rref.nullable is not False and not rref.in_nonnull_region))
+            ret_null = (not no_null_chk) and bool(rref.nullable is True or (
+                rref.nullable is not False and not rref.in_nonnull_region))
             ret_role, raw_res, ret_type = "text", self._mp("rawPtr"), self._opt(self._mp("textType"), ret_null)
         else:
             raise self._err(f"cannot classify result of '{sym_key}' (type '{fn.result.raw}')")
-        if "result" in ov and ov["result"] != "text" and ret_role != "handle":
-            raise self._err(f"result ownership override on non-handle result of '{sym_key}'")
+        if "result" in ov and ((ov["result"] == "text") != (ret_role == "text")
+                               or (ov["result"] != "text" and ret_role != "handle")):
+            raise self._err(f"result override '{ov['result']}' is incompatible with '{sym_key}'")
         if br.check_status_compat(chk := status.get("check", ""), fn.kind, ret_role, raw_res, self._mp("rawPtr"),
                                   self.signed_types, self.int_types):
             raise self._err(f"status check '{chk}' is incompatible with result '{raw_res}' of '{sym_key}'")
@@ -355,8 +359,7 @@ class Classifier:
         if outs and br.has_multi_closes(ret_role, ret_h, status, outs, self.handles):
             raise self._err(f"multi-value result of '{sym_key}' contains '@closes' handle")
         sname = self._alloc_top_name(f"{fn.owner.rsplit('/', 1)[-1]}_{fn.name}" if fn.owner else fn.name, "fn", True)
-        c_res = (self.handles[ret_h].abi_type if (ret_role == "handle" and self.handles[ret_h].abi_type)
-                 else self._c_abi(rref))
+        c_res = (self.handles[ret_h].abi_type if ret_role == "handle" else "") or self._c_abi(rref)
         blocking = ov.get("blocking", self.surf.part("host", "defaultBlocking") if rref.is_promise else "")
         return BoundFunc(fn.name, sym_key, fn.kind, fn.owner, fn.is_static, fn.jni_sig, raw_res, c_res, ret_role,
                          ret_type, ret_null, ret_own, ret_h, ret_tier, status, params,
@@ -371,14 +374,14 @@ class Classifier:
             if cerr is not None:
                 raise self._err(cerr)
             return BoundConst(safe, "" if inline_lit else c.name, "scalar", bt, value=c.value)
-        cref = self._resolve_alias(RawTypeRef(c.type_hint, c.type_hint, nullable=c.nullable,
-                                              in_nonnull_region=c.in_nonnull,
-                                              c_tag=c.c_tag if self.conv.reader == "c" else ""))
+        cref = self._resolve_alias(RawTypeRef(
+            c.type_hint, c.type_hint, nullable=c.nullable, in_nonnull_region=c.in_nonnull,
+            c_tag=c.c_tag if self.conv.reader == "c" else ""))
         if c.type_hint == "<cstr>" or self._has_rule("text", cref, "out") or self._has_rule("text", cref, "inp"):
             if inline_lit:
                 raise self._err(f"constant '{sym_key}' from non-C11 header cannot be inlined")
-            is_null = False if c.is_macro else (
-                cref.nullable is True or (cref.nullable is not False and not cref.in_nonnull_region))
+            is_null = not c.is_macro and (cref.nullable is True
+                                          or (cref.nullable is not False and not cref.in_nonnull_region))
             return BoundConst(safe, c.name, "cstr", self._opt(self._mp("textType"), is_null),
                               nullable=is_null, value=c.value)
         if (h := self._match_handle(cref.raw, cref.c_tag)) is not None:
@@ -398,34 +401,32 @@ class Classifier:
         raise self._err(f"cannot classify constant '{sym_key}' (type '{c.type_hint}')")
 
     def classify_all(self, symbols: list[str], headers: list[tuple[str, bool]]) -> ClassifiedModule:
-        funcs, consts, enums, seen_enums = [], [], [], set()
+        funcs, consts, enums = [], [], []
         enforce_c_hdr = self.conv.reader == "c" and bool(self.unit.objc_paths or self.unit.c_included_paths)
         not_c11 = lambda hp: hp is None or hp in self.unit.objc_paths or hp not in self.unit.c_included_paths
         for sym in symbols:
-            if sym in self.unit.functions:
-                fn = self.unit.functions[sym]
+            if (fn := self.unit.functions.get(sym)) is not None:
                 if enforce_c_hdr and fn.kind == "c_fn" and not_c11(fn.header_path):
                     raise self._err(f"C symbol '{sym}' comes from non-C11 header '{fn.header}'")
                 funcs.append(self.classify_func(fn, sym))
-            elif sym in self.unit.consts:
-                c, inline = self.unit.consts[sym], enforce_c_hdr and not_c11(self.unit.consts[sym].header_path)
+            elif (c := self.unit.consts.get(sym)) is not None:
+                inline = enforce_c_hdr and not_c11(c.header_path)
                 if inline and not (c.is_macro and parse_const_int(c.value) is not None):
                     raise self._err(f"C constant '{sym}' comes from non-C11 header '{c.header}'")
                 consts.append(self.classify_const(c, sym, inline))
             elif (td := br.find_choice_type(sym, self.unit)) is not None:
-                under, safe_vs, err = br.validate_choice_set(td, sym, self.conv, self._mp("rawI32"), self.int_types,
-                                                             self.type_ranges, self._resolve_alias, self.reserved)
+                under, safe_vs, err = br.validate_choice_set(
+                    td, sym, self.conv, self._mp("rawI32"), self.int_types, self.type_ranges, self._resolve_alias,
+                    self.reserved)
                 if err is not None:
                     raise self._err(err)
-                ename = br.safe_ident(td.name, self.reserved)
-                if ename in seen_enums or ename in self._used_fns:
+                if (ename := br.safe_ident(td.name, self.reserved)) in self._used_fns:
                     raise self._err(f"duplicate symbol '{sym}' ('{ename}')")
-                seen_enums.add(ename)
                 self._used_fns.add(ename)
                 enums.append((ename, under, safe_vs))
             else:
                 raise self._err(f"symbol '{sym}' not found in declared headers/sources")
-        if collide := sorted(set(self.handles) & (seen_enums | self._used_fns)):
+        if collide := sorted(set(self.handles) & self._used_fns):
             raise self._err(f"handle '{collide[0]}' collides with another symbol in module")
         if enforce_c_hdr and (herr := br.check_helper_headers(self.handles, self.conv, self.unit)):
             raise self._err(herr)

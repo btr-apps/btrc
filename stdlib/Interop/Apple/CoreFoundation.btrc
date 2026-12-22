@@ -39,11 +39,7 @@ public void fillRandomBytes(MemoryRange<u8> out) {
 
 /// Creates a serial Grand Central Dispatch queue with the given label.
 public DispatchQueue createDispatchQueue(string label) {
-	DispatchQueue? queue = dispatch_queue_create(label, null);
-	if (queue == null) {
-		throw PlatformError("dispatch_queue_create", -1);
-	}
-	return queue;
+	return dispatch_queue_create(label, null);
 }
 
 /// Safe wrapper around an RC-managed `dispatch_semaphore_t`.
@@ -54,13 +50,12 @@ public class Semaphore {
 		self.inner = inner;
 	}
 
-	/// Creates a dispatch semaphore initialized to `initialCount`.
+	/// Creates a dispatch semaphore initialized to `initialCount` (must be >= 0).
 	public static Semaphore create(i64 initialCount) {
-		DispatchSemaphore? raw = dispatch_semaphore_create(initialCount);
-		if (raw == null) {
-			throw PlatformError("dispatch_semaphore_create", -1);
+		if (initialCount < 0) {
+			throw PlatformError("dispatch_semaphore_create", 22);
 		}
-		return Semaphore(raw);
+		return Semaphore(dispatch_semaphore_create(initialCount));
 	}
 
 	/// Increments the semaphore count, returning true if a waiter was woken.

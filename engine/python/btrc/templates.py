@@ -211,10 +211,11 @@ class Target:
                         if includes(each):
                             raise LanguageError(f"{each.where}: {name} uses @include without @header")
         self.sections = [slot.name for slot in self.file.slots if slot.name not in LAYOUT]
+        all_profs = set(self.profile_flags) | set(self.profile_link_flags)
         self.profile_templates = frozenset(
             k[8:] for decls in file.templates["irreducible"].values() for each in decls
             if (em := optional_only(each, "emit")) is not None
-            for k in em.named if k.startswith("profile_") and k[8:] in self.profile_flags)
+            for k in em.named if k.startswith("profile_") and k[8:] in all_profs)
         cores = {feature.name: feature for feature in language.features
                  if feature.body is None and feature.kind not in (TYPE, "Function", "Arguments", *language.type_kinds)
                  and not feature.error}
@@ -275,9 +276,9 @@ class Target:
         """Compiler flags for `profile` (or default when empty), or None if `profile` isn't declared."""
         if not profile:
             return [*self.base_flags, *self.profile_flags.get("default", ())]
-        if profile not in self.profile_flags:
+        if profile not in self.profile_flags and profile not in self.profile_link_flags:
             return None
-        return [*self.base_flags, *self.profile_flags[profile]]
+        return [*self.base_flags, *self.profile_flags.get(profile, ())]
 
     def link_flags_for(self, profile: str = "") -> list[str]:
         """Target linker flags for `profile` (or default when empty)."""

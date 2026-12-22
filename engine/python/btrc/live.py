@@ -15,8 +15,8 @@ import sys
 import time
 from pathlib import Path
 
-from . import jobs, reader, toolchain
-from .build import LANGUAGE, build, executable_on_path
+from . import bind_gen, conventions, jobs, reader, toolchain
+from .build import LANGUAGE, build, resolve_cc
 from .store import digest
 
 
@@ -72,10 +72,20 @@ def write_manifest(path: Path, generation: int, patch_libs: list[Path]) -> None:
 def compile_patch(source_path: Path, output_lib: Path, language: Path = Path(LANGUAGE),
                   target_name: str = "") -> str | None:
     """Compiles one generated target module file into a reloadable shared library via `toolchain`."""
-    cc = executable_on_path("cc")
+    cc = resolve_cc()
     if cc is None:
-        return "no C compiler named cc on PATH"
-    tgt = jobs.target_of({"language": str(language.resolve()), "identity": "live", "target": target_name})
+        custom = os.environ.get("BTRC_CC", "").strip()
+        return f"no C compiler '{custom or 'cc'}' found"
+    lang_job = {"language": str(language.resolve()), "identity": "live"}
+    loaded = jobs.language(lang_job)
+    if not target_name and loaded.surfaces:
+        host = bind_gen.active_os(conventions.load_surface(loaded))
+        try:
+            tgt = jobs.target_of({**lang_job, "target": host})
+        except reader.LanguageError:
+            tgt = jobs.target_of({**lang_job, "target": ""})
+    else:
+        tgt = jobs.target_of({**lang_job, "target": target_name})
     flags = tgt.flags_for("patch")
     if flags is None:
         return f"target '{tgt.name}' has no patch profile"
@@ -146,7 +156,7 @@ class LiveSession:
         for idx, mod_file in enumerate(changed):
             tag = mod_file.relative_to(self.out_dir).with_suffix("").as_posix().replace("/", "__")
             patch_lib = self.package / "build" / "live" / f"patch_{self.generation}_{idx}_{tag}.lib"
-            err = compile_patch(mod_file, patch_lib, self.language, self.tgt.name)
+            err = compile_patch(mod_file, patch_lib, self.language, self.target)
             if err is not None:
                 errors.append(err)
             else:

@@ -1,11 +1,33 @@
-//! Runtime: safe cycle collection control for applications.
+//! Runtime: safe cycle collection and process argument helpers.
 
+import Library.Core.Error;
 import Library.Core.Memory;
+import Library.Core.String;
+import Library.Core.Vector;
 
-/// Runtime memory and cycle-collection utilities.
+/// Runtime memory, cycle-collection, and process-argument utilities.
 public class Runtime {
 	/// Runs the cycle collector immediately and returns how many unreachable cyclic objects were freed.
 	@blocking(compute) public static i64 collectCycles() {
 		return Memory.collectCycles();
+	}
+
+	/// Returns process argument `index`, throwing `IndexError` if out of range.
+	public static string arg(i64 index) {
+		i64 count = @argCount;
+		if (index < 0 || index >= count) {
+			throw IndexError(index, count);
+		}
+		return string.literal(@argBytes(index), @argLength(index));
+	}
+
+	/// Returns all process arguments passed to the program entry point.
+	public static Vector<string> args() {
+		i64 count = @argCount;
+		Vector<string> out = Vector<string>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			out.push(string.literal(@argBytes(i), @argLength(i)));
+		}
+		return out;
 	}
 }

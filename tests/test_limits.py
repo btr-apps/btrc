@@ -60,8 +60,9 @@ def unused() -> list[str]:
     """The annotations and kinds that spec/schema.btrd declares and that neither it, the language
     nor a package of stdlib/ or tests/corpus uses."""
     meta, used = Meta(), set()
-    std_btrd = list(STDLIB.rglob("*.btrd")) if STDLIB.exists() else []
-    for path in sorted({META, *LANGUAGE.rglob("*.btrd"), *std_btrd, *CORPUS.rglob("*.btrd")}):
+    std_btrd = [p for p in STDLIB.rglob("*.btrd") if "build" not in p.parts] if STDLIB.exists() else []
+    corp_btrd = [p for p in CORPUS.rglob("*.btrd") if "build" not in p.parts]
+    for path in sorted({META, *LANGUAGE.rglob("*.btrd"), *std_btrd, *corp_btrd}):
         for declaration in reader.read(path, path.name):
             parameters = declaration.parameters if isinstance(declaration, reader.Feature) else []
             used |= {parameter.kind for parameter in parameters}
@@ -73,8 +74,9 @@ def supplied() -> tuple[list[str], list[str]]:
     """The functions that a package of stdlib/ or tests/corpus declares with @native, and each
     template of a target's file that is for a function none of them declares."""
     language, meta, declared = loader.load(LANGUAGE), Meta(), []
-    std_btrc = list(STDLIB.rglob("*.btrc")) if STDLIB.exists() else []
-    for path in sorted([*std_btrc, *CORPUS.rglob("*.btrc")]):
+    std_btrc = [p for p in STDLIB.rglob("*.btrc") if "build" not in p.parts] if STDLIB.exists() else []
+    corp_btrc = [p for p in CORPUS.rglob("*.btrc") if "build" not in p.parts]
+    for path in sorted([*std_btrc, *corp_btrc]):
         root = next(folder for folder in path.parents if (folder / "package.btrd").exists())
         package = loader.package((root / "package.btrd").read_text(), "package.btrd", meta)["name"]
         module = ".".join([package, *path.relative_to(root).with_suffix("").parts])

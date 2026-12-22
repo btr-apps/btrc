@@ -6,14 +6,15 @@ import Interop.Android.RawNdk;
 /// Writes a log entry to Android logcat via `__android_log_write`.
 public void logWrite(LogPriority level, string tag, string message) {
 	i32 prio = i32(ANDROID_LOG_INFO());
-	if (level == LogPriority.Debug) {
-		prio = i32(ANDROID_LOG_DEBUG());
-	}
-	if (level == LogPriority.Warn) {
-		prio = i32(ANDROID_LOG_WARN());
-	}
-	if (level == LogPriority.Error) {
-		prio = i32(ANDROID_LOG_ERROR());
+	switch (level) {
+		case LogPriority.Debug:
+			prio = i32(ANDROID_LOG_DEBUG());
+		case LogPriority.Info:
+			prio = i32(ANDROID_LOG_INFO());
+		case LogPriority.Warn:
+			prio = i32(ANDROID_LOG_WARN());
+		case LogPriority.Error:
+			prio = i32(ANDROID_LOG_ERROR());
 	}
 	android_log_write(prio, tag, message);
 }

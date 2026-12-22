@@ -1,7 +1,7 @@
 //! Pure-btrc UTF-8 <-> UTF-16LE codec for Win32 `LPCWSTR` (`wide_text`) APIs.
 
 /// Encodes a UTF-8 `string` into a NUL-terminated UTF-16LE `MemoryRange<u16>`.
-/// Invalid UTF-8 sequences are replaced with U+FFFD.
+/// Ill-formed UTF-8 byte subsequences are replaced per Unicode maximal-subpart U+FFFD rules.
 public MemoryRange<u16> utf8ToWideNullTerminated(string text) {
 	Vector<u16> units = Vector<u16>(text.length + 1);
 	i64 i = 0;
@@ -13,42 +13,75 @@ public MemoryRange<u16> utf8ToWideNullTerminated(string text) {
 			i += 1;
 			continue;
 		}
-		if ((b0 & 224) == 192 && i + 1 < n) {
-			u32 b1 = u32(text.byteAt(i + 1));
-			if ((b1 & 192) == 128) {
-				u32 cp = ((b0 & 31) << 6) | (b1 & 63);
-				units.push(cp >= 128 ? u16(cp) : u16(65533));
-				i += 2;
-				continue;
-			}
-		}
-		if ((b0 & 240) == 224 && i + 2 < n) {
-			u32 b1 = u32(text.byteAt(i + 1));
-			u32 b2 = u32(text.byteAt(i + 2));
-			if ((b1 & 192) == 128 && (b2 & 192) == 128) {
-				u32 cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63);
-				bool valid = cp >= 2048 && (cp < 55296 || cp > 57343);
-				units.push(valid ? u16(cp) : u16(65533));
-				i += 3;
-				continue;
-			}
-		}
-		if ((b0 & 248) == 240 && i + 3 < n) {
-			u32 b1 = u32(text.byteAt(i + 1));
-			u32 b2 = u32(text.byteAt(i + 2));
-			u32 b3 = u32(text.byteAt(i + 3));
-			if ((b1 & 192) == 128 && (b2 & 192) == 128 && (b3 & 192) == 128) {
-				u32 cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63);
-				if (cp >= 65536 && cp <= 1114111) {
-					u32 adj = cp - 65536;
-					units.push(u16(55296 + (adj >> 10)));
-					units.push(u16(56320 + (adj & 1023)));
-				} else {
-					units.push(u16(65533));
+		if (b0 >= 194 && b0 <= 223) {
+			if (i + 1 < n) {
+				u32 b1 = u32(text.byteAt(i + 1));
+				if ((b1 & 192) == 128) {
+					units.push(u16(((b0 & 31) << 6) | (b1 & 63)));
+					i += 2;
+					continue;
 				}
-				i += 4;
-				continue;
 			}
+			units.push(u16(65533));
+			i += 1;
+			continue;
+		}
+		if (b0 >= 224 && b0 <= 239) {
+			u32 lo1 = (b0 == 224) ? 160 : 128;
+			u32 hi1 = (b0 == 237) ? 159 : 191;
+			if (i + 1 < n) {
+				u32 b1 = u32(text.byteAt(i + 1));
+				if (b1 >= lo1 && b1 <= hi1) {
+					if (i + 2 < n) {
+						u32 b2 = u32(text.byteAt(i + 2));
+						if ((b2 & 192) == 128) {
+							units.push(u16(((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)));
+							i += 3;
+							continue;
+						}
+					}
+					units.push(u16(65533));
+					i += 2;
+					continue;
+				}
+			}
+			units.push(u16(65533));
+			i += 1;
+			continue;
+		}
+		if (b0 >= 240 && b0 <= 244) {
+			u32 lo1 = (b0 == 240) ? 144 : 128;
+			u32 hi1 = (b0 == 244) ? 143 : 191;
+			if (i + 1 < n) {
+				u32 b1 = u32(text.byteAt(i + 1));
+				if (b1 >= lo1 && b1 <= hi1) {
+					if (i + 2 < n) {
+						u32 b2 = u32(text.byteAt(i + 2));
+						if ((b2 & 192) == 128) {
+							if (i + 3 < n) {
+								u32 b3 = u32(text.byteAt(i + 3));
+								if ((b3 & 192) == 128) {
+									u32 cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63);
+									u32 adj = cp - 65536;
+									units.push(u16(55296 + (adj >> 10)));
+									units.push(u16(56320 + (adj & 1023)));
+									i += 4;
+									continue;
+								}
+							}
+							units.push(u16(65533));
+							i += 3;
+							continue;
+						}
+					}
+					units.push(u16(65533));
+					i += 2;
+					continue;
+				}
+			}
+			units.push(u16(65533));
+			i += 1;
+			continue;
 		}
 		units.push(u16(65533));
 		i += 1;
