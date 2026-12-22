@@ -52,25 +52,28 @@ class BindingGeneratorTests(unittest.TestCase):
         conv = self.convs[conv_name]
         int_types = frozenset(self.type_ranges.keys())
         clf = bind_classify.Classifier(f"Mod.{conv_name}", conv, self.surf, unit, self.reserved,
-                                       overrides or {}, self.byte_types, int_types, self.signed_types)
+                                       overrides or {}, self.byte_types, int_types, self.signed_types, self.type_ranges)
         mod = clf.classify_all(symbols, headers)
         conventions.finalize_report(mod, conv, overrides or {})
         src = bind_gen.emit_module(self.surf, conv, mod, unit, self.float_types)
         return mod, src
 
     def test_all_six_convention_families_and_edge_cases(self):
-        # 1. `eval_int`: precedence, binary, char/FourCC, validated casts, unsigned wrap, unknown rejection.
-        cw, cr = bind_scan.cast_spec(self.convs["c"], self.type_ranges)
+        # 1. `eval_int`: precedence, binary, char/FourCC, validated casts, unsigned wrap, qualified casts, `~0U`.
+        cw, cr, dq = bind_scan.cast_spec(self.convs["c"], self.type_ranges)
         self.assertEqual(bind_scan.eval_int("(1 << 0) | (1 << 2)", {}), 5)
-        self.assertEqual(bind_scan.eval_int("(uint32_t)0x10 + 4", {}, cw, cr), 20)
-        self.assertEqual(bind_scan.eval_int("(uint32_t)-1", {}, cw, cr), 0xFFFFFFFF)
+        self.assertEqual(bind_scan.eval_int("(uint32_t)0x10 + 4", {}, cw, cr, dq), 20)
+        self.assertEqual(bind_scan.eval_int("(uint32_t)-1", {}, cw, cr, dq), 0xFFFFFFFF)
+        self.assertEqual(bind_scan.eval_int("(const uint8_t)300", {}, cw, cr, dq), 44)
+        self.assertEqual(bind_scan.eval_int("~0U", {}), 0xFFFFFFFF)
+        self.assertIsNone(bind_scan.eval_int("~0UL", {}))
         self.assertEqual(bind_scan.eval_int("0b1010", {}), 10)
         self.assertEqual(bind_scan.eval_int("'A'", {}), 65)
         self.assertEqual(bind_scan.eval_int("'\\033'", {}), 27)
         self.assertEqual(bind_scan.eval_int("'lpcm'", {}), 0x6C70636D)
         self.assertIsNone(bind_scan.eval_int("1 << -1", {}))
-        self.assertIsNone(bind_scan.eval_int("(UNKNOWN_MACRO) + 1", {}, cw, cr))
-        self.assertIsNone(bind_scan.eval_int("(UNKNOWN_MACRO) - 5", {}, cw, cr))
+        self.assertIsNone(bind_scan.eval_int("(UNKNOWN_MACRO) + 1", {}, cw, cr, dq))
+        self.assertIsNone(bind_scan.eval_int("(UNKNOWN_MACRO) - 5", {}, cw, cr, dq))
 
         # 2. C base family: text, named buffer, out-scalar tuple, `restrict`, `[]`, multi-decl struct, bad enum/2D array.
         rc = bind_c.CReader(self.convs["c"], type_ranges=self.type_ranges)
@@ -100,6 +103,14 @@ class BindingGeneratorTests(unittest.TestCase):
             "int bad_cstr_arr(CStr argv[4]);\n"
             "int bad_int_text(int *p);\n"
             "uint32_t unsigned_ret(void);\n"
+            "struct Foo { int z; };\n"
+            "static inline struct Foo *make_foo(int x) { (void)x; return 0; }\n"
+            "int after_foo(int y);\n"
+            "extern const char * _Nullable kOptStr;\n"
+            "extern const char *kUnannStr;\n"
+            "const char *col_str(int str_out_len);\n"
+            "void col_buf(const char *a, int a_buf, unsigned char *buf, size_t len, int buf_len);\n"
+            "#if !defined(__OBJC__)\nint c11_ok(int v);\n#else\n@interface NotC11 : NSObject\n@end\n#endif\n"
             "int default(int x);\n"
         )
         self.assertNotIn("in", rc.unit.consts)
@@ -107,10 +118,18 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertEqual(rc.unit.types["OVERLAPPED"].kind, "aggregate")
         self.assertEqual(rc.unit.types["LPOVERLAPPED"].kind, "type_alias")
         self.assertIn("getpwuid", rc.unit.functions)
-        m_c, s_c = self._classify_emit("c", rc.unit, ["measure", "takes_unsized", "default"], [("m.h", False)])
+        self.assertIn("after_foo", rc.unit.functions)
+        self.assertNotIn("<memory>", rc.unit.objc_headers)
+        m_c, s_c = self._classify_emit("c", rc.unit, ["measure", "takes_unsized", "default", "after_foo", "c11_ok",
+                                                      "kOptStr", "kUnannStr", "col_str", "col_buf"], [("m.h", False)])
         self.assertIn("public (i32, i32) measure(string label, MemoryRange<u8> buf)", s_c)
         self.assertIn("public void takes_unsized(MemoryRange<u8> buf)", s_c)
         self.assertIn("public i32 default_p(i32 x)", s_c)
+        self.assertIn("public string? kOptStr()", s_c)
+        self.assertIn("public string? kUnannStr()", s_c)
+        self.assertIn("str_out_len_p", s_c)
+        self.assertIn("a_buf_p", s_c)
+        self.assertIn("buf_len_p", s_c)
         self.assertEqual([p.role for p in m_c.functions[0].params], ["text", "buffer", "out_scalar"])
         for bad_sym in ("bad_const_ptr", "bad_const_pp", "takes_2d", "PartialBad", "bad_struct_buf",
                         "bad_ptr_len", "bad_const_mutstr", "bad_void_out", "bad_void_param",
@@ -170,15 +189,26 @@ class BindingGeneratorTests(unittest.TestCase):
             "CFStringRef getRenewedToken(void);\n"
             "NSString * _Nullable makeObjcFromC(void);\n"
             "BOOL c_helper_err(NSError **error);\n"
+            "BOOL c_outer_nn_err(NSError ** _Nonnull error);\n"
+            "CFDataRef _Nullable copy_cert_err(SecCertificateRef cert, CFErrorRef *error);\n"
+            "void c_cf_null_out(CFStringRef _Nullable * _Nonnull outValue);\n"
+            "const char *fetch_text_and_ref(CFStringRef *outValue);\n"
+            "extern const CFStringRef _Nullable kWeakKey;\n"
             "IOReturn IOPMAssertionCreateWithName(CFStringRef AssertionType, IOPMAssertionLevel AssertionLevel, "
             "CFStringRef AssertionName, IOPMAssertionID *AssertionID);\n"
             "io_service_t IOServiceGetMatchingService(mach_port_t mainPort, CFDictionaryRef matching);\n"
+            "@protocol ForwardProto;\n"
+            "@protocol ForwardA, ForwardB;\n"
             "@interface NSString : NSObject\n"
             "- (NSUInteger)length;\n"
             "- (NSString *)stringWithCopy:(NSString *)other;\n"
             "- (NSString *)mutableCopy;\n"
+            "- (instancetype)initWithUTF8String:(const char *)s;\n"
             "- (BOOL)writeToFile:(NSString *)path error:(NSError * _Nullable * _Nonnull)outError;\n"
             "- (void)fill:(uint8_t *)buf len:(MyLen32)len;\n"
+            "- (void)dup;\n"
+            "- (void)dup:(NSInteger)x;\n"
+            "@property (readonly, getter=isCompiled) BOOL compiled;\n"
             "+ (instancetype)stringWithUTF8String:(const char *)s NS_SWIFT_NAME(init(from:));\n"
             "+ (instancetype)stringWithFormat:(NSString *)fmt, ...;\n"
             "@end\n"
@@ -190,9 +220,11 @@ class BindingGeneratorTests(unittest.TestCase):
         m_a, s_a = self._classify_emit(
             "apple", ra.unit,
             ["CFRetain", "CFStringCreateWithCString", "CFStringGetCStringPtr", "getRenewedToken", "makeObjcFromC",
-             "c_helper_err", "IOPMAssertionCreateWithName", "IOServiceGetMatchingService", "NSString.length",
-             "NSString.stringWithCopy:", "NSString.mutableCopy", "NSString.writeToFile:error:",
-             "NSString.fill:len:", "NSString.stringWithUTF8String:"],
+             "c_helper_err", "c_outer_nn_err", "copy_cert_err", "c_cf_null_out", "fetch_text_and_ref", "kWeakKey",
+             "IOPMAssertionCreateWithName", "IOServiceGetMatchingService", "NSString.length",
+             "NSString.stringWithCopy:", "NSString.mutableCopy", "NSString.initWithUTF8String:",
+             "NSString.writeToFile:error:", "NSString.fill:len:", "NSString.dup", "NSString.dup:",
+             "NSString.compiled", "NSString.stringWithUTF8String:"],
             [("CoreFoundation/CFString.h", True), ("IOKit/pwr_mgt/IOPMLib.h", True)],
             {"IOServiceGetMatchingService": {"parameters": {"matching": "consumed"}}},
         )
@@ -200,9 +232,26 @@ class BindingGeneratorTests(unittest.TestCase):
         self.assertIn("public string? CFStringGetCStringPtr(", s_a)
         self.assertEqual(m_a.functions[3].ret_ownership, "borrowed")
         self.assertIn("public (bool, NSError?) c_helper_err()", s_a)
+        self.assertIn("public (bool, NSError?) c_outer_nn_err()", s_a)
+        self.assertIn("public (CFData?, CFError?) copy_cert_err(", s_a)
+        self.assertIn("public CFString? c_cf_null_out()", s_a)
+        self.assertIn("public CFString? kWeakKey()", s_a)
+        # Out-handle MUST be wrapped into RC local BEFORE throwing `wrapText` allocates!
+        fn_ftr = s_a[s_a.index("public (string, CFString?) fetch_text_and_ref"):]
+        self.assertLess(fn_ftr.index("outValue_wrap = CFString(outValue_out);"),
+                        fn_ftr.index("MemoryRange.allocate<u8>(str_out_len)"))
+        # ObjC ARC `init...` MUST retain `self` before `objc_msgSend`!
+        fn_init = s_a[s_a.index("public NSString NSString_initWithUTF8String"):]
+        self.assertIn("hlp_objc_retain(target_raw);", fn_init[:fn_init.index("\n}\n")])
+        # Forward `@protocol` must NOT hijack `NSString`; `getter=isCompiled` must emit `isCompiled` selector!
+        self.assertIn('@externObjcMsg("isCompiled", "BOOL") bool raw_NSString_isCompiled', s_a)
+        # Colliding ObjC selectors `dup` and `dup:` MUST emit distinct extern bridges & wrappers!
+        self.assertIn("raw_NSString_dup(", s_a)
+        self.assertIn("raw_NSString_dup_1(", s_a)
+        self.assertIn("public void NSString_dup_1(NSString target, i64 x)", s_a)
         self.assertIn("hlp_objc_retain(error_out);", s_a)
-        self.assertEqual(m_a.functions[9].ret_ownership, "borrowed")
-        self.assertEqual(m_a.functions[10].ret_ownership, "retained")
+        self.assertEqual(m_a.functions[13].ret_ownership, "borrowed")
+        self.assertEqual(m_a.functions[14].ret_ownership, "retained")
         self.assertIn("public (bool, NSError?) NSString_writeToFile_error(", s_a)
         self.assertIn("hlp_objc_retain(outError_out);", s_a)
         self.assertIn('@abi("MyLen32") u32 buf_len', s_a)
@@ -261,23 +310,43 @@ class BindingGeneratorTests(unittest.TestCase):
         _, s_com = self._classify_emit("windows", rw.unit, ["NonNullCom", "OptCom"], [("win.h", True)])
         self.assertIn("public ID3D12Device NonNullCom()", s_com)
         self.assertIn("public ID3D12Device? OptCom()", s_com)
-        # WebIDL undefined?, handle constant, and bad sequence override rejected with E0144.
+        # WebIDL typedefs (`GLenum`), `sequence<GLenum>`, enum non-hijacking, Promise param rejection.
         uw_bad = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
-            "interface BadW { const Element E = 1; Promise<undefined?> badRet(); undefined send(sequence<octet> data); };",
+            'typedef unsigned long GLenum;\n'
+            'enum RequestMode { "same-origin", "no-cors" };\n'
+            'interface BadW {\n'
+            '  const Element E = 1;\n'
+            '  const boolean OK = true;\n'
+            '  Promise<undefined?> badRet();\n'
+            '  undefined send(sequence<octet> data);\n'
+            '  undefined draw(GLenum mode, sequence<GLenum> extras);\n'
+            '  undefined badPromiseParam(Promise<unsigned long> p);\n'
+            '  undefined badEnumParam(RequestMode m);\n'
+            '};\n',
             "bad.idl",
         )
-        for bad_w in ("BadW.badRet", "BadW.E"):
+        _, s_wgl = self._classify_emit("web", uw_bad, ["BadW.draw", "BadW.OK"], [("bad.idl", False)])
+        self.assertIn("public void BadW_draw(BadW target, u32 mode, MemoryRange<u32> extras)", s_wgl)
+        self.assertIn("public bool OK() {\n\treturn true;\n}", s_wgl)
+        self.assertNotIn("class GLenum", s_wgl)
+        for bad_w in ("BadW.badRet", "BadW.E", "BadW.badPromiseParam", "BadW.badEnumParam"):
             with self.assertRaises(bind_classify.BindingError):
                 self._classify_emit("web", uw_bad, [bad_w], [("bad.idl", False)])
         with self.assertRaises(bind_classify.BindingError):
             self._classify_emit("web", uw_bad, ["BadW.send"], [("bad.idl", False)],
                                 {"BadW.send": {"parameters": {"data": "consumed"}}})
-        # Verify status = "nullErrno" does NOT drop a returned handle when paired with an out-param.
+        # JVM ConstantValue range/tag mismatch (`CONSTANT_Long` on `I` field) -> E0144.
+        bad_j_unit = conventions.RawUnit()
+        bad_j_unit.consts["X.BIG"] = conventions.RawConst("BIG", str(1 << 40), "I", "x.class", False, True, "long")
+        with self.assertRaises(bind_classify.BindingError):
+            self._classify_emit("android", bad_j_unit, ["X.BIG"], [("x.jar", False)])
+        # Verify status = "nullErrno" and `status = "errno"` preserve return values (respecting `consumes`).
         ra_ne = bind_c.CReader(self.convs["apple"], type_ranges=self.type_ranges)
-        ra_ne.read_text("CFStringRef open_with_out(const char *p, int *out);\n")
-        _, s_ne = self._classify_emit("apple", ra_ne.unit, ["open_with_out"], [("m.h", False)],
-                                      {"open_with_out": {"status": "nullErrno"}})
+        ra_ne.read_text("CFStringRef open_with_out(const char *p, int *out);\nint open_fd(const char *p);\n")
+        _, s_ne = self._classify_emit("apple", ra_ne.unit, ["open_with_out", "open_fd"], [("m.h", False)],
+                                      {"open_with_out": {"status": "nullErrno"}, "open_fd": {"status": "errno"}})
         self.assertIn("public (CFString, i32) open_with_out(string p)", s_ne)
+        self.assertIn("public i32 open_fd(string p)", s_ne)
 
     def test_windows_android_and_web_generated_modules_compile_end_to_end(self):
         with tempfile.TemporaryDirectory(prefix="btrc-multi-fam-") as td:
@@ -422,10 +491,12 @@ class BindingGeneratorTests(unittest.TestCase):
                 "typedef struct OwnRes { int id; } OwnRes;\n"
                 "typedef OwnRes *OwnResPtr;\n"
                 "typedef struct ComObj { int id; } ComObj;\n"
+                "struct WlDisplay { int fd; };\n"
                 "static FakeBox g_box1 = {1};\n"
-                "static UniqueTag g_tag1 = {7};\n"
+                "static UniqueTag g_tag1 = {7}, g_tag2 = {9};\n"
                 "static OwnRes g_res1 = {10}, g_res2 = {20};\n"
                 "static ComObj g_com1 = {42};\n"
+                "static struct WlDisplay g_wl1 = {55};\n"
                 "static inline void box_retain(FakeBoxRef b) { (void)b; g_retains += 1; }\n"
                 "static inline void box_release(FakeBoxRef b) { (void)b; g_releases += 1; }\n"
                 "static inline FakeBoxRef box_make(void) { return &g_box1; }\n"
@@ -433,9 +504,14 @@ class BindingGeneratorTests(unittest.TestCase):
                 "static inline unsigned long com_release(ComObj *c) { (void)c; g_releases += 1; return 1UL; }\n"
                 "static inline ComObj *com_get(void) { return &g_com1; }\n"
                 "static inline int com_read(ComObj *c) { return c->id; }\n"
+                "static inline struct WlDisplay *wl_connect(void) { return &g_wl1; }\n"
+                "static inline int wl_flush(struct WlDisplay *d) { return d->fd; }\n"
+                "static inline void wl_disconnect(struct WlDisplay *d) { (void)d; }\n"
                 "static inline UniqueTagPtr tag_make(void) { return &g_tag1; }\n"
+                "static inline UniqueTagPtr tag_make2(void) { return &g_tag2; }\n"
                 "static inline void tag_free(UniqueTagPtr t) { (void)t; }\n"
                 "static inline int tag_consume(UniqueTagPtr t) { return t->id; }\n"
+                "static inline int tag_swap(UniqueTagPtr a, UniqueTagPtr b) { return a->id + b->id; }\n"
                 "static inline int box_tag_combine(FakeBoxRef a, UniqueTagPtr t) { return a->id + t->id; }\n"
                 "static inline int get_retains(void) { return g_retains; }\n"
                 "static inline OwnResPtr res_open(int id) { return id == 1 ? &g_res1 : &g_res2; }\n"
@@ -459,6 +535,9 @@ class BindingGeneratorTests(unittest.TestCase):
                 '@map(pattern = "^ComObj\\\\s*\\\\*$", name = "ComObj", ownership = "rc", retain = "com_addref", '
                 'release = "com_release", closes = "false", rawType = "Address<u8>", cType = "ComObj *")\n'
                 "handle h_com;\n"
+                '@map(pattern = "^WlDisplay\\\\s*\\\\*$", name = "WlDisplay", ownership = "unique", '
+                'release = "wl_disconnect", closes = "false", rawType = "Address<u8>")\n'
+                "handle h_wl;\n"
             )
             toml = (
                 '[[native.bindings]]\n'
@@ -466,10 +545,13 @@ class BindingGeneratorTests(unittest.TestCase):
                 'conventions = "fake_handles"\n'
                 'conventions-file = "fake.btrd"\n'
                 'header = ["fake.h"]\n'
-                'symbols = ["box_make", "tag_make", "tag_consume", "box_tag_combine", "get_retains", '
-                '"res_open", "res_consume_with_name", "res_consume_opt", "get_closes", "com_get", "com_read"]\n'
+                'symbols = ["box_make", "tag_make", "tag_make2", "tag_consume", "tag_swap", "box_tag_combine", '
+                '"get_retains", "res_open", "res_consume_with_name", "res_consume_opt", "get_closes", '
+                '"com_get", "com_read", "wl_connect", "wl_flush"]\n'
                 '[native.bindings.overrides.tag_consume]\n'
                 'parameters = { t = "consumed" }\n'
+                '[native.bindings.overrides.tag_swap]\n'
+                'parameters = { a = "consumed", b = "consumed" }\n'
                 '[native.bindings.overrides.box_tag_combine]\n'
                 'parameters = { a = "consumed", t = "borrowed" }\n'
                 '[native.bindings.overrides.res_consume_with_name]\n'
@@ -501,10 +583,18 @@ class BindingGeneratorTests(unittest.TestCase):
                     "\ti32 got2 = res_consume_opt(r2, \"opt\");\n"
                     "\tFakeBox? a = box_make();\n"
                     "\tUniqueTag? t = tag_make();\n"
+                    "\tUniqueTag? t2 = tag_make2();\n"
                     "\tstring dtrap = \"no\";\n"
                     "\tstring mtrap = \"no\";\n"
+                    "\tstring atrap = \"no\";\n"
                     "\ti32 r_before = get_retains();\n"
-                    "\tif (a != null && t != null) {\n"
+                    "\tif (a != null && t != null && t2 != null) {\n"
+                    "\t\ttry {\n"
+                    "\t\t\t// Aliased consumed unique handles MUST throw BEFORE consuming either!\n"
+                    "\t\t\ttag_swap(t2, t2);\n"
+                    "\t\t} catch (PlatformError e) {\n"
+                    "\t\t\tatrap = e.operation;\n"
+                    "\t\t}\n"
                     "\t\ttag_consume(t);\n"
                     "\t\ttry {\n"
                     "\t\t\t// Double-consume MUST throw PlatformError(\"UniqueTag\", -1).\n"
@@ -522,14 +612,16 @@ class BindingGeneratorTests(unittest.TestCase):
                     "\ti32 r_after = get_retains();\n"
                     "\tComObj? co = com_get();\n"
                     "\ti32 cid = co != null ? com_read(co) : -1;\n"
-                    "\tstring.printLine(f\"g1={got1} g2={got2} dtrap={dtrap} mtrap={mtrap} leaked={r_after - r_before} cid={cid}\");\n"
+                    "\tWlDisplay? wd = wl_connect();\n"
+                    "\ti32 wfd = wd != null ? wl_flush(wd) : -1;\n"
+                    "\tstring.printLine(f\"g1={got1} g2={got2} atrap={atrap} dtrap={dtrap} mtrap={mtrap} leaked={r_after - r_before} cid={cid} wfd={wfd}\");\n"
                     "}\n"
                 ),
             })
             res_ok = build.build(pkg_ok, store, jobs=1)
             self.assertEqual(res_ok.diagnostics, [], res_ok.diagnostics)
             out = subprocess.check_output([res_ok.executable], text=True).strip()
-            self.assertEqual(out, "g1=10 g2=20 dtrap=UniqueTag mtrap=UniqueTag leaked=0 cid=42")
+            self.assertEqual(out, "g1=10 g2=20 atrap=tag_swap dtrap=UniqueTag mtrap=UniqueTag leaked=0 cid=42 wfd=55")
 
     def test_truthful_E0144_rejections_corrupt_inputs_and_E0145_report(self):
         with tempfile.TemporaryDirectory(prefix="btrc-bind-err-") as td:
@@ -659,8 +751,26 @@ class BindingGeneratorTests(unittest.TestCase):
             self.assertEqual(rm2.files_read, 0)
             (pkg_miss / "later.h").write_text("static inline int inc(int x) { return x + 1; }\n")
             rm3 = build.build(pkg_miss, store, jobs=1)
-            self.assertEqual(rm3.diagnostics, [], rm3.diagnostics)
+            self.assertEqual(res_msg := rm3.diagnostics, [], res_msg)
             self.assertEqual(subprocess.check_output([rm3.executable], text=True).strip(), "42")
+
+            # 1a. Missing TRANSITIVE local `#include "helper.h"` recovery without touching parent header or btrc.toml!
+            pkg_tmiss = make_package(tmp, "TransMissApp", {
+                "parent.h": '#include "helper.h"\n',
+                "btrc.toml": (
+                    '[[native.bindings]]\nmodule = "TransMissApp.Api"\nconventions = "c"\n'
+                    'header = ["parent.h"]\nsymbols = ["tinc"]\n'
+                ),
+                "Main.btrc": "import TransMissApp.Api;\nvoid main() {\n\tstring.printLine(f\"{tinc(40)}\");\n}\n",
+            })
+            rt1 = build.build(pkg_tmiss, store, jobs=1)
+            self.assertTrue(any("E0144" in d for d in rt1.diagnostics), rt1.diagnostics)
+            rt2 = build.build(pkg_tmiss, store, jobs=1)
+            self.assertEqual(rt2.files_read, 0)
+            (pkg_tmiss / "helper.h").write_text("static inline int tinc(int x) { return x + 2; }\n")
+            rt3 = build.build(pkg_tmiss, store, jobs=1)
+            self.assertEqual(rt3.diagnostics, [], rt3.diagnostics)
+            self.assertEqual(subprocess.check_output([rt3.executable], text=True).strip(), "42")
 
             # 1b. Editing ONLY `conventions-file` recovers a previously failing `sdk-header` full build end-to-end!
             if sys.platform == "darwin" and os.environ.get("SDKROOT"):
@@ -804,17 +914,26 @@ class BindingGeneratorTests(unittest.TestCase):
                     '[[native.bindings]]\n'
                     'module = "MacOS.ObjCBridge"\n'
                     'conventions = "apple"\n'
-                    # REAL macOS SDK `Foundation/NSString.h` (NO synthetic stub header!).
-                    'sdk-header = ["Foundation/NSString.h"]\n'
+                    # REAL macOS SDK `Foundation/NSString.h`, `NSFileManager.h` (forward @protocol!), `dispatch/dispatch.h`!
+                    'sdk-header = ["Foundation/NSString.h", "Foundation/NSFileManager.h"]\n'
                     'os = ["macos"]\n'
                     'symbols = ["NSString.stringWithUTF8String:", "NSString.stringWithCharacters:length:", '
                     '"NSString.length", "NSString.isEqualToString:", "NSString.stringByAppendingString:", '
-                    '"NSString.characterAtIndex:", "NSString.UTF8String", "NSString.defaultCStringEncoding"]\n'
+                    '"NSString.characterAtIndex:", "NSString.UTF8String", "NSString.defaultCStringEncoding", '
+                    '"NSFileManager.defaultManager", "NSFileManager.currentDirectoryPath"]\n'
+                    '\n'
+                    '[[native.bindings]]\n'
+                    'module = "MacOS.DispatchAndSec"\n'
+                    'conventions = "apple"\n'
+                    'sdk-header = ["dispatch/dispatch.h", "Security/SecCertificate.h"]\n'
+                    'os = ["macos"]\n'
+                    'symbols = ["dispatch_queue_create", "SecCertificateCopySerialNumberData"]\n'
                 ),
                 "Main.btrc": (
                     "import MacOS.CFOnly;\n"
                     "import MacOS.PowerProvider;\n"
                     "import MacOS.ObjCBridge;\n"
+                    "import MacOS.DispatchAndSec;\n"
                     "void main() {\n"
                     "\tvar s = CFStringCreateWithCString(null, \"antigravity\", kCFStringEncodingUTF8());\n"
                     "\ti64 len = 0;\n"
@@ -832,6 +951,14 @@ class BindingGeneratorTests(unittest.TestCase):
                     "\t\tstring? s_ab = NSString_UTF8String(ab);\n"
                     "\t\tif (s_ab != null) { ab_str = s_ab; }\n"
                     "\t}\n"
+                    "\tNSFileManager? fm = NSFileManager_defaultManager();\n"
+                    "\tbool hasCwd = false;\n"
+                    "\tif (fm != null) {\n"
+                    "\t\tNSString? cwd = NSFileManager_currentDirectoryPath(fm);\n"
+                    "\t\tif (cwd != null) { hasCwd = NSString_length(cwd) > 0; }\n"
+                    "\t}\n"
+                    "\tDispatchQueue? dq = dispatch_queue_create(\"btrc.test\", null);\n"
+                    "\tbool hasDq = dq != null;\n"
                     "\tu64 defEnc = NSString_defaultCStringEncoding();\n"
                     "\tu64 nlen = 0;\n"
                     "\tbool eq = true;\n"
@@ -847,7 +974,7 @@ class BindingGeneratorTests(unittest.TestCase):
                     "\t\t\tif (raw != null) { utf8 = raw; }\n"
                     "\t\t}\n"
                     "\t}\n"
-                    "\tstring.printLine(f\"len={len} nlen={nlen} eq={eq} ch0={ch0} utf8={utf8} ab={ab_str} enc={defEnc > 0} info={hasInfo}\");\n"
+                    "\tstring.printLine(f\"len={len} nlen={nlen} eq={eq} ch0={ch0} utf8={utf8} ab={ab_str} enc={defEnc > 0} cwd={hasCwd} dq={hasDq} info={hasInfo}\");\n"
                     "}\n"
                 ),
             })
@@ -856,10 +983,15 @@ class BindingGeneratorTests(unittest.TestCase):
             self.assertIsNotNone(res.executable)
             cf_btrc = (pkg / "build" / "bindings" / "MacOS.CFOnly.btrc").read_text()
             self.assertIn('@externHeader("CoreFoundation/CFString.h");', cf_btrc)
+            ds_btrc = (pkg / "build" / "bindings" / "MacOS.DispatchAndSec.btrc").read_text()
+            self.assertIn("public (CFData?, CFError?) SecCertificateCopySerialNumberData(", ds_btrc)
+            self.assertIn('@abi("void *") Address<u8> h_raw', ds_btrc)
             rep = json.loads((pkg / "build" / "bindings" / "MacOS.PowerProvider.report.json").read_text())
             self.assertIn("IOKit", rep["link_flags"])
             out = subprocess.check_output([res.executable], text=True).strip()
-            self.assertTrue(out.startswith("len=11 nlen=10 eq=false ch0=104 utf8=hello-objc ab=AB enc=true info="), out)
+            self.assertTrue(out.startswith(
+                "len=11 nlen=10 eq=false ch0=104 utf8=hello-objc ab=AB enc=true cwd=true dq=true info="
+            ), out)
 
 
 if __name__ == "__main__":

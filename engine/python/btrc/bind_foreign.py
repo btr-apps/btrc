@@ -32,14 +32,20 @@ def _btrc_str_lit(sv: str, origin: str) -> str:
 
 
 def _u1(b: bytes, off: int) -> tuple[int, int]:
+    if off + 1 > len(b):
+        raise ValueError("truncated JVM binary")
     return b[off], off + 1
 
 
 def _u2(b: bytes, off: int) -> tuple[int, int]:
+    if off + 2 > len(b):
+        raise ValueError("truncated JVM binary")
     return int.from_bytes(b[off:off + 2], "big"), off + 2
 
 
 def _u4(b: bytes, off: int) -> tuple[int, int]:
+    if off + 4 > len(b):
+        raise ValueError("truncated JVM binary")
     return int.from_bytes(b[off:off + 4], "big"), off + 4
 
 
@@ -95,8 +101,8 @@ def _read_annotation(data: bytes, off: int, pool: list) -> tuple[tuple[str, dict
         aname = pool[name_idx] if name_idx < len(pool) and isinstance(pool[name_idx], str) else ""
         if chr(data[off]) == "I":
             ci, off = _u2(data, off + 1)
-            if ci < len(pool) and isinstance(pool[ci], int):
-                vals[aname] = pool[ci]
+            if ci < len(pool) and isinstance(pool[ci], tuple) and pool[ci][0] == "int":
+                vals[aname] = pool[ci][1]
         else:
             off = _skip_elem_value(data, off)
     return (simple, vals), off
@@ -129,6 +135,8 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
     magic, off = _u4(data, 0)
     if magic != 0xCAFEBABE:
         raise ValueError(f"{origin}: invalid JVM binary magic 0x{magic:08x}")
+    if off + 4 > len(data):
+        raise ValueError(f"{origin}: truncated JVM binary")
     off += 4
     cp_count, off = _u2(data, off)
     pool: list = [None] * cp_count
@@ -137,15 +145,19 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
         tag, off = _u1(data, off)
         if tag == 1:  # Utf8
             ln, off = _u2(data, off)
+            if off + ln > len(data):
+                raise ValueError(f"{origin}: truncated JVM binary")
             pool[i] = data[off:off + ln].decode("utf-8", errors="replace")
             off += ln
         elif tag == 3:  # Integer
             v, off = _u4(data, off)
-            pool[i] = v - 0x100000000 if v >= 0x80000000 else v
+            pool[i] = ("int", v - 0x100000000 if v >= 0x80000000 else v)
         elif tag == 4:  # Float (unsupported ConstantValue)
             off += 4
         elif tag == 5:  # Long (2 slots)
-            pool[i] = int.from_bytes(data[off:off + 8], "big", signed=True)
+            if off + 8 > len(data):
+                raise ValueError(f"{origin}: truncated JVM binary")
+            pool[i] = ("long", int.from_bytes(data[off:off + 8], "big", signed=True))
             off += 8
             i += 1
         elif tag == 6:  # Double (2 slots, unsupported ConstantValue)
@@ -185,6 +197,7 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
     unit.types[simple_cls] = RawType(simple_cls, "contract", closeable=closeable, header=origin)
     unit.types[f"L{this_cls};"] = unit.types[simple_cls]
 
+    s_jstr = conv.syntax_set("java_string_desc")
     f_count, off = _u2(data, off)
     for _ in range(f_count):
         f_acc, off = _u2(data, off)
@@ -195,20 +208,25 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
         for _ in range(a_count):
             an_i, off = _u2(data, off)
             a_len, off = _u4(data, off)
+            if off + a_len > len(data):
+                raise ValueError(f"{origin}: truncated JVM attribute")
             if pool[an_i] == "ConstantValue" and a_len == 2:
                 cval = pool[int.from_bytes(data[off:off + 2], "big")]
             off += a_len
         if (f_acc & 0x0019) == 0x0019 and cval is not None:
             fname, fdesc = pool[f_name_i], pool[f_desc_i]
             if not isinstance(fname, str) or not isinstance(fdesc, str):
-                raise ValueError(f"{origin}: invalid JVM field constant pool reference")
+                raise ValueError(f"{origin}: invalid JVM constant pool reference")
             if isinstance(cval, tuple) and cval[0] == "str_ref":
-                if not (0 < cval[1] < len(pool) and isinstance(pool[cval[1]], str)):
-                    raise ValueError(f"{origin}: invalid JVM string constant pool reference")
+                if fdesc not in s_jstr or not (0 < cval[1] < len(pool) and isinstance(pool[cval[1]], str)):
+                    raise ValueError(f"{origin}: invalid JVM text ConstantValue")
                 lit = _btrc_str_lit(pool[cval[1]], origin)
-                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, lit, "cstr", origin)
-            elif isinstance(cval, int):
-                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, str(cval), fdesc, origin)
+                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, lit, "cstr", origin, False, True)
+            elif isinstance(cval, tuple) and cval[0] in ("int", "long"):
+                if fdesc in s_jstr or fdesc not in conv.type_maps:
+                    raise ValueError(f"{origin}: mismatched JVM numeric ConstantValue")
+                unit.consts[f"{simple_cls}.{fname}"] = RawConst(fname, str(cval[1]), fdesc, origin, False, True,
+                                                                cval[0])
             else:
                 raise ValueError(f"{origin}: invalid JVM ConstantValue entry")
 
@@ -227,6 +245,8 @@ def parse_class_bytes(data: bytes, conv: Convention, unit: RawUnit, origin: str 
         for _ in range(a_count):
             an_i, off = _u2(data, off)
             a_len, off = _u4(data, off)
+            if off + a_len > len(data):
+                raise ValueError(f"{origin}: truncated JVM attribute")
             a_name, blob = pool[an_i], data[off:off + a_len]
             if a_name in ("RuntimeVisibleAnnotations", "RuntimeInvisibleAnnotations"):
                 m_anns.extend(_read_annotations_attr(blob, pool))

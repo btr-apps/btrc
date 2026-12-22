@@ -83,6 +83,10 @@ Address<T> externNull<T>(Type<T> type);
 @extern @irreducible("@externIsNull(ptr)")
 bool externIsNull<T>(Address<T> ptr);
 
+/// True when two foreign addresses refer to the same memory location.
+@extern @irreducible("@externSamePtr(a, b)")
+bool externSamePtr<T>(Address<T> a, Address<T> b);
+
 /// Length in bytes of a NUL-terminated foreign C string.
 @extern @irreducible("@externStrLen(ptr)")
 i64 externStrLen(Address<u8> ptr);
@@ -104,7 +108,9 @@ Statement externCopyBytes(Address<u8> dst, Address<u8> src, i64 count);
 	cBridge = "@externFn(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	objcBridge = "@externObjcMsg(\"{symbol}\", \"{c_result}\") {raw_result} {raw_name}({raw_params});",
 	jniBridge = "@externJni(\"{owner}\", \"{symbol}\", \"{sig}\") {raw_result} {raw_name}({raw_params});",
+	jniHelperBridge = "@externJni(\"btrc/jni\", \"{symbol}\", \"(J)V\") {raw_result} {raw_name}({raw_params});",
 	wasmBridge = "@externWasm(\"{owner}\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
+	wasmHelperBridge = "@externWasm(\"env\", \"{symbol}\") {raw_result} {raw_name}({raw_params});",
 	abiParam = "@abi(\"{c_type}\") {raw_type} {name}",
 	rawPtr = "Address<u8>",
 	rawVoid = "void",
@@ -149,6 +155,8 @@ surface handle;
 	optHandleRetain = "\tif ({name} != null) {{\n\t\t{retain_fn}({name}_raw);\n\t}}",
 	handleTake = "\t{name}_raw = {name}.takeRaw();",
 	optHandleTake = "\tif ({name} != null) {{\n\t\t{name}_raw = {name}.takeRaw();\n\t}}",
+	aliasCheckPtr = "\tif (!@externIsNull({a}_raw) && @externSamePtr({a}_raw, {b}_raw)) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
+	aliasCheckScalar = "\tif ({a}_raw == {b}_raw) {{\n\t\tthrow PlatformError(\"{op}\", -1);\n\t}}",
 	handleArg = "{name}_raw",
 	objcClassRecv = "@externObjcClass(\"{owner}\")",
 	objcSel = "@externObjcSel(\"{selector}\")",
@@ -173,6 +181,7 @@ surface handle;
 	checkNullErr = "\tif (@externIsNull(raw_res)) {{\n\t\ti32 err_code = @externErrno;\n\t\tthrow PlatformError(\"{op}\", err_code);\n\t}}",
 	retainStmt = "\t{retain_fn}({expr});",
 	wrapHandle = "{type}({expr})",
+	wrapHandleLocal = "\t{type} {out} = {type}({expr});",
 	wrapOptHandleStmt = "\t{type}? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\t{out} = {type}({expr});\n\t}}",
 	wrapOptRetainHandleStmt = "\t{type}? {out} = null;\n\tif (!@externIsNull({expr})) {{\n\t\t{retain_fn}({expr});\n\t\t{out} = {type}({expr});\n\t}}",
 	wrapOptScalarHandleStmt = "\t{type}? {out} = null;\n\tif ({expr} != 0) {{\n\t\t{out} = {type}({expr});\n\t}}",
@@ -193,6 +202,7 @@ surface wrapper;
 	lit = "public {type} {name}() {{\n\treturn {value};\n}}",
 	litStr = "public string {name}() {{\n\treturn {value};\n}}",
 	cstr = "public string {name}() {{\n\tAddress<u8> raw_s = @externConst(\"{symbol}\", Address<u8>);\n\ti64 str_len = @externStrLen(raw_s);\n\tMemoryRange<u8> str_buf = MemoryRange.allocate<u8>(str_len);\n\t@externCopyBytes(@externRangeStart(str_buf), raw_s, str_len);\n\treturn string.fromBytes(str_buf, str_len);\n}}",
+	optCstr = "public string? {name}() {{\n\tAddress<u8> raw_s = @externConst(\"{symbol}\", Address<u8>);\n\tif (@externIsNull(raw_s)) {{\n\t\treturn null;\n\t}}\n\ti64 str_len = @externStrLen(raw_s);\n\tMemoryRange<u8> str_buf = MemoryRange.allocate<u8>(str_len);\n\t@externCopyBytes(@externRangeStart(str_buf), raw_s, str_len);\n\treturn string.fromBytes(str_buf, str_len);\n}}",
 	handle = "public {type} {name}() {{\n\t{raw_type} raw_c = @externConst(\"{symbol}\", {raw_type});\n\t{retain_fn}(raw_c);\n\treturn {type}(raw_c);\n}}",
 	handleDirect = "public {type} {name}() {{\n\treturn {type}(@externConst(\"{symbol}\", {raw_type}));\n}}",
 	optHandle = "public {type}? {name}() {{\n\t{raw_type} raw_c = @externConst(\"{symbol}\", {raw_type});\n\tif (@externIsNull(raw_c)) {{\n\t\treturn null;\n\t}}\n\t{retain_fn}(raw_c);\n\treturn {type}(raw_c);\n}}",

@@ -73,7 +73,7 @@ typeMap w_f32array;
 typeMap w_i32array;
 
 // Web JS object handle pattern.
-@map(pattern = "^[A-Z][A-Za-z0-9_]*$", ownership = "rc", retain = "wasmRetain", release = "wasmRelease", rawType = "u32")
+@map(pattern = "^[A-Z][A-Za-z0-9_]*$", ownership = "rc", retain = "wasmRetain", release = "wasmRelease", rawType = "u32", catchAll = "true")
 handle web_js_object;
 
 // Web Window thread rule (`Exposed=Window` -> `@ui`).

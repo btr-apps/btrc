@@ -21,6 +21,8 @@ syntax java_closeable;
 syntax java_class_ext;
 @syntax(".jar")
 syntax java_jar_ext;
+@syntax("Ljava/lang/String;")
+syntax java_string_desc;
 
 // JVM descriptor primitive and built-in reference mappings.
 @map(foreign = "V", to = "void")

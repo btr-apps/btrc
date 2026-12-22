@@ -108,6 +108,9 @@ irreducible externNull;
 @include("stddef.h")
 irreducible externIsNull;
 
+@emit("(({a}) == ({b}))")
+irreducible externSamePtr;
+
 @emit("((int64_t)strlen((const char *)({ptr})))")
 @include("stdint.h", "string.h")
 irreducible externStrLen;

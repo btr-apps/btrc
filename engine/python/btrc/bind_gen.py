@@ -116,7 +116,9 @@ def resolve_inputs(root: str, entry: dict, loaded) -> tuple[list[tuple[str, bool
     extras: list[str] = []
     if not diags and (has_sdk or has_local_c) and conv is not None and conv.reader == "c":
         roots = [(is_sdk, Path(real)) for _, is_sdk, real in files]
-        extras = [str(p) for p in bind_scan.collect_includes(roots, conv, inc_dirs)]
+        found_ex, missing_ex = bind_scan.collect_includes(roots, conv, inc_dirs)
+        extras = [str(p) for p in found_ex]
+        absent.extend(str(p) for p in missing_ex)
     return files, extras, convs, sorted(set(absent)), has_sdk, has_local_c, diags
 
 
@@ -147,7 +149,7 @@ def run_bind_job(job: dict) -> bytes:
         reserved = frozenset(loaded.keywords | set(loaded.types) | set(loaded.aliases) | set(loaded.prelude))
         float_types = frozenset(name for name, t in loaded.types.items() if t.mantissa is not None)
         clf = Classifier(job["module"], conv, surf, unit, reserved, job.get("overrides", {}),
-                         byte_types, int_types, signed_types)
+                         byte_types, int_types, signed_types, type_ranges)
         classified = clf.classify_all(job["symbols"], [(name, is_sdk) for name, is_sdk, _ in files])
         finalize_report(classified, conv, job.get("overrides", {}))
         expected = job.get("lock_digest", "")
@@ -189,9 +191,9 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     file_paths = [real for _, _, real in files]
     dep_paths = file_paths + extras + conv_paths
     run.stamp(dep_paths)
-    dep_digests = yield [("file", p) for p in dep_paths]
-    nf, ne = len(file_paths), len(extras)
-    f_digs, e_digs, c_digs = dep_digests[:nf], dep_digests[nf:nf + ne], dep_digests[nf + ne:]
+    dep_digests = yield [("file", p) for p in dep_paths + absent]
+    nf, ne, nc = len(file_paths), len(extras), len(conv_paths)
+    f_digs, e_digs, c_digs = dep_digests[:nf], dep_digests[nf:nf + ne], dep_digests[nf + ne:nf + ne + nc]
     custom_inc = [str(Path(root) / d) for d in entry.get("include-dirs", [])]
     search_dirs = custom_inc + [root]
     job = {**run.base, "module": mod_name, "conventions": entry.get("conventions", ""),
@@ -207,14 +209,14 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     if res.get("report"):
         run.write(rep_path, res["report"].encode("utf-8"))
     if res.get("diagnostics"):
-        return {"diagnostics": res["diagnostics"], "deps": dep_paths, "absent": [], "link_flags": []}
+        return {"diagnostics": res["diagnostics"], "deps": dep_paths, "absent": absent, "link_flags": []}
     btrc_path = str(Path(root) / "build" / "bindings" / f"{mod_name}.btrc")
     src_bytes = res["source"].encode("utf-8")
     run.write(btrc_path, src_bytes)
     run.loaded[btrc_path] = src_bytes
     inc_flags = search_dirs if has_local_c else custom_inc
     local_inc = [inc_flags, list(f_digs) + list(e_digs)] if (has_sdk or has_local_c) else None
-    return {"module": [btrc_path, mod_name], "digest": digest(src_bytes), "deps": dep_paths, "absent": [],
+    return {"module": [btrc_path, mod_name], "digest": digest(src_bytes), "deps": dep_paths, "absent": absent,
             "link_flags": res.get("link_flags", []), "local_inc": local_inc, "diagnostics": []}
 
 

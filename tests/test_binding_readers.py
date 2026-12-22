@@ -190,6 +190,15 @@ class BindingReaderTests(unittest.TestCase):
         # 3. Unsupported control byte (< 0x20, e.g. \x07) in JVM string constant MUST raise ValueError.
         with self.assertRaises(ValueError):
             bind_foreign._btrc_str_lit("bad\x07bell", "ctrl.class")
+        # 4. Truncated 8-byte JVM binary MUST raise ValueError (never silently register empty type!).
+        with self.assertRaises(ValueError):
+            bind_foreign.parse_class_bytes(b"\xCA\xFE\xBA\xBE\x00\x00\x00\x37",
+                                           self.convs["android"], conventions.RawUnit(), "trunc8.class")
+        # 5. Mismatched ConstantValue (int field `I` pointing at CONSTANT_String) MUST raise ValueError.
+        bad_str_cv = bytearray(class_bytes)
+        bad_str_cv[cv_idx + 6:cv_idx + 8] = (16).to_bytes(2, "big")  # slot 16 = sf_val (CONSTANT_String)
+        with self.assertRaises(ValueError):
+            bind_foreign.parse_class_bytes(bytes(bad_str_cv), self.convs["android"], conventions.RawUnit(), "badcv.class")
 
     def test_webidl_reader(self):
         idl = (

@@ -99,7 +99,7 @@ handle win_hkey;
 handle win_bcrypt_alg;
 @map(pattern = "^(HWND|HMODULE|HINSTANCE|HDC)$", ownership = "borrowed", rawType = "Address<u8>")
 handle win_borrowed_handle;
-@map(pattern = "^I[A-Z][A-Za-z0-9_]*\\s*\\*$", ownership = "rc", retain = "IUnknown_AddRef", release = "IUnknown_Release", rawType = "Address<u8>")
+@map(pattern = "^I[A-Z][A-Za-z0-9_]*\\s*\\*$", ownership = "rc", retain = "IUnknown_AddRef", release = "IUnknown_Release", rawType = "Address<u8>", cType = "IUnknown *")
 handle win_com_interface;
 
 // Windows failure status families (`HRESULT < 0`, `NTSTATUS < 0`, `BOOL == 0` + `GetLastError`).

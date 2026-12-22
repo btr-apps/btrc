@@ -33,6 +33,7 @@ class HandleSpec:
     closes: bool = False
     nullable: bool = False
     out_retain: bool = False
+    explicit_c_type: bool = False
 
 
 @dataclass
@@ -125,6 +126,8 @@ class RawTypeRef:
     seq_elem: str = ""
     in_nonnull_region: bool = False
     sal_bytes: bool = False
+    inner_null: bool | None = None
+    c_tag: str = ""
 
 
 @dataclass
@@ -161,6 +164,9 @@ class RawConst:
     value: str
     type_hint: str = ""
     header: str = ""
+    nullable: bool | None = None
+    is_macro: bool = False
+    c_tag: str = ""
 
 
 @dataclass

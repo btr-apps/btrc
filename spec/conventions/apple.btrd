@@ -17,6 +17,8 @@ syntax objc_end;
 syntax objc_property;
 @syntax("class")
 syntax objc_class_prop;
+@syntax("getter")
+syntax objc_getter;
 @syntax("@class", "@optional", "@required")
 syntax objc_skip;
 @syntax("instancetype")
@@ -27,11 +29,11 @@ syntax objc_id;
 syntax objc_sel;
 @syntax("CF_ENUM", "NS_ENUM", "CF_OPTIONS", "NS_OPTIONS", "CF_CLOSED_ENUM", "NS_CLOSED_ENUM")
 syntax cf_enum;
-@syntax("CF_ASSUME_NONNULL_BEGIN", "NS_ASSUME_NONNULL_BEGIN")
+@syntax("CF_ASSUME_NONNULL_BEGIN", "NS_ASSUME_NONNULL_BEGIN", "DISPATCH_ASSUME_NONNULL_BEGIN")
 syntax assume_nonnull_begin;
-@syntax("CF_ASSUME_NONNULL_END", "NS_ASSUME_NONNULL_END")
+@syntax("CF_ASSUME_NONNULL_END", "NS_ASSUME_NONNULL_END", "DISPATCH_ASSUME_NONNULL_END")
 syntax assume_nonnull_end;
-@syntax("CF_RETURNS_RETAINED", "NS_RETURNS_RETAINED")
+@syntax("CF_RETURNS_RETAINED", "NS_RETURNS_RETAINED", "DISPATCH_RETURNS_RETAINED")
 syntax returns_retained;
 @syntax("CF_RETURNS_NOT_RETAINED", "NS_RETURNS_NOT_RETAINED")
 syntax returns_not_retained;
@@ -42,7 +44,11 @@ syntax avail_macro;
 @syntax("CF_SWIFT_NAME", "NS_SWIFT_NAME", "CF_AVAILABLE", "CF_DEPRECATED", "CF_ENUM_AVAILABLE",
 	"CF_FORMAT_FUNCTION", "NS_FORMAT_FUNCTION", "NS_FORMAT_ARGUMENT", "NS_RETURNS_INNER_POINTER",
 	"OS_EXPORT", "CF_EXPORT", "CF_INLINE", "__CF_ENUM_GET_MACRO", "CF_FORMAT_ARGUMENT",
-	"CF_BRIDGED_TYPE", "CF_BRIDGED_MUTABLE_TYPE", "IOKIT_EXPORT", "IOKIT_AVAILABLE")
+	"CF_BRIDGED_TYPE", "CF_BRIDGED_MUTABLE_TYPE", "IOKIT_EXPORT", "IOKIT_AVAILABLE",
+	"DISPATCH_EXPORT", "DISPATCH_MALLOC", "DISPATCH_WARN_RESULT", "DISPATCH_NOTHROW", "DISPATCH_PURE",
+	"DISPATCH_COLD", "DISPATCH_REFINED_FOR_SWIFT", "DISPATCH_SWIFT_NAME", "DISPATCH_UNSAFE_INDEXABLE",
+	"DISPATCH_NONNULL_ALL", "DISPATCH_NONNULL1", "DISPATCH_NONNULL2", "DISPATCH_NONNULL3",
+	"DISPATCH_ASSUME_ABI_SINGLE_BEGIN", "DISPATCH_ASSUME_ABI_SINGLE_END")
 syntax ignored;
 @syntax("CF_IMPLICIT_BRIDGING_ENABLED", "CF_IMPLICIT_BRIDGING_DISABLED", "CF_EXTERN_C_BEGIN",
 	"CF_EXTERN_C_END", "CF_AUDIT_BEGIN", "CF_AUDIT_END", "NS_HEADER_AUDIT_BEGIN", "NS_HEADER_AUDIT_END")
@@ -107,13 +113,13 @@ typeMap a_sint64;
 typeMap a_uint64;
 
 // Apple handle families (RC CoreFoundation, ObjC, IOKit scalar handles).
-@map(pattern = "^CFAllocatorRef$", name = "CFAllocator", ownership = "rc", retain = "CFRetain", release = "CFRelease", nullable = "true", rawType = "Address<u8>", cType = "CFAllocatorRef")
+@map(pattern = "^CFAllocatorRef$", name = "CFAllocator", ownership = "rc", retain = "CFRetain", release = "CFRelease", nullable = "true", rawType = "Address<u8>", cType = "CFTypeRef")
 handle apple_cf_allocator;
 @map(pattern = "^(CF|CG|Sec|CV|CM|AX|CT)[A-Za-z0-9_]*Ref$", strip = "Ref", ownership = "rc", retain = "CFRetain", release = "CFRelease", rawType = "Address<u8>", cType = "CFTypeRef")
 handle apple_cf_ref;
 @map(pattern = "^(NS|UI|MTL|AV|CA)[A-Za-z0-9_]+\\s*\\*$", ownership = "rc", retain = "objc_retain", release = "objc_release", outRetain = "true", rawType = "Address<u8>", cType = "id")
 handle apple_objc_obj;
-@map(pattern = "^dispatch_[a-z0-9_]+_t$", ownership = "rc", retain = "dispatch_retain", release = "dispatch_release", rawType = "Address<u8>", cType = "void *")
+@map(pattern = "^dispatch_[a-z0-9_]+_t$", strip = "_t", ownership = "rc", retain = "dispatch_retain", release = "dispatch_release", rawType = "Address<u8>", cType = "void *")
 handle apple_dispatch;
 @map(pattern = "^IOPMAssertionID$", name = "IOPMAssertion", ownership = "unique", release = "IOPMAssertionRelease", closes = "false", rawType = "u32", cType = "IOPMAssertionID")
 handle apple_iopm_assertion;
@@ -125,7 +131,7 @@ handle apple_io_object;
 rule apple_out_error;
 @map(kind = "ownership_name", target = "c_fn", match = "word", owned = "Create,Copy,Retain,New", borrowed = "Get")
 rule apple_cf_ownership;
-@map(kind = "ownership_name", target = "objc_msg", match = "prefix", owned = "alloc,new,copy,mutableCopy,init", borrowed = "get")
+@map(kind = "ownership_name", target = "objc_msg", match = "prefix", owned = "alloc,new,copy,mutableCopy,init", borrowed = "get", consumesSelf = "init")
 rule apple_objc_ownership;
 
 // Apple status codes (`IOReturn`, `kern_return_t`, `OSStatus` != 0 -> PlatformError).
