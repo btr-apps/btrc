@@ -14,8 +14,7 @@ from .bind_rules import (check_const_scalar, check_helper_headers, check_status_
                          resolve_alias, ret_ownership, safe_ident, safe_param_name, status_rule, validate_choice_set)
 from .bind_eval import parse_const_int
 from .conventions import (BindingError, BoundConst, BoundFunc, BoundParam, ClassifiedModule, Convention,
-                          HandleSpec, RawConst, RawFunc, RawParam, RawType, RawTypeRef, RawUnit, Surface,
-                          validate_override)
+                          HandleSpec, RawConst, RawFunc, RawParam, RawTypeRef, RawUnit, Surface, validate_override)
 
 WRAPPER_LOCALS = frozenset({"raw_res", "res_out", "str_len", "str_buf", "str_out", "str_out_len", "str_out_buf",
                             "err_code", "raw_s", "raw_c", "recv_obj", "cmd_sel", "e_prep"})
@@ -37,7 +36,7 @@ class Classifier:
         self.handles, self._handle_raw, raw_ptr = {}, {}, self._mp("rawPtr")
         self._rx_handles = [
             (re.compile(h["pattern"]), h, h.get("catchAll", "").startswith("t"),
-             h.get("noAggregate", "").startswith("t"), h.get("rawType", raw_ptr) == raw_ptr,
+             h.get("noAggregate", "").startswith("t"), h.get("rawType", raw_ptr),
              bool(h.get("abiType")), h.get("noTag", "").startswith("t")) for h in conv.handles
         ]
         self._blocking_kinds = frozenset(
@@ -89,16 +88,16 @@ class Classifier:
                           paired_idx=lidx, orig_idx=orig_idx, len_type=self._int_len_type(len_p))
 
     def _has_handle(self, raw: str, include_fallback: bool = True, c_tag: str = "") -> bool:
-        rv = self._mp("rawVoid")
+        rp, rv = self._mp("rawPtr"), self._mp("rawVoid")
         return any((include_fallback or not fb) and rx.match(raw)
-                   and not is_non_handle_type(raw, self.unit, self.conv, no_agg, c_tag, is_ptr, rv, allow_agg, no_tag)
-                   for rx, _, fb, no_agg, is_ptr, allow_agg, no_tag in self._rx_handles)
+                   and not is_non_handle_type(raw, self.unit, self.conv, no_agg, c_tag, rt, rp, rv, allow_agg, no_tag)
+                   for rx, _, fb, no_agg, rt, allow_agg, no_tag in self._rx_handles)
 
     def _match_handle(self, raw: str, c_tag: str = "") -> HandleSpec | None:
-        ut, rv = self.unit.types.get(raw), self._mp("rawVoid")
-        for rx, spec, _, no_agg, is_ptr, allow_agg, no_tag in self._rx_handles:
+        ut, rp, rv = self.unit.types.get(raw), self._mp("rawPtr"), self._mp("rawVoid")
+        for rx, spec, _, no_agg, rt, allow_agg, no_tag in self._rx_handles:
             if rx.match(raw) and not is_non_handle_type(
-                    raw, self.unit, self.conv, no_agg, c_tag, is_ptr, rv, allow_agg, no_tag):
+                    raw, self.unit, self.conv, no_agg, c_tag, rt, rp, rv, allow_agg, no_tag):
                 hname = spec.get("name") or pascal_handle(raw, spec.get("strip", ""))
                 if not hname.isidentifier() or hname in self.reserved:
                     raise self._err(f"handle name '{hname}' (for '{raw}') conflicts with reserved or prelude type")
@@ -119,7 +118,8 @@ class Classifier:
         return None
 
     def _resolve_alias(self, ref: RawTypeRef) -> RawTypeRef:
-        return resolve_alias(ref, self.unit, self.conv, lambda r, ct="": self._has_handle(r, False, ct))
+        return resolve_alias(ref, self.unit, self.conv, lambda r, ct="": self._has_handle(r, False, ct),
+                             self.type_ranges, self._mp("rawBool"))
 
     def _is_text(self, ref: RawTypeRef, direction: str) -> bool:
         return not ref.c_tag and any(r.get("direction", direction) == direction and r.get("foreign") == ref.raw

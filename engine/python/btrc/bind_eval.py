@@ -42,6 +42,50 @@ def cast_spec(conv: Convention, type_ranges: dict[str, tuple[int, int]] | None =
     return frozenset(words), ranges, drop
 
 
+def resolve_scalar_type(name: str, unit_types: dict, parse_ref) -> str:
+    """Resolves a C scalar type name through `unit_types` aliases, returning `""` on non-scalar targets."""
+    tr = parse_ref(name.split(), {}, False)
+    if tr.c_tag or tr.pointers > 0:
+        return ""
+    cur, seen = tr.raw, set()
+    while cur and cur not in seen:
+        td = unit_types.get(cur)
+        if td is None:
+            break
+        if (td.kind != "type_alias" or td.target is None or td.target.pointers > 0
+                or td.target.c_tag or td.target.array_len is not None or td.target.fn_ptr is not None):
+            return ""
+        seen.add(cur)
+        cur = td.target.raw
+    return cur
+
+
+def sync_cast_range(name: str, unit_types: dict, conv: Convention, base_ranges: dict[str, tuple[int, int]],
+                    cur_ranges: dict[str, tuple[int, int]], cur_words: set[str], parse_ref,
+                    bad_toks: frozenset[str]) -> None:
+    """Keeps CReader's dynamic integer cast-range table synchronized when headers define/shadow typedefs."""
+    res = resolve_scalar_type(name, unit_types, parse_ref)
+    if not res:
+        cur_ranges.pop(name, None)
+    elif res in base_ranges:
+        cur_ranges[name] = base_ranges[res]
+        cur_words.add(name)
+    elif res in conv.type_maps or any(p in bad_toks or not p.isidentifier() for p in res.split()):
+        cur_ranges.pop(name, None)
+
+
+def match_str_macro(body: str, tok_rx, skip_bal, const_macros: dict[str, str]) -> tuple[str, str] | None:
+    """Matches a C string-literal or `const_macro("...")` `#define` body into `(value, type_hint)`."""
+    btoks = tok_rx.findall(body)
+    is_str = lambda ts: bool(ts) and all(len(t) >= 2 and t[0] == '"' and t[-1] == '"' for t in ts)
+    if is_str(btoks):
+        return body, "<cstr>"
+    if (len(btoks) >= 4 and btoks[0] in const_macros and btoks[1] == "("
+            and skip_bal(btoks, 1, "(", ")") == len(btoks) and is_str(btoks[2:-1])):
+        return " ".join(btoks[2:-1]), const_macros[btoks[0]]
+    return None
+
+
 def convert_c_const(val: int, rng: tuple[int, int] | None, is_bool: bool = False) -> tuple[int, int] | None:
     """Converts an evaluated constant value to a declared C scalar type's range and arithmetic kind."""
     if is_bool:

@@ -115,7 +115,20 @@ def _bad_c_tokens(conv: Convention) -> frozenset[str]:
         conv.syntax_set("qualifiers") - conv.syntax_union("const_tok", "const_kw", "ptr_drop_qual"))
 
 
-def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozenset[str]) -> bool:
+def _compat_scalar(exp: str, got: str, type_ranges: dict[str, tuple[int, int]] | None, raw_bool: str) -> bool:
+    if got == exp:
+        return True
+    if not type_ranges or got not in type_ranges:
+        return False
+    g_span = type_ranges[got][1] - type_ranges[got][0]
+    if exp == raw_bool:
+        return g_span == 255
+    return exp in type_ranges and (type_ranges[exp][1] - type_ranges[exp][0]) == g_span
+
+
+def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozenset[str],
+                   type_ranges: dict[str, tuple[int, int]] | None = None, raw_bool: str = "") -> bool:
+    exp = conv.type_maps.get(name, {}).get("to", "")
     cur, seen = name, set()
     while cur in unit.types and cur not in seen:
         td = unit.types[cur]
@@ -130,7 +143,11 @@ def _has_bad_alias(name: str, unit: RawUnit, conv: Convention, bad_toks: frozens
         if conv.reader == "c" and (tgt.pointers > 0 or tgt.array_len is not None
                                    or tgt.fn_ptr is not None or tgt.c_tag):
             return True
-        if tgt.base not in conv.type_maps and any(p in bad_toks or not p.isidentifier() for p in tgt.base.split()):
+        if tgt.base in conv.type_maps:
+            if conv.reader == "c" and exp and not _compat_scalar(exp, conv.type_maps[tgt.base]["to"],
+                                                                 type_ranges, raw_bool):
+                return True
+        elif any(p in bad_toks or not p.isidentifier() for p in tgt.base.split()):
             return True
         if tgt.c_tag:
             return False
@@ -145,7 +162,8 @@ def find_choice_type(sym: str, unit: RawUnit):
     return td if (td := unit.tags.get(sym)) is not None and td.kind == "choice_set" else None
 
 
-def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific_handle) -> RawTypeRef:
+def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific_handle,
+                  type_ranges: dict[str, tuple[int, int]] | None = None, raw_bool: str = "") -> RawTypeRef:
     """Unfolds foreign `type_alias` chains until reaching a specific handle, `typeMap`, or leaf type."""
     seen, cur, bad_toks = set(), ref, _bad_c_tokens(conv)
     while not cur.c_tag and cur.base in unit.types and cur.base not in seen:
@@ -155,7 +173,7 @@ def resolve_alias(ref: RawTypeRef, unit: RawUnit, conv: Convention, has_specific
             return RawTypeRef("<unbindable>", "<unbindable>")
         out_h = cur.pointers >= 2 and has_specific_handle(f"{cur.base} {'*' * (cur.pointers - 1)}", cur.c_tag)
         in_tm = (cur.raw in conv.type_maps or cur.base in conv.type_maps) and not _has_bad_alias(
-            cur.base, unit, conv, bad_toks)
+            cur.base, unit, conv, bad_toks, type_ranges, raw_bool)
         if has_specific_handle(cur.raw, cur.c_tag) or has_specific_handle(cur.base, cur.c_tag) or out_h or in_tm:
             mk_c = ((cur.pointers > 0 or cur.array_len is not None) and not cur.is_const
                     and is_top_const_alias(cur.base, unit))
@@ -287,23 +305,31 @@ def norm_handle_key(raw: str, const_tok: str) -> str:
 
 
 def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: bool = False,
-                       c_tag: str = "", is_ptr_handle: bool = False, raw_void: str = "",
+                       c_tag: str = "", raw_type: str = "", raw_ptr: str = "", raw_void: str = "",
                        allow_aggregate: bool = False, no_tag: bool = False) -> bool:
     """True when `raw` names (directly or via aliases) an enum, callback, array, scalar, or C aggregate."""
     s = raw.strip()
-    ptrs = s.count("*")
-    has_ptr = s.endswith("*")
+    ptrs, has_ptr = s.count("*"), s.endswith("*")
+    is_ptr_h = bool(raw_ptr and raw_type == raw_ptr)
+    c_scalar_h = conv.reader == "c" and not is_ptr_h
     bad_tag = {t for t in (conv.first_token("enum_kw"), conv.first_token("union_kw")) if t}
-    if ((no_aggregate or no_tag or (is_ptr_handle and ptrs == 0)) and c_tag) or c_tag in bad_tag:
+    if ((no_aggregate or no_tag or c_scalar_h or (is_ptr_h and ptrs == 0)) and c_tag) or c_tag in bad_tag:
+        return True
+    if c_scalar_h and ptrs > 0:
         return True
     base, bad_toks = norm_handle_key(s.rstrip("*").strip(), conv.first_token("const_tok")), _bad_c_tokens(conv)
     cur, seen, in_tag = base, set(), bool(c_tag)
     while cur and cur not in seen:
-        is_void = not in_tag and cur in conv.type_maps and raw_void and conv.type_maps[cur].get("to") == raw_void
         if not in_tag and cur in conv.type_maps:
-            if has_ptr or (is_ptr_handle and (ptrs == 0 or not is_void)):
+            mapped = conv.type_maps[cur].get("to", "")
+            if not seen:
                 return True
-        if conv.reader == "c" and any(p in bad_toks or not p.isidentifier() for p in cur.split()) and not is_void:
+            if is_ptr_h:
+                if has_ptr or ptrs == 0 or (raw_void and mapped != raw_void):
+                    return True
+            elif c_scalar_h and (ptrs > 0 or (raw_type and mapped != raw_type)):
+                return True
+        elif conv.reader == "c" and any(p in bad_toks or not p.isidentifier() for p in cur.split()):
             return True
         tbl = unit.tags if in_tag else unit.types
         if cur not in tbl:
@@ -312,15 +338,18 @@ def is_non_handle_type(raw: str, unit: RawUnit, conv: Convention, no_aggregate: 
         td = tbl[cur]
         if td.kind in ("choice_set", "callable_sig", "unbindable"):
             return True
-        if (no_aggregate or (is_ptr_handle and ptrs == 0 and not allow_aggregate)) and td.kind == "aggregate":
+        if td.kind == "union_agg":
+            if not (allow_aggregate and td.fields and all(f.type.pointers >= 1 for f in td.fields)):
+                return True
+        elif td.kind == "aggregate" and (no_aggregate or c_scalar_h or (is_ptr_h and ptrs == 0)):
             return True
         if in_tag or td.kind != "type_alias" or td.target is None:
             break
         tgt = td.target
         new_ptrs = ptrs + tgt.pointers
         if (tgt.fn_ptr is not None or tgt.array_len is not None or (has_ptr and (tgt.pointers > 0 or tgt.is_const))
-                or (is_ptr_handle and new_ptrs >= 2) or tgt.c_tag in bad_tag
-                or (tgt.c_tag and (no_aggregate or (is_ptr_handle and new_ptrs == 0)))):
+                or (c_scalar_h and (new_ptrs > 0 or tgt.c_tag)) or (is_ptr_h and new_ptrs >= 2)
+                or tgt.c_tag in bad_tag or (tgt.c_tag and (no_aggregate or (is_ptr_h and new_ptrs == 0)))):
             return True
         ptrs, cur, in_tag = new_ptrs, tgt.base, bool(tgt.c_tag)
     return False

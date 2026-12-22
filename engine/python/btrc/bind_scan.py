@@ -273,25 +273,28 @@ def split_typedef_base(toks: list[str], conv: Convention, s_const: frozenset[str
     return toks[:k], toks[k:]
 
 
-def failed_decl_name(toks: list[str], skip_toks: frozenset[str]) -> str:
-    """Extracts the declarator name from an unparsed C declarator before parameter/array suffixes."""
-    i, last = 0, ""
+def failed_decl_names(toks: list[str], skip_toks: frozenset[str]) -> list[str]:
+    """Collects candidate declarator identifiers from an unparsed C declarator (skipping `[...]`/trailing `(...)`)."""
+    out, i, saw_id = [], 0, False
     while i < len(toks):
         t = toks[i]
         if t == "[":
-            break
-        if t == "(":
-            if last:
-                break
+            i = skip_balanced(toks, i, "[", "]")
+        elif t == "(":
             rp = skip_balanced(toks, i, "(", ")")
-            if sub := failed_decl_name(toks[i + 1:rp - 1], skip_toks):
-                return sub
+            if not saw_id:
+                sub = failed_decl_names(toks[i + 1:rp - 1], skip_toks)
+                out.extend(sub)
+                saw_id = saw_id or bool(sub)
             i = rp
-            continue
-        if t.isidentifier() and t not in skip_toks:
-            last = t
-        i += 1
-    return last
+        else:
+            if t.isidentifier() and t not in skip_toks:
+                out.append(t)
+                saw_id = True
+            elif t in ("*", "^"):
+                saw_id = False
+            i += 1
+    return out
 
 
 def parse_c_declarator(toks: list[str], block_ops: frozenset[str], drop_quals: frozenset[str],

@@ -329,7 +329,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
                     '[[native.bindings]]\n'
                     'module = "MacOS.PowerProvider"\n'
                     'conventions = "apple"\n'
-                    'sdk-header = ["IOKit/pwr_mgt/IOPMLib.h", "IOKit/ps/IOPowerSources.h", "IOKit/IOKitLib.h"]\n'
+                    'sdk-header = ["stdint.h", "IOKit/pwr_mgt/IOPMLib.h", "IOKit/ps/IOPowerSources.h", "IOKit/IOKitLib.h"]\n'
                     'os = ["macos"]\n'
                     'symbols = ["IOPMAssertionCreateWithName", "IOPSCopyPowerSourcesInfo", '
                     '"IOServiceGetMatchingService", "kIOPMAssertPreventUserIdleDisplaySleep", "kIOPMAssertionLevelOn"]\n'

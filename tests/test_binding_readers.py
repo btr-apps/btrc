@@ -587,6 +587,82 @@ class BindingReaderTests(unittest.TestCase):
             got = bind_classify.pascal_handle(desc, "")
             self.assertEqual(got, exp)
             self.assertTrue(got.isidentifier())
+        # 13. Round-20: scalar handle width/tag/agg checks, stdint+IOPMAssertionID, union_agg, failed_decl_names,
+        #     _unb_skip type_maps shadowing, dynamic cast_ranges, strict #define <cstr>/CFSTR, web type_maps handle guard.
+        mr0a = bind_c.CReader(self.convs["apple"], type_ranges=tr_all)
+        mr0a.read_text(
+            "typedef unsigned int uint32_t;\ntypedef uint32_t IOPMAssertionID;\n"
+            "int ok_iopm(IOPMAssertionID *out);\n"
+            "typedef struct _Big { char pad[256]; } dispatch_object_t;\nvoid bad_disp_s(dispatch_object_t *out);\n"
+            "typedef int *CFMyLegacyRef CF_DEPRECATED_MAC(10_4, 10_10);\nvoid bad_leg1(CFMyLegacyRef p);\n"
+            "typedef int *CFMyLegacy2Ref MY_DEPRECATED;\nvoid bad_leg2(CFMyLegacy2Ref p);\n"
+            "typedef int *MY_ATTR(1) CFBadP2Ref;\nvoid bad_leg3(CFBadP2Ref p);\n"
+            "typedef void (*MY_ATTR(1) CFBadF2Ref)(int);\nvoid bad_leg4(CFBadF2Ref p);\n"
+            "typedef int (MY_MACRO) *CFBadP3Ref;\nvoid bad_leg5(CFBadP3Ref p);\n"
+            "typedef _Atomic struct Big2 { char pad[256]; } CFIndex;\nvoid bad_cfi_a(CFIndex *out);\n"
+            "typedef void (__cdecl *CFTypeID)(int);\nvoid bad_cft(CFTypeID cb);\n"
+            '#define BAD_EQ "a" == "b"\n#define BAD_Q "a"[0] ? (const char *)0 : "b"\n'
+            '#define BAD_CF CFSTR("a") == CFSTR("b")\n#define GOOD_STR "a" "b"\n#define GOOD_CF CFSTR("ok")\n'
+        )
+        m0a = bind_classify.Classifier("Mod.R20Ok", self.convs["apple"], surf, mr0a.unit, reserved, {},
+                                       byt_ts, int_ts, sig_ts, tr_full).classify_all(
+            ["ok_iopm", "GOOD_STR", "GOOD_CF"], [("r20.h", False)])
+        self.assertIn("IOPMAssertion", m0a.handles)
+        self.assertEqual(m0a.functions[0].params[0].role, "out_handle")
+        for bad_s in ("bad_disp_s", "bad_leg1", "bad_leg2", "bad_leg3", "bad_leg4", "bad_leg5",
+                      "bad_cfi_a", "bad_cft", "BAD_EQ", "BAD_Q", "BAD_CF"):
+            with self.assertRaises(bind_classify.BindingError, msg=bad_s):
+                bind_classify.Classifier("Mod.R20B", self.convs["apple"], surf, mr0a.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([bad_s], [("r20.h", False)])
+        for hdr_s in (
+            "typedef struct _B { char p[256]; } IOPMAssertionID; void f(IOPMAssertionID *out);",
+            "struct IOPMAssertionID { char p[256]; }; void f(struct IOPMAssertionID x);",
+            "typedef struct _B *io_object_t; void f(io_object_t *out);",
+            "typedef void *IOPMAssertionID; void f(IOPMAssertionID *out);",
+        ):
+            r_sc = bind_c.CReader(self.convs["apple"], type_ranges=tr_all)
+            r_sc.read_text(hdr_s)
+            with self.assertRaises(bind_classify.BindingError, msg=hdr_s):
+                bind_classify.Classifier("Mod.R20S", self.convs["apple"], surf, r_sc.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all(["f"], [("s.h", False)])
+        r_u64 = bind_c.CReader(self.convs["apple"], type_ranges=tr_all)
+        r_u64.read_text("typedef uint64_t IOPMAssertionID; void f(IOPMAssertionID *out);")
+        m_u64 = bind_classify.Classifier("Mod.R20U", self.convs["apple"], surf, r_u64.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all(["f"], [("u.h", False)])
+        self.assertEqual(m_u64.handles, {})
+        self.assertEqual(m_u64.functions[0].emitted_result, "u64")
+        mr0w = bind_c.CReader(self.convs["windows"], type_ranges=tr_all)
+        mr0w.read_text(
+            "typedef union { int a; double b; } IMyCom;\nIMyCom *bad_u1(void);\n"
+            "typedef volatile struct Big { char pad[256]; } WORD;\nvoid bad_vw(WORD *out);\n"
+            "typedef int *MY_ATTR DWORD;\nvoid bad_dw(DWORD d);\n"
+            "typedef double ULONG;\nvoid dbl_ul(ULONG *out);\n"
+        )
+        m_ul2 = bind_classify.Classifier("Mod.DblUL", self.convs["windows"], surf, mr0w.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all(["dbl_ul"], [("w20.h", False)])
+        self.assertEqual(m_ul2.functions[0].emitted_result, "f64")
+        for fn_nm in ("bad_u1", "bad_vw", "bad_dw"):
+            with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
+                bind_classify.Classifier("Mod.R20W", self.convs["windows"], surf, mr0w.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("w20.h", False)])
+        mr0e = bind_c.CReader(self.convs["windows"], type_ranges=tr_full)
+        mr0e.read_text(
+            "typedef uint16_t DWORD;\nenum E_Cast : uint64_t { EC_X = (DWORD)-1 };\n"
+            "typedef uint64_t WORD;\nstatic const WORD K_W = 0x10000;\nenum E_W { EW_X = K_W };\n"
+            "typedef int *LONG;\nenum E_Ptr : uint64_t { EP_X = (LONG)-1 };\n"
+            "enum E_BadU : LONG { EBU_A = 1 };\n"
+        )
+        self.assertEqual(mr0e.unit.consts["EC_X"].value, "65535")
+        self.assertEqual(mr0e.unit.consts["EW_X"].value, "65536")
+        self.assertTrue(mr0e.unit.tags["E_Ptr"].eval_failed)
+        self.assertTrue(mr0e.unit.tags["E_BadU"].eval_failed)
+        u_w20 = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
+            'interface ArrayBuffer { readonly attribute unsigned long byteLength; };\n'
+            'interface Api { const DOMString K = "hi"; };', "w20.idl")
+        for sym in ("ArrayBuffer.byteLength", "Api.K"):
+            with self.assertRaises(bind_classify.BindingError, msg=sym):
+                bind_classify.Classifier("Mod.W20", self.convs["web"], surf, u_w20, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all([sym], [("w20.idl", False)])
         rw_en = bind_c.CReader(self.convs["windows"], type_ranges=tr_all)
         rw_en.read_text("enum IMyEnum { IME_A = 1 };\nvoid use_win_enum(enum IMyEnum *p);\n")
         clf_w = bind_classify.Classifier("Mod.WinE", self.convs["windows"], surf, rw_en.unit, reserved, {},
