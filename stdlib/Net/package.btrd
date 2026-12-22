@@ -1,0 +1,7 @@
+//! Safe networking, URL, MIME, HTTP/1.1, DNS, TCP, and UDP standard library.
+
+package Library.Net;
+
+dependency Library.Core;
+dependency Library.System;
+dependency Interop.Posix;

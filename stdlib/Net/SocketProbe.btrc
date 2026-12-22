@@ -1,0 +1,24 @@
+//! Zero-write POSIX socket address-size probes preventing buffer overflows on non-IPv4 sockets.
+
+import Library.Net.RawNetProbe;
+import Library.System.Error;
+
+/// Probes the exact required local `sockaddr` byte length for `fd` (writes 0 bytes into buffer).
+u32 probeLocalSockAddrLen(i32 fd) {
+	ProbeSockAddr dummy = ProbeSockAddr();
+	try {
+		return getsockname(fd, dummy);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
+
+/// Probes the exact required remote peer `sockaddr` byte length for `fd` (writes 0 bytes into buffer).
+u32 probePeerSockAddrLen(i32 fd) {
+	ProbeSockAddr dummy = ProbeSockAddr();
+	try {
+		return getpeername(fd, dummy);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}

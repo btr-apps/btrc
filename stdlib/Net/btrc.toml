@@ -1,0 +1,114 @@
+# Declarative table packs, platform module filters, and POSIX socket bindings for Library.Net.
+
+[[generate]]
+module = "Library.Net.MimeTable"
+schema = ["tables/mime.btrd"]
+template = "tables/emit_mime.btrd"
+
+[[generate]]
+module = "Library.Net.HttpStatusTable"
+schema = ["tables/http_status.btrd"]
+template = "tables/emit_http_status.btrd"
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android"]
+modules = [
+	"SocketProbe.btrc",
+	"Socket.btrc",
+	"Tcp.btrc",
+	"Udp.btrc",
+	"Dns.btrc",
+]
+
+[[native.bindings]]
+module = "Library.Net.RawNet"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = [
+	"sys/socket.h",
+	"netinet/in.h",
+	"poll.h",
+]
+symbols = [
+	"socket",
+	"bind",
+	"listen",
+	"accept",
+	"connect",
+	"send",
+	"recv",
+	"sendto",
+	"recvfrom",
+	"shutdown",
+	"setsockopt",
+	"getsockname",
+	"getpeername",
+	"poll",
+	"AF_INET",
+	"AF_INET6",
+	"SOCK_STREAM",
+	"SOCK_DGRAM",
+	"SOL_SOCKET",
+	"SO_REUSEADDR",
+	"SO_KEEPALIVE",
+	"SHUT_RD",
+	"SHUT_WR",
+	"SHUT_RDWR",
+	"IPPROTO_TCP",
+	"IPPROTO_UDP",
+	"POLLIN",
+	"POLLOUT",
+	"POLLERR",
+	"POLLHUP",
+]
+
+[native.bindings.overrides.accept.parameters]
+arg1 = "nullable"
+arg2 = "nullable"
+
+[native.bindings.overrides.recvfrom.parameters]
+arg4 = "nullable"
+arg5 = "nullable"
+
+[[native.bindings.records]]
+name = "SockAddr"
+c-type = "struct sockaddr"
+fields = [
+	{ name = "sa_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
+	{ name = "sa_data", btrc = "data", kind = "bytes", max-len = 14 },
+]
+
+[[native.bindings.records]]
+name = "SockLen"
+c-type = "socklen_t"
+
+[[native.bindings.records]]
+name = "NetPollFd"
+c-type = "struct pollfd"
+fields = [
+	{ name = "fd", btrc = "fd", type = "i32", c-type = "int" },
+	{ name = "events", btrc = "events", type = "i16", c-type = "short" },
+	{ name = "revents", btrc = "revents", type = "i16", read-only = true },
+]
+
+[[native.bindings]]
+module = "Library.Net.RawNetProbe"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = [
+	"sys/socket.h",
+]
+symbols = [
+	"getsockname",
+	"getpeername",
+]
+
+[native.bindings.overrides.getsockname.parameters]
+arg2 = "out"
+
+[native.bindings.overrides.getpeername.parameters]
+arg2 = "out"
+
+[[native.bindings.records]]
+name = "ProbeSockAddr"
+c-type = "struct sockaddr"

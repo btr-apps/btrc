@@ -1,0 +1,250 @@
+//! Pure-btrc POSIX/portable path manipulation and safety validation utilities.
+
+/// Pure path operations: normalization, joining, decomposition, relative paths, and traversal checks.
+public class Path {
+	static bool isSep(u8 ch) {
+		return ch == 47;
+	}
+
+	/// Whether `path` starts with a root separator (`/`).
+	public static bool isAbsolute(string path) {
+		return !path.isEmpty && Path.isSep(path.byteAt(0));
+	}
+
+	/// Whether `path` ends with a trailing separator (`/`).
+	public static bool hasTrailingSep(string path) {
+		return !path.isEmpty && Path.isSep(path.byteAt(path.length - 1));
+	}
+
+	/// Splits `path` into non-empty path segments (omitting empty components between slashes).
+	public static Vector<string> split(string path) {
+		Vector<string> parts = Vector<string>();
+		i64 n = path.length;
+		i64 i = 0;
+		while (i < n) {
+			while (i < n && Path.isSep(path.byteAt(i))) {
+				i += 1;
+			}
+			i64 start = i;
+			while (i < n && !Path.isSep(path.byteAt(i))) {
+				i += 1;
+			}
+			if (i > start) {
+				parts.push(path.slice(start, i));
+			}
+		}
+		return parts;
+	}
+
+	/// Lexically normalizes `path`, collapsing duplicate slashes and resolving `.` and `..`.
+	public static string normalize(string path) {
+		if (path.isEmpty) {
+			return ".";
+		}
+		bool abs = Path.isAbsolute(path);
+		Vector<string> raw = Path.split(path);
+		Vector<string> stack = Vector<string>();
+		for (i64 i = 0; i < raw.length; i += 1) {
+			string seg = raw[i];
+			if (seg == ".") {
+				continue;
+			}
+			if (seg == "..") {
+				if (stack.length > 0 && stack[stack.length - 1] != "..") {
+					stack.pop();
+				} else {
+					if (!abs) {
+						stack.push("..");
+					}
+				}
+			} else {
+				stack.push(seg);
+			}
+		}
+		if (stack.length == 0) {
+			return abs ? "/" : ".";
+		}
+		string joined = string.join(stack, "/");
+		return abs ? "/" + joined : joined;
+	}
+
+	/// Joins two paths; if `b` is absolute, returns `b` normalized.
+	public static string join(string a, string b) {
+		if (b.isEmpty) {
+			return a.isEmpty ? "" : a;
+		}
+		if (Path.isAbsolute(b)) {
+			return Path.normalize(b);
+		}
+		if (a.isEmpty) {
+			return b;
+		}
+		if (Path.hasTrailingSep(a)) {
+			return a + b;
+		}
+		return a + "/" + b;
+	}
+
+	/// Joins a sequence of path segments from left to right.
+	public static string joinAll(Vector<string> parts) {
+		string acc = "";
+		for (i64 i = 0; i < parts.length; i += 1) {
+			acc = Path.join(acc, parts[i]);
+		}
+		return acc;
+	}
+
+	/// Strips trailing separators unless the path is root `"/"`.
+	static string trimTrailingSeps(string path) {
+		i64 end = path.length;
+		while (end > 1 && Path.isSep(path.byteAt(end - 1))) {
+			end -= 1;
+		}
+		return path.slice(0, end);
+	}
+
+	/// Returns the final path component, or `"/"` for root, or `""` for empty input.
+	public static string basename(string path) {
+		if (path.isEmpty) {
+			return "";
+		}
+		string trimmed = Path.trimTrailingSeps(path);
+		if (trimmed == "/") {
+			return "/";
+		}
+		i64 slash = trimmed.lastIndexOf("/");
+		if (slash < 0) {
+			return trimmed;
+		}
+		return trimmed.slice(slash + 1, trimmed.length);
+	}
+
+	/// Returns the parent directory of `path`.
+	public static string dirname(string path) {
+		if (path.isEmpty) {
+			return ".";
+		}
+		string trimmed = Path.trimTrailingSeps(path);
+		if (trimmed == "/") {
+			return "/";
+		}
+		i64 slash = trimmed.lastIndexOf("/");
+		if (slash < 0) {
+			return ".";
+		}
+		if (slash == 0) {
+			return "/";
+		}
+		return Path.trimTrailingSeps(trimmed.slice(0, slash));
+	}
+
+	/// Returns the trailing file extension including the leading dot (e.g., `".txt"`), or `""`.
+	public static string extension(string path) {
+		string base = Path.basename(path);
+		if (base.isEmpty || base == "/" || base == "." || base == "..") {
+			return "";
+		}
+		i64 dot = base.lastIndexOf(".");
+		if (dot <= 0) {
+			return "";
+		}
+		return base.slice(dot, base.length);
+	}
+
+	/// Returns the filename component without its trailing extension.
+	public static string stem(string path) {
+		string base = Path.basename(path);
+		if (base.isEmpty || base == "/" || base == "." || base == "..") {
+			return base;
+		}
+		i64 dot = base.lastIndexOf(".");
+		if (dot <= 0) {
+			return base;
+		}
+		return base.slice(0, dot);
+	}
+
+	/// Replaces or appends the file extension on `path` (`ext` may include or omit the leading `.`).
+	public static string withExtension(string path, string ext) {
+		if (path.isEmpty) {
+			return "";
+		}
+		string base = Path.basename(path);
+		if (base.isEmpty || base == "/" || base == "." || base == "..") {
+			return path;
+		}
+		string dir = Path.dirname(path);
+		string name = Path.stem(path);
+		string suffix = ext;
+		if (!suffix.isEmpty && suffix.byteAt(0) != 46) {
+			suffix = "." + suffix;
+		}
+		string updated = name + suffix;
+		if (dir == "." && !path.startsWith("./") && !Path.isAbsolute(path)) {
+			return updated;
+		}
+		return Path.join(dir, updated);
+	}
+
+	/// Computes a relative path from `base` to `path` when both share absolute/relative kind.
+	public static string relativeTo(string path, string base) {
+		bool pAbs = Path.isAbsolute(path);
+		bool bAbs = Path.isAbsolute(base);
+		if (pAbs != bAbs) {
+			return Path.normalize(path);
+		}
+		string normP = Path.normalize(path);
+		string normB = Path.normalize(base);
+		if (normP == normB) {
+			return ".";
+		}
+		Vector<string> pParts = normP == "." ? Vector<string>() : Path.split(normP);
+		Vector<string> bParts = normB == "." ? Vector<string>() : Path.split(normB);
+		i64 common = 0;
+		i64 limit = pParts.length < bParts.length ? pParts.length : bParts.length;
+		while (common < limit && pParts[common] == bParts[common]) {
+			common += 1;
+		}
+		Vector<string> out = Vector<string>();
+		for (i64 i = common; i < bParts.length; i += 1) {
+			out.push("..");
+		}
+		for (i64 i = common; i < pParts.length; i += 1) {
+			out.push(pParts[i]);
+		}
+		if (out.length == 0) {
+			return ".";
+		}
+		return string.join(out, "/");
+	}
+
+	/// Returns `true` when `path` is a non-empty relative path with no NUL bytes and no `..` escape.
+	public static bool isSafeRelative(string path) {
+		if (path.isEmpty || Path.isAbsolute(path)) {
+			return false;
+		}
+		for (i64 i = 0; i < path.length; i += 1) {
+			u8 ch = path.byteAt(i);
+			if (ch == 0 || ch == 92) {
+				return false;
+			}
+		}
+		Vector<string> parts = Path.split(path);
+		i64 depth = 0;
+		for (i64 i = 0; i < parts.length; i += 1) {
+			string seg = parts[i];
+			if (seg == ".") {
+				continue;
+			}
+			if (seg == "..") {
+				depth -= 1;
+				if (depth < 0) {
+					return false;
+				}
+			} else {
+				depth += 1;
+			}
+		}
+		return true;
+	}
+}

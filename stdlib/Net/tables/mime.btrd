@@ -1,0 +1,210 @@
+//! Single canonical MIME media-type database for all btrc networking, HTTP, and web layers.
+
+@schema(
+	fields = "ext, mime, is_text, compressible",
+	required = "ext, mime, is_text, compressible",
+	types = "ext:text, mime:text, is_text:flag, compressible:flag"
+)
+schema mime_entry;
+
+// Web & text documents
+@row("mime_entry", ext = "html", mime = "text/html; charset=utf-8", is_text = "true", compressible = "true")
+row MimeHtml;
+@row("mime_entry", ext = "htm", mime = "text/html; charset=utf-8", is_text = "true", compressible = "true")
+row MimeHtm;
+@row("mime_entry", ext = "xhtml", mime = "application/xhtml+xml", is_text = "true", compressible = "true")
+row MimeXhtml;
+@row("mime_entry", ext = "css", mime = "text/css; charset=utf-8", is_text = "true", compressible = "true")
+row MimeCss;
+@row("mime_entry", ext = "js", mime = "text/javascript; charset=utf-8", is_text = "true", compressible = "true")
+row MimeJs;
+@row("mime_entry", ext = "mjs", mime = "text/javascript; charset=utf-8", is_text = "true", compressible = "true")
+row MimeMjs;
+@row("mime_entry", ext = "cjs", mime = "text/javascript; charset=utf-8", is_text = "true", compressible = "true")
+row MimeCjs;
+@row("mime_entry", ext = "json", mime = "application/json", is_text = "true", compressible = "true")
+row MimeJson;
+@row("mime_entry", ext = "ndjson", mime = "application/x-ndjson", is_text = "true", compressible = "true")
+row MimeNdjson;
+@row("mime_entry", ext = "map", mime = "application/json", is_text = "true", compressible = "true")
+row MimeMap;
+@row("mime_entry", ext = "webmanifest", mime = "application/manifest+json", is_text = "true", compressible = "true")
+row MimeWebmanifest;
+@row("mime_entry", ext = "xml", mime = "application/xml", is_text = "true", compressible = "true")
+row MimeXml;
+@row("mime_entry", ext = "rss", mime = "application/rss+xml", is_text = "true", compressible = "true")
+row MimeRss;
+@row("mime_entry", ext = "atom", mime = "application/atom+xml", is_text = "true", compressible = "true")
+row MimeAtom;
+@row("mime_entry", ext = "txt", mime = "text/plain; charset=utf-8", is_text = "true", compressible = "true")
+row MimeTxt;
+@row("mime_entry", ext = "text", mime = "text/plain; charset=utf-8", is_text = "true", compressible = "true")
+row MimeText;
+@row("mime_entry", ext = "log", mime = "text/plain; charset=utf-8", is_text = "true", compressible = "true")
+row MimeLog;
+@row("mime_entry", ext = "csv", mime = "text/csv; charset=utf-8", is_text = "true", compressible = "true")
+row MimeCsv;
+@row("mime_entry", ext = "tsv", mime = "text/tab-separated-values; charset=utf-8", is_text = "true", compressible = "true")
+row MimeTsv;
+@row("mime_entry", ext = "md", mime = "text/markdown; charset=utf-8", is_text = "true", compressible = "true")
+row MimeMd;
+@row("mime_entry", ext = "markdown", mime = "text/markdown; charset=utf-8", is_text = "true", compressible = "true")
+row MimeMarkdown;
+@row("mime_entry", ext = "yaml", mime = "application/yaml", is_text = "true", compressible = "true")
+row MimeYaml;
+@row("mime_entry", ext = "yml", mime = "application/yaml", is_text = "true", compressible = "true")
+row MimeYml;
+@row("mime_entry", ext = "toml", mime = "application/toml", is_text = "true", compressible = "true")
+row MimeToml;
+@row("mime_entry", ext = "ini", mime = "text/plain; charset=utf-8", is_text = "true", compressible = "true")
+row MimeIni;
+@row("mime_entry", ext = "ics", mime = "text/calendar; charset=utf-8", is_text = "true", compressible = "true")
+row MimeIcs;
+@row("mime_entry", ext = "vcf", mime = "text/vcard; charset=utf-8", is_text = "true", compressible = "true")
+row MimeVcf;
+@row("mime_entry", ext = "rtf", mime = "application/rtf", is_text = "true", compressible = "true")
+row MimeRtf;
+
+// Source code
+@row("mime_entry", ext = "btrc", mime = "text/x-btrc; charset=utf-8", is_text = "true", compressible = "true")
+row MimeBtrc;
+@row("mime_entry", ext = "btrd", mime = "text/x-btrd; charset=utf-8", is_text = "true", compressible = "true")
+row MimeBtrd;
+@row("mime_entry", ext = "c", mime = "text/x-c; charset=utf-8", is_text = "true", compressible = "true")
+row MimeC;
+@row("mime_entry", ext = "h", mime = "text/x-c; charset=utf-8", is_text = "true", compressible = "true")
+row MimeH;
+@row("mime_entry", ext = "cpp", mime = "text/x-c++; charset=utf-8", is_text = "true", compressible = "true")
+row MimeCpp;
+@row("mime_entry", ext = "py", mime = "text/x-python; charset=utf-8", is_text = "true", compressible = "true")
+row MimePy;
+@row("mime_entry", ext = "rs", mime = "text/x-rust; charset=utf-8", is_text = "true", compressible = "true")
+row MimeRs;
+@row("mime_entry", ext = "go", mime = "text/x-go; charset=utf-8", is_text = "true", compressible = "true")
+row MimeGo;
+@row("mime_entry", ext = "ts", mime = "text/typescript; charset=utf-8", is_text = "true", compressible = "true")
+row MimeTs;
+@row("mime_entry", ext = "tsx", mime = "text/tsx; charset=utf-8", is_text = "true", compressible = "true")
+row MimeTsx;
+@row("mime_entry", ext = "jsx", mime = "text/jsx; charset=utf-8", is_text = "true", compressible = "true")
+row MimeJsx;
+@row("mime_entry", ext = "sh", mime = "application/x-sh", is_text = "true", compressible = "true")
+row MimeSh;
+@row("mime_entry", ext = "sql", mime = "application/sql", is_text = "true", compressible = "true")
+row MimeSql;
+
+// Images
+@row("mime_entry", ext = "svg", mime = "image/svg+xml", is_text = "true", compressible = "true")
+row MimeSvg;
+@row("mime_entry", ext = "png", mime = "image/png", is_text = "false", compressible = "false")
+row MimePng;
+@row("mime_entry", ext = "jpg", mime = "image/jpeg", is_text = "false", compressible = "false")
+row MimeJpg;
+@row("mime_entry", ext = "jpeg", mime = "image/jpeg", is_text = "false", compressible = "false")
+row MimeJpeg;
+@row("mime_entry", ext = "gif", mime = "image/gif", is_text = "false", compressible = "false")
+row MimeGif;
+@row("mime_entry", ext = "webp", mime = "image/webp", is_text = "false", compressible = "false")
+row MimeWebp;
+@row("mime_entry", ext = "avif", mime = "image/avif", is_text = "false", compressible = "false")
+row MimeAvif;
+@row("mime_entry", ext = "ico", mime = "image/vnd.microsoft.icon", is_text = "false", compressible = "true")
+row MimeIco;
+@row("mime_entry", ext = "bmp", mime = "image/bmp", is_text = "false", compressible = "true")
+row MimeBmp;
+@row("mime_entry", ext = "tif", mime = "image/tiff", is_text = "false", compressible = "false")
+row MimeTif;
+@row("mime_entry", ext = "tiff", mime = "image/tiff", is_text = "false", compressible = "false")
+row MimeTiff;
+@row("mime_entry", ext = "heic", mime = "image/heic", is_text = "false", compressible = "false")
+row MimeHeic;
+@row("mime_entry", ext = "heif", mime = "image/heif", is_text = "false", compressible = "false")
+row MimeHeif;
+
+// Audio
+@row("mime_entry", ext = "mp3", mime = "audio/mpeg", is_text = "false", compressible = "false")
+row MimeMp3;
+@row("mime_entry", ext = "wav", mime = "audio/wav", is_text = "false", compressible = "true")
+row MimeWav;
+@row("mime_entry", ext = "ogg", mime = "audio/ogg", is_text = "false", compressible = "false")
+row MimeOgg;
+@row("mime_entry", ext = "oga", mime = "audio/ogg", is_text = "false", compressible = "false")
+row MimeOga;
+@row("mime_entry", ext = "flac", mime = "audio/flac", is_text = "false", compressible = "false")
+row MimeFlac;
+@row("mime_entry", ext = "aac", mime = "audio/aac", is_text = "false", compressible = "false")
+row MimeAac;
+@row("mime_entry", ext = "m4a", mime = "audio/mp4", is_text = "false", compressible = "false")
+row MimeM4a;
+@row("mime_entry", ext = "opus", mime = "audio/opus", is_text = "false", compressible = "false")
+row MimeOpus;
+@row("mime_entry", ext = "mid", mime = "audio/midi", is_text = "false", compressible = "true")
+row MimeMid;
+@row("mime_entry", ext = "midi", mime = "audio/midi", is_text = "false", compressible = "true")
+row MimeMidi;
+
+// Video
+@row("mime_entry", ext = "mp4", mime = "video/mp4", is_text = "false", compressible = "false")
+row MimeMp4;
+@row("mime_entry", ext = "m4v", mime = "video/mp4", is_text = "false", compressible = "false")
+row MimeM4v;
+@row("mime_entry", ext = "webm", mime = "video/webm", is_text = "false", compressible = "false")
+row MimeWebm;
+@row("mime_entry", ext = "mov", mime = "video/quicktime", is_text = "false", compressible = "false")
+row MimeMov;
+@row("mime_entry", ext = "mkv", mime = "video/x-matroska", is_text = "false", compressible = "false")
+row MimeMkv;
+@row("mime_entry", ext = "avi", mime = "video/x-msvideo", is_text = "false", compressible = "false")
+row MimeAvi;
+
+// Fonts
+@row("mime_entry", ext = "woff", mime = "font/woff", is_text = "false", compressible = "false")
+row MimeWoff;
+@row("mime_entry", ext = "woff2", mime = "font/woff2", is_text = "false", compressible = "false")
+row MimeWoff2;
+@row("mime_entry", ext = "ttf", mime = "font/ttf", is_text = "false", compressible = "true")
+row MimeTtf;
+@row("mime_entry", ext = "otf", mime = "font/otf", is_text = "false", compressible = "true")
+row MimeOtf;
+@row("mime_entry", ext = "eot", mime = "application/vnd.ms-fontobject", is_text = "false", compressible = "true")
+row MimeEot;
+
+// Documents, archives, binaries, and 3D assets
+@row("mime_entry", ext = "pdf", mime = "application/pdf", is_text = "false", compressible = "false")
+row MimePdf;
+@row("mime_entry", ext = "epub", mime = "application/epub+zip", is_text = "false", compressible = "false")
+row MimeEpub;
+@row("mime_entry", ext = "zip", mime = "application/zip", is_text = "false", compressible = "false")
+row MimeZip;
+@row("mime_entry", ext = "gz", mime = "application/gzip", is_text = "false", compressible = "false")
+row MimeGz;
+@row("mime_entry", ext = "tar", mime = "application/x-tar", is_text = "false", compressible = "true")
+row MimeTar;
+@row("mime_entry", ext = "bz2", mime = "application/x-bzip2", is_text = "false", compressible = "false")
+row MimeBz2;
+@row("mime_entry", ext = "xz", mime = "application/x-xz", is_text = "false", compressible = "false")
+row MimeXz;
+@row("mime_entry", ext = "zst", mime = "application/zstd", is_text = "false", compressible = "false")
+row MimeZst;
+@row("mime_entry", ext = "7z", mime = "application/x-7z-compressed", is_text = "false", compressible = "false")
+row Mime7z;
+@row("mime_entry", ext = "wasm", mime = "application/wasm", is_text = "false", compressible = "true")
+row MimeWasm;
+@row("mime_entry", ext = "bin", mime = "application/octet-stream", is_text = "false", compressible = "false")
+row MimeBin;
+@row("mime_entry", ext = "exe", mime = "application/vnd.microsoft.portable-executable", is_text = "false", compressible = "false")
+row MimeExe;
+@row("mime_entry", ext = "dll", mime = "application/octet-stream", is_text = "false", compressible = "false")
+row MimeDll;
+@row("mime_entry", ext = "so", mime = "application/octet-stream", is_text = "false", compressible = "false")
+row MimeSo;
+@row("mime_entry", ext = "dylib", mime = "application/octet-stream", is_text = "false", compressible = "false")
+row MimeDylib;
+@row("mime_entry", ext = "glb", mime = "model/gltf-binary", is_text = "false", compressible = "true")
+row MimeGlb;
+@row("mime_entry", ext = "gltf", mime = "model/gltf+json", is_text = "true", compressible = "true")
+row MimeGltf;
+@row("mime_entry", ext = "stl", mime = "model/stl", is_text = "false", compressible = "true")
+row MimeStl;
+@row("mime_entry", ext = "obj", mime = "model/obj", is_text = "true", compressible = "true")
+row MimeObj;

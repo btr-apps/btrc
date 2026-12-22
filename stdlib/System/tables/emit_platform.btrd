@@ -1,0 +1,43 @@
+//! Render template generating `Library.System.PlatformTable`.
+
+@render("file", body = "//! Generated 7-OS target metadata dispatch table.\n\npublic string platformFamily(string osName) {{\n{@family}\n\treturn \"unknown\";\n}}\n\npublic string platformPathSep(string osName) {{\n{@path_sep}\n\treturn \"/\";\n}}\n\npublic string platformListSep(string osName) {{\n{@list_sep}\n\treturn \":\";\n}}\n\npublic string platformExeSuffix(string osName) {{\n{@exe_suffix}\n\treturn \"\";\n}}\n\npublic string platformDylibSuffix(string osName) {{\n{@dylib_suffix}\n\treturn \"\";\n}}\n\npublic string platformLineEnding(string osName) {{\n{@line_ending}\n\treturn \"\\n\";\n}}\n\npublic bool platformIsPosix(string osName) {{\n{@is_posix}\n\treturn false;\n}}\n\npublic bool platformIsDesktop(string osName) {{\n{@is_desktop}\n\treturn false;\n}}\n\npublic bool platformIsMobile(string osName) {{\n{@is_mobile}\n\treturn false;\n}}\n\npublic i64 platformCount() {{\n\treturn {@total};\n}}\n")
+render file;
+
+@render("family", each = "platform_target", sort = "name", sep = "\n",
+	body = "\tif (osName == \"{name:escape}\") {{\n\t\treturn \"{family:escape}\";\n\t}}")
+render family;
+
+@render("path_sep", each = "platform_target", sort = "name", sep = "\n",
+	body = "\tif (osName == \"{name:escape}\") {{\n\t\treturn \"{path_sep:escape}\";\n\t}}")
+render path_sep;
+
+@render("list_sep", each = "platform_target", sort = "name", sep = "\n",
+	body = "\tif (osName == \"{name:escape}\") {{\n\t\treturn \"{list_sep:escape}\";\n\t}}")
+render list_sep;
+
+@render("exe_suffix", each = "platform_target", sort = "name", sep = "\n",
+	body = "\tif (osName == \"{name:escape}\") {{\n\t\treturn \"{exe_suffix:escape}\";\n\t}}")
+render exe_suffix;
+
+@render("dylib_suffix", each = "platform_target", sort = "name", sep = "\n",
+	body = "\tif (osName == \"{name:escape}\") {{\n\t\treturn \"{dylib_suffix:escape}\";\n\t}}")
+render dylib_suffix;
+
+@render("line_ending", each = "platform_target", sort = "name", sep = "\n",
+	body = "\tif (osName == \"{name:escape}\") {{\n\t\treturn \"{line_ending:escape}\";\n\t}}")
+render line_ending;
+
+@render("is_posix", each = "platform_target", filter = "is_posix=true", sort = "name", sep = "\n",
+	body = "\tif (osName == \"{name:escape}\") {{\n\t\treturn true;\n\t}}")
+render is_posix;
+
+@render("is_desktop", each = "platform_target", filter = "is_desktop=true", sort = "name", sep = "\n",
+	body = "\tif (osName == \"{name:escape}\") {{\n\t\treturn true;\n\t}}")
+render is_desktop;
+
+@render("is_mobile", each = "platform_target", filter = "is_mobile=true", sort = "name", sep = "\n",
+	body = "\tif (osName == \"{name:escape}\") {{\n\t\treturn true;\n\t}}")
+render is_mobile;
+
+@render("total", each = "platform_target", sep = " + ", empty = "0", body = "1")
+render total;

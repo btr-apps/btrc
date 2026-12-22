@@ -1,0 +1,23 @@
+//! Render template generating `Library.System.TerminalTable`.
+
+@render("file", body = "//! Generated VT100/ANSI SGR and CSI control code table.\n\npublic string vtStyleCode(string name) {{\n{@styles}\n\treturn \"\";\n}}\n\npublic string vtFgColorCode(string name) {{\n{@fg}\n\treturn \"\";\n}}\n\npublic string vtBgColorCode(string name) {{\n{@bg}\n\treturn \"\";\n}}\n\npublic string vtCsiCode(string name) {{\n{@csi}\n\treturn \"\";\n}}\n\npublic i64 vtEntryCount() {{\n\treturn {@total};\n}}\n")
+render file;
+
+@render("styles", each = "vt_entry", filter = "category=sgr_style", sort = "key", sep = "\n",
+	body = "\tif (name == \"{key:escape}\") {{\n\t\treturn \"{code:escape}\";\n\t}}")
+render styles;
+
+@render("fg", each = "vt_entry", filter = "category=sgr_fg", sort = "key", sep = "\n",
+	body = "\tif (name == \"{key:escape}\") {{\n\t\treturn \"{code:escape}\";\n\t}}")
+render fg;
+
+@render("bg", each = "vt_entry", filter = "category=sgr_bg", sort = "key", sep = "\n",
+	body = "\tif (name == \"{key:escape}\") {{\n\t\treturn \"{code:escape}\";\n\t}}")
+render bg;
+
+@render("csi", each = "vt_entry", filter = "category=csi", sort = "key", sep = "\n",
+	body = "\tif (name == \"{key:escape}\") {{\n\t\treturn \"{code:escape}\";\n\t}}")
+render csi;
+
+@render("total", each = "vt_entry", sep = " + ", empty = "0", body = "1")
+render total;

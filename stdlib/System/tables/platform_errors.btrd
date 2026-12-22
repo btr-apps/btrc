@@ -1,0 +1,209 @@
+//! Canonical platform error table across portable POSIX, Linux, Darwin, Win32, WSA, and Apple OSStatus.
+
+@schema(
+	fields = "platform, code, kind_id, symbol, message",
+	required = "platform, code, kind_id, symbol, message",
+	types = "platform:text, code:num, kind_id:num, symbol:text, message:text"
+)
+schema platform_error;
+
+// SystemErrorKind IDs:
+// 0=NotFound, 1=PermissionDenied, 2=AlreadyExists, 3=IsDirectory, 4=NotDirectory,
+// 5=InvalidPath, 6=Interrupted, 7=WouldBlock, 8=BrokenPipe, 9=TimedOut,
+// 10=ConnectionRefused, 11=Other
+
+// Strictly portable POSIX errnos shared identically across Linux and Darwin (excludes 11 and >=35).
+@row("platform_error", platform = "posix", code = 1, kind_id = 1, symbol = "EPERM", message = "operation not permitted")
+row PosixEPERM;
+@row("platform_error", platform = "posix", code = 2, kind_id = 0, symbol = "ENOENT", message = "no such file or directory")
+row PosixENOENT;
+@row("platform_error", platform = "posix", code = 3, kind_id = 0, symbol = "ESRCH", message = "no such process")
+row PosixESRCH;
+@row("platform_error", platform = "posix", code = 4, kind_id = 6, symbol = "EINTR", message = "interrupted system call")
+row PosixEINTR;
+@row("platform_error", platform = "posix", code = 5, kind_id = 11, symbol = "EIO", message = "input/output error")
+row PosixEIO;
+@row("platform_error", platform = "posix", code = 9, kind_id = 11, symbol = "EBADF", message = "bad file descriptor")
+row PosixEBADF;
+@row("platform_error", platform = "posix", code = 12, kind_id = 11, symbol = "ENOMEM", message = "out of memory")
+row PosixENOMEM;
+@row("platform_error", platform = "posix", code = 13, kind_id = 1, symbol = "EACCES", message = "permission denied")
+row PosixEACCES;
+@row("platform_error", platform = "posix", code = 16, kind_id = 11, symbol = "EBUSY", message = "device or resource busy")
+row PosixEBUSY;
+@row("platform_error", platform = "posix", code = 17, kind_id = 2, symbol = "EEXIST", message = "file already exists")
+row PosixEEXIST;
+@row("platform_error", platform = "posix", code = 18, kind_id = 11, symbol = "EXDEV", message = "cross-device link")
+row PosixEXDEV;
+@row("platform_error", platform = "posix", code = 20, kind_id = 4, symbol = "ENOTDIR", message = "not a directory")
+row PosixENOTDIR;
+@row("platform_error", platform = "posix", code = 21, kind_id = 3, symbol = "EISDIR", message = "is a directory")
+row PosixEISDIR;
+@row("platform_error", platform = "posix", code = 22, kind_id = 5, symbol = "EINVAL", message = "invalid argument")
+row PosixEINVAL;
+@row("platform_error", platform = "posix", code = 24, kind_id = 11, symbol = "EMFILE", message = "too many open files")
+row PosixEMFILE;
+@row("platform_error", platform = "posix", code = 28, kind_id = 11, symbol = "ENOSPC", message = "no space left on device")
+row PosixENOSPC;
+@row("platform_error", platform = "posix", code = 30, kind_id = 1, symbol = "EROFS", message = "read-only file system")
+row PosixEROFS;
+@row("platform_error", platform = "posix", code = 32, kind_id = 8, symbol = "EPIPE", message = "broken pipe")
+row PosixEPIPE;
+@row("platform_error", platform = "posix", code = 34, kind_id = 11, symbol = "ERANGE", message = "result out of range")
+row PosixERANGE;
+
+// Linux-specific errnos (never shared with Darwin)
+@row("platform_error", platform = "linux", code = 11, kind_id = 7, symbol = "EAGAIN", message = "resource temporarily unavailable")
+row LinuxEAGAIN;
+@row("platform_error", platform = "linux", code = 35, kind_id = 11, symbol = "EDEADLK", message = "resource deadlock avoided")
+row LinuxEDEADLK;
+@row("platform_error", platform = "linux", code = 36, kind_id = 5, symbol = "ENAMETOOLONG", message = "file name too long")
+row LinuxENAMETOOLONG;
+@row("platform_error", platform = "linux", code = 39, kind_id = 11, symbol = "ENOTEMPTY", message = "directory not empty")
+row LinuxENOTEMPTY;
+@row("platform_error", platform = "linux", code = 40, kind_id = 5, symbol = "ELOOP", message = "too many levels of symbolic links")
+row LinuxELOOP;
+@row("platform_error", platform = "linux", code = 98, kind_id = 2, symbol = "EADDRINUSE", message = "address already in use")
+row LinuxEADDRINUSE;
+@row("platform_error", platform = "linux", code = 99, kind_id = 5, symbol = "EADDRNOTAVAIL", message = "address not available")
+row LinuxEADDRNOTAVAIL;
+@row("platform_error", platform = "linux", code = 101, kind_id = 11, symbol = "ENETUNREACH", message = "network unreachable")
+row LinuxENETUNREACH;
+@row("platform_error", platform = "linux", code = 104, kind_id = 8, symbol = "ECONNRESET", message = "connection reset by peer")
+row LinuxECONNRESET;
+@row("platform_error", platform = "linux", code = 107, kind_id = 11, symbol = "ENOTCONN", message = "transport endpoint is not connected")
+row LinuxENOTCONN;
+@row("platform_error", platform = "linux", code = 110, kind_id = 9, symbol = "ETIMEDOUT", message = "connection timed out")
+row LinuxETIMEDOUT;
+@row("platform_error", platform = "linux", code = 111, kind_id = 10, symbol = "ECONNREFUSED", message = "connection refused")
+row LinuxECONNREFUSED;
+@row("platform_error", platform = "linux", code = 113, kind_id = 11, symbol = "EHOSTUNREACH", message = "no route to host")
+row LinuxEHOSTUNREACH;
+@row("platform_error", platform = "linux", code = 115, kind_id = 7, symbol = "EINPROGRESS", message = "operation now in progress")
+row LinuxEINPROGRESS;
+
+// Darwin / BSD errnos (never falling back to Linux numeric codes)
+@row("platform_error", platform = "darwin", code = 11, kind_id = 11, symbol = "EDEADLK", message = "resource deadlock avoided")
+row DarwinEDEADLK;
+@row("platform_error", platform = "darwin", code = 35, kind_id = 7, symbol = "EAGAIN", message = "resource temporarily unavailable")
+row DarwinEAGAIN;
+@row("platform_error", platform = "darwin", code = 36, kind_id = 7, symbol = "EINPROGRESS", message = "operation now in progress")
+row DarwinEINPROGRESS;
+@row("platform_error", platform = "darwin", code = 39, kind_id = 5, symbol = "EDESTADDRREQ", message = "destination address required")
+row DarwinEDESTADDRREQ;
+@row("platform_error", platform = "darwin", code = 40, kind_id = 11, symbol = "EMSGSIZE", message = "message too long")
+row DarwinEMSGSIZE;
+@row("platform_error", platform = "darwin", code = 48, kind_id = 2, symbol = "EADDRINUSE", message = "address already in use")
+row DarwinEADDRINUSE;
+@row("platform_error", platform = "darwin", code = 49, kind_id = 5, symbol = "EADDRNOTAVAIL", message = "address not available")
+row DarwinEADDRNOTAVAIL;
+@row("platform_error", platform = "darwin", code = 51, kind_id = 11, symbol = "ENETUNREACH", message = "network unreachable")
+row DarwinENETUNREACH;
+@row("platform_error", platform = "darwin", code = 54, kind_id = 8, symbol = "ECONNRESET", message = "connection reset by peer")
+row DarwinECONNRESET;
+@row("platform_error", platform = "darwin", code = 57, kind_id = 11, symbol = "ENOTCONN", message = "socket is not connected")
+row DarwinENOTCONN;
+@row("platform_error", platform = "darwin", code = 60, kind_id = 9, symbol = "ETIMEDOUT", message = "operation timed out")
+row DarwinETIMEDOUT;
+@row("platform_error", platform = "darwin", code = 61, kind_id = 10, symbol = "ECONNREFUSED", message = "connection refused")
+row DarwinECONNREFUSED;
+@row("platform_error", platform = "darwin", code = 62, kind_id = 5, symbol = "ELOOP", message = "too many levels of symbolic links")
+row DarwinELOOP;
+@row("platform_error", platform = "darwin", code = 63, kind_id = 5, symbol = "ENAMETOOLONG", message = "file name too long")
+row DarwinENAMETOOLONG;
+@row("platform_error", platform = "darwin", code = 65, kind_id = 11, symbol = "EHOSTUNREACH", message = "no route to host")
+row DarwinEHOSTUNREACH;
+@row("platform_error", platform = "darwin", code = 66, kind_id = 11, symbol = "ENOTEMPTY", message = "directory not empty")
+row DarwinENOTEMPTY;
+
+// Win32 GetLastError() codes
+@row("platform_error", platform = "win32", code = 2, kind_id = 0, symbol = "ERROR_FILE_NOT_FOUND", message = "file not found")
+row Win32FileNotFound;
+@row("platform_error", platform = "win32", code = 3, kind_id = 0, symbol = "ERROR_PATH_NOT_FOUND", message = "path not found")
+row Win32PathNotFound;
+@row("platform_error", platform = "win32", code = 5, kind_id = 1, symbol = "ERROR_ACCESS_DENIED", message = "access denied")
+row Win32AccessDenied;
+@row("platform_error", platform = "win32", code = 6, kind_id = 11, symbol = "ERROR_INVALID_HANDLE", message = "invalid handle")
+row Win32InvalidHandle;
+@row("platform_error", platform = "win32", code = 15, kind_id = 0, symbol = "ERROR_INVALID_DRIVE", message = "invalid drive")
+row Win32InvalidDrive;
+@row("platform_error", platform = "win32", code = 19, kind_id = 1, symbol = "ERROR_WRITE_PROTECT", message = "write-protected media")
+row Win32WriteProtect;
+@row("platform_error", platform = "win32", code = 32, kind_id = 1, symbol = "ERROR_SHARING_VIOLATION", message = "sharing violation")
+row Win32SharingViolation;
+@row("platform_error", platform = "win32", code = 80, kind_id = 2, symbol = "ERROR_FILE_EXISTS", message = "file already exists")
+row Win32FileExists;
+@row("platform_error", platform = "win32", code = 87, kind_id = 5, symbol = "ERROR_INVALID_PARAMETER", message = "invalid parameter")
+row Win32InvalidParam;
+@row("platform_error", platform = "win32", code = 109, kind_id = 8, symbol = "ERROR_BROKEN_PIPE", message = "broken pipe")
+row Win32BrokenPipe;
+@row("platform_error", platform = "win32", code = 112, kind_id = 11, symbol = "ERROR_DISK_FULL", message = "disk full")
+row Win32DiskFull;
+@row("platform_error", platform = "win32", code = 123, kind_id = 5, symbol = "ERROR_INVALID_NAME", message = "invalid file name syntax")
+row Win32InvalidName;
+@row("platform_error", platform = "win32", code = 145, kind_id = 11, symbol = "ERROR_DIR_NOT_EMPTY", message = "directory not empty")
+row Win32DirNotEmpty;
+@row("platform_error", platform = "win32", code = 183, kind_id = 2, symbol = "ERROR_ALREADY_EXISTS", message = "already exists")
+row Win32AlreadyExists;
+@row("platform_error", platform = "win32", code = 206, kind_id = 5, symbol = "ERROR_FILENAME_EXCED_RANGE", message = "file name too long")
+row Win32FilenameTooLong;
+@row("platform_error", platform = "win32", code = 232, kind_id = 8, symbol = "ERROR_NO_DATA", message = "pipe is being closed")
+row Win32NoData;
+@row("platform_error", platform = "win32", code = 267, kind_id = 4, symbol = "ERROR_DIRECTORY", message = "directory name is invalid")
+row Win32NotDirectory;
+@row("platform_error", platform = "win32", code = 995, kind_id = 6, symbol = "ERROR_OPERATION_ABORTED", message = "operation aborted")
+row Win32OpAborted;
+@row("platform_error", platform = "win32", code = 997, kind_id = 7, symbol = "ERROR_IO_PENDING", message = "overlapped I/O in progress")
+row Win32IoPending;
+@row("platform_error", platform = "win32", code = 1460, kind_id = 9, symbol = "ERROR_TIMEOUT", message = "operation timed out")
+row Win32Timeout;
+
+// Winsock2 WSAGetLastError() codes
+@row("platform_error", platform = "wsa", code = 10004, kind_id = 6, symbol = "WSAEINTR", message = "interrupted socket call")
+row WsaEINTR;
+@row("platform_error", platform = "wsa", code = 10013, kind_id = 1, symbol = "WSAEACCES", message = "socket permission denied")
+row WsaEACCES;
+@row("platform_error", platform = "wsa", code = 10022, kind_id = 5, symbol = "WSAEINVAL", message = "invalid socket argument")
+row WsaEINVAL;
+@row("platform_error", platform = "wsa", code = 10035, kind_id = 7, symbol = "WSAEWOULDBLOCK", message = "socket operation would block")
+row WsaEWOULDBLOCK;
+@row("platform_error", platform = "wsa", code = 10048, kind_id = 2, symbol = "WSAEADDRINUSE", message = "socket address already in use")
+row WsaEADDRINUSE;
+@row("platform_error", platform = "wsa", code = 10049, kind_id = 5, symbol = "WSAEADDRNOTAVAIL", message = "cannot assign requested address")
+row WsaEADDRNOTAVAIL;
+@row("platform_error", platform = "wsa", code = 10051, kind_id = 11, symbol = "WSAENETUNREACH", message = "network unreachable")
+row WsaENETUNREACH;
+@row("platform_error", platform = "wsa", code = 10054, kind_id = 8, symbol = "WSAECONNRESET", message = "connection reset by peer")
+row WsaECONNRESET;
+@row("platform_error", platform = "wsa", code = 10057, kind_id = 11, symbol = "WSAENOTCONN", message = "socket is not connected")
+row WsaENOTCONN;
+@row("platform_error", platform = "wsa", code = 10060, kind_id = 9, symbol = "WSAETIMEDOUT", message = "connection timed out")
+row WsaETIMEDOUT;
+@row("platform_error", platform = "wsa", code = 10061, kind_id = 10, symbol = "WSAECONNREFUSED", message = "connection refused")
+row WsaECONNREFUSED;
+@row("platform_error", platform = "wsa", code = 10065, kind_id = 11, symbol = "WSAEHOSTUNREACH", message = "no route to host")
+row WsaEHOSTUNREACH;
+
+// Apple OSStatus / CoreServices / Security codes
+@row("platform_error", platform = "osstatus", code = -34, kind_id = 11, symbol = "dskFulErr", message = "disk full")
+row OsStatusDskFul;
+@row("platform_error", platform = "osstatus", code = -43, kind_id = 0, symbol = "fnfErr", message = "file not found")
+row OsStatusFnf;
+@row("platform_error", platform = "osstatus", code = -48, kind_id = 2, symbol = "dupFNErr", message = "duplicate file name")
+row OsStatusDupFn;
+@row("platform_error", platform = "osstatus", code = -50, kind_id = 5, symbol = "paramErr", message = "invalid parameter")
+row OsStatusParam;
+@row("platform_error", platform = "osstatus", code = -54, kind_id = 1, symbol = "permErr", message = "file permission error")
+row OsStatusPerm;
+@row("platform_error", platform = "osstatus", code = -120, kind_id = 0, symbol = "dirNFErr", message = "directory not found")
+row OsStatusDirNf;
+@row("platform_error", platform = "osstatus", code = -128, kind_id = 6, symbol = "userCanceledErr", message = "operation canceled by user")
+row OsStatusCanceled;
+@row("platform_error", platform = "osstatus", code = -25291, kind_id = 0, symbol = "errSecNotAvailable", message = "trust or keychain not available")
+row OsStatusSecNotAvail;
+@row("platform_error", platform = "osstatus", code = -25293, kind_id = 1, symbol = "errSecAuthFailed", message = "authentication failed")
+row OsStatusSecAuth;
+@row("platform_error", platform = "osstatus", code = -25299, kind_id = 2, symbol = "errSecDuplicateItem", message = "duplicate keychain item")
+row OsStatusSecDup;
+@row("platform_error", platform = "osstatus", code = -25300, kind_id = 0, symbol = "errSecItemNotFound", message = "item not found")
+row OsStatusSecNotFound;

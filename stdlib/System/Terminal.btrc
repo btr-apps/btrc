@@ -1,0 +1,141 @@
+//! Terminal capability checks, VT100/ANSI control sequences via `TerminalTable`, and raw stdio helpers.
+
+import Interop.Posix.Raw;
+import Library.System.Error;
+import Library.System.TerminalTable;
+
+/// Terminal styling, cursor/screen VT100 control sequences, and TTY detection.
+public class Terminal {
+	/// ASCII ESC character (`0x1B`).
+	public static string esc() {
+		return string.fromByte(27);
+	}
+
+	/// Control Sequence Introducer (`ESC[`).
+	public static string csiPrefix() {
+		return Terminal.esc() + "[";
+	}
+
+	/// Returns `true` when file descriptor `fd` (default stdout `1`) refers to a TTY.
+	public static bool isTty(i32 fd = 1) {
+		return isatty(fd) != 0;
+	}
+
+	/// ANSI SGR reset sequence (`ESC[0m`).
+	public static string ansiReset() {
+		string code = vtStyleCode("reset");
+		return f"{Terminal.csiPrefix()}{code}m";
+	}
+
+	/// Wraps `text` in a named SGR style from `TerminalTable` (e.g., `"bold"`, `"underline"`).
+	public static string style(string text, string styleName) {
+		string code = vtStyleCode(styleName);
+		if (code.isEmpty) {
+			return text;
+		}
+		return f"{Terminal.csiPrefix()}{code}m{text}{Terminal.ansiReset()}";
+	}
+
+	/// Wraps `text` in foreground and optional background ANSI colors from `TerminalTable`.
+	public static string color(string text, string fgColor, string bgColor = "") {
+		string fg = fgColor.isEmpty ? "" : vtFgColorCode(fgColor);
+		string bg = bgColor.isEmpty ? "" : vtBgColorCode(bgColor);
+		if (fg.isEmpty && bg.isEmpty) {
+			return text;
+		}
+		string params = !fg.isEmpty && !bg.isEmpty ? f"{fg};{bg}" : (!fg.isEmpty ? fg : bg);
+		return f"{Terminal.csiPrefix()}{params}m{text}{Terminal.ansiReset()}";
+	}
+
+	/// Builds a CSI sequence for a named command in `TerminalTable` with optional parameters.
+	public static string csi(string commandName, string params = "") {
+		string suffix = vtCsiCode(commandName);
+		if (suffix.isEmpty) {
+			return "";
+		}
+		return f"{Terminal.csiPrefix()}{params}{suffix}";
+	}
+
+	/// Returns the VT100 sequence to position the cursor at 1-based `(row, col)`.
+	public static string moveCursor(i64 row, i64 col) {
+		i64 r = row < 1 ? 1 : row;
+		i64 c = col < 1 ? 1 : col;
+		string suffix = vtCsiCode("cursor_pos");
+		return f"{Terminal.csiPrefix()}{r};{c}{suffix}";
+	}
+
+	/// Returns the VT100 sequence to clear the screen and move the cursor home.
+	public static string clearScreen() {
+		return Terminal.csi("clear_screen") + Terminal.csi("cursor_home");
+	}
+
+	/// Returns the VT100 sequence to clear the current line.
+	public static string clearLine() {
+		return Terminal.csi("clear_line");
+	}
+
+	/// Returns the VT100 sequence to hide the terminal cursor.
+	public static string hideCursor() {
+		return Terminal.csi("hide_cursor");
+	}
+
+	/// Returns the VT100 sequence to show the terminal cursor.
+	public static string showCursor() {
+		return Terminal.csi("show_cursor");
+	}
+}
+
+/// Low-level direct POSIX standard I/O stream helpers (`stdin=0`, `stdout=1`, `stderr=2`).
+public class Stdio {
+	static void writeAllFd(i32 fd, string text) {
+		MemoryRange<u8> bytes = text.toBytes();
+		i64 offset = 0;
+		while (offset < bytes.length) {
+			try {
+				i64 wrote = write(fd, bytes.slice(offset, bytes.length - offset));
+				if (wrote <= 0) {
+					throw SystemError(SystemErrorKind.Other, 0, "write", "", "short write to stdio");
+				}
+				offset += wrote;
+			} catch (PlatformError e) {
+				if (e.code == i32(EINTR())) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e);
+			}
+		}
+	}
+
+	/// Writes `text` directly to standard output (fd 1) without adding a trailing newline.
+	public static void writeStdout(string text) {
+		Stdio.writeAllFd(1, text);
+	}
+
+	/// Writes `text` directly to standard error (fd 2) without adding a trailing newline.
+	public static void writeStderr(string text) {
+		Stdio.writeAllFd(2, text);
+	}
+
+	/// Reads up to `maxBytes` from standard input (fd 0) as UTF-8 text.
+	public static string readStdin(i64 maxBytes = 4096) {
+		if (maxBytes <= 0) {
+			return "";
+		}
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(maxBytes);
+		while (true) {
+			try {
+				i64 n = read(0, buf);
+				if (n <= 0) {
+					return "";
+				}
+				return string.fromBytes(buf, n);
+			} catch (PlatformError e) {
+				if (e.code == i32(EINTR())) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e);
+			}
+		}
+		return "";
+	}
+}

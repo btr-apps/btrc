@@ -1,0 +1,63 @@
+//! Declarative POSIX signal metadata table with explicit Linux and Darwin signal numbers.
+
+@schema(
+	fields = "linux_num, darwin_num, action, catchable, description",
+	required = "linux_num, darwin_num, action, catchable, description",
+	types = "linux_num:num, darwin_num:num, action:text, catchable:flag, description:text"
+)
+schema posix_signal;
+
+@row("posix_signal", linux_num = 1, darwin_num = 1, action = "terminate", catchable = "true", description = "hangup detected on controlling terminal")
+row SIGHUP;
+@row("posix_signal", linux_num = 2, darwin_num = 2, action = "terminate", catchable = "true", description = "interrupt from keyboard")
+row SIGINT;
+@row("posix_signal", linux_num = 3, darwin_num = 3, action = "core", catchable = "true", description = "quit from keyboard")
+row SIGQUIT;
+@row("posix_signal", linux_num = 4, darwin_num = 4, action = "core", catchable = "true", description = "illegal instruction")
+row SIGILL;
+@row("posix_signal", linux_num = 5, darwin_num = 5, action = "core", catchable = "true", description = "trace or breakpoint trap")
+row SIGTRAP;
+@row("posix_signal", linux_num = 6, darwin_num = 6, action = "core", catchable = "true", description = "abort signal")
+row SIGABRT;
+@row("posix_signal", linux_num = 7, darwin_num = 10, action = "core", catchable = "true", description = "bus error")
+row SIGBUS;
+@row("posix_signal", linux_num = 8, darwin_num = 8, action = "core", catchable = "true", description = "floating-point exception")
+row SIGFPE;
+@row("posix_signal", linux_num = 9, darwin_num = 9, action = "terminate", catchable = "false", description = "kill signal")
+row SIGKILL;
+@row("posix_signal", linux_num = 10, darwin_num = 30, action = "terminate", catchable = "true", description = "user-defined signal 1")
+row SIGUSR1;
+@row("posix_signal", linux_num = 11, darwin_num = 11, action = "core", catchable = "true", description = "segmentation fault")
+row SIGSEGV;
+@row("posix_signal", linux_num = 12, darwin_num = 31, action = "terminate", catchable = "true", description = "user-defined signal 2")
+row SIGUSR2;
+@row("posix_signal", linux_num = 13, darwin_num = 13, action = "terminate", catchable = "true", description = "broken pipe")
+row SIGPIPE;
+@row("posix_signal", linux_num = 14, darwin_num = 14, action = "terminate", catchable = "true", description = "alarm clock")
+row SIGALRM;
+@row("posix_signal", linux_num = 15, darwin_num = 15, action = "terminate", catchable = "true", description = "termination signal")
+row SIGTERM;
+@row("posix_signal", linux_num = 17, darwin_num = 20, action = "ignore", catchable = "true", description = "child stopped or terminated")
+row SIGCHLD;
+@row("posix_signal", linux_num = 18, darwin_num = 19, action = "continue", catchable = "true", description = "continue if stopped")
+row SIGCONT;
+@row("posix_signal", linux_num = 19, darwin_num = 17, action = "stop", catchable = "false", description = "stop process")
+row SIGSTOP;
+@row("posix_signal", linux_num = 20, darwin_num = 18, action = "stop", catchable = "true", description = "stop typed at terminal")
+row SIGTSTP;
+@row("posix_signal", linux_num = 21, darwin_num = 21, action = "stop", catchable = "true", description = "terminal input for background process")
+row SIGTTIN;
+@row("posix_signal", linux_num = 22, darwin_num = 22, action = "stop", catchable = "true", description = "terminal output for background process")
+row SIGTTOU;
+@row("posix_signal", linux_num = 23, darwin_num = 16, action = "ignore", catchable = "true", description = "urgent condition on socket")
+row SIGURG;
+@row("posix_signal", linux_num = 24, darwin_num = 24, action = "core", catchable = "true", description = "CPU time limit exceeded")
+row SIGXCPU;
+@row("posix_signal", linux_num = 25, darwin_num = 25, action = "core", catchable = "true", description = "file size limit exceeded")
+row SIGXFSZ;
+@row("posix_signal", linux_num = 26, darwin_num = 26, action = "terminate", catchable = "true", description = "virtual alarm clock")
+row SIGVTALRM;
+@row("posix_signal", linux_num = 27, darwin_num = 27, action = "terminate", catchable = "true", description = "profiling timer expired")
+row SIGPROF;
+@row("posix_signal", linux_num = 28, darwin_num = 28, action = "ignore", catchable = "true", description = "window resize signal")
+row SIGWINCH;

@@ -1,0 +1,202 @@
+//! Directory listing, recursive creation/removal/traversal, working directory, and temp directories.
+
+import Interop.Posix.FileSystem;
+import Library.System.Clock;
+import Library.System.Env;
+import Library.System.Error;
+import Library.System.File;
+import Library.System.Path;
+import Library.System.RawPosix;
+
+/// Single entry returned by `Directory.list` or `Directory.walk`.
+public class DirEntry {
+	public string name;
+	public string path;
+	public bool isDir;
+	public bool isFile;
+	public bool isSymlink;
+
+	public DirEntry(string name, string path, bool isDir, bool isFile, bool isSymlink) {
+		self.name = name;
+		self.path = path;
+		self.isDir = isDir;
+		self.isFile = isFile;
+		self.isSymlink = isSymlink;
+	}
+}
+
+/// Directory operations over POSIX filesystems.
+public class Directory {
+	/// Lists immediate entries inside `path` (excluding `.` and `..`), sorted by name.
+	public static Vector<DirEntry> list(string path) {
+		Vector<string> names = Vector<string>();
+		try {
+			names = listDirectory(path);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+		names.sort();
+		Vector<DirEntry> entries = Vector<DirEntry>(names.length);
+		for (i64 i = 0; i < names.length; i += 1) {
+			string name = names[i];
+			string full = Path.join(path, name);
+			bool isD = false;
+			bool isF = false;
+			bool isL = false;
+			try {
+				var info = File.lstat(full);
+				isD = info.isDir;
+				isF = info.isFile;
+				isL = info.isSymlink;
+			} catch (SystemError ignored) {}
+			entries.push(DirEntry(name, full, isD, isF, isL));
+		}
+		return entries;
+	}
+
+	/// Creates a single directory at `path` (default mode 0o755).
+	public static void create(string path, u32 mode = 0o755) {
+		try {
+			makeDirectory(path, mode);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+
+	/// Creates `path` and any missing parent directories.
+	public static void createAll(string path, u32 mode = 0o755) {
+		string norm = Path.normalize(path);
+		if (norm.isEmpty || norm == "." || norm == "/") {
+			return;
+		}
+		if (File.exists(norm)) {
+			var info = File.stat(norm);
+			if (info.isDir) {
+				return;
+			}
+			throw SystemError(SystemErrorKind.AlreadyExists, i32(EEXIST()), "createAll", norm, "path exists and is not a directory");
+		}
+		try {
+			var linfo = File.lstat(norm);
+			if (linfo.isSymlink) {
+				throw SystemError(SystemErrorKind.AlreadyExists, i32(EEXIST()), "createAll", norm, "path is a dangling symlink");
+			}
+		} catch (SystemError e) {
+			if (e.kind != SystemErrorKind.NotFound) {
+				throw e;
+			}
+		}
+		string parent = Path.dirname(norm);
+		if (parent != norm && parent != "." && parent != "/") {
+			Directory.createAll(parent, mode);
+		}
+		try {
+			Directory.create(norm, mode);
+		} catch (SystemError e) {
+			if (e.kind == SystemErrorKind.AlreadyExists && File.exists(norm)) {
+				var check = File.stat(norm);
+				if (check.isDir) {
+					return;
+				}
+			}
+			throw e;
+		}
+	}
+
+	/// Removes an empty directory at `path`.
+	public static void remove(string path) {
+		try {
+			removeDirectory(path);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+
+	/// Recursively removes `path` and all contents without following symbolic links.
+	public static void removeAll(string path) {
+		var info = File.lstat(path);
+		if (info.isSymlink || !info.isDir) {
+			File.remove(path);
+			return;
+		}
+		Vector<DirEntry> items = Directory.list(path);
+		for (i64 i = 0; i < items.length; i += 1) {
+			DirEntry entry = items[i];
+			if (entry.isDir && !entry.isSymlink) {
+				Directory.removeAll(entry.path);
+			} else {
+				File.remove(entry.path);
+			}
+		}
+		Directory.remove(path);
+	}
+
+	static void walkInto(string dir, Vector<DirEntry> acc) {
+		Vector<DirEntry> items = Directory.list(dir);
+		for (i64 i = 0; i < items.length; i += 1) {
+			DirEntry entry = items[i];
+			acc.push(entry);
+			if (entry.isDir && !entry.isSymlink) {
+				Directory.walkInto(entry.path, acc);
+			}
+		}
+	}
+
+	/// Recursively visits all entries beneath `root` in sorted pre-order (without following symlinks).
+	public static Vector<DirEntry> walk(string root) {
+		Vector<DirEntry> acc = Vector<DirEntry>();
+		Directory.walkInto(root, acc);
+		return acc;
+	}
+
+	/// Returns the current working directory.
+	public static string current() {
+		try {
+			return currentDirectory();
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Changes the current working directory to `path`.
+	public static void setCurrent(string path) {
+		try {
+			changeDirectory(path);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+
+	/// Returns the system temporary directory path.
+	public static string tempDir() {
+		string? t = Env.get("TMPDIR");
+		if (t != null && !t.isEmpty) {
+			return Path.normalize(t);
+		}
+		string? t2 = Env.get("TEMP");
+		if (t2 != null && !t2.isEmpty) {
+			return Path.normalize(t2);
+		}
+		return "/tmp";
+	}
+
+	/// Creates a unique private (`0o700`) temporary directory inside `Directory.tempDir()` and returns its path.
+	public static string makeTempDir(string prefix = "btrc_") {
+		string base = Directory.tempDir();
+		i32 pid = Env.pid();
+		i64 stamp = Clock.monotonicNanos();
+		for (i64 attempt = 0; attempt < 128; attempt += 1) {
+			string cand = Path.join(base, f"{prefix}{pid}_{stamp}_{attempt}");
+			try {
+				Directory.create(cand, 0o700);
+				return cand;
+			} catch (SystemError e) {
+				if (e.kind == SystemErrorKind.AlreadyExists) {
+					continue;
+				}
+				throw e;
+			}
+		}
+		throw SystemError(SystemErrorKind.AlreadyExists, i32(EEXIST()), "makeTempDir", base, "exhausted temp directory attempts");
+	}
+}

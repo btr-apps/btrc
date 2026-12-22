@@ -1,0 +1,87 @@
+//! Render template generating `Library.System.ErrorTable`.
+
+@render("file", body = "//! Generated platform error lookup table (portable POSIX, Linux, Darwin, Win32, WSA, OSStatus).\n\npublic i32 errorKindCode(string platform, i32 code) {{\n\tif (platform == \"posix\") {{\n\t\tswitch (code) {{\n{@posix_kind}\n\t\t\tdefault: return 11;\n\t\t}}\n\t}}\n\tif (platform == \"linux\") {{\n\t\tswitch (code) {{\n{@linux_kind}\n\t\t\tdefault: return errorKindCode(\"posix\", code);\n\t\t}}\n\t}}\n\tif (platform == \"darwin\") {{\n\t\tswitch (code) {{\n{@darwin_kind}\n\t\t\tdefault: return errorKindCode(\"posix\", code);\n\t\t}}\n\t}}\n\tif (platform == \"win32\") {{\n\t\tswitch (code) {{\n{@win32_kind}\n\t\t\tdefault: return 11;\n\t\t}}\n\t}}\n\tif (platform == \"wsa\") {{\n\t\tswitch (code) {{\n{@wsa_kind}\n\t\t\tdefault: return 11;\n\t\t}}\n\t}}\n\tif (platform == \"osstatus\") {{\n\t\tswitch (code) {{\n{@osstatus_kind}\n\t\t\tdefault: return 11;\n\t\t}}\n\t}}\n\treturn 11;\n}}\n\npublic string errorMessage(string platform, i32 code) {{\n\tif (platform == \"posix\") {{\n\t\tswitch (code) {{\n{@posix_msg}\n\t\t\tdefault: return \"system error\";\n\t\t}}\n\t}}\n\tif (platform == \"linux\") {{\n\t\tswitch (code) {{\n{@linux_msg}\n\t\t\tdefault: return errorMessage(\"posix\", code);\n\t\t}}\n\t}}\n\tif (platform == \"darwin\") {{\n\t\tswitch (code) {{\n{@darwin_msg}\n\t\t\tdefault: return errorMessage(\"posix\", code);\n\t\t}}\n\t}}\n\tif (platform == \"win32\") {{\n\t\tswitch (code) {{\n{@win32_msg}\n\t\t\tdefault: return \"win32 error\";\n\t\t}}\n\t}}\n\tif (platform == \"wsa\") {{\n\t\tswitch (code) {{\n{@wsa_msg}\n\t\t\tdefault: return \"winsock error\";\n\t\t}}\n\t}}\n\tif (platform == \"osstatus\") {{\n\t\tswitch (code) {{\n{@osstatus_msg}\n\t\t\tdefault: return \"osstatus error\";\n\t\t}}\n\t}}\n\treturn \"system error\";\n}}\n\npublic string errorSymbol(string platform, i32 code) {{\n\tif (platform == \"posix\") {{\n\t\tswitch (code) {{\n{@posix_sym}\n\t\t\tdefault: return \"UNKNOWN\";\n\t\t}}\n\t}}\n\tif (platform == \"linux\") {{\n\t\tswitch (code) {{\n{@linux_sym}\n\t\t\tdefault: return errorSymbol(\"posix\", code);\n\t\t}}\n\t}}\n\tif (platform == \"darwin\") {{\n\t\tswitch (code) {{\n{@darwin_sym}\n\t\t\tdefault: return errorSymbol(\"posix\", code);\n\t\t}}\n\t}}\n\tif (platform == \"win32\") {{\n\t\tswitch (code) {{\n{@win32_sym}\n\t\t\tdefault: return \"UNKNOWN\";\n\t\t}}\n\t}}\n\tif (platform == \"wsa\") {{\n\t\tswitch (code) {{\n{@wsa_sym}\n\t\t\tdefault: return \"UNKNOWN\";\n\t\t}}\n\t}}\n\tif (platform == \"osstatus\") {{\n\t\tswitch (code) {{\n{@osstatus_sym}\n\t\t\tdefault: return \"UNKNOWN\";\n\t\t}}\n\t}}\n\treturn \"UNKNOWN\";\n}}\n\npublic i32 errorKindForSymbol(string symbol) {{\n{@sym_kind}\n\treturn 11;\n}}\n\npublic string errorMessageForSymbol(string symbol) {{\n{@sym_msg}\n\treturn \"system error\";\n}}\n\npublic i64 errorTableCount() {{\n\treturn {@total};\n}}\n")
+render file;
+
+@render("posix_kind", each = "platform_error", filter = "platform=posix", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return {kind_id:num};")
+render posix_kind;
+
+@render("linux_kind", each = "platform_error", filter = "platform=linux", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return {kind_id:num};")
+render linux_kind;
+
+@render("darwin_kind", each = "platform_error", filter = "platform=darwin", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return {kind_id:num};")
+render darwin_kind;
+
+@render("win32_kind", each = "platform_error", filter = "platform=win32", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return {kind_id:num};")
+render win32_kind;
+
+@render("wsa_kind", each = "platform_error", filter = "platform=wsa", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return {kind_id:num};")
+render wsa_kind;
+
+@render("osstatus_kind", each = "platform_error", filter = "platform=osstatus", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return {kind_id:num};")
+render osstatus_kind;
+
+@render("posix_msg", each = "platform_error", filter = "platform=posix", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return \"{message:escape}\";")
+render posix_msg;
+
+@render("linux_msg", each = "platform_error", filter = "platform=linux", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return \"{message:escape}\";")
+render linux_msg;
+
+@render("darwin_msg", each = "platform_error", filter = "platform=darwin", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return \"{message:escape}\";")
+render darwin_msg;
+
+@render("win32_msg", each = "platform_error", filter = "platform=win32", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return \"{message:escape}\";")
+render win32_msg;
+
+@render("wsa_msg", each = "platform_error", filter = "platform=wsa", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return \"{message:escape}\";")
+render wsa_msg;
+
+@render("osstatus_msg", each = "platform_error", filter = "platform=osstatus", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return \"{message:escape}\";")
+render osstatus_msg;
+
+@render("posix_sym", each = "platform_error", filter = "platform=posix", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return \"{symbol:escape}\";")
+render posix_sym;
+
+@render("linux_sym", each = "platform_error", filter = "platform=linux", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return \"{symbol:escape}\";")
+render linux_sym;
+
+@render("darwin_sym", each = "platform_error", filter = "platform=darwin", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return \"{symbol:escape}\";")
+render darwin_sym;
+
+@render("win32_sym", each = "platform_error", filter = "platform=win32", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return \"{symbol:escape}\";")
+render win32_sym;
+
+@render("wsa_sym", each = "platform_error", filter = "platform=wsa", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return \"{symbol:escape}\";")
+render wsa_sym;
+
+@render("osstatus_sym", each = "platform_error", filter = "platform=osstatus", unique = "code", sort = "code", sep = "\n",
+	body = "\t\t\tcase {code:num}: return \"{symbol:escape}\";")
+render osstatus_sym;
+
+@render("sym_kind", each = "platform_error", unique = "symbol", sort = "symbol", sep = "\n",
+	body = "\tif (symbol == \"{symbol:escape}\") {{\n\t\treturn {kind_id:num};\n\t}}")
+render sym_kind;
+
+@render("sym_msg", each = "platform_error", unique = "symbol", sort = "symbol", sep = "\n",
+	body = "\tif (symbol == \"{symbol:escape}\") {{\n\t\treturn \"{message:escape}\";\n\t}}")
+render sym_msg;
+
+@render("total", each = "platform_error", sep = " + ", empty = "0", body = "1")
+render total;

@@ -1,0 +1,15 @@
+//! Render template generating `Library.Net.HttpStatusTable`.
+
+@render("file", body = "//! Generated RFC 9110 HTTP status code lookup table.\n\npublic string httpReasonPhrase(i32 code) {{\n\tswitch (code) {{\n{@reasons}\n\t\tdefault: return \"Unknown\";\n\t}}\n}}\n\npublic string httpStatusCategory(i32 code) {{\n\tswitch (code) {{\n{@cats}\n\t\tdefault: return \"unknown\";\n\t}}\n}}\n\npublic i64 httpStatusCount() {{\n\treturn {@total};\n}}\n")
+render file;
+
+@render("reasons", each = "http_status", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase {code:num}: return \"{reason:escape}\";")
+render reasons;
+
+@render("cats", each = "http_status", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase {code:num}: return \"{category:escape}\";")
+render cats;
+
+@render("total", each = "http_status", sep = " + ", empty = "0", body = "1")
+render total;

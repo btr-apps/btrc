@@ -1,0 +1,19 @@
+//! Render template generating `Library.Net.MimeTable`.
+
+@render("file", body = "//! Generated canonical MIME media-type database.\n\npublic string mimeForExtension(string ext) {{\n{@by_ext}\n\treturn \"\";\n}}\n\npublic bool mimeTableIsText(string mime) {{\n{@is_text}\n\treturn false;\n}}\n\npublic bool mimeTableIsCompressible(string mime) {{\n{@compressible}\n\treturn false;\n}}\n\npublic i64 mimeEntryCount() {{\n\treturn {@total};\n}}\n")
+render file;
+
+@render("by_ext", each = "mime_entry", unique = "ext", sort = "ext", sep = "\n",
+	body = "\tif (ext == \"{ext:escape}\") {{\n\t\treturn \"{mime:escape}\";\n\t}}")
+render by_ext;
+
+@render("is_text", each = "mime_entry", filter = "is_text=true", unique = "mime", sort = "mime", sep = "\n",
+	body = "\tif (mime == \"{mime:escape}\") {{\n\t\treturn true;\n\t}}")
+render is_text;
+
+@render("compressible", each = "mime_entry", filter = "compressible=true", unique = "mime", sort = "mime", sep = "\n",
+	body = "\tif (mime == \"{mime:escape}\") {{\n\t\treturn true;\n\t}}")
+render compressible;
+
+@render("total", each = "mime_entry", sep = " + ", empty = "0", body = "1")
+render total;

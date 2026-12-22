@@ -1,0 +1,467 @@
+//! Pure-btrc binary symbol table parser for ELF64, Mach-O 64, and PE/COFF executables & libraries.
+
+/// Detected executable or shared-library container format.
+public enum BinaryFormat : i32 { Unknown = 0, Elf64 = 1, MachO64 = 2, PeCoff = 3 }
+
+/// One symbol decoded from an ELF64, Mach-O 64, or PE/COFF binary image.
+public class SymbolEntry {
+	public string name;
+	public u64 address;
+	public u64 size;
+	public bool isExported;
+
+	public SymbolEntry(string name, u64 address, u64 size, bool isExported) {
+		self.name = name;
+		self.address = address;
+		self.size = size;
+		self.isExported = isExported;
+	}
+}
+
+class PeSection {
+	public u64 virtualAddress;
+	public u64 virtualSize;
+	public u64 rawSize;
+	public u64 rawOffset;
+
+	public PeSection(u64 virtualAddress, u64 virtualSize, u64 rawSize, u64 rawOffset) {
+		self.virtualAddress = virtualAddress;
+		self.virtualSize = virtualSize;
+		self.rawSize = rawSize;
+		self.rawOffset = rawOffset;
+	}
+}
+
+/// Pure-btrc symbol table inspector over `MemoryRange<u8>` (zero native shims).
+public class BinarySymbols {
+	/// Overflow-safe range check for `[off, off + size)` within `[0, total]`.
+	static bool rangeFits(u64 off, u64 size, u64 total) {
+		if (off > total) {
+			return false;
+		}
+		return size <= total - off;
+	}
+
+	/// Overflow-safe table check for `count` entries of `entSize` bytes starting at `off`.
+	static bool tableFits(u64 off, u64 count, u64 entSize, u64 total) {
+		if (entSize == 0 || off > total) {
+			return false;
+		}
+		return count <= (total - off) / entSize;
+	}
+
+	static u16 readU16LE(MemoryRange<u8> b, i64 off) {
+		return u16(b[off]) | (u16(b[off + 1]) << 8);
+	}
+
+	static u16 readU16BE(MemoryRange<u8> b, i64 off) {
+		return (u16(b[off]) << 8) | u16(b[off + 1]);
+	}
+
+	static u32 readU32LE(MemoryRange<u8> b, i64 off) {
+		return u32(b[off]) | (u32(b[off + 1]) << 8) | (u32(b[off + 2]) << 16) | (u32(b[off + 3]) << 24);
+	}
+
+	static u32 readU32BE(MemoryRange<u8> b, i64 off) {
+		return (u32(b[off]) << 24) | (u32(b[off + 1]) << 16) | (u32(b[off + 2]) << 8) | u32(b[off + 3]);
+	}
+
+	static u64 readU64LE(MemoryRange<u8> b, i64 off) {
+		u64 lo = u64(BinarySymbols.readU32LE(b, off));
+		u64 hi = u64(BinarySymbols.readU32LE(b, off + 4));
+		return lo | (hi << 32);
+	}
+
+	static u64 readU64BE(MemoryRange<u8> b, i64 off) {
+		u64 hi = u64(BinarySymbols.readU32BE(b, off));
+		u64 lo = u64(BinarySymbols.readU32BE(b, off + 4));
+		return (hi << 32) | lo;
+	}
+
+	static u16 readU16(MemoryRange<u8> b, i64 off, bool le) {
+		return le ? BinarySymbols.readU16LE(b, off) : BinarySymbols.readU16BE(b, off);
+	}
+
+	static u32 readU32(MemoryRange<u8> b, i64 off, bool le) {
+		return le ? BinarySymbols.readU32LE(b, off) : BinarySymbols.readU32BE(b, off);
+	}
+
+	static u64 readU64(MemoryRange<u8> b, i64 off, bool le) {
+		return le ? BinarySymbols.readU64LE(b, off) : BinarySymbols.readU64BE(b, off);
+	}
+
+	static string readCString(MemoryRange<u8> b, i64 off, i64 limit) {
+		if (off < 0 || limit < off || limit > b.length) {
+			return "";
+		}
+		i64 end = off;
+		while (end < limit && b[end] != 0) {
+			end += 1;
+		}
+		if (end == off) {
+			return "";
+		}
+		return string.fromBytes(b.slice(off, end - off), end - off);
+	}
+
+	/// Detects the container format of `bytes` from its magic header bytes.
+	public static BinaryFormat detectFormat(MemoryRange<u8> bytes) {
+		u64 total = u64(bytes.length);
+		if (total >= 5 && bytes[0] == 0x7F && bytes[1] == 69 && bytes[2] == 76 && bytes[3] == 70 && bytes[4] == 2) {
+			return BinaryFormat.Elf64;
+		}
+		if (total >= 4) {
+			u32 magic = BinarySymbols.readU32LE(bytes, 0);
+			if (magic == 0xFEEDFACF || magic == 0xCFFAEDFE) {
+				return BinaryFormat.MachO64;
+			}
+			u32 fatMagic = BinarySymbols.readU32BE(bytes, 0);
+			if (fatMagic == 0xCAFEBABE && total >= 28) {
+				return BinaryFormat.MachO64;
+			}
+		}
+		if (total >= 64 && bytes[0] == 77 && bytes[1] == 90) {
+			u64 peOffU = u64(BinarySymbols.readU32LE(bytes, 0x3C));
+			if (BinarySymbols.rangeFits(peOffU, 4, total)) {
+				i64 peOff = i64(peOffU);
+				if (bytes[peOff] == 80 && bytes[peOff + 1] == 69 && bytes[peOff + 2] == 0 && bytes[peOff + 3] == 0) {
+					return BinaryFormat.PeCoff;
+				}
+			}
+		}
+		return BinaryFormat.Unknown;
+	}
+
+	/// Auto-detects the binary format of `bytes` and parses all symbols.
+	public static Vector<SymbolEntry> parse(MemoryRange<u8> bytes) {
+		BinaryFormat fmt = BinarySymbols.detectFormat(bytes);
+		switch (fmt) {
+			case BinaryFormat.Elf64:
+				return BinarySymbols.parseElf64(bytes);
+			case BinaryFormat.MachO64:
+				return BinarySymbols.parseMachO64(bytes);
+			case BinaryFormat.PeCoff:
+				return BinarySymbols.parsePeCoff(bytes);
+			case BinaryFormat.Unknown:
+				return Vector<SymbolEntry>();
+		}
+	}
+
+	/// Parses `.symtab` and `.dynsym` sections from an ELF64 binary image (overflow-safe).
+	public static Vector<SymbolEntry> parseElf64(MemoryRange<u8> bytes) {
+		Vector<SymbolEntry> out = Vector<SymbolEntry>();
+		u64 total = u64(bytes.length);
+		if (total < 64 || bytes[0] != 0x7F || bytes[1] != 69 || bytes[2] != 76 || bytes[3] != 70 || bytes[4] != 2) {
+			return out;
+		}
+		bool le = bytes[5] != 2;
+		u64 shoffU = BinarySymbols.readU64(bytes, 40, le);
+		u64 shentsizeU = u64(BinarySymbols.readU16(bytes, 58, le));
+		u64 shnumU = u64(BinarySymbols.readU16(bytes, 60, le));
+		if (shoffU == 0 || shentsizeU < 64 || shnumU == 0 || !BinarySymbols.tableFits(shoffU, shnumU, shentsizeU, total)) {
+			return out;
+		}
+		i64 shoff = i64(shoffU);
+		i64 shentsize = i64(shentsizeU);
+		i64 shnum = i64(shnumU);
+		for (i64 s = 0; s < shnum; s += 1) {
+			i64 secOff = shoff + s * shentsize;
+			u32 shType = BinarySymbols.readU32(bytes, secOff + 4, le);
+			if (shType != 2 && shType != 11) {
+				continue;
+			}
+			u64 symOffU = BinarySymbols.readU64(bytes, secOff + 24, le);
+			u64 symSizeU = BinarySymbols.readU64(bytes, secOff + 32, le);
+			u64 linkIdxU = u64(BinarySymbols.readU32(bytes, secOff + 40, le));
+			u64 entSizeU = BinarySymbols.readU64(bytes, secOff + 56, le);
+			if (entSizeU < 24) {
+				entSizeU = 24;
+			}
+			if (linkIdxU >= shnumU || !BinarySymbols.rangeFits(symOffU, symSizeU, total)) {
+				continue;
+			}
+			i64 strSecOff = shoff + i64(linkIdxU) * shentsize;
+			u64 strOffU = BinarySymbols.readU64(bytes, strSecOff + 24, le);
+			u64 strSizeU = BinarySymbols.readU64(bytes, strSecOff + 32, le);
+			if (strSizeU == 0 || !BinarySymbols.rangeFits(strOffU, strSizeU, total)) {
+				continue;
+			}
+			u64 countU = symSizeU / entSizeU;
+			if (!BinarySymbols.tableFits(symOffU, countU, entSizeU, total)) {
+				continue;
+			}
+			i64 symOff = i64(symOffU);
+			i64 entSize = i64(entSizeU);
+			i64 strOff = i64(strOffU);
+			i64 strEnd = strOff + i64(strSizeU);
+			i64 count = i64(countU);
+			for (i64 i = 0; i < count; i += 1) {
+				i64 eOff = symOff + i * entSize;
+				u64 stNameU = u64(BinarySymbols.readU32(bytes, eOff, le));
+				u8 stInfo = bytes[eOff + 4];
+				u16 stShndx = BinarySymbols.readU16(bytes, eOff + 6, le);
+				u64 stValue = BinarySymbols.readU64(bytes, eOff + 8, le);
+				u64 stSize = BinarySymbols.readU64(bytes, eOff + 16, le);
+				if (stNameU == 0 || stNameU >= strSizeU) {
+					continue;
+				}
+				string name = BinarySymbols.readCString(bytes, strOff + i64(stNameU), strEnd);
+				if (name.isEmpty) {
+					continue;
+				}
+				u8 bind = stInfo >> 4;
+				bool exported = (bind == 1 || bind == 2) && stShndx != 0;
+				out.push(SymbolEntry(name, stValue, stSize, exported));
+			}
+		}
+		return out;
+	}
+
+	/// Parses `LC_SYMTAB` (`nlist_64`) entries from a Mach-O 64-bit binary or universal fat slice (overflow-safe).
+	public static Vector<SymbolEntry> parseMachO64(MemoryRange<u8> bytes) {
+		Vector<SymbolEntry> out = Vector<SymbolEntry>();
+		u64 totalAll = u64(bytes.length);
+		if (totalAll < 32) {
+			return out;
+		}
+		MemoryRange<u8> slice = bytes;
+		if (BinarySymbols.readU32BE(bytes, 0) == 0xCAFEBABE) {
+			u64 nfatU = u64(BinarySymbols.readU32BE(bytes, 4));
+			bool foundSlice = false;
+			if (BinarySymbols.tableFits(8, nfatU, 20, totalAll)) {
+				i64 nfat = i64(nfatU);
+				for (i64 i = 0; i < nfat; i += 1) {
+					i64 archOff = 8 + i * 20;
+					u64 offU = u64(BinarySymbols.readU32BE(bytes, archOff + 8));
+					u64 szU = u64(BinarySymbols.readU32BE(bytes, archOff + 12));
+					if (szU >= 32 && BinarySymbols.rangeFits(offU, szU, totalAll)) {
+						i64 off = i64(offU);
+						u32 m = BinarySymbols.readU32LE(bytes, off);
+						if (m == 0xFEEDFACF || m == 0xCFFAEDFE) {
+							slice = bytes.slice(off, i64(szU));
+							foundSlice = true;
+							break;
+						}
+					}
+				}
+			}
+			if (!foundSlice) {
+				return out;
+			}
+		}
+		u64 total = u64(slice.length);
+		if (total < 32) {
+			return out;
+		}
+		u32 magic = BinarySymbols.readU32LE(slice, 0);
+		if (magic != 0xFEEDFACF && magic != 0xCFFAEDFE) {
+			return out;
+		}
+		bool le = magic == 0xFEEDFACF;
+		u64 ncmdsU = u64(BinarySymbols.readU32(slice, 16, le));
+		u64 cmdOffU = 32;
+		u64 maxCmds = total / 8;
+		if (ncmdsU > maxCmds) {
+			ncmdsU = maxCmds;
+		}
+		i64 ncmds = i64(ncmdsU);
+		for (i64 c = 0; c < ncmds; c += 1) {
+			if (!BinarySymbols.rangeFits(cmdOffU, 8, total)) {
+				break;
+			}
+			i64 cmdOff = i64(cmdOffU);
+			u32 cmd = BinarySymbols.readU32(slice, cmdOff, le);
+			u64 cmdSizeU = u64(BinarySymbols.readU32(slice, cmdOff + 4, le));
+			if (cmdSizeU < 8 || !BinarySymbols.rangeFits(cmdOffU, cmdSizeU, total)) {
+				break;
+			}
+			if (cmd == 0x02 && cmdSizeU >= 24) {
+				u64 symoffU = u64(BinarySymbols.readU32(slice, cmdOff + 8, le));
+				u64 nsymsU = u64(BinarySymbols.readU32(slice, cmdOff + 12, le));
+				u64 stroffU = u64(BinarySymbols.readU32(slice, cmdOff + 16, le));
+				u64 strsizeU = u64(BinarySymbols.readU32(slice, cmdOff + 20, le));
+				if (strsizeU > 0 && BinarySymbols.tableFits(symoffU, nsymsU, 16, total) && BinarySymbols.rangeFits(stroffU, strsizeU, total)) {
+					i64 symoff = i64(symoffU);
+					i64 nsyms = i64(nsymsU);
+					i64 stroff = i64(stroffU);
+					i64 strend = stroff + i64(strsizeU);
+					for (i64 i = 0; i < nsyms; i += 1) {
+						i64 nOff = symoff + i * 16;
+						u64 strxU = u64(BinarySymbols.readU32(slice, nOff, le));
+						u8 nType = slice[nOff + 4];
+						u64 nValue = BinarySymbols.readU64(slice, nOff + 8, le);
+						if ((nType & 0xE0) != 0) {
+							continue;
+						}
+						if (strxU == 0 || strxU >= strsizeU) {
+							continue;
+						}
+						string name = BinarySymbols.readCString(slice, stroff + i64(strxU), strend);
+						if (name.isEmpty) {
+							continue;
+						}
+						u8 symKind = nType & 0x0E;
+						bool exported = (nType & 0x01) != 0 && symKind == 0x0E;
+						out.push(SymbolEntry(name, nValue, 0, exported));
+					}
+				}
+			}
+			cmdOffU += cmdSizeU;
+		}
+		return out;
+	}
+
+	/// Maps a PE relative virtual address to a raw file offset strictly within raw-backed section bytes.
+	/// Returns `-1` when `rva` falls in unbacked BSS virtual tail or outside all sections.
+	static i64 rvaToFileOffset(u64 rva, Vector<PeSection> sections, u64 total) {
+		for (i64 i = 0; i < sections.length; i += 1) {
+			PeSection s = sections[i];
+			if (rva >= s.virtualAddress) {
+				u64 delta = rva - s.virtualAddress;
+				if (delta < s.rawSize && BinarySymbols.rangeFits(s.rawOffset, s.rawSize, total)) {
+					return i64(s.rawOffset + delta);
+				}
+			}
+		}
+		return -1;
+	}
+
+	/// Parses PE export directory entries and COFF symbol table records from a PE/COFF binary image (overflow-safe).
+	public static Vector<SymbolEntry> parsePeCoff(MemoryRange<u8> bytes) {
+		Vector<SymbolEntry> out = Vector<SymbolEntry>();
+		u64 total = u64(bytes.length);
+		if (total < 64 || bytes[0] != 77 || bytes[1] != 90) {
+			return out;
+		}
+		u64 peOffU = u64(BinarySymbols.readU32LE(bytes, 0x3C));
+		if (!BinarySymbols.rangeFits(peOffU, 24, total)) {
+			return out;
+		}
+		i64 peOff = i64(peOffU);
+		if (bytes[peOff] != 80 || bytes[peOff + 1] != 69 || bytes[peOff + 2] != 0 || bytes[peOff + 3] != 0) {
+			return out;
+		}
+		u64 coffOffU = peOffU + 4;
+		i64 coffOff = i64(coffOffU);
+		u64 numSectionsU = u64(BinarySymbols.readU16LE(bytes, coffOff + 2));
+		u64 symTableOffU = u64(BinarySymbols.readU32LE(bytes, coffOff + 8));
+		u64 numSymbolsU = u64(BinarySymbols.readU32LE(bytes, coffOff + 12));
+		u64 optSizeU = u64(BinarySymbols.readU16LE(bytes, coffOff + 16));
+		u64 optOffU = coffOffU + 20;
+		if (!BinarySymbols.rangeFits(optOffU, optSizeU, total)) {
+			return out;
+		}
+		u64 secTableOffU = optOffU + optSizeU;
+
+		Vector<PeSection> sections = Vector<PeSection>();
+		if (BinarySymbols.tableFits(secTableOffU, numSectionsU, 40, total)) {
+			i64 secTableOff = i64(secTableOffU);
+			i64 numSections = i64(numSectionsU);
+			for (i64 i = 0; i < numSections; i += 1) {
+				i64 sOff = secTableOff + i * 40;
+				u64 vSize = u64(BinarySymbols.readU32LE(bytes, sOff + 8));
+				u64 vAddr = u64(BinarySymbols.readU32LE(bytes, sOff + 12));
+				u64 rawSize = u64(BinarySymbols.readU32LE(bytes, sOff + 16));
+				u64 rawOff = u64(BinarySymbols.readU32LE(bytes, sOff + 20));
+				sections.push(PeSection(vAddr, vSize, rawSize, rawOff));
+			}
+		}
+
+		// 1. Parse PE Optional Header Export Directory Table (DataDirectory[0]) if present.
+		if (optSizeU >= 96) {
+			i64 optOff = i64(optOffU);
+			u16 optMagic = BinarySymbols.readU16LE(bytes, optOff);
+			i64 ddOff = -1;
+			if (optMagic == 0x010B && optSizeU >= 104) {
+				ddOff = optOff + 96;
+			} else {
+				if (optMagic == 0x020B && optSizeU >= 120) {
+					ddOff = optOff + 112;
+				}
+			}
+			if (ddOff >= 0 && BinarySymbols.rangeFits(u64(ddOff), 8, total)) {
+				u64 expRva = u64(BinarySymbols.readU32LE(bytes, ddOff));
+				u64 expSize = u64(BinarySymbols.readU32LE(bytes, ddOff + 4));
+				if (expRva != 0 && expSize >= 40) {
+					i64 expOff = BinarySymbols.rvaToFileOffset(expRva, sections, total);
+					if (expOff >= 0 && BinarySymbols.rangeFits(u64(expOff), 40, total)) {
+						u64 numFuncsU = u64(BinarySymbols.readU32LE(bytes, expOff + 20));
+						u64 numNamesU = u64(BinarySymbols.readU32LE(bytes, expOff + 24));
+						u64 funcsRva = u64(BinarySymbols.readU32LE(bytes, expOff + 28));
+						u64 namesRva = u64(BinarySymbols.readU32LE(bytes, expOff + 32));
+						u64 ordsRva = u64(BinarySymbols.readU32LE(bytes, expOff + 36));
+						i64 funcsOff = BinarySymbols.rvaToFileOffset(funcsRva, sections, total);
+						i64 namesOff = BinarySymbols.rvaToFileOffset(namesRva, sections, total);
+						i64 ordsOff = BinarySymbols.rvaToFileOffset(ordsRva, sections, total);
+						if (namesOff >= 0 && ordsOff >= 0 && BinarySymbols.tableFits(u64(namesOff), numNamesU, 4, total) && BinarySymbols.tableFits(u64(ordsOff), numNamesU, 2, total)) {
+							bool hasFuncs = funcsOff >= 0 && BinarySymbols.tableFits(u64(funcsOff), numFuncsU, 4, total);
+							i64 numNames = i64(numNamesU);
+							for (i64 i = 0; i < numNames; i += 1) {
+								u64 nameRva = u64(BinarySymbols.readU32LE(bytes, namesOff + i * 4));
+								i64 nameOff = BinarySymbols.rvaToFileOffset(nameRva, sections, total);
+								if (nameOff < 0) {
+									continue;
+								}
+								string symName = BinarySymbols.readCString(bytes, nameOff, bytes.length);
+								u64 ordU = u64(BinarySymbols.readU16LE(bytes, ordsOff + i * 2));
+								u64 fnAddr = 0;
+								if (hasFuncs && ordU < numFuncsU) {
+									fnAddr = u64(BinarySymbols.readU32LE(bytes, funcsOff + i64(ordU) * 4));
+								}
+								if (!symName.isEmpty) {
+									out.push(SymbolEntry(symName, fnAddr, 0, true));
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// 2. Parse COFF Symbol Table (18 bytes per record + trailing string table) if present.
+		if (symTableOffU > 0 && numSymbolsU > 0 && BinarySymbols.tableFits(symTableOffU, numSymbolsU, 18, total)) {
+			u64 strTabOffU = symTableOffU + numSymbolsU * 18;
+			i64 strTabOff = i64(strTabOffU);
+			i64 strTabEnd = bytes.length;
+			if (BinarySymbols.rangeFits(strTabOffU, 4, total)) {
+				u64 declaredSizeU = u64(BinarySymbols.readU32LE(bytes, strTabOff));
+				if (declaredSizeU >= 4 && BinarySymbols.rangeFits(strTabOffU, declaredSizeU, total)) {
+					strTabEnd = strTabOff + i64(declaredSizeU);
+				}
+			}
+			i64 symTableOff = i64(symTableOffU);
+			i64 numSymbols = i64(numSymbolsU);
+			i64 idx = 0;
+			while (idx < numSymbols) {
+				i64 recOff = symTableOff + idx * 18;
+				u32 first4 = BinarySymbols.readU32LE(bytes, recOff);
+				string name = "";
+				if (first4 == 0) {
+					u64 sOffU = u64(BinarySymbols.readU32LE(bytes, recOff + 4));
+					if (sOffU >= 4 && strTabOffU <= u64(strTabEnd) && sOffU < u64(strTabEnd) - strTabOffU) {
+						name = BinarySymbols.readCString(bytes, strTabOff + i64(sOffU), strTabEnd);
+					}
+				} else {
+					i64 len = 0;
+					while (len < 8 && bytes[recOff + len] != 0) {
+						len += 1;
+					}
+					if (len > 0) {
+						name = string.fromBytes(bytes.slice(recOff, len), len);
+					}
+				}
+				u32 val = BinarySymbols.readU32LE(bytes, recOff + 8);
+				i16 secNum = i16(BinarySymbols.readU16LE(bytes, recOff + 12));
+				u8 storageClass = bytes[recOff + 16];
+				i64 auxCount = i64(bytes[recOff + 17]);
+				if (!name.isEmpty) {
+					bool exported = storageClass == 2 && secNum > 0;
+					out.push(SymbolEntry(name, u64(val), 0, exported));
+				}
+				idx += 1 + auxCount;
+			}
+		}
+
+		return out;
+	}
+}

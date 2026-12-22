@@ -1,0 +1,450 @@
+//! Safe deterministic file handles (`@closes`) and high-level filesystem operations.
+
+import Interop.Posix.Fd;
+import Interop.Posix.Raw;
+import Library.System.Clock;
+import Library.System.Env;
+import Library.System.Error;
+import Library.System.Path;
+import Library.System.RawPosix;
+
+const i64 FILE_CHUNK_SIZE = 16384;
+
+/// Seek origin for `File.seek`.
+public enum SeekFrom : i32 { Start = 0, Current = 1, End = 2 }
+
+/// Portable file metadata snapshot.
+public class FileInfo {
+	public i64 size;
+	public bool isFile;
+	public bool isDir;
+	public bool isSymlink;
+	public u32 mode;
+	public i64 modifiedSec;
+
+	public FileInfo(i64 size, bool isFile, bool isDir, bool isSymlink, u32 mode, i64 modifiedSec) {
+		self.size = size;
+		self.isFile = isFile;
+		self.isDir = isDir;
+		self.isSymlink = isSymlink;
+		self.mode = mode;
+		self.modifiedSec = modifiedSec;
+	}
+
+	static FileInfo fromStatBuf(StatBuf buf) {
+		u32 m = buf.mode();
+		u32 kind = m & u32(S_IFMT());
+		return FileInfo(buf.size(), kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), m, buf.modifiedSec());
+	}
+}
+
+/// Owned, deterministically closed OS file handle wrapping `Interop.Posix.Fd.FileDescriptor`.
+public class File {
+	private FileDescriptor fd;
+	private string filePath;
+
+	File(@closes FileDescriptor fd, string path) {
+		self.fd = fd;
+		self.filePath = path;
+	}
+
+	~File() {
+		self.fd.close();
+	}
+
+	/// Opens an existing file for reading.
+	public static File openRead(string path) {
+		try {
+			FileDescriptor fd = FileDescriptor(open(path, i32(O_RDONLY()), 0));
+			return File(fd, path);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+
+	/// Opens or creates a file for writing (truncating any existing contents).
+	public static File openWrite(string path, u32 mode = 0o644) {
+		try {
+			i32 flags = i32(O_WRONLY() | O_CREAT() | O_TRUNC());
+			FileDescriptor fd = FileDescriptor(open(path, flags, mode));
+			return File(fd, path);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+
+	/// Opens or creates a file for appending at the end.
+	public static File openAppend(string path, u32 mode = 0o644) {
+		try {
+			i32 flags = i32(O_WRONLY() | O_CREAT() | O_APPEND());
+			FileDescriptor fd = FileDescriptor(open(path, flags, mode));
+			return File(fd, path);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+
+	/// Creates or truncates a file for reading and writing.
+	public static File create(string path, u32 mode = 0o644) {
+		try {
+			i32 flags = i32(O_CREAT() | O_RDWR() | O_TRUNC());
+			FileDescriptor fd = FileDescriptor(open(path, flags, mode));
+			return File(fd, path);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+
+	/// Creates a brand-new file exclusively (failing with `AlreadyExists` if present).
+	static File createExclusive(string path, u32 mode = 0o600) {
+		try {
+			i32 flags = i32(O_RDWR() | O_CREAT() | O_EXCL());
+			FileDescriptor fd = FileDescriptor(open(path, flags, mode));
+			return File(fd, path);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+
+	/// Whether this file handle has been closed.
+	public bool isClosed() {
+		return self.fd.isClosed();
+	}
+
+	/// Reads up to `buffer.length` bytes, retrying on `EINTR`. Returns 0 at EOF.
+	public i64 read(MemoryRange<u8> buffer) {
+		if (buffer.length == 0) {
+			return 0;
+		}
+		while (true) {
+			try {
+				return self.fd.readBytes(buffer);
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e, self.filePath);
+			}
+		}
+		return 0;
+	}
+
+	/// Writes up to `data.length` bytes, retrying on `EINTR`.
+	public i64 write(MemoryRange<u8> data) {
+		if (data.length == 0) {
+			return 0;
+		}
+		while (true) {
+			try {
+				return self.fd.writeBytes(data);
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e, self.filePath);
+			}
+		}
+		return 0;
+	}
+
+	/// Reads all remaining bytes from the current position until EOF.
+	public MemoryRange<u8> readAll() {
+		Vector<u8> acc = Vector<u8>();
+		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(FILE_CHUNK_SIZE);
+		while (true) {
+			i64 got = self.read(chunk);
+			if (got <= 0) {
+				break;
+			}
+			acc.reserve(acc.length + got);
+			for (i64 i = 0; i < got; i += 1) {
+				acc.push(chunk[i]);
+			}
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(acc.length);
+		for (i64 i = 0; i < acc.length; i += 1) {
+			out[i] = acc[i];
+		}
+		return out;
+	}
+
+	/// Writes every byte in `data`, looping on short writes and `EINTR`.
+	public void writeAll(MemoryRange<u8> data) {
+		i64 offset = 0;
+		while (offset < data.length) {
+			i64 wrote = self.write(data.slice(offset, data.length - offset));
+			if (wrote <= 0) {
+				throw SystemError(SystemErrorKind.Other, 0, "writeAll", self.filePath, "short zero write");
+			}
+			offset += wrote;
+		}
+	}
+
+	/// Repositions the file offset relative to `from`, returning the new offset.
+	public i64 seek(i64 offset, SeekFrom from = SeekFrom.Start) {
+		i32 whence = i32(SEEK_SET());
+		switch (from) {
+			case SeekFrom.Start:
+				whence = i32(SEEK_SET());
+			case SeekFrom.Current:
+				whence = i32(SEEK_CUR());
+			case SeekFrom.End:
+				whence = i32(SEEK_END());
+		}
+		try {
+			return self.fd.seek(offset, whence);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, self.filePath);
+		}
+	}
+
+	/// Flushes buffered data and metadata to persistent storage (`fsync`).
+	public void flush() {
+		try {
+			self.fd.sync();
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, self.filePath);
+		}
+	}
+
+	/// Truncates or extends the open file to `length` bytes.
+	public void truncate(i64 length) {
+		try {
+			self.fd.truncate(length);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, self.filePath);
+		}
+	}
+
+	/// Returns metadata for this open file handle.
+	public FileInfo info() {
+		try {
+			StatBuf buf = StatBuf();
+			fstat(self.fd.raw(), buf);
+			return FileInfo.fromStatBuf(buf);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, self.filePath);
+		}
+	}
+
+	/// Closes the underlying file descriptor. Safe to call more than once.
+	@closes @noThrow public void close() {
+		self.fd.close();
+	}
+
+	/// Reads the entire file at `path` as raw bytes.
+	public static MemoryRange<u8> readBytes(string path) {
+		File f = File.openRead(path);
+		try {
+			return f.readAll();
+		} finally {
+			f.close();
+		}
+	}
+
+	/// Reads the entire file at `path` as UTF-8 text.
+	public static string readText(string path) {
+		MemoryRange<u8> bytes = File.readBytes(path);
+		return string.fromBytes(bytes, bytes.length);
+	}
+
+	/// Writes `data` to `path`, creating or truncating it.
+	public static void writeBytes(string path, MemoryRange<u8> data) {
+		File f = File.openWrite(path);
+		try {
+			f.writeAll(data);
+		} finally {
+			f.close();
+		}
+	}
+
+	/// Writes UTF-8 `content` to `path`, creating or truncating it.
+	public static void writeText(string path, string content) {
+		File.writeBytes(path, content.toBytes());
+	}
+
+	/// Returns `true` when `path` exists (following symbolic links).
+	public static bool exists(string path) {
+		try {
+			StatBuf buf = StatBuf();
+			stat(path, buf);
+			return true;
+		} catch (PlatformError e) {
+			return false;
+		}
+	}
+
+	/// Returns metadata for `path`, following symbolic links.
+	public static FileInfo stat(string path) {
+		try {
+			StatBuf buf = StatBuf();
+			stat(path, buf);
+			return FileInfo.fromStatBuf(buf);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+
+	/// Returns metadata for `path` without following a trailing symbolic link.
+	public static FileInfo lstat(string path) {
+		try {
+			StatBuf buf = StatBuf();
+			lstat(path, buf);
+			return FileInfo.fromStatBuf(buf);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+
+	/// Deletes a file or symbolic link at `path`.
+	public static void remove(string path) {
+		try {
+			unlink(path);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+
+	/// Atomically renames or moves `from` to `to`.
+	public static void rename(string from, string to) {
+		try {
+			rename(from, to);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, to);
+		}
+	}
+
+	/// Copies all bytes from `from` to `to`, returning the number of bytes copied.
+	public static i64 copy(string from, string to) {
+		File src = File.openRead(from);
+		try {
+			File dst = File.openWrite(to);
+			try {
+				MemoryRange<u8> buf = MemoryRange.allocate<u8>(FILE_CHUNK_SIZE);
+				i64 total = 0;
+				while (true) {
+					i64 n = src.read(buf);
+					if (n <= 0) {
+						break;
+					}
+					dst.writeAll(buf.slice(0, n));
+					total += n;
+				}
+				return total;
+			} finally {
+				dst.close();
+			}
+		} finally {
+			src.close();
+		}
+	}
+
+	/// Updates POSIX permission bits on `path`.
+	public static void chmod(string path, u32 mode) {
+		try {
+			chmod(path, mode);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+
+	/// Creates a symbolic link at `linkPath` pointing to `target`.
+	public static void symlink(string target, string linkPath) {
+		try {
+			symlink(target, linkPath);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, linkPath);
+		}
+	}
+
+	/// Reads the target path of a symbolic link.
+	public static string readLink(string path) {
+		i64 cap = 4096;
+		while (cap <= 65536) {
+			MemoryRange<i8> raw = MemoryRange.allocate<i8>(cap);
+			try {
+				i64 n = readlink(path, raw);
+				if (n < cap) {
+					MemoryRange<u8> bytes = MemoryRange.allocate<u8>(n);
+					for (i64 i = 0; i < n; i += 1) {
+						bytes[i] = u8(raw[i]);
+					}
+					return string.fromBytes(bytes, n);
+				}
+			} catch (PlatformError e) {
+				throw SystemError.fromPlatformError(e, path);
+			}
+			cap = cap * 2;
+		}
+		throw SystemError(SystemErrorKind.InvalidPath, i32(ERANGE()), "readLink", path, "symlink target too long");
+	}
+
+	/// Writes `data` to a sibling temp file, fsyncs it, and atomically renames it over `path`.
+	public static void atomicWrite(string path, MemoryRange<u8> data) {
+		string dir = Path.dirname(path);
+		string base = Path.basename(path);
+		i32 pid = Env.pid();
+		i64 stamp = Clock.monotonicNanos();
+		for (i64 attempt = 0; attempt < 64; attempt += 1) {
+			string tmpName = f".{base}.tmp.{pid}.{stamp}.{attempt}";
+			string tmpPath = Path.join(dir, tmpName);
+			File? maybeFile = null;
+			try {
+				maybeFile = File.createExclusive(tmpPath, 0o644);
+			} catch (SystemError e) {
+				if (e.kind == SystemErrorKind.AlreadyExists) {
+					continue;
+				}
+				throw e;
+			}
+			if (maybeFile != null) {
+				File f = maybeFile;
+				bool committed = false;
+				try {
+					try {
+						f.writeAll(data);
+						f.flush();
+					} finally {
+						f.close();
+					}
+					File.rename(tmpPath, path);
+					committed = true;
+				} finally {
+					if (!committed) {
+						try {
+							File.remove(tmpPath);
+						} catch (IError ignored) {}
+					}
+				}
+				return;
+			}
+		}
+		throw SystemError(SystemErrorKind.AlreadyExists, i32(EEXIST()), "atomicWrite", path, "could not allocate temp file");
+	}
+
+	/// Atomically writes UTF-8 text `content` over `path`.
+	public static void atomicWriteText(string path, string content) {
+		File.atomicWrite(path, content.toBytes());
+	}
+}
+
+/// Package-internal POSIX `poll()` wrapper over `Interop.Posix.Raw.poll`.
+bool pollDescriptor(i32 fd, i16 events, i32 timeoutMs) {
+	PollFd pfd = PollFd();
+	pfd.setFd(fd);
+	pfd.setEvents(events);
+	try {
+		i32 ready = poll(pfd, 1, timeoutMs);
+		return ready > 0 && (pfd.revents() & (events | i16(POLLHUP()) | i16(POLLERR()))) != 0;
+	} catch (PlatformError e) {
+		if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+			return false;
+		}
+		throw SystemError.fromPlatformError(e);
+	}
+}
+
+/// Package-internal `WNOHANG` flag from `Interop.Posix.Raw`.
+i32 waitNoHangFlag() {
+	return i32(WNOHANG());
+}

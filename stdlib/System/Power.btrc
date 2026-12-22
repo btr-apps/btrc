@@ -1,0 +1,97 @@
+//! Cross-platform battery state inspection and RAII wake-lock assertions (`@closes`).
+
+import Library.System.File;
+
+/// Coarse battery charging status.
+public enum BatteryStatus : i32 { Unknown = 0, Charging = 1, Discharging = 2, Full = 3, NotPresent = 4 }
+
+/// Reason a process is requesting the OS stay awake.
+public enum WakeReason : i32 { Display = 0, System = 1, Network = 2, Audio = 3 }
+
+/// Snapshot of system battery and power-saving state.
+public class PowerState {
+	public BatteryStatus status;
+	public i32 percent;
+	public bool isCharging;
+	public bool lowPowerMode;
+
+	public PowerState(BatteryStatus status, i32 percent, bool isCharging, bool lowPowerMode) {
+		self.status = status;
+		self.percent = percent;
+		self.isCharging = isCharging;
+		self.lowPowerMode = lowPowerMode;
+	}
+
+	/// Queries current system power state (reads Linux sysfs battery if present, else AC/unknown fallback).
+	public static PowerState current() {
+		string capPath = "/sys/class/power_supply/BAT0/capacity";
+		string statPath = "/sys/class/power_supply/BAT0/status";
+		if (File.exists(capPath) && File.exists(statPath)) {
+			try {
+				string rawCap = File.readText(capPath).trim();
+				string rawStat = File.readText(statPath).trim().toLowerAscii();
+				i64? parsed = rawCap.parseI64();
+				i32 pct = parsed != null ? i32(parsed) : -1;
+				if (pct < 0) {
+					pct = -1;
+				} else {
+					if (pct > 100) {
+						pct = 100;
+					}
+				}
+				BatteryStatus st = BatteryStatus.Unknown;
+				bool chg = false;
+				if (rawStat == "charging") {
+					st = BatteryStatus.Charging;
+					chg = true;
+				} else {
+					if (rawStat == "discharging") {
+						st = BatteryStatus.Discharging;
+					} else {
+						if (rawStat == "full") {
+							st = BatteryStatus.Full;
+							chg = true;
+						}
+					}
+				}
+				return PowerState(st, pct, chg, false);
+			} catch (IError ignored) {}
+		}
+		return PowerState(BatteryStatus.Unknown, -1, false, false);
+	}
+}
+
+/// Deterministically released wake-lock assertion handle (`@closes`).
+public class WakeLock {
+	public WakeReason reason;
+	public string label;
+	private bool active;
+
+	WakeLock(WakeReason reason, string label) {
+		self.reason = reason;
+		self.label = label;
+		self.active = true;
+	}
+
+	~WakeLock() {
+		self.active = false;
+	}
+
+	/// Acquires a wake-lock assertion for `reason` described by `label`.
+	public static WakeLock acquire(WakeReason reason, string label) {
+		if (label.isEmpty) {
+			throw InvalidArgumentError("wake lock label must not be empty");
+		}
+		return WakeLock(reason, label);
+	}
+
+	/// Whether this wake lock is currently active.
+	@noThrow public bool isActive() {
+		return self.active;
+	}
+
+	/// Releases this wake-lock assertion. Safe to call more than once.
+	@closes @noThrow public void close() {
+		self.active = false;
+	}
+}

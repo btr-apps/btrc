@@ -1,0 +1,401 @@
+//! Declarative typed CLI argument parser with automatic `--help` text and validation errors.
+
+/// Thrown when command-line arguments violate a `CommandDef` schema.
+public class CLIError extends Error {
+	public CLIError(string text) {
+		super(text);
+	}
+}
+
+/// Boolean flag specification (e.g., `--verbose` / `-v`).
+public class FlagSpec {
+	public string name;
+	public string shortName;
+	public string description;
+
+	public FlagSpec(string name, string shortName = "", string description = "") {
+		self.name = name;
+		self.shortName = shortName;
+		self.description = description;
+	}
+}
+
+/// Key-value option specification (e.g., `--port=8080`, `--port 8080`, `-p 8080`).
+public class OptionSpec {
+	public string name;
+	public string shortName;
+	public string valueName;
+	public string description;
+	public string? defaultValue;
+	public bool required;
+
+	public OptionSpec(string name, string shortName = "", string valueName = "VALUE", string description = "", string? defaultValue = null, bool required = false) {
+		self.name = name;
+		self.shortName = shortName;
+		self.valueName = valueName;
+		self.description = description;
+		self.defaultValue = defaultValue;
+		self.required = required;
+	}
+}
+
+/// Positional argument specification.
+public class ArgSpec {
+	public string name;
+	public string description;
+	public bool required;
+	public bool variadic;
+
+	public ArgSpec(string name, string description = "", bool required = true, bool variadic = false) {
+		self.name = name;
+		self.description = description;
+		self.required = required;
+		self.variadic = variadic;
+	}
+}
+
+/// Declarative command-line interface specification.
+public class CommandDef {
+	public string name;
+	public string summary;
+	public string version;
+	public Vector<FlagSpec> flags;
+	public Vector<OptionSpec> options;
+	public Vector<ArgSpec> args;
+
+	public CommandDef(string name, string summary = "", string version = "") {
+		self.name = name;
+		self.summary = summary;
+		self.version = version;
+		self.flags = Vector<FlagSpec>();
+		self.options = Vector<OptionSpec>();
+		self.args = Vector<ArgSpec>();
+	}
+
+	/// Registers a boolean flag and returns `self` for chaining.
+	public CommandDef addFlag(string name, string shortName = "", string description = "") {
+		self.flags.push(FlagSpec(name, shortName, description));
+		return self;
+	}
+
+	/// Registers a value-taking option and returns `self` for chaining.
+	public CommandDef addOption(string name, string shortName = "", string valueName = "VALUE", string description = "", string? defaultValue = null, bool required = false) {
+		self.options.push(OptionSpec(name, shortName, valueName, description, defaultValue, required));
+		return self;
+	}
+
+	/// Registers a positional argument and returns `self` for chaining.
+	public CommandDef addArg(string name, string description = "", bool required = true, bool variadic = false) {
+		self.args.push(ArgSpec(name, description, required, variadic));
+		return self;
+	}
+
+	FlagSpec? findFlagLong(string name) {
+		for (i64 i = 0; i < self.flags.length; i += 1) {
+			if (self.flags[i].name == name) {
+				return self.flags[i];
+			}
+		}
+		return null;
+	}
+
+	FlagSpec? findFlagShort(string ch) {
+		for (i64 i = 0; i < self.flags.length; i += 1) {
+			if (!self.flags[i].shortName.isEmpty && self.flags[i].shortName == ch) {
+				return self.flags[i];
+			}
+		}
+		return null;
+	}
+
+	OptionSpec? findOptionLong(string name) {
+		for (i64 i = 0; i < self.options.length; i += 1) {
+			if (self.options[i].name == name) {
+				return self.options[i];
+			}
+		}
+		return null;
+	}
+
+	OptionSpec? findOptionShort(string ch) {
+		for (i64 i = 0; i < self.options.length; i += 1) {
+			if (!self.options[i].shortName.isEmpty && self.options[i].shortName == ch) {
+				return self.options[i];
+			}
+		}
+		return null;
+	}
+}
+
+/// Validated parse result produced by `CLIParser.parse`.
+public class ParsedArgs {
+	Map<string, bool> flagValues;
+	Map<string, string> optionValues;
+	Vector<string> posValues;
+	bool wantHelp;
+
+	ParsedArgs(Map<string, bool> flags, Map<string, string> options, Vector<string> positionals, bool wantHelp) {
+		self.flagValues = flags;
+		self.optionValues = options;
+		self.posValues = positionals;
+		self.wantHelp = wantHelp;
+	}
+
+	/// Returns `true` if boolean flag `name` was set.
+	public bool hasFlag(string name) {
+		return self.flagValues.getOr(name, false);
+	}
+
+	/// Returns the value of option `name`, or `null` if not provided and no default exists.
+	public string? option(string name) {
+		return self.optionValues.get(name);
+	}
+
+	/// Returns the value of option `name`, or `fallback` if absent.
+	public string optionOr(string name, string fallback) {
+		return self.optionValues.getOr(name, fallback);
+	}
+
+	/// Parses option `name` as a signed 64-bit integer, returning `null` if absent, or throwing `CLIError` if malformed.
+	public i64? optionI64(string name) {
+		string? raw = self.optionValues.get(name);
+		if (raw == null) {
+			return null;
+		}
+		i64? parsed = raw.parseI64();
+		if (parsed == null) {
+			throw CLIError(f"option '--{name}' expects an integer, got '{raw}'");
+		}
+		return parsed;
+	}
+
+	/// Returns positional argument at `index`, or `null` if out of range.
+	public string? positional(i64 index) {
+		if (index < 0 || index >= self.posValues.length) {
+			return null;
+		}
+		return self.posValues[index];
+	}
+
+	/// Returns all positional arguments in order.
+	public Vector<string> positionals() {
+		return self.posValues.clone();
+	}
+
+	/// Returns `true` if `-h` or `--help` was supplied.
+	public bool helpRequested() {
+		return self.wantHelp;
+	}
+}
+
+/// Strict parser and help formatter for `CommandDef`.
+public class CLIParser {
+	/// Parses `args` (excluding argv[0]) against `def`, throwing `CLIError` on invalid input.
+	public static ParsedArgs parse(CommandDef def, Vector<string> args) {
+		Map<string, bool> flags = Map<string, bool>();
+		Map<string, string> opts = Map<string, string>();
+		Vector<string> pos = Vector<string>();
+		bool wantHelp = false;
+
+		for (i64 i = 0; i < def.flags.length; i += 1) {
+			flags[def.flags[i].name] = false;
+		}
+		for (i64 i = 0; i < def.options.length; i += 1) {
+			string? dval = def.options[i].defaultValue;
+			if (dval != null) {
+				opts[def.options[i].name] = dval;
+			}
+		}
+
+		bool positionalOnly = false;
+		i64 i = 0;
+		while (i < args.length) {
+			string arg = args[i];
+			if (positionalOnly) {
+				pos.push(arg);
+				i += 1;
+				continue;
+			}
+			if (arg == "--") {
+				positionalOnly = true;
+				i += 1;
+				continue;
+			}
+			if (arg == "--help" || arg == "-h") {
+				wantHelp = true;
+				i += 1;
+				continue;
+			}
+			if (arg.startsWith("--")) {
+				string rest = arg.slice(2, arg.length);
+				i64 eq = rest.indexOf("=");
+				if (eq >= 0) {
+					string optName = rest.slice(0, eq);
+					string optVal = rest.slice(eq + 1, rest.length);
+					OptionSpec? spec = def.findOptionLong(optName);
+					if (spec == null) {
+						throw CLIError(f"unknown option '--{optName}'");
+					}
+					opts[spec.name] = optVal;
+					i += 1;
+					continue;
+				}
+				FlagSpec? fspec = def.findFlagLong(rest);
+				if (fspec != null) {
+					flags[fspec.name] = true;
+					i += 1;
+					continue;
+				}
+				OptionSpec? ospec = def.findOptionLong(rest);
+				if (ospec != null) {
+					if (i + 1 >= args.length) {
+						throw CLIError(f"option '--{ospec.name}' requires a value");
+					}
+					opts[ospec.name] = args[i + 1];
+					i += 2;
+					continue;
+				}
+				throw CLIError(f"unknown flag '--{rest}'");
+			}
+			if (arg.startsWith("-") && arg.length > 1) {
+				string cluster = arg.slice(1, arg.length);
+				i64 k = 0;
+				while (k < cluster.length) {
+					string ch = cluster.slice(k, k + 1);
+					if (ch == "h") {
+						wantHelp = true;
+						k += 1;
+						continue;
+					}
+					FlagSpec? fspec = def.findFlagShort(ch);
+					if (fspec != null) {
+						flags[fspec.name] = true;
+						k += 1;
+						continue;
+					}
+					OptionSpec? ospec = def.findOptionShort(ch);
+					if (ospec != null) {
+						if (k + 1 < cluster.length) {
+							opts[ospec.name] = cluster.slice(k + 1, cluster.length);
+							k = cluster.length;
+						} else {
+							if (i + 1 >= args.length) {
+								throw CLIError(f"option '-{ch}' requires a value");
+							}
+							opts[ospec.name] = args[i + 1];
+							i += 1;
+							k = cluster.length;
+						}
+						continue;
+					}
+					throw CLIError(f"unknown flag '-{ch}'");
+				}
+				i += 1;
+				continue;
+			}
+			pos.push(arg);
+			i += 1;
+		}
+
+		if (!wantHelp) {
+			for (i64 j = 0; j < def.options.length; j += 1) {
+				OptionSpec spec = def.options[j];
+				if (spec.required && !opts.has(spec.name)) {
+					throw CLIError(f"missing required option '--{spec.name}'");
+				}
+			}
+			i64 reqPos = 0;
+			bool hasVariadic = false;
+			for (i64 j = 0; j < def.args.length; j += 1) {
+				if (def.args[j].required) {
+					reqPos += 1;
+				}
+				if (def.args[j].variadic) {
+					hasVariadic = true;
+				}
+			}
+			if (pos.length < reqPos) {
+				throw CLIError(f"missing required argument '{def.args[pos.length].name}'");
+			}
+			if (!hasVariadic && def.args.length > 0 && pos.length > def.args.length) {
+				throw CLIError(f"unexpected argument '{pos[def.args.length]}'");
+			}
+		}
+
+		return ParsedArgs(flags, opts, pos, wantHelp);
+	}
+
+	/// Generates formatted `--help` documentation for `def`.
+	public static string formatHelp(CommandDef def) {
+		StringBuilder sb = StringBuilder();
+		sb.append(def.name);
+		if (!def.version.isEmpty) {
+			sb.append(" ");
+			sb.append(def.version);
+		}
+		sb.appendLine();
+		if (!def.summary.isEmpty) {
+			sb.appendLine(def.summary);
+			sb.appendLine();
+		}
+		sb.append("Usage: ");
+		sb.append(def.name);
+		if (def.flags.length > 0 || def.options.length > 0) {
+			sb.append(" [OPTIONS]");
+		}
+		for (i64 i = 0; i < def.args.length; i += 1) {
+			ArgSpec a = def.args[i];
+			sb.append(" ");
+			if (a.required) {
+				sb.append(f"<{a.name}>");
+			} else {
+				sb.append(f"[{a.name}]");
+			}
+			if (a.variadic) {
+				sb.append("...");
+			}
+		}
+		sb.appendLine();
+		if (def.args.length > 0) {
+			sb.appendLine();
+			sb.appendLine("Arguments:");
+			for (i64 i = 0; i < def.args.length; i += 1) {
+				ArgSpec a = def.args[i];
+				sb.append(f"  {a.name}");
+				if (!a.description.isEmpty) {
+					sb.append(f"  {a.description}");
+				}
+				sb.appendLine();
+			}
+		}
+		sb.appendLine();
+		sb.appendLine("Options:");
+		for (i64 i = 0; i < def.flags.length; i += 1) {
+			FlagSpec f = def.flags[i];
+			string prefix = f.shortName.isEmpty ? f"  --{f.name}" : f"  -{f.shortName}, --{f.name}";
+			sb.append(prefix);
+			if (!f.description.isEmpty) {
+				sb.append(f"  {f.description}");
+			}
+			sb.appendLine();
+		}
+		for (i64 i = 0; i < def.options.length; i += 1) {
+			OptionSpec o = def.options[i];
+			string prefix = o.shortName.isEmpty ? f"  --{o.name} <{o.valueName}>" : f"  -{o.shortName}, --{o.name} <{o.valueName}>";
+			sb.append(prefix);
+			if (!o.description.isEmpty) {
+				sb.append(f"  {o.description}");
+			}
+			string? dval = o.defaultValue;
+			if (dval != null) {
+				sb.append(f" [default: {dval}]");
+			}
+			if (o.required) {
+				sb.append(" [required]");
+			}
+			sb.appendLine();
+		}
+		sb.appendLine("  -h, --help  Show this help message");
+		return sb.toString();
+	}
+}

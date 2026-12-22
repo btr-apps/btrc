@@ -1,0 +1,63 @@
+//! High-resolution monotonic and wall-clock timestamps and EINTR-safe thread sleep.
+
+import Interop.Posix.Process;
+import Library.System.Error;
+
+const i64 NANOS_PER_MILLI = 1000000;
+const i64 NANOS_PER_SECOND = 1000000000;
+
+/// Monotonic, wall-clock, and sleep timing utilities.
+public class Clock {
+	/// Monotonic clock reading in nanoseconds (immune to wall-clock jumps).
+	public static i64 monotonicNanos() {
+		try {
+			return monotonicNanos();
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Monotonic clock reading in whole milliseconds.
+	public static i64 monotonicMillis() {
+		return Clock.monotonicNanos() / NANOS_PER_MILLI;
+	}
+
+	/// Real-time wall clock in nanoseconds since the Unix epoch (1970-01-01T00:00:00Z).
+	public static i64 realtimeNanos() {
+		try {
+			return wallNanos();
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Current Unix timestamp in whole seconds.
+	public static i64 unixSeconds() {
+		return Clock.realtimeNanos() / NANOS_PER_SECOND;
+	}
+
+	/// Current Unix timestamp in whole milliseconds.
+	public static i64 unixMillis() {
+		return Clock.realtimeNanos() / NANOS_PER_MILLI;
+	}
+
+	/// Suspends the calling thread for at least `nanos` nanoseconds, retrying on `EINTR`.
+	public static void sleepNanos(i64 nanos) {
+		if (nanos <= 0) {
+			return;
+		}
+		try {
+			sleepNanos(nanos);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Suspends the calling thread for at least `millis` milliseconds, retrying on `EINTR`.
+	public static void sleepMillis(i64 millis) {
+		if (millis <= 0) {
+			return;
+		}
+		Clock.sleepNanos(millis * NANOS_PER_MILLI);
+	}
+}

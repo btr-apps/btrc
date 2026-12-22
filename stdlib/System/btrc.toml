@@ -1,0 +1,160 @@
+# Declarative table packs, platform module filters, and supplementary POSIX bindings for Library.System.
+
+[[generate]]
+module = "Library.System.ErrorTable"
+schema = ["tables/platform_errors.btrd"]
+template = "tables/emit_errors.btrd"
+
+[[generate]]
+module = "Library.System.SignalTable"
+schema = ["tables/signals.btrd"]
+template = "tables/emit_signals.btrd"
+
+[[generate]]
+module = "Library.System.TerminalTable"
+schema = ["tables/terminal_vt.btrd"]
+template = "tables/emit_terminal_vt.btrd"
+
+[[generate]]
+module = "Library.System.PlatformTable"
+schema = ["tables/platform_dispatch.btrd"]
+template = "tables/emit_platform.btrd"
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android"]
+modules = [
+	"Error.btrc",
+	"Clock.btrc",
+	"Env.btrc",
+	"File.btrc",
+	"Directory.btrc",
+	"Process.btrc",
+	"Terminal.btrc",
+	"Power.btrc",
+	"Sync.btrc",
+]
+
+[[native.bindings]]
+module = "Library.System.RawPosix"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = [
+	"stdio.h",
+	"unistd.h",
+	"fcntl.h",
+	"errno.h",
+	"signal.h",
+	"spawn.h",
+	"poll.h",
+]
+symbols = [
+	"rename",
+	"fcntl",
+	"usleep",
+	"posix_spawn_file_actions_init",
+	"posix_spawn_file_actions_destroy",
+	"posix_spawn_file_actions_adddup2",
+	"posix_spawn_file_actions_addclose",
+	"posix_spawnp",
+	"F_GETFL",
+	"F_SETFL",
+	"F_SETFD",
+	"FD_CLOEXEC",
+	"F_DUPFD_CLOEXEC",
+	"O_NONBLOCK",
+	"O_EXCL",
+	"POLLIN",
+	"POLLHUP",
+	"POLLERR",
+	"_SC_PAGESIZE",
+	"EPERM",
+	"ENOENT",
+	"ESRCH",
+	"EIO",
+	"EBADF",
+	"EAGAIN",
+	"EWOULDBLOCK",
+	"ENOMEM",
+	"EACCES",
+	"EBUSY",
+	"EEXIST",
+	"EXDEV",
+	"ENOTDIR",
+	"EISDIR",
+	"EINVAL",
+	"EMFILE",
+	"ENOSPC",
+	"EROFS",
+	"EPIPE",
+	"EDEADLK",
+	"ENAMETOOLONG",
+	"ENOTEMPTY",
+	"ELOOP",
+	"EADDRINUSE",
+	"EADDRNOTAVAIL",
+	"ENETUNREACH",
+	"ECONNRESET",
+	"ENOTCONN",
+	"ETIMEDOUT",
+	"ECONNREFUSED",
+	"EHOSTUNREACH",
+	"EINPROGRESS",
+	"SIGHUP",
+	"SIGINT",
+	"SIGQUIT",
+	"SIGILL",
+	"SIGTRAP",
+	"SIGABRT",
+	"SIGBUS",
+	"SIGFPE",
+	"SIGKILL",
+	"SIGUSR1",
+	"SIGSEGV",
+	"SIGUSR2",
+	"SIGPIPE",
+	"SIGALRM",
+	"SIGTERM",
+	"SIGCHLD",
+	"SIGCONT",
+	"SIGSTOP",
+	"SIGTSTP",
+	"SIGTTIN",
+	"SIGTTOU",
+	"SIGURG",
+	"SIGXCPU",
+	"SIGXFSZ",
+	"SIGVTALRM",
+	"SIGPROF",
+	"SIGWINCH",
+]
+
+[native.bindings.overrides.fcntl]
+variadic = ["int"]
+
+[native.bindings.overrides.posix_spawn_file_actions_init]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawn_file_actions_destroy]
+status = "none"
+
+[native.bindings.overrides.posix_spawn_file_actions_adddup2]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawn_file_actions_addclose]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawnp]
+status = "nonZero"
+[native.bindings.overrides.posix_spawnp.parameters]
+arg0 = "out"
+arg2 = "nullable"
+arg3 = "nullable"
+
+[[native.bindings.records]]
+name = "SpawnFileActions"
+c-type = "posix_spawn_file_actions_t"
+
+[[native.bindings.records]]
+name = "SpawnAttr"
+c-type = "posix_spawnattr_t"
+alloc = false

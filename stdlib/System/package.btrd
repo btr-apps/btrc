@@ -1,0 +1,6 @@
+//! Safe cross-platform OS, filesystem, process, terminal, CLI, synchronization, and binary symbol standard library.
+
+package Library.System;
+
+dependency Library.Core;
+dependency Interop.Posix;

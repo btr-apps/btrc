@@ -1,0 +1,538 @@
+//! Strict RFC 3986 URL parser, relative resolver, serializer, percent-encoding, and query codec (pure-btrc).
+
+/// Parsed RFC 3986 URI/URL with strict IPv6 authority validation, relative resolution, and query helpers.
+public class Url {
+	public string scheme;
+	public string userInfo;
+	public string host;
+	public i32 port;
+	public string path;
+	public string query;
+	public string fragment;
+	public bool hasAuthority;
+	public bool hasQuery;
+	public bool hasFragment;
+
+	public Url(string scheme, string userInfo, string host, i32 port, string path, string query, string fragment, bool hasAuthority = true, bool hasQuery = false, bool hasFragment = false) {
+		self.scheme = scheme;
+		self.userInfo = userInfo;
+		self.host = host;
+		self.port = port;
+		self.path = path;
+		self.query = query;
+		self.fragment = fragment;
+		self.hasAuthority = hasAuthority;
+		self.hasQuery = hasQuery || !query.isEmpty;
+		self.hasFragment = hasFragment || !fragment.isEmpty;
+	}
+
+	static bool isAlpha(u8 ch) {
+		return (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122);
+	}
+
+	static bool isDigit(u8 ch) {
+		return ch >= 48 && ch <= 57;
+	}
+
+	static bool isUnreserved(u8 ch) {
+		return Url.isAlpha(ch) || Url.isDigit(ch) || ch == 45 || ch == 46 || ch == 95 || ch == 126;
+	}
+
+	static i32 hexValue(u8 ch) {
+		if (ch >= 48 && ch <= 57) {
+			return i32(ch - 48);
+		}
+		if (ch >= 65 && ch <= 70) {
+			return i32(ch - 55);
+		}
+		if (ch >= 97 && ch <= 102) {
+			return i32(ch - 87);
+		}
+		return -1;
+	}
+
+	static u8 hexDigitUpper(i32 v) {
+		return v < 10 ? u8(48 + v) : u8(55 + v);
+	}
+
+	static void rejectControlOrSpace(string input, string what) {
+		for (i64 i = 0; i < input.length; i += 1) {
+			u8 ch = input.byteAt(i);
+			if (ch <= 32 || ch == 127) {
+				throw FormatError(f"{what} contains control or whitespace characters");
+			}
+		}
+	}
+
+	static bool isValidScheme(string s) {
+		if (s.isEmpty || !Url.isAlpha(s.byteAt(0))) {
+			return false;
+		}
+		for (i64 i = 1; i < s.length; i += 1) {
+			u8 ch = s.byteAt(i);
+			if (!Url.isAlpha(ch) && !Url.isDigit(ch) && ch != 43 && ch != 45 && ch != 46) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Strict ASCII-digits-only port parser (`0..65535`; rejects `+`, `-`, spaces, or non-digits).
+	static i32 parsePortStrict(string pStr) {
+		if (pStr.isEmpty || pStr.length > 5) {
+			throw FormatError(f"invalid URL port '{pStr}'");
+		}
+		i32 acc = 0;
+		for (i64 i = 0; i < pStr.length; i += 1) {
+			u8 ch = pStr.byteAt(i);
+			if (ch < 48 || ch > 57) {
+				throw FormatError(f"invalid URL port '{pStr}'");
+			}
+			acc = acc * 10 + i32(ch - 48);
+		}
+		if (acc > 65535) {
+			throw FormatError(f"URL port out of range '{pStr}'");
+		}
+		return acc;
+	}
+
+	static bool isValidIPv4Literal(string text) {
+		Vector<string> parts = text.split(".");
+		if (parts.length != 4) {
+			return false;
+		}
+		for (i64 i = 0; i < 4; i += 1) {
+			string p = parts[i];
+			if (p.isEmpty || p.length > 3 || (p.length > 1 && p.byteAt(0) == 48)) {
+				return false;
+			}
+			i32 acc = 0;
+			for (i64 j = 0; j < p.length; j += 1) {
+				u8 ch = p.byteAt(j);
+				if (ch < 48 || ch > 57) {
+					return false;
+				}
+				acc = acc * 10 + i32(ch - 48);
+			}
+			if (acc > 255) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static i64 countIPv6Side(string side, bool allowEmbeddedV4) {
+		if (side.isEmpty) {
+			return 0;
+		}
+		Vector<string> parts = side.split(":");
+		i64 groups = 0;
+		for (i64 i = 0; i < parts.length; i += 1) {
+			string tok = parts[i];
+			if (allowEmbeddedV4 && i == parts.length - 1 && tok.contains(".")) {
+				if (!Url.isValidIPv4Literal(tok)) {
+					return -1;
+				}
+				groups += 2;
+				continue;
+			}
+			if (tok.isEmpty || tok.length > 4) {
+				return -1;
+			}
+			for (i64 j = 0; j < tok.length; j += 1) {
+				if (Url.hexValue(tok.byteAt(j)) < 0) {
+					return -1;
+				}
+			}
+			groups += 1;
+		}
+		return groups;
+	}
+
+	/// Pure-btrc strict RFC 4291 IPv6 literal validator (no POSIX dependency).
+	static bool isValidIPv6Literal(string text) {
+		if (text.isEmpty) {
+			return false;
+		}
+		i64 dbl = text.indexOf("::");
+		if (dbl >= 0) {
+			if (text.indexOf("::", dbl + 2) >= 0) {
+				return false;
+			}
+			i64 left = Url.countIPv6Side(text.slice(0, dbl), false);
+			i64 right = Url.countIPv6Side(text.slice(dbl + 2, text.length), true);
+			return left >= 0 && right >= 0 && left + right < 8;
+		}
+		return Url.countIPv6Side(text, true) == 8;
+	}
+
+	static (string, string, i32) parseAuthority(string auth) {
+		string userInfo = "";
+		string hostPort = auth;
+		i64 at = auth.lastIndexOf("@");
+		if (at >= 0) {
+			userInfo = auth.slice(0, at);
+			hostPort = auth.slice(at + 1, auth.length);
+		}
+		string host = "";
+		i32 port = -1;
+		if (hostPort.startsWith("[")) {
+			i64 close = hostPort.indexOf("]");
+			if (close < 0) {
+				throw FormatError("unterminated IPv6 literal in URL host");
+			}
+			string v6Lit = hostPort.slice(1, close).toLowerAscii();
+			if (!Url.isValidIPv6Literal(v6Lit)) {
+				throw FormatError(f"invalid IPv6 literal '[{v6Lit}]' in URL host");
+			}
+			host = v6Lit;
+			string after = hostPort.slice(close + 1, hostPort.length);
+			if (!after.isEmpty) {
+				if (!after.startsWith(":")) {
+					throw FormatError("invalid characters after IPv6 literal in URL");
+				}
+				string pStr = after.slice(1, after.length);
+				if (!pStr.isEmpty) {
+					port = Url.parsePortStrict(pStr);
+				}
+			}
+		} else {
+			if (hostPort.contains("[") || hostPort.contains("]")) {
+				throw FormatError(f"misplaced bracket in URL host '{hostPort}'");
+			}
+			i64 colon = hostPort.indexOf(":");
+			if (colon >= 0) {
+				host = hostPort.slice(0, colon).toLowerAscii();
+				string pStr = hostPort.slice(colon + 1, hostPort.length);
+				if (pStr.contains(":")) {
+					throw FormatError(f"unbracketed colon in URL host '{hostPort}'");
+				}
+				if (!pStr.isEmpty) {
+					port = Url.parsePortStrict(pStr);
+				}
+			} else {
+				host = hostPort.toLowerAscii();
+			}
+		}
+		return (userInfo, host, port);
+	}
+
+	static i64 findSchemeColon(string s) {
+		for (i64 i = 0; i < s.length; i += 1) {
+			u8 ch = s.byteAt(i);
+			if (ch == 58) {
+				return i;
+			}
+			if (ch == 47 || ch == 63 || ch == 35) {
+				return -1;
+			}
+		}
+		return -1;
+	}
+
+	static Url parseParts(string input, bool requireScheme) {
+		string rest = input;
+		string fragment = "";
+		bool hasFrag = false;
+		i64 hash = rest.indexOf("#");
+		if (hash >= 0) {
+			fragment = rest.slice(hash + 1, rest.length);
+			rest = rest.slice(0, hash);
+			hasFrag = true;
+		}
+		string query = "";
+		bool hasQuery = false;
+		i64 qm = rest.indexOf("?");
+		if (qm >= 0) {
+			query = rest.slice(qm + 1, rest.length);
+			rest = rest.slice(0, qm);
+			hasQuery = true;
+		}
+		string scheme = "";
+		i64 colon = Url.findSchemeColon(rest);
+		if (colon >= 0) {
+			string cand = rest.slice(0, colon);
+			if (!Url.isValidScheme(cand)) {
+				throw FormatError(f"invalid URL scheme '{cand}'");
+			}
+			scheme = cand.toLowerAscii();
+			rest = rest.slice(colon + 1, rest.length);
+		} else {
+			if (requireScheme) {
+				throw FormatError("URL missing scheme");
+			}
+		}
+		string userInfo = "";
+		string host = "";
+		i32 port = -1;
+		bool hasAuth = false;
+		string path = "";
+		if (rest.startsWith("//")) {
+			hasAuth = true;
+			string afterSlashes = rest.slice(2, rest.length);
+			i64 slash = afterSlashes.indexOf("/");
+			string authStr = slash >= 0 ? afterSlashes.slice(0, slash) : afterSlashes;
+			path = slash >= 0 ? afterSlashes.slice(slash, afterSlashes.length) : "";
+			var (u, h, p) = Url.parseAuthority(authStr);
+			userInfo = u;
+			host = h;
+			port = p;
+		} else {
+			path = rest;
+		}
+		return Url(scheme, userInfo, host, port, path, query, fragment, hasAuth, hasQuery, hasFrag);
+	}
+
+	/// Parses an absolute RFC 3986 URL (requiring a valid scheme), throwing `FormatError` on invalid syntax.
+	public static Url parse(string input) {
+		if (input.isEmpty) {
+			throw FormatError("empty URL");
+		}
+		Url.rejectControlOrSpace(input, "URL");
+		return Url.parseParts(input, true);
+	}
+
+	/// Returns the explicit port, or the scheme's default well-known port (`-1` if unknown).
+	public i32 effectivePort() {
+		if (self.port >= 0) {
+			return self.port;
+		}
+		if (self.scheme == "http" || self.scheme == "ws") {
+			return 80;
+		}
+		if (self.scheme == "https" || self.scheme == "wss") {
+			return 443;
+		}
+		if (self.scheme == "ftp") {
+			return 21;
+		}
+		if (self.scheme == "ssh") {
+			return 22;
+		}
+		return -1;
+	}
+
+	/// Serializes this URL back into canonical RFC 3986 string form.
+	public string toString() {
+		StringBuilder sb = StringBuilder();
+		if (!self.scheme.isEmpty) {
+			sb.append(self.scheme);
+			sb.append(":");
+		}
+		if (self.hasAuthority) {
+			sb.append("//");
+			if (!self.userInfo.isEmpty) {
+				sb.append(self.userInfo);
+				sb.append("@");
+			}
+			if (self.host.contains(":")) {
+				sb.append("[");
+				sb.append(self.host);
+				sb.append("]");
+			} else {
+				sb.append(self.host);
+			}
+			if (self.port >= 0) {
+				sb.append(":");
+				sb.appendNumber(self.port);
+			}
+		}
+		sb.append(self.path);
+		if (self.hasQuery) {
+			sb.append("?");
+			sb.append(self.query);
+		}
+		if (self.hasFragment) {
+			sb.append("#");
+			sb.append(self.fragment);
+		}
+		return sb.toString();
+	}
+
+	/// RFC 3986 §5.2.4 `remove_dot_segments`.
+	static string removeDotSegments(string path) {
+		Vector<string> out = Vector<string>();
+		string buf = path;
+		while (!buf.isEmpty) {
+			if (buf.startsWith("../")) {
+				buf = buf.slice(3, buf.length);
+				continue;
+			}
+			if (buf.startsWith("./")) {
+				buf = buf.slice(2, buf.length);
+				continue;
+			}
+			if (buf.startsWith("/./")) {
+				buf = "/" + buf.slice(3, buf.length);
+				continue;
+			}
+			if (buf == "/.") {
+				buf = "/";
+				continue;
+			}
+			if (buf.startsWith("/../")) {
+				buf = "/" + buf.slice(4, buf.length);
+				if (out.length > 0) {
+					out.pop();
+				}
+				continue;
+			}
+			if (buf == "/..") {
+				buf = "/";
+				if (out.length > 0) {
+					out.pop();
+				}
+				continue;
+			}
+			if (buf == "." || buf == "..") {
+				buf = "";
+				continue;
+			}
+			i64 startSearch = buf.startsWith("/") ? 1 : 0;
+			i64 nxt = buf.indexOf("/", startSearch);
+			if (nxt < 0) {
+				out.push(buf);
+				buf = "";
+			} else {
+				out.push(buf.slice(0, nxt));
+				buf = buf.slice(nxt, buf.length);
+			}
+		}
+		return string.join(out, "");
+	}
+
+	/// Resolves a relative or absolute RFC 3986 reference against `self` as base URL.
+	public Url resolve(string reference) {
+		Url.rejectControlOrSpace(reference, "URL reference");
+		Url r = Url.parseParts(reference, false);
+		if (!r.scheme.isEmpty) {
+			return Url(r.scheme, r.userInfo, r.host, r.port, Url.removeDotSegments(r.path), r.query, r.fragment, r.hasAuthority, r.hasQuery, r.hasFragment);
+		}
+		if (r.hasAuthority) {
+			return Url(self.scheme, r.userInfo, r.host, r.port, Url.removeDotSegments(r.path), r.query, r.fragment, true, r.hasQuery, r.hasFragment);
+		}
+		string tPath = "";
+		string tQuery = "";
+		bool tHasQuery = false;
+		if (r.path.isEmpty) {
+			tPath = self.path;
+			if (r.hasQuery) {
+				tQuery = r.query;
+				tHasQuery = true;
+			} else {
+				tQuery = self.query;
+				tHasQuery = self.hasQuery;
+			}
+		} else {
+			if (r.path.startsWith("/")) {
+				tPath = Url.removeDotSegments(r.path);
+			} else {
+				string merged = "";
+				if (self.hasAuthority && self.path.isEmpty) {
+					merged = "/" + r.path;
+				} else {
+					i64 lastSlash = self.path.lastIndexOf("/");
+					if (lastSlash >= 0) {
+						merged = self.path.slice(0, lastSlash + 1) + r.path;
+					} else {
+						merged = r.path;
+					}
+				}
+				tPath = Url.removeDotSegments(merged);
+			}
+			tQuery = r.query;
+			tHasQuery = r.hasQuery;
+		}
+		return Url(self.scheme, self.userInfo, self.host, self.port, tPath, tQuery, r.fragment, self.hasAuthority, tHasQuery, r.hasFragment);
+	}
+
+	/// Percent-encodes bytes outside RFC 3986 unreserved set (`A-Za-z0-9-._~`).
+	public static string percentEncode(string value, bool encodeSlash = true) {
+		StringBuilder sb = StringBuilder(value.length);
+		for (i64 i = 0; i < value.length; i += 1) {
+			u8 ch = value.byteAt(i);
+			if (Url.isUnreserved(ch) || (!encodeSlash && ch == 47)) {
+				sb.appendByte(ch);
+			} else {
+				sb.appendByte(37);
+				sb.appendByte(Url.hexDigitUpper(i32((ch >> 4) & 0x0F)));
+				sb.appendByte(Url.hexDigitUpper(i32(ch & 0x0F)));
+			}
+		}
+		return sb.toString();
+	}
+
+	/// Decodes `%XX` percent-encoded sequences, throwing `FormatError` on malformed escapes.
+	public static string percentDecode(string value, bool plusAsSpace = false) {
+		StringBuilder sb = StringBuilder(value.length);
+		i64 i = 0;
+		i64 n = value.length;
+		while (i < n) {
+			u8 ch = value.byteAt(i);
+			if (plusAsSpace && ch == 43) {
+				sb.appendByte(32);
+				i += 1;
+				continue;
+			}
+			if (ch == 37) {
+				if (i + 2 >= n) {
+					throw FormatError("truncated percent-escape in URL");
+				}
+				i32 hi = Url.hexValue(value.byteAt(i + 1));
+				i32 lo = Url.hexValue(value.byteAt(i + 2));
+				if (hi < 0 || lo < 0) {
+					throw FormatError("invalid hex digit in percent-escape");
+				}
+				sb.appendByte(u8((hi << 4) | lo));
+				i += 3;
+				continue;
+			}
+			sb.appendByte(ch);
+			i += 1;
+		}
+		return sb.toString();
+	}
+
+	/// Parses a `k1=v1&k2=v2` query string into ordered `(key, value)` pairs.
+	public static Vector<(string, string)> parseQuery(string query) {
+		Vector<(string, string)> pairs = Vector<(string, string)>();
+		if (query.isEmpty) {
+			return pairs;
+		}
+		string q = query.startsWith("?") ? query.slice(1, query.length) : query;
+		if (q.isEmpty) {
+			return pairs;
+		}
+		Vector<string> parts = q.split("&");
+		for (i64 i = 0; i < parts.length; i += 1) {
+			string part = parts[i];
+			if (part.isEmpty) {
+				continue;
+			}
+			i64 eq = part.indexOf("=");
+			if (eq < 0) {
+				pairs.push((Url.percentDecode(part, true), ""));
+			} else {
+				string k = Url.percentDecode(part.slice(0, eq), true);
+				string v = Url.percentDecode(part.slice(eq + 1, part.length), true);
+				pairs.push((k, v));
+			}
+		}
+		return pairs;
+	}
+
+	/// Encodes `(key, value)` pairs into a percent-encoded query string.
+	public static string encodeQuery(Vector<(string, string)> pairs) {
+		StringBuilder sb = StringBuilder();
+		for (i64 i = 0; i < pairs.length; i += 1) {
+			if (i > 0) {
+				sb.appendByte(38);
+			}
+			var (k, v) = pairs[i];
+			sb.append(Url.percentEncode(k, true));
+			sb.appendByte(61);
+			sb.append(Url.percentEncode(v, true));
+		}
+		return sb.toString();
+	}
+}

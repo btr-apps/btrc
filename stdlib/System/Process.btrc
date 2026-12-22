@@ -1,0 +1,595 @@
+//! Shell quoting/splitting, child process handles (`@closes`), host signals, and `poll()`-driven piped execution.
+
+import Interop.Posix.Fd;
+import Interop.Posix.Process;
+import Library.System.Env;
+import Library.System.Error;
+import Library.System.File;
+import Library.System.RawPosix;
+
+const i64 PIPE_READ_CHUNK = 8192;
+
+/// Pure-btrc POSIX shell argument quoting, joining, and splitting utilities.
+public class ShellWords {
+	static bool isSafeChar(u8 ch) {
+		if ((ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)) {
+			return true;
+		}
+		return ch == 95 || ch == 64 || ch == 37 || ch == 43 || ch == 61 || ch == 58 || ch == 44 || ch == 46 || ch == 47 || ch == 45;
+	}
+
+	static bool isSpace(u8 ch) {
+		return ch == 32 || ch == 9 || ch == 10 || ch == 13;
+	}
+
+	/// Quotes a single argument safely for POSIX `/bin/sh`.
+	public static string quote(string arg) {
+		if (arg.isEmpty) {
+			return "''";
+		}
+		bool needsQuote = false;
+		for (i64 i = 0; i < arg.length; i += 1) {
+			if (!ShellWords.isSafeChar(arg.byteAt(i))) {
+				needsQuote = true;
+				break;
+			}
+		}
+		if (!needsQuote) {
+			return arg;
+		}
+		StringBuilder sb = StringBuilder(arg.length + 4);
+		sb.appendByte(39);
+		for (i64 i = 0; i < arg.length; i += 1) {
+			u8 ch = arg.byteAt(i);
+			if (ch == 39) {
+				sb.append("'\\''");
+			} else {
+				sb.appendByte(ch);
+			}
+		}
+		sb.appendByte(39);
+		return sb.toString();
+	}
+
+	/// Quotes and joins `args` with spaces into a POSIX shell command string.
+	public static string join(Vector<string> args) {
+		Vector<string> quoted = Vector<string>(args.length);
+		for (i64 i = 0; i < args.length; i += 1) {
+			quoted.push(ShellWords.quote(args[i]));
+		}
+		return string.join(quoted, " ");
+	}
+
+	/// Splits a POSIX shell command line into words, honoring single quotes, double quotes, and escapes.
+	public static Vector<string> split(string line) {
+		Vector<string> out = Vector<string>();
+		StringBuilder cur = StringBuilder();
+		bool inToken = false;
+		i64 i = 0;
+		i64 n = line.length;
+		while (i < n) {
+			u8 ch = line.byteAt(i);
+			if (ShellWords.isSpace(ch)) {
+				if (inToken) {
+					out.push(cur.toString());
+					cur.clear();
+					inToken = false;
+				}
+				i += 1;
+				continue;
+			}
+			inToken = true;
+			if (ch == 39) {
+				i += 1;
+				bool closed = false;
+				while (i < n) {
+					u8 c = line.byteAt(i);
+					i += 1;
+					if (c == 39) {
+						closed = true;
+						break;
+					}
+					cur.appendByte(c);
+				}
+				if (!closed) {
+					throw FormatError("unterminated single-quoted string");
+				}
+				continue;
+			}
+			if (ch == 34) {
+				i += 1;
+				bool closed = false;
+				while (i < n) {
+					u8 c = line.byteAt(i);
+					i += 1;
+					if (c == 34) {
+						closed = true;
+						break;
+					}
+					if (c == 92 && i < n) {
+						u8 nxt = line.byteAt(i);
+						if (nxt == 34 || nxt == 92 || nxt == 36 || nxt == 96) {
+							cur.appendByte(nxt);
+							i += 1;
+							continue;
+						}
+						if (nxt == 10) {
+							i += 1;
+							continue;
+						}
+					}
+					cur.appendByte(c);
+				}
+				if (!closed) {
+					throw FormatError("unterminated double-quoted string");
+				}
+				continue;
+			}
+			if (ch == 92) {
+				if (i + 1 >= n) {
+					throw FormatError("trailing backslash in shell command");
+				}
+				u8 nxt = line.byteAt(i + 1);
+				if (nxt != 10) {
+					cur.appendByte(nxt);
+				}
+				i += 2;
+				continue;
+			}
+			cur.appendByte(ch);
+			i += 1;
+		}
+		if (inToken) {
+			out.push(cur.toString());
+		}
+		return out;
+	}
+}
+
+/// Captured exit status and standard output/error streams of a completed child process.
+public class ProcessOutput {
+	public i32 exitCode;
+	public i32 signal;
+	public string stdout;
+	public string stderr;
+
+	public ProcessOutput(i32 exitCode, i32 signal, string stdout, string stderr) {
+		self.exitCode = exitCode;
+		self.signal = signal;
+		self.stdout = stdout;
+		self.stderr = stderr;
+	}
+
+	/// True when the child exited normally with exit status 0.
+	public bool success { get => self.exitCode == 0 && self.signal == 0; }
+}
+
+/// Maps any canonical POSIX signal name directly to the live host OS `<signal.h>` number (`-1` if unknown).
+public i32 hostSignalNumber(string name) {
+	if (name == "SIGHUP") {
+		return i32(SIGHUP());
+	}
+	if (name == "SIGINT") {
+		return i32(SIGINT());
+	}
+	if (name == "SIGQUIT") {
+		return i32(SIGQUIT());
+	}
+	if (name == "SIGILL") {
+		return i32(SIGILL());
+	}
+	if (name == "SIGTRAP") {
+		return i32(SIGTRAP());
+	}
+	if (name == "SIGABRT") {
+		return i32(SIGABRT());
+	}
+	if (name == "SIGBUS") {
+		return i32(SIGBUS());
+	}
+	if (name == "SIGFPE") {
+		return i32(SIGFPE());
+	}
+	if (name == "SIGKILL") {
+		return i32(SIGKILL());
+	}
+	if (name == "SIGUSR1") {
+		return i32(SIGUSR1());
+	}
+	if (name == "SIGSEGV") {
+		return i32(SIGSEGV());
+	}
+	if (name == "SIGUSR2") {
+		return i32(SIGUSR2());
+	}
+	if (name == "SIGPIPE") {
+		return i32(SIGPIPE());
+	}
+	if (name == "SIGALRM") {
+		return i32(SIGALRM());
+	}
+	if (name == "SIGTERM") {
+		return i32(SIGTERM());
+	}
+	if (name == "SIGCHLD") {
+		return i32(SIGCHLD());
+	}
+	if (name == "SIGCONT") {
+		return i32(SIGCONT());
+	}
+	if (name == "SIGSTOP") {
+		return i32(SIGSTOP());
+	}
+	if (name == "SIGTSTP") {
+		return i32(SIGTSTP());
+	}
+	if (name == "SIGTTIN") {
+		return i32(SIGTTIN());
+	}
+	if (name == "SIGTTOU") {
+		return i32(SIGTTOU());
+	}
+	if (name == "SIGURG") {
+		return i32(SIGURG());
+	}
+	if (name == "SIGXCPU") {
+		return i32(SIGXCPU());
+	}
+	if (name == "SIGXFSZ") {
+		return i32(SIGXFSZ());
+	}
+	if (name == "SIGVTALRM") {
+		return i32(SIGVTALRM());
+	}
+	if (name == "SIGPROF") {
+		return i32(SIGPROF());
+	}
+	if (name == "SIGWINCH") {
+		return i32(SIGWINCH());
+	}
+	return -1;
+}
+
+/// Owned child process handle (`@closes`) supporting `wait`, `tryWait`, and `kill`.
+public class ChildProcess {
+	private i32 childPid;
+	private bool waited = false;
+	private i32 cachedExit = 0;
+	private i32 cachedSignal = 0;
+
+	ChildProcess(i32 pid) {
+		self.childPid = pid;
+	}
+
+	~ChildProcess() {
+		if (!self.waited) {
+			try {
+				self.wait();
+			} catch (IError ignored) {
+				self.waited = true;
+			}
+		}
+	}
+
+	static (i32, i32) decodeWaitStatus(i32 rawStatus) {
+		i32 sig = rawStatus & 127;
+		if (sig == 0) {
+			return ((rawStatus >> 8) & 255, 0);
+		}
+		return (128 + sig, sig);
+	}
+
+	/// OS process ID of the spawned child.
+	@noThrow public i32 pid() {
+		return self.childPid;
+	}
+
+	/// Termination signal if killed by signal, or `0` if exited normally.
+	@noThrow public i32 terminationSignal() {
+		return self.cachedSignal;
+	}
+
+	/// Blocks until the child process exits and returns its exit code.
+	public i32 wait() {
+		if (self.waited) {
+			return self.cachedExit;
+		}
+		while (true) {
+			try {
+				var (wpid, rawStatus) = waitProcess(self.childPid, 0);
+				if (wpid == self.childPid) {
+					var (code, sig) = ChildProcess.decodeWaitStatus(rawStatus);
+					self.cachedExit = code;
+					self.cachedSignal = sig;
+					self.waited = true;
+					return code;
+				}
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e);
+			}
+		}
+		return self.cachedExit;
+	}
+
+	/// Polls the child without blocking, returning its exit code if finished or `null` if still running.
+	public i32? tryWait() {
+		if (self.waited) {
+			return self.cachedExit;
+		}
+		try {
+			var (wpid, rawStatus) = waitProcess(self.childPid, waitNoHangFlag());
+			if (wpid == 0) {
+				return null;
+			}
+			var (code, sig) = ChildProcess.decodeWaitStatus(rawStatus);
+			self.cachedExit = code;
+			self.cachedSignal = sig;
+			self.waited = true;
+			return code;
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Sends signal number `sig` (default `SIGTERM`) to the child process.
+	public void kill(i32 sig = 15) {
+		if (self.waited) {
+			return;
+		}
+		try {
+			sendSignal(self.childPid, sig);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Sends a named POSIX signal resolved directly against the host OS `<signal.h>`.
+	public void killByName(string signalName) {
+		i32 num = hostSignalNumber(signalName);
+		if (num <= 0) {
+			throw InvalidArgumentError(f"unknown POSIX signal '{signalName}'");
+		}
+		self.kill(num);
+	}
+
+	/// Releases child resources, waiting if not yet reaped. Safe to call more than once.
+	@closes @noThrow public void close() {
+		if (!self.waited) {
+			try {
+				self.wait();
+			} catch (IError ignored) {
+				self.waited = true;
+			}
+		}
+	}
+}
+
+/// Process spawning and captured execution over `posix_spawnp`, `FD_CLOEXEC` pipes, and `poll()`.
+public class Process {
+	static Vector<string> defaultEnv() {
+		Vector<string> keys = ["PATH", "HOME", "TMPDIR", "USER", "LANG", "LC_ALL", "TERM", "SHELL"];
+		Vector<string> out = Vector<string>();
+		bool sawPath = false;
+		for (i64 i = 0; i < keys.length; i += 1) {
+			string k = keys[i];
+			string? v = Env.get(k);
+			if (v != null) {
+				out.push(f"{k}={v}");
+				if (k == "PATH") {
+					sawPath = true;
+				}
+			}
+		}
+		if (!sawPath) {
+			out.push("PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+		}
+		return out;
+	}
+
+	static Vector<string> buildArgv(string program, Vector<string> args) {
+		Vector<string> argv = Vector<string>(args.length + 1);
+		argv.push(program);
+		for (i64 i = 0; i < args.length; i += 1) {
+			argv.push(args[i]);
+		}
+		return argv;
+	}
+
+	static void setNonBlocking(i32 fd) {
+		try {
+			i32 cur = fcntl(fd, i32(F_GETFL()), 0);
+			fcntl(fd, i32(F_SETFL()), cur | i32(O_NONBLOCK()));
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Duplicates `raw` to a `FD_CLOEXEC` descriptor guaranteed >= 3 (preventing fd 1/2 collisions).
+	static FileDescriptor dupSafePipeEnd(i32 raw) {
+		try {
+			i32 moved = fcntl(raw, i32(F_DUPFD_CLOEXEC()), 3);
+			return FileDescriptor(moved);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	static (string, string) drainTwoPipes(FileDescriptor outReader, FileDescriptor errReader) {
+		i32 outFd = 0;
+		i32 errFd = 0;
+		try {
+			outFd = outReader.raw();
+			errFd = errReader.raw();
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+		Process.setNonBlocking(outFd);
+		Process.setNonBlocking(errFd);
+		StringBuilder outSb = StringBuilder();
+		StringBuilder errSb = StringBuilder();
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(PIPE_READ_CHUNK);
+		bool outDone = false;
+		bool errDone = false;
+		bool pollErrNext = false;
+		i16 mask = i16(POLLIN());
+		while (!outDone || !errDone) {
+			bool progressed = false;
+			if (!outDone) {
+				try {
+					i64 n = outReader.readBytes(buf);
+					if (n == 0) {
+						outDone = true;
+						progressed = true;
+					} else {
+						if (n > 0) {
+							outSb.appendBytes(buf, n);
+							progressed = true;
+						}
+					}
+				} catch (PlatformError e) {
+					SystemErrorKind k = SystemError.kindFromErrno(e.code);
+					if (k != SystemErrorKind.Interrupted && k != SystemErrorKind.WouldBlock) {
+						throw SystemError.fromPlatformError(e);
+					}
+				}
+			}
+			if (!errDone) {
+				try {
+					i64 n = errReader.readBytes(buf);
+					if (n == 0) {
+						errDone = true;
+						progressed = true;
+					} else {
+						if (n > 0) {
+							errSb.appendBytes(buf, n);
+							progressed = true;
+						}
+					}
+				} catch (PlatformError e) {
+					SystemErrorKind k = SystemError.kindFromErrno(e.code);
+					if (k != SystemErrorKind.Interrupted && k != SystemErrorKind.WouldBlock) {
+						throw SystemError.fromPlatformError(e);
+					}
+				}
+			}
+			if (!progressed && (!outDone || !errDone)) {
+				if (!outDone && !errDone) {
+					i32 waitFd = pollErrNext ? errFd : outFd;
+					pollErrNext = !pollErrNext;
+					pollDescriptor(waitFd, mask, 5);
+				} else {
+					i32 onlyFd = !outDone ? outFd : errFd;
+					pollDescriptor(onlyFd, mask, -1);
+				}
+			}
+		}
+		return (outSb.toString(), errSb.toString());
+	}
+
+	/// Spawns `program` with `args` (excluding `argv[0]`) inheriting stdio, returning a `ChildProcess`.
+	public static ChildProcess spawn(string program, Vector<string> args, Vector<string>? env = null) {
+		Vector<string> argv = Process.buildArgv(program, args);
+		Vector<string> envp = env != null ? env : Process.defaultEnv();
+		try {
+			i32 childPid = spawnProcessPath(program, argv, envp);
+			return ChildProcess(childPid);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, program);
+		}
+	}
+
+	/// Runs `program` with `args`, capturing both stdout and stderr via `FD_CLOEXEC` pipes (>= 3) and `poll()`.
+	public static ProcessOutput run(string program, Vector<string> args, Vector<string>? env = null) {
+		Vector<string> argv = Process.buildArgv(program, args);
+		Vector<string> envp = env != null ? env : Process.defaultEnv();
+		FileDescriptor? outReader = null;
+		FileDescriptor? outWriter = null;
+		FileDescriptor? errReader = null;
+		FileDescriptor? errWriter = null;
+		try {
+			try {
+				PipePair rawOut = PipePair.create();
+				try {
+					outReader = Process.dupSafePipeEnd(rawOut.reader.raw());
+					outWriter = Process.dupSafePipeEnd(rawOut.writer.raw());
+				} finally {
+					rawOut.close();
+				}
+				PipePair rawErr = PipePair.create();
+				try {
+					errReader = Process.dupSafePipeEnd(rawErr.reader.raw());
+					errWriter = Process.dupSafePipeEnd(rawErr.writer.raw());
+				} finally {
+					rawErr.close();
+				}
+			} catch (PlatformError e) {
+				throw SystemError.fromPlatformError(e, program);
+			}
+			if (outReader == null || outWriter == null || errReader == null || errWriter == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "pipe", program, "failed to create process pipes");
+			}
+
+			SpawnFileActions actions = SpawnFileActions();
+			try {
+				posix_spawn_file_actions_init(actions);
+			} catch (PlatformError e) {
+				throw SystemError.fromPlatformError(e, program);
+			}
+			i32 childPid = -1;
+			try {
+				try {
+					i32 ow = outWriter.raw();
+					i32 ew = errWriter.raw();
+					i32 orFd = outReader.raw();
+					i32 erFd = errReader.raw();
+					posix_spawn_file_actions_adddup2(actions, ow, 1);
+					posix_spawn_file_actions_adddup2(actions, ew, 2);
+					if (orFd > 2) {
+						posix_spawn_file_actions_addclose(actions, orFd);
+					}
+					if (ow > 2) {
+						posix_spawn_file_actions_addclose(actions, ow);
+					}
+					if (erFd > 2) {
+						posix_spawn_file_actions_addclose(actions, erFd);
+					}
+					if (ew > 2) {
+						posix_spawn_file_actions_addclose(actions, ew);
+					}
+					childPid = posix_spawnp(program, actions, null, argv, envp);
+				} catch (PlatformError e) {
+					throw SystemError.fromPlatformError(e, program);
+				}
+			} finally {
+				posix_spawn_file_actions_destroy(actions);
+			}
+
+			outWriter.close();
+			outWriter = null;
+			errWriter.close();
+			errWriter = null;
+
+			ChildProcess child = ChildProcess(childPid);
+			try {
+				var (outText, errText) = Process.drainTwoPipes(outReader, errReader);
+				i32 code = child.wait();
+				return ProcessOutput(code, child.terminationSignal(), outText, errText);
+			} finally {
+				child.close();
+			}
+		} finally {
+			errWriter?.close();
+			errReader?.close();
+			outWriter?.close();
+			outReader?.close();
+		}
+	}
+
+	/// Runs `program` with `args` (discarding captured output) and returns its exit code.
+	public static i32 exec(string program, Vector<string> args, Vector<string>? env = null) {
+		return Process.run(program, args, env).exitCode;
+	}
+}

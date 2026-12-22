@@ -1,0 +1,136 @@
+//! Declarative VT100/ANSI SGR and CSI terminal control sequence table.
+
+@schema(
+	fields = "category, key, code, description",
+	required = "category, key, code, description",
+	types = "category:text, key:text, code:text, description:text"
+)
+schema vt_entry;
+
+// SGR styles
+@row("vt_entry", category = "sgr_style", key = "reset", code = "0", description = "reset all attributes")
+row StyleReset;
+@row("vt_entry", category = "sgr_style", key = "bold", code = "1", description = "bold or increased intensity")
+row StyleBold;
+@row("vt_entry", category = "sgr_style", key = "dim", code = "2", description = "faint or decreased intensity")
+row StyleDim;
+@row("vt_entry", category = "sgr_style", key = "italic", code = "3", description = "italic text")
+row StyleItalic;
+@row("vt_entry", category = "sgr_style", key = "underline", code = "4", description = "underlined text")
+row StyleUnderline;
+@row("vt_entry", category = "sgr_style", key = "blink", code = "5", description = "slow blink")
+row StyleBlink;
+@row("vt_entry", category = "sgr_style", key = "inverse", code = "7", description = "swap foreground and background")
+row StyleInverse;
+@row("vt_entry", category = "sgr_style", key = "hidden", code = "8", description = "concealed text")
+row StyleHidden;
+@row("vt_entry", category = "sgr_style", key = "strikethrough", code = "9", description = "crossed-out text")
+row StyleStrike;
+
+// SGR standard foreground colors
+@row("vt_entry", category = "sgr_fg", key = "black", code = "30", description = "foreground black")
+row FgBlack;
+@row("vt_entry", category = "sgr_fg", key = "red", code = "31", description = "foreground red")
+row FgRed;
+@row("vt_entry", category = "sgr_fg", key = "green", code = "32", description = "foreground green")
+row FgGreen;
+@row("vt_entry", category = "sgr_fg", key = "yellow", code = "33", description = "foreground yellow")
+row FgYellow;
+@row("vt_entry", category = "sgr_fg", key = "blue", code = "34", description = "foreground blue")
+row FgBlue;
+@row("vt_entry", category = "sgr_fg", key = "magenta", code = "35", description = "foreground magenta")
+row FgMagenta;
+@row("vt_entry", category = "sgr_fg", key = "cyan", code = "36", description = "foreground cyan")
+row FgCyan;
+@row("vt_entry", category = "sgr_fg", key = "white", code = "37", description = "foreground white")
+row FgWhite;
+@row("vt_entry", category = "sgr_fg", key = "default", code = "39", description = "default foreground")
+row FgDefault;
+
+// SGR bright foreground colors
+@row("vt_entry", category = "sgr_fg", key = "bright_black", code = "90", description = "foreground bright black")
+row FgBrightBlack;
+@row("vt_entry", category = "sgr_fg", key = "bright_red", code = "91", description = "foreground bright red")
+row FgBrightRed;
+@row("vt_entry", category = "sgr_fg", key = "bright_green", code = "92", description = "foreground bright green")
+row FgBrightGreen;
+@row("vt_entry", category = "sgr_fg", key = "bright_yellow", code = "93", description = "foreground bright yellow")
+row FgBrightYellow;
+@row("vt_entry", category = "sgr_fg", key = "bright_blue", code = "94", description = "foreground bright blue")
+row FgBrightBlue;
+@row("vt_entry", category = "sgr_fg", key = "bright_magenta", code = "95", description = "foreground bright magenta")
+row FgBrightMagenta;
+@row("vt_entry", category = "sgr_fg", key = "bright_cyan", code = "96", description = "foreground bright cyan")
+row FgBrightCyan;
+@row("vt_entry", category = "sgr_fg", key = "bright_white", code = "97", description = "foreground bright white")
+row FgBrightWhite;
+
+// SGR standard & bright background colors
+@row("vt_entry", category = "sgr_bg", key = "black", code = "40", description = "background black")
+row BgBlack;
+@row("vt_entry", category = "sgr_bg", key = "red", code = "41", description = "background red")
+row BgRed;
+@row("vt_entry", category = "sgr_bg", key = "green", code = "42", description = "background green")
+row BgGreen;
+@row("vt_entry", category = "sgr_bg", key = "yellow", code = "43", description = "background yellow")
+row BgYellow;
+@row("vt_entry", category = "sgr_bg", key = "blue", code = "44", description = "background blue")
+row BgBlue;
+@row("vt_entry", category = "sgr_bg", key = "magenta", code = "45", description = "background magenta")
+row BgMagenta;
+@row("vt_entry", category = "sgr_bg", key = "cyan", code = "46", description = "background cyan")
+row BgCyan;
+@row("vt_entry", category = "sgr_bg", key = "white", code = "47", description = "background white")
+row BgWhite;
+@row("vt_entry", category = "sgr_bg", key = "default", code = "49", description = "default background")
+row BgDefault;
+@row("vt_entry", category = "sgr_bg", key = "bright_black", code = "100", description = "background bright black")
+row BgBrightBlack;
+@row("vt_entry", category = "sgr_bg", key = "bright_red", code = "101", description = "background bright red")
+row BgBrightRed;
+@row("vt_entry", category = "sgr_bg", key = "bright_green", code = "102", description = "background bright green")
+row BgBrightGreen;
+@row("vt_entry", category = "sgr_bg", key = "bright_yellow", code = "103", description = "background bright yellow")
+row BgBrightYellow;
+@row("vt_entry", category = "sgr_bg", key = "bright_blue", code = "104", description = "background bright blue")
+row BgBrightBlue;
+@row("vt_entry", category = "sgr_bg", key = "bright_magenta", code = "105", description = "background bright magenta")
+row BgBrightMagenta;
+@row("vt_entry", category = "sgr_bg", key = "bright_cyan", code = "106", description = "background bright cyan")
+row BgBrightCyan;
+@row("vt_entry", category = "sgr_bg", key = "bright_white", code = "107", description = "background bright white")
+row BgBrightWhite;
+
+// CSI cursor and screen control commands
+@row("vt_entry", category = "csi", key = "cursor_up", code = "A", description = "move cursor up N rows")
+row CsiUp;
+@row("vt_entry", category = "csi", key = "cursor_down", code = "B", description = "move cursor down N rows")
+row CsiDown;
+@row("vt_entry", category = "csi", key = "cursor_forward", code = "C", description = "move cursor right N cols")
+row CsiForward;
+@row("vt_entry", category = "csi", key = "cursor_back", code = "D", description = "move cursor left N cols")
+row CsiBack;
+@row("vt_entry", category = "csi", key = "cursor_pos", code = "H", description = "move cursor to row;col")
+row CsiPos;
+@row("vt_entry", category = "csi", key = "cursor_home", code = "H", description = "move cursor to top-left")
+row CsiHome;
+@row("vt_entry", category = "csi", key = "clear_screen", code = "2J", description = "erase entire display")
+row CsiClearScreen;
+@row("vt_entry", category = "csi", key = "clear_to_eos", code = "0J", description = "erase from cursor to end of screen")
+row CsiClearEos;
+@row("vt_entry", category = "csi", key = "clear_line", code = "2K", description = "erase entire line")
+row CsiClearLine;
+@row("vt_entry", category = "csi", key = "clear_to_eol", code = "0K", description = "erase from cursor to end of line")
+row CsiClearEol;
+@row("vt_entry", category = "csi", key = "hide_cursor", code = "?25l", description = "hide terminal cursor")
+row CsiHideCursor;
+@row("vt_entry", category = "csi", key = "show_cursor", code = "?25h", description = "show terminal cursor")
+row CsiShowCursor;
+@row("vt_entry", category = "csi", key = "alt_screen_enter", code = "?1049h", description = "enter alternate screen buffer")
+row CsiAltEnter;
+@row("vt_entry", category = "csi", key = "alt_screen_exit", code = "?1049l", description = "exit alternate screen buffer")
+row CsiAltExit;
+@row("vt_entry", category = "csi", key = "save_cursor", code = "s", description = "save cursor position")
+row CsiSaveCursor;
+@row("vt_entry", category = "csi", key = "restore_cursor", code = "u", description = "restore cursor position")
+row CsiRestoreCursor;

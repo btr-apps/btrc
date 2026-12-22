@@ -1,0 +1,142 @@
+//! Canonical RFC 9110 & IANA HTTP status code database.
+
+@schema(
+	fields = "code, reason, category",
+	required = "code, reason, category",
+	types = "code:num, reason:text, category:text"
+)
+schema http_status;
+
+// 1xx Informational
+@row("http_status", code = 100, reason = "Continue", category = "informational")
+row Status100;
+@row("http_status", code = 101, reason = "Switching Protocols", category = "informational")
+row Status101;
+@row("http_status", code = 102, reason = "Processing", category = "informational")
+row Status102;
+@row("http_status", code = 103, reason = "Early Hints", category = "informational")
+row Status103;
+
+// 2xx Successful
+@row("http_status", code = 200, reason = "OK", category = "success")
+row Status200;
+@row("http_status", code = 201, reason = "Created", category = "success")
+row Status201;
+@row("http_status", code = 202, reason = "Accepted", category = "success")
+row Status202;
+@row("http_status", code = 203, reason = "Non-Authoritative Information", category = "success")
+row Status203;
+@row("http_status", code = 204, reason = "No Content", category = "success")
+row Status204;
+@row("http_status", code = 205, reason = "Reset Content", category = "success")
+row Status205;
+@row("http_status", code = 206, reason = "Partial Content", category = "success")
+row Status206;
+@row("http_status", code = 207, reason = "Multi-Status", category = "success")
+row Status207;
+@row("http_status", code = 208, reason = "Already Reported", category = "success")
+row Status208;
+@row("http_status", code = 226, reason = "IM Used", category = "success")
+row Status226;
+
+// 3xx Redirection
+@row("http_status", code = 300, reason = "Multiple Choices", category = "redirect")
+row Status300;
+@row("http_status", code = 301, reason = "Moved Permanently", category = "redirect")
+row Status301;
+@row("http_status", code = 302, reason = "Found", category = "redirect")
+row Status302;
+@row("http_status", code = 303, reason = "See Other", category = "redirect")
+row Status303;
+@row("http_status", code = 304, reason = "Not Modified", category = "redirect")
+row Status304;
+@row("http_status", code = 305, reason = "Use Proxy", category = "redirect")
+row Status305;
+@row("http_status", code = 307, reason = "Temporary Redirect", category = "redirect")
+row Status307;
+@row("http_status", code = 308, reason = "Permanent Redirect", category = "redirect")
+row Status308;
+
+// 4xx Client Error
+@row("http_status", code = 400, reason = "Bad Request", category = "client_error")
+row Status400;
+@row("http_status", code = 401, reason = "Unauthorized", category = "client_error")
+row Status401;
+@row("http_status", code = 402, reason = "Payment Required", category = "client_error")
+row Status402;
+@row("http_status", code = 403, reason = "Forbidden", category = "client_error")
+row Status403;
+@row("http_status", code = 404, reason = "Not Found", category = "client_error")
+row Status404;
+@row("http_status", code = 405, reason = "Method Not Allowed", category = "client_error")
+row Status405;
+@row("http_status", code = 406, reason = "Not Acceptable", category = "client_error")
+row Status406;
+@row("http_status", code = 407, reason = "Proxy Authentication Required", category = "client_error")
+row Status407;
+@row("http_status", code = 408, reason = "Request Timeout", category = "client_error")
+row Status408;
+@row("http_status", code = 409, reason = "Conflict", category = "client_error")
+row Status409;
+@row("http_status", code = 410, reason = "Gone", category = "client_error")
+row Status410;
+@row("http_status", code = 411, reason = "Length Required", category = "client_error")
+row Status411;
+@row("http_status", code = 412, reason = "Precondition Failed", category = "client_error")
+row Status412;
+@row("http_status", code = 413, reason = "Content Too Large", category = "client_error")
+row Status413;
+@row("http_status", code = 414, reason = "URI Too Long", category = "client_error")
+row Status414;
+@row("http_status", code = 415, reason = "Unsupported Media Type", category = "client_error")
+row Status415;
+@row("http_status", code = 416, reason = "Range Not Satisfiable", category = "client_error")
+row Status416;
+@row("http_status", code = 417, reason = "Expectation Failed", category = "client_error")
+row Status417;
+@row("http_status", code = 418, reason = "I'm a Teapot", category = "client_error")
+row Status418;
+@row("http_status", code = 421, reason = "Misdirected Request", category = "client_error")
+row Status421;
+@row("http_status", code = 422, reason = "Unprocessable Content", category = "client_error")
+row Status422;
+@row("http_status", code = 423, reason = "Locked", category = "client_error")
+row Status423;
+@row("http_status", code = 424, reason = "Failed Dependency", category = "client_error")
+row Status424;
+@row("http_status", code = 425, reason = "Too Early", category = "client_error")
+row Status425;
+@row("http_status", code = 426, reason = "Upgrade Required", category = "client_error")
+row Status426;
+@row("http_status", code = 428, reason = "Precondition Required", category = "client_error")
+row Status428;
+@row("http_status", code = 429, reason = "Too Many Requests", category = "client_error")
+row Status429;
+@row("http_status", code = 431, reason = "Request Header Fields Too Large", category = "client_error")
+row Status431;
+@row("http_status", code = 451, reason = "Unavailable For Legal Reasons", category = "client_error")
+row Status451;
+
+// 5xx Server Error
+@row("http_status", code = 500, reason = "Internal Server Error", category = "server_error")
+row Status500;
+@row("http_status", code = 501, reason = "Not Implemented", category = "server_error")
+row Status501;
+@row("http_status", code = 502, reason = "Bad Gateway", category = "server_error")
+row Status502;
+@row("http_status", code = 503, reason = "Service Unavailable", category = "server_error")
+row Status503;
+@row("http_status", code = 504, reason = "Gateway Timeout", category = "server_error")
+row Status504;
+@row("http_status", code = 505, reason = "HTTP Version Not Supported", category = "server_error")
+row Status505;
+@row("http_status", code = 506, reason = "Variant Also Negotiates", category = "server_error")
+row Status506;
+@row("http_status", code = 507, reason = "Insufficient Storage", category = "server_error")
+row Status507;
+@row("http_status", code = 508, reason = "Loop Detected", category = "server_error")
+row Status508;
+@row("http_status", code = 510, reason = "Not Extended", category = "server_error")
+row Status510;
+@row("http_status", code = 511, reason = "Network Authentication Required", category = "server_error")
+row Status511;

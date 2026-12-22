@@ -1,0 +1,35 @@
+//! Render template generating `Library.System.SignalTable`.
+
+@render("file", body = "//! Generated POSIX signal metadata table with OS-specific Linux and Darwin numbers.\n\npublic i32 signalNumberForOs(string osName, string name) {{\n\tif (osName == \"macos\" || osName == \"ios\" || osName == \"ipados\" || osName == \"darwin\") {{\n{@darwin_by_name}\n\t\treturn -1;\n\t}}\n{@linux_by_name}\n\treturn -1;\n}}\n\npublic string signalNameForOs(string osName, i32 num) {{\n\tif (osName == \"macos\" || osName == \"ios\" || osName == \"ipados\" || osName == \"darwin\") {{\n\t\tswitch (num) {{\n{@darwin_by_num}\n\t\t\tdefault: return \"\";\n\t\t}}\n\t}}\n\tswitch (num) {{\n{@linux_by_num}\n\t\tdefault: return \"\";\n\t}}\n}}\n\npublic string signalDefaultAction(string name) {{\n{@action}\n\treturn \"unknown\";\n}}\n\npublic string signalDescription(string name) {{\n{@desc}\n\treturn \"unknown signal\";\n}}\n\npublic bool signalIsCatchable(string name) {{\n{@catchable}\n\treturn true;\n}}\n\npublic i64 signalCount() {{\n\treturn {@total};\n}}\n")
+render file;
+
+@render("linux_by_name", each = "posix_signal", sort = "linux_num", sep = "\n",
+	body = "\tif (name == \"{name:escape}\") {{\n\t\treturn {linux_num:num};\n\t}}")
+render linux_by_name;
+
+@render("darwin_by_name", each = "posix_signal", sort = "darwin_num", sep = "\n",
+	body = "\t\tif (name == \"{name:escape}\") {{\n\t\t\treturn {darwin_num:num};\n\t\t}}")
+render darwin_by_name;
+
+@render("linux_by_num", each = "posix_signal", unique = "linux_num", sort = "linux_num", sep = "\n",
+	body = "\t\tcase {linux_num:num}: return \"{name:escape}\";")
+render linux_by_num;
+
+@render("darwin_by_num", each = "posix_signal", unique = "darwin_num", sort = "darwin_num", sep = "\n",
+	body = "\t\t\tcase {darwin_num:num}: return \"{name:escape}\";")
+render darwin_by_num;
+
+@render("action", each = "posix_signal", sort = "name", sep = "\n",
+	body = "\tif (name == \"{name:escape}\") {{\n\t\treturn \"{action:escape}\";\n\t}}")
+render action;
+
+@render("desc", each = "posix_signal", sort = "name", sep = "\n",
+	body = "\tif (name == \"{name:escape}\") {{\n\t\treturn \"{description:escape}\";\n\t}}")
+render desc;
+
+@render("catchable", each = "posix_signal", filter = "catchable=false", sort = "name", sep = "\n",
+	body = "\tif (name == \"{name:escape}\") {{\n\t\treturn false;\n\t}}")
+render catchable;
+
+@render("total", each = "posix_signal", sep = " + ", empty = "0", body = "1")
+render total;

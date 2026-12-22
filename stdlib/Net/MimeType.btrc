@@ -1,0 +1,62 @@
+//! Canonical MIME media-type resolution backed by generated `MimeTable`.
+
+import Library.Net.MimeTable;
+import Library.System.Path;
+
+/// MIME media-type lookup and classification utilities.
+public class MimeType {
+	/// Default fallback MIME type for unknown binary payloads.
+	public static string defaultBinary() {
+		return "application/octet-stream";
+	}
+
+	static string stripParams(string mime) {
+		i64 semi = mime.indexOf(";");
+		string base = semi >= 0 ? mime.slice(0, semi) : mime;
+		return base.trim().toLowerAscii();
+	}
+
+	/// Resolves a file extension (with or without leading `.`) to its canonical MIME type.
+	public static string fromExtension(string ext) {
+		string clean = ext.trim().toLowerAscii();
+		if (clean.startsWith(".")) {
+			clean = clean.slice(1, clean.length);
+		}
+		if (clean.isEmpty) {
+			return MimeType.defaultBinary();
+		}
+		string hit = mimeForExtension(clean);
+		return hit.isEmpty ? MimeType.defaultBinary() : hit;
+	}
+
+	/// Resolves a file path's extension to its canonical MIME type.
+	public static string fromPath(string path) {
+		return MimeType.fromExtension(Path.extension(path));
+	}
+
+	/// Returns `true` when `mime` represents textual content.
+	public static bool isText(string mime) {
+		string full = mime.trim().toLowerAscii();
+		if (mimeTableIsText(full)) {
+			return true;
+		}
+		string base = MimeType.stripParams(full);
+		if (base.startsWith("text/") || base.endsWith("+xml") || base.endsWith("+json")) {
+			return true;
+		}
+		return mimeTableIsText(base);
+	}
+
+	/// Returns `true` when `mime` benefits from HTTP/content compression (gzip/zstd/brotli).
+	public static bool isCompressible(string mime) {
+		string full = mime.trim().toLowerAscii();
+		if (mimeTableIsCompressible(full)) {
+			return true;
+		}
+		string base = MimeType.stripParams(full);
+		if (base.startsWith("text/") || base.endsWith("+xml") || base.endsWith("+json")) {
+			return true;
+		}
+		return mimeTableIsCompressible(base);
+	}
+}

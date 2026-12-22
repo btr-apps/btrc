@@ -1,0 +1,231 @@
+//! Safe TCP stream client/connection and listening server handles (`@closes`).
+
+import Library.Net.Dns;
+import Library.Net.RawNet;
+import Library.Net.Socket;
+import Library.System.Error;
+
+const i64 TCP_READ_CHUNK = 16384;
+
+/// Owned, deterministically closed TCP stream connection (`@closes`).
+public class TcpStream {
+	private RawSocket sock;
+
+	TcpStream(@closes RawSocket sock) {
+		self.sock = sock;
+	}
+
+	~TcpStream() {
+		self.sock.close();
+	}
+
+	/// Connects a new TCP stream to IPv4 `addr`.
+	public static TcpStream connect(SocketAddr addr) {
+		RawSocket? holder = RawSocket.open(i32(AF_INET()), i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+		try {
+			if (holder == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
+			}
+			SockAddr sa = addr.toPosixSockAddr();
+			connect(holder.rawFd(), sa, 16);
+			RawSocket sock = holder;
+			holder = null;
+			return TcpStream(sock);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, addr.toString());
+		} finally {
+			holder?.close();
+		}
+	}
+
+	/// Resolves `host` via `Dns.resolveIPv4` and connects to `port`.
+	public static TcpStream connectHost(string host, u16 port) {
+		Vector<IPv4Addr> addrs = Dns.resolveIPv4(host);
+		if (addrs.length == 0) {
+			throw SystemError(SystemErrorKind.NotFound, 0, "connectHost", host, "host resolution returned no IPv4 addresses");
+		}
+		return TcpStream.connect(SocketAddr.v4(addrs[0], port));
+	}
+
+	/// Reads up to `buffer.length` bytes, retrying on `EINTR`. Returns 0 when peer closes stream.
+	public i64 read(MemoryRange<u8> buffer) {
+		if (buffer.length == 0) {
+			return 0;
+		}
+		while (true) {
+			try {
+				return recv(self.sock.rawFd(), buffer, 0);
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e);
+			}
+		}
+		return 0;
+	}
+
+	/// Writes up to `data.length` bytes, retrying on `EINTR`.
+	public i64 write(MemoryRange<u8> data) {
+		if (data.length == 0) {
+			return 0;
+		}
+		while (true) {
+			try {
+				return send(self.sock.rawFd(), data, 0);
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e);
+			}
+		}
+		return 0;
+	}
+
+	/// Reads exactly `count` bytes, throwing `SystemError` if the peer closes early.
+	public MemoryRange<u8> readExact(i64 count) {
+		if (count < 0) {
+			throw InvalidArgumentError("readExact count must be non-negative");
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
+		i64 offset = 0;
+		while (offset < count) {
+			i64 n = self.read(out.slice(offset, count - offset));
+			if (n == 0) {
+				throw SystemError(SystemErrorKind.BrokenPipe, 0, "readExact", "", "unexpected EOF on TCP stream");
+			}
+			offset += n;
+		}
+		return out;
+	}
+
+	/// Reads until the peer closes the connection and returns all received bytes.
+	public MemoryRange<u8> readAll() {
+		Vector<u8> acc = Vector<u8>();
+		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(TCP_READ_CHUNK);
+		while (true) {
+			i64 n = self.read(chunk);
+			if (n <= 0) {
+				break;
+			}
+			acc.reserve(acc.length + n);
+			for (i64 i = 0; i < n; i += 1) {
+				acc.push(chunk[i]);
+			}
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(acc.length);
+		for (i64 i = 0; i < acc.length; i += 1) {
+			out[i] = acc[i];
+		}
+		return out;
+	}
+
+	/// Writes every byte in `data`, looping on short sends.
+	public void writeAll(MemoryRange<u8> data) {
+		i64 offset = 0;
+		while (offset < data.length) {
+			i64 n = self.write(data.slice(offset, data.length - offset));
+			if (n <= 0) {
+				throw SystemError(SystemErrorKind.BrokenPipe, 0, "writeAll", "", "short zero write on TCP stream");
+			}
+			offset += n;
+		}
+	}
+
+	/// Writes UTF-8 `text` completely to the stream.
+	public void writeText(string text) {
+		self.writeAll(text.toBytes());
+	}
+
+	/// Half-closes or fully shuts down the stream.
+	public void shutdown(ShutdownMode mode = ShutdownMode.Both) {
+		self.sock.shutdown(mode);
+	}
+
+	/// Local socket endpoint of this connection.
+	public SocketAddr localAddr() {
+		return self.sock.localAddr();
+	}
+
+	/// Remote peer socket endpoint of this connection.
+	public SocketAddr peerAddr() {
+		return self.sock.peerAddr();
+	}
+
+	/// Polls for readability up to `timeoutMs` milliseconds.
+	public bool pollReadable(i32 timeoutMs) {
+		return self.sock.pollEvent(i16(POLLIN()), timeoutMs);
+	}
+
+	/// Closes the TCP connection. Safe to call more than once.
+	@closes @noThrow public void close() {
+		self.sock.close();
+	}
+}
+
+/// Owned, deterministically closed TCP listening socket (`@closes`).
+public class TcpListener {
+	private RawSocket sock;
+
+	TcpListener(@closes RawSocket sock) {
+		self.sock = sock;
+	}
+
+	~TcpListener() {
+		self.sock.close();
+	}
+
+	/// Binds and listens on `addr` (enables `SO_REUSEADDR`; pass port `0` for an ephemeral OS port).
+	public static TcpListener bind(SocketAddr addr, i32 backlog = 128) {
+		RawSocket? holder = RawSocket.open(i32(AF_INET()), i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+		try {
+			if (holder == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
+			}
+			holder.setReuseAddr(true);
+			SockAddr sa = addr.toPosixSockAddr();
+			bind(holder.rawFd(), sa, 16);
+			listen(holder.rawFd(), backlog);
+			RawSocket sock = holder;
+			holder = null;
+			return TcpListener(sock);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, addr.toString());
+		} finally {
+			holder?.close();
+		}
+	}
+
+	/// Returns the actual bound local IPv4 address and assigned port.
+	public SocketAddr localAddr() {
+		return self.sock.localAddr();
+	}
+
+	/// Accepts the next incoming TCP connection and returns a connected `TcpStream`.
+	public TcpStream accept() {
+		while (true) {
+			try {
+				i32 clientFd = accept(self.sock.rawFd(), null, null);
+				RawSocket clientSock = RawSocket.adopt(clientFd);
+				return TcpStream(clientSock);
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e);
+			}
+		}
+		throw SystemError(SystemErrorKind.Other, 0, "accept", "", "unreachable");
+	}
+
+	/// Polls for an incoming pending connection up to `timeoutMs` milliseconds.
+	public bool pollAcceptable(i32 timeoutMs) {
+		return self.sock.pollEvent(i16(POLLIN()), timeoutMs);
+	}
+
+	/// Closes the listening socket. Safe to call more than once.
+	@closes @noThrow public void close() {
+		self.sock.close();
+	}
+}
