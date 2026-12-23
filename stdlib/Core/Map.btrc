@@ -1,6 +1,5 @@
 //! Map: O(1) amortized insertion-order hash map.
 
-import Library.Core.Bytes.Bits;
 import Library.Core.Error;
 import Library.Core.IHashable;
 import Library.Core.Math;
@@ -82,7 +81,7 @@ public class Map<K : IEquatable, V> {
 
 	private void rehash(i64 newCap) {
 		i64 target = Math.clamp(newCap, 8, 4611686018427387904);
-		i64 cap = i64(Bits.nextPow2(u64(target)));
+		i64 cap = i64(Math.nextPow2(u64(target)));
 		Storage<i64> next = Storage<i64>(cap);
 		next.count = cap;
 		u64 mask = u64(cap - 1);
