@@ -129,6 +129,7 @@ class SoftwareDeviceState {
 	i64 executedCopies = 0;
 	i64 executedBarriers = 0;
 	bool closed = false;
+	i64 identityProbe = 0;
 
 	SoftwareDeviceState() {
 		self.nextId = Atomic<i64>(0);
@@ -136,6 +137,15 @@ class SoftwareDeviceState {
 		self.textures = Map<i64, SoftwareTextureData>();
 		self.renderPipelines = Set<i64>();
 		self.computePipelines = Set<i64>();
+	}
+
+	/// Returns whether `other` refers to the exact same `SoftwareDeviceState` instance.
+	@inline @realtime bool isSameInstance(SoftwareDeviceState other) {
+		i64 before = self.identityProbe;
+		other.identityProbe += 1;
+		bool same = self.identityProbe != before;
+		other.identityProbe -= 1;
+		return same;
 	}
 
 	/// Allocates a unique monotonic positive resource ID.

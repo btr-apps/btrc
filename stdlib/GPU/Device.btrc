@@ -212,6 +212,7 @@ public class GpuBuffer {
 	u32 usageFlags;
 	string nameLabel;
 	bool closedFlag = false;
+	i64 identityProbe = 0;
 
 	GpuBuffer(SoftwareDeviceState store, i64 id, i64 byteLength, i64 alignedByteLength, i64 alignment, u32 usage, string label, MemoryRange<u8> data) {
 		self.store = store;
@@ -329,6 +330,7 @@ public class GpuTexture {
 	i64 totalByteLen;
 	string nameLabel;
 	bool closedFlag = false;
+	i64 identityProbe = 0;
 
 	GpuTexture(SoftwareDeviceState store, i64 id, i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, u32 usage, i64 totalBytes, string label, SoftwareTextureData texData) {
 		self.store = store;
@@ -375,6 +377,15 @@ public class GpuTexture {
 
 	/// Whether this texture or its owning device has been closed.
 	@inline @realtime public bool isClosed { get => self.closedFlag || self.store.closed; }
+
+	/// Returns whether `other` refers to the exact same `GpuTexture` instance (`@inline @realtime`).
+	@inline @realtime public bool isSameInstance(GpuTexture other) {
+		i64 before = self.identityProbe;
+		other.identityProbe += 1;
+		bool same = self.identityProbe != before;
+		other.identityProbe -= 1;
+		return same;
+	}
 
 	/// Aligned row pitch in bytes for `mipLevel`.
 	public i64 mipRowPitch(i32 mipLevel) {
@@ -742,6 +753,16 @@ public class GpuDevice {
 
 	/// Whether this device has been closed.
 	@inline @realtime public bool isClosed { get => self.closedFlag; }
+
+	/// Returns whether `other` refers to the exact same `GpuDevice` instance (`@inline @realtime`).
+	@inline @realtime public bool isSameInstance(GpuDevice other) {
+		return self.store.isSameInstance(other.store);
+	}
+
+	/// Returns whether `texture` is open and owned by this exact `GpuDevice` instance (`@inline @realtime`).
+	@inline @realtime public bool ownsTexture(GpuTexture texture) {
+		return !self.closedFlag && !texture.isClosed && self.store.isSameInstance(texture.store);
+	}
 
 	/// Total draws executed on this device.
 	@inline @realtime public i64 executedDrawCalls { get => self.store.executedDraws; }

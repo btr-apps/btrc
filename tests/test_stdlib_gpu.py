@@ -316,6 +316,20 @@ void main() {
 				try {
 					GpuTexture r8Tex = dev.createTexture(4, 4, GpuFormat.R8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "r8");
 					try {
+					GpuDevice dev2 = GpuDevice.createSoftware("other");
+					bool idOk = false;
+					try {
+						GpuTexture otherTex = dev2.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "rt");
+						try {
+							idOk = dev.isSameInstance(dev) && !dev.isSameInstance(dev2)
+								&& tex.isSameInstance(tex) && !tex.isSameInstance(otherTex)
+								&& dev.ownsTexture(tex) && !dev.ownsTexture(otherTex) && dev2.ownsTexture(otherTex);
+						} finally {
+							otherTex.close();
+						}
+					} finally {
+						dev2.close();
+					}
 					GpuRenderPipeline rp = dev.createRenderPipeline(GpuPipelineDesc("ui", GpuFormat.RGBA8Unorm));
 					GpuComputePipeline cp = dev.createComputePipeline("linearToSrgbCompute", 64, 1, 1, "srgb");
 
@@ -355,7 +369,7 @@ void main() {
 					GpuCommandBuffer built = enc.finish();
 					i64 fTick = dev.queue.submit(built);
 					MemoryRange<u8> back = dstBuf.readBytes(0, 16);
-					execOk = ovOk && clearOk && fTick == 3 && dev.queue.completedFence == 3
+					execOk = idOk && ovOk && clearOk && fTick == 3 && dev.queue.completedFence == 3
 						&& dev.queue.fence.waitFor(3, I64_MAX)
 						&& built.drawCount == 2 && built.dispatchCount == 1 && built.copyCount == 2 && built.barrierCount == 4
 						&& dev.executedDrawCalls == 2 && dev.executedDispatches == 1
