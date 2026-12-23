@@ -1,0 +1,433 @@
+//! UnixSocket: cross-platform `@closes` `UnixListener` and `UnixStream` facade with `@send`-safe line and length-prefixed framing.
+
+import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.CodecOps;
+import Library.Core.Time.Duration;
+import Library.Testing.PlatformBridge;
+import Library.Testing.UnixSocketBackend;
+
+/// Maximum `AF_UNIX` filesystem socket path length in UTF-8 bytes (104-byte `sun_path` minus NUL terminator).
+public const i64 UNIX_SOCKET_MAX_PATH_BYTES = 103;
+
+const i64 UNIX_READ_CHUNK_BYTES = 4096;
+const i64 UNIX_DEFAULT_MAX_LINE_BYTES = 65536;
+const i64 UNIX_DEFAULT_MAX_FRAME_BYTES = 16777216;
+
+/// Validates an `AF_UNIX` filesystem socket path against empty input, embedded NUL bytes, and the 103-byte limit.
+public void validateUnixSocketPath(string path) {
+	if (path.isEmpty) {
+		throw InvalidArgumentError("Unix socket path must not be empty");
+	}
+	if (path.length > UNIX_SOCKET_MAX_PATH_BYTES) {
+		throw InvalidArgumentError(f"Unix socket path length {path.length} exceeds {UNIX_SOCKET_MAX_PATH_BYTES}-byte limit");
+	}
+	for (i64 i = 0; i < path.length; i += 1) {
+		if (path.byteAt(i) == 0) {
+			throw InvalidArgumentError("Unix socket path must not contain NUL bytes");
+		}
+	}
+}
+
+/// Owned, deterministically closed `AF_UNIX` stream transport (`@closes`) with buffered `@send`-safe line and frame protocols.
+public class UnixStream {
+	private PlatformUnixStream backend;
+	private MemoryRange<u8> rxData;
+	private i64 rxPos = 0;
+	private i64 rxLen = 0;
+
+	UnixStream(@closes PlatformUnixStream backend) {
+		self.backend = backend;
+		self.rxData = MemoryRange.allocate<u8>(UNIX_READ_CHUNK_BYTES);
+	}
+
+	~UnixStream() {
+		self.backend.close();
+	}
+
+	/// Connects a new `AF_UNIX` `SOCK_STREAM` client to filesystem socket `path`.
+	public static UnixStream connect(string path) {
+		validateUnixSocketPath(path);
+		return UnixStream(PlatformUnixStream.connect(path));
+	}
+
+	/// Whether this stream has been closed.
+	@inline @realtime public bool isClosed { get => self.backend.isClosed; }
+
+	/// Polls for readability up to `timeoutMs` milliseconds (`< 0` blocks indefinitely).
+	public bool pollReadable(i32 timeoutMs = 0) {
+		if (self.rxPos < self.rxLen) {
+			return true;
+		}
+		return self.backend.pollReadable(timeoutMs);
+	}
+
+	/// Writes up to `data.length` bytes to the peer (`@send`).
+	@send public i64 write(MemoryRange<u8> data) {
+		return self.backend.write(data);
+	}
+
+	/// Writes every byte in `data` to the peer (`@send`).
+	@send public void writeAll(MemoryRange<u8> data) {
+		self.backend.writeAll(data);
+	}
+
+	@send private static void copyBytes(MemoryRange<u8> dst, i64 dstOff, MemoryRange<u8> src, i64 srcOff, i64 count) {
+		for (i64 i = 0; i < count; i += 1) {
+			dst[dstOff + i] = src[srcOff + i];
+		}
+	}
+
+	@send private void compactRx() {
+		if (self.rxPos == 0) {
+			return;
+		}
+		if (self.rxPos >= self.rxLen) {
+			self.rxPos = 0;
+			self.rxLen = 0;
+			return;
+		}
+		if (self.rxPos >= UNIX_READ_CHUNK_BYTES) {
+			i64 rem = self.rxLen - self.rxPos;
+			UnixStream.copyBytes(self.rxData, 0, self.rxData, self.rxPos, rem);
+			self.rxPos = 0;
+			self.rxLen = rem;
+		}
+	}
+
+	@send private void appendRx(MemoryRange<u8> chunk, i64 count) {
+		if (count <= 0) {
+			return;
+		}
+		if (self.rxLen > self.rxData.length - count) {
+			if (self.rxPos > 0) {
+				i64 rem = self.rxLen - self.rxPos;
+				if (rem > 0) {
+					UnixStream.copyBytes(self.rxData, 0, self.rxData, self.rxPos, rem);
+				}
+				self.rxPos = 0;
+				self.rxLen = rem;
+			}
+			if (self.rxLen > self.rxData.length - count) {
+				i64 needed = self.rxLen + count;
+				i64 nextCap = i64(Math.nextPow2(u64(Math.max(UNIX_READ_CHUNK_BYTES, needed))));
+				MemoryRange<u8> grown = MemoryRange.allocate<u8>(nextCap);
+				if (self.rxLen > 0) {
+					UnixStream.copyBytes(grown, 0, self.rxData, 0, self.rxLen);
+				}
+				self.rxData = grown;
+			}
+		}
+		UnixStream.copyBytes(self.rxData, self.rxLen, chunk, 0, count);
+		self.rxLen += count;
+	}
+
+	/// Reads up to `buffer.length` bytes, blocking until data or EOF (`@send`).
+	@send public i64 readBlocking(MemoryRange<u8> buffer) {
+		if (buffer.length == 0) {
+			return 0;
+		}
+		i64 buffered = self.rxLen - self.rxPos;
+		if (buffered > 0) {
+			i64 take = Math.min(buffered, buffer.length);
+			UnixStream.copyBytes(buffer, 0, self.rxData, self.rxPos, take);
+			self.rxPos += take;
+			self.compactRx();
+			return take;
+		}
+		return self.backend.readBlocking(buffer);
+	}
+
+	/// Reads up to `buffer.length` bytes (draining any internally buffered bytes first).
+	public i64 read(MemoryRange<u8> buffer, i32 timeoutMs = -1) {
+		if (buffer.length == 0) {
+			return 0;
+		}
+		i64 buffered = self.rxLen - self.rxPos;
+		if (buffered > 0) {
+			i64 take = Math.min(buffered, buffer.length);
+			UnixStream.copyBytes(buffer, 0, self.rxData, self.rxPos, take);
+			self.rxPos += take;
+			self.compactRx();
+			return take;
+		}
+		return self.backend.read(buffer, timeoutMs);
+	}
+
+	private static i64 startDeadlineNs(i32 timeoutMs) {
+		i64 now = platformMonotonicNanos();
+		i64 addNs = i64(Math.max(0, timeoutMs)) * NANOS_PER_MILLI;
+		if (now > I64_MAX - addNs) {
+			return I64_MAX;
+		}
+		return now + addNs;
+	}
+
+	private i32 remainingTimeoutMs(i64? deadlineNs, i32 originalTimeoutMs) {
+		if (deadlineNs == null) {
+			return originalTimeoutMs;
+		}
+		i64 remNs = deadlineNs - platformMonotonicNanos();
+		if (remNs <= 0) {
+			return 0;
+		}
+		i64 remMs = (remNs - 1) / NANOS_PER_MILLI + 1;
+		return i32(Math.clamp(remMs, 1, i64(I32_MAX)));
+	}
+
+	/// Sends one newline-terminated UTF-8 message line (rejects embedded CR/LF to preserve framing, `@send`).
+	@send public void sendLine(string line) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(line.length + 1);
+		for (i64 i = 0; i < line.length; i += 1) {
+			u8 ch = line.byteAt(i);
+			if (ch == '\n' || ch == '\r') {
+				throw InvalidArgumentError("UnixStream.sendLine payload must not contain CR or LF");
+			}
+			out[i] = ch;
+		}
+		out[line.length] = '\n';
+		self.backend.writeAll(out);
+	}
+
+	@send private string? scanBufferedLine(i64 maxBytes) {
+		for (i64 i = self.rxPos; i < self.rxLen; i += 1) {
+			if (self.rxData[i] == '\n') {
+				i64 lineLen = i - self.rxPos;
+				if (lineLen > maxBytes) {
+					throw FormatError("UnixStream line exceeds maxBytes");
+				}
+				i64 trimLen = (lineLen > 0 && self.rxData[i - 1] == '\r') ? lineLen - 1 : lineLen;
+				string result = string.fromBytes(self.rxData.slice(self.rxPos, trimLen), trimLen);
+				self.rxPos = i + 1;
+				self.compactRx();
+				return result;
+			}
+		}
+		return null;
+	}
+
+	/// Receives one newline-terminated UTF-8 line, blocking until complete or EOF (`@send`).
+	@send public string? recvLineBlocking(i64 maxBytes = UNIX_DEFAULT_MAX_LINE_BYTES) {
+		if (maxBytes <= 0) {
+			throw InvalidArgumentError("recvLineBlocking maxBytes must be positive");
+		}
+		MemoryRange<u8> tmp = MemoryRange.allocate<u8>(UNIX_READ_CHUNK_BYTES);
+		while (true) {
+			string? found = self.scanBufferedLine(maxBytes);
+			if (found != null) {
+				return found;
+			}
+			i64 buffered = self.rxLen - self.rxPos;
+			if (buffered > maxBytes) {
+				throw FormatError("UnixStream line exceeds maxBytes");
+			}
+			i64 got = self.backend.readBlocking(tmp);
+			if (got == 0) {
+				if (buffered == 0) {
+					return null;
+				}
+				throw FormatError("UnixStream reached EOF before line terminator");
+			}
+			self.appendRx(tmp, got);
+		}
+		return null;
+	}
+
+	/// Receives one newline-terminated UTF-8 line (stripping trailing `\r\n` or `\n`).
+	/// Returns `null` on clean peer EOF before any bytes arrive; enforces `maxBytes` and `timeoutMs` strictly.
+	public string? recvLine(i64 maxBytes = UNIX_DEFAULT_MAX_LINE_BYTES, i32 timeoutMs = 5000) {
+		if (maxBytes <= 0) {
+			throw InvalidArgumentError("recvLine maxBytes must be positive");
+		}
+		i64? deadlineNs = null;
+		if (timeoutMs >= 0) {
+			deadlineNs = UnixStream.startDeadlineNs(timeoutMs);
+		}
+		MemoryRange<u8> tmp = MemoryRange.allocate<u8>(UNIX_READ_CHUNK_BYTES);
+		bool triedZeroTimeout = false;
+		while (true) {
+			string? found = self.scanBufferedLine(maxBytes);
+			if (found != null) {
+				return found;
+			}
+			i64 buffered = self.rxLen - self.rxPos;
+			if (buffered > maxBytes) {
+				throw FormatError(f"UnixStream line exceeds maxBytes {maxBytes}");
+			}
+			i32 waitMs = self.remainingTimeoutMs(deadlineNs, timeoutMs);
+			if (deadlineNs != null && waitMs == 0) {
+				if (triedZeroTimeout) {
+					throw StateError(f"UnixStream.recvLine timed out after {timeoutMs}ms");
+				}
+				triedZeroTimeout = true;
+			}
+			i64 got = self.backend.read(tmp, waitMs);
+			if (got == 0) {
+				if (buffered == 0) {
+					return null;
+				}
+				throw FormatError("UnixStream reached EOF before line terminator");
+			}
+			self.appendRx(tmp, got);
+		}
+		return null;
+	}
+
+	/// Sends one length-prefixed binary frame (`u32` big-endian length header followed by `payload`, `@send`).
+	@send public void sendFrame(MemoryRange<u8> payload) {
+		if (payload.length > i64(U32_MAX)) {
+			throw InvalidArgumentError("UnixStream frame payload exceeds u32 length prefix");
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(payload.length + 4);
+		CodecOps.write_u32_be(out, 0, u32(payload.length));
+		if (payload.length > 0) {
+			UnixStream.copyBytes(out, 4, payload, 0, payload.length);
+		}
+		self.backend.writeAll(out);
+	}
+
+	@send private bool fillBufferedBlocking(i64 targetBytes) {
+		MemoryRange<u8> tmp = MemoryRange.allocate<u8>(UNIX_READ_CHUNK_BYTES);
+		while (self.rxLen - self.rxPos < targetBytes) {
+			i64 got = self.backend.readBlocking(tmp);
+			if (got == 0) {
+				return false;
+			}
+			self.appendRx(tmp, got);
+		}
+		return true;
+	}
+
+	private bool fillBufferedTimed(i64 targetBytes, i64? deadlineNs, i32 timeoutMs) {
+		MemoryRange<u8> tmp = MemoryRange.allocate<u8>(UNIX_READ_CHUNK_BYTES);
+		bool triedZeroTimeout = false;
+		while (self.rxLen - self.rxPos < targetBytes) {
+			i32 waitMs = self.remainingTimeoutMs(deadlineNs, timeoutMs);
+			if (deadlineNs != null && waitMs == 0) {
+				if (triedZeroTimeout) {
+					throw StateError(f"UnixStream.recvFrame timed out after {timeoutMs}ms");
+				}
+				triedZeroTimeout = true;
+			}
+			i64 got = self.backend.read(tmp, waitMs);
+			if (got == 0) {
+				return false;
+			}
+			self.appendRx(tmp, got);
+		}
+		return true;
+	}
+
+	/// Receives one length-prefixed binary frame, blocking until complete or EOF (`@send`).
+	/// Preserves the 4-byte length header in the rx buffer until the full payload arrives.
+	@send public MemoryRange<u8>? recvFrameBlocking(i64 maxBytes = UNIX_DEFAULT_MAX_FRAME_BYTES) {
+		if (maxBytes <= 0 || maxBytes > i64(U32_MAX)) {
+			throw InvalidArgumentError("recvFrameBlocking maxBytes must be in 1..U32_MAX");
+		}
+		if (!self.fillBufferedBlocking(4)) {
+			if (self.rxLen - self.rxPos == 0) {
+				return null;
+			}
+			throw FormatError("UnixStream truncated frame header at EOF");
+		}
+		i64 payloadLen = i64(CodecOps.read_u32_be(self.rxData, self.rxPos));
+		if (payloadLen > maxBytes) {
+			throw FormatError("UnixStream frame exceeds maxBytes");
+		}
+		if (!self.fillBufferedBlocking(4 + payloadLen)) {
+			throw FormatError("UnixStream truncated frame payload at EOF");
+		}
+		MemoryRange<u8> payload = MemoryRange.allocate<u8>(payloadLen);
+		if (payloadLen > 0) {
+			UnixStream.copyBytes(payload, 0, self.rxData, self.rxPos + 4, payloadLen);
+		}
+		self.rxPos += 4 + payloadLen;
+		self.compactRx();
+		return payload;
+	}
+
+	/// Receives one length-prefixed binary frame (`u32` big-endian header + payload).
+	/// Returns `null` on clean EOF at a frame boundary; rejects payloads exceeding `maxBytes`;
+	/// preserves the 4-byte header on timeout so a retry never desynchronizes the stream.
+	public MemoryRange<u8>? recvFrame(i64 maxBytes = UNIX_DEFAULT_MAX_FRAME_BYTES, i32 timeoutMs = 5000) {
+		if (maxBytes <= 0 || maxBytes > i64(U32_MAX)) {
+			throw InvalidArgumentError("recvFrame maxBytes must be in 1..U32_MAX");
+		}
+		i64? deadlineNs = null;
+		if (timeoutMs >= 0) {
+			deadlineNs = UnixStream.startDeadlineNs(timeoutMs);
+		}
+		if (!self.fillBufferedTimed(4, deadlineNs, timeoutMs)) {
+			if (self.rxLen - self.rxPos == 0) {
+				return null;
+			}
+			throw FormatError("UnixStream truncated frame header at EOF");
+		}
+		i64 payloadLen = i64(CodecOps.read_u32_be(self.rxData, self.rxPos));
+		if (payloadLen > maxBytes) {
+			throw FormatError(f"UnixStream frame length {payloadLen} exceeds maxBytes {maxBytes}");
+		}
+		if (!self.fillBufferedTimed(4 + payloadLen, deadlineNs, timeoutMs)) {
+			throw FormatError("UnixStream truncated frame payload at EOF");
+		}
+		MemoryRange<u8> payload = MemoryRange.allocate<u8>(payloadLen);
+		if (payloadLen > 0) {
+			UnixStream.copyBytes(payload, 0, self.rxData, self.rxPos + 4, payloadLen);
+		}
+		self.rxPos += 4 + payloadLen;
+		self.compactRx();
+		return payload;
+	}
+
+	/// Closes the stream socket. Safe to call more than once (`@send`).
+	@closes @noThrow @send public void close() {
+		self.backend.close();
+	}
+}
+
+/// Owned, deterministically closed `AF_UNIX` listening socket (`@closes`) with auto-unlink cleanup.
+public class UnixListener {
+	private PlatformUnixListener backend;
+
+	UnixListener(@closes PlatformUnixListener backend) {
+		self.backend = backend;
+	}
+
+	~UnixListener() {
+		self.backend.close();
+	}
+
+	/// Binds and listens on filesystem socket `path` (auto-unlinked on `close()`).
+	public static UnixListener bind(string path, i32 backlog = 64) {
+		validateUnixSocketPath(path);
+		if (backlog <= 0) {
+			throw InvalidArgumentError("UnixListener backlog must be positive");
+		}
+		return UnixListener(PlatformUnixListener.bind(path, backlog));
+	}
+
+	/// Bound filesystem path of this listener.
+	@inline @realtime public string path { get => self.backend.path; }
+
+	/// Whether this listener has been closed.
+	@inline @realtime public bool isClosed { get => self.backend.isClosed; }
+
+	/// Polls for an incoming connection up to `timeoutMs` milliseconds.
+	public bool pollAcceptable(i32 timeoutMs = 0) {
+		return self.backend.pollAcceptable(timeoutMs);
+	}
+
+	/// Accepts an incoming connection, waiting at most `timeoutMs` milliseconds (`< 0` blocks indefinitely).
+	/// Returns `null` when `timeoutMs >= 0` expires without an incoming client.
+	public UnixStream? accept(i32 timeoutMs = -1) {
+		PlatformUnixStream? accepted = self.backend.accept(timeoutMs);
+		if (accepted == null) {
+			return null;
+		}
+		return UnixStream(accepted);
+	}
+
+	/// Closes the listening socket and removes its socket file. Safe to call more than once.
+	@closes @noThrow public void close() {
+		self.backend.close();
+	}
+}

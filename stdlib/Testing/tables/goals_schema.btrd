@@ -1,0 +1,19 @@
+//! Reusable declarative goals and milestone schema replacing `goals.toml` + `GoalsBridge`.
+//!
+//! Applications reference `@Library.Testing:tables/goals_schema.btrd` alongside their own
+//! `goals.btrd` rows and `@Library.Testing:tables/goals_emit.btrd` to generate typed
+//! `GoalSpec` catalogs, JSON serializers, and progress evaluators at compile time.
+
+@schema(
+	fields = "id, title, order",
+	required = "id, title, order",
+	types = "id:text, title:text, order:num"
+)
+schema milestone;
+
+@schema(
+	fields = "id, title, category, metric, comparator, target, unit, verify_cmd, milestone, weight",
+	required = "id, title, category, metric, comparator, target, unit, verify_cmd",
+	types = "id:text, title:text, category:text, metric:text, comparator:ident, target:num, unit:text, verify_cmd:text, milestone:text, weight:num"
+)
+schema goal;

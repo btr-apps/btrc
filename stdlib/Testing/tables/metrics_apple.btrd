@@ -1,0 +1,4 @@
+//! Apple process metrics backend template (`ru_maxrss` reported in bytes).
+
+@render("file", body = "//! Generated Apple process metrics backend (`ru_maxrss` in bytes). Do not edit.\n\nimport Library.Testing.PosixMetrics;\n\n/// Samples live `(rssBytes, cpuNanos, wallNanos)` on Apple POSIX targets.\npublic (i64, i64, i64) samplePlatformProcessMetrics() {{\n\treturn samplePosixProcessMetrics(1);\n}}\n")
+render file;

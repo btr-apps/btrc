@@ -1,0 +1,18 @@
+//! Reusable render template generating a typed `GoalSpec` catalog, `GoalRegistry` builder, JSON serializer, and progress evaluator.
+
+@render("file", body = "//! Generated declarative goals catalog and progress evaluator. Do not edit.\n\nimport Library.Testing.Goals;\n\n/// Declared milestones ordered by `order`.\npublic Vector<MilestoneSpec> catalogMilestones() {{\n\tVector<MilestoneSpec> out = Vector<MilestoneSpec>({@ms_total});\n{@ms_entries}\n\treturn out;\n}}\n\n/// Declared goal specifications.\npublic Vector<GoalSpec> catalogGoalSpecs() {{\n\tVector<GoalSpec> out = Vector<GoalSpec>({@goal_total});\n{@goal_entries}\n\treturn out;\n}}\n\n/// Builds a `GoalRegistry` populated with every declared milestone and goal.\npublic GoalRegistry buildGoalRegistry() {{\n\tGoalRegistry reg = GoalRegistry();\n\tfor m in catalogMilestones() {{\n\t\treg.addMilestone(m);\n\t}}\n\tfor g in catalogGoalSpecs() {{\n\t\treg.addGoal(g);\n\t}}\n\treturn reg;\n}}\n\n/// Number of declared goals in this catalog.\n@inline @realtime @range(min = 0) public i64 declaredGoalCount() {{\n\treturn {@goal_total};\n}}\n\n/// Serializes the declared goals catalog to JSON.\npublic string goalCatalogJson() {{\n\treturn buildGoalRegistry().toCatalogJson();\n}}\n\n/// Evaluates all declared goals against `measurements` and returns a `GoalReport`.\npublic GoalReport evaluateGoalCatalog(Map<string, i64> measurements) {{\n\treturn buildGoalRegistry().evaluate(measurements);\n}}\n")
+render file;
+
+@render("ms_entries", each = "milestone", sort = "order", sep = "\n",
+	body = "\tout.push(MilestoneSpec(\"{id:escape}\", \"{title:escape}\", {order:num}));")
+render ms_entries;
+
+@render("ms_total", each = "milestone", sep = " + ", empty = "0", body = "1")
+render ms_total;
+
+@render("goal_entries", each = "goal", sort = "id", sep = "\n",
+	body = "\tout.push(GoalSpec(\"{id:escape}\", \"{title:escape}\", \"{category:escape}\", \"{metric:escape}\", GoalComparatorOps.parseOrThrow(\"{comparator:escape}\"), {target:num}, \"{unit:escape}\", \"{verify_cmd:escape}\", \"{milestone:escape|default}\", {weight:num|1}));")
+render goal_entries;
+
+@render("goal_total", each = "goal", sep = " + ", empty = "0", body = "1")
+render goal_total;

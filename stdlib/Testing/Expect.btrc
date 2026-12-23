@@ -1,0 +1,207 @@
+//! Expect: structured assertions and `AssertionError` diagnostics for unit and integration tests.
+
+/// Structured assertion failure thrown by `Expect` checks and visual/budget assertions.
+public class AssertionError extends Error {
+	private string checkName;
+	private string expectedDesc;
+	private string actualDesc;
+	private string detailDesc;
+
+	/// Creates a structured `AssertionError` describing the failed check.
+	public AssertionError(string checkName, string expectedDesc, string actualDesc, string detailDesc = "") {
+		super(AssertionError.composeMessage(checkName, expectedDesc, actualDesc, detailDesc));
+		self.checkName = checkName;
+		self.expectedDesc = expectedDesc;
+		self.actualDesc = actualDesc;
+		self.detailDesc = detailDesc;
+	}
+
+	private static string composeMessage(string checkName, string expectedDesc, string actualDesc, string detailDesc) {
+		StringBuilder sb = StringBuilder();
+		sb.append("assertion failed [");
+		sb.append(checkName);
+		sb.append("]");
+		if (!detailDesc.isEmpty) {
+			sb.append(" (");
+			sb.append(detailDesc);
+			sb.append(")");
+		}
+		if (!expectedDesc.isEmpty) {
+			sb.append(": expected ");
+			sb.append(expectedDesc);
+			if (!actualDesc.isEmpty) {
+				sb.append(", got ");
+				sb.append(actualDesc);
+			}
+		} else if (!actualDesc.isEmpty) {
+			sb.append(": ");
+			sb.append(actualDesc);
+		}
+		return sb.toString();
+	}
+
+	/// Name of the assertion check that failed (for example `"equal"`, `"near"`, `"throws"`).
+	@inline @realtime public string check { get => self.checkName; }
+
+	/// Human-readable description of the expected value or condition.
+	@inline @realtime public string expected { get => self.expectedDesc; }
+
+	/// Human-readable description of the observed value or state.
+	@inline @realtime public string actual { get => self.actualDesc; }
+
+	/// Optional caller-supplied diagnostic context.
+	@inline @realtime public string detail { get => self.detailDesc; }
+}
+
+/// Structured assertion helpers throwing `AssertionError` on mismatch.
+///
+/// ```btrc ignore
+/// import Library.Testing.Expect;
+///
+/// void main() {
+/// 	Expect.isTrue(i64(2) + 2 == 4);
+/// 	i64 answer = 42;
+/// 	Expect.equal(answer, 42);
+/// 	Expect.near(3.14159, 3.1416, 1e-3);
+/// 	Expect.contains("btrc-next", "next");
+/// 	i64? maybeVal = 7;
+/// 	Console.print(Expect.notNull(maybeVal)); // => 7
+/// }
+/// ```
+public class Expect {
+	/// Unconditionally fails with `AssertionError`.
+	public static void fail(string detail = "explicit failure") {
+		throw AssertionError("fail", "", "", detail);
+	}
+
+	/// Asserts that `condition` is `true`.
+	public static void isTrue(bool condition, string detail = "") {
+		if (!condition) {
+			throw AssertionError("isTrue", "true", "false", detail);
+		}
+	}
+
+	/// Asserts that `condition` is `false`.
+	public static void isFalse(bool condition, string detail = "") {
+		if (condition) {
+			throw AssertionError("isFalse", "false", "true", detail);
+		}
+	}
+
+	/// Asserts that two `IEquatable` values are equal (`actual == expected`).
+	public static void equal<T : IEquatable>(T actual, T expected, string detail = "") {
+		if (actual != expected) {
+			throw AssertionError("equal", "equal values", "unequal values", detail);
+		}
+	}
+
+	/// Asserts that two strings are equal, reporting both values on failure.
+	public static void equalText(string actual, string expected, string detail = "") {
+		if (actual != expected) {
+			throw AssertionError("equal", f"\"{expected}\"", f"\"{actual}\"", detail);
+		}
+	}
+
+	/// Asserts that two numbers are equal, reporting both numeric values on failure.
+	public static void equalNumber<T : number>(T actual, T expected, string detail = "") {
+		if (actual != expected) {
+			throw AssertionError("equal", f"{expected}", f"{actual}", detail);
+		}
+	}
+
+	/// Asserts that two `IEquatable` values are not equal (`actual != unexpected`).
+	public static void notEqual<T : IEquatable>(T actual, T unexpected, string detail = "") {
+		if (actual == unexpected) {
+			throw AssertionError("notEqual", "distinct values", "equal values", detail);
+		}
+	}
+
+	/// Asserts that `actual` is within `tolerance` of `expected` (rejecting `NaN`, `+Inf`, and negative tolerance).
+	public static void near(f64 actual, f64 expected, f64 tolerance = 1e-6, string detail = "") {
+		if (!Math.isFinite(tolerance) || tolerance < 0.0) {
+			throw InvalidArgumentError("Expect.near tolerance must be finite and non-negative");
+		}
+		if (Math.isNaN(actual) || Math.isNaN(expected)) {
+			throw AssertionError("near", f"{expected} +/- {tolerance}", f"{actual}", detail);
+		}
+		if (actual == expected) {
+			return;
+		}
+		f64 delta = Math.absFloat(actual - expected);
+		if (Math.isNaN(delta) || delta > tolerance) {
+			throw AssertionError("near", f"{expected} +/- {tolerance}", f"{actual} (delta {delta})", detail);
+		}
+	}
+
+	/// Asserts `actual < bound`.
+	public static void lessThan<T : IComparable>(T actual, T bound, string detail = "") {
+		if (!(actual < bound)) {
+			throw AssertionError("lessThan", "value < bound", "value >= bound", detail);
+		}
+	}
+
+	/// Asserts `actual <= bound` (rejects `NaN`).
+	public static void lessOrEqual<T : IComparable>(T actual, T bound, string detail = "") {
+		if (!(actual <= bound)) {
+			throw AssertionError("lessOrEqual", "value <= bound", "value > bound", detail);
+		}
+	}
+
+	/// Asserts `actual > bound`.
+	public static void greaterThan<T : IComparable>(T actual, T bound, string detail = "") {
+		if (!(actual > bound)) {
+			throw AssertionError("greaterThan", "value > bound", "value <= bound", detail);
+		}
+	}
+
+	/// Asserts `actual >= bound` (rejects `NaN`).
+	public static void greaterOrEqual<T : IComparable>(T actual, T bound, string detail = "") {
+		if (!(actual >= bound)) {
+			throw AssertionError("greaterOrEqual", "value >= bound", "value < bound", detail);
+		}
+	}
+
+	/// Asserts that `haystack` contains substring `needle`.
+	public static void contains(string haystack, string needle, string detail = "") {
+		if (!haystack.contains(needle)) {
+			throw AssertionError("contains", f"substring \"{needle}\"", f"\"{haystack}\"", detail);
+		}
+	}
+
+	/// Asserts that vector `items` contains `target`.
+	public static void containsItem<T : IEquatable>(Vector<T> items, T target, string detail = "") {
+		if (!items.contains(target)) {
+			throw AssertionError("containsItem", "vector containing target element", f"vector of length {items.length}", detail);
+		}
+	}
+
+	/// Asserts that `action()` throws an error (optionally matching `expectedSubstring`), returning the caught error message.
+	public static string throws(Function<void()> action, string expectedSubstring = "", string detail = "") {
+		try {
+			action();
+		} catch (IError err) {
+			string msg = err.message();
+			if (!expectedSubstring.isEmpty && !msg.contains(expectedSubstring)) {
+				throw AssertionError("throws", f"error containing \"{expectedSubstring}\"", f"\"{msg}\"", detail);
+			}
+			return msg;
+		}
+		string exp = expectedSubstring.isEmpty ? "an error to be thrown" : f"error containing \"{expectedSubstring}\"";
+		throw AssertionError("throws", exp, "no error thrown", detail);
+	}
+
+	/// Asserts that `value` is non-null and returns the unwrapped `T`.
+	public static T notNull<T>(T? value, string detail = "") {
+		if (value == null) {
+			throw AssertionError("notNull", "non-null value", "null", detail);
+		}
+		return value;
+	}
+
+	/// Asserts that `value` is `null`.
+	public static void isNull<T>(T? value, string detail = "") {
+		if (value != null) {
+			throw AssertionError("isNull", "null", "non-null value", detail);
+		}
+	}
+}

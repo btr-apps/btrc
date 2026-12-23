@@ -1,0 +1,4 @@
+//! Portable non-POSIX process metrics fallback template.
+
+@render("file", body = "//! Generated portable process metrics fallback backend. Do not edit.\n\n/// Portable fallback returning `(0, 0, 0)` on non-POSIX targets.\npublic (i64, i64, i64) samplePlatformProcessMetrics() {{\n\treturn (0, 0, 0);\n}}\n")
+render file;

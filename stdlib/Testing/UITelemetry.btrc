@@ -1,0 +1,445 @@
+//! UITelemetry: 2,048-frame `RingWindow<FrameMetrics>`, percentile stats, live refresh-rate hitch budgets, and JSON export.
+
+import Library.Core.Bytes.Ascii;
+import Library.Core.Data.JSON;
+import Library.Core.Pools.RingWindow;
+import Library.Testing.PlatformBridge;
+import Library.Testing.QaTables;
+
+/// Fixed sliding window capacity retained by `UITelemetry` (`2,048` frames).
+public const i64 TELEMETRY_RING_CAPACITY = 2048;
+
+@inline @realtime i64 satAddTelemetry(i64 a, i64 b) {
+	i64 ca = Math.max(0, a);
+	i64 cb = Math.max(0, b);
+	if (cb > I64_MAX - ca) {
+		return I64_MAX;
+	}
+	return ca + cb;
+}
+
+/// Immutable per-frame phase timing and allocation record stored in `UITelemetry`.
+public class FrameMetrics {
+	private i64 frameIdxVal;
+	private i64 inputNsVal;
+	private i64 reconcileNsVal;
+	private i64 layoutNsVal;
+	private i64 paintNsVal;
+	private i64 uploadNsVal;
+	private i64 presentNsVal;
+	private i64 totalNsVal;
+	private i64 allocDeltaVal;
+	private bool hitchVal;
+
+	/// Creates a validated `FrameMetrics` sample, clamping negative phase timings to zero.
+	public FrameMetrics(i64 frameIndex, i64 inputNs, i64 reconcileNs, i64 layoutNs, i64 paintNs, i64 uploadNs, i64 presentNs, i64 totalNs, i64 allocDelta, bool hitch) {
+		i64 fi = Math.max(0, frameIndex);
+		i64 inp = Math.max(0, inputNs);
+		i64 rec = Math.max(0, reconcileNs);
+		i64 lay = Math.max(0, layoutNs);
+		i64 pnt = Math.max(0, paintNs);
+		i64 upl = Math.max(0, uploadNs);
+		i64 prs = Math.max(0, presentNs);
+		i64 summed = satAddTelemetry(satAddTelemetry(satAddTelemetry(inp, rec), satAddTelemetry(lay, pnt)), satAddTelemetry(upl, prs));
+		self.frameIdxVal = fi;
+		self.inputNsVal = inp;
+		self.reconcileNsVal = rec;
+		self.layoutNsVal = lay;
+		self.paintNsVal = pnt;
+		self.uploadNsVal = upl;
+		self.presentNsVal = prs;
+		self.totalNsVal = totalNs >= 0 ? totalNs : summed;
+		self.allocDeltaVal = Math.max(0, allocDelta);
+		self.hitchVal = hitch;
+	}
+
+	/// Monotonically increasing frame index.
+	@inline @realtime @range(min = 0) public i64 frameIndex { get {
+		i64 v = self.frameIdxVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Input handling duration in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 inputNs { get {
+		i64 v = self.inputNsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Tree reconciliation duration in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 reconcileNs { get {
+		i64 v = self.reconcileNsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Layout solver duration in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 layoutNs { get {
+		i64 v = self.layoutNsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Paint command recording duration in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 paintNs { get {
+		i64 v = self.paintNsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// GPU upload duration in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 uploadNs { get {
+		i64 v = self.uploadNsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Swapchain present duration in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 presentNs { get {
+		i64 v = self.presentNsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Total frame duration in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 totalNs { get {
+		i64 v = self.totalNsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Heap allocation delta incurred on this frame.
+	@inline @realtime @range(min = 0) public i64 allocDelta { get {
+		i64 v = self.allocDeltaVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Whether this frame exceeded the active refresh-rate hitch threshold.
+	@inline @realtime public bool hitch { get => self.hitchVal; }
+
+	/// Serializes this frame record into a `JSONValue.Object`.
+	public JSONValue toJsonValue() {
+		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		obj["frame"] = JSONValue.Int(self.frameIdxVal);
+		obj["input_ns"] = JSONValue.Int(self.inputNsVal);
+		obj["reconcile_ns"] = JSONValue.Int(self.reconcileNsVal);
+		obj["layout_ns"] = JSONValue.Int(self.layoutNsVal);
+		obj["paint_ns"] = JSONValue.Int(self.paintNsVal);
+		obj["upload_ns"] = JSONValue.Int(self.uploadNsVal);
+		obj["present_ns"] = JSONValue.Int(self.presentNsVal);
+		obj["total_ns"] = JSONValue.Int(self.totalNsVal);
+		obj["alloc_delta"] = JSONValue.Int(self.allocDeltaVal);
+		obj["hitch"] = JSONValue.Bool(self.hitchVal);
+		return JSONValue.Object(obj);
+	}
+}
+
+/// Immutable summary statistics over the `UITelemetry` sliding window.
+public class TelemetryStats {
+	private i64 sampleCountVal;
+	private i64 totalFramesVal;
+	private i64 refreshHzVal;
+	private i64 frameBudgetNsVal;
+	private i64 hitchCountVal;
+	private i64 p50NsVal;
+	private i64 p95NsVal;
+	private i64 p99NsVal;
+	private i64 maxNsVal;
+	private i64 meanNsVal;
+	private i64 maxAllocVal;
+	private i64 totalAllocVal;
+
+	/// Creates an immutable `TelemetryStats` snapshot.
+	public TelemetryStats(i64 sampleCount, i64 totalFrames, i64 displayRefreshHz, i64 frameBudgetNs, i64 hitchCount, i64 p50Ns, i64 p95Ns, i64 p99Ns, i64 maxNs, i64 meanNs, i64 maxAllocDelta, i64 totalAllocDelta) {
+		self.sampleCountVal = Math.max(0, sampleCount);
+		self.totalFramesVal = Math.max(0, totalFrames);
+		self.refreshHzVal = displayRefreshHz > 0 ? displayRefreshHz : 60;
+		self.frameBudgetNsVal = frameBudgetNs > 0 ? frameBudgetNs : frameBudgetNanosForHz(60);
+		self.hitchCountVal = Math.max(0, hitchCount);
+		self.p50NsVal = Math.max(0, p50Ns);
+		self.p95NsVal = Math.max(0, p95Ns);
+		self.p99NsVal = Math.max(0, p99Ns);
+		self.maxNsVal = Math.max(0, maxNs);
+		self.meanNsVal = Math.max(0, meanNs);
+		self.maxAllocVal = Math.max(0, maxAllocDelta);
+		self.totalAllocVal = Math.max(0, totalAllocDelta);
+	}
+
+	/// Number of frames retained in the sliding window (`<= 2048`).
+	@inline @realtime @range(min = 0) public i64 sampleCount { get {
+		i64 v = self.sampleCountVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Total frames recorded over the telemetry instance's lifetime.
+	@inline @realtime @range(min = 0) public i64 totalFrames { get {
+		i64 v = self.totalFramesVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Configured display refresh rate in Hz.
+	@inline @realtime @range(min = 1) public i64 displayRefreshHz { get {
+		i64 v = self.refreshHzVal;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Single-frame refresh period budget in nanoseconds.
+	@inline @realtime @range(min = 1) public i64 frameBudgetNs { get {
+		i64 v = self.frameBudgetNsVal;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Number of hitch frames inside the retained window.
+	@inline @realtime @range(min = 0) public i64 hitchCount { get {
+		i64 v = self.hitchCountVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// 50th percentile (median) total frame duration in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 p50Ns { get {
+		i64 v = self.p50NsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// 95th percentile total frame duration in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 p95Ns { get {
+		i64 v = self.p95NsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// 99th percentile total frame duration in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 p99Ns { get {
+		i64 v = self.p99NsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Worst-case total frame duration in the window in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 maxNs { get {
+		i64 v = self.maxNsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Arithmetic mean total frame duration in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 meanNs { get {
+		i64 v = self.meanNsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Peak per-frame heap allocation delta observed in the window.
+	@inline @realtime @range(min = 0) public i64 maxAllocDelta { get {
+		i64 v = self.maxAllocVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Sum of heap allocation deltas across the retained window.
+	@inline @realtime @range(min = 0) public i64 totalAllocDelta { get {
+		i64 v = self.totalAllocVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Whether the window meets zero-hitch, p99-within-refresh-period, and zero-alloc-per-frame targets.
+	@inline @realtime public bool withinBudget { get => self.hitchCountVal == 0 && self.p99NsVal <= self.frameBudgetNsVal && self.maxAllocVal == 0; }
+
+	/// Serializes this summary into a `JSONValue.Object`.
+	public JSONValue toJsonValue() {
+		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		obj["sample_count"] = JSONValue.Int(self.sampleCountVal);
+		obj["total_frames"] = JSONValue.Int(self.totalFramesVal);
+		obj["display_refresh_hz"] = JSONValue.Int(self.refreshHzVal);
+		obj["frame_budget_ns"] = JSONValue.Int(self.frameBudgetNsVal);
+		obj["hitch_count"] = JSONValue.Int(self.hitchCountVal);
+		obj["p50_ns"] = JSONValue.Int(self.p50NsVal);
+		obj["p95_ns"] = JSONValue.Int(self.p95NsVal);
+		obj["p99_ns"] = JSONValue.Int(self.p99NsVal);
+		obj["max_ns"] = JSONValue.Int(self.maxNsVal);
+		obj["mean_ns"] = JSONValue.Int(self.meanNsVal);
+		obj["max_alloc_delta"] = JSONValue.Int(self.maxAllocVal);
+		obj["total_alloc_delta"] = JSONValue.Int(self.totalAllocVal);
+		obj["within_budget"] = JSONValue.Bool(self.withinBudget);
+		return JSONValue.Object(obj);
+	}
+
+	/// Serializes this summary to compact JSON text.
+	public string toJson(bool pretty = false) {
+		return JSON.stringify(self.toJsonValue(), true, pretty ? 2 : -1);
+	}
+}
+
+/// 2,048-frame sliding telemetry recorder with atomic heartbeat tracking and `BTRC_TELEMETRY` JSON export.
+public class UITelemetry {
+	private RingWindow<FrameMetrics> ring;
+	private i64 refreshHzVal;
+	private i64 frameBudgetNsVal;
+	private i64 hitchThresholdNsVal;
+	private Atomic<i64> heartbeatNs;
+	private Atomic<i64> frameSeq;
+
+	/// Creates a `UITelemetry` recorder paced to `displayRefreshHz` (`hitchThresholdNs <= 0` defaults to `frameBudgetNs`).
+	public UITelemetry(i64 displayRefreshHz = 60, i64 hitchThresholdNs = 0) {
+		i64 budget = frameBudgetNanosForHz(displayRefreshHz);
+		self.ring = RingWindow<FrameMetrics>(TELEMETRY_RING_CAPACITY);
+		self.refreshHzVal = displayRefreshHz;
+		self.frameBudgetNsVal = budget;
+		self.hitchThresholdNsVal = hitchThresholdNs > 0 ? hitchThresholdNs : budget;
+		self.heartbeatNs = Atomic<i64>(platformMonotonicNanos());
+		self.frameSeq = Atomic<i64>(0);
+	}
+
+	/// Fixed sliding window capacity (`2048`).
+	@inline @realtime @range(min = 1) public i64 capacity { get => self.ring.capacity; }
+
+	/// Number of frames currently retained in the window (`<= 2048`).
+	@inline @realtime @range(min = 0) public i64 length { get => self.ring.length; }
+
+	/// Total frames recorded since creation or `clear()`.
+	@inline @realtime @range(min = 0) public i64 totalFrames { get => self.ring.totalPushed; }
+
+	/// Configured display refresh rate in Hz.
+	@inline @realtime @range(min = 1) public i64 displayRefreshHz { get {
+		i64 v = self.refreshHzVal;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Single-frame refresh period budget in nanoseconds.
+	@inline @realtime @range(min = 1) public i64 frameBudgetNs { get {
+		i64 v = self.frameBudgetNsVal;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Threshold above which a frame is flagged as a hitch.
+	@inline @realtime @range(min = 1) public i64 hitchThresholdNs { get {
+		i64 v = self.hitchThresholdNsVal;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Atomic monotonic timestamp of the latest recorded frame heartbeat.
+	@inline @realtime @send public i64 lastHeartbeatNanos { get => self.heartbeatNs.get(MemoryOrder.Acquire); }
+
+	/// Pushes a pre-built `FrameMetrics` into the 2,048-frame ring without allocating (`@realtime`).
+	@realtime public void pushFrame(FrameMetrics frame, i64 heartbeatTimestampNs = 0) {
+		self.ring.push(frame);
+		self.frameSeq.add(1, MemoryOrder.Release);
+		if (heartbeatTimestampNs > 0) {
+			self.heartbeatNs.set(heartbeatTimestampNs, MemoryOrder.Release);
+		}
+	}
+
+	/// Records per-phase frame durations and allocation delta, automatically computing hitch status and updating the heartbeat.
+	public FrameMetrics recordFrame(i64 inputNs, i64 reconcileNs, i64 layoutNs, i64 paintNs, i64 uploadNs, i64 presentNs, i64 allocDelta = 0, i64? totalOverrideNs = null) {
+		if (totalOverrideNs != null && totalOverrideNs < 0) {
+			throw InvalidArgumentError("totalOverrideNs must be non-negative");
+		}
+		i64 sumNs = satAddTelemetry(satAddTelemetry(satAddTelemetry(inputNs, reconcileNs), satAddTelemetry(layoutNs, paintNs)), satAddTelemetry(uploadNs, presentNs));
+		i64 totalNs = totalOverrideNs || sumNs;
+		bool isHitch = totalNs > self.hitchThresholdNsVal;
+		i64 idx = self.frameSeq.get(MemoryOrder.Relaxed);
+		FrameMetrics frame = FrameMetrics(idx, inputNs, reconcileNs, layoutNs, paintNs, uploadNs, presentNs, totalNs, allocDelta, isHitch);
+		self.pushFrame(frame, platformMonotonicNanos());
+		return frame;
+	}
+
+	/// Reads frame sample at logical window index `index` (`0` = oldest retained, `length - 1` = newest).
+	public FrameMetrics operator [](i64 index) {
+		return self.ring[index];
+	}
+
+	/// Most recently recorded frame, or `null` if empty.
+	@inline @realtime public FrameMetrics? latest { get => self.ring.newest(); }
+
+	/// Clears all retained samples and resets counters.
+	@realtime public void clear() {
+		self.ring.clear();
+		self.frameSeq.set(0, MemoryOrder.Release);
+	}
+
+	private static i64 percentileSorted(Vector<i64> sorted, i64 pct) {
+		i64 n = sorted.length;
+		if (n == 0) {
+			return 0;
+		}
+		i64 rank = (n * pct + 99) / 100 - 1;
+		i64 idx = Math.clamp(rank, 0, n - 1);
+		return sorted[idx];
+	}
+
+	/// Computes p50/p95/p99/max/mean, hitch count, and allocation stats across the retained window.
+	public TelemetryStats summarize() {
+		i64 n = self.ring.length;
+		if (n == 0) {
+			return TelemetryStats(0, self.ring.totalPushed, self.refreshHzVal, self.frameBudgetNsVal, 0, 0, 0, 0, 0, 0, 0, 0);
+		}
+		Vector<i64> totals = Vector<i64>(n);
+		i64 hitches = 0;
+		i64 meanQ = 0;
+		i64 meanR = 0;
+		i64 maxAlloc = 0;
+		i64 sumAlloc = 0;
+		for (i64 i = 0; i < n; i += 1) {
+			FrameMetrics f = self.ring[i];
+			i64 dur = f.totalNs;
+			totals.push(dur);
+			meanQ += dur / n;
+			meanR += dur % n;
+			if (meanR >= n) {
+				meanQ += 1;
+				meanR -= n;
+			}
+			if (f.hitch) {
+				hitches += 1;
+			}
+			i64 alloc = f.allocDelta;
+			if (alloc > maxAlloc) {
+				maxAlloc = alloc;
+			}
+			sumAlloc = satAddTelemetry(sumAlloc, alloc);
+		}
+		totals.sort();
+		i64 p50 = UITelemetry.percentileSorted(totals, 50);
+		i64 p95 = UITelemetry.percentileSorted(totals, 95);
+		i64 p99 = UITelemetry.percentileSorted(totals, 99);
+		i64 maxVal = totals[n - 1];
+		i64 meanVal = meanQ;
+		return TelemetryStats(n, self.ring.totalPushed, self.refreshHzVal, self.frameBudgetNsVal, hitches, p50, p95, p99, maxVal, meanVal, maxAlloc, sumAlloc);
+	}
+
+	/// Serializes summary statistics and retained frame samples to structured JSON.
+	public string toJson(bool includeFrames = true, bool pretty = false) {
+		TelemetryStats st = self.summarize();
+		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		obj["summary"] = st.toJsonValue();
+		obj["hitch_threshold_ns"] = JSONValue.Int(self.hitchThresholdNsVal);
+		if (includeFrames) {
+			i64 n = self.ring.length;
+			Vector<JSONValue> frames = Vector<JSONValue>(n);
+			for (i64 i = 0; i < n; i += 1) {
+				frames.push(self.ring[i].toJsonValue());
+			}
+			obj["frames"] = JSONValue.Array(frames);
+		}
+		return JSON.stringify(JSONValue.Object(obj), true, pretty ? 2 : -1);
+	}
+
+	/// Returns `true` when `BTRC_TELEMETRY` is set to a truthy value (`1`, `true`, `yes`) or `BTRC_TELEMETRY_OUT` is set.
+	public static bool isEnvEnabled() {
+		string? flag = platformGetEnv("BTRC_TELEMETRY");
+		if (flag != null) {
+			string norm = flag.trim().toLowerAscii();
+			if (norm == "1" || norm == "true" || norm == "yes" || norm == "on") {
+				return true;
+			}
+		}
+		string? outPath = platformGetEnv("BTRC_TELEMETRY_OUT");
+		return outPath != null && !outPath.isEmpty;
+	}
+
+	/// Writes the telemetry JSON report to `path`.
+	public void exportToFile(string path, bool includeFrames = true) {
+		if (path.isEmpty) {
+			throw InvalidArgumentError("telemetry export path must not be empty");
+		}
+		platformWriteText(path, self.toJson(includeFrames, true));
+	}
+
+	/// Exports telemetry JSON to `BTRC_TELEMETRY_OUT` when set, returning the written path or `null`.
+	public string? exportToEnvPathIfSet(bool includeFrames = true) {
+		string? outPath = platformGetEnv("BTRC_TELEMETRY_OUT");
+		if (outPath == null || outPath.isEmpty) {
+			return null;
+		}
+		self.exportToFile(outPath, includeFrames);
+		return outPath;
+	}
+}

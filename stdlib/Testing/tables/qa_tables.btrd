@@ -1,0 +1,64 @@
+//! Standard QA telemetry phases, violation severities, and 60/120/240 Hz display frame budget presets.
+
+@schema(
+	fields = "id, wire_name, label, realtime_critical",
+	required = "id, wire_name, label, realtime_critical",
+	types = "id:num, wire_name:text, label:text, realtime_critical:flag"
+)
+schema qa_phase;
+
+@schema(
+	fields = "id, wire_name, fails_gate",
+	required = "id, wire_name, fails_gate",
+	types = "id:num, wire_name:text, fails_gate:flag"
+)
+schema qa_severity;
+
+@schema(
+	fields = "hz, frame_budget_ns, hitch_threshold_ns, label",
+	required = "hz, frame_budget_ns, hitch_threshold_ns, label",
+	types = "hz:num, frame_budget_ns:num, hitch_threshold_ns:num, label:text"
+)
+schema refresh_preset;
+
+@row("qa_phase", id = 0, wire_name = "input", label = "Input", realtime_critical = "true")
+row Input;
+
+@row("qa_phase", id = 1, wire_name = "reconcile", label = "Reconcile", realtime_critical = "false")
+row Reconcile;
+
+@row("qa_phase", id = 2, wire_name = "layout", label = "Layout", realtime_critical = "false")
+row Layout;
+
+@row("qa_phase", id = 3, wire_name = "paint", label = "Paint", realtime_critical = "false")
+row Paint;
+
+@row("qa_phase", id = 4, wire_name = "upload", label = "Upload", realtime_critical = "false")
+row Upload;
+
+@row("qa_phase", id = 5, wire_name = "present", label = "Present", realtime_critical = "true")
+row Present;
+
+@row("qa_phase", id = 6, wire_name = "audio", label = "Audio", realtime_critical = "true")
+row Audio;
+
+@row("qa_severity", id = 0, wire_name = "info", fails_gate = "false")
+row Info;
+
+@row("qa_severity", id = 1, wire_name = "warning", fails_gate = "false")
+row Warning;
+
+@row("qa_severity", id = 2, wire_name = "error", fails_gate = "true")
+row Error;
+
+@row("qa_severity", id = 3, wire_name = "critical", fails_gate = "true")
+row Critical;
+
+@row("refresh_preset", hz = 60, frame_budget_ns = 16666667, hitch_threshold_ns = 25000000, label = "60 Hz")
+row Hz60;
+
+@row("refresh_preset", hz = 120, frame_budget_ns = 8333333, hitch_threshold_ns = 12500000, label = "120 Hz")
+row Hz120;
+
+@row("refresh_preset", hz = 240, frame_budget_ns = 4166667, hitch_threshold_ns = 6250000, label = "240 Hz")
+row Hz240;

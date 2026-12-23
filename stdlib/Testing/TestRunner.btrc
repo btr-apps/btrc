@@ -1,0 +1,447 @@
+//! TestRunner: `TestSuite`, `TestCase`, `TestResult`, `TestSummary`, `TestRunner`, and `@closes` isolated `TestDir`.
+
+import Library.Core.Bytes.Ascii;
+import Library.Core.Data.JSON;
+import Library.Core.Time.Duration;
+import Library.System.Path;
+import Library.Testing.PlatformBridge;
+
+/// Execution outcome of a single test case.
+public enum TestStatus : u8 { Passed = 0, Failed = 1, Skipped = 2 }
+
+/// Single named test case with optional tag and test body closure.
+public class TestCase {
+	private string caseName;
+	private string caseTag;
+	private Function<void()> caseBody;
+
+	/// Creates a named test case.
+	public TestCase(string name, Function<void()> body, string tag = "") {
+		if (name.isEmpty) {
+			throw InvalidArgumentError("TestCase name must not be empty");
+		}
+		self.caseName = name;
+		self.caseTag = tag;
+		self.caseBody = body;
+	}
+
+	/// Test case name.
+	@inline @realtime public string name { get => self.caseName; }
+
+	/// Optional category or filter tag.
+	@inline @realtime public string tag { get => self.caseTag; }
+
+	/// Executes the test body directly.
+	public void invoke() {
+		self.caseBody();
+	}
+}
+
+/// Immutable outcome record for one executed or skipped test case.
+public class TestResult {
+	private string suiteNameVal;
+	private string caseNameVal;
+	private TestStatus statusVal;
+	private i64 durationNsVal;
+	private string errorMsgVal;
+
+	/// Creates an immutable `TestResult`.
+	public TestResult(string suiteName, string caseName, TestStatus status, i64 durationNanos, string errorMessage = "") {
+		self.suiteNameVal = suiteName;
+		self.caseNameVal = caseName;
+		self.statusVal = status;
+		self.durationNsVal = Math.max(0, durationNanos);
+		self.errorMsgVal = errorMessage;
+	}
+
+	/// Enclosing suite name.
+	@inline @realtime public string suiteName { get => self.suiteNameVal; }
+
+	/// Executed test case name.
+	@inline @realtime public string caseName { get => self.caseNameVal; }
+
+	/// Result status (`Passed`, `Failed`, or `Skipped`).
+	@inline @realtime public TestStatus status { get => self.statusVal; }
+
+	/// Whether this test passed.
+	@inline @realtime public bool passed { get => self.statusVal == TestStatus.Passed; }
+
+	/// Whether this test failed.
+	@inline @realtime public bool failed { get => self.statusVal == TestStatus.Failed; }
+
+	/// Whether this test was skipped by filter.
+	@inline @realtime public bool skipped { get => self.statusVal == TestStatus.Skipped; }
+
+	/// Measured execution duration in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 durationNanos { get {
+		i64 v = self.durationNsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Failure message if `failed`, otherwise `""`.
+	@inline @realtime public string errorMessage { get => self.errorMsgVal; }
+
+	/// Wire name for `status`.
+	@noThrow public string statusName { get {
+		switch (self.statusVal) {
+			case TestStatus.Passed:
+				return "passed";
+			case TestStatus.Failed:
+				return "failed";
+			case TestStatus.Skipped:
+				return "skipped";
+		}
+	} }
+
+	/// Serializes this test result into a `JSONValue.Object`.
+	public JSONValue toJsonValue() {
+		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		obj["suite"] = JSONValue.Text(self.suiteNameVal);
+		obj["name"] = JSONValue.Text(self.caseNameVal);
+		obj["status"] = JSONValue.Text(self.statusName);
+		obj["duration_ns"] = JSONValue.Int(self.durationNsVal);
+		if (!self.errorMsgVal.isEmpty) {
+			obj["error"] = JSONValue.Text(self.errorMsgVal);
+		}
+		return JSONValue.Object(obj);
+	}
+
+	/// Serializes this test result to compact JSON.
+	public string toJson() {
+		return JSON.stringify(self.toJsonValue(), true);
+	}
+}
+
+/// Immutable aggregated run summary emitted by `TestSuite.run` and `TestRunner.runAll`.
+public class TestSummary {
+	private Vector<TestResult> items;
+	private i64 passedCountVal;
+	private i64 failedCountVal;
+	private i64 skippedCountVal;
+	private i64 totalDurationNsVal;
+
+	/// Builds a summary from executed `results`.
+	public TestSummary(Vector<TestResult> results) {
+		self.items = results.clone();
+		self.passedCountVal = 0;
+		self.failedCountVal = 0;
+		self.skippedCountVal = 0;
+		self.totalDurationNsVal = 0;
+		for r in self.items {
+			switch (r.status) {
+				case TestStatus.Passed:
+					self.passedCountVal += 1;
+				case TestStatus.Failed:
+					self.failedCountVal += 1;
+				case TestStatus.Skipped:
+					self.skippedCountVal += 1;
+			}
+			i64 dur = r.durationNanos;
+			if (dur > I64_MAX - self.totalDurationNsVal) {
+				self.totalDurationNsVal = I64_MAX;
+			} else {
+				self.totalDurationNsVal += dur;
+			}
+		}
+	}
+
+	/// Total number of test cases recorded (passed + failed + skipped).
+	@inline @realtime @range(min = 0) public i64 total { get => self.items.length; }
+
+	/// Count of passing test cases.
+	@inline @realtime @range(min = 0) public i64 passed { get {
+		i64 v = self.passedCountVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Count of failing test cases.
+	@inline @realtime @range(min = 0) public i64 failed { get {
+		i64 v = self.failedCountVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Count of skipped test cases.
+	@inline @realtime @range(min = 0) public i64 skipped { get {
+		i64 v = self.skippedCountVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Whether zero test cases failed.
+	@inline @realtime public bool allPassed { get => self.failedCountVal == 0; }
+
+	/// Cumulative execution time in nanoseconds across all test cases.
+	@inline @realtime @range(min = 0) public i64 totalDurationNanos { get {
+		i64 v = self.totalDurationNsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Individual test case results in execution order (defensive copy).
+	public Vector<TestResult> results { get => self.items.clone(); }
+
+	/// Serializes this summary into a `JSONValue.Object`.
+	public JSONValue toJsonValue() {
+		Vector<JSONValue> arr = Vector<JSONValue>(self.items.length);
+		for r in self.items {
+			arr.push(r.toJsonValue());
+		}
+		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		obj["total"] = JSONValue.Int(self.items.length);
+		obj["passed"] = JSONValue.Int(self.passedCountVal);
+		obj["failed"] = JSONValue.Int(self.failedCountVal);
+		obj["skipped"] = JSONValue.Int(self.skippedCountVal);
+		obj["all_passed"] = JSONValue.Bool(self.failedCountVal == 0);
+		obj["total_duration_ns"] = JSONValue.Int(self.totalDurationNsVal);
+		obj["results"] = JSONValue.Array(arr);
+		return JSONValue.Object(obj);
+	}
+
+	/// Serializes this summary to structured JSON.
+	public string toJson(bool pretty = false) {
+		return JSON.stringify(self.toJsonValue(), true, pretty ? 2 : -1);
+	}
+
+	/// Formats a concise human-readable report suitable for CI logs and terminal output.
+	public string toHumanSummary() {
+		StringBuilder sb = StringBuilder();
+		for r in self.items {
+			string badge = "PASS";
+			if (r.failed) {
+				badge = "FAIL";
+			} else if (r.skipped) {
+				badge = "SKIP";
+			}
+			string durStr = Duration.fromNanos(r.durationNanos).toString();
+			sb.append(f"[{badge}] {r.suiteName}.{r.caseName} ({durStr})\n");
+			if (r.failed && !r.errorMessage.isEmpty) {
+				sb.append(f"  -> {r.errorMessage}\n");
+			}
+		}
+		string totalDur = Duration.fromNanos(self.totalDurationNsVal).toString();
+		sb.append(f"Summary: {self.passedCountVal} passed, {self.failedCountVal} failed, {self.skippedCountVal} skipped ({self.items.length} total in {totalDur})");
+		return sb.toString();
+	}
+}
+
+/// Named collection of `TestCase` entries executed in registration order with optional substring filtering.
+public class TestSuite {
+	private string suiteNameVal;
+	private Vector<TestCase> cases;
+
+	/// Creates an empty test suite named `name`.
+	public TestSuite(string name) {
+		if (name.isEmpty) {
+			throw InvalidArgumentError("TestSuite name must not be empty");
+		}
+		self.suiteNameVal = name;
+		self.cases = Vector<TestCase>();
+	}
+
+	/// Suite name.
+	@inline @realtime public string name { get => self.suiteNameVal; }
+
+	/// Number of registered test cases.
+	@inline @realtime @range(min = 0) public i64 caseCount { get => self.cases.length; }
+
+	/// Registers a test case by `name` and `body`, returning `self` for fluent chaining.
+	public TestSuite add(string name, Function<void()> body, string tag = "") {
+		self.cases.push(TestCase(name, body, tag));
+		return self;
+	}
+
+	/// Registers a pre-built `TestCase`, returning `self`.
+	public TestSuite addCase(TestCase tc) {
+		self.cases.push(tc);
+		return self;
+	}
+
+	private bool matchesFilter(TestCase tc, string filter) {
+		if (filter.isEmpty) {
+			return true;
+		}
+		string full = f"{self.suiteNameVal}.{tc.name}";
+		return full.contains(filter) || (!tc.tag.isEmpty && tc.tag.contains(filter));
+	}
+
+	/// Executes all matching test cases in this suite and returns a `TestSummary`.
+	public TestSummary run(string filter = "") {
+		Vector<TestResult> results = Vector<TestResult>(self.cases.length);
+		for tc in self.cases {
+			if (!self.matchesFilter(tc, filter)) {
+				results.push(TestResult(self.suiteNameVal, tc.name, TestStatus.Skipped, 0));
+				continue;
+			}
+			i64 startNs = platformMonotonicNanos();
+			try {
+				tc.invoke();
+				i64 elapsed = platformMonotonicNanos() - startNs;
+				results.push(TestResult(self.suiteNameVal, tc.name, TestStatus.Passed, elapsed));
+			} catch (IError err) {
+				i64 elapsed = platformMonotonicNanos() - startNs;
+				results.push(TestResult(self.suiteNameVal, tc.name, TestStatus.Failed, elapsed, err.message()));
+			}
+		}
+		return TestSummary(results);
+	}
+}
+
+/// Multi-suite test orchestrator supporting filtering, monotonic timing, and JSON/human reports.
+public class TestRunner {
+	private Vector<TestSuite> suites;
+
+	/// Creates an empty test runner.
+	public TestRunner() {
+		self.suites = Vector<TestSuite>();
+	}
+
+	/// Number of registered test suites.
+	@inline @realtime @range(min = 0) public i64 suiteCount { get => self.suites.length; }
+
+	/// Registers `suite` on this runner and returns `self`.
+	public TestRunner addSuite(TestSuite suite) {
+		self.suites.push(suite);
+		return self;
+	}
+
+	/// Runs a single `suite` with optional substring `filter`.
+	public static TestSummary runSuite(TestSuite suite, string filter = "") {
+		return suite.run(filter);
+	}
+
+	/// Runs all registered suites with optional substring `filter` and aggregates every result.
+	public TestSummary runAll(string filter = "") {
+		Vector<TestResult> all = Vector<TestResult>();
+		for suite in self.suites {
+			TestSummary sub = suite.run(filter);
+			for r in sub.results {
+				all.push(r);
+			}
+		}
+		return TestSummary(all);
+	}
+}
+
+/// Owned, deterministically cleaned temporary directory (`@closes`) for isolated filesystem tests.
+public class TestDir {
+	private string rootPath;
+	private Atomic<i32> closed;
+
+	TestDir(string rootPath) {
+		self.rootPath = rootPath;
+		self.closed = Atomic<i32>(0);
+	}
+
+	@noThrow private void closeInternal() {
+		if (self.closed.trySet(0, 1, MemoryOrder.AcquireRelease)) {
+			try {
+				if (platformFileExists(self.rootPath)) {
+					platformRemoveDirAll(self.rootPath);
+				}
+			} catch (IError ignored) {}
+		}
+	}
+
+	~TestDir() {
+		self.closeInternal();
+	}
+
+	private static void validatePrefix(string prefix) {
+		if (prefix.isEmpty || prefix == "." || prefix.contains("..")) {
+			throw InvalidArgumentError("TestDir prefix must be a non-empty single segment without '..'");
+		}
+		for (i64 i = 0; i < prefix.length; i += 1) {
+			u8 ch = prefix.byteAt(i);
+			if (ch == '/' || ch == '\\' || ch == 0) {
+				throw InvalidArgumentError("TestDir prefix must not contain path separators or NUL bytes");
+			}
+		}
+	}
+
+	/// Creates a fresh private (`0o700`) temporary directory under the system temp directory.
+	public static TestDir create(string prefix = "btrc_test_") {
+		TestDir.validatePrefix(prefix);
+		string dir = platformMakeTempDir(prefix);
+		return TestDir(dir);
+	}
+
+	/// Absolute path of the isolated temporary directory.
+	@inline @realtime public string root { get => self.rootPath; }
+
+	/// Whether this temporary directory has already been closed and cleaned up.
+	@inline @realtime public bool isClosed { get => self.closed.get(MemoryOrder.Acquire) != 0; }
+
+	private void ensureOpen() {
+		if (self.closed.get(MemoryOrder.Acquire) != 0) {
+			throw StateError("TestDir is already closed");
+		}
+	}
+
+	/// Resolves a validated relative path strictly inside `root`, rejecting absolute paths, NULs, `.`, `..` escapes, and symlinks.
+	public string path(string rel) {
+		self.ensureOpen();
+		if (!Path.isSafeRelative(rel)) {
+			throw InvalidArgumentError(f"TestDir requires a safe relative path, got \"{rel}\"");
+		}
+		string norm = Path.normalize(rel);
+		if (norm.isEmpty || norm == "." || norm == "..") {
+			throw InvalidArgumentError(f"TestDir requires a non-root relative path, got \"{rel}\"");
+		}
+		Vector<string> parts = Path.split(norm);
+		string cur = self.rootPath;
+		for seg in parts {
+			cur = Path.join(cur, seg);
+			if (platformIsSymlink(cur)) {
+				throw InvalidArgumentError(f"TestDir rejects symlink component in \"{rel}\"");
+			}
+		}
+		return cur;
+	}
+
+	/// Creates subdirectory `rel` (and any missing parents) inside `root`, returning its full path.
+	public string makeDir(string rel) {
+		string full = self.path(rel);
+		platformCreateDirAll(full);
+		return full;
+	}
+
+	/// Writes UTF-8 `content` to relative path `rel`, creating parent directories automatically.
+	public string writeText(string rel, string content) {
+		string full = self.path(rel);
+		string parent = Path.dirname(full);
+		if (parent != self.rootPath) {
+			platformCreateDirAll(parent);
+		}
+		platformWriteText(full, content);
+		return full;
+	}
+
+	/// Reads UTF-8 text from relative path `rel`.
+	public string readText(string rel) {
+		return platformReadText(self.path(rel));
+	}
+
+	/// Writes raw bytes `data` to relative path `rel`, creating parent directories automatically.
+	public string writeBytes(string rel, MemoryRange<u8> data) {
+		string full = self.path(rel);
+		string parent = Path.dirname(full);
+		if (parent != self.rootPath) {
+			platformCreateDirAll(parent);
+		}
+		platformWriteBytes(full, data);
+		return full;
+	}
+
+	/// Reads raw bytes from relative path `rel`.
+	public MemoryRange<u8> readBytes(string rel) {
+		return platformReadBytes(self.path(rel));
+	}
+
+	/// Returns `true` when relative path `rel` exists inside `root`.
+	public bool exists(string rel) {
+		return platformFileExists(self.path(rel));
+	}
+
+	/// Recursively deletes the temporary directory. Safe to call more than once.
+	@closes @noThrow public void close() {
+		self.closeInternal();
+	}
+}

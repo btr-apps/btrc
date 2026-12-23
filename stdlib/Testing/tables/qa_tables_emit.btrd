@@ -1,0 +1,62 @@
+//! Render template generating `Library.Testing.QaTables`.
+
+@render("file", body = "//! Generated QA phase tags, severities, and 60/120/240 Hz frame budget presets. Do not edit.\n\nimport Library.Core.Time.Duration;\n\n/// Standard frame and runtime telemetry phase tag.\npublic enum QaPhase : u8 {{ {@phase_variants} }}\n\n/// QA check finding severity level.\npublic enum QaSeverity : u8 {{ {@sev_variants} }}\n\n/// Standard display refresh rate preset.\npublic enum RefreshPreset : i32 {{ {@preset_variants} }}\n\n/// Wire name for `phase`.\n@noThrow public string qaPhaseName(QaPhase phase) {{\n\tswitch (phase) {{\n{@phase_wire}\n\t}}\n}}\n\n/// Human-readable label for `phase`.\n@noThrow public string qaPhaseLabel(QaPhase phase) {{\n\tswitch (phase) {{\n{@phase_label}\n\t}}\n}}\n\n/// Parses a wire name to `QaPhase`, or `null`.\n@noThrow public QaPhase? qaPhaseFromName(string wireName) {{\n{@phase_from_wire}\n\treturn null;\n}}\n\n/// Converts a numeric phase tag to `QaPhase`, or `null`.\n@inline @realtime public QaPhase? qaPhaseFromId(i32 id) {{\n\tswitch (id) {{\n{@phase_from_id}\n\t\tdefault:\n\t\t\treturn null;\n\t}}\n}}\n\n/// Whether `phase` is realtime-critical (audio, input, or present).\n@inline @realtime public bool qaPhaseIsRealtimeCritical(QaPhase phase) {{\n\tswitch (phase) {{\n{@phase_rt}\n\t}}\n}}\n\n/// Number of standard QA phases.\n@inline @realtime @range(min = 0) public i64 qaPhaseCount() {{\n\treturn {@phase_total};\n}}\n\n/// Wire name for `severity`.\n@noThrow public string qaSeverityName(QaSeverity severity) {{\n\tswitch (severity) {{\n{@sev_wire}\n\t}}\n}}\n\n/// Whether `severity` fails a QA gate.\n@inline @realtime public bool qaSeverityFailsGate(QaSeverity severity) {{\n\tswitch (severity) {{\n{@sev_fails}\n\t}}\n}}\n\n/// Number of severity levels.\n@inline @realtime @range(min = 0) public i64 qaSeverityCount() {{\n\treturn {@sev_total};\n}}\n\n/// Single-frame budget in nanoseconds for `preset`.\n@inline @realtime @range(min = 1) public i64 refreshPresetFrameBudgetNs(RefreshPreset preset) {{\n\tswitch (preset) {{\n{@preset_budget}\n\t}}\n}}\n\n/// Default hitch detection threshold in nanoseconds for `preset`.\n@inline @realtime @range(min = 1) public i64 refreshPresetHitchThresholdNs(RefreshPreset preset) {{\n\tswitch (preset) {{\n{@preset_hitch}\n\t}}\n}}\n\n/// Display label for `preset`.\n@noThrow public string refreshPresetLabel(RefreshPreset preset) {{\n\tswitch (preset) {{\n{@preset_label}\n\t}}\n}}\n\n/// Computes the single-frame budget in nanoseconds (`NANOS_PER_SECOND / hz`) for any `refreshHz` in `1..NANOS_PER_SECOND`.\npublic i64 frameBudgetNanosForHz(i64 refreshHz) {{\n\tif (refreshHz <= 0 || refreshHz > NANOS_PER_SECOND) {{\n\t\tthrow InvalidArgumentError(\"displayRefreshHz must be in 1..NANOS_PER_SECOND\");\n\t}}\n\treturn NANOS_PER_SECOND / refreshHz;\n}}\n\n/// Number of built-in refresh presets.\n@inline @realtime @range(min = 0) public i64 refreshPresetCount() {{\n\treturn {@preset_total};\n}}\n")
+render file;
+
+@render("phase_variants", each = "qa_phase", sort = "id", sep = ", ", body = "{name} = {id:num}")
+render phase_variants;
+
+@render("sev_variants", each = "qa_severity", sort = "id", sep = ", ", body = "{name} = {id:num}")
+render sev_variants;
+
+@render("preset_variants", each = "refresh_preset", sort = "hz", sep = ", ", body = "{name} = {hz:num}")
+render preset_variants;
+
+@render("phase_wire", each = "qa_phase", sort = "id", sep = "\n",
+	body = "\t\tcase QaPhase.{name}:\n\t\t\treturn \"{wire_name:escape}\";")
+render phase_wire;
+
+@render("phase_label", each = "qa_phase", sort = "id", sep = "\n",
+	body = "\t\tcase QaPhase.{name}:\n\t\t\treturn \"{label:escape}\";")
+render phase_label;
+
+@render("phase_from_wire", each = "qa_phase", sort = "id", sep = "\n",
+	body = "\tif (wireName == \"{wire_name:escape}\") {{\n\t\treturn QaPhase.{name};\n\t}}")
+render phase_from_wire;
+
+@render("phase_from_id", each = "qa_phase", sort = "id", sep = "\n",
+	body = "\t\tcase {id:num}:\n\t\t\treturn QaPhase.{name};")
+render phase_from_id;
+
+@render("phase_rt", each = "qa_phase", sort = "id", sep = "\n",
+	body = "\t\tcase QaPhase.{name}:\n\t\t\treturn {realtime_critical};")
+render phase_rt;
+
+@render("phase_total", each = "qa_phase", sep = " + ", empty = "0", body = "1")
+render phase_total;
+
+@render("sev_wire", each = "qa_severity", sort = "id", sep = "\n",
+	body = "\t\tcase QaSeverity.{name}:\n\t\t\treturn \"{wire_name:escape}\";")
+render sev_wire;
+
+@render("sev_fails", each = "qa_severity", sort = "id", sep = "\n",
+	body = "\t\tcase QaSeverity.{name}:\n\t\t\treturn {fails_gate};")
+render sev_fails;
+
+@render("sev_total", each = "qa_severity", sep = " + ", empty = "0", body = "1")
+render sev_total;
+
+@render("preset_budget", each = "refresh_preset", sort = "hz", sep = "\n",
+	body = "\t\tcase RefreshPreset.{name}:\n\t\t\treturn {frame_budget_ns:num};")
+render preset_budget;
+
+@render("preset_hitch", each = "refresh_preset", sort = "hz", sep = "\n",
+	body = "\t\tcase RefreshPreset.{name}:\n\t\t\treturn {hitch_threshold_ns:num};")
+render preset_hitch;
+
+@render("preset_label", each = "refresh_preset", sort = "hz", sep = "\n",
+	body = "\t\tcase RefreshPreset.{name}:\n\t\t\treturn \"{label:escape}\";")
+render preset_label;
+
+@render("preset_total", each = "refresh_preset", sep = " + ", empty = "0", body = "1")
+render preset_total;

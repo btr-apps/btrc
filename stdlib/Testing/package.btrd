@@ -1,0 +1,8 @@
+//! Testing, assertions, process metrics, Unix domain sockets, QA graph coverage, telemetry, watchdog, visual PNG diffing, and declarative goals.
+
+package Library.Testing;
+
+dependency Library.Core;
+dependency Library.System;
+dependency Library.Media;
+dependency Library.Crypto;

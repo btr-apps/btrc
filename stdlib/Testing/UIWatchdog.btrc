@@ -1,0 +1,649 @@
+//! UIWatchdog: 5ms background thread stall detector with atomic heartbeat, preallocated zero-alloc stall ring, symbolication via `BinarySymbols`, and clean `@closes` join.
+
+import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.Tables;
+import Library.Core.Data.JSON;
+import Library.Core.Time.Duration;
+import Library.System.Symbols;
+import Library.Testing.PlatformBridge;
+import Library.Testing.QaTables;
+
+/// Default watchdog polling cadence in milliseconds (`5ms`).
+public const i64 WATCHDOG_POLL_INTERVAL_MS = 5;
+
+/// Fixed preallocated capacity of the watchdog stall event ring (zero allocations in background thread).
+public const i64 WATCHDOG_EVENT_RING_CAPACITY = 256;
+
+@inline @realtime @send i64 satAddWatchdog(i64 a, i64 b) {
+	i64 ca = Math.max(0, a);
+	i64 cb = Math.max(0, b);
+	if (cb > I64_MAX - ca) {
+		return I64_MAX;
+	}
+	return ca + cb;
+}
+
+@inline @realtime @send u64 satAddU64(u64 a, u64 b, u64 cap) {
+	if (a >= cap || b >= cap - a) {
+		return cap;
+	}
+	return a + b;
+}
+
+@inline @realtime @send u64 mulDivRemU64(u64 a, u64 b, u64 d, u64 cap) {
+	// Exact floor(a * b / d) for 0 <= a < d, capped at cap without u64 overflow.
+	if (a == 0 || b == 0 || d == 0) {
+		return 0;
+	}
+	if (a <= U64_MAX / b) {
+		return Math.min((a * b) / d, cap);
+	}
+	u64 quo = 0;
+	u64 rem = 0;
+	u64 curQ = 0;
+	u64 curR = a;
+	u64 mul = b;
+	while (mul > 0) {
+		if ((mul & 1) != 0) {
+			quo = satAddU64(quo, curQ, cap);
+			if (rem >= d - curR) {
+				quo = satAddU64(quo, 1, cap);
+				rem -= d - curR;
+			} else {
+				rem += curR;
+			}
+		}
+		mul = mul >> 1;
+		if (mul > 0) {
+			curQ = satAddU64(curQ, curQ, cap);
+			if (curR >= d - curR) {
+				curQ = satAddU64(curQ, 1, cap);
+				curR -= d - curR;
+			} else {
+				curR += curR;
+			}
+		}
+	}
+	return quo;
+}
+
+@inline @realtime @send i64 scaleTicksToNanos(u64 deltaTicks, u64 numer, u64 denom) {
+	if (deltaTicks == 0 || numer == 0 || denom == 0) {
+		return 0;
+	}
+	u64 maxI64 = u64(I64_MAX);
+	u64 q = deltaTicks / denom;
+	u64 r = deltaTicks % denom;
+	if (q > maxI64 / numer) {
+		return I64_MAX;
+	}
+	u64 base = q * numer;
+	u64 frac = mulDivRemU64(r, numer, denom, maxI64);
+	return i64(satAddU64(base, frac, maxI64));
+}
+
+/// Pure-btrc address-to-symbol resolver backed by `Library.System.Symbols.BinarySymbols`.
+public class SymbolResolver {
+	private Vector<SymbolEntry> sorted;
+
+	SymbolResolver(Vector<SymbolEntry> sorted) {
+		self.sorted = sorted;
+	}
+
+	/// Parses ELF64, Mach-O 64, or PE/COFF symbols from `binaryBytes` and builds an indexed resolver.
+	public static SymbolResolver fromBinaryBytes(MemoryRange<u8> binaryBytes) {
+		return SymbolResolver.fromSymbols(BinarySymbols.parse(binaryBytes));
+	}
+
+	/// Builds a resolver from pre-parsed `SymbolEntry` records, sorted by ascending virtual address.
+	public static SymbolResolver fromSymbols(Vector<SymbolEntry> entries) {
+		Vector<SymbolEntry> copy = Vector<SymbolEntry>(entries.length);
+		for e in entries {
+			if (!e.name.isEmpty && e.address > 0) {
+				copy.push(e);
+			}
+		}
+		copy.sortBy((a, b) => {
+			if (a.address < b.address) {
+				return -1;
+			}
+			if (b.address < a.address) {
+				return 1;
+			}
+			if (a.size > b.size) {
+				return -1;
+			}
+			if (b.size > a.size) {
+				return 1;
+			}
+			return 0;
+		});
+		return SymbolResolver(copy);
+	}
+
+	/// Number of indexed symbols.
+	@inline @realtime @range(min = 0) public i64 symbolCount { get => self.sorted.length; }
+
+	private static string formatHexU64(u64 val) {
+		if (val == 0) {
+			return "0";
+		}
+		string digits = hexLowerAlphabet();
+		Vector<u8> rev = Vector<u8>(16);
+		u64 v = val;
+		while (v > 0) {
+			rev.push(digits.byteAt(i64(v & 15)));
+			v = v >> 4;
+		}
+		StringBuilder sb = StringBuilder(rev.length);
+		for (i64 i = rev.length - 1; i >= 0; i -= 1) {
+			sb.appendByte(rev[i]);
+		}
+		return sb.toString();
+	}
+
+	/// Resolves virtual instruction `address` to `"symbol"` or `"symbol+0xoffset"`, or `null` if unmatched.
+	public string? resolve(u64 address) {
+		i64 n = self.sorted.length;
+		if (n == 0 || address == 0) {
+			return null;
+		}
+		i64 lo = 0;
+		i64 hi = n - 1;
+		i64? bestIdx = null;
+		while (lo <= hi) {
+			i64 mid = lo + (hi - lo) / 2;
+			u64 midAddr = self.sorted[mid].address;
+			if (midAddr <= address) {
+				bestIdx = mid;
+				lo = mid + 1;
+			} else {
+				hi = mid - 1;
+			}
+		}
+		if (bestIdx == null) {
+			return null;
+		}
+		SymbolEntry? unsizedFallback = null;
+		for (i64 idx = bestIdx; idx >= 0; idx -= 1) {
+			SymbolEntry sym = self.sorted[idx];
+			u64 delta = address - sym.address;
+			if (sym.size > 0) {
+				if (delta < sym.size) {
+					return delta == 0 ? sym.name : f"{sym.name}+0x{SymbolResolver.formatHexU64(delta)}";
+				}
+			} else if (unsizedFallback == null) {
+				unsizedFallback = sym;
+			}
+		}
+		if (unsizedFallback != null) {
+			u64 delta = address - unsizedFallback.address;
+			return delta == 0 ? unsizedFallback.name : f"{unsizedFallback.name}+0x{SymbolResolver.formatHexU64(delta)}";
+		}
+		return null;
+	}
+}
+
+/// Immutable UI stall event recorded by `UIWatchdog`.
+public class StallEvent {
+	private i64 indexVal;
+	private i64 detectedAtVal;
+	private i64 durationNsVal;
+	private i64 frameIdxVal;
+	private QaPhase phaseVal;
+	private u64 addressVal;
+	private string symbolVal;
+
+	/// Creates an immutable `StallEvent`.
+	public StallEvent(i64 stallIndex, i64 detectedAtNanos, i64 stallDurationNanos, i64 frameIndex, QaPhase phase, u64 instructionAddress, string symbolName) {
+		self.indexVal = Math.max(0, stallIndex);
+		self.detectedAtVal = Math.max(0, detectedAtNanos);
+		self.durationNsVal = Math.max(0, stallDurationNanos);
+		self.frameIdxVal = Math.max(0, frameIndex);
+		self.phaseVal = phase;
+		self.addressVal = instructionAddress;
+		self.symbolVal = symbolName;
+	}
+
+	/// Zero-based sequential stall index.
+	@inline @realtime @range(min = 0) public i64 stallIndex { get {
+		i64 v = self.indexVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Monotonic timestamp when the stall was detected.
+	@inline @realtime @range(min = 0) public i64 detectedAtNanos { get {
+		i64 v = self.detectedAtVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Observed elapsed time since the last heartbeat in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 stallDurationNanos { get {
+		i64 v = self.durationNsVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Frame index active when the stall occurred.
+	@inline @realtime @range(min = 0) public i64 frameIndex { get {
+		i64 v = self.frameIdxVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Last reported QA phase before the stall.
+	@inline @realtime public QaPhase phase { get => self.phaseVal; }
+
+	/// Optional instruction address active at the stall point (`0` if unavailable).
+	@inline @realtime public u64 instructionAddress { get => self.addressVal; }
+
+	/// Resolved symbol name if symbols were loaded and `instructionAddress` matched, else `""`.
+	@inline @realtime public string symbolName { get => self.symbolVal; }
+
+	/// Serializes this stall event into a `JSONValue.Object`.
+	public JSONValue toJsonValue() {
+		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		obj["stall_index"] = JSONValue.Int(self.indexVal);
+		obj["detected_at_ns"] = JSONValue.Int(self.detectedAtVal);
+		obj["stall_duration_ns"] = JSONValue.Int(self.durationNsVal);
+		obj["frame"] = JSONValue.Int(self.frameIdxVal);
+		obj["phase"] = JSONValue.Text(qaPhaseName(self.phaseVal));
+		obj["address"] = JSONValue.Int(i64(self.addressVal));
+		if (!self.symbolVal.isEmpty) {
+			obj["symbol"] = JSONValue.Text(self.symbolVal);
+		}
+		return JSONValue.Object(obj);
+	}
+}
+
+/// Shared `@send` state detached from `UIWatchdog` using a fixed zero-alloc SoA stall ring.
+class WatchdogShared {
+	public Atomic<i64> heartbeatNs;
+	public Atomic<u64> heartbeatWatchTicks;
+	public Atomic<i32> heartbeatHasWatch;
+	public Atomic<i64> heartbeatSeq;
+	public Atomic<i64> lastReportedSeq;
+	public Atomic<i64> currentFrame;
+	public Atomic<i32> currentPhase;
+	public Atomic<u64> currentIp;
+	public Atomic<i32> armed;
+	public Atomic<i32> stopping;
+	public Atomic<i64> stallCount;
+	public Atomic<i64> maxStallNs;
+	public Atomic<i32> ringGuard;
+	public Atomic<i64> ringWritePos;
+	public Atomic<i64> ringStored;
+	public i64 thresholdNs;
+	public i64 pollMs;
+	public i32 watchFd;
+	public u64 clockNumer;
+	public u64 clockDenom;
+	public MemoryRange<u64> watchScratchU64;
+	public MemoryRange<u8> watchScratchBytes;
+	public MemoryRange<i64> slotIndex;
+	public MemoryRange<i64> slotDetectedNs;
+	public MemoryRange<i64> slotDurationNs;
+	public MemoryRange<i64> slotFrame;
+	public MemoryRange<i32> slotPhase;
+	public MemoryRange<u64> slotIp;
+
+	public WatchdogShared(i64 initialNowNs, i64 thresholdNs, i64 pollMs, i32 watchFd, u64 clockNumer, u64 clockDenom) {
+		self.heartbeatNs = Atomic<i64>(initialNowNs);
+		self.heartbeatWatchTicks = Atomic<u64>(0);
+		self.heartbeatHasWatch = Atomic<i32>(0);
+		self.heartbeatSeq = Atomic<i64>(0);
+		self.lastReportedSeq = Atomic<i64>(0);
+		self.currentFrame = Atomic<i64>(0);
+		self.currentPhase = Atomic<i32>(i32(QaPhase.Present));
+		self.currentIp = Atomic<u64>(0);
+		self.armed = Atomic<i32>(0);
+		self.stopping = Atomic<i32>(0);
+		self.stallCount = Atomic<i64>(0);
+		self.maxStallNs = Atomic<i64>(0);
+		self.ringGuard = Atomic<i32>(0);
+		self.ringWritePos = Atomic<i64>(0);
+		self.ringStored = Atomic<i64>(0);
+		self.thresholdNs = thresholdNs;
+		self.pollMs = pollMs;
+		self.watchFd = watchFd;
+		self.clockNumer = Math.max(u64(1), clockNumer);
+		self.clockDenom = Math.max(u64(1), clockDenom);
+		MemoryRange<u64> sU64 = MemoryRange.allocate<u64>(1);
+		self.watchScratchU64 = sU64;
+		self.watchScratchBytes = sU64.asBytes();
+		self.slotIndex = MemoryRange.allocate<i64>(WATCHDOG_EVENT_RING_CAPACITY);
+		self.slotDetectedNs = MemoryRange.allocate<i64>(WATCHDOG_EVENT_RING_CAPACITY);
+		self.slotDurationNs = MemoryRange.allocate<i64>(WATCHDOG_EVENT_RING_CAPACITY);
+		self.slotFrame = MemoryRange.allocate<i64>(WATCHDOG_EVENT_RING_CAPACITY);
+		self.slotPhase = MemoryRange.allocate<i32>(WATCHDOG_EVENT_RING_CAPACITY);
+		self.slotIp = MemoryRange.allocate<u64>(WATCHDOG_EVENT_RING_CAPACITY);
+	}
+
+	@send public void acquireRing() {
+		while (!self.ringGuard.trySet(0, 1, MemoryOrder.Acquire)) {}
+	}
+
+	@send public void releaseRing() {
+		self.ringGuard.set(0, MemoryOrder.Release);
+	}
+
+	@send private bool recordStallForSeq(i64 seq, i64 detectedAtNs, i64 elapsedNs, i64 frame, i32 phaseId, u64 ip) {
+		i64 prevReported = self.lastReportedSeq.get(MemoryOrder.Acquire);
+		if (prevReported >= seq) {
+			return false;
+		}
+		if (!self.lastReportedSeq.trySet(prevReported, seq, MemoryOrder.AcquireRelease)) {
+			return false;
+		}
+		i64 idx = self.stallCount.add(1, MemoryOrder.AcquireRelease);
+		i64 prevMax = self.maxStallNs.get(MemoryOrder.Acquire);
+		while (elapsedNs > prevMax) {
+			if (self.maxStallNs.trySet(prevMax, elapsedNs, MemoryOrder.AcquireRelease)) {
+				break;
+			}
+			prevMax = self.maxStallNs.get(MemoryOrder.Acquire);
+		}
+		self.acquireRing();
+		try {
+			i64 pos = self.ringWritePos.get(MemoryOrder.Relaxed);
+			self.slotIndex[pos] = idx;
+			self.slotDetectedNs[pos] = detectedAtNs;
+			self.slotDurationNs[pos] = elapsedNs;
+			self.slotFrame[pos] = frame;
+			self.slotPhase[pos] = phaseId;
+			self.slotIp[pos] = ip;
+			i64 nextPos = pos + 1;
+			if (nextPos >= WATCHDOG_EVENT_RING_CAPACITY) {
+				nextPos = 0;
+			}
+			self.ringWritePos.set(nextPos, MemoryOrder.Release);
+			i64 curCount = self.ringStored.get(MemoryOrder.Relaxed);
+			if (curCount < WATCHDOG_EVENT_RING_CAPACITY) {
+				self.ringStored.set(curCount + 1, MemoryOrder.Release);
+			}
+		} finally {
+			self.releaseRing();
+		}
+		return true;
+	}
+
+	@send public bool checkSample(i64 nowNs) {
+		if (self.armed.get(MemoryOrder.Acquire) == 0) {
+			return false;
+		}
+		i64 seq1 = self.heartbeatSeq.get(MemoryOrder.Acquire);
+		if (seq1 <= 0 || (seq1 & 1) != 0) {
+			return false;
+		}
+		i64 lastBeat = self.heartbeatNs.get(MemoryOrder.Acquire);
+		i64 frame = self.currentFrame.get(MemoryOrder.Acquire);
+		i32 phaseId = self.currentPhase.get(MemoryOrder.Acquire);
+		u64 ip = self.currentIp.get(MemoryOrder.Acquire);
+		i64 seq2 = self.heartbeatSeq.get(MemoryOrder.Acquire);
+		if (seq2 != seq1) {
+			return false;
+		}
+		if (lastBeat < 0 || nowNs <= lastBeat) {
+			return false;
+		}
+		i64 elapsed = nowNs - lastBeat;
+		if (elapsed < self.thresholdNs) {
+			return false;
+		}
+		return self.recordStallForSeq(seq1, nowNs, elapsed, frame, phaseId, ip);
+	}
+
+	@send public void watchLoop() {
+		i64 observedSeq = 0;
+		bool hasObservedStart = false;
+		u64 observedStartTicks = 0;
+		u64 accumTimerTicks = 0;
+		while (self.stopping.get(MemoryOrder.Acquire) == 0) {
+			i64 rem = self.pollMs;
+			while (rem > 0 && self.stopping.get(MemoryOrder.Acquire) == 0) {
+				i64 slice = Math.min(rem, WATCHDOG_POLL_INTERVAL_MS);
+				u64 ticks = platformWatchWaitSliceSend(self.watchFd, slice, self.watchScratchBytes, self.watchScratchU64);
+				if (self.watchFd >= 0) {
+					if (ticks == 0) {
+						continue;
+					}
+					accumTimerTicks = satAddU64(accumTimerTicks, ticks, U64_MAX);
+					u64 stepMs = ticks <= u64(rem) / u64(slice) ? ticks * u64(slice) : u64(rem);
+					rem -= i64(stepMs);
+				} else {
+					rem -= slice;
+				}
+			}
+			if (self.stopping.get(MemoryOrder.Acquire) != 0) {
+				return;
+			}
+			if (self.armed.get(MemoryOrder.Acquire) == 0) {
+				observedSeq = 0;
+				hasObservedStart = false;
+				observedStartTicks = 0;
+				continue;
+			}
+			i64 seq1 = self.heartbeatSeq.get(MemoryOrder.Acquire);
+			if (seq1 <= 0 || (seq1 & 1) != 0) {
+				continue;
+			}
+			i64 lastBeat = self.heartbeatNs.get(MemoryOrder.Acquire);
+			i32 hasBeatWatch = self.heartbeatHasWatch.get(MemoryOrder.Acquire);
+			u64 lastWatchTicks = self.heartbeatWatchTicks.get(MemoryOrder.Acquire);
+			i64 frame = self.currentFrame.get(MemoryOrder.Acquire);
+			i32 phaseId = self.currentPhase.get(MemoryOrder.Acquire);
+			u64 ip = self.currentIp.get(MemoryOrder.Acquire);
+			i64 seq2 = self.heartbeatSeq.get(MemoryOrder.Acquire);
+			if (seq2 != seq1) {
+				continue;
+			}
+			u64? directTicks = platformWatchReadTicksSend();
+			u64 nowTicks = directTicks || accumTimerTicks;
+			u64 baseTicks = 0;
+			if (directTicks != null && hasBeatWatch != 0) {
+				baseTicks = lastWatchTicks;
+				observedSeq = seq1;
+				hasObservedStart = true;
+				observedStartTicks = baseTicks;
+			} else if (seq1 != observedSeq || !hasObservedStart) {
+				observedSeq = seq1;
+				hasObservedStart = true;
+				observedStartTicks = nowTicks;
+				continue;
+			} else {
+				baseTicks = observedStartTicks;
+			}
+			if (nowTicks <= baseTicks) {
+				continue;
+			}
+			i64 elapsedNs = scaleTicksToNanos(nowTicks - baseTicks, self.clockNumer, self.clockDenom);
+			if (elapsedNs >= self.thresholdNs) {
+				i64 detectedAt = satAddWatchdog(Math.max(0, lastBeat), elapsedNs);
+				self.recordStallForSeq(seq1, detectedAt, elapsedNs, frame, phaseId, ip);
+			}
+		}
+	}
+}
+
+/// Owned, deterministically joined background UI stall watchdog (`@closes`, 5ms atomic heartbeat polling).
+public class UIWatchdog {
+	private WatchdogShared shared;
+	private SymbolResolver? resolver;
+	private VoidTask? worker = null;
+	private Atomic<i32> closed;
+
+	private static WatchdogShared openShared(i64 thresholdNs, i64 pollIntervalMs) {
+		i64 sliceMs = Math.min(pollIntervalMs, WATCHDOG_POLL_INTERVAL_MS);
+		var (watchFd, clockNumer, clockDenom) = platformWatchClockOpen(sliceMs);
+		try {
+			return WatchdogShared(platformMonotonicNanos(), thresholdNs, pollIntervalMs, watchFd, clockNumer, clockDenom);
+		} catch (IError err) {
+			platformWatchClockClose(watchFd);
+			throw err;
+		}
+	}
+
+	/// Starts a background watchdog monitoring stalls longer than `stallThresholdMs` (polling every `pollIntervalMs`, default `5ms`).
+	public UIWatchdog(i64 stallThresholdMs = 32, i64 pollIntervalMs = WATCHDOG_POLL_INTERVAL_MS, SymbolResolver? resolver = null) {
+		i64 maxMs = I64_MAX / NANOS_PER_MILLI;
+		if (stallThresholdMs <= 0 || stallThresholdMs > maxMs || pollIntervalMs <= 0 || pollIntervalMs > maxMs) {
+			throw InvalidArgumentError("UIWatchdog stallThresholdMs and pollIntervalMs must be positive and within nanosecond range");
+		}
+		self.resolver = resolver;
+		self.closed = Atomic<i32>(0);
+		WatchdogShared st = UIWatchdog.openShared(stallThresholdMs * NANOS_PER_MILLI, pollIntervalMs);
+		self.shared = st;
+		if (platformHasBackgroundThreads()) {
+			try {
+				self.worker = spawn(() => {
+					st.watchLoop();
+				});
+			} catch (IError err) {
+				platformWatchClockClose(st.watchFd);
+				throw err;
+			}
+		}
+	}
+
+	@noThrow private void stopInternal() {
+		if (self.closed.trySet(0, 1, MemoryOrder.AcquireRelease)) {
+			self.shared.stopping.set(1, MemoryOrder.SequentiallyConsistent);
+			VoidTask? task = self.worker;
+			self.worker = null;
+			try {
+				task?.join();
+			} catch (IError ignored) {}
+			try {
+				platformWatchClockClose(self.shared.watchFd);
+			} catch (IError ignored) {}
+		}
+	}
+
+	~UIWatchdog() {
+		self.stopInternal();
+	}
+
+	/// Whether the watchdog thread has been stopped and joined.
+	@inline @realtime public bool isClosed { get => self.closed.get(MemoryOrder.Acquire) != 0; }
+
+	/// Total number of distinct stall events detected so far.
+	@inline @realtime @range(min = 0) public i64 stallCount { get {
+		i64 v = self.shared.stallCount.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Longest observed stall duration in nanoseconds.
+	@inline @realtime @range(min = 0) public i64 maxStallNanos { get {
+		i64 v = self.shared.maxStallNs.get(MemoryOrder.Acquire);
+		return v >= 0 ? v : 0;
+	} }
+
+	@realtime @send private void writeHeartbeat(i64 monotonicNowNs, bool hasWatch, u64 watchTicks, i64 frameIndex, QaPhase phase, u64 instructionAddress) {
+		// Serialize concurrent @send writers via CAS on even -> odd seqlock transition.
+		i64 baseSeq = 0;
+		while (true) {
+			i64 s = self.shared.heartbeatSeq.get(MemoryOrder.Acquire);
+			if ((s & 1) == 0 && self.shared.heartbeatSeq.trySet(s, s + 1, MemoryOrder.AcquireRelease)) {
+				baseSeq = s;
+				break;
+			}
+		}
+		self.shared.currentFrame.set(frameIndex, MemoryOrder.Release);
+		self.shared.currentPhase.set(i32(phase), MemoryOrder.Release);
+		self.shared.currentIp.set(instructionAddress, MemoryOrder.Release);
+		self.shared.heartbeatNs.set(monotonicNowNs, MemoryOrder.Release);
+		self.shared.heartbeatWatchTicks.set(watchTicks, MemoryOrder.Release);
+		self.shared.heartbeatHasWatch.set(hasWatch ? 1 : 0, MemoryOrder.Release);
+		self.shared.heartbeatSeq.set(baseSeq + 2, MemoryOrder.Release);
+		self.shared.armed.set(1, MemoryOrder.Release);
+	}
+
+	/// Records an atomic UI frame heartbeat with zero locks and zero allocations (`@realtime @send`, multi-writer safe).
+	@realtime @send public void beatAt(i64 monotonicNowNs, i64 frameIndex = 0, QaPhase phase = QaPhase.Present, u64 instructionAddress = 0) {
+		self.writeHeartbeat(monotonicNowNs, false, 0, frameIndex, phase, instructionAddress);
+	}
+
+	/// Records a live UI frame heartbeat using the current monotonic clock.
+	public void beat(i64 frameIndex = 0, QaPhase phase = QaPhase.Present, u64 instructionAddress = 0) {
+		i64 nowNs = platformMonotonicNanos();
+		u64? watchTicks = platformWatchReadTicksSend();
+		self.writeHeartbeat(nowNs, watchTicks != null, watchTicks || 0, frameIndex, phase, instructionAddress);
+	}
+
+	/// Disarms stall detection while the UI loop is legitimately idle.
+	@inline @realtime @send public void pause() {
+		self.shared.armed.set(0, MemoryOrder.Release);
+	}
+
+	/// Runs one synchronous stall check at timestamp `nowNs` (useful for deterministic tests or single-threaded targets).
+	public bool pollOnce(i64 nowNs) {
+		return self.shared.checkSample(nowNs);
+	}
+
+	/// Installs or replaces the binary `SymbolResolver` used to symbolicate stall addresses.
+	public void setSymbolResolver(SymbolResolver? resolver) {
+		self.resolver = resolver;
+	}
+
+	/// Parses symbols from raw executable bytes (`ELF64`/`Mach-O 64`/`PE/COFF`) and installs them for stall symbolication.
+	public void loadSymbolsFromBinary(MemoryRange<u8> binaryBytes) {
+		self.resolver = SymbolResolver.fromBinaryBytes(binaryBytes);
+	}
+
+	/// Returns a thread-safe, symbolicated snapshot of all recorded `StallEvent` entries in chronological order.
+	public Vector<StallEvent> stallEvents() {
+		MemoryRange<i64> copyIdx = MemoryRange.allocate<i64>(WATCHDOG_EVENT_RING_CAPACITY);
+		MemoryRange<i64> copyDet = MemoryRange.allocate<i64>(WATCHDOG_EVENT_RING_CAPACITY);
+		MemoryRange<i64> copyDur = MemoryRange.allocate<i64>(WATCHDOG_EVENT_RING_CAPACITY);
+		MemoryRange<i64> copyFrm = MemoryRange.allocate<i64>(WATCHDOG_EVENT_RING_CAPACITY);
+		MemoryRange<i32> copyPh = MemoryRange.allocate<i32>(WATCHDOG_EVENT_RING_CAPACITY);
+		MemoryRange<u64> copyIp = MemoryRange.allocate<u64>(WATCHDOG_EVENT_RING_CAPACITY);
+		i64 count = 0;
+		self.shared.acquireRing();
+		try {
+			count = self.shared.ringStored.get(MemoryOrder.Acquire);
+			i64 writePos = self.shared.ringWritePos.get(MemoryOrder.Acquire);
+			i64 oldest = count < WATCHDOG_EVENT_RING_CAPACITY ? 0 : writePos;
+			for (i64 i = 0; i < count; i += 1) {
+				i64 slot = oldest + i;
+				if (slot >= WATCHDOG_EVENT_RING_CAPACITY) {
+					slot -= WATCHDOG_EVENT_RING_CAPACITY;
+				}
+				copyIdx[i] = self.shared.slotIndex[slot];
+				copyDet[i] = self.shared.slotDetectedNs[slot];
+				copyDur[i] = self.shared.slotDurationNs[slot];
+				copyFrm[i] = self.shared.slotFrame[slot];
+				copyPh[i] = self.shared.slotPhase[slot];
+				copyIp[i] = self.shared.slotIp[slot];
+			}
+		} finally {
+			self.shared.releaseRing();
+		}
+		Vector<StallEvent> out = Vector<StallEvent>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			QaPhase ph = qaPhaseFromId(copyPh[i]) || QaPhase.Present;
+			u64 ip = copyIp[i];
+			string sym = self.resolver?.resolve(ip) || "";
+			out.push(StallEvent(copyIdx[i], copyDet[i], copyDur[i], copyFrm[i], ph, ip, sym));
+		}
+		return out;
+	}
+
+	/// Serializes watchdog counters and stall events to JSON.
+	public string toJson(bool pretty = false) {
+		Vector<StallEvent> evs = self.stallEvents();
+		Vector<JSONValue> arr = Vector<JSONValue>(evs.length);
+		for ev in evs {
+			arr.push(ev.toJsonValue());
+		}
+		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		obj["stall_count"] = JSONValue.Int(self.stallCount);
+		obj["max_stall_ns"] = JSONValue.Int(self.maxStallNanos);
+		obj["threshold_ns"] = JSONValue.Int(self.shared.thresholdNs);
+		obj["events"] = JSONValue.Array(arr);
+		return JSON.stringify(JSONValue.Object(obj), true, pretty ? 2 : -1);
+	}
+
+	/// Signals the background watchdog thread to exit and joins it deterministically. Safe to call more than once.
+	@closes @noThrow public void close() {
+		self.stopInternal();
+	}
+}
