@@ -63,16 +63,19 @@ public class CellTemplate {
 	private u32 tplId;
 	private Function<PoolSlot(ControlHost, u64, i64)> mountFn;
 	private Function<void(ControlHost, PoolSlot)> resetFn;
+	private bool keepHandlers;
 
-	public CellTemplate(u32 templateId, Function<PoolSlot(ControlHost, u64, i64)> mountFn, Function<void(ControlHost, PoolSlot)> resetFn) {
+	public CellTemplate(u32 templateId, Function<PoolSlot(ControlHost, u64, i64)> mountFn, Function<void(ControlHost, PoolSlot)> resetFn, bool preserveHandlers = false) {
 		self.tplId = templateId;
 		self.mountFn = mountFn;
 		self.resetFn = resetFn;
+		self.keepHandlers = preserveHandlers;
 	}
 
 	@inline @realtime public u32 templateId { get => self.tplId; }
 	@inline @realtime public Function<PoolSlot(ControlHost, u64, i64)> mountSubtree { get => self.mountFn; }
 	@inline @realtime public Function<void(ControlHost, PoolSlot)> resetSubtree { get => self.resetFn; }
+	@inline @realtime public bool preserveHandlers { get => self.keepHandlers; }
 }
 
 /// Fixed-template retained subtree pool avoiding OS subview churn while pinning focused/captured/IME slots.
@@ -142,8 +145,8 @@ public class ElementPool {
 	}
 
 	/// Registers a reusable multi-node subtree `CellTemplate` under `templateId`.
-	public void registerTemplate(u32 templateId, Function<PoolSlot(ControlHost, u64, i64)> mountSubtree, Function<void(ControlHost, PoolSlot)> resetSubtree) {
-		self.templates[templateId] = CellTemplate(templateId, mountSubtree, resetSubtree);
+	public void registerTemplate(u32 templateId, Function<PoolSlot(ControlHost, u64, i64)> mountSubtree, Function<void(ControlHost, PoolSlot)> resetSubtree, bool preserveHandlers = false) {
+		self.templates[templateId] = CellTemplate(templateId, mountSubtree, resetSubtree, preserveHandlers);
 		if (!self.freeLists.has(templateId)) {
 			self.freeLists[templateId] = Vector<PoolSlot>();
 		}
@@ -257,6 +260,7 @@ public class ElementPool {
 		resolved.itemKey = -1;
 		resolved.active = false;
 		CellTemplate? tplOpt = self.templates[resolved.templateId];
+		bool keepHandlers = tplOpt != null && tplOpt.preserveHandlers;
 		u64 rootH = resolved.rootHandle;
 		Vector<u64> parts = resolved.allHandles();
 		host.withQuiet(() => {
@@ -264,13 +268,17 @@ public class ElementPool {
 				CellTemplate t = tplOpt;
 				t.resetSubtree(host, resolved);
 			}
-			host.clearNodeHandlers(rootH);
+			if (!keepHandlers) {
+				host.clearNodeHandlers(rootH);
+			}
 			if (host.tree.isValid(rootH)) {
 				host.tree.clearSubscriptions(rootH);
 				host.tree.setVisible(rootH, false);
 			}
 			for part in parts {
-				host.clearNodeHandlers(part);
+				if (!keepHandlers) {
+					host.clearNodeHandlers(part);
+				}
 				if (host.tree.isValid(part)) {
 					host.tree.clearSubscriptions(part);
 				}

@@ -63,6 +63,15 @@ class HostReconcileSink implements IUiReconcileSink {
 	}
 }
 
+/// Weak non-owning reference wrapper for `ControlHost`, preventing ARC cycles in widget callbacks.
+public class WeakControlHostRef {
+	@weak public ControlHost? value;
+
+	public WeakControlHostRef(ControlHost? host) {
+		self.value = host;
+	}
+}
+
 /// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUiBackend` without view rebuilds.
 public class ControlHost {
 	ViewTree uiTree;
@@ -118,13 +127,25 @@ public class ControlHost {
 	@inline @realtime public ViewTree tree { get => self.uiTree; }
 	@inline @realtime public LayoutEngine layout { get => self.layoutEngine; }
 	@inline @realtime public IUiBackend backend { get => self.uiBackend; }
-	@inline @realtime public u64 root { get => self.rootNode; }
-	public f64 backingScale { get => self.scaleFactor; set {
+	@get @inline @realtime public u64 root() {
+		return self.rootNode;
+	}
+	@set public void root(u64 handle) {
+		if (!self.uiTree.isValid(handle)) {
+			throw InvalidArgumentError("root handle is not valid");
+		}
+		self.rootNode = handle;
+	}
+
+	@get @inline @realtime public f64 backingScale() {
+		return self.scaleFactor;
+	}
+	@set public void backingScale(f64 value) {
 		if (!Math.isFinite(value) || value <= 0.0) {
 			throw InvalidArgumentError("backingScale must be finite and positive");
 		}
 		self.scaleFactor = value;
-	} }
+	}
 
 	@inline @realtime public ThemeMode themeMode { get => self.activeTheme; set {
 		self.activeTheme = value;
@@ -137,7 +158,15 @@ public class ControlHost {
 
 	@inline @realtime public bool isQuiet { get => self.quietLevel > 0; }
 	@inline @realtime public u64? focusedHandle { get => self.focusedNode; }
-	@inline @realtime public u64? capturedHandle { get => self.capturedNode; }
+	@get @inline @realtime public u64? capturedHandle() {
+		return self.capturedNode;
+	}
+	@set public void capturedHandle(u64? handle) {
+		if (handle != null && !self.uiTree.isValid(handle)) {
+			throw InvalidArgumentError("cannot capture invalid node handle");
+		}
+		self.capturedNode = handle;
+	}
 
 	@inline @realtime @range(min = 0) public i64 viewRebuilds { get {
 		i64 v = self.rebuildCount;
@@ -187,13 +216,6 @@ public class ControlHost {
 			self.rootNode = h;
 		}
 		return h;
-	}
-
-	public void setRoot(u64 handle) {
-		if (!self.uiTree.isValid(handle)) {
-			throw InvalidArgumentError("root handle is not valid");
-		}
-		self.rootNode = handle;
 	}
 
 	public void appendChild(u64 parent, u64 child) {
@@ -609,13 +631,6 @@ public class ControlHost {
 		}
 		self.setFocus(chain[prevIdx]);
 		return chain[prevIdx];
-	}
-
-	public void setPointerCapture(u64? handle) {
-		if (handle != null && !self.uiTree.isValid(handle)) {
-			throw InvalidArgumentError("cannot capture invalid node handle");
-		}
-		self.capturedNode = handle;
 	}
 
 	public u64? hitTest(f64 x, f64 y) {

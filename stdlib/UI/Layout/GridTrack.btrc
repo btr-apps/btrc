@@ -56,7 +56,10 @@ public class GridTrack {
 
 	@inline @realtime public TrackUnit unit { get => self.trackUnit; }
 	/// Track pixel extent (`Fixed`/`Virtual`) or fractional weight (`Fr`); updates clamp to `[minPx, maxPx]`.
-	@realtime public f64 value { get => self.trackVal; set {
+	@get @inline @realtime public f64 value() {
+		return self.trackVal;
+	}
+	@set @realtime public void value(f64 value) {
 		if (!Math.isFinite(value)) {
 			return;
 		}
@@ -65,7 +68,7 @@ public class GridTrack {
 		} else if (self.trackUnit == TrackUnit.Fixed || self.trackUnit == TrackUnit.Virtual) {
 			self.trackVal = Math.clamp(value, self.minBound, self.maxBound);
 		}
-	} }
+	}
 	@inline @realtime public f64 minPx { get => self.minBound; }
 	@inline @realtime public f64 maxPx { get => self.maxBound; }
 	@inline @realtime public bool resizable { get => self.canResize; }

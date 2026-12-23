@@ -13,6 +13,8 @@ import Library.UI.PixelSurface;
 import Library.UI.Tree.NodeStorage;
 
 const i64 MAX_GRID_COLUMNS = 128;
+/// Maximum explicit grid column/row index or span accepted by `ViewTree.setGridPlacement` and `LayoutEngine`.
+public const i64 MAX_GRID_PLACEMENT_INDEX = 1000000;
 
 /// Receiver notified once per dirty node during `ViewTree.reconcile()`.
 public interface IUiReconcileSink {
@@ -157,8 +159,12 @@ public class ViewTree {
 	}
 
 	/// Closes and detaches every reactive `Subscription` across all nodes in this tree.
-	public i64 clearAllSubscriptions() {
+	@noThrow public i64 clearAllSubscriptions() {
 		return self.nodeSubs.clearAll();
+	}
+
+	~ViewTree() {
+		self.clearAllSubscriptions();
 	}
 
 	/// Number of reactive subscriptions currently attached to `handle`.
@@ -738,8 +744,11 @@ public class ViewTree {
 
 	/// Sets explicit Z-layered Grid cell placement `(col, row)` with `(colSpan, rowSpan)` (pass `-1` for auto-flow).
 	public void setGridPlacement(u64 handle, i64 col, i64 row, i64 colSpan = 1, i64 rowSpan = 1) {
-		if (colSpan < 1 || rowSpan < 1) {
-			throw InvalidArgumentError("Grid spans must be >= 1");
+		if (col < -1 || col > MAX_GRID_PLACEMENT_INDEX || row < -1 || row > MAX_GRID_PLACEMENT_INDEX) {
+			throw InvalidArgumentError(f"Grid placement indices must be in -1..{MAX_GRID_PLACEMENT_INDEX}");
+		}
+		if (colSpan < 1 || colSpan > MAX_GRID_PLACEMENT_INDEX || rowSpan < 1 || rowSpan > MAX_GRID_PLACEMENT_INDEX) {
+			throw InvalidArgumentError(f"Grid spans must be in 1..{MAX_GRID_PLACEMENT_INDEX}");
 		}
 		i64 s = self.requireSlot(handle);
 		self.store.gridCol[s] = col;

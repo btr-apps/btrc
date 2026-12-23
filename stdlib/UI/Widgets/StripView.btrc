@@ -22,7 +22,7 @@ public class StripView<T> implements IUiWidget {
 	f64 cellH;
 	Vector<T> items;
 	Function<string(i64, T)> formatLabel;
-	Function<void(ControlHost, u64, u64, i64)>? bindTileCb = null;
+	Function<void(ControlHost, u64, u64, i64)>? tileBinder = null;
 	i64 selectedIdx = -1;
 	bool unmounted = false;
 
@@ -105,14 +105,14 @@ public class StripView<T> implements IUiWidget {
 	/// Replaces the strip items and refreshes the horizontal virtual window.
 	public void setItems(ControlHost host, Vector<T> nextItems, f64 viewportW = 640.0) {
 		self.items = nextItems.clone();
-		self.viewport.setIndex(VirtualIndex.uniform(self.items.length, self.cellW));
+		self.viewport.index = VirtualIndex.uniform(self.items.length, self.cellW);
 		self.syncVisible(host, viewportW);
 	}
 
-	/// Registers or clears a tile binder receiving `(host, imageHandle, labelHandle, itemIndex)` for each visible cell.
-	public void setBindTile(Function<void(ControlHost, u64, u64, i64)>? binder) {
-		self.bindTileCb = binder;
-	}
+	/// Tile binder receiving `(host, imageHandle, labelHandle, itemIndex)` for each visible cell.
+	@inline @realtime public Function<void(ControlHost, u64, u64, i64)>? bindTile { get => self.tileBinder; set {
+		self.tileBinder = value;
+	} }
 
 	/// Scrolls horizontally to `scrollX` and updates visible recycled strip cells.
 	public i64 scrollTo(ControlHost host, f64 scrollX, f64 viewportW) {
@@ -126,7 +126,7 @@ public class StripView<T> implements IUiWidget {
 		self.viewport.setViewportSize(viewportW, self.cellH, host.backingScale);
 		Vector<T> data = self.items;
 		Function<string(i64, T)> fmt = self.formatLabel;
-		Function<void(ControlHost, u64, u64, i64)>? binder = self.bindTileCb;
+		Function<void(ControlHost, u64, u64, i64)>? binder = self.tileBinder;
 		i64 sel = self.selectedIdx;
 		return self.viewport.syncVisible(host, self.rootH, data.length, (ControlHost h, PoolSlot slot, i64 itemKey, Rect _relRect) => {
 			if (itemKey < 0 || itemKey >= data.length) {
@@ -149,7 +149,7 @@ public class StripView<T> implements IUiWidget {
 			return;
 		}
 		self.unmounted = true;
-		self.bindTileCb = null;
+		self.tileBinder = null;
 		if (host.tree.isValid(self.rootH)) {
 			host.destroySubtree(self.rootH);
 		}

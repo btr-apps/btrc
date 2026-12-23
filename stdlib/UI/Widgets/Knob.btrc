@@ -110,10 +110,15 @@ public class Knob implements IUiWidget {
 		host.appendChild(root, dial);
 		host.appendChild(root, valLbl);
 
+		WeakControlHostRef weakHost = WeakControlHostRef(host);
 		host.onSliderChanged(dial, (u64 _h, f64 norm, bool commit) => {
+			ControlHost? liveHost = weakHost.value;
+			if (liveHost == null) {
+				return;
+			}
 			f64 mapped = taperToValue(norm, self.minV, self.maxV, self.taperKind, self.skew);
 			self.currentV = mapped;
-			self.updateReadout(host);
+			self.updateReadout(liveHost);
 			Function<void(f64, bool)>? cb = self.changeHandler;
 			if (cb != null) {
 				cb(mapped, commit);
@@ -239,8 +244,13 @@ public class LabeledSlider implements IUiWidget {
 		host.appendChild(root, sld);
 		host.appendChild(root, val);
 
+		WeakControlHostRef weakHost = WeakControlHostRef(host);
 		host.onSliderChanged(sld, (u64 _h, f64 nextV, bool commit) => {
-			self.refreshValueText(host, nextV);
+			ControlHost? liveHost = weakHost.value;
+			if (liveHost == null) {
+				return;
+			}
+			self.refreshValueText(liveHost, nextV);
 			Function<void(f64, bool)>? cb = self.changeHandler;
 			if (cb != null) {
 				cb(nextV, commit);

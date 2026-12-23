@@ -73,7 +73,9 @@ public class Viewport {
 
 	@inline @realtime public Camera2D camera { get => self.cam; }
 	@inline @realtime public ViewportMode mode { get => self.vpMode; }
-	@inline @realtime public VirtualIndex index { get => self.idx; }
+	@inline @realtime public VirtualIndex index { get => self.idx; set {
+		self.idx = value;
+	} }
 	@inline @realtime public ElementPool pool { get => self.slotPool; }
 	@inline @realtime public f64 viewportWidth { get => self.vpW; }
 	@inline @realtime public f64 viewportHeight { get => self.vpH; }
@@ -81,11 +83,6 @@ public class Viewport {
 	@inline @realtime public i64 scrollDirection { get => self.rec.scrollDirection; }
 	@inline @realtime @range(min = 0) public i64 visibleFirst { get => self.rec.visibleFirst; }
 	@inline @realtime @range(min = 0) public i64 visibleEnd { get => self.rec.visibleEnd; }
-
-	/// Replaces the underlying `VirtualIndex` (for example after item count or row heights change).
-	public void setIndex(VirtualIndex index) {
-		self.idx = index;
-	}
 
 	/// Updates viewport size and display backing scale.
 	public void setViewportSize(f64 width, f64 height, f64 backingScale = 1.0) {

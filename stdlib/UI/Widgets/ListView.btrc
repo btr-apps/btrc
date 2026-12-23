@@ -107,7 +107,7 @@ public class ListView<T> implements IUiWidget {
 	/// Replaces the item dataset and refreshes the visible recycled row window.
 	public void setItems(ControlHost host, Vector<T> nextItems, f64 viewportW = 320.0, f64 viewportH = 400.0) {
 		self.items = nextItems.clone();
-		self.viewport.setIndex(VirtualIndex.uniform(self.items.length, self.rowH));
+		self.viewport.index = VirtualIndex.uniform(self.items.length, self.rowH);
 		self.syncVisible(host, viewportW, viewportH);
 	}
 

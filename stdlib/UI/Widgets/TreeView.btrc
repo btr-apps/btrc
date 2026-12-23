@@ -49,6 +49,14 @@ class FlattenedTreeRow {
 	}
 }
 
+class WeakTreeViewRef<T> {
+	@weak TreeView<T>? value;
+
+	WeakTreeViewRef(TreeView<T>? target) {
+		self.value = target;
+	}
+}
+
 /// Virtualized hierarchical tree flattening visible nodes onto `Viewport(ScrollY)` + `ElementPool`.
 public class TreeView<T> implements IUiWidget {
 	u64 rootH;
@@ -60,6 +68,9 @@ public class TreeView<T> implements IUiWidget {
 	Vector<TreeNodeItem<T>> allNodes;
 	Map<i64, Vector<i64>> childrenByParent;
 	Vector<FlattenedTreeRow> visibleRows;
+	Vector<i64> slotNodeIds;
+	f64 lastViewportW = 300.0;
+	f64 lastViewportH = 400.0;
 	i64 selectedNodeId = -1;
 	bool unmounted = false;
 
@@ -74,6 +85,7 @@ public class TreeView<T> implements IUiWidget {
 		self.allNodes = Vector<TreeNodeItem<T>>();
 		self.childrenByParent = Map<i64, Vector<i64>>();
 		self.visibleRows = Vector<FlattenedTreeRow>();
+		self.slotNodeIds = Vector<i64>();
 
 		u64 vpNode = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
 		self.rootH = vpNode;
@@ -85,8 +97,12 @@ public class TreeView<T> implements IUiWidget {
 
 		ElementPool pool = ElementPool();
 		self.slotPool = pool;
+		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, rowHeight), pool, TREE_ROW_TEMPLATE_ID, 300.0, 400.0, overscan, host.backingScale, 1, 0.0);
 		string pfx = tagPrefix;
 		f64 rh = rowHeight;
+		WeakTreeViewRef<T> weakSelf = WeakTreeViewRef<T>(self);
+		WeakControlHostRef weakHost = WeakControlHostRef(host);
+		Vector<i64> slotIds = self.slotNodeIds;
 		pool.registerTemplate(TREE_ROW_TEMPLATE_ID, (ControlHost h, u64 container, i64 slotIdx) => {
 			u64 row = h.createNode(ControlKind.Grid, scopedTag(pfx, f"row_{slotIdx}"));
 			u64 disc = h.createNode(ControlKind.Button, scopedTag(pfx, f"row_{slotIdx}_disc"));
@@ -109,12 +125,34 @@ public class TreeView<T> implements IUiWidget {
 			h.appendChild(row, lbl);
 			h.appendChild(row, badge);
 			h.appendChild(container, row);
+			while (slotIds.length <= slotIdx) {
+				slotIds.push(-1);
+			}
+			TreeView<T>? owner = weakSelf.value;
+			if (owner != null) {
+				h.onClick(disc, (u64 _btn) => {
+					ControlHost? liveHost = weakHost.value;
+					if (liveHost == null) {
+						return;
+					}
+					if (slotIdx >= 0 && slotIdx < owner.slotNodeIds.length) {
+						i64 targetId = owner.slotNodeIds[slotIdx];
+						if (targetId != -1) {
+							owner.toggleExpanded(liveHost, targetId, owner.lastViewportW, owner.lastViewportH);
+						}
+					}
+				});
+			}
 			Vector<u64> parts = Vector<u64>(3);
 			parts.push(disc);
 			parts.push(lbl);
 			parts.push(badge);
 			return PoolSlot(TREE_ROW_TEMPLATE_ID, slotIdx, row, parts);
 		}, (ControlHost h, PoolSlot slot) => {
+			i64 sIdx = slot.slotIndex;
+			if (sIdx >= 0 && sIdx < slotIds.length) {
+				slotIds[sIdx] = -1;
+			}
 			u64 disc = slot.partHandle(0);
 			if (h.tree.isValid(disc)) {
 				h.tree.setTitle(disc, "");
@@ -127,8 +165,7 @@ public class TreeView<T> implements IUiWidget {
 			if (h.tree.isValid(b)) {
 				h.tree.setText(b, "");
 			}
-		});
-		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, rowHeight), pool, TREE_ROW_TEMPLATE_ID, 300.0, 400.0, overscan, host.backingScale, 1, 0.0);
+		}, true);
 	}
 
 	@inline @realtime public u64 rootHandle { get => self.rootH; }
@@ -179,7 +216,7 @@ public class TreeView<T> implements IUiWidget {
 		self.visibleRows.clear();
 		Set<i64> visited = Set<i64>();
 		self.appendChildrenOf(-1, 0, visited);
-		self.viewport.setIndex(VirtualIndex.uniform(self.visibleRows.length, self.rowH));
+		self.viewport.index = VirtualIndex.uniform(self.visibleRows.length, self.rowH);
 	}
 
 	/// Replaces the tree node table and flattens currently expanded rows in O(N).
@@ -205,9 +242,12 @@ public class TreeView<T> implements IUiWidget {
 
 	/// Synchronizes visible flattened tree rows into recycled `ElementPool` slots.
 	public i64 syncVisible(ControlHost host, f64 viewportW, f64 viewportH) {
+		self.lastViewportW = viewportW;
+		self.lastViewportH = viewportH;
 		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
 		Vector<FlattenedTreeRow> flat = self.visibleRows;
 		Vector<TreeNodeItem<T>> nodes = self.allNodes;
+		Vector<i64> slotIds = self.slotNodeIds;
 		f64 indStep = self.indentStep;
 		i64 selId = self.selectedNodeId;
 		return self.viewport.syncVisible(host, self.rootH, flat.length, (ControlHost h, PoolSlot slot, i64 rowIdx, Rect _relRect) => {
@@ -218,16 +258,14 @@ public class TreeView<T> implements IUiWidget {
 			TreeNodeItem<T> item = nodes[rowInfo.nodeIdx];
 			h.tree.setPadding(slot.rootHandle, 8.0 + f64(rowInfo.depth) * indStep, 2.0, 8.0, 2.0);
 			h.tree.setSelectedIndex(slot.rootHandle, item.id == selId ? 1 : 0);
+			i64 sIdx = slot.slotIndex;
+			if (sIdx >= 0 && sIdx < slotIds.length) {
+				slotIds[sIdx] = rowInfo.hasChildren ? item.id : -1;
+			}
 			u64 disc = slot.partHandle(0);
 			if (h.tree.isValid(disc)) {
 				h.tree.setVisible(disc, rowInfo.hasChildren);
 				h.tree.setTitle(disc, rowInfo.hasChildren ? (item.expanded ? "v" : ">") : "");
-				i64 targetId = item.id;
-				f64 vw = viewportW;
-				f64 vh = viewportH;
-				h.onClick(disc, (u64 _btn) => {
-					self.toggleExpanded(h, targetId, vw, vh);
-				});
 			}
 			u64 lbl = slot.partHandle(1);
 			if (h.tree.isValid(lbl)) {
@@ -247,6 +285,7 @@ public class TreeView<T> implements IUiWidget {
 			return;
 		}
 		self.unmounted = true;
+		self.slotNodeIds.clear();
 		if (host.tree.isValid(self.rootH)) {
 			host.destroySubtree(self.rootH);
 		}

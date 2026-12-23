@@ -28,35 +28,47 @@ public class TrayItem {
 	public bool hasNativeIcon { get => self.peer.hasNativeIcon; }
 
 	/// Visible status bar button title.
-	public string title { get => self.curTitle; set {
+	@get @inline @realtime public string title() {
+		return self.curTitle;
+	}
+	@set public void title(string value) {
 		self.ensureOpen();
 		self.curTitle = value;
 		self.peer.setTitle(value);
-	} }
+	}
 
 	/// Hover tooltip text displayed on the status bar item.
-	public string tooltip { get => self.curTooltip; set {
+	@get @inline @realtime public string tooltip() {
+		return self.curTooltip;
+	}
+	@set public void tooltip(string value) {
 		self.ensureOpen();
 		self.curTooltip = value;
 		self.peer.setTooltip(value);
-	} }
+	}
 
 	/// SF Symbol icon name (`NSImage.imageWithSystemSymbolName:` on macOS).
-	public string symbolIcon { get => self.curIcon; set {
+	@get @inline @realtime public string symbolIcon() {
+		return self.curIcon;
+	}
+	@set public void symbolIcon(string value) {
 		self.ensureOpen();
 		self.curIcon = value;
 		self.peer.setSymbolIcon(value);
-	} }
+	}
 
 	/// Attached dropdown `Menu` for this status bar item.
-	public Menu? menu { get => self.curMenu; set {
+	@get @inline @realtime public Menu? menu() {
+		return self.curMenu;
+	}
+	@set public void menu(Menu? value) {
 		self.ensureOpen();
 		if (value != null && value.isClosed) {
 			throw StateError("Menu is closed");
 		}
 		self.curMenu = value;
 		self.peer.setMenu(value != null ? value.platformPeer : null);
-	} }
+	}
 
 	private void ensureOpen() {
 		if (self.closedFlag) {

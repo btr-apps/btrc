@@ -503,10 +503,10 @@ public class LayoutEngine {
 		i64 ch = st.firstChildren[s];
 		while (ch >= 0) {
 			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0 && (st.flags[ch] & NODE_FLAG_EXPLICIT_POS) == 0) {
-				i64 c = st.gridCol[ch];
-				i64 r = st.gridRow[ch];
-				i64 cSpan = Math.max(1, st.gridColSpan[ch]);
-				i64 rSpan = Math.max(1, st.gridRowSpan[ch]);
+				i64 c = Math.min(st.gridCol[ch], MAX_GRID_PLACEMENT_INDEX);
+				i64 r = Math.min(st.gridRow[ch], MAX_GRID_PLACEMENT_INDEX);
+				i64 cSpan = Math.clamp(st.gridColSpan[ch], 1, MAX_SOLVER_TRACKS);
+				i64 rSpan = Math.clamp(st.gridRowSpan[ch], 1, MAX_SOLVER_TRACKS);
 				if (c < 0 || r < 0) {
 					i64 span = Math.min(cSpan, numCols);
 					i64 colRem = autoIdx % numCols;
@@ -520,7 +520,8 @@ public class LayoutEngine {
 				if (c >= 0 && c < MAX_SOLVER_TRACKS && cSpan == 1) {
 					fr.trackAuto[c] = Math.max(fr.trackAuto[c], fr.measW[ch]);
 				}
-				numRows = Math.max(numRows, Math.min(MAX_SOLVER_TRACKS, r + rSpan));
+				i64 boundedR = Math.clamp(r, 0, MAX_SOLVER_TRACKS);
+				numRows = Math.max(numRows, Math.min(MAX_SOLVER_TRACKS, boundedR + rSpan));
 			}
 			ch = st.nextSiblings[ch];
 		}
@@ -545,10 +546,10 @@ public class LayoutEngine {
 		ch = st.firstChildren[s];
 		while (ch >= 0) {
 			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0 && (st.flags[ch] & NODE_FLAG_EXPLICIT_POS) == 0) {
-				i64 c = st.gridCol[ch];
-				i64 r = st.gridRow[ch];
-				i64 cSpan = Math.max(1, st.gridColSpan[ch]);
-				i64 rSpan = Math.max(1, st.gridRowSpan[ch]);
+				i64 c = Math.min(st.gridCol[ch], MAX_GRID_PLACEMENT_INDEX);
+				i64 r = Math.min(st.gridRow[ch], MAX_GRID_PLACEMENT_INDEX);
+				i64 cSpan = Math.clamp(st.gridColSpan[ch], 1, MAX_SOLVER_TRACKS);
+				i64 rSpan = Math.clamp(st.gridRowSpan[ch], 1, MAX_SOLVER_TRACKS);
 				if (c < 0 || r < 0) {
 					i64 span = Math.min(cSpan, numCols);
 					i64 colRem = autoIdx % numCols;
@@ -596,10 +597,10 @@ public class LayoutEngine {
 					fr.relX[ch] = pl + st.posX[ch];
 					fr.relY[ch] = pt + st.posY[ch];
 				} else {
-					i64 c = st.gridCol[ch];
-					i64 r = st.gridRow[ch];
-					i64 cSpan = Math.max(1, st.gridColSpan[ch]);
-					i64 rSpan = Math.max(1, st.gridRowSpan[ch]);
+					i64 c = Math.min(st.gridCol[ch], MAX_GRID_PLACEMENT_INDEX);
+					i64 r = Math.min(st.gridRow[ch], MAX_GRID_PLACEMENT_INDEX);
+					i64 cSpan = Math.clamp(st.gridColSpan[ch], 1, MAX_SOLVER_TRACKS);
+					i64 rSpan = Math.clamp(st.gridRowSpan[ch], 1, MAX_SOLVER_TRACKS);
 					if (c < 0 || r < 0) {
 						i64 span = Math.min(cSpan, numCols);
 						i64 colRem = autoIdx % numCols;

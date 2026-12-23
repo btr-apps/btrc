@@ -1,12 +1,8 @@
 """End-to-end tests for Wave S2C native macOS AppKit UI, OS Services, and `RgbaFrame` blitting.
 
-Verifies `RgbaFrame` pixel blitting (including premultiplied bilinear alpha), `FramebufferView`,
-`ZoomCanvas` split-wipe/crop overlay geometry, `GridView`/`StripView` tile binding, `Inspector`
-picker command dispatch, `ControlHost` select/double-click/scroll handlers, live macOS
-`AppKitBackend` controls, `BtrcUiActionTarget` dispatch, `pumpEvents`, live `IFrameCapture`
-framebuffer capture under `BTRC_GUI_BACKGROUND=1`, all 4 macOS OS services (`Clipboard`, `Menu`,
-`FilePicker`, `TrayItem`), `E0141` `@closes` obligations, cross-target `windows`/`web` builds,
-zero native C/ObjC shims, and zero unused bound symbols.
+Verifies `RgbaFrame` blitting, `FramebufferView`, `ZoomCanvas`, `GridView`/`StripView` `bindTile`,
+`Inspector` picker, `ControlHost` handlers, live macOS `AppKitBackend`, OS services (`Clipboard`,
+`Menu`, `FilePicker`, `TrayItem`), `E0141` `@closes`, cross-target `windows`/`web`, and zero shims.
 """
 
 from __future__ import annotations
@@ -27,6 +23,10 @@ from btrc.build import build  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
 UI_DEPS = ("Library.Core", "Library.System", "Library.UI")
+
+
+def _in_sandbox() -> bool:
+    return bool(os.environ.get("NIX_BUILD_TOP")) and not os.environ.get("IN_NIX_SHELL")
 
 
 class TestStdlibUiNative(unittest.TestCase):
@@ -288,17 +288,17 @@ void main() {
 		f64 nextX = resizedCanvas != null ? resizedCanvas.x : 0.0;
 		bool resizedOk = resizedWipe != null && Math.absFloat((resizedWipe.x - nextX) - Math.max(0.0, nextW - 2.0)) < 0.01;
 
-		// GridView & StripView setBindTile + slot reset clearing image.
+		// GridView & StripView bindTile + slot reset clearing image.
 		GridView<i64> grid = GridView<i64>(ses.host, root, "gv", 2, 80.0, 80.0, 4.0, 1);
 		i64 gridBound = 0;
 		u64 firstGridImg = 0;
-		grid.setBindTile((ControlHost h, u64 imgH, u64 _lblH, i64 idx) => {
+		grid.bindTile = (ControlHost h, u64 imgH, u64 _lblH, i64 idx) => {
 			gridBound += 1;
 			if (firstGridImg == 0) {
 				firstGridImg = imgH;
 			}
 			h.tree.setImage(imgH, green);
-		});
+		};
 		grid.setItemCount(ses.host, 20, 200.0, 180.0);
 		bool gridImgBound = gridBound > 0 && firstGridImg != 0 && ses.tree.imageOf(firstGridImg) != null;
 		grid.setItemCount(ses.host, 0, 200.0, 180.0);
@@ -307,13 +307,13 @@ void main() {
 		StripView<string> strip = StripView<string>(ses.host, root, "sv", 60.0, 60.0, 1);
 		i64 stripBound = 0;
 		u64 firstStripImg = 0;
-		strip.setBindTile((ControlHost h, u64 imgH, u64 _lblH, i64 idx) => {
+		strip.bindTile = (ControlHost h, u64 imgH, u64 _lblH, i64 idx) => {
 			stripBound += 1;
 			if (firstStripImg == 0) {
 				firstStripImg = imgH;
 			}
 			h.tree.setImage(imgH, green);
-		});
+		};
 		Vector<string> sItems = ["A", "B", "C"];
 		strip.setItems(ses.host, sItems, 200.0);
 		bool stripImgBound = stripBound >= 3 && firstStripImg != 0 && ses.tree.imageOf(firstStripImg) != null;
@@ -716,7 +716,7 @@ void main() {
 """)
         self.assertEqual(lines, ["true:true:true:true:true:true:true"])
 
-    @unittest.skipUnless(sys.platform == "darwin", "macOS AppKit OS services require macOS")
+    @unittest.skipUnless(sys.platform == "darwin" and not _in_sandbox(), "live macOS OS services require unsandboxed macOS session")
     def test_live_macos_os_services(self):
         """Verifies live macOS Clipboard (named pasteboard), Menu (real NSMenuItem separator & CommandDispatcher), FilePicker panels, and TrayItem."""
         lines = self._run_prog("""

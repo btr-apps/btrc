@@ -37,7 +37,7 @@ class BoundSubNode {
 		self.next = next;
 	}
 
-	void closeAll() {
+	@noThrow void closeAll() {
 		BoundSubNode? cur = self;
 		while (cur != null) {
 			cur.sub.close();
@@ -45,7 +45,7 @@ class BoundSubNode {
 		}
 	}
 
-	i64 countAll() {
+	@noThrow i64 countAll() {
 		i64 n = 0;
 		BoundSubNode? cur = self;
 		while (cur != null) {
@@ -91,12 +91,19 @@ class NodeSubTable {
 		return closed;
 	}
 
-	i64 clearAll() {
-		Vector<u64> keys = self.byHandle.keys();
-		i64 total = 0;
-		for k in keys {
-			total += self.clearHandle(k);
+	@noThrow i64 clearAll() {
+		if (self.byHandle.isEmpty) {
+			return 0;
 		}
+		i64 total = 0;
+		try {
+			Vector<BoundSubNode> lists = self.byHandle.values();
+			self.byHandle.clear();
+			for head in lists {
+				total += head.countAll();
+				head.closeAll();
+			}
+		} catch (IError ignored) {}
 		return total;
 	}
 

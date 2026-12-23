@@ -146,8 +146,12 @@ public class LogView implements IUiWidget {
 		host.onToggled(follow, (u64 _h, bool checked) => {
 			self.followTailFlag = checked;
 		});
+		WeakControlHostRef weakHost = WeakControlHostRef(host);
 		host.onTextChanged(search, (u64 _h, string text) => {
-			self.setFilter(host, text);
+			ControlHost? liveHost = weakHost.value;
+			if (liveHost != null) {
+				self.setFilter(liveHost, text);
+			}
 		});
 
 		if (parentHandle != null) {
@@ -183,7 +187,7 @@ public class LogView implements IUiWidget {
 	private void refreshViewportAfterFilter(ControlHost host, f64 viewportW, f64 viewportH) {
 		i64 visCount = Math.max(0, self.filtered.length - self.filteredHead);
 		host.tree.setText(self.countLblH, f"{visCount}");
-		self.viewport.setIndex(VirtualIndex.uniform(visCount, self.rowH));
+		self.viewport.index = VirtualIndex.uniform(visCount, self.rowH);
 		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
 		if (self.followTailFlag && visCount > 0) {
 			f64 maxScroll = Math.max(0.0, f64(visCount) * self.rowH - viewportH);

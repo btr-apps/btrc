@@ -391,7 +391,7 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		ControlKind kind = tree.kindOf(handle);
 		f64 op = tree.opacityOf(handle);
 		if (!tree.isEnabled(handle)) {
-			op = op * 0.5;
+			op *= 0.5;
 		}
 		u32 surf = themeColorRgba(self.mode, ColorToken.Surface);
 		u32 elev = themeColorRgba(self.mode, ColorToken.Elevated);

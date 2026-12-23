@@ -90,8 +90,12 @@ public class CurveEditor implements IUiWidget {
 			self.handleNodes[i] = hBtn;
 		}
 
+		WeakControlHostRef weakHost = WeakControlHostRef(host);
 		host.onClick(rst, (u64 _h) => {
-			self.resetLinear(host);
+			ControlHost? liveHost = weakHost.value;
+			if (liveHost != null) {
+				self.resetLinear(liveHost);
+			}
 		});
 
 		if (parentHandle != null) {

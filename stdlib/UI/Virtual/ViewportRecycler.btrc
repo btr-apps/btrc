@@ -7,6 +7,8 @@ import Library.Core.Pools.RingWindow;
 import Library.Core.Pools.SlotPool;
 import Library.UI.Virtual.VirtualIndex;
 
+const i64 DEFAULT_SCROLL_HISTORY_CAPACITY = 16;
+
 /// Fixed-capacity recycled viewport window backed by `SlotPool<T>` and `RingWindow<i64>`.
 public class ViewportRecycler<T> {
 	SlotPool<T> slotPool;
@@ -27,7 +29,7 @@ public class ViewportRecycler<T> {
 			throw InvalidArgumentError("ViewportRecycler overscan must be non-negative");
 		}
 		self.slotPool = SlotPool<T>(slotCapacity);
-		self.scrollTrack = RingWindow<i64>(16);
+		self.scrollTrack = RingWindow<i64>(DEFAULT_SCROLL_HISTORY_CAPACITY);
 		self.overscanRows = overscan;
 	}
 

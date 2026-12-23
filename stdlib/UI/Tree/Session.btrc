@@ -152,7 +152,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 					if (!self.uiHost.isInteractable(hit)) {
 						return false;
 					}
-					self.uiHost.setPointerCapture(hit);
+					self.uiHost.capturedHandle = hit;
 					if (self.uiHost.tree.kindOf(hit) == ControlKind.Slider) {
 						f64 lo = self.uiHost.tree.minValueOf(hit);
 						f64 hi = self.uiHost.tree.maxValueOf(hit);
@@ -182,7 +182,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			case UiSyntheticEvent.PointerUp(x, y, ts):
 				u64 upTarget = self.gestureMachine.activeTarget;
 				GestureActionKind upAct = self.gestureMachine.pointerUp(x, y, ts);
-				self.uiHost.setPointerCapture(null);
+				self.uiHost.capturedHandle = null;
 				if (upAct == GestureActionKind.DragCommit && upTarget != 0 && self.uiHost.tree.isValid(upTarget) && self.uiHost.tree.kindOf(upTarget) == ControlKind.Slider) {
 					bool committed = self.uiHost.dispatchSlider(upTarget, self.gestureMachine.previewValue, true);
 					if (!committed) {

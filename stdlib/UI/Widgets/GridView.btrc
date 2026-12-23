@@ -27,7 +27,7 @@ public class GridView<T> implements IUiWidget {
 	i64 itemTotal = 0;
 	LodRefinery<T>? lodRefinery = null;
 	Function<string(i64)> formatCaption;
-	Function<void(ControlHost, u64, u64, i64)>? bindTileCb = null;
+	Function<void(ControlHost, u64, u64, i64)>? tileBinder = null;
 	bool unmounted = false;
 
 	/// Mounts a virtualized K-column `GridView<T>` under `parentHandle`.
@@ -114,10 +114,10 @@ public class GridView<T> implements IUiWidget {
 		self.lodRefinery = refinery;
 	}
 
-	/// Registers or clears a tile binder receiving `(host, imageHandle, labelHandle, itemIndex)` for each visible slot.
-	public void setBindTile(Function<void(ControlHost, u64, u64, i64)>? binder) {
-		self.bindTileCb = binder;
-	}
+	/// Tile binder receiving `(host, imageHandle, labelHandle, itemIndex)` for each visible slot.
+	@inline @realtime public Function<void(ControlHost, u64, u64, i64)>? bindTile { get => self.tileBinder; set {
+		self.tileBinder = value;
+	} }
 
 	/// Computes the physical pixel tile target extent for the current cell size, zoom, and display backing scale.
 	@inline @realtime public i64 targetTilePhysicalPixels(f64 backingScale) {
@@ -132,7 +132,7 @@ public class GridView<T> implements IUiWidget {
 		}
 		self.itemTotal = count;
 		i64 rows = (count + self.colCount - 1) / self.colCount;
-		self.viewport.setIndex(VirtualIndex.uniform(rows, self.cellH + self.cellGap));
+		self.viewport.index = VirtualIndex.uniform(rows, self.cellH + self.cellGap);
 		self.syncVisible(host, viewportW, viewportH);
 	}
 
@@ -147,7 +147,7 @@ public class GridView<T> implements IUiWidget {
 	public i64 syncVisible(ControlHost host, f64 viewportW, f64 viewportH) {
 		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
 		Function<string(i64)> fmt = self.formatCaption;
-		Function<void(ControlHost, u64, u64, i64)>? binder = self.bindTileCb;
+		Function<void(ControlHost, u64, u64, i64)>? binder = self.tileBinder;
 		i64 synced = self.viewport.syncVisible(host, self.rootH, self.itemTotal, (ControlHost h, PoolSlot slot, i64 idx, Rect _relRect) => {
 			u64 img = slot.partHandle(0);
 			u64 cap = slot.partHandle(1);
@@ -177,7 +177,7 @@ public class GridView<T> implements IUiWidget {
 			return;
 		}
 		self.unmounted = true;
-		self.bindTileCb = null;
+		self.tileBinder = null;
 		if (host.tree.isValid(self.rootH)) {
 			host.destroySubtree(self.rootH);
 		}

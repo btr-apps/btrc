@@ -283,7 +283,7 @@ void main() {
 	u64 right = host.createNode(ControlKind.Surface, "right");
 	tree.setGridPlacement(left, 0, 0, 1, 1); tree.setGridPlacement(right, 1, 0, 1, 1);
 	host.appendChild(split, left); host.appendChild(split, right);
-	host.setRoot(split); host.syncFrame(1000.0, 400.0);
+	host.root = split; host.syncFrame(1000.0, 400.0);
 	f64 leftW0 = host.layout.frame.rectOf(tree, left).width || 0.0;
 	tree.dragGridDivider(split, false, 0, 100.0, 1000.0); host.syncFrame(1000.0, 400.0);
 	f64 leftW1 = host.layout.frame.rectOf(tree, left).width || 0.0;
@@ -294,7 +294,7 @@ void main() {
 	tree.setGridBreakpoints(resp, bps);
 	u64 tile = host.createNode(ControlKind.Surface, "tile");
 	tree.setGridPlacement(tile, 0, 0, 2, 1);
-	host.appendChild(resp, tile); host.setRoot(resp);
+	host.appendChild(resp, tile); host.root = resp;
 	host.syncFrame(400.0, 200.0); f64 wSmall = host.layout.frame.rectOf(tree, tile).width || 0.0;
 	host.syncFrame(800.0, 200.0); f64 wMed = host.layout.frame.rectOf(tree, tile).width || 0.0;
 	host.syncFrame(1200.0, 200.0); f64 wLarge = host.layout.frame.rectOf(tree, tile).width || 0.0;
@@ -307,7 +307,7 @@ void main() {
 	tree.setPreferredSize(w1, 0.0, 40.0); tree.setPreferredSize(w2, 0.0, 40.0);
 	tree.setGridPlacement(w1, -1, -1, 2, 1); tree.setGridPlacement(w2, -1, -1, 2, 1);
 	host.appendChild(wg, w1); host.appendChild(wg, w2);
-	host.setRoot(wg); host.syncFrame(300.0, 200.0);
+	host.root = wg; host.syncFrame(300.0, 200.0);
 	Rect? rW2 = host.layout.frame.rectOf(tree, w2);
 	bool wrapOk = rW2 != null && Math.absFloat(rW2.x) < 0.6 && rW2.y >= 39.5 && Math.absFloat(rW2.width - 200.0) < 0.6;
 	bool bpOk = Math.absFloat(wSmall - 200.0) < 0.6 && Math.absFloat(wMed - 200.0) < 0.6 && Math.absFloat(wLarge - 200.0) < 0.6 && wrapOk && snapToBackingScale(10.3, 2.0) == 10.5;
@@ -391,7 +391,7 @@ void main() {
 	PoolSlot? pinSlot = pool.slotForItem(999500);
 	vp.scrollTo(0.0, 999520.0 * 32.0);
 	vp.syncVisible(host, vpNode, 1000000, (ControlHost h, PoolSlot slot, i64 item, Rect _r) => { h.tree.setText(slot.rootHandle, f"#{item}"); });
-	host.setRoot(vpNode);
+	host.root = vpNode;
 	host.syncFrame(640.0, 480.0);
 	Rect? pinRect = pinSlot != null ? host.layout.frame.rectOf(host.tree, pinSlot.rootHandle) : null;
 	bool pinMovedOff = pinRect != null && pinRect.y < -100.0;
@@ -761,7 +761,7 @@ void main() {
 	ColumnGrid cgTest = ColumnGrid(lh, null, "cgT", 0.0, 12, 0.0);
 	u64 cgItem = lh.createNode(ControlKind.Surface, "cgItem");
 	cgTest.place(lh, cgItem, 0, 0, 1, 1);
-	lh.setRoot(cgTest.rootHandle);
+	lh.root = cgTest.rootHandle;
 	lh.syncFrame(400.0, 200.0);
 	f64 cgW4 = lh.layout.frame.rectOf(lh.tree, cgItem).width || 0.0;
 	lh.syncFrame(800.0, 200.0);
@@ -771,7 +771,7 @@ void main() {
 	bool cgBpOk = Math.absFloat(cgW4 - 100.0) < 0.6 && Math.absFloat(cgW8 - 100.0) < 0.6 && Math.absFloat(cgW12 - 100.0) < 0.6;
 
 	ThreePaneLayout tpTest = ThreePaneLayout(lh, null, "tpT", 240.0, 280.0, 0.0);
-	lh.setRoot(tpTest.rootHandle);
+	lh.root = tpTest.rootHandle;
 	lh.syncFrame(1000.0, 400.0);
 	f64 mainW0 = lh.layout.frame.rectOf(lh.tree, tpTest.mainHandle).width || 0.0;
 	tpTest.setSidebarVisible(lh, false);
@@ -781,7 +781,7 @@ void main() {
 	bool threePaneOk = Math.absFloat(mainW0 - 480.0) < 1.0 && Math.absFloat(mainW1 - 1000.0) < 1.0;
 
 	OverlayLayout ovTest = OverlayLayout(lh, null, "ovT");
-	lh.setRoot(ovTest.rootHandle);
+	lh.root = ovTest.rootHandle;
 	lh.syncFrame(800.0, 500.0);
 	Rect? ovStage0 = lh.layout.frame.rectOf(lh.tree, ovTest.stageHandle);
 	Rect? ovHud0 = lh.layout.frame.rectOf(lh.tree, ovTest.hudHandle);
@@ -792,7 +792,7 @@ void main() {
 
 	GridView<i64> gvTest = GridView<i64>(lh, null, "gvT", 3, 100.0, 100.0, 10.0, 0);
 	gvTest.setItemCount(lh, 9, 320.0, 320.0);
-	lh.setRoot(gvTest.rootHandle);
+	lh.root = gvTest.rootHandle;
 	lh.syncFrame(320.0, 320.0);
 	PoolSlot? gs0 = gvTest.pool.slotForItem(0);
 	PoolSlot? gs1 = gvTest.pool.slotForItem(1);
@@ -806,7 +806,7 @@ void main() {
 
 	StripView<string> svTest = StripView<string>(lh, null, "svT", 80.0, 60.0, 0);
 	svTest.setItems(lh, lvItems, 320.0);
-	lh.setRoot(svTest.rootHandle);
+	lh.root = svTest.rootHandle;
 	lh.syncFrame(320.0, 60.0);
 	PoolSlot? ss0 = svTest.pool.slotForItem(0);
 	PoolSlot? ss1 = svTest.pool.slotForItem(1);
@@ -816,7 +816,7 @@ void main() {
 
 	CurveEditor ceTest = CurveEditor(lh, null, "ceT", 8, 200.0, 200.0);
 	ceTest.addPoint(lh, 0.5, 0.75);
-	lh.setRoot(ceTest.rootHandle);
+	lh.root = ceTest.rootHandle;
 	lh.syncFrame(200.0, 200.0);
 	Rect? rstR = lh.layout.frame.rectOf(lh.tree, ceTest.resetButtonHandle);
 	Rect? p0R = lh.layout.frame.rectOf(lh.tree, ceTest.pointNodeHandle(0));
@@ -958,7 +958,7 @@ void main() {
 	UiSession ses = UiSession.headless(160, 120, 240.0, ThemeMode.Light);
 	try {
 		ThreePaneLayout ws = ThreePaneLayout(ses.host, null, "ws");
-		ses.host.setRoot(ws.rootHandle);
+		ses.host.root = ws.rootHandle;
 		ses.sync();
 		VirtualIndex idx = VirtualIndex.uniform(1000, 24.0);
 		Console.print(f"{uiBackendLabel(bk)}:{displayRefreshPeriodMs(240.0)}:{verifyContrast(ThemeMode.Dark)}:{iconSfSymbol(IconKind.Play)}:{serviceNativeApi(UiServiceKind.Menu, bk)}:{materialBlurPx(MaterialKind.Hud)}:{idx.itemCount}");

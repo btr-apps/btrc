@@ -1,8 +1,75 @@
 //! Renderer for `Library.UI.MaterialCatalog`: emits role-based `MaterialKind`, per-`ThemeMode`
 //! packed `u32` tint/border lookups, AppKit `NSVisualEffectMaterial` constants, and 9-backend specs.
 
-@render("file", body = "//! Generated 9-backend role-based translucent material catalog. Do not edit.\n\nimport Library.UI.ControlCatalog;\nimport Library.UI.ThemeCatalog;\n\n/// Role-based semantic surface materials across all 9 UI backends.\npublic enum MaterialKind : u8 {{\n{@mat_variants}\n}}\n\n/// Total number of canonical role-based materials.\npublic const i64 MATERIAL_KIND_COUNT = {@material_count};\n\n/// Blur radius in logical pixels for `mat`.\n@inline @realtime @range(min = 0) public i64 materialBlurPx(MaterialKind mat) {{\n\tswitch (mat) {{\n{@blur_cases}\n\t}}\n}}\n\n/// Packed `0xRRGGBBAA` translucent tint color for `(mode, mat)`.\n@inline @realtime public u32 materialTintRgba(ThemeMode mode, MaterialKind mat) {{\n\tswitch (mode) {{\n\t\tcase ThemeMode.Light:\n\t\t\tswitch (mat) {{\n{@light_tint_cases}\n\t\t\t}}\n\t\tcase ThemeMode.Dark:\n\t\t\tswitch (mat) {{\n{@dark_tint_cases}\n\t\t\t}}\n\t\tcase ThemeMode.HighContrast:\n\t\t\tswitch (mat) {{\n{@hc_tint_cases}\n\t\t\t}}\n\t}}\n}}\n\n/// Packed `0xRRGGBBAA` hairline border color for `(mode, mat)`.\n@inline @realtime public u32 materialBorderRgba(ThemeMode mode, MaterialKind mat) {{\n\tswitch (mode) {{\n\t\tcase ThemeMode.Light:\n\t\t\tswitch (mat) {{\n{@light_border_cases}\n\t\t\t}}\n\t\tcase ThemeMode.Dark:\n\t\t\tswitch (mat) {{\n{@dark_border_cases}\n\t\t\t}}\n\t\tcase ThemeMode.HighContrast:\n\t\t\tswitch (mat) {{\n{@hc_border_cases}\n\t\t\t}}\n\t}}\n}}\n\n/// Shadow elevation level for `mat`.\n@inline @realtime @range(min = 0) public i64 materialElevation(MaterialKind mat) {{\n\tswitch (mat) {{\n{@elev_cases}\n\t}}\n}}\n\n/// macOS `NSVisualEffectMaterial` enum scalar for `mat`.\n@inline @realtime public i64 appkitVisualEffectMaterial(MaterialKind mat) {{\n\tswitch (mat) {{\n{@ak_mat_cases}\n\t}}\n}}\n\n/// macOS `NSVisualEffectBlendingMode` scalar for `mat` (`0` = behind window, `1` = within window).\n@inline @realtime public i64 appkitVisualEffectBlending(MaterialKind mat) {{\n\tswitch (mat) {{\n{@ak_blend_cases}\n\t}}\n}}\n\n/// Web CSS `backdrop-filter` specification string for `mat`.\n@inline @noThrow public string webMaterialCss(MaterialKind mat) {{\n\tswitch (mat) {{\n{@web_cases}\n\t}}\n}}\n\n/// Native material specification string for `mat` on `backend`.\n@inline @noThrow public string materialBackendSpec(MaterialKind mat, UiBackendKind backend) {{\n\tswitch (backend) {{\n\t\tcase UiBackendKind.AppKit:\n\t\t\tswitch (mat) {{\n{@ak_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.UIKit:\n\t\t\tswitch (mat) {{\n{@uk_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.WinUI3:\n\t\t\tswitch (mat) {{\n{@w3_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.Win32:\n\t\t\tswitch (mat) {{\n{@w32_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.Gtk4Adw:\n\t\t\tswitch (mat) {{\n{@gtk_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.Qt6:\n\t\t\tswitch (mat) {{\n{@qt_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.AndroidView:\n\t\t\tswitch (mat) {{\n{@and_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.WebDom:\n\t\t\tswitch (mat) {{\n{@web_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.GpuSdf:\n\t\t\tswitch (mat) {{\n{@gpu_spec_cases}\n\t\t\t}}\n\t}}\n}}\n\n/// Parses a `MaterialKind` from its canonical name, returning `MaterialKind.None` if empty or unknown.\n@noThrow public MaterialKind parseMaterialKind(string name) {{\n{@mat_parse_cases}\n\treturn MaterialKind.None;\n}}\n")
+@render("file", body = "{@header}\n\n{@enum_def}\n\n{@fn_blur}\n\n{@fn_tint}\n\n{@fn_border}\n\n{@fn_elev}\n\n{@fn_ak_mat}\n\n{@fn_ak_blend}\n\n{@fn_web_css}\n\n{@fn_backend_spec}\n\n{@fn_parse}\n")
 render file;
+
+@render("header", body = "//! Generated 9-backend role-based translucent material catalog. Do not edit.\n\nimport Library.UI.ControlCatalog;\nimport Library.UI.ThemeCatalog;")
+render header;
+
+@render("enum_def",
+	body = "/// Role-based semantic surface materials across all 9 UI backends.\npublic enum MaterialKind : u8 {{\n{@mat_variants}\n}}\n\n/// Total number of canonical role-based materials.\npublic const i64 MATERIAL_KIND_COUNT = {@material_count};")
+render enum_def;
+
+@render("fn_blur",
+	body = "/// Blur radius in logical pixels for `mat`.\n@inline @realtime @range(min = 0) public i64 materialBlurPx(MaterialKind mat) {{\n\tswitch (mat) {{\n{@blur_cases}\n\t}}\n}}")
+render fn_blur;
+
+@render("fn_tint",
+	body = "/// Packed `0xRRGGBBAA` translucent tint color for `(mode, mat)`.\n@inline @realtime public u32 materialTintRgba(ThemeMode mode, MaterialKind mat) {{\n\tswitch (mode) {{\n{@tint_arms}\n\t}}\n}}")
+render fn_tint;
+
+@render("tint_arms",
+	body = "\t\tcase ThemeMode.Light:\n\t\t\tswitch (mat) {{\n{@light_tint_cases}\n\t\t\t}}\n\t\tcase ThemeMode.Dark:\n\t\t\tswitch (mat) {{\n{@dark_tint_cases}\n\t\t\t}}\n\t\tcase ThemeMode.HighContrast:\n\t\t\tswitch (mat) {{\n{@hc_tint_cases}\n\t\t\t}}")
+render tint_arms;
+
+@render("fn_border",
+	body = "/// Packed `0xRRGGBBAA` hairline border color for `(mode, mat)`.\n@inline @realtime public u32 materialBorderRgba(ThemeMode mode, MaterialKind mat) {{\n\tswitch (mode) {{\n{@border_arms}\n\t}}\n}}")
+render fn_border;
+
+@render("border_arms",
+	body = "\t\tcase ThemeMode.Light:\n\t\t\tswitch (mat) {{\n{@light_border_cases}\n\t\t\t}}\n\t\tcase ThemeMode.Dark:\n\t\t\tswitch (mat) {{\n{@dark_border_cases}\n\t\t\t}}\n\t\tcase ThemeMode.HighContrast:\n\t\t\tswitch (mat) {{\n{@hc_border_cases}\n\t\t\t}}")
+render border_arms;
+
+@render("fn_elev",
+	body = "/// Shadow elevation level for `mat`.\n@inline @realtime @range(min = 0) public i64 materialElevation(MaterialKind mat) {{\n\tswitch (mat) {{\n{@elev_cases}\n\t}}\n}}")
+render fn_elev;
+
+@render("fn_ak_mat",
+	body = "/// macOS `NSVisualEffectMaterial` enum scalar for `mat`.\n@inline @realtime public i64 appkitVisualEffectMaterial(MaterialKind mat) {{\n\tswitch (mat) {{\n{@ak_mat_cases}\n\t}}\n}}")
+render fn_ak_mat;
+
+@render("fn_ak_blend",
+	body = "/// macOS `NSVisualEffectBlendingMode` scalar for `mat` (`0` = behind window, `1` = within window).\n@inline @realtime public i64 appkitVisualEffectBlending(MaterialKind mat) {{\n\tswitch (mat) {{\n{@ak_blend_cases}\n\t}}\n}}")
+render fn_ak_blend;
+
+@render("fn_web_css",
+	body = "/// Web CSS `backdrop-filter` specification string for `mat`.\n@inline @noThrow public string webMaterialCss(MaterialKind mat) {{\n\tswitch (mat) {{\n{@web_cases}\n\t}}\n}}")
+render fn_web_css;
+
+@render("fn_backend_spec",
+	body = "/// Native material specification string for `mat` on `backend`.\n@inline @noThrow public string materialBackendSpec(MaterialKind mat, UiBackendKind backend) {{\n\tswitch (backend) {{\n{@spec_apple}\n{@spec_win}\n{@spec_linux}\n{@spec_other}\n\t}}\n}}")
+render fn_backend_spec;
+
+@render("spec_apple",
+	body = "\t\tcase UiBackendKind.AppKit:\n\t\t\tswitch (mat) {{\n{@ak_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.UIKit:\n\t\t\tswitch (mat) {{\n{@uk_spec_cases}\n\t\t\t}}")
+render spec_apple;
+
+@render("spec_win",
+	body = "\t\tcase UiBackendKind.WinUI3:\n\t\t\tswitch (mat) {{\n{@w3_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.Win32:\n\t\t\tswitch (mat) {{\n{@w32_spec_cases}\n\t\t\t}}")
+render spec_win;
+
+@render("spec_linux",
+	body = "\t\tcase UiBackendKind.Gtk4Adw:\n\t\t\tswitch (mat) {{\n{@gtk_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.Qt6:\n\t\t\tswitch (mat) {{\n{@qt_spec_cases}\n\t\t\t}}")
+render spec_linux;
+
+@render("spec_other",
+	body = "\t\tcase UiBackendKind.AndroidView:\n\t\t\tswitch (mat) {{\n{@and_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.WebDom:\n\t\t\tswitch (mat) {{\n{@web_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.GpuSdf:\n\t\t\tswitch (mat) {{\n{@gpu_spec_cases}\n\t\t\t}}")
+render spec_other;
+
+@render("fn_parse",
+	body = "/// Parses a `MaterialKind` from its canonical name, returning `MaterialKind.None` if empty or unknown.\n@noThrow public MaterialKind parseMaterialKind(string name) {{\n{@mat_parse_cases}\n\treturn MaterialKind.None;\n}}")
+render fn_parse;
 
 @render("first_count", when = "index = 0", body = "{count}")
 render first_count;

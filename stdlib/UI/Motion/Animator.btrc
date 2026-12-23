@@ -162,7 +162,10 @@ public class Animator {
 	} }
 
 	/// Accessibility Reduce Motion flag (snaps active animations to targets immediately when enabled).
-	@realtime public bool reduceMotion { get => self.reduceMotionFlag; set {
+	@get @inline @realtime public bool reduceMotion() {
+		return self.reduceMotionFlag;
+	}
+	@set @realtime public void reduceMotion(bool value) {
 		self.reduceMotionFlag = value;
 		if (!value) {
 			return;
@@ -184,7 +187,7 @@ public class Animator {
 				}
 			}
 		}
-	} }
+	}
 
 	/// Finds the active slot animating `(handle, propTag)`, or `-1` if none.
 	@realtime public i64 findSlot(u64 handle, u32 propTag) {
