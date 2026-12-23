@@ -1,5 +1,5 @@
 # Declarative UI completeness matrices (no `os` filter so 9-backend E0146 checks run on every host),
-# platform module filtering, and macOS scalar/pointer AppKit + CoreAnimation SDK bindings.
+# OS-dispatched services & LOD fallbacks, platform module filtering, and macOS AppKit SDK bindings.
 
 [[generate]]
 module = "Library.UI.ControlCatalog"
@@ -26,9 +26,50 @@ module = "Library.UI.IconCatalog"
 schema = ["tables/icons.btrd"]
 template = "tables/icons_emit.btrd"
 
+[[generate]]
+module = "Library.UI.Virtual.LodRefinery"
+os = ["macos", "ios", "ipados", "linux", "android"]
+schema = ["tables/ui_backend_marker.btrd"]
+template = "tables/lod_worker_posix.btrd"
+
+[[generate]]
+module = "Library.UI.Virtual.LodRefinery"
+os = ["windows", "web"]
+schema = ["tables/ui_backend_marker.btrd"]
+template = "tables/lod_worker_fallback.btrd"
+
+[[generate]]
+module = "Library.UI.Services.PlatformServices"
+os = ["macos"]
+schema = ["tables/ui_backend_marker.btrd"]
+template = "tables/services_macos.btrd"
+
+[[generate]]
+module = "Library.UI.Services.PlatformServices"
+os = ["ios", "ipados", "linux", "windows", "android", "web"]
+schema = ["tables/ui_backend_marker.btrd"]
+template = "tables/services_fallback.btrd"
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android"]
+modules = ["Virtual/LodWorkerPosix.btrc"]
+
+[[platform.modules]]
+os = ["windows", "web"]
+modules = ["Virtual/LodWorkerFallback.btrc"]
+
+[[platform.modules]]
+os = ["ios", "ipados", "linux", "windows", "android", "web"]
+modules = ["Services/FallbackServices.btrc"]
+
 [[platform.modules]]
 os = ["macos"]
-modules = ["Backends/AppKitBackend.btrc"]
+modules = [
+	"Backends/AppKitControls.btrc",
+	"Backends/AppKitCapture.btrc",
+	"Backends/AppKitBackend.btrc",
+	"Services/AppKitServices.btrc",
+]
 
 [[native.bindings]]
 module = "Library.UI.RawCoreAnimation"
@@ -50,12 +91,24 @@ os = ["macos"]
 conventions = "appkit_ui"
 conventions-file = "appkit_ui.btrd"
 sdk-header = [
+	"limits.h",
+	"objc/NSObjCRuntime.h",
 	"objc/runtime.h",
 	"CoreGraphics/CGGeometry.h",
+	"CoreGraphics/CGColorSpace.h",
+	"CoreGraphics/CGColor.h",
+	"CoreGraphics/CGDataProvider.h",
+	"CoreGraphics/CGImage.h",
+	"CoreGraphics/CGContext.h",
+	"Foundation/NSObjCRuntime.h",
+	"Foundation/NSKeyValueCoding.h",
 	"Foundation/NSString.h",
 	"Foundation/NSArray.h",
+	"Foundation/NSData.h",
+	"Foundation/NSDate.h",
 	"Foundation/NSMethodSignature.h",
 	"Foundation/NSInvocation.h",
+	"AppKit/NSGraphics.h",
 	"AppKit/NSAppearance.h",
 	"AppKit/NSApplication.h",
 	"AppKit/NSWindow.h",
@@ -65,8 +118,20 @@ sdk-header = [
 	"AppKit/NSControl.h",
 	"AppKit/NSButton.h",
 	"AppKit/NSTextField.h",
+	"AppKit/NSSearchField.h",
 	"AppKit/NSSlider.h",
 	"AppKit/NSSwitch.h",
+	"AppKit/NSPopUpButton.h",
+	"AppKit/NSSegmentedControl.h",
+	"AppKit/NSProgressIndicator.h",
+	"AppKit/NSLevelIndicator.h",
+	"AppKit/NSImageRep.h",
+	"AppKit/NSBitmapImageRep.h",
+	"AppKit/NSImage.h",
+	"AppKit/NSImageView.h",
+	"AppKit/NSGraphicsContext.h",
+	"AppKit/NSFont.h",
+	"AppKit/NSColor.h",
 	"AppKit/NSVisualEffectView.h",
 	"AppKit/NSClipView.h",
 	"AppKit/NSScrollView.h",
@@ -75,12 +140,33 @@ sdk-header = [
 symbols = [
 	"objc_lookUpClass",
 	"class_createInstance",
+	"object_getClass",
+	"class_getName",
 	"sel_registerName",
+	"NSObject.valueForKey:",
+	"CGColorSpaceCreateDeviceRGB",
+	"CGColorCreateSRGB",
+	"CGDataProviderCreateWithCFData",
+	"CGDataProviderCopyData",
+	"CGImageCreate",
+	"CGImageGetWidth",
+	"CGImageGetHeight",
+	"CGImageGetBytesPerRow",
+	"CGImageGetDataProvider",
+	"CGImageGetBitmapInfo",
+	"CGContextSaveGState",
+	"CGContextRestoreGState",
+	"CGContextTranslateCTM",
+	"CGContextScaleCTM",
 	"NSResponder.init",
 	"NSString.stringWithUTF8String:",
 	"NSString.length",
 	"NSString.UTF8String",
 	"NSArray.array",
+	"NSData.dataWithBytes:length:",
+	"NSData.getBytes:length:",
+	"NSData.length",
+	"NSDate.distantPast",
 	"NSMethodSignature.signatureWithObjCTypes:",
 	"NSInvocation.invocationWithMethodSignature:",
 	"NSInvocation.setSelector:",
@@ -92,12 +178,21 @@ symbols = [
 	"NSAppearanceCustomization.appearance",
 	"NSAppearanceCustomization.setAppearance:",
 	"NSApplication.sharedApplication",
+	"NSApplication.running",
+	"NSApplication.activationPolicy",
 	"NSApplication.setActivationPolicy:",
 	"NSApplication.finishLaunching",
+	"NSApplication.sendAction:to:from:",
+	"NSApplication.nextEventMatchingMask:untilDate:inMode:dequeue:",
+	"NSApplication.sendEvent:",
+	"NSApplication.updateWindows",
 	"NSWindow.windowWithContentViewController:",
 	"NSWindow.setTitle:",
+	"NSWindow.makeKeyAndOrderFront:",
+	"NSWindow.orderBack:",
 	"NSWindow.orderOut:",
 	"NSWindow.close",
+	"NSWindow.displayIfNeeded",
 	"NSWindow.backingScaleFactor",
 	"NSViewController.setView:",
 	"NSView.addSubview:",
@@ -105,19 +200,68 @@ symbols = [
 	"NSView.setHidden:",
 	"NSView.setAlphaValue:",
 	"NSView.flipped",
+	"NSView.setWantsLayer:",
+	"NSView.layer",
+	"NSView.displayIfNeeded",
+	"NSView.layoutSubtreeIfNeeded",
 	"NSControl.setEnabled:",
 	"NSControl.setStringValue:",
+	"NSControl.stringValue",
 	"NSControl.setDoubleValue:",
+	"NSControl.doubleValue",
+	"NSControl.setFont:",
+	"NSControl.setTarget:",
+	"NSControl.setAction:",
+	"NSControl.performClick:",
+	"NSControl.sendAction:to:",
 	"NSButton.buttonWithTitle:target:action:",
 	"NSButton.setTitle:",
+	"NSButton.setImage:",
+	"NSButton.setImagePosition:",
 	"NSTextField.labelWithString:",
 	"NSTextField.textFieldWithString:",
 	"NSTextField.setPlaceholderString:",
+	"NSTextField.setTextColor:",
+	"NSSearchField.setSendsSearchStringImmediately:",
 	"NSSlider.sliderWithValue:minValue:maxValue:target:action:",
 	"NSSlider.setMinValue:",
 	"NSSlider.setMaxValue:",
 	"NSSwitch.state",
 	"NSSwitch.setState:",
+	"NSPopUpButton.addItemWithTitle:",
+	"NSPopUpButton.removeAllItems",
+	"NSPopUpButton.selectItemAtIndex:",
+	"NSPopUpButton.indexOfSelectedItem",
+	"NSPopUpButton.numberOfItems",
+	"NSSegmentedControl.setSegmentCount:",
+	"NSSegmentedControl.segmentCount",
+	"NSSegmentedControl.setLabel:forSegment:",
+	"NSSegmentedControl.setSelectedSegment:",
+	"NSSegmentedControl.selectedSegment",
+	"NSProgressIndicator.setMinValue:",
+	"NSProgressIndicator.setMaxValue:",
+	"NSProgressIndicator.setDoubleValue:",
+	"NSProgressIndicator.doubleValue",
+	"NSProgressIndicator.setIndeterminate:",
+	"NSProgressIndicator.setStyle:",
+	"NSLevelIndicator.setMinValue:",
+	"NSLevelIndicator.setMaxValue:",
+	"NSLevelIndicator.setWarningValue:",
+	"NSLevelIndicator.setCriticalValue:",
+	"NSImage.init",
+	"NSImage.addRepresentation:",
+	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
+	"NSBitmapImageRep.initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:",
+	"NSBitmapImageRep.initWithCGImage:",
+	"NSBitmapImageRep.CGImage",
+	"NSImageView.setImage:",
+	"NSImageView.image",
+	"NSImageView.setImageScaling:",
+	"NSGraphicsContext.graphicsContextWithBitmapImageRep:",
+	"NSGraphicsContext.CGContext",
+	"NSGraphicsContext.flushGraphics",
+	"NSFont.systemFontOfSize:",
+	"NSColor.colorWithSRGBRed:green:blue:alpha:",
 	"NSVisualEffectView.setMaterial:",
 	"NSVisualEffectView.setBlendingMode:",
 	"NSVisualEffectView.setState:",
@@ -175,4 +319,130 @@ objc-name = "BtrcUiFlippedVisualEffectView"
 super = "NSVisualEffectView"
 methods = [
 	{ name = "onIsFlipped", selector = "isFlipped", c-result = "BOOL", result = "bool", closed-value = "true", params = [] },
+]
+
+[[native.bindings.delegates]]
+name = "UiLaunchMarker"
+objc-name = "BtrcUiAppLaunched"
+super = "NSObject"
+methods = [
+	{ name = "onLaunched", selector = "onLaunched", c-result = "void", result = "void", params = [] },
+]
+
+[[native.bindings.delegates]]
+name = "UiActionTarget"
+objc-name = "BtrcUiActionTarget"
+super = "NSObject"
+handle-pattern = "^NSObject\\s*\\*$"
+handle-c-type = "id"
+methods = [
+	{ name = "onUiAction", selector = "onUiAction:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "sender", c-type = "uintptr_t", type = "u64" },
+	] },
+]
+
+[[native.bindings]]
+module = "Library.UI.RawAppKitServices"
+os = ["macos"]
+conventions = "appkit_svc"
+conventions-file = "appkit_svc.btrd"
+sdk-header = [
+	"objc/runtime.h",
+	"Foundation/NSKeyValueCoding.h",
+	"Foundation/NSString.h",
+	"Foundation/NSArray.h",
+	"Foundation/NSURL.h",
+	"AppKit/NSApplication.h",
+	"AppKit/NSView.h",
+	"AppKit/NSButton.h",
+	"AppKit/NSImage.h",
+	"AppKit/NSPasteboard.h",
+	"AppKit/NSMenu.h",
+	"AppKit/NSMenuItem.h",
+	"AppKit/NSSavePanel.h",
+	"AppKit/NSOpenPanel.h",
+	"AppKit/NSStatusBar.h",
+	"AppKit/NSStatusBarButton.h",
+	"AppKit/NSStatusItem.h",
+]
+symbols = [
+	"objc_lookUpClass",
+	"class_createInstance",
+	"sel_registerName",
+	"NSObject.valueForKey:",
+	"NSString.stringWithUTF8String:",
+	"NSString.UTF8String",
+	"NSArray.count",
+	"NSArray.objectAtIndex:",
+	"NSArray.valueForKey:",
+	"NSMutableArray.arrayWithCapacity:",
+	"NSMutableArray.addObject:",
+	"NSURL.fileURLWithPath:",
+	"NSURL.path",
+	"NSApplication.sharedApplication",
+	"NSApplication.setMainMenu:",
+	"NSView.setToolTip:",
+	"NSView.toolTip",
+	"NSButton.setTitle:",
+	"NSButton.title",
+	"NSButton.setImage:",
+	"NSButton.image",
+	"NSImage.imageWithSystemSymbolName:accessibilityDescription:",
+	"NSPasteboard.generalPasteboard",
+	"NSPasteboard.pasteboardWithName:",
+	"NSPasteboard.clearContents",
+	"NSPasteboard.setString:forType:",
+	"NSPasteboard.stringForType:",
+	"NSMenu.initWithTitle:",
+	"NSMenu.title",
+	"NSMenu.addItem:",
+	"NSMenu.removeAllItems",
+	"NSMenu.numberOfItems",
+	"NSMenu.itemAtIndex:",
+	"NSMenu.setAutoenablesItems:",
+	"NSMenu.performActionForItemAtIndex:",
+	"NSMenuItem.initWithTitle:action:keyEquivalent:",
+	"NSMenuItem.separatorItem",
+	"NSMenuItem.setTarget:",
+	"NSMenuItem.setAction:",
+	"NSMenuItem.setEnabled:",
+	"NSMenuItem.setState:",
+	"NSMenuItem.setSubmenu:",
+	"NSMenuItem.setKeyEquivalentModifierMask:",
+	"NSOpenPanel.openPanel",
+	"NSOpenPanel.setCanChooseFiles:",
+	"NSOpenPanel.canChooseFiles",
+	"NSOpenPanel.setCanChooseDirectories:",
+	"NSOpenPanel.canChooseDirectories",
+	"NSOpenPanel.setAllowsMultipleSelection:",
+	"NSOpenPanel.allowsMultipleSelection",
+	"NSOpenPanel.URLs",
+	"NSSavePanel.savePanel",
+	"NSSavePanel.setTitle:",
+	"NSSavePanel.title",
+	"NSSavePanel.setNameFieldStringValue:",
+	"NSSavePanel.nameFieldStringValue",
+	"NSSavePanel.setAllowedFileTypes:",
+	"NSSavePanel.setDirectoryURL:",
+	"NSSavePanel.setCanCreateDirectories:",
+	"NSSavePanel.runModal",
+	"NSSavePanel.URL",
+	"NSStatusBar.systemStatusBar",
+	"NSStatusBar.statusItemWithLength:",
+	"NSStatusBar.removeStatusItem:",
+	"NSStatusItem.button",
+	"NSStatusItem.setMenu:",
+	"NSStatusItem.menu",
+]
+
+[[native.bindings.delegates]]
+name = "UiMenuTarget"
+objc-name = "BtrcUiMenuTarget"
+super = "NSObject"
+handle-pattern = "^NSObject\\s*\\*$"
+handle-c-type = "id"
+methods = [
+	{ name = "onMenuAction", selector = "onMenuAction:", c-result = "void", result = "void", encoding = "v@:@", params = [
+		{ name = "sender", c-type = "uintptr_t", type = "u64" },
+	] },
 ]

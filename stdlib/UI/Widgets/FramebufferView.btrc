@@ -6,6 +6,7 @@ import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.MaterialCatalog;
+import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
@@ -90,7 +91,9 @@ public class FramebufferView implements IUiWidget {
 		i64 v = self.srcH;
 		return v >= 1 ? v : 1;
 	} }
-	@inline @realtime public FrameScaleMode scalingMode { get => self.scaleMode; }
+	@inline @realtime public FrameScaleMode scalingMode { get => self.scaleMode; set {
+		self.scaleMode = value;
+	} }
 
 	/// Updates the source framebuffer resolution in place.
 	public void setSourceResolution(i64 width, i64 height) {
@@ -101,9 +104,11 @@ public class FramebufferView implements IUiWidget {
 		self.srcH = height;
 	}
 
-	/// Changes scaling policy (`AspectFit`, `IntegerScale`, `Fill`).
-	public void setScalingMode(FrameScaleMode mode) {
-		self.scaleMode = mode;
+	/// Attaches `frame` onto the underlying `Canvas` node and updates `sourceWidth`/`sourceHeight`.
+	public void presentFrame(ControlHost host, RgbaFrame frame) {
+		self.srcW = frame.width;
+		self.srcH = frame.height;
+		host.tree.setImage(self.canvasH, frame);
 	}
 
 	/// Updates caller-supplied overlay HUD text (hides overlay cleanly when `text` is empty).

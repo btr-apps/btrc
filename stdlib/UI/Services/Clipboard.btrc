@@ -1,0 +1,45 @@
+//! Clipboard: cross-platform system clipboard text transfer backed on macOS by real `NSPasteboard`.
+
+import Library.UI.Services.PlatformServices;
+
+/// System clipboard text service (`NSPasteboard.generalPasteboard` on macOS, portable fallback elsewhere).
+public class Clipboard {
+	/// Reads plain UTF-8 text from the system clipboard, or `null` if empty/non-text.
+	public static string? readText() {
+		return platformClipboardReadText(null);
+	}
+
+	/// Replaces the system clipboard contents with plain UTF-8 `text`.
+	public static bool writeText(string text) {
+		return platformClipboardWriteText(text, null);
+	}
+
+	/// Clears all contents from the system clipboard.
+	public static void clear() {
+		platformClipboardClear(null);
+	}
+
+	/// Reads plain UTF-8 text from an isolated named pasteboard (`NSPasteboard.pasteboardWithName:` on macOS).
+	public static string? readTextNamed(string pasteboardName) {
+		if (pasteboardName.isEmpty) {
+			throw InvalidArgumentError("Clipboard pasteboardName must not be empty");
+		}
+		return platformClipboardReadText(pasteboardName);
+	}
+
+	/// Writes plain UTF-8 `text` to an isolated named pasteboard without modifying the user's general clipboard.
+	public static bool writeTextNamed(string pasteboardName, string text) {
+		if (pasteboardName.isEmpty) {
+			throw InvalidArgumentError("Clipboard pasteboardName must not be empty");
+		}
+		return platformClipboardWriteText(text, pasteboardName);
+	}
+
+	/// Clears an isolated named pasteboard.
+	public static void clearNamed(string pasteboardName) {
+		if (pasteboardName.isEmpty) {
+			throw InvalidArgumentError("Clipboard pasteboardName must not be empty");
+		}
+		platformClipboardClear(pasteboardName);
+	}
+}

@@ -79,9 +79,12 @@ public class ControlHost {
 	f64 sliderCurrentVal = 0.0;
 
 	Map<u64, Function<void(u64)>> clickHandlers;
+	Map<u64, Function<void(u64)>> doubleClickHandlers;
 	Map<u64, Function<void(u64, string)>> textHandlers;
 	Map<u64, Function<void(u64, f64, bool)>> sliderHandlers;
 	Map<u64, Function<void(u64, bool)>> toggleHandlers;
+	Map<u64, Function<void(u64, i64)>> selectHandlers;
+	Map<u64, Function<void(u64, f64, f64)>> scrollHandlers;
 
 	/// Creates a `ControlHost` bound to `backend` with preallocated `ViewTree` and `LayoutEngine`.
 	public ControlHost(IUiBackend backend, i64 initialCapacity = 128, f64 backingScale = 1.0, ThemeMode theme = ThemeMode.Dark) {
@@ -95,17 +98,28 @@ public class ControlHost {
 		self.scaleFactor = backingScale;
 		self.activeTheme = theme;
 		self.clickHandlers = Map<u64, Function<void(u64)>>();
+		self.doubleClickHandlers = Map<u64, Function<void(u64)>>();
 		self.textHandlers = Map<u64, Function<void(u64, string)>>();
 		self.sliderHandlers = Map<u64, Function<void(u64, f64, bool)>>();
 		self.toggleHandlers = Map<u64, Function<void(u64, bool)>>();
+		self.selectHandlers = Map<u64, Function<void(u64, i64)>>();
+		self.scrollHandlers = Map<u64, Function<void(u64, f64, f64)>>();
 	}
 
 	@inline @realtime public ViewTree tree { get => self.uiTree; }
 	@inline @realtime public LayoutEngine layout { get => self.layoutEngine; }
 	@inline @realtime public IUiBackend backend { get => self.uiBackend; }
 	@inline @realtime public u64 root { get => self.rootNode; }
-	@inline @realtime public f64 backingScale { get => self.scaleFactor; }
-	@inline @realtime public ThemeMode themeMode { get => self.activeTheme; }
+	public f64 backingScale { get => self.scaleFactor; set {
+		if (!Math.isFinite(value) || value <= 0.0) {
+			throw InvalidArgumentError("backingScale must be finite and positive");
+		}
+		self.scaleFactor = value;
+	} }
+
+	@inline @realtime public ThemeMode themeMode { get => self.activeTheme; set {
+		self.activeTheme = value;
+	} }
 
 	@inline @realtime @range(min = 0) public i64 quietDepth { get {
 		i64 v = self.quietLevel;
@@ -138,19 +152,6 @@ public class ControlHost {
 
 	@inline @realtime public f64 viewportWidth { get => self.lastViewportW; }
 	@inline @realtime public f64 viewportHeight { get => self.lastViewportH; }
-
-	/// Updates `backingScale` used to snap solved edges to physical pixels.
-	public void setBackingScale(f64 scale) {
-		if (!Math.isFinite(scale) || scale <= 0.0) {
-			throw InvalidArgumentError("backingScale must be finite and positive");
-		}
-		self.scaleFactor = scale;
-	}
-
-	/// Updates active `ThemeMode` used for semantic inspection color resolution.
-	@inline @realtime public void setThemeMode(ThemeMode theme) {
-		self.activeTheme = theme;
-	}
 
 	/// Runs `action` with `quietDepth` incremented so programmatic sync cannot re-enter event handlers.
 	public void withQuiet(Function<void()> action) {
@@ -211,9 +212,12 @@ public class ControlHost {
 	/// Removes all interactive callbacks registered on `handle` (used by `ElementPool` on slot reset).
 	public void clearNodeHandlers(u64 handle) {
 		self.clickHandlers.remove(handle);
+		self.doubleClickHandlers.remove(handle);
 		self.textHandlers.remove(handle);
 		self.sliderHandlers.remove(handle);
 		self.toggleHandlers.remove(handle);
+		self.selectHandlers.remove(handle);
+		self.scrollHandlers.remove(handle);
 	}
 
 	/// Destroys `subtreeRoot` and all descendants, automatically closing reactive subscriptions and backend peers.
@@ -432,13 +436,17 @@ public class ControlHost {
 		return true;
 	}
 
-	private bool isInteractable(u64 handle) {
+	bool isInteractable(u64 handle) {
 		return self.isAttachedAndVisible(handle) && self.isEffectivelyEnabled(handle);
 	}
 
 	public void onClick(u64 handle, Function<void(u64)> handler) {
 		self.requireValidHandle(handle);
 		self.clickHandlers[handle] = handler;
+	}
+	public void onDoubleClick(u64 handle, Function<void(u64)> handler) {
+		self.requireValidHandle(handle);
+		self.doubleClickHandlers[handle] = handler;
 	}
 	public void onTextChanged(u64 handle, Function<void(u64, string)> handler) {
 		self.requireValidHandle(handle);
@@ -452,13 +460,24 @@ public class ControlHost {
 		self.requireValidHandle(handle);
 		self.toggleHandlers[handle] = handler;
 	}
+	public void onSelected(u64 handle, Function<void(u64, i64)> handler) {
+		self.requireValidHandle(handle);
+		self.selectHandlers[handle] = handler;
+	}
+	public void onScroll(u64 handle, Function<void(u64, f64, f64)> handler) {
+		self.requireValidHandle(handle);
+		self.scrollHandlers[handle] = handler;
+	}
 
 	/// Clears all registered input callback closures across every node (breaks closure retain cycles on teardown).
 	public void clearAllHandlers() {
 		self.clickHandlers.clear();
+		self.doubleClickHandlers.clear();
 		self.textHandlers.clear();
 		self.sliderHandlers.clear();
 		self.toggleHandlers.clear();
+		self.selectHandlers.clear();
+		self.scrollHandlers.clear();
 	}
 
 	/// Reconciles dirty props, runs the 6-pass layout solver at `backingScale`, and emits at most one `batchArrange` transaction.
@@ -628,6 +647,65 @@ public class ControlHost {
 		return true;
 	}
 
+	/// Dispatches a double-click event to `target`, invoking its registered `onDoubleClick` handler if present.
+	public bool dispatchDoubleClick(u64 target) {
+		if (!self.isInteractable(target)) {
+			return false;
+		}
+		if (controlIsFocusable(self.uiTree.kindOf(target))) {
+			self.setFocus(target);
+		}
+		if (self.quietLevel > 0) {
+			return true;
+		}
+		Function<void(u64)>? cb = self.doubleClickHandlers[target];
+		if (cb != null) {
+			cb(target);
+		}
+		return true;
+	}
+
+	/// Dispatches an option or segment selection index change on `target` (`Picker` / `SegmentedControl`).
+	public bool dispatchSelect(u64 target, i64 index) {
+		if (index < 0 || !self.isInteractable(target)) {
+			return false;
+		}
+		Vector<string> opts = self.uiTree.optionsOf(target);
+		if (!opts.isEmpty && index >= opts.length) {
+			return false;
+		}
+		if (controlIsFocusable(self.uiTree.kindOf(target))) {
+			self.setFocus(target);
+		}
+		self.uiTree.setSelectedIndex(target, index);
+		if (index < opts.length) {
+			self.uiTree.setTitle(target, opts[index]);
+		}
+		if (self.quietLevel > 0) {
+			return true;
+		}
+		Function<void(u64, i64)>? cb = self.selectHandlers[target];
+		if (cb != null) {
+			cb(target, index);
+		}
+		return true;
+	}
+
+	/// Dispatches a scroll delta `(deltaX, deltaY)` event to `target`.
+	public bool dispatchScroll(u64 target, f64 deltaX, f64 deltaY) {
+		if (!Math.isFinite(deltaX) || !Math.isFinite(deltaY) || !self.isInteractable(target)) {
+			return false;
+		}
+		if (self.quietLevel > 0) {
+			return true;
+		}
+		Function<void(u64, f64, f64)>? cb = self.scrollHandlers[target];
+		if (cb != null) {
+			cb(target, deltaX, deltaY);
+		}
+		return true;
+	}
+
 	public bool dispatchSetText(u64 target, string text) {
 		if (!self.isInteractable(target)) {
 			return false;
@@ -694,6 +772,18 @@ public class ControlHost {
 			cb(target, self.sliderCurrentVal, commit);
 		}
 		return true;
+	}
+
+	/// Clears any active slider gesture state without reverting the slider's current value.
+	public void endSliderGesture() {
+		if (!self.sliderActive) {
+			return;
+		}
+		u64 target = self.sliderNode;
+		self.sliderActive = false;
+		if (self.capturedNode == target) {
+			self.capturedNode = null;
+		}
 	}
 
 	public bool cancelSliderGesture() {

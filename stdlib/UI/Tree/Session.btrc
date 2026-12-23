@@ -4,6 +4,8 @@
 import Library.Core.Commands.Commands;
 import Library.Core.Reactive.Reactive;
 import Library.UI.Backends.GpuSdfBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Geometry;
 import Library.UI.Inspection;
 import Library.UI.Input.GestureRecognizer;
 import Library.UI.Input.Keymap;
@@ -132,7 +134,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				if (!self.uiHost.tree.isValid(target)) {
 					return false;
 				}
-				return self.uiHost.dispatchClick(target);
+				return self.uiHost.dispatchDoubleClick(target);
 			case UiSyntheticEvent.Drag(target, startX, startY, endX, endY, optionFine, commit):
 				if (!self.uiHost.tree.isValid(target)) {
 					return false;
@@ -152,20 +154,51 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 			case UiSyntheticEvent.PointerDown(x, y, ts):
 				u64? hit = self.uiHost.hitTest(x, y);
 				if (hit != null) {
+					if (!self.uiHost.isInteractable(hit)) {
+						return false;
+					}
 					self.uiHost.setPointerCapture(hit);
+					if (self.uiHost.tree.kindOf(hit) == ControlKind.Slider) {
+						f64 lo = self.uiHost.tree.minValueOf(hit);
+						f64 hi = self.uiHost.tree.maxValueOf(hit);
+						f64 cur = self.uiHost.tree.valueOf(hit);
+						f64 span = hi - lo;
+						Rect? solved = self.uiHost.layout.frame.rectOf(self.uiHost.tree, hit);
+						f64 sweep = (solved != null && solved.width > 0.0) ? solved.width : DEFAULT_DRAG_SWEEP_PX;
+						f64 vpp = span > 0.0 ? (span / sweep) : DEFAULT_VALUE_PER_PIXEL;
+						self.gestureMachine.pointerDown(hit, x, y, ts, cur, lo, hi, vpp);
+						self.uiHost.setFocus(hit);
+						return self.uiHost.beginSliderGesture(hit);
+					}
 					self.gestureMachine.pointerDown(hit, x, y, ts);
 					return self.uiHost.dispatchClick(hit);
 				}
 				return false;
 			case UiSyntheticEvent.PointerMove(x, y, ts):
 				if (self.gestureMachine.isActive) {
-					self.gestureMachine.pointerMove(x, y, ts, false);
+					GestureActionKind moveAct = self.gestureMachine.pointerMove(x, y, ts, false);
+					u64 active = self.gestureMachine.activeTarget;
+					if (moveAct == GestureActionKind.DragPreview && active != 0 && self.uiHost.tree.isValid(active) && self.uiHost.tree.kindOf(active) == ControlKind.Slider) {
+						return self.uiHost.dispatchSlider(active, self.gestureMachine.previewValue, false);
+					}
 					return true;
 				}
 				return self.uiHost.hitTest(x, y) != null;
 			case UiSyntheticEvent.PointerUp(x, y, ts):
-				self.gestureMachine.pointerUp(x, y, ts);
+				u64 upTarget = self.gestureMachine.activeTarget;
+				GestureActionKind upAct = self.gestureMachine.pointerUp(x, y, ts);
 				self.uiHost.setPointerCapture(null);
+				if (upAct == GestureActionKind.DragCommit && upTarget != 0 && self.uiHost.tree.isValid(upTarget) && self.uiHost.tree.kindOf(upTarget) == ControlKind.Slider) {
+					bool committed = self.uiHost.dispatchSlider(upTarget, self.gestureMachine.previewValue, true);
+					if (!committed) {
+						self.uiHost.endSliderGesture();
+					}
+					return committed;
+				}
+				self.uiHost.endSliderGesture();
+				if (upAct == GestureActionKind.DoubleClick && upTarget != 0 && self.uiHost.tree.isValid(upTarget)) {
+					return self.uiHost.dispatchDoubleClick(upTarget);
+				}
 				return true;
 			case UiSyntheticEvent.KeyPress(chord):
 				KeyDispatchOutcome res = self.keyMap.dispatch(chord, self.cmdDispatcher, self.appleShortcuts);
@@ -187,13 +220,40 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 						return false;
 				}
 			case UiSyntheticEvent.Scroll(target, deltaX, deltaY):
-				if (!self.uiHost.tree.isValid(target) || !Math.isFinite(deltaX) || !Math.isFinite(deltaY)) {
+				if (!self.uiHost.tree.isValid(target) || !Math.isFinite(deltaX) || !Math.isFinite(deltaY) || !self.uiHost.isInteractable(target)) {
 					return false;
 				}
-				f64 nx = Math.max(0.0, self.uiHost.tree.viewportScrollXOf(target) + deltaX);
-				f64 ny = Math.max(0.0, self.uiHost.tree.viewportScrollYOf(target) + deltaY);
-				self.uiHost.tree.setViewportCamera(target, nx, ny, self.uiHost.tree.viewportZoomOf(target));
-				return true;
+				if (self.uiHost.tree.kindOf(target) == ControlKind.Viewport) {
+					ViewportMode vm = self.uiHost.tree.viewportModeOf(target);
+					f64 curX = self.uiHost.tree.viewportScrollXOf(target);
+					f64 curY = self.uiHost.tree.viewportScrollYOf(target);
+					f64 zoom = self.uiHost.tree.viewportZoomOf(target);
+					f64 safeZoom = (Math.isFinite(zoom) && zoom > 0.0) ? zoom : 1.0;
+					f64 nx = (vm == ViewportMode.ScrollX || vm == ViewportMode.PanZoom2D) ? (curX + deltaX) : curX;
+					f64 ny = (vm == ViewportMode.ScrollY || vm == ViewportMode.PanZoom2D) ? (curY + deltaY) : curY;
+					Rect? vpRect = self.uiHost.layout.frame.rectOf(self.uiHost.tree, target);
+					f64 vpW = (vpRect != null && Math.isFinite(vpRect.width) && vpRect.width > 0.0) ? vpRect.width : self.viewportW;
+					f64 vpH = (vpRect != null && Math.isFinite(vpRect.height) && vpRect.height > 0.0) ? vpRect.height : self.viewportH;
+					f64 contentW = self.uiHost.tree.viewportContentWidthOf(target);
+					f64 contentH = self.uiHost.tree.viewportContentHeightOf(target);
+					if (Math.isFinite(contentW) && contentW > 0.0) {
+						f64 maxX = Math.max(0.0, contentW - (vpW / safeZoom));
+						nx = Math.clamp(nx, 0.0, maxX);
+					} else {
+						nx = Math.max(0.0, nx);
+					}
+					if (Math.isFinite(contentH) && contentH > 0.0) {
+						f64 maxY = Math.max(0.0, contentH - (vpH / safeZoom));
+						ny = Math.clamp(ny, 0.0, maxY);
+					} else {
+						ny = Math.max(0.0, ny);
+					}
+					if (Math.isFinite(nx) && Math.isFinite(ny)) {
+						self.uiHost.tree.setViewportCamera(target, nx, ny, safeZoom);
+						self.uiHost.syncFrame(self.viewportW, self.viewportH);
+					}
+				}
+				return self.uiHost.dispatchScroll(target, deltaX, deltaY);
 			case UiSyntheticEvent.Resize(width, height):
 				if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > MAX_SESSION_EXTENT || height > MAX_SESSION_EXTENT) {
 					return false;
@@ -221,7 +281,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				return true;
 			case UiSyntheticEvent.SetTheme(themeMode):
 				self.mode = themeMode;
-				self.uiHost.setThemeMode(themeMode);
+				self.uiHost.themeMode = themeMode;
 				GpuSdfBackend? sdfT = self.sdfBackend;
 				if (sdfT != null) {
 					sdfT.setThemeMode(themeMode);
@@ -232,7 +292,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 					return false;
 				}
 				self.scale = backingScale;
-				self.uiHost.setBackingScale(backingScale);
+				self.uiHost.backingScale = backingScale;
 				GpuSdfBackend? sdfS = self.sdfBackend;
 				if (sdfS != null) {
 					sdfS.setBackingScale(backingScale);

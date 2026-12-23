@@ -74,7 +74,7 @@ public class TrayPopover implements IUiWidget {
 		host.appendChild(grid, statusLbl);
 		host.appendChild(grid, body);
 		host.appendChild(grid, footer);
-		self.applyTheme(host, mode);
+		self.setThemeMode(host, mode);
 		if (parentHandle != null) {
 			host.appendChild(parentHandle, pop);
 		}
@@ -88,7 +88,7 @@ public class TrayPopover implements IUiWidget {
 	@inline @realtime public u64 actionsHandle { get => self.actionsH; }
 
 	/// Updates theme-aware text and border tokens for `mode` (Light, Dark, or HighContrast).
-	public void applyTheme(ControlHost host, ThemeMode mode) {
+	public void setThemeMode(ControlHost host, ThemeMode mode) {
 		host.tree.setForeground(self.titleH, themeColorRgba(mode, ColorToken.TextPrimary));
 		host.tree.setForeground(self.statusH, themeColorRgba(mode, ColorToken.TextSecondary));
 		host.tree.setBorderColor(self.surfaceH, materialBorderRgba(mode, MaterialKind.Popover));

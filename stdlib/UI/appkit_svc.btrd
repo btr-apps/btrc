@@ -1,0 +1,44 @@
+//! Package-local AppKit OS services binding convention extending `apple` (zero `void *` mapping).
+//!
+//! Covers `NSPasteboard`, `NSMenu`/`NSMenuItem`, `NSOpenPanel`/`NSSavePanel`, and `NSStatusBar`/
+//! `NSStatusItem` with `BtrcUiMenuTarget` action dispatch into `CommandDispatcher`.
+
+@extends(apple) @reader(c)
+convention appkit_svc;
+
+@syntax("OBJC_RETURNS_RETAINED")
+syntax returns_retained;
+
+@syntax("OBJC_AVAILABLE", "OBJC_SWIFT_UNAVAILABLE", "OBJC_DEPRECATED", "OBJC_OSX_DEPRECATED_OTHERS_UNAVAILABLE")
+syntax ignored;
+
+@syntax("OBJC_EXPORT", "OBJC_EXTERN", "OBJC_ARC_UNAVAILABLE", "OBJC_ISA_AVAILABILITY", "OBJC_ROOT_CLASS", "NS_DESIGNATED_INITIALIZER")
+syntax bare_ignored;
+
+@map(pattern = "^Class$", name = "ObjcClass", ownership = "borrowed", rawType = "Address<u8>", cType = "Class")
+handle appkit_svc_objc_class;
+
+@map(pattern = "^(NSString|NSURL|NSArray|NSMutableArray|NSMenu|NSMenuItem|NSImage|NSStatusBarButton|NSButton|NSControl|NSView|NSResponder|ObjectType)\\s*\\*$",
+	name = "SvcObj", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle appkit_svc_obj;
+
+@map(pattern = "^ObjectType$",
+	name = "SvcObj", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle appkit_svc_objtype;
+
+@map(pattern = "^id$",
+	name = "SvcObj", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle appkit_svc_id;
+
+@map(pattern = "^(NSSavePanel|NSOpenPanel)\\s*\\*$",
+	name = "NSSavePanel", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle appkit_svc_panel;
+
+@map(kind = "enum_scalar", foreign = "NSEventModifierFlags", to = "u64")
+rule appkit_svc_mod_flags;
+@map(kind = "enum_scalar", foreign = "NSModalResponse", to = "i64")
+rule appkit_svc_modal_resp;

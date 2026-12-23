@@ -9,6 +9,7 @@ import Library.UI.Geometry;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
+import Library.UI.PixelSurface;
 import Library.UI.Tree.NodeStorage;
 
 const i64 MAX_GRID_COLUMNS = 128;
@@ -485,6 +486,17 @@ public class ViewTree {
 		return self.store.dirtyMasks[self.requireSlot(handle)];
 	}
 
+	/// Returns the attached `RgbaFrame` pixel buffer for `handle`, or `null` if none.
+	public RgbaFrame? imageOf(u64 handle) {
+		return self.store.images[self.requireSlot(handle)];
+	}
+
+	/// Returns a snapshot copy of the selectable string option list for `handle`.
+	public Vector<string> optionsOf(u64 handle) {
+		Vector<string>? opts = self.store.optionLists[self.requireSlot(handle)];
+		return opts != null ? opts.clone() : Vector<string>();
+	}
+
 	private void setStringProp(u64 handle, Vector<string> arr, string val, u64 dirtyBit) {
 		i64 s = self.requireSlot(handle);
 		if (arr[s] != val) {
@@ -647,6 +659,28 @@ public class ViewTree {
 		if (self.store.icons[s] != icon) {
 			self.store.icons[s] = icon;
 			self.markDirtySlot(s, PROP_BIT_ICON);
+		}
+	}
+
+	/// Attaches or clears an `RgbaFrame` pixel buffer on `handle` (marks `PROP_BIT_IMAGE` dirty).
+	public void setImage(u64 handle, RgbaFrame? frame) {
+		i64 s = self.requireSlot(handle);
+		if (frame != null || self.store.images[s] != null) {
+			self.store.images[s] = frame;
+			self.markDirtySlot(s, PROP_BIT_IMAGE);
+		}
+	}
+
+	/// Replaces the selectable string options for a `Picker` or `SegmentedControl` node.
+	public void setOptions(u64 handle, Vector<string> options) {
+		i64 s = self.requireSlot(handle);
+		self.store.optionLists[s] = options.clone();
+		bool resetSel = (!options.isEmpty && self.store.selectedIndices[s] >= options.length) || (options.isEmpty && self.store.selectedIndices[s] != 0);
+		if (resetSel) {
+			self.store.selectedIndices[s] = 0;
+			self.markDirtySlot(s, PROP_BIT_OPTIONS | PROP_BIT_SELECTED_INDEX | PROP_BIT_LAYOUT);
+		} else {
+			self.markDirtySlot(s, PROP_BIT_OPTIONS | PROP_BIT_LAYOUT);
 		}
 	}
 

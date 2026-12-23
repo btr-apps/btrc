@@ -89,7 +89,7 @@ public class ViewportRecycler<T> {
 	}
 
 	/// Looks up the resident payload for `itemKey`, or `null` if not currently resident.
-	public T? getResident(i64 itemKey) {
+	public T? residentOf(i64 itemKey) {
 		i64 slot = self.slotPool.findSlot(itemKey);
 		if (slot < 0) {
 			return null;

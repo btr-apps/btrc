@@ -1,0 +1,84 @@
+//! TrayItem: linear `@closes` system status bar / tray item backed on macOS by `NSStatusBar` / `NSStatusItem`.
+
+import Library.UI.Services.Menu;
+import Library.UI.Services.PlatformServices;
+
+/// Owned system status bar / tray item (`@closes`, removing the native `NSStatusItem` on `close()`).
+public class TrayItem {
+	private PlatformTrayPeer peer;
+	private string curTitle;
+	private string curTooltip;
+	private string curIcon;
+	private Menu? curMenu = null;
+	private bool closedFlag = false;
+
+	/// Creates a system status bar item with optional `title`, `tooltip`, and SF Symbol `symbolIcon`.
+	public TrayItem(string title = "", string tooltip = "", string symbolIcon = "") {
+		self.curTitle = title;
+		self.curTooltip = tooltip;
+		self.curIcon = symbolIcon;
+		self.peer = PlatformTrayPeer(title, tooltip, symbolIcon);
+	}
+
+	@inline @realtime public bool isClosed { get => self.closedFlag; }
+	@inline @realtime public bool isNative { get => self.peer.isNative; }
+	public string nativeTitle { get => self.peer.nativeTitle; }
+	public string nativeTooltip { get => self.peer.nativeTooltip; }
+	public bool hasNativeMenu { get => self.peer.hasNativeMenu; }
+	public bool hasNativeIcon { get => self.peer.hasNativeIcon; }
+
+	/// Visible status bar button title.
+	public string title { get => self.curTitle; set {
+		self.ensureOpen();
+		self.curTitle = value;
+		self.peer.setTitle(value);
+	} }
+
+	/// Hover tooltip text displayed on the status bar item.
+	public string tooltip { get => self.curTooltip; set {
+		self.ensureOpen();
+		self.curTooltip = value;
+		self.peer.setTooltip(value);
+	} }
+
+	/// SF Symbol icon name (`NSImage.imageWithSystemSymbolName:` on macOS).
+	public string symbolIcon { get => self.curIcon; set {
+		self.ensureOpen();
+		self.curIcon = value;
+		self.peer.setSymbolIcon(value);
+	} }
+
+	/// Attached dropdown `Menu` for this status bar item.
+	public Menu? menu { get => self.curMenu; set {
+		self.ensureOpen();
+		if (value != null && value.isClosed) {
+			throw StateError("Menu is closed");
+		}
+		self.curMenu = value;
+		self.peer.setMenu(value != null ? value.platformPeer : null);
+	} }
+
+	private void ensureOpen() {
+		if (self.closedFlag) {
+			throw StateError("TrayItem is closed");
+		}
+	}
+
+	private void closeInternal() {
+		if (self.closedFlag) {
+			return;
+		}
+		self.closedFlag = true;
+		self.curMenu = null;
+		self.peer.close();
+	}
+
+	/// Removes the status item from the host system status bar (`NSStatusBar.removeStatusItem:` on macOS).
+	@closes @noThrow public void close() {
+		self.closeInternal();
+	}
+
+	~TrayItem() {
+		self.closeInternal();
+	}
+}

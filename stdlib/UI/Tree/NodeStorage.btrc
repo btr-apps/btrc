@@ -6,6 +6,7 @@ import Library.UI.Geometry;
 import Library.UI.IconCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
+import Library.UI.PixelSurface;
 
 /// Cross-axis alignment inside container layouts.
 public enum LayoutAlign : u8 { Start = 0, Center = 1, End = 2, Stretch = 3 }
@@ -173,6 +174,8 @@ class NodeStorage {
 	Vector<string> texts;
 	Vector<string> placeholders;
 	Vector<string> ariaLabels;
+	Vector<RgbaFrame?> images;
+	Vector<Vector<string>?> optionLists;
 
 	NodeStorage(i64 capacity) {
 		if (capacity < 1 || capacity > MAX_NODE_STORAGE_CAP) {
@@ -240,6 +243,8 @@ class NodeStorage {
 		self.texts = Vector<string>(capacity);
 		self.placeholders = Vector<string>(capacity);
 		self.ariaLabels = Vector<string>(capacity);
+		self.images = Vector<RgbaFrame?>(capacity);
+		self.optionLists = Vector<Vector<string>?>(capacity);
 		self.parentSlots.fill(-1);
 		self.firstChildren.fill(-1);
 		self.lastChildren.fill(-1);
@@ -264,6 +269,8 @@ class NodeStorage {
 			self.texts.push("");
 			self.placeholders.push("");
 			self.ariaLabels.push("");
+			self.images.push(null);
+			self.optionLists.push(null);
 		}
 	}
 
@@ -345,6 +352,8 @@ class NodeStorage {
 			self.texts.push("");
 			self.placeholders.push("");
 			self.ariaLabels.push("");
+			self.images.push(null);
+			self.optionLists.push(null);
 		}
 		self.cap = nextCap;
 		return nextCap;
@@ -410,6 +419,8 @@ class NodeStorage {
 		self.texts[s] = "";
 		self.placeholders[s] = "";
 		self.ariaLabels[s] = "";
+		self.images[s] = null;
+		self.optionLists[s] = null;
 	}
 
 	/// Clears topology links and string references of destroyed slot `s` (preserves `inDirty` queue invariant).
@@ -428,5 +439,7 @@ class NodeStorage {
 		self.placeholders[s] = "";
 		self.ariaLabels[s] = "";
 		self.gridConfigs[s] = null;
+		self.images[s] = null;
+		self.optionLists[s] = null;
 	}
 }

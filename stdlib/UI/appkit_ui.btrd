@@ -1,11 +1,15 @@
 //! Package-local AppKit UI binding convention extending `apple`.
 //!
-//! Unifies the single-rooted `NSView` hierarchy (plus `NSClipView`, `NSAppearanceCustomization`,
-//! `NSObject`, and `id`) onto one RC `NSView` handle for direct `setFrame:` positioning via
-//! `NSInvocation` inside `CATransaction` with zero Cassowary Auto Layout constraints.
+//! Unifies the AppKit view/control/window/image/layer hierarchy (`NSView`, `NSControl`, `NSWindow`,
+//! `NSImage`, `NSBitmapImageRep`, `CALayer`, `CGColorRef`, `CGContextRef`, `id`) onto one RC
+//! `NSView` handle for direct `setFrame:` positioning via `NSInvocation` inside `CATransaction`,
+//! pixel upload/capture, and `BtrcUiActionTarget` bridging via `NSObject.valueForKey:@"self"`.
 
 @extends(apple) @reader(c)
 convention appkit_ui;
+
+@syntax("__LP64__")
+syntax pp_true;
 
 @syntax("OBJC_RETURNS_RETAINED")
 syntax returns_retained;
@@ -19,20 +23,55 @@ syntax bare_ignored;
 @map(pattern = "^Class$", name = "ObjcClass", ownership = "borrowed", rawType = "Address<u8>", cType = "Class")
 handle appkit_objc_class;
 
-@map(pattern = "^(NSResponder|NSView|NSClipView|NSButton|NSTextField|NSSlider|NSSwitch|NSVisualEffectView|NSControl|NSScrollView|NSAppearanceCustomization|NSObject)\\s*\\*$",
+@map(pattern = "^(NSResponder|NSWindow|NSView|NSClipView|NSButton|NSTextField|NSSearchField|NSSlider|NSSwitch|NSPopUpButton|NSSegmentedControl|NSProgressIndicator|NSLevelIndicator|NSImageView|NSImage|NSImageRep|NSBitmapImageRep|NSVisualEffectView|NSControl|NSScrollView|NSAppearanceCustomization|CALayer)\\s*\\*$",
 	name = "NSView", ownership = "rc", retain = "objc_retain", release = "objc_release",
 	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
 handle appkit_unified_view;
+
+@map(pattern = "^(CGColorRef|CGContextRef)$",
+	name = "NSView", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle appkit_unified_cg_obj;
 
 @map(pattern = "^id$",
 	name = "NSView", ownership = "rc", retain = "objc_retain", release = "objc_release",
 	outRetain = "true", rawType = "Address<u8>", cType = "id", unify = "true")
 handle appkit_unified_id;
 
+@map(pattern = "^(NSData\\s*\\*|CFDataRef)$",
+	name = "NSData", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", rawType = "Address<u8>", cType = "id", abiType = "CFDataRef", unify = "true")
+handle appkit_unified_data;
+
+@map(pattern = "^unsigned char\\s*\\*\\s*\\*$",
+	name = "BitmapPlanesPtr", ownership = "borrowed", nullable = "true",
+	rawType = "Address<u8>", cType = "unsigned char **", recTag = "*")
+handle appkit_bitmap_planes;
+
+@map(pattern = "^(?:const\\s+)?(?:CGFloat|double)\\s*\\*$",
+	name = "CgDecodePtr", ownership = "borrowed", nullable = "true",
+	rawType = "Address<u8>", cType = "const CGFloat *", recTag = "*")
+handle appkit_cg_decode;
+
+// Scoped to `NSInvocation.{setArgument:atIndex:, getReturnValue:}` struct/scalar passing (`NSData` byte buffers match `len_pair` before handles; OS services live in `appkit_svc.btrd` with zero `void *` mapping).
 @map(pattern = "^void\\s*\\*$",
 	name = "CgRect", ownership = "borrowed", rawType = "Address<u8>", cType = "void *",
 	unify = "true", recTag = "*")
 handle appkit_cgrect_voidptr;
 
+@map(kind = "enum_scalar", foreign = "NSEventMask", to = "u64")
+rule appkit_enum_event_mask;
 @map(kind = "enum_scalar", foreign = "NSVisualEffectState", to = "i64")
 rule appkit_enum_ve_state;
+@map(kind = "enum_scalar", foreign = "NSProgressIndicatorStyle", to = "u64")
+rule appkit_enum_progress_style;
+@map(kind = "enum_scalar", foreign = "NSImageScaling", to = "u64")
+rule appkit_enum_image_scaling;
+@map(kind = "enum_scalar", foreign = "NSCellImagePosition", to = "u64")
+rule appkit_enum_image_pos;
+@map(kind = "enum_scalar", foreign = "NSBitmapFormat", to = "u64")
+rule appkit_enum_bitmap_format;
+@map(kind = "enum_scalar", foreign = "CGBitmapInfo", to = "u32")
+rule appkit_enum_cg_bitmap_info;
+@map(kind = "enum_scalar", foreign = "CGColorRenderingIntent", to = "i32")
+rule appkit_enum_cg_rendering_intent;

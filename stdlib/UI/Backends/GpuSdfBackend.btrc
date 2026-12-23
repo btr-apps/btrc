@@ -4,13 +4,14 @@
 //! feather width by `1.0 / backingScale`, resolves theme-aware Light/Dark/HighContrast `MaterialKind`
 //! tints via packed `u32` `themeColorRgba` / `materialTintRgba`, and draws in Z-sorted order.
 
-import Library.Core.Bytes.Ascii;
+import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.ViewTree;
 
 const i64 MAX_SDF_DIM = 8192;
@@ -19,104 +20,6 @@ const i64 BYTES_PER_PIXEL = 4;
 const f64 ALPHA_EPS = 0.001;
 const f64 TEXT_CLIP_MIN_COORD = -65536.0;
 const f64 MIN_TEXT_MAX_WIDTH = 4.0;
-
-@inline @realtime u64 packGlyph(u64 r0, u64 r1, u64 r2, u64 r3, u64 r4, u64 r5, u64 r6) {
-	return (r0 << 30) | (r1 << 25) | (r2 << 20) | (r3 << 15) | (r4 << 10) | (r5 << 5) | r6;
-}
-
-@realtime u64 glyphBitmap5x7(u8 ch) {
-	u8 c = Ascii.toUpperByte(ch);
-	switch (c) {
-		case 'A':
-			return packGlyph(0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11);
-		case 'B':
-			return packGlyph(0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E);
-		case 'C':
-			return packGlyph(0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E);
-		case 'D':
-			return packGlyph(0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C);
-		case 'E':
-			return packGlyph(0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F);
-		case 'F':
-			return packGlyph(0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10);
-		case 'G':
-			return packGlyph(0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F);
-		case 'H':
-			return packGlyph(0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11);
-		case 'I':
-			return packGlyph(0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E);
-		case 'J':
-			return packGlyph(0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C);
-		case 'K':
-			return packGlyph(0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11);
-		case 'L':
-			return packGlyph(0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F);
-		case 'M':
-			return packGlyph(0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11);
-		case 'N':
-			return packGlyph(0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11);
-		case 'O':
-			return packGlyph(0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E);
-		case 'P':
-			return packGlyph(0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10);
-		case 'Q':
-			return packGlyph(0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D);
-		case 'R':
-			return packGlyph(0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11);
-		case 'S':
-			return packGlyph(0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E);
-		case 'T':
-			return packGlyph(0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04);
-		case 'U':
-			return packGlyph(0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E);
-		case 'V':
-			return packGlyph(0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04);
-		case 'W':
-			return packGlyph(0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11);
-		case 'X':
-			return packGlyph(0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11);
-		case 'Y':
-			return packGlyph(0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04);
-		case 'Z':
-			return packGlyph(0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F);
-		case '0':
-			return packGlyph(0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E);
-		case '1':
-			return packGlyph(0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E);
-		case '2':
-			return packGlyph(0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F);
-		case '3':
-			return packGlyph(0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E);
-		case '4':
-			return packGlyph(0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02);
-		case '5':
-			return packGlyph(0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E);
-		case '6':
-			return packGlyph(0x0E, 0x10, 0x10, 0x1E, 0x11, 0x11, 0x0E);
-		case '7':
-			return packGlyph(0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08);
-		case '8':
-			return packGlyph(0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E);
-		case '9':
-			return packGlyph(0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E);
-		case '-':
-			return packGlyph(0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00);
-		case '+':
-			return packGlyph(0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00);
-		case '.':
-			return packGlyph(0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C);
-		case ':':
-			return packGlyph(0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00);
-		case '/':
-			return packGlyph(0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10);
-		case '|':
-			return packGlyph(0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04);
-		case '!':
-			return packGlyph(0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04);
-		default:
-			return 0;
-	}
-}
 
 /// Deterministic software/GPU SDF UI backend producing pixel-verifiable `RgbaFrame` snapshots.
 public class GpuSdfBackend implements IUiBackend, IFrameCapture {
@@ -133,6 +36,10 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 	i64 batchDepth = 0;
 	i64 arrangeCalls = 0;
 	i64 propUpdates = 0;
+	i64 clipX0 = 0;
+	i64 clipY0 = 0;
+	i64 clipX1 = 0;
+	i64 clipY1 = 0;
 
 	/// Creates a deterministic SDF UI backend at logical `(width, height)` and display `backingScale`.
 	public GpuSdfBackend(i64 width = 640, i64 height = 400, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0) {
@@ -282,7 +189,7 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 	}
 
 	@realtime private void blendPixel(i64 x, i64 y, u32 rgba, f64 alpha) {
-		if (x < 0 || x >= self.fbWidth || y < 0 || y >= self.fbHeight || !Math.isFinite(alpha) || alpha <= ALPHA_EPS) {
+		if (x < self.clipX0 || x >= self.clipX1 || y < self.clipY0 || y >= self.clipY1 || x < 0 || x >= self.fbWidth || y < 0 || y >= self.fbHeight || !Math.isFinite(alpha) || alpha <= ALPHA_EPS) {
 			return;
 		}
 		f64 a = Math.clamp(alpha, 0.0, 1.0);
@@ -328,10 +235,13 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		if (px1f <= 0.0 || py1f <= 0.0 || px0f >= fw || py0f >= fh) {
 			return;
 		}
-		i64 x0 = i64(Math.floor(Math.clamp(px0f, 0.0, fw)));
-		i64 y0 = i64(Math.floor(Math.clamp(py0f, 0.0, fh)));
-		i64 x1 = i64(Math.ceil(Math.clamp(px1f, 0.0, fw)));
-		i64 y1 = i64(Math.ceil(Math.clamp(py1f, 0.0, fh)));
+		i64 x0 = Math.max(self.clipX0, i64(Math.floor(Math.clamp(px0f, 0.0, fw))));
+		i64 y0 = Math.max(self.clipY0, i64(Math.floor(Math.clamp(py0f, 0.0, fh))));
+		i64 x1 = Math.min(self.clipX1, i64(Math.ceil(Math.clamp(px1f, 0.0, fw))));
+		i64 y1 = Math.min(self.clipY1, i64(Math.ceil(Math.clamp(py1f, 0.0, fh))));
+		if (x0 >= x1 || y0 >= y1) {
+			return;
+		}
 		f64 cx = x + w * 0.5;
 		f64 cy = y + h * 0.5;
 		f64 bx = w * 0.5;
@@ -358,6 +268,98 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		}
 	}
 
+	/// Zero-allocation rounded-corner bilinear `RgbaFrame` pixel blitter (`@realtime`).
+	@realtime private void blitImage(RgbaFrame img, f64 x, f64 y, f64 w, f64 h, f64 radius, u32 borderRgba, f64 borderW, f64 opacity) {
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(w) || !Math.isFinite(h) || !Math.isFinite(radius) || !Math.isFinite(borderW) || !Math.isFinite(opacity)) {
+			return;
+		}
+		if (w <= 0.0 || h <= 0.0 || opacity <= ALPHA_EPS) {
+			return;
+		}
+		f64 sc = self.scale;
+		f64 feather = 1.0 / sc;
+		f64 halfFeather = 0.5 * feather;
+		f64 fw = f64(self.fbWidth);
+		f64 fh = f64(self.fbHeight);
+		f64 xEnd = x + w;
+		f64 yEnd = y + h;
+		if (!Math.isFinite(xEnd) || !Math.isFinite(yEnd)) {
+			return;
+		}
+		f64 px0f = (x - feather) * sc;
+		f64 py0f = (y - feather) * sc;
+		f64 px1f = (xEnd + feather) * sc;
+		f64 py1f = (yEnd + feather) * sc;
+		if (px1f <= 0.0 || py1f <= 0.0 || px0f >= fw || py0f >= fh) {
+			return;
+		}
+		i64 x0 = Math.max(self.clipX0, i64(Math.floor(Math.clamp(px0f, 0.0, fw))));
+		i64 y0 = Math.max(self.clipY0, i64(Math.floor(Math.clamp(py0f, 0.0, fh))));
+		i64 x1 = Math.min(self.clipX1, i64(Math.ceil(Math.clamp(px1f, 0.0, fw))));
+		i64 y1 = Math.min(self.clipY1, i64(Math.ceil(Math.clamp(py1f, 0.0, fh))));
+		if (x0 >= x1 || y0 >= y1) {
+			return;
+		}
+		f64 cx = x + w * 0.5;
+		f64 cy = y + h * 0.5;
+		f64 bx = w * 0.5;
+		f64 by = h * 0.5;
+		f64 rad = Math.min(Math.max(0.0, radius), Math.min(bx, by));
+		f64 borderA = (f64(rgbaA(borderRgba)) / 255.0) * opacity;
+		i64 sw = img.width;
+		i64 sh = img.height;
+		f64 swf = f64(sw);
+		f64 shf = f64(sh);
+		for (i64 py = y0; py < y1; py += 1) {
+			f64 ly = (f64(py) + 0.5) / sc;
+			f64 dy = ly - cy;
+			f64 v = Math.clamp((ly - y) / h, 0.0, 1.0);
+			f64 fy = v * shf - 0.5;
+			i64 sy0 = Math.clamp(i64(Math.floor(fy)), 0, sh - 1);
+			i64 sy1 = Math.min(sy0 + 1, sh - 1);
+			f64 ty = Math.clamp(fy - f64(sy0), 0.0, 1.0);
+			f64 ity = 1.0 - ty;
+			for (i64 px = x0; px < x1; px += 1) {
+				f64 lx = (f64(px) + 0.5) / sc;
+				f64 dx = lx - cx;
+				f64 d = GpuSdfBackend.sdRoundedBox(dx, dy, bx, by, rad);
+				if (d < halfFeather + feather * 0.25) {
+					f64 cov = Math.clamp(0.5 - (d / feather), 0.0, 1.0);
+					if (borderW > 0.0 && d > -borderW) {
+						self.blendPixel(px, py, borderRgba, cov * borderA);
+					} else {
+						f64 u = Math.clamp((lx - x) / w, 0.0, 1.0);
+						f64 fx = u * swf - 0.5;
+						i64 sx0 = Math.clamp(i64(Math.floor(fx)), 0, sw - 1);
+						i64 sx1 = Math.min(sx0 + 1, sw - 1);
+						f64 tx = Math.clamp(fx - f64(sx0), 0.0, 1.0);
+						f64 itx = 1.0 - tx;
+						f64 w00 = itx * ity;
+						f64 w10 = tx * ity;
+						f64 w01 = itx * ty;
+						f64 w11 = tx * ty;
+						u32 c00 = img.pixelRgba(sx0, sy0);
+						u32 c10 = img.pixelRgba(sx1, sy0);
+						u32 c01 = img.pixelRgba(sx0, sy1);
+						u32 c11 = img.pixelRgba(sx1, sy1);
+						f64 wa00 = w00 * f64(rgbaA(c00));
+						f64 wa10 = w10 * f64(rgbaA(c10));
+						f64 wa01 = w01 * f64(rgbaA(c01));
+						f64 wa11 = w11 * f64(rgbaA(c11));
+						f64 aSum = wa00 + wa10 + wa01 + wa11;
+						if (aSum > ALPHA_EPS) {
+							u8 r = u8(Math.clamp(i64(Math.round((f64(rgbaR(c00)) * wa00 + f64(rgbaR(c10)) * wa10 + f64(rgbaR(c01)) * wa01 + f64(rgbaR(c11)) * wa11) / aSum)), 0, 255));
+							u8 g = u8(Math.clamp(i64(Math.round((f64(rgbaG(c00)) * wa00 + f64(rgbaG(c10)) * wa10 + f64(rgbaG(c01)) * wa01 + f64(rgbaG(c11)) * wa11) / aSum)), 0, 255));
+							u8 b = u8(Math.clamp(i64(Math.round((f64(rgbaB(c00)) * wa00 + f64(rgbaB(c10)) * wa10 + f64(rgbaB(c01)) * wa01 + f64(rgbaB(c11)) * wa11) / aSum)), 0, 255));
+							u32 sampled = (u32(r) << 24) | (u32(g) << 16) | (u32(b) << 8) | 0xFF;
+							self.blendPixel(px, py, sampled, (aSum / 255.0) * opacity * cov);
+						}
+					}
+				}
+			}
+		}
+	}
+
 	private void drawText(string text, f64 x, f64 y, f64 maxW, u32 inkRgba, f64 opacity) {
 		if (text.isEmpty || !Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(maxW) || !Math.isFinite(opacity) || maxW <= MIN_TEXT_MAX_WIDTH || opacity <= ALPHA_EPS) {
 			return;
@@ -369,34 +371,16 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		f64 sx = x * sc;
 		f64 sy = y * sc;
 		f64 endX = (x + maxW) * sc;
-		if (!Math.isFinite(endX) || sx >= fw || endX <= 0.0 || sy >= fh || sy + f64(7 * pixScale) <= 0.0 || sx < TEXT_CLIP_MIN_COORD || sy < TEXT_CLIP_MIN_COORD) {
+		if (!Math.isFinite(sx) || !Math.isFinite(sy) || !Math.isFinite(endX) || sx >= fw || endX <= 0.0 || sy >= fh || sy + f64(BITMAP_FONT_HEIGHT * pixScale) <= 0.0 || sx < TEXT_CLIP_MIN_COORD || sy < TEXT_CLIP_MIN_COORD) {
 			return;
 		}
-		f64 a = (f64(rgbaA(inkRgba)) / 255.0) * opacity;
+		f64 a = Math.clamp((f64(rgbaA(inkRgba)) / 255.0) * opacity, 0.0, 1.0);
+		u32 effRgba = (inkRgba & 0xFFFFFF00) | u32(Math.clamp(i64(Math.round(a * 255.0)), 0, 255));
 		i64 cursorX = i64(Math.round(sx));
 		i64 baseY = i64(Math.round(sy));
-		i64 maxX = i64(Math.floor(Math.min(endX, fw + f64(6 * pixScale))));
-		for (i64 i = 0; i < text.length; i += 1) {
-			if (cursorX + 5 * pixScale > maxX) {
-				break;
-			}
-			u64 bits = glyphBitmap5x7(text.byteAt(i));
-			if (bits != 0) {
-				for (i64 row = 0; row < 7; row += 1) {
-					u64 rowBits = (bits >> u64((6 - row) * 5)) & 0x1F;
-					for (i64 col = 0; col < 5; col += 1) {
-						if (((rowBits >> u64(4 - col)) & 1) != 0) {
-							for (i64 dy = 0; dy < pixScale; dy += 1) {
-								for (i64 dx = 0; dx < pixScale; dx += 1) {
-									self.blendPixel(cursorX + col * pixScale + dx, baseY + row * pixScale + dy, inkRgba, a);
-								}
-							}
-						}
-					}
-				}
-			}
-			cursorX += 6 * pixScale;
-		}
+		i64 maxX = i64(Math.floor(Math.clamp(endX, 0.0, fw)));
+		i64 cx1 = Math.min(self.clipX1, maxX);
+		BitmapFont.drawText5x7(self.surface, cursorX, baseY, text, effRgba, pixScale, self.clipX0, self.clipY0, cx1, self.clipY1);
 	}
 
 	private void renderNode(ViewTree tree, u64 handle, f64 x, f64 y, f64 w, f64 h) {
@@ -437,7 +421,7 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 			if (lbl.isEmpty) {
 				lbl = tree.textOf(handle);
 			}
-			self.drawText(lbl, x + 8.0, y + Math.max(2.0, (h - 7.0) * 0.5), w - 16.0, btnInk, op);
+			self.drawText(lbl, x + 8.0, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 16.0, btnInk, op);
 		} else if (kind == ControlKind.Switch) {
 			bool on = tree.isChecked(handle);
 			u32 track = on ? acc : elev;
@@ -465,14 +449,29 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 			self.drawRoundedRect(x, y, w, h, rad, fieldBg, borderColor, Math.max(1.0, borderW), op);
 			string valTxt = tree.textOf(handle);
 			string shown = valTxt.isEmpty ? (tree.titleOf(handle).isEmpty ? tree.placeholderOf(handle) : tree.titleOf(handle)) : valTxt;
-			self.drawText(shown, x + 6.0, y + Math.max(2.0, (h - 7.0) * 0.5), w - 12.0, fgColor, op);
+			if (shown.isEmpty && (kind == ControlKind.Picker || kind == ControlKind.SegmentedControl)) {
+				Vector<string> opts = tree.optionsOf(handle);
+				i64 selIdx = tree.selectedIndexOf(handle);
+				if (selIdx >= 0 && selIdx < opts.length) {
+					shown = opts[selIdx];
+				}
+			}
+			self.drawText(shown, x + 6.0, y + Math.max(2.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 12.0, fgColor, op);
 		} else if (kind == ControlKind.Label) {
 			string txt = tree.textOf(handle);
 			if (txt.isEmpty) {
 				txt = tree.titleOf(handle);
 			}
-			self.drawText(txt, x + 2.0, y + Math.max(1.0, (h - 7.0) * 0.5), w - 4.0, fgColor, op);
-		} else if (kind == ControlKind.Canvas || kind == ControlKind.Image || kind == ControlKind.WebView) {
+			self.drawText(txt, x + 2.0, y + Math.max(1.0, (h - f64(BITMAP_FONT_HEIGHT)) * 0.5), w - 4.0, fgColor, op);
+		} else if (kind == ControlKind.Canvas || kind == ControlKind.Image) {
+			RgbaFrame? attachedImg = tree.imageOf(handle);
+			if (attachedImg != null) {
+				self.blitImage(attachedImg, x, y, w, h, rad, borderColor, borderW, op);
+			} else {
+				u32 cBg = customBg || surf;
+				self.drawRoundedRect(x, y, w, h, rad, cBg, borderColor, Math.max(1.0, borderW), op);
+			}
+		} else if (kind == ControlKind.WebView) {
 			u32 cBg = customBg || surf;
 			self.drawRoundedRect(x, y, w, h, rad, cBg, borderColor, Math.max(1.0, borderW), op);
 		} else {
@@ -491,12 +490,48 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		LayoutEngine? layout = self.boundLayout;
 		if (tree != null && layout != null) {
 			LayoutFrame fr = layout.frame;
+			NodeStorage st = tree.storage;
+			f64 sc = self.scale;
+			f64 fw = f64(self.fbWidth);
+			f64 fh = f64(self.fbHeight);
 			for (i64 i = 0; i < fr.visibleNodeCount; i += 1) {
 				i64 s = fr.topoSlotAt(i);
 				u64 h = tree.handleAtSlot(s);
 				if (h != 0 && tree.isValid(h)) {
-					var (rx, ry, rw, rh) = fr.rectTupleAtSlot(s);
-					self.renderNode(tree, h, rx, ry, rw, rh);
+					self.clipX0 = 0;
+					self.clipY0 = 0;
+					self.clipX1 = self.fbWidth;
+					self.clipY1 = self.fbHeight;
+					i64 p = st.parentSlots[s];
+					while (p >= 0) {
+						if (st.kinds[p] == ControlKind.Viewport) {
+							var (px, py, pw, ph) = fr.rectTupleAtSlot(p);
+							f64 rx0 = px * sc;
+							f64 ry0 = py * sc;
+							f64 rx1 = (px + pw) * sc;
+							f64 ry1 = (py + ph) * sc;
+							if (!Math.isFinite(px) || !Math.isFinite(py) || !Math.isFinite(pw) || !Math.isFinite(ph) || !Math.isFinite(rx0) || !Math.isFinite(ry0) || !Math.isFinite(rx1) || !Math.isFinite(ry1)) {
+								self.clipX0 = 0;
+								self.clipY0 = 0;
+								self.clipX1 = 0;
+								self.clipY1 = 0;
+								break;
+							}
+							i64 vx0 = i64(Math.floor(Math.clamp(rx0, 0.0, fw)));
+							i64 vy0 = i64(Math.floor(Math.clamp(ry0, 0.0, fh)));
+							i64 vx1 = i64(Math.ceil(Math.clamp(rx1, 0.0, fw)));
+							i64 vy1 = i64(Math.ceil(Math.clamp(ry1, 0.0, fh)));
+							self.clipX0 = Math.max(self.clipX0, vx0);
+							self.clipY0 = Math.max(self.clipY0, vy0);
+							self.clipX1 = Math.min(self.clipX1, vx1);
+							self.clipY1 = Math.min(self.clipY1, vy1);
+						}
+						p = st.parentSlots[p];
+					}
+					if (self.clipX0 < self.clipX1 && self.clipY0 < self.clipY1) {
+						var (rx, ry, rw, rh) = fr.rectTupleAtSlot(s);
+						self.renderNode(tree, h, rx, ry, rw, rh);
+					}
 				}
 			}
 		}

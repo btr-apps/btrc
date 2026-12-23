@@ -1,0 +1,66 @@
+//! LodWorkerPosix: POSIX `WorkScheduler` + `BlockingQueue` backend hook for `LodRefinery`.
+
+import Library.System.Sync;
+import Library.System.WorkScheduler;
+import Library.UI.Virtual.LodRefineryCore;
+
+class PosixLodWorker<T> implements ILodAsyncWorker<T> {
+	WorkScheduler scheduler;
+	i64 lane;
+	BlockingQueue<PendingLodResult<T>> readyQueue;
+	bool closedFlag = false;
+
+	PosixLodWorker(WorkScheduler scheduler, i64 lane) {
+		if (lane < 0 || lane >= scheduler.laneCount) {
+			throw InvalidArgumentError("LodRefinery lane out of WorkScheduler bounds");
+		}
+		self.scheduler = scheduler;
+		self.lane = lane;
+		self.readyQueue = BlockingQueue<PendingLodResult<T>>();
+	}
+
+	public i64 currentGeneration { get => self.scheduler.laneGeneration(self.lane); }
+
+	public bool schedule(i64 score, i64 gen, i64 itemKey, u8 stageCode, i64 directEpoch, @send Function<T()> producer) {
+		BlockingQueue<PendingLodResult<T>> q = self.readyQueue;
+		WorkScheduler sched = self.scheduler;
+		i64 myLane = self.lane;
+		return sched.schedule(score, myLane, gen, () => {
+			if (sched.laneGeneration(myLane) != gen) {
+				return;
+			}
+			try {
+				T val = producer();
+				if (sched.laneGeneration(myLane) != gen) {
+					return;
+				}
+				q.push(PendingLodResult<T>(itemKey, stageCode, gen, directEpoch, val));
+			} catch (IError ignored) {}
+		});
+	}
+
+	public i64 advanceGeneration() {
+		return self.scheduler.advanceGeneration(self.lane);
+	}
+
+	public PendingLodResult<T>? tryPop() {
+		return self.readyQueue.tryPop();
+	}
+
+	@closes @noThrow public void close() {
+		if (self.closedFlag) {
+			return;
+		}
+		self.closedFlag = true;
+		try {
+			self.readyQueue.close();
+		} catch (IError ignored) {}
+	}
+}
+
+ILodAsyncWorker<T>? makePosixLodWorker<T>(WorkScheduler? scheduler, i64 lane) {
+	if (scheduler == null) {
+		return null;
+	}
+	return PosixLodWorker<T>(scheduler, lane);
+}

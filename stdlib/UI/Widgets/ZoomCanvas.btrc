@@ -6,7 +6,10 @@ import Library.UI.Geometry;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.MaterialCatalog;
+import Library.UI.PixelSurface;
 import Library.UI.Tree.ControlHost;
+
+const f64 SPLIT_WIPE_WIDTH_PX = 2.0;
 
 /// Pan-and-zoom 2D canvas with optional Z-layered split-wipe comparator and normalized crop rectangle.
 public class ZoomCanvas implements IUiWidget {
@@ -106,15 +109,45 @@ public class ZoomCanvas implements IUiWidget {
 		self.pushCameraToTree(host);
 	}
 
-	/// Fits the content rectangle cleanly inside `(viewportW, viewportH)`.
+	/// Fits the content rectangle cleanly inside `(viewportW, viewportH)` and refreshes overlay geometry.
 	public void fitToViewport(ControlHost host, f64 viewportW, f64 viewportH) {
 		if (!Math.isFinite(viewportW) || viewportW <= 0.0 || !Math.isFinite(viewportH) || viewportH <= 0.0) {
 			return;
 		}
 		f64 z = Math.min(viewportW / self.contentW, viewportH / self.contentH);
 		self.cam.setPosition(0.0, 0.0);
-		self.cam.setZoom(z);
+		self.cam.zoom = z;
 		self.pushCameraToTree(host);
+		self.syncFrame(host);
+	}
+
+	/// Attaches or clears an `RgbaFrame` pixel buffer on the `ZoomCanvas` surface.
+	public void setImage(ControlHost host, RgbaFrame? frame) {
+		host.tree.setImage(self.canvasH, frame);
+	}
+
+	private (f64, f64) activeStageExtent(ControlHost host) {
+		Rect? solved = host.layout.frame.rectOf(host.tree, self.canvasH);
+		if (solved != null && solved.width > 0.0 && solved.height > 0.0) {
+			return (solved.width, solved.height);
+		}
+		return (self.contentW, self.contentH);
+	}
+
+	private void syncOverlayGeometry(ControlHost host) {
+		var (stageW, stageH) = self.activeStageExtent(host);
+		host.tree.setLocalPosition(self.wipeH, Math.max(0.0, stageW - SPLIT_WIPE_WIDTH_PX) * self.wipeFrac, 0.0);
+		host.tree.setPreferredSize(self.wipeH, SPLIT_WIPE_WIDTH_PX, stageH);
+		host.tree.setLocalPosition(self.cropH, self.cropBox.x * stageW, self.cropBox.y * stageH);
+		host.tree.setPreferredSize(self.cropH, self.cropBox.width * stageW, self.cropBox.height * stageH);
+	}
+
+	/// Refreshes split-wipe and crop overlay geometry after a viewport or layout resize.
+	public void syncFrame(ControlHost host) {
+		if (self.unmounted || !host.tree.isValid(self.canvasH)) {
+			return;
+		}
+		self.syncOverlayGeometry(host);
 	}
 
 	/// Enables or updates the before/after split-wipe divider fraction in `[0, 1]`.
@@ -125,6 +158,7 @@ public class ZoomCanvas implements IUiWidget {
 		}
 		host.tree.setVisible(self.wipeH, enabled);
 		host.tree.setValue(self.wipeH, self.wipeFrac);
+		self.syncOverlayGeometry(host);
 	}
 
 	/// Enables or updates the normalized `[0, 1]` crop rectangle overlay.
@@ -136,6 +170,7 @@ public class ZoomCanvas implements IUiWidget {
 		f64 h = Math.clamp(normalizedCrop.height, 0.0, 1.0 - y);
 		self.cropBox = Rect(x, y, w, h);
 		host.tree.setVisible(self.cropH, enabled);
+		self.syncOverlayGeometry(host);
 	}
 
 	public void unmount(ControlHost host) {

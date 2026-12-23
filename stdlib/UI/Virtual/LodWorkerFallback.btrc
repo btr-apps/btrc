@@ -1,0 +1,10 @@
+//! LodWorkerFallback: portable non-POSIX worker hook for `windows` and `web` targets.
+
+import Library.UI.Virtual.LodRefineryCore;
+
+ILodAsyncWorker<T>? makeFallbackLodWorker<T>(i64 lane) {
+	if (lane < 0) {
+		throw InvalidArgumentError("LodRefinery lane out of bounds");
+	}
+	return null;
+}

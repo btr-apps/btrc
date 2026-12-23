@@ -55,22 +55,20 @@ public class GridTrack {
 	}
 
 	@inline @realtime public TrackUnit unit { get => self.trackUnit; }
-	@inline @realtime public f64 value { get => self.trackVal; }
-	@inline @realtime public f64 minPx { get => self.minBound; }
-	@inline @realtime public f64 maxPx { get => self.maxBound; }
-	@inline @realtime public bool resizable { get => self.canResize; }
-
-	/// Updates track pixel or fractional weight in place.
-	@realtime public void setValue(f64 nextValue) {
-		if (!Math.isFinite(nextValue)) {
+	/// Track pixel extent (`Fixed`/`Virtual`) or fractional weight (`Fr`); updates clamp to `[minPx, maxPx]`.
+	@realtime public f64 value { get => self.trackVal; set {
+		if (!Math.isFinite(value)) {
 			return;
 		}
 		if (self.trackUnit == TrackUnit.Fr) {
-			self.trackVal = Math.max(MIN_FR_WEIGHT, nextValue);
+			self.trackVal = Math.max(MIN_FR_WEIGHT, value);
 		} else if (self.trackUnit == TrackUnit.Fixed || self.trackUnit == TrackUnit.Virtual) {
-			self.trackVal = Math.clamp(nextValue, self.minBound, self.maxBound);
+			self.trackVal = Math.clamp(value, self.minBound, self.maxBound);
 		}
-	}
+	} }
+	@inline @realtime public f64 minPx { get => self.minBound; }
+	@inline @realtime public f64 maxPx { get => self.maxBound; }
+	@inline @realtime public bool resizable { get => self.canResize; }
 }
 
 /// Responsive column-count and gutter rule active when container width `>= minWidth`.
@@ -141,7 +139,7 @@ public class GridTrackConfig {
 		if (tr.unit == TrackUnit.Fr && fraction <= 0.0) {
 			return false;
 		}
-		tr.setValue(fraction);
+		tr.value = fraction;
 		return true;
 	}
 
@@ -167,20 +165,20 @@ public class GridTrackConfig {
 		GridTrack right = list[dividerIndex + 1];
 		if (left.unit == TrackUnit.Fixed && right.unit == TrackUnit.Fr) {
 			f64 maxLeft = Math.min(left.maxPx, Math.max(left.minPx, containerExtent - right.minPx));
-			left.setValue(Math.clamp(left.value + deltaPx, left.minPx, maxLeft));
+			left.value = Math.clamp(left.value + deltaPx, left.minPx, maxLeft);
 			return true;
 		}
 		if (left.unit == TrackUnit.Fr && right.unit == TrackUnit.Fixed) {
 			f64 maxRight = Math.min(right.maxPx, Math.max(right.minPx, containerExtent - left.minPx));
-			right.setValue(Math.clamp(right.value - deltaPx, right.minPx, maxRight));
+			right.value = Math.clamp(right.value - deltaPx, right.minPx, maxRight);
 			return true;
 		}
 		if (left.unit == TrackUnit.Fixed && right.unit == TrackUnit.Fixed) {
 			f64 sum = left.value + right.value;
 			f64 nextL = Math.clamp(left.value + deltaPx, left.minPx, Math.min(left.maxPx, sum - right.minPx));
 			f64 nextR = Math.clamp(sum - nextL, right.minPx, right.maxPx);
-			left.setValue(nextL);
-			right.setValue(nextR);
+			left.value = nextL;
+			right.value = nextR;
 			return true;
 		}
 		if (left.unit == TrackUnit.Fr && right.unit == TrackUnit.Fr) {
@@ -199,8 +197,8 @@ public class GridTrackConfig {
 			f64 minRFr = Math.max(MIN_FR_WEIGHT, (right.minPx / containerExtent) * totalFr);
 			f64 nextL = Math.clamp(left.value + dFr, minLFr, Math.max(minLFr, pairSum - minRFr));
 			f64 nextR = Math.max(MIN_FR_WEIGHT, pairSum - nextL);
-			left.setValue(nextL);
-			right.setValue(nextR);
+			left.value = nextL;
+			right.value = nextR;
 			return true;
 		}
 		return false;

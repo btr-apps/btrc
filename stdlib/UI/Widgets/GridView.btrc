@@ -27,6 +27,7 @@ public class GridView<T> implements IUiWidget {
 	i64 itemTotal = 0;
 	LodRefinery<T>? lodRefinery = null;
 	Function<string(i64)> formatCaption;
+	Function<void(ControlHost, u64, u64, i64)>? bindTileCb = null;
 	bool unmounted = false;
 
 	/// Mounts a virtualized K-column `GridView<T>` under `parentHandle`.
@@ -79,6 +80,10 @@ public class GridView<T> implements IUiWidget {
 			parts.push(cap);
 			return PoolSlot(GRID_TILE_TEMPLATE_ID, slotIdx, card, parts);
 		}, (ControlHost h, PoolSlot slot) => {
+			u64 img = slot.partHandle(0);
+			if (h.tree.isValid(img)) {
+				h.tree.setImage(img, null);
+			}
 			u64 cap = slot.partHandle(1);
 			if (h.tree.isValid(cap)) {
 				h.tree.setText(cap, "");
@@ -109,6 +114,11 @@ public class GridView<T> implements IUiWidget {
 		self.lodRefinery = refinery;
 	}
 
+	/// Registers or clears a tile binder receiving `(host, imageHandle, labelHandle, itemIndex)` for each visible slot.
+	public void setBindTile(Function<void(ControlHost, u64, u64, i64)>? binder) {
+		self.bindTileCb = binder;
+	}
+
 	/// Computes the physical pixel tile target extent for the current cell size, zoom, and display backing scale.
 	@inline @realtime public i64 targetTilePhysicalPixels(f64 backingScale) {
 		f64 extent = Math.max(self.cellW, self.cellH);
@@ -137,10 +147,15 @@ public class GridView<T> implements IUiWidget {
 	public i64 syncVisible(ControlHost host, f64 viewportW, f64 viewportH) {
 		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
 		Function<string(i64)> fmt = self.formatCaption;
+		Function<void(ControlHost, u64, u64, i64)>? binder = self.bindTileCb;
 		i64 synced = self.viewport.syncVisible(host, self.rootH, self.itemTotal, (ControlHost h, PoolSlot slot, i64 idx, Rect _relRect) => {
+			u64 img = slot.partHandle(0);
 			u64 cap = slot.partHandle(1);
 			if (h.tree.isValid(cap)) {
 				h.tree.setText(cap, fmt(idx));
+			}
+			if (binder != null) {
+				binder(h, img, cap, idx);
 			}
 		});
 		LodRefinery<T>? ref = self.lodRefinery;
@@ -162,6 +177,7 @@ public class GridView<T> implements IUiWidget {
 			return;
 		}
 		self.unmounted = true;
+		self.bindTileCb = null;
 		if (host.tree.isValid(self.rootH)) {
 			host.destroySubtree(self.rootH);
 		}

@@ -12,6 +12,7 @@ import Library.UI.Tree.NodeStorage;
 const i64 MAX_CURVE_POINTS = 32;
 const f64 MIN_POINT_DX = 0.004;
 const f64 MOVE_POINT_GAP = 0.002;
+const f64 CURVE_HANDLE_HIT_SIZE = 24.0;
 
 /// Interactive monotonic cubic-Hermite curve editor with `@realtime` evaluation and LUT baking.
 public class CurveEditor implements IUiWidget {
@@ -82,7 +83,7 @@ public class CurveEditor implements IUiWidget {
 			u64 hBtn = host.createNode(ControlKind.Button, scopedTag(tagPrefix, f"pt_{i}"));
 			host.tree.setGridPlacement(hBtn, 0, 0, 1, 1);
 			host.tree.setZIndex(hBtn, 10 + i);
-			host.tree.setPreferredSize(hBtn, 12.0, 12.0);
+			host.tree.setPreferredSize(hBtn, CURVE_HANDLE_HIT_SIZE, CURVE_HANDLE_HIT_SIZE);
 			host.tree.setCornerRadius(hBtn, f64(radiusPx(RadiusToken.Full)));
 			host.tree.setVisible(hBtn, false);
 			host.appendChild(stage, hBtn);
@@ -169,8 +170,8 @@ public class CurveEditor implements IUiWidget {
 	}
 
 	private void syncHandleNodes(ControlHost host) {
-		f64 spanW = Math.max(12.0, self.viewW - 12.0);
-		f64 spanH = Math.max(12.0, self.viewH - 12.0);
+		f64 spanW = Math.max(CURVE_HANDLE_HIT_SIZE, self.viewW - CURVE_HANDLE_HIT_SIZE);
+		f64 spanH = Math.max(CURVE_HANDLE_HIT_SIZE, self.viewH - CURVE_HANDLE_HIT_SIZE);
 		for (i64 i = 0; i < self.maxPts; i += 1) {
 			u64 nh = self.handleNodes[i];
 			if (host.tree.isValid(nh)) {

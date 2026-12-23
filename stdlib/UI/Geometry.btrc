@@ -240,7 +240,12 @@ public class Camera2D {
 
 	@inline @realtime public f64 x { get => self.camX; }
 	@inline @realtime public f64 y { get => self.camY; }
-	@inline @realtime public f64 zoom { get => self.camZoom; }
+	/// Camera magnification clamped to `[minZoom, maxZoom]`.
+	@realtime public f64 zoom { get => self.camZoom; set {
+		if (Math.isFinite(value) && value > 0.0) {
+			self.camZoom = Math.clamp(value, self.zoomLo, self.zoomHi);
+		}
+	} }
 	@inline @realtime public f64 minZoom { get => self.zoomLo; }
 	@inline @realtime public f64 maxZoom { get => self.zoomHi; }
 
@@ -249,13 +254,6 @@ public class Camera2D {
 		if (Math.isFinite(x) && Math.isFinite(y)) {
 			self.camX = x;
 			self.camY = y;
-		}
-	}
-
-	/// Sets camera magnification clamped to `[minZoom, maxZoom]`.
-	@realtime public void setZoom(f64 zoom) {
-		if (Math.isFinite(zoom) && zoom > 0.0) {
-			self.camZoom = Math.clamp(zoom, self.zoomLo, self.zoomHi);
 		}
 	}
 

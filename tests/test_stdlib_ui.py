@@ -256,7 +256,7 @@ import Library.UI.Tree.ViewTree;
 void main() {
 	GpuSdfBackend be = GpuSdfBackend(1200, 600, ThemeMode.Dark, 2.0);
 	ControlHost host = ControlHost(be, 64);
-	host.setBackingScale(2.0);
+	host.backingScale = 2.0;
 	ViewTree tree = host.tree;
 
 	u64 win = host.createNode(ControlKind.Window, "win");
@@ -370,7 +370,7 @@ import Library.UI.Virtual.VirtualIndex;
 void main() {
 	GpuSdfBackend be = GpuSdfBackend(640, 480, ThemeMode.Dark, 2.0);
 	ControlHost host = ControlHost(be, 64);
-	host.setBackingScale(2.0);
+	host.backingScale = 2.0;
 	u64 vpNode = host.createNode(ControlKind.Viewport, "vp1m");
 	ElementPool pool = ElementPool();
 	pool.registerTemplate(1, (ControlHost h, u64 parent, i64 idx) => {
@@ -476,7 +476,7 @@ void main() {
 	for (i64 i = 0; i < 60; i += 1) { anim.tick(0.05); }
 	f64 odVal = anim.valueOf(odSlot);
 	bool overdampOk = Math.isFinite(odVal) && odVal > 20.0 && odVal <= 100.01;
-	anim.setReduceMotion(true);
+	anim.reduceMotion = true;
 	i64 rmSlot = anim.animateSpring(30, 3, 0.0, 1.0, SpringSpec.gentle());
 	i64 rmSlot2 = anim.animateBezier(31, 3, 0.0, 2.0, BezierSpec.linear(0.2));
 	bool reduceOk = anim.activeCount == 0 && rmSlot != rmSlot2 && Math.absFloat(anim.valueOf(rmSlot) - 1.0) < 1e-9 && Math.absFloat(anim.valueOf(rmSlot2) - 2.0) < 1e-9 && overdampOk;

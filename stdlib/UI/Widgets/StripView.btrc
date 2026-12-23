@@ -22,6 +22,7 @@ public class StripView<T> implements IUiWidget {
 	f64 cellH;
 	Vector<T> items;
 	Function<string(i64, T)> formatLabel;
+	Function<void(ControlHost, u64, u64, i64)>? bindTileCb = null;
 	i64 selectedIdx = -1;
 	bool unmounted = false;
 
@@ -73,6 +74,10 @@ public class StripView<T> implements IUiWidget {
 			parts.push(lbl);
 			return PoolSlot(STRIP_CELL_TEMPLATE_ID, slotIdx, cell, parts);
 		}, (ControlHost h, PoolSlot slot) => {
+			u64 img = slot.partHandle(0);
+			if (h.tree.isValid(img)) {
+				h.tree.setImage(img, null);
+			}
 			u64 lbl = slot.partHandle(1);
 			if (h.tree.isValid(lbl)) {
 				h.tree.setText(lbl, "");
@@ -89,7 +94,9 @@ public class StripView<T> implements IUiWidget {
 	@inline @realtime public Viewport view { get => self.viewport; }
 	@inline @realtime public ElementPool pool { get => self.slotPool; }
 	@inline @realtime @range(min = 0) public i64 itemCount { get => self.items.length; }
-	@inline @realtime public i64 selectedIndex { get => self.selectedIdx; }
+	@inline @realtime public i64 selectedIndex { get => self.selectedIdx; set {
+		self.selectedIdx = value;
+	} }
 	@inline @realtime @range(min = 0) public i64 activeCellSlotCount { get {
 		i64 v = self.slotPool.activeSlotCount;
 		return v >= 0 ? v : 0;
@@ -102,9 +109,9 @@ public class StripView<T> implements IUiWidget {
 		self.syncVisible(host, viewportW);
 	}
 
-	/// Selects cell `index`.
-	public void setSelectedIndex(i64 index) {
-		self.selectedIdx = index;
+	/// Registers or clears a tile binder receiving `(host, imageHandle, labelHandle, itemIndex)` for each visible cell.
+	public void setBindTile(Function<void(ControlHost, u64, u64, i64)>? binder) {
+		self.bindTileCb = binder;
 	}
 
 	/// Scrolls horizontally to `scrollX` and updates visible recycled strip cells.
@@ -119,16 +126,21 @@ public class StripView<T> implements IUiWidget {
 		self.viewport.setViewportSize(viewportW, self.cellH, host.backingScale);
 		Vector<T> data = self.items;
 		Function<string(i64, T)> fmt = self.formatLabel;
+		Function<void(ControlHost, u64, u64, i64)>? binder = self.bindTileCb;
 		i64 sel = self.selectedIdx;
 		return self.viewport.syncVisible(host, self.rootH, data.length, (ControlHost h, PoolSlot slot, i64 itemKey, Rect _relRect) => {
 			if (itemKey < 0 || itemKey >= data.length) {
 				return;
 			}
+			u64 img = slot.partHandle(0);
 			u64 lbl = slot.partHandle(1);
 			if (h.tree.isValid(lbl)) {
 				h.tree.setText(lbl, fmt(itemKey, data[itemKey]));
 			}
 			h.tree.setSelectedIndex(slot.rootHandle, itemKey == sel ? 1 : 0);
+			if (binder != null) {
+				binder(h, img, lbl, itemKey);
+			}
 		});
 	}
 
@@ -137,6 +149,7 @@ public class StripView<T> implements IUiWidget {
 			return;
 		}
 		self.unmounted = true;
+		self.bindTileCb = null;
 		if (host.tree.isValid(self.rootH)) {
 			host.destroySubtree(self.rootH);
 		}

@@ -1,35 +1,39 @@
-//! AppKitBackend: live macOS AppKit UI backend built over `RawAppKit` and `RawCoreAnimation`.
+//! AppKitBackend: live macOS AppKit UI backend implementing `IUiBackend` and `IFrameCapture`.
 //!
-//! Features real `NSSwitch`, `NSVisualEffectView` + per-`ThemeMode` `NSAppearance`, native
-//! `NSScrollView` bridge with `BtrcUiFlippedView` (`isFlipped == YES`) document views, and direct
-//! `setFrame:` positioning via preallocated `NSInvocation` + `CgRect` scratch inside a
-//! disabled-animation `CATransaction` (zero Cassowary Auto Layout constraints).
+//! Mounts real native AppKit controls (`NSButton`, `NSSwitch`, `NSSlider`, `NSTextField`,
+//! `NSSearchField`, `NSPopUpButton`, `NSSegmentedControl`, `NSProgressIndicator`,
+//! `NSLevelIndicator`, `NSVisualEffectView`, `NSScrollView`, `NSImageView`), wires real
+//! `BtrcUiActionTarget` ObjC delegates into `ControlHost`, pumps AppKit events non-blockingly,
+//! positions views via preallocated `NSInvocation` + `CgRect` inside `CATransaction` (zero Auto
+//! Layout), and captures live `RgbaFrame` snapshots without Screen Recording permission.
 
 import Library.System.Env;
+import Library.UI.Backends.AppKitCapture;
+import Library.UI.Backends.AppKitControls;
 import Library.UI.ControlCatalog;
 import Library.UI.Geometry;
-import Library.UI.MaterialCatalog;
+import Library.UI.PixelSurface;
 import Library.UI.RawAppKit;
 import Library.UI.RawCoreAnimation;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
 
-const i64 APPKIT_POLICY_REGULAR = 0;
-const i64 APPKIT_POLICY_ACCESSORY = 1;
-const i64 APPKIT_VE_STATE_ACTIVE = 1;
 const f64 MAX_NATIVE_DOC_EXTENT = 1000000.0;
+const u64 APPKIT_EVENT_MASK_ANY = 0xFFFFFFFFFFFFFFFF;
+const i64 DEFAULT_PUMP_EVENT_LIMIT = 64;
 
 /// Safe non-WindowServer probe verifying live `Foundation` + `AppKit` linkage (`NSString` & `NSArray`).
 public bool probeAppKitRuntime() {
-	NSString? ns = NSString_stringWithUTF8String("btrc-appkit-ok");
+	string probeToken = "btrc-appkit-ok";
+	NSString? ns = NSString_stringWithUTF8String(probeToken);
 	if (ns == null) {
 		return false;
 	}
 	string roundtrip = NSString_UTF8String(ns) || "";
 	u64 len = NSString_length(ns);
 	NSArray? empty = NSArray_array();
-	return roundtrip == "btrc-appkit-ok" && len == 14 && empty != null;
+	return roundtrip == probeToken && len == u64(probeToken.length) && empty != null;
 }
 
 /// Queries live main display `(backingScale, refreshHz?)`. Never invents a fallback refresh rate.
@@ -45,81 +49,49 @@ public (f64, f64?) queryMainDisplayMetrics() {
 	return (validScale, refreshHz);
 }
 
-NSApplication ensureAppKitApplication() {
-	NSApplication? app = NSApplication_sharedApplication();
-	if (app == null) {
-		throw PlatformError("NSApplication.sharedApplication", -1);
-	}
-	i64 policy = Env.getBool("BTRC_GUI_BACKGROUND", false) ? APPKIT_POLICY_ACCESSORY : APPKIT_POLICY_REGULAR;
-	NSApplication_setActivationPolicy(app, policy);
-	NSApplication_finishLaunching(app);
-	return app;
-}
+class WeakAppKitBackendRef {
+	@weak AppKitBackend? target;
 
-void ensureFlippedViewClass() {
-	if (objc_lookUpClass("BtrcUiFlippedView") == null) {
-		UiFlippedView sentinel = UiFlippedView(() => true);
-		sentinel.close();
+	WeakAppKitBackendRef(AppKitBackend target) {
+		self.target = target;
 	}
-	if (objc_lookUpClass("BtrcUiFlippedVisualEffectView") == null) {
-		UiFlippedVisualEffectView veSentinel = UiFlippedVisualEffectView(() => true);
-		veSentinel.close();
-	}
-}
-
-NSView? allocObjcView(string className) {
-	ObjcClass? cls = objc_lookUpClass(className);
-	if (cls == null) {
-		return null;
-	}
-	NSView? raw = class_createInstance(cls, 0);
-	if (raw == null) {
-		return null;
-	}
-	return NSResponder_init(raw);
-}
-
-NSString makeAppKitString(string text) {
-	NSString? ns = NSString_stringWithUTF8String(text);
-	if (ns == null) {
-		throw PlatformError("NSString.stringWithUTF8String:", -1);
-	}
-	return ns;
-}
-
-/// Maps `ThemeMode` to a valid macOS `NSAppearance` (`Aqua` for Light, `DarkAqua` for Dark / HighContrast).
-NSAppearance? appearanceForTheme(ThemeMode mode) {
-	string name = mode == ThemeMode.Light ? "NSAppearanceNameAqua" : "NSAppearanceNameDarkAqua";
-	return NSAppearance_appearanceNamed(makeAppKitString(name));
 }
 
 /// Owned macOS `NSWindow` + `UiViewController` + flipped root `NSView` (`@closes`, idempotent destructor).
 public class AppKitWindow {
-	private NSWindow? win;
+	private NSView? win;
 	private UiViewController? controller;
 	private NSView? rootContainer;
+	private CgRect sizeScratch;
+	private NSInvocation invSetContentSize;
+	private bool bgMode;
 	private bool closedFlag = false;
 
-	private AppKitWindow(NSWindow window, @closes UiViewController controller, NSView rootView) {
+	private AppKitWindow(NSView window, @closes UiViewController controller, NSView rootView, bool backgroundMode) {
 		self.win = window;
 		self.controller = controller;
 		self.rootContainer = rootView;
+		self.sizeScratch = CgRect();
+		self.invSetContentSize = makeAppKitInvocation("v@:{CGSize=dd}", "setContentSize:");
+		self.bgMode = backgroundMode;
 	}
 
 	/// Creates a titled macOS AppKit window backed by a `UiViewController` and top-left-origin `BtrcUiFlippedView`.
 	public static AppKitWindow create(string title, ThemeMode theme = ThemeMode.Dark) {
 		ensureAppKitApplication();
 		ensureFlippedViewClass();
+		bool bg = Env.getBool("BTRC_GUI_BACKGROUND", false);
 		NSView? rootView = allocObjcView("BtrcUiFlippedView");
 		if (rootView == null) {
 			throw PlatformError("BtrcUiFlippedView.init", -1);
 		}
+		NSView_setWantsLayer(rootView, true);
 		NSAppearance? app = appearanceForTheme(theme);
 		if (app != null) {
 			NSAppearanceCustomization_setAppearance(rootView, app);
 		}
 		UiViewController vc = UiViewController(() => {}, () => {});
-		NSWindow? w = null;
+		NSView? w = null;
 		try {
 			NSViewController_setView(vc, rootView);
 			w = NSWindow_windowWithContentViewController(vc);
@@ -135,7 +107,7 @@ public class AppKitWindow {
 			vc.close();
 			throw PlatformError("NSWindow.windowWithContentViewController:", -1);
 		}
-		return AppKitWindow(w, vc, rootView);
+		return AppKitWindow(w, vc, rootView, bg);
 	}
 
 	@inline @realtime public bool isClosed { get => self.closedFlag; }
@@ -145,7 +117,7 @@ public class AppKitWindow {
 
 	/// Current backing scale factor of this window.
 	public f64 backingScaleFactor { get {
-		NSWindow? w = self.win;
+		NSView? w = self.win;
 		if (self.closedFlag || w == null) {
 			throw StateError("AppKitWindow is closed");
 		}
@@ -154,7 +126,7 @@ public class AppKitWindow {
 
 	/// Updates the window title text.
 	public void setTitle(string title) {
-		NSWindow? w = self.win;
+		NSView? w = self.win;
 		if (self.closedFlag || w == null) {
 			throw StateError("AppKitWindow is closed");
 		}
@@ -173,12 +145,54 @@ public class AppKitWindow {
 		}
 	}
 
+	/// Shows the window (`makeKeyAndOrderFront:` interactively, or `orderBack:` under `BTRC_GUI_BACKGROUND=1`).
+	public void show() {
+		NSView? w = self.win;
+		if (self.closedFlag || w == null) {
+			throw StateError("AppKitWindow is closed");
+		}
+		if (self.bgMode) {
+			NSWindow_orderBack(w, null);
+		} else {
+			NSWindow_makeKeyAndOrderFront(w, null);
+		}
+		NSWindow_displayIfNeeded(w);
+	}
+
+	/// Resizes the window content area to logical `(width, height)`.
+	public void setContentSize(f64 width, f64 height) {
+		NSView? w = self.win;
+		if (self.closedFlag || w == null) {
+			throw StateError("AppKitWindow is closed");
+		}
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0) {
+			throw InvalidArgumentError("AppKitWindow contentSize must be finite and >= 1");
+		}
+		self.sizeScratch.setX(width);
+		self.sizeScratch.setY(height);
+		NSInvocation_setArgument_atIndex(self.invSetContentSize, self.sizeScratch, OBJC_INVOCATION_FIRST_ARG);
+		NSInvocation_invokeWithTarget(self.invSetContentSize, w);
+	}
+
+	/// Flushes pending display passes on the window and root container view.
+	public void displayIfNeeded() {
+		NSView? w = self.win;
+		if (self.closedFlag || w == null) {
+			throw StateError("AppKitWindow is closed");
+		}
+		NSWindow_displayIfNeeded(w);
+		NSView? rv = self.rootContainer;
+		if (rv != null) {
+			NSView_displayIfNeeded(rv);
+		}
+	}
+
 	private void closeInternal() {
 		if (self.closedFlag) {
 			return;
 		}
 		self.closedFlag = true;
-		NSWindow? w = self.win;
+		NSView? w = self.win;
 		self.win = null;
 		self.rootContainer = null;
 		if (w != null) {
@@ -203,42 +217,36 @@ public class AppKitWindow {
 	}
 }
 
-/// Live macOS AppKit `IUiBackend` using direct `setFrame:` inside `CATransaction`, real `NSSwitch`,
-/// `NSVisualEffectView` + `NSAppearance`, and native `NSScrollView` bridges (zero Auto Layout).
-public class AppKitBackend implements IUiBackend {
+/// Live macOS AppKit `IUiBackend` and `IFrameCapture` with native interactive controls,
+/// `BtrcUiActionTarget` dispatch into `ControlHost`, non-blocking event pumping, and offscreen capture.
+public class AppKitBackend implements IUiBackend, IFrameCapture {
 	Map<u64, NSView> views;
 	Map<u64, NSView> scrollDocs;
 	Map<u64, Vector<u64>> scrollChildren;
+	Map<u64, f64> scrollContentW;
+	Map<u64, f64> scrollContentH;
 	Map<u64, ControlKind> kinds;
 	Map<u64, u64> parents;
 	Map<u64, f64> worldX;
 	Map<u64, f64> worldY;
 	Map<u64, f64> worldW;
 	Map<u64, f64> worldH;
+	ActionTargetTable actionTargets;
 	AppKitWindow? hostWindow = null;
+	@weak ControlHost? eventHost = null;
+	u64 windowNodeHandle = 0;
 	ThemeMode mode;
 	CgRect rectScratch;
 	NSInvocation invSetFrame;
 	NSInvocation invGetFrame;
 	NSInvocation invDocVisRect;
 	NSInvocation invScrollToPoint;
+	NSInvocation invSetSize;
+	NSInvocation invSetCornerRadius;
+	NSInvocation invSetBorderWidth;
 	i64 batchDepth = 0;
 	i64 directFrameWrites = 0;
 	bool closedFlag = false;
-
-	private static NSInvocation makeInvocation(string objCTypes, string selectorName) {
-		NSMethodSignature? sig = NSMethodSignature_signatureWithObjCTypes(objCTypes);
-		if (sig == null) {
-			throw PlatformError("NSMethodSignature.signatureWithObjCTypes:", -1);
-		}
-		NSInvocation? inv = NSInvocation_invocationWithMethodSignature(sig);
-		if (inv == null) {
-			throw PlatformError("NSInvocation.invocationWithMethodSignature:", -1);
-		}
-		ObjcSel sel = sel_registerName(selectorName);
-		NSInvocation_setSelector(inv, sel);
-		return inv;
-	}
 
 	/// Creates an `AppKitBackend` preallocating `CgRect` scratch and `NSInvocation` bridges once.
 	public AppKitBackend(ThemeMode theme = ThemeMode.Dark) {
@@ -246,19 +254,26 @@ public class AppKitBackend implements IUiBackend {
 		self.views = Map<u64, NSView>();
 		self.scrollDocs = Map<u64, NSView>();
 		self.scrollChildren = Map<u64, Vector<u64>>();
+		self.scrollContentW = Map<u64, f64>();
+		self.scrollContentH = Map<u64, f64>();
 		self.kinds = Map<u64, ControlKind>();
 		self.parents = Map<u64, u64>();
 		self.worldX = Map<u64, f64>();
 		self.worldY = Map<u64, f64>();
 		self.worldW = Map<u64, f64>();
 		self.worldH = Map<u64, f64>();
+		self.actionTargets = ActionTargetTable();
 		self.hostWindow = null;
+		self.eventHost = null;
 		self.mode = theme;
 		self.rectScratch = CgRect();
-		self.invSetFrame = AppKitBackend.makeInvocation("v@:{CGRect={CGPoint=dd}{CGSize=dd}}", "setFrame:");
-		self.invGetFrame = AppKitBackend.makeInvocation("{CGRect={CGPoint=dd}{CGSize=dd}}@:", "frame");
-		self.invDocVisRect = AppKitBackend.makeInvocation("{CGRect={CGPoint=dd}{CGSize=dd}}@:", "documentVisibleRect");
-		self.invScrollToPoint = AppKitBackend.makeInvocation("v@:{CGPoint=dd}", "scrollToPoint:");
+		self.invSetFrame = makeAppKitInvocation("v@:{CGRect={CGPoint=dd}{CGSize=dd}}", "setFrame:");
+		self.invGetFrame = makeAppKitInvocation("{CGRect={CGPoint=dd}{CGSize=dd}}@:", "frame");
+		self.invDocVisRect = makeAppKitInvocation("{CGRect={CGPoint=dd}{CGSize=dd}}@:", "documentVisibleRect");
+		self.invScrollToPoint = makeAppKitInvocation("v@:{CGPoint=dd}", "scrollToPoint:");
+		self.invSetSize = makeAppKitInvocation("v@:{CGSize=dd}", "setSize:");
+		self.invSetCornerRadius = makeAppKitInvocation("v@:d", "setCornerRadius:");
+		self.invSetBorderWidth = makeAppKitInvocation("v@:d", "setBorderWidth:");
 	}
 
 	private void ensureOpen() {
@@ -267,13 +282,19 @@ public class AppKitBackend implements IUiBackend {
 		}
 	}
 
-	/// Attaches or detaches a caller-owned `AppKitWindow` for root view, title, and theme sync.
+	/// Attaches or detaches a caller-owned `AppKitWindow` for root view, title, theme, and capture sync.
 	public void attachWindow(AppKitWindow? window) {
 		self.ensureOpen();
 		self.hostWindow = window;
 		if (window != null && !window.isClosed) {
 			window.setThemeMode(self.mode);
 		}
+	}
+
+	/// Attaches or detaches a `ControlHost` receiving live `BtrcUiActionTarget` native control actions.
+	public void attachHost(ControlHost? host) {
+		self.ensureOpen();
+		self.eventHost = host;
 	}
 
 	@inline @realtime public bool isClosed { get => self.closedFlag; }
@@ -289,6 +310,26 @@ public class AppKitBackend implements IUiBackend {
 		i64 v = self.directFrameWrites;
 		return v >= 0 ? v : 0;
 	} }
+
+	/// Non-blocking AppKit event pump processing up to `maxEvents` queued events (`NSDate.distantPast`).
+	public i64 pumpEvents(i64 maxEvents = DEFAULT_PUMP_EVENT_LIMIT) {
+		self.ensureOpen();
+		NSApplication app = ensureAppKitApplication();
+		NSDate? past = NSDate_distantPast();
+		NSString modeStr = makeAppKitString("kCFRunLoopDefaultMode");
+		i64 limit = Math.max(0, maxEvents);
+		i64 count = 0;
+		while (count < limit) {
+			NSEvent? ev = NSApplication_nextEventMatchingMask_untilDate_inMode_dequeue(app, APPKIT_EVENT_MASK_ANY, past, modeStr, true);
+			if (ev == null) {
+				break;
+			}
+			NSApplication_sendEvent(app, ev);
+			count += 1;
+		}
+		NSApplication_updateWindows(app);
+		return count;
+	}
 
 	/// Updates live `NSAppearance` (`Aqua` / `DarkAqua`) across the attached window and all mounted views.
 	public void setThemeMode(ThemeMode theme) {
@@ -312,7 +353,7 @@ public class AppKitBackend implements IUiBackend {
 		self.rectScratch.setY(y);
 		self.rectScratch.setWidth(width);
 		self.rectScratch.setHeight(height);
-		NSInvocation_setArgument_atIndex(self.invSetFrame, self.rectScratch, 2);
+		NSInvocation_setArgument_atIndex(self.invSetFrame, self.rectScratch, OBJC_INVOCATION_FIRST_ARG);
 		NSInvocation_invokeWithTarget(self.invSetFrame, view);
 		self.directFrameWrites += 1;
 	}
@@ -327,10 +368,14 @@ public class AppKitBackend implements IUiBackend {
 	public Rect? nativeFrameOf(u64 handle) {
 		self.ensureOpen();
 		NSView? v = self.views[handle];
-		if (v == null) {
-			return null;
-		}
-		return self.readViewFrame(v);
+		return v != null ? self.readViewFrame(v) : null;
+	}
+
+	/// Returns the live Objective-C runtime class name of `handle`'s native peer view, or `null`.
+	public string? nativeControlClassOf(u64 handle) {
+		self.ensureOpen();
+		NSView? v = self.views[handle];
+		return v != null ? objcClassNameOf(v) : null;
 	}
 
 	/// Reads the native `NSSwitch.state` (`true` when `1`, `false` when `0`) for a `Switch` peer, or `null`.
@@ -340,10 +385,52 @@ public class AppKitBackend implements IUiBackend {
 			return null;
 		}
 		NSView? v = self.views[handle];
-		if (v == null) {
+		return v != null ? (NSSwitch_state(v) != 0) : null;
+	}
+
+	/// Reads the live selected index of a native `Picker` (`NSPopUpButton`) or `SegmentedControl`, or `null`.
+	public i64? nativeSelectedIndexOf(u64 handle) {
+		self.ensureOpen();
+		ControlKind? k = self.kinds[handle];
+		NSView? v = self.views[handle];
+		if (v == null || k == null) {
 			return null;
 		}
-		return NSSwitch_state(v) != 0;
+		if (k == ControlKind.Picker) {
+			return NSPopUpButton_indexOfSelectedItem(v);
+		}
+		if (k == ControlKind.SegmentedControl) {
+			return NSSegmentedControl_selectedSegment(v);
+		}
+		return null;
+	}
+
+	/// Reads the live numeric value of a native `ProgressIndicator`, `LevelIndicator`, or `Slider`, or `null`.
+	public f64? nativeProgressOf(u64 handle) {
+		self.ensureOpen();
+		ControlKind? k = self.kinds[handle];
+		NSView? v = self.views[handle];
+		if (v == null || k == null) {
+			return null;
+		}
+		if (k == ControlKind.ProgressIndicator) {
+			return NSProgressIndicator_doubleValue(v);
+		}
+		if (k == ControlKind.LevelIndicator || k == ControlKind.Slider) {
+			return NSControl_doubleValue(v);
+		}
+		return null;
+	}
+
+	/// Returns whether an `Image` / `Canvas` `NSImageView` currently has a non-null native `NSImage`.
+	public bool nativeHasImageOf(u64 handle) {
+		self.ensureOpen();
+		ControlKind? k = self.kinds[handle];
+		NSView? v = self.views[handle];
+		if (v == null || (k != ControlKind.Image && k != ControlKind.Canvas)) {
+			return false;
+		}
+		return NSImageView_image(v) != null;
 	}
 
 	/// Reads the native `NSAppearance.name` currently assigned to `handle`'s view, or `null`.
@@ -358,10 +445,7 @@ public class AppKitBackend implements IUiBackend {
 			return null;
 		}
 		NSString? nsName = NSAppearance_name(app);
-		if (nsName == null) {
-			return null;
-		}
-		return NSString_UTF8String(nsName);
+		return nsName != null ? NSString_UTF8String(nsName) : null;
 	}
 
 	/// Returns whether `handle`'s native `NSView` (or `Viewport` document view) uses top-left-origin flipped coordinates.
@@ -372,10 +456,7 @@ public class AppKitBackend implements IUiBackend {
 			return NSView_isFlipped(doc);
 		}
 		NSView? v = self.views[handle];
-		if (v == null) {
-			return false;
-		}
-		return NSView_isFlipped(v);
+		return v != null ? NSView_isFlipped(v) : false;
 	}
 
 	/// Reads `NSScrollView.documentVisibleRect` for a `Viewport` peer, or `null`.
@@ -409,7 +490,7 @@ public class AppKitBackend implements IUiBackend {
 		}
 		self.rectScratch.setX(x);
 		self.rectScratch.setY(y);
-		NSInvocation_setArgument_atIndex(self.invScrollToPoint, self.rectScratch, 2);
+		NSInvocation_setArgument_atIndex(self.invScrollToPoint, self.rectScratch, OBJC_INVOCATION_FIRST_ARG);
 		NSInvocation_invokeWithTarget(self.invScrollToPoint, clip);
 		NSScrollView_reflectScrolledClipView(sv, clip);
 		Vector<u64>? kids = self.scrollChildren[handle];
@@ -441,60 +522,79 @@ public class AppKitBackend implements IUiBackend {
 			return null;
 		}
 		NSView? sv = self.views[handle];
-		if (sv == null) {
-			return null;
+		return sv != null ? NSScrollView_magnification(sv) : null;
+	}
+
+	/// Dispatches a real native AppKit `NSControl.performClick:` on `handle`, exercising `BtrcUiActionTarget`.
+	public bool triggerNativeClick(u64 handle) {
+		self.ensureOpen();
+		NSView? v = self.views[handle];
+		ControlKind? k = self.kinds[handle];
+		if (v == null || k == null || !isInteractiveAppKitControl(k)) {
+			return false;
 		}
-		return NSScrollView_magnification(sv);
+		NSControl_performClick(v, null);
+		return true;
+	}
+
+	/// Sends `handle`'s wired native `NSControl.sendAction:to:` through AppKit to its `BtrcUiActionTarget`.
+	public bool triggerNativeAction(u64 handle) {
+		self.ensureOpen();
+		NSView? v = self.views[handle];
+		NSView? targetObj = self.actionTargets.targetObjectOf(handle);
+		if (v == null || targetObj == null) {
+			return false;
+		}
+		return NSControl_sendAction_to(v, self.actionTargets.actionSelector, targetObj);
+	}
+
+	void handleNativeAction(u64 handle) {
+		if (self.closedFlag) {
+			return;
+		}
+		ControlHost? host = self.eventHost;
+		ControlKind? k = self.kinds[handle];
+		NSView? v = self.views[handle];
+		if (host == null || k == null || v == null || !host.tree.isValid(handle)) {
+			return;
+		}
+		if (k == ControlKind.Button) {
+			host.dispatchClick(handle);
+		} else if (k == ControlKind.Switch) {
+			bool liveOn = NSSwitch_state(v) != 0;
+			if (host.tree.isChecked(handle) == liveOn) {
+				host.withQuiet(() => {
+					host.tree.setChecked(handle, !liveOn);
+				});
+			}
+			host.dispatchToggle(handle);
+		} else if (k == ControlKind.Slider) {
+			host.dispatchSlider(handle, NSControl_doubleValue(v), true);
+		} else if (k == ControlKind.Picker) {
+			i64 idx = NSPopUpButton_indexOfSelectedItem(v);
+			if (idx >= 0) {
+				host.dispatchSelect(handle, idx);
+			}
+		} else if (k == ControlKind.SegmentedControl) {
+			i64 idx = NSSegmentedControl_selectedSegment(v);
+			if (idx >= 0) {
+				host.dispatchSelect(handle, idx);
+			}
+		} else if (k == ControlKind.TextField || k == ControlKind.SearchField) {
+			NSString? ns = NSControl_stringValue(v);
+			string txt = ns != null ? (NSString_UTF8String(ns) || "") : "";
+			host.dispatchSetText(handle, txt);
+		}
 	}
 
 	public void createNativeNode(u64 handle, ControlKind kind) {
 		self.ensureOpen();
 		self.kinds[handle] = kind;
-		NSView? created = null;
-		switch (kind) {
-			case ControlKind.Window:
-				AppKitWindow? hw = self.hostWindow;
-				if (hw != null && !hw.isClosed) {
-					created = hw.rootView;
-				} else {
-					created = allocObjcView("BtrcUiFlippedView");
-				}
-			case ControlKind.Viewport:
-				NSView? sv = allocObjcView("NSScrollView");
-				NSView? doc = allocObjcView("BtrcUiFlippedView");
-				if (sv != null && doc != null) {
-					NSScrollView_setDrawsBackground(sv, false);
-					NSScrollView_setAutohidesScrollers(sv, true);
-					NSScrollView_setHasVerticalScroller(sv, true);
-					NSScrollView_setHasHorizontalScroller(sv, false);
-					NSScrollView_setDocumentView(sv, doc);
-					self.scrollDocs[handle] = doc;
-				}
-				created = sv;
-			case ControlKind.Grid:
-				created = allocObjcView("BtrcUiFlippedView");
-			case ControlKind.Surface:
-				created = allocObjcView("BtrcUiFlippedVisualEffectView");
-			case ControlKind.Toolbar:
-				created = allocObjcView("BtrcUiFlippedVisualEffectView");
-			case ControlKind.Popover:
-				created = allocObjcView("BtrcUiFlippedVisualEffectView");
-			case ControlKind.Dialog:
-				created = allocObjcView("BtrcUiFlippedVisualEffectView");
-			case ControlKind.Button:
-				created = NSButton_buttonWithTitle_target_action(makeAppKitString(""), null, null);
-			case ControlKind.Switch:
-				created = allocObjcView("NSSwitch");
-			case ControlKind.Label:
-				created = NSTextField_labelWithString(makeAppKitString(""));
-			case ControlKind.TextField:
-				created = NSTextField_textFieldWithString(makeAppKitString(""));
-			case ControlKind.SearchField:
-				created = NSTextField_textFieldWithString(makeAppKitString(""));
-			case ControlKind.Slider:
-				created = NSSlider_sliderWithValue_minValue_maxValue_target_action(0.0, 0.0, 1.0, null, null);
-			default:
-				created = allocObjcView("BtrcUiFlippedView");
+		AppKitWindow? hw = self.hostWindow;
+		NSView? winRoot = (hw != null && !hw.isClosed) ? hw.rootView : null;
+		NSView? created = createNativeControlView(kind, winRoot, self.scrollDocs, handle);
+		if (kind == ControlKind.Window) {
+			self.windowNodeHandle = handle;
 		}
 		if (created != null) {
 			NSAppearance? app = appearanceForTheme(self.mode);
@@ -502,6 +602,23 @@ public class AppKitBackend implements IUiBackend {
 				NSAppearanceCustomization_setAppearance(created, app);
 			}
 			self.views[handle] = created;
+			if (isInteractiveAppKitControl(kind)) {
+				u64 hCopy = handle;
+				WeakAppKitBackendRef weakSelf = WeakAppKitBackendRef(self);
+				UiActionTarget target = UiActionTarget((u64 _sender) => {
+					try {
+						AppKitBackend? b = weakSelf.target;
+						if (b != null) {
+							b.handleNativeAction(hCopy);
+						}
+					} catch (IError ignored) {}
+				});
+				NSView? targetObj = self.actionTargets.attach(handle, target);
+				if (targetObj != null) {
+					NSControl_setTarget(created, targetObj);
+					NSControl_setAction(created, self.actionTargets.actionSelector);
+				}
+			}
 		}
 	}
 
@@ -510,13 +627,23 @@ public class AppKitBackend implements IUiBackend {
 		ControlKind? kindOpt = self.kinds[handle];
 		NSView? v = self.views[handle];
 		if (v != null) {
+			if (kindOpt != null && isInteractiveAppKitControl(kindOpt)) {
+				NSControl_setTarget(v, null);
+				NSControl_setAction(v, null);
+			}
 			if (kindOpt != ControlKind.Window) {
 				NSView_removeFromSuperview(v);
 			}
 			self.views.remove(handle);
 		}
+		self.actionTargets.clearHandle(handle);
+		if (self.windowNodeHandle == handle) {
+			self.windowNodeHandle = 0;
+		}
 		self.scrollDocs.remove(handle);
 		self.scrollChildren.remove(handle);
+		self.scrollContentW.remove(handle);
+		self.scrollContentH.remove(handle);
 		u64? oldParent = self.parents.remove(handle);
 		if (oldParent != null) {
 			Vector<u64>? kids = self.scrollChildren[oldParent];
@@ -573,6 +700,20 @@ public class AppKitBackend implements IUiBackend {
 		}
 	}
 
+	private void syncScrollDocExtent(u64 handle) {
+		NSView? doc = self.scrollDocs[handle];
+		if (doc == null) {
+			return;
+		}
+		f64 vpW = self.worldW[handle] || 0.0;
+		f64 vpH = self.worldH[handle] || 0.0;
+		f64 cw = self.scrollContentW[handle] || 0.0;
+		f64 ch = self.scrollContentH[handle] || 0.0;
+		f64 safeW = Math.clamp(Math.max(vpW, cw), 1.0, MAX_NATIVE_DOC_EXTENT);
+		f64 safeH = Math.clamp(Math.max(vpH, ch), 1.0, MAX_NATIVE_DOC_EXTENT);
+		self.applyFrame(doc, 0.0, 0.0, safeW, safeH);
+	}
+
 	public void updateProps(ViewTree tree, u64 handle, u64 dirtyMask) {
 		self.ensureOpen();
 		ControlKind? kindOpt = self.kinds[handle];
@@ -590,48 +731,7 @@ public class AppKitBackend implements IUiBackend {
 		if (v == null) {
 			return;
 		}
-		if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
-			NSView_setHidden(v, !tree.isVisible(handle));
-		}
-		if ((dirtyMask & PROP_BIT_OPACITY) != 0) {
-			NSView_setAlphaValue(v, tree.opacityOf(handle));
-		}
-		if ((dirtyMask & PROP_BIT_ENABLED) != 0 && (kind == ControlKind.Button || kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Slider || kind == ControlKind.Switch)) {
-			NSControl_setEnabled(v, tree.isEnabled(handle));
-		}
-		if ((dirtyMask & PROP_BIT_TITLE) != 0 && kind == ControlKind.Button) {
-			NSButton_setTitle(v, makeAppKitString(tree.titleOf(handle)));
-		}
-		if ((dirtyMask & PROP_BIT_CHECKED) != 0 && kind == ControlKind.Switch) {
-			NSSwitch_setState(v, tree.isChecked(handle) ? 1 : 0);
-		}
-		if ((dirtyMask & PROP_BIT_TEXT) != 0 && (kind == ControlKind.Label || kind == ControlKind.TextField || kind == ControlKind.SearchField)) {
-			NSControl_setStringValue(v, makeAppKitString(tree.textOf(handle)));
-		}
-		if ((dirtyMask & PROP_BIT_PLACEHOLDER) != 0 && (kind == ControlKind.TextField || kind == ControlKind.SearchField)) {
-			NSTextField_setPlaceholderString(v, makeAppKitString(tree.placeholderOf(handle)));
-		}
-		if (kind == ControlKind.Slider) {
-			if ((dirtyMask & PROP_BIT_MIN_VALUE) != 0) {
-				NSSlider_setMinValue(v, tree.minValueOf(handle));
-			}
-			if ((dirtyMask & PROP_BIT_MAX_VALUE) != 0) {
-				NSSlider_setMaxValue(v, tree.maxValueOf(handle));
-			}
-			if ((dirtyMask & PROP_BIT_VALUE) != 0) {
-				NSControl_setDoubleValue(v, tree.valueOf(handle));
-			}
-		}
-		if ((dirtyMask & PROP_BIT_MATERIAL) != 0 && (kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog)) {
-			MaterialKind mat = tree.materialOf(handle);
-			NSVisualEffectView_setMaterial(v, appkitVisualEffectMaterial(mat));
-			NSVisualEffectView_setBlendingMode(v, appkitVisualEffectBlending(mat));
-			NSVisualEffectView_setState(v, APPKIT_VE_STATE_ACTIVE);
-			NSAppearance? app = appearanceForTheme(self.mode);
-			if (app != null) {
-				NSAppearanceCustomization_setAppearance(v, app);
-			}
-		}
+		syncControlVisualProps(tree, handle, kind, v, dirtyMask, self.mode, self.invSetSize, self.invSetCornerRadius, self.invSetBorderWidth, self.rectScratch);
 		if (kind == ControlKind.Viewport && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			ViewportMode vm = tree.viewportModeOf(handle);
 			NSScrollView_setHasVerticalScroller(v, vm == ViewportMode.ScrollY || vm == ViewportMode.PanZoom2D);
@@ -645,12 +745,9 @@ public class AppKitBackend implements IUiBackend {
 			}
 			f64 cw = tree.viewportContentWidthOf(handle);
 			f64 ch = tree.viewportContentHeightOf(handle);
-			NSView? doc = self.scrollDocs[handle];
-			if (doc != null && (cw > 0.0 || ch > 0.0)) {
-				f64 safeW = Math.clamp(cw, 1.0, MAX_NATIVE_DOC_EXTENT);
-				f64 safeH = Math.clamp(ch, 1.0, MAX_NATIVE_DOC_EXTENT);
-				self.applyFrame(doc, 0.0, 0.0, safeW, safeH);
-			}
+			self.scrollContentW[handle] = cw;
+			self.scrollContentH[handle] = ch;
+			self.syncScrollDocExtent(handle);
 			f64 sx = tree.viewportScrollXOf(handle);
 			f64 sy = tree.viewportScrollYOf(handle);
 			f64 mappedX = cw > MAX_NATIVE_DOC_EXTENT ? (sx * (MAX_NATIVE_DOC_EXTENT / cw)) : sx;
@@ -684,20 +781,23 @@ public class AppKitBackend implements IUiBackend {
 		u64? parentHandle = self.parents[handle];
 		if (parentHandle == null) {
 			self.applyFrame(v, x, y, width, height);
-			return;
-		}
-		f64 relX = x - (self.worldX[parentHandle] || 0.0);
-		f64 relY = y - (self.worldY[parentHandle] || 0.0);
-		if (self.scrollDocs.has(parentHandle)) {
-			NSView? parentSv = self.views[parentHandle];
-			if (parentSv != null) {
-				NSInvocation_invokeWithTarget(self.invDocVisRect, parentSv);
-				NSInvocation_getReturnValue(self.invDocVisRect, self.rectScratch);
-				relX += self.rectScratch.x();
-				relY += self.rectScratch.y();
+		} else {
+			f64 relX = x - (self.worldX[parentHandle] || 0.0);
+			f64 relY = y - (self.worldY[parentHandle] || 0.0);
+			if (self.scrollDocs.has(parentHandle)) {
+				NSView? parentSv = self.views[parentHandle];
+				if (parentSv != null) {
+					NSInvocation_invokeWithTarget(self.invDocVisRect, parentSv);
+					NSInvocation_getReturnValue(self.invDocVisRect, self.rectScratch);
+					relX += self.rectScratch.x();
+					relY += self.rectScratch.y();
+				}
 			}
+			self.applyFrame(v, relX, relY, width, height);
 		}
-		self.applyFrame(v, relX, relY, width, height);
+		if (self.scrollDocs.has(handle)) {
+			self.syncScrollDocExtent(handle);
+		}
 	}
 
 	public void endBatchArrange() {
@@ -707,6 +807,36 @@ public class AppKitBackend implements IUiBackend {
 		}
 		self.batchDepth -= 1;
 		CATransaction_commit();
+	}
+
+	/// Captures the live mounted macOS AppKit window/root view into an `RGBA8` `RgbaFrame` (zero Screen Recording permission).
+	public RgbaFrame captureFrame() {
+		self.ensureOpen();
+		NSView? rootView = null;
+		f64 scale = 1.0;
+		AppKitWindow? hw = self.hostWindow;
+		if (hw != null && !hw.isClosed) {
+			hw.displayIfNeeded();
+			rootView = hw.rootView;
+			f64 ws = hw.backingScaleFactor;
+			if (Math.isFinite(ws) && ws > 0.0) {
+				scale = ws;
+			}
+		}
+		if (rootView == null && self.windowNodeHandle != 0) {
+			rootView = self.views[self.windowNodeHandle];
+		}
+		if (rootView == null) {
+			throw StateError("AppKitBackend.captureFrame requires a mounted Window node or attached AppKitWindow");
+		}
+		Rect r = self.readViewFrame(rootView);
+		f64 logW = r.width;
+		f64 logH = r.height;
+		if ((logW < 1.0 || logH < 1.0) && self.windowNodeHandle != 0) {
+			logW = self.worldW[self.windowNodeHandle] || logW;
+			logH = self.worldH[self.windowNodeHandle] || logH;
+		}
+		return captureNativeViewToRgbaFrame(rootView, logW, logH, scale, self.mode);
 	}
 
 	private void closeInternal() {
@@ -721,8 +851,25 @@ public class AppKitBackend implements IUiBackend {
 			} catch (IError ignored) {}
 		}
 		try {
+			Vector<u64> allHandles = self.views.keys();
+			for h in allHandles {
+				ControlKind? k = self.kinds[h];
+				NSView? v = self.views[h];
+				if (v != null && k != null) {
+					if (isInteractiveAppKitControl(k)) {
+						NSControl_setTarget(v, null);
+						NSControl_setAction(v, null);
+					}
+					if (k != ControlKind.Window) {
+						NSView_removeFromSuperview(v);
+					}
+				}
+			}
+			self.actionTargets.clearAll();
 			self.scrollDocs.clear();
 			self.scrollChildren.clear();
+			self.scrollContentW.clear();
+			self.scrollContentH.clear();
 			self.views.clear();
 			self.kinds.clear();
 			self.parents.clear();
@@ -732,6 +879,8 @@ public class AppKitBackend implements IUiBackend {
 			self.worldH.clear();
 		} catch (IError ignored) {}
 		self.hostWindow = null;
+		self.eventHost = null;
+		self.windowNodeHandle = 0;
 	}
 
 	@closes @noThrow public void close() {

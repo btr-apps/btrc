@@ -1,0 +1,131 @@
+//! FallbackServices: portable non-macOS implementations of `Clipboard`, `Menu`, `FilePicker`, and `TrayItem`.
+
+string? fallbackClipboardReadText(string? boardName) {
+	return null;
+}
+
+bool fallbackClipboardWriteText(string text, string? boardName) {
+	return false;
+}
+
+void fallbackClipboardClear(string? boardName) {}
+
+/// Portable non-macOS menu peer tracking separators, leaf enablement, and action callbacks.
+class FallbackMenuPeer {
+	string menuTitle;
+	Function<void(string)>? invokeCb;
+	Vector<string> ids;
+	Vector<bool> isSep;
+	Map<string, bool> enabledMap;
+	bool closedFlag = false;
+
+	FallbackMenuPeer(string title, Function<void(string)> onInvoke) {
+		self.menuTitle = title;
+		self.invokeCb = onInvoke;
+		self.ids = Vector<string>();
+		self.isSep = Vector<bool>();
+		self.enabledMap = Map<string, bool>();
+	}
+
+	@inline @realtime bool isNative { get => false; }
+	i64 nativeItemCount { get => self.ids.length; }
+	string title { get => self.menuTitle; }
+
+	void clearItems() {
+		self.ids.clear();
+		self.isSep.clear();
+		self.enabledMap.clear();
+	}
+
+	void appendSeparator() {
+		self.ids.push("");
+		self.isSep.push(true);
+	}
+
+	bool isSeparatorAt(i64 index) {
+		return index >= 0 && index < self.isSep.length && self.isSep[index];
+	}
+
+	void appendItem(string id, string label, string shortcut, bool enabled, bool checkedState, FallbackMenuPeer? submenu) {
+		self.ids.push(id);
+		self.isSep.push(false);
+		if (submenu == null && !id.isEmpty) {
+			self.enabledMap[id] = enabled;
+		}
+	}
+
+	bool triggerNativeItem(string id) {
+		if (self.closedFlag) {
+			return false;
+		}
+		bool? en = self.enabledMap[id];
+		if (en != null) {
+			if (!en) {
+				return false;
+			}
+			Function<void(string)>? cb = self.invokeCb;
+			if (cb != null) {
+				cb(id);
+			}
+			return true;
+		}
+		return false;
+	}
+
+	void installAsMainMenu() {}
+
+	@closes @noThrow void close() {
+		self.closedFlag = true;
+		self.invokeCb = null;
+	}
+}
+
+(bool, Vector<string>) fallbackFilePickerOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
+	return (false, Vector<string>());
+}
+
+(bool, string?) fallbackFilePickerSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {
+	return (false, null);
+}
+
+/// Portable non-macOS tray peer preserving title, tooltip, symbol icon, and menu attachment state.
+class FallbackTrayPeer {
+	string curTitle;
+	string curTooltip;
+	string curIcon;
+	bool menuAttached = false;
+	bool closedFlag = false;
+
+	FallbackTrayPeer(string title, string tooltip, string symbolIcon) {
+		self.curTitle = title;
+		self.curTooltip = tooltip;
+		self.curIcon = symbolIcon;
+	}
+
+	@inline @realtime bool isNative { get => false; }
+	@inline @realtime bool isClosed { get => self.closedFlag; }
+	string nativeTitle { get => self.curTitle; }
+	string nativeTooltip { get => self.curTooltip; }
+	bool hasNativeMenu { get => self.menuAttached; }
+	bool hasNativeIcon { get => !self.curIcon.isEmpty; }
+
+	void setTitle(string title) {
+		self.curTitle = title;
+	}
+
+	void setTooltip(string tooltip) {
+		self.curTooltip = tooltip;
+	}
+
+	void setSymbolIcon(string sfSymbol) {
+		self.curIcon = sfSymbol;
+	}
+
+	void setMenu(FallbackMenuPeer? menu) {
+		self.menuAttached = menu != null;
+	}
+
+	@closes @noThrow void close() {
+		self.closedFlag = true;
+	}
+}

@@ -53,7 +53,7 @@ schema gpu_control;
 @row("ui_backend", code = 7, os = "web", label = "Web DOM", is_native = "true") row WebDom;
 @row("ui_backend", code = 8, os = "any", label = "GPU SDF", is_native = "false") row GpuSdf;
 
-// 25 dirty-property bit positions for O(dirty_props) ViewTree reconciliation.
+// 27 dirty-property bit positions for O(dirty_props) ViewTree reconciliation.
 @row("view_prop", bit = 0, const_name = "TITLE", doc = "Window or control title text.") row Title;
 @row("view_prop", bit = 1, const_name = "TEXT", doc = "Primary text or label contents.") row Text;
 @row("view_prop", bit = 2, const_name = "PLACEHOLDER", doc = "Input placeholder hint text.") row Placeholder;
@@ -79,6 +79,8 @@ schema gpu_control;
 @row("view_prop", bit = 22, const_name = "CHILDREN", doc = "Child topology or structural attach/detach change.") row Children;
 @row("view_prop", bit = 23, const_name = "ARIA_LABEL", doc = "Accessibility description or label override.") row AriaLabel;
 @row("view_prop", bit = 24, const_name = "Z_INDEX", doc = "Explicit Z-layering order within a shared Grid cell.") row ZIndex;
+@row("view_prop", bit = 25, const_name = "IMAGE", doc = "Attached RGBA8 pixel frame for Image or Canvas.") row Image;
+@row("view_prop", bit = 26, const_name = "OPTIONS", doc = "Selectable string option list for Picker or SegmentedControl.") row Options;
 
 // 20 irreducible controls: 7 containers + 13 leaves.
 @row("control", code = 0, role = "window", focusable = "false", interactive = "false", container = "true") row Window;

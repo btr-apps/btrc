@@ -13,6 +13,7 @@ import Library.UI.Virtual.Viewport;
 import Library.UI.Virtual.VirtualIndex;
 
 const u32 TREE_ROW_TEMPLATE_ID = 4;
+const f64 TREE_DISCLOSURE_HIT_SIZE = 24.0;
 
 /// Generic hierarchical node item with optional icon and domain-agnostic badge string.
 public class TreeNodeItem<T> {
@@ -93,7 +94,7 @@ public class TreeView<T> implements IUiWidget {
 			u64 badge = h.createNode(ControlKind.Label, scopedTag(pfx, f"row_{slotIdx}_badge"));
 			h.tree.setPreferredSize(row, 0.0, rh);
 			Vector<GridTrack> cols = Vector<GridTrack>(3);
-			cols.push(GridTrack.fixed(22.0));
+			cols.push(GridTrack.fixed(TREE_DISCLOSURE_HIT_SIZE));
 			cols.push(GridTrack.fr(1.0));
 			cols.push(GridTrack.auto());
 			Vector<GridTrack> rows = Vector<GridTrack>(1);
@@ -135,7 +136,9 @@ public class TreeView<T> implements IUiWidget {
 	@inline @realtime public Viewport view { get => self.viewport; }
 	@inline @realtime public ElementPool pool { get => self.slotPool; }
 	@inline @realtime @range(min = 0) public i64 visibleRowCount { get => self.visibleRows.length; }
-	@inline @realtime public i64 selectedId { get => self.selectedNodeId; }
+	@inline @realtime public i64 selectedId { get => self.selectedNodeId; set {
+		self.selectedNodeId = value;
+	} }
 
 	private void rebuildChildIndex() {
 		self.childrenByParent.clear();
@@ -189,20 +192,15 @@ public class TreeView<T> implements IUiWidget {
 
 	/// Toggles expansion of node `nodeId` and updates flattened visible rows in place.
 	public bool toggleExpanded(ControlHost host, i64 nodeId, f64 viewportW = 300.0, f64 viewportH = 400.0) {
-		for (i64 i = 0; i < self.allNodes.length; i += 1) {
-			if (self.allNodes[i].id == nodeId) {
-				self.allNodes[i].expanded = !self.allNodes[i].expanded;
+		for node in self.allNodes {
+			if (node.id == nodeId) {
+				node.expanded = !node.expanded;
 				self.rebuildFlattened();
 				self.syncVisible(host, viewportW, viewportH);
 				return true;
 			}
 		}
 		return false;
-	}
-
-	/// Selects node `nodeId`.
-	public void setSelectedId(i64 nodeId) {
-		self.selectedNodeId = nodeId;
 	}
 
 	/// Synchronizes visible flattened tree rows into recycled `ElementPool` slots.

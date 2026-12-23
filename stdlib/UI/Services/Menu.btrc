@@ -1,0 +1,273 @@
+//! Menu: declarative `MenuItemSpec`, `Menu`, `MenuBar`, and `ContextMenu` backed on macOS by real
+//! `NSMenu` + `NSMenuItem` + `BtrcUiMenuTarget` dispatching straight into `CommandDispatcher`.
+
+import Library.Core.Commands.Commands;
+import Library.Core.Data.JSON;
+import Library.UI.Services.PlatformServices;
+
+/// Declarative menu item specification supporting commands, shortcuts, checkmarks, separators, and submenus.
+public class MenuItemSpec {
+	public string id;
+	public string label;
+	public string shortcut;
+	public bool isSeparator;
+	public bool enabled;
+	public bool checked;
+	public Vector<MenuItemSpec> submenu;
+
+	public MenuItemSpec(string id, string label, string shortcut = "", bool isSeparator = false, bool enabled = true, bool checked = false, Vector<MenuItemSpec>? submenu = null) {
+		self.id = id;
+		self.label = label;
+		self.shortcut = shortcut;
+		self.isSeparator = isSeparator;
+		self.enabled = enabled;
+		self.checked = checked;
+		self.submenu = submenu != null ? submenu.clone() : Vector<MenuItemSpec>();
+	}
+
+	/// Creates a standard clickable command menu item.
+	public static MenuItemSpec item(string id, string label, string shortcut = "", bool enabled = true, bool checked = false) {
+		return MenuItemSpec(id, label, shortcut, false, enabled, checked, null);
+	}
+
+	/// Creates a visual menu separator entry.
+	public static MenuItemSpec separator() {
+		return MenuItemSpec("", "", "", true, false, false, null);
+	}
+
+	/// Creates a nested submenu entry containing `items`.
+	public static MenuItemSpec submenuItem(string id, string label, Vector<MenuItemSpec> items, bool enabled = true) {
+		return MenuItemSpec(id, label, "", false, enabled, false, items);
+	}
+}
+
+class MenuChildNode {
+	Menu child;
+	MenuChildNode? next;
+
+	MenuChildNode(@closes Menu child, MenuChildNode? next) {
+		self.child = child;
+		self.next = next;
+	}
+
+	@noThrow void closeAll() {
+		MenuChildNode? cur = self;
+		while (cur != null) {
+			cur.child.close();
+			cur = cur.next;
+		}
+	}
+}
+
+/// Owned native or portable menu (`@closes`) dispatching item actions into `CommandDispatcher`.
+public class Menu {
+	private PlatformMenuPeer peer;
+	private CommandDispatcher? dispatcher;
+	private Function<void(string)>? customHandler;
+	private MenuChildNode? submenus = null;
+	private bool closedFlag = false;
+
+	/// Creates a menu titled `title` populated with `items`, dispatching selected ids to `commands` or `onSelect`.
+	public Menu(string title, Vector<MenuItemSpec> items, CommandDispatcher? commands = null, Function<void(string)>? onSelect = null) {
+		self.dispatcher = commands;
+		self.customHandler = onSelect;
+		CommandDispatcher? cmdRef = commands;
+		Function<void(string)>? cbRef = onSelect;
+		self.peer = PlatformMenuPeer(title, (string itemId) => {
+			if (cbRef != null) {
+				cbRef(itemId);
+			}
+			if (cmdRef != null && !itemId.isEmpty) {
+				cmdRef.execute(itemId, JSONValue.Object(Map<string, JSONValue>()));
+			}
+		});
+		self.setItems(items);
+	}
+
+	@inline @realtime public bool isClosed { get => self.closedFlag; }
+	@inline @realtime public bool isNative { get => self.peer.isNative; }
+	public string title { get => self.peer.title; }
+	public i64 itemCount { get => self.peer.nativeItemCount; }
+
+	/// Returns whether the native/portable item at `index` is a menu separator (`isSeparatorItem` on macOS).
+	public bool isSeparatorAt(i64 index) {
+		self.ensureOpen();
+		return self.peer.isSeparatorAt(index);
+	}
+
+	/// Package-internal native/portable menu peer consumed by `TrayItem` and `MenuBar`.
+	@inline @realtime PlatformMenuPeer platformPeer { get => self.peer; }
+
+	private void ensureOpen() {
+		if (self.closedFlag) {
+			throw StateError("Menu is closed");
+		}
+	}
+
+	/// Replaces all items in this menu in place, rebuilding native `NSMenuItem`s and submenus.
+	public void setItems(Vector<MenuItemSpec> items) {
+		self.ensureOpen();
+		self.peer.clearItems();
+		MenuChildNode? oldSubs = self.submenus;
+		self.submenus = null;
+		if (oldSubs != null) {
+			oldSubs.closeAll();
+		}
+		for spec in items {
+			if (spec.isSeparator) {
+				self.peer.appendSeparator();
+			} else if (!spec.submenu.isEmpty) {
+				Menu sub = Menu(spec.label, spec.submenu, self.dispatcher, self.customHandler);
+				PlatformMenuPeer subPeer = sub.platformPeer;
+				self.submenus = MenuChildNode(sub, self.submenus);
+				self.peer.appendItem(spec.id, spec.label, spec.shortcut, spec.enabled, spec.checked, subPeer);
+			} else {
+				self.peer.appendItem(spec.id, spec.label, spec.shortcut, spec.enabled, spec.checked, null);
+			}
+		}
+	}
+
+	/// Triggers item `itemId` through the native `NSMenu` action path (or portable fallback).
+	public bool triggerItem(string itemId) {
+		self.ensureOpen();
+		if (self.peer.triggerNativeItem(itemId)) {
+			return true;
+		}
+		MenuChildNode? cur = self.submenus;
+		while (cur != null) {
+			if (cur.child.triggerItem(itemId)) {
+				return true;
+			}
+			cur = cur.next;
+		}
+		return false;
+	}
+
+	private void closeInternal() {
+		if (self.closedFlag) {
+			return;
+		}
+		self.closedFlag = true;
+		MenuChildNode? subs = self.submenus;
+		self.submenus = null;
+		if (subs != null) {
+			subs.closeAll();
+		}
+		self.peer.close();
+		self.dispatcher = null;
+		self.customHandler = null;
+	}
+
+	@closes @noThrow public void close() {
+		self.closeInternal();
+	}
+
+	~Menu() {
+		self.closeInternal();
+	}
+}
+
+/// Application menu bar (`@closes`) owning top-level menus and installing onto `NSApplication.mainMenu`.
+public class MenuBar {
+	private Menu rootMenu;
+	private Vector<MenuItemSpec> topSpecs;
+	private bool closedFlag = false;
+
+	/// Creates an application `MenuBar` bound optionally to `commands` or `onSelect`.
+	public MenuBar(CommandDispatcher? commands = null, Function<void(string)>? onSelect = null) {
+		Vector<MenuItemSpec> specs = Vector<MenuItemSpec>();
+		self.topSpecs = specs;
+		self.rootMenu = Menu("MainMenu", specs, commands, onSelect);
+	}
+
+	@inline @realtime public bool isClosed { get => self.closedFlag; }
+	@inline @realtime public bool isNative { get => self.rootMenu.isNative; }
+	public i64 menuCount { get => self.rootMenu.itemCount; }
+
+	/// Appends a top-level menu titled `title` with `items` to this menu bar.
+	public void addMenu(string title, Vector<MenuItemSpec> items) {
+		if (self.closedFlag) {
+			throw StateError("MenuBar is closed");
+		}
+		self.topSpecs.push(MenuItemSpec.submenuItem(title, title, items, true));
+		self.rootMenu.setItems(self.topSpecs);
+	}
+
+	/// Installs this menu bar as the active application main menu (`NSApplication.setMainMenu:` on macOS).
+	public void install() {
+		if (self.closedFlag) {
+			throw StateError("MenuBar is closed");
+		}
+		self.rootMenu.platformPeer.installAsMainMenu();
+	}
+
+	/// Triggers item `itemId` inside any top-level menu through the native `NSMenu` action target.
+	public bool triggerItem(string itemId) {
+		if (self.closedFlag) {
+			throw StateError("MenuBar is closed");
+		}
+		return self.rootMenu.triggerItem(itemId);
+	}
+
+	private void closeInternal() {
+		if (self.closedFlag) {
+			return;
+		}
+		self.closedFlag = true;
+		self.rootMenu.close();
+	}
+
+	@closes @noThrow public void close() {
+		self.closeInternal();
+	}
+
+	~MenuBar() {
+		self.closeInternal();
+	}
+}
+
+/// Contextual popup menu (`@closes`) backed by `NSMenu` on macOS and dispatching into `CommandDispatcher`.
+public class ContextMenu {
+	private Menu backing;
+	private bool closedFlag = false;
+
+	public ContextMenu(string title, Vector<MenuItemSpec> items, CommandDispatcher? commands = null, Function<void(string)>? onSelect = null) {
+		self.backing = Menu(title, items, commands, onSelect);
+	}
+
+	@inline @realtime public bool isClosed { get => self.closedFlag; }
+	@inline @realtime public bool isNative { get => self.backing.isNative; }
+	public i64 itemCount { get => self.backing.itemCount; }
+
+	/// Updates the context menu items in place.
+	public void setItems(Vector<MenuItemSpec> items) {
+		if (self.closedFlag) {
+			throw StateError("ContextMenu is closed");
+		}
+		self.backing.setItems(items);
+	}
+
+	/// Triggers context menu item `itemId` through the native `NSMenu` action target.
+	public bool triggerItem(string itemId) {
+		if (self.closedFlag) {
+			throw StateError("ContextMenu is closed");
+		}
+		return self.backing.triggerItem(itemId);
+	}
+
+	private void closeInternal() {
+		if (self.closedFlag) {
+			return;
+		}
+		self.closedFlag = true;
+		self.backing.close();
+	}
+
+	@closes @noThrow public void close() {
+		self.closeInternal();
+	}
+
+	~ContextMenu() {
+		self.closeInternal();
+	}
+}

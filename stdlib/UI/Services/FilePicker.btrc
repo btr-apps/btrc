@@ -1,0 +1,156 @@
+//! FilePicker: native open/save file and directory dialogs backed on macOS by `NSOpenPanel` and `NSSavePanel`.
+
+import Library.System.Path;
+import Library.UI.Services.PlatformServices;
+
+@inline @noThrow bool fpHasNul(string s) {
+	for (i64 i = 0; i < s.length; i += 1) {
+		if (s.byteAt(i) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+@inline @noThrow bool fpHasSeparator(string s) {
+	return s.contains("/") || s.contains("\\");
+}
+
+@noThrow bool fpHasParentTraversal(string path) {
+	try {
+		Vector<string> slashParts = Path.split(path);
+		for part in slashParts {
+			if (part == "..") {
+				return true;
+			}
+			if (part.contains("\\")) {
+				i64 segStart = 0;
+				for (i64 i = 0; i <= part.length; i += 1) {
+					bool atEnd = i == part.length;
+					if (atEnd || part.byteAt(i) == '\\') {
+						if (i - segStart == 2 && part.byteAt(segStart) == '.' && part.byteAt(segStart + 1) == '.') {
+							return true;
+						}
+						segStart = i + 1;
+					}
+				}
+			}
+		}
+	} catch (IError ignored) {
+		return true;
+	}
+	return false;
+}
+
+string fpNormalizeExtension(string raw) {
+	if (fpHasNul(raw)) {
+		throw InvalidArgumentError("FilePicker allowedExtension must not contain NUL bytes");
+	}
+	string ext = raw.startsWith(".") ? raw.slice(1, raw.length) : raw;
+	if (ext.isEmpty || fpHasSeparator(ext) || ext == "." || ext.contains("..") || ext.contains("*")) {
+		throw InvalidArgumentError("FilePicker allowedExtension is invalid");
+	}
+	return ext;
+}
+
+Vector<string> fpValidateOptions(string title, bool canChooseFiles, bool canChooseDirectories, Vector<string> allowedExtensions, string defaultFileName, string initialDirectory, bool requireOpenSelection) {
+	if (fpHasNul(title)) {
+		throw InvalidArgumentError("FilePicker title must not contain NUL bytes");
+	}
+	if (fpHasNul(defaultFileName)) {
+		throw InvalidArgumentError("FilePicker defaultFileName must not contain NUL bytes");
+	}
+	if (!defaultFileName.isEmpty && (fpHasSeparator(defaultFileName) || defaultFileName == "." || defaultFileName == "..")) {
+		throw InvalidArgumentError("FilePicker defaultFileName must be a plain file name");
+	}
+	if (fpHasNul(initialDirectory)) {
+		throw InvalidArgumentError("FilePicker initialDirectory must not contain NUL bytes");
+	}
+	if (!initialDirectory.isEmpty && fpHasParentTraversal(initialDirectory)) {
+		throw InvalidArgumentError("FilePicker initialDirectory must not contain '..' segments");
+	}
+	if (requireOpenSelection && !canChooseFiles && !canChooseDirectories) {
+		throw InvalidArgumentError("FilePicker open options must allow choosing files or directories");
+	}
+	Vector<string> cleaned = Vector<string>(allowedExtensions.length);
+	for ext in allowedExtensions {
+		cleaned.push(fpNormalizeExtension(ext));
+	}
+	return cleaned;
+}
+
+/// Configuration options for native file and directory open/save dialogs.
+public class FilePickerOptions {
+	public string title;
+	public bool canChooseFiles;
+	public bool canChooseDirectories;
+	public bool allowsMultipleSelection;
+	public Vector<string> allowedExtensions;
+	public string defaultFileName;
+	public string initialDirectory;
+
+	public FilePickerOptions(string title = "", bool canChooseFiles = true, bool canChooseDirectories = false, bool allowsMultipleSelection = false, Vector<string>? allowedExtensions = null, string defaultFileName = "", string initialDirectory = "") {
+		Vector<string> srcExts = allowedExtensions != null ? allowedExtensions : Vector<string>();
+		Vector<string> cleanExts = fpValidateOptions(title, canChooseFiles, canChooseDirectories, srcExts, defaultFileName, initialDirectory, false);
+		self.title = title;
+		self.canChooseFiles = canChooseFiles;
+		self.canChooseDirectories = canChooseDirectories;
+		self.allowsMultipleSelection = allowsMultipleSelection;
+		self.allowedExtensions = cleanExts;
+		self.defaultFileName = defaultFileName;
+		self.initialDirectory = initialDirectory;
+	}
+}
+
+/// Outcome of a `FilePicker.open` or `FilePicker.save` invocation.
+public class FilePickerResult {
+	public bool accepted;
+	public Vector<string> paths;
+
+	public FilePickerResult(bool accepted, Vector<string> paths) {
+		self.accepted = accepted;
+		self.paths = paths;
+	}
+
+	/// Returns the first selected path, or `null` if cancelled or empty.
+	public string? firstPath { get => self.paths.isEmpty ? null : self.paths[0]; }
+}
+
+/// Native open/save file dialog service (`NSOpenPanel` / `NSSavePanel` on macOS).
+public class FilePicker {
+	/// Presents the native open file/directory chooser (`NSOpenPanel.runModal` on macOS).
+	public static FilePickerResult open(FilePickerOptions options) {
+		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, true);
+		var (ok, paths) = platformFilePickerOpen(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowsMultipleSelection, exts, options.defaultFileName, options.initialDirectory, false);
+		return FilePickerResult(ok, paths);
+	}
+
+	/// Presents the native save file chooser (`NSSavePanel.runModal` on macOS).
+	public static FilePickerResult save(FilePickerOptions options) {
+		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, false);
+		var (ok, path) = platformFilePickerSave(options.title, exts, options.defaultFileName, options.initialDirectory, false);
+		Vector<string> out = Vector<string>();
+		if (ok && path != null) {
+			out.push(path);
+		}
+		return FilePickerResult(ok, out);
+	}
+
+	/// Creates and configures a live `NSOpenPanel` without blocking on `runModal`, verifying native panel configuration.
+	public static FilePickerResult probeOpenPanel(FilePickerOptions options) {
+		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, true);
+		var (ok, info) = platformFilePickerOpen(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowsMultipleSelection, exts, options.defaultFileName, options.initialDirectory, true);
+		return FilePickerResult(ok, info);
+	}
+
+	/// Creates and configures a live `NSSavePanel` without blocking on `runModal`, verifying native panel configuration.
+	public static FilePickerResult probeSavePanel(FilePickerOptions options) {
+		Vector<string> exts = fpValidateOptions(options.title, options.canChooseFiles, options.canChooseDirectories, options.allowedExtensions, options.defaultFileName, options.initialDirectory, false);
+		var (ok, name) = platformFilePickerSave(options.title, exts, options.defaultFileName, options.initialDirectory, true);
+		Vector<string> out = Vector<string>();
+		if (name != null) {
+			out.push(name);
+		}
+		return FilePickerResult(ok, out);
+	}
+}

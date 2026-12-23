@@ -1,0 +1,225 @@
+//! BitmapFont: shared zero-allocation 5x7 ASCII bitmap glyph table and clipped alpha-blended text renderer.
+
+import Library.Core.Bytes.Ascii;
+import Library.UI.PixelSurface;
+
+/// Width in logical pixels of one 5x7 glyph bitmap.
+public const i64 BITMAP_FONT_WIDTH = 5;
+
+/// Height in logical pixels of one 5x7 glyph bitmap.
+public const i64 BITMAP_FONT_HEIGHT = 7;
+
+/// Horizontal cell advance in logical pixels between consecutive 5x7 glyphs.
+public const i64 BITMAP_FONT_ADVANCE = 6;
+
+/// 5-bit row mask (`0b11111`) selecting one scanline of a 5x7 glyph bitmap.
+public const u64 BITMAP_FONT_ROW_MASK = 31;
+
+const i64 FONT_BYTES_PER_PIXEL = 4;
+const f64 FONT_CHANNEL_MAX = 255.0;
+const f64 FONT_ALPHA_EPS = 0.001;
+
+/// Shared 5x7 uppercase ASCII + punctuation bitmap font renderer for `RgbaFrame` surfaces.
+public class BitmapFont {
+	@inline @realtime static u64 packGlyph(u64 r0, u64 r1, u64 r2, u64 r3, u64 r4, u64 r5, u64 r6) {
+		return (r0 << 30) | (r1 << 25) | (r2 << 20) | (r3 << 15) | (r4 << 10) | (r5 << 5) | r6;
+	}
+
+	/// Returns the 35-bit packed 5x7 bitmap for ASCII byte `ch`, or `0` for whitespace/unmapped glyphs.
+	@realtime public static u64 glyph5x7(u8 ch) {
+		u8 c = Ascii.toUpperByte(ch);
+		switch (c) {
+			case 'A':
+				return BitmapFont.packGlyph(0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11);
+			case 'B':
+				return BitmapFont.packGlyph(0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E);
+			case 'C':
+				return BitmapFont.packGlyph(0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E);
+			case 'D':
+				return BitmapFont.packGlyph(0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C);
+			case 'E':
+				return BitmapFont.packGlyph(0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F);
+			case 'F':
+				return BitmapFont.packGlyph(0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10);
+			case 'G':
+				return BitmapFont.packGlyph(0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F);
+			case 'H':
+				return BitmapFont.packGlyph(0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11);
+			case 'I':
+				return BitmapFont.packGlyph(0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E);
+			case 'J':
+				return BitmapFont.packGlyph(0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C);
+			case 'K':
+				return BitmapFont.packGlyph(0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11);
+			case 'L':
+				return BitmapFont.packGlyph(0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F);
+			case 'M':
+				return BitmapFont.packGlyph(0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11);
+			case 'N':
+				return BitmapFont.packGlyph(0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11);
+			case 'O':
+				return BitmapFont.packGlyph(0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E);
+			case 'P':
+				return BitmapFont.packGlyph(0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10);
+			case 'Q':
+				return BitmapFont.packGlyph(0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D);
+			case 'R':
+				return BitmapFont.packGlyph(0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11);
+			case 'S':
+				return BitmapFont.packGlyph(0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E);
+			case 'T':
+				return BitmapFont.packGlyph(0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04);
+			case 'U':
+				return BitmapFont.packGlyph(0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E);
+			case 'V':
+				return BitmapFont.packGlyph(0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04);
+			case 'W':
+				return BitmapFont.packGlyph(0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11);
+			case 'X':
+				return BitmapFont.packGlyph(0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11);
+			case 'Y':
+				return BitmapFont.packGlyph(0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04);
+			case 'Z':
+				return BitmapFont.packGlyph(0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F);
+			case '0':
+				return BitmapFont.packGlyph(0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E);
+			case '1':
+				return BitmapFont.packGlyph(0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E);
+			case '2':
+				return BitmapFont.packGlyph(0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F);
+			case '3':
+				return BitmapFont.packGlyph(0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E);
+			case '4':
+				return BitmapFont.packGlyph(0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02);
+			case '5':
+				return BitmapFont.packGlyph(0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E);
+			case '6':
+				return BitmapFont.packGlyph(0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E);
+			case '7':
+				return BitmapFont.packGlyph(0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08);
+			case '8':
+				return BitmapFont.packGlyph(0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E);
+			case '9':
+				return BitmapFont.packGlyph(0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C);
+			case '.':
+				return BitmapFont.packGlyph(0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C);
+			case ',':
+				return BitmapFont.packGlyph(0x00, 0x00, 0x00, 0x00, 0x06, 0x06, 0x0C);
+			case ':':
+				return BitmapFont.packGlyph(0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00);
+			case '/':
+				return BitmapFont.packGlyph(0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10);
+			case '-':
+				return BitmapFont.packGlyph(0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00);
+			case '_':
+				return BitmapFont.packGlyph(0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F);
+			case '=':
+				return BitmapFont.packGlyph(0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00);
+			case '+':
+				return BitmapFont.packGlyph(0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00);
+			case '!':
+				return BitmapFont.packGlyph(0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04);
+			case '?':
+				return BitmapFont.packGlyph(0x0E, 0x11, 0x01, 0x06, 0x04, 0x00, 0x04);
+			case '(':
+				return BitmapFont.packGlyph(0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02);
+			case ')':
+				return BitmapFont.packGlyph(0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08);
+			case '[':
+				return BitmapFont.packGlyph(0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E);
+			case ']':
+				return BitmapFont.packGlyph(0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E);
+			case '%':
+				return BitmapFont.packGlyph(0x19, 0x1A, 0x02, 0x04, 0x08, 0x0B, 0x13);
+			case '#':
+				return BitmapFont.packGlyph(0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A);
+			case '|':
+				return BitmapFont.packGlyph(0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04);
+			default:
+				return 0;
+		}
+	}
+
+	/// Renders `text` into `frame` at physical pixel origin `(startX, startY)` with alpha blending and clip bounds.
+	@realtime public static void drawText5x7(RgbaFrame frame, i64 startX, i64 startY, string text, u32 rgba, i64 scale = 1, i64 clipX0 = 0, i64 clipY0 = 0, i64 clipX1 = -1, i64 clipY1 = -1) {
+		if (text.isEmpty) {
+			return;
+		}
+		f64 alpha = f64(rgba & 0xFF) / FONT_CHANNEL_MAX;
+		if (alpha <= FONT_ALPHA_EPS) {
+			return;
+		}
+		i64 fw = frame.width;
+		i64 fh = frame.height;
+		i64 x0 = Math.clamp(clipX0, 0, fw);
+		i64 y0 = Math.clamp(clipY0, 0, fh);
+		i64 x1 = clipX1 < 0 ? fw : Math.clamp(clipX1, 0, fw);
+		i64 y1 = clipY1 < 0 ? fh : Math.clamp(clipY1, 0, fh);
+		if (x0 >= x1 || y0 >= y1) {
+			return;
+		}
+		i64 pixScale = Math.max(1, scale);
+		i64 glyphW = BITMAP_FONT_WIDTH * pixScale;
+		i64 glyphH = BITMAP_FONT_HEIGHT * pixScale;
+		i64 advance = BITMAP_FONT_ADVANCE * pixScale;
+		if (startY + glyphH <= y0 || startY >= y1) {
+			return;
+		}
+		u8 r = u8((rgba >> 24) & 0xFF);
+		u8 g = u8((rgba >> 16) & 0xFF);
+		u8 b = u8((rgba >> 8) & 0xFF);
+		f64 a = Math.clamp(alpha, 0.0, 1.0);
+		f64 inv = 1.0 - a;
+		f64 premulR = f64(r) * a;
+		f64 premulG = f64(g) * a;
+		f64 premulB = f64(b) * a;
+		MemoryRange<u8> buf = frame.bytes;
+		i64 cursorX = startX;
+		for (i64 i = 0; i < text.length; i += 1) {
+			if (cursorX >= x1) {
+				break;
+			}
+			if (cursorX + glyphW > x0) {
+				u64 bits = BitmapFont.glyph5x7(text.byteAt(i));
+				if (bits != 0) {
+					for (i64 row = 0; row < BITMAP_FONT_HEIGHT; row += 1) {
+						u64 rowBits = (bits >> u64((BITMAP_FONT_HEIGHT - 1 - row) * BITMAP_FONT_WIDTH)) & BITMAP_FONT_ROW_MASK;
+						if (rowBits == 0) {
+							continue;
+						}
+						for (i64 col = 0; col < BITMAP_FONT_WIDTH; col += 1) {
+							if (((rowBits >> u64(BITMAP_FONT_WIDTH - 1 - col)) & 1) != 0) {
+								i64 pxBase = cursorX + col * pixScale;
+								i64 pyBase = startY + row * pixScale;
+								for (i64 dy = 0; dy < pixScale; dy += 1) {
+									i64 py = pyBase + dy;
+									if (py < y0 || py >= y1) {
+										continue;
+									}
+									i64 rowOff = py * fw;
+									for (i64 dx = 0; dx < pixScale; dx += 1) {
+										i64 px = pxBase + dx;
+										if (px < x0 || px >= x1) {
+											continue;
+										}
+										i64 i0 = (rowOff + px) * FONT_BYTES_PER_PIXEL;
+										i64 i1 = i0 + 1;
+										i64 i2 = i0 + 2;
+										i64 i3 = i0 + 3;
+										if (i0 >= 0 && i0 < buf.length && i1 >= 0 && i1 < buf.length && i2 >= 0 && i2 < buf.length && i3 >= 0 && i3 < buf.length) {
+											buf[i0] = u8(Math.clamp(i64(Math.round(premulR + f64(buf[i0]) * inv)), 0, 255));
+											buf[i1] = u8(Math.clamp(i64(Math.round(premulG + f64(buf[i1]) * inv)), 0, 255));
+											buf[i2] = u8(Math.clamp(i64(Math.round(premulB + f64(buf[i2]) * inv)), 0, 255));
+											buf[i3] = 255;
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			cursorX += advance;
+		}
+	}
+}

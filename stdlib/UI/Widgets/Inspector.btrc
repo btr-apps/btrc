@@ -145,8 +145,8 @@ public class Inspector implements IUiWidget {
 		return sw;
 	}
 
-	/// Mounts a `Grid` + `Label` + `Picker` row returning the `Picker` handle.
-	public u64 addPicker(ControlHost host, string label, string initialChoice, i64 initialIndex = 0) {
+	/// Mounts a `Grid` + `Label` + `Picker` row wired optionally to `options` and `commandName`, returning the `Picker` handle.
+	public u64 addPicker(ControlHost host, string label, string initialChoice, i64 initialIndex = 0, Vector<string>? options = null, string commandName = "", string paramName = "index") {
 		i64 idx = self.rowCount;
 		self.rowCount += 1;
 		u64 row = host.createNode(ControlKind.Grid, scopedTag(self.prefix, f"pkrow_{idx}"));
@@ -162,12 +162,31 @@ public class Inspector implements IUiWidget {
 		host.tree.setGridTrackRows(row, rows, 0.0);
 		host.tree.setText(lbl, label);
 		host.tree.setGridPlacement(lbl, 0, 0, 1, 1);
-		host.tree.setTitle(pk, initialChoice);
+		if (options != null && !options.isEmpty) {
+			host.tree.setOptions(pk, options);
+		}
+		string titleText = initialChoice;
+		if (titleText.isEmpty && options != null && initialIndex >= 0 && initialIndex < options.length) {
+			titleText = options[initialIndex];
+		}
+		host.tree.setTitle(pk, titleText);
 		host.tree.setSelectedIndex(pk, initialIndex);
 		host.tree.setGridPlacement(pk, 1, 0, 1, 1);
 		host.appendChild(row, lbl);
 		host.appendChild(row, pk);
 		host.appendChild(self.contentH, row);
+		if (!commandName.isEmpty) {
+			CommandDispatcher? cmd = self.dispatcher;
+			string cName = commandName;
+			string pName = paramName;
+			host.onSelected(pk, (u64 _h, i64 selected) => {
+				if (cmd != null) {
+					Map<string, JSONValue> args = Map<string, JSONValue>();
+					args[pName] = JSONValue.Int(selected);
+					cmd.execute(cName, JSONValue.Object(args));
+				}
+			});
+		}
 		return pk;
 	}
 
