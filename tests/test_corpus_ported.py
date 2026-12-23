@@ -515,24 +515,37 @@ import Library.Core.Math;
 void main() {
 	string raw = "{\"name\":\"btrc\\n\\u0041\\uD83D\\uDE00\",\"nums\":[1,2.5,-42,null,true,false],\"dup\":1,\"dup\":9,\"nested\":{\"k\":\"v\",\"arr\":[{\"x\":7}]}}";
 	JSONTape jt = JSONTape.parse(raw);
-	i64 nameIdx = jt.findField(0, "name");
-	i64 numsIdx = jt.findField(0, "nums");
-	i64 dupIdx = jt.findField(0, "dup");
-	i64 nestIdx = jt.findField(0, "nested");
-	i64 kIdx = jt.findField(nestIdx, "k");
-	i64 arrIdx = jt.findField(nestIdx, "arr");
-	i64 xIdx = jt.findField(jt.elementAt(arrIdx, 0), "x");
-	string nameStr = jt.textAt(nameIdx);
-	bool jtOk = jt.kindAt(0) == JSONTapeKind.Object && jt.countAt(0) == 5
-		&& nameStr.length == 10 && nameStr.startsWith("btrc\nA")
-		&& nameStr.byteAt(6) == 0xF0 && nameStr.byteAt(7) == 0x9F && nameStr.byteAt(8) == 0x98 && nameStr.byteAt(9) == 0x80
-		&& jt.countAt(numsIdx) == 6 && jt.intAt(jt.elementAt(numsIdx, 0)) == 1
-		&& Math.absFloat(jt.numberAt(jt.elementAt(numsIdx, 1)) - 2.5) < 1e-12
-		&& jt.intAt(jt.elementAt(numsIdx, 2)) == -42
-		&& jt.kindAt(jt.elementAt(numsIdx, 3)) == JSONTapeKind.Null
-		&& jt.boolAt(jt.elementAt(numsIdx, 4)) && !jt.boolAt(jt.elementAt(numsIdx, 5))
-		&& jt.intAt(dupIdx) == 9 && jt.textEquals(kIdx, "v") && !jt.textEquals(kIdx, "w")
-		&& jt.intAt(xIdx) == 7 && jt.findField(0, "missing") == -1;
+	i64? nameIdx = jt.findField(0, "name");
+	i64? numsIdx = jt.findField(0, "nums");
+	i64? dupIdx = jt.findField(0, "dup");
+	i64? nestIdx = jt.findField(0, "nested");
+	bool jtOk = false;
+	if (nameIdx != null && numsIdx != null && dupIdx != null && nestIdx != null) {
+		i64? kIdx = jt.findField(nestIdx, "k");
+		i64? arrIdx = jt.findField(nestIdx, "arr");
+		i64? arr0 = arrIdx != null ? jt.elementAt(arrIdx, 0) : null;
+		i64? xIdx = arr0 != null ? jt.findField(arr0, "x") : null;
+		i64? n0 = jt.elementAt(numsIdx, 0);
+		i64? n1 = jt.elementAt(numsIdx, 1);
+		i64? n2 = jt.elementAt(numsIdx, 2);
+		i64? n3 = jt.elementAt(numsIdx, 3);
+		i64? n4 = jt.elementAt(numsIdx, 4);
+		i64? n5 = jt.elementAt(numsIdx, 5);
+		string nameStr = jt.textAt(nameIdx);
+		if (kIdx != null && xIdx != null && n0 != null && n1 != null && n2 != null && n3 != null && n4 != null && n5 != null) {
+			jtOk = jt.kindAt(0) == JSONTapeKind.Object && jt.countAt(0) == 5
+				&& nameStr.length == 10 && nameStr.startsWith("btrc\nA")
+				&& nameStr.byteAt(6) == 0xF0 && nameStr.byteAt(7) == 0x9F && nameStr.byteAt(8) == 0x98 && nameStr.byteAt(9) == 0x80
+				&& jt.countAt(numsIdx) == 6 && jt.intAt(n0) == 1
+				&& Math.absFloat(jt.numberAt(n1) - 2.5) < 1e-12
+				&& jt.intAt(n2) == -42 && jt.kindAt(n3) == JSONTapeKind.Null
+				&& jt.boolAt(n4) && !jt.boolAt(n5)
+				&& jt.intAt(dupIdx) == 9 && jt.textEquals(kIdx, "v") && !jt.textEquals(kIdx, "w")
+				&& jt.intAt(xIdx) == 7 && jt.findField(0, "missing") == null
+				&& jt.elementAt(numsIdx, 99) == null && jt.elementAt(numsIdx, -1) == null
+				&& jt.findPath("") == null && jt.findPath("nested.k") == kIdx;
+		}
+	}
 	string roundTrip = JSON.stringify(jt.toValue(0), true);
 	string treeTrip = JSON.stringify(JSON.parse(raw), true);
 	bool badZero = false;
@@ -545,16 +558,23 @@ void main() {
 
 	string tomlSrc = "[size]\nlines = 18600\nratio = 9.5\nactive = true\n[[items]]\nname = \"alpha\"\n[[items]]\nname = \"beta\"\n";
 	TOMLTape tt = TOMLTape.parse(tomlSrc);
-	i64 linesIdx = tt.findPath("size.lines");
-	i64 ratioIdx = tt.findPath("size.ratio");
-	i64 activeIdx = tt.findPath("size.active");
-	i64 itemsIdx = tt.findPath("items");
-	i64 secondItem = tt.elementAt(itemsIdx, 1);
-	i64 secondName = tt.findField(secondItem, "name");
-	bool ttOk = tt.intAt(linesIdx) == 18600 && Math.absFloat(tt.floatAt(ratioIdx) - 9.5) < 1e-12
-		&& tt.boolAt(activeIdx) && tt.countAt(itemsIdx) == 2
-		&& tt.textEquals(secondName, "beta") && tt.textAt(secondName) == "beta"
-		&& tt.findPath("size.nope") == -1;
+	i64? linesIdx = tt.findPath("size.lines");
+	i64? ratioIdx = tt.findPath("size.ratio");
+	i64? activeIdx = tt.findPath("size.active");
+	i64? itemsIdx = tt.findPath("items");
+	bool ttOk = false;
+	if (linesIdx != null && ratioIdx != null && activeIdx != null && itemsIdx != null) {
+		i64? secondItem = tt.elementAt(itemsIdx, 1);
+		i64? secondName = secondItem != null ? tt.findField(secondItem, "name") : null;
+		if (secondItem != null && secondName != null) {
+			ttOk = tt.intAt(linesIdx) == 18600 && Math.absFloat(tt.floatAt(ratioIdx) - 9.5) < 1e-12
+				&& tt.boolAt(activeIdx) && tt.countAt(itemsIdx) == 2
+				&& tt.textEquals(secondName, "beta") && tt.textAt(secondName) == "beta"
+				&& tt.findPath("size.nope") == null && tt.findPath("") == null
+				&& tt.findField(secondItem, "missing") == null
+				&& tt.elementAt(itemsIdx, 9) == null && tt.elementAt(itemsIdx, -1) == null;
+		}
+	}
 	Console.print(ttOk);
 }
 """, deps=("Library.Core",))

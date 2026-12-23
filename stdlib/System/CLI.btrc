@@ -62,6 +62,7 @@ public class CommandDef {
 	public Vector<FlagSpec> flags;
 	public Vector<OptionSpec> options;
 	public Vector<ArgSpec> args;
+	Vector<CommandDef> subcommandList;
 
 	public CommandDef(string name, string summary = "", string version = "") {
 		self.name = name;
@@ -70,6 +71,7 @@ public class CommandDef {
 		self.flags = Vector<FlagSpec>();
 		self.options = Vector<OptionSpec>();
 		self.args = Vector<ArgSpec>();
+		self.subcommandList = Vector<CommandDef>();
 	}
 
 	/// Registers a boolean flag and returns `self` for chaining.
@@ -90,7 +92,36 @@ public class CommandDef {
 		return self;
 	}
 
-	FlagSpec? findFlagLong(string name) {
+	/// Registers a subcommand and returns `self` for chaining, rejecting empty, whitespace-padded, dash-prefixed, or duplicate names.
+	public CommandDef addSubcommand(CommandDef sub) {
+		string trimmed = sub.name.trim();
+		if (trimmed.isEmpty || sub.name != trimmed || sub.name.startsWith("-")) {
+			throw InvalidArgumentError(f"invalid subcommand name '{sub.name}'");
+		}
+		if (self.findSubcommand(sub.name) != null) {
+			throw InvalidArgumentError(f"duplicate subcommand '{sub.name}'");
+		}
+		self.subcommandList.push(sub);
+		return self;
+	}
+
+	/// Looks up a direct subcommand by `name`, or `null` if absent.
+	@noThrow public CommandDef? findSubcommand(string name) {
+		for sub in self.subcommandList {
+			if (sub.name == name) {
+				return sub;
+			}
+		}
+		return null;
+	}
+
+	/// Defensive copy of registered subcommands in declaration order.
+	public Vector<CommandDef> subcommands { get => self.subcommandList.clone(); }
+
+	/// Whether this command registers one or more subcommands.
+	@inline @realtime public bool hasSubcommands { get => !self.subcommandList.isEmpty; }
+
+	@noThrow FlagSpec? findFlagLong(string name) {
 		for f in self.flags {
 			if (f.name == name) {
 				return f;
@@ -99,7 +130,7 @@ public class CommandDef {
 		return null;
 	}
 
-	FlagSpec? findFlagShort(string ch) {
+	@noThrow FlagSpec? findFlagShort(string ch) {
 		for f in self.flags {
 			if (!f.shortName.isEmpty && f.shortName == ch) {
 				return f;
@@ -108,7 +139,7 @@ public class CommandDef {
 		return null;
 	}
 
-	OptionSpec? findOptionLong(string name) {
+	@noThrow OptionSpec? findOptionLong(string name) {
 		for o in self.options {
 			if (o.name == name) {
 				return o;
@@ -117,7 +148,7 @@ public class CommandDef {
 		return null;
 	}
 
-	OptionSpec? findOptionShort(string ch) {
+	@noThrow OptionSpec? findOptionShort(string ch) {
 		for o in self.options {
 			if (!o.shortName.isEmpty && o.shortName == ch) {
 				return o;
@@ -133,26 +164,35 @@ public class ParsedArgs {
 	Map<string, string> optionValues;
 	Vector<string> posValues;
 	bool wantHelp;
+	string? matchedSubcommand;
+	ParsedArgs? matchedSubArgs;
 
-	ParsedArgs(Map<string, bool> flags, Map<string, string> options, Vector<string> positionals, bool wantHelp) {
+	ParsedArgs(Map<string, bool> flags, Map<string, string> options, Vector<string> positionals, bool wantHelp, string? subcommandName = null, ParsedArgs? subcommandArgs = null) {
 		self.flagValues = flags;
 		self.optionValues = options;
 		self.posValues = positionals;
 		self.wantHelp = wantHelp;
+		self.matchedSubcommand = subcommandName;
+		self.matchedSubArgs = subcommandArgs;
 	}
 
 	/// Returns `true` if boolean flag `name` was set.
-	public bool hasFlag(string name) {
+	@inline public bool hasFlag(string name) {
 		return self.flagValues.getOr(name, false);
 	}
 
+	/// Returns `true` if option `name` has a value (explicitly provided or via default).
+	@inline public bool hasOption(string name) {
+		return self.optionValues.has(name);
+	}
+
 	/// Returns the value of option `name`, or `null` if not provided and no default exists.
-	public string? option(string name) {
+	@inline public string? option(string name) {
 		return self.optionValues[name];
 	}
 
 	/// Returns the value of option `name`, or `fallback` if absent.
-	public string optionOr(string name, string fallback) {
+	@inline public string optionOr(string name, string fallback) {
 		return self.optionValues.getOr(name, fallback);
 	}
 
@@ -169,8 +209,50 @@ public class ParsedArgs {
 		return parsed;
 	}
 
+	/// Parses option `name` as an unsigned 64-bit integer, returning `null` if absent, or throwing `CLIError` if negative or malformed.
+	public u64? optionU64(string name) {
+		string? raw = self.optionValues[name];
+		if (raw == null) {
+			return null;
+		}
+		u64? parsed = raw.parseU64();
+		if (parsed == null) {
+			throw CLIError(f"option '--{name}' expects an unsigned integer, got '{raw}'");
+		}
+		return parsed;
+	}
+
+	/// Parses option `name` as a finite 64-bit floating-point number, returning `null` if absent, or throwing `CLIError` if NaN, infinite, or malformed.
+	public f64? optionF64(string name) {
+		string? raw = self.optionValues[name];
+		if (raw == null) {
+			return null;
+		}
+		f64? parsed = raw.parseF64();
+		if (parsed == null || !Math.isFinite(parsed)) {
+			throw CLIError(f"option '--{name}' expects a finite number, got '{raw}'");
+		}
+		return parsed;
+	}
+
+	/// Parses option `name` as a boolean (`true/1/yes/on` vs `false/0/no/off`, trimmed case-insensitively), returning `null` if absent, or throwing `CLIError` on invalid input.
+	public bool? optionBool(string name) {
+		string? raw = self.optionValues[name];
+		if (raw == null) {
+			return null;
+		}
+		string norm = raw.trim().toLowerAscii();
+		if (norm == "true" || norm == "1" || norm == "yes" || norm == "on") {
+			return true;
+		}
+		if (norm == "false" || norm == "0" || norm == "no" || norm == "off") {
+			return false;
+		}
+		throw CLIError(f"option '--{name}' expects a boolean, got '{raw}'");
+	}
+
 	/// Returns positional argument at `index`, or `null` if out of range.
-	public string? positional(i64 index) {
+	@inline public string? positional(i64 index) {
 		if (index < 0 || index >= self.posValues.length) {
 			return null;
 		}
@@ -182,18 +264,30 @@ public class ParsedArgs {
 		return self.posValues.clone();
 	}
 
-	/// Whether `-h` or `--help` was supplied.
+	/// Whether `-h` or `--help` was supplied on this command or a matched subcommand.
 	@inline @realtime public bool helpRequested { get => self.wantHelp; }
+
+	/// Matched subcommand name, or `null` if no subcommand was dispatched.
+	@inline @realtime public string? subcommandName { get => self.matchedSubcommand; }
+
+	/// Parsed arguments for the matched subcommand, or `null` if no subcommand was dispatched.
+	@inline @realtime public ParsedArgs? subcommandArgs { get => self.matchedSubArgs; }
 }
 
 /// Strict parser and help formatter for `CommandDef`.
 public class CLIParser {
 	/// Parses `args` (excluding argv[0]) against `def`, throwing `CLIError` on invalid input.
 	public static ParsedArgs parse(CommandDef def, Vector<string> args) {
+		return CLIParser.parseInternal(def, args, false);
+	}
+
+	private static ParsedArgs parseInternal(CommandDef def, Vector<string> args, bool inheritedHelp) {
 		Map<string, bool> flags = Map<string, bool>();
 		Map<string, string> opts = Map<string, string>();
 		Vector<string> pos = Vector<string>();
-		bool wantHelp = false;
+		bool wantHelp = inheritedHelp;
+		string? subName = null;
+		ParsedArgs? subArgs = null;
 
 		for f in def.flags {
 			flags[f.name] = false;
@@ -290,41 +384,93 @@ public class CLIParser {
 				i += 1;
 				continue;
 			}
+			if (def.hasSubcommands && pos.isEmpty) {
+				CommandDef? subDef = def.findSubcommand(arg);
+				if (subDef != null) {
+					Vector<string> tail = args.slice(i + 1, args.length);
+					ParsedArgs subParsed = CLIParser.parseInternal(subDef, tail, wantHelp);
+					subName = subDef.name;
+					subArgs = subParsed;
+					if (subParsed.helpRequested) {
+						wantHelp = true;
+					}
+					break;
+				}
+				if (def.args.isEmpty) {
+					if (!wantHelp) {
+						throw CLIError(f"unknown subcommand '{arg}'");
+					}
+					break;
+				}
+			}
 			pos.push(arg);
 			i += 1;
 		}
 
 		if (!wantHelp) {
+			if (subName == null && def.hasSubcommands && def.args.isEmpty) {
+				throw CLIError("missing subcommand");
+			}
 			for spec in def.options {
 				if (spec.required && !opts.has(spec.name)) {
 					throw CLIError(f"missing required option '--{spec.name}'");
 				}
 			}
-			i64 reqPos = 0;
-			bool hasVariadic = false;
-			for a in def.args {
-				if (a.required) {
-					reqPos += 1;
+			if (subName == null) {
+				i64 reqPos = 0;
+				bool hasVariadic = false;
+				for a in def.args {
+					if (a.required) {
+						reqPos += 1;
+					}
+					if (a.variadic) {
+						hasVariadic = true;
+					}
 				}
-				if (a.variadic) {
-					hasVariadic = true;
+				if (pos.length < reqPos) {
+					throw CLIError(f"missing required argument '{def.args[pos.length].name}'");
 				}
-			}
-			if (pos.length < reqPos) {
-				throw CLIError(f"missing required argument '{def.args[pos.length].name}'");
-			}
-			if (!hasVariadic && def.args.length > 0 && pos.length > def.args.length) {
-				throw CLIError(f"unexpected argument '{pos[def.args.length]}'");
+				if (!hasVariadic && !def.args.isEmpty && pos.length > def.args.length) {
+					throw CLIError(f"unexpected argument '{pos[def.args.length]}'");
+				}
 			}
 		}
 
-		return ParsedArgs(flags, opts, pos, wantHelp);
+		return ParsedArgs(flags, opts, pos, wantHelp, subName, subArgs);
 	}
 
 	/// Generates formatted `--help` documentation for `def`.
 	public static string formatHelp(CommandDef def) {
+		return CLIParser.formatHelpWithPath(def, def.name);
+	}
+
+	/// Generates formatted `--help` documentation for the deepest matched subcommand in `parsed` (or `def` if none matched).
+	public static string formatHelpFor(CommandDef def, ParsedArgs parsed) {
+		CommandDef curDef = def;
+		ParsedArgs curParsed = parsed;
+		StringBuilder cmdPath = StringBuilder();
+		cmdPath.append(def.name);
+		while (true) {
+			string? subName = curParsed.subcommandName;
+			ParsedArgs? subArgs = curParsed.subcommandArgs;
+			if (subName == null || subArgs == null) {
+				break;
+			}
+			CommandDef? nextDef = curDef.findSubcommand(subName);
+			if (nextDef == null) {
+				break;
+			}
+			curDef = nextDef;
+			curParsed = subArgs;
+			cmdPath.append(" ");
+			cmdPath.append(curDef.name);
+		}
+		return CLIParser.formatHelpWithPath(curDef, cmdPath.toString());
+	}
+
+	private static string formatHelpWithPath(CommandDef def, string commandPath) {
 		StringBuilder sb = StringBuilder();
-		sb.append(def.name);
+		sb.append(commandPath);
 		if (!def.version.isEmpty) {
 			sb.append(" ");
 			sb.append(def.version);
@@ -335,9 +481,12 @@ public class CLIParser {
 			sb.appendLine();
 		}
 		sb.append("Usage: ");
-		sb.append(def.name);
-		if (def.flags.length > 0 || def.options.length > 0) {
+		sb.append(commandPath);
+		if (!def.flags.isEmpty || !def.options.isEmpty) {
 			sb.append(" [OPTIONS]");
+		}
+		if (def.hasSubcommands) {
+			sb.append(def.args.isEmpty ? " <COMMAND>" : " [COMMAND]");
 		}
 		for a in def.args {
 			sb.append(" ");
@@ -351,7 +500,18 @@ public class CLIParser {
 			}
 		}
 		sb.appendLine();
-		if (def.args.length > 0) {
+		if (def.hasSubcommands) {
+			sb.appendLine();
+			sb.appendLine("Commands:");
+			for sub in def.subcommandList {
+				sb.append(f"  {sub.name}");
+				if (!sub.summary.isEmpty) {
+					sb.append(f"  {sub.summary}");
+				}
+				sb.appendLine();
+			}
+		}
+		if (!def.args.isEmpty) {
 			sb.appendLine();
 			sb.appendLine("Arguments:");
 			for a in def.args {

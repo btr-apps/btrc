@@ -446,6 +446,7 @@ void main() {
 import Library.Core.Data.JSON;
 import Library.Core.Data.JSONTape;
 import Library.Core.Data.TOML;
+import Library.Core.Data.TOMLTape;
 import Library.Core.Time.Duration;
 import Library.Core.Time.DateTime;
 import Library.Core.Time.Timer;
@@ -465,10 +466,19 @@ void main() {
 	bool bad1 = false; try { JSON.parse("[1,]"); } catch (FormatError e) { bad1 = true; }
 	bool bad2 = false; try { JSON.parse("\\"\\\\uD800\\""); } catch (FormatError e) { bad2 = true; }
 	bool bad3 = false; try { JSON.parse("[[[1]]]", 2); } catch (FormatError e) { bad3 = true; }
-	JSONTape jt = JSONTape.parse("{\\"server\\": {\\"port\\": 8080, \\"port\\": 9090}, \\"name\\": \\"ok\\"}");
+	JSONTape jt = JSONTape.parse("{\\"server\\": {\\"port\\": 8080, \\"port\\": 9090}, \\"arr\\": [10, 20], \\"name\\": \\"ok\\"}");
 	i64? portNode = jt.findPath("server.port");
 	i64? missNode = jt.findPath("server.missing");
-	bool jtPathOk = portNode != null && jt.intAt(portNode) == 9090 && missNode == null;
+	i64? arrNode = jt.findField(0, "arr");
+	i64? arrElem1 = arrNode != null ? jt.elementAt(arrNode, 1) : null;
+	TOMLTape tt = TOMLTape.parse("[srv]\\nport = 8080\\nvals = [3, 4]\\n");
+	i64? tPort = tt.findPath("srv.port");
+	i64? tVals = tt.findPath("srv.vals");
+	i64? tElem0 = tVals != null ? tt.elementAt(tVals, 0) : null;
+	bool jtPathOk = portNode != null && jt.intAt(portNode) == 9090 && missNode == null
+		&& arrNode != null && arrElem1 != null && jt.intAt(arrElem1) == 20 && jt.elementAt(arrNode, 5) == null && jt.findField(0, "none") == null
+		&& tPort != null && tt.intAt(tPort) == 8080 && tt.findPath("srv.nope") == null
+		&& tVals != null && tElem0 != null && tt.intAt(tElem0) == 3 && tt.elementAt(tVals, 5) == null && tt.findField(0, "none") == null;
 	Console.print(f"json_err:{bad0 && bad1 && bad2 && bad3 && jtPathOk}");
 
 	// Strict TOML v1.0 parser + extractors + TOML.stringify round-trip

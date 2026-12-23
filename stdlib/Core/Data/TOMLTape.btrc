@@ -13,6 +13,9 @@ import Library.Core.Pools.Arena;
 import Library.Core.String;
 import Library.Core.Vector;
 
+const i64 TOML_TAPE_DEFAULT_MAX_DEPTH = 64;
+const i64 TOML_TAPE_ARENA_PAD = 16;
+
 /// Node kind tag stored densely in `TOMLTape`.
 public enum TOMLTapeKind : u8 { Bool = 0, Int = 1, Float = 2, Text = 3, Array = 4, Table = 5 }
 
@@ -31,7 +34,7 @@ public class TOMLTape {
 	}
 
 	/// Parses strict TOML v1.0 `src` and packs the validated document into a flat `ByteArena` tape.
-	public static TOMLTape parse(string src, i64 maxDepth = 64) {
+	public static TOMLTape parse(string src, i64 maxDepth = TOML_TAPE_DEFAULT_MAX_DEPTH) {
 		Map<string, TOMLValue> root = TOML.parse(src, maxDepth);
 		return TOMLTape.pack(root);
 	}
@@ -39,7 +42,7 @@ public class TOMLTape {
 	/// Packs an existing TOML root table into a compact contiguous `ByteArena`-backed flat tape.
 	public static TOMLTape pack(Map<string, TOMLValue> root) {
 		i64 neededBytes = TOMLTape.measureTableBytes(root);
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(neededBytes + 16);
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(neededBytes + TOML_TAPE_ARENA_PAD);
 		ByteArena arena = ByteArena.fromRange(buf);
 		Vector<TOMLTapeKind> kinds = Vector<TOMLTapeKind>();
 		Vector<i64> a = Vector<i64>();
@@ -242,10 +245,10 @@ public class TOMLTape {
 		return string.fromBytes(self.bytes.slice(off, len));
 	}
 
-	/// Looks up `key` inside `Table` node `tableIdx` with zero allocations, returning `-1` if absent.
-	public i64 findField(i64 tableIdx, string key) {
+	/// Looks up `key` inside `Table` node `tableIdx` with zero allocations, returning `null` if absent.
+	public i64? findField(i64 tableIdx, string key) {
 		if (tableIdx < 0 || tableIdx >= self.kinds.length || self.kinds[tableIdx] != TOMLTapeKind.Table) {
-			return -1;
+			return null;
 		}
 		i64 end = self.b[tableIdx];
 		i64 cur = tableIdx + 1;
@@ -256,28 +259,28 @@ public class TOMLTape {
 			}
 			cur = self.nextSibling(valIdx);
 		}
-		return -1;
+		return null;
 	}
 
-	/// Traverses a dot-separated key path (such as `"size.lines"`) from `tableIdx` with zero allocations, returning `-1` if absent.
-	public i64 findPath(string dottedPath, i64 tableIdx = 0) {
+	/// Traverses a dot-separated key path (such as `"size.lines"`) from `tableIdx` with zero allocations, returning `null` if absent.
+	public i64? findPath(string dottedPath, i64 tableIdx = 0) {
+		if (dottedPath.isEmpty) {
+			return null;
+		}
 		i64 cur = tableIdx;
 		i64 start = 0;
 		i64 n = dottedPath.length;
-		if (n == 0) {
-			return -1;
-		}
 		while (start <= n) {
 			i64 dot = start;
 			while (dot < n && dottedPath.byteAt(dot) != '.') {
 				dot += 1;
 			}
 			if (cur < 0 || cur >= self.kinds.length || self.kinds[cur] != TOMLTapeKind.Table) {
-				return -1;
+				return null;
 			}
 			i64 end = self.b[cur];
 			i64 scan = cur + 1;
-			i64 nextNode = -1;
+			i64? nextNode = null;
 			while (scan < end) {
 				i64 valIdx = scan + 1;
 				if (self.kinds[scan] == TOMLTapeKind.Text && TOMLTape.sliceEquals(self.bytes, self.a[scan], self.b[scan], dottedPath, start, dot - start)) {
@@ -286,8 +289,8 @@ public class TOMLTape {
 				}
 				scan = self.nextSibling(valIdx);
 			}
-			if (nextNode < 0) {
-				return -1;
+			if (nextNode == null) {
+				return null;
 			}
 			cur = nextNode;
 			if (dot >= n) {
@@ -295,16 +298,16 @@ public class TOMLTape {
 			}
 			start = dot + 1;
 		}
-		return -1;
+		return null;
 	}
 
-	/// Returns the tape node index of element `elemIndex` inside `Array` node `arrIdx`, or `-1` if out of range.
-	public i64 elementAt(i64 arrIdx, i64 elemIndex) {
+	/// Returns the tape node index of element `elemIndex` inside `Array` node `arrIdx`, or `null` if out of range.
+	public i64? elementAt(i64 arrIdx, i64 elemIndex) {
 		if (arrIdx < 0 || arrIdx >= self.kinds.length || self.kinds[arrIdx] != TOMLTapeKind.Array || elemIndex < 0) {
-			return -1;
+			return null;
 		}
 		if (elemIndex >= self.a[arrIdx]) {
-			return -1;
+			return null;
 		}
 		i64 cur = arrIdx + 1;
 		for (i64 i = 0; i < elemIndex; i += 1) {

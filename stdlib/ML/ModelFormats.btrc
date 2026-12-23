@@ -228,10 +228,10 @@ public class SafetensorsCodec {
 				if (tape.kindAt(valIdx) != JSONTapeKind.Object) {
 					throw FormatError("Safetensors: tensor entry must be a JSON object");
 				}
-				i64 dtIdx = tape.findField(valIdx, "dtype");
-				i64 shIdx = tape.findField(valIdx, "shape");
-				i64 offIdx = tape.findField(valIdx, "data_offsets");
-				if (dtIdx < 0 || shIdx < 0 || offIdx < 0) {
+				i64? dtIdx = tape.findField(valIdx, "dtype");
+				i64? shIdx = tape.findField(valIdx, "shape");
+				i64? offIdx = tape.findField(valIdx, "data_offsets");
+				if (dtIdx == null || shIdx == null || offIdx == null) {
 					throw FormatError("Safetensors: tensor entry missing dtype, shape, or data_offsets");
 				}
 				if (tape.kindAt(dtIdx) != JSONTapeKind.Text || tape.kindAt(shIdx) != JSONTapeKind.Array || tape.kindAt(offIdx) != JSONTapeKind.Array) {
@@ -262,9 +262,9 @@ public class SafetensorsCodec {
 				if (tape.countAt(offIdx) != 2) {
 					throw FormatError("Safetensors: data_offsets must have length 2");
 				}
-				i64 o0 = tape.elementAt(offIdx, 0);
-				i64 o1 = tape.elementAt(offIdx, 1);
-				if (tape.kindAt(o0) != JSONTapeKind.Int || tape.kindAt(o1) != JSONTapeKind.Int) {
+				i64? o0 = tape.elementAt(offIdx, 0);
+				i64? o1 = tape.elementAt(offIdx, 1);
+				if (o0 == null || o1 == null || tape.kindAt(o0) != JSONTapeKind.Int || tape.kindAt(o1) != JSONTapeKind.Int) {
 					throw FormatError("Safetensors: data_offsets must be integers");
 				}
 				i64 start = tape.intAt(o0);

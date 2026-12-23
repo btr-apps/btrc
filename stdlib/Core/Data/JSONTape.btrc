@@ -17,6 +17,15 @@ import Library.Core.Text.SyntaxTables;
 import Library.Core.Text.UTF8;
 import Library.Core.Vector;
 
+const i64 JSON_TAPE_DEFAULT_MAX_DEPTH = 64;
+const i64 JSON_TAPE_ARENA_PAD = 16;
+const u8 JSON_MIN_UNESCAPED_BYTE = 0x20;
+const i32 UTF16_HIGH_SURROGATE_START = 0xD800;
+const i32 UTF16_HIGH_SURROGATE_END = 0xDBFF;
+const i32 UTF16_LOW_SURROGATE_START = 0xDC00;
+const i32 UTF16_LOW_SURROGATE_END = 0xDFFF;
+const i32 UTF16_SUPPLEMENTARY_OFFSET = 0x10000;
+
 /// Node kind tag stored densely in `JSONTape`.
 public enum JSONTapeKind : u8 { Null = 0, Bool = 1, Int = 2, Number = 3, Text = 4, Array = 5, Object = 6 }
 
@@ -35,7 +44,7 @@ public class JSONTape {
 	}
 
 	/// Parses strict RFC 8259 JSON directly into a flat arena-backed tape without intermediate node objects.
-	public static JSONTape parse(string src, i64 maxDepth = 64) {
+	public static JSONTape parse(string src, i64 maxDepth = JSON_TAPE_DEFAULT_MAX_DEPTH) {
 		if (!UTF8.isValidString(src)) {
 			throw FormatError("invalid UTF-8 in JSON input");
 		}
@@ -162,14 +171,14 @@ public class JSONTape {
 	}
 
 	/// Looks up `key` inside `Object` node `objIdx` with zero allocations.
-	/// Returns the value node index of the last matching key (matching RFC 8259 / `JSON.parse`), or `-1` if absent.
-	public i64 findField(i64 objIdx, string key) {
+	/// Returns the value node index of the last matching key (matching RFC 8259 / `JSON.parse`), or `null` if absent.
+	public i64? findField(i64 objIdx, string key) {
 		if (objIdx < 0 || objIdx >= self.kinds.length || self.kinds[objIdx] != JSONTapeKind.Object) {
-			return -1;
+			return null;
 		}
 		i64 end = self.b[objIdx];
 		i64 cur = objIdx + 1;
-		i64 found = -1;
+		i64? found = null;
 		while (cur < end) {
 			i64 valIdx = cur + 1;
 			if (self.textEquals(cur, key)) {
@@ -182,12 +191,12 @@ public class JSONTape {
 
 	/// Traverses a dot-separated key path (such as `"server.port"`) from `objIdx` with zero allocations, returning `null` if absent.
 	public i64? findPath(string dottedPath, i64 objIdx = 0) {
+		if (dottedPath.isEmpty) {
+			return null;
+		}
 		i64 cur = objIdx;
 		i64 start = 0;
 		i64 n = dottedPath.length;
-		if (n == 0) {
-			return null;
-		}
 		while (start <= n) {
 			i64 dot = start;
 			while (dot < n && dottedPath.byteAt(dot) != '.') {
@@ -218,14 +227,14 @@ public class JSONTape {
 		return null;
 	}
 
-	/// Returns the tape node index of element `elemIndex` inside `Array` node `arrIdx`, or `-1` if out of range.
-	public i64 elementAt(i64 arrIdx, i64 elemIndex) {
+	/// Returns the tape node index of element `elemIndex` inside `Array` node `arrIdx`, or `null` if out of range.
+	public i64? elementAt(i64 arrIdx, i64 elemIndex) {
 		if (arrIdx < 0 || arrIdx >= self.kinds.length || self.kinds[arrIdx] != JSONTapeKind.Array || elemIndex < 0) {
-			return -1;
+			return null;
 		}
 		i64 count = self.a[arrIdx];
 		if (elemIndex >= count) {
-			return -1;
+			return null;
 		}
 		i64 cur = arrIdx + 1;
 		for (i64 i = 0; i < elemIndex; i += 1) {
@@ -285,7 +294,7 @@ class JSONTapeParser {
 	public JSONTapeParser(string src, i64 maxDepth) {
 		self.src = src;
 		self.maxDepth = maxDepth;
-		i64 cap = src.length + 16;
+		i64 cap = src.length + JSON_TAPE_ARENA_PAD;
 		MemoryRange<u8> buf = MemoryRange.allocate<u8>(cap);
 		self.arenaBuf = buf;
 		self.arena = ByteArena.fromRange(buf);
@@ -405,7 +414,7 @@ class JSONTapeParser {
 				self.pushNode(JSONTapeKind.Text, off, rawLen);
 				return;
 			}
-			if (c < 0x20) {
+			if (c < JSON_MIN_UNESCAPED_BYTE) {
 				throw FormatError("unescaped control character in JSON string");
 			}
 			if (c == '\\') {
@@ -431,7 +440,7 @@ class JSONTapeParser {
 				self.pushNode(JSONTapeKind.Text, off, decoded.length);
 				return;
 			}
-			if (c < 0x20) {
+			if (c < JSON_MIN_UNESCAPED_BYTE) {
 				throw FormatError("unescaped control character in JSON string");
 			}
 			if (c == '\\') {
@@ -443,18 +452,18 @@ class JSONTapeParser {
 				self.pos += 1;
 				if (esc == 'u') {
 					i32 u = self.parseHex4();
-					if (u >= 0xD800 && u <= 0xDBFF) {
+					if (u >= UTF16_HIGH_SURROGATE_START && u <= UTF16_HIGH_SURROGATE_END) {
 						if (self.pos + 2 > n || self.src.byteAt(self.pos) != '\\' || self.src.byteAt(self.pos + 1) != 'u') {
 							throw FormatError("unpaired high surrogate in JSON string");
 						}
 						self.pos += 2;
 						i32 low = self.parseHex4();
-						if (low < 0xDC00 || low > 0xDFFF) {
+						if (low < UTF16_LOW_SURROGATE_START || low > UTF16_LOW_SURROGATE_END) {
 							throw FormatError("invalid low surrogate in JSON string");
 						}
-						i32 cp = 0x10000 + (((u - 0xD800) << 10) | (low - 0xDC00));
+						i32 cp = UTF16_SUPPLEMENTARY_OFFSET + (((u - UTF16_HIGH_SURROGATE_START) << 10) | (low - UTF16_LOW_SURROGATE_START));
 						sb.appendChar(cp);
-					} else if (u >= 0xDC00 && u <= 0xDFFF) {
+					} else if (u >= UTF16_LOW_SURROGATE_START && u <= UTF16_LOW_SURROGATE_END) {
 						throw FormatError("unpaired low surrogate in JSON string");
 					} else {
 						sb.appendChar(u);
