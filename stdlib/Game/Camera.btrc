@@ -47,31 +47,43 @@ public class Camera2D {
 		self.zoomVal = Math.clamp(zoom, self.minZ, self.maxZ);
 	}
 
-	/// Camera center in world coordinates (setting clamps to world bounds if configured; throws `InvalidArgumentError` on non-finite input).
-	public f32x2 position { get => self.pos; set {
+	/// Camera center in world coordinates (`@inline @realtime` read; setting clamps to world bounds or throws `InvalidArgumentError` on non-finite input).
+	@get @inline @realtime public f32x2 position() {
+		return self.pos;
+	}
+
+	@set public void position(f32x2 value) {
 		if (!isFiniteVec2(value)) {
 			throw InvalidArgumentError("Camera2D.position requires finite coordinates");
 		}
 		self.pos = value;
 		self.applyBoundsClamp();
-	} }
+	}
 
-	/// Zoom scale clamped within configured zoom limits (setting throws `InvalidArgumentError` if non-finite or `<= 0`).
-	public f32 zoom { get => self.zoomVal; set {
+	/// Zoom scale clamped within configured zoom limits (`@inline @realtime` read; setting throws `InvalidArgumentError` if non-finite or `<= 0`).
+	@get @inline @realtime public f32 zoom() {
+		return self.zoomVal;
+	}
+
+	@set public void zoom(f32 value) {
 		if (!Math.isFinite(f64(value)) || value <= 0.0) {
 			throw InvalidArgumentError("Camera2D.zoom requires finite positive zoom");
 		}
 		self.zoomVal = Math.clamp(value, self.minZ, self.maxZ);
 		self.applyBoundsClamp();
-	} }
+	}
 
-	/// Camera rotation in radians (setting throws `InvalidArgumentError` on non-finite input).
-	public f32 rotation { get => self.rotRad; set {
+	/// Camera rotation in radians (`@inline @realtime` read; setting throws `InvalidArgumentError` on non-finite input).
+	@get @inline @realtime public f32 rotation() {
+		return self.rotRad;
+	}
+
+	@set public void rotation(f32 value) {
 		if (!Math.isFinite(f64(value))) {
 			throw InvalidArgumentError("Camera2D.rotation requires finite radians");
 		}
 		self.rotRad = value;
-	} }
+	}
 	@inline @realtime public f32 viewportWidth { get => self.viewW; }
 	@inline @realtime public f32 viewportHeight { get => self.viewH; }
 	@inline @realtime public f32x2 viewportSize { get => f32x2(self.viewW, self.viewH); }
@@ -329,8 +341,12 @@ public class Camera3D {
 	@inline @realtime public bool isOrthographic { get => self.orthoFlag; }
 	@inline @realtime public f32 fovYRadians { get => self.fovYRad; }
 
-	/// Aspect ratio (`width / height`, setting rebuilds projection or throws `InvalidArgumentError` if invalid).
-	public f32 aspect { get => self.aspectVal; set {
+	/// Aspect ratio (`width / height`; `@inline @realtime` read; setting rebuilds projection or throws `InvalidArgumentError` if invalid).
+	@get @inline @realtime public f32 aspect() {
+		return self.aspectVal;
+	}
+
+	@set public void aspect(f32 value) {
 		if (self.orthoFlag) {
 			if (!Camera3D.isValidOrthographic(self.orthoSizeVal, value, self.nearVal, self.farVal)) {
 				throw InvalidArgumentError("Camera3D.aspect produces invalid orthographic projection bounds");
@@ -341,7 +357,7 @@ public class Camera3D {
 		self.aspectVal = value;
 		self.dirty = true;
 		self.rebuild();
-	} }
+	}
 	@inline @realtime public f32 nearPlane { get => self.nearVal; }
 	@inline @realtime public f32 farPlane { get => self.farVal; }
 	@inline @realtime public f32 orthoSize { get => self.orthoSizeVal; }

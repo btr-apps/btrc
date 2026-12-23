@@ -1,7 +1,6 @@
 //! Backend: polymorphic `IGpuBackend` contract separating logical `GpuDevice` handles
 //! from concrete execution backends (software reference, Metal, Vulkan, D3D12, WebGPU).
 
-import Library.Core.MemoryRange;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;

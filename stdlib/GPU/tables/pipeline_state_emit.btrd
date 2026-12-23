@@ -5,7 +5,7 @@
 render file;
 
 @render("header",
-	body = "//! Generated GPU pipeline state enums, backend mappings, and shader target metadata. Do not edit.\n\nimport Library.Core.Vector;")
+	body = "//! Generated GPU pipeline state enums, backend mappings, and shader target metadata. Do not edit.")
 render header;
 
 @render("enum_blocks", each = "state_enum", sort = "order", sep = "\n\n",

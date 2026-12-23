@@ -2,9 +2,6 @@
 //! and zero per-frame heap allocations.
 
 import Library.Core.Bytes.Ascii;
-import Library.Core.Error;
-import Library.Core.MemoryRange;
-import Library.Core.Vector;
 import Library.GPU.Device;
 
 /// Lifecycle state of one preallocated readback slot.

@@ -1,9 +1,7 @@
 //! FrameStream: runtime-refresh-paced triple-buffered swapchain ring and frame-timing telemetry.
 
-import Library.Core.Error;
 import Library.Core.Pools.RingWindow;
 import Library.Core.Time.Duration;
-import Library.Core.Vector;
 import Library.System.Clock;
 
 /// Lifecycle state of one swapchain ring slot.

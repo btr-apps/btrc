@@ -7,7 +7,7 @@ render file;
 render header;
 
 @render("enum_def",
-	body = "/// Canonical OS-level UI services outside the retained view tree.\npublic enum UiServiceKind : u8 {{\n{@svc_variants}\n}}\n\n/// Total number of canonical UI services.\npublic const i64 UI_SERVICE_COUNT = 4;")
+	body = "/// Canonical OS-level UI services outside the retained view tree.\npublic enum UiServiceKind : u8 {{\n{@svc_variants}\n}}\n\n/// Total number of canonical UI services.\npublic const i64 UI_SERVICE_COUNT = {@svc_count};")
 render enum_def;
 
 @render("fn_async",
@@ -64,6 +64,12 @@ render sup_other;
 
 @render("svc_variants", each = "service", sort = "code", sep = ",\n", body = "\t{name} = {code}")
 render svc_variants;
+
+@render("first_count", when = "index = 0", body = "{count}")
+render first_count;
+
+@render("svc_count", each = "service", body = "{@first_count}")
+render svc_count;
 
 @render("svc_async_cases", each = "service", sort = "code", sep = "\n", body = "\t\tcase UiServiceKind.{name}:\n\t\t\treturn {async_op};")
 render svc_async_cases;

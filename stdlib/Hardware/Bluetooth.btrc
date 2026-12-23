@@ -209,13 +209,17 @@ public class BleCharacteristic {
 	@inline @realtime public u8 properties { get => self.propsVal; }
 	@inline @realtime public u16 valueHandle { get => self.handleVal; }
 
-	/// Whether notifications/indications are enabled (setting `true` requires `canNotify`).
-	public bool notifying { get => self.notifyingFlag; set {
+	/// Whether notifications/indications are enabled (`@inline @realtime` read; setting `true` requires `canNotify`).
+	@get @inline @realtime public bool notifying() {
+		return self.notifyingFlag;
+	}
+
+	@set public void notifying(bool value) {
 		if (value && !self.canNotify) {
 			throw StateError("BLE characteristic does not support notifications or indications");
 		}
 		self.notifyingFlag = value;
-	} }
+	}
 
 	/// Whether `BleCharProperty.Read` is permitted.
 	@inline @realtime public bool canRead { get => (self.propsVal & u8(BleCharProperty.Read)) != 0; }

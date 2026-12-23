@@ -2,12 +2,7 @@
 //! `WeightedCache`, and `WorkScheduler` with per-frame upload budgets and viewport generation cancellation.
 
 import Library.Core.Collections.WeightedCache;
-import Library.Core.Error;
-import Library.Core.IHashable;
-import Library.Core.Map;
-import Library.Core.MemoryRange;
 import Library.Core.Pools.SlotPool;
-import Library.Core.Vector;
 import Library.System.Sync;
 import Library.System.WorkScheduler;
 

@@ -251,8 +251,12 @@ public class Transform {
 		self.markLocalDirty();
 	} }
 
-	/// Optional parent transform (assigning rejects ancestry cycles or excessive depth with `StateError`).
-	public Transform? parent { get => self.parentRef; set {
+	/// Optional parent transform (`@inline @realtime` read; assigning rejects ancestry cycles or excessive depth with `StateError`).
+	@get @inline @realtime public Transform? parent() {
+		return self.parentRef;
+	}
+
+	@set public void parent(Transform? value) {
 		Transform? cursor = value;
 		i64 depth = 0;
 		while (cursor != null) {
@@ -268,7 +272,7 @@ public class Transform {
 		self.parentRef = value;
 		self.seenParentRev = 0;
 		self.worldDirty = true;
-	} }
+	}
 
 	@inline @realtime public u64 revision { get => self.rev; }
 
@@ -308,15 +312,19 @@ public class Transform {
 		self.worldDirty = true;
 	}
 
-	/// Local rotation as an immutable `Quaternion` (`@noThrow`).
-	@noThrow public Quaternion rotation { get => Quaternion.fromVec4(self.localRot); set {
+	/// Local rotation as an immutable `Quaternion` (`@noThrow` read; `@inline @realtime` write).
+	@get @noThrow public Quaternion rotation() {
+		return Quaternion.fromVec4(self.localRot);
+	}
+
+	@set @inline @realtime public void rotation(Quaternion value) {
 		f32x4 c = value.components;
 		if (c == self.localRot) {
 			return;
 		}
 		self.localRot = c;
 		self.markLocalDirty();
-	} }
+	}
 
 	/// Sets local rotation directly from axis and angle without allocating (`@realtime`).
 	@realtime public void setRotationAxisAngle(f32x3 axis, f32 angleRadians) {

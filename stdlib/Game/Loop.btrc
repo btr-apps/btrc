@@ -53,15 +53,19 @@ public class FixedTimestepClock {
 		self.maxSteps = maxStepsPerFrame;
 	}
 
-	/// Fixed simulation frequency in Hz (setting throws `InvalidArgumentError` unless finite and in `[1.0, 1000.0]`).
-	public f64 fixedHz { get => self.hz; set {
+	/// Fixed simulation frequency in Hz (`@inline @realtime` read; setting throws `InvalidArgumentError` unless finite and in `[1.0, 1000.0]`).
+	@get @inline @realtime public f64 fixedHz() {
+		return self.hz;
+	}
+
+	@set public void fixedHz(f64 value) {
 		if (!Math.isFinite(value) || value < MIN_FIXED_HZ || value > MAX_FIXED_HZ) {
 			throw InvalidArgumentError("FixedTimestepClock fixedHz must be finite and in [1.0, 1000.0]");
 		}
 		self.hz = value;
 		self.stepSec = 1.0 / value;
 		self.interpAlpha = Math.clamp(self.accumSec / self.stepSec, 0.0, 1.0);
-	} }
+	}
 
 	/// Fixed simulation step duration in seconds (`1.0 / fixedHz`).
 	@inline @realtime public f64 fixedStepSec { get => self.stepSec; }

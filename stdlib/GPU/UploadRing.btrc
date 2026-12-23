@@ -1,10 +1,7 @@
 //! UploadRing: preallocated ring-buffered staging uploader with aligned wrap-around,
 //! per-frame byte budget enforcement, monotonic fence-based retirement, and zero steady-state allocations.
 
-import Library.Core.Error;
-import Library.Core.MemoryRange;
 import Library.Core.Pools.RingWindow;
-import Library.Core.Vector;
 
 /// Fixed preallocated frame slot tracking ring bytes bound to one submitted GPU fence.
 class UploadFrameSlot {

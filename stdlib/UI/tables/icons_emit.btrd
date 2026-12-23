@@ -14,7 +14,7 @@ render enums;
 render enum_family;
 
 @render("enum_kind",
-	body = "/// Canonical cross-platform studio and system icons.\npublic enum IconKind : u8 {{\n{@icon_variants}\n}}\n\n/// Total number of canonical icons.\npublic const i64 ICON_KIND_COUNT = 25;")
+	body = "/// Canonical cross-platform studio and system icons.\npublic enum IconKind : u8 {{\n{@icon_variants}\n}}\n\n/// Total number of canonical icons.\npublic const i64 ICON_KIND_COUNT = {@icon_count};")
 render enum_kind;
 
 @render("lookup_fns", body = "{@fn_sf}\n\n{@fn_fl}\n\n{@fn_fd}\n\n{@fn_mat}\n\n{@fn_vec}")
@@ -46,6 +46,12 @@ render fn_for_family;
 
 @render("icon_variants", each = "icon", sort = "code", sep = ",\n", body = "\t{name} = {code}")
 render icon_variants;
+
+@render("first_count", when = "index = 0", body = "{count}")
+render first_count;
+
+@render("icon_count", each = "icon", body = "{@first_count}")
+render icon_count;
 
 @render("sf_cases", each = "icon", sort = "code", sep = "\n", body = "\t\tcase IconKind.{name}:\n\t\t\treturn \"{sf_symbol:escape}\";")
 render sf_cases;
