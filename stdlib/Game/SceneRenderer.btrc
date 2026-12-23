@@ -191,7 +191,7 @@ public class SceneRenderer {
 	/// Synchronizes retained slots with `scene`, doing zero work when revisions are unchanged.
 	public void syncSlots(Scene scene) {
 		Scene? prevScene = self.boundScene;
-		bool sceneChanged = prevScene == null || !prevScene.isSameInstance(scene);
+		bool sceneChanged = prevScene !== scene;
 		bool compDirty = sceneChanged || self.lastCompRev != scene.componentRevision;
 		bool visDirty = compDirty || self.lastVisRev != scene.visibilityRevision;
 		bool xformDirty = compDirty || self.lastXformRev != scene.transformRevision;
@@ -309,10 +309,10 @@ public class SceneRenderer {
 		Camera3D? prevCam = self.boundCamera;
 		GpuDevice? prevDev = self.boundDevice;
 		GpuTexture? prevTarget = self.boundTarget;
-		bool sameScene = prevScene != null && prevScene.isSameInstance(scene) && self.lastCompRev == scene.componentRevision && self.lastVisRev == scene.visibilityRevision && self.lastXformRev == scene.transformRevision;
-		bool sameCam = prevCam != null && prevCam.isSameInstance(camera) && self.lastCamRev == camera.revision;
-		bool sameDev = prevDev != null && prevDev.isSameInstance(device);
-		bool sameTarget = prevTarget != null && prevTarget.isSameInstance(colorTarget) && self.lastLoadOp == loadOp && self.lastClearRgba == clearVec;
+		bool sameScene = prevScene === scene && self.lastCompRev == scene.componentRevision && self.lastVisRev == scene.visibilityRevision && self.lastXformRev == scene.transformRevision;
+		bool sameCam = prevCam === camera && self.lastCamRev == camera.revision;
+		bool sameDev = prevDev === device;
+		bool sameTarget = prevTarget === colorTarget && self.lastLoadOp == loadOp && self.lastClearRgba == clearVec;
 		if (cached != null && sameScene && sameCam && sameDev && sameTarget) {
 			self.cacheHits += 1;
 			return cached;

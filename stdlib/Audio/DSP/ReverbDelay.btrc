@@ -1,16 +1,30 @@
 //! ReverbDelay: preallocated `@dsp` circular delay lines, comb filters, all-pass diffusers,
-//! and Schroeder/Freeverb reverb tank primitives with zero audio-thread allocations.
+//! and Schroeder/Freeverb reverb tank primitives with zero audio-thread allocations and dynamic sample-rate scaling.
 
+import Library.Audio.DSP.AudioMath;
+import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 
-/// Sanitizes an audio sample: rejects NaN/Inf and flushes subnormals (`|x| <= 1e-24`) to `0.0` (`@dsp`).
-@inline @dsp public f32 sanitizeSample(f32 x) {
-	if (!Math.isFinite(f64(x))) {
-		return 0.0;
-	}
-	return (x > 1.0e-24 || x < -1.0e-24) ? x : 0.0;
-}
+/// Maximum supported circular delay line capacity in samples (`33,554,432`, >10 s at 3.072 MHz).
+public const i64 DELAY_LINE_MAX_CAPACITY = 33554432;
+const i64 COMB_FILTER_MAX_LENGTH = 1048576;
+const i64 ALLPASS_MAX_LENGTH = 1048576;
+const f64 REVERB_MAX_PRE_DELAY_SEC = 0.16;
+
+// Sample-rate-independent Schroeder/Freeverb delay times in seconds (stereo spread ~0.52 ms).
+const f64 COMB_L0_SEC = 0.0253061224;
+const f64 COMB_L1_SEC = 0.0269387755;
+const f64 COMB_L2_SEC = 0.0289569161;
+const f64 COMB_L3_SEC = 0.0307482993;
+const f64 COMB_R0_SEC = 0.0258276644;
+const f64 COMB_R1_SEC = 0.0274603175;
+const f64 COMB_R2_SEC = 0.0294784580;
+const f64 COMB_R3_SEC = 0.0312698413;
+const f64 AP_L0_SEC = 0.0126077098;
+const f64 AP_L1_SEC = 0.0100000000;
+const f64 AP_R0_SEC = 0.0131292517;
+const f64 AP_R1_SEC = 0.0105215420;
 
 /// Preallocated power-of-two circular delay line with linear fractional interpolation (`@dsp`).
 public class DelayLine {
@@ -18,15 +32,18 @@ public class DelayLine {
 	i64 mask;
 	i64 writeIdx = 0;
 
-	/// Allocates a circular delay line holding at least `minSamples` samples (rounded to power of 2).
+	/// Allocates a circular delay line holding at least `minSamples` samples (`[1, 33554432]`, rounded to power of 2, minimum 4).
 	public DelayLine(i64 minSamples) {
-		i64 want = Math.clamp(minSamples, 64, 262144);
+		if (minSamples <= 0 || minSamples > DELAY_LINE_MAX_CAPACITY) {
+			throw InvalidArgumentError("DelayLine minSamples must be in [1, 33554432]");
+		}
+		i64 want = minSamples < 4 ? 4 : minSamples;
 		i64 cap = i64(Math.nextPow2(u64(want)));
 		self.buf = MemoryRange.allocate<f32>(cap);
 		self.mask = cap - 1;
 	}
 
-	/// Preallocated ring buffer capacity in samples (`>= 64`).
+	/// Preallocated ring buffer capacity in samples (`>= 4`).
 	@inline @dsp @range(min = 1) public i64 capacity { get {
 		i64 n = self.buf.length;
 		return n >= 1 ? n : 1;
@@ -48,25 +65,31 @@ public class DelayLine {
 		self.writeIdx = (self.writeIdx + 1) & self.mask;
 	}
 
-	/// Reads a linearly interpolated delayed sample `delaySamples` behind the write cursor (`@dsp`).
-	@inline @dsp public f32 readInterpolated(f32 delaySamples) {
+	/// Reads a linearly interpolated delayed sample `delaySamples` (`f64`) behind the write cursor (`@dsp`).
+	/// Uses `f64` index/fractional math so sub-sample precision holds at 768 kHz through 3.072 MHz.
+	@inline @dsp public f32 readInterpolatedF64(f64 delaySamples) {
 		MemoryRange<f32> b = self.buf;
-		f32 maxDelay = f32(self.mask - 1);
-		f32 safe = Math.isFinite(f64(delaySamples)) ? delaySamples : 1.0;
-		f32 d = Math.clamp(safe, f32(1.0), maxDelay);
+		f64 maxDelay = f64(self.mask - 1);
+		f64 safe = Math.isFinite(delaySamples) ? delaySamples : 1.0;
+		f64 d = Math.clamp(safe, 1.0, maxDelay);
 		i64 dInt = i64(d);
-		f32 frac = d - f32(dInt);
+		f64 frac = d - f64(dInt);
 		i64 i0 = (self.writeIdx - dInt) & self.mask;
 		i64 i1 = (i0 - 1) & self.mask;
-		f32 s0 = 0.0;
-		f32 s1 = 0.0;
+		f64 s0 = 0.0;
+		f64 s1 = 0.0;
 		if (i0 >= 0 && i0 < b.length) {
-			s0 = b[i0];
+			s0 = f64(b[i0]);
 		}
 		if (i1 >= 0 && i1 < b.length) {
-			s1 = b[i1];
+			s1 = f64(b[i1]);
 		}
-		return sanitizeSample(s0 + frac * (s1 - s0));
+		return sanitizeSample(f32(s0 + frac * (s1 - s0)));
+	}
+
+	/// Reads a linearly interpolated delayed sample `delaySamples` behind the write cursor (`@dsp`).
+	@inline @dsp public f32 readInterpolated(f32 delaySamples) {
+		return self.readInterpolatedF64(f64(delaySamples));
 	}
 }
 
@@ -76,12 +99,15 @@ public class CombFilter {
 	i64 idx = 0;
 	f32 filterStore = 0.0;
 
+	/// Allocates a comb filter buffer of `length` samples (`[1, 1048576]`).
 	public CombFilter(i64 length) {
-		i64 n = Math.clamp(length, i64(8), i64(131072));
-		self.buf = MemoryRange.allocate<f32>(n);
+		if (length <= 0 || length > COMB_FILTER_MAX_LENGTH) {
+			throw InvalidArgumentError("CombFilter length must be in [1, 1048576]");
+		}
+		self.buf = MemoryRange.allocate<f32>(length);
 	}
 
-	/// Comb delay buffer length in samples (`>= 8`).
+	/// Comb delay buffer length in samples (`>= 1`).
 	@inline @dsp @range(min = 1) public i64 length { get {
 		i64 n = self.buf.length;
 		return n >= 1 ? n : 1;
@@ -128,12 +154,15 @@ public class AllPassDiffuser {
 	MemoryRange<f32> buf;
 	i64 idx = 0;
 
+	/// Allocates an all-pass diffuser buffer of `length` samples (`[1, 1048576]`).
 	public AllPassDiffuser(i64 length) {
-		i64 n = Math.clamp(length, i64(4), i64(65536));
-		self.buf = MemoryRange.allocate<f32>(n);
+		if (length <= 0 || length > ALLPASS_MAX_LENGTH) {
+			throw InvalidArgumentError("AllPassDiffuser length must be in [1, 1048576]");
+		}
+		self.buf = MemoryRange.allocate<f32>(length);
 	}
 
-	/// Diffuser delay buffer length in samples (`>= 4`).
+	/// Diffuser delay buffer length in samples (`>= 1`).
 	@inline @dsp @range(min = 1) public i64 length { get {
 		i64 n = self.buf.length;
 		return n >= 1 ? n : 1;
@@ -189,25 +218,32 @@ public class ReverbTank {
 	AllPassDiffuser apR0;
 	AllPassDiffuser apR1;
 
+	private static i64 scaledDelaySamples(f64 delaySec, f64 sampleRate, f64 scaleFactor) {
+		i64 n = i64(Math.round(delaySec * sampleRate * scaleFactor));
+		return Math.clamp(n, i64(4), COMB_FILTER_MAX_LENGTH);
+	}
+
+	/// Creates a stereo reverb tank scaled dynamically to `sampleRate` Hz and `scaleFactor` in `(0.0, 4.0]`.
 	public ReverbTank(f64 sampleRate, f64 scaleFactor = 1.0) {
-		f64 sr = Math.isFinite(sampleRate) ? Math.clamp(sampleRate, 1000.0, 768000.0) : 48000.0;
-		f64 sf = Math.isFinite(scaleFactor) ? Math.clamp(scaleFactor, 0.25, 4.0) : 1.0;
-		f64 srScale = (sr / 44100.0) * sf;
-		i64 maxPre = i64(Math.ceil(0.16 * sr)) + 16;
+		requireValidSampleRate(sampleRate, "ReverbTank");
+		if (!Math.isFinite(scaleFactor) || scaleFactor <= 0.0 || scaleFactor > 4.0) {
+			throw InvalidArgumentError("ReverbTank scaleFactor must be finite and in (0.0, 4.0]");
+		}
+		i64 maxPre = Math.clamp(i64(Math.ceil(REVERB_MAX_PRE_DELAY_SEC * sampleRate)) + 16, i64(16), DELAY_LINE_MAX_CAPACITY);
 		self.preDelayL = DelayLine(maxPre);
 		self.preDelayR = DelayLine(maxPre);
-		self.combL0 = CombFilter(i64(Math.round(1116.0 * srScale)));
-		self.combL1 = CombFilter(i64(Math.round(1188.0 * srScale)));
-		self.combL2 = CombFilter(i64(Math.round(1277.0 * srScale)));
-		self.combL3 = CombFilter(i64(Math.round(1356.0 * srScale)));
-		self.combR0 = CombFilter(i64(Math.round(1139.0 * srScale)));
-		self.combR1 = CombFilter(i64(Math.round(1211.0 * srScale)));
-		self.combR2 = CombFilter(i64(Math.round(1300.0 * srScale)));
-		self.combR3 = CombFilter(i64(Math.round(1379.0 * srScale)));
-		self.apL0 = AllPassDiffuser(i64(Math.round(556.0 * srScale)));
-		self.apL1 = AllPassDiffuser(i64(Math.round(441.0 * srScale)));
-		self.apR0 = AllPassDiffuser(i64(Math.round(579.0 * srScale)));
-		self.apR1 = AllPassDiffuser(i64(Math.round(464.0 * srScale)));
+		self.combL0 = CombFilter(ReverbTank.scaledDelaySamples(COMB_L0_SEC, sampleRate, scaleFactor));
+		self.combL1 = CombFilter(ReverbTank.scaledDelaySamples(COMB_L1_SEC, sampleRate, scaleFactor));
+		self.combL2 = CombFilter(ReverbTank.scaledDelaySamples(COMB_L2_SEC, sampleRate, scaleFactor));
+		self.combL3 = CombFilter(ReverbTank.scaledDelaySamples(COMB_L3_SEC, sampleRate, scaleFactor));
+		self.combR0 = CombFilter(ReverbTank.scaledDelaySamples(COMB_R0_SEC, sampleRate, scaleFactor));
+		self.combR1 = CombFilter(ReverbTank.scaledDelaySamples(COMB_R1_SEC, sampleRate, scaleFactor));
+		self.combR2 = CombFilter(ReverbTank.scaledDelaySamples(COMB_R2_SEC, sampleRate, scaleFactor));
+		self.combR3 = CombFilter(ReverbTank.scaledDelaySamples(COMB_R3_SEC, sampleRate, scaleFactor));
+		self.apL0 = AllPassDiffuser(ReverbTank.scaledDelaySamples(AP_L0_SEC, sampleRate, scaleFactor));
+		self.apL1 = AllPassDiffuser(ReverbTank.scaledDelaySamples(AP_L1_SEC, sampleRate, scaleFactor));
+		self.apR0 = AllPassDiffuser(ReverbTank.scaledDelaySamples(AP_R0_SEC, sampleRate, scaleFactor));
+		self.apR1 = AllPassDiffuser(ReverbTank.scaledDelaySamples(AP_R1_SEC, sampleRate, scaleFactor));
 	}
 
 	@dsp public void reset() {

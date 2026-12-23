@@ -1,30 +1,34 @@
-//! InputMap: action, axis, chord, input-buffer, and coyote-time layer over
-//! `Library.Hardware.Gamepad` plus keyboard and pointer state with `@realtime` ticking.
+//! InputMap: genre-agnostic user-defined `u32` action, axis, chord, and per-action input-buffer
+//! layer over `Library.Hardware.Gamepad` plus keyboard and pointer state with `@realtime` ticking.
 //! ```btrc ignore
-//! import Library.Game.GameTables;
 //! import Library.Game.InputMap;
 //! import Library.Hardware.Gamepad;
 //! import Library.Hardware.GamepadTables;
 //!
 //! void main() {
-//! 	InputMap input = InputMap.withDefaults();
+//! 	const u32 ACT_CONFIRM = 1;
+//! 	InputMap input = InputMap();
+//! 	input.registerAction(ACT_CONFIRM, 0.12);
+//! 	input.bindGamepadButton(ACT_CONFIRM, GamepadButton.A);
 //! 	GamepadState gp = GamepadState();
 //! 	gp.setButton(GamepadButton.A, true);
 //! 	input.tick(0.016, gp);
-//! 	Console.print(input.justPressed(InputAction.Jump)); // => true
+//! 	Console.print(input.justPressed(ACT_CONFIRM)); // => true
 //! }
 //! ```
 
+import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
-import Library.Game.GameTables;
 import Library.Game.Math3D;
 import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
 
 const i64 KEY_CODE_SLOTS = 64;
 const i64 POINTER_BUTTON_SLOTS = 8;
+const i64 MAX_ACTION_HASH_BUCKETS = 1048576;
+const i64 MAX_ACTIONS = 524288; // MAX_ACTION_HASH_BUCKETS / 2 (load factor <= 0.5)
 const f64 STALE_BUFFER_AGE = 1.0e9;
 
 /// Canonical keyboard key code for declarative input bindings.
@@ -33,115 +37,245 @@ public enum KeyCode : u16 { A = 0, B = 1, C = 2, D = 3, E = 4, F = 5, G = 6, H =
 /// Canonical pointer / mouse button identifier.
 public enum PointerButton : u8 { Left = 0, Right = 1, Middle = 2, Back = 3, Forward = 4 }
 
-/// Declarative input binding source targeting a digital action or continuous axis.
+/// Declarative input binding source targeting a user-defined `u32` digital action or continuous axis.
 public enum InputBinding { GamepadBtn(GamepadButton button), GamepadAxisThreshold(GamepadAxis axis, f32 threshold, bool positive), GamepadAxisDirect(GamepadAxis axis, f32 scale, f32 deadzone), GamepadChord(GamepadButton modifier, GamepadButton trigger), Key(KeyCode key), KeyAxis(KeyCode negativeKey, KeyCode positiveKey), KeyChord(KeyCode modifier, KeyCode trigger), PointerBtn(PointerButton button) }
 
-/// Internal binding entry pairing a target `InputAction` with its `InputBinding` source.
 class ActionBindingEntry {
-	InputAction targetAction;
+	i64 slotIdx;
 	InputBinding sourceBinding;
 
-	ActionBindingEntry(InputAction action, InputBinding binding) {
-		self.targetAction = action;
+	ActionBindingEntry(i64 slotIndex, InputBinding binding) {
+		self.slotIdx = slotIndex;
 		self.sourceBinding = binding;
 	}
-
-	@inline @realtime public InputAction action { get => self.targetAction; }
-	@inline @realtime public InputBinding binding { get => self.sourceBinding; }
 }
 
-/// Zero-allocation `@realtime` action/axis/chord input evaluator with jump buffering and coyote-time windows.
+/// Zero-allocation `@realtime` input evaluator parameterized by user-defined `u32` action IDs
+/// with per-action configurable input-buffer windows.
 public class InputMap {
-	i64 actionCount;
+	Vector<u32> actionIds;
 	Vector<ActionBindingEntry> bindings;
+	MemoryRange<u32> idHashKeys;
+	MemoryRange<i32> idHashSlots;
+	MemoryRange<u8> idHashUsed;
+	u64 idHashMask;
 	MemoryRange<u8> prevDown;
 	MemoryRange<u8> currDown;
 	MemoryRange<f32> currAxis;
 	MemoryRange<f64> pressAgeSec;
+	MemoryRange<f64> bufferWindowSec;
 	MemoryRange<u8> bufferPending;
 	MemoryRange<u8> keyDown;
 	MemoryRange<u8> pointerDown;
 	f32x2 ptrPos = f32x2(0.0, 0.0);
 	f32x2 ptrPrevPos = f32x2(0.0, 0.0);
 	f32x2 ptrDelta = f32x2(0.0, 0.0);
-	bool groundedFlag = false;
-	f64 coyoteRemainingSec = 0.0;
 
-	/// Creates an empty input map with preallocated flat action state arrays.
-	public InputMap() {
-		i64 count = inputActionCount();
-		self.actionCount = count;
+	/// Creates an empty input map with optional initial action slot capacity (`[0, 524288]`).
+	public InputMap(i64 initialCapacity = 16) {
+		if (initialCapacity < 0 || initialCapacity > MAX_ACTIONS) {
+			throw InvalidArgumentError("InputMap initialCapacity must be in [0, 524288]");
+		}
+		i64 cap = initialCapacity < 8 ? 8 : initialCapacity;
+		i64 hashCap = i64(Math.nextPow2(u64(cap * 2)));
+		self.actionIds = Vector<u32>(cap);
 		self.bindings = Vector<ActionBindingEntry>();
-		self.prevDown = MemoryRange.allocate<u8>(count);
-		self.currDown = MemoryRange.allocate<u8>(count);
-		self.currAxis = MemoryRange.allocate<f32>(count);
-		MemoryRange<f64> ages = MemoryRange.allocate<f64>(count);
+		self.idHashKeys = MemoryRange.allocate<u32>(hashCap);
+		self.idHashSlots = MemoryRange.allocate<i32>(hashCap);
+		self.idHashUsed = MemoryRange.allocate<u8>(hashCap);
+		self.idHashMask = u64(hashCap - 1);
+		self.prevDown = MemoryRange.allocate<u8>(cap);
+		self.currDown = MemoryRange.allocate<u8>(cap);
+		self.currAxis = MemoryRange.allocate<f32>(cap);
+		MemoryRange<f64> ages = MemoryRange.allocate<f64>(cap);
 		ages.fill(STALE_BUFFER_AGE);
 		self.pressAgeSec = ages;
-		self.bufferPending = MemoryRange.allocate<u8>(count);
+		self.bufferWindowSec = MemoryRange.allocate<f64>(cap);
+		self.bufferPending = MemoryRange.allocate<u8>(cap);
 		self.keyDown = MemoryRange.allocate<u8>(KEY_CODE_SLOTS);
 		self.pointerDown = MemoryRange.allocate<u8>(POINTER_BUTTON_SLOTS);
 	}
 
-	/// Creates an `InputMap` populated with standard gamepad, keyboard (WASD/Arrows/Space), and pointer defaults.
-	public static InputMap withDefaults() {
-		InputMap m = InputMap();
-		m.bindDefaultGamepad();
-		m.bindDefaultKeyboard();
-		m.bind(InputAction.PrimaryAction, InputBinding.PointerBtn(PointerButton.Left));
-		m.bind(InputAction.SecondaryAction, InputBinding.PointerBtn(PointerButton.Right));
-		return m;
-	}
-
+	@inline @realtime @range(min = 0) public i64 actionCount { get => self.actionIds.length; }
 	@inline @realtime @range(min = 0) public i64 bindingCount { get => self.bindings.length; }
 	@inline @realtime public f32x2 pointerPosition { get => self.ptrPos; }
 	@inline @realtime public f32x2 pointerDelta { get => self.ptrDelta; }
-	@inline @realtime public bool isGrounded { get => self.groundedFlag; }
-	@inline @realtime public f64 coyoteTimeRemainingSec { get => self.coyoteRemainingSec; }
-	@inline @realtime public bool canCoyoteJump { get => self.groundedFlag || self.coyoteRemainingSec > 0.0; }
 
-	/// Adds a binding mapping `binding` to `action`.
-	public void bind(InputAction action, InputBinding binding) {
-		self.bindings.push(ActionBindingEntry(action, binding));
+	@inline @realtime private i64 findSlot(u32 actionId) {
+		MemoryRange<u8> used = self.idHashUsed;
+		MemoryRange<u32> keys = self.idHashKeys;
+		MemoryRange<i32> slots = self.idHashSlots;
+		i64 cap = used.length;
+		if (cap <= 0 || keys.length != cap || slots.length != cap) {
+			return -1;
+		}
+		u64 h = u64(actionId) * 0x9E3779B97F4A7C15;
+		i64 pos = i64((h ^ (h >> 32)) & self.idHashMask);
+		for (i64 step = 0; step < cap; step += 1) {
+			if (pos < 0 || pos >= used.length || pos >= keys.length || pos >= slots.length) {
+				break;
+			}
+			if (used[pos] == u8(0)) {
+				return -1;
+			}
+			if (keys[pos] == actionId) {
+				return i64(slots[pos]);
+			}
+			pos = i64((u64(pos) + 1) & self.idHashMask);
+		}
+		return -1;
 	}
 
-	/// Clears all registered bindings.
+	/// Returns whether `actionId` has been registered (`@inline @realtime`).
+	@inline @realtime public bool hasAction(u32 actionId) {
+		return self.findSlot(actionId) >= 0;
+	}
+
+	private void growActionStorage(i64 nextCap) {
+		i64 oldLen = self.actionIds.length;
+		MemoryRange<u8> nPrev = MemoryRange.allocate<u8>(nextCap);
+		MemoryRange<u8> nCurr = MemoryRange.allocate<u8>(nextCap);
+		MemoryRange<f32> nAxis = MemoryRange.allocate<f32>(nextCap);
+		MemoryRange<f64> nAge = MemoryRange.allocate<f64>(nextCap);
+		nAge.fill(STALE_BUFFER_AGE);
+		MemoryRange<f64> nWin = MemoryRange.allocate<f64>(nextCap);
+		MemoryRange<u8> nPend = MemoryRange.allocate<u8>(nextCap);
+		if (oldLen > 0) {
+			nPrev.copyRange(0, self.prevDown, 0, oldLen);
+			nCurr.copyRange(0, self.currDown, 0, oldLen);
+			nAxis.copyRange(0, self.currAxis, 0, oldLen);
+			nAge.copyRange(0, self.pressAgeSec, 0, oldLen);
+			nWin.copyRange(0, self.bufferWindowSec, 0, oldLen);
+			nPend.copyRange(0, self.bufferPending, 0, oldLen);
+		}
+		self.prevDown = nPrev;
+		self.currDown = nCurr;
+		self.currAxis = nAxis;
+		self.pressAgeSec = nAge;
+		self.bufferWindowSec = nWin;
+		self.bufferPending = nPend;
+	}
+
+	private void rehashActionIds(i64 targetCap) {
+		i64 cap = i64(Math.nextPow2(u64(Math.clamp(targetCap, 16, MAX_ACTION_HASH_BUCKETS))));
+		MemoryRange<u32> nKeys = MemoryRange.allocate<u32>(cap);
+		MemoryRange<i32> nSlots = MemoryRange.allocate<i32>(cap);
+		MemoryRange<u8> nUsed = MemoryRange.allocate<u8>(cap);
+		u64 mask = u64(cap - 1);
+		for (i64 i = 0; i < self.actionIds.length; i += 1) {
+			u32 aid = self.actionIds[i];
+			u64 h = u64(aid) * 0x9E3779B97F4A7C15;
+			i64 pos = i64((h ^ (h >> 32)) & mask);
+			while (nUsed[pos] != u8(0)) {
+				pos = i64((u64(pos) + 1) & mask);
+			}
+			nUsed[pos] = u8(1);
+			nKeys[pos] = aid;
+			nSlots[pos] = i32(i);
+		}
+		self.idHashKeys = nKeys;
+		self.idHashSlots = nSlots;
+		self.idHashUsed = nUsed;
+		self.idHashMask = mask;
+	}
+
+	private i64 ensureActionSlot(u32 actionId) {
+		i64 existing = self.findSlot(actionId);
+		if (existing >= 0) {
+			return existing;
+		}
+		i64 slot = self.actionIds.length;
+		if (slot >= MAX_ACTIONS) {
+			throw StateError("InputMap action capacity exceeded");
+		}
+		if (slot >= self.prevDown.length) {
+			self.growActionStorage(Math.max(8, self.prevDown.length * 2));
+		}
+		self.actionIds.push(actionId);
+		if ((self.actionIds.length + 1) * 2 >= self.idHashUsed.length) {
+			self.rehashActionIds(self.idHashUsed.length * 2);
+		} else {
+			u64 h = u64(actionId) * 0x9E3779B97F4A7C15;
+			i64 pos = i64((h ^ (h >> 32)) & self.idHashMask);
+			for (i64 step = 0; step < self.idHashUsed.length; step += 1) {
+				if (self.idHashUsed[pos] == u8(0)) {
+					self.idHashUsed[pos] = u8(1);
+					self.idHashKeys[pos] = actionId;
+					self.idHashSlots[pos] = i32(slot);
+					break;
+				}
+				pos = i64((u64(pos) + 1) & self.idHashMask);
+			}
+		}
+		return slot;
+	}
+
+	/// Registers user-defined `actionId` with default input-buffer window `bufferSeconds` (`>= 0.0`).
+	public void registerAction(u32 actionId, f64 bufferSeconds = 0.0) {
+		if (!Math.isFinite(bufferSeconds) || bufferSeconds < 0.0) {
+			throw InvalidArgumentError("InputMap.registerAction: bufferSeconds must be finite and non-negative");
+		}
+		i64 slot = self.ensureActionSlot(actionId);
+		if (slot >= 0 && slot < self.bufferWindowSec.length) {
+			self.bufferWindowSec[slot] = bufferSeconds;
+		}
+	}
+
+	/// Adds an arbitrary `InputBinding` targeting user-defined `actionId` (auto-registering if absent).
+	public void bind(u32 actionId, InputBinding binding) {
+		i64 slot = self.ensureActionSlot(actionId);
+		self.bindings.push(ActionBindingEntry(slot, binding));
+	}
+
+	/// Binds a keyboard key to `actionId`.
+	public void bindKey(u32 actionId, KeyCode key) {
+		self.bind(actionId, InputBinding.Key(key));
+	}
+
+	/// Binds a negative/positive keyboard key pair as a `[-1, 1]` axis on `actionId`.
+	public void bindKeyAxis(u32 actionId, KeyCode negativeKey, KeyCode positiveKey) {
+		self.bind(actionId, InputBinding.KeyAxis(negativeKey, positiveKey));
+	}
+
+	/// Binds a two-key chord `(modifier, trigger)` to `actionId`.
+	public void bindKeyChord(u32 actionId, KeyCode modifier, KeyCode trigger) {
+		self.bind(actionId, InputBinding.KeyChord(modifier, trigger));
+	}
+
+	/// Binds a standard gamepad button to `actionId`.
+	public void bindGamepadButton(u32 actionId, GamepadButton button) {
+		self.bind(actionId, InputBinding.GamepadBtn(button));
+	}
+
+	/// Binds a standard gamepad analog axis to `actionId` with `scale` and per-binding `deadzone`.
+	public void bindGamepadAxis(u32 actionId, GamepadAxis axis, f32 scale = 1.0, f32 deadzone = 0.15) {
+		if (!Math.isFinite(f64(scale)) || !Math.isFinite(f64(deadzone)) || deadzone < 0.0 || deadzone >= 1.0) {
+			throw InvalidArgumentError("InputMap.bindGamepadAxis: scale must be finite and deadzone in [0.0, 1.0)");
+		}
+		self.bind(actionId, InputBinding.GamepadAxisDirect(axis, scale, deadzone));
+	}
+
+	/// Binds a gamepad axis threshold (`>= threshold` or `<= -threshold`) to `actionId`.
+	public void bindGamepadAxisThreshold(u32 actionId, GamepadAxis axis, f32 threshold = 0.5, bool positive = true) {
+		if (!Math.isFinite(f64(threshold)) || threshold <= 0.0 || threshold >= 1.0) {
+			throw InvalidArgumentError("InputMap.bindGamepadAxisThreshold: threshold must be finite and in (0.0, 1.0)");
+		}
+		self.bind(actionId, InputBinding.GamepadAxisThreshold(axis, threshold, positive));
+	}
+
+	/// Binds a two-button gamepad chord `(modifier, trigger)` to `actionId`.
+	public void bindGamepadChord(u32 actionId, GamepadButton modifier, GamepadButton trigger) {
+		self.bind(actionId, InputBinding.GamepadChord(modifier, trigger));
+	}
+
+	/// Binds a pointer button to `actionId`.
+	public void bindPointerButton(u32 actionId, PointerButton button) {
+		self.bind(actionId, InputBinding.PointerBtn(button));
+	}
+
+	/// Clears all registered bindings while keeping registered actions intact.
 	public void clearBindings() {
 		self.bindings.clear();
-	}
-
-	/// Registers canonical standard gamepad bindings for movement, look, jump, actions, and menus.
-	public void bindDefaultGamepad() {
-		self.bind(InputAction.MoveX, InputBinding.GamepadAxisDirect(GamepadAxis.LeftX, 1.0, 0.15));
-		self.bind(InputAction.MoveY, InputBinding.GamepadAxisDirect(GamepadAxis.LeftY, 1.0, 0.15));
-		self.bind(InputAction.LookX, InputBinding.GamepadAxisDirect(GamepadAxis.RightX, 1.0, 0.15));
-		self.bind(InputAction.LookY, InputBinding.GamepadAxisDirect(GamepadAxis.RightY, 1.0, 0.15));
-		self.bind(InputAction.Jump, InputBinding.GamepadBtn(GamepadButton.A));
-		self.bind(InputAction.PrimaryAction, InputBinding.GamepadBtn(GamepadButton.X));
-		self.bind(InputAction.PrimaryAction, InputBinding.GamepadAxisThreshold(GamepadAxis.RightTrigger, 0.35, true));
-		self.bind(InputAction.SecondaryAction, InputBinding.GamepadBtn(GamepadButton.B));
-		self.bind(InputAction.SecondaryAction, InputBinding.GamepadAxisThreshold(GamepadAxis.LeftTrigger, 0.35, true));
-		self.bind(InputAction.Interact, InputBinding.GamepadBtn(GamepadButton.Y));
-		self.bind(InputAction.Sprint, InputBinding.GamepadBtn(GamepadButton.L3));
-		self.bind(InputAction.Crouch, InputBinding.GamepadBtn(GamepadButton.R3));
-		self.bind(InputAction.Pause, InputBinding.GamepadBtn(GamepadButton.Start));
-		self.bind(InputAction.MenuConfirm, InputBinding.GamepadBtn(GamepadButton.A));
-		self.bind(InputAction.MenuCancel, InputBinding.GamepadBtn(GamepadButton.B));
-	}
-
-	/// Registers canonical WASD / arrow / space / enter / escape keyboard bindings.
-	public void bindDefaultKeyboard() {
-		self.bind(InputAction.MoveX, InputBinding.KeyAxis(KeyCode.A, KeyCode.D));
-		self.bind(InputAction.MoveX, InputBinding.KeyAxis(KeyCode.Left, KeyCode.Right));
-		self.bind(InputAction.MoveY, InputBinding.KeyAxis(KeyCode.S, KeyCode.W));
-		self.bind(InputAction.MoveY, InputBinding.KeyAxis(KeyCode.Down, KeyCode.Up));
-		self.bind(InputAction.Jump, InputBinding.Key(KeyCode.Space));
-		self.bind(InputAction.Interact, InputBinding.Key(KeyCode.E));
-		self.bind(InputAction.Sprint, InputBinding.Key(KeyCode.LeftShift));
-		self.bind(InputAction.Crouch, InputBinding.Key(KeyCode.LeftControl));
-		self.bind(InputAction.Pause, InputBinding.Key(KeyCode.Escape));
-		self.bind(InputAction.MenuConfirm, InputBinding.Key(KeyCode.Enter));
-		self.bind(InputAction.MenuCancel, InputBinding.Key(KeyCode.Escape));
 	}
 
 	/// Updates live keyboard state for `key` without allocating (`@inline @realtime`).
@@ -170,30 +304,16 @@ public class InputMap {
 		self.ptrPos = pos;
 	}
 
-	/// Updates character ground contact state, refreshing (or clearing with `0.0`) the coyote-time grace window (`@inline @realtime`).
-	@inline @realtime public void setGrounded(bool grounded, f64 coyoteWindowSec = 0.12) {
-		self.groundedFlag = grounded;
-		if (grounded && Math.isFinite(coyoteWindowSec) && coyoteWindowSec >= 0.0) {
-			self.coyoteRemainingSec = coyoteWindowSec;
-		}
-	}
-
 	@inline @realtime private bool isKeyDown(KeyCode key) {
 		i64 idx = i64(u16(key));
 		MemoryRange<u8> ks = self.keyDown;
-		if (idx < 0 || idx >= ks.length) {
-			return false;
-		}
-		return ks[idx] != u8(0);
+		return idx >= 0 && idx < ks.length && ks[idx] != u8(0);
 	}
 
 	@inline @realtime private bool isPointerDown(PointerButton btn) {
 		i64 idx = i64(u8(btn));
 		MemoryRange<u8> ps = self.pointerDown;
-		if (idx < 0 || idx >= ps.length) {
-			return false;
-		}
-		return ps[idx] != u8(0);
+		return idx >= 0 && idx < ps.length && ps[idx] != u8(0);
 	}
 
 	@inline @realtime private void accumulateAxis(i64 idx, f32 value) {
@@ -213,24 +333,31 @@ public class InputMap {
 		}
 	}
 
-	/// Samples all bindings against `gamepad`, keyboard, and pointer state, advancing edge/buffer/coyote timers (`@realtime`).
-	@realtime public void tick(f64 dtSec, GamepadState? gamepad = null) {
-		self.tickInternal(dtSec, gamepad, false);
-	}
-
-	@realtime private void tickInternal(f64 dtSec, GamepadState? gamepad, bool gamepadPreFiltered) {
+	/// Samples all bindings against `gamepad`, keyboard, and pointer state, advancing edge and buffer timers (`@realtime`).
+	/// When `stickDeadzone > 0.0`, stick axes are filtered once with `applyDeadzone(..., deadzoneMode)` without allocating.
+	@realtime public void tick(f64 dtSec, GamepadState? gamepad = null, f32 stickDeadzone = 0.0, DeadzoneMode deadzoneMode = DeadzoneMode.Radial) {
 		f64 dt = (Math.isFinite(dtSec) && dtSec >= 0.0) ? dtSec : 0.0;
 		self.ptrDelta = self.ptrPos - self.ptrPrevPos;
 		self.ptrPrevPos = self.ptrPos;
-		if (!self.groundedFlag && self.coyoteRemainingSec > 0.0) {
-			self.coyoteRemainingSec = Math.max(0.0, self.coyoteRemainingSec - dt);
+		bool useStickDz = gamepad != null && Math.isFinite(f64(stickDeadzone)) && stickDeadzone > f32(0.0);
+		f32 fLeftX = 0.0;
+		f32 fLeftY = 0.0;
+		f32 fRightX = 0.0;
+		f32 fRightY = 0.0;
+		if (gamepad != null && useStickDz) {
+			var (lx, ly) = applyDeadzone(gamepad[GamepadAxis.LeftX], gamepad[GamepadAxis.LeftY], stickDeadzone, deadzoneMode);
+			var (rx, ry) = applyDeadzone(gamepad[GamepadAxis.RightX], gamepad[GamepadAxis.RightY], stickDeadzone, deadzoneMode);
+			fLeftX = lx;
+			fLeftY = ly;
+			fRightX = rx;
+			fRightY = ry;
 		}
 		MemoryRange<u8> prev = self.prevDown;
 		MemoryRange<u8> cur = self.currDown;
 		MemoryRange<f32> axes = self.currAxis;
 		MemoryRange<f64> ages = self.pressAgeSec;
 		MemoryRange<u8> pend = self.bufferPending;
-		i64 n = self.actionCount;
+		i64 n = self.actionIds.length;
 		for (i64 i = 0; i < n; i += 1) {
 			if (i < prev.length && i < cur.length) {
 				prev[i] = cur[i];
@@ -240,8 +367,7 @@ public class InputMap {
 				axes[i] = 0.0;
 			}
 			if (i < ages.length) {
-				f64 nextAge = ages[i] + dt;
-				ages[i] = Math.min(nextAge, STALE_BUFFER_AGE);
+				ages[i] = Math.min(ages[i] + dt, STALE_BUFFER_AGE);
 			}
 		}
 		Vector<ActionBindingEntry> list = self.bindings;
@@ -250,8 +376,8 @@ public class InputMap {
 				break;
 			}
 			ActionBindingEntry entry = list[i];
-			i64 actIdx = i64(inputActionIndex(entry.action));
-			switch (entry.binding) {
+			i64 actIdx = entry.slotIdx;
+			switch (entry.sourceBinding) {
 				case InputBinding.GamepadBtn(btn):
 					if (gamepad != null && gamepad.isPressed(btn)) {
 						self.markDown(actIdx);
@@ -269,8 +395,25 @@ public class InputMap {
 					}
 				case InputBinding.GamepadAxisDirect(axis, scale, dz):
 					if (gamepad != null) {
-						f32 raw = gamepad[axis];
-						f32 filtered = gamepadPreFiltered ? raw : (gamepadAxisIsTrigger(axis) ? applyTriggerDeadzone(raw, dz) : applyAxialDeadzone(raw, dz));
+						f32 filtered = 0.0;
+						if (gamepadAxisIsTrigger(axis)) {
+							filtered = applyTriggerDeadzone(gamepad[axis], dz);
+						} else if (useStickDz) {
+							switch (axis) {
+								case GamepadAxis.LeftX:
+									filtered = fLeftX;
+								case GamepadAxis.LeftY:
+									filtered = fLeftY;
+								case GamepadAxis.RightX:
+									filtered = fRightX;
+								case GamepadAxis.RightY:
+									filtered = fRightY;
+								default:
+									filtered = applyAxialDeadzone(gamepad[axis], dz);
+							}
+						} else {
+							filtered = applyAxialDeadzone(gamepad[axis], dz);
+						}
 						f32 sc = Math.isFinite(f64(scale)) ? scale : f32(1.0);
 						f32 out = filtered * sc;
 						self.accumulateAxis(actIdx, out);
@@ -324,24 +467,16 @@ public class InputMap {
 		}
 	}
 
-	/// Convenience helper pulling a deadzone-filtered `GamepadState` from `GamepadManager` and advancing `tick`.
-	/// When `stickDeadzone > 0.0`, binding-level deadzones are skipped so deadzone filtering is applied exactly once.
-	public void tickFromManager(f64 dtSec, GamepadManager manager, i32 deviceId, f32 stickDeadzone = 0.15, DeadzoneMode mode = DeadzoneMode.Radial) {
-		f32 dz = (Math.isFinite(f64(stickDeadzone)) && stickDeadzone > f32(0.0)) ? stickDeadzone : f32(0.0);
-		GamepadState? st = manager.state(deviceId, dz, mode);
-		self.tickInternal(dtSec, st, dz > f32(0.0));
-	}
-
-	/// Whether `action` is currently active (`@inline @realtime`).
-	@inline @realtime public bool isPressed(InputAction action) {
-		i64 idx = i64(inputActionIndex(action));
+	/// Whether `actionId` is currently active (`@inline @realtime`).
+	@inline @realtime public bool isPressed(u32 actionId) {
+		i64 idx = self.findSlot(actionId);
 		MemoryRange<u8> cur = self.currDown;
 		return idx >= 0 && idx < cur.length && cur[idx] != u8(0);
 	}
 
-	/// Whether `action` transitioned from released to pressed on the current tick (`@inline @realtime`).
-	@inline @realtime public bool justPressed(InputAction action) {
-		i64 idx = i64(inputActionIndex(action));
+	/// Whether `actionId` transitioned from released to pressed on the current tick (`@inline @realtime`).
+	@inline @realtime public bool justPressed(u32 actionId) {
+		i64 idx = self.findSlot(actionId);
 		MemoryRange<u8> cur = self.currDown;
 		MemoryRange<u8> prev = self.prevDown;
 		if (idx < 0 || idx >= cur.length || idx >= prev.length) {
@@ -350,9 +485,9 @@ public class InputMap {
 		return cur[idx] != u8(0) && prev[idx] == u8(0);
 	}
 
-	/// Whether `action` transitioned from pressed to released on the current tick (`@inline @realtime`).
-	@inline @realtime public bool justReleased(InputAction action) {
-		i64 idx = i64(inputActionIndex(action));
+	/// Whether `actionId` transitioned from pressed to released on the current tick (`@inline @realtime`).
+	@inline @realtime public bool justReleased(u32 actionId) {
+		i64 idx = self.findSlot(actionId);
 		MemoryRange<u8> cur = self.currDown;
 		MemoryRange<u8> prev = self.prevDown;
 		if (idx < 0 || idx >= cur.length || idx >= prev.length) {
@@ -361,9 +496,9 @@ public class InputMap {
 		return cur[idx] == u8(0) && prev[idx] != u8(0);
 	}
 
-	/// Current normalized value of `action` in `[-1.0, 1.0]` (`@inline @realtime`).
-	@inline @realtime public f32 axisValue(InputAction action) {
-		i64 idx = i64(inputActionIndex(action));
+	/// Current normalized value of `actionId` in `[-1.0, 1.0]` (`@inline @realtime`).
+	@inline @realtime public f32 axisValue(u32 actionId) {
+		i64 idx = self.findSlot(actionId);
 		MemoryRange<f32> axes = self.currAxis;
 		if (idx < 0 || idx >= axes.length) {
 			return 0.0;
@@ -371,24 +506,27 @@ public class InputMap {
 		return axes[idx];
 	}
 
-	/// Combined `(MoveX, MoveY)` stick/keyboard movement vector clamped to unit radius (`@realtime`).
-	@realtime public f32x2 moveVector { get {
-		f32x2 v = f32x2(self.axisValue(InputAction.MoveX), self.axisValue(InputAction.MoveY));
+	/// Combines any two user-defined axis actions `(xActionId, yActionId)` into a 2D vector clamped to unit radius (`@realtime`).
+	@realtime public f32x2 axisVector2D(u32 xActionId, u32 yActionId) {
+		f32x2 v = f32x2(self.axisValue(xActionId), self.axisValue(yActionId));
 		f64 len2 = f64(dot(v, v));
 		if (len2 > 1.0) {
 			return v * f32(1.0 / Math.sqrt(len2));
 		}
 		return v;
-	} }
+	}
 
-	/// Whether an unconsumed press of `action` occurred within `windowSec` (or default table window when `null`, `@inline @realtime`).
-	/// Rejects negative or non-finite explicit windows by returning `false`.
-	@inline @realtime public bool hasBuffered(InputAction action, f64? windowSec = null) {
-		f64 win = windowSec || inputActionDefaultBufferSec(action);
+	/// Whether an unconsumed press of `actionId` occurred within `windowSec` (or registered per-action window when `null`, `@inline @realtime`).
+	@inline @realtime public bool hasBuffered(u32 actionId, f64? windowSec = null) {
+		i64 idx = self.findSlot(actionId);
+		MemoryRange<f64> wins = self.bufferWindowSec;
+		if (idx < 0 || idx >= wins.length) {
+			return false;
+		}
+		f64 win = windowSec || wins[idx];
 		if (!Math.isFinite(win) || win < 0.0) {
 			return false;
 		}
-		i64 idx = i64(inputActionIndex(action));
 		MemoryRange<u8> pend = self.bufferPending;
 		MemoryRange<f64> ages = self.pressAgeSec;
 		if (idx < 0 || idx >= pend.length || idx >= ages.length) {
@@ -397,28 +535,28 @@ public class InputMap {
 		return pend[idx] != u8(0) && ages[idx] <= win;
 	}
 
-	/// Consumes a buffered press of `action` within `windowSec` (or default window when `null`), returning `true` at most once per press (`@realtime`).
-	@realtime public bool consumeBuffered(InputAction action, f64? windowSec = null) {
-		if (!self.hasBuffered(action, windowSec)) {
+	/// Consumes a buffered press of `actionId` within `windowSec` (or registered window when `null`), returning `true` at most once per press (`@realtime`).
+	@realtime public bool consumeBuffered(u32 actionId, f64? windowSec = null) {
+		i64 idx = self.findSlot(actionId);
+		MemoryRange<f64> wins = self.bufferWindowSec;
+		if (idx < 0 || idx >= wins.length) {
 			return false;
 		}
-		i64 idx = i64(inputActionIndex(action));
+		f64 win = windowSec || wins[idx];
+		if (!Math.isFinite(win) || win < 0.0) {
+			return false;
+		}
 		MemoryRange<u8> pend = self.bufferPending;
+		MemoryRange<f64> ages = self.pressAgeSec;
+		if (idx < 0 || idx >= pend.length || idx >= ages.length) {
+			return false;
+		}
+		if (pend[idx] == u8(0) || ages[idx] > win) {
+			return false;
+		}
 		if (idx >= 0 && idx < pend.length) {
 			pend[idx] = u8(0);
 		}
-		return true;
-	}
-
-	/// Atomically consumes a buffered `InputAction.Jump` when grounded or inside the coyote-time window (`@realtime`).
-	@realtime public bool consumeCoyoteJump(f64? bufferWindowSec = null) {
-		if (!self.canCoyoteJump) {
-			return false;
-		}
-		if (!self.consumeBuffered(InputAction.Jump, bufferWindowSec)) {
-			return false;
-		}
-		self.coyoteRemainingSec = 0.0;
 		return true;
 	}
 }

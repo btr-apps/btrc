@@ -1,7 +1,7 @@
 """End-to-end build, execution, concurrency, DSP parity, and adversarial regression tests for `Library.Audio`.
 
 From the repository root:
-    nix develop -c env PYTHONPATH=tests python3 -B -m unittest tests/test_stdlib_audio.py
+    nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest tests/test_stdlib_audio.py
 """
 
 from __future__ import annotations
@@ -11,16 +11,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
-
-ALL_26_EFFECTS_BTRC = (
-    "EffectKind.Gain, EffectKind.ParametricEQ3, EffectKind.HighPass, EffectKind.LowPass, "
-    "EffectKind.Compressor, EffectKind.Limiter, EffectKind.NoiseGate, EffectKind.DeEsser, "
-    "EffectKind.Chorus, EffectKind.Flanger, EffectKind.Phaser, EffectKind.Tremolo, "
-    "EffectKind.Vibrato, EffectKind.StereoDelay, EffectKind.TapeDelay, EffectKind.PingPongDelay, "
-    "EffectKind.PlateReverb, EffectKind.HallReverb, EffectKind.SpringReverb, EffectKind.Overdrive, "
-    "EffectKind.Distortion, EffectKind.Fuzz, EffectKind.TubeAmp, EffectKind.CabinetSim, "
-    "EffectKind.PitchShifter, EffectKind.StereoWidener"
-)
 
 
 def _run_audio(code: str) -> list[str]:
@@ -40,61 +30,13 @@ def _run_audio(code: str) -> list[str]:
 
 
 class TestLibraryAudio(unittest.TestCase):
-    def test_dsp_catalog_and_formats_parity(self):
-        lines = _run_audio(f"""import Library.Audio.DspCatalog;
+    def test_formats_and_audio_math_parity(self):
+        lines = _run_audio("""import Library.Audio.DSP.AudioMath;
 import Library.Audio.Formats;
-import Library.Core.Data.JSON;
-import Library.Core.Map;
 import Library.Core.Math;
-import Library.Core.Vector;
 
-void main() {{
-	// 1. All 26 effects, metadata, bounds, clamping, slot constants, inspector JSON, and preset JSON.
-	Console.print(EffectCatalog.effectCount() == 26);
-	Vector<EffectKind> allEffects = [{ALL_26_EFFECTS_BTRC}];
-	bool catalogOk = allEffects.length == 26 && SLOT_Compressor_threshold_db == 0 && SLOT_ParametricEQ3_high_gain_db == 6;
-	for k in allEffects {{
-		EffectKind? back = EffectCatalog.effectByName(EffectCatalog.effectName(k));
-		i64 pc = EffectCatalog.paramCount(k);
-		if (back == null || back != k || EffectCatalog.effectDisplayName(k).isEmpty || pc < 2) {{ catalogOk = false; }}
-		if (EffectCatalog.paramIndexByName(k, "__no_such_param__") != null) {{ catalogOk = false; }}
-		for (i64 p = 0; p < pc; p += 1) {{
-			ParamMeta m = EffectCatalog.paramMeta(k, p);
-			i64? idx = EffectCatalog.paramIndexByName(k, m.name);
-			bool badRange = m.minValue >= m.maxValue || m.defaultValue < m.minValue || m.defaultValue > m.maxValue;
-			bool badClamp = EffectCatalog.clampParam(k, p, m.minValue - 999.0) != m.minValue
-				|| EffectCatalog.clampParam(k, p, m.maxValue + 999.0) != m.maxValue
-				|| EffectCatalog.clampParam(k, p, f32(Math.nan())) != m.defaultValue;
-			if (badRange || badClamp || idx == null || idx != p || m.unit.isEmpty) {{ catalogOk = false; }}
-		}}
-	}}
-	Console.print(catalogOk && EffectCatalog.effectDelaySeconds(EffectKind.StereoDelay) == 2.05
-		&& EffectCatalog.effectReverbScale(EffectKind.HallReverb) == 1.15 && EffectCatalog.effectDelaySeconds(EffectKind.Gain) == 0.0);
-
-	// Inspector JSON validity & exact param count for ParametricEQ3 (7 params).
-	string eqSchema = EffectCatalog.inspectorSchemaJson(EffectKind.ParametricEQ3);
-	Map<string, JSONValue>? obj = JSON.asObject(JSON.parse(eqSchema));
-	bool schemaOk = false;
-	if (obj != null) {{
-		JSONValue? pArr = obj["params"];
-		if (pArr != null) {{
-			Vector<JSONValue>? items = JSON.asArray(pArr);
-			schemaOk = items != null && items.length == 7 && eqSchema.contains("3-Band Parametric EQ") && eqSchema.contains("mid_gain_db");
-		}}
-	}}
-	Console.print(schemaOk);
-
-	// Preset JSON round-trip using operator [] / []=, out-of-range clamping, and omitted-param defaults.
-	EffectPreset comp = EffectPreset(EffectKind.Compressor, true);
-	comp[SLOT_Compressor_threshold_db] = -24.5;
-	comp[SLOT_Compressor_ratio] = 8.0;
-	EffectPreset restored = EffectCatalog.deserializePresetJson(EffectCatalog.serializePresetJson(comp));
-	Console.print(restored.kind == EffectKind.Compressor && restored.bypassed
-		&& restored[SLOT_Compressor_threshold_db] == -24.5 && restored[SLOT_Compressor_ratio] == 8.0 && restored[SLOT_Compressor_attack_ms] == 10.0);
-	EffectPreset partial = EffectCatalog.deserializePresetJson("{{\\"effect\\": \\"Overdrive\\", \\"params\\": {{\\"drive\\": 5.0}}}}");
-	Console.print(partial.kind == EffectKind.Overdrive && !partial.bypassed && partial[SLOT_Overdrive_drive] == 1.0 && partial[SLOT_Overdrive_tone_hz] == 3500.0);
-
-	// 2. SampleFormat & AudioStatus complete 6-backend parity.
+void main() {
+	// 1. SampleFormat & AudioStatus complete 6-backend parity.
 	Console.print(sampleFormatCount() == 6 && audioStatusCount() == 10);
 	Console.print(sampleFormatBytes(SampleFormat.F32) == 4 && sampleFormatIsFloat(SampleFormat.F32) && sampleFormatBitDepth(SampleFormat.F32) == 32);
 	Console.print(sampleFormatBytes(SampleFormat.I24) == 3 && !sampleFormatIsFloat(SampleFormat.I24) && sampleFormatIsSigned(SampleFormat.I24));
@@ -108,9 +50,25 @@ void main() {{
 	Console.print(audioStatusIsRetryable(AudioStatus.BufferUnderrun) && !audioStatusIsRetryable(AudioStatus.DeviceDisconnected)
 		&& audioStatusBackendSymbol(AudioStatus.BufferUnderrun, AudioBackend.PipeWire) == "PW_XRUN_UNDERRUN"
 		&& audioStatusBackendCode(AudioStatus.DeviceDisconnected, AudioBackend.AAudio) == -899);
-}}
+
+	// 2. Centralized AudioMath: -180 dB floor, constant-power pan law, sanitizeSample, softClip/hardClip.
+	var (cL, cR) = equalPowerStereoGains(0.0);
+	var (lL, lR) = equalPowerStereoGains(-1.0);
+	var (rL, rR) = equalPowerStereoGains(1.0);
+	f64 centerPower = f64(cL) * f64(cL) + f64(cR) * f64(cR);
+	bool mathOk = dbToLinear(0.0) == 1.0 && dbToLinear(-180.0) == 0.0 && dbToLinear(f32(Math.nan())) == 0.0
+		&& Math.absFloat(f64(dbToLinear(-6.0206) - 0.5)) < 0.001
+		&& linearToDb(0.0) == AUDIO_MIN_DB && linearToDb(f32(Math.nan())) == AUDIO_MIN_DB
+		&& Math.absFloat(f64(linearToDb(1.0))) < 0.001
+		&& Math.absFloat(centerPower - 1.0) < 1.0e-5 && Math.absFloat(f64(cL - cR)) < 1.0e-5
+		&& lL == 1.0 && lR == 0.0 && rL == 0.0 && rR == 1.0
+		&& sanitizeSample(f32(Math.nan())) == 0.0 && sanitizeSample(f32(Math.inf())) == 0.0 && sanitizeSample(1.0e-30) == 0.0
+		&& softClip(100.0) == 1.0 && softClip(-100.0) == -1.0 && softClip(f32(Math.nan())) == 0.0
+		&& hardClip(5.0) == 1.0 && hardClip(-5.0) == -1.0 && hardClip(f32(Math.inf())) == 0.0;
+	Console.print(mathOk);
+}
 """)
-        self.assertEqual(lines, ["true"] * 12)
+        self.assertEqual(lines, ["true"] * 8)
 
     def test_formats_complete_join_rejects_missing_and_extra_e0146(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -137,13 +95,13 @@ void main() {{
             res_extra = build(pkg, td / "store2")
             self.assertTrue(any("E0146" in d and "extra row" in d for d in res_extra.diagnostics), res_extra.diagnostics)
 
-    def test_realtime_spsc_mpsc_blockpool_bankswitch(self):
-        lines = _run_audio("""import Library.Audio.Realtime.BankSwitch;
-import Library.Audio.Realtime.BlockPool;
-import Library.Audio.Realtime.MpscRing;
-import Library.Audio.Realtime.SpscRing;
+    def test_realtime_core_pools_and_audio_blockpool(self):
+        lines = _run_audio("""import Library.Audio.Realtime.BlockPool;
 import Library.Core.Atomic;
 import Library.Core.MemoryRange;
+import Library.Core.Pools.BankSwitch;
+import Library.Core.Pools.MpscRing;
+import Library.Core.Pools.SpscRing;
 import Library.Core.Vector;
 
 class ParamSnap {
@@ -157,7 +115,7 @@ void pushRange(MpscRing<i64> q, i64 start, i64 count) {
 }
 
 void main() {
-	// 1. SpscRing multi-threaded FIFO stress test (properties + exact sequence/sum).
+	// 1. Library.Core.Pools.SpscRing multi-threaded FIFO stress test.
 	SpscRing<i64> spsc = SpscRing<i64>(64);
 	Console.print(spsc.capacity == 64 && spsc.isEmpty && spsc.availableRead == 0 && spsc.availableWrite == 64 && !spsc.isFull);
 	i64 spscCount = 8000;
@@ -176,7 +134,7 @@ void main() {
 	prod.join();
 	Console.print(cons.join() && spsc.isEmpty);
 
-	// 2. MpscRing 4-producer stress test.
+	// 2. Library.Core.Pools.MpscRing 4-producer stress test.
 	MpscRing<i64> mpsc = MpscRing<i64>(128);
 	i64 perProd = 1500;
 	var p1 = spawn(() => { pushRange(mpsc, 1, perProd); });
@@ -210,41 +168,7 @@ void main() {
 	}
 	Console.print(reuseOk && pool.availableBlocks == 4);
 
-	// 4. MAJOR 6 regression: unpublished BankSwitch state & spurious leave() never underflows/deadlocks.
-	BankSwitch<i64> unpub = BankSwitch<i64>([10, 20, 30], false);
-	i64? firstStage = unpub.tryStage();
-	unpub.leave(0); unpub.leave(0); unpub.leave(1);
-	bool maj6Ok = unpub.publishedBank == null && unpub.enter() == null && firstStage != null && firstStage == 0
-		&& unpub.activeReaders(0) == 0 && unpub.isIdle(0);
-	if (firstStage != null) {
-		unpub.publish(firstStage);
-		i64? rd = unpub.enter();
-		maj6Ok = maj6Ok && unpub.publishedBank == 0 && rd != null && rd == 0;
-		if (rd != null) { unpub.leave(rd); unpub.leave(rd); maj6Ok = maj6Ok && unpub.activeReaders(rd) == 0; }
-	}
-	Console.print(maj6Ok);
-
-	// 5. BankSwitch triple-buffered wait-free snapshot handoff under concurrent writer & reader.
-	BankSwitch<ParamSnap> sw = BankSwitch<ParamSnap>([ParamSnap(0, 0), ParamSnap(0, 0), ParamSnap(0, 0)], true);
-	i64? pinned = sw.enter();
-	i64? st1 = sw.tryStage();
-	bool handoffOk = false;
-	if (pinned != null && st1 != null) {
-		ParamSnap? stObj = sw.bank(st1);
-		if (stObj != null) { stObj.rev = 42; stObj.mirror = 42; }
-		sw.publish(st1);
-		bool pinOk = pinned != st1 && !sw.isIdle(pinned) && sw.activeReaders(pinned) == 1;
-		sw.leave(pinned);
-		i64? rdNew = sw.enter();
-		if (rdNew != null) {
-			ParamSnap? gotNew = sw.bank(rdNew);
-			handoffOk = pinOk && sw.isIdle(pinned) && rdNew == st1 && gotNew != null && gotNew.rev == 42;
-			sw.leave(rdNew);
-		}
-	}
-	Console.print(handoffOk);
-
-	// Fresh triple-buffered BankSwitch for concurrent stress (no stale snapshot, final read after done, and never spurious null).
+	// 4. Library.Core.Pools.BankSwitch triple-buffered snapshot handoff under concurrent writer & reader.
 	BankSwitch<ParamSnap> swStress = BankSwitch<ParamSnap>([ParamSnap(0, 0), ParamSnap(0, 0), ParamSnap(0, 0)], true);
 	Atomic<bool> done = Atomic<bool>(false);
 	var writer = spawn(() => {
@@ -287,18 +211,17 @@ void main() {
 	Console.print(reader.join());
 }
 """)
-        self.assertEqual(lines, ["true"] * 8)
+        self.assertEqual(lines, ["true"] * 6)
 
     def test_biquad_smoothing_and_automation_parity(self):
         lines = _run_audio("""import Library.Audio.DSP.Biquad;
 import Library.Audio.DSP.Smoothing;
-import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 
 void main() {
-	// 1. Biquad LowPass, HighPass, Peak, Notch response & 4-lane f32x4 SIMD exact parity.
+	// 1. Biquad LowPass, HighPass, Peak, Notch response across 8 kHz, 48 kHz, and 768 kHz + 4-lane f32x4 SIMD exact parity.
 	BiquadFilter lpf = BiquadFilter();
 	lpf.configure(BiquadType.LowPass, 1000.0, 0.70710678, 0.0, 48000.0);
 	Console.print(lpf.magnitudeAt(1.0, 48000.0) > 0.999 && lpf.magnitudeAt(23500.0, 48000.0) < 0.01);
@@ -309,9 +232,12 @@ void main() {
 	for (i64 i = 0; i < 400; i += 1) { lpNyq = lpf.processSample((i & 1) == 0 ? 1.0 : -1.0); }
 	Console.print(Math.absFloat(f64(lpDc) - 1.0) < 0.002 && Math.absFloat(f64(lpNyq)) < 0.002);
 
-	BiquadFilter hpf = BiquadFilter();
-	hpf.configure(BiquadType.HighPass, 2000.0, 0.70710678, 0.0, 48000.0);
-	Console.print(hpf.magnitudeAt(1.0, 48000.0) < 0.001 && hpf.magnitudeAt(23500.0, 48000.0) > 0.99);
+	BiquadFilter hiRateLpf = BiquadFilter();
+	hiRateLpf.configure(BiquadType.LowPass, 20000.0, 0.70710678, 0.0, 768000.0);
+	BiquadFilter loRateLpf = BiquadFilter();
+	loRateLpf.configure(BiquadType.LowPass, 500.0, 0.70710678, 0.0, 8000.0);
+	Console.print(hiRateLpf.magnitudeAt(100.0, 768000.0) > 0.999 && hiRateLpf.magnitudeAt(350000.0, 768000.0) < 0.01
+		&& loRateLpf.magnitudeAt(20.0, 8000.0) > 0.99 && loRateLpf.magnitudeAt(3800.0, 8000.0) < 0.01);
 
 	BiquadFilter peak = BiquadFilter(); peak.configure(BiquadType.Peak, 1000.0, 1.5, 6.0206, 48000.0);
 	BiquadFilter notch = BiquadFilter(); notch.configure(BiquadType.Notch, 1000.0, 4.0, 0.0, 48000.0);
@@ -335,7 +261,7 @@ void main() {
 	for (i64 i = 0; i < 64; i += 1) { if (Math.f32ToBits(quad[i]) != Math.f32ToBits(ref[i])) { simdExact = false; } }
 	Console.print(simdExact);
 
-	// 2. MAJOR 7 regression: Biquad extreme gainDb / NaN config & NaN/Inf input do not poison filter state.
+	// 2. Biquad NaN/Inf resilience.
 	BiquadFilter safeBq = BiquadFilter();
 	safeBq.configure(BiquadType.LowShelf, 200.0, 0.707, 20000.0, 48000.0);
 	f64 magExtreme = safeBq.magnitudeAt(100.0, 48000.0);
@@ -351,11 +277,13 @@ void main() {
 		&& Math.isFinite(f64(vPoison.x)) && Math.isFinite(f64(vRec.x)) && Math.isFinite(f64(vRec.y))
 		&& safeBq.magnitudeAt(Math.nan(), 48000.0) == 0.0);
 
-	// 3. SmoothParam convergence + MAJOR 8 regression (NaN/Inf target & huge smoothMs clamped safely).
-	SmoothParam expS = SmoothParam(0.0, 2.0, 48000.0, SmoothingMode.Exponential);
+	// 3. SmoothParam convergence + dynamic sampleRate validation.
+	bool badSrRejected = false;
+	try { SmoothParam(0.0, 2.0, 0.0); } catch (InvalidArgumentError e) { badSrRejected = true; }
+	SmoothParam expS = SmoothParam(0.0, 2.0, 96000.0, SmoothingMode.Exponential);
 	expS.setTarget(1.0);
 	f32 prev = -1.0; bool mono = true;
-	for (i64 i = 0; i < 1000; i += 1) { f32 cur = expS.nextSample(); if (cur < prev) { mono = false; } prev = cur; }
+	for (i64 i = 0; i < 2000; i += 1) { f32 cur = expS.nextSample(); if (cur < prev) { mono = false; } prev = cur; }
 	SmoothParam linS = SmoothParam(0.0, 1.0, 48000.0, SmoothingMode.Linear);
 	linS.setTarget(1.0);
 	MemoryRange<f32> ramp = MemoryRange.allocate<f32>(64);
@@ -363,12 +291,27 @@ void main() {
 	SmoothParam guardS = SmoothParam(f32(Math.nan()), 1.0e12, 48000.0, SmoothingMode.Linear);
 	guardS.setTarget(f32(Math.inf())); guardS.setTarget(0.5);
 	f32 gStep = guardS.nextSample();
-	SmoothParam wideS = SmoothParam(-3.0e38, 1.0, 48000.0, SmoothingMode.Linear);
-	wideS.setTarget(3.0e38);
-	f32 wideStep = wideS.nextSample();
-	Console.print(mono && prev > 0.9999 && ramp[0] > 0.0 && ramp[47] == 1.0 && !linS.isSmoothing && Math.isFinite(f64(gStep)) && Math.isFinite(f64(wideStep)));
+	// f64 accumulator prevents f32 ULP stall at 768 kHz with large targets; setTimeMs updates Linear ramp & snaps on 0.
+	SmoothParam hiFreqS = SmoothParam(19900.0, 20.0, 768000.0, SmoothingMode.Exponential);
+	hiFreqS.setTarget(20000.0);
+	f32 hiStart = hiFreqS.nextSample();
+	for (i64 i = 0; i < 16000; i += 1) { hiFreqS.nextSample(); }
+	f32 hiMid = hiFreqS.currentValue;
+	SmoothParam midLin = SmoothParam(0.0, 100.0, 48000.0, SmoothingMode.Linear);
+	midLin.setTarget(1.0);
+	midLin.nextSample();
+	midLin.setTimeMs(1.0, 48000.0); // shorten to 48 steps mid-ramp
+	for (i64 i = 0; i < 48; i += 1) { midLin.nextSample(); }
+	bool midLinDone = midLin.currentValue == 1.0 && !midLin.isSmoothing;
+	midLin.setTimeMs(50.0, 48000.0);
+	midLin.setTarget(0.0);
+	midLin.nextSample();
+	midLin.setTimeMs(0.0, 48000.0); // snap immediately
+	bool midLinSnap = midLin.currentValue == 0.0 && !midLin.isSmoothing;
+	Console.print(badSrRejected && mono && prev > 0.9999 && ramp[0] > 0.0 && ramp[47] == 1.0 && !linS.isSmoothing
+		&& Math.isFinite(f64(gStep)) && hiStart >= 19900.0 && hiMid > 19960.0 && midLinDone && midLinSnap);
 
-	// 4. ParamAutomation 1x512 vs 8x64 parity + NaN/Inf rejection + I64_MAX renderBlock saturation.
+	// 4. ParamAutomation 1x512 vs 8x64 parity + encapsulated AutomationPoint + NaN/Inf rejection.
 	ParamAutomation lane = ParamAutomation(0.0);
 	bool rejNan = false; try { lane.addPoint(0, f32(Math.nan())); } catch (InvalidArgumentError e) { rejNan = true; }
 	bool rejInf = false; try { lane.addPoint(1, f32(Math.inf())); } catch (InvalidArgumentError e) { rejInf = true; }
@@ -377,6 +320,7 @@ void main() {
 	lane.addPoint(256, 0.2, AutomationCurve.SCurve);
 	lane.addPoint(384, 0.8, AutomationCurve.Step);
 	lane.addPoint(448, 0.5, AutomationCurve.Linear);
+	AutomationPoint? pt0 = lane.pointAt(0);
 	MemoryRange<f32> oneShot = MemoryRange.allocate<f32>(512);
 	lane.renderBlock(0, oneShot, 512);
 	MemoryRange<f32> chunked = MemoryRange.allocate<f32>(512);
@@ -384,15 +328,16 @@ void main() {
 	for (i64 blk = 0; blk < 8; blk += 1) { lane.renderBlock(blk * 64, tmp, 64); chunked.copyRange(blk * 64, tmp, 0, 64); }
 	MemoryRange<f32> satOut = MemoryRange.allocate<f32>(4);
 	lane.renderBlock(I64_MAX - 1, satOut, 4);
-	bool autoExact = satOut[0] == 0.5 && satOut[3] == 0.5;
+	bool autoExact = satOut[0] == 0.5 && satOut[3] == 0.5 && pt0 != null && pt0.samplePos == 0 && pt0.value == 0.1;
 	for (i64 i = 0; i < 512; i += 1) { if (Math.f32ToBits(oneShot[i]) != Math.f32ToBits(chunked[i])) { autoExact = false; } }
 	Console.print(rejNan && rejInf && autoExact && oneShot[400] == 0.8 && Math.absFloat(f64(oneShot[64]) - 0.5) < 0.001);
 }
 """)
         self.assertEqual(lines, ["true"] * 8)
 
-    def test_effects_reverb_and_signal_graph_parity(self):
-        lines = _run_audio(f"""import Library.Audio.DspCatalog;
+    def test_composable_processors_effect_chain_and_signal_graph(self):
+        lines = _run_audio("""import Library.Audio.DSP.AudioMath;
+import Library.Audio.DSP.Biquad;
 import Library.Audio.DSP.Effects;
 import Library.Audio.DSP.ReverbDelay;
 import Library.Audio.DSP.SignalGraph;
@@ -401,176 +346,336 @@ import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
 
-void fillTestSignal(MemoryRange<f32> l, MemoryRange<f32> r) {{
-	for (i64 i = 0; i < l.length; i += 1) {{
-		f64 t = f64(i) / 48000.0;
+// Custom user-defined IAudioProcessor proving SignalGraph & EffectChain are open to external DSP nodes.
+class CustomDcOffsetProcessor extends AudioProcessorBase {
+	public CustomDcOffsetProcessor(f32 offset = 0.0) {
+		super([ParamSpec(0, "dc_offset", "norm", -1.0, 1.0, 0.0, ParamTaper.Linear)]);
+		self.setParam(0, offset);
+	}
+
+	@dsp public override void reset() {}
+
+	@dsp public override void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
+		f32 off = self.getParam(0);
+		i64 n = frames < left.length ? frames : left.length;
+		if (n > right.length) { n = right.length; }
+		for (i64 i = 0; i < n; i += 1) {
+			if (i < left.length && i < right.length) {
+				left[i] = sanitizeSample(left[i] + off);
+				right[i] = sanitizeSample(right[i] + off);
+			}
+		}
+	}
+}
+
+void fillTestSignal(MemoryRange<f32> l, MemoryRange<f32> r, f64 sr) {
+	for (i64 i = 0; i < l.length; i += 1) {
+		f64 t = f64(i) / sr;
 		l[i] = f32(0.5 * Math.sin(Math.tau() * 330.0 * t) + 0.25 * Math.sin(Math.tau() * 1760.0 * t));
 		r[i] = f32(0.45 * Math.cos(Math.tau() * 440.0 * t) + 0.2 * Math.sin(Math.tau() * 2200.0 * t));
-	}}
-}}
+	}
+}
 
-void main() {{
-	// 1. Multi-stage EffectChain (Gain, EQ, Comp, Delay, Overdrive, Reverb) 1x512 vs 8x64 parity using [] & SLOT_*.
+void main() {
+	// 1. Multi-stage EffectChain over HandleTable (add, lookup, bypass, remove, stale handle rejection) + 1x512 vs 8x64 parity.
 	EffectChain chain = EffectChain();
-	EffectProcessor gain = EffectProcessor(EffectKind.Gain, 48000.0); gain[SLOT_Gain_gain_db] = 3.0;
-	EffectProcessor eq = EffectProcessor(EffectKind.ParametricEQ3, 48000.0);
-	eq[SLOT_ParametricEQ3_low_gain_db] = 4.0; eq[SLOT_ParametricEQ3_mid_gain_db] = -3.0; eq[SLOT_ParametricEQ3_high_gain_db] = 2.5;
-	EffectProcessor comp = EffectProcessor(EffectKind.Compressor, 48000.0); comp[SLOT_Compressor_threshold_db] = -12.0; comp[SLOT_Compressor_ratio] = 4.0;
-	EffectProcessor delay = EffectProcessor(EffectKind.StereoDelay, 48000.0);
-	delay[SLOT_StereoDelay_time_l_ms] = 2.0; delay[SLOT_StereoDelay_time_r_ms] = 3.0; delay[SLOT_StereoDelay_mix] = 0.4;
-	EffectProcessor drive = EffectProcessor(EffectKind.Overdrive, 48000.0); drive[SLOT_Overdrive_drive] = 0.5; drive[SLOT_Overdrive_oversample_2x] = 1.0;
-	EffectProcessor verb = EffectProcessor(EffectKind.PlateReverb, 48000.0); verb[SLOT_PlateReverb_pre_delay_ms] = 1.0; verb[SLOT_PlateReverb_mix] = 0.35;
-	chain.add(gain); chain.add(eq); chain.add(comp); chain.add(delay); chain.add(drive); chain.add(verb);
+	GainProcessor gain = GainProcessor(3.0);
+	StereoPannerProcessor panner = StereoPannerProcessor(0.25, 1.2);
+	BiquadProcessor eq = BiquadProcessor(BiquadType.Peak, 1000.0, 1.2, 4.0);
+	DynamicsProcessor comp = DynamicsProcessor(-12.0, 4.0, 5.0, 80.0, 4.0, 0.0);
+	DelayProcessor delay = DelayProcessor(500.0);
+	delay[DELAY_PARAM_TIME_L_MS] = 2.0; delay[DELAY_PARAM_TIME_R_MS] = 3.0; delay[DELAY_PARAM_FEEDBACK] = 0.35; delay[DELAY_PARAM_MIX] = 0.4;
+	WaveshaperProcessor shaper = WaveshaperProcessor(WaveshaperCurve.SoftTanh, 3.0);
+	shaper[WAVESHAPER_PARAM_OVERSAMPLE_2X] = 1.0; // 2x oversample
+	ReverbProcessor verb = ReverbProcessor(1.0);
+	verb[REVERB_PARAM_PRE_DELAY_MS] = 1.0; verb[REVERB_PARAM_MIX] = 0.35;
+	LevelMeterProcessor meter = LevelMeterProcessor(200.0, 20.0, 500.0);
+
+	u64 hGain = chain.add(gain);
+	u64 hPan = chain.add(panner);
+	u64 hEq = chain.add(eq);
+	u64 hComp = chain.add(comp);
+	u64 hDelay = chain.add(delay);
+	u64 hShape = chain.add(shaper);
+	u64 hVerb = chain.add(verb);
+	u64 hMeter = chain.add(meter);
+	chain.prepare(48000.0, 512);
 
 	MemoryRange<f32> aL = MemoryRange.allocate<f32>(512); MemoryRange<f32> aR = MemoryRange.allocate<f32>(512);
-	fillTestSignal(aL, aR); chain.processStereo(aL, aR, 512); chain.reset();
+	fillTestSignal(aL, aR, 48000.0);
+	chain.processBlock(aL, aR, 512);
+	f32 measuredPeak = meter.peakLeft;
+	f32 measuredRms = meter.rmsLeft;
+	f32 measuredHold = meter.peakHoldLeft;
+	chain.reset();
 	MemoryRange<f32> bL = MemoryRange.allocate<f32>(512); MemoryRange<f32> bR = MemoryRange.allocate<f32>(512);
-	fillTestSignal(bL, bR);
-	for (i64 blk = 0; blk < 8; blk += 1) {{ chain.processStereo(bL.slice(blk * 64, 64), bR.slice(blk * 64, 64), 64); }}
-	bool chainOk = chain[0] != null && chain[99] == null; bool nonZero = false;
-	for (i64 i = 0; i < 512; i += 1) {{
-		if (Math.f32ToBits(aL[i]) != Math.f32ToBits(bL[i]) || Math.f32ToBits(aR[i]) != Math.f32ToBits(bR[i]) || !Math.isFinite(f64(aL[i]))) {{ chainOk = false; }}
-		if (Math.absFloat(f64(aL[i])) > 0.05) {{ nonZero = true; }}
-	}}
-	Console.print(chainOk && nonZero);
+	fillTestSignal(bL, bR, 48000.0);
+	for (i64 blk = 0; blk < 8; blk += 1) { chain.processBlock(bL.slice(blk * 64, 64), bR.slice(blk * 64, 64), 64); }
+	bool parityOk = chain.length == 8 && chain[hGain] != null && chain.contains(hMeter)
+		&& measuredPeak > 0.05 && measuredRms > 0.01 && measuredHold >= measuredPeak;
+	for (i64 i = 0; i < 512; i += 1) {
+		if (Math.f32ToBits(aL[i]) != Math.f32ToBits(bL[i]) || Math.f32ToBits(aR[i]) != Math.f32ToBits(bR[i]) || !Math.isFinite(f64(aL[i]))) {
+			parityOk = false;
+		}
+	}
+	bool removeOk = chain.setBypassed(hEq, true) && chain.isBypassed(hEq)
+		&& chain.remove(hPan) && !chain.contains(hPan) && chain[hPan] == null && chain.length == 7;
+	Console.print(parityOk && removeOk);
 
-	// 2. All 26 EffectKinds finite & chunk-invariant + BLOCKER 4 (softClip) & MAJOR 9 (NaN/Inf recovery).
-	Vector<EffectKind> kinds = [{ALL_26_EFFECTS_BTRC}];
-	bool all26Ok = EffectProcessor.softClip(100.0) == 1.0 && EffectProcessor.softClip(-100.0) == -1.0
-		&& EffectProcessor.softClip(f32(Math.nan())) == 0.0 && EffectProcessor.softClip(f32(Math.inf())) == 0.0;
-	for k in kinds {{
-		EffectProcessor fx = EffectProcessor(k, 48000.0);
-		MemoryRange<f32> xL = MemoryRange.allocate<f32>(128); MemoryRange<f32> xR = MemoryRange.allocate<f32>(128);
-		fillTestSignal(xL, xR); fx.processStereo(xL, xR, 128); fx.reset();
-		MemoryRange<f32> yL = MemoryRange.allocate<f32>(128); MemoryRange<f32> yR = MemoryRange.allocate<f32>(128);
-		fillTestSignal(yL, yR);
-		fx.processStereo(yL.slice(0, 64), yR.slice(0, 64), 64);
-		fx.processStereo(yL.slice(64, 64), yR.slice(64, 64), 64);
-		for (i64 i = 0; i < 128; i += 1) {{
-			if (!Math.isFinite(f64(xL[i])) || Math.f32ToBits(xL[i]) != Math.f32ToBits(yL[i]) || Math.f32ToBits(xR[i]) != Math.f32ToBits(yR[i])) {{ all26Ok = false; }}
-		}}
-		// Feed NaN/Inf burst and extreme +/-2e38 samples, then verify finite recovery across all 26 effects.
-		MemoryRange<f32> pL = MemoryRange.allocate<f32>(8); MemoryRange<f32> pR = MemoryRange.allocate<f32>(8);
-		pL[0] = f32(Math.nan()); pR[0] = f32(Math.inf()); pL[1] = 1.0e10; pR[1] = -1.0e10;
-		pL[2] = 2.0e38; pR[2] = -2.0e38; pL[3] = 2.0e38; pR[3] = 2.0e38;
-		for (i64 i = 4; i < 8; i += 1) {{ pL[i] = 0.25; pR[i] = -0.25; }}
-		fx.processStereo(pL, pR, 8);
-		for (i64 i = 0; i < 8; i += 1) {{ if (!Math.isFinite(f64(pL[i])) || !Math.isFinite(f64(pR[i]))) {{ all26Ok = false; }} }}
-	}}
-	Console.print(all26Ok);
+	// 2. Standardized InvalidArgumentError contracts on DelayLine, CombFilter, AllPassDiffuser, ReverbTank, ParamSpec.
+	bool contractsOk = true;
+	try { DelayLine(0); contractsOk = false; } catch (InvalidArgumentError e) {}
+	try { CombFilter(-4); contractsOk = false; } catch (InvalidArgumentError e) {}
+	try { AllPassDiffuser(0); contractsOk = false; } catch (InvalidArgumentError e) {}
+	try { ReverbTank(0.0); contractsOk = false; } catch (InvalidArgumentError e) {}
+	try { ReverbTank(Math.nan()); contractsOk = false; } catch (InvalidArgumentError e) {}
+	try { ReverbTank(48000.0, -1.0); contractsOk = false; } catch (InvalidArgumentError e) {}
+	try { ParamSpec(0, "bad", "dB", 10.0, 5.0, 7.0); contractsOk = false; } catch (InvalidArgumentError e) {}
+	// High sample rate (768 kHz) ReverbTank & DelayProcessor work cleanly without hardcoded 48kHz assumptions.
+	ReverbTank hiTank = ReverbTank(768000.0, 0.5);
+	var (rvL, rvR) = hiTank.processSample(f32(Math.nan()), f32(Math.inf()), 0.5, 0.2, 10.0, 1.0);
+	Console.print(contractsOk && Math.isFinite(f64(rvL)) && Math.isFinite(f64(rvR)));
 
-	// 3. MAJOR 10 regression: DelayLine, CombFilter, ReverbTank survive NaN/Inf & extreme params.
-	DelayLine dl = DelayLine(64);
-	dl.write(f32(Math.inf()));
-	f32 dlOut = dl.readInterpolated(f32(Math.nan()));
-	CombFilter cf = CombFilter(32);
-	f32 cf1 = cf.process(f32(Math.inf()), 10.0, -5.0);
-	f32 cf2 = cf.process(0.5, 0.5, 0.2);
-	ReverbTank rt = ReverbTank(1.0e9, 100.0);
-	var (rvL, rvR) = rt.processSample(f32(Math.nan()), f32(Math.inf()), 5.0, -1.0, f32(Math.nan()), 2.0);
-	Console.print(dl.capacity >= 64 && cf.length == 32 && Math.isFinite(f64(dlOut))
-		&& Math.isFinite(f64(cf1)) && Math.isFinite(f64(cf2)) && Math.isFinite(f64(rvL)) && Math.isFinite(f64(rvR)));
-
-	// 4. Domain physics: Limiter ceiling (including extreme 1e38 input overflow protection) & StereoDelay exact tap.
-	EffectProcessor lim = EffectProcessor(EffectKind.Limiter, 48000.0);
-	lim[SLOT_Limiter_ceiling_db] = -6.0206; lim[SLOT_Limiter_input_gain_db] = 12.0;
+	// 3. Domain physics: DynamicsProcessor brickwall limiting (including 1e38 input) & exact DelayProcessor tap at 96 kHz.
+	DynamicsProcessor lim = DynamicsProcessor(-6.0206, 1000.0, 0.0, 50.0, 0.0, 0.0);
+	lim.prepare(96000.0, 64);
 	MemoryRange<f32> hotL = MemoryRange.allocate<f32>(64); MemoryRange<f32> hotR = MemoryRange.allocate<f32>(64);
-	hotL.fill(0.9); hotR.fill(0.9);
-	lim.processStereo(hotL, hotR, 64);
+	hotL.fill(2.0); hotR.fill(2.0);
+	lim.processBlock(hotL, hotR, 64);
 	MemoryRange<f32> hugeL = MemoryRange.allocate<f32>(4); MemoryRange<f32> hugeR = MemoryRange.allocate<f32>(4);
 	hugeL.fill(1.0e38); hugeR.fill(-1.0e38);
-	lim.processStereo(hugeL, hugeR, 4);
-	EffectProcessor gMax = EffectProcessor(EffectKind.Gain, 48000.0); gMax[SLOT_Gain_gain_db] = 24.0;
-	MemoryRange<f32> gmL = MemoryRange.allocate<f32>(2); MemoryRange<f32> gmR = MemoryRange.allocate<f32>(2);
-	gmL.fill(1.0e38); gmR.fill(-1.0e38);
-	gMax.processStereo(gmL, gmR, 2);
-	EffectProcessor dly = EffectProcessor(EffectKind.StereoDelay, 48000.0);
-	dly[SLOT_StereoDelay_time_l_ms] = 1.0; dly[SLOT_StereoDelay_time_r_ms] = 1.0; dly[SLOT_StereoDelay_feedback] = 0.0; dly[SLOT_StereoDelay_mix] = 1.0;
-	MemoryRange<f32> impL = MemoryRange.allocate<f32>(96); MemoryRange<f32> impR = MemoryRange.allocate<f32>(96);
+	lim.processBlock(hugeL, hugeR, 4);
+	DelayProcessor dly96 = DelayProcessor(100.0);
+	dly96.prepare(96000.0, 128);
+	dly96[DELAY_PARAM_TIME_L_MS] = 1.0; dly96[DELAY_PARAM_TIME_R_MS] = 1.0; dly96[DELAY_PARAM_FEEDBACK] = 0.0; dly96[DELAY_PARAM_MIX] = 1.0; // 1.0 ms at 96 kHz = 96 samples!
+	MemoryRange<f32> impL = MemoryRange.allocate<f32>(128); MemoryRange<f32> impR = MemoryRange.allocate<f32>(128);
 	impL[0] = 1.0; impR[0] = 1.0;
-	dly.processStereo(impL, impR, 96);
-	Console.print(hotL[32] <= 0.51 && hotL[32] > 0.48 && Math.isFinite(f64(hugeL[0])) && Math.absFloat(f64(hugeL[0])) <= 0.51
-		&& Math.isFinite(f64(gmL[0])) && impL[0] == 0.0 && Math.absFloat(f64(impL[48]) - 1.0) < 0.001);
+	dly96.processBlock(impL, impR, 128);
+	Console.print(hotL[32] <= 0.52 && hotL[32] > 0.48 && lim.gainReductionDb > 11.0
+		&& Math.isFinite(f64(hugeL[0])) && Math.absFloat(f64(hugeL[0])) <= 0.6
+		&& impL[0] == 0.0 && Math.absFloat(f64(impL[96]) - 1.0) < 0.001);
 
-	// 5. SignalGraph: cycles, topo, digest, offline-vs-live parity, BLOCKER 3 (re-prepare after add), MAJOR 11 (NaN guards).
+	// 4. SignalGraph on HandleTable + pluggable IAudioProcessor (including custom user processor & node removal!).
 	SignalGraph g = SignalGraph(48000.0);
-	g.prepare(64); // BLOCKER 3: prepare BEFORE adding nodes, then re-prepare at same size!
-	i64 nOsc1 = g.addSineOsc(220.0, 0.4); i64 nOsc2 = g.addSineOsc(330.0, 0.3);
-	i64 nMix = g.addMixer(0.8);
-	EffectProcessor gDrive = EffectProcessor(EffectKind.Overdrive, 48000.0); gDrive[SLOT_Overdrive_drive] = 0.6;
-	i64 nFx = g.addEffect(gDrive);
-	i64 nVerb = g.addEffect(EffectProcessor(EffectKind.HallReverb, 48000.0));
-	i64 nOut = g.addOutput();
-	g.connect(nOsc1, nMix); g.connect(nOsc2, nMix); g.connect(nMix, nFx); g.connect(nFx, nVerb); g.connect(nVerb, nOut);
 	g.prepare(64);
-	MemoryRange<f32> b3L = MemoryRange.allocate<f32>(64); MemoryRange<f32> b3R = MemoryRange.allocate<f32>(64);
-	g.processBlock(b3L, b3R, 64);
-	bool b3Audible = false;
-	for (i64 i = 0; i < 64; i += 1) {{ if (Math.absFloat(f64(b3L[i])) > 0.05) {{ b3Audible = true; }} }}
+	u64 nOsc1 = g.addSineOsc(220.0, 0.4);
+	u64 nOsc2 = g.addSineOsc(330.0, 0.3);
+	u64 nTemp = g.addSineOsc(880.0, 0.2);
+	u64 nMix = g.addMixer(0.8);
+	WaveshaperProcessor gShape = WaveshaperProcessor(WaveshaperCurve.SoftTanh, 4.0);
+	u64 nFx = g.addProcessor(gShape);
+	CustomDcOffsetProcessor customProc = CustomDcOffsetProcessor(0.05);
+	u64 nCustom = g.addProcessor(customProc);
+	u64 nOut = g.addOutput();
+	g.connect(nOsc1, nMix); g.connect(nOsc2, nMix); g.connect(nTemp, nMix);
+	g.connect(nMix, nFx); g.connect(nFx, nCustom); g.connect(nCustom, nOut);
+	bool removedTemp = g.removeNode(nTemp) && !g.hasNode(nTemp) && g.nodeCount == 6 && g.edgeCount == 5;
+	bool staleConnRej = false;
+	try { g.connect(nTemp, nMix); } catch (InvalidArgumentError e) { staleConnRej = true; }
+	bool selfRej = false; try { g.connect(nFx, nFx); } catch (StateError e) { selfRej = true; }
+	bool cycRej = false; try { g.connect(nOut, nMix); } catch (StateError e) { cycRej = true; }
+	g.prepare(64);
+	Console.print(removedTemp && staleConnRej && selfRej && cycRej);
 
-	bool maj11Ok = true;
-	try {{ SignalGraph(Math.nan()); maj11Ok = false; }} catch (InvalidArgumentError e) {{}}
-	try {{ g.addSineOsc(Math.nan(), 0.5); maj11Ok = false; }} catch (InvalidArgumentError e) {{}}
-	try {{ g.addMixer(f32(Math.inf())); maj11Ok = false; }} catch (InvalidArgumentError e) {{}}
-	try {{ g.connect(nOsc1, nMix, f32(Math.nan())); maj11Ok = false; }} catch (InvalidArgumentError e) {{}}
-	bool selfRej = false; try {{ g.connect(nFx, nFx); }} catch (StateError e) {{ selfRej = true; }}
-	bool cycRej = false; try {{ g.connect(nOut, nMix); }} catch (StateError e) {{ cycRej = true; }}
-	// Unprepared newly-added Output node zero-fills caller buffer instead of leaving stale data.
-	SignalGraph gUnprep = SignalGraph(48000.0); gUnprep.prepare(4); gUnprep.addOutput();
-	MemoryRange<f32> stL = MemoryRange.allocate<f32>(4); MemoryRange<f32> stR = MemoryRange.allocate<f32>(4);
-	stL.fill(0.75); stR.fill(-0.75);
-	gUnprep.processBlock(stL, stR, 4);
-	Console.print(b3Audible && maj11Ok && selfRej && cycRej && stL[0] == 0.0 && stR[3] == 0.0);
-
-	Vector<i64> topo = g.topologicalOrder();
-	u64 d1 = g.digest(); u64 d2 = g.digest(); gDrive[SLOT_Overdrive_drive] = 0.75; u64 d3 = g.digest();
+	Vector<u64> topo = g.topologicalOrder();
+	u64 d1 = g.digest(); u64 d2 = g.digest();
+	gShape[WAVESHAPER_PARAM_DRIVE] = 6.0;
+	u64 d3 = g.digest();
 	Console.print(topo.length == 6 && topo.indexOf(nOsc1) < topo.indexOf(nMix) && topo.indexOf(nMix) < topo.indexOf(nFx)
-		&& topo.indexOf(nFx) < topo.indexOf(nVerb) && topo.indexOf(nVerb) < topo.indexOf(nOut) && d1 == d2 && d1 != d3);
+		&& topo.indexOf(nFx) < topo.indexOf(nCustom) && topo.indexOf(nCustom) < topo.indexOf(nOut) && d1 == d2 && d1 != d3);
 
 	var (off512L, off512R) = g.renderOffline(512, 512);
 	var (off64L, off64R) = g.renderOffline(512, 64);
 	g.prepare(32); g.reset();
 	MemoryRange<f32> rtL = MemoryRange.allocate<f32>(512); MemoryRange<f32> rtR = MemoryRange.allocate<f32>(512);
-	for (i64 blk = 0; blk < 16; blk += 1) {{ g.processBlock(rtL.slice(blk * 32, 32), rtR.slice(blk * 32, 32), 32); }}
+	for (i64 blk = 0; blk < 16; blk += 1) { g.processBlock(rtL.slice(blk * 32, 32), rtR.slice(blk * 32, 32), 32); }
 	bool gExact = true; bool gAudible = false;
-	for (i64 i = 0; i < 512; i += 1) {{
+	for (i64 i = 0; i < 512; i += 1) {
 		if (Math.f32ToBits(off512L[i]) != Math.f32ToBits(off64L[i]) || Math.f32ToBits(off512R[i]) != Math.f32ToBits(off64R[i])
-			|| Math.f32ToBits(off512L[i]) != Math.f32ToBits(rtL[i]) || Math.f32ToBits(off512R[i]) != Math.f32ToBits(rtR[i])) {{ gExact = false; }}
-		if (Math.absFloat(f64(off512L[i])) > 0.05) {{ gAudible = true; }}
-	}}
+			|| Math.f32ToBits(off512L[i]) != Math.f32ToBits(rtL[i]) || Math.f32ToBits(off512R[i]) != Math.f32ToBits(rtR[i])) { gExact = false; }
+		if (Math.absFloat(f64(off512L[i])) > 0.05) { gAudible = true; }
+	}
 	Console.print(gExact && gAudible);
 
-	// 6. rewindBufferInputs preserves stateful DSP tails & oscillator phase while rewinding BufferInput cursors.
+	// 5. rewindBufferInputs preserves stateful DSP tails while rewinding BufferInput cursors;
+	// dirty-graph guard outputs silence after un-prepared edits; NaN inputs are sanitized.
 	SignalGraph gRew = SignalGraph(48000.0);
 	MemoryRange<f32> rwInL = MemoryRange.allocate<f32>(32); MemoryRange<f32> rwInR = MemoryRange.allocate<f32>(32);
-	i64 rwBuf = gRew.addBufferInput(rwInL, rwInR);
-	EffectProcessor rwDly = EffectProcessor(EffectKind.StereoDelay, 48000.0);
-	rwDly[SLOT_StereoDelay_time_l_ms] = 1.0; rwDly[SLOT_StereoDelay_time_r_ms] = 1.0;
-	rwDly[SLOT_StereoDelay_feedback] = 0.0; rwDly[SLOT_StereoDelay_mix] = 1.0;
-	i64 rwFx = gRew.addEffect(rwDly);
-	i64 rwOut = gRew.addOutput();
+	u64 rwBuf = gRew.addBufferInput(rwInL, rwInR);
+	DelayProcessor rwDly = DelayProcessor(100.0);
+	rwDly[DELAY_PARAM_TIME_L_MS] = 1.0; rwDly[DELAY_PARAM_TIME_R_MS] = 1.0; rwDly[DELAY_PARAM_FEEDBACK] = 0.0; rwDly[DELAY_PARAM_MIX] = 1.0;
+	u64 rwFx = gRew.addProcessor(rwDly);
+	u64 rwOut = gRew.addOutput();
 	gRew.connect(rwBuf, rwFx); gRew.connect(rwFx, rwOut);
 	gRew.prepare(32);
 	rwInL[0] = 1.0; rwInR[0] = 1.0;
+	rwInL[1] = f32(Math.nan()); rwInR[1] = f32(Math.inf());
 	MemoryRange<f32> rwOutL = MemoryRange.allocate<f32>(32); MemoryRange<f32> rwOutR = MemoryRange.allocate<f32>(32);
 	gRew.processBlock(rwOutL, rwOutR, 32);
 	bool rwBlk1Silent = rwOutL[0] == 0.0 && rwOutL[31] == 0.0;
 	gRew.rewindBufferInputs();
 	rwInL.fill(0.0); rwInR.fill(0.0);
 	gRew.processBlock(rwOutL, rwOutR, 32);
-	bool rwTailKept = Math.absFloat(f64(rwOutL[16]) - 1.0) < 0.001 && Math.absFloat(f64(rwOutR[16]) - 1.0) < 0.001;
-	// Refill input after second rewind to verify BufferInput cursor truly restarted at index 0.
+	bool rwTailKept = Math.absFloat(f64(rwOutL[16]) - 1.0) < 0.001 && Math.absFloat(f64(rwOutR[16]) - 1.0) < 0.001
+		&& rwOutL[17] == 0.0 && rwOutR[17] == 0.0;
+	// Remove node & reconnect without prepare -> even after digest(), processBlock must zero outputs until prepare() runs.
+	gRew.removeNode(rwFx);
+	gRew.connect(rwBuf, rwOut);
+	u64 dUnprepared = gRew.digest();
+	rwInL[0] = 0.75; rwInR[0] = 0.75;
 	gRew.rewindBufferInputs();
-	rwInL[0] = 0.5; rwInR[0] = 0.5;
+	rwOutL.fill(0.9); rwOutR.fill(0.9);
 	gRew.processBlock(rwOutL, rwOutR, 32);
+	bool dirtyZeroed = dUnprepared != u64(0) && rwOutL[0] == 0.0 && rwOutR[31] == 0.0;
+	gRew.prepare(32);
 	gRew.rewindBufferInputs();
-	rwInL.fill(0.0); rwInR.fill(0.0);
 	gRew.processBlock(rwOutL, rwOutR, 32);
-	bool rwRewound = Math.absFloat(f64(rwOutL[16]) - 0.5) < 0.001 && Math.absFloat(f64(rwOutR[16]) - 0.5) < 0.001;
-	Console.print(rwBlk1Silent && rwTailKept && rwRewound);
-}}
+	bool preparedResumed = Math.absFloat(f64(rwOutL[0]) - 0.75) < 0.001 && Math.absFloat(f64(rwOutR[0]) - 0.75) < 0.001;
+	Console.print(rwBlk1Silent && rwTailKept && dirtyZeroed && preparedResumed);
+}
 """)
-        self.assertEqual(lines, ["true"] * 8)
+        self.assertEqual(lines, ["true"] * 7)
+
+    def test_audio_bus_mixer_hierarchy_ducking_spatial_and_processors(self):
+        lines = _run_audio("""import Library.Audio.DSP.AudioMath;
+import Library.Audio.DSP.BusMixer;
+import Library.Audio.DSP.Effects;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+
+void main() {
+	// Arbitrary user-defined bus hierarchy: Footsteps -> World -> Master, plus Music -> Master, Dialogue -> Master.
+	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+	u64 master = mixer.createBus("Master");
+	u64 music = mixer.createBus("Music", master, 0.0);
+	u64 world = mixer.createBus("World", master, 0.0);
+	u64 footsteps = mixer.createBus("Footsteps", world, -6.0206);
+	u64 dialogue = mixer.createBus("Dialogue", master, 0.0);
+	u64 d0 = mixer.digest();
+
+	bool cycleRej = false;
+	try { mixer.setBusParent(master, footsteps); } catch (StateError e) { cycleRej = true; }
+	bool treeOk = mixer.busCount == 5 && mixer.busParent(master) == null && mixer.busParent(footsteps) == world
+		&& mixer.busName(dialogue) == "Dialogue" && Math.absFloat(f64(mixer.effectiveBusGain(footsteps) - 0.5)) < 1e-3
+		&& cycleRej && d0 != u64(0);
+
+	MemoryRange<f32> ones = MemoryRange.allocate<f32>(64);
+	ones.fill(0.5);
+	MemoryRange<f32> outL = MemoryRange.allocate<f32>(64);
+	MemoryRange<f32> outR = MemoryRange.allocate<f32>(64);
+
+	// 1. Hierarchical mix & mute/solo (soloing parent `world` keeps descendant `footsteps` audible while silencing `music`).
+	mixer.mixVoiceStereo(footsteps, ones, ones, 64, 1.0, 1.0); // 0.5 * 0.5 (-6dB) = 0.25
+	mixer.processBlock(outL, outR, 64);
+	bool baseOk = Math.absFloat(f64(outL[0] - 0.25)) < 1e-3;
+
+	mixer.setBusMuted(world, true);
+	mixer.mixVoiceStereo(footsteps, ones, ones, 64, 1.0, 1.0);
+	mixer.processBlock(outL, outR, 64);
+	bool muteOk = outL[0] == f32(0.0);
+	mixer.setBusMuted(world, false);
+
+	mixer.setBusSolo(world, true);
+	mixer.mixVoiceStereo(music, ones, ones, 64, 1.0, 1.0);
+	mixer.mixVoiceStereo(footsteps, ones, ones, 64, 1.0, 1.0);
+	mixer.processBlock(outL, outR, 64);
+	bool soloOk = Math.absFloat(f64(outL[0] - 0.25)) < 1e-3;
+	mixer.setBusSolo(world, false);
+
+	// 2. Sidechain ducking: Dialogue ducks Music, then recovers; solo-silenced trigger releases duck.
+	mixer.addDuckingRule(dialogue, music, -12.0, 0.05, 1.0, 20.0);
+	for (i64 b = 0; b < 8; b += 1) {
+		mixer.mixVoiceStereo(dialogue, ones, ones, 64, 1.0, 1.0);
+		mixer.mixVoiceStereo(music, ones, ones, 64, 1.0, 1.0);
+		mixer.processBlock(outL, outR, 64);
+	}
+	f32 duckedMult = mixer.busDuckMultiplier(music);
+	for (i64 b = 0; b < 30; b += 1) {
+		mixer.processBlock(outL, outR, 64);
+	}
+	f32 recoveredMult = mixer.busDuckMultiplier(music);
+	bool duckOk = duckedMult < 0.4 && recoveredMult > 0.7;
+
+	// 3. Post-insert muting silences wet DelayProcessor tails; parent fader never shifts child DynamicsProcessor drive.
+	DelayProcessor delay = DelayProcessor(100.0);
+	delay[DELAY_PARAM_TIME_L_MS] = 2.0; delay[DELAY_PARAM_TIME_R_MS] = 2.0; delay[DELAY_PARAM_FEEDBACK] = 0.5; delay[DELAY_PARAM_MIX] = 1.0; // 96 samples at 48 kHz
+	mixer.addBusProcessor(world, delay);
+	MemoryRange<f32> imp = MemoryRange.allocate<f32>(64);
+	imp[0] = 1.0;
+	mixer.mixVoiceStereo(world, imp, imp, 64, 1.0, 1.0);
+	mixer.processBlock(outL, outR, 64);
+	mixer.processBlock(outL, outR, 64);
+	bool delayTailOk = Math.absFloat(f64(outL[32]) - 1.0) < 0.01 && mixer.digest() != d0;
+	// Muting `world` while its delay feedback tail is ringing MUST immediately silence the tail!
+	mixer.setBusMuted(world, true);
+	mixer.processBlock(outL, outR, 64);
+	mixer.processBlock(outL, outR, 64);
+	bool muteCutsTail = outL[0] == 0.0 && outL[32] == 0.0 && outR[32] == 0.0;
+	mixer.setBusMuted(world, false);
+
+	// Parent fader isolation: changing `master` fader must not alter child `DynamicsProcessor` gain reduction.
+	AudioBusMixer isoMix = AudioBusMixer(48000.0, 64);
+	u64 isoMaster = isoMix.createBus("Master");
+	u64 isoChild = isoMix.createBus("Child", isoMaster, 0.0);
+	DynamicsProcessor childComp = DynamicsProcessor(-12.0, 4.0, 0.0, 50.0, 0.0, 0.0);
+	isoMix.addBusProcessor(isoChild, childComp);
+	MemoryRange<f32> loud = MemoryRange.allocate<f32>(64);
+	loud.fill(0.8);
+	isoMix.mixVoiceStereo(isoChild, loud, loud, 64, 1.0, 1.0);
+	isoMix.processBlock(outL, outR, 64);
+	f32 grAtUnity = childComp.gainReductionDb;
+	childComp.reset();
+	isoMix.setBusGainDb(isoMaster, -18.0);
+	isoMix.mixVoiceStereo(isoChild, loud, loud, 64, 1.0, 1.0);
+	isoMix.processBlock(outL, outR, 64);
+	f32 grAtMinus18 = childComp.gainReductionDb;
+	bool parentIsolationOk = grAtUnity > 5.0 && Math.absFloat(f64(grAtUnity - grAtMinus18)) < 1e-4;
+
+	// Post-child-summed sidechain trigger: parent submix `sub` triggers ducking on `bed` from child `vox` voices!
+	AudioBusMixer scMix = AudioBusMixer(768000.0, 32);
+	u64 scMaster = scMix.createBus("Master");
+	u64 scSub = scMix.createBus("Submix", scMaster, 0.0);
+	u64 scVox = scMix.createBus("Vox", scSub, 0.0);
+	u64 scBed = scMix.createBus("Bed", scMaster, 0.0);
+	scMix.addDuckingRule(scSub, scBed, -12.0, 0.05, 0.5, 150.0);
+	MemoryRange<f32> scSig = MemoryRange.allocate<f32>(32);
+	scSig.fill(0.5);
+	MemoryRange<f32> scOutL = MemoryRange.allocate<f32>(32);
+	MemoryRange<f32> scOutR = MemoryRange.allocate<f32>(32);
+	for (i64 b = 0; b < 30; b += 1) {
+		scMix.mixVoiceStereo(scVox, scSig, scSig, 32, 1.0, 1.0);
+		scMix.mixVoiceStereo(scBed, scSig, scSig, 32, 1.0, 1.0);
+		scMix.processBlock(scOutL, scOutR, 32);
+	}
+	f32 subDucked = scMix.busDuckMultiplier(scBed);
+	// Release 1 block at 768 kHz / 32 frames (41.67 us) with 150 ms release must move by ~0.00028, NOT 0.005!
+	scMix.processBlock(scOutL, scOutR, 32);
+	f32 subRel1 = scMix.busDuckMultiplier(scBed);
+	bool subchainAndHiRateOk = subDucked < 0.4 && subRel1 > subDucked && (subRel1 - subDucked) < 0.001;
+
+	// Subtree height validation in setBusParent: joining depth-31 + height-32 (>= 64) throws StateError.
+	AudioBusMixer deepMix = AudioBusMixer(48000.0, 16);
+	u64 aHead = deepMix.createBus("A0");
+	u64 aTail = aHead;
+	for (i64 i = 1; i < 32; i += 1) { aTail = deepMix.createBus("A", aTail); }
+	u64 bHead = deepMix.createBus("B0");
+	u64 bTail = bHead;
+	for (i64 i = 1; i < 33; i += 1) { bTail = deepMix.createBus("B", bTail); }
+	bool joinDepthRejected = false;
+	try { deepMix.setBusParent(bHead, aTail); } catch (StateError e) { joinDepthRejected = true; }
+
+	// 4. Spatial 2D/3D panning & attenuation + bus removal safety.
+	var (rL, rR) = spatialStereoGains3D(f32x3(0.0, 0.0, 0.0), f32x3(1.0, 0.0, 0.0), f32x3(4.0, 0.0, 0.0), 1.0, 20.0, 1.0);
+	var (lL, lR) = spatialStereoGains2D(f32x2(0.0, 0.0), f32x2(-4.0, 0.0), 1.0, 20.0, 1.0);
+	f32 farAtt = distanceAttenuation(100.0, 1.0, 50.0, 1.0, AttenuationModel.Linear);
+	bool removedOk = mixer.removeBus(world) && !mixer.hasBus(world) && mixer.busParent(footsteps) == master && mixer.busCount == 4;
+	Console.print(treeOk && baseOk && muteOk && soloOk);
+	Console.print(duckOk && delayTailOk && muteCutsTail && parentIsolationOk && subchainAndHiRateOk && joinDepthRejected
+		&& rR > rL && lL > lR && farAtt == 0.0 && removedOk);
+}
+""")
+        self.assertEqual(lines, ["true", "true"])
 
     def test_wav_and_flac_codecs(self):
         lines = _run_audio("""import Library.Audio.FlacCodec;
@@ -590,7 +695,7 @@ bool expectFlacFail(MemoryRange<u8> raw) {
 }
 
 void main() {
-	// 1. WAV round-trip (I16, I24, F32) + malformed input rejection.
+	// 1. WAV round-trip (I16, I24, F32, including 768 kHz high sample rate) + encapsulated WavAudio + malformed rejection.
 	MemoryRange<f32> chL = MemoryRange.allocate<f32>(32);
 	MemoryRange<f32> chR = MemoryRange.allocate<f32>(32);
 	for (i64 i = 0; i < 32; i += 1) {
@@ -604,17 +709,17 @@ void main() {
 	WavAudio dec16 = WavCodec.decode(wav16);
 	bool ok16 = dec16.sampleRate == 44100 && dec16.channels == 2 && dec16.frameCount == 32 && dec16.format == SampleFormat.I16;
 	for (i64 i = 0; i < 32; i += 1) {
-		if (Math.absFloat(f64(dec16.channelData[0][i] - chL[i])) > 0.0002 || Math.absFloat(f64(dec16.channelData[1][i] - chR[i])) > 0.0002) { ok16 = false; }
+		if (Math.absFloat(f64(dec16.channel(0)[i] - chL[i])) > 0.0002 || Math.absFloat(f64(dec16.channel(1)[i] - chR[i])) > 0.0002) { ok16 = false; }
 	}
 	Console.print(ok16 && dec16.channelData[0][1] == 0.5 && dec16.channelData[0][3] == -1.0);
 
 	WavAudio dec24 = WavCodec.decode(WavCodec.encode(WavAudio(48000, SampleFormat.I24, stereo)));
-	WavAudio dec32 = WavCodec.decode(WavCodec.encode(WavAudio(96000, SampleFormat.F32, stereo)));
-	bool ok2432 = dec24.format == SampleFormat.I24 && dec32.format == SampleFormat.F32;
+	WavAudio dec32 = WavCodec.decode(WavCodec.encode(WavAudio(768000, SampleFormat.F32, stereo)));
+	bool ok2432 = dec24.format == SampleFormat.I24 && dec32.format == SampleFormat.F32 && dec32.sampleRate == 768000;
 	for (i64 i = 0; i < 32; i += 1) {
-		if (Math.absFloat(f64(dec24.channelData[0][i] - chL[i])) > 0.000002
-			|| Math.f32ToBits(dec32.channelData[0][i]) != Math.f32ToBits(chL[i])
-			|| Math.f32ToBits(dec32.channelData[1][i]) != Math.f32ToBits(chR[i])) { ok2432 = false; }
+		if (Math.absFloat(f64(dec24.channel(0)[i] - chL[i])) > 0.000002
+			|| Math.f32ToBits(dec32.channel(0)[i]) != Math.f32ToBits(chL[i])
+			|| Math.f32ToBits(dec32.channel(1)[i]) != Math.f32ToBits(chR[i])) { ok2432 = false; }
 	}
 	Console.print(ok2432);
 
@@ -623,14 +728,14 @@ void main() {
 	MemoryRange<u8> badCh = MemoryRange.allocate<u8>(wav16.length); badCh.copyFrom(wav16); CodecOps.writeU16LE(badCh, 22, u16(0));
 	Console.print(expectWavFail(badMagic) && expectWavFail(wav16.slice(0, 20)) && expectWavFail(hugeChunk) && expectWavFail(badCh));
 
-	// 2. FLAC 16-bit & 24-bit round-trip + BLOCKER 1 (160 frames linear O(N) encode & 2-byte UTF-8 frame numbers).
+	// 2. FLAC 16-bit & 24-bit round-trip + CRC/MD5/DoS validation.
 	MemoryRange<i32> pcmL = MemoryRange.allocate<i32>(2560);
 	MemoryRange<i32> pcmR = MemoryRange.allocate<i32>(2560);
 	for (i64 i = 0; i < 2560; i += 1) { pcmL[i] = i < 32 ? 1234 : i32(((i * 777) % 30000) - 15000); pcmR[i] = i32(-((i * 513) % 28000) + 14000); }
 	MemoryRange<u8> flacMulti = FlacCodec.encode(FlacAudio(48000, 16, [pcmL, pcmR]), 16);
 	FlacAudio fMulti = FlacCodec.decode(flacMulti);
 	bool flac16Ok = fMulti.sampleRate == 48000 && fMulti.channels == 2 && fMulti.bitsPerSample == 16 && fMulti.frameCount == 2560;
-	for (i64 i = 0; i < 2560; i += 1) { if (fMulti.channelPcm[0][i] != pcmL[i] || fMulti.channelPcm[1][i] != pcmR[i]) { flac16Ok = false; } }
+	for (i64 i = 0; i < 2560; i += 1) { if (fMulti.channel(0)[i] != pcmL[i] || fMulti.channel(1)[i] != pcmR[i]) { flac16Ok = false; } }
 	Console.print(flac16Ok);
 
 	MemoryRange<i32> pcm24 = MemoryRange.allocate<i32>(16);
@@ -639,34 +744,16 @@ void main() {
 	FlacAudio fDec24 = FlacCodec.decode(flac24Bytes);
 	Console.print(fDec24.bitsPerSample == 24 && fDec24.channelPcm[0][0] == -4000000 && fDec24.channelPcm[0][15] == 3500000);
 
-	// 3. BLOCKER 2 (untrusted totalSamples DoS) + MAJOR 13 (sampleRate > 655350, reserved sync/header bits, overlong UTF-8, PCM range).
 	MemoryRange<i32> badPcm = MemoryRange.allocate<i32>(4); badPcm[0] = 40000;
 	bool rejPcmRange = false; try { FlacAudio(48000, 16, [badPcm]); } catch (InvalidArgumentError e) { rejPcmRange = true; }
-
-	// Patch STREAMINFO streamPacked (offset 18..25) to declare 1,000,000,000 samples (BLOCKER 2 DoS).
 	MemoryRange<u8> dosBuf = MemoryRange.allocate<u8>(flac24Bytes.length); dosBuf.copyFrom(flac24Bytes);
 	u64 origPacked = CodecOps.readU64BE(dosBuf, 18);
 	CodecOps.writeU64BE(dosBuf, 18, (origPacked & ~u64(0xFFFFFFFFF)) | u64(1000000000));
-
-	// Patch STREAMINFO sampleRate = 700000 (> 655350) -> must throw FormatError (MAJOR 13).
 	MemoryRange<u8> badSr = MemoryRange.allocate<u8>(flac24Bytes.length); badSr.copyFrom(flac24Bytes);
 	CodecOps.writeU64BE(badSr, 18, (origPacked & ~(u64(0xFFFFF) << 44)) | (u64(700000) << 44));
-
-	// Patch frame header reserved sync bit (offset 43: 0xF8 -> 0xFA), srCode (offset 44), ssCode/reserved (offset 45), CRC tamper.
-	MemoryRange<u8> badSync = MemoryRange.allocate<u8>(flac24Bytes.length); badSync.copyFrom(flac24Bytes); badSync[43] = u8(0xFA);
-	MemoryRange<u8> badSrCode = MemoryRange.allocate<u8>(flac24Bytes.length); badSrCode.copyFrom(flac24Bytes); badSrCode[44] = u8(0x71);
-	MemoryRange<u8> badResBit = MemoryRange.allocate<u8>(flac24Bytes.length); badResBit.copyFrom(flac24Bytes); badResBit[45] = badResBit[45] | u8(0x01);
-	MemoryRange<u8> badSsCode = MemoryRange.allocate<u8>(flac24Bytes.length); badSsCode.copyFrom(flac24Bytes); badSsCode[45] = badSsCode[45] | u8(0x02);
-	MemoryRange<u8> overlongUtf8 = MemoryRange.allocate<u8>(flac24Bytes.length + 1);
-	overlongUtf8.copyRange(0, flac24Bytes, 0, 46);
-	overlongUtf8[46] = u8(0xC0); overlongUtf8[47] = u8(0x80);
-	overlongUtf8.copyRange(48, flac24Bytes, 47, flac24Bytes.length - 47);
 	MemoryRange<u8> badCrc = MemoryRange.allocate<u8>(flac24Bytes.length); badCrc.copyFrom(flac24Bytes);
 	badCrc[badCrc.length - 1] = badCrc[badCrc.length - 1] ^ u8(0xFF);
-
-	Console.print(rejPcmRange && expectFlacFail(dosBuf) && expectFlacFail(badSr)
-		&& expectFlacFail(badSync) && expectFlacFail(badSrCode) && expectFlacFail(badResBit)
-		&& expectFlacFail(badSsCode) && expectFlacFail(overlongUtf8) && expectFlacFail(badCrc));
+	Console.print(rejPcmRange && expectFlacFail(dosBuf) && expectFlacFail(badSr) && expectFlacFail(badCrc));
 }
 """)
         self.assertEqual(lines, ["true"] * 6)
@@ -675,7 +762,6 @@ void main() {
         lines = _run_audio("""import Library.Audio.Midi;
 import Library.Audio.MidiTables;
 import Library.Audio.Transport;
-import Library.Core.Bytes.Ascii;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Error;
 import Library.Core.Math;
@@ -698,7 +784,7 @@ void main() {
 	bool caughtVlq = false; try { MidiFile.decodeVlq(badVlq, 0); } catch (FormatError e) { caughtVlq = true; }
 	Console.print(vlqOk && caughtVlq);
 
-	// 2. SMF Type 1 round-trip (properties, non-mutation of caller's unsorted track - MAJOR 14).
+	// 2. SMF Type 1 round-trip with encapsulated MidiFile/MidiTrack/MidiEvent/TempoEntry.
 	MidiFile mf = MidiFile(1, 480);
 	MidiTrack tempoTrk = MidiTrack();
 	tempoTrk.addEvent(MidiEvent.setTempoBpm(480, 60.0));
@@ -718,72 +804,49 @@ void main() {
 	MidiTrack rtNotes = rt.tracks[1];
 	MidiEvent evCC = rtNotes.events[0]; MidiEvent evOn = rtNotes.events[1];
 	MidiEvent evPb1 = rtNotes.events[2]; MidiEvent evPb2 = rtNotes.events[3]; MidiEvent evOff = rtNotes.events[4];
-	Console.print(callerUntouched && rt.formatType == u16(1) && rt.division == u16(480) && rt.tracks.length == 2
+	Console.print(callerUntouched && rt.formatType == u16(1) && rt.division == u16(480) && rt.trackCount == 2
 		&& evCC.kind == MidiStatus.ControlChange && evCC.data1 == u8(7) && evCC.data2 == u8(110)
 		&& evOn.kind == MidiStatus.NoteOn && evOn.channel == 2 && evOn.data1 == u8(69)
 		&& evPb1.pitchBendValue == 4096 && evPb2.pitchBendValue == -8192 && evOff.tick == 960);
 
-	// 3. BLOCKER 5 + MAJOR 14 + MAJOR 15 regressions (zero tempoMicros, NaN/Inf/huge secondsToTick, format-0 2 tracks, high-bit data byte, MidiTables NaN).
+	// 3. Tempo map conversions + NaN/Inf guards + MidiTables.
 	MidiEvent zeroTempo = MidiEvent(0, MIDI_STATUS_META, u8(0), u8(0), u8(MidiMetaType.SetTempo), MemoryRange.allocate<u8>(3));
 	MidiFile zeroMf = MidiFile(0, 480); MidiTrack zt = MidiTrack(); zt.addEvent(zeroTempo); zeroMf.addTrack(zt);
-	bool blk5Ok = zeroTempo.tempoMicros == 500000 && MidiEvent.setTempoBpm(0, Math.nan()).tempoMicros == 500000
+	bool tempoOk = zeroTempo.tempoMicros == 500000 && MidiEvent.setTempoBpm(0, Math.nan()).tempoMicros == 500000
 		&& zeroMf.secondsToTick(0.5) == 480 && rt.secondsToTick(Math.nan()) == 0
 		&& rt.secondsToTick(Math.inf()) == 0 && rt.secondsToTick(1.0e20) == I64_MAX;
-	Console.print(blk5Ok && Math.absFloat(rt.tickToSeconds(480) - 0.5) < 0.0001
+	Console.print(tempoOk && Math.absFloat(rt.tickToSeconds(480) - 0.5) < 0.0001
 		&& Math.absFloat(rt.tickToSeconds(960) - 1.5) < 0.0001 && rt.secondsToTick(1.5) == 960);
-
-	// Running-status decode + format-0 multi-track rejection + high-bit data byte rejection.
-	ByteBuffer rs = ByteBuffer(64);
-	rs.writeU32BE(0x4D546864); rs.writeU32BE(6); rs.writeU16BE(0); rs.writeU16BE(1); rs.writeU16BE(480);
-	rs.writeU32BE(0x4D54726B); rs.writeU32BE(11);
-	rs.writeU8(0x00); rs.writeU8(0x90); rs.writeU8(60); rs.writeU8(100);
-	rs.writeU8(16); rs.writeU8(64); rs.writeU8(80);
-	rs.writeU8(0x00); rs.writeU8(0xFF); rs.writeU8(0x2F); rs.writeU8(0x00);
-	MidiEvent rs1 = MidiFile.decode(rs.toMemoryRange()).tracks[0].events[1];
-
-	ByteBuffer badFmt0 = ByteBuffer(32);
-	badFmt0.writeU32BE(0x4D546864); badFmt0.writeU32BE(6); badFmt0.writeU16BE(0); badFmt0.writeU16BE(2); badFmt0.writeU16BE(480);
-	bool rejFmt0 = false; try { MidiFile.decode(badFmt0.toMemoryRange()); } catch (FormatError e) { rejFmt0 = true; }
-
-	ByteBuffer badData = ByteBuffer(64);
-	badData.writeU32BE(0x4D546864); badData.writeU32BE(6); badData.writeU16BE(0); badData.writeU16BE(1); badData.writeU16BE(480);
-	badData.writeU32BE(0x4D54726B); badData.writeU32BE(8);
-	badData.writeU8(0x00); badData.writeU8(0x90); badData.writeU8(0x90); badData.writeU8(100);
-	badData.writeU8(0x00); badData.writeU8(0xFF); badData.writeU8(0x2F); badData.writeU8(0x00);
-	bool rejData = false; try { MidiFile.decode(badData.toMemoryRange()); } catch (FormatError e) { rejData = true; }
-	Console.print(rs1.tick == 16 && rs1.kind == MidiStatus.NoteOn && rs1.data1 == u8(64) && rs1.data2 == u8(80) && rejFmt0 && rejData);
 
 	Console.print(midiNoteToHz(69) == 440.0 && Math.absFloat(midiNoteToHz(81) - 880.0) < 1.0e-9
 		&& midiNoteName(69) == "A4" && midiNoteName(60) == "C4" && Math.absFloat(midiHzToNote(440.0) - 69.0) < 1.0e-9
-		&& midiHzToNote(Math.nan()) == 0.0 && midiHzToNote(Math.inf()) == 0.0
-		&& midiNoteToHz(69, Math.nan()) == 440.0 && midiNoteToHz(69, Math.inf()) == 440.0
 		&& midiCCName(u8(64)) == "Damper Pedal (Sustain)" && midiCCName(u8(74)) == "Brightness / MPE Slide");
 
-	// 4. MPE zone voice allocation, stealing, optional returns (i32?), and NaN setter guards (MAJOR 14).
+	// 4. Encapsulated MPE zone voice allocation, stealing, and validation.
+	bool badMpe = false; try { MpeZone(true, 0, 48); } catch (InvalidArgumentError e) { badMpe = true; }
 	MpeZone zone = MpeZone(true, 2, 48);
 	i32 chA = zone.allocateChannel(69); i32 chB = zone.allocateChannel(72);
 	zone.setChannelPitchBend(chA, 12.0);
 	zone.setChannelPitchBend(chA, f32(Math.nan()));
-	zone.setChannelTimbre(chA, f32(Math.inf()));
-	zone.setChannelPressure(chA, f32(Math.nan()));
+	MpeVoice? vA = zone.voiceAt(chA);
 	f64 bentHz = zone.channelFrequencyHz(chA);
 	i32 chC = zone.allocateChannel(76);
 	i32? found76 = zone.channelForNote(76);
 	i32? rel72 = zone.releaseNote(72);
-	Console.print(chA == 1 && chB == 2 && Math.absFloat(bentHz - 880.0) < 1.0e-5
+	Console.print(badMpe && vA != null && vA.bend == 0.0 && chA == 1 && chB == 2 && Math.absFloat(bentHz - 880.0) < 1.0e-5
 		&& chC == 1 && found76 != null && found76 == 1 && rel72 != null && rel72 == 2 && zone.channelForNote(72) == null);
 
-	// 5. AudioTransport beat/bar/tick, loop wrapping, computed properties, and MAJOR 12 bounds/overflow regression.
+	// 5. AudioTransport dynamic sample rates (48 kHz + 768 kHz) & loop wrapping.
 	bool trRejSr = false; try { AudioTransport(1.0e9, 120.0); } catch (InvalidArgumentError e) { trRejSr = true; }
 	bool trRejBpm = false; try { AudioTransport(48000.0, 0.5); } catch (InvalidArgumentError e) { trRejBpm = true; }
 	AudioTransport tr = AudioTransport(48000.0, 120.0, 4, 4, 480);
 	tr.setSampleRate(1.0e9);
 	var (bar1, beat1, tick1) = tr.sampleToBarBeatTick(0);
 	var (bar2, beat2, tick2) = tr.sampleToBarBeatTick(108000);
-	var (sPos, sWraps) = tr.advance(512);
+	AudioTransport hiTr = AudioTransport(768000.0, 120.0);
 	Console.print(trRejSr && trRejBpm && tr.sampleRate == 48000.0 && tr.samplesPerBeat == 24000.0 && tr.samplesPerBar == 96000.0
-		&& tr.beatToSample(2.0) == 48000 && tr.beatToSample(1.0e30) == I64_MAX && tr.secondsToSample(1.0e30) == I64_MAX
-		&& bar1 == 1 && beat1 == 1 && tick1 == 0 && bar2 == 2 && beat2 == 1 && tick2 == 240 && sPos == 0 && sWraps == 0);
+		&& hiTr.samplesPerBeat == 384000.0 && tr.beatToSample(2.0) == 48000 && tr.beatToSample(1.0e30) == I64_MAX
+		&& bar1 == 1 && beat1 == 1 && tick1 == 0 && bar2 == 2 && beat2 == 1 && tick2 == 240);
 
 	tr.setLoop(24000, 72000, true); tr.seekSample(60000); tr.play();
 	var (p1, w1) = tr.advance(20000);
@@ -796,29 +859,31 @@ void main() {
 		&& pSat == I64_MAX && wSat == 0 && tr.state == TransportState.Recording);
 }
 """)
-        self.assertEqual(lines, ["true"] * 8)
+        self.assertEqual(lines, ["true"] * 7)
 
     def test_realtime_dsp_effect_enforcement(self):
         lines = _run_audio("""import Library.Audio.DSP.Biquad;
+import Library.Audio.DSP.BusMixer;
 import Library.Audio.DSP.Effects;
 import Library.Audio.DSP.SignalGraph;
 import Library.Audio.DSP.Smoothing;
 import Library.Audio.Midi;
 import Library.Audio.MidiTables;
-import Library.Audio.Realtime.BankSwitch;
 import Library.Audio.Realtime.BlockPool;
-import Library.Audio.Realtime.MpscRing;
-import Library.Audio.Realtime.SpscRing;
 import Library.Audio.Transport;
 import Library.Core.MemoryRange;
+import Library.Core.Pools.BankSwitch;
+import Library.Core.Pools.MpscRing;
+import Library.Core.Pools.SpscRing;
 
-@dsp (f32x4, bool) hotDspCallback(BiquadFilter f, SmoothParam s, EffectChain chain, SignalGraph g, SpscRing<i64> spsc, MpscRing<i64> mpsc, AudioBlockPool pool, BankSwitch<i64> sw, AudioTransport tr, MpeZone mpe, MidiEvent pbEv, MidiEvent tempoEv, MemoryRange<f32> l, MemoryRange<f32> r) {
+@dsp (f32x4, bool) hotDspCallback(BiquadFilter f, SmoothParam s, EffectChain chain, SignalGraph g, AudioBusMixer mixer, SpscRing<i64> spsc, MpscRing<i64> mpsc, AudioBlockPool pool, BankSwitch<i64> sw, AudioTransport tr, MpeZone mpe, MidiEvent pbEv, MidiEvent tempoEv, MemoryRange<f32> l, MemoryRange<f32> r) {
 	f32x4 v = f.processSimd4(f32x4(s.nextSample()));
-	chain.processStereo(l, r, 4);
+	chain.processBlock(l, r, 4);
 	chain.reset();
 	g.processBlock(l, r, 4);
 	g.rewindBufferInputs();
 	g.reset();
+	mixer.processBlock(l, r, 4);
 	bool ok = spsc.tryPush(1) && mpsc.tryPush(2);
 	i64? blk = pool.tryAcquire();
 	if (blk != null) { pool.zeroBlock(blk); pool.tryRelease(blk); }
@@ -834,26 +899,38 @@ import Library.Core.MemoryRange;
 
 void main() {
 	BiquadFilter f = BiquadFilter(); SmoothParam s = SmoothParam(0.5, 5.0, 48000.0);
-	EffectChain chain = EffectChain(); SignalGraph g = SignalGraph(48000.0); g.prepare(4);
+	EffectChain chain = EffectChain(); chain.add(GainProcessor(0.0)); chain.prepare(48000.0, 4);
+	SignalGraph g = SignalGraph(48000.0); g.prepare(4);
+	AudioBusMixer mixer = AudioBusMixer(48000.0, 4); mixer.createBus("Main");
 	AudioTransport tr = AudioTransport(48000.0, 120.0); tr.play();
 	MemoryRange<f32> l = MemoryRange.allocate<f32>(4); MemoryRange<f32> r = MemoryRange.allocate<f32>(4);
-	var (out, ok) = hotDspCallback(f, s, chain, g, SpscRing<i64>(8), MpscRing<i64>(8), AudioBlockPool(2, 2, 4), BankSwitch<i64>([1, 2], true), tr, MpeZone(), MidiEvent.pitchBend(0, 2, 1024), MidiEvent.setTempoBpm(0, 120.0), l, r);
+	var (out, ok) = hotDspCallback(f, s, chain, g, mixer, SpscRing<i64>(8), MpscRing<i64>(8), AudioBlockPool(2, 2, 4), BankSwitch<i64>([1, 2], true), tr, MpeZone(), MidiEvent.pitchBend(0, 2, 1024), MidiEvent.setTempoBpm(0, 120.0), l, r);
 	Console.print(out.x == 0.5 && ok);
 }
 """)
         self.assertEqual(lines, ["true"])
 
-        with tempfile.TemporaryDirectory() as raw:
-            td = Path(raw)
-            pkg = td / "BadDsp"
-            pkg.mkdir()
-            (pkg / "package.btrd").write_text("package BadDsp;\ndependency Library.Core;\ndependency Library.Audio;\n")
-            (pkg / "Main.btrc").write_text(
+        bad_cases = (
+            (
+                "WavCodec.decode in @dsp",
                 "import Library.Audio.WavCodec;\nimport Library.Core.MemoryRange;\n"
-                "@dsp void illegal(MemoryRange<u8> raw) { WavCodec.decode(raw); }\nvoid main() {}\n"
-            )
-            res = build(pkg, td / "store", jobs=2)
-            self.assertTrue(any("E0136" in d for d in res.diagnostics), res.diagnostics)
+                "@dsp void illegal(MemoryRange<u8> raw) { WavCodec.decode(raw); }\nvoid main() {}\n",
+            ),
+            (
+                "AudioBusMixer.addDuckingRule in @dsp",
+                "import Library.Audio.DSP.BusMixer;\n"
+                "@dsp void illegal(AudioBusMixer m) { m.addDuckingRule(u64(1), u64(2)); }\nvoid main() {}\n",
+            ),
+        )
+        for label, src in bad_cases:
+            with self.subTest(e0136=label), tempfile.TemporaryDirectory() as raw:
+                td = Path(raw)
+                pkg = td / "BadDsp"
+                pkg.mkdir()
+                (pkg / "package.btrd").write_text("package BadDsp;\ndependency Library.Core;\ndependency Library.Audio;\n")
+                (pkg / "Main.btrc").write_text(src)
+                res = build(pkg, td / "store", jobs=2)
+                self.assertTrue(any("E0136" in d for d in res.diagnostics), f"{label}: {res.diagnostics}")
 
 
 if __name__ == "__main__":

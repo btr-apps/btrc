@@ -12,6 +12,7 @@
 //! }
 //! ```
 
+import Library.Audio.DSP.AudioMath;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 
@@ -49,28 +50,21 @@ public class BiquadFilter {
 		self.a2 = 0.0;
 	}
 
-	/// Sanitizes `x`: rejects NaN/Inf and flushes subnormal magnitudes `<= 1e-24` to `0.0` (`@dsp`).
-	@inline @dsp public static f32 sanitizeSample(f32 x) {
-		if (!Math.isFinite(f64(x))) {
-			return 0.0;
-		}
-		return (x > 1.0e-24 || x < -1.0e-24) ? x : 0.0;
-	}
-
-	@inline @dsp private static f32x4 sanitize4(f32x4 v) {
-		return f32x4(BiquadFilter.sanitizeSample(v.x), BiquadFilter.sanitizeSample(v.y), BiquadFilter.sanitizeSample(v.z), BiquadFilter.sanitizeSample(v.w));
-	}
-
 	/// Configures coefficients using the RBJ Audio EQ Cookbook formulas (`@dsp`, zero allocations).
-	/// Non-finite parameters fall back cleanly to unity pass-through.
+	/// Non-finite or non-positive `sampleRate` inputs fall back cleanly to unity pass-through.
 	@dsp public void configure(BiquadType kind, f64 freqHz, f64 q, f64 gainDb, f64 sampleRate) {
-		if (!Math.isFinite(freqHz) || !Math.isFinite(q) || !Math.isFinite(gainDb) || !Math.isFinite(sampleRate)) {
+		if (!Math.isFinite(freqHz) || !Math.isFinite(q) || !Math.isFinite(gainDb) || !Math.isFinite(sampleRate) || sampleRate <= 0.0) {
 			self.setUnity();
 			return;
 		}
-		f64 sr = Math.clamp(sampleRate, 100.0, 768000.0);
+		f64 sr = Math.clamp(sampleRate, AUDIO_MIN_SAMPLE_RATE, AUDIO_MAX_SAMPLE_RATE);
 		f64 nyq = sr * 0.499;
-		f64 f = Math.clamp(freqHz, 1.0, nyq);
+		if (nyq <= 0.0) {
+			self.setUnity();
+			return;
+		}
+		f64 minFreq = nyq < 1.0 ? nyq * 0.1 : 1.0;
+		f64 f = Math.clamp(freqHz, minFreq, nyq);
 		f64 qClamped = Math.clamp(q, 0.05, 40.0);
 		f64 clampedGain = Math.clamp(gainDb, -60.0, 60.0);
 		f64 w0 = Math.tau() * f / sr;
@@ -162,10 +156,10 @@ public class BiquadFilter {
 
 	/// Processes a single scalar sample in Direct Form II Transposed with finite/denormal protection (`@dsp`).
 	@inline @dsp public f32 processSample(f32 x) {
-		f32 sx = BiquadFilter.sanitizeSample(x);
-		f32 y = BiquadFilter.sanitizeSample(self.b0 * sx + self.z1);
-		self.z1 = BiquadFilter.sanitizeSample(self.b1 * sx - self.a1 * y + self.z2);
-		self.z2 = BiquadFilter.sanitizeSample(self.b2 * sx - self.a2 * y);
+		f32 sx = sanitizeSample(x);
+		f32 y = sanitizeSample(self.b0 * sx + self.z1);
+		self.z1 = sanitizeSample(self.b1 * sx - self.a1 * y + self.z2);
+		self.z2 = sanitizeSample(self.b2 * sx - self.a2 * y);
 		return y;
 	}
 
@@ -184,10 +178,10 @@ public class BiquadFilter {
 		f32 z2 = self.z2;
 		for (i64 i = 0; i < n; i += 1) {
 			if (i < samples.length) {
-				f32 x = BiquadFilter.sanitizeSample(samples[i]);
-				f32 y = BiquadFilter.sanitizeSample(b0 * x + z1);
-				z1 = BiquadFilter.sanitizeSample(b1 * x - a1 * y + z2);
-				z2 = BiquadFilter.sanitizeSample(b2 * x - a2 * y);
+				f32 x = sanitizeSample(samples[i]);
+				f32 y = sanitizeSample(b0 * x + z1);
+				z1 = sanitizeSample(b1 * x - a1 * y + z2);
+				z2 = sanitizeSample(b2 * x - a2 * y);
 				samples[i] = y;
 			}
 		}
@@ -197,10 +191,10 @@ public class BiquadFilter {
 
 	/// Processes 4 parallel channels simultaneously using `f32x4` SIMD lanes (`@dsp`).
 	@inline @dsp public f32x4 processSimd4(f32x4 x) {
-		f32x4 sx = BiquadFilter.sanitize4(x);
-		f32x4 y = BiquadFilter.sanitize4(sx * self.b0 + self.vz1);
-		self.vz1 = BiquadFilter.sanitize4(sx * self.b1 - y * self.a1 + self.vz2);
-		self.vz2 = BiquadFilter.sanitize4(sx * self.b2 - y * self.a2);
+		f32x4 sx = sanitizeSample4(x);
+		f32x4 y = sanitizeSample4(sx * self.b0 + self.vz1);
+		self.vz1 = sanitizeSample4(sx * self.b1 - y * self.a1 + self.vz2);
+		self.vz2 = sanitizeSample4(sx * self.b2 - y * self.a2);
 		return y;
 	}
 
@@ -234,7 +228,7 @@ public class BiquadFilter {
 		if (!Math.isFinite(freqHz) || !Math.isFinite(sampleRate) || sampleRate <= 0.0) {
 			return 0.0;
 		}
-		f64 sr = Math.clamp(sampleRate, 100.0, 768000.0);
+		f64 sr = Math.clamp(sampleRate, AUDIO_MIN_SAMPLE_RATE, AUDIO_MAX_SAMPLE_RATE);
 		f64 w = Math.tau() * freqHz / sr;
 		f64 cw = Math.cos(w);
 		f64 sw = Math.sin(w);

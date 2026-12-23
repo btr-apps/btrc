@@ -6,11 +6,6 @@ schema = ["tables/audio_formats.btrd"]
 template = "tables/audio_formats_emit.btrd"
 
 [[generate]]
-module = "Library.Audio.DspCatalog"
-schema = ["tables/dsp_effects.btrd"]
-template = "tables/dsp_effects_emit.btrd"
-
-[[generate]]
 module = "Library.Audio.MidiTables"
 schema = ["tables/midi_messages.btrd"]
 template = "tables/midi_messages_emit.btrd"

@@ -1,23 +1,21 @@
-//! Tilemap: chunked 16x16 2D tile storage over flat `MemoryRange<u32>`, animated tile frame
-//! resolution, zero-allocation camera frustum chunk culling, and swept solid-tile AABB collision.
+//! Tilemap: chunked 16x16 2D tile storage over flat `MemoryRange<u32>`, user-defined 16-bit
+//! tile masks, animated tile frame resolution, zero-allocation camera frustum chunk culling,
+//! and swept AABB collision.
 //! ```btrc ignore
-//! import Library.Game.GameTables;
 //! import Library.Game.Tilemap;
 //!
 //! void main() {
 //! 	Tilemap map = Tilemap(16.0, 16.0);
-//! 	map.setTile(2, 3, 7, tileFlagBit(TileFlag.Solid));
+//! 	map.setTile(2, 3, 7, TILE_MASK_SOLID);
 //! 	Console.print(map.tileIdAt(2, 3) == 7 && map.isSolidAt(2, 3)); // => true
 //! }
 //! ```
 
-import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
 import Library.Game.Camera;
-import Library.Game.GameTables;
 import Library.Game.Math3D;
 
 /// Width and height of one square `TileChunk` in tiles (`16`).
@@ -26,8 +24,18 @@ public const i32 TILE_CHUNK_SIZE = 16;
 /// Total cells per `TileChunk` (`16 * 16 = 256`).
 public const i32 TILE_CHUNK_AREA = 256;
 
+/// Optional conventional tile bitmask bit for solid collision cells (`bit 0`).
+public const u32 TILE_MASK_SOLID = 1;
+
+/// Optional conventional tile bitmask bit for one-way platform cells (`bit 1`).
+public const u32 TILE_MASK_ONE_WAY = 2;
+
+/// Optional conventional tile bitmask bit for animated cells (`bit 2`).
+public const u32 TILE_MASK_ANIMATED = 4;
+
 const f32 SWEEP_SKIN = 0.0005;
 const i64 MAX_TILE_HASH_BUCKETS = 1073741824;
+const i64 MAX_TILE_CHUNKS = 536870912; // MAX_TILE_HASH_BUCKETS / 2 (load factor <= 0.5)
 
 /// Packs a 16-bit `tileId` and 16-bit `flags` bitmask into one `u32` chunk cell (`@inline @realtime`).
 @inline @realtime public u32 packTileCell(u16 tileId, u32 flags) {
@@ -39,7 +47,7 @@ const i64 MAX_TILE_HASH_BUCKETS = 1073741824;
 	return u16(cell & 0xFFFF);
 }
 
-/// Extracts the 16-bit `TileFlag` bitmask from a packed cell (`@inline @realtime`).
+/// Extracts the 16-bit user metadata bitmask from a packed cell (`@inline @realtime`).
 @inline @realtime public u32 unpackTileFlags(u32 cell) {
 	return (cell >> 16) & 0xFFFF;
 }
@@ -113,7 +121,7 @@ public class TileChunk {
 		return unpackTileId(self.cellAt(localX, localY));
 	}
 
-	/// Reads the `TileFlag` bitmask at `(localX, localY)` (`@inline @realtime`).
+	/// Reads the 16-bit user metadata bitmask at `(localX, localY)` (`@inline @realtime`).
 	@inline @realtime public u32 flagsAt(i32 localX, i32 localY) {
 		return unpackTileFlags(self.cellAt(localX, localY));
 	}
@@ -341,8 +349,11 @@ public class Tilemap {
 			existing.setCell(lx, ly, packed);
 			return;
 		}
-		if (tileId == 0 && flags == 0) {
+		if (packed == 0) {
 			return;
+		}
+		if (self.chunkList.length >= MAX_TILE_CHUNKS) {
+			throw StateError("Tilemap chunk capacity exceeded");
 		}
 		i32 newIdx = i32(self.chunkList.length);
 		TileChunk chunk = TileChunk(cx, cy);
@@ -363,19 +374,24 @@ public class Tilemap {
 		return unpackTileId(self.cellAt(tileX, tileY));
 	}
 
-	/// Reads the `TileFlag` bitmask at `(tileX, tileY)` (`@inline @realtime`).
+	/// Reads the 16-bit user metadata bitmask at `(tileX, tileY)` (`@inline @realtime`).
 	@inline @realtime public u32 tileFlagsAt(i32 tileX, i32 tileY) {
 		return unpackTileFlags(self.cellAt(tileX, tileY));
 	}
 
-	/// Whether `(tileX, tileY)` has `flag` set (`@inline @realtime`).
-	@inline @realtime public bool hasFlagAt(i32 tileX, i32 tileY, TileFlag flag) {
-		return (self.tileFlagsAt(tileX, tileY) & tileFlagBit(flag)) != 0;
+	/// Whether `(tileX, tileY)` carries any bit in user `mask` (`@inline @realtime`).
+	@inline @realtime public bool hasMaskAt(i32 tileX, i32 tileY, u32 mask) {
+		return (self.tileFlagsAt(tileX, tileY) & mask) != 0;
 	}
 
-	/// Whether `(tileX, tileY)` has `TileFlag.Solid` set (`@inline @realtime`).
-	@inline @realtime public bool isSolidAt(i32 tileX, i32 tileY) {
-		return self.hasFlagAt(tileX, tileY, TileFlag.Solid);
+	/// Whether `(tileX, tileY)` carries every bit in user `mask` (`@inline @realtime`).
+	@inline @realtime public bool hasAllMaskAt(i32 tileX, i32 tileY, u32 mask) {
+		return mask != 0 && (self.tileFlagsAt(tileX, tileY) & mask) == mask;
+	}
+
+	/// Whether `(tileX, tileY)` matches `solidMask` (default `TILE_MASK_SOLID`, `@inline @realtime`).
+	@inline @realtime public bool isSolidAt(i32 tileX, i32 tileY, u32 solidMask = TILE_MASK_SOLID) {
+		return self.hasMaskAt(tileX, tileY, solidMask);
 	}
 
 	/// Registers or replaces an animated frame cycle for `baseTileId`.
@@ -391,10 +407,11 @@ public class Tilemap {
 	}
 
 	/// Resolves animated tile ID at `(tileX, tileY)` for `elapsedSec` (`@realtime`, zero alloc).
-	@realtime public u16 resolvedTileIdAt(i32 tileX, i32 tileY, f64 elapsedSec) {
+	/// When `animatedMask != 0`, only cells carrying at least one bit in `animatedMask` are resolved.
+	@realtime public u16 resolvedTileIdAt(i32 tileX, i32 tileY, f64 elapsedSec, u32 animatedMask = TILE_MASK_ANIMATED) {
 		u32 cell = self.cellAt(tileX, tileY);
 		u16 baseId = unpackTileId(cell);
-		if (baseId == 0 || (unpackTileFlags(cell) & tileFlagBit(TileFlag.Animated)) == 0) {
+		if (baseId == 0 || (animatedMask != 0 && (unpackTileFlags(cell) & animatedMask) == 0)) {
 			return baseId;
 		}
 		Vector<AnimatedTileDef> anims = self.animations;
@@ -462,21 +479,21 @@ public class Tilemap {
 		return written >= 0 ? written : 0;
 	}
 
-	/// Returns whether any tile overlapped by world-space `box` carries `flag` (`@realtime`).
-	@realtime public bool overlapsFlag(Aabb2D box, TileFlag flag) {
-		return self.overlapsRangeFlag(box.min.x, box.min.y, box.max.x, box.max.y, flag);
+	/// Returns whether any tile overlapped by world-space `box` carries any bit in `mask` (`@realtime`).
+	@realtime public bool overlapsMask(Aabb2D box, u32 mask) {
+		return self.overlapsRangeMask(box.min.x, box.min.y, box.max.x, box.max.y, mask);
 	}
 
-	/// Returns whether any `TileFlag.Solid` tile overlaps world-space `box` (`@inline @realtime`).
-	@inline @realtime public bool overlapsSolid(Aabb2D box) {
-		return self.overlapsFlag(box, TileFlag.Solid);
+	/// Returns whether any tile matching `solidMask` (default `TILE_MASK_SOLID`) overlaps world-space `box` (`@inline @realtime`).
+	@inline @realtime public bool overlapsSolid(Aabb2D box, u32 solidMask = TILE_MASK_SOLID) {
+		return self.overlapsMask(box, solidMask);
 	}
 
-	@realtime private bool overlapsRangeFlag(f32 minX, f32 minY, f32 maxX, f32 maxY, TileFlag flag) {
+	@realtime private bool overlapsRangeMask(f32 minX, f32 minY, f32 maxX, f32 maxY, u32 mask) {
 		if (!Math.isFinite(f64(minX)) || !Math.isFinite(f64(minY)) || !Math.isFinite(f64(maxX)) || !Math.isFinite(f64(maxY))) {
 			return false;
 		}
-		if (maxX < minX || maxY < minY || self.chunkList.isEmpty) {
+		if (mask == 0 || maxX < minX || maxY < minY || self.chunkList.isEmpty) {
 			return false;
 		}
 		f32 skinX = scaledSkin(maxX - minX, self.tileW);
@@ -493,7 +510,6 @@ public class Tilemap {
 		}
 		i64 spanX = tx1 - tx0 + 1;
 		i64 spanY = ty1 - ty0 + 1;
-		u32 bit = tileFlagBit(flag);
 		// Resident-chunk fallback prevents huge boxes from iterating unbounded empty tile coordinates.
 		if (spanX > 64 || spanY > 64 || spanX * spanY > self.chunkList.length * 16) {
 			Vector<TileChunk> arr = self.chunkList;
@@ -517,7 +533,7 @@ public class Tilemap {
 				for (i64 ty = loY; ty <= hiY; ty += 1) {
 					i32 ly = i32(ty - baseY);
 					for (i64 tx = loX; tx <= hiX; tx += 1) {
-						if ((ch.flagsAt(i32(tx - baseX), ly) & bit) != 0) {
+						if ((ch.flagsAt(i32(tx - baseX), ly) & mask) != 0) {
 							return true;
 						}
 					}
@@ -529,7 +545,7 @@ public class Tilemap {
 			i32 ty = i32(ty0 + iy);
 			for (i64 ix = 0; ix < spanX; ix += 1) {
 				i32 tx = i32(tx0 + ix);
-				if ((self.tileFlagsAt(tx, ty) & bit) != 0) {
+				if ((self.tileFlagsAt(tx, ty) & mask) != 0) {
 					return true;
 				}
 			}
@@ -537,9 +553,9 @@ public class Tilemap {
 		return false;
 	}
 
-	/// Sweeps `box` by `delta` against `TileFlag.Solid` tiles (and `TileFlag.OneWay` when falling along `-Y`),
+	/// Sweeps `box` by `delta` against tiles matching user `solidMask` (and optional top-blocking `oneWayMask` when moving along `-Y`),
 	/// returning `(resolvedDelta, hitX, hitY)` with zero allocations (`@realtime`).
-	@realtime public (f32x2, bool, bool) sweepAabb(Aabb2D box, f32x2 delta) {
+	@realtime public (f32x2, bool, bool) sweepAabb(Aabb2D box, f32x2 delta, u32 solidMask = TILE_MASK_SOLID, u32 oneWayMask = 0) {
 		if (!isFiniteVec2(delta)) {
 			return (f32x2(0.0, 0.0), false, false);
 		}
@@ -553,10 +569,8 @@ public class Tilemap {
 		f32 dy = delta.y;
 		bool hitX = false;
 		bool hitY = false;
-		u32 solidBit = tileFlagBit(TileFlag.Solid);
-		u32 oneWayBit = tileFlagBit(TileFlag.OneWay);
 		// Axis 1: resolve horizontal X sweep.
-		if (dx != 0.0 && Math.isFinite(f64(minX + dx)) && Math.isFinite(f64(maxX + dx))) {
+		if (solidMask != 0 && dx != 0.0 && Math.isFinite(f64(minX + dx)) && Math.isFinite(f64(maxX + dx))) {
 			f32 candMinX = minX + dx;
 			f32 candMaxX = maxX + dx;
 			i64 ty0 = clampFloorI32AsI64(f64(minY + skinY) / f64(self.tileH));
@@ -576,7 +590,7 @@ public class Tilemap {
 					i32 ty = i32(ty0 + iy);
 					for (i64 ix = 0; ix < spanX; ix += 1) {
 						i32 tx = i32(tx0 + ix);
-						if ((self.tileFlagsAt(tx, ty) & solidBit) != 0) {
+						if ((self.tileFlagsAt(tx, ty) & solidMask) != 0) {
 							f32 tileLeft = f32(tx) * self.tileW;
 							f32 tileRight = tileLeft + self.tileW;
 							if (dx > 0.0 && maxX <= tileLeft + skinX && candMaxX > tileLeft) {
@@ -602,7 +616,7 @@ public class Tilemap {
 			maxX += dx;
 		}
 		// Axis 2: resolve vertical Y sweep from resolved X.
-		if (dy != 0.0 && Math.isFinite(f64(minY + dy)) && Math.isFinite(f64(maxY + dy))) {
+		if ((solidMask != 0 || oneWayMask != 0) && dy != 0.0 && Math.isFinite(f64(minY + dy)) && Math.isFinite(f64(maxY + dy))) {
 			f32 candMinY = minY + dy;
 			f32 candMaxY = maxY + dy;
 			i64 tx0 = clampFloorI32AsI64(f64(minX + skinX) / f64(self.tileW));
@@ -623,8 +637,8 @@ public class Tilemap {
 					for (i64 ix = 0; ix < spanX; ix += 1) {
 						i32 tx = i32(tx0 + ix);
 						u32 fl = self.tileFlagsAt(tx, ty);
-						bool isSolid = (fl & solidBit) != 0;
-						bool isOneWay = (fl & oneWayBit) != 0;
+						bool isSolid = solidMask != 0 && (fl & solidMask) != 0;
+						bool isOneWay = oneWayMask != 0 && (fl & oneWayMask) != 0;
 						if (!isSolid && !isOneWay) {
 							continue;
 						}

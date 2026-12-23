@@ -1,0 +1,206 @@
+//! ComponentStore: extensible typed dense SoA user-component storage backed by an O(1)
+//! `@inline @realtime` sparse slot-indexed table keyed by generational `EntityId` handles.
+//! ```btrc ignore
+//! import Library.Game.ComponentStore;
+//! import Library.Game.Scene;
+//!
+//! void main() {
+//! 	Scene scene = Scene();
+//! 	EntityId e = scene.spawn("Hero");
+//! 	ComponentStore<i32> hp = ComponentStore<i32>();
+//! 	hp.set(scene, e, 100);
+//! 	Console.print(hp.has(e) && hp[e] == 100); // => true
+//! }
+//! ```
+
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+import Library.Game.Scene;
+
+/// Extensible typed dense SoA user-component storage with O(1) `@inline @realtime` sparse-set lookup
+/// keyed by generational `EntityId` handles (`slot` + `generation`).
+public class ComponentStore<T> {
+	MemoryRange<i32> sparseDense;
+	MemoryRange<u32> sparseGen;
+	Vector<EntityId> owners;
+	Vector<T> values;
+
+	/// Creates an empty typed component store with optional initial `capacity`.
+	public ComponentStore(i64 capacity = 16) {
+		if (capacity < 0) {
+			throw InvalidArgumentError("ComponentStore capacity must be non-negative");
+		}
+		i64 initSlots = Math.max(capacity, 16);
+		MemoryRange<i32> sd = MemoryRange.allocate<i32>(initSlots);
+		sd.fill(-1);
+		self.sparseDense = sd;
+		self.sparseGen = MemoryRange.allocate<u32>(initSlots);
+		self.owners = Vector<EntityId>(capacity);
+		self.values = Vector<T>(capacity);
+	}
+
+	/// Number of live component instances stored densely.
+	@inline @realtime @range(min = 0) public i64 length { get => self.owners.length; }
+
+	/// Whether zero components are stored.
+	@inline @realtime public bool isEmpty { get => self.owners.isEmpty; }
+
+	@inline @realtime private i64 findDenseIndex(EntityId id) {
+		if (!id.isValid) {
+			return -1;
+		}
+		i64 slot = id.slot;
+		u32 gen = id.generation;
+		MemoryRange<i32> sd = self.sparseDense;
+		MemoryRange<u32> sg = self.sparseGen;
+		if (slot < 0 || slot >= sd.length || slot >= sg.length) {
+			return -1;
+		}
+		if (sg[slot] != gen) {
+			return -1;
+		}
+		i64 dense = i64(sd[slot]);
+		return dense >= 0 ? dense : -1;
+	}
+
+	private void ensureSlotCapacity(i64 slot) {
+		if (slot < self.sparseDense.length) {
+			return;
+		}
+		if (slot >= i64(I32_MAX)) {
+			throw StateError("ComponentStore slot index exceeded maximum capacity");
+		}
+		i64 nextCap = Math.max(self.sparseDense.length * 2, slot + 1);
+		MemoryRange<i32> nDense = MemoryRange.allocate<i32>(nextCap);
+		nDense.fill(-1);
+		MemoryRange<u32> nGen = MemoryRange.allocate<u32>(nextCap);
+		if (self.sparseDense.length > 0) {
+			nDense.copyRange(0, self.sparseDense, 0, self.sparseDense.length);
+			nGen.copyRange(0, self.sparseGen, 0, self.sparseGen.length);
+		}
+		self.sparseDense = nDense;
+		self.sparseGen = nGen;
+	}
+
+	/// Attaches or replaces `value` on live entity `id` in `scene` (throws `StateError` if `id` is stale).
+	public void set(Scene scene, EntityId id, T value) {
+		if (!scene.isAlive(id)) {
+			throw StateError("ComponentStore.set: stale or invalid EntityId");
+		}
+		i64 slot = id.slot;
+		u32 gen = id.generation;
+		self.ensureSlotCapacity(slot);
+		i32 existing = self.sparseDense[slot];
+		if (existing >= 0) {
+			i64 dense = i64(existing);
+			if (self.sparseGen[slot] == gen) {
+				self.values[dense] = value;
+				return;
+			}
+			// Slot was recycled for a newer entity generation before `pruneDead`: evict dead occupant in place.
+			self.owners[dense] = id;
+			self.values[dense] = value;
+			self.sparseGen[slot] = gen;
+			return;
+		}
+		i64 idx = self.owners.length;
+		self.owners.push(id);
+		self.values.push(value);
+		self.sparseDense[slot] = i32(idx);
+		self.sparseGen[slot] = gen;
+	}
+
+	/// Returns whether `id` currently has a component in this store in O(1) (`@inline @realtime`).
+	@inline @realtime public bool has(EntityId id) {
+		return self.findDenseIndex(id) >= 0;
+	}
+
+	/// Looks up the component attached to `id` in O(1), or `null` if absent (`@inline @realtime`).
+	@inline @realtime public T? get(EntityId id) {
+		i64 dense = self.findDenseIndex(id);
+		Vector<T> vals = self.values;
+		if (dense < 0 || dense >= vals.length) {
+			return null;
+		}
+		return vals[dense];
+	}
+
+	/// Indexed O(1) lookup: `store[id]` (`@inline @realtime`).
+	@inline @realtime public T? operator [](EntityId id) {
+		return self.get(id);
+	}
+
+	/// Looks up the component attached to `id` in O(1) only if `id` is still alive in `scene` (`@inline @realtime`).
+	@inline @realtime public T? getLive(Scene scene, EntityId id) {
+		if (!scene.isAlive(id)) {
+			return null;
+		}
+		return self.get(id);
+	}
+
+	/// Removes the component for `id` in O(1) via swap-remove, returning `true` if removed.
+	public bool remove(EntityId id) {
+		i64 idx = self.findDenseIndex(id);
+		if (idx < 0 || idx >= self.owners.length) {
+			return false;
+		}
+		i64 slot = id.slot;
+		i64 last = self.owners.length - 1;
+		EntityId moved = self.owners[last];
+		self.owners.swapRemove(idx);
+		self.values.swapRemove(idx);
+		if (idx != last) {
+			i64 movedSlot = moved.slot;
+			if (movedSlot >= 0 && movedSlot < self.sparseDense.length) {
+				self.sparseDense[movedSlot] = i32(idx);
+			}
+		}
+		self.sparseDense[slot] = -1;
+		self.sparseGen[slot] = 0;
+		return true;
+	}
+
+	/// Removes all components and resets sparse lookup tables.
+	public void clear() {
+		self.owners.clear();
+		self.values.clear();
+		self.sparseDense.fill(-1);
+		self.sparseGen.fill(u32(0));
+	}
+
+	/// Returns the `EntityId` at dense iteration index `denseIndex`, or `null` if out of bounds (`@inline @realtime`).
+	@inline @realtime public EntityId? entityAt(i64 denseIndex) {
+		Vector<EntityId> arr = self.owners;
+		if (denseIndex < 0 || denseIndex >= arr.length) {
+			return null;
+		}
+		return arr[denseIndex];
+	}
+
+	/// Returns the component value at dense iteration index `denseIndex`, or `null` if out of bounds (`@inline @realtime`).
+	@inline @realtime public T? valueAt(i64 denseIndex) {
+		Vector<T> arr = self.values;
+		if (denseIndex < 0 || denseIndex >= arr.length) {
+			return null;
+		}
+		return arr[denseIndex];
+	}
+
+	/// Removes all components whose owning `EntityId` is no longer alive in `scene`, returning count removed.
+	public i64 pruneDead(Scene scene) {
+		i64 removed = 0;
+		i64 i = 0;
+		while (i < self.owners.length) {
+			EntityId eid = self.owners[i];
+			if (!scene.isAlive(eid)) {
+				self.remove(eid);
+				removed += 1;
+			} else {
+				i += 1;
+			}
+		}
+		return removed;
+	}
+}

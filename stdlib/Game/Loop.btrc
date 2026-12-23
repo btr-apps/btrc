@@ -10,7 +10,6 @@
 //! }
 //! ```
 
-import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Time.Duration;
@@ -38,9 +37,9 @@ public class FixedTimestepClock {
 	i64 rejectedCount = 0;
 	bool pausedFlag = false;
 
-	/// Creates a fixed-timestep clock ticking at `fixedHz` (`[1, 1000]`), clamping frame deltas
+	/// Creates a fixed-timestep clock ticking at caller-supplied `fixedHz` (`[1, 1000]`), clamping frame deltas
 	/// to `maxDeltaSec` and capping catch-up work at `maxStepsPerFrame` (`[1, 1024]`).
-	public FixedTimestepClock(f64 fixedHz = 60.0, f64 maxDeltaSec = 0.25, i64 maxStepsPerFrame = 8) {
+	public FixedTimestepClock(f64 fixedHz, f64 maxDeltaSec = 0.25, i64 maxStepsPerFrame = 8) {
 		if (!Math.isFinite(fixedHz) || fixedHz < MIN_FIXED_HZ || fixedHz > MAX_FIXED_HZ) {
 			throw InvalidArgumentError("FixedTimestepClock fixedHz must be finite and in [1.0, 1000.0]");
 		}
@@ -111,17 +110,17 @@ public class FixedTimestepClock {
 	} }
 
 	/// Whether simulation stepping is currently paused.
-	@inline @realtime public bool paused { get => self.pausedFlag; }
+	@inline @realtime public bool isPaused { get => self.pausedFlag; }
 
 	/// Pauses or resumes fixed-step advancement without allocating.
 	@inline @realtime public void setPaused(bool paused) {
 		self.pausedFlag = paused;
 	}
 
-	/// Updates fixed simulation frequency in Hz when finite and in `[1.0, 1000.0]`.
-	@inline @realtime public void setFixedHz(f64 fixedHz) {
+	/// Updates fixed simulation frequency in Hz, throwing `InvalidArgumentError` unless finite and in `[1.0, 1000.0]`.
+	public void setFixedHz(f64 fixedHz) {
 		if (!Math.isFinite(fixedHz) || fixedHz < MIN_FIXED_HZ || fixedHz > MAX_FIXED_HZ) {
-			return;
+			throw InvalidArgumentError("FixedTimestepClock fixedHz must be finite and in [1.0, 1000.0]");
 		}
 		self.hz = fixedHz;
 		self.stepSec = 1.0 / fixedHz;
@@ -210,10 +209,16 @@ public class GameLoop {
 	i64? lastTickNs = null;
 	bool runningFlag = false;
 
-	/// Creates a game loop running simulation at `fixedHz` and pacing presentation to `displayRefreshHz`.
-	public GameLoop(f64 fixedHz = 60.0, i64 displayRefreshHz = 60, i32 swapchainBuffers = 3, f64 maxDeltaSec = 0.25, i64 maxStepsPerFrame = 8) {
+	/// Creates a game loop running simulation at caller-supplied `fixedHz` and pacing presentation to `displayRefreshHz`
+	/// (or binding `existingStream` directly without allocating a temporary `FrameStream`).
+	public GameLoop(f64 fixedHz, i64 displayRefreshHz, i32 swapchainBuffers = 3, f64 maxDeltaSec = 0.25, i64 maxStepsPerFrame = 8, FrameStream? existingStream = null) {
 		self.stepClock = FixedTimestepClock(fixedHz, maxDeltaSec, maxStepsPerFrame);
-		self.stream = FrameStream(displayRefreshHz, swapchainBuffers);
+		self.stream = existingStream != null ? existingStream : FrameStream(displayRefreshHz, swapchainBuffers);
+	}
+
+	/// Creates a game loop bound to an existing display-configured `FrameStream` without allocating a temporary stream.
+	public static GameLoop withFrameStream(f64 fixedHz, FrameStream stream, f64 maxDeltaSec = 0.25, i64 maxStepsPerFrame = 8) {
+		return GameLoop(fixedHz, stream.refreshRateHz, stream.bufferCount, maxDeltaSec, maxStepsPerFrame, stream);
 	}
 
 	/// Underlying fixed-timestep simulation clock.
@@ -253,9 +258,14 @@ public class GameLoop {
 		self.runningFlag = false;
 	}
 
-	/// Updates live display refresh rate pacing (for example when moving between 60 Hz and 120 Hz displays).
-	public void setDisplayRefreshHz(i64 refreshHz) {
-		self.stream.setRefreshHz(refreshHz);
+	/// Binds a new display-configured `FrameStream` (for example after a display refresh rate change, `@inline @realtime`).
+	@inline @realtime public void setFrameStream(FrameStream stream) {
+		self.stream = stream;
+	}
+
+	/// Reconfigures presentation pacing for a new runtime display `refreshRateHz` by creating a fresh `FrameStream`.
+	public void reconfigureDisplayRefreshRateHz(i64 refreshRateHz) {
+		self.stream = FrameStream(refreshRateHz, self.stream.bufferCount);
 	}
 
 	/// Advances fixed-timestep simulation by explicit `deltaSec` with zero allocations (`@realtime`).

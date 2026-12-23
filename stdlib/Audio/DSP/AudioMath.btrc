@@ -1,0 +1,227 @@
+//! AudioMath: centralized `@dsp` audio math helpers including denormal/finite sample sanitization,
+//! consistent decibel/linear conversion (`-180 dB` floor), equal-power stereo panning, waveshaping
+//! primitives, one-pole time constants, and 2D/3D spatial attenuation.
+//! ```btrc ignore
+//! import Library.Audio.DSP.AudioMath;
+//!
+//! void main() {
+//! 	var (gL, gR) = equalPowerStereoGains(0.0);
+//! 	f32 power = gL * gL + gR * gR;
+//! 	Console.print(Math.absFloat(f64(power - 1.0)) < 1e-5 && dbToLinear(0.0) == 1.0); // => true
+//! }
+//! ```
+
+import Library.Core.Error;
+import Library.Core.Math;
+
+/// Minimum supported dynamic audio sample rate in Hz (`1.0`).
+public const f64 AUDIO_MIN_SAMPLE_RATE = 1.0;
+
+/// Maximum supported dynamic audio sample rate in Hz (`3,072,000.0`, covering 8 kHz through 768 kHz+ DSD-class rates).
+public const f64 AUDIO_MAX_SAMPLE_RATE = 3072000.0;
+
+/// Consistent silence floor in decibels (`-180.0 dB`).
+public const f32 AUDIO_MIN_DB = -180.0;
+
+/// Maximum gain ceiling in decibels (`+60.0 dB`).
+public const f32 AUDIO_MAX_DB = 60.0;
+
+/// Subnormal flush floor for `f32` audio samples (`1.0e-24`).
+public const f32 AUDIO_DENORMAL_FLOOR = 1.0e-24;
+
+/// Subnormal flush floor for `f64` audio accumulators (`1.0e-24`).
+public const f64 AUDIO_DENORMAL_FLOOR_F64 = 1.0e-24;
+
+const f64 SPATIAL_EPSILON = 1.0e-7;
+const f64 LINEAR_FLOOR = 1.0e-9;
+
+/// Distance rolloff curve for 2D/3D spatial audio attenuation.
+public enum AttenuationModel : u8 { InverseDistance = 0, Linear = 1, Exponential = 2 }
+
+/// Validates that `sampleRate` is finite and within `[AUDIO_MIN_SAMPLE_RATE, AUDIO_MAX_SAMPLE_RATE]`,
+/// throwing `InvalidArgumentError` otherwise.
+public void requireValidSampleRate(f64 sampleRate, string context) {
+	if (!Math.isFinite(sampleRate) || sampleRate < AUDIO_MIN_SAMPLE_RATE || sampleRate > AUDIO_MAX_SAMPLE_RATE) {
+		throw InvalidArgumentError(f"{context}: sampleRate must be finite and in [1.0, 3072000.0]");
+	}
+}
+
+/// Sanitizes an audio sample: rejects NaN/Inf and flushes subnormal magnitudes (`|x| <= 1e-24`) to `0.0` (`@inline @dsp`).
+@inline @dsp public f32 sanitizeSample(f32 x) {
+	if (!Math.isFinite(f64(x))) {
+		return 0.0;
+	}
+	return (x > AUDIO_DENORMAL_FLOOR || x < -AUDIO_DENORMAL_FLOOR) ? x : 0.0;
+}
+
+/// Sanitizes all four lanes of an `f32x4` SIMD vector (`@inline @dsp`).
+@inline @dsp public f32x4 sanitizeSample4(f32x4 v) {
+	return f32x4(sanitizeSample(v.x), sanitizeSample(v.y), sanitizeSample(v.z), sanitizeSample(v.w));
+}
+
+/// Converts decibels to linear amplitude using the consistent `-180 dB` silence floor (`@inline @dsp`).
+/// Non-finite values and inputs `<= -180.0 dB` map cleanly to `0.0`.
+@inline @dsp public f32 dbToLinear(f32 db) {
+	if (!Math.isFinite(f64(db)) || db <= AUDIO_MIN_DB) {
+		return 0.0;
+	}
+	f64 clamped = Math.clamp(f64(db), f64(AUDIO_MIN_DB), f64(AUDIO_MAX_DB));
+	return f32(Math.pow(10.0, clamped * 0.05));
+}
+
+/// Converts linear amplitude to decibels using the consistent `-180 dB` silence floor (`@inline @dsp`).
+/// Non-finite values and magnitudes `<= 1e-9` map cleanly to `-180.0 dB`.
+@inline @dsp public f32 linearToDb(f32 linear) {
+	if (!Math.isFinite(f64(linear))) {
+		return AUDIO_MIN_DB;
+	}
+	f64 v = Math.absFloat(f64(linear));
+	if (v <= LINEAR_FLOOR) {
+		return AUDIO_MIN_DB;
+	}
+	f64 db = Math.clamp(20.0 * Math.log10(v), f64(AUDIO_MIN_DB), f64(AUDIO_MAX_DB));
+	return f32(db);
+}
+
+/// Computes constant-power (`-3 dB` center law: `gL^2 + gR^2 == attenuation^2`) stereo gains `(leftGain, rightGain)`
+/// for `pan` in `[-1.0, 1.0]` scaled by non-negative finite `attenuation` (`@inline @dsp`).
+@inline @dsp public (f32, f32) equalPowerStereoGains(f32 pan, f32 attenuation = 1.0) {
+	if (!Math.isFinite(f64(pan)) || !Math.isFinite(f64(attenuation)) || attenuation <= 0.0) {
+		return (0.0, 0.0);
+	}
+	f64 p = Math.clamp(f64(pan), -1.0, 1.0);
+	f64 att = f64(attenuation);
+	if (p <= -1.0) {
+		return (sanitizeSample(f32(att)), 0.0);
+	}
+	if (p >= 1.0) {
+		return (0.0, sanitizeSample(f32(att)));
+	}
+	f64 angle = (p + 1.0) * (Math.pi() * 0.25);
+	return (sanitizeSample(f32(Math.cos(angle) * att)), sanitizeSample(f32(Math.sin(angle) * att)));
+}
+
+/// Computes a one-pole exponential smoothing coefficient `exp(-1 / (timeMs * 0.001 * sampleRate))` (`@inline @dsp`).
+@inline @dsp public f32 timeConstantCoeff(f32 timeMs, f64 sampleRate) {
+	if (!Math.isFinite(f64(timeMs)) || !Math.isFinite(sampleRate) || timeMs <= 0.0 || sampleRate <= 0.0) {
+		return 0.0;
+	}
+	f64 samples = (f64(timeMs) * 0.001) * sampleRate;
+	if (!Math.isFinite(samples) || samples < 1.0) {
+		return 0.0;
+	}
+	return f32(Math.exp(-1.0 / samples));
+}
+
+/// Bounded Pade tanh soft clipper mapping `(-inf, +inf) -> [-1.0, 1.0]` (`NaN/Inf -> 0.0`, `@inline @dsp`).
+@inline @dsp public f32 softClip(f32 x) {
+	if (!Math.isFinite(f64(x))) {
+		return 0.0;
+	}
+	if (x > 3.0) {
+		return 1.0;
+	} else if (x < -3.0) {
+		return -1.0;
+	}
+	f32 a = x * x;
+	return x * (27.0 + a) / (27.0 + 9.0 * a);
+}
+
+/// Hard clipper clamping `x` into `[-1.0, 1.0]` (`NaN/Inf -> 0.0`, `@inline @dsp`).
+@inline @dsp public f32 hardClip(f32 x) {
+	if (!Math.isFinite(f64(x))) {
+		return 0.0;
+	}
+	if (x > 1.0) {
+		return 1.0;
+	} else if (x < -1.0) {
+		return -1.0;
+	}
+	return x;
+}
+
+/// Computes normalized distance attenuation gain in `[0.0, 1.0]` (`@dsp`, guards NaN/Inf/degenerate distances).
+@dsp public f32 distanceAttenuation(f32 distance, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
+	f64 dist = f64(distance);
+	f64 refRaw = f64(refDistance);
+	f64 maxRaw = f64(maxDistance);
+	f64 rollRaw = f64(rolloff);
+	if (!Math.isFinite(dist) || !Math.isFinite(refRaw) || !Math.isFinite(maxRaw) || !Math.isFinite(rollRaw)) {
+		return 0.0;
+	}
+	f64 refD = Math.max(refRaw, 0.001);
+	f64 maxD = Math.max(maxRaw, refD);
+	f64 r = Math.clamp(rollRaw, 0.0, 16.0);
+	if (dist <= refD) {
+		return 1.0;
+	}
+	if (maxD <= refD || dist >= maxD) {
+		return 0.0;
+	}
+	f64 d = Math.clamp(dist, refD, maxD);
+	f64 out = 0.0;
+	switch (model) {
+		case AttenuationModel.InverseDistance:
+			f64 denom = refD + r * (d - refD);
+			out = (Math.isFinite(denom) && denom > 0.0) ? (refD / denom) : 0.0;
+		case AttenuationModel.Linear:
+			f64 span = maxD - refD;
+			out = (Math.isFinite(span) && span > 0.0) ? (1.0 - r * ((d - refD) / span)) : 0.0;
+		case AttenuationModel.Exponential:
+			f64 ratio = d / refD;
+			out = Math.isFinite(ratio) ? Math.pow(ratio, -r) : 0.0;
+	}
+	if (!Math.isFinite(out)) {
+		return 0.0;
+	}
+	return f32(Math.clamp(out, 0.0, 1.0));
+}
+
+@inline @dsp bool isFiniteVec2Audio(f32x2 v) {
+	return Math.isFinite(f64(v.x)) && Math.isFinite(f64(v.y));
+}
+
+@inline @dsp bool isFiniteVec3Audio(f32x3 v) {
+	return Math.isFinite(f64(v.x)) && Math.isFinite(f64(v.y)) && Math.isFinite(f64(v.z));
+}
+
+/// Computes 2D spatialized equal-power stereo gains `(leftGain, rightGain)` (`@dsp`, overflow-safe `f64`).
+@dsp public (f32, f32) spatialStereoGains2D(f32x2 listenerPos, f32x2 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
+	if (!isFiniteVec2Audio(listenerPos) || !isFiniteVec2Audio(sourcePos)) {
+		return (0.0, 0.0);
+	}
+	f64 dx = f64(sourcePos.x) - f64(listenerPos.x);
+	f64 dy = f64(sourcePos.y) - f64(listenerPos.y);
+	f64 dist = Math.hypot(dx, dy);
+	if (!Math.isFinite(dist) || !Math.isFinite(f64(f32(dist)))) {
+		return (0.0, 0.0);
+	}
+	f32 att = distanceAttenuation(f32(dist), refDistance, maxDistance, rolloff, model);
+	f32 pan = dist > SPATIAL_EPSILON ? f32(Math.clamp(dx / dist, -1.0, 1.0)) : f32(0.0);
+	return equalPowerStereoGains(pan, att);
+}
+
+/// Computes 3D spatialized equal-power stereo gains `(leftGain, rightGain)` relative to `listenerRight` (`@dsp`, overflow-safe `f64`).
+@dsp public (f32, f32) spatialStereoGains3D(f32x3 listenerPos, f32x3 listenerRight, f32x3 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
+	if (!isFiniteVec3Audio(listenerPos) || !isFiniteVec3Audio(listenerRight) || !isFiniteVec3Audio(sourcePos)) {
+		return (0.0, 0.0);
+	}
+	f64 dx = f64(sourcePos.x) - f64(listenerPos.x);
+	f64 dy = f64(sourcePos.y) - f64(listenerPos.y);
+	f64 dz = f64(sourcePos.z) - f64(listenerPos.z);
+	f64 dist = Math.hypot(Math.hypot(dx, dy), dz);
+	if (!Math.isFinite(dist) || !Math.isFinite(f64(f32(dist)))) {
+		return (0.0, 0.0);
+	}
+	f32 att = distanceAttenuation(f32(dist), refDistance, maxDistance, rolloff, model);
+	f64 rx = f64(listenerRight.x);
+	f64 ry = f64(listenerRight.y);
+	f64 rz = f64(listenerRight.z);
+	f64 rLen = Math.hypot(Math.hypot(rx, ry), rz);
+	if (dist <= SPATIAL_EPSILON || !Math.isFinite(rLen) || rLen <= SPATIAL_EPSILON) {
+		return equalPowerStereoGains(0.0, att);
+	}
+	f64 panF64 = ((dx / dist) * (rx / rLen)) + ((dy / dist) * (ry / rLen)) + ((dz / dist) * (rz / rLen));
+	f32 pan = Math.isFinite(panF64) ? f32(Math.clamp(panF64, -1.0, 1.0)) : f32(0.0);
+	return equalPowerStereoGains(pan, att);
+}

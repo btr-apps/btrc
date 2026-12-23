@@ -1,5 +1,5 @@
-//! Math3D: SIMD `f32x4`/`f32x4x4` quaternions, hierarchical cached transforms, exact 2D/3D
-//! collision primitives (`Aabb2D`, `Aabb3D`, `Circle`, `Sphere`, `Ray3D`), and flat-array `SpatialHash2D`.
+//! Math3D: SIMD `f32x4`/`f32x4x4` quaternions, hierarchical cached transforms, and exact 2D/3D
+//! collision primitives (`Aabb2D`, `Aabb3D`, `Circle`, `Sphere`, `Ray3D`).
 //! ```btrc ignore
 //! import Library.Game.Math3D;
 //!
@@ -10,17 +10,12 @@
 //! }
 //! ```
 
-import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
 import Library.Core.Math;
-import Library.Core.MemoryRange;
-import Library.Core.Vector;
 
 const f64 NORM_EPSILON = 1.0e-12;
 const f64 RAY_EPSILON_F64 = 1.0e-7;
 const i64 MAX_HIERARCHY_DEPTH = 256;
-const i64 MAX_HASH_BUCKETS = 1073741824;
-const f64 MAX_SAFE_CELL_F64 = 1.0e15;
 
 /// Returns whether all lanes of `v` are finite IEEE-754 floats.
 @inline @realtime public bool isFiniteVec2(f32x2 v) {
@@ -224,7 +219,6 @@ public class Transform {
 	bool worldDirty = true;
 	u64 rev = 1;
 	u64 seenParentRev = 0;
-	i64 identityProbe = 0;
 
 	/// Creates an identity transform optionally attached to `parent` (enforcing maximum hierarchy depth).
 	public Transform(Transform? parent = null) {
@@ -282,10 +276,8 @@ public class Transform {
 		self.worldDirty = true;
 	}
 
-	/// Returns local rotation as an immutable `Quaternion`.
-	@noThrow public Quaternion rotation() {
-		return Quaternion.fromVec4(self.localRot);
-	}
+	/// Local rotation as an immutable `Quaternion`.
+	@noThrow public Quaternion rotation { get => Quaternion.fromVec4(self.localRot); }
 
 	/// Sets local position (ignores non-finite coordinates, `@realtime`).
 	@inline @realtime public void setPosition(f32x3 pos) {
@@ -340,11 +332,7 @@ public class Transform {
 		Transform? cursor = parent;
 		i64 depth = 0;
 		while (cursor != null) {
-			i64 probeBefore = self.identityProbe;
-			cursor.identityProbe += 1;
-			bool isSelf = self.identityProbe != probeBefore;
-			cursor.identityProbe -= 1;
-			if (isSelf) {
+			if (cursor === self) {
 				throw StateError("Transform hierarchy cycle detected");
 			}
 			depth += 1;
@@ -391,23 +379,23 @@ public class Transform {
 		return self.rev;
 	}
 
-	/// Returns cached local TRS `f32x4x4` matrix (`@realtime`, zero alloc).
-	@realtime public f32x4x4 localMatrix() {
+	/// Cached local TRS `f32x4x4` matrix (`@realtime`, zero alloc).
+	@realtime public f32x4x4 localMatrix { get {
 		self.refresh();
 		return self.cachedLocal;
-	}
+	} }
 
-	/// Returns cached world `f32x4x4` matrix including all ancestors (`@realtime`, zero alloc).
-	@realtime public f32x4x4 worldMatrix() {
+	/// Cached world `f32x4x4` matrix including all ancestors (`@realtime`, zero alloc).
+	@realtime public f32x4x4 worldMatrix { get {
 		self.refresh();
 		return self.cachedWorld;
-	}
+	} }
 
-	/// Returns world-space origin of this transform (`@realtime`, zero alloc).
-	@realtime public f32x3 worldPosition() {
+	/// World-space origin of this transform (`@realtime`, zero alloc).
+	@realtime public f32x3 worldPosition { get {
 		self.refresh();
 		return self.cachedWorldPos;
-	}
+	} }
 
 	/// Transforms a local-space point into world space (`@realtime`).
 	@realtime public f32x3 transformPoint(f32x3 localPoint) {
@@ -735,238 +723,5 @@ public class Ray3D {
 		}
 		f32 hit = f32(t);
 		return Math.isFinite(f64(hit)) ? hit : null;
-	}
-}
-
-/// Broad-phase 2D spatial hash grid backed by flat preallocated storage for `@realtime` queries.
-public class SpatialHash2D {
-	f32 cellDim;
-	i64 bucketCap;
-	u64 bucketMask;
-	MemoryRange<i32> bucketHeads;
-	MemoryRange<i32> linkNext;
-	MemoryRange<i32> linkEntry;
-	MemoryRange<i64> entryIds;
-	Vector<f32x4> entryBounds;
-	MemoryRange<i32> entryStamps;
-	i64 countEntries = 0;
-	i64 countLinks = 0;
-	i32 queryStamp = 0;
-
-	/// Creates a spatial hash grid with positive finite `cellSize` and power-of-two bucket table.
-	public SpatialHash2D(f32 cellSize = 64.0, i64 bucketCount = 1024, i64 maxEntries = 1024, i64 maxLinks = 4096) {
-		if (!Math.isFinite(f64(cellSize)) || f64(cellSize) <= 0.0) {
-			throw InvalidArgumentError("SpatialHash2D cellSize must be finite and positive");
-		}
-		if (bucketCount <= 0 || bucketCount > MAX_HASH_BUCKETS) {
-			throw InvalidArgumentError("SpatialHash2D bucketCount must be in 1..1073741824");
-		}
-		if (maxEntries <= 0 || maxEntries > i64(I32_MAX) || maxLinks <= 0 || maxLinks > i64(I32_MAX)) {
-			throw InvalidArgumentError("SpatialHash2D maxEntries and maxLinks must be in 1..I32_MAX");
-		}
-		u64 pow2 = Math.nextPow2(u64(bucketCount));
-		i64 bCap = (pow2 > 0 && pow2 <= u64(MAX_HASH_BUCKETS)) ? i64(pow2) : MAX_HASH_BUCKETS;
-		self.cellDim = cellSize;
-		self.bucketCap = bCap;
-		self.bucketMask = u64(bCap - 1);
-		MemoryRange<i32> heads = MemoryRange.allocate<i32>(bCap);
-		heads.fill(-1);
-		self.bucketHeads = heads;
-		self.linkNext = MemoryRange.allocate<i32>(maxLinks);
-		self.linkEntry = MemoryRange.allocate<i32>(maxLinks);
-		self.entryIds = MemoryRange.allocate<i64>(maxEntries);
-		Vector<f32x4> bounds = Vector<f32x4>(maxEntries);
-		bounds.resize(maxEntries, f32x4(0.0, 0.0, 0.0, 0.0));
-		self.entryBounds = bounds;
-		self.entryStamps = MemoryRange.allocate<i32>(maxEntries);
-	}
-
-	@inline @realtime public f32 cellSize { get => self.cellDim; }
-	@inline @realtime @range(min = 0) public i64 entryCount { get {
-		i64 v = self.countEntries;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 bucketCount { get {
-		i64 v = self.bucketCap;
-		return v >= 0 ? v : 0;
-	} }
-
-	@inline @realtime private i64? safeCellCoord(f32 v) {
-		f64 q = Math.floor(f64(v) / f64(self.cellDim));
-		if (!Math.isFinite(q) || q < -MAX_SAFE_CELL_F64 || q > MAX_SAFE_CELL_F64) {
-			return null;
-		}
-		return i64(q);
-	}
-
-	@inline @realtime private i64 bucketFor(i64 cx, i64 cy) {
-		u64 h = (u64(cx) * 73856093) ^ (u64(cy) * 19349663);
-		return i64(h & self.bucketMask);
-	}
-
-	/// Clears all entries and buckets in O(buckets) with zero heap allocations (`@realtime`).
-	@realtime public void clear() {
-		self.countEntries = 0;
-		self.countLinks = 0;
-		self.bucketHeads.fill(-1);
-	}
-
-	/// Inserts `(id, minX..maxY)` into preallocated flat storage without allocating (`@realtime`).
-	/// Returns `false` if bounds are invalid, overflow cell range, or preallocated capacity is full.
-	@realtime public bool tryInsert(i64 id, f32 minX, f32 minY, f32 maxX, f32 maxY) {
-		if (!isFiniteVec4(f32x4(minX, minY, maxX, maxY)) || minX > maxX || minY > maxY) {
-			return false;
-		}
-		i64? x0Opt = self.safeCellCoord(minX);
-		i64? y0Opt = self.safeCellCoord(minY);
-		i64? x1Opt = self.safeCellCoord(maxX);
-		i64? y1Opt = self.safeCellCoord(maxY);
-		if (x0Opt == null || y0Opt == null || x1Opt == null || y1Opt == null) {
-			return false;
-		}
-		i64 x0 = x0Opt;
-		i64 y0 = y0Opt;
-		i64 spanX = x1Opt - x0 + 1;
-		i64 spanY = y1Opt - y0 + 1;
-		if (spanX <= 0 || spanY <= 0 || spanX > 65536 || spanY > 65536) {
-			return false;
-		}
-		MemoryRange<i64> ids = self.entryIds;
-		Vector<f32x4> bounds = self.entryBounds;
-		MemoryRange<i32> stamps = self.entryStamps;
-		MemoryRange<i32> heads = self.bucketHeads;
-		MemoryRange<i32> lNext = self.linkNext;
-		MemoryRange<i32> lEntry = self.linkEntry;
-		i64 idx = self.countEntries;
-		i64 needed = spanX * spanY;
-		if (needed > lNext.length - self.countLinks || needed > lEntry.length - self.countLinks) {
-			return false;
-		}
-		if (idx < 0 || idx >= ids.length || idx >= bounds.length || idx >= stamps.length) {
-			return false;
-		}
-		ids[idx] = id;
-		bounds[idx] = f32x4(minX, minY, maxX, maxY);
-		stamps[idx] = 0;
-		self.countEntries = idx + 1;
-		for (i64 iy = 0; iy < spanY; iy += 1) {
-			i64 cy = y0 + iy;
-			for (i64 ix = 0; ix < spanX; ix += 1) {
-				i64 cx = x0 + ix;
-				i64 b = self.bucketFor(cx, cy);
-				i64 l = self.countLinks;
-				if (b >= 0 && b < heads.length && l >= 0 && l < lNext.length && l < lEntry.length) {
-					i32 oldHead = heads[b];
-					lNext[l] = oldHead;
-					lEntry[l] = i32(idx);
-					heads[b] = i32(l);
-					self.countLinks = l + 1;
-				}
-			}
-		}
-		return true;
-	}
-
-	/// Inserts `(id, box)` into the grid, throwing `StateError` if preallocated capacity is exceeded.
-	public void insert(i64 id, Aabb2D box) {
-		if (!self.tryInsert(id, box.min.x, box.min.y, box.max.x, box.max.y)) {
-			throw StateError("SpatialHash2D capacity exceeded or entry span too large");
-		}
-	}
-
-	/// Queries overlapping entry IDs into `outIds` with zero heap allocations (`@realtime`).
-	@realtime @range(min = 0) public i64 queryInto(f32 minX, f32 minY, f32 maxX, f32 maxY, MemoryRange<i64> outIds) {
-		if (!isFiniteVec4(f32x4(minX, minY, maxX, maxY)) || minX > maxX || minY > maxY || self.countEntries <= 0 || outIds.length <= 0) {
-			return 0;
-		}
-		if (self.queryStamp >= I32_MAX - 1) {
-			self.entryStamps.fill(0);
-			self.queryStamp = 1;
-		} else {
-			self.queryStamp += 1;
-		}
-		i32 stamp = self.queryStamp;
-		i64? x0Opt = self.safeCellCoord(minX);
-		i64? y0Opt = self.safeCellCoord(minY);
-		i64? x1Opt = self.safeCellCoord(maxX);
-		i64? y1Opt = self.safeCellCoord(maxY);
-		bool useFallback = x0Opt == null || y0Opt == null || x1Opt == null || y1Opt == null;
-		i64 x0 = x0Opt || 0;
-		i64 y0 = y0Opt || 0;
-		i64 x1 = x1Opt || 0;
-		i64 y1 = y1Opt || 0;
-		i64 spanX = useFallback ? 0 : (x1 - x0 + 1);
-		i64 spanY = useFallback ? 0 : (y1 - y0 + 1);
-		i64 written = 0;
-		MemoryRange<i32> heads = self.bucketHeads;
-		MemoryRange<i32> lNext = self.linkNext;
-		MemoryRange<i32> lEntry = self.linkEntry;
-		MemoryRange<i32> stamps = self.entryStamps;
-		MemoryRange<i64> ids = self.entryIds;
-		Vector<f32x4> bounds = self.entryBounds;
-		// Fall back to dense entry scan if query spans extreme coordinates or more cells than stored entries.
-		if (useFallback || spanX <= 0 || spanY <= 0 || spanX > 4096 || spanY > 4096 || spanX * spanY > self.countEntries) {
-			for (i64 i = 0; i < self.countEntries; i += 1) {
-				if (written >= outIds.length) {
-					break;
-				}
-				if (i >= 0 && i < bounds.length && i < ids.length) {
-					f32x4 eb = bounds[i];
-					i64 eid = ids[i];
-					if (eb.x <= maxX && eb.z >= minX && eb.y <= maxY && eb.w >= minY) {
-						if (written >= 0 && written < outIds.length) {
-							outIds[written] = eid;
-							written += 1;
-						}
-					}
-				}
-			}
-			return written >= 0 ? written : 0;
-		}
-		for (i64 iy = 0; iy < spanY; iy += 1) {
-			i64 cy = y0 + iy;
-			for (i64 ix = 0; ix < spanX; ix += 1) {
-				i64 cx = x0 + ix;
-				i64 b = self.bucketFor(cx, cy);
-				if (b < 0 || b >= heads.length) {
-					continue;
-				}
-				i64 node = i64(heads[b]);
-				while (node >= 0 && node < lEntry.length && node < lNext.length) {
-					i64 idx = i64(lEntry[node]);
-					node = i64(lNext[node]);
-					if (idx < 0 || idx >= stamps.length || idx >= ids.length || idx >= bounds.length) {
-						continue;
-					}
-					if (stamps[idx] == stamp) {
-						continue;
-					}
-					stamps[idx] = stamp;
-					f32x4 eb = bounds[idx];
-					i64 eid = ids[idx];
-					if (eb.x <= maxX && eb.z >= minX && eb.y <= maxY && eb.w >= minY) {
-						if (written >= 0 && written < outIds.length) {
-							outIds[written] = eid;
-							written += 1;
-						}
-					}
-				}
-			}
-		}
-		return written >= 0 ? written : 0;
-	}
-
-	/// Convenience allocating query returning all entry IDs overlapping `box`.
-	public Vector<i64> query(Aabb2D box) {
-		i64 cap = Math.max(self.countEntries, 1);
-		MemoryRange<i64> buf = MemoryRange.allocate<i64>(cap);
-		i64 n = self.queryInto(box.min.x, box.min.y, box.max.x, box.max.y, buf);
-		Vector<i64> out = Vector<i64>(n);
-		for (i64 i = 0; i < n; i += 1) {
-			if (i < buf.length) {
-				out.push(buf[i]);
-			}
-		}
-		return out;
 	}
 }

@@ -1,6 +1,5 @@
 //! Camera: 2D orthographic viewport camera and 3D perspective/orthographic camera with
-//! exact view-projection matrices, 6-plane frustum culling, screen projection/unprojection,
-//! and pinhole shader lens packing.
+//! exact view-projection matrices, 6-plane frustum culling, and screen projection/unprojection.
 //! ```btrc ignore
 //! import Library.Game.Camera;
 //! import Library.Game.GameTables;
@@ -23,27 +22,6 @@ const f32 MIN_FOV_DEG = 0.01;
 const f32 MAX_FOV_DEG = 179.99;
 const f32 MIN_CAM2D_ZOOM = 0.001;
 const f32 MAX_CAM2D_ZOOM = 10000.0;
-
-/// Perspective scale factor at `depth` beyond the pinhole reference plane (`@inline @realtime`).
-@inline @realtime public f32 pinholeScale(f32x3 lens, f32 depth) {
-	if (!isFiniteVec3(lens) || !Math.isFinite(f64(depth))) {
-		return 1.0;
-	}
-	f32 denom = f32(1.0) + lens.z * depth;
-	if (!Math.isFinite(f64(denom)) || Math.absFloat(f64(denom)) <= CAM_EPSILON) {
-		return 1.0;
-	}
-	return f32(1.0) / denom;
-}
-
-/// Projects a 2D point at `depth` onto the pinhole reference plane while keeping optical center fixed.
-@inline @realtime public f32x2 pinholeProject(f32x3 lens, f32x2 point, f32 depth) {
-	if (!isFiniteVec3(lens) || !isFiniteVec2(point) || !Math.isFinite(f64(depth))) {
-		return f32x2(0.0, 0.0);
-	}
-	f32 s = pinholeScale(lens, depth);
-	return f32x2(lens.x + (point.x - lens.x) * s, lens.y + (point.y - lens.y) * s);
-}
 
 /// 2D camera supporting pan, zoom, rotation, optional world-bounds viewport clamping, and exact screen/world transforms.
 public class Camera2D {
@@ -94,41 +72,41 @@ public class Camera2D {
 		self.pos = f32x2(x, y);
 	}
 
-	/// Sets the camera center in world coordinates, clamping to world bounds if configured (`@realtime`).
-	@realtime public void setPosition(f32x2 worldPos) {
+	/// Sets the camera center in world coordinates, clamping to world bounds if configured.
+	public void setPosition(f32x2 worldPos) {
 		if (!isFiniteVec2(worldPos)) {
-			return;
+			throw InvalidArgumentError("Camera2D.setPosition requires finite coordinates");
 		}
 		self.pos = worldPos;
 		self.applyBoundsClamp();
 	}
 
-	/// Translates the camera by `deltaWorld` in world space (`@realtime`, guards overflow to non-finite).
-	@realtime public void pan(f32x2 deltaWorld) {
+	/// Translates the camera by `deltaWorld` in world space (rejects non-finite delta or finite overflow).
+	public void pan(f32x2 deltaWorld) {
 		if (!isFiniteVec2(deltaWorld)) {
-			return;
+			throw InvalidArgumentError("Camera2D.pan requires finite delta");
 		}
 		f32x2 next = self.pos + deltaWorld;
 		if (!isFiniteVec2(next)) {
-			return;
+			throw InvalidArgumentError("Camera2D.pan overflowed finite coordinates");
 		}
 		self.pos = next;
 		self.applyBoundsClamp();
 	}
 
-	/// Sets zoom scale clamped within configured zoom limits (`@realtime`).
-	@realtime public void setZoom(f32 zoom) {
+	/// Sets zoom scale clamped within configured zoom limits (throws `InvalidArgumentError` if non-finite or `<= 0`).
+	public void setZoom(f32 zoom) {
 		if (!Math.isFinite(f64(zoom)) || zoom <= 0.0) {
-			return;
+			throw InvalidArgumentError("Camera2D.setZoom requires finite positive zoom");
 		}
 		self.zoomVal = Math.clamp(zoom, self.minZ, self.maxZ);
 		self.applyBoundsClamp();
 	}
 
-	/// Sets minimum and maximum allowed zoom scale (`@realtime`).
-	@realtime public void setZoomLimits(f32 minZoom, f32 maxZoom) {
+	/// Sets minimum and maximum allowed zoom scale (throws `InvalidArgumentError` on invalid bounds).
+	public void setZoomLimits(f32 minZoom, f32 maxZoom) {
 		if (!Math.isFinite(f64(minZoom)) || !Math.isFinite(f64(maxZoom)) || minZoom <= 0.0 || maxZoom < minZoom) {
-			return;
+			throw InvalidArgumentError("Camera2D.setZoomLimits requires finite 0 < minZoom <= maxZoom");
 		}
 		self.minZ = Math.clamp(minZoom, MIN_CAM2D_ZOOM, MAX_CAM2D_ZOOM);
 		self.maxZ = Math.clamp(maxZoom, self.minZ, MAX_CAM2D_ZOOM);
@@ -136,28 +114,28 @@ public class Camera2D {
 		self.applyBoundsClamp();
 	}
 
-	/// Sets camera rotation in radians (`@realtime`).
-	@realtime public void setRotation(f32 radians) {
+	/// Sets camera rotation in radians (throws `InvalidArgumentError` on non-finite input).
+	public void setRotation(f32 radians) {
 		if (!Math.isFinite(f64(radians))) {
-			return;
+			throw InvalidArgumentError("Camera2D.setRotation requires finite radians");
 		}
 		self.rotRad = radians;
 	}
 
-	/// Updates viewport size in pixels (`@realtime`).
-	@realtime public void setViewport(f32 width, f32 height) {
+	/// Updates viewport size in pixels (throws `InvalidArgumentError` unless finite and positive).
+	public void setViewport(f32 width, f32 height) {
 		if (!Math.isFinite(f64(width)) || !Math.isFinite(f64(height)) || width <= 0.0 || height <= 0.0) {
-			return;
+			throw InvalidArgumentError("Camera2D.setViewport requires finite positive dimensions");
 		}
 		self.viewW = width;
 		self.viewH = height;
 		self.applyBoundsClamp();
 	}
 
-	/// Constrains the visible viewport to stay within `[minWorld, maxWorld]` (`@realtime`).
-	@realtime public void setWorldBounds(f32x2 minWorld, f32x2 maxWorld) {
+	/// Constrains the visible viewport to stay within `[minWorld, maxWorld]` (throws `InvalidArgumentError` on invalid bounds).
+	public void setWorldBounds(f32x2 minWorld, f32x2 maxWorld) {
 		if (!isFiniteVec2(minWorld) || !isFiniteVec2(maxWorld) || minWorld.x > maxWorld.x || minWorld.y > maxWorld.y) {
-			return;
+			throw InvalidArgumentError("Camera2D.setWorldBounds requires finite minWorld <= maxWorld");
 		}
 		self.clampMin = minWorld;
 		self.clampMax = maxWorld;
@@ -227,7 +205,7 @@ public class Camera2D {
 }
 
 /// Right-handed 3D camera supporting perspective & orthographic projection, 6-plane frustum culling,
-/// exact `project`/`unproject` round-trips, and pinhole shader `lens()` packing.
+/// and exact `project`/`unproject` round-trips.
 public class Camera3D {
 	f32x3 eyePos = f32x3(0.0, 0.0, 5.0);
 	f32x3 targetPos = f32x3(0.0, 0.0, 0.0);
@@ -238,7 +216,6 @@ public class Camera3D {
 	f32 nearVal;
 	f32 farVal;
 	f32 orthoSizeVal = 10.0;
-	f32 focalLen;
 	f32x4x4 cachedView = f32x4x4(1.0);
 	f32x4x4 cachedProj = f32x4x4(1.0);
 	f32x4x4 cachedViewProj = f32x4x4(1.0);
@@ -251,10 +228,9 @@ public class Camera3D {
 	f32x4 planeFar = f32x4(0.0, 0.0, 1.0, 0.0);
 	bool dirty = true;
 	u64 rev = 1;
-	i64 identityProbe = 0;
 
 	/// Creates a right-handed perspective camera with vertical `fovDegrees` in `[0.01, 179.99]`, `aspect > 0`, and `0 < near < far`.
-	public Camera3D(f32 fovDegrees = 60.0, f32 aspect = 16.0 / 9.0, f32 nearPlane = 0.1, f32 farPlane = 1000.0, f32 focalLength = 1.0) {
+	public Camera3D(f32 fovDegrees = 60.0, f32 aspect = 16.0 / 9.0, f32 nearPlane = 0.1, f32 farPlane = 1000.0) {
 		if (!Math.isFinite(f64(fovDegrees)) || fovDegrees < MIN_FOV_DEG || fovDegrees > MAX_FOV_DEG) {
 			throw InvalidArgumentError("Camera3D fovDegrees must be finite and in [0.01, 179.99]");
 		}
@@ -264,9 +240,6 @@ public class Camera3D {
 		if (!Math.isFinite(f64(nearPlane)) || !Math.isFinite(f64(farPlane)) || nearPlane <= 0.0 || f64(farPlane) - f64(nearPlane) <= CAM_EPSILON) {
 			throw InvalidArgumentError("Camera3D perspective planes require 0 < nearPlane < farPlane");
 		}
-		if (!Math.isFinite(f64(focalLength)) || focalLength <= 0.0) {
-			throw InvalidArgumentError("Camera3D focalLength must be finite and positive");
-		}
 		f32 fovRad = f32(f64(fovDegrees) * Math.pi() / 180.0);
 		if (!Camera3D.isValidPerspectiveRad(f64(fovRad), aspect, nearPlane, farPlane)) {
 			throw InvalidArgumentError("Camera3D perspective parameters overflow finite f32 projection bounds");
@@ -275,7 +248,6 @@ public class Camera3D {
 		self.aspectVal = aspect;
 		self.nearVal = nearPlane;
 		self.farVal = farPlane;
-		self.focalLen = focalLength;
 		self.rebuild();
 	}
 
@@ -366,17 +338,7 @@ public class Camera3D {
 	@inline @realtime public f32 nearPlane { get => self.nearVal; }
 	@inline @realtime public f32 farPlane { get => self.farVal; }
 	@inline @realtime public f32 orthoSize { get => self.orthoSizeVal; }
-	@inline @realtime public f32 focalLength { get => self.focalLen; }
 	@inline @realtime public u64 revision { get => self.rev; }
-
-	/// Returns whether `other` refers to the exact same `Camera3D` instance (`@inline @realtime`).
-	@inline @realtime public bool isSameInstance(Camera3D other) {
-		i64 before = self.identityProbe;
-		other.identityProbe += 1;
-		bool same = self.identityProbe != before;
-		other.identityProbe -= 1;
-		return same;
-	}
 
 	@inline @realtime private static (f64, f64, f64) safeNormalize3F64(f64 x, f64 y, f64 z, f64 fbX, f64 fbY, f64 fbZ) {
 		f64 len = Math.hypot(Math.hypot(x, y), z);
@@ -464,33 +426,34 @@ public class Camera3D {
 		self.rev += 1;
 	}
 
-	/// Aims the camera from `eye` toward `target` with reference `up` vector (`@realtime`, overflow-safe `f64` distance).
-	@realtime public void lookAt(f32x3 eye, f32x3 target, f32x3 up = f32x3(0.0, 1.0, 0.0)) {
+	/// Aims the camera from `eye` toward `target` with reference `up` vector (throws `InvalidArgumentError` on invalid vectors).
+	public void lookAt(f32x3 eye, f32x3 target, f32x3 up = f32x3(0.0, 1.0, 0.0)) {
 		if (!isFiniteVec3(eye) || !isFiniteVec3(target) || !isFiniteVec3(up)) {
-			return;
+			throw InvalidArgumentError("Camera3D.lookAt requires finite eye, target, and up vectors");
 		}
 		f64 len = Math.hypot(Math.hypot(f64(target.x) - f64(eye.x), f64(target.y) - f64(eye.y)), f64(target.z) - f64(eye.z));
 		if (!Math.isFinite(len) || len <= CAM_EPSILON) {
-			return;
+			throw InvalidArgumentError("Camera3D.lookAt requires distinct eye and target positions");
+		}
+		f64 upLen = Math.hypot(Math.hypot(f64(up.x), f64(up.y)), f64(up.z));
+		if (!Math.isFinite(upLen) || upLen <= CAM_EPSILON) {
+			throw InvalidArgumentError("Camera3D.lookAt requires a non-zero up vector");
 		}
 		self.eyePos = eye;
 		self.targetPos = target;
-		f64 upLen = Math.hypot(Math.hypot(f64(up.x), f64(up.y)), f64(up.z));
-		if (Math.isFinite(upLen) && upLen > CAM_EPSILON) {
-			self.upVec = up;
-		}
+		self.upVec = up;
 		self.dirty = true;
 		self.rebuild();
 	}
 
-	/// Switches to perspective projection (ignores invalid/overflowing parameters, `@realtime`).
-	@realtime public void setPerspective(f32 fovDegrees, f32 aspect, f32 nearPlane, f32 farPlane) {
+	/// Switches to perspective projection (throws `InvalidArgumentError` on invalid or overflowing parameters).
+	public void setPerspective(f32 fovDegrees, f32 aspect, f32 nearPlane, f32 farPlane) {
 		if (!Math.isFinite(f64(fovDegrees)) || fovDegrees < MIN_FOV_DEG || fovDegrees > MAX_FOV_DEG) {
-			return;
+			throw InvalidArgumentError("Camera3D.setPerspective fovDegrees must be finite and in [0.01, 179.99]");
 		}
 		f32 fovRad = f32(f64(fovDegrees) * Math.pi() / 180.0);
 		if (!Camera3D.isValidPerspectiveRad(f64(fovRad), aspect, nearPlane, farPlane)) {
-			return;
+			throw InvalidArgumentError("Camera3D.setPerspective parameters produce invalid or overflowing projection bounds");
 		}
 		self.orthoFlag = false;
 		self.fovYRad = fovRad;
@@ -501,10 +464,10 @@ public class Camera3D {
 		self.rebuild();
 	}
 
-	/// Switches to orthographic projection (ignores invalid/overflowing parameters, `@realtime`).
-	@realtime public void setOrthographic(f32 orthoHalfHeight, f32 aspect, f32 nearPlane, f32 farPlane) {
+	/// Switches to orthographic projection (throws `InvalidArgumentError` on invalid or overflowing parameters).
+	public void setOrthographic(f32 orthoHalfHeight, f32 aspect, f32 nearPlane, f32 farPlane) {
 		if (!Camera3D.isValidOrthographic(orthoHalfHeight, aspect, nearPlane, farPlane)) {
-			return;
+			throw InvalidArgumentError("Camera3D.setOrthographic parameters produce invalid or overflowing projection bounds");
 		}
 		self.orthoFlag = true;
 		self.orthoSizeVal = orthoHalfHeight;
@@ -515,22 +478,22 @@ public class Camera3D {
 		self.rebuild();
 	}
 
-	/// Updates aspect ratio (`width / height`) while keeping other projection parameters (`@realtime`).
-	@realtime public void setAspect(f32 aspect) {
+	/// Updates aspect ratio (`width / height`) while keeping other projection parameters (throws `InvalidArgumentError` if invalid).
+	public void setAspect(f32 aspect) {
 		if (self.orthoFlag) {
 			if (!Camera3D.isValidOrthographic(self.orthoSizeVal, aspect, self.nearVal, self.farVal)) {
-				return;
+				throw InvalidArgumentError("Camera3D.setAspect produces invalid orthographic projection bounds");
 			}
 		} else if (!Camera3D.isValidPerspectiveRad(f64(self.fovYRad), aspect, self.nearVal, self.farVal)) {
-			return;
+			throw InvalidArgumentError("Camera3D.setAspect produces invalid perspective projection bounds");
 		}
 		self.aspectVal = aspect;
 		self.dirty = true;
 		self.rebuild();
 	}
 
-	/// Applies a declarative `CameraPreset` from `GameTables` while preserving current aspect ratio (`@realtime`).
-	@realtime public void applyPreset(CameraPreset preset) {
+	/// Applies a declarative `CameraPreset` from `GameTables` while preserving current aspect ratio.
+	public void applyPreset(CameraPreset preset) {
 		if (cameraPresetIsOrtho(preset)) {
 			self.setOrthographic(cameraPresetOrthoSize(preset), self.aspectVal, cameraPresetNearPlane(preset), cameraPresetFarPlane(preset));
 		} else {
@@ -660,27 +623,5 @@ public class Camera3D {
 			return null;
 		}
 		return out;
-	}
-
-	/// Packs an off-axis pinhole projection `(eyeX, eyeY, 1 / distance)` onto the world XY plane at `planeZ`.
-	/// Returns `null` when `planeZ` lies on or behind the camera along its forward direction or is non-finite.
-	@inline @realtime public f32x3? lens(f32 planeZ = 0.0) {
-		if (!Math.isFinite(f64(planeZ))) {
-			return null;
-		}
-		f64 fwdZ = f64(self.targetPos.z) - f64(self.eyePos.z);
-		f64 dz = f64(planeZ) - f64(self.eyePos.z);
-		if (Math.absFloat(fwdZ) <= CAM_EPSILON || (dz * fwdZ) <= 0.0) {
-			return null;
-		}
-		f64 dist = Math.absFloat(dz);
-		if (!Math.isFinite(dist) || dist <= CAM_EPSILON) {
-			return null;
-		}
-		f32 invDist = f32(1.0 / dist);
-		if (!Math.isFinite(f64(invDist))) {
-			return null;
-		}
-		return f32x3(self.eyePos.x, self.eyePos.y, invDist);
 	}
 }

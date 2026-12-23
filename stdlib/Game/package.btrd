@@ -1,12 +1,11 @@
 //! Declarative game engine foundation: fixed-timestep loop, SIMD 3D math and collision,
-//! 2D/3D cameras with frustum culling, generational SoA ECS scene, chunked 2D tilemap,
-//! gamepad/keyboard/pointer action input map with coyote/buffer windows, hierarchical
-//! DSP audio bus mixer, and retained GPU scene renderer.
+//! 2D/3D cameras with frustum culling, generational SoA ECS scene with extensible user
+//! component storage, chunked 2D tilemap, user-action gamepad/keyboard/pointer input map,
+//! and retained GPU scene renderer.
 
 package Library.Game;
 
 dependency Library.Core;
 dependency Library.System;
 dependency Library.GPU;
-dependency Library.Audio;
 dependency Library.Hardware;

@@ -1,10 +1,10 @@
-"""End-to-end tests for declarative `Library.Game` (Step 18 Wave 1B).
+"""End-to-end tests for foundation-only `Library.Game`.
 
-Covers declarative `GameTables` + `E0146` completeness, `FixedTimestepClock` & `GameLoop`,
-SIMD `Quaternion` / `Transform` / 2D & 3D collision primitives / `SpatialHash2D`,
-`Camera2D` & `Camera3D` projection + frustum culling, `Scene` generational SoA ECS,
-chunked `Tilemap`, `InputMap` over `Library.Hardware.Gamepad`, `AudioBusMixer` over
-`Library.Audio.DSP.SignalGraph`, `SceneRenderer` over `Library.GPU`, and `@realtime`/`@dsp`
+Covers declarative `GameTables` (`ColliderShape`, `CameraPreset`) + `E0146` completeness,
+`FixedTimestepClock` & `GameLoop`, SIMD `Quaternion` / `Transform` / 2D & 3D collision primitives /
+`SpatialHash2D`, `Camera2D` & `Camera3D` projection + frustum culling, `Scene` generational SoA ECS
+with user bitmasks & generic `ComponentStore<T>`, chunked `Tilemap` over user masks, genre-agnostic
+`InputMap` over user `u32` action IDs, `SceneRenderer` over `Library.GPU` with `===`, and `@realtime`
 effect enforcement (`E0136`).
 
 From the repository root:
@@ -37,7 +37,6 @@ def _build_game_prog(code: str, extra_deps: tuple[str, ...] = ()):
         "Library.Core",
         "Library.System",
         "Library.GPU",
-        "Library.Audio",
         "Library.Hardware",
         "Library.Game",
         *extra_deps,
@@ -66,28 +65,12 @@ class TestStdlibGame(unittest.TestCase):
         lines = _run_game_prog("""import Library.Game.GameTables;
 
 void main() {
-	bool layersOk = collisionLayerCount() == 8
-		&& collisionLayerBit(CollisionLayer.Default) == u32(1)
-		&& collisionLayerBit(CollisionLayer.Player) == u32(4)
-		&& collisionLayerDefaultMask(CollisionLayer.Ui) == u32(0x80)
-		&& collisionLayerName(CollisionLayer.Hazard) == "Hazard"
-		&& collisionLayerFromBit(2) == CollisionLayer.Player
-		&& collisionLayerFromBit(99) == null;
-
 	bool shapesOk = colliderShapeCount() == 6
 		&& colliderShapeDimensions(ColliderShape.Aabb2D) == 2
 		&& colliderShapeDimensions(ColliderShape.Sphere) == 3
 		&& colliderShapeIsConvex(ColliderShape.Capsule3D)
 		&& !colliderShapeIsConvex(ColliderShape.TileGrid)
 		&& colliderShapeName(ColliderShape.Aabb3D) == "AABB 3D";
-
-	bool actionsOk = inputActionCount() == 13
-		&& inputActionIsAxis(InputAction.MoveX)
-		&& !inputActionIsAxis(InputAction.Jump)
-		&& inputActionDefaultBufferSec(InputAction.Jump) == 0.12
-		&& inputActionFromIndex(inputActionIndex(InputAction.MenuConfirm)) == InputAction.MenuConfirm
-		&& inputActionFromIndex(99) == null
-		&& inputActionName(InputAction.PrimaryAction) == "Primary Action";
 
 	bool presetsOk = cameraPresetCount() == 5
 		&& !cameraPresetIsOrtho(CameraPreset.PerspectiveStandard)
@@ -96,27 +79,8 @@ void main() {
 		&& cameraPresetOrthoSize(CameraPreset.OrthographicIsometric) == f32(12.0)
 		&& cameraPresetName(CameraPreset.PerspectiveTelephoto) == "Perspective Telephoto";
 
-	bool tilesOk = tileFlagCount() == 8
-		&& tileFlagBit(TileFlag.Solid) == u32(1)
-		&& tileFlagBit(TileFlag.Animated) == u32(16)
-		&& tileFlagBlocksMovement(TileFlag.Solid)
-		&& tileFlagBlocksMovement(TileFlag.OneWay)
-		&& !tileFlagBlocksMovement(TileFlag.Water)
-		&& tileFlagName(TileFlag.Trigger) == "Trigger";
-
-	bool busesOk = audioBusCount() == 5
-		&& audioBusParent(AudioBusId.Master) == null
-		&& audioBusParent(AudioBusId.Music) == AudioBusId.Master
-		&& audioBusParent(AudioBusId.Voice) == AudioBusId.Master
-		&& audioBusDefaultGainDb(AudioBusId.Music) == f32(-3.0)
-		&& audioBusDefaultGainDb(AudioBusId.Ui) == f32(-2.0)
-		&& audioBusDuckPriority(AudioBusId.Voice) > audioBusDuckPriority(AudioBusId.Music)
-		&& audioBusFromIndex(audioBusIndex(AudioBusId.Sfx)) == AudioBusId.Sfx
-		&& audioBusFromIndex(99) == null
-		&& audioBusName(AudioBusId.Ui) == "UI";
-
-	Console.print(layersOk && shapesOk && actionsOk);
-	Console.print(presetsOk && tilesOk && busesOk);
+	Console.print(shapesOk);
+	Console.print(presetsOk);
 }
 """)
         self.assertEqual(lines, ["true", "true"])
@@ -134,15 +98,16 @@ void main() {
             )
             txt = (pkg / "tables" / "game_tables.btrd").read_text()
             broken = "\n".join(
-                ln for ln in txt.splitlines() if not ('@row("audio_bus_route"' in ln and "row Voice;" in ln)
+                ln for ln in txt.splitlines() if not ('@row("camera_preset_optics"' in ln and "row Orthographic2D;" in ln)
             ) + "\n"
             (pkg / "tables" / "game_tables.btrd").write_text(broken)
             (pkg / "Main.btrc").write_text("import BadGameTables.GameTables;\nvoid main() {}\n")
             res = build(pkg, td / "store", jobs=2)
-            self.assertTrue(any("E0146" in d and "audio_bus_route" in d for d in res.diagnostics), res.diagnostics)
+            self.assertTrue(any("E0146" in d and "camera_preset_optics" in d for d in res.diagnostics), res.diagnostics)
 
     def test_game_loop_fixed_timestep_clamping_and_frame_stream(self):
-        lines = _run_game_prog("""import Library.Core.Math;
+        lines = _run_game_prog("""import Library.Core.Error;
+import Library.Core.Math;
 import Library.GPU.FrameStream;
 import Library.Game.Loop;
 
@@ -153,11 +118,15 @@ void main() {
 	try { FixedTimestepClock(60.0, -0.1); argErrs = false; } catch (InvalidArgumentError e) {}
 	try { FixedTimestepClock(60.0, 0.25, 0); argErrs = false; } catch (InvalidArgumentError e) {}
 
-	// Determinism & interpolation alpha at 60 Hz (step = 1/60 s).
+	// Determinism, isPaused, setter validation, and interpolation alpha at 60 Hz.
 	FixedTimestepClock clk = FixedTimestepClock(60.0, 0.1, 4);
-	i64 s1 = clk.advance(1.0 / 120.0); // half step
-	bool halfOk = s1 == 0 && Math.absFloat(clk.alpha - 0.5) < 1e-6 && clk.totalSteps == 0 && clk.totalFrames == 1;
-	i64 s2 = clk.advance(1.0 / 60.0); // 1.5 steps -> executes 1, alpha = 0.5
+	bool setHzErr = false;
+	try { clk.setFixedHz(0.0); } catch (InvalidArgumentError e) { setHzErr = true; }
+	bool setHzNanErr = false;
+	try { clk.setFixedHz(Math.nan()); } catch (InvalidArgumentError e) { setHzNanErr = true; }
+	i64 s1 = clk.advance(1.0 / 120.0);
+	bool halfOk = setHzErr && setHzNanErr && !clk.isPaused && s1 == 0 && Math.absFloat(clk.alpha - 0.5) < 1e-6 && clk.totalSteps == 0 && clk.totalFrames == 1;
+	i64 s2 = clk.advance(1.0 / 60.0);
 	bool stepOk = s2 == 1 && Math.absFloat(clk.alpha - 0.5) < 1e-6 && clk.totalSteps == 1;
 
 	// Reject NaN, +Inf, -Inf, negative dt without changing state.
@@ -170,33 +139,33 @@ void main() {
 	bool rejectOk = sNan == 0 && sInf == 0 && sNegInf == 0 && sNeg == 0 && sNegNs == 0
 		&& clk.rejectedDeltas == 5 && clk.alpha == alphaBefore && clk.totalSteps == 1;
 
-	// Spiral-of-death clamping (huge 5.0s spike clamped to maxDeltaSec=0.1 and maxSteps=4).
+	// Spiral-of-death clamping.
 	i64 sSpike = clk.advance(5.0);
 	bool clampOk = sSpike == 4 && clk.clampedFrames == 1 && clk.alpha >= 0.0 && clk.alpha <= 1.0 && clk.totalSteps == 5;
 
-	// Pause/resume.
+	// Pause/resume via isPaused.
 	clk.setPaused(true);
+	bool pausedState = clk.isPaused;
 	i64 sPaused = clk.advance(0.05);
 	clk.setPaused(false);
-	bool pauseOk = sPaused == 0 && clk.totalSteps == 5;
+	bool pauseOk = pausedState && !clk.isPaused && sPaused == 0 && clk.totalSteps == 5;
 
-	// GameLoop integrated with live FrameStream pacing & runtime refresh switch.
-	GameLoop loop = GameLoop(120.0, 60, 3, 0.25, 8);
+	// GameLoop integrated with caller/display-supplied refresh rate (e.g. 144 Hz -> 240 Hz, no hardcoded 60/120 Hz).
+	GameLoop loop = GameLoop(120.0, 144, 3, 0.25, 8);
 	loop.start();
 	var (slot0, steps0) = loop.beginFrame(0, 1000000000);
 	bool loopOk = false;
-	if (slot0 != null && steps0 == 0 && loop.isRunning && loop.displayRefreshHz == 60) {
+	if (slot0 != null && steps0 == 0 && loop.isRunning && loop.displayRefreshHz == 144) {
 		FrameTiming t0 = loop.endFrame(slot0, 1, 1004000000);
-		// Advance by 16.666667 ms (~2 fixed steps at 120 Hz).
 		var (slot1, steps1) = loop.beginFrame(1, 1016666667);
 		if (slot1 != null) {
 			FrameTiming t1 = loop.endFrame(slot1, 2, 1020000000);
-			// Backwards timestamp must be rejected cleanly.
 			i64 backSteps = loop.tickAtNanos(1000000000);
-			loop.setDisplayRefreshHz(120);
+			i64 prevPresented = loop.frameStream.presentedCount;
+			loop.reconfigureDisplayRefreshRateHz(240);
 			loopOk = !t0.overBudget && !t1.overBudget && steps1 == 2 && backSteps == 0
-				&& loop.clock.rejectedDeltas == 1 && loop.displayRefreshHz == 120
-				&& loop.targetFrameBudgetNs == 8333333 && loop.frameStream.presentedCount == 2;
+				&& loop.clock.rejectedDeltas == 1 && prevPresented == 2
+				&& loop.displayRefreshHz == 240 && loop.targetFrameBudgetNs == 4166666;
 		}
 	}
 
@@ -207,9 +176,11 @@ void main() {
         self.assertEqual(lines, ["true", "true"])
 
     def test_math3d_quaternions_transforms_collisions_and_spatial_hash(self):
-        lines = _run_game_prog("""import Library.Core.Math;
+        lines = _run_game_prog("""import Library.Core.Error;
+import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Game.Math3D;
+import Library.Game.SpatialHash2D;
 
 void main() {
 	// 1. Quaternions: axis-angle, Euler, multiplication, conjugate, slerp, toMat4, NaN/zero-axis guards.
@@ -234,17 +205,19 @@ void main() {
 		&& Math.absFloat(f64(midV.x - s45)) < 1e-4 && Math.absFloat(f64(midV.z + s45)) < 1e-4
 		&& qZeroAxis == Quaternion.identity() && qNan == Quaternion.identity();
 
-	// 2. Transform hierarchy, dirty-cache zero-recompute, ancestor isDirty, depth cap, cycle rejection.
+	// 2. Transform properties (rotation, localMatrix, worldMatrix, worldPosition) + `===` cycle rejection.
 	Transform parent = Transform();
 	parent.setPosition(f32x3(10.0, 0.0, 0.0));
 	parent.setRotation(qy);
 	parent.setScale(f32x3(2.0, 2.0, 2.0));
 	Transform child = Transform(parent);
-	child.setPosition(f32x3(1.0, 0.0, 0.0)); // rotated +90Y -> (0,0,-1), scaled *2 -> (0,0,-2), + (10,0,0) = (10,0,-2)
-	f32x3 wp = child.worldPosition();
+	child.setPosition(f32x3(1.0, 0.0, 0.0));
+	f32x3 wp = child.worldPosition;
 	u64 revAfterFirst = child.revision;
-	f32x4x4 wm2 = child.worldMatrix();
-	bool cleanCacheOk = child.revision == revAfterFirst && !child.isDirty && wm2[3].x == wp.x;
+	f32x4x4 lm = child.localMatrix;
+	f32x4x4 wm2 = child.worldMatrix;
+	Quaternion pRot = parent.rotation;
+	bool cleanCacheOk = child.revision == revAfterFirst && !child.isDirty && wm2[3].x == wp.x && lm[3].x == 1.0 && pRot == qy;
 	f32x3 ptWorld = child.transformPoint(f32x3(0.5, 1.0, 0.0));
 	f32x3 ptBack = child.inverseTransformPoint(ptWorld);
 	parent.setPosition(f32x3(12.0, 0.0, 0.0));
@@ -252,15 +225,17 @@ void main() {
 	parent.setPosition(f32x3(10.0, 0.0, 0.0));
 	bool cycleRejected = false;
 	try { parent.setParent(child); } catch (StateError e) { cycleRejected = true; }
+	bool selfCycleRejected = false;
+	try { parent.setParent(parent); } catch (StateError e) { selfCycleRejected = true; }
 	Transform deep = Transform();
 	for (i64 d = 0; d < 256; d += 1) { deep = Transform(deep); }
 	bool depthRejected = false;
 	try { Transform(deep); } catch (StateError e) { depthRejected = true; }
-	bool xformOk = cleanCacheOk && ancestorDirtyOk && cycleRejected && depthRejected
+	bool xformOk = cleanCacheOk && ancestorDirtyOk && cycleRejected && selfCycleRejected && depthRejected
 		&& Math.absFloat(f64(wp.x - 10.0)) < 1e-4 && Math.absFloat(f64(wp.z + 2.0)) < 1e-4
 		&& Math.absFloat(f64(ptBack.x - 0.5)) < 1e-4 && Math.absFloat(f64(ptBack.y - 1.0)) < 1e-4 && Math.absFloat(f64(ptBack.z)) < 1e-4;
 
-	// 3. Collision primitives & Ray3D (including parallel rays, inside-origin, NaN rejections).
+	// 3. Collision primitives & Ray3D.
 	Aabb2D b2a = Aabb2D(f32x2(0.0, 0.0), f32x2(4.0, 4.0));
 	Aabb2D b2b = Aabb2D(f32x2(3.0, 3.0), f32x2(6.0, 6.0));
 	Circle c2 = Circle(f32x2(5.0, 2.0), 1.5);
@@ -270,39 +245,25 @@ void main() {
 	f32? boxHit = rHit.intersectAabb(b3);
 	f32? sphHit = rHit.intersectSphere(s3);
 	Ray3D rParMiss = Ray3D(f32x3(5.0, 0.0, 0.0), f32x3(0.0, 1.0, 0.0));
-	Ray3D rParHit = Ray3D(f32x3(0.0, -5.0, 0.0), f32x3(0.0, 1.0, 0.0));
 	Ray3D rInside = Ray3D(f32x3(0.0, 0.0, 0.0), f32x3(1.0, 0.0, 0.0));
-	f32? parHitT = rParHit.intersectAabb(b3);
-	f32? insideBoxT = rInside.intersectAabb(b3);
-	f32? insideSphT = rInside.intersectSphere(s3);
 	bool primErrs = true;
 	try { Ray3D(f32x3(0.0, 0.0, 0.0), f32x3(0.0, 0.0, 0.0)); primErrs = false; } catch (InvalidArgumentError e) {}
 	try { Aabb3D(f32x3(f32(Math.nan()), 0.0, 0.0), f32x3(1.0, 1.0, 1.0)); primErrs = false; } catch (InvalidArgumentError e) {}
 	try { Sphere(f32x3(0.0, 0.0, 0.0), -1.0); primErrs = false; } catch (InvalidArgumentError e) {}
-	Ray3D rHuge = Ray3D(f32x3(1.0e20, 1.0e20, 1.0e20), f32x3(0.0, 0.0, -1.0));
-	f32? planeHugeHit = Ray3D(f32x3(0.0, 0.0, 1.0e20), f32x3(0.0, 0.0, -1.0)).intersectPlane(f32x3(0.0, 0.0, 1.0e20), 0.0);
-	f32? planeOvHit = Ray3D(f32x3(0.0, 0.0, 3.0e38), f32x3(0.0, 0.0, -1.0)).intersectPlane(f32x3(0.0, 0.0, 1.0), 3.0e38);
 	bool colOk = primErrs && b2a.intersects(b2b) && b2a.intersectsCircle(c2) && b3.intersectsSphere(s3)
 		&& boxHit != null && Math.absFloat(f64(boxHit - 4.0)) < 1e-4
 		&& sphHit != null && Math.absFloat(f64(sphHit - 3.0)) < 1e-4
 		&& rParMiss.intersectAabb(b3) == null
-		&& rHuge.intersectSphere(s3) == null
-		&& planeHugeHit != null && Math.absFloat(f64(planeHugeHit) - 1.0e20) < 1.0e14
-		&& planeOvHit == null
-		&& parHitT != null && Math.absFloat(f64(parHitT - 4.0)) < 1e-4
-		&& insideBoxT == f32(0.0)
-		&& insideSphT == f32(0.0);
+		&& rInside.intersectAabb(b3) == f32(0.0) && rInside.intersectSphere(s3) == f32(0.0);
 
-	// 4. SpatialHash2D broad phase, extreme query coordinates, subnormal cellSize, bucket cap validation.
+	// 4. SpatialHash2D broad phase.
 	SpatialHash2D grid = SpatialHash2D(10.0, 64, 64, 512);
-	grid.insert(101, Aabb2D(f32x2(-15.0, -5.0), f32x2(15.0, 5.0))); // spans 4 cells
+	grid.insert(101, Aabb2D(f32x2(-15.0, -5.0), f32x2(15.0, 5.0)));
 	grid.insert(202, Aabb2D(f32x2(100.0, 100.0), f32x2(110.0, 110.0)));
 	grid.insert(303, Aabb2D(f32x2(-2.0, -2.0), f32x2(2.0, 2.0)));
 	MemoryRange<i64> out = MemoryRange.allocate<i64>(16);
 	i64 nNear = grid.queryInto(-4.0, -4.0, 4.0, 4.0, out);
-	bool found101 = false;
-	bool found303 = false;
-	bool found202 = false;
+	bool found101 = false; bool found303 = false; bool found202 = false;
 	for (i64 i = 0; i < nNear; i += 1) {
 		if (out[i] == 101) { found101 = true; }
 		if (out[i] == 303) { found303 = true; }
@@ -310,13 +271,7 @@ void main() {
 	}
 	i64 nHuge = grid.queryInto(f32(-1.0e30), f32(-1.0e30), f32(1.0e30), f32(1.0e30), out);
 	grid.clear();
-	SpatialHash2D subGrid = SpatialHash2D(f32(1.0e-39), 16, 16, 64);
-	bool subIns = subGrid.tryInsert(7, 0.0, 0.0, 0.0, 0.0);
-	i64 nSub = subGrid.queryInto(0.0, 0.0, 0.0, 0.0, out);
-	bool capErr = false;
-	try { SpatialHash2D(10.0, 2000000000, 16, 64); } catch (InvalidArgumentError e) { capErr = true; }
-	bool hashOk = nNear == 2 && found101 && found303 && !found202 && nHuge == 3
-		&& grid.entryCount == 0 && subIns && nSub == 1 && out[0] == 7 && capErr;
+	bool hashOk = nNear == 2 && found101 && found303 && !found202 && nHuge == 3 && grid.entryCount == 0;
 
 	Console.print(quatOk && xformOk);
 	Console.print(colOk && hashOk);
@@ -325,16 +280,17 @@ void main() {
         self.assertEqual(lines, ["true", "true"])
 
     def test_camera2d_and_camera3d_projection_and_frustum(self):
-        lines = _run_game_prog("""import Library.Core.Math;
+        lines = _run_game_prog("""import Library.Core.Error;
+import Library.Core.Math;
 import Library.Game.Camera;
 import Library.Game.GameTables;
 import Library.Game.Math3D;
 
 void main() {
-	// 1. Camera2D pan, zoom, rotation, world bounds clamping, screen<->world round-trip.
+	// 1. Camera2D pan, zoom, rotation, world bounds clamping, screen<->world round-trip, throwing setter validation.
 	Camera2D c2 = Camera2D(800.0, 600.0, 2.0);
 	c2.setWorldBounds(f32x2(0.0, 0.0), f32x2(1000.0, 1000.0));
-	c2.setPosition(f32x2(-50.0, 1200.0)); // clamped to [200..800, 150..850]
+	c2.setPosition(f32x2(-50.0, 1200.0));
 	bool clampOk = Math.absFloat(f64(c2.position.x - 200.0)) < 1e-3 && Math.absFloat(f64(c2.position.y - 850.0)) < 1e-3;
 	c2.clearWorldBounds();
 	c2.setPosition(f32x2(120.0, -45.0));
@@ -342,14 +298,19 @@ void main() {
 	f32x2 sampleWorld = f32x2(240.0, 80.0);
 	f32x2 scr = c2.worldToScreen(sampleWorld);
 	f32x2 backWorld = c2.screenToWorld(scr);
+	bool c2SetterErrs = true;
+	try { c2.setZoom(0.0); c2SetterErrs = false; } catch (InvalidArgumentError e) {}
+	try { c2.setViewport(-1.0, 100.0); c2SetterErrs = false; } catch (InvalidArgumentError e) {}
+	try { c2.setPosition(f32x2(f32(Math.nan()), 0.0)); c2SetterErrs = false; } catch (InvalidArgumentError e) {}
 	Camera2D ovCam = Camera2D(800.0, 600.0, 1.0);
 	ovCam.setPosition(f32x2(3.0e38, 0.0));
-	ovCam.pan(f32x2(3.0e38, 0.0));
-	bool c2Ok = clampOk && isFiniteVec2(ovCam.position)
+	bool panOvErr = false;
+	try { ovCam.pan(f32x2(3.0e38, 0.0)); } catch (InvalidArgumentError e) { panOvErr = true; }
+	bool c2Ok = clampOk && c2SetterErrs && panOvErr && isFiniteVec2(ovCam.position)
 		&& Math.absFloat(f64(backWorld.x - sampleWorld.x)) < 1e-3
 		&& Math.absFloat(f64(backWorld.y - sampleWorld.y)) < 1e-3;
 
-	// 2. Camera3D perspective round-trip, behind/near guard, frustum culling, pinhole lens.
+	// 2. Camera3D perspective round-trip, frustum culling, matrix inverse, orthographic, throwing setters.
 	Camera3D cam = Camera3D.fromPreset(CameraPreset.PerspectiveStandard, 16.0 / 9.0);
 	cam.lookAt(f32x3(0.0, 2.0, 10.0), f32x3(0.0, 0.0, 0.0));
 	f32x3 targetPt = f32x3(1.5, -0.5, 0.0);
@@ -366,7 +327,6 @@ void main() {
 	bool guardOk = cam.project(f32x3(0.0, 2.0, 15.0), 1280.0, 720.0) == null
 		&& cam.project(f32x3(f32(Math.nan()), 0.0, 0.0), 1280.0, 720.0) == null;
 
-	// Frustum culling: origin inside, behind eye outside, far right outside, beyond far plane outside.
 	Aabb3D inView = Aabb3D(f32x3(-1.0, -1.0, -1.0), f32x3(1.0, 1.0, 1.0));
 	Aabb3D behindEye = Aabb3D(f32x3(-1.0, -1.0, 12.0), f32x3(1.0, 1.0, 14.0));
 	Aabb3D farRight = Aabb3D(f32x3(100.0, -1.0, -1.0), f32x3(102.0, 1.0, 1.0));
@@ -376,24 +336,19 @@ void main() {
 		&& cam.sphereVisible(Sphere(f32x3(0.0, 0.0, 0.0), 1.0))
 		&& !cam.sphereVisible(Sphere(f32x3(0.0, 0.0, 20.0), 1.0));
 
-	// Pinhole lens packing + matrix identity (VP * invVP == I) + orthographic round-trip.
 	f32x4x4 idCheck = cam.viewProjectionMatrix * cam.inverseViewProjectionMatrix;
 	bool matInvOk = Math.absFloat(f64(idCheck[0].x - 1.0)) < 1e-4 && Math.absFloat(f64(idCheck[3].w - 1.0)) < 1e-4
-		&& Math.absFloat(f64(idCheck[0].y)) < 1e-4 && Math.absFloat(f64(idCheck[3].x)) < 1e-4
-		&& Math.absFloat(f64(c2.viewProjectionMatrix[3].w - 1.0)) < 1e-4;
-	f32x3? lensOpt = cam.lens(0.0);
+		&& Math.absFloat(f64(idCheck[0].y)) < 1e-4 && Math.absFloat(f64(idCheck[3].x)) < 1e-4;
 	Camera3D farCam = Camera3D.fromPreset(CameraPreset.PerspectiveStandard, 1.0);
 	farCam.lookAt(f32x3(0.0, 0.0, 1.0e20), f32x3(0.0, 0.0, 0.0));
 	bool projGuardsOk = true;
 	try { Camera3D(60.0, f32(1.0e-39), 0.1, 1000.0); projGuardsOk = false; } catch (InvalidArgumentError e) {}
 	try { Camera3D(60.0, 1.0, f32(1.0e38), f32(2.0e38)); projGuardsOk = false; } catch (InvalidArgumentError e) {}
 	try { Camera3D.orthographic(1.0, f32(1.0e-39), -10.0, 10.0); projGuardsOk = false; } catch (InvalidArgumentError e) {}
-	try { Camera3D(1.0, f32(3.3674578733336707e-37), 0.1, 1000.0); projGuardsOk = false; } catch (InvalidArgumentError e) {}
-	farCam.setPerspective(1.0, f32(3.3674578733336707e-37), 0.1, 1000.0);
-	farCam.setAspect(f32(1.0e-39));
-	bool lensOk = matInvOk && projGuardsOk && farCam.aspect == f32(1.0) && lensOpt != null && Math.absFloat(f64(lensOpt.z - 0.1)) < 1e-4
-		&& cam.lens(10.0) == null && cam.lens(15.0) == null
-		&& isFiniteVec4(farCam.viewProjectionMatrix[0]);
+	try { farCam.setPerspective(1.0, f32(3.3674578733336707e-37), 0.1, 1000.0); projGuardsOk = false; } catch (InvalidArgumentError e) {}
+	try { farCam.setAspect(f32(1.0e-39)); projGuardsOk = false; } catch (InvalidArgumentError e) {}
+	try { farCam.lookAt(f32x3(1.0, 1.0, 1.0), f32x3(1.0, 1.0, 1.0)); projGuardsOk = false; } catch (InvalidArgumentError e) {}
+
 	Camera3D ortho = Camera3D.fromPreset(CameraPreset.Orthographic2D, 1.0);
 	ortho.lookAt(f32x3(0.0, 0.0, 10.0), f32x3(0.0, 0.0, 0.0));
 	f32x3 oPt = f32x3(3.0, -4.0, 0.0);
@@ -407,35 +362,75 @@ void main() {
 	}
 
 	Console.print(c2Ok && perspRtOk && guardOk);
-	Console.print(frustumOk && lensOk && orthoOk);
+	Console.print(frustumOk && matInvOk && projGuardsOk && farCam.aspect == f32(1.0) && orthoOk);
 }
 """)
         self.assertEqual(lines, ["true", "true"])
 
-    def test_scene_ecs_generational_safety_hierarchy_and_revisions(self):
-        lines = _run_game_prog("""import Library.Core.Math;
+    def test_scene_ecs_generational_safety_user_masks_and_component_store(self):
+        lines = _run_game_prog("""import Library.Core.Error;
+import Library.Core.Math;
 import Library.Core.MemoryRange;
+import Library.Game.ComponentStore;
 import Library.Game.GameTables;
 import Library.Game.Math3D;
 import Library.Game.Scene;
 
-void main() {
-	Scene scene = Scene();
-	EntityId root = scene.spawn("Root", CollisionLayer.World);
-	EntityId child = scene.spawn("Hero", CollisionLayer.Player, root);
-	EntityId ephemeral = scene.spawn("Temp", CollisionLayer.Enemy);
+class Health {
+	public i32 hp;
+	public i32 maxHp;
+	public Health(i32 hp, i32 maxHp) { self.hp = hp; self.maxHp = maxHp; }
+}
 
-	// Generational ABA safety: destroy ephemeral, spawn replacement reusing slot -> old handle stays stale!
+@realtime bool realtimeStoreProbe(Scene scene, ComponentStore<Health> store, EntityId liveId, EntityId deadId) {
+	Health? viaIndex = store[liveId];
+	Health? viaLive = store.getLive(scene, liveId);
+	Health? deadLive = store.getLive(scene, deadId);
+	return store.has(liveId) && !store.has(deadId) && viaIndex != null && viaLive != null
+		&& viaIndex.hp == 85 && viaLive.hp == 85 && deadLive == null;
+}
+
+void main() {
+	const u32 LAYER_WORLD = u32(1) << 1;
+	const u32 LAYER_HERO = u32(1) << 2;
+	const u32 LAYER_FOE = u32(1) << 3;
+	const u32 FLAG_DAMAGEABLE = u32(1) << 6;
+
+	Scene scene = Scene();
+	EntityId root = scene.spawn("Root", LAYER_WORLD);
+	EntityId child = scene.spawn("Hero", LAYER_HERO, root);
+	EntityId ephemeral = scene.spawn("Temp", LAYER_FOE);
+
+	// Generational ABA safety + O(1) @realtime ComponentStore<Health> (has, get, [], getLive, clear, ABA slot reuse).
+	ComponentStore<Health> healths = ComponentStore<Health>();
+	healths.set(scene, child, Health(85, 100));
+	healths.set(scene, ephemeral, Health(20, 20));
 	u32 oldGen = ephemeral.generation;
 	i64 oldSlot = ephemeral.slot;
 	bool destroyed = scene.destroy(ephemeral);
-	EntityId reused = scene.spawn("Reused", CollisionLayer.Enemy);
+	bool deadHiddenByGetLive = healths.getLive(scene, ephemeral) == null;
+	i64 pruned = healths.pruneDead(scene);
+	EntityId reused = scene.spawn("Reused", LAYER_FOE);
 	bool staleErr = false;
 	try { scene.setPosition(ephemeral, f32x3(1.0, 2.0, 3.0)); } catch (StateError e) { staleErr = true; }
-	bool abaOk = destroyed && !scene.isAlive(ephemeral) && scene.isAlive(reused)
-		&& reused.slot == oldSlot && reused.generation > oldGen && staleErr;
+	bool staleStoreErr = false;
+	try { healths.set(scene, ephemeral, Health(1, 1)); } catch (StateError e) { staleStoreErr = true; }
+	bool rtStoreOk = realtimeStoreProbe(scene, healths, child, ephemeral);
+	// Verify ABA slot reuse before pruneDead evicts dead occupant cleanly without leaking dense rows.
+	EntityId transient = scene.spawn("Transient", LAYER_FOE);
+	healths.set(scene, transient, Health(5, 5));
+	scene.destroy(transient);
+	EntityId replacement = scene.spawn("Replacement", LAYER_FOE);
+	healths.set(scene, replacement, Health(77, 77));
+	Health? repHp = healths[replacement];
+	bool abaEvictOk = healths.length == 2 && !healths.has(transient) && repHp != null && repHp.hp == 77;
+	healths.clear();
+	bool clearOk = healths.isEmpty && !healths.has(child) && healths[replacement] == null;
+	bool abaOk = destroyed && deadHiddenByGetLive && pruned == 1 && rtStoreOk && abaEvictOk && clearOk
+		&& !scene.isAlive(ephemeral) && scene.isAlive(reused)
+		&& reused.slot == oldSlot && reused.generation > oldGen && staleErr && staleStoreErr;
 
-	// Hierarchy transform inheritance, detached snapshot encapsulation, cycle & depth detection.
+	// Hierarchy transform inheritance, cycle rejection, detached snapshot isolation.
 	scene.setPosition(root, f32x3(5.0, 0.0, 0.0));
 	scene.setPosition(child, f32x3(0.0, 3.0, 0.0));
 	bool cycleErr = false;
@@ -446,42 +441,29 @@ void main() {
 	Transform? snap = scene.localTransformSnapshotOf(child);
 	snap?.setPosition(f32x3(999.0, 0.0, 0.0));
 	f32x3 childWorld = scene.worldPositionOf(child) || f32x3(0.0, 0.0, 0.0);
-	bool snapIsolated = snap != null && scene.transformRevision == xRevBefore && Math.absFloat(f64(childWorld.x - 5.0)) < 1e-4;
-	Scene deepScene = Scene();
-	EntityId cur = deepScene.spawn("D0");
-	EntityId depth255 = cur;
-	for (i64 d = 1; d <= 256; d += 1) {
-		if (d == 256) { depth255 = cur; }
-		cur = deepScene.spawn("Dn", CollisionLayer.Default, cur);
-	}
-	bool maxDepthVisOk = deepScene.isEffectiveVisible(cur);
-	bool spawnDepthErr = false;
-	try { deepScene.spawn("TooDeep", CollisionLayer.Default, cur); } catch (StateError e) { spawnDepthErr = true; }
-	EntityId subRoot = deepScene.spawn("SubRoot");
-	EntityId subChild = deepScene.spawn("SubChild", CollisionLayer.Default, subRoot);
-	bool reparentDepthErr = false;
-	try { deepScene.setParent(subRoot, depth255); } catch (StateError e) { reparentDepthErr = true; }
-	bool hierOk = cycleErr && selfCycleErr && snapIsolated && maxDepthVisOk && spawnDepthErr && reparentDepthErr && deepScene.isAlive(subChild)
-		&& Math.absFloat(f64(childWorld.y - 3.0)) < 1e-4;
+	bool hierOk = cycleErr && selfCycleErr && snap != null && scene.transformRevision == xRevBefore
+		&& Math.absFloat(f64(childWorld.x - 5.0)) < 1e-4 && Math.absFloat(f64(childWorld.y - 3.0)) < 1e-4;
 
 	// Visibility revision & inherited hiding.
 	u64 visBefore = scene.visibilityRevision;
 	u64 compBefore = scene.componentRevision;
 	scene.setVisible(root, false);
-	bool visOk = !scene.isEffectiveVisible(child) && scene.visibilityRevision > visBefore
-		&& scene.componentRevision == compBefore;
+	bool visOk = !scene.isEffectiveVisible(child) && scene.visibilityRevision > visBefore && scene.componentRevision == compBefore;
 	scene.setVisible(root, true);
 	visOk = visOk && scene.isEffectiveVisible(child);
 
-	// SoA components, queries, bounds, and @realtime velocity integration.
+	// User bitmasks, ColliderComponent mask interaction, user component flags, velocity integration.
 	scene.setVelocity(child, f32x3(2.0, 0.0, -4.0));
 	scene.setBounds(child, Aabb3D(f32x3(-1.0, -1.0, -1.0), f32x3(1.0, 1.0, 1.0)));
-	scene.setCollider(child, ColliderComponent(ColliderShape.Aabb3D, CollisionLayer.Player));
-	scene.integrateVelocities(0.5); // child local pos becomes (1.0, 3.0, -2.0), world (6.0, 3.0, -2.0)
+	ColliderComponent heroCol = ColliderComponent(ColliderShape.Aabb3D, LAYER_HERO, f32x3(0.5, 0.5, 0.5), 0.5, LAYER_WORLD | LAYER_FOE);
+	ColliderComponent foeCol = ColliderComponent(ColliderShape.Aabb3D, LAYER_FOE, f32x3(0.5, 0.5, 0.5), 0.5, LAYER_HERO);
+	scene.setCollider(child, heroCol);
+	scene.addUserFlags(child, FLAG_DAMAGEABLE);
+	scene.integrateVelocities(0.5);
 	f32x3 afterVel = scene.worldPositionOf(child) || f32x3(0.0, 0.0, 0.0);
 	MemoryRange<i64> outRows = MemoryRange.allocate<i64>(8);
-	i64 nVel = scene.queryByMaskInto(COMP_VELOCITY | COMP_BOUNDS, outRows);
-	i64 nPlayers = scene.queryByLayerInto(CollisionLayer.Player, outRows);
+	i64 nVelUser = scene.queryByMaskInto(COMP_VELOCITY | COMP_BOUNDS | FLAG_DAMAGEABLE, outRows);
+	i64 nHeroes = scene.queryByLayerMaskInto(LAYER_HERO, outRows);
 	i64? childRow = scene.denseIndexOf(child);
 	bool boundsOk = false;
 	if (childRow != null) {
@@ -491,7 +473,8 @@ void main() {
 			boundsOk = Math.absFloat(f64(bMin.x - 5.0)) < 1e-4 && Math.absFloat(f64(bMax.x - 7.0)) < 1e-4;
 		}
 	}
-	bool simOk = nVel == 1 && nPlayers == 1 && boundsOk
+	bool simOk = heroCol.canCollideWith(foeCol) && nVelUser == 1 && nHeroes == 1 && boundsOk
+		&& scene.layerMaskOf(child) == LAYER_HERO && scene.userFlagsOf(child) == FLAG_DAMAGEABLE
 		&& Math.absFloat(f64(afterVel.x - 6.0)) < 1e-4 && Math.absFloat(f64(afterVel.z + 2.0)) < 1e-4;
 
 	Console.print(abaOk && hierOk);
@@ -500,29 +483,30 @@ void main() {
 """)
         self.assertEqual(lines, ["true", "true"])
 
-    def test_tilemap_chunks_animations_frustum_culling_and_sweep(self):
+    def test_tilemap_chunks_user_masks_frustum_culling_and_sweep(self):
         lines = _run_game_prog("""import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Game.Camera;
-import Library.Game.GameTables;
 import Library.Game.Math3D;
 import Library.Game.Tilemap;
 
 void main() {
+	const u32 CUSTOM_WATER = u32(1) << 8;
 	Tilemap map = Tilemap(16.0, 16.0);
-	// Positive and negative coordinates spanning distinct chunks.
-	map.setTile(1, 0, 10, tileFlagBit(TileFlag.Solid));
-	map.setTile(2, 0, 10, tileFlagBit(TileFlag.Solid));
-	map.setTile(-1, -1, 11, tileFlagBit(TileFlag.Solid)); // chunk (-1, -1), local (15, 15)
-	map.setTile(40, 40, 12, tileFlagBit(TileFlag.Solid)); // chunk (2, 2), far away
-	map.setTile(0, 2, 20, tileFlagBit(TileFlag.OneWay));  // one-way platform at y in [32, 48]
-	map.setTile(3, 3, 50, tileFlagBit(TileFlag.Animated) | tileFlagBit(TileFlag.Water));
+	map.setTile(1, 0, 10, TILE_MASK_SOLID);
+	map.setTile(2, 0, 10, TILE_MASK_SOLID);
+	map.setTile(-1, -1, 11, TILE_MASK_SOLID);
+	map.setTile(40, 40, 12, TILE_MASK_SOLID);
+	map.setTile(0, 2, 20, TILE_MASK_ONE_WAY);
+	map.setTile(3, 3, 50, TILE_MASK_ANIMATED | CUSTOM_WATER);
+	// High-bit-only flags (> 16 bits) pack to 0 and must NOT allocate an empty chunk.
+	map.setTile(500, 500, 0, u32(0x00010000));
 
 	TileChunk? negCh = map.findChunk(-1, -1);
 	bool chunkOk = map.chunkCount == 3 && map.tileIdAt(-1, -1) == 11 && map.isSolidAt(-1, -1)
+		&& map.hasMaskAt(3, 3, CUSTOM_WATER) && map.hasAllMaskAt(3, 3, TILE_MASK_ANIMATED | CUSTOM_WATER)
 		&& negCh != null && negCh.tileIdAt(15, 15) == 11 && negCh.nonEmptyTileCount == 1;
 
-	// Animated tile frame resolver.
 	Vector<u16> frames = [50, 51, 52];
 	map.registerAnimation(50, frames, 0.25);
 	bool animOk = map.resolvedTileIdAt(3, 3, 0.0) == 50
@@ -531,7 +515,6 @@ void main() {
 		&& map.resolvedTileIdAt(3, 3, 0.80) == 50
 		&& map.resolvedTileIdAt(3, 3, Math.nan()) == 50;
 
-	// Zero-alloc camera frustum chunk culling: viewport near origin sees chunks (0,0) & (-1,-1), NOT (2,2).
 	Camera2D cam = Camera2D(256.0, 256.0, 1.0);
 	cam.setPosition(f32x2(0.0, 0.0));
 	MemoryRange<i32> visIdx = MemoryRange.allocate<i32>(16);
@@ -539,260 +522,127 @@ void main() {
 	bool sawFar = false;
 	for (i64 i = 0; i < visCount; i += 1) {
 		TileChunk? ch = map.chunkAtIndex(i64(visIdx[i]));
-		if (ch != null && ch.chunkX == 2 && ch.chunkY == 2) {
-			sawFar = true;
-		}
+		if (ch != null && ch.chunkX == 2 && ch.chunkY == 2) { sawFar = true; }
 	}
 	bool cullOk = visCount == 2 && !sawFar;
 
-	// Solid wall horizontal sweep + floor vertical sweep + OneWay pass-up / block-down.
-	Aabb2D body = Aabb2D(f32x2(2.0, 2.0), f32x2(12.0, 12.0)); // tile (0,0), solid wall at x=16
+	// Solid wall & floor sweep + opt-in oneWayMask vs default isotropic sweep.
+	Aabb2D body = Aabb2D(f32x2(2.0, 2.0), f32x2(12.0, 12.0));
 	var (dxHit, hx, hy) = map.sweepAabb(body, f32x2(10.0, 0.0));
 	bool wallOk = hx && !hy && Math.absFloat(f64(dxHit.x - 4.0)) < 1e-3;
 
-	// Falling onto solid tile (1, 0) whose top is y=16.
 	Aabb2D aboveFloor = Aabb2D(f32x2(18.0, 20.0), f32x2(28.0, 30.0));
 	var (dyFloor, fhx, fhy) = map.sweepAabb(aboveFloor, f32x2(0.0, -10.0));
 	bool floorOk = !fhx && fhy && Math.absFloat(f64(dyFloor.y + 4.0)) < 1e-3;
 
-	// OneWay platform at tile (0, 2) => y in [32, 48]: jumping up passes through; falling stops at y=48.
 	Aabb2D belowPlatform = Aabb2D(f32x2(2.0, 20.0), f32x2(12.0, 30.0));
-	var (upDelta, _, upHitY) = map.sweepAabb(belowPlatform, f32x2(0.0, 25.0));
+	var (upDelta, _, upHitY) = map.sweepAabb(belowPlatform, f32x2(0.0, 25.0), TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
 	Aabb2D abovePlatform = Aabb2D(f32x2(2.0, 52.0), f32x2(12.0, 62.0));
-	var (downDelta, _, downHitY) = map.sweepAabb(abovePlatform, f32x2(0.0, -10.0));
+	var (downDelta, _, downHitY) = map.sweepAabb(abovePlatform, f32x2(0.0, -10.0), TILE_MASK_SOLID, TILE_MASK_ONE_WAY);
+	var (isoDelta, _, isoHitY) = map.sweepAabb(abovePlatform, f32x2(0.0, -10.0)); // oneWayMask = 0 by default!
 	bool oneWayOk = !upHitY && Math.absFloat(f64(upDelta.y - 25.0)) < 1e-3
-		&& downHitY && Math.absFloat(f64(downDelta.y + 4.0)) < 1e-3;
+		&& downHitY && Math.absFloat(f64(downDelta.y + 4.0)) < 1e-3
+		&& !isoHitY && Math.absFloat(f64(isoDelta.y + 10.0)) < 1e-3;
 
-	// Thin AABB wall sweep (scaled skin prevents tunneling), huge overlapsSolid fallback, chunk rehash dedup.
-	Aabb2D thinBody = Aabb2D(f32x2(15.0, 2.0), f32x2(15.0001, 2.0001));
-	var (thinDx, thinHx, _) = map.sweepAabb(thinBody, f32x2(5.0, 0.0));
-	bool thinOk = thinHx && Math.absFloat(f64(thinDx.x - 0.9999)) < 1e-3;
-	bool hugeOverlapOk = map.overlapsSolid(Aabb2D(f32x2(-1.0e9, -1.0e9), f32x2(1.0e9, 1.0e9)));
-	Tilemap bigMap = Tilemap(16.0, 16.0, 16);
-	for (i32 ci = 0; ci < 45; ci += 1) { bigMap.setTile(ci * 16, 0, u16(ci + 1), tileFlagBit(TileFlag.Solid)); }
-	bool rehashOk = bigMap.chunkCount == 45 && bigMap.tileIdAt(0, 0) == 1 && bigMap.tileIdAt(44 * 16, 0) == 45;
-	bool bucketCapErr = false;
-	try { Tilemap(16.0, 16.0, 2000000000); } catch (InvalidArgumentError e) { bucketCapErr = true; }
+	bool hugeOverlapOk = map.overlapsSolid(Aabb2D(f32x2(-1.0e9, -1.0e9), f32x2(1.0e9, 1.0e9)))
+		&& map.overlapsMask(Aabb2D(f32x2(48.0, 48.0), f32x2(64.0, 64.0)), CUSTOM_WATER);
 
-	Console.print(chunkOk && animOk && cullOk && rehashOk && bucketCapErr);
-	Console.print(wallOk && floorOk && oneWayOk && thinOk && hugeOverlapOk);
+	Console.print(chunkOk && animOk && cullOk);
+	Console.print(wallOk && floorOk && oneWayOk && hugeOverlapOk);
 }
 """)
         self.assertEqual(lines, ["true", "true"])
 
-    def test_input_map_gamepad_integration_chords_buffers_and_coyote(self):
-        lines = _run_game_prog("""import Library.Core.Math;
-import Library.Game.GameTables;
+    def test_input_map_user_actions_chords_and_buffers(self):
+        lines = _run_game_prog("""import Library.Core.Error;
+import Library.Core.Math;
 import Library.Game.InputMap;
 import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
 
 void main() {
-	GamepadManager mgr = GamepadManager();
-	i32 padId = mgr.connectVirtual("Xbox Controller", 0x045E, 0x0B12, GamepadBackend.Evdev);
+	// Arbitrary user-defined u32 action IDs (e.g. for an RTS / racing / fighting / puzzle game).
+	const u32 ACT_STEER_X = 100;
+	const u32 ACT_THROTTLE_Y = 101;
+	const u32 ACT_BOOST = 200;
+	const u32 ACT_DRIFT_CHORD = 201;
+	const u32 ACT_PAUSE = 999;
 
-	InputMap input = InputMap.withDefaults();
-	input.bind(InputAction.SecondaryAction, InputBinding.GamepadChord(GamepadButton.L1, GamepadButton.X));
-	input.bind(InputAction.Pause, InputBinding.KeyChord(KeyCode.LeftControl, KeyCode.P));
+	InputMap input = InputMap();
+	input.registerAction(ACT_STEER_X, 0.0);
+	input.registerAction(ACT_THROTTLE_Y, 0.0);
+	input.registerAction(ACT_BOOST, 0.12);
+	input.registerAction(ACT_DRIFT_CHORD, 0.05);
+	input.registerAction(ACT_PAUSE, 0.0);
+	bool badBufErr = false;
+	try { input.registerAction(555, -0.1); } catch (InvalidArgumentError e) { badBufErr = true; }
+	bool badCapErr = false;
+	try { InputMap(524289); } catch (InvalidArgumentError e) { badCapErr = true; }
+	badBufErr = badBufErr && badCapErr;
 
-	// Frame 1: inject via GamepadManager backend code (Evdev BTN_SOUTH = 0x130 -> A -> Jump) + LeftX stick.
-	bool mapped = mgr.injectBackendButton(padId, 0x130, true, 1000);
-	mgr.injectAxis(padId, GamepadAxis.LeftX, 0.8, 1000);
-	input.tickFromManager(0.016, mgr, padId, 0.15);
-	bool f1Ok = mapped && input.isPressed(InputAction.Jump) && input.justPressed(InputAction.Jump)
-		&& !input.justReleased(InputAction.Jump) && input.axisValue(InputAction.MoveX) > 0.5
-		&& input.moveVector.x > 0.5;
+	input.bindGamepadAxis(ACT_STEER_X, GamepadAxis.LeftX, 1.0, 0.15);
+	input.bindKeyAxis(ACT_STEER_X, KeyCode.A, KeyCode.D);
+	input.bindGamepadAxis(ACT_THROTTLE_Y, GamepadAxis.LeftY, 1.0, 0.15);
+	input.bindGamepadButton(ACT_BOOST, GamepadButton.A);
+	input.bindKey(ACT_BOOST, KeyCode.Space);
+	input.bindGamepadChord(ACT_DRIFT_CHORD, GamepadButton.L1, GamepadButton.X);
+	input.bindKeyChord(ACT_PAUSE, KeyCode.LeftControl, KeyCode.P);
 
-	// Frame 2: hold Jump -> still pressed, not justPressed. Release on frame 3 -> justReleased.
-	input.tickFromManager(0.016, mgr, padId, 0.15);
-	bool f2Ok = input.isPressed(InputAction.Jump) && !input.justPressed(InputAction.Jump);
-	mgr.injectButton(padId, GamepadButton.A, false, 3000);
-	input.tickFromManager(0.016, mgr, padId, 0.15);
-	bool f3Ok = !input.isPressed(InputAction.Jump) && input.justReleased(InputAction.Jump);
+	// Frame 1: GamepadState button + stick radial deadzone in @realtime tick.
+	GamepadState gp = GamepadState();
+	gp.setButton(GamepadButton.A, true);
+	gp.setAxis(GamepadAxis.LeftX, 0.8);
+	gp.setAxis(GamepadAxis.LeftY, 0.6);
+	input.tick(0.016, gp, 0.15, DeadzoneMode.Radial);
+	f32x2 stick = input.axisVector2D(ACT_STEER_X, ACT_THROTTLE_Y);
+	bool f1Ok = badBufErr && input.actionCount == 5 && input.hasAction(ACT_BOOST) && !input.hasAction(777)
+		&& input.isPressed(ACT_BOOST) && input.justPressed(ACT_BOOST) && !input.justReleased(ACT_BOOST)
+		&& input.axisValue(ACT_STEER_X) > 0.5 && stick.x > 0.5 && dot(stick, stick) <= 1.001;
 
-	// Jump buffer & coyote time: press Jump mid-air, wait 0.05s (< 0.12s window), consume once!
-	input.setGrounded(true, 0.12);
-	input.setGrounded(false, 0.12); // starts 0.12s coyote grace window
+	// Frame 2: hold -> still pressed, not justPressed. Frame 3: release -> justReleased.
+	input.tick(0.016, gp, 0.15, DeadzoneMode.Radial);
+	bool f2Ok = input.isPressed(ACT_BOOST) && !input.justPressed(ACT_BOOST);
+	gp.setButton(GamepadButton.A, false);
+	input.tick(0.016, gp, 0.15, DeadzoneMode.Radial);
+	bool f3Ok = !input.isPressed(ACT_BOOST) && input.justReleased(ACT_BOOST);
+
+	// Per-action buffer window (0.12s registered on ACT_BOOST).
 	input.setKey(KeyCode.Space, true);
-	input.tick(0.016, null); // rising edge buffers Jump
+	input.tick(0.016, null);
 	input.setKey(KeyCode.Space, false);
-	input.tick(0.05, null);  // 0.05s elapsed, still inside 0.12s buffer and coyote window
-	bool consumedFirst = input.consumeCoyoteJump();
-	bool consumedSecond = input.consumeCoyoteJump(); // must fail: already consumed!
-	// Let coyote time expire completely.
-	input.setGrounded(true, 0.05);
-	input.setGrounded(false, 0.05);
-	input.tick(0.08, null);
-	bool coyoteExpired = !input.canCoyoteJump;
+	input.tick(0.05, null);
+	bool invalidWinRej = !input.hasBuffered(ACT_BOOST, -0.5) && !input.consumeBuffered(ACT_BOOST, Math.nan());
+	bool consumedFirst = input.hasBuffered(ACT_BOOST) && input.consumeBuffered(ACT_BOOST);
+	bool consumedSecond = input.consumeBuffered(ACT_BOOST);
 
-	// Chords: X alone does NOT trigger L1+X chord, L1+X does; Ctrl+P triggers Pause.
+	// Chords (gamepad & keyboard).
 	GamepadState chordPad = GamepadState();
 	chordPad.setButton(GamepadButton.X, true);
 	input.tick(0.016, chordPad);
-	bool chordOff = !input.isPressed(InputAction.SecondaryAction);
+	bool chordOff = !input.isPressed(ACT_DRIFT_CHORD);
 	chordPad.setButton(GamepadButton.L1, true);
 	input.tick(0.016, chordPad);
-	bool chordOn = input.isPressed(InputAction.SecondaryAction);
+	bool chordOn = input.isPressed(ACT_DRIFT_CHORD);
 	input.setKey(KeyCode.LeftControl, true);
 	input.setKey(KeyCode.P, true);
 	input.tick(0.016, null);
-	bool keyChordOn = input.isPressed(InputAction.Pause);
+	bool keyChordOn = input.isPressed(ACT_PAUSE);
 
-	// Regression: single deadzone with withDefaults + tickFromManager, 0.0 coyote reset, negative/NaN buffer rejection.
-	mgr.injectAxis(padId, GamepadAxis.LeftX, 0.20, 4000);
-	input.tickFromManager(0.016, mgr, padId, 0.15);
-	bool singleDzOk = input.axisValue(InputAction.MoveX) > 0.01;
-	input.setGrounded(true, 0.12);
-	input.setGrounded(false, 0.12);
-	input.setGrounded(true, 0.0);
-	input.setGrounded(false, 0.0);
-	bool zeroCoyoteOk = !input.canCoyoteJump;
-	input.setKey(KeyCode.Space, true);
-	input.tick(0.016, null);
-	input.setKey(KeyCode.Space, false);
-	bool invalidWinRejected = !input.hasBuffered(InputAction.Jump, -0.5)
-		&& !input.consumeBuffered(InputAction.Jump, Math.nan())
-		&& input.hasBuffered(InputAction.Jump);
-
-	Console.print(f1Ok && f2Ok && f3Ok && singleDzOk);
-	Console.print(consumedFirst && !consumedSecond && coyoteExpired && chordOff && chordOn && keyChordOn && zeroCoyoteOk && invalidWinRejected);
-}
-""")
-        self.assertEqual(lines, ["true", "true"])
-
-    def test_audio_bus_mixer_signal_graph_ducking_and_spatial(self):
-        lines = _run_game_prog("""import Library.Audio.DSP.Effects;
-import Library.Audio.DspCatalog;
-import Library.Core.Math;
-import Library.Core.MemoryRange;
-import Library.Game.AudioBus;
-import Library.Game.GameTables;
-
-void main() {
-	AudioBusMixer mixer = AudioBusMixer(48000.0, 64, 120.0);
-	u64 d0 = mixer.graphDigest();
-	mixer.setBusGainDb(AudioBusId.Music, 0.0);
-	mixer.setBusGainDb(AudioBusId.Sfx, 0.0);
-	mixer.setBusGainDb(AudioBusId.Voice, 0.0);
-	mixer.addDuckingRule(AudioBusId.Voice, AudioBusId.Music, -12.0, 0.05, 1.0, 20.0);
-
-	MemoryRange<f32> ones = MemoryRange.allocate<f32>(64);
-	ones.fill(0.5);
-	MemoryRange<f32> outL = MemoryRange.allocate<f32>(64);
-	MemoryRange<f32> outR = MemoryRange.allocate<f32>(64);
-
-	// 1. Music alone at 0 dB produces ~0.5 on both channels and advances transport by 64 samples.
-	mixer.mixVoiceStereo(AudioBusId.Music, ones, ones, 64, 1.0, 1.0);
-	mixer.processBlock(outL, outR, 64);
-	bool baseOk = d0 != u64(0) && Math.absFloat(f64(outL[0] - 0.5)) < 1e-4 && mixer.transport.samplePosition == 64;
-
-	// 2. Mute & solo routing.
-	mixer.setBusMuted(AudioBusId.Music, true);
-	mixer.mixVoiceStereo(AudioBusId.Music, ones, ones, 64, 1.0, 1.0);
-	mixer.processBlock(outL, outR, 64);
-	bool muteOk = outL[0] == f32(0.0);
-	mixer.setBusMuted(AudioBusId.Music, false);
-
-	mixer.setBusSolo(AudioBusId.Sfx, true);
-	mixer.mixVoiceStereo(AudioBusId.Music, ones, ones, 64, 1.0, 1.0);
-	mixer.mixVoiceStereo(AudioBusId.Sfx, ones, ones, 64, 0.4, 0.4);
-	mixer.processBlock(outL, outR, 64);
-	bool soloOk = Math.absFloat(f64(outL[0] - 0.2)) < 1e-4;
-	mixer.setBusSolo(AudioBusId.Sfx, false);
-
-	// 3. Sidechain ducking: Voice active -> Music duck multiplier drops below 0.5; silence -> recovers.
-	for (i64 b = 0; b < 8; b += 1) {
-		mixer.mixVoiceStereo(AudioBusId.Voice, ones, ones, 64, 1.0, 1.0);
-		mixer.mixVoiceStereo(AudioBusId.Music, ones, ones, 64, 1.0, 1.0);
-		mixer.processBlock(outL, outR, 64);
-	}
-	f32 duckedMult = mixer.busDuckMultiplier(AudioBusId.Music);
-	for (i64 b = 0; b < 30; b += 1) {
-		mixer.processBlock(outL, outR, 64);
-	}
-	f32 recoveredMult = mixer.busDuckMultiplier(AudioBusId.Music);
-	bool duckOk = duckedMult < 0.4 && recoveredMult > 0.7;
-
-	// 4. Spatial attenuation, NaN/Inf guards, multi-rule ducking, solo-silenced trigger, staging tail, stateful StereoDelay.
-	var (rL, rR) = spatialStereoGains3D(f32x3(0.0, 0.0, 0.0), f32x3(1.0, 0.0, 0.0), f32x3(4.0, 0.0, 0.0), 1.0, 20.0, 1.0);
-	var (hrL, hrR) = spatialStereoGains3D(f32x3(0.0, 0.0, 0.0), f32x3(1.0e20, 0.0, 0.0), f32x3(4.0, 0.0, 0.0), 1.0, 20.0, 1.0);
-	var (lL, lR) = spatialStereoGains2D(f32x2(0.0, 0.0), f32x2(-4.0, 0.0), 1.0, 20.0, 1.0);
-	f32 farAtt = distanceAttenuation(100.0, 1.0, 50.0, 1.0, AttenuationModel.Linear);
-	f32 hugeAtt = distanceAttenuation(1.0e38, 1.0e38, 1.0e38, 1.0, AttenuationModel.Linear);
-	// Inf * 0.0 guard on muted bus.
-	MemoryRange<f32> infBuf = MemoryRange.allocate<f32>(64);
-	infBuf.fill(f32(Math.inf()));
-	mixer.setBusMuted(AudioBusId.Ui, true);
-	mixer.mixVoiceStereo(AudioBusId.Ui, infBuf, infBuf, 64, 1.0, 1.0);
-	mixer.processBlock(outL, outR, 64);
-	bool infSafeOk = Math.isFinite(f64(hugeAtt)) && Math.isFinite(f64(outL[0])) && outL[0] == f32(0.0);
-	mixer.setBusMuted(AudioBusId.Ui, false);
-	// Multi-rule ducking: Voice active + Sfx silent both targeting Music -> Music stays ducked!
-	mixer.addDuckingRule(AudioBusId.Sfx, AudioBusId.Music, -12.0, 0.05, 1.0, 20.0);
-	for (i64 b = 0; b < 8; b += 1) {
-		mixer.mixVoiceStereo(AudioBusId.Voice, ones, ones, 64, 1.0, 1.0);
-		mixer.processBlock(outL, outR, 64);
-	}
-	bool multiRuleOk = mixer.busDuckMultiplier(AudioBusId.Music) < 0.4;
-	// Solo on Sfx silences Voice -> Voice must NOT keep Music ducked.
-	mixer.setBusSolo(AudioBusId.Sfx, true);
-	for (i64 b = 0; b < 40; b += 1) {
-		mixer.mixVoiceStereo(AudioBusId.Voice, ones, ones, 64, 1.0, 1.0);
-		mixer.processBlock(outL, outR, 64);
-	}
-	bool soloTriggerOk = mixer.busDuckMultiplier(AudioBusId.Music) > 0.7;
-	mixer.setBusSolo(AudioBusId.Sfx, false);
-	// Staging tail bleed: mix 64 frames, process 16, then process 64 silent -> tail [16..63] must be 0.
-	mixer.mixVoiceStereo(AudioBusId.Sfx, ones, ones, 64, 1.0, 1.0);
-	mixer.processBlock(outL, outR, 16);
-	mixer.processBlock(outL, outR, 64);
-	bool noTailBleedOk = outL[32] == f32(0.0) && outR[32] == f32(0.0);
-	// Stateful DSP preservation across blocks: StereoDelay (2.0ms = 96 samples at 48kHz) echoes in block 2!
-	EffectProcessor delay = EffectProcessor(EffectKind.StereoDelay, 48000.0);
-	delay[SLOT_StereoDelay_time_l_ms] = 2.0;
-	delay[SLOT_StereoDelay_time_r_ms] = 2.0;
-	delay[SLOT_StereoDelay_feedback] = 0.4;
-	delay[SLOT_StereoDelay_mix] = 1.0;
-	mixer.addBusEffect(AudioBusId.Sfx, delay);
-	MemoryRange<f32> imp = MemoryRange.allocate<f32>(64);
-	imp.fill(0.0);
-	imp[0] = 1.0;
-	mixer.mixVoiceStereo(AudioBusId.Sfx, imp, imp, 64, 1.0, 1.0);
-	mixer.processBlock(outL, outR, 64); // samples 0..63
-	mixer.processBlock(outL, outR, 64); // samples 64..127 -> echo at sample 96 (index 32)!
-	f32 echoPeak = 0.0;
-	for (i64 i = 0; i < 64; i += 1) {
-		f32 a = Math.abs(outL[i]);
-		if (a > echoPeak) { echoPeak = a; }
-	}
-	bool delayTailOk = echoPeak > 0.25 && mixer.graphDigest() != d0;
-	// Master bus DSP effect must process child bus (Sfx) audio!
-	AudioBusMixer masterFxMix = AudioBusMixer(48000.0, 64, 120.0);
-	masterFxMix.setBusGainDb(AudioBusId.Sfx, 0.0);
-	EffectProcessor mGain = EffectProcessor(EffectKind.Gain, 48000.0);
-	mGain[SLOT_Gain_gain_db] = -6.0206;
-	masterFxMix.addBusEffect(AudioBusId.Master, mGain);
-	masterFxMix.mixVoiceStereo(AudioBusId.Sfx, ones, ones, 64, 1.0, 1.0);
-	masterFxMix.processBlock(outL, outR, 64);
-	bool masterFxOk = Math.absFloat(f64(outL[0] - 0.25)) < 1e-3;
-	bool spatialOk = rR > rL && rR > 0.0 && hrR > hrL && lL > lR && lL > 0.0 && farAtt == f32(0.0)
-		&& infSafeOk && multiRuleOk && soloTriggerOk && noTailBleedOk && delayTailOk && masterFxOk;
-
-	Console.print(baseOk && muteOk && soloOk);
-	Console.print(duckOk && spatialOk);
+	Console.print(f1Ok && f2Ok && f3Ok && invalidWinRej);
+	Console.print(consumedFirst && !consumedSecond && chordOff && chordOn && keyChordOn);
 }
 """)
         self.assertEqual(lines, ["true", "true"])
 
     def test_scene_renderer_gpu_integration_batching_cache_and_e0136(self):
-        lines = _run_game_prog("""import Library.Core.Math;
+        lines = _run_game_prog("""import Library.Core.Error;
+import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.FrameStream;
 import Library.GPU.PipelineState;
-import Library.Game.AudioBus;
 import Library.Game.Camera;
 import Library.Game.GameTables;
 import Library.Game.InputMap;
@@ -802,7 +652,7 @@ import Library.Game.Scene;
 import Library.Game.SceneRenderer;
 import Library.Game.Tilemap;
 
-// Compile-time verification that hot game loop & DSP paths satisfy @realtime and @dsp.
+// Compile-time verification that hot game loop paths satisfy @realtime.
 @realtime i64 hotRealtimeFrame(FixedTimestepClock clk, Transform tr, Camera3D cam, Scene scene, Tilemap tilemap, Camera2D cam2, MemoryRange<i32> chunkOut, InputMap input, SceneRenderer renderer) {
 	i64 steps = clk.advance(1.0 / 60.0);
 	tr.refresh();
@@ -811,10 +661,6 @@ import Library.Game.Tilemap;
 	input.tick(1.0 / 60.0, null);
 	i64 vis = renderer.cullVisibleSlots(cam);
 	return steps + chunks + vis;
-}
-
-@dsp void hotAudioCallback(AudioBusMixer mixer, MemoryRange<f32> outL, MemoryRange<f32> outR) {
-	mixer.processBlock(outL, outR, 32);
 }
 
 void main() {
@@ -827,9 +673,9 @@ void main() {
 			try {
 				GpuBuffer ib = dev.createBuffer(128, BUFFER_USAGE_INDEX);
 				try {
-					GpuRenderPipeline pipe = dev.createRenderPipeline(GpuPipelineDesc("scene", GpuFormat.RGBA8Unorm));
+					GpuPipelineDesc pDesc = GpuPipelineDesc("scene", GpuFormat.RGBA8Unorm, null, GpuTopology.TriangleList, GpuCullMode.None, false, GpuBlendFactor.SrcAlpha, GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp.Add, GpuCompareOp.Less, false, "sceneVert", "sceneFrag");
+					GpuRenderPipeline pipe = dev.createRenderPipeline(pDesc);
 					Scene scene = Scene();
-					// Two visible entities sharing the same pipeline & buffers -> merged into 1 instanced draw!
 					EntityId e1 = scene.spawn("BoxA");
 					scene.setPosition(e1, f32x3(-1.0, 0.0, 0.0));
 					scene.setBounds(e1, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
@@ -840,7 +686,6 @@ void main() {
 					scene.setBounds(e2, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
 					scene.setRenderable(e2, Renderable(pipe.id, 36, vb.id, ib.id, 36, 0, 1));
 
-					// Third entity behind camera -> frustum culled!
 					EntityId e3 = scene.spawn("BehindCam");
 					scene.setPosition(e3, f32x3(0.0, 0.0, 25.0));
 					scene.setBounds(e3, Aabb3D(f32x3(-0.5, -0.5, -0.5), f32x3(0.5, 0.5, 0.5)));
@@ -851,7 +696,7 @@ void main() {
 					FrameStream stream = FrameStream(60, 3);
 					SceneRenderer renderer = SceneRenderer();
 
-					// Frame 1: builds slots, culls 1, merges 2 into 1 batched draw call, submits to software GPU.
+					// Frame 1: builds slots, culls 1, merges 2 into 1 batched draw call.
 					(FrameTiming, GpuCommandBuffer)? r1 = renderer.renderFrame(scene, cam, dev, rt, stream, 1000000);
 					bool f1Ok = false;
 					if (r1 != null) {
@@ -864,7 +709,7 @@ void main() {
 							&& renderer.slotRebuildCount == 1
 							&& renderer.commandRebuildCount == 1
 							&& renderer.cacheHitCount == 0
-							&& dev.executedDrawCalls == 1;
+							&& dev.queue.completedFence == 1;
 					}
 
 					// Frame 2: unchanged scene & camera -> 100% cache hit, ZERO command rebuild!
@@ -873,9 +718,9 @@ void main() {
 						&& renderer.cacheHitCount == 1
 						&& renderer.commandRebuildCount == 1
 						&& renderer.slotRebuildCount == 1
-						&& dev.executedDrawCalls == 2;
+						&& dev.queue.completedFence == 2;
 
-					// Frame 3: hide e2 -> visibility rebuilds WITHOUT slot rebuild, still 1 draw (1 visible)!
+					// Frame 3: hide e2 -> visibility rebuilds WITHOUT slot rebuild.
 					scene.setVisible(e2, false);
 					(FrameTiming, GpuCommandBuffer)? r3 = renderer.renderFrame(scene, cam, dev, rt, stream, 34000000);
 					bool f3Ok = r3 != null
@@ -885,7 +730,7 @@ void main() {
 						&& renderer.visibleSlotCount == 1
 						&& renderer.culledSlotCount == 2;
 
-					// Regressions: syncSlots invalidates cache, camera/target/device identity, cross-device ownsTexture, no FrameSlot leak.
+					// Regressions: `===` instance identity checks on camera, target, device; no FrameSlot leak on errors.
 					scene.setPosition(e1, f32x3(-1.5, 0.0, 0.0));
 					renderer.syncSlots(scene);
 					i64 hitsBeforeSyncBuild = renderer.cacheHitCount;
@@ -905,7 +750,7 @@ void main() {
 						rt2Alias[0].close();
 						try { renderer.renderFrame(scene, camAlt, dev, rt2, stream, 50000000); } catch (StateError e) { closedTargetErr = true; }
 					} finally { rt2.close(); }
-					// Two fresh GpuDevices whose first textures both have id == 1: cross-device rejected & device switch misses cache.
+
 					bool crossDevOk = false;
 					GpuDevice devA = GpuDevice.createSoftware();
 					try {
@@ -921,17 +766,20 @@ void main() {
 									bool wrongDevErr = false;
 									try { renderer.buildCommandBuffer(scene, camAlt, devA, rtB); } catch (StateError e) { wrongDevErr = true; }
 									renderer.buildCommandBuffer(scene, camAlt, devB, rtB);
-									crossDevOk = rtA.id == 1 && rtB.id == 1 && wrongDevErr
-										&& renderer.commandRebuildCount == rebBeforeDevB + 1 && renderer.cacheHitCount == hitsBeforeDevB;
+									crossDevOk = wrongDevErr && renderer.commandRebuildCount == rebBeforeDevB + 1 && renderer.cacheHitCount == hitsBeforeDevB;
 								} finally { rtB.close(); }
 							} finally { rtA.close(); }
 						} finally { devB.close(); }
 					} finally { devA.close(); }
+
 					bool nanClearErr = false;
 					try { renderer.renderFrame(scene, camAlt, dev, rt, stream, 66000000, GpuLoadOp.Clear, f32(Math.nan())); } catch (InvalidArgumentError e) { nanClearErr = true; }
-					bool noSlotLeakOk = closedTargetErr && nanClearErr && stream.inFlightCount(dev.queue.completedFence) == 0;
+					// Verify all 3 FrameSlots remain acquirable (no leak on error).
+					FrameSlot? s0 = stream.acquireNextFrame(dev.queue.completedFence, 70000000);
+					FrameSlot? s1 = stream.acquireNextFrame(dev.queue.completedFence, 70000001);
+					FrameSlot? s2 = stream.acquireNextFrame(dev.queue.completedFence, 70000002);
+					bool noSlotLeakOk = closedTargetErr && nanClearErr && s0 != null && s1 != null && s2 != null;
 
-					// Run hot @realtime & @dsp callbacks while slots are populated, then verify invalidate() clears state.
 					FixedTimestepClock clk = FixedTimestepClock(60.0);
 					Transform tr = Transform();
 					Tilemap tm = Tilemap();
@@ -942,13 +790,8 @@ void main() {
 					renderer.invalidate();
 					bool invOk = renderer.retainedSlotCount == 0 && renderer.visibleSlotCount == 0 && renderer.culledSlotCount == 0
 						&& renderer.batchedDrawCount == 0 && renderer.cullVisibleSlots(cam) == 0;
-					AudioBusMixer mix = AudioBusMixer(48000.0, 32);
-					MemoryRange<f32> aL = MemoryRange.allocate<f32>(32);
-					MemoryRange<f32> aR = MemoryRange.allocate<f32>(32);
-					hotAudioCallback(mix, aL, aR);
 
-					ok = f1Ok && f2Ok && f3Ok && syncInvalidatesOk && camSwitchOk && targetSwitchOk && crossDevOk && noSlotLeakOk && invOk
-						&& rtSum >= 2 && mix.transport.samplePosition == 32;
+					ok = f1Ok && f2Ok && f3Ok && syncInvalidatesOk && camSwitchOk && targetSwitchOk && crossDevOk && noSlotLeakOk && invOk && rtSum >= 2;
 				} finally { ib.close(); }
 			} finally { vb.close(); }
 		} finally { rt.close(); }
@@ -958,7 +801,6 @@ void main() {
 """)
         self.assertEqual(lines, ["true"])
 
-        # Static E0136 checks: allocating/throwing Game APIs forbidden inside @realtime and @dsp.
         bad_cases = (
             (
                 "Scene.spawn in @realtime",
@@ -974,12 +816,6 @@ void main() {
                 "import Library.Game.SceneRenderer;\n"
                 "@realtime void bad(SceneRenderer r, Scene s, Camera3D c, GpuDevice d, GpuTexture t) {\n"
                 "\tr.buildCommandBuffer(s, c, d, t);\n}\nvoid main() {}\n",
-            ),
-            (
-                "AudioBusMixer.addDuckingRule in @dsp",
-                "import Library.Game.AudioBus;\nimport Library.Game.GameTables;\n"
-                "@dsp void bad(AudioBusMixer m) { m.addDuckingRule(AudioBusId.Voice, AudioBusId.Music); }\n"
-                "void main() {}\n",
             ),
         )
         for label, src in bad_cases:

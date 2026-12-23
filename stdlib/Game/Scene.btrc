@@ -20,12 +20,15 @@ import Library.Core.Vector;
 import Library.Game.GameTables;
 import Library.Game.Math3D;
 
-/// Component presence bitmask flags stored per entity row in `Scene`.
+/// Built-in component presence bitmask flags stored per entity row in `Scene` (bits 0..4).
 public const u32 COMP_TRANSFORM = 1;
 public const u32 COMP_BOUNDS = 2;
 public const u32 COMP_RENDERABLE = 4;
 public const u32 COMP_COLLIDER = 8;
 public const u32 COMP_VELOCITY = 16;
+
+/// Bitmask covering bits 5..31 reserved for user-defined component/tag flags on `Scene`.
+public const u32 COMP_USER_MASK = 0xFFFFFFE0;
 
 const i64 MAX_SCENE_HIERARCHY_DEPTH = 256;
 
@@ -115,16 +118,16 @@ public class Renderable {
 	@inline @realtime public bool isIndexed { get => self.idxCount > 0 && self.ibId > 0; }
 }
 
-/// Immutable validated collision component attached to a `Scene` entity.
+/// Immutable validated collision component attached to a `Scene` entity using user-defined 32-bit layer bitmasks.
 public class ColliderComponent {
 	ColliderShape shapeKind;
-	CollisionLayer layerKind;
+	u32 layerBits;
 	u32 maskBits;
 	f32x3 extentsVec;
 	f32 radVal;
 	bool triggerFlag;
 
-	public ColliderComponent(ColliderShape shape, CollisionLayer layer = CollisionLayer.Default, f32x3 halfExtents = f32x3(0.5, 0.5, 0.5), f32 radius = 0.5, u32? collisionMask = null, bool isTrigger = false) {
+	public ColliderComponent(ColliderShape shape, u32 layerMask = 1, f32x3 halfExtents = f32x3(0.5, 0.5, 0.5), f32 radius = 0.5, u32 collisionMask = 0xFFFFFFFF, bool isTrigger = false) {
 		if (!isFiniteVec3(halfExtents) || halfExtents.x < 0.0 || halfExtents.y < 0.0 || halfExtents.z < 0.0) {
 			throw InvalidArgumentError("ColliderComponent halfExtents must be finite and non-negative");
 		}
@@ -132,29 +135,28 @@ public class ColliderComponent {
 			throw InvalidArgumentError("ColliderComponent radius must be finite and non-negative");
 		}
 		self.shapeKind = shape;
-		self.layerKind = layer;
-		self.maskBits = collisionMask || collisionLayerDefaultMask(layer);
+		self.layerBits = layerMask;
+		self.maskBits = collisionMask;
 		self.extentsVec = halfExtents;
 		self.radVal = radius;
 		self.triggerFlag = isTrigger;
 	}
 
 	@inline @realtime public ColliderShape shape { get => self.shapeKind; }
-	@inline @realtime public CollisionLayer layer { get => self.layerKind; }
-	@inline @realtime public u32 mask { get => self.maskBits; }
+	@inline @realtime public u32 layerMask { get => self.layerBits; }
+	@inline @realtime public u32 collisionMask { get => self.maskBits; }
 	@inline @realtime public f32x3 halfExtents { get => self.extentsVec; }
 	@inline @realtime public f32 radius { get => self.radVal; }
 	@inline @realtime public bool isTrigger { get => self.triggerFlag; }
 
 	/// Whether this collider's layer/mask pair can interact with `other`.
 	@inline @realtime public bool canCollideWith(ColliderComponent other) {
-		u32 myBit = collisionLayerBit(self.layerKind);
-		u32 otherBit = collisionLayerBit(other.layerKind);
-		return (self.maskBits & otherBit) != 0 && (other.maskBits & myBit) != 0;
+		return (self.maskBits & other.layerBits) != 0 && (other.maskBits & self.layerBits) != 0;
 	}
 }
 
-/// Dense SoA ECS scene with generational `EntityId` safety, cycle-checked parenting, and revision tracking.
+/// Dense SoA ECS scene with generational `EntityId` safety, cycle-checked parenting, revision tracking,
+/// and user-defined 32-bit layer & component bitmasks (pair with `ComponentStore<T>` for arbitrary typed user components).
 public class Scene {
 	HandleTable<i64> handleToRow;
 	Vector<EntityId> entities;
@@ -165,14 +167,13 @@ public class Scene {
 	Vector<Renderable?> renderables;
 	Vector<ColliderComponent?> colliders;
 	Vector<string> tags;
-	Vector<CollisionLayer> layers;
+	Vector<u32> layerMasks;
 	Vector<bool> localVisible;
 	Vector<u64> parentHandles;
 	Vector<u32> compMasks;
 	u64 compRev = 1;
 	u64 visRev = 1;
 	u64 xformRev = 1;
-	i64 identityProbe = 0;
 
 	/// Creates an empty scene with optional initial `capacity`.
 	public Scene(i64 capacity = 16) {
@@ -186,7 +187,7 @@ public class Scene {
 		self.renderables = Vector<Renderable?>(cap);
 		self.colliders = Vector<ColliderComponent?>(cap);
 		self.tags = Vector<string>(cap);
-		self.layers = Vector<CollisionLayer>(cap);
+		self.layerMasks = Vector<u32>(cap);
 		self.localVisible = Vector<bool>(cap);
 		self.parentHandles = Vector<u64>(cap);
 		self.compMasks = Vector<u32>(cap);
@@ -283,7 +284,7 @@ public class Scene {
 		if (denseIndex < 0 || denseIndex >= arr.length) {
 			return null;
 		}
-		return arr[denseIndex].worldPosition();
+		return arr[denseIndex].worldPosition;
 	}
 
 	/// Returns the world position for live entity `id`, or `null` if stale (`@realtime`).
@@ -301,7 +302,7 @@ public class Scene {
 		if (denseIndex < 0 || denseIndex >= arr.length) {
 			return null;
 		}
-		return arr[denseIndex].worldMatrix();
+		return arr[denseIndex].worldMatrix;
 	}
 
 	/// Returns the world `f32x4x4` matrix for live entity `id`, or `null` if stale (`@realtime`).
@@ -353,15 +354,6 @@ public class Scene {
 		return arr[denseIndex];
 	}
 
-	/// Returns whether `other` refers to the exact same `Scene` instance (`@inline @realtime`).
-	@inline @realtime public bool isSameInstance(Scene other) {
-		i64 before = self.identityProbe;
-		other.identityProbe += 1;
-		bool same = self.identityProbe != before;
-		other.identityProbe -= 1;
-		return same;
-	}
-
 	/// Returns the velocity vector for live entity `id`, or `null` if stale or without velocity (`@inline @realtime`).
 	@inline @realtime public f32x3? velocityOf(EntityId id) {
 		i64? rowOpt = self.handleToRow[id.raw];
@@ -394,18 +386,32 @@ public class Scene {
 		return arr[r];
 	}
 
-	/// Returns the collision layer for live entity `id`, or `null` if stale (`@inline @realtime`).
-	@inline @realtime public CollisionLayer? layerOf(EntityId id) {
+	/// Returns the user-defined 32-bit layer bitmask for live entity `id`, or `null` if stale (`@inline @realtime`).
+	@inline @realtime public u32? layerMaskOf(EntityId id) {
 		i64? rowOpt = self.handleToRow[id.raw];
 		if (rowOpt == null) {
 			return null;
 		}
 		i64 r = rowOpt;
-		Vector<CollisionLayer> arr = self.layers;
+		Vector<u32> arr = self.layerMasks;
 		if (r < 0 || r >= arr.length) {
 			return null;
 		}
 		return arr[r];
+	}
+
+	/// Returns user-defined component/tag flags (`bits 5..31`) for live entity `id`, or `null` if stale (`@inline @realtime`).
+	@inline @realtime public u32? userFlagsOf(EntityId id) {
+		i64? rowOpt = self.handleToRow[id.raw];
+		if (rowOpt == null) {
+			return null;
+		}
+		i64 r = rowOpt;
+		Vector<u32> masks = self.compMasks;
+		if (r < 0 || r >= masks.length) {
+			return null;
+		}
+		return masks[r] & COMP_USER_MASK;
 	}
 
 	/// Returns the parent `EntityId` of `id`, or `null` if root or stale (`@inline @realtime`).
@@ -480,8 +486,8 @@ public class Scene {
 		return maxRelDepth;
 	}
 
-	/// Spawns a new entity with optional `tag`, `layer`, and `parent` in this scene.
-	public EntityId spawn(string tag = "", CollisionLayer layer = CollisionLayer.Default, EntityId? parent = null) {
+	/// Spawns a new entity with optional `tag`, 32-bit `layerMask`, and `parent` in this scene.
+	public EntityId spawn(string tag = "", u32 layerMask = 1, EntityId? parent = null) {
 		Transform? parentXform = null;
 		u64 parentRaw = 0;
 		if (parent != null) {
@@ -503,7 +509,7 @@ public class Scene {
 		self.renderables.push(null);
 		self.colliders.push(null);
 		self.tags.push(tag);
-		self.layers.push(layer);
+		self.layerMasks.push(layerMask);
 		self.localVisible.push(true);
 		self.parentHandles.push(parentRaw);
 		self.compMasks.push(COMP_TRANSFORM);
@@ -538,7 +544,7 @@ public class Scene {
 		self.renderables.swapRemove(row);
 		self.colliders.swapRemove(row);
 		self.tags.swapRemove(row);
-		self.layers.swapRemove(row);
+		self.layerMasks.swapRemove(row);
 		self.localVisible.swapRemove(row);
 		self.parentHandles.swapRemove(row);
 		self.compMasks.swapRemove(row);
@@ -648,10 +654,38 @@ public class Scene {
 		self.colliders[row] = collider;
 		if (collider != null) {
 			self.compMasks[row] = self.compMasks[row] | COMP_COLLIDER;
-			self.layers[row] = collider.layer;
+			self.layerMasks[row] = collider.layerMask;
 		} else {
 			self.compMasks[row] = self.compMasks[row] & (~COMP_COLLIDER);
 		}
+		self.compRev += 1;
+	}
+
+	/// Updates the user-defined 32-bit layer bitmask for `id`.
+	public void setLayerMask(EntityId id, u32 layerMask) {
+		i64 row = self.requireRow(id);
+		self.layerMasks[row] = layerMask;
+		self.compRev += 1;
+	}
+
+	/// Sets user-defined component/tag flags (`flags & COMP_USER_MASK`) on `id`, preserving built-in component bits.
+	public void setUserFlags(EntityId id, u32 flags) {
+		i64 row = self.requireRow(id);
+		self.compMasks[row] = (self.compMasks[row] & (~COMP_USER_MASK)) | (flags & COMP_USER_MASK);
+		self.compRev += 1;
+	}
+
+	/// Adds user-defined component/tag flag bits (`flags & COMP_USER_MASK`) on `id`.
+	public void addUserFlags(EntityId id, u32 flags) {
+		i64 row = self.requireRow(id);
+		self.compMasks[row] = self.compMasks[row] | (flags & COMP_USER_MASK);
+		self.compRev += 1;
+	}
+
+	/// Clears user-defined component/tag flag bits (`flags & COMP_USER_MASK`) on `id`.
+	public void removeUserFlags(EntityId id, u32 flags) {
+		i64 row = self.requireRow(id);
+		self.compMasks[row] = self.compMasks[row] & (~(flags & COMP_USER_MASK));
 		self.compRev += 1;
 	}
 
@@ -726,7 +760,7 @@ public class Scene {
 		f32x3 lMax = maxs[row];
 		f32x3 localCenter = (lMin + lMax) * f32(0.5);
 		f32x3 localHalf = (lMax - lMin) * f32(0.5);
-		f32x4x4 m = xforms[row].worldMatrix();
+		f32x4x4 m = xforms[row].worldMatrix;
 		f32x3 wCenter = (m * f32x4(localCenter.x, localCenter.y, localCenter.z, 1.0)).xyz;
 		f32x3 c0 = m[0].xyz;
 		f32x3 c1 = m[1].xyz;
@@ -756,15 +790,15 @@ public class Scene {
 		return written >= 0 ? written : 0;
 	}
 
-	/// Writes dense indices of all entities on `layer` into `outRows` (`@realtime`).
-	@realtime @range(min = 0) public i64 queryByLayerInto(CollisionLayer layer, MemoryRange<i64> outRows) {
-		Vector<CollisionLayer> ls = self.layers;
+	/// Writes dense indices of all entities matching any bit in `layerMask` into `outRows` (`@realtime`).
+	@realtime @range(min = 0) public i64 queryByLayerMaskInto(u32 layerMask, MemoryRange<i64> outRows) {
+		Vector<u32> ls = self.layerMasks;
 		i64 written = 0;
 		for (i64 i = 0; i < ls.length; i += 1) {
 			if (written >= outRows.length) {
 				break;
 			}
-			if (i < ls.length && ls[i] == layer) {
+			if (i < ls.length && (ls[i] & layerMask) != 0) {
 				if (written >= 0 && written < outRows.length) {
 					outRows[written] = i;
 					written += 1;

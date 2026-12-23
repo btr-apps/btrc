@@ -20,8 +20,8 @@
 //! ```
 
 import Library.Audio.ContainerHeaders;
+import Library.Audio.DSP.AudioMath;
 import Library.Audio.Formats;
-import Library.Core.Bytes.Ascii;
 import Library.Core.Bytes.CodecOps;
 import Library.Core.Error;
 import Library.Core.Math;
@@ -37,16 +37,16 @@ const u16 WAV_FORMAT_IEEE_FLOAT = 3;
 
 /// Decoded or encodable multi-channel audio container in deinterleaved normalized `f32` channels.
 public class WavAudio {
-	public i64 sampleRate;
-	public i64 channels;
-	public i64 frameCount;
-	public SampleFormat format;
-	public Vector<MemoryRange<f32>> channelData;
+	i64 sampleRateVal;
+	i64 channelsVal;
+	i64 frameCountVal;
+	SampleFormat formatVal;
+	Vector<MemoryRange<f32>> channelsData;
 
 	/// Constructs a `WavAudio` from deinterleaved per-channel `MemoryRange<f32>` buffers.
 	public WavAudio(i64 sampleRate, SampleFormat format, Vector<MemoryRange<f32>> channelData) {
-		if (sampleRate <= 0 || sampleRate > 768000) {
-			throw InvalidArgumentError("WavAudio sampleRate must be in [1, 768000]");
+		if (sampleRate <= 0 || f64(sampleRate) > AUDIO_MAX_SAMPLE_RATE) {
+			throw InvalidArgumentError("WavAudio sampleRate must be in [1, 3072000]");
 		}
 		if (channelData.length <= 0 || channelData.length > 64) {
 			throw InvalidArgumentError("WavAudio channels must be in [1, 64]");
@@ -57,11 +57,31 @@ public class WavAudio {
 				throw InvalidArgumentError("WavAudio channel lengths must match");
 			}
 		}
-		self.sampleRate = sampleRate;
-		self.channels = channelData.length;
-		self.frameCount = frames;
-		self.format = format;
-		self.channelData = channelData;
+		self.sampleRateVal = sampleRate;
+		self.channelsVal = channelData.length;
+		self.frameCountVal = frames;
+		self.formatVal = format;
+		self.channelsData = channelData.clone();
+	}
+
+	/// Sample rate in Hz.
+	@inline @realtime public i64 sampleRate { get => self.sampleRateVal; }
+
+	/// Channel count (`[1, 64]`).
+	@inline @realtime public i64 channels { get => self.channelsVal; }
+
+	/// Samples per channel.
+	@inline @realtime public i64 frameCount { get => self.frameCountVal; }
+
+	/// PCM/IEEE sample format (`I16`, `I24`, or `F32`).
+	@inline @realtime public SampleFormat format { get => self.formatVal; }
+
+	/// Per-channel sample buffers (shallow copy of the channel list to preserve invariants).
+	public Vector<MemoryRange<f32>> channelData { get => self.channelsData.clone(); }
+
+	/// Zero-allocation access to channel `index` sample buffer.
+	@inline public MemoryRange<f32> channel(i64 index) {
+		return self.channelsData[index];
 	}
 }
 
@@ -144,8 +164,9 @@ public class WavCodec {
 		dataHdr.encodeInto(out, dataHdrOff);
 
 		i64 pos = headerBytes;
+		Vector<MemoryRange<f32>> channels = audio.channelsData;
 		for (i64 f = 0; f < audio.frameCount; f += 1) {
-			for chBuf in audio.channelData {
+			for chBuf in channels {
 				f32 s = chBuf[f];
 				switch (audio.format) {
 					case SampleFormat.I16:
@@ -240,7 +261,7 @@ public class WavCodec {
 		if (channels < 1 || channels > 64) {
 			throw FormatError("WAV invalid channel count");
 		}
-		if (sampleRate < 1 || sampleRate > 768000) {
+		if (sampleRate < 1 || f64(sampleRate) > AUDIO_MAX_SAMPLE_RATE) {
 			throw FormatError("WAV invalid sample rate");
 		}
 		SampleFormat sampleFmt = SampleFormat.F32;

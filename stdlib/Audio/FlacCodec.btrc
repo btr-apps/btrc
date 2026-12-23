@@ -41,11 +41,11 @@ const i32 FLAC_I16_MAX = 32767;
 const i32 FLAC_I24_MIN = -8388608;
 const i32 FLAC_I24_MAX = 8388607;
 
-/// FLAC metadata block type codes (RFC 9639).
-public enum FlacMetaBlockType : u8 { StreamInfo = 0 }
+/// Wire-level FLAC metadata block type codes (RFC 9639, package-private).
+enum FlacMetaBlockType : u8 { StreamInfo = 0 }
 
-/// FLAC subframe coding types supported by `FlacCodec`.
-public enum FlacSubframeType : u8 { Constant = 0, Verbatim = 1 }
+/// Wire-level FLAC subframe coding types supported by `FlacCodec` (package-private).
+enum FlacSubframeType : u8 { Constant = 0, Verbatim = 1 }
 
 /// Lossless integer PCM container for FLAC encoding and decoding (`16` or `24` bits per sample).
 public class FlacAudio {
