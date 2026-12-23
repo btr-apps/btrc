@@ -11,6 +11,7 @@
 //! }
 //! ```
 
+import Library.Core.Collections.FlatIntMap;
 import Library.Game.Camera;
 import Library.Game.Math3D;
 
@@ -215,10 +216,7 @@ public class Tilemap {
 	f32 tileH;
 	Vector<TileChunk> chunkList;
 	Vector<AnimatedTileDef> animations;
-	MemoryRange<i64> hashKeys;
-	MemoryRange<i32> hashSlots;
-	MemoryRange<u8> hashUsed;
-	u64 hashMask;
+	FlatIntMap chunkIndices;
 
 	/// Creates an empty tilemap with positive finite world tile dimensions `(tileWidth, tileHeight)`.
 	public Tilemap(f32 tileWidth = 16.0, f32 tileHeight = 16.0, i64 initialChunkBuckets = 64) {
@@ -228,16 +226,11 @@ public class Tilemap {
 		if (initialChunkBuckets <= 0 || initialChunkBuckets > MAX_TILE_HASH_BUCKETS) {
 			throw InvalidArgumentError("Tilemap initialChunkBuckets must be in 1..1073741824");
 		}
-		u64 cap = Math.nextPow2(u64(Math.max(initialChunkBuckets, 8)));
-		i64 bCap = (cap > 0 && cap <= u64(MAX_TILE_HASH_BUCKETS)) ? i64(cap) : MAX_TILE_HASH_BUCKETS;
 		self.tileW = tileWidth;
 		self.tileH = tileHeight;
 		self.chunkList = Vector<TileChunk>();
 		self.animations = Vector<AnimatedTileDef>();
-		self.hashKeys = MemoryRange.allocate<i64>(bCap);
-		self.hashSlots = MemoryRange.allocate<i32>(bCap);
-		self.hashUsed = MemoryRange.allocate<u8>(bCap);
-		self.hashMask = u64(bCap - 1);
+		self.chunkIndices = FlatIntMap(initialChunkBuckets);
 	}
 
 	@inline @realtime public f32 tileWidth { get => self.tileW; }
@@ -253,84 +246,17 @@ public class Tilemap {
 		return arr[idx];
 	}
 
-	@inline @realtime private i32? findChunkIndex(i32 cx, i32 cy) {
-		i64 key = packChunkKey(cx, cy);
-		MemoryRange<u8> used = self.hashUsed;
-		MemoryRange<i64> keys = self.hashKeys;
-		MemoryRange<i32> slots = self.hashSlots;
-		i64 cap = used.length;
-		if (cap <= 0 || keys.length != cap || slots.length != cap) {
-			return null;
-		}
-		u64 h = (u64(cx) * 73856093) ^ (u64(cy) * 19349663);
-		i64 pos = i64(h & self.hashMask);
-		for (i64 step = 0; step < cap; step += 1) {
-			if (pos < 0 || pos >= used.length || pos >= keys.length || pos >= slots.length) {
-				break;
-			}
-			if (used[pos] == u8(0)) {
-				return null;
-			}
-			if (keys[pos] == key) {
-				return slots[pos];
-			}
-			pos = i64((u64(pos) + 1) & self.hashMask);
-		}
-		return null;
-	}
-
-	private void insertChunkHash(i32 cx, i32 cy, i32 chunkIndex) {
-		if ((self.chunkList.length + 1) * 2 >= self.hashUsed.length) {
-			self.rehashChunks(self.hashUsed.length * 2);
-			return;
-		}
-		i64 key = packChunkKey(cx, cy);
-		u64 h = (u64(cx) * 73856093) ^ (u64(cy) * 19349663);
-		i64 pos = i64(h & self.hashMask);
-		for (i64 step = 0; step < self.hashUsed.length; step += 1) {
-			if (self.hashUsed[pos] == u8(0) || self.hashKeys[pos] == key) {
-				self.hashUsed[pos] = u8(1);
-				self.hashKeys[pos] = key;
-				self.hashSlots[pos] = chunkIndex;
-				return;
-			}
-			pos = i64((u64(pos) + 1) & self.hashMask);
-		}
-	}
-
-	private void rehashChunks(i64 targetCap) {
-		i64 bounded = Math.clamp(targetCap, 8, MAX_TILE_HASH_BUCKETS);
-		u64 nextPow = Math.nextPow2(u64(bounded));
-		i64 cap = (nextPow > 0 && nextPow <= u64(MAX_TILE_HASH_BUCKETS)) ? i64(nextPow) : MAX_TILE_HASH_BUCKETS;
-		MemoryRange<i64> nKeys = MemoryRange.allocate<i64>(cap);
-		MemoryRange<i32> nSlots = MemoryRange.allocate<i32>(cap);
-		MemoryRange<u8> nUsed = MemoryRange.allocate<u8>(cap);
-		u64 mask = u64(cap - 1);
-		for (i64 i = 0; i < self.chunkList.length; i += 1) {
-			TileChunk ch = self.chunkList[i];
-			i64 key = packChunkKey(ch.chunkX, ch.chunkY);
-			u64 h = (u64(ch.chunkX) * 73856093) ^ (u64(ch.chunkY) * 19349663);
-			i64 pos = i64(h & mask);
-			while (nUsed[pos] != u8(0)) {
-				pos = i64((u64(pos) + 1) & mask);
-			}
-			nUsed[pos] = u8(1);
-			nKeys[pos] = key;
-			nSlots[pos] = i32(i);
-		}
-		self.hashKeys = nKeys;
-		self.hashSlots = nSlots;
-		self.hashUsed = nUsed;
-		self.hashMask = mask;
+	@inline @realtime private i64? findChunkIndex(i32 cx, i32 cy) {
+		return self.chunkIndices.get(packChunkKey(cx, cy));
 	}
 
 	/// Looks up chunk `(cx, cy)` in O(1) without allocating (`@inline @realtime`).
 	@inline @realtime public TileChunk? findChunk(i32 cx, i32 cy) {
-		i32? idx = self.findChunkIndex(cx, cy);
+		i64? idx = self.findChunkIndex(cx, cy);
 		if (idx == null) {
 			return null;
 		}
-		return self.chunkAtIndex(i64(idx));
+		return self.chunkAtIndex(idx);
 	}
 
 	/// Sets tile `(tileX, tileY)` to `(tileId, flags)`, allocating its 16x16 chunk lazily when non-empty.
@@ -351,11 +277,11 @@ public class Tilemap {
 		if (self.chunkList.length >= MAX_TILE_CHUNKS) {
 			throw StateError("Tilemap chunk capacity exceeded");
 		}
-		i32 newIdx = i32(self.chunkList.length);
+		i64 newIdx = self.chunkList.length;
 		TileChunk chunk = TileChunk(cx, cy);
 		chunk.setCell(lx, ly, packed);
 		self.chunkList.push(chunk);
-		self.insertChunkHash(cx, cy, newIdx);
+		self.chunkIndices.put(packChunkKey(cx, cy), newIdx);
 	}
 
 	/// Reads the packed cell at world tile `(tileX, tileY)` in O(1) (`@inline @realtime`).
@@ -465,9 +391,9 @@ public class Tilemap {
 					return written >= 0 ? written : 0;
 				}
 				i32 cx = i32(minCx + ix);
-				i32? found = self.findChunkIndex(cx, cy);
+				i64? found = self.findChunkIndex(cx, cy);
 				if (found != null && written >= 0 && written < outIndices.length) {
-					outIndices[written] = found;
+					outIndices[written] = i32(found);
 					written += 1;
 				}
 			}

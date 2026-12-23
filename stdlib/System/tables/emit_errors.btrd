@@ -1,7 +1,113 @@
 //! Render template generating `Library.System.ErrorTable`.
 
-@render("file", body = "//! Generated platform error lookup table (portable POSIX, Linux, Darwin, Win32, WSA, OSStatus). Do not edit.\n\nconst i32 ERR_KIND_OTHER = 11;\n\n/// Platform error-code namespace for cross-OS `SystemError` classification.\npublic enum ErrorPlatform : u8 {{ {@platforms} }}\n\ni32 errorKindCode(ErrorPlatform platform, i32 code) {{\n\tswitch (platform) {{\n\t\tcase ErrorPlatform.Posix:\n\t\t\tswitch (code) {{\n{@posix_kind}\n\t\t\t\tdefault:\n\t\t\t\t\treturn ERR_KIND_OTHER;\n\t\t\t}}\n\t\tcase ErrorPlatform.Linux:\n\t\t\tswitch (code) {{\n{@linux_kind}\n\t\t\t\tdefault:\n\t\t\t\t\treturn errorKindCode(ErrorPlatform.Posix, code);\n\t\t\t}}\n\t\tcase ErrorPlatform.Darwin:\n\t\t\tswitch (code) {{\n{@darwin_kind}\n\t\t\t\tdefault:\n\t\t\t\t\treturn errorKindCode(ErrorPlatform.Posix, code);\n\t\t\t}}\n\t\tcase ErrorPlatform.Win32:\n\t\t\tswitch (code) {{\n{@win32_kind}\n\t\t\t\tdefault:\n\t\t\t\t\treturn ERR_KIND_OTHER;\n\t\t\t}}\n\t\tcase ErrorPlatform.Wsa:\n\t\t\tswitch (code) {{\n{@wsa_kind}\n\t\t\t\tdefault:\n\t\t\t\t\treturn ERR_KIND_OTHER;\n\t\t\t}}\n\t\tcase ErrorPlatform.OsStatus:\n\t\t\tswitch (code) {{\n{@osstatus_kind}\n\t\t\t\tdefault:\n\t\t\t\t\treturn ERR_KIND_OTHER;\n\t\t\t}}\n\t}}\n}}\n\nstring errorMessage(ErrorPlatform platform, i32 code) {{\n\tswitch (platform) {{\n\t\tcase ErrorPlatform.Posix:\n\t\t\tswitch (code) {{\n{@posix_msg}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"system error\";\n\t\t\t}}\n\t\tcase ErrorPlatform.Linux:\n\t\t\tswitch (code) {{\n{@linux_msg}\n\t\t\t\tdefault:\n\t\t\t\t\treturn errorMessage(ErrorPlatform.Posix, code);\n\t\t\t}}\n\t\tcase ErrorPlatform.Darwin:\n\t\t\tswitch (code) {{\n{@darwin_msg}\n\t\t\t\tdefault:\n\t\t\t\t\treturn errorMessage(ErrorPlatform.Posix, code);\n\t\t\t}}\n\t\tcase ErrorPlatform.Win32:\n\t\t\tswitch (code) {{\n{@win32_msg}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"win32 error\";\n\t\t\t}}\n\t\tcase ErrorPlatform.Wsa:\n\t\t\tswitch (code) {{\n{@wsa_msg}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"winsock error\";\n\t\t\t}}\n\t\tcase ErrorPlatform.OsStatus:\n\t\t\tswitch (code) {{\n{@osstatus_msg}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"osstatus error\";\n\t\t\t}}\n\t}}\n}}\n\nstring errorSymbol(ErrorPlatform platform, i32 code) {{\n\tswitch (platform) {{\n\t\tcase ErrorPlatform.Posix:\n\t\t\tswitch (code) {{\n{@posix_sym}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"UNKNOWN\";\n\t\t\t}}\n\t\tcase ErrorPlatform.Linux:\n\t\t\tswitch (code) {{\n{@linux_sym}\n\t\t\t\tdefault:\n\t\t\t\t\treturn errorSymbol(ErrorPlatform.Posix, code);\n\t\t\t}}\n\t\tcase ErrorPlatform.Darwin:\n\t\t\tswitch (code) {{\n{@darwin_sym}\n\t\t\t\tdefault:\n\t\t\t\t\treturn errorSymbol(ErrorPlatform.Posix, code);\n\t\t\t}}\n\t\tcase ErrorPlatform.Win32:\n\t\t\tswitch (code) {{\n{@win32_sym}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"UNKNOWN\";\n\t\t\t}}\n\t\tcase ErrorPlatform.Wsa:\n\t\t\tswitch (code) {{\n{@wsa_sym}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"UNKNOWN\";\n\t\t\t}}\n\t\tcase ErrorPlatform.OsStatus:\n\t\t\tswitch (code) {{\n{@osstatus_sym}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"UNKNOWN\";\n\t\t\t}}\n\t}}\n}}\n\ni32 errorKindForSymbol(string symbol) {{\n{@sym_kind}\n\treturn ERR_KIND_OTHER;\n}}\n\nstring errorMessageForSymbol(string symbol) {{\n{@sym_msg}\n\treturn \"system error\";\n}}\n\n@inline @realtime i64 errorTableCount() {{\n\treturn {@total};\n}}\n")
+@render("file", body = "{@header}\n\n{@fn_kind}\n\n{@fn_msg}\n\n{@fn_sym}\n\n{@fn_sym_kind}\n\n{@fn_sym_msg}\n\n{@fn_count}\n")
 render file;
+
+@render("header",
+	body = "//! Generated platform error lookup table (portable POSIX, Linux, Darwin, Win32, WSA, OSStatus). Do not edit.\n\nconst i32 ERR_KIND_OTHER = 11;\n\n/// Platform error-code namespace for cross-OS `SystemError` classification.\npublic enum ErrorPlatform : u8 {{ {@platforms} }}")
+render header;
+
+@render("fn_kind", body = "i32 errorKindCode(ErrorPlatform platform, i32 code) {{\n\tswitch (platform) {{\n{@kind_cases}\n\t}}\n}}")
+render fn_kind;
+
+@render("kind_cases",
+	body = "{@kind_posix}\n{@kind_linux}\n{@kind_darwin}\n{@kind_win32}\n{@kind_wsa}\n{@kind_osstatus}")
+render kind_cases;
+
+@render("kind_posix",
+	body = "\t\tcase ErrorPlatform.Posix:\n\t\t\tswitch (code) {{\n{@posix_kind}\n\t\t\t\tdefault:\n\t\t\t\t\treturn ERR_KIND_OTHER;\n\t\t\t}}")
+render kind_posix;
+
+@render("kind_linux",
+	body = "\t\tcase ErrorPlatform.Linux:\n\t\t\tswitch (code) {{\n{@linux_kind}\n\t\t\t\tdefault:\n\t\t\t\t\treturn errorKindCode(ErrorPlatform.Posix, code);\n\t\t\t}}")
+render kind_linux;
+
+@render("kind_darwin",
+	body = "\t\tcase ErrorPlatform.Darwin:\n\t\t\tswitch (code) {{\n{@darwin_kind}\n\t\t\t\tdefault:\n\t\t\t\t\treturn errorKindCode(ErrorPlatform.Posix, code);\n\t\t\t}}")
+render kind_darwin;
+
+@render("kind_win32",
+	body = "\t\tcase ErrorPlatform.Win32:\n\t\t\tswitch (code) {{\n{@win32_kind}\n\t\t\t\tdefault:\n\t\t\t\t\treturn ERR_KIND_OTHER;\n\t\t\t}}")
+render kind_win32;
+
+@render("kind_wsa",
+	body = "\t\tcase ErrorPlatform.Wsa:\n\t\t\tswitch (code) {{\n{@wsa_kind}\n\t\t\t\tdefault:\n\t\t\t\t\treturn ERR_KIND_OTHER;\n\t\t\t}}")
+render kind_wsa;
+
+@render("kind_osstatus",
+	body = "\t\tcase ErrorPlatform.OsStatus:\n\t\t\tswitch (code) {{\n{@osstatus_kind}\n\t\t\t\tdefault:\n\t\t\t\t\treturn ERR_KIND_OTHER;\n\t\t\t}}")
+render kind_osstatus;
+
+@render("fn_msg", body = "string errorMessage(ErrorPlatform platform, i32 code) {{\n\tswitch (platform) {{\n{@msg_cases}\n\t}}\n}}")
+render fn_msg;
+
+@render("msg_cases",
+	body = "{@msg_posix}\n{@msg_linux}\n{@msg_darwin}\n{@msg_win32}\n{@msg_wsa}\n{@msg_osstatus}")
+render msg_cases;
+
+@render("msg_posix",
+	body = "\t\tcase ErrorPlatform.Posix:\n\t\t\tswitch (code) {{\n{@posix_msg}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"system error\";\n\t\t\t}}")
+render msg_posix;
+
+@render("msg_linux",
+	body = "\t\tcase ErrorPlatform.Linux:\n\t\t\tswitch (code) {{\n{@linux_msg}\n\t\t\t\tdefault:\n\t\t\t\t\treturn errorMessage(ErrorPlatform.Posix, code);\n\t\t\t}}")
+render msg_linux;
+
+@render("msg_darwin",
+	body = "\t\tcase ErrorPlatform.Darwin:\n\t\t\tswitch (code) {{\n{@darwin_msg}\n\t\t\t\tdefault:\n\t\t\t\t\treturn errorMessage(ErrorPlatform.Posix, code);\n\t\t\t}}")
+render msg_darwin;
+
+@render("msg_win32",
+	body = "\t\tcase ErrorPlatform.Win32:\n\t\t\tswitch (code) {{\n{@win32_msg}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"win32 error\";\n\t\t\t}}")
+render msg_win32;
+
+@render("msg_wsa",
+	body = "\t\tcase ErrorPlatform.Wsa:\n\t\t\tswitch (code) {{\n{@wsa_msg}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"winsock error\";\n\t\t\t}}")
+render msg_wsa;
+
+@render("msg_osstatus",
+	body = "\t\tcase ErrorPlatform.OsStatus:\n\t\t\tswitch (code) {{\n{@osstatus_msg}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"osstatus error\";\n\t\t\t}}")
+render msg_osstatus;
+
+@render("fn_sym", body = "string errorSymbol(ErrorPlatform platform, i32 code) {{\n\tswitch (platform) {{\n{@sym_cases}\n\t}}\n}}")
+render fn_sym;
+
+@render("sym_cases",
+	body = "{@sym_posix}\n{@sym_linux}\n{@sym_darwin}\n{@sym_win32}\n{@sym_wsa}\n{@sym_osstatus}")
+render sym_cases;
+
+@render("sym_posix",
+	body = "\t\tcase ErrorPlatform.Posix:\n\t\t\tswitch (code) {{\n{@posix_sym}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"UNKNOWN\";\n\t\t\t}}")
+render sym_posix;
+
+@render("sym_linux",
+	body = "\t\tcase ErrorPlatform.Linux:\n\t\t\tswitch (code) {{\n{@linux_sym}\n\t\t\t\tdefault:\n\t\t\t\t\treturn errorSymbol(ErrorPlatform.Posix, code);\n\t\t\t}}")
+render sym_linux;
+
+@render("sym_darwin",
+	body = "\t\tcase ErrorPlatform.Darwin:\n\t\t\tswitch (code) {{\n{@darwin_sym}\n\t\t\t\tdefault:\n\t\t\t\t\treturn errorSymbol(ErrorPlatform.Posix, code);\n\t\t\t}}")
+render sym_darwin;
+
+@render("sym_win32",
+	body = "\t\tcase ErrorPlatform.Win32:\n\t\t\tswitch (code) {{\n{@win32_sym}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"UNKNOWN\";\n\t\t\t}}")
+render sym_win32;
+
+@render("sym_wsa",
+	body = "\t\tcase ErrorPlatform.Wsa:\n\t\t\tswitch (code) {{\n{@wsa_sym}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"UNKNOWN\";\n\t\t\t}}")
+render sym_wsa;
+
+@render("sym_osstatus",
+	body = "\t\tcase ErrorPlatform.OsStatus:\n\t\t\tswitch (code) {{\n{@osstatus_sym}\n\t\t\t\tdefault:\n\t\t\t\t\treturn \"UNKNOWN\";\n\t\t\t}}")
+render sym_osstatus;
+
+@render("fn_sym_kind", body = "i32 errorKindForSymbol(string symbol) {{\n{@sym_kind}\n\treturn ERR_KIND_OTHER;\n}}")
+render fn_sym_kind;
+
+@render("fn_sym_msg", body = "string errorMessageForSymbol(string symbol) {{\n{@sym_msg}\n\treturn \"system error\";\n}}")
+render fn_sym_msg;
+
+@render("fn_count", body = "@inline @realtime i64 errorTableCount() {{\n\treturn {@total};\n}}")
+render fn_count;
 
 @render("platforms", each = "error_platform", sort = "id", sep = ", ", body = "{name} = {id:num}")
 render platforms;

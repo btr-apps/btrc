@@ -1,7 +1,63 @@
 //! Renderer for `Library.Media.ColorTables`.
 
-@render("file", body = "//! Generated color space enums, CIE xy primaries, white points, and Bradford-adapted XYZ_D65 matrices.\n\n/// Standard SDR, wide-gamut, HDR, and perceptual color spaces.\npublic enum ColorSpace : u8 {{\n{@variants}\n}}\n\n/// Electro-optical transfer function family for a `ColorSpace`.\npublic enum TransferFunction : u8 {{\n\tLinear = 0,\n\tSRGB = 1,\n\tRec2020 = 2,\n\tPQ = 3,\n\tHLG = 4,\n\tAdobeRGB = 5,\n\tProPhoto = 6,\n\tOklab = 7\n}}\n\n/// Human-readable display name for `cs`.\n@noThrow public string colorSpaceName(ColorSpace cs) {{\n\tswitch (cs) {{\n{@name_cases}\n\t}}\n}}\n\n/// Whether `cs` uses a linear transfer curve.\n@inline @realtime public bool colorSpaceIsLinear(ColorSpace cs) {{\n\tswitch (cs) {{\n{@lin_cases}\n\t}}\n}}\n\n/// Whether `cs` is an HDR transfer space (PQ or HLG).\n@inline @realtime public bool colorSpaceIsHdr(ColorSpace cs) {{\n\tswitch (cs) {{\n{@hdr_cases}\n\t}}\n}}\n\n/// Transfer function family of `cs`.\n@inline @realtime public TransferFunction colorSpaceTransfer(ColorSpace cs) {{\n\tswitch (cs) {{\n{@tf_cases}\n\t}}\n}}\n\n/// CIE 1931 xy primary or white-point coordinate (`idx`: 0=Rx,1=Ry,2=Gx,3=Gy,4=Bx,5=By,6=Wx,7=Wy).\n@realtime public f64 colorSpaceChromaticity(ColorSpace cs, i64 idx) {{\n\tswitch (cs) {{\n{@chrom_cases}\n\t}}\n}}\n\n/// Row-major entry `idx` (`0..8`) of the linear `cs` -> `XYZ_D65` 3x3 matrix.\n@realtime public f64 colorSpaceToXyzD65(ColorSpace cs, i64 idx) {{\n\tswitch (cs) {{\n{@to_xyz_cases}\n\t}}\n}}\n\n/// Row-major entry `idx` (`0..8`) of the `XYZ_D65` -> linear `cs` 3x3 matrix.\n@realtime public f64 colorSpaceFromXyzD65(ColorSpace cs, i64 idx) {{\n\tswitch (cs) {{\n{@from_xyz_cases}\n\t}}\n}}\n\n/// Row-major entry `idx` (`0..8`) of the Bradford cone-response matrix.\n@inline @realtime public f64 bradfordForward(i64 idx) {{\n\tswitch (idx) {{\n{@brad_fwd}\n\t\tdefault: return 0.0;\n\t}}\n}}\n\n/// Row-major entry `idx` (`0..8`) of the inverse Bradford cone-response matrix.\n@inline @realtime public f64 bradfordInverse(i64 idx) {{\n\tswitch (idx) {{\n{@brad_inv}\n\t\tdefault: return 0.0;\n\t}}\n}}\n")
+@render("file", body = "{@header}\n\n{@enums}\n\n{@space_fns}\n\n{@matrix_fns}\n")
 render file;
+
+@render("header", body = "//! Generated color space enums, CIE xy primaries, white points, and Bradford-adapted XYZ_D65 matrices.")
+render header;
+
+@render("enums", body = "{@enum_color_space}\n\n{@enum_transfer}")
+render enums;
+
+@render("enum_color_space",
+	body = "/// Standard SDR, wide-gamut, HDR, and perceptual color spaces.\npublic enum ColorSpace : u8 {{\n{@variants}\n}}")
+render enum_color_space;
+
+@render("enum_transfer",
+	body = "/// Electro-optical transfer function family for a `ColorSpace`.\npublic enum TransferFunction : u8 {{\n\tLinear = 0,\n\tSRGB = 1,\n\tRec2020 = 2,\n\tPQ = 3,\n\tHLG = 4,\n\tAdobeRGB = 5,\n\tProPhoto = 6,\n\tOklab = 7\n}}")
+render enum_transfer;
+
+@render("space_fns", body = "{@fn_name}\n\n{@fn_is_linear}\n\n{@fn_is_hdr}\n\n{@fn_transfer}\n\n{@fn_chromaticity}")
+render space_fns;
+
+@render("fn_name",
+	body = "/// Human-readable display name for `cs`.\n@noThrow public string colorSpaceName(ColorSpace cs) {{\n\tswitch (cs) {{\n{@name_cases}\n\t}}\n}}")
+render fn_name;
+
+@render("fn_is_linear",
+	body = "/// Whether `cs` uses a linear transfer curve.\n@inline @realtime public bool colorSpaceIsLinear(ColorSpace cs) {{\n\tswitch (cs) {{\n{@lin_cases}\n\t}}\n}}")
+render fn_is_linear;
+
+@render("fn_is_hdr",
+	body = "/// Whether `cs` is an HDR transfer space (PQ or HLG).\n@inline @realtime public bool colorSpaceIsHdr(ColorSpace cs) {{\n\tswitch (cs) {{\n{@hdr_cases}\n\t}}\n}}")
+render fn_is_hdr;
+
+@render("fn_transfer",
+	body = "/// Transfer function family of `cs`.\n@inline @realtime public TransferFunction colorSpaceTransfer(ColorSpace cs) {{\n\tswitch (cs) {{\n{@tf_cases}\n\t}}\n}}")
+render fn_transfer;
+
+@render("fn_chromaticity",
+	body = "/// CIE 1931 xy primary or white-point coordinate (`idx`: 0=Rx,1=Ry,2=Gx,3=Gy,4=Bx,5=By,6=Wx,7=Wy).\n@realtime public f64 colorSpaceChromaticity(ColorSpace cs, i64 idx) {{\n\tswitch (cs) {{\n{@chrom_cases}\n\t}}\n}}")
+render fn_chromaticity;
+
+@render("matrix_fns", body = "{@fn_to_xyz}\n\n{@fn_from_xyz}\n\n{@fn_bradford_fwd}\n\n{@fn_bradford_inv}")
+render matrix_fns;
+
+@render("fn_to_xyz",
+	body = "/// Row-major entry `idx` (`0..8`) of the linear `cs` -> `XYZ_D65` 3x3 matrix.\n@realtime public f64 colorSpaceToXyzD65(ColorSpace cs, i64 idx) {{\n\tswitch (cs) {{\n{@to_xyz_cases}\n\t}}\n}}")
+render fn_to_xyz;
+
+@render("fn_from_xyz",
+	body = "/// Row-major entry `idx` (`0..8`) of the `XYZ_D65` -> linear `cs` 3x3 matrix.\n@realtime public f64 colorSpaceFromXyzD65(ColorSpace cs, i64 idx) {{\n\tswitch (cs) {{\n{@from_xyz_cases}\n\t}}\n}}")
+render fn_from_xyz;
+
+@render("fn_bradford_fwd",
+	body = "/// Row-major entry `idx` (`0..8`) of the Bradford cone-response matrix.\n@inline @realtime public f64 bradfordForward(i64 idx) {{\n\tswitch (idx) {{\n{@brad_fwd}\n\t\tdefault: return 0.0;\n\t}}\n}}")
+render fn_bradford_fwd;
+
+@render("fn_bradford_inv",
+	body = "/// Row-major entry `idx` (`0..8`) of the inverse Bradford cone-response matrix.\n@inline @realtime public f64 bradfordInverse(i64 idx) {{\n\tswitch (idx) {{\n{@brad_inv}\n\t\tdefault: return 0.0;\n\t}}\n}}")
+render fn_bradford_inv;
 
 @render("variants", each = "color_space", sort = "code", sep = ",\n",
 	body = "\t{name} = {code}")

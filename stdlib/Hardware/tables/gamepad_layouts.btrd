@@ -2,6 +2,9 @@
 //! evdev (Linux), apple_gc (macOS/iOS/iPadOS), xinput (Windows), rawinput (Windows HID),
 //! android (Android KeyEvent/MotionEvent), and web_gamepad (W3C Standard Gamepad).
 
+@schema(fields = "id", required = "id", types = "id:num")
+schema gamepad_backend;
+
 @schema(fields = "bit, label", required = "bit, label", types = "bit:num, label:text")
 schema gamepad_button;
 
@@ -43,6 +46,14 @@ schema android_axis;
 
 @schema(fields = "code, symbol", required = "code, symbol", types = "code:num, symbol:text", join = "gamepad_axis", complete)
 schema web_gamepad_axis;
+
+// Supported OS input backends (6 complete-join mapping backends)
+@row("gamepad_backend", id = 0) row Evdev;
+@row("gamepad_backend", id = 1) row AppleGC;
+@row("gamepad_backend", id = 2) row XInput;
+@row("gamepad_backend", id = 3) row RawInput;
+@row("gamepad_backend", id = 4) row Android;
+@row("gamepad_backend", id = 5) row WebGamepad;
 
 // Canonical buttons (15 standard gamepad buttons, bit indices 0..14)
 @row("gamepad_button", bit = 0, label = "A") row A;

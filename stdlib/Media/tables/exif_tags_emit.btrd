@@ -1,7 +1,56 @@
 //! Renderer for `Library.Media.ExifTables`.
 
-@render("file", body = "//! Generated TIFF/EXIF/GPS tag identifiers, field type sizes, and typed enum lookups.\n\n/// Standard TIFF/EXIF/GPS tag identifiers.\npublic enum ExifTag : u16 {{\n{@tag_variants}\n}}\n\n/// Standard TIFF IFD field type codes.\npublic enum ExifFieldType : u16 {{\n{@type_variants}\n}}\n\n/// Maps a raw TIFF tag code to `ExifTag`, or `null` if unknown.\n@inline @realtime public ExifTag? exifTagFromCode(u16 tagCode) {{\n\tswitch (tagCode) {{\n{@tag_from_code}\n\t\tdefault: return null;\n\t}}\n}}\n\n/// Maps a raw TIFF field type code to `ExifFieldType`, or `null` if unknown.\n@inline @realtime public ExifFieldType? exifFieldTypeFromCode(u16 typeCode) {{\n\tswitch (typeCode) {{\n{@type_from_code}\n\t\tdefault: return null;\n\t}}\n}}\n\n/// Returns the standard EXIF/TIFF tag name for `tag`.\n@noThrow public string exifTagName(ExifTag tag) {{\n\tswitch (tag) {{\n{@tag_enum_names}\n\t}}\n}}\n\n/// Returns the standard EXIF/TIFF tag name for a raw `tagCode`, or `\"Unknown\"` if unrecognized.\n@noThrow public string exifTagNameFromCode(u16 tagCode) {{\n\tswitch (tagCode) {{\n{@tag_code_names}\n\t\tdefault: return \"Unknown\";\n\t}}\n}}\n\n/// Returns the canonical `ExifFieldType` for `tag`.\n@inline @realtime public ExifFieldType exifTagDefaultType(ExifTag tag) {{\n\tswitch (tag) {{\n{@tag_default_types}\n\t}}\n}}\n\n/// Returns the byte width of one component of `fieldType`.\n@inline @realtime @range(min = 1) public i64 exifTypeByteSize(ExifFieldType fieldType) {{\n\tswitch (fieldType) {{\n{@type_sizes}\n\t}}\n}}\n\n/// Returns the TIFF field type label for `fieldType`.\n@noThrow public string exifTypeName(ExifFieldType fieldType) {{\n\tswitch (fieldType) {{\n{@type_names}\n\t}}\n}}\n")
+@render("file", body = "{@header}\n\n{@enums}\n\n{@tag_fns}\n\n{@type_fns}\n")
 render file;
+
+@render("header", body = "//! Generated TIFF/EXIF/GPS tag identifiers, field type sizes, and typed enum lookups.")
+render header;
+
+@render("enums", body = "{@enum_tag}\n\n{@enum_type}")
+render enums;
+
+@render("enum_tag",
+	body = "/// Standard TIFF/EXIF/GPS tag identifiers.\npublic enum ExifTag : u16 {{\n{@tag_variants}\n}}")
+render enum_tag;
+
+@render("enum_type",
+	body = "/// Standard TIFF IFD field type codes.\npublic enum ExifFieldType : u16 {{\n{@type_variants}\n}}")
+render enum_type;
+
+@render("tag_fns",
+	body = "{@fn_tag_from_code}\n\n{@fn_type_from_code}\n\n{@fn_tag_name}\n\n{@fn_tag_name_from_code}\n\n{@fn_tag_default_type}")
+render tag_fns;
+
+@render("fn_tag_from_code",
+	body = "/// Maps a raw TIFF tag code to `ExifTag`, or `null` if unknown.\n@inline @realtime public ExifTag? exifTagFromCode(u16 tagCode) {{\n\tswitch (tagCode) {{\n{@tag_from_code}\n\t\tdefault: return null;\n\t}}\n}}")
+render fn_tag_from_code;
+
+@render("fn_type_from_code",
+	body = "/// Maps a raw TIFF field type code to `ExifFieldType`, or `null` if unknown.\n@inline @realtime public ExifFieldType? exifFieldTypeFromCode(u16 typeCode) {{\n\tswitch (typeCode) {{\n{@type_from_code}\n\t\tdefault: return null;\n\t}}\n}}")
+render fn_type_from_code;
+
+@render("fn_tag_name",
+	body = "/// Returns the standard EXIF/TIFF tag name for `tag`.\n@noThrow public string exifTagName(ExifTag tag) {{\n\tswitch (tag) {{\n{@tag_enum_names}\n\t}}\n}}")
+render fn_tag_name;
+
+@render("fn_tag_name_from_code",
+	body = "/// Returns the standard EXIF/TIFF tag name for a raw `tagCode`, or `\"Unknown\"` if unrecognized.\n@noThrow public string exifTagNameFromCode(u16 tagCode) {{\n\tswitch (tagCode) {{\n{@tag_code_names}\n\t\tdefault: return \"Unknown\";\n\t}}\n}}")
+render fn_tag_name_from_code;
+
+@render("fn_tag_default_type",
+	body = "/// Returns the canonical `ExifFieldType` for `tag`.\n@inline @realtime public ExifFieldType exifTagDefaultType(ExifTag tag) {{\n\tswitch (tag) {{\n{@tag_default_types}\n\t}}\n}}")
+render fn_tag_default_type;
+
+@render("type_fns", body = "{@fn_type_byte_size}\n\n{@fn_type_name}")
+render type_fns;
+
+@render("fn_type_byte_size",
+	body = "/// Returns the byte width of one component of `fieldType`.\n@inline @realtime @range(min = 1) public i64 exifTypeByteSize(ExifFieldType fieldType) {{\n\tswitch (fieldType) {{\n{@type_sizes}\n\t}}\n}}")
+render fn_type_byte_size;
+
+@render("fn_type_name",
+	body = "/// Returns the TIFF field type label for `fieldType`.\n@noThrow public string exifTypeName(ExifFieldType fieldType) {{\n\tswitch (fieldType) {{\n{@type_names}\n\t}}\n}}")
+render fn_type_name;
 
 @render("tag_variants", each = "exif_tag", sort = "tag_id", sep = ",\n",
 	body = "\t{name} = {tag_id:num}")

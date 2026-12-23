@@ -1,7 +1,47 @@
 //! Render template generating `Library.System.SignalTable`.
 
-@render("file", body = "//! Generated POSIX signal enum and metadata table. Do not edit.\n\nimport Library.System.PlatformTable;\n\n/// Canonical POSIX signals.\npublic enum Signal : i32 {{ {@variants} }}\n\n/// Default OS disposition of a POSIX signal.\npublic enum SignalAction : u8 {{ Terminate = 0, Core = 1, Ignore = 2, Continue = 3, Stop = 4 }}\n\n@inline @realtime i32 signalNumberForOs(TargetOs os, Signal sig) {{\n\tif (os == TargetOs.MacOS || os == TargetOs.IOS || os == TargetOs.IPadOS) {{\n\t\tswitch (sig) {{\n{@darwin_num}\n\t\t}}\n\t}}\n\tswitch (sig) {{\n{@linux_num}\n\t}}\n}}\n\n@inline @noThrow string signalName(Signal sig) {{\n\tswitch (sig) {{\n{@sig_name}\n\t}}\n}}\n\n@inline @realtime SignalAction signalDefaultAction(Signal sig) {{\n\tswitch (sig) {{\n{@action}\n\t}}\n}}\n\n@inline @noThrow string signalDescription(Signal sig) {{\n\tswitch (sig) {{\n{@desc}\n\t}}\n}}\n\n@inline @realtime bool signalIsCatchable(Signal sig) {{\n\tswitch (sig) {{\n{@catchable}\n\t}}\n}}\n\n@inline @realtime i64 signalCount() {{\n\treturn {@total};\n}}\n")
+@render("file", body = "{@header}\n\n{@enums}\n\n{@signal_fns}\n")
 render file;
+
+@render("header", body = "//! Generated POSIX signal enum and metadata table. Do not edit.\n\nimport Library.System.PlatformTable;")
+render header;
+
+@render("enums", body = "{@enum_signal}\n\n{@enum_action}")
+render enums;
+
+@render("enum_signal", body = "/// Canonical POSIX signals.\npublic enum Signal : i32 {{ {@variants} }}")
+render enum_signal;
+
+@render("enum_action",
+	body = "/// Default OS disposition of a POSIX signal.\npublic enum SignalAction : u8 {{ Terminate = 0, Core = 1, Ignore = 2, Continue = 3, Stop = 4 }}")
+render enum_action;
+
+@render("signal_fns",
+	body = "{@fn_sig_num}\n\n{@fn_sig_name}\n\n{@fn_sig_action}\n\n{@fn_sig_desc}\n\n{@fn_sig_catchable}\n\n{@fn_sig_count}")
+render signal_fns;
+
+@render("fn_sig_num",
+	body = "@inline @realtime i32 signalNumberForOs(TargetOs os, Signal sig) {{\n\tif (os == TargetOs.MacOS || os == TargetOs.IOS || os == TargetOs.IPadOS) {{\n\t\tswitch (sig) {{\n{@darwin_num}\n\t\t}}\n\t}}\n\tswitch (sig) {{\n{@linux_num}\n\t}}\n}}")
+render fn_sig_num;
+
+@render("fn_sig_name",
+	body = "@inline @noThrow string signalName(Signal sig) {{\n\tswitch (sig) {{\n{@sig_name}\n\t}}\n}}")
+render fn_sig_name;
+
+@render("fn_sig_action",
+	body = "@inline @realtime SignalAction signalDefaultAction(Signal sig) {{\n\tswitch (sig) {{\n{@action}\n\t}}\n}}")
+render fn_sig_action;
+
+@render("fn_sig_desc",
+	body = "@inline @noThrow string signalDescription(Signal sig) {{\n\tswitch (sig) {{\n{@desc}\n\t}}\n}}")
+render fn_sig_desc;
+
+@render("fn_sig_catchable",
+	body = "@inline @realtime bool signalIsCatchable(Signal sig) {{\n\tswitch (sig) {{\n{@catchable}\n\t}}\n}}")
+render fn_sig_catchable;
+
+@render("fn_sig_count", body = "@inline @realtime i64 signalCount() {{\n\treturn {@total};\n}}")
+render fn_sig_count;
 
 @render("variants", each = "posix_signal", sort = "linux_num", sep = ", ", body = "{name} = {index}")
 render variants;

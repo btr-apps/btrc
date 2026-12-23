@@ -1,7 +1,72 @@
 //! Render template generating `Library.Game.GameTables`.
 
-@render("file", body = "//! Generated declarative game engine spatial and projection catalogs. Do not edit.\n\n/// Collision primitive shape family.\npublic enum ColliderShape : u8 {{ {@shape_variants} }}\n\n/// Built-in camera projection preset.\npublic enum CameraPreset : u8 {{ {@preset_variants} }}\n\n/// Number of built-in collider shapes.\n@inline @realtime @range(min = 0) public i64 colliderShapeCount() {{\n\treturn {@shape_total};\n}}\n\n/// Spatial dimensionality (`2` or `3`) for `shape`.\n@inline @realtime @range(min = 2) public i32 colliderShapeDimensions(ColliderShape shape) {{\n\tswitch (shape) {{\n{@shape_dims}\n\t}}\n}}\n\n/// Whether `shape` is geometrically convex.\n@inline @realtime public bool colliderShapeIsConvex(ColliderShape shape) {{\n\tswitch (shape) {{\n{@shape_convex}\n\t}}\n}}\n\n/// Display name for `shape`.\n@noThrow public string colliderShapeName(ColliderShape shape) {{\n\tswitch (shape) {{\n{@shape_names}\n\t}}\n}}\n\n/// Number of camera projection presets.\n@inline @realtime @range(min = 0) public i64 cameraPresetCount() {{\n\treturn {@preset_total};\n}}\n\n/// Whether camera `preset` uses orthographic projection.\n@inline @realtime public bool cameraPresetIsOrtho(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_ortho}\n\t}}\n}}\n\n/// Vertical field-of-view in degrees for `preset` (`0.0` for orthographic presets).\n@inline @realtime public f32 cameraPresetFovDegrees(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_fov}\n\t}}\n}}\n\n/// Near clip plane distance for `preset`.\n@inline @realtime public f32 cameraPresetNearPlane(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_near}\n\t}}\n}}\n\n/// Far clip plane distance for `preset`.\n@inline @realtime public f32 cameraPresetFarPlane(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_far}\n\t}}\n}}\n\n/// Default orthographic half-height for `preset`.\n@inline @realtime public f32 cameraPresetOrthoSize(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_ortho_size}\n\t}}\n}}\n\n/// Display name for `preset`.\n@noThrow public string cameraPresetName(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_names}\n\t}}\n}}\n")
+@render("file", body = "{@header}\n\n{@enums}\n\n{@shape_fns}\n\n{@preset_fns}\n")
 render file;
+
+@render("header", body = "//! Generated declarative game engine spatial and projection catalogs. Do not edit.")
+render header;
+
+@render("enums", body = "{@enum_shape}\n\n{@enum_preset}")
+render enums;
+
+@render("enum_shape",
+	body = "/// Collision primitive shape family.\npublic enum ColliderShape : u8 {{ {@shape_variants} }}")
+render enum_shape;
+
+@render("enum_preset",
+	body = "/// Built-in camera projection preset.\npublic enum CameraPreset : u8 {{ {@preset_variants} }}")
+render enum_preset;
+
+@render("shape_fns", body = "{@fn_shape_count}\n\n{@fn_shape_dims}\n\n{@fn_shape_convex}\n\n{@fn_shape_name}")
+render shape_fns;
+
+@render("fn_shape_count",
+	body = "/// Number of built-in collider shapes.\n@inline @realtime @range(min = 0) public i64 colliderShapeCount() {{\n\treturn {@shape_total};\n}}")
+render fn_shape_count;
+
+@render("fn_shape_dims",
+	body = "/// Spatial dimensionality (`2` or `3`) for `shape`.\n@inline @realtime @range(min = 2) public i32 colliderShapeDimensions(ColliderShape shape) {{\n\tswitch (shape) {{\n{@shape_dims}\n\t}}\n}}")
+render fn_shape_dims;
+
+@render("fn_shape_convex",
+	body = "/// Whether `shape` is geometrically convex.\n@inline @realtime public bool colliderShapeIsConvex(ColliderShape shape) {{\n\tswitch (shape) {{\n{@shape_convex}\n\t}}\n}}")
+render fn_shape_convex;
+
+@render("fn_shape_name",
+	body = "/// Display name for `shape`.\n@noThrow public string colliderShapeName(ColliderShape shape) {{\n\tswitch (shape) {{\n{@shape_names}\n\t}}\n}}")
+render fn_shape_name;
+
+@render("preset_fns",
+	body = "{@fn_preset_count}\n\n{@fn_preset_ortho}\n\n{@fn_preset_fov}\n\n{@fn_preset_near}\n\n{@fn_preset_far}\n\n{@fn_preset_ortho_size}\n\n{@fn_preset_name}")
+render preset_fns;
+
+@render("fn_preset_count",
+	body = "/// Number of camera projection presets.\n@inline @realtime @range(min = 0) public i64 cameraPresetCount() {{\n\treturn {@preset_total};\n}}")
+render fn_preset_count;
+
+@render("fn_preset_ortho",
+	body = "/// Whether camera `preset` uses orthographic projection.\n@inline @realtime public bool cameraPresetIsOrtho(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_ortho}\n\t}}\n}}")
+render fn_preset_ortho;
+
+@render("fn_preset_fov",
+	body = "/// Vertical field-of-view in degrees for `preset` (`0.0` for orthographic presets).\n@inline @realtime public f32 cameraPresetFovDegrees(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_fov}\n\t}}\n}}")
+render fn_preset_fov;
+
+@render("fn_preset_near",
+	body = "/// Near clip plane distance for `preset`.\n@inline @realtime public f32 cameraPresetNearPlane(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_near}\n\t}}\n}}")
+render fn_preset_near;
+
+@render("fn_preset_far",
+	body = "/// Far clip plane distance for `preset`.\n@inline @realtime public f32 cameraPresetFarPlane(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_far}\n\t}}\n}}")
+render fn_preset_far;
+
+@render("fn_preset_ortho_size",
+	body = "/// Default orthographic half-height for `preset`.\n@inline @realtime public f32 cameraPresetOrthoSize(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_ortho_size}\n\t}}\n}}")
+render fn_preset_ortho_size;
+
+@render("fn_preset_name",
+	body = "/// Display name for `preset`.\n@noThrow public string cameraPresetName(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_names}\n\t}}\n}}")
+render fn_preset_name;
 
 // Collider shapes
 @render("shape_variants", each = "collider_shape", sort = "id", sep = ", ", body = "{name} = {id:num}")
