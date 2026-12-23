@@ -539,6 +539,7 @@ class Rpc2DriverTarget implements IUiDriverTarget {
 	public f64 activeScale = 2.0;
 	public f64 lastSliderVal = 0.0;
 	public i64 toggleCount = 0;
+	public bool rejectToggle = false;
 	public Rpc2DriverTarget() {
 		self.disp = CommandDispatcher();
 		self.disp.register(CommandSpec("core.echo", "Echo"), (JSONValue p) => CommandOutcome(JSONValue.Object({"val": JSONValue.Int(42)})));
@@ -561,7 +562,9 @@ class Rpc2DriverTarget implements IUiDriverTarget {
 			case UiSyntheticEvent.SetTheme(m): self.activeTheme = m; return true;
 			case UiSyntheticEvent.SetScale(sc): self.activeScale = sc; return true;
 			case UiSyntheticEvent.SetSlider(t, v, _): self.lastTargetHandle = t; self.lastSliderVal = v; return true;
-			case UiSyntheticEvent.ToggleSwitch(t): self.lastTargetHandle = t; self.toggleCount += 1; return true;
+			case UiSyntheticEvent.ToggleSwitch(t):
+				if (self.rejectToggle) { return false; }
+				self.lastTargetHandle = t; self.toggleCount += 1; return true;
 			default: return false;
 		}
 	}
@@ -622,8 +625,12 @@ void main() {
 			Expect.near(target.activeScale, 1.5, 1e-6);
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":12,\\"method\\":\\"setSlider\\",\\"params\\":{\\"value\\":0.75}}");
 			Expect.isTrue(target.lastTargetHandle == u64(4) && Math.absFloat(target.lastSliderVal - 0.75) < 1e-6);
-			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":13,\\"method\\":\\"toggleSwitch\\",\\"params\\":{\\"checked\\":true}}");
-			Expect.isTrue(target.lastTargetHandle == u64(5) && target.toggleCount == 1);
+			Map<string, JSONValue> togOk = Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":13,\\"method\\":\\"toggleSwitch\\",\\"params\\":{\\"checked\\":true}}"))["result"])));
+			Expect.isTrue(target.lastTargetHandle == u64(5) && target.toggleCount == 1 && JSON.asBool(togOk["checked"] || JSONValue.Null) == true);
+			target.rejectToggle = true;
+			Map<string, JSONValue> togFail = Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":16,\\"method\\":\\"toggleSwitch\\",\\"params\\":{\\"checked\\":true}}"))["result"])));
+			Expect.isTrue(JSON.asBool(togFail["dispatched"] || JSONValue.Null) == false && !togFail.has("checked"));
+			target.rejectToggle = false;
 			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"id\\":14,\\"method\\":\\"setTheme\\",\\"params\\":{\\"mode\\":\\"sepia\\"}}"))["error"])))["code"]))), MCP_ERR_INVALID_PARAMS);
 			// Malformed RPC requests, bounds checks, and pollOnce(0) fragmented-line read timeout floor (>=500ms, never 1ms)
 			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{broken"))["error"])))["code"]))), MCP_ERR_PARSE);

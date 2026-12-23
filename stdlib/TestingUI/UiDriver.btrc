@@ -552,7 +552,7 @@ public class UiDriver {
 			Map<string, JSONValue> out = {"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h)), "toggled": JSONValue.Bool(ok)};
 			if (after != null) {
 				out["checked"] = JSONValue.Bool(after.checked);
-			} else if (desired != null) {
+			} else if (ok && desired != null) {
 				out["checked"] = JSONValue.Bool(desired);
 			}
 			return JSONValue.Object(out);

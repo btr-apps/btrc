@@ -149,6 +149,22 @@ modules = [
 	"WorkScheduler.btrc",
 ]
 
+[[platform.modules]]
+os = ["macos", "ios", "ipados"]
+modules = ["ProcessKqueueMux.btrc"]
+
+[[platform.modules]]
+os = ["linux", "android"]
+modules = ["ProcessEpollMux.btrc"]
+
+[[platform.modules]]
+os = ["macos", "linux"]
+modules = ["ProcessSpawnChdir.btrc"]
+
+[[platform.modules]]
+os = ["ios", "ipados", "android"]
+modules = ["ProcessSpawnNoChdir.btrc"]
+
 [[native.bindings]]
 module = "Library.System.RawAppleEnv"
 os = ["macos", "ios", "ipados"]
@@ -215,7 +231,6 @@ sdk-header = [
 	"errno.h",
 	"signal.h",
 	"spawn.h",
-	"poll.h",
 ]
 symbols = [
 	"rename",
@@ -238,9 +253,6 @@ symbols = [
 	"F_DUPFD_CLOEXEC",
 	"O_NONBLOCK",
 	"O_EXCL",
-	"POLLIN",
-	"POLLHUP",
-	"POLLERR",
 	"_SC_PAGESIZE",
 	"EPERM",
 	"ENOENT",
@@ -405,78 +417,8 @@ fields = [
 ]
 
 [[native.bindings]]
-module = "Library.System.RawMacosSpawn"
-os = ["macos"]
-conventions = "posix"
-sdk-header = [
-	"fcntl.h",
-	"spawn.h",
-]
-symbols = [
-	"fcntl",
-	"F_SETFD",
-	"FD_CLOEXEC",
-	"posix_spawn_file_actions_init",
-	"posix_spawn_file_actions_destroy",
-	"posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addclose",
-	"posix_spawn_file_actions_addchdir_np",
-	"posix_spawnattr_init",
-	"posix_spawnattr_destroy",
-	"posix_spawnattr_setflags",
-	"posix_spawnattr_setpgroup",
-	"POSIX_SPAWN_SETPGROUP",
-	"posix_spawnp",
-]
-
-[native.bindings.overrides.fcntl]
-variadic = ["int"]
-
-[native.bindings.overrides.posix_spawn_file_actions_init]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawn_file_actions_destroy]
-status = "none"
-
-[native.bindings.overrides.posix_spawn_file_actions_adddup2]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawn_file_actions_addclose]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawn_file_actions_addchdir_np]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawnattr_init]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawnattr_destroy]
-status = "none"
-
-[native.bindings.overrides.posix_spawnattr_setflags]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawnattr_setpgroup]
-status = "nonZero"
-
-[native.bindings.overrides.posix_spawnp]
-status = "nonZero"
-[native.bindings.overrides.posix_spawnp.parameters]
-arg0 = "out"
-arg2 = "nullable"
-arg3 = "nullable"
-
-[[native.bindings.records]]
-name = "MacosSpawnFileActions"
-c-type = "posix_spawn_file_actions_t"
-
-[[native.bindings.records]]
-name = "MacosSpawnAttr"
-c-type = "posix_spawnattr_t"
-
-[[native.bindings]]
-module = "Library.System.RawLinuxSpawn"
-os = ["linux"]
+module = "Library.System.RawChdirSpawn"
+os = ["macos", "linux"]
 conventions = "posix"
 sdk-header = [
 	"spawn.h",
@@ -530,11 +472,11 @@ arg2 = "nullable"
 arg3 = "nullable"
 
 [[native.bindings.records]]
-name = "LinuxSpawnFileActions"
+name = "ChdirSpawnFileActions"
 c-type = "posix_spawn_file_actions_t"
 
 [[native.bindings.records]]
-name = "LinuxSpawnAttr"
+name = "ChdirSpawnAttr"
 c-type = "posix_spawnattr_t"
 
 [[native.bindings]]

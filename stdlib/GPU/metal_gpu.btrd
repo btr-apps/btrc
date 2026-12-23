@@ -3,9 +3,9 @@
 //! Unifies Metal ObjC protocol objects (`id<MTLDevice>`, `id<MTLCommandQueue>`, `id<MTLBuffer>`,
 //! `id<MTLLibrary>`, `id<MTLFunction>`, `id<MTLComputePipelineState>`, `id<MTLCommandBuffer>`,
 //! `id<MTLComputeCommandEncoder>`, `id<MTLBlitCommandEncoder>`, `id<MTLTexture>`) plus `NSObject` /
-//! `NSData` / `id` onto one RC `MtlObject` handle, binds `MTLBuffer.contents` / `NSData.bytes` /
-//! `memcpy` / `bcopy` / `NSInvocation.setArgument:atIndex:` via borrowed `RawVoidPtr`, and keeps
-//! all Metal SDK bindings strictly scalar/pointer with zero native `.c`/`.m` shims.
+//! `id` onto one RC `MtlObject` handle, binds `MTLBuffer.contents` / `memcpy` / `bcopy` /
+//! `NSInvocation.setArgument:atIndex:` via borrowed `RawVoidPtr`, and keeps all Metal SDK bindings
+//! strictly scalar/pointer with zero native `.c`/`.m` shims.
 
 @extends(apple) @reader(c)
 convention metal_gpu;
@@ -26,7 +26,7 @@ handle metal_objc_class;
 	rawType = "Address<u8>", cType = "void *", recTag = "*")
 handle metal_void_ptr;
 
-@map(pattern = "^(NSObject|NSData|MTLDevice|MTLCommandQueue|MTLBuffer|MTLLibrary|MTLFunction|MTLComputePipelineState|MTLCommandBuffer|MTLCommandEncoder|MTLComputeCommandEncoder|MTLBlitCommandEncoder|MTLTexture)\\s*\\*$",
+@map(pattern = "^(NSObject|MTLDevice|MTLCommandQueue|MTLBuffer|MTLLibrary|MTLFunction|MTLComputePipelineState|MTLCommandBuffer|MTLCommandEncoder|MTLComputeCommandEncoder|MTLBlitCommandEncoder|MTLTexture)\\s*\\*$",
 	name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",
 	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
 handle metal_unified_obj;

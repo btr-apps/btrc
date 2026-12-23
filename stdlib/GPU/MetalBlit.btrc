@@ -1,5 +1,5 @@
-//! MetalBlit: pure-btrc `NSInvocation` bridges for Apple Metal object initialization, compute grid
-//! dispatches, and GPU buffer<->texture blit synchronization (`MetalBackend` companion).
+//! MetalBlit: preallocated pure-btrc `NSInvocation` bridges, scratch argument slots, and batched
+//! `MTLCommandBuffer` / encoder lifecycle helpers for Apple Metal compute dispatches and blits.
 
 import Library.Core.Bytes.CodecOps;
 import Library.GPU.Formats;
@@ -14,7 +14,7 @@ const i64 MTL_SIZE_HEIGHT_OFFSET = 8;
 const i64 MTL_SIZE_DEPTH_OFFSET = 16;
 const i64 MTL_BLIT_ALIGN_BYTES = 4;
 const i64 MTL_BLIT_ALIGN_MASK = 3;
-const u64 MTL_RESOURCE_SHARED = 0;
+const u64 MTL_RESOURCE_STORAGE_MODE_SHARED = 0;
 const u64 MTL_BLIT_OPTION_NONE = 0;
 const u64 MTL_BLIT_OPTION_DEPTH_FROM_DEPTH_STENCIL = 1;
 const u64 MTL_CMD_STATUS_COMPLETED = 4;
@@ -73,12 +73,12 @@ class MetalTextureEntry {
 
 /// Compiled Metal compute pipeline state and threadgroup geometry.
 class MetalComputePipelineEntry {
-	MtlObject? pso;
+	MtlObject pso;
 	i32 workgroupX;
 	i32 workgroupY;
 	i32 workgroupZ;
 
-	MetalComputePipelineEntry(MtlObject? pso, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
+	MetalComputePipelineEntry(MtlObject pso, i32 workgroupX, i32 workgroupY, i32 workgroupZ) {
 		self.pso = pso;
 		self.workgroupX = workgroupX;
 		self.workgroupY = workgroupY;
@@ -86,9 +86,286 @@ class MetalComputePipelineEntry {
 	}
 }
 
-/// Pure-btrc `NSInvocation` bridge for Metal struct-by-value compute dispatches, object initialization,
-/// and GPU buffer<->texture blit copies (`MTLSize`/`MTLOrigin` packed as 24-byte `NSData` records).
+/// Batches consecutive Metal compute dispatches and blit operations into one `MTLCommandBuffer`,
+/// keeping the active encoder open across adjacent operations of the same kind and guaranteeing
+/// `endEncoding` on every exit path.
+class MetalCommandBatch {
+	MtlObject queue;
+	MtlObject? cmdBuf = null;
+	MtlObject? computeEnc = null;
+	MtlObject? blitEnc = null;
+	i64 committedCount = 0;
+	i64 pendingDispatches = 0;
+	i64 committedDispatches = 0;
+	i64 pendingCopies = 0;
+	i64 committedCopies = 0;
+
+	MetalCommandBatch(MtlObject queue) {
+		self.queue = queue;
+	}
+
+	~MetalCommandBatch() {
+		self.abort();
+	}
+
+	private MtlObject ensureCommandBuffer() {
+		MtlObject? cb = self.cmdBuf;
+		if (cb != null) {
+			return cb;
+		}
+		MtlObject? created = MTLCommandQueue_commandBuffer(self.queue);
+		if (created == null) {
+			throw StateError("MTLCommandQueue.commandBuffer failed");
+		}
+		self.cmdBuf = created;
+		return created;
+	}
+
+	@noThrow void endActiveEncoder() {
+		MtlObject? cEnc = self.computeEnc;
+		if (cEnc != null) {
+			self.computeEnc = null;
+			try {
+				MTLCommandEncoder_endEncoding(cEnc);
+			} catch (IError ignored) {}
+		}
+		MtlObject? bEnc = self.blitEnc;
+		if (bEnc != null) {
+			self.blitEnc = null;
+			try {
+				MTLCommandEncoder_endEncoding(bEnc);
+			} catch (IError ignored) {}
+		}
+	}
+
+	/// Returns the open `MTLComputeCommandEncoder`, switching out of any active blit encoder if needed.
+	MtlObject computeEncoder() {
+		MtlObject? cur = self.computeEnc;
+		if (cur != null) {
+			return cur;
+		}
+		if (self.blitEnc != null) {
+			self.endActiveEncoder();
+		}
+		MtlObject cb = self.ensureCommandBuffer();
+		MtlObject? enc = MTLCommandBuffer_computeCommandEncoder(cb);
+		if (enc == null) {
+			throw StateError("MTLCommandBuffer.computeCommandEncoder failed");
+		}
+		self.computeEnc = enc;
+		return enc;
+	}
+
+	/// Returns the open `MTLBlitCommandEncoder`, switching out of any active compute encoder if needed.
+	MtlObject blitEncoder() {
+		MtlObject? cur = self.blitEnc;
+		if (cur != null) {
+			return cur;
+		}
+		if (self.computeEnc != null) {
+			self.endActiveEncoder();
+		}
+		MtlObject cb = self.ensureCommandBuffer();
+		MtlObject? enc = MTLCommandBuffer_blitCommandEncoder(cb);
+		if (enc == null) {
+			throw StateError("MTLCommandBuffer.blitCommandEncoder failed");
+		}
+		self.blitEnc = enc;
+		return enc;
+	}
+
+	@inline @realtime void recordPendingDispatch() {
+		self.pendingDispatches += 1;
+	}
+
+	@inline @realtime void recordPendingCopy() {
+		self.pendingCopies += 1;
+	}
+
+	@inline @realtime void recordCompletedCopy() {
+		self.committedCopies += 1;
+	}
+
+	/// Ends any active encoder and, when commands were encoded, commits and waits for GPU completion.
+	void flush(string op) {
+		self.endActiveEncoder();
+		MtlObject? cb = self.cmdBuf;
+		if (cb != null) {
+			self.cmdBuf = null;
+			MetalInvocationBridge.commitAndWait(cb, op);
+			self.committedCount += 1;
+			self.committedDispatches += self.pendingDispatches;
+			self.committedCopies += self.pendingCopies;
+			self.pendingDispatches = 0;
+			self.pendingCopies = 0;
+		}
+	}
+
+	/// Ends any active encoder and discards an uncommitted command buffer on error unwind.
+	@noThrow void abort() {
+		self.endActiveEncoder();
+		self.cmdBuf = null;
+		self.pendingDispatches = 0;
+		self.pendingCopies = 0;
+	}
+}
+
+/// Preallocated pure-btrc `NSInvocation` bridge for Metal struct-by-value compute dispatches and
+/// GPU buffer<->texture blit copies. Allocates all `NSInvocation` instances, selectors, and shared
+/// `MTLBuffer` argument scratch slots once at backend creation for zero-allocation hot-path calls.
 class MetalInvocationBridge {
+	NSInvocation selfInv;
+	NSInvocation dispatchThreadsInv;
+	NSInvocation dispatchThreadgroupsInv;
+	NSInvocation blitBufToTexInv;
+	NSInvocation blitTexToBufInv;
+	MtlObject ptrSlot;
+	MtlObject u64Slot;
+	MtlObject sizeSlot;
+	MemoryRange<u8> u64Scratch;
+	MemoryRange<u8> sizeScratch;
+
+	MetalInvocationBridge(MtlObject dev) {
+		self.selfInv = MetalInvocationBridge.makeInvocation("@@:", "self");
+		self.dispatchThreadsInv = MetalInvocationBridge.makeInvocation("v@:{?=QQQ}{?=QQQ}", "dispatchThreads:threadsPerThreadgroup:");
+		self.dispatchThreadgroupsInv = MetalInvocationBridge.makeInvocation("v@:{?=QQQ}{?=QQQ}", "dispatchThreadgroups:threadsPerThreadgroup:");
+		self.blitBufToTexInv = MetalInvocationBridge.makeInvocation("v@:@QQQ{?=QQQ}@QQ{?=QQQ}Q", "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:");
+		self.blitTexToBufInv = MetalInvocationBridge.makeInvocation("v@:@QQ{?=QQQ}{?=QQQ}@QQQQ", "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:options:");
+		self.ptrSlot = MetalInvocationBridge.allocScratchBuffer(dev, MTL_U64_BYTES, "object pointer slot");
+		self.u64Slot = MetalInvocationBridge.allocScratchBuffer(dev, MTL_U64_BYTES, "scalar argument slot");
+		self.sizeSlot = MetalInvocationBridge.allocScratchBuffer(dev, MTL_SIZE_STRUCT_BYTES, "MTLSize/MTLOrigin argument slot");
+		self.u64Scratch = MemoryRange.allocate<u8>(MTL_U64_BYTES);
+		self.sizeScratch = MemoryRange.allocate<u8>(MTL_SIZE_STRUCT_BYTES);
+	}
+
+	private static NSInvocation makeInvocation(string objcTypes, string selectorName) {
+		NSMethodSignature? sig = NSMethodSignature_signatureWithObjCTypes(objcTypes);
+		NSInvocation? inv = sig != null ? NSInvocation_invocationWithMethodSignature(sig) : null;
+		if (inv == null) {
+			throw PlatformError("NSInvocation.invocationWithMethodSignature:", -1);
+		}
+		NSInvocation_setSelector(inv, sel_registerName(selectorName));
+		return inv;
+	}
+
+	private static MtlObject allocScratchBuffer(MtlObject dev, i64 byteLength, string what) {
+		MtlObject? buf = MTLDevice_newBufferWithLength_options(dev, u64(byteLength), MTL_RESOURCE_STORAGE_MODE_SHARED);
+		if (buf == null) {
+			throw StateError(f"MTLDevice.newBufferWithLength:options: failed for {what}");
+		}
+		return buf;
+	}
+
+	private void setU64Arg(NSInvocation inv, i64 idx, u64 v) {
+		CodecOps.writeU64LE(self.u64Scratch, 0, v);
+		RawVoidPtr dst = MTLBuffer_contents(self.u64Slot);
+		memcpy(dst, self.u64Scratch);
+		NSInvocation_setArgument_atIndex(inv, dst, idx);
+	}
+
+	private void setSizeArg(NSInvocation inv, i64 idx, u64 x, u64 y, u64 z) {
+		CodecOps.writeU64LE(self.sizeScratch, 0, x);
+		CodecOps.writeU64LE(self.sizeScratch, MTL_SIZE_HEIGHT_OFFSET, y);
+		CodecOps.writeU64LE(self.sizeScratch, MTL_SIZE_DEPTH_OFFSET, z);
+		RawVoidPtr dst = MTLBuffer_contents(self.sizeSlot);
+		memcpy(dst, self.sizeScratch);
+		NSInvocation_setArgument_atIndex(inv, dst, idx);
+	}
+
+	private void setObjArg(NSInvocation inv, i64 idx, MtlObject obj) {
+		RawVoidPtr slotPtr = MTLBuffer_contents(self.ptrSlot);
+		NSInvocation_setTarget(self.selfInv, obj);
+		try {
+			NSInvocation_invoke(self.selfInv);
+			NSInvocation_getReturnValue(self.selfInv, slotPtr);
+		} finally {
+			NSInvocation_setTarget(self.selfInv, null);
+		}
+		NSInvocation_setArgument_atIndex(inv, slotPtr, idx);
+	}
+
+	private void clearObjArg(NSInvocation inv, i64 idx) {
+		self.setU64Arg(inv, idx, 0);
+	}
+
+	private void invokeDispatch(NSInvocation inv, MtlObject encoder, u64 gridX, u64 gridY, u64 gridZ, u64 tgX, u64 tgY, u64 tgZ) {
+		self.setSizeArg(inv, OBJC_ARG_0, gridX, gridY, gridZ);
+		self.setSizeArg(inv, OBJC_ARG_1, tgX, tgY, tgZ);
+		NSInvocation_setTarget(inv, encoder);
+		try {
+			NSInvocation_invoke(inv);
+		} finally {
+			NSInvocation_setTarget(inv, null);
+		}
+	}
+
+	/// Encodes `dispatchThreads:threadsPerThreadgroup:` onto `encoder` with zero per-call allocations.
+	void invokeDispatchThreads(MtlObject encoder, u64 threadsX, u64 threadsY, u64 threadsZ, u64 tgX, u64 tgY, u64 tgZ) {
+		self.invokeDispatch(self.dispatchThreadsInv, encoder, threadsX, threadsY, threadsZ, tgX, tgY, tgZ);
+	}
+
+	/// Encodes `dispatchThreadgroups:threadsPerThreadgroup:` onto `encoder` with zero per-call allocations.
+	void invokeDispatchThreadgroups(MtlObject encoder, u64 groupsX, u64 groupsY, u64 groupsZ, u64 tgX, u64 tgY, u64 tgZ) {
+		self.invokeDispatch(self.dispatchThreadgroupsInv, encoder, groupsX, groupsY, groupsZ, tgX, tgY, tgZ);
+	}
+
+	/// Encodes a GPU buffer->texture blit onto an active `MTLBlitCommandEncoder` with zero per-call allocations.
+	void encodeBlitBufferToTexture(MtlObject blitEnc, MtlObject srcBuf, i64 srcOffset, i64 srcBytesPerRow, i64 srcBytesPerImage, i32 width, i32 height, MtlObject dstTex, i32 dstSlice, i32 dstLevel, i32 dstX, i32 dstY, GpuFormat format) {
+		NSInvocation inv = self.blitBufToTexInv;
+		try {
+			self.setObjArg(inv, OBJC_ARG_0, srcBuf);
+			self.setU64Arg(inv, OBJC_ARG_1, u64(srcOffset));
+			self.setU64Arg(inv, OBJC_ARG_2, u64(srcBytesPerRow));
+			self.setU64Arg(inv, OBJC_ARG_3, u64(srcBytesPerImage));
+			self.setSizeArg(inv, OBJC_ARG_4, u64(width), u64(height), 1);
+			self.setObjArg(inv, OBJC_ARG_5, dstTex);
+			self.setU64Arg(inv, OBJC_ARG_6, u64(dstSlice));
+			self.setU64Arg(inv, OBJC_ARG_7, u64(dstLevel));
+			self.setSizeArg(inv, OBJC_ARG_8, u64(dstX), u64(dstY), 0);
+			self.setU64Arg(inv, OBJC_ARG_9, MetalInvocationBridge.blitOptionForFormat(format));
+			NSInvocation_setTarget(inv, blitEnc);
+			NSInvocation_invoke(inv);
+		} finally {
+			NSInvocation_setTarget(inv, null);
+			self.clearObjArg(inv, OBJC_ARG_0);
+			self.clearObjArg(inv, OBJC_ARG_5);
+		}
+	}
+
+	/// Encodes a GPU texture->buffer blit onto an active `MTLBlitCommandEncoder` with zero per-call allocations.
+	void encodeBlitTextureToBuffer(MtlObject blitEnc, MtlObject srcTex, i32 srcSlice, i32 srcLevel, i32 srcX, i32 srcY, i32 width, i32 height, MtlObject dstBuf, i64 dstOffset, i64 dstBytesPerRow, i64 dstBytesPerImage, GpuFormat format) {
+		NSInvocation inv = self.blitTexToBufInv;
+		try {
+			self.setObjArg(inv, OBJC_ARG_0, srcTex);
+			self.setU64Arg(inv, OBJC_ARG_1, u64(srcSlice));
+			self.setU64Arg(inv, OBJC_ARG_2, u64(srcLevel));
+			self.setSizeArg(inv, OBJC_ARG_3, u64(srcX), u64(srcY), 0);
+			self.setSizeArg(inv, OBJC_ARG_4, u64(width), u64(height), 1);
+			self.setObjArg(inv, OBJC_ARG_5, dstBuf);
+			self.setU64Arg(inv, OBJC_ARG_6, u64(dstOffset));
+			self.setU64Arg(inv, OBJC_ARG_7, u64(dstBytesPerRow));
+			self.setU64Arg(inv, OBJC_ARG_8, u64(dstBytesPerImage));
+			self.setU64Arg(inv, OBJC_ARG_9, MetalInvocationBridge.blitOptionForFormat(format));
+			NSInvocation_setTarget(inv, blitEnc);
+			NSInvocation_invoke(inv);
+		} finally {
+			NSInvocation_setTarget(inv, null);
+			self.clearObjArg(inv, OBJC_ARG_0);
+			self.clearObjArg(inv, OBJC_ARG_5);
+		}
+	}
+
+	/// Standalone GPU texture->buffer blit used by host readbacks outside `submitCommandBuffer`.
+	void blitTextureToBuffer(MtlObject queue, MtlObject srcTex, i32 srcSlice, i32 srcLevel, i32 srcX, i32 srcY, i32 width, i32 height, MtlObject dstBuf, i64 dstOffset, i64 dstBytesPerRow, i64 dstBytesPerImage, GpuFormat format) {
+		MetalCommandBatch batch = MetalCommandBatch(queue);
+		try {
+			self.encodeBlitTextureToBuffer(batch.blitEncoder(), srcTex, srcSlice, srcLevel, srcX, srcY, width, height, dstBuf, dstOffset, dstBytesPerRow, dstBytesPerImage, format);
+			batch.flush("MTLBlitCommandEncoder.copyFromTextureToBuffer");
+		} finally {
+			batch.abort();
+		}
+	}
+
 	static NSString makeNSString(string text) {
 		NSString? ns = NSString_stringWithUTF8String(text);
 		if (ns == null) {
@@ -107,36 +384,6 @@ class MetalInvocationBridge {
 		}
 		string? utf8 = NSString_UTF8String(desc);
 		return (utf8 != null && !utf8.isEmpty) ? utf8 : fallback;
-	}
-
-	static MtlObject packU64(u64 v) {
-		MemoryRange<u8> raw = MemoryRange.allocate<u8>(MTL_U64_BYTES);
-		CodecOps.writeU64LE(raw, 0, v);
-		MtlObject? data = NSData_dataWithBytes_length(raw);
-		if (data == null) {
-			throw PlatformError("NSData.dataWithBytes:length:", -1);
-		}
-		return data;
-	}
-
-	static MtlObject packSizeOrOrigin(u64 x, u64 y, u64 z) {
-		MemoryRange<u8> raw = MemoryRange.allocate<u8>(MTL_SIZE_STRUCT_BYTES);
-		CodecOps.writeU64LE(raw, 0, x);
-		CodecOps.writeU64LE(raw, MTL_SIZE_HEIGHT_OFFSET, y);
-		CodecOps.writeU64LE(raw, MTL_SIZE_DEPTH_OFFSET, z);
-		MtlObject? data = NSData_dataWithBytes_length(raw);
-		if (data == null) {
-			throw PlatformError("NSData.dataWithBytes:length:", -1);
-		}
-		return data;
-	}
-
-	static RawVoidPtr requireDataBytes(MtlObject data) {
-		RawVoidPtr? ptr = NSData_bytes(data);
-		if (ptr == null) {
-			throw PlatformError("NSData.bytes", -1);
-		}
-		return ptr;
 	}
 
 	/// Acquires the system default `MTLDevice` via `CAMetalLayer.preferredDevice`.
@@ -159,47 +406,15 @@ class MetalInvocationBridge {
 		}
 		NSInvocation_setTarget(inv, layer);
 		NSInvocation_setSelector(inv, sel_registerName("init"));
-		NSInvocation_invoke(inv);
+		try {
+			NSInvocation_invoke(inv);
+		} finally {
+			NSInvocation_setTarget(inv, null);
+		}
 		return NSObject_valueForKey(layer, MetalInvocationBridge.makeNSString("preferredDevice"));
 	}
 
-	/// Captures the raw Objective-C `id` pointer of `obj` into a dedicated 8-byte shared `MTLBuffer` slot via `-[NSObject self]`.
-	static MtlObject packObjectPointerSlot(MtlObject dev, MtlObject obj) {
-		MtlObject? scratch = MTLDevice_newBufferWithLength_options(dev, u64(MTL_U64_BYTES), MTL_RESOURCE_SHARED);
-		if (scratch == null) {
-			throw StateError("MTLDevice.newBufferWithLength:options: failed for object pointer slot");
-		}
-		NSMethodSignature? sig = NSMethodSignature_signatureWithObjCTypes("@@:");
-		NSInvocation? inv = sig != null ? NSInvocation_invocationWithMethodSignature(sig) : null;
-		if (inv == null) {
-			throw PlatformError("NSInvocation.invocationWithMethodSignature:", -1);
-		}
-		NSInvocation_setTarget(inv, obj);
-		NSInvocation_setSelector(inv, sel_registerName("self"));
-		NSInvocation_invoke(inv);
-		NSInvocation_getReturnValue(inv, MTLBuffer_contents(scratch));
-		return scratch;
-	}
-
-	static void invokeComputeDispatch(MtlObject encoder, string selectorName, u64 gridX, u64 gridY, u64 gridZ, u64 tgX, u64 tgY, u64 tgZ) {
-		NSMethodSignature? sig = NSMethodSignature_signatureWithObjCTypes("v@:{?=QQQ}{?=QQQ}");
-		if (sig == null) {
-			throw PlatformError("NSMethodSignature.signatureWithObjCTypes:", -1);
-		}
-		NSInvocation? inv = NSInvocation_invocationWithMethodSignature(sig);
-		if (inv == null) {
-			throw PlatformError("NSInvocation.invocationWithMethodSignature:", -1);
-		}
-		MtlObject gridData = MetalInvocationBridge.packSizeOrOrigin(gridX, gridY, gridZ);
-		MtlObject tgData = MetalInvocationBridge.packSizeOrOrigin(tgX, tgY, tgZ);
-		NSInvocation_setTarget(inv, encoder);
-		NSInvocation_setSelector(inv, sel_registerName(selectorName));
-		NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(gridData), OBJC_ARG_0);
-		NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(tgData), OBJC_ARG_1);
-		NSInvocation_invoke(inv);
-	}
-
-	static u64 blitOptionForFormat(GpuFormat format) {
+	@inline @realtime static u64 blitOptionForFormat(GpuFormat format) {
 		return format == GpuFormat.D24PlusStencil8 ? MTL_BLIT_OPTION_DEPTH_FROM_DEPTH_STENCIL : MTL_BLIT_OPTION_NONE;
 	}
 
@@ -225,46 +440,44 @@ class MetalInvocationBridge {
 		return (ux * uy) > maxTg / uz;
 	}
 
-	static void blitBufferRegionAligned(MetalAutoreleaseHelper poolHelper, MtlObject queue, MtlObject srcBuf, i64 srcOffset, MtlObject dstBuf, i64 dstOffset, i64 byteCount) {
+	static i64 blitBufferRegionAligned(MetalAutoreleaseHelper poolHelper, MtlObject queue, MtlObject srcBuf, i64 srcOffset, MtlObject dstBuf, i64 dstOffset, i64 byteCount) {
 		if (byteCount <= 0) {
-			return;
+			return 0;
 		}
+		i64 submitted = 0;
 		poolHelper.withPool(() => {
-			MtlObject? cmdBuf = MTLCommandQueue_commandBuffer(queue);
-			if (cmdBuf == null) {
-				throw StateError("MTLCommandQueue.commandBuffer failed");
-			}
-			MtlObject? blit = MTLCommandBuffer_blitCommandEncoder(cmdBuf);
-			if (blit == null) {
-				throw StateError("MTLCommandBuffer.blitCommandEncoder failed");
-			}
+			MetalCommandBatch batch = MetalCommandBatch(queue);
 			try {
+				MtlObject blit = batch.blitEncoder();
 				MTLBlitCommandEncoder_copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(blit, srcBuf, u64(srcOffset), dstBuf, u64(dstOffset), u64(byteCount));
+				batch.flush("MTLBlitCommandEncoder.copyFromBuffer");
 			} finally {
-				MTLCommandEncoder_endEncoding(blit);
+				batch.abort();
+				submitted += batch.committedCount;
 			}
-			MetalInvocationBridge.commitAndWait(cmdBuf, "MTLBlitCommandEncoder.copyFromBuffer");
 		});
+		return submitted;
 	}
 
-	static void readMtlBufferBytes(MetalAutoreleaseHelper poolHelper, MtlObject dev, MtlObject queue, MtlObject srcBuf, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+	static i64 readMtlBufferBytes(MetalAutoreleaseHelper poolHelper, MtlObject dev, MtlObject queue, MtlObject srcBuf, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
 		if (byteCount == 0) {
-			return;
+			return 0;
 		}
 		MemoryRange<u8> dstSlice = dst.slice(dstOffset, byteCount);
 		if (srcOffset == 0) {
 			bcopy(MTLBuffer_contents(srcBuf), dstSlice);
-			return;
+			return 0;
 		}
 		i64 alignedStart = srcOffset & ~MTL_BLIT_ALIGN_MASK;
 		i64 alignedEnd = (srcOffset + byteCount + MTL_BLIT_ALIGN_MASK) & ~MTL_BLIT_ALIGN_MASK;
 		i64 winLen = alignedEnd - alignedStart;
+		i64 submitted = 0;
 		poolHelper.withPool(() => {
-			MtlObject? staging = MTLDevice_newBufferWithLength_options(dev, u64(winLen), MTL_RESOURCE_SHARED);
+			MtlObject? staging = MTLDevice_newBufferWithLength_options(dev, u64(winLen), MTL_RESOURCE_STORAGE_MODE_SHARED);
 			if (staging == null) {
 				throw StateError("MTLDevice.newBufferWithLength:options: failed");
 			}
-			MetalInvocationBridge.blitBufferRegionAligned(poolHelper, queue, srcBuf, alignedStart, staging, 0, winLen);
+			submitted += MetalInvocationBridge.blitBufferRegionAligned(poolHelper, queue, srcBuf, alignedStart, staging, 0, winLen);
 			if (alignedStart == srcOffset && winLen == byteCount) {
 				bcopy(MTLBuffer_contents(staging), dstSlice);
 			} else {
@@ -273,129 +486,42 @@ class MetalInvocationBridge {
 				dstSlice.copyRange(0, tmp, srcOffset - alignedStart, byteCount);
 			}
 		});
+		return submitted;
 	}
 
-	static void writeMtlBufferBytes(MetalAutoreleaseHelper poolHelper, MtlObject dev, MtlObject queue, MtlObject dstBuf, i64 dstOffset, MemoryRange<u8> src) {
+	static i64 writeMtlBufferBytes(MetalAutoreleaseHelper poolHelper, MtlObject dev, MtlObject queue, MtlObject dstBuf, i64 dstOffset, MemoryRange<u8> src) {
 		if (src.isEmpty) {
-			return;
+			return 0;
 		}
 		if (dstOffset == 0) {
 			memcpy(MTLBuffer_contents(dstBuf), src);
-			return;
+			return 0;
 		}
 		if ((dstOffset & MTL_BLIT_ALIGN_MASK) == 0 && (src.length & MTL_BLIT_ALIGN_MASK) == 0) {
+			i64 submitted = 0;
 			poolHelper.withPool(() => {
-				MtlObject? staging = MTLDevice_newBufferWithBytes_length_options(dev, src, MTL_RESOURCE_SHARED);
+				MtlObject? staging = MTLDevice_newBufferWithBytes_length_options(dev, src, MTL_RESOURCE_STORAGE_MODE_SHARED);
 				if (staging == null) {
 					throw StateError("MTLDevice.newBufferWithBytes:length:options: failed");
 				}
-				MetalInvocationBridge.blitBufferRegionAligned(poolHelper, queue, staging, 0, dstBuf, dstOffset, src.length);
+				submitted += MetalInvocationBridge.blitBufferRegionAligned(poolHelper, queue, staging, 0, dstBuf, dstOffset, src.length);
 			});
-			return;
+			return submitted;
 		}
 		// Enforce 4-byte aligned GPU blits (required on iOS/iPadOS) via an aligned read-modify-write window.
 		i64 alignedStart = dstOffset & ~MTL_BLIT_ALIGN_MASK;
 		i64 alignedEnd = (dstOffset + src.length + MTL_BLIT_ALIGN_MASK) & ~MTL_BLIT_ALIGN_MASK;
 		i64 winLen = alignedEnd - alignedStart;
 		MemoryRange<u8> win = MemoryRange.allocate<u8>(winLen);
-		MetalInvocationBridge.readMtlBufferBytes(poolHelper, dev, queue, dstBuf, alignedStart, win, 0, winLen);
+		i64 submitted = MetalInvocationBridge.readMtlBufferBytes(poolHelper, dev, queue, dstBuf, alignedStart, win, 0, winLen);
 		win.copyRange(dstOffset - alignedStart, src, 0, src.length);
 		poolHelper.withPool(() => {
-			MtlObject? staging = MTLDevice_newBufferWithBytes_length_options(dev, win, MTL_RESOURCE_SHARED);
+			MtlObject? staging = MTLDevice_newBufferWithBytes_length_options(dev, win, MTL_RESOURCE_STORAGE_MODE_SHARED);
 			if (staging == null) {
 				throw StateError("MTLDevice.newBufferWithBytes:length:options: failed");
 			}
-			MetalInvocationBridge.blitBufferRegionAligned(poolHelper, queue, staging, 0, dstBuf, alignedStart, winLen);
+			submitted += MetalInvocationBridge.blitBufferRegionAligned(poolHelper, queue, staging, 0, dstBuf, alignedStart, winLen);
 		});
-	}
-
-	/// GPU blit copy from `srcBuf` into a 2D region of `dstTex` (non-buffer-backed mipmapped/array/depth textures).
-	static void blitBufferToTexture(MtlObject dev, MtlObject queue, MtlObject srcBuf, i64 srcOffset, i64 srcBytesPerRow, i64 srcBytesPerImage, i32 width, i32 height, MtlObject dstTex, i32 dstSlice, i32 dstLevel, i32 dstX, i32 dstY, GpuFormat format) {
-		MtlObject? cmdBuf = MTLCommandQueue_commandBuffer(queue);
-		if (cmdBuf == null) {
-			throw StateError("MTLCommandQueue.commandBuffer failed");
-		}
-		MtlObject? blit = MTLCommandBuffer_blitCommandEncoder(cmdBuf);
-		if (blit == null) {
-			throw StateError("MTLCommandBuffer.blitCommandEncoder failed");
-		}
-		try {
-			NSMethodSignature? sig = NSMethodSignature_signatureWithObjCTypes("v@:@QQQ{?=QQQ}@QQ{?=QQQ}Q");
-			NSInvocation? inv = sig != null ? NSInvocation_invocationWithMethodSignature(sig) : null;
-			if (inv == null) {
-				throw PlatformError("NSInvocation.invocationWithMethodSignature:", -1);
-			}
-			MtlObject bufSlot = MetalInvocationBridge.packObjectPointerSlot(dev, srcBuf);
-			MtlObject texSlot = MetalInvocationBridge.packObjectPointerSlot(dev, dstTex);
-			MtlObject offData = MetalInvocationBridge.packU64(u64(srcOffset));
-			MtlObject bprData = MetalInvocationBridge.packU64(u64(srcBytesPerRow));
-			MtlObject bpiData = MetalInvocationBridge.packU64(u64(srcBytesPerImage));
-			MtlObject sizeData = MetalInvocationBridge.packSizeOrOrigin(u64(width), u64(height), 1);
-			MtlObject sliceData = MetalInvocationBridge.packU64(u64(dstSlice));
-			MtlObject levelData = MetalInvocationBridge.packU64(u64(dstLevel));
-			MtlObject originData = MetalInvocationBridge.packSizeOrOrigin(u64(dstX), u64(dstY), 0);
-			MtlObject optData = MetalInvocationBridge.packU64(MetalInvocationBridge.blitOptionForFormat(format));
-			NSInvocation_setTarget(inv, blit);
-			NSInvocation_setSelector(inv, sel_registerName("copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:"));
-			NSInvocation_setArgument_atIndex(inv, MTLBuffer_contents(bufSlot), OBJC_ARG_0);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(offData), OBJC_ARG_1);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(bprData), OBJC_ARG_2);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(bpiData), OBJC_ARG_3);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(sizeData), OBJC_ARG_4);
-			NSInvocation_setArgument_atIndex(inv, MTLBuffer_contents(texSlot), OBJC_ARG_5);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(sliceData), OBJC_ARG_6);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(levelData), OBJC_ARG_7);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(originData), OBJC_ARG_8);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(optData), OBJC_ARG_9);
-			NSInvocation_invoke(inv);
-		} finally {
-			MTLCommandEncoder_endEncoding(blit);
-		}
-		MetalInvocationBridge.commitAndWait(cmdBuf, "MTLBlitCommandEncoder.copyFromBufferToTexture");
-	}
-
-	/// GPU blit copy from a 2D region of `srcTex` into `dstBuf` (non-buffer-backed mipmapped/array/depth textures).
-	static void blitTextureToBuffer(MtlObject dev, MtlObject queue, MtlObject srcTex, i32 srcSlice, i32 srcLevel, i32 srcX, i32 srcY, i32 width, i32 height, MtlObject dstBuf, i64 dstOffset, i64 dstBytesPerRow, i64 dstBytesPerImage, GpuFormat format) {
-		MtlObject? cmdBuf = MTLCommandQueue_commandBuffer(queue);
-		if (cmdBuf == null) {
-			throw StateError("MTLCommandQueue.commandBuffer failed");
-		}
-		MtlObject? blit = MTLCommandBuffer_blitCommandEncoder(cmdBuf);
-		if (blit == null) {
-			throw StateError("MTLCommandBuffer.blitCommandEncoder failed");
-		}
-		try {
-			NSMethodSignature? sig = NSMethodSignature_signatureWithObjCTypes("v@:@QQ{?=QQQ}{?=QQQ}@QQQQ");
-			NSInvocation? inv = sig != null ? NSInvocation_invocationWithMethodSignature(sig) : null;
-			if (inv == null) {
-				throw PlatformError("NSInvocation.invocationWithMethodSignature:", -1);
-			}
-			MtlObject texSlot = MetalInvocationBridge.packObjectPointerSlot(dev, srcTex);
-			MtlObject bufSlot = MetalInvocationBridge.packObjectPointerSlot(dev, dstBuf);
-			MtlObject sliceData = MetalInvocationBridge.packU64(u64(srcSlice));
-			MtlObject levelData = MetalInvocationBridge.packU64(u64(srcLevel));
-			MtlObject originData = MetalInvocationBridge.packSizeOrOrigin(u64(srcX), u64(srcY), 0);
-			MtlObject sizeData = MetalInvocationBridge.packSizeOrOrigin(u64(width), u64(height), 1);
-			MtlObject offData = MetalInvocationBridge.packU64(u64(dstOffset));
-			MtlObject bprData = MetalInvocationBridge.packU64(u64(dstBytesPerRow));
-			MtlObject bpiData = MetalInvocationBridge.packU64(u64(dstBytesPerImage));
-			MtlObject optData = MetalInvocationBridge.packU64(MetalInvocationBridge.blitOptionForFormat(format));
-			NSInvocation_setTarget(inv, blit);
-			NSInvocation_setSelector(inv, sel_registerName("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:options:"));
-			NSInvocation_setArgument_atIndex(inv, MTLBuffer_contents(texSlot), OBJC_ARG_0);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(sliceData), OBJC_ARG_1);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(levelData), OBJC_ARG_2);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(originData), OBJC_ARG_3);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(sizeData), OBJC_ARG_4);
-			NSInvocation_setArgument_atIndex(inv, MTLBuffer_contents(bufSlot), OBJC_ARG_5);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(offData), OBJC_ARG_6);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(bprData), OBJC_ARG_7);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(bpiData), OBJC_ARG_8);
-			NSInvocation_setArgument_atIndex(inv, MetalInvocationBridge.requireDataBytes(optData), OBJC_ARG_9);
-			NSInvocation_invoke(inv);
-		} finally {
-			MTLCommandEncoder_endEncoding(blit);
-		}
-		MetalInvocationBridge.commitAndWait(cmdBuf, "MTLBlitCommandEncoder.copyFromTextureToBuffer");
+		return submitted;
 	}
 }

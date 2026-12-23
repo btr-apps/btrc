@@ -408,23 +408,6 @@ public class File {
 	}
 }
 
-/// Package-internal POSIX `poll()` wrapper over `Interop.Posix.Raw.poll`.
-bool pollDescriptor(i32 fd, i16 events, i32 timeoutMs) {
-	PollFd pfd = PollFd();
-	pfd.setFd(fd);
-	pfd.setEvents(events);
-	try {
-		i32 ready = poll(pfd, 1, timeoutMs);
-		i16 rev = ready > 0 ? pfd.revents() : i16(0);
-		return (rev & (events | i16(POLLHUP()) | i16(POLLERR()))) != 0;
-	} catch (PlatformError e) {
-		if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-			return false;
-		}
-		throw SystemError.fromPlatformError(e);
-	}
-}
-
 /// Package-internal `WNOHANG` flag from `Interop.Posix.Raw`.
 i32 waitNoHangFlag() {
 	return i32(WNOHANG());

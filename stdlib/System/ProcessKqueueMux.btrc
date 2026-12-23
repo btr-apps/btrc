@@ -1,0 +1,134 @@
+//! Apple `kqueue` event multiplexer and `F_SETNOSIGPIPE` stdin pipe helpers for `Process.run`.
+
+import Interop.Posix.Fd;
+import Library.Core.Time.Duration;
+import Library.System.Error;
+import Library.System.RawAppleKqueue;
+import Library.System.RawApplePipe;
+import Library.System.RawPosix;
+
+/// Creates a `(readFd, writeFd)` pipe pair for child stdin on Apple platforms.
+(i32, i32) appleCreateStdinFdPair() {
+	return pipe();
+}
+
+/// Suppresses `SIGPIPE` on stdin pipe write-end `fd` via Apple `F_SETNOSIGPIPE`.
+void appleConfigureStdinNoSigpipe(i32 fd) {
+	try {
+		fcntl(fd, i32(F_SETNOSIGPIPE()), 1);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
+
+/// Writes `data` to `fd` without raising `SIGPIPE` (`F_SETNOSIGPIPE` enabled on `fd`).
+@send i64 appleWriteStdinNoSigpipe(i32 fd, MemoryRange<u8> data) {
+	return write(fd, data);
+}
+
+/// Kernel `kqueue` event multiplexer for non-blocking child stdio and wake-pipe dispatch.
+class ProcessKqueueMux {
+	FileDescriptor kqFd;
+	Kevent changeEv;
+	Kevent outEv;
+	KqTimespec timeoutSpec;
+
+	ProcessKqueueMux(@closes FileDescriptor kqFd) {
+		self.kqFd = kqFd;
+		self.changeEv = Kevent();
+		self.outEv = Kevent();
+		self.timeoutSpec = KqTimespec();
+	}
+
+	static ProcessKqueueMux create() {
+		i32 raw = -1;
+		try {
+			raw = kqueue();
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+		FileDescriptor? owned = FileDescriptor(raw);
+		try {
+			try {
+				fcntl(owned.raw(), i32(F_SETFD()), i32(FD_CLOEXEC()));
+			} catch (PlatformError e) {
+				throw SystemError.fromPlatformError(e);
+			}
+			FileDescriptor fd = owned;
+			owned = null;
+			return ProcessKqueueMux(fd);
+		} finally {
+			owned?.close();
+		}
+	}
+
+	private void registerFilter(i32 fd, i16 filter, u16 flags) {
+		self.changeEv.setIdent(u64(fd));
+		self.changeEv.setFilter(filter);
+		self.changeEv.setFlags(flags);
+		self.changeEv.setFflags(0);
+		self.changeEv.setData(0);
+		try {
+			kevent(self.kqFd.raw(), self.changeEv, 1, null, 0, null);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	@noThrow private void deleteFilter(i32 fd, i16 filter) {
+		try {
+			self.changeEv.setIdent(u64(fd));
+			self.changeEv.setFilter(filter);
+			self.changeEv.setFlags(u16(EV_DELETE()));
+			self.changeEv.setFflags(0);
+			self.changeEv.setData(0);
+			kevent(self.kqFd.raw(), self.changeEv, 1, null, 0, null);
+		} catch (IError ignored) {}
+	}
+
+	void addRead(i32 fd) {
+		self.registerFilter(fd, i16(EVFILT_READ()), u16(EV_ADD()));
+	}
+
+	@noThrow void removeRead(i32 fd) {
+		self.deleteFilter(fd, i16(EVFILT_READ()));
+	}
+
+	void addWrite(i32 fd) {
+		self.registerFilter(fd, i16(EVFILT_WRITE()), u16(EV_ADD()));
+	}
+
+	@noThrow void removeWrite(i32 fd) {
+		self.deleteFilter(fd, i16(EVFILT_WRITE()));
+	}
+
+	/// Waits up to `timeoutNs` (`< 0` for infinite), returning `(fd, isWrite, isEofOrErr)` or `(-1, false, false)` on timeout/`EINTR`.
+	(i32, bool, bool) waitOne(i64 timeoutNs) {
+		i32 ready = 0;
+		try {
+			if (timeoutNs < 0) {
+				ready = kevent(self.kqFd.raw(), null, 0, self.outEv, 1, null);
+			} else {
+				self.timeoutSpec.setSec(timeoutNs / NANOS_PER_SECOND);
+				self.timeoutSpec.setNsec(timeoutNs % NANOS_PER_SECOND);
+				ready = kevent(self.kqFd.raw(), null, 0, self.outEv, 1, self.timeoutSpec);
+			}
+		} catch (PlatformError e) {
+			if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+				return (-1, false, false);
+			}
+			throw SystemError.fromPlatformError(e);
+		}
+		if (ready <= 0) {
+			return (-1, false, false);
+		}
+		i32 readyFd = i32(self.outEv.ident());
+		bool isWrite = self.outEv.filter() == i16(EVFILT_WRITE());
+		bool isEof = (self.outEv.flags() & u16(EV_EOF() | EV_ERROR())) != 0;
+		return (readyFd, isWrite, isEof);
+	}
+
+	@closes @noThrow void close() {
+		self.kqFd.close();
+	}
+}

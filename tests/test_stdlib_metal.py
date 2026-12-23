@@ -147,10 +147,42 @@ void main() {{
 	MetalGpuBackend metal = MetalGpuBackend.create();
 	GpuDevice dev = GpuDevice.create(metal, metal.adapterInfo());
 	try {{
-		Console.print(!metal.deviceName.isEmpty && metal.maxBufferLength > 0 && dev.backend.kind == GpuBackendKind.Metal && !dev.adapterInfo.isSoftware);
+		// 0. Real hardware maxBufferLength exposed truthfully without artificial 256 MiB clamp
+		Console.print(!metal.deviceName.isEmpty && metal.maxBufferLength > 0 && dev.adapterInfo.limits.maxBufferBytes == metal.maxBufferLength && dev.backend.kind == GpuBackendKind.Metal && !dev.adapterInfo.isSoftware);
 
-		// 1. Load btrc-compiled Metal shader and create GpuComputePipeline via standard GpuDevice API
+		// 0b. Truthful compute/render pipeline & draw errors (never silent null-PSO or no-op draw!)
+		bool emptyEntryRejected = false;
+		try {{
+			GpuComputePipeline ep = dev.createComputePipeline("", 16, 1, 1, "empty");
+			ep.close();
+		}} catch (InvalidArgumentError e) {{
+			emptyEntryRejected = true;
+		}}
+		bool noLibRejected = false;
+		try {{
+			GpuComputePipeline nl = dev.createComputePipeline("LiveShader_qMathKernel_qfmaKernel", 16, 1, 1, "nolib");
+			nl.close();
+		}} catch (StateError e) {{
+			noLibRejected = true;
+		}}
+		bool renderPipeRejected = false;
+		try {{
+			GpuRenderPipeline rp = dev.createRenderPipeline(GpuPipelineDesc("rp", GpuFormat.RGBA8Unorm));
+			rp.close();
+		}} catch (StateError e) {{
+			renderPipeRejected = true;
+		}}
+		Console.print(emptyEntryRejected && noLibRejected && renderPipeRejected);
+
+		// 1. Load btrc-compiled Metal shader and verify unknown entryPoint throws StateError before creating valid pipeline
 		metal.loadLibrary({msl_lit});
+		bool missingFnRejected = false;
+		try {{
+			GpuComputePipeline mf = dev.createComputePipeline("no_such_kernel_entry", 16, 1, 1, "missing");
+			mf.close();
+		}} catch (StateError e) {{
+			missingFnRejected = true;
+		}}
 		GpuComputePipeline fmaPipe = dev.createComputePipeline("LiveShader_qMathKernel_qfmaKernel", 16, 1, 1, "fma");
 		try {{
 			i64 count = 64;
@@ -174,35 +206,69 @@ void main() {{
 				bufB.writeBytes(0, bBytes.slice(0, byteLen / 2));
 				bufB.writeBytes(byteLen / 2, bBytes.slice(byteLen / 2, byteLen / 2));
 
-				// Dispatch 4 workgroups x 16 threads = 64 threads on REAL Apple Silicon GPU via GpuCommandEncoder!
-				GpuCommandEncoder enc = dev.createCommandEncoder("fma-pass");
+				// Batched submit: 2 consecutive compute dispatches (chained bufA/bufB -> bufOut -> bufCopy -> bufOut)
+				// + 2 buffer blits must execute in ONE single MTLCommandBuffer!
+				i64 cmdBufsBefore = metal.executedCommandBuffers;
+				GpuCommandEncoder enc = dev.createCommandEncoder("fma-batched-pass");
 				enc.beginComputePass();
 				enc.setComputePipeline(fmaPipe.id);
 				enc.setBindGroup(0, bufA.id);
 				enc.setBindGroup(1, bufB.id);
 				enc.setBindGroup(2, bufOut.id);
 				enc.dispatch(4, 1, 1);
+				// Second consecutive dispatch in same compute encoder: bufOut*3 + bufB + 1.5 -> bufCopy
+				enc.setBindGroup(0, bufOut.id);
+				enc.setBindGroup(1, bufB.id);
+				enc.setBindGroup(2, bufCopy.id);
+				enc.dispatch(4, 1, 1);
 				enc.endComputePass();
-				// GPU blit CopyBufferToBuffer from bufOut -> bufCopy
-				enc.copyBufferToBuffer(bufOut.id, 0, bufCopy.id, 0, byteLen);
+				// GPU blit CopyBufferToBuffer from bufOut -> bufA and bufCopy -> bufOut (2 blits in 1 blit encoder)
+				enc.copyBufferToBuffer(bufOut.id, 0, bufA.id, 0, byteLen);
+				enc.copyBufferToBuffer(bufCopy.id, 0, bufOut.id, 0, byteLen);
 				i64 fenceVal = dev.queue.submit(enc.finish());
+				bool singleCmdBuf = (metal.executedCommandBuffers - cmdBufsBefore) == 1;
 
-				MemoryRange<u8> resOut = bufOut.readBytes(0, byteLen);
-				MemoryRange<u8> resCopy = bufCopy.readBytes(0, byteLen);
+				MemoryRange<u8> resPass1 = bufA.readBytes(0, byteLen);
+				MemoryRange<u8> resPass2 = bufOut.readBytes(0, byteLen);
 				// Also test offset readback on last 4 floats
 				MemoryRange<u8> tail = bufCopy.readBytes((count - 4) * 4, 16);
-				bool fmaExact = fenceVal == 1 && dev.executedDispatches == 1 && dev.executedCopies == 1;
+				bool fmaExact = missingFnRejected && singleCmdBuf && fenceVal == 1 && dev.executedDispatches == 2 && dev.executedCopies == 2;
 				for (i64 i = 0; i < count; i += 1) {{
-					f32 expected = (f32(i) * 0.5) * 3.0 + (f32(i) * 2.0) + 1.5;
-					f32 got1 = CodecOps.readF32LE(resOut, i * 4);
-					f32 got2 = CodecOps.readF32LE(resCopy, i * 4);
-					if (Math.absFloat(f64(got1 - expected)) > 1e-5 || Math.absFloat(f64(got2 - expected)) > 1e-5) {{
+					f32 pass1Exp = (f32(i) * 0.5) * 3.0 + (f32(i) * 2.0) + 1.5;
+					f32 pass2Exp = pass1Exp * 3.0 + (f32(i) * 2.0) + 1.5;
+					f32 got1 = CodecOps.readF32LE(resPass1, i * 4);
+					f32 got2 = CodecOps.readF32LE(resPass2, i * 4);
+					if (Math.absFloat(f64(got1 - pass1Exp)) > 1e-4 || Math.absFloat(f64(got2 - pass2Exp)) > 1e-4) {{
 						fmaExact = false;
 					}}
 				}}
 				f32 tail0 = CodecOps.readF32LE(tail, 0);
-				f32 exp60 = (60.0 * 0.5) * 3.0 + (60.0 * 2.0) + 1.5;
-				Console.print(fmaExact && Math.absFloat(f64(tail0 - exp60)) <= 1e-5);
+				f32 exp60p1 = (60.0 * 0.5) * 3.0 + (60.0 * 2.0) + 1.5;
+				f32 exp60p2 = exp60p1 * 3.0 + (60.0 * 2.0) + 1.5;
+				Console.print(fmaExact && Math.absFloat(f64(tail0 - exp60p2)) <= 1e-4);
+
+				// Restore bufA for scaleAdd test
+				bufA.writeBytes(0, aBytes);
+
+				// Mid-batch abort safety: an open compute encoder followed by a failing command must call endEncoding
+				// cleanly in finally without crashing Metal or bumping executedDispatches / executedCommandBuffers!
+				i64 dispBeforeAbort = dev.executedDispatches;
+				i64 cbBeforeAbort = metal.executedCommandBuffers;
+				bool midBatchAbortOk = false;
+				GpuCommandEncoder abortEnc = dev.createCommandEncoder("mid-batch-abort");
+				abortEnc.beginComputePass();
+				abortEnc.setComputePipeline(fmaPipe.id);
+				abortEnc.setBindGroup(0, bufA.id);
+				abortEnc.setBindGroup(1, bufB.id);
+				abortEnc.setBindGroup(2, bufOut.id);
+				abortEnc.dispatch(1, 1, 1);
+				abortEnc.endComputePass();
+				abortEnc.copyBufferToBuffer(bufOut.id, 0, 999999, 0, 16);
+				try {{
+					dev.queue.submit(abortEnc.finish());
+				}} catch (StateError e) {{
+					midBatchAbortOk = dev.executedDispatches == dispBeforeAbort && metal.executedCommandBuffers == cbBeforeAbort;
+				}}
 
 				// 2. Direct dispatchComputeThreads with inline constant uniform bytes (non-multiple-of-16 grid = 37 threads)
 				i64 scalePid = metal.compileComputePipeline({scale_msl}, "scaleAdd", 32, 1, 1);
@@ -218,7 +284,7 @@ void main() {{
 						scaleExact = false;
 					}}
 				}}
-				Console.print(scaleExact && dev.executedDispatches == 2);
+				Console.print(midBatchAbortOk && scaleExact && dev.executedDispatches == 3);
 						}} finally {{
 							bufCopy.close();
 						}}
@@ -247,7 +313,28 @@ void main() {{
 				dev.queue.submit(enc2.finish());
 				MemoryRange<u8> mip0 = tex.readMipBytes(0, 0);
 				MemoryRange<u8> rb = stage.readBytes(0, 16);
-				Console.print(mip0[0] == 0 && mip0[1] == 255 && mip0[2] == 0 && mip0[3] == 255 && rb[0] == 0 && rb[1] == 255 && rb[2] == 0 && rb[3] == 255);
+				// Truthful Draw / DrawIndexed rejection (never silently bumps executedDraws!)
+				bool drawRejected = false;
+				GpuCommandEncoder drawEnc = dev.createCommandEncoder("bad-draw");
+				drawEnc.beginRenderPass(tex.id, GpuLoadOp.Load, GpuStoreOp.Store);
+				drawEnc.draw(3);
+				drawEnc.endRenderPass();
+				try {{
+					dev.queue.submit(drawEnc.finish());
+				}} catch (StateError e) {{
+					drawRejected = dev.executedDraws == 0;
+				}}
+				bool drawIdxRejected = false;
+				GpuCommandEncoder drawIdxEnc = dev.createCommandEncoder("bad-draw-idx");
+				drawIdxEnc.beginRenderPass(tex.id, GpuLoadOp.Load, GpuStoreOp.Store);
+				drawIdxEnc.drawIndexed(3);
+				drawIdxEnc.endRenderPass();
+				try {{
+					dev.queue.submit(drawIdxEnc.finish());
+				}} catch (StateError e) {{
+					drawIdxRejected = dev.executedDraws == 0;
+				}}
+				Console.print(drawRejected && drawIdxRejected && mip0[0] == 0 && mip0[1] == 255 && mip0[2] == 0 && mip0[3] == 255 && rb[0] == 0 && rb[1] == 255 && rb[2] == 0 && rb[3] == 255);
 			}} finally {{
 				stage.close();
 			}}
@@ -309,7 +396,24 @@ void main() {{
 				encU.copyBufferToBuffer(uBufA.id, 5, uBufB.id, 7, 3);
 				dev.queue.submit(encU.finish());
 				MemoryRange<u8> gotU = uBufB.readBytes(7, 3);
-				Console.print(gotU[0] == 0x11 && gotU[1] == 0x22 && gotU[2] == 0x33);
+				// Unaligned CopyBufferToTexture into a buffer-backed R8Unorm texture (CPU fallback path):
+				// must still increment dev.executedCopies and write exact sub-rect pixel bytes!
+				GpuTexture r8Tex = dev.createTexture(4, 4, GpuFormat.R8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC, 1, 1, "r8-unaligned");
+				bool unalignedTexCopyOk = false;
+				try {{
+					i64 copiesBefore = dev.executedCopies;
+					GpuCommandEncoder encUnalignTex = dev.createCommandEncoder("unaligned-buf-to-tex");
+					encUnalignTex.copyBufferToTexture(uBufA.id, 5, 3, r8Tex.id, 0, 1, 2, 3, 1);
+					dev.queue.submit(encUnalignTex.finish());
+					MemoryRange<u8> r8Bytes = r8Tex.readMipBytes(0, 0);
+					i64 r8Pitch = r8Tex.mipRowPitch(0);
+					i64 rowOff = 2 * r8Pitch;
+					unalignedTexCopyOk = (dev.executedCopies - copiesBefore) == 1
+						&& r8Bytes[rowOff + 1] == 0x11 && r8Bytes[rowOff + 2] == 0x22 && r8Bytes[rowOff + 3] == 0x33;
+				}} finally {{
+					r8Tex.close();
+				}}
+				Console.print(gotU[0] == 0x11 && gotU[1] == 0x22 && gotU[2] == 0x33 && unalignedTexCopyOk);
 			}} finally {{
 				uBufB.close();
 			}}
@@ -348,7 +452,7 @@ void main() {{
 	}}
 }}
 """)
-            self.assertEqual(lines, ["true", "true", "true", "true", "true", "true", "true"])
+            self.assertEqual(lines, ["true", "true", "true", "true", "true", "true", "true", "true"])
 
 
 if __name__ == "__main__":

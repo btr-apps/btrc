@@ -1,0 +1,102 @@
+//! Linux and Android `epoll` event multiplexer and `AF_UNIX` `MSG_NOSIGNAL` stdin socket helpers for `Process.run`.
+
+import Interop.Posix.Fd;
+import Library.Core.Time.Duration;
+import Library.System.Error;
+import Library.System.RawLinuxEpoll;
+import Library.System.RawLinuxStdinSock;
+
+/// Creates a `(readFd, writeFd)` `AF_UNIX` stream socket pair so `MSG_NOSIGNAL` suppresses `SIGPIPE` per write.
+(i32, i32) linuxCreateStdinFdPair() {
+	return socketpair(i32(AF_UNIX()), i32(SOCK_STREAM()), 0);
+}
+
+/// No-op on Linux/Android where `MSG_NOSIGNAL` is supplied per `send()` call.
+@inline @noThrow void linuxConfigureStdinNoSigpipe(i32 fd) {}
+
+/// Writes `data` to `fd` with `MSG_NOSIGNAL` so closed child stdin returns `EPIPE` instead of `SIGPIPE`.
+@send i64 linuxWriteStdinNoSigpipe(i32 fd, MemoryRange<u8> data) {
+	return send(fd, data, i32(MSG_NOSIGNAL()));
+}
+
+/// Kernel `epoll` event multiplexer for non-blocking child stdio and wake-pipe dispatch.
+class ProcessEpollMux {
+	FileDescriptor epFd;
+	EpollEvent ctlEv;
+	EpollEvent outEv;
+
+	ProcessEpollMux(@closes FileDescriptor epFd) {
+		self.epFd = epFd;
+		self.ctlEv = EpollEvent();
+		self.outEv = EpollEvent();
+	}
+
+	static ProcessEpollMux create() {
+		try {
+			return ProcessEpollMux(FileDescriptor(epoll_create1(i32(EPOLL_CLOEXEC()))));
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	private void addFilter(i32 fd, u32 evMask) {
+		self.ctlEv.setEvents(evMask);
+		self.ctlEv.setFd(fd);
+		try {
+			epoll_ctl(self.epFd.raw(), i32(EPOLL_CTL_ADD()), fd, self.ctlEv);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	@noThrow private void removeFd(i32 fd) {
+		try {
+			epoll_ctl(self.epFd.raw(), i32(EPOLL_CTL_DEL()), fd, null);
+		} catch (IError ignored) {}
+	}
+
+	void addRead(i32 fd) {
+		self.addFilter(fd, u32(EPOLLIN()));
+	}
+
+	@noThrow void removeRead(i32 fd) {
+		self.removeFd(fd);
+	}
+
+	void addWrite(i32 fd) {
+		self.addFilter(fd, u32(EPOLLOUT()));
+	}
+
+	@noThrow void removeWrite(i32 fd) {
+		self.removeFd(fd);
+	}
+
+	/// Waits up to `timeoutNs` (`< 0` for infinite), returning `(fd, isWrite, isEofOrErr)` or `(-1, false, false)` on timeout/`EINTR`.
+	(i32, bool, bool) waitOne(i64 timeoutNs) {
+		i32 waitMs = -1;
+		if (timeoutNs >= 0) {
+			i64 remMs = Math.satAdd(timeoutNs, NANOS_PER_MILLI - 1) / NANOS_PER_MILLI;
+			waitMs = i32(Math.min(remMs, i64(I32_MAX)));
+		}
+		i32 ready = 0;
+		try {
+			ready = epoll_wait(self.epFd.raw(), self.outEv, 1, waitMs);
+		} catch (PlatformError e) {
+			if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+				return (-1, false, false);
+			}
+			throw SystemError.fromPlatformError(e);
+		}
+		if (ready <= 0) {
+			return (-1, false, false);
+		}
+		u32 evs = self.outEv.events();
+		bool isWrite = (evs & u32(EPOLLOUT())) != 0;
+		bool isEof = (evs & u32(EPOLLHUP() | EPOLLERR())) != 0;
+		return (self.outEv.fd(), isWrite, isEof);
+	}
+
+	@closes @noThrow void close() {
+		self.epFd.close();
+	}
+}
