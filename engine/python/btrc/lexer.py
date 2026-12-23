@@ -145,10 +145,10 @@ def location(source: str, offset: int) -> tuple[int, int]:
     return source.count("\n", 0, offset) + 1, offset - source.rfind("\n", 0, offset)
 
 
-def unescape(text: str) -> str:
+def unescape(text: str, quote: str = '"') -> str:
     """The value of a string or a character as written, without its quotes: `\\n` is a new line, `\\t`
     a tab, `\\r` a carriage return, `\\0` the zero byte, and any other escaped character itself."""
-    inner = text[1:-1] if text[:1] in ('"', "'") else text
+    inner = text[1:-1] if text[:1] == quote else text
     return re.sub(r"\\(.)", lambda found: ESCAPES.get(found.group(1), found.group(1)), inner)
 
 

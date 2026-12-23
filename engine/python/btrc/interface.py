@@ -247,7 +247,7 @@ def interface(language: Language, node: list, found: dict, access: str = "", inl
                         if isinstance(parsed, int):
                             found["const_value"] = -parsed if vp.has("negative") else parsed
                     elif vp is not None and vp.kind == "Character":
-                        found["const_value"] = ord(unescape(val_node[4][0][2]))
+                        found["const_value"] = ord(unescape(val_node[4][0][2], "'"))
                     elif vp is not None and vp.kind == "Variable":
                         found["const_alias"] = val_node[4][0][2]
         elif parameter.has("declares") and parameter.kind == "Field":

@@ -99,7 +99,8 @@ class Strings(Case):
         )
         workspace = self.prints(
             ["", "0", "plain", "peak 0.5 from 42, ok=true, no=false", "u=255 i=-128 big=18446744073709551615",
-             "at (3, 4)", "braces {x} and \"quotes\"", "nested: inner 7!", "pick yes", "builder=9 f=5", "if 7 class"],
+             "at (3, 4)", "braces {x} and \"quotes\"", "nested: inner 7!", "pick yes", "builder=9 f=5", "if 7 class",
+             "got '7' here and 7'a'"],
             'string empty = f"";',
             "Console.print(empty);",
             "Console.print(empty.length);",
@@ -123,8 +124,9 @@ class Strings(Case):
             "i64 builder = 9;",
             "i64 f = 5;",
             'Console.print(f"builder={builder} f={f}");',
-            # Keywords inside f-string text are text, not keywords.
+            # Keywords and single quotes adjacent to interpolations remain literal text.
             'Console.print(f"if {seven} class");',
+            'Console.print(f"got \'{seven}\' here and {seven}\'a\'");',
             before=before, corpus="Gallery")
         # Each interpolated number appends directly to StringBuilder with no intermediate string allocation.
         c = workspace.c("Gallery.Program")

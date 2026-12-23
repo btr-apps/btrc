@@ -416,7 +416,7 @@ class Checker(Flow):
                     elif parameter.has("declares"):
                         self.declare_item(core, index, parameter, value, constructor)
                     elif parameter.takes == "Character" and value.text[0] == "'":  # as every target can write it
-                        value.text = str(ord(unescape(value.text)))
+                        value.text = str(ord(unescape(value.text, "'")))
                     elif isinstance(value, tuple) and parameter.has("binds"):
                         bind_pos += self.commit_binds(core, index, parameter, value, bind_pos)
                     elif isinstance(value, tuple) and parameter.has("matches"):
