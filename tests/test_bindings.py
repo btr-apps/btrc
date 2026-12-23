@@ -951,6 +951,28 @@ class BindingGeneratorTests(unittest.TestCase):
             self.assertTrue(rep_path.is_file())
             self.assertEqual(json.loads(rep_path.read_text())["functions"][0]["result"], "i64")
 
+    def test_glibc_enum_identity_macro_preserved(self):
+        """Glibc `enum { FOO = 0x4000, #define FOO FOO };` must keep enumerator constants while `#define X 1; #define X X` clears prior macros."""
+        r = bind_c.CReader(self.convs["posix"], type_ranges=self.type_ranges)
+        r.read_text(
+            "enum {\n"
+            "    MSG_NOSIGNAL = 0x4000,\n"
+            "#define MSG_NOSIGNAL MSG_NOSIGNAL\n"
+            "    _SC_CLK_TCK = 2,\n"
+            "#define _SC_CLK_TCK _SC_CLK_TCK\n"
+            "};\n"
+            "#define PREV_MAC 99\n"
+            "#define PREV_MAC PREV_MAC\n",
+        )
+        self.assertIn("MSG_NOSIGNAL", r.unit.consts)
+        self.assertEqual(r.unit.consts["MSG_NOSIGNAL"].value, str(0x4000))
+        self.assertEqual(r.unit.consts["_SC_CLK_TCK"].value, "2")
+        self.assertEqual(r.macros.get("MSG_NOSIGNAL"), "MSG_NOSIGNAL")
+        self.assertNotIn("PREV_MAC", r.unit.consts)
+        _, src = self._classify_emit("posix", r.unit, ["MSG_NOSIGNAL", "_SC_CLK_TCK"], [("sys/socket.h", True)])
+        self.assertIn("public i64 MSG_NOSIGNAL()", src)
+        self.assertIn("public i64 SC_CLK_TCK()", src)
+
 
 if __name__ == "__main__":
     unittest.main()

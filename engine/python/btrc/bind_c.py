@@ -137,6 +137,10 @@ class CReader:
                                               ref.nullable, ref.is_macro, ref.c_tag, ref.in_nonnull, real)
 
     def _set_macro(self, dn: str, db: str, hdr: str, real: Path | None) -> None:
+        if db.strip() == dn:
+            self._drop_macro(dn, bool((rc := self.unit.consts.get(dn)) and rc.is_macro))
+            self.macros[dn] = db
+            return
         if self._raw_macros.get(dn) == (db, hdr, real):
             return
         self.macros[dn], self._raw_macros[dn] = db, (db, hdr, real)
@@ -173,9 +177,8 @@ class CReader:
             di += 1
         return di, has_objc
 
-    def _parse_tokens(self, toks: list[str], header: str, real: Path | None,
-                      dirs: list[tuple[int, str, object]] = (), depth: int = 0,
-                      cur_dir: Path | None = None, is_sdk: bool = False) -> bool:
+    def _parse_tokens(self, toks: list[str], header: str, real: Path | None, dirs: list[tuple[int, str, object]] = (),
+                      depth: int = 0, cur_dir: Path | None = None, is_sdk: bool = False) -> bool:
         pos, n, assume_nonnull, saw_objc, di = 0, len(toks), False, False, 0
         s_nb, s_ne, s_oskip = (
             self.conv.syntax_set(r) for r in ("assume_nonnull_begin", "assume_nonnull_end", "objc_skip"))
@@ -392,13 +395,10 @@ class CReader:
         if rb < 0 and is_typedef:
             self._mark_unbindable(toks[lb:], header, raw=True)
 
-    def _parse_enum_body(self, toks: list[str], header: str, real: Path | None,
-                         type_hint: str = "<int_lit>") -> tuple[list[tuple[str, int]], bool]:
-        items, failed, _ = bind_eval.eval_enum_body(
-            toks, header, real, type_hint, self.cast_ranges, self.enum_vals, self.unit.consts,
-            self._resolve_scalar, self._eval_typed, bind_scan.matched_close, bind_scan.split_delim,
-            lambda vn: self._drop_macro(vn, False))
-        return items, failed
+    def _parse_enum_body(self, toks: list[str], header: str, real: Path | None, type_hint: str = "<int_lit>"):
+        return bind_eval.eval_enum_body(
+            toks, header, real, type_hint, self.cast_ranges, self.enum_vals, self.unit.consts, self._resolve_scalar,
+            self._eval_typed, bind_scan.matched_close, bind_scan.split_delim, lambda v: self._drop_macro(v, False))[:2]
 
     def _parse_struct(self, toks: list[str], header: str, assume_nonnull: bool, is_typedef: bool = False,
                       lead_const: bool = False, bad_qual: bool = False, raw_pre: list[str] | None = None) -> None:
