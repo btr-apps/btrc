@@ -18,21 +18,39 @@ schema = ["tables/platform_backend.btrd"]
 template = "tables/posix_os_linux.btrd"
 
 [[generate]]
-module = "Library.Testing.PlatformBridge"
+module = "Library.Testing.PlatformBackend"
 os = ["macos", "ios", "ipados", "linux", "android"]
 schema = ["tables/platform_backend.btrd"]
 template = "tables/platform_posix.btrd"
 
 [[generate]]
-module = "Library.Testing.PlatformBridge"
+module = "Library.Testing.PlatformBackend"
 os = ["windows", "web"]
 schema = ["tables/platform_backend.btrd"]
 template = "tables/platform_fallback.btrd"
 
 [[platform.modules]]
+os = ["macos", "ios", "ipados"]
+modules = [
+	"PosixAppleClock.btrc",
+]
+
+[[platform.modules]]
+os = ["linux", "android"]
+modules = [
+	"PosixLinuxClock.btrc",
+]
+
+[[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
 modules = [
-	"PosixBridge.btrc",
+	"TestingPlatformPosix.btrc",
+]
+
+[[platform.modules]]
+os = ["windows", "web"]
+modules = [
+	"TestingPlatformFallback.btrc",
 ]
 
 [[native.bindings]]

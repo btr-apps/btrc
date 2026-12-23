@@ -18,41 +18,146 @@ import Library.System.Process;
 import Library.System.SignalTable;
 import Library.Testing.UI.ImageDiff;
 
-const i64 MANAGED_POLL_SLEEP_MS = 15;
+const i64 MANAGED_POLL_INITIAL_MS = 1;
+const i64 MANAGED_POLL_MAX_MS = 15;
+const i64 MANAGED_POLL_GROWTH_FACTOR = 2;
 const i64 MANAGED_KILL_GRACE_MS = 1000;
+
+@inline @realtime i64 nextPollSleepMs(i64 currentMs) {
+	return Math.min(currentMs * MANAGED_POLL_GROWTH_FACTOR, MANAGED_POLL_MAX_MS);
+}
 
 CommandDef buildCli() {
 	CommandDef root = CommandDef("btrc-drive", "In-process UI driver CLI, visual CUJ runner, and stdio MCP bridge.", "0.1.0");
 	root.addOption("sock", "s", "PATH", "AF_UNIX driver socket path (or set BTRC_DRIVER_SOCK)");
 	root.addOption("timeout", "t", "MS", f"Per-call RPC timeout in 1..{CLIENT_MAX_TIMEOUT_MS} ms", f"{CLIENT_DEFAULT_TIMEOUT_MS}");
 
-	root.addSubcommand(CommandDef("help", "Show help for btrc-drive or a subcommand").addArg("command", "Optional subcommand name", false));
+	CommandDef helpCmd = CommandDef("help", "Show help for btrc-drive or a subcommand");
+	helpCmd.addArg("command", "Optional subcommand name", false);
+	root.addSubcommand(helpCmd);
+
 	root.addSubcommand(CommandDef("ping", "Ping the connected UiDriver"));
-	root.addSubcommand(CommandDef("inspect", "Inspect full UI tree or a single node").addOption("handle", "", "ID", "Target node handle").addOption("tag", "", "TAG", "Target node tag"));
-	root.addSubcommand(CommandDef("events", "Dispatch a JSON array/object or JSON file of synthetic UI events").addArg("spec", "Inline JSON events payload or path to a JSON file", true));
-	root.addSubcommand(CommandDef("command", "Invoke a registered application command").addArg("id", "Command identifier", true).addArg("jsonArgs", "Optional JSON arguments object", false));
+
+	CommandDef inspectCmd = CommandDef("inspect", "Inspect full UI tree or a single node");
+	inspectCmd.addOption("handle", "", "ID", "Target node handle");
+	inspectCmd.addOption("tag", "", "TAG", "Target node tag");
+	root.addSubcommand(inspectCmd);
+
+	CommandDef eventsCmd = CommandDef("events", "Dispatch a JSON array/object or JSON file of synthetic UI events");
+	eventsCmd.addArg("spec", "Inline JSON events payload or path to a JSON file", true);
+	root.addSubcommand(eventsCmd);
+
+	CommandDef commandCmd = CommandDef("command", "Invoke a registered application command");
+	commandCmd.addArg("id", "Command identifier", true);
+	commandCmd.addArg("jsonArgs", "Optional JSON arguments object", false);
+	root.addSubcommand(commandCmd);
+
 	root.addSubcommand(CommandDef("undo", "Undo the latest command in application history"));
 	root.addSubcommand(CommandDef("redo", "Redo the most recently undone command"));
-	root.addSubcommand(CommandDef("screenshot", "Capture framebuffer PNG (optionally writing to path)").addArg("out", "Optional output PNG path", false));
-	root.addSubcommand(CommandDef("click", "Click coordinates <x> <y>, --handle <id>, or --tag <tag>").addOption("handle", "", "ID", "Target node handle").addOption("tag", "", "TAG", "Target node tag").addArg("coords", "Optional x y logical coordinates", false, true));
-	root.addSubcommand(CommandDef("drag", "Synthesize pointer drag gesture").addArg("x0", "Start X", true).addArg("y0", "Start Y", true).addArg("x1", "End X", true).addArg("y1", "End Y", true).addArg("steps", f"Interpolated move steps (default {CLIENT_DEFAULT_DRAG_STEPS})", false));
-	root.addSubcommand(CommandDef("text", "Send TextInput event to focused, --handle, or --tag target").addOption("handle", "", "ID", "Target node handle").addOption("tag", "", "TAG", "Target node tag").addArg("text", "Text payload", true));
-	root.addSubcommand(CommandDef("key", "Send KeyPress shortcut chord").addArg("chord", "Key chord (e.g. Primary+Z, Tab)", true));
-	root.addSubcommand(CommandDef("resize", "Resize target viewport").addArg("width", "Logical width", true).addArg("height", "Logical height", true));
-	root.addSubcommand(CommandDef("scroll", "Dispatch Scroll event to viewport").addOption("handle", "", "ID", "Target viewport handle").addOption("tag", "", "TAG", "Target viewport tag").addOption("dx", "", "NUM", "Horizontal scroll delta", "0").addArg("deltaY", "Vertical scroll delta", true));
-	root.addSubcommand(CommandDef("set-theme", "Switch target appearance theme (light, dark, high_contrast)").addArg("mode", "Theme mode (light, dark, high_contrast)", true));
-	root.addSubcommand(CommandDef("set-scale", "Update target display backing scale factor").addArg("scale", "Display backing scale factor (e.g. 1.0, 2.0)", true));
-	root.addSubcommand(CommandDef("set-slider", "Set slider value by --handle, --tag, or focused slider").addOption("handle", "", "ID", "Target slider handle").addOption("tag", "", "TAG", "Target slider tag").addOption("commit", "", "BOOL", "Commit slider gesture (true/false)", "true").addArg("value", "Target numeric value", true));
-	root.addSubcommand(CommandDef("toggle-switch", "Toggle a switch by --handle, --tag, or focused switch").addOption("handle", "", "ID", "Target switch handle").addOption("tag", "", "TAG", "Target switch tag").addOption("checked", "", "BOOL", "Optional target checked state (true/false)"));
+
+	CommandDef screenshotCmd = CommandDef("screenshot", "Capture framebuffer PNG (optionally writing to path)");
+	screenshotCmd.addArg("out", "Optional output PNG path", false);
+	root.addSubcommand(screenshotCmd);
+
+	CommandDef clickCmd = CommandDef("click", "Click coordinates <x> <y>, --handle <id>, or --tag <tag>");
+	clickCmd.addOption("handle", "", "ID", "Target node handle");
+	clickCmd.addOption("tag", "", "TAG", "Target node tag");
+	clickCmd.addArg("coords", "Optional x y logical coordinates", false, true);
+	root.addSubcommand(clickCmd);
+
+	CommandDef dragCmd = CommandDef("drag", "Synthesize pointer drag gesture");
+	dragCmd.addArg("x0", "Start X", true);
+	dragCmd.addArg("y0", "Start Y", true);
+	dragCmd.addArg("x1", "End X", true);
+	dragCmd.addArg("y1", "End Y", true);
+	dragCmd.addArg("steps", f"Interpolated move steps (default {CLIENT_DEFAULT_DRAG_STEPS})", false);
+	root.addSubcommand(dragCmd);
+
+	CommandDef textCmd = CommandDef("text", "Send TextInput event to focused, --handle, or --tag target");
+	textCmd.addOption("handle", "", "ID", "Target node handle");
+	textCmd.addOption("tag", "", "TAG", "Target node tag");
+	textCmd.addArg("text", "Text payload", true);
+	root.addSubcommand(textCmd);
+
+	CommandDef keyCmd = CommandDef("key", "Send KeyPress shortcut chord");
+	keyCmd.addArg("chord", "Key chord (e.g. Primary+Z, Tab)", true);
+	root.addSubcommand(keyCmd);
+
+	CommandDef resizeCmd = CommandDef("resize", "Resize target viewport");
+	resizeCmd.addArg("width", "Logical width", true);
+	resizeCmd.addArg("height", "Logical height", true);
+	root.addSubcommand(resizeCmd);
+
+	CommandDef scrollCmd = CommandDef("scroll", "Dispatch Scroll event to viewport");
+	scrollCmd.addOption("handle", "", "ID", "Target viewport handle");
+	scrollCmd.addOption("tag", "", "TAG", "Target viewport tag");
+	scrollCmd.addOption("dx", "", "NUM", "Horizontal scroll delta", "0");
+	scrollCmd.addArg("deltaY", "Vertical scroll delta", true);
+	root.addSubcommand(scrollCmd);
+
+	CommandDef themeCmd = CommandDef("set-theme", "Switch target appearance theme (light, dark, high_contrast)");
+	themeCmd.addArg("mode", "Theme mode (light, dark, high_contrast)", true);
+	root.addSubcommand(themeCmd);
+
+	CommandDef scaleCmd = CommandDef("set-scale", "Update target display backing scale factor");
+	scaleCmd.addArg("scale", "Display backing scale factor (e.g. 1.0, 2.0)", true);
+	root.addSubcommand(scaleCmd);
+
+	CommandDef sliderCmd = CommandDef("set-slider", "Set slider value by --handle, --tag, or focused slider");
+	sliderCmd.addOption("handle", "", "ID", "Target slider handle");
+	sliderCmd.addOption("tag", "", "TAG", "Target slider tag");
+	sliderCmd.addOption("commit", "", "BOOL", "Commit slider gesture (true/false)", "true");
+	sliderCmd.addArg("value", "Target numeric value", true);
+	root.addSubcommand(sliderCmd);
+
+	CommandDef switchCmd = CommandDef("toggle-switch", "Toggle a switch by --handle, --tag, or focused switch");
+	switchCmd.addOption("handle", "", "ID", "Target switch handle");
+	switchCmd.addOption("tag", "", "TAG", "Target switch tag");
+	switchCmd.addOption("checked", "", "BOOL", "Optional target checked state (true/false)");
+	root.addSubcommand(switchCmd);
+
 	root.addSubcommand(CommandDef("telemetry", "Fetch process, telemetry, and watchdog snapshot"));
 	root.addSubcommand(CommandDef("audit", "Run live LayoutAudit against the target UI"));
 	root.addSubcommand(CommandDef("goals", "Evaluate registered goals against live metrics"));
 	root.addSubcommand(CommandDef("quit", "Request clean application shutdown"));
-	root.addSubcommand(CommandDef("diff", "Compare two PNG images offline with optional ROI and pixel-change bounds").addOption("roi", "", "X,Y,W,H", "Restrict diff to region x,y,w,h").addOption("min-changed", "", "N", "Fail if changed pixels < N").addOption("max-changed", "", "N", "Fail if changed pixels > N").addOption("tolerance", "", "T", f"Per-channel tolerance in 0..{MAX_CHANNEL_TOLERANCE}", "0").addOption("out", "", "PATH", "Write visual diff PNG to path").addArg("before", "Before PNG path", true).addArg("after", "After PNG path", true));
-	root.addSubcommand(CommandDef("crop2x", "Crop a region and magnify 2x nearest-neighbor").addArg("input", "Input PNG path", true).addArg("x", "Left X", true).addArg("y", "Top Y", true).addArg("w", "Crop width", true).addArg("h", "Crop height", true).addArg("out", "Output PNG path", true));
-	root.addSubcommand(CommandDef("filmstrip", "Stitch PNG frames into a labeled contact sheet").addOption("cols", "", "C", "Columns per row", f"{FILMSTRIP_DEFAULT_COLS}").addOption("thumb-w", "", "W", "Thumbnail width", f"{FILMSTRIP_DEFAULT_THUMB_W}").addOption("thumb-h", "", "H", "Thumbnail height", f"{FILMSTRIP_DEFAULT_THUMB_H}").addArg("out", "Output PNG path", true).addArg("frames", "Input frames ([label=]path.png)", true, true));
-	root.addSubcommand(CommandDef("cuj", "Execute a JSON Critical User Journey script against the connected app").addArg("script", "Path to CUJ JSON script", true));
-	root.addSubcommand(CommandDef("run", "Launch an app in background mode, drive an optional CUJ script, and shut down cleanly").addOption("cuj", "", "SCRIPT", "Optional CUJ JSON script to execute").addArg("app", "Path to target application executable", true).addArg("appArgs", "Optional arguments forwarded to the app", false, true));
+
+	CommandDef diffCmd = CommandDef("diff", "Compare two PNG images offline with optional ROI and pixel-change bounds");
+	diffCmd.addOption("roi", "", "X,Y,W,H", "Restrict diff to region x,y,w,h");
+	diffCmd.addOption("min-changed", "", "N", "Fail if changed pixels < N");
+	diffCmd.addOption("max-changed", "", "N", "Fail if changed pixels > N");
+	diffCmd.addOption("tolerance", "", "T", f"Per-channel tolerance in 0..{MAX_CHANNEL_TOLERANCE}", "0");
+	diffCmd.addOption("out", "", "PATH", "Write visual diff PNG to path");
+	diffCmd.addArg("before", "Before PNG path", true);
+	diffCmd.addArg("after", "After PNG path", true);
+	root.addSubcommand(diffCmd);
+
+	CommandDef cropCmd = CommandDef("crop2x", "Crop a region and magnify 2x nearest-neighbor");
+	cropCmd.addArg("input", "Input PNG path", true);
+	cropCmd.addArg("x", "Left X", true);
+	cropCmd.addArg("y", "Top Y", true);
+	cropCmd.addArg("w", "Crop width", true);
+	cropCmd.addArg("h", "Crop height", true);
+	cropCmd.addArg("out", "Output PNG path", true);
+	root.addSubcommand(cropCmd);
+
+	CommandDef filmstripCmd = CommandDef("filmstrip", "Stitch PNG frames into a labeled contact sheet");
+	filmstripCmd.addOption("cols", "", "C", "Columns per row", f"{FILMSTRIP_DEFAULT_COLS}");
+	filmstripCmd.addOption("thumb-w", "", "W", "Thumbnail width", f"{FILMSTRIP_DEFAULT_THUMB_W}");
+	filmstripCmd.addOption("thumb-h", "", "H", "Thumbnail height", f"{FILMSTRIP_DEFAULT_THUMB_H}");
+	filmstripCmd.addArg("out", "Output PNG path", true);
+	filmstripCmd.addArg("frames", "Input frames ([label=]path.png)", true, true);
+	root.addSubcommand(filmstripCmd);
+
+	CommandDef cujCmd = CommandDef("cuj", "Execute a JSON Critical User Journey script against the connected app");
+	cujCmd.addArg("script", "Path to CUJ JSON script", true);
+	root.addSubcommand(cujCmd);
+
+	CommandDef runCmd = CommandDef("run", "Launch an app in background mode, drive an optional CUJ script, and shut down cleanly");
+	runCmd.addOption("cuj", "", "SCRIPT", "Optional CUJ JSON script to execute");
+	runCmd.addArg("app", "Path to target application executable", true);
+	runCmd.addArg("appArgs", "Optional arguments forwarded to the app", false, true);
+	root.addSubcommand(runCmd);
+
 	root.addSubcommand(CommandDef("mcp", "Serve stdio MCP JSON-RPC bridge forwarding to the connected UiDriver"));
 	return root;
 }
@@ -159,15 +264,9 @@ i32 runFilmstripCommand(ParsedArgs sub) {
 	Vector<string> labels = Vector<string>(pos.length - 1);
 	Vector<string> paths = Vector<string>(pos.length - 1);
 	for (i64 i = 1; i < pos.length; i += 1) {
-		string tok = pos[i];
-		i64 eq = tok.indexOf("=");
-		if (eq > 0 && eq + 1 < tok.length) {
-			labels.push(tok.slice(0, eq));
-			paths.push(tok.slice(eq + 1, tok.length));
-		} else {
-			labels.push(Path.stem(tok));
-			paths.push(tok);
-		}
+		var (lbl, p) = CujRunner.parseFilmstripEntry(pos[i]);
+		labels.push(lbl);
+		paths.push(p);
 	}
 	var (sw, sh) = CujRunner.composeFilmstripFromFiles(outPath, labels, paths, cols, thumbW, thumbH);
 	Map<string, JSONValue> obj = {"width": JSONValue.Int(sw), "height": JSONValue.Int(sh), "frames": JSONValue.Int(paths.length), "path": JSONValue.Text(outPath)};
@@ -207,6 +306,7 @@ ChildProcess spawnManagedApp(string appBin, Vector<string> appArgs, string sockP
 			child.kill(Signal.SIGTERM);
 		} catch (IError ignored) {}
 		Deadline grace = Clock.deadlineAfter(Duration.fromMillis(graceMs > 0 ? graceMs : 1));
+		i64 sleepMs = MANAGED_POLL_INITIAL_MS;
 		while (child.tryWait() == null) {
 			if (grace.isExpired) {
 				try {
@@ -214,7 +314,8 @@ ChildProcess spawnManagedApp(string appBin, Vector<string> appArgs, string sockP
 				} catch (IError ignored) {}
 				break;
 			}
-			Clock.sleepMillis(MANAGED_POLL_SLEEP_MS);
+			Clock.sleepMillis(sleepMs);
+			sleepMs = nextPollSleepMs(sleepMs);
 		}
 		child.wait();
 	} catch (IError ignored) {}
@@ -223,6 +324,7 @@ ChildProcess spawnManagedApp(string appBin, Vector<string> appArgs, string sockP
 DriverClient connectManagedApp(ChildProcess child, string appBin, string sockPath, i32 timeoutMs) {
 	Deadline waitSocket = Clock.deadlineAfter(Duration.fromMillis(i64(timeoutMs)));
 	string lastErr = "";
+	i64 sleepMs = MANAGED_POLL_INITIAL_MS;
 	while (true) {
 		i32? exited = child.tryWait();
 		if (exited != null) {
@@ -241,7 +343,8 @@ DriverClient connectManagedApp(ChildProcess child, string appBin, string sockPat
 			}
 			throw StateError(f"timed out waiting {timeoutMs}ms for driver socket '{sockPath}'");
 		}
-		Clock.sleepMillis(MANAGED_POLL_SLEEP_MS);
+		Clock.sleepMillis(sleepMs);
+		sleepMs = nextPollSleepMs(sleepMs);
 	}
 	throw StateError(f"timed out waiting {timeoutMs}ms for driver socket '{sockPath}'");
 }
@@ -291,12 +394,14 @@ i32 runManagedAppCommand(ParsedArgs sub, string? flagSock, i32 timeoutMs) {
 				client.close();
 			}
 			Deadline waitExit = Clock.deadlineAfter(Duration.fromMillis(i64(timeoutMs)));
+			i64 sleepMs = MANAGED_POLL_INITIAL_MS;
 			while (child.tryWait() == null) {
 				if (waitExit.isExpired) {
 					terminateAndReap(child, MANAGED_KILL_GRACE_MS);
 					throw StateError(f"application '{appBin}' did not exit within {timeoutMs}ms after quit");
 				}
-				Clock.sleepMillis(MANAGED_POLL_SLEEP_MS);
+				Clock.sleepMillis(sleepMs);
+				sleepMs = nextPollSleepMs(sleepMs);
 			}
 			i32 exitCode = child.wait();
 			if (exitCode != 0) {

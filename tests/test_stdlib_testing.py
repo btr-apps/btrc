@@ -498,6 +498,12 @@ void main() {
 		Expect.equal(wrapped[0].frameIndex, 14);
 		Expect.equal(wrapped[255].frameIndex, 269);
 		Expect.equalText(wrapped[255].symbolName, "outer_fn+0x30");
+		Expect.isTrue(wrapWd.symbolResolver != null);
+		wrapWd.symbolResolver = null;
+		Expect.isNull(wrapWd.symbolResolver);
+		Expect.equalText(wrapWd.stallEvents()[255].symbolName, "");
+		wrapWd.symbolResolver = sr;
+		Expect.equalText(wrapWd.stallEvents()[255].symbolName, "outer_fn+0x30");
 	} finally {
 		wrapWd.close();
 	}

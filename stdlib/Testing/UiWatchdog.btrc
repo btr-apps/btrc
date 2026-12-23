@@ -429,9 +429,7 @@ public class UiWatchdog implements IUiWatchdog {
 			try {
 				task?.join();
 			} catch (IError ignored) {}
-			try {
-				platformWatchClockClose(self.shared.watchFd);
-			} catch (IError ignored) {}
+			platformWatchClockClose(self.shared.watchFd);
 		}
 	}
 
@@ -507,10 +505,10 @@ public class UiWatchdog implements IUiWatchdog {
 		return self.shared.checkSample(nowNs);
 	}
 
-	/// Installs or replaces the binary `SymbolResolver` used to symbolicate stall addresses.
-	public void setSymbolResolver(SymbolResolver? resolver) {
-		self.resolver = resolver;
-	}
+	/// Binary `SymbolResolver` used to symbolicate stall addresses (`null` disables symbolication).
+	@inline @realtime public SymbolResolver? symbolResolver { get => self.resolver; set {
+		self.resolver = value;
+	} }
 
 	/// Parses symbols from raw executable bytes (`ELF64`/`Mach-O 64`/`PE/COFF`) and installs them for stall symbolication.
 	public void loadSymbolsFromBinary(MemoryRange<u8> binaryBytes) {

@@ -1,4 +1,10 @@
-//! Apple POSIX watchdog clock hooks (`mach_continuous_time` `@send` monotonic clock and `mach_timebase_info`).
+//! Apple POSIX watchdog clock forwarding shim importing `Library.Testing.PosixAppleClock`.
 
-@render("file", body = "//! Generated Apple POSIX watchdog clock hooks (`mach_continuous_time`, `mach_timebase_info`). Do not edit.\n\nimport Library.System.RawPosix;\nimport Library.Testing.RawAppleClock;\n\nconst i64 APPLE_WATCH_MAX_SLEEP_MS = 500;\nconst i64 MICROS_PER_MILLI = 1000;\n\n/// Initializes Apple watchdog clock timing, returning `(watchFd = -1, numer, denom)` via `mach_timebase_info`.\n(i32, u64, u64) posixWatchClockOpen(i64 sliceMs) {{\n\tMachTimebaseInfo tb = MachTimebaseInfo();\n\ttry {{\n\t\tmach_timebase_info(tb);\n\t\tu64 num = u64(tb.numer());\n\t\tu64 den = u64(tb.denom());\n\t\tif (num > 0 && den > 0) {{\n\t\t\treturn (-1, num, den);\n\t\t}}\n\t}} catch (IError ignored) {{}}\n\treturn (-1, 1, 1);\n}}\n\n/// Releases watchdog clock descriptor (no-op on Apple where `mach_continuous_time` uses no fd).\n@send void posixWatchClockClose(i32 fd) {{}}\n\n/// Sleeps one watchdog poll slice on Apple via `usleep` (elapsed time is measured from `mach_continuous_time`).\n@send u64 posixWatchWaitSliceSend(i32 fd, i64 sliceMs, MemoryRange<u8> scratchBytes, MemoryRange<u64> scratchU64) {{\n\tif (sliceMs > 0) {{\n\t\ti64 step = Math.min(sliceMs, APPLE_WATCH_MAX_SLEEP_MS);\n\t\ttry {{\n\t\t\tusleep(u32(step * MICROS_PER_MILLI));\n\t\t}} catch (PlatformError ignored) {{}}\n\t}}\n\treturn 0;\n}}\n\n/// Thread-safe (`@send`) monotonic kernel tick counter via `mach_continuous_time()`.\n@send u64? posixWatchReadTicksSend() {{\n\treturn mach_continuous_time();\n}}\n")
+@render("file", body = "{@header}\n\n{@forward}\n")
 render file;
+
+@render("header", body = "//! Generated Apple POSIX watchdog clock shim. Do not edit.\n\nimport Library.Testing.PosixAppleClock;")
+render header;
+
+@render("forward", body = "class PosixClockBackend extends PosixAppleClock {{}}")
+render forward;

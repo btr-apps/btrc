@@ -228,10 +228,15 @@ void main() {
 	ParsedArgs pOpt = CLIParser.parse(withDigitOpt, ["-2", "high"]);
 	Console.print(pFlag.hasFlag("one") && pFlag.positional(0) == null && pOpt.option("level") == "high");
 
-	// 3. Non-numeric short flags, bare "-.", and double-dash "--120" still reject strictly
+	// 3. Non-numeric short flags, malformed numeric flags (-1x, -2foo, -inf, -nan, -1e500), bare "-.", and "--120" reject strictly
 	bool rejectOk = failsCli(scroll, ["-."], "unknown flag '-.'")
 		&& failsCli(scroll, ["-x"], "unknown flag '-x'")
-		&& failsCli(scroll, ["--120"], "unknown flag '--120'");
+		&& failsCli(scroll, ["--120"], "unknown flag '--120'")
+		&& failsCli(scroll, ["-1x"], "unknown flag '-1'")
+		&& failsCli(scroll, ["-2foo"], "unknown flag '-2'")
+		&& failsCli(scroll, ["-inf"], "unknown flag '-i'")
+		&& failsCli(scroll, ["-nan"], "unknown flag '-n'")
+		&& failsCli(scroll, ["-1e500"], "unknown flag '-1'");
 	Console.print(rejectOk);
 }
 """)

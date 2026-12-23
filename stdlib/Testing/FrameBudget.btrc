@@ -1,0 +1,35 @@
+//! Dynamic live-Hz frame budget and hitch threshold math helpers (VRR, high-Hz, VR).
+
+import Library.Core.Time.Duration;
+
+const f64 MAX_BUDGET_NANOS_F64 = 9000000000000000000.0;
+
+/// Live display refresh-rate frame budget calculations.
+public class FrameBudget {
+	/// Computes the single-frame budget in nanoseconds (`round(1e9 / refreshHz)`) for any live finite positive `refreshHz` (VRR, high-Hz, VR).
+	@range(min = 1) public static i64 nanosForHz(f64 refreshHz) {
+		if (!Math.isFinite(refreshHz) || refreshHz <= 0.0 || refreshHz > f64(NANOS_PER_SECOND)) {
+			throw InvalidArgumentError("displayRefreshHz must be finite and in (0, 1e9]");
+		}
+		f64 rawNs = f64(NANOS_PER_SECOND) / refreshHz;
+		if (!Math.isFinite(rawNs) || rawNs >= MAX_BUDGET_NANOS_F64) {
+			throw InvalidArgumentError("displayRefreshHz produces frame budget outside i64 nanosecond range");
+		}
+		i64 ns = i64(Math.round(rawNs));
+		return ns >= 1 ? ns : 1;
+	}
+
+	/// Computes a hitch detection threshold in nanoseconds (`round((1e9 / refreshHz) * multiplier)`) for live `refreshHz` and `multiplier >= 1.0`.
+	@range(min = 1) public static i64 hitchThresholdNanos(f64 refreshHz, f64 multiplier = 1.5) {
+		i64 budget = FrameBudget.nanosForHz(refreshHz);
+		if (!Math.isFinite(multiplier) || multiplier < 1.0) {
+			throw InvalidArgumentError("hitch threshold multiplier must be finite and >= 1.0");
+		}
+		f64 rawNs = (f64(NANOS_PER_SECOND) / refreshHz) * multiplier;
+		if (!Math.isFinite(rawNs) || rawNs >= MAX_BUDGET_NANOS_F64) {
+			throw InvalidArgumentError("hitch threshold exceeds i64 nanosecond range");
+		}
+		i64 ns = i64(Math.round(rawNs));
+		return ns >= budget ? ns : budget;
+	}
+}

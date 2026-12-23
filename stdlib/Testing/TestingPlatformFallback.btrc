@@ -1,0 +1,85 @@
+//! Portable non-POSIX fallback platform backend for `Library.Testing` (Windows/Web cross-compilation).
+
+/// Portable fallback runtime services backing `Library.Testing.PlatformBridge` on non-POSIX targets.
+class TestingPlatformFallback {
+	/// Whether the active target supports preemptive background OS threads.
+	@inline @realtime static bool hasBackgroundThreads() {
+		return false;
+	}
+
+	/// Monotonic clock fallback reading in nanoseconds.
+	@inline @realtime static i64 monotonicNanos() {
+		return 0;
+	}
+
+	/// Portable fallback watchdog clock initializer returning `(-1, 1, 1)`.
+	@inline @realtime static (i32, u64, u64) watchClockOpen(i64 sliceMs) {
+		return (-1, 1, 1);
+	}
+
+	/// Portable fallback watchdog clock close no-op.
+	@inline @realtime @noThrow @send static void watchClockClose(i32 fd) {}
+
+	/// Portable fallback watchdog slice wait no-op.
+	@inline @realtime @send static u64 watchWaitSliceSend(i32 fd, i64 sliceMs, MemoryRange<u8> scratchBytes, MemoryRange<u64> scratchU64) {
+		return 0;
+	}
+
+	/// Thread-safe (`@send`) portable fallback monotonic tick counter.
+	@inline @realtime @send static u64? watchReadTicksSend() {
+		return null;
+	}
+
+	/// Reads environment variable `name`, returning `null` on fallback targets.
+	@inline @realtime static string? getEnv(string name) {
+		return null;
+	}
+
+	/// Reads boolean environment variable `name`, returning `defaultValue` on fallback targets.
+	@inline @realtime static bool getEnvBool(string name, bool defaultValue = false) {
+		return defaultValue;
+	}
+
+	/// Writes UTF-8 `text` to `path` (unsupported on fallback target).
+	static void writeText(string path, string text) {
+		throw StateError(f"filesystem write unsupported on this target: {path}");
+	}
+
+	/// Reads UTF-8 text from `path` (unsupported on fallback target).
+	static string readText(string path) {
+		throw StateError(f"filesystem read unsupported on this target: {path}");
+	}
+
+	/// Writes raw bytes `data` to `path` (unsupported on fallback target).
+	static void writeBytes(string path, MemoryRange<u8> data) {
+		throw StateError(f"filesystem write unsupported on this target: {path}");
+	}
+
+	/// Reads raw bytes from `path` (unsupported on fallback target).
+	static MemoryRange<u8> readBytes(string path) {
+		throw StateError(f"filesystem read unsupported on this target: {path}");
+	}
+
+	/// Returns `false` on fallback targets.
+	@inline @realtime static bool fileExists(string path) {
+		return false;
+	}
+
+	/// Returns `false` on fallback targets.
+	@inline @realtime static bool isSymlink(string path) {
+		return false;
+	}
+
+	/// Temp directory creation (unsupported on fallback target).
+	static string makeTempDir(string prefix) {
+		throw StateError(f"temp directory creation unsupported on this target: {prefix}");
+	}
+
+	/// Directory creation (unsupported on fallback target).
+	static void createDirAll(string path) {
+		throw StateError(f"directory creation unsupported on this target: {path}");
+	}
+
+	/// Recursive directory removal (no-op on fallback target).
+	@inline @realtime static void removeDirAll(string path) {}
+}

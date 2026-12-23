@@ -110,6 +110,18 @@ public class CujRunner {
 		return (zoomed.width, zoomed.height);
 	}
 
+	/// Parses a `"[label=]path"` filmstrip entry into `(label, path)`, defaulting `label` to `Path.stem(path)`.
+	public static (string, string) parseFilmstripEntry(string entry) {
+		i64 eq = entry.indexOf("=");
+		if (eq > 0 && eq + 1 < entry.length) {
+			string prefix = entry.slice(0, eq);
+			if (!prefix.contains("/") && !prefix.contains("\\")) {
+				return (prefix, entry.slice(eq + 1, entry.length));
+			}
+		}
+		return (Path.stem(entry), entry);
+	}
+
 	/// Decodes `imagePaths`, stitches a labeled contact sheet via `ImageDiff.composeFilmstrip`, writes `outPath`, and returns `(sheetW, sheetH)`.
 	public static (i64, i64) composeFilmstripFromFiles(string outPath, Vector<string> labels, Vector<string> imagePaths, i64 cols = FILMSTRIP_DEFAULT_COLS, i64 thumbW = FILMSTRIP_DEFAULT_THUMB_W, i64 thumbH = FILMSTRIP_DEFAULT_THUMB_H) {
 		validateDriverOutputPath(outPath);
@@ -364,14 +376,9 @@ public class CujRunner {
 		for (i64 i = 0; i < frameVals.length; i += 1) {
 			string? entryStr = JSON.asString(frameVals[i]);
 			if (entryStr != null) {
-				i64 eq = entryStr.indexOf("=");
-				if (eq > 0 && eq + 1 < entryStr.length) {
-					labels.push(entryStr.slice(0, eq));
-					paths.push(entryStr.slice(eq + 1, entryStr.length));
-				} else {
-					labels.push(Path.stem(entryStr));
-					paths.push(entryStr);
-				}
+				var (lbl, p) = CujRunner.parseFilmstripEntry(entryStr);
+				labels.push(lbl);
+				paths.push(p);
 				continue;
 			}
 			Map<string, JSONValue>? entryObj = JSON.asObject(frameVals[i]);
@@ -487,13 +494,14 @@ public class CujRunner {
 				throw InvalidArgumentError("CUJ diff 'maxChanged' must be non-negative");
 			}
 			ImageDiffResult res = CujRunner.diffPngFiles(a, b, roi, i32(tol), CujRunner.optStr(step, "out"));
+			JSONValue resJson = res.toJSONValue();
 			if (minChanged != null && res.changedPixels < minChanged) {
-				throw AssertionError("cuj.diff", f"changedPixels >= {minChanged}", f"{res.changedPixels}", f"{a} vs {b}");
+				return (CujRunner.withStepFailure(resJson, f"diff changedPixels {res.changedPixels} < minChanged {minChanged} ({a} vs {b})"), false);
 			}
 			if (maxChanged != null && res.changedPixels > maxChanged) {
-				throw AssertionError("cuj.diff", f"changedPixels <= {maxChanged}", f"{res.changedPixels}", f"{a} vs {b}");
+				return (CujRunner.withStepFailure(resJson, f"diff changedPixels {res.changedPixels} > maxChanged {maxChanged} ({a} vs {b})"), false);
 			}
-			return (res.toJSONValue(), true);
+			return (resJson, true);
 		} else if (op == "crop2x") {
 			var (ow, oh) = CujRunner.crop2xPngFile(CujRunner.reqStr(step, "input"), CujRunner.reqInt(step, "x"), CujRunner.reqInt(step, "y"), CujRunner.reqInt(step, "width"), CujRunner.reqInt(step, "height"), CujRunner.reqStr(step, "out"));
 			return (JSONValue.Object({"width": JSONValue.Int(ow), "height": JSONValue.Int(oh)}), true);

@@ -276,15 +276,22 @@ public class ParsedArgs {
 
 /// Strict parser and help formatter for `CommandDef`.
 public class CLIParser {
-	private static bool looksLikeNegativeNumber(string arg) {
-		if (arg.length < 2 || arg.byteAt(0) != '-') {
+	@inline @noThrow private static bool looksLikeNegativeNumber(string arg) {
+		i64 len = arg.length;
+		i64 first = 0;
+		i64 second = 1;
+		if (first >= len || second >= len) {
 			return false;
 		}
-		u8 next = arg.byteAt(1);
-		if (next >= '0' && next <= '9') {
-			return true;
+		if (arg.byteAt(first) != '-') {
+			return false;
 		}
-		return next == '.' && arg.length >= 3 && arg.byteAt(2) >= '0' && arg.byteAt(2) <= '9';
+		u8 next = arg.byteAt(second);
+		if (!((next >= '0' && next <= '9') || next == '.')) {
+			return false;
+		}
+		f64? n = arg.parseF64();
+		return n != null && Math.isFinite(n);
 	}
 
 	/// Parses `args` (excluding argv[0]) against `def`, throwing `CLIError` on invalid input.

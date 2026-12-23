@@ -236,7 +236,16 @@ public class McpServer {
 		return JSON.stringify(JSONValue.Object(env), sortKeys = true);
 	}
 
-	private static bool isDriverTool(string name) {
+	@noThrow private static bool isDriverTool(string name) {
+		if (name == "inspect" || name == "screenshot" || name == "click" || name == "drag") {
+			return true;
+		}
+		if (name == "textInput" || name == "keyPress" || name == "resize" || name == "scroll") {
+			return true;
+		}
+		if (name == "layoutAudit" || name == "telemetry" || name == "goals" || name == "undo" || name == "redo") {
+			return true;
+		}
 		return name == "setTheme" || name == "setScale" || name == "setSlider" || name == "toggleSwitch";
 	}
 
@@ -246,7 +255,92 @@ public class McpServer {
 	}
 
 	private static Vector<JSONValue> driverToolSpecs() {
-		return [McpServer.driverToolSpec("setTheme", "Switch target appearance theme (light, dark, high_contrast)", CommandSchema().param("mode", ParamKind.String, true, "Theme mode: light, dark, or high_contrast")), McpServer.driverToolSpec("setScale", "Update target display backing scale factor", CommandSchema().param("scale", ParamKind.Number, true, "Display backing scale factor in (0, 8]")), McpServer.driverToolSpec("setSlider", "Set a slider control value by handle, tag, or focused slider", CommandSchema().param("value", ParamKind.Number, true, "Target numeric slider value").param("handle", ParamKind.Int, false, "Target slider node handle").param("tag", ParamKind.String, false, "Target slider node tag").param("commit", ParamKind.Bool, false, "Whether to commit the slider value (default true)")), McpServer.driverToolSpec("toggleSwitch", "Toggle a switch control by handle, tag, or focused switch", CommandSchema().param("handle", ParamKind.Int, false, "Target switch node handle").param("tag", ParamKind.String, false, "Target switch node tag").param("checked", ParamKind.Bool, false, "Optional desired checked state"))];
+		Vector<JSONValue> specs = Vector<JSONValue>(17);
+
+		CommandSchema inspectSchema = CommandSchema();
+		inspectSchema.param("handle", ParamKind.Int, false, "Target node handle");
+		inspectSchema.param("tag", ParamKind.String, false, "Target node tag");
+		specs.push(McpServer.driverToolSpec("inspect", "Inspect full UI tree or a single node by handle or tag", inspectSchema));
+
+		CommandSchema screenshotSchema = CommandSchema();
+		screenshotSchema.param("path", ParamKind.String, false, "Optional output PNG path");
+		specs.push(McpServer.driverToolSpec("screenshot", "Capture target framebuffer PNG, optionally writing it to path", screenshotSchema));
+
+		CommandSchema clickSchema = CommandSchema();
+		clickSchema.param("handle", ParamKind.Int, false, "Target node handle");
+		clickSchema.param("tag", ParamKind.String, false, "Target node tag");
+		clickSchema.param("x", ParamKind.Number, false, "Logical X coordinate");
+		clickSchema.param("y", ParamKind.Number, false, "Logical Y coordinate");
+		specs.push(McpServer.driverToolSpec("click", "Click a node by handle or tag, or click logical coordinates (x, y)", clickSchema));
+
+		CommandSchema dragSchema = CommandSchema();
+		dragSchema.param("x0", ParamKind.Number, true, "Start logical X coordinate");
+		dragSchema.param("y0", ParamKind.Number, true, "Start logical Y coordinate");
+		dragSchema.param("x1", ParamKind.Number, true, "End logical X coordinate");
+		dragSchema.param("y1", ParamKind.Number, true, "End logical Y coordinate");
+		dragSchema.param("steps", ParamKind.Int, false, f"Interpolated move steps in 1..{CLIENT_MAX_DRAG_STEPS} (default {CLIENT_DEFAULT_DRAG_STEPS})");
+		specs.push(McpServer.driverToolSpec("drag", "Synthesize a pointer drag gesture from (x0, y0) to (x1, y1)", dragSchema));
+
+		CommandSchema textSchema = CommandSchema();
+		textSchema.param("text", ParamKind.String, true, "Text payload to enter");
+		textSchema.param("handle", ParamKind.Int, false, "Target text field node handle");
+		textSchema.param("tag", ParamKind.String, false, "Target text field node tag");
+		specs.push(McpServer.driverToolSpec("textInput", "Send text input to a text field by handle, tag, or resolved focus target", textSchema));
+
+		CommandSchema keySchema = CommandSchema();
+		keySchema.param("chord", ParamKind.String, true, "Key chord string");
+		specs.push(McpServer.driverToolSpec("keyPress", "Dispatch a key chord shortcut such as Primary+Z or Tab", keySchema));
+
+		CommandSchema resizeSchema = CommandSchema();
+		resizeSchema.param("width", ParamKind.Number, true, "Logical viewport width in 1..8192");
+		resizeSchema.param("height", ParamKind.Number, true, "Logical viewport height in 1..8192");
+		specs.push(McpServer.driverToolSpec("resize", "Resize the target logical viewport", resizeSchema));
+
+		CommandSchema scrollSchema = CommandSchema();
+		scrollSchema.param("deltaY", ParamKind.Number, true, "Vertical scroll delta");
+		scrollSchema.param("deltaX", ParamKind.Number, false, "Horizontal scroll delta (default 0)");
+		scrollSchema.param("handle", ParamKind.Int, false, "Target viewport node handle");
+		scrollSchema.param("tag", ParamKind.String, false, "Target viewport node tag");
+		specs.push(McpServer.driverToolSpec("scroll", "Dispatch a scroll event to a viewport by handle, tag, or resolved target", scrollSchema));
+
+		CommandSchema auditSchema = CommandSchema();
+		auditSchema.param("viewportWidth", ParamKind.Number, false, "Optional override viewport width");
+		auditSchema.param("viewportHeight", ParamKind.Number, false, "Optional override viewport height");
+		auditSchema.param("minHitTargetPx", ParamKind.Number, false, "Minimum interactive hit target size in pixels");
+		auditSchema.param("maxChromeRatio", ParamKind.Number, false, "Maximum chrome-to-viewport area ratio");
+		specs.push(McpServer.driverToolSpec("layoutAudit", "Run a live LayoutAudit pass against the target UI tree", auditSchema));
+
+		specs.push(McpServer.driverToolSpec("telemetry", "Fetch live process metrics, frame telemetry summary, and watchdog status", CommandSchema()));
+
+		CommandSchema goalsSchema = CommandSchema();
+		goalsSchema.param("measurements", ParamKind.Object, false, "Optional extra numeric metric measurements");
+		specs.push(McpServer.driverToolSpec("goals", "Evaluate registered application goals against live metrics", goalsSchema));
+
+		specs.push(McpServer.driverToolSpec("undo", "Undo the latest command in application history", CommandSchema()));
+		specs.push(McpServer.driverToolSpec("redo", "Redo the most recently undone command in application history", CommandSchema()));
+
+		CommandSchema themeSchema = CommandSchema();
+		themeSchema.param("mode", ParamKind.String, true, "Theme mode: light, dark, or high_contrast");
+		specs.push(McpServer.driverToolSpec("setTheme", "Switch target appearance theme (light, dark, high_contrast)", themeSchema));
+
+		CommandSchema scaleSchema = CommandSchema();
+		scaleSchema.param("scale", ParamKind.Number, true, "Display backing scale factor in (0, 8]");
+		specs.push(McpServer.driverToolSpec("setScale", "Update target display backing scale factor", scaleSchema));
+
+		CommandSchema sliderSchema = CommandSchema();
+		sliderSchema.param("value", ParamKind.Number, true, "Target numeric slider value");
+		sliderSchema.param("handle", ParamKind.Int, false, "Target slider node handle");
+		sliderSchema.param("tag", ParamKind.String, false, "Target slider node tag");
+		sliderSchema.param("commit", ParamKind.Bool, false, "Whether to commit the slider value (default true)");
+		specs.push(McpServer.driverToolSpec("setSlider", "Set a slider control value by handle, tag, or focused slider", sliderSchema));
+
+		CommandSchema switchSchema = CommandSchema();
+		switchSchema.param("handle", ParamKind.Int, false, "Target switch node handle");
+		switchSchema.param("tag", ParamKind.String, false, "Target switch node tag");
+		switchSchema.param("checked", ParamKind.Bool, false, "Optional desired checked state");
+		specs.push(McpServer.driverToolSpec("toggleSwitch", "Toggle a switch control by handle, tag, or focused switch", switchSchema));
+
+		return specs;
 	}
 
 	private static JSONValue augmentToolsList(JSONValue listed) {
@@ -259,7 +353,8 @@ public class McpServer {
 		if (toolsArr == null) {
 			return listed;
 		}
-		Vector<JSONValue> merged = Vector<JSONValue>(toolsArr.length + 4);
+		Vector<JSONValue> driverSpecs = McpServer.driverToolSpecs();
+		Vector<JSONValue> merged = Vector<JSONValue>(toolsArr.length + driverSpecs.length);
 		Set<string> existing = Set<string>();
 		for item in toolsArr {
 			merged.push(item);
@@ -274,7 +369,7 @@ public class McpServer {
 				}
 			}
 		}
-		for spec in McpServer.driverToolSpecs() {
+		for spec in driverSpecs {
 			Map<string, JSONValue>? specObj = JSON.asObject(spec);
 			string? sName = null;
 			if (specObj != null) {

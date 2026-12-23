@@ -878,7 +878,11 @@ i32 main(Vector<string> args) {
                 drive("key", "Primary+Z")
                 crop_out = json.loads(drive("crop2x", str(after_png), "0", "0", "40", "30", str(crop_png)).stdout)
                 self.assertEqual((crop_out["width"], crop_out["height"]), (80, 60))
-                self.assertEqual(json.loads(drive("filmstrip", str(strip_png), f"before={before_png}", f"after={after_png}", "--cols", "2", "--thumb-w", "120", "--thumb-h", "80").stdout)["frames"], 2)
+                eq_dir = td / "k=v"
+                eq_dir.mkdir()
+                eq_png = eq_dir / "shot.png"
+                shutil.copyfile(before_png, eq_png)
+                self.assertEqual(json.loads(drive("filmstrip", str(strip_png), f"before={before_png}", str(eq_png), "--cols", "2", "--thumb-w", "120", "--thumb-h", "80").stdout)["frames"], 2)
                 self.assertTrue(json.loads(drive("telemetry").stdout)["attached"] and json.loads(drive("audit").stdout)["passed"] and json.loads(drive("goals").stdout)["report"]["all_passed"])
 
                 # CUJ script: diff ROI + filmstrip + audit/goals assertions (assertPassed & maxViolations)
@@ -896,8 +900,20 @@ i32 main(Vector<string> args) {
                 soft_cuj = td / "soft_audit.json"
                 soft_cuj.write_text(json.dumps({"name": "soft_audit", "steps": [{"op": "resize", "width": 140, "height": 120}, {"op": "audit", "assertPassed": False}, {"op": "resize", "width": 640, "height": 400}, {"op": "goals", "assertPassed": True}]}))
                 self.assertTrue(json.loads(drive("cuj", str(soft_cuj)).stdout)["passed"])
+                fail_diff_cuj = td / "fail_diff.json"
+                fail_diff_cuj.write_text(json.dumps({"name": "fail_diff", "steps": [
+                    {"op": "diff", "before": str(before_png), "after": str(after_png), "maxChanged": 0},
+                    {"op": "diff", "before": str(before_png), "after": str(after_png), "minChanged": 999999},
+                ]}))
+                fail_diff_out = json.loads(drive("cuj", str(fail_diff_cuj), expect_rc=1).stdout)
+                self.assertFalse(fail_diff_out["passed"])
+                self.assertEqual(fail_diff_out["failed_steps"], 2)
+                self.assertFalse(fail_diff_out["results"][0]["step_passed"])
+                self.assertIn("maxChanged", fail_diff_out["results"][0]["assertion_error"])
+                self.assertFalse(fail_diff_out["results"][1]["step_passed"])
+                self.assertIn("minChanged", fail_diff_out["results"][1]["assertion_error"])
 
-                # stdio MCP bridge (Content-Length + NDJSON) + built-in driver tools (setTheme/setScale/setSlider/toggleSwitch)
+                # stdio MCP bridge (Content-Length + NDJSON) + full UiDriver tool catalog
                 mcp_in = b"".join([
                     _frame_mcp({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
                     _frame_mcp({"jsonrpc": "2.0", "method": "notifications/initialized"}),
@@ -905,13 +921,27 @@ i32 main(Vector<string> args) {
                     _frame_mcp({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "app.set_accent", "arguments": {"active": True}}}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "setTheme", "arguments": {"mode": "light"}}}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 5, "method": "setScale", "params": {"scale": 1.0}}),
+                    _frame_mcp({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "inspect", "arguments": {"tag": "stage_panel"}}}),
+                    _frame_mcp({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "telemetry", "arguments": {}}}),
+                    _frame_mcp({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "layoutAudit", "arguments": {}}}),
+                    _frame_mcp({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "undo", "arguments": {}}}),
                 ])
                 mcp_cl = subprocess.run([drive_bin, "--sock", str(sock), "mcp"], input=mcp_in, capture_output=True, timeout=20, env=bg_env)
                 self.assertEqual(mcp_cl.returncode, 0, mcp_cl.stderr)
                 cl_msgs = _parse_framed_mcp(mcp_cl.stdout)
-                self.assertEqual([m["id"] for m in cl_msgs], [1, 2, 3, 4, 5])
-                self.assertTrue({"app.set_accent", "setTheme", "setScale", "setSlider", "toggleSwitch"} <= {t["name"] for t in cl_msgs[1]["result"]["tools"]})
+                self.assertEqual([m["id"] for m in cl_msgs], [1, 2, 3, 4, 5, 6, 7, 8, 9])
+                expected_tools = {
+                    "app.set_accent",
+                    "inspect", "screenshot", "click", "drag", "textInput", "keyPress", "resize", "scroll",
+                    "layoutAudit", "telemetry", "goals", "undo", "redo",
+                    "setTheme", "setScale", "setSlider", "toggleSwitch",
+                }
+                self.assertTrue(expected_tools <= {t["name"] for t in cl_msgs[1]["result"]["tools"]})
                 self.assertTrue(cl_msgs[2]["result"]["result"]["active"] and cl_msgs[3]["result"]["result"]["mode"] == "light" and cl_msgs[4]["result"]["backing_scale"] == 1.0)
+                self.assertEqual(cl_msgs[5]["result"]["result"]["node"]["tag"], "stage_panel")
+                self.assertTrue(cl_msgs[6]["result"]["result"]["attached"])
+                self.assertTrue(cl_msgs[7]["result"]["result"]["passed"])
+                self.assertTrue(cl_msgs[8]["result"]["result"])
                 for bad_conn in (("ping", "extra"), ("inspect", "--handle", "9223372036854775808"), ("drag", "0", "0", "10", "10", "999")):
                     drive(*bad_conn, expect_rc=1)
 
