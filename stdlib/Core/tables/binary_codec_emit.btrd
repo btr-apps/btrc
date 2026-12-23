@@ -1,0 +1,28 @@
+//! Reusable renderer generating safe bounds-checked binary packet/header classes from `binary_codec.btrd`.
+
+@render("file", body = "//! Generated binary packet and header codecs. Do not edit.\n\nimport Library.Core.Bytes.CodecOps;\nimport Library.Core.Error;\nimport Library.Core.MemoryRange;\n\n{@packets}\n")
+render file;
+
+@render("packets", each = "packet", sep = "\n\n", body = "/// {doc|Binary packet codec.}\npublic class {name} {{\n{@field_decls}\n\n\tpublic {name}({@ctor_params}) {{\n{@ctor_assigns}\n\t}}\n\n\t/// Encoded wire size of `{name}` in bytes.\n\t@inline @realtime public static i64 byteSize() {{\n\t\treturn {size};\n\t}}\n\n\t/// Decodes `{name}` from `buf` starting at `baseOffset` with subtraction-safe bounds and invariant checks.\n\tpublic static {name} decode(MemoryRange<u8> buf, i64 baseOffset = 0) {{\n\t\tif (baseOffset < 0 || baseOffset > buf.length || buf.length - baseOffset < {size}) {{\n\t\t\tthrow FormatError(\"{name}: truncated buffer\");\n\t\t}}\n{@field_reads}{@field_checks}\t\treturn {name}({@ctor_args});\n\t}}\n\n\t/// Encodes `{name}` into `buf` starting at `baseOffset` with subtraction-safe bounds checking.\n\tpublic void encodeInto(MemoryRange<u8> buf, i64 baseOffset = 0) {{\n\t\tif (baseOffset < 0 || baseOffset > buf.length || buf.length - baseOffset < {size}) {{\n\t\t\tthrow FormatError(\"{name}: output buffer too small\");\n\t\t}}\n{@field_writes}\t}}\n\n\t/// Allocates a fresh `{size}`-byte buffer and encodes `{name}` into it.\n\tpublic MemoryRange<u8> encode() {{\n\t\tMemoryRange<u8> out = MemoryRange.allocate<u8>({size});\n\t\tself.encodeInto(out, 0);\n\t\treturn out;\n\t}}\n}}")
+render packets;
+
+@render("field_decls", each = ".field", sort = "offset", sep = "\n", body = "\tpublic {type} {name};")
+render field_decls;
+
+@render("ctor_params", each = ".field", sort = "offset", sep = ", ", body = "{type} {name}")
+render ctor_params;
+
+@render("ctor_assigns", each = ".field", sort = "offset", sep = "\n", body = "\t\tself.{name} = {name};")
+render ctor_assigns;
+
+@render("field_reads", each = ".field", sort = "offset", sep = "", body = "\t\t{type} v_{name} = CodecOps.read_{type}_{endian|le}(buf, baseOffset + {offset});\n")
+render field_reads;
+
+@render("field_checks", each = ".field", sort = "offset", filter = "check", sep = "", body = "\t\tif (v_{name} != {type}({check})) {{\n\t\t\tthrow FormatError(\"{parent}.{name}: magic or invariant mismatch\");\n\t\t}}\n")
+render field_checks;
+
+@render("ctor_args", each = ".field", sort = "offset", sep = ", ", body = "v_{name}")
+render ctor_args;
+
+@render("field_writes", each = ".field", sort = "offset", sep = "", body = "\t\tCodecOps.write_{type}_{endian|le}(buf, baseOffset + {offset}, self.{name});\n")
+render field_writes;

@@ -1,0 +1,301 @@
+//! WorkScheduler: the single prioritized, generation-canceled background worker scheduler.
+//!
+//! Orders pending background jobs by priority (visibility and direction of motion) with FIFO
+//! tie-breaking via an O(log n) amortized intrusive skew heap, drops stale work in O(1) by
+//! atomic lane generation, blocks workers in the OS kernel at 0% idle CPU via `BlockingQueue`,
+//! and drains deterministically via `@closes shutdown()`.
+
+import Library.Core.Atomic;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Task;
+import Library.Core.Thread;
+import Library.Core.Vector;
+import Library.System.Sync;
+
+/// Coarse scheduling priority bands; lower numeric scores execute first.
+public enum WorkPriority : i32 { Critical = 0, Visible = 1, Prefetch = 2, Background = 3 }
+
+class ScheduledJob {
+	public i64 score;
+	public i64 seq;
+	public i64 lane;
+	public i64 generation;
+	public @send Function<void()> work;
+	public ScheduledJob? left = null;
+	public ScheduledJob? right = null;
+
+	public ScheduledJob(i64 score, i64 seq, i64 lane, i64 generation, @send Function<void()> work) {
+		self.score = score;
+		self.seq = seq;
+		self.lane = lane;
+		self.generation = generation;
+		self.work = work;
+	}
+}
+
+/// Shared OS-threaded background scheduler ordered by priority and canceled by lane generation.
+public class WorkScheduler {
+	Atomic<i32> guard;
+	Atomic<i32> stopping;
+	Atomic<i64> nextSeq;
+	Atomic<i64> completed;
+	Atomic<i64> droppedStale;
+	Atomic<i64> pending;
+	Vector<Atomic<i64>> laneGens;
+	ScheduledJob? heapRoot = null;
+	BlockingQueue<i64> doorbell;
+	Vector<VoidTask> workers;
+	bool closed = false;
+
+	/// Creates a scheduler with `workerCount` threads (`0` = `max(1, cpuCount - 1)`) and `laneCount` cancellation lanes.
+	public WorkScheduler(i64 workerCount = 0, i64 laneCount = 16) {
+		if (workerCount < 0 || laneCount < 1 || laneCount > 4096) {
+			throw InvalidArgumentError("invalid WorkScheduler workerCount or laneCount");
+		}
+		i64 nWorkers = workerCount == 0 ? Math.max(1, Thread.cpuCount() - 1) : workerCount;
+		if (nWorkers > 64) {
+			nWorkers = 64;
+		}
+		Vector<Atomic<i64>> gens = Vector<Atomic<i64>>(laneCount);
+		for (i64 i = 0; i < laneCount; i += 1) {
+			gens.push(Atomic<i64>(1));
+		}
+		self.guard = Atomic<i32>(0);
+		self.stopping = Atomic<i32>(0);
+		self.nextSeq = Atomic<i64>(0);
+		self.completed = Atomic<i64>(0);
+		self.droppedStale = Atomic<i64>(0);
+		self.pending = Atomic<i64>(0);
+		self.laneGens = gens;
+		self.doorbell = BlockingQueue<i64>();
+		self.workers = Vector<VoidTask>(nWorkers);
+		for (i64 w = 0; w < nWorkers; w += 1) {
+			self.workers.push(spawn(() => {
+				self.workerLoop();
+			}));
+		}
+	}
+
+	/// Number of background OS worker threads in this scheduler.
+	@inline @realtime @range(min = 0) public i64 workerCount { get => self.workers.length; }
+
+	/// Number of cancellation lanes in this scheduler.
+	@inline @realtime @range(min = 0) public i64 laneCount { get => self.laneGens.length; }
+
+	/// Number of jobs currently queued and awaiting execution.
+	@send public i64 pendingCount() {
+		return self.pending.get(MemoryOrder.Acquire);
+	}
+
+	/// Total number of jobs executed to completion.
+	@send public i64 completedCount() {
+		return self.completed.get(MemoryOrder.Acquire);
+	}
+
+	/// Total number of stale jobs dropped without running because their lane generation advanced.
+	@send public i64 droppedStaleCount() {
+		return self.droppedStale.get(MemoryOrder.Acquire);
+	}
+
+	@send private void acquireGuard() {
+		while (!self.guard.trySet(0, 1, MemoryOrder.Acquire)) {}
+	}
+
+	@send private void releaseGuard() {
+		self.guard.set(0, MemoryOrder.Release);
+	}
+
+	@send private static bool comesBefore(ScheduledJob a, ScheduledJob b) {
+		if (a.score != b.score) {
+			return a.score < b.score;
+		}
+		return a.seq < b.seq;
+	}
+
+	@send private static ScheduledJob? mergeHeaps(ScheduledJob? h1, ScheduledJob? h2) {
+		if (h1 == null) {
+			return h2;
+		}
+		if (h2 == null) {
+			return h1;
+		}
+		ScheduledJob a = h1;
+		ScheduledJob b = h2;
+		if (!WorkScheduler.comesBefore(a, b)) {
+			ScheduledJob tmp = a;
+			a = b;
+			b = tmp;
+		}
+		ScheduledJob root = a;
+		ScheduledJob cur = root;
+		ScheduledJob? other = b;
+		while (other != null) {
+			ScheduledJob? rightChild = cur.right;
+			cur.right = cur.left;
+			if (rightChild == null) {
+				cur.left = other;
+				break;
+			}
+			if (WorkScheduler.comesBefore(rightChild, other)) {
+				cur.left = rightChild;
+				cur = rightChild;
+			} else {
+				cur.left = other;
+				cur = other;
+				other = rightChild;
+			}
+		}
+		return root;
+	}
+
+	/// Reads the current generation counter for `lane`.
+	@send public i64 laneGeneration(i64 lane) {
+		if (lane < 0 || lane >= self.laneGens.length) {
+			throw IndexError(lane, self.laneGens.length);
+		}
+		return self.laneGens.get(lane).get(MemoryOrder.Acquire);
+	}
+
+	/// Atomically advances `lane`'s generation counter, canceling all queued jobs from older generations.
+	@send public i64 advanceGeneration(i64 lane) {
+		if (lane < 0 || lane >= self.laneGens.length) {
+			throw IndexError(lane, self.laneGens.length);
+		}
+		return self.laneGens.get(lane).add(1, MemoryOrder.SequentiallyConsistent) + 1;
+	}
+
+	/// Schedules `work` at fine-grained numeric `score` (lower runs first) under `(lane, generation)`.
+	/// Returns `false` and skips enqueueing if the scheduler is shutting down or `generation` is already stale.
+	@send public bool schedule(i64 score, i64 lane, i64 generation, @send Function<void()> work) {
+		if (lane < 0 || lane >= self.laneGens.length) {
+			throw IndexError(lane, self.laneGens.length);
+		}
+		if (self.stopping.get(MemoryOrder.Acquire) != 0) {
+			return false;
+		}
+		if (generation != self.laneGens.get(lane).get(MemoryOrder.Acquire)) {
+			self.droppedStale.add(1, MemoryOrder.Relaxed);
+			return false;
+		}
+		i64 seq = self.nextSeq.add(1, MemoryOrder.Relaxed);
+		ScheduledJob job = ScheduledJob(score, seq, lane, generation, work);
+		bool enqueued = false;
+		self.acquireGuard();
+		try {
+			if (self.stopping.get(MemoryOrder.Acquire) == 0) {
+				self.heapRoot = WorkScheduler.mergeHeaps(self.heapRoot, job);
+				self.pending.add(1, MemoryOrder.Release);
+				enqueued = true;
+			}
+		} finally {
+			self.releaseGuard();
+		}
+		if (!enqueued) {
+			return false;
+		}
+		return self.doorbell.push(1);
+	}
+
+	/// Convenience wrapper scheduling `work` at coarse `WorkPriority` band on `lane` at its current generation.
+	@send public bool submit(WorkPriority priority, @send Function<void()> work, i64 lane = 0, i64 subScore = 0) {
+		i64 gen = self.laneGeneration(lane);
+		i64 band = 0;
+		switch (priority) {
+			case WorkPriority.Critical:
+				band = 0;
+			case WorkPriority.Visible:
+				band = 1000000;
+			case WorkPriority.Prefetch:
+				band = 2000000;
+			case WorkPriority.Background:
+				band = 3000000;
+		}
+		return self.schedule(band + subScore, lane, gen, work);
+	}
+
+	@send private ScheduledJob? popNext() {
+		ScheduledJob? next = null;
+		self.acquireGuard();
+		try {
+			ScheduledJob? root = self.heapRoot;
+			if (root != null) {
+				next = root;
+				ScheduledJob? l = root.left;
+				ScheduledJob? r = root.right;
+				root.left = null;
+				root.right = null;
+				self.heapRoot = WorkScheduler.mergeHeaps(l, r);
+				self.pending.sub(1, MemoryOrder.Release);
+			}
+		} finally {
+			self.releaseGuard();
+		}
+		return next;
+	}
+
+	@send private void workerLoop() {
+		while (true) {
+			i64? tok = self.doorbell.pop();
+			if (tok == null) {
+				return;
+			}
+			ScheduledJob? item = self.popNext();
+			if (item == null) {
+				continue;
+			}
+			if (self.stopping.get(MemoryOrder.Acquire) != 0) {
+				continue;
+			}
+			if (item.generation != self.laneGens.get(item.lane).get(MemoryOrder.Acquire)) {
+				self.droppedStale.add(1, MemoryOrder.Relaxed);
+				continue;
+			}
+			try {
+				item.work();
+			} catch (IError ignored) {}
+			self.completed.add(1, MemoryOrder.Relaxed);
+		}
+	}
+
+	private void stopAll() {
+		if (self.closed) {
+			return;
+		}
+		self.closed = true;
+		self.stopping.set(1, MemoryOrder.SequentiallyConsistent);
+		try {
+			self.doorbell.close();
+		} catch (IError ignored) {}
+		for (i64 i = 0; i < self.workers.length; i += 1) {
+			try {
+				self.workers.get(i).join();
+			} catch (IError ignored) {}
+		}
+		self.acquireGuard();
+		try {
+			while (self.heapRoot != null) {
+				ScheduledJob? cur = self.heapRoot;
+				if (cur != null) {
+					ScheduledJob? l = cur.left;
+					ScheduledJob? r = cur.right;
+					cur.left = null;
+					cur.right = null;
+					self.heapRoot = WorkScheduler.mergeHeaps(l, r);
+				}
+			}
+			self.pending.set(0, MemoryOrder.Release);
+		} finally {
+			self.releaseGuard();
+		}
+	}
+
+	/// Stops accepting new work, wakes idle workers, and joins every worker thread cleanly.
+	@closes public void shutdown() {
+		self.stopAll();
+	}
+
+	~WorkScheduler() {
+		self.stopAll();
+	}
+}

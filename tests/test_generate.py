@@ -367,6 +367,46 @@ void main() {
         r_new = build(ren, self.store)
         self.assertTrue(any("t/new.btrd" in d and "totallyBogus" in d for d in r_new.diagnostics), r_new.diagnostics)
 
+    def test_reusable_binary_codec_schema_cross_package(self):
+        pkg = self._pkg("BinCodecApp", extra_deps="dependency Library.Core;\n")
+        _write(pkg, "btrc.toml",
+               '[[generate]]\nmodule = "BinCodecApp.Packets"\n'
+               'schema = ["@Library.Core:tables/binary_codec.btrd", "t/packets.btrd"]\n'
+               'template = "@Library.Core:tables/binary_codec_emit.btrd"\n')
+        _write(pkg, "t/packets.btrd",
+               '@row("packet", size = 16, doc = "Sample RIFF-like binary frame")\n'
+               'row SampleHeader;\n'
+               '@row("field", parent = "SampleHeader", offset = 0, type = "u32", endian = "be", check = "0x52494646")\n'
+               'row magic;\n'
+               '@row("field", parent = "SampleHeader", offset = 4, type = "u32", endian = "le")\n'
+               'row payloadSize;\n'
+               '@row("field", parent = "SampleHeader", offset = 8, type = "u16", endian = "le")\n'
+               'row channels;\n'
+               '@row("field", parent = "SampleHeader", offset = 10, type = "u16", endian = "be")\n'
+               'row flags;\n'
+               '@row("field", parent = "SampleHeader", offset = 12, type = "f32", endian = "le")\n'
+               'row gain;\n')
+        _write(pkg, "Main.btrc",
+               "import BinCodecApp.Packets;\n"
+               "import Library.Core.Math;\n"
+               "void main() {\n"
+               "\tSampleHeader h = SampleHeader(0x52494646, 1024, 2, 0x0102, 0.75);\n"
+               "\tMemoryRange<u8> raw = h.encode();\n"
+               "\tSampleHeader d = SampleHeader.decode(raw);\n"
+               "\tbool ok = SampleHeader.byteSize() == 16 && raw.length == 16 && d.magic == 0x52494646\n"
+               "\t\t&& d.payloadSize == 1024 && d.channels == 2 && d.flags == 0x0102\n"
+               "\t\t&& Math.absFloat(f64(d.gain) - 0.75) < 1e-6;\n"
+               "\tbool badMagic = false;\n"
+               "\traw[0] = 0;\n"
+               "\ttry { SampleHeader.decode(raw); } catch (FormatError e) { badMagic = true; }\n"
+               "\tbool badTrunc = false;\n"
+               "\ttry { SampleHeader.decode(raw.slice(0, 12)); } catch (FormatError e) { badTrunc = true; }\n"
+               "\tConsole.print(ok && badMagic && badTrunc);\n"
+               "}\n")
+        res = build(pkg, self.store)
+        self.assertEqual(res.diagnostics, [], res.diagnostics)
+        self.assertEqual(_run_exe(res.executable).strip(), "true")
+
 
 if __name__ == "__main__":
     unittest.main()
