@@ -1,0 +1,6 @@
+//! Declarative audio standard library: realtime lock-free primitives, unified DSP catalog and processors,
+//! topological signal graph, sample-accurate transport, WAV/FLAC codecs, and MIDI/MPE.
+
+package Library.Audio;
+
+dependency Library.Core;

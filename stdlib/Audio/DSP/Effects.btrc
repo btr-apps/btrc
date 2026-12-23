@@ -1,0 +1,870 @@
+//! Effects: real `@dsp` stereo processors for all 26 `DspCatalog` studio and guitar-pedal effects
+//! plus zero-allocation `EffectChain` with bit-exact live-vs-offline parity.
+//! ```btrc ignore
+//! import Library.Audio.DspCatalog;
+//! import Library.Audio.DSP.Effects;
+//! import Library.Core.MemoryRange;
+//!
+//! void main() {
+//! 	EffectChain chain = EffectChain();
+//! 	EffectProcessor g = EffectProcessor(EffectKind.Gain, 48000.0);
+//! 	g[SLOT_Gain_gain_db] = 6.0206;
+//! 	chain.add(g);
+//! 	MemoryRange<f32> l = MemoryRange.allocate<f32>(4);
+//! 	MemoryRange<f32> r = MemoryRange.allocate<f32>(4);
+//! 	l[0] = 0.25;
+//! 	r[0] = 0.25;
+//! 	chain.processStereo(l, r, 4);
+//! 	Console.print(l[0] > 0.49 && l[0] < 0.51); // => true
+//! }
+//! ```
+
+import Library.Audio.DspCatalog;
+import Library.Audio.DSP.Biquad;
+import Library.Audio.DSP.ReverbDelay;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+
+/// Nonlinear waveshaper clipping curve for drive pedals.
+enum DriveMode : u8 { Soft = 0, Hard = 1, Fuzz = 2 }
+
+/// Real-time `@dsp` stereo processor driven by `EffectKind` and catalog-validated parameters.
+public class EffectProcessor {
+	public EffectKind kind;
+	public bool bypassed = false;
+	f64 sampleRate;
+	MemoryRange<f32> params;
+	BiquadFilter eqL0;
+	BiquadFilter eqL1;
+	BiquadFilter eqL2;
+	BiquadFilter eqR0;
+	BiquadFilter eqR1;
+	BiquadFilter eqR2;
+	DelayLine? delayL = null;
+	DelayLine? delayR = null;
+	ReverbTank? reverb = null;
+	f32 envL = 0.0;
+	f32 envR = 0.0;
+	f32 gateGain = 1.0;
+	i64 gateHoldCounter = 0;
+	f64 lfoPhase = 0.0;
+	f64 shiftPhase = 0.0;
+	f32 prevInL = 0.0;
+	f32 prevInR = 0.0;
+	f32 phaserL0 = 0.0;
+	f32 phaserL1 = 0.0;
+	f32 phaserL2 = 0.0;
+	f32 phaserL3 = 0.0;
+	f32 phaserR0 = 0.0;
+	f32 phaserR1 = 0.0;
+	f32 phaserR2 = 0.0;
+	f32 phaserR3 = 0.0;
+	f32 phaserFbL = 0.0;
+	f32 phaserFbR = 0.0;
+
+	/// Creates a processor for `kind` at `sampleRate`, preallocating all catalog-declared DSP buffers upfront.
+	public EffectProcessor(EffectKind kind, f64 sampleRate = 48000.0) {
+		self.kind = kind;
+		self.sampleRate = Math.isFinite(sampleRate) ? Math.clamp(sampleRate, 1000.0, 768000.0) : 48000.0;
+		self.params = EffectCatalog.defaultParams(kind);
+		self.eqL0 = BiquadFilter();
+		self.eqL1 = BiquadFilter();
+		self.eqL2 = BiquadFilter();
+		self.eqR0 = BiquadFilter();
+		self.eqR1 = BiquadFilter();
+		self.eqR2 = BiquadFilter();
+		f64 delaySec = EffectCatalog.effectDelaySeconds(kind);
+		if (delaySec > 0.0) {
+			i64 cap = i64(Math.ceil(delaySec * self.sampleRate)) + 16;
+			self.delayL = DelayLine(cap);
+			self.delayR = DelayLine(cap);
+		}
+		f64 reverbScale = EffectCatalog.effectReverbScale(kind);
+		if (reverbScale > 0.0) {
+			self.reverb = ReverbTank(self.sampleRate, reverbScale);
+		}
+		self.refreshFilters();
+	}
+
+	/// Number of typed parameters on this effect.
+	@inline @dsp @range(min = 0) public i64 paramCount { get => self.params.length; }
+
+	/// Reads parameter `index` (clamped default if out of range, `@dsp`).
+	@inline @dsp public f32 getParam(i64 index) {
+		MemoryRange<f32> p = self.params;
+		if (index >= 0 && index < p.length) {
+			return p[index];
+		}
+		return EffectCatalog.defaultParam(self.kind, index);
+	}
+
+	/// Sets parameter `index` clamped to catalog bounds and updates filter coefficients (`@dsp`).
+	@dsp public void setParam(i64 index, f32 value) {
+		MemoryRange<f32> p = self.params;
+		if (index >= 0 && index < p.length) {
+			p[index] = EffectCatalog.clampParam(self.kind, index, value);
+			self.refreshFilters();
+		}
+	}
+
+	/// Indexed parameter read: `fx[slot]` (`@dsp`).
+	@inline @dsp public f32 operator [](i64 index) {
+		return self.getParam(index);
+	}
+
+	/// Indexed parameter write: `fx[slot] = value` (`@dsp`).
+	@inline @dsp public void operator []=(i64 index, f32 value) {
+		self.setParam(index, value);
+	}
+
+	/// Applies a full `EffectPreset` (if its kind matches) without allocating (`@dsp`).
+	@dsp public void applyPreset(EffectPreset preset) {
+		if (preset.kind != self.kind) {
+			return;
+		}
+		self.bypassed = preset.bypassed;
+		MemoryRange<f32> dst = self.params;
+		MemoryRange<f32> src = preset.values;
+		i64 n = dst.length < src.length ? dst.length : src.length;
+		for (i64 i = 0; i < n; i += 1) {
+			if (i < dst.length && i < src.length) {
+				dst[i] = EffectCatalog.clampParam(self.kind, i, src[i]);
+			}
+		}
+		self.refreshFilters();
+	}
+
+	/// Exports current parameters and bypass flag into a fresh `EffectPreset`.
+	public EffectPreset snapshotPreset() {
+		EffectPreset preset = EffectPreset(self.kind, self.bypassed);
+		preset.values.copyFrom(self.params);
+		return preset;
+	}
+
+	/// Resets all internal filter, envelope, LFO, delay, and reverb state (`@dsp`).
+	@dsp public void reset() {
+		self.eqL0.reset();
+		self.eqL1.reset();
+		self.eqL2.reset();
+		self.eqR0.reset();
+		self.eqR1.reset();
+		self.eqR2.reset();
+		DelayLine? dl = self.delayL;
+		if (dl != null) {
+			dl.reset();
+		}
+		DelayLine? dr = self.delayR;
+		if (dr != null) {
+			dr.reset();
+		}
+		ReverbTank? rv = self.reverb;
+		if (rv != null) {
+			rv.reset();
+		}
+		self.envL = 0.0;
+		self.envR = 0.0;
+		self.gateGain = 1.0;
+		self.gateHoldCounter = 0;
+		self.lfoPhase = 0.0;
+		self.shiftPhase = 0.0;
+		self.prevInL = 0.0;
+		self.prevInR = 0.0;
+		self.phaserL0 = 0.0;
+		self.phaserL1 = 0.0;
+		self.phaserL2 = 0.0;
+		self.phaserL3 = 0.0;
+		self.phaserR0 = 0.0;
+		self.phaserR1 = 0.0;
+		self.phaserR2 = 0.0;
+		self.phaserR3 = 0.0;
+		self.phaserFbL = 0.0;
+		self.phaserFbR = 0.0;
+	}
+
+	@inline @dsp private static f32 dbToLinear(f32 db) {
+		if (!Math.isFinite(f64(db))) {
+			return 1.0;
+		}
+		return f32(Math.pow(10.0, Math.clamp(f64(db), -180.0, 60.0) * 0.05));
+	}
+
+	@inline @dsp private static f32 linearToDb(f32 lin) {
+		if (!Math.isFinite(f64(lin))) {
+			return -180.0;
+		}
+		f64 v = Math.absFloat(f64(lin));
+		if (v < 1.0e-9) {
+			return -180.0;
+		}
+		return f32(20.0 * Math.log10(v));
+	}
+
+	/// Bounded Pade tanh soft clipper (`[-1.0, 1.0]`, non-finite -> `0.0`).
+	@inline @dsp public static f32 softClip(f32 x) {
+		if (!Math.isFinite(f64(x))) {
+			return 0.0;
+		}
+		if (x > 3.0) {
+			return 1.0;
+		} else if (x < -3.0) {
+			return -1.0;
+		}
+		f32 a = x * x;
+		return x * (27.0 + a) / (27.0 + 9.0 * a);
+	}
+
+	@inline @dsp private static f32 hardClip(f32 x) {
+		if (!Math.isFinite(f64(x))) {
+			return 0.0;
+		}
+		if (x > 1.0) {
+			return 1.0;
+		} else if (x < -1.0) {
+			return -1.0;
+		}
+		return x;
+	}
+
+	@inline @dsp private static f32 timeCoeff(f32 ms, f64 sr) {
+		if (!Math.isFinite(f64(ms)) || !Math.isFinite(sr)) {
+			return 0.0;
+		}
+		f64 samples = (f64(ms) * 0.001) * sr;
+		if (samples < 1.0) {
+			return 0.0;
+		}
+		return f32(Math.exp(-1.0 / samples));
+	}
+
+	@dsp private void refreshFilters() {
+		f64 sr = self.sampleRate;
+		switch (self.kind) {
+			case EffectKind.ParametricEQ3:
+				self.eqL0.configure(BiquadType.LowShelf, f64(self.getParam(SLOT_ParametricEQ3_low_freq)), 0.707, f64(self.getParam(SLOT_ParametricEQ3_low_gain_db)), sr);
+				self.eqR0.configure(BiquadType.LowShelf, f64(self.getParam(SLOT_ParametricEQ3_low_freq)), 0.707, f64(self.getParam(SLOT_ParametricEQ3_low_gain_db)), sr);
+				self.eqL1.configure(BiquadType.Peak, f64(self.getParam(SLOT_ParametricEQ3_mid_freq)), f64(self.getParam(SLOT_ParametricEQ3_mid_q)), f64(self.getParam(SLOT_ParametricEQ3_mid_gain_db)), sr);
+				self.eqR1.configure(BiquadType.Peak, f64(self.getParam(SLOT_ParametricEQ3_mid_freq)), f64(self.getParam(SLOT_ParametricEQ3_mid_q)), f64(self.getParam(SLOT_ParametricEQ3_mid_gain_db)), sr);
+				self.eqL2.configure(BiquadType.HighShelf, f64(self.getParam(SLOT_ParametricEQ3_high_freq)), 0.707, f64(self.getParam(SLOT_ParametricEQ3_high_gain_db)), sr);
+				self.eqR2.configure(BiquadType.HighShelf, f64(self.getParam(SLOT_ParametricEQ3_high_freq)), 0.707, f64(self.getParam(SLOT_ParametricEQ3_high_gain_db)), sr);
+			case EffectKind.HighPass:
+				self.eqL0.configure(BiquadType.HighPass, f64(self.getParam(SLOT_HighPass_cutoff_hz)), f64(self.getParam(SLOT_HighPass_q)), 0.0, sr);
+				self.eqR0.configure(BiquadType.HighPass, f64(self.getParam(SLOT_HighPass_cutoff_hz)), f64(self.getParam(SLOT_HighPass_q)), 0.0, sr);
+			case EffectKind.LowPass:
+				self.eqL0.configure(BiquadType.LowPass, f64(self.getParam(SLOT_LowPass_cutoff_hz)), f64(self.getParam(SLOT_LowPass_q)), 0.0, sr);
+				self.eqR0.configure(BiquadType.LowPass, f64(self.getParam(SLOT_LowPass_cutoff_hz)), f64(self.getParam(SLOT_LowPass_q)), 0.0, sr);
+			case EffectKind.DeEsser:
+				self.eqL0.configure(BiquadType.BandPass, f64(self.getParam(SLOT_DeEsser_freq_hz)), 2.5, 0.0, sr);
+				self.eqR0.configure(BiquadType.BandPass, f64(self.getParam(SLOT_DeEsser_freq_hz)), 2.5, 0.0, sr);
+			case EffectKind.StereoDelay:
+				self.eqL0.configure(BiquadType.LowPass, f64(self.getParam(SLOT_StereoDelay_damping_hz)), 0.707, 0.0, sr);
+				self.eqR0.configure(BiquadType.LowPass, f64(self.getParam(SLOT_StereoDelay_damping_hz)), 0.707, 0.0, sr);
+			case EffectKind.SpringReverb:
+				self.eqL0.configure(BiquadType.LowPass, f64(self.getParam(SLOT_SpringReverb_tone_hz)), 0.707, 0.0, sr);
+				self.eqR0.configure(BiquadType.LowPass, f64(self.getParam(SLOT_SpringReverb_tone_hz)), 0.707, 0.0, sr);
+			case EffectKind.Overdrive:
+				self.eqL0.configure(BiquadType.LowPass, f64(self.getParam(SLOT_Overdrive_tone_hz)), 0.707, 0.0, sr);
+				self.eqR0.configure(BiquadType.LowPass, f64(self.getParam(SLOT_Overdrive_tone_hz)), 0.707, 0.0, sr);
+			case EffectKind.Distortion:
+				self.eqL0.configure(BiquadType.LowPass, f64(self.getParam(SLOT_Distortion_tone_hz)), 0.707, 0.0, sr);
+				self.eqR0.configure(BiquadType.LowPass, f64(self.getParam(SLOT_Distortion_tone_hz)), 0.707, 0.0, sr);
+			case EffectKind.Fuzz:
+				self.eqL0.configure(BiquadType.LowPass, f64(self.getParam(SLOT_Fuzz_tone_hz)), 0.707, 0.0, sr);
+				self.eqR0.configure(BiquadType.LowPass, f64(self.getParam(SLOT_Fuzz_tone_hz)), 0.707, 0.0, sr);
+			case EffectKind.TubeAmp:
+				self.eqL0.configure(BiquadType.LowShelf, 120.0, 0.707, f64(self.getParam(SLOT_TubeAmp_bass_db)), sr);
+				self.eqR0.configure(BiquadType.LowShelf, 120.0, 0.707, f64(self.getParam(SLOT_TubeAmp_bass_db)), sr);
+				self.eqL1.configure(BiquadType.Peak, 850.0, 1.1, f64(self.getParam(SLOT_TubeAmp_mid_db)), sr);
+				self.eqR1.configure(BiquadType.Peak, 850.0, 1.1, f64(self.getParam(SLOT_TubeAmp_mid_db)), sr);
+				self.eqL2.configure(BiquadType.HighShelf, 3500.0, 0.707, f64(self.getParam(SLOT_TubeAmp_treble_db)), sr);
+				self.eqR2.configure(BiquadType.HighShelf, 3500.0, 0.707, f64(self.getParam(SLOT_TubeAmp_treble_db)), sr);
+			case EffectKind.CabinetSim:
+				self.eqL0.configure(BiquadType.HighPass, 65.0, 0.8, 0.0, sr);
+				self.eqR0.configure(BiquadType.HighPass, 65.0, 0.8, 0.0, sr);
+				self.eqL1.configure(BiquadType.Peak, f64(self.getParam(SLOT_CabinetSim_resonance_hz)), 2.2, f64(self.getParam(SLOT_CabinetSim_presence_db)) + 3.0, sr);
+				self.eqR1.configure(BiquadType.Peak, f64(self.getParam(SLOT_CabinetSim_resonance_hz)), 2.2, f64(self.getParam(SLOT_CabinetSim_presence_db)) + 3.0, sr);
+				self.eqL2.configure(BiquadType.LowPass, f64(self.getParam(SLOT_CabinetSim_lowpass_hz)), 0.85, 0.0, sr);
+				self.eqR2.configure(BiquadType.LowPass, f64(self.getParam(SLOT_CabinetSim_lowpass_hz)), 0.85, 0.0, sr);
+			case EffectKind.StereoWidener:
+				self.eqL0.configure(BiquadType.LowPass, f64(self.getParam(SLOT_StereoWidener_bass_mono_hz)), 0.707, 0.0, sr);
+				self.eqR0.configure(BiquadType.LowPass, f64(self.getParam(SLOT_StereoWidener_bass_mono_hz)), 0.707, 0.0, sr);
+			default:
+		}
+	}
+
+	@dsp private f32 shapeDrive(f32 x, f32 preGain, f32 bias, DriveMode mode) {
+		f32 driven = sanitizeSample(x) * preGain + bias;
+		switch (mode) {
+			case DriveMode.Soft:
+				return EffectProcessor.softClip(driven);
+			case DriveMode.Hard:
+				return EffectProcessor.hardClip(driven * 1.4);
+			case DriveMode.Fuzz:
+				f32 s = driven >= 0.0 ? EffectProcessor.softClip(driven * 1.8) : EffectProcessor.hardClip(driven * 2.2) * 0.85;
+				return s - EffectProcessor.softClip(bias * 1.8) * 0.5;
+		}
+	}
+
+	@dsp private (f32, f32) processDrivePair(f32 inL, f32 inR, f32 preGain, f32 bias, f32 outGain, bool os2x, DriveMode mode) {
+		f32 sL = sanitizeSample(inL);
+		f32 sR = sanitizeSample(inR);
+		f32 yL = 0.0;
+		f32 yR = 0.0;
+		if (os2x) {
+			f32 midL = 0.5 * (self.prevInL + sL);
+			f32 midR = 0.5 * (self.prevInR + sR);
+			yL = 0.5 * (self.shapeDrive(midL, preGain, bias, mode) + self.shapeDrive(sL, preGain, bias, mode));
+			yR = 0.5 * (self.shapeDrive(midR, preGain, bias, mode) + self.shapeDrive(sR, preGain, bias, mode));
+		} else {
+			yL = self.shapeDrive(sL, preGain, bias, mode);
+			yR = self.shapeDrive(sR, preGain, bias, mode);
+		}
+		self.prevInL = sL;
+		self.prevInR = sR;
+		return (sanitizeSample(self.eqL0.processSample(yL) * outGain), sanitizeSample(self.eqR0.processSample(yR) * outGain));
+	}
+
+	/// Processes `frames` stereo samples in-place (`@dsp`, zero allocations, bit-exact across chunk sizes).
+	@dsp public void processStereo(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
+		if (self.bypassed || frames <= 0) {
+			return;
+		}
+		i64 n = frames;
+		if (n > left.length) {
+			n = left.length;
+		}
+		if (n > right.length) {
+			n = right.length;
+		}
+		if (n <= 0) {
+			return;
+		}
+		switch (self.kind) {
+			case EffectKind.Gain:
+				f32 lin = EffectProcessor.dbToLinear(self.getParam(SLOT_Gain_gain_db));
+				f32 pan = self.getParam(SLOT_Gain_pan);
+				f32 sign = self.getParam(SLOT_Gain_phase_invert) >= 0.5 ? -1.0 : 1.0;
+				f64 angle = (f64(pan) + 1.0) * 0.25 * Math.pi();
+				f32 gL = lin * sign * f32(Math.cos(angle) * Math.sqrt2());
+				f32 gR = lin * sign * f32(Math.sin(angle) * Math.sqrt2());
+				for (i64 i = 0; i < n; i += 1) {
+					if (i < left.length && i < right.length) {
+						left[i] = sanitizeSample(sanitizeSample(left[i]) * gL);
+						right[i] = sanitizeSample(sanitizeSample(right[i]) * gR);
+					}
+				}
+			case EffectKind.ParametricEQ3:
+				self.eqL0.processBlock(left, n);
+				self.eqL1.processBlock(left, n);
+				self.eqL2.processBlock(left, n);
+				self.eqR0.processBlock(right, n);
+				self.eqR1.processBlock(right, n);
+				self.eqR2.processBlock(right, n);
+			case EffectKind.HighPass:
+				self.eqL0.processBlock(left, n);
+				self.eqR0.processBlock(right, n);
+			case EffectKind.LowPass:
+				self.eqL0.processBlock(left, n);
+				self.eqR0.processBlock(right, n);
+			case EffectKind.Compressor:
+				f32 thresh = self.getParam(SLOT_Compressor_threshold_db);
+				f32 ratio = self.getParam(SLOT_Compressor_ratio);
+				f32 atkC = EffectProcessor.timeCoeff(self.getParam(SLOT_Compressor_attack_ms), self.sampleRate);
+				f32 relC = EffectProcessor.timeCoeff(self.getParam(SLOT_Compressor_release_ms), self.sampleRate);
+				f32 knee = self.getParam(SLOT_Compressor_knee_db);
+				f32 makeup = EffectProcessor.dbToLinear(self.getParam(SLOT_Compressor_makeup_db));
+				f32 halfKnee = knee * 0.5;
+				for (i64 i = 0; i < n; i += 1) {
+					if (i < left.length && i < right.length) {
+						f32 xL = sanitizeSample(left[i]);
+						f32 xR = sanitizeSample(right[i]);
+						f32 det = f32(Math.max(Math.absFloat(f64(xL)), Math.absFloat(f64(xR))));
+						f32 c = det > self.envL ? atkC : relC;
+						self.envL = sanitizeSample(det + c * (self.envL - det));
+						f32 levelDb = EffectProcessor.linearToDb(self.envL);
+						f32 over = levelDb - thresh;
+						f32 gainRedDb = 0.0;
+						if (knee > 0.0 && over > -halfKnee && over < halfKnee) {
+							f32 k = over + halfKnee;
+							gainRedDb = (1.0 - (1.0 / ratio)) * (k * k) / (2.0 * knee);
+						} else if (over > 0.0) {
+							gainRedDb = over * (1.0 - (1.0 / ratio));
+						}
+						f32 g = EffectProcessor.dbToLinear(-gainRedDb) * makeup;
+						if (i < left.length && i < right.length) {
+							left[i] = sanitizeSample(xL * g);
+							right[i] = sanitizeSample(xR * g);
+						}
+					}
+				}
+			case EffectKind.Limiter:
+				f32 ceilLin = EffectProcessor.dbToLinear(self.getParam(SLOT_Limiter_ceiling_db));
+				f32 relC = EffectProcessor.timeCoeff(self.getParam(SLOT_Limiter_release_ms), self.sampleRate);
+				f32 inGain = EffectProcessor.dbToLinear(self.getParam(SLOT_Limiter_input_gain_db));
+				for (i64 i = 0; i < n; i += 1) {
+					if (i < left.length && i < right.length) {
+						f64 dL = f64(sanitizeSample(left[i])) * f64(inGain);
+						f64 dR = f64(sanitizeSample(right[i])) * f64(inGain);
+						f64 peak = Math.max(Math.absFloat(dL), Math.absFloat(dR));
+						f64 curEnv = f64(self.envL);
+						f64 env = peak > curEnv ? peak : (peak + f64(relC) * (curEnv - peak));
+						f64 g = env > f64(ceilLin) ? (f64(ceilLin) / env) : 1.0;
+						self.envL = sanitizeSample(f32(Math.min(env, 1.0e30)));
+						if (i < left.length && i < right.length) {
+							left[i] = sanitizeSample(f32(dL * g));
+							right[i] = sanitizeSample(f32(dR * g));
+						}
+					}
+				}
+			case EffectKind.NoiseGate:
+				f32 thresh = self.getParam(SLOT_NoiseGate_threshold_db);
+				f32 atkC = EffectProcessor.timeCoeff(self.getParam(SLOT_NoiseGate_attack_ms), self.sampleRate);
+				i64 holdSamp = i64((f64(self.getParam(SLOT_NoiseGate_hold_ms)) * 0.001) * self.sampleRate);
+				f32 relC = EffectProcessor.timeCoeff(self.getParam(SLOT_NoiseGate_release_ms), self.sampleRate);
+				f32 floorLin = EffectProcessor.dbToLinear(self.getParam(SLOT_NoiseGate_range_db));
+				for (i64 i = 0; i < n; i += 1) {
+					if (i < left.length && i < right.length) {
+						f32 xL = sanitizeSample(left[i]);
+						f32 xR = sanitizeSample(right[i]);
+						f32 peak = f32(Math.max(Math.absFloat(f64(xL)), Math.absFloat(f64(xR))));
+						f32 db = EffectProcessor.linearToDb(peak);
+						f32 targetG = floorLin;
+						if (db >= thresh) {
+							self.gateHoldCounter = holdSamp;
+							targetG = 1.0;
+						} else if (self.gateHoldCounter > 0) {
+							self.gateHoldCounter -= 1;
+							targetG = 1.0;
+						}
+						f32 c = targetG > self.gateGain ? atkC : relC;
+						self.gateGain = sanitizeSample(targetG + c * (self.gateGain - targetG));
+						if (i < left.length && i < right.length) {
+							left[i] = sanitizeSample(xL * self.gateGain);
+							right[i] = sanitizeSample(xR * self.gateGain);
+						}
+					}
+				}
+			case EffectKind.DeEsser:
+				f32 thresh = self.getParam(SLOT_DeEsser_threshold_db);
+				f32 maxRed = self.getParam(SLOT_DeEsser_reduction_db);
+				f32 atkC = EffectProcessor.timeCoeff(1.5, self.sampleRate);
+				f32 relC = EffectProcessor.timeCoeff(40.0, self.sampleRate);
+				for (i64 i = 0; i < n; i += 1) {
+					if (i < left.length && i < right.length) {
+						f32 xL = sanitizeSample(left[i]);
+						f32 xR = sanitizeSample(right[i]);
+						f32 sL = self.eqL0.processSample(xL);
+						f32 sR = self.eqR0.processSample(xR);
+						f32 sib = f32(Math.max(Math.absFloat(f64(sL)), Math.absFloat(f64(sR))));
+						f32 c = sib > self.envL ? atkC : relC;
+						self.envL = sanitizeSample(sib + c * (self.envL - sib));
+						f32 over = EffectProcessor.linearToDb(self.envL) - thresh;
+						f32 red = over > 0.0 ? (over > maxRed ? maxRed : over) : 0.0;
+						f32 g = EffectProcessor.dbToLinear(-red);
+						if (i < left.length && i < right.length) {
+							left[i] = sanitizeSample(f32((f64(xL) - f64(sL)) + f64(sL) * f64(g)));
+							right[i] = sanitizeSample(f32((f64(xR) - f64(sR)) + f64(sR) * f64(g)));
+						}
+					}
+				}
+			case EffectKind.Chorus:
+				self.processModDelay(left, right, n, self.getParam(SLOT_Chorus_rate_hz), self.getParam(SLOT_Chorus_depth_ms), self.getParam(SLOT_Chorus_delay_ms), 0.0, self.getParam(SLOT_Chorus_mix));
+			case EffectKind.Flanger:
+				self.processModDelay(left, right, n, self.getParam(SLOT_Flanger_rate_hz), self.getParam(SLOT_Flanger_depth_ms), 1.5, self.getParam(SLOT_Flanger_feedback), self.getParam(SLOT_Flanger_mix));
+			case EffectKind.Vibrato:
+				f32 depthMs = self.getParam(SLOT_Vibrato_depth_ms);
+				self.processModDelay(left, right, n, self.getParam(SLOT_Vibrato_rate_hz), depthMs, depthMs + 1.0, 0.0, self.getParam(SLOT_Vibrato_mix));
+			case EffectKind.Phaser:
+				f64 rateInc = f64(self.getParam(SLOT_Phaser_rate_hz)) / self.sampleRate;
+				f32 depth = self.getParam(SLOT_Phaser_depth);
+				f32 center = self.getParam(SLOT_Phaser_center_hz);
+				f32 fb = self.getParam(SLOT_Phaser_feedback);
+				f32 mix = self.getParam(SLOT_Phaser_mix);
+				for (i64 i = 0; i < n; i += 1) {
+					f32 lfo = f32(0.5 + 0.5 * Math.sin(Math.tau() * self.lfoPhase));
+					self.lfoPhase += rateInc;
+					if (self.lfoPhase >= 1.0) {
+						self.lfoPhase -= 1.0;
+					}
+					f64 freq = f64(center) * Math.pow(2.0, f64(depth) * (f64(lfo) * 2.0 - 1.0) * 1.5);
+					f64 clampedF = Math.clamp(freq, 80.0, self.sampleRate * 0.4);
+					f64 t = Math.tan(Math.pi() * clampedF / self.sampleRate);
+					f32 a = f32((t - 1.0) / (t + 1.0));
+					if (i < left.length && i < right.length) {
+						f32 xL = sanitizeSample(left[i]);
+						f32 xR = sanitizeSample(right[i]);
+						f32 yL = self.phaserAllPassL(xL + self.phaserFbL * fb, a);
+						f32 yR = self.phaserAllPassR(xR + self.phaserFbR * fb, a);
+						self.phaserFbL = sanitizeSample(yL);
+						self.phaserFbR = sanitizeSample(yR);
+						if (i < left.length && i < right.length) {
+							left[i] = sanitizeSample(xL * (1.0 - mix) + yL * mix);
+							right[i] = sanitizeSample(xR * (1.0 - mix) + yR * mix);
+						}
+					}
+				}
+			case EffectKind.Tremolo:
+				f64 rateInc = f64(self.getParam(SLOT_Tremolo_rate_hz)) / self.sampleRate;
+				f32 depth = self.getParam(SLOT_Tremolo_depth);
+				f64 phaseOff = f64(self.getParam(SLOT_Tremolo_stereo_phase)) * 0.5;
+				for (i64 i = 0; i < n; i += 1) {
+					f32 gL = 1.0 - depth * f32(0.5 - 0.5 * Math.sin(Math.tau() * self.lfoPhase));
+					f32 gR = 1.0 - depth * f32(0.5 - 0.5 * Math.sin(Math.tau() * (self.lfoPhase + phaseOff)));
+					self.lfoPhase += rateInc;
+					if (self.lfoPhase >= 1.0) {
+						self.lfoPhase -= 1.0;
+					}
+					if (i < left.length && i < right.length) {
+						left[i] = sanitizeSample(sanitizeSample(left[i]) * gL);
+						right[i] = sanitizeSample(sanitizeSample(right[i]) * gR);
+					}
+				}
+			case EffectKind.StereoDelay:
+				DelayLine? dl = self.delayL;
+				DelayLine? dr = self.delayR;
+				if (dl != null && dr != null) {
+					f32 sampL = f32((f64(self.getParam(SLOT_StereoDelay_time_l_ms)) * 0.001) * self.sampleRate);
+					f32 sampR = f32((f64(self.getParam(SLOT_StereoDelay_time_r_ms)) * 0.001) * self.sampleRate);
+					f32 fb = self.getParam(SLOT_StereoDelay_feedback);
+					f32 mix = self.getParam(SLOT_StereoDelay_mix);
+					for (i64 i = 0; i < n; i += 1) {
+						if (i < left.length && i < right.length) {
+							f32 xL = sanitizeSample(left[i]);
+							f32 xR = sanitizeSample(right[i]);
+							f32 dL = dl.readInterpolated(sampL);
+							f32 dR = dr.readInterpolated(sampR);
+							dl.write(xL + self.eqL0.processSample(dL) * fb);
+							dr.write(xR + self.eqR0.processSample(dR) * fb);
+							if (i < left.length && i < right.length) {
+								left[i] = sanitizeSample(xL * (1.0 - mix) + dL * mix);
+								right[i] = sanitizeSample(xR * (1.0 - mix) + dR * mix);
+							}
+						}
+					}
+				}
+			case EffectKind.TapeDelay:
+				DelayLine? dl = self.delayL;
+				DelayLine? dr = self.delayR;
+				if (dl != null && dr != null) {
+					f32 baseSamp = f32((f64(self.getParam(SLOT_TapeDelay_time_ms)) * 0.001) * self.sampleRate);
+					f32 fb = self.getParam(SLOT_TapeDelay_feedback);
+					f32 wow = self.getParam(SLOT_TapeDelay_wow_depth);
+					f32 sat = self.getParam(SLOT_TapeDelay_saturation);
+					f32 mix = self.getParam(SLOT_TapeDelay_mix);
+					f64 wowInc = 0.85 / self.sampleRate;
+					for (i64 i = 0; i < n; i += 1) {
+						f32 mod = f32(Math.sin(Math.tau() * self.lfoPhase)) * wow * 18.0;
+						self.lfoPhase += wowInc;
+						if (self.lfoPhase >= 1.0) {
+							self.lfoPhase -= 1.0;
+						}
+						if (i < left.length && i < right.length) {
+							f32 xL = sanitizeSample(left[i]);
+							f32 xR = sanitizeSample(right[i]);
+							f32 dL = dl.readInterpolated(baseSamp + mod);
+							f32 dR = dr.readInterpolated(baseSamp - mod);
+							f32 fbL = EffectProcessor.softClip((xL + dL * fb) * (1.0 + sat * 2.0)) / (1.0 + sat * 0.5);
+							f32 fbR = EffectProcessor.softClip((xR + dR * fb) * (1.0 + sat * 2.0)) / (1.0 + sat * 0.5);
+							dl.write(fbL);
+							dr.write(fbR);
+							if (i < left.length && i < right.length) {
+								left[i] = sanitizeSample(xL * (1.0 - mix) + dL * mix);
+								right[i] = sanitizeSample(xR * (1.0 - mix) + dR * mix);
+							}
+						}
+					}
+				}
+			case EffectKind.PingPongDelay:
+				DelayLine? dl = self.delayL;
+				DelayLine? dr = self.delayR;
+				if (dl != null && dr != null) {
+					f32 samp = f32((f64(self.getParam(SLOT_PingPongDelay_time_ms)) * 0.001) * self.sampleRate);
+					f32 fb = self.getParam(SLOT_PingPongDelay_feedback);
+					f32 width = self.getParam(SLOT_PingPongDelay_width);
+					f32 mix = self.getParam(SLOT_PingPongDelay_mix);
+					for (i64 i = 0; i < n; i += 1) {
+						if (i < left.length && i < right.length) {
+							f32 xL = sanitizeSample(left[i]);
+							f32 xR = sanitizeSample(right[i]);
+							f32 dL = dl.readInterpolated(samp);
+							f32 dR = dr.readInterpolated(samp);
+							f32 mono = f32((f64(xL) + f64(xR)) * 0.5);
+							dl.write(mono + dR * fb);
+							dr.write(dL * fb);
+							f32 wL = sanitizeSample(f32(f64(dL) * (0.5 + 0.5 * f64(width)) + f64(dR) * (0.5 - 0.5 * f64(width))));
+							f32 wR = sanitizeSample(f32(f64(dR) * (0.5 + 0.5 * f64(width)) + f64(dL) * (0.5 - 0.5 * f64(width))));
+							if (i < left.length && i < right.length) {
+								left[i] = sanitizeSample(xL * (1.0 - mix) + wL * mix);
+								right[i] = sanitizeSample(xR * (1.0 - mix) + wR * mix);
+							}
+						}
+					}
+				}
+			case EffectKind.PlateReverb:
+				self.processReverb(left, right, n, self.getParam(SLOT_PlateReverb_room_size), self.getParam(SLOT_PlateReverb_damping), self.getParam(SLOT_PlateReverb_pre_delay_ms), self.getParam(SLOT_PlateReverb_width), self.getParam(SLOT_PlateReverb_mix), false);
+			case EffectKind.HallReverb:
+				self.processReverb(left, right, n, self.getParam(SLOT_HallReverb_room_size), self.getParam(SLOT_HallReverb_damping), self.getParam(SLOT_HallReverb_pre_delay_ms), self.getParam(SLOT_HallReverb_width), self.getParam(SLOT_HallReverb_mix), false);
+			case EffectKind.SpringReverb:
+				self.processReverb(left, right, n, self.getParam(SLOT_SpringReverb_dwell), 0.3, 4.0, 0.7, self.getParam(SLOT_SpringReverb_mix), true);
+			case EffectKind.Overdrive:
+				f32 preGain = 1.0 + self.getParam(SLOT_Overdrive_drive) * 14.0;
+				f32 outGain = EffectProcessor.dbToLinear(self.getParam(SLOT_Overdrive_level_db));
+				bool os2x = self.getParam(SLOT_Overdrive_oversample_2x) >= 0.5;
+				for (i64 i = 0; i < n; i += 1) {
+					if (i < left.length && i < right.length) {
+						var (yL, yR) = self.processDrivePair(left[i], right[i], preGain, 0.0, outGain, os2x, DriveMode.Soft);
+						if (i < left.length && i < right.length) {
+							left[i] = yL;
+							right[i] = yR;
+						}
+					}
+				}
+			case EffectKind.Distortion:
+				f32 preGain = 1.5 + self.getParam(SLOT_Distortion_drive) * 24.0;
+				f32 outGain = EffectProcessor.dbToLinear(self.getParam(SLOT_Distortion_level_db));
+				bool os2x = self.getParam(SLOT_Distortion_oversample_2x) >= 0.5;
+				for (i64 i = 0; i < n; i += 1) {
+					if (i < left.length && i < right.length) {
+						var (yL, yR) = self.processDrivePair(left[i], right[i], preGain, 0.0, outGain, os2x, DriveMode.Hard);
+						if (i < left.length && i < right.length) {
+							left[i] = yL;
+							right[i] = yR;
+						}
+					}
+				}
+			case EffectKind.Fuzz:
+				f32 preGain = 2.0 + self.getParam(SLOT_Fuzz_fuzz) * 32.0;
+				f32 bias = self.getParam(SLOT_Fuzz_bias);
+				f32 outGain = EffectProcessor.dbToLinear(self.getParam(SLOT_Fuzz_level_db));
+				for (i64 i = 0; i < n; i += 1) {
+					if (i < left.length && i < right.length) {
+						var (yL, yR) = self.processDrivePair(left[i], right[i], preGain, bias, outGain, true, DriveMode.Fuzz);
+						if (i < left.length && i < right.length) {
+							left[i] = yL;
+							right[i] = yR;
+						}
+					}
+				}
+			case EffectKind.TubeAmp:
+				f32 preGain = 1.0 + self.getParam(SLOT_TubeAmp_pre_gain) * 18.0;
+				f32 master = EffectProcessor.dbToLinear(self.getParam(SLOT_TubeAmp_master_db));
+				for (i64 i = 0; i < n; i += 1) {
+					if (i < left.length && i < right.length) {
+						f32 sL = EffectProcessor.softClip(sanitizeSample(left[i]) * preGain + 0.08) - 0.079;
+						f32 sR = EffectProcessor.softClip(sanitizeSample(right[i]) * preGain + 0.08) - 0.079;
+						sL = self.eqL2.processSample(self.eqL1.processSample(self.eqL0.processSample(sL)));
+						sR = self.eqR2.processSample(self.eqR1.processSample(self.eqR0.processSample(sR)));
+						if (i < left.length && i < right.length) {
+							left[i] = sanitizeSample(sL * master);
+							right[i] = sanitizeSample(sR * master);
+						}
+					}
+				}
+			case EffectKind.CabinetSim:
+				f32 level = EffectProcessor.dbToLinear(self.getParam(SLOT_CabinetSim_level_db));
+				self.eqL0.processBlock(left, n);
+				self.eqL1.processBlock(left, n);
+				self.eqL2.processBlock(left, n);
+				self.eqR0.processBlock(right, n);
+				self.eqR1.processBlock(right, n);
+				self.eqR2.processBlock(right, n);
+				for (i64 i = 0; i < n; i += 1) {
+					if (i < left.length && i < right.length) {
+						left[i] = sanitizeSample(left[i] * level);
+						right[i] = sanitizeSample(right[i] * level);
+					}
+				}
+			case EffectKind.PitchShifter:
+				DelayLine? dl = self.delayL;
+				DelayLine? dr = self.delayR;
+				if (dl != null && dr != null) {
+					f64 semi = f64(self.getParam(SLOT_PitchShifter_semitones)) + f64(self.getParam(SLOT_PitchShifter_fine_cents)) * 0.01;
+					f64 ratio = Math.pow(2.0, semi / 12.0);
+					f32 mix = self.getParam(SLOT_PitchShifter_mix);
+					f64 winSamples = 0.04 * self.sampleRate;
+					f64 phaseInc = (1.0 - ratio) / winSamples;
+					for (i64 i = 0; i < n; i += 1) {
+						if (i < left.length && i < right.length) {
+							f32 xL = sanitizeSample(left[i]);
+							f32 xR = sanitizeSample(right[i]);
+							dl.write(xL);
+							dr.write(xR);
+							f64 p0 = self.shiftPhase;
+							f64 p1 = p0 + 0.5;
+							if (p1 >= 1.0) {
+								p1 -= 1.0;
+							}
+							f32 w0 = f32(0.5 - 0.5 * Math.cos(Math.tau() * p0));
+							f32 w1 = f32(0.5 - 0.5 * Math.cos(Math.tau() * p1));
+							f32 d0 = f32(p0 * winSamples) + 2.0;
+							f32 d1 = f32(p1 * winSamples) + 2.0;
+							f32 yL = dl.readInterpolated(d0) * w0 + dl.readInterpolated(d1) * w1;
+							f32 yR = dr.readInterpolated(d0) * w0 + dr.readInterpolated(d1) * w1;
+							self.shiftPhase += phaseInc;
+							while (self.shiftPhase >= 1.0) {
+								self.shiftPhase -= 1.0;
+							}
+							while (self.shiftPhase < 0.0) {
+								self.shiftPhase += 1.0;
+							}
+							if (i < left.length && i < right.length) {
+								left[i] = sanitizeSample(xL * (1.0 - mix) + yL * mix);
+								right[i] = sanitizeSample(xR * (1.0 - mix) + yR * mix);
+							}
+						}
+					}
+				}
+			case EffectKind.StereoWidener:
+				f32 width = self.getParam(SLOT_StereoWidener_width);
+				for (i64 i = 0; i < n; i += 1) {
+					if (i < left.length && i < right.length) {
+						f32 xL = sanitizeSample(left[i]);
+						f32 xR = sanitizeSample(right[i]);
+						f32 lowL = self.eqL0.processSample(xL);
+						f32 lowR = self.eqR0.processSample(xR);
+						f64 lowMono = (f64(lowL) + f64(lowR)) * 0.5;
+						f64 hiL = f64(xL) - f64(lowL);
+						f64 hiR = f64(xR) - f64(lowR);
+						f64 mid = (hiL + hiR) * 0.5;
+						f64 side = (hiL - hiR) * 0.5 * f64(width);
+						if (i < left.length && i < right.length) {
+							left[i] = sanitizeSample(f32(lowMono + mid + side));
+							right[i] = sanitizeSample(f32(lowMono + mid - side));
+						}
+					}
+				}
+		}
+	}
+
+	@dsp private f32 phaserAllPassL(f32 x, f32 a) {
+		f32 sx = sanitizeSample(x);
+		f32 y0 = sanitizeSample(a * sx + self.phaserL0);
+		self.phaserL0 = sanitizeSample(sx - a * y0);
+		f32 y1 = sanitizeSample(a * y0 + self.phaserL1);
+		self.phaserL1 = sanitizeSample(y0 - a * y1);
+		f32 y2 = sanitizeSample(a * y1 + self.phaserL2);
+		self.phaserL2 = sanitizeSample(y1 - a * y2);
+		f32 y3 = sanitizeSample(a * y2 + self.phaserL3);
+		self.phaserL3 = sanitizeSample(y2 - a * y3);
+		return y3;
+	}
+
+	@dsp private f32 phaserAllPassR(f32 x, f32 a) {
+		f32 sx = sanitizeSample(x);
+		f32 y0 = sanitizeSample(a * sx + self.phaserR0);
+		self.phaserR0 = sanitizeSample(sx - a * y0);
+		f32 y1 = sanitizeSample(a * y0 + self.phaserR1);
+		self.phaserR1 = sanitizeSample(y0 - a * y1);
+		f32 y2 = sanitizeSample(a * y1 + self.phaserR2);
+		self.phaserR2 = sanitizeSample(y1 - a * y2);
+		f32 y3 = sanitizeSample(a * y2 + self.phaserR3);
+		self.phaserR3 = sanitizeSample(y2 - a * y3);
+		return y3;
+	}
+
+	@dsp private void processModDelay(MemoryRange<f32> left, MemoryRange<f32> right, i64 n, f32 rateHz, f32 depthMs, f32 baseMs, f32 fb, f32 mix) {
+		DelayLine? dl = self.delayL;
+		DelayLine? dr = self.delayR;
+		if (dl == null || dr == null) {
+			return;
+		}
+		f64 inc = f64(rateHz) / self.sampleRate;
+		f32 baseSamp = f32((f64(baseMs) * 0.001) * self.sampleRate);
+		f32 depthSamp = f32((f64(depthMs) * 0.001) * self.sampleRate);
+		for (i64 i = 0; i < n; i += 1) {
+			f32 sL = f32(0.5 + 0.5 * Math.sin(Math.tau() * self.lfoPhase));
+			f32 sR = f32(0.5 + 0.5 * Math.cos(Math.tau() * self.lfoPhase));
+			self.lfoPhase += inc;
+			if (self.lfoPhase >= 1.0) {
+				self.lfoPhase -= 1.0;
+			}
+			if (i < left.length && i < right.length) {
+				f32 xL = sanitizeSample(left[i]);
+				f32 xR = sanitizeSample(right[i]);
+				f32 dL = dl.readInterpolated(baseSamp + depthSamp * sL);
+				f32 dR = dr.readInterpolated(baseSamp + depthSamp * sR);
+				dl.write(xL + dL * fb);
+				dr.write(xR + dR * fb);
+				if (i < left.length && i < right.length) {
+					left[i] = sanitizeSample(xL * (1.0 - mix) + dL * mix);
+					right[i] = sanitizeSample(xR * (1.0 - mix) + dR * mix);
+				}
+			}
+		}
+	}
+
+	@dsp private void processReverb(MemoryRange<f32> left, MemoryRange<f32> right, i64 n, f32 room, f32 damp, f32 preMs, f32 width, f32 mix, bool toneFilter) {
+		ReverbTank? rv = self.reverb;
+		if (rv == null) {
+			return;
+		}
+		f32 feedback = 0.28 + room * 0.7;
+		f32 preSamp = f32((f64(preMs) * 0.001) * self.sampleRate);
+		for (i64 i = 0; i < n; i += 1) {
+			if (i < left.length && i < right.length) {
+				f32 xL = sanitizeSample(left[i]);
+				f32 xR = sanitizeSample(right[i]);
+				var (wL, wR) = rv.processSample(xL, xR, feedback, damp * 0.4, preSamp, width);
+				if (toneFilter) {
+					wL = self.eqL0.processSample(wL);
+					wR = self.eqR0.processSample(wR);
+				}
+				if (i < left.length && i < right.length) {
+					left[i] = sanitizeSample(xL * (1.0 - mix) + wL * mix);
+					right[i] = sanitizeSample(xR * (1.0 - mix) + wR * mix);
+				}
+			}
+		}
+	}
+}
+
+/// Ordered serial chain of `EffectProcessor` stages processed in-place with zero audio-thread allocations.
+public class EffectChain {
+	Vector<EffectProcessor> stages;
+
+	public EffectChain() {
+		self.stages = Vector<EffectProcessor>();
+	}
+
+	/// Number of stages in the chain.
+	@inline @dsp @range(min = 0) public i64 length { get => self.stages.length; }
+
+	/// Appends `processor` to the end of the chain (control thread).
+	public void add(EffectProcessor processor) {
+		self.stages.push(processor);
+	}
+
+	/// Returns the stage at `index`, or `null` if out of range (`@dsp`).
+	@inline @dsp public EffectProcessor? stageAt(i64 index) {
+		Vector<EffectProcessor> s = self.stages;
+		if (index < 0 || index >= s.length) {
+			return null;
+		}
+		return s[index];
+	}
+
+	/// Indexed stage lookup: `chain[i]` (`@dsp`, returns `null` if out of range).
+	@inline @dsp public EffectProcessor? operator [](i64 index) {
+		return self.stageAt(index);
+	}
+
+	/// Resets DSP state across all stages (`@dsp`).
+	@dsp public void reset() {
+		Vector<EffectProcessor> s = self.stages;
+		for (i64 i = 0; i < s.length; i += 1) {
+			if (i < s.length) {
+				s[i].reset();
+			}
+		}
+	}
+
+	/// Processes `frames` stereo samples in-place through all stages (`@dsp`, zero allocations).
+	@dsp public void processStereo(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
+		Vector<EffectProcessor> s = self.stages;
+		for (i64 i = 0; i < s.length; i += 1) {
+			if (i < s.length) {
+				s[i].processStereo(left, right, frames);
+			}
+		}
+	}
+}

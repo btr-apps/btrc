@@ -1,0 +1,297 @@
+//! Smoothing: `@dsp` sample-accurate parameter smoothing (`SmoothParam`) and deterministic
+//! breakpoint automation (`ParamAutomation`) with bit-exact live-vs-offline parity.
+//! ```btrc ignore
+//! import Library.Audio.DSP.Smoothing;
+//!
+//! void main() {
+//! 	SmoothParam s = SmoothParam(0.0, 5.0, 48000.0, SmoothingMode.Linear);
+//! 	s.setTarget(1.0);
+//! 	f32 last = 0.0;
+//! 	for (i64 i = 0; i < 300; i += 1) {
+//! 		last = s.nextSample();
+//! 	}
+//! 	Console.print(last == 1.0); // => true
+//! }
+//! ```
+
+import Library.Core.Bytes.Ascii;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+
+/// Interpolation law used by `SmoothParam`.
+public enum SmoothingMode : u8 { Exponential = 0, Linear = 1 }
+
+/// Interpolation curve used between consecutive `AutomationPoint` breakpoints.
+public enum AutomationCurve : u8 { Step = 0, Linear = 1, Exponential = 2, SCurve = 3 }
+
+/// Sample-accurate `@dsp` parameter smoother (one-pole exponential or exact linear ramp).
+public class SmoothParam {
+	f32 current;
+	f32 target;
+	f32 stepDelta;
+	f32 expCoeff;
+	i64 remainingSteps;
+	i64 rampLength;
+	f32 timeMs;
+	f64 sampleRate;
+	SmoothingMode mode;
+
+	/// Creates a smoother initialized at `initialValue` with smoothing time `smoothMs` at `sampleRate`.
+	public SmoothParam(f32 initialValue = 0.0, f32 smoothMs = 10.0, f64 sampleRate = 48000.0, SmoothingMode mode = SmoothingMode.Exponential) {
+		f32 init = Math.isFinite(f64(initialValue)) ? initialValue : 0.0;
+		self.current = init;
+		self.target = init;
+		self.stepDelta = 0.0;
+		self.expCoeff = 1.0;
+		self.remainingSteps = 0;
+		self.rampLength = 1;
+		self.timeMs = (Math.isFinite(f64(smoothMs)) && smoothMs > 0.0) ? Math.clamp(smoothMs, f32(0.0), f32(60000.0)) : 0.0;
+		self.sampleRate = Math.isFinite(sampleRate) ? Math.clamp(sampleRate, 1.0, 768000.0) : 48000.0;
+		self.mode = mode;
+		self.recomputeCoeff();
+	}
+
+	/// Current smoothed output value.
+	@inline @dsp public f32 currentValue { get => self.current; }
+
+	/// Destination target value.
+	@inline @dsp public f32 targetValue { get => self.target; }
+
+	/// Whether the smoother is still moving toward `targetValue`.
+	@inline @dsp public bool isSmoothing { get => self.current != self.target; }
+
+	/// Updates smoothing time and sample rate without allocating.
+	@dsp public void setTimeMs(f32 smoothMs, f64 sampleRate) {
+		self.timeMs = (Math.isFinite(f64(smoothMs)) && smoothMs > 0.0) ? Math.clamp(smoothMs, f32(0.0), f32(60000.0)) : 0.0;
+		self.sampleRate = Math.isFinite(sampleRate) ? Math.clamp(sampleRate, 1.0, 768000.0) : 48000.0;
+		self.recomputeCoeff();
+	}
+
+	/// Immediately snaps both current and target values to `value` (ignores non-finite inputs).
+	@inline @dsp public void reset(f32 value) {
+		if (!Math.isFinite(f64(value))) {
+			return;
+		}
+		self.current = value;
+		self.target = value;
+		self.stepDelta = 0.0;
+		self.remainingSteps = 0;
+	}
+
+	/// Sets a new destination target value, starting a ramp from the current value (ignores non-finite inputs).
+	@dsp public void setTarget(f32 newTarget) {
+		if (!Math.isFinite(f64(newTarget))) {
+			return;
+		}
+		self.target = newTarget;
+		if (self.timeMs <= 0.0 || self.current == newTarget) {
+			self.current = newTarget;
+			self.stepDelta = 0.0;
+			self.remainingSteps = 0;
+			return;
+		}
+		switch (self.mode) {
+			case SmoothingMode.Exponential:
+				self.remainingSteps = 0;
+				self.stepDelta = 0.0;
+			case SmoothingMode.Linear:
+				f64 step = (f64(newTarget) - f64(self.current)) / f64(self.rampLength);
+				if (!Math.isFinite(step)) {
+					self.current = newTarget;
+					self.stepDelta = 0.0;
+					self.remainingSteps = 0;
+				} else {
+					self.remainingSteps = self.rampLength;
+					self.stepDelta = f32(step);
+				}
+		}
+	}
+
+	/// Advances one sample and returns the smoothed value (`@dsp`, zero allocations).
+	@inline @dsp public f32 nextSample() {
+		if (self.current == self.target) {
+			return self.current;
+		}
+		switch (self.mode) {
+			case SmoothingMode.Exponential:
+				f64 diff = f64(self.target) - f64(self.current);
+				if (!Math.isFinite(diff) || (diff < 1.0e-7 && diff > -1.0e-7)) {
+					self.current = self.target;
+				} else {
+					f64 next = f64(self.current) + f64(self.expCoeff) * diff;
+					self.current = Math.isFinite(next) ? f32(next) : self.target;
+				}
+			case SmoothingMode.Linear:
+				if (self.remainingSteps <= 1) {
+					self.current = self.target;
+					self.remainingSteps = 0;
+					self.stepDelta = 0.0;
+				} else {
+					f64 next = f64(self.current) + f64(self.stepDelta);
+					self.current = Math.isFinite(next) ? f32(next) : self.target;
+					self.remainingSteps -= 1;
+				}
+		}
+		return self.current;
+	}
+
+	/// Renders `frames` smoothed samples into `out[0..frames-1]` (`@dsp`, zero allocations).
+	@dsp public void processBlock(MemoryRange<f32> out, i64 frames) {
+		i64 n = frames < out.length ? frames : out.length;
+		if (n <= 0) {
+			return;
+		}
+		for (i64 i = 0; i < n; i += 1) {
+			f32 v = self.nextSample();
+			if (i < out.length) {
+				out[i] = v;
+			}
+		}
+	}
+
+	@dsp private void recomputeCoeff() {
+		if (self.timeMs <= 0.0 || !Math.isFinite(f64(self.timeMs)) || !Math.isFinite(self.sampleRate)) {
+			self.expCoeff = 1.0;
+			self.rampLength = 1;
+			return;
+		}
+		f64 tauSamples = Math.clamp((f64(self.timeMs) * 0.001) * self.sampleRate, 0.0, 1.0e9);
+		if (tauSamples < 1.0) {
+			self.expCoeff = 1.0;
+			self.rampLength = 1;
+		} else {
+			self.expCoeff = f32(1.0 - Math.exp(-1.0 / tauSamples));
+			i64 steps = i64(Math.round(tauSamples));
+			self.rampLength = steps < 1 ? 1 : steps;
+		}
+	}
+}
+
+/// One automation breakpoint `(samplePos, value, curve)`.
+public class AutomationPoint {
+	public i64 samplePos;
+	public f32 value;
+	public AutomationCurve curve;
+
+	public AutomationPoint(i64 samplePos, f32 value, AutomationCurve curve = AutomationCurve.Linear) {
+		self.samplePos = samplePos;
+		self.value = value;
+		self.curve = curve;
+	}
+}
+
+/// Sorted sample-accurate parameter automation lane with bit-identical live and offline evaluation.
+public class ParamAutomation {
+	Vector<AutomationPoint> points;
+	f32 fallbackValue;
+
+	/// Creates an empty automation lane returning `defaultValue` when no points are defined.
+	public ParamAutomation(f32 defaultValue = 0.0) {
+		self.points = Vector<AutomationPoint>();
+		self.fallbackValue = Math.isFinite(f64(defaultValue)) ? defaultValue : 0.0;
+	}
+
+	/// Number of committed breakpoints.
+	@inline @dsp @range(min = 0) public i64 length { get => self.points.length; }
+
+	/// Adds a finite breakpoint at `samplePos` (replacing any existing breakpoint at the exact same sample)
+	/// and keeps the lane sorted for O(log N) `@dsp` lookup.
+	public void addPoint(i64 samplePos, f32 value, AutomationCurve curve = AutomationCurve.Linear) {
+		if (samplePos < 0) {
+			throw InvalidArgumentError("AutomationPoint samplePos must be non-negative");
+		}
+		if (!Math.isFinite(f64(value))) {
+			throw InvalidArgumentError("AutomationPoint value must be finite");
+		}
+		for (i64 i = 0; i < self.points.length; i += 1) {
+			if (self.points[i].samplePos == samplePos) {
+				self.points[i] = AutomationPoint(samplePos, value, curve);
+				return;
+			}
+		}
+		self.points.push(AutomationPoint(samplePos, value, curve));
+		self.points.sortBy((a, b) => a.samplePos < b.samplePos ? -1 : (a.samplePos > b.samplePos ? 1 : 0));
+	}
+
+	/// Removes all breakpoints.
+	public void clear() {
+		self.points.clear();
+	}
+
+	/// Pure sample-accurate evaluation at `samplePos` (`@dsp`, O(log N), independent of block size).
+	@dsp public f32 evaluateAt(i64 samplePos) {
+		Vector<AutomationPoint> pts = self.points;
+		i64 n = pts.length;
+		if (n <= 0) {
+			return self.fallbackValue;
+		}
+		i64 z = 0;
+		if (z < pts.length) {
+			AutomationPoint first = pts[z];
+			if (samplePos <= first.samplePos) {
+				return first.value;
+			}
+		}
+		i64 last = n - 1;
+		if (last >= 0 && last < pts.length) {
+			AutomationPoint tail = pts[last];
+			if (samplePos >= tail.samplePos) {
+				return tail.value;
+			}
+		}
+		i64 lo = 0;
+		i64 hi = last;
+		while (lo + 1 < hi) {
+			i64 mid = lo + ((hi - lo) >> 1);
+			if (mid >= 0 && mid < pts.length) {
+				if (pts[mid].samplePos <= samplePos) {
+					lo = mid;
+				} else {
+					hi = mid;
+				}
+			} else {
+				break;
+			}
+		}
+		if (lo < 0 || hi < 0 || lo >= pts.length || hi >= pts.length) {
+			return self.fallbackValue;
+		}
+		AutomationPoint p0 = pts[lo];
+		AutomationPoint p1 = pts[hi];
+		if (p1.samplePos <= p0.samplePos) {
+			return p0.value;
+		}
+		f64 t = f64(samplePos - p0.samplePos) / f64(p1.samplePos - p0.samplePos);
+		switch (p0.curve) {
+			case AutomationCurve.Step:
+				return p0.value;
+			case AutomationCurve.Linear:
+				return f32(f64(p0.value) + (f64(p1.value) - f64(p0.value)) * t);
+			case AutomationCurve.Exponential:
+				if (p0.value > 0.0 && p1.value > 0.0) {
+					return f32(f64(p0.value) * Math.pow(f64(p1.value) / f64(p0.value), t));
+				}
+				return f32(f64(p0.value) + (f64(p1.value) - f64(p0.value)) * (t * t));
+			case AutomationCurve.SCurve:
+				f64 s = t * t * (3.0 - 2.0 * t);
+				return f32(f64(p0.value) + (f64(p1.value) - f64(p0.value)) * s);
+		}
+	}
+
+	/// Renders `frames` samples starting at `startSample` into `out` (`@dsp`, bit-exact across chunk sizes).
+	@dsp public void renderBlock(i64 startSample, MemoryRange<f32> out, i64 frames) {
+		i64 n = frames < out.length ? frames : out.length;
+		if (n <= 0) {
+			return;
+		}
+		for (i64 i = 0; i < n; i += 1) {
+			i64 pos = (startSample > 0 && i > I64_MAX - startSample) ? I64_MAX : (startSample + i);
+			f32 v = self.evaluateAt(pos);
+			if (i < out.length) {
+				out[i] = v;
+			}
+		}
+	}
+}

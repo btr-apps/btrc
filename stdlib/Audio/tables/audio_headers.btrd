@@ -1,0 +1,60 @@
+//! Subtraction-safe binary container headers for RIFF WAV, FLAC STREAMINFO, and Standard MIDI Files.
+
+// RIFF/WAVE 12-byte container header ("RIFF", le32 size, "WAVE")
+@row("packet", size = 12, doc = "RIFF/WAVE 12-byte container header with RIFF and WAVE magic checks.")
+row WavRiffHeader;
+@row("field", parent = "WavRiffHeader", offset = 0, type = "u32", endian = "be", check = "0x52494646") row riffId;
+@row("field", parent = "WavRiffHeader", offset = 4, type = "u32", endian = "le") row chunkSize;
+@row("field", parent = "WavRiffHeader", offset = 8, type = "u32", endian = "be", check = "0x57415645") row waveId;
+
+// RIFF/WAVE 8-byte chunk header (4-byte FourCC + le32 payload length)
+@row("packet", size = 8, doc = "RIFF/WAVE 8-byte chunk header.")
+row WavChunkHeader;
+@row("field", parent = "WavChunkHeader", offset = 0, type = "u32", endian = "be") row chunkId;
+@row("field", parent = "WavChunkHeader", offset = 4, type = "u32", endian = "le") row chunkSize;
+
+// RIFF/WAVE 16-byte PCM/IEEE-float fmt chunk body
+@row("packet", size = 16, doc = "RIFF/WAVE 16-byte fmt chunk body (PCM and IEEE float).")
+row WavFmtPcm;
+@row("field", parent = "WavFmtPcm", offset = 0, type = "u16", endian = "le") row audioFormat;
+@row("field", parent = "WavFmtPcm", offset = 2, type = "u16", endian = "le") row numChannels;
+@row("field", parent = "WavFmtPcm", offset = 4, type = "u32", endian = "le") row sampleRate;
+@row("field", parent = "WavFmtPcm", offset = 8, type = "u32", endian = "le") row byteRate;
+@row("field", parent = "WavFmtPcm", offset = 12, type = "u16", endian = "le") row blockAlign;
+@row("field", parent = "WavFmtPcm", offset = 14, type = "u16", endian = "le") row bitsPerSample;
+
+// FLAC 4-byte stream magic ("fLaC")
+@row("packet", size = 4, doc = "FLAC 4-byte stream magic marker ('fLaC').")
+row FlacMagicHeader;
+@row("field", parent = "FlacMagicHeader", offset = 0, type = "u32", endian = "be", check = "0x664C6143") row magic;
+
+// FLAC 4-byte metadata block header (lastFlag:1 | blockType:7 | length:24)
+@row("packet", size = 4, doc = "FLAC 4-byte metadata block header.")
+row FlacMetaBlockHeader;
+@row("field", parent = "FlacMetaBlockHeader", offset = 0, type = "u32", endian = "be") row packedHeader;
+
+// FLAC 18-byte STREAMINFO header prefix (min/max block size, 24-bit min/max frame size, 64-bit packed stream info)
+@row("packet", size = 18, doc = "FLAC 18-byte STREAMINFO fixed header (preceding the 16-byte MD5 signature).")
+row FlacStreamInfoHeader;
+@row("field", parent = "FlacStreamInfoHeader", offset = 0, type = "u16", endian = "be") row minBlockSize;
+@row("field", parent = "FlacStreamInfoHeader", offset = 2, type = "u16", endian = "be") row maxBlockSize;
+@row("field", parent = "FlacStreamInfoHeader", offset = 4, type = "u8", endian = "be") row minFrameSizeHi;
+@row("field", parent = "FlacStreamInfoHeader", offset = 5, type = "u16", endian = "be") row minFrameSizeLo;
+@row("field", parent = "FlacStreamInfoHeader", offset = 7, type = "u8", endian = "be") row maxFrameSizeHi;
+@row("field", parent = "FlacStreamInfoHeader", offset = 8, type = "u16", endian = "be") row maxFrameSizeLo;
+@row("field", parent = "FlacStreamInfoHeader", offset = 10, type = "u64", endian = "be") row streamPacked;
+
+// Standard MIDI File 14-byte MThd header ("MThd", length=6, format, tracks, division)
+@row("packet", size = 14, doc = "Standard MIDI File 14-byte MThd header with magic and length checks.")
+row MidiMthdHeader;
+@row("field", parent = "MidiMthdHeader", offset = 0, type = "u32", endian = "be", check = "0x4D546864") row chunkId;
+@row("field", parent = "MidiMthdHeader", offset = 4, type = "u32", endian = "be", check = "6") row headerLength;
+@row("field", parent = "MidiMthdHeader", offset = 8, type = "u16", endian = "be") row formatType;
+@row("field", parent = "MidiMthdHeader", offset = 10, type = "u16", endian = "be") row trackCount;
+@row("field", parent = "MidiMthdHeader", offset = 12, type = "u16", endian = "be") row division;
+
+// Standard MIDI File 8-byte MTrk header ("MTrk", trackLength)
+@row("packet", size = 8, doc = "Standard MIDI File 8-byte MTrk chunk header with magic check.")
+row MidiMtrkHeader;
+@row("field", parent = "MidiMtrkHeader", offset = 0, type = "u32", endian = "be", check = "0x4D54726B") row chunkId;
+@row("field", parent = "MidiMtrkHeader", offset = 4, type = "u32", endian = "be") row trackLength;

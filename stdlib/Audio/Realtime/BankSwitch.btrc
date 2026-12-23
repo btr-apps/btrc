@@ -1,0 +1,218 @@
+//! BankSwitch: wait-free multi-bank parameter snapshot switcher for UI-to-audio handoff.
+//!
+//! Supports double or triple buffering (`bankCount >= 2`). One writer stages into an idle bank
+//! and publishes atomically; concurrent audio-thread readers pin (`enter`), inspect (`bank`), and
+//! release (`leave`) without ever locking, blocking, or allocating.
+//! ```btrc ignore
+//! import Library.Audio.Realtime.BankSwitch;
+//!
+//! void main() {
+//! 	Vector<i64> init = [10, 20, 30];
+//! 	BankSwitch<i64> sw = BankSwitch<i64>(init, false);
+//! 	i64? st = sw.tryStage();
+//! 	bool ok = false;
+//! 	if (st != null) {
+//! 		sw.publish(st);
+//! 		i64? rd = sw.enter();
+//! 		if (rd != null) {
+//! 			i64? val = sw.bank(rd);
+//! 			sw.leave(rd);
+//! 			ok = rd == st && val != null && val == 10;
+//! 		}
+//! 	}
+//! 	Console.print(ok); // => true
+//! }
+//! ```
+
+import Library.Core.Atomic;
+import Library.Core.Error;
+import Library.Core.Vector;
+
+const u32 BANK_OPEN_BIT = 1;
+const u32 BANK_READER_STEP = 2;
+const u32 BANK_OPEN_CLEAR_MASK = 0xFFFFFFFE;
+const u32 BANK_MAX_STATE = 0xFFFFFFFE;
+const i64 NO_PUBLISHED_BANK = -1;
+
+/// Paired bank snapshot value and atomic open/reader-count state word.
+class BankSlot<T> {
+	public T value;
+	public Atomic<u32> state;
+
+	public BankSlot(T value, u32 initialState) {
+		self.value = value;
+		self.state = Atomic<u32>(initialState);
+	}
+}
+
+/// Wait-free double/triple-buffered snapshot handoff between one control writer and realtime readers.
+public class BankSwitch<T> {
+	Vector<BankSlot<T>> slots;
+	Atomic<i64> published;
+	i64 count;
+
+	/// Creates a `BankSwitch<T>` owning `initialBanks` (`length >= 2`).
+	/// When `startPublished` is true, bank `0` is immediately open to readers; otherwise no bank is published yet.
+	public BankSwitch(Vector<T> initialBanks, bool startPublished = true) {
+		if (initialBanks.length < 2) {
+			throw InvalidArgumentError("BankSwitch requires at least 2 banks");
+		}
+		i64 n = initialBanks.length;
+		Vector<BankSlot<T>> slots = Vector<BankSlot<T>>(n);
+		i64 idx = 0;
+		for item in initialBanks {
+			u32 initState = startPublished && idx == 0 ? BANK_OPEN_BIT : u32(0);
+			slots.push(BankSlot<T>(item, initState));
+			idx += 1;
+		}
+		self.slots = slots;
+		self.published = Atomic<i64>(startPublished ? 0 : NO_PUBLISHED_BANK);
+		self.count = n;
+	}
+
+	/// Number of banks in this switcher (`>= 2`).
+	@inline @dsp @send @range(min = 2) public i64 bankCount { get {
+		i64 v = self.count;
+		return v >= 2 ? v : 2;
+	} }
+
+	/// Index of the most recently published bank, or `null` if nothing has been published yet.
+	@inline @dsp @send public i64? publishedBank { get {
+		i64 idx = self.published.get(MemoryOrder.Acquire);
+		return idx >= 0 ? idx : null;
+	} }
+
+	/// Number of active readers currently pinned inside `bankIdx`.
+	@inline @dsp @send @range(min = 0) public i64 activeReaders(i64 bankIdx) {
+		Vector<BankSlot<T>> slots = self.slots;
+		if (bankIdx < 0 || bankIdx >= slots.length) {
+			return 0;
+		}
+		i64 r = i64(slots[bankIdx].state.get(MemoryOrder.Acquire) >> 1);
+		return r >= 0 ? r : 0;
+	}
+
+	/// Whether `bankIdx` is closed to new readers and has zero readers inside (safe to mutate).
+	@inline @dsp @send public bool isIdle(i64 bankIdx) {
+		Vector<BankSlot<T>> slots = self.slots;
+		if (bankIdx < 0 || bankIdx >= slots.length) {
+			return false;
+		}
+		return slots[bankIdx].state.get(MemoryOrder.Acquire) == u32(0);
+	}
+
+	/// Finds an idle writable bank index for the writer thread, or `null` if every non-published bank is busy.
+	@dsp @send public i64? tryStage() {
+		i64 pub = self.published.get(MemoryOrder.Acquire);
+		i64 next = pub < 0 ? 0 : (pub + 1);
+		if (next >= self.count) {
+			next = 0;
+		}
+		for (i64 checked = 0; checked < self.count; checked += 1) {
+			if (self.isIdle(next)) {
+				return next;
+			}
+			next += 1;
+			if (next >= self.count) {
+				next = 0;
+			}
+		}
+		return null;
+	}
+
+	/// Atomically publishes `bankIdx` as the active bank for readers (writer thread only).
+	@dsp @send public void publish(i64 bankIdx) {
+		i64 prev = self.published.get(MemoryOrder.Relaxed);
+		Vector<BankSlot<T>> slots = self.slots;
+		if (bankIdx < 0 || bankIdx >= slots.length) {
+			return;
+		}
+		Atomic<u32> nextCell = slots[bankIdx].state;
+		while (true) {
+			u32 cur = nextCell.get(MemoryOrder.Acquire);
+			if ((cur & BANK_OPEN_BIT) != u32(0)) {
+				break;
+			}
+			if (nextCell.trySet(cur, cur | BANK_OPEN_BIT, MemoryOrder.AcquireRelease)) {
+				break;
+			}
+		}
+		self.published.set(bankIdx, MemoryOrder.Release);
+		if (prev != bankIdx && prev >= 0 && prev < slots.length) {
+			Atomic<u32> prevCell = slots[prev].state;
+			while (true) {
+				u32 cur = prevCell.get(MemoryOrder.Acquire);
+				if ((cur & BANK_OPEN_BIT) == u32(0)) {
+					break;
+				}
+				if (prevCell.trySet(cur, cur & BANK_OPEN_CLEAR_MASK, MemoryOrder.AcquireRelease)) {
+					break;
+				}
+			}
+		}
+	}
+
+	/// Pins the currently published bank for reading without locking or allocating.
+	/// Returns the pinned bank index, or `null` if no bank has been published yet or reader count saturates.
+	@dsp @send public i64? enter() {
+		Vector<BankSlot<T>> slots = self.slots;
+		while (true) {
+			i64 idx = self.published.get(MemoryOrder.Acquire);
+			if (idx < 0 || idx >= slots.length) {
+				return null;
+			}
+			Atomic<u32> cell = slots[idx].state;
+			u32 cur = cell.get(MemoryOrder.Acquire);
+			if ((cur & BANK_OPEN_BIT) == u32(0)) {
+				continue;
+			}
+			if (cur >= BANK_MAX_STATE) {
+				return null;
+			}
+			if (cell.trySet(cur, cur + BANK_READER_STEP, MemoryOrder.AcquireRelease)) {
+				return idx;
+			}
+		}
+		return null;
+	}
+
+	/// Releases a reader pin previously acquired from `enter()`. Underflow-safe via atomic CAS.
+	@dsp @send public void leave(i64 bankIdx) {
+		Vector<BankSlot<T>> slots = self.slots;
+		if (bankIdx < 0 || bankIdx >= slots.length) {
+			return;
+		}
+		Atomic<u32> cell = slots[bankIdx].state;
+		while (true) {
+			u32 cur = cell.get(MemoryOrder.Acquire);
+			if ((cur >> 1) == u32(0)) {
+				return;
+			}
+			if (cell.trySet(cur, cur - BANK_READER_STEP, MemoryOrder.AcquireRelease)) {
+				return;
+			}
+		}
+	}
+
+	/// Returns the snapshot object stored in `bankIdx`, or `null` if out of range.
+	@inline @dsp @send public T? bank(i64 bankIdx) {
+		Vector<BankSlot<T>> slots = self.slots;
+		if (bankIdx < 0 || bankIdx >= slots.length) {
+			return null;
+		}
+		return slots[bankIdx].value;
+	}
+
+	/// Replaces the object stored in an idle staging bank (writer thread only; returns false if busy).
+	@dsp @send public bool setStagingBank(i64 bankIdx, T value) {
+		if (!self.isIdle(bankIdx)) {
+			return false;
+		}
+		Vector<BankSlot<T>> slots = self.slots;
+		if (bankIdx < 0 || bankIdx >= slots.length) {
+			return false;
+		}
+		slots[bankIdx].value = value;
+		return true;
+	}
+}

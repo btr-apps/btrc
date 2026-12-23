@@ -1,0 +1,652 @@
+//! Midi: Standard MIDI File (SMF Type 0 & Type 1) VLQ encoder/decoder with running status,
+//! tempo map conversion, MPE zone voice/channel allocation, and note-to-frequency helpers.
+//! ```btrc ignore
+//! import Library.Audio.Midi;
+//! import Library.Audio.MidiTables;
+//!
+//! void main() {
+//! 	MidiTrack trk = MidiTrack();
+//! 	trk.addEvent(MidiEvent.noteOn(0, 0, 69, 100));
+//! 	trk.addEvent(MidiEvent.noteOff(480, 0, 69, 0));
+//! 	MidiFile mf = MidiFile(0, 480);
+//! 	mf.addTrack(trk);
+//! 	MidiFile roundtrip = MidiFile.decode(mf.encode());
+//! 	Console.print(roundtrip.tracks.length == 1 && midiNoteToHz(69) == 440.0); // => true
+//! }
+//! ```
+
+import Library.Audio.ContainerHeaders;
+import Library.Audio.MidiTables;
+import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.CodecOps;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+
+const u32 FOURCC_MTHD = 0x4D546864;
+const u32 FOURCC_MTRK = 0x4D54726B;
+const i64 DEFAULT_TEMPO_MICROS = 500000;
+const f64 MAX_SAFE_TICK_F64 = 9.0e18;
+
+/// One MIDI channel voice or meta event positioned at an absolute `tick`.
+public class MidiEvent {
+	public i64 tick;
+	public u8 status;
+	public u8 data1;
+	public u8 data2;
+	public u8 metaType;
+	public MemoryRange<u8> metaData;
+
+	public MidiEvent(i64 tick, u8 status, u8 data1 = 0, u8 data2 = 0, u8 metaType = 0, MemoryRange<u8>? metaData = null) {
+		self.tick = tick < 0 ? 0 : tick;
+		self.status = status;
+		self.data1 = data1;
+		self.data2 = data2;
+		self.metaType = metaType;
+		self.metaData = metaData != null ? metaData : MemoryRange.allocate<u8>(0);
+	}
+
+	/// Creates a Note On event (`0x90 | ch`).
+	public static MidiEvent noteOn(i64 tick, i32 channel, i32 note, i32 velocity) {
+		return MidiEvent(tick, u8(MidiStatus.NoteOn) | u8(channel & 0x0F), u8(note & 0x7F), u8(velocity & 0x7F));
+	}
+
+	/// Creates a Note Off event (`0x80 | ch`).
+	public static MidiEvent noteOff(i64 tick, i32 channel, i32 note, i32 velocity = 0) {
+		return MidiEvent(tick, u8(MidiStatus.NoteOff) | u8(channel & 0x0F), u8(note & 0x7F), u8(velocity & 0x7F));
+	}
+
+	/// Creates a Control Change event (`0xB0 | ch`).
+	public static MidiEvent controlChange(i64 tick, i32 channel, u8 controller, i32 value) {
+		return MidiEvent(tick, u8(MidiStatus.ControlChange) | u8(channel & 0x0F), controller & 0x7F, u8(value & 0x7F));
+	}
+
+	/// Creates a Program Change event (`0xC0 | ch`).
+	public static MidiEvent programChange(i64 tick, i32 channel, i32 program) {
+		return MidiEvent(tick, u8(MidiStatus.ProgramChange) | u8(channel & 0x0F), u8(program & 0x7F), u8(0));
+	}
+
+	/// Creates a Channel Pressure event (`0xD0 | ch`).
+	public static MidiEvent channelPressure(i64 tick, i32 channel, i32 pressure) {
+		return MidiEvent(tick, u8(MidiStatus.ChannelPressure) | u8(channel & 0x0F), u8(pressure & 0x7F), u8(0));
+	}
+
+	/// Creates a Polyphonic Aftertouch event (`0xA0 | ch`).
+	public static MidiEvent polyAftertouch(i64 tick, i32 channel, i32 note, i32 pressure) {
+		return MidiEvent(tick, u8(MidiStatus.PolyAftertouch) | u8(channel & 0x0F), u8(note & 0x7F), u8(pressure & 0x7F));
+	}
+
+	/// Creates a 14-bit signed Pitch Bend event (`bend` in `[-8192, 8191]`, center = `0`).
+	public static MidiEvent pitchBend(i64 tick, i32 channel, i32 bend) {
+		i32 clamped = bend < -8192 ? -8192 : (bend > 8191 ? 8191 : bend);
+		i32 raw = clamped + 8192;
+		return MidiEvent(tick, u8(MidiStatus.PitchBend) | u8(channel & 0x0F), u8(raw & 0x7F), u8((raw >> 7) & 0x7F));
+	}
+
+	/// Creates an SMF Set Tempo meta event (`0xFF 0x51 0x03`, microseconds per quarter note).
+	public static MidiEvent setTempo(i64 tick, i64 microsPerQuarter) {
+		i64 mpq = microsPerQuarter < 1 ? 1 : (microsPerQuarter > 0xFFFFFF ? 0xFFFFFF : microsPerQuarter);
+		MemoryRange<u8> d = MemoryRange.allocate<u8>(3);
+		CodecOps.write_u8_be(d, 0, u8((mpq >> 16) & 0xFF));
+		CodecOps.write_u16_be(d, 1, u16(mpq & 0xFFFF));
+		return MidiEvent(tick, MIDI_STATUS_META, u8(0), u8(0), u8(MidiMetaType.SetTempo), d);
+	}
+
+	/// Creates an SMF Set Tempo meta event from BPM (clamped to `[1.0, 999.0]`, fallback `120.0` if non-finite/non-positive).
+	public static MidiEvent setTempoBpm(i64 tick, f64 bpm) {
+		f64 safe = (Math.isFinite(bpm) && bpm > 0.0) ? Math.clamp(bpm, 1.0, 999.0) : 120.0;
+		return MidiEvent.setTempo(tick, i64(Math.round(60000000.0 / safe)));
+	}
+
+	/// Creates an SMF End of Track meta event (`0xFF 0x2F 0x00`).
+	public static MidiEvent endOfTrack(i64 tick) {
+		return MidiEvent(tick, MIDI_STATUS_META, u8(0), u8(0), u8(MidiMetaType.EndOfTrack), MemoryRange.allocate<u8>(0));
+	}
+
+	/// Channel voice status kind, or `null` for meta/system events.
+	@inline @dsp public MidiStatus? kind { get => midiStatusFromByte(self.status); }
+
+	/// MIDI channel `0..15` (for channel voice events).
+	@inline @dsp public i32 channel { get => i32(self.status & 0x0F); }
+
+	/// Decodes signed 14-bit pitch bend value in `[-8192, 8191]`.
+	@inline @dsp public i32 pitchBendValue { get {
+		i32 raw = i32(self.data1 & 0x7F) | (i32(self.data2 & 0x7F) << 7);
+		return raw - 8192;
+	} }
+
+	/// Whether this event is an SMF Set Tempo meta event (`0xFF 0x51`).
+	@inline @dsp public bool isTempoEvent { get => self.status == MIDI_STATUS_META && self.metaType == u8(MidiMetaType.SetTempo) && self.metaData.length == 3; }
+
+	/// Decodes microseconds per quarter note from a Set Tempo meta event (or default 500,000 when zero/invalid).
+	@dsp @range(min = 1) public i64 tempoMicros { get {
+		MemoryRange<u8> d = self.metaData;
+		i64 i0 = 0;
+		i64 i1 = 1;
+		i64 i2 = 2;
+		if (self.status == MIDI_STATUS_META && self.metaType == u8(MidiMetaType.SetTempo) && i0 < d.length && i1 < d.length && i2 < d.length) {
+			i64 val = (i64(d[i0]) << 16) | (i64(d[i1]) << 8) | i64(d[i2]);
+			if (val > 0) {
+				return val;
+			}
+		}
+		i64 fallback = DEFAULT_TEMPO_MICROS;
+		return fallback >= 1 ? fallback : 1;
+	} }
+}
+
+/// Ordered track of MIDI events.
+public class MidiTrack {
+	public Vector<MidiEvent> events;
+
+	public MidiTrack() {
+		self.events = Vector<MidiEvent>();
+	}
+
+	/// Appends `event` to the track.
+	public void addEvent(MidiEvent event) {
+		self.events.push(event);
+	}
+
+	/// Sorts events stably by ascending `tick`.
+	public void sortByTick() {
+		self.events.sortBy((a, b) => a.tick < b.tick ? -1 : (a.tick > b.tick ? 1 : 0));
+	}
+}
+
+/// One entry in a MIDI tempo map (`tick`, `microsPerQuarter`, cumulative `secondsAtTick`).
+public class TempoEntry {
+	public i64 tick;
+	public i64 microsPerQuarter;
+	public f64 secondsAtTick;
+
+	public TempoEntry(i64 tick, i64 microsPerQuarter, f64 secondsAtTick) {
+		self.tick = tick;
+		self.microsPerQuarter = microsPerQuarter;
+		self.secondsAtTick = secondsAtTick;
+	}
+}
+
+/// Variable-Length Quantity (VLQ) and Standard MIDI File (SMF Type 0 & Type 1) codec.
+public class MidiFile {
+	public u16 formatType;
+	public u16 division;
+	public Vector<MidiTrack> tracks;
+
+	/// Creates a MIDI file (`formatType` 0 or 1, `division` ticks per quarter note).
+	public MidiFile(u16 formatType = 1, u16 division = 480) {
+		if (formatType > u16(1)) {
+			throw InvalidArgumentError("MidiFile supports SMF formatType 0 or 1");
+		}
+		if (division == u16(0) || (division & u16(0x8000)) != u16(0)) {
+			throw InvalidArgumentError("MidiFile division must be positive PPQN (1..32767)");
+		}
+		self.formatType = formatType;
+		self.division = division;
+		self.tracks = Vector<MidiTrack>();
+	}
+
+	/// Appends a track to this MIDI file.
+	public void addTrack(MidiTrack track) {
+		self.tracks.push(track);
+	}
+
+	/// Encodes a 28-bit non-negative integer as MIDI Variable-Length Quantity (1..4 bytes).
+	public static void encodeVlq(i64 value, ByteBuffer out) {
+		if (value < 0 || value > 0x0FFFFFFF) {
+			throw InvalidArgumentError("MIDI VLQ value must be in [0, 0x0FFFFFFF]");
+		}
+		u8 b0 = u8(value & 0x7F);
+		u8 b1 = u8((value >> 7) & 0x7F);
+		u8 b2 = u8((value >> 14) & 0x7F);
+		u8 b3 = u8((value >> 21) & 0x7F);
+		if (value >= 0x200000) {
+			out.pushU8(b3 | 0x80);
+			out.pushU8(b2 | 0x80);
+			out.pushU8(b1 | 0x80);
+			out.pushU8(b0);
+		} else if (value >= 0x4000) {
+			out.pushU8(b2 | 0x80);
+			out.pushU8(b1 | 0x80);
+			out.pushU8(b0);
+		} else if (value >= 0x80) {
+			out.pushU8(b1 | 0x80);
+			out.pushU8(b0);
+		} else {
+			out.pushU8(b0);
+		}
+	}
+
+	/// Decodes a MIDI Variable-Length Quantity at `offset`, returning `(value, nextOffset)`.
+	public static (i64, i64) decodeVlq(MemoryRange<u8> data, i64 offset) {
+		if (offset < 0 || offset >= data.length) {
+			throw FormatError("MIDI truncated VLQ");
+		}
+		i64 acc = 0;
+		i64 pos = offset;
+		for (i64 i = 0; i < 4; i += 1) {
+			if (pos >= data.length) {
+				throw FormatError("MIDI truncated VLQ sequence");
+			}
+			u8 byte = data[pos];
+			pos += 1;
+			acc = (acc << 7) | i64(byte & 0x7F);
+			if ((byte & 0x80) == u8(0)) {
+				return (acc, pos);
+			}
+		}
+		throw FormatError("MIDI VLQ exceeds 4 bytes");
+	}
+
+	/// Encodes this `MidiFile` to a valid SMF byte buffer without mutating caller tracks.
+	public MemoryRange<u8> encode() {
+		if (self.formatType == u16(0) && self.tracks.length > 1) {
+			throw InvalidArgumentError("SMF format 0 allows at most 1 track");
+		}
+		if (self.tracks.length > 65535) {
+			throw InvalidArgumentError("MidiFile track count exceeds u16 maximum");
+		}
+		ByteBuffer out = ByteBuffer(128);
+		MidiMthdHeader mthd = MidiMthdHeader(FOURCC_MTHD, u32(6), self.formatType, u16(self.tracks.length), self.division);
+		out.writeBytes(mthd.encode());
+		for trk in self.tracks {
+			Vector<MidiEvent> sorted = trk.events.clone();
+			sorted.sortBy((a, b) => a.tick < b.tick ? -1 : (a.tick > b.tick ? 1 : 0));
+			ByteBuffer body = ByteBuffer(64);
+			i64 lastTick = 0;
+			bool wroteEot = false;
+			for ev in sorted {
+				i64 delta = ev.tick - lastTick;
+				if (delta < 0) {
+					delta = 0;
+				}
+				lastTick = ev.tick;
+				MidiFile.encodeVlq(delta, body);
+				if (ev.status == MIDI_STATUS_META) {
+					body.pushU8(MIDI_STATUS_META);
+					body.pushU8(ev.metaType);
+					MidiFile.encodeVlq(ev.metaData.length, body);
+					body.writeBytes(ev.metaData);
+					if (ev.metaType == u8(MidiMetaType.EndOfTrack)) {
+						wroteEot = true;
+					}
+				} else {
+					MidiStatus? st = midiStatusFromByte(ev.status);
+					if (st == null) {
+						throw FormatError("MIDI unsupported status byte during encode");
+					}
+					body.pushU8(ev.status);
+					body.pushU8(ev.data1 & 0x7F);
+					if (midiStatusDataBytes(st) == 2) {
+						body.pushU8(ev.data2 & 0x7F);
+					}
+				}
+			}
+			if (!wroteEot) {
+				MidiFile.encodeVlq(0, body);
+				body.pushU8(MIDI_STATUS_META);
+				body.pushU8(u8(MidiMetaType.EndOfTrack));
+				body.pushU8(u8(0x00));
+			}
+			if (body.length > i64(U32_MAX)) {
+				throw FormatError("MIDI MTrk payload exceeds u32 maximum");
+			}
+			out.writeBytes(MidiMtrkHeader(FOURCC_MTRK, u32(body.length)).encode());
+			out.writeBytes(body.toMemoryRange());
+		}
+		return out.toMemoryRange();
+	}
+
+	/// Decodes an SMF Type 0 or Type 1 byte buffer (including running status and subtraction-safe checks).
+	public static MidiFile decode(MemoryRange<u8> bytes) {
+		MidiMthdHeader mthd = MidiMthdHeader.decode(bytes, 0);
+		if (mthd.formatType > u16(1)) {
+			throw FormatError("MIDI unsupported SMF format type");
+		}
+		if (mthd.formatType == u16(0) && mthd.trackCount > u16(1)) {
+			throw FormatError("MIDI SMF format 0 allows at most 1 track");
+		}
+		if (mthd.division == u16(0) || (mthd.division & u16(0x8000)) != u16(0)) {
+			throw FormatError("MIDI SMPTE time division is not supported");
+		}
+		MidiFile mf = MidiFile(mthd.formatType, mthd.division);
+		i64 pos = MidiMthdHeader.byteSize();
+		i64 mtrkSize = MidiMtrkHeader.byteSize();
+		for (i64 t = 0; t < i64(mthd.trackCount); t += 1) {
+			if (bytes.length - pos < mtrkSize) {
+				throw FormatError("MIDI truncated MTrk header");
+			}
+			MidiMtrkHeader mtrk = MidiMtrkHeader.decode(bytes, pos);
+			pos += mtrkSize;
+			i64 trkLen = i64(mtrk.trackLength);
+			if (trkLen < 0 || trkLen > bytes.length - pos) {
+				throw FormatError("MIDI MTrk payload exceeds buffer bounds");
+			}
+			i64 trkEnd = pos + trkLen;
+			MidiTrack trk = MidiTrack();
+			i64 tick = 0;
+			u8 runningStatus = 0;
+			while (pos < trkEnd) {
+				var (delta, afterDelta) = MidiFile.decodeVlq(bytes, pos);
+				pos = afterDelta;
+				if (pos >= trkEnd) {
+					throw FormatError("MIDI unexpected end of track after delta");
+				}
+				tick += delta;
+				u8 lead = bytes[pos];
+				if (lead == MIDI_STATUS_META) {
+					runningStatus = 0;
+					pos += 1;
+					if (pos >= trkEnd) {
+						throw FormatError("MIDI truncated meta event type");
+					}
+					u8 metaType = bytes[pos];
+					pos += 1;
+					var (metaLen, afterLen) = MidiFile.decodeVlq(bytes, pos);
+					pos = afterLen;
+					if (metaLen < 0 || metaLen > trkEnd - pos) {
+						throw FormatError("MIDI meta event exceeds track bounds");
+					}
+					MemoryRange<u8> payload = MemoryRange.allocate<u8>(metaLen);
+					payload.copyRange(0, bytes, pos, metaLen);
+					pos += metaLen;
+					trk.addEvent(MidiEvent(tick, MIDI_STATUS_META, u8(0), u8(0), metaType, payload));
+					if (metaType == u8(MidiMetaType.EndOfTrack)) {
+						pos = trkEnd;
+						break;
+					}
+				} else if (lead == MIDI_SYSEX_START || lead == MIDI_SYSEX_END) {
+					runningStatus = 0;
+					pos += 1;
+					var (sysLen, afterLen) = MidiFile.decodeVlq(bytes, pos);
+					pos = afterLen;
+					if (sysLen < 0 || sysLen > trkEnd - pos) {
+						throw FormatError("MIDI SysEx event exceeds track bounds");
+					}
+					pos += sysLen;
+				} else {
+					u8 status = lead;
+					if ((lead & 0x80) != u8(0)) {
+						runningStatus = lead;
+						pos += 1;
+					} else if (runningStatus == u8(0)) {
+						throw FormatError("MIDI data byte without running status");
+					} else {
+						status = runningStatus;
+					}
+					MidiStatus? stKind = midiStatusFromByte(status);
+					if (stKind == null) {
+						throw FormatError("MIDI invalid channel status byte");
+					}
+					i64 dBytes = midiStatusDataBytes(stKind);
+					if (dBytes > trkEnd - pos) {
+						throw FormatError("MIDI truncated channel voice message");
+					}
+					u8 d1 = bytes[pos];
+					u8 d2 = dBytes == 2 ? bytes[pos + 1] : u8(0);
+					if ((d1 & 0x80) != u8(0) || (dBytes == 2 && (d2 & 0x80) != u8(0))) {
+						throw FormatError("MIDI channel data byte must be in [0, 127]");
+					}
+					pos += dBytes;
+					trk.addEvent(MidiEvent(tick, status, d1, d2));
+				}
+			}
+			pos = trkEnd;
+			mf.addTrack(trk);
+		}
+		return mf;
+	}
+
+	/// Builds a sorted tempo map across all tracks (defaulting to 120 BPM at tick 0).
+	public Vector<TempoEntry> buildTempoMap() {
+		Vector<MidiEvent> tempoEvents = Vector<MidiEvent>();
+		for trk in self.tracks {
+			for ev in trk.events {
+				if (ev.isTempoEvent) {
+					tempoEvents.push(ev);
+				}
+			}
+		}
+		tempoEvents.sortBy((a, b) => a.tick < b.tick ? -1 : (a.tick > b.tick ? 1 : 0));
+		Vector<TempoEntry> map = Vector<TempoEntry>();
+		i64 curTick = 0;
+		i64 curMpq = DEFAULT_TEMPO_MICROS;
+		f64 curSec = 0.0;
+		f64 ppq = f64(self.division);
+		if (tempoEvents.length == 0 || tempoEvents[0].tick > 0) {
+			map.push(TempoEntry(0, curMpq, 0.0));
+		}
+		for ev in tempoEvents {
+			if (ev.tick > curTick) {
+				curSec += (f64(ev.tick - curTick) / ppq) * (f64(curMpq) / 1000000.0);
+				curTick = ev.tick;
+			}
+			curMpq = ev.tempoMicros;
+			if (map.length > 0 && map[map.length - 1].tick == curTick) {
+				map[map.length - 1] = TempoEntry(curTick, curMpq, curSec);
+			} else {
+				map.push(TempoEntry(curTick, curMpq, curSec));
+			}
+		}
+		return map;
+	}
+
+	/// Converts an absolute MIDI `tick` into wall-clock seconds using the file's tempo map.
+	public f64 tickToSeconds(i64 tick) {
+		if (tick <= 0) {
+			return 0.0;
+		}
+		Vector<TempoEntry> map = self.buildTempoMap();
+		TempoEntry seg = map[0];
+		for cand in map {
+			if (cand.tick <= tick) {
+				seg = cand;
+			} else {
+				break;
+			}
+		}
+		return seg.secondsAtTick + (f64(tick - seg.tick) / f64(self.division)) * (f64(seg.microsPerQuarter) / 1000000.0);
+	}
+
+	/// Converts wall-clock `seconds` into the nearest MIDI tick using the file's tempo map.
+	public i64 secondsToTick(f64 seconds) {
+		if (!Math.isFinite(seconds) || seconds <= 0.0) {
+			return 0;
+		}
+		Vector<TempoEntry> map = self.buildTempoMap();
+		TempoEntry seg = map[0];
+		for cand in map {
+			if (cand.secondsAtTick <= seconds) {
+				seg = cand;
+			} else {
+				break;
+			}
+		}
+		i64 mpq = seg.microsPerQuarter > 0 ? seg.microsPerQuarter : DEFAULT_TEMPO_MICROS;
+		f64 remSec = seconds - seg.secondsAtTick;
+		if (!Math.isFinite(remSec) || remSec <= 0.0) {
+			return seg.tick;
+		}
+		f64 ticks = remSec * 1000000.0 * f64(self.division) / f64(mpq);
+		if (!Math.isFinite(ticks) || ticks <= 0.0) {
+			return seg.tick;
+		}
+		if (ticks >= MAX_SAFE_TICK_F64) {
+			return I64_MAX;
+		}
+		i64 deltaTicks = i64(Math.round(ticks));
+		if (deltaTicks < 0) {
+			return seg.tick;
+		}
+		if (deltaTicks > I64_MAX - seg.tick) {
+			return I64_MAX;
+		}
+		return seg.tick + deltaTicks;
+	}
+}
+
+/// Per-channel state of a single MPE member voice.
+public class MpeVoice {
+	public i32? activeNote = null;
+	public i64 touchOrder = 0;
+	public f32 bend = 0.0;
+	public f32 timbre = 0.5;
+	public f32 pressure = 0.0;
+
+	public MpeVoice() {}
+}
+
+/// MPE (MIDI Polyphonic Expression) zone member-channel voice allocator and per-note expression tracker.
+public class MpeZone {
+	public bool isLowerZone;
+	public i32 masterChannel;
+	public i32 firstMemberChannel;
+	public i32 memberCount;
+	public i32 pitchBendRangeSemitones;
+	Vector<MpeVoice> voices;
+	i64 seq = 0;
+
+	/// Creates an MPE Lower Zone (master ch 0, members `1..memberCount`) or Upper Zone (master ch 15, members `15-memberCount..14`).
+	public MpeZone(bool isLowerZone = true, i32 memberCount = 15, i32 pitchBendRangeSemitones = 48) {
+		i32 clamped = memberCount < 1 ? 1 : (memberCount > 15 ? 15 : memberCount);
+		self.isLowerZone = isLowerZone;
+		self.masterChannel = isLowerZone ? 0 : 15;
+		self.firstMemberChannel = isLowerZone ? 1 : (15 - clamped);
+		self.memberCount = clamped;
+		self.pitchBendRangeSemitones = pitchBendRangeSemitones < 1 ? 48 : (pitchBendRangeSemitones > 96 ? 96 : pitchBendRangeSemitones);
+		self.voices = Vector<MpeVoice>(16);
+		for (i64 i = 0; i < 16; i += 1) {
+			self.voices.push(MpeVoice());
+		}
+	}
+
+	/// Allocates a free member channel for `note` (or steals the oldest active voice if full, `@dsp`).
+	@dsp public i32 allocateChannel(i32 note) {
+		Vector<MpeVoice> vs = self.voices;
+		i32 start = self.firstMemberChannel;
+		i32 end = start + self.memberCount;
+		i32? freeCh = null;
+		i32 oldestCh = start;
+		i64 oldestSeq = I64_MAX;
+		for (i32 ch = start; ch < end; ch += 1) {
+			i64 idx = i64(ch);
+			if (idx >= 0 && idx < vs.length) {
+				MpeVoice v = vs[idx];
+				if (v.activeNote == null) {
+					freeCh = ch;
+					break;
+				}
+				if (v.touchOrder < oldestSeq) {
+					oldestSeq = v.touchOrder;
+					oldestCh = ch;
+				}
+			}
+		}
+		i32 chosen = freeCh != null ? freeCh : oldestCh;
+		i64 cIdx = i64(chosen);
+		self.seq += 1;
+		if (cIdx >= 0 && cIdx < vs.length) {
+			MpeVoice v = vs[cIdx];
+			v.activeNote = note & 0x7F;
+			v.touchOrder = self.seq;
+			v.bend = 0.0;
+			v.timbre = 0.5;
+			v.pressure = 0.0;
+		}
+		return chosen;
+	}
+
+	/// Releases the member channel currently holding `note`, returning that channel or `null` if absent (`@dsp`).
+	@dsp public i32? releaseNote(i32 note) {
+		Vector<MpeVoice> vs = self.voices;
+		i32 target = note & 0x7F;
+		i32 start = self.firstMemberChannel;
+		i32 end = start + self.memberCount;
+		for (i32 ch = start; ch < end; ch += 1) {
+			i64 idx = i64(ch);
+			if (idx >= 0 && idx < vs.length) {
+				MpeVoice v = vs[idx];
+				i32? active = v.activeNote;
+				if (active != null && active == target) {
+					v.activeNote = null;
+					return ch;
+				}
+			}
+		}
+		return null;
+	}
+
+	/// Looks up the active member channel for `note`, or `null` if not sounding (`@dsp`).
+	@dsp public i32? channelForNote(i32 note) {
+		Vector<MpeVoice> vs = self.voices;
+		i32 target = note & 0x7F;
+		i32 start = self.firstMemberChannel;
+		i32 end = start + self.memberCount;
+		for (i32 ch = start; ch < end; ch += 1) {
+			i64 idx = i64(ch);
+			if (idx >= 0 && idx < vs.length) {
+				i32? active = vs[idx].activeNote;
+				if (active != null && active == target) {
+					return ch;
+				}
+			}
+		}
+		return null;
+	}
+
+	/// Updates per-channel MPE pitch bend in semitones (clamped to `[-pitchBendRangeSemitones, pitchBendRangeSemitones]`, `@dsp`).
+	@dsp public void setChannelPitchBend(i32 channel, f32 semitones) {
+		if (!Math.isFinite(f64(semitones))) {
+			return;
+		}
+		Vector<MpeVoice> vs = self.voices;
+		i64 idx = i64(channel);
+		if (idx >= 0 && idx < vs.length) {
+			f32 limit = f32(self.pitchBendRangeSemitones);
+			vs[idx].bend = f32(Math.clamp(f64(semitones), f64(-limit), f64(limit)));
+		}
+	}
+
+	/// Updates per-channel MPE timbre (CC 74) normalized in `[0.0, 1.0]` (`@dsp`).
+	@dsp public void setChannelTimbre(i32 channel, f32 value) {
+		if (!Math.isFinite(f64(value))) {
+			return;
+		}
+		Vector<MpeVoice> vs = self.voices;
+		i64 idx = i64(channel);
+		if (idx >= 0 && idx < vs.length) {
+			vs[idx].timbre = f32(Math.clamp(f64(value), 0.0, 1.0));
+		}
+	}
+
+	/// Updates per-channel MPE pressure normalized in `[0.0, 1.0]` (`@dsp`).
+	@dsp public void setChannelPressure(i32 channel, f32 value) {
+		if (!Math.isFinite(f64(value))) {
+			return;
+		}
+		Vector<MpeVoice> vs = self.voices;
+		i64 idx = i64(channel);
+		if (idx >= 0 && idx < vs.length) {
+			vs[idx].pressure = f32(Math.clamp(f64(value), 0.0, 1.0));
+		}
+	}
+
+	/// Returns the active effective frequency in Hz for `channel` including MPE pitch bend (`@dsp`).
+	@dsp public f64 channelFrequencyHz(i32 channel) {
+		Vector<MpeVoice> vs = self.voices;
+		i64 idx = i64(channel);
+		if (idx < 0 || idx >= vs.length) {
+			return 0.0;
+		}
+		MpeVoice v = vs[idx];
+		i32? active = v.activeNote;
+		if (active == null) {
+			return 0.0;
+		}
+		i32 note = active;
+		f64 baseHz = midiNoteToHz(note);
+		return baseHz * Math.pow(2.0, f64(v.bend) / 12.0);
+	}
+}

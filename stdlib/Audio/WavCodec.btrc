@@ -1,0 +1,302 @@
+//! WavCodec: pure-btrc RIFF WAV encoder and decoder (PCM 16-bit, PCM 24-bit, and 32-bit IEEE float)
+//! built on generated `Library.Audio.ContainerHeaders` with subtraction-safe bounds validation.
+//! ```btrc ignore
+//! import Library.Audio.Formats;
+//! import Library.Audio.WavCodec;
+//! import Library.Core.MemoryRange;
+//! import Library.Core.Vector;
+//!
+//! void main() {
+//! 	MemoryRange<f32> ch = MemoryRange.allocate<f32>(4);
+//! 	ch[0] = 0.0;
+//! 	ch[1] = 0.5;
+//! 	ch[2] = -0.5;
+//! 	ch[3] = 0.25;
+//! 	Vector<MemoryRange<f32>> chs = [ch];
+//! 	MemoryRange<u8> wav = WavCodec.encode(WavAudio(48000, SampleFormat.F32, chs));
+//! 	WavAudio dec = WavCodec.decode(wav);
+//! 	Console.print(dec.sampleRate == 48000 && dec.frameCount == 4 && dec.channelData[0][1] == 0.5); // => true
+//! }
+//! ```
+
+import Library.Audio.ContainerHeaders;
+import Library.Audio.Formats;
+import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.CodecOps;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+
+const u32 FOURCC_FMT = 0x666D7420;
+const u32 FOURCC_DATA = 0x64617461;
+const u32 FOURCC_RIFF = 0x52494646;
+const u32 FOURCC_WAVE = 0x57415645;
+const u16 WAV_FORMAT_PCM = 1;
+const u16 WAV_FORMAT_IEEE_FLOAT = 3;
+
+/// Decoded or encodable multi-channel audio container in deinterleaved normalized `f32` channels.
+public class WavAudio {
+	public i64 sampleRate;
+	public i64 channels;
+	public i64 frameCount;
+	public SampleFormat format;
+	public Vector<MemoryRange<f32>> channelData;
+
+	/// Constructs a `WavAudio` from deinterleaved per-channel `MemoryRange<f32>` buffers.
+	public WavAudio(i64 sampleRate, SampleFormat format, Vector<MemoryRange<f32>> channelData) {
+		if (sampleRate <= 0 || sampleRate > 768000) {
+			throw InvalidArgumentError("WavAudio sampleRate must be in [1, 768000]");
+		}
+		if (channelData.length <= 0 || channelData.length > 64) {
+			throw InvalidArgumentError("WavAudio channels must be in [1, 64]");
+		}
+		i64 frames = channelData[0].length;
+		for chBuf in channelData {
+			if (chBuf.length != frames) {
+				throw InvalidArgumentError("WavAudio channel lengths must match");
+			}
+		}
+		self.sampleRate = sampleRate;
+		self.channels = channelData.length;
+		self.frameCount = frames;
+		self.format = format;
+		self.channelData = channelData;
+	}
+}
+
+/// Pure-btrc RIFF/WAVE encoder and subtraction-safe decoder supporting I16, I24, and F32.
+public class WavCodec {
+	private static (u16, u16) formatTagAndBits(SampleFormat fmt) {
+		switch (fmt) {
+			case SampleFormat.I16:
+				return (WAV_FORMAT_PCM, u16(16));
+			case SampleFormat.I24:
+				return (WAV_FORMAT_PCM, u16(24));
+			case SampleFormat.F32:
+				return (WAV_FORMAT_IEEE_FLOAT, u16(32));
+			default:
+				throw InvalidArgumentError("WavCodec supports SampleFormat I16, I24, and F32 only");
+		}
+	}
+
+	@inline @realtime private static i32 quantizeSigned(f32 sample, f64 scale, i32 minVal, i32 maxVal) {
+		f64 x = Math.isFinite(f64(sample)) ? Math.clamp(f64(sample), -1.0, 1.0) : 0.0;
+		i64 q = i64(Math.round(x * scale));
+		if (q < i64(minVal)) {
+			return minVal;
+		}
+		if (q > i64(maxVal)) {
+			return maxVal;
+		}
+		return i32(q);
+	}
+
+	@inline private static void writeI24LE(MemoryRange<u8> buf, i64 off, i32 val) {
+		CodecOps.write_u16_le(buf, off, u16(val & 0xFFFF));
+		CodecOps.write_u8_le(buf, off + 2, u8((val >> 16) & 0xFF));
+	}
+
+	@inline private static i32 readI24LE(MemoryRange<u8> buf, i64 off) {
+		u32 lo = u32(CodecOps.read_u16_le(buf, off));
+		u32 hi = u32(CodecOps.read_u8_le(buf, off + 2));
+		u32 raw = lo | (hi << 16);
+		if ((raw & 0x800000) != u32(0)) {
+			raw = raw | 0xFF000000;
+		}
+		return i32(raw);
+	}
+
+	/// Encodes `audio` into a valid RIFF/WAVE byte buffer using generated container headers.
+	public static MemoryRange<u8> encode(WavAudio audio) {
+		var (audioTag, bitsPerSample) = WavCodec.formatTagAndBits(audio.format);
+		i64 riffSize = WavRiffHeader.byteSize();
+		i64 chunkHdrSize = WavChunkHeader.byteSize();
+		i64 fmtSize = WavFmtPcm.byteSize();
+		i64 fmtBodyOff = riffSize + chunkHdrSize;
+		i64 dataHdrOff = fmtBodyOff + fmtSize;
+		i64 headerBytes = dataHdrOff + chunkHdrSize;
+
+		i64 bytesPerSample = i64(bitsPerSample) / 8;
+		i64 blockAlign = audio.channels * bytesPerSample;
+		i64 byteRate = audio.sampleRate * blockAlign;
+		if (byteRate > i64(U32_MAX)) {
+			throw InvalidArgumentError("WavCodec byteRate exceeds u32 range");
+		}
+		if (audio.frameCount > (i64(U32_MAX) - headerBytes) / blockAlign) {
+			throw InvalidArgumentError("WavCodec payload exceeds 4 GiB RIFF limit");
+		}
+		i64 dataBytes = audio.frameCount * blockAlign;
+		i64 padByte = dataBytes & 1;
+		i64 totalBytes = headerBytes + dataBytes + padByte;
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(totalBytes);
+
+		WavRiffHeader riff = WavRiffHeader(FOURCC_RIFF, u32(totalBytes - chunkHdrSize), FOURCC_WAVE);
+		riff.encodeInto(out, 0);
+
+		WavChunkHeader fmtHdr = WavChunkHeader(FOURCC_FMT, u32(fmtSize));
+		fmtHdr.encodeInto(out, riffSize);
+
+		WavFmtPcm fmt = WavFmtPcm(audioTag, u16(audio.channels), u32(audio.sampleRate), u32(byteRate), u16(blockAlign), bitsPerSample);
+		fmt.encodeInto(out, fmtBodyOff);
+
+		WavChunkHeader dataHdr = WavChunkHeader(FOURCC_DATA, u32(dataBytes));
+		dataHdr.encodeInto(out, dataHdrOff);
+
+		i64 pos = headerBytes;
+		for (i64 f = 0; f < audio.frameCount; f += 1) {
+			for chBuf in audio.channelData {
+				f32 s = chBuf[f];
+				switch (audio.format) {
+					case SampleFormat.I16:
+						{
+							i16 v = i16(WavCodec.quantizeSigned(s, 32768.0, -32768, 32767));
+							CodecOps.write_i16_le(out, pos, v);
+							pos += 2;
+						}
+					case SampleFormat.I24:
+						{
+							i32 v = WavCodec.quantizeSigned(s, 8388608.0, -8388608, 8388607);
+							WavCodec.writeI24LE(out, pos, v);
+							pos += 3;
+						}
+					case SampleFormat.F32:
+						{
+							CodecOps.write_f32_le(out, pos, s);
+							pos += 4;
+						}
+					default:
+						throw InvalidArgumentError("WavCodec supports SampleFormat I16, I24, and F32 only");
+				}
+			}
+		}
+		if (padByte == 1) {
+			out[pos] = u8(0);
+		}
+		return out;
+	}
+
+	/// Decodes a RIFF/WAVE byte buffer with strict subtraction-safe chunk and format validation.
+	public static WavAudio decode(MemoryRange<u8> bytes) {
+		i64 riffSize = WavRiffHeader.byteSize();
+		i64 chunkHdrSize = WavChunkHeader.byteSize();
+		i64 fmtSize = WavFmtPcm.byteSize();
+		i64 minHeaderBytes = riffSize + chunkHdrSize + fmtSize + chunkHdrSize;
+		if (bytes.length < minHeaderBytes) {
+			throw FormatError("WAV buffer too short (minimum 44 bytes)");
+		}
+		WavRiffHeader riff = WavRiffHeader.decode(bytes, 0);
+		i64 riffPayload = i64(riff.chunkSize);
+		i64 minRiffPayload = minHeaderBytes - chunkHdrSize;
+		if (riffPayload < minRiffPayload || riffPayload > bytes.length - chunkHdrSize) {
+			throw FormatError("WAV RIFF chunkSize out of bounds");
+		}
+		i64 riffEnd = chunkHdrSize + riffPayload;
+		bool hasFmt = false;
+		bool hasData = false;
+		WavFmtPcm? fmtChunk = null;
+		i64 dataOff = 0;
+		i64 dataLen = 0;
+
+		i64 pos = riffSize;
+		while (pos < riffEnd) {
+			if (riffEnd - pos < chunkHdrSize) {
+				throw FormatError("WAV truncated chunk header");
+			}
+			WavChunkHeader hdr = WavChunkHeader.decode(bytes, pos);
+			i64 cSize = i64(hdr.chunkSize);
+			i64 bodyPos = pos + chunkHdrSize;
+			if (cSize < 0 || cSize > riffEnd - bodyPos) {
+				throw FormatError("WAV chunk payload exceeds container bounds");
+			}
+			if (hdr.chunkId == FOURCC_FMT) {
+				if (cSize < fmtSize) {
+					throw FormatError("WAV fmt chunk smaller than 16 bytes");
+				}
+				fmtChunk = WavFmtPcm.decode(bytes, bodyPos);
+				hasFmt = true;
+			} else if (hdr.chunkId == FOURCC_DATA) {
+				dataOff = bodyPos;
+				dataLen = cSize;
+				hasData = true;
+			}
+			i64 pad = cSize & 1;
+			if (pad > riffEnd - (bodyPos + cSize)) {
+				pos = riffEnd;
+			} else {
+				pos = bodyPos + cSize + pad;
+			}
+		}
+		if (!hasFmt || fmtChunk == null) {
+			throw FormatError("WAV missing fmt chunk");
+		}
+		if (!hasData) {
+			throw FormatError("WAV missing data chunk");
+		}
+		WavFmtPcm fmt = fmtChunk;
+		i64 channels = i64(fmt.numChannels);
+		i64 sampleRate = i64(fmt.sampleRate);
+		i64 bits = i64(fmt.bitsPerSample);
+		if (channels < 1 || channels > 64) {
+			throw FormatError("WAV invalid channel count");
+		}
+		if (sampleRate < 1 || sampleRate > 768000) {
+			throw FormatError("WAV invalid sample rate");
+		}
+		SampleFormat sampleFmt = SampleFormat.F32;
+		if (fmt.audioFormat == WAV_FORMAT_PCM && bits == 16) {
+			sampleFmt = SampleFormat.I16;
+		} else if (fmt.audioFormat == WAV_FORMAT_PCM && bits == 24) {
+			sampleFmt = SampleFormat.I24;
+		} else if (fmt.audioFormat == WAV_FORMAT_IEEE_FLOAT && bits == 32) {
+			sampleFmt = SampleFormat.F32;
+		} else {
+			throw FormatError("WAV unsupported audio format tag or bit depth");
+		}
+		i64 bytesPerSample = bits / 8;
+		i64 expectedAlign = channels * bytesPerSample;
+		if (i64(fmt.blockAlign) != expectedAlign) {
+			throw FormatError("WAV blockAlign mismatch");
+		}
+		if (i64(fmt.byteRate) != sampleRate * expectedAlign) {
+			throw FormatError("WAV byteRate mismatch");
+		}
+		if (dataLen % expectedAlign != 0) {
+			throw FormatError("WAV data chunk length is not aligned to frame stride");
+		}
+		i64 frames = dataLen / expectedAlign;
+		Vector<MemoryRange<f32>> chData = Vector<MemoryRange<f32>>(channels);
+		for (i64 ch = 0; ch < channels; ch += 1) {
+			chData.push(MemoryRange.allocate<f32>(frames));
+		}
+		i64 cur = dataOff;
+		for (i64 f = 0; f < frames; f += 1) {
+			for chBuf in chData {
+				f32 sample = 0.0;
+				switch (sampleFmt) {
+					case SampleFormat.I16:
+						{
+							i16 v = CodecOps.read_i16_le(bytes, cur);
+							sample = f32(v) / 32768.0;
+							cur += 2;
+						}
+					case SampleFormat.I24:
+						{
+							i32 v = WavCodec.readI24LE(bytes, cur);
+							sample = f32(v) / 8388608.0;
+							cur += 3;
+						}
+					case SampleFormat.F32:
+						{
+							sample = CodecOps.read_f32_le(bytes, cur);
+							cur += 4;
+						}
+					default:
+						throw FormatError("WAV unsupported sample format");
+				}
+				chBuf[f] = sample;
+			}
+		}
+		return WavAudio(sampleRate, sampleFmt, chData);
+	}
+}

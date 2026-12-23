@@ -1,0 +1,433 @@
+//! SignalGraph: topological DAG audio graph with cycle rejection, deterministic topological sort,
+//! Merkle-like `Fnv1a64` graph digest, zero-alloc block rendering, and bit-exact offline bounce.
+//! ```btrc ignore
+//! import Library.Audio.DSP.SignalGraph;
+//!
+//! void main() {
+//! 	SignalGraph g = SignalGraph(48000.0);
+//! 	i64 osc = g.addSineOsc(440.0, 0.5);
+//! 	i64 out = g.addOutput();
+//! 	g.connect(osc, out);
+//! 	var (l, r) = g.renderOffline(64, 32);
+//! 	Console.print(l.length == 64 && g.digest() != u64(0)); // => true
+//! }
+//! ```
+
+import Library.Audio.DspCatalog;
+import Library.Audio.DSP.Effects;
+import Library.Core.Bytes.Fnv1a64;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+
+/// Role of a node inside a `SignalGraph`.
+public enum SignalNodeKind : u8 { SineOsc = 0, BufferInput = 1, Effect = 2, Mixer = 3, Output = 4 }
+
+/// Directed weighted connection from `fromNode` to `toNode`.
+public class SignalEdge {
+	public i64 fromNode;
+	public i64 toNode;
+	public f32 gain;
+
+	public SignalEdge(i64 fromNode, i64 toNode, f32 gain = 1.0) {
+		self.fromNode = fromNode;
+		self.toNode = toNode;
+		self.gain = gain;
+	}
+}
+
+/// One node in a `SignalGraph` with its preallocated stereo scratch buffers.
+public class SignalNode {
+	public i64 id;
+	public SignalNodeKind kind;
+	public f64 freqHz = 440.0;
+	public f32 amplitude = 0.5;
+	public f32 gain = 1.0;
+	public EffectProcessor? effect = null;
+	public MemoryRange<f32>? inputL = null;
+	public MemoryRange<f32>? inputR = null;
+	public i64 sampleCursor = 0;
+	public MemoryRange<f32> outL;
+	public MemoryRange<f32> outR;
+	public Vector<SignalEdge> incoming;
+
+	public SignalNode(i64 id, SignalNodeKind kind) {
+		self.id = id;
+		self.kind = kind;
+		self.outL = MemoryRange.allocate<f32>(0);
+		self.outR = MemoryRange.allocate<f32>(0);
+		self.incoming = Vector<SignalEdge>();
+	}
+}
+
+/// Directed acyclic stereo audio graph with deterministic scheduling and offline/live bit-exact parity.
+public class SignalGraph {
+	f64 sampleRate;
+	Vector<SignalNode> nodes;
+	Vector<SignalEdge> edges;
+	Vector<i64> topoOrder;
+	i64? outputNodeId = null;
+	i64 preparedFrames = 0;
+	bool dirty = true;
+
+	/// Creates an empty signal graph running at `sampleRate` (clamped to `[1000.0, 768000.0]`).
+	public SignalGraph(f64 sampleRate = 48000.0) {
+		if (!Math.isFinite(sampleRate) || sampleRate < 1000.0 || sampleRate > 768000.0) {
+			throw InvalidArgumentError("SignalGraph sampleRate must be finite and in [1000, 768000]");
+		}
+		self.sampleRate = sampleRate;
+		self.nodes = Vector<SignalNode>();
+		self.edges = Vector<SignalEdge>();
+		self.topoOrder = Vector<i64>();
+	}
+
+	/// Number of nodes currently in the graph.
+	@inline @dsp @range(min = 0) public i64 nodeCount { get => self.nodes.length; }
+
+	/// Number of directed edges in the graph.
+	@inline @dsp @range(min = 0) public i64 edgeCount { get => self.edges.length; }
+
+	/// Adds a deterministic sine-wave oscillator node and returns its node ID.
+	public i64 addSineOsc(f64 freqHz, f32 amplitude = 0.5) {
+		if (!Math.isFinite(freqHz) || !Math.isFinite(f64(amplitude))) {
+			throw InvalidArgumentError("SignalGraph.addSineOsc: freqHz and amplitude must be finite");
+		}
+		i64 id = self.nodes.length;
+		SignalNode node = SignalNode(id, SignalNodeKind.SineOsc);
+		node.freqHz = freqHz;
+		node.amplitude = amplitude;
+		self.nodes.push(node);
+		self.dirty = true;
+		return id;
+	}
+
+	/// Adds an external stereo buffer input node and returns its node ID.
+	public i64 addBufferInput(MemoryRange<f32> left, MemoryRange<f32> right) {
+		i64 id = self.nodes.length;
+		SignalNode node = SignalNode(id, SignalNodeKind.BufferInput);
+		node.inputL = left;
+		node.inputR = right;
+		self.nodes.push(node);
+		self.dirty = true;
+		return id;
+	}
+
+	/// Adds a DSP `EffectProcessor` node and returns its node ID.
+	public i64 addEffect(EffectProcessor processor) {
+		i64 id = self.nodes.length;
+		SignalNode node = SignalNode(id, SignalNodeKind.Effect);
+		node.effect = processor;
+		self.nodes.push(node);
+		self.dirty = true;
+		return id;
+	}
+
+	/// Adds a summing mixer bus node with master `gain` and returns its node ID.
+	public i64 addMixer(f32 gain = 1.0) {
+		if (!Math.isFinite(f64(gain))) {
+			throw InvalidArgumentError("SignalGraph.addMixer: gain must be finite");
+		}
+		i64 id = self.nodes.length;
+		SignalNode node = SignalNode(id, SignalNodeKind.Mixer);
+		node.gain = gain;
+		self.nodes.push(node);
+		self.dirty = true;
+		return id;
+	}
+
+	/// Adds (or designates) the stereo output sink node and returns its node ID.
+	public i64 addOutput() {
+		i64 id = self.nodes.length;
+		SignalNode node = SignalNode(id, SignalNodeKind.Output);
+		self.nodes.push(node);
+		self.outputNodeId = id;
+		self.dirty = true;
+		return id;
+	}
+
+	/// Connects `fromNode` -> `toNode` with finite edge `gain`. Rejects cycles immediately with `StateError`.
+	public void connect(i64 fromNode, i64 toNode, f32 gain = 1.0) {
+		if (!Math.isFinite(f64(gain))) {
+			throw InvalidArgumentError("SignalGraph.connect: edge gain must be finite");
+		}
+		if (fromNode < 0 || fromNode >= self.nodes.length || toNode < 0 || toNode >= self.nodes.length) {
+			throw InvalidArgumentError("SignalGraph.connect: node ID out of range");
+		}
+		if (fromNode == toNode) {
+			throw StateError("SignalGraph cycle detected (self-loop)");
+		}
+		if (self.reaches(toNode, fromNode)) {
+			throw StateError("SignalGraph cycle detected");
+		}
+		SignalEdge edge = SignalEdge(fromNode, toNode, gain);
+		self.edges.push(edge);
+		self.nodes[toNode].incoming.push(edge);
+		self.dirty = true;
+	}
+
+	/// Computes and returns the deterministic topological execution order of all node IDs.
+	public Vector<i64> topologicalOrder() {
+		self.compileOrder();
+		return self.topoOrder.clone();
+	}
+
+	/// Computes a deterministic Merkle-like `Fnv1a64` digest over topology, edges, and node parameters.
+	public u64 digest() {
+		self.compileOrder();
+		Fnv1a64 h = Fnv1a64();
+		h.updateU64(u64(self.nodes.length));
+		h.updateU64(u64(self.edges.length));
+		h.updateU64(Math.f64ToBits(self.sampleRate));
+		for nid in self.topoOrder {
+			SignalNode node = self.nodes[nid];
+			h.updateU64(u64(node.id));
+			h.updateByte(u8(node.kind));
+			h.updateU64(Math.f64ToBits(node.freqHz));
+			h.updateU64(u64(Math.f32ToBits(node.amplitude)));
+			h.updateU64(u64(Math.f32ToBits(node.gain)));
+			EffectProcessor? fx = node.effect;
+			if (fx != null) {
+				h.updateString(EffectCatalog.effectName(fx.kind));
+				h.updateByte(fx.bypassed ? u8(1) : u8(0));
+				for (i64 p = 0; p < fx.paramCount; p += 1) {
+					h.updateU64(u64(Math.f32ToBits(fx[p])));
+				}
+			}
+			for edge in node.incoming {
+				h.updateU64(u64(edge.fromNode));
+				h.updateU64(u64(edge.toNode));
+				h.updateU64(u64(Math.f32ToBits(edge.gain)));
+			}
+		}
+		return h.finish();
+	}
+
+	/// Preallocates stereo scratch buffers for up to `maxBlockFrames` across all nodes (including newly added ones)
+	/// and compiles topological order.
+	public void prepare(i64 maxBlockFrames) {
+		if (maxBlockFrames <= 0) {
+			throw InvalidArgumentError("SignalGraph.prepare: maxBlockFrames must be positive");
+		}
+		self.compileOrder();
+		i64 target = Math.max(self.preparedFrames, maxBlockFrames);
+		for node in self.nodes {
+			if (node.outL.length < target || node.outR.length < target) {
+				node.outL = MemoryRange.allocate<f32>(target);
+				node.outR = MemoryRange.allocate<f32>(target);
+			}
+		}
+		self.preparedFrames = target;
+	}
+
+	/// Resets all oscillators, buffer input cursors, and DSP effect state to sample 0 (`@dsp`).
+	@dsp public void reset() {
+		Vector<SignalNode> ns = self.nodes;
+		for (i64 i = 0; i < ns.length; i += 1) {
+			if (i < ns.length) {
+				SignalNode node = ns[i];
+				node.sampleCursor = 0;
+				EffectProcessor? fx = node.effect;
+				if (fx != null) {
+					fx.reset();
+				}
+			}
+		}
+	}
+
+	/// Renders one block of `frames` samples into `(outL, outR)` with zero heap allocations (`@dsp`).
+	/// Caller must invoke `prepare(maxBlockFrames)` on the control thread beforehand.
+	@dsp public void processBlock(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
+		i64 n = frames;
+		if (n > outL.length) {
+			n = outL.length;
+		}
+		if (n > outR.length) {
+			n = outR.length;
+		}
+		if (n > self.preparedFrames) {
+			n = self.preparedFrames;
+		}
+		if (n <= 0) {
+			return;
+		}
+		Vector<i64> order = self.topoOrder;
+		Vector<SignalNode> ns = self.nodes;
+		for (i64 k = 0; k < order.length; k += 1) {
+			if (k >= order.length) {
+				break;
+			}
+			i64 nid = order[k];
+			if (nid < 0 || nid >= ns.length) {
+				continue;
+			}
+			SignalNode node = ns[nid];
+			MemoryRange<f32> dstL = node.outL;
+			MemoryRange<f32> dstR = node.outR;
+			dstL.tryFillRange(0.0, 0, n);
+			dstR.tryFillRange(0.0, 0, n);
+			// Mix all incoming edges into this node's scratch buffer.
+			Vector<SignalEdge> inc = node.incoming;
+			for (i64 e = 0; e < inc.length; e += 1) {
+				if (e >= inc.length) {
+					break;
+				}
+				SignalEdge edge = inc[e];
+				i64 srcId = edge.fromNode;
+				if (srcId >= 0 && srcId < ns.length) {
+					SignalNode src = ns[srcId];
+					MemoryRange<f32> sL = src.outL;
+					MemoryRange<f32> sR = src.outR;
+					f32 eg = edge.gain;
+					for (i64 i = 0; i < n; i += 1) {
+						if (i < dstL.length && i < dstR.length && i < sL.length && i < sR.length) {
+							dstL[i] = dstL[i] + sL[i] * eg;
+							dstR[i] = dstR[i] + sR[i] * eg;
+						}
+					}
+				}
+			}
+			switch (node.kind) {
+				case SignalNodeKind.SineOsc:
+					f64 omega = Math.tau() * node.freqHz / self.sampleRate;
+					f32 amp = node.amplitude;
+					i64 cur = node.sampleCursor;
+					for (i64 i = 0; i < n; i += 1) {
+						f32 val = f32(Math.sin(omega * f64(cur + i))) * amp;
+						if (i < dstL.length && i < dstR.length) {
+							dstL[i] = dstL[i] + val;
+							dstR[i] = dstR[i] + val;
+						}
+					}
+					node.sampleCursor = cur + n;
+				case SignalNodeKind.BufferInput:
+					MemoryRange<f32>? maybeL = node.inputL;
+					MemoryRange<f32>? maybeR = node.inputR;
+					if (maybeL != null && maybeR != null) {
+						MemoryRange<f32> inL = maybeL;
+						MemoryRange<f32> inR = maybeR;
+						i64 cur = node.sampleCursor;
+						for (i64 i = 0; i < n; i += 1) {
+							i64 idx = cur + i;
+							if (idx >= 0 && idx < inL.length && idx < inR.length && i < dstL.length && i < dstR.length) {
+								dstL[i] = dstL[i] + inL[idx];
+								dstR[i] = dstR[i] + inR[idx];
+							}
+						}
+						node.sampleCursor = cur + n;
+					}
+				case SignalNodeKind.Effect:
+					EffectProcessor? fx = node.effect;
+					if (fx != null) {
+						fx.processStereo(dstL, dstR, n);
+					}
+				case SignalNodeKind.Mixer:
+					f32 g = node.gain;
+					for (i64 i = 0; i < n; i += 1) {
+						if (i < dstL.length && i < dstR.length) {
+							dstL[i] = dstL[i] * g;
+							dstR[i] = dstR[i] * g;
+						}
+					}
+				case SignalNodeKind.Output:
+			}
+		}
+		i64? outId = self.outputNodeId;
+		bool wroteOut = false;
+		if (outId != null) {
+			i64 oid = outId;
+			if (oid >= 0 && oid < ns.length) {
+				SignalNode sink = ns[oid];
+				wroteOut = outL.tryCopyRange(0, sink.outL, 0, n) && outR.tryCopyRange(0, sink.outR, 0, n);
+			}
+		}
+		if (!wroteOut) {
+			outL.tryFillRange(0.0, 0, n);
+			outR.tryFillRange(0.0, 0, n);
+		}
+	}
+
+	/// Offline bounce rendering `totalFrames` in chunks of `blockSize`, bit-identical to real-time `processBlock`.
+	public (MemoryRange<f32>, MemoryRange<f32>) renderOffline(i64 totalFrames, i64 blockSize = 128) {
+		if (totalFrames < 0 || blockSize <= 0) {
+			throw InvalidArgumentError("SignalGraph.renderOffline: invalid frame or block count");
+		}
+		self.prepare(blockSize);
+		self.reset();
+		MemoryRange<f32> outL = MemoryRange.allocate<f32>(totalFrames);
+		MemoryRange<f32> outR = MemoryRange.allocate<f32>(totalFrames);
+		MemoryRange<f32> blkL = MemoryRange.allocate<f32>(blockSize);
+		MemoryRange<f32> blkR = MemoryRange.allocate<f32>(blockSize);
+		i64 offset = 0;
+		while (offset < totalFrames) {
+			i64 take = totalFrames - offset;
+			if (take > blockSize) {
+				take = blockSize;
+			}
+			self.processBlock(blkL, blkR, take);
+			outL.copyRange(offset, blkL, 0, take);
+			outR.copyRange(offset, blkR, 0, take);
+			offset += take;
+		}
+		return (outL, outR);
+	}
+
+	private bool reaches(i64 start, i64 target) {
+		i64 n = self.nodes.length;
+		MemoryRange<u8> visited = MemoryRange.allocate<u8>(n);
+		Vector<i64> stack = Vector<i64>();
+		stack.push(start);
+		visited[start] = u8(1);
+		while (!stack.isEmpty) {
+			i64? popped = stack.pop();
+			if (popped == null) {
+				break;
+			}
+			i64 cur = popped;
+			if (cur == target) {
+				return true;
+			}
+			for edge in self.edges {
+				if (edge.fromNode == cur && visited[edge.toNode] == u8(0)) {
+					visited[edge.toNode] = u8(1);
+					stack.push(edge.toNode);
+				}
+			}
+		}
+		return false;
+	}
+
+	private void compileOrder() {
+		if (!self.dirty) {
+			return;
+		}
+		i64 n = self.nodes.length;
+		MemoryRange<i64> indeg = MemoryRange.allocate<i64>(n);
+		MemoryRange<u8> done = MemoryRange.allocate<u8>(n);
+		for edge in self.edges {
+			indeg[edge.toNode] = indeg[edge.toNode] + 1;
+		}
+		Vector<i64> order = Vector<i64>(n);
+		for (i64 step = 0; step < n; step += 1) {
+			i64? pick = null;
+			for (i64 i = 0; i < n; i += 1) {
+				if (done[i] == u8(0) && indeg[i] == 0) {
+					pick = i;
+					break;
+				}
+			}
+			if (pick == null) {
+				throw StateError("SignalGraph cycle detected during topological sort");
+			}
+			done[pick] = u8(1);
+			order.push(pick);
+			for edge in self.edges {
+				if (edge.fromNode == pick) {
+					indeg[edge.toNode] = indeg[edge.toNode] - 1;
+				}
+			}
+		}
+		self.topoOrder = order;
+		self.dirty = false;
+	}
+}

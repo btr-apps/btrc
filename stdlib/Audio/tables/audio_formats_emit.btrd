@@ -1,0 +1,109 @@
+//! Render template generating `Library.Audio.Formats`.
+
+@render("file", body = "//! Generated audio sample formats and backend status tables. Do not edit.\n\n/// Canonical PCM and floating-point audio sample formats.\npublic enum SampleFormat : u8 {{\n{@fmt_variants}\n}}\n\n/// Supported cross-platform audio host backends.\npublic enum AudioBackend : u8 {{\n\tCoreAudio = 0,\n\tWasapi = 1,\n\tAlsa = 2,\n\tPipeWire = 3,\n\tAAudio = 4,\n\tWebAudio = 5\n}}\n\n/// Canonical audio stream and device status/XRUN codes.\npublic enum AudioStatus : u8 {{\n{@status_variants}\n}}\n\n/// Number of canonical sample formats.\n@inline @realtime @range(min = 1) public i64 sampleFormatCount() {{\n\treturn {@fmt_count};\n}}\n\n/// Number of canonical audio status codes.\n@inline @realtime @range(min = 1) public i64 audioStatusCount() {{\n\treturn {@status_count};\n}}\n\n/// Storage bytes per sample for `fmt`.\n@inline @realtime @range(min = 1) public i64 sampleFormatBytes(SampleFormat fmt) {{\n\tswitch (fmt) {{\n{@fmt_bytes}\n\t}}\n}}\n\n/// Bit depth of `fmt`.\n@inline @realtime @range(min = 1) public i64 sampleFormatBitDepth(SampleFormat fmt) {{\n\tswitch (fmt) {{\n{@fmt_bits}\n\t}}\n}}\n\n/// Whether `fmt` is an IEEE floating-point sample format.\n@inline @realtime public bool sampleFormatIsFloat(SampleFormat fmt) {{\n\tswitch (fmt) {{\n{@fmt_float}\n\t}}\n}}\n\n/// Whether `fmt` is signed.\n@inline @realtime public bool sampleFormatIsSigned(SampleFormat fmt) {{\n\tswitch (fmt) {{\n{@fmt_signed}\n\t}}\n}}\n\n/// Short canonical label for `fmt`.\n@noThrow public string sampleFormatName(SampleFormat fmt) {{\n\tswitch (fmt) {{\n{@fmt_name}\n\t}}\n}}\n\n/// Native backend format symbol name for `(fmt, backend)`.\n@noThrow public string sampleFormatBackendName(SampleFormat fmt, AudioBackend backend) {{\n\tswitch (backend) {{\n\t\tcase AudioBackend.CoreAudio:\n\t\t\tswitch (fmt) {{\n{@fmt_ca_name}\n\t\t\t}}\n\t\tcase AudioBackend.Wasapi:\n\t\t\tswitch (fmt) {{\n{@fmt_wasapi_name}\n\t\t\t}}\n\t\tcase AudioBackend.Alsa:\n\t\t\tswitch (fmt) {{\n{@fmt_alsa_name}\n\t\t\t}}\n\t\tcase AudioBackend.PipeWire:\n\t\t\tswitch (fmt) {{\n{@fmt_pw_name}\n\t\t\t}}\n\t\tcase AudioBackend.AAudio:\n\t\t\tswitch (fmt) {{\n{@fmt_aa_name}\n\t\t\t}}\n\t\tcase AudioBackend.WebAudio:\n\t\t\tswitch (fmt) {{\n{@fmt_web_name}\n\t\t\t}}\n\t}}\n}}\n\n/// Native backend format numeric code for `(fmt, backend)`.\n@inline @realtime public i32 sampleFormatBackendCode(SampleFormat fmt, AudioBackend backend) {{\n\tswitch (backend) {{\n\t\tcase AudioBackend.CoreAudio:\n\t\t\tswitch (fmt) {{\n{@fmt_ca_code}\n\t\t\t}}\n\t\tcase AudioBackend.Wasapi:\n\t\t\tswitch (fmt) {{\n{@fmt_wasapi_code}\n\t\t\t}}\n\t\tcase AudioBackend.Alsa:\n\t\t\tswitch (fmt) {{\n{@fmt_alsa_code}\n\t\t\t}}\n\t\tcase AudioBackend.PipeWire:\n\t\t\tswitch (fmt) {{\n{@fmt_pw_code}\n\t\t\t}}\n\t\tcase AudioBackend.AAudio:\n\t\t\tswitch (fmt) {{\n{@fmt_aa_code}\n\t\t\t}}\n\t\tcase AudioBackend.WebAudio:\n\t\t\tswitch (fmt) {{\n{@fmt_web_code}\n\t\t\t}}\n\t}}\n}}\n\n/// Whether `status` is transient/retryable.\n@inline @realtime public bool audioStatusIsRetryable(AudioStatus status) {{\n\tswitch (status) {{\n{@status_retry}\n\t}}\n}}\n\n/// Canonical label for `status`.\n@noThrow public string audioStatusName(AudioStatus status) {{\n\tswitch (status) {{\n{@status_name}\n\t}}\n}}\n\n/// Native backend status symbol for `(status, backend)`.\n@noThrow public string audioStatusBackendSymbol(AudioStatus status, AudioBackend backend) {{\n\tswitch (backend) {{\n\t\tcase AudioBackend.CoreAudio:\n\t\t\tswitch (status) {{\n{@st_ca_sym}\n\t\t\t}}\n\t\tcase AudioBackend.Wasapi:\n\t\t\tswitch (status) {{\n{@st_wasapi_sym}\n\t\t\t}}\n\t\tcase AudioBackend.Alsa:\n\t\t\tswitch (status) {{\n{@st_alsa_sym}\n\t\t\t}}\n\t\tcase AudioBackend.PipeWire:\n\t\t\tswitch (status) {{\n{@st_pw_sym}\n\t\t\t}}\n\t\tcase AudioBackend.AAudio:\n\t\t\tswitch (status) {{\n{@st_aa_sym}\n\t\t\t}}\n\t\tcase AudioBackend.WebAudio:\n\t\t\tswitch (status) {{\n{@st_web_sym}\n\t\t\t}}\n\t}}\n}}\n\n/// Native backend status numeric code for `(status, backend)`.\n@inline @realtime public i32 audioStatusBackendCode(AudioStatus status, AudioBackend backend) {{\n\tswitch (backend) {{\n\t\tcase AudioBackend.CoreAudio:\n\t\t\tswitch (status) {{\n{@st_ca_code}\n\t\t\t}}\n\t\tcase AudioBackend.Wasapi:\n\t\t\tswitch (status) {{\n{@st_wasapi_code}\n\t\t\t}}\n\t\tcase AudioBackend.Alsa:\n\t\t\tswitch (status) {{\n{@st_alsa_code}\n\t\t\t}}\n\t\tcase AudioBackend.PipeWire:\n\t\t\tswitch (status) {{\n{@st_pw_code}\n\t\t\t}}\n\t\tcase AudioBackend.AAudio:\n\t\t\tswitch (status) {{\n{@st_aa_code}\n\t\t\t}}\n\t\tcase AudioBackend.WebAudio:\n\t\t\tswitch (status) {{\n{@st_web_code}\n\t\t\t}}\n\t}}\n}}\n")
+render file;
+
+@render("fmt_variants", each = "sample_format", sort = "code", sep = ",\n", body = "\t{name} = {code}")
+render fmt_variants;
+
+@render("status_variants", each = "audio_status", sort = "code", sep = ",\n", body = "\t{name} = {code}")
+render status_variants;
+
+@render("fmt_count", each = "sample_format", sep = " + ", empty = "0", body = "1")
+render fmt_count;
+
+@render("status_count", each = "audio_status", sep = " + ", empty = "0", body = "1")
+render status_count;
+
+@render("fmt_bytes", each = "sample_format", sort = "code", sep = "\n", body = "\t\tcase SampleFormat.{name}: return {bytes};")
+render fmt_bytes;
+
+@render("fmt_bits", each = "sample_format", sort = "code", sep = "\n", body = "\t\tcase SampleFormat.{name}: return {bits};")
+render fmt_bits;
+
+@render("fmt_float", each = "sample_format", sort = "code", sep = "\n", body = "\t\tcase SampleFormat.{name}: return {is_float};")
+render fmt_float;
+
+@render("fmt_signed", each = "sample_format", sort = "code", sep = "\n", body = "\t\tcase SampleFormat.{name}: return {is_signed};")
+render fmt_signed;
+
+@render("fmt_name", each = "sample_format", sort = "code", sep = "\n", body = "\t\tcase SampleFormat.{name}: return \"{label:escape}\";")
+render fmt_name;
+
+@render("fmt_ca_name", each = "sample_format", sort = "code", sep = "\n", body = "\t\t\t\tcase SampleFormat.{name}: return \"{coreaudio_format.native_name:escape}\";")
+render fmt_ca_name;
+
+@render("fmt_wasapi_name", each = "sample_format", sort = "code", sep = "\n", body = "\t\t\t\tcase SampleFormat.{name}: return \"{wasapi_format.native_name:escape}\";")
+render fmt_wasapi_name;
+
+@render("fmt_alsa_name", each = "sample_format", sort = "code", sep = "\n", body = "\t\t\t\tcase SampleFormat.{name}: return \"{alsa_format.native_name:escape}\";")
+render fmt_alsa_name;
+
+@render("fmt_pw_name", each = "sample_format", sort = "code", sep = "\n", body = "\t\t\t\tcase SampleFormat.{name}: return \"{pipewire_format.native_name:escape}\";")
+render fmt_pw_name;
+
+@render("fmt_aa_name", each = "sample_format", sort = "code", sep = "\n", body = "\t\t\t\tcase SampleFormat.{name}: return \"{aaudio_format.native_name:escape}\";")
+render fmt_aa_name;
+
+@render("fmt_web_name", each = "sample_format", sort = "code", sep = "\n", body = "\t\t\t\tcase SampleFormat.{name}: return \"{webaudio_format.native_name:escape}\";")
+render fmt_web_name;
+
+@render("fmt_ca_code", each = "sample_format", sort = "code", sep = "\n", body = "\t\t\t\tcase SampleFormat.{name}: return {coreaudio_format.native_code:num};")
+render fmt_ca_code;
+
+@render("fmt_wasapi_code", each = "sample_format", sort = "code", sep = "\n", body = "\t\t\t\tcase SampleFormat.{name}: return {wasapi_format.native_code:num};")
+render fmt_wasapi_code;
+
+@render("fmt_alsa_code", each = "sample_format", sort = "code", sep = "\n", body = "\t\t\t\tcase SampleFormat.{name}: return {alsa_format.native_code:num};")
+render fmt_alsa_code;
+
+@render("fmt_pw_code", each = "sample_format", sort = "code", sep = "\n", body = "\t\t\t\tcase SampleFormat.{name}: return {pipewire_format.native_code:num};")
+render fmt_pw_code;
+
+@render("fmt_aa_code", each = "sample_format", sort = "code", sep = "\n", body = "\t\t\t\tcase SampleFormat.{name}: return {aaudio_format.native_code:num};")
+render fmt_aa_code;
+
+@render("fmt_web_code", each = "sample_format", sort = "code", sep = "\n", body = "\t\t\t\tcase SampleFormat.{name}: return {webaudio_format.native_code:num};")
+render fmt_web_code;
+
+@render("status_retry", each = "audio_status", sort = "code", sep = "\n", body = "\t\tcase AudioStatus.{name}: return {retryable};")
+render status_retry;
+
+@render("status_name", each = "audio_status", sort = "code", sep = "\n", body = "\t\tcase AudioStatus.{name}: return \"{label:escape}\";")
+render status_name;
+
+@render("st_ca_sym", each = "audio_status", sort = "code", sep = "\n", body = "\t\t\t\tcase AudioStatus.{name}: return \"{coreaudio_status.native_symbol:escape}\";")
+render st_ca_sym;
+
+@render("st_wasapi_sym", each = "audio_status", sort = "code", sep = "\n", body = "\t\t\t\tcase AudioStatus.{name}: return \"{wasapi_status.native_symbol:escape}\";")
+render st_wasapi_sym;
+
+@render("st_alsa_sym", each = "audio_status", sort = "code", sep = "\n", body = "\t\t\t\tcase AudioStatus.{name}: return \"{alsa_status.native_symbol:escape}\";")
+render st_alsa_sym;
+
+@render("st_pw_sym", each = "audio_status", sort = "code", sep = "\n", body = "\t\t\t\tcase AudioStatus.{name}: return \"{pipewire_status.native_symbol:escape}\";")
+render st_pw_sym;
+
+@render("st_aa_sym", each = "audio_status", sort = "code", sep = "\n", body = "\t\t\t\tcase AudioStatus.{name}: return \"{aaudio_status.native_symbol:escape}\";")
+render st_aa_sym;
+
+@render("st_web_sym", each = "audio_status", sort = "code", sep = "\n", body = "\t\t\t\tcase AudioStatus.{name}: return \"{webaudio_status.native_symbol:escape}\";")
+render st_web_sym;
+
+@render("st_ca_code", each = "audio_status", sort = "code", sep = "\n", body = "\t\t\t\tcase AudioStatus.{name}: return {coreaudio_status.native_code:num};")
+render st_ca_code;
+
+@render("st_wasapi_code", each = "audio_status", sort = "code", sep = "\n", body = "\t\t\t\tcase AudioStatus.{name}: return {wasapi_status.native_code:num};")
+render st_wasapi_code;
+
+@render("st_alsa_code", each = "audio_status", sort = "code", sep = "\n", body = "\t\t\t\tcase AudioStatus.{name}: return {alsa_status.native_code:num};")
+render st_alsa_code;
+
+@render("st_pw_code", each = "audio_status", sort = "code", sep = "\n", body = "\t\t\t\tcase AudioStatus.{name}: return {pipewire_status.native_code:num};")
+render st_pw_code;
+
+@render("st_aa_code", each = "audio_status", sort = "code", sep = "\n", body = "\t\t\t\tcase AudioStatus.{name}: return {aaudio_status.native_code:num};")
+render st_aa_code;
+
+@render("st_web_code", each = "audio_status", sort = "code", sep = "\n", body = "\t\t\t\tcase AudioStatus.{name}: return {webaudio_status.native_code:num};")
+render st_web_code;
