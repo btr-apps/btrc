@@ -1,0 +1,391 @@
+//! TOMLTape: compact flat-tape TOML v1.0 document over `ByteArena`.
+//!
+//! Stores strict TOML v1.0 tables, arrays, and scalars in dense parallel arrays (`kinds`, `a`, `b`)
+//! with UTF-8 strings packed into a single `ByteArena` for O(1) subtree skipping and zero-allocation
+//! key/path lookup (`findField`, `findPath`, `textEquals`).
+
+import Library.Core.Data.TOML;
+import Library.Core.Error;
+import Library.Core.Map;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Pools.Arena;
+import Library.Core.String;
+import Library.Core.Vector;
+
+/// Node kind tag stored densely in `TOMLTape`.
+public enum TOMLTapeKind : u8 { Bool = 0, Int = 1, Float = 2, Text = 3, Array = 4, Table = 5 }
+
+/// Flat arena-backed TOML tape with O(1) subtree skip and zero-allocation key/path lookup.
+public class TOMLTape {
+	MemoryRange<u8> bytes;
+	Vector<u8> kinds;
+	Vector<i64> a;
+	Vector<i64> b;
+
+	public TOMLTape(MemoryRange<u8> bytes, Vector<u8> kinds, Vector<i64> a, Vector<i64> b) {
+		self.bytes = bytes;
+		self.kinds = kinds;
+		self.a = a;
+		self.b = b;
+	}
+
+	/// Parses strict TOML v1.0 `src` and packs the validated document into a flat `ByteArena` tape.
+	public static TOMLTape parse(string src, i64 maxDepth = 64) {
+		Map<string, TOMLValue> root = TOML.parse(src, maxDepth);
+		return TOMLTape.pack(root);
+	}
+
+	/// Packs an existing TOML root table into a compact contiguous `ByteArena`-backed flat tape.
+	public static TOMLTape pack(Map<string, TOMLValue> root) {
+		i64 neededBytes = TOMLTape.measureTableBytes(root);
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(neededBytes + 16);
+		ByteArena arena = ByteArena.fromRange(buf);
+		Vector<u8> kinds = Vector<u8>();
+		Vector<i64> a = Vector<i64>();
+		Vector<i64> b = Vector<i64>();
+		TOMLTape.packTable(root, arena, kinds, a, b);
+		return TOMLTape(buf.slice(0, arena.used), kinds, a, b);
+	}
+
+	private static i64 measureValueBytes(TOMLValue val) {
+		switch (val) {
+			case TOMLValue.Text(s):
+				return s.length;
+			case TOMLValue.Array(items):
+				i64 total = 0;
+				for (i64 i = 0; i < items.length; i += 1) {
+					total += TOMLTape.measureValueBytes(items.get(i));
+				}
+				return total;
+			case TOMLValue.Table(fields):
+				return TOMLTape.measureTableBytes(fields);
+			default:
+				return 0;
+		}
+	}
+
+	private static i64 measureTableBytes(Map<string, TOMLValue> tbl) {
+		i64 total = 0;
+		Vector<string> keys = tbl.keysList();
+		for (i64 i = 0; i < keys.length; i += 1) {
+			string k = keys.get(i);
+			total += k.length;
+			TOMLValue? v = tbl.get(k);
+			if (v != null) {
+				total += TOMLTape.measureValueBytes(v);
+			}
+		}
+		return total;
+	}
+
+	private static void writeStringNode(string s, ByteArena arena, Vector<u8> kinds, Vector<i64> a, Vector<i64> b) {
+		i64 off = arena.used;
+		MemoryRange<u8> dst = arena.allocOrThrow(s.length, 1);
+		for (i64 i = 0; i < s.length; i += 1) {
+			dst[i] = s.byteAt(i);
+		}
+		kinds.push(3);
+		a.push(off);
+		b.push(s.length);
+	}
+
+	private static void packTable(Map<string, TOMLValue> tbl, ByteArena arena, Vector<u8> kinds, Vector<i64> a, Vector<i64> b) {
+		i64 tblIdx = kinds.length;
+		kinds.push(5);
+		a.push(0);
+		b.push(tblIdx + 1);
+		Vector<string> keys = tbl.keysList();
+		i64 count = 0;
+		for (i64 i = 0; i < keys.length; i += 1) {
+			string k = keys.get(i);
+			TOMLValue? v = tbl.get(k);
+			if (v != null) {
+				TOMLTape.writeStringNode(k, arena, kinds, a, b);
+				TOMLTape.packValue(v, arena, kinds, a, b);
+				count += 1;
+			}
+		}
+		a[tblIdx] = count;
+		b[tblIdx] = kinds.length;
+	}
+
+	private static void packValue(TOMLValue val, ByteArena arena, Vector<u8> kinds, Vector<i64> a, Vector<i64> b) {
+		switch (val) {
+			case TOMLValue.Bool(flag):
+				kinds.push(0);
+				a.push(flag ? 1 : 0);
+				b.push(kinds.length);
+			case TOMLValue.Int(iv):
+				kinds.push(1);
+				a.push(iv);
+				b.push(kinds.length);
+			case TOMLValue.Float(fv):
+				kinds.push(2);
+				a.push(i64(Math.f64ToBits(fv)));
+				b.push(kinds.length);
+			case TOMLValue.Text(s):
+				TOMLTape.writeStringNode(s, arena, kinds, a, b);
+			case TOMLValue.Array(items):
+				i64 arrIdx = kinds.length;
+				kinds.push(4);
+				a.push(items.length);
+				b.push(arrIdx + 1);
+				for (i64 i = 0; i < items.length; i += 1) {
+					TOMLTape.packValue(items.get(i), arena, kinds, a, b);
+				}
+				b[arrIdx] = kinds.length;
+			case TOMLValue.Table(fields):
+				TOMLTape.packTable(fields, arena, kinds, a, b);
+		}
+	}
+
+	/// Total number of nodes in the tape.
+	@inline @realtime @range(min = 0) public i64 nodeCount { get => self.kinds.length; }
+
+	/// Total UTF-8 string bytes stored in the arena buffer.
+	@inline @realtime @range(min = 0) public i64 textByteCount { get => self.bytes.length; }
+
+	private void checkIndex(i64 idx) {
+		if (idx < 0 || idx >= self.kinds.length) {
+			throw IndexError(idx, self.kinds.length);
+		}
+	}
+
+	/// Returns the `TOMLTapeKind` of node `idx`.
+	public TOMLTapeKind kindAt(i64 idx) {
+		self.checkIndex(idx);
+		u8 raw = self.kinds.get(idx);
+		if (raw == 0) {
+			return TOMLTapeKind.Bool;
+		}
+		if (raw == 1) {
+			return TOMLTapeKind.Int;
+		}
+		if (raw == 2) {
+			return TOMLTapeKind.Float;
+		}
+		if (raw == 3) {
+			return TOMLTapeKind.Text;
+		}
+		if (raw == 4) {
+			return TOMLTapeKind.Array;
+		}
+		return TOMLTapeKind.Table;
+	}
+
+	/// Returns the index immediately past node `idx` and its subtree in O(1), or `nodeCount` if out of bounds.
+	public i64 nextSibling(i64 idx) {
+		if (idx < 0 || idx >= self.kinds.length) {
+			return self.kinds.length;
+		}
+		u8 raw = self.kinds.get(idx);
+		if (raw == 4 || raw == 5) {
+			return self.b.get(idx);
+		}
+		return idx + 1;
+	}
+
+	/// Returns the boolean value at `idx`.
+	public bool boolAt(i64 idx) {
+		self.checkIndex(idx);
+		if (self.kinds.get(idx) != 0) {
+			throw InvalidArgumentError("TOMLTape node is not Bool");
+		}
+		return self.a.get(idx) != 0;
+	}
+
+	/// Returns the `i64` integer value at `idx`.
+	public i64 intAt(i64 idx) {
+		self.checkIndex(idx);
+		if (self.kinds.get(idx) != 1) {
+			throw InvalidArgumentError("TOMLTape node is not Int");
+		}
+		return self.a.get(idx);
+	}
+
+	/// Returns the `f64` floating-point value at `idx` (accepting `Float` or `Int`).
+	public f64 floatAt(i64 idx) {
+		self.checkIndex(idx);
+		u8 raw = self.kinds.get(idx);
+		if (raw == 2) {
+			return Math.f64FromBits(u64(self.a.get(idx)));
+		}
+		if (raw == 1) {
+			return f64(self.a.get(idx));
+		}
+		throw InvalidArgumentError("TOMLTape node is not numeric");
+	}
+
+	/// Returns the element count of an `Array` or entry count of a `Table` at `idx`.
+	public i64 countAt(i64 idx) {
+		self.checkIndex(idx);
+		u8 raw = self.kinds.get(idx);
+		if (raw != 4 && raw != 5) {
+			throw InvalidArgumentError("TOMLTape node is not Array or Table");
+		}
+		return self.a.get(idx);
+	}
+
+	/// Compares the UTF-8 text at node `idx` against `target` with zero allocations.
+	public bool textEquals(i64 idx, string target) {
+		if (idx < 0 || idx >= self.kinds.length || self.kinds.get(idx) != 3) {
+			return false;
+		}
+		i64 off = self.a.get(idx);
+		i64 len = self.b.get(idx);
+		if (len != target.length) {
+			return false;
+		}
+		for (i64 i = 0; i < len; i += 1) {
+			if (self.bytes[off + i] != target.byteAt(i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static bool sliceEquals(MemoryRange<u8> bytes, i64 off, i64 len, string src, i64 start, i64 slen) {
+		if (len != slen) {
+			return false;
+		}
+		for (i64 i = 0; i < len; i += 1) {
+			if (bytes[off + i] != src.byteAt(start + i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Materializes the UTF-8 string stored at `Text` node `idx`.
+	public string textAt(i64 idx) {
+		self.checkIndex(idx);
+		if (self.kinds.get(idx) != 3) {
+			throw InvalidArgumentError("TOMLTape node is not Text");
+		}
+		i64 off = self.a.get(idx);
+		i64 len = self.b.get(idx);
+		if (len == 0) {
+			return "";
+		}
+		return string.fromBytes(self.bytes.slice(off, len), len);
+	}
+
+	/// Looks up `key` inside `Table` node `tableIdx` with zero allocations, returning `-1` if absent.
+	public i64 findField(i64 tableIdx, string key) {
+		if (tableIdx < 0 || tableIdx >= self.kinds.length || self.kinds.get(tableIdx) != 5) {
+			return -1;
+		}
+		i64 end = self.b.get(tableIdx);
+		i64 cur = tableIdx + 1;
+		while (cur < end) {
+			i64 valIdx = cur + 1;
+			if (self.textEquals(cur, key)) {
+				return valIdx;
+			}
+			cur = self.nextSibling(valIdx);
+		}
+		return -1;
+	}
+
+	/// Traverses a dot-separated key path (such as `"size.lines"`) from `tableIdx` with zero allocations, returning `-1` if absent.
+	public i64 findPath(string dottedPath, i64 tableIdx = 0) {
+		i64 cur = tableIdx;
+		i64 start = 0;
+		i64 n = dottedPath.length;
+		if (n == 0) {
+			return -1;
+		}
+		while (start <= n) {
+			i64 dot = start;
+			while (dot < n && dottedPath.byteAt(dot) != 46) {
+				dot += 1;
+			}
+			if (cur < 0 || cur >= self.kinds.length || self.kinds.get(cur) != 5) {
+				return -1;
+			}
+			i64 end = self.b.get(cur);
+			i64 scan = cur + 1;
+			i64 nextNode = -1;
+			while (scan < end) {
+				i64 valIdx = scan + 1;
+				if (self.kinds.get(scan) == 3 && TOMLTape.sliceEquals(self.bytes, self.a.get(scan), self.b.get(scan), dottedPath, start, dot - start)) {
+					nextNode = valIdx;
+					break;
+				}
+				scan = self.nextSibling(valIdx);
+			}
+			if (nextNode < 0) {
+				return -1;
+			}
+			cur = nextNode;
+			if (dot >= n) {
+				return cur;
+			}
+			start = dot + 1;
+		}
+		return -1;
+	}
+
+	/// Returns the tape node index of element `elemIndex` inside `Array` node `arrIdx`, or `-1` if out of range.
+	public i64 elementAt(i64 arrIdx, i64 elemIndex) {
+		if (arrIdx < 0 || arrIdx >= self.kinds.length || self.kinds.get(arrIdx) != 4 || elemIndex < 0) {
+			return -1;
+		}
+		if (elemIndex >= self.a.get(arrIdx)) {
+			return -1;
+		}
+		i64 cur = arrIdx + 1;
+		for (i64 i = 0; i < elemIndex; i += 1) {
+			cur = self.nextSibling(cur);
+		}
+		return cur;
+	}
+
+	/// Materializes the subtree rooted at `idx` into a `TOMLValue`.
+	public TOMLValue toValue(i64 idx = 0) {
+		self.checkIndex(idx);
+		u8 raw = self.kinds.get(idx);
+		if (raw == 0) {
+			return TOMLValue.Bool(self.a.get(idx) != 0);
+		}
+		if (raw == 1) {
+			return TOMLValue.Int(self.a.get(idx));
+		}
+		if (raw == 2) {
+			return TOMLValue.Float(Math.f64FromBits(u64(self.a.get(idx))));
+		}
+		if (raw == 3) {
+			return TOMLValue.Text(self.textAt(idx));
+		}
+		if (raw == 4) {
+			i64 end = self.b.get(idx);
+			Vector<TOMLValue> items = Vector<TOMLValue>(self.a.get(idx));
+			i64 cur = idx + 1;
+			while (cur < end) {
+				items.push(self.toValue(cur));
+				cur = self.nextSibling(cur);
+			}
+			return TOMLValue.Array(items);
+		}
+		return TOMLValue.Table(self.toTable(idx));
+	}
+
+	/// Materializes `Table` node `tableIdx` into a `Map<string, TOMLValue>`.
+	public Map<string, TOMLValue> toTable(i64 tableIdx = 0) {
+		self.checkIndex(tableIdx);
+		if (self.kinds.get(tableIdx) != 5) {
+			throw InvalidArgumentError("TOMLTape node is not Table");
+		}
+		i64 end = self.b.get(tableIdx);
+		Map<string, TOMLValue> out = Map<string, TOMLValue>();
+		i64 cur = tableIdx + 1;
+		while (cur < end) {
+			string k = self.textAt(cur);
+			i64 valIdx = cur + 1;
+			out.set(k, self.toValue(valIdx));
+			cur = self.nextSibling(valIdx);
+		}
+		return out;
+	}
+}

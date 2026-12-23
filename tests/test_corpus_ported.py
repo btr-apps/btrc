@@ -508,6 +508,59 @@ void main() {
 """, deps=("Library.Core", "Library.Net", "Library.Scripting"))
         self.assertEqual(lines, ["true"])
 
+    def test_json_tape_and_toml_tape_zero_alloc_queries(self):
+        lines = _run(r"""
+import Library.Core.Data.{JSON, JSONTape, TOML, TOMLTape};
+import Library.Core.Math;
+
+void main() {
+	string raw = "{\"name\":\"btrc\\n\\u0041\\uD83D\\uDE00\",\"nums\":[1,2.5,-42,null,true,false],\"dup\":1,\"dup\":9,\"nested\":{\"k\":\"v\",\"arr\":[{\"x\":7}]}}";
+	JSONTape jt = JSONTape.parse(raw);
+	i64 nameIdx = jt.findField(0, "name");
+	i64 numsIdx = jt.findField(0, "nums");
+	i64 dupIdx = jt.findField(0, "dup");
+	i64 nestIdx = jt.findField(0, "nested");
+	i64 kIdx = jt.findField(nestIdx, "k");
+	i64 arrIdx = jt.findField(nestIdx, "arr");
+	i64 xIdx = jt.findField(jt.elementAt(arrIdx, 0), "x");
+	string nameStr = jt.textAt(nameIdx);
+	bool jtOk = jt.kindAt(0) == JSONTapeKind.Object && jt.countAt(0) == 5
+		&& nameStr.length == 10 && nameStr.startsWith("btrc\nA")
+		&& nameStr.byteAt(6) == 0xF0 && nameStr.byteAt(7) == 0x9F && nameStr.byteAt(8) == 0x98 && nameStr.byteAt(9) == 0x80
+		&& jt.countAt(numsIdx) == 6 && jt.intAt(jt.elementAt(numsIdx, 0)) == 1
+		&& Math.absFloat(jt.numberAt(jt.elementAt(numsIdx, 1)) - 2.5) < 1e-12
+		&& jt.intAt(jt.elementAt(numsIdx, 2)) == -42
+		&& jt.kindAt(jt.elementAt(numsIdx, 3)) == JSONTapeKind.Null
+		&& jt.boolAt(jt.elementAt(numsIdx, 4)) && !jt.boolAt(jt.elementAt(numsIdx, 5))
+		&& jt.intAt(dupIdx) == 9 && jt.textEquals(kIdx, "v") && !jt.textEquals(kIdx, "w")
+		&& jt.intAt(xIdx) == 7 && jt.findField(0, "missing") == -1;
+	string roundTrip = JSON.stringify(jt.toValue(0), true);
+	string treeTrip = JSON.stringify(JSON.parse(raw), true);
+	bool badZero = false;
+	try { JSONTape.parse("01"); } catch (FormatError e) { badZero = true; }
+	bool badSur = false;
+	try { JSONTape.parse("\"\\uD800\""); } catch (FormatError e) { badSur = true; }
+	bool badTrail = false;
+	try { JSONTape.parse("{} 1"); } catch (FormatError e) { badTrail = true; }
+	Console.print(jtOk && roundTrip == treeTrip && badZero && badSur && badTrail);
+
+	string tomlSrc = "[size]\nlines = 18600\nratio = 9.5\nactive = true\n[[items]]\nname = \"alpha\"\n[[items]]\nname = \"beta\"\n";
+	TOMLTape tt = TOMLTape.parse(tomlSrc);
+	i64 linesIdx = tt.findPath("size.lines");
+	i64 ratioIdx = tt.findPath("size.ratio");
+	i64 activeIdx = tt.findPath("size.active");
+	i64 itemsIdx = tt.findPath("items");
+	i64 secondItem = tt.elementAt(itemsIdx, 1);
+	i64 secondName = tt.findField(secondItem, "name");
+	bool ttOk = tt.intAt(linesIdx) == 18600 && Math.absFloat(tt.floatAt(ratioIdx) - 9.5) < 1e-12
+		&& tt.boolAt(activeIdx) && tt.countAt(itemsIdx) == 2
+		&& tt.textEquals(secondName, "beta") && tt.textAt(secondName) == "beta"
+		&& tt.findPath("size.nope") == -1;
+	Console.print(ttOk);
+}
+""", deps=("Library.Core",))
+        self.assertEqual(lines, ["true", "true"])
+
 
 if __name__ == "__main__":
     unittest.main()
