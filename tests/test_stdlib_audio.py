@@ -539,9 +539,38 @@ void main() {{
 		if (Math.absFloat(f64(off512L[i])) > 0.05) {{ gAudible = true; }}
 	}}
 	Console.print(gExact && gAudible);
+
+	// 6. rewindBufferInputs preserves stateful DSP tails & oscillator phase while rewinding BufferInput cursors.
+	SignalGraph gRew = SignalGraph(48000.0);
+	MemoryRange<f32> rwInL = MemoryRange.allocate<f32>(32); MemoryRange<f32> rwInR = MemoryRange.allocate<f32>(32);
+	i64 rwBuf = gRew.addBufferInput(rwInL, rwInR);
+	EffectProcessor rwDly = EffectProcessor(EffectKind.StereoDelay, 48000.0);
+	rwDly[SLOT_StereoDelay_time_l_ms] = 1.0; rwDly[SLOT_StereoDelay_time_r_ms] = 1.0;
+	rwDly[SLOT_StereoDelay_feedback] = 0.0; rwDly[SLOT_StereoDelay_mix] = 1.0;
+	i64 rwFx = gRew.addEffect(rwDly);
+	i64 rwOut = gRew.addOutput();
+	gRew.connect(rwBuf, rwFx); gRew.connect(rwFx, rwOut);
+	gRew.prepare(32);
+	rwInL[0] = 1.0; rwInR[0] = 1.0;
+	MemoryRange<f32> rwOutL = MemoryRange.allocate<f32>(32); MemoryRange<f32> rwOutR = MemoryRange.allocate<f32>(32);
+	gRew.processBlock(rwOutL, rwOutR, 32);
+	bool rwBlk1Silent = rwOutL[0] == 0.0 && rwOutL[31] == 0.0;
+	gRew.rewindBufferInputs();
+	rwInL.fill(0.0); rwInR.fill(0.0);
+	gRew.processBlock(rwOutL, rwOutR, 32);
+	bool rwTailKept = Math.absFloat(f64(rwOutL[16]) - 1.0) < 0.001 && Math.absFloat(f64(rwOutR[16]) - 1.0) < 0.001;
+	// Refill input after second rewind to verify BufferInput cursor truly restarted at index 0.
+	gRew.rewindBufferInputs();
+	rwInL[0] = 0.5; rwInR[0] = 0.5;
+	gRew.processBlock(rwOutL, rwOutR, 32);
+	gRew.rewindBufferInputs();
+	rwInL.fill(0.0); rwInR.fill(0.0);
+	gRew.processBlock(rwOutL, rwOutR, 32);
+	bool rwRewound = Math.absFloat(f64(rwOutL[16]) - 0.5) < 0.001 && Math.absFloat(f64(rwOutR[16]) - 0.5) < 0.001;
+	Console.print(rwBlk1Silent && rwTailKept && rwRewound);
 }}
 """)
-        self.assertEqual(lines, ["true"] * 7)
+        self.assertEqual(lines, ["true"] * 8)
 
     def test_wav_and_flac_codecs(self):
         lines = _run_audio("""import Library.Audio.FlacCodec;
@@ -788,6 +817,7 @@ import Library.Core.MemoryRange;
 	chain.processStereo(l, r, 4);
 	chain.reset();
 	g.processBlock(l, r, 4);
+	g.rewindBufferInputs();
 	g.reset();
 	bool ok = spsc.tryPush(1) && mpsc.tryPush(2);
 	i64? blk = pool.tryAcquire();
