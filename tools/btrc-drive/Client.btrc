@@ -238,6 +238,51 @@ public class DriverClient {
 		return self.call("scroll", JSONValue.Object(p));
 	}
 
+	/// Switches the target appearance theme (`"light"`, `"dark"`, or `"high_contrast"`).
+	public JSONValue setTheme(string mode) {
+		Map<string, JSONValue> p = {"mode": JSONValue.Text(mode)};
+		return self.call("setTheme", JSONValue.Object(p));
+	}
+
+	/// Updates the target display backing scale factor (e.g. `1.0`, `2.0`).
+	public JSONValue setScale(f64 scale) {
+		if (!Math.isFinite(scale) || scale <= 0.0) {
+			throw InvalidArgumentError("backing scale must be finite and positive");
+		}
+		Map<string, JSONValue> p = {"scale": JSONValue.Number(scale)};
+		return self.call("setScale", JSONValue.Object(p));
+	}
+
+	/// Sends a `SetSlider` event setting `value` on `handle`, `tag`, or the resolved slider target.
+	public JSONValue setSlider(f64 value, u64? handle = null, string? tag = null, bool commit = true) {
+		if (!Math.isFinite(value)) {
+			throw InvalidArgumentError("slider value must be finite");
+		}
+		Map<string, JSONValue> p = {"value": JSONValue.Number(value), "commit": JSONValue.Bool(commit)};
+		if (handle != null) {
+			p["handle"] = JSONValue.Int(i64(handle));
+		}
+		if (tag != null) {
+			p["tag"] = JSONValue.Text(tag);
+		}
+		return self.call("setSlider", JSONValue.Object(p));
+	}
+
+	/// Sends a `ToggleSwitch` event to `handle`, `tag`, or the resolved switch target (optionally targeting `checked`).
+	public JSONValue toggleSwitch(u64? handle = null, string? tag = null, bool? checked = null) {
+		Map<string, JSONValue> p = Map<string, JSONValue>();
+		if (handle != null) {
+			p["handle"] = JSONValue.Int(i64(handle));
+		}
+		if (tag != null) {
+			p["tag"] = JSONValue.Text(tag);
+		}
+		if (checked != null) {
+			p["checked"] = JSONValue.Bool(checked);
+		}
+		return self.call("toggleSwitch", JSONValue.Object(p));
+	}
+
 	/// Invokes a registered application command `id` with optional JSON `arguments`.
 	public JSONValue command(string id, JSONValue? arguments = null) {
 		Map<string, JSONValue> p = {"id": JSONValue.Text(id)};

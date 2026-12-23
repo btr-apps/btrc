@@ -174,7 +174,7 @@ void main() {
             ("GpuTexture", "import Library.GPU.Device;\nimport Library.GPU.Formats;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuTexture t = d.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED); } finally { d.close(); } }\n"),
             ("GpuRenderPipeline", "import Library.GPU.Device;\nimport Library.GPU.Formats;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuRenderPipeline p = d.createRenderPipeline(GpuPipelineDesc(\"rp\", GpuFormat.RGBA8Unorm)); } finally { d.close(); } }\n"),
             ("GpuComputePipeline", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuComputePipeline p = d.createComputePipeline(\"mipDownsample2x2\"); } finally { d.close(); } }\n"),
-            ("TilePyramidCache", "import Library.GPU.TilePyramid;\nimport Library.System.WorkScheduler;\nvoid main() { WorkScheduler s = WorkScheduler(1, 2); try { TilePyramidCache c = TilePyramidCache(4, 1024, 512, s, 0); } finally { s.shutdown(); } }\n"),
+            ("TilePyramidCache", "import Library.GPU.TilePyramid;\nimport Library.System.WorkScheduler;\nvoid main() { WorkScheduler s = WorkScheduler(1, 2); try { TilePyramidCache c = TilePyramidCache(4, 1024, 512, s, 0); } finally { s.close(); } }\n"),
         )
         for label, src in cases:
             with self.subTest(closes=label):
@@ -735,7 +735,7 @@ void main() {
 		}
 		slotPressOk = slotPressOk && o1EvictOk && Runtime.collectCycles() == 0;
 	} finally {
-		sched.shutdown();
+		sched.close();
 	}
 
 	// 2. FrameStream: refresh bounds, foreign-slot rejection, overflow-safe averageFrameNs, triple-buffering.

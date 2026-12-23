@@ -159,10 +159,25 @@ void main() {
 	var (r00, _, _, _) = z.getPixelRGBA8(0, 0);
 	var (r22, _, _, _) = z.getPixelRGBA8(2, 2);
 	Expect.isTrue(r00 == 140 && r22 == 40);
-	ImageBuffer sheet = ImageDiff.composeFilmstrip([imgA, imgB2, diff.diffImage], ["before", "after", "diff"], 2, 8, 8);
+	ImageBuffer sheet = ImageDiff.composeFilmstrip([imgA, imgB2, diff.diffImage], ["before", "after", "diff"], 2, 36, 16);
 	ImageBuffer decoded = ImageDiff.decodePng(ImageDiff.encodePng(sheet));
 	Expect.equal(decoded.width, sheet.width);
 	Expect.equal(decoded.height, sheet.height);
+	// Verify crisp 5x7 ASCII glyph pixels (mixed text ink & label bg, distinct labels produce distinct header pixels)
+	i64 tileStepX = 36 + 2 + 8;
+	i64 ink0 = 0;
+	i64 bg0 = 0;
+	bool headerDiffers = false;
+	for (i64 ly = 8; ly < 19; ly += 1) {
+		for (i64 lx = 0; lx < 36; lx += 1) {
+			var (r0, g0, b0, _) = sheet.getPixelRGBA8(8 + lx, ly);
+			var (r1, g1, b1, _) = sheet.getPixelRGBA8(8 + tileStepX + lx, ly);
+			if (r0 == 235 && g0 == 240 && b0 == 248) { ink0 += 1; }
+			if (r0 == 34 && g0 == 38 && b0 == 46) { bg0 += 1; }
+			if (r0 != r1 || g0 != g1 || b0 != b1) { headerDiffers = true; }
+		}
+	}
+	Expect.isTrue(ink0 > 20 && bg0 > 20 && headerDiffers);
 	Expect.throws(() => { ImageDiff.compare(imgA, ImageBuffer.allocateRGBA8(4, 4)); }, "mismatch");
 	Expect.throws(() => { ImageDiff.compare(imgA, imgB2, null, 256); }, "channelTolerance");
 	Expect.throws(() => { ImageDiff.crop2x(imgA, 6, 6, 4, 4); }, "out of image bounds");
@@ -271,6 +286,23 @@ void main() {
 	];
 	Expect.isTrue(LayoutAudit.auditNodes(hcNodes, 200.0, 200.0, 24.0, 0.65, ThemeMode.Dark).passed);
 	Expect.isFalse(LayoutAudit.auditNodes(hcNodes, 200.0, 200.0, 24.0, 0.65, ThemeMode.HighContrast).passed);
+
+	// Descendants of clipping ControlKind.Viewport are exempt from viewport_clip (overscan/scrolled cells), while an overflowing Viewport itself is still caught.
+	Vector<UiInspectNode> vpScrolled = [
+		UiInspectNode(1, null, "win", ControlKind.Window, "window", "App", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 1, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(2, 1, "list_vp", ControlKind.Viewport, "viewport", "", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 2, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(3, 2, "overscan_top", ControlKind.Grid, "group", "", "", 0.0, false, true, true, false, Rect(0.0, -24.0, 200.0, 32.0), 1, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(4, 3, "overscan_lbl", ControlKind.Label, "text", "", "Row 0", 0.0, false, true, true, false, Rect(4.0, -20.0, 120.0, 24.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(5, 2, "overscan_bot", ControlKind.Label, "text", "", "Row 9", 0.0, false, true, true, false, Rect(4.0, 190.0, 120.0, 24.0), 0, 13.0, goodFg, darkBg, 0)
+	];
+	LayoutAuditReport vpClean = LayoutAudit.auditNodes(vpScrolled, 200.0, 200.0, 24.0, 0.65, ThemeMode.Dark);
+	Expect.isTrue(vpClean.passed && vpClean.violations.isEmpty);
+	Vector<UiInspectNode> vpBadSelf = [
+		UiInspectNode(1, null, "win", ControlKind.Window, "window", "App", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 1, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(2, 1, "bad_vp", ControlKind.Viewport, "viewport", "", "", 0.0, false, true, true, false, Rect(180.0, 0.0, 60.0, 200.0), 0, 13.0, goodFg, darkBg, 0)
+	];
+	LayoutAuditReport vpSelfRep = LayoutAudit.auditNodes(vpBadSelf, 200.0, 200.0, 24.0, 0.65, ThemeMode.Dark);
+	Expect.isTrue(!vpSelfRep.passed && vpSelfRep.violations.length == 1 && vpSelfRep.violations[0].code == "viewport_clip");
 	Console.print(true);
 }
 """)
@@ -483,124 +515,125 @@ void main() {
         self.assertEqual(lines, ["true"] * 3)
 
         # Static @closes E0141 leak & double-close verification on UiDriver
-        self._expect_diag(
-            "E0141",
-            "import Library.Testing.UI.UiDriver;\nimport Library.UI.Tree.Session;\n"
-            "void main() { UiSession s = UiSession.headless(64, 64, 120.0); try { UiDriver d = UiDriver.bind(\"/tmp/b_lk.sock\", s); Console.print(d.isBackground); } finally { s.close(); } }\n",
-        )
-        self._expect_diag(
-            "E0141",
-            "import Library.Testing.UI.UiDriver;\nimport Library.UI.Tree.Session;\n"
-            "void main() { UiSession s = UiSession.headless(64, 64, 120.0); try { UiDriver d = UiDriver.bind(\"/tmp/b_db.sock\", s); d.close(); d.close(); } finally { s.close(); } }\n",
-        )
+        for body in (
+            'UiDriver d = UiDriver.bind("/tmp/b_lk.sock", s); Console.print(d.isBackground);',
+            'UiDriver d = UiDriver.bind("/tmp/b_db.sock", s); d.close(); d.close();',
+        ):
+            self._expect_diag("E0141", f'import Library.Testing.UI.UiDriver;\nimport Library.UI.Tree.Session;\nvoid main() {{ UiSession s = UiSession.headless(64, 64, 120.0); try {{ {body} }} finally {{ s.close(); }} }}\n')
 
     def test_driver_rpc_unwrap_mcp_and_cross_target_web_c11(self):
         lines = self._run("""import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
+import Library.Net.UnixSocket;
+import Library.System.Clock;
 import Library.Testing.Expect;
 import Library.Testing.TestRunner;
 import Library.Testing.UI.UiDriver;
-import Library.UI.ControlCatalog;
-import Library.UI.Geometry;
-import Library.UI.Inspection;
-import Library.UI.PixelSurface;
-import Library.UI.ThemeCatalog;
+import Library.UI.{ControlCatalog, Geometry, Inspection, PixelSurface, ThemeCatalog};
 
 class Rpc2DriverTarget implements IUiDriverTarget {
 	public CommandDispatcher disp;
 	public string? rawOverride = null;
 	public u64 lastTargetHandle = 0;
-
+	public ThemeMode activeTheme = ThemeMode.Dark;
+	public f64 activeScale = 2.0;
+	public f64 lastSliderVal = 0.0;
+	public i64 toggleCount = 0;
 	public Rpc2DriverTarget() {
 		self.disp = CommandDispatcher();
 		self.disp.register(CommandSpec("core.echo", "Echo"), (JSONValue p) => CommandOutcome(JSONValue.Object({"val": JSONValue.Int(42)})));
 		self.disp.register(CommandSpec("core.nullop", "Null result"), (JSONValue p) => CommandOutcome(JSONValue.Null));
 	}
-
 	public Vector<UiInspectNode> inspectTree() {
 		return [
 			UiInspectNode(1, null, "focused_btn", ControlKind.Button, "button", "OK", "", 0.0, false, true, true, true, Rect(0.0, 0.0, 80.0, 30.0), 0),
 			UiInspectNode(2, null, "editor_tf", ControlKind.TextField, "textfield", "", "", 0.0, false, true, true, false, Rect(0.0, 40.0, 160.0, 30.0), 0),
-			UiInspectNode(3, null, "main_vp", ControlKind.Viewport, "viewport", "", "", 0.0, false, true, true, false, Rect(0.0, 80.0, 200.0, 120.0), 0)
+			UiInspectNode(3, null, "main_vp", ControlKind.Viewport, "viewport", "", "", 0.0, false, true, true, false, Rect(0.0, 80.0, 200.0, 120.0), 0),
+			UiInspectNode(4, null, "vol_sl", ControlKind.Slider, "slider", "", "", 0.5, false, true, true, false, Rect(0.0, 210.0, 120.0, 24.0), 0),
+			UiInspectNode(5, null, "mute_sw", ControlKind.Switch, "switch", "", "", 0.0, false, true, true, false, Rect(0.0, 240.0, 44.0, 24.0), 0)
 		];
 	}
 	public UiInspectNode? inspectNode(u64 handle) { return null; }
 	public bool dispatchEvent(UiSyntheticEvent evt) {
 		switch (evt) {
-			case UiSyntheticEvent.TextInput(target, text):
-				self.lastTargetHandle = target;
-				return true;
-			case UiSyntheticEvent.Scroll(target, dx, dy):
-				self.lastTargetHandle = target;
-				return true;
-			default:
-				return false;
+			case UiSyntheticEvent.TextInput(t, _): self.lastTargetHandle = t; return true;
+			case UiSyntheticEvent.Scroll(t, _, _): self.lastTargetHandle = t; return true;
+			case UiSyntheticEvent.SetTheme(m): self.activeTheme = m; return true;
+			case UiSyntheticEvent.SetScale(sc): self.activeScale = sc; return true;
+			case UiSyntheticEvent.SetSlider(t, v, _): self.lastTargetHandle = t; self.lastSliderVal = v; return true;
+			case UiSyntheticEvent.ToggleSwitch(t): self.lastTargetHandle = t; self.toggleCount += 1; return true;
+			default: return false;
 		}
 	}
-	public string invokeMcpJson(string requestJson) {
-		string? ov = self.rawOverride;
-		return ov != null ? ov : self.disp.handleMcpJSON(requestJson);
-	}
+	public string invokeMcpJson(string requestJson) { string? ov = self.rawOverride; return ov != null ? ov : self.disp.handleMcpJSON(requestJson); }
 	public RgbaFrame captureFrame() { return RgbaFrame.allocate(1, 1); }
 	public i64 viewRebuildCount { get => 0; }
 	public f64 displayRefreshHz { get => 120.0; }
-	public f64 backingScale { get => 2.0; }
-	public ThemeMode themeMode { get => ThemeMode.Dark; }
+	public f64 backingScale { get => self.activeScale; }
+	public ThemeMode themeMode { get => self.activeTheme; }
 }
 
-Map<string, JSONValue> parseObj(string text) {
-	return Expect.notNull(JSON.asObject(JSON.parse(text)));
+Map<string, JSONValue> parseObj(string text) { return Expect.notNull(JSON.asObject(JSON.parse(text))); }
+
+bool testPollOnceRoundTrip(UiDriver drv, UnixStream cli) {
+	VoidTask sender = spawn(() => { cli.sendLine("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":15,\\"method\\":\\"ping\\"}"); });
+	bool handled = false;
+	for (i64 tries = 0; tries < 50 && !handled; tries += 1) {
+		handled = drv.pollOnce(0);
+		if (!handled) { Clock.sleepMillis(5); }
+	}
+	sender.join();
+	string? reply = cli.recvLine(1024, 1000);
+	if (!handled || reply == null) { return false; }
+	Map<string, JSONValue>? res = JSON.asObject(Expect.notNull(parseObj(reply)["result"]));
+	return res != null && JSON.asBool(res["pong"] || JSONValue.Null) == true;
 }
 
 void main() {
 	Rpc2DriverTarget target = Rpc2DriverTarget();
 	TestDir td = TestDir.create("rpc2_unwrap_");
 	try {
-		UiDriver drv = UiDriver.bind(td.path("u.sock"), target, null, null, null, 512);
+		string sockPath = td.path("u.sock");
+		UiDriver drv = UiDriver.bind(sockPath, target, null, null, null, 512);
 		try {
 			// Standard JSON-RPC 2.0 CommandDispatcher responses + error codes
 			Map<string, JSONValue> r1 = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.echo\\"}}"));
-			Map<string, JSONValue> r1Body = Expect.notNull(JSON.asObject(Expect.notNull(r1["result"])));
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(r1Body["val"]))), 42);
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(r1["result"])))["val"]))), 42);
 			Expect.isFalse(r1.has("error"));
-
 			Map<string, JSONValue> rNull = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":2,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.nullop\\"}}"));
 			Expect.isTrue(rNull.has("result") && JSON.isNull(Expect.notNull(rNull["result"])) && !rNull.has("error"));
-
 			Map<string, JSONValue> rMiss = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":3,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.missing\\"}}"));
-			Map<string, JSONValue> eMiss = Expect.notNull(JSON.asObject(Expect.notNull(rMiss["error"])));
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(eMiss["code"]))), MCP_ERR_METHOD_NOT_FOUND);
-
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(rMiss["error"])))["code"]))), MCP_ERR_METHOD_NOT_FOUND);
 			target.rawOverride = "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":4,\\"error\\":null,\\"result\\":{\\"ok\\":1}}";
-			Map<string, JSONValue> rErrNull = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":4,\\"method\\":\\"tools/list\\"}"));
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(rErrNull["result"])))["ok"]))), 1);
-
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":4,\\"method\\":\\"tools/list\\"}"))["result"])))["ok"]))), 1);
 			target.rawOverride = "[1, 2, 3]";
-			Map<string, JSONValue> rNonObj = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":5,\\"method\\":\\"tools/list\\"}"));
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(rNonObj["error"])))["code"]))), MCP_ERR_INTERNAL);
-
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":5,\\"method\\":\\"tools/list\\"}"))["error"])))["code"]))), MCP_ERR_INTERNAL);
 			// Object missing both 'result' and 'error' must return MCP_ERR_INTERNAL (not CONFLICT)
 			target.rawOverride = "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":7}";
-			Map<string, JSONValue> rBare = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":7,\\"method\\":\\"tools/list\\"}"));
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(rBare["error"])))["code"]))), MCP_ERR_INTERNAL);
-
-			// Focused Button must not steal default textInput/scroll target from TextField/Viewport
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":7,\\"method\\":\\"tools/list\\"}"))["error"])))["code"]))), MCP_ERR_INTERNAL);
+			// Focused Button must not steal default targets; new setTheme/setScale/setSlider/toggleSwitch RPCs + validation
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":8,\\"method\\":\\"textInput\\",\\"params\\":{\\"text\\":\\"hi\\"}}");
 			Expect.equal(target.lastTargetHandle, u64(2));
 			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":9,\\"method\\":\\"scroll\\",\\"params\\":{\\"deltaY\\":12}}");
 			Expect.equal(target.lastTargetHandle, u64(3));
-
-			// Malformed RPC requests & bounds checks
+			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":10,\\"method\\":\\"setTheme\\",\\"params\\":{\\"mode\\":\\"high_contrast\\"}}");
+			Expect.equal(target.activeTheme, ThemeMode.HighContrast);
+			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":11,\\"method\\":\\"setScale\\",\\"params\\":{\\"scale\\":1.5}}");
+			Expect.near(target.activeScale, 1.5, 1e-6);
+			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":12,\\"method\\":\\"setSlider\\",\\"params\\":{\\"value\\":0.75}}");
+			Expect.isTrue(target.lastTargetHandle == u64(4) && Math.absFloat(target.lastSliderVal - 0.75) < 1e-6);
+			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":13,\\"method\\":\\"toggleSwitch\\",\\"params\\":{\\"checked\\":true}}");
+			Expect.isTrue(target.lastTargetHandle == u64(5) && target.toggleCount == 1);
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"id\\":14,\\"method\\":\\"setTheme\\",\\"params\\":{\\"mode\\":\\"sepia\\"}}"))["error"])))["code"]))), MCP_ERR_INVALID_PARAMS);
+			// Malformed RPC requests, bounds checks, and pollOnce(0) fragmented-line read timeout floor (>=500ms, never 1ms)
 			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{broken"))["error"])))["code"]))), MCP_ERR_PARSE);
 			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"id\\":6,\\"method\\":\\"resize\\",\\"params\\":{\\"width\\":9000,\\"height\\":200}}"))["error"])))["code"]))), MCP_ERR_INVALID_PARAMS);
 			Expect.isFalse(drv.pollOnce(0));
+			UnixStream cli = UnixStream.connect(sockPath);
+			try { Expect.isTrue(testPollOnceRoundTrip(drv, cli)); } finally { cli.close(); }
 			Console.print(true);
-		} finally {
-			drv.close();
-		}
-	} finally {
-		td.close();
-	}
+		} finally { drv.close(); }
+	} finally { td.close(); }
 }
 """)
         self.assertEqual(lines, ["true"])
@@ -706,7 +739,11 @@ i32 main(Vector<string> args) {
 		tree.setPreferredSize(btn, 120.0, 30.0);
 		u64 tf = host.createNode(ControlKind.TextField, "note_field");
 		tree.setText(tf, "ready");
-		tree.setPreferredSize(tf, 160.0, 28.0);
+		tree.setPreferredSize(tf, 140.0, 28.0);
+		u64 sl = host.createNode(ControlKind.Slider, "gain_slider");
+		tree.setPreferredSize(sl, 90.0, 26.0);
+		u64 sw = host.createNode(ControlKind.Switch, "mute_switch");
+		tree.setPreferredSize(sw, 44.0, 26.0);
 		u64 vp = host.createNode(ControlKind.Viewport, "main_viewport");
 		tree.setViewportMode(vp, ViewportMode.ScrollY);
 		tree.setFlexGrow(vp, 1.0);
@@ -715,6 +752,8 @@ i32 main(Vector<string> args) {
 		tree.setBackground(stage, 0x1E2430FF);
 		host.appendChild(bar, btn);
 		host.appendChild(bar, tf);
+		host.appendChild(bar, sl);
+		host.appendChild(bar, sw);
 		host.appendChild(vp, stage);
 		host.appendChild(win, bar);
 		host.appendChild(win, vp);
@@ -770,23 +809,13 @@ i32 main(Vector<string> args) {
         # 3. Launch sample UI app with BTRC_GUI_BACKGROUND=1 over AF_UNIX and exercise every CLI/CUJ/MCP surface
         with tempfile.TemporaryDirectory(prefix="bdrv_") as td_raw:
             td = Path(td_raw)
-            sock = td / "ui.sock"
-            before_png = td / "before.png"
-            after_png = td / "after.png"
-            undone_png = td / "undone.png"
-            crop_png = td / "crop.png"
-            strip_png = td / "strip.png"
-            cuj_strip_png = td / "cuj_strip.png"
-            cuj_json = td / "journey.json"
-
-            app_env = {**os.environ, "BTRC_GUI_BACKGROUND": "1", "BTRC_DRIVER_SOCK": str(sock)}
-            proc = subprocess.Popen([app_res.executable], env=app_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            sock, before_png, after_png, undone_png = td / "ui.sock", td / "before.png", td / "after.png", td / "undone.png"
+            crop_png, strip_png, cuj_strip_png, cuj_json = td / "crop.png", td / "strip.png", td / "cuj_strip.png", td / "journey.json"
+            bg_env = {**os.environ, "BTRC_GUI_BACKGROUND": "1"}
+            proc = subprocess.Popen([app_res.executable], env={**bg_env, "BTRC_DRIVER_SOCK": str(sock)}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
             def drive(*cli_args: str, expect_rc: int = 0) -> subprocess.CompletedProcess[str]:
-                res = subprocess.run(
-                    [drive_bin, "--sock", str(sock), "--timeout", "5000", *cli_args],
-                    capture_output=True, text=True, timeout=20, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"},
-                )
+                res = subprocess.run([drive_bin, "--sock", str(sock), "--timeout", "5000", *cli_args], capture_output=True, text=True, timeout=20, env=bg_env)
                 self.assertEqual(res.returncode, expect_rc, f"btrc-drive {cli_args} rc={res.returncode}\nstdout={res.stdout}\nstderr={res.stderr}")
                 return res
 
@@ -801,111 +830,106 @@ i32 main(Vector<string> args) {
                     time.sleep(0.02)
 
                 pong = json.loads(drive("ping").stdout)
-                self.assertTrue(pong["pong"] and pong["background"])
-                self.assertEqual(pong["display_refresh_hz"], 120.0)
-                insp = json.loads(drive("inspect").stdout)
-                self.assertIn("stage_panel", {n["tag"] for n in insp["nodes"]})
-
-                # screenshot before -> command -> screenshot after -> diff full + diff --roi
+                self.assertTrue(pong["pong"] and pong["background"] and pong["display_refresh_hz"] == 120.0)
+                # Verify pollOnce read-timeout floor (>=500ms) survives a 40ms fragmented JSON-RPC line on a 10ms poll loop
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as raw_cli:
+                    raw_cli.settimeout(5.0); raw_cli.connect(str(sock))
+                    raw_cli.sendall(b'{"jsonrpc":"2.0","id":99,'); time.sleep(0.04); raw_cli.sendall(b'"method":"ping"}\n')
+                    self.assertTrue(json.loads(raw_cli.recv(4096).decode("utf-8"))["result"]["pong"])
+                self.assertIn("stage_panel", {n["tag"] for n in json.loads(drive("inspect").stdout)["nodes"]})
+                # screenshot before -> command -> screenshot after -> diff full + diff --roi -> undo
                 s_before = json.loads(drive("screenshot", str(before_png)).stdout)
                 self.assertEqual((s_before["width"], s_before["height"]), (480, 320))
                 self.assertTrue(json.loads(drive("command", "app.set_accent", '{"active":true}').stdout)["active"])
                 s_after = json.loads(drive("screenshot", str(after_png)).stdout)
                 self.assertNotEqual(s_before["sha256"], s_after["sha256"])
-
-                diff_full = json.loads(drive("diff", str(before_png), str(after_png), "--min-changed", "1").stdout)
-                self.assertGreater(diff_full["changed_pixels"], 0)
-                # --roi on top-left corner border (0,0,8,8) outside stage & button stays unchanged
+                self.assertGreater(json.loads(drive("diff", str(before_png), str(after_png), "--min-changed", "1").stdout)["changed_pixels"], 0)
                 diff_roi_quiet = json.loads(drive("diff", str(before_png), str(after_png), "--roi", "0,0,8,8", "--max-changed", "0").stdout)
-                self.assertEqual(diff_roi_quiet["changed_pixels"], 0)
-                self.assertEqual(diff_roi_quiet["total_pixels"], 64)
-                # --roi on stage panel center detects visual change
-                diff_roi_hot = json.loads(drive("diff", str(before_png), str(after_png), "--roi", "100,120,40,40", "--min-changed", "100").stdout)
-                self.assertGreater(diff_roi_hot["changed_pixels"], 100)
+                self.assertEqual((diff_roi_quiet["changed_pixels"], diff_roi_quiet["total_pixels"]), (0, 64))
+                self.assertGreater(json.loads(drive("diff", str(before_png), str(after_png), "--roi", "100,120,40,40", "--min-changed", "100").stdout)["changed_pixels"], 100)
                 drive("diff", str(before_png), str(after_png), "--max-changed", "0", expect_rc=1)
-
-                # undo -> exact visual return
                 self.assertTrue(json.loads(drive("undo").stdout))
-                s_undone = json.loads(drive("screenshot", str(undone_png)).stdout)
-                self.assertEqual(s_before["sha256"], s_undone["sha256"])
-
-                # events batch dispatch + click + text (with `-- --help`) + drag + scroll + resize + key
-                ev_res = json.loads(drive("events", '[{"type":"click","tag":"accent_btn"},{"type":"text","tag":"note_field","text":"via-events"}]').stdout)
-                self.assertEqual(ev_res["dispatched"], 2)
+                self.assertEqual(s_before["sha256"], json.loads(drive("screenshot", str(undone_png)).stdout)["sha256"])
+                # events, click, text (`-- --help`), drag, scroll (+/-), set-theme/scale/slider/toggle-switch, resize, key, crop2x, filmstrip
+                self.assertEqual(json.loads(drive("events", '[{"type":"click","tag":"accent_btn"},{"type":"text","tag":"note_field","text":"via-events"}]').stdout)["dispatched"], 2)
                 self.assertTrue(json.loads(drive("text", "--tag", "note_field", "--", "--help").stdout)["dispatched"])
                 self.assertEqual(json.loads(drive("inspect", "--tag", "note_field").stdout)["node"]["text"], "--help")
                 self.assertTrue(json.loads(drive("drag", "20", "20", "120", "80", "4").stdout)["dispatched"])
                 self.assertTrue(json.loads(drive("scroll", "--tag", "main_viewport", "40").stdout)["dispatched"])
+                self.assertTrue(json.loads(drive("scroll", "--tag", "main_viewport", "-120").stdout)["dispatched"])
+                self.assertEqual(json.loads(drive("set-theme", "light").stdout)["mode"], "light")
+                self.assertEqual(json.loads(drive("set-theme", "dark").stdout)["mode"], "dark")
+                self.assertEqual(json.loads(drive("set-scale", "2").stdout)["backing_scale"], 2.0)
+                self.assertEqual(json.loads(drive("set-scale", "1").stdout)["backing_scale"], 1.0)
+                self.assertTrue(json.loads(drive("set-slider", "--tag", "gain_slider", "0.75").stdout)["dispatched"])
+                self.assertAlmostEqual(json.loads(drive("inspect", "--tag", "gain_slider").stdout)["node"]["value"], 0.75)
+                sw1 = json.loads(drive("toggle-switch", "--tag", "mute_switch", "--checked", "true").stdout)
+                sw2 = json.loads(drive("toggle-switch", "--tag", "mute_switch", "--checked", "true").stdout)
+                self.assertTrue(sw1["checked"] and sw1["toggled"] and sw2["checked"] and not sw2["toggled"])
                 resz = json.loads(drive("resize", "640", "400").stdout)
                 self.assertTrue(resz["dispatched"] and resz["view_rebuilds"] == 0)
                 drive("key", "Primary+Z")
-
                 crop_out = json.loads(drive("crop2x", str(after_png), "0", "0", "40", "30", str(crop_png)).stdout)
                 self.assertEqual((crop_out["width"], crop_out["height"]), (80, 60))
-                strip_out = json.loads(drive("filmstrip", str(strip_png), f"before={before_png}", f"after={after_png}", "--cols", "2", "--thumb-w", "120", "--thumb-h", "80").stdout)
-                self.assertEqual(strip_out["frames"], 2)
+                self.assertEqual(json.loads(drive("filmstrip", str(strip_png), f"before={before_png}", f"after={after_png}", "--cols", "2", "--thumb-w", "120", "--thumb-h", "80").stdout)["frames"], 2)
+                self.assertTrue(json.loads(drive("telemetry").stdout)["attached"] and json.loads(drive("audit").stdout)["passed"] and json.loads(drive("goals").stdout)["report"]["all_passed"])
 
-                self.assertTrue(json.loads(drive("telemetry").stdout)["attached"])
-                self.assertTrue(json.loads(drive("audit").stdout)["passed"])
-                self.assertTrue(json.loads(drive("goals").stdout)["report"]["all_passed"])
-
-                # CUJ script exercising diff with `roi` AND `op == "filmstrip"`
-                cuj_json.write_text(json.dumps({
-                    "name": "roi_and_filmstrip_cuj",
-                    "steps": [
-                        {"op": "ping"},
-                        {"op": "diff", "before": str(before_png), "after": str(after_png), "roi": {"x": 100, "y": 120, "width": 40, "height": 40}, "minChanged": 100},
-                        {"op": "filmstrip", "out": str(cuj_strip_png), "frames": [{"label": "a", "path": str(before_png)}, {"label": "b", "path": str(after_png)}], "cols": 2, "thumbW": 100, "thumbH": 70},
-                    ],
-                }))
+                # CUJ script: diff ROI + filmstrip + audit/goals assertions (assertPassed & maxViolations)
+                cuj_json.write_text(json.dumps({"name": "roi_and_filmstrip_cuj", "steps": [
+                    {"op": "ping"},
+                    {"op": "diff", "before": str(before_png), "after": str(after_png), "roi": {"x": 100, "y": 120, "width": 40, "height": 40}, "minChanged": 100},
+                    {"op": "filmstrip", "out": str(cuj_strip_png), "frames": [{"label": "a", "path": str(before_png)}, {"label": "b", "path": str(after_png)}], "cols": 2, "thumbW": 100, "thumbH": 70},
+                ]}))
                 cuj_out = json.loads(drive("cuj", str(cuj_json)).stdout)
                 self.assertTrue(cuj_out["passed"] and cuj_out["steps"] == 3 and cuj_strip_png.exists())
+                bad_cuj = td / "fail_audit.json"
+                bad_cuj.write_text(json.dumps({"name": "fail_audit", "steps": [{"op": "resize", "width": 140, "height": 120}, {"op": "audit", "assertPassed": True}, {"op": "resize", "width": 640, "height": 400}]}))
+                bad_out = json.loads(drive("cuj", str(bad_cuj), expect_rc=1).stdout)
+                self.assertTrue((not bad_out["passed"]) and bad_out["failed_steps"] == 1)
+                soft_cuj = td / "soft_audit.json"
+                soft_cuj.write_text(json.dumps({"name": "soft_audit", "steps": [{"op": "resize", "width": 140, "height": 120}, {"op": "audit", "assertPassed": False}, {"op": "resize", "width": 640, "height": 400}, {"op": "goals", "assertPassed": True}]}))
+                self.assertTrue(json.loads(drive("cuj", str(soft_cuj)).stdout)["passed"])
 
-                # stdio MCP bridge (Content-Length + NDJSON)
+                # stdio MCP bridge (Content-Length + NDJSON) + built-in driver tools (setTheme/setScale/setSlider/toggleSwitch)
                 mcp_in = b"".join([
                     _frame_mcp({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
                     _frame_mcp({"jsonrpc": "2.0", "method": "notifications/initialized"}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "app.set_accent", "arguments": {"active": True}}}),
+                    _frame_mcp({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "setTheme", "arguments": {"mode": "light"}}}),
+                    _frame_mcp({"jsonrpc": "2.0", "id": 5, "method": "setScale", "params": {"scale": 1.0}}),
                 ])
-                mcp_cl = subprocess.run([drive_bin, "--sock", str(sock), "mcp"], input=mcp_in, capture_output=True, timeout=20, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
+                mcp_cl = subprocess.run([drive_bin, "--sock", str(sock), "mcp"], input=mcp_in, capture_output=True, timeout=20, env=bg_env)
                 self.assertEqual(mcp_cl.returncode, 0, mcp_cl.stderr)
                 cl_msgs = _parse_framed_mcp(mcp_cl.stdout)
-                self.assertEqual([m["id"] for m in cl_msgs], [1, 2, 3])
-                self.assertIn("app.set_accent", [t["name"] for t in cl_msgs[1]["result"]["tools"]])
-                self.assertTrue(cl_msgs[2]["result"]["result"]["active"])
-
-                # Connected CLI strict rejections
+                self.assertEqual([m["id"] for m in cl_msgs], [1, 2, 3, 4, 5])
+                self.assertTrue({"app.set_accent", "setTheme", "setScale", "setSlider", "toggleSwitch"} <= {t["name"] for t in cl_msgs[1]["result"]["tools"]})
+                self.assertTrue(cl_msgs[2]["result"]["result"]["active"] and cl_msgs[3]["result"]["result"]["mode"] == "light" and cl_msgs[4]["result"]["backing_scale"] == 1.0)
                 for bad_conn in (("ping", "extra"), ("inspect", "--handle", "9223372036854775808"), ("drag", "0", "0", "10", "10", "999")):
                     drive(*bad_conn, expect_rc=1)
 
-                # Mock driver returning response missing 'result' must fail in BOTH Client.call AND McpServer tools/call (-32603)
-                msock = td / "mock_no_result.sock"
-                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                srv.bind(str(msock))
-                srv.listen(1)
-                srv.settimeout(5.0)
-                def _serve_missing_result():
+                # Mock driver: (a) response missing 'result' fails McpServer (-32603); (b) failing goals fails CUJ (passed=False, rc=1)
+                for mname, reply, run_fn in (
+                    ("mock_no_res.sock", b'{"jsonrpc":"2.0","id":1}\n', lambda ms: self.assertEqual(json.loads(subprocess.run([drive_bin, "--sock", str(ms), "mcp"], input='{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"x","arguments":{}}}\n', capture_output=True, text=True, timeout=15).stdout.strip())["error"]["code"], -32603)),
+                    ("mock_fail_g.sock", b'{"jsonrpc":"2.0","id":1,"result":{"attached":true,"report":{"all_passed":false,"failed_goals":1,"pending_goals":0}}}\n', lambda ms: self.assertFalse(json.loads(subprocess.run([drive_bin, "--sock", str(ms), "cuj", str(td / "fail_goals.json")], capture_output=True, text=True, timeout=15).stdout)["passed"])),
+                ):
+                    if mname == "mock_fail_g.sock":
+                        (td / "fail_goals.json").write_text(json.dumps({"name": "fg", "steps": [{"op": "goals", "assertPassed": True}]}))
+                    msock = td / mname
+                    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    srv.bind(str(msock)); srv.listen(1); srv.settimeout(5.0)
+                    def _serve(s=srv, rep=reply):
+                        try:
+                            conn, _ = s.accept()
+                            with conn:
+                                conn.recv(4096); conn.sendall(rep)
+                        finally:
+                            s.close()
+                    th = threading.Thread(target=_serve, daemon=True); th.start()
                     try:
-                        conn, _ = srv.accept()
-                        with conn:
-                            conn.recv(4096)
-                            conn.sendall(b'{"jsonrpc":"2.0","id":1}\n')
+                        run_fn(msock)
                     finally:
-                        srv.close()
-                th = threading.Thread(target=_serve_missing_result, daemon=True)
-                th.start()
-                try:
-                    mcp_miss = subprocess.run(
-                        [drive_bin, "--sock", str(msock), "mcp"],
-                        input='{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"x","arguments":{}}}\n',
-                        capture_output=True, text=True, timeout=15,
-                    )
-                    self.assertEqual(mcp_miss.returncode, 0, mcp_miss.stderr)
-                    miss_msg = json.loads(mcp_miss.stdout.strip())
-                    self.assertEqual(miss_msg["error"]["code"], -32603)
-                finally:
-                    th.join(timeout=5)
+                        th.join(timeout=5)
 
                 # Clean quit
                 self.assertTrue(json.loads(drive("quit").stdout)["quitting"])
@@ -915,28 +939,18 @@ i32 main(Vector<string> args) {
             finally:
                 if proc.poll() is None:
                     proc.terminate()
-                    try:
-                        proc.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.wait(timeout=5)
+                    try: proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired: proc.kill(); proc.wait(timeout=5)
 
-            # 4. Managed `btrc-drive run --cuj <script.json> <appBin>` end-to-end launch, stale --sock rejection & clean teardown
+            # 4. Managed `btrc-drive run --cuj <script.json> <appBin>` launch, stale --sock rejection & clean teardown
             stale_sock = td / "stale.sock"
             stale_sock.write_text("stale")
-            stale_res = subprocess.run(
-                [drive_bin, "--sock", str(stale_sock), "run", app_res.executable],
-                capture_output=True, text=True, timeout=15, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"},
-            )
+            stale_res = subprocess.run([drive_bin, "--sock", str(stale_sock), "run", app_res.executable], capture_output=True, text=True, timeout=15, env=bg_env)
             self.assertEqual(stale_res.returncode, 1)
             self.assertIn("already exists", stale_res.stderr)
-
             run_cuj = td / "managed_run.json"
             run_cuj.write_text(json.dumps({"name": "managed", "steps": [{"op": "ping"}, {"op": "audit"}]}))
-            run_out = subprocess.run(
-                [drive_bin, "--timeout", "5000", "run", "--cuj", str(run_cuj), app_res.executable],
-                capture_output=True, text=True, timeout=25, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"},
-            )
+            run_out = subprocess.run([drive_bin, "--timeout", "5000", "run", "--cuj", str(run_cuj), app_res.executable], capture_output=True, text=True, timeout=25, env=bg_env)
             self.assertEqual(run_out.returncode, 0, f"run failed:\nstdout={run_out.stdout}\nstderr={run_out.stderr}")
             run_json = json.loads(run_out.stdout)
             self.assertTrue(run_json["passed"] and run_json["steps"] == 2)

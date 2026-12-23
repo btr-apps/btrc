@@ -236,6 +236,103 @@ public class McpServer {
 		return JSON.stringify(JSONValue.Object(env), sortKeys = true);
 	}
 
+	private static bool isDriverTool(string name) {
+		return name == "setTheme" || name == "setScale" || name == "setSlider" || name == "toggleSwitch";
+	}
+
+	private static JSONValue driverToolSpec(string name, string description, CommandSchema schema) {
+		Map<string, JSONValue> obj = {"name": JSONValue.Text(name), "description": JSONValue.Text(description), "inputSchema": schema.build()};
+		return JSONValue.Object(obj);
+	}
+
+	private static Vector<JSONValue> driverToolSpecs() {
+		return [McpServer.driverToolSpec("setTheme", "Switch target appearance theme (light, dark, high_contrast)", CommandSchema().param("mode", ParamKind.String, true, "Theme mode: light, dark, or high_contrast")), McpServer.driverToolSpec("setScale", "Update target display backing scale factor", CommandSchema().param("scale", ParamKind.Number, true, "Display backing scale factor in (0, 8]")), McpServer.driverToolSpec("setSlider", "Set a slider control value by handle, tag, or focused slider", CommandSchema().param("value", ParamKind.Number, true, "Target numeric slider value").param("handle", ParamKind.Int, false, "Target slider node handle").param("tag", ParamKind.String, false, "Target slider node tag").param("commit", ParamKind.Bool, false, "Whether to commit the slider value (default true)")), McpServer.driverToolSpec("toggleSwitch", "Toggle a switch control by handle, tag, or focused switch", CommandSchema().param("handle", ParamKind.Int, false, "Target switch node handle").param("tag", ParamKind.String, false, "Target switch node tag").param("checked", ParamKind.Bool, false, "Optional desired checked state"))];
+	}
+
+	private static JSONValue augmentToolsList(JSONValue listed) {
+		Map<string, JSONValue>? obj = JSON.asObject(listed);
+		if (obj == null) {
+			return listed;
+		}
+		JSONValue? rawTools = obj["tools"];
+		Vector<JSONValue>? toolsArr = rawTools != null ? JSON.asArray(rawTools) : null;
+		if (toolsArr == null) {
+			return listed;
+		}
+		Vector<JSONValue> merged = Vector<JSONValue>(toolsArr.length + 4);
+		Set<string> existing = Set<string>();
+		for item in toolsArr {
+			merged.push(item);
+			Map<string, JSONValue>? itemObj = JSON.asObject(item);
+			if (itemObj != null) {
+				JSONValue? nVal = itemObj["name"];
+				if (nVal != null) {
+					string? nm = JSON.asString(nVal);
+					if (nm != null) {
+						existing.add(nm);
+					}
+				}
+			}
+		}
+		for spec in McpServer.driverToolSpecs() {
+			Map<string, JSONValue>? specObj = JSON.asObject(spec);
+			string? sName = null;
+			if (specObj != null) {
+				JSONValue? nVal = specObj["name"];
+				if (nVal != null) {
+					sName = JSON.asString(nVal);
+				}
+			}
+			if (sName == null || !existing.has(sName)) {
+				merged.push(spec);
+			}
+		}
+		Map<string, JSONValue> out = Map<string, JSONValue>();
+		for k in obj.keys() {
+			JSONValue? val = obj[k];
+			if (val != null) {
+				out[k] = val;
+			}
+		}
+		out["tools"] = JSONValue.Array(merged);
+		return JSONValue.Object(out);
+	}
+
+	private static string forwardDriverResponse(JSONValue rawResp, JSONValue reqId, bool wrapToolContent) {
+		Map<string, JSONValue>? respObj = JSON.asObject(rawResp);
+		if (respObj == null) {
+			return McpServer.errEnvelope(MCP_ERR_INTERNAL, "malformed driver response", reqId);
+		}
+		JSONValue? errVal = respObj["error"];
+		if (errVal != null && !JSON.isNull(errVal)) {
+			Map<string, JSONValue>? errObj = JSON.asObject(errVal);
+			i64 code = MCP_ERR_INTERNAL;
+			string msg = "tool call failed";
+			if (errObj != null) {
+				JSONValue? cVal = errObj["code"];
+				if (cVal != null) {
+					code = JSON.asInt(cVal) || code;
+				}
+				JSONValue? msgVal = errObj["message"];
+				if (msgVal != null) {
+					msg = JSON.asString(msgVal) || msg;
+				}
+			}
+			return McpServer.errEnvelope(code, msg, reqId);
+		}
+		if (!respObj.has("result")) {
+			return McpServer.errEnvelope(MCP_ERR_INTERNAL, "driver response missing 'result' field", reqId);
+		}
+		JSONValue toolRes = respObj["result"] || JSONValue.Null;
+		if (!wrapToolContent) {
+			return McpServer.okEnvelope(toolRes, reqId);
+		}
+		Map<string, JSONValue> textItem = {"type": JSONValue.Text("text"), "text": JSONValue.Text(JSON.stringify(toolRes, sortKeys = true))};
+		Vector<JSONValue> content = [JSONValue.Object(textItem)];
+		Map<string, JSONValue> mcpRes = {"content": JSONValue.Array(content), "result": toolRes, "isError": JSONValue.Bool(false)};
+		return McpServer.okEnvelope(JSONValue.Object(mcpRes), reqId);
+	}
+
 	private string? dispatchRequest(DriverClient client, string body) {
 		JSONValue? parsed = null;
 		try {
@@ -276,43 +373,32 @@ public class McpServer {
 			} else if (method == "shutdown") {
 				return McpServer.okEnvelope(JSONValue.Object(Map<string, JSONValue>()), reqId);
 			} else if (method == "tools/list") {
-				JSONValue listed = client.toolsList();
+				JSONValue listed = McpServer.augmentToolsList(client.toolsList());
 				return McpServer.okEnvelope(listed, reqId);
 			} else if (method == "tools/call") {
 				JSONValue? params = req["params"];
-				if (params == null || JSON.asObject(params) == null) {
+				Map<string, JSONValue>? paramsObj = params != null ? JSON.asObject(params) : null;
+				if (params == null || paramsObj == null) {
 					return McpServer.errEnvelope(MCP_ERR_INVALID_PARAMS, "tools/call requires object 'params'", reqId);
 				}
-				JSONValue rawResp = client.callRaw("tools/call", params);
-				Map<string, JSONValue>? respObj = JSON.asObject(rawResp);
-				if (respObj == null) {
-					return McpServer.errEnvelope(MCP_ERR_INTERNAL, "malformed driver response", reqId);
-				}
-				JSONValue? errVal = respObj["error"];
-				if (errVal != null && !JSON.isNull(errVal)) {
-					Map<string, JSONValue>? errObj = JSON.asObject(errVal);
-					i64 code = MCP_ERR_INTERNAL;
-					string msg = "tool call failed";
-					if (errObj != null) {
-						JSONValue? cVal = errObj["code"];
-						if (cVal != null) {
-							code = JSON.asInt(cVal) || code;
-						}
-						JSONValue? msgVal = errObj["message"];
-						if (msgVal != null) {
-							msg = JSON.asString(msgVal) || msg;
-						}
+				JSONValue? nVal = paramsObj["name"];
+				string? toolName = nVal != null ? JSON.asString(nVal) : null;
+				if (toolName != null && McpServer.isDriverTool(toolName)) {
+					JSONValue? rawArgs = paramsObj["arguments"];
+					if (rawArgs != null && !JSON.isNull(rawArgs) && JSON.asObject(rawArgs) == null) {
+						return McpServer.errEnvelope(MCP_ERR_INVALID_PARAMS, "tools/call 'arguments' must be a JSON object", reqId);
 					}
-					return McpServer.errEnvelope(code, msg, reqId);
+					JSONValue callArgs = (rawArgs != null && !JSON.isNull(rawArgs)) ? rawArgs : JSONValue.Object(Map<string, JSONValue>());
+					return McpServer.forwardDriverResponse(client.callRaw(toolName, callArgs), reqId, true);
 				}
-				if (!respObj.has("result")) {
-					return McpServer.errEnvelope(MCP_ERR_INTERNAL, "driver response missing 'result' field", reqId);
+				return McpServer.forwardDriverResponse(client.callRaw("tools/call", params), reqId, true);
+			} else if (McpServer.isDriverTool(method)) {
+				JSONValue? params = req["params"];
+				if (params != null && !JSON.isNull(params) && JSON.asObject(params) == null) {
+					return McpServer.errEnvelope(MCP_ERR_INVALID_PARAMS, f"{method} requires object 'params'", reqId);
 				}
-				JSONValue toolRes = respObj["result"] || JSONValue.Null;
-				Map<string, JSONValue> textItem = {"type": JSONValue.Text("text"), "text": JSONValue.Text(JSON.stringify(toolRes, sortKeys = true))};
-				Vector<JSONValue> content = [JSONValue.Object(textItem)];
-				Map<string, JSONValue> mcpRes = {"content": JSONValue.Array(content), "result": toolRes, "isError": JSONValue.Bool(false)};
-				return McpServer.okEnvelope(JSONValue.Object(mcpRes), reqId);
+				JSONValue callParams = (params != null && !JSON.isNull(params)) ? params : JSONValue.Object(Map<string, JSONValue>());
+				return McpServer.forwardDriverResponse(client.callRaw(method, callParams), reqId, false);
 			}
 			return McpServer.errEnvelope(MCP_ERR_METHOD_NOT_FOUND, f"unsupported MCP method '{method}'", reqId);
 		} catch (IError err) {

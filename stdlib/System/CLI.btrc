@@ -276,6 +276,17 @@ public class ParsedArgs {
 
 /// Strict parser and help formatter for `CommandDef`.
 public class CLIParser {
+	private static bool looksLikeNegativeNumber(string arg) {
+		if (arg.length < 2 || arg.byteAt(0) != '-') {
+			return false;
+		}
+		u8 next = arg.byteAt(1);
+		if (next >= '0' && next <= '9') {
+			return true;
+		}
+		return next == '.' && arg.length >= 3 && arg.byteAt(2) >= '0' && arg.byteAt(2) <= '9';
+	}
+
 	/// Parses `args` (excluding argv[0]) against `def`, throwing `CLIError` on invalid input.
 	public static ParsedArgs parse(CommandDef def, Vector<string> args) {
 		return CLIParser.parseInternal(def, args, false);
@@ -350,39 +361,42 @@ public class CLIParser {
 				throw CLIError(f"unknown flag '--{rest}'");
 			}
 			if (arg.startsWith("-") && arg.length > 1) {
-				string cluster = arg.slice(1, arg.length);
-				i64 k = 0;
-				while (k < cluster.length) {
-					string ch = cluster.slice(k, k + 1);
-					if (ch == "h") {
-						wantHelp = true;
-						k += 1;
-						continue;
-					}
-					FlagSpec? fspec = def.findFlagShort(ch);
-					if (fspec != null) {
-						flags[fspec.name] = true;
-						k += 1;
-						continue;
-					}
-					OptionSpec? ospec = def.findOptionShort(ch);
-					if (ospec != null) {
-						if (k + 1 < cluster.length) {
-							opts[ospec.name] = cluster.slice(k + 1, cluster.length);
-							k = cluster.length;
-						} else if (i + 1 >= args.length) {
-							throw CLIError(f"option '-{ch}' requires a value");
-						} else {
-							opts[ospec.name] = args[i + 1];
-							i += 1;
-							k = cluster.length;
+				string firstCh = arg.slice(1, 2);
+				if (!CLIParser.looksLikeNegativeNumber(arg) || def.findFlagShort(firstCh) != null || def.findOptionShort(firstCh) != null) {
+					string cluster = arg.slice(1, arg.length);
+					i64 k = 0;
+					while (k < cluster.length) {
+						string ch = cluster.slice(k, k + 1);
+						if (ch == "h") {
+							wantHelp = true;
+							k += 1;
+							continue;
 						}
-						continue;
+						FlagSpec? fspec = def.findFlagShort(ch);
+						if (fspec != null) {
+							flags[fspec.name] = true;
+							k += 1;
+							continue;
+						}
+						OptionSpec? ospec = def.findOptionShort(ch);
+						if (ospec != null) {
+							if (k + 1 < cluster.length) {
+								opts[ospec.name] = cluster.slice(k + 1, cluster.length);
+								k = cluster.length;
+							} else if (i + 1 >= args.length) {
+								throw CLIError(f"option '-{ch}' requires a value");
+							} else {
+								opts[ospec.name] = args[i + 1];
+								i += 1;
+								k = cluster.length;
+							}
+							continue;
+						}
+						throw CLIError(f"unknown flag '-{ch}'");
 					}
-					throw CLIError(f"unknown flag '-{ch}'");
+					i += 1;
+					continue;
 				}
-				i += 1;
-				continue;
 			}
 			if (def.hasSubcommands && pos.isEmpty) {
 				CommandDef? subDef = def.findSubcommand(arg);

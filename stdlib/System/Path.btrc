@@ -16,11 +16,6 @@ public class Path {
 		return !path.isEmpty && Path.isSep(path.byteAt(path.length - 1));
 	}
 
-	// Temporary alias for Library.Testing.UIAppDriver until Wave S2B.
-	public static bool hasTrailingSep(string path) {
-		return Path.hasTrailingSeparator(path);
-	}
-
 	/// Splits `path` into non-empty path segments (omitting empty components between slashes).
 	public static Vector<string> split(string path) {
 		Vector<string> parts = Vector<string>();
@@ -138,11 +133,6 @@ public class Path {
 			return "/";
 		}
 		return Path.trimTrailingSeps(trimmed.slice(0, slash));
-	}
-
-	// Temporary alias for Library.Testing.TestRunner until Wave S2B.
-	public static string dirname(string path) {
-		return Path.parent(path);
 	}
 
 	/// Returns the trailing file extension including the leading dot (e.g., `".txt"`), or `""`.

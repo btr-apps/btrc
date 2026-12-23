@@ -214,6 +214,125 @@ public class CujRunner {
 		return u64(h);
 	}
 
+	private static bool? optBool(Map<string, JSONValue> obj, string key) {
+		JSONValue? v = obj[key];
+		if (v == null || JSON.isNull(v)) {
+			return null;
+		}
+		bool? b = JSON.asBool(v);
+		if (b == null) {
+			throw InvalidArgumentError(f"CUJ step field '{key}' must be a boolean");
+		}
+		return b;
+	}
+
+	private static JSONValue withStepFailure(JSONValue raw, string reason) {
+		Map<string, JSONValue> out = Map<string, JSONValue>();
+		Map<string, JSONValue>? obj = JSON.asObject(raw);
+		if (obj != null) {
+			for k in obj.keys() {
+				JSONValue? val = obj[k];
+				if (val != null) {
+					out[k] = val;
+				}
+			}
+		} else {
+			out["raw"] = raw;
+		}
+		out["step_passed"] = JSONValue.Bool(false);
+		out["assertion_error"] = JSONValue.Text(reason);
+		return JSONValue.Object(out);
+	}
+
+	private static (JSONValue, bool) executeAuditStep(DriverClient client, Map<string, JSONValue> step) {
+		bool? explicitAssert = CujRunner.optBool(step, "assertPassed");
+		i64? maxViol = CujRunner.optInt(step, "maxViolations");
+		if (maxViol != null && maxViol < 0) {
+			throw InvalidArgumentError("CUJ audit 'maxViolations' must be non-negative");
+		}
+		bool assertPassed = explicitAssert != null ? explicitAssert : (maxViol == null);
+		JSONValue raw = client.layoutAudit();
+		Map<string, JSONValue>? obj = JSON.asObject(raw);
+		bool auditPassed = false;
+		i64 violCount = 0;
+		if (obj != null) {
+			JSONValue? pVal = obj["passed"];
+			if (pVal != null) {
+				auditPassed = JSON.asBool(pVal) == true;
+			}
+			JSONValue? vVal = obj["violations"];
+			if (vVal != null) {
+				Vector<JSONValue>? viols = JSON.asArray(vVal);
+				if (viols != null) {
+					violCount = viols.length;
+				}
+			}
+		}
+		if (assertPassed && !auditPassed) {
+			return (CujRunner.withStepFailure(raw, f"layout audit failed ({violCount} violations)"), false);
+		}
+		if (maxViol != null && violCount > maxViol) {
+			return (CujRunner.withStepFailure(raw, f"layout audit violations {violCount} exceeded maxViolations {maxViol}"), false);
+		}
+		return (raw, true);
+	}
+
+	private static (JSONValue, bool) executeGoalsStep(DriverClient client, Map<string, JSONValue> step) {
+		bool? explicitAssert = CujRunner.optBool(step, "assertPassed");
+		i64? maxViol = CujRunner.optInt(step, "maxViolations");
+		if (maxViol != null && maxViol < 0) {
+			throw InvalidArgumentError("CUJ goals 'maxViolations' must be non-negative");
+		}
+		bool assertPassed = explicitAssert != null ? explicitAssert : (maxViol == null);
+		JSONValue raw = client.goals();
+		Map<string, JSONValue>? obj = JSON.asObject(raw);
+		bool attached = false;
+		if (obj != null) {
+			JSONValue? aVal = obj["attached"];
+			if (aVal != null) {
+				attached = JSON.asBool(aVal) == true;
+			}
+		}
+		if (!attached) {
+			if (explicitAssert == true || maxViol != null) {
+				return (CujRunner.withStepFailure(raw, "goals registry is not attached"), false);
+			}
+			return (raw, true);
+		}
+		Map<string, JSONValue>? repObj = null;
+		if (obj != null) {
+			JSONValue? rVal = obj["report"];
+			if (rVal != null) {
+				repObj = JSON.asObject(rVal);
+			}
+		}
+		bool allPassed = false;
+		i64 failedGoals = 0;
+		i64 pendingGoals = 0;
+		if (repObj != null) {
+			JSONValue? apVal = repObj["all_passed"];
+			if (apVal != null) {
+				allPassed = JSON.asBool(apVal) == true;
+			}
+			JSONValue? fgVal = repObj["failed_goals"];
+			if (fgVal != null) {
+				failedGoals = JSON.asInt(fgVal) || 0;
+			}
+			JSONValue? pgVal = repObj["pending_goals"];
+			if (pgVal != null) {
+				pendingGoals = JSON.asInt(pgVal) || 0;
+			}
+		}
+		i64 unmet = failedGoals + pendingGoals;
+		if (assertPassed && !allPassed) {
+			return (CujRunner.withStepFailure(raw, f"goals check failed ({failedGoals} failed, {pendingGoals} pending)"), false);
+		}
+		if (maxViol != null && unmet > maxViol) {
+			return (CujRunner.withStepFailure(raw, f"unmet goals {unmet} exceeded maxViolations {maxViol}"), false);
+		}
+		return (raw, true);
+	}
+
 	private static ImageRegion? optRoi(Map<string, JSONValue> obj, string key) {
 		JSONValue? v = obj[key];
 		if (v == null || JSON.isNull(v)) {
@@ -289,12 +408,12 @@ public class CujRunner {
 		return JSONValue.Object({"width": JSONValue.Int(sw), "height": JSONValue.Int(sh), "frames": JSONValue.Int(paths.length), "path": JSONValue.Text(outPath)});
 	}
 
-	private static JSONValue executeStep(DriverClient client, Map<string, JSONValue> step) {
+	private static (JSONValue, bool) executeStep(DriverClient client, Map<string, JSONValue> step) {
 		string op = CujRunner.reqStr(step, "op");
 		if (op == "ping") {
-			return client.ping();
+			return (client.ping(), true);
 		} else if (op == "inspect") {
-			return client.inspect(CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"));
+			return (client.inspect(CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag")), true);
 		} else if (op == "events") {
 			JSONValue? rawEvs = step["events"];
 			if (rawEvs == null) {
@@ -304,43 +423,53 @@ public class CujRunner {
 			if (evArr == null) {
 				throw InvalidArgumentError("CUJ events 'events' field must be an array");
 			}
-			return client.events(evArr);
+			return (client.events(evArr), true);
 		} else if (op == "screenshot") {
-			return client.screenshot(CujRunner.optStr(step, "path"));
+			return (client.screenshot(CujRunner.optStr(step, "path")), true);
 		} else if (op == "click") {
 			u64? uh = CujRunner.optHandle(step, "handle");
 			if (uh != null) {
-				return client.clickHandle(uh);
+				return (client.clickHandle(uh), true);
 			}
 			string? tag = CujRunner.optStr(step, "tag");
 			if (tag != null) {
-				return client.clickTag(tag);
+				return (client.clickTag(tag), true);
 			}
-			return client.click(CujRunner.reqNum(step, "x"), CujRunner.reqNum(step, "y"));
+			return (client.click(CujRunner.reqNum(step, "x"), CujRunner.reqNum(step, "y")), true);
 		} else if (op == "drag") {
 			i64 steps = CujRunner.optInt(step, "steps") || CLIENT_DEFAULT_DRAG_STEPS;
-			return client.drag(CujRunner.reqNum(step, "x0"), CujRunner.reqNum(step, "y0"), CujRunner.reqNum(step, "x1"), CujRunner.reqNum(step, "y1"), steps);
+			return (client.drag(CujRunner.reqNum(step, "x0"), CujRunner.reqNum(step, "y0"), CujRunner.reqNum(step, "x1"), CujRunner.reqNum(step, "y1"), steps), true);
 		} else if (op == "text") {
-			return client.textInput(CujRunner.reqStr(step, "text"), CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"));
+			return (client.textInput(CujRunner.reqStr(step, "text"), CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag")), true);
 		} else if (op == "key") {
-			return client.keyPress(CujRunner.reqStr(step, "chord"));
+			return (client.keyPress(CujRunner.reqStr(step, "chord")), true);
 		} else if (op == "resize") {
-			return client.resize(CujRunner.reqNum(step, "width"), CujRunner.reqNum(step, "height"));
+			return (client.resize(CujRunner.reqNum(step, "width"), CujRunner.reqNum(step, "height")), true);
 		} else if (op == "scroll") {
 			f64 dx = CujRunner.optNum(step, "deltaX") || 0.0;
-			return client.scroll(CujRunner.reqNum(step, "deltaY"), CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"), dx);
+			return (client.scroll(CujRunner.reqNum(step, "deltaY"), CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"), dx), true);
+		} else if (op == "setTheme" || op == "set-theme" || op == "theme") {
+			return (client.setTheme(CujRunner.reqStr(step, "mode")), true);
+		} else if (op == "setScale" || op == "set-scale" || op == "scale") {
+			return (client.setScale(CujRunner.reqNum(step, "scale")), true);
+		} else if (op == "setSlider" || op == "set-slider" || op == "slider") {
+			bool? commitOpt = CujRunner.optBool(step, "commit");
+			bool commit = commitOpt != null ? commitOpt : true;
+			return (client.setSlider(CujRunner.reqNum(step, "value"), CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"), commit), true);
+		} else if (op == "toggleSwitch" || op == "toggle-switch" || op == "toggle") {
+			return (client.toggleSwitch(CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"), CujRunner.optBool(step, "checked")), true);
 		} else if (op == "command") {
-			return client.command(CujRunner.reqStr(step, "id"), step["arguments"]);
+			return (client.command(CujRunner.reqStr(step, "id"), step["arguments"]), true);
 		} else if (op == "undo") {
-			return client.undo();
+			return (client.undo(), true);
 		} else if (op == "redo") {
-			return client.redo();
+			return (client.redo(), true);
 		} else if (op == "telemetry") {
-			return client.telemetry();
+			return (client.telemetry(), true);
 		} else if (op == "audit") {
-			return client.layoutAudit();
+			return CujRunner.executeAuditStep(client, step);
 		} else if (op == "goals") {
-			return client.goals();
+			return CujRunner.executeGoalsStep(client, step);
 		} else if (op == "diff") {
 			string a = CujRunner.reqStr(step, "before");
 			string b = CujRunner.reqStr(step, "after");
@@ -364,14 +493,14 @@ public class CujRunner {
 			if (maxChanged != null && res.changedPixels > maxChanged) {
 				throw AssertionError("cuj.diff", f"changedPixels <= {maxChanged}", f"{res.changedPixels}", f"{a} vs {b}");
 			}
-			return res.toJSONValue();
+			return (res.toJSONValue(), true);
 		} else if (op == "crop2x") {
 			var (ow, oh) = CujRunner.crop2xPngFile(CujRunner.reqStr(step, "input"), CujRunner.reqInt(step, "x"), CujRunner.reqInt(step, "y"), CujRunner.reqInt(step, "width"), CujRunner.reqInt(step, "height"), CujRunner.reqStr(step, "out"));
-			return JSONValue.Object({"width": JSONValue.Int(ow), "height": JSONValue.Int(oh)});
+			return (JSONValue.Object({"width": JSONValue.Int(ow), "height": JSONValue.Int(oh)}), true);
 		} else if (op == "filmstrip") {
-			return CujRunner.executeFilmstripStep(step);
+			return (CujRunner.executeFilmstripStep(step), true);
 		} else if (op == "quit") {
-			return client.quit();
+			return (client.quit(), true);
 		}
 		throw InvalidArgumentError(f"unsupported CUJ step op '{op}'");
 	}
@@ -397,17 +526,25 @@ public class CujRunner {
 			}
 		}
 		Vector<JSONValue> results = Vector<JSONValue>(stepVals.length);
+		bool allPassed = true;
+		i64 failedSteps = 0;
 		for (i64 i = 0; i < stepVals.length; i += 1) {
 			Map<string, JSONValue>? stepObj = JSON.asObject(stepVals[i]);
 			if (stepObj == null) {
 				throw FormatError(f"CUJ step {i} must be a JSON object");
 			}
-			results.push(CujRunner.executeStep(client, stepObj));
+			var (stepRes, stepOk) = CujRunner.executeStep(client, stepObj);
+			if (!stepOk) {
+				allPassed = false;
+				failedSteps += 1;
+			}
+			results.push(stepRes);
 		}
 		Map<string, JSONValue> summary = Map<string, JSONValue>();
 		summary["name"] = JSONValue.Text(name);
 		summary["steps"] = JSONValue.Int(results.length);
-		summary["passed"] = JSONValue.Bool(true);
+		summary["passed"] = JSONValue.Bool(allPassed);
+		summary["failed_steps"] = JSONValue.Int(failedSteps);
 		summary["results"] = JSONValue.Array(results);
 		return JSONValue.Object(summary);
 	}

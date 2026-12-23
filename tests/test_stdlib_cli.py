@@ -187,6 +187,56 @@ void main() {
 """)
         self.assertEqual(lines, ["true"] * 9)
 
+    def test_negative_numeric_positionals(self):
+        lines = _run_cli("""import Library.System.CLI;
+
+bool failsCli(CommandDef def, Vector<string> args, string expectedSubstr) {
+	try {
+		CLIParser.parse(def, args);
+		return false;
+	} catch (CLIError e) {
+		return e.message().contains(expectedSubstr);
+	}
+}
+
+void main() {
+	CommandDef scroll = CommandDef("scroll", "Scroll viewport")
+		.addFlag("verbose", "v", "Verbose")
+		.addOption("dx", "", "NUM", "Horizontal delta", "0", false)
+		.addArg("deltaY", "Vertical delta", true);
+	CommandDef root = CommandDef("drive", "Driver").addSubcommand(scroll);
+
+	// 1. Negative integers, decimals, and leading-dot decimals parse as positionals
+	ParsedArgs r1 = CLIParser.parse(root, ["scroll", "-120"]);
+	ParsedArgs? s1 = r1.subcommandArgs;
+	ParsedArgs r2 = CLIParser.parse(root, ["scroll", "--dx", "-15.5", "-0.5"]);
+	ParsedArgs? s2 = r2.subcommandArgs;
+	ParsedArgs r3 = CLIParser.parse(root, ["scroll", "-.5", "-v"]);
+	ParsedArgs? s3 = r3.subcommandArgs;
+	Console.print(s1 != null && s1.positional(0) == "-120"
+		&& s2 != null && s2.option("dx") == "-15.5" && s2.positional(0) == "-0.5"
+		&& s3 != null && s3.positional(0) == "-.5" && s3.hasFlag("verbose"));
+
+	// 2. Registered numeric short flags/options still win over negative-number positional fallback
+	CommandDef withDigitFlag = CommandDef("ls")
+		.addFlag("one", "1", "One entry per line")
+		.addArg("target", "Optional target", false);
+	ParsedArgs pFlag = CLIParser.parse(withDigitFlag, ["-1"]);
+	CommandDef withDigitOpt = CommandDef("lvl")
+		.addOption("level", "2", "N", "Compression level")
+		.addArg("file", "Optional file", false);
+	ParsedArgs pOpt = CLIParser.parse(withDigitOpt, ["-2", "high"]);
+	Console.print(pFlag.hasFlag("one") && pFlag.positional(0) == null && pOpt.option("level") == "high");
+
+	// 3. Non-numeric short flags, bare "-.", and double-dash "--120" still reject strictly
+	bool rejectOk = failsCli(scroll, ["-."], "unknown flag '-.'")
+		&& failsCli(scroll, ["-x"], "unknown flag '-x'")
+		&& failsCli(scroll, ["--120"], "unknown flag '--120'");
+	Console.print(rejectOk);
+}
+""")
+        self.assertEqual(lines, ["true"] * 3)
+
 
 if __name__ == "__main__":
     unittest.main()

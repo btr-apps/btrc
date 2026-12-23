@@ -15,12 +15,15 @@ import Library.Testing.UI.LayoutAudit;
 import Library.UI.ControlCatalog;
 import Library.UI.Inspection;
 import Library.UI.PixelSurface;
+import Library.UI.ThemeCatalog;
 
 /// Default maximum JSON-RPC line payload accepted by `UiDriver` (`1 MiB`).
 public const i64 DRIVER_MAX_LINE_BYTES = 1048576;
 
 const i32 DRIVER_IO_TIMEOUT_MS = 5000;
+const i32 DRIVER_READ_MIN_TIMEOUT_MS = 500;
 const f64 DRIVER_MAX_RESIZE_DIM = 8192.0;
+const f64 DRIVER_MAX_BACKING_SCALE = 8.0;
 const u8 ASCII_CONTROL_LIMIT = 0x20;
 const u8 ASCII_DEL = 0x7F;
 const i64 DRIVER_DEFAULT_DRAG_STEPS = 8;
@@ -233,7 +236,44 @@ public class UiDriver {
 		return u64(iv);
 	}
 
-	private u64? resolveTargetHandle(Map<string, JSONValue> params, bool preferTextField) {
+	private static bool? optionalBoolParam(Map<string, JSONValue> params, string key) {
+		JSONValue? raw = params[key];
+		if (raw == null || JSON.isNull(raw)) {
+			return null;
+		}
+		bool? bv = JSON.asBool(raw);
+		if (bv == null) {
+			throw InvalidArgumentError(f"parameter '{key}' must be a boolean");
+		}
+		return bv;
+	}
+
+	private static ThemeMode parseThemeModeParam(string raw) {
+		string norm = raw.trim().toLowerAscii();
+		if (norm == "light") {
+			return ThemeMode.Light;
+		}
+		if (norm == "dark") {
+			return ThemeMode.Dark;
+		}
+		if (norm == "high_contrast" || norm == "high-contrast" || norm == "highcontrast") {
+			return ThemeMode.HighContrast;
+		}
+		throw InvalidArgumentError(f"unsupported theme mode '{raw}' (expected 'light', 'dark', or 'high_contrast')");
+	}
+
+	@noThrow private static string themeModeName(ThemeMode mode) {
+		switch (mode) {
+			case ThemeMode.Light:
+				return "light";
+			case ThemeMode.Dark:
+				return "dark";
+			case ThemeMode.HighContrast:
+				return "high_contrast";
+		}
+	}
+
+	private u64? resolveTargetHandleFor(Map<string, JSONValue> params, ControlKind primary, ControlKind? secondary = null) {
 		u64? explicitHandle = UiDriver.optionalHandleParam(params, "handle");
 		if (explicitHandle != null) {
 			return explicitHandle;
@@ -246,13 +286,13 @@ public class UiDriver {
 					return nd.handle;
 				}
 			}
-			return null;
+			throw InvalidArgumentError(f"no node found with tag '{tag}'");
 		}
 		u64? focusedMatch = null;
 		u64? fallbackMatch = null;
 		u64? focusedAny = null;
 		for nd in nodes {
-			bool matches = preferTextField ? (nd.kind == ControlKind.TextField || nd.kind == ControlKind.SearchField) : (nd.kind == ControlKind.Viewport);
+			bool matches = nd.kind == primary || (secondary != null && nd.kind == secondary);
 			if (nd.focused) {
 				if (focusedAny == null) {
 					focusedAny = nd.handle;
@@ -381,7 +421,7 @@ public class UiDriver {
 		}
 		string? tag = UiDriver.optionalStringParam(params, "tag");
 		if (tag != null) {
-			u64? resolved = self.resolveTargetHandle(params, false);
+			u64? resolved = self.resolveTargetHandleFor(params, ControlKind.Button);
 			if (resolved == null) {
 				throw InvalidArgumentError(f"no node found with tag '{tag}'");
 			}
@@ -443,7 +483,7 @@ public class UiDriver {
 			return self.dispatchDragParams(params);
 		} else if (kind == "textInput" || kind == "text") {
 			string txt = UiDriver.requireStringParam(params, "text");
-			u64? h = self.resolveTargetHandle(params, true);
+			u64? h = self.resolveTargetHandleFor(params, ControlKind.TextField, ControlKind.SearchField);
 			if (h == null) {
 				throw InvalidArgumentError("no target node available for textInput");
 			}
@@ -467,12 +507,55 @@ public class UiDriver {
 		} else if (kind == "scroll") {
 			f64 dx = UiDriver.optionalFiniteParam(params, "deltaX", 0.0);
 			f64 dy = UiDriver.requireFiniteParam(params, "deltaY");
-			u64? h = self.resolveTargetHandle(params, false);
+			u64? h = self.resolveTargetHandleFor(params, ControlKind.Viewport);
 			if (h == null) {
 				throw InvalidArgumentError("no target node available for scroll");
 			}
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.Scroll(h, dx, dy));
 			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h))});
+		} else if (kind == "setTheme" || kind == "theme") {
+			ThemeMode mode = UiDriver.parseThemeModeParam(UiDriver.requireStringParam(params, "mode"));
+			bool ok = self.target.dispatchEvent(UiSyntheticEvent.SetTheme(mode));
+			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "mode": JSONValue.Text(UiDriver.themeModeName(mode))});
+		} else if (kind == "setScale" || kind == "scale") {
+			string key = params.has("backingScale") && !params.has("scale") ? "backingScale" : "scale";
+			f64 sc = UiDriver.requireFiniteParam(params, key);
+			if (sc <= 0.0 || sc > DRIVER_MAX_BACKING_SCALE) {
+				throw InvalidArgumentError(f"setScale 'scale' must be in (0, {DRIVER_MAX_BACKING_SCALE}]");
+			}
+			bool ok = self.target.dispatchEvent(UiSyntheticEvent.SetScale(sc));
+			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "scale": JSONValue.Number(sc), "backing_scale": JSONValue.Number(self.target.backingScale)});
+		} else if (kind == "setSlider" || kind == "slider") {
+			f64 val = UiDriver.requireFiniteParam(params, "value");
+			bool? commitOpt = UiDriver.optionalBoolParam(params, "commit");
+			bool commit = commitOpt != null ? commitOpt : true;
+			u64? h = self.resolveTargetHandleFor(params, ControlKind.Slider);
+			if (h == null) {
+				throw InvalidArgumentError("no target node available for setSlider");
+			}
+			bool ok = self.target.dispatchEvent(UiSyntheticEvent.SetSlider(h, val, commit));
+			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h)), "value": JSONValue.Number(val), "commit": JSONValue.Bool(commit)});
+		} else if (kind == "toggleSwitch" || kind == "toggle") {
+			bool? desired = UiDriver.optionalBoolParam(params, "checked");
+			u64? h = self.resolveTargetHandleFor(params, ControlKind.Switch);
+			if (h == null) {
+				throw InvalidArgumentError("no target node available for toggleSwitch");
+			}
+			if (desired != null) {
+				UiInspectNode? cur = self.target.inspectNode(h);
+				if (cur != null && cur.visible && cur.enabled && cur.checked == desired) {
+					return JSONValue.Object({"dispatched": JSONValue.Bool(true), "handle": JSONValue.Int(i64(h)), "checked": JSONValue.Bool(cur.checked), "toggled": JSONValue.Bool(false)});
+				}
+			}
+			bool ok = self.target.dispatchEvent(UiSyntheticEvent.ToggleSwitch(h));
+			UiInspectNode? after = self.target.inspectNode(h);
+			Map<string, JSONValue> out = {"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h)), "toggled": JSONValue.Bool(ok)};
+			if (after != null) {
+				out["checked"] = JSONValue.Bool(after.checked);
+			} else if (desired != null) {
+				out["checked"] = JSONValue.Bool(desired);
+			}
+			return JSONValue.Object(out);
 		}
 		throw InvalidArgumentError(f"unsupported synthetic event kind '{kind}'");
 	}
@@ -648,7 +731,7 @@ public class UiDriver {
 				return self.handleScreenshot(params, reqId);
 			} else if (method == "events") {
 				return self.handleEvents(params, reqId);
-			} else if (method == "click" || method == "pointerMove" || method == "pointerDown" || method == "pointerUp" || method == "drag" || method == "textInput" || method == "keyPress" || method == "resize" || method == "scroll") {
+			} else if (method == "click" || method == "pointerMove" || method == "pointerDown" || method == "pointerUp" || method == "drag" || method == "textInput" || method == "keyPress" || method == "resize" || method == "scroll" || method == "setTheme" || method == "setScale" || method == "setSlider" || method == "toggleSwitch") {
 				return UiDriver.okResponse(self.dispatchSingleEvent(method, params), reqId);
 			} else if (method == "command" || method == "tools/call") {
 				return self.handleCommand(params, reqId);
@@ -709,7 +792,7 @@ public class UiDriver {
 			if (!readable) {
 				return false;
 			}
-			i32 lineTimeoutMs = timeoutMs < 0 ? DRIVER_IO_TIMEOUT_MS : Math.clamp(timeoutMs, i32(1), DRIVER_IO_TIMEOUT_MS);
+			i32 lineTimeoutMs = timeoutMs < 0 ? DRIVER_IO_TIMEOUT_MS : Math.clamp(timeoutMs, DRIVER_READ_MIN_TIMEOUT_MS, DRIVER_IO_TIMEOUT_MS);
 			string? line = null;
 			try {
 				line = cli.recvLine(self.maxLineBytes, lineTimeoutMs);

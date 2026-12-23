@@ -628,7 +628,7 @@ void main() {
 			gate.close();
 		}
 	} finally {
-		sched.shutdown();
+		sched.close();
 	}
 }
 """, deps=("Library.Core", "Library.System"))

@@ -284,11 +284,6 @@ public class WorkScheduler {
 		self.stopAll();
 	}
 
-	// Temporary alias for Library.UI.Virtual.LodRefinery and Library.GPU.TilePyramid until Wave S2A.
-	@closes @noThrow public void shutdown() {
-		self.close();
-	}
-
 	~WorkScheduler() {
 		self.stopAll();
 	}

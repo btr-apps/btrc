@@ -1,5 +1,6 @@
 //! ImageDiff: pure-btrc visual regression diffing, `RgbaFrame` bridging, SHA-256 hashing, 2x inspection crops, and filmstrip sheets.
 
+import Library.Core.Bytes.Ascii;
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
 import Library.Media.{ColorTables, Image, PixelTables, PngCodec};
@@ -15,13 +16,13 @@ const u8 DIFF_OPAQUE_A = 255;
 const i32 DIFF_DIM_DIVISOR = 3;
 const i64 FILMSTRIP_PAD_PX = 8;
 const i64 FILMSTRIP_BORDER_PX = 1;
-const i64 FILMSTRIP_LABEL_HEIGHT_PX = 12;
+const i64 FILMSTRIP_LABEL_HEIGHT_PX = 13;
 const i64 FILMSTRIP_LABEL_GAP_PX = 2;
-const i64 FILMSTRIP_BAR_PAD_X = 2;
-const i64 FILMSTRIP_BAR_OFFSET_Y = 3;
-const i64 FILMSTRIP_BAR_HEIGHT_PX = 4;
-const i64 FILMSTRIP_BAR_MIN_W = 6;
-const i64 FILMSTRIP_BAR_CHAR_PX = 3;
+const i64 FILMSTRIP_TEXT_PAD_X = 2;
+const i64 FILMSTRIP_TEXT_PAD_Y = 2;
+const i64 FILMSTRIP_GLYPH_W = 5;
+const i64 FILMSTRIP_GLYPH_H = 7;
+const i64 FILMSTRIP_GLYPH_ADV = 6;
 const u8 FILMSTRIP_BG_R = 20;
 const u8 FILMSTRIP_BG_G = 22;
 const u8 FILMSTRIP_BG_B = 26;
@@ -31,9 +32,127 @@ const u8 FILMSTRIP_BORDER_B = 86;
 const u8 FILMSTRIP_LABEL_BG_R = 34;
 const u8 FILMSTRIP_LABEL_BG_G = 38;
 const u8 FILMSTRIP_LABEL_BG_B = 46;
-const u8 FILMSTRIP_BAR_R = 110;
-const u8 FILMSTRIP_BAR_G = 185;
-const u8 FILMSTRIP_BAR_B = 255;
+const u8 FILMSTRIP_TEXT_R = 235;
+const u8 FILMSTRIP_TEXT_G = 240;
+const u8 FILMSTRIP_TEXT_B = 248;
+
+@inline @realtime u64 packFilmstripGlyph(u64 r0, u64 r1, u64 r2, u64 r3, u64 r4, u64 r5, u64 r6) {
+	return (r0 << 30) | (r1 << 25) | (r2 << 20) | (r3 << 15) | (r4 << 10) | (r5 << 5) | r6;
+}
+
+@realtime u64 filmstripGlyph5x7(u8 ch) {
+	u8 c = Ascii.toUpperByte(ch);
+	switch (c) {
+		case 'A':
+			return packFilmstripGlyph(0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11);
+		case 'B':
+			return packFilmstripGlyph(0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E);
+		case 'C':
+			return packFilmstripGlyph(0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E);
+		case 'D':
+			return packFilmstripGlyph(0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C);
+		case 'E':
+			return packFilmstripGlyph(0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F);
+		case 'F':
+			return packFilmstripGlyph(0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10);
+		case 'G':
+			return packFilmstripGlyph(0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F);
+		case 'H':
+			return packFilmstripGlyph(0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11);
+		case 'I':
+			return packFilmstripGlyph(0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E);
+		case 'J':
+			return packFilmstripGlyph(0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C);
+		case 'K':
+			return packFilmstripGlyph(0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11);
+		case 'L':
+			return packFilmstripGlyph(0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F);
+		case 'M':
+			return packFilmstripGlyph(0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11);
+		case 'N':
+			return packFilmstripGlyph(0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11);
+		case 'O':
+			return packFilmstripGlyph(0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E);
+		case 'P':
+			return packFilmstripGlyph(0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10);
+		case 'Q':
+			return packFilmstripGlyph(0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D);
+		case 'R':
+			return packFilmstripGlyph(0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11);
+		case 'S':
+			return packFilmstripGlyph(0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E);
+		case 'T':
+			return packFilmstripGlyph(0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04);
+		case 'U':
+			return packFilmstripGlyph(0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E);
+		case 'V':
+			return packFilmstripGlyph(0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04);
+		case 'W':
+			return packFilmstripGlyph(0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11);
+		case 'X':
+			return packFilmstripGlyph(0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11);
+		case 'Y':
+			return packFilmstripGlyph(0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04);
+		case 'Z':
+			return packFilmstripGlyph(0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F);
+		case '0':
+			return packFilmstripGlyph(0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E);
+		case '1':
+			return packFilmstripGlyph(0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E);
+		case '2':
+			return packFilmstripGlyph(0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F);
+		case '3':
+			return packFilmstripGlyph(0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E);
+		case '4':
+			return packFilmstripGlyph(0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02);
+		case '5':
+			return packFilmstripGlyph(0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E);
+		case '6':
+			return packFilmstripGlyph(0x0E, 0x10, 0x10, 0x1E, 0x11, 0x11, 0x0E);
+		case '7':
+			return packFilmstripGlyph(0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08);
+		case '8':
+			return packFilmstripGlyph(0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E);
+		case '9':
+			return packFilmstripGlyph(0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E);
+		case '-':
+			return packFilmstripGlyph(0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00);
+		case '_':
+			return packFilmstripGlyph(0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F);
+		case '+':
+			return packFilmstripGlyph(0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00);
+		case '=':
+			return packFilmstripGlyph(0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00);
+		case '.':
+			return packFilmstripGlyph(0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C);
+		case ',':
+			return packFilmstripGlyph(0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08);
+		case ':':
+			return packFilmstripGlyph(0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00);
+		case '/':
+			return packFilmstripGlyph(0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10);
+		case '|':
+			return packFilmstripGlyph(0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04);
+		case '!':
+			return packFilmstripGlyph(0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04);
+		case '?':
+			return packFilmstripGlyph(0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04);
+		case '(':
+			return packFilmstripGlyph(0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02);
+		case ')':
+			return packFilmstripGlyph(0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08);
+		case '[':
+			return packFilmstripGlyph(0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E);
+		case ']':
+			return packFilmstripGlyph(0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E);
+		case '%':
+			return packFilmstripGlyph(0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13);
+		case '#':
+			return packFilmstripGlyph(0x0A, 0x1F, 0x0A, 0x0A, 0x1F, 0x0A, 0x00);
+		default:
+			return 0;
+	}
+}
 
 /// Validated non-empty rectangular region of interest inside an image buffer or `RgbaFrame`.
 public class ImageRegion {
@@ -369,6 +488,43 @@ public class ImageDiff {
 		}
 	}
 
+	private static void drawAsciiText5x7(ImageBuffer dst, string text, i64 x0, i64 y0, i64 maxW, u8 r, u8 g, u8 b, u8 a) {
+		if (text.isEmpty || maxW < FILMSTRIP_GLYPH_W) {
+			return;
+		}
+		i64 cursorX = x0;
+		i64 maxX = Math.min(dst.width, x0 + maxW);
+		for (i64 i = 0; i < text.length; i += 1) {
+			if (cursorX + FILMSTRIP_GLYPH_W > maxX) {
+				break;
+			}
+			u64 bits = filmstripGlyph5x7(text.byteAt(i));
+			if (bits != 0) {
+				for (i64 row = 0; row < FILMSTRIP_GLYPH_H; row += 1) {
+					i64 py = y0 + row;
+					if (py < 0 || py >= dst.height) {
+						continue;
+					}
+					u64 rowBits = (bits >> u64((6 - row) * 5)) & 0x1F;
+					i64 rowBase = py * dst.width * DIFF_RGBA_CHANNELS;
+					for (i64 col = 0; col < FILMSTRIP_GLYPH_W; col += 1) {
+						if (((rowBits >> u64(4 - col)) & 1) != 0) {
+							i64 px = cursorX + col;
+							if (px >= 0 && px < dst.width) {
+								i64 o = rowBase + px * DIFF_RGBA_CHANNELS;
+								dst.bytes[o] = r;
+								dst.bytes[o + 1] = g;
+								dst.bytes[o + 2] = b;
+								dst.bytes[o + 3] = a;
+							}
+						}
+					}
+				}
+			}
+			cursorX += FILMSTRIP_GLYPH_ADV;
+		}
+	}
+
 	/// Composes `frames` into a grid contact sheet (`cols` wide, each tile `thumbW x thumbH`) for filmstrip inspection.
 	public static ImageBuffer composeFilmstrip(Vector<ImageBuffer> frames, Vector<string> labels, i64 cols, i64 thumbW, i64 thumbH) {
 		if (frames.isEmpty) {
@@ -403,13 +559,9 @@ public class ImageDiff {
 			ImageDiff.fillRectRgba8(sheet, cx, cy + labelH, cellW, thumbH + border * 2, FILMSTRIP_BORDER_R, FILMSTRIP_BORDER_G, FILMSTRIP_BORDER_B, DIFF_OPAQUE_A);
 			if (labelH > 0) {
 				ImageDiff.fillRectRgba8(sheet, cx, cy, cellW, labelH - FILMSTRIP_LABEL_GAP_PX, FILMSTRIP_LABEL_BG_R, FILMSTRIP_LABEL_BG_G, FILMSTRIP_LABEL_BG_B, DIFF_OPAQUE_A);
-				i64 maxBarW = cellW - FILMSTRIP_BAR_PAD_X * 2;
-				if (maxBarW > 0) {
-					i64 rawLen = idx < labels.length ? labels[idx].length : 0;
-					i64 cappedLen = Math.min(rawLen, maxBarW);
-					i64 minBarW = Math.min(FILMSTRIP_BAR_MIN_W, maxBarW);
-					i64 barW = Math.clamp(cappedLen * FILMSTRIP_BAR_CHAR_PX, minBarW, maxBarW);
-					ImageDiff.fillRectRgba8(sheet, cx + FILMSTRIP_BAR_PAD_X, cy + FILMSTRIP_BAR_OFFSET_Y, barW, FILMSTRIP_BAR_HEIGHT_PX, FILMSTRIP_BAR_R, FILMSTRIP_BAR_G, FILMSTRIP_BAR_B, DIFF_OPAQUE_A);
+				i64 maxTextW = cellW - FILMSTRIP_TEXT_PAD_X * 2;
+				if (maxTextW >= FILMSTRIP_GLYPH_W && idx < labels.length) {
+					ImageDiff.drawAsciiText5x7(sheet, labels[idx], cx + FILMSTRIP_TEXT_PAD_X, cy + FILMSTRIP_TEXT_PAD_Y, maxTextW, FILMSTRIP_TEXT_R, FILMSTRIP_TEXT_G, FILMSTRIP_TEXT_B, DIFF_OPAQUE_A);
 				}
 			}
 			ImageBuffer src = ImageDiff.ensureRgba8(frames[idx]);

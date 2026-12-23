@@ -280,11 +280,6 @@ public class File {
 		}
 	}
 
-	// Temporary alias for Library.Testing.PosixBridge until Wave S2B.
-	public static FileInfo lstat(string path) {
-		return File.linkInfo(path);
-	}
-
 	/// Deletes a file or symbolic link at `path`.
 	public static void remove(string path) {
 		try {

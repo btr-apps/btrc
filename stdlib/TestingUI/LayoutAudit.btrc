@@ -308,9 +308,11 @@ public class LayoutAudit {
 
 		Vector<bool> inOverlay = Vector<bool>(n);
 		Vector<bool> inChrome = Vector<bool>(n);
+		Vector<bool> inViewportClip = Vector<bool>(n);
 		for (i64 i = 0; i < n; i += 1) {
 			bool ov = false;
 			bool chr = false;
+			bool vpClip = false;
 			i64? cur = i;
 			i64 steps = 0;
 			while (cur != null && steps <= n) {
@@ -321,11 +323,15 @@ public class LayoutAudit {
 				if (isChromeNode(anc)) {
 					chr = true;
 				}
+				if (steps > 0 && anc.kind == ControlKind.Viewport) {
+					vpClip = true;
+				}
 				cur = parentIdx[cur];
 				steps += 1;
 			}
 			inOverlay.push(ov);
 			inChrome.push(chr);
+			inViewportClip.push(vpClip);
 		}
 
 		TextMeasureCache textCache = TextMeasureCache();
@@ -354,8 +360,8 @@ public class LayoutAudit {
 				violations.push(LayoutViolation(QaSeverity.Error, "zero_area_node", f"visible leaf node \"{label}\" has zero area ({r.width}x{r.height})", node.handle, node.tag, 0, r));
 			}
 
-			// 2. Out-of-viewport bounds clipping check.
-			if (viewportW > 0.0 && viewportH > 0.0 && !inOverlay[i] && !r.isEmpty) {
+			// 2. Out-of-viewport bounds clipping check (exempt overlays and descendants of clipping Viewports).
+			if (viewportW > 0.0 && viewportH > 0.0 && !inOverlay[i] && !inViewportClip[i] && !r.isEmpty) {
 				if (r.x < -LAYOUT_CLIP_EPS || r.y < -LAYOUT_CLIP_EPS || r.right > viewportW + LAYOUT_CLIP_EPS || r.bottom > viewportH + LAYOUT_CLIP_EPS) {
 					violations.push(LayoutViolation(QaSeverity.Error, "viewport_clip", f"node \"{label}\" ({r.x},{r.y},{r.width}x{r.height}) clips outside viewport ({viewportW}x{viewportH})", node.handle, node.tag, 0, r));
 				}

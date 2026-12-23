@@ -40,6 +40,10 @@ CommandDef buildCli() {
 	root.addSubcommand(CommandDef("key", "Send KeyPress shortcut chord").addArg("chord", "Key chord (e.g. Primary+Z, Tab)", true));
 	root.addSubcommand(CommandDef("resize", "Resize target viewport").addArg("width", "Logical width", true).addArg("height", "Logical height", true));
 	root.addSubcommand(CommandDef("scroll", "Dispatch Scroll event to viewport").addOption("handle", "", "ID", "Target viewport handle").addOption("tag", "", "TAG", "Target viewport tag").addOption("dx", "", "NUM", "Horizontal scroll delta", "0").addArg("deltaY", "Vertical scroll delta", true));
+	root.addSubcommand(CommandDef("set-theme", "Switch target appearance theme (light, dark, high_contrast)").addArg("mode", "Theme mode (light, dark, high_contrast)", true));
+	root.addSubcommand(CommandDef("set-scale", "Update target display backing scale factor").addArg("scale", "Display backing scale factor (e.g. 1.0, 2.0)", true));
+	root.addSubcommand(CommandDef("set-slider", "Set slider value by --handle, --tag, or focused slider").addOption("handle", "", "ID", "Target slider handle").addOption("tag", "", "TAG", "Target slider tag").addOption("commit", "", "BOOL", "Commit slider gesture (true/false)", "true").addArg("value", "Target numeric value", true));
+	root.addSubcommand(CommandDef("toggle-switch", "Toggle a switch by --handle, --tag, or focused switch").addOption("handle", "", "ID", "Target switch handle").addOption("tag", "", "TAG", "Target switch tag").addOption("checked", "", "BOOL", "Optional target checked state (true/false)"));
 	root.addSubcommand(CommandDef("telemetry", "Fetch process, telemetry, and watchdog snapshot"));
 	root.addSubcommand(CommandDef("audit", "Run live LayoutAudit against the target UI"));
 	root.addSubcommand(CommandDef("goals", "Evaluate registered goals against live metrics"));
@@ -82,6 +86,18 @@ void requireNoPositionals(string cmd, ParsedArgs sub) {
 	if (!pos.isEmpty) {
 		throw CLIError(f"'{cmd}' does not accept extra argument '{pos[0]}'");
 	}
+}
+
+bool cujResultPassed(JSONValue result) {
+	Map<string, JSONValue>? obj = JSON.asObject(result);
+	if (obj == null) {
+		return true;
+	}
+	JSONValue? p = obj["passed"];
+	if (p == null) {
+		return true;
+	}
+	return JSON.asBool(p) != false;
 }
 
 string resolveSocketPath(string? flagSock) {
@@ -287,6 +303,10 @@ i32 runManagedAppCommand(ParsedArgs sub, string? flagSock, i32 timeoutMs) {
 				throw StateError(f"application '{appBin}' exited with non-zero status {exitCode}");
 			}
 			Console.print(JSON.stringify(result, sortKeys = true));
+			if (cujPath != null && !cujResultPassed(result)) {
+				string.printError("btrc-drive: CUJ script failed");
+				return 1;
+			}
 			return 0;
 		} finally {
 			terminateAndReap(child, MANAGED_KILL_GRACE_MS);
@@ -362,6 +382,20 @@ i32 runConnectedCommand(string cmd, ParsedArgs sub, string sockPath, i32 timeout
 			string dyRaw = sub.positional(0) || "";
 			f64 dx = sub.optionF64("dx") || 0.0;
 			result = client.scroll(parseFiniteF64(dyRaw, "deltaY"), parseOptionalHandle(sub), sub.option("tag"), dx);
+		} else if (cmd == "set-theme") {
+			string mode = sub.positional(0) || "";
+			result = client.setTheme(mode);
+		} else if (cmd == "set-scale") {
+			string scRaw = sub.positional(0) || "";
+			result = client.setScale(parseFiniteF64(scRaw, "scale"));
+		} else if (cmd == "set-slider") {
+			string valRaw = sub.positional(0) || "";
+			bool? commitOpt = sub.optionBool("commit");
+			bool commit = commitOpt != null ? commitOpt : true;
+			result = client.setSlider(parseFiniteF64(valRaw, "value"), parseOptionalHandle(sub), sub.option("tag"), commit);
+		} else if (cmd == "toggle-switch") {
+			requireNoPositionals(cmd, sub);
+			result = client.toggleSwitch(parseOptionalHandle(sub), sub.option("tag"), sub.optionBool("checked"));
 		} else if (cmd == "command") {
 			string id = sub.positional(0) || "";
 			string? rawArgs = sub.positional(1);
@@ -392,6 +426,10 @@ i32 runConnectedCommand(string cmd, ParsedArgs sub, string sockPath, i32 timeout
 			throw InvalidArgumentError(f"unknown subcommand '{cmd}'");
 		}
 		Console.print(JSON.stringify(result, sortKeys = true));
+		if (cmd == "cuj" && !cujResultPassed(result)) {
+			string.printError("btrc-drive: CUJ script failed");
+			return 1;
+		}
 		return 0;
 	} finally {
 		client.close();
