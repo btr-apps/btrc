@@ -20,7 +20,7 @@ public class CallSite {
 
 	/// Sets a string attribute on this call site (e.g. trace ID, auth principal, timing metadata).
 	public void setAttr(string key, string value) {
-		self.attributes.set(key, value);
+		self.attributes[key] = value;
 	}
 
 	/// Reads a string attribute, or `fallback` if absent.
@@ -82,7 +82,7 @@ public class AspectChain {
 	/// Removes the first advice matching `name`, returning `true` if removed.
 	public bool remove(string name) {
 		for (i64 i = 0; i < self.advices.length; i += 1) {
-			if (self.advices.get(i).name == name) {
+			if (self.advices[i].name == name) {
 				self.advices.removeAt(i);
 				return true;
 			}
@@ -104,7 +104,7 @@ public class AspectChain {
 		if (index >= self.advices.length) {
 			return target(site);
 		}
-		AroundAdvice adv = self.advices.get(index);
+		AroundAdvice adv = self.advices[index];
 		site.depth = index;
 		return adv.intercept(site, (CallSite nextSite) => self.dispatch(index + 1, nextSite, target));
 	}

@@ -9,6 +9,8 @@ import Library.Core.Vector;
 /// Unicode General Category values (`Cn` through `Co`).
 public enum UnicodeCategory : u8 { Cn = 0, Lu = 1, Ll = 2, Lt = 3, Lm = 4, Lo = 5, Mn = 6, Mc = 7, Me = 8, Nd = 9, Nl = 10, No = 11, Pc = 12, Pd = 13, Ps = 14, Pe = 15, Pi = 16, Pf = 17, Po = 18, Sm = 19, Sc = 20, Sk = 21, So = 22, Zs = 23, Zl = 24, Zp = 25, Cc = 26, Cf = 27, Cs = 28, Co = 29 }
 
+enum GraphemeBreakProp : u8 { Other = 0, CR = 1, LF = 2, Control = 3, Extend = 4, ZWJ = 5, RegionalIndicator = 6, L = 7, V = 8, T = 9, ExtPicto = 10, LV = 11, LVT = 12 }
+
 const i32 HANGUL_SBASE = 0xAC00;
 const i32 HANGUL_LBASE = 0x1100;
 const i32 HANGUL_VBASE = 0x1161;
@@ -22,105 +24,44 @@ const i32 HANGUL_SCOUNT = 11172;
 /// Unicode text properties, case folding, East Asian display width, NFC/NFD, and UAX #29 grapheme boundaries.
 public class Unicode {
 	/// Returns the Unicode General Category of `cp`.
-	@realtime public static UnicodeCategory category(i32 cp) {
-		switch (unicodeCategoryCode(cp)) {
-			case 1:
-				return UnicodeCategory.Lu;
-			case 2:
-				return UnicodeCategory.Ll;
-			case 3:
-				return UnicodeCategory.Lt;
-			case 4:
-				return UnicodeCategory.Lm;
-			case 5:
-				return UnicodeCategory.Lo;
-			case 6:
-				return UnicodeCategory.Mn;
-			case 7:
-				return UnicodeCategory.Mc;
-			case 8:
-				return UnicodeCategory.Me;
-			case 9:
-				return UnicodeCategory.Nd;
-			case 10:
-				return UnicodeCategory.Nl;
-			case 11:
-				return UnicodeCategory.No;
-			case 12:
-				return UnicodeCategory.Pc;
-			case 13:
-				return UnicodeCategory.Pd;
-			case 14:
-				return UnicodeCategory.Ps;
-			case 15:
-				return UnicodeCategory.Pe;
-			case 16:
-				return UnicodeCategory.Pi;
-			case 17:
-				return UnicodeCategory.Pf;
-			case 18:
-				return UnicodeCategory.Po;
-			case 19:
-				return UnicodeCategory.Sm;
-			case 20:
-				return UnicodeCategory.Sc;
-			case 21:
-				return UnicodeCategory.Sk;
-			case 22:
-				return UnicodeCategory.So;
-			case 23:
-				return UnicodeCategory.Zs;
-			case 24:
-				return UnicodeCategory.Zl;
-			case 25:
-				return UnicodeCategory.Zp;
-			case 26:
-				return UnicodeCategory.Cc;
-			case 27:
-				return UnicodeCategory.Cf;
-			case 28:
-				return UnicodeCategory.Cs;
-			case 29:
-				return UnicodeCategory.Co;
-			default:
-				return UnicodeCategory.Cn;
-		}
+	@inline @realtime public static UnicodeCategory category(i32 cp) {
+		return unicodeCategory(cp);
 	}
 
 	/// Whether `cp` is a Unicode letter (`Lu`, `Ll`, `Lt`, `Lm`, or `Lo`).
 	@inline @realtime public static bool isLetter(i32 cp) {
-		i64 c = unicodeCategoryCode(cp);
-		return c >= 1 && c <= 5;
+		u8 c = u8(unicodeCategory(cp));
+		return c >= u8(UnicodeCategory.Lu) && c <= u8(UnicodeCategory.Lo);
 	}
 
 	/// Whether `cp` is an uppercase letter (`Lu`).
 	@inline @realtime public static bool isUppercase(i32 cp) {
-		return unicodeCategoryCode(cp) == 1;
+		return unicodeCategory(cp) == UnicodeCategory.Lu;
 	}
 
 	/// Whether `cp` is a lowercase letter (`Ll`).
 	@inline @realtime public static bool isLowercase(i32 cp) {
-		return unicodeCategoryCode(cp) == 2;
+		return unicodeCategory(cp) == UnicodeCategory.Ll;
 	}
 
 	/// Whether `cp` is a decimal digit (`Nd`).
 	@inline @realtime public static bool isDigit(i32 cp) {
-		return unicodeCategoryCode(cp) == 9;
+		return unicodeCategory(cp) == UnicodeCategory.Nd;
 	}
 
 	/// Whether `cp` is a combining mark (`Mn`, `Mc`, or `Me`).
 	@inline @realtime public static bool isMark(i32 cp) {
-		i64 c = unicodeCategoryCode(cp);
-		return c >= 6 && c <= 8;
+		u8 c = u8(unicodeCategory(cp));
+		return c >= u8(UnicodeCategory.Mn) && c <= u8(UnicodeCategory.Me);
 	}
 
 	/// Whether `cp` is Unicode whitespace (ASCII whitespace or `Zs`/`Zl`/`Zp`).
 	@inline @realtime public static bool isWhitespace(i32 cp) {
-		if (cp == 9 || cp == 10 || cp == 11 || cp == 12 || cp == 13 || cp == 32 || cp == 0x85) {
+		if (cp == '\t' || cp == '\n' || cp == 0x0B || cp == 0x0C || cp == '\r' || cp == ' ' || cp == 0x85) {
 			return true;
 		}
-		i64 c = unicodeCategoryCode(cp);
-		return c >= 23 && c <= 25;
+		u8 c = u8(unicodeCategory(cp));
+		return c >= u8(UnicodeCategory.Zs) && c <= u8(UnicodeCategory.Zp);
 	}
 
 	/// Lowercases a single Unicode code point.
@@ -219,22 +160,22 @@ public class Unicode {
 	private static void canonicalOrder(Vector<i32> cps) {
 		i64 n = cps.length;
 		for (i64 i = 1; i < n; i += 1) {
-			i32 cur = cps.get(i);
+			i32 cur = cps[i];
 			i64 curCcc = unicodeCombiningClass(cur);
 			if (curCcc == 0) {
 				continue;
 			}
 			i64 j = i - 1;
 			while (j >= 0) {
-				i32 prev = cps.get(j);
+				i32 prev = cps[j];
 				i64 prevCcc = unicodeCombiningClass(prev);
 				if (prevCcc == 0 || prevCcc <= curCcc) {
 					break;
 				}
-				cps.set(j + 1, prev);
+				cps[j + 1] = prev;
 				j -= 1;
 			}
-			cps.set(j + 1, cur);
+			cps[j + 1] = cur;
 		}
 	}
 
@@ -242,8 +183,8 @@ public class Unicode {
 	public static string normalizeNFD(string text) {
 		Vector<i32> raw = UTF8.toCodePoints(text);
 		Vector<i32> out = Vector<i32>(raw.length);
-		for (i64 i = 0; i < raw.length; i += 1) {
-			Unicode.decomposeInto(raw.get(i), out);
+		for cp in raw {
+			Unicode.decomposeInto(cp, out);
 		}
 		Unicode.canonicalOrder(out);
 		return UTF8.fromCodePoints(out);
@@ -264,8 +205,8 @@ public class Unicode {
 	public static string normalizeNFC(string text) {
 		Vector<i32> raw = UTF8.toCodePoints(text);
 		Vector<i32> cps = Vector<i32>(raw.length);
-		for (i64 i = 0; i < raw.length; i += 1) {
-			Unicode.decomposeInto(raw.get(i), cps);
+		for cp in raw {
+			Unicode.decomposeInto(cp, cps);
 		}
 		Unicode.canonicalOrder(cps);
 		if (cps.length <= 1) {
@@ -274,13 +215,12 @@ public class Unicode {
 		Vector<i32> out = Vector<i32>(cps.length);
 		i64 starterIdx = -1;
 		i64 lastCcc = -1;
-		for (i64 i = 0; i < cps.length; i += 1) {
-			i32 ch = cps.get(i);
+		for ch in cps {
 			i64 ccc = unicodeCombiningClass(ch);
 			if (starterIdx >= 0 && (lastCcc < ccc || lastCcc == 0)) {
-				i32 composed = Unicode.composeTwo(out.get(starterIdx), ch);
+				i32 composed = Unicode.composeTwo(out[starterIdx], ch);
 				if (composed != 0) {
-					out.set(starterIdx, composed);
+					out[starterIdx] = composed;
 					continue;
 				}
 			}
@@ -295,12 +235,27 @@ public class Unicode {
 		return UTF8.fromCodePoints(out);
 	}
 
-	private static i64 gcbOf(i32 cp) {
+	private static GraphemeBreakProp gcbOf(i32 cp) {
 		// Hangul LV / LVT syllables
 		if (cp >= HANGUL_SBASE && cp < HANGUL_SBASE + HANGUL_SCOUNT) {
-			return ((cp - HANGUL_SBASE) % HANGUL_TCOUNT) == 0 ? 11 : 12;
+			return ((cp - HANGUL_SBASE) % HANGUL_TCOUNT) == 0 ? GraphemeBreakProp.LV : GraphemeBreakProp.LVT;
 		}
-		return unicodeGraphemeBreakCode(cp);
+		return unicodeGraphemeBreak(cp);
+	}
+
+	private static bool isControlOrNewline(GraphemeBreakProp p) {
+		return p == GraphemeBreakProp.CR || p == GraphemeBreakProp.LF || p == GraphemeBreakProp.Control;
+	}
+
+	private static bool isHangulJoin(GraphemeBreakProp prev, GraphemeBreakProp cur) {
+		if (prev == GraphemeBreakProp.L) {
+			return cur == GraphemeBreakProp.L || cur == GraphemeBreakProp.V || cur == GraphemeBreakProp.LV || cur == GraphemeBreakProp.LVT;
+		} else if (prev == GraphemeBreakProp.LV || prev == GraphemeBreakProp.V) {
+			return cur == GraphemeBreakProp.V || cur == GraphemeBreakProp.T;
+		} else if (prev == GraphemeBreakProp.LVT || prev == GraphemeBreakProp.T) {
+			return cur == GraphemeBreakProp.T;
+		}
+		return false;
 	}
 
 	/// Returns UTF-8 byte offsets where each extended grapheme cluster starts (plus `text.length` at the end).
@@ -313,56 +268,44 @@ public class Unicode {
 		i64 pos = 0;
 		var (prevCp, prevStep) = UTF8.decodeNextString(text, 0);
 		pos += (prevCp < 0 || prevStep <= 0) ? 1 : prevStep;
-		i64 prevProp = Unicode.gcbOf(prevCp < 0 ? 0xFFFD : prevCp);
-		bool inExtPicto = prevProp == 10;
-		i64 riCount = prevProp == 6 ? 1 : 0;
+		GraphemeBreakProp prevProp = Unicode.gcbOf(prevCp < 0 ? 0xFFFD : prevCp);
+		bool inExtPicto = prevProp == GraphemeBreakProp.ExtPicto;
+		i64 riCount = prevProp == GraphemeBreakProp.RegionalIndicator ? 1 : 0;
 		while (pos < text.length) {
 			var (cp, step) = UTF8.decodeNextString(text, pos);
 			i32 cur = cp < 0 ? 0xFFFD : cp;
-			i64 prop = Unicode.gcbOf(cur);
+			GraphemeBreakProp prop = Unicode.gcbOf(cur);
 			bool shouldBreak = true;
 			// GB3: CR x LF
-			if (prevProp == 1 && prop == 2) {
+			if (prevProp == GraphemeBreakProp.CR && prop == GraphemeBreakProp.LF) {
 				shouldBreak = false;
-			} else {
+			} else if (Unicode.isControlOrNewline(prevProp) || Unicode.isControlOrNewline(prop)) {
 				// GB4 & GB5: Control / CR / LF break before and after
-				if (prevProp == 1 || prevProp == 2 || prevProp == 3 || prop == 1 || prop == 2 || prop == 3) {
-					shouldBreak = true;
-				} else {
-					// GB6-GB8: Hangul syllable sequences (7=L, 8=V, 9=T, 11=LV, 12=LVT)
-					if ((prevProp == 7 && (prop == 7 || prop == 8 || prop == 11 || prop == 12)) || ((prevProp == 11 || prevProp == 8) && (prop == 8 || prop == 9)) || ((prevProp == 12 || prevProp == 9) && prop == 9)) {
-						shouldBreak = false;
-					} else {
-						// GB9: x (Extend | ZWJ)
-						if (prop == 4 || prop == 5) {
-							shouldBreak = false;
-						} else {
-							// GB11: ExtPicto Extend* ZWJ x ExtPicto
-							if (prevProp == 5 && prop == 10 && inExtPicto) {
-								shouldBreak = false;
-							} else {
-								// GB12/13: Regional Indicator pairs
-								if (prevProp == 6 && prop == 6 && (riCount & 1) == 1) {
-									shouldBreak = false;
-								}
-							}
-						}
-					}
-				}
+				shouldBreak = true;
+			} else if (Unicode.isHangulJoin(prevProp, prop)) {
+				// GB6-GB8: Hangul syllable sequences
+				shouldBreak = false;
+			} else if (prop == GraphemeBreakProp.Extend || prop == GraphemeBreakProp.ZWJ) {
+				// GB9: x (Extend | ZWJ)
+				shouldBreak = false;
+			} else if (prevProp == GraphemeBreakProp.ZWJ && prop == GraphemeBreakProp.ExtPicto && inExtPicto) {
+				// GB11: ExtPicto Extend* ZWJ x ExtPicto
+				shouldBreak = false;
+			} else if (prevProp == GraphemeBreakProp.RegionalIndicator && prop == GraphemeBreakProp.RegionalIndicator && (riCount & 1) == 1) {
+				// GB12/13: Regional Indicator pairs
+				shouldBreak = false;
 			}
 			if (shouldBreak) {
 				bounds.push(pos);
-				inExtPicto = prop == 10;
-				riCount = prop == 6 ? 1 : 0;
+				inExtPicto = prop == GraphemeBreakProp.ExtPicto;
+				riCount = prop == GraphemeBreakProp.RegionalIndicator ? 1 : 0;
 			} else {
-				if (prop == 10) {
+				if (prop == GraphemeBreakProp.ExtPicto) {
 					inExtPicto = true;
-				} else {
-					if (prop != 4 && prop != 5) {
-						inExtPicto = false;
-					}
+				} else if (prop != GraphemeBreakProp.Extend && prop != GraphemeBreakProp.ZWJ) {
+					inExtPicto = false;
 				}
-				riCount = prop == 6 ? (riCount + 1) : 0;
+				riCount = prop == GraphemeBreakProp.RegionalIndicator ? (riCount + 1) : 0;
 			}
 			prevProp = prop;
 			pos += (cp < 0 || step <= 0) ? 1 : step;
@@ -382,7 +325,7 @@ public class Unicode {
 		Vector<i64> b = Unicode.graphemeBoundaries(text);
 		Vector<string> out = Vector<string>(b.length > 0 ? (b.length - 1) : 0);
 		for (i64 i = 0; i + 1 < b.length; i += 1) {
-			out.push(text.slice(b.get(i), b.get(i + 1)));
+			out.push(text.slice(b[i], b[i + 1]));
 		}
 		return out;
 	}

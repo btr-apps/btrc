@@ -17,14 +17,14 @@ public class Parallel {
 		}
 		i64 workers = Math.min(total, Thread.cpuCount());
 		if (workers <= 1) {
-			for (i64 i = 0; i < total; i += 1) {
-				body(items.get(i));
+			for item in items {
+				body(item);
 			}
 			return;
 		}
 		Vector<T> snap = Vector<T>(total);
-		for (i64 i = 0; i < total; i += 1) {
-			snap.push(items.get(i));
+		for item in items {
+			snap.push(item);
 		}
 		i64 chunk = (total + workers - 1) / workers;
 		Vector<VoidTask> tasks = Vector<VoidTask>(workers);
@@ -36,14 +36,14 @@ public class Parallel {
 			}
 			tasks.push(VoidTask.start(() => {
 				for (i64 i = start; i < end; i += 1) {
-					body(snap.get(i));
+					body(snap[i]);
 				}
 			}));
 		}
 		IError? firstError = null;
-		for (i64 i = 0; i < tasks.length; i += 1) {
+		for task in tasks {
 			try {
-				tasks.get(i).join();
+				task.join();
 			} catch (IError err) {
 				if (firstError == null) {
 					firstError = err;

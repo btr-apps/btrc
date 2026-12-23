@@ -2,6 +2,7 @@
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.CodecOps;
 import Library.Core.Bytes.Tables;
 import Library.Core.MemoryRange;
 import Library.Core.String;
@@ -24,7 +25,7 @@ public class MD5 {
 	}
 
 	/// Resets the hasher to its initial RFC 1321 state.
-	public void reset() {
+	@realtime public void reset() {
 		self.a = 0x67452301;
 		self.b = 0xEFCDAB89;
 		self.c = 0x98BADCFE;
@@ -43,9 +44,7 @@ public class MD5 {
 			if (take > n - off) {
 				take = n - off;
 			}
-			for (i64 i = 0; i < take; i += 1) {
-				self.block[self.blockLen + i] = data[off + i];
-			}
+			self.block.copyRange(self.blockLen, data, off, take);
 			self.blockLen += take;
 			off += take;
 			if (self.blockLen == 64) {
@@ -69,34 +68,24 @@ public class MD5 {
 		snap.d = self.d;
 		snap.totalBytes = self.totalBytes;
 		snap.blockLen = self.blockLen;
-		for (i64 i = 0; i < self.blockLen; i += 1) {
-			snap.block[i] = self.block[i];
-		}
+		snap.block.copyRange(0, self.block, 0, self.blockLen);
 		u64 bitLen = snap.totalBytes * 8;
 		snap.block[snap.blockLen] = 0x80;
 		snap.blockLen += 1;
 		if (snap.blockLen > 56) {
-			while (snap.blockLen < 64) {
-				snap.block[snap.blockLen] = 0;
-				snap.blockLen += 1;
-			}
+			snap.block.fillRange(0, snap.blockLen, 64 - snap.blockLen);
 			snap.compressBlock(snap.block);
 			snap.blockLen = 0;
 		}
-		while (snap.blockLen < 56) {
-			snap.block[snap.blockLen] = 0;
-			snap.blockLen += 1;
-		}
-		for (i64 i = 0; i < 8; i += 1) {
-			snap.block[56 + i] = u8((bitLen >> u64(i * 8)) & 0xFF);
-		}
+		snap.block.fillRange(0, snap.blockLen, 56 - snap.blockLen);
+		CodecOps.write_u64_le(snap.block, 56, bitLen);
 		snap.compressBlock(snap.block);
-		ByteBuffer out = ByteBuffer(16);
-		out.writeU32LE(snap.a);
-		out.writeU32LE(snap.b);
-		out.writeU32LE(snap.c);
-		out.writeU32LE(snap.d);
-		return out.toMemoryRange();
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(16);
+		CodecOps.write_u32_le(out, 0, snap.a);
+		CodecOps.write_u32_le(out, 4, snap.b);
+		CodecOps.write_u32_le(out, 8, snap.c);
+		CodecOps.write_u32_le(out, 12, snap.d);
+		return out;
 	}
 
 	/// Finalizes and returns the lowercase 32-character hexadecimal MD5 digest.
@@ -124,8 +113,7 @@ public class MD5 {
 	private void compressBlock(MemoryRange<u8> blk) {
 		MemoryRange<u32> m = self.words;
 		for (i64 i = 0; i < 16; i += 1) {
-			i64 p = i * 4;
-			m[i] = u32(blk[p]) | (u32(blk[p + 1]) << 8) | (u32(blk[p + 2]) << 16) | (u32(blk[p + 3]) << 24);
+			m[i] = CodecOps.read_u32_le(blk, i * 4);
 		}
 		u32 aa = self.a;
 		u32 bb = self.b;
@@ -134,22 +122,19 @@ public class MD5 {
 		for (i64 i = 0; i < 64; i += 1) {
 			u32 f = 0;
 			i64 g = 0;
-			if (i < 16) {
-				f = (bb & cc) | ((~bb) & dd);
-				g = i;
-			} else {
-				if (i < 32) {
+			switch (i >> 4) {
+				case 0:
+					f = (bb & cc) | ((~bb) & dd);
+					g = i;
+				case 1:
 					f = (dd & bb) | ((~dd) & cc);
 					g = (5 * i + 1) & 15;
-				} else {
-					if (i < 48) {
-						f = bb ^ cc ^ dd;
-						g = (3 * i + 5) & 15;
-					} else {
-						f = cc ^ (bb | (~dd));
-						g = (7 * i) & 15;
-					}
-				}
+				case 2:
+					f = bb ^ cc ^ dd;
+					g = (3 * i + 5) & 15;
+				default:
+					f = cc ^ (bb | (~dd));
+					g = (7 * i) & 15;
 			}
 			u32 sum = aa + f + md5K(i) + m[g];
 			aa = dd;

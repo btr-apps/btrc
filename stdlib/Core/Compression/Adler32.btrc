@@ -23,12 +23,12 @@ public class Adler32 {
 	/// Feeds a single byte into the checksum.
 	@inline @realtime public void updateByte(u8 byte) {
 		u32 a = self.s1 + u32(byte);
-		if (a >= 65521) {
-			a -= 65521;
+		if (a >= ADLER32_MOD) {
+			a -= ADLER32_MOD;
 		}
 		u32 b = self.s2 + a;
-		if (b >= 65521) {
-			b -= 65521;
+		if (b >= ADLER32_MOD) {
+			b -= ADLER32_MOD;
 		}
 		self.s1 = a;
 		self.s2 = b;
@@ -52,8 +52,8 @@ public class Adler32 {
 				b += a;
 				i += 1;
 			}
-			a = a % 65521;
-			b = b % 65521;
+			a = a % ADLER32_MOD;
+			b = b % ADLER32_MOD;
 		}
 		self.s1 = a;
 		self.s2 = b;
@@ -61,26 +61,7 @@ public class Adler32 {
 
 	/// Feeds the UTF-8 bytes of `text` into the checksum.
 	public void updateString(string text) {
-		u32 a = self.s1;
-		u32 b = self.s2;
-		i64 n = text.length;
-		i64 i = 0;
-		while (i < n) {
-			i64 chunk = n - i;
-			if (chunk > 5552) {
-				chunk = 5552;
-			}
-			i64 end = i + chunk;
-			while (i < end) {
-				a += u32(text.byteAt(i));
-				b += a;
-				i += 1;
-			}
-			a = a % 65521;
-			b = b % 65521;
-		}
-		self.s1 = a;
-		self.s2 = b;
+		self.update(text.toBytes());
 	}
 
 	/// Returns the current 32-bit Adler-32 value (`(s2 << 16) | s1`).

@@ -3,6 +3,7 @@
 import Library.Core.Error;
 import Library.Core.IFormattable;
 import Library.Core.IHashable;
+import Library.Core.Math;
 import Library.Core.String;
 import Library.Core.StringBuilder;
 import Library.Core.Vector;
@@ -49,20 +50,10 @@ public class UInt128 implements IFormattable, IHashable {
 		return UInt128(self.hi - other.hi - borrow, self.lo - other.lo);
 	}
 
-	/// Wrapping 128-bit multiplication via 32-bit partial products.
+	/// Wrapping 128-bit multiplication via `Math.mulU64Wide`.
 	public UInt128 operator *(UInt128 other) {
-		u64 a0 = self.lo & 0xFFFFFFFF;
-		u64 a1 = self.lo >> 32;
-		u64 b0 = other.lo & 0xFFFFFFFF;
-		u64 b1 = other.lo >> 32;
-		u64 p00 = a0 * b0;
-		u64 p01 = a0 * b1;
-		u64 p10 = a1 * b0;
-		u64 p11 = a1 * b1;
-		u64 mid = (p00 >> 32) + (p01 & 0xFFFFFFFF) + (p10 & 0xFFFFFFFF);
-		u64 lo = (p00 & 0xFFFFFFFF) | (mid << 32);
-		u64 hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32) + self.hi * other.lo + self.lo * other.hi;
-		return UInt128(hi, lo);
+		var (hi, lo) = Math.mulU64Wide(self.lo, other.lo);
+		return UInt128(hi + self.hi * other.lo + self.lo * other.hi, lo);
 	}
 
 	/// Unsigned 128-bit division and remainder `(quotient, remainder)`. Throws `ArithmeticError` on zero divisor.
@@ -190,12 +181,12 @@ public class UInt128 implements IFormattable, IHashable {
 		Vector<u8> digits = Vector<u8>(40);
 		while (!cur.isZero) {
 			var (q, r) = cur.divRem(ten);
-			digits.push(u8(48 + r.lo));
+			digits.push('0' + u8(r.lo));
 			cur = q;
 		}
 		StringBuilder sb = StringBuilder(digits.length);
 		for (i64 i = digits.length - 1; i >= 0; i -= 1) {
-			sb.appendByte(digits.get(i));
+			sb.appendByte(digits[i]);
 		}
 		return sb.toString();
 	}

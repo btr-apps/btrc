@@ -21,12 +21,7 @@ public class RingWindow<T> implements IIterable<T> {
 			throw InvalidArgumentError("RingWindow capacity must be positive");
 		}
 		self.cap = capacity;
-		Storage<T?> buf = Storage<T?>(capacity);
-		for (i64 i = 0; i < capacity; i += 1) {
-			Memory.initialize(buf.start, i, null);
-		}
-		buf.count = capacity;
-		self.slots = buf;
+		self.slots = Storage.filled<T?>(capacity, null);
 	}
 
 	/// Maximum number of elements retained in the window.

@@ -33,30 +33,10 @@ public class SlotPool<T> {
 			throw InvalidArgumentError("slot pool capacity must be positive");
 		}
 		self.cap = capacity;
-		Storage<T?> p = Storage<T?>(capacity);
-		for (i64 i = 0; i < capacity; i += 1) {
-			Memory.initialize(p.start, i, null);
-		}
-		p.count = capacity;
-		self.payloads = p;
-		Storage<i64> ks = Storage<i64>(capacity);
-		ks.count = capacity;
-		for (i64 i = 0; i < capacity; i += 1) {
-			Memory.write(ks.start, i, -1);
-		}
-		self.keys = ks;
-		Storage<SlotResidency> st = Storage<SlotResidency>(capacity);
-		st.count = capacity;
-		for (i64 i = 0; i < capacity; i += 1) {
-			Memory.write(st.start, i, SlotResidency.Empty);
-		}
-		self.states = st;
-		Storage<u32> gens = Storage<u32>(capacity);
-		gens.count = capacity;
-		for (i64 i = 0; i < capacity; i += 1) {
-			Memory.write(gens.start, i, u32(1));
-		}
-		self.generations = gens;
+		self.payloads = Storage.filled<T?>(capacity, null);
+		self.keys = Storage.filled<i64>(capacity, -1);
+		self.states = Storage.filled<SlotResidency>(capacity, SlotResidency.Empty);
+		self.generations = Storage.filled<u32>(capacity, u32(1));
 		Storage<bool> tch = Storage<bool>(capacity);
 		tch.count = capacity;
 		self.touched = tch;
@@ -82,7 +62,7 @@ public class SlotPool<T> {
 
 	/// Looks up the slot currently assigned to `key`, or `-1` if not resident.
 	public i64 findSlot(i64 key) {
-		i64? found = self.keyToSlot.get(key);
+		i64? found = self.keyToSlot[key];
 		if (found == null) {
 			return -1;
 		}
@@ -125,7 +105,7 @@ public class SlotPool<T> {
 	/// Acquires an existing or recycled slot for `key`, evicting an unpinned slot if full.
 	/// Returns `(slot, generation)` or `(-1, 0)` if every slot is currently pinned inside the visible window.
 	public (i64, u32) acquireSlot(i64 key) {
-		i64? existing = self.keyToSlot.get(key);
+		i64? existing = self.keyToSlot[key];
 		if (existing != null) {
 			i64 slot = existing;
 			Memory.write(self.touched.start, slot, true);
@@ -144,7 +124,7 @@ public class SlotPool<T> {
 		Memory.write(self.keys.start, victim, key);
 		Memory.write(self.states.start, victim, SlotResidency.Loading);
 		Memory.write(self.touched.start, victim, true);
-		self.keyToSlot.set(key, victim);
+		self.keyToSlot[key] = victim;
 		self.active += 1;
 		return (victim, gen);
 	}

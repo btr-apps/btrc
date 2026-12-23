@@ -4,10 +4,10 @@ import Library.Core.MemoryRange;
 import Library.Core.String;
 
 /// FNV-1a 64-bit initial offset basis (`0xcbf29ce484222325`).
-public const u64 FNV1A64_OFFSET_BASIS = 14695981039346656037;
+public const u64 FNV1A64_OFFSET_BASIS = STRING_FNV1A64_BASIS;
 
 /// FNV-1a 64-bit prime multiplier (`0x100000001b3`).
-public const u64 FNV1A64_PRIME = 1099511628211;
+public const u64 FNV1A64_PRIME = STRING_FNV1A64_PRIME;
 
 /// Streaming 64-bit Fowler-Noll-Vo (FNV-1a) hasher.
 public class Fnv1a64 {
@@ -38,10 +38,10 @@ public class Fnv1a64 {
 	}
 
 	/// Mixes all bytes of `data` into the hash.
-	public void update(MemoryRange<u8> data) {
+	@realtime public void update(MemoryRange<u8> data) {
 		u64 h = self.state;
-		for (i64 i = 0; i < data.length; i += 1) {
-			h = (h ^ u64(data[i])) * FNV1A64_PRIME;
+		for b in data {
+			h = (h ^ u64(b)) * FNV1A64_PRIME;
 		}
 		self.state = h;
 	}

@@ -8,10 +8,10 @@ public enum PluralCategory : u8 { Zero = 0, One = 1, Two = 2, Few = 3, Many = 4,
 
 /// CLDR cardinal plural category lookup across major world language families.
 public class Plurals {
-	private static i64 resolveRule(string locale) {
+	private static PluralRule resolveRule(string locale) {
 		string clean = locale.trim().toLowerAscii().replace("_", "-");
 		if (clean.length == 0) {
-			return PLURAL_RULE_ONE_IS_1;
+			return PluralRule.OneIs1;
 		}
 		// Check full locale tag first (e.g. `pt-br`).
 		if (clean == "pt-br") {
@@ -27,15 +27,15 @@ public class Plurals {
 		u64 n = count < 0 ? (u64(0) - u64(count)) : u64(count);
 		u64 m10 = n % 10;
 		u64 m100 = n % 100;
-		i64 rule = Plurals.resolveRule(locale);
+		PluralRule rule = Plurals.resolveRule(locale);
 		switch (rule) {
-			case PLURAL_RULE_OTHER:
+			case PluralRule.Other:
 				return PluralCategory.Other;
-			case PLURAL_RULE_ONE_IS_1:
+			case PluralRule.OneIs1:
 				return n == 1 ? PluralCategory.One : PluralCategory.Other;
-			case PLURAL_RULE_ONE_IS_01:
+			case PluralRule.OneIs01:
 				return (n == 0 || n == 1) ? PluralCategory.One : PluralCategory.Other;
-			case PLURAL_RULE_SLAVIC:
+			case PluralRule.Slavic:
 				if (m10 == 1 && m100 != 11) {
 					return PluralCategory.One;
 				}
@@ -43,7 +43,7 @@ public class Plurals {
 					return PluralCategory.Few;
 				}
 				return PluralCategory.Many;
-			case PLURAL_RULE_POLISH:
+			case PluralRule.Polish:
 				if (n == 1) {
 					return PluralCategory.One;
 				}
@@ -51,7 +51,7 @@ public class Plurals {
 					return PluralCategory.Few;
 				}
 				return PluralCategory.Many;
-			case PLURAL_RULE_CZECH:
+			case PluralRule.Czech:
 				if (n == 1) {
 					return PluralCategory.One;
 				}
@@ -59,7 +59,7 @@ public class Plurals {
 					return PluralCategory.Few;
 				}
 				return PluralCategory.Other;
-			case PLURAL_RULE_LITHUANIAN:
+			case PluralRule.Lithuanian:
 				if (m10 == 1 && (m100 < 11 || m100 > 19)) {
 					return PluralCategory.One;
 				}
@@ -67,7 +67,7 @@ public class Plurals {
 					return PluralCategory.Few;
 				}
 				return PluralCategory.Other;
-			case PLURAL_RULE_LATVIAN:
+			case PluralRule.Latvian:
 				if (m10 == 0 || (m100 >= 11 && m100 <= 19)) {
 					return PluralCategory.Zero;
 				}
@@ -75,7 +75,7 @@ public class Plurals {
 					return PluralCategory.One;
 				}
 				return PluralCategory.Other;
-			case PLURAL_RULE_SLOVENIAN:
+			case PluralRule.Slovenian:
 				if (m100 == 1) {
 					return PluralCategory.One;
 				}
@@ -86,7 +86,7 @@ public class Plurals {
 					return PluralCategory.Few;
 				}
 				return PluralCategory.Other;
-			case PLURAL_RULE_ROMANIAN:
+			case PluralRule.Romanian:
 				if (n == 1) {
 					return PluralCategory.One;
 				}
@@ -94,7 +94,7 @@ public class Plurals {
 					return PluralCategory.Few;
 				}
 				return PluralCategory.Other;
-			case PLURAL_RULE_ARABIC:
+			case PluralRule.Arabic:
 				if (n == 0) {
 					return PluralCategory.Zero;
 				}
@@ -111,7 +111,7 @@ public class Plurals {
 					return PluralCategory.Many;
 				}
 				return PluralCategory.Other;
-			case PLURAL_RULE_WELSH:
+			case PluralRule.Welsh:
 				if (n == 0) {
 					return PluralCategory.Zero;
 				}
@@ -128,7 +128,7 @@ public class Plurals {
 					return PluralCategory.Many;
 				}
 				return PluralCategory.Other;
-			case PLURAL_RULE_IRISH:
+			case PluralRule.Irish:
 				if (n == 1) {
 					return PluralCategory.One;
 				}
@@ -142,7 +142,7 @@ public class Plurals {
 					return PluralCategory.Many;
 				}
 				return PluralCategory.Other;
-			case PLURAL_RULE_SCOTTISH_GAELIC:
+			case PluralRule.ScottishGaelic:
 				if (n == 1 || n == 11) {
 					return PluralCategory.One;
 				}
@@ -153,7 +153,7 @@ public class Plurals {
 					return PluralCategory.Few;
 				}
 				return PluralCategory.Other;
-			case PLURAL_RULE_BRETON:
+			case PluralRule.Breton:
 				if (m10 == 1 && m100 != 11 && m100 != 71 && m100 != 91) {
 					return PluralCategory.One;
 				}
@@ -167,7 +167,7 @@ public class Plurals {
 					return PluralCategory.Many;
 				}
 				return PluralCategory.Other;
-			case PLURAL_RULE_MALTESE:
+			case PluralRule.Maltese:
 				if (n == 1) {
 					return PluralCategory.One;
 				}
@@ -178,9 +178,9 @@ public class Plurals {
 					return PluralCategory.Many;
 				}
 				return PluralCategory.Other;
-			case PLURAL_RULE_ICELANDIC:
+			case PluralRule.Icelandic:
 				return (m10 == 1 && m100 != 11) ? PluralCategory.One : PluralCategory.Other;
-			case PLURAL_RULE_HEBREW:
+			case PluralRule.Hebrew:
 				if (n == 1) {
 					return PluralCategory.One;
 				}
@@ -191,9 +191,9 @@ public class Plurals {
 					return PluralCategory.Many;
 				}
 				return PluralCategory.Other;
-			case PLURAL_RULE_MACEDONIAN:
+			case PluralRule.Macedonian:
 				return ((m10 == 1 && m100 != 11) || (m10 == 2 && m100 != 12)) ? PluralCategory.One : PluralCategory.Other;
-			case PLURAL_RULE_MANX:
+			case PluralRule.Manx:
 				if (m10 == 1) {
 					return PluralCategory.One;
 				}
@@ -204,8 +204,6 @@ public class Plurals {
 					return PluralCategory.Few;
 				}
 				return PluralCategory.Other;
-			default:
-				return n == 1 ? PluralCategory.One : PluralCategory.Other;
 		}
 	}
 }

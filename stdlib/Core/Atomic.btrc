@@ -17,7 +17,7 @@ public class Atomic<T : scalar> {
 			throw OutOfMemory(1);
 		}
 		self.cell = allocated;
-		Memory.atomicStore(self.cell, initial, 0);
+		Memory.atomicStore(self.cell, initial, i32(MemoryOrder.Relaxed));
 	}
 
 	/// Frees the atomic storage cell.

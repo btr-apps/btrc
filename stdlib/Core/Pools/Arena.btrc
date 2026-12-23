@@ -1,5 +1,6 @@
 //! Arena: bump-pointer allocator over a preallocated `MemoryRange<u8>`.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 
@@ -37,7 +38,7 @@ public class ByteArena {
 
 	/// Allocates a slice of `bytes` aligned to power-of-two `align`, or returns `null` if exhausted.
 	@arenaAllocates public MemoryRange<u8>? alloc(i64 bytes, i64 align = 8) {
-		if (bytes < 0 || align <= 0 || (align & (align - 1)) != 0) {
+		if (bytes < 0 || align <= 0 || !Bits.isPow2(u64(align))) {
 			throw InvalidArgumentError("invalid arena allocation size or alignment");
 		}
 		i64 mask = align - 1;
@@ -78,9 +79,7 @@ public class ByteArena {
 
 	/// Resets the bump cursor to zero and zeroes all previously used bytes.
 	public void resetZeroed() {
-		for (i64 i = 0; i < self.offset; i += 1) {
-			self.backing[i] = 0;
-		}
+		self.backing.fillRange(0, 0, self.offset);
 		self.offset = 0;
 	}
 }

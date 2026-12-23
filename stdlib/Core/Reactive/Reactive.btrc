@@ -2,7 +2,6 @@
 //! diamond glitch-free propagation, and cycle detection.
 
 import Library.Core.Error;
-import Library.Core.IError;
 import Library.Core.Map;
 import Library.Core.Set;
 import Library.Core.Vector;
@@ -57,7 +56,7 @@ class ReactiveNode {
 
 	public void removeListener(i64 subId) {
 		for (i64 i = 0; i < self.listeners.length; i += 1) {
-			if (self.listeners.get(i).id == subId) {
+			if (self.listeners[i].id == subId) {
 				self.listeners.removeAt(i);
 				return;
 			}
@@ -117,16 +116,11 @@ public class ReactiveGraph {
 		self.batchDepth += 1;
 		try {
 			action();
-		} catch (IError err) {
+		} finally {
 			self.batchDepth -= 1;
 			if (self.batchDepth == 0) {
 				self.flush();
 			}
-			throw err;
-		}
-		self.batchDepth -= 1;
-		if (self.batchDepth == 0) {
-			self.flush();
 		}
 	}
 
@@ -135,12 +129,12 @@ public class ReactiveGraph {
 		self.nextNodeId += 1;
 		ReactiveNode node = ReactiveNode(id);
 		node.recomputeFn = recomputeFn;
-		self.nodes.set(id, node);
+		self.nodes[id] = node;
 		return id;
 	}
 
 	void setRecompute(i64 nodeId, Function<void()> recomputeFn) {
-		ReactiveNode? node = self.nodes.get(nodeId);
+		ReactiveNode? node = self.nodes[nodeId];
 		if (node != null) {
 			node.recomputeFn = recomputeFn;
 		}
@@ -150,12 +144,12 @@ public class ReactiveGraph {
 		if (self.evalStack.length == 0) {
 			return;
 		}
-		i64 consumerId = self.evalStack.get(self.evalStack.length - 1);
+		i64 consumerId = self.evalStack[self.evalStack.length - 1];
 		if (consumerId == sourceId) {
 			throw StateError("reactive dependency cycle detected");
 		}
-		ReactiveNode? consumer = self.nodes.get(consumerId);
-		ReactiveNode? source = self.nodes.get(sourceId);
+		ReactiveNode? consumer = self.nodes[consumerId];
+		ReactiveNode? source = self.nodes[sourceId];
 		if (consumer == null || source == null) {
 			return;
 		}
@@ -169,7 +163,7 @@ public class ReactiveGraph {
 	}
 
 	void beginEvaluate(i64 nodeId) {
-		ReactiveNode? node = self.nodes.get(nodeId);
+		ReactiveNode? node = self.nodes[nodeId];
 		if (node == null) {
 			return;
 		}
@@ -177,8 +171,8 @@ public class ReactiveGraph {
 			throw StateError("reactive dependency cycle detected");
 		}
 		// Detach old dependency links before re-tracking fresh reads.
-		for (i64 i = 0; i < node.deps.length; i += 1) {
-			ReactiveNode? oldDep = self.nodes.get(node.deps.get(i));
+		for oldDepId in node.deps {
+			ReactiveNode? oldDep = self.nodes[oldDepId];
 			if (oldDep != null) {
 				oldDep.removeDependent(nodeId);
 			}
@@ -190,10 +184,10 @@ public class ReactiveGraph {
 	}
 
 	void endEvaluate(i64 nodeId, bool succeeded) {
-		if (self.evalStack.length > 0 && self.evalStack.get(self.evalStack.length - 1) == nodeId) {
+		if (self.evalStack.length > 0 && self.evalStack[self.evalStack.length - 1] == nodeId) {
 			self.evalStack.pop();
 		}
-		ReactiveNode? node = self.nodes.get(nodeId);
+		ReactiveNode? node = self.nodes[nodeId];
 		if (node != null) {
 			node.evaluating = false;
 			if (succeeded) {
@@ -203,7 +197,7 @@ public class ReactiveGraph {
 	}
 
 	bool isNodeDirty(i64 nodeId) {
-		ReactiveNode? node = self.nodes.get(nodeId);
+		ReactiveNode? node = self.nodes[nodeId];
 		return node != null && node.dirty;
 	}
 
@@ -217,7 +211,7 @@ public class ReactiveGraph {
 	}
 
 	Subscription addListener(i64 nodeId, Function<bool()> notify) {
-		ReactiveNode? node = self.nodes.get(nodeId);
+		ReactiveNode? node = self.nodes[nodeId];
 		if (node == null) {
 			throw StateError("unknown reactive node");
 		}
@@ -228,7 +222,7 @@ public class ReactiveGraph {
 	}
 
 	void unsubscribe(i64 nodeId, i64 subId) {
-		ReactiveNode? node = self.nodes.get(nodeId);
+		ReactiveNode? node = self.nodes[nodeId];
 		if (node != null) {
 			node.removeListener(subId);
 		}
@@ -243,23 +237,21 @@ public class ReactiveGraph {
 		// BFS/DFS all reachable downstream nodes and mark computed dependents dirty.
 		Set<i64> affected = Set<i64>();
 		Vector<i64> queue = Vector<i64>();
-		for (i64 i = 0; i < seeds.length; i += 1) {
-			i64 s = seeds.get(i);
+		for s in seeds {
 			if (affected.add(s)) {
 				queue.push(s);
 			}
 		}
 		i64 qPos = 0;
 		while (qPos < queue.length) {
-			i64 curId = queue.get(qPos);
+			i64 curId = queue[qPos];
 			qPos += 1;
-			ReactiveNode? cur = self.nodes.get(curId);
+			ReactiveNode? cur = self.nodes[curId];
 			if (cur == null) {
 				continue;
 			}
-			for (i64 i = 0; i < cur.dependents.length; i += 1) {
-				i64 depId = cur.dependents.get(i);
-				ReactiveNode? depNode = self.nodes.get(depId);
+			for depId in cur.dependents {
+				ReactiveNode? depNode = self.nodes[depId];
 				if (depNode != null) {
 					depNode.dirty = true;
 					if (cur.depth + 1 > depNode.depth) {
@@ -275,8 +267,8 @@ public class ReactiveGraph {
 		// settles before any downstream computed node or subscriber runs (zero diamond glitches!).
 		Vector<i64> ordered = affected.toVector();
 		ordered.sortBy((a, b) => {
-			ReactiveNode? na = self.nodes.get(a);
-			ReactiveNode? nb = self.nodes.get(b);
+			ReactiveNode? na = self.nodes[a];
+			ReactiveNode? nb = self.nodes[b];
 			i64 da = na != null ? na.depth : 0;
 			i64 db = nb != null ? nb.depth : 0;
 			if (da != db) {
@@ -285,8 +277,8 @@ public class ReactiveGraph {
 			return a < b ? -1 : (a > b ? 1 : 0);
 		});
 		// Phase 1: Recompute all dirty computed cells in topological order.
-		for (i64 i = 0; i < ordered.length; i += 1) {
-			ReactiveNode? node = self.nodes.get(ordered.get(i));
+		for id in ordered {
+			ReactiveNode? node = self.nodes[id];
 			if (node != null && node.dirty) {
 				Function<void()>? rf = node.recomputeFn;
 				if (rf != null) {
@@ -296,21 +288,20 @@ public class ReactiveGraph {
 		}
 		// Phase 2: Notify every affected node's subscribers at most once with final settled values,
 		// pruning any expired `@weak` observers automatically.
-		for (i64 i = 0; i < ordered.length; i += 1) {
-			ReactiveNode? node = self.nodes.get(ordered.get(i));
+		for id in ordered {
+			ReactiveNode? node = self.nodes[id];
 			if (node == null || node.listeners.length == 0) {
 				continue;
 			}
 			Vector<ListenerEntry> snapshot = node.listeners.clone();
 			Vector<i64> dead = Vector<i64>();
-			for (i64 j = 0; j < snapshot.length; j += 1) {
-				ListenerEntry entry = snapshot.get(j);
+			for entry in snapshot {
 				if (!entry.notify()) {
 					dead.push(entry.id);
 				}
 			}
-			for (i64 j = 0; j < dead.length; j += 1) {
-				node.removeListener(dead.get(j));
+			for subId in dead {
+				node.removeListener(subId);
 			}
 		}
 	}
@@ -328,6 +319,13 @@ public class StateCell<T> {
 		self.current = initial;
 		self.nodeId = graph.registerNode(null);
 	}
+
+	/// Reactive property view of this cell (`cell.value` tracks reads; `cell.value = v` writes and propagates).
+	public T value { get {
+		return self.get();
+	} set {
+		self.set(value);
+	} }
 
 	/// Reads the current value, automatically registering a dependency if inside a `ComputedCell`.
 	public T get() {
@@ -398,6 +396,9 @@ public class ComputedCell<T> {
 		self.recompute();
 	}
 
+	/// Up-to-date computed value, registering a dependency if read inside another `ComputedCell`.
+	public T value { get => self.get(); }
+
 	/// Returns the up-to-date computed value, registering a dependency if read inside another `ComputedCell`.
 	public T get() {
 		if (!self.initialized || self.graph.isNodeDirty(self.nodeId)) {
@@ -442,14 +443,14 @@ public class ComputedCell<T> {
 
 	private void recompute() {
 		self.graph.beginEvaluate(self.nodeId);
+		bool ok = false;
 		try {
 			T next = self.compute();
 			self.cached = next;
 			self.initialized = true;
-			self.graph.endEvaluate(self.nodeId, true);
-		} catch (IError err) {
-			self.graph.endEvaluate(self.nodeId, false);
-			throw err;
+			ok = true;
+		} finally {
+			self.graph.endEvaluate(self.nodeId, ok);
 		}
 	}
 }

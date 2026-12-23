@@ -1,5 +1,6 @@
 //! StringBuilder: builds text in one growable byte buffer.
 
+import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
 import Library.Core.IFormattable;
 import Library.Core.Math;
@@ -18,10 +19,10 @@ public class StringBuilder {
 	}
 
 	/// How many bytes have been appended so far.
-	@realtime @range(min = 0) public i64 length { get => self.storage.count; }
+	@inline @realtime @range(min = 0) public i64 length { get => self.storage.count; }
 
 	/// Whether zero bytes have been appended.
-	@realtime public bool isEmpty { get => self.storage.count == 0; }
+	@inline @realtime public bool isEmpty { get => self.storage.count == 0; }
 
 	/// Ensures room for at least `additional` more bytes without reallocating.
 	public void reserveCapacity(i64 additional) {
@@ -49,7 +50,7 @@ public class StringBuilder {
 	/// Appends `text` followed by a newline (`\n`).
 	public void appendLine(string text = "") {
 		self.append(text);
-		self.appendByte(10);
+		self.appendByte('\n');
 	}
 
 	/// Appends a single byte.
@@ -137,14 +138,14 @@ public class StringBuilder {
 		if (added < 0) {
 			throw InvalidArgumentError("reserve size must be non-negative");
 		}
-		if (added > 9223372036854775807 - self.storage.count) {
+		if (added > I64_MAX - self.storage.count) {
 			throw OutOfMemory(added);
 		}
 		i64 needed = self.storage.count + added;
 		if (needed <= self.storage.capacity) {
 			return;
 		}
-		i64 halfMax = 4611686018427387903;
+		i64 halfMax = I64_MAX / 2;
 		i64 capacity = self.storage.capacity > halfMax ? needed : Math.max(16, self.storage.capacity * 2);
 		while (capacity < needed) {
 			if (capacity > halfMax) {

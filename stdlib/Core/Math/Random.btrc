@@ -1,100 +1,25 @@
-//! Random: deterministic `SplitMix64` and `PCG32` pseudo-random number generators.
+//! Random: deterministic `RandomGenerator`, `SplitMix64`, and `PCG32` pseudo-random number generators.
 
 import Library.Core.Error;
 import Library.Core.Vector;
 
-/// 64-bit SplitMix64 generator (ideal for seeding other PRNGs and fast deterministic sequences).
-public class SplitMix64 {
-	u64 state;
-
-	/// Creates a `SplitMix64` generator initialized with `seed`.
-	public SplitMix64(u64 seed = 0x9E3779B97F4A7C15) {
-		self.state = seed;
-	}
-
+/// Base class for deterministic pseudo-random number generators sharing floating-point, range, and shuffle logic.
+public abstract class RandomGenerator {
 	/// Generates the next 64-bit unsigned integer.
-	@inline @realtime public u64 nextU64() {
-		self.state = self.state + 0x9E3779B97F4A7C15;
-		u64 z = self.state;
-		z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9;
-		z = (z ^ (z >> 27)) * 0x94D049BB133111EB;
-		return z ^ (z >> 31);
-	}
+	@realtime public abstract u64 nextU64();
 
 	/// Generates the next 32-bit unsigned integer.
-	@inline @realtime public u32 nextU32() {
+	@realtime public u32 nextU32() {
 		return u32(self.nextU64() >> 32);
 	}
 
 	/// Generates a uniform `f64` in `[0.0, 1.0)` with 53 bits of precision.
-	@inline @realtime public f64 nextF64() {
-		return f64(self.nextU64() >> 11) * (1.0 / 9007199254740992.0);
-	}
-
-	/// Generates an unbiased random `i64` in half-open `[min, max)`.
-	public i64 nextRange(i64 min, i64 max) {
-		if (max <= min) {
-			throw InvalidArgumentError("nextRange requires max > min");
-		}
-		u64 span = u64(max) - u64(min);
-		u64 threshold = (0 - span) % span;
-		u64 r = self.nextU64();
-		while (r < threshold) {
-			r = self.nextU64();
-		}
-		return i64(u64(min) + (r % span));
-	}
-
-	/// Performs an in-place Fisher-Yates shuffle on `items`.
-	public void shuffle<T>(Vector<T> items) {
-		for (i64 i = items.length - 1; i > 0; i -= 1) {
-			i64 j = self.nextRange(0, i + 1);
-			if (i != j) {
-				T tmp = items.get(i);
-				items.set(i, items.get(j));
-				items.set(j, tmp);
-			}
-		}
-	}
-}
-
-/// Deterministic PCG32 (XSH-RR) generator with independent 64-bit state and stream sequence.
-public class PCG32 {
-	u64 state = 0;
-	u64 inc = 0;
-
-	/// Creates a `PCG32` generator from `seed` and `stream` (both deterministic across platforms).
-	public PCG32(u64 seed = 0x853C49E6748FEA9B, u64 stream = 0xDA3E39CB94B95BDB) {
-		self.state = 0;
-		self.inc = (stream << 1) | 1;
-		self.nextU32();
-		self.state = self.state + seed;
-		self.nextU32();
-	}
-
-	/// Generates the next 32-bit unsigned integer (`@realtime`, zero allocation).
-	@inline @realtime public u32 nextU32() {
-		u64 oldState = self.state;
-		self.state = oldState * 6364136223846793005 + self.inc;
-		u32 xorshifted = u32(((oldState >> 18) ^ oldState) >> 27);
-		u32 rot = u32(oldState >> 59);
-		return (xorshifted >> rot) | (xorshifted << ((0 - rot) & 31));
-	}
-
-	/// Generates a 64-bit unsigned integer by combining two `nextU32()` outputs.
-	@inline @realtime public u64 nextU64() {
-		u64 hi = u64(self.nextU32());
-		u64 lo = u64(self.nextU32());
-		return (hi << 32) | lo;
-	}
-
-	/// Generates a uniform `f64` in `[0.0, 1.0)` with 53 bits of precision.
-	@inline @realtime public f64 nextF64() {
+	@realtime public f64 nextF64() {
 		return f64(self.nextU64() >> 11) * (1.0 / 9007199254740992.0);
 	}
 
 	/// Generates a random boolean (`true` or `false` with equal probability).
-	@inline @realtime public bool nextBool() {
+	@realtime public bool nextBool() {
 		return (self.nextU32() & 1) != 0;
 	}
 
@@ -117,10 +42,60 @@ public class PCG32 {
 		for (i64 i = items.length - 1; i > 0; i -= 1) {
 			i64 j = self.nextRange(0, i + 1);
 			if (i != j) {
-				T tmp = items.get(i);
-				items.set(i, items.get(j));
-				items.set(j, tmp);
+				T tmp = items[i];
+				items[i] = items[j];
+				items[j] = tmp;
 			}
 		}
+	}
+}
+
+/// 64-bit SplitMix64 generator (ideal for seeding other PRNGs and fast deterministic sequences).
+public class SplitMix64 extends RandomGenerator {
+	u64 state;
+
+	/// Creates a `SplitMix64` generator initialized with `seed`.
+	public SplitMix64(u64 seed = 0x9E3779B97F4A7C15) {
+		self.state = seed;
+	}
+
+	/// Generates the next 64-bit unsigned integer.
+	@inline @realtime public override u64 nextU64() {
+		self.state = self.state + 0x9E3779B97F4A7C15;
+		u64 z = self.state;
+		z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9;
+		z = (z ^ (z >> 27)) * 0x94D049BB133111EB;
+		return z ^ (z >> 31);
+	}
+}
+
+/// Deterministic PCG32 (XSH-RR) generator with independent 64-bit state and stream sequence.
+public class PCG32 extends RandomGenerator {
+	u64 state = 0;
+	u64 inc = 0;
+
+	/// Creates a `PCG32` generator from `seed` and `stream` (both deterministic across platforms).
+	public PCG32(u64 seed = 0x853C49E6748FEA9B, u64 stream = 0xDA3E39CB94B95BDB) {
+		self.state = 0;
+		self.inc = (stream << 1) | 1;
+		self.nextU32();
+		self.state = self.state + seed;
+		self.nextU32();
+	}
+
+	/// Generates the next 32-bit unsigned integer (`@realtime`, zero allocation).
+	@inline @realtime public override u32 nextU32() {
+		u64 oldState = self.state;
+		self.state = oldState * 6364136223846793005 + self.inc;
+		u32 xorshifted = u32(((oldState >> 18) ^ oldState) >> 27);
+		u32 rot = u32(oldState >> 59);
+		return (xorshifted >> rot) | (xorshifted << ((0 - rot) & 31));
+	}
+
+	/// Generates a 64-bit unsigned integer by combining two `nextU32()` outputs.
+	@inline @realtime public override u64 nextU64() {
+		u64 hi = u64(self.nextU32());
+		u64 lo = u64(self.nextU32());
+		return (hi << 32) | lo;
 	}
 }

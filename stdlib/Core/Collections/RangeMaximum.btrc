@@ -1,5 +1,7 @@
 //! RangeMaximum: iterative segment tree for `@realtime` O(log n) range-max queries and updates.
 
+import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.Bits;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Memory;
@@ -12,22 +14,14 @@ public class RangeMaximum {
 	i64 count;
 
 	/// Creates a segment tree of `length` elements, each initialized to `initial`.
-	public RangeMaximum(i64 length, i64 initial = -9223372036854775808) {
+	public RangeMaximum(i64 length, i64 initial = I64_MIN) {
 		if (length < 0 || length > 1152921504606846976) {
 			throw IndexError(length, 0);
 		}
 		self.count = length;
-		i64 width = 1;
-		while (width < length) {
-			width = width * 2;
-		}
+		i64 width = i64(Bits.nextPow2(u64(length)));
 		self.base = width;
-		Storage<i64> buf = Storage<i64>(width * 2);
-		buf.count = width * 2;
-		i64 negInf = -9223372036854775808;
-		for (i64 i = 0; i < width * 2; i += 1) {
-			Memory.write(buf.start, i, negInf);
-		}
+		Storage<i64> buf = Storage.filled<i64>(width * 2, I64_MIN);
 		for (i64 i = 0; i < length; i += 1) {
 			Memory.write(buf.start, width + i, initial);
 		}
@@ -57,12 +51,17 @@ public class RangeMaximum {
 	/// Number of tracked values.
 	@inline @realtime @range(min = 0) public i64 length { get => self.count; }
 
-	/// Reads the value at `index`, or `i64.MIN` if out of range (`@realtime`, never throws).
+	/// Reads the value at `index`, or `I64_MIN` if out of range (`@realtime`, never throws).
 	@inline @realtime public i64 get(i64 index) {
 		if (index < 0 || index >= self.count) {
-			return -9223372036854775808;
+			return I64_MIN;
 		}
 		return Memory.read(self.tree.start, self.base + index);
+	}
+
+	/// Reads the value at `index`, or `I64_MIN` if out of range: `rm[i]`.
+	@inline @realtime public i64 operator [](i64 index) {
+		return self.get(index);
 	}
 
 	/// Updates leaf `index` to `value` and refreshes ancestor maxima in O(log n) without allocating.
@@ -82,9 +81,9 @@ public class RangeMaximum {
 	}
 
 	/// Returns the maximum value in half-open `[left, right)` in `@realtime` O(log n) time.
-	/// Clamped to `[0, length)`; returns `i64.MIN` (`-9223372036854775808`) when empty.
+	/// Clamped to `[0, length)`; returns `I64_MIN` when empty.
 	@realtime public i64 query(i64 left, i64 right) {
-		i64 result = -9223372036854775808;
+		i64 result = I64_MIN;
 		i64 l = left < 0 ? 0 : left;
 		i64 r = right > self.count ? self.count : right;
 		if (l >= r) {

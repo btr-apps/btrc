@@ -1,5 +1,6 @@
 //! DateTime: Howard Hinnant O(1) proleptic Gregorian civil calendar with pre-1970 Euclidean floor and ISO-8601.
 
+import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
 import Library.Core.IFormattable;
 import Library.Core.IHashable;
@@ -170,8 +171,8 @@ public class DateTime implements IFormattable, IHashable {
 
 	/// Returns a new `DateTime` shifted by `delta`.
 	public DateTime add(Duration delta) {
-		i64 dSecs = DateTime.floorDiv(delta.totalNanos, 1000000000);
-		i64 dNanos = DateTime.floorMod(delta.totalNanos, 1000000000);
+		i64 dSecs = DateTime.floorDiv(delta.totalNanos, NANOS_PER_SECOND);
+		i64 dNanos = DateTime.floorMod(delta.totalNanos, NANOS_PER_SECOND);
 		return DateTime.fromUnixSeconds(self.toUnixSeconds() + dSecs, self.nanosecond + i32(dNanos));
 	}
 
@@ -179,7 +180,17 @@ public class DateTime implements IFormattable, IHashable {
 	public Duration diff(DateTime other) {
 		i64 ds = self.toUnixSeconds() - other.toUnixSeconds();
 		i64 dn = i64(self.nanosecond) - i64(other.nanosecond);
-		return Duration(ds * 1000000000 + dn);
+		return Duration(ds * NANOS_PER_SECOND + dn);
+	}
+
+	/// Returns a new `DateTime` shifted forward by `delta`.
+	public DateTime operator +(Duration delta) {
+		return self.add(delta);
+	}
+
+	/// Signed duration `self - other`.
+	public Duration operator -(DateTime other) {
+		return self.diff(other);
 	}
 
 	/// Value equality.
@@ -207,7 +218,7 @@ public class DateTime implements IFormattable, IHashable {
 		tmp.appendNumber(val);
 		string s = tmp.toString();
 		for (i64 i = s.length; i < width; i += 1) {
-			sb.appendByte(48);
+			sb.appendByte('0');
 		}
 		sb.append(s);
 	}
@@ -216,33 +227,33 @@ public class DateTime implements IFormattable, IHashable {
 	public string formatISO8601() {
 		StringBuilder sb = StringBuilder(32);
 		if (self.year < 0) {
-			sb.appendByte(45);
+			sb.appendByte('-');
 			DateTime.appendPadded(sb, -self.year, 4);
 		} else {
 			DateTime.appendPadded(sb, self.year, 4);
 		}
-		sb.appendByte(45);
+		sb.appendByte('-');
 		DateTime.appendPadded(sb, self.month, 2);
-		sb.appendByte(45);
+		sb.appendByte('-');
 		DateTime.appendPadded(sb, self.day, 2);
-		sb.appendByte(84);
+		sb.appendByte('T');
 		DateTime.appendPadded(sb, self.hour, 2);
-		sb.appendByte(58);
+		sb.appendByte(':');
 		DateTime.appendPadded(sb, self.minute, 2);
-		sb.appendByte(58);
+		sb.appendByte(':');
 		DateTime.appendPadded(sb, self.second, 2);
 		if (self.nanosecond > 0) {
-			sb.appendByte(46);
+			sb.appendByte('.');
 			StringBuilder frac = StringBuilder(9);
 			DateTime.appendPadded(frac, i64(self.nanosecond), 9);
 			string fs = frac.toString();
 			i64 end = fs.length;
-			while (end > 1 && fs.byteAt(end - 1) == 48) {
+			while (end > 1 && fs.byteAt(end - 1) == '0') {
 				end -= 1;
 			}
 			sb.append(fs.slice(0, end));
 		}
-		sb.appendByte(90);
+		sb.appendByte('Z');
 		return sb.toString();
 	}
 
@@ -258,10 +269,10 @@ public class DateTime implements IFormattable, IHashable {
 		i64 acc = 0;
 		for (i64 i = 0; i < count; i += 1) {
 			u8 ch = s.byteAt(start + i);
-			if (ch < 48 || ch > 57) {
+			if (!Ascii.isDigit(ch)) {
 				throw FormatError("invalid digit in ISO-8601 date/time");
 			}
-			acc = acc * 10 + i64(ch - 48);
+			acc = acc * 10 + i64(ch - '0');
 		}
 		return acc;
 	}
@@ -270,7 +281,7 @@ public class DateTime implements IFormattable, IHashable {
 	public static DateTime parseISO8601(string text) {
 		i64 pos = 0;
 		bool negYear = false;
-		if (pos < text.length && text.byteAt(pos) == 45) {
+		if (pos < text.length && text.byteAt(pos) == '-') {
 			negYear = true;
 			pos += 1;
 		}
@@ -279,13 +290,13 @@ public class DateTime implements IFormattable, IHashable {
 			year = -year;
 		}
 		pos += 4;
-		if (pos >= text.length || text.byteAt(pos) != 45) {
+		if (pos >= text.length || text.byteAt(pos) != '-') {
 			throw FormatError("expected '-' in ISO-8601 date");
 		}
 		pos += 1;
 		i64 month = DateTime.parseDigits(text, pos, 2);
 		pos += 2;
-		if (pos >= text.length || text.byteAt(pos) != 45) {
+		if (pos >= text.length || text.byteAt(pos) != '-') {
 			throw FormatError("expected '-' in ISO-8601 date");
 		}
 		pos += 1;
@@ -295,32 +306,32 @@ public class DateTime implements IFormattable, IHashable {
 			return DateTime(year, month, day, 0, 0, 0, 0);
 		}
 		u8 sep = text.byteAt(pos);
-		if (sep != 84 && sep != 116 && sep != 32) {
+		if (sep != 'T' && sep != 't' && sep != ' ') {
 			throw FormatError("expected 'T' separator in ISO-8601 timestamp");
 		}
 		pos += 1;
 		i64 hour = DateTime.parseDigits(text, pos, 2);
 		pos += 2;
-		if (pos >= text.length || text.byteAt(pos) != 58) {
+		if (pos >= text.length || text.byteAt(pos) != ':') {
 			throw FormatError("expected ':' in ISO-8601 time");
 		}
 		pos += 1;
 		i64 minute = DateTime.parseDigits(text, pos, 2);
 		pos += 2;
-		if (pos >= text.length || text.byteAt(pos) != 58) {
+		if (pos >= text.length || text.byteAt(pos) != ':') {
 			throw FormatError("expected ':' in ISO-8601 time");
 		}
 		pos += 1;
 		i64 second = DateTime.parseDigits(text, pos, 2);
 		pos += 2;
 		i32 nanos = 0;
-		if (pos < text.length && text.byteAt(pos) == 46) {
+		if (pos < text.length && text.byteAt(pos) == '.') {
 			pos += 1;
 			i64 scale = 100000000;
 			i64 fracStart = pos;
-			while (pos < text.length && text.byteAt(pos) >= 48 && text.byteAt(pos) <= 57) {
+			while (pos < text.length && Ascii.isDigit(text.byteAt(pos))) {
 				if (scale > 0) {
-					nanos += i32(i64(text.byteAt(pos) - 48) * scale);
+					nanos += i32(i64(text.byteAt(pos) - '0') * scale);
 					scale = scale / 10;
 				}
 				pos += 1;
@@ -332,26 +343,24 @@ public class DateTime implements IFormattable, IHashable {
 		i64 offsetSecs = 0;
 		if (pos < text.length) {
 			u8 tz = text.byteAt(pos);
-			if (tz == 90 || tz == 122) {
+			if (tz == 'Z' || tz == 'z') {
 				pos += 1;
-			} else {
-				if (tz == 43 || tz == 45) {
-					i64 sign = tz == 43 ? 1 : -1;
+			} else if (tz == '+' || tz == '-') {
+				i64 sign = tz == '+' ? 1 : -1;
+				pos += 1;
+				i64 tzH = DateTime.parseDigits(text, pos, 2);
+				pos += 2;
+				if (pos < text.length && text.byteAt(pos) == ':') {
 					pos += 1;
-					i64 tzH = DateTime.parseDigits(text, pos, 2);
-					pos += 2;
-					if (pos < text.length && text.byteAt(pos) == 58) {
-						pos += 1;
-					}
-					i64 tzM = DateTime.parseDigits(text, pos, 2);
-					pos += 2;
-					if (tzH > 23 || tzM > 59) {
-						throw FormatError("ISO-8601 timezone offset out of range");
-					}
-					offsetSecs = sign * (tzH * 3600 + tzM * 60);
-				} else {
-					throw FormatError("unexpected trailing character in ISO-8601 timestamp");
 				}
+				i64 tzM = DateTime.parseDigits(text, pos, 2);
+				pos += 2;
+				if (tzH > 23 || tzM > 59) {
+					throw FormatError("ISO-8601 timezone offset out of range");
+				}
+				offsetSecs = sign * (tzH * 3600 + tzM * 60);
+			} else {
+				throw FormatError("unexpected trailing character in ISO-8601 timestamp");
 			}
 		}
 		if (pos != text.length) {

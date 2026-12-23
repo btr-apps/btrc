@@ -1,5 +1,7 @@
 //! Bytes: `ByteBuffer` builder, bounds-checked `BinaryReader`, and hex/string conversion helpers.
 
+import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.CodecOps;
 import Library.Core.Bytes.Tables;
 import Library.Core.Error;
 import Library.Core.Math;
@@ -31,7 +33,7 @@ public class ByteBuffer {
 	@inline @realtime @range(min = 0) public i64 capacity { get => self.storage.capacity; }
 
 	/// Reads the byte at `index`.
-	public u8 operator [](i64 index) {
+	@inline public u8 operator [](i64 index) {
 		if (index < 0 || index >= self.storage.count) {
 			throw IndexError(index, self.storage.count);
 		}
@@ -39,7 +41,7 @@ public class ByteBuffer {
 	}
 
 	/// Overwrites the byte at `index`.
-	public void operator []=(i64 index, u8 value) {
+	@inline public void operator []=(i64 index, u8 value) {
 		if (index < 0 || index >= self.storage.count) {
 			throw IndexError(index, self.storage.count);
 		}
@@ -51,16 +53,17 @@ public class ByteBuffer {
 		if (additional <= 0) {
 			return;
 		}
-		if (additional > 9223372036854775807 - self.storage.count) {
+		if (additional > I64_MAX - self.storage.count) {
 			throw OutOfMemory(additional);
 		}
 		i64 needed = self.storage.count + additional;
 		if (needed <= self.storage.capacity) {
 			return;
 		}
-		i64 nextCap = self.storage.capacity > 4611686018427387903 ? needed : Math.max(32, self.storage.capacity * 2);
+		i64 halfMax = I64_MAX / 2;
+		i64 nextCap = self.storage.capacity > halfMax ? needed : Math.max(32, self.storage.capacity * 2);
 		while (nextCap < needed) {
-			if (nextCap > 4611686018427387903) {
+			if (nextCap > halfMax) {
 				nextCap = needed;
 				break;
 			}
@@ -212,9 +215,7 @@ public class ByteBuffer {
 			return;
 		}
 		self.reserve(len);
-		for (i64 i = 0; i < len; i += 1) {
-			Memory.initialize(self.storage.start, self.storage.count + i, text.byteAt(i));
-		}
+		text.copyInto(self.storage.start, self.storage.count);
 		self.storage.count += len;
 	}
 
@@ -294,16 +295,14 @@ public class BinaryReader {
 
 	/// Reads a little-endian `u16`.
 	public u16 readU16LE() {
-		self.require(2);
-		u16 v = u16(self.data[self.pos]) | (u16(self.data[self.pos + 1]) << 8);
+		u16 v = CodecOps.read_u16_le(self.data, self.pos);
 		self.pos += 2;
 		return v;
 	}
 
 	/// Reads a big-endian `u16`.
 	public u16 readU16BE() {
-		self.require(2);
-		u16 v = (u16(self.data[self.pos]) << 8) | u16(self.data[self.pos + 1]);
+		u16 v = CodecOps.read_u16_be(self.data, self.pos);
 		self.pos += 2;
 		return v;
 	}
@@ -320,19 +319,15 @@ public class BinaryReader {
 
 	/// Reads a little-endian `u32`.
 	public u32 readU32LE() {
-		self.require(4);
-		i64 p = self.pos;
-		u32 v = u32(self.data[p]) | (u32(self.data[p + 1]) << 8) | (u32(self.data[p + 2]) << 16) | (u32(self.data[p + 3]) << 24);
-		self.pos = p + 4;
+		u32 v = CodecOps.read_u32_le(self.data, self.pos);
+		self.pos += 4;
 		return v;
 	}
 
 	/// Reads a big-endian `u32`.
 	public u32 readU32BE() {
-		self.require(4);
-		i64 p = self.pos;
-		u32 v = (u32(self.data[p]) << 24) | (u32(self.data[p + 1]) << 16) | (u32(self.data[p + 2]) << 8) | u32(self.data[p + 3]);
-		self.pos = p + 4;
+		u32 v = CodecOps.read_u32_be(self.data, self.pos);
+		self.pos += 4;
 		return v;
 	}
 
@@ -348,16 +343,16 @@ public class BinaryReader {
 
 	/// Reads a little-endian `u64`.
 	public u64 readU64LE() {
-		u64 lo = u64(self.readU32LE());
-		u64 hi = u64(self.readU32LE());
-		return lo | (hi << 32);
+		u64 v = CodecOps.read_u64_le(self.data, self.pos);
+		self.pos += 8;
+		return v;
 	}
 
 	/// Reads a big-endian `u64`.
 	public u64 readU64BE() {
-		u64 hi = u64(self.readU32BE());
-		u64 lo = u64(self.readU32BE());
-		return (hi << 32) | lo;
+		u64 v = CodecOps.read_u64_be(self.data, self.pos);
+		self.pos += 8;
+		return v;
 	}
 
 	/// Reads a little-endian `i64`.
@@ -411,25 +406,11 @@ public class Bytes {
 	public static string hexEncode(MemoryRange<u8> data, bool upper = false) {
 		string digits = upper ? hexUpperAlphabet() : hexLowerAlphabet();
 		StringBuilder sb = StringBuilder(data.length * 2);
-		for (i64 i = 0; i < data.length; i += 1) {
-			u8 b = data[i];
+		for b in data {
 			sb.appendByte(digits.byteAt(i64(b >> 4)));
 			sb.appendByte(digits.byteAt(i64(b & 15)));
 		}
 		return sb.toString();
-	}
-
-	private static i64 hexNibble(u8 ch) {
-		if (ch >= 48 && ch <= 57) {
-			return i64(ch - 48);
-		}
-		if (ch >= 65 && ch <= 70) {
-			return i64(ch - 55);
-		}
-		if (ch >= 97 && ch <= 102) {
-			return i64(ch - 87);
-		}
-		return -1;
 	}
 
 	/// Decodes a hexadecimal string into raw bytes, throwing `FormatError` on odd length or invalid digits.
@@ -440,8 +421,8 @@ public class Bytes {
 		i64 outLen = hex.length >> 1;
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(outLen);
 		for (i64 i = 0; i < outLen; i += 1) {
-			i64 hi = Bytes.hexNibble(hex.byteAt(i * 2));
-			i64 lo = Bytes.hexNibble(hex.byteAt(i * 2 + 1));
+			i32 hi = Ascii.hexNibble(hex.byteAt(i * 2));
+			i32 lo = Ascii.hexNibble(hex.byteAt(i * 2 + 1));
 			if (hi < 0 || lo < 0) {
 				throw FormatError("invalid hexadecimal character");
 			}

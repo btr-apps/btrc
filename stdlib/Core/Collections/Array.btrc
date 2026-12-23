@@ -12,20 +12,20 @@ public class Array<T> implements IIterable<T> {
 
 	/// Creates an array of `length` elements initialized to `initial` (may be omitted only when `length == 0`).
 	public Array(i64 length, T? initial = null) {
+		self.storage = Array.makeStorage<T>(length, initial);
+	}
+
+	private static Storage<T> makeStorage(i64 length, T? initial) {
 		if (length < 0) {
 			throw IndexError(length, 0);
 		}
-		Storage<T> buf = Storage<T>(length);
-		if (length > 0) {
-			if (initial == null) {
-				throw InvalidArgumentError("non-empty Array requires an initial value");
-			}
-			for (i64 i = 0; i < length; i += 1) {
-				Memory.initialize(buf.start, i, initial);
-			}
-			buf.count = length;
+		if (length == 0) {
+			return Storage<T>(0);
 		}
-		self.storage = buf;
+		if (initial == null) {
+			throw InvalidArgumentError("non-empty Array requires an initial value");
+		}
+		return Storage.filled<T>(length, initial);
 	}
 
 	/// Creates an empty zero-length array.

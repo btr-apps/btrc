@@ -1,5 +1,6 @@
 //! Vector: a growable contiguous list of values.
 
+import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
@@ -202,11 +203,9 @@ public class Vector<T> implements IIterable<T> {
 				Memory.initialize(self.storage.start, i, fill);
 			}
 			self.storage.count = newLength;
-		} else {
-			if (newLength < self.storage.count) {
-				Memory.destroy(Memory.offset(self.storage.start, newLength), self.storage.count - newLength);
-				self.storage.count = newLength;
-			}
+		} else if (newLength < self.storage.count) {
+			Memory.destroy(Memory.offset(self.storage.start, newLength), self.storage.count - newLength);
+			self.storage.count = newLength;
 		}
 	}
 
@@ -238,12 +237,12 @@ public class Vector<T> implements IIterable<T> {
 		if (add <= 0) {
 			return;
 		}
-		if (add > 9223372036854775807 - self.storage.count) {
+		if (add > I64_MAX - self.storage.count) {
 			throw OutOfMemory(add);
 		}
 		self.reserve(self.storage.count + add);
-		for (i64 i = 0; i < add; i += 1) {
-			self.push(items.get(i));
+		for item in items {
+			self.push(item);
 		}
 	}
 

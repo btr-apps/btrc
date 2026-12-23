@@ -1,0 +1,90 @@
+//! Declarative RFC 7932 Brotli insert-length, copy-length, command-range, and code-length order tables.
+@schema(fields = "idx, base, extra", required = "idx, base, extra", types = "idx:num, base:num, extra:num")
+schema ins_code;
+@schema(fields = "idx, base, extra", required = "idx, base, extra", types = "idx:num, base:num, extra:num")
+schema cpy_code;
+@schema(fields = "idx, ins, cpy", required = "idx, ins, cpy", types = "idx:num, ins:num, cpy:num")
+schema cmd_range;
+@schema(fields = "idx, sym", required = "idx, sym", types = "idx:num, sym:num")
+schema cl_order;
+
+@row("ins_code", idx = 0, base = 0, extra = 0) row ic_0;
+@row("ins_code", idx = 1, base = 1, extra = 0) row ic_1;
+@row("ins_code", idx = 2, base = 2, extra = 0) row ic_2;
+@row("ins_code", idx = 3, base = 3, extra = 0) row ic_3;
+@row("ins_code", idx = 4, base = 4, extra = 0) row ic_4;
+@row("ins_code", idx = 5, base = 5, extra = 0) row ic_5;
+@row("ins_code", idx = 6, base = 6, extra = 1) row ic_6;
+@row("ins_code", idx = 7, base = 8, extra = 1) row ic_7;
+@row("ins_code", idx = 8, base = 10, extra = 2) row ic_8;
+@row("ins_code", idx = 9, base = 14, extra = 2) row ic_9;
+@row("ins_code", idx = 10, base = 18, extra = 3) row ic_10;
+@row("ins_code", idx = 11, base = 26, extra = 3) row ic_11;
+@row("ins_code", idx = 12, base = 34, extra = 4) row ic_12;
+@row("ins_code", idx = 13, base = 50, extra = 4) row ic_13;
+@row("ins_code", idx = 14, base = 66, extra = 5) row ic_14;
+@row("ins_code", idx = 15, base = 98, extra = 5) row ic_15;
+@row("ins_code", idx = 16, base = 130, extra = 6) row ic_16;
+@row("ins_code", idx = 17, base = 194, extra = 7) row ic_17;
+@row("ins_code", idx = 18, base = 322, extra = 8) row ic_18;
+@row("ins_code", idx = 19, base = 578, extra = 9) row ic_19;
+@row("ins_code", idx = 20, base = 1090, extra = 10) row ic_20;
+@row("ins_code", idx = 21, base = 2114, extra = 12) row ic_21;
+@row("ins_code", idx = 22, base = 6210, extra = 14) row ic_22;
+@row("ins_code", idx = 23, base = 22594, extra = 24) row ic_23;
+
+@row("cpy_code", idx = 0, base = 2, extra = 0) row cc_0;
+@row("cpy_code", idx = 1, base = 3, extra = 0) row cc_1;
+@row("cpy_code", idx = 2, base = 4, extra = 0) row cc_2;
+@row("cpy_code", idx = 3, base = 5, extra = 0) row cc_3;
+@row("cpy_code", idx = 4, base = 6, extra = 0) row cc_4;
+@row("cpy_code", idx = 5, base = 7, extra = 0) row cc_5;
+@row("cpy_code", idx = 6, base = 8, extra = 0) row cc_6;
+@row("cpy_code", idx = 7, base = 9, extra = 0) row cc_7;
+@row("cpy_code", idx = 8, base = 10, extra = 1) row cc_8;
+@row("cpy_code", idx = 9, base = 12, extra = 1) row cc_9;
+@row("cpy_code", idx = 10, base = 14, extra = 2) row cc_10;
+@row("cpy_code", idx = 11, base = 18, extra = 2) row cc_11;
+@row("cpy_code", idx = 12, base = 22, extra = 3) row cc_12;
+@row("cpy_code", idx = 13, base = 30, extra = 3) row cc_13;
+@row("cpy_code", idx = 14, base = 38, extra = 4) row cc_14;
+@row("cpy_code", idx = 15, base = 54, extra = 4) row cc_15;
+@row("cpy_code", idx = 16, base = 70, extra = 5) row cc_16;
+@row("cpy_code", idx = 17, base = 102, extra = 5) row cc_17;
+@row("cpy_code", idx = 18, base = 134, extra = 6) row cc_18;
+@row("cpy_code", idx = 19, base = 198, extra = 7) row cc_19;
+@row("cpy_code", idx = 20, base = 326, extra = 8) row cc_20;
+@row("cpy_code", idx = 21, base = 582, extra = 9) row cc_21;
+@row("cpy_code", idx = 22, base = 1094, extra = 10) row cc_22;
+@row("cpy_code", idx = 23, base = 2118, extra = 24) row cc_23;
+
+@row("cmd_range", idx = 0, ins = 0, cpy = 0) row cr_0;
+@row("cmd_range", idx = 1, ins = 0, cpy = 8) row cr_1;
+@row("cmd_range", idx = 2, ins = 0, cpy = 0) row cr_2;
+@row("cmd_range", idx = 3, ins = 0, cpy = 8) row cr_3;
+@row("cmd_range", idx = 4, ins = 8, cpy = 0) row cr_4;
+@row("cmd_range", idx = 5, ins = 8, cpy = 8) row cr_5;
+@row("cmd_range", idx = 6, ins = 0, cpy = 16) row cr_6;
+@row("cmd_range", idx = 7, ins = 16, cpy = 0) row cr_7;
+@row("cmd_range", idx = 8, ins = 8, cpy = 16) row cr_8;
+@row("cmd_range", idx = 9, ins = 16, cpy = 8) row cr_9;
+@row("cmd_range", idx = 10, ins = 16, cpy = 16) row cr_10;
+
+@row("cl_order", idx = 0, sym = 1) row cl_0;
+@row("cl_order", idx = 1, sym = 2) row cl_1;
+@row("cl_order", idx = 2, sym = 3) row cl_2;
+@row("cl_order", idx = 3, sym = 4) row cl_3;
+@row("cl_order", idx = 4, sym = 0) row cl_4;
+@row("cl_order", idx = 5, sym = 5) row cl_5;
+@row("cl_order", idx = 6, sym = 17) row cl_6;
+@row("cl_order", idx = 7, sym = 6) row cl_7;
+@row("cl_order", idx = 8, sym = 16) row cl_8;
+@row("cl_order", idx = 9, sym = 7) row cl_9;
+@row("cl_order", idx = 10, sym = 8) row cl_10;
+@row("cl_order", idx = 11, sym = 9) row cl_11;
+@row("cl_order", idx = 12, sym = 10) row cl_12;
+@row("cl_order", idx = 13, sym = 11) row cl_13;
+@row("cl_order", idx = 14, sym = 12) row cl_14;
+@row("cl_order", idx = 15, sym = 13) row cl_15;
+@row("cl_order", idx = 16, sym = 14) row cl_16;
+@row("cl_order", idx = 17, sym = 15) row cl_17;

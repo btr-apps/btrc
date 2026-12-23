@@ -1,5 +1,6 @@
 //! PersistentMap: immutable structural-sharing 16-way HAMT map.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.IHashable;
 import Library.Core.Vector;
 
@@ -78,14 +79,6 @@ public class PersistentMap<K : IEquatable, V> {
 		return @hashBits(key);
 	}
 
-	@inline @realtime private static i64 popcount16(u16 x) {
-		u32 v = u32(x);
-		v = v - ((v >> 1) & 0x5555);
-		v = (v & 0x3333) + ((v >> 2) & 0x3333);
-		v = (v + (v >> 4)) & 0x0F0F;
-		return i64((v + (v >> 8)) & 0x1F);
-	}
-
 	/// Returns the value bound to `key`, or `null` if absent.
 	public V? get(K key) {
 		PNode<K, V>? node = self.root;
@@ -101,8 +94,8 @@ public class PersistentMap<K : IEquatable, V> {
 					return null;
 				}
 				for (i64 i = 0; i < lf.keys.length; i += 1) {
-					if (lf.keys.get(i) == key) {
-						return lf.vals.get(i);
+					if (lf.keys[i] == key) {
+						return lf.vals[i];
 					}
 				}
 				return null;
@@ -115,11 +108,16 @@ public class PersistentMap<K : IEquatable, V> {
 			if ((br.bitmap & bit) == 0) {
 				return null;
 			}
-			i64 idx = PersistentMap.popcount16<K, V>(u16(br.bitmap & (bit - 1)));
-			node = br.children.get(idx);
+			i64 idx = Bits.popcount32(u32(br.bitmap & (bit - 1)));
+			node = br.children[idx];
 			shift += 4;
 		}
 		return null;
+	}
+
+	/// Returns the value bound to `key`, or `null` if absent: `map[key]`.
+	public V? operator [](K key) {
+		return self.get(key);
 	}
 
 	/// Returns the value bound to `key`, or `fallback` if absent.
@@ -170,14 +168,14 @@ public class PersistentMap<K : IEquatable, V> {
 		PLeaf<K, V>? lf = node.leaf;
 		if (lf != null) {
 			for (i64 i = 0; i < lf.keys.length; i += 1) {
-				out.push((lf.keys.get(i), lf.vals.get(i)));
+				out.push((lf.keys[i], lf.vals[i]));
 			}
 			return;
 		}
 		PBranch<K, V>? br = node.branch;
 		if (br != null) {
-			for (i64 i = 0; i < br.children.length; i += 1) {
-				PersistentMap.collectEntries<K, V>(br.children.get(i), out);
+			for child in br.children {
+				PersistentMap.collectEntries<K, V>(child, out);
 			}
 		}
 	}
@@ -194,8 +192,8 @@ public class PersistentMap<K : IEquatable, V> {
 				Vector<K> nks = lf.keys.clone();
 				Vector<V> nvs = lf.vals.clone();
 				for (i64 i = 0; i < nks.length; i += 1) {
-					if (nks.get(i) == key) {
-						nvs.set(i, value);
+					if (nks[i] == key) {
+						nvs[i] = value;
 						return (PNode.ofLeaf<K, V>(PLeaf<K, V>(hash, nks, nvs)), false);
 					}
 				}
@@ -216,11 +214,11 @@ public class PersistentMap<K : IEquatable, V> {
 			return (PNode.ofLeaf<K, V>(PLeaf<K, V>(hash, ks, vs)), true);
 		}
 		u16 bit = u16(u32(1) << u32((hash >> u64(shift)) & 15));
-		i64 idx = PersistentMap.popcount16<K, V>(u16(br.bitmap & (bit - 1)));
+		i64 idx = Bits.popcount32(u32(br.bitmap & (bit - 1)));
 		if ((br.bitmap & bit) != 0) {
-			var (updatedChild, added) = PersistentMap.insertNode<K, V>(br.children.get(idx), hash, key, value, shift + 4);
+			var (updatedChild, added) = PersistentMap.insertNode<K, V>(br.children[idx], hash, key, value, shift + 4);
 			Vector<PNode<K, V>> copy = br.children.clone();
-			copy.set(idx, updatedChild);
+			copy[idx] = updatedChild;
 			return (PNode.ofBranch<K, V>(PBranch<K, V>(br.bitmap, copy)), added);
 		}
 		Vector<K> ks = [key];
@@ -228,11 +226,11 @@ public class PersistentMap<K : IEquatable, V> {
 		PNode<K, V> fresh = PNode.ofLeaf<K, V>(PLeaf<K, V>(hash, ks, vs));
 		Vector<PNode<K, V>> nextChildren = Vector<PNode<K, V>>(br.children.length + 1);
 		for (i64 i = 0; i < idx; i += 1) {
-			nextChildren.push(br.children.get(i));
+			nextChildren.push(br.children[i]);
 		}
 		nextChildren.push(fresh);
 		for (i64 i = idx; i < br.children.length; i += 1) {
-			nextChildren.push(br.children.get(i));
+			nextChildren.push(br.children[i]);
 		}
 		return (PNode.ofBranch<K, V>(PBranch<K, V>(u16(br.bitmap | bit), nextChildren)), true);
 	}
@@ -256,7 +254,7 @@ public class PersistentMap<K : IEquatable, V> {
 			}
 			i64 hit = -1;
 			for (i64 i = 0; i < lf.keys.length; i += 1) {
-				if (lf.keys.get(i) == key) {
+				if (lf.keys[i] == key) {
 					hit = i;
 					break;
 				}
@@ -271,8 +269,8 @@ public class PersistentMap<K : IEquatable, V> {
 			Vector<V> nvs = Vector<V>(lf.vals.length - 1);
 			for (i64 i = 0; i < lf.keys.length; i += 1) {
 				if (i != hit) {
-					nks.push(lf.keys.get(i));
-					nvs.push(lf.vals.get(i));
+					nks.push(lf.keys[i]);
+					nvs.push(lf.vals[i]);
 				}
 			}
 			return (PersistentMap.some<K, V>(PNode.ofLeaf<K, V>(PLeaf<K, V>(hash, nks, nvs))), true);
@@ -285,8 +283,8 @@ public class PersistentMap<K : IEquatable, V> {
 		if ((br.bitmap & bit) == 0) {
 			return (PersistentMap.some<K, V>(node), false);
 		}
-		i64 idx = PersistentMap.popcount16<K, V>(u16(br.bitmap & (bit - 1)));
-		var (child, removed) = PersistentMap.removeNode<K, V>(br.children.get(idx), hash, key, shift + 4);
+		i64 idx = Bits.popcount32(u32(br.bitmap & (bit - 1)));
+		var (child, removed) = PersistentMap.removeNode<K, V>(br.children[idx], hash, key, shift + 4);
 		if (!removed) {
 			return (PersistentMap.some<K, V>(node), false);
 		}
@@ -298,16 +296,16 @@ public class PersistentMap<K : IEquatable, V> {
 			Vector<PNode<K, V>> nextChildren = Vector<PNode<K, V>>(br.children.length - 1);
 			for (i64 i = 0; i < br.children.length; i += 1) {
 				if (i != idx) {
-					nextChildren.push(br.children.get(i));
+					nextChildren.push(br.children[i]);
 				}
 			}
-			if (nextChildren.length == 1 && nextChildren.get(0).leaf != null) {
-				return (PersistentMap.some<K, V>(nextChildren.get(0)), true);
+			if (nextChildren.length == 1 && nextChildren[0].leaf != null) {
+				return (PersistentMap.some<K, V>(nextChildren[0]), true);
 			}
 			return (PersistentMap.some<K, V>(PNode.ofBranch<K, V>(PBranch<K, V>(nextBmp, nextChildren))), true);
 		}
 		Vector<PNode<K, V>> copy = br.children.clone();
-		copy.set(idx, child);
+		copy[idx] = child;
 		return (PersistentMap.some<K, V>(PNode.ofBranch<K, V>(PBranch<K, V>(br.bitmap, copy))), true);
 	}
 }

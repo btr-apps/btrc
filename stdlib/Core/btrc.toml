@@ -19,6 +19,16 @@ schema = ["tables/deflate.btrd"]
 template = "tables/deflate_emit.btrd"
 
 [[generate]]
+module = "Library.Core.Compression.BrotliTables"
+schema = ["tables/brotli.btrd"]
+template = "tables/brotli_emit.btrd"
+
+[[generate]]
+module = "Library.Core.Compression.Headers"
+schema = ["tables/binary_codec.btrd", "tables/compression_headers.btrd"]
+template = "tables/binary_codec_emit.btrd"
+
+[[generate]]
 module = "Library.Core.Text.SyntaxTables"
 schema = ["tables/text_syntax.btrd"]
 template = "tables/text_syntax_emit.btrd"

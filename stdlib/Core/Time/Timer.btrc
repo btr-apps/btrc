@@ -81,7 +81,7 @@ public class Stopwatch {
 	}
 
 	/// Resets elapsed time to zero and stops the stopwatch.
-	public void reset() {
+	@inline @realtime public void reset() {
 		self.running = false;
 		self.startNanos = 0;
 		self.accumulatedNanos = 0;
@@ -152,9 +152,7 @@ public class BudgetTimer {
 	}
 
 	/// Whether the configured budget has been reached or exceeded.
-	public bool isExpired() {
-		return self.elapsed().totalNanos >= self.budgetDuration.totalNanos;
-	}
+	public bool isExpired { get => self.elapsed().totalNanos >= self.budgetDuration.totalNanos; }
 
 	/// Fraction of the budget consumed (`0.0` at start, `>= 1.0` when expired).
 	public f64 utilization() {
@@ -191,7 +189,5 @@ public class Deadline {
 	}
 
 	/// Whether `clock()` has reached or passed the deadline.
-	public bool isExpired() {
-		return self.clock() >= self.targetNanos;
-	}
+	public bool isExpired { get => self.clock() >= self.targetNanos; }
 }

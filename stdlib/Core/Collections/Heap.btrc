@@ -40,7 +40,7 @@ public class Heap<T> {
 		if (self.items.length == 0) {
 			return null;
 		}
-		return self.items.get(0);
+		return self.items[0];
 	}
 
 	/// Removes and returns the highest-priority element in O(log n) time, or `null` if empty.
@@ -49,10 +49,10 @@ public class Heap<T> {
 		if (n == 0) {
 			return null;
 		}
-		T top = self.items.get(0);
+		T top = self.items[0];
 		T? last = self.items.pop();
 		if (n > 1 && last != null) {
-			self.items.set(0, last);
+			self.items[0] = last;
 			self.siftDown(0);
 		}
 		return top;
@@ -67,11 +67,11 @@ public class Heap<T> {
 		i64 i = idx;
 		while (i > 0) {
 			i64 parent = (i - 1) >> 1;
-			T cur = self.items.get(i);
-			T par = self.items.get(parent);
+			T cur = self.items[i];
+			T par = self.items[parent];
 			if (self.compare(cur, par) < 0) {
-				self.items.set(i, par);
-				self.items.set(parent, cur);
+				self.items[i] = par;
+				self.items[parent] = cur;
 				i = parent;
 			} else {
 				break;
@@ -89,14 +89,14 @@ public class Heap<T> {
 			}
 			i64 best = left;
 			i64 right = left + 1;
-			if (right < n && self.compare(self.items.get(right), self.items.get(left)) < 0) {
+			if (right < n && self.compare(self.items[right], self.items[left]) < 0) {
 				best = right;
 			}
-			T cur = self.items.get(i);
-			T child = self.items.get(best);
+			T cur = self.items[i];
+			T child = self.items[best];
 			if (self.compare(child, cur) < 0) {
-				self.items.set(i, child);
-				self.items.set(best, cur);
+				self.items[i] = child;
+				self.items[best] = cur;
 				i = best;
 			} else {
 				break;

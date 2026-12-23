@@ -1,0 +1,106 @@
+//! Declarative RFC 1952 Gzip and PKWARE ZIP binary header and trailer codecs.
+
+@row("packet", size = 10, doc = "RFC 1952 Gzip 10-byte member header.")
+row GzipHeader;
+@row("field", parent = "GzipHeader", offset = 0, type = "u8", check = "0x1F")
+row id1;
+@row("field", parent = "GzipHeader", offset = 1, type = "u8", check = "0x8B")
+row id2;
+@row("field", parent = "GzipHeader", offset = 2, type = "u8", check = "8")
+row method;
+@row("field", parent = "GzipHeader", offset = 3, type = "u8")
+row flags;
+@row("field", parent = "GzipHeader", offset = 4, type = "u32", endian = "le")
+row mtime;
+@row("field", parent = "GzipHeader", offset = 8, type = "u8")
+row extraFlags;
+@row("field", parent = "GzipHeader", offset = 9, type = "u8")
+row os;
+
+@row("packet", size = 8, doc = "RFC 1952 Gzip 8-byte CRC-32 and ISIZE trailer.")
+row GzipTrailer;
+@row("field", parent = "GzipTrailer", offset = 0, type = "u32", endian = "le")
+row crc32;
+@row("field", parent = "GzipTrailer", offset = 4, type = "u32", endian = "le")
+row isize;
+
+@row("packet", size = 30, doc = "PKWARE ZIP 30-byte Local File Header.")
+row ZipLocalFileHeader;
+@row("field", parent = "ZipLocalFileHeader", offset = 0, type = "u32", endian = "le", check = "0x04034B50")
+row signature;
+@row("field", parent = "ZipLocalFileHeader", offset = 4, type = "u16", endian = "le")
+row versionNeeded;
+@row("field", parent = "ZipLocalFileHeader", offset = 6, type = "u16", endian = "le")
+row flags;
+@row("field", parent = "ZipLocalFileHeader", offset = 8, type = "u16", endian = "le")
+row method;
+@row("field", parent = "ZipLocalFileHeader", offset = 10, type = "u16", endian = "le")
+row modTime;
+@row("field", parent = "ZipLocalFileHeader", offset = 12, type = "u16", endian = "le")
+row modDate;
+@row("field", parent = "ZipLocalFileHeader", offset = 14, type = "u32", endian = "le")
+row crc32;
+@row("field", parent = "ZipLocalFileHeader", offset = 18, type = "u32", endian = "le")
+row compressedSize;
+@row("field", parent = "ZipLocalFileHeader", offset = 22, type = "u32", endian = "le")
+row uncompressedSize;
+@row("field", parent = "ZipLocalFileHeader", offset = 26, type = "u16", endian = "le")
+row nameLength;
+@row("field", parent = "ZipLocalFileHeader", offset = 28, type = "u16", endian = "le")
+row extraLength;
+
+@row("packet", size = 46, doc = "PKWARE ZIP 46-byte Central Directory Header.")
+row ZipCentralDirHeader;
+@row("field", parent = "ZipCentralDirHeader", offset = 0, type = "u32", endian = "le", check = "0x02014B50")
+row signature;
+@row("field", parent = "ZipCentralDirHeader", offset = 4, type = "u16", endian = "le")
+row versionMadeBy;
+@row("field", parent = "ZipCentralDirHeader", offset = 6, type = "u16", endian = "le")
+row versionNeeded;
+@row("field", parent = "ZipCentralDirHeader", offset = 8, type = "u16", endian = "le")
+row flags;
+@row("field", parent = "ZipCentralDirHeader", offset = 10, type = "u16", endian = "le")
+row method;
+@row("field", parent = "ZipCentralDirHeader", offset = 12, type = "u16", endian = "le")
+row modTime;
+@row("field", parent = "ZipCentralDirHeader", offset = 14, type = "u16", endian = "le")
+row modDate;
+@row("field", parent = "ZipCentralDirHeader", offset = 16, type = "u32", endian = "le")
+row crc32;
+@row("field", parent = "ZipCentralDirHeader", offset = 20, type = "u32", endian = "le")
+row compressedSize;
+@row("field", parent = "ZipCentralDirHeader", offset = 24, type = "u32", endian = "le")
+row uncompressedSize;
+@row("field", parent = "ZipCentralDirHeader", offset = 28, type = "u16", endian = "le")
+row nameLength;
+@row("field", parent = "ZipCentralDirHeader", offset = 30, type = "u16", endian = "le")
+row extraLength;
+@row("field", parent = "ZipCentralDirHeader", offset = 32, type = "u16", endian = "le")
+row commentLength;
+@row("field", parent = "ZipCentralDirHeader", offset = 34, type = "u16", endian = "le")
+row diskNumberStart;
+@row("field", parent = "ZipCentralDirHeader", offset = 36, type = "u16", endian = "le")
+row internalAttrs;
+@row("field", parent = "ZipCentralDirHeader", offset = 38, type = "u32", endian = "le")
+row externalAttrs;
+@row("field", parent = "ZipCentralDirHeader", offset = 42, type = "u32", endian = "le")
+row localHeaderOffset;
+
+@row("packet", size = 22, doc = "PKWARE ZIP 22-byte End of Central Directory record.")
+row ZipEOCD;
+@row("field", parent = "ZipEOCD", offset = 0, type = "u32", endian = "le", check = "0x06054B50")
+row signature;
+@row("field", parent = "ZipEOCD", offset = 4, type = "u16", endian = "le")
+row diskNumber;
+@row("field", parent = "ZipEOCD", offset = 6, type = "u16", endian = "le")
+row centralDirDisk;
+@row("field", parent = "ZipEOCD", offset = 8, type = "u16", endian = "le")
+row entriesOnDisk;
+@row("field", parent = "ZipEOCD", offset = 10, type = "u16", endian = "le")
+row totalEntries;
+@row("field", parent = "ZipEOCD", offset = 12, type = "u32", endian = "le")
+row centralDirSize;
+@row("field", parent = "ZipEOCD", offset = 16, type = "u32", endian = "le")
+row centralDirOffset;
+@row("field", parent = "ZipEOCD", offset = 20, type = "u16", endian = "le")
+row commentLength;

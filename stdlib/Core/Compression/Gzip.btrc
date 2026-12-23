@@ -1,8 +1,9 @@
 //! Gzip: RFC 1952 Gzip compression and decompression wrapping `Deflate` + `CRC32`.
 
-import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.CRC32;
+import Library.Core.Bytes.CodecOps;
 import Library.Core.Compression.Deflate;
+import Library.Core.Compression.Headers;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 import Library.Core.String;
@@ -15,46 +16,49 @@ public class Gzip {
 		u32 crc = CRC32.compute(input);
 		u32 isize = u32(input.length & 0xFFFFFFFF);
 		bool hasName = filename.length > 0;
-		ByteBuffer out = ByteBuffer(deflated.length + 18 + (hasName ? filename.length + 1 : 0));
-		out.pushU8(0x1F);
-		out.pushU8(0x8B);
-		out.pushU8(8); // CM = Deflate
-		out.pushU8(hasName ? u8(0x08) : u8(0x00)); // FLG
-		out.writeU32LE(0); // MTIME
-		out.pushU8(0); // XFL
-		out.pushU8(0xFF); // OS = unknown
+		i64 nameBytes = hasName ? (filename.length + 1) : 0;
+		i64 totalLen = GzipHeader.byteSize() + nameBytes + deflated.length + GzipTrailer.byteSize();
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(totalLen);
+		GzipHeader hdr = GzipHeader(0x1F, 0x8B, 8, hasName ? u8(0x08) : u8(0x00), 0, 0, 0xFF);
+		hdr.encodeInto(out, 0);
+		i64 pos = GzipHeader.byteSize();
 		if (hasName) {
-			out.writeString(filename);
-			out.pushU8(0);
+			filename.copyIntoRange(out, pos);
+			out[pos + filename.length] = 0;
+			pos += nameBytes;
 		}
-		out.writeBytes(deflated);
-		out.writeU32LE(crc);
-		out.writeU32LE(isize);
-		return out.toMemoryRange();
+		out.copyRange(pos, deflated, 0, deflated.length);
+		pos += deflated.length;
+		GzipTrailer trl = GzipTrailer(crc, isize);
+		trl.encodeInto(out, pos);
+		return out;
 	}
 
 	/// Decompresses an RFC 1952 Gzip stream, validating magic, optional headers, CRC-32, and ISIZE.
 	public static MemoryRange<u8> decompress(MemoryRange<u8> input) {
-		if (input.length < 18) {
+		try {
+			return Gzip.decompressInner(input);
+		} catch (FormatError err) {
+			throw CompressionError(err.message());
+		}
+	}
+
+	private static MemoryRange<u8> decompressInner(MemoryRange<u8> input) {
+		if (input.length < GzipHeader.byteSize() + GzipTrailer.byteSize()) {
 			throw CompressionError("truncated Gzip stream");
 		}
-		if (input[0] != 0x1F || input[1] != 0x8B) {
-			throw CompressionError("invalid Gzip magic header");
-		}
-		if (input[2] != 8) {
-			throw CompressionError("unsupported Gzip compression method");
-		}
-		u8 flg = input[3];
+		GzipHeader hdr = GzipHeader.decode(input, 0);
+		u8 flg = hdr.flags;
 		if ((flg & 0xE0) != 0) {
 			throw CompressionError("reserved Gzip header flag bits set");
 		}
-		i64 pos = 10;
+		i64 pos = GzipHeader.byteSize();
 		// FEXTRA
 		if ((flg & 0x04) != 0) {
 			if (pos + 2 > input.length) {
 				throw CompressionError("truncated Gzip FEXTRA length");
 			}
-			i64 xlen = i64(u16(input[pos]) | (u16(input[pos + 1]) << 8));
+			i64 xlen = i64(CodecOps.read_u16_le(input, pos));
 			pos += 2 + xlen;
 			if (pos > input.length) {
 				throw CompressionError("truncated Gzip FEXTRA payload");
@@ -85,28 +89,28 @@ public class Gzip {
 			if (pos + 2 > input.length) {
 				throw CompressionError("truncated Gzip FHCRC");
 			}
-			u16 expectedHcrc = u16(input[pos]) | (u16(input[pos + 1]) << 8);
+			u16 expectedHcrc = CodecOps.read_u16_le(input, pos);
 			u16 actualHcrc = u16(CRC32.compute(input.slice(0, pos)) & 0xFFFF);
 			if (actualHcrc != expectedHcrc) {
 				throw CompressionError("Gzip FHCRC checksum mismatch");
 			}
 			pos += 2;
 		}
-		if (pos + 8 > input.length) {
+		i64 trailerSize = GzipTrailer.byteSize();
+		if (pos + trailerSize > input.length) {
 			throw CompressionError("truncated Gzip payload");
 		}
-		MemoryRange<u8> payload = input.slice(pos, input.length - pos - 8);
+		MemoryRange<u8> payload = input.slice(pos, input.length - pos - trailerSize);
 		var (plain, consumed) = Deflate.decompressWithConsumed(payload);
-		i64 trailer = pos + consumed;
-		if (trailer + 8 > input.length) {
+		i64 trailerOff = pos + consumed;
+		if (trailerOff + trailerSize > input.length) {
 			throw CompressionError("truncated Gzip CRC32/ISIZE trailer");
 		}
-		u32 expectedCrc = u32(input[trailer]) | (u32(input[trailer + 1]) << 8) | (u32(input[trailer + 2]) << 16) | (u32(input[trailer + 3]) << 24);
-		u32 expectedSize = u32(input[trailer + 4]) | (u32(input[trailer + 5]) << 8) | (u32(input[trailer + 6]) << 16) | (u32(input[trailer + 7]) << 24);
-		if (CRC32.compute(plain) != expectedCrc) {
+		GzipTrailer trl = GzipTrailer.decode(input, trailerOff);
+		if (CRC32.compute(plain) != trl.crc32) {
 			throw CompressionError("Gzip CRC-32 checksum mismatch");
 		}
-		if (u32(plain.length & 0xFFFFFFFF) != expectedSize) {
+		if (u32(plain.length & 0xFFFFFFFF) != trl.isize) {
 			throw CompressionError("Gzip ISIZE mismatch");
 		}
 		return plain;

@@ -1,6 +1,6 @@
 //! Zlib: RFC 1950 Zlib compression and decompression wrapping `Deflate` + `Adler32`.
 
-import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.CodecOps;
 import Library.Core.Compression.Adler32;
 import Library.Core.Compression.Deflate;
 import Library.Core.Error;
@@ -12,13 +12,13 @@ public class Zlib {
 	public static MemoryRange<u8> compress(MemoryRange<u8> input) {
 		MemoryRange<u8> deflated = Deflate.compress(input);
 		u32 adler = Adler32.compute(input);
-		ByteBuffer out = ByteBuffer(deflated.length + 6);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(deflated.length + 6);
 		// CMF = 0x78 (deflate, 32K window), FLG = 0x9C (default level, 0x789C % 31 == 0).
-		out.pushU8(0x78);
-		out.pushU8(0x9C);
-		out.writeBytes(deflated);
-		out.writeU32BE(adler);
-		return out.toMemoryRange();
+		out[0] = 0x78;
+		out[1] = 0x9C;
+		out.copyRange(2, deflated, 0, deflated.length);
+		CodecOps.write_u32_be(out, 2 + deflated.length, adler);
+		return out;
 	}
 
 	/// Decompresses an RFC 1950 Zlib stream, validating header flags and trailing Adler-32 checksum.
@@ -46,7 +46,7 @@ public class Zlib {
 		if (trailerOff + 4 > input.length) {
 			throw CompressionError("truncated Zlib Adler-32 trailer");
 		}
-		u32 expected = (u32(input[trailerOff]) << 24) | (u32(input[trailerOff + 1]) << 16) | (u32(input[trailerOff + 2]) << 8) | u32(input[trailerOff + 3]);
+		u32 expected = CodecOps.read_u32_be(input, trailerOff);
 		u32 actual = Adler32.compute(plain);
 		if (actual != expected) {
 			throw CompressionError("Zlib Adler-32 checksum mismatch");

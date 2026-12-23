@@ -26,12 +26,7 @@ public class CommandSpec {
 
 	/// Serializes this command spec to a `JSONValue.Object` suitable for MCP tool discovery.
 	public JSONValue toJSON() {
-		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj.set("name", JSONValue.Text(self.name));
-		obj.set("description", JSONValue.Text(self.description));
-		obj.set("undoable", JSONValue.Bool(self.undoable));
-		obj.set("coalesceKey", JSONValue.Text(self.coalesceKey));
-		obj.set("schema", JSON.parse(self.paramsSchemaJson));
+		Map<string, JSONValue> obj = {"name": JSONValue.Text(self.name), "description": JSONValue.Text(self.description), "undoable": JSONValue.Bool(self.undoable), "coalesceKey": JSONValue.Text(self.coalesceKey), "schema": JSON.parse(self.paramsSchemaJson)};
 		return JSONValue.Object(obj);
 	}
 }
@@ -109,14 +104,8 @@ public class CommandJournal {
 	/// Exports the journal as a JSON array string.
 	public string toJSON() {
 		Vector<JSONValue> arr = Vector<JSONValue>(self.items.length);
-		for (i64 i = 0; i < self.items.length; i += 1) {
-			JournalEntry e = self.items.get(i);
-			Map<string, JSONValue> obj = Map<string, JSONValue>();
-			obj.set("seq", JSONValue.Int(e.sequence));
-			obj.set("kind", JSONValue.Text(e.kind));
-			obj.set("name", JSONValue.Text(e.commandName));
-			obj.set("detail", JSONValue.Text(e.detailJson));
-			obj.set("ts", JSONValue.Int(e.timestampNanos));
+		for e in self.items {
+			Map<string, JSONValue> obj = {"seq": JSONValue.Int(e.sequence), "kind": JSONValue.Text(e.kind), "name": JSONValue.Text(e.commandName), "detail": JSONValue.Text(e.detailJson), "ts": JSONValue.Int(e.timestampNanos)};
 			arr.push(JSONValue.Object(obj));
 		}
 		return JSON.stringify(JSONValue.Array(arr), sortKeys = true);
@@ -166,7 +155,7 @@ public class CommandHistory {
 	/// Begins an explicit continuous gesture; seals any prior top record so earlier edits never merge into it.
 	public void beginGesture(string coalesceKey) {
 		if (self.undoStack.length > 0) {
-			self.undoStack.get(self.undoStack.length - 1).sealed = true;
+			self.undoStack[self.undoStack.length - 1].sealed = true;
 		}
 		self.activeGestureKey = coalesceKey;
 	}
@@ -175,7 +164,7 @@ public class CommandHistory {
 	public void endGesture() {
 		self.activeGestureKey = "";
 		if (self.undoStack.length > 0) {
-			self.undoStack.get(self.undoStack.length - 1).sealed = true;
+			self.undoStack[self.undoStack.length - 1].sealed = true;
 		}
 	}
 
@@ -215,13 +204,13 @@ public class CommandHistory {
 		string label = self.txName;
 		CommandRecord compound = CommandRecord(self.allocateId(), label, () => {
 			for (i64 i = steps.length - 1; i >= 0; i -= 1) {
-				steps.get(i).undoAction();
+				steps[i].undoAction();
 			}
 		}, () => {
-			for (i64 i = 0; i < steps.length; i += 1) {
-				steps.get(i).redoAction();
+			for step in steps {
+				step.redoAction();
 			}
-		}, "{}", "", steps.get(steps.length - 1).timestampNanos);
+		}, "{}", "", steps[steps.length - 1].timestampNanos);
 		self.pushCommitted(compound);
 	}
 
@@ -232,7 +221,7 @@ public class CommandHistory {
 		}
 		self.inTransaction = false;
 		for (i64 i = self.txBuffer.length - 1; i >= 0; i -= 1) {
-			self.txBuffer.get(i).undoAction();
+			self.txBuffer[i].undoAction();
 		}
 		self.txBuffer.clear();
 	}
@@ -249,7 +238,7 @@ public class CommandHistory {
 	private void pushCommitted(CommandRecord record) {
 		self.redoStack.clear();
 		if (self.undoStack.length > 0 && record.coalesceKey.length > 0) {
-			CommandRecord top = self.undoStack.get(self.undoStack.length - 1);
+			CommandRecord top = self.undoStack[self.undoStack.length - 1];
 			bool sameKey = !top.sealed && top.coalesceKey == record.coalesceKey;
 			bool inGesture = self.activeGestureKey.length > 0 && self.activeGestureKey == record.coalesceKey;
 			bool withinWindow = record.timestampNanos >= top.timestampNanos && (record.timestampNanos - top.timestampNanos) <= self.coalesceWindowNanos;
@@ -274,7 +263,7 @@ public class CommandHistory {
 		if (self.undoStack.length == 0) {
 			return false;
 		}
-		CommandRecord rec = self.undoStack.get(self.undoStack.length - 1);
+		CommandRecord rec = self.undoStack[self.undoStack.length - 1];
 		rec.undoAction();
 		self.undoStack.pop();
 		self.redoStack.push(rec);
@@ -289,7 +278,7 @@ public class CommandHistory {
 		if (self.redoStack.length == 0) {
 			return false;
 		}
-		CommandRecord rec = self.redoStack.get(self.redoStack.length - 1);
+		CommandRecord rec = self.redoStack[self.redoStack.length - 1];
 		rec.redoAction();
 		self.redoStack.pop();
 		self.undoStack.push(rec);
@@ -344,7 +333,7 @@ public class CommandDispatcher {
 
 	/// Registers a command specification and its handler.
 	public void register(CommandSpec spec, Function<CommandOutcome(JSONValue)> handler) {
-		self.commands.set(spec.name, RegisteredCommand(spec, handler));
+		self.commands[spec.name] = RegisteredCommand(spec, handler);
 	}
 
 	/// Whether a command named `name` is registered.
@@ -356,44 +345,37 @@ public class CommandDispatcher {
 		if (spec.paramsSchemaJson.length <= 2) {
 			return;
 		}
-		JSONValue schema = JSON.parse(spec.paramsSchemaJson);
-		switch (schema) {
-			case JSONValue.Object(sf):
-				JSONValue? reqVal = sf.get("required");
-				if (reqVal != null) {
-					switch (reqVal) {
-						case JSONValue.Array(reqList):
-							for (i64 i = 0; i < reqList.length; i += 1) {
-								switch (reqList.get(i)) {
-									case JSONValue.Text(reqKey):
-										if (!paramFields.has(reqKey)) {
-											throw InvalidArgumentError(f"missing required parameter '{reqKey}'");
-										}
-									default:
-										break;
-								}
-							}
-						default:
-							break;
-					}
-				}
-			default:
-				break;
+		Map<string, JSONValue>? sf = JSON.asObject(JSON.parse(spec.paramsSchemaJson));
+		if (sf == null) {
+			return;
+		}
+		JSONValue? reqVal = sf["required"];
+		if (reqVal == null) {
+			return;
+		}
+		Vector<JSONValue>? reqList = JSON.asArray(reqVal);
+		if (reqList == null) {
+			return;
+		}
+		for item in reqList {
+			string? reqKey = JSON.asString(item);
+			if (reqKey != null && !paramFields.has(reqKey)) {
+				throw InvalidArgumentError(f"missing required parameter '{reqKey}'");
+			}
 		}
 	}
 
 	/// Invokes command `name` with `params`, recording undo history and journal audit entries.
 	public JSONValue invoke(string name, JSONValue params, i64 timestampNanos = 0) {
-		RegisteredCommand? reg = self.commands.get(name);
+		RegisteredCommand? reg = self.commands[name];
 		if (reg == null) {
 			throw InvalidArgumentError(f"unknown command '{name}'");
 		}
-		switch (params) {
-			case JSONValue.Object(pf):
-				CommandDispatcher.validateSchema(reg.spec, pf);
-			default:
-				throw InvalidArgumentError("command params must be a JSON object");
+		Map<string, JSONValue>? pf = JSON.asObject(params);
+		if (pf == null) {
+			throw InvalidArgumentError("command params must be a JSON object");
 		}
+		CommandDispatcher.validateSchema(reg.spec, pf);
 		CommandOutcome outcome = reg.handler(params);
 		string paramsText = JSON.stringify(params, sortKeys = true);
 		Function<void()>? undoFn = outcome.undoAction;
@@ -427,49 +409,43 @@ public class CommandDispatcher {
 	/// Handles an MCP-style JSON request `{"method": "...", "params": {...}}`, returning JSON `{"ok": ..., ...}`.
 	public string invokeJSON(string requestJson, i64 timestampNanos = 0) {
 		try {
-			JSONValue req = JSON.parse(requestJson);
-			switch (req) {
-				case JSONValue.Object(fields):
-					JSONValue? methodVal = fields.get("method");
-					if (methodVal == null) {
-						return CommandDispatcher.errorEnvelope("missing 'method' field");
-					}
-					string method = "";
-					switch (methodVal) {
-						case JSONValue.Text(s):
-							method = s;
-						default:
-							return CommandDispatcher.errorEnvelope("'method' must be a string");
-					}
-					JSONValue params = JSONValue.Object(Map<string, JSONValue>());
-					if (fields.has("params")) {
-						JSONValue? rawParams = fields.get("params");
-						if (rawParams == null) {
-							return CommandDispatcher.errorEnvelope("'params' must be a JSON object");
-						}
-						switch (rawParams) {
-							case JSONValue.Object(pf):
-								params = JSONValue.Object(pf);
-							default:
-								return CommandDispatcher.errorEnvelope("'params' must be a JSON object");
-						}
-					}
-					if (method == "history.undo") {
-						bool undone = self.undo(timestampNanos);
-						return CommandDispatcher.okEnvelope(JSONValue.Bool(undone));
-					}
-					if (method == "history.redo") {
-						bool redone = self.redo(timestampNanos);
-						return CommandDispatcher.okEnvelope(JSONValue.Bool(redone));
-					}
-					if (method == "commands.list") {
-						return CommandDispatcher.okEnvelope(self.listSpecsValue());
-					}
-					JSONValue result = self.invoke(method, params, timestampNanos);
-					return CommandDispatcher.okEnvelope(result);
-				default:
-					return CommandDispatcher.errorEnvelope("MCP command request must be a JSON object");
+			Map<string, JSONValue>? fields = JSON.asObject(JSON.parse(requestJson));
+			if (fields == null) {
+				return CommandDispatcher.errorEnvelope("MCP command request must be a JSON object");
 			}
+			JSONValue? methodVal = fields["method"];
+			if (methodVal == null) {
+				return CommandDispatcher.errorEnvelope("missing 'method' field");
+			}
+			string? method = JSON.asString(methodVal);
+			if (method == null) {
+				return CommandDispatcher.errorEnvelope("'method' must be a string");
+			}
+			JSONValue params = JSONValue.Object(Map<string, JSONValue>());
+			if (fields.has("params")) {
+				JSONValue? rawParams = fields["params"];
+				if (rawParams == null) {
+					return CommandDispatcher.errorEnvelope("'params' must be a JSON object");
+				}
+				Map<string, JSONValue>? pf = JSON.asObject(rawParams);
+				if (pf == null) {
+					return CommandDispatcher.errorEnvelope("'params' must be a JSON object");
+				}
+				params = JSONValue.Object(pf);
+			}
+			if (method == "history.undo") {
+				bool undone = self.undo(timestampNanos);
+				return CommandDispatcher.okEnvelope(JSONValue.Bool(undone));
+			}
+			if (method == "history.redo") {
+				bool redone = self.redo(timestampNanos);
+				return CommandDispatcher.okEnvelope(JSONValue.Bool(redone));
+			}
+			if (method == "commands.list") {
+				return CommandDispatcher.okEnvelope(self.listSpecsValue());
+			}
+			JSONValue result = self.invoke(method, params, timestampNanos);
+			return CommandDispatcher.okEnvelope(result);
 		} catch (IError err) {
 			return CommandDispatcher.errorEnvelope(err.message());
 		}
@@ -484,8 +460,8 @@ public class CommandDispatcher {
 		Vector<JSONValue> arr = Vector<JSONValue>(self.commands.length);
 		Vector<string> names = self.commands.keysList();
 		names.sort();
-		for (i64 i = 0; i < names.length; i += 1) {
-			RegisteredCommand? reg = self.commands.get(names.get(i));
+		for name in names {
+			RegisteredCommand? reg = self.commands[name];
 			if (reg != null) {
 				arr.push(reg.spec.toJSON());
 			}
@@ -494,16 +470,12 @@ public class CommandDispatcher {
 	}
 
 	private static string okEnvelope(JSONValue result) {
-		Map<string, JSONValue> resp = Map<string, JSONValue>();
-		resp.set("ok", JSONValue.Bool(true));
-		resp.set("result", result);
+		Map<string, JSONValue> resp = {"ok": JSONValue.Bool(true), "result": result};
 		return JSON.stringify(JSONValue.Object(resp), sortKeys = true);
 	}
 
 	private static string errorEnvelope(string msg) {
-		Map<string, JSONValue> resp = Map<string, JSONValue>();
-		resp.set("ok", JSONValue.Bool(false));
-		resp.set("error", JSONValue.Text(msg));
+		Map<string, JSONValue> resp = {"ok": JSONValue.Bool(false), "error": JSONValue.Text(msg)};
 		return JSON.stringify(JSONValue.Object(resp), sortKeys = true);
 	}
 }

@@ -19,11 +19,11 @@ public enum TOMLTapeKind : u8 { Bool = 0, Int = 1, Float = 2, Text = 3, Array = 
 /// Flat arena-backed TOML tape with O(1) subtree skip and zero-allocation key/path lookup.
 public class TOMLTape {
 	MemoryRange<u8> bytes;
-	Vector<u8> kinds;
+	Vector<TOMLTapeKind> kinds;
 	Vector<i64> a;
 	Vector<i64> b;
 
-	public TOMLTape(MemoryRange<u8> bytes, Vector<u8> kinds, Vector<i64> a, Vector<i64> b) {
+	public TOMLTape(MemoryRange<u8> bytes, Vector<TOMLTapeKind> kinds, Vector<i64> a, Vector<i64> b) {
 		self.bytes = bytes;
 		self.kinds = kinds;
 		self.a = a;
@@ -41,7 +41,7 @@ public class TOMLTape {
 		i64 neededBytes = TOMLTape.measureTableBytes(root);
 		MemoryRange<u8> buf = MemoryRange.allocate<u8>(neededBytes + 16);
 		ByteArena arena = ByteArena.fromRange(buf);
-		Vector<u8> kinds = Vector<u8>();
+		Vector<TOMLTapeKind> kinds = Vector<TOMLTapeKind>();
 		Vector<i64> a = Vector<i64>();
 		Vector<i64> b = Vector<i64>();
 		TOMLTape.packTable(root, arena, kinds, a, b);
@@ -54,8 +54,8 @@ public class TOMLTape {
 				return s.length;
 			case TOMLValue.Array(items):
 				i64 total = 0;
-				for (i64 i = 0; i < items.length; i += 1) {
-					total += TOMLTape.measureValueBytes(items.get(i));
+				for item in items {
+					total += TOMLTape.measureValueBytes(item);
 				}
 				return total;
 			case TOMLValue.Table(fields):
@@ -67,72 +67,59 @@ public class TOMLTape {
 
 	private static i64 measureTableBytes(Map<string, TOMLValue> tbl) {
 		i64 total = 0;
-		Vector<string> keys = tbl.keysList();
-		for (i64 i = 0; i < keys.length; i += 1) {
-			string k = keys.get(i);
-			total += k.length;
-			TOMLValue? v = tbl.get(k);
-			if (v != null) {
-				total += TOMLTape.measureValueBytes(v);
-			}
+		for k, v in tbl {
+			total += k.length + TOMLTape.measureValueBytes(v);
 		}
 		return total;
 	}
 
-	private static void writeStringNode(string s, ByteArena arena, Vector<u8> kinds, Vector<i64> a, Vector<i64> b) {
+	private static void writeStringNode(string s, ByteArena arena, Vector<TOMLTapeKind> kinds, Vector<i64> a, Vector<i64> b) {
 		i64 off = arena.used;
 		MemoryRange<u8> dst = arena.allocOrThrow(s.length, 1);
-		for (i64 i = 0; i < s.length; i += 1) {
-			dst[i] = s.byteAt(i);
-		}
-		kinds.push(3);
+		s.copyIntoRange(dst, 0);
+		kinds.push(TOMLTapeKind.Text);
 		a.push(off);
 		b.push(s.length);
 	}
 
-	private static void packTable(Map<string, TOMLValue> tbl, ByteArena arena, Vector<u8> kinds, Vector<i64> a, Vector<i64> b) {
+	private static void packTable(Map<string, TOMLValue> tbl, ByteArena arena, Vector<TOMLTapeKind> kinds, Vector<i64> a, Vector<i64> b) {
 		i64 tblIdx = kinds.length;
-		kinds.push(5);
+		kinds.push(TOMLTapeKind.Table);
 		a.push(0);
 		b.push(tblIdx + 1);
-		Vector<string> keys = tbl.keysList();
 		i64 count = 0;
-		for (i64 i = 0; i < keys.length; i += 1) {
-			string k = keys.get(i);
-			TOMLValue? v = tbl.get(k);
-			if (v != null) {
-				TOMLTape.writeStringNode(k, arena, kinds, a, b);
-				TOMLTape.packValue(v, arena, kinds, a, b);
-				count += 1;
-			}
+		for k, v in tbl {
+			TOMLTape.writeStringNode(k, arena, kinds, a, b);
+			TOMLTape.packValue(v, arena, kinds, a, b);
+			count += 1;
 		}
 		a[tblIdx] = count;
 		b[tblIdx] = kinds.length;
 	}
 
-	private static void packValue(TOMLValue val, ByteArena arena, Vector<u8> kinds, Vector<i64> a, Vector<i64> b) {
+	private static void packValue(TOMLValue val, ByteArena arena, Vector<TOMLTapeKind> kinds, Vector<i64> a, Vector<i64> b) {
 		switch (val) {
 			case TOMLValue.Bool(flag):
-				kinds.push(0);
+				kinds.push(TOMLTapeKind.Bool);
 				a.push(flag ? 1 : 0);
 				b.push(kinds.length);
 			case TOMLValue.Int(iv):
-				kinds.push(1);
+				kinds.push(TOMLTapeKind.Int);
 				a.push(iv);
 				b.push(kinds.length);
 			case TOMLValue.Float(fv):
-				kinds.push(2);
+				kinds.push(TOMLTapeKind.Float);
 				a.push(i64(Math.f64ToBits(fv)));
 				b.push(kinds.length);
 			case TOMLValue.Text(s):
 				TOMLTape.writeStringNode(s, arena, kinds, a, b);
 			case TOMLValue.Array(items):
 				i64 arrIdx = kinds.length;
-				kinds.push(4);
+				kinds.push(TOMLTapeKind.Array);
 				a.push(items.length);
 				b.push(arrIdx + 1);
-				for (i64 i = 0; i < items.length; i += 1) {
-					TOMLTape.packValue(items.get(i), arena, kinds, a, b);
+				for item in items {
+					TOMLTape.packValue(item, arena, kinds, a, b);
 				}
 				b[arrIdx] = kinds.length;
 			case TOMLValue.Table(fields):
@@ -155,23 +142,7 @@ public class TOMLTape {
 	/// Returns the `TOMLTapeKind` of node `idx`.
 	public TOMLTapeKind kindAt(i64 idx) {
 		self.checkIndex(idx);
-		u8 raw = self.kinds.get(idx);
-		if (raw == 0) {
-			return TOMLTapeKind.Bool;
-		}
-		if (raw == 1) {
-			return TOMLTapeKind.Int;
-		}
-		if (raw == 2) {
-			return TOMLTapeKind.Float;
-		}
-		if (raw == 3) {
-			return TOMLTapeKind.Text;
-		}
-		if (raw == 4) {
-			return TOMLTapeKind.Array;
-		}
-		return TOMLTapeKind.Table;
+		return self.kinds[idx];
 	}
 
 	/// Returns the index immediately past node `idx` and its subtree in O(1), or `nodeCount` if out of bounds.
@@ -179,9 +150,9 @@ public class TOMLTape {
 		if (idx < 0 || idx >= self.kinds.length) {
 			return self.kinds.length;
 		}
-		u8 raw = self.kinds.get(idx);
-		if (raw == 4 || raw == 5) {
-			return self.b.get(idx);
+		TOMLTapeKind k = self.kinds[idx];
+		if (k == TOMLTapeKind.Array || k == TOMLTapeKind.Table) {
+			return self.b[idx];
 		}
 		return idx + 1;
 	}
@@ -189,30 +160,30 @@ public class TOMLTape {
 	/// Returns the boolean value at `idx`.
 	public bool boolAt(i64 idx) {
 		self.checkIndex(idx);
-		if (self.kinds.get(idx) != 0) {
+		if (self.kinds[idx] != TOMLTapeKind.Bool) {
 			throw InvalidArgumentError("TOMLTape node is not Bool");
 		}
-		return self.a.get(idx) != 0;
+		return self.a[idx] != 0;
 	}
 
 	/// Returns the `i64` integer value at `idx`.
 	public i64 intAt(i64 idx) {
 		self.checkIndex(idx);
-		if (self.kinds.get(idx) != 1) {
+		if (self.kinds[idx] != TOMLTapeKind.Int) {
 			throw InvalidArgumentError("TOMLTape node is not Int");
 		}
-		return self.a.get(idx);
+		return self.a[idx];
 	}
 
 	/// Returns the `f64` floating-point value at `idx` (accepting `Float` or `Int`).
 	public f64 floatAt(i64 idx) {
 		self.checkIndex(idx);
-		u8 raw = self.kinds.get(idx);
-		if (raw == 2) {
-			return Math.f64FromBits(u64(self.a.get(idx)));
+		TOMLTapeKind k = self.kinds[idx];
+		if (k == TOMLTapeKind.Float) {
+			return Math.f64FromBits(u64(self.a[idx]));
 		}
-		if (raw == 1) {
-			return f64(self.a.get(idx));
+		if (k == TOMLTapeKind.Int) {
+			return f64(self.a[idx]);
 		}
 		throw InvalidArgumentError("TOMLTape node is not numeric");
 	}
@@ -220,20 +191,20 @@ public class TOMLTape {
 	/// Returns the element count of an `Array` or entry count of a `Table` at `idx`.
 	public i64 countAt(i64 idx) {
 		self.checkIndex(idx);
-		u8 raw = self.kinds.get(idx);
-		if (raw != 4 && raw != 5) {
+		TOMLTapeKind k = self.kinds[idx];
+		if (k != TOMLTapeKind.Array && k != TOMLTapeKind.Table) {
 			throw InvalidArgumentError("TOMLTape node is not Array or Table");
 		}
-		return self.a.get(idx);
+		return self.a[idx];
 	}
 
 	/// Compares the UTF-8 text at node `idx` against `target` with zero allocations.
 	public bool textEquals(i64 idx, string target) {
-		if (idx < 0 || idx >= self.kinds.length || self.kinds.get(idx) != 3) {
+		if (idx < 0 || idx >= self.kinds.length || self.kinds[idx] != TOMLTapeKind.Text) {
 			return false;
 		}
-		i64 off = self.a.get(idx);
-		i64 len = self.b.get(idx);
+		i64 off = self.a[idx];
+		i64 len = self.b[idx];
 		if (len != target.length) {
 			return false;
 		}
@@ -260,11 +231,11 @@ public class TOMLTape {
 	/// Materializes the UTF-8 string stored at `Text` node `idx`.
 	public string textAt(i64 idx) {
 		self.checkIndex(idx);
-		if (self.kinds.get(idx) != 3) {
+		if (self.kinds[idx] != TOMLTapeKind.Text) {
 			throw InvalidArgumentError("TOMLTape node is not Text");
 		}
-		i64 off = self.a.get(idx);
-		i64 len = self.b.get(idx);
+		i64 off = self.a[idx];
+		i64 len = self.b[idx];
 		if (len == 0) {
 			return "";
 		}
@@ -273,10 +244,10 @@ public class TOMLTape {
 
 	/// Looks up `key` inside `Table` node `tableIdx` with zero allocations, returning `-1` if absent.
 	public i64 findField(i64 tableIdx, string key) {
-		if (tableIdx < 0 || tableIdx >= self.kinds.length || self.kinds.get(tableIdx) != 5) {
+		if (tableIdx < 0 || tableIdx >= self.kinds.length || self.kinds[tableIdx] != TOMLTapeKind.Table) {
 			return -1;
 		}
-		i64 end = self.b.get(tableIdx);
+		i64 end = self.b[tableIdx];
 		i64 cur = tableIdx + 1;
 		while (cur < end) {
 			i64 valIdx = cur + 1;
@@ -298,18 +269,18 @@ public class TOMLTape {
 		}
 		while (start <= n) {
 			i64 dot = start;
-			while (dot < n && dottedPath.byteAt(dot) != 46) {
+			while (dot < n && dottedPath.byteAt(dot) != '.') {
 				dot += 1;
 			}
-			if (cur < 0 || cur >= self.kinds.length || self.kinds.get(cur) != 5) {
+			if (cur < 0 || cur >= self.kinds.length || self.kinds[cur] != TOMLTapeKind.Table) {
 				return -1;
 			}
-			i64 end = self.b.get(cur);
+			i64 end = self.b[cur];
 			i64 scan = cur + 1;
 			i64 nextNode = -1;
 			while (scan < end) {
 				i64 valIdx = scan + 1;
-				if (self.kinds.get(scan) == 3 && TOMLTape.sliceEquals(self.bytes, self.a.get(scan), self.b.get(scan), dottedPath, start, dot - start)) {
+				if (self.kinds[scan] == TOMLTapeKind.Text && TOMLTape.sliceEquals(self.bytes, self.a[scan], self.b[scan], dottedPath, start, dot - start)) {
 					nextNode = valIdx;
 					break;
 				}
@@ -329,10 +300,10 @@ public class TOMLTape {
 
 	/// Returns the tape node index of element `elemIndex` inside `Array` node `arrIdx`, or `-1` if out of range.
 	public i64 elementAt(i64 arrIdx, i64 elemIndex) {
-		if (arrIdx < 0 || arrIdx >= self.kinds.length || self.kinds.get(arrIdx) != 4 || elemIndex < 0) {
+		if (arrIdx < 0 || arrIdx >= self.kinds.length || self.kinds[arrIdx] != TOMLTapeKind.Array || elemIndex < 0) {
 			return -1;
 		}
-		if (elemIndex >= self.a.get(arrIdx)) {
+		if (elemIndex >= self.a[arrIdx]) {
 			return -1;
 		}
 		i64 cur = arrIdx + 1;
@@ -345,45 +316,42 @@ public class TOMLTape {
 	/// Materializes the subtree rooted at `idx` into a `TOMLValue`.
 	public TOMLValue toValue(i64 idx = 0) {
 		self.checkIndex(idx);
-		u8 raw = self.kinds.get(idx);
-		if (raw == 0) {
-			return TOMLValue.Bool(self.a.get(idx) != 0);
+		switch (self.kinds[idx]) {
+			case TOMLTapeKind.Bool:
+				return TOMLValue.Bool(self.a[idx] != 0);
+			case TOMLTapeKind.Int:
+				return TOMLValue.Int(self.a[idx]);
+			case TOMLTapeKind.Float:
+				return TOMLValue.Float(Math.f64FromBits(u64(self.a[idx])));
+			case TOMLTapeKind.Text:
+				return TOMLValue.Text(self.textAt(idx));
+			case TOMLTapeKind.Array:
+				i64 end = self.b[idx];
+				Vector<TOMLValue> items = Vector<TOMLValue>(self.a[idx]);
+				i64 cur = idx + 1;
+				while (cur < end) {
+					items.push(self.toValue(cur));
+					cur = self.nextSibling(cur);
+				}
+				return TOMLValue.Array(items);
+			case TOMLTapeKind.Table:
+				return TOMLValue.Table(self.toTable(idx));
 		}
-		if (raw == 1) {
-			return TOMLValue.Int(self.a.get(idx));
-		}
-		if (raw == 2) {
-			return TOMLValue.Float(Math.f64FromBits(u64(self.a.get(idx))));
-		}
-		if (raw == 3) {
-			return TOMLValue.Text(self.textAt(idx));
-		}
-		if (raw == 4) {
-			i64 end = self.b.get(idx);
-			Vector<TOMLValue> items = Vector<TOMLValue>(self.a.get(idx));
-			i64 cur = idx + 1;
-			while (cur < end) {
-				items.push(self.toValue(cur));
-				cur = self.nextSibling(cur);
-			}
-			return TOMLValue.Array(items);
-		}
-		return TOMLValue.Table(self.toTable(idx));
 	}
 
 	/// Materializes `Table` node `tableIdx` into a `Map<string, TOMLValue>`.
 	public Map<string, TOMLValue> toTable(i64 tableIdx = 0) {
 		self.checkIndex(tableIdx);
-		if (self.kinds.get(tableIdx) != 5) {
+		if (self.kinds[tableIdx] != TOMLTapeKind.Table) {
 			throw InvalidArgumentError("TOMLTape node is not Table");
 		}
-		i64 end = self.b.get(tableIdx);
+		i64 end = self.b[tableIdx];
 		Map<string, TOMLValue> out = Map<string, TOMLValue>();
 		i64 cur = tableIdx + 1;
 		while (cur < end) {
 			string k = self.textAt(cur);
 			i64 valIdx = cur + 1;
-			out.set(k, self.toValue(valIdx));
+			out[k] = self.toValue(valIdx);
 			cur = self.nextSibling(valIdx);
 		}
 		return out;

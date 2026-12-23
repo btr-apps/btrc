@@ -22,12 +22,7 @@ public class SlabPool<T> {
 			throw InvalidArgumentError("slab capacity must be non-negative");
 		}
 		self.cap = capacity;
-		Storage<T?> s = Storage<T?>(capacity);
-		for (i64 i = 0; i < capacity; i += 1) {
-			Memory.initialize(s.start, i, null);
-		}
-		s.count = capacity;
-		self.slots = s;
+		self.slots = Storage.filled<T?>(capacity, null);
 		Storage<bool> occ = Storage<bool>(capacity);
 		occ.count = capacity;
 		self.occupied = occ;

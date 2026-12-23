@@ -1,5 +1,6 @@
 //! Map: O(1) amortized insertion-order hash map.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Error;
 import Library.Core.IHashable;
 import Library.Core.Math;
@@ -69,7 +70,7 @@ public class Map<K : IEquatable, V> {
 				return -1;
 			}
 			if (raw > 0) {
-				MapEntry<K, V>? e = self.entries.get(raw - 1);
+				MapEntry<K, V>? e = self.entries[raw - 1];
 				if (e != null && e.hash == hash && self.keysEqual(e.key, key)) {
 					return slot;
 				}
@@ -80,16 +81,14 @@ public class Map<K : IEquatable, V> {
 	}
 
 	private void rehash(i64 newCap) {
-		i64 cap = 8;
-		while (cap < newCap && cap < 4611686018427387904) {
-			cap = cap * 2;
-		}
+		i64 target = Math.clamp(newCap, 8, 4611686018427387904);
+		i64 cap = i64(Bits.nextPow2(u64(target)));
 		Storage<i64> next = Storage<i64>(cap);
 		next.count = cap;
 		u64 mask = u64(cap - 1);
 		i64 used = 0;
 		for (i64 idx = 0; idx < self.entries.length; idx += 1) {
-			MapEntry<K, V>? e = self.entries.get(idx);
+			MapEntry<K, V>? e = self.entries[idx];
 			if (e == null) {
 				continue;
 			}
@@ -109,8 +108,7 @@ public class Map<K : IEquatable, V> {
 			return;
 		}
 		Vector<MapEntry<K, V>?> nextEntries = Vector<MapEntry<K, V>?>(self.liveCount);
-		for (i64 i = 0; i < self.entries.length; i += 1) {
-			MapEntry<K, V>? e = self.entries.get(i);
+		for e in self.entries {
 			if (e != null) {
 				nextEntries.push(e);
 			}
@@ -131,16 +129,14 @@ public class Map<K : IEquatable, V> {
 		if (self.buckets.capacity == 0) {
 			i64 target = self.initialCapacity > 4 ? (self.initialCapacity * 2) : 8;
 			self.rehash(target);
-		} else {
-			if ((self.usedSlots + 1) * 10 >= self.buckets.capacity * 7) {
-				if (self.dirty && self.entries.length > self.liveCount * 2) {
-					self.compact();
-					if (self.buckets.capacity == 0) {
-						self.rehash(8);
-					}
-				} else {
-					self.rehash(Math.max(self.buckets.capacity * 2, self.liveCount * 2 + 8));
+		} else if ((self.usedSlots + 1) * 10 >= self.buckets.capacity * 7) {
+			if (self.dirty && self.entries.length > self.liveCount * 2) {
+				self.compact();
+				if (self.buckets.capacity == 0) {
+					self.rehash(8);
 				}
+			} else {
+				self.rehash(Math.max(self.buckets.capacity * 2, self.liveCount * 2 + 8));
 			}
 		}
 		i64 cap = self.buckets.capacity;
@@ -165,7 +161,7 @@ public class Map<K : IEquatable, V> {
 					firstTomb = slot;
 				}
 			} else {
-				MapEntry<K, V>? e = self.entries.get(raw - 1);
+				MapEntry<K, V>? e = self.entries[raw - 1];
 				if (e != null && e.hash == hash && self.keysEqual(e.key, key)) {
 					e.value = value;
 					return;
@@ -189,7 +185,7 @@ public class Map<K : IEquatable, V> {
 		if (slot < 0) {
 			return null;
 		}
-		MapEntry<K, V>? e = self.entries.get(Memory.read(self.buckets.start, slot) - 1);
+		MapEntry<K, V>? e = self.entries[Memory.read(self.buckets.start, slot) - 1];
 		if (e == null) {
 			return null;
 		}
@@ -202,7 +198,7 @@ public class Map<K : IEquatable, V> {
 		if (slot < 0) {
 			return fallback;
 		}
-		MapEntry<K, V>? e = self.entries.get(Memory.read(self.buckets.start, slot) - 1);
+		MapEntry<K, V>? e = self.entries[Memory.read(self.buckets.start, slot) - 1];
 		if (e == null) {
 			return fallback;
 		}
@@ -226,12 +222,12 @@ public class Map<K : IEquatable, V> {
 			return null;
 		}
 		i64 idx = Memory.read(self.buckets.start, slot) - 1;
-		MapEntry<K, V>? e = self.entries.get(idx);
+		MapEntry<K, V>? e = self.entries[idx];
 		if (e == null) {
 			return null;
 		}
 		V prev = e.value;
-		self.entries.set(idx, null);
+		self.entries[idx] = null;
 		Memory.write(self.buckets.start, slot, -1);
 		self.liveCount -= 1;
 		self.dirty = true;
@@ -255,7 +251,7 @@ public class Map<K : IEquatable, V> {
 		if (self.dirty) {
 			self.compact();
 		}
-		MapEntry<K, V>? e = self.entries.get(index);
+		MapEntry<K, V>? e = self.entries[index];
 		if (e == null) {
 			throw IndexError(index, self.liveCount);
 		}
@@ -267,7 +263,7 @@ public class Map<K : IEquatable, V> {
 		if (self.dirty) {
 			self.compact();
 		}
-		MapEntry<K, V>? e = self.entries.get(index);
+		MapEntry<K, V>? e = self.entries[index];
 		if (e == null) {
 			throw IndexError(index, self.liveCount);
 		}
@@ -280,8 +276,7 @@ public class Map<K : IEquatable, V> {
 			self.compact();
 		}
 		Vector<K> out = Vector<K>(self.liveCount);
-		for (i64 i = 0; i < self.entries.length; i += 1) {
-			MapEntry<K, V>? e = self.entries.get(i);
+		for e in self.entries {
 			if (e != null) {
 				out.push(e.key);
 			}
@@ -295,8 +290,7 @@ public class Map<K : IEquatable, V> {
 			self.compact();
 		}
 		Vector<V> out = Vector<V>(self.liveCount);
-		for (i64 i = 0; i < self.entries.length; i += 1) {
-			MapEntry<K, V>? e = self.entries.get(i);
+		for e in self.entries {
 			if (e != null) {
 				out.push(e.value);
 			}

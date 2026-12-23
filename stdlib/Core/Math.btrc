@@ -43,7 +43,7 @@ public class Math {
 	}
 
 	/// The larger of two numbers.
-	@realtime public static T max<T : number>(T a, T b) {
+	@inline @realtime public static T max<T : number>(T a, T b) {
 		if (a > b) {
 			return a;
 		}
@@ -51,7 +51,7 @@ public class Math {
 	}
 
 	/// The smaller of two numbers.
-	@realtime public static T min<T : number>(T a, T b) {
+	@inline @realtime public static T min<T : number>(T a, T b) {
 		if (a < b) {
 			return a;
 		}
@@ -59,7 +59,7 @@ public class Math {
 	}
 
 	/// Clamps `value` into `[low, high]`.
-	@realtime public static T clamp<T : number>(T value, T low, T high) {
+	@inline @realtime public static T clamp<T : number>(T value, T low, T high) {
 		if (value < low) {
 			return low;
 		}
@@ -70,7 +70,7 @@ public class Math {
 	}
 
 	/// Absolute value of a number.
-	@realtime public static T abs<T : number>(T x) {
+	@inline @realtime public static T abs<T : number>(T x) {
 		if (x < 0) {
 			return 0 - x;
 		}
@@ -177,14 +177,7 @@ public class Math {
 			return x;
 		}
 		f64 out = x;
-		i64 e = exp;
-		if (e > 2100) {
-			e = 2100;
-		} else {
-			if (e < -2100) {
-				e = -2100;
-			}
-		}
+		i64 e = Math.clamp(exp, -2100, 2100);
 		while (e > 1023) {
 			out = out * @fromF64Bits(u64(2046) << 52);
 			e -= 1023;
@@ -401,7 +394,8 @@ public class Math {
 		return (hi << bs) | (lo >> (64 - bs));
 	}
 
-	@realtime private static (u64, u64) mulU64Wide(u64 a, u64 b) {
+	/// Computes the exact 128-bit unsigned product `(hi, lo)` of two `u64` values.
+	@realtime public static (u64, u64) mulU64Wide(u64 a, u64 b) {
 		u64 al = a & 0xFFFFFFFF;
 		u64 ah = a >> 32;
 		u64 bl = b & 0xFFFFFFFF;
@@ -458,16 +452,16 @@ public class Math {
 	}
 
 	@realtime private static f64 evalQuadrant(i64 q, f64 r) {
-		if (q == 0) {
-			return Math.sinKernel(r);
+		switch (q & 3) {
+			case 0:
+				return Math.sinKernel(r);
+			case 1:
+				return Math.cosKernel(r);
+			case 2:
+				return -Math.sinKernel(r);
+			default:
+				return -Math.cosKernel(r);
 		}
-		if (q == 1) {
-			return Math.cosKernel(r);
-		}
-		if (q == 2) {
-			return -Math.sinKernel(r);
-		}
-		return -Math.cosKernel(r);
 	}
 
 	/// Sine of `x` in radians (Payne-Hanek exact range reduction across the full `f64` range).

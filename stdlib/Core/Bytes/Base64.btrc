@@ -27,23 +27,24 @@ public class Base64 {
 			i += 3;
 		}
 		i64 rem = n - i;
-		if (rem == 1) {
-			u32 v = u32(data[i]) << 16;
-			sb.appendByte(alpha.byteAt(i64((v >> 18) & 63)));
-			sb.appendByte(alpha.byteAt(i64((v >> 12) & 63)));
-			if (pad) {
-				sb.append("==");
-			}
-		} else {
-			if (rem == 2) {
+		switch (rem) {
+			case 1:
+				u32 v = u32(data[i]) << 16;
+				sb.appendByte(alpha.byteAt(i64((v >> 18) & 63)));
+				sb.appendByte(alpha.byteAt(i64((v >> 12) & 63)));
+				if (pad) {
+					sb.append("==");
+				}
+			case 2:
 				u32 v = (u32(data[i]) << 16) | (u32(data[i + 1]) << 8);
 				sb.appendByte(alpha.byteAt(i64((v >> 18) & 63)));
 				sb.appendByte(alpha.byteAt(i64((v >> 12) & 63)));
 				sb.appendByte(alpha.byteAt(i64((v >> 6) & 63)));
 				if (pad) {
-					sb.appendByte(61);
+					sb.appendByte('=');
 				}
-			}
+			default:
+				break;
 		}
 		return sb.toString();
 	}
@@ -68,9 +69,9 @@ public class Base64 {
 		}
 		// Count trailing '=' padding (at most 2, only at the very end).
 		i64 padCount = 0;
-		if (n >= 1 && text.byteAt(n - 1) == 61) {
+		if (n >= 1 && text.byteAt(n - 1) == '=') {
 			padCount += 1;
-			if (n >= 2 && text.byteAt(n - 2) == 61) {
+			if (n >= 2 && text.byteAt(n - 2) == '=') {
 				padCount += 1;
 			}
 		}
@@ -95,24 +96,23 @@ public class Base64 {
 			i += 4;
 		}
 		i64 rem = dataChars - i;
-		if (rem == 1) {
-			throw FormatError("invalid Base64 quantum");
-		}
-		if (rem == 2) {
-			if (requirePadding && padCount != 2) {
-				throw FormatError("expected '==' Base64 padding");
-			}
-			i64 c0 = base64DecodeChar(text.byteAt(i), urlSafe);
-			i64 c1 = base64DecodeChar(text.byteAt(i + 1), urlSafe);
-			if (c0 < 0 || c1 < 0) {
-				throw FormatError("invalid Base64 character");
-			}
-			if ((c1 & 0x0F) != 0) {
-				throw FormatError("non-canonical trailing bits in Base64");
-			}
-			out.pushU8(u8((u32(c0) << 2) | (u32(c1) >> 4)));
-		} else {
-			if (rem == 3) {
+		switch (rem) {
+			case 1:
+				throw FormatError("invalid Base64 quantum");
+			case 2:
+				if (requirePadding && padCount != 2) {
+					throw FormatError("expected '==' Base64 padding");
+				}
+				i64 c0 = base64DecodeChar(text.byteAt(i), urlSafe);
+				i64 c1 = base64DecodeChar(text.byteAt(i + 1), urlSafe);
+				if (c0 < 0 || c1 < 0) {
+					throw FormatError("invalid Base64 character");
+				}
+				if ((c1 & 0x0F) != 0) {
+					throw FormatError("non-canonical trailing bits in Base64");
+				}
+				out.pushU8(u8((u32(c0) << 2) | (u32(c1) >> 4)));
+			case 3:
 				if (requirePadding && padCount != 1) {
 					throw FormatError("expected '=' Base64 padding");
 				}
@@ -128,11 +128,10 @@ public class Base64 {
 				u32 v = (u32(c0) << 12) | (u32(c1) << 6) | u32(c2);
 				out.pushU8(u8((v >> 10) & 0xFF));
 				out.pushU8(u8((v >> 2) & 0xFF));
-			} else {
+			default:
 				if (padCount != 0) {
 					throw FormatError("unexpected Base64 padding");
 				}
-			}
 		}
 		return out.toMemoryRange();
 	}

@@ -1,5 +1,6 @@
 //! MemoryRange: a bounds-checked contiguous view over elements of type `T`.
 
+import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
@@ -172,7 +173,7 @@ public class MemoryRange<T> implements IIterable<T> {
 	/// Zero-copy byte view over numeric scalar elements (excludes `bool`), keeping the underlying storage pinned.
 	@when(T : number) public MemoryRange<u8> asBytes() {
 		i64 elemBytes = @sizeOf<T>();
-		if (elemBytes > 1 && self.count > 9223372036854775807 / elemBytes) {
+		if (elemBytes > 1 && self.count > I64_MAX / elemBytes) {
 			throw InvalidArgumentError("byte length overflow");
 		}
 		i64 total = self.count * elemBytes;
@@ -184,7 +185,7 @@ public class MemoryRange<T> implements IIterable<T> {
 	@when(T : number) public MemoryRange<U> reinterpret<U : number>() {
 		i64 srcSize = @sizeOf<T>();
 		i64 dstSize = @sizeOf<U>();
-		if (srcSize > 1 && self.count > 9223372036854775807 / srcSize) {
+		if (srcSize > 1 && self.count > I64_MAX / srcSize) {
 			throw InvalidArgumentError("byte length overflow");
 		}
 		i64 totalBytes = self.count * srcSize;
@@ -220,7 +221,7 @@ public class MemoryRange<T> implements IIterable<T> {
 			return false;
 		}
 		i64 elemBytes = @sizeOf<T>();
-		if (elemBytes > 1 && self.count > 9223372036854775807 / elemBytes) {
+		if (elemBytes > 1 && self.count > I64_MAX / elemBytes) {
 			return false;
 		}
 		return @addressInt(self.rangeAddr) == s.backingStartAddress() && (self.count * elemBytes) == s.backingByteCapacity();

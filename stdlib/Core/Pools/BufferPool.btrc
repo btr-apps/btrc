@@ -1,5 +1,6 @@
 //! BufferPool: power-of-two bucketed reusable `MemoryRange<u8>` buffer pool.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
@@ -46,29 +47,24 @@ public class BufferPool {
 	@inline @realtime @range(min = 0) public i64 allocations { get => self.misses; }
 
 	private static (i64, i64) bucketFor(i64 minBytes) {
-		i64 size = 64;
-		i64 idx = 0;
-		while (size < minBytes && idx < 31) {
-			size = size * 2;
-			idx += 1;
+		if (minBytes <= 64) {
+			return (0, 64);
 		}
-		if (size < minBytes) {
+		i64 maxBucketSize = i64(64) << 31;
+		if (minBytes > maxBucketSize) {
 			return (-1, minBytes);
 		}
-		return (idx, size);
+		u64 size = Bits.nextPow2(u64(minBytes));
+		i64 idx = Bits.ctz64(size) - 6;
+		return (idx, i64(size));
 	}
 
 	private static i64 exactBucket(i64 length) {
-		if (length < 64 || (length & (length - 1)) != 0) {
+		if (length < 64 || !Bits.isPow2(u64(length))) {
 			return -1;
 		}
-		i64 size = 64;
-		i64 idx = 0;
-		while (size < length && idx < 31) {
-			size = size * 2;
-			idx += 1;
-		}
-		return size == length ? idx : -1;
+		i64 idx = Bits.ctz64(u64(length)) - 6;
+		return idx <= 31 ? idx : -1;
 	}
 
 	/// Acquires a reusable buffer of at least `minBytes` (rounded up to a power-of-two bucket >= 64).
@@ -81,7 +77,7 @@ public class BufferPool {
 			self.misses += 1;
 			return MemoryRange.allocate<u8>(size);
 		}
-		PoolBucket bucket = self.buckets.get(idx);
+		PoolBucket bucket = self.buckets[idx];
 		MemoryRange<u8>? recycled = bucket.items.pop();
 		if (recycled != null) {
 			self.retained -= recycled.length;
@@ -104,10 +100,10 @@ public class BufferPool {
 		if (idx < 0) {
 			return false;
 		}
-		PoolBucket bucket = self.buckets.get(idx);
+		PoolBucket bucket = self.buckets[idx];
 		u64 addr = buf.addressIdentity();
-		for (i64 i = 0; i < bucket.items.length; i += 1) {
-			if (bucket.items.get(i).addressIdentity() == addr) {
+		for item in bucket.items {
+			if (item.addressIdentity() == addr) {
 				throw StateError("BufferPool: double release of buffer");
 			}
 		}
@@ -122,8 +118,8 @@ public class BufferPool {
 
 	/// Drops all retained idle buffers from the pool.
 	public void clear() {
-		for (i64 i = 0; i < self.buckets.length; i += 1) {
-			self.buckets.get(i).items.clear();
+		for b in self.buckets {
+			b.items.clear();
 		}
 		self.retained = 0;
 		self.idleCount = 0;

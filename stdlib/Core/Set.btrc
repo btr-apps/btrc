@@ -24,7 +24,7 @@ public class Set<T : IEquatable> implements IIterable<T> {
 		if (self.items.has(value)) {
 			return false;
 		}
-		self.items.set(value, true);
+		self.items[value] = true;
 		return true;
 	}
 
@@ -56,11 +56,11 @@ public class Set<T : IEquatable> implements IIterable<T> {
 	/// Returns a new set containing elements present in either this set or `other`.
 	public Set<T> unionWith(Set<T> other) {
 		Set<T> out = Set<T>(self.length + other.length);
-		for (i64 i = 0; i < self.length; i += 1) {
-			out.add(self.get(i));
+		for item in self {
+			out.add(item);
 		}
-		for (i64 i = 0; i < other.length; i += 1) {
-			out.add(other.get(i));
+		for item in other {
+			out.add(item);
 		}
 		return out;
 	}
@@ -68,8 +68,7 @@ public class Set<T : IEquatable> implements IIterable<T> {
 	/// Returns a new set containing elements present in both this set and `other`.
 	public Set<T> intersectWith(Set<T> other) {
 		Set<T> out = Set<T>();
-		for (i64 i = 0; i < self.length; i += 1) {
-			T item = self.get(i);
+		for item in self {
 			if (other.has(item)) {
 				out.add(item);
 			}
@@ -80,8 +79,7 @@ public class Set<T : IEquatable> implements IIterable<T> {
 	/// Returns a new set containing elements in this set that are absent from `other`.
 	public Set<T> differenceWith(Set<T> other) {
 		Set<T> out = Set<T>();
-		for (i64 i = 0; i < self.length; i += 1) {
-			T item = self.get(i);
+		for item in self {
 			if (!other.has(item)) {
 				out.add(item);
 			}

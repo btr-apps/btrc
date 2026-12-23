@@ -1,5 +1,6 @@
 //! Deque: O(1) amortized circular ring double-ended queue.
 
+import Library.Core.Bytes.Bits;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
@@ -20,23 +21,8 @@ public class Deque<T> implements IIterable<T> {
 		if (capacity > 4611686018427387904) {
 			throw OutOfMemory(capacity);
 		}
-		i64 cap = 0;
-		if (capacity > 0) {
-			cap = 8;
-			while (cap < capacity) {
-				cap = cap * 2;
-			}
-		}
-		self.slots = cap == 0 ? Storage<T?>(0) : Deque.allocNullStorage<T>(cap);
-	}
-
-	private static Storage<T?> allocNullStorage(i64 cap) {
-		Storage<T?> s = Storage<T?>(cap);
-		for (i64 i = 0; i < cap; i += 1) {
-			Memory.initialize(s.start, i, null);
-		}
-		s.count = cap;
-		return s;
+		i64 cap = capacity > 0 ? i64(Bits.nextPow2(u64(Math.max(8, capacity)))) : 0;
+		self.slots = cap == 0 ? Storage<T?>(0) : Storage.filled<T?>(cap, null);
 	}
 
 	/// Number of elements currently in the deque.
@@ -60,11 +46,9 @@ public class Deque<T> implements IIterable<T> {
 		if (minCapacity > 4611686018427387904) {
 			throw OutOfMemory(minCapacity);
 		}
-		i64 newCap = self.slots.capacity > 2305843009213693952 ? 4611686018427387904 : Math.max(8, self.slots.capacity * 2);
-		while (newCap < minCapacity) {
-			newCap = newCap * 2;
-		}
-		Storage<T?> next = Deque.allocNullStorage<T>(newCap);
+		i64 doubled = self.slots.capacity > 2305843009213693952 ? 4611686018427387904 : Math.max(8, self.slots.capacity * 2);
+		i64 newCap = i64(Bits.nextPow2(u64(Math.max(doubled, minCapacity))));
+		Storage<T?> next = Storage.filled<T?>(newCap, null);
 		i64 oldMask = self.slots.capacity - 1;
 		for (i64 i = 0; i < self.count; i += 1) {
 			i64 src = i64((u64(self.head) + u64(i)) & u64(oldMask));

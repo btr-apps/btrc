@@ -99,23 +99,23 @@ void main() {
 	u64 h3 = ht.insert("v3");
 	bool slotReused = HandleTable.handleSlot<string>(h1) == HandleTable.handleSlot<string>(h3);
 	bool genBumped = HandleTable.handleGeneration<string>(h3) == HandleTable.handleGeneration<string>(h1) + 1;
-	Console.print(f"ht:{rem || \"\"}:{!ht.isValid(0)}:{!ht.isValid(h1)}:{ht.get(h1) == null}:{ht.get(h3) || \"\"}:{slotReused && genBumped}:{ht.length}");
+	Console.print(f"ht:{rem || \"\"}:{!ht.isValid(0)}:{!ht.isValid(h1)}:{ht[h1] == null}:{ht[h3] || \"\"}:{slotReused && genBumped}:{ht.length}");
 
 	// PersistentMap structural sharing & immutability
 	PersistentMap<string, i64> m0 = PersistentMap<string, i64>();
 	PersistentMap<string, i64> m1 = m0;
 	for (i64 i = 0; i < 120; i += 1) { m1 = m1.set(f"k{i}", i); }
 	PersistentMap<string, i64> m2 = m1.set("k50", 9999).remove("k10");
-	Console.print(f"pm:{m0.length}:{m1.length}:{m2.length}:{m1.getOr(\"k50\", -1)}:{m2.getOr(\"k50\", -1)}:{m1.has(\"k10\")}:{!m2.has(\"k10\")}");
+	Console.print(f"pm:{m0.length}:{m1.length}:{m2.length}:{m1[\"k50\"] || -1}:{m2.getOr(\"k50\", -1)}:{m1.has(\"k10\")}:{!m2.has(\"k10\")}");
 
 	// WeightedCache LRU + zero ARC reference cycles
 	{
 		WeightedCache<string, Payload> cache = WeightedCache<string, Payload>(10);
 		cache.put("a", Payload(1), 4);
 		cache.put("b", Payload(2), 4);
-		cache.get("a"); // promote 'a' so 'b' becomes LRU
+		Payload? pa = cache["a"]; // promote 'a' so 'b' becomes LRU
 		cache.put("c", Payload(3), 4); // evicts 'b'
-		bool okCache = cache.has("a") && !cache.has("b") && cache.has("c") && cache.totalWeight == 8 && cache.evictions == 1;
+		bool okCache = pa != null && pa.id == 1 && cache.has("a") && !cache.has("b") && cache.has("c") && cache.totalWeight == 8 && cache.evictions == 1;
 		Console.print(f"wc:{okCache}");
 	}
 	i64 cycles = Runtime.collectCycles();
@@ -137,7 +137,7 @@ void main() {
 	i64 q2 = rm.query(2, 5);
 	rm.update(2, -50);
 	i64 q3 = rm.query(0, 3);
-	Console.print(f"rm:{q1}:{q2}:{q3}");
+	Console.print(f"rm:{q1}:{q2}:{q3}:{rm[3] == 100}");
 }
 """)
         self.assertEqual(lines, [
@@ -149,7 +149,7 @@ void main() {
             "wc:true",
             "wc_cycles:0",
             "ii:2:2:3",
-            "rm:9:100:4",
+            "rm:9:100:4:true",
         ])
 
     def test_pools_all(self):
@@ -508,15 +508,17 @@ void main() {
 	BudgetTimer bt = BudgetTimer(Duration.fromMillis(16), clk.source());
 	Deadline dl = Deadline.after(Duration.fromMillis(10), clk.source());
 	clk.advance(Duration.fromMillis(8));
-	bool midOk = sw.elapsed() == Duration.fromMillis(8) && !bt.isExpired() && bt.remaining() == Duration.fromMillis(8) && !dl.isExpired();
+	bool midOk = sw.elapsed() == Duration.fromMillis(8) && !bt.isExpired && bt.remaining() == Duration.fromMillis(8) && !dl.isExpired;
 	clk.advance(Duration.fromMillis(10));
-	bool endOk = bt.isExpired() && dl.isExpired() && (Duration.fromMillis(1500).toString() == "1.5s");
+	bool endOk = bt.isExpired && dl.isExpired && (Duration.fromMillis(1500).toString() == "1.5s");
 	Console.print(f"time_helpers:{midOk && endOk}");
 
-	// Pre-1970 + leap-year Hinnant DateTime checks
+	// Pre-1970 + leap-year Hinnant DateTime checks + operator +/-
 	bool leapOk = !DateTime.isLeapYear(1900) && DateTime.isLeapYear(2000) && DateTime.isLeapYear(1600) && DateTime.isLeapYear(1960);
 	DateTime tz = DateTime.parseISO8601("2026-12-22T22:48:46.25+02:00");
-	Console.print(f"dt_meta:{leapOk}:{tz.formatISO8601()}");
+	DateTime tzPlus = tz + Duration.fromSeconds(60);
+	bool dtOpsOk = (tzPlus - tz) == Duration.fromSeconds(60);
+	Console.print(f"dt_meta:{leapOk && dtOpsOk}:{tz.formatISO8601()}");
 	for (i64 i = 2; i < args.length; i += 1) {
 		i64 ts = args[i].parseI64() || 0;
 		DateTime dt = DateTime.fromUnixSeconds(ts);
@@ -738,8 +740,8 @@ void main() {
 		a.subscribeWeak(wl, (o, v) => { o.log.push(v); });
 		a.set(12);
 	}
-	a.set(13); // wl is dead -> weakLog must NOT receive 13!
-	bool weakOk = weakLog.length == 1 && weakLog[0] == 12;
+	a.value = 13; // wl is dead -> weakLog must NOT receive 13!
+	bool weakOk = weakLog.length == 1 && weakLog[0] == 12 && a.value == 13 && d.value == (13 * 10 + 13 + 1);
 
 	// Reactive cycle detection
 	ComputedCell<i64>? cycRef = null;

@@ -1,0 +1,25 @@
+//! Renderer for Library.Core.Compression.BrotliTables.
+
+@render("file", body = "//! Generated RFC 7932 Brotli lookup tables.\n\n@inline @realtime public i64 brotliInsBase(i64 idx) {{\n\tswitch (idx) {{\n{@ib}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public i64 brotliInsExtra(i64 idx) {{\n\tswitch (idx) {{\n{@ie}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public i64 brotliCpyBase(i64 idx) {{\n\tswitch (idx) {{\n{@cb}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public i64 brotliCpyExtra(i64 idx) {{\n\tswitch (idx) {{\n{@ce}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public i64 brotliRangeIns(i64 idx) {{\n\tswitch (idx) {{\n{@ri}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public i64 brotliRangeCpy(i64 idx) {{\n\tswitch (idx) {{\n{@rc}\n\t\tdefault: return 0;\n\t}}\n}}\n\n@inline @realtime public i64 brotliCodeLenOrder(i64 idx) {{\n\tswitch (idx) {{\n{@cl}\n\t\tdefault: return 0;\n\t}}\n}}\n")
+render file;
+
+@render("ib", each = "ins_code", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {base};")
+render ib;
+
+@render("ie", each = "ins_code", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {extra};")
+render ie;
+
+@render("cb", each = "cpy_code", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {base};")
+render cb;
+
+@render("ce", each = "cpy_code", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {extra};")
+render ce;
+
+@render("ri", each = "cmd_range", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {ins};")
+render ri;
+
+@render("rc", each = "cmd_range", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {cpy};")
+render rc;
+
+@render("cl", each = "cl_order", sort = "idx", sep = "\n", body = "\t\tcase {idx}: return {sym};")
+render cl;
