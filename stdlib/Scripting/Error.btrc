@@ -1,4 +1,4 @@
-//! ScriptError: error hierarchy for `Library.Scripting`, with uncatchable sandbox and budget errors.
+//! Error: error hierarchy for `Library.Scripting`, with uncatchable sandbox and budget errors.
 
 /// Base error for scripting compilation, execution, and sandbox enforcement.
 public class ScriptError extends Error {

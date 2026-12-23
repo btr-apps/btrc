@@ -1,9 +1,8 @@
 //! SHA512: FIPS 180-4 SHA-512 and SHA-384 sharing one 64-bit compression core.
 
-import Library.Core.Bytes.{Bits, CodecOps};
+import Library.Core.Bytes.{Bits, CodecOps, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
-import Library.Crypto.Hex;
 import Library.Crypto.SHA512Table;
 
 /// Shared 64-bit FIPS 180-4 compression engine for SHA-512 and SHA-384.
@@ -118,7 +117,11 @@ class SHA512Core {
 		}
 	}
 
-	MemoryRange<u8> finishWords(i64 wordCount) {
+	void finishWordsInto(i64 wordCount, MemoryRange<u8> out) {
+		i64 outBytes = wordCount * 8;
+		if (out.length < outBytes) {
+			throw InvalidArgumentError(f"SHA output buffer must be at least {outBytes} bytes");
+		}
 		u64 bitsLo = self.totalLo << 3;
 		u64 bitsHi = (self.totalHi << 3) | (self.totalLo >> 61);
 		self.block[self.blockLen] = 0x80;
@@ -132,18 +135,22 @@ class SHA512Core {
 		CodecOps.writeU64BE(self.block, 112, bitsHi);
 		CodecOps.writeU64BE(self.block, 120, bitsLo);
 		self.compress(self.block, 0);
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(wordCount * 8);
 		for (i64 i = 0; i < wordCount; i += 1) {
 			CodecOps.writeU64BE(out, i * 8, self.state[i]);
 		}
 		self.reset();
+	}
+
+	MemoryRange<u8> finishWords(i64 wordCount) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(wordCount * 8);
+		self.finishWordsInto(wordCount, out);
 		return out;
 	}
 }
 
 /// Streaming FIPS 180-4 SHA-512 hasher.
 public class SHA512 implements IDigest {
-	SHA512Core core;
+	private SHA512Core core;
 
 	/// Creates a new SHA-512 hasher.
 	public SHA512() {
@@ -155,19 +162,25 @@ public class SHA512 implements IDigest {
 		self.core.reset();
 	}
 
-	/// Returns `64`, the SHA-512 digest length in bytes.
-	@realtime public i64 digestSize() {
-		return 64;
-	}
+	/// SHA-512 digest length in bytes (`64`).
+	@realtime @range(min = 1) public i64 digestSize { get => 64; }
 
-	/// Returns `128`, the SHA-512 block length in bytes.
-	@realtime public i64 blockSize() {
-		return 128;
-	}
+	/// SHA-512 block length in bytes (`128`).
+	@realtime @range(min = 1) public i64 blockSize { get => 128; }
 
 	/// Absorbs `data` into the SHA-512 digest state.
 	public void update(MemoryRange<u8> data) {
 		self.core.update(data);
+	}
+
+	/// Absorbs the UTF-8 bytes of `text` into the SHA-512 digest state.
+	public void updateString(string text) {
+		self.core.update(text.toBytes());
+	}
+
+	/// Finalizes the digest into `out` (must be at least 64 bytes) and resets for reuse.
+	public void finishInto(MemoryRange<u8> out) {
+		self.core.finishWordsInto(8, out);
 	}
 
 	/// Finalizes and returns the 64-byte SHA-512 digest, resetting for reuse.
@@ -200,7 +213,7 @@ public class SHA512 implements IDigest {
 
 /// Streaming FIPS 180-4 SHA-384 hasher.
 public class SHA384 implements IDigest {
-	SHA512Core core;
+	private SHA512Core core;
 
 	/// Creates a new SHA-384 hasher.
 	public SHA384() {
@@ -212,19 +225,25 @@ public class SHA384 implements IDigest {
 		self.core.reset();
 	}
 
-	/// Returns `48`, the SHA-384 digest length in bytes.
-	@realtime public i64 digestSize() {
-		return 48;
-	}
+	/// SHA-384 digest length in bytes (`48`).
+	@realtime @range(min = 1) public i64 digestSize { get => 48; }
 
-	/// Returns `128`, the SHA-384 block length in bytes.
-	@realtime public i64 blockSize() {
-		return 128;
-	}
+	/// SHA-384 block length in bytes (`128`).
+	@realtime @range(min = 1) public i64 blockSize { get => 128; }
 
 	/// Absorbs `data` into the SHA-384 digest state.
 	public void update(MemoryRange<u8> data) {
 		self.core.update(data);
+	}
+
+	/// Absorbs the UTF-8 bytes of `text` into the SHA-384 digest state.
+	public void updateString(string text) {
+		self.core.update(text.toBytes());
+	}
+
+	/// Finalizes the digest into `out` (must be at least 48 bytes) and resets for reuse.
+	public void finishInto(MemoryRange<u8> out) {
+		self.core.finishWordsInto(6, out);
 	}
 
 	/// Finalizes and returns the 48-byte SHA-384 digest, resetting for reuse.

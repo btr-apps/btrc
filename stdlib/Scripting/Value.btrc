@@ -1,29 +1,35 @@
-//! ScriptValue: tagged-union dynamic runtime value for `Library.Scripting`.
+//! Value: tagged-union dynamic runtime value for `Library.Scripting`.
 
-import Library.Scripting.ScriptError;
+import Library.Scripting.Error;
+
+const i64 TRAVERSE_BYTES_PER_UNIT = 64;
+const i64 TRAVERSE_FORMAT_BUDGET = 2048;
+const i64 TRAVERSE_EQUALITY_BUDGET = 4096;
+const i64 MAX_FORMAT_DEPTH = 16;
+const i64 MAX_EQUALITY_DEPTH = 32;
 
 /// Tagged-union payload backing every dynamic `ScriptValue`.
 public enum ScriptData { Null, Bool(bool b), Int(i64 i), Float(f64 f), Text(string s), List(Vector<ScriptValue> items), Map(Map<string, ScriptValue> entries), Func(i64 index), Native(string name) }
 
 /// Step and byte-budget counter guarding recursive formatting and structural comparisons against cyclic graphs and amplification.
-public class TraverseBudget {
-	public i64 steps = 0;
-	public i64 limit;
-	public i64 totalBytes = 0;
-	public i64 chargedUnits = 0;
-	public Function<void(i64)>? onUnits;
+class TraverseBudget {
+	i64 steps = 0;
+	i64 limit;
+	i64 totalBytes = 0;
+	i64 chargedUnits = 0;
+	Function<void(i64)>? onUnits;
 
-	public TraverseBudget(i64 limit, Function<void(i64)>? onUnits = null) {
+	TraverseBudget(i64 limit, Function<void(i64)>? onUnits = null) {
 		self.limit = limit;
 		self.onUnits = onUnits;
 	}
 
 	/// Accounts `count` output bytes, charging 1 memory unit per 64 bytes via `onUnits` before allocation grows.
-	public void accountBytes(i64 count) {
+	void accountBytes(i64 count) {
 		Function<void(i64)>? fn = self.onUnits;
 		if (fn != null && count > 0) {
-			self.totalBytes += count;
-			i64 wantUnits = (self.totalBytes + 63) / 64;
+			self.totalBytes = Math.satAdd(self.totalBytes, count);
+			i64 wantUnits = Math.satAdd(self.totalBytes, TRAVERSE_BYTES_PER_UNIT - 1) / TRAVERSE_BYTES_PER_UNIT;
 			if (wantUnits > self.chargedUnits) {
 				i64 delta = wantUnits - self.chargedUnits;
 				self.chargedUnits = wantUnits;
@@ -35,12 +41,15 @@ public class TraverseBudget {
 
 /// Reference-counted wrapper around `ScriptData` with predicates, coercions, equality, and formatting.
 public class ScriptValue implements IFormattable {
-	public ScriptData data;
+	private ScriptData payload;
 
 	/// Wraps a `ScriptData` variant.
 	public ScriptValue(ScriptData data) {
-		self.data = data;
+		self.payload = data;
 	}
+
+	/// Tagged-union payload stored in this value.
+	@inline @noThrow public ScriptData data { get => self.payload; }
 
 	/// Creates a `null` script value.
 	public static ScriptValue ofNull() {
@@ -293,13 +302,13 @@ public class ScriptValue implements IFormattable {
 
 	/// Formats this script value as a human-readable string (bounded against cyclic graphs).
 	public string toString() {
-		TraverseBudget budget = TraverseBudget(2048);
+		TraverseBudget budget = TraverseBudget(TRAVERSE_FORMAT_BUDGET);
 		return self.toStringBounded(0, budget);
 	}
 
 	/// Formats this value while incrementally charging memory units via `onUnits` before allocating large outputs.
-	public string toStringWithBudget(Function<void(i64)> onUnits) {
-		TraverseBudget budget = TraverseBudget(2048, onUnits);
+	string toStringWithBudget(Function<void(i64)> onUnits) {
+		TraverseBudget budget = TraverseBudget(TRAVERSE_FORMAT_BUDGET, onUnits);
 		string out = self.toStringBounded(0, budget);
 		if (budget.chargedUnits == 0) {
 			onUnits(1);
@@ -308,7 +317,7 @@ public class ScriptValue implements IFormattable {
 	}
 
 	/// Formats this value with explicit recursion `depth` cap (`<= 16`) and node/byte `budget`.
-	public string toStringBounded(i64 depth, TraverseBudget budget) {
+	string toStringBounded(i64 depth, TraverseBudget budget) {
 		budget.steps += 1;
 		switch (self.data) {
 			case ScriptData.Null:
@@ -330,7 +339,7 @@ public class ScriptValue implements IFormattable {
 				budget.accountBytes(s.length);
 				return s;
 			case ScriptData.List(items):
-				if (depth >= 16 || budget.steps > budget.limit) {
+				if (depth >= MAX_FORMAT_DEPTH || budget.steps > budget.limit) {
 					budget.accountBytes(5);
 					return "[...]";
 				}
@@ -352,7 +361,7 @@ public class ScriptValue implements IFormattable {
 				sb.append("]");
 				return sb.toString();
 			case ScriptData.Map(entries):
-				if (depth >= 16 || budget.steps > budget.limit) {
+				if (depth >= MAX_FORMAT_DEPTH || budget.steps > budget.limit) {
 					budget.accountBytes(5);
 					return "{...}";
 				}
@@ -390,7 +399,7 @@ public class ScriptValue implements IFormattable {
 	}
 
 	/// Variant-exact constant identity for constant-pool interning (`Int(1) != Float(1.0)`, `-0.0 != 0.0`).
-	@noThrow public bool sameConstant(ScriptValue other) {
+	@noThrow bool sameConstant(ScriptValue other) {
 		switch (self.data) {
 			case ScriptData.Null:
 				return other.isNull;
@@ -429,14 +438,14 @@ public class ScriptValue implements IFormattable {
 
 	/// Value equality across primitives, lists, and maps with cycle/depth protection.
 	public bool operator ==(ScriptValue other) {
-		TraverseBudget budget = TraverseBudget(4096);
+		TraverseBudget budget = TraverseBudget(TRAVERSE_EQUALITY_BUDGET);
 		return self.equalsBounded(other, 0, budget);
 	}
 
 	/// Depth- and step-bounded structural equality (throws `ScriptRuntimeError` on cyclic structures).
-	public bool equalsBounded(ScriptValue other, i64 depth, TraverseBudget budget) {
+	bool equalsBounded(ScriptValue other, i64 depth, TraverseBudget budget) {
 		budget.steps += 1;
-		if (depth > 32 || budget.steps > budget.limit) {
+		if (depth > MAX_EQUALITY_DEPTH || budget.steps > budget.limit) {
 			throw ScriptRuntimeError("maximum comparison depth exceeded");
 		}
 		switch (self.data) {

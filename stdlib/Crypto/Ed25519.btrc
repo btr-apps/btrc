@@ -1,21 +1,22 @@
 //! Ed25519: RFC 8032 Edwards-curve Digital Signature Algorithm with strict canonical validation.
 
+import Library.Core.Bytes.Hex;
 import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.Field25519;
-import Library.Crypto.Hex;
+import Library.Crypto.KeyPair;
 import Library.Crypto.SHA512;
 import Library.Crypto.SystemRandom;
 
 /// Extended twisted Edwards point `(X, Y, Z, T)` with `x = X/Z`, `y = Y/Z`, `x*y = T/Z`.
 class EdPoint {
-	public Field25519 x;
-	public Field25519 y;
-	public Field25519 z;
-	public Field25519 t;
+	Field25519 x;
+	Field25519 y;
+	Field25519 z;
+	Field25519 t;
 
-	public EdPoint(Field25519 x, Field25519 y, Field25519 z, Field25519 t) {
+	EdPoint(Field25519 x, Field25519 y, Field25519 z, Field25519 t) {
 		self.x = x;
 		self.y = y;
 		self.z = z;
@@ -139,7 +140,7 @@ class EdPoint {
 			}
 			x = x.mul(EdPoint.sqrtM1());
 		}
-		if (x.isZero() && xSign == 1) {
+		if (x.isZero && xSign == 1) {
 			return null;
 		}
 		if (x.isNegative() != xSign) {
@@ -176,21 +177,27 @@ public class Ed25519 {
 		return pub;
 	}
 
-	/// Derives `(publicKey32, secretKey64)` from a 32-byte seed (`secretKey64 = seed || publicKey`).
-	public static (MemoryRange<u8>, MemoryRange<u8>) keyPairFromSeed(MemoryRange<u8> seed) {
+	/// Derives an Ed25519 `KeyPair` (`publicKey`: 32 bytes, `secretKey`: 64-byte `seed || publicKey`) from a 32-byte seed.
+	public static KeyPair keyPairFromSeed(MemoryRange<u8> seed) {
 		MemoryRange<u8> pub = Ed25519.publicKeyFromSeed(seed);
 		MemoryRange<u8> sk = MemoryRange.allocate<u8>(64);
-		sk.copyRange(0, seed, 0, 32);
-		sk.copyRange(32, pub, 0, 32);
-		return (pub, sk);
+		try {
+			sk.copyRange(0, seed, 0, 32);
+			sk.copyRange(32, pub, 0, 32);
+			return KeyPair(pub, sk);
+		} finally {
+			ConstantTime.wipe(sk);
+		}
 	}
 
-	/// Generates a fresh `(publicKey32, secretKey64)` key pair from `SystemRandom`.
-	public static (MemoryRange<u8>, MemoryRange<u8>) generateKeyPair() {
+	/// Generates a fresh Ed25519 `KeyPair` (`publicKey`: 32 bytes, `secretKey`: 64 bytes) from `SystemRandom`.
+	public static KeyPair generateKeyPair() {
 		MemoryRange<u8> seed = SystemRandom.bytes(32);
-		var (pub, sk) = Ed25519.keyPairFromSeed(seed);
-		ConstantTime.wipe(seed);
-		return (pub, sk);
+		try {
+			return Ed25519.keyPairFromSeed(seed);
+		} finally {
+			ConstantTime.wipe(seed);
+		}
 	}
 
 	/// Signs `message` using either a 32-byte seed or a 64-byte `seed || publicKey` secret key.

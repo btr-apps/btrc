@@ -60,6 +60,20 @@ class _SharedStoreTestCase(unittest.TestCase):
 
 
 class TestStdlibCrypto(_SharedStoreTestCase):
+    _RSA_N = (
+        "afe2f4ca1a33bd5223d49ec172fad61ad630b417979a4c3bd741b5f87f4cf668"
+        "6fecb45477f56e85e6da069e330bf5ceed87d25a39ab80ea49b196da20d8c88a"
+        "b1dd2e2534581814b91491b96f7e30348a4fb680714c1446fc7445541b0d8f9a"
+        "fb6fb92d54c23e40882f5aa0453797056b5ff468d7513ff635208e71f57e66a3"
+    )
+    _RSA_E = "10001"
+    _RSA_D = (
+        "287119f202765518b6ee63967d769996501ba0bd2ff9a57fb8edfe066656eeed"
+        "7296cd9c027d276d9878173f76e35020c5530e95fa5ea9e4b50f256d8051f842"
+        "32271b1bbfd4052022add8e7c1f11459bf146f32aaee166ed4361b5da6da7403"
+        "c3d7a31c99ef20f0bb51dec7516e50dedd8514936b4363cf7a3a31e1153ad5b1"
+    )
+
     def test_security_audit_zero_aes_or_ghash_lookup_tables(self):
         """Enforces that no AES S-box, AES T-table, or GHASH lookup array exists in `stdlib/Crypto/`."""
         crypto_root = ROOT / "stdlib" / "Crypto"
@@ -78,7 +92,8 @@ class TestStdlibCrypto(_SharedStoreTestCase):
 
     def test_digests_fips180_4_rfc7693_legacy_and_reset(self):
         lines = self._run(["Library.Core", "Library.Crypto"], """
-import Library.Crypto.{BLAKE2b, Digest, Errors, Hex, Legacy, SHA256, SHA512, SchemeTable};
+import Library.Core.Bytes.Hex;
+import Library.Crypto.{BLAKE2b, Digest, Errors, Legacy, SHA256, SHA512};
 
 void main() {
 	Console.print(SHA256.hashStringHex(""));
@@ -93,9 +108,11 @@ void main() {
 		h.update(chunk);
 	}
 	Console.print(Hex.encode(h.finish()));
-	// Verify reset() reused cleanly
-	h.update("abc".toBytes());
-	Console.print(Hex.encode(h.finish()));
+	// Verify reset() + updateString() + finishInto() + IDigest properties
+	h.updateString("abc");
+	MemoryRange<u8> s256Out = MemoryRange.allocate<u8>(h.digestSize);
+	h.finishInto(s256Out);
+	Console.print(Hex.encode(s256Out));
 
 	Console.print(SHA384.hashStringHex(""));
 	Console.print(SHA384.hashStringHex("abc"));
@@ -103,22 +120,27 @@ void main() {
 	Console.print(SHA512.hashStringHex("abc"));
 	Console.print(SHA512.hashStringHex("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"));
 
-	// RFC 7693 BLAKE2b unkeyed + keyed
-	Console.print(BLAKE2b.hashHex("".toBytes(), 64));
-	Console.print(BLAKE2b.hashHex("abc".toBytes(), 64));
-	Console.print(BLAKE2b.hashHex("abc".toBytes(), 32));
+	// RFC 7693 BLAKE2b unkeyed + keyed + hashStringHex
+	Console.print(BLAKE2b.hashStringHex("", 64));
+	Console.print(BLAKE2b.hashStringHex("abc", 64));
+	Console.print(BLAKE2b.hashStringHex("abc", 32));
 	Console.print(Hex.encode(BLAKE2b.hashKeyed("secret-key".toBytes(), "abc".toBytes(), 32)));
 
 	// Quarantined Legacy SHA1 & MD5
-	Console.print(SHA1.hashHex("".toBytes()));
-	Console.print(SHA1.hashHex("abc".toBytes()));
-	Console.print(MD5.hashHex("".toBytes()));
-	Console.print(MD5.hashHex("abc".toBytes()));
+	Console.print(SHA1.hashStringHex(""));
+	Console.print(SHA1.hashStringHex("abc"));
+	Console.print(MD5.hashStringHex(""));
+	Console.print(MD5.hashStringHex("abc"));
 
-	// SchemeTable metadata
+	// Typed algorithm metadata + Digest.createDigest / Digest.hashWith + IDigest properties
+	IDigest d512 = createDigest(HashAlgorithm.SHA512);
+	d512.updateString("abc");
+	MemoryRange<u8> d512Out = MemoryRange.allocate<u8>(d512.digestSize);
+	d512.finishInto(d512Out);
+	bool digestOk = d512.digestSize == 64 && d512.blockSize == 128 && Hex.encode(d512Out) == Hex.encode(hashWith(HashAlgorithm.SHA512, "abc".toBytes()));
 	Console.print(hashDigestSize(HashAlgorithm.SHA256));
 	Console.print(hashBlockSize(HashAlgorithm.SHA512));
-	Console.print(schemeOid("Ed25519"));
+	Console.print(digestOk ? namedCurveOid(NamedCurve.Ed25519) : "bad");
 }
 """)
         v448 = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
@@ -151,13 +173,15 @@ void main() {
 
     def test_hmac_hkdf_pbkdf2_hex_base64_and_constant_time(self):
         lines = self._run(["Library.Core", "Library.Crypto"], """
-import Library.Crypto.{Base64, ConstantTime, Errors, HKDF, HMAC, Hex, PBKDF2};
+import Library.Core.Bytes.{Base64, Hex};
+import Library.Crypto.{ConstantTime, Errors, HKDF, HMAC, PBKDF2};
 
 void main() {
 	// RFC 4231 HMAC-SHA256 Test Case 1 (20x 0x0b, "Hi There")
 	MemoryRange<u8> k1 = Hex.decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
+	HMAC hCtx = HMAC(HashAlgorithm.SHA256, k1);
 	MemoryRange<u8> t1 = HMAC.compute(HashAlgorithm.SHA256, k1, "Hi There".toBytes());
-	Console.print(Hex.encode(t1));
+	Console.print(hCtx.tagSize == 32 ? Hex.encode(t1) : "bad");
 	Console.print(HMAC.verify(HashAlgorithm.SHA256, k1, "Hi There".toBytes(), t1));
 	t1[0] = t1[0] ^ 1;
 	Console.print(HMAC.verify(HashAlgorithm.SHA256, k1, "Hi There".toBytes(), t1));
@@ -165,14 +189,15 @@ void main() {
 	// RFC 4231 Test Case 2 ("Jefe", "what do ya want for nothing?")
 	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA256, "Jefe".toBytes(), "what do ya want for nothing?".toBytes())));
 
-	// RFC 5869 HKDF-SHA256 Test Case 1
+	// RFC 5869 HKDF-SHA256 Test Case 1 (unified (algo, ikm, salt) parameter order)
 	MemoryRange<u8> ikm = Hex.decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
 	MemoryRange<u8> salt = Hex.decode("000102030405060708090a0b0c");
 	MemoryRange<u8> info = Hex.decode("f0f1f2f3f4f5f6f7f8f9");
-	MemoryRange<u8> prk = HKDF.extract(HashAlgorithm.SHA256, salt, ikm);
+	MemoryRange<u8> prk = HKDF.extract(HashAlgorithm.SHA256, ikm, salt);
 	MemoryRange<u8> okm = HKDF.expand(HashAlgorithm.SHA256, prk, info, 42);
+	MemoryRange<u8> okmOneShot = HKDF.deriveKey(HashAlgorithm.SHA256, ikm, salt, info, 42);
 	Console.print(Hex.encode(prk));
-	Console.print(Hex.encode(okm));
+	Console.print(ConstantTime.equals(okm, okmOneShot) ? Hex.encode(okm) : "bad");
 
 	// RFC 6070 / PBKDF2-HMAC-SHA256
 	Console.print(Hex.encode(PBKDF2.deriveKey(HashAlgorithm.SHA256, "password".toBytes(), "salt".toBytes(), 1, 32)));
@@ -207,36 +232,28 @@ void main() {
 }
 """)
         expected = [
-            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
-            "true",
-            "false",
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7", "true", "false",
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
             "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5",
             "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
             hashlib.pbkdf2_hmac("sha256", b"password", b"salt", 1, 32).hex(),
             hashlib.pbkdf2_hmac("sha256", b"password", b"salt", 2, 32).hex(),
             hashlib.pbkdf2_hmac("sha256", b"password", b"salt", 4096, 32).hex(),
-            "Zm9vYmFy",
-            "foobar",
-            "-__-",
-            "fbfffe",
-            "true",
-            "true",
-            "true",
-            "true",
-            "true",
+            "Zm9vYmFy", "foobar", "-__-", "fbfffe", "true", "true", "true", "true", "true",
         ]
         self.assertEqual(lines, expected)
 
     def test_aead_chacha20_poly1305_aesgcm_and_secretstream(self):
         lines = self._run(["Library.Core", "Library.Crypto"], """
-import Library.Crypto.{AESGCM, ChaCha20, ConstantTime, Errors, Hex, Poly1305, SecretStream};
+import Library.Core.Bytes.Hex;
+import Library.Crypto.{AESGCM, ChaCha20, ConstantTime, Errors, Poly1305, SecretStream};
 
 void main() {
 	// 1. RFC 8439 §2.5.2 Poly1305 vector
 	MemoryRange<u8> pKey = Hex.decode("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b");
 	MemoryRange<u8> pMsg = "Cryptographic Forum Research Group".toBytes();
-	Console.print(Hex.encode(Poly1305.mac(pKey, pMsg)));
+	MemoryRange<u8> pTag = Poly1305.compute(pKey, pMsg);
+	Console.print(Poly1305.verify(pKey, pMsg, pTag) ? Hex.encode(pTag) : "bad");
 
 	// 2. RFC 8439 §2.8.2 ChaCha20-Poly1305 sunscreen AEAD vector + tamper rejection
 	MemoryRange<u8> cKey = Hex.decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
@@ -309,63 +326,50 @@ void main() {
 	}
 	Console.print(gcmAadFail && gcmTagFail);
 
-	// 6. SecretStream multi-message + rekey + final + tamper rejection
-	var (pushS, hdr) = SecretStreamPush.init(cKey);
-	SecretStreamPull pullS = SecretStreamPull.init(cKey, hdr);
-	MemoryRange<u8> m1 = pushS.push("chunk-1".toBytes(), empty, SecretStreamTag.Message);
-	MemoryRange<u8> m2 = pushS.push("chunk-2".toBytes(), "aad2".toBytes(), SecretStreamTag.Rekey);
-	MemoryRange<u8> m3 = pushS.push("chunk-3".toBytes(), empty, SecretStreamTag.Final);
-	var (d1, t1) = pullS.pull(m1, empty);
-	var (d2, t2) = pullS.pull(m2, "aad2".toBytes());
-	// Tampering m3 must fail before finalizing state
-	m3[0] = m3[0] ^ 1;
-	bool ssTamper = false;
+	// 6. SecretStream multi-message + rekey + final + tamper rejection + @closes lifecycle
+	SecretStreamPush pushS = SecretStreamPush.init(cKey);
 	try {
-		pullS.pull(m3, empty);
-	} catch (AuthenticationError e) {
-		ssTamper = true;
+		MemoryRange<u8> hdr = pushS.header();
+		SecretStreamPull pullS = SecretStreamPull.init(cKey, hdr);
+		try {
+			MemoryRange<u8> m1 = pushS.push("chunk-1".toBytes(), empty, SecretStreamTag.Message);
+			MemoryRange<u8> m2 = pushS.push("chunk-2".toBytes(), "aad2".toBytes(), SecretStreamTag.Rekey);
+			MemoryRange<u8> m3 = pushS.push("chunk-3".toBytes(), empty, SecretStreamTag.Final);
+			var (d1, t1) = pullS.pull(m1, empty);
+			var (d2, t2) = pullS.pull(m2, "aad2".toBytes());
+			// Tampering m3 must fail before finalizing state
+			m3[0] = m3[0] ^ 1;
+			bool ssTamper = false;
+			try {
+				pullS.pull(m3, empty);
+			} catch (AuthenticationError e) {
+				ssTamper = true;
+			}
+			m3[0] = m3[0] ^ 1;
+			var (d3, t3) = pullS.pull(m3, empty);
+			bool openOk = !pushS.isClosed && !pullS.isClosed;
+			Console.print(f"{string.fromBytes(d1, d1.length)}|{string.fromBytes(d2, d2.length)}|{string.fromBytes(d3, d3.length)}");
+			Console.print(openOk && t1 == SecretStreamTag.Message && t2 == SecretStreamTag.Rekey && t3 == SecretStreamTag.Final && ssTamper);
+		} finally {
+			pullS.close();
+		}
+	} finally {
+		pushS.close();
 	}
-	m3[0] = m3[0] ^ 1;
-	var (d3, t3) = pullS.pull(m3, empty);
-	Console.print(f"{string.fromBytes(d1, d1.length)}|{string.fromBytes(d2, d2.length)}|{string.fromBytes(d3, d3.length)}");
-	Console.print(t1 == SecretStreamTag.Message && t2 == SecretStreamTag.Rekey && t3 == SecretStreamTag.Final && ssTamper);
 }
 """)
         expected = [
-            "a8061dc1305136c6c22b8baf0c0127a9",
-            "d31a8d34648e60db7b86afbc53ef7ec2",
-            "1ae10b594f09e26a7e902ecbd0600691",
-            "true",
-            "true",
-            "extended nonce",
-            "true",
+            "a8061dc1305136c6c22b8baf0c0127a9", "d31a8d34648e60db7b86afbc53ef7ec2", "1ae10b594f09e26a7e902ecbd0600691",
+            "true", "true", "extended nonce", "true",
             "0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf",
-            "42831ec2217774244b7221b784d0d49c",
-            "5bc94fbc3221a5db94fae95ae7121a47",
-            "true",
-            "522dc1f099567d07f47f37a32a84427d",
-            "76fc6ece0f4e1768cddf8853bb2d551b",
-            "true",
-            "true",
-            "chunk-1|chunk-2|chunk-3",
-            "true",
+            "42831ec2217774244b7221b784d0d49c", "5bc94fbc3221a5db94fae95ae7121a47", "true",
+            "522dc1f099567d07f47f37a32a84427d", "76fc6ece0f4e1768cddf8853bb2d551b", "true", "true",
+            "chunk-1|chunk-2|chunk-3", "true",
         ]
         self.assertEqual(lines, expected)
 
     def test_x25519_ed25519_p256_rsa_random_keys_and_channel(self):
-        rsa_n = (
-            "afe2f4ca1a33bd5223d49ec172fad61ad630b417979a4c3bd741b5f87f4cf668"
-            "6fecb45477f56e85e6da069e330bf5ceed87d25a39ab80ea49b196da20d8c88a"
-            "b1dd2e2534581814b91491b96f7e30348a4fb680714c1446fc7445541b0d8f9a"
-            "fb6fb92d54c23e40882f5aa0453797056b5ff468d7513ff635208e71f57e66a3"
-        )
-        rsa_e = "10001"
-        rsa_d = (
-            "287119f202765518b6ee63967d769996501ba0bd2ff9a57fb8edfe066656eeed"
-            "7296cd9c027d276d9878173f76e35020c5530e95fa5ea9e4b50f256d8051f842"
-            "32271b1bbfd4052022add8e7c1f11459bf146f32aaee166ed4361b5da6da7403"
-            "c3d7a31c99ef20f0bb51dec7516e50dedd8514936b4363cf7a3a31e1153ad5b1"
-        )
+        rsa_n, rsa_e, rsa_d = self._RSA_N, self._RSA_E, self._RSA_D
         rsa_sig_exp = (
             "3f615af631baebdec04acbe38e4d16eb8a85791c4d7a22512d6acaa5b30c394d"
             "4c8e8c55a5498f1ae3815c89c921872e70a107bd7a093559854ab58692e7bf55"
@@ -373,13 +377,25 @@ void main() {
             "6ed68eccf14ed8d1dfc0893fbdd6ad15714c48bcb2a840a9d367c8d210e5c296"
         )
         lines = self._run(["Library.Core", "Library.Crypto"], f"""
-import Library.Crypto.{{BigInt, Channel, ConstantTime, ECDH, ECDSA, Ed25519, Errors, Field25519, Hex, Keys, RSA, SystemRandom, X25519}};
+import Library.Core.Bytes.Hex;
+import Library.Crypto.{{BigInt, Channel, ConstantTime, ECDH, ECDSA, Ed25519, Errors, KeyPair, Keys, RSA, SecretStream, SystemRandom, X25519}};
+
+class CloseBox {{
+	SecretStreamPush? p = null;
+	SecretStreamPull? q = null;
+	SecureChannel? c = null;
+	void closeAll() {{
+		SecretStreamPush? lp = self.p; if (lp != null) {{ lp.close(); }}
+		SecretStreamPull? lq = self.q; if (lq != null) {{ lq.close(); }}
+		SecureChannel? lc = self.c; if (lc != null) {{ lc.close(); }}
+	}}
+}}
 
 void main() {{
-	// 1. RFC 7748 X25519 §5.2 & §6.1 + all-zero low-order rejection
+	// 1. RFC 7748 X25519 §5.2 & §6.1 + all-zero low-order rejection + KeyPair defensive copy & wipe
 	MemoryRange<u8> v1Scalar = Hex.decode("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
 	MemoryRange<u8> v1Point = Hex.decode("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c");
-	Console.print(Hex.encode(X25519.scalarMultRaw(v1Scalar, v1Point)));
+	Console.print(Hex.encode(X25519.scalarMult(v1Scalar, v1Point)));
 
 	MemoryRange<u8> alicePriv = Hex.decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
 	MemoryRange<u8> bobPriv = Hex.decode("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
@@ -387,8 +403,32 @@ void main() {{
 	MemoryRange<u8> bobPub = X25519.publicKey(bobPriv);
 	MemoryRange<u8> sharedAB = X25519.scalarMult(alicePriv, bobPub);
 	MemoryRange<u8> sharedBA = X25519.scalarMult(bobPriv, alicePub);
+	KeyPair xA = X25519.generateKeyPair();
+	KeyPair xB = X25519.generateKeyPair();
+	MemoryRange<u8> mutPub = xA.publicKey;
+	MemoryRange<u8> mutSec = xA.secretKey;
+	mutPub[0] = mutPub[0] ^ 0xff;
+	mutSec[0] = mutSec[0] ^ 0xff;
+	bool kpIsoOk = !ConstantTime.equals(mutPub, xA.publicKey) && !ConstantTime.equals(mutSec, xA.secretKey) && ConstantTime.equals(X25519.scalarMult(xA.secretKey, xB.publicKey), X25519.scalarMult(xB.secretKey, xA.publicKey));
+	xA.wipe();
+	bool wipedThrows = false;
+	try {{ MemoryRange<u8> dead = xA.secretKey; Console.print(dead.length); }} catch (StateError e) {{ wipedThrows = true; }}
+	CloseBox box = CloseBox();
+	MemoryRange<u8> dhdr = MemoryRange.allocate<u8>(24);
+	box.p = SecretStreamPush.initWithHeader(sharedAB, dhdr);
+	box.q = SecretStreamPull.init(sharedAB, dhdr);
+	box.c = SecureChannel.createInitiator(sharedAB);
+	box.closeAll();
+	box.closeAll();
+	SecretStreamPush? bp = box.p;
+	SecretStreamPull? bq = box.q;
+	SecureChannel? bc = box.c;
+	bool dblCloseOk = bp != null && bq != null && bc != null && bp.isClosed && bq.isClosed && bc.isClosed;
+	if (bp != null) {{ try {{ bp.header(); dblCloseOk = false; }} catch (StateError e) {{}} }}
+	if (bq != null) {{ try {{ bq.pull(MemoryRange.allocate<u8>(20), MemoryRange.allocate<u8>(0)); dblCloseOk = false; }} catch (StateError e) {{}} }}
+	if (bc != null) {{ try {{ bc.send(MemoryRange.allocate<u8>(1)); dblCloseOk = false; }} catch (StateError e) {{}} }}
 	Console.print(Hex.encode(sharedAB));
-	Console.print(ConstantTime.equals(sharedAB, sharedBA));
+	Console.print(ConstantTime.equals(sharedAB, sharedBA) && kpIsoOk && xA.isWiped && wipedThrows && dblCloseOk);
 	bool lowOrderRejected = false;
 	try {{
 		X25519.scalarMult(alicePriv, MemoryRange.allocate<u8>(32));
@@ -397,25 +437,25 @@ void main() {{
 	}}
 	Console.print(lowOrderRejected);
 
-	// 2. RFC 8032 Ed25519 TEST 1 (empty), TEST 2 (0x72), TEST 3 (0xaf82) + non-canonical S >= L rejection
+	// 2. RFC 8032 Ed25519 TEST 1..3 via KeyPair + non-canonical S >= L rejection
 	MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
 	MemoryRange<u8> s1 = Hex.decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
-	var (p1, sk1) = Ed25519.keyPairFromSeed(s1);
-	MemoryRange<u8> sig1 = Ed25519.sign(sk1, empty);
+	KeyPair kp1 = Ed25519.keyPairFromSeed(s1);
+	MemoryRange<u8> sig1 = Ed25519.sign(kp1.secretKey, empty);
 	Console.print(Hex.encode(sig1));
-	Console.print(Ed25519.verify(p1, empty, sig1));
+	Console.print(Ed25519.verify(kp1.publicKey, empty, sig1));
 
 	MemoryRange<u8> s2 = Hex.decode("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
-	var (p2, sk2) = Ed25519.keyPairFromSeed(s2);
-	MemoryRange<u8> sig2 = Ed25519.sign(sk2, Hex.decode("72"));
+	KeyPair kp2 = Ed25519.keyPairFromSeed(s2);
+	MemoryRange<u8> sig2 = Ed25519.sign(kp2.secretKey, Hex.decode("72"));
 	Console.print(Hex.encode(sig2));
-	Console.print(Ed25519.verify(p2, Hex.decode("72"), sig2));
+	Console.print(Ed25519.verify(kp2.publicKey, Hex.decode("72"), sig2));
 
 	MemoryRange<u8> s3 = Hex.decode("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7");
-	var (p3, sk3) = Ed25519.keyPairFromSeed(s3);
-	MemoryRange<u8> sig3 = Ed25519.sign(sk3, Hex.decode("af82"));
+	KeyPair kp3 = Ed25519.keyPairFromSeed(s3);
+	MemoryRange<u8> sig3 = Ed25519.sign(kp3.secretKey, Hex.decode("af82"));
 	Console.print(Hex.encode(sig3));
-	Console.print(Ed25519.verify(p3, Hex.decode("af82"), sig3));
+	Console.print(Ed25519.verify(kp3.publicKey, Hex.decode("af82"), sig3));
 
 	// Malleability test: S' = S + L (strictly >= L) MUST be rejected!
 	BigInt orderL = BigInt.fromHex("1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed");
@@ -426,22 +466,22 @@ void main() {{
 	for (i64 i = 0; i < 32; i += 1) {{
 		malleated[32 + i] = sBadBytes[i];
 	}}
-	Console.print(Ed25519.verify(p1, empty, malleated));
+	Console.print(Ed25519.verify(kp1.publicKey, empty, malleated));
 	// Non-canonical point y = p (2^255 - 19) MUST be rejected!
 	MemoryRange<u8> nonCanonPub = Hex.decode("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
 	Console.print(Ed25519.verify(nonCanonPub, empty, sig1));
 
-	// 3. P-256 ECDH & deterministic RFC 6979 ECDSA + tamper rejection
-	var (paPriv, paPub) = ECDH.generateKeyPairP256();
-	var (pbPriv, pbPub) = ECDH.generateKeyPairP256();
-	MemoryRange<u8> pSec1 = ECDH.sharedSecret(NamedCurve.P256, paPriv, pbPub);
-	MemoryRange<u8> pSec2 = ECDH.sharedSecret(NamedCurve.P256, pbPriv, paPub);
+	// 3. P-256 ECDH & deterministic RFC 6979 ECDSA via KeyPair + tamper rejection
+	KeyPair pa = ECDH.generateKeyPairP256();
+	KeyPair pb = ECDH.generateKeyPairP256();
+	MemoryRange<u8> pSec1 = ECDH.sharedSecret(NamedCurve.P256, pa.secretKey, pb.publicKey);
+	MemoryRange<u8> pSec2 = ECDH.sharedSecret(NamedCurve.P256, pb.secretKey, pa.publicKey);
 	Console.print(ConstantTime.equals(pSec1, pSec2));
-	MemoryRange<u8> ecSigA = ECDSA.signP256(paPriv, "deterministic".toBytes());
-	MemoryRange<u8> ecSigB = ECDSA.signP256(paPriv, "deterministic".toBytes());
+	MemoryRange<u8> ecSigA = ECDSA.signP256(pa.secretKey, "deterministic".toBytes());
+	MemoryRange<u8> ecSigB = ECDSA.signP256(pa.secretKey, "deterministic".toBytes());
 	Console.print(ConstantTime.equals(ecSigA, ecSigB));
-	Console.print(ECDSA.verifyP256(paPub, "deterministic".toBytes(), ecSigA));
-	Console.print(ECDSA.verifyP256(paPub, "modified".toBytes(), ecSigA));
+	Console.print(ECDSA.verifyP256(pa.publicKey, "deterministic".toBytes(), ecSigA));
+	Console.print(ECDSA.verifyP256(pa.publicKey, "modified".toBytes(), ecSigA));
 
 	// 4. RSA PKCS#1 v1.5 & RSASSA-PSS (SHA-256 / MGF1-SHA256)
 	RSAPrivateKey rsaPriv = RSAPrivateKey.fromHex("{rsa_n}", "{rsa_e}", "{rsa_d}");
@@ -454,7 +494,7 @@ void main() {{
 	Console.print(RSA.verifyPss(rsaPub, "hello pss".toBytes(), pssSig));
 	Console.print(RSA.verifyPss(rsaPub, "bad pss".toBytes(), pssSig));
 
-	// 5. SystemRandom entropy uniqueness + Keys + SecureChannel (@closes)
+	// 5. SystemRandom entropy uniqueness + Ed25519 Keys + SecureChannel (@closes)
 	MemoryRange<u8> r1 = SystemRandom.bytes(32);
 	MemoryRange<u8> r2 = SystemRandom.bytes(32);
 	bool rngU64Ok = SystemRandom.nextU64() != SystemRandom.nextU64();
@@ -463,17 +503,14 @@ void main() {{
 	BigInt biA = BigInt.fromU64(100);
 	BigInt biB = BigInt.fromU64(37);
 	bool biOpsOk = biB < biA && (biA + biB) == BigInt.fromU64(137) && (biA - biB) == BigInt.fromU64(63) && (biA * biB) == BigInt.fromU64(3700) && (biA % biB) == BigInt.fromU64(26);
-	Field25519 fA = Field25519.fromSmall(12);
-	Field25519 fB = Field25519.fromSmall(5);
-	bool fOpsOk = (fA + fB) == Field25519.fromSmall(17) && (fA - fB) == Field25519.fromSmall(7) && (fA * fB) == Field25519.fromSmall(60) && (fA + (-fA)) == Field25519.zero();
 
-	SigningKey sk = SigningKey.generate();
+	Ed25519SigningKey sk = Ed25519SigningKey.generate();
 	TrustedKeys ring = TrustedKeys();
 	ring.add("prod", sk.publicKey());
-	PublicKey? lookedUp = ring["prod"];
-	bool ringOk = lookedUp != null && lookedUp == sk.publicKey() && ring.contains(sk.publicKey());
+	Ed25519PublicKey? lookedUp = ring["prod"];
+	bool ringOk = ring.length == 1 && lookedUp != null && lookedUp == sk.publicKey() && ring.has(sk.publicKey());
 	MemoryRange<u8> ks = sk.sign("artifact".toBytes());
-	Console.print(biOpsOk && fOpsOk && ringOk ? (ring.verifyAny("artifact".toBytes(), ks) || "none") : "fail");
+	Console.print(biOpsOk && ringOk ? (ring.verifyAny("artifact".toBytes(), ks) || "none") : "fail");
 
 	SecureChannel chA = SecureChannel.createInitiator(sharedAB);
 	try {{
@@ -481,32 +518,16 @@ void main() {{
 		try {{
 			chA.acceptPeerHeader(chB.outboundHeader());
 			chB.acceptPeerHeader(chA.outboundHeader());
-			MemoryRange<u8> f1 = chA.send("hello".toBytes());
-			MemoryRange<u8> f2 = chA.sendRekey();
-			MemoryRange<u8> f3 = chA.send("after-rekey".toBytes());
-			MemoryRange<u8> f4 = chA.sendClose();
-			string log = "";
-			switch (chB.receive(f1)) {{
-				case ChannelReceive.Message(p): log = log + string.fromBytes(p, p.length);
-				case ChannelReceive.Rekeyed: log = log + "R";
-				case ChannelReceive.Closed: log = log + "C";
+			Vector<MemoryRange<u8>> frames = [chA.send("hello".toBytes()), chA.sendRekey(), chA.send("after-rekey".toBytes()), chA.sendClose()];
+			Vector<string> parts = Vector<string>();
+			for fr in frames {{
+				switch (chB.receive(fr)) {{
+					case ChannelReceive.Message(p): parts.push(string.fromBytes(p, p.length));
+					case ChannelReceive.Rekeyed: parts.push("R");
+					case ChannelReceive.Closed: parts.push("C");
+				}}
 			}}
-			switch (chB.receive(f2)) {{
-				case ChannelReceive.Message(_): log = log + "|M";
-				case ChannelReceive.Rekeyed: log = log + "|R";
-				case ChannelReceive.Closed: log = log + "|C";
-			}}
-			switch (chB.receive(f3)) {{
-				case ChannelReceive.Message(p): log = log + "|" + string.fromBytes(p, p.length);
-				case ChannelReceive.Rekeyed: log = log + "|R";
-				case ChannelReceive.Closed: log = log + "|C";
-			}}
-			switch (chB.receive(f4)) {{
-				case ChannelReceive.Message(_): log = log + "|M";
-				case ChannelReceive.Rekeyed: log = log + "|R";
-				case ChannelReceive.Closed: log = log + "|C";
-			}}
-			Console.print(log);
+			Console.print(string.join(parts, "|"));
 		}} finally {{
 			chB.close();
 		}}
@@ -517,60 +538,39 @@ void main() {{
 """)
         expected = [
             "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552",
-            "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742",
-            "true",
-            "true",
-            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
-            "true",
-            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
-            "true",
-            "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a",
-            "true",
-            "false",
-            "false",
-            "true",
-            "true",
-            "true",
-            "false",
-            rsa_sig_exp,
-            "true",
-            "false",
-            "true",
-            "false",
-            "true",
-            "prod",
-            "hello|R|after-rekey|C",
+            "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", "true", "true",
+            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b", "true",
+            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00", "true",
+            "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a", "true",
+            "false", "false", "true", "true", "true", "false",
+            rsa_sig_exp, "true", "false", "true", "false", "true", "prod", "hello|R|after-rekey|C",
         ]
         self.assertEqual(lines, expected)
 
-    def test_secure_channel_enforces_closes_linear_obligation(self):
-        diags = self._build_diagnostics(["Library.Core", "Library.Crypto"], """
-import Library.Crypto.Channel;
-
-void main() {
-	MemoryRange<u8> key = MemoryRange.allocate<u8>(32);
-	SecureChannel leaked = SecureChannel.createInitiator(key);
-	Console.print(leaked.isClosed);
-}
-""")
-        self.assertTrue(any("E0141" in d for d in diags), diags)
+    def test_closes_and_encapsulation_enforcement(self):
+        for deps, code, err in [
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.Channel;\nvoid main() { SecureChannel c = SecureChannel.createInitiator(MemoryRange.allocate<u8>(32)); Console.print(c.isClosed); }\n", "E0141"),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.SecretStream;\nvoid main() { SecretStreamPush s = SecretStreamPush.init(MemoryRange.allocate<u8>(32)); Console.print(s.isClosed); }\n", "E0141"),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.SecretStream;\nvoid main() { SecretStreamPull s = SecretStreamPull.init(MemoryRange.allocate<u8>(32), MemoryRange.allocate<u8>(24)); Console.print(s.isClosed); }\n", "E0141"),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.Field25519;\nvoid main() { Field25519 f = Field25519.zero(); }\n", ""),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.ECDH;\nvoid main() { P256Point p = P256Point.infinity(); }\n", ""),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.X25519;\nvoid main() { X25519.scalarMultRaw(MemoryRange.allocate<u8>(32), MemoryRange.allocate<u8>(32)); }\n", ""),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.AESGCM;\nvoid main() { AESGCMKey k = AESGCMKey(MemoryRange.allocate<u8>(16)); k.encryptBlock(MemoryRange.allocate<u8>(16), MemoryRange.allocate<u8>(16)); }\n", ""),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.RSA;\nvoid main() { RSA.mgf1Sha256(MemoryRange.allocate<u8>(4), 4); }\n", ""),
+            (["Library.Core", "Library.Scripting"], "import Library.Scripting.Lexer;\nvoid main() { ScriptLexer l = ScriptLexer(\"1\"); }\n", ""),
+            (["Library.Core", "Library.Scripting"], "import Library.Scripting.{Permissions, VM};\nvoid main() { ScriptVM v = ScriptVM(ScriptPermissions()); Console.print(v.globals.length); }\n", ""),
+            (["Library.Core", "Library.Scripting"], "import Library.Scripting.Value;\nvoid main() { ScriptValue v = ScriptValue.ofInt(1); v.data = ScriptData.Null; }\n", ""),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.{BigInt, RSA};\nvoid main() { RSAPublicKey k = RSAPublicKey.fromHex(\"ff\", \"3\"); k.modulusBytes = 1; }\n", ""),
+            (["Library.Core", "Library.Crypto"], "import Library.Crypto.BigInt;\nvoid main() { MontgomeryContext m = MontgomeryContext(BigInt.fromU64(5)); m.n = 9; }\n", ""),
+        ]:
+            diags = self._build_diagnostics(deps, code)
+            self.assertTrue(bool(diags) and (not err or any(err in d for d in diags)), diags)
 
     def test_authoritative_vectors_and_adversarial_rejections(self):
-        rsa_n = (
-            "afe2f4ca1a33bd5223d49ec172fad61ad630b417979a4c3bd741b5f87f4cf668"
-            "6fecb45477f56e85e6da069e330bf5ceed87d25a39ab80ea49b196da20d8c88a"
-            "b1dd2e2534581814b91491b96f7e30348a4fb680714c1446fc7445541b0d8f9a"
-            "fb6fb92d54c23e40882f5aa0453797056b5ff468d7513ff635208e71f57e66a3"
-        )
-        rsa_e = "10001"
-        rsa_d = (
-            "287119f202765518b6ee63967d769996501ba0bd2ff9a57fb8edfe066656eeed"
-            "7296cd9c027d276d9878173f76e35020c5530e95fa5ea9e4b50f256d8051f842"
-            "32271b1bbfd4052022add8e7c1f11459bf146f32aaee166ed4361b5da6da7403"
-            "c3d7a31c99ef20f0bb51dec7516e50dedd8514936b4363cf7a3a31e1153ad5b1"
-        )
+        rsa_n, rsa_e, rsa_d = self._RSA_N, self._RSA_E, self._RSA_D
         lines = self._run(["Library.Core", "Library.Crypto"], f"""
-import Library.Crypto.{{BigInt, ChaCha20, ConstantTime, ECDH, ECDSA, Ed25519, Errors, Hex, RSA, SHA256, SecretStream}};
+import Library.Core.Bytes.Hex;
+import Library.Crypto.{{BigInt, ChaCha20, ConstantTime, ECDH, ECDSA, Ed25519, Errors, RSA, SHA256, SecretStream}};
 
 void main() {{
 	// 1. Authoritative draft-irtf-cfrg-xchacha §A.3.1 vector
@@ -590,7 +590,7 @@ void main() {{
 	Console.print(Hex.encode(rfcSig));
 	Console.print(ECDSA.verifyP256(rfcPub, "sample".toBytes(), rfcSig));
 	MemoryRange<u8> z32 = MemoryRange.allocate<u8>(32);
-	MemoryRange<u8> nBytes = P256Point.order().toBigEndian(32);
+	MemoryRange<u8> nBytes = BigInt.fromHex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551").toBigEndian(32);
 	MemoryRange<u8> badSig = MemoryRange.allocate<u8>(64);
 	// r == 0, s == 0, r >= n, s >= n, off-curve pubkey
 	badSig.copyFrom(rfcSig);
@@ -611,9 +611,10 @@ void main() {{
 	bool offFail = !ECDSA.verifyP256(offCurve, "sample".toBytes(), rfcSig);
 	Console.print(r0Fail && s0Fail && rGeNFail && sGeNFail && offFail);
 
-	// 3. RSA PKCS#1 v1.5 Bleichenbacher & PSS negative tests
+	// 3. RSA PKCS#1 v1.5 Bleichenbacher & PSS negative tests (forged via BigInt directly)
 	RSAPrivateKey priv = RSAPrivateKey.fromHex("{rsa_n}", "{rsa_e}", "{rsa_d}");
 	RSAPublicKey pub = priv.publicKey();
+	BigInt dBig = BigInt.fromHex("{rsa_d}");
 	MemoryRange<u8> msg = "hello rsa".toBytes();
 	MemoryRange<u8> dig = SHA256.hash(msg);
 	MemoryRange<u8> pfx = Hex.decode("3031300d060960864801650304020105000420");
@@ -624,14 +625,14 @@ void main() {{
 	for (i64 i = 0; i < 19; i += 1) {{ em1[77 + i] = pfx[i]; }}
 	for (i64 i = 0; i < 32; i += 1) {{ em1[96 + i] = dig[i]; }}
 	em1[77] = em1[77] ^ 1;
-	bool bBadDi = !RSA.verifyPkcs1v15(pub, msg, priv.rawSign(BigInt.fromBigEndian(em1)).toBigEndian(128));
+	bool bBadDi = !RSA.verifyPkcs1v15(pub, msg, BigInt.fromBigEndian(em1).modPow(dBig, pub.n).toBigEndian(128));
 	// 3b. Fewer than 8 0xFF padding bytes
 	MemoryRange<u8> em2 = MemoryRange.allocate<u8>(128);
 	em2[1] = 0x01;
 	for (i64 i = 2; i < 9; i += 1) {{ em2[i] = 0xff; }}
 	for (i64 i = 0; i < 19; i += 1) {{ em2[77 + i] = pfx[i]; }}
 	for (i64 i = 0; i < 32; i += 1) {{ em2[96 + i] = dig[i]; }}
-	bool bShortPs = !RSA.verifyPkcs1v15(pub, msg, priv.rawSign(BigInt.fromBigEndian(em2)).toBigEndian(128));
+	bool bShortPs = !RSA.verifyPkcs1v15(pub, msg, BigInt.fromBigEndian(em2).modPow(dBig, pub.n).toBigEndian(128));
 	// 3c. Trailing extra byte after DigestInfo
 	MemoryRange<u8> em3 = MemoryRange.allocate<u8>(128);
 	em3[1] = 0x01;
@@ -639,20 +640,20 @@ void main() {{
 	for (i64 i = 0; i < 19; i += 1) {{ em3[76 + i] = pfx[i]; }}
 	for (i64 i = 0; i < 32; i += 1) {{ em3[95 + i] = dig[i]; }}
 	em3[127] = 0x42;
-	bool bTrail = !RSA.verifyPkcs1v15(pub, msg, priv.rawSign(BigInt.fromBigEndian(em3)).toBigEndian(128));
+	bool bTrail = !RSA.verifyPkcs1v15(pub, msg, BigInt.fromBigEndian(em3).modPow(dBig, pub.n).toBigEndian(128));
 	// 3d. Signature integer s >= n
 	bool bSGeN = !RSA.verifyPkcs1v15(pub, msg, pub.n.toBigEndian(128));
 	// 3e. PSS negative tests: bad 0xBC trailer, non-zero top masked bit, wrong saltLen
 	MemoryRange<u8> pssGood = RSA.signPss(priv, msg);
-	MemoryRange<u8> pssEm = pub.rawVerify(BigInt.fromBigEndian(pssGood)).toBigEndian(128);
+	MemoryRange<u8> pssEm = BigInt.fromBigEndian(pssGood).modPow(pub.e, pub.n).toBigEndian(128);
 	MemoryRange<u8> pssBadBc = MemoryRange.allocate<u8>(128);
 	pssBadBc.copyFrom(pssEm);
 	pssBadBc[127] = 0xbd;
-	bool pBadBc = !RSA.verifyPss(pub, msg, priv.rawSign(BigInt.fromBigEndian(pssBadBc)).toBigEndian(128));
+	bool pBadBc = !RSA.verifyPss(pub, msg, BigInt.fromBigEndian(pssBadBc).modPow(dBig, pub.n).toBigEndian(128));
 	MemoryRange<u8> pssTopBit = MemoryRange.allocate<u8>(128);
 	pssTopBit.copyFrom(pssEm);
 	pssTopBit[0] = 0x80;
-	bool pTopBit = !RSA.verifyPss(pub, msg, priv.rawSign(BigInt.fromBigEndian(pssTopBit)).toBigEndian(128));
+	bool pTopBit = !RSA.verifyPss(pub, msg, BigInt.fromBigEndian(pssTopBit).modPow(dBig, pub.n).toBigEndian(128));
 	bool pWrongSalt = !RSA.verifyPss(pub, msg, pssGood, 16);
 	Console.print(bBadDi && bShortPs && bTrail && bSGeN && pBadBc && pTopBit && pWrongSalt);
 
@@ -670,15 +671,19 @@ void main() {{
 	try {{ BigInt.fromU64(10).divMod(BigInt.zero()); }} catch (ArithmeticError e) {{ badDiv = true; }}
 	bool badRsaE = false;
 	try {{ RSAPrivateKey(pub.n, BigInt.fromU64(2), BigInt.fromU64(3)); }} catch (InvalidKeyError e) {{ badRsaE = true; }}
-	BigInt m256 = P256Point.prime();
+	BigInt m256 = BigInt.fromHex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff");
 	BigInt bVal = BigInt.fromU64(1234567);
 	bool ctEq = bVal.modPowConstantTime(BigInt.zero(), m256, 256).compare(BigInt.one()) == 0
 		&& bVal.modPowConstantTime(BigInt.one(), m256, 256).compare(bVal) == 0
 		&& bVal.modPowConstantTime(BigInt.fromU64(65537), m256, 256).compare(bVal.modPow(BigInt.fromU64(65537), m256)) == 0;
-	var (ssPush, _) = SecretStreamPush.init(xKey);
-	ssPush.push("bye".toBytes(), empty, SecretStreamTag.Final);
+	SecretStreamPush ssPush = SecretStreamPush.init(xKey);
 	bool badRekey = false;
-	try {{ ssPush.rekey(); }} catch (StateError e) {{ badRekey = true; }}
+	try {{
+		ssPush.push("bye".toBytes(), empty, SecretStreamTag.Final);
+		try {{ ssPush.rekey(); }} catch (StateError e) {{ badRekey = true; }}
+	}} finally {{
+		ssPush.close();
+	}}
 	Console.print(badMont && badDiv && badRsaE && ctEq && badRekey);
 }}
 """)
@@ -699,7 +704,7 @@ void main() {{
 class TestStdlibScripting(_SharedStoreTestCase):
     def test_language_semantics_closures_collections_try_catch_and_host_callbacks(self):
         lines = self._run(["Library.Core", "Library.Scripting"], r"""
-import Library.Scripting.{ScriptBytecode, ScriptEngine, ScriptError, ScriptValue};
+import Library.Scripting.{Bytecode, Engine, Error, Value};
 
 void main() {
 	ScriptEngine eng = ScriptEngine();
@@ -741,26 +746,14 @@ void main() {
 }
 """)
         expected = [
-            "12",
-            "10",
-            "0",
-            "144",
-            "1318",
-            "81",
-            "95",
-            "btrc:42:true",
-            "a-b-c:10:4",
-            "caught:bad-input",
-            "division by zero",
-            "100",
-            "total 100",
-            "true",
+            "12", "10", "0", "144", "1318", "81", "95", "btrc:42:true",
+            "a-b-c:10:4", "caught:bad-input", "division by zero", "100", "total 100", "true",
         ]
         self.assertEqual(lines, expected)
 
     def test_strict_sandbox_uncatchable_budgets_depth_memory_and_permissions(self):
         lines = self._run(["Library.Core", "Library.Scripting"], r"""
-import Library.Scripting.{ScriptEngine, ScriptError, ScriptPermissions, ScriptValue};
+import Library.Scripting.{Engine, Error, Permissions, VM, Value};
 
 void main() {
 	// 1. Infinite loop hits ScriptBudgetError and CANNOT be caught by script try/catch!
@@ -821,21 +814,32 @@ void main() {
 	}
 	Console.print(roIndexHit && roPushHit);
 
-	// 6. Compile error carries line info cleanly
+	// 6. Compile error carries line info + ScriptPermissions mutation isolation & negative quota rejection
 	bool compileErr = false;
-	try {
-		eng5.compile("let x = 1 +\n \"unterminated");
-	} catch (ScriptCompileError e) {
-		compileErr = e.line == 2;
-	}
-	Console.print(compileErr);
+	try { eng5.compile("let x = 1 +\n \"unterminated"); } catch (ScriptCompileError e) { compileErr = e.line == 2; }
+	ScriptPermissions isoP = ScriptPermissions.strict(5000, 16, 100);
+	ScriptEngine engIso = ScriptEngine(isoP);
+	isoP.allowAllBuiltins = true;
+	isoP.allowBuiltin("len");
+	ScriptPermissions snapP = engIso.permissions;
+	snapP.allowAllBuiltins = true;
+	snapP.allowBuiltin("len");
+	bool permIsoOk = false;
+	try { engIso.eval("len([1, 2])"); } catch (ScriptSandboxError e) { permIsoOk = true; }
+	bool negQuotaOk = false;
+	try { ScriptPermissions.strict(-1, 16, 100); } catch (InvalidArgumentError e) { negQuotaOk = true; }
+	ScriptPermissions negP = ScriptPermissions();
+	negP.maxCallDepth = -5;
+	bool negVmOk = false;
+	try { ScriptVM(negP); } catch (InvalidArgumentError e) { negVmOk = true; }
+	Console.print(compileErr && permIsoOk && negQuotaOk && negVmOk);
 }
 """)
         self.assertEqual(lines, ["true"] * 6)
 
     def test_adversarial_sandbox_recursion_cycles_bytecode_and_numerics(self):
         lines = self._run(["Library.Core", "Library.Scripting"], r"""
-import Library.Scripting.{OpcodeTable, ScriptBytecode, ScriptEngine, ScriptError, ScriptPermissions, ScriptVM, ScriptValue};
+import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions, VM, Value};
 
 void main() {
 	// 1. String concat bomb MUST throw uncatchable ScriptBudgetError before allocating MBs!
@@ -951,7 +955,7 @@ void main() {
 	string minDiv = eng.eval("let m = -9223372036854775807 - 1; let r = \"ok\"; try { let z = m / -1; } catch (e) { r = e; } r").toString();
 	Console.print(f"{intInf}|{intBig}|{rngPos}|{rngNeg}|{i64Cmp}|{minDiv}");
 
-	// 9. Read-only sandbox blocks SetGlobal & DefineGlobal overwrite on host global + hex literal overflow
+	// 9. Read-only sandbox blocks SetGlobal & DefineGlobal overwrite + hex overflow + post-verify bytecode mutation isolation
 	ScriptEngine eRo = ScriptEngine(ScriptPermissions.readOnly());
 	eRo.setGlobal("cfg", ScriptValue.ofInt(1));
 	bool roGlobalHit = false;
@@ -960,18 +964,21 @@ void main() {
 	try { eRo.eval("let cfg = 2;"); } catch (ScriptSandboxError e) { roRedefHit = true; }
 	bool hexOvfHit = false;
 	try { eng.compile("0x8000000000000000"); } catch (ScriptCompileError e) { hexOvfHit = true; }
-	Console.print(roGlobalHit && roRedefHit && hexOvfHit);
+	CompiledScript isoCs = eng.compile("fn get42() { mutate(); return 42; } get42()");
+	ScriptVM isoVm = ScriptVM(ScriptPermissions.standard());
+	isoVm.registerHostFunction("mutate", (Vector<ScriptValue> args) => {
+		isoCs.functions[1].chunk.code[0].a = 999999;
+		isoCs.functions[1].chunk.constants.clear();
+		isoCs.functions[1].localCount = 50000;
+		return ScriptValue.ofNull();
+	});
+	bool bcIsoOk = isoVm.run(isoCs).asInt() == 42 && isoVm.callFunction("get42", Vector<ScriptValue>()).asInt() == 42;
+	Console.print(roGlobalHit && roRedefHit && hexOvfHit && bcIsoOk);
 }
 """)
         expected = [
-            "true",
-            "true",
-            "true",
-            "true",
-            "int:float:0.5",
-            "1059",
-            "err|err|[9223372036854775800]|[-9223372036854775800]|true|integer division overflow",
-            "true",
+            "true", "true", "true", "true", "int:float:0.5", "1059",
+            "err|err|[9223372036854775800]|[-9223372036854775800]|true|integer division overflow", "true",
         ]
         self.assertEqual(lines, expected)
 

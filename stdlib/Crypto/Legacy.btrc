@@ -3,20 +3,19 @@
 //! DO NOT use `SHA1` or `MD5` for signatures, password hashing, integrity checks against
 //! adversaries, or new protocols. Use `SHA256`, `SHA512`, or `BLAKE2b` instead.
 
-import Library.Core.Bytes.{Bits, CodecOps};
+import Library.Core.Bytes.{Bits, CodecOps, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
-import Library.Crypto.Hex;
 import Library.Crypto.MD5Table;
 
 /// Legacy FIPS 180-4 SHA-1 digest (20 bytes). NON-CRYPTOGRAPHIC: collision attacks are practical.
 public class SHA1 implements IDigest {
-	MemoryRange<u32> state;
-	MemoryRange<u8> block;
-	MemoryRange<u32> w;
-	Atomic<u64> wipeFence;
-	i64 blockLen = 0;
-	u64 totalBytes = 0;
+	private MemoryRange<u32> state;
+	private MemoryRange<u8> block;
+	private MemoryRange<u32> w;
+	private Atomic<u64> wipeFence;
+	private i64 blockLen = 0;
+	private u64 totalBytes = 0;
 
 	/// Creates a new legacy SHA-1 hasher.
 	public SHA1() {
@@ -54,15 +53,11 @@ public class SHA1 implements IDigest {
 		self.totalBytes = 0;
 	}
 
-	/// Returns `20`, the SHA-1 digest size in bytes.
-	@realtime public i64 digestSize() {
-		return 20;
-	}
+	/// SHA-1 digest size in bytes (`20`).
+	@realtime @range(min = 1) public i64 digestSize { get => 20; }
 
-	/// Returns `64`, the SHA-1 block size in bytes.
-	@realtime public i64 blockSize() {
-		return 64;
-	}
+	/// SHA-1 block size in bytes (`64`).
+	@realtime @range(min = 1) public i64 blockSize { get => 64; }
 
 	private void compress(MemoryRange<u8> src, i64 offset) {
 		MemoryRange<u32> w = self.w;
@@ -127,8 +122,16 @@ public class SHA1 implements IDigest {
 		}
 	}
 
-	/// Finalizes and returns the 20-byte SHA-1 digest, resetting for reuse.
-	public MemoryRange<u8> finish() {
+	/// Absorbs the UTF-8 bytes of `text` into the SHA-1 state.
+	public void updateString(string text) {
+		self.update(text.toBytes());
+	}
+
+	/// Finalizes the digest into `out` (must be at least 20 bytes) and resets for reuse.
+	public void finishInto(MemoryRange<u8> out) {
+		if (out.length < 20) {
+			throw InvalidArgumentError("SHA1 output buffer must be at least 20 bytes");
+		}
 		u64 totalBits = self.totalBytes << 3;
 		self.block[self.blockLen] = 0x80;
 		self.blockLen += 1;
@@ -140,11 +143,16 @@ public class SHA1 implements IDigest {
 		self.block.fillRange(0, self.blockLen, 56 - self.blockLen);
 		CodecOps.writeU64BE(self.block, 56, totalBits);
 		self.compress(self.block, 0);
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(20);
 		for (i64 i = 0; i < 5; i += 1) {
 			CodecOps.writeU32BE(out, i * 4, self.state[i]);
 		}
 		self.reset();
+	}
+
+	/// Finalizes and returns the 20-byte SHA-1 digest, resetting for reuse.
+	public MemoryRange<u8> finish() {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(20);
+		self.finishInto(out);
 		return out;
 	}
 
@@ -155,20 +163,30 @@ public class SHA1 implements IDigest {
 		return h.finish();
 	}
 
+	/// Computes the legacy SHA-1 digest of `text`.
+	public static MemoryRange<u8> hashString(string text) {
+		return SHA1.hash(text.toBytes());
+	}
+
 	/// Computes the lowercase hex legacy SHA-1 digest of `data`.
 	public static string hashHex(MemoryRange<u8> data) {
 		return Hex.encode(SHA1.hash(data));
+	}
+
+	/// Computes the lowercase hex legacy SHA-1 digest of `text`.
+	public static string hashStringHex(string text) {
+		return Hex.encode(SHA1.hashString(text));
 	}
 }
 
 /// Legacy RFC 1321 MD5 digest (16 bytes). NON-CRYPTOGRAPHIC: completely broken for security.
 public class MD5 implements IDigest {
-	MemoryRange<u32> state;
-	MemoryRange<u8> block;
-	MemoryRange<u32> m;
-	Atomic<u64> wipeFence;
-	i64 blockLen = 0;
-	u64 totalBytes = 0;
+	private MemoryRange<u32> state;
+	private MemoryRange<u8> block;
+	private MemoryRange<u32> m;
+	private Atomic<u64> wipeFence;
+	private i64 blockLen = 0;
+	private u64 totalBytes = 0;
 
 	/// Creates a new legacy MD5 hasher.
 	public MD5() {
@@ -204,15 +222,11 @@ public class MD5 implements IDigest {
 		self.totalBytes = 0;
 	}
 
-	/// Returns `16`, the MD5 digest size in bytes.
-	@realtime public i64 digestSize() {
-		return 16;
-	}
+	/// MD5 digest size in bytes (`16`).
+	@realtime @range(min = 1) public i64 digestSize { get => 16; }
 
-	/// Returns `64`, the MD5 block size in bytes.
-	@realtime public i64 blockSize() {
-		return 64;
-	}
+	/// MD5 block size in bytes (`64`).
+	@realtime @range(min = 1) public i64 blockSize { get => 64; }
 
 	private void compress(MemoryRange<u8> src, i64 offset) {
 		MemoryRange<u32> m = self.m;
@@ -271,8 +285,16 @@ public class MD5 implements IDigest {
 		}
 	}
 
-	/// Finalizes and returns the 16-byte MD5 digest, resetting for reuse.
-	public MemoryRange<u8> finish() {
+	/// Absorbs the UTF-8 bytes of `text` into the MD5 state.
+	public void updateString(string text) {
+		self.update(text.toBytes());
+	}
+
+	/// Finalizes the digest into `out` (must be at least 16 bytes) and resets for reuse.
+	public void finishInto(MemoryRange<u8> out) {
+		if (out.length < 16) {
+			throw InvalidArgumentError("MD5 output buffer must be at least 16 bytes");
+		}
 		u64 totalBits = self.totalBytes << 3;
 		self.block[self.blockLen] = 0x80;
 		self.blockLen += 1;
@@ -284,11 +306,16 @@ public class MD5 implements IDigest {
 		self.block.fillRange(0, self.blockLen, 56 - self.blockLen);
 		CodecOps.writeU64LE(self.block, 56, totalBits);
 		self.compress(self.block, 0);
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(16);
 		for (i64 i = 0; i < 4; i += 1) {
 			CodecOps.writeU32LE(out, i * 4, self.state[i]);
 		}
 		self.reset();
+	}
+
+	/// Finalizes and returns the 16-byte MD5 digest, resetting for reuse.
+	public MemoryRange<u8> finish() {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(16);
+		self.finishInto(out);
 		return out;
 	}
 
@@ -299,8 +326,18 @@ public class MD5 implements IDigest {
 		return h.finish();
 	}
 
+	/// Computes the legacy MD5 digest of `text`.
+	public static MemoryRange<u8> hashString(string text) {
+		return MD5.hash(text.toBytes());
+	}
+
 	/// Computes the lowercase hex legacy MD5 digest of `data`.
 	public static string hashHex(MemoryRange<u8> data) {
 		return Hex.encode(MD5.hash(data));
+	}
+
+	/// Computes the lowercase hex legacy MD5 digest of `text`.
+	public static string hashStringHex(string text) {
+		return Hex.encode(MD5.hashString(text));
 	}
 }

@@ -1,17 +1,17 @@
-//! ScriptLexer: source-location-tracking tokenizer driven by generated `TokenTable`.
+//! Lexer: source-location-tracking tokenizer driven by generated `TokenTable`.
 
 import Library.Core.Bytes.Ascii;
-import Library.Scripting.ScriptError;
+import Library.Scripting.Error;
 import Library.Scripting.TokenTable;
 
 /// One lexical token with source coordinates.
-public class ScriptToken {
-	public ScriptTokenKind kind;
-	public string text;
-	public i64 line;
-	public i64 column;
+class ScriptToken {
+	ScriptTokenKind kind;
+	string text;
+	i64 line;
+	i64 column;
 
-	public ScriptToken(ScriptTokenKind kind, string text, i64 line, i64 column) {
+	ScriptToken(ScriptTokenKind kind, string text, i64 line, i64 column) {
 		self.kind = kind;
 		self.text = text;
 		self.line = line;
@@ -20,19 +20,19 @@ public class ScriptToken {
 }
 
 /// Tokenizer for `Library.Scripting` supporting comments, escapes, hex/decimal/float numbers, and keywords.
-public class ScriptLexer {
+class ScriptLexer {
 	string source;
 	i64 pos = 0;
 	i64 line = 1;
 	i64 col = 1;
 
 	/// Creates a lexer over `source`.
-	public ScriptLexer(string source) {
+	ScriptLexer(string source) {
 		self.source = source;
 	}
 
 	/// Tokenizes `source` into a vector ending with `ScriptTokenKind.Eof`.
-	public static Vector<ScriptToken> tokenize(string source) {
+	static Vector<ScriptToken> tokenize(string source) {
 		ScriptLexer lexer = ScriptLexer(source);
 		return lexer.scanAll();
 	}
@@ -203,7 +203,7 @@ public class ScriptLexer {
 	}
 
 	/// Scans all tokens from `source`, terminating with `ScriptTokenKind.Eof`.
-	public Vector<ScriptToken> scanAll() {
+	Vector<ScriptToken> scanAll() {
 		Vector<ScriptToken> tokens = Vector<ScriptToken>();
 		while (true) {
 			self.skipTrivia();

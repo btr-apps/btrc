@@ -1,12 +1,11 @@
 //! BigInt: pure-btrc unsigned big integer and constant-time CIOS Montgomery arithmetic for P-256, Ed25519, and RSA.
 
-import Library.Core.Bytes.Bits;
+import Library.Core.Bytes.{Bits, Hex};
 import Library.Crypto.ConstantTime;
-import Library.Crypto.Hex;
 
 /// Arbitrary-precision non-negative integer stored as little-endian 32-bit limbs (`base 2^32`).
 public class BigInt {
-	Vector<u32> limbs;
+	private Vector<u32> limbs;
 
 	BigInt(Vector<u32> limbs) {
 		self.limbs = limbs;
@@ -92,7 +91,7 @@ public class BigInt {
 			clean = clean.slice(2, clean.length);
 		}
 		if ((clean.length & 1) != 0) {
-			clean = "0" + clean;
+			clean = f"0{clean}";
 		}
 		return BigInt.fromBigEndian(Hex.decode(clean));
 	}
@@ -146,8 +145,8 @@ public class BigInt {
 			limbs[i] = 0;
 		}
 		u64 acc = 0;
-		for (i64 i = 0; i < limbs.length; i += 1) {
-			acc = acc | u64(limbs[i]);
+		for limb in limbs {
+			acc = acc | u64(limb);
 		}
 		fence.set(acc, MemoryOrder.SequentiallyConsistent);
 	}
@@ -634,15 +633,15 @@ public class BigInt {
 
 /// Reusable branchless constant-time CIOS Montgomery arithmetic context over an odd modulus > 1.
 public class MontgomeryContext {
-	public i64 n;
-	u32 n0Inv;
-	BigInt modulus;
-	MemoryRange<u32> mArr;
-	MemoryRange<u32> r2Arr;
-	MemoryRange<u32> r3Arr;
-	MemoryRange<u32> oneArr;
-	MemoryRange<u32> scratch;
-	Atomic<u64> wipeFence;
+	private i64 limbCount;
+	private u32 n0Inv;
+	private BigInt modulus;
+	private MemoryRange<u32> mArr;
+	private MemoryRange<u32> r2Arr;
+	private MemoryRange<u32> r3Arr;
+	private MemoryRange<u32> oneArr;
+	private MemoryRange<u32> scratch;
+	private Atomic<u64> wipeFence;
 
 	/// Precomputes `m' = -m^(-1) mod 2^32`, `R^2 mod m`, and `R^3 mod m` for odd `modulus > 1`.
 	public MontgomeryContext(BigInt modulus) {
@@ -666,7 +665,7 @@ public class MontgomeryContext {
 		}
 		MemoryRange<u32> oneBuf = MemoryRange.allocate<u32>(limbLen);
 		oneBuf[0] = 1;
-		self.n = limbLen;
+		self.limbCount = limbLen;
 		self.n0Inv = BigInt.montInv32(mBuf[0]);
 		self.modulus = modulus;
 		self.mArr = mBuf;
@@ -676,6 +675,12 @@ public class MontgomeryContext {
 		self.scratch = MemoryRange.allocate<u32>(limbLen + 2);
 		self.wipeFence = Atomic<u64>(0);
 	}
+
+	/// Number of 32-bit limbs in the Montgomery modulus.
+	@inline @realtime @range(min = 1) public i64 n { get {
+		i64 count = self.limbCount;
+		return count >= 1 ? count : 1;
+	} }
 
 	~MontgomeryContext() {
 		ConstantTime.wipeU32WithFence(self.mArr, self.wipeFence);

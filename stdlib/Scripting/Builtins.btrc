@@ -1,14 +1,18 @@
-//! ScriptBuiltins: sandboxed standard built-in functions with permission and memory-budget checks.
+//! Builtins: sandboxed standard built-in functions with permission and memory-budget checks.
 
-import Library.Core.Bytes.Ascii;
-import Library.Scripting.ScriptError;
-import Library.Scripting.ScriptPermissions;
-import Library.Scripting.ScriptValue;
+import Library.Scripting.Error;
+import Library.Scripting.Permissions;
+import Library.Scripting.Value;
+
+const i64 BUILTIN_BYTES_PER_MEMORY_UNIT = 64;
+const i64 BUILTIN_TRAVERSE_BUDGET = 2048;
+const f64 I64_MIN_AS_F64 = -9223372036854775808.0;
+const f64 I64_UPPER_BOUND_F64 = 9223372036854775808.0;
 
 /// Safe built-in function library gated by `ScriptPermissions` and allocation accounting.
-public class ScriptBuiltins {
+class ScriptBuiltins {
 	/// Returns whether `name` is a built-in function supplied by `Library.Scripting`.
-	@noThrow public static bool isBuiltin(string name) {
+	@noThrow static bool isBuiltin(string name) {
 		if (name == "len" || name == "type" || name == "str" || name == "int" || name == "float") {
 			return true;
 		}
@@ -28,12 +32,13 @@ public class ScriptBuiltins {
 	}
 
 	private static void chargeBytes(i64 byteCount, Function<void(i64)> chargeMemory) {
-		i64 units = (byteCount + 63) / 64;
+		i64 safeBytes = byteCount > 0 ? byteCount : 0;
+		i64 units = Math.satAdd(safeBytes, BUILTIN_BYTES_PER_MEMORY_UNIT - 1) / BUILTIN_BYTES_PER_MEMORY_UNIT;
 		chargeMemory(Math.max(1, units));
 	}
 
 	/// Invokes built-in `name`, enforcing `perms` (uncatchable `ScriptSandboxError`/`ScriptBudgetError`).
-	public static ScriptValue invoke(string name, Vector<ScriptValue> args, ScriptPermissions perms, Vector<string> output, Function<void(i64)> chargeMemory) {
+	static ScriptValue invoke(string name, Vector<ScriptValue> args, ScriptPermissions perms, Vector<string> output, Function<void(i64)> chargeMemory) {
 		if (!perms.isBuiltinAllowed(name)) {
 			throw ScriptSandboxError(f"builtin '{name}' is disallowed by sandbox policy");
 		}
@@ -64,7 +69,7 @@ public class ScriptBuiltins {
 				case ScriptData.Int(i):
 					return ScriptValue.ofInt(i);
 				case ScriptData.Float(f):
-					if (!Math.isFinite(f) || f < -9223372036854775808.0 || f >= 9223372036854775808.0) {
+					if (!Math.isFinite(f) || f < I64_MIN_AS_F64 || f >= I64_UPPER_BOUND_F64) {
 						throw ScriptRuntimeError("float value is outside 64-bit integer range");
 					}
 					return ScriptValue.ofInt(i64(f));
@@ -197,7 +202,7 @@ public class ScriptBuiltins {
 			ScriptBuiltins.checkArity(name, args, 2);
 			Vector<ScriptValue> items = args[0].asList();
 			string sep = args[1].asText();
-			TraverseBudget budget = TraverseBudget(2048, chargeMemory);
+			TraverseBudget budget = TraverseBudget(BUILTIN_TRAVERSE_BUDGET, chargeMemory);
 			StringBuilder sb = StringBuilder();
 			for (i64 i = 0; i < items.length; i += 1) {
 				if (i > 0) {
@@ -279,7 +284,7 @@ public class ScriptBuiltins {
 			return ScriptValue.ofList(out);
 		}
 		if (name == "print") {
-			TraverseBudget budget = TraverseBudget(2048, chargeMemory);
+			TraverseBudget budget = TraverseBudget(BUILTIN_TRAVERSE_BUDGET, chargeMemory);
 			StringBuilder sb = StringBuilder();
 			for (i64 i = 0; i < args.length; i += 1) {
 				if (i > 0) {

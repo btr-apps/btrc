@@ -4,20 +4,21 @@ import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.HKDF;
 import Library.Crypto.SecretStream;
+import Library.Crypto.SystemRandom;
 
 /// Result of receiving and authenticating a frame from a `SecureChannel`.
 public enum ChannelReceive { Message(MemoryRange<u8> payload), Rekeyed, Closed }
 
 /// Linear `@closes` authenticated encrypted channel built over directional `SecretStream` instances.
 public class SecureChannel {
-	MemoryRange<u8> recvKey;
-	MemoryRange<u8> localHeader;
-	Atomic<u64> wipeFence;
-	SecretStreamPush? sender = null;
-	SecretStreamPull? receiver = null;
-	bool closed = false;
+	private MemoryRange<u8> recvKey;
+	private MemoryRange<u8> localHeader;
+	private Atomic<u64> wipeFence;
+	private SecretStreamPush? sender = null;
+	private SecretStreamPull? receiver = null;
+	private bool closed = false;
 
-	SecureChannel(MemoryRange<u8> recvKey, SecretStreamPush sender, MemoryRange<u8> header) {
+	SecureChannel(MemoryRange<u8> recvKey, @closes SecretStreamPush sender, MemoryRange<u8> header) {
 		self.recvKey = recvKey;
 		self.sender = sender;
 		self.localHeader = header;
@@ -29,6 +30,14 @@ public class SecureChannel {
 	}
 
 	@noThrow private void wipeInternal() {
+		SecretStreamPush? s = self.sender;
+		if (s != null) {
+			s.close();
+		}
+		SecretStreamPull? r = self.receiver;
+		if (r != null) {
+			r.close();
+		}
 		ConstantTime.wipeWithFence(self.recvKey, self.wipeFence);
 		ConstantTime.wipeWithFence(self.localHeader, self.wipeFence);
 		self.sender = null;
@@ -37,28 +46,28 @@ public class SecureChannel {
 	}
 
 	private static (MemoryRange<u8>, MemoryRange<u8>) deriveDirectionalKeys(MemoryRange<u8> sharedSecret, bool isInitiator) {
-		if (sharedSecret.length != 32) {
+		if (sharedSecret.length != SECRETSTREAM_KEY_BYTES) {
 			throw InvalidKeyError("SecureChannel shared secret must be 32 bytes");
 		}
 		MemoryRange<u8> salt = "btrc-secure-channel-v1".toBytes();
-		MemoryRange<u8> c2s = HKDF.deriveKey(HashAlgorithm.SHA256, sharedSecret, salt, "c2s".toBytes(), 32);
-		MemoryRange<u8> s2c = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> c2s = HKDF.deriveKey(HashAlgorithm.SHA256, sharedSecret, salt, "c2s".toBytes(), SECRETSTREAM_KEY_BYTES);
 		try {
-			s2c = HKDF.deriveKey(HashAlgorithm.SHA256, sharedSecret, salt, "s2c".toBytes(), 32);
+			MemoryRange<u8> s2c = HKDF.deriveKey(HashAlgorithm.SHA256, sharedSecret, salt, "s2c".toBytes(), SECRETSTREAM_KEY_BYTES);
+			if (isInitiator) {
+				return (c2s, s2c);
+			}
+			return (s2c, c2s);
 		} catch (IError err) {
 			ConstantTime.wipe(c2s);
 			throw err;
 		}
-		if (isInitiator) {
-			return (c2s, s2c);
-		}
-		return (s2c, c2s);
 	}
 
 	private static SecureChannel createSide(MemoryRange<u8> sharedSecret, bool isInitiator) {
 		var (sKey, rKey) = SecureChannel.deriveDirectionalKeys(sharedSecret, isInitiator);
 		try {
-			var (pushStream, header) = SecretStreamPush.init(sKey);
+			MemoryRange<u8> header = SystemRandom.bytes(SECRETSTREAM_HEADER_BYTES);
+			SecretStreamPush pushStream = SecretStreamPush.initWithHeader(sKey, header);
 			return SecureChannel(rKey, pushStream, header);
 		} catch (IError err) {
 			ConstantTime.wipe(rKey);

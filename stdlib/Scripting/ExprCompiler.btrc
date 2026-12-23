@@ -1,15 +1,18 @@
-//! ScriptExprCompiler: Pratt expression parser and bytecode compiler driven by `TokenTable`.
+//! ExprCompiler: Pratt expression parser and bytecode compiler driven by `TokenTable`.
 
 import Library.Core.Bytes.Ascii;
+import Library.Scripting.Bytecode;
+import Library.Scripting.Error;
+import Library.Scripting.Lexer;
 import Library.Scripting.OpcodeTable;
-import Library.Scripting.ScriptBytecode;
-import Library.Scripting.ScriptError;
-import Library.Scripting.ScriptLexer;
-import Library.Scripting.ScriptValue;
 import Library.Scripting.TokenTable;
+import Library.Scripting.Value;
+
+const i64 PREC_ASSIGN = 1;
+const i64 PREC_UNARY = 9;
 
 /// Pratt expression parser and bytecode emitter driven by `TokenTable` precedences.
-public class ScriptExprCompiler {
+class ScriptExprCompiler {
 	@inline @realtime private static bool isAssignOp(ScriptTokenKind kind) {
 		switch (kind) {
 			case ScriptTokenKind.Assign:
@@ -88,7 +91,7 @@ public class ScriptExprCompiler {
 	}
 
 	/// Compiles a function or lambda body given its formal parameter names and `isBlockBody`.
-	public static void compileLambdaBody(ScriptCompileState st, string name, Vector<string> params, bool isBlockBody, i64 line, i64 col) {
+	static void compileLambdaBody(ScriptCompileState st, string name, Vector<string> params, bool isBlockBody, i64 line, i64 col) {
 		i64 fnIdx = st.pushFunction(name);
 		st.beginScope();
 		for p in params {
@@ -189,10 +192,10 @@ public class ScriptExprCompiler {
 			ScriptToken opTok = st.advance();
 			if (opTok.kind != ScriptTokenKind.Assign) {
 				ScriptExprCompiler.emitVarGet(st, localSlot, upSlot, globalConst, tok.line);
-				ScriptExprCompiler.parsePrecedence(st, 1);
+				ScriptExprCompiler.parsePrecedence(st, PREC_ASSIGN);
 				st.emit(ScriptExprCompiler.compoundOpcode(opTok.kind), 0, 0, opTok.line);
 			} else {
-				ScriptExprCompiler.parsePrecedence(st, 1);
+				ScriptExprCompiler.parsePrecedence(st, PREC_ASSIGN);
 			}
 			ScriptExprCompiler.emitVarSet(st, localSlot, upSlot, globalConst, opTok.line);
 			return;
@@ -223,10 +226,10 @@ public class ScriptExprCompiler {
 			case ScriptTokenKind.KwNull:
 				st.emit(ScriptOpcode.LoadNull, 0, 0, tok.line);
 			case ScriptTokenKind.Minus:
-				ScriptExprCompiler.parsePrecedence(st, 9);
+				ScriptExprCompiler.parsePrecedence(st, PREC_UNARY);
 				st.emit(ScriptOpcode.Neg, 0, 0, tok.line);
 			case ScriptTokenKind.Bang:
-				ScriptExprCompiler.parsePrecedence(st, 9);
+				ScriptExprCompiler.parsePrecedence(st, PREC_UNARY);
 				st.emit(ScriptOpcode.Not, 0, 0, tok.line);
 			case ScriptTokenKind.Ident:
 				ScriptExprCompiler.compileIdentifier(st, tok, allowAssign);
@@ -296,7 +299,7 @@ public class ScriptExprCompiler {
 		if (allowAssign && ScriptExprCompiler.isAssignOp(st.peek(0).kind)) {
 			ScriptToken opTok = st.advance();
 			if (opTok.kind == ScriptTokenKind.Assign) {
-				ScriptExprCompiler.parsePrecedence(st, 1);
+				ScriptExprCompiler.parsePrecedence(st, PREC_ASSIGN);
 				st.emit(ScriptOpcode.SetIndex, 0, 0, opTok.line);
 			} else {
 				i64 keyTmp = st.allocTempSlot();
@@ -308,7 +311,7 @@ public class ScriptExprCompiler {
 				st.emit(ScriptOpcode.GetLocal, objTmp, 0, opTok.line);
 				st.emit(ScriptOpcode.GetLocal, keyTmp, 0, opTok.line);
 				st.emit(ScriptOpcode.GetIndex, 0, 0, opTok.line);
-				ScriptExprCompiler.parsePrecedence(st, 1);
+				ScriptExprCompiler.parsePrecedence(st, PREC_ASSIGN);
 				st.emit(ScriptExprCompiler.compoundOpcode(opTok.kind), 0, 0, opTok.line);
 				st.emit(ScriptOpcode.SetIndex, 0, 0, opTok.line);
 			}
@@ -318,11 +321,11 @@ public class ScriptExprCompiler {
 	}
 
 	/// Compiles an expression using Pratt precedence climbing driven by `TokenTable.infixPrecedence`.
-	public static void parsePrecedence(ScriptCompileState st, i64 minPrec) {
+	static void parsePrecedence(ScriptCompileState st, i64 minPrec) {
 		ScriptToken head = st.peek(0);
 		st.enterNesting(head.line, head.column);
 		try {
-			bool allowAssign = minPrec <= 1;
+			bool allowAssign = minPrec <= PREC_ASSIGN;
 			ScriptExprCompiler.parsePrefix(st, allowAssign);
 			while (true) {
 				ScriptToken opTok = st.peek(0);
@@ -391,7 +394,7 @@ public class ScriptExprCompiler {
 	}
 
 	/// Compiles a complete expression starting at the lowest precedence level.
-	public static void compileExpression(ScriptCompileState st) {
-		ScriptExprCompiler.parsePrecedence(st, 1);
+	static void compileExpression(ScriptCompileState st) {
+		ScriptExprCompiler.parsePrecedence(st, PREC_ASSIGN);
 	}
 }

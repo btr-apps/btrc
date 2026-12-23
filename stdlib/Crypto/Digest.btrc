@@ -1,9 +1,20 @@
-//! Digest: streaming cryptographic digest interface for `Library.Crypto`.
+//! Digest: streaming cryptographic digest interface and algorithm dispatch for `Library.Crypto`.
+
+import Library.Crypto.BLAKE2b;
+import Library.Crypto.Errors;
+import Library.Crypto.SHA256;
+import Library.Crypto.SHA512;
 
 /// Streaming cryptographic digest interface.
 public interface IDigest {
 	/// Absorbs `data` into the running digest state.
 	void update(MemoryRange<u8> data);
+
+	/// Absorbs the UTF-8 bytes of `text` into the running digest state.
+	void updateString(string text);
+
+	/// Finalizes the digest into `out` (must be at least `digestSize` bytes) and resets for reuse.
+	void finishInto(MemoryRange<u8> out);
 
 	/// Finalizes the digest and returns the resulting bytes without mutating future `reset()` calls.
 	MemoryRange<u8> finish();
@@ -12,8 +23,31 @@ public interface IDigest {
 	@realtime void reset();
 
 	/// Output digest length in bytes.
-	@realtime i64 digestSize();
+	@realtime @range(min = 1) i64 digestSize { get; }
 
 	/// Internal compression block size in bytes.
-	@realtime i64 blockSize();
+	@realtime @range(min = 1) i64 blockSize { get; }
+}
+
+/// Creates a fresh `IDigest` instance for the requested `HashAlgorithm`.
+public IDigest createDigest(HashAlgorithm algo) {
+	switch (algo) {
+		case HashAlgorithm.SHA256:
+			return SHA256();
+		case HashAlgorithm.SHA384:
+			return SHA384();
+		case HashAlgorithm.SHA512:
+			return SHA512();
+		case HashAlgorithm.BLAKE2b256:
+			return BLAKE2b(32);
+		case HashAlgorithm.BLAKE2b512:
+			return BLAKE2b(64);
+	}
+}
+
+/// Computes a one-shot digest of `data` using `algo`.
+public MemoryRange<u8> hashWith(HashAlgorithm algo, MemoryRange<u8> data) {
+	IDigest d = createDigest(algo);
+	d.update(data);
+	return d.finish();
 }

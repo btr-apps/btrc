@@ -1,36 +1,36 @@
-//! ScriptEngine: high-level sandboxed scripting facade with host callbacks and output capture.
+//! Engine: high-level sandboxed scripting facade with host callbacks and output capture.
 
-import Library.Scripting.ScriptBytecode;
-import Library.Scripting.ScriptCompiler;
-import Library.Scripting.ScriptPermissions;
-import Library.Scripting.ScriptVM;
-import Library.Scripting.ScriptValue;
+import Library.Scripting.Bytecode;
+import Library.Scripting.Compiler;
+import Library.Scripting.Permissions;
+import Library.Scripting.VM;
+import Library.Scripting.Value;
 
 /// High-level sandboxed scripting engine combining compilation, VM execution, globals, and host callbacks.
 public class ScriptEngine {
-	ScriptVM vm;
+	private ScriptVM vm;
 
 	/// Creates a scripting engine governed by `permissions` (defaults to `ScriptPermissions.standard()`).
 	public ScriptEngine(ScriptPermissions? permissions = null) {
 		self.vm = ScriptVM(permissions || ScriptPermissions.standard());
 	}
 
-	/// Active sandbox permissions policy.
-	@inline @noThrow public ScriptPermissions permissions { get => self.vm.permissions; }
+	/// Defensive copy of the active sandbox permissions policy.
+	public ScriptPermissions permissions { get => self.vm.permissions; }
 
 	/// Registers a first-class host callback callable from scripts under `name`.
 	public void registerHostFunction(string name, Function<ScriptValue(Vector<ScriptValue>)> callback) {
-		self.vm.hostFunctions[name] = callback;
+		self.vm.registerHostFunction(name, callback);
 	}
 
 	/// Defines or updates a global variable visible to scripts.
 	public void setGlobal(string name, ScriptValue value) {
-		self.vm.globals[name] = value;
+		self.vm.setGlobal(name, value);
 	}
 
 	/// Reads a global variable by `name`, or `null` if absent.
 	public ScriptValue? getGlobal(string name) {
-		return self.vm.globals[name];
+		return self.vm.getGlobal(name);
 	}
 
 	/// Compiles `source` into reusable bytecode without executing it.
@@ -56,14 +56,14 @@ public class ScriptEngine {
 
 	/// Returns all lines captured from script `print(...)` calls.
 	public Vector<string> output() {
-		return self.vm.output.clone();
+		return self.vm.output();
 	}
 
 	/// Clears the captured `print(...)` output buffer.
 	public void clearOutput() {
-		self.vm.output.clear();
+		self.vm.clearOutput();
 	}
 
 	/// Number of bytecode instructions executed during the most recent `run`/`eval`/`call`.
-	@inline @realtime public i64 instructionsUsed { get => self.vm.instructionsExecuted; }
+	@inline @realtime @range(min = 0) public i64 instructionsUsed { get => self.vm.instructionsExecuted; }
 }

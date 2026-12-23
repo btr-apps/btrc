@@ -1,49 +1,22 @@
 //! HMAC: RFC 2104 / RFC 4231 keyed-hash message authentication code parameterized by `HashAlgorithm`.
 
-import Library.Crypto.BLAKE2b;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 import Library.Crypto.Errors;
-import Library.Crypto.SHA256;
-import Library.Crypto.SHA512;
-
-/// Creates a fresh `IDigest` instance for the requested `HashAlgorithm`.
-public IDigest createDigest(HashAlgorithm algo) {
-	switch (algo) {
-		case HashAlgorithm.SHA256:
-			return SHA256();
-		case HashAlgorithm.SHA384:
-			return SHA384();
-		case HashAlgorithm.SHA512:
-			return SHA512();
-		case HashAlgorithm.BLAKE2b256:
-			return BLAKE2b(32);
-		case HashAlgorithm.BLAKE2b512:
-			return BLAKE2b(64);
-	}
-}
-
-/// Computes a one-shot digest of `data` using `algo`.
-public MemoryRange<u8> hashWith(HashAlgorithm algo, MemoryRange<u8> data) {
-	IDigest d = createDigest(algo);
-	d.update(data);
-	return d.finish();
-}
 
 /// Streaming and one-shot RFC 2104 HMAC supporting any `HashAlgorithm`.
 public class HMAC {
-	HashAlgorithm algorithm;
-	IDigest inner;
-	IDigest outer;
-	MemoryRange<u8> ipad;
-	MemoryRange<u8> opad;
-	Atomic<u64> wipeFence;
+	private IDigest inner;
+	private IDigest outer;
+	private MemoryRange<u8> ipad;
+	private MemoryRange<u8> opad;
+	private Atomic<u64> wipeFence;
 
 	/// Initializes a reusable HMAC context with `algo` and `key`.
 	public HMAC(HashAlgorithm algo, MemoryRange<u8> key) {
 		IDigest innerDigest = createDigest(algo);
 		IDigest outerDigest = createDigest(algo);
-		i64 blockLen = innerDigest.blockSize();
+		i64 blockLen = innerDigest.blockSize;
 		MemoryRange<u8> keyBlock = MemoryRange.allocate<u8>(blockLen);
 		if (key.length > blockLen) {
 			MemoryRange<u8> hashed = hashWith(algo, key);
@@ -59,7 +32,6 @@ public class HMAC {
 			opadBuf[i] = keyBlock[i] ^ 0x5c;
 		}
 		ConstantTime.wipe(keyBlock);
-		self.algorithm = algo;
 		self.inner = innerDigest;
 		self.outer = outerDigest;
 		self.ipad = ipadBuf;
@@ -97,9 +69,7 @@ public class HMAC {
 	}
 
 	/// Output MAC length in bytes.
-	@inline @realtime public i64 tagSize() {
-		return self.inner.digestSize();
-	}
+	@inline @realtime @range(min = 1) public i64 tagSize { get => self.inner.digestSize; }
 
 	/// Computes `HMAC(algo, key, message)` in one shot.
 	public static MemoryRange<u8> compute(HashAlgorithm algo, MemoryRange<u8> key, MemoryRange<u8> message) {

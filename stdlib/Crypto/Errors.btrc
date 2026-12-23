@@ -69,3 +69,15 @@ public enum SignatureScheme { Ed25519, ECDSAP256SHA256, RSAPKCS1v15SHA256, RSAPS
 @noThrow public string hashOid(HashAlgorithm algo) {
 	return schemeOid(hashAlgorithmName(algo));
 }
+
+/// Returns the ASN.1 OID string for `curve` from `SchemeTable`.
+@noThrow public string namedCurveOid(NamedCurve curve) {
+	switch (curve) {
+		case NamedCurve.X25519:
+			return schemeOid("X25519");
+		case NamedCurve.Ed25519:
+			return schemeOid("Ed25519");
+		case NamedCurve.P256:
+			return schemeOid("P256");
+	}
+}

@@ -1,12 +1,12 @@
-//! ScriptCompiler: statement, control-flow, function, and try/catch compiler for `Library.Scripting`.
+//! Compiler: statement, control-flow, function, and try/catch compiler for `Library.Scripting`.
 
+import Library.Scripting.Bytecode;
+import Library.Scripting.Error;
+import Library.Scripting.ExprCompiler;
+import Library.Scripting.Lexer;
 import Library.Scripting.OpcodeTable;
-import Library.Scripting.ScriptBytecode;
-import Library.Scripting.ScriptError;
-import Library.Scripting.ScriptExprCompiler;
-import Library.Scripting.ScriptLexer;
-import Library.Scripting.ScriptValue;
 import Library.Scripting.TokenTable;
+import Library.Scripting.Value;
 
 /// Compiles script source text into a `CompiledScript` bytecode artifact.
 public class ScriptCompiler {
@@ -31,7 +31,7 @@ public class ScriptCompiler {
 	}
 
 	/// Compiles a `{ ... }` block statement with its own lexical scope.
-	public static void compileBlock(ScriptCompileState st) {
+	static void compileBlock(ScriptCompileState st) {
 		ScriptToken brace = st.expect(ScriptTokenKind.LBrace, "expected '{'");
 		st.enterNesting(brace.line, brace.column);
 		try {
@@ -125,7 +125,7 @@ public class ScriptCompiler {
 		ScriptExprCompiler.compileExpression(st);
 		st.expect(ScriptTokenKind.RParen, "expected ')' after 'while' condition");
 		i64 exitJump = st.emit(ScriptOpcode.JumpIfFalse, 0, 0, kw.line);
-		LoopScope loop = LoopScope(loopStart, st.current.scopeDepth, st.current.tryDepth);
+		LoopScope loop = LoopScope(st.current.tryDepth);
 		st.current.loops.push(loop);
 		ScriptCompiler.compileBlock(st);
 		st.current.loops.pop();
@@ -176,7 +176,7 @@ public class ScriptCompiler {
 			st.emit(ScriptOpcode.SetLocal, itemSlot, 0, kw.line);
 			st.emit(ScriptOpcode.Pop, 0, 0, kw.line);
 
-			LoopScope loop = LoopScope(-1, st.current.scopeDepth, st.current.tryDepth);
+			LoopScope loop = LoopScope(st.current.tryDepth);
 			st.current.loops.push(loop);
 			ScriptCompiler.compileBlock(st);
 			st.current.loops.pop();
@@ -227,7 +227,7 @@ public class ScriptCompiler {
 		st.emit(ScriptOpcode.Jump, condStart, 0, kw.line);
 		st.current.fn.chunk.patchA(bodyJump, st.current.fn.chunk.length);
 
-		LoopScope loop = LoopScope(stepStart, st.current.scopeDepth, st.current.tryDepth);
+		LoopScope loop = LoopScope(st.current.tryDepth);
 		st.current.loops.push(loop);
 		ScriptCompiler.compileBlock(st);
 		st.current.loops.pop();

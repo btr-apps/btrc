@@ -1,25 +1,24 @@
 //! BLAKE2b: RFC 7693 cryptographic digest supporting 1..64 byte output and optional keying.
 
-import Library.Core.Bytes.{Bits, CodecOps};
+import Library.Core.Bytes.{Bits, CodecOps, Hex};
 import Library.Crypto.BLAKE2bTable;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 import Library.Crypto.Errors;
-import Library.Crypto.Hex;
 
 /// Streaming RFC 7693 BLAKE2b hasher (1..64 byte digest, optional 0..64 byte key).
 public class BLAKE2b implements IDigest {
-	MemoryRange<u64> h;
-	MemoryRange<u8> block;
-	MemoryRange<u64> v;
-	MemoryRange<u64> m;
-	MemoryRange<u8> savedKey;
-	Atomic<u64> wipeFence;
-	i64 outLen;
-	i64 keyLen;
-	i64 blockLen = 0;
-	u64 tLo = 0;
-	u64 tHi = 0;
+	private MemoryRange<u64> h;
+	private MemoryRange<u8> block;
+	private MemoryRange<u64> v;
+	private MemoryRange<u64> m;
+	private MemoryRange<u8> savedKey;
+	private Atomic<u64> wipeFence;
+	private i64 outLen;
+	private i64 keyLen;
+	private i64 blockLen = 0;
+	private u64 tLo = 0;
+	private u64 tHi = 0;
 
 	/// Creates a BLAKE2b hasher with `outLen` bytes (`1..64`) and optional `key` (`0..64` bytes).
 	public BLAKE2b(i64 outLen = 64, MemoryRange<u8>? key = null) {
@@ -74,14 +73,13 @@ public class BLAKE2b implements IDigest {
 	}
 
 	/// Configured digest output length in bytes (`1..64`).
-	@realtime public i64 digestSize() {
-		return self.outLen;
-	}
+	@realtime @range(min = 1) public i64 digestSize { get {
+		i64 len = self.outLen;
+		return len >= 1 ? len : 1;
+	} }
 
-	/// Returns `128`, the BLAKE2b block length in bytes.
-	@realtime public i64 blockSize() {
-		return 128;
-	}
+	/// BLAKE2b compression block length in bytes (`128`).
+	@realtime @range(min = 1) public i64 blockSize { get => 128; }
 
 	private void addCounter(u64 inc) {
 		u64 prev = self.tLo;
@@ -153,8 +151,16 @@ public class BLAKE2b implements IDigest {
 		}
 	}
 
-	/// Finalizes and returns the `outLen`-byte BLAKE2b digest, then resets for reuse.
-	public MemoryRange<u8> finish() {
+	/// Absorbs the UTF-8 bytes of `text` into the BLAKE2b state.
+	public void updateString(string text) {
+		self.update(text.toBytes());
+	}
+
+	/// Finalizes the digest into `out` (must be at least `digestSize` bytes) and resets for reuse.
+	public void finishInto(MemoryRange<u8> out) {
+		if (out.length < self.outLen) {
+			throw InvalidArgumentError(f"BLAKE2b output buffer must be at least {self.outLen} bytes");
+		}
 		self.addCounter(u64(self.blockLen));
 		self.block.fillRange(0, self.blockLen, 128 - self.blockLen);
 		self.compress(self.block, 0, true);
@@ -162,10 +168,15 @@ public class BLAKE2b implements IDigest {
 		for (i64 i = 0; i < 8; i += 1) {
 			CodecOps.writeU64LE(full, i * 8, self.h[i]);
 		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(self.outLen);
 		out.copyRange(0, full, 0, self.outLen);
 		ConstantTime.wipe(full);
 		self.reset();
+	}
+
+	/// Finalizes and returns the `outLen`-byte BLAKE2b digest, then resets for reuse.
+	public MemoryRange<u8> finish() {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(self.outLen);
+		self.finishInto(out);
 		return out;
 	}
 
@@ -174,6 +185,11 @@ public class BLAKE2b implements IDigest {
 		BLAKE2b hasher = BLAKE2b(outLen);
 		hasher.update(data);
 		return hasher.finish();
+	}
+
+	/// Computes an unkeyed BLAKE2b digest of the UTF-8 bytes of `text`.
+	public static MemoryRange<u8> hashString(string text, i64 outLen = 64) {
+		return BLAKE2b.hash(text.toBytes(), outLen);
 	}
 
 	/// Computes a keyed BLAKE2b MAC of `data` under `key` with output length `outLen` (`1..64`).
@@ -191,5 +207,10 @@ public class BLAKE2b implements IDigest {
 	/// Computes the lowercase hex unkeyed BLAKE2b digest of `data`.
 	public static string hashHex(MemoryRange<u8> data, i64 outLen = 64) {
 		return Hex.encode(BLAKE2b.hash(data, outLen));
+	}
+
+	/// Computes the lowercase hex unkeyed BLAKE2b digest of `text`.
+	public static string hashStringHex(string text, i64 outLen = 64) {
+		return Hex.encode(BLAKE2b.hashString(text, outLen));
 	}
 }

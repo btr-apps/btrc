@@ -1,29 +1,30 @@
-//! Keys: high-level Ed25519 `PublicKey`, `SigningKey`, and `TrustedKeys` key-ring management.
+//! Keys: high-level Ed25519 `Ed25519PublicKey`, `Ed25519SigningKey`, and `TrustedKeys` key-ring management.
 
+import Library.Core.Bytes.Hex;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Ed25519;
 import Library.Crypto.Errors;
-import Library.Crypto.Hex;
+import Library.Crypto.KeyPair;
 import Library.Crypto.SHA256;
 import Library.Crypto.SystemRandom;
 
 /// Immutable 32-byte Ed25519 public verification key.
-public class PublicKey {
-	MemoryRange<u8> raw;
+public class Ed25519PublicKey {
+	private MemoryRange<u8> raw;
 
 	/// Wraps a copy of a 32-byte Ed25519 public key.
-	public PublicKey(MemoryRange<u8> bytes) {
+	public Ed25519PublicKey(MemoryRange<u8> bytes) {
 		if (bytes.length != 32) {
-			throw InvalidKeyError("Ed25519 PublicKey must be 32 bytes");
+			throw InvalidKeyError("Ed25519PublicKey must be 32 bytes");
 		}
 		MemoryRange<u8> copy = MemoryRange.allocate<u8>(32);
 		copy.copyFrom(bytes);
 		self.raw = copy;
 	}
 
-	/// Decodes a 64-character hex string into an Ed25519 `PublicKey`.
-	public static PublicKey fromHex(string hex) {
-		return PublicKey(Hex.decode(hex));
+	/// Decodes a 64-character hex string into an `Ed25519PublicKey`.
+	public static Ed25519PublicKey fromHex(string hex) {
+		return Ed25519PublicKey(Hex.decode(hex));
 	}
 
 	/// Returns a defensive copy of the 32 raw public key bytes.
@@ -49,43 +50,56 @@ public class PublicKey {
 	}
 
 	/// Constant-time public key equality.
-	public bool operator ==(PublicKey other) {
+	public bool operator ==(Ed25519PublicKey other) {
 		return ConstantTime.equals(self.raw, other.raw);
 	}
 }
 
 /// Owned Ed25519 signing key that wipes its private seed automatically on destruction.
-public class SigningKey {
-	MemoryRange<u8> secretKey;
-	PublicKey pub;
-	Atomic<u64> wipeFence;
+public class Ed25519SigningKey {
+	private MemoryRange<u8> secretKey;
+	private Ed25519PublicKey pub;
+	private Atomic<u64> wipeFence;
 
-	SigningKey(MemoryRange<u8> sk64, PublicKey pub) {
+	Ed25519SigningKey(MemoryRange<u8> sk64, Ed25519PublicKey pub) {
 		self.secretKey = sk64;
 		self.pub = pub;
 		self.wipeFence = Atomic<u64>(0);
 	}
 
-	~SigningKey() {
+	~Ed25519SigningKey() {
 		ConstantTime.wipeWithFence(self.secretKey, self.wipeFence);
 	}
 
 	/// Generates a fresh Ed25519 signing key from `SystemRandom`.
-	public static SigningKey generate() {
+	public static Ed25519SigningKey generate() {
 		MemoryRange<u8> seed = SystemRandom.bytes(32);
-		SigningKey key = SigningKey.fromSeed(seed);
-		ConstantTime.wipe(seed);
-		return key;
+		try {
+			return Ed25519SigningKey.fromSeed(seed);
+		} finally {
+			ConstantTime.wipe(seed);
+		}
 	}
 
 	/// Derives an Ed25519 signing key deterministically from a 32-byte `seed`.
-	public static SigningKey fromSeed(MemoryRange<u8> seed) {
-		var (pubBytes, sk64) = Ed25519.keyPairFromSeed(seed);
-		return SigningKey(sk64, PublicKey(pubBytes));
+	public static Ed25519SigningKey fromSeed(MemoryRange<u8> seed) {
+		KeyPair kp = Ed25519.keyPairFromSeed(seed);
+		try {
+			Ed25519PublicKey pub = Ed25519PublicKey(kp.publicKey);
+			MemoryRange<u8> skCopy = kp.secretKey;
+			try {
+				return Ed25519SigningKey(skCopy, pub);
+			} catch (IError err) {
+				ConstantTime.wipe(skCopy);
+				throw err;
+			}
+		} finally {
+			kp.wipe();
+		}
 	}
 
-	/// Returns the corresponding `PublicKey`.
-	public PublicKey publicKey() {
+	/// Returns the corresponding `Ed25519PublicKey`.
+	@inline @realtime public Ed25519PublicKey publicKey() {
 		return self.pub;
 	}
 
@@ -95,20 +109,20 @@ public class SigningKey {
 	}
 }
 
-/// Labeled set of trusted Ed25519 `PublicKey` entries for signature verification.
+/// Labeled set of trusted `Ed25519PublicKey` entries for signature verification.
 public class TrustedKeys {
-	Map<string, PublicKey> entries;
+	private Map<string, Ed25519PublicKey> entries;
 
 	/// Creates an empty trusted key set.
 	public TrustedKeys() {
-		self.entries = Map<string, PublicKey>();
+		self.entries = Map<string, Ed25519PublicKey>();
 	}
 
 	/// Number of trusted keys currently registered.
-	@inline @realtime @range(min = 0) public i64 count { get => self.entries.length; }
+	@inline @realtime @range(min = 0) public i64 length { get => self.entries.length; }
 
 	/// Adds or replaces the trusted key associated with `label`.
-	public void add(string label, PublicKey key) {
+	public void add(string label, Ed25519PublicKey key) {
 		self.entries[label] = key;
 	}
 
@@ -118,17 +132,17 @@ public class TrustedKeys {
 	}
 
 	/// Looks up a trusted key by `label`, or returns `null`.
-	public PublicKey? get(string label) {
+	public Ed25519PublicKey? get(string label) {
 		return self.entries[label];
 	}
 
 	/// Looks up a trusted key by `label`, or returns `null`.
-	public PublicKey? operator [](string label) {
+	public Ed25519PublicKey? operator [](string label) {
 		return self.entries[label];
 	}
 
 	/// Whether `key` matches any trusted key in this set.
-	public bool contains(PublicKey key) {
+	public bool has(Ed25519PublicKey key) {
 		for label, v in self.entries {
 			if (v == key) {
 				return true;

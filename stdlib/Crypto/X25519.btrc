@@ -3,12 +3,13 @@
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.Field25519;
+import Library.Crypto.KeyPair;
 import Library.Crypto.SystemRandom;
 
 /// RFC 7748 X25519 elliptic-curve Diffie-Hellman key exchange.
 public class X25519 {
-	/// Raw RFC 7748 X25519 scalar multiplication `scalar * uCoord` (returns 32 bytes; does not reject zero).
-	public static MemoryRange<u8> scalarMultRaw(MemoryRange<u8> scalar, MemoryRange<u8> uCoord) {
+	/// Raw RFC 7748 X25519 scalar multiplication `scalar * uCoord` (internal; does not reject zero).
+	static MemoryRange<u8> scalarMultRaw(MemoryRange<u8> scalar, MemoryRange<u8> uCoord) {
 		if (scalar.length != 32) {
 			throw InvalidKeyError("X25519 scalar must be 32 bytes");
 		}
@@ -82,10 +83,14 @@ public class X25519 {
 		return X25519.scalarMultRaw(privateKey, base);
 	}
 
-	/// Generates a fresh `(privateKey, publicKey)` X25519 key pair using `SystemRandom`.
-	public static (MemoryRange<u8>, MemoryRange<u8>) generateKeyPair() {
+	/// Generates a fresh X25519 `KeyPair` (`publicKey`: 32 bytes, `secretKey`: 32 bytes) using `SystemRandom`.
+	public static KeyPair generateKeyPair() {
 		MemoryRange<u8> priv = SystemRandom.bytes(32);
-		MemoryRange<u8> pub = X25519.publicKey(priv);
-		return (priv, pub);
+		try {
+			MemoryRange<u8> pub = X25519.publicKey(priv);
+			return KeyPair(pub, priv);
+		} finally {
+			ConstantTime.wipe(priv);
+		}
 	}
 }

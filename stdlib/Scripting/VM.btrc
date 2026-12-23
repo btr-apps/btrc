@@ -1,33 +1,40 @@
-//! ScriptVM: stack-based sandboxed bytecode VM with exhaustive opcode dispatch and uncatchable budgets.
+//! VM: stack-based sandboxed bytecode VM with exhaustive opcode dispatch and uncatchable budgets.
 
-import Library.Core.Bytes.Ascii;
+import Library.Scripting.Builtins;
+import Library.Scripting.Bytecode;
+import Library.Scripting.Error;
 import Library.Scripting.OpcodeTable;
-import Library.Scripting.ScriptBuiltins;
-import Library.Scripting.ScriptBytecode;
-import Library.Scripting.ScriptError;
-import Library.Scripting.ScriptPermissions;
-import Library.Scripting.ScriptValue;
+import Library.Scripting.Permissions;
+import Library.Scripting.Value;
+
+const i64 VM_MIN_STACK_CAPACITY = 1024;
+const i64 VM_STACK_SLOTS_PER_FRAME = 32;
+const i64 VM_TRY_HANDLERS_PER_FRAME = 4;
+const i64 VM_BYTES_PER_MEMORY_UNIT = 64;
 
 /// Stack-based bytecode virtual machine enforcing strict instruction, call-depth, stack, and memory quotas.
 public class ScriptVM {
-	public ScriptPermissions permissions;
-	public Map<string, ScriptValue> globals;
-	public Map<string, Function<ScriptValue(Vector<ScriptValue>)>> hostFunctions;
-	public Vector<string> output;
-	public i64 instructionsExecuted = 0;
-	public i64 allocatedItems = 0;
-	Vector<CompiledFunction> functions;
-	Vector<ScriptClosure> closures;
-	Vector<ScriptValue> stack;
-	Vector<CallFrame> frames;
-	Vector<TryHandler> tryHandlers;
+	private ScriptPermissions perms;
+	private Map<string, ScriptValue> globalVars;
+	private Map<string, Function<ScriptValue(Vector<ScriptValue>)>> hostFns;
+	private Vector<string> outputLines;
+	private i64 executedCount = 0;
+	private i64 allocatedCount = 0;
+	private Vector<CompiledFunction> functions;
+	private Vector<ScriptClosure> closures;
+	private Vector<ScriptValue> stack;
+	private Vector<CallFrame> frames;
+	private Vector<TryHandler> tryHandlers;
 
-	/// Creates a VM configured with `permissions`.
+	/// Creates a VM configured with an isolated snapshot of `permissions`.
 	public ScriptVM(ScriptPermissions permissions) {
-		self.permissions = permissions;
-		self.globals = Map<string, ScriptValue>();
-		self.hostFunctions = Map<string, Function<ScriptValue(Vector<ScriptValue>)>>();
-		self.output = Vector<string>();
+		if (permissions.maxInstructions < 0 || permissions.maxCallDepth < 0 || permissions.maxMemoryItems < 0) {
+			throw InvalidArgumentError("ScriptPermissions quotas must be non-negative");
+		}
+		self.perms = permissions.clone();
+		self.globalVars = Map<string, ScriptValue>();
+		self.hostFns = Map<string, Function<ScriptValue(Vector<ScriptValue>)>>();
+		self.outputLines = Vector<string>();
 		self.functions = Vector<CompiledFunction>();
 		self.closures = Vector<ScriptClosure>();
 		self.stack = Vector<ScriptValue>();
@@ -35,20 +42,74 @@ public class ScriptVM {
 		self.tryHandlers = Vector<TryHandler>();
 	}
 
+	/// Defensive copy of the active sandbox permissions policy.
+	public ScriptPermissions permissions { get => self.perms.clone(); }
+
+	/// Number of bytecode instructions executed during the most recent `run`/`callFunction`.
+	@inline @realtime @range(min = 0) public i64 instructionsExecuted { get {
+		i64 count = self.executedCount;
+		return count >= 0 ? count : 0;
+	} }
+
+	/// Total allocated memory items charged against the sandbox budget.
+	@inline @realtime @range(min = 0) public i64 allocatedItems { get {
+		i64 count = self.allocatedCount;
+		return count >= 0 ? count : 0;
+	} }
+
+	/// Registers a first-class host callback callable from scripts under `name`.
+	public void registerHostFunction(string name, Function<ScriptValue(Vector<ScriptValue>)> callback) {
+		self.hostFns[name] = callback;
+	}
+
+	/// Whether a host callback is registered under `name`.
+	public bool hasHostFunction(string name) {
+		return self.hostFns.has(name);
+	}
+
+	/// Defines or updates a global variable visible to scripts.
+	public void setGlobal(string name, ScriptValue value) {
+		self.globalVars[name] = value;
+	}
+
+	/// Reads a global variable by `name`, or `null` if absent.
+	public ScriptValue? getGlobal(string name) {
+		return self.globalVars[name];
+	}
+
+	/// Whether a global variable named `name` is currently defined.
+	public bool hasGlobal(string name) {
+		return self.globalVars.has(name);
+	}
+
+	/// Returns a defensive copy of all lines captured from script `print(...)` calls.
+	public Vector<string> output() {
+		return self.outputLines.clone();
+	}
+
+	/// Clears the captured `print(...)` output buffer.
+	public void clearOutput() {
+		self.outputLines.clear();
+	}
+
 	private void chargeMemory(i64 items) {
-		self.allocatedItems += items;
-		if (self.allocatedItems > self.permissions.maxMemoryItems) {
-			throw ScriptBudgetError(f"memory item budget exceeded ({self.permissions.maxMemoryItems})");
+		if (items < 0) {
+			throw InvalidArgumentError("memory budget charge must be non-negative");
+		}
+		self.allocatedCount = Math.satAdd(self.allocatedCount, items);
+		if (self.allocatedCount > self.perms.maxMemoryItems) {
+			throw ScriptBudgetError(f"memory item budget exceeded ({self.perms.maxMemoryItems})");
 		}
 	}
 
 	private void chargeBytes(i64 byteCount) {
-		i64 units = (byteCount + 63) / 64;
+		i64 safeBytes = byteCount > 0 ? byteCount : 0;
+		i64 units = Math.satAdd(safeBytes, VM_BYTES_PER_MEMORY_UNIT - 1) / VM_BYTES_PER_MEMORY_UNIT;
 		self.chargeMemory(Math.max(1, units));
 	}
 
 	private void push(ScriptValue val) {
-		i64 stackCap = Math.max(1024, self.permissions.maxCallDepth * 32);
+		i64 stackCap = Math.max(VM_MIN_STACK_CAPACITY, Math.satMul(self.perms.maxCallDepth, VM_STACK_SLOTS_PER_FRAME));
 		if (self.stack.length >= stackCap) {
 			throw ScriptBudgetError(f"operand stack limit exceeded ({stackCap})");
 		}
@@ -90,8 +151,8 @@ public class ScriptVM {
 	}
 
 	private void pushCallFrame(ScriptClosure closure, Vector<ScriptValue> args, i64 line) {
-		if (self.frames.length >= self.permissions.maxCallDepth) {
-			throw ScriptBudgetError(f"call stack depth exceeded ({self.permissions.maxCallDepth})", line);
+		if (self.frames.length >= self.perms.maxCallDepth) {
+			throw ScriptBudgetError(f"call stack depth exceeded ({self.perms.maxCallDepth})", line);
 		}
 		CompiledFunction fn = self.functions[closure.funcIndex];
 		if (args.length != fn.arity) {
@@ -125,7 +186,7 @@ public class ScriptVM {
 				}
 				self.pushCallFrame(self.closures[closureId], args, line);
 			case ScriptData.Native(name):
-				Function<ScriptValue(Vector<ScriptValue>)>? hostFn = self.hostFunctions[name];
+				Function<ScriptValue(Vector<ScriptValue>)>? hostFn = self.hostFns[name];
 				if (hostFn != null) {
 					try {
 						self.push(hostFn(args));
@@ -136,7 +197,7 @@ public class ScriptVM {
 				}
 				if (ScriptBuiltins.isBuiltin(name)) {
 					try {
-						ScriptValue res = ScriptBuiltins.invoke(name, args, self.permissions, self.output, (i64 n) => {
+						ScriptValue res = ScriptBuiltins.invoke(name, args, self.perms, self.outputLines, (i64 n) => {
 							self.chargeMemory(n);
 						});
 						self.push(res);
@@ -176,7 +237,19 @@ public class ScriptVM {
 				self.raiseCatchable("integer division overflow", line);
 				return;
 			}
-			i64 res = op == ScriptOpcode.Add ? ai + bi : (op == ScriptOpcode.Sub ? ai - bi : (op == ScriptOpcode.Mul ? ai * bi : (op == ScriptOpcode.Div ? ai / bi : ai % bi)));
+			i64 res = 0;
+			switch (op) {
+				case ScriptOpcode.Add:
+					res = ai + bi;
+				case ScriptOpcode.Sub:
+					res = ai - bi;
+				case ScriptOpcode.Mul:
+					res = ai * bi;
+				case ScriptOpcode.Div:
+					res = ai / bi;
+				default:
+					res = ai % bi;
+			}
 			self.push(ScriptValue.ofInt(res));
 			return;
 		}
@@ -191,7 +264,17 @@ public class ScriptVM {
 				self.raiseCatchable("modulo requires integer operands", line);
 				return;
 			}
-			f64 res = op == ScriptOpcode.Add ? af + bf : (op == ScriptOpcode.Sub ? af - bf : (op == ScriptOpcode.Mul ? af * bf : af / bf));
+			f64 res = 0.0;
+			switch (op) {
+				case ScriptOpcode.Add:
+					res = af + bf;
+				case ScriptOpcode.Sub:
+					res = af - bf;
+				case ScriptOpcode.Mul:
+					res = af * bf;
+				default:
+					res = af / bf;
+			}
 			self.push(ScriptValue.ofFloat(res));
 			return;
 		}
@@ -204,21 +287,51 @@ public class ScriptVM {
 		if (a.isInt && b.isInt) {
 			i64 ai = a.asInt();
 			i64 bi = b.asInt();
-			bool res = op == ScriptOpcode.Lt ? ai < bi : (op == ScriptOpcode.Le ? ai <= bi : (op == ScriptOpcode.Gt ? ai > bi : ai >= bi));
+			bool res = false;
+			switch (op) {
+				case ScriptOpcode.Lt:
+					res = ai < bi;
+				case ScriptOpcode.Le:
+					res = ai <= bi;
+				case ScriptOpcode.Gt:
+					res = ai > bi;
+				default:
+					res = ai >= bi;
+			}
 			self.push(ScriptValue.ofBool(res));
 			return;
 		}
 		if (a.isNumber && b.isNumber) {
 			f64 af = a.asNumber();
 			f64 bf = b.asNumber();
-			bool res = op == ScriptOpcode.Lt ? af < bf : (op == ScriptOpcode.Le ? af <= bf : (op == ScriptOpcode.Gt ? af > bf : af >= bf));
+			bool res = false;
+			switch (op) {
+				case ScriptOpcode.Lt:
+					res = af < bf;
+				case ScriptOpcode.Le:
+					res = af <= bf;
+				case ScriptOpcode.Gt:
+					res = af > bf;
+				default:
+					res = af >= bf;
+			}
 			self.push(ScriptValue.ofBool(res));
 			return;
 		}
 		if (a.isText && b.isText) {
 			string aStr = a.asText();
 			string bStr = b.asText();
-			bool res = op == ScriptOpcode.Lt ? aStr < bStr : (op == ScriptOpcode.Le ? aStr <= bStr : (op == ScriptOpcode.Gt ? aStr > bStr : aStr >= bStr));
+			bool res = false;
+			switch (op) {
+				case ScriptOpcode.Lt:
+					res = aStr < bStr;
+				case ScriptOpcode.Le:
+					res = aStr <= bStr;
+				case ScriptOpcode.Gt:
+					res = aStr > bStr;
+				default:
+					res = aStr >= bStr;
+			}
 			self.push(ScriptValue.ofBool(res));
 			return;
 		}
@@ -264,7 +377,7 @@ public class ScriptVM {
 	}
 
 	private void executeSetIndex(i64 line) {
-		if (!self.permissions.allowMutation) {
+		if (!self.perms.allowMutation) {
 			throw ScriptSandboxError("index assignment is disallowed in read-only sandbox", line);
 		}
 		ScriptValue val = self.pop();
@@ -356,34 +469,34 @@ public class ScriptVM {
 				frame.closure.upvalues[inst.a].value = self.peek(0);
 			case ScriptOpcode.GetGlobal:
 				string name = chunk.constants[inst.a].asText();
-				ScriptValue? g = self.globals[name];
+				ScriptValue? g = self.globalVars[name];
 				if (g != null) {
 					self.push(g);
-				} else if (self.hostFunctions.has(name) || ScriptBuiltins.isBuiltin(name)) {
+				} else if (self.hostFns.has(name) || ScriptBuiltins.isBuiltin(name)) {
 					self.push(ScriptValue.ofNative(name));
 				} else {
 					self.raiseCatchable(f"undefined variable '{name}'", inst.line);
 				}
 			case ScriptOpcode.SetGlobal:
-				if (!self.permissions.allowMutation) {
+				if (!self.perms.allowMutation) {
 					throw ScriptSandboxError("global mutation is disallowed in read-only sandbox", inst.line);
 				}
 				string name = chunk.constants[inst.a].asText();
-				if (!self.globals.has(name)) {
+				if (!self.globalVars.has(name)) {
 					self.raiseCatchable(f"undefined variable '{name}'", inst.line);
 				} else {
-					self.globals[name] = self.peek(0);
+					self.globalVars[name] = self.peek(0);
 				}
 			case ScriptOpcode.DefineGlobal:
 				string name = chunk.constants[inst.a].asText();
-				if (self.globals.has(name)) {
-					if (!self.permissions.allowMutation) {
+				if (self.globalVars.has(name)) {
+					if (!self.perms.allowMutation) {
 						throw ScriptSandboxError(f"redefining existing global '{name}' is disallowed in read-only sandbox", inst.line);
 					}
 				} else {
 					self.chargeMemory(1);
 				}
-				self.globals[name] = self.pop();
+				self.globalVars[name] = self.pop();
 			case ScriptOpcode.Add:
 				self.executeBinaryArith(ScriptOpcode.Add, inst.line);
 			case ScriptOpcode.Sub:
@@ -474,7 +587,7 @@ public class ScriptVM {
 				self.unwindFrame(self.frames.length, frame.stackBase);
 				self.push(ret);
 			case ScriptOpcode.PushTry:
-				i64 maxHandlers = self.permissions.maxCallDepth * 4;
+				i64 maxHandlers = Math.satMul(self.perms.maxCallDepth, VM_TRY_HANDLERS_PER_FRAME);
 				if (self.tryHandlers.length >= maxHandlers) {
 					throw ScriptBudgetError(f"try handler depth exceeded ({maxHandlers})", inst.line);
 				}
@@ -511,9 +624,9 @@ public class ScriptVM {
 
 	private ScriptValue runFrames() {
 		while (self.frames.length > 0) {
-			self.instructionsExecuted += 1;
-			if (self.instructionsExecuted > self.permissions.maxInstructions) {
-				throw ScriptBudgetError(f"instruction budget exceeded ({self.permissions.maxInstructions})");
+			self.executedCount = Math.satAdd(self.executedCount, 1);
+			if (self.executedCount > self.perms.maxInstructions) {
+				throw ScriptBudgetError(f"instruction budget exceeded ({self.perms.maxInstructions})");
 			}
 			CallFrame frame = self.frames[self.frames.length - 1];
 			ScriptChunk chunk = frame.fn.chunk;
@@ -539,27 +652,39 @@ public class ScriptVM {
 		return ScriptValue.ofNull();
 	}
 
-	/// Verifies and executes a `CompiledScript` from its top-level entry point and returns its result.
+	/// Deep-clones, verifies, and executes a `CompiledScript` from its top-level entry point.
 	public ScriptValue run(CompiledScript script) {
-		script.verify();
+		Vector<CompiledFunction> cloned = Vector<CompiledFunction>(script.functions.length);
+		for fn in script.functions {
+			cloned.push(fn.clone());
+		}
+		CompiledScript verified = CompiledScript(cloned);
+		verified.verify();
 		i64 baseFunc = self.functions.length;
-		self.functions.extend(script.functions);
-		self.instructionsExecuted = 0;
+		self.functions.extend(cloned);
+		self.executedCount = 0;
 		self.stack.clear();
 		self.frames.clear();
 		self.tryHandlers.clear();
 		ScriptClosure entry = ScriptClosure(baseFunc, baseFunc, Vector<ScriptCell>());
-		self.pushCallFrame(entry, Vector<ScriptValue>(), 0);
+		try {
+			self.pushCallFrame(entry, Vector<ScriptValue>(), 0);
+		} catch (IError err) {
+			while (self.functions.length > baseFunc) {
+				self.functions.pop();
+			}
+			throw err;
+		}
 		return self.runFrames();
 	}
 
-	/// Invokes a named script function stored in `globals` with `args`.
+	/// Invokes a named script function stored in VM globals with `args`.
 	public ScriptValue callFunction(string fnName, Vector<ScriptValue> args) {
-		ScriptValue? found = self.globals[fnName];
+		ScriptValue? found = self.globalVars[fnName];
 		if (found == null) {
 			throw ScriptRuntimeError(f"undefined script function '{fnName}'");
 		}
-		self.instructionsExecuted = 0;
+		self.executedCount = 0;
 		self.stack.clear();
 		self.frames.clear();
 		self.tryHandlers.clear();

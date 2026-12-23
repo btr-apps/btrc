@@ -1,19 +1,18 @@
 //! SHA256: FIPS 180-4 SHA-256 streaming and one-shot digest with zero-allocation `reset()`.
 
-import Library.Core.Bytes.{Bits, CodecOps};
+import Library.Core.Bytes.{Bits, CodecOps, Hex};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
-import Library.Crypto.Hex;
 import Library.Crypto.SHA256Table;
 
 /// Streaming FIPS 180-4 SHA-256 hasher with preallocated state and zero-allocation `reset()`.
 public class SHA256 implements IDigest {
-	MemoryRange<u32> state;
-	MemoryRange<u8> block;
-	MemoryRange<u32> schedule;
-	Atomic<u64> wipeFence;
-	i64 blockLen = 0;
-	u64 totalBytes = 0;
+	private MemoryRange<u32> state;
+	private MemoryRange<u8> block;
+	private MemoryRange<u32> schedule;
+	private Atomic<u64> wipeFence;
+	private i64 blockLen = 0;
+	private u64 totalBytes = 0;
 
 	/// Creates a new SHA-256 hasher initialized to the FIPS 180-4 IV.
 	public SHA256() {
@@ -40,15 +39,11 @@ public class SHA256 implements IDigest {
 		self.totalBytes = 0;
 	}
 
-	/// Returns `32`, the SHA-256 digest length in bytes.
-	@realtime public i64 digestSize() {
-		return 32;
-	}
+	/// SHA-256 digest length in bytes (`32`).
+	@realtime @range(min = 1) public i64 digestSize { get => 32; }
 
-	/// Returns `64`, the SHA-256 compression block length in bytes.
-	@realtime public i64 blockSize() {
-		return 64;
-	}
+	/// SHA-256 compression block length in bytes (`64`).
+	@realtime @range(min = 1) public i64 blockSize { get => 64; }
 
 	private void compress(MemoryRange<u8> src, i64 offset) {
 		MemoryRange<u32> w = self.schedule;

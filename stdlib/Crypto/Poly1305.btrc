@@ -6,28 +6,28 @@ import Library.Crypto.Errors;
 
 /// Streaming RFC 8439 Poly1305 one-time MAC with constant-time 5x26-bit limb arithmetic.
 public class Poly1305 {
-	u64 r0;
-	u64 r1;
-	u64 r2;
-	u64 r3;
-	u64 r4;
-	u64 s1;
-	u64 s2;
-	u64 s3;
-	u64 s4;
-	u64 h0 = 0;
-	u64 h1 = 0;
-	u64 h2 = 0;
-	u64 h3 = 0;
-	u64 h4 = 0;
-	u64 pad0;
-	u64 pad1;
-	u64 pad2;
-	u64 pad3;
-	MemoryRange<u8> block;
-	Atomic<u64> wipeFence;
-	i64 blockLen = 0;
-	bool finished = false;
+	private u64 r0;
+	private u64 r1;
+	private u64 r2;
+	private u64 r3;
+	private u64 r4;
+	private u64 s1;
+	private u64 s2;
+	private u64 s3;
+	private u64 s4;
+	private u64 h0 = 0;
+	private u64 h1 = 0;
+	private u64 h2 = 0;
+	private u64 h3 = 0;
+	private u64 h4 = 0;
+	private u64 pad0;
+	private u64 pad1;
+	private u64 pad2;
+	private u64 pad3;
+	private MemoryRange<u8> block;
+	private Atomic<u64> wipeFence;
+	private i64 blockLen = 0;
+	private bool finished = false;
 
 	/// Creates a Poly1305 authenticator from a 32-byte one-time key (`r || s`).
 	public Poly1305(MemoryRange<u8> key) {
@@ -246,8 +246,11 @@ public class Poly1305 {
 		return tag;
 	}
 
+	/// Output MAC length in bytes (`16`).
+	@inline @realtime @range(min = 1) public i64 tagSize { get => 16; }
+
 	/// Computes the 16-byte Poly1305 tag over `data` under 32-byte one-time `key`.
-	public static MemoryRange<u8> mac(MemoryRange<u8> key, MemoryRange<u8> data) {
+	public static MemoryRange<u8> compute(MemoryRange<u8> key, MemoryRange<u8> data) {
 		Poly1305 p = Poly1305(key);
 		p.update(data);
 		return p.finish();
@@ -255,7 +258,7 @@ public class Poly1305 {
 
 	/// Verifies `expectedTag` over `data` in constant time.
 	public static bool verify(MemoryRange<u8> key, MemoryRange<u8> data, MemoryRange<u8> expectedTag) {
-		MemoryRange<u8> actual = Poly1305.mac(key, data);
+		MemoryRange<u8> actual = Poly1305.compute(key, data);
 		bool ok = ConstantTime.equals(actual, expectedTag);
 		ConstantTime.wipe(actual);
 		return ok;

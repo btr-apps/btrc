@@ -1,10 +1,14 @@
-//! ScriptPermissions: sandbox capability allowlist and execution resource budgets.
+//! Permissions: sandbox capability allowlist and execution resource budgets.
+
+const i64 DEFAULT_MAX_INSTRUCTIONS = 100000;
+const i64 DEFAULT_MAX_CALL_DEPTH = 64;
+const i64 DEFAULT_MAX_MEMORY_ITEMS = 10000;
 
 /// Sandbox policy governing instruction budgets, call depth, allocations, mutations, and builtins.
 public class ScriptPermissions {
-	public i64 maxInstructions = 100000;
-	public i64 maxCallDepth = 64;
-	public i64 maxMemoryItems = 10000;
+	public i64 maxInstructions = DEFAULT_MAX_INSTRUCTIONS;
+	public i64 maxCallDepth = DEFAULT_MAX_CALL_DEPTH;
+	public i64 maxMemoryItems = DEFAULT_MAX_MEMORY_ITEMS;
 	public bool allowMutation = true;
 	public bool allowAllBuiltins = true;
 	public Set<string> allowedBuiltins;
@@ -21,8 +25,11 @@ public class ScriptPermissions {
 		return ScriptPermissions();
 	}
 
-	/// Strict sandbox profile with explicit resource quotas and an empty builtin allowlist (opt-in only).
+	/// Strict sandbox profile with explicit non-negative resource quotas and an empty builtin allowlist (opt-in only).
 	public static ScriptPermissions strict(i64 maxInstructions, i64 maxCallDepth, i64 maxMemoryItems) {
+		if (maxInstructions < 0 || maxCallDepth < 0 || maxMemoryItems < 0) {
+			throw InvalidArgumentError("ScriptPermissions quotas must be non-negative");
+		}
 		ScriptPermissions p = ScriptPermissions();
 		p.maxInstructions = maxInstructions;
 		p.maxCallDepth = maxCallDepth;
@@ -36,6 +43,23 @@ public class ScriptPermissions {
 		ScriptPermissions p = ScriptPermissions();
 		p.allowMutation = false;
 		return p;
+	}
+
+	/// Returns an independent deep copy of this sandbox permissions policy.
+	public ScriptPermissions clone() {
+		ScriptPermissions copy = ScriptPermissions();
+		copy.maxInstructions = self.maxInstructions;
+		copy.maxCallDepth = self.maxCallDepth;
+		copy.maxMemoryItems = self.maxMemoryItems;
+		copy.allowMutation = self.allowMutation;
+		copy.allowAllBuiltins = self.allowAllBuiltins;
+		for name in self.allowedBuiltins {
+			copy.allowedBuiltins.add(name);
+		}
+		for name in self.deniedBuiltins {
+			copy.deniedBuiltins.add(name);
+		}
+		return copy;
 	}
 
 	/// Explicitly allows calling built-in function `name`.

@@ -282,7 +282,7 @@ import Library.Net.Url;
 import Library.Net.MimeType;
 import Library.Net.HttpStatus;
 import Library.Crypto.SHA256;
-import Library.Scripting.ScriptEngine;
+import Library.Scripting.Engine;
 
 void main() {
 	// All five Step 16 stdlib packages linked and running together cleanly.
@@ -318,7 +318,7 @@ void main() {
 
     def test_crypto_and_scripting_round1_hardening(self):
         lines = _run(r"""import Library.Crypto.{Channel, Errors};
-import Library.Scripting.{OpcodeTable, ScriptBytecode, ScriptEngine, ScriptError, ScriptPermissions, ScriptVM, ScriptValue};
+import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions, VM, Value};
 
 void main() {
 	// 1. SecureChannel rejects replay via second acceptPeerHeader() call.
@@ -453,7 +453,7 @@ import Library.Core.Pools.BufferPool;
 import Library.Core.Collections.Deque;
 import Library.Core.Collections.WeightedCache;
 import Library.Net.Http;
-import Library.Scripting.{OpcodeTable, ScriptBytecode, ScriptEngine, ScriptError, ScriptPermissions, ScriptVM};
+import Library.Scripting.{Bytecode, Engine, Error, OpcodeTable, Permissions, VM};
 
 void main() {
 	// 1. BufferPool rejects sliced asBytes() and sliced reinterpret<u8>(), accepts full allocation.

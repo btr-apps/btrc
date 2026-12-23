@@ -1,4 +1,4 @@
 //! Windows CSPRNG backend template (`BCryptGenRandom`).
 
-@render("file", body = "//! Generated Windows CSPRNG backend (`BCryptGenRandom`).\n\nimport Library.Crypto.Errors;\nimport Library.Crypto.RawRandomWindows;\n\n/// Fills `out` with OS cryptographic randomness via `BCryptGenRandom`.\npublic void fillPlatformRandom(MemoryRange<u8> out) {{\n\tif (out.length > 0) {{\n\t\ttry {{\n\t\t\tBCryptGenRandom(null, out, u32(BCRYPT_USE_SYSTEM_PREFERRED_RNG()));\n\t\t}} catch (PlatformError e) {{\n\t\t\tthrow RandomSourceError(e.message());\n\t\t}}\n\t}}\n}}\n")
+@render("file", body = "//! Generated Windows CSPRNG backend (`BCryptGenRandom`).\n\nimport Library.Crypto.Errors;\nimport Library.Crypto.RawRandomWindows;\n\n/// Fills `out` with OS cryptographic randomness via `BCryptGenRandom`.\nvoid fillPlatformRandom(MemoryRange<u8> out) {{\n\tif (out.length > 0) {{\n\t\ttry {{\n\t\t\tBCryptGenRandom(null, out, u32(BCRYPT_USE_SYSTEM_PREFERRED_RNG()));\n\t\t}} catch (PlatformError e) {{\n\t\t\tthrow RandomSourceError(e.message());\n\t\t}}\n\t}}\n}}\n")
 render file;

@@ -1,10 +1,9 @@
 //! RSA: RFC 8017 RSASSA-PKCS1-v1_5 and RSASSA-PSS (SHA-256 / MGF1-SHA256) over `BigInt`.
 
-import Library.Core.Bytes.CodecOps;
+import Library.Core.Bytes.{CodecOps, Hex};
 import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
-import Library.Crypto.Hex;
 import Library.Crypto.SHA256;
 import Library.Crypto.SystemRandom;
 
@@ -21,35 +20,47 @@ i64 validateRsaModulusAndExponent(BigInt n, BigInt e) {
 
 /// RSA public key `(n, e)`.
 public class RSAPublicKey {
-	public BigInt n;
-	public BigInt e;
-	public i64 modulusBytes;
+	private BigInt modulus;
+	private BigInt exponent;
+	private i64 modBytes;
 
 	/// Creates a validated RSA public key from modulus `n` and public exponent `e`.
 	public RSAPublicKey(BigInt n, BigInt e) {
-		self.modulusBytes = validateRsaModulusAndExponent(n, e);
-		self.n = n;
-		self.e = e;
+		self.modBytes = validateRsaModulusAndExponent(n, e);
+		self.modulus = n;
+		self.exponent = e;
 	}
+
+	/// RSA modulus `n`.
+	@inline @realtime public BigInt n { get => self.modulus; }
+
+	/// RSA public exponent `e`.
+	@inline @realtime public BigInt e { get => self.exponent; }
+
+	/// Modulus size in bytes.
+	@inline @realtime @range(min = 1) public i64 modulusBytes { get {
+		i64 len = self.modBytes;
+		return len >= 1 ? len : 1;
+	} }
 
 	/// Constructs an `RSAPublicKey` from hexadecimal modulus and exponent strings.
 	public static RSAPublicKey fromHex(string nHex, string eHex) {
 		return RSAPublicKey(BigInt.fromHex(nHex), BigInt.fromHex(eHex));
 	}
 
-	/// Computes `x^e mod n`.
-	public BigInt rawVerify(BigInt sigInt) {
-		return sigInt.modPow(self.e, self.n);
+	/// Computes `x^e mod n` (internal padded-scheme primitive).
+	BigInt rawVerify(BigInt sigInt) {
+		return sigInt.modPow(self.exponent, self.modulus);
 	}
 }
 
 /// RSA private key `(n, e, d)` that uses constant-time exponentiation and wipes `d` on destruction.
 public class RSAPrivateKey {
-	public BigInt n;
-	public BigInt e;
+	private BigInt modulus;
+	private BigInt exponent;
 	private BigInt d;
-	public i64 modulusBytes;
-	Atomic<u64> wipeFence;
+	private i64 modBytes;
+	private Atomic<u64> wipeFence;
 
 	/// Creates an RSA private key from modulus `n`, public exponent `e`, and private exponent `d`.
 	public RSAPrivateKey(BigInt n, BigInt e, BigInt d) {
@@ -57,16 +68,28 @@ public class RSAPrivateKey {
 		if (d.isZero || d.compare(n) >= 0) {
 			throw InvalidKeyError("RSA private exponent must satisfy 1 <= d < n");
 		}
-		self.n = n;
-		self.e = e;
+		self.modulus = n;
+		self.exponent = e;
 		self.d = d.add(BigInt.zero());
-		self.modulusBytes = modBytes;
+		self.modBytes = modBytes;
 		self.wipeFence = Atomic<u64>(0);
 	}
 
 	~RSAPrivateKey() {
 		self.d.wipeWithFence(self.wipeFence);
 	}
+
+	/// RSA modulus `n`.
+	@inline @realtime public BigInt n { get => self.modulus; }
+
+	/// RSA public exponent `e`.
+	@inline @realtime public BigInt e { get => self.exponent; }
+
+	/// Modulus size in bytes.
+	@inline @realtime @range(min = 1) public i64 modulusBytes { get {
+		i64 len = self.modBytes;
+		return len >= 1 ? len : 1;
+	} }
 
 	/// Constructs an `RSAPrivateKey` from hexadecimal `(n, e, d)` strings.
 	public static RSAPrivateKey fromHex(string nHex, string eHex, string dHex) {
@@ -75,12 +98,12 @@ public class RSAPrivateKey {
 
 	/// Extracts the corresponding `RSAPublicKey`.
 	public RSAPublicKey publicKey() {
-		return RSAPublicKey(self.n, self.e);
+		return RSAPublicKey(self.modulus, self.exponent);
 	}
 
-	/// Computes `m^d mod n` in constant time with fixed modulus bit width.
-	public BigInt rawSign(BigInt msgInt) {
-		return msgInt.modPowConstantTime(self.d, self.n, self.n.bitLength);
+	/// Computes `m^d mod n` in constant time with fixed modulus bit width (internal padded-scheme primitive).
+	BigInt rawSign(BigInt msgInt) {
+		return msgInt.modPowConstantTime(self.d, self.modulus, self.modulus.bitLength);
 	}
 }
 
@@ -105,8 +128,8 @@ public class RSA {
 		return em;
 	}
 
-	/// RFC 8017 §B.2.1 MGF1 mask generation function over SHA-256.
-	public static MemoryRange<u8> mgf1Sha256(MemoryRange<u8> seed, i64 maskLen) {
+	/// RFC 8017 §B.2.1 MGF1 mask generation function over SHA-256 (internal PSS primitive).
+	private static MemoryRange<u8> mgf1Sha256(MemoryRange<u8> seed, i64 maskLen) {
 		if (maskLen < 0) {
 			throw InvalidArgumentError("MGF1 mask length must be non-negative");
 		}

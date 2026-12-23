@@ -1,4 +1,4 @@
 //! Web CSPRNG backend template (`WebCrypto.getRandomValues` in 65536-byte chunks).
 
-@render("file", body = "//! Generated Web CSPRNG backend (`WebCrypto.getRandomValues`).\n\nimport Library.Crypto.RawRandomWeb;\n\n/// Fills `out` with browser cryptographic randomness via `WebCrypto.getRandomValues` (<= 65536 bytes per call).\npublic void fillPlatformRandom(MemoryRange<u8> out) {{\n\ti64 offset = 0;\n\twhile (offset < out.length) {{\n\t\ti64 chunk = out.length - offset;\n\t\tif (chunk > 65536) {{\n\t\t\tchunk = 65536;\n\t\t}}\n\t\tWebCrypto_getRandomValues(out.slice(offset, chunk));\n\t\toffset += chunk;\n\t}}\n}}\n")
+@render("file", body = "//! Generated Web CSPRNG backend (`WebCrypto.getRandomValues`).\n\nimport Library.Crypto.RawRandomWeb;\n\n/// Fills `out` with browser cryptographic randomness via `WebCrypto.getRandomValues` (<= 65536 bytes per call).\nvoid fillPlatformRandom(MemoryRange<u8> out) {{\n\ti64 offset = 0;\n\twhile (offset < out.length) {{\n\t\ti64 chunk = out.length - offset;\n\t\tif (chunk > 65536) {{\n\t\t\tchunk = 65536;\n\t\t}}\n\t\tWebCrypto_getRandomValues(out.slice(offset, chunk));\n\t\toffset += chunk;\n\t}}\n}}\n")
 render file;

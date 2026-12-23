@@ -5,20 +5,20 @@ import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 
 /// Element of the prime field GF(2^255 - 19) represented as 10 alternating 26/25-bit `i64` limbs.
-public class Field25519 {
-	public i64 h0;
-	public i64 h1;
-	public i64 h2;
-	public i64 h3;
-	public i64 h4;
-	public i64 h5;
-	public i64 h6;
-	public i64 h7;
-	public i64 h8;
-	public i64 h9;
+class Field25519 {
+	i64 h0;
+	i64 h1;
+	i64 h2;
+	i64 h3;
+	i64 h4;
+	i64 h5;
+	i64 h6;
+	i64 h7;
+	i64 h8;
+	i64 h9;
 
 	/// Creates a field element from 10 explicit limbs.
-	public Field25519(i64 h0, i64 h1, i64 h2, i64 h3, i64 h4, i64 h5, i64 h6, i64 h7, i64 h8, i64 h9) {
+	Field25519(i64 h0, i64 h1, i64 h2, i64 h3, i64 h4, i64 h5, i64 h6, i64 h7, i64 h8, i64 h9) {
 		self.h0 = h0;
 		self.h1 = h1;
 		self.h2 = h2;
@@ -32,17 +32,17 @@ public class Field25519 {
 	}
 
 	/// Additive identity `0`.
-	public static Field25519 zero() {
+	static Field25519 zero() {
 		return Field25519(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 	}
 
 	/// Multiplicative identity `1`.
-	public static Field25519 one() {
+	static Field25519 one() {
 		return Field25519(1, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 	}
 
 	/// Constructs a small non-negative field element `v` (`0 <= v < 2^25`).
-	public static Field25519 fromSmall(i64 v) {
+	static Field25519 fromSmall(i64 v) {
 		return Field25519(v, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 	}
 
@@ -100,7 +100,7 @@ public class Field25519 {
 	}
 
 	/// Decodes 32 little-endian bytes (ignoring bit 255 per RFC 7748 / RFC 8032).
-	public static Field25519 fromBytes(MemoryRange<u8> s) {
+	static Field25519 fromBytes(MemoryRange<u8> s) {
 		if (s.length != 32) {
 			throw InvalidKeyError("Field25519 byte encoding must be 32 bytes");
 		}
@@ -118,47 +118,47 @@ public class Field25519 {
 	}
 
 	/// Field addition `self + other`.
-	public Field25519 operator +(Field25519 other) {
+	Field25519 operator +(Field25519 other) {
 		return self.add(other);
 	}
 
 	/// Field subtraction `self - other`.
-	public Field25519 operator -(Field25519 other) {
+	Field25519 operator -(Field25519 other) {
 		return self.sub(other);
 	}
 
 	/// Field negation `-self`.
-	public Field25519 operator -() {
+	Field25519 operator -() {
 		return self.neg();
 	}
 
 	/// Field multiplication `self * other` modulo `2^255 - 19`.
-	public Field25519 operator *(Field25519 other) {
+	Field25519 operator *(Field25519 other) {
 		return self.mul(other);
 	}
 
 	/// Constant-time field equality `self == other (mod p)`.
-	public bool operator ==(Field25519 other) {
+	bool operator ==(Field25519 other) {
 		return self.equals(other);
 	}
 
 	/// Field addition `self + other`.
-	public Field25519 add(Field25519 other) {
+	Field25519 add(Field25519 other) {
 		return Field25519(self.h0 + other.h0, self.h1 + other.h1, self.h2 + other.h2, self.h3 + other.h3, self.h4 + other.h4, self.h5 + other.h5, self.h6 + other.h6, self.h7 + other.h7, self.h8 + other.h8, self.h9 + other.h9);
 	}
 
 	/// Field subtraction `self - other`.
-	public Field25519 sub(Field25519 other) {
+	Field25519 sub(Field25519 other) {
 		return Field25519(self.h0 - other.h0, self.h1 - other.h1, self.h2 - other.h2, self.h3 - other.h3, self.h4 - other.h4, self.h5 - other.h5, self.h6 - other.h6, self.h7 - other.h7, self.h8 - other.h8, self.h9 - other.h9);
 	}
 
 	/// Field negation `-self`.
-	public Field25519 neg() {
+	Field25519 neg() {
 		return Field25519(-self.h0, -self.h1, -self.h2, -self.h3, -self.h4, -self.h5, -self.h6, -self.h7, -self.h8, -self.h9);
 	}
 
 	/// Field multiplication `self * other` modulo `2^255 - 19`.
-	public Field25519 mul(Field25519 g) {
+	Field25519 mul(Field25519 g) {
 		i64 f0 = self.h0;
 		i64 f1 = self.h1;
 		i64 f2 = self.h2;
@@ -212,12 +212,12 @@ public class Field25519 {
 	}
 
 	/// Multiplies by the small X25519 curve constant `a24 = 121665`.
-	public Field25519 mul121665() {
+	Field25519 mul121665() {
 		return Field25519.carryReduce(self.h0 * 121665, self.h1 * 121665, self.h2 * 121665, self.h3 * 121665, self.h4 * 121665, self.h5 * 121665, self.h6 * 121665, self.h7 * 121665, self.h8 * 121665, self.h9 * 121665);
 	}
 
 	/// Field squaring `self^2` modulo `2^255 - 19`.
-	public Field25519 sq() {
+	Field25519 sq() {
 		return self.mul(self);
 	}
 
@@ -245,19 +245,19 @@ public class Field25519 {
 	}
 
 	/// Computes `self^(2^255 - 21) = self^(-1) mod p` (`0 -> 0`).
-	public Field25519 inv() {
+	Field25519 inv() {
 		var (t7, z11) = self.pow2250();
 		return t7.sqN(5).mul(z11);
 	}
 
 	/// Computes `self^(2^252 - 3) = self^((p - 5) / 8) mod p` for Ed25519 square roots.
-	public Field25519 pow22523() {
+	Field25519 pow22523() {
 		var (t7, _) = self.pow2250();
 		return t7.sqN(2).mul(self);
 	}
 
 	/// Constant-time conditional swap of `(a, b)` when `swap & 1 == 1`.
-	public static (Field25519, Field25519) cswap(i64 swap, Field25519 a, Field25519 b) {
+	static (Field25519, Field25519) cswap(i64 swap, Field25519 a, Field25519 b) {
 		var (a0, b0) = ConstantTime.cswapI64(swap, a.h0, b.h0);
 		var (a1, b1) = ConstantTime.cswapI64(swap, a.h1, b.h1);
 		var (a2, b2) = ConstantTime.cswapI64(swap, a.h2, b.h2);
@@ -272,7 +272,7 @@ public class Field25519 {
 	}
 
 	/// Encodes this field element canonically in `[0, 2^255 - 20]` as 32 little-endian bytes.
-	public MemoryRange<u8> toBytes() {
+	MemoryRange<u8> toBytes() {
 		// Step 1: reduce into signed small limbs in (-0.52 * 2^255, +0.52 * 2^255).
 		Field25519 red = Field25519.carryReduce(self.h0, self.h1, self.h2, self.h3, self.h4, self.h5, self.h6, self.h7, self.h8, self.h9);
 		// Step 2: add p = 2^255 - 19 so the value is guaranteed positive, then floor-carry propagate.
@@ -429,23 +429,23 @@ public class Field25519 {
 	}
 
 	/// Returns `1` if the canonical representative of `self` is odd ("negative" in Ed25519), else `0`.
-	public u8 isNegative() {
+	u8 isNegative() {
 		MemoryRange<u8> bytes = self.toBytes();
 		return bytes[0] & 1;
 	}
 
-	/// Returns `true` if `self == 0 (mod p)` in constant time.
-	public bool isZero() {
+	/// Whether `self == 0 (mod p)` in constant time.
+	bool isZero { get {
 		MemoryRange<u8> bytes = self.toBytes();
 		u8 acc = 0;
 		for b in bytes {
 			acc = acc | b;
 		}
 		return ConstantTime.isZeroU8(acc) == 1;
-	}
+	} }
 
 	/// Constant-time field equality `self == other (mod p)`.
-	public bool equals(Field25519 other) {
-		return self.sub(other).isZero();
+	bool equals(Field25519 other) {
+		return self.sub(other).isZero;
 	}
 }

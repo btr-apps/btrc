@@ -4,10 +4,12 @@ import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.HMAC;
 
+const i64 HKDF_MAX_BLOCKS = 255;
+
 /// RFC 5869 HKDF parameterized by `HashAlgorithm`.
 public class HKDF {
-	/// HKDF-Extract: derives a fixed-length pseudorandom key from `salt` and input keying material `ikm`.
-	public static MemoryRange<u8> extract(HashAlgorithm algo, MemoryRange<u8> salt, MemoryRange<u8> ikm) {
+	/// HKDF-Extract: derives a fixed-length pseudorandom key from input keying material `ikm` and `salt`.
+	public static MemoryRange<u8> extract(HashAlgorithm algo, MemoryRange<u8> ikm, MemoryRange<u8> salt) {
 		if (salt.length == 0) {
 			MemoryRange<u8> zeroSalt = MemoryRange.allocate<u8>(hashDigestSize(algo));
 			return HMAC.compute(algo, zeroSalt, ikm);
@@ -21,7 +23,7 @@ public class HKDF {
 		if (prk.length < hashLen) {
 			throw InvalidKeyError("HKDF PRK must be at least HashLen bytes");
 		}
-		if (length < 0 || length > 255 * hashLen) {
+		if (length < 0 || length > HKDF_MAX_BLOCKS * hashLen) {
 			throw InvalidArgumentError("HKDF output length out of range (0..255*HashLen)");
 		}
 		MemoryRange<u8> okm = MemoryRange.allocate<u8>(length);
@@ -57,7 +59,7 @@ public class HKDF {
 
 	/// One-shot HKDF-Extract followed by HKDF-Expand, wiping the intermediate PRK even on error.
 	public static MemoryRange<u8> deriveKey(HashAlgorithm algo, MemoryRange<u8> ikm, MemoryRange<u8> salt, MemoryRange<u8> info, i64 length) {
-		MemoryRange<u8> prk = HKDF.extract(algo, salt, ikm);
+		MemoryRange<u8> prk = HKDF.extract(algo, ikm, salt);
 		try {
 			return HKDF.expand(algo, prk, info, length);
 		} finally {
