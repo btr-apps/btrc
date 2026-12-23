@@ -1,0 +1,208 @@
+//! QoiCodec: pure-btrc Quite OK Image (QOI v1.0) lossless encoder and decoder.
+
+import Library.Core.Bytes.Bytes;
+import Library.Media.{ColorTables, Image, ImageHeaders, PixelTables};
+
+/// QOI v1.0 wire constants.
+const u32 QOI_MAGIC = 0x716F6966;
+const i64 QOI_MAX_RUN = 62;
+const u8 QOI_TAG_MASK = 0xC0;
+
+/// QOI v1.0 chunk opcodes and tag prefixes.
+public enum QoiOp : u8 { Index = 0x00, Diff = 0x40, Luma = 0x80, Run = 0xC0, Rgb = 0xFE, Rgba = 0xFF }
+
+/// Pure-btrc QOI lossless image encoder and decoder backed by generated `QoiHeader` and `QoiEndMarker`.
+public class QoiCodec {
+	@inline @realtime private static i64 colorHash(u8 r, u8 g, u8 b, u8 a) {
+		return (i64(r) * 3 + i64(g) * 5 + i64(b) * 7 + i64(a) * 11) & 63;
+	}
+
+	/// Encodes an `RGB8` or `RGBA8` `ImageBuffer` into a QOI v1.0 byte stream.
+	public static MemoryRange<u8> encode(ImageBuffer img) {
+		u8 channels = 4;
+		if (img.format == PixelFormat.RGBA8) {
+			channels = 4;
+		} else if (img.format == PixelFormat.RGB8) {
+			channels = 3;
+		} else {
+			throw InvalidArgumentError("QoiCodec.encode supports RGB8 and RGBA8");
+		}
+		i64 ch = i64(channels);
+		i64 pixelBytes = ImageBuffer.checkedByteSize(img.width, img.height, ch);
+		u8 csFlag = colorSpaceIsLinear(img.colorSpace) ? u8(1) : u8(0);
+		QoiHeader hdr = QoiHeader(QOI_MAGIC, u32(img.width), u32(img.height), channels, csFlag);
+		i64 totalPixels = img.width * img.height;
+		ByteBuffer out = ByteBuffer(QoiHeader.byteSize() + pixelBytes + QoiEndMarker.byteSize());
+		out.writeBytes(hdr.encode());
+
+		MemoryRange<u8> table = MemoryRange.allocate<u8>(256);
+		u8 pr = 0;
+		u8 pg = 0;
+		u8 pb = 0;
+		u8 pa = 255;
+		i64 run = 0;
+
+		for (i64 i = 0; i < totalPixels; i += 1) {
+			i64 off = i * ch;
+			u8 r = img.bytes[off];
+			u8 g = img.bytes[off + 1];
+			u8 b = img.bytes[off + 2];
+			u8 a = ch == 4 ? img.bytes[off + 3] : u8(255);
+
+			if (r == pr && g == pg && b == pb && a == pa) {
+				run += 1;
+				if (run == QOI_MAX_RUN || i == totalPixels - 1) {
+					out.pushU8(u8(u8(QoiOp.Run) | u8(run - 1)));
+					run = 0;
+				}
+			} else {
+				if (run > 0) {
+					out.pushU8(u8(u8(QoiOp.Run) | u8(run - 1)));
+					run = 0;
+				}
+				i64 hIdx = QoiCodec.colorHash(r, g, b, a) * 4;
+				if (table[hIdx] == r && table[hIdx + 1] == g && table[hIdx + 2] == b && table[hIdx + 3] == a) {
+					out.pushU8(u8(hIdx >> 2));
+				} else {
+					table[hIdx] = r;
+					table[hIdx + 1] = g;
+					table[hIdx + 2] = b;
+					table[hIdx + 3] = a;
+					if (a == pa) {
+						i32 vr = i32(i8(u8(r - pr)));
+						i32 vg = i32(i8(u8(g - pg)));
+						i32 vb = i32(i8(u8(b - pb)));
+						i32 vgR = vr - vg;
+						i32 vgB = vb - vg;
+						if (vr > -3 && vr < 2 && vg > -3 && vg < 2 && vb > -3 && vb < 2) {
+							out.pushU8(u8(i32(u8(QoiOp.Diff)) | ((vr + 2) << 4) | ((vg + 2) << 2) | (vb + 2)));
+						} else if (vgR > -9 && vgR < 8 && vg > -33 && vg < 32 && vgB > -9 && vgB < 8) {
+							out.pushU8(u8(i32(u8(QoiOp.Luma)) | (vg + 32)));
+							out.pushU8(u8(((vgR + 8) << 4) | (vgB + 8)));
+						} else {
+							out.pushU8(u8(QoiOp.Rgb));
+							out.pushU8(r);
+							out.pushU8(g);
+							out.pushU8(b);
+						}
+					} else {
+						out.pushU8(u8(QoiOp.Rgba));
+						out.pushU8(r);
+						out.pushU8(g);
+						out.pushU8(b);
+						out.pushU8(a);
+					}
+				}
+				pr = r;
+				pg = g;
+				pb = b;
+				pa = a;
+			}
+		}
+		out.writeBytes(QoiEndMarker(1).encode());
+		return out.toMemoryRange();
+	}
+
+	/// Decodes a QOI v1.0 byte stream into an `RGB8` or `RGBA8` `ImageBuffer`.
+	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_BYTES) {
+		i64 minLen = QoiHeader.byteSize() + QoiEndMarker.byteSize();
+		if (bytes.length < minLen) {
+			throw FormatError("QOI: buffer shorter than minimum 22 bytes");
+		}
+		QoiHeader hdr = QoiHeader.decode(bytes, 0);
+		if (hdr.width == 0 || hdr.height == 0 || (hdr.channels != 3 && hdr.channels != 4) || hdr.colorspace > 1) {
+			throw FormatError("QOI: invalid header fields");
+		}
+		i64 w = i64(hdr.width);
+		i64 h = i64(hdr.height);
+		i64 ch = i64(hdr.channels);
+		ImageBuffer.checkedByteSize(w, h, ch, maxBytes);
+		PixelFormat fmt = ch == 4 ? PixelFormat.RGBA8 : PixelFormat.RGB8;
+		ColorSpace cs = hdr.colorspace == 1 ? ColorSpace.LinearSRGB : ColorSpace.SRGB;
+		ImageBuffer img = ImageBuffer.allocate(w, h, fmt, cs);
+
+		i64 endMarkOff = bytes.length - QoiEndMarker.byteSize();
+		QoiEndMarker.decode(bytes, endMarkOff);
+
+		MemoryRange<u8> table = MemoryRange.allocate<u8>(256);
+		u8 r = 0;
+		u8 g = 0;
+		u8 b = 0;
+		u8 a = 255;
+		i64 run = 0;
+		i64 pos = QoiHeader.byteSize();
+		i64 totalPixels = w * h;
+
+		for (i64 i = 0; i < totalPixels; i += 1) {
+			if (run > 0) {
+				run -= 1;
+			} else {
+				if (pos >= endMarkOff) {
+					throw FormatError("QOI: truncated pixel data");
+				}
+				u8 b1 = bytes[pos];
+				pos += 1;
+				if (b1 == u8(QoiOp.Rgb)) {
+					if (pos > endMarkOff - 3) {
+						throw FormatError("QOI: truncated QOI_OP_RGB");
+					}
+					r = bytes[pos];
+					g = bytes[pos + 1];
+					b = bytes[pos + 2];
+					pos += 3;
+				} else if (b1 == u8(QoiOp.Rgba)) {
+					if (pos > endMarkOff - 4) {
+						throw FormatError("QOI: truncated QOI_OP_RGBA");
+					}
+					r = bytes[pos];
+					g = bytes[pos + 1];
+					b = bytes[pos + 2];
+					a = bytes[pos + 3];
+					pos += 4;
+				} else {
+					u8 tag = b1 & QOI_TAG_MASK;
+					if (tag == u8(QoiOp.Index)) {
+						i64 hIdx = i64(b1) * 4;
+						r = table[hIdx];
+						g = table[hIdx + 1];
+						b = table[hIdx + 2];
+						a = table[hIdx + 3];
+					} else if (tag == u8(QoiOp.Diff)) {
+						r = u8(i32(r) + i32((b1 >> 4) & 3) - 2);
+						g = u8(i32(g) + i32((b1 >> 2) & 3) - 2);
+						b = u8(i32(b1 & 3) + i32(b) - 2);
+					} else if (tag == u8(QoiOp.Luma)) {
+						if (pos >= endMarkOff) {
+							throw FormatError("QOI: truncated QOI_OP_LUMA");
+						}
+						u8 b2 = bytes[pos];
+						pos += 1;
+						i32 vg = i32(b1 & 0x3F) - 32;
+						r = u8(i32(r) + vg - 8 + i32((b2 >> 4) & 0x0F));
+						g = u8(i32(g) + vg);
+						b = u8(i32(b) + vg - 8 + i32(b2 & 0x0F));
+					} else {
+						run = i64(b1 & 0x3F);
+					}
+				}
+				// Per QOI v1.0 spec, every decoded chunk updates the 64-entry running pixel index.
+				i64 storeIdx = QoiCodec.colorHash(r, g, b, a) * 4;
+				table[storeIdx] = r;
+				table[storeIdx + 1] = g;
+				table[storeIdx + 2] = b;
+				table[storeIdx + 3] = a;
+			}
+			i64 off = i * ch;
+			img.bytes[off] = r;
+			img.bytes[off + 1] = g;
+			img.bytes[off + 2] = b;
+			if (ch == 4) {
+				img.bytes[off + 3] = a;
+			}
+		}
+		if (run != 0 || pos != endMarkOff) {
+			throw FormatError("QOI: unconsumed run length or trailing bytes before end marker");
+		}
+		return img;
+	}
+}

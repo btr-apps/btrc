@@ -1,0 +1,16 @@
+# Library.ML declarative dtype/op tables and subtraction-safe binary model header codecs.
+
+[[generate]]
+module = "Library.ML.DTypeTables"
+schema = ["tables/ml_dtypes.btrd"]
+template = "tables/ml_dtypes_emit.btrd"
+
+[[generate]]
+module = "Library.ML.OpTables"
+schema = ["tables/ml_ops.btrd"]
+template = "tables/ml_ops_emit.btrd"
+
+[[generate]]
+module = "Library.ML.ModelHeaders"
+schema = ["@Library.Core:tables/binary_codec.btrd", "tables/ml_headers.btrd"]
+template = "@Library.Core:tables/binary_codec_emit.btrd"

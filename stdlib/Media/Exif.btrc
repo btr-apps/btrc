@@ -1,0 +1,316 @@
+//! Exif: pure-btrc TIFF/EXIF IFD parser supporting little-endian (`II`), big-endian (`MM`), Sub-IFDs, and cycle guards.
+
+import Library.Core.Bytes.CodecOps;
+import Library.Media.{ExifTables, ImageHeaders};
+
+/// Maximum number of IFD tables traversed in one EXIF block (prevents cyclic DoS).
+const i64 EXIF_MAX_IFDS = 16;
+
+/// Maximum number of entries per IFD table.
+const i64 EXIF_MAX_ENTRIES = 512;
+
+/// Cumulative decoded payload byte budget across all EXIF IFD entries (`16` MiB).
+const i64 EXIF_MAX_TOTAL_BYTES = 16777216;
+
+/// Parsed value carried by a TIFF/EXIF IFD entry.
+public enum ExifValue { Ascii(string text), Unsigned(u64 val), Signed(i64 val), Rational(u32 num, u32 den), SRational(i32 num, i32 den), Float(f64 val), Bytes(MemoryRange<u8> raw) }
+
+/// One decoded TIFF/EXIF directory entry.
+public class ExifEntry {
+	public u16 tagId;
+	public string tagName;
+	public u16 fieldType;
+	public u32 count;
+	public ExifValue value;
+
+	public ExifEntry(u16 tagId, string tagName, u16 fieldType, u32 count, ExifValue value) {
+		self.tagId = tagId;
+		self.tagName = tagName;
+		self.fieldType = fieldType;
+		self.count = count;
+		self.value = value;
+	}
+}
+
+/// Parsed TIFF/EXIF metadata document containing entries from IFD0, EXIF Sub-IFD, and GPS Sub-IFD.
+public class ExifDocument {
+	public bool isBigEndian;
+	public Vector<ExifEntry> entries;
+
+	public ExifDocument(bool isBigEndian, Vector<ExifEntry> entries) {
+		self.isBigEndian = isBigEndian;
+		self.entries = entries;
+	}
+
+	/// Looks up the first entry matching `tagId`, or `null` if absent.
+	@noThrow public ExifEntry? findTag(u16 tagId) {
+		for e in self.entries {
+			if (e.tagId == tagId) {
+				return e;
+			}
+		}
+		return null;
+	}
+
+	/// Looks up an ASCII string tag by `tagId`, or `null` if absent or non-ASCII.
+	@noThrow public string? getString(u16 tagId) {
+		ExifEntry? e = self.findTag(tagId);
+		if (e == null) {
+			return null;
+		}
+		switch (e.value) {
+			case ExifValue.Ascii(text):
+				return text;
+			default:
+				return null;
+		}
+	}
+
+	/// Looks up an integer tag by `tagId`, or `null` if absent or non-integer.
+	@noThrow public i64? getInt(u16 tagId) {
+		ExifEntry? e = self.findTag(tagId);
+		if (e == null) {
+			return null;
+		}
+		switch (e.value) {
+			case ExifValue.Unsigned(v):
+				return i64(v);
+			case ExifValue.Signed(v):
+				return v;
+			default:
+				return null;
+		}
+	}
+
+	/// Looks up a rational or float tag as `f64`, or `null` if absent, non-numeric, or zero denominator.
+	@noThrow public f64? getRationalF64(u16 tagId) {
+		ExifEntry? e = self.findTag(tagId);
+		if (e == null) {
+			return null;
+		}
+		switch (e.value) {
+			case ExifValue.Rational(num, den):
+				if (den == 0) {
+					return null;
+				}
+				return f64(num) / f64(den);
+			case ExifValue.SRational(num, den):
+				if (den == 0) {
+					return null;
+				}
+				return f64(num) / f64(den);
+			case ExifValue.Float(v):
+				return v;
+			case ExifValue.Unsigned(v):
+				return f64(v);
+			case ExifValue.Signed(v):
+				return f64(v);
+			default:
+				return null;
+		}
+	}
+
+	/// EXIF Orientation (`1..8`), defaulting to `1`.
+	@noThrow public i64 orientation { get {
+		i64? v = self.getInt(u16(ExifTag.Orientation));
+		if (v == null || v < 1 || v > 8) {
+			return 1;
+		}
+		return v;
+	} }
+}
+
+/// Pure-btrc TIFF/EXIF reader with byte-order dispatch, sub-IFD traversal, and offset/cycle protection.
+public class ExifReader {
+	@inline private static u16 readU16(MemoryRange<u8> buf, i64 off, bool be) {
+		return be ? CodecOps.read_u16_be(buf, off) : CodecOps.read_u16_le(buf, off);
+	}
+
+	@inline private static u32 readU32(MemoryRange<u8> buf, i64 off, bool be) {
+		return be ? CodecOps.read_u32_be(buf, off) : CodecOps.read_u32_le(buf, off);
+	}
+
+	@inline private static i16 readI16(MemoryRange<u8> buf, i64 off, bool be) {
+		return be ? CodecOps.read_i16_be(buf, off) : CodecOps.read_i16_le(buf, off);
+	}
+
+	@inline private static i32 readI32(MemoryRange<u8> buf, i64 off, bool be) {
+		return be ? CodecOps.read_i32_be(buf, off) : CodecOps.read_i32_le(buf, off);
+	}
+
+	private static ExifValue decodeValue(MemoryRange<u8> tiff, i64 dataOff, ExifFieldType ft, u32 count, i64 byteLen, bool be) {
+		if (ft == ExifFieldType.Ascii) {
+			i64 end = byteLen;
+			while (end > 0 && tiff[dataOff + end - 1] == 0) {
+				end -= 1;
+			}
+			string s = end == 0 ? "" : string.fromBytes(tiff.slice(dataOff, end), end);
+			return ExifValue.Ascii(s);
+		}
+		if (count == 0) {
+			return ExifValue.Bytes(tiff.slice(dataOff, 0));
+		}
+		switch (ft) {
+			case ExifFieldType.Byte:
+				return ExifValue.Unsigned(u64(tiff[dataOff]));
+			case ExifFieldType.Short:
+				return ExifValue.Unsigned(u64(ExifReader.readU16(tiff, dataOff, be)));
+			case ExifFieldType.Long:
+				return ExifValue.Unsigned(u64(ExifReader.readU32(tiff, dataOff, be)));
+			case ExifFieldType.Rational:
+				u32 num = ExifReader.readU32(tiff, dataOff, be);
+				u32 den = ExifReader.readU32(tiff, dataOff + 4, be);
+				return ExifValue.Rational(num, den);
+			case ExifFieldType.SByte:
+				return ExifValue.Signed(i64(i8(tiff[dataOff])));
+			case ExifFieldType.SShort:
+				return ExifValue.Signed(i64(ExifReader.readI16(tiff, dataOff, be)));
+			case ExifFieldType.SLong:
+				return ExifValue.Signed(i64(ExifReader.readI32(tiff, dataOff, be)));
+			case ExifFieldType.SRational:
+				i32 num = ExifReader.readI32(tiff, dataOff, be);
+				i32 den = ExifReader.readI32(tiff, dataOff + 4, be);
+				return ExifValue.SRational(num, den);
+			case ExifFieldType.Float:
+				f32 f = be ? CodecOps.read_f32_be(tiff, dataOff) : CodecOps.read_f32_le(tiff, dataOff);
+				return ExifValue.Float(f64(f));
+			case ExifFieldType.Double:
+				f64 d = be ? CodecOps.read_f64_be(tiff, dataOff) : CodecOps.read_f64_le(tiff, dataOff);
+				return ExifValue.Float(d);
+			case ExifFieldType.Undefined:
+				return ExifValue.Bytes(tiff.slice(dataOff, byteLen));
+			case ExifFieldType.Ascii:
+				return ExifValue.Bytes(tiff.slice(dataOff, byteLen));
+		}
+	}
+
+	private static i64 parseIfd(MemoryRange<u8> tiff, i64 ifdOffset, bool be, Set<i64> visited, Vector<ExifEntry> entries, Vector<i64> subIfds, i64 budgetUsed) {
+		i64 hdrSize = TiffHeaderLE.byteSize();
+		if (ifdOffset < hdrSize || ifdOffset > tiff.length - 2) {
+			throw FormatError("EXIF: IFD offset out of bounds");
+		}
+		if (visited.has(ifdOffset)) {
+			throw FormatError("EXIF: cyclic IFD pointer detected");
+		}
+		if (visited.length >= EXIF_MAX_IFDS) {
+			throw FormatError("EXIF: exceeded maximum IFD depth/count");
+		}
+		visited.add(ifdOffset);
+
+		i64 entryCount = i64(ExifReader.readU16(tiff, ifdOffset, be));
+		if (entryCount > EXIF_MAX_ENTRIES) {
+			throw FormatError("EXIF: IFD entry count exceeds safe limit");
+		}
+		i64 entriesStart = ifdOffset + 2;
+		i64 entrySize = TiffIfdEntryLE.byteSize();
+		if (entryCount > (tiff.length - entriesStart) / entrySize) {
+			throw FormatError("EXIF: truncated IFD entry table");
+		}
+
+		i64 totalUsed = budgetUsed;
+		for (i64 i = 0; i < entryCount; i += 1) {
+			i64 eOff = entriesStart + i * entrySize;
+			u16 tagId = 0;
+			u16 fieldType = 0;
+			u32 count = 0;
+			u32 valOrOff = 0;
+			if (be) {
+				TiffIfdEntryBE rec = TiffIfdEntryBE.decode(tiff, eOff);
+				tagId = rec.tagId;
+				fieldType = rec.fieldType;
+				count = rec.count;
+				valOrOff = rec.valueOrOffset;
+			} else {
+				TiffIfdEntryLE rec = TiffIfdEntryLE.decode(tiff, eOff);
+				tagId = rec.tagId;
+				fieldType = rec.fieldType;
+				count = rec.count;
+				valOrOff = rec.valueOrOffset;
+			}
+			ExifFieldType? ft = exifFieldTypeFromCode(fieldType);
+			if (ft == null) {
+				continue;
+			}
+			i64 compSize = exifTypeByteSize(fieldType);
+			i64 cnt64 = i64(count);
+			if (cnt64 > tiff.length / compSize) {
+				throw FormatError("EXIF: entry value byte size overflows buffer");
+			}
+			i64 byteLen = cnt64 * compSize;
+			if (byteLen > EXIF_MAX_TOTAL_BYTES - totalUsed) {
+				throw FormatError("EXIF: cumulative entry payload exceeds safe budget");
+			}
+			totalUsed += byteLen;
+
+			i64 dataOff = eOff + 8;
+			if (byteLen > 4) {
+				i64 valPtr = i64(valOrOff);
+				if (valPtr < hdrSize || valPtr > tiff.length || byteLen > tiff.length - valPtr) {
+					throw FormatError("EXIF: out-of-bounds value offset");
+				}
+				dataOff = valPtr;
+			}
+			ExifValue val = ExifReader.decodeValue(tiff, dataOff, ft, count, byteLen, be);
+			entries.push(ExifEntry(tagId, exifTagName(tagId), fieldType, count, val));
+
+			bool isSubIfd = tagId == u16(ExifTag.ExifIFDPointer) || tagId == u16(ExifTag.GPSInfoIFDPointer);
+			if (isSubIfd && ft == ExifFieldType.Long && count == 1) {
+				i64 subOff = i64(valOrOff);
+				if (subOff > 0 && subOff < hdrSize) {
+					throw FormatError("EXIF: sub-IFD offset points into TIFF header");
+				}
+				if (subOff >= hdrSize) {
+					subIfds.push(subOff);
+				}
+			}
+		}
+
+		i64 nextPtrOff = entriesStart + entryCount * entrySize;
+		if (nextPtrOff <= tiff.length - 4) {
+			i64 nextIfd = i64(ExifReader.readU32(tiff, nextPtrOff, be));
+			if (nextIfd > 0 && nextIfd < hdrSize) {
+				throw FormatError("EXIF: next-IFD pointer points into TIFF header");
+			}
+			if (nextIfd >= hdrSize) {
+				subIfds.push(nextIfd);
+			}
+		}
+		return totalUsed;
+	}
+
+	/// Parses a raw TIFF (`II`/`MM`) or JPEG APP1 (`Exif\0\0`) buffer into an `ExifDocument`.
+	public static ExifDocument parse(MemoryRange<u8> bytes) {
+		MemoryRange<u8> tiff = bytes;
+		if (bytes.length >= 14 && bytes[0] == 'E' && bytes[1] == 'x' && bytes[2] == 'i' && bytes[3] == 'f' && bytes[4] == 0 && bytes[5] == 0) {
+			tiff = bytes.sliceFrom(6);
+		}
+		if (tiff.length < TiffHeaderLE.byteSize()) {
+			throw FormatError("EXIF: truncated TIFF header");
+		}
+		bool isBE = false;
+		i64 ifd0Offset = 0;
+		if (tiff[0] == 'I' && tiff[1] == 'I') {
+			TiffHeaderLE hdr = TiffHeaderLE.decode(tiff, 0);
+			isBE = false;
+			ifd0Offset = i64(hdr.ifd0Offset);
+		} else if (tiff[0] == 'M' && tiff[1] == 'M') {
+			TiffHeaderBE hdr = TiffHeaderBE.decode(tiff, 0);
+			isBE = true;
+			ifd0Offset = i64(hdr.ifd0Offset);
+		} else {
+			throw FormatError("EXIF: invalid TIFF byte-order marker");
+		}
+
+		Set<i64> visited = Set<i64>();
+		Vector<ExifEntry> entries = Vector<ExifEntry>();
+		Vector<i64> queue = [ifd0Offset];
+		i64 head = 0;
+		i64 budgetUsed = 0;
+		while (head < queue.length) {
+			i64 off = queue.get(head);
+			head += 1;
+			budgetUsed = ExifReader.parseIfd(tiff, off, isBE, visited, entries, queue, budgetUsed);
+		}
+		return ExifDocument(isBE, entries);
+	}
+}

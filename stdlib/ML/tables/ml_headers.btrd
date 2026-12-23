@@ -1,0 +1,20 @@
+//! Declarative binary headers for GGUF v2/v3 and Safetensors model archives.
+//!
+//! Uses `@Library.Core:tables/binary_codec.btrd` and `@Library.Core:tables/binary_codec_emit.btrd`
+//! to generate subtraction-safe, bounds-checked decoders and encoders.
+
+@row("packet", size = 24, doc = "GGUF 24-byte little-endian file header with 'GGUF' magic check (0x46554747).")
+row GgufHeader;
+@row("field", parent = "GgufHeader", offset = 0, type = "u32", endian = "le", check = "0x46554747")
+row magic;
+@row("field", parent = "GgufHeader", offset = 4, type = "u32", endian = "le")
+row version;
+@row("field", parent = "GgufHeader", offset = 8, type = "u64", endian = "le")
+row tensorCount;
+@row("field", parent = "GgufHeader", offset = 16, type = "u64", endian = "le")
+row metadataKvCount;
+
+@row("packet", size = 8, doc = "Safetensors 8-byte little-endian JSON header byte length prefix.")
+row SafetensorsHeaderLen;
+@row("field", parent = "SafetensorsHeaderLen", offset = 0, type = "u64", endian = "le")
+row headerByteLen;

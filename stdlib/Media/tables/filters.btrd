@@ -1,0 +1,51 @@
+//! Single-schema catalog of the 14 non-destructive photo editing adjustments for `Library.Media`.
+//!
+//! One `.btrd` table generates the `ImageFilterId` enum, parameter bounds, defaults, clamping,
+//! string lookup, and complete RFC 8259 inspector metadata JSON.
+
+@schema(fields = "code, label, category, min_val, max_val, default_val, step, unit, doc",
+	required = "code, label, category, min_val, max_val, default_val, step, unit, doc",
+	types = "code:num, label:text, category:text, unit:text, doc:text")
+schema image_filter;
+
+@row("image_filter", code = 0, label = "Exposure", category = "Tone", min_val = "-5.0", max_val = "5.0", default_val = "0.0", step = "0.05", unit = "EV", doc = "Photographic exposure compensation in stops (2^EV).")
+row Exposure;
+
+@row("image_filter", code = 1, label = "Contrast", category = "Tone", min_val = "-1.0", max_val = "1.0", default_val = "0.0", step = "0.01", unit = "%", doc = "Midtone S-curve contrast around 18% linear gray.")
+row Contrast;
+
+@row("image_filter", code = 2, label = "Highlights", category = "Tone", min_val = "-1.0", max_val = "1.0", default_val = "0.0", step = "0.01", unit = "%", doc = "Recovers or boosts upper tonal luminance highlights.")
+row Highlights;
+
+@row("image_filter", code = 3, label = "Shadows", category = "Tone", min_val = "-1.0", max_val = "1.0", default_val = "0.0", step = "0.01", unit = "%", doc = "Lifts or deepens lower tonal shadow detail.")
+row Shadows;
+
+@row("image_filter", code = 4, label = "Whites", category = "Tone", min_val = "-1.0", max_val = "1.0", default_val = "0.0", step = "0.01", unit = "%", doc = "Adjusts specular white point headroom.")
+row Whites;
+
+@row("image_filter", code = 5, label = "Blacks", category = "Tone", min_val = "-1.0", max_val = "1.0", default_val = "0.0", step = "0.01", unit = "%", doc = "Adjusts deep black point toe anchor.")
+row Blacks;
+
+@row("image_filter", code = 6, label = "Temperature", category = "Color", min_val = "-1.0", max_val = "1.0", default_val = "0.0", step = "0.01", unit = "K", doc = "Warm-to-cool blue/amber white balance shift.")
+row Temperature;
+
+@row("image_filter", code = 7, label = "Tint", category = "Color", min_val = "-1.0", max_val = "1.0", default_val = "0.0", step = "0.01", unit = "tint", doc = "Green-to-magenta chromatic tint compensation.")
+row Tint;
+
+@row("image_filter", code = 8, label = "Vibrance", category = "Color", min_val = "-1.0", max_val = "1.0", default_val = "0.0", step = "0.01", unit = "%", doc = "Adaptive saturation boosting muted hues while protecting skin tones.")
+row Vibrance;
+
+@row("image_filter", code = 9, label = "Saturation", category = "Color", min_val = "-1.0", max_val = "1.0", default_val = "0.0", step = "0.01", unit = "%", doc = "Uniform chromatic intensity multiplier.")
+row Saturation;
+
+@row("image_filter", code = 10, label = "Sharpen", category = "Detail", min_val = "0.0", max_val = "2.0", default_val = "0.0", step = "0.05", unit = "amt", doc = "Luminance unsharp mask edge enhancement strength.")
+row Sharpen;
+
+@row("image_filter", code = 11, label = "Clarity", category = "Detail", min_val = "-1.0", max_val = "1.0", default_val = "0.0", step = "0.01", unit = "%", doc = "Midtone local micro-contrast punch.")
+row Clarity;
+
+@row("image_filter", code = 12, label = "Vignette", category = "Effects", min_val = "-1.0", max_val = "1.0", default_val = "0.0", step = "0.01", unit = "%", doc = "Radial optical edge darkening or brightening.")
+row Vignette;
+
+@row("image_filter", code = 13, label = "FilmGrain", category = "Effects", min_val = "0.0", max_val = "1.0", default_val = "0.0", step = "0.01", unit = "%", doc = "Deterministic organic silver-halide grain amount.")
+row FilmGrain;

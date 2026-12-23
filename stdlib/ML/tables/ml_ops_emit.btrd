@@ -1,0 +1,20 @@
+//! Renderer for `Library.ML.OpTables`.
+
+@render("file", body = "//! Generated autograd `TapeOp` enum, operand arity, and differentiability metadata.\n\n/// Recorded operations on `AutogradTape`.\npublic enum TapeOp : u8 {{\n{@variants}\n}}\n\n/// Operand arity (`1` or `2`) of `op`.\n@inline @realtime public i64 tapeOpArity(TapeOp op) {{\n\tswitch (op) {{\n{@arity_cases}\n\t}}\n}}\n\n/// Whether `op` supports reverse-mode automatic differentiation.\n@inline @realtime public bool tapeOpIsDifferentiable(TapeOp op) {{\n\tswitch (op) {{\n{@diff_cases}\n\t}}\n}}\n\n/// Canonical lowercase name of `op`.\n@noThrow public string tapeOpName(TapeOp op) {{\n\tswitch (op) {{\n{@name_cases}\n\t}}\n}}\n")
+render file;
+
+@render("variants", each = "tape_op", sort = "code", sep = ",\n",
+	body = "\t{name} = {code}")
+render variants;
+
+@render("arity_cases", each = "tape_op", sort = "code", sep = "\n",
+	body = "\t\tcase TapeOp.{name}: return {arity};")
+render arity_cases;
+
+@render("diff_cases", each = "tape_op", sort = "code", sep = "\n",
+	body = "\t\tcase TapeOp.{name}: return {differentiable};")
+render diff_cases;
+
+@render("name_cases", each = "tape_op", sort = "code", sep = "\n",
+	body = "\t\tcase TapeOp.{name}: return \"{label:escape}\";")
+render name_cases;

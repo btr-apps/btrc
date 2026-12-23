@@ -1,0 +1,32 @@
+//! Renderer for `Library.Media.ExifTables`.
+
+@render("file", body = "//! Generated TIFF/EXIF/GPS tag identifiers, field type sizes, and name lookups.\n\n/// Standard TIFF/EXIF/GPS tag identifiers.\npublic enum ExifTag : u16 {{\n{@tag_variants}\n}}\n\n/// Standard TIFF IFD field type codes.\npublic enum ExifFieldType : u16 {{\n{@type_variants}\n}}\n\n/// Maps a raw TIFF field type code to `ExifFieldType`, or `null` if unknown.\n@inline @realtime public ExifFieldType? exifFieldTypeFromCode(u16 typeCode) {{\n\tswitch (typeCode) {{\n{@type_from_code}\n\t\tdefault: return null;\n\t}}\n}}\n\n/// Returns the standard EXIF/TIFF tag name for `tagId`, or `\"Unknown\"` if unrecognized.\n@noThrow public string exifTagName(u16 tagId) {{\n\tswitch (tagId) {{\n{@tag_names}\n\t\tdefault: return \"Unknown\";\n\t}}\n}}\n\n/// Returns the canonical TIFF field type code for `tagId`, or `0` if unrecognized.\n@inline @realtime public u16 exifTagDefaultType(u16 tagId) {{\n\tswitch (tagId) {{\n{@tag_types}\n\t\tdefault: return 0;\n\t}}\n}}\n\n/// Returns the byte width of one component of TIFF field type `typeCode`, or `0` if invalid.\n@inline @realtime public i64 exifTypeByteSize(u16 typeCode) {{\n\tswitch (typeCode) {{\n{@type_sizes}\n\t\tdefault: return 0;\n\t}}\n}}\n\n/// Returns the TIFF field type label for `typeCode`, or `\"UNKNOWN\"` if invalid.\n@noThrow public string exifTypeName(u16 typeCode) {{\n\tswitch (typeCode) {{\n{@type_names}\n\t\tdefault: return \"UNKNOWN\";\n\t}}\n}}\n")
+render file;
+
+@render("tag_variants", each = "exif_tag", sort = "tag_id", sep = ",\n",
+	body = "\t{name} = {tag_id:num}")
+render tag_variants;
+
+@render("type_variants", each = "exif_type", sort = "code", sep = ",\n",
+	body = "\t{name} = {code}")
+render type_variants;
+
+@render("type_from_code", each = "exif_type", sort = "code", sep = "\n",
+	body = "\t\tcase {code}: return ExifFieldType.{name};")
+render type_from_code;
+
+@render("tag_names", each = "exif_tag", sort = "tag_id", sep = "\n",
+	body = "\t\tcase {tag_id:num}: return \"{label:escape}\";")
+render tag_names;
+
+@render("tag_types", each = "exif_tag", sort = "tag_id", sep = "\n",
+	body = "\t\tcase {tag_id:num}: return {type_code};")
+render tag_types;
+
+@render("type_sizes", each = "exif_type", sort = "code", sep = "\n",
+	body = "\t\tcase {code}: return {size};")
+render type_sizes;
+
+@render("type_names", each = "exif_type", sort = "code", sep = "\n",
+	body = "\t\tcase {code}: return \"{label:escape}\";")
+render type_names;

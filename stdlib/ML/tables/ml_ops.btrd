@@ -1,0 +1,22 @@
+//! Declarative autograd tape operation catalog with arity and differentiability metadata.
+
+@schema(fields = "code, arity, differentiable, label",
+	required = "code, arity, differentiable, label",
+	types = "code:num, arity:num, differentiable:flag, label:text")
+schema tape_op;
+
+@row("tape_op", code = 0, arity = 2, differentiable = "true", label = "add") row Add;
+@row("tape_op", code = 1, arity = 2, differentiable = "true", label = "sub") row Sub;
+@row("tape_op", code = 2, arity = 2, differentiable = "true", label = "mul") row Mul;
+@row("tape_op", code = 3, arity = 2, differentiable = "true", label = "matmul") row MatMul;
+@row("tape_op", code = 4, arity = 1, differentiable = "true", label = "relu") row Relu;
+@row("tape_op", code = 5, arity = 1, differentiable = "true", label = "gelu") row Gelu;
+@row("tape_op", code = 6, arity = 1, differentiable = "true", label = "silu") row Silu;
+@row("tape_op", code = 7, arity = 1, differentiable = "true", label = "softmax") row Softmax;
+@row("tape_op", code = 8, arity = 1, differentiable = "true", label = "layer_norm") row LayerNorm;
+@row("tape_op", code = 9, arity = 1, differentiable = "true", label = "rms_norm") row RmsNorm;
+@row("tape_op", code = 10, arity = 1, differentiable = "true", label = "sum") row Sum;
+@row("tape_op", code = 11, arity = 1, differentiable = "true", label = "mean") row Mean;
+@row("tape_op", code = 12, arity = 2, differentiable = "true", label = "cross_entropy") row CrossEntropy;
+@row("tape_op", code = 13, arity = 1, differentiable = "true", label = "reshape") row Reshape;
+@row("tape_op", code = 14, arity = 1, differentiable = "true", label = "transpose") row Transpose;

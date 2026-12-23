@@ -1,0 +1,742 @@
+//! Tensor: overflow-checked dense `f32` tensors, tiled matmul, activations, norms, RoPE, and Q8_0/Q4_0 quantization.
+
+import Library.Core.Bytes.CodecOps;
+import Library.Core.Math.Random;
+import Library.ML.DTypeTables;
+
+/// Maximum single tensor element count (`268435456` floats = 1 GiB).
+public const i64 TENSOR_MAX_ELEMENTS = 268435456;
+
+/// Largest finite IEEE-754 binary16 value (`65504.0`).
+const f32 F16_MAX_FINITE = 65504.0;
+
+/// Saturation threshold for `SiLU` forward/backward asymptotic clamping.
+const f64 SILU_SATURATION_THRESHOLD = 60.0;
+
+/// Dense row-major `f32` N-dimensional tensor backed by `MemoryRange<f32>`.
+public class Tensor implements IFormattable {
+	public Vector<i64> shape;
+	public Vector<i64> strides;
+	public MemoryRange<f32> data;
+	public i64 numel;
+
+	/// Creates a validated dense row-major tensor, verifying shape, strides, element count, and backing length.
+	public Tensor(Vector<i64> shape, Vector<i64> strides, MemoryRange<f32> data, i64 numel) {
+		var (n, expectedStrides) = Tensor.checkedLayout(shape);
+		if (numel != n) {
+			throw InvalidArgumentError("Tensor numel does not match shape product");
+		}
+		if (data.length != n) {
+			throw InvalidArgumentError("Tensor backing data length does not match shape product");
+		}
+		if (strides.length != expectedStrides.length) {
+			throw InvalidArgumentError("Tensor strides rank does not match shape rank");
+		}
+		for (i64 i = 0; i < expectedStrides.length; i += 1) {
+			if (strides.get(i) != expectedStrides.get(i)) {
+				throw InvalidArgumentError("Tensor strides must match contiguous row-major layout");
+			}
+		}
+		self.shape = shape.clone();
+		self.strides = expectedStrides;
+		self.data = data;
+		self.numel = n;
+	}
+
+	/// Convenience helper building a 1D shape `[n]`.
+	@inline public static Vector<i64> shape1D(i64 n) {
+		return [n];
+	}
+
+	/// Convenience helper building a 2D shape `[rows, cols]`.
+	@inline public static Vector<i64> shape2D(i64 rows, i64 cols) {
+		return [rows, cols];
+	}
+
+	/// Computes overflow-checked element count and row-major strides for `shape`.
+	public static (i64, Vector<i64>) checkedLayout(Vector<i64> shape) {
+		i64 r = shape.length;
+		if (r <= 0 || r > 8) {
+			throw InvalidArgumentError("tensor rank must be in 1..8");
+		}
+		i64 total = 1;
+		for d in shape {
+			if (d <= 0) {
+				throw InvalidArgumentError("tensor dimensions must be positive");
+			}
+			if (d > TENSOR_MAX_ELEMENTS / total) {
+				throw OutOfMemory(TENSOR_MAX_ELEMENTS);
+			}
+			total = total * d;
+		}
+		Vector<i64> st = Vector<i64>(r);
+		st.resize(r, 1);
+		i64 stride = 1;
+		for (i64 i = r - 1; i >= 0; i -= 1) {
+			st.set(i, stride);
+			stride = stride * shape.get(i);
+		}
+		return (total, st);
+	}
+
+	/// Allocates a zero-filled tensor with `shape`.
+	public static Tensor zeros(Vector<i64> shape) {
+		var (n, st) = Tensor.checkedLayout(shape);
+		return Tensor(shape, st, MemoryRange.allocate<f32>(n), n);
+	}
+
+	/// Allocates a ones-filled tensor with `shape`.
+	public static Tensor ones(Vector<i64> shape) {
+		return Tensor.full(shape, 1.0);
+	}
+
+	/// Allocates a tensor of `shape` filled with `value`.
+	public static Tensor full(Vector<i64> shape, f32 value) {
+		var (n, st) = Tensor.checkedLayout(shape);
+		MemoryRange<f32> buf = MemoryRange.allocate<f32>(n);
+		buf.fill(value);
+		return Tensor(shape, st, buf, n);
+	}
+
+	/// Creates a tensor of `shape` copying elements from `src`.
+	public static Tensor fromData(Vector<i64> shape, MemoryRange<f32> src) {
+		var (n, st) = Tensor.checkedLayout(shape);
+		if (src.length != n) {
+			throw InvalidArgumentError("fromData buffer length does not match shape product");
+		}
+		MemoryRange<f32> buf = MemoryRange.allocate<f32>(n);
+		buf.copyFrom(src);
+		return Tensor(shape, st, buf, n);
+	}
+
+	/// Creates a tensor of `shape` initialized with deterministic Gaussian noise `N(0, std^2)`.
+	public static Tensor randn(Vector<i64> shape, u64 seed, f32 std = 1.0) {
+		if (!Math.isFinite(f64(std)) || std < 0.0) {
+			throw InvalidArgumentError("randn std must be finite and non-negative");
+		}
+		var (n, st) = Tensor.checkedLayout(shape);
+		MemoryRange<f32> buf = MemoryRange.allocate<f32>(n);
+		SplitMix64 rng = SplitMix64(seed);
+		i64 i = 0;
+		while (i < n) {
+			f64 u1 = rng.nextF64();
+			if (u1 < 1e-12) {
+				u1 = 1e-12;
+			}
+			f64 u2 = rng.nextF64();
+			f64 r = Math.sqrt(-2.0 * Math.log(u1));
+			f64 theta = Math.tau() * u2;
+			buf[i] = f32(r * Math.cos(theta)) * std;
+			if (i + 1 < n) {
+				buf[i + 1] = f32(r * Math.sin(theta)) * std;
+			}
+			i += 2;
+		}
+		return Tensor(shape, st, buf, n);
+	}
+
+	/// Tensor rank (number of dimensions).
+	@inline @realtime @range(min = 0) public i64 rank { get => self.shape.length; }
+
+	/// Size along `axis`.
+	@inline public i64 dim(i64 axis) {
+		return self.shape.get(axis);
+	}
+
+	/// Flat element indexing getter.
+	@inline public f32 operator [](i64 index) {
+		return self.data[index];
+	}
+
+	/// Flat element indexing setter.
+	@inline public void operator []=(i64 index, f32 value) {
+		self.data[index] = value;
+	}
+
+	/// Element-wise addition operator.
+	public Tensor operator +(Tensor other) {
+		return self.add(other);
+	}
+
+	/// Element-wise subtraction operator.
+	public Tensor operator -(Tensor other) {
+		return self.sub(other);
+	}
+
+	/// Element-wise multiplication operator.
+	public Tensor operator *(Tensor other) {
+		return self.mul(other);
+	}
+
+	/// Exact shape and element-wise value equality (`IEquatable`).
+	public bool operator ==(Tensor other) {
+		return self.sameShape(other) && self.data.equals(other.data);
+	}
+
+	/// Human-readable tensor summary (`IFormattable`).
+	public string toString() {
+		StringBuilder sb = StringBuilder();
+		sb.append("Tensor(shape=[");
+		for (i64 i = 0; i < self.shape.length; i += 1) {
+			if (i > 0) {
+				sb.append(", ");
+			}
+			sb.append(f"{self.shape.get(i)}");
+		}
+		sb.append(f"], numel={self.numel})");
+		return sb.toString();
+	}
+
+	/// Whether `self` and `other` have identical shapes.
+	public bool sameShape(Tensor other) {
+		if (self.shape.length != other.shape.length) {
+			return false;
+		}
+		for (i64 i = 0; i < self.shape.length; i += 1) {
+			if (self.shape.get(i) != other.shape.get(i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private i64 flatIndex(Vector<i64> indices) {
+		if (indices.length != self.shape.length) {
+			throw InvalidArgumentError("index rank mismatch");
+		}
+		i64 off = 0;
+		for (i64 i = 0; i < indices.length; i += 1) {
+			i64 idx = indices.get(i);
+			i64 d = self.shape.get(i);
+			if (idx < 0 || idx >= d) {
+				throw IndexError(idx, d);
+			}
+			off += idx * self.strides.get(i);
+		}
+		return off;
+	}
+
+	/// Reads element at multi-dimensional `indices`.
+	public f32 at(Vector<i64> indices) {
+		return self.data[self.flatIndex(indices)];
+	}
+
+	/// Writes `value` at multi-dimensional `indices`.
+	public void setAt(Vector<i64> indices, f32 value) {
+		self.data[self.flatIndex(indices)] = value;
+	}
+
+	/// Fast 2D element getter.
+	public f32 at2D(i64 row, i64 col) {
+		if (self.shape.length != 2 || row < 0 || row >= self.shape.get(0) || col < 0 || col >= self.shape.get(1)) {
+			throw InvalidArgumentError("at2D index or rank invalid");
+		}
+		return self.data[row * self.strides.get(0) + col];
+	}
+
+	/// Fast 2D element setter.
+	public void setAt2D(i64 row, i64 col, f32 value) {
+		if (self.shape.length != 2 || row < 0 || row >= self.shape.get(0) || col < 0 || col >= self.shape.get(1)) {
+			throw InvalidArgumentError("setAt2D index or rank invalid");
+		}
+		self.data[row * self.strides.get(0) + col] = value;
+	}
+
+	/// Deep copies this tensor.
+	public Tensor clone() {
+		MemoryRange<f32> copy = MemoryRange.allocate<f32>(self.numel);
+		copy.copyFrom(self.data);
+		return Tensor(self.shape, self.strides, copy, self.numel);
+	}
+
+	/// Reshapes to `newShape` (total element count must match).
+	public Tensor reshape(Vector<i64> newShape) {
+		var (n, st) = Tensor.checkedLayout(newShape);
+		if (n != self.numel) {
+			throw InvalidArgumentError("reshape element count mismatch");
+		}
+		MemoryRange<f32> copy = MemoryRange.allocate<f32>(n);
+		copy.copyFrom(self.data);
+		return Tensor(newShape, st, copy, n);
+	}
+
+	/// Transposes a 2D tensor `[M, N]` -> `[N, M]`.
+	public Tensor transpose2D() {
+		if (self.shape.length != 2) {
+			throw InvalidArgumentError("transpose2D requires a rank-2 tensor");
+		}
+		i64 rows = self.shape.get(0);
+		i64 cols = self.shape.get(1);
+		Tensor out = Tensor.zeros([cols, rows]);
+		for (i64 r = 0; r < rows; r += 1) {
+			i64 srcRow = r * cols;
+			for (i64 c = 0; c < cols; c += 1) {
+				out.data[c * rows + r] = self.data[srcRow + c];
+			}
+		}
+		return out;
+	}
+
+	/// Element-wise addition (supports identical shapes or 2D `[M, N]` + 1D `[N]` row-bias broadcast).
+	public Tensor add(Tensor other) {
+		if (self.sameShape(other)) {
+			Tensor out = Tensor.zeros(self.shape);
+			for (i64 i = 0; i < self.numel; i += 1) {
+				out.data[i] = self.data[i] + other.data[i];
+			}
+			return out;
+		}
+		if (self.shape.length == 2 && other.shape.length == 1 && self.shape.get(1) == other.shape.get(0)) {
+			i64 rows = self.shape.get(0);
+			i64 cols = self.shape.get(1);
+			Tensor out = Tensor.zeros(self.shape);
+			for (i64 r = 0; r < rows; r += 1) {
+				i64 base = r * cols;
+				for (i64 c = 0; c < cols; c += 1) {
+					out.data[base + c] = self.data[base + c] + other.data[c];
+				}
+			}
+			return out;
+		}
+		throw InvalidArgumentError("add: incompatible tensor shapes");
+	}
+
+	/// Element-wise subtraction (supports identical shapes or 2D `[M, N]` - 1D `[N]` broadcast).
+	public Tensor sub(Tensor other) {
+		if (self.sameShape(other)) {
+			Tensor out = Tensor.zeros(self.shape);
+			for (i64 i = 0; i < self.numel; i += 1) {
+				out.data[i] = self.data[i] - other.data[i];
+			}
+			return out;
+		}
+		if (self.shape.length == 2 && other.shape.length == 1 && self.shape.get(1) == other.shape.get(0)) {
+			i64 rows = self.shape.get(0);
+			i64 cols = self.shape.get(1);
+			Tensor out = Tensor.zeros(self.shape);
+			for (i64 r = 0; r < rows; r += 1) {
+				i64 base = r * cols;
+				for (i64 c = 0; c < cols; c += 1) {
+					out.data[base + c] = self.data[base + c] - other.data[c];
+				}
+			}
+			return out;
+		}
+		throw InvalidArgumentError("sub: incompatible tensor shapes");
+	}
+
+	/// Element-wise multiplication (supports identical shapes or 2D `[M, N]` * 1D `[N]` broadcast).
+	public Tensor mul(Tensor other) {
+		if (self.sameShape(other)) {
+			Tensor out = Tensor.zeros(self.shape);
+			for (i64 i = 0; i < self.numel; i += 1) {
+				out.data[i] = self.data[i] * other.data[i];
+			}
+			return out;
+		}
+		if (self.shape.length == 2 && other.shape.length == 1 && self.shape.get(1) == other.shape.get(0)) {
+			i64 rows = self.shape.get(0);
+			i64 cols = self.shape.get(1);
+			Tensor out = Tensor.zeros(self.shape);
+			for (i64 r = 0; r < rows; r += 1) {
+				i64 base = r * cols;
+				for (i64 c = 0; c < cols; c += 1) {
+					out.data[base + c] = self.data[base + c] * other.data[c];
+				}
+			}
+			return out;
+		}
+		throw InvalidArgumentError("mul: incompatible tensor shapes");
+	}
+
+	/// Multiplies every element by scalar `s`.
+	public Tensor scale(f32 s) {
+		Tensor out = Tensor.zeros(self.shape);
+		for (i64 i = 0; i < self.numel; i += 1) {
+			out.data[i] = self.data[i] * s;
+		}
+		return out;
+	}
+
+	/// Cache-friendly 32x32 tiled 2D matrix multiplication `[M, K] @ [K, N] -> [M, N]`.
+	public Tensor matmul(Tensor other) {
+		if (self.shape.length != 2 || other.shape.length != 2) {
+			throw InvalidArgumentError("matmul requires rank-2 tensors");
+		}
+		i64 m = self.shape.get(0);
+		i64 k = self.shape.get(1);
+		if (other.shape.get(0) != k) {
+			throw InvalidArgumentError("matmul inner dimension mismatch");
+		}
+		i64 n = other.shape.get(1);
+		Tensor out = Tensor.zeros([m, n]);
+		i64 tile = 32;
+		for (i64 ii = 0; ii < m; ii += tile) {
+			i64 iEnd = Math.min(ii + tile, m);
+			for (i64 kk = 0; kk < k; kk += tile) {
+				i64 kEnd = Math.min(kk + tile, k);
+				for (i64 jj = 0; jj < n; jj += tile) {
+					i64 jEnd = Math.min(jj + tile, n);
+					for (i64 i = ii; i < iEnd; i += 1) {
+						i64 aRow = i * k;
+						i64 cRow = i * n;
+						for (i64 p = kk; p < kEnd; p += 1) {
+							f32 av = self.data[aRow + p];
+							i64 bRow = p * n;
+							for (i64 j = jj; j < jEnd; j += 1) {
+								out.data[cRow + j] = out.data[cRow + j] + av * other.data[bRow + j];
+							}
+						}
+					}
+				}
+			}
+		}
+		return out;
+	}
+
+	/// Element-wise ReLU activation `max(0, x)`.
+	public Tensor relu() {
+		Tensor out = Tensor.zeros(self.shape);
+		for (i64 i = 0; i < self.numel; i += 1) {
+			f32 v = self.data[i];
+			out.data[i] = v > 0.0 ? v : 0.0;
+		}
+		return out;
+	}
+
+	/// Element-wise GELU activation (Hendrycks & Gimpel tanh approximation).
+	public Tensor gelu() {
+		Tensor out = Tensor.zeros(self.shape);
+		f64 c0 = Math.sqrt(2.0 / Math.pi());
+		for (i64 i = 0; i < self.numel; i += 1) {
+			f64 x = f64(self.data[i]);
+			f64 inner = c0 * (x + 0.044715 * x * x * x);
+			f64 th = 0.0;
+			if (inner > 20.0) {
+				th = 1.0;
+			} else if (inner < -20.0) {
+				th = -1.0;
+			} else {
+				f64 e2 = Math.exp(2.0 * inner);
+				th = (e2 - 1.0) / (e2 + 1.0);
+			}
+			out.data[i] = f32(0.5 * x * (1.0 + th));
+		}
+		return out;
+	}
+
+	/// Element-wise SiLU / Swish activation `x / (1 + exp(-x))` with exact asymptotic clamping.
+	public Tensor silu() {
+		Tensor out = Tensor.zeros(self.shape);
+		for (i64 i = 0; i < self.numel; i += 1) {
+			f64 x = f64(self.data[i]);
+			if (x < -SILU_SATURATION_THRESHOLD) {
+				out.data[i] = 0.0;
+			} else if (x > SILU_SATURATION_THRESHOLD) {
+				out.data[i] = f32(x);
+			} else {
+				f64 sig = 1.0 / (1.0 + Math.exp(-x));
+				out.data[i] = f32(x * sig);
+			}
+		}
+		return out;
+	}
+
+	/// Numerically stable `f64` max-shifted softmax along the last dimension (handles extreme & infinite rows).
+	public Tensor softmax() {
+		i64 cols = self.shape.get(self.shape.length - 1);
+		i64 rows = self.numel / cols;
+		Tensor out = Tensor.zeros(self.shape);
+		for (i64 r = 0; r < rows; r += 1) {
+			i64 base = r * cols;
+			f64 mx = f64(self.data[base]);
+			if (Math.isNaN(mx)) {
+				throw InvalidArgumentError("softmax input contains NaN");
+			}
+			for (i64 c = 1; c < cols; c += 1) {
+				f64 v = f64(self.data[base + c]);
+				if (Math.isNaN(v)) {
+					throw InvalidArgumentError("softmax input contains NaN");
+				}
+				if (v > mx) {
+					mx = v;
+				}
+			}
+			if (!Math.isFinite(mx)) {
+				if (mx < 0.0) {
+					// All elements in this row are -Inf: uniform probability distribution.
+					f32 uni = f32(1.0 / f64(cols));
+					for (i64 c = 0; c < cols; c += 1) {
+						out.data[base + c] = uni;
+					}
+				} else {
+					// One or more +Inf elements share all probability mass equally.
+					i64 infCount = 0;
+					for (i64 c = 0; c < cols; c += 1) {
+						f64 v = f64(self.data[base + c]);
+						if (!Math.isFinite(v) && v > 0.0) {
+							infCount += 1;
+						}
+					}
+					f32 share = f32(1.0 / f64(infCount));
+					for (i64 c = 0; c < cols; c += 1) {
+						f64 v = f64(self.data[base + c]);
+						out.data[base + c] = (!Math.isFinite(v) && v > 0.0) ? share : 0.0;
+					}
+				}
+				continue;
+			}
+			f64 sumExp = 0.0;
+			for (i64 c = 0; c < cols; c += 1) {
+				f64 e = Math.exp(f64(self.data[base + c]) - mx);
+				out.data[base + c] = f32(e);
+				sumExp += e;
+			}
+			f64 inv = 1.0 / sumExp;
+			for (i64 c = 0; c < cols; c += 1) {
+				out.data[base + c] = f32(f64(out.data[base + c]) * inv);
+			}
+		}
+		return out;
+	}
+
+	/// Layer normalization along the last dimension with optional affine `gamma` and `beta`.
+	public Tensor layerNorm(Tensor? gamma = null, Tensor? beta = null, f32 eps = 1e-5) {
+		if (!Math.isFinite(f64(eps)) || eps <= 0.0) {
+			throw InvalidArgumentError("layerNorm eps must be finite and positive");
+		}
+		i64 cols = self.shape.get(self.shape.length - 1);
+		i64 rows = self.numel / cols;
+		if (gamma != null && gamma.numel != cols) {
+			throw InvalidArgumentError("layerNorm gamma length mismatch");
+		}
+		if (beta != null && beta.numel != cols) {
+			throw InvalidArgumentError("layerNorm beta length mismatch");
+		}
+		Tensor out = Tensor.zeros(self.shape);
+		for (i64 r = 0; r < rows; r += 1) {
+			i64 base = r * cols;
+			f64 mu = 0.0;
+			for (i64 c = 0; c < cols; c += 1) {
+				mu += f64(self.data[base + c]);
+			}
+			mu = mu / f64(cols);
+			f64 varSum = 0.0;
+			for (i64 c = 0; c < cols; c += 1) {
+				f64 d = f64(self.data[base + c]) - mu;
+				varSum += d * d;
+			}
+			f64 invStd = 1.0 / Math.sqrt(varSum / f64(cols) + f64(eps));
+			for (i64 c = 0; c < cols; c += 1) {
+				f64 norm = (f64(self.data[base + c]) - mu) * invStd;
+				f64 g = gamma != null ? f64(gamma.data[c]) : 1.0;
+				f64 b = beta != null ? f64(beta.data[c]) : 0.0;
+				out.data[base + c] = f32(norm * g + b);
+			}
+		}
+		return out;
+	}
+
+	/// Root-mean-square normalization along the last dimension with optional `weight`.
+	public Tensor rmsNorm(Tensor? weight = null, f32 eps = 1e-5) {
+		if (!Math.isFinite(f64(eps)) || eps <= 0.0) {
+			throw InvalidArgumentError("rmsNorm eps must be finite and positive");
+		}
+		i64 cols = self.shape.get(self.shape.length - 1);
+		i64 rows = self.numel / cols;
+		if (weight != null && weight.numel != cols) {
+			throw InvalidArgumentError("rmsNorm weight length mismatch");
+		}
+		Tensor out = Tensor.zeros(self.shape);
+		for (i64 r = 0; r < rows; r += 1) {
+			i64 base = r * cols;
+			f64 sq = 0.0;
+			for (i64 c = 0; c < cols; c += 1) {
+				f64 v = f64(self.data[base + c]);
+				sq += v * v;
+			}
+			f64 invRms = 1.0 / Math.sqrt(sq / f64(cols) + f64(eps));
+			for (i64 c = 0; c < cols; c += 1) {
+				f64 w = weight != null ? f64(weight.data[c]) : 1.0;
+				out.data[base + c] = f32(f64(self.data[base + c]) * invRms * w);
+			}
+		}
+		return out;
+	}
+
+	/// Rotary Positional Embedding (RoPE) on rank-2 `[seqLen, headDim]` (even `headDim`).
+	public Tensor rope(i64 posOffset = 0, f32 theta = 10000.0) {
+		if (!Math.isFinite(f64(theta)) || theta <= 0.0) {
+			throw InvalidArgumentError("rope theta must be finite and positive");
+		}
+		if (self.shape.length != 2) {
+			throw InvalidArgumentError("rope requires a rank-2 [seqLen, headDim] tensor");
+		}
+		i64 seqLen = self.shape.get(0);
+		i64 headDim = self.shape.get(1);
+		if ((headDim & 1) != 0) {
+			throw InvalidArgumentError("rope requires an even headDim");
+		}
+		Tensor out = Tensor.zeros(self.shape);
+		i64 half = headDim / 2;
+		for (i64 s = 0; s < seqLen; s += 1) {
+			f64 pos = f64(posOffset + s);
+			i64 base = s * headDim;
+			for (i64 i = 0; i < half; i += 1) {
+				f64 freq = 1.0 / Math.pow(f64(theta), f64(2 * i) / f64(headDim));
+				f64 ang = pos * freq;
+				f64 cs = Math.cos(ang);
+				f64 sn = Math.sin(ang);
+				f64 x0 = f64(self.data[base + 2 * i]);
+				f64 x1 = f64(self.data[base + 2 * i + 1]);
+				out.data[base + 2 * i] = f32(x0 * cs - x1 * sn);
+				out.data[base + 2 * i + 1] = f32(x0 * sn + x1 * cs);
+			}
+		}
+		return out;
+	}
+
+	/// Sum of all elements.
+	public f32 sum() {
+		f64 acc = 0.0;
+		for (i64 i = 0; i < self.numel; i += 1) {
+			acc += f64(self.data[i]);
+		}
+		return f32(acc);
+	}
+
+	/// Arithmetic mean of all elements.
+	public f32 mean() {
+		return self.sum() / f32(self.numel);
+	}
+
+	/// Flat index of the maximum element.
+	public i64 argmax() {
+		i64 bestIdx = 0;
+		f32 bestVal = self.data[0];
+		for (i64 i = 1; i < self.numel; i += 1) {
+			f32 v = self.data[i];
+			if (v > bestVal) {
+				bestVal = v;
+				bestIdx = i;
+			}
+		}
+		return bestIdx;
+	}
+
+	/// Quantizes `t` into GGUF `Q8_0` blocks (32 elements -> 2B f16 scale + 32B `i8` = 34B/block).
+	public static MemoryRange<u8> quantizeQ8_0(Tensor t) {
+		if (t.numel % 32 != 0) {
+			throw InvalidArgumentError("Q8_0 quantization requires numel divisible by 32");
+		}
+		i64 blocks = t.numel / 32;
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(dtypeStorageBytes(DType.Q8_0, t.numel));
+		for (i64 b = 0; b < blocks; b += 1) {
+			i64 srcOff = b * 32;
+			f32 amax = 0.0;
+			for (i64 i = 0; i < 32; i += 1) {
+				f32 v = t.data[srcOff + i];
+				if (!Math.isFinite(f64(v))) {
+					throw InvalidArgumentError("Q8_0 quantization requires finite elements");
+				}
+				f32 a = f32(Math.absFloat(f64(v)));
+				if (a > amax) {
+					amax = a;
+				}
+			}
+			f32 d = amax / 127.0;
+			if (!Math.isFinite(f64(d)) || d > F16_MAX_FINITE) {
+				throw InvalidArgumentError("Q8_0 block scale exceeds finite binary16 range");
+			}
+			f32 invD = d > 0.0 ? (1.0 / d) : 0.0;
+			i64 dstOff = b * 34;
+			CodecOps.write_u16_le(out, dstOff, CodecOps.f32ToF16Bits(d));
+			for (i64 i = 0; i < 32; i += 1) {
+				i64 q = Math.clamp(i64(Math.round(f64(t.data[srcOff + i] * invD))), -127, 127);
+				out[dstOff + 2 + i] = u8(i8(q));
+			}
+		}
+		return out;
+	}
+
+	/// Dequantizes GGUF `Q8_0` blocks into a dense `f32` `Tensor` of `shape`.
+	public static Tensor dequantizeQ8_0(MemoryRange<u8> bytes, Vector<i64> shape) {
+		var (n, st) = Tensor.checkedLayout(shape);
+		i64 expectedBytes = dtypeStorageBytes(DType.Q8_0, n);
+		if (bytes.length < expectedBytes) {
+			throw FormatError("Q8_0 buffer truncated");
+		}
+		i64 blocks = n / 32;
+		MemoryRange<f32> out = MemoryRange.allocate<f32>(n);
+		for (i64 b = 0; b < blocks; b += 1) {
+			i64 srcOff = b * 34;
+			f32 d = CodecOps.f16BitsToF32(CodecOps.read_u16_le(bytes, srcOff));
+			i64 dstOff = b * 32;
+			for (i64 i = 0; i < 32; i += 1) {
+				i8 q = i8(bytes[srcOff + 2 + i]);
+				out[dstOff + i] = f32(q) * d;
+			}
+		}
+		return Tensor(shape, st, out, n);
+	}
+
+	/// Quantizes `t` into GGUF `Q4_0` blocks (32 elements -> 2B f16 scale + 16B packed nibbles = 18B/block).
+	public static MemoryRange<u8> quantizeQ4_0(Tensor t) {
+		if (t.numel % 32 != 0) {
+			throw InvalidArgumentError("Q4_0 quantization requires numel divisible by 32");
+		}
+		i64 blocks = t.numel / 32;
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(dtypeStorageBytes(DType.Q4_0, t.numel));
+		for (i64 b = 0; b < blocks; b += 1) {
+			i64 srcOff = b * 32;
+			f32 amax = 0.0;
+			for (i64 i = 0; i < 32; i += 1) {
+				f32 v = t.data[srcOff + i];
+				if (!Math.isFinite(f64(v))) {
+					throw InvalidArgumentError("Q4_0 quantization requires finite elements");
+				}
+				f32 a = f32(Math.absFloat(f64(v)));
+				if (a > amax) {
+					amax = a;
+				}
+			}
+			f32 d = amax / 7.0;
+			if (!Math.isFinite(f64(d)) || d > F16_MAX_FINITE) {
+				throw InvalidArgumentError("Q4_0 block scale exceeds finite binary16 range");
+			}
+			f32 invD = d > 0.0 ? (1.0 / d) : 0.0;
+			i64 dstOff = b * 18;
+			CodecOps.write_u16_le(out, dstOff, CodecOps.f32ToF16Bits(d));
+			for (i64 i = 0; i < 16; i += 1) {
+				i64 qLo = Math.clamp(i64(Math.round(f64(t.data[srcOff + i] * invD))) + 8, 0, 15);
+				i64 qHi = Math.clamp(i64(Math.round(f64(t.data[srcOff + i + 16] * invD))) + 8, 0, 15);
+				out[dstOff + 2 + i] = u8((qHi << 4) | qLo);
+			}
+		}
+		return out;
+	}
+
+	/// Dequantizes GGUF `Q4_0` blocks into a dense `f32` `Tensor` of `shape`.
+	public static Tensor dequantizeQ4_0(MemoryRange<u8> bytes, Vector<i64> shape) {
+		var (n, st) = Tensor.checkedLayout(shape);
+		i64 expectedBytes = dtypeStorageBytes(DType.Q4_0, n);
+		if (bytes.length < expectedBytes) {
+			throw FormatError("Q4_0 buffer truncated");
+		}
+		i64 blocks = n / 32;
+		MemoryRange<f32> out = MemoryRange.allocate<f32>(n);
+		for (i64 b = 0; b < blocks; b += 1) {
+			i64 srcOff = b * 18;
+			f32 d = CodecOps.f16BitsToF32(CodecOps.read_u16_le(bytes, srcOff));
+			i64 dstOff = b * 32;
+			for (i64 i = 0; i < 16; i += 1) {
+				u8 packed = bytes[srcOff + 2 + i];
+				i32 qLo = i32(packed & 0x0F) - 8;
+				i32 qHi = i32((packed >> 4) & 0x0F) - 8;
+				out[dstOff + i] = f32(qLo) * d;
+				out[dstOff + i + 16] = f32(qHi) * d;
+			}
+		}
+		return Tensor(shape, st, out, n);
+	}
+}

@@ -1,0 +1,75 @@
+//! ImageKernels: portable `@gpu(compute)` image processing kernels targeting Metal, WGSL, SPIR-V, DXIL, and CUDA.
+
+@inline @realtime f32 clampZeroOne(f32 v) {
+	if (v < 0.0) {
+		return 0.0;
+	}
+	if (v > 1.0) {
+		return 1.0;
+	}
+	return v;
+}
+
+/// Fast full-f32-precision linear -> sRGB OETF using `sqrt` and 3 Newton steps on `y^3 = x * sqrt(sqrt(x))`.
+@inline @realtime f32 gpuLinearToSrgbScalar(f32 x) {
+	f32 c = clampZeroOne(x);
+	if (c <= 0.0031308) {
+		return c * 12.92;
+	}
+	f32 s1 = sqrt(c);
+	f32 s2 = sqrt(s1);
+	f32 s3 = sqrt(s2);
+	f32 rhs = c * s2;
+	f32 y = s2 * s3;
+	y = (2.0 * y + rhs / (y * y)) / 3.0;
+	y = (2.0 * y + rhs / (y * y)) / 3.0;
+	y = (2.0 * y + rhs / (y * y)) / 3.0;
+	return 1.055 * y - 0.055;
+}
+
+/// Applies exposure multiplier and mid-gray pivot contrast to RGBA32F pixels in parallel.
+@gpu(compute) public void imageExposureContrast(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 pixelCount, f32 exposureGain, f32 contrast) {
+	u32 idx = Gpu.globalId().x;
+	if (idx >= pixelCount) {
+		return;
+	}
+	f32x4 px = src[idx];
+	f32x3 rgb = px.rgb * exposureGain;
+	f32 slope = 1.0 + contrast * 0.85;
+	f32x3 pivot = f32x3(0.18);
+	f32x3 outRgb = pivot + (rgb - pivot) * slope;
+	if (outRgb.x < 0.0) {
+		outRgb.x = 0.0;
+	}
+	if (outRgb.y < 0.0) {
+		outRgb.y = 0.0;
+	}
+	if (outRgb.z < 0.0) {
+		outRgb.z = 0.0;
+	}
+	dst[idx] = f32x4(outRgb.x, outRgb.y, outRgb.z, px.a);
+}
+
+/// Multiplies each RGBA32F pixel's RGB channels by a 3x3 color transform matrix (preserving alpha).
+@gpu(compute) public void imageColorMatrix3x3(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 pixelCount, f32x3x3 mat) {
+	u32 idx = Gpu.globalId().x;
+	if (idx >= pixelCount) {
+		return;
+	}
+	f32x4 px = src[idx];
+	f32x3 rgb = matmul(mat, px.rgb);
+	dst[idx] = f32x4(rgb.x, rgb.y, rgb.z, px.a);
+}
+
+/// Encodes linear RGBA32F pixels into sRGB transfer curve in parallel (preserving alpha).
+@gpu(compute) public void imageLinearToSrgb(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 pixelCount) {
+	u32 idx = Gpu.globalId().x;
+	if (idx >= pixelCount) {
+		return;
+	}
+	f32x4 px = src[idx];
+	f32 r = gpuLinearToSrgbScalar(px.x);
+	f32 g = gpuLinearToSrgbScalar(px.y);
+	f32 b = gpuLinearToSrgbScalar(px.z);
+	dst[idx] = f32x4(r, g, b, px.w);
+}

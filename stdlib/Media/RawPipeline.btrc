@@ -1,0 +1,312 @@
+//! RawPipeline: Bayer Malvar-He-Cutler / X-Trans demosaic and non-destructive `FilterCatalog` photo develop pipeline.
+
+import Library.Media.{Color, ColorTables, FilterCatalog, Image, PixelTables, RawTables};
+
+/// Raw CFA sensor mosaic buffer ready for black/white normalization, white balance, demosaic, and color matrixing.
+public class RawImage {
+	public i64 width;
+	public i64 height;
+	public CfaPattern cfa;
+	public RawFormat format;
+	public MemoryRange<u16> samples;
+	public f32 blackLevel;
+	public f32 whiteLevel;
+	public f32x3 whiteBalanceGains;
+
+	public RawImage(i64 width, i64 height, CfaPattern cfa, RawFormat format, MemoryRange<u16> samples, f32 blackLevel, f32 whiteLevel, f32x3 whiteBalanceGains) {
+		ImageBuffer.checkedByteSize(width, height, 2);
+		if (samples.length < width * height) {
+			throw InvalidArgumentError("RawImage sample buffer shorter than width * height");
+		}
+		if (!Math.isFinite(f64(blackLevel)) || !Math.isFinite(f64(whiteLevel)) || !(whiteLevel > blackLevel)) {
+			throw InvalidArgumentError("RawImage requires finite whiteLevel > blackLevel");
+		}
+		if (!Math.isFinite(f64(whiteBalanceGains.x)) || !Math.isFinite(f64(whiteBalanceGains.y)) || !Math.isFinite(f64(whiteBalanceGains.z)) || whiteBalanceGains.x < 0.0 || whiteBalanceGains.y < 0.0 || whiteBalanceGains.z < 0.0) {
+			throw InvalidArgumentError("RawImage requires finite non-negative whiteBalanceGains");
+		}
+		self.width = width;
+		self.height = height;
+		self.cfa = cfa;
+		self.format = format;
+		self.samples = samples;
+		self.blackLevel = blackLevel;
+		self.whiteLevel = whiteLevel;
+		self.whiteBalanceGains = whiteBalanceGains;
+	}
+
+	/// Creates a `RawImage` pre-populated with default black/white levels and CFA pattern from `RawTables`.
+	public static RawImage fromProfile(i64 width, i64 height, RawFormat format, MemoryRange<u16> samples, f32x3 wbGains = f32x3(1.0, 1.0, 1.0)) {
+		return RawImage(width, height, rawFormatCfa(format), format, samples, f32(rawFormatBlackLevel(format)), f32(rawFormatWhiteLevel(format)), wbGains);
+	}
+
+	/// Builds the default D65 Camera-RGB -> Linear sRGB `ColorMatrix3x3` for this raw profile.
+	public ColorMatrix3x3 defaultColorMatrix() {
+		RawFormat f = self.format;
+		return ColorMatrix3x3(f32x3(rawFormatMatrixEntry(f, 0), rawFormatMatrixEntry(f, 1), rawFormatMatrixEntry(f, 2)), f32x3(rawFormatMatrixEntry(f, 3), rawFormatMatrixEntry(f, 4), rawFormatMatrixEntry(f, 5)), f32x3(rawFormatMatrixEntry(f, 6), rawFormatMatrixEntry(f, 7), rawFormatMatrixEntry(f, 8)));
+	}
+
+	@inline private f32 sampleAt(MemoryRange<f32> norm, i64 x, i64 y) {
+		i64 cx = Math.clamp(x, 0, self.width - 1);
+		i64 cy = Math.clamp(y, 0, self.height - 1);
+		return norm[cy * self.width + cx];
+	}
+
+	private f32x3 demosaicBilinearAt(MemoryRange<f32> norm, i64 x, i64 y, i64 radius) {
+		f32 rSum = 0.0;
+		f32 gSum = 0.0;
+		f32 bSum = 0.0;
+		f32 rCnt = 0.0;
+		f32 gCnt = 0.0;
+		f32 bCnt = 0.0;
+		for (i64 dy = -radius; dy <= radius; dy += 1) {
+			i64 ny = y + dy;
+			if (ny < 0 || ny >= self.height) {
+				continue;
+			}
+			for (i64 dx = -radius; dx <= radius; dx += 1) {
+				i64 nx = x + dx;
+				if (nx < 0 || nx >= self.width) {
+					continue;
+				}
+				f32 v = norm[ny * self.width + nx];
+				switch (cfaChannelAt(self.cfa, nx, ny)) {
+					case CfaChannel.Red:
+						rSum += v;
+						rCnt += 1.0;
+					case CfaChannel.Green:
+						gSum += v;
+						gCnt += 1.0;
+					case CfaChannel.Blue:
+						bSum += v;
+						bCnt += 1.0;
+				}
+			}
+		}
+		CfaChannel centerCh = cfaChannelAt(self.cfa, x, y);
+		f32 centerVal = norm[y * self.width + x];
+		f32 r = centerCh == CfaChannel.Red ? centerVal : (rCnt > 0.0 ? (rSum / rCnt) : centerVal);
+		f32 g = centerCh == CfaChannel.Green ? centerVal : (gCnt > 0.0 ? (gSum / gCnt) : centerVal);
+		f32 b = centerCh == CfaChannel.Blue ? centerVal : (bCnt > 0.0 ? (bSum / bCnt) : centerVal);
+		return f32x3(r, g, b);
+	}
+
+	/// Malvar-He-Cutler 5x5 gradient-corrected linear interpolation for interior Bayer pixels.
+	private f32x3 demosaicMalvarAt(MemoryRange<f32> norm, i64 x, i64 y) {
+		f32 c = self.sampleAt(norm, x, y);
+		CfaChannel ch = cfaChannelAt(self.cfa, x, y);
+		f32 n1 = self.sampleAt(norm, x, y - 1);
+		f32 s1 = self.sampleAt(norm, x, y + 1);
+		f32 w1 = self.sampleAt(norm, x - 1, y);
+		f32 e1 = self.sampleAt(norm, x + 1, y);
+		f32 n2 = self.sampleAt(norm, x, y - 2);
+		f32 s2 = self.sampleAt(norm, x, y + 2);
+		f32 w2 = self.sampleAt(norm, x - 2, y);
+		f32 e2 = self.sampleAt(norm, x + 2, y);
+		f32 nw = self.sampleAt(norm, x - 1, y - 1);
+		f32 ne = self.sampleAt(norm, x + 1, y - 1);
+		f32 sw = self.sampleAt(norm, x - 1, y + 1);
+		f32 se = self.sampleAt(norm, x + 1, y + 1);
+
+		if (ch == CfaChannel.Red || ch == CfaChannel.Blue) {
+			f32 g = (4.0 * c + 2.0 * (n1 + s1 + w1 + e1) - (n2 + s2 + w2 + e2)) * 0.125;
+			f32 opp = (6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (n2 + s2 + w2 + e2)) * 0.125;
+			if (ch == CfaChannel.Red) {
+				return f32x3(c, g, opp);
+			}
+			return f32x3(opp, g, c);
+		}
+		bool horizIsRed = cfaChannelAt(self.cfa, x + 1, y) == CfaChannel.Red;
+		f32 hVal = (5.0 * c + 4.0 * (w1 + e1) - (nw + ne + sw + se + w2 + e2) + 0.5 * (n2 + s2)) * 0.125;
+		f32 vVal = (5.0 * c + 4.0 * (n1 + s1) - (nw + ne + sw + se + n2 + s2) + 0.5 * (w2 + e2)) * 0.125;
+		if (horizIsRed) {
+			return f32x3(hVal, c, vVal);
+		}
+		return f32x3(vVal, c, hVal);
+	}
+
+	/// Runs black/white normalization, white balance, CFA demosaic, and color matrixing into a Linear sRGB `RGBA32F` buffer.
+	public ImageBuffer demosaic(ColorMatrix3x3? customMatrix = null) {
+		i64 n = self.width * self.height;
+		MemoryRange<f32> norm = MemoryRange.allocate<f32>(n);
+		f32 invRange = 1.0 / (self.whiteLevel - self.blackLevel);
+		for (i64 y = 0; y < self.height; y += 1) {
+			for (i64 x = 0; x < self.width; x += 1) {
+				i64 idx = y * self.width + x;
+				f32 rawVal = (f32(self.samples[idx]) - self.blackLevel) * invRange;
+				if (rawVal < 0.0) {
+					rawVal = 0.0;
+				}
+				f32 gain = 1.0;
+				switch (cfaChannelAt(self.cfa, x, y)) {
+					case CfaChannel.Red:
+						gain = self.whiteBalanceGains.x;
+					case CfaChannel.Green:
+						gain = self.whiteBalanceGains.y;
+					case CfaChannel.Blue:
+						gain = self.whiteBalanceGains.z;
+				}
+				norm[idx] = rawVal * gain;
+			}
+		}
+
+		ColorMatrix3x3 mat = customMatrix != null ? customMatrix : self.defaultColorMatrix();
+		ImageBuffer out = ImageBuffer.allocateRGBA32F(self.width, self.height, ColorSpace.LinearSRGB);
+		bool isXTrans = self.cfa == CfaPattern.XTrans6x6;
+		for (i64 y = 0; y < self.height; y += 1) {
+			for (i64 x = 0; x < self.width; x += 1) {
+				f32x3 camRgb = f32x3(0.0);
+				if (isXTrans) {
+					camRgb = self.demosaicBilinearAt(norm, x, y, 2);
+				} else if (x >= 2 && x < self.width - 2 && y >= 2 && y < self.height - 2) {
+					camRgb = self.demosaicMalvarAt(norm, x, y);
+				} else {
+					camRgb = self.demosaicBilinearAt(norm, x, y, 1);
+				}
+				f32x3 lin = mat.apply(camRgb);
+				f32 r = lin.x < 0.0 ? 0.0 : lin.x;
+				f32 g = lin.y < 0.0 ? 0.0 : lin.y;
+				f32 b = lin.z < 0.0 ? 0.0 : lin.z;
+				out.setPixelF32(x, y, f32x4(r, g, b, 1.0));
+			}
+		}
+		return out;
+	}
+}
+
+/// Non-destructive photo adjustment parameter set driven by `Library.Media.FilterCatalog`.
+public class PhotoAdjustments {
+	MemoryRange<f32> values;
+
+	/// Creates an identity adjustment set initialized from `FilterCatalog` defaults.
+	public PhotoAdjustments() {
+		self.values = MemoryRange.allocate<f32>(IMAGE_FILTER_COUNT);
+		self.reset();
+	}
+
+	/// Resets every adjustment parameter to its catalog default.
+	public void reset() {
+		for (i64 i = 0; i < IMAGE_FILTER_COUNT; i += 1) {
+			self.values[i] = imageFilterDefaultByIndex(i);
+		}
+	}
+
+	/// Sets adjustment `id`, clamping to the bounds declared in `FilterCatalog`.
+	@inline public void set(ImageFilterId id, f32 value) {
+		self.values[imageFilterIndex(id)] = imageFilterClamp(id, value);
+	}
+
+	/// Reads the current value of adjustment `id`.
+	@inline public f32 get(ImageFilterId id) {
+		return self.values[imageFilterIndex(id)];
+	}
+
+	/// Reads adjustment `id` via subscript syntax (`adj[ImageFilterId.Exposure]`).
+	@inline public f32 operator [](ImageFilterId id) {
+		return self.values[imageFilterIndex(id)];
+	}
+
+	/// Writes adjustment `id` with catalog clamping via subscript syntax.
+	@inline public void operator []=(ImageFilterId id, f32 value) {
+		self.values[imageFilterIndex(id)] = imageFilterClamp(id, value);
+	}
+}
+
+/// Non-destructive `RGBA32F` photo develop pipeline executing `FilterCatalog` adjustments.
+public class PhotoDevelopPipeline {
+	@inline @realtime private static f32 hashGrain(i64 x, i64 y) {
+		u64 h = u64(x) * 374761393 + u64(y) * 668265263;
+		h = (h ^ (h >> 13)) * 1274126177;
+		h = h ^ (h >> 16);
+		return (f32(h & 0xFFFF) / 65535.0) * 2.0 - 1.0;
+	}
+
+	/// Applies `adj` non-destructively to `input`, returning a new `RGBA32F` `ImageBuffer`.
+	public static ImageBuffer develop(ImageBuffer input, PhotoAdjustments adj) {
+		ImageBuffer src = input.format == PixelFormat.RGBA32F ? input : input.toRGBA32F();
+		i64 w = src.width;
+		i64 h = src.height;
+		ImageBuffer out = ImageBuffer.allocateRGBA32F(w, h, src.colorSpace);
+
+		f32 exposureGain = f32(Math.pow(2.0, f64(adj[ImageFilterId.Exposure])));
+		f32 contrast = adj[ImageFilterId.Contrast];
+		f32 highlights = adj[ImageFilterId.Highlights];
+		f32 shadows = adj[ImageFilterId.Shadows];
+		f32 whites = adj[ImageFilterId.Whites];
+		f32 blacks = adj[ImageFilterId.Blacks];
+		f32 temp = adj[ImageFilterId.Temperature];
+		f32 tint = adj[ImageFilterId.Tint];
+		f32 vibrance = adj[ImageFilterId.Vibrance];
+		f32 saturation = adj[ImageFilterId.Saturation];
+		f32 sharpen = adj[ImageFilterId.Sharpen];
+		f32 clarity = adj[ImageFilterId.Clarity];
+		f32 vignette = adj[ImageFilterId.Vignette];
+		f32 grain = adj[ImageFilterId.FilmGrain];
+
+		f32x3 wbScale = f32x3(1.0 + temp * 0.25, 1.0 - tint * 0.15, 1.0 - temp * 0.25);
+		f32 contrastSlope = 1.0 + contrast * 0.85;
+		f32 invW = w > 1 ? (2.0 / f32(w - 1)) : 0.0;
+		f32 invH = h > 1 ? (2.0 / f32(h - 1)) : 0.0;
+
+		for (i64 y = 0; y < h; y += 1) {
+			f32 ny = h > 1 ? (f32(y) * invH - 1.0) : 0.0;
+			for (i64 x = 0; x < w; x += 1) {
+				f32x4 px = src.getPixelF32(x, y);
+				f32x3 c = px.rgb * exposureGain * wbScale;
+
+				f32 lum = Math.max(0.0, c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722);
+				f32 lumClamped = Math.clamp(lum, 0.0, 1.0);
+				f32 shadowW = (1.0 - lumClamped) * (1.0 - lumClamped);
+				f32 hiW = lumClamped * lumClamped;
+				f32 toneGain = 1.0 + shadows * 0.5 * shadowW + highlights * 0.5 * hiW;
+				c = c * toneGain + f32x3(blacks * 0.08 * shadowW + whites * 0.08 * hiW);
+
+				if (contrast != 0.0) {
+					f32 pivot = 0.18;
+					c = f32x3(pivot) + (c - f32x3(pivot)) * contrastSlope;
+				}
+
+				if (saturation != 0.0 || vibrance != 0.0) {
+					f32 l2 = c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722;
+					f32 mx = Math.max(c.x, Math.max(c.y, c.z));
+					f32 mn = Math.min(c.x, Math.min(c.y, c.z));
+					f32 curSat = mx > 1e-6 ? ((mx - mn) / mx) : 0.0;
+					f32 satFactor = (1.0 + saturation) * (1.0 + vibrance * (1.0 - curSat));
+					c = f32x3(l2) + (c - f32x3(l2)) * satFactor;
+				}
+
+				if (vignette != 0.0) {
+					f32 nx = w > 1 ? (f32(x) * invW - 1.0) : 0.0;
+					f32 r2 = nx * nx + ny * ny;
+					f32 vFactor = Math.max(0.0, 1.0 + vignette * 0.5 * r2);
+					c = c * vFactor;
+				}
+
+				if (grain > 0.0) {
+					f32 gNoise = PhotoDevelopPipeline.hashGrain(x, y) * grain * 0.05;
+					c = c + f32x3(gNoise);
+				}
+
+				out.setPixelF32(x, y, f32x4(Math.max(0.0, c.x), Math.max(0.0, c.y), Math.max(0.0, c.z), px.a));
+			}
+		}
+
+		f32 detailAmt = sharpen * 0.5 + clarity * 0.35;
+		if (detailAmt != 0.0 && w >= 3 && h >= 3) {
+			ImageBuffer sharp = ImageBuffer.allocateRGBA32F(w, h, src.colorSpace);
+			for (i64 y = 0; y < h; y += 1) {
+				for (i64 x = 0; x < w; x += 1) {
+					f32x4 center = out.getPixelF32(x, y);
+					if (x == 0 || y == 0 || x == w - 1 || y == h - 1) {
+						sharp.setPixelF32(x, y, center);
+					} else {
+						f32x3 blur = (out.getPixelF32(x - 1, y).rgb + out.getPixelF32(x + 1, y).rgb + out.getPixelF32(x, y - 1).rgb + out.getPixelF32(x, y + 1).rgb) * 0.25;
+						f32x3 enhanced = center.rgb + (center.rgb - blur) * detailAmt;
+						sharp.setPixelF32(x, y, f32x4(Math.max(0.0, enhanced.x), Math.max(0.0, enhanced.y), Math.max(0.0, enhanced.z), center.a));
+					}
+				}
+			}
+			return sharp;
+		}
+		return out;
+	}
+}

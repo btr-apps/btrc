@@ -1,0 +1,107 @@
+//! Declarative Camera RAW format profiles, CFA patterns, black/white levels, and D65 color matrices.
+
+@schema(fields = "code, tile_w, tile_h, label",
+	required = "code, tile_w, tile_h, label",
+	types = "code:num, tile_w:num, tile_h:num, label:text")
+schema cfa_pattern;
+
+@schema(fields = "idx, ch", required = "idx, ch", types = "idx:num, ch:num")
+schema xtrans_cell;
+
+@schema(fields = "code, ext, vendor, cfa, black_level, white_level, c00, c01, c02, c10, c11, c12, c20, c21, c22",
+	required = "code, ext, vendor, cfa, black_level, white_level, c00, c01, c02, c10, c11, c12, c20, c21, c22",
+	types = "code:num, ext:text, vendor:text, cfa:ident, black_level:num, white_level:num")
+schema raw_profile;
+
+@row("cfa_pattern", code = 0, tile_w = 2, tile_h = 2, label = "RGGB") row RGGB;
+@row("cfa_pattern", code = 1, tile_w = 2, tile_h = 2, label = "BGGR") row BGGR;
+@row("cfa_pattern", code = 2, tile_w = 2, tile_h = 2, label = "GRBG") row GRBG;
+@row("cfa_pattern", code = 3, tile_w = 2, tile_h = 2, label = "GBRG") row GBRG;
+@row("cfa_pattern", code = 4, tile_w = 6, tile_h = 6, label = "XTrans6x6") row XTrans6x6;
+
+// Standard Fujifilm X-Trans 6x6 color filter array (0=R, 1=G, 2=B).
+@row("xtrans_cell", idx = 0, ch = 1) row xt_0;
+@row("xtrans_cell", idx = 1, ch = 2) row xt_1;
+@row("xtrans_cell", idx = 2, ch = 0) row xt_2;
+@row("xtrans_cell", idx = 3, ch = 1) row xt_3;
+@row("xtrans_cell", idx = 4, ch = 0) row xt_4;
+@row("xtrans_cell", idx = 5, ch = 2) row xt_5;
+@row("xtrans_cell", idx = 6, ch = 0) row xt_6;
+@row("xtrans_cell", idx = 7, ch = 1) row xt_7;
+@row("xtrans_cell", idx = 8, ch = 1) row xt_8;
+@row("xtrans_cell", idx = 9, ch = 2) row xt_9;
+@row("xtrans_cell", idx = 10, ch = 1) row xt_10;
+@row("xtrans_cell", idx = 11, ch = 1) row xt_11;
+@row("xtrans_cell", idx = 12, ch = 2) row xt_12;
+@row("xtrans_cell", idx = 13, ch = 1) row xt_13;
+@row("xtrans_cell", idx = 14, ch = 1) row xt_14;
+@row("xtrans_cell", idx = 15, ch = 0) row xt_15;
+@row("xtrans_cell", idx = 16, ch = 1) row xt_16;
+@row("xtrans_cell", idx = 17, ch = 1) row xt_17;
+@row("xtrans_cell", idx = 18, ch = 1) row xt_18;
+@row("xtrans_cell", idx = 19, ch = 0) row xt_19;
+@row("xtrans_cell", idx = 20, ch = 2) row xt_20;
+@row("xtrans_cell", idx = 21, ch = 1) row xt_21;
+@row("xtrans_cell", idx = 22, ch = 2) row xt_22;
+@row("xtrans_cell", idx = 23, ch = 0) row xt_23;
+@row("xtrans_cell", idx = 24, ch = 2) row xt_24;
+@row("xtrans_cell", idx = 25, ch = 1) row xt_25;
+@row("xtrans_cell", idx = 26, ch = 1) row xt_26;
+@row("xtrans_cell", idx = 27, ch = 0) row xt_27;
+@row("xtrans_cell", idx = 28, ch = 1) row xt_28;
+@row("xtrans_cell", idx = 29, ch = 1) row xt_29;
+@row("xtrans_cell", idx = 30, ch = 0) row xt_30;
+@row("xtrans_cell", idx = 31, ch = 1) row xt_31;
+@row("xtrans_cell", idx = 32, ch = 1) row xt_32;
+@row("xtrans_cell", idx = 33, ch = 2) row xt_33;
+@row("xtrans_cell", idx = 34, ch = 1) row xt_34;
+@row("xtrans_cell", idx = 35, ch = 1) row xt_35;
+
+// Camera RAW profiles with normalized D65 Camera-RGB -> Linear sRGB matrices (each row sums to 1.0).
+@row("raw_profile", code = 0, ext = "cr2", vendor = "Canon", cfa = "RGGB", black_level = 2048, white_level = 16383,
+	c00 = "1.78", c01 = "-0.68", c02 = "-0.10",
+	c10 = "-0.19", c11 = "1.55", c12 = "-0.36",
+	c20 = "0.02", c21 = "-0.48", c22 = "1.46")
+row CR2;
+
+@row("raw_profile", code = 1, ext = "cr3", vendor = "Canon", cfa = "RGGB", black_level = 512, white_level = 16383,
+	c00 = "1.82", c01 = "-0.71", c02 = "-0.11",
+	c10 = "-0.20", c11 = "1.58", c12 = "-0.38",
+	c20 = "0.03", c21 = "-0.46", c22 = "1.43")
+row CR3;
+
+@row("raw_profile", code = 2, ext = "nef", vendor = "Nikon", cfa = "RGGB", black_level = 600, white_level = 16383,
+	c00 = "1.74", c01 = "-0.62", c02 = "-0.12",
+	c10 = "-0.21", c11 = "1.52", c12 = "-0.31",
+	c20 = "0.04", c21 = "-0.44", c22 = "1.40")
+row NEF;
+
+@row("raw_profile", code = 3, ext = "arw", vendor = "Sony", cfa = "RGGB", black_level = 512, white_level = 16383,
+	c00 = "1.85", c01 = "-0.73", c02 = "-0.12",
+	c10 = "-0.22", c11 = "1.60", c12 = "-0.38",
+	c20 = "0.03", c21 = "-0.50", c22 = "1.47")
+row ARW;
+
+@row("raw_profile", code = 4, ext = "raf", vendor = "Fujifilm", cfa = "XTrans6x6", black_level = 1024, white_level = 16383,
+	c00 = "1.76", c01 = "-0.66", c02 = "-0.10",
+	c10 = "-0.18", c11 = "1.54", c12 = "-0.36",
+	c20 = "0.02", c21 = "-0.47", c22 = "1.45")
+row RAF;
+
+@row("raw_profile", code = 5, ext = "dng", vendor = "Adobe", cfa = "RGGB", black_level = 0, white_level = 65535,
+	c00 = "1.0", c01 = "0.0", c02 = "0.0",
+	c10 = "0.0", c11 = "1.0", c12 = "0.0",
+	c20 = "0.0", c21 = "0.0", c22 = "1.0")
+row DNG;
+
+@row("raw_profile", code = 6, ext = "orf", vendor = "OM System", cfa = "RGGB", black_level = 256, white_level = 4095,
+	c00 = "1.80", c01 = "-0.67", c02 = "-0.13",
+	c10 = "-0.23", c11 = "1.57", c12 = "-0.34",
+	c20 = "0.04", c21 = "-0.49", c22 = "1.45")
+row ORF;
+
+@row("raw_profile", code = 7, ext = "rw2", vendor = "Panasonic", cfa = "BGGR", black_level = 143, white_level = 4095,
+	c00 = "1.79", c01 = "-0.65", c02 = "-0.14",
+	c10 = "-0.22", c11 = "1.56", c12 = "-0.34",
+	c20 = "0.03", c21 = "-0.48", c22 = "1.45")
+row RW2;

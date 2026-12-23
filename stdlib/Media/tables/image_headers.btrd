@@ -1,0 +1,138 @@
+//! Declarative binary headers and records for PNG, QOI, TIFF/EXIF (LE & BE), OpenEXR, and ICC profiles.
+//!
+//! Uses `@Library.Core:tables/binary_codec.btrd` and `@Library.Core:tables/binary_codec_emit.btrd`
+//! to generate subtraction-safe, bounds-checked decoders and encoders.
+
+@row("packet", size = 8, doc = "PNG 8-byte file signature (89 50 4E 47 0D 0A 1A 0A).")
+row PngSignature;
+@row("field", parent = "PngSignature", offset = 0, type = "u32", endian = "be", check = "0x89504E47")
+row sigHi;
+@row("field", parent = "PngSignature", offset = 4, type = "u32", endian = "be", check = "0x0D0A1A0A")
+row sigLo;
+
+@row("packet", size = 8, doc = "PNG 8-byte big-endian chunk header (payload length and FourCC type).")
+row PngChunkHeader;
+@row("field", parent = "PngChunkHeader", offset = 0, type = "u32", endian = "be")
+row length;
+@row("field", parent = "PngChunkHeader", offset = 4, type = "u32", endian = "be")
+row chunkType;
+
+@row("packet", size = 13, doc = "PNG 13-byte IHDR image header chunk payload.")
+row PngIhdr;
+@row("field", parent = "PngIhdr", offset = 0, type = "u32", endian = "be")
+row width;
+@row("field", parent = "PngIhdr", offset = 4, type = "u32", endian = "be")
+row height;
+@row("field", parent = "PngIhdr", offset = 8, type = "u8", endian = "be")
+row bitDepth;
+@row("field", parent = "PngIhdr", offset = 9, type = "u8", endian = "be")
+row colorType;
+@row("field", parent = "PngIhdr", offset = 10, type = "u8", endian = "be", check = "0")
+row compressionMethod;
+@row("field", parent = "PngIhdr", offset = 11, type = "u8", endian = "be", check = "0")
+row filterMethod;
+@row("field", parent = "PngIhdr", offset = 12, type = "u8", endian = "be")
+row interlaceMethod;
+
+@row("packet", size = 14, doc = "QOI (Quite OK Image) 14-byte big-endian file header.")
+row QoiHeader;
+@row("field", parent = "QoiHeader", offset = 0, type = "u32", endian = "be", check = "0x716F6966")
+row magic;
+@row("field", parent = "QoiHeader", offset = 4, type = "u32", endian = "be")
+row width;
+@row("field", parent = "QoiHeader", offset = 8, type = "u32", endian = "be")
+row height;
+@row("field", parent = "QoiHeader", offset = 12, type = "u8", endian = "be")
+row channels;
+@row("field", parent = "QoiHeader", offset = 13, type = "u8", endian = "be")
+row colorspace;
+
+@row("packet", size = 8, doc = "QOI 8-byte trailing end-of-stream marker (00 00 00 00 00 00 00 01).")
+row QoiEndMarker;
+@row("field", parent = "QoiEndMarker", offset = 0, type = "u64", endian = "be", check = "1")
+row marker;
+
+@row("packet", size = 8, doc = "Little-endian TIFF/EXIF 8-byte header (II, magic 42, IFD0 offset).")
+row TiffHeaderLE;
+@row("field", parent = "TiffHeaderLE", offset = 0, type = "u16", endian = "le", check = "0x4949")
+row byteOrder;
+@row("field", parent = "TiffHeaderLE", offset = 2, type = "u16", endian = "le", check = "42")
+row magic;
+@row("field", parent = "TiffHeaderLE", offset = 4, type = "u32", endian = "le")
+row ifd0Offset;
+
+@row("packet", size = 8, doc = "Big-endian TIFF/EXIF 8-byte header (MM, magic 42, IFD0 offset).")
+row TiffHeaderBE;
+@row("field", parent = "TiffHeaderBE", offset = 0, type = "u16", endian = "be", check = "0x4D4D")
+row byteOrder;
+@row("field", parent = "TiffHeaderBE", offset = 2, type = "u16", endian = "be", check = "42")
+row magic;
+@row("field", parent = "TiffHeaderBE", offset = 4, type = "u32", endian = "be")
+row ifd0Offset;
+
+@row("packet", size = 12, doc = "Little-endian 12-byte TIFF IFD directory entry.")
+row TiffIfdEntryLE;
+@row("field", parent = "TiffIfdEntryLE", offset = 0, type = "u16", endian = "le")
+row tagId;
+@row("field", parent = "TiffIfdEntryLE", offset = 2, type = "u16", endian = "le")
+row fieldType;
+@row("field", parent = "TiffIfdEntryLE", offset = 4, type = "u32", endian = "le")
+row count;
+@row("field", parent = "TiffIfdEntryLE", offset = 8, type = "u32", endian = "le")
+row valueOrOffset;
+
+@row("packet", size = 12, doc = "Big-endian 12-byte TIFF IFD directory entry.")
+row TiffIfdEntryBE;
+@row("field", parent = "TiffIfdEntryBE", offset = 0, type = "u16", endian = "be")
+row tagId;
+@row("field", parent = "TiffIfdEntryBE", offset = 2, type = "u16", endian = "be")
+row fieldType;
+@row("field", parent = "TiffIfdEntryBE", offset = 4, type = "u32", endian = "be")
+row count;
+@row("field", parent = "TiffIfdEntryBE", offset = 8, type = "u32", endian = "be")
+row valueOrOffset;
+
+@row("packet", size = 8, doc = "OpenEXR 8-byte little-endian file header (magic 20000630 and version/flags).")
+row ExrHeader;
+@row("field", parent = "ExrHeader", offset = 0, type = "u32", endian = "le", check = "20000630")
+row magic;
+@row("field", parent = "ExrHeader", offset = 4, type = "u32", endian = "le")
+row versionField;
+
+@row("packet", size = 40, doc = "ICC profile 40-byte big-endian leading header with 'acsp' signature check at offset 36.")
+row IccProfileHeader;
+@row("field", parent = "IccProfileHeader", offset = 0, type = "u32", endian = "be")
+row profileSize;
+@row("field", parent = "IccProfileHeader", offset = 4, type = "u32", endian = "be")
+row cmmType;
+@row("field", parent = "IccProfileHeader", offset = 8, type = "u32", endian = "be")
+row version;
+@row("field", parent = "IccProfileHeader", offset = 12, type = "u32", endian = "be")
+row deviceClass;
+@row("field", parent = "IccProfileHeader", offset = 16, type = "u32", endian = "be")
+row colorSpace;
+@row("field", parent = "IccProfileHeader", offset = 20, type = "u32", endian = "be")
+row pcs;
+@row("field", parent = "IccProfileHeader", offset = 24, type = "u16", endian = "be")
+row year;
+@row("field", parent = "IccProfileHeader", offset = 26, type = "u16", endian = "be")
+row month;
+@row("field", parent = "IccProfileHeader", offset = 28, type = "u16", endian = "be")
+row day;
+@row("field", parent = "IccProfileHeader", offset = 30, type = "u16", endian = "be")
+row hour;
+@row("field", parent = "IccProfileHeader", offset = 32, type = "u16", endian = "be")
+row minute;
+@row("field", parent = "IccProfileHeader", offset = 34, type = "u16", endian = "be")
+row second;
+@row("field", parent = "IccProfileHeader", offset = 36, type = "u32", endian = "be", check = "0x61637370")
+row signature;
+
+@row("packet", size = 12, doc = "ICC profile 12-byte big-endian tag directory entry.")
+row IccTagRecord;
+@row("field", parent = "IccTagRecord", offset = 0, type = "u32", endian = "be")
+row signature;
+@row("field", parent = "IccTagRecord", offset = 4, type = "u32", endian = "be")
+row offset;
+@row("field", parent = "IccTagRecord", offset = 8, type = "u32", endian = "be")
+row size;

@@ -1,0 +1,328 @@
+//! Layers: Linear, RmsNormLayer, causal MultiHeadAttention, MlpBlock, and AdamW/SGD optimizers.
+
+import Library.ML.{Autograd, Tensor};
+
+/// Fully-connected affine projection layer `y = x @ W + b`.
+public class Linear {
+	public i64 inFeatures;
+	public i64 outFeatures;
+	public Tensor weight;
+	public Tensor bias;
+	VarNode? lastW;
+	VarNode? lastB;
+
+	public Linear(i64 inFeatures, i64 outFeatures, Tensor weight, Tensor bias) {
+		if (inFeatures <= 0 || outFeatures <= 0) {
+			throw InvalidArgumentError("Linear inFeatures and outFeatures must be positive");
+		}
+		if (weight.rank != 2 || weight.dim(0) != inFeatures || weight.dim(1) != outFeatures) {
+			throw InvalidArgumentError("Linear weight shape must be [inFeatures, outFeatures]");
+		}
+		if (bias.rank != 1 || bias.dim(0) != outFeatures) {
+			throw InvalidArgumentError("Linear bias shape must be [outFeatures]");
+		}
+		self.inFeatures = inFeatures;
+		self.outFeatures = outFeatures;
+		self.weight = weight;
+		self.bias = bias;
+		self.lastW = null;
+		self.lastB = null;
+	}
+
+	/// Creates a `Linear` layer with deterministic Xavier initialization.
+	public static Linear create(i64 inFeatures, i64 outFeatures, u64 seed) {
+		if (inFeatures <= 0 || outFeatures <= 0) {
+			throw InvalidArgumentError("Linear inFeatures and outFeatures must be positive");
+		}
+		f32 std = f32(Math.sqrt(2.0 / f64(inFeatures + outFeatures)));
+		Tensor w = Tensor.randn([inFeatures, outFeatures], seed, std);
+		Tensor b = Tensor.zeros([outFeatures]);
+		return Linear(inFeatures, outFeatures, w, b);
+	}
+
+	/// Inference forward pass `[B, inFeatures] -> [B, outFeatures]`.
+	public Tensor forward(Tensor x) {
+		return x.matmul(self.weight).add(self.bias);
+	}
+
+	/// Differentiable forward pass recording weight and bias parameters on `tape`.
+	public VarNode forwardTape(AutogradTape tape, VarNode x) {
+		VarNode wn = tape.param(self.weight);
+		VarNode bn = tape.param(self.bias);
+		self.lastW = wn;
+		self.lastB = bn;
+		return tape.add(tape.matmul(x, wn), bn);
+	}
+
+	/// Appends the most recent tape parameter nodes for optimizer stepping.
+	public void appendParamNodes(Vector<VarNode> out) {
+		VarNode? w = self.lastW;
+		if (w != null) {
+			out.push(w);
+		}
+		VarNode? b = self.lastB;
+		if (b != null) {
+			out.push(b);
+		}
+	}
+}
+
+/// Learnable RMSNorm layer over the last feature dimension.
+public class RmsNormLayer {
+	public Tensor weight;
+	public f32 eps;
+
+	public RmsNormLayer(i64 dim, f32 eps = 1e-5) {
+		if (dim <= 0) {
+			throw InvalidArgumentError("RmsNormLayer dim must be positive");
+		}
+		if (!Math.isFinite(f64(eps)) || eps <= 0.0) {
+			throw InvalidArgumentError("RmsNormLayer eps must be finite and positive");
+		}
+		self.weight = Tensor.ones([dim]);
+		self.eps = eps;
+	}
+
+	/// Normalizes `x` along its last dimension.
+	public Tensor forward(Tensor x) {
+		return x.rmsNorm(self.weight, self.eps);
+	}
+}
+
+/// Multi-head scaled dot-product self-attention layer with exact causal masking.
+public class MultiHeadAttention {
+	public i64 embedDim;
+	public i64 numHeads;
+	public i64 headDim;
+	public bool causal;
+	public Linear qProj;
+	public Linear kProj;
+	public Linear vProj;
+	public Linear outProj;
+
+	public MultiHeadAttention(i64 embedDim, i64 numHeads, u64 seed, bool causal = true) {
+		if (embedDim <= 0 || numHeads <= 0 || embedDim % numHeads != 0) {
+			throw InvalidArgumentError("embedDim must be positively divisible by numHeads");
+		}
+		self.embedDim = embedDim;
+		self.numHeads = numHeads;
+		self.headDim = embedDim / numHeads;
+		self.causal = causal;
+		self.qProj = Linear.create(embedDim, embedDim, seed);
+		self.kProj = Linear.create(embedDim, embedDim, seed + 101);
+		self.vProj = Linear.create(embedDim, embedDim, seed + 202);
+		self.outProj = Linear.create(embedDim, embedDim, seed + 303);
+	}
+
+	/// Runs multi-head self-attention on `[seqLen, embedDim]` -> `[seqLen, embedDim]`.
+	public Tensor forward(Tensor x) {
+		if (x.rank != 2 || x.dim(1) != self.embedDim) {
+			throw InvalidArgumentError("MultiHeadAttention expects [seqLen, embedDim] input");
+		}
+		i64 seqLen = x.dim(0);
+		Tensor q = self.qProj.forward(x);
+		Tensor k = self.kProj.forward(x);
+		Tensor v = self.vProj.forward(x);
+		Tensor concat = Tensor.zeros([seqLen, self.embedDim]);
+		f64 scale = 1.0 / Math.sqrt(f64(self.headDim));
+		MemoryRange<f64> rowScores = MemoryRange.allocate<f64>(seqLen);
+
+		for (i64 h = 0; h < self.numHeads; h += 1) {
+			i64 hOff = h * self.headDim;
+			for (i64 i = 0; i < seqLen; i += 1) {
+				i64 qBase = i * self.embedDim + hOff;
+				i64 jLimit = self.causal ? (i + 1) : seqLen;
+				f64 mx = 0.0;
+				for (i64 j = 0; j < jLimit; j += 1) {
+					i64 kBase = j * self.embedDim + hOff;
+					f64 acc = 0.0;
+					for (i64 d = 0; d < self.headDim; d += 1) {
+						acc += f64(q.data[qBase + d]) * f64(k.data[kBase + d]);
+					}
+					f64 s = acc * scale;
+					rowScores[j] = s;
+					if (j == 0 || s > mx) {
+						mx = s;
+					}
+				}
+				f64 sumExp = 0.0;
+				for (i64 j = 0; j < jLimit; j += 1) {
+					f64 w = Math.exp(rowScores[j] - mx);
+					rowScores[j] = w;
+					sumExp += w;
+				}
+				f64 invSum = 1.0 / sumExp;
+				i64 outBase = i * self.embedDim + hOff;
+				for (i64 j = 0; j < jLimit; j += 1) {
+					f64 p = rowScores[j] * invSum;
+					i64 vBase = j * self.embedDim + hOff;
+					for (i64 d = 0; d < self.headDim; d += 1) {
+						concat.data[outBase + d] = concat.data[outBase + d] + f32(p * f64(v.data[vBase + d]));
+					}
+				}
+			}
+		}
+		return self.outProj.forward(concat);
+	}
+}
+
+/// Two-layer SiLU feed-forward MLP block (`Linear -> SiLU -> Linear`).
+public class MlpBlock {
+	public Linear fc1;
+	public Linear fc2;
+
+	public MlpBlock(i64 inDim, i64 hiddenDim, i64 outDim, u64 seed) {
+		self.fc1 = Linear.create(inDim, hiddenDim, seed);
+		self.fc2 = Linear.create(hiddenDim, outDim, seed + 777);
+	}
+
+	/// Inference forward pass.
+	public Tensor forward(Tensor x) {
+		return self.fc2.forward(self.fc1.forward(x).silu());
+	}
+
+	/// Differentiable forward pass on `tape`.
+	public VarNode forwardTape(AutogradTape tape, VarNode x) {
+		VarNode h = tape.silu(self.fc1.forwardTape(tape, x));
+		return self.fc2.forwardTape(tape, h);
+	}
+
+	/// Appends parameter nodes from both linear projections.
+	public void appendParamNodes(Vector<VarNode> out) {
+		self.fc1.appendParamNodes(out);
+		self.fc2.appendParamNodes(out);
+	}
+}
+
+/// First and second moment buffers for one parameter tensor in `AdamW`.
+class AdamMomentState {
+	public MemoryRange<f32> m;
+	public MemoryRange<f32> v;
+
+	AdamMomentState(i64 n) {
+		self.m = MemoryRange.allocate<f32>(n);
+		self.v = MemoryRange.allocate<f32>(n);
+	}
+}
+
+/// Decoupled weight-decay AdamW optimizer.
+public class AdamW {
+	public f32 lr;
+	public f32 beta1;
+	public f32 beta2;
+	public f32 eps;
+	public f32 weightDecay;
+	public i64 stepCount = 0;
+	Vector<AdamMomentState> moments;
+
+	public AdamW(f32 lr = 0.001, f32 beta1 = 0.9, f32 beta2 = 0.999, f32 eps = 1e-8, f32 weightDecay = 0.01) {
+		if (!Math.isFinite(f64(lr)) || lr < 0.0) {
+			throw InvalidArgumentError("AdamW lr must be finite and non-negative");
+		}
+		if (!Math.isFinite(f64(beta1)) || beta1 < 0.0 || beta1 >= 1.0) {
+			throw InvalidArgumentError("AdamW beta1 must be in [0, 1)");
+		}
+		if (!Math.isFinite(f64(beta2)) || beta2 < 0.0 || beta2 >= 1.0) {
+			throw InvalidArgumentError("AdamW beta2 must be in [0, 1)");
+		}
+		if (!Math.isFinite(f64(eps)) || eps <= 0.0) {
+			throw InvalidArgumentError("AdamW eps must be finite and positive");
+		}
+		if (!Math.isFinite(f64(weightDecay)) || weightDecay < 0.0) {
+			throw InvalidArgumentError("AdamW weightDecay must be finite and non-negative");
+		}
+		self.lr = lr;
+		self.beta1 = beta1;
+		self.beta2 = beta2;
+		self.eps = eps;
+		self.weightDecay = weightDecay;
+		self.moments = Vector<AdamMomentState>();
+	}
+
+	/// Updates each parameter tensor in `params` in-place from its `.grad`.
+	public void step(Vector<VarNode> params) {
+		self.stepCount += 1;
+		f64 b1 = f64(self.beta1);
+		f64 b2 = f64(self.beta2);
+		f64 biasCorr1 = 1.0 - Math.pow(b1, f64(self.stepCount));
+		f64 biasCorr2 = 1.0 - Math.pow(b2, f64(self.stepCount));
+		f64 stepLr = f64(self.lr);
+		f64 wd = f64(self.weightDecay);
+		f64 eps64 = f64(self.eps);
+
+		for (i64 pIdx = 0; pIdx < params.length; pIdx += 1) {
+			VarNode p = params.get(pIdx);
+			i64 n = p.value.numel;
+			while (self.moments.length <= pIdx) {
+				self.moments.push(AdamMomentState(n));
+			}
+			AdamMomentState st = self.moments.get(pIdx);
+			if (st.m.length != n) {
+				st = AdamMomentState(n);
+				self.moments.set(pIdx, st);
+			}
+			for (i64 i = 0; i < n; i += 1) {
+				f64 g = f64(p.grad.data[i]);
+				f64 mi = b1 * f64(st.m[i]) + (1.0 - b1) * g;
+				f64 vi = b2 * f64(st.v[i]) + (1.0 - b2) * g * g;
+				st.m[i] = f32(mi);
+				st.v[i] = f32(vi);
+				f64 mHat = mi / biasCorr1;
+				f64 vHat = vi / biasCorr2;
+				f64 w = f64(p.value.data[i]);
+				w = w * (1.0 - stepLr * wd) - stepLr * (mHat / (Math.sqrt(vHat) + eps64));
+				p.value.data[i] = f32(w);
+			}
+		}
+	}
+}
+
+/// Stochastic Gradient Descent optimizer with optional momentum and L2 weight decay.
+public class SGD {
+	public f32 lr;
+	public f32 momentum;
+	public f32 weightDecay;
+	Vector<MemoryRange<f32>> velocities;
+
+	public SGD(f32 lr = 0.01, f32 momentum = 0.0, f32 weightDecay = 0.0) {
+		if (!Math.isFinite(f64(lr)) || lr < 0.0) {
+			throw InvalidArgumentError("SGD lr must be finite and non-negative");
+		}
+		if (!Math.isFinite(f64(momentum)) || momentum < 0.0) {
+			throw InvalidArgumentError("SGD momentum must be finite and non-negative");
+		}
+		if (!Math.isFinite(f64(weightDecay)) || weightDecay < 0.0) {
+			throw InvalidArgumentError("SGD weightDecay must be finite and non-negative");
+		}
+		self.lr = lr;
+		self.momentum = momentum;
+		self.weightDecay = weightDecay;
+		self.velocities = Vector<MemoryRange<f32>>();
+	}
+
+	/// Updates each parameter tensor in `params` in-place from its `.grad`.
+	public void step(Vector<VarNode> params) {
+		for (i64 pIdx = 0; pIdx < params.length; pIdx += 1) {
+			VarNode p = params.get(pIdx);
+			i64 n = p.value.numel;
+			while (self.velocities.length <= pIdx) {
+				self.velocities.push(MemoryRange.allocate<f32>(n));
+			}
+			MemoryRange<f32> vel = self.velocities.get(pIdx);
+			if (vel.length != n) {
+				vel = MemoryRange.allocate<f32>(n);
+				self.velocities.set(pIdx, vel);
+			}
+			for (i64 i = 0; i < n; i += 1) {
+				f32 g = p.grad.data[i] + self.weightDecay * p.value.data[i];
+				if (self.momentum != 0.0) {
+					f32 nv = self.momentum * vel[i] + g;
+					vel[i] = nv;
+					p.value.data[i] = p.value.data[i] - self.lr * nv;
+				} else {
+					p.value.data[i] = p.value.data[i] - self.lr * g;
+				}
+			}
+		}
+	}
+}

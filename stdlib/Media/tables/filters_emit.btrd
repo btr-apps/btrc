@@ -1,0 +1,56 @@
+//! Renderer for `Library.Media.FilterCatalog`.
+
+@render("file", body = "//! Generated single-schema image filter catalog, parameter bounds, clamping, and inspector JSON.\n\n/// Total number of photo editing adjustments in the catalog (derived from schema rows).\npublic const i64 IMAGE_FILTER_COUNT = {@filter_count};\n\n/// Identifier for each non-destructive photo editing adjustment.\npublic enum ImageFilterId : u8 {{\n{@variants}\n}}\n\n/// Zero-based dense slot index (`0..IMAGE_FILTER_COUNT - 1`) for `id`.\n@inline @realtime public i64 imageFilterIndex(ImageFilterId id) {{\n\tswitch (id) {{\n{@idx_cases}\n\t}}\n}}\n\n/// Human-readable display label for `id`.\n@noThrow public string imageFilterName(ImageFilterId id) {{\n\tswitch (id) {{\n{@name_cases}\n\t}}\n}}\n\n/// Inspector group category (`Tone`, `Color`, `Detail`, `Effects`) for `id`.\n@noThrow public string imageFilterCategory(ImageFilterId id) {{\n\tswitch (id) {{\n{@cat_cases}\n\t}}\n}}\n\n/// Display unit string for `id`.\n@noThrow public string imageFilterUnit(ImageFilterId id) {{\n\tswitch (id) {{\n{@unit_cases}\n\t}}\n}}\n\n/// Minimum valid parameter value for `id`.\n@inline @realtime public f32 imageFilterMin(ImageFilterId id) {{\n\tswitch (id) {{\n{@min_cases}\n\t}}\n}}\n\n/// Maximum valid parameter value for `id`.\n@inline @realtime public f32 imageFilterMax(ImageFilterId id) {{\n\tswitch (id) {{\n{@max_cases}\n\t}}\n}}\n\n/// Neutral default parameter value for `id`.\n@inline @realtime public f32 imageFilterDefault(ImageFilterId id) {{\n\tswitch (id) {{\n{@def_cases}\n\t}}\n}}\n\n/// Neutral default parameter value for dense slot `index` (`0..IMAGE_FILTER_COUNT - 1`).\n@inline @realtime public f32 imageFilterDefaultByIndex(i64 index) {{\n\tswitch (index) {{\n{@def_idx_cases}\n\t\tdefault: return 0.0;\n\t}}\n}}\n\n/// Inspector slider step granularity for `id`.\n@inline @realtime public f32 imageFilterStep(ImageFilterId id) {{\n\tswitch (id) {{\n{@step_cases}\n\t}}\n}}\n\n/// Clamps `value` into `[imageFilterMin(id), imageFilterMax(id)]` (returning the default on `NaN`).\n@inline @realtime public f32 imageFilterClamp(ImageFilterId id, f32 value) {{\n\tif (value != value) {{\n\t\treturn imageFilterDefault(id);\n\t}}\n\tf32 lo = imageFilterMin(id);\n\tf32 hi = imageFilterMax(id);\n\tif (value < lo) {{\n\t\treturn lo;\n\t}}\n\tif (value > hi) {{\n\t\treturn hi;\n\t}}\n\treturn value;\n}}\n\n/// Looks up an `ImageFilterId` by canonical name, or `null` if unknown.\n@noThrow public ImageFilterId? imageFilterFromName(string name) {{\n{@from_name_ifs}\n\treturn null;\n}}\n\n/// Returns complete RFC 8259 JSON metadata describing all photo editing adjustments for UI inspectors.\n@noThrow public string imageFilterInspectorJson() {{\n\treturn \"[{@json_rows}]\";\n}}\n")
+render file;
+
+@render("filter_count", each = "image_filter", sort = "code", sep = " + ", empty = "0",
+	body = "1")
+render filter_count;
+
+@render("variants", each = "image_filter", sort = "code", sep = ",\n",
+	body = "\t{name} = {code}")
+render variants;
+
+@render("idx_cases", each = "image_filter", sort = "code", sep = "\n",
+	body = "\t\tcase ImageFilterId.{name}: return {code};")
+render idx_cases;
+
+@render("name_cases", each = "image_filter", sort = "code", sep = "\n",
+	body = "\t\tcase ImageFilterId.{name}: return \"{label:escape}\";")
+render name_cases;
+
+@render("cat_cases", each = "image_filter", sort = "code", sep = "\n",
+	body = "\t\tcase ImageFilterId.{name}: return \"{category:escape}\";")
+render cat_cases;
+
+@render("unit_cases", each = "image_filter", sort = "code", sep = "\n",
+	body = "\t\tcase ImageFilterId.{name}: return \"{unit:escape}\";")
+render unit_cases;
+
+@render("min_cases", each = "image_filter", sort = "code", sep = "\n",
+	body = "\t\tcase ImageFilterId.{name}: return {min_val};")
+render min_cases;
+
+@render("max_cases", each = "image_filter", sort = "code", sep = "\n",
+	body = "\t\tcase ImageFilterId.{name}: return {max_val};")
+render max_cases;
+
+@render("def_cases", each = "image_filter", sort = "code", sep = "\n",
+	body = "\t\tcase ImageFilterId.{name}: return {default_val};")
+render def_cases;
+
+@render("def_idx_cases", each = "image_filter", sort = "code", sep = "\n",
+	body = "\t\tcase {code}: return {default_val};")
+render def_idx_cases;
+
+@render("step_cases", each = "image_filter", sort = "code", sep = "\n",
+	body = "\t\tcase ImageFilterId.{name}: return {step};")
+render step_cases;
+
+@render("from_name_ifs", each = "image_filter", sort = "code", sep = "\n",
+	body = "\tif (name == \"{name}\" || name == \"{label:escape}\") {{ return ImageFilterId.{name}; }}")
+render from_name_ifs;
+
+@render("json_rows", each = "image_filter", sort = "code", sep = ",",
+	body = "{{\\\"id\\\":\\\"{name}\\\",\\\"label\\\":\\\"{label:escape}\\\",\\\"category\\\":\\\"{category:escape}\\\",\\\"min\\\":{min_val},\\\"max\\\":{max_val},\\\"default\\\":{default_val},\\\"step\\\":{step},\\\"unit\\\":\\\"{unit:escape}\\\",\\\"doc\\\":\\\"{doc:escape}\\\"}}")
+render json_rows;
