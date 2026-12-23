@@ -100,14 +100,14 @@ public class MemoryRange<T> implements IIterable<T> {
 	}
 
 	/// Fills every slot of this range with `value`.
-	@realtime public void fill(T value) {
+	@inline @dsp public void fill(T value) {
 		for (i64 i = 0; i < self.count; i += 1) {
 			@storeElement(self.rangeAddr, i, value);
 		}
 	}
 
 	/// Fills `count` elements starting at `offset` with `value`, returning `false` without throwing if out of range.
-	@realtime public bool tryFillRange(T value, i64 offset, i64 count) {
+	@inline @dsp public bool tryFillRange(T value, i64 offset, i64 count) {
 		if (offset < 0 || count < 0 || offset > self.count || self.count - offset < count) {
 			return false;
 		}
@@ -126,7 +126,7 @@ public class MemoryRange<T> implements IIterable<T> {
 
 	/// Copies `count` elements from `source[srcOffset..]` into `self[dstOffset..]`, safe for overlapping slices.
 	/// Returns `false` without throwing if either range is out of bounds.
-	@realtime public bool tryCopyRange(i64 dstOffset, MemoryRange<T> source, i64 srcOffset, i64 count) {
+	@dsp public bool tryCopyRange(i64 dstOffset, MemoryRange<T> source, i64 srcOffset, i64 count) {
 		if (dstOffset < 0 || srcOffset < 0 || count < 0) {
 			return false;
 		}

@@ -53,12 +53,12 @@ public class Atomic<T : scalar> {
 	}
 
 	/// Atomically adds `delta` and returns the previous value (integers only).
-	@when(T : integer) @realtime public T add(T delta, MemoryOrder order = MemoryOrder.AcquireRelease) {
+	@when(T : integer) @inline @dsp public T add(T delta, MemoryOrder order = MemoryOrder.AcquireRelease) {
 		return Memory.atomicFetchAdd(self.cell, delta, i32(order));
 	}
 
 	/// Atomically subtracts `delta` and returns the previous value (integers only).
-	@when(T : integer) @realtime public T sub(T delta, MemoryOrder order = MemoryOrder.AcquireRelease) {
+	@when(T : integer) @inline @dsp public T sub(T delta, MemoryOrder order = MemoryOrder.AcquireRelease) {
 		return Memory.atomicFetchAdd(self.cell, 0 - delta, i32(order));
 	}
 }
