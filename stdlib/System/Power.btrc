@@ -11,11 +11,11 @@ public enum WakeReason : i32 { Display = 0, System = 1, Network = 2, Audio = 3 }
 /// Snapshot of system battery and power-saving state.
 public class PowerState {
 	public BatteryStatus status;
-	public i32 percent;
+	public u8? percent;
 	public bool isCharging;
 	public bool lowPowerMode;
 
-	public PowerState(BatteryStatus status, i32 percent, bool isCharging, bool lowPowerMode) {
+	public PowerState(BatteryStatus status, u8? percent, bool isCharging, bool lowPowerMode) {
 		self.status = status;
 		self.percent = percent;
 		self.isCharging = isCharging;
@@ -31,33 +31,25 @@ public class PowerState {
 				string rawCap = File.readText(capPath).trim();
 				string rawStat = File.readText(statPath).trim().toLowerAscii();
 				i64? parsed = rawCap.parseI64();
-				i32 pct = parsed != null ? i32(parsed) : -1;
-				if (pct < 0) {
-					pct = -1;
-				} else {
-					if (pct > 100) {
-						pct = 100;
-					}
+				u8? pct = null;
+				if (parsed != null && parsed >= 0) {
+					pct = parsed > 100 ? u8(100) : u8(parsed);
 				}
 				BatteryStatus st = BatteryStatus.Unknown;
 				bool chg = false;
 				if (rawStat == "charging") {
 					st = BatteryStatus.Charging;
 					chg = true;
-				} else {
-					if (rawStat == "discharging") {
-						st = BatteryStatus.Discharging;
-					} else {
-						if (rawStat == "full") {
-							st = BatteryStatus.Full;
-							chg = true;
-						}
-					}
+				} else if (rawStat == "discharging") {
+					st = BatteryStatus.Discharging;
+				} else if (rawStat == "full") {
+					st = BatteryStatus.Full;
+					chg = true;
 				}
 				return PowerState(st, pct, chg, false);
 			} catch (IError ignored) {}
 		}
-		return PowerState(BatteryStatus.Unknown, -1, false, false);
+		return PowerState(BatteryStatus.Unknown, null, false, false);
 	}
 }
 
@@ -86,9 +78,7 @@ public class WakeLock {
 	}
 
 	/// Whether this wake lock is currently active.
-	@noThrow public bool isActive() {
-		return self.active;
-	}
+	@inline @realtime public bool isActive { get => self.active; }
 
 	/// Releases this wake-lock assertion. Safe to call more than once.
 	@closes @noThrow public void close() {

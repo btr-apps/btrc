@@ -8,7 +8,7 @@ import Library.System.TerminalTable;
 public class Terminal {
 	/// ASCII ESC character (`0x1B`).
 	public static string esc() {
-		return string.fromByte(27);
+		return string.fromByte(0x1B);
 	}
 
 	/// Control Sequence Introducer (`ESC[`).

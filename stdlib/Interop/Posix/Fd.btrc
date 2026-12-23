@@ -5,7 +5,7 @@ import Interop.Posix.Raw;
 /// An owned POSIX file descriptor closed deterministically via `close()` or on destruction.
 public class FileDescriptor {
 	private i32 fd;
-	private bool closed = false;
+	private Atomic<i32> closed;
 
 	/// Wraps a valid non-negative POSIX file descriptor.
 	public FileDescriptor(i32 fd) {
@@ -13,37 +13,39 @@ public class FileDescriptor {
 			throw PlatformError("FileDescriptor", fd);
 		}
 		self.fd = fd;
+		self.closed = Atomic<i32>(0);
 	}
 
-	~FileDescriptor() {
-		if (!self.closed) {
-			self.closed = true;
+	@noThrow private void closeInternal() {
+		if (self.closed.trySet(0, 1, MemoryOrder.AcquireRelease)) {
 			try {
 				close(self.fd);
 			} catch (IError e) {}
 		}
 	}
 
+	~FileDescriptor() {
+		self.closeInternal();
+	}
+
 	/// Raw descriptor number; throws if already closed.
-	public i32 raw() {
-		if (self.closed) {
+	@send public i32 raw() {
+		if (self.closed.get(MemoryOrder.Acquire) != 0) {
 			throw PlatformError("FileDescriptor", -1);
 		}
 		return self.fd;
 	}
 
 	/// Whether this descriptor has already been closed.
-	public bool isClosed() {
-		return self.closed;
-	}
+	@inline @realtime public bool isClosed { get => self.closed.get(MemoryOrder.Acquire) != 0; }
 
 	/// Reads up to `buffer.length` bytes, returning the byte count read (0 at EOF).
-	public i64 readBytes(MemoryRange<u8> buffer) {
+	@send public i64 readBytes(MemoryRange<u8> buffer) {
 		return read(self.raw(), buffer);
 	}
 
 	/// Writes up to `data.length` bytes, returning the byte count written.
-	public i64 writeBytes(MemoryRange<u8> data) {
+	@send public i64 writeBytes(MemoryRange<u8> data) {
 		return write(self.raw(), data);
 	}
 
@@ -90,18 +92,11 @@ public class FileDescriptor {
 	}
 
 	/// Whether this descriptor refers to a terminal device.
-	public bool isTerminal() {
-		return isatty(self.raw()) != 0;
-	}
+	@inline public bool isTerminal { get => isatty(self.raw()) != 0; }
 
 	/// Closes the underlying descriptor. Safe to call more than once.
 	@closes @noThrow public void close() {
-		if (!self.closed) {
-			self.closed = true;
-			try {
-				close(self.fd);
-			} catch (IError e) {}
-		}
+		self.closeInternal();
 	}
 }
 

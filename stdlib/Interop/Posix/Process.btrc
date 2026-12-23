@@ -1,6 +1,7 @@
 //! Safe POSIX process, environment, and monotonic/wall clock helpers.
 
 import Interop.Posix.Raw;
+import Library.Core.Time.Duration;
 
 /// Process ID of the current process.
 public i32 pid() {
@@ -35,11 +36,7 @@ public string hostName() {
 	while (len < buf.length && buf[len] != 0) {
 		len += 1;
 	}
-	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(len);
-	for (i64 i = 0; i < len; i += 1) {
-		bytes[i] = u8(buf[i]);
-	}
-	return string.fromBytes(bytes, len);
+	return string.fromBytes(buf.asBytes(), len);
 }
 
 /// Reads an environment variable, returning `null` if unset.
@@ -59,14 +56,12 @@ public void unsetEnv(string name) {
 
 /// Spawns a child process at an explicit executable `path` and returns its PID.
 public i32 spawnProcess(string path, Vector<string> argv, Vector<string>? envp = null) {
-	Vector<string> env = envp != null ? envp : Vector<string>();
-	return posix_spawn(path, null, null, argv, env);
+	return posix_spawn(path, null, null, argv, envp || Vector<string>());
 }
 
 /// Spawns a child process resolving `file` on `PATH` and returns its PID.
 public i32 spawnProcessPath(string file, Vector<string> argv, Vector<string>? envp = null) {
-	Vector<string> env = envp != null ? envp : Vector<string>();
-	return posix_spawnp(file, null, null, argv, env);
+	return posix_spawnp(file, null, null, argv, envp || Vector<string>());
 }
 
 /// Waits for `childPid` and returns `(waitedPid, rawStatus)`.
@@ -83,14 +78,14 @@ public void sendSignal(i32 targetPid, i32 signal) {
 public i64 monotonicNanos() {
 	Timespec ts = Timespec();
 	clock_gettime(i32(CLOCK_MONOTONIC()), ts);
-	return ts.sec() * 1000000000 + ts.nsec();
+	return ts.sec() * NANOS_PER_SECOND + ts.nsec();
 }
 
 /// Wall-clock timestamp in nanoseconds since the Unix epoch.
 public i64 wallNanos() {
 	Timespec ts = Timespec();
 	clock_gettime(i32(CLOCK_REALTIME()), ts);
-	return ts.sec() * 1000000000 + ts.nsec();
+	return ts.sec() * NANOS_PER_SECOND + ts.nsec();
 }
 
 /// Suspends the calling thread for at least `nanos` nanoseconds, retrying on `EINTR`.
@@ -100,8 +95,8 @@ public void sleepNanos(i64 nanos) {
 	}
 	Timespec req = Timespec();
 	Timespec rem = Timespec();
-	req.setSec(nanos / 1000000000);
-	req.setNsec(nanos % 1000000000);
+	req.setSec(nanos / NANOS_PER_SECOND);
+	req.setNsec(nanos % NANOS_PER_SECOND);
 	while (true) {
 		try {
 			nanosleep(req, rem);

@@ -1,0 +1,239 @@
+//! Cross-platform pure-btrc IPv4/IPv6 address types (`IPv4Addr`, `IPv6Addr`, `IpAddr`).
+
+import Library.Core.Bytes.{Ascii, Bytes, CodecOps};
+
+/// Immutable IPv4 address (`a.b.c.d`).
+public class IPv4Addr implements IFormattable {
+	public u8 a;
+	public u8 b;
+	public u8 c;
+	public u8 d;
+
+	public IPv4Addr(u8 a, u8 b, u8 c, u8 d) {
+		self.a = a;
+		self.b = b;
+		self.c = c;
+		self.d = d;
+	}
+
+	/// Loopback address `127.0.0.1`.
+	public static IPv4Addr localhost() {
+		return IPv4Addr(127, 0, 0, 1);
+	}
+
+	/// Unspecified bind-all address `0.0.0.0`.
+	public static IPv4Addr any() {
+		return IPv4Addr(0, 0, 0, 0);
+	}
+
+	/// Strict dotted-quad IPv4 parser (`0.0.0.0` .. `255.255.255.255`), returning `null` if invalid.
+	public static IPv4Addr? parse(string text) {
+		Vector<string> parts = text.split(".");
+		if (parts.length != 4) {
+			return null;
+		}
+		Vector<u8> octets = Vector<u8>(4);
+		for p in parts {
+			if (p.isEmpty || p.length > 3) {
+				return null;
+			}
+			if (p.length > 1 && p.byteAt(0) == '0') {
+				return null;
+			}
+			i64 acc = 0;
+			for (i64 j = 0; j < p.length; j += 1) {
+				u8 ch = p.byteAt(j);
+				if (!Ascii.isDigit(ch)) {
+					return null;
+				}
+				acc = acc * 10 + i64(ch - '0');
+			}
+			if (acc > 255) {
+				return null;
+			}
+			octets.push(u8(acc));
+		}
+		return IPv4Addr(octets[0], octets[1], octets[2], octets[3]);
+	}
+
+	/// Formats this IPv4 address in dotted-decimal form.
+	public string toString() {
+		return f"{self.a}.{self.b}.{self.c}.{self.d}";
+	}
+
+	public bool operator ==(IPv4Addr other) {
+		return self.a == other.a && self.b == other.b && self.c == other.c && self.d == other.d;
+	}
+}
+
+/// Immutable IPv6 address consisting of eight 16-bit groups with RFC 5952 parsing and formatting.
+public class IPv6Addr implements IFormattable {
+	Vector<u16> segs;
+
+	public IPv6Addr(u16 g0, u16 g1, u16 g2, u16 g3, u16 g4, u16 g5, u16 g6, u16 g7) {
+		self.segs = [g0, g1, g2, g3, g4, g5, g6, g7];
+	}
+
+	/// Loopback address `::1`.
+	public static IPv6Addr localhost() {
+		return IPv6Addr(0, 0, 0, 0, 0, 0, 0, 1);
+	}
+
+	/// Unspecified bind-all address `::`.
+	public static IPv6Addr any() {
+		return IPv6Addr(0, 0, 0, 0, 0, 0, 0, 0);
+	}
+
+	/// Reads the 16-bit group at `index` (`0..7`).
+	@inline public u16 operator [](i64 index) {
+		return self.segs[index];
+	}
+
+	/// Reads the 16-bit group at `index` (`0..7`).
+	@inline public u16 group(i64 index) {
+		return self.segs[index];
+	}
+
+	static u16? parseHexGroup(string s) {
+		if (s.isEmpty || s.length > 4) {
+			return null;
+		}
+		i32 acc = 0;
+		for (i64 i = 0; i < s.length; i += 1) {
+			i32 d = Ascii.hexNibble(s.byteAt(i));
+			if (d < 0) {
+				return null;
+			}
+			acc = (acc << 4) | d;
+		}
+		return u16(acc);
+	}
+
+	static bool appendHexGroups(string side, Vector<u16> dst, bool allowEmbeddedV4) {
+		if (side.isEmpty) {
+			return true;
+		}
+		Vector<string> parts = side.split(":");
+		for (i64 i = 0; i < parts.length; i += 1) {
+			string tok = parts[i];
+			if (allowEmbeddedV4 && i == parts.length - 1 && tok.contains(".")) {
+				IPv4Addr? v4 = IPv4Addr.parse(tok);
+				if (v4 == null) {
+					return false;
+				}
+				dst.push((u16(v4.a) << 8) | u16(v4.b));
+				dst.push((u16(v4.c) << 8) | u16(v4.d));
+				continue;
+			}
+			u16? val = IPv6Addr.parseHexGroup(tok);
+			if (val == null) {
+				return false;
+			}
+			dst.push(val);
+		}
+		return true;
+	}
+
+	/// Parses an RFC 4291 / RFC 5952 IPv6 address (including `::` compression and trailing embedded IPv4), or `null`.
+	public static IPv6Addr? parse(string text) {
+		if (text.isEmpty) {
+			return null;
+		}
+		i64 dbl = text.indexOf("::");
+		if (dbl >= 0) {
+			if (text.indexOf("::", dbl + 2) >= 0) {
+				return null;
+			}
+			string leftStr = text.slice(0, dbl);
+			string rightStr = text.slice(dbl + 2, text.length);
+			Vector<u16> left = Vector<u16>();
+			Vector<u16> right = Vector<u16>();
+			if (!IPv6Addr.appendHexGroups(leftStr, left, false) || !IPv6Addr.appendHexGroups(rightStr, right, true)) {
+				return null;
+			}
+			if (left.length + right.length >= 8) {
+				return null;
+			}
+			Vector<u16> full = Vector<u16>(8);
+			full.extend(left);
+			full.resize(8 - right.length, 0);
+			full.extend(right);
+			return IPv6Addr(full[0], full[1], full[2], full[3], full[4], full[5], full[6], full[7]);
+		}
+		Vector<u16> groups = Vector<u16>();
+		if (!IPv6Addr.appendHexGroups(text, groups, true) || groups.length != 8) {
+			return null;
+		}
+		return IPv6Addr(groups[0], groups[1], groups[2], groups[3], groups[4], groups[5], groups[6], groups[7]);
+	}
+
+	static string formatHexU16(u16 val) {
+		if (val == 0) {
+			return "0";
+		}
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(2);
+		CodecOps.write_u16_be(raw, 0, val);
+		string full = Bytes.hexEncode(raw);
+		i64 start = 0;
+		while (start < full.length - 1 && full.byteAt(start) == '0') {
+			start += 1;
+		}
+		return full.slice(start, full.length);
+	}
+
+	/// Formats this IPv6 address in canonical RFC 5952 compressed lowercase form.
+	public string toString() {
+		i64 bestStart = -1;
+		i64 bestLen = 0;
+		i64 curStart = -1;
+		i64 curLen = 0;
+		for (i64 i = 0; i < 8; i += 1) {
+			if (self.segs[i] == 0) {
+				if (curStart < 0) {
+					curStart = i;
+					curLen = 1;
+				} else {
+					curLen += 1;
+				}
+				if (curLen > bestLen) {
+					bestStart = curStart;
+					bestLen = curLen;
+				}
+			} else {
+				curStart = -1;
+				curLen = 0;
+			}
+		}
+		if (bestLen < 2) {
+			bestStart = -1;
+			bestLen = 0;
+		}
+		StringBuilder sb = StringBuilder();
+		i64 i = 0;
+		while (i < 8) {
+			if (i == bestStart) {
+				sb.append("::");
+				i += bestLen;
+				continue;
+			}
+			if (i > 0 && !(bestStart >= 0 && i == bestStart + bestLen)) {
+				sb.append(":");
+			}
+			sb.append(IPv6Addr.formatHexU16(self.segs[i]));
+			i += 1;
+		}
+		return sb.toString();
+	}
+
+	public bool operator ==(IPv6Addr other) {
+		for (i64 i = 0; i < 8; i += 1) {
+			if (self.segs[i] != other.segs[i]) {
+				return false;
+			}
+		}
+		return true;
+	}
+}
+
+/// Tagged IP address carrying either an IPv4 or IPv6 host address.
+public enum IpAddr { V4(IPv4Addr addr), V6(IPv6Addr addr) }

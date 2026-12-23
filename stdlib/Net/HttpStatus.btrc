@@ -5,42 +5,42 @@ import Library.Net.HttpStatusTable;
 /// HTTP status code metadata and classification helpers.
 public class HttpStatus {
 	/// Standard RFC 9110 reason phrase for `code`, or `"Unknown"` if unregistered.
-	public static string reasonPhrase(i32 code) {
+	@inline public static string reasonPhrase(i32 code) {
 		return httpReasonPhrase(code);
 	}
 
 	/// Coarse status category string (`"informational"`, `"success"`, `"redirect"`, `"client_error"`, `"server_error"`).
-	public static string category(i32 code) {
+	@inline public static string category(i32 code) {
 		return httpStatusCategory(code);
 	}
 
 	/// True for 1xx Informational status codes (`100..199`).
-	public static bool isInformational(i32 code) {
+	@inline @realtime public static bool isInformational(i32 code) {
 		return code >= 100 && code < 200;
 	}
 
 	/// True for 2xx Successful status codes (`200..299`).
-	public static bool isSuccess(i32 code) {
+	@inline @realtime public static bool isSuccess(i32 code) {
 		return code >= 200 && code < 300;
 	}
 
 	/// True for 3xx Redirection status codes (`300..399`).
-	public static bool isRedirect(i32 code) {
+	@inline @realtime public static bool isRedirect(i32 code) {
 		return code >= 300 && code < 400;
 	}
 
 	/// True for 4xx Client Error status codes (`400..499`).
-	public static bool isClientError(i32 code) {
+	@inline @realtime public static bool isClientError(i32 code) {
 		return code >= 400 && code < 500;
 	}
 
 	/// True for 5xx Server Error status codes (`500..599`).
-	public static bool isServerError(i32 code) {
+	@inline @realtime public static bool isServerError(i32 code) {
 		return code >= 500 && code < 600;
 	}
 
 	/// True for any 4xx or 5xx error status code (`400..599`).
-	public static bool isError(i32 code) {
+	@inline @realtime public static bool isError(i32 code) {
 		return code >= 400 && code < 600;
 	}
 }

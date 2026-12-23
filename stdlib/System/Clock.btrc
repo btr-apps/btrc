@@ -1,10 +1,8 @@
 //! High-resolution monotonic and wall-clock timestamps and EINTR-safe thread sleep.
 
 import Interop.Posix.Process;
+import Library.Core.Time.Duration;
 import Library.System.Error;
-
-const i64 NANOS_PER_MILLI = 1000000;
-const i64 NANOS_PER_SECOND = 1000000000;
 
 /// Monotonic, wall-clock, and sleep timing utilities.
 public class Clock {

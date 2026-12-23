@@ -1,5 +1,8 @@
 //! Hardened pure-btrc host resolution (`/etc/hosts`, numeric IPv4/IPv6, RFC 1035 DNS wire codec & UDP resolver).
 
+import Library.Core.Bytes.{Ascii, Bytes};
+import Library.Net.DnsPackets;
+import Library.Net.IpAddr;
 import Library.Net.Socket;
 import Library.Net.Udp;
 import Library.System.Clock;
@@ -12,11 +15,11 @@ public class Dns {
 		i64 pos = 0;
 		i64 n = line.length;
 		while (pos < n) {
-			while (pos < n && (line.byteAt(pos) == 32 || line.byteAt(pos) == 9 || line.byteAt(pos) == 13)) {
+			while (pos < n && Ascii.isSpace(line.byteAt(pos))) {
 				pos += 1;
 			}
 			i64 start = pos;
-			while (pos < n && line.byteAt(pos) != 32 && line.byteAt(pos) != 9 && line.byteAt(pos) != 13) {
+			while (pos < n && !Ascii.isSpace(line.byteAt(pos))) {
 				pos += 1;
 			}
 			if (pos > start) {
@@ -34,8 +37,8 @@ public class Dns {
 			return out;
 		}
 		Vector<string> lines = content.split("\n");
-		for (i64 i = 0; i < lines.length; i += 1) {
-			string line = lines[i];
+		for rawLine in lines {
+			string line = rawLine;
 			i64 hash = line.indexOf("#");
 			if (hash >= 0) {
 				line = line.slice(0, hash);
@@ -59,20 +62,10 @@ public class Dns {
 
 	/// Encodes a standard RFC 1035 DNS query packet (default QTYPE `1` = `A`, QCLASS `1` = `IN`, max 255-byte QNAME).
 	public static MemoryRange<u8> encodeQuery(string domain, u16 id, u16 qtype = 1) {
-		Vector<u8> pkt = Vector<u8>(64);
+		ByteBuffer pkt = ByteBuffer(64);
 		// 12-byte DNS header: ID, Flags (RD=0x0100), QDCOUNT=1, AN/NS/AR=0
-		pkt.push(u8((id >> 8) & 0xFF));
-		pkt.push(u8(id & 0xFF));
-		pkt.push(0x01);
-		pkt.push(0x00);
-		pkt.push(0x00);
-		pkt.push(0x01);
-		pkt.push(0x00);
-		pkt.push(0x00);
-		pkt.push(0x00);
-		pkt.push(0x00);
-		pkt.push(0x00);
-		pkt.push(0x00);
+		DnsHeader hdr = DnsHeader(id, 0x0100, 1, 0, 0, 0);
+		pkt.writeBytes(hdr.encode());
 		// QNAME labels (RFC 1035 §2.3.4: max 63 bytes per label, max 255 wire bytes including root 0)
 		string clean = domain.trim();
 		if (clean.endsWith(".")) {
@@ -83,8 +76,7 @@ public class Dns {
 		}
 		Vector<string> labels = clean.split(".");
 		i64 qnameBytes = 1;
-		for (i64 i = 0; i < labels.length; i += 1) {
-			string lbl = labels[i];
+		for lbl in labels {
 			if (lbl.isEmpty || lbl.length > 63) {
 				throw FormatError(f"invalid DNS label '{lbl}'");
 			}
@@ -92,26 +84,17 @@ public class Dns {
 			if (qnameBytes > 255) {
 				throw FormatError("DNS domain exceeds RFC 1035 maximum 255-byte wire length");
 			}
-			pkt.push(u8(lbl.length));
-			for (i64 j = 0; j < lbl.length; j += 1) {
-				pkt.push(lbl.byteAt(j));
-			}
+			pkt.pushU8(u8(lbl.length));
+			pkt.writeString(lbl);
 		}
-		pkt.push(0);
+		pkt.pushU8(0);
 		// QTYPE & QCLASS (IN = 1)
-		pkt.push(u8((qtype >> 8) & 0xFF));
-		pkt.push(u8(qtype & 0xFF));
-		pkt.push(0x00);
-		pkt.push(0x01);
-
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(pkt.length);
-		for (i64 i = 0; i < pkt.length; i += 1) {
-			out[i] = pkt[i];
-		}
-		return out;
+		pkt.writeU16BE(qtype);
+		pkt.writeU16BE(1);
+		return pkt.toMemoryRange();
 	}
 
-	static i64 skipDnsName(MemoryRange<u8> pkt, i64 start) {
+	static i64? skipDnsName(MemoryRange<u8> pkt, i64 start) {
 		i64 pos = start;
 		i64 steps = 0;
 		while (pos < pkt.length && steps < 128) {
@@ -122,63 +105,61 @@ public class Dns {
 			u8 tag = len & 0xC0;
 			if (tag == 0xC0) {
 				if (pos + 2 > pkt.length) {
-					return -1;
+					return null;
 				}
 				return pos + 2;
 			}
 			if (tag != 0) {
 				// Reject reserved RFC 1035 label tags (0x40 and 0x80).
-				return -1;
+				return null;
 			}
 			i64 adv = 1 + i64(len);
 			if (adv > pkt.length - pos) {
-				return -1;
+				return null;
 			}
 			pos += adv;
 			steps += 1;
 		}
-		return -1;
+		return null;
 	}
 
 	/// Decodes IPv4 `A` records from an RFC 1035 DNS response packet, enforcing QR=1, RCODE=0, and optional TXID match.
-	public static Vector<IPv4Addr> decodeARecords(MemoryRange<u8> packet, i32 expectedTxId = -1) {
+	public static Vector<IPv4Addr> decodeARecords(MemoryRange<u8> packet, u16? expectedTxId = null) {
 		Vector<IPv4Addr> out = Vector<IPv4Addr>();
-		if (packet.length < 12) {
+		if (packet.length < DnsHeader.byteSize()) {
 			return out;
 		}
+		DnsHeader hdr = DnsHeader.decode(packet, 0);
 		// Require QR=1 (response), TC=0 (not truncated), and RCODE=0 (NOERROR).
-		if ((packet[2] & 0x80) == 0 || (packet[2] & 0x02) != 0 || (packet[3] & 0x0F) != 0) {
+		if ((hdr.flags & 0x8000) == 0 || (hdr.flags & 0x0200) != 0 || (hdr.flags & 0x000F) != 0) {
 			return out;
 		}
-		if (expectedTxId >= 0) {
-			i32 txid = (i32(packet[0]) << 8) | i32(packet[1]);
-			if (txid != expectedTxId) {
-				return out;
-			}
+		if (expectedTxId != null && hdr.id != expectedTxId) {
+			return out;
 		}
-		i64 qdCount = (i64(packet[4]) << 8) | i64(packet[5]);
-		i64 anCount = (i64(packet[6]) << 8) | i64(packet[7]);
-		i64 pos = 12;
+		i64 qdCount = i64(hdr.qdCount);
+		i64 anCount = i64(hdr.anCount);
+		i64 pos = DnsHeader.byteSize();
 		for (i64 q = 0; q < qdCount; q += 1) {
-			pos = Dns.skipDnsName(packet, pos);
-			if (pos < 0 || pos > packet.length - 4) {
+			i64? nextPos = Dns.skipDnsName(packet, pos);
+			if (nextPos == null || nextPos > packet.length - 4) {
 				return out;
 			}
-			pos += 4;
+			pos = nextPos + 4;
 		}
 		for (i64 a = 0; a < anCount; a += 1) {
-			pos = Dns.skipDnsName(packet, pos);
-			if (pos < 0 || pos > packet.length - 10) {
+			i64? nextPos = Dns.skipDnsName(packet, pos);
+			if (nextPos == null || nextPos > packet.length - DnsRrFixed.byteSize()) {
 				return out;
 			}
-			u16 rtype = (u16(packet[pos]) << 8) | u16(packet[pos + 1]);
-			u16 rclass = (u16(packet[pos + 2]) << 8) | u16(packet[pos + 3]);
-			i64 rdlen = (i64(packet[pos + 8]) << 8) | i64(packet[pos + 9]);
-			pos += 10;
-			if (rdlen < 0 || rdlen > packet.length - pos) {
+			pos = nextPos;
+			DnsRrFixed rr = DnsRrFixed.decode(packet, pos);
+			pos += DnsRrFixed.byteSize();
+			i64 rdlen = i64(rr.rdLength);
+			if (rdlen > packet.length - pos) {
 				return out;
 			}
-			if (rtype == 1 && rclass == 1 && rdlen == 4) {
+			if (rr.rtype == 1 && rr.rclass == 1 && rdlen == 4) {
 				out.push(IPv4Addr(packet[pos], packet[pos + 1], packet[pos + 2], packet[pos + 3]));
 			}
 			pos += rdlen;
@@ -193,8 +174,8 @@ public class Dns {
 		try {
 			string text = File.readText("/etc/resolv.conf");
 			Vector<string> lines = text.split("\n");
-			for (i64 i = 0; i < lines.length; i += 1) {
-				string line = lines[i];
+			for rawLine in lines {
+				string line = rawLine;
 				i64 hash = line.indexOf("#");
 				if (hash >= 0) {
 					line = line.slice(0, hash);
@@ -230,8 +211,8 @@ public class Dns {
 		if (File.exists("/etc/hosts")) {
 			try {
 				Vector<string> hits = Dns.parseHostsContent(File.readText("/etc/hosts"), clean);
-				for (i64 i = 0; i < hits.length; i += 1) {
-					IPv4Addr? ip = IPv4Addr.parse(hits[i]);
+				for hit in hits {
+					IPv4Addr? ip = IPv4Addr.parse(hit);
 					if (ip != null) {
 						out.push(ip);
 					}
@@ -258,7 +239,7 @@ public class Dns {
 					if (sock.pollReadable(2000)) {
 						UdpDatagram reply = sock.recvFrom(4096);
 						if (reply.sender == nsAddr) {
-							return Dns.decodeARecords(reply.data, i32(txid));
+							return Dns.decodeARecords(reply.data, txid);
 						}
 					}
 				} finally {
@@ -284,8 +265,8 @@ public class Dns {
 		if (File.exists("/etc/hosts")) {
 			try {
 				Vector<string> hits = Dns.parseHostsContent(File.readText("/etc/hosts"), clean);
-				for (i64 i = 0; i < hits.length; i += 1) {
-					IPv6Addr? ip = IPv6Addr.parse(hits[i]);
+				for hit in hits {
+					IPv6Addr? ip = IPv6Addr.parse(hit);
 					if (ip != null) {
 						out.push(ip);
 					}
@@ -301,13 +282,11 @@ public class Dns {
 	/// Resolves `host` to canonical IP address strings (IPv4 and IPv6).
 	public static Vector<string> resolve(string host) {
 		Vector<string> out = Vector<string>();
-		Vector<IPv4Addr> v4s = Dns.resolveIPv4(host);
-		for (i64 i = 0; i < v4s.length; i += 1) {
-			out.push(v4s[i].toString());
+		for v4 in Dns.resolveIPv4(host) {
+			out.push(v4.toString());
 		}
-		Vector<IPv6Addr> v6s = Dns.resolveIPv6(host);
-		for (i64 i = 0; i < v6s.length; i += 1) {
-			out.push(v6s[i].toString());
+		for v6 in Dns.resolveIPv6(host) {
+			out.push(v6.toString());
 		}
 		return out;
 	}

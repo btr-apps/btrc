@@ -3,7 +3,7 @@
 /// Pure path operations: normalization, joining, decomposition, relative paths, and traversal checks.
 public class Path {
 	static bool isSep(u8 ch) {
-		return ch == 47;
+		return ch == '/';
 	}
 
 	/// Whether `path` starts with a root separator (`/`).
@@ -44,18 +44,15 @@ public class Path {
 		bool abs = Path.isAbsolute(path);
 		Vector<string> raw = Path.split(path);
 		Vector<string> stack = Vector<string>();
-		for (i64 i = 0; i < raw.length; i += 1) {
-			string seg = raw[i];
+		for seg in raw {
 			if (seg == ".") {
 				continue;
 			}
 			if (seg == "..") {
 				if (stack.length > 0 && stack[stack.length - 1] != "..") {
 					stack.pop();
-				} else {
-					if (!abs) {
-						stack.push("..");
-					}
+				} else if (!abs) {
+					stack.push("..");
 				}
 			} else {
 				stack.push(seg);
@@ -88,8 +85,8 @@ public class Path {
 	/// Joins a sequence of path segments from left to right.
 	public static string joinAll(Vector<string> parts) {
 		string acc = "";
-		for (i64 i = 0; i < parts.length; i += 1) {
-			acc = Path.join(acc, parts[i]);
+		for part in parts {
+			acc = Path.join(acc, part);
 		}
 		return acc;
 	}
@@ -176,7 +173,7 @@ public class Path {
 		string dir = Path.dirname(path);
 		string name = Path.stem(path);
 		string suffix = ext;
-		if (!suffix.isEmpty && suffix.byteAt(0) != 46) {
+		if (!suffix.isEmpty && suffix.byteAt(0) != '.') {
 			suffix = "." + suffix;
 		}
 		string updated = name + suffix;
@@ -206,9 +203,7 @@ public class Path {
 			common += 1;
 		}
 		Vector<string> out = Vector<string>();
-		for (i64 i = common; i < bParts.length; i += 1) {
-			out.push("..");
-		}
+		out.resize(bParts.length - common, "..");
 		for (i64 i = common; i < pParts.length; i += 1) {
 			out.push(pParts[i]);
 		}
@@ -225,14 +220,13 @@ public class Path {
 		}
 		for (i64 i = 0; i < path.length; i += 1) {
 			u8 ch = path.byteAt(i);
-			if (ch == 0 || ch == 92) {
+			if (ch == 0 || ch == '\\') {
 				return false;
 			}
 		}
 		Vector<string> parts = Path.split(path);
 		i64 depth = 0;
-		for (i64 i = 0; i < parts.length; i += 1) {
-			string seg = parts[i];
+		for seg in parts {
 			if (seg == ".") {
 				continue;
 			}

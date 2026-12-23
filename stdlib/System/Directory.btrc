@@ -37,8 +37,7 @@ public class Directory {
 		}
 		names.sort();
 		Vector<DirEntry> entries = Vector<DirEntry>(names.length);
-		for (i64 i = 0; i < names.length; i += 1) {
-			string name = names[i];
+		for name in names {
 			string full = Path.join(path, name);
 			bool isD = false;
 			bool isF = false;
@@ -120,8 +119,7 @@ public class Directory {
 			return;
 		}
 		Vector<DirEntry> items = Directory.list(path);
-		for (i64 i = 0; i < items.length; i += 1) {
-			DirEntry entry = items[i];
+		for entry in items {
 			if (entry.isDir && !entry.isSymlink) {
 				Directory.removeAll(entry.path);
 			} else {
@@ -133,8 +131,7 @@ public class Directory {
 
 	static void walkInto(string dir, Vector<DirEntry> acc) {
 		Vector<DirEntry> items = Directory.list(dir);
-		for (i64 i = 0; i < items.length; i += 1) {
-			DirEntry entry = items[i];
+		for entry in items {
 			acc.push(entry);
 			if (entry.isDir && !entry.isSymlink) {
 				Directory.walkInto(entry.path, acc);

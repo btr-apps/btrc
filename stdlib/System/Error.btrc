@@ -203,7 +203,7 @@ public class SystemError extends Error {
 	/// Constructs a `SystemError` from a live host POSIX `errno` value.
 	public static SystemError fromErrno(string operation, i32 code, string path = "") {
 		string sym = posixErrnoSymbol(code);
-		SystemErrorKind k = SystemError.kindFromErrno(code);
+		SystemErrorKind k = sym != "UNKNOWN" ? systemErrorKindFromId(errorKindForSymbol(sym)) : SystemErrorKind.Other;
 		string desc = sym != "UNKNOWN" ? errorMessageForSymbol(sym) : "system error";
 		return SystemError(k, code, operation, path, desc);
 	}

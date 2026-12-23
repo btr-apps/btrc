@@ -22,19 +22,13 @@ public class FileInfo {
 	}
 
 	/// True when the entry is a directory.
-	public bool isDirectory() {
-		return (self.mode & u32(S_IFMT())) == u32(S_IFDIR());
-	}
+	@inline public bool isDirectory { get => (self.mode & u32(S_IFMT())) == u32(S_IFDIR()); }
 
 	/// True when the entry is a regular file.
-	public bool isFile() {
-		return (self.mode & u32(S_IFMT())) == u32(S_IFREG());
-	}
+	@inline public bool isFile { get => (self.mode & u32(S_IFMT())) == u32(S_IFREG()); }
 
 	/// True when the entry is a symbolic link.
-	public bool isSymlink() {
-		return (self.mode & u32(S_IFMT())) == u32(S_IFLNK());
-	}
+	@inline public bool isSymlink { get => (self.mode & u32(S_IFMT())) == u32(S_IFLNK()); }
 }
 
 FileInfo infoFromStat(StatBuf buf) {
@@ -42,7 +36,7 @@ FileInfo infoFromStat(StatBuf buf) {
 }
 
 /// Opens a file with raw POSIX flags and permission mode.
-public FileDescriptor openFile(string path, i32 flags, u32 mode = 420) {
+public FileDescriptor openFile(string path, i32 flags, u32 mode = 0o644) {
 	return FileDescriptor(open(path, flags, mode));
 }
 
@@ -52,7 +46,7 @@ public FileDescriptor openRead(string path) {
 }
 
 /// Creates or truncates a file for reading and writing.
-public FileDescriptor createFile(string path, u32 mode = 420) {
+public FileDescriptor createFile(string path, u32 mode = 0o644) {
 	return FileDescriptor(open(path, i32(O_CREAT() | O_RDWR() | O_TRUNC()), mode));
 }
 
@@ -77,8 +71,8 @@ public FileInfo statFd(FileDescriptor file) {
 	return infoFromStat(buf);
 }
 
-/// Creates a directory at `path` with the given mode (default 0755).
-public void makeDirectory(string path, u32 mode = 493) {
+/// Creates a directory at `path` with the given mode (default 0o755).
+public void makeDirectory(string path, u32 mode = 0o755) {
 	mkdir(path, mode);
 }
 
@@ -109,11 +103,7 @@ public string readLink(string path) {
 		MemoryRange<i8> raw = MemoryRange.allocate<i8>(cap);
 		i64 n = readlink(path, raw);
 		if (n < cap) {
-			MemoryRange<u8> bytes = MemoryRange.allocate<u8>(n);
-			for (i64 i = 0; i < n; i += 1) {
-				bytes[i] = u8(raw[i]);
-			}
-			return string.fromBytes(bytes, n);
+			return string.fromBytes(raw.asBytes(), n);
 		}
 		cap = cap * 2;
 	}

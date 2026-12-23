@@ -1,8 +1,8 @@
 //! Safe connectionless UDP datagram sockets (`@closes`).
 
+import Library.Net.IpAddr;
 import Library.Net.RawNet;
 import Library.Net.Socket;
-import Library.Net.SocketProbe;
 import Library.System.Error;
 
 /// A received UDP datagram paired with its sender's `SocketAddr`.
@@ -84,26 +84,14 @@ public class UdpSocket {
 			throw InvalidArgumentError("recvFrom maxBytes must be positive");
 		}
 		i32 fd = self.sock.rawFd();
-		u32 needed = probeLocalSockAddrLen(fd);
-		if (needed != 16) {
-			throw SystemError(SystemErrorKind.InvalidPath, 0, "recvFrom", "", f"unsupported socket address size {needed} (IPv4 requires 16 bytes)");
-		}
+		SockLen slen = self.sock.ipv4SockLen(false, "recvFrom");
 		MemoryRange<u8> buf = MemoryRange.allocate<u8>(maxBytes);
-		SockAddr tmpLocal = SockAddr();
-		SockLen slen = SockLen();
 		SockAddr senderSa = SockAddr();
-		try {
-			getsockname(fd, tmpLocal, slen);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
 		while (true) {
 			try {
 				i64 n = recvfrom(fd, buf, 0, senderSa, slen);
 				MemoryRange<u8> out = MemoryRange.allocate<u8>(n);
-				for (i64 i = 0; i < n; i += 1) {
-					out[i] = buf[i];
-				}
+				out.copyFrom(buf);
 				return UdpDatagram(out, SocketAddr.fromPosixSockAddr(senderSa));
 			} catch (PlatformError e) {
 				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {

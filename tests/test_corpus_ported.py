@@ -300,7 +300,7 @@ void main() {
 	Console.print(dt.formatISO8601());
 	Console.print(Path.normalize("/a/b/../c/./app.json"));
 	Url u = Url.parse("https://example.com:8443/api/v1?x=1");
-	Console.print(f"{u.host}:{u.effectivePort()}:{MimeType.fromPath("/c/app.json")}:{HttpStatus.reasonPhrase(200)}");
+	Console.print(f"{u.host}:{u.effectivePort || 0}:{MimeType.fromPath("/c/app.json")}:{HttpStatus.reasonPhrase(200)}");
 	ScriptEngine eng = ScriptEngine();
 	Console.print(eng.eval("let xs = [1, 2, 3, 4]; let s = 0; for (let x in xs) { s = s + x * x; } s;").toString());
 }
@@ -571,35 +571,43 @@ void main() {
 	WorkScheduler sched = WorkScheduler(1, 4);
 	try {
 		BlockingQueue<i64> gate = BlockingQueue<i64>();
-		BlockingQueue<i64> order = BlockingQueue<i64>();
-		Atomic<i64> staleRan = Atomic<i64>(0);
-		i64 lane0 = sched.laneGeneration(0);
-		// Block the single worker briefly so we can queue prioritized + stale items deterministically.
-		sched.submit(WorkPriority.Critical, () => {
-			gate.pop();
-		}, 1);
-		sched.schedule(300, 0, lane0, () => {
-			staleRan.add(1, MemoryOrder.SequentiallyConsistent);
-		});
-		i64 lane0Next = sched.advanceGeneration(0);
-		sched.schedule(200, 0, lane0Next, () => {
-			order.push(2);
-		});
-		sched.schedule(50, 0, lane0Next, () => {
-			order.push(1);
-		});
-		sched.schedule(100, 0, lane0Next, () => {
-			order.push(3);
-		});
-		// Also schedule an already-stale item; must be rejected immediately without queuing.
-		bool staleAccepted = sched.schedule(1, 0, lane0, () => {
-			staleRan.add(1, MemoryOrder.SequentiallyConsistent);
-		});
-		gate.push(1);
-		i64? a = order.pop();
-		i64? b = order.pop();
-		i64? c = order.pop();
-		Console.print(!staleAccepted && a == 1 && b == 3 && c == 2 && staleRan.get(MemoryOrder.SequentiallyConsistent) == 0 && sched.droppedStaleCount() >= 2);
+		try {
+			BlockingQueue<i64> order = BlockingQueue<i64>();
+			try {
+				Atomic<i64> staleRan = Atomic<i64>(0);
+				i64 lane0 = sched.laneGeneration(0);
+				// Block the single worker briefly so we can queue prioritized + stale items deterministically.
+				sched.submit(WorkPriority.Critical, () => {
+					gate.pop();
+				}, 1);
+				sched.schedule(300, 0, lane0, () => {
+					staleRan.add(1, MemoryOrder.SequentiallyConsistent);
+				});
+				i64 lane0Next = sched.advanceGeneration(0);
+				sched.schedule(200, 0, lane0Next, () => {
+					order.push(2);
+				});
+				sched.schedule(50, 0, lane0Next, () => {
+					order.push(1);
+				});
+				sched.schedule(100, 0, lane0Next, () => {
+					order.push(3);
+				});
+				// Also schedule an already-stale item; must be rejected immediately without queuing.
+				bool staleAccepted = sched.schedule(1, 0, lane0, () => {
+					staleRan.add(1, MemoryOrder.SequentiallyConsistent);
+				});
+				gate.push(1);
+				i64? a = order.pop();
+				i64? b = order.pop();
+				i64? c = order.pop();
+				Console.print(!staleAccepted && a == 1 && b == 3 && c == 2 && staleRan.get(MemoryOrder.SequentiallyConsistent) == 0 && sched.droppedStaleCount >= 2);
+			} finally {
+				order.close();
+			}
+		} finally {
+			gate.close();
+		}
 	} finally {
 		sched.shutdown();
 	}

@@ -1,5 +1,7 @@
 //! Pure-btrc Web platform types, HTTP method names, origin checks, and header normalization.
 
+import Library.Core.Bytes.Ascii;
+
 /// Browser console severity level.
 public enum ConsoleLevel : i32 { Log = 0, Warn = 1, Error = 2 }
 
@@ -49,75 +51,57 @@ public string methodName(HttpMethod method) {
 	}
 }
 
-bool startsWithAscii(string text, string prefix) {
-	if (text.length < prefix.length) {
-		return false;
-	}
-	for (i64 i = 0; i < prefix.length; i += 1) {
-		if (text.byteAt(i) != prefix.byteAt(i)) {
-			return false;
-		}
-	}
-	return true;
-}
-
 bool isValidPortTail(string text, i64 start) {
 	i64 digits = 0;
 	i64 port = 0;
 	for (i64 i = start; i < text.length; i += 1) {
 		u8 ch = text.byteAt(i);
-		if (ch == 47) {
+		if (ch == '/') {
 			break;
 		}
-		if (ch < 48 || ch > 57) {
+		if (!Ascii.isDigit(ch)) {
 			return false;
 		}
 		digits += 1;
 		if (digits > 5) {
 			return false;
 		}
-		port = port * 10 + i64(ch - 48);
+		port = port * 10 + i64(ch - '0');
 	}
 	return digits > 0 && port <= 65535;
 }
 
-bool isHexByte(u8 ch) {
-	return (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102);
-}
-
 bool isLoopbackOrigin(string origin, string prefix) {
-	if (!startsWithAscii(origin, prefix)) {
+	if (!origin.startsWith(prefix)) {
 		return false;
 	}
 	if (origin.length == prefix.length) {
 		return true;
 	}
 	u8 next = origin.byteAt(prefix.length);
-	if (next == 47) {
+	if (next == '/') {
 		return true;
 	}
-	if (next == 58) {
+	if (next == ':') {
 		return isValidPortTail(origin, prefix.length + 1);
 	}
 	return false;
 }
 
 bool isHttpsOrigin(string origin) {
-	if (!startsWithAscii(origin, "https://") || origin.length <= 8) {
+	if (!origin.startsWith("https://") || origin.length <= 8) {
 		return false;
 	}
 	i64 i = 8;
-	if (origin.byteAt(8) == 91) {
+	if (origin.byteAt(8) == '[') {
 		i = 9;
 		bool hasColon = false;
-		while (i < origin.length && origin.byteAt(i) != 93) {
+		while (i < origin.length && origin.byteAt(i) != ']') {
 			u8 ch = origin.byteAt(i);
-			if (ch == 58) {
+			if (ch == ':') {
 				hasColon = true;
-			} else {
-				if (!isHexByte(ch) && ch != 46) {
-					return false;
-				}
+			} else if (!Ascii.isHexDigit(ch) && ch != '.') {
+				return false;
 			}
 			i += 1;
 		}
@@ -125,21 +109,21 @@ bool isHttpsOrigin(string origin) {
 			return false;
 		}
 		i += 1;
-		if (i == origin.length || origin.byteAt(i) == 47) {
+		if (i == origin.length || origin.byteAt(i) == '/') {
 			return true;
 		}
-		return origin.byteAt(i) == 58 && isValidPortTail(origin, i + 1);
+		return origin.byteAt(i) == ':' && isValidPortTail(origin, i + 1);
 	}
 	i64 hostLen = 0;
 	while (i < origin.length) {
 		u8 ch = origin.byteAt(i);
-		if (ch == 47) {
+		if (ch == '/') {
 			break;
 		}
-		if (ch == 58) {
+		if (ch == ':') {
 			return hostLen > 0 && isValidPortTail(origin, i + 1);
 		}
-		if (ch <= 32 || ch >= 127 || ch == 64 || ch == 63 || ch == 35 || ch == 92) {
+		if (ch <= ' ' || ch >= 0x7F || ch == '@' || ch == '?' || ch == '#' || ch == '\\') {
 			return false;
 		}
 		hostLen += 1;
@@ -155,10 +139,5 @@ public bool isSecureOrigin(string origin) {
 
 /// Lowercases an ASCII HTTP header name per Fetch specification.
 public string normalizeHeaderName(string name) {
-	MemoryRange<u8> buf = MemoryRange.allocate<u8>(name.length);
-	for (i64 i = 0; i < name.length; i += 1) {
-		u8 ch = name.byteAt(i);
-		buf[i] = (ch >= 65 && ch <= 90) ? u8(ch + 32) : ch;
-	}
-	return string.fromBytes(buf, name.length);
+	return name.toLowerAscii();
 }

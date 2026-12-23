@@ -8,114 +8,92 @@ public MemoryRange<u16> utf8ToWideNullTerminated(string text) {
 	i64 n = text.length;
 	while (i < n) {
 		u32 b0 = u32(text.byteAt(i));
-		if (b0 < 128) {
+		if (b0 < 0x80) {
 			units.push(u16(b0));
 			i += 1;
 			continue;
 		}
-		if (b0 >= 194 && b0 <= 223) {
+		if (b0 >= 0xC2 && b0 <= 0xDF) {
 			if (i + 1 < n) {
 				u32 b1 = u32(text.byteAt(i + 1));
-				if ((b1 & 192) == 128) {
-					units.push(u16(((b0 & 31) << 6) | (b1 & 63)));
+				if ((b1 & 0xC0) == 0x80) {
+					units.push(u16(((b0 & 0x1F) << 6) | (b1 & 0x3F)));
 					i += 2;
 					continue;
 				}
 			}
-			units.push(u16(65533));
+			units.push(u16(0xFFFD));
 			i += 1;
 			continue;
 		}
-		if (b0 >= 224 && b0 <= 239) {
-			u32 lo1 = (b0 == 224) ? 160 : 128;
-			u32 hi1 = (b0 == 237) ? 159 : 191;
+		if (b0 >= 0xE0 && b0 <= 0xEF) {
+			u32 lo1 = (b0 == 0xE0) ? 0xA0 : 0x80;
+			u32 hi1 = (b0 == 0xED) ? 0x9F : 0xBF;
 			if (i + 1 < n) {
 				u32 b1 = u32(text.byteAt(i + 1));
 				if (b1 >= lo1 && b1 <= hi1) {
 					if (i + 2 < n) {
 						u32 b2 = u32(text.byteAt(i + 2));
-						if ((b2 & 192) == 128) {
-							units.push(u16(((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63)));
+						if ((b2 & 0xC0) == 0x80) {
+							units.push(u16(((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)));
 							i += 3;
 							continue;
 						}
 					}
-					units.push(u16(65533));
+					units.push(u16(0xFFFD));
 					i += 2;
 					continue;
 				}
 			}
-			units.push(u16(65533));
+			units.push(u16(0xFFFD));
 			i += 1;
 			continue;
 		}
-		if (b0 >= 240 && b0 <= 244) {
-			u32 lo1 = (b0 == 240) ? 144 : 128;
-			u32 hi1 = (b0 == 244) ? 143 : 191;
+		if (b0 >= 0xF0 && b0 <= 0xF4) {
+			u32 lo1 = (b0 == 0xF0) ? 0x90 : 0x80;
+			u32 hi1 = (b0 == 0xF4) ? 0x8F : 0xBF;
 			if (i + 1 < n) {
 				u32 b1 = u32(text.byteAt(i + 1));
 				if (b1 >= lo1 && b1 <= hi1) {
 					if (i + 2 < n) {
 						u32 b2 = u32(text.byteAt(i + 2));
-						if ((b2 & 192) == 128) {
+						if ((b2 & 0xC0) == 0x80) {
 							if (i + 3 < n) {
 								u32 b3 = u32(text.byteAt(i + 3));
-								if ((b3 & 192) == 128) {
-									u32 cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63);
-									u32 adj = cp - 65536;
-									units.push(u16(55296 + (adj >> 10)));
-									units.push(u16(56320 + (adj & 1023)));
+								if ((b3 & 0xC0) == 0x80) {
+									u32 cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F);
+									u32 adj = cp - 0x10000;
+									units.push(u16(0xD800 + (adj >> 10)));
+									units.push(u16(0xDC00 + (adj & 0x03FF)));
 									i += 4;
 									continue;
 								}
 							}
-							units.push(u16(65533));
+							units.push(u16(0xFFFD));
 							i += 3;
 							continue;
 						}
 					}
-					units.push(u16(65533));
+					units.push(u16(0xFFFD));
 					i += 2;
 					continue;
 				}
 			}
-			units.push(u16(65533));
+			units.push(u16(0xFFFD));
 			i += 1;
 			continue;
 		}
-		units.push(u16(65533));
+		units.push(u16(0xFFFD));
 		i += 1;
 	}
 	units.push(u16(0));
 	return units.memoryRange();
 }
 
-void pushUtf8CodePoint(Vector<u8> bytes, u32 cp) {
-	if (cp < 128) {
-		bytes.push(u8(cp));
-		return;
-	}
-	if (cp < 2048) {
-		bytes.push(u8(192 | (cp >> 6)));
-		bytes.push(u8(128 | (cp & 63)));
-		return;
-	}
-	if (cp < 65536) {
-		bytes.push(u8(224 | (cp >> 12)));
-		bytes.push(u8(128 | ((cp >> 6) & 63)));
-		bytes.push(u8(128 | (cp & 63)));
-		return;
-	}
-	bytes.push(u8(240 | (cp >> 18)));
-	bytes.push(u8(128 | ((cp >> 12) & 63)));
-	bytes.push(u8(128 | ((cp >> 6) & 63)));
-	bytes.push(u8(128 | (cp & 63)));
-}
-
 /// Decodes a UTF-16LE `MemoryRange<u16>` (stopping at the first NUL unit if present) to UTF-8.
 /// Unpaired surrogates are replaced with U+FFFD.
 public string wideToUtf8(MemoryRange<u16> wide) {
-	Vector<u8> out = Vector<u8>(wide.length);
+	StringBuilder sb = StringBuilder(wide.length);
 	i64 i = 0;
 	i64 n = wide.length;
 	while (i < n) {
@@ -123,28 +101,27 @@ public string wideToUtf8(MemoryRange<u16> wide) {
 		if (u == 0) {
 			break;
 		}
-		if (u >= 55296 && u <= 56319) {
+		if (u >= 0xD800 && u <= 0xDBFF) {
 			if (i + 1 < n) {
 				u32 lo = u32(wide[i + 1]);
-				if (lo >= 56320 && lo <= 57343) {
-					u32 cp = 65536 + (((u - 55296) << 10) | (lo - 56320));
-					pushUtf8CodePoint(out, cp);
+				if (lo >= 0xDC00 && lo <= 0xDFFF) {
+					u32 cp = 0x10000 + (((u - 0xD800) << 10) | (lo - 0xDC00));
+					sb.appendChar(i32(cp));
 					i += 2;
 					continue;
 				}
 			}
-			pushUtf8CodePoint(out, 65533);
+			sb.appendChar(0xFFFD);
 			i += 1;
 			continue;
 		}
-		if (u >= 56320 && u <= 57343) {
-			pushUtf8CodePoint(out, 65533);
+		if (u >= 0xDC00 && u <= 0xDFFF) {
+			sb.appendChar(0xFFFD);
 			i += 1;
 			continue;
 		}
-		pushUtf8CodePoint(out, u);
+		sb.appendChar(i32(u));
 		i += 1;
 	}
-	MemoryRange<u8> range = out.memoryRange();
-	return string.fromBytes(range, range.length);
+	return sb.toString();
 }

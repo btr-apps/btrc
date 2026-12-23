@@ -1,5 +1,7 @@
 //! Pure-btrc Android log priority, power info, and BCP-47 locale tag helpers.
 
+import Library.Core.Bytes.Ascii;
+
 /// Android logcat priority levels.
 public enum LogPriority : i32 { Debug = 3, Info = 4, Warn = 5, Error = 6 }
 
@@ -16,18 +18,6 @@ public class AndroidPowerInfo {
 	}
 }
 
-bool isAsciiLetter(u8 ch) {
-	return (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122);
-}
-
-u8 toLowerAscii(u8 ch) {
-	return (ch >= 65 && ch <= 90) ? u8(ch + 32) : ch;
-}
-
-u8 toUpperAscii(u8 ch) {
-	return (ch >= 97 && ch <= 122) ? u8(ch - 32) : ch;
-}
-
 /// Normalizes a locale tag (such as `"en_us"` or `"zh_hans_cn"`) to BCP-47 casing (`"en-US"`, `"zh-Hans-CN"`).
 public string normalizeLocaleTag(string raw) {
 	if (raw.length == 0) {
@@ -41,7 +31,7 @@ public string normalizeLocaleTag(string raw) {
 		i64 start = pos;
 		while (pos < raw.length) {
 			u8 c = raw.byteAt(pos);
-			if (c == 95 || c == 45) {
+			if (c == '_' || c == '-') {
 				break;
 			}
 			pos += 1;
@@ -49,7 +39,7 @@ public string normalizeLocaleTag(string raw) {
 		i64 segLen = pos - start;
 		bool allAlpha = segLen > 0;
 		for (i64 k = start; k < pos; k += 1) {
-			if (!isAsciiLetter(raw.byteAt(k))) {
+			if (!Ascii.isAlpha(raw.byteAt(k))) {
 				allAlpha = false;
 			}
 		}
@@ -58,13 +48,11 @@ public string normalizeLocaleTag(string raw) {
 		for (i64 k = start; k < pos; k += 1) {
 			u8 ch = raw.byteAt(k);
 			if (isRegion) {
-				buf[k] = toUpperAscii(ch);
+				buf[k] = Ascii.toUpperByte(ch);
+			} else if (isScript && k == start) {
+				buf[k] = Ascii.toUpperByte(ch);
 			} else {
-				if (isScript && k == start) {
-					buf[k] = toUpperAscii(ch);
-				} else {
-					buf[k] = toLowerAscii(ch);
-				}
+				buf[k] = Ascii.toLowerByte(ch);
 			}
 		}
 		if (segLen == 1) {
@@ -72,7 +60,7 @@ public string normalizeLocaleTag(string raw) {
 		}
 		subIdx += 1;
 		if (pos < raw.length) {
-			buf[pos] = 45;
+			buf[pos] = '-';
 			pos += 1;
 		}
 	}

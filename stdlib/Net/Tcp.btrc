@@ -1,6 +1,8 @@
 //! Safe TCP stream client/connection and listening server handles (`@closes`).
 
+import Library.Core.Bytes.Bytes;
 import Library.Net.Dns;
+import Library.Net.IpAddr;
 import Library.Net.RawNet;
 import Library.Net.Socket;
 import Library.System.Error;
@@ -102,23 +104,16 @@ public class TcpStream {
 
 	/// Reads until the peer closes the connection and returns all received bytes.
 	public MemoryRange<u8> readAll() {
-		Vector<u8> acc = Vector<u8>();
+		ByteBuffer acc = ByteBuffer();
 		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(TCP_READ_CHUNK);
 		while (true) {
 			i64 n = self.read(chunk);
 			if (n <= 0) {
 				break;
 			}
-			acc.reserve(acc.length + n);
-			for (i64 i = 0; i < n; i += 1) {
-				acc.push(chunk[i]);
-			}
+			acc.writeBytes(chunk.slice(0, n));
 		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(acc.length);
-		for (i64 i = 0; i < acc.length; i += 1) {
-			out[i] = acc[i];
-		}
-		return out;
+		return acc.toMemoryRange();
 	}
 
 	/// Writes every byte in `data`, looping on short sends.

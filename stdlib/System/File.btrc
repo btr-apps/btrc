@@ -2,6 +2,7 @@
 
 import Interop.Posix.Fd;
 import Interop.Posix.Raw;
+import Library.Core.Bytes.Bytes;
 import Library.System.Clock;
 import Library.System.Env;
 import Library.System.Error;
@@ -91,9 +92,7 @@ public class File {
 	}
 
 	/// Whether this file handle has been closed.
-	public bool isClosed() {
-		return self.fd.isClosed();
-	}
+	@inline @realtime public bool isClosed { get => self.fd.isClosed; }
 
 	/// Reads up to `buffer.length` bytes, retrying on `EINTR`. Returns 0 at EOF.
 	public i64 read(MemoryRange<u8> buffer) {
@@ -133,23 +132,16 @@ public class File {
 
 	/// Reads all remaining bytes from the current position until EOF.
 	public MemoryRange<u8> readAll() {
-		Vector<u8> acc = Vector<u8>();
+		ByteBuffer acc = ByteBuffer();
 		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(FILE_CHUNK_SIZE);
 		while (true) {
 			i64 got = self.read(chunk);
 			if (got <= 0) {
 				break;
 			}
-			acc.reserve(acc.length + got);
-			for (i64 i = 0; i < got; i += 1) {
-				acc.push(chunk[i]);
-			}
+			acc.writeBytes(chunk.slice(0, got));
 		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(acc.length);
-		for (i64 i = 0; i < acc.length; i += 1) {
-			out[i] = acc[i];
-		}
-		return out;
+		return acc.toMemoryRange();
 	}
 
 	/// Writes every byte in `data`, looping on short writes and `EINTR`.
@@ -349,11 +341,7 @@ public class File {
 			try {
 				i64 n = readlink(path, raw);
 				if (n < cap) {
-					MemoryRange<u8> bytes = MemoryRange.allocate<u8>(n);
-					for (i64 i = 0; i < n; i += 1) {
-						bytes[i] = u8(raw[i]);
-					}
-					return string.fromBytes(bytes, n);
+					return string.fromBytes(raw.asBytes(), n);
 				}
 			} catch (PlatformError e) {
 				throw SystemError.fromPlatformError(e, path);

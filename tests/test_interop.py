@@ -346,7 +346,7 @@ class InteropPackagesTests(unittest.TestCase):
                 "\t\ti64 got = fd.readBytes(rb.slice(0, 11));\n"
                 "\t\tstring back = string.fromBytes(rb, got);\n"
                 "\t\tFileInfo fi = statFd(fd);\n"
-                "\t\tConsole.print(f\"file={back}:{fi.size}:{fi.isFile()}\");\n"
+                "\t\tConsole.print(f\"file={back}:{fi.size}:{fi.isFile}\");\n"
                 "\t} finally {\n"
                 "\t\tfd.close();\n"
                 "\t}\n"
@@ -414,7 +414,7 @@ class InteropPackagesTests(unittest.TestCase):
                 "\t\tpaOk = e.code != 0;\n"
                 "\t}\n"
                 "\tbool ps = hasPowerSourcesInfo();\n"
-                "\tConsole.print(f\"posix={li.isSymlink()}:{target == fpath}:{names.length}:{pback}:{evStr}:{ev2 == null}:{wp == child && wst == 0}:{t1 >= t0}:{wall > 0}:{locked}:{errOk && dirErrOk && waitErrOk}:{pid() > 0}:{currentDirectory().length > 0}\");\n"
+                "\tConsole.print(f\"posix={li.isSymlink}:{target == fpath}:{names.length}:{pback}:{evStr}:{ev2 == null}:{wp == child && wst == 0}:{t1 >= t0}:{wall > 0}:{locked}:{errOk && dirErrOk && waitErrOk}:{pid() > 0}:{currentDirectory().length > 0}\");\n"
                 "\tConsole.print(f\"apple={cfStringLength(cfs)}:{cfDataLength(cfd)}:{anyNz}:{nsStringLength(nss)}:{nsu}:{pname.length > 0}:{hname.length > 0}:{paOk && semErrOk}:{ps || !ps}\");\n"
                 "}\n"
             )

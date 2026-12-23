@@ -1,7 +1,9 @@
 //! Thread synchronization: `Mutex`, `CondVar`, OS-blocking `@send` `BlockingQueue<T>`, and lock-free `@realtime` `@send` `Handoff<T>`.
 
+import Interop.Posix.Fd;
 import Interop.Posix.Raw;
 import Interop.Posix.Sync;
+import Library.Core.Bytes.Bits;
 import Library.System.RawPosix;
 
 const i64 HANDOFF_MAX_CAPACITY = 1073741824;
@@ -64,13 +66,23 @@ class QueueNode<T> {
 	}
 }
 
+PipePair createWakePipe() {
+	PipePair pipeEnd = PipePair.create();
+	try {
+		fcntl(pipeEnd.reader.raw(), i32(F_SETFD()), i32(FD_CLOEXEC()));
+		fcntl(pipeEnd.writer.raw(), i32(F_SETFD()), i32(FD_CLOEXEC()));
+		return pipeEnd;
+	} catch (IError err) {
+		pipeEnd.close();
+		throw err;
+	}
+}
+
 /// Thread-safe `@send` FIFO queue with OS self-pipe blocking (0% CPU while idle), deadlock-safe locking, and clean close wakeups.
 public class BlockingQueue<T> {
 	Atomic<i32> guard;
-	i32 emptyRfd;
-	i32 emptyWfd;
-	i32 fullRfd;
-	i32 fullWfd;
+	PipePair emptyPipe;
+	PipePair fullPipe;
 	MemoryRange<u8> wakeByte;
 	Vector<MemoryRange<u8>> readSlots;
 	Atomic<u64> slotMask;
@@ -95,41 +107,21 @@ public class BlockingQueue<T> {
 		for (i64 i = 0; i < QUEUE_WAITER_SLOTS; i += 1) {
 			slots.push(MemoryRange.allocate<u8>(1));
 		}
-		var (er, ew) = pipe();
-		i32 fr = -1;
-		i32 fw = -1;
+		PipePair ep = createWakePipe();
+		PipePair? maybeFp = null;
 		try {
-			fcntl(er, i32(F_SETFD()), i32(FD_CLOEXEC()));
-			fcntl(ew, i32(F_SETFD()), i32(FD_CLOEXEC()));
-			var (r2, w2) = pipe();
-			fr = r2;
-			fw = w2;
-			fcntl(fr, i32(F_SETFD()), i32(FD_CLOEXEC()));
-			fcntl(fw, i32(F_SETFD()), i32(FD_CLOEXEC()));
+			maybeFp = createWakePipe();
 		} catch (IError err) {
-			try {
-				close(er);
-			} catch (IError ignored) {}
-			try {
-				close(ew);
-			} catch (IError ignored) {}
-			if (fr >= 0) {
-				try {
-					close(fr);
-				} catch (IError ignored) {}
-			}
-			if (fw >= 0) {
-				try {
-					close(fw);
-				} catch (IError ignored) {}
-			}
+			ep.close();
 			throw err;
 		}
+		if (maybeFp == null) {
+			ep.close();
+			throw PlatformError("pipe", -1);
+		}
 		self.guard = guard;
-		self.emptyRfd = er;
-		self.emptyWfd = ew;
-		self.fullRfd = fr;
-		self.fullWfd = fw;
+		self.emptyPipe = ep;
+		self.fullPipe = maybeFp;
 		self.wakeByte = wb;
 		self.readSlots = slots;
 		self.slotMask = slotMask;
@@ -145,18 +137,8 @@ public class BlockingQueue<T> {
 			cur.next = null;
 			cur = nxt;
 		}
-		try {
-			close(self.emptyRfd);
-		} catch (IError ignored) {}
-		try {
-			close(self.emptyWfd);
-		} catch (IError ignored) {}
-		try {
-			close(self.fullRfd);
-		} catch (IError ignored) {}
-		try {
-			close(self.fullWfd);
-		} catch (IError ignored) {}
+		self.emptyPipe.close();
+		self.fullPipe.close();
 	}
 
 	private void acquireGuard() {
@@ -169,26 +151,20 @@ public class BlockingQueue<T> {
 		self.guard.set(0, MemoryOrder.Release);
 	}
 
-	private i64 tryClaimReadSlot() {
+	private i64? tryClaimReadSlot() {
 		while (true) {
 			u64 cur = self.slotMask.get(MemoryOrder.Acquire);
-			i64 found = -1;
-			for (i64 bit = 0; bit < QUEUE_WAITER_SLOTS; bit += 1) {
-				u64 mask = u64(1) << u64(bit);
-				if ((cur & mask) == 0) {
-					found = bit;
-					break;
-				}
+			u64 free = ~cur;
+			if (free == 0) {
+				return null;
 			}
-			if (found < 0) {
-				return -1;
-			}
+			i64 found = Bits.ctz64(free);
 			u64 mask = u64(1) << u64(found);
 			if (self.slotMask.trySet(cur, cur | mask, MemoryOrder.AcquireRelease)) {
 				return found;
 			}
 		}
-		return -1;
+		return null;
 	}
 
 	private void releaseReadSlot(i64 bit) {
@@ -201,10 +177,10 @@ public class BlockingQueue<T> {
 		}
 	}
 
-	private void readOnePipeToken(i32 rfd, MemoryRange<u8> buf) {
+	private void readOnePipeToken(FileDescriptor reader, MemoryRange<u8> buf) {
 		while (true) {
 			try {
-				read(rfd, buf);
+				reader.readBytes(buf);
 				return;
 			} catch (PlatformError e) {
 				if (e.code == i32(EINTR())) {
@@ -215,9 +191,9 @@ public class BlockingQueue<T> {
 		}
 	}
 
-	private void waitPipeToken(i32 rfd, i64 slot) {
+	private void waitPipeToken(FileDescriptor reader, i64 slot) {
 		try {
-			self.readOnePipeToken(rfd, self.readSlots[slot]);
+			self.readOnePipeToken(reader, self.readSlots[slot]);
 		} finally {
 			self.releaseReadSlot(slot);
 		}
@@ -229,11 +205,11 @@ public class BlockingQueue<T> {
 		} catch (PlatformError ignored) {}
 	}
 
-	private void postPipeTokens(i32 wfd, i64 tokens) {
+	private void postPipeTokens(FileDescriptor writer, i64 tokens) {
 		for (i64 i = 0; i < tokens; i += 1) {
 			while (true) {
 				try {
-					write(wfd, self.wakeByte);
+					writer.writeBytes(self.wakeByte);
 					break;
 				} catch (PlatformError e) {
 					if (e.code == i32(EINTR())) {
@@ -274,30 +250,26 @@ public class BlockingQueue<T> {
 	@send public bool push(T item) {
 		QueueNode<T> node = QueueNode<T>(item);
 		while (true) {
-			bool mustWait = false;
 			bool slotsFull = false;
 			bool wasClosed = false;
-			i64 slot = -1;
+			i64? slot = null;
 			i64 wake = 0;
 			self.acquireGuard();
 			try {
 				if (self.closed) {
 					wasClosed = true;
-				} else {
-					if (self.maxCap > 0 && self.count >= self.maxCap) {
-						slot = self.tryClaimReadSlot();
-						if (slot >= 0) {
-							self.fullWaiters += 1;
-							mustWait = true;
-						} else {
-							slotsFull = true;
-						}
+				} else if (self.maxCap > 0 && self.count >= self.maxCap) {
+					slot = self.tryClaimReadSlot();
+					if (slot != null) {
+						self.fullWaiters += 1;
 					} else {
-						self.enqueueNodeLocked(node);
-						if (self.emptyWaiters > 0) {
-							self.emptyWaiters -= 1;
-							wake = 1;
-						}
+						slotsFull = true;
+					}
+				} else {
+					self.enqueueNodeLocked(node);
+					if (self.emptyWaiters > 0) {
+						self.emptyWaiters -= 1;
+						wake = 1;
 					}
 				}
 			} finally {
@@ -310,12 +282,12 @@ public class BlockingQueue<T> {
 				self.sleepOverflowWaiter();
 				continue;
 			}
-			if (mustWait) {
-				self.waitPipeToken(self.fullRfd, slot);
+			if (slot != null) {
+				self.waitPipeToken(self.fullPipe.reader, slot);
 				continue;
 			}
 			if (wake > 0) {
-				self.postPipeTokens(self.emptyWfd, wake);
+				self.postPipeTokens(self.emptyPipe.writer, wake);
 			}
 			return true;
 		}
@@ -341,7 +313,7 @@ public class BlockingQueue<T> {
 			self.releaseGuard();
 		}
 		if (wake > 0) {
-			self.postPipeTokens(self.emptyWfd, wake);
+			self.postPipeTokens(self.emptyPipe.writer, wake);
 		}
 		return pushed;
 	}
@@ -349,10 +321,9 @@ public class BlockingQueue<T> {
 	/// Removes and returns the oldest item, blocking in the OS kernel until available or returning `null` when closed and empty.
 	@send public T? pop() {
 		while (true) {
-			bool mustWait = false;
 			bool slotsFull = false;
 			bool doneEmpty = false;
-			i64 slot = -1;
+			i64? slot = null;
 			T? val = null;
 			i64 wake = 0;
 			self.acquireGuard();
@@ -362,9 +333,8 @@ public class BlockingQueue<T> {
 						doneEmpty = true;
 					} else {
 						slot = self.tryClaimReadSlot();
-						if (slot >= 0) {
+						if (slot != null) {
 							self.emptyWaiters += 1;
-							mustWait = true;
 						} else {
 							slotsFull = true;
 						}
@@ -386,12 +356,12 @@ public class BlockingQueue<T> {
 				self.sleepOverflowWaiter();
 				continue;
 			}
-			if (mustWait) {
-				self.waitPipeToken(self.emptyRfd, slot);
+			if (slot != null) {
+				self.waitPipeToken(self.emptyPipe.reader, slot);
 				continue;
 			}
 			if (wake > 0) {
-				self.postPipeTokens(self.fullWfd, wake);
+				self.postPipeTokens(self.fullPipe.writer, wake);
 			}
 			return val;
 		}
@@ -415,7 +385,7 @@ public class BlockingQueue<T> {
 			self.releaseGuard();
 		}
 		if (wake > 0) {
-			self.postPipeTokens(self.fullWfd, wake);
+			self.postPipeTokens(self.fullPipe.writer, wake);
 		}
 		return val;
 	}
@@ -434,29 +404,29 @@ public class BlockingQueue<T> {
 		} finally {
 			self.releaseGuard();
 		}
-		self.postPipeTokens(self.emptyWfd, wakeC);
-		self.postPipeTokens(self.fullWfd, wakeP);
+		self.postPipeTokens(self.emptyPipe.writer, wakeC);
+		self.postPipeTokens(self.fullPipe.writer, wakeP);
 	}
 
 	/// Whether the queue has been closed.
-	@send public bool isClosed() {
+	@send public bool isClosed { get {
 		self.acquireGuard();
 		try {
 			return self.closed;
 		} finally {
 			self.releaseGuard();
 		}
-	}
+	} }
 
 	/// Current number of buffered items.
-	@send public i64 length() {
+	@send public i64 length { get {
 		self.acquireGuard();
 		try {
 			return self.count;
 		} finally {
 			self.releaseGuard();
 		}
-	}
+	} }
 }
 
 /// Lock-free single-producer single-consumer (SPSC) bounded ring buffer with `@realtime` `@send` `tryPush`/`tryPop`.
@@ -472,14 +442,9 @@ public class Handoff<T> {
 		if (minCapacity < 1 || minCapacity > HANDOFF_MAX_CAPACITY) {
 			throw InvalidArgumentError("Handoff capacity must be in range 1..1073741824");
 		}
-		i64 size = 2;
-		while (size < minCapacity) {
-			size = size * 2;
-		}
+		i64 size = minCapacity <= 2 ? 2 : i64(Bits.nextPow2(u64(minCapacity)));
 		Vector<T?> buf = Vector<T?>(size);
-		for (i64 i = 0; i < size; i += 1) {
-			buf.push(null);
-		}
+		buf.resize(size, null);
 		self.slots = buf;
 		self.cap = size;
 		self.mask = size - 1;
@@ -526,19 +491,15 @@ public class Handoff<T> {
 	}
 
 	/// Approximate item count currently buffered.
-	@realtime @send public i64 approximateLength() {
+	@realtime @send public i64 approximateLength { get {
 		i64 t = self.tail.get(MemoryOrder.Acquire);
 		i64 h = self.head.get(MemoryOrder.Acquire);
 		return t >= h ? t - h : 0;
-	}
+	} }
 
 	/// Whether the ring currently appears empty.
-	@realtime @send public bool isEmpty() {
-		return self.approximateLength() == 0;
-	}
+	@realtime @send public bool isEmpty { get => self.approximateLength == 0; }
 
 	/// Whether the ring currently appears full.
-	@realtime @send public bool isFull() {
-		return self.approximateLength() >= self.cap;
-	}
+	@realtime @send public bool isFull { get => self.approximateLength >= self.cap; }
 }

@@ -18,11 +18,7 @@ public u64 nsStringLength(NSString value) {
 
 /// Copies an `NSString` into an owned UTF-8 `string`.
 public string nsStringToUtf8(NSString value) {
-	string? utf8 = NSString_UTF8String(value);
-	if (utf8 == null) {
-		return "";
-	}
-	return utf8;
+	return NSString_UTF8String(value) || "";
 }
 
 /// Returns the current process name reported by `NSProcessInfo`.

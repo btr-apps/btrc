@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 
 
-def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.System"), args: list[str] = ()) -> list[str]:
+def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.System"), args: list[str] = (), run_in_tempdir: bool = False) -> list[str]:
     with tempfile.TemporaryDirectory() as raw:
         td = Path(raw)
         pkg = td / "SysNetTest"
@@ -30,7 +30,7 @@ def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.Syste
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        proc = subprocess.run([res.executable, *args], check=True, capture_output=True, text=True, timeout=30)
+        proc = subprocess.run([res.executable, *args], check=True, capture_output=True, text=True, timeout=30, cwd=td if run_in_tempdir else None)
         return proc.stdout.splitlines()
 
 
@@ -312,10 +312,10 @@ void main() {
 	// Spawn + tryWait + killByName("SIGTERM") + wait
 	ChildProcess child = Process.spawn("sleep", ["10"]);
 	try {
-		Console.print(child.pid() > 0 && child.tryWait() == null);
+		Console.print(child.pid > 0 && child.tryWait() == null);
 		child.killByName("SIGTERM");
 		i32 st = child.wait();
-		Console.print(st > 128 && child.terminationSignal() == hostSignalNumber("SIGTERM"));
+		Console.print(st > 128 && child.terminationSignal == hostSignalNumber("SIGTERM"));
 	} finally {
 		child.close();
 	}
@@ -328,11 +328,12 @@ void main() {
 	Console.print(colored.startsWith(Terminal.csiPrefix() + "32;40m") && Terminal.moveCursor(3, 7) == Terminal.csiPrefix() + "3;7H");
 	Console.print(Terminal.clearScreen() == Terminal.csiPrefix() + "2J" + Terminal.csiPrefix() + "H");
 	PowerState ps = PowerState.current();
-	Console.print(ps.percent >= -1 && ps.percent <= 100);
+	u8? pct = ps.percent;
+	Console.print(pct == null || pct <= 100);
 	WakeLock wl = WakeLock.acquire(WakeReason.Audio, "dsp-render");
 	bool activeBefore = false;
 	try {
-		activeBefore = wl.isActive() && wl.label == "dsp-render" && wl.reason == WakeReason.Audio;
+		activeBefore = wl.isActive && wl.label == "dsp-render" && wl.reason == WakeReason.Audio;
 	} finally {
 		wl.close();
 	}
@@ -347,7 +348,7 @@ void main() {
 		.addArg("input", "Input file", true, false)
 		.addArg("extras", "Extra args", false, true);
 	ParsedArgs pa = CLIParser.parse(def, ["-vf", "--port=9090", "-t", "sec", "--", "--literal", "extra1"]);
-	Console.print(pa.hasFlag("verbose") && pa.hasFlag("force") && !pa.helpRequested());
+	Console.print(pa.hasFlag("verbose") && pa.hasFlag("force") && !pa.helpRequested);
 	i64? portNum = pa.optionI64("port");
 	Console.print(portNum != null && portNum == 9090 && pa.optionOr("token", "") == "sec");
 	Console.print(pa.positional(0) == "--literal" && pa.positionals().length == 2);
@@ -399,61 +400,70 @@ void main() {
 
 	// 1b. BlockingQueue tryPush / tryPop / closed-push behavior
 	BlockingQueue<i64> bq = BlockingQueue<i64>(2);
-	bool tp1 = bq.tryPush(10);
-	bool tp2 = bq.tryPush(20);
-	bool tp3 = bq.tryPush(30);
-	i64? p1v = bq.tryPop();
-	i64? p2v = bq.tryPop();
-	i64? p3v = bq.tryPop();
-	bq.close();
-	Console.print(tp1 && tp2 && !tp3 && p1v == 10 && p2v == 20 && p3v == null && !bq.push(99) && !bq.tryPush(99));
+	try {
+		bool tp1 = bq.tryPush(10);
+		bool tp2 = bq.tryPush(20);
+		bool tp3 = bq.tryPush(30);
+		bool lenTwo = bq.length == 2;
+		i64? p1v = bq.tryPop();
+		i64? p2v = bq.tryPop();
+		i64? p3v = bq.tryPop();
+		bq.close();
+		Console.print(tp1 && tp2 && !tp3 && lenTwo && p1v == 10 && p2v == 20 && p3v == null && !bq.push(99) && !bq.tryPush(99));
+	} finally {
+		bq.close();
+	}
 
 	// 2. Multi-threaded bounded BlockingQueue<i64> stress test (2 producers x 1500, 2 consumers)
 	BlockingQueue<i64> q = BlockingQueue<i64>(16);
-	var p1 = spawn(() => {
-		for (i64 i = 1; i <= 1500; i += 1) {
-			q.push(i);
-		}
-	});
-	var p2 = spawn(() => {
-		for (i64 i = 1; i <= 1500; i += 1) {
-			q.push(i);
-		}
-	});
-	Atomic<i64> sum = Atomic<i64>(0);
-	Atomic<i64> got = Atomic<i64>(0);
-	var c1 = spawn(() => {
-		while (true) {
-			i64? v = q.pop();
-			if (v != null) {
-				sum.add(v);
-				got.add(1);
-			} else {
-				break;
+	try {
+		var p1 = spawn(() => {
+			for (i64 i = 1; i <= 1500; i += 1) {
+				q.push(i);
 			}
-		}
-	});
-	var c2 = spawn(() => {
-		while (true) {
-			i64? v = q.pop();
-			if (v != null) {
-				sum.add(v);
-				got.add(1);
-			} else {
-				break;
+		});
+		var p2 = spawn(() => {
+			for (i64 i = 1; i <= 1500; i += 1) {
+				q.push(i);
 			}
-		}
-	});
-	p1.join();
-	p2.join();
-	q.close();
-	c1.join();
-	c2.join();
-	Console.print(got.get() == 3000 && sum.get() == 2251500 && q.isClosed());
+		});
+		Atomic<i64> sum = Atomic<i64>(0);
+		Atomic<i64> got = Atomic<i64>(0);
+		var c1 = spawn(() => {
+			while (true) {
+				i64? v = q.pop();
+				if (v != null) {
+					sum.add(v);
+					got.add(1);
+				} else {
+					break;
+				}
+			}
+		});
+		var c2 = spawn(() => {
+			while (true) {
+				i64? v = q.pop();
+				if (v != null) {
+					sum.add(v);
+					got.add(1);
+				} else {
+					break;
+				}
+			}
+		});
+		p1.join();
+		p2.join();
+		q.close();
+		c1.join();
+		c2.join();
+		Console.print(got.get() == 3000 && sum.get() == 2251500 && q.isClosed);
+	} finally {
+		q.close();
+	}
 
 	// 3. Lock-free SPSC @realtime Handoff<i64> stress test (8000 ordered items)
 	Handoff<i64> ring = Handoff<i64>(64);
-	Console.print(ring.capacity == 64 && ring.isEmpty());
+	Console.print(ring.capacity == 64 && ring.approximateLength == 0 && ring.isEmpty && !ring.isFull);
 	var prod = spawn(() => {
 		for (i64 i = 1; i <= 8000; i += 1) {
 			while (!rtPush(ring, i)) {
@@ -478,7 +488,7 @@ void main() {
 	});
 	prod.join();
 	i64 ringSum = cons.join();
-	Console.print(ringSum == 32004000 && ring.isEmpty());
+	Console.print(ringSum == 32004000 && ring.approximateLength == 0 && ring.isEmpty);
 }
 """)
         self.assertEqual(lines, ["true"] * 5)
@@ -576,14 +586,15 @@ import Library.Net.Url;
 void main() {
 	// URL RFC 3986 parsing, IPv6, percent-encoding, query, relative resolution
 	Url u = Url.parse("HTTPS://alice:pw@Example.COM:8443/v1/items?a=1&msg=hello%20world#top");
-	Console.print(u.scheme == "https" && u.userInfo == "alice:pw" && u.host == "example.com" && u.port == 8443 && u.effectivePort() == 8443);
+	Console.print(u.scheme == "https" && u.userInfo == "alice:pw" && u.host == "example.com" && u.port == u16(8443) && u.effectivePort == u16(8443));
 	Console.print(u.path == "/v1/items" && u.query == "a=1&msg=hello%20world" && u.fragment == "top");
-	Console.print(u.toString() == "https://alice:pw@example.com:8443/v1/items?a=1&msg=hello%20world#top");
+	Console.print(f"{u}" == "https://alice:pw@example.com:8443/v1/items?a=1&msg=hello%20world#top");
 
 	Url v6 = Url.parse("http://[2001:db8::1]:8080/status");
-	Console.print(v6.host == "2001:db8::1" && v6.port == 8080 && v6.toString() == "http://[2001:db8::1]:8080/status");
+	Console.print(v6.host == "2001:db8::1" && v6.port == u16(8080) && v6.toString() == "http://[2001:db8::1]:8080/status");
 	Url defPort = Url.parse("https://btrc.dev/docs");
-	Console.print(defPort.port == -1 && defPort.effectivePort() == 443);
+	Url unkPort = Url.parse("custom://btrc.dev/docs");
+	Console.print(defPort.port == null && defPort.query == null && defPort.fragment == null && defPort.effectivePort == u16(443) && unkPort.effectivePort == null);
 
 	Url base = Url.parse("https://example.com/a/b/c/page.html?x=1");
 	Console.print(base.resolve("../d/./e?y=2#f").toString() == "https://example.com/a/b/d/e?y=2#f");
@@ -616,7 +627,7 @@ void main() {
 
 	// HTTP/1.1 request/response Content-Length + chunked round-trips
 	HttpHeaders reqH = HttpHeaders();
-	reqH.set("Host", "example.com");
+	reqH["Host"] = "example.com";
 	reqH.set("Content-Type", "application/json");
 	reqH.add("X-Tag", "one");
 	reqH.add("x-tag", "two");
@@ -624,7 +635,7 @@ void main() {
 	MemoryRange<u8> rawReq = HttpCodec.encodeRequest(req, false);
 	HttpRequest decReq = HttpCodec.decodeRequest(rawReq);
 	Console.print(decReq.method == HttpMethod.Post && decReq.target == "/api/v1/echo" && decReq.bodyText() == "{\\"ok\\":true}");
-	Console.print(decReq.headers.get("host") == "example.com" && decReq.headers.getAll("X-Tag").length == 2);
+	Console.print(decReq.headers["host"] == "example.com" && decReq.headers.getAll("X-Tag").length == 2);
 
 	// Chunked response encode/decode + small chunk size + chunk extension/trailer decode
 	HttpHeaders respH = HttpHeaders();
@@ -734,6 +745,7 @@ void main() {
     def test_live_tcp_udp_loopback_and_dns(self):
         lines = _run_prog("""import Library.Net.Dns;
 import Library.Net.Http;
+import Library.Net.IpAddr;
 import Library.Net.RawNet;
 import Library.Net.Socket;
 import Library.Net.Tcp;
@@ -747,7 +759,7 @@ void main() {
 	IPv6Addr? v6b = IPv6Addr.parse("2001:db8::1");
 	IPv6Addr? v6m = IPv6Addr.parse("::ffff:127.0.0.1");
 	Console.print(v4 != null && v4 == IPv4Addr.localhost() && IPv4Addr.parse("256.0.0.1") == null);
-	Console.print(v6a != null && v6b != null && v6a == v6b && v6a.toString() == "2001:db8::1" && v6m != null && IPv6Addr.parse("1.2.3.4::1") == null);
+	Console.print(v6a != null && v6b != null && v6a == v6b && v6a[0] == 0x2001 && v6a.toString() == "2001:db8::1" && v6m != null && IPv6Addr.parse("1.2.3.4::1") == null);
 	SocketAddr sa4 = SocketAddr.parse("127.0.0.1:8080");
 	SocketAddr sa6 = SocketAddr.parse("[::1]:9000");
 	Console.print(sa4.toString() == "127.0.0.1:8080" && sa6.toString() == "[::1]:9000");
@@ -771,13 +783,13 @@ void main() {
 	ans[o + 4] = 0; ans[o + 5] = 1; // CLASS IN
 	ans[o + 10] = 0; ans[o + 11] = 4; // RDLENGTH 4
 	ans[o + 12] = 93; ans[o + 13] = 184; ans[o + 14] = 216; ans[o + 15] = 34;
-	Vector<IPv4Addr> aRecs = Dns.decodeARecords(ans, 0x1234);
-	bool wrongTxid = Dns.decodeARecords(ans, 0x9999).length == 0;
+	Vector<IPv4Addr> aRecs = Dns.decodeARecords(ans, u16(0x1234));
+	bool wrongTxid = Dns.decodeARecords(ans, u16(0x9999)).length == 0;
 	ans[3] = 0x83; // NXDOMAIN
-	bool nxReject = Dns.decodeARecords(ans, 0x1234).length == 0;
+	bool nxReject = Dns.decodeARecords(ans, u16(0x1234)).length == 0;
 	ans[3] = 0x80;
 	ans[o] = 0x40; // reserved label tag
-	bool badTagReject = Dns.decodeARecords(ans, 0x1234).length == 0;
+	bool badTagReject = Dns.decodeARecords(ans, u16(0x1234)).length == 0;
 	bool tooLongDns = false;
 	try {
 		string seg = "a".repeat(60);
@@ -787,7 +799,7 @@ void main() {
 	}
 	Console.print(aRecs.length == 1 && aRecs[0].toString() == "93.184.216.34" && wrongTxid && nxReject && badTagReject && tooLongDns);
 
-	// Non-IPv4 socket probe safety: IPv6 socket localAddr must throw SystemError without buffer overflow!
+	// Non-IPv4 socket probe safety: IPv6 and 16-byte AF_UNIX sockets must throw SystemError without caching SockLen!
 	RawSocket s6 = RawSocket.open(i32(AF_INET6()), i32(SOCK_DGRAM()), 0);
 	bool v6Rejected = false;
 	try {
@@ -799,6 +811,30 @@ void main() {
 	} finally {
 		s6.close();
 	}
+	RawSocket su = RawSocket.open(i32(AF_UNIX()), i32(SOCK_DGRAM()), 0);
+	bool unixRejected1 = false;
+	bool unixRejected2 = false;
+	try {
+		SockAddr usa = SockAddr();
+		usa.setFamily(u16(AF_UNIX()));
+		MemoryRange<u8> udata = MemoryRange.allocate<u8>(14);
+		MemoryRange<u8> upath = "btrc_u16_test".toBytes();
+		udata.copyRange(0, upath, 0, upath.length);
+		usa.setData(udata);
+		bind(su.rawFd(), usa, 16);
+		try {
+			su.localAddr();
+		} catch (SystemError e) {
+			unixRejected1 = true;
+		}
+		try {
+			su.localAddr();
+		} catch (SystemError e) {
+			unixRejected2 = true;
+		}
+	} finally {
+		su.close();
+	}
 	SockAddr badSa = SockAddr();
 	badSa.setFamily(u16(AF_INET6()));
 	bool famRejected = false;
@@ -807,13 +843,13 @@ void main() {
 	} catch (SystemError e) {
 		famRejected = true;
 	}
-	Console.print(v6Rejected && famRejected);
+	Console.print(v6Rejected && unixRejected1 && unixRejected2 && famRejected);
 
 	// 2. Real localhost loopback TcpListener (port 0) <-> TcpStream HTTP/1.1 exchange
 	TcpListener listener = TcpListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 	try {
 		SocketAddr bound = listener.localAddr();
-		Console.print(bound.port > 0 && bound.ipv4 != null && bound.ipv4 == IPv4Addr.localhost());
+		Console.print(bound.port > 0 && bound.ipv4 != null && bound.ipv4 == IPv4Addr.localhost() && listener.localAddr() == bound);
 		TcpStream client = TcpStream.connect(bound);
 		try {
 			Console.print(listener.pollAcceptable(2000));
@@ -872,7 +908,7 @@ void main() {
 		uSrv.close();
 	}
 }
-""", deps=("Library.Core", "Library.System", "Library.Net"))
+""", deps=("Library.Core", "Library.System", "Library.Net"), run_in_tempdir=True)
         self.assertEqual(lines, ["true"] * 17)
 
     def test_cross_target_windows_and_web_builds(self):

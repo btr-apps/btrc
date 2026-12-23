@@ -10,6 +10,11 @@ module = "Library.Net.HttpStatusTable"
 schema = ["tables/http_status.btrd"]
 template = "tables/emit_http_status.btrd"
 
+[[generate]]
+module = "Library.Net.DnsPackets"
+schema = ["@Library.Core:tables/binary_codec.btrd", "tables/dns_headers.btrd"]
+template = "@Library.Core:tables/binary_codec_emit.btrd"
+
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
 modules = [
@@ -48,6 +53,7 @@ symbols = [
 	"fcntl",
 	"F_SETFD",
 	"FD_CLOEXEC",
+	"AF_UNIX",
 	"AF_INET",
 	"AF_INET6",
 	"SOCK_STREAM",
