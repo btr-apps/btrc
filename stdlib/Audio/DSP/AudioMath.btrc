@@ -11,9 +11,6 @@
 //! }
 //! ```
 
-import Library.Core.Error;
-import Library.Core.Math;
-
 /// Minimum supported dynamic audio sample rate in Hz (`1.0`).
 public const f64 AUDIO_MIN_SAMPLE_RATE = 1.0;
 

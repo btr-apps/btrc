@@ -133,7 +133,8 @@ void main() {
 	st[GamepadAxis.LeftX] = f32(1.5);
 	st[GamepadAxis.LeftY] = nanF;
 	st[GamepadAxis.LeftTrigger] = nanF;
-	Console.print(st[GamepadAxis.LeftX] == f32(1.0) && st[GamepadAxis.LeftY] == f32(0.0) && st[GamepadAxis.LeftTrigger] == f32(0.0));
+	st.timestampNanos = 123456;
+	Console.print(st[GamepadAxis.LeftX] == f32(1.0) && st[GamepadAxis.LeftY] == f32(0.0) && st[GamepadAxis.LeftTrigger] == f32(0.0) && st.timestampNanos == 123456);
 
 	// Radial, axial, trigger deadzones + NaN & +/-Inf guards
 	var (rx0, ry0) = applyDeadzone(f32(0.1), f32(0.1), f32(0.2), DeadzoneMode.Radial);
@@ -368,10 +369,15 @@ void main() {
 	VirtualBleTransport bleTr = VirtualBleTransport();
 	BleUuid battUuid = BleUuid.fromShort16(0x2A19);
 	BleCharacteristic ch = BleCharacteristic(battUuid, u8(BleCharProperty.Read) | u8(BleCharProperty.Write), 12, Bytes.hexDecode("64"));
+	bool notifyRej = false;
+	try { ch.notifying = true; } catch (StateError e) { notifyRej = true; }
+	BleCharacteristic notifyCh = BleCharacteristic(battUuid, u8(BleCharProperty.Read) | u8(BleCharProperty.Notify), 13);
+	notifyCh.notifying = true;
+	bool notifyPropOk = notifyRej && !ch.notifying && notifyCh.notifying;
 	bleTr.registerCharacteristic(ch);
 	BleDevice bdev = BleDevice.connect(mac1, "BtrPad", bleTr, -48);
 	try {
-		Console.print(bdev.isConnected && !bdev.isClosed && ch.canRead && ch.canWrite && !ch.canNotify);
+		Console.print(notifyPropOk && bdev.isConnected && !bdev.isClosed && ch.canRead && ch.canWrite && !ch.canNotify);
 		bdev.writeCharacteristic(battUuid, Bytes.hexDecode("50"));
 		Console.print(Bytes.hexEncode(bdev.readCharacteristic(battUuid), true) == "50");
 	} finally {

@@ -3,8 +3,6 @@
 //! ```btrc ignore
 //! import Library.Audio.Formats;
 //! import Library.Audio.WavCodec;
-//! import Library.Core.MemoryRange;
-//! import Library.Core.Vector;
 //!
 //! void main() {
 //! 	MemoryRange<f32> ch = MemoryRange.allocate<f32>(4);
@@ -23,10 +21,6 @@ import Library.Audio.ContainerHeaders;
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.Formats;
 import Library.Core.Bytes.CodecOps;
-import Library.Core.Error;
-import Library.Core.Math;
-import Library.Core.MemoryRange;
-import Library.Core.Vector;
 
 const u32 FOURCC_FMT = 0x666D7420;
 const u32 FOURCC_DATA = 0x64617461;

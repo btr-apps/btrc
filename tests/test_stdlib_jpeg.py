@@ -87,7 +87,7 @@ void main() {
 
     def test_jpeg_roundtrip_444_420_grayscale_quality_psnr_and_odd_dims(self):
         lines = self._run("""
-import Library.Media.{ColorTables, Image, JpegCodec, PixelTables};
+import Library.Media.{ColorTables, Image, ImageHeaders, JpegCodec, PixelTables};
 
 f64 computePsnr(ImageBuffer a, ImageBuffer b) {
 	i64 n = a.width * a.height;
@@ -126,9 +126,10 @@ void main() {
 	// 1. 4:4:4 quality sensitivity: high quality (95) has larger byte size and higher PSNR than low quality (25)
 	MemoryRange<u8> jpgHi = JpegCodec.encode(src, 95, false);
 	MemoryRange<u8> jpgLo = JpegCodec.encode(src, 25, false);
+	JpegJfifApp0Header app0 = JpegJfifApp0Header.decode(jpgHi, 2);
 	bool markersOk = jpgHi.length > 20
 		&& jpgHi[0] == 0xFF && jpgHi[1] == 0xD8
-		&& jpgHi[2] == 0xFF && jpgHi[3] == 0xE0
+		&& app0.versionMajor == 1 && app0.versionMinor == 1 && app0.segmentLength == 16
 		&& jpgHi[jpgHi.length - 2] == 0xFF && jpgHi[jpgHi.length - 1] == 0xD9;
 	ImageBuffer decHi = JpegCodec.decode(jpgHi);
 	ImageBuffer decLo = JpegCodec.decode(jpgLo);
@@ -236,7 +237,7 @@ void main() {{
 
     def test_jpeg_malformed_truncated_and_oom_rejection(self):
         lines = self._run("""
-import Library.Media.{ColorTables, Image, JpegCodec, PixelTables};
+import Library.Media.{ColorTables, Image, ImageHeaders, JpegCodec, PixelTables};
 
 bool rejectsFormat(Vector<u8> v) {
 	MemoryRange<u8> buf = MemoryRange.allocate<u8>(v.length);
@@ -311,9 +312,43 @@ void main() {
 	Console.print(rejectsFormat([0xFF, 0xD8, 0xFF, 0xD8, 0xFF, 0xD9]));
 	Console.print(rejectsFormat([0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x02, 0xFF, 0xD9]));
 	Console.print(rejectsFormat([0xFF, 0xD8, 0xFF, 0xC4, 0x00, 0x02, 0xFF, 0xD9]));
+	// 12. JpegJfifApp0Header.decode enforces check = "0" on identifierNull (and PngIhdr enforces check = "0")
+	MemoryRange<u8> corruptApp0 = JpegJfifApp0Header(0xFFE0, 16, 0x4A464946, 1, 1, 1, 0, 1, 1, 0, 0).encode();
+	bool badApp0Null = false;
+	try {
+		JpegJfifApp0Header.decode(corruptApp0, 0);
+	} catch (FormatError e) {
+		badApp0Null = true;
+	}
+	MemoryRange<u8> corruptIhdr = PngIhdr(4, 4, 8, 6, 1, 0, 0).encode();
+	bool badIhdrComp = false;
+	try {
+		PngIhdr.decode(corruptIhdr, 0);
+	} catch (FormatError e) {
+		badIhdrComp = true;
+	}
+	// 13. Corrupt 0xFF 0xFF 0x00 inside entropy scan rejected
+	Vector<u8> badScanFf = [
+		0xFF, 0xD8,
+		0xFF, 0xDB, 0x00, 0x43, 0x00
+	];
+	for (i64 i = 0; i < 64; i += 1) {
+		badScanFf.push(u8(16));
+	}
+	Vector<u8> scanTail = [
+		0xFF, 0xC0, 0x00, 0x0B, 8, 0, 8, 0, 8, 1, 1, 0x11, 0,
+		0xFF, 0xC4, 0x00, 0x14, 0x00, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00,
+		0xFF, 0xC4, 0x00, 0x14, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x00,
+		0xFF, 0xDA, 0x00, 0x08, 1, 1, 0x00, 0, 63, 0,
+		0xFF, 0xFF, 0x00, 0xFF, 0xD9
+	];
+	for b in scanTail {
+		badScanFf.push(b);
+	}
+	Console.print(badApp0Null && badIhdrComp && rejectsFormat(badScanFf));
 }
 """)
-        self.assertEqual(lines, ["true"] * 16)
+        self.assertEqual(lines, ["true"] * 17)
 
 
 if __name__ == "__main__":

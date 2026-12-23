@@ -1,53 +1,76 @@
-//! Declarative sensor Color Filter Array (CFA) mosaic layouts (Bayer and Fujifilm X-Trans 6x6).
+//! Declarative sensor Color Filter Array (CFA) mosaic layouts (Bayer 2x2 and Fujifilm X-Trans 6x6).
 
 @schema(fields = "code, tile_w, tile_h, label",
 	required = "code, tile_w, tile_h, label",
 	types = "code:num, tile_w:num, tile_h:num, label:text")
 schema cfa_pattern;
 
-@schema(fields = "idx, ch", required = "idx, ch", types = "idx:num, ch:num")
-schema xtrans_cell;
+@schema(fields = "idx, ch",
+	required = "idx, ch",
+	types = "idx:num, ch:num",
+	parent = "cfa_pattern")
+schema cfa_cell;
 
+// Standard 2x2 Bayer color filter arrays (0=R, 1=G, 2=B).
 @row("cfa_pattern", code = 0, tile_w = 2, tile_h = 2, label = "RGGB") row RGGB;
+@row("cfa_cell", parent = "RGGB", idx = 0, ch = 0) row rggb_0;
+@row("cfa_cell", parent = "RGGB", idx = 1, ch = 1) row rggb_1;
+@row("cfa_cell", parent = "RGGB", idx = 2, ch = 1) row rggb_2;
+@row("cfa_cell", parent = "RGGB", idx = 3, ch = 2) row rggb_3;
+
 @row("cfa_pattern", code = 1, tile_w = 2, tile_h = 2, label = "BGGR") row BGGR;
+@row("cfa_cell", parent = "BGGR", idx = 0, ch = 2) row bggr_0;
+@row("cfa_cell", parent = "BGGR", idx = 1, ch = 1) row bggr_1;
+@row("cfa_cell", parent = "BGGR", idx = 2, ch = 1) row bggr_2;
+@row("cfa_cell", parent = "BGGR", idx = 3, ch = 0) row bggr_3;
+
 @row("cfa_pattern", code = 2, tile_w = 2, tile_h = 2, label = "GRBG") row GRBG;
+@row("cfa_cell", parent = "GRBG", idx = 0, ch = 1) row grbg_0;
+@row("cfa_cell", parent = "GRBG", idx = 1, ch = 0) row grbg_1;
+@row("cfa_cell", parent = "GRBG", idx = 2, ch = 2) row grbg_2;
+@row("cfa_cell", parent = "GRBG", idx = 3, ch = 1) row grbg_3;
+
 @row("cfa_pattern", code = 3, tile_w = 2, tile_h = 2, label = "GBRG") row GBRG;
-@row("cfa_pattern", code = 4, tile_w = 6, tile_h = 6, label = "XTrans6x6") row XTrans6x6;
+@row("cfa_cell", parent = "GBRG", idx = 0, ch = 1) row gbrg_0;
+@row("cfa_cell", parent = "GBRG", idx = 1, ch = 2) row gbrg_1;
+@row("cfa_cell", parent = "GBRG", idx = 2, ch = 0) row gbrg_2;
+@row("cfa_cell", parent = "GBRG", idx = 3, ch = 1) row gbrg_3;
 
 // Standard Fujifilm X-Trans 6x6 color filter array (0=R, 1=G, 2=B).
-@row("xtrans_cell", idx = 0, ch = 1) row xt_0;
-@row("xtrans_cell", idx = 1, ch = 2) row xt_1;
-@row("xtrans_cell", idx = 2, ch = 0) row xt_2;
-@row("xtrans_cell", idx = 3, ch = 1) row xt_3;
-@row("xtrans_cell", idx = 4, ch = 0) row xt_4;
-@row("xtrans_cell", idx = 5, ch = 2) row xt_5;
-@row("xtrans_cell", idx = 6, ch = 0) row xt_6;
-@row("xtrans_cell", idx = 7, ch = 1) row xt_7;
-@row("xtrans_cell", idx = 8, ch = 1) row xt_8;
-@row("xtrans_cell", idx = 9, ch = 2) row xt_9;
-@row("xtrans_cell", idx = 10, ch = 1) row xt_10;
-@row("xtrans_cell", idx = 11, ch = 1) row xt_11;
-@row("xtrans_cell", idx = 12, ch = 2) row xt_12;
-@row("xtrans_cell", idx = 13, ch = 1) row xt_13;
-@row("xtrans_cell", idx = 14, ch = 1) row xt_14;
-@row("xtrans_cell", idx = 15, ch = 0) row xt_15;
-@row("xtrans_cell", idx = 16, ch = 1) row xt_16;
-@row("xtrans_cell", idx = 17, ch = 1) row xt_17;
-@row("xtrans_cell", idx = 18, ch = 1) row xt_18;
-@row("xtrans_cell", idx = 19, ch = 0) row xt_19;
-@row("xtrans_cell", idx = 20, ch = 2) row xt_20;
-@row("xtrans_cell", idx = 21, ch = 1) row xt_21;
-@row("xtrans_cell", idx = 22, ch = 2) row xt_22;
-@row("xtrans_cell", idx = 23, ch = 0) row xt_23;
-@row("xtrans_cell", idx = 24, ch = 2) row xt_24;
-@row("xtrans_cell", idx = 25, ch = 1) row xt_25;
-@row("xtrans_cell", idx = 26, ch = 1) row xt_26;
-@row("xtrans_cell", idx = 27, ch = 0) row xt_27;
-@row("xtrans_cell", idx = 28, ch = 1) row xt_28;
-@row("xtrans_cell", idx = 29, ch = 1) row xt_29;
-@row("xtrans_cell", idx = 30, ch = 0) row xt_30;
-@row("xtrans_cell", idx = 31, ch = 1) row xt_31;
-@row("xtrans_cell", idx = 32, ch = 1) row xt_32;
-@row("xtrans_cell", idx = 33, ch = 2) row xt_33;
-@row("xtrans_cell", idx = 34, ch = 1) row xt_34;
-@row("xtrans_cell", idx = 35, ch = 1) row xt_35;
+@row("cfa_pattern", code = 4, tile_w = 6, tile_h = 6, label = "XTrans6x6") row XTrans6x6;
+@row("cfa_cell", parent = "XTrans6x6", idx = 0, ch = 1) row xt_0;
+@row("cfa_cell", parent = "XTrans6x6", idx = 1, ch = 2) row xt_1;
+@row("cfa_cell", parent = "XTrans6x6", idx = 2, ch = 0) row xt_2;
+@row("cfa_cell", parent = "XTrans6x6", idx = 3, ch = 1) row xt_3;
+@row("cfa_cell", parent = "XTrans6x6", idx = 4, ch = 0) row xt_4;
+@row("cfa_cell", parent = "XTrans6x6", idx = 5, ch = 2) row xt_5;
+@row("cfa_cell", parent = "XTrans6x6", idx = 6, ch = 0) row xt_6;
+@row("cfa_cell", parent = "XTrans6x6", idx = 7, ch = 1) row xt_7;
+@row("cfa_cell", parent = "XTrans6x6", idx = 8, ch = 1) row xt_8;
+@row("cfa_cell", parent = "XTrans6x6", idx = 9, ch = 2) row xt_9;
+@row("cfa_cell", parent = "XTrans6x6", idx = 10, ch = 1) row xt_10;
+@row("cfa_cell", parent = "XTrans6x6", idx = 11, ch = 1) row xt_11;
+@row("cfa_cell", parent = "XTrans6x6", idx = 12, ch = 2) row xt_12;
+@row("cfa_cell", parent = "XTrans6x6", idx = 13, ch = 1) row xt_13;
+@row("cfa_cell", parent = "XTrans6x6", idx = 14, ch = 1) row xt_14;
+@row("cfa_cell", parent = "XTrans6x6", idx = 15, ch = 0) row xt_15;
+@row("cfa_cell", parent = "XTrans6x6", idx = 16, ch = 1) row xt_16;
+@row("cfa_cell", parent = "XTrans6x6", idx = 17, ch = 1) row xt_17;
+@row("cfa_cell", parent = "XTrans6x6", idx = 18, ch = 1) row xt_18;
+@row("cfa_cell", parent = "XTrans6x6", idx = 19, ch = 0) row xt_19;
+@row("cfa_cell", parent = "XTrans6x6", idx = 20, ch = 2) row xt_20;
+@row("cfa_cell", parent = "XTrans6x6", idx = 21, ch = 1) row xt_21;
+@row("cfa_cell", parent = "XTrans6x6", idx = 22, ch = 2) row xt_22;
+@row("cfa_cell", parent = "XTrans6x6", idx = 23, ch = 0) row xt_23;
+@row("cfa_cell", parent = "XTrans6x6", idx = 24, ch = 2) row xt_24;
+@row("cfa_cell", parent = "XTrans6x6", idx = 25, ch = 1) row xt_25;
+@row("cfa_cell", parent = "XTrans6x6", idx = 26, ch = 1) row xt_26;
+@row("cfa_cell", parent = "XTrans6x6", idx = 27, ch = 0) row xt_27;
+@row("cfa_cell", parent = "XTrans6x6", idx = 28, ch = 1) row xt_28;
+@row("cfa_cell", parent = "XTrans6x6", idx = 29, ch = 1) row xt_29;
+@row("cfa_cell", parent = "XTrans6x6", idx = 30, ch = 0) row xt_30;
+@row("cfa_cell", parent = "XTrans6x6", idx = 31, ch = 1) row xt_31;
+@row("cfa_cell", parent = "XTrans6x6", idx = 32, ch = 1) row xt_32;
+@row("cfa_cell", parent = "XTrans6x6", idx = 33, ch = 2) row xt_33;
+@row("cfa_cell", parent = "XTrans6x6", idx = 34, ch = 1) row xt_34;
+@row("cfa_cell", parent = "XTrans6x6", idx = 35, ch = 1) row xt_35;

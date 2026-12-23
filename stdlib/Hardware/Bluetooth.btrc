@@ -208,7 +208,14 @@ public class BleCharacteristic {
 	@inline @realtime public BleUuid uuid { get => self.uuidVal; }
 	@inline @realtime public u8 properties { get => self.propsVal; }
 	@inline @realtime public u16 valueHandle { get => self.handleVal; }
-	@inline @realtime public bool isNotifying { get => self.notifyingFlag; }
+
+	/// Whether notifications/indications are enabled (setting `true` requires `canNotify`).
+	public bool notifying { get => self.notifyingFlag; set {
+		if (value && !self.canNotify) {
+			throw StateError("BLE characteristic does not support notifications or indications");
+		}
+		self.notifyingFlag = value;
+	} }
 
 	/// Whether `BleCharProperty.Read` is permitted.
 	@inline @realtime public bool canRead { get => (self.propsVal & u8(BleCharProperty.Read)) != 0; }
@@ -218,14 +225,6 @@ public class BleCharacteristic {
 
 	/// Whether `BleCharProperty.Notify` or `BleCharProperty.Indicate` is permitted.
 	@inline @realtime public bool canNotify { get => (self.propsVal & (u8(BleCharProperty.Notify) | u8(BleCharProperty.Indicate))) != 0; }
-
-	/// Enables or disables notifications/indications when permitted by `properties`.
-	public void setNotifying(bool enabled) {
-		if (enabled && !self.canNotify) {
-			throw StateError("BLE characteristic does not support notifications or indications");
-		}
-		self.notifyingFlag = enabled;
-	}
 
 	/// Reads a copy of the characteristic value, enforcing the Read property bit.
 	public MemoryRange<u8> readValue() {

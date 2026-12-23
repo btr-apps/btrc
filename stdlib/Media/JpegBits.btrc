@@ -1,0 +1,169 @@
+//! JpegBits: MSB-first JPEG entropy bit writer (`0xFF -> 0xFF 0x00` byte stuffing) and
+//! entropy bit reader (unstuffing, `0xFF` fill bytes, and `RSTm` restart markers).
+
+import Library.Core.Bytes.Bytes;
+import Library.Media.JpegDct;
+
+const u8 JPEG_MARKER_PREFIX = 0xFF;
+
+/// MSB-first JPEG entropy bit writer with automatic `0xFF -> 0xFF 0x00` byte stuffing.
+class JpegBitWriter {
+	ByteBuffer out;
+	u64 bitBuf = 0;
+	i32 bitCount = 0;
+
+	JpegBitWriter(ByteBuffer out) {
+		self.out = out;
+	}
+
+	private void emitByteStuffed(u8 b) {
+		self.out.writeU8(b);
+		if (b == JPEG_MARKER_PREFIX) {
+			self.out.writeU8(0x00);
+		}
+	}
+
+	void writeBits(u32 bits, i32 count) {
+		if (count <= 0) {
+			return;
+		}
+		if (count > 32) {
+			throw InvalidArgumentError("JPEG: bit write count exceeds 32");
+		}
+		u64 mask = count == 32 ? u64(0xFFFFFFFF) : ((u64(1) << u64(count)) - 1);
+		self.bitBuf = (self.bitBuf << u64(count)) | (u64(bits) & mask);
+		self.bitCount += count;
+		while (self.bitCount >= 8) {
+			self.bitCount -= 8;
+			u8 byteOut = u8((self.bitBuf >> u64(self.bitCount)) & 0xFF);
+			self.emitByteStuffed(byteOut);
+		}
+		if (self.bitCount == 0) {
+			self.bitBuf = 0;
+		} else {
+			self.bitBuf = self.bitBuf & ((u64(1) << u64(self.bitCount)) - 1);
+		}
+	}
+
+	void flush() {
+		if (self.bitCount > 0) {
+			i32 pad = 8 - self.bitCount;
+			u32 padBits = (u32(1) << u32(pad)) - 1;
+			self.writeBits(padBits, pad);
+		}
+	}
+}
+
+/// MSB-first JPEG entropy bit reader handling `0xFF 0x00` unstuffing, fill bytes, and `RSTm` markers.
+class JpegBitReader {
+	MemoryRange<u8> data;
+	i64 pos;
+	u32 bitBuf = 0;
+	i32 bitCount = 0;
+	u8 pendingMarker = 0;
+
+	JpegBitReader(MemoryRange<u8> data, i64 startPos) {
+		self.data = data;
+		self.pos = startPos;
+	}
+
+	private void fillUpTo(i32 needed) {
+		while (self.bitCount < needed && self.pendingMarker == 0 && self.pos < self.data.length) {
+			u8 b = self.data[self.pos];
+			self.pos += 1;
+			if (b == JPEG_MARKER_PREFIX) {
+				i64 ffCount = 1;
+				while (self.pos < self.data.length && self.data[self.pos] == JPEG_MARKER_PREFIX) {
+					self.pos += 1;
+					ffCount += 1;
+				}
+				if (self.pos >= self.data.length) {
+					throw FormatError("JPEG: truncated marker inside entropy stream");
+				}
+				u8 next = self.data[self.pos];
+				self.pos += 1;
+				if (next == 0x00) {
+					if (ffCount > 1) {
+						throw FormatError("JPEG: invalid stuffed 0x00 byte after fill 0xFF markers");
+					}
+				} else {
+					self.pendingMarker = next;
+					return;
+				}
+			}
+			self.bitBuf = (self.bitBuf << 8) | u32(b);
+			self.bitCount += 8;
+		}
+	}
+
+	i32 decodeSymbol(JpegHuffDecTable tbl) {
+		self.fillUpTo(16);
+		if (self.bitCount == 0) {
+			throw FormatError("JPEG: unexpected end of entropy stream");
+		}
+		if (self.bitCount >= JPEG_FAST_HUFF_BITS) {
+			i64 peek8 = i64((self.bitBuf >> u32(self.bitCount - JPEG_FAST_HUFF_BITS)) & 0xFF);
+			i32 flen = tbl.fastLen[peek8];
+			if (flen > 0) {
+				self.bitCount -= flen;
+				return tbl.fastSym[peek8];
+			}
+		}
+		i32 code = 0;
+		for (i64 bitLen = 1; bitLen <= JPEG_MAX_HUFF_BITS; bitLen += 1) {
+			if (self.bitCount == 0) {
+				self.fillUpTo(1);
+			}
+			if (self.bitCount == 0) {
+				throw FormatError("JPEG: truncated Huffman code in entropy stream");
+			}
+			self.bitCount -= 1;
+			code = (code << 1) | i32((self.bitBuf >> u32(self.bitCount)) & 1);
+			i32 maxC = tbl.maxCode[bitLen];
+			if (maxC >= 0 && code >= tbl.minCode[bitLen] && code <= maxC) {
+				i64 idx = i64(tbl.valPtr[bitLen] + (code - tbl.minCode[bitLen]));
+				if (idx < 0 || idx >= tbl.symbols.length) {
+					throw FormatError("JPEG: Huffman table index out of bounds");
+				}
+				return i32(tbl.symbols[idx]);
+			}
+		}
+		throw FormatError("JPEG: invalid Huffman code in entropy stream");
+	}
+
+	i32 readBits(i32 count) {
+		if (count == 0) {
+			return 0;
+		}
+		self.fillUpTo(count);
+		if (self.bitCount < count) {
+			throw FormatError("JPEG: truncated coefficient magnitude bits");
+		}
+		self.bitCount -= count;
+		u32 mask = (u32(1) << u32(count)) - 1;
+		return i32((self.bitBuf >> u32(self.bitCount)) & mask);
+	}
+
+	void consumeRestartMarker(u8 expectedRst) {
+		self.bitBuf = 0;
+		self.bitCount = 0;
+		u8 marker = self.pendingMarker;
+		self.pendingMarker = 0;
+		if (marker == 0) {
+			if (self.pos >= self.data.length || self.data[self.pos] != JPEG_MARKER_PREFIX) {
+				throw FormatError("JPEG: expected restart marker");
+			}
+			while (self.pos < self.data.length && self.data[self.pos] == JPEG_MARKER_PREFIX) {
+				self.pos += 1;
+			}
+			if (self.pos >= self.data.length) {
+				throw FormatError("JPEG: truncated restart marker");
+			}
+			marker = self.data[self.pos];
+			self.pos += 1;
+		}
+		if (marker != expectedRst) {
+			throw FormatError("JPEG: mismatched restart marker sequence");
+		}
+	}
+}

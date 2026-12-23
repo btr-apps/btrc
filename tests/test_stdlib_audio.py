@@ -281,30 +281,30 @@ void main() {
 	bool badSrRejected = false;
 	try { SmoothParam(0.0, 2.0, 0.0); } catch (InvalidArgumentError e) { badSrRejected = true; }
 	SmoothParam expS = SmoothParam(0.0, 2.0, 96000.0, SmoothingMode.Exponential);
-	expS.setTarget(1.0);
+	expS.targetValue = 1.0;
 	f32 prev = -1.0; bool mono = true;
 	for (i64 i = 0; i < 2000; i += 1) { f32 cur = expS.nextSample(); if (cur < prev) { mono = false; } prev = cur; }
 	SmoothParam linS = SmoothParam(0.0, 1.0, 48000.0, SmoothingMode.Linear);
-	linS.setTarget(1.0);
+	linS.targetValue = 1.0;
 	MemoryRange<f32> ramp = MemoryRange.allocate<f32>(64);
 	linS.processBlock(ramp, 64);
 	SmoothParam guardS = SmoothParam(f32(Math.nan()), 1.0e12, 48000.0, SmoothingMode.Linear);
-	guardS.setTarget(f32(Math.inf())); guardS.setTarget(0.5);
+	guardS.targetValue = f32(Math.inf()); guardS.targetValue = 0.5;
 	f32 gStep = guardS.nextSample();
 	// f64 accumulator prevents f32 ULP stall at 768 kHz with large targets; setTimeMs updates Linear ramp & snaps on 0.
 	SmoothParam hiFreqS = SmoothParam(19900.0, 20.0, 768000.0, SmoothingMode.Exponential);
-	hiFreqS.setTarget(20000.0);
+	hiFreqS.targetValue = 20000.0;
 	f32 hiStart = hiFreqS.nextSample();
 	for (i64 i = 0; i < 16000; i += 1) { hiFreqS.nextSample(); }
 	f32 hiMid = hiFreqS.currentValue;
 	SmoothParam midLin = SmoothParam(0.0, 100.0, 48000.0, SmoothingMode.Linear);
-	midLin.setTarget(1.0);
+	midLin.targetValue = 1.0;
 	midLin.nextSample();
 	midLin.setTimeMs(1.0, 48000.0); // shorten to 48 steps mid-ramp
 	for (i64 i = 0; i < 48; i += 1) { midLin.nextSample(); }
 	bool midLinDone = midLin.currentValue == 1.0 && !midLin.isSmoothing;
 	midLin.setTimeMs(50.0, 48000.0);
-	midLin.setTarget(0.0);
+	midLin.targetValue = 0.0;
 	midLin.nextSample();
 	midLin.setTimeMs(0.0, 48000.0); // snap immediately
 	bool midLinSnap = midLin.currentValue == 0.0 && !midLin.isSmoothing;
@@ -381,11 +381,13 @@ void main() {
 	EffectChain chain = EffectChain();
 	GainProcessor gain = GainProcessor(3.0);
 	StereoPannerProcessor panner = StereoPannerProcessor(0.25, 1.2);
-	BiquadProcessor eq = BiquadProcessor(BiquadType.Peak, 1000.0, 1.2, 4.0);
+	BiquadProcessor eq = BiquadProcessor(BiquadType.LowPass, 1000.0, 1.2, 4.0);
+	eq.kind = BiquadType.Peak;
 	DynamicsProcessor comp = DynamicsProcessor(-12.0, 4.0, 5.0, 80.0, 4.0, 0.0);
 	DelayProcessor delay = DelayProcessor(500.0);
 	delay[DELAY_PARAM_TIME_L_MS] = 2.0; delay[DELAY_PARAM_TIME_R_MS] = 3.0; delay[DELAY_PARAM_FEEDBACK] = 0.35; delay[DELAY_PARAM_MIX] = 0.4;
-	WaveshaperProcessor shaper = WaveshaperProcessor(WaveshaperCurve.SoftTanh, 3.0);
+	WaveshaperProcessor shaper = WaveshaperProcessor(WaveshaperCurve.HardClip, 3.0);
+	shaper.curve = WaveshaperCurve.SoftTanh;
 	shaper[WAVESHAPER_PARAM_OVERSAMPLE_2X] = 1.0; // 2x oversample
 	ReverbProcessor verb = ReverbProcessor(1.0);
 	verb[REVERB_PARAM_PRE_DELAY_MS] = 1.0; verb[REVERB_PARAM_MIX] = 0.35;
@@ -411,7 +413,8 @@ void main() {
 	MemoryRange<f32> bL = MemoryRange.allocate<f32>(512); MemoryRange<f32> bR = MemoryRange.allocate<f32>(512);
 	fillTestSignal(bL, bR, 48000.0);
 	for (i64 blk = 0; blk < 8; blk += 1) { chain.processBlock(bL.slice(blk * 64, 64), bR.slice(blk * 64, 64), 64); }
-	bool parityOk = chain.length == 8 && chain[hGain] != null && chain.contains(hMeter)
+	bool parityOk = eq.kind == BiquadType.Peak && shaper.curve == WaveshaperCurve.SoftTanh
+		&& chain.length == 8 && chain[hGain] != null && chain.contains(hMeter)
 		&& measuredPeak > 0.05 && measuredRms > 0.01 && measuredHold >= measuredPeak;
 	for (i64 i = 0; i < 512; i += 1) {
 		if (Math.f32ToBits(aL[i]) != Math.f32ToBits(bL[i]) || Math.f32ToBits(aR[i]) != Math.f32ToBits(bR[i]) || !Math.isFinite(f64(aL[i]))) {
@@ -840,11 +843,14 @@ void main() {
 	bool trRejSr = false; try { AudioTransport(1.0e9, 120.0); } catch (InvalidArgumentError e) { trRejSr = true; }
 	bool trRejBpm = false; try { AudioTransport(48000.0, 0.5); } catch (InvalidArgumentError e) { trRejBpm = true; }
 	AudioTransport tr = AudioTransport(48000.0, 120.0, 4, 4, 480);
-	tr.setSampleRate(1.0e9);
+	tr.sampleRate = 1.0e9;
+	tr.bpm = 140.0;
+	bool bpmPropOk = tr.bpm == 140.0;
+	tr.bpm = 120.0;
 	var (bar1, beat1, tick1) = tr.sampleToBarBeatTick(0);
 	var (bar2, beat2, tick2) = tr.sampleToBarBeatTick(108000);
 	AudioTransport hiTr = AudioTransport(768000.0, 120.0);
-	Console.print(trRejSr && trRejBpm && tr.sampleRate == 48000.0 && tr.samplesPerBeat == 24000.0 && tr.samplesPerBar == 96000.0
+	Console.print(bpmPropOk && trRejSr && trRejBpm && tr.sampleRate == 48000.0 && tr.samplesPerBeat == 24000.0 && tr.samplesPerBar == 96000.0
 		&& hiTr.samplesPerBeat == 384000.0 && tr.beatToSample(2.0) == 48000 && tr.beatToSample(1.0e30) == I64_MAX
 		&& bar1 == 1 && beat1 == 1 && tick1 == 0 && bar2 == 2 && beat2 == 1 && tick2 == 240);
 

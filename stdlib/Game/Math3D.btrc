@@ -10,9 +10,6 @@
 //! }
 //! ```
 
-import Library.Core.Error;
-import Library.Core.Math;
-
 const f64 NORM_EPSILON = 1.0e-12;
 const f64 RAY_EPSILON_F64 = 1.0e-7;
 const i64 MAX_HIERARCHY_DEPTH = 256;
@@ -234,10 +231,45 @@ public class Transform {
 		self.parentRef = parent;
 	}
 
-	@inline @realtime public f32x3 position { get => self.localPos; }
+	/// Local position (setting ignores non-finite coordinates, `@inline @realtime`).
+	@inline @realtime public f32x3 position { get => self.localPos; set {
+		if (!isFiniteVec3(value) || value == self.localPos) {
+			return;
+		}
+		self.localPos = value;
+		self.markLocalDirty();
+	} }
+
 	@inline @realtime public f32x4 rotationComponents { get => self.localRot; }
-	@inline @realtime public f32x3 scale { get => self.localScl; }
-	@inline @realtime public Transform? parent { get => self.parentRef; }
+
+	/// Local scale (setting ignores non-finite factors, `@inline @realtime`).
+	@inline @realtime public f32x3 scale { get => self.localScl; set {
+		if (!isFiniteVec3(value) || value == self.localScl) {
+			return;
+		}
+		self.localScl = value;
+		self.markLocalDirty();
+	} }
+
+	/// Optional parent transform (assigning rejects ancestry cycles or excessive depth with `StateError`).
+	public Transform? parent { get => self.parentRef; set {
+		Transform? cursor = value;
+		i64 depth = 0;
+		while (cursor != null) {
+			if (cursor === self) {
+				throw StateError("Transform hierarchy cycle detected");
+			}
+			depth += 1;
+			if (depth > MAX_HIERARCHY_DEPTH) {
+				throw StateError("Transform hierarchy exceeded maximum depth");
+			}
+			cursor = cursor.parentRef;
+		}
+		self.parentRef = value;
+		self.seenParentRev = 0;
+		self.worldDirty = true;
+	} }
+
 	@inline @realtime public u64 revision { get => self.rev; }
 
 	/// Whether local or any ancestor's matrices need refreshing (`@realtime`).
@@ -276,27 +308,15 @@ public class Transform {
 		self.worldDirty = true;
 	}
 
-	/// Local rotation as an immutable `Quaternion`.
-	@noThrow public Quaternion rotation { get => Quaternion.fromVec4(self.localRot); }
-
-	/// Sets local position (ignores non-finite coordinates, `@realtime`).
-	@inline @realtime public void setPosition(f32x3 pos) {
-		if (!isFiniteVec3(pos) || pos == self.localPos) {
-			return;
-		}
-		self.localPos = pos;
-		self.markLocalDirty();
-	}
-
-	/// Sets local rotation from a `Quaternion` (`@realtime`).
-	@inline @realtime public void setRotation(Quaternion q) {
-		f32x4 c = q.components;
+	/// Local rotation as an immutable `Quaternion` (`@noThrow`).
+	@noThrow public Quaternion rotation { get => Quaternion.fromVec4(self.localRot); set {
+		f32x4 c = value.components;
 		if (c == self.localRot) {
 			return;
 		}
 		self.localRot = c;
 		self.markLocalDirty();
-	}
+	} }
 
 	/// Sets local rotation directly from axis and angle without allocating (`@realtime`).
 	@realtime public void setRotationAxisAngle(f32x3 axis, f32 angleRadians) {
@@ -316,34 +336,6 @@ public class Transform {
 		}
 		self.localRot = q;
 		self.markLocalDirty();
-	}
-
-	/// Sets local scale (ignores non-finite factors, `@realtime`).
-	@inline @realtime public void setScale(f32x3 scale) {
-		if (!isFiniteVec3(scale) || scale == self.localScl) {
-			return;
-		}
-		self.localScl = scale;
-		self.markLocalDirty();
-	}
-
-	/// Attaches or detaches a parent transform, rejecting ancestry cycles with `StateError`.
-	public void setParent(Transform? parent) {
-		Transform? cursor = parent;
-		i64 depth = 0;
-		while (cursor != null) {
-			if (cursor === self) {
-				throw StateError("Transform hierarchy cycle detected");
-			}
-			depth += 1;
-			if (depth > MAX_HIERARCHY_DEPTH) {
-				throw StateError("Transform hierarchy exceeded maximum depth");
-			}
-			cursor = cursor.parentRef;
-		}
-		self.parentRef = parent;
-		self.seenParentRev = 0;
-		self.worldDirty = true;
 	}
 
 	/// Updates dirty cached local and world `f32x4x4` matrices with zero allocations (`@realtime`).

@@ -18,11 +18,6 @@
 //! }
 //! ```
 
-import Library.Core.Atomic;
-import Library.Core.Error;
-import Library.Core.MemoryRange;
-import Library.Core.Vector;
-
 /// Sentinel low-32 index for an empty Treiber free-list head.
 const u64 EMPTY_HEAD_INDEX = 0xFFFFFFFF;
 /// Sentinel next-slot index terminating the free list.
@@ -112,7 +107,8 @@ public class AudioBlockPool {
 	/// Lock-free O(1) block acquisition returning a block index in `[0, blockCount)`, or `null` if exhausted.
 	@dsp @send public i64? tryAcquire() {
 		Vector<BlockSlot> slots = self.slots;
-		while (true) {
+		i64? acquired = null;
+		while (acquired == null) {
 			u64 packed = self.head.get(MemoryOrder.Acquire);
 			u64 low = packed & 0xFFFFFFFF;
 			if (low == EMPTY_HEAD_INDEX) {
@@ -130,10 +126,10 @@ public class AudioBlockPool {
 			if (self.head.trySet(packed, nextPacked, MemoryOrder.AcquireRelease)) {
 				slot.inUse.set(true, MemoryOrder.Release);
 				self.freeCount.sub(1, MemoryOrder.Relaxed);
-				return idx;
+				acquired = idx;
 			}
 		}
-		return null;
+		return acquired;
 	}
 
 	/// Lock-free O(1) block release. Returns `false` if `blockIdx` is invalid or already free.
@@ -149,19 +145,18 @@ public class AudioBlockPool {
 		if (!slot.inUse.trySet(true, false, MemoryOrder.AcquireRelease)) {
 			return false;
 		}
-		while (true) {
+		bool pushed = false;
+		while (!pushed) {
 			u64 packed = self.head.get(MemoryOrder.Acquire);
 			u64 low = packed & 0xFFFFFFFF;
 			i64 curHead = low == EMPTY_HEAD_INDEX ? NO_NEXT_BLOCK : i64(low);
 			slot.nextIndex.set(curHead, MemoryOrder.Release);
 			u64 tag = packed >> 32;
 			u64 newPacked = ((tag + 1) << 32) | (u64(blockIdx) & 0xFFFFFFFF);
-			if (self.head.trySet(packed, newPacked, MemoryOrder.AcquireRelease)) {
-				self.freeCount.add(1, MemoryOrder.Relaxed);
-				return true;
-			}
+			pushed = self.head.trySet(packed, newPacked, MemoryOrder.AcquireRelease);
 		}
-		return false;
+		self.freeCount.add(1, MemoryOrder.Relaxed);
+		return true;
 	}
 
 	/// Returns the preallocated `MemoryRange<f32>` for `(blockIdx, channelIndex)`, or `null` if out of range.

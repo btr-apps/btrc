@@ -581,7 +581,12 @@ void main() {
 	CameraColorProfile customProf = CameraColorProfile.fromCameraToLinearSrgb(0.0, 65535.0, Color.matrixIdentity());
 	f32x4 redPx = RawImage(w, h, CfaPattern.RGGB, redRaw, customProf).demosaic().getPixelF32(6, 6);
 	f32x4 xtPx = RawImage(w, h, CfaPattern.XTrans6x6, samples, linProf).demosaic().getPixelF32(6, 6);
-	Console.print(redPx.r > 0.75 && redPx.g < 0.05 && redPx.b < 0.05 && Math.absFloat(f64(xtPx.g) - 0.5) < 1e-3);
+	bool bayerCellsOk = cfaChannelAt(CfaPattern.RGGB, 0, 0) == CfaChannel.Red && cfaChannelAt(CfaPattern.RGGB, 1, 1) == CfaChannel.Blue
+		&& cfaChannelAt(CfaPattern.BGGR, 0, 0) == CfaChannel.Blue && cfaChannelAt(CfaPattern.BGGR, 1, 1) == CfaChannel.Red
+		&& cfaChannelAt(CfaPattern.GRBG, 1, 0) == CfaChannel.Red && cfaChannelAt(CfaPattern.GRBG, 0, 1) == CfaChannel.Blue
+		&& cfaChannelAt(CfaPattern.GBRG, 1, 0) == CfaChannel.Blue && cfaChannelAt(CfaPattern.GBRG, 0, 1) == CfaChannel.Red
+		&& cfaChannelAt(CfaPattern.RGGB, -1, -1) == CfaChannel.Blue;
+	Console.print(bayerCellsOk && redPx.r > 0.75 && redPx.g < 0.05 && redPx.b < 0.05 && Math.absFloat(f64(xtPx.g) - 0.5) < 1e-3);
 }
 """)
         self.assertEqual(lines, ["true"] * 3)
@@ -623,7 +628,7 @@ void main() {
 	try { m2.setAt2D(0, 3, 1.0); } catch (IndexError e) { oobSet2D = true; }
 	bool badRank2D = false;
 	try { x1.at2D(0, 0); } catch (InvalidArgumentError e) { badRank2D = true; }
-	Console.print(shapeEncapOk && badTCtor1 && badTCtor2 && oobAt2D && oobSet2D && badRank2D && xSum[0] == 4.5 && xDiff[0] == 1.5 && xProd[0] == 4.5 && (xSum == Tensor.full([2], 4.5)) && x1.toString() == "Tensor(shape=[2], elementCount=2)" && dtypeBlockBytes(DType.Q8_0) == 34 && dtypeBlockElements(DType.Q4_0) == 32 && dtypeFromGgufType(8) == DType.Q8_0 && dtypeFromSafetensorsName("F32") == DType.F32 && tapeOpArity(TapeOp.MatMul) == 2 && tapeOpIsDifferentiable(TapeOp.Silu));
+	Console.print(shapeEncapOk && badTCtor1 && badTCtor2 && oobAt2D && oobSet2D && badRank2D && xSum[0] == 4.5 && xDiff[0] == 1.5 && xProd[0] == 4.5 && (xSum == Tensor.full([2], 4.5)) && x1.toString() == "Tensor(shape=[2], elementCount=2)" && dtypeBlockBytes(DType.Q8_0) == 34 && dtypeBlockElements(DType.Q4_0) == 32 && dtypeStorageBytes(DType.Q8_0, 64) == 68 && dtypeFromGgufType(8) == DType.Q8_0 && dtypeFromSafetensorsName("F32") == DType.F32 && tapeOpArity(TapeOp.MatMul) == 2 && tapeOpIsDifferentiable(TapeOp.Silu));
 
 	// Multi-tile matMul (35x34 @ 34x33) & transpose verified against reference dot product
 	Tensor a = Tensor.randn([35, 34], 101, 0.5);

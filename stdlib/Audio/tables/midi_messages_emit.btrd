@@ -1,7 +1,34 @@
 //! Render template generating `Library.Audio.MidiTables`.
 
-@render("file", body = "//! Generated MIDI 1.0 + MPE status, meta, CC, and GM pitch-name/frequency tables. Do not edit.\n\nimport Library.Core.Math;\nimport Library.Core.String;\n\n/// SMF System Exclusive start status byte (`0xF0`).\npublic const u8 MIDI_SYSEX_START = 0xF0;\n\n/// SMF System Exclusive continuation/end status byte (`0xF7`).\npublic const u8 MIDI_SYSEX_END = 0xF7;\n\n/// SMF Meta Event status byte (`0xFF`).\npublic const u8 MIDI_STATUS_META = 0xFF;\n\n/// MIDI 1.0 + MPE channel voice status nibbles.\npublic enum MidiStatus : u8 {{\n{@status_variants}\n}}\n\n/// Standard MIDI File (SMF) Meta Event type codes.\npublic enum MidiMetaType : u8 {{\n{@meta_variants}\n}}\n\n/// Standard MIDI 1.0 + MPE Control Change numbers.\npublic enum MidiCC : u8 {{\n{@cc_variants}\n}}\n\n/// Decodes a status byte's high nibble into a `MidiStatus`, or `null` for non-channel status.\n@inline @realtime public MidiStatus? midiStatusFromByte(u8 statusByte) {{\n\tswitch (statusByte & 0xF0) {{\n{@status_from_byte}\n\t\tdefault: return null;\n\t}}\n}}\n\n/// Number of data bytes (`1` or `2`) following a channel voice `status`.\n@inline @realtime @range(min = 1) public i64 midiStatusDataBytes(MidiStatus status) {{\n\tswitch (status) {{\n{@status_data_bytes}\n\t}}\n}}\n\n/// Human-readable label for a `MidiStatus`.\n@noThrow public string midiStatusName(MidiStatus status) {{\n\tswitch (status) {{\n{@status_names}\n\t}}\n}}\n\n/// Human-readable label for a standard `MidiCC` number.\n@noThrow public string midiCCName(u8 cc) {{\n\tswitch (cc) {{\n{@cc_names}\n\t\tdefault: return \"CC\";\n\t}}\n}}\n\n/// Pitch-class name (`C`, `C#`, ..., `B`) for MIDI note `0..127`.\n@noThrow public string midiPitchClassName(i32 note) {{\n\ti32 pc = note % 12;\n\tif (pc < 0) {{\n\t\tpc += 12;\n\t}}\n\tswitch (pc) {{\n{@pc_names}\n\t\tdefault: return \"C\";\n\t}}\n}}\n\n/// General MIDI note name with octave (e.g., `60 -> \"C4\"`, `69 -> \"A4\"`).\npublic string midiNoteName(i32 note) {{\n\ti32 clamped = note < 0 ? 0 : (note > 127 ? 127 : note);\n\ti32 octave = (clamped / 12) - 1;\n\treturn f\"{{midiPitchClassName(clamped)}}{{octave}}\";\n}}\n\n/// Converts a MIDI note number (`69 == A4`) to frequency in Hz (`440.0` at default tuning).\n@inline @realtime public f64 midiNoteToHz(i32 note, f64 a4Hz = 440.0) {{\n\tf64 refHz = (Math.isFinite(a4Hz) && a4Hz > 0.0) ? a4Hz : 440.0;\n\ti32 clamped = note < -128 ? -128 : (note > 255 ? 255 : note);\n\treturn refHz * Math.pow(2.0, f64(clamped - 69) / 12.0);\n}}\n\n/// Converts a positive finite frequency in Hz to fractional MIDI note number (`440.0 -> 69.0`).\n@inline @realtime public f64 midiHzToNote(f64 hz, f64 a4Hz = 440.0) {{\n\tif (!Math.isFinite(hz) || !Math.isFinite(a4Hz) || hz <= 0.0 || a4Hz <= 0.0) {{\n\t\treturn 0.0;\n\t}}\n\treturn 69.0 + 12.0 * Math.log2(hz / a4Hz);\n}}\n")
+@render("file", body = "//! Generated MIDI 1.0 + MPE status, meta, CC, and pitch-class tables. Do not edit.\n\n{@consts}\n\n{@status_enum}\n\n{@meta_enum}\n\n{@cc_enum}\n\n{@status_from_byte_fn}\n\n{@status_data_bytes_fn}\n\n{@status_name_fn}\n\n{@cc_name_fn}\n\n{@pc_name_fn}\n")
 render file;
+
+@render("consts", body = "/// SMF System Exclusive start status byte (`0xF0`).\npublic const u8 MIDI_SYSEX_START = 0xF0;\n\n/// SMF System Exclusive continuation/end status byte (`0xF7`).\npublic const u8 MIDI_SYSEX_END = 0xF7;\n\n/// SMF Meta Event status byte (`0xFF`).\npublic const u8 MIDI_STATUS_META = 0xFF;")
+render consts;
+
+@render("status_enum", body = "/// MIDI 1.0 + MPE channel voice status nibbles.\npublic enum MidiStatus : u8 {{\n{@status_variants}\n}}")
+render status_enum;
+
+@render("meta_enum", body = "/// Standard MIDI File (SMF) Meta Event type codes.\npublic enum MidiMetaType : u8 {{\n{@meta_variants}\n}}")
+render meta_enum;
+
+@render("cc_enum", body = "/// Standard MIDI 1.0 + MPE Control Change numbers.\npublic enum MidiCC : u8 {{\n{@cc_variants}\n}}")
+render cc_enum;
+
+@render("status_from_byte_fn", body = "/// Decodes a status byte's high nibble into a `MidiStatus`, or `null` for non-channel status.\n@inline @realtime public MidiStatus? midiStatusFromByte(u8 statusByte) {{\n\tswitch (statusByte & 0xF0) {{\n{@status_from_byte}\n\t\tdefault: return null;\n\t}}\n}}")
+render status_from_byte_fn;
+
+@render("status_data_bytes_fn", body = "/// Number of data bytes (`1` or `2`) following a channel voice `status`.\n@inline @realtime @range(min = 1) public i64 midiStatusDataBytes(MidiStatus status) {{\n\tswitch (status) {{\n{@status_data_bytes}\n\t}}\n}}")
+render status_data_bytes_fn;
+
+@render("status_name_fn", body = "/// Human-readable label for a `MidiStatus`.\n@noThrow public string midiStatusName(MidiStatus status) {{\n\tswitch (status) {{\n{@status_names}\n\t}}\n}}")
+render status_name_fn;
+
+@render("cc_name_fn", body = "/// Human-readable label for a standard `MidiCC` number.\n@noThrow public string midiCCName(u8 cc) {{\n\tswitch (cc) {{\n{@cc_names}\n\t\tdefault: return \"CC\";\n\t}}\n}}")
+render cc_name_fn;
+
+@render("pc_name_fn", body = "/// Pitch-class name (`C`, `C#`, ..., `B`) for MIDI note `0..127`.\n@noThrow public string midiPitchClassName(i32 note) {{\n\ti32 pc = note % 12;\n\tif (pc < 0) {{\n\t\tpc += 12;\n\t}}\n\tswitch (pc) {{\n{@pc_names}\n\t\tdefault: return \"C\";\n\t}}\n}}")
+render pc_name_fn;
 
 @render("status_variants", each = "midi_status", sort = "nibble", sep = ",\n", body = "\t{name} = {nibble}")
 render status_variants;

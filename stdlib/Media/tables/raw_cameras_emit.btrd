@@ -1,7 +1,22 @@
 //! Renderer for `Library.Media.RawTables`.
 
-@render("file", body = "//! Generated sensor Color Filter Array (CFA) mosaic layouts.\n\n/// Primary sensor color filter channel.\npublic enum CfaChannel : u8 {{\n\tRed = 0,\n\tGreen = 1,\n\tBlue = 2\n}}\n\n/// Sensor Color Filter Array mosaic layout.\npublic enum CfaPattern : u8 {{\n{@cfa_variants}\n}}\n\n/// Tile width (`2` for Bayer, `6` for X-Trans) for `cfa`.\n@inline @realtime public i64 cfaTileWidth(CfaPattern cfa) {{\n\tswitch (cfa) {{\n{@cfa_w}\n\t}}\n}}\n\n/// Tile height (`2` for Bayer, `6` for X-Trans) for `cfa`.\n@inline @realtime public i64 cfaTileHeight(CfaPattern cfa) {{\n\tswitch (cfa) {{\n{@cfa_h}\n\t}}\n}}\n\n/// Returns the sensor `CfaChannel` (`Red`, `Green`, or `Blue`) at pixel `(x, y)` for `cfa`.\n@realtime public CfaChannel cfaChannelAt(CfaPattern cfa, i64 x, i64 y) {{\n\tswitch (cfa) {{\n\t\tcase CfaPattern.RGGB:\n\t\t\ti64 p = ((y & 1) << 1) | (x & 1);\n\t\t\treturn p == 0 ? CfaChannel.Red : (p == 3 ? CfaChannel.Blue : CfaChannel.Green);\n\t\tcase CfaPattern.BGGR:\n\t\t\ti64 p = ((y & 1) << 1) | (x & 1);\n\t\t\treturn p == 0 ? CfaChannel.Blue : (p == 3 ? CfaChannel.Red : CfaChannel.Green);\n\t\tcase CfaPattern.GRBG:\n\t\t\ti64 p = ((y & 1) << 1) | (x & 1);\n\t\t\treturn p == 1 ? CfaChannel.Red : (p == 2 ? CfaChannel.Blue : CfaChannel.Green);\n\t\tcase CfaPattern.GBRG:\n\t\t\ti64 p = ((y & 1) << 1) | (x & 1);\n\t\t\treturn p == 1 ? CfaChannel.Blue : (p == 2 ? CfaChannel.Red : CfaChannel.Green);\n\t\tcase CfaPattern.XTrans6x6:\n\t\t\ti64 rx = x % 6;\n\t\t\tif (rx < 0) {{ rx += 6; }}\n\t\t\ti64 ry = y % 6;\n\t\t\tif (ry < 0) {{ ry += 6; }}\n\t\t\tswitch (ry * 6 + rx) {{\n{@xt_cases}\n\t\t\t\tdefault: return CfaChannel.Green;\n\t\t\t}}\n\t}}\n}}\n")
+@render("file", body = "//! Generated sensor Color Filter Array (CFA) mosaic layouts.\n\n{@channel_enum}\n\n{@pattern_enum}\n\n{@tile_w_fn}\n\n{@tile_h_fn}\n\n{@channel_at_fn}\n")
 render file;
+
+@render("channel_enum", body = "/// Primary sensor color filter channel.\npublic enum CfaChannel : u8 {{\n\tRed = 0,\n\tGreen = 1,\n\tBlue = 2\n}}")
+render channel_enum;
+
+@render("pattern_enum", body = "/// Sensor Color Filter Array mosaic layout.\npublic enum CfaPattern : u8 {{\n{@cfa_variants}\n}}")
+render pattern_enum;
+
+@render("tile_w_fn", body = "/// Tile width (`2` for Bayer, `6` for X-Trans) for `cfa`.\n@inline @realtime public i64 cfaTileWidth(CfaPattern cfa) {{\n\tswitch (cfa) {{\n{@cfa_w}\n\t}}\n}}")
+render tile_w_fn;
+
+@render("tile_h_fn", body = "/// Tile height (`2` for Bayer, `6` for X-Trans) for `cfa`.\n@inline @realtime public i64 cfaTileHeight(CfaPattern cfa) {{\n\tswitch (cfa) {{\n{@cfa_h}\n\t}}\n}}")
+render tile_h_fn;
+
+@render("channel_at_fn", body = "/// Returns the sensor `CfaChannel` (`Red`, `Green`, or `Blue`) at pixel `(x, y)` for `cfa`.\n@realtime public CfaChannel cfaChannelAt(CfaPattern cfa, i64 x, i64 y) {{\n\tswitch (cfa) {{\n{@cfa_lookup}\n\t}}\n}}")
+render channel_at_fn;
 
 @render("cfa_variants", each = "cfa_pattern", sort = "code", sep = ",\n",
 	body = "\t{name} = {code}")
@@ -15,15 +30,22 @@ render cfa_w;
 	body = "\t\tcase CfaPattern.{name}: return {tile_h};")
 render cfa_h;
 
-@render("xt_cases", each = "xtrans_cell", sort = "idx", sep = "\n",
-	body = "\t\t\t\tcase {idx}: return {@xt_ch};")
-render xt_cases;
+@render("cfa_lookup", each = "cfa_pattern", sort = "code", sep = "\n",
+	body = "\t\tcase CfaPattern.{name}:\n{@cfa_wrap_coords}\n\t\t\tswitch (ry * {tile_w} + rx) {{\n{@cfa_cells}\n\t\t\t\tdefault: return CfaChannel.Green;\n\t\t\t}}")
+render cfa_lookup;
 
-@render("xt_ch", when = "ch=0", body = "CfaChannel.Red")
-render xt_ch_r;
+@render("cfa_wrap_coords", body = "\t\t\ti64 rx = x % {tile_w};\n\t\t\tif (rx < 0) {{ rx += {tile_w}; }}\n\t\t\ti64 ry = y % {tile_h};\n\t\t\tif (ry < 0) {{ ry += {tile_h}; }}")
+render cfa_wrap_coords;
 
-@render("xt_ch", when = "ch=1", body = "CfaChannel.Green")
-render xt_ch_g;
+@render("cfa_cells", each = ".cfa_cell", sort = "idx", sep = "\n",
+	body = "\t\t\t\tcase {idx}: return {@cfa_ch};")
+render cfa_cells;
 
-@render("xt_ch", body = "CfaChannel.Blue")
-render xt_ch_b;
+@render("cfa_ch", when = "ch=0", body = "CfaChannel.Red")
+render cfa_ch_r;
+
+@render("cfa_ch", when = "ch=1", body = "CfaChannel.Green")
+render cfa_ch_g;
+
+@render("cfa_ch", body = "CfaChannel.Blue")
+render cfa_ch_b;

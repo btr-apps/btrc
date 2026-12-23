@@ -146,12 +146,10 @@ public class GamepadState {
 	@inline @realtime public f32 rightY { get => self.ry; }
 	@inline @realtime public f32 leftTrigger { get => self.lt; }
 	@inline @realtime public f32 rightTrigger { get => self.rt; }
-	@inline @realtime public i64 timestampNanos { get => self.tsNanos; }
-
-	/// Sets the monotonic capture timestamp in nanoseconds.
-	@inline @realtime public void setTimestampNanos(i64 timestampNanos) {
-		self.tsNanos = timestampNanos;
-	}
+	/// Monotonic capture timestamp in nanoseconds.
+	@inline @realtime public i64 timestampNanos { get => self.tsNanos; set {
+		self.tsNanos = value;
+	} }
 
 	/// Whether `button` is currently pressed in `buttons`.
 	@inline @realtime public bool isPressed(GamepadButton button) {
@@ -352,14 +350,14 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 	public void injectButton(i32 id, GamepadButton button, bool pressed, i64 timestampNanos = 0) {
 		GamepadDevice dev = self.requireDevice(id);
 		dev.liveState.setButton(button, pressed);
-		dev.liveState.setTimestampNanos(timestampNanos);
+		dev.liveState.timestampNanos = timestampNanos;
 	}
 
 	/// Injects a canonical axis reading on virtual device `id`.
 	public void injectAxis(i32 id, GamepadAxis axis, f32 value, i64 timestampNanos = 0) {
 		GamepadDevice dev = self.requireDevice(id);
 		dev.liveState[axis] = value;
-		dev.liveState.setTimestampNanos(timestampNanos);
+		dev.liveState.timestampNanos = timestampNanos;
 	}
 
 	/// Translates a uniform backend-native button `key` (`Code` or `Name`) through `GamepadTables` and applies it to `id`.
@@ -370,7 +368,7 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 			return false;
 		}
 		dev.liveState.setButton(mapped, pressed);
-		dev.liveState.setTimestampNanos(timestampNanos);
+		dev.liveState.timestampNanos = timestampNanos;
 		return true;
 	}
 
@@ -382,7 +380,7 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 			return false;
 		}
 		dev.liveState[mapped] = value;
-		dev.liveState.setTimestampNanos(timestampNanos);
+		dev.liveState.timestampNanos = timestampNanos;
 		return true;
 	}
 

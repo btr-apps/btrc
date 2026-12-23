@@ -10,8 +10,6 @@
 //! }
 //! ```
 
-import Library.Core.Error;
-import Library.Core.Math;
 import Library.Core.Time.Duration;
 import Library.GPU.FrameStream;
 import Library.System.Clock;
@@ -55,8 +53,15 @@ public class FixedTimestepClock {
 		self.maxSteps = maxStepsPerFrame;
 	}
 
-	/// Fixed simulation frequency in Hz.
-	@inline @realtime public f64 fixedHz { get => self.hz; }
+	/// Fixed simulation frequency in Hz (setting throws `InvalidArgumentError` unless finite and in `[1.0, 1000.0]`).
+	public f64 fixedHz { get => self.hz; set {
+		if (!Math.isFinite(value) || value < MIN_FIXED_HZ || value > MAX_FIXED_HZ) {
+			throw InvalidArgumentError("FixedTimestepClock fixedHz must be finite and in [1.0, 1000.0]");
+		}
+		self.hz = value;
+		self.stepSec = 1.0 / value;
+		self.interpAlpha = Math.clamp(self.accumSec / self.stepSec, 0.0, 1.0);
+	} }
 
 	/// Fixed simulation step duration in seconds (`1.0 / fixedHz`).
 	@inline @realtime public f64 fixedStepSec { get => self.stepSec; }
@@ -109,23 +114,10 @@ public class FixedTimestepClock {
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Whether simulation stepping is currently paused.
-	@inline @realtime public bool isPaused { get => self.pausedFlag; }
-
-	/// Pauses or resumes fixed-step advancement without allocating.
-	@inline @realtime public void setPaused(bool paused) {
-		self.pausedFlag = paused;
-	}
-
-	/// Updates fixed simulation frequency in Hz, throwing `InvalidArgumentError` unless finite and in `[1.0, 1000.0]`.
-	public void setFixedHz(f64 fixedHz) {
-		if (!Math.isFinite(fixedHz) || fixedHz < MIN_FIXED_HZ || fixedHz > MAX_FIXED_HZ) {
-			throw InvalidArgumentError("FixedTimestepClock fixedHz must be finite and in [1.0, 1000.0]");
-		}
-		self.hz = fixedHz;
-		self.stepSec = 1.0 / fixedHz;
-		self.interpAlpha = Math.clamp(self.accumSec / self.stepSec, 0.0, 1.0);
-	}
+	/// Whether simulation stepping is currently paused (setting pauses/resumes without allocating, `@inline @realtime`).
+	@inline @realtime public bool paused { get => self.pausedFlag; set {
+		self.pausedFlag = value;
+	} }
 
 	/// Resets accumulator, elapsed clocks, and telemetry counters to zero.
 	@inline @realtime public void reset() {
@@ -224,8 +216,10 @@ public class GameLoop {
 	/// Underlying fixed-timestep simulation clock.
 	@inline @realtime public FixedTimestepClock clock { get => self.stepClock; }
 
-	/// Underlying display-refresh-paced swapchain `FrameStream`.
-	@inline @realtime public FrameStream frameStream { get => self.stream; }
+	/// Underlying display-refresh-paced swapchain `FrameStream` (rebindable without allocating, `@inline @realtime`).
+	@inline @realtime public FrameStream frameStream { get => self.stream; set {
+		self.stream = value;
+	} }
 
 	/// Whether the loop is currently active.
 	@inline @realtime public bool isRunning { get => self.runningFlag; }
@@ -256,11 +250,6 @@ public class GameLoop {
 	/// Marks the loop stopped without allocating.
 	@inline @realtime public void stop() {
 		self.runningFlag = false;
-	}
-
-	/// Binds a new display-configured `FrameStream` (for example after a display refresh rate change, `@inline @realtime`).
-	@inline @realtime public void setFrameStream(FrameStream stream) {
-		self.stream = stream;
 	}
 
 	/// Reconfigures presentation pacing in place for a new runtime display `refreshRateHz`, preserving swapchain and timing history.

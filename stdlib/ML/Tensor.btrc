@@ -1,12 +1,30 @@
 //! Tensor: overflow-checked dense `f32` tensors, tiled matrix multiplication, activations, norms, and RoPE.
 
 import Library.Core.Math.Random;
+import Library.ML.DTypeTables;
 
 /// Maximum single tensor element count (`268435456` floats = 1 GiB).
 public const i64 TENSOR_MAX_ELEMENTS = 268435456;
 
 /// Saturation threshold for `SiLU` forward/backward asymptotic clamping.
 const f64 SILU_SATURATION_THRESHOLD = 60.0;
+
+/// Computes overflow-checked byte length required to store `numElements` of `dt`.
+public i64 dtypeStorageBytes(DType dt, i64 numElements) {
+	if (numElements < 0) {
+		throw InvalidArgumentError("negative element count");
+	}
+	i64 blkElems = dtypeBlockElements(dt);
+	i64 blkBytes = dtypeBlockBytes(dt);
+	if (numElements % blkElems != 0) {
+		throw FormatError("element count not divisible by quantization block size");
+	}
+	i64 blocks = numElements / blkElems;
+	if (blkBytes > 0 && blocks > I64_MAX / blkBytes) {
+		throw FormatError("tensor byte size overflow");
+	}
+	return blocks * blkBytes;
+}
 
 /// Dense row-major `f32` N-dimensional tensor backed by `MemoryRange<f32>`.
 public class Tensor implements IFormattable {

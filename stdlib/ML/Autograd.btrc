@@ -2,9 +2,6 @@
 
 import Library.ML.{OpTables, Tensor};
 
-/// Saturation threshold matching `Tensor.silu()` for exact asymptotic backward derivatives.
-const f64 AUTOGRAD_SILU_SATURATION = 60.0;
-
 /// One differentiable value node recorded on an `AutogradTape`.
 public class VarNode {
 	i64 nodeId;
@@ -378,9 +375,9 @@ public class AutogradTape {
 						for (i64 i = 0; i < a.valueTensor.elementCount; i += 1) {
 							f64 x = f64(a.valueTensor.data[i]);
 							f64 deriv = 0.0;
-							if (x < -AUTOGRAD_SILU_SATURATION) {
+							if (x < -SILU_SATURATION_THRESHOLD) {
 								deriv = 0.0;
-							} else if (x > AUTOGRAD_SILU_SATURATION) {
+							} else if (x > SILU_SATURATION_THRESHOLD) {
 								deriv = 1.0;
 							} else {
 								f64 sig = 1.0 / (1.0 + Math.exp(-x));

@@ -17,10 +17,6 @@
 //! }
 //! ```
 
-import Library.Core.Error;
-import Library.Core.Math;
-import Library.Core.MemoryRange;
-import Library.Core.Vector;
 import Library.Game.Math3D;
 import Library.Hardware.Gamepad;
 import Library.Hardware.GamepadTables;
@@ -98,7 +94,13 @@ public class InputMap {
 
 	@inline @realtime @range(min = 0) public i64 actionCount { get => self.actionIds.length; }
 	@inline @realtime @range(min = 0) public i64 bindingCount { get => self.bindings.length; }
-	@inline @realtime public f32x2 pointerPosition { get => self.ptrPos; }
+	/// Current pointer screen coordinates (setting ignores non-finite coordinates, `@inline @realtime`).
+	@inline @realtime public f32x2 pointerPosition { get => self.ptrPos; set {
+		if (!isFiniteVec2(value)) {
+			return;
+		}
+		self.ptrPos = value;
+	} }
 	@inline @realtime public f32x2 pointerDelta { get => self.ptrDelta; }
 
 	@inline @realtime private i64 findSlot(u32 actionId) {
@@ -294,14 +296,6 @@ public class InputMap {
 		if (idx >= 0 && idx < ps.length) {
 			ps[idx] = pressed ? u8(1) : u8(0);
 		}
-	}
-
-	/// Updates current pointer screen coordinates (ignores non-finite coordinates, `@inline @realtime`).
-	@inline @realtime public void setPointerPosition(f32x2 pos) {
-		if (!isFiniteVec2(pos)) {
-			return;
-		}
-		self.ptrPos = pos;
 	}
 
 	@inline @realtime private bool isKeyDown(KeyCode key) {

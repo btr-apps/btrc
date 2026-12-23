@@ -13,10 +13,6 @@
 //! }
 //! ```
 
-import Library.Core.Error;
-import Library.Core.Math;
-import Library.Core.MemoryRange;
-import Library.Core.Vector;
 import Library.Game.Scene;
 
 /// Extensible typed dense SoA user-component storage with O(1) `@inline @realtime` sparse-set lookup

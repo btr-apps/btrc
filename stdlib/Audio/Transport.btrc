@@ -13,8 +13,6 @@
 //! ```
 
 import Library.Audio.DSP.AudioMath;
-import Library.Core.Error;
-import Library.Core.Math;
 
 const f64 MIN_BPM = 1.0;
 const f64 MAX_BPM = 999.0;
@@ -55,11 +53,19 @@ public class AudioTransport {
 		self.ticksPerQuarter = ppqn;
 	}
 
-	/// Current sample rate in Hz.
-	@inline @dsp public f64 sampleRate { get => self.rate; }
+	/// Current sample rate in Hz (setting ignores values outside finite `[1.0, 3072000.0]`, `@dsp`).
+	@inline @dsp public f64 sampleRate { get => self.rate; set {
+		if (Math.isFinite(value) && value >= AUDIO_MIN_SAMPLE_RATE && value <= AUDIO_MAX_SAMPLE_RATE) {
+			self.rate = value;
+		}
+	} }
 
-	/// Current tempo in beats (quarter notes) per minute.
-	@inline @dsp public f64 bpm { get => self.tempoBpm; }
+	/// Current tempo in beats (quarter notes) per minute (setting clamps finite values to `[1.0, 999.0]`, `@dsp`).
+	@inline @dsp public f64 bpm { get => self.tempoBpm; set {
+		if (Math.isFinite(value)) {
+			self.tempoBpm = Math.clamp(value, MIN_BPM, MAX_BPM);
+		}
+	} }
 
 	/// Time signature numerator (beats per bar).
 	@inline @dsp public i32 numerator { get => self.sigNumerator; }
@@ -102,20 +108,6 @@ public class AudioTransport {
 
 	/// Number of samples per musical bar (`@dsp`).
 	@inline @dsp public f64 samplesPerBar { get => self.samplesPerBeat * f64(self.sigNumerator) * (4.0 / f64(self.sigDenominator)); }
-
-	/// Updates tempo in BPM (clamped to `[1.0, 999.0]`, `@dsp`).
-	@inline @dsp public void setBpm(f64 bpm) {
-		if (Math.isFinite(bpm)) {
-			self.tempoBpm = Math.clamp(bpm, MIN_BPM, MAX_BPM);
-		}
-	}
-
-	/// Updates sample rate in Hz (ignored unless finite and in `[1.0, 3072000.0]`, `@dsp`).
-	@inline @dsp public void setSampleRate(f64 sampleRate) {
-		if (Math.isFinite(sampleRate) && sampleRate >= AUDIO_MIN_SAMPLE_RATE && sampleRate <= AUDIO_MAX_SAMPLE_RATE) {
-			self.rate = sampleRate;
-		}
-	}
 
 	/// Updates time signature (`@dsp`, ignored if invalid).
 	@inline @dsp public void setTimeSignature(i32 numerator, i32 denominator) {

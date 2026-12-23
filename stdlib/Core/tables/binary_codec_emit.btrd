@@ -18,7 +18,7 @@ render ctor_assigns;
 @render("field_reads", each = ".field", sort = "offset", sep = "", body = "\t\t{type} v{name:pascal} = CodecOps.read{type:pascal}{endian:upper|le}(buf, baseOffset + {offset});\n")
 render field_reads;
 
-@render("field_checks", each = ".field", sort = "offset", filter = "check", sep = "", body = "\t\tif (v{name:pascal} != {type}({check})) {{\n\t\t\tthrow FormatError(\"{parent}.{name}: magic or invariant mismatch\");\n\t\t}}\n")
+@render("field_checks", each = ".field", sort = "offset", filter = "check!=", sep = "", body = "\t\tif (v{name:pascal} != {type}({check})) {{\n\t\t\tthrow FormatError(\"{parent}.{name}: magic or invariant mismatch\");\n\t\t}}\n")
 render field_checks;
 
 @render("ctor_args", each = ".field", sort = "offset", sep = ", ", body = "v{name:pascal}")

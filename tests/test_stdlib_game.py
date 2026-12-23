@@ -118,14 +118,14 @@ void main() {
 	try { FixedTimestepClock(60.0, -0.1); argErrs = false; } catch (InvalidArgumentError e) {}
 	try { FixedTimestepClock(60.0, 0.25, 0); argErrs = false; } catch (InvalidArgumentError e) {}
 
-	// Determinism, isPaused, setter validation, and interpolation alpha at 60 Hz.
+	// Determinism, paused, setter validation, and interpolation alpha at 60 Hz.
 	FixedTimestepClock clk = FixedTimestepClock(60.0, 0.1, 4);
 	bool setHzErr = false;
-	try { clk.setFixedHz(0.0); } catch (InvalidArgumentError e) { setHzErr = true; }
+	try { clk.fixedHz = 0.0; } catch (InvalidArgumentError e) { setHzErr = true; }
 	bool setHzNanErr = false;
-	try { clk.setFixedHz(Math.nan()); } catch (InvalidArgumentError e) { setHzNanErr = true; }
+	try { clk.fixedHz = Math.nan(); } catch (InvalidArgumentError e) { setHzNanErr = true; }
 	i64 s1 = clk.advance(1.0 / 120.0);
-	bool halfOk = setHzErr && setHzNanErr && !clk.isPaused && s1 == 0 && Math.absFloat(clk.alpha - 0.5) < 1e-6 && clk.totalSteps == 0 && clk.totalFrames == 1;
+	bool halfOk = setHzErr && setHzNanErr && !clk.paused && s1 == 0 && Math.absFloat(clk.alpha - 0.5) < 1e-6 && clk.totalSteps == 0 && clk.totalFrames == 1;
 	i64 s2 = clk.advance(1.0 / 60.0);
 	bool stepOk = s2 == 1 && Math.absFloat(clk.alpha - 0.5) < 1e-6 && clk.totalSteps == 1;
 
@@ -143,12 +143,12 @@ void main() {
 	i64 sSpike = clk.advance(5.0);
 	bool clampOk = sSpike == 4 && clk.clampedFrames == 1 && clk.alpha >= 0.0 && clk.alpha <= 1.0 && clk.totalSteps == 5;
 
-	// Pause/resume via isPaused.
-	clk.setPaused(true);
-	bool pausedState = clk.isPaused;
+	// Pause/resume via paused.
+	clk.paused = true;
+	bool pausedState = clk.paused;
 	i64 sPaused = clk.advance(0.05);
-	clk.setPaused(false);
-	bool pauseOk = pausedState && !clk.isPaused && sPaused == 0 && clk.totalSteps == 5;
+	clk.paused = false;
+	bool pauseOk = pausedState && !clk.paused && sPaused == 0 && clk.totalSteps == 5;
 
 	// GameLoop integrated with caller/display-supplied refresh rate (e.g. 144 Hz -> 240 Hz, no hardcoded 60/120 Hz).
 	GameLoop loop = GameLoop(120.0, 144, 3, 0.25, 8);
@@ -163,6 +163,8 @@ void main() {
 			i64 backSteps = loop.tickAtNanos(1000000000);
 			i64 prevPresented = loop.frameStream.presentedCount;
 			loop.reconfigureDisplayRefreshRateHz(240);
+			FrameStream rebound = loop.frameStream;
+			loop.frameStream = rebound;
 			loopOk = !t0.overBudget && !t1.overBudget && steps1 == 2 && backSteps == 0
 				&& loop.clock.rejectedDeltas == 1 && prevPresented == 2
 				&& loop.displayRefreshHz == 240 && loop.targetFrameBudgetNs == 4166666;
@@ -205,13 +207,13 @@ void main() {
 		&& Math.absFloat(f64(midV.x - s45)) < 1e-4 && Math.absFloat(f64(midV.z + s45)) < 1e-4
 		&& qZeroAxis == Quaternion.identity() && qNan == Quaternion.identity();
 
-	// 2. Transform properties (rotation, localMatrix, worldMatrix, worldPosition) + `===` cycle rejection.
+	// 2. Transform properties (position, rotation, scale, parent, localMatrix, worldMatrix, worldPosition) + `===` cycle rejection.
 	Transform parent = Transform();
-	parent.setPosition(f32x3(10.0, 0.0, 0.0));
-	parent.setRotation(qy);
-	parent.setScale(f32x3(2.0, 2.0, 2.0));
+	parent.position = f32x3(10.0, 0.0, 0.0);
+	parent.rotation = qy;
+	parent.scale = f32x3(2.0, 2.0, 2.0);
 	Transform child = Transform(parent);
-	child.setPosition(f32x3(1.0, 0.0, 0.0));
+	child.position = f32x3(1.0, 0.0, 0.0);
 	f32x3 wp = child.worldPosition;
 	u64 revAfterFirst = child.revision;
 	f32x4x4 lm = child.localMatrix;
@@ -220,13 +222,13 @@ void main() {
 	bool cleanCacheOk = child.revision == revAfterFirst && !child.isDirty && wm2[3].x == wp.x && lm[3].x == 1.0 && pRot == qy;
 	f32x3 ptWorld = child.transformPoint(f32x3(0.5, 1.0, 0.0));
 	f32x3 ptBack = child.inverseTransformPoint(ptWorld);
-	parent.setPosition(f32x3(12.0, 0.0, 0.0));
+	parent.position = f32x3(12.0, 0.0, 0.0);
 	bool ancestorDirtyOk = child.isDirty;
-	parent.setPosition(f32x3(10.0, 0.0, 0.0));
+	parent.position = f32x3(10.0, 0.0, 0.0);
 	bool cycleRejected = false;
-	try { parent.setParent(child); } catch (StateError e) { cycleRejected = true; }
+	try { parent.parent = child; } catch (StateError e) { cycleRejected = true; }
 	bool selfCycleRejected = false;
-	try { parent.setParent(parent); } catch (StateError e) { selfCycleRejected = true; }
+	try { parent.parent = parent; } catch (StateError e) { selfCycleRejected = true; }
 	Transform deep = Transform();
 	for (i64 d = 0; d < 256; d += 1) { deep = Transform(deep); }
 	bool depthRejected = false;
@@ -290,20 +292,20 @@ void main() {
 	// 1. Camera2D pan, zoom, rotation, world bounds clamping, screen<->world round-trip, throwing setter validation.
 	Camera2D c2 = Camera2D(800.0, 600.0, 2.0);
 	c2.setWorldBounds(f32x2(0.0, 0.0), f32x2(1000.0, 1000.0));
-	c2.setPosition(f32x2(-50.0, 1200.0));
+	c2.position = f32x2(-50.0, 1200.0);
 	bool clampOk = Math.absFloat(f64(c2.position.x - 200.0)) < 1e-3 && Math.absFloat(f64(c2.position.y - 850.0)) < 1e-3;
 	c2.clearWorldBounds();
-	c2.setPosition(f32x2(120.0, -45.0));
-	c2.setRotation(0.6);
+	c2.position = f32x2(120.0, -45.0);
+	c2.rotation = 0.6;
 	f32x2 sampleWorld = f32x2(240.0, 80.0);
 	f32x2 scr = c2.worldToScreen(sampleWorld);
 	f32x2 backWorld = c2.screenToWorld(scr);
 	bool c2SetterErrs = true;
-	try { c2.setZoom(0.0); c2SetterErrs = false; } catch (InvalidArgumentError e) {}
+	try { c2.zoom = 0.0; c2SetterErrs = false; } catch (InvalidArgumentError e) {}
 	try { c2.setViewport(-1.0, 100.0); c2SetterErrs = false; } catch (InvalidArgumentError e) {}
-	try { c2.setPosition(f32x2(f32(Math.nan()), 0.0)); c2SetterErrs = false; } catch (InvalidArgumentError e) {}
+	try { c2.position = f32x2(f32(Math.nan()), 0.0); c2SetterErrs = false; } catch (InvalidArgumentError e) {}
 	Camera2D ovCam = Camera2D(800.0, 600.0, 1.0);
-	ovCam.setPosition(f32x2(3.0e38, 0.0));
+	ovCam.position = f32x2(3.0e38, 0.0);
 	bool panOvErr = false;
 	try { ovCam.pan(f32x2(3.0e38, 0.0)); } catch (InvalidArgumentError e) { panOvErr = true; }
 	bool c2Ok = clampOk && c2SetterErrs && panOvErr && isFiniteVec2(ovCam.position)
@@ -346,7 +348,7 @@ void main() {
 	try { Camera3D(60.0, 1.0, f32(1.0e38), f32(2.0e38)); projGuardsOk = false; } catch (InvalidArgumentError e) {}
 	try { Camera3D.orthographic(1.0, f32(1.0e-39), -10.0, 10.0); projGuardsOk = false; } catch (InvalidArgumentError e) {}
 	try { farCam.setPerspective(1.0, f32(3.3674578733336707e-37), 0.1, 1000.0); projGuardsOk = false; } catch (InvalidArgumentError e) {}
-	try { farCam.setAspect(f32(1.0e-39)); projGuardsOk = false; } catch (InvalidArgumentError e) {}
+	try { farCam.aspect = f32(1.0e-39); projGuardsOk = false; } catch (InvalidArgumentError e) {}
 	try { farCam.lookAt(f32x3(1.0, 1.0, 1.0), f32x3(1.0, 1.0, 1.0)); projGuardsOk = false; } catch (InvalidArgumentError e) {}
 
 	Camera3D ortho = Camera3D.fromPreset(CameraPreset.Orthographic2D, 1.0);
@@ -439,7 +441,9 @@ void main() {
 	try { scene.setParent(root, root); } catch (StateError e) { selfCycleErr = true; }
 	u64 xRevBefore = scene.transformRevision;
 	Transform? snap = scene.localTransformSnapshotOf(child);
-	snap?.setPosition(f32x3(999.0, 0.0, 0.0));
+	if (snap != null) {
+		snap.position = f32x3(999.0, 0.0, 0.0);
+	}
 	f32x3 childWorld = scene.worldPositionOf(child) || f32x3(0.0, 0.0, 0.0);
 	bool hierOk = cycleErr && selfCycleErr && snap != null && scene.transformRevision == xRevBefore
 		&& Math.absFloat(f64(childWorld.x - 5.0)) < 1e-4 && Math.absFloat(f64(childWorld.y - 3.0)) < 1e-4;
@@ -516,7 +520,7 @@ void main() {
 		&& map.resolvedTileIdAt(3, 3, Math.nan()) == 50;
 
 	Camera2D cam = Camera2D(256.0, 256.0, 1.0);
-	cam.setPosition(f32x2(0.0, 0.0));
+	cam.position = f32x2(0.0, 0.0);
 	MemoryRange<i32> visIdx = MemoryRange.allocate<i32>(16);
 	i64 visCount = map.queryVisibleChunksInto(cam, visIdx);
 	bool sawFar = false;
@@ -625,8 +629,9 @@ void main() {
 	bool chordOn = input.isPressed(ACT_DRIFT_CHORD);
 	input.setKey(KeyCode.LeftControl, true);
 	input.setKey(KeyCode.P, true);
+	input.pointerPosition = f32x2(12.0, 34.0);
 	input.tick(0.016, null);
-	bool keyChordOn = input.isPressed(ACT_PAUSE);
+	bool keyChordOn = input.isPressed(ACT_PAUSE) && input.pointerPosition.x == f32(12.0) && input.pointerPosition.y == f32(34.0);
 
 	Console.print(f1Ok && f2Ok && f3Ok && invalidWinRej);
 	Console.print(consumedFirst && !consumedSecond && chordOff && chordOn && keyChordOn);

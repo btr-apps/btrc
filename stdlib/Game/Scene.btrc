@@ -12,11 +12,6 @@
 //! ```
 
 import Library.Core.Collections.HandleTable;
-import Library.Core.Error;
-import Library.Core.IHashable;
-import Library.Core.Math;
-import Library.Core.MemoryRange;
-import Library.Core.Vector;
 import Library.Game.GameTables;
 import Library.Game.Math3D;
 
@@ -531,7 +526,7 @@ public class Scene {
 		for (i64 i = 0; i < self.parentHandles.length; i += 1) {
 			if (self.parentHandles[i] == removedRaw) {
 				self.parentHandles[i] = 0;
-				self.transforms[i].setParent(null);
+				self.transforms[i].parent = null;
 			}
 		}
 		i64 lastRow = self.entities.length - 1;
@@ -563,7 +558,7 @@ public class Scene {
 		i64 childRow = self.requireRow(child);
 		if (parent == null) {
 			self.parentHandles[childRow] = 0;
-			self.transforms[childRow].setParent(null);
+			self.transforms[childRow].parent = null;
 			self.visRev += 1;
 			self.xformRev += 1;
 			return;
@@ -593,7 +588,7 @@ public class Scene {
 		if (parentDepth + 1 + childHeight > MAX_SCENE_HIERARCHY_DEPTH) {
 			throw StateError("Scene hierarchy exceeded maximum depth");
 		}
-		self.transforms[childRow].setParent(self.transforms[parentRow]);
+		self.transforms[childRow].parent = self.transforms[parentRow];
 		self.parentHandles[childRow] = parent.raw;
 		self.visRev += 1;
 		self.xformRev += 1;
@@ -605,14 +600,14 @@ public class Scene {
 		if (!isFiniteVec3(pos)) {
 			throw InvalidArgumentError("Scene.setPosition requires finite coordinates");
 		}
-		self.transforms[row].setPosition(pos);
+		self.transforms[row].position = pos;
 		self.xformRev += 1;
 	}
 
 	/// Sets local rotation of `id` and bumps `transformRevision`.
 	public void setRotation(EntityId id, Quaternion rotation) {
 		i64 row = self.requireRow(id);
-		self.transforms[row].setRotation(rotation);
+		self.transforms[row].rotation = rotation;
 		self.xformRev += 1;
 	}
 
@@ -622,7 +617,7 @@ public class Scene {
 		if (!isFiniteVec3(scale)) {
 			throw InvalidArgumentError("Scene.setScale requires finite coordinates");
 		}
-		self.transforms[row].setScale(scale);
+		self.transforms[row].scale = scale;
 		self.xformRev += 1;
 	}
 
@@ -823,7 +818,7 @@ public class Scene {
 					f32x3 v = vels[i];
 					if (v.x != 0.0 || v.y != 0.0 || v.z != 0.0) {
 						Transform tr = xforms[i];
-						tr.setPosition(tr.position + v * dtSec);
+						tr.position = tr.position + v * dtSec;
 						moved = true;
 					}
 				}

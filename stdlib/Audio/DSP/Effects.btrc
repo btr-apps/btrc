@@ -4,7 +4,6 @@
 //! and generational `HandleTable`-backed `EffectChain` with zero audio-thread allocations.
 //! ```btrc ignore
 //! import Library.Audio.DSP.Effects;
-//! import Library.Core.MemoryRange;
 //!
 //! void main() {
 //! 	EffectChain chain = EffectChain();
@@ -25,10 +24,6 @@ import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.Biquad;
 import Library.Audio.DSP.ReverbDelay;
 import Library.Core.Collections.HandleTable;
-import Library.Core.Error;
-import Library.Core.Math;
-import Library.Core.MemoryRange;
-import Library.Core.Vector;
 
 /// Parameter scaling law for DSP parameter metadata.
 public enum ParamTaper : u8 { Linear = 0, Logarithmic = 1, Decibel = 2, Toggle = 3, Stepped = 4 }
@@ -294,13 +289,11 @@ public class BiquadProcessor extends AudioProcessorBase {
 		self.setParam(BIQUAD_PARAM_GAIN_DB, gainDb);
 	}
 
-	@inline @dsp public BiquadType kind { get => self.filterType; }
-
-	/// Updates biquad response shape without allocating (`@dsp`).
-	@dsp public void setFilterType(BiquadType kind) {
-		self.filterType = kind;
+	/// Biquad response shape (updating reconfigures filter coefficients without allocating, `@dsp`).
+	@dsp public BiquadType kind { get => self.filterType; set {
+		self.filterType = value;
 		self.reconfigure();
-	}
+	} }
 
 	@dsp private void reconfigure() {
 		if (self.sampleRate <= 0.0) {
@@ -557,11 +550,10 @@ public class WaveshaperProcessor extends AudioProcessorBase {
 		self.setParam(WAVESHAPER_PARAM_DRIVE, drive);
 	}
 
-	@inline @dsp public WaveshaperCurve curve { get => self.curveKind; }
-
-	@inline @dsp public void setCurve(WaveshaperCurve curve) {
-		self.curveKind = curve;
-	}
+	/// Nonlinear transfer curve applied to input samples (`@inline @dsp`).
+	@inline @dsp public WaveshaperCurve curve { get => self.curveKind; set {
+		self.curveKind = value;
+	} }
 
 	@inline @dsp private f32 shapeSample(f32 x, f32 drive, f32 bias) {
 		f32 driven = sanitizeSample(x) * drive + bias;

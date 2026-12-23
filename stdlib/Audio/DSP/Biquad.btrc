@@ -13,8 +13,6 @@
 //! ```
 
 import Library.Audio.DSP.AudioMath;
-import Library.Core.Math;
-import Library.Core.MemoryRange;
 
 /// Audio EQ Cookbook biquad filter response shapes.
 public enum BiquadType : u8 { LowPass = 0, HighPass = 1, BandPass = 2, Notch = 3, Peak = 4, LowShelf = 5, HighShelf = 6 }

@@ -2,9 +2,6 @@
 //! and Schroeder/Freeverb reverb tank primitives with zero audio-thread allocations and dynamic sample-rate scaling.
 
 import Library.Audio.DSP.AudioMath;
-import Library.Core.Error;
-import Library.Core.Math;
-import Library.Core.MemoryRange;
 
 /// Maximum supported circular delay line capacity in samples (`33,554,432`, >10 s at 3.072 MHz).
 public const i64 DELAY_LINE_MAX_CAPACITY = 33554432;

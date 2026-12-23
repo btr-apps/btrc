@@ -3,8 +3,6 @@
 //! built on generated `Library.Audio.ContainerHeaders`.
 //! ```btrc ignore
 //! import Library.Audio.FlacCodec;
-//! import Library.Core.MemoryRange;
-//! import Library.Core.Vector;
 //!
 //! void main() {
 //! 	MemoryRange<i32> ch = MemoryRange.allocate<i32>(4);
@@ -22,9 +20,6 @@
 import Library.Audio.ContainerHeaders;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.CodecOps;
-import Library.Core.Error;
-import Library.Core.MemoryRange;
-import Library.Core.Vector;
 import Library.Crypto.Legacy;
 
 const u32 FLAC_MAGIC = 0x664C6143;
