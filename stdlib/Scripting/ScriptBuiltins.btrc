@@ -1,5 +1,6 @@
 //! ScriptBuiltins: sandboxed standard built-in functions with permission and memory-budget checks.
 
+import Library.Core.Bytes.Ascii;
 import Library.Scripting.ScriptError;
 import Library.Scripting.ScriptPermissions;
 import Library.Scripting.ScriptValue;
@@ -28,7 +29,7 @@ public class ScriptBuiltins {
 
 	private static void chargeBytes(i64 byteCount, Function<void(i64)> chargeMemory) {
 		i64 units = (byteCount + 63) / 64;
-		chargeMemory(units < 1 ? 1 : units);
+		chargeMemory(Math.max(1, units));
 	}
 
 	/// Invokes built-in `name`, enforcing `perms` (uncatchable `ScriptSandboxError`/`ScriptBudgetError`).
@@ -46,12 +47,12 @@ public class ScriptBuiltins {
 				case ScriptData.Map(entries):
 					return ScriptValue.ofInt(entries.length);
 				default:
-					throw ScriptRuntimeError(f"len() unsupported on {args[0].typeName()}");
+					throw ScriptRuntimeError(f"len() unsupported on {args[0].typeName}");
 			}
 		}
 		if (name == "type") {
 			ScriptBuiltins.checkArity(name, args, 1);
-			return ScriptValue.ofText(args[0].typeName());
+			return ScriptValue.ofText(args[0].typeName);
 		}
 		if (name == "str") {
 			ScriptBuiltins.checkArity(name, args, 1);
@@ -76,7 +77,7 @@ public class ScriptBuiltins {
 					}
 					return ScriptValue.ofInt(parsed);
 				default:
-					throw ScriptRuntimeError(f"cannot convert {args[0].typeName()} to int");
+					throw ScriptRuntimeError(f"cannot convert {args[0].typeName} to int");
 			}
 		}
 		if (name == "float") {
@@ -93,17 +94,17 @@ public class ScriptBuiltins {
 					}
 					return ScriptValue.ofFloat(parsed);
 				default:
-					throw ScriptRuntimeError(f"cannot convert {args[0].typeName()} to float");
+					throw ScriptRuntimeError(f"cannot convert {args[0].typeName} to float");
 			}
 		}
 		if (name == "abs") {
 			ScriptBuiltins.checkArity(name, args, 1);
 			switch (args[0].data) {
 				case ScriptData.Int(i):
-					if (i == (-9223372036854775807 - 1)) {
+					if (i == I64_MIN) {
 						throw ScriptRuntimeError("integer overflow in abs()");
 					}
-					return ScriptValue.ofInt(i < 0 ? -i : i);
+					return ScriptValue.ofInt(Math.abs(i));
 				case ScriptData.Float(f):
 					return ScriptValue.ofFloat(Math.absFloat(f));
 				default:
@@ -113,14 +114,14 @@ public class ScriptBuiltins {
 		if (name == "min" || name == "max") {
 			ScriptBuiltins.checkArity(name, args, 2);
 			bool wantMin = name == "min";
-			if (args[0].isInt() && args[1].isInt()) {
+			if (args[0].isInt && args[1].isInt) {
 				i64 a = args[0].asInt();
 				i64 b = args[1].asInt();
-				return ScriptValue.ofInt(wantMin ? (a < b ? a : b) : (a > b ? a : b));
+				return ScriptValue.ofInt(wantMin ? Math.min(a, b) : Math.max(a, b));
 			}
 			f64 a = args[0].asNumber();
 			f64 b = args[1].asNumber();
-			return ScriptValue.ofFloat(wantMin ? (a < b ? a : b) : (a > b ? a : b));
+			return ScriptValue.ofFloat(wantMin ? Math.min(a, b) : Math.max(a, b));
 		}
 		if (name == "push") {
 			ScriptBuiltins.checkArity(name, args, 2);
@@ -139,15 +140,15 @@ public class ScriptBuiltins {
 			}
 			Vector<ScriptValue> items = args[0].asList();
 			ScriptValue? popped = items.pop();
-			return popped != null ? popped : ScriptValue.ofNull();
+			return popped || ScriptValue.ofNull();
 		}
 		if (name == "keys") {
 			ScriptBuiltins.checkArity(name, args, 1);
 			Map<string, ScriptValue> m = args[0].asMap();
 			chargeMemory(m.length + 1);
 			Vector<ScriptValue> out = Vector<ScriptValue>(m.length);
-			for (i64 i = 0; i < m.length; i += 1) {
-				out.push(ScriptValue.ofText(m.keyAt(i)));
+			for k, v in m {
+				out.push(ScriptValue.ofText(k));
 			}
 			return ScriptValue.ofList(out);
 		}
@@ -156,8 +157,8 @@ public class ScriptBuiltins {
 			Map<string, ScriptValue> m = args[0].asMap();
 			chargeMemory(m.length + 1);
 			Vector<ScriptValue> out = Vector<ScriptValue>(m.length);
-			for (i64 i = 0; i < m.length; i += 1) {
-				out.push(m.valueAt(i));
+			for k, v in m {
+				out.push(v);
 			}
 			return ScriptValue.ofList(out);
 		}
@@ -169,14 +170,9 @@ public class ScriptBuiltins {
 				case ScriptData.Map(m):
 					return ScriptValue.ofBool(m.has(args[1].asText()));
 				case ScriptData.List(items):
-					for (i64 i = 0; i < items.length; i += 1) {
-						if (items[i] == args[1]) {
-							return ScriptValue.ofBool(true);
-						}
-					}
-					return ScriptValue.ofBool(false);
+					return ScriptValue.ofBool(items.contains(args[1]));
 				default:
-					throw ScriptRuntimeError(f"contains() unsupported on {args[0].typeName()}");
+					throw ScriptRuntimeError(f"contains() unsupported on {args[0].typeName}");
 			}
 		}
 		if (name == "split") {
@@ -192,8 +188,8 @@ public class ScriptBuiltins {
 				chargeMemory(parts.length + 1);
 			}
 			Vector<ScriptValue> out = Vector<ScriptValue>(parts.length);
-			for (i64 i = 0; i < parts.length; i += 1) {
-				out.push(ScriptValue.ofText(parts[i]));
+			for p in parts {
+				out.push(ScriptValue.ofText(p));
 			}
 			return ScriptValue.ofList(out);
 		}
@@ -222,60 +218,35 @@ public class ScriptBuiltins {
 			i64 start = args[1].asInt();
 			switch (args[0].data) {
 				case ScriptData.Text(s):
-					i64 end = args.length == 3 ? args[2].asInt() : s.length;
-					if (start < 0) {
-						start = 0;
-					}
-					if (start > s.length) {
-						start = s.length;
-					}
-					if (end > s.length) {
-						end = s.length;
-					}
-					if (end < start) {
-						end = start;
-					}
-					ScriptBuiltins.chargeBytes(end - start, chargeMemory);
-					return ScriptValue.ofText(s.slice(start, end));
+					i64 sStart = Math.clamp(start, 0, s.length);
+					i64 sEnd = args.length == 3 ? Math.clamp(args[2].asInt(), sStart, s.length) : s.length;
+					ScriptBuiltins.chargeBytes(sEnd - sStart, chargeMemory);
+					return ScriptValue.ofText(s.slice(sStart, sEnd));
 				case ScriptData.List(items):
-					i64 end = args.length == 3 ? args[2].asInt() : items.length;
-					if (start < 0) {
-						start = 0;
-					}
-					if (start > items.length) {
-						start = items.length;
-					}
-					if (end > items.length) {
-						end = items.length;
-					}
-					if (end < start) {
-						end = start;
-					}
-					chargeMemory((end - start) + 1);
-					return ScriptValue.ofList(items.slice(start, end));
+					i64 lStart = Math.clamp(start, 0, items.length);
+					i64 lEnd = args.length == 3 ? Math.clamp(args[2].asInt(), lStart, items.length) : items.length;
+					chargeMemory((lEnd - lStart) + 1);
+					return ScriptValue.ofList(items.slice(lStart, lEnd));
 				default:
-					throw ScriptRuntimeError(f"slice() unsupported on {args[0].typeName()}");
+					throw ScriptRuntimeError(f"slice() unsupported on {args[0].typeName}");
 			}
 		}
 		if (name == "range") {
 			i64 start = 0;
 			i64 stop = 0;
 			i64 step = 1;
-			if (args.length == 1) {
-				stop = args[0].asInt();
-			} else {
-				if (args.length == 2) {
+			switch (args.length) {
+				case 1:
+					stop = args[0].asInt();
+				case 2:
 					start = args[0].asInt();
 					stop = args[1].asInt();
-				} else {
-					if (args.length == 3) {
-						start = args[0].asInt();
-						stop = args[1].asInt();
-						step = args[2].asInt();
-					} else {
-						throw ScriptRuntimeError("range() expects 1 to 3 arguments");
-					}
-				}
+				case 3:
+					start = args[0].asInt();
+					stop = args[1].asInt();
+					step = args[2].asInt();
+				default:
+					throw ScriptRuntimeError("range() expects 1 to 3 arguments");
 			}
 			if (step == 0) {
 				throw ScriptRuntimeError("range() step cannot be 0");
@@ -293,18 +264,16 @@ public class ScriptBuiltins {
 						cur += step;
 					}
 				}
-			} else {
-				if (start > stop) {
-					i64 cur = start;
-					u64 negStep = 0 - u64(step);
-					while (true) {
-						chargeMemory(1);
-						out.push(ScriptValue.ofInt(cur));
-						if (u64(cur) - u64(stop) <= negStep) {
-							break;
-						}
-						cur += step;
+			} else if (start > stop) {
+				i64 cur = start;
+				u64 negStep = 0 - u64(step);
+				while (true) {
+					chargeMemory(1);
+					out.push(ScriptValue.ofInt(cur));
+					if (u64(cur) - u64(stop) <= negStep) {
+						break;
 					}
+					cur += step;
 				}
 			}
 			return ScriptValue.ofList(out);

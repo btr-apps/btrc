@@ -88,7 +88,7 @@ public class ScriptValue implements IFormattable {
 	}
 
 	/// Returns the script-visible type name (`"null"`, `"bool"`, `"int"`, `"float"`, `"string"`, `"list"`, `"map"`, `"function"`).
-	@noThrow public string typeName() {
+	@noThrow public string typeName { get {
 		switch (self.data) {
 			case ScriptData.Null:
 				return "null";
@@ -109,50 +109,50 @@ public class ScriptValue implements IFormattable {
 			case ScriptData.Native(_):
 				return "function";
 		}
-	}
+	} }
 
 	/// Whether this value is `null`.
-	@noThrow public bool isNull() {
+	@noThrow public bool isNull { get {
 		switch (self.data) {
 			case ScriptData.Null:
 				return true;
 			default:
 				return false;
 		}
-	}
+	} }
 
 	/// Whether this value is a boolean.
-	@noThrow public bool isBool() {
+	@noThrow public bool isBool { get {
 		switch (self.data) {
 			case ScriptData.Bool(_):
 				return true;
 			default:
 				return false;
 		}
-	}
+	} }
 
 	/// Whether this value is an integer.
-	@noThrow public bool isInt() {
+	@noThrow public bool isInt { get {
 		switch (self.data) {
 			case ScriptData.Int(_):
 				return true;
 			default:
 				return false;
 		}
-	}
+	} }
 
 	/// Whether this value is a float.
-	@noThrow public bool isFloat() {
+	@noThrow public bool isFloat { get {
 		switch (self.data) {
 			case ScriptData.Float(_):
 				return true;
 			default:
 				return false;
 		}
-	}
+	} }
 
 	/// Whether this value is an integer or float.
-	@noThrow public bool isNumber() {
+	@noThrow public bool isNumber { get {
 		switch (self.data) {
 			case ScriptData.Int(_):
 				return true;
@@ -161,40 +161,40 @@ public class ScriptValue implements IFormattable {
 			default:
 				return false;
 		}
-	}
+	} }
 
 	/// Whether this value is text.
-	@noThrow public bool isText() {
+	@noThrow public bool isText { get {
 		switch (self.data) {
 			case ScriptData.Text(_):
 				return true;
 			default:
 				return false;
 		}
-	}
+	} }
 
 	/// Whether this value is a list.
-	@noThrow public bool isList() {
+	@noThrow public bool isList { get {
 		switch (self.data) {
 			case ScriptData.List(_):
 				return true;
 			default:
 				return false;
 		}
-	}
+	} }
 
 	/// Whether this value is a map.
-	@noThrow public bool isMap() {
+	@noThrow public bool isMap { get {
 		switch (self.data) {
 			case ScriptData.Map(_):
 				return true;
 			default:
 				return false;
 		}
-	}
+	} }
 
 	/// Whether this value is a script closure or host function.
-	@noThrow public bool isCallable() {
+	@noThrow public bool isCallable { get {
 		switch (self.data) {
 			case ScriptData.Func(_):
 				return true;
@@ -203,7 +203,7 @@ public class ScriptValue implements IFormattable {
 			default:
 				return false;
 		}
-	}
+	} }
 
 	/// Extracts `bool` or throws `ScriptRuntimeError`.
 	public bool asBool() {
@@ -211,7 +211,7 @@ public class ScriptValue implements IFormattable {
 			case ScriptData.Bool(b):
 				return b;
 			default:
-				throw ScriptRuntimeError(f"expected bool, got {self.typeName()}");
+				throw ScriptRuntimeError(f"expected bool, got {self.typeName}");
 		}
 	}
 
@@ -221,7 +221,7 @@ public class ScriptValue implements IFormattable {
 			case ScriptData.Int(i):
 				return i;
 			default:
-				throw ScriptRuntimeError(f"expected int, got {self.typeName()}");
+				throw ScriptRuntimeError(f"expected int, got {self.typeName}");
 		}
 	}
 
@@ -233,7 +233,7 @@ public class ScriptValue implements IFormattable {
 			case ScriptData.Float(f):
 				return f;
 			default:
-				throw ScriptRuntimeError(f"expected number, got {self.typeName()}");
+				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
 		}
 	}
 
@@ -243,7 +243,7 @@ public class ScriptValue implements IFormattable {
 			case ScriptData.Text(s):
 				return s;
 			default:
-				throw ScriptRuntimeError(f"expected string, got {self.typeName()}");
+				throw ScriptRuntimeError(f"expected string, got {self.typeName}");
 		}
 	}
 
@@ -253,7 +253,7 @@ public class ScriptValue implements IFormattable {
 			case ScriptData.List(items):
 				return items;
 			default:
-				throw ScriptRuntimeError(f"expected list, got {self.typeName()}");
+				throw ScriptRuntimeError(f"expected list, got {self.typeName}");
 		}
 	}
 
@@ -263,12 +263,12 @@ public class ScriptValue implements IFormattable {
 			case ScriptData.Map(entries):
 				return entries;
 			default:
-				throw ScriptRuntimeError(f"expected map, got {self.typeName()}");
+				throw ScriptRuntimeError(f"expected map, got {self.typeName}");
 		}
 	}
 
 	/// Script truthiness (`false`, `null`, `0`, `0.0`, `""`, empty list/map are falsy).
-	@noThrow public bool isTruthy() {
+	@noThrow public bool isTruthy { get {
 		switch (self.data) {
 			case ScriptData.Null:
 				return false;
@@ -289,7 +289,7 @@ public class ScriptValue implements IFormattable {
 			case ScriptData.Native(_):
 				return true;
 		}
-	}
+	} }
 
 	/// Formats this script value as a human-readable string (bounded against cyclic graphs).
 	public string toString() {
@@ -359,21 +359,22 @@ public class ScriptValue implements IFormattable {
 				budget.accountBytes(2);
 				StringBuilder sb = StringBuilder();
 				sb.append("{");
-				for (i64 i = 0; i < entries.length; i += 1) {
-					if (i > 0) {
+				bool first = true;
+				for k, v in entries {
+					if (!first) {
 						budget.accountBytes(2);
 						sb.append(", ");
 					}
+					first = false;
 					if (budget.steps > budget.limit) {
 						budget.accountBytes(3);
 						sb.append("...");
 						break;
 					}
-					string k = entries.keyAt(i);
 					budget.accountBytes(k.length + 2);
 					sb.append(k);
 					sb.append(": ");
-					sb.append(entries.valueAt(i).toStringBounded(depth + 1, budget));
+					sb.append(v.toStringBounded(depth + 1, budget));
 				}
 				sb.append("}");
 				return sb.toString();
@@ -392,7 +393,7 @@ public class ScriptValue implements IFormattable {
 	@noThrow public bool sameConstant(ScriptValue other) {
 		switch (self.data) {
 			case ScriptData.Null:
-				return other.isNull();
+				return other.isNull;
 			case ScriptData.Bool(b):
 				switch (other.data) {
 					case ScriptData.Bool(b2):
@@ -440,7 +441,7 @@ public class ScriptValue implements IFormattable {
 		}
 		switch (self.data) {
 			case ScriptData.Null:
-				return other.isNull();
+				return other.isNull;
 			case ScriptData.Bool(b):
 				switch (other.data) {
 					case ScriptData.Bool(b2):
@@ -494,10 +495,9 @@ public class ScriptValue implements IFormattable {
 						if (entries.length != entries2.length) {
 							return false;
 						}
-						for (i64 i = 0; i < entries.length; i += 1) {
-							string k = entries.keyAt(i);
+						for k, v in entries {
 							ScriptValue? v2 = entries2.get(k);
-							if (v2 == null || !entries.valueAt(i).equalsBounded(v2, depth + 1, budget)) {
+							if (v2 == null || !v.equalsBounded(v2, depth + 1, budget)) {
 								return false;
 							}
 						}

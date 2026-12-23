@@ -105,7 +105,7 @@ public class TrustedKeys {
 	}
 
 	/// Number of trusted keys currently registered.
-	public i64 count { get => self.entries.length; }
+	@inline @realtime @range(min = 0) public i64 count { get => self.entries.length; }
 
 	/// Adds or replaces the trusted key associated with `label`.
 	public void add(string label, PublicKey key) {
@@ -122,10 +122,15 @@ public class TrustedKeys {
 		return self.entries.get(label);
 	}
 
+	/// Looks up a trusted key by `label`, or returns `null`.
+	public PublicKey? operator [](string label) {
+		return self.entries.get(label);
+	}
+
 	/// Whether `key` matches any trusted key in this set.
 	public bool contains(PublicKey key) {
-		for (i64 i = 0; i < self.entries.length; i += 1) {
-			if (self.entries.valueAt(i) == key) {
+		for label, v in self.entries {
+			if (v == key) {
 				return true;
 			}
 		}
@@ -134,9 +139,9 @@ public class TrustedKeys {
 
 	/// Verifies `signature` over `message` against every trusted key, returning the matching label or `null`.
 	public string? verifyAny(MemoryRange<u8> message, MemoryRange<u8> signature) {
-		for (i64 i = 0; i < self.entries.length; i += 1) {
-			if (self.entries.valueAt(i).verify(message, signature)) {
-				return self.entries.keyAt(i);
+		for k, v in self.entries {
+			if (v.verify(message, signature)) {
+				return k;
 			}
 		}
 		return null;

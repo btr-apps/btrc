@@ -1,12 +1,23 @@
 //! RSA: RFC 8017 RSASSA-PKCS1-v1_5 and RSASSA-PSS (SHA-256 / MGF1-SHA256) over `BigInt`.
 
+import Library.Core.Bytes.CodecOps;
 import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;
-import Library.Crypto.Digest;
 import Library.Crypto.Errors;
 import Library.Crypto.Hex;
 import Library.Crypto.SHA256;
 import Library.Crypto.SystemRandom;
+
+i64 validateRsaModulusAndExponent(BigInt n, BigInt e) {
+	i64 bits = n.bitLength;
+	if (bits < 512 || !n.isOdd) {
+		throw InvalidKeyError("RSA modulus must be an odd integer of at least 512 bits");
+	}
+	if (e.compare(BigInt.fromU64(3)) < 0 || !e.isOdd) {
+		throw InvalidKeyError("RSA public exponent must be an odd integer >= 3");
+	}
+	return (bits + 7) >> 3;
+}
 
 /// RSA public key `(n, e)`.
 public class RSAPublicKey {
@@ -16,16 +27,9 @@ public class RSAPublicKey {
 
 	/// Creates a validated RSA public key from modulus `n` and public exponent `e`.
 	public RSAPublicKey(BigInt n, BigInt e) {
-		i64 bits = n.bitLength();
-		if (bits < 512 || !n.isOdd()) {
-			throw InvalidKeyError("RSA modulus must be an odd integer of at least 512 bits");
-		}
-		if (e.compare(BigInt.fromU64(3)) < 0 || !e.isOdd()) {
-			throw InvalidKeyError("RSA public exponent must be an odd integer >= 3");
-		}
+		self.modulusBytes = validateRsaModulusAndExponent(n, e);
 		self.n = n;
 		self.e = e;
-		self.modulusBytes = (bits + 7) >> 3;
 	}
 
 	/// Constructs an `RSAPublicKey` from hexadecimal modulus and exponent strings.
@@ -49,20 +53,14 @@ public class RSAPrivateKey {
 
 	/// Creates an RSA private key from modulus `n`, public exponent `e`, and private exponent `d`.
 	public RSAPrivateKey(BigInt n, BigInt e, BigInt d) {
-		i64 bits = n.bitLength();
-		if (bits < 512 || !n.isOdd()) {
-			throw InvalidKeyError("RSA modulus must be an odd integer of at least 512 bits");
-		}
-		if (e.compare(BigInt.fromU64(3)) < 0 || !e.isOdd()) {
-			throw InvalidKeyError("RSA public exponent must be an odd integer >= 3");
-		}
-		if (d.isZero() || d.compare(n) >= 0) {
+		i64 modBytes = validateRsaModulusAndExponent(n, e);
+		if (d.isZero || d.compare(n) >= 0) {
 			throw InvalidKeyError("RSA private exponent must satisfy 1 <= d < n");
 		}
 		self.n = n;
 		self.e = e;
 		self.d = d.add(BigInt.zero());
-		self.modulusBytes = (bits + 7) >> 3;
+		self.modulusBytes = modBytes;
 		self.wipeFence = Atomic<u64>(0);
 	}
 
@@ -82,7 +80,7 @@ public class RSAPrivateKey {
 
 	/// Computes `m^d mod n` in constant time with fixed modulus bit width.
 	public BigInt rawSign(BigInt msgInt) {
-		return msgInt.modPowConstantTime(self.d, self.n, self.n.bitLength());
+		return msgInt.modPowConstantTime(self.d, self.n, self.n.bitLength);
 	}
 }
 
@@ -99,17 +97,11 @@ public class RSA {
 		MemoryRange<u8> em = MemoryRange.allocate<u8>(emLen);
 		em[0] = 0x00;
 		em[1] = 0x01;
-		for (i64 i = 0; i < psLen; i += 1) {
-			em[2 + i] = 0xff;
-		}
+		em.fillRange(0xff, 2, psLen);
 		em[2 + psLen] = 0x00;
 		i64 off = 3 + psLen;
-		for (i64 i = 0; i < prefix.length; i += 1) {
-			em[off + i] = prefix[i];
-		}
-		for (i64 i = 0; i < digest.length; i += 1) {
-			em[off + prefix.length + i] = digest[i];
-		}
+		em.copyRange(off, prefix, 0, prefix.length);
+		em.copyRange(off + prefix.length, digest, 0, digest.length);
 		return em;
 	}
 
@@ -124,18 +116,13 @@ public class RSA {
 		i64 written = 0;
 		u32 counter = 0;
 		while (written < maskLen) {
-			Endian.writeBE32(ctrBuf, 0, counter);
+			CodecOps.write_u32_be(ctrBuf, 0, counter);
 			hasher.reset();
 			hasher.update(seed);
 			hasher.update(ctrBuf);
 			MemoryRange<u8> h = hasher.finish();
-			i64 take = maskLen - written;
-			if (take > 32) {
-				take = 32;
-			}
-			for (i64 i = 0; i < take; i += 1) {
-				out[written + i] = h[i];
-			}
+			i64 take = Math.min(maskLen - written, 32);
+			out.copyRange(written, h, 0, take);
 			written += take;
 			counter = counter + 1;
 		}
@@ -166,7 +153,7 @@ public class RSA {
 
 	/// Signs `message` with RSASSA-PSS (SHA-256, MGF1-SHA256) using explicit `salt`.
 	public static MemoryRange<u8> signPssWithSalt(RSAPrivateKey key, MemoryRange<u8> message, MemoryRange<u8> salt) {
-		i64 emBits = key.n.bitLength() - 1;
+		i64 emBits = key.n.bitLength - 1;
 		i64 emLen = (emBits + 7) >> 3;
 		i64 hLen = 32;
 		i64 sLen = salt.length;
@@ -175,20 +162,14 @@ public class RSA {
 		}
 		MemoryRange<u8> mHash = SHA256.hash(message);
 		MemoryRange<u8> mPrime = MemoryRange.allocate<u8>(8 + hLen + sLen);
-		for (i64 i = 0; i < hLen; i += 1) {
-			mPrime[8 + i] = mHash[i];
-		}
-		for (i64 i = 0; i < sLen; i += 1) {
-			mPrime[8 + hLen + i] = salt[i];
-		}
+		mPrime.copyRange(8, mHash, 0, hLen);
+		mPrime.copyRange(8 + hLen, salt, 0, sLen);
 		MemoryRange<u8> h = SHA256.hash(mPrime);
 
 		i64 dbLen = emLen - hLen - 1;
 		MemoryRange<u8> db = MemoryRange.allocate<u8>(dbLen);
 		db[dbLen - sLen - 1] = 0x01;
-		for (i64 i = 0; i < sLen; i += 1) {
-			db[dbLen - sLen + i] = salt[i];
-		}
+		db.copyRange(dbLen - sLen, salt, 0, sLen);
 		MemoryRange<u8> dbMask = RSA.mgf1Sha256(h, dbLen);
 		MemoryRange<u8> em = MemoryRange.allocate<u8>(emLen);
 		for (i64 i = 0; i < dbLen; i += 1) {
@@ -198,9 +179,7 @@ public class RSA {
 		if (topZeroBits > 0) {
 			em[0] = em[0] & u8(0xff >> u32(topZeroBits));
 		}
-		for (i64 i = 0; i < hLen; i += 1) {
-			em[dbLen + i] = h[i];
-		}
+		em.copyRange(dbLen, h, 0, hLen);
 		em[emLen - 1] = 0xbc;
 
 		BigInt s = key.rawSign(BigInt.fromBigEndian(em));
@@ -226,14 +205,14 @@ public class RSA {
 		if (s.compare(key.n) >= 0) {
 			return false;
 		}
-		i64 emBits = key.n.bitLength() - 1;
+		i64 emBits = key.n.bitLength - 1;
 		i64 emLen = (emBits + 7) >> 3;
 		i64 hLen = 32;
 		if (emLen < hLen + saltLen + 2) {
 			return false;
 		}
 		BigInt m = key.rawVerify(s);
-		if (m.bitLength() > emLen * 8) {
+		if (m.bitLength > emLen * 8) {
 			return false;
 		}
 		MemoryRange<u8> em = m.toBigEndian(emLen);
@@ -269,12 +248,8 @@ public class RSA {
 		}
 		MemoryRange<u8> mHash = SHA256.hash(message);
 		MemoryRange<u8> mPrime = MemoryRange.allocate<u8>(8 + hLen + saltLen);
-		for (i64 i = 0; i < hLen; i += 1) {
-			mPrime[8 + i] = mHash[i];
-		}
-		for (i64 i = 0; i < saltLen; i += 1) {
-			mPrime[8 + hLen + i] = db[psEnd + 1 + i];
-		}
+		mPrime.copyRange(8, mHash, 0, hLen);
+		mPrime.copyRange(8 + hLen, db, psEnd + 1, saltLen);
 		MemoryRange<u8> hPrime = SHA256.hash(mPrime);
 		return ConstantTime.equals(h, hPrime);
 	}

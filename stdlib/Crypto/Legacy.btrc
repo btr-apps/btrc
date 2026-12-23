@@ -3,195 +3,10 @@
 //! DO NOT use `SHA1` or `MD5` for signatures, password hashing, integrity checks against
 //! adversaries, or new protocols. Use `SHA256`, `SHA512`, or `BLAKE2b` instead.
 
+import Library.Core.Bytes.{Bits, CodecOps, Tables};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 import Library.Crypto.Hex;
-
-@realtime u32 md5K(i64 index) {
-	switch (index) {
-		case 0:
-			return 0xd76aa478;
-		case 1:
-			return 0xe8c7b756;
-		case 2:
-			return 0x242070db;
-		case 3:
-			return 0xc1bdceee;
-		case 4:
-			return 0xf57c0faf;
-		case 5:
-			return 0x4787c62a;
-		case 6:
-			return 0xa8304613;
-		case 7:
-			return 0xfd469501;
-		case 8:
-			return 0x698098d8;
-		case 9:
-			return 0x8b44f7af;
-		case 10:
-			return 0xffff5bb1;
-		case 11:
-			return 0x895cd7be;
-		case 12:
-			return 0x6b901122;
-		case 13:
-			return 0xfd987193;
-		case 14:
-			return 0xa679438e;
-		case 15:
-			return 0x49b40821;
-		case 16:
-			return 0xf61e2562;
-		case 17:
-			return 0xc040b340;
-		case 18:
-			return 0x265e5a51;
-		case 19:
-			return 0xe9b6c7aa;
-		case 20:
-			return 0xd62f105d;
-		case 21:
-			return 0x02441453;
-		case 22:
-			return 0xd8a1e681;
-		case 23:
-			return 0xe7d3fbc8;
-		case 24:
-			return 0x21e1cde6;
-		case 25:
-			return 0xc33707d6;
-		case 26:
-			return 0xf4d50d87;
-		case 27:
-			return 0x455a14ed;
-		case 28:
-			return 0xa9e3e905;
-		case 29:
-			return 0xfcefa3f8;
-		case 30:
-			return 0x676f02d9;
-		case 31:
-			return 0x8d2a4c8a;
-		case 32:
-			return 0xfffa3942;
-		case 33:
-			return 0x8771f681;
-		case 34:
-			return 0x6d9d6122;
-		case 35:
-			return 0xfde5380c;
-		case 36:
-			return 0xa4beea44;
-		case 37:
-			return 0x4bdecfa9;
-		case 38:
-			return 0xf6bb4b60;
-		case 39:
-			return 0xbebfbc70;
-		case 40:
-			return 0x289b7ec6;
-		case 41:
-			return 0xeaa127fa;
-		case 42:
-			return 0xd4ef3085;
-		case 43:
-			return 0x04881d05;
-		case 44:
-			return 0xd9d4d039;
-		case 45:
-			return 0xe6db99e5;
-		case 46:
-			return 0x1fa27cf8;
-		case 47:
-			return 0xc4ac5665;
-		case 48:
-			return 0xf4292244;
-		case 49:
-			return 0x432aff97;
-		case 50:
-			return 0xab9423a7;
-		case 51:
-			return 0xfc93a039;
-		case 52:
-			return 0x655b59c3;
-		case 53:
-			return 0x8f0ccc92;
-		case 54:
-			return 0xffeff47d;
-		case 55:
-			return 0x85845dd1;
-		case 56:
-			return 0x6fa87e4f;
-		case 57:
-			return 0xfe2ce6e0;
-		case 58:
-			return 0xa3014314;
-		case 59:
-			return 0x4e0811a1;
-		case 60:
-			return 0xf7537e82;
-		case 61:
-			return 0xbd3af235;
-		case 62:
-			return 0x2ad7d2bb;
-		case 63:
-			return 0xeb86d391;
-		default:
-			return 0;
-	}
-}
-
-@realtime u32 md5Shift(i64 index) {
-	i64 band = index >> 4;
-	i64 lane = index & 3;
-	switch (band) {
-		case 0:
-			switch (lane) {
-				case 0:
-					return 7;
-				case 1:
-					return 12;
-				case 2:
-					return 17;
-				default:
-					return 22;
-			}
-		case 1:
-			switch (lane) {
-				case 0:
-					return 5;
-				case 1:
-					return 9;
-				case 2:
-					return 14;
-				default:
-					return 20;
-			}
-		case 2:
-			switch (lane) {
-				case 0:
-					return 4;
-				case 1:
-					return 11;
-				case 2:
-					return 16;
-				default:
-					return 23;
-			}
-		default:
-			switch (lane) {
-				case 0:
-					return 6;
-				case 1:
-					return 10;
-				case 2:
-					return 15;
-				default:
-					return 21;
-			}
-	}
-}
 
 /// Legacy FIPS 180-4 SHA-1 digest (20 bytes). NON-CRYPTOGRAPHIC: collision attacks are practical.
 public class SHA1 implements IDigest {
@@ -218,12 +33,22 @@ public class SHA1 implements IDigest {
 	}
 
 	/// Resets this hasher to the SHA-1 IV.
-	public void reset() {
-		self.state[0] = 0x67452301;
-		self.state[1] = 0xEFCDAB89;
-		self.state[2] = 0x98BADCFE;
-		self.state[3] = 0x10325476;
-		self.state[4] = 0xC3D2E1F0;
+	@realtime public void reset() {
+		MemoryRange<u32> st = self.state;
+		for (i64 i = 0; i < st.length; i += 1) {
+			switch (i) {
+				case 0:
+					st[i] = 0x67452301;
+				case 1:
+					st[i] = 0xEFCDAB89;
+				case 2:
+					st[i] = 0x98BADCFE;
+				case 3:
+					st[i] = 0x10325476;
+				default:
+					st[i] = 0xC3D2E1F0;
+			}
+		}
 		self.blockLen = 0;
 		self.totalBytes = 0;
 	}
@@ -241,10 +66,10 @@ public class SHA1 implements IDigest {
 	private void compress(MemoryRange<u8> src, i64 offset) {
 		MemoryRange<u32> w = self.w;
 		for (i64 i = 0; i < 16; i += 1) {
-			w[i] = Endian.readBE32(src, offset + i * 4);
+			w[i] = CodecOps.read_u32_be(src, offset + i * 4);
 		}
 		for (i64 i = 16; i < 80; i += 1) {
-			w[i] = Endian.rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+			w[i] = Bits.rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
 		}
 		u32 a = self.state[0];
 		u32 b = self.state[1];
@@ -257,24 +82,20 @@ public class SHA1 implements IDigest {
 			if (i < 20) {
 				f = (b & c) | (~b & d);
 				k = 0x5A827999;
+			} else if (i < 40) {
+				f = b ^ c ^ d;
+				k = 0x6ED9EBA1;
+			} else if (i < 60) {
+				f = (b & c) | (b & d) | (c & d);
+				k = 0x8F1BBCDC;
 			} else {
-				if (i < 40) {
-					f = b ^ c ^ d;
-					k = 0x6ED9EBA1;
-				} else {
-					if (i < 60) {
-						f = (b & c) | (b & d) | (c & d);
-						k = 0x8F1BBCDC;
-					} else {
-						f = b ^ c ^ d;
-						k = 0xCA62C1D6;
-					}
-				}
+				f = b ^ c ^ d;
+				k = 0xCA62C1D6;
 			}
-			u32 temp = Endian.rotl32(a, 5) + f + e + k + w[i];
+			u32 temp = Bits.rotl32(a, 5) + f + e + k + w[i];
 			e = d;
 			d = c;
-			c = Endian.rotl32(b, 30);
+			c = Bits.rotl32(b, 30);
 			b = a;
 			a = temp;
 		}
@@ -294,12 +115,8 @@ public class SHA1 implements IDigest {
 		self.totalBytes += u64(len);
 		i64 pos = 0;
 		while (pos < len) {
-			i64 need = 64 - self.blockLen;
-			i64 rem = len - pos;
-			i64 take = rem < need ? rem : need;
-			for (i64 i = 0; i < take; i += 1) {
-				self.block[self.blockLen + i] = data[pos + i];
-			}
+			i64 take = Math.min(len - pos, 64 - self.blockLen);
+			self.block.copyRange(self.blockLen, data, pos, take);
 			self.blockLen += take;
 			pos += take;
 			if (self.blockLen == 64) {
@@ -315,22 +132,16 @@ public class SHA1 implements IDigest {
 		self.block[self.blockLen] = 0x80;
 		self.blockLen += 1;
 		if (self.blockLen > 56) {
-			while (self.blockLen < 64) {
-				self.block[self.blockLen] = 0;
-				self.blockLen += 1;
-			}
+			self.block.fillRange(0, self.blockLen, 64 - self.blockLen);
 			self.compress(self.block, 0);
 			self.blockLen = 0;
 		}
-		while (self.blockLen < 56) {
-			self.block[self.blockLen] = 0;
-			self.blockLen += 1;
-		}
-		Endian.writeBE64(self.block, 56, totalBits);
+		self.block.fillRange(0, self.blockLen, 56 - self.blockLen);
+		CodecOps.write_u64_be(self.block, 56, totalBits);
 		self.compress(self.block, 0);
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(20);
 		for (i64 i = 0; i < 5; i += 1) {
-			Endian.writeBE32(out, i * 4, self.state[i]);
+			CodecOps.write_u32_be(out, i * 4, self.state[i]);
 		}
 		self.reset();
 		return out;
@@ -374,11 +185,20 @@ public class MD5 implements IDigest {
 	}
 
 	/// Resets this hasher to the MD5 IV.
-	public void reset() {
-		self.state[0] = 0x67452301;
-		self.state[1] = 0xefcdab89;
-		self.state[2] = 0x98badcfe;
-		self.state[3] = 0x10325476;
+	@realtime public void reset() {
+		MemoryRange<u32> st = self.state;
+		for (i64 i = 0; i < st.length; i += 1) {
+			switch (i) {
+				case 0:
+					st[i] = 0x67452301;
+				case 1:
+					st[i] = 0xefcdab89;
+				case 2:
+					st[i] = 0x98badcfe;
+				default:
+					st[i] = 0x10325476;
+			}
+		}
 		self.blockLen = 0;
 		self.totalBytes = 0;
 	}
@@ -396,7 +216,7 @@ public class MD5 implements IDigest {
 	private void compress(MemoryRange<u8> src, i64 offset) {
 		MemoryRange<u32> m = self.m;
 		for (i64 i = 0; i < 16; i += 1) {
-			m[i] = Endian.readLE32(src, offset + i * 4);
+			m[i] = CodecOps.read_u32_le(src, offset + i * 4);
 		}
 		u32 a = self.state[0];
 		u32 b = self.state[1];
@@ -408,23 +228,19 @@ public class MD5 implements IDigest {
 			if (i < 16) {
 				f = (b & c) | (~b & d);
 				g = i;
+			} else if (i < 32) {
+				f = (d & b) | (~d & c);
+				g = (5 * i + 1) & 15;
+			} else if (i < 48) {
+				f = b ^ c ^ d;
+				g = (3 * i + 5) & 15;
 			} else {
-				if (i < 32) {
-					f = (d & b) | (~d & c);
-					g = (5 * i + 1) & 15;
-				} else {
-					if (i < 48) {
-						f = b ^ c ^ d;
-						g = (3 * i + 5) & 15;
-					} else {
-						f = c ^ (b | ~d);
-						g = (7 * i) & 15;
-					}
-				}
+				f = c ^ (b | ~d);
+				g = (7 * i) & 15;
 			}
 			u32 nextD = c;
 			c = b;
-			b = b + Endian.rotl32(a + f + md5K(i) + m[g], md5Shift(i));
+			b = b + Bits.rotl32(a + f + md5K(i) + m[g], md5Shift(i));
 			a = d;
 			d = nextD;
 		}
@@ -443,12 +259,8 @@ public class MD5 implements IDigest {
 		self.totalBytes += u64(len);
 		i64 pos = 0;
 		while (pos < len) {
-			i64 need = 64 - self.blockLen;
-			i64 rem = len - pos;
-			i64 take = rem < need ? rem : need;
-			for (i64 i = 0; i < take; i += 1) {
-				self.block[self.blockLen + i] = data[pos + i];
-			}
+			i64 take = Math.min(len - pos, 64 - self.blockLen);
+			self.block.copyRange(self.blockLen, data, pos, take);
 			self.blockLen += take;
 			pos += take;
 			if (self.blockLen == 64) {
@@ -464,22 +276,16 @@ public class MD5 implements IDigest {
 		self.block[self.blockLen] = 0x80;
 		self.blockLen += 1;
 		if (self.blockLen > 56) {
-			while (self.blockLen < 64) {
-				self.block[self.blockLen] = 0;
-				self.blockLen += 1;
-			}
+			self.block.fillRange(0, self.blockLen, 64 - self.blockLen);
 			self.compress(self.block, 0);
 			self.blockLen = 0;
 		}
-		while (self.blockLen < 56) {
-			self.block[self.blockLen] = 0;
-			self.blockLen += 1;
-		}
-		Endian.writeLE64(self.block, 56, totalBits);
+		self.block.fillRange(0, self.blockLen, 56 - self.blockLen);
+		CodecOps.write_u64_le(self.block, 56, totalBits);
 		self.compress(self.block, 0);
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(16);
 		for (i64 i = 0; i < 4; i += 1) {
-			Endian.writeLE32(out, i * 4, self.state[i]);
+			CodecOps.write_u32_le(out, i * 4, self.state[i]);
 		}
 		self.reset();
 		return out;

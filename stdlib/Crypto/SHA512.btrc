@@ -1,5 +1,6 @@
 //! SHA512: FIPS 180-4 SHA-512 and SHA-384 sharing one 64-bit compression core.
 
+import Library.Core.Bytes.{Bits, CodecOps};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 import Library.Crypto.Hex;
@@ -31,9 +32,10 @@ class SHA512Core {
 		ConstantTime.wipeU64WithFence(self.schedule, self.wipeFence);
 	}
 
-	void reset() {
-		for (i64 i = 0; i < 8; i += 1) {
-			self.state[i] = self.is384 ? sha384Iv(i) : sha512Iv(i);
+	@realtime void reset() {
+		MemoryRange<u64> st = self.state;
+		for (i64 i = 0; i < st.length; i += 1) {
+			st[i] = self.is384 ? sha384Iv(i) : sha512Iv(i);
 		}
 		self.blockLen = 0;
 		self.totalLo = 0;
@@ -43,11 +45,11 @@ class SHA512Core {
 	private void compress(MemoryRange<u8> src, i64 offset) {
 		MemoryRange<u64> w = self.schedule;
 		for (i64 i = 0; i < 16; i += 1) {
-			w[i] = Endian.readBE64(src, offset + i * 8);
+			w[i] = CodecOps.read_u64_be(src, offset + i * 8);
 		}
 		for (i64 i = 16; i < 80; i += 1) {
-			u64 s0 = Endian.rotr64(w[i - 15], 1) ^ Endian.rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
-			u64 s1 = Endian.rotr64(w[i - 2], 19) ^ Endian.rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+			u64 s0 = Bits.rotr64(w[i - 15], 1) ^ Bits.rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
+			u64 s1 = Bits.rotr64(w[i - 2], 19) ^ Bits.rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
 			w[i] = w[i - 16] + s0 + w[i - 7] + s1;
 		}
 		u64 a = self.state[0];
@@ -59,10 +61,10 @@ class SHA512Core {
 		u64 g = self.state[6];
 		u64 h = self.state[7];
 		for (i64 i = 0; i < 80; i += 1) {
-			u64 bigS1 = Endian.rotr64(e, 14) ^ Endian.rotr64(e, 18) ^ Endian.rotr64(e, 41);
+			u64 bigS1 = Bits.rotr64(e, 14) ^ Bits.rotr64(e, 18) ^ Bits.rotr64(e, 41);
 			u64 ch = (e & f) ^ (~e & g);
 			u64 temp1 = h + bigS1 + ch + sha512K(i) + w[i];
-			u64 bigS0 = Endian.rotr64(a, 28) ^ Endian.rotr64(a, 34) ^ Endian.rotr64(a, 39);
+			u64 bigS0 = Bits.rotr64(a, 28) ^ Bits.rotr64(a, 34) ^ Bits.rotr64(a, 39);
 			u64 maj = (a & b) ^ (a & c) ^ (b & c);
 			u64 temp2 = bigS0 + maj;
 			h = g;
@@ -96,11 +98,8 @@ class SHA512Core {
 		}
 		i64 pos = 0;
 		if (self.blockLen > 0) {
-			i64 need = 128 - self.blockLen;
-			i64 take = len < need ? len : need;
-			for (i64 i = 0; i < take; i += 1) {
-				self.block[self.blockLen + i] = data[i];
-			}
+			i64 take = Math.min(len, 128 - self.blockLen);
+			self.block.copyRange(self.blockLen, data, 0, take);
 			self.blockLen += take;
 			pos += take;
 			if (self.blockLen == 128) {
@@ -112,10 +111,10 @@ class SHA512Core {
 			self.compress(data, pos);
 			pos += 128;
 		}
-		while (pos < len) {
-			self.block[self.blockLen] = data[pos];
-			self.blockLen += 1;
-			pos += 1;
+		if (pos < len) {
+			i64 tail = len - pos;
+			self.block.copyRange(self.blockLen, data, pos, tail);
+			self.blockLen += tail;
 		}
 	}
 
@@ -125,23 +124,17 @@ class SHA512Core {
 		self.block[self.blockLen] = 0x80;
 		self.blockLen += 1;
 		if (self.blockLen > 112) {
-			while (self.blockLen < 128) {
-				self.block[self.blockLen] = 0;
-				self.blockLen += 1;
-			}
+			self.block.fillRange(0, self.blockLen, 128 - self.blockLen);
 			self.compress(self.block, 0);
 			self.blockLen = 0;
 		}
-		while (self.blockLen < 112) {
-			self.block[self.blockLen] = 0;
-			self.blockLen += 1;
-		}
-		Endian.writeBE64(self.block, 112, bitsHi);
-		Endian.writeBE64(self.block, 120, bitsLo);
+		self.block.fillRange(0, self.blockLen, 112 - self.blockLen);
+		CodecOps.write_u64_be(self.block, 112, bitsHi);
+		CodecOps.write_u64_be(self.block, 120, bitsLo);
 		self.compress(self.block, 0);
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(wordCount * 8);
 		for (i64 i = 0; i < wordCount; i += 1) {
-			Endian.writeBE64(out, i * 8, self.state[i]);
+			CodecOps.write_u64_be(out, i * 8, self.state[i]);
 		}
 		self.reset();
 		return out;
@@ -158,7 +151,7 @@ public class SHA512 implements IDigest {
 	}
 
 	/// Resets the hasher without reallocating internal buffers.
-	public void reset() {
+	@realtime public void reset() {
 		self.core.reset();
 	}
 
@@ -215,7 +208,7 @@ public class SHA384 implements IDigest {
 	}
 
 	/// Resets the hasher without reallocating internal buffers.
-	public void reset() {
+	@realtime public void reset() {
 		self.core.reset();
 	}
 

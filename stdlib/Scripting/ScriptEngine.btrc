@@ -2,7 +2,6 @@
 
 import Library.Scripting.ScriptBytecode;
 import Library.Scripting.ScriptCompiler;
-import Library.Scripting.ScriptError;
 import Library.Scripting.ScriptPermissions;
 import Library.Scripting.ScriptVM;
 import Library.Scripting.ScriptValue;
@@ -13,12 +12,11 @@ public class ScriptEngine {
 
 	/// Creates a scripting engine governed by `permissions` (defaults to `ScriptPermissions.standard()`).
 	public ScriptEngine(ScriptPermissions? permissions = null) {
-		ScriptPermissions perms = permissions != null ? permissions : ScriptPermissions.standard();
-		self.vm = ScriptVM(perms);
+		self.vm = ScriptVM(permissions || ScriptPermissions.standard());
 	}
 
 	/// Active sandbox permissions policy.
-	public ScriptPermissions permissions { get => self.vm.permissions; }
+	@inline @noThrow public ScriptPermissions permissions { get => self.vm.permissions; }
 
 	/// Registers a first-class host callback callable from scripts under `name`.
 	public void registerHostFunction(string name, Function<ScriptValue(Vector<ScriptValue>)> callback) {
@@ -67,7 +65,5 @@ public class ScriptEngine {
 	}
 
 	/// Number of bytecode instructions executed during the most recent `run`/`eval`/`call`.
-	public i64 instructionsUsed() {
-		return self.vm.instructionsExecuted;
-	}
+	@inline @realtime public i64 instructionsUsed { get => self.vm.instructionsExecuted; }
 }

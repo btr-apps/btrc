@@ -8,25 +8,25 @@ public class Hex {
 	@inline @realtime public static u8 encodeNibbleLower(u8 nibble) {
 		u8 n = nibble & 0x0F;
 		u8 gt9 = u8((u32(9) - u32(n)) >> 31);
-		return u8(48 + n + gt9 * 39);
+		return u8('0' + n + gt9 * ('a' - '0' - 10));
 	}
 
 	/// Converts a 4-bit nibble (`0..15`) to uppercase ASCII hex without tables or branches.
 	@inline @realtime public static u8 encodeNibbleUpper(u8 nibble) {
 		u8 n = nibble & 0x0F;
 		u8 gt9 = u8((u32(9) - u32(n)) >> 31);
-		return u8(48 + n + gt9 * 7);
+		return u8('0' + n + gt9 * ('A' - '0' - 10));
 	}
 
 	/// Decodes one ASCII hex byte branchlessly, returning `(nibble, validFlag)` where `validFlag` is `1` or `0`.
 	@inline @realtime public static (u8, u8) decodeNibble(u8 ch) {
-		u8 isDigit = ConstantTime.inRangeU8(ch, 48, 57);
-		u8 isLower = ConstantTime.inRangeU8(ch, 97, 102);
-		u8 isUpper = ConstantTime.inRangeU8(ch, 65, 70);
+		u8 isDigit = ConstantTime.inRangeU8(ch, '0', '9');
+		u8 isLower = ConstantTime.inRangeU8(ch, 'a', 'f');
+		u8 isUpper = ConstantTime.inRangeU8(ch, 'A', 'F');
 		u8 mDigit = 0 - isDigit;
 		u8 mLower = 0 - isLower;
 		u8 mUpper = 0 - isUpper;
-		u8 val = (mDigit & u8(ch - 48)) | (mLower & u8(ch - 87)) | (mUpper & u8(ch - 55));
+		u8 val = (mDigit & u8(ch - '0')) | (mLower & u8(ch - 'a' + 10)) | (mUpper & u8(ch - 'A' + 10));
 		u8 valid = isDigit | isLower | isUpper;
 		return (val, valid);
 	}

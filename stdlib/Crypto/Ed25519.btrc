@@ -153,11 +153,9 @@ class EdPoint {
 public class Ed25519 {
 	private static MemoryRange<u8> clampScalar(MemoryRange<u8> digest) {
 		MemoryRange<u8> a = MemoryRange.allocate<u8>(32);
-		for (i64 i = 0; i < 32; i += 1) {
-			a[i] = digest[i];
-		}
-		a[0] = a[0] & 248;
-		a[31] = (a[31] & 127) | 64;
+		a.copyRange(0, digest, 0, 32);
+		a[0] = a[0] & 0xF8;
+		a[31] = (a[31] & 0x7F) | 0x40;
 		return a;
 	}
 
@@ -182,10 +180,8 @@ public class Ed25519 {
 	public static (MemoryRange<u8>, MemoryRange<u8>) keyPairFromSeed(MemoryRange<u8> seed) {
 		MemoryRange<u8> pub = Ed25519.publicKeyFromSeed(seed);
 		MemoryRange<u8> sk = MemoryRange.allocate<u8>(64);
-		for (i64 i = 0; i < 32; i += 1) {
-			sk[i] = seed[i];
-			sk[32 + i] = pub[i];
-		}
+		sk.copyRange(0, seed, 0, 32);
+		sk.copyRange(32, pub, 0, 32);
 		return (pub, sk);
 	}
 
@@ -241,10 +237,8 @@ public class Ed25519 {
 			MemoryRange<u8> sEnc = sScalar.toLittleEndian(32);
 
 			MemoryRange<u8> sig = MemoryRange.allocate<u8>(64);
-			for (i64 i = 0; i < 32; i += 1) {
-				sig[i] = rEnc[i];
-				sig[32 + i] = sEnc[i];
-			}
+			sig.copyRange(0, rEnc, 0, 32);
+			sig.copyRange(32, sEnc, 0, 32);
 			return sig;
 		} finally {
 			rRaw.wipe();

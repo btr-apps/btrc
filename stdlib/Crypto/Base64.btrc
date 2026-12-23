@@ -12,21 +12,21 @@ public class Base64 {
 		u8 isDigit = ConstantTime.inRangeU8(v, 52, 61);
 		u8 is62 = ConstantTime.isZeroU8(v ^ 62);
 		u8 is63 = ConstantTime.isZeroU8(v ^ 63);
-		u8 ch62 = urlSafe ? u8(45) : u8(43);
-		u8 ch63 = urlSafe ? u8(95) : u8(47);
-		return ((0 - isUpper) & u8(v + 65)) | ((0 - isLower) & u8(v + 71)) | ((0 - isDigit) & u8(v - 4)) | ((0 - is62) & ch62) | ((0 - is63) & ch63);
+		u8 ch62 = urlSafe ? '-' : '+';
+		u8 ch63 = urlSafe ? '_' : '/';
+		return ((0 - isUpper) & u8(v + 'A')) | ((0 - isLower) & u8(v + ('a' - 26))) | ((0 - isDigit) & u8(v - (52 - '0'))) | ((0 - is62) & ch62) | ((0 - is63) & ch63);
 	}
 
 	/// Decodes one Base64 ASCII character branchlessly, returning `(sextet, validFlag)`.
 	@inline @realtime public static (u8, u8) decodeSextet(u8 ch, bool urlSafe) {
-		u8 isUpper = ConstantTime.inRangeU8(ch, 65, 90);
-		u8 isLower = ConstantTime.inRangeU8(ch, 97, 122);
-		u8 isDigit = ConstantTime.inRangeU8(ch, 48, 57);
-		u8 ch62 = urlSafe ? u8(45) : u8(43);
-		u8 ch63 = urlSafe ? u8(95) : u8(47);
+		u8 isUpper = ConstantTime.inRangeU8(ch, 'A', 'Z');
+		u8 isLower = ConstantTime.inRangeU8(ch, 'a', 'z');
+		u8 isDigit = ConstantTime.inRangeU8(ch, '0', '9');
+		u8 ch62 = urlSafe ? '-' : '+';
+		u8 ch63 = urlSafe ? '_' : '/';
 		u8 is62 = ConstantTime.isZeroU8(ch ^ ch62);
 		u8 is63 = ConstantTime.isZeroU8(ch ^ ch63);
-		u8 val = ((0 - isUpper) & u8(ch - 65)) | ((0 - isLower) & u8(ch - 71)) | ((0 - isDigit) & u8(ch + 4)) | ((0 - is62) & u8(62)) | ((0 - is63) & u8(63));
+		u8 val = ((0 - isUpper) & u8(ch - 'A')) | ((0 - isLower) & u8(ch - 'a' + 26)) | ((0 - isDigit) & u8(ch - '0' + 52)) | ((0 - is62) & u8(62)) | ((0 - is63) & u8(63));
 		u8 valid = isUpper | isLower | isDigit | is62 | is63;
 		return (val, valid);
 	}
@@ -39,12 +39,13 @@ public class Base64 {
 		i64 fullGroups = n / 3;
 		i64 rem = n % 3;
 		i64 outLen = fullGroups * 4;
-		if (rem == 1) {
-			outLen += pad ? 4 : 2;
-		} else {
-			if (rem == 2) {
+		switch (rem) {
+			case 1:
+				outLen += pad ? 4 : 2;
+			case 2:
 				outLen += pad ? 4 : 3;
-			}
+			default:
+				{}
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(outLen);
 		i64 inPos = 0;
@@ -58,24 +59,25 @@ public class Base64 {
 			inPos += 3;
 			outPos += 4;
 		}
-		if (rem == 1) {
-			u32 b0 = u32(data[inPos]);
-			out[outPos] = Base64.encodeSextet(u8((b0 >> 2) & 0x3F), urlSafe);
-			out[outPos + 1] = Base64.encodeSextet(u8((b0 << 4) & 0x3F), urlSafe);
-			if (pad) {
-				out[outPos + 2] = 61;
-				out[outPos + 3] = 61;
-			}
-		} else {
-			if (rem == 2) {
+		switch (rem) {
+			case 1:
+				u32 b0 = u32(data[inPos]);
+				out[outPos] = Base64.encodeSextet(u8((b0 >> 2) & 0x3F), urlSafe);
+				out[outPos + 1] = Base64.encodeSextet(u8((b0 << 4) & 0x3F), urlSafe);
+				if (pad) {
+					out[outPos + 2] = '=';
+					out[outPos + 3] = '=';
+				}
+			case 2:
 				u32 pair = (u32(data[inPos]) << 8) | u32(data[inPos + 1]);
 				out[outPos] = Base64.encodeSextet(u8((pair >> 10) & 0x3F), urlSafe);
 				out[outPos + 1] = Base64.encodeSextet(u8((pair >> 4) & 0x3F), urlSafe);
 				out[outPos + 2] = Base64.encodeSextet(u8((pair << 2) & 0x3F), urlSafe);
 				if (pad) {
-					out[outPos + 3] = 61;
+					out[outPos + 3] = '=';
 				}
-			}
+			default:
+				{}
 		}
 		return string.fromBytes(out, out.length);
 	}
@@ -90,14 +92,14 @@ public class Base64 {
 			if ((len & 3) != 0) {
 				throw FormatError("base64 length must be a multiple of 4");
 			}
-			if (text.byteAt(len - 1) == 61) {
+			if (text.byteAt(len - 1) == '=') {
 				padCount += 1;
-				if (text.byteAt(len - 2) == 61) {
+				if (text.byteAt(len - 2) == '=') {
 					padCount += 1;
 				}
 			}
 		} else {
-			while (len > 0 && text.byteAt(len - 1) == 61) {
+			while (len > 0 && text.byteAt(len - 1) == '=') {
 				len -= 1;
 				padCount += 1;
 				if (padCount > 2) {
@@ -132,20 +134,21 @@ public class Base64 {
 			inPos += 4;
 			outPos += 3;
 		}
-		if (rem == 2) {
-			var (s0, v0) = Base64.decodeSextet(text.byteAt(inPos), urlSafe);
-			var (s1, v1) = Base64.decodeSextet(text.byteAt(inPos + 1), urlSafe);
-			allValid = allValid & v0 & v1 & ConstantTime.isZeroU8(s1 & 0x0F);
-			out[outPos] = u8((s0 << 2) | (s1 >> 4));
-		} else {
-			if (rem == 3) {
+		switch (rem) {
+			case 2:
+				var (s0, v0) = Base64.decodeSextet(text.byteAt(inPos), urlSafe);
+				var (s1, v1) = Base64.decodeSextet(text.byteAt(inPos + 1), urlSafe);
+				allValid = allValid & v0 & v1 & ConstantTime.isZeroU8(s1 & 0x0F);
+				out[outPos] = u8((s0 << 2) | (s1 >> 4));
+			case 3:
 				var (s0, v0) = Base64.decodeSextet(text.byteAt(inPos), urlSafe);
 				var (s1, v1) = Base64.decodeSextet(text.byteAt(inPos + 1), urlSafe);
 				var (s2, v2) = Base64.decodeSextet(text.byteAt(inPos + 2), urlSafe);
 				allValid = allValid & v0 & v1 & v2 & ConstantTime.isZeroU8(s2 & 0x03);
 				out[outPos] = u8((s0 << 2) | (s1 >> 4));
 				out[outPos + 1] = u8((s1 << 4) | (s2 >> 2));
-			}
+			default:
+				{}
 		}
 		if (allValid == 0) {
 			ConstantTime.wipe(out);

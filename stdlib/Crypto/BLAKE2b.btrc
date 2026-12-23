@@ -1,5 +1,6 @@
 //! BLAKE2b: RFC 7693 cryptographic digest supporting 1..64 byte output and optional keying.
 
+import Library.Core.Bytes.{Bits, CodecOps};
 import Library.Crypto.BLAKE2bTable;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
@@ -55,18 +56,17 @@ public class BLAKE2b implements IDigest {
 	}
 
 	/// Resets this hasher to its initial (possibly keyed) state without reallocating buffers.
-	public void reset() {
-		for (i64 i = 0; i < 8; i += 1) {
-			self.h[i] = blake2bIv(i);
+	@realtime public void reset() {
+		MemoryRange<u64> h = self.h;
+		for (i64 i = 0; i < h.length; i += 1) {
+			u64 iv = blake2bIv(i);
+			h[i] = i == 0 ? (iv ^ 0x01010000 ^ (u64(self.keyLen) << 8) ^ u64(self.outLen)) : iv;
 		}
-		self.h[0] = self.h[0] ^ 0x01010000 ^ (u64(self.keyLen) << 8) ^ u64(self.outLen);
 		self.block.fill(0);
 		self.tLo = 0;
 		self.tHi = 0;
 		if (self.keyLen > 0) {
-			for (i64 i = 0; i < self.keyLen; i += 1) {
-				self.block[i] = self.savedKey[i];
-			}
+			self.block.tryCopyRange(0, self.savedKey, 0, self.keyLen);
 			self.blockLen = 128;
 		} else {
 			self.blockLen = 0;
@@ -94,20 +94,20 @@ public class BLAKE2b implements IDigest {
 	private void mix(i64 a, i64 b, i64 c, i64 d, u64 x, u64 y) {
 		MemoryRange<u64> v = self.v;
 		v[a] = v[a] + v[b] + x;
-		v[d] = Endian.rotr64(v[d] ^ v[a], 32);
+		v[d] = Bits.rotr64(v[d] ^ v[a], 32);
 		v[c] = v[c] + v[d];
-		v[b] = Endian.rotr64(v[b] ^ v[c], 24);
+		v[b] = Bits.rotr64(v[b] ^ v[c], 24);
 		v[a] = v[a] + v[b] + y;
-		v[d] = Endian.rotr64(v[d] ^ v[a], 16);
+		v[d] = Bits.rotr64(v[d] ^ v[a], 16);
 		v[c] = v[c] + v[d];
-		v[b] = Endian.rotr64(v[b] ^ v[c], 63);
+		v[b] = Bits.rotr64(v[b] ^ v[c], 63);
 	}
 
 	private void compress(MemoryRange<u8> src, i64 offset, bool isLast) {
 		MemoryRange<u64> v = self.v;
 		MemoryRange<u64> m = self.m;
 		for (i64 i = 0; i < 16; i += 1) {
-			m[i] = Endian.readLE64(src, offset + i * 8);
+			m[i] = CodecOps.read_u64_le(src, offset + i * 8);
 		}
 		for (i64 i = 0; i < 8; i += 1) {
 			v[i] = self.h[i];
@@ -146,12 +146,8 @@ public class BLAKE2b implements IDigest {
 				self.compress(self.block, 0, false);
 				self.blockLen = 0;
 			}
-			i64 space = 128 - self.blockLen;
-			i64 rem = len - pos;
-			i64 take = rem < space ? rem : space;
-			for (i64 i = 0; i < take; i += 1) {
-				self.block[self.blockLen + i] = data[pos + i];
-			}
+			i64 take = Math.min(len - pos, 128 - self.blockLen);
+			self.block.copyRange(self.blockLen, data, pos, take);
 			self.blockLen += take;
 			pos += take;
 		}
@@ -160,18 +156,14 @@ public class BLAKE2b implements IDigest {
 	/// Finalizes and returns the `outLen`-byte BLAKE2b digest, then resets for reuse.
 	public MemoryRange<u8> finish() {
 		self.addCounter(u64(self.blockLen));
-		for (i64 i = self.blockLen; i < 128; i += 1) {
-			self.block[i] = 0;
-		}
+		self.block.fillRange(0, self.blockLen, 128 - self.blockLen);
 		self.compress(self.block, 0, true);
 		MemoryRange<u8> full = MemoryRange.allocate<u8>(64);
 		for (i64 i = 0; i < 8; i += 1) {
-			Endian.writeLE64(full, i * 8, self.h[i]);
+			CodecOps.write_u64_le(full, i * 8, self.h[i]);
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(self.outLen);
-		for (i64 i = 0; i < self.outLen; i += 1) {
-			out[i] = full[i];
-		}
+		out.copyRange(0, full, 0, self.outLen);
 		ConstantTime.wipe(full);
 		self.reset();
 		return out;

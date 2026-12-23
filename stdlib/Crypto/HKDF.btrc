@@ -44,13 +44,8 @@ public class HKDF {
 			counter[0] = u8(step);
 			mac.update(counter);
 			MemoryRange<u8> block = mac.finish();
-			i64 take = length - written;
-			if (take > hashLen) {
-				take = hashLen;
-			}
-			for (i64 i = 0; i < take; i += 1) {
-				okm[written + i] = block[i];
-			}
+			i64 take = Math.min(length - written, hashLen);
+			okm.copyRange(written, block, 0, take);
 			ConstantTime.wipe(prev);
 			prev = block;
 			written += take;

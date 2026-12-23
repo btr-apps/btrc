@@ -1,7 +1,7 @@
 //! BigInt: pure-btrc unsigned big integer and constant-time CIOS Montgomery arithmetic for P-256, Ed25519, and RSA.
 
+import Library.Core.Bytes.Bits;
 import Library.Crypto.ConstantTime;
-import Library.Crypto.Errors;
 import Library.Crypto.Hex;
 
 /// Arbitrary-precision non-negative integer stored as little-endian 32-bit limbs (`base 2^32`).
@@ -102,7 +102,7 @@ public class BigInt {
 		if (byteLen < 0) {
 			throw InvalidArgumentError("BigInt byte length must be non-negative");
 		}
-		if (self.bitLength() > byteLen * 8) {
+		if (self.bitLength > byteLen * 8) {
 			throw InvalidArgumentError("BigInt exceeds requested big-endian byte length");
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(byteLen);
@@ -123,7 +123,7 @@ public class BigInt {
 		if (byteLen < 0) {
 			throw InvalidArgumentError("BigInt byte length must be non-negative");
 		}
-		if (self.bitLength() > byteLen * 8) {
+		if (self.bitLength > byteLen * 8) {
 			throw InvalidArgumentError("BigInt exceeds requested little-endian byte length");
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(byteLen);
@@ -154,36 +154,28 @@ public class BigInt {
 
 	/// Zeroes all limbs of this `BigInt` with a sequentially consistent `Atomic<u64>` fence.
 	@noThrow public void wipe() {
-		Vector<u32> limbs = self.limbs;
-		for (i64 i = 0; i < limbs.length; i += 1) {
-			limbs[i] = 0;
-		}
 		try {
-			Atomic<u64> fence = Atomic<u64>(0);
-			u64 acc = 0;
+			ConstantTime.wipeU32(self.limbs.memoryRange());
+		} catch (IError e) {
+			// Zero-allocation OOM fallback: if creating the `MemoryRange` view or atomic fence
+			// throws under memory exhaustion, still zero every limb directly in place.
+			Vector<u32> limbs = self.limbs;
 			for (i64 i = 0; i < limbs.length; i += 1) {
-				acc = acc | u64(limbs[i]);
+				limbs[i] = 0;
 			}
-			fence.set(acc, MemoryOrder.SequentiallyConsistent);
-		} catch (IError e) {}
+		}
 	}
 
 	/// Whether this integer equals zero.
-	public bool isZero() {
-		return self.limbs.length == 0;
-	}
+	@inline @realtime public bool isZero { get => self.limbs.length == 0; }
 
 	/// Whether this integer is odd.
-	public bool isOdd() {
-		return self.limbs.length > 0 && (self.limbs[0] & 1) != 0;
-	}
+	public bool isOdd { get => self.limbs.length > 0 && (self.limbs[0] & 1) != 0; }
 
 	/// Number of 32-bit limbs currently in use.
-	public i64 limbCount() {
-		return self.limbs.length;
-	}
+	@inline @realtime @range(min = 0) public i64 limbCount { get => self.limbs.length; }
 
-	/// Returns limb `i`, or `0` if `i >= limbCount()`.
+	/// Returns limb `i`, or `0` if `i >= limbCount`.
 	public u32 limbAt(i64 i) {
 		if (i < 0 || i >= self.limbs.length) {
 			return 0;
@@ -192,19 +184,13 @@ public class BigInt {
 	}
 
 	/// Position of the highest set bit plus 1 (`0` for zero).
-	public i64 bitLength() {
+	public i64 bitLength { get {
 		if (self.limbs.length == 0) {
 			return 0;
 		}
 		i64 topIdx = self.limbs.length - 1;
-		u32 top = self.limbs[topIdx];
-		i64 bits = topIdx * 32;
-		while (top > 0) {
-			bits += 1;
-			top = top >> 1;
-		}
-		return bits;
-	}
+		return topIdx * 32 + (32 - Bits.clz32(self.limbs[topIdx]));
+	} }
 
 	/// Returns bit `bitIndex` (`0` or `1`).
 	public u32 getBit(i64 bitIndex) {
@@ -236,9 +222,34 @@ public class BigInt {
 		return self.compare(other) == 0;
 	}
 
+	/// Ordering comparison `self < other`.
+	public bool operator <(BigInt other) {
+		return self.compare(other) < 0;
+	}
+
+	/// Unsigned addition `self + other`.
+	public BigInt operator +(BigInt other) {
+		return self.add(other);
+	}
+
+	/// Unsigned subtraction `self - other` (throws if `self < other`).
+	public BigInt operator -(BigInt other) {
+		return self.sub(other);
+	}
+
+	/// Schoolbook multiplication `self * other`.
+	public BigInt operator *(BigInt other) {
+		return self.mul(other);
+	}
+
+	/// Remainder `self % other`.
+	public BigInt operator %(BigInt other) {
+		return self.mod(other);
+	}
+
 	/// Unsigned addition `self + other`.
 	public BigInt add(BigInt other) {
-		i64 n = self.limbs.length > other.limbs.length ? self.limbs.length : other.limbs.length;
+		i64 n = Math.max(self.limbs.length, other.limbs.length);
 		Vector<u32> out = Vector<u32>(n + 1);
 		u64 carry = 0;
 		for (i64 i = 0; i < n; i += 1) {
@@ -275,7 +286,7 @@ public class BigInt {
 
 	/// Schoolbook multiplication `self * other`.
 	public BigInt mul(BigInt other) {
-		if (self.isZero() || other.isZero()) {
+		if (self.isZero || other.isZero) {
 			return BigInt.zero();
 		}
 		i64 n = self.limbs.length;
@@ -292,15 +303,13 @@ public class BigInt {
 			prod[i + m] = u32(carry);
 		}
 		Vector<u32> out = Vector<u32>(n + m);
-		for (i64 i = 0; i < n + m; i += 1) {
-			out.push(prod[i]);
-		}
+		out.extend(prod);
 		return BigInt(out);
 	}
 
 	/// Shifts left by `bits` bit positions.
 	public BigInt shiftLeft(i64 bits) {
-		if (bits <= 0 || self.isZero()) {
+		if (bits <= 0 || self.isZero) {
 			return self;
 		}
 		i64 wordShift = bits >> 5;
@@ -309,15 +318,14 @@ public class BigInt {
 		for (i64 i = 0; i < wordShift; i += 1) {
 			out.push(0);
 		}
+		if (bitShift == 0) {
+			out.extend(self.limbs);
+			return BigInt(out);
+		}
 		u32 carry = 0;
-		for (i64 i = 0; i < self.limbs.length; i += 1) {
-			u32 w = self.limbs[i];
-			if (bitShift == 0) {
-				out.push(w);
-			} else {
-				out.push((w << bitShift) | carry);
-				carry = w >> (32 - bitShift);
-			}
+		for w in self.limbs {
+			out.push((w << bitShift) | carry);
+			carry = w >> (32 - bitShift);
 		}
 		if (carry != 0) {
 			out.push(carry);
@@ -327,7 +335,7 @@ public class BigInt {
 
 	/// Shifts right by `bits` bit positions.
 	public BigInt shiftRight(i64 bits) {
-		if (bits <= 0 || self.isZero()) {
+		if (bits <= 0 || self.isZero) {
 			return self;
 		}
 		i64 wordShift = bits >> 5;
@@ -335,22 +343,21 @@ public class BigInt {
 			return BigInt.zero();
 		}
 		u32 bitShift = u32(bits & 31);
+		if (bitShift == 0) {
+			return BigInt(self.limbs.slice(wordShift, self.limbs.length));
+		}
 		Vector<u32> out = Vector<u32>(self.limbs.length - wordShift);
 		for (i64 i = wordShift; i < self.limbs.length; i += 1) {
 			u32 lo = self.limbs[i];
-			if (bitShift == 0) {
-				out.push(lo);
-			} else {
-				u32 hi = (i + 1 < self.limbs.length) ? self.limbs[i + 1] : 0;
-				out.push((lo >> bitShift) | (hi << (32 - bitShift)));
-			}
+			u32 hi = (i + 1 < self.limbs.length) ? self.limbs[i + 1] : 0;
+			out.push((lo >> bitShift) | (hi << (32 - bitShift)));
 		}
 		return BigInt(out);
 	}
 
 	/// Computes `(quotient, remainder)` of `self / divisor` using shifted trial subtraction.
 	public (BigInt, BigInt) divMod(BigInt divisor) {
-		if (divisor.isZero()) {
+		if (divisor.isZero) {
 			throw ArithmeticError("BigInt division by zero");
 		}
 		i64 cmp = self.compare(divisor);
@@ -360,7 +367,7 @@ public class BigInt {
 		if (cmp == 0) {
 			return (BigInt.one(), BigInt.zero());
 		}
-		i64 shift = self.bitLength() - divisor.bitLength();
+		i64 shift = self.bitLength - divisor.bitLength;
 		BigInt rem = self;
 		BigInt scaled = divisor.shiftLeft(shift);
 		i64 qLimbs = (shift >> 5) + 1;
@@ -376,9 +383,7 @@ public class BigInt {
 			}
 		}
 		Vector<u32> qVec = Vector<u32>(qLimbs);
-		for (i64 i = 0; i < qLimbs; i += 1) {
-			qVec.push(qArr[i]);
-		}
+		qVec.extend(qArr);
 		return (BigInt(qVec), rem);
 	}
 
@@ -416,7 +421,7 @@ public class BigInt {
 	}
 
 	/// Computes `-m0^(-1) mod 2^32` via Newton iteration (requires odd `m0`).
-	static u32 montInv32(u32 m0) {
+	@inline @realtime static u32 montInv32(u32 m0) {
 		u32 inv = 1;
 		for (i64 i = 0; i < 5; i += 1) {
 			inv = inv * (2 - m0 * inv);
@@ -426,9 +431,7 @@ public class BigInt {
 
 	/// CIOS Montgomery multiplication: computes `a * b * R^(-1) mod m` over fixed `n`-limb buffers.
 	static void montMulInto(MemoryRange<u32> a, MemoryRange<u32> b, MemoryRange<u32> m, u32 n0Inv, i64 n, MemoryRange<u32> t, MemoryRange<u32> out) {
-		for (i64 i = 0; i < n + 2; i += 1) {
-			t[i] = 0;
-		}
+		t.fillRange(0, 0, n + 2);
 		for (i64 i = 0; i < n; i += 1) {
 			u64 ai = u64(a[i]);
 			u64 carry = 0;
@@ -472,13 +475,13 @@ public class BigInt {
 
 	/// Constant-time modular exponentiation `self^exp mod m` with fixed `bitWidth`-step Montgomery ladder.
 	///
-	/// Always iterates `bitWidth` steps (defaulting to `m.bitLength()`), uses branchless limb swaps
+	/// Always iterates `bitWidth` steps (defaulting to `m.bitLength`), uses branchless limb swaps
 	/// and branchless CIOS Montgomery multiplication, and wipes all secret temporaries in `finally`.
 	public BigInt modPowConstantTime(BigInt exp, BigInt m, i64 bitWidth = 0) {
-		if (m.compare(BigInt.one()) <= 0 || !m.isOdd()) {
+		if (m.compare(BigInt.one()) <= 0 || !m.isOdd) {
 			throw InvalidArgumentError("modPowConstantTime requires an odd modulus > 1");
 		}
-		i64 width = bitWidth > 0 ? bitWidth : m.bitLength();
+		i64 width = bitWidth > 0 ? bitWidth : m.bitLength;
 		i64 n = m.limbs.length;
 		i64 expLimbs = (width + 31) >> 5;
 		MemoryRange<u32> expArr = MemoryRange.allocate<u32>(expLimbs);
@@ -487,7 +490,7 @@ public class BigInt {
 		MemoryRange<u32> prod = MemoryRange.allocate<u32>(n);
 		MemoryRange<u32> sq = MemoryRange.allocate<u32>(n);
 		try {
-			if (exp.limbCount() > expLimbs) {
+			if (exp.limbCount > expLimbs) {
 				throw InvalidArgumentError("modPowConstantTime bitWidth smaller than exponent width");
 			}
 			for (i64 i = 0; i < expLimbs; i += 1) {
@@ -521,19 +524,19 @@ public class BigInt {
 
 	/// Computes `self^exp mod m` using CIOS Montgomery multiplication when `m` is odd.
 	public BigInt modPow(BigInt exp, BigInt m) {
-		if (m.isZero()) {
+		if (m.isZero) {
 			throw ArithmeticError("BigInt modPow with zero modulus");
 		}
 		if (m.compare(BigInt.one()) == 0) {
 			return BigInt.zero();
 		}
-		if (exp.isZero()) {
+		if (exp.isZero) {
 			return BigInt.one();
 		}
-		if (!m.isOdd()) {
+		if (!m.isOdd) {
 			BigInt result = BigInt.one();
 			BigInt base = self.mod(m);
-			i64 bits = exp.bitLength();
+			i64 bits = exp.bitLength;
 			for (i64 i = bits - 1; i >= 0; i -= 1) {
 				result = result.modMul(result, m);
 				if (exp.getBit(i) != 0) {
@@ -542,46 +545,20 @@ public class BigInt {
 			}
 			return result;
 		}
-		i64 n = m.limbs.length;
-		u32 n0Inv = BigInt.montInv32(m.limbs[0]);
-		MemoryRange<u32> mArr = MemoryRange.allocate<u32>(n);
-		for (i64 i = 0; i < n; i += 1) {
-			mArr[i] = m.limbs[i];
-		}
-		// Compute R^2 mod m by shifting 1 left by 2*32*n bits modulo m.
-		BigInt r2 = BigInt.one().shiftLeft(n * 64).mod(m);
-		BigInt baseRed = self.mod(m);
-
-		MemoryRange<u32> r2Arr = MemoryRange.allocate<u32>(n);
-		MemoryRange<u32> baseArr = MemoryRange.allocate<u32>(n);
-		MemoryRange<u32> oneArr = MemoryRange.allocate<u32>(n);
-		oneArr[0] = 1;
-		for (i64 i = 0; i < n; i += 1) {
-			r2Arr[i] = r2.limbAt(i);
-			baseArr[i] = baseRed.limbAt(i);
-		}
-		MemoryRange<u32> scratch = MemoryRange.allocate<u32>(n + 2);
-		MemoryRange<u32> montBase = MemoryRange.allocate<u32>(n);
-		MemoryRange<u32> montAcc = MemoryRange.allocate<u32>(n);
-		MemoryRange<u32> montTmp = MemoryRange.allocate<u32>(n);
-		BigInt.montMulInto(baseArr, r2Arr, mArr, n0Inv, n, scratch, montBase);
-		BigInt.montMulInto(oneArr, r2Arr, mArr, n0Inv, n, scratch, montAcc);
-
-		i64 bits = exp.bitLength();
+		MontgomeryContext ctx = MontgomeryContext(m);
+		MemoryRange<u32> montBase = ctx.toMont(self);
+		MemoryRange<u32> montAcc = ctx.toMont(BigInt.one());
+		MemoryRange<u32> montTmp = MemoryRange.allocate<u32>(ctx.n);
+		i64 bits = exp.bitLength;
 		for (i64 i = bits - 1; i >= 0; i -= 1) {
-			BigInt.montMulInto(montAcc, montAcc, mArr, n0Inv, n, scratch, montTmp);
+			ctx.mulInto(montAcc, montAcc, montTmp);
 			montAcc.copyFrom(montTmp);
 			if (exp.getBit(i) != 0) {
-				BigInt.montMulInto(montAcc, montBase, mArr, n0Inv, n, scratch, montTmp);
+				ctx.mulInto(montAcc, montBase, montTmp);
 				montAcc.copyFrom(montTmp);
 			}
 		}
-		BigInt.montMulInto(montAcc, oneArr, mArr, n0Inv, n, scratch, montTmp);
-		Vector<u32> resVec = Vector<u32>(n);
-		for (i64 i = 0; i < n; i += 1) {
-			resVec.push(montTmp[i]);
-		}
-		return BigInt(resVec);
+		return ctx.fromMont(montAcc);
 	}
 
 	/// Computes the modular inverse `self^(-1) mod m` via the extended Euclidean algorithm.
@@ -591,12 +568,12 @@ public class BigInt {
 		}
 		BigInt r0 = m;
 		BigInt r1 = self.mod(m);
-		if (r1.isZero()) {
+		if (r1.isZero) {
 			throw InvalidArgumentError("BigInt is not invertible modulo m");
 		}
 		BigInt t0 = BigInt.zero();
 		BigInt t1 = BigInt.one();
-		while (!r1.isZero()) {
+		while (!r1.isZero) {
 			var (q, r2) = r0.divMod(r1);
 			BigInt qt1 = q.modMul(t1, m);
 			BigInt t2 = t0.modSub(qt1, m);
@@ -669,10 +646,10 @@ public class MontgomeryContext {
 
 	/// Precomputes `m' = -m^(-1) mod 2^32`, `R^2 mod m`, and `R^3 mod m` for odd `modulus > 1`.
 	public MontgomeryContext(BigInt modulus) {
-		if (modulus.compare(BigInt.one()) <= 0 || !modulus.isOdd()) {
+		if (modulus.compare(BigInt.one()) <= 0 || !modulus.isOdd) {
 			throw InvalidArgumentError("MontgomeryContext requires an odd modulus > 1");
 		}
-		i64 limbLen = modulus.limbCount();
+		i64 limbLen = modulus.limbCount;
 		MemoryRange<u32> mBuf = MemoryRange.allocate<u32>(limbLen);
 		for (i64 i = 0; i < limbLen; i += 1) {
 			mBuf[i] = modulus.limbAt(i);
@@ -709,7 +686,7 @@ public class MontgomeryContext {
 
 	/// Branchless constant-time conversion of `0 <= x < R^2` into Montgomery domain `x * R mod m`.
 	public MemoryRange<u32> toMontDoubleWidth(BigInt x) {
-		if (x.limbCount() > self.n * 2) {
+		if (x.limbCount > self.n * 2) {
 			throw InvalidArgumentError("toMontDoubleWidth input exceeds 2*n limbs");
 		}
 		MemoryRange<u32> lo = MemoryRange.allocate<u32>(self.n);
@@ -750,9 +727,7 @@ public class MontgomeryContext {
 		MemoryRange<u32> out = MemoryRange.allocate<u32>(self.n);
 		BigInt.montMulInto(mx, self.oneArr, self.mArr, self.n0Inv, self.n, self.scratch, out);
 		Vector<u32> vec = Vector<u32>(self.n);
-		for (i64 i = 0; i < self.n; i += 1) {
-			vec.push(out[i]);
-		}
+		vec.extend(out);
 		ConstantTime.wipeU32WithFence(out, self.wipeFence);
 		return BigInt(vec);
 	}

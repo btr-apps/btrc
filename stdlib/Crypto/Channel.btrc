@@ -164,9 +164,7 @@ public class SecureChannel {
 	}
 
 	/// Whether this channel has been closed.
-	@noThrow public bool isClosed() {
-		return self.closed;
-	}
+	@inline @realtime public bool isClosed { get => self.closed; }
 
 	/// Closes the channel and wipes all directional key material.
 	@closes @noThrow public void close() {

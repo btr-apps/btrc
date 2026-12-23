@@ -1,5 +1,6 @@
 //! Field25519: constant-time GF(2^255 - 19) arithmetic using 10 signed radix-2^25.5 `i64` limbs.
 
+import Library.Core.Bytes.CodecOps;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 
@@ -47,10 +48,6 @@ public class Field25519 {
 
 	private static u64 load3(MemoryRange<u8> s, i64 off) {
 		return u64(s[off]) | (u64(s[off + 1]) << 8) | (u64(s[off + 2]) << 16);
-	}
-
-	private static u64 load4(MemoryRange<u8> s, i64 off) {
-		return u64(s[off]) | (u64(s[off + 1]) << 8) | (u64(s[off + 2]) << 16) | (u64(s[off + 3]) << 24);
 	}
 
 	private static Field25519 carryReduce(i64 l0, i64 l1, i64 l2, i64 l3, i64 l4, i64 l5, i64 l6, i64 l7, i64 l8, i64 l9) {
@@ -107,17 +104,42 @@ public class Field25519 {
 		if (s.length != 32) {
 			throw InvalidKeyError("Field25519 byte encoding must be 32 bytes");
 		}
-		i64 h0 = i64(Field25519.load4(s, 0));
+		i64 h0 = i64(CodecOps.read_u32_le(s, 0));
 		i64 h1 = i64(Field25519.load3(s, 4) << 6);
 		i64 h2 = i64(Field25519.load3(s, 7) << 5);
 		i64 h3 = i64(Field25519.load3(s, 10) << 3);
 		i64 h4 = i64(Field25519.load3(s, 13) << 2);
-		i64 h5 = i64(Field25519.load4(s, 16));
+		i64 h5 = i64(CodecOps.read_u32_le(s, 16));
 		i64 h6 = i64(Field25519.load3(s, 20) << 7);
 		i64 h7 = i64(Field25519.load3(s, 23) << 5);
 		i64 h8 = i64(Field25519.load3(s, 26) << 4);
 		i64 h9 = i64((Field25519.load3(s, 29) & 0x7fffff) << 2);
 		return Field25519.carryReduce(h0, h1, h2, h3, h4, h5, h6, h7, h8, h9);
+	}
+
+	/// Field addition `self + other`.
+	public Field25519 operator +(Field25519 other) {
+		return self.add(other);
+	}
+
+	/// Field subtraction `self - other`.
+	public Field25519 operator -(Field25519 other) {
+		return self.sub(other);
+	}
+
+	/// Field negation `-self`.
+	public Field25519 operator -() {
+		return self.neg();
+	}
+
+	/// Field multiplication `self * other` modulo `2^255 - 19`.
+	public Field25519 operator *(Field25519 other) {
+		return self.mul(other);
+	}
+
+	/// Constant-time field equality `self == other (mod p)`.
+	public bool operator ==(Field25519 other) {
+		return self.equals(other);
 	}
 
 	/// Field addition `self + other`.
@@ -159,31 +181,31 @@ public class Field25519 {
 		i64 g8 = g.h8;
 		i64 g9 = g.h9;
 
-		i64 g1_19 = 19 * g1;
-		i64 g2_19 = 19 * g2;
-		i64 g3_19 = 19 * g3;
-		i64 g4_19 = 19 * g4;
-		i64 g5_19 = 19 * g5;
-		i64 g6_19 = 19 * g6;
-		i64 g7_19 = 19 * g7;
-		i64 g8_19 = 19 * g8;
-		i64 g9_19 = 19 * g9;
+		i64 g1x19 = 19 * g1;
+		i64 g2x19 = 19 * g2;
+		i64 g3x19 = 19 * g3;
+		i64 g4x19 = 19 * g4;
+		i64 g5x19 = 19 * g5;
+		i64 g6x19 = 19 * g6;
+		i64 g7x19 = 19 * g7;
+		i64 g8x19 = 19 * g8;
+		i64 g9x19 = 19 * g9;
 
-		i64 f1_2 = 2 * f1;
-		i64 f3_2 = 2 * f3;
-		i64 f5_2 = 2 * f5;
-		i64 f7_2 = 2 * f7;
-		i64 f9_2 = 2 * f9;
+		i64 f1x2 = 2 * f1;
+		i64 f3x2 = 2 * f3;
+		i64 f5x2 = 2 * f5;
+		i64 f7x2 = 2 * f7;
+		i64 f9x2 = 2 * f9;
 
-		i64 l0 = f0 * g0 + f1_2 * g9_19 + f2 * g8_19 + f3_2 * g7_19 + f4 * g6_19 + f5_2 * g5_19 + f6 * g4_19 + f7_2 * g3_19 + f8 * g2_19 + f9_2 * g1_19;
-		i64 l1 = f0 * g1 + f1 * g0 + f2 * g9_19 + f3 * g8_19 + f4 * g7_19 + f5 * g6_19 + f6 * g5_19 + f7 * g4_19 + f8 * g3_19 + f9 * g2_19;
-		i64 l2 = f0 * g2 + f1_2 * g1 + f2 * g0 + f3_2 * g9_19 + f4 * g8_19 + f5_2 * g7_19 + f6 * g6_19 + f7_2 * g5_19 + f8 * g4_19 + f9_2 * g3_19;
-		i64 l3 = f0 * g3 + f1 * g2 + f2 * g1 + f3 * g0 + f4 * g9_19 + f5 * g8_19 + f6 * g7_19 + f7 * g6_19 + f8 * g5_19 + f9 * g4_19;
-		i64 l4 = f0 * g4 + f1_2 * g3 + f2 * g2 + f3_2 * g1 + f4 * g0 + f5_2 * g9_19 + f6 * g8_19 + f7_2 * g7_19 + f8 * g6_19 + f9_2 * g5_19;
-		i64 l5 = f0 * g5 + f1 * g4 + f2 * g3 + f3 * g2 + f4 * g1 + f5 * g0 + f6 * g9_19 + f7 * g8_19 + f8 * g7_19 + f9 * g6_19;
-		i64 l6 = f0 * g6 + f1_2 * g5 + f2 * g4 + f3_2 * g3 + f4 * g2 + f5_2 * g1 + f6 * g0 + f7_2 * g9_19 + f8 * g8_19 + f9_2 * g7_19;
-		i64 l7 = f0 * g7 + f1 * g6 + f2 * g5 + f3 * g4 + f4 * g3 + f5 * g2 + f6 * g1 + f7 * g0 + f8 * g9_19 + f9 * g8_19;
-		i64 l8 = f0 * g8 + f1_2 * g7 + f2 * g6 + f3_2 * g5 + f4 * g4 + f5_2 * g3 + f6 * g2 + f7_2 * g1 + f8 * g0 + f9_2 * g9_19;
+		i64 l0 = f0 * g0 + f1x2 * g9x19 + f2 * g8x19 + f3x2 * g7x19 + f4 * g6x19 + f5x2 * g5x19 + f6 * g4x19 + f7x2 * g3x19 + f8 * g2x19 + f9x2 * g1x19;
+		i64 l1 = f0 * g1 + f1 * g0 + f2 * g9x19 + f3 * g8x19 + f4 * g7x19 + f5 * g6x19 + f6 * g5x19 + f7 * g4x19 + f8 * g3x19 + f9 * g2x19;
+		i64 l2 = f0 * g2 + f1x2 * g1 + f2 * g0 + f3x2 * g9x19 + f4 * g8x19 + f5x2 * g7x19 + f6 * g6x19 + f7x2 * g5x19 + f8 * g4x19 + f9x2 * g3x19;
+		i64 l3 = f0 * g3 + f1 * g2 + f2 * g1 + f3 * g0 + f4 * g9x19 + f5 * g8x19 + f6 * g7x19 + f7 * g6x19 + f8 * g5x19 + f9 * g4x19;
+		i64 l4 = f0 * g4 + f1x2 * g3 + f2 * g2 + f3x2 * g1 + f4 * g0 + f5x2 * g9x19 + f6 * g8x19 + f7x2 * g7x19 + f8 * g6x19 + f9x2 * g5x19;
+		i64 l5 = f0 * g5 + f1 * g4 + f2 * g3 + f3 * g2 + f4 * g1 + f5 * g0 + f6 * g9x19 + f7 * g8x19 + f8 * g7x19 + f9 * g6x19;
+		i64 l6 = f0 * g6 + f1x2 * g5 + f2 * g4 + f3x2 * g3 + f4 * g2 + f5x2 * g1 + f6 * g0 + f7x2 * g9x19 + f8 * g8x19 + f9x2 * g7x19;
+		i64 l7 = f0 * g7 + f1 * g6 + f2 * g5 + f3 * g4 + f4 * g3 + f5 * g2 + f6 * g1 + f7 * g0 + f8 * g9x19 + f9 * g8x19;
+		i64 l8 = f0 * g8 + f1x2 * g7 + f2 * g6 + f3x2 * g5 + f4 * g4 + f5x2 * g3 + f6 * g2 + f7x2 * g1 + f8 * g0 + f9x2 * g9x19;
 		i64 l9 = f0 * g9 + f1 * g8 + f2 * g7 + f3 * g6 + f4 * g5 + f5 * g4 + f6 * g3 + f7 * g2 + f8 * g1 + f9 * g0;
 
 		return Field25519.carryReduce(l0, l1, l2, l3, l4, l5, l6, l7, l8, l9);
@@ -207,8 +229,7 @@ public class Field25519 {
 		return acc;
 	}
 
-	/// Computes `self^(2^255 - 21) = self^(-1) mod p` (`0 -> 0`).
-	public Field25519 inv() {
+	private (Field25519, Field25519) pow2250() {
 		Field25519 z2 = self.sq();
 		Field25519 z9 = z2.sq().sq().mul(self);
 		Field25519 z11 = z9.mul(z2);
@@ -220,22 +241,18 @@ public class Field25519 {
 		Field25519 t5 = t4.sqN(50).mul(t4);
 		Field25519 t6 = t5.sqN(100).mul(t5);
 		Field25519 t7 = t6.sqN(50).mul(t4);
+		return (t7, z11);
+	}
+
+	/// Computes `self^(2^255 - 21) = self^(-1) mod p` (`0 -> 0`).
+	public Field25519 inv() {
+		var (t7, z11) = self.pow2250();
 		return t7.sqN(5).mul(z11);
 	}
 
 	/// Computes `self^(2^252 - 3) = self^((p - 5) / 8) mod p` for Ed25519 square roots.
 	public Field25519 pow22523() {
-		Field25519 z2 = self.sq();
-		Field25519 z9 = z2.sq().sq().mul(self);
-		Field25519 z11 = z9.mul(z2);
-		Field25519 t0 = z11.sq().mul(z9);
-		Field25519 t1 = t0.sqN(5).mul(t0);
-		Field25519 t2 = t1.sqN(10).mul(t1);
-		Field25519 t3 = t2.sqN(20).mul(t2);
-		Field25519 t4 = t3.sqN(10).mul(t1);
-		Field25519 t5 = t4.sqN(50).mul(t4);
-		Field25519 t6 = t5.sqN(100).mul(t5);
-		Field25519 t7 = t6.sqN(50).mul(t4);
+		var (t7, _) = self.pow2250();
 		return t7.sqN(2).mul(self);
 	}
 
@@ -421,8 +438,8 @@ public class Field25519 {
 	public bool isZero() {
 		MemoryRange<u8> bytes = self.toBytes();
 		u8 acc = 0;
-		for (i64 i = 0; i < 32; i += 1) {
-			acc = acc | bytes[i];
+		for b in bytes {
+			acc = acc | b;
 		}
 		return ConstantTime.isZeroU8(acc) == 1;
 	}

@@ -38,7 +38,7 @@ public class ECDSA {
 		MemoryRange<u8> v = MemoryRange.allocate<u8>(0);
 		MemoryRange<u8> kKey = MemoryRange.allocate<u8>(0);
 		try {
-			if (d.isZero() || d.compare(n) >= 0) {
+			if (d.isZero || d.compare(n) >= 0) {
 				throw InvalidKeyError("ECDSA P-256 private key must satisfy 1 <= d < n");
 			}
 			BigInt z = BigInt.fromBigEndian(hash32);
@@ -78,26 +78,24 @@ public class ECDSA {
 				BigInt rd = BigInt.zero();
 				BigInt zPlusRd = BigInt.zero();
 				try {
-					if (!k.isZero() && k.compare(n) < 0) {
+					if (!k.isZero && k.compare(n) < 0) {
 						rPt = g.scalarMult(k);
-						if (!rPt.isInfinity()) {
+						if (!rPt.isInfinity) {
 							var (ax, ay) = rPt.toAffineConstantTime();
 							rx = ax;
 							ry = ay;
 							BigInt r = rx.modReduceConstantTime(n);
-							if (!r.isZero()) {
+							if (!r.isZero) {
 								kInv = k.modPowConstantTime(nMinus2, n, 256);
 								rd = r.modMulConstantTime(d, n);
 								zPlusRd = zMod.modAddConstantTime(rd, n);
 								BigInt s = kInv.modMulConstantTime(zPlusRd, n);
-								if (!s.isZero()) {
+								if (!s.isZero) {
 									MemoryRange<u8> rOut = r.toBigEndian(32);
 									MemoryRange<u8> sOut = s.toBigEndian(32);
 									MemoryRange<u8> sig = MemoryRange.allocate<u8>(64);
-									for (i64 i = 0; i < 32; i += 1) {
-										sig[i] = rOut[i];
-										sig[32 + i] = sOut[i];
-									}
+									sig.copyRange(0, rOut, 0, 32);
+									sig.copyRange(32, sOut, 0, 32);
 									return sig;
 								}
 							}
@@ -147,7 +145,7 @@ public class ECDSA {
 		BigInt n = P256Point.order();
 		BigInt r = BigInt.fromBigEndian(signature.slice(0, 32));
 		BigInt s = BigInt.fromBigEndian(signature.slice(32, 32));
-		if (r.isZero() || r.compare(n) >= 0 || s.isZero() || s.compare(n) >= 0) {
+		if (r.isZero || r.compare(n) >= 0 || s.isZero || s.compare(n) >= 0) {
 			return false;
 		}
 		BigInt z = BigInt.fromBigEndian(hash32).mod(n);
@@ -156,7 +154,7 @@ public class ECDSA {
 		BigInt u2 = r.modMul(w, n);
 		BigInt p = P256Point.prime();
 		P256Point pt = P256Point.generator().scalarMult(u1).addPoint(q.scalarMult(u2), p);
-		if (pt.isInfinity()) {
+		if (pt.isInfinity) {
 			return false;
 		}
 		var (px, _) = pt.toAffine();

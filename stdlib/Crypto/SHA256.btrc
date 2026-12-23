@@ -1,5 +1,6 @@
 //! SHA256: FIPS 180-4 SHA-256 streaming and one-shot digest with zero-allocation `reset()`.
 
+import Library.Core.Bytes.{Bits, CodecOps};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 import Library.Crypto.Hex;
@@ -30,9 +31,10 @@ public class SHA256 implements IDigest {
 	}
 
 	/// Resets this hasher to its initial state without heap allocation.
-	public void reset() {
-		for (i64 i = 0; i < 8; i += 1) {
-			self.state[i] = sha256Iv(i);
+	@realtime public void reset() {
+		MemoryRange<u32> st = self.state;
+		for (i64 i = 0; i < st.length; i += 1) {
+			st[i] = sha256Iv(i);
 		}
 		self.blockLen = 0;
 		self.totalBytes = 0;
@@ -51,11 +53,11 @@ public class SHA256 implements IDigest {
 	private void compress(MemoryRange<u8> src, i64 offset) {
 		MemoryRange<u32> w = self.schedule;
 		for (i64 i = 0; i < 16; i += 1) {
-			w[i] = Endian.readBE32(src, offset + i * 4);
+			w[i] = CodecOps.read_u32_be(src, offset + i * 4);
 		}
 		for (i64 i = 16; i < 64; i += 1) {
-			u32 s0 = Endian.rotr32(w[i - 15], 7) ^ Endian.rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
-			u32 s1 = Endian.rotr32(w[i - 2], 17) ^ Endian.rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+			u32 s0 = Bits.rotr32(w[i - 15], 7) ^ Bits.rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+			u32 s1 = Bits.rotr32(w[i - 2], 17) ^ Bits.rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
 			w[i] = w[i - 16] + s0 + w[i - 7] + s1;
 		}
 		u32 a = self.state[0];
@@ -67,10 +69,10 @@ public class SHA256 implements IDigest {
 		u32 g = self.state[6];
 		u32 h = self.state[7];
 		for (i64 i = 0; i < 64; i += 1) {
-			u32 bigS1 = Endian.rotr32(e, 6) ^ Endian.rotr32(e, 11) ^ Endian.rotr32(e, 25);
+			u32 bigS1 = Bits.rotr32(e, 6) ^ Bits.rotr32(e, 11) ^ Bits.rotr32(e, 25);
 			u32 ch = (e & f) ^ (~e & g);
 			u32 temp1 = h + bigS1 + ch + sha256K(i) + w[i];
-			u32 bigS0 = Endian.rotr32(a, 2) ^ Endian.rotr32(a, 13) ^ Endian.rotr32(a, 22);
+			u32 bigS0 = Bits.rotr32(a, 2) ^ Bits.rotr32(a, 13) ^ Bits.rotr32(a, 22);
 			u32 maj = (a & b) ^ (a & c) ^ (b & c);
 			u32 temp2 = bigS0 + maj;
 			h = g;
@@ -101,11 +103,8 @@ public class SHA256 implements IDigest {
 		self.totalBytes += u64(len);
 		i64 pos = 0;
 		if (self.blockLen > 0) {
-			i64 need = 64 - self.blockLen;
-			i64 take = len < need ? len : need;
-			for (i64 i = 0; i < take; i += 1) {
-				self.block[self.blockLen + i] = data[i];
-			}
+			i64 take = Math.min(len, 64 - self.blockLen);
+			self.block.copyRange(self.blockLen, data, 0, take);
 			self.blockLen += take;
 			pos += take;
 			if (self.blockLen == 64) {
@@ -117,10 +116,10 @@ public class SHA256 implements IDigest {
 			self.compress(data, pos);
 			pos += 64;
 		}
-		while (pos < len) {
-			self.block[self.blockLen] = data[pos];
-			self.blockLen += 1;
-			pos += 1;
+		if (pos < len) {
+			i64 tail = len - pos;
+			self.block.copyRange(self.blockLen, data, pos, tail);
+			self.blockLen += tail;
 		}
 	}
 
@@ -138,21 +137,15 @@ public class SHA256 implements IDigest {
 		self.block[self.blockLen] = 0x80;
 		self.blockLen += 1;
 		if (self.blockLen > 56) {
-			while (self.blockLen < 64) {
-				self.block[self.blockLen] = 0;
-				self.blockLen += 1;
-			}
+			self.block.fillRange(0, self.blockLen, 64 - self.blockLen);
 			self.compress(self.block, 0);
 			self.blockLen = 0;
 		}
-		while (self.blockLen < 56) {
-			self.block[self.blockLen] = 0;
-			self.blockLen += 1;
-		}
-		Endian.writeBE64(self.block, 56, totalBits);
+		self.block.fillRange(0, self.blockLen, 56 - self.blockLen);
+		CodecOps.write_u64_be(self.block, 56, totalBits);
 		self.compress(self.block, 0);
 		for (i64 i = 0; i < 8; i += 1) {
-			Endian.writeBE32(out, i * 4, self.state[i]);
+			CodecOps.write_u32_be(out, i * 4, self.state[i]);
 		}
 		self.reset();
 	}

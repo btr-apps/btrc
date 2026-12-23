@@ -1,5 +1,6 @@
 //! ScriptExprCompiler: Pratt expression parser and bytecode compiler driven by `TokenTable`.
 
+import Library.Core.Bytes.Ascii;
 import Library.Scripting.OpcodeTable;
 import Library.Scripting.ScriptBytecode;
 import Library.Scripting.ScriptError;
@@ -9,7 +10,7 @@ import Library.Scripting.TokenTable;
 
 /// Pratt expression parser and bytecode emitter driven by `TokenTable` precedences.
 public class ScriptExprCompiler {
-	private static bool isAssignOp(ScriptTokenKind kind) {
+	@inline @realtime private static bool isAssignOp(ScriptTokenKind kind) {
 		switch (kind) {
 			case ScriptTokenKind.Assign:
 				return true;
@@ -26,7 +27,7 @@ public class ScriptExprCompiler {
 		}
 	}
 
-	private static ScriptOpcode compoundOpcode(ScriptTokenKind kind) {
+	@inline @realtime private static ScriptOpcode compoundOpcode(ScriptTokenKind kind) {
 		switch (kind) {
 			case ScriptTokenKind.PlusAssign:
 				return ScriptOpcode.Add;
@@ -43,19 +44,13 @@ public class ScriptExprCompiler {
 		string text = tok.text;
 		if (text.startsWith("0x") || text.startsWith("0X")) {
 			u64 acc = 0;
-			u64 maxI64 = 9223372036854775807;
+			u64 maxI64 = u64(I64_MAX);
 			for (i64 i = 2; i < text.length; i += 1) {
-				u8 ch = text.byteAt(i);
-				u64 d = 0;
-				if (ch >= 48 && ch <= 57) {
-					d = u64(ch - 48);
-				} else {
-					if (ch >= 97 && ch <= 102) {
-						d = u64(ch - 87);
-					} else {
-						d = u64(ch - 55);
-					}
+				i32 nib = Ascii.hexNibble(text.byteAt(i));
+				if (nib < 0) {
+					throw ScriptCompileError(f"invalid hexadecimal literal '{text}'", tok.line, tok.column);
 				}
+				u64 d = u64(nib);
 				if (acc > (maxI64 - d) >> 4) {
 					throw ScriptCompileError(f"hexadecimal integer literal overflow '{text}'", tok.line, tok.column);
 				}
@@ -96,9 +91,9 @@ public class ScriptExprCompiler {
 	public static void compileLambdaBody(ScriptCompileState st, string name, Vector<string> params, bool isBlockBody, i64 line, i64 col) {
 		i64 fnIdx = st.pushFunction(name);
 		st.beginScope();
-		for (i64 i = 0; i < params.length; i += 1) {
-			st.current.fn.params.push(params[i]);
-			st.addLocal(params[i], line, col);
+		for p in params {
+			st.current.fn.params.push(p);
+			st.addLocal(p, line, col);
 		}
 		if (isBlockBody) {
 			Function<void(ScriptCompileState)>? blockFn = st.compileBlockFn;
@@ -117,7 +112,7 @@ public class ScriptExprCompiler {
 		st.emit(ScriptOpcode.MakeClosure, fnIdx, 0, line);
 	}
 
-	private static ScriptOpcode? binaryOpcode(ScriptTokenKind kind) {
+	@inline @realtime private static ScriptOpcode? binaryOpcode(ScriptTokenKind kind) {
 		switch (kind) {
 			case ScriptTokenKind.Plus:
 				return ScriptOpcode.Add;
@@ -161,24 +156,20 @@ public class ScriptExprCompiler {
 	private static void emitVarGet(ScriptCompileState st, i64 localSlot, i64 upSlot, i64 globalConst, i64 line) {
 		if (localSlot >= 0) {
 			st.emit(ScriptOpcode.GetLocal, localSlot, 0, line);
+		} else if (upSlot >= 0) {
+			st.emit(ScriptOpcode.GetUpvalue, upSlot, 0, line);
 		} else {
-			if (upSlot >= 0) {
-				st.emit(ScriptOpcode.GetUpvalue, upSlot, 0, line);
-			} else {
-				st.emit(ScriptOpcode.GetGlobal, globalConst, 0, line);
-			}
+			st.emit(ScriptOpcode.GetGlobal, globalConst, 0, line);
 		}
 	}
 
 	private static void emitVarSet(ScriptCompileState st, i64 localSlot, i64 upSlot, i64 globalConst, i64 line) {
 		if (localSlot >= 0) {
 			st.emit(ScriptOpcode.SetLocal, localSlot, 0, line);
+		} else if (upSlot >= 0) {
+			st.emit(ScriptOpcode.SetUpvalue, upSlot, 0, line);
 		} else {
-			if (upSlot >= 0) {
-				st.emit(ScriptOpcode.SetUpvalue, upSlot, 0, line);
-			} else {
-				st.emit(ScriptOpcode.SetGlobal, globalConst, 0, line);
-			}
+			st.emit(ScriptOpcode.SetGlobal, globalConst, 0, line);
 		}
 	}
 

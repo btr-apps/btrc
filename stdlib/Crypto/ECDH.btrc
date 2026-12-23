@@ -44,13 +44,11 @@ public class P256Point {
 	}
 
 	/// Whether this point is the point at infinity.
-	public bool isInfinity() {
-		return self.z.isZero();
-	}
+	@inline @realtime public bool isInfinity { get => self.z.isZero; }
 
 	/// Converts this homogeneous projective point `(X : Y : Z)` to affine `(X/Z, Y/Z)` in constant time.
 	public (BigInt, BigInt) toAffineConstantTime() {
-		if (self.z.isZero()) {
+		if (self.z.isZero) {
 			throw InvalidKeyError("cannot convert point at infinity to affine coordinates");
 		}
 		BigInt p = P256Point.prime();
@@ -63,7 +61,7 @@ public class P256Point {
 	}
 
 	/// Wipes projective coordinates in place.
-	public void wipe() {
+	@noThrow public void wipe() {
 		self.x.wipe();
 		self.y.wipe();
 		self.z.wipe();
@@ -240,10 +238,8 @@ public class P256Point {
 		MemoryRange<u8> yb = ay.toBigEndian(32);
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(65);
 		out[0] = 0x04;
-		for (i64 i = 0; i < 32; i += 1) {
-			out[1 + i] = xb[i];
-			out[33 + i] = yb[i];
-		}
+		out.copyRange(1, xb, 0, 32);
+		out.copyRange(33, yb, 0, 32);
 		return out;
 	}
 
@@ -269,7 +265,7 @@ public class ECDH {
 		}
 		BigInt d = BigInt.fromBigEndian(privateKey);
 		BigInt n = P256Point.order();
-		if (d.isZero() || d.compare(n) >= 0) {
+		if (d.isZero || d.compare(n) >= 0) {
 			d.wipe();
 			throw InvalidKeyError("P-256 private key scalar must satisfy 1 <= d < n");
 		}
@@ -295,7 +291,7 @@ public class ECDH {
 		try {
 			P256Point peer = P256Point.decodeUncompressed(peerPublicKey);
 			shared = peer.scalarMult(d);
-			if (shared.isInfinity()) {
+			if (shared.isInfinity) {
 				throw InvalidKeyError("P-256 ECDH produced point at infinity");
 			}
 			var (ax, ay) = shared.toAffineConstantTime();
@@ -316,7 +312,7 @@ public class ECDH {
 		for (i64 attempt = 0; attempt < 256; attempt += 1) {
 			MemoryRange<u8> priv = SystemRandom.bytes(32);
 			BigInt d = BigInt.fromBigEndian(priv);
-			if (!d.isZero() && d.compare(n) < 0) {
+			if (!d.isZero && d.compare(n) < 0) {
 				MemoryRange<u8> pub = P256Point.generator().scalarMult(d).encodeUncompressed();
 				d.wipe();
 				return (priv, pub);

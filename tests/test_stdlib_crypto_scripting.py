@@ -373,7 +373,7 @@ void main() {
             "6ed68eccf14ed8d1dfc0893fbdd6ad15714c48bcb2a840a9d367c8d210e5c296"
         )
         lines = self._run(["Library.Core", "Library.Crypto"], f"""
-import Library.Crypto.{{BigInt, Channel, ConstantTime, ECDH, ECDSA, Ed25519, Errors, Hex, Keys, RSA, SystemRandom, X25519}};
+import Library.Crypto.{{BigInt, Channel, ConstantTime, ECDH, ECDSA, Ed25519, Errors, Field25519, Hex, Keys, RSA, SystemRandom, X25519}};
 
 void main() {{
 	// 1. RFC 7748 X25519 §5.2 & §6.1 + all-zero low-order rejection
@@ -457,13 +457,23 @@ void main() {{
 	// 5. SystemRandom entropy uniqueness + Keys + SecureChannel (@closes)
 	MemoryRange<u8> r1 = SystemRandom.bytes(32);
 	MemoryRange<u8> r2 = SystemRandom.bytes(32);
-	Console.print(!ConstantTime.equals(r1, r2));
+	bool rngU64Ok = SystemRandom.nextU64() != SystemRandom.nextU64();
+	Console.print(!ConstantTime.equals(r1, r2) && rngU64Ok);
+
+	BigInt biA = BigInt.fromU64(100);
+	BigInt biB = BigInt.fromU64(37);
+	bool biOpsOk = biB < biA && (biA + biB) == BigInt.fromU64(137) && (biA - biB) == BigInt.fromU64(63) && (biA * biB) == BigInt.fromU64(3700) && (biA % biB) == BigInt.fromU64(26);
+	Field25519 fA = Field25519.fromSmall(12);
+	Field25519 fB = Field25519.fromSmall(5);
+	bool fOpsOk = (fA + fB) == Field25519.fromSmall(17) && (fA - fB) == Field25519.fromSmall(7) && (fA * fB) == Field25519.fromSmall(60) && (fA + (-fA)) == Field25519.zero();
 
 	SigningKey sk = SigningKey.generate();
 	TrustedKeys ring = TrustedKeys();
 	ring.add("prod", sk.publicKey());
+	PublicKey? lookedUp = ring["prod"];
+	bool ringOk = lookedUp != null && lookedUp == sk.publicKey() && ring.contains(sk.publicKey());
 	MemoryRange<u8> ks = sk.sign("artifact".toBytes());
-	Console.print(ring.verifyAny("artifact".toBytes(), ks) || "none");
+	Console.print(biOpsOk && fOpsOk && ringOk ? (ring.verifyAny("artifact".toBytes(), ks) || "none") : "fail");
 
 	SecureChannel chA = SecureChannel.createInitiator(sharedAB);
 	try {{
@@ -540,7 +550,7 @@ import Library.Crypto.Channel;
 void main() {
 	MemoryRange<u8> key = MemoryRange.allocate<u8>(32);
 	SecureChannel leaked = SecureChannel.createInitiator(key);
-	Console.print(leaked.isClosed());
+	Console.print(leaked.isClosed);
 }
 """)
         self.assertTrue(any("E0141" in d for d in diags), diags)
@@ -724,7 +734,10 @@ void main() {
 	Console.print(printed.length == 1 ? printed[0] : "wrong");
 
 	CompiledScript cs = eng.compile("1 + 2");
-	Console.print(cs.disassemble().contains("ADD"));
+	ScriptValue sumVal = eng.run(cs);
+	bool propsOk = sumVal.isInt && sumVal.isTruthy && !sumVal.isNull && eng.instructionsUsed > 0;
+	string extraBuiltins = eng.eval("let arr = [3, 1, 2]; let last = pop(arr); str(abs(-7)) + \":\" + str(min(4, 2)) + \":\" + str(max(4, 2)) + \":\" + str(last) + \":\" + str(contains(arr, 1)) + \":\" + str(len(keys({a:1,b:2}))) + \":\" + str(len(values({a:1,b:2}))) + \":\" + str(len(range(3)))").toString();
+	Console.print(cs.disassemble().contains("ADD") && propsOk && extraBuiltins == "7:2:4:2:true:2:2:3");
 }
 """)
         expected = [
@@ -900,9 +913,9 @@ void main() {
 	bool badCallMax = false;
 	try { CompiledFunction f = CompiledFunction("b"); f.chunk.emit(ScriptOpcode.LoadNull, 0, 0, 1); f.chunk.emit(ScriptOpcode.Call, 9223372036854775807, 0, 1); Vector<CompiledFunction> fs = Vector<CompiledFunction>(); fs.push(f); vm.run(CompiledScript(fs)); } catch (ScriptRuntimeError e) { badCallMax = true; }
 	bool badEntryCap = false;
-	try { CompiledFunction f = CompiledFunction("b"); f.captureSlots.push(0); f.captureIsLocal.push(true); Vector<CompiledFunction> fs = Vector<CompiledFunction>(); fs.push(f); vm.run(CompiledScript(fs)); } catch (ScriptRuntimeError e) { badEntryCap = true; }
+	try { CompiledFunction f = CompiledFunction("b"); f.captures.push((0, true)); Vector<CompiledFunction> fs = Vector<CompiledFunction>(); fs.push(f); vm.run(CompiledScript(fs)); } catch (ScriptRuntimeError e) { badEntryCap = true; }
 	bool badFwdCap = false;
-	try { CompiledFunction f0 = CompiledFunction("e"); f0.chunk.emit(ScriptOpcode.MakeClosure, 1, 0, 1); CompiledFunction f1 = CompiledFunction("c"); f1.captureSlots.push(0); Vector<CompiledFunction> fs = Vector<CompiledFunction>(); fs.push(f0); fs.push(f1); vm.run(CompiledScript(fs)); } catch (ScriptRuntimeError e) { badFwdCap = true; }
+	try { CompiledFunction f0 = CompiledFunction("e"); f0.chunk.emit(ScriptOpcode.MakeClosure, 1, 0, 1); CompiledFunction f1 = CompiledFunction("c"); f1.captures.push((0, true)); Vector<CompiledFunction> fs = Vector<CompiledFunction>(); fs.push(f0); fs.push(f1); vm.run(CompiledScript(fs)); } catch (ScriptRuntimeError e) { badFwdCap = true; }
 	// Fall-off-the-end callee with dangling PushTry must unwind tryHandlers cleanly so caller Throw does not jump into dead callee!
 	bool fallOffOk = false;
 	try {

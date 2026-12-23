@@ -1,7 +1,7 @@
 //! PBKDF2: RFC 2898 / RFC 6070 password-based key derivation function using HMAC.
 
+import Library.Core.Bytes.CodecOps;
 import Library.Crypto.ConstantTime;
-import Library.Crypto.Digest;
 import Library.Crypto.Errors;
 import Library.Crypto.HMAC;
 
@@ -28,14 +28,12 @@ public class PBKDF2 {
 		try {
 			i64 written = 0;
 			for (i64 b = 1; b <= blockCount; b += 1) {
-				Endian.writeBE32(intBlock, 0, u32(b));
+				CodecOps.write_u32_be(intBlock, 0, u32(b));
 				mac.reset();
 				mac.update(salt);
 				mac.update(intBlock);
 				u = mac.finish();
-				for (i64 i = 0; i < hLen; i += 1) {
-					acc[i] = u[i];
-				}
+				acc.copyFrom(u);
 				for (i64 iter = 2; iter <= iterations; iter += 1) {
 					mac.reset();
 					mac.update(u);
@@ -48,13 +46,8 @@ public class PBKDF2 {
 				}
 				ConstantTime.wipe(u);
 				u = MemoryRange.allocate<u8>(0);
-				i64 take = dkLen - written;
-				if (take > hLen) {
-					take = hLen;
-				}
-				for (i64 i = 0; i < take; i += 1) {
-					dk[written + i] = acc[i];
-				}
+				i64 take = Math.min(dkLen - written, hLen);
+				dk.copyRange(written, acc, 0, take);
 				written += take;
 			}
 			return dk;

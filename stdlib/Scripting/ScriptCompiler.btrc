@@ -132,11 +132,11 @@ public class ScriptCompiler {
 		st.emit(ScriptOpcode.Jump, loopStart, 0, kw.line);
 		i64 afterLoop = st.current.fn.chunk.length;
 		st.current.fn.chunk.patchA(exitJump, afterLoop);
-		for (i64 i = 0; i < loop.breakJumps.length; i += 1) {
-			st.current.fn.chunk.patchA(loop.breakJumps[i], afterLoop);
+		for jmp in loop.breakJumps {
+			st.current.fn.chunk.patchA(jmp, afterLoop);
 		}
-		for (i64 i = 0; i < loop.continueJumps.length; i += 1) {
-			st.current.fn.chunk.patchA(loop.continueJumps[i], loopStart);
+		for jmp in loop.continueJumps {
+			st.current.fn.chunk.patchA(jmp, loopStart);
 		}
 	}
 
@@ -191,11 +191,11 @@ public class ScriptCompiler {
 
 			i64 afterLoop = st.current.fn.chunk.length;
 			st.current.fn.chunk.patchA(exitJump, afterLoop);
-			for (i64 i = 0; i < loop.breakJumps.length; i += 1) {
-				st.current.fn.chunk.patchA(loop.breakJumps[i], afterLoop);
+			for jmp in loop.breakJumps {
+				st.current.fn.chunk.patchA(jmp, afterLoop);
 			}
-			for (i64 i = 0; i < loop.continueJumps.length; i += 1) {
-				st.current.fn.chunk.patchA(loop.continueJumps[i], stepStart);
+			for jmp in loop.continueJumps {
+				st.current.fn.chunk.patchA(jmp, stepStart);
 			}
 			st.endScope();
 			return;
@@ -236,11 +236,11 @@ public class ScriptCompiler {
 		if (exitJump >= 0) {
 			st.current.fn.chunk.patchA(exitJump, afterLoop);
 		}
-		for (i64 i = 0; i < loop.breakJumps.length; i += 1) {
-			st.current.fn.chunk.patchA(loop.breakJumps[i], afterLoop);
+		for jmp in loop.breakJumps {
+			st.current.fn.chunk.patchA(jmp, afterLoop);
 		}
-		for (i64 i = 0; i < loop.continueJumps.length; i += 1) {
-			st.current.fn.chunk.patchA(loop.continueJumps[i], stepStart);
+		for jmp in loop.continueJumps {
+			st.current.fn.chunk.patchA(jmp, stepStart);
 		}
 		st.endScope();
 	}

@@ -97,7 +97,7 @@ public class HMAC {
 	}
 
 	/// Output MAC length in bytes.
-	public i64 tagSize() {
+	@inline @realtime public i64 tagSize() {
 		return self.inner.digestSize();
 	}
 

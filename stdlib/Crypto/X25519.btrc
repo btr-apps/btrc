@@ -16,54 +16,57 @@ public class X25519 {
 			throw InvalidKeyError("X25519 u-coordinate must be 32 bytes");
 		}
 		MemoryRange<u8> k = MemoryRange.allocate<u8>(32);
-		k.copyFrom(scalar);
-		k[0] = k[0] & 248;
-		k[31] = (k[31] & 127) | 64;
+		try {
+			k.copyFrom(scalar);
+			k[0] = k[0] & 0xF8;
+			k[31] = (k[31] & 0x7F) | 0x40;
 
-		Field25519 x1 = Field25519.fromBytes(uCoord);
-		Field25519 x2 = Field25519.one();
-		Field25519 z2 = Field25519.zero();
-		Field25519 x3 = x1;
-		Field25519 z3 = Field25519.one();
-		i64 swap = 0;
+			Field25519 x1 = Field25519.fromBytes(uCoord);
+			Field25519 x2 = Field25519.one();
+			Field25519 z2 = Field25519.zero();
+			Field25519 x3 = x1;
+			Field25519 z3 = Field25519.one();
+			i64 swap = 0;
 
-		for (i64 t = 254; t >= 0; t -= 1) {
-			i64 kt = i64((k[t >> 3] >> u8(t & 7)) & 1);
-			swap = swap ^ kt;
-			var (nx2, nx3) = Field25519.cswap(swap, x2, x3);
-			var (nz2, nz3) = Field25519.cswap(swap, z2, z3);
-			x2 = nx2;
-			x3 = nx3;
-			z2 = nz2;
-			z3 = nz3;
-			swap = kt;
+			for (i64 t = 254; t >= 0; t -= 1) {
+				i64 kt = i64((k[t >> 3] >> u8(t & 7)) & 1);
+				swap = swap ^ kt;
+				var (nx2, nx3) = Field25519.cswap(swap, x2, x3);
+				var (nz2, nz3) = Field25519.cswap(swap, z2, z3);
+				x2 = nx2;
+				x3 = nx3;
+				z2 = nz2;
+				z3 = nz3;
+				swap = kt;
 
-			Field25519 a = x2.add(z2);
-			Field25519 aa = a.sq();
-			Field25519 b = x2.sub(z2);
-			Field25519 bb = b.sq();
-			Field25519 e = aa.sub(bb);
-			Field25519 c = x3.add(z3);
-			Field25519 d = x3.sub(z3);
-			Field25519 da = d.mul(a);
-			Field25519 cb = c.mul(b);
-			x3 = da.add(cb).sq();
-			z3 = x1.mul(da.sub(cb).sq());
-			x2 = aa.mul(bb);
-			z2 = e.mul(aa.add(e.mul121665()));
+				Field25519 a = x2.add(z2);
+				Field25519 aa = a.sq();
+				Field25519 b = x2.sub(z2);
+				Field25519 bb = b.sq();
+				Field25519 e = aa.sub(bb);
+				Field25519 c = x3.add(z3);
+				Field25519 d = x3.sub(z3);
+				Field25519 da = d.mul(a);
+				Field25519 cb = c.mul(b);
+				x3 = da.add(cb).sq();
+				z3 = x1.mul(da.sub(cb).sq());
+				x2 = aa.mul(bb);
+				z2 = e.mul(aa.add(e.mul121665()));
+			}
+			var (fx2, _) = Field25519.cswap(swap, x2, x3);
+			var (fz2, _) = Field25519.cswap(swap, z2, z3);
+			return fx2.mul(fz2.inv()).toBytes();
+		} finally {
+			ConstantTime.wipe(k);
 		}
-		var (fx2, _) = Field25519.cswap(swap, x2, x3);
-		var (fz2, _) = Field25519.cswap(swap, z2, z3);
-		ConstantTime.wipe(k);
-		return fx2.mul(fz2.inv()).toBytes();
 	}
 
 	/// Computes the X25519 shared secret and rejects all-zero low-order peer points with `InvalidKeyError`.
 	public static MemoryRange<u8> scalarMult(MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey) {
 		MemoryRange<u8> shared = X25519.scalarMultRaw(privateKey, peerPublicKey);
 		u8 acc = 0;
-		for (i64 i = 0; i < 32; i += 1) {
-			acc = acc | shared[i];
+		for b in shared {
+			acc = acc | b;
 		}
 		if (ConstantTime.isZeroU8(acc) == 1) {
 			ConstantTime.wipe(shared);
