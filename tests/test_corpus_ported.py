@@ -607,6 +607,38 @@ void main() {
 """, deps=("Library.Core", "Library.System"))
         self.assertEqual(lines, ["true"])
 
+    def test_core_sin_eating_helpers(self):
+        lines = _run("""
+import Library.Core.Bytes.{Ascii, CodecOps};
+import Library.Core.Data.JSON;
+import Library.Core.Math;
+
+void main() {
+	MemoryRange<u8> a = MemoryRange.allocate<u8>(8);
+	a.fillRange(7, 2, 4);
+	MemoryRange<u8> b = MemoryRange.allocate<u8>(8);
+	b.copyRange(1, a, 2, 4);
+	// Overlapping self-copy forward (dst > src)
+	b.copyRange(2, b, 1, 4);
+	bool rangeOk = a[1] == 0 && a[2] == 7 && a[5] == 7 && a[6] == 0
+		&& b[1] == 7 && b[2] == 7 && b[5] == 7 && !b.tryCopyRange(6, a, 0, 4);
+	bool ascOk = Ascii.hexNibble('a') == 10 && Ascii.hexNibble('F') == 15 && Ascii.hexNibble('9') == 9
+		&& Ascii.hexNibble('z') == -1 && Ascii.isSpace('\\t') && Ascii.toLowerByte('Z') == 'z'
+		&& I64_MAX == 9223372036854775807 && I64_MIN == -9223372036854775808;
+	u16 subH = CodecOps.f32ToF16Bits(Math.f32FromBits(0x33400000));
+	u16 oneH = CodecOps.f32ToF16Bits(1.5);
+	u16 bf = CodecOps.f32ToBf16Bits(-2.5);
+	bool f16Ok = subH == 0x0001 && Math.absFloat(f64(CodecOps.f16BitsToF32(oneH)) - 1.5) < 1e-6
+		&& Math.absFloat(f64(CodecOps.bf16BitsToF32(bf)) + 2.5) < 1e-6;
+	JSONValue jv = JSON.parse("{\\"k\\": \\"hi\\", \\"n\\": 42}");
+	Map<string, JSONValue>? obj = JSON.asObject(jv);
+	bool jsonOk = obj != null && JSON.asString(obj.get("k") || JSONValue.Null) == "hi"
+		&& JSON.asInt(obj.get("n") || JSONValue.Null) == 42;
+	Console.print(rangeOk && ascOk && f16Ok && jsonOk);
+}
+""", deps=("Library.Core",))
+        self.assertEqual(lines, ["true"])
+
 
 if __name__ == "__main__":
     unittest.main()

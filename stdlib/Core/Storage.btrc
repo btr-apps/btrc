@@ -66,4 +66,14 @@ class Storage<T> implements IStoragePin {
 			self.count = 0;
 		}
 	}
+
+	/// Allocates a `Storage<T>` with `count` slots initialized to `value`.
+	static Storage<T> filled(i64 count, T value) {
+		Storage<T> s = Storage<T>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			Memory.initialize(s.start, i, value);
+		}
+		s.count = count;
+		return s;
+	}
 }

@@ -464,4 +464,66 @@ public class JSON {
 				sb.appendByte(125);
 		}
 	}
+
+	/// Extracts the `string` payload from a `JSONValue.Text`, or `null` for any other variant.
+	@noThrow public static string? asString(JSONValue value) {
+		switch (value) {
+			case JSONValue.Text(s):
+				return s;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts the `bool` payload from a `JSONValue.Bool`, or `null` for any other variant.
+	@noThrow public static bool? asBool(JSONValue value) {
+		switch (value) {
+			case JSONValue.Bool(b):
+				return b;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts the `i64` payload from a `JSONValue.Int`, or `null` for any other variant.
+	@noThrow public static i64? asInt(JSONValue value) {
+		switch (value) {
+			case JSONValue.Int(i):
+				return i;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts a numeric `f64` from `JSONValue.Number` or `JSONValue.Int`, or `null` otherwise.
+	@noThrow public static f64? asNumber(JSONValue value) {
+		switch (value) {
+			case JSONValue.Number(n):
+				return n;
+			case JSONValue.Int(i):
+				return f64(i);
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts the `Vector<JSONValue>` payload from `JSONValue.Array`, or `null` otherwise.
+	@noThrow public static Vector<JSONValue>? asArray(JSONValue value) {
+		switch (value) {
+			case JSONValue.Array(items):
+				return items;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts the `Map<string, JSONValue>` payload from `JSONValue.Object`, or `null` otherwise.
+	@noThrow public static Map<string, JSONValue>? asObject(JSONValue value) {
+		switch (value) {
+			case JSONValue.Object(fields):
+				return fields;
+			default:
+				return null;
+		}
+	}
 }

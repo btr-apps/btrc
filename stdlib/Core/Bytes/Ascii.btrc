@@ -1,0 +1,69 @@
+//! Ascii: numeric limit constants and `@realtime` ASCII classification/hex helpers.
+
+/// Maximum value of `i64` (`2^63 - 1`).
+public const i64 I64_MAX = 9223372036854775807;
+
+/// Minimum value of `i64` (`-2^63`).
+public const i64 I64_MIN = -9223372036854775808;
+
+/// Maximum value of `i32` (`2^31 - 1`).
+public const i32 I32_MAX = 2147483647;
+
+/// Minimum value of `i32` (`-2^31`).
+public const i32 I32_MIN = -2147483648;
+
+/// Maximum value of `u32` (`2^32 - 1`).
+public const u32 U32_MAX = 4294967295;
+
+/// Maximum value of `u64` (`2^64 - 1`).
+public const u64 U64_MAX = 18446744073709551615;
+
+/// Pure `@realtime` ASCII character predicates and hex decoding helpers.
+public class Ascii {
+	/// Decodes one ASCII hex digit byte (`'0'..'9'`, `'A'..'F'`, `'a'..'f'`) to `0..15`, or `-1` if invalid.
+	@inline @realtime public static i32 hexNibble(u8 ch) {
+		if (ch >= '0' && ch <= '9') {
+			return i32(ch - '0');
+		} else if (ch >= 'A' && ch <= 'F') {
+			return i32(ch - 'A') + 10;
+		} else if (ch >= 'a' && ch <= 'f') {
+			return i32(ch - 'a') + 10;
+		}
+		return -1;
+	}
+
+	/// Whether `ch` is an ASCII whitespace byte (`' '`, `'\t'`, `'\n'`, `'\r'`).
+	@inline @realtime public static bool isSpace(u8 ch) {
+		return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r';
+	}
+
+	/// Whether `ch` is an ASCII decimal digit (`'0'..'9'`).
+	@inline @realtime public static bool isDigit(u8 ch) {
+		return ch >= '0' && ch <= '9';
+	}
+
+	/// Whether `ch` is an ASCII hexadecimal digit.
+	@inline @realtime public static bool isHexDigit(u8 ch) {
+		return Ascii.hexNibble(ch) >= 0;
+	}
+
+	/// Whether `ch` is an ASCII letter (`'A'..'Z'` or `'a'..'z'`).
+	@inline @realtime public static bool isAlpha(u8 ch) {
+		return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+	}
+
+	/// Whether `ch` is an ASCII letter or decimal digit.
+	@inline @realtime public static bool isAlphaNum(u8 ch) {
+		return Ascii.isAlpha(ch) || Ascii.isDigit(ch);
+	}
+
+	/// Converts `'A'..'Z'` to lowercase; returns other bytes unchanged.
+	@inline @realtime public static u8 toLowerByte(u8 ch) {
+		return (ch >= 'A' && ch <= 'Z') ? ch + 32 : ch;
+	}
+
+	/// Converts `'a'..'z'` to uppercase; returns other bytes unchanged.
+	@inline @realtime public static u8 toUpperByte(u8 ch) {
+		return (ch >= 'a' && ch <= 'z') ? ch - 32 : ch;
+	}
+}

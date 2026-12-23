@@ -100,31 +100,73 @@ public class MemoryRange<T> implements IIterable<T> {
 	}
 
 	/// Fills every slot of this range with `value`.
-	public void fill(T value) {
+	@realtime public void fill(T value) {
 		for (i64 i = 0; i < self.count; i += 1) {
 			@storeElement(self.rangeAddr, i, value);
 		}
 	}
 
-	/// Copies elements from `source` into this range (up to the shorter length), safe for overlapping slices.
-	public void copyFrom(MemoryRange<T> source) {
-		i64 n = Math.min(self.count, source.count);
-		if (n <= 0) {
-			return;
+	/// Fills `count` elements starting at `offset` with `value`, returning `false` without throwing if out of range.
+	@realtime public bool tryFillRange(T value, i64 offset, i64 count) {
+		if (offset < 0 || count < 0 || offset > self.count || self.count - offset < count) {
+			return false;
 		}
-		u64 dstAddr = @addressInt(self.rangeAddr);
-		u64 srcAddr = @addressInt(source.rangeAddr);
-		u64 byteLen = u64(n) * u64(@sizeOf<T>());
+		for (i64 i = 0; i < count; i += 1) {
+			@storeElement(self.rangeAddr, offset + i, value);
+		}
+		return true;
+	}
+
+	/// Fills `count` elements starting at `offset` with `value`, throwing `IndexError` if out of range.
+	public void fillRange(T value, i64 offset, i64 count) {
+		if (!self.tryFillRange(value, offset, count)) {
+			throw IndexError(offset < 0 ? offset : offset + count, self.count);
+		}
+	}
+
+	/// Copies `count` elements from `source[srcOffset..]` into `self[dstOffset..]`, safe for overlapping slices.
+	/// Returns `false` without throwing if either range is out of bounds.
+	@realtime public bool tryCopyRange(i64 dstOffset, MemoryRange<T> source, i64 srcOffset, i64 count) {
+		if (dstOffset < 0 || srcOffset < 0 || count < 0) {
+			return false;
+		}
+		if (dstOffset > self.count || self.count - dstOffset < count) {
+			return false;
+		}
+		if (srcOffset > source.count || source.count - srcOffset < count) {
+			return false;
+		}
+		if (count == 0) {
+			return true;
+		}
+		u64 elemSize = u64(@sizeOf<T>());
+		u64 dstAddr = @addressInt(self.rangeAddr) + u64(dstOffset) * elemSize;
+		u64 srcAddr = @addressInt(source.rangeAddr) + u64(srcOffset) * elemSize;
+		u64 byteLen = u64(count) * elemSize;
 		bool reverse = dstAddr > srcAddr && (dstAddr - srcAddr) < byteLen;
 		if (reverse) {
-			for (i64 i = n - 1; i >= 0; i -= 1) {
-				@storeElement(self.rangeAddr, i, @loadElement(source.rangeAddr, i));
+			for (i64 i = count - 1; i >= 0; i -= 1) {
+				@storeElement(self.rangeAddr, dstOffset + i, @loadElement(source.rangeAddr, srcOffset + i));
 			}
 		} else {
-			for (i64 i = 0; i < n; i += 1) {
-				@storeElement(self.rangeAddr, i, @loadElement(source.rangeAddr, i));
+			for (i64 i = 0; i < count; i += 1) {
+				@storeElement(self.rangeAddr, dstOffset + i, @loadElement(source.rangeAddr, srcOffset + i));
 			}
 		}
+		return true;
+	}
+
+	/// Copies `count` elements from `source[srcOffset..]` into `self[dstOffset..]`, throwing `IndexError` if out of range.
+	public void copyRange(i64 dstOffset, MemoryRange<T> source, i64 srcOffset, i64 count) {
+		if (!self.tryCopyRange(dstOffset, source, srcOffset, count)) {
+			throw IndexError(dstOffset < 0 ? dstOffset : count, self.count);
+		}
+	}
+
+	/// Copies elements from `source` into this range (up to the shorter length), safe for overlapping slices.
+	@realtime public void copyFrom(MemoryRange<T> source) {
+		i64 n = Math.min(self.count, source.count);
+		self.tryCopyRange(0, source, 0, n);
 	}
 
 	/// Zero-copy byte view over numeric scalar elements (excludes `bool`), keeping the underlying storage pinned.
