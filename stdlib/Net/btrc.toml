@@ -16,6 +16,23 @@ schema = ["@Library.Core:tables/binary_codec.btrd", "tables/dns_headers.btrd"]
 template = "@Library.Core:tables/binary_codec_emit.btrd"
 
 [[generate]]
+module = "Library.Net.TlsWireTable"
+schema = ["tables/tls_wire.btrd"]
+template = "tables/tls_wire_emit.btrd"
+
+[[generate]]
+module = "Library.Net.HttpTransportBackend"
+os = ["macos", "ios", "ipados", "linux", "android"]
+schema = ["tables/net_backend.btrd"]
+template = "tables/http_transport_posix.btrd"
+
+[[generate]]
+module = "Library.Net.HttpTransportBackend"
+os = ["windows", "web"]
+schema = ["tables/net_backend.btrd"]
+template = "tables/http_transport_fallback.btrd"
+
+[[generate]]
 module = "Library.Net.UnixSocketHooks"
 os = ["macos", "ios", "ipados"]
 schema = ["tables/net_backend.btrd"]
@@ -48,6 +65,9 @@ modules = [
 	"Udp.btrc",
 	"Dns.btrc",
 	"PosixUnixSocket.btrc",
+	"TrustStore.btrc",
+	"Tls.btrc",
+	"HttpTransportPosix.btrc",
 ]
 
 [[platform.modules]]
@@ -60,7 +80,7 @@ modules = ["UnixOsLinux.btrc"]
 
 [[platform.modules]]
 os = ["windows", "web"]
-modules = ["FallbackUnixSocket.btrc"]
+modules = ["FallbackUnixSocket.btrc", "HttpTransportFallback.btrc"]
 
 [[native.bindings]]
 module = "Library.Net.RawNet"

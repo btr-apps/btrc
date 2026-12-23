@@ -1,0 +1,177 @@
+//! Canonical RFC 8446 TLS 1.3 wire protocol registries (record types, handshakes, ciphers, groups, signatures, extensions, alerts).
+
+@schema(
+	fields = "code, label",
+	required = "code, label",
+	types = "code:num, label:text"
+)
+schema tls_content_type;
+
+@row("tls_content_type", code = 20, label = "change_cipher_spec")
+row ChangeCipherSpec;
+@row("tls_content_type", code = 21, label = "alert")
+row Alert;
+@row("tls_content_type", code = 22, label = "handshake")
+row Handshake;
+@row("tls_content_type", code = 23, label = "application_data")
+row ApplicationData;
+
+@schema(
+	fields = "code, label",
+	required = "code, label",
+	types = "code:num, label:text"
+)
+schema tls_handshake_type;
+
+@row("tls_handshake_type", code = 1, label = "client_hello")
+row ClientHello;
+@row("tls_handshake_type", code = 2, label = "server_hello")
+row ServerHello;
+@row("tls_handshake_type", code = 4, label = "new_session_ticket")
+row NewSessionTicket;
+@row("tls_handshake_type", code = 5, label = "end_of_early_data")
+row EndOfEarlyData;
+@row("tls_handshake_type", code = 8, label = "encrypted_extensions")
+row EncryptedExtensions;
+@row("tls_handshake_type", code = 11, label = "certificate")
+row Certificate;
+@row("tls_handshake_type", code = 13, label = "certificate_request")
+row CertificateRequest;
+@row("tls_handshake_type", code = 15, label = "certificate_verify")
+row CertificateVerify;
+@row("tls_handshake_type", code = 20, label = "finished")
+row Finished;
+@row("tls_handshake_type", code = 24, label = "key_update")
+row KeyUpdate;
+@row("tls_handshake_type", code = 254, label = "message_hash")
+row MessageHash;
+
+@schema(
+	fields = "code, iana, key_bytes, iv_bytes, tag_bytes, hash_bytes, uses_sha384, is_chacha",
+	required = "code, iana, key_bytes, iv_bytes, tag_bytes, hash_bytes, uses_sha384, is_chacha",
+	types = "code:num, iana:text, key_bytes:num, iv_bytes:num, tag_bytes:num, hash_bytes:num, uses_sha384:ident, is_chacha:ident"
+)
+schema tls_cipher_suite;
+
+@row("tls_cipher_suite", code = 0x1301, iana = "TLS_AES_128_GCM_SHA256", key_bytes = 16, iv_bytes = 12, tag_bytes = 16, hash_bytes = 32, uses_sha384 = "false", is_chacha = "false")
+row Aes128GcmSha256;
+@row("tls_cipher_suite", code = 0x1302, iana = "TLS_AES_256_GCM_SHA384", key_bytes = 32, iv_bytes = 12, tag_bytes = 16, hash_bytes = 48, uses_sha384 = "true", is_chacha = "false")
+row Aes256GcmSha384;
+@row("tls_cipher_suite", code = 0x1303, iana = "TLS_CHACHA20_POLY1305_SHA256", key_bytes = 32, iv_bytes = 12, tag_bytes = 16, hash_bytes = 32, uses_sha384 = "false", is_chacha = "true")
+row ChaCha20Poly1305Sha256;
+
+@schema(
+	fields = "code, iana, pub_bytes",
+	required = "code, iana, pub_bytes",
+	types = "code:num, iana:text, pub_bytes:num"
+)
+schema tls_named_group;
+
+@row("tls_named_group", code = 0x0017, iana = "secp256r1", pub_bytes = 65)
+row Secp256r1;
+@row("tls_named_group", code = 0x001D, iana = "x25519", pub_bytes = 32)
+row X25519;
+
+@schema(
+	fields = "code, iana, cert_verify_ok",
+	required = "code, iana, cert_verify_ok",
+	types = "code:num, iana:text, cert_verify_ok:ident"
+)
+schema tls_sig_scheme;
+
+@row("tls_sig_scheme", code = 0x0401, iana = "rsa_pkcs1_sha256", cert_verify_ok = "false")
+row RsaPkcs1Sha256;
+@row("tls_sig_scheme", code = 0x0403, iana = "ecdsa_secp256r1_sha256", cert_verify_ok = "true")
+row EcdsaSecp256r1Sha256;
+@row("tls_sig_scheme", code = 0x0501, iana = "rsa_pkcs1_sha384", cert_verify_ok = "false")
+row RsaPkcs1Sha384;
+@row("tls_sig_scheme", code = 0x0601, iana = "rsa_pkcs1_sha512", cert_verify_ok = "false")
+row RsaPkcs1Sha512;
+@row("tls_sig_scheme", code = 0x0804, iana = "rsa_pss_rsae_sha256", cert_verify_ok = "true")
+row RsaPssRsaeSha256;
+@row("tls_sig_scheme", code = 0x0805, iana = "rsa_pss_rsae_sha384", cert_verify_ok = "true")
+row RsaPssRsaeSha384;
+@row("tls_sig_scheme", code = 0x0806, iana = "rsa_pss_rsae_sha512", cert_verify_ok = "true")
+row RsaPssRsaeSha512;
+@row("tls_sig_scheme", code = 0x0807, iana = "ed25519", cert_verify_ok = "true")
+row Ed25519;
+
+@schema(
+	fields = "code, label",
+	required = "code, label",
+	types = "code:num, label:text"
+)
+schema tls_extension;
+
+@row("tls_extension", code = 0, label = "server_name")
+row ServerName;
+@row("tls_extension", code = 10, label = "supported_groups")
+row SupportedGroups;
+@row("tls_extension", code = 13, label = "signature_algorithms")
+row SignatureAlgorithms;
+@row("tls_extension", code = 16, label = "application_layer_protocol_negotiation")
+row Alpn;
+@row("tls_extension", code = 43, label = "supported_versions")
+row SupportedVersions;
+@row("tls_extension", code = 45, label = "psk_key_exchange_modes")
+row PskKeyExchangeModes;
+@row("tls_extension", code = 51, label = "key_share")
+row KeyShare;
+
+@schema(
+	fields = "code, label",
+	required = "code, label",
+	types = "code:num, label:text"
+)
+schema tls_alert;
+
+@row("tls_alert", code = 0, label = "close_notify")
+row CloseNotify;
+@row("tls_alert", code = 10, label = "unexpected_message")
+row UnexpectedMessage;
+@row("tls_alert", code = 20, label = "bad_record_mac")
+row BadRecordMac;
+@row("tls_alert", code = 22, label = "record_overflow")
+row RecordOverflow;
+@row("tls_alert", code = 40, label = "handshake_failure")
+row HandshakeFailure;
+@row("tls_alert", code = 42, label = "bad_certificate")
+row BadCertificate;
+@row("tls_alert", code = 43, label = "unsupported_certificate")
+row UnsupportedCertificate;
+@row("tls_alert", code = 44, label = "certificate_revoked")
+row CertificateRevoked;
+@row("tls_alert", code = 45, label = "certificate_expired")
+row CertificateExpired;
+@row("tls_alert", code = 46, label = "certificate_unknown")
+row CertificateUnknown;
+@row("tls_alert", code = 47, label = "illegal_parameter")
+row IllegalParameter;
+@row("tls_alert", code = 48, label = "unknown_ca")
+row UnknownCa;
+@row("tls_alert", code = 49, label = "access_denied")
+row AccessDenied;
+@row("tls_alert", code = 50, label = "decode_error")
+row DecodeError;
+@row("tls_alert", code = 51, label = "decrypt_error")
+row DecryptError;
+@row("tls_alert", code = 70, label = "protocol_version")
+row ProtocolVersion;
+@row("tls_alert", code = 71, label = "insufficient_security")
+row InsufficientSecurity;
+@row("tls_alert", code = 80, label = "internal_error")
+row InternalError;
+@row("tls_alert", code = 86, label = "inappropriate_fallback")
+row InappropriateFallback;
+@row("tls_alert", code = 90, label = "user_canceled")
+row UserCanceled;
+@row("tls_alert", code = 109, label = "missing_extension")
+row MissingExtension;
+@row("tls_alert", code = 110, label = "unsupported_extension")
+row UnsupportedExtension;
+@row("tls_alert", code = 112, label = "unrecognized_name")
+row UnrecognizedName;
+@row("tls_alert", code = 116, label = "certificate_required")
+row CertificateRequired;
+@row("tls_alert", code = 120, label = "no_application_protocol")
+row NoApplicationProtocol;

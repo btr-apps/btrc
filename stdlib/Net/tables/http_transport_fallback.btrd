@@ -1,0 +1,5 @@
+//! Thin non-POSIX HTTP/HTTPS client transport fallback shim (`HttpTransportFallback`).
+
+@render("file",
+	body = "//! Generated non-POSIX HTTP/HTTPS client transport fallback shim. Do not edit.\n\nimport Library.Net.HttpTransportFallback;\n\nMemoryRange<u8> platformHttpExchange(string scheme, string host, u16 port, MemoryRange<u8> wireRequest, Vector<MemoryRange<u8>>? pinnedRootsDer, bool verifyCert) {{\n\treturn fallbackHttpExchange(scheme, host, port, wireRequest, pinnedRootsDer, verifyCert);\n}}\n")
+render file;

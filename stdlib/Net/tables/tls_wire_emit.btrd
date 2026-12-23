@@ -1,0 +1,209 @@
+//! Render template generating `Library.Net.TlsWireTable` from `tables/tls_wire.btrd`.
+
+@render("file",
+	body = "//! Generated RFC 8446 TLS 1.3 wire enums and protocol metadata. Do not edit.\n\n{@enums}\n\n{@cipher_fns}\n\n{@group_fns}\n\n{@sig_fns}\n\n{@alert_fns}\n")
+render file;
+
+@render("enums",
+	body = "{@enum_ct}\n{@enum_hs}\n{@enum_cs}\n{@enum_grp}\n{@enum_sig}\n{@enum_ext}\n{@enum_al}")
+render enums;
+
+@render("enum_ct",
+	body = "/// RFC 8446 §5.1 TLS record content types.\npublic enum TlsContentType : u8 {{ {@ct_vars} }}")
+render enum_ct;
+
+@render("ct_vars", each = "tls_content_type", unique = "code", sort = "code", sep = ", ",
+	body = "{name} = {code:num}")
+render ct_vars;
+
+@render("enum_hs",
+	body = "/// RFC 8446 §4 TLS 1.3 handshake message types.\npublic enum TlsHandshakeType : u8 {{ {@hs_vars} }}")
+render enum_hs;
+
+@render("hs_vars", each = "tls_handshake_type", unique = "code", sort = "code", sep = ", ",
+	body = "{name} = {code:num}")
+render hs_vars;
+
+@render("enum_cs",
+	body = "/// RFC 8446 §B.4 supported TLS 1.3 AEAD cipher suites.\npublic enum TlsCipherSuite : u16 {{ {@cs_vars} }}")
+render enum_cs;
+
+@render("cs_vars", each = "tls_cipher_suite", unique = "code", sort = "code", sep = ", ",
+	body = "{name} = {code:num}")
+render cs_vars;
+
+@render("enum_grp",
+	body = "/// RFC 8446 §4.2.7 supported key exchange named groups.\npublic enum TlsNamedGroup : u16 {{ {@grp_vars} }}")
+render enum_grp;
+
+@render("grp_vars", each = "tls_named_group", unique = "code", sort = "code", sep = ", ",
+	body = "{name} = {code:num}")
+render grp_vars;
+
+@render("enum_sig",
+	body = "/// RFC 8446 §4.2.3 supported TLS 1.3 signature schemes.\npublic enum TlsSignatureScheme : u16 {{ {@sig_vars} }}")
+render enum_sig;
+
+@render("sig_vars", each = "tls_sig_scheme", unique = "code", sort = "code", sep = ", ",
+	body = "{name} = {code:num}")
+render sig_vars;
+
+@render("enum_ext",
+	body = "/// RFC 8446 §4.2 TLS 1.3 extension type identifiers.\npublic enum TlsExtensionType : u16 {{ {@ext_vars} }}")
+render enum_ext;
+
+@render("ext_vars", each = "tls_extension", unique = "code", sort = "code", sep = ", ",
+	body = "{name} = {code:num}")
+render ext_vars;
+
+@render("enum_al",
+	body = "/// RFC 8446 §6.2 TLS 1.3 alert descriptions.\npublic enum TlsAlertDescription : u8 {{ {@al_vars} }}")
+render enum_al;
+
+@render("al_vars", each = "tls_alert", unique = "code", sort = "code", sep = ", ",
+	body = "{name} = {code:num}")
+render al_vars;
+
+@render("cipher_fns",
+	body = "{@fn_cs_from}\n\n{@fn_cs_name}\n\n{@fn_cs_key}\n\n{@fn_cs_iv}\n\n{@fn_cs_tag}\n\n{@fn_cs_hash}\n\n{@fn_cs_sha384}\n\n{@fn_cs_chacha}")
+render cipher_fns;
+
+@render("fn_cs_from",
+	body = "@realtime public TlsCipherSuite? tlsCipherSuiteFromWire(u16 code) {{\n\tswitch (code) {{\n{@cs_from_cases}\n\t\tdefault:\n\t\t\treturn null;\n\t}}\n}}")
+render fn_cs_from;
+
+@render("cs_from_cases", each = "tls_cipher_suite", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase {code:num}:\n\t\t\treturn TlsCipherSuite.{name};")
+render cs_from_cases;
+
+@render("fn_cs_name",
+	body = "@noThrow public string tlsCipherSuiteName(TlsCipherSuite suite) {{\n\tswitch (suite) {{\n{@cs_name_cases}\n\t}}\n}}")
+render fn_cs_name;
+
+@render("cs_name_cases", each = "tls_cipher_suite", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase TlsCipherSuite.{name}:\n\t\t\treturn \"{iana:escape}\";")
+render cs_name_cases;
+
+@render("fn_cs_key",
+	body = "@inline @realtime @range(min = 1) public i64 tlsCipherKeyBytes(TlsCipherSuite suite) {{\n\tswitch (suite) {{\n{@cs_key_cases}\n\t}}\n}}")
+render fn_cs_key;
+
+@render("cs_key_cases", each = "tls_cipher_suite", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase TlsCipherSuite.{name}:\n\t\t\treturn {key_bytes:num};")
+render cs_key_cases;
+
+@render("fn_cs_iv",
+	body = "@inline @realtime @range(min = 1) public i64 tlsCipherIvBytes(TlsCipherSuite suite) {{\n\tswitch (suite) {{\n{@cs_iv_cases}\n\t}}\n}}")
+render fn_cs_iv;
+
+@render("cs_iv_cases", each = "tls_cipher_suite", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase TlsCipherSuite.{name}:\n\t\t\treturn {iv_bytes:num};")
+render cs_iv_cases;
+
+@render("fn_cs_tag",
+	body = "@inline @realtime @range(min = 1) public i64 tlsCipherTagBytes(TlsCipherSuite suite) {{\n\tswitch (suite) {{\n{@cs_tag_cases}\n\t}}\n}}")
+render fn_cs_tag;
+
+@render("cs_tag_cases", each = "tls_cipher_suite", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase TlsCipherSuite.{name}:\n\t\t\treturn {tag_bytes:num};")
+render cs_tag_cases;
+
+@render("fn_cs_hash",
+	body = "@inline @realtime @range(min = 1) public i64 tlsCipherHashBytes(TlsCipherSuite suite) {{\n\tswitch (suite) {{\n{@cs_hash_cases}\n\t}}\n}}")
+render fn_cs_hash;
+
+@render("cs_hash_cases", each = "tls_cipher_suite", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase TlsCipherSuite.{name}:\n\t\t\treturn {hash_bytes:num};")
+render cs_hash_cases;
+
+@render("fn_cs_sha384",
+	body = "@inline @realtime public bool tlsCipherUsesSha384(TlsCipherSuite suite) {{\n\tswitch (suite) {{\n{@cs_sha384_cases}\n\t}}\n}}")
+render fn_cs_sha384;
+
+@render("cs_sha384_cases", each = "tls_cipher_suite", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase TlsCipherSuite.{name}:\n\t\t\treturn {uses_sha384};")
+render cs_sha384_cases;
+
+@render("fn_cs_chacha",
+	body = "@inline @realtime public bool tlsCipherIsChaCha(TlsCipherSuite suite) {{\n\tswitch (suite) {{\n{@cs_chacha_cases}\n\t}}\n}}")
+render fn_cs_chacha;
+
+@render("cs_chacha_cases", each = "tls_cipher_suite", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase TlsCipherSuite.{name}:\n\t\t\treturn {is_chacha};")
+render cs_chacha_cases;
+
+@render("group_fns",
+	body = "{@fn_grp_from}\n\n{@fn_grp_name}\n\n{@fn_grp_pub}")
+render group_fns;
+
+@render("fn_grp_from",
+	body = "@realtime public TlsNamedGroup? tlsNamedGroupFromWire(u16 code) {{\n\tswitch (code) {{\n{@grp_from_cases}\n\t\tdefault:\n\t\t\treturn null;\n\t}}\n}}")
+render fn_grp_from;
+
+@render("grp_from_cases", each = "tls_named_group", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase {code:num}:\n\t\t\treturn TlsNamedGroup.{name};")
+render grp_from_cases;
+
+@render("fn_grp_name",
+	body = "@noThrow public string tlsNamedGroupName(TlsNamedGroup group) {{\n\tswitch (group) {{\n{@grp_name_cases}\n\t}}\n}}")
+render fn_grp_name;
+
+@render("grp_name_cases", each = "tls_named_group", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase TlsNamedGroup.{name}:\n\t\t\treturn \"{iana:escape}\";")
+render grp_name_cases;
+
+@render("fn_grp_pub",
+	body = "@inline @realtime @range(min = 1) public i64 tlsNamedGroupPublicKeyBytes(TlsNamedGroup group) {{\n\tswitch (group) {{\n{@grp_pub_cases}\n\t}}\n}}")
+render fn_grp_pub;
+
+@render("grp_pub_cases", each = "tls_named_group", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase TlsNamedGroup.{name}:\n\t\t\treturn {pub_bytes:num};")
+render grp_pub_cases;
+
+@render("sig_fns",
+	body = "{@fn_sig_from}\n\n{@fn_sig_name}\n\n{@fn_sig_cv}")
+render sig_fns;
+
+@render("fn_sig_from",
+	body = "@realtime public TlsSignatureScheme? tlsSignatureSchemeFromWire(u16 code) {{\n\tswitch (code) {{\n{@sig_from_cases}\n\t\tdefault:\n\t\t\treturn null;\n\t}}\n}}")
+render fn_sig_from;
+
+@render("sig_from_cases", each = "tls_sig_scheme", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase {code:num}:\n\t\t\treturn TlsSignatureScheme.{name};")
+render sig_from_cases;
+
+@render("fn_sig_name",
+	body = "@noThrow public string tlsSignatureSchemeName(TlsSignatureScheme scheme) {{\n\tswitch (scheme) {{\n{@sig_name_cases}\n\t}}\n}}")
+render fn_sig_name;
+
+@render("sig_name_cases", each = "tls_sig_scheme", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase TlsSignatureScheme.{name}:\n\t\t\treturn \"{iana:escape}\";")
+render sig_name_cases;
+
+@render("fn_sig_cv",
+	body = "@inline @realtime public bool tlsSchemeAllowedInCertVerify(TlsSignatureScheme scheme) {{\n\tswitch (scheme) {{\n{@sig_cv_cases}\n\t}}\n}}")
+render fn_sig_cv;
+
+@render("sig_cv_cases", each = "tls_sig_scheme", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase TlsSignatureScheme.{name}:\n\t\t\treturn {cert_verify_ok};")
+render sig_cv_cases;
+
+@render("alert_fns",
+	body = "{@fn_al_from}\n\n{@fn_al_name}")
+render alert_fns;
+
+@render("fn_al_from",
+	body = "@realtime public TlsAlertDescription? tlsAlertFromWire(u8 code) {{\n\tswitch (code) {{\n{@al_from_cases}\n\t\tdefault:\n\t\t\treturn null;\n\t}}\n}}")
+render fn_al_from;
+
+@render("al_from_cases", each = "tls_alert", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase {code:num}:\n\t\t\treturn TlsAlertDescription.{name};")
+render al_from_cases;
+
+@render("fn_al_name",
+	body = "@noThrow public string tlsAlertName(u8 code) {{\n\tswitch (code) {{\n{@al_name_cases}\n\t\tdefault:\n\t\t\treturn \"unknown_alert\";\n\t}}\n}}")
+render fn_al_name;
+
+@render("al_name_cases", each = "tls_alert", unique = "code", sort = "code", sep = "\n",
+	body = "\t\tcase {code:num}:\n\t\t\treturn \"{label:escape}\";")
+render al_name_cases;

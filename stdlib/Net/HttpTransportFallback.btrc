@@ -1,0 +1,6 @@
+//! Non-POSIX HTTP/HTTPS client transport fallback (Windows and Web targets).
+
+/// Throws a `StateError` on targets without native TCP/TLS transport wiring.
+MemoryRange<u8> fallbackHttpExchange(string scheme, string host, u16 port, MemoryRange<u8> wireRequest, Vector<MemoryRange<u8>>? pinnedRootsDer, bool verifyCert) {
+	throw StateError(f"HTTP/HTTPS client transport for '{scheme}://{host}:{port}' is not supported on this target");
+}

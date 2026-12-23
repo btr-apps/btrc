@@ -1,0 +1,5 @@
+//! Thin POSIX HTTP/HTTPS client transport dispatch shim (`HttpTransportPosix`).
+
+@render("file",
+	body = "//! Generated POSIX HTTP/HTTPS client transport shim. Do not edit.\n\nimport Library.Net.HttpTransportPosix;\n\nMemoryRange<u8> platformHttpExchange(string scheme, string host, u16 port, MemoryRange<u8> wireRequest, Vector<MemoryRange<u8>>? pinnedRootsDer, bool verifyCert) {{\n\treturn posixHttpExchange(scheme, host, port, wireRequest, pinnedRootsDer, verifyCert);\n}}\n")
+render file;

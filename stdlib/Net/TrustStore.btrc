@@ -1,0 +1,152 @@
+//! TrustStore: pinned root CA verification and POSIX system PEM root bundle loader for TLS 1.3.
+
+import Library.Crypto.X509;
+import Library.Net.TlsKeySchedule;
+import Library.Net.TlsWireTable;
+import Library.System.Clock;
+import Library.System.Env;
+import Library.System.File;
+
+/// Collection of trusted X.509 root CA certificates used to verify TLS peer certificate chains.
+public class TrustStore {
+	private Vector<X509Certificate> roots;
+
+	/// Creates an empty `TrustStore` with no trusted root CAs.
+	public TrustStore() {
+		self.roots = Vector<X509Certificate>();
+	}
+
+	/// Creates an empty `TrustStore`.
+	public static TrustStore empty() {
+		return TrustStore();
+	}
+
+	/// Creates a `TrustStore` populated from PEM-encoded `CERTIFICATE` blocks in `pemText`.
+	public static TrustStore fromPem(string pemText) {
+		TrustStore store = TrustStore();
+		store.addPem(pemText);
+		return store;
+	}
+
+	/// Creates a `TrustStore` by reading a PEM root CA bundle from filesystem `path`.
+	public static TrustStore fromPemFile(string path) {
+		return TrustStore.fromPem(File.readText(path));
+	}
+
+	/// Creates a `TrustStore` from raw DER-encoded root CA certificates.
+	public static TrustStore fromDerCertificates(Vector<MemoryRange<u8>> ders) {
+		TrustStore store = TrustStore();
+		for der in ders {
+			store.addRootDer(der);
+		}
+		return store;
+	}
+
+	/// Loads the OS system trust store from `SSL_CERT_FILE`, `NIX_SSL_CERT_FILE`, or standard POSIX CA bundle paths.
+	public static TrustStore system() {
+		TrustStore store = TrustStore();
+		Vector<string> candidates = Vector<string>();
+		string? envCert = Env.get("SSL_CERT_FILE");
+		if (envCert != null && !envCert.isEmpty) {
+			candidates.push(envCert);
+		}
+		string? nixCert = Env.get("NIX_SSL_CERT_FILE");
+		if (nixCert != null && !nixCert.isEmpty) {
+			candidates.push(nixCert);
+		}
+		// Standard macOS / BSD / Debian / Fedora / Alpine / NixOS root CA bundle locations.
+		candidates.push("/etc/ssl/cert.pem");
+		candidates.push("/etc/ssl/certs/ca-certificates.crt");
+		candidates.push("/etc/pki/tls/certs/ca-bundle.crt");
+		candidates.push("/etc/ssl/ca-bundle.pem");
+		candidates.push("/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem");
+		for path in candidates {
+			if (File.exists(path)) {
+				try {
+					store.addPem(File.readText(path));
+					if (!store.isEmpty) {
+						return store;
+					}
+				} catch (IError ignored) {}
+			}
+		}
+		return store;
+	}
+
+	/// Number of trusted root CA certificates loaded in this store.
+	@inline @realtime @range(min = 0) public i64 length { get => self.roots.length; }
+
+	/// Whether zero root CAs are currently loaded.
+	@inline @realtime public bool isEmpty { get => self.roots.isEmpty; }
+
+	/// Adds a parsed `X509Certificate` root CA to this trust store.
+	public void addRoot(X509Certificate cert) {
+		self.roots.push(cert);
+	}
+
+	/// Parses and adds a single DER-encoded root CA certificate.
+	public void addRootDer(MemoryRange<u8> der) {
+		self.roots.push(X509Certificate.parseDer(der));
+	}
+
+	/// Parses and adds all `CERTIFICATE` PEM blocks from `pemText`.
+	public void addPem(string pemText) {
+		Vector<X509Certificate> parsed = X509Certificate.parsePemBundle(pemText);
+		for cert in parsed {
+			self.roots.push(cert);
+		}
+	}
+
+	/// Maps an `X509VerifyStatus` to the RFC 8446 TLS alert description to transmit on verification failure.
+	@inline @realtime public static TlsAlertDescription alertForVerifyStatus(X509VerifyStatus status) {
+		switch (status) {
+			case X509VerifyStatus.Valid:
+				return TlsAlertDescription.CloseNotify;
+			case X509VerifyStatus.EmptyChain:
+				return TlsAlertDescription.CertificateRequired;
+			case X509VerifyStatus.MalformedCertificate:
+				return TlsAlertDescription.BadCertificate;
+			case X509VerifyStatus.Expired:
+				return TlsAlertDescription.CertificateExpired;
+			case X509VerifyStatus.NotYetValid:
+				return TlsAlertDescription.CertificateExpired;
+			case X509VerifyStatus.HostnameMismatch:
+				return TlsAlertDescription.BadCertificate;
+			case X509VerifyStatus.UntrustedRoot:
+				return TlsAlertDescription.UnknownCa;
+			case X509VerifyStatus.BadSignature:
+				return TlsAlertDescription.DecryptError;
+			case X509VerifyStatus.NotCa:
+				return TlsAlertDescription.BadCertificate;
+			case X509VerifyStatus.PathLengthExceeded:
+				return TlsAlertDescription.BadCertificate;
+			case X509VerifyStatus.KeyUsageViolation:
+				return TlsAlertDescription.BadCertificate;
+			case X509VerifyStatus.ExtendedKeyUsageViolation:
+				return TlsAlertDescription.BadCertificate;
+			case X509VerifyStatus.UnsupportedAlgorithm:
+				return TlsAlertDescription.UnsupportedCertificate;
+		}
+	}
+
+	/// Parses `certChainDer` (`[0]` = leaf) and verifies it against this store for `serverName`, returning the verified leaf certificate.
+	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDer, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true) {
+		if (certChainDer.isEmpty) {
+			throw TlsCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain, TlsAlertDescription.CertificateRequired);
+		}
+		Vector<X509Certificate> chain = Vector<X509Certificate>(certChainDer.length);
+		for der in certChainDer {
+			try {
+				chain.push(X509Certificate.parseDer(der));
+			} catch (FormatError e) {
+				throw TlsCertificateError(f"malformed X.509 certificate in peer chain: {e.message()}", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.BadCertificate);
+			}
+		}
+		i64 nowSec = nowUnixSeconds || Clock.unixSeconds();
+		X509VerifyResult res = X509Chain.verify(chain, self.roots, serverName, nowSec, requireServerAuth);
+		if (!res.isValid) {
+			throw TlsCertificateError(res.detail, res.status, TrustStore.alertForVerifyStatus(res.status));
+		}
+		return chain[0];
+	}
+}
