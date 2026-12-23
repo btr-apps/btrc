@@ -1,0 +1,77 @@
+//! Package-private POSIX IPv6 (`AF_INET6`) socket address encoding and raw `bind`/`connect`/`getsockname`/`getpeername` helpers.
+
+import Library.Net.IpAddr;
+import Library.Net.RawNet6;
+import Library.System.Error;
+
+const u32 SOCKADDR_IN6_SIZE = 28;
+const i64 IPV6_ADDR_BYTES = 16;
+
+/// Converts host-byte-order `u16` to network-byte-order (big-endian) `u16` portably.
+@inline u16 hostToNetU16(u16 val) {
+	Vector<u16> probe = [0x0102];
+	MemoryRange<u8> bytes = probe.memoryRange().asBytes();
+	if (bytes[0] == 0x02) {
+		return u16(((val & 0xFF) << 8) | ((val >> 8) & 0xFF));
+	}
+	return val;
+}
+
+/// Encodes an IPv6 address and port into a POSIX `SockAddrIn6` (`struct sockaddr_in6`).
+SockAddrIn6 encodePosixSockAddr6(u16 family, IPv6Addr ip, u16 port) {
+	SockAddrIn6 sa = SockAddrIn6();
+	sa.setFamily(family);
+	sa.setPort(hostToNetU16(port));
+	sa.setFlowinfo(0);
+	MemoryRange<u8> raw = MemoryRange.allocate<u8>(IPV6_ADDR_BYTES);
+	for (i64 i = 0; i < 8; i += 1) {
+		u16 g = ip.group(i);
+		raw[i * 2] = u8((g >> 8) & 0xFF);
+		raw[i * 2 + 1] = u8(g & 0xFF);
+	}
+	sa.setAddr(raw);
+	sa.setScopeId(0);
+	return sa;
+}
+
+/// Decodes a POSIX `SockAddrIn6` into `(IPv6Addr, port)` after verifying `sa_family == expectedFamily`.
+(IPv6Addr, u16) decodePosixSockAddr6(SockAddrIn6 sa, u16 expectedFamily) {
+	u16 fam = sa.family();
+	if (fam != expectedFamily) {
+		throw SystemError(SystemErrorKind.Unsupported, 0, "sockaddr6", "", f"unsupported address family {fam} (expected AF_INET6)");
+	}
+	u16 port = hostToNetU16(sa.port());
+	MemoryRange<u8> raw = sa.addr();
+	IPv6Addr ip = IPv6Addr((u16(raw[0]) << 8) | u16(raw[1]), (u16(raw[2]) << 8) | u16(raw[3]), (u16(raw[4]) << 8) | u16(raw[5]), (u16(raw[6]) << 8) | u16(raw[7]), (u16(raw[8]) << 8) | u16(raw[9]), (u16(raw[10]) << 8) | u16(raw[11]), (u16(raw[12]) << 8) | u16(raw[13]), (u16(raw[14]) << 8) | u16(raw[15]));
+	return (ip, port);
+}
+
+/// Binds socket `fd` to an IPv6 `SockAddrIn6`.
+void posixBind6(i32 fd, u16 afInet6, IPv6Addr ip, u16 port) {
+	SockAddrIn6 sa = encodePosixSockAddr6(afInet6, ip, port);
+	bind(fd, sa, SOCKADDR_IN6_SIZE);
+}
+
+/// Initiates POSIX `connect()` on `fd` to an IPv6 `SockAddrIn6`.
+void posixConnect6(i32 fd, u16 afInet6, IPv6Addr ip, u16 port) {
+	SockAddrIn6 sa = encodePosixSockAddr6(afInet6, ip, port);
+	connect(fd, sa, SOCKADDR_IN6_SIZE);
+}
+
+/// Queries the bound local or remote peer IPv6 address and port on `fd`.
+(IPv6Addr, u16) posixQueryAddr6(i32 fd, u16 afInet6, bool forPeer) {
+	SockAddrIn6 sa = SockAddrIn6();
+	SockLen6 slen = SockLen6();
+	try {
+		if (forPeer) {
+			getpeername(fd, sa, slen);
+			getpeername(fd, sa, slen);
+		} else {
+			getsockname(fd, sa, slen);
+			getsockname(fd, sa, slen);
+		}
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+	return decodePosixSockAddr6(sa, afInet6);
+}

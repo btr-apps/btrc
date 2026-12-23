@@ -4,6 +4,7 @@ import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.KeyPair;
+import Library.Crypto.P384;
 import Library.Crypto.SystemRandom;
 import Library.Crypto.X25519;
 
@@ -328,13 +329,30 @@ public class ECDH {
 		throw RandomSourceError("P-256 key generation failed rejection sampling");
 	}
 
-	/// Computes an ECDH shared secret for `curve` (`NamedCurve.X25519` or `NamedCurve.P256`).
+	/// Derives the 97-byte SEC1 uncompressed P-384 public key for a 48-byte private key.
+	public static MemoryRange<u8> publicKeyP384(MemoryRange<u8> privateKey) {
+		return P384.publicKey(privateKey);
+	}
+
+	/// Computes the 48-byte P-384 ECDH shared secret (affine X coordinate), validating the peer point.
+	public static MemoryRange<u8> sharedSecretP384(MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey) {
+		return P384.sharedSecret(privateKey, peerPublicKey);
+	}
+
+	/// Generates a fresh NIST P-384 `KeyPair` (`publicKey`: 97-byte SEC1, `secretKey`: 48 bytes).
+	public static KeyPair generateKeyPairP384() {
+		return P384.generateKeyPair();
+	}
+
+	/// Computes an ECDH shared secret for `curve` (`NamedCurve.X25519`, `NamedCurve.P256`, or `NamedCurve.P384`).
 	public static MemoryRange<u8> sharedSecret(NamedCurve curve, MemoryRange<u8> privateKey, MemoryRange<u8> peerPublicKey) {
 		switch (curve) {
 			case NamedCurve.X25519:
 				return X25519.scalarMult(privateKey, peerPublicKey);
 			case NamedCurve.P256:
 				return ECDH.sharedSecretP256(privateKey, peerPublicKey);
+			case NamedCurve.P384:
+				return P384.sharedSecret(privateKey, peerPublicKey);
 			case NamedCurve.Ed25519:
 				throw InvalidKeyError("Ed25519 is a signature curve; use X25519 for ECDH");
 		}

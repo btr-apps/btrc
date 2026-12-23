@@ -4,11 +4,14 @@ import Interop.Posix.Fd;
 import Library.Core.Bytes.CodecOps;
 import Library.Net.IpAddr;
 import Library.Net.RawNet;
+import Library.Net.Socket6;
 import Library.Net.SocketProbe;
+import Library.System.Clock;
 import Library.System.Error;
 
 const i64 SOCKADDR_DATA_BYTES = 14;
 const u32 SOCKADDR_IN_SIZE = 16;
+const i64 NANOS_PER_MS = 1000000;
 
 /// Direction to shut down on a connected socket.
 public enum ShutdownMode : i32 { Read = 0, Write = 1, Both = 2 }
@@ -221,6 +224,17 @@ class RawSocket {
 		}
 	}
 
+	/// Enables or disables `O_NONBLOCK` on this socket descriptor.
+	void setNonBlocking(bool enabled) {
+		try {
+			i32 flags = fcntl(self.rawFd(), i32(F_GETFL()), 0);
+			i32 nextFlags = enabled ? (flags | i32(O_NONBLOCK())) : (flags & (~i32(O_NONBLOCK())));
+			fcntl(self.rawFd(), i32(F_SETFL()), nextFlags);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
 	/// Shuts down reading, writing, or both halves of the socket.
 	void shutdown(ShutdownMode mode = ShutdownMode.Both) {
 		i32 how = i32(SHUT_RDWR());
@@ -240,9 +254,6 @@ class RawSocket {
 	}
 
 	/// Queries the local or remote IPv4 `SocketAddr` and caches a primed `SockLen` (= 16).
-	/// Only caches `SockLen` after `SocketAddr.fromPosixSockAddr` confirms `sa_family == AF_INET`,
-	/// preventing non-IPv4 sockets whose address size happens to be 16 bytes (such as `AF_UNIX`)
-	/// from poisoning `cachedIpv4Len`.
 	(SockLen, SocketAddr) queryIpv4WithLen(bool forPeer, string op) {
 		i32 fd = self.rawFd();
 		SockLen? existing = self.cachedIpv4Len;
@@ -267,7 +278,6 @@ class RawSocket {
 		SockAddr sa = SockAddr();
 		SockLen slen = SockLen();
 		try {
-			// First call with zeroed *slen primes *slen to 16 without writing sa; second populates sa.
 			if (forPeer) {
 				getpeername(fd, sa, slen);
 				getpeername(fd, sa, slen);
@@ -293,33 +303,73 @@ class RawSocket {
 		return slen;
 	}
 
-	/// Queries the local bound IPv4 address and assigned port via `getsockname`.
+	/// Queries the local bound IPv4 or IPv6 address and assigned port via `getsockname`.
 	SocketAddr localAddr() {
+		i32 fd = self.rawFd();
+		u32 needed = probeLocalSockAddrLen(fd);
+		if (needed == SOCKADDR_IN6_SIZE) {
+			var (ip6, port6) = posixQueryAddr6(fd, u16(AF_INET6()), false);
+			return SocketAddr.v6(ip6, port6);
+		}
 		var (_, addr) = self.queryIpv4WithLen(false, "localAddr");
 		return addr;
 	}
 
-	/// Queries the connected remote IPv4 peer address and port via `getpeername`.
+	/// Queries the connected remote IPv4 or IPv6 peer address and port via `getpeername`.
 	SocketAddr peerAddr() {
+		i32 fd = self.rawFd();
+		u32 needed = probePeerSockAddrLen(fd);
+		if (needed == SOCKADDR_IN6_SIZE) {
+			var (ip6, port6) = posixQueryAddr6(fd, u16(AF_INET6()), true);
+			return SocketAddr.v6(ip6, port6);
+		}
 		var (_, addr) = self.queryIpv4WithLen(true, "peerAddr");
 		return addr;
 	}
 
+	/// Polls this socket for readiness matching `events` up to `timeoutMs` (`< 0` blocks indefinitely), returning `revents` (`0` on timeout).
+	i16 pollRevents(i16 events, i32 timeoutMs) {
+		i64? deadlineNs = null;
+		if (timeoutMs >= 0) {
+			deadlineNs = Clock.monotonicNanos() + i64(timeoutMs) * NANOS_PER_MS;
+		}
+		while (true) {
+			i32 waitMs = timeoutMs;
+			if (deadlineNs != null) {
+				i64 remNs = deadlineNs - Clock.monotonicNanos();
+				if (remNs <= 0) {
+					waitMs = 0;
+				} else {
+					i64 remMs = (remNs + NANOS_PER_MS - 1) / NANOS_PER_MS;
+					waitMs = remMs > i64(I32_MAX) ? I32_MAX : i32(remMs);
+				}
+			}
+			NetPollFd pfd = NetPollFd();
+			pfd.setFd(self.rawFd());
+			pfd.setEvents(events);
+			try {
+				i32 ready = poll(pfd, 1, waitMs);
+				if (ready > 0) {
+					return pfd.revents();
+				}
+				return 0;
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					if (deadlineNs != null && Clock.monotonicNanos() >= deadlineNs) {
+						return 0;
+					}
+					continue;
+				}
+				throw SystemError.fromPlatformError(e);
+			}
+		}
+		return 0;
+	}
+
 	/// Polls this socket for readiness matching `events` up to `timeoutMs` milliseconds.
 	bool pollEvent(i16 events, i32 timeoutMs) {
-		NetPollFd pfd = NetPollFd();
-		pfd.setFd(self.rawFd());
-		pfd.setEvents(events);
-		try {
-			i32 ready = poll(pfd, 1, timeoutMs);
-			i16 mask = events | i16(POLLHUP()) | i16(POLLERR());
-			return ready > 0 && (pfd.revents() & mask) != 0;
-		} catch (PlatformError e) {
-			if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-				return false;
-			}
-			throw SystemError.fromPlatformError(e);
-		}
+		i16 mask = events | i16(POLLHUP()) | i16(POLLERR());
+		return (self.pollRevents(events, timeoutMs) & mask) != 0;
 	}
 
 	/// Closes the socket descriptor. Safe to call more than once.

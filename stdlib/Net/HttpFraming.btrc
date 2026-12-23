@@ -1,0 +1,379 @@
+//! HttpFraming: O(N) incremental RFC 9112 HTTP/1.1 response reader and content-encoding decoder over `ITransport`.
+
+import Library.Core.Bytes.Bytes;
+import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip, Zlib};
+import Library.Net.Http;
+import Library.Net.Transport;
+
+/// Default maximum HTTP response header block size (`64 KiB`).
+public const i64 HTTP_DEFAULT_MAX_HEADER_BYTES = 65536;
+/// Default maximum HTTP response body size (`64 MiB`).
+public const i64 HTTP_DEFAULT_MAX_BODY_BYTES = 67108864;
+/// Default maximum HTTP chunked trailer block size (`16 KiB`).
+public const i64 HTTP_DEFAULT_MAX_TRAILER_BYTES = 16384;
+/// Maximum number of `1xx` interim responses skipped before final response.
+public const i64 HTTP_MAX_INTERIM_RESPONSES = 16;
+
+const i64 HTTP_IO_CHUNK_BYTES = 16384;
+const i64 HTTP_BODY_INIT_CAPACITY = 4096;
+const i64 HTTP_HEADER_SEP_BYTES = 4;
+const i64 HTTP_HEADER_OVERLAP = 3;
+const i64 HTTP_CRLF_BYTES = 2;
+const i64 HTTP_CRLF_OVERLAP = 1;
+const i32 HTTP_STATUS_INFO_MIN = 100;
+const i32 HTTP_STATUS_INFO_MAX = 199;
+const i32 HTTP_STATUS_SWITCHING = 101;
+const i32 HTTP_STATUS_NO_CONTENT = 204;
+const i32 HTTP_STATUS_NOT_MODIFIED = 304;
+const i64 HTTP_COMPACT_THRESHOLD = 32768;
+
+/// Resource limits enforced by `HttpFraming` to prevent memory and CPU DoS.
+public class HttpLimits {
+	public i64 maxHeaderBytes;
+	public i64 maxBodyBytes;
+	public i64 maxTrailerBytes;
+	public i64 maxInterimResponses;
+
+	public HttpLimits(i64 maxHeaderBytes = HTTP_DEFAULT_MAX_HEADER_BYTES, i64 maxBodyBytes = HTTP_DEFAULT_MAX_BODY_BYTES, i64 maxTrailerBytes = HTTP_DEFAULT_MAX_TRAILER_BYTES, i64 maxInterimResponses = HTTP_MAX_INTERIM_RESPONSES) {
+		self.maxHeaderBytes = maxHeaderBytes > 0 ? maxHeaderBytes : HTTP_DEFAULT_MAX_HEADER_BYTES;
+		self.maxBodyBytes = maxBodyBytes >= 0 ? maxBodyBytes : HTTP_DEFAULT_MAX_BODY_BYTES;
+		self.maxTrailerBytes = maxTrailerBytes > 0 ? maxTrailerBytes : HTTP_DEFAULT_MAX_TRAILER_BYTES;
+		self.maxInterimResponses = maxInterimResponses > 0 ? maxInterimResponses : HTTP_MAX_INTERIM_RESPONSES;
+	}
+}
+
+/// Cursor-buffered incremental reader over `ITransport` guaranteeing strictly O(N) HTTP/1.1 framing.
+class HttpStreamReader {
+	private ITransport transport;
+	private Vector<u8> buf;
+	private i64 pos = 0;
+	private MemoryRange<u8> ioChunk;
+	private bool eof = false;
+
+	HttpStreamReader(ITransport transport) {
+		self.transport = transport;
+		self.buf = Vector<u8>(HTTP_IO_CHUNK_BYTES);
+		self.ioChunk = MemoryRange.allocate<u8>(HTTP_IO_CHUNK_BYTES);
+	}
+
+	@inline @realtime i64 buffered { get => self.buf.length - self.pos; }
+
+	private MemoryRange<u8> snapshotBufSlice(i64 start, i64 len) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(len);
+		if (len > 0) {
+			out.copyRange(0, self.buf.memoryRange(), start, len);
+		}
+		return out;
+	}
+
+	private void copyBufSliceInto(MemoryRange<u8> dst, i64 dstOff, i64 srcOff, i64 len) {
+		if (len > 0) {
+			dst.copyRange(dstOff, self.buf.memoryRange(), srcOff, len);
+		}
+	}
+
+	private void appendBufSliceTo(ByteBuffer acc, i64 srcOff, i64 len) {
+		if (len > 0) {
+			acc.writeBytes(self.buf.memoryRange().slice(srcOff, len));
+		}
+	}
+
+	private string sliceBufString(i64 start, i64 len) {
+		return string.fromBytes(self.buf.memoryRange().slice(start, len));
+	}
+
+	private i64? findHeaderEndInBuf(i64 scanFrom) {
+		return HttpCodec.findHeaderEndFrom(self.buf.memoryRange(), scanFrom);
+	}
+
+	private i64? findCrlfInBuf(i64 scanFrom) {
+		return HttpCodec.findCrlf(self.buf.memoryRange(), scanFrom);
+	}
+
+	private void compactIfNeeded() {
+		if (self.pos >= self.buf.length) {
+			self.buf.clear();
+			self.pos = 0;
+			return;
+		}
+		if (self.pos >= HTTP_COMPACT_THRESHOLD) {
+			i64 rem = self.buf.length - self.pos;
+			MemoryRange<u8> tmp = self.snapshotBufSlice(self.pos, rem);
+			self.buf.clear();
+			self.buf.extend(tmp);
+			self.pos = 0;
+		}
+	}
+
+	private bool fillMore() {
+		if (self.eof) {
+			return false;
+		}
+		self.compactIfNeeded();
+		i64 n = self.transport.read(self.ioChunk);
+		if (n <= 0) {
+			self.eof = true;
+			return false;
+		}
+		self.buf.extend(self.ioChunk.slice(0, n));
+		return true;
+	}
+
+	/// Reads until `\r\n\r\n` using incremental O(N) tail scanning bounded by `maxBytes`.
+	MemoryRange<u8> readHeaderBlock(i64 maxBytes) {
+		i64 scanFrom = self.pos;
+		while (true) {
+			i64? hit = self.findHeaderEndInBuf(scanFrom);
+			if (hit != null) {
+				i64 headLen = hit - self.pos;
+				if (headLen > maxBytes) {
+					throw FormatError("HTTP response header exceeds maxHeaderBytes");
+				}
+				MemoryRange<u8> out = self.snapshotBufSlice(self.pos, headLen);
+				self.pos = hit + HTTP_HEADER_SEP_BYTES;
+				self.compactIfNeeded();
+				return out;
+			}
+			if (self.buf.length - self.pos > maxBytes + HTTP_HEADER_SEP_BYTES) {
+				throw FormatError("HTTP response header exceeds maxHeaderBytes");
+			}
+			i64 prevUnread = self.buf.length - self.pos;
+			if (!self.fillMore()) {
+				throw FormatError("incomplete HTTP response headers before EOF");
+			}
+			scanFrom = prevUnread >= HTTP_HEADER_OVERLAP ? self.pos + prevUnread - HTTP_HEADER_OVERLAP : self.pos;
+		}
+		throw FormatError("unreachable header reader");
+	}
+
+	/// Reads one `\r\n`-terminated line bounded by `maxLineBytes`.
+	string readLineCrlf(i64 maxLineBytes) {
+		i64 scanFrom = self.pos;
+		while (true) {
+			i64? hit = self.findCrlfInBuf(scanFrom);
+			if (hit != null) {
+				i64 lineLen = hit - self.pos;
+				if (lineLen > maxLineBytes) {
+					throw FormatError("HTTP chunked framing line exceeds limit");
+				}
+				string line = self.sliceBufString(self.pos, lineLen);
+				self.pos = hit + HTTP_CRLF_BYTES;
+				self.compactIfNeeded();
+				return line;
+			}
+			if (self.buf.length - self.pos > maxLineBytes + HTTP_CRLF_BYTES) {
+				throw FormatError("HTTP chunked framing line exceeds limit");
+			}
+			i64 prevUnread = self.buf.length - self.pos;
+			if (!self.fillMore()) {
+				throw FormatError("unexpected EOF reading HTTP CRLF line");
+			}
+			scanFrom = prevUnread >= HTTP_CRLF_OVERLAP ? self.pos + prevUnread - HTTP_CRLF_OVERLAP : self.pos;
+		}
+		throw FormatError("unreachable line reader");
+	}
+
+	/// Reads exactly `count` bytes into `dst` (throwing `FormatError` on premature EOF).
+	void readExactInto(MemoryRange<u8> dst, i64 count) {
+		i64 written = 0;
+		while (written < count) {
+			i64 avail = self.buf.length - self.pos;
+			if (avail > 0) {
+				i64 take = Math.min(avail, count - written);
+				self.copyBufSliceInto(dst, written, self.pos, take);
+				self.pos += take;
+				written += take;
+				self.compactIfNeeded();
+			} else if (!self.fillMore()) {
+				throw FormatError(f"truncated HTTP body: expected {count} bytes, got {written}");
+			}
+		}
+	}
+
+	/// Appends exactly `count` bytes into `acc` without allocating an extra copy.
+	void appendExactTo(ByteBuffer acc, i64 count) {
+		i64 remaining = count;
+		while (remaining > 0) {
+			i64 avail = self.buf.length - self.pos;
+			if (avail > 0) {
+				i64 take = Math.min(avail, remaining);
+				self.appendBufSliceTo(acc, self.pos, take);
+				self.pos += take;
+				remaining -= take;
+				self.compactIfNeeded();
+			} else if (!self.fillMore()) {
+				throw FormatError("truncated HTTP chunk payload before EOF");
+			}
+		}
+	}
+
+	/// Reads exact `\r\n` terminator following chunk data.
+	void expectCrlf() {
+		MemoryRange<u8> crlf = MemoryRange.allocate<u8>(HTTP_CRLF_BYTES);
+		self.readExactInto(crlf, HTTP_CRLF_BYTES);
+		if (crlf[0] != '\r' || crlf[1] != '\n') {
+			throw FormatError("missing CRLF after HTTP chunk data");
+		}
+	}
+
+	/// Reads remaining bytes until EOF, bounded by `maxBodyBytes`.
+	MemoryRange<u8> readUntilEof(i64 maxBodyBytes) {
+		ByteBuffer acc = ByteBuffer(HTTP_BODY_INIT_CAPACITY);
+		while (true) {
+			i64 avail = self.buf.length - self.pos;
+			if (avail > 0) {
+				if (avail > maxBodyBytes - acc.length) {
+					throw FormatError("HTTP response body exceeds maxBodyBytes");
+				}
+				self.appendBufSliceTo(acc, self.pos, avail);
+				self.pos = self.buf.length;
+				self.compactIfNeeded();
+			}
+			if (!self.fillMore()) {
+				break;
+			}
+		}
+		return acc.toMemoryRange();
+	}
+}
+
+/// Shared O(N) incremental RFC 9112 HTTP/1.1 framing and RFC 9110 content-encoding decoder.
+public class HttpFraming {
+	private static MemoryRange<u8> readChunkedBody(HttpStreamReader reader, HttpLimits limits) {
+		ByteBuffer acc = ByteBuffer(HTTP_BODY_INIT_CAPACITY);
+		while (true) {
+			string sizeLine = reader.readLineCrlf(limits.maxTrailerBytes);
+			validateNoCrlfOrNul(sizeLine, "chunk size line");
+			i64 semi = sizeLine.indexOf(";");
+			string hexPart = sizeLine;
+			if (semi >= 0) {
+				hexPart = sizeLine.slice(0, semi);
+				while (!hexPart.isEmpty && (hexPart.byteAt(hexPart.length - 1) == ' ' || hexPart.byteAt(hexPart.length - 1) == '\t')) {
+					hexPart = hexPart.slice(0, hexPart.length - 1);
+				}
+			}
+			i64 chunkLen = HttpCodec.parseHexSize(hexPart, limits.maxBodyBytes);
+			if (chunkLen == 0) {
+				i64 trailerBytes = 0;
+				while (true) {
+					string trLine = reader.readLineCrlf(limits.maxTrailerBytes);
+					if (trLine.isEmpty) {
+						return acc.toMemoryRange();
+					}
+					trailerBytes += trLine.length + HTTP_CRLF_BYTES;
+					if (trailerBytes > limits.maxTrailerBytes) {
+						throw FormatError("HTTP chunked trailer section exceeds maxTrailerBytes");
+					}
+					validateNoCrlfOrNul(trLine, "chunk trailer");
+					i64 trColon = trLine.indexOf(":");
+					if (trColon <= 0) {
+						throw FormatError(f"malformed HTTP chunk trailer line '{trLine}'");
+					}
+					validateHeaderName(trLine.slice(0, trColon));
+					validateHeaderValue(HttpCodec.trimOws(trLine.slice(trColon + 1, trLine.length)));
+				}
+			}
+			if (chunkLen > limits.maxBodyBytes - acc.length) {
+				throw FormatError("HTTP chunked response body exceeds maxBodyBytes");
+			}
+			reader.appendExactTo(acc, chunkLen);
+			reader.expectCrlf();
+		}
+		throw FormatError("unreachable chunked body reader");
+	}
+
+	/// Writes `wireRequest` and incrementally reads one complete HTTP/1.1 `HttpResponse` over `transport`.
+	public static HttpResponse exchange(ITransport transport, HttpMethod reqMethod, MemoryRange<u8> wireRequest, HttpLimits? limits = null) {
+		HttpLimits lim = limits || HttpLimits();
+		transport.writeAll(wireRequest);
+		return HttpFraming.readResponse(transport, reqMethod, lim);
+	}
+
+	/// Incrementally reads one HTTP/1.1 response from `transport` (skips `1xx`, handles `HEAD`/`204`/`304`, chunked, `Content-Length`, EOF).
+	public static HttpResponse readResponse(ITransport transport, HttpMethod reqMethod, HttpLimits? limits = null) {
+		HttpLimits lim = limits || HttpLimits();
+		HttpStreamReader reader = HttpStreamReader(transport);
+		i64 interimCount = 0;
+		while (true) {
+			MemoryRange<u8> headBytes = reader.readHeaderBlock(lim.maxHeaderBytes);
+			var (version, statusCode, reason, headers) = HttpCodec.parseResponseHead(headBytes);
+			if (statusCode >= HTTP_STATUS_INFO_MIN && statusCode <= HTTP_STATUS_INFO_MAX && statusCode != HTTP_STATUS_SWITCHING) {
+				interimCount += 1;
+				if (interimCount > lim.maxInterimResponses) {
+					throw FormatError("exceeded maximum HTTP 1xx interim responses");
+				}
+				continue;
+			}
+			// RFC 9112 §6.3: responses to HEAD, 204 No Content, and 304 Not Modified never carry a message body.
+			if (reqMethod == HttpMethod.Head || statusCode == HTTP_STATUS_NO_CONTENT || statusCode == HTTP_STATUS_NOT_MODIFIED) {
+				return HttpResponse(statusCode, reason, headers, MemoryRange.allocate<u8>(0), version);
+			}
+			bool hasTe = headers.has("Transfer-Encoding");
+			Vector<string> cls = headers.getAll("Content-Length");
+			if (hasTe && cls.length > 0) {
+				throw FormatError("HTTP response cannot specify both Transfer-Encoding and Content-Length");
+			}
+			if (cls.length > 1) {
+				throw FormatError("HTTP response contains duplicate Content-Length headers");
+			}
+			if (hasTe) {
+				HttpCodec.validateChunkedTransferEncoding(headers);
+				MemoryRange<u8> body = HttpFraming.readChunkedBody(reader, lim);
+				return HttpResponse(statusCode, reason, headers, body, version);
+			}
+			if (cls.length == 1) {
+				i64 cl = HttpCodec.parseDecimalLength(cls[0], "Content-Length");
+				if (cl > lim.maxBodyBytes) {
+					throw FormatError("HTTP response Content-Length exceeds maxBodyBytes");
+				}
+				MemoryRange<u8> body = MemoryRange.allocate<u8>(cl);
+				if (cl > 0) {
+					reader.readExactInto(body, cl);
+				}
+				return HttpResponse(statusCode, reason, headers, body, version);
+			}
+			MemoryRange<u8> eofBody = reader.readUntilEof(lim.maxBodyBytes);
+			return HttpResponse(statusCode, reason, headers, eofBody, version);
+		}
+		throw FormatError("unreachable response reader");
+	}
+
+	/// Decompresses `resp.body` according to `Content-Encoding` (`gzip`, `deflate`, `br`) with a strict `maxOutputBytes` bomb cap.
+	public static HttpResponse decompressIfEncoded(HttpResponse resp, i64 maxOutputBytes) {
+		string? enc = resp.headers.get("Content-Encoding");
+		if (enc == null || enc.trim().isEmpty || resp.body.length == 0) {
+			return resp;
+		}
+		Vector<string> rawCodings = enc.split(",");
+		MemoryRange<u8> data = resp.body;
+		bool changed = false;
+		for (i64 i = rawCodings.length - 1; i >= 0; i -= 1) {
+			string coding = HttpCodec.trimOws(rawCodings[i]).toLowerAscii();
+			if (coding.isEmpty || coding == "identity") {
+				continue;
+			}
+			if (coding == "gzip" || coding == "x-gzip") {
+				data = Gzip.decompress(data, maxOutputBytes);
+				changed = true;
+			} else if (coding == "deflate") {
+				try {
+					data = Zlib.decompress(data, maxOutputBytes);
+				} catch (CompressionError ignored) {
+					data = Deflate.decompress(data, maxOutputBytes);
+				}
+				changed = true;
+			} else if (coding == "br") {
+				data = Brotli.decompress(data, maxOutputBytes);
+				changed = true;
+			} else {
+				return resp;
+			}
+		}
+		if (!changed) {
+			return resp;
+		}
+		resp.headers.remove("Content-Encoding");
+		resp.headers.remove("Content-Length");
+		return HttpResponse(resp.statusCode, resp.reasonPhrase, resp.headers, data, resp.version);
+	}
+}

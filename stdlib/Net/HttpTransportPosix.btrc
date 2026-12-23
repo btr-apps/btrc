@@ -1,113 +1,65 @@
-//! POSIX HTTP/1.1 client transport supporting plain `http://` over `TcpStream` and `https://` over `TlsStream`.
+//! HttpTransportPosix: POSIX HTTP (`TcpStream`) and HTTPS (`TlsStream`) transport adapter with cached default `TrustStore`.
 
-import Library.Core.Bytes.{Ascii, Bytes};
-import Library.Net.Socket;
+import Library.Crypto.X509Key;
+import Library.Net.Http;
+import Library.Net.HttpFraming;
 import Library.Net.Tcp;
 import Library.Net.Tls;
-import Library.Net.TlsKeySchedule;
+import Library.Net.TlsRecord;
 import Library.Net.TrustStore;
 
-const i64 HTTP_IO_CHUNK_BYTES = 16384;
+/// Per-`HttpClient` POSIX transport session caching the parsed default OS `TrustStore` across requests.
+public class PosixHttpTransportSession {
+	private TrustStore? cachedSystemStore = null;
 
-i64? httpFindHeaderEnd(MemoryRange<u8> raw) {
-	for (i64 i = 0; i + 3 < raw.length; i += 1) {
-		if (raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n') {
-			return i;
+	public PosixHttpTransportSession() {}
+
+	private TrustStore defaultTrustStore() {
+		TrustStore? existing = self.cachedSystemStore;
+		if (existing != null) {
+			return existing;
 		}
+		TrustStore loaded = TrustStore.system();
+		self.cachedSystemStore = loaded;
+		return loaded;
 	}
-	return null;
-}
 
-i64? httpParseExpectedContentLength(MemoryRange<u8> headBytes) {
-	string headText = string.fromBytes(headBytes);
-	Vector<string> lines = headText.split("\r\n");
-	for (i64 i = 1; i < lines.length; i += 1) {
-		string line = lines[i];
-		i64 colon = line.indexOf(":");
-		if (colon <= 0) {
-			continue;
-		}
-		if (line.slice(0, colon).toLowerAscii() == "content-length") {
-			string val = line.slice(colon + 1, line.length).trim();
-			if (val.isEmpty) {
-				return null;
+	/// Executes one HTTP/1.1 request over TCP (`http`) or TLS 1.3 (`https`) using `HttpFraming`.
+	public HttpResponse exchange(string scheme, string host, u16 port, HttpMethod method, MemoryRange<u8> wireRequest, Vector<MemoryRange<u8>>? pinnedRootsDer, bool verifyCertificates, i64? verificationTimeUnix, Vector<string> alpnProtocols, bool requestOcspStapling, Vector<MemoryRange<u8>>? clientCertChainDer, X509PrivateKey? clientPrivateKey, i32 connectTimeoutMs, i32 readTimeoutMs, i32 writeTimeoutMs, HttpLimits limits) {
+		if (scheme == "https") {
+			TlsConfig cfg = TlsConfig(host);
+			cfg.verifyCertificates = verifyCertificates;
+			cfg.verificationTimeUnix = verificationTimeUnix;
+			cfg.alpnProtocols = alpnProtocols;
+			cfg.requestOcspStapling = requestOcspStapling;
+			cfg.clientCertChainDer = clientCertChainDer;
+			cfg.clientPrivateKey = clientPrivateKey;
+			cfg.connectTimeoutMs = connectTimeoutMs;
+			cfg.readTimeoutMs = readTimeoutMs;
+			cfg.writeTimeoutMs = writeTimeoutMs;
+			if (pinnedRootsDer != null) {
+				cfg.trustStore = TrustStore.fromDerCertificates(pinnedRootsDer);
+			} else if (verifyCertificates) {
+				cfg.trustStore = self.defaultTrustStore();
 			}
-			i64 acc = 0;
-			for (i64 j = 0; j < val.length; j += 1) {
-				u8 ch = val.byteAt(j);
-				if (!Ascii.isDigit(ch)) {
-					return null;
-				}
-				acc = acc * 10 + i64(ch - '0');
+			TlsStream tls = TlsStream.connectHost(host, port, cfg);
+			try {
+				return HttpFraming.exchange(tls, method, wireRequest, limits);
+			} finally {
+				tls.close();
 			}
-			return acc;
 		}
-	}
-	return null;
-}
-
-bool httpHasCompleteResponse(ByteBuffer acc) {
-	MemoryRange<u8> raw = acc.toMemoryRange();
-	i64? headEnd = httpFindHeaderEnd(raw);
-	if (headEnd == null) {
-		return false;
-	}
-	i64? cl = httpParseExpectedContentLength(raw.slice(0, headEnd));
-	if (cl != null) {
-		return raw.length - (headEnd + 4) >= cl;
-	}
-	return false;
-}
-
-/// Executes an HTTP/1.1 request over `TcpStream` (`http`) or RFC 8446 `TlsStream` (`https`).
-MemoryRange<u8> posixHttpExchange(string scheme, string host, u16 port, MemoryRange<u8> wireRequest, Vector<MemoryRange<u8>>? pinnedRootsDer, bool verifyCert) {
-	if (scheme == "http") {
-		TcpStream conn = TcpStream.connectHost(host, port);
+		TcpStream tcp = TcpStream.connectHost(host, port, connectTimeoutMs);
 		try {
-			conn.writeAll(wireRequest);
-			ByteBuffer acc = ByteBuffer(4096);
-			MemoryRange<u8> buf = MemoryRange.allocate<u8>(HTTP_IO_CHUNK_BYTES);
-			while (true) {
-				i64 n = conn.read(buf);
-				if (n <= 0) {
-					break;
-				}
-				acc.writeBytes(buf.slice(0, n));
-				if (httpHasCompleteResponse(acc)) {
-					break;
-				}
+			if (readTimeoutMs >= 0) {
+				tcp.setReadTimeout(readTimeoutMs);
 			}
-			return acc.toMemoryRange();
+			if (writeTimeoutMs >= 0) {
+				tcp.setWriteTimeout(writeTimeoutMs);
+			}
+			return HttpFraming.exchange(tcp, method, wireRequest, limits);
 		} finally {
-			conn.close();
+			tcp.close();
 		}
 	}
-	if (scheme == "https") {
-		TlsConfig cfg = TlsConfig(host);
-		cfg.verifyPeer = verifyCert;
-		cfg.alpnProtocols.push("http/1.1");
-		if (pinnedRootsDer != null) {
-			cfg.trustStore = TrustStore.fromDerCertificates(pinnedRootsDer);
-		}
-		TlsStream tls = TlsStream.connectHost(host, port, cfg);
-		try {
-			tls.writeAll(wireRequest);
-			ByteBuffer acc = ByteBuffer(4096);
-			MemoryRange<u8> buf = MemoryRange.allocate<u8>(HTTP_IO_CHUNK_BYTES);
-			while (true) {
-				i64 n = tls.read(buf);
-				if (n <= 0) {
-					break;
-				}
-				acc.writeBytes(buf.slice(0, n));
-				if (httpHasCompleteResponse(acc)) {
-					break;
-				}
-			}
-			return acc.toMemoryRange();
-		} finally {
-			tls.close();
-		}
-	}
-	throw InvalidArgumentError(f"unsupported HTTP client URL scheme '{scheme}' (expected 'http' or 'https')");
 }

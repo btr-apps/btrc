@@ -1,0 +1,514 @@
+"""Tests for P-384, SHA-384, generalized RSA, zero-alloc AEAD, hardened ASN.1, X.509 v3, NameConstraints, DFS chain verification, and TrustStore.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=engine/python python3 -B -m unittest tests/test_stdlib_x509.py
+"""
+
+from __future__ import annotations
+
+import glob
+import hashlib
+import hmac
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+from btrc.build import build  # noqa: E402
+
+
+def _find_openssl3() -> str | None:
+    candidates = sorted(glob.glob("/nix/store/*-openssl-3.*-bin/bin/openssl"), reverse=True)
+    path_bin = shutil.which("openssl")
+    if path_bin:
+        candidates.append(path_bin)
+    for cand in candidates:
+        try:
+            out = subprocess.run([cand, "version"], capture_output=True, text=True, timeout=5, check=True).stdout
+            if "OpenSSL 3." in out:
+                return cand
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return None
+
+
+def _run_ossl(ossl: str, out_dir: Path, *args: str) -> None:
+    proc = subprocess.run([ossl, *args], cwd=out_dir, capture_output=True, text=True, timeout=30)
+    if proc.returncode != 0:
+        raise RuntimeError(f"openssl {' '.join(args)} failed:\n{proc.stderr}")
+
+
+def _generate_x509_pki(ossl: str, d: Path) -> dict[str, Path]:
+    d.mkdir(parents=True, exist_ok=True)
+
+    def wext(name: str, body: str) -> Path:
+        p = d / f"{name}.ext"
+        p.write_text(body)
+        return p
+
+    def sign(csr: Path, ca: Path, ca_key: Path, ext: Path, out: Path, dig: str | None = "-sha256", extra: list[str] = ()) -> None:
+        cmd = ["x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(ca_key), "-CAcreateserial"]
+        if dig:
+            cmd.append(dig)
+        cmd.extend(extra)
+        cmd.extend(["-days", "365", "-extfile", str(ext), "-out", str(out)])
+        _run_ossl(ossl, d, *cmd)
+
+    # 1. ECDSA P-256 Root (pathlen:1) -> Intermediate (pathlen:0) -> Server Leaf
+    root_ec_k, root_ec = d / "root_ec.key", d / "root_ec.pem"
+    _run_ossl(ossl, d, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(root_ec_k))
+    _run_ossl(ossl, d, "req", "-x509", "-new", "-key", str(root_ec_k), "-sha256", "-days", "365", "-subj", "/CN=BTRC Root CA",
+              "-addext", "basicConstraints=critical,CA:TRUE,pathlen:1", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+              "-addext", "subjectKeyIdentifier=hash", "-out", str(root_ec))
+
+    int_ec_k, int_ec_csr, int_ec = d / "int_ec.key", d / "int_ec.csr", d / "int_ec.pem"
+    int_ext = wext("int", "basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n")
+    _run_ossl(ossl, d, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(int_ec_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(int_ec_k), "-subj", "/CN=BTRC Int CA", "-out", str(int_ec_csr))
+    sign(int_ec_csr, root_ec, root_ec_k, int_ext, int_ec)
+
+    leaf_ec_k, leaf_ec_csr, leaf_ec, leaf_ec_chain = d / "leaf_ec.key", d / "leaf_ec.csr", d / "leaf_ec.pem", d / "leaf_ec_chain.pem"
+    leaf_ext = wext("leaf", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,DNS:*.btrc.test,IP:127.0.0.1,IP:::1,IP:::ffff:127.0.0.1\nauthorityKeyIdentifier=keyid:always\n")
+    _run_ossl(ossl, d, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(leaf_ec_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(leaf_ec_k), "-subj", "/CN=localhost", "-out", str(leaf_ec_csr))
+    sign(leaf_ec_csr, int_ec, int_ec_k, leaf_ext, leaf_ec)
+    leaf_ec_chain.write_text(leaf_ec.read_text() + int_ec.read_text())
+
+    # 2. Cross-signed DFS test: same subject "/CN=BTRC Int CA" signed by an untrusted root, placed FIRST in chain!
+    other_k, other_root = d / "other.key", d / "other.pem"
+    _run_ossl(ossl, d, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(other_k))
+    _run_ossl(ossl, d, "req", "-x509", "-new", "-key", str(other_k), "-sha256", "-days", "365", "-subj", "/CN=Other Root",
+              "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign", "-out", str(other_root))
+    cross_bad_int = d / "cross_bad_int.pem"
+    sign(int_ec_csr, other_root, other_k, int_ext, cross_bad_int)
+    cross_chain = d / "cross_chain.pem"
+    cross_chain.write_text(leaf_ec.read_text() + cross_bad_int.read_text() + int_ec.read_text())
+
+    # 3. ECDSA P-384 Root -> P-384 Leaf (with SHA-384)
+    root_p384_k, root_p384 = d / "root_p384.key", d / "root_p384.pem"
+    _run_ossl(ossl, d, "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", str(root_p384_k))
+    _run_ossl(ossl, d, "req", "-x509", "-new", "-key", str(root_p384_k), "-sha384", "-days", "365", "-subj", "/CN=P384 Root",
+              "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign", "-out", str(root_p384))
+    leaf_p384_k, leaf_p384_csr, leaf_p384 = d / "leaf_p384.key", d / "leaf_p384.csr", d / "leaf_p384.pem"
+    _run_ossl(ossl, d, "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", str(leaf_p384_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(leaf_p384_k), "-subj", "/CN=localhost", "-out", str(leaf_p384_csr))
+    sign(leaf_p384_csr, root_p384, root_p384_k, leaf_ext, leaf_p384, dig="-sha384")
+
+    # 4. Ed25519 Root -> Ed25519 Leaf
+    root_ed_k, root_ed = d / "root_ed.key", d / "root_ed.pem"
+    _run_ossl(ossl, d, "genpkey", "-algorithm", "ED25519", "-out", str(root_ed_k))
+    _run_ossl(ossl, d, "req", "-x509", "-new", "-key", str(root_ed_k), "-days", "365", "-subj", "/CN=Ed25519 Root",
+              "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign", "-out", str(root_ed))
+    leaf_ed_k, leaf_ed_csr, leaf_ed = d / "leaf_ed.key", d / "leaf_ed.csr", d / "leaf_ed.pem"
+    _run_ossl(ossl, d, "genpkey", "-algorithm", "ED25519", "-out", str(leaf_ed_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(leaf_ed_k), "-subj", "/CN=localhost", "-out", str(leaf_ed_csr))
+    sign(leaf_ed_csr, root_ed, root_ed_k, leaf_ext, leaf_ed, dig=None)
+
+    # 5. RSA-2048 Root -> RSA-2048 Leaf (RSA-PSS SHA-384 signature!) + weak RSA-1024 cert
+    root_rsa_k, root_rsa = d / "root_rsa.key", d / "root_rsa.pem"
+    _run_ossl(ossl, d, "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(root_rsa_k))
+    _run_ossl(ossl, d, "req", "-x509", "-new", "-key", str(root_rsa_k), "-sha384", "-days", "365", "-subj", "/CN=RSA Root",
+              "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign", "-out", str(root_rsa))
+    leaf_rsa_k, leaf_rsa_csr, leaf_rsa_pss = d / "leaf_rsa.key", d / "leaf_rsa.csr", d / "leaf_rsa_pss.pem"
+    _run_ossl(ossl, d, "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(leaf_rsa_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(leaf_rsa_k), "-subj", "/CN=localhost", "-out", str(leaf_rsa_csr))
+    sign(leaf_rsa_csr, root_rsa, root_rsa_k, leaf_ext, leaf_rsa_pss, dig="-sha384", extra=["-sigopt", "rsa_padding_mode:pss", "-sigopt", "rsa_pss_saltlen:digest"])
+
+    weak_rsa_k, weak_rsa = d / "weak_rsa.key", d / "weak_rsa.pem"
+    _run_ossl(ossl, d, "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:1024", "-out", str(weak_rsa_k))
+    _run_ossl(ossl, d, "req", "-x509", "-new", "-key", str(weak_rsa_k), "-sha256", "-days", "365", "-subj", "/CN=Weak1024", "-out", str(weak_rsa))
+
+    # 6. Unknown critical extension leaf
+    crit_ext = wext("crit", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nsubjectAltName=DNS:localhost\n1.2.3.4.5.6.7=critical,ASN1:UTF8String:must-reject\n")
+    crit_leaf = d / "crit_leaf.pem"
+    sign(leaf_ec_csr, root_ec, root_ec_k, crit_ext, crit_leaf)
+
+    # 7. NameConstraints CA (permitted DNS:.btrc.test, excluded DNS:blocked.btrc.test, permitted IP:127.0.0.0/255.0.0.0)
+    nc_k, nc_csr, nc_ca = d / "nc_ca.key", d / "nc_ca.csr", d / "nc_ca.pem"
+    nc_ext = wext("nc", "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\nnameConstraints=critical,permitted;DNS:.btrc.test,excluded;DNS:blocked.btrc.test,permitted;IP:127.0.0.0/255.0.0.0\n")
+    _run_ossl(ossl, d, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(nc_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(nc_k), "-subj", "/CN=NC Int CA", "-out", str(nc_csr))
+    sign(nc_csr, root_ec, root_ec_k, nc_ext, nc_ca)
+    nc_ok_ext = wext("nc_ok", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:ok.btrc.test,IP:127.0.0.1\n")
+    nc_ok_leaf = d / "nc_ok_leaf.pem"
+    sign(leaf_ec_csr, nc_ca, nc_k, nc_ok_ext, nc_ok_leaf)
+    nc_bad_dns_ext = wext("nc_bad_dns", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:blocked.btrc.test\n")
+    nc_bad_dns_leaf = d / "nc_bad_dns_leaf.pem"
+    sign(leaf_ec_csr, nc_ca, nc_k, nc_bad_dns_ext, nc_bad_dns_leaf)
+    nc_bad_ip_ext = wext("nc_bad_ip", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:ok.btrc.test,IP:10.0.0.1\n")
+    nc_bad_ip_leaf = d / "nc_bad_ip_leaf.pem"
+    sign(leaf_ec_csr, nc_ca, nc_k, nc_bad_ip_ext, nc_bad_ip_leaf)
+
+    # 8. Intermediate with clientAuth-only EKU signing serverAuth leaf (must fail intermediate EKU!)
+    cli_int_k, cli_int_csr, cli_int = d / "cli_int.key", d / "cli_int.csr", d / "cli_int.pem"
+    cli_int_ext = wext("cli_int", "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\nextendedKeyUsage=clientAuth\n")
+    _run_ossl(ossl, d, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(cli_int_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(cli_int_k), "-subj", "/CN=ClientOnly Int", "-out", str(cli_int_csr))
+    sign(cli_int_csr, root_ec, root_ec_k, cli_int_ext, cli_int)
+    srv_under_cli_int = d / "srv_under_cli_int.pem"
+    sign(leaf_ec_csr, cli_int, cli_int_k, leaf_ext, srv_under_cli_int)
+    cli_leaf_ext = wext("cli_leaf", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n")
+    cli_leaf = d / "cli_leaf.pem"
+    sign(leaf_ec_csr, cli_int, cli_int_k, cli_leaf_ext, cli_leaf)
+
+    # 9. OpenSSL TRUSTED CERTIFICATE with explicit serverAuth distrust (`-addreject serverAuth`)
+    distrusted_root = d / "distrusted_root.pem"
+    _run_ossl(ossl, d, "x509", "-in", str(root_ec), "-trustout", "-addreject", "serverAuth", "-out", str(distrusted_root))
+
+    # 10. Pathlen violation chain & SSL_CERT_DIR directory
+    sub_k, sub_csr, sub_int = d / "sub.key", d / "sub.csr", d / "sub.pem"
+    _run_ossl(ossl, d, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(sub_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(sub_k), "-subj", "/CN=Deep Int", "-out", str(sub_csr))
+    sign(sub_csr, int_ec, int_ec_k, int_ext, sub_int)
+    deep_leaf, deep_chain = d / "deep_leaf.pem", d / "deep_chain.pem"
+    sign(leaf_ec_csr, sub_int, sub_k, leaf_ext, deep_leaf)
+    deep_chain.write_text(deep_leaf.read_text() + sub_int.read_text() + int_ec.read_text())
+
+    cert_dir = d / "ssl_cert_dir"
+    cert_dir.mkdir(exist_ok=True)
+    shutil.copy(root_ec, cert_dir / "root_ec.pem")
+    shutil.copy(root_p384, cert_dir / "root_p384.crt")
+
+    return {
+        "root_ec": root_ec, "int_ec": int_ec, "leaf_ec": leaf_ec, "leaf_ec_chain": leaf_ec_chain,
+        "other_root": other_root, "cross_chain": cross_chain,
+        "root_p384": root_p384, "leaf_p384": leaf_p384, "leaf_p384_key": leaf_p384_k,
+        "root_ed": root_ed, "leaf_ed": leaf_ed,
+        "root_rsa": root_rsa, "leaf_rsa_pss": leaf_rsa_pss, "leaf_rsa_key": leaf_rsa_k, "weak_rsa": weak_rsa,
+        "crit_leaf": crit_leaf,
+        "nc_ca": nc_ca, "nc_ok_leaf": nc_ok_leaf, "nc_bad_dns_leaf": nc_bad_dns_leaf, "nc_bad_ip_leaf": nc_bad_ip_leaf,
+        "cli_int": cli_int, "srv_under_cli_int": srv_under_cli_int, "cli_leaf": cli_leaf,
+        "distrusted_root": distrusted_root, "deep_chain": deep_chain, "cert_dir": cert_dir,
+    }
+
+
+def _hkdf_expand_label_py(hash_cls, secret: bytes, label: bytes, context: bytes, length: int) -> bytes:
+    full_label = b"tls13 " + label
+    info = struct.pack(">H", length) + bytes([len(full_label)]) + full_label + bytes([len(context)]) + context
+    out, prev, step = bytearray(), b"", 1
+    while len(out) < length:
+        prev = hmac.new(secret, prev + info + bytes([step]), hash_cls).digest()
+        out.extend(prev)
+        step += 1
+    return bytes(out[:length])
+
+
+class TestStdlibX509AndCrypto(unittest.TestCase):
+    _tmp: tempfile.TemporaryDirectory[str]
+    _store: Path
+    _pki: dict[str, Path]
+    _counter: int = 0
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls._store = Path(cls._tmp.name) / "store"
+        cls._counter = 0
+        ossl = _find_openssl3()
+        if ossl is None:
+            raise unittest.SkipTest("OpenSSL 3 binary not found")
+        cls._pki = _generate_x509_pki(ossl, Path(cls._tmp.name) / "pki")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def _run(self, deps: list[str], code: str, args: list[str] = (), env: dict[str, str] | None = None) -> list[str]:
+        type(self)._counter += 1
+        pkg = Path(self._tmp.name) / f"X509Test_{type(self)._counter}"
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "package.btrd").write_text(f"package {pkg.name};\n" + "".join(f"dependency {d};\n" for d in deps))
+        (pkg / "Main.btrc").write_text(code)
+        res = build(pkg, self._store, jobs=4)
+        if res.diagnostics:
+            raise AssertionError("\n".join(res.diagnostics))
+        assert res.executable is not None
+        proc = subprocess.run([res.executable, *args], check=True, capture_output=True, text=True, timeout=60, env=env)
+        return proc.stdout.splitlines()
+
+    def test_p384_sha384_rsa_generalized_zero_alloc_aead_and_exporters(self):
+        v896 = b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
+        lines = self._run(
+            ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
+            """
+import Library.Core.Bytes.Hex;
+import Library.Crypto.{AESGCM, Asn1, ChaCha20, ConstantTime, ECDH, ECDSA, Errors, HKDF, HMAC, KeyPair, P384, RSA, SHA512, X509Key};
+import Library.Net.{TlsKeySchedule, TlsWireTable};
+import Library.System.File;
+
+void main() {
+	// 1. SHA-384 FIPS 180-4 vectors + HMAC-SHA384 + HKDF-SHA384
+	Console.print(SHA384.hashStringHex(""));
+	Console.print(SHA384.hashStringHex("abc"));
+	Console.print(SHA384.hashStringHex("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"));
+	MemoryRange<u8> k1 = Hex.decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
+	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA384, k1, "Hi There".toBytes())));
+
+	// 2. RFC 8446 §7.1 HKDF-Expand-Label + length guard + §7.5 TLS Exporter
+	MemoryRange<u8> sec384 = Hex.decode("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30");
+	Console.print(Hex.encode(TlsKeySchedule.hkdfExpandLabel(HashAlgorithm.SHA384, sec384, "key", Hex.decode("aabbccdd"), 32)));
+	Console.print(Hex.encode(TlsKeySchedule.exportKeyingMaterial(HashAlgorithm.SHA384, sec384, "EXPORTER-btrc-test", "ctx-data".toBytes(), 32)));
+	bool hkdfBoundsOk = false;
+	try {
+		TlsKeySchedule.hkdfExpandLabel(HashAlgorithm.SHA256, sec384.slice(0, 32), "key", MemoryRange.allocate<u8>(0), 65536);
+	} catch (InvalidArgumentError e) {
+		hkdfBoundsOk = true;
+	}
+	Console.print(hkdfBoundsOk);
+
+	// 3. NIST P-384 ECDH + RFC 6979 ECDSA + DER P-384 sig round-trip + off-curve rejection
+	KeyPair a = ECDH.generateKeyPairP384();
+	KeyPair b = ECDH.generateKeyPairP384();
+	MemoryRange<u8> s1 = ECDH.sharedSecret(NamedCurve.P384, a.secretKey, b.publicKey);
+	MemoryRange<u8> s2 = ECDH.sharedSecret(NamedCurve.P384, b.secretKey, a.publicKey);
+	bool ecdh384Ok = s1.length == 48 && ConstantTime.equals(s1, s2) && namedCurveOid(NamedCurve.P384) == "1.3.132.0.34";
+	MemoryRange<u8> sig1 = ECDSA.signP384(a.secretKey, "p384-message".toBytes());
+	MemoryRange<u8> sig2 = ECDSA.signP384(a.secretKey, "p384-message".toBytes());
+	MemoryRange<u8> der384 = Asn1.encodeEcdsaP384Signature(sig1);
+	bool ecdsa384Ok = sig1.length == 96 && ConstantTime.equals(sig1, sig2)
+		&& ConstantTime.equals(Asn1.decodeEcdsaP384Signature(der384), sig1)
+		&& ECDSA.verifyP384(a.publicKey, "p384-message".toBytes(), sig1)
+		&& !ECDSA.verifyP384(a.publicKey, "tampered".toBytes(), sig1);
+	MemoryRange<u8> badPt = MemoryRange.allocate<u8>(97);
+	badPt[0] = 0x04;
+	badPt[96] = 1;
+	bool offCurveRejected = false;
+	try {
+		P384.sharedSecret(a.secretKey, badPt);
+	} catch (InvalidKeyError e) {
+		offCurveRejected = true;
+	}
+	a.wipe();
+	b.wipe();
+	Console.print(ecdh384Ok && ecdsa384Ok && offCurveRejected);
+
+	// 4. Generalized RSA-PSS & RSA-PKCS1 SHA-384/SHA-512 sign & verify via X509PrivateKey/RSA
+	X509PrivateKey rsaPriv = X509PrivateKey.parsePem(File.readText(Runtime.arg(1)));
+	MemoryRange<u8> msg = "rsa-sha384-sha512-msg".toBytes();
+	MemoryRange<u8> pss384 = rsaPriv.sign(X509SignatureAlgorithm.RsaPssSha384, msg);
+	MemoryRange<u8> pss512 = rsaPriv.sign(X509SignatureAlgorithm.RsaPssSha512, msg);
+	MemoryRange<u8> pkcs384 = rsaPriv.sign(X509SignatureAlgorithm.RsaPkcs1Sha384, msg);
+	X509PrivateKey p384Priv = X509PrivateKey.parsePem(File.readText(Runtime.arg(2)));
+	MemoryRange<u8> p384DerSig = p384Priv.sign(X509SignatureAlgorithm.EcdsaSha384, msg);
+	Console.print(pss384.length == 256 && pss512.length == 256 && pkcs384.length == 256 && p384DerSig.length >= 98);
+
+	// 5. Zero-alloc AESGCMScratch & ChaCha20Poly1305Scratch parity with one-shot AEAD + TlsRecordCipher openRecordInto
+	MemoryRange<u8> key32 = Hex.decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+	MemoryRange<u8> nonce12 = Hex.decode("a0a1a2a3a4a5a6a7a8a9aaab");
+	MemoryRange<u8> aad = "tls-aad".toBytes();
+	MemoryRange<u8> pt = "zero-alloc-aead-payload-test".toBytes();
+	AESGCMKey aesKey = AESGCMKey(key32);
+	AESGCMScratch aesSc = AESGCMScratch();
+	MemoryRange<u8> aesOut = MemoryRange.allocate<u8>(pt.length + 16);
+	MemoryRange<u8> aesDec = MemoryRange.allocate<u8>(pt.length);
+	AESGCM.sealIntoWithScratch(aesKey, nonce12, pt, aad, aesOut, aesSc);
+	AESGCM.openIntoWithScratch(aesKey, nonce12, aesOut, aad, aesDec, aesSc);
+	bool aesParity = ConstantTime.equals(aesOut, aesKey.seal(nonce12, pt, aad)) && ConstantTime.equals(aesDec, pt);
+	ChaCha20Poly1305Scratch ccSc = ChaCha20Poly1305Scratch();
+	MemoryRange<u8> ccOut = MemoryRange.allocate<u8>(pt.length + 16);
+	MemoryRange<u8> ccDec = MemoryRange.allocate<u8>(pt.length);
+	ChaCha20Poly1305.sealIntoWithScratch(key32, nonce12, pt, aad, ccOut, ccSc);
+	ChaCha20Poly1305.openIntoWithScratch(key32, nonce12, ccOut, aad, ccDec, ccSc);
+	bool ccParity = ConstantTime.equals(ccOut, ChaCha20Poly1305.seal(key32, nonce12, pt, aad)) && ConstantTime.equals(ccDec, pt);
+	Console.print(aesParity && ccParity);
+}
+""",
+            args=[str(self._pki["leaf_rsa_key"]), str(self._pki["leaf_p384_key"])],
+        )
+        sec384 = bytes(range(1, 49))
+        empty384 = hashlib.sha384(b"").digest()
+        derived = _hkdf_expand_label_py(hashlib.sha384, sec384, b"EXPORTER-btrc-test", empty384, 48)
+        exp_out = _hkdf_expand_label_py(hashlib.sha384, derived, b"exporter", hashlib.sha384(b"ctx-data").digest(), 32)
+        expected = [
+            hashlib.sha384(b"").hexdigest(),
+            hashlib.sha384(b"abc").hexdigest(),
+            hashlib.sha384(v896).hexdigest(),
+            hmac.new(bytes.fromhex("0b" * 20), b"Hi There", hashlib.sha384).hexdigest(),
+            _hkdf_expand_label_py(hashlib.sha384, sec384, b"key", bytes.fromhex("aabbccdd"), 32).hex(),
+            exp_out.hex(),
+            "true",
+            "true",
+            "true",
+            "true",
+        ]
+        self.assertEqual(lines, expected)
+
+    def test_asn1_hardening_and_x509_v3_critical_nameconstraints_dfs_and_truststore(self):
+        p = self._pki
+        lines = self._run(
+            ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
+            """
+import Library.Core.Bytes.{Bytes, Hex};
+import Library.Crypto.{Asn1, ConstantTime, Errors, X509, X509Chain, X509Key};
+import Library.Net.TrustStore;
+import Library.System.{Clock, File};
+
+bool parseFails(string hexStr) {
+	try {
+		Asn1.parseExact(Hex.decode(hexStr));
+		return false;
+	} catch (FormatError e) {
+		return true;
+	}
+}
+
+void main() {
+	// 1. Hardened ASN.1: multi-byte first OID subid (2.48, 2.999, 2.25.12345678901234567890), u64 > I64_MAX arc,
+	//    invalid calendar date -> FormatError, primitive children(), NUL in string, BMPString/UniversalString, depth cap.
+	string oid248 = Asn1.parseExact(Hex.decode("06028100")).asOidString();
+	string oid2999 = Asn1.parseExact(Hex.decode("06028837")).asOidString();
+	// u64 arc = 2^63 + 1 = 9223372036854775809 (VLQ: 81 80 80 80 80 80 80 80 80 01)
+	string oidBig = Asn1.parseExact(Hex.decode("060b2a81808080808080808001")).asOidString();
+	bool oidOk = oid248 == "2.48" && oid2999 == "2.999" && oidBig == "1.2.9223372036854775809";
+
+	bool badDateOk = false;
+	try {
+		Asn1.parseExact(Hex.decode("170d3236303233303030303030305a")).asUnixSeconds();
+	} catch (FormatError e) {
+		badDateOk = true;
+	}
+	bool primChildOk = false;
+	try {
+		Asn1.parseExact(Hex.decode("04023000")).children();
+	} catch (FormatError e) {
+		primChildOk = true;
+	}
+	bool nulStrOk = false;
+	try {
+		Asn1.parseExact(Hex.decode("0c0461006263")).asTextString();
+	} catch (FormatError e) {
+		nulStrOk = true;
+	}
+	string bmpTxt = Asn1.parseExact(Hex.decode("1e0400480069")).asTextString();
+	string uniTxt = Asn1.parseExact(Hex.decode("1c080000004f0000004b")).asTextString();
+	// 70 nested SEQUENCEs must fail depth cap (> 64)
+	MemoryRange<u8> deepDer = MemoryRange.allocate<u8>(0);
+	for (i64 d = 0; d < 70; d += 1) {
+		deepDer = Asn1.encodeTlv(ASN1_TAG_SEQUENCE, deepDer);
+	}
+	bool depthCapOk = false;
+	try {
+		Asn1Element cur = Asn1.parseExact(deepDer);
+		for (i64 d = 0; d < 70; d += 1) {
+			cur = cur.children()[0];
+		}
+	} catch (FormatError e) {
+		depthCapOk = true;
+	}
+	Console.print(oidOk && badDateOk && primChildOk && nulStrOk && bmpTxt == "Hi" && uniTxt == "OK" && depthCapOk && parseFails("30800000"));
+
+	// 2. Positive X.509: P-256 3-tier, P-384, Ed25519, RSA-PSS SHA-384, IPv4-mapped IPv6, cross-signed DFS backtracking!
+	X509Certificate rootEc = X509Certificate.parsePem(File.readText(Runtime.arg(1)));
+	Vector<X509Certificate> chainEc = X509Certificate.parsePemBundle(File.readText(Runtime.arg(2)));
+	Vector<X509Certificate> crossChain = X509Certificate.parsePemBundle(File.readText(Runtime.arg(3)));
+	X509Certificate rootP384 = X509Certificate.parsePem(File.readText(Runtime.arg(4)));
+	X509Certificate leafP384 = X509Certificate.parsePem(File.readText(Runtime.arg(5)));
+	X509Certificate rootEd = X509Certificate.parsePem(File.readText(Runtime.arg(6)));
+	X509Certificate leafEd = X509Certificate.parsePem(File.readText(Runtime.arg(7)));
+	X509Certificate rootRsa = X509Certificate.parsePem(File.readText(Runtime.arg(8)));
+	X509Certificate leafRsaPss = X509Certificate.parsePem(File.readText(Runtime.arg(9)));
+	i64 now = Clock.unixSeconds();
+
+	bool posOk = X509Chain.verify(chainEc, [rootEc], "localhost", now).isValid
+		&& X509Chain.verify(chainEc, [rootEc], "api.btrc.test", now).isValid
+		&& X509Chain.verify(chainEc, [rootEc], "::ffff:127.0.0.1", now).isValid
+		&& !chainEc[0].matchesHost("*.btrc.test")
+		&& X509Chain.verify(crossChain, [rootEc], "localhost", now).isValid
+		&& X509Chain.verify([leafP384], [rootP384], "localhost", now).isValid
+		&& X509Chain.verify([leafEd], [rootEd], "localhost", now).isValid
+		&& X509Chain.verify([leafRsaPss], [rootRsa], "localhost", now).isValid;
+	Console.print(posOk);
+
+	// 3. Negative X.509: weak RSA-1024 rejected at parse, critical unknown ext, NameConstraints, intermediate EKU, clientAuth EKU, distrusted TRUSTED CERTIFICATE, pathLen
+	bool weakRsaRejected = false;
+	try {
+		X509Certificate.parsePem(File.readText(Runtime.arg(10)));
+	} catch (InvalidKeyError e) {
+		weakRsaRejected = true;
+	}
+	X509Certificate critLeaf = X509Certificate.parsePem(File.readText(Runtime.arg(11)));
+	X509Certificate ncCa = X509Certificate.parsePem(File.readText(Runtime.arg(12)));
+	X509Certificate ncOk = X509Certificate.parsePem(File.readText(Runtime.arg(13)));
+	X509Certificate ncBadDns = X509Certificate.parsePem(File.readText(Runtime.arg(14)));
+	X509Certificate ncBadIp = X509Certificate.parsePem(File.readText(Runtime.arg(15)));
+	X509Certificate cliInt = X509Certificate.parsePem(File.readText(Runtime.arg(16)));
+	X509Certificate srvUnderCliInt = X509Certificate.parsePem(File.readText(Runtime.arg(17)));
+	X509Certificate cliLeaf = X509Certificate.parsePem(File.readText(Runtime.arg(18)));
+	X509Certificate distrustedRoot = X509Certificate.parsePem(File.readText(Runtime.arg(19)));
+	Vector<X509Certificate> deepChain = X509Certificate.parsePemBundle(File.readText(Runtime.arg(20)));
+
+	bool neg1Ok = weakRsaRejected
+		&& X509Chain.verify([critLeaf], [rootEc], "localhost", now).status == X509VerifyStatus.CriticalExtensionUnsupported
+		&& X509Chain.verify([ncOk, ncCa], [rootEc], "ok.btrc.test", now).isValid
+		&& X509Chain.verify([ncBadDns, ncCa], [rootEc], "blocked.btrc.test", now).status == X509VerifyStatus.NameConstraintsViolation
+		&& X509Chain.verify([ncBadIp, ncCa], [rootEc], "ok.btrc.test", now).status == X509VerifyStatus.NameConstraintsViolation;
+	bool neg2Ok = X509Chain.verify([srvUnderCliInt, cliInt], [rootEc], "localhost", now, true, false).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify([cliLeaf, cliInt], [rootEc], "", now, false, true).isValid
+		&& X509Chain.verify(chainEc, [rootEc], "", now, false, true).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify(chainEc, [distrustedRoot], "localhost", now).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify(deepChain, [rootEc], "localhost", now).status == X509VerifyStatus.PathLengthExceeded;
+	Console.print(neg1Ok && neg2Ok);
+
+	// 4. RSA-PSS params validation: omitted hash (SHA-1 default) rejected, MGF1 hash mismatch rejected
+	bool pssOmittedSha1Rejected = false;
+	try {
+		// AlgorithmIdentifier { id-RSASSA-PSS, SEQUENCE {} }
+		parseX509SignatureAlgorithm(Asn1.parseExact(Hex.decode("300d06092a864886f70d01010a3000")));
+	} catch (FormatError e) {
+		pssOmittedSha1Rejected = true;
+	}
+	Console.print(pssOmittedSha1Rejected);
+
+	// 5. TrustStore.system() loads POSIX system bundle cleanly
+	TrustStore sys = TrustStore.system();
+	Console.print(sys.length >= 20);
+}
+""",
+            args=[
+                str(p["root_ec"]), str(p["leaf_ec_chain"]), str(p["cross_chain"]),
+                str(p["root_p384"]), str(p["leaf_p384"]),
+                str(p["root_ed"]), str(p["leaf_ed"]),
+                str(p["root_rsa"]), str(p["leaf_rsa_pss"]),
+                str(p["weak_rsa"]), str(p["crit_leaf"]),
+                str(p["nc_ca"]), str(p["nc_ok_leaf"]), str(p["nc_bad_dns_leaf"]), str(p["nc_bad_ip_leaf"]),
+                str(p["cli_int"]), str(p["srv_under_cli_int"]), str(p["cli_leaf"]),
+                str(p["distrusted_root"]), str(p["deep_chain"]),
+            ],
+        )
+        self.assertEqual(lines, ["true"] * 5)
+
+        # 6. TrustStore.system() fail-closed on invalid SSL_CERT_FILE + SSL_CERT_DIR loading!
+        env_bad = dict(os.environ)
+        env_bad["SSL_CERT_FILE"] = str(Path(self._tmp.name) / "does_not_exist.pem")
+        env_bad.pop("CURL_CA_BUNDLE", None)
+        env_dir = dict(os.environ)
+        env_dir.pop("CURL_CA_BUNDLE", None)
+        env_dir.pop("SSL_CERT_FILE", None)
+        env_dir["NIX_SSL_CERT_FILE"] = "/no-cert-file.crt"
+        env_dir["SSL_CERT_DIR"] = str(p["cert_dir"])
+
+        ts_code = """
+import Library.Net.TrustStore;
+import Library.System.Error;
+void main() {
+	try {
+		TrustStore s = TrustStore.system();
+		Console.print(f"LOADED:{s.length}");
+	} catch (SystemError e) {
+		Console.print("FAIL_CLOSED");
+	}
+}
+"""
+        self.assertEqual(self._run(["Library.Core", "Library.System", "Library.Net"], ts_code, env=env_bad), ["FAIL_CLOSED"])
+        self.assertEqual(self._run(["Library.Core", "Library.System", "Library.Net"], ts_code, env=env_dir), ["LOADED:2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

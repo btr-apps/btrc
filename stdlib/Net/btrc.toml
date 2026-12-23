@@ -60,13 +60,16 @@ template = "tables/unix_sock_fallback.btrd"
 os = ["macos", "ios", "ipados", "linux", "android"]
 modules = [
 	"SocketProbe.btrc",
+	"Socket6.btrc",
 	"Socket.btrc",
 	"Tcp.btrc",
 	"Udp.btrc",
 	"Dns.btrc",
 	"PosixUnixSocket.btrc",
 	"TrustStore.btrc",
+	"TlsRecord.btrc",
 	"Tls.btrc",
+	"TlsServer.btrc",
 	"HttpTransportPosix.btrc",
 ]
 
@@ -91,6 +94,7 @@ sdk-header = [
 	"netinet/in.h",
 	"poll.h",
 	"fcntl.h",
+	"errno.h",
 ]
 symbols = [
 	"socket",
@@ -107,10 +111,14 @@ symbols = [
 	"getpeername",
 	"poll",
 	"fcntl",
+	"F_GETFL",
+	"F_SETFL",
 	"F_SETFD",
 	"FD_CLOEXEC",
+	"O_NONBLOCK",
 	"AF_UNIX",
 	"AF_INET",
+	"AF_INET6",
 	"SOCK_STREAM",
 	"SOCK_DGRAM",
 	"SOL_SOCKET",
@@ -121,10 +129,18 @@ symbols = [
 	"SHUT_RDWR",
 	"IPPROTO_TCP",
 	"IPPROTO_UDP",
+	"IPPROTO_IPV6",
+	"IPV6_V6ONLY",
 	"POLLIN",
 	"POLLOUT",
 	"POLLERR",
 	"POLLHUP",
+	"EINTR",
+	"EAGAIN",
+	"EWOULDBLOCK",
+	"EINPROGRESS",
+	"EALREADY",
+	"EISCONN",
 ]
 
 [native.bindings.overrides.fcntl]
@@ -225,12 +241,6 @@ symbols = [
 	"write",
 	"close",
 	"unlink",
-	"EINTR",
-	"EAGAIN",
-	"EWOULDBLOCK",
-	"EINPROGRESS",
-	"EALREADY",
-	"EISCONN",
 ]
 
 [[native.bindings.records]]
@@ -242,3 +252,35 @@ fields = [
 	{ name = "sun_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
 	{ name = "sun_path", btrc = "path", kind = "bytes", max-len = 104 },
 ]
+
+[[native.bindings]]
+module = "Library.Net.RawNet6"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = [
+	"sys/socket.h",
+	"netinet/in.h",
+]
+symbols = [
+	"bind",
+	"connect",
+	"getsockname",
+	"getpeername",
+]
+
+[[native.bindings.records]]
+name = "SockAddrIn6"
+c-type = "struct sockaddr_in6"
+handle-pattern = '^(?:const\s+)?sockaddr\s*\*$'
+handle-c-type = "struct sockaddr *"
+fields = [
+	{ name = "sin6_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
+	{ name = "sin6_port", btrc = "port", type = "u16", c-type = "in_port_t" },
+	{ name = "sin6_flowinfo", btrc = "flowinfo", type = "u32", c-type = "uint32_t" },
+	{ name = "sin6_addr.s6_addr", btrc = "addr", kind = "bytes", max-len = 16 },
+	{ name = "sin6_scope_id", btrc = "scopeId", type = "u32", c-type = "uint32_t" },
+]
+
+[[native.bindings.records]]
+name = "SockLen6"
+c-type = "socklen_t"

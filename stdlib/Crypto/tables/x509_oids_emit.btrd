@@ -1,0 +1,29 @@
+//! Render template generating `Library.Crypto.X509OidTable` from `tables/x509_oids.btrd`.
+
+@render("file",
+	body = "//! Generated X.509 v3 / PKIX OID registry. Do not edit.\n\n{@oid_enum}\n\n{@fn_to_str}\n\n{@fn_from_str}\n")
+render file;
+
+@render("oid_enum",
+	body = "/// Canonical X.509 v3 / PKIX / PKCS OIDs.\npublic enum X509Oid {{ {@enum_vars} }}")
+render oid_enum;
+
+@render("enum_vars", each = "x509_oid", unique = "oid", sep = ", ",
+	body = "{name}")
+render enum_vars;
+
+@render("fn_to_str",
+	body = "/// Returns the dotted decimal OID string for `id`.\n@noThrow public string x509OidString(X509Oid id) {{\n\tswitch (id) {{\n{@to_str_cases}\n\t}}\n}}")
+render fn_to_str;
+
+@render("to_str_cases", each = "x509_oid", unique = "oid", sep = "\n",
+	body = "\t\tcase X509Oid.{name}:\n\t\t\treturn \"{oid:escape}\";")
+render to_str_cases;
+
+@render("fn_from_str",
+	body = "/// Looks up a known `X509Oid` from a dotted decimal OID string, or `null` if unknown.\n@noThrow public X509Oid? x509OidFromString(string dotted) {{\n{@from_str_ifs}\n\treturn null;\n}}")
+render fn_from_str;
+
+@render("from_str_ifs", each = "x509_oid", unique = "oid", sep = "\n",
+	body = "\tif (dotted == \"{oid:escape}\") {{ return X509Oid.{name}; }}")
+render from_str_ifs;

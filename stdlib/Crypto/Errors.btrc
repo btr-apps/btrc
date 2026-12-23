@@ -34,7 +34,7 @@ public class RandomSourceError extends CryptoError {
 public enum HashAlgorithm { SHA256, SHA384, SHA512, BLAKE2b256, BLAKE2b512 }
 
 /// Supported elliptic curves for key agreement and signatures.
-public enum NamedCurve { X25519, Ed25519, P256 }
+public enum NamedCurve { X25519, Ed25519, P256, P384 }
 
 /// Supported digital signature schemes.
 public enum SignatureScheme { Ed25519, ECDSAP256SHA256, RSAPKCS1v15SHA256, RSAPSSSHA256 }
@@ -79,5 +79,7 @@ public enum SignatureScheme { Ed25519, ECDSAP256SHA256, RSAPKCS1v15SHA256, RSAPS
 			return schemeOid("Ed25519");
 		case NamedCurve.P256:
 			return schemeOid("P256");
+		case NamedCurve.P384:
+			return schemeOid("P384");
 	}
 }

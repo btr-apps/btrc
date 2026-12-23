@@ -2,9 +2,7 @@
 
 import Library.Core.Bytes.{Ascii, Bytes};
 import Library.Net.HttpStatus;
-import Library.Net.HttpTransportBackend;
 import Library.Net.IpAddr;
-import Library.Net.Url;
 
 const i64 HTTP_MAX_CHUNK_SIZE = 1073741824;
 const i64 DEFAULT_CHUNK_SIZE = 4096;
@@ -326,8 +324,9 @@ public class HttpCodec {
 		return acc;
 	}
 
-	static i64? findHeaderEnd(MemoryRange<u8> raw) {
-		for (i64 i = 0; i + 3 < raw.length; i += 1) {
+	static i64? findHeaderEndFrom(MemoryRange<u8> raw, i64 from) {
+		i64 start = from >= 0 ? from : 0;
+		for (i64 i = start; i + 3 < raw.length; i += 1) {
 			if (raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n') {
 				return i;
 			}
@@ -335,8 +334,13 @@ public class HttpCodec {
 		return null;
 	}
 
+	static i64? findHeaderEnd(MemoryRange<u8> raw) {
+		return HttpCodec.findHeaderEndFrom(raw, 0);
+	}
+
 	static i64? findCrlf(MemoryRange<u8> raw, i64 from) {
-		for (i64 i = from; i + 1 < raw.length; i += 1) {
+		i64 start = from >= 0 ? from : 0;
+		for (i64 i = start; i + 1 < raw.length; i += 1) {
 			if (raw[i] == '\r' && raw[i + 1] == '\n') {
 				return i;
 			}
@@ -540,7 +544,8 @@ public class HttpCodec {
 		validateRequestToken(req.target, "request target");
 		validateHttpVersion(req.version);
 		string startLine = f"{httpMethodName(req.method)} {req.target} {req.version}";
-		return HttpCodec.encodeMessage(startLine, req.headers, req.body, chunked, false);
+		bool alwaysCl = req.method == HttpMethod.Post || req.method == HttpMethod.Put || req.method == HttpMethod.Patch;
+		return HttpCodec.encodeMessage(startLine, req.headers, req.body, chunked, alwaysCl);
 	}
 
 	/// Parses HTTP/1.1 wire bytes into an `HttpRequest`.
@@ -579,13 +584,9 @@ public class HttpCodec {
 		return HttpCodec.encodeMessage(startLine, resp.headers, resp.body, chunked, true);
 	}
 
-	/// Parses HTTP/1.1 wire bytes into an `HttpResponse`.
-	public static HttpResponse decodeResponse(MemoryRange<u8> raw) {
-		i64? headEnd = HttpCodec.findHeaderEnd(raw);
-		if (headEnd == null) {
-			throw FormatError("incomplete HTTP response headers");
-		}
-		string headText = string.fromBytes(raw.slice(0, headEnd));
+	/// Parses HTTP/1.1 status line and header block (without `\r\n\r\n`) into `(version, statusCode, reason, headers)`.
+	static (string, i32, string, HttpHeaders) parseResponseHead(MemoryRange<u8> headBytes) {
+		string headText = string.fromBytes(headBytes);
 		Vector<string> lines = headText.split("\r\n");
 		if (lines.length == 0 || lines[0].isEmpty) {
 			throw FormatError("empty HTTP status line");
@@ -612,98 +613,18 @@ public class HttpCodec {
 		}
 		HttpHeaders headers = HttpHeaders();
 		HttpCodec.parseHeaderLines(lines, 1, headers);
+		return (version, i32(codeNum), reason, headers);
+	}
+
+	/// Parses HTTP/1.1 wire bytes into an `HttpResponse`.
+	public static HttpResponse decodeResponse(MemoryRange<u8> raw) {
+		i64? headEnd = HttpCodec.findHeaderEnd(raw);
+		if (headEnd == null) {
+			throw FormatError("incomplete HTTP response headers");
+		}
+		var (version, codeNum, reason, headers) = HttpCodec.parseResponseHead(raw.slice(0, headEnd));
 		MemoryRange<u8> tail = raw.slice(headEnd + 4, raw.length - (headEnd + 4));
 		MemoryRange<u8> body = HttpCodec.decodeFramedBody(headers, tail, true);
-		return HttpResponse(i32(codeNum), reason, headers, body, version);
-	}
-}
-
-/// Configuration for `HttpClient` controlling TLS certificate verification and optional pinned CA roots.
-public class HttpClientConfig {
-	/// Whether to verify peer TLS certificates and hostnames for `https://` requests (default `true`).
-	public bool verifyCertificates = true;
-	/// Optional DER-encoded pinned root CA certificates (`null` uses the OS system trust store).
-	public Vector<MemoryRange<u8>>? pinnedRootsDer = null;
-
-	/// Creates a default `HttpClientConfig` with TLS certificate verification enabled.
-	public HttpClientConfig() {}
-
-	/// Creates an `HttpClientConfig` trusting only the DER-encoded root CA certificates in `rootsDer`.
-	public static HttpClientConfig withPinnedRootsDer(Vector<MemoryRange<u8>> rootsDer) {
-		HttpClientConfig cfg = HttpClientConfig();
-		cfg.pinnedRootsDer = rootsDer;
-		return cfg;
-	}
-}
-
-/// Pure-btrc HTTP/1.1 client supporting transparent `http://` (TCP) and `https://` (RFC 8446 TLS 1.3) requests.
-public class HttpClient {
-	private HttpClientConfig config;
-
-	/// Creates an `HttpClient` using `config` (defaults to system trust store verification).
-	public HttpClient(HttpClientConfig? config = null) {
-		self.config = config || HttpClientConfig();
-	}
-
-	private static string requestTargetFromUrl(Url url) {
-		string p = url.path.isEmpty ? "/" : url.path;
-		string? q = url.query;
-		if (q != null) {
-			return f"{p}?{q}";
-		}
-		return p;
-	}
-
-	private static string hostHeaderValue(Url url, u16 port) {
-		bool isDefault = (url.scheme == "http" && port == 80) || (url.scheme == "https" && port == 443);
-		string hostPart = url.host.contains(":") ? f"[{url.host}]" : url.host;
-		return isDefault ? hostPart : f"{hostPart}:{port}";
-	}
-
-	/// Sends an HTTP/1.1 request to `urlText` (`http://` or `https://`) and returns the parsed `HttpResponse`.
-	public HttpResponse send(HttpMethod method, string urlText, MemoryRange<u8>? body = null, HttpHeaders? headers = null) {
-		Url url = Url.parse(urlText);
-		if (url.scheme != "http" && url.scheme != "https") {
-			throw InvalidArgumentError(f"unsupported URL scheme '{url.scheme}' (expected 'http' or 'https')");
-		}
-		if (!url.hasAuthority || url.host.isEmpty) {
-			throw FormatError(f"HTTP URL missing host: '{urlText}'");
-		}
-		u16? effPort = url.effectivePort;
-		if (effPort == null) {
-			throw FormatError(f"HTTP URL missing port: '{urlText}'");
-		}
-		HttpHeaders reqHeaders = HttpHeaders();
-		if (headers != null) {
-			for entry in headers.entries() {
-				var (k, v) = entry;
-				reqHeaders.add(k, v);
-			}
-		}
-		if (!reqHeaders.has("Host")) {
-			reqHeaders.set("Host", HttpClient.hostHeaderValue(url, effPort));
-		}
-		if (!reqHeaders.has("Connection")) {
-			reqHeaders.set("Connection", "close");
-		}
-		HttpRequest req = HttpRequest(method, HttpClient.requestTargetFromUrl(url), reqHeaders, body, "HTTP/1.1");
-		MemoryRange<u8> wireReq = HttpCodec.encodeRequest(req, false);
-		MemoryRange<u8> rawResp = platformHttpExchange(url.scheme, url.host, effPort, wireReq, self.config.pinnedRootsDer, self.config.verifyCertificates);
-		return HttpCodec.decodeResponse(rawResp);
-	}
-
-	/// Performs an HTTP/HTTPS `GET` request against `urlText`.
-	public HttpResponse get(string urlText, HttpHeaders? headers = null) {
-		return self.send(HttpMethod.Get, urlText, null, headers);
-	}
-
-	/// Performs an HTTP/HTTPS `POST` request with raw `body` bytes against `urlText`.
-	public HttpResponse post(string urlText, MemoryRange<u8> body, HttpHeaders? headers = null) {
-		return self.send(HttpMethod.Post, urlText, body, headers);
-	}
-
-	/// Performs an HTTP/HTTPS `POST` request with UTF-8 `bodyText` against `urlText`.
-	public HttpResponse postText(string urlText, string bodyText, HttpHeaders? headers = null) {
-		return self.send(HttpMethod.Post, urlText, bodyText.toBytes(), headers);
+		return HttpResponse(codeNum, reason, headers, body, version);
 	}
 }

@@ -1,6 +1,14 @@
-//! Non-POSIX HTTP/HTTPS client transport fallback (Windows and Web targets).
+//! HttpTransportFallback: non-POSIX HTTP/HTTPS socket fallback stub.
 
-/// Throws a `StateError` on targets without native TCP/TLS transport wiring.
-MemoryRange<u8> fallbackHttpExchange(string scheme, string host, u16 port, MemoryRange<u8> wireRequest, Vector<MemoryRange<u8>>? pinnedRootsDer, bool verifyCert) {
-	throw StateError(f"HTTP/HTTPS client transport for '{scheme}://{host}:{port}' is not supported on this target");
+import Library.Crypto.X509Key;
+import Library.Net.Http;
+import Library.Net.HttpFraming;
+
+/// Fallback `HttpTransportSession` on non-POSIX targets without native socket providers.
+public class FallbackHttpTransportSession {
+	public FallbackHttpTransportSession() {}
+
+	public HttpResponse exchange(string scheme, string host, u16 port, HttpMethod method, MemoryRange<u8> wireRequest, Vector<MemoryRange<u8>>? pinnedRootsDer, bool verifyCertificates, i64? verificationTimeUnix, Vector<string> alpnProtocols, bool requestOcspStapling, Vector<MemoryRange<u8>>? clientCertChainDer, X509PrivateKey? clientPrivateKey, i32 connectTimeoutMs, i32 readTimeoutMs, i32 writeTimeoutMs, HttpLimits limits) {
+		throw StateError(f"HTTP/HTTPS socket transport for '{scheme}' is not supported on this platform");
+	}
 }

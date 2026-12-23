@@ -1,18 +1,24 @@
-//! Safe TCP stream client/connection and listening server handles (`@closes`).
+//! Safe TCP stream client/connection and listening server handles (`@closes`, IPv4 + IPv6, `poll()` deadlines, `ITransport`).
 
 import Library.Core.Bytes.Bytes;
 import Library.Net.Dns;
 import Library.Net.IpAddr;
 import Library.Net.RawNet;
 import Library.Net.Socket;
+import Library.Net.Socket6;
+import Library.Net.Transport;
 import Library.Net.UnixSocketHooks;
+import Library.System.Clock;
 import Library.System.Error;
 
 const i64 TCP_READ_CHUNK = 16384;
+const i64 TCP_NANOS_PER_MS = 1000000;
 
-/// Owned, deterministically closed TCP stream connection (`@closes`).
-public class TcpStream {
+/// Owned, deterministically closed TCP stream connection (`@closes`, IPv4 + IPv6, implements `ITransport`).
+public class TcpStream implements ITransport {
 	private RawSocket sock;
+	private i32 readTimeoutMs = -1;
+	private i32 writeTimeoutMs = -1;
 
 	TcpStream(@closes RawSocket sock) {
 		self.sock = sock;
@@ -22,16 +28,60 @@ public class TcpStream {
 		self.sock.close();
 	}
 
-	/// Connects a new TCP stream to IPv4 `addr`.
-	public static TcpStream connect(SocketAddr addr) {
-		RawSocket? holder = RawSocket.open(i32(AF_INET()), i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+	private static void connectOnce(RawSocket sock, SocketAddr addr) {
+		switch (addr.addr) {
+			case IPAddr.V4(_):
+				SockAddr sa = addr.toPosixSockAddr();
+				connect(sock.rawFd(), sa, SOCKADDR_IN_SIZE);
+			case IPAddr.V6(ip6):
+				posixConnect6(sock.rawFd(), u16(AF_INET6()), ip6, addr.port);
+		}
+	}
+
+	/// Connects a new TCP stream to IPv4 or IPv6 `addr` with optional `connectTimeoutMs` (`< 0` blocks until OS completes).
+	public static TcpStream connect(SocketAddr addr, i32 connectTimeoutMs = -1) {
+		i32 domain = addr.ipv6 != null ? i32(AF_INET6()) : i32(AF_INET());
+		RawSocket? holder = RawSocket.open(domain, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
 			}
 			posixConfigureSocketNoSigpipe(holder.rawFd());
-			SockAddr sa = addr.toPosixSockAddr();
-			connect(holder.rawFd(), sa, SOCKADDR_IN_SIZE);
+			if (connectTimeoutMs >= 0) {
+				holder.setNonBlocking(true);
+				i64 deadlineNs = Clock.monotonicNanos() + i64(connectTimeoutMs) * TCP_NANOS_PER_MS;
+				while (true) {
+					try {
+						TcpStream.connectOnce(holder, addr);
+						break;
+					} catch (PlatformError e) {
+						if (e.code == i32(EISCONN())) {
+							break;
+						}
+						if (e.code == i32(EINTR()) || e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY())) {
+							i64 remNs = deadlineNs - Clock.monotonicNanos();
+							if (remNs <= 0) {
+								throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {connectTimeoutMs}ms");
+							}
+							i64 remMs = (remNs + TCP_NANOS_PER_MS - 1) / TCP_NANOS_PER_MS;
+							i32 waitMs = remMs > i64(I32_MAX) ? I32_MAX : i32(remMs);
+							i16 rev = holder.pollRevents(i16(POLLOUT()), waitMs);
+							if (rev == 0) {
+								throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {connectTimeoutMs}ms");
+							}
+							if ((rev & i16(POLLERR())) != 0) {
+								TcpStream.connectOnce(holder, addr);
+								throw SystemError(SystemErrorKind.ConnectionRefused, 0, "connect", addr.toString(), "TCP connect failed with POLLERR");
+							}
+							continue;
+						}
+						throw e;
+					}
+				}
+				holder.setNonBlocking(false);
+			} else {
+				TcpStream.connectOnce(holder, addr);
+			}
 			RawSocket sock = holder;
 			holder = null;
 			return TcpStream(sock);
@@ -42,21 +92,47 @@ public class TcpStream {
 		}
 	}
 
-	/// Resolves `host` via `Dns.resolveIPv4` and connects to `port`.
-	public static TcpStream connectHost(string host, u16 port) {
-		Vector<IPv4Addr> addrs = Dns.resolveIPv4(host);
+	/// Resolves `host` (IPv4 and IPv6) and connects to `port`, trying each resolved address in order.
+	public static TcpStream connectHost(string host, u16 port, i32 connectTimeoutMs = -1) {
+		Vector<IPAddr> addrs = Dns.resolveAddrs(host);
 		if (addrs.length == 0) {
-			throw SystemError(SystemErrorKind.NotFound, 0, "connectHost", host, "host resolution returned no IPv4 addresses");
+			throw SystemError(SystemErrorKind.NotFound, 0, "connectHost", host, "host resolution returned no IP addresses");
 		}
-		return TcpStream.connect(SocketAddr.v4(addrs[0], port));
+		IError? lastErr = null;
+		for ip in addrs {
+			try {
+				return TcpStream.connect(SocketAddr(ip, port), connectTimeoutMs);
+			} catch (SystemError e) {
+				lastErr = e;
+			}
+		}
+		if (lastErr != null) {
+			throw lastErr;
+		}
+		throw SystemError(SystemErrorKind.NotFound, 0, "connectHost", host, "failed to connect to any resolved address");
 	}
 
-	/// Reads up to `buffer.length` bytes, retrying on `EINTR`. Returns 0 when peer closes stream.
+	/// Sets the per-read timeout in milliseconds (`< 0` disables read timeout).
+	public void setReadTimeout(i32 timeoutMs) {
+		self.readTimeoutMs = timeoutMs;
+	}
+
+	/// Sets the per-write timeout in milliseconds (`< 0` disables write timeout).
+	public void setWriteTimeout(i32 timeoutMs) {
+		self.writeTimeoutMs = timeoutMs;
+	}
+
+	/// Reads up to `buffer.length` bytes, enforcing optional `readTimeoutMs` and retrying on `EINTR`. Returns `0` on EOF.
 	public i64 read(MemoryRange<u8> buffer) {
 		if (buffer.length == 0) {
 			return 0;
 		}
 		while (true) {
+			if (self.readTimeoutMs >= 0) {
+				if (!self.sock.pollEvent(i16(POLLIN()), self.readTimeoutMs)) {
+					throw SystemError(SystemErrorKind.TimedOut, 0, "TcpStream.read", "", f"TCP read timed out after {self.readTimeoutMs}ms");
+				}
+			}
 			try {
 				return recv(self.sock.rawFd(), buffer, 0);
 			} catch (PlatformError e) {
@@ -69,12 +145,17 @@ public class TcpStream {
 		return 0;
 	}
 
-	/// Writes up to `data.length` bytes, retrying on `EINTR` without raising `SIGPIPE` on closed peers.
+	/// Writes up to `data.length` bytes, enforcing optional `writeTimeoutMs` and retrying on `EINTR` without `SIGPIPE`.
 	public i64 write(MemoryRange<u8> data) {
 		if (data.length == 0) {
 			return 0;
 		}
 		while (true) {
+			if (self.writeTimeoutMs >= 0) {
+				if (!self.sock.pollEvent(i16(POLLOUT()), self.writeTimeoutMs)) {
+					throw SystemError(SystemErrorKind.TimedOut, 0, "TcpStream.write", "", f"TCP write timed out after {self.writeTimeoutMs}ms");
+				}
+			}
 			try {
 				return posixWriteSocketNoSigpipe(self.sock.rawFd(), data);
 			} catch (PlatformError e) {
@@ -164,7 +245,7 @@ public class TcpStream {
 	}
 }
 
-/// Owned, deterministically closed TCP listening socket (`@closes`).
+/// Owned, deterministically closed TCP listening socket (`@closes`, IPv4 + IPv6).
 public class TcpListener {
 	private RawSocket sock;
 
@@ -176,17 +257,23 @@ public class TcpListener {
 		self.sock.close();
 	}
 
-	/// Binds and listens on `addr` (enables `SO_REUSEADDR`; pass port `0` for an ephemeral OS port).
+	/// Binds and listens on IPv4 or IPv6 `addr` (enables `SO_REUSEADDR`; pass port `0` for an ephemeral OS port).
 	public static TcpListener bind(SocketAddr addr, i32 backlog = 128) {
-		RawSocket? holder = RawSocket.open(i32(AF_INET()), i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
+		i32 domain = addr.ipv6 != null ? i32(AF_INET6()) : i32(AF_INET());
+		RawSocket? holder = RawSocket.open(domain, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
 			}
 			posixConfigureSocketNoSigpipe(holder.rawFd());
 			holder.setReuseAddr(true);
-			SockAddr sa = addr.toPosixSockAddr();
-			bind(holder.rawFd(), sa, SOCKADDR_IN_SIZE);
+			switch (addr.addr) {
+				case IPAddr.V4(_):
+					SockAddr sa = addr.toPosixSockAddr();
+					bind(holder.rawFd(), sa, SOCKADDR_IN_SIZE);
+				case IPAddr.V6(ip6):
+					posixBind6(holder.rawFd(), u16(AF_INET6()), ip6, addr.port);
+			}
 			listen(holder.rawFd(), backlog);
 			RawSocket sock = holder;
 			holder = null;
@@ -198,7 +285,7 @@ public class TcpListener {
 		}
 	}
 
-	/// Returns the actual bound local IPv4 address and assigned port.
+	/// Returns the actual bound local IPv4 or IPv6 address and assigned port.
 	public SocketAddr localAddr() {
 		return self.sock.localAddr();
 	}

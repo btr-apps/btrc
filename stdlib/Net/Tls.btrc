@@ -1,933 +1,473 @@
-//! Tls: pure-btrc RFC 8446 TLS 1.3 client (`TlsStream`) and loopback/server (`TlsServer`) over `TcpStream`.
+//! Tls: RFC 8446 TLS 1.3 stream (`@closes` `TlsStream`), TCP/host dialers, and client handshake.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
 import Library.Crypto.ConstantTime;
-import Library.Crypto.ECDH;
 import Library.Crypto.Errors;
-import Library.Crypto.KeyPair;
 import Library.Crypto.SystemRandom;
-import Library.Crypto.X25519;
 import Library.Crypto.X509;
+import Library.Crypto.X509Key;
 import Library.Net.Socket;
 import Library.Net.Tcp;
 import Library.Net.TlsKeySchedule;
+import Library.Net.TlsRecord;
+import Library.Net.TlsWireCodec;
 import Library.Net.TlsWireTable;
+import Library.Net.TlsWireTypes;
+import Library.Net.Transport;
 import Library.Net.TrustStore;
 
-const u16 TLS_RECORD_INITIAL_CH_VERSION = 0x0301;
-const i64 TLS_RECORD_BUF_BYTES = TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES;
-const i64 TLS_MAX_HANDSHAKE_MSG_BYTES = 131072;
-const i64 TLS_MAX_CONSECUTIVE_CCS = 8;
-const i64 TLS_HRR_COOKIE_BYTES = 16;
+const i64 TLS_CLIENT_RANDOM_BYTES = 32;
+const i64 TLS_LEGACY_SESSION_ID_BYTES = 32;
 
-/// Client configuration for an RFC 8446 TLS 1.3 connection.
-public class TlsConfig {
-	public string serverName;
-	public TrustStore? trustStore = null;
-	public Vector<TlsCipherSuite> cipherSuites;
-	public Vector<TlsNamedGroup> supportedGroups;
-	public Vector<string> alpnProtocols;
-	public bool verifyPeer = true;
-	public i64? verificationTimeUnix = null;
+/// Owned RFC 8446 TLS 1.3 stream (`@closes`, implements `ITransport`) supporting client, server, mTLS, exporters, and `KeyUpdate`.
+public class TlsStream implements ITransport {
+	TlsRecordEngine engine;
 
-	/// Creates a default TLS 1.3 client configuration targeting `serverName`.
-	public TlsConfig(string serverName = "") {
-		self.serverName = serverName;
-		self.cipherSuites = [TlsCipherSuite.Aes128GcmSha256, TlsCipherSuite.Aes256GcmSha384, TlsCipherSuite.ChaCha20Poly1305Sha256];
-		self.supportedGroups = [TlsNamedGroup.X25519, TlsNamedGroup.Secp256r1];
-		self.alpnProtocols = Vector<string>();
-	}
-
-	/// Creates a client configuration trusting only the PEM root CA bundle in `rootPem`.
-	public static TlsConfig withPinnedRootPem(string serverName, string rootPem) {
-		TlsConfig cfg = TlsConfig(serverName);
-		cfg.trustStore = TrustStore.fromPem(rootPem);
-		return cfg;
-	}
-
-	/// Creates a client configuration trusting only the DER root CA certificate `rootDer`.
-	public static TlsConfig withPinnedRootDer(string serverName, MemoryRange<u8> rootDer) {
-		TlsConfig cfg = TlsConfig(serverName);
-		TrustStore store = TrustStore.empty();
-		store.addRootDer(rootDer);
-		cfg.trustStore = store;
-		return cfg;
-	}
-}
-
-/// Server configuration for a pure-btrc RFC 8446 TLS 1.3 listener (`TlsServer`).
-public class TlsServerConfig {
-	public Vector<MemoryRange<u8>> certificateChainDer;
-	public X509PrivateKey privateKey;
-	public Vector<TlsCipherSuite> cipherSuites;
-	public Vector<TlsNamedGroup> supportedGroups;
-	public Vector<string> alpnProtocols;
-	public bool forceHelloRetryRequest = false;
-
-	/// Creates a `TlsServerConfig` from DER certificates and an `X509PrivateKey`.
-	public TlsServerConfig(Vector<MemoryRange<u8>> certificateChainDer, X509PrivateKey privateKey) {
-		if (certificateChainDer.isEmpty) {
-			throw InvalidArgumentError("TlsServerConfig requires at least one certificate");
-		}
-		self.certificateChainDer = certificateChainDer;
-		self.privateKey = privateKey;
-		self.cipherSuites = [TlsCipherSuite.Aes128GcmSha256, TlsCipherSuite.Aes256GcmSha384, TlsCipherSuite.ChaCha20Poly1305Sha256];
-		self.supportedGroups = [TlsNamedGroup.X25519, TlsNamedGroup.Secp256r1];
-		self.alpnProtocols = Vector<string>();
-	}
-
-	/// Creates a `TlsServerConfig` from PEM-encoded certificate chain and private key strings.
-	public static TlsServerConfig fromPem(string certChainPem, string privateKeyPem) {
-		Vector<X509Certificate> parsed = X509Certificate.parsePemBundle(certChainPem);
-		if (parsed.isEmpty) {
-			throw FormatError("no CERTIFICATE blocks found in server PEM");
-		}
-		Vector<MemoryRange<u8>> ders = Vector<MemoryRange<u8>>(parsed.length);
-		for c in parsed {
-			ders.push(c.rawDer);
-		}
-		return TlsServerConfig(ders, X509PrivateKey.parsePem(privateKeyPem));
-	}
-}
-
-/// Owned, deterministically closed RFC 8446 TLS 1.3 encrypted stream over `TcpStream` (`@closes`).
-public class TlsStream {
-	private TcpStream transport;
-	private MemoryRange<u8> txRecordBuf;
-	private MemoryRange<u8> rxRecordBuf;
-	private MemoryRange<u8> appRxBuf;
-	private i64 appRxPos = 0;
-	private i64 appRxLen = 0;
-	private ByteBuffer hsRxBuf;
-	private i64 hsRxPos = 0;
-	private TlsRecordCipher? readCipher = null;
-	private TlsRecordCipher? writeCipher = null;
-	private TlsCipherSuite activeCipher = TlsCipherSuite.Aes128GcmSha256;
-	private TlsNamedGroup activeGroup = TlsNamedGroup.X25519;
-	private string activeAlpn = "";
-	private string activeSni = "";
-	private X509Certificate? verifiedLeaf = null;
-	private bool didHrr = false;
-	private i64 keyUpdateCounter = 0;
-	private bool serverRole;
-	private bool handshakeDone = false;
-	private bool peerClosed = false;
-	private bool closed = false;
-	private i64 ccsSeen = 0;
-
-	TlsStream(@closes TcpStream transport, bool serverRole) {
-		self.transport = transport;
-		self.txRecordBuf = MemoryRange.allocate<u8>(TLS_RECORD_BUF_BYTES);
-		self.rxRecordBuf = MemoryRange.allocate<u8>(TLS_RECORD_BUF_BYTES);
-		self.appRxBuf = MemoryRange.allocate<u8>(TLS_MAX_PLAINTEXT_BYTES);
-		self.hsRxBuf = ByteBuffer(4096);
-		self.serverRole = serverRole;
+	TlsStream(@closes ITransport transport) {
+		self.engine = TlsRecordEngine(transport);
 	}
 
 	~TlsStream() {
-		self.releaseResources();
+		self.engine.close();
 	}
 
-	/// Connects via TCP to `addr` and completes a full RFC 8446 TLS 1.3 client handshake.
-	public static TlsStream connect(SocketAddr addr, TlsConfig config) {
-		return TlsStream.clientHandshake(TcpStream.connect(addr), config);
+	/// Negotiated TLS 1.3 cipher suite.
+	@inline @realtime public TlsCipherSuite cipherSuite { get => self.engine.cipherSuite; }
+	/// Negotiated ECDHE named group (`x25519`, `secp256r1`, or `secp384r1`).
+	@inline @realtime public TlsNamedGroup namedGroup { get => self.engine.namedGroup; }
+	/// Negotiated ALPN protocol string, or `""` if none was negotiated.
+	@inline @realtime public string alpnProtocol { get => self.engine.alpnProtocol; }
+	/// Peer SNI hostname observed on server connections, or target serverName on client connections.
+	@inline @realtime public string peerServerName { get => self.engine.peerServerName; }
+	/// Verified peer leaf X.509 certificate, or `null` if verification was skipped or peer sent no client cert.
+	@inline @realtime public X509Certificate? peerCertificate { get => self.engine.peerCertificate; }
+	/// OCSP response bytes stapled to the peer leaf certificate, if requested and provided.
+	@inline @realtime public MemoryRange<u8>? peerOcspResponse { get => self.engine.peerOcspResponse; }
+	/// Whether this connection completed a HelloRetryRequest round trip.
+	@inline @realtime public bool usedHelloRetryRequest { get => self.engine.usedHelloRetryRequest; }
+	/// Number of TLS 1.3 `KeyUpdate` rotations completed on this connection.
+	@inline @realtime @range(min = 0) public i64 keyUpdates { get => self.engine.keyUpdates; }
+	/// Whether this TLS stream has been closed.
+	@inline @realtime public bool isClosed { get => self.engine.isClosed; }
+
+	/// Exports `length` bytes of RFC 8446 §7.5 keying material bound to this connection's `exporter_master_secret`.
+	public MemoryRange<u8> exportKeyingMaterial(string label, MemoryRange<u8>? context = null, i64 length = 32) {
+		return self.engine.exportKeyingMaterial(label, context, length);
 	}
 
-	/// Resolves `host`, connects TCP to `port`, and completes a TLS 1.3 client handshake.
-	public static TlsStream connectHost(string host, u16 port, TlsConfig? config = null) {
-		TlsConfig cfg = config || TlsConfig(host);
-		if (cfg.serverName.isEmpty) {
-			cfg.serverName = host;
-		}
-		return TlsStream.clientHandshake(TcpStream.connectHost(host, port), cfg);
+	/// Initiates an RFC 8446 §4.6.3 `KeyUpdate`, rotating outbound traffic keys and optionally requesting peer rekey.
+	public void requestKeyUpdate(bool updateRequested = true) {
+		self.engine.requestKeyUpdate(updateRequested);
 	}
 
-	/// Upgrades an already-connected `TcpStream` with an RFC 8446 TLS 1.3 client handshake.
-	public static TlsStream clientHandshake(@closes TcpStream transport, TlsConfig config) {
-		TlsStream? holder = TlsStream(transport, false);
-		try {
-			holder.runClientHandshake(config);
-			TlsStream ready = holder;
-			holder = null;
-			return ready;
-		} catch (TlsError e) {
-			holder?.sendAlertBestEffort(TLS_ALERT_LEVEL_FATAL, e.alert);
-			throw e;
-		} finally {
-			holder?.close();
-		}
+	/// Reads decrypted application data into `buffer`, handling post-handshake messages and `close_notify`.
+	public i64 read(MemoryRange<u8> buffer) {
+		return self.engine.read(buffer);
 	}
 
-	/// Upgrades an already-accepted `TcpStream` with an RFC 8446 TLS 1.3 server handshake.
-	public static TlsStream serverHandshake(@closes TcpStream transport, TlsServerConfig config) {
-		TlsStream? holder = TlsStream(transport, true);
-		try {
-			holder.runServerHandshake(config);
-			TlsStream ready = holder;
-			holder = null;
-			return ready;
-		} catch (TlsError e) {
-			holder?.sendAlertBestEffort(TLS_ALERT_LEVEL_FATAL, e.alert);
-			throw e;
-		} finally {
-			holder?.close();
-		}
+	/// Reads exactly `count` decrypted bytes, throwing `TlsError` on premature EOF.
+	public MemoryRange<u8> readExact(i64 count) {
+		return self.engine.readExact(count);
 	}
 
-	@inline @realtime public TlsCipherSuite cipherSuite { get => self.activeCipher; }
-	@inline @realtime public TlsNamedGroup namedGroup { get => self.activeGroup; }
-	@inline @realtime public string alpnProtocol { get => self.activeAlpn; }
-	@inline @realtime public string peerServerName { get => self.activeSni; }
-	@inline @realtime public X509Certificate? peerCertificate { get => self.verifiedLeaf; }
-	@inline @realtime public bool usedHelloRetryRequest { get => self.didHrr; }
-	@inline @realtime @range(min = 0) public i64 keyUpdates { get {
-		i64 n = self.keyUpdateCounter;
-		return n >= 0 ? n : 0;
-	} }
-	@inline @realtime public bool isClosed { get => self.closed; }
-
-	private void setReadCipher(@closes TlsRecordCipher? next) {
-		TlsRecordCipher? prev = self.readCipher;
-		self.readCipher = next;
-		prev?.close();
+	/// Reads decrypted bytes until clean `close_notify` EOF.
+	public MemoryRange<u8> readAll() {
+		return self.engine.readAll();
 	}
 
-	private void setWriteCipher(@closes TlsRecordCipher? next) {
-		TlsRecordCipher? prev = self.writeCipher;
-		self.writeCipher = next;
-		prev?.close();
+	/// Encrypts and writes `data` as TLS 1.3 `ApplicationData` records (auto-rekeying at `2^24` AES-GCM records).
+	public i64 write(MemoryRange<u8> data) {
+		return self.engine.write(data);
 	}
 
-	private void readExactInto(MemoryRange<u8> dst, i64 count) {
-		i64 offset = 0;
-		while (offset < count) {
-			i64 n = self.transport.read(dst.slice(offset, count - offset));
-			if (n <= 0) {
-				throw TlsError("unexpected EOF on underlying TCP stream", TlsAlertDescription.UnexpectedMessage);
-			}
-			offset += n;
-		}
+	/// Encrypts and writes all bytes in `data`.
+	public void writeAll(MemoryRange<u8> data) {
+		self.engine.writeAll(data);
 	}
 
-	private void writePlainRecord(TlsContentType contentType, u16 legacyVer, MemoryRange<u8> payload) {
-		i64 offset = 0;
-		while (offset < payload.length) {
-			i64 take = Math.min(payload.length - offset, TLS_MAX_PLAINTEXT_BYTES);
-			self.txRecordBuf[0] = u8(contentType);
-			CodecOps.writeU16BE(self.txRecordBuf, 1, legacyVer);
-			CodecOps.writeU16BE(self.txRecordBuf, 3, u16(take));
-			self.txRecordBuf.copyRange(TLS_RECORD_HEADER_BYTES, payload, offset, take);
-			self.transport.writeAll(self.txRecordBuf.slice(0, TLS_RECORD_HEADER_BYTES + take));
-			offset += take;
-		}
+	/// Encrypts and writes UTF-8 `text`.
+	public void writeText(string text) {
+		self.engine.writeText(text);
 	}
 
-	private void writeProtectedRecord(TlsContentType innerType, MemoryRange<u8> payload) {
-		TlsRecordCipher? wc = self.writeCipher;
-		if (wc == null) {
-			throw StateError("TLS write cipher is not installed");
-		}
-		i64 offset = 0;
-		while (offset < payload.length) {
-			i64 take = Math.min(payload.length - offset, TLS_MAX_PLAINTEXT_BYTES);
-			i64 wireLen = wc.sealRecordInto(innerType, payload.slice(offset, take), self.txRecordBuf);
-			self.transport.writeAll(self.txRecordBuf.slice(0, wireLen));
-			offset += take;
-		}
+	/// Sends `close_notify`, wipes all session keys and record buffers, and closes the underlying transport.
+	@closes @noThrow public void close() {
+		self.engine.close();
 	}
 
-	private void writeHandshakeRecord(MemoryRange<u8> rawMsg, bool initialCh = false) {
-		if (self.writeCipher != null) {
-			self.writeProtectedRecord(TlsContentType.Handshake, rawMsg);
-		} else {
-			self.writePlainRecord(TlsContentType.Handshake, initialCh ? TLS_RECORD_INITIAL_CH_VERSION : TLS_LEGACY_VERSION, rawMsg);
-		}
-	}
-
-	private void writeAndTranscript(MemoryRange<u8> rawMsg, TlsTranscript transcript, bool initialCh = false) {
-		self.writeHandshakeRecord(rawMsg, initialCh);
-		transcript.update(rawMsg);
-	}
-
-	@noThrow private void sendAlertBestEffort(u8 level, TlsAlertDescription desc) {
-		if (self.closed) {
-			return;
-		}
-		try {
-			MemoryRange<u8> body = MemoryRange.allocate<u8>(2);
-			body[0] = level;
-			body[1] = u8(desc);
-			if (self.writeCipher != null) {
-				self.writeProtectedRecord(TlsContentType.Alert, body);
-			} else {
-				self.writePlainRecord(TlsContentType.Alert, TLS_LEGACY_VERSION, body);
-			}
-		} catch (IError ignored) {}
-	}
-
-	private (u8, MemoryRange<u8>) readNextRecord() {
-		while (true) {
-			self.readExactInto(self.rxRecordBuf, TLS_RECORD_HEADER_BYTES);
-			u8 outerType = self.rxRecordBuf[0];
-			i64 payloadLen = i64(CodecOps.readU16BE(self.rxRecordBuf, 3));
-			if (outerType == u8(TlsContentType.ChangeCipherSpec)) {
-				if (self.handshakeDone || payloadLen != 1 || self.ccsSeen >= TLS_MAX_CONSECUTIVE_CCS) {
-					throw TlsError("unexpected ChangeCipherSpec record", TlsAlertDescription.UnexpectedMessage);
-				}
-				self.readExactInto(self.rxRecordBuf.slice(TLS_RECORD_HEADER_BYTES, 1), 1);
-				if (self.rxRecordBuf[TLS_RECORD_HEADER_BYTES] != 1) {
-					throw TlsError("malformed ChangeCipherSpec payload", TlsAlertDescription.UnexpectedMessage);
-				}
-				self.ccsSeen += 1;
-				continue;
-			}
-			TlsRecordCipher? rc = self.readCipher;
-			if (rc == null) {
-				if (payloadLen > TLS_MAX_PLAINTEXT_BYTES) {
-					throw TlsError("unencrypted TLS record exceeds 16 KiB limit", TlsAlertDescription.RecordOverflow);
-				}
-				if (payloadLen > 0) {
-					self.readExactInto(self.rxRecordBuf.slice(TLS_RECORD_HEADER_BYTES, payloadLen), payloadLen);
-				}
-				return (outerType, self.rxRecordBuf.slice(TLS_RECORD_HEADER_BYTES, payloadLen));
-			}
-			if (outerType == u8(TlsContentType.Alert) && !self.handshakeDone && payloadLen == 2) {
-				self.readExactInto(self.rxRecordBuf.slice(TLS_RECORD_HEADER_BYTES, 2), 2);
-				throw TlsAlertError(self.rxRecordBuf[TLS_RECORD_HEADER_BYTES], self.rxRecordBuf[TLS_RECORD_HEADER_BYTES + 1], "unencrypted peer alert during handshake");
-			}
-			if (outerType != u8(TlsContentType.ApplicationData)) {
-				throw TlsError(f"expected encrypted ApplicationData wrapper, got record type {outerType}", TlsAlertDescription.UnexpectedMessage);
-			}
-			if (payloadLen > TLS_MAX_CIPHERTEXT_BYTES) {
-				throw TlsError("encrypted TLS 1.3 record exceeds RFC 8446 max length", TlsAlertDescription.RecordOverflow);
-			}
-			self.readExactInto(self.rxRecordBuf.slice(TLS_RECORD_HEADER_BYTES, payloadLen), payloadLen);
-			return rc.openRecord(self.rxRecordBuf.slice(0, TLS_RECORD_HEADER_BYTES), self.rxRecordBuf.slice(TLS_RECORD_HEADER_BYTES, payloadLen));
-		}
-		throw TlsError("unreachable record loop", TlsAlertDescription.InternalError);
-	}
-
-	private void handleAlertBytes(MemoryRange<u8> body) {
-		if (body.length != 2) {
-			throw TlsError("malformed TLS alert record length", TlsAlertDescription.DecodeError);
-		}
-		if (body[1] == u8(TlsAlertDescription.CloseNotify)) {
-			self.peerClosed = true;
-			return;
-		}
-		throw TlsAlertError(body[0], body[1]);
-	}
-
-	private void compactHsBuffer() {
-		i64 rem = self.hsRxBuf.length - self.hsRxPos;
-		if (rem <= 0) {
-			self.hsRxBuf.clear();
-			self.hsRxPos = 0;
-			return;
-		}
-		if (self.hsRxPos > 0) {
-			MemoryRange<u8> raw = self.hsRxBuf.toMemoryRange();
-			self.hsRxBuf.clear();
-			self.hsRxBuf.writeBytes(raw.slice(self.hsRxPos, rem));
-			self.hsRxPos = 0;
-		}
-	}
-
-	private void ensureHsBytes(i64 need) {
-		while (self.hsRxBuf.length - self.hsRxPos < need) {
-			var (recType, payload) = self.readNextRecord();
-			if (recType == u8(TlsContentType.Alert)) {
-				self.handleAlertBytes(payload);
-				if (self.peerClosed) {
-					throw TlsError("peer sent close_notify during handshake", TlsAlertDescription.UnexpectedMessage);
-				}
-				continue;
-			}
-			if (recType != u8(TlsContentType.Handshake) || payload.isEmpty) {
-				throw TlsError("expected non-empty Handshake record", TlsAlertDescription.UnexpectedMessage);
-			}
-			self.hsRxBuf.writeBytes(payload);
-		}
-	}
-
-	private (u8, MemoryRange<u8>, MemoryRange<u8>) readHandshakeMessage() {
-		self.ensureHsBytes(TLS_HANDSHAKE_HEADER_BYTES);
-		MemoryRange<u8> snap = self.hsRxBuf.toMemoryRange();
-		u8 msgType = snap[self.hsRxPos];
-		i64 bodyLen = i64(CodecOps.readU24BE(snap, self.hsRxPos + 1));
-		if (bodyLen > TLS_MAX_HANDSHAKE_MSG_BYTES) {
-			throw TlsError("handshake message exceeds 128 KiB safety limit", TlsAlertDescription.DecodeError);
-		}
-		i64 total = TLS_HANDSHAKE_HEADER_BYTES + bodyLen;
-		self.ensureHsBytes(total);
-		MemoryRange<u8> fullBuf = self.hsRxBuf.toMemoryRange();
-		MemoryRange<u8> rawMsg = MemoryRange.allocate<u8>(total);
-		rawMsg.copyRange(0, fullBuf, self.hsRxPos, total);
-		self.hsRxPos += total;
-		self.compactHsBuffer();
-		return (msgType, rawMsg.slice(TLS_HANDSHAKE_HEADER_BYTES, bodyLen), rawMsg);
-	}
-
-	private void requireHandshakeBoundary() {
-		if (self.hsRxBuf.length != self.hsRxPos) {
-			throw TlsError("handshake message straddled TLS 1.3 key-change boundary", TlsAlertDescription.UnexpectedMessage);
-		}
-	}
-
-	private static KeyPair generateGroupKeyPair(TlsNamedGroup group) {
-		switch (group) {
-			case TlsNamedGroup.X25519:
-				return X25519.generateKeyPair();
-			case TlsNamedGroup.Secp256r1:
-				return ECDH.generateKeyPairP256();
-		}
-	}
-
-	private static MemoryRange<u8> computeGroupSharedSecret(TlsNamedGroup group, MemoryRange<u8> secretKey, MemoryRange<u8> peerPublicKey) {
-		switch (group) {
-			case TlsNamedGroup.X25519:
-				return X25519.scalarMult(secretKey, peerPublicKey);
-			case TlsNamedGroup.Secp256r1:
-				return ECDH.sharedSecretP256(secretKey, peerPublicKey);
-		}
-	}
-
-	private static void verifyFinishedData(MemoryRange<u8> actual, MemoryRange<u8> expected, string who) {
-		bool ok = ConstantTime.equals(actual, expected);
-		ConstantTime.wipeRange(expected);
-		if (!ok) {
-			throw TlsError(f"{who} Finished verify_data mismatch", TlsAlertDescription.DecryptError);
-		}
-	}
-
-	private void runClientHandshake(TlsConfig config) {
-		if (config.cipherSuites.isEmpty || config.supportedGroups.isEmpty) {
-			throw InvalidArgumentError("TlsConfig requires at least one cipher suite and one named group");
-		}
-		self.activeSni = config.serverName;
-		TlsTranscript transcript = TlsTranscript();
-		MemoryRange<u8> clientRandom = SystemRandom.bytes(TLS_RANDOM_BYTES);
-		MemoryRange<u8> sessionId = SystemRandom.bytes(TLS_RANDOM_BYTES);
-		TlsNamedGroup shareGroup = config.supportedGroups[0];
-		KeyPair eph = TlsStream.generateGroupKeyPair(shareGroup);
-		try {
-			self.writeAndTranscript(TlsWireCodec.buildClientHello(config.serverName, config.cipherSuites, config.supportedGroups, config.alpnProtocols, clientRandom, sessionId, shareGroup, eph.publicKey, null), transcript, true);
-			var (shType, shBody, shRaw) = self.readHandshakeMessage();
-			if (shType != u8(TlsHandshakeType.ServerHello)) {
-				throw TlsError(f"expected ServerHello, got handshake type {shType}", TlsAlertDescription.UnexpectedMessage);
-			}
-			ParsedServerHello sh = TlsWireCodec.parseServerHello(shBody, sessionId, config.cipherSuites);
-			if (sh.isHrr) {
-				self.didHrr = true;
-				TlsNamedGroup? reqGroup = sh.selectedGroup;
-				if (reqGroup == null || !config.supportedGroups.contains(reqGroup)) {
-					throw TlsError("HelloRetryRequest selected unsupported group", TlsAlertDescription.IllegalParameter);
-				}
-				transcript.replaceWithMessageHash(tlsCipherHashAlgorithm(sh.cipherSuite));
-				transcript.update(shRaw);
-				eph.wipe();
-				shareGroup = reqGroup;
-				eph = TlsStream.generateGroupKeyPair(shareGroup);
-				self.writeAndTranscript(TlsWireCodec.buildClientHello(config.serverName, config.cipherSuites, config.supportedGroups, config.alpnProtocols, clientRandom, sessionId, shareGroup, eph.publicKey, sh.cookie), transcript, false);
-				var (sh2Type, sh2Body, sh2Raw) = self.readHandshakeMessage();
-				if (sh2Type != u8(TlsHandshakeType.ServerHello)) {
-					throw TlsError("expected second ServerHello after HelloRetryRequest", TlsAlertDescription.UnexpectedMessage);
-				}
-				ParsedServerHello sh2 = TlsWireCodec.parseServerHello(sh2Body, sessionId, config.cipherSuites);
-				if (sh2.isHrr || sh2.cipherSuite != sh.cipherSuite) {
-					throw TlsError("invalid ServerHello following HelloRetryRequest", TlsAlertDescription.IllegalParameter);
-				}
-				sh = sh2;
-				shRaw = sh2Raw;
-			}
-			TlsNamedGroup? srvGroup = sh.selectedGroup;
-			MemoryRange<u8>? srvPub = sh.peerKeyShare;
-			if (srvGroup == null || srvGroup != shareGroup || srvPub == null) {
-				throw TlsError("ServerHello key_share group does not match ClientHello", TlsAlertDescription.IllegalParameter);
-			}
-			self.activeCipher = sh.cipherSuite;
-			self.activeGroup = shareGroup;
-			transcript.update(shRaw);
-			self.requireHandshakeBoundary();
-
-			MemoryRange<u8> sharedSecret = TlsStream.computeGroupSharedSecret(shareGroup, eph.secretKey, srvPub);
-			eph.wipe();
-			TlsKeySchedule ks = TlsKeySchedule(sh.cipherSuite);
-			try {
-				HashAlgorithm hashAlgo = ks.hashAlgorithm;
-				var (cHs, sHs) = ks.deriveHandshakeSecrets(sharedSecret, transcript.currentHash(hashAlgo));
-				ConstantTime.wipeRange(sharedSecret);
-				self.setReadCipher(TlsRecordCipher(sh.cipherSuite, sHs));
-				self.setWriteCipher(TlsRecordCipher(sh.cipherSuite, cHs));
-
-				var (eeType, eeBody, eeRaw) = self.readHandshakeMessage();
-				if (eeType != u8(TlsHandshakeType.EncryptedExtensions)) {
-					throw TlsError("expected EncryptedExtensions", TlsAlertDescription.UnexpectedMessage);
-				}
-				transcript.update(eeRaw);
-				BinaryReader eer = BinaryReader(eeBody);
-				Vector<(u16, MemoryRange<u8>)> eeExts = TlsWireCodec.decodeExtensions(eer);
-				if (!eer.isEOF) {
-					throw TlsError("trailing bytes in EncryptedExtensions", TlsAlertDescription.DecodeError);
-				}
-				for ext in eeExts {
-					var (etype, edata) = ext;
-					if (etype == u16(TlsExtensionType.Alpn)) {
-						Vector<string> protos = TlsWireCodec.decodeAlpnExtension(edata);
-						if (protos.length != 1 || !config.alpnProtocols.contains(protos[0])) {
-							throw TlsError("server selected unoffered ALPN protocol", TlsAlertDescription.IllegalParameter);
-						}
-						self.activeAlpn = protos[0];
-					}
-				}
-
-				bool certRequested = false;
-				var (nextType, nextBody, nextRaw) = self.readHandshakeMessage();
-				if (nextType == u8(TlsHandshakeType.CertificateRequest)) {
-					certRequested = true;
-					transcript.update(nextRaw);
-					var (ct, cb, cr) = self.readHandshakeMessage();
-					nextType = ct;
-					nextBody = cb;
-					nextRaw = cr;
-				}
-				if (nextType != u8(TlsHandshakeType.Certificate)) {
-					throw TlsError("expected Certificate handshake message", TlsAlertDescription.UnexpectedMessage);
-				}
-				transcript.update(nextRaw);
-				Vector<MemoryRange<u8>> certDers = TlsWireCodec.parseCertificateMessage(nextBody);
-				X509Certificate leaf = X509Certificate.parseDer(certDers[0]);
-				if (config.verifyPeer) {
-					TrustStore store = config.trustStore || TrustStore.system();
-					leaf = store.verifyPeerChain(certDers, config.serverName, config.verificationTimeUnix, true);
-				}
-				self.verifiedLeaf = leaf;
-
-				var (cvType, cvBody, cvRaw) = self.readHandshakeMessage();
-				if (cvType != u8(TlsHandshakeType.CertificateVerify)) {
-					throw TlsError("expected CertificateVerify handshake message", TlsAlertDescription.UnexpectedMessage);
-				}
-				MemoryRange<u8> preCvHash = transcript.currentHash(hashAlgo);
-				transcript.update(cvRaw);
-				BinaryReader cvr = BinaryReader(cvBody);
-				TlsSignatureScheme? sigScheme = tlsSignatureSchemeFromWire(cvr.readU16BE());
-				i64 sigLen = i64(cvr.readU16BE());
-				if (sigLen != cvr.remaining || sigScheme == null || !tlsSchemeAllowedInCertVerify(sigScheme)) {
-					throw TlsError("invalid CertificateVerify signature scheme or length", TlsAlertDescription.IllegalParameter);
-				}
-				if (!leaf.publicKey.verifySignature(tlsSignatureSchemeToX509(sigScheme), TlsKeySchedule.buildCertificateVerifyContent(true, preCvHash), cvr.readBytes(sigLen))) {
-					throw TlsError("server CertificateVerify signature verification failed", TlsAlertDescription.DecryptError);
-				}
-
-				var (sfType, sfBody, sfRaw) = self.readHandshakeMessage();
-				if (sfType != u8(TlsHandshakeType.Finished)) {
-					throw TlsError("expected server Finished message", TlsAlertDescription.UnexpectedMessage);
-				}
-				TlsStream.verifyFinishedData(sfBody, ks.serverFinishedVerifyData(transcript.currentHash(hashAlgo)), "server");
-				transcript.update(sfRaw);
-				self.requireHandshakeBoundary();
-				var (cApp, sApp) = ks.deriveApplicationSecrets(transcript.currentHash(hashAlgo));
-				try {
-					if (certRequested) {
-						self.writeAndTranscript(TlsWireCodec.wrapHandshake(TlsHandshakeType.Certificate, MemoryRange.allocate<u8>(4)), transcript);
-					}
-					MemoryRange<u8> clientVerify = ks.clientFinishedVerifyData(transcript.currentHash(hashAlgo));
-					try {
-						self.writeHandshakeRecord(TlsWireCodec.wrapHandshake(TlsHandshakeType.Finished, clientVerify));
-					} finally {
-						ConstantTime.wipeRange(clientVerify);
-					}
-					self.setReadCipher(TlsRecordCipher(sh.cipherSuite, sApp));
-					self.setWriteCipher(TlsRecordCipher(sh.cipherSuite, cApp));
-					self.handshakeDone = true;
-				} finally {
-					ConstantTime.wipeRange(cApp);
-					ConstantTime.wipeRange(sApp);
-				}
-			} finally {
-				ConstantTime.wipeRange(sharedSecret);
-				ks.close();
-			}
-		} finally {
-			eph.wipe();
-		}
-	}
-
-	private static TlsSignatureScheme selectServerSigScheme(X509PublicKeyKind keyKind, Vector<TlsSignatureScheme> clientSigs) {
-		switch (keyKind) {
+	/// Selects a TLS 1.3 `CertificateVerify` signature scheme matching `key` and peer's offered `sigSchemes`.
+	static TlsSignatureScheme? selectSigningScheme(X509PrivateKey key, Vector<TlsSignatureScheme> offered) {
+		switch (key.kind) {
 			case X509PublicKeyKind.EcdsaP256:
-				if (clientSigs.contains(TlsSignatureScheme.EcdsaSecp256r1Sha256)) {
-					return TlsSignatureScheme.EcdsaSecp256r1Sha256;
-				}
+				return offered.contains(TlsSignatureScheme.EcdsaSecp256r1Sha256) ? TlsSignatureScheme.EcdsaSecp256r1Sha256 : null;
+			case X509PublicKeyKind.EcdsaP384:
+				return offered.contains(TlsSignatureScheme.EcdsaSecp384r1Sha384) ? TlsSignatureScheme.EcdsaSecp384r1Sha384 : null;
 			case X509PublicKeyKind.Ed25519:
-				if (clientSigs.contains(TlsSignatureScheme.Ed25519)) {
-					return TlsSignatureScheme.Ed25519;
-				}
+				return offered.contains(TlsSignatureScheme.Ed25519) ? TlsSignatureScheme.Ed25519 : null;
 			case X509PublicKeyKind.Rsa:
-				if (clientSigs.contains(TlsSignatureScheme.RsaPssRsaeSha256)) {
+				if (key.isRsaPssKey) {
+					if (offered.contains(TlsSignatureScheme.RsaPssPssSha256)) {
+						return TlsSignatureScheme.RsaPssPssSha256;
+					}
+					if (offered.contains(TlsSignatureScheme.RsaPssPssSha384)) {
+						return TlsSignatureScheme.RsaPssPssSha384;
+					}
+					if (offered.contains(TlsSignatureScheme.RsaPssPssSha512)) {
+						return TlsSignatureScheme.RsaPssPssSha512;
+					}
+					return null;
+				}
+				if (offered.contains(TlsSignatureScheme.RsaPssRsaeSha256)) {
 					return TlsSignatureScheme.RsaPssRsaeSha256;
 				}
-			case X509PublicKeyKind.Unsupported:
-				break;
-		}
-		throw TlsError("no mutually supported signature scheme for server certificate key", TlsAlertDescription.HandshakeFailure);
-	}
-
-	private static MemoryRange<u8>? findClientShare(Vector<(TlsNamedGroup, MemoryRange<u8>)> shares, TlsNamedGroup target) {
-		for entry in shares {
-			var (grp, pub) = entry;
-			if (grp == target) {
-				return pub;
-			}
-		}
-		return null;
-	}
-
-	private void runServerHandshake(TlsServerConfig config) {
-		TlsTranscript transcript = TlsTranscript();
-		var (chType, chBody, chRaw) = self.readHandshakeMessage();
-		if (chType != u8(TlsHandshakeType.ClientHello)) {
-			throw TlsError("expected ClientHello from client", TlsAlertDescription.UnexpectedMessage);
-		}
-		ParsedClientHello ch = TlsWireCodec.parseClientHello(chBody);
-		if (!ch.supportsTls13) {
-			throw TlsError("client does not offer TLS 1.3", TlsAlertDescription.ProtocolVersion);
-		}
-		self.activeSni = ch.sni;
-		TlsCipherSuite? chosenSuite = null;
-		for cand in config.cipherSuites {
-			if (ch.cipherSuites.contains(u16(cand))) {
-				chosenSuite = cand;
-				break;
-			}
-		}
-		if (chosenSuite == null) {
-			throw TlsError("no mutually supported TLS 1.3 cipher suite", TlsAlertDescription.HandshakeFailure);
-		}
-		TlsNamedGroup? chosenGroup = null;
-		for cand in config.supportedGroups {
-			if (ch.supportedGroups.contains(cand)) {
-				chosenGroup = cand;
-				break;
-			}
-		}
-		if (chosenGroup == null) {
-			throw TlsError("no mutually supported key exchange group", TlsAlertDescription.HandshakeFailure);
-		}
-		for srvProto in config.alpnProtocols {
-			if (ch.alpnProtocols.contains(srvProto)) {
-				self.activeAlpn = srvProto;
-				break;
-			}
-		}
-		TlsSignatureScheme sigScheme = TlsStream.selectServerSigScheme(config.privateKey.kind, ch.sigSchemes);
-		self.activeCipher = chosenSuite;
-		self.activeGroup = chosenGroup;
-		transcript.update(chRaw);
-
-		MemoryRange<u8>? clientPubOpt = TlsStream.findClientShare(ch.keyShares, chosenGroup);
-		if (clientPubOpt == null || config.forceHelloRetryRequest) {
-			self.didHrr = true;
-			transcript.replaceWithMessageHash(tlsCipherHashAlgorithm(chosenSuite));
-			MemoryRange<u8> hrrCookie = SystemRandom.bytes(TLS_HRR_COOKIE_BYTES);
-			self.writeAndTranscript(TlsWireCodec.buildServerHello(tlsHelloRetryRequestRandom(), ch.legacySessionId, chosenSuite, chosenGroup, null, hrrCookie), transcript);
-			var (ch2Type, ch2Body, ch2Raw) = self.readHandshakeMessage();
-			if (ch2Type != u8(TlsHandshakeType.ClientHello)) {
-				throw TlsError("expected second ClientHello after HelloRetryRequest", TlsAlertDescription.UnexpectedMessage);
-			}
-			ParsedClientHello ch2 = TlsWireCodec.parseClientHello(ch2Body);
-			MemoryRange<u8>? gotCookie = ch2.cookie;
-			if (gotCookie == null || !ConstantTime.equals(gotCookie, hrrCookie)) {
-				throw TlsError("ClientHello2 missing or mismatched HelloRetryRequest cookie", TlsAlertDescription.IllegalParameter);
-			}
-			clientPubOpt = TlsStream.findClientShare(ch2.keyShares, chosenGroup);
-			transcript.update(ch2Raw);
-		}
-		if (clientPubOpt == null) {
-			throw TlsError("ClientHello missing requested key_share group", TlsAlertDescription.IllegalParameter);
-		}
-		KeyPair eph = TlsStream.generateGroupKeyPair(chosenGroup);
-		MemoryRange<u8> sharedSecret = MemoryRange.allocate<u8>(0);
-		TlsKeySchedule ks = TlsKeySchedule(chosenSuite);
-		try {
-			sharedSecret = TlsStream.computeGroupSharedSecret(chosenGroup, eph.secretKey, clientPubOpt);
-			self.writeAndTranscript(TlsWireCodec.buildServerHello(SystemRandom.bytes(TLS_RANDOM_BYTES), ch.legacySessionId, chosenSuite, chosenGroup, eph.publicKey, null), transcript);
-			eph.wipe();
-			HashAlgorithm hashAlgo = ks.hashAlgorithm;
-			var (cHs, sHs) = ks.deriveHandshakeSecrets(sharedSecret, transcript.currentHash(hashAlgo));
-			ConstantTime.wipeRange(sharedSecret);
-			self.setWriteCipher(TlsRecordCipher(chosenSuite, sHs));
-			self.setReadCipher(TlsRecordCipher(chosenSuite, cHs));
-
-			ByteBuffer eeExts = ByteBuffer(32);
-			if (!self.activeAlpn.isEmpty) {
-				TlsWireCodec.writeExtension(eeExts, u16(TlsExtensionType.Alpn), TlsWireCodec.encodeAlpnExtension([self.activeAlpn]));
-			}
-			MemoryRange<u8> eeExtBytes = eeExts.toMemoryRange();
-			ByteBuffer eeBody = ByteBuffer(2 + eeExtBytes.length);
-			eeBody.writeU16BE(u16(eeExtBytes.length));
-			eeBody.writeBytes(eeExtBytes);
-			self.writeAndTranscript(TlsWireCodec.wrapHandshake(TlsHandshakeType.EncryptedExtensions, eeBody.toMemoryRange()), transcript);
-			self.writeAndTranscript(TlsWireCodec.buildCertificateMessage(config.certificateChainDer), transcript);
-
-			MemoryRange<u8> sig = config.privateKey.sign(tlsSignatureSchemeToX509(sigScheme), TlsKeySchedule.buildCertificateVerifyContent(true, transcript.currentHash(hashAlgo)));
-			ByteBuffer cvBody = ByteBuffer(4 + sig.length);
-			cvBody.writeU16BE(u16(sigScheme));
-			cvBody.writeU16BE(u16(sig.length));
-			cvBody.writeBytes(sig);
-			self.writeAndTranscript(TlsWireCodec.wrapHandshake(TlsHandshakeType.CertificateVerify, cvBody.toMemoryRange()), transcript);
-
-			MemoryRange<u8> sfVerify = ks.serverFinishedVerifyData(transcript.currentHash(hashAlgo));
-			try {
-				self.writeAndTranscript(TlsWireCodec.wrapHandshake(TlsHandshakeType.Finished, sfVerify), transcript);
-			} finally {
-				ConstantTime.wipeRange(sfVerify);
-			}
-			var (cApp, sApp) = ks.deriveApplicationSecrets(transcript.currentHash(hashAlgo));
-			try {
-				self.setWriteCipher(TlsRecordCipher(chosenSuite, sApp));
-				var (cfType, cfBody, _) = self.readHandshakeMessage();
-				if (cfType != u8(TlsHandshakeType.Finished)) {
-					throw TlsError("expected client Finished message", TlsAlertDescription.UnexpectedMessage);
+				if (offered.contains(TlsSignatureScheme.RsaPssRsaeSha384)) {
+					return TlsSignatureScheme.RsaPssRsaeSha384;
 				}
-				TlsStream.verifyFinishedData(cfBody, ks.clientFinishedVerifyData(transcript.currentHash(hashAlgo)), "client");
-				self.requireHandshakeBoundary();
-				self.setReadCipher(TlsRecordCipher(chosenSuite, cApp));
-				self.handshakeDone = true;
+				if (offered.contains(TlsSignatureScheme.RsaPssRsaeSha512)) {
+					return TlsSignatureScheme.RsaPssRsaeSha512;
+				}
+				return null;
+		}
+	}
+
+	/// Verifies a peer `CertificateVerify` message with strict TLS 1.3 curve-hash and RSA-PSS SPKI binding.
+	static void verifyPeerCertificateVerify(X509PublicKey pubKey, bool peerIsServer, MemoryRange<u8> preCvHash, MemoryRange<u8> cvBody) {
+		TlsCursor cvr = TlsCursor(cvBody);
+		TlsSignatureScheme? sigScheme = tlsSignatureSchemeFromWire(cvr.readU16BE());
+		if (sigScheme == null || !tlsSchemeAllowedInCertVerify(sigScheme)) {
+			throw TlsError("peer CertificateVerify used disallowed or unsupported signature scheme", TlsAlertDescription.IllegalParameter);
+		}
+		if (pubKey.kind == X509PublicKeyKind.Rsa) {
+			if (pubKey.isRsaPssKey && !tlsSignatureSchemeRequiresRsaPssSpki(sigScheme)) {
+				throw TlsError("id-RSASSA-PSS certificate requires rsa_pss_pss_* scheme in CertificateVerify", TlsAlertDescription.IllegalParameter);
+			}
+			if (!pubKey.isRsaPssKey && !tlsSignatureSchemeRequiresRsaEncryptionSpki(sigScheme)) {
+				throw TlsError("rsaEncryption certificate requires rsa_pss_rsae_* scheme in CertificateVerify", TlsAlertDescription.IllegalParameter);
+			}
+		}
+		i64 sigLen = i64(cvr.readU16BE());
+		MemoryRange<u8> sigBytes = cvr.readBytes(sigLen);
+		cvr.expectEnd();
+		MemoryRange<u8> cvContent = TlsKeySchedule.buildCertificateVerifyContent(peerIsServer, preCvHash);
+		if (!pubKey.verifySignature(tlsSignatureSchemeToX509(sigScheme), cvContent, sigBytes, -1, true)) {
+			throw TlsError("peer CertificateVerify signature verification failed", TlsAlertDescription.DecryptError);
+		}
+	}
+
+	/// Connects a TLS 1.3 client over TCP to IPv4 or IPv6 `addr`.
+	public static TlsStream connect(SocketAddr addr, TlsConfig config) {
+		TcpStream? tcpHolder = TcpStream.connect(addr, config.connectTimeoutMs);
+		try {
+			if (tcpHolder == null) {
+				throw TlsError("TCP connect failed", TlsAlertDescription.InternalError);
+			}
+			if (config.readTimeoutMs >= 0) {
+				tcpHolder.setReadTimeout(config.readTimeoutMs);
+			}
+			if (config.writeTimeoutMs >= 0) {
+				tcpHolder.setWriteTimeout(config.writeTimeoutMs);
+			}
+			TcpStream tcp = tcpHolder;
+			tcpHolder = null;
+			return TlsStream.clientOverTransport(tcp, config, config.serverName);
+		} finally {
+			tcpHolder?.close();
+		}
+	}
+
+	/// Resolves `host` (IPv4 + IPv6) and connects a TLS 1.3 client without mutating `config.serverName`.
+	public static TlsStream connectHost(string host, u16 port, TlsConfig config) {
+		string effectiveName = config.serverName.isEmpty ? host : config.serverName;
+		TcpStream? tcpHolder = TcpStream.connectHost(host, port, config.connectTimeoutMs);
+		try {
+			if (tcpHolder == null) {
+				throw TlsError("TCP connectHost failed", TlsAlertDescription.InternalError);
+			}
+			if (config.readTimeoutMs >= 0) {
+				tcpHolder.setReadTimeout(config.readTimeoutMs);
+			}
+			if (config.writeTimeoutMs >= 0) {
+				tcpHolder.setWriteTimeout(config.writeTimeoutMs);
+			}
+			TcpStream tcp = tcpHolder;
+			tcpHolder = null;
+			return TlsStream.clientOverTransport(tcp, config, effectiveName);
+		} finally {
+			tcpHolder?.close();
+		}
+	}
+
+	/// Runs an RFC 8446 TLS 1.3 client handshake over any `ITransport` (`TcpStream`, `MemoryTransport`, etc.).
+	public static TlsStream clientOverTransport(@closes ITransport transport, TlsConfig config, string? effectiveServerName = null) {
+		TlsStream? holder = TlsStream(transport);
+		try {
+			if (holder == null) {
+				throw TlsError("failed to initialize TlsStream", TlsAlertDescription.InternalError);
+			}
+			string targetName = effectiveServerName != null ? effectiveServerName : config.serverName;
+			holder.clientHandshake(config, targetName);
+			TlsStream established = holder;
+			holder = null;
+			return established;
+		} catch (TlsAlertError e) {
+			if (holder != null) {
+				holder.engine.poisoned = true;
+			}
+			throw e;
+		} catch (TlsError e) {
+			if (holder != null) {
+				holder.engine.sendAlertBestEffort(e.alert, false);
+				holder.engine.poisoned = true;
+			}
+			throw e;
+		} catch (FormatError e) {
+			if (holder != null) {
+				holder.engine.sendAlertBestEffort(TlsAlertDescription.DecodeError, false);
+				holder.engine.poisoned = true;
+			}
+			throw TlsError(f"TLS client handshake decode failure: {e.message()}", TlsAlertDescription.DecodeError, e);
+		} catch (InvalidKeyError e) {
+			if (holder != null) {
+				holder.engine.sendAlertBestEffort(TlsAlertDescription.IllegalParameter, false);
+				holder.engine.poisoned = true;
+			}
+			throw TlsError(f"TLS client handshake invalid key: {e.message()}", TlsAlertDescription.IllegalParameter, e);
+		} catch (AuthenticationError e) {
+			if (holder != null) {
+				holder.engine.sendAlertBestEffort(TlsAlertDescription.DecryptError, false);
+				holder.engine.poisoned = true;
+			}
+			throw TlsError(f"TLS client handshake auth failure: {e.message()}", TlsAlertDescription.DecryptError, e);
+		} catch (IError e) {
+			if (holder != null) {
+				holder.engine.sendAlertBestEffort(TlsAlertDescription.InternalError, false);
+				holder.engine.poisoned = true;
+			}
+			throw TlsError(f"TLS client handshake failed: {e.message()}", TlsAlertDescription.InternalError, e);
+		} finally {
+			holder?.close();
+		}
+	}
+
+	private void clientHandshake(TlsConfig config, string effectiveServerName) {
+		if (config.cipherSuites.isEmpty || config.supportedGroups.isEmpty) {
+			throw TlsError("TlsConfig requires at least one cipher suite and one supported group", TlsAlertDescription.InternalError);
+		}
+		MemoryRange<u8> clientRandom = SystemRandom.bytes(TLS_CLIENT_RANDOM_BYTES);
+		MemoryRange<u8> legacySid = SystemRandom.bytes(TLS_LEGACY_SESSION_ID_BYTES);
+		TlsNamedGroup shareGroup = config.supportedGroups[0];
+		TlsTranscript transcript = TlsTranscript();
+		bool sentCcs = false;
+
+		EcdheKeyExchange kex1 = EcdheKeyExchange.generate(shareGroup);
+		try {
+			EcdheKeyExchange? kex2 = null;
+			try {
+				var (ch1, offeredSni) = TlsWireCodec.buildClientHello(clientRandom, legacySid, effectiveServerName, config.cipherSuites, config.supportedGroups, config.alpnProtocols, shareGroup, kex1.publicKey(), null, config.requestOcspStapling);
+				transcript.update(ch1);
+				self.engine.sendPlaintextRecord(TlsContentType.Handshake, ch1, TLS_LEGACY_RECORD_VERSION_10);
+
+				var (shType, shFull, shBody) = self.engine.readNextHandshakeMessage();
+				if (shType != u8(TlsHandshakeType.ServerHello)) {
+					throw TlsError("expected ServerHello from server", TlsAlertDescription.UnexpectedMessage);
+				}
+				ParsedServerHello sh = TlsWireCodec.parseServerHello(shBody);
+				if (!ConstantTime.equals(sh.legacySessionIdEcho, legacySid)) {
+					throw TlsError("ServerHello legacy_session_id_echo mismatch", TlsAlertDescription.IllegalParameter);
+				}
+				if (!config.cipherSuites.contains(sh.cipherSuite)) {
+					throw TlsError("ServerHello selected unoffered cipher suite", TlsAlertDescription.IllegalParameter);
+				}
+				self.engine.setCcsAndLegacyFlags(true, false);
+				bool usedHrr = false;
+
+				if (sh.isHelloRetryRequest) {
+					usedHrr = true;
+					self.engine.requireHandshakeBoundary();
+					TlsNamedGroup? hrrGroup = sh.selectedGroup;
+					MemoryRange<u8> ch2Pub = kex1.publicKey();
+					if (hrrGroup != null) {
+						if (!config.supportedGroups.contains(hrrGroup)) {
+							throw TlsError("HelloRetryRequest selected unsupported named group", TlsAlertDescription.IllegalParameter);
+						}
+						if (hrrGroup == shareGroup && sh.cookie == null) {
+							throw TlsError("no-op HelloRetryRequest selected already-sent key_share group without cookie", TlsAlertDescription.IllegalParameter);
+						}
+						if (hrrGroup != shareGroup) {
+							shareGroup = hrrGroup;
+							kex2 = EcdheKeyExchange.generate(shareGroup);
+							if (kex2 != null) {
+								ch2Pub = kex2.publicKey();
+							}
+						}
+					} else if (sh.cookie == null) {
+						throw TlsError("HelloRetryRequest requested neither group change nor cookie", TlsAlertDescription.IllegalParameter);
+					}
+					HashAlgorithm hrrHash = tlsCipherUsesSha384(sh.cipherSuite) ? HashAlgorithm.SHA384 : HashAlgorithm.SHA256;
+					transcript.replaceWithMessageHash(hrrHash);
+					transcript.update(shFull);
+
+					self.engine.sendMiddleboxCcs();
+					sentCcs = true;
+					var (ch2, _) = TlsWireCodec.buildClientHello(clientRandom, legacySid, effectiveServerName, config.cipherSuites, config.supportedGroups, config.alpnProtocols, shareGroup, ch2Pub, sh.cookie, config.requestOcspStapling);
+					transcript.update(ch2);
+					self.engine.sendPlaintextRecord(TlsContentType.Handshake, ch2, TLS_LEGACY_VERSION);
+
+					var (sh2Type, sh2Full, sh2Body) = self.engine.readNextHandshakeMessage();
+					if (sh2Type != u8(TlsHandshakeType.ServerHello)) {
+						throw TlsError("expected second ServerHello after HelloRetryRequest", TlsAlertDescription.UnexpectedMessage);
+					}
+					ParsedServerHello sh2 = TlsWireCodec.parseServerHello(sh2Body);
+					if (sh2.isHelloRetryRequest) {
+						throw TlsError("server sent second HelloRetryRequest", TlsAlertDescription.UnexpectedMessage);
+					}
+					if (!ConstantTime.equals(sh2.legacySessionIdEcho, legacySid) || sh2.cipherSuite != sh.cipherSuite) {
+						throw TlsError("ServerHello after HRR changed session_id or cipher_suite", TlsAlertDescription.IllegalParameter);
+					}
+					sh = sh2;
+					shFull = sh2Full;
+				}
+
+				self.engine.requireHandshakeBoundary();
+				TlsNamedGroup? finalGroup = sh.selectedGroup;
+				MemoryRange<u8>? peerShare = sh.peerKeyShare;
+				if (finalGroup == null || peerShare == null || finalGroup != shareGroup) {
+					throw TlsError("ServerHello key_share group does not match client share", TlsAlertDescription.IllegalParameter);
+				}
+				transcript.update(shFull);
+
+				TlsCipherSuite suite = sh.cipherSuite;
+				HashAlgorithm hashAlgo = tlsCipherUsesSha384(suite) ? HashAlgorithm.SHA384 : HashAlgorithm.SHA256;
+				MemoryRange<u8> sharedSecret = kex2 != null ? kex2.decapsulate(peerShare) : kex1.decapsulate(peerShare);
+
+				TlsKeySchedule ks = TlsKeySchedule(suite);
+				try {
+					var (cHsSec, sHsSec) = ks.deriveHandshakeSecrets(sharedSecret, transcript.currentHash(hashAlgo));
+					ConstantTime.wipe(sharedSecret);
+					try {
+						self.engine.installHandshakeCiphers(suite, finalGroup, sHsSec, cHsSec);
+
+						var (eeType, eeFull, eeBody) = self.engine.readNextHandshakeMessage();
+						if (eeType != u8(TlsHandshakeType.EncryptedExtensions)) {
+							throw TlsError("expected EncryptedExtensions after ServerHello", TlsAlertDescription.UnexpectedMessage);
+						}
+						ParsedEncryptedExtensions ee = TlsWireCodec.parseEncryptedExtensions(eeBody, offeredSni, config.alpnProtocols);
+						transcript.update(eeFull);
+
+						var (nextType, nextFull, nextBody) = self.engine.readNextHandshakeMessage();
+						ParsedCertificateRequest? certReq = null;
+						if (nextType == u8(TlsHandshakeType.CertificateRequest)) {
+							certReq = TlsWireCodec.parseCertificateRequest(nextBody);
+							transcript.update(nextFull);
+							var (cType, cFull, cBody) = self.engine.readNextHandshakeMessage();
+							nextType = cType;
+							nextFull = cFull;
+							nextBody = cBody;
+						}
+						if (nextType != u8(TlsHandshakeType.Certificate)) {
+							throw TlsError("expected server Certificate message", TlsAlertDescription.UnexpectedMessage);
+						}
+						ParsedCertificateMsg certMsg = TlsWireCodec.parseCertificateMessage(nextBody, config.requestOcspStapling);
+						if (certMsg.requestContext.length != 0) {
+							throw TlsError("server Certificate request_context must be empty", TlsAlertDescription.IllegalParameter);
+						}
+						if (certMsg.certsDer.isEmpty) {
+							throw TlsError("server sent empty Certificate list", TlsAlertDescription.DecodeError);
+						}
+						X509Certificate? leafCert = null;
+						if (config.verifyCertificates) {
+							ICertificateVerifier? customVer = config.certificateVerifier;
+							if (customVer != null) {
+								leafCert = customVer.verifyPeerChain(certMsg.certsDer, effectiveServerName, config.verificationTimeUnix, true, false);
+							} else {
+								TrustStore store = config.trustStore || TrustStore.system();
+								leafCert = store.verifyPeerChain(certMsg.certsDer, effectiveServerName, config.verificationTimeUnix, true, false);
+							}
+						} else {
+							leafCert = X509Certificate.parseDer(certMsg.certsDer[0]);
+						}
+						transcript.update(nextFull);
+
+						MemoryRange<u8> preCvHash = transcript.currentHash(hashAlgo);
+						var (cvType, cvFull, cvBody) = self.engine.readNextHandshakeMessage();
+						if (cvType != u8(TlsHandshakeType.CertificateVerify)) {
+							throw TlsError("expected CertificateVerify after Certificate", TlsAlertDescription.UnexpectedMessage);
+						}
+						if (leafCert == null) {
+							throw TlsError("missing leaf certificate for CertificateVerify", TlsAlertDescription.InternalError);
+						}
+						TlsStream.verifyPeerCertificateVerify(leafCert.publicKey, true, preCvHash, cvBody);
+						transcript.update(cvFull);
+
+						MemoryRange<u8> preFinHash = transcript.currentHash(hashAlgo);
+						var (finType, finFull, finBody) = self.engine.readNextHandshakeMessage();
+						if (finType != u8(TlsHandshakeType.Finished)) {
+							throw TlsError("expected server Finished message", TlsAlertDescription.UnexpectedMessage);
+						}
+						MemoryRange<u8> expectedSFin = TlsKeySchedule.computeFinishedVerifyData(hashAlgo, sHsSec, preFinHash);
+						bool finOk = ConstantTime.equals(finBody, expectedSFin);
+						ConstantTime.wipe(expectedSFin);
+						if (!finOk) {
+							throw TlsError("server Finished verify_data mismatch", TlsAlertDescription.DecryptError);
+						}
+						self.engine.requireHandshakeBoundary();
+						transcript.update(finFull);
+
+						var (cAppSec, sAppSec, expSec) = ks.deriveApplicationSecretsWithExporter(transcript.currentHash(hashAlgo));
+						try {
+							if (!sentCcs) {
+								self.engine.sendMiddleboxCcs();
+								sentCcs = true;
+							}
+							if (certReq != null) {
+								Vector<MemoryRange<u8>>? cliChain = config.clientCertChainDer;
+								X509PrivateKey? cliKey = config.clientPrivateKey;
+								if (cliChain != null && !cliChain.isEmpty && cliKey != null) {
+									TlsSignatureScheme? cliSigScheme = TlsStream.selectSigningScheme(cliKey, certReq.sigSchemes);
+									if (cliSigScheme != null) {
+										MemoryRange<u8> cliCertMsg = TlsWireCodec.buildCertificate(certReq.requestContext, cliChain);
+										self.engine.sendProtectedRecord(TlsContentType.Handshake, cliCertMsg);
+										transcript.update(cliCertMsg);
+										MemoryRange<u8> cliCvContent = TlsKeySchedule.buildCertificateVerifyContent(false, transcript.currentHash(hashAlgo));
+										MemoryRange<u8> cliSig = cliKey.sign(tlsSignatureSchemeToX509(cliSigScheme), cliCvContent);
+										MemoryRange<u8> cliCvMsg = TlsWireCodec.buildCertificateVerify(cliSigScheme, cliSig);
+										self.engine.sendProtectedRecord(TlsContentType.Handshake, cliCvMsg);
+										transcript.update(cliCvMsg);
+									} else {
+										MemoryRange<u8> emptyCert = TlsWireCodec.buildCertificate(certReq.requestContext, Vector<MemoryRange<u8>>());
+										self.engine.sendProtectedRecord(TlsContentType.Handshake, emptyCert);
+										transcript.update(emptyCert);
+									}
+								} else {
+									MemoryRange<u8> emptyCert = TlsWireCodec.buildCertificate(certReq.requestContext, Vector<MemoryRange<u8>>());
+									self.engine.sendProtectedRecord(TlsContentType.Handshake, emptyCert);
+									transcript.update(emptyCert);
+								}
+							}
+							MemoryRange<u8> cVerify = TlsKeySchedule.computeFinishedVerifyData(hashAlgo, cHsSec, transcript.currentHash(hashAlgo));
+							MemoryRange<u8> cFinMsg = TlsWireCodec.frameHandshake(TlsHandshakeType.Finished, cVerify);
+							ConstantTime.wipe(cVerify);
+							self.engine.sendProtectedRecord(TlsContentType.Handshake, cFinMsg);
+							transcript.update(cFinMsg);
+
+							self.engine.installAppCiphers(suite, sAppSec, cAppSec, expSec, ee.alpnProtocol, effectiveServerName, usedHrr, leafCert, certMsg.leafOcspResponse);
+						} finally {
+							ConstantTime.wipe(cAppSec);
+							ConstantTime.wipe(sAppSec);
+							ConstantTime.wipe(expSec);
+						}
+					} finally {
+						ConstantTime.wipe(cHsSec);
+						ConstantTime.wipe(sHsSec);
+					}
+				} finally {
+					ConstantTime.wipe(sharedSecret);
+					ks.close();
+				}
 			} finally {
-				ConstantTime.wipeRange(cApp);
-				ConstantTime.wipeRange(sApp);
+				kex2?.close();
 			}
 		} finally {
-			eph.wipe();
-			ConstantTime.wipeRange(sharedSecret);
-			ks.close();
+			kex1.close();
 		}
-	}
-
-	private void handlePostHandshakeBytes(MemoryRange<u8> payload) {
-		self.hsRxBuf.writeBytes(payload);
-		while (self.hsRxBuf.length - self.hsRxPos >= TLS_HANDSHAKE_HEADER_BYTES) {
-			MemoryRange<u8> snap = self.hsRxBuf.toMemoryRange();
-			u8 msgType = snap[self.hsRxPos];
-			i64 bodyLen = i64(CodecOps.readU24BE(snap, self.hsRxPos + 1));
-			if (bodyLen > TLS_MAX_HANDSHAKE_MSG_BYTES) {
-				throw TlsError("post-handshake message exceeds safety limit", TlsAlertDescription.DecodeError);
-			}
-			i64 total = TLS_HANDSHAKE_HEADER_BYTES + bodyLen;
-			if (self.hsRxBuf.length - self.hsRxPos < total) {
-				break;
-			}
-			MemoryRange<u8> body = snap.slice(self.hsRxPos + TLS_HANDSHAKE_HEADER_BYTES, bodyLen);
-			self.hsRxPos += total;
-			self.compactHsBuffer();
-			if (msgType == u8(TlsHandshakeType.NewSessionTicket)) {
-				if (self.serverRole) {
-					throw TlsError("client sent unexpected NewSessionTicket", TlsAlertDescription.UnexpectedMessage);
-				}
-			} else if (msgType == u8(TlsHandshakeType.KeyUpdate)) {
-				if (body.length != 1 || (body[0] != TLS_KEY_UPDATE_NOT_REQUESTED && body[0] != TLS_KEY_UPDATE_REQUESTED)) {
-					throw TlsError("malformed TLS 1.3 KeyUpdate payload", TlsAlertDescription.IllegalParameter);
-				}
-				if (self.hsRxBuf.length != self.hsRxPos) {
-					throw TlsError("KeyUpdate straddled record boundary", TlsAlertDescription.UnexpectedMessage);
-				}
-				TlsRecordCipher? rc = self.readCipher;
-				if (rc != null) {
-					rc.rekey();
-				}
-				self.keyUpdateCounter += 1;
-				if (body[0] == TLS_KEY_UPDATE_REQUESTED) {
-					self.requestKeyUpdate(false);
-				}
-			} else {
-				throw TlsError(f"unexpected post-handshake message type {msgType}", TlsAlertDescription.UnexpectedMessage);
-			}
-		}
-	}
-
-	/// Initiates an RFC 8446 §4.6.3 `KeyUpdate`, rotating outbound traffic keys immediately.
-	public void requestKeyUpdate(bool requestPeerUpdate = true) {
-		if (self.closed || !self.handshakeDone) {
-			throw StateError("cannot send KeyUpdate before handshake completion or after close");
-		}
-		MemoryRange<u8> body = MemoryRange.allocate<u8>(1);
-		body[0] = requestPeerUpdate ? TLS_KEY_UPDATE_REQUESTED : TLS_KEY_UPDATE_NOT_REQUESTED;
-		self.writeProtectedRecord(TlsContentType.Handshake, TlsWireCodec.wrapHandshake(TlsHandshakeType.KeyUpdate, body));
-		TlsRecordCipher? wc = self.writeCipher;
-		if (wc != null) {
-			wc.rekey();
-		}
-		self.keyUpdateCounter += 1;
-	}
-
-	/// Reads decrypted application bytes into `buffer`, returning `0` on peer `close_notify`.
-	public i64 read(MemoryRange<u8> buffer) {
-		if (self.closed) {
-			throw StateError("TlsStream is closed");
-		}
-		if (buffer.isEmpty) {
-			return 0;
-		}
-		if (self.appRxPos < self.appRxLen) {
-			i64 take = Math.min(buffer.length, self.appRxLen - self.appRxPos);
-			buffer.copyRange(0, self.appRxBuf, self.appRxPos, take);
-			self.appRxPos += take;
-			if (self.appRxPos == self.appRxLen) {
-				self.appRxPos = 0;
-				self.appRxLen = 0;
-			}
-			return take;
-		}
-		if (self.peerClosed) {
-			return 0;
-		}
-		while (true) {
-			var (recType, payload) = self.readNextRecord();
-			if (recType == u8(TlsContentType.ApplicationData)) {
-				if (payload.isEmpty) {
-					continue;
-				}
-				i64 take = Math.min(buffer.length, payload.length);
-				buffer.copyRange(0, payload, 0, take);
-				i64 leftover = payload.length - take;
-				if (leftover > 0) {
-					self.appRxBuf.copyRange(0, payload, take, leftover);
-					self.appRxPos = 0;
-					self.appRxLen = leftover;
-				}
-				return take;
-			}
-			if (recType == u8(TlsContentType.Alert)) {
-				self.handleAlertBytes(payload);
-				if (self.peerClosed) {
-					return 0;
-				}
-			} else if (recType == u8(TlsContentType.Handshake)) {
-				self.handlePostHandshakeBytes(payload);
-			} else {
-				throw TlsError(f"unexpected TLS 1.3 inner record type {recType}", TlsAlertDescription.UnexpectedMessage);
-			}
-		}
-		return 0;
-	}
-
-	/// Reads exactly `count` decrypted application bytes, throwing `TlsError` on early EOF.
-	public MemoryRange<u8> readExact(i64 count) {
-		if (count < 0) {
-			throw InvalidArgumentError("readExact count must be non-negative");
-		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
-		i64 offset = 0;
-		while (offset < count) {
-			i64 n = self.read(out.slice(offset, count - offset));
-			if (n <= 0) {
-				throw TlsError("unexpected EOF on TLS stream", TlsAlertDescription.UnexpectedMessage);
-			}
-			offset += n;
-		}
-		return out;
-	}
-
-	/// Reads decrypted application data until peer `close_notify`.
-	public MemoryRange<u8> readAll() {
-		ByteBuffer acc = ByteBuffer();
-		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(TLS_MAX_PLAINTEXT_BYTES);
-		while (true) {
-			i64 n = self.read(chunk);
-			if (n <= 0) {
-				break;
-			}
-			acc.writeBytes(chunk.slice(0, n));
-		}
-		return acc.toMemoryRange();
-	}
-
-	/// Encrypts and transmits `data` as one or more TLS 1.3 `ApplicationData` records.
-	public i64 write(MemoryRange<u8> data) {
-		if (self.closed) {
-			throw StateError("TlsStream is closed");
-		}
-		if (data.isEmpty) {
-			return 0;
-		}
-		self.writeProtectedRecord(TlsContentType.ApplicationData, data);
-		return data.length;
-	}
-
-	/// Encrypts and transmits every byte in `data`.
-	public void writeAll(MemoryRange<u8> data) {
-		self.write(data);
-	}
-
-	/// Encrypts and transmits UTF-8 `text`.
-	public void writeText(string text) {
-		self.writeAll(text.toBytes());
-	}
-
-	@noThrow private void releaseResources() {
-		if (!self.closed) {
-			if (self.handshakeDone) {
-				self.sendAlertBestEffort(TLS_ALERT_LEVEL_WARNING, TlsAlertDescription.CloseNotify);
-			}
-			self.closed = true;
-			TlsRecordCipher? rc = self.readCipher;
-			TlsRecordCipher? wc = self.writeCipher;
-			self.readCipher = null;
-			self.writeCipher = null;
-			rc?.close();
-			wc?.close();
-			ConstantTime.wipeRange(self.txRecordBuf);
-			ConstantTime.wipeRange(self.rxRecordBuf);
-			ConstantTime.wipeRange(self.appRxBuf);
-			self.transport.close();
-		}
-	}
-
-	/// Sends `close_notify`, zeroizes all traffic keys/buffers, and closes the underlying TCP stream (`@closes`).
-	@closes @noThrow public void close() {
-		self.releaseResources();
-	}
-}
-
-/// Owned, deterministically closed pure-btrc TLS 1.3 listening server over `TcpListener` (`@closes`).
-public class TlsServer {
-	private TcpListener listener;
-	private TlsServerConfig config;
-
-	TlsServer(@closes TcpListener listener, TlsServerConfig config) {
-		self.listener = listener;
-		self.config = config;
-	}
-
-	~TlsServer() {
-		self.listener.close();
-	}
-
-	/// Binds and listens for TLS 1.3 connections on `addr`.
-	public static TlsServer bind(SocketAddr addr, TlsServerConfig config, i32 backlog = 128) {
-		return TlsServer(TcpListener.bind(addr, backlog), config);
-	}
-
-	/// Bound local socket address (useful when binding to ephemeral port `0`).
-	public SocketAddr localAddr() {
-		return self.listener.localAddr();
-	}
-
-	/// Polls for an incoming connection up to `timeoutMs` milliseconds.
-	public bool pollAcceptable(i32 timeoutMs) {
-		return self.listener.pollAcceptable(timeoutMs);
-	}
-
-	/// Accepts the next TCP connection and completes a TLS 1.3 server handshake.
-	public TlsStream accept() {
-		return TlsStream.serverHandshake(self.listener.accept(), self.config);
-	}
-
-	@inline @realtime public bool isClosed { get => self.listener.isClosed; }
-
-	/// Closes the underlying listening socket (`@closes`).
-	@closes @noThrow public void close() {
-		self.listener.close();
 	}
 }

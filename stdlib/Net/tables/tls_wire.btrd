@@ -69,6 +69,8 @@ schema tls_named_group;
 
 @row("tls_named_group", code = 0x0017, iana = "secp256r1", pub_bytes = 65)
 row Secp256r1;
+@row("tls_named_group", code = 0x0018, iana = "secp384r1", pub_bytes = 97)
+row Secp384r1;
 @row("tls_named_group", code = 0x001D, iana = "x25519", pub_bytes = 32)
 row X25519;
 
@@ -85,6 +87,8 @@ row RsaPkcs1Sha256;
 row EcdsaSecp256r1Sha256;
 @row("tls_sig_scheme", code = 0x0501, iana = "rsa_pkcs1_sha384", cert_verify_ok = "false")
 row RsaPkcs1Sha384;
+@row("tls_sig_scheme", code = 0x0503, iana = "ecdsa_secp384r1_sha384", cert_verify_ok = "true")
+row EcdsaSecp384r1Sha384;
 @row("tls_sig_scheme", code = 0x0601, iana = "rsa_pkcs1_sha512", cert_verify_ok = "false")
 row RsaPkcs1Sha512;
 @row("tls_sig_scheme", code = 0x0804, iana = "rsa_pss_rsae_sha256", cert_verify_ok = "true")
@@ -95,6 +99,12 @@ row RsaPssRsaeSha384;
 row RsaPssRsaeSha512;
 @row("tls_sig_scheme", code = 0x0807, iana = "ed25519", cert_verify_ok = "true")
 row Ed25519;
+@row("tls_sig_scheme", code = 0x0809, iana = "rsa_pss_pss_sha256", cert_verify_ok = "true")
+row RsaPssPssSha256;
+@row("tls_sig_scheme", code = 0x080A, iana = "rsa_pss_pss_sha384", cert_verify_ok = "true")
+row RsaPssPssSha384;
+@row("tls_sig_scheme", code = 0x080B, iana = "rsa_pss_pss_sha512", cert_verify_ok = "true")
+row RsaPssPssSha512;
 
 @schema(
 	fields = "code, label",
@@ -105,16 +115,24 @@ schema tls_extension;
 
 @row("tls_extension", code = 0, label = "server_name")
 row ServerName;
+@row("tls_extension", code = 5, label = "status_request")
+row StatusRequest;
 @row("tls_extension", code = 10, label = "supported_groups")
 row SupportedGroups;
 @row("tls_extension", code = 13, label = "signature_algorithms")
 row SignatureAlgorithms;
 @row("tls_extension", code = 16, label = "application_layer_protocol_negotiation")
 row Alpn;
+@row("tls_extension", code = 41, label = "pre_shared_key")
+row PreSharedKey;
 @row("tls_extension", code = 43, label = "supported_versions")
 row SupportedVersions;
+@row("tls_extension", code = 44, label = "cookie")
+row Cookie;
 @row("tls_extension", code = 45, label = "psk_key_exchange_modes")
 row PskKeyExchangeModes;
+@row("tls_extension", code = 50, label = "signature_algorithms_cert")
+row SignatureAlgorithmsCert;
 @row("tls_extension", code = 51, label = "key_share")
 row KeyShare;
 

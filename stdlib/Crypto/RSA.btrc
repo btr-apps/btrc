@@ -1,15 +1,21 @@
-//! RSA: RFC 8017 RSASSA-PKCS1-v1_5 and RSASSA-PSS (SHA-256 / MGF1-SHA256) over `BigInt`.
+//! RSA: RFC 8017 RSASSA-PKCS1-v1_5 and RSASSA-PSS (SHA-256 / SHA-384 / SHA-512) over `BigInt`.
 
 import Library.Core.Bytes.{CodecOps, Hex};
 import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;
+import Library.Crypto.Digest;
 import Library.Crypto.Errors;
-import Library.Crypto.SHA256;
 import Library.Crypto.SystemRandom;
+
+const i64 RSA_MIN_MODULUS_BITS = 512;
+const i64 RSA_PKCS1_MIN_PAD_BYTES = 11;
+const i64 RSA_PSS_TRAILER_BYTE = 0xBC;
+const i64 RSA_PSS_MPRIME_PREFIX_BYTES = 8;
+const i64 RSA_MGF1_COUNTER_BYTES = 4;
 
 i64 validateRsaModulusAndExponent(BigInt n, BigInt e) {
 	i64 bits = n.bitLength;
-	if (bits < 512 || !n.isOdd) {
+	if (bits < RSA_MIN_MODULUS_BITS || !n.isOdd) {
 		throw InvalidKeyError("RSA modulus must be an odd integer of at least 512 bits");
 	}
 	if (e < BigInt.fromU64(3) || !e.isOdd) {
@@ -107,14 +113,29 @@ public class RSAPrivateKey {
 	}
 }
 
-/// RFC 8017 RSA digital signature algorithms (RSASSA-PKCS1-v1_5 and RSASSA-PSS with SHA-256).
+/// RFC 8017 RSA digital signature algorithms (RSASSA-PKCS1-v1_5 and RSASSA-PSS over SHA-256/384/512).
 public class RSA {
-	private static MemoryRange<u8> emsaPkcs1v15Sha256(MemoryRange<u8> message, i64 emLen) {
-		MemoryRange<u8> prefix = Hex.decode("3031300d060960864801650304020105000420");
-		MemoryRange<u8> digest = SHA256.hash(message);
+	private static MemoryRange<u8> pkcs1DigestInfoPrefix(HashAlgorithm algo) {
+		switch (algo) {
+			case HashAlgorithm.SHA256:
+				return Hex.decode("3031300d060960864801650304020105000420");
+			case HashAlgorithm.SHA384:
+				return Hex.decode("3041300d060960864801650304020205000430");
+			case HashAlgorithm.SHA512:
+				return Hex.decode("3051300d060960864801650304020305000440");
+			case HashAlgorithm.BLAKE2b256:
+				throw InvalidArgumentError("RSA PKCS#1 v1.5 supports SHA-256, SHA-384, or SHA-512");
+			case HashAlgorithm.BLAKE2b512:
+				throw InvalidArgumentError("RSA PKCS#1 v1.5 supports SHA-256, SHA-384, or SHA-512");
+		}
+	}
+
+	private static MemoryRange<u8> emsaPkcs1v15(HashAlgorithm algo, MemoryRange<u8> message, i64 emLen) {
+		MemoryRange<u8> prefix = RSA.pkcs1DigestInfoPrefix(algo);
+		MemoryRange<u8> digest = hashWith(algo, message);
 		i64 tLen = prefix.length + digest.length;
-		if (emLen < tLen + 11) {
-			throw InvalidKeyError("RSA modulus too short for PKCS#1 v1.5 SHA-256 encoding");
+		if (emLen < tLen + RSA_PKCS1_MIN_PAD_BYTES) {
+			throw InvalidKeyError("RSA modulus too short for PKCS#1 v1.5 encoding");
 		}
 		i64 psLen = emLen - tLen - 3;
 		MemoryRange<u8> em = MemoryRange.allocate<u8>(emLen);
@@ -128,14 +149,15 @@ public class RSA {
 		return em;
 	}
 
-	/// RFC 8017 §B.2.1 MGF1 mask generation function over SHA-256 (internal PSS primitive).
-	private static MemoryRange<u8> mgf1Sha256(MemoryRange<u8> seed, i64 maskLen) {
+	/// RFC 8017 §B.2.1 MGF1 mask generation function over `algo`.
+	private static MemoryRange<u8> mgf1(HashAlgorithm algo, MemoryRange<u8> seed, i64 maskLen) {
 		if (maskLen < 0) {
 			throw InvalidArgumentError("MGF1 mask length must be non-negative");
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(maskLen);
-		SHA256 hasher = SHA256();
-		MemoryRange<u8> ctrBuf = MemoryRange.allocate<u8>(4);
+		IDigest hasher = createDigest(algo);
+		i64 hLen = hasher.digestSize;
+		MemoryRange<u8> ctrBuf = MemoryRange.allocate<u8>(RSA_MGF1_COUNTER_BYTES);
 		i64 written = 0;
 		u32 counter = 0;
 		while (written < maskLen) {
@@ -144,7 +166,7 @@ public class RSA {
 			hasher.update(seed);
 			hasher.update(ctrBuf);
 			MemoryRange<u8> h = hasher.finish();
-			i64 take = Math.min(maskLen - written, 32);
+			i64 take = Math.min(maskLen - written, hLen);
 			out.copyRange(written, h, 0, take);
 			written += take;
 			counter += 1;
@@ -152,15 +174,20 @@ public class RSA {
 		return out;
 	}
 
-	/// Signs `message` with RSASSA-PKCS1-v1_5 (SHA-256).
-	public static MemoryRange<u8> signPkcs1v15(RSAPrivateKey key, MemoryRange<u8> message) {
-		MemoryRange<u8> em = RSA.emsaPkcs1v15Sha256(message, key.modulusBytes);
+	/// Signs `message` with RSASSA-PKCS1-v1_5 using `algo` (`SHA256`, `SHA384`, or `SHA512`).
+	public static MemoryRange<u8> signPkcs1v15WithHash(RSAPrivateKey key, HashAlgorithm algo, MemoryRange<u8> message) {
+		MemoryRange<u8> em = RSA.emsaPkcs1v15(algo, message, key.modulusBytes);
 		BigInt s = key.rawSign(BigInt.fromBigEndian(em));
 		return s.toBigEndian(key.modulusBytes);
 	}
 
-	/// Verifies an RSASSA-PKCS1-v1_5 (SHA-256) signature in constant time.
-	public static bool verifyPkcs1v15(RSAPublicKey key, MemoryRange<u8> message, MemoryRange<u8> signature) {
+	/// Signs `message` with RSASSA-PKCS1-v1_5 (SHA-256).
+	public static MemoryRange<u8> signPkcs1v15(RSAPrivateKey key, MemoryRange<u8> message) {
+		return RSA.signPkcs1v15WithHash(key, HashAlgorithm.SHA256, message);
+	}
+
+	/// Verifies an RSASSA-PKCS1-v1_5 signature using `algo` (`SHA256`, `SHA384`, or `SHA512`) in constant time.
+	public static bool verifyPkcs1v15WithHash(RSAPublicKey key, HashAlgorithm algo, MemoryRange<u8> message, MemoryRange<u8> signature) {
 		if (signature.length != key.modulusBytes) {
 			return false;
 		}
@@ -170,30 +197,35 @@ public class RSA {
 		}
 		BigInt m = key.rawVerify(s);
 		MemoryRange<u8> actual = m.toBigEndian(key.modulusBytes);
-		MemoryRange<u8> expected = RSA.emsaPkcs1v15Sha256(message, key.modulusBytes);
+		MemoryRange<u8> expected = RSA.emsaPkcs1v15(algo, message, key.modulusBytes);
 		return ConstantTime.equals(actual, expected);
 	}
 
-	/// Signs `message` with RSASSA-PSS (SHA-256, MGF1-SHA256) using explicit `salt`.
-	public static MemoryRange<u8> signPssWithSalt(RSAPrivateKey key, MemoryRange<u8> message, MemoryRange<u8> salt) {
+	/// Verifies an RSASSA-PKCS1-v1_5 (SHA-256) signature in constant time.
+	public static bool verifyPkcs1v15(RSAPublicKey key, MemoryRange<u8> message, MemoryRange<u8> signature) {
+		return RSA.verifyPkcs1v15WithHash(key, HashAlgorithm.SHA256, message, signature);
+	}
+
+	/// Signs `message` with RSASSA-PSS using `algo` and explicit `salt`.
+	public static MemoryRange<u8> signPssWithHashAndSalt(RSAPrivateKey key, HashAlgorithm algo, MemoryRange<u8> message, MemoryRange<u8> salt) {
 		i64 emBits = key.n.bitLength - 1;
 		i64 emLen = (emBits + 7) >> 3;
-		i64 hLen = 32;
+		i64 hLen = hashDigestSize(algo);
 		i64 sLen = salt.length;
 		if (emLen < hLen + sLen + 2) {
 			throw InvalidKeyError("RSA modulus too short for PSS with requested salt length");
 		}
-		MemoryRange<u8> mHash = SHA256.hash(message);
-		MemoryRange<u8> mPrime = MemoryRange.allocate<u8>(8 + hLen + sLen);
-		mPrime.copyRange(8, mHash, 0, hLen);
-		mPrime.copyRange(8 + hLen, salt, 0, sLen);
-		MemoryRange<u8> h = SHA256.hash(mPrime);
+		MemoryRange<u8> mHash = hashWith(algo, message);
+		MemoryRange<u8> mPrime = MemoryRange.allocate<u8>(RSA_PSS_MPRIME_PREFIX_BYTES + hLen + sLen);
+		mPrime.copyRange(RSA_PSS_MPRIME_PREFIX_BYTES, mHash, 0, hLen);
+		mPrime.copyRange(RSA_PSS_MPRIME_PREFIX_BYTES + hLen, salt, 0, sLen);
+		MemoryRange<u8> h = hashWith(algo, mPrime);
 
 		i64 dbLen = emLen - hLen - 1;
 		MemoryRange<u8> db = MemoryRange.allocate<u8>(dbLen);
 		db[dbLen - sLen - 1] = 0x01;
 		db.copyRange(dbLen - sLen, salt, 0, sLen);
-		MemoryRange<u8> dbMask = RSA.mgf1Sha256(h, dbLen);
+		MemoryRange<u8> dbMask = RSA.mgf1(algo, h, dbLen);
 		MemoryRange<u8> em = MemoryRange.allocate<u8>(emLen);
 		for (i64 i = 0; i < dbLen; i += 1) {
 			em[i] = db[i] ^ dbMask[i];
@@ -203,25 +235,37 @@ public class RSA {
 			em[0] &= u8(0xff >> u32(topZeroBits));
 		}
 		em.copyRange(dbLen, h, 0, hLen);
-		em[emLen - 1] = 0xbc;
+		em[emLen - 1] = u8(RSA_PSS_TRAILER_BYTE);
 
 		BigInt s = key.rawSign(BigInt.fromBigEndian(em));
 		return s.toBigEndian(key.modulusBytes);
 	}
 
-	/// Signs `message` with RSASSA-PSS (SHA-256, MGF1-SHA256) using a fresh 32-byte OS random salt.
-	public static MemoryRange<u8> signPss(RSAPrivateKey key, MemoryRange<u8> message) {
-		MemoryRange<u8> salt = SystemRandom.bytes(32);
+	/// Signs `message` with RSASSA-PSS (SHA-256, MGF1-SHA256) using explicit `salt`.
+	public static MemoryRange<u8> signPssWithSalt(RSAPrivateKey key, MemoryRange<u8> message, MemoryRange<u8> salt) {
+		return RSA.signPssWithHashAndSalt(key, HashAlgorithm.SHA256, message, salt);
+	}
+
+	/// Signs `message` with RSASSA-PSS using `algo` and a fresh `hashDigestSize(algo)`-byte OS random salt.
+	public static MemoryRange<u8> signPssWithHash(RSAPrivateKey key, HashAlgorithm algo, MemoryRange<u8> message) {
+		MemoryRange<u8> salt = SystemRandom.bytes(hashDigestSize(algo));
 		try {
-			return RSA.signPssWithSalt(key, message, salt);
+			return RSA.signPssWithHashAndSalt(key, algo, message, salt);
 		} finally {
 			ConstantTime.wipe(salt);
 		}
 	}
 
-	/// Verifies an RSASSA-PSS (SHA-256, MGF1-SHA256) signature per RFC 8017 §9.1.2.
-	public static bool verifyPss(RSAPublicKey key, MemoryRange<u8> message, MemoryRange<u8> signature, i64 saltLen = 32) {
-		if (signature.length != key.modulusBytes || saltLen < 0) {
+	/// Signs `message` with RSASSA-PSS (SHA-256, MGF1-SHA256) using a fresh 32-byte OS random salt.
+	public static MemoryRange<u8> signPss(RSAPrivateKey key, MemoryRange<u8> message) {
+		return RSA.signPssWithHash(key, HashAlgorithm.SHA256, message);
+	}
+
+	/// Verifies an RSASSA-PSS signature using `algo` and `saltLen` per RFC 8017 §9.1.2.
+	public static bool verifyPssWithHash(RSAPublicKey key, HashAlgorithm algo, MemoryRange<u8> message, MemoryRange<u8> signature, i64 saltLen = -1) {
+		i64 hLen = hashDigestSize(algo);
+		i64 sLen = saltLen < 0 ? hLen : saltLen;
+		if (signature.length != key.modulusBytes || sLen < 0) {
 			return false;
 		}
 		BigInt s = BigInt.fromBigEndian(signature);
@@ -230,8 +274,7 @@ public class RSA {
 		}
 		i64 emBits = key.n.bitLength - 1;
 		i64 emLen = (emBits + 7) >> 3;
-		i64 hLen = 32;
-		if (emLen < hLen + saltLen + 2) {
+		if (emLen < hLen + sLen + 2) {
 			return false;
 		}
 		BigInt m = key.rawVerify(s);
@@ -239,7 +282,7 @@ public class RSA {
 			return false;
 		}
 		MemoryRange<u8> em = m.toBigEndian(emLen);
-		if (em[emLen - 1] != 0xbc) {
+		if (em[emLen - 1] != u8(RSA_PSS_TRAILER_BYTE)) {
 			return false;
 		}
 		i64 topZeroBits = 8 * emLen - emBits;
@@ -252,7 +295,7 @@ public class RSA {
 		i64 dbLen = emLen - hLen - 1;
 		MemoryRange<u8> maskedDb = em.slice(0, dbLen);
 		MemoryRange<u8> h = em.slice(dbLen, hLen);
-		MemoryRange<u8> dbMask = RSA.mgf1Sha256(h, dbLen);
+		MemoryRange<u8> dbMask = RSA.mgf1(algo, h, dbLen);
 		MemoryRange<u8> db = MemoryRange.allocate<u8>(dbLen);
 		for (i64 i = 0; i < dbLen; i += 1) {
 			db[i] = maskedDb[i] ^ dbMask[i];
@@ -260,7 +303,7 @@ public class RSA {
 		if (topZeroBits > 0) {
 			db[0] &= u8(0xff >> u32(topZeroBits));
 		}
-		i64 psEnd = dbLen - saltLen - 1;
+		i64 psEnd = dbLen - sLen - 1;
 		for (i64 i = 0; i < psEnd; i += 1) {
 			if (db[i] != 0x00) {
 				return false;
@@ -269,11 +312,19 @@ public class RSA {
 		if (db[psEnd] != 0x01) {
 			return false;
 		}
-		MemoryRange<u8> mHash = SHA256.hash(message);
-		MemoryRange<u8> mPrime = MemoryRange.allocate<u8>(8 + hLen + saltLen);
-		mPrime.copyRange(8, mHash, 0, hLen);
-		mPrime.copyRange(8 + hLen, db, psEnd + 1, saltLen);
-		MemoryRange<u8> hPrime = SHA256.hash(mPrime);
+		MemoryRange<u8> mHash = hashWith(algo, message);
+		MemoryRange<u8> mPrime = MemoryRange.allocate<u8>(RSA_PSS_MPRIME_PREFIX_BYTES + hLen + sLen);
+		mPrime.copyRange(RSA_PSS_MPRIME_PREFIX_BYTES, mHash, 0, hLen);
+		mPrime.copyRange(RSA_PSS_MPRIME_PREFIX_BYTES + hLen, db, psEnd + 1, sLen);
+		MemoryRange<u8> hPrime = hashWith(algo, mPrime);
 		return ConstantTime.equals(h, hPrime);
+	}
+
+	/// Verifies an RSASSA-PSS (SHA-256, MGF1-SHA256) signature per RFC 8017 §9.1.2.
+	public static bool verifyPss(RSAPublicKey key, MemoryRange<u8> message, MemoryRange<u8> signature, i64 saltLen = 32) {
+		if (saltLen < 0) {
+			return false;
+		}
+		return RSA.verifyPssWithHash(key, HashAlgorithm.SHA256, message, signature, saltLen);
 	}
 }

@@ -1,0 +1,407 @@
+//! X509Name: RFC 5280 §4.2.1.10 `NameConstraints`, RFC 5280 §7.1 canonical DN normalization, and RFC 6125 hostname/IP matching.
+
+import Library.Core.Bytes.{Ascii, Hex};
+import Library.Crypto.Asn1;
+import Library.Crypto.ConstantTime;
+import Library.Crypto.X509OidTable;
+
+const u8 X509_GN_DNS_TAG = 0x82;
+const u8 X509_GN_IP_TAG = 0x87;
+const u8 X509_NC_PERMITTED_TAG = 0xA0;
+const u8 X509_NC_EXCLUDED_TAG = 0xA1;
+const i64 X509_IPV4_BYTES = 4;
+const i64 X509_IPV4_MAX_OCTET = 255;
+const i64 X509_IPV4_MAX_DIGITS = 3;
+const i64 X509_IPV6_BYTES = 16;
+const i64 X509_IPV6_GROUPS = 8;
+const i64 X509_IPV6_MAX_HEX_DIGITS = 4;
+const i64 X509_IPV4_CIDR_BYTES = 8;
+const i64 X509_IPV6_CIDR_BYTES = 32;
+
+/// RFC 5280 §4.2.1.10 X.509 `NameConstraints` (DNS and IP permitted/excluded subtrees).
+public class X509NameConstraints {
+	/// Permitted DNS name subtrees (empty means unrestricted unless `hasUnsupportedConstraint`).
+	public Vector<string> permittedDns;
+	/// Excluded DNS name subtrees.
+	public Vector<string> excludedDns;
+	/// Permitted IP CIDR subtrees as `(networkBytes, maskBytes)` (4B or 16B each).
+	public Vector<(MemoryRange<u8>, MemoryRange<u8>)> permittedIp;
+	/// Excluded IP CIDR subtrees as `(networkBytes, maskBytes)` (4B or 16B each).
+	public Vector<(MemoryRange<u8>, MemoryRange<u8>)> excludedIp;
+	/// True if an unsupported `GeneralName` type appeared in `permittedSubtrees` or `excludedSubtrees`.
+	public bool hasUnsupportedConstraint;
+
+	public X509NameConstraints(Vector<string> permittedDns, Vector<string> excludedDns, Vector<(MemoryRange<u8>, MemoryRange<u8>)> permittedIp, Vector<(MemoryRange<u8>, MemoryRange<u8>)> excludedIp, bool hasUnsupportedConstraint) {
+		self.permittedDns = permittedDns;
+		self.excludedDns = excludedDns;
+		self.permittedIp = permittedIp;
+		self.excludedIp = excludedIp;
+		self.hasUnsupportedConstraint = hasUnsupportedConstraint;
+	}
+
+	/// RFC 5280 §4.2.1.10 DNS subtree match (`"example.com"` matches exact and subdomains; `".example.com"` matches subdomains only).
+	public static bool dnsMatchesSubtree(string dnsName, string constraint) {
+		string name = dnsName.toLowerAscii();
+		string pat = constraint.toLowerAscii();
+		if (pat.isEmpty) {
+			return true;
+		}
+		if (pat.startsWith(".")) {
+			return name.length > pat.length && name.endsWith(pat);
+		}
+		if (name == pat) {
+			return true;
+		}
+		if (name.length > pat.length + 1 && name.endsWith(pat)) {
+			return name.byteAt(name.length - pat.length - 1) == '.';
+		}
+		return false;
+	}
+
+	/// RFC 5280 §4.2.1.10 IP CIDR subtree match (`(ip & mask) == (net & mask)` for matching address family).
+	public static bool ipMatchesSubtree(MemoryRange<u8> ipBytes, MemoryRange<u8> netBytes, MemoryRange<u8> maskBytes) {
+		if (ipBytes.length != netBytes.length || ipBytes.length != maskBytes.length) {
+			return false;
+		}
+		for (i64 i = 0; i < ipBytes.length; i += 1) {
+			if ((ipBytes[i] & maskBytes[i]) != (netBytes[i] & maskBytes[i])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Checks whether `dnsName` satisfies these DNS name constraints.
+	public bool allowsDns(string dnsName) {
+		if (self.hasUnsupportedConstraint) {
+			return false;
+		}
+		for ex in self.excludedDns {
+			if (X509NameConstraints.dnsMatchesSubtree(dnsName, ex)) {
+				return false;
+			}
+		}
+		if (!self.permittedDns.isEmpty) {
+			bool matched = false;
+			for pm in self.permittedDns {
+				if (X509NameConstraints.dnsMatchesSubtree(dnsName, pm)) {
+					matched = true;
+					break;
+				}
+			}
+			if (!matched) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/// Checks whether `ipBytes` (4B IPv4 or 16B IPv6) satisfies these IP name constraints.
+	public bool allowsIp(MemoryRange<u8> ipBytes) {
+		if (self.hasUnsupportedConstraint) {
+			return false;
+		}
+		for ex in self.excludedIp {
+			var (net, mask) = ex;
+			if (X509NameConstraints.ipMatchesSubtree(ipBytes, net, mask)) {
+				return false;
+			}
+		}
+		if (!self.permittedIp.isEmpty) {
+			bool matched = false;
+			for pm in self.permittedIp {
+				var (net, mask) = pm;
+				if (X509NameConstraints.ipMatchesSubtree(ipBytes, net, mask)) {
+					matched = true;
+					break;
+				}
+			}
+			if (!matched) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static void parseSubtrees(Asn1Element seq, Vector<string> dnsOut, Vector<(MemoryRange<u8>, MemoryRange<u8>)> ipOut, Vector<bool> unsupportedFlag) {
+		Vector<Asn1Element> subtrees = seq.children();
+		if (subtrees.isEmpty) {
+			throw FormatError("empty GeneralSubtrees in NameConstraints");
+		}
+		for sub in subtrees {
+			sub.expectTag(ASN1_TAG_SEQUENCE);
+			Vector<Asn1Element> parts = sub.children();
+			if (parts.isEmpty) {
+				throw FormatError("empty GeneralSubtree in NameConstraints");
+			}
+			if (parts.length > 1) {
+				throw FormatError("unsupported minimum/maximum bounds in NameConstraints GeneralSubtree");
+			}
+			Asn1Element gn = parts[0];
+			if (gn.tag == X509_GN_DNS_TAG) {
+				for (i64 i = 0; i < gn.content.length; i += 1) {
+					if (gn.content[i] == 0) {
+						throw FormatError("NUL byte in NameConstraints dNSName");
+					}
+				}
+				dnsOut.push(string.fromBytes(gn.content).toLowerAscii());
+			} else if (gn.tag == X509_GN_IP_TAG) {
+				if (gn.content.length == X509_IPV4_CIDR_BYTES) {
+					ipOut.push((gn.content.slice(0, X509_IPV4_BYTES), gn.content.slice(X509_IPV4_BYTES, X509_IPV4_BYTES)));
+				} else if (gn.content.length == X509_IPV6_CIDR_BYTES) {
+					ipOut.push((gn.content.slice(0, X509_IPV6_BYTES), gn.content.slice(X509_IPV6_BYTES, X509_IPV6_BYTES)));
+				} else {
+					throw FormatError("invalid IP CIDR length in NameConstraints");
+				}
+			} else {
+				unsupportedFlag[0] = true;
+			}
+		}
+	}
+
+	/// Strictly parses an X.509 `NameConstraints` extension value (`2.5.29.30`).
+	public static X509NameConstraints parseDer(MemoryRange<u8> extVal) {
+		Asn1Element seq = Asn1.parseExact(extVal);
+		seq.expectTag(ASN1_TAG_SEQUENCE);
+		Vector<Asn1Element> parts = seq.children();
+		if (parts.isEmpty) {
+			throw FormatError("empty NameConstraints extension");
+		}
+		Vector<string> permDns = Vector<string>();
+		Vector<string> exclDns = Vector<string>();
+		Vector<(MemoryRange<u8>, MemoryRange<u8>)> permIp = Vector<(MemoryRange<u8>, MemoryRange<u8>)>();
+		Vector<(MemoryRange<u8>, MemoryRange<u8>)> exclIp = Vector<(MemoryRange<u8>, MemoryRange<u8>)>();
+		Vector<bool> unsupportedFlag = [false];
+		bool sawPerm = false;
+		bool sawExcl = false;
+		for item in parts {
+			if (item.tag == X509_NC_PERMITTED_TAG) {
+				if (sawPerm || sawExcl) {
+					throw FormatError("duplicate or out-of-order permittedSubtrees in NameConstraints");
+				}
+				sawPerm = true;
+				X509NameConstraints.parseSubtrees(item, permDns, permIp, unsupportedFlag);
+			} else if (item.tag == X509_NC_EXCLUDED_TAG) {
+				if (sawExcl) {
+					throw FormatError("duplicate excludedSubtrees in NameConstraints");
+				}
+				sawExcl = true;
+				X509NameConstraints.parseSubtrees(item, exclDns, exclIp, unsupportedFlag);
+			} else {
+				throw FormatError("unexpected tag in NameConstraints");
+			}
+		}
+		return X509NameConstraints(permDns, exclDns, permIp, exclIp, unsupportedFlag[0]);
+	}
+}
+
+/// RFC 5280 §7.1 canonical Distinguished Name parsing and RFC 6125 hostname/IP matching helpers.
+class X509NameUtil {
+	private static string normalizeDnValue(string raw) {
+		string trimmed = raw.trim().toLowerAscii();
+		StringBuilder sb = StringBuilder(trimmed.length);
+		bool prevSpace = false;
+		for (i64 i = 0; i < trimmed.length; i += 1) {
+			u8 ch = trimmed.byteAt(i);
+			if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+				if (!prevSpace) {
+					sb.appendByte(' ');
+					prevSpace = true;
+				}
+			} else {
+				sb.appendByte(ch);
+				prevSpace = false;
+			}
+		}
+		return sb.toString();
+	}
+
+	/// Parses an X.509 `Name` returning `(canonicalDnString, commonName)`.
+	static (string, string) parseCanonicalNameAndCn(Asn1Element nameSeq) {
+		nameSeq.expectTag(ASN1_TAG_SEQUENCE);
+		Vector<Asn1Element> rdns = nameSeq.children();
+		StringBuilder canon = StringBuilder(64);
+		string cn = "";
+		string cnOid = x509OidString(X509Oid.CommonName);
+		for (i64 r = 0; r < rdns.length; r += 1) {
+			rdns[r].expectTag(ASN1_TAG_SET);
+			Vector<Asn1Element> avas = rdns[r].children();
+			Vector<string> avaParts = Vector<string>(avas.length);
+			for ava in avas {
+				ava.expectTag(ASN1_TAG_SEQUENCE);
+				Vector<Asn1Element> pair = ava.children();
+				if (pair.length != 2) {
+					throw FormatError("malformed X.509 AttributeTypeAndValue");
+				}
+				string oid = pair[0].asOidString();
+				string normVal = "";
+				u8 vt = pair[1].tag;
+				if (vt == ASN1_TAG_UTF8_STRING || vt == ASN1_TAG_PRINTABLE_STRING || vt == ASN1_TAG_IA5_STRING || vt == ASN1_TAG_TELETEX_STRING || vt == ASN1_TAG_BMP_STRING || vt == ASN1_TAG_UNIVERSAL_STRING) {
+					string txt = pair[1].asTextString();
+					if (oid == cnOid && cn.isEmpty) {
+						cn = txt;
+					}
+					normVal = f"s:{X509NameUtil.normalizeDnValue(txt)}";
+				} else {
+					normVal = f"b:{vt}:{Hex.encode(pair[1].content)}";
+				}
+				avaParts.push(f"{oid}={normVal}");
+			}
+			avaParts.sort();
+			if (r > 0) {
+				canon.appendByte('/');
+			}
+			for (i64 a = 0; a < avaParts.length; a += 1) {
+				if (a > 0) {
+					canon.appendByte('+');
+				}
+				canon.append(avaParts[a]);
+			}
+		}
+		return (canon.toString(), cn);
+	}
+
+	static MemoryRange<u8>? tryParseIpv4Bytes(string host) {
+		Vector<string> parts = host.split(".");
+		if (parts.length != X509_IPV4_BYTES) {
+			return null;
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(X509_IPV4_BYTES);
+		for (i64 i = 0; i < X509_IPV4_BYTES; i += 1) {
+			string p = parts[i];
+			if (p.isEmpty || p.length > X509_IPV4_MAX_DIGITS || (p.length > 1 && p.byteAt(0) == '0')) {
+				return null;
+			}
+			i64 val = 0;
+			for (i64 j = 0; j < p.length; j += 1) {
+				u8 ch = p.byteAt(j);
+				if (!Ascii.isDigit(ch)) {
+					return null;
+				}
+				val = val * 10 + i64(ch - '0');
+			}
+			if (val > X509_IPV4_MAX_OCTET) {
+				return null;
+			}
+			out[i] = u8(val);
+		}
+		return out;
+	}
+
+	private static bool appendIpv6Side(string side, Vector<u16> dst, bool allowEmbeddedV4) {
+		if (side.isEmpty) {
+			return true;
+		}
+		Vector<string> parts = side.split(":");
+		for (i64 i = 0; i < parts.length; i += 1) {
+			string tok = parts[i];
+			if (allowEmbeddedV4 && i == parts.length - 1 && tok.contains(".")) {
+				MemoryRange<u8>? v4 = X509NameUtil.tryParseIpv4Bytes(tok);
+				if (v4 == null) {
+					return false;
+				}
+				dst.push((u16(v4[0]) << 8) | u16(v4[1]));
+				dst.push((u16(v4[2]) << 8) | u16(v4[3]));
+				continue;
+			}
+			if (tok.isEmpty || tok.length > X509_IPV6_MAX_HEX_DIGITS) {
+				return false;
+			}
+			u16 v = 0;
+			for (i64 j = 0; j < tok.length; j += 1) {
+				i32 nib = Ascii.hexNibble(tok.byteAt(j));
+				if (nib < 0) {
+					return false;
+				}
+				v = (v << 4) | u16(nib);
+			}
+			dst.push(v);
+		}
+		return true;
+	}
+
+	static MemoryRange<u8>? tryParseIpv6Bytes(string rawHost) {
+		string host = rawHost;
+		if (host.startsWith("[") && host.endsWith("]") && host.length > 2) {
+			host = host.slice(1, host.length - 1);
+		}
+		if (!host.contains(":")) {
+			return null;
+		}
+		Vector<u16> groups = Vector<u16>(X509_IPV6_GROUPS);
+		i64 dbl = host.indexOf("::");
+		if (dbl >= 0) {
+			if (host.indexOf("::", dbl + 2) >= 0) {
+				return null;
+			}
+			string leftStr = host.slice(0, dbl);
+			string rightStr = host.slice(dbl + 2, host.length);
+			Vector<u16> left = Vector<u16>();
+			Vector<u16> right = Vector<u16>();
+			if (!X509NameUtil.appendIpv6Side(leftStr, left, false) || !X509NameUtil.appendIpv6Side(rightStr, right, true)) {
+				return null;
+			}
+			if (left.length + right.length >= X509_IPV6_GROUPS) {
+				return null;
+			}
+			groups.extend(left);
+			groups.resize(X509_IPV6_GROUPS - right.length, 0);
+			groups.extend(right);
+		} else {
+			if (!X509NameUtil.appendIpv6Side(host, groups, true) || groups.length != X509_IPV6_GROUPS) {
+				return null;
+			}
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(X509_IPV6_BYTES);
+		for (i64 i = 0; i < X509_IPV6_GROUPS; i += 1) {
+			out[i * 2] = u8((groups[i] >> 8) & 0xFF);
+			out[i * 2 + 1] = u8(groups[i] & 0xFF);
+		}
+		return out;
+	}
+
+	/// RFC 6125 strict DNS hostname and leftmost-label wildcard matcher (rejects NUL and `*` in input `hostname`).
+	static bool matchDnsPattern(string pattern, string hostname) {
+		string p = pattern.toLowerAscii();
+		string h = hostname.toLowerAscii();
+		if (p.endsWith(".")) {
+			p = p.slice(0, p.length - 1);
+		}
+		if (h.endsWith(".")) {
+			h = h.slice(0, h.length - 1);
+		}
+		if (p.isEmpty || h.isEmpty) {
+			return false;
+		}
+		for (i64 i = 0; i < h.length; i += 1) {
+			u8 ch = h.byteAt(i);
+			if (ch == 0 || ch == '*') {
+				return false;
+			}
+		}
+		if (!p.contains("*")) {
+			return p == h;
+		}
+		if (!p.startsWith("*.")) {
+			return false;
+		}
+		string suffix = p.slice(1, p.length);
+		if (suffix.contains("*")) {
+			return false;
+		}
+		i64 suffixDotCount = 0;
+		for (i64 i = 0; i < suffix.length; i += 1) {
+			if (suffix.byteAt(i) == '.') {
+				suffixDotCount += 1;
+			}
+		}
+		if (suffixDotCount < 2) {
+			return false;
+		}
+		i64 firstDot = h.indexOf(".");
+		if (firstDot <= 0) {
+			return false;
+		}
+		return h.slice(firstDot, h.length) == suffix;
+	}
+}

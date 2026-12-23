@@ -1,0 +1,689 @@
+//! TlsRecord: `TlsConfig` and RFC 8446 TLS 1.3 record-layer framing, post-handshake state machine, and exporters.
+
+import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Crypto.ConstantTime;
+import Library.Crypto.Errors;
+import Library.Crypto.X509;
+import Library.Crypto.X509Key;
+import Library.Net.TlsKeySchedule;
+import Library.Net.TlsWireCodec;
+import Library.Net.TlsWireTable;
+import Library.Net.TlsWireTypes;
+import Library.Net.Transport;
+import Library.Net.TrustStore;
+
+const u8 TLS_ALERT_LEVEL_WARNING = 1;
+const u8 TLS_ALERT_LEVEL_FATAL = 2;
+const u8 TLS_KEY_UPDATE_NOT_REQUESTED = 0;
+const u8 TLS_KEY_UPDATE_REQUESTED = 1;
+const i64 TLS_MAX_HANDSHAKE_MSG_BYTES = 262144;
+const i64 TLS_MAX_CCS_RECORDS = 2;
+const i64 TLS_MAX_CONSEC_EMPTY_APP = 32;
+const i64 TLS_MAX_NEW_SESSION_TICKETS = 32;
+const i64 TLS_MAX_CONSEC_KEY_UPDATES = 8;
+const i64 TLS_MAX_TOTAL_KEY_UPDATES = 32;
+const i64 TLS_HANDSHAKE_HDR_LEN = 4;
+
+/// Configuration for a TLS 1.3 client connection.
+public class TlsConfig {
+	/// Server hostname or IP literal used for SNI and X.509 certificate verification.
+	public string serverName;
+	/// Ordered TLS 1.3 AEAD cipher suites to offer.
+	public Vector<TlsCipherSuite> cipherSuites;
+	/// Ordered key exchange groups to offer (`supportedGroups[0]` is sent in initial `key_share`).
+	public Vector<TlsNamedGroup> supportedGroups;
+	/// Optional ALPN protocol labels in client preference order.
+	public Vector<string> alpnProtocols;
+	/// Optional explicit `TrustStore` (`null` loads `TrustStore.system()` when `verifyCertificates` is `true`).
+	public TrustStore? trustStore = null;
+	/// Optional custom `ICertificateVerifier` overriding `trustStore` when non-null.
+	public ICertificateVerifier? certificateVerifier = null;
+	/// Whether to verify the server certificate chain and hostname (default `true`).
+	public bool verifyCertificates = true;
+	/// Optional override for verification UTC Unix timestamp (`null` uses `Clock.unixSeconds()`).
+	public i64? verificationTimeUnix = null;
+	/// Whether to request OCSP stapling (`status_request` extension) during the handshake.
+	public bool requestOcspStapling = false;
+	/// Optional client DER certificate chain (`[0]` = leaf) for mutual TLS authentication.
+	public Vector<MemoryRange<u8>>? clientCertChainDer = null;
+	/// Optional client private key matching `clientCertChainDer[0]` for mutual TLS authentication.
+	public X509PrivateKey? clientPrivateKey = null;
+	/// TCP connect timeout in milliseconds (`< 0` blocks indefinitely).
+	public i32 connectTimeoutMs = -1;
+	/// Socket read timeout in milliseconds (`< 0` blocks indefinitely).
+	public i32 readTimeoutMs = -1;
+	/// Socket write timeout in milliseconds (`< 0` blocks indefinitely).
+	public i32 writeTimeoutMs = -1;
+
+	/// Creates a default RFC 8446 TLS 1.3 client configuration targeting `serverName`.
+	public TlsConfig(string serverName = "") {
+		self.serverName = serverName;
+		self.cipherSuites = [TlsCipherSuite.Aes128GcmSha256, TlsCipherSuite.Aes256GcmSha384, TlsCipherSuite.ChaCha20Poly1305Sha256];
+		self.supportedGroups = [TlsNamedGroup.X25519, TlsNamedGroup.Secp256r1, TlsNamedGroup.Secp384r1];
+		self.alpnProtocols = Vector<string>();
+	}
+
+	/// Creates a `TlsConfig` pinning one or more PEM root CA certificates.
+	public static TlsConfig withPinnedRootPem(string serverName, string rootCaPem) {
+		TlsConfig cfg = TlsConfig(serverName);
+		cfg.trustStore = TrustStore.fromPem(rootCaPem);
+		return cfg;
+	}
+
+	/// Configures mutual TLS client certificate chain and private key from PEM strings.
+	public void setClientAuthPem(string certChainPem, string privateKeyPem) {
+		Vector<X509Certificate> parsed = X509Certificate.parsePemBundle(certChainPem);
+		if (parsed.isEmpty) {
+			throw FormatError("no CERTIFICATE blocks found in client auth PEM");
+		}
+		Vector<MemoryRange<u8>> ders = Vector<MemoryRange<u8>>(parsed.length);
+		for c in parsed {
+			ders.push(c.rawDer);
+		}
+		self.clientCertChainDer = ders;
+		self.clientPrivateKey = X509PrivateKey.parsePem(privateKeyPem);
+	}
+}
+
+/// Package-private RFC 8446 TLS 1.3 record-layer engine (`@closes`) owned by `TlsStream`.
+class TlsRecordEngine {
+	private ITransport transport;
+	private MemoryRange<u8> rxRecordBuf;
+	private MemoryRange<u8> txRecordBuf;
+	private MemoryRange<u8> appRxBuf;
+	private i64 appRxPos = 0;
+	private i64 appRxLen = 0;
+	private Vector<u8> hsRxBuf;
+	private i64 hsRxPos = 0;
+	private TlsRecordCipher? readCipher = null;
+	private TlsRecordCipher? writeCipher = null;
+	private MemoryRange<u8> exporterSecret;
+	private HashAlgorithm negotiatedHashAlgo = HashAlgorithm.SHA256;
+	private TlsCipherSuite negotiatedSuite = TlsCipherSuite.Aes128GcmSha256;
+	private TlsNamedGroup negotiatedGroup = TlsNamedGroup.X25519;
+	private string negotiatedAlpn = "";
+	private string negotiatedSni = "";
+	private X509Certificate? verifiedPeerCert = null;
+	private MemoryRange<u8>? ocspResponse = null;
+	private bool didHrr = false;
+	private i64 keyUpdateCount = 0;
+	private i64 consecKeyUpdateCount = 0;
+	private i64 nstCount = 0;
+	private bool peerClosed = false;
+	private bool sentCloseNotify = false;
+	bool poisoned = false;
+	private bool closed = false;
+	private bool allowCcs = false;
+	private bool allowLegacy10Record = true;
+	private i64 ccsReceived = 0;
+	private Atomic<u64> wipeFence;
+
+	TlsRecordEngine(@closes ITransport transport) {
+		self.transport = transport;
+		self.rxRecordBuf = MemoryRange.allocate<u8>(TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES);
+		self.txRecordBuf = MemoryRange.allocate<u8>(TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES);
+		self.appRxBuf = MemoryRange.allocate<u8>(TLS_MAX_PLAINTEXT_BYTES);
+		self.hsRxBuf = Vector<u8>(4096);
+		self.exporterSecret = MemoryRange.allocate<u8>(0);
+		self.wipeFence = Atomic<u64>(0);
+	}
+
+	~TlsRecordEngine() {
+		self.releaseResources();
+	}
+
+	private void wipeHsRxBuf() {
+		ConstantTime.wipeRangeWithFence(self.hsRxBuf.memoryRange(), self.wipeFence);
+	}
+
+	@noThrow private void releaseResources() {
+		if (!self.closed) {
+			if (!self.sentCloseNotify && !self.poisoned && self.writeCipher != null) {
+				self.sendAlertBestEffort(TlsAlertDescription.CloseNotify, true);
+				self.sentCloseNotify = true;
+			}
+			self.closed = true;
+			self.readCipher?.close();
+			self.writeCipher?.close();
+			self.readCipher = null;
+			self.writeCipher = null;
+			ConstantTime.wipeRangeWithFence(self.rxRecordBuf, self.wipeFence);
+			ConstantTime.wipeRangeWithFence(self.txRecordBuf, self.wipeFence);
+			ConstantTime.wipeRangeWithFence(self.appRxBuf, self.wipeFence);
+			ConstantTime.wipeRangeWithFence(self.exporterSecret, self.wipeFence);
+			if (self.hsRxBuf.length > 0) {
+				try {
+					self.wipeHsRxBuf();
+					self.hsRxBuf.clear();
+				} catch (IError ignored) {
+					for (i64 i = 0; i < self.hsRxBuf.length; i += 1) {
+						try {
+							self.hsRxBuf[i] = 0;
+						} catch (IError ignored2) {}
+					}
+				}
+			}
+			self.transport.close();
+		}
+	}
+
+	/// Negotiated TLS 1.3 cipher suite.
+	@inline @realtime public TlsCipherSuite cipherSuite { get => self.negotiatedSuite; }
+
+	/// Negotiated ECDHE named group (`x25519`, `secp256r1`, or `secp384r1`).
+	@inline @realtime public TlsNamedGroup namedGroup { get => self.negotiatedGroup; }
+
+	/// Negotiated ALPN protocol string, or `""` if none was negotiated.
+	@inline @realtime public string alpnProtocol { get => self.negotiatedAlpn; }
+
+	/// Peer SNI hostname observed on server connections, or target serverName on client connections.
+	@inline @realtime public string peerServerName { get => self.negotiatedSni; }
+
+	/// Verified peer leaf X.509 certificate, or `null` if verification was skipped or no client cert was sent.
+	@inline @realtime public X509Certificate? peerCertificate { get => self.verifiedPeerCert; }
+
+	/// OCSP response bytes stapled to the peer leaf certificate, if requested and provided.
+	@inline @realtime public MemoryRange<u8>? peerOcspResponse { get => self.ocspResponse; }
+
+	/// Whether this connection completed a HelloRetryRequest round trip.
+	@inline @realtime public bool usedHelloRetryRequest { get => self.didHrr; }
+
+	/// Number of TLS 1.3 `KeyUpdate` rotations completed on this connection.
+	@inline @realtime @range(min = 0) public i64 keyUpdates { get {
+		i64 n = self.keyUpdateCount;
+		return n >= 0 ? n : 0;
+	} }
+
+	/// Whether this TLS stream has been closed.
+	@inline @realtime public bool isClosed { get => self.closed; }
+
+	/// Exports `length` bytes of RFC 8446 §7.5 keying material bound to this connection's `exporter_master_secret`.
+	public MemoryRange<u8> exportKeyingMaterial(string label, MemoryRange<u8>? context = null, i64 length = 32) {
+		if (self.closed || self.poisoned || self.exporterSecret.length == 0) {
+			throw StateError("TLS exporter unavailable on closed or unestablished stream");
+		}
+		MemoryRange<u8> ctx = context || MemoryRange.allocate<u8>(0);
+		return TlsKeySchedule.exportKeyingMaterial(self.negotiatedHashAlgo, self.exporterSecret, label, ctx, length);
+	}
+
+	private void readTransportExact(MemoryRange<u8> dst) {
+		i64 off = 0;
+		while (off < dst.length) {
+			i64 n = self.transport.read(dst.slice(off, dst.length - off));
+			if (n <= 0) {
+				throw TlsError("unexpected EOF on underlying transport", TlsAlertDescription.UnexpectedMessage);
+			}
+			off += n;
+		}
+	}
+
+	@noThrow void sendAlertBestEffort(TlsAlertDescription desc, bool warning) {
+		try {
+			MemoryRange<u8> body = MemoryRange.allocate<u8>(2);
+			body[0] = warning ? TLS_ALERT_LEVEL_WARNING : TLS_ALERT_LEVEL_FATAL;
+			body[1] = u8(desc);
+			TlsRecordCipher? wc = self.writeCipher;
+			if (wc != null && !wc.isClosed) {
+				i64 wireLen = wc.sealRecordInto(TlsContentType.Alert, body, self.txRecordBuf);
+				self.transport.writeAll(self.txRecordBuf.slice(0, wireLen));
+			} else {
+				self.txRecordBuf[0] = u8(TlsContentType.Alert);
+				CodecOps.writeU16BE(self.txRecordBuf, 1, TLS_LEGACY_VERSION);
+				CodecOps.writeU16BE(self.txRecordBuf, 3, 2);
+				self.txRecordBuf[5] = body[0];
+				self.txRecordBuf[6] = body[1];
+				self.transport.writeAll(self.txRecordBuf.slice(0, TLS_RECORD_HEADER_BYTES + 2));
+			}
+		} catch (IError ignored) {}
+	}
+
+	@noThrow private void failAndPoison(TlsAlertDescription alert) {
+		if (!self.poisoned) {
+			self.poisoned = true;
+			self.sendAlertBestEffort(alert, false);
+		}
+		self.releaseResources();
+	}
+
+	void sendPlaintextRecord(TlsContentType contentType, MemoryRange<u8> payload, u16 legacyVer = TLS_LEGACY_VERSION) {
+		i64 off = 0;
+		while (off < payload.length || (off == 0 && payload.length == 0)) {
+			i64 chunk = Math.min(payload.length - off, TLS_MAX_PLAINTEXT_BYTES);
+			self.txRecordBuf[0] = u8(contentType);
+			CodecOps.writeU16BE(self.txRecordBuf, 1, legacyVer);
+			CodecOps.writeU16BE(self.txRecordBuf, 3, u16(chunk));
+			if (chunk > 0) {
+				self.txRecordBuf.copyRange(TLS_RECORD_HEADER_BYTES, payload, off, chunk);
+			}
+			self.transport.writeAll(self.txRecordBuf.slice(0, TLS_RECORD_HEADER_BYTES + chunk));
+			off += chunk;
+			if (payload.length == 0) {
+				break;
+			}
+		}
+	}
+
+	void sendMiddleboxCcs() {
+		MemoryRange<u8> ccs = MemoryRange.allocate<u8>(1);
+		ccs[0] = 0x01;
+		self.sendPlaintextRecord(TlsContentType.ChangeCipherSpec, ccs, TLS_LEGACY_VERSION);
+	}
+
+	void sendProtectedRecord(TlsContentType contentType, MemoryRange<u8> payload) {
+		TlsRecordCipher? wc = self.writeCipher;
+		if (wc == null) {
+			throw StateError("no active TLS write cipher");
+		}
+		i64 off = 0;
+		while (off < payload.length || (off == 0 && payload.length == 0)) {
+			i64 chunk = Math.min(payload.length - off, TLS_MAX_PLAINTEXT_BYTES);
+			i64 wireLen = wc.sealRecordInto(contentType, payload.slice(off, chunk), self.txRecordBuf);
+			self.transport.writeAll(self.txRecordBuf.slice(0, wireLen));
+			off += chunk;
+			if (payload.length == 0) {
+				break;
+			}
+		}
+	}
+
+	private (u8, i64) readRawRecordInto(MemoryRange<u8> plainOut) {
+		MemoryRange<u8> hdr = self.rxRecordBuf.slice(0, TLS_RECORD_HEADER_BYTES);
+		while (true) {
+			self.readTransportExact(hdr);
+			u8 outerType = hdr[0];
+			u16 legacyVer = CodecOps.readU16BE(hdr, 1);
+			i64 recLen = i64(CodecOps.readU16BE(hdr, 3));
+			TlsRecordCipher? rc = self.readCipher;
+			if (outerType == u8(TlsContentType.ChangeCipherSpec)) {
+				bool verOk = legacyVer == TLS_LEGACY_VERSION || (self.allowLegacy10Record && legacyVer == TLS_LEGACY_RECORD_VERSION_10);
+				if (!self.allowCcs || !verOk || self.hsRxPos < self.hsRxBuf.length || recLen != 1) {
+					throw TlsError("unexpected or misplaced ChangeCipherSpec record", TlsAlertDescription.UnexpectedMessage);
+				}
+				self.ccsReceived += 1;
+				if (self.ccsReceived > TLS_MAX_CCS_RECORDS) {
+					throw TlsError("too many ChangeCipherSpec records", TlsAlertDescription.UnexpectedMessage);
+				}
+				MemoryRange<u8> ccsBody = self.rxRecordBuf.slice(TLS_RECORD_HEADER_BYTES, 1);
+				self.readTransportExact(ccsBody);
+				if (ccsBody[0] != 0x01) {
+					throw TlsError("malformed ChangeCipherSpec payload", TlsAlertDescription.UnexpectedMessage);
+				}
+				continue;
+			}
+			if (rc == null) {
+				bool verOk = legacyVer == TLS_LEGACY_VERSION || (self.allowLegacy10Record && legacyVer == TLS_LEGACY_RECORD_VERSION_10);
+				if (!verOk) {
+					throw TlsError("invalid TLS plaintext record legacy_record_version", TlsAlertDescription.ProtocolVersion);
+				}
+				if (recLen > TLS_MAX_PLAINTEXT_BYTES) {
+					throw TlsError("TLS plaintext record exceeds 16384 bytes", TlsAlertDescription.RecordOverflow);
+				}
+				MemoryRange<u8> payload = self.rxRecordBuf.slice(TLS_RECORD_HEADER_BYTES, recLen);
+				if (recLen > 0) {
+					self.readTransportExact(payload);
+					plainOut.copyRange(0, payload, 0, recLen);
+				}
+				return (outerType, recLen);
+			}
+			if (outerType == u8(TlsContentType.Alert)) {
+				if (recLen == 2) {
+					MemoryRange<u8> alertBody = self.rxRecordBuf.slice(TLS_RECORD_HEADER_BYTES, 2);
+					self.readTransportExact(alertBody);
+					self.handleAlertBytes(alertBody);
+				}
+				throw TlsError("unexpected plaintext alert after encryption started", TlsAlertDescription.UnexpectedMessage);
+			}
+			if (outerType != u8(TlsContentType.ApplicationData)) {
+				throw TlsError("expected outer ApplicationData for encrypted TLS 1.3 record", TlsAlertDescription.UnexpectedMessage);
+			}
+			if (legacyVer != TLS_LEGACY_VERSION) {
+				throw TlsError("encrypted TLS 1.3 record must use legacy_record_version 0x0303", TlsAlertDescription.ProtocolVersion);
+			}
+			if (recLen > TLS_MAX_CIPHERTEXT_BYTES) {
+				throw TlsError("TLS ciphertext record exceeds 16640 bytes", TlsAlertDescription.RecordOverflow);
+			}
+			MemoryRange<u8> ct = self.rxRecordBuf.slice(TLS_RECORD_HEADER_BYTES, recLen);
+			if (recLen > 0) {
+				self.readTransportExact(ct);
+			}
+			return rc.openRecordInto(hdr, ct, plainOut);
+		}
+		throw TlsError("unreachable record loop", TlsAlertDescription.InternalError);
+	}
+
+	private bool handleAlertBytes(MemoryRange<u8> body) {
+		if (body.length != 2) {
+			throw TlsError("malformed TLS alert record length", TlsAlertDescription.DecodeError);
+		}
+		u8 level = body[0];
+		u8 desc = body[1];
+		if (level != TLS_ALERT_LEVEL_WARNING && level != TLS_ALERT_LEVEL_FATAL) {
+			throw TlsError("invalid TLS alert level", TlsAlertDescription.IllegalParameter);
+		}
+		if (desc == u8(TlsAlertDescription.CloseNotify)) {
+			self.peerClosed = true;
+			return true;
+		}
+		if (level == TLS_ALERT_LEVEL_WARNING && desc == u8(TlsAlertDescription.UserCanceled)) {
+			return false;
+		}
+		throw TlsAlertError(desc);
+	}
+
+	void requireHandshakeBoundary() {
+		if (self.hsRxPos < self.hsRxBuf.length) {
+			throw TlsError("handshake message coalesced across encryption key change boundary", TlsAlertDescription.UnexpectedMessage);
+		}
+		self.hsRxBuf.clear();
+		self.hsRxPos = 0;
+	}
+
+	private MemoryRange<u8>? tryPopHandshakeMessage() {
+		i64 avail = self.hsRxBuf.length - self.hsRxPos;
+		if (avail < TLS_HANDSHAKE_HDR_LEN) {
+			return null;
+		}
+		MemoryRange<u8> view = self.hsRxBuf.memoryRange();
+		i64 msgLen = (i64(view[self.hsRxPos + 1]) << 16) | (i64(view[self.hsRxPos + 2]) << 8) | i64(view[self.hsRxPos + 3]);
+		if (msgLen > TLS_MAX_HANDSHAKE_MSG_BYTES) {
+			throw TlsError("TLS handshake message exceeds 256 KiB limit", TlsAlertDescription.RecordOverflow);
+		}
+		i64 total = TLS_HANDSHAKE_HDR_LEN + msgLen;
+		if (avail < total) {
+			return null;
+		}
+		MemoryRange<u8> full = MemoryRange.allocate<u8>(total);
+		full.copyRange(0, view, self.hsRxPos, total);
+		self.hsRxPos += total;
+		return full;
+	}
+
+	(u8, MemoryRange<u8>, MemoryRange<u8>) readNextHandshakeMessage() {
+		while (true) {
+			MemoryRange<u8>? popped = self.tryPopHandshakeMessage();
+			if (popped != null) {
+				if (self.hsRxPos >= self.hsRxBuf.length) {
+					self.hsRxBuf.clear();
+					self.hsRxPos = 0;
+				}
+				return (popped[0], popped, popped.slice(TLS_HANDSHAKE_HDR_LEN, popped.length - TLS_HANDSHAKE_HDR_LEN));
+			}
+			var (recType, recLen) = self.readRawRecordInto(self.appRxBuf);
+			if (recType == u8(TlsContentType.Alert)) {
+				if (self.handleAlertBytes(self.appRxBuf.slice(0, recLen))) {
+					throw TlsError("peer sent close_notify before handshake completed", TlsAlertDescription.UnexpectedMessage);
+				}
+				continue;
+			}
+			if (recType != u8(TlsContentType.Handshake) || recLen == 0) {
+				throw TlsError("unexpected or empty record during TLS handshake", TlsAlertDescription.UnexpectedMessage);
+			}
+			if (self.hsRxBuf.length - self.hsRxPos + recLen > TLS_MAX_HANDSHAKE_MSG_BYTES + TLS_HANDSHAKE_HDR_LEN) {
+				throw TlsError("buffered TLS handshake fragment exceeds maximum size", TlsAlertDescription.RecordOverflow);
+			}
+			self.hsRxBuf.extend(self.appRxBuf.slice(0, recLen));
+		}
+		throw TlsError("unreachable handshake reader", TlsAlertDescription.InternalError);
+	}
+
+	void installHandshakeCiphers(TlsCipherSuite suite, TlsNamedGroup group, MemoryRange<u8> readSecret, MemoryRange<u8> writeSecret) {
+		self.negotiatedSuite = suite;
+		self.negotiatedGroup = group;
+		self.negotiatedHashAlgo = tlsCipherUsesSha384(suite) ? HashAlgorithm.SHA384 : HashAlgorithm.SHA256;
+		self.readCipher?.close();
+		self.writeCipher?.close();
+		self.readCipher = TlsRecordCipher(suite, readSecret);
+		self.writeCipher = TlsRecordCipher(suite, writeSecret);
+	}
+
+	void installAppCiphers(TlsCipherSuite suite, MemoryRange<u8> readSecret, MemoryRange<u8> writeSecret, MemoryRange<u8> expSecret, string alpn, string sni, bool hrr, X509Certificate? peerCert, MemoryRange<u8>? ocsp) {
+		self.readCipher?.close();
+		self.writeCipher?.close();
+		self.readCipher = TlsRecordCipher(suite, readSecret);
+		self.writeCipher = TlsRecordCipher(suite, writeSecret);
+		ConstantTime.wipeRangeWithFence(self.exporterSecret, self.wipeFence);
+		MemoryRange<u8> expCopy = MemoryRange.allocate<u8>(expSecret.length);
+		expCopy.copyFrom(expSecret);
+		self.exporterSecret = expCopy;
+		self.negotiatedAlpn = alpn;
+		self.negotiatedSni = sni;
+		self.didHrr = hrr;
+		self.verifiedPeerCert = peerCert;
+		self.ocspResponse = ocsp;
+		self.allowCcs = false;
+		self.allowLegacy10Record = false;
+	}
+
+	void setCcsAndLegacyFlags(bool allowCcs, bool allowLegacy10) {
+		self.allowCcs = allowCcs;
+		self.allowLegacy10Record = allowLegacy10;
+	}
+
+	private void handlePostHandshakeBytes(MemoryRange<u8> data) {
+		if (data.length == 0) {
+			throw TlsError("zero-length post-handshake Handshake record", TlsAlertDescription.DecodeError);
+		}
+		if (self.hsRxBuf.length - self.hsRxPos + data.length > TLS_MAX_HANDSHAKE_MSG_BYTES + TLS_HANDSHAKE_HDR_LEN) {
+			throw TlsError("post-handshake message exceeds maximum size", TlsAlertDescription.RecordOverflow);
+		}
+		self.hsRxBuf.extend(data);
+		while (true) {
+			MemoryRange<u8>? popped = self.tryPopHandshakeMessage();
+			if (popped == null) {
+				break;
+			}
+			u8 msgType = popped[0];
+			MemoryRange<u8> body = popped.slice(TLS_HANDSHAKE_HDR_LEN, popped.length - TLS_HANDSHAKE_HDR_LEN);
+			if (msgType == u8(TlsHandshakeType.NewSessionTicket)) {
+				self.nstCount += 1;
+				if (self.nstCount > TLS_MAX_NEW_SESSION_TICKETS) {
+					throw TlsError("peer exceeded maximum post-handshake NewSessionTicket count", TlsAlertDescription.UnexpectedMessage);
+				}
+				TlsWireCodec.parseNewSessionTicket(body);
+			} else if (msgType == u8(TlsHandshakeType.KeyUpdate)) {
+				if (body.length != 1) {
+					throw TlsError("KeyUpdate message must be exactly 1 byte", TlsAlertDescription.DecodeError);
+				}
+				if (self.hsRxPos < self.hsRxBuf.length) {
+					throw TlsError("KeyUpdate must end on a TLS record boundary", TlsAlertDescription.UnexpectedMessage);
+				}
+				u8 req = body[0];
+				if (req != TLS_KEY_UPDATE_NOT_REQUESTED && req != TLS_KEY_UPDATE_REQUESTED) {
+					throw TlsError("invalid KeyUpdate request_update value", TlsAlertDescription.IllegalParameter);
+				}
+				self.consecKeyUpdateCount += 1;
+				if (self.consecKeyUpdateCount > TLS_MAX_CONSEC_KEY_UPDATES || self.keyUpdateCount >= TLS_MAX_TOTAL_KEY_UPDATES) {
+					throw TlsError("peer exceeded TLS 1.3 KeyUpdate rate limit", TlsAlertDescription.UnexpectedMessage);
+				}
+				self.readCipher?.rekey();
+				self.keyUpdateCount += 1;
+				if (req == TLS_KEY_UPDATE_REQUESTED) {
+					self.sendKeyUpdateInternal(false);
+				}
+			} else {
+				throw TlsError(f"unexpected post-handshake message type {msgType}", TlsAlertDescription.UnexpectedMessage);
+			}
+		}
+		if (self.hsRxPos >= self.hsRxBuf.length) {
+			self.hsRxBuf.clear();
+			self.hsRxPos = 0;
+		}
+	}
+
+	private void sendKeyUpdateInternal(bool updateRequested) {
+		MemoryRange<u8> body = MemoryRange.allocate<u8>(1);
+		body[0] = updateRequested ? TLS_KEY_UPDATE_REQUESTED : TLS_KEY_UPDATE_NOT_REQUESTED;
+		MemoryRange<u8> msg = TlsWireCodec.frameHandshake(TlsHandshakeType.KeyUpdate, body);
+		self.sendProtectedRecord(TlsContentType.Handshake, msg);
+		self.writeCipher?.rekey();
+		self.keyUpdateCount += 1;
+	}
+
+	/// Initiates an RFC 8446 §4.6.3 `KeyUpdate`, rotating outbound traffic keys and optionally requesting peer rekey.
+	public void requestKeyUpdate(bool updateRequested = true) {
+		if (self.closed || self.poisoned) {
+			throw StateError("cannot send KeyUpdate on closed or failed TlsStream");
+		}
+		try {
+			self.sendKeyUpdateInternal(updateRequested);
+		} catch (TlsError e) {
+			self.failAndPoison(e.alert);
+			throw e;
+		} catch (FormatError e) {
+			self.failAndPoison(TlsAlertDescription.DecodeError);
+			throw e;
+		} catch (IError e) {
+			self.failAndPoison(TlsAlertDescription.InternalError);
+			throw e;
+		}
+	}
+
+	/// Reads decrypted application data into `buffer`, transparently handling post-handshake messages and `close_notify`.
+	public i64 read(MemoryRange<u8> buffer) {
+		if (self.poisoned) {
+			throw StateError("TlsStream is closed after a fatal TLS error");
+		}
+		if (buffer.length == 0) {
+			return 0;
+		}
+		if (self.appRxPos < self.appRxLen) {
+			i64 take = Math.min(buffer.length, self.appRxLen - self.appRxPos);
+			buffer.copyRange(0, self.appRxBuf, self.appRxPos, take);
+			self.appRxPos += take;
+			if (self.appRxPos >= self.appRxLen) {
+				self.appRxPos = 0;
+				self.appRxLen = 0;
+			}
+			return take;
+		}
+		if (self.peerClosed || self.closed) {
+			return 0;
+		}
+		i64 emptyAppCount = 0;
+		try {
+			while (true) {
+				var (recType, recLen) = self.readRawRecordInto(self.appRxBuf);
+				if (recType == u8(TlsContentType.Handshake)) {
+					self.handlePostHandshakeBytes(self.appRxBuf.slice(0, recLen));
+					continue;
+				}
+				if (self.hsRxPos < self.hsRxBuf.length) {
+					throw TlsError("non-handshake record interleaved during fragmented post-handshake message", TlsAlertDescription.UnexpectedMessage);
+				}
+				if (recType == u8(TlsContentType.Alert)) {
+					if (self.handleAlertBytes(self.appRxBuf.slice(0, recLen))) {
+						return 0;
+					}
+					continue;
+				}
+				if (recType == u8(TlsContentType.ApplicationData)) {
+					self.consecKeyUpdateCount = 0;
+					if (recLen == 0) {
+						emptyAppCount += 1;
+						if (emptyAppCount > TLS_MAX_CONSEC_EMPTY_APP) {
+							throw TlsError("peer sent excessive consecutive empty ApplicationData records", TlsAlertDescription.UnexpectedMessage);
+						}
+						continue;
+					}
+					i64 take = Math.min(buffer.length, recLen);
+					buffer.copyRange(0, self.appRxBuf, 0, take);
+					if (take < recLen) {
+						self.appRxPos = take;
+						self.appRxLen = recLen;
+					}
+					return take;
+				}
+				throw TlsError(f"unexpected TLS record content type {recType}", TlsAlertDescription.UnexpectedMessage);
+			}
+		} catch (TlsAlertError e) {
+			self.poisoned = true;
+			self.releaseResources();
+			throw e;
+		} catch (TlsError e) {
+			self.failAndPoison(e.alert);
+			throw e;
+		} catch (FormatError e) {
+			self.failAndPoison(TlsAlertDescription.DecodeError);
+			throw e;
+		} catch (AuthenticationError e) {
+			self.failAndPoison(TlsAlertDescription.BadRecordMac);
+			throw e;
+		} catch (IError e) {
+			self.failAndPoison(TlsAlertDescription.InternalError);
+			throw e;
+		}
+		return 0;
+	}
+
+	/// Reads exactly `count` decrypted bytes, throwing `TlsError` on premature EOF.
+	public MemoryRange<u8> readExact(i64 count) {
+		if (count < 0) {
+			throw InvalidArgumentError("readExact count must be non-negative");
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
+		i64 off = 0;
+		while (off < count) {
+			i64 n = self.read(out.slice(off, count - off));
+			if (n == 0) {
+				throw TlsError("unexpected EOF reading TLS stream", TlsAlertDescription.UnexpectedMessage);
+			}
+			off += n;
+		}
+		return out;
+	}
+
+	/// Reads decrypted bytes until clean `close_notify` EOF.
+	public MemoryRange<u8> readAll() {
+		ByteBuffer acc = ByteBuffer(4096);
+		MemoryRange<u8> chunk = MemoryRange.allocate<u8>(TLS_MAX_PLAINTEXT_BYTES);
+		while (true) {
+			i64 n = self.read(chunk);
+			if (n <= 0) {
+				break;
+			}
+			acc.writeBytes(chunk.slice(0, n));
+		}
+		return acc.toMemoryRange();
+	}
+
+	/// Encrypts and writes `data` as one or more TLS 1.3 `ApplicationData` records (auto-rekeying at RFC 8446 §5.5 AES-GCM limit).
+	public i64 write(MemoryRange<u8> data) {
+		if (self.closed || self.poisoned) {
+			throw StateError("cannot write to closed or failed TlsStream");
+		}
+		if (data.length == 0) {
+			return 0;
+		}
+		try {
+			TlsRecordCipher? wc = self.writeCipher;
+			if (wc != null && wc.needsRekey) {
+				self.sendKeyUpdateInternal(false);
+			}
+			self.sendProtectedRecord(TlsContentType.ApplicationData, data);
+			return data.length;
+		} catch (TlsError e) {
+			self.failAndPoison(e.alert);
+			throw e;
+		} catch (IError e) {
+			self.failAndPoison(TlsAlertDescription.InternalError);
+			throw e;
+		}
+	}
+
+	/// Encrypts and writes all bytes in `data`.
+	public void writeAll(MemoryRange<u8> data) {
+		if (data.length > 0) {
+			self.write(data);
+		}
+	}
+
+	/// Encrypts and writes UTF-8 `text`.
+	public void writeText(string text) {
+		self.writeAll(text.toBytes());
+	}
+
+	/// Sends `close_notify`, wipes all session keys and record buffers, and closes the underlying transport.
+	@closes @noThrow public void close() {
+		self.releaseResources();
+	}
+}

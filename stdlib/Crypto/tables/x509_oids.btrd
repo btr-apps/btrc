@@ -1,0 +1,90 @@
+//! Canonical X.509 v3, PKIX, PKCS, and OpenSSL trust OID registry.
+
+@schema(
+	fields = "oid",
+	required = "oid",
+	types = "oid:text"
+)
+schema x509_oid;
+
+// Public key algorithms & named curves
+@row("x509_oid", oid = "1.2.840.113549.1.1.1")
+row RsaEncryption;
+@row("x509_oid", oid = "1.2.840.113549.1.1.10")
+row RsaSsaPss;
+@row("x509_oid", oid = "1.2.840.113549.1.1.8")
+row Mgf1;
+@row("x509_oid", oid = "1.2.840.10045.2.1")
+row EcPublicKey;
+@row("x509_oid", oid = "1.2.840.10045.3.1.7")
+row Prime256v1;
+@row("x509_oid", oid = "1.3.132.0.34")
+row Secp384r1;
+@row("x509_oid", oid = "1.3.101.112")
+row Ed25519;
+
+// Signature algorithms
+@row("x509_oid", oid = "1.2.840.113549.1.1.11")
+row Sha256WithRsa;
+@row("x509_oid", oid = "1.2.840.113549.1.1.12")
+row Sha384WithRsa;
+@row("x509_oid", oid = "1.2.840.113549.1.1.13")
+row Sha512WithRsa;
+@row("x509_oid", oid = "1.2.840.10045.4.3.2")
+row EcdsaWithSha256;
+@row("x509_oid", oid = "1.2.840.10045.4.3.3")
+row EcdsaWithSha384;
+@row("x509_oid", oid = "1.2.840.10045.4.3.4")
+row EcdsaWithSha512;
+
+// Digest algorithms
+@row("x509_oid", oid = "2.16.840.1.101.3.4.2.1")
+row Sha256;
+@row("x509_oid", oid = "2.16.840.1.101.3.4.2.2")
+row Sha384;
+@row("x509_oid", oid = "2.16.840.1.101.3.4.2.3")
+row Sha512;
+
+// Distinguished Name attributes
+@row("x509_oid", oid = "2.5.4.3")
+row CommonName;
+
+// X.509 v3 standard extensions
+@row("x509_oid", oid = "2.5.29.14")
+row ExtSubjectKeyId;
+@row("x509_oid", oid = "2.5.29.15")
+row ExtKeyUsage;
+@row("x509_oid", oid = "2.5.29.17")
+row ExtSubjectAltName;
+@row("x509_oid", oid = "2.5.29.19")
+row ExtBasicConstraints;
+@row("x509_oid", oid = "2.5.29.30")
+row ExtNameConstraints;
+@row("x509_oid", oid = "2.5.29.31")
+row ExtCrlDistPoints;
+@row("x509_oid", oid = "2.5.29.32")
+row ExtCertPolicies;
+@row("x509_oid", oid = "2.5.29.35")
+row ExtAuthorityKeyId;
+@row("x509_oid", oid = "2.5.29.37")
+row ExtExtendedKeyUsage;
+@row("x509_oid", oid = "1.3.6.1.5.5.7.1.1")
+row ExtAuthorityInfoAccess;
+@row("x509_oid", oid = "1.3.6.1.4.1.11129.2.4.2")
+row ExtSctList;
+
+// Extended Key Usage & OpenSSL trust purposes
+@row("x509_oid", oid = "2.5.29.37.0")
+row EkuAny;
+@row("x509_oid", oid = "1.3.6.1.5.5.7.3.1")
+row EkuServerAuth;
+@row("x509_oid", oid = "1.3.6.1.5.5.7.3.2")
+row EkuClientAuth;
+@row("x509_oid", oid = "1.3.6.1.5.5.7.3.3")
+row EkuCodeSigning;
+@row("x509_oid", oid = "1.3.6.1.5.5.7.3.4")
+row EkuEmailProtection;
+@row("x509_oid", oid = "1.3.6.1.5.5.7.3.8")
+row EkuTimeStamping;
+@row("x509_oid", oid = "1.3.6.1.5.5.7.3.9")
+row EkuOcspSigning;

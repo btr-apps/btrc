@@ -36,7 +36,7 @@ public class ChaCha20 {
 		}
 	}
 
-	private static void initState(MemoryRange<u32> init, MemoryRange<u8> key, u32 counter, MemoryRange<u8> nonce) {
+	static void initState(MemoryRange<u32> init, MemoryRange<u8> key, u32 counter, MemoryRange<u8> nonce) {
 		init[0] = CHACHA_C0;
 		init[1] = CHACHA_C1;
 		init[2] = CHACHA_C2;
@@ -50,12 +50,27 @@ public class ChaCha20 {
 		init[15] = CodecOps.readU32LE(nonce, 8);
 	}
 
-	private static void blockWithScratch(MemoryRange<u32> init, MemoryRange<u32> work, u32 counter, MemoryRange<u8> out) {
+	static void blockWithScratch(MemoryRange<u32> init, MemoryRange<u32> work, u32 counter, MemoryRange<u8> out) {
 		init[12] = counter;
 		work.copyFrom(init);
 		ChaCha20.coreRounds(work);
 		for (i64 i = 0; i < 16; i += 1) {
 			CodecOps.writeU32LE(out, i * 4, work[i] + init[i]);
+		}
+	}
+
+	static void xorWithScratch(MemoryRange<u8> key, u32 counter, MemoryRange<u8> nonce, MemoryRange<u8> input, MemoryRange<u8> output, MemoryRange<u32> init, MemoryRange<u32> work, MemoryRange<u8> ks) {
+		ChaCha20.initState(init, key, counter, nonce);
+		u32 ctr = counter;
+		i64 pos = 0;
+		while (pos < input.length) {
+			ChaCha20.blockWithScratch(init, work, ctr, ks);
+			ctr += 1;
+			i64 take = Math.min(input.length - pos, 64);
+			for (i64 i = 0; i < take; i += 1) {
+				output[pos + i] = input[pos + i] ^ ks[i];
+			}
+			pos += take;
 		}
 	}
 
@@ -159,37 +174,75 @@ public class ChaCha20 {
 	}
 }
 
+/// Preallocated scratch workspace for zero-allocation ChaCha20-Poly1305 record AEAD.
+public class ChaCha20Poly1305Scratch {
+	MemoryRange<u32> init;
+	MemoryRange<u32> work;
+	MemoryRange<u8> ks;
+	MemoryRange<u8> block0;
+	MemoryRange<u8> zeros;
+	MemoryRange<u8> lens;
+	MemoryRange<u8> expectedTag;
+	Poly1305 poly;
+	private Atomic<u64> wipeFence;
+
+	/// Allocates a reusable ChaCha20-Poly1305 scratch workspace.
+	public ChaCha20Poly1305Scratch() {
+		self.init = MemoryRange.allocate<u32>(16);
+		self.work = MemoryRange.allocate<u32>(16);
+		self.ks = MemoryRange.allocate<u8>(64);
+		self.block0 = MemoryRange.allocate<u8>(64);
+		self.zeros = MemoryRange.allocate<u8>(16);
+		self.lens = MemoryRange.allocate<u8>(16);
+		self.expectedTag = MemoryRange.allocate<u8>(16);
+		self.poly = Poly1305(MemoryRange.allocate<u8>(32));
+		self.wipeFence = Atomic<u64>(0);
+	}
+
+	~ChaCha20Poly1305Scratch() {
+		self.wipe();
+	}
+
+	/// Wipes all scratch buffers with a sequentially consistent memory fence.
+	@noThrow public void wipe() {
+		ConstantTime.wipeU32WithFence(self.init, self.wipeFence);
+		ConstantTime.wipeU32WithFence(self.work, self.wipeFence);
+		ConstantTime.wipeWithFence(self.ks, self.wipeFence);
+		ConstantTime.wipeWithFence(self.block0, self.wipeFence);
+		ConstantTime.wipeWithFence(self.lens, self.wipeFence);
+		ConstantTime.wipeWithFence(self.expectedTag, self.wipeFence);
+	}
+}
+
 /// RFC 8439 ChaCha20-Poly1305 AEAD (32-byte key, 12-byte nonce, 16-byte tag).
 public class ChaCha20Poly1305 {
-	private static void computeTag(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertext, MemoryRange<u8> aad, MemoryRange<u8> tagOut) {
-		MemoryRange<u8> block0 = MemoryRange.allocate<u8>(64);
-		ChaCha20.blockInto(key, 0, nonce, block0);
-		Poly1305 poly = Poly1305(block0.slice(0, 32));
-		ConstantTime.wipe(block0);
-		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(16);
+	private static void computeTagWithScratch(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertext, MemoryRange<u8> aad, MemoryRange<u8> tagOut, ChaCha20Poly1305Scratch sc) {
+		ChaCha20.initState(sc.init, key, 0, nonce);
+		ChaCha20.blockWithScratch(sc.init, sc.work, 0, sc.block0);
+		sc.poly.reset(sc.block0.slice(0, 32));
+		sc.block0.fill(0);
 		if (aad.length > 0) {
-			poly.update(aad);
+			sc.poly.update(aad);
 			i64 padAad = (16 - (aad.length & 15)) & 15;
 			if (padAad > 0) {
-				poly.update(zeros.slice(0, padAad));
+				sc.poly.update(sc.zeros.slice(0, padAad));
 			}
 		}
 		if (ciphertext.length > 0) {
-			poly.update(ciphertext);
+			sc.poly.update(ciphertext);
 			i64 padCt = (16 - (ciphertext.length & 15)) & 15;
 			if (padCt > 0) {
-				poly.update(zeros.slice(0, padCt));
+				sc.poly.update(sc.zeros.slice(0, padCt));
 			}
 		}
-		MemoryRange<u8> lens = MemoryRange.allocate<u8>(16);
-		CodecOps.writeU64LE(lens, 0, u64(aad.length));
-		CodecOps.writeU64LE(lens, 8, u64(ciphertext.length));
-		poly.update(lens);
-		poly.finishInto(tagOut);
+		CodecOps.writeU64LE(sc.lens, 0, u64(aad.length));
+		CodecOps.writeU64LE(sc.lens, 8, u64(ciphertext.length));
+		sc.poly.update(sc.lens);
+		sc.poly.finishInto(tagOut);
 	}
 
-	/// Encrypts `plaintext` with `aad` into `out` (must be `plaintext.length + 16` bytes: ciphertext || tag).
-	public static void sealInto(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad, MemoryRange<u8> out) {
+	/// Zero-allocation ChaCha20-Poly1305 encryption into `out` (`out.length >= plaintext.length + 16`) using preallocated `scratch`.
+	public static void sealIntoWithScratch(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad, MemoryRange<u8> out, ChaCha20Poly1305Scratch scratch) {
 		if (key.length != 32) {
 			throw InvalidKeyError("ChaCha20Poly1305 key must be 32 bytes");
 		}
@@ -204,19 +257,12 @@ public class ChaCha20Poly1305 {
 		}
 		MemoryRange<u8> ctSlice = out.slice(0, plaintext.length);
 		MemoryRange<u8> tagSlice = out.slice(plaintext.length, 16);
-		ChaCha20.xorInto(key, 1, nonce, plaintext, ctSlice);
-		ChaCha20Poly1305.computeTag(key, nonce, ctSlice, aad, tagSlice);
+		ChaCha20.xorWithScratch(key, 1, nonce, plaintext, ctSlice, scratch.init, scratch.work, scratch.ks);
+		ChaCha20Poly1305.computeTagWithScratch(key, nonce, ctSlice, aad, tagSlice, scratch);
 	}
 
-	/// Encrypts `plaintext` with `aad`, returning `ciphertext || tag`.
-	public static MemoryRange<u8> seal(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad) {
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + 16);
-		ChaCha20Poly1305.sealInto(key, nonce, plaintext, aad, out);
-		return out;
-	}
-
-	/// Verifies the tag in constant time BEFORE decrypting into `out`; throws `AuthenticationError` on failure.
-	public static void openInto(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad, MemoryRange<u8> out) {
+	/// Zero-allocation ChaCha20-Poly1305 verification and decryption into `out` (`out.length >= ciphertextAndTag.length - 16`).
+	public static void openIntoWithScratch(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad, MemoryRange<u8> out, ChaCha20Poly1305Scratch scratch) {
 		if (key.length != 32) {
 			throw InvalidKeyError("ChaCha20Poly1305 key must be 32 bytes");
 		}
@@ -235,15 +281,33 @@ public class ChaCha20Poly1305 {
 		}
 		MemoryRange<u8> ctSlice = ciphertextAndTag.slice(0, ctLen);
 		MemoryRange<u8> givenTag = ciphertextAndTag.slice(ctLen, 16);
-		MemoryRange<u8> expectedTag = MemoryRange.allocate<u8>(16);
-		ChaCha20Poly1305.computeTag(key, nonce, ctSlice, aad, expectedTag);
-		bool ok = ConstantTime.equals(expectedTag, givenTag);
-		ConstantTime.wipe(expectedTag);
+		ChaCha20Poly1305.computeTagWithScratch(key, nonce, ctSlice, aad, scratch.expectedTag, scratch);
+		bool ok = ConstantTime.equals(scratch.expectedTag, givenTag);
+		scratch.expectedTag.fill(0);
 		if (!ok) {
 			ConstantTime.wipe(out.slice(0, ctLen));
 			throw AuthenticationError("ChaCha20Poly1305 tag verification failed");
 		}
-		ChaCha20.xorInto(key, 1, nonce, ctSlice, out);
+		ChaCha20.xorWithScratch(key, 1, nonce, ctSlice, out.slice(0, ctLen), scratch.init, scratch.work, scratch.ks);
+	}
+
+	/// Encrypts `plaintext` with `aad` into `out` (must be `plaintext.length + 16` bytes: ciphertext || tag).
+	public static void sealInto(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad, MemoryRange<u8> out) {
+		ChaCha20Poly1305Scratch sc = ChaCha20Poly1305Scratch();
+		ChaCha20Poly1305.sealIntoWithScratch(key, nonce, plaintext, aad, out, sc);
+	}
+
+	/// Encrypts `plaintext` with `aad`, returning `ciphertext || tag`.
+	public static MemoryRange<u8> seal(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad) {
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(plaintext.length + 16);
+		ChaCha20Poly1305.sealInto(key, nonce, plaintext, aad, out);
+		return out;
+	}
+
+	/// Verifies the tag in constant time BEFORE decrypting into `out`; throws `AuthenticationError` on failure.
+	public static void openInto(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad, MemoryRange<u8> out) {
+		ChaCha20Poly1305Scratch sc = ChaCha20Poly1305Scratch();
+		ChaCha20Poly1305.openIntoWithScratch(key, nonce, ciphertextAndTag, aad, out, sc);
 	}
 
 	/// Verifies and decrypts `ciphertextAndTag` with `aad`, throwing `AuthenticationError` with zero leak on failure.

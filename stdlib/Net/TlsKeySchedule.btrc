@@ -1,91 +1,80 @@
-//! TlsKeySchedule: RFC 8446 §7.1 key schedule, transcript hashing, AEAD record cipher, and handshake wire codec.
+//! TlsKeySchedule: RFC 8446 §7 key schedule, exporters, zero-alloc AEAD record cipher, and `ITlsKeyExchange`.
 
-import Library.Core.Bytes.{Bytes, CodecOps, Hex};
+import Library.Core.Bytes.{Bytes, CodecOps};
 import Library.Crypto.AESGCM;
 import Library.Crypto.ChaCha20;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
+import Library.Crypto.ECDH;
 import Library.Crypto.Errors;
 import Library.Crypto.HKDF;
 import Library.Crypto.HMAC;
-import Library.Crypto.SHA256;
-import Library.Crypto.SHA512;
+import Library.Crypto.KeyPair;
+import Library.Crypto.P384;
+import Library.Crypto.X25519;
 import Library.Crypto.X509;
-import Library.Net.IpAddr;
+import Library.Crypto.X509Key;
 import Library.Net.TlsWireTable;
 
-/// Legacy TLS 1.2 wire version (`0x0303`) used in record headers and ClientHello/ServerHello fields.
+/// Legacy TLS record version `0x0303` (TLS 1.2 compatibility header).
 public const u16 TLS_LEGACY_VERSION = 0x0303;
-/// TLS 1.3 protocol version (`0x0304`) negotiated via `supported_versions`.
+/// Legacy ClientHello / initial record version `0x0301`.
+public const u16 TLS_LEGACY_RECORD_VERSION_10 = 0x0301;
+/// TLS 1.3 protocol version constant (`0x0304`).
 public const u16 TLS_VERSION_13 = 0x0304;
-/// TLS record header length in bytes (`content_type(1) || legacy_version(2) || length(2)`).
+/// TLS record header byte length (`type(1) || legacy_version(2) || length(2)`).
 public const i64 TLS_RECORD_HEADER_BYTES = 5;
-/// Handshake message header length in bytes (`msg_type(1) || length(3)`).
-public const i64 TLS_HANDSHAKE_HEADER_BYTES = 4;
-/// Maximum RFC 8446 plaintext fragment payload size (`16 KiB`).
+/// RFC 8446 §5.1 maximum TLSInnerPlaintext content length (`16384` bytes).
 public const i64 TLS_MAX_PLAINTEXT_BYTES = 16384;
-/// Maximum RFC 8446 ciphertext record payload size (`16 KiB + 256 B`).
+/// RFC 8446 §5.2 maximum TLSCiphertext payload length (`16384 + 256` bytes).
 public const i64 TLS_MAX_CIPHERTEXT_BYTES = 16640;
-/// Standard TLS 1.3 AEAD authentication tag length in bytes.
+/// TLS 1.3 AEAD nonce length (`12` bytes).
+public const i64 TLS_NONCE_BYTES = 12;
+/// TLS 1.3 AEAD tag length (`16` bytes).
 public const i64 TLS_AEAD_TAG_BYTES = 16;
-/// Standard TLS 1.3 AEAD nonce / IV length in bytes.
-public const i64 TLS_AEAD_IV_BYTES = 12;
-/// ClientHello / ServerHello random length in bytes.
-public const i64 TLS_RANDOM_BYTES = 32;
-/// TLS alert warning level byte (`1`).
-public const u8 TLS_ALERT_LEVEL_WARNING = 1;
-/// TLS alert fatal level byte (`2`).
-public const u8 TLS_ALERT_LEVEL_FATAL = 2;
-/// TLS `KeyUpdate` request mode: peer does not need to update its send key (`0`).
-public const u8 TLS_KEY_UPDATE_NOT_REQUESTED = 0;
-/// TLS `KeyUpdate` request mode: peer must respond with a `KeyUpdate` (`1`).
-public const u8 TLS_KEY_UPDATE_REQUESTED = 1;
-/// Extension type code for HRR `cookie` (RFC 8446 §4.2.2).
-public const u16 TLS_EXT_COOKIE = 44;
+/// Byte offset of the 64-bit sequence number inside a 12-byte TLS 1.3 nonce.
+public const i64 TLS_SEQ_OFFSET = 4;
+/// Hard sequence number limit (RFC 8446 §5.3: must never wrap `2^64 - 1`).
+public const u64 TLS_MAX_RECORD_SEQ = 0xFFFFFFFFFFFFFFFE;
+/// RFC 8446 §5.5 safe confidentiality limit (`2^24` records) triggering automatic AES-GCM `KeyUpdate`.
+public const u64 TLS_AES_GCM_REKEY_LIMIT = 16777216;
+/// RFC 8446 §7.1 maximum `HKDF-Expand-Label` output length (`u16` max).
+public const i64 TLS_HKDF_MAX_OUTPUT_BYTES = 65535;
+/// RFC 8446 §4.4.3 `CertificateVerify` leading `0x20` repetition count.
+const i64 TLS_CV_SPACES_COUNT = 64;
+/// RFC 8446 §4.4.1 `message_hash` synthetic handshake header length.
+const i64 TLS_HANDSHAKE_HDR_BYTES = 4;
 
-const u8 TLS_CERT_VERIFY_PAD_BYTE = 0x20;
-const i64 TLS_CERT_VERIFY_PAD_LEN = 64;
-const u8 TLS_SNI_HOST_NAME_TYPE = 0;
-const u8 TLS_PSK_DHE_KE_MODE = 1;
-const i64 TLS_MAX_LABEL_BYTES = 255;
-const i64 TLS_MAX_CONTEXT_BYTES = 255;
-const i64 TLS_SEQ_OFFSET = 4;
-const u64 TLS_BYTE_MASK = 0xFF;
-
-/// Returns the 32-byte RFC 8446 §4.1.3 SHA-256("HelloRetryRequest") sentinel random.
-public MemoryRange<u8> tlsHelloRetryRequestRandom() {
-	return Hex.decode("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c");
-}
-
-/// Base error class for TLS 1.3 protocol, handshake, certificate, and record failures.
+/// Base error for RFC 8446 TLS 1.3 handshake, framing, and cryptographic failures.
 public class TlsError extends Error {
+	/// Associated RFC 8446 alert description.
 	public TlsAlertDescription alert;
 
-	public TlsError(string text, TlsAlertDescription alert = TlsAlertDescription.InternalError) {
-		super(text);
+	public TlsError(string text, TlsAlertDescription alert = TlsAlertDescription.InternalError, IError? cause = null) {
+		super(text, cause);
 		self.alert = alert;
 	}
 }
 
-/// Thrown when a TLS peer sends an error alert or a fatal local alert is raised.
+/// Thrown when the remote peer sends a fatal TLS alert record.
 public class TlsAlertError extends TlsError {
-	public u8 level;
-	public u8 descriptionCode;
+	/// Raw wire alert description byte received from the peer.
+	public u8 wireAlertCode;
 
-	private static string formatAlertMsg(u8 descriptionCode, string detail) {
-		string name = tlsAlertName(descriptionCode);
-		return detail.isEmpty ? f"TLS alert ({name}, code {descriptionCode})" : f"TLS alert ({name}, code {descriptionCode}): {detail}";
+	private static string formatAlertMsg(u8 wireCode, string detail) {
+		string alertName = tlsAlertName(wireCode);
+		return detail.isEmpty ? f"TLS peer sent fatal alert {alertName} ({wireCode})" : f"TLS peer sent fatal alert {alertName} ({wireCode}): {detail}";
 	}
 
-	public TlsAlertError(u8 level, u8 descriptionCode, string detail = "") {
-		super(TlsAlertError.formatAlertMsg(descriptionCode, detail), tlsAlertFromWire(descriptionCode) || TlsAlertDescription.InternalError);
-		self.level = level;
-		self.descriptionCode = descriptionCode;
+	public TlsAlertError(u8 wireCode, string detail = "") {
+		super(TlsAlertError.formatAlertMsg(wireCode, detail), tlsAlertFromWire(wireCode) || TlsAlertDescription.InternalError);
+		self.wireAlertCode = wireCode;
 	}
 }
 
-/// Thrown when X.509 certificate parsing, hostname matching, or chain verification fails.
+/// Thrown when X.509 peer certificate or hostname verification fails during a TLS handshake.
 public class TlsCertificateError extends TlsError {
+	/// Underlying X.509 verification failure reason.
 	public X509VerifyStatus verifyStatus;
 
 	public TlsCertificateError(string text, X509VerifyStatus verifyStatus, TlsAlertDescription alert = TlsAlertDescription.BadCertificate) {
@@ -94,126 +83,215 @@ public class TlsCertificateError extends TlsError {
 	}
 }
 
-/// Maps a `TlsCipherSuite` to its RFC 8446 transcript/HKDF `HashAlgorithm`.
-@inline @realtime public HashAlgorithm tlsCipherHashAlgorithm(TlsCipherSuite suite) {
-	return tlsCipherUsesSha384(suite) ? HashAlgorithm.SHA384 : HashAlgorithm.SHA256;
-}
-
-/// Maps a TLS 1.3 wire `TlsSignatureScheme` to its `X509SignatureAlg`.
-@inline @realtime public X509SignatureAlg tlsSignatureSchemeToX509(TlsSignatureScheme scheme) {
+/// Maps a TLS 1.3 `TlsSignatureScheme` to its corresponding `X509SignatureAlgorithm`.
+@inline @realtime public X509SignatureAlgorithm tlsSignatureSchemeToX509(TlsSignatureScheme scheme) {
 	switch (scheme) {
 		case TlsSignatureScheme.RsaPkcs1Sha256:
-			return X509SignatureAlg.RsaPkcs1Sha256;
-		case TlsSignatureScheme.EcdsaSecp256r1Sha256:
-			return X509SignatureAlg.EcdsaP256Sha256;
+			return X509SignatureAlgorithm.RsaPkcs1Sha256;
 		case TlsSignatureScheme.RsaPkcs1Sha384:
-			return X509SignatureAlg.RsaPkcs1Sha384;
+			return X509SignatureAlgorithm.RsaPkcs1Sha384;
 		case TlsSignatureScheme.RsaPkcs1Sha512:
-			return X509SignatureAlg.RsaPkcs1Sha512;
+			return X509SignatureAlgorithm.RsaPkcs1Sha512;
+		case TlsSignatureScheme.EcdsaSecp256r1Sha256:
+			return X509SignatureAlgorithm.EcdsaSha256;
+		case TlsSignatureScheme.EcdsaSecp384r1Sha384:
+			return X509SignatureAlgorithm.EcdsaSha384;
 		case TlsSignatureScheme.RsaPssRsaeSha256:
-			return X509SignatureAlg.RsaPssSha256;
+			return X509SignatureAlgorithm.RsaPssSha256;
 		case TlsSignatureScheme.RsaPssRsaeSha384:
-			return X509SignatureAlg.RsaPssSha384;
+			return X509SignatureAlgorithm.RsaPssSha384;
 		case TlsSignatureScheme.RsaPssRsaeSha512:
-			return X509SignatureAlg.RsaPssSha512;
+			return X509SignatureAlgorithm.RsaPssSha512;
+		case TlsSignatureScheme.RsaPssPssSha256:
+			return X509SignatureAlgorithm.RsaPssSha256;
+		case TlsSignatureScheme.RsaPssPssSha384:
+			return X509SignatureAlgorithm.RsaPssSha384;
+		case TlsSignatureScheme.RsaPssPssSha512:
+			return X509SignatureAlgorithm.RsaPssSha512;
 		case TlsSignatureScheme.Ed25519:
-			return X509SignatureAlg.Ed25519;
+			return X509SignatureAlgorithm.Ed25519;
 	}
 }
 
-/// RFC 8446 §4.4.1 handshake transcript accumulator supporting SHA-256, SHA-384, and HRR `message_hash` replacement.
+/// Whether a TLS 1.3 `TlsSignatureScheme` requires an `id-RSASSA-PSS` SPKI (`rsa_pss_pss_*`) vs `rsaEncryption` (`rsa_pss_rsae_*`).
+@inline @realtime public bool tlsSignatureSchemeRequiresRsaPssSpki(TlsSignatureScheme scheme) {
+	return scheme == TlsSignatureScheme.RsaPssPssSha256 || scheme == TlsSignatureScheme.RsaPssPssSha384 || scheme == TlsSignatureScheme.RsaPssPssSha512;
+}
+
+/// Whether a TLS 1.3 `TlsSignatureScheme` requires an `rsaEncryption` SPKI (`rsa_pss_rsae_*`).
+@inline @realtime public bool tlsSignatureSchemeRequiresRsaEncryptionSpki(TlsSignatureScheme scheme) {
+	return scheme == TlsSignatureScheme.RsaPssRsaeSha256 || scheme == TlsSignatureScheme.RsaPssRsaeSha384 || scheme == TlsSignatureScheme.RsaPssRsaeSha512;
+}
+
+/// Asymmetric key-exchange interface supporting ECDHE (`X25519`, `P-256`, `P-384`) and future PQ KEMs (e.g. `X25519MLKEM768`).
+public interface ITlsKeyExchange {
+	/// Negotiated TLS named group.
+	@realtime TlsNamedGroup group { get; }
+
+	/// Returns the wire key-share public bytes to transmit to the peer.
+	MemoryRange<u8> publicKey();
+
+	/// Computes the shared secret from `peerShare` and wipes local ephemeral copies immediately.
+	MemoryRange<u8> decapsulate(MemoryRange<u8> peerShare);
+
+	/// Wipes ephemeral private key material deterministically.
+	@closes @noThrow void close();
+}
+
+/// Ephemeral ECDHE key exchange (`X25519`, `secp256r1`, `secp384r1`) with deterministic secret wiping (`@closes`).
+public class EcdheKeyExchange implements ITlsKeyExchange {
+	private TlsNamedGroup grp;
+	private KeyPair kp;
+	private bool closed = false;
+
+	EcdheKeyExchange(TlsNamedGroup grp, KeyPair kp) {
+		self.grp = grp;
+		self.kp = kp;
+	}
+
+	~EcdheKeyExchange() {
+		self.releaseSecrets();
+	}
+
+	@noThrow private void releaseSecrets() {
+		if (!self.closed) {
+			self.closed = true;
+			self.kp.wipe();
+		}
+	}
+
+	/// Generates a fresh ephemeral ECDHE key exchange instance for `group`.
+	public static EcdheKeyExchange generate(TlsNamedGroup group) {
+		switch (group) {
+			case TlsNamedGroup.X25519:
+				return EcdheKeyExchange(group, X25519.generateKeyPair());
+			case TlsNamedGroup.Secp256r1:
+				return EcdheKeyExchange(group, ECDH.generateKeyPairP256());
+			case TlsNamedGroup.Secp384r1:
+				return EcdheKeyExchange(group, P384.generateKeyPair());
+		}
+	}
+
+	/// Negotiated TLS named group.
+	@inline @realtime public TlsNamedGroup group { get => self.grp; }
+
+	/// Returns the public key share bytes to send in `key_share`.
+	public MemoryRange<u8> publicKey() {
+		return self.kp.publicKey;
+	}
+
+	/// Computes the ECDH shared secret with `peerShare` and wipes the local secret scalar copy in `finally`.
+	public MemoryRange<u8> decapsulate(MemoryRange<u8> peerShare) {
+		if (self.closed) {
+			throw TlsError("ephemeral ECDHE key exchange already closed", TlsAlertDescription.InternalError);
+		}
+		if (peerShare.length != tlsNamedGroupPublicKeyBytes(self.grp)) {
+			throw TlsError("peer key_share length does not match negotiated named group", TlsAlertDescription.IllegalParameter);
+		}
+		MemoryRange<u8> sk = self.kp.secretKey;
+		try {
+			switch (self.grp) {
+				case TlsNamedGroup.X25519:
+					return X25519.scalarMult(sk, peerShare);
+				case TlsNamedGroup.Secp256r1:
+					return ECDH.sharedSecretP256(sk, peerShare);
+				case TlsNamedGroup.Secp384r1:
+					return P384.sharedSecret(sk, peerShare);
+			}
+		} catch (InvalidKeyError e) {
+			throw TlsError(f"invalid peer ECDHE key_share: {e.message()}", TlsAlertDescription.IllegalParameter);
+		} finally {
+			ConstantTime.wipe(sk);
+		}
+	}
+
+	/// Wipes the ephemeral private key deterministically.
+	@closes @noThrow public void close() {
+		self.releaseSecrets();
+	}
+}
+
+/// Running RFC 8446 §4.4.1 handshake transcript supporting HelloRetryRequest `message_hash` replacement.
 public class TlsTranscript {
-	private ByteBuffer messages;
+	private ByteBuffer raw;
 
 	public TlsTranscript() {
-		self.messages = ByteBuffer(2048);
+		self.raw = ByteBuffer(4096);
 	}
 
-	/// Appends a complete raw handshake message (`msg_type(1) || len(3) || body`) to the transcript.
+	/// Appends a complete handshake message (`msg_type(1) || length(3) || body`) to the transcript.
 	public void update(MemoryRange<u8> handshakeMessage) {
-		self.messages.writeBytes(handshakeMessage);
+		self.raw.writeBytes(handshakeMessage);
 	}
 
-	/// Computes `Transcript-Hash(self.messages)` under `algo`.
-	public MemoryRange<u8> currentHash(HashAlgorithm algo) {
-		return hashWith(algo, self.messages.toMemoryRange());
+	/// Replaces `ClientHello1` with RFC 8446 §4.4.1 synthetic `message_hash` (`254 || 00 00 HashLen || Hash(CH1)`).
+	public void replaceWithMessageHash(HashAlgorithm hashAlgo) {
+		MemoryRange<u8> ch1Hash = self.currentHash(hashAlgo);
+		self.raw.clear();
+		self.raw.writeU8(u8(TlsHandshakeType.MessageHash));
+		self.raw.writeU24BE(u32(ch1Hash.length));
+		self.raw.writeBytes(ch1Hash);
 	}
 
-	/// Applies RFC 8446 §4.4.1 synthetic `message_hash` replacement when `HelloRetryRequest` occurs.
-	public void replaceWithMessageHash(HashAlgorithm algo) {
-		MemoryRange<u8> ch1Hash = self.currentHash(algo);
-		ByteBuffer next = ByteBuffer(TLS_HANDSHAKE_HEADER_BYTES + ch1Hash.length);
-		next.writeU8(u8(TlsHandshakeType.MessageHash));
-		next.writeU24BE(u32(ch1Hash.length));
-		next.writeBytes(ch1Hash);
-		self.messages = next;
+	/// Computes `Transcript-Hash(messages_so_far)` under `hashAlgo` without mutating the transcript.
+	public MemoryRange<u8> currentHash(HashAlgorithm hashAlgo) {
+		return hashWith(hashAlgo, self.raw.toMemoryRange());
 	}
 }
 
-/// RFC 8446 §7.1 HKDF-Expand-Label, Derive-Secret, and full TLS 1.3 handshake/application key schedule.
+/// RFC 8446 §7.1 TLS 1.3 key schedule (`@closes`, wipes all intermediate secrets on `close()` / destruction).
 public class TlsKeySchedule {
 	private TlsCipherSuite suite;
 	private HashAlgorithm hashAlgo;
 	private i64 hashLen;
-	private MemoryRange<u8> emptyHash;
-	private MemoryRange<u8> earlySecret;
-	private MemoryRange<u8> handshakeSecret;
-	private MemoryRange<u8> masterSecret;
-	private MemoryRange<u8> clientHsSecret;
-	private MemoryRange<u8> serverHsSecret;
+	private MemoryRange<u8> currentSecret;
 	private Atomic<u64> wipeFence;
 	private bool closed = false;
 
-	/// Initializes a TLS 1.3 key schedule for `suite` and derives the RFC 8446 §7.1 `Early Secret`.
+	/// Initializes the TLS 1.3 key schedule for `suite` at the Early Secret stage (zero PSK).
 	public TlsKeySchedule(TlsCipherSuite suite) {
-		HashAlgorithm algo = tlsCipherHashAlgorithm(suite);
+		HashAlgorithm algo = tlsCipherUsesSha384(suite) ? HashAlgorithm.SHA384 : HashAlgorithm.SHA256;
 		i64 hLen = tlsCipherHashBytes(suite);
 		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(hLen);
+		// Note: Library.Crypto.HKDF.extract(algo, ikm, salt) takes IKM 2nd and salt 3rd.
+		MemoryRange<u8> earlySecret = HKDF.extract(algo, zeros, zeros);
 		self.suite = suite;
 		self.hashAlgo = algo;
 		self.hashLen = hLen;
-		self.emptyHash = hashWith(algo, MemoryRange.allocate<u8>(0));
-		self.earlySecret = HKDF.extract(algo, zeros, zeros);
-		self.handshakeSecret = MemoryRange.allocate<u8>(0);
-		self.masterSecret = MemoryRange.allocate<u8>(0);
-		self.clientHsSecret = MemoryRange.allocate<u8>(0);
-		self.serverHsSecret = MemoryRange.allocate<u8>(0);
+		self.currentSecret = earlySecret;
 		self.wipeFence = Atomic<u64>(0);
 	}
 
 	~TlsKeySchedule() {
-		self.wipeAll();
+		self.releaseSecrets();
 	}
 
-	@realtime private void wipeAll() {
-		ConstantTime.wipeRangeWithFence(self.earlySecret, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.handshakeSecret, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.masterSecret, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.clientHsSecret, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.serverHsSecret, self.wipeFence);
-	}
-
-	/// Zeroizes all derived secrets in this key schedule (`@closes`).
-	@closes @noThrow public void close() {
+	@noThrow private void releaseSecrets() {
 		if (!self.closed) {
 			self.closed = true;
-			self.wipeAll();
+			ConstantTime.wipeRangeWithFence(self.currentSecret, self.wipeFence);
 		}
 	}
 
+	/// Active cipher suite for this key schedule.
 	@inline @realtime public TlsCipherSuite cipherSuite { get => self.suite; }
+
+	/// Transcript hash algorithm (`HashAlgorithm.SHA256` or `HashAlgorithm.SHA384`).
 	@inline @realtime public HashAlgorithm hashAlgorithm { get => self.hashAlgo; }
 
-	/// RFC 8446 §7.1 `HKDF-Expand-Label(Secret, Label, Context, Length)`.
+	/// RFC 8446 §7.1 `HKDF-Expand-Label(Secret, Label, Context, Length)` enforcing `0 <= length <= 65535`.
 	public static MemoryRange<u8> hkdfExpandLabel(HashAlgorithm algo, MemoryRange<u8> secret, string label, MemoryRange<u8> context, i64 length) {
-		string fullLabel = f"tls13 {label}";
-		if (fullLabel.length > TLS_MAX_LABEL_BYTES || context.length > TLS_MAX_CONTEXT_BYTES) {
-			throw InvalidArgumentError("TLS 1.3 HKDF label or context exceeds 255 bytes");
+		if (length < 0 || length > TLS_HKDF_MAX_OUTPUT_BYTES) {
+			throw InvalidArgumentError("HKDF-Expand-Label length must be in 0..65535");
+		}
+		MemoryRange<u8> fullLabel = f"tls13 {label}".toBytes();
+		if (fullLabel.length > 255 || context.length > 255) {
+			throw InvalidArgumentError("HKDF-Expand-Label label or context exceeds 255 bytes");
 		}
 		ByteBuffer info = ByteBuffer(4 + fullLabel.length + context.length);
 		info.writeU16BE(u16(length));
 		info.writeU8(u8(fullLabel.length));
-		info.writeString(fullLabel);
+		info.writeBytes(fullLabel);
 		info.writeU8(u8(context.length));
 		info.writeBytes(context);
 		return HKDF.expand(algo, secret, info.toMemoryRange(), length);
@@ -224,700 +302,325 @@ public class TlsKeySchedule {
 		return TlsKeySchedule.hkdfExpandLabel(algo, secret, label, transcriptHash, hashDigestSize(algo));
 	}
 
-	/// Derives `(key, iv)` from a traffic secret per RFC 8446 §7.3.
-	public static (MemoryRange<u8>, MemoryRange<u8>) deriveTrafficKeyIv(TlsCipherSuite suite, MemoryRange<u8> trafficSecret) {
-		HashAlgorithm algo = tlsCipherHashAlgorithm(suite);
-		MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
-		MemoryRange<u8> key = TlsKeySchedule.hkdfExpandLabel(algo, trafficSecret, "key", empty, tlsCipherKeyBytes(suite));
-		MemoryRange<u8> iv = TlsKeySchedule.hkdfExpandLabel(algo, trafficSecret, "iv", empty, tlsCipherIvBytes(suite));
-		return (key, iv);
-	}
-
-	/// Derives the next traffic secret for RFC 8446 §7.2 `KeyUpdate`.
-	public static MemoryRange<u8> deriveNextTrafficSecret(HashAlgorithm algo, MemoryRange<u8> currentSecret) {
-		return TlsKeySchedule.hkdfExpandLabel(algo, currentSecret, "traffic upd", MemoryRange.allocate<u8>(0), hashDigestSize(algo));
-	}
-
-	/// Computes RFC 8446 §4.4.4 `Finished.verify_data` from `baseTrafficSecret` and `transcriptHash`.
+	/// RFC 8446 §4.4.4 `verify_data = HMAC(finished_key, transcript_hash)`.
 	public static MemoryRange<u8> computeFinishedVerifyData(HashAlgorithm algo, MemoryRange<u8> baseTrafficSecret, MemoryRange<u8> transcriptHash) {
-		MemoryRange<u8> finishedKey = TlsKeySchedule.hkdfExpandLabel(algo, baseTrafficSecret, "finished", MemoryRange.allocate<u8>(0), hashDigestSize(algo));
+		MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> finishedKey = TlsKeySchedule.hkdfExpandLabel(algo, baseTrafficSecret, "finished", empty, hashDigestSize(algo));
 		try {
 			return HMAC.compute(algo, finishedKey, transcriptHash);
 		} finally {
-			ConstantTime.wipeRange(finishedKey);
+			ConstantTime.wipe(finishedKey);
 		}
 	}
 
-	/// Builds the RFC 8446 §4.4.3 `CertificateVerify` signing payload (`64x 0x20 || context || 0x00 || hash`).
+	/// Builds the RFC 8446 §4.4.3 `CertificateVerify` signed content (`64 x 0x20 || context || 0x00 || transcriptHash`).
 	public static MemoryRange<u8> buildCertificateVerifyContent(bool isServer, MemoryRange<u8> transcriptHash) {
-		string ctx = isServer ? "TLS 1.3, server CertificateVerify" : "TLS 1.3, client CertificateVerify";
-		ByteBuffer out = ByteBuffer(TLS_CERT_VERIFY_PAD_LEN + ctx.length + 1 + transcriptHash.length);
-		MemoryRange<u8> pad = MemoryRange.allocate<u8>(TLS_CERT_VERIFY_PAD_LEN);
-		pad.fill(TLS_CERT_VERIFY_PAD_BYTE);
-		out.writeBytes(pad);
-		out.writeString(ctx);
-		out.writeU8(0);
-		out.writeBytes(transcriptHash);
-		return out.toMemoryRange();
+		MemoryRange<u8> ctxStr = (isServer ? "TLS 1.3, server CertificateVerify" : "TLS 1.3, client CertificateVerify").toBytes();
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(TLS_CV_SPACES_COUNT + ctxStr.length + 1 + transcriptHash.length);
+		out.fillRange(0x20, 0, TLS_CV_SPACES_COUNT);
+		out.copyRange(TLS_CV_SPACES_COUNT, ctxStr, 0, ctxStr.length);
+		out[TLS_CV_SPACES_COUNT + ctxStr.length] = 0x00;
+		out.copyRange(TLS_CV_SPACES_COUNT + ctxStr.length + 1, transcriptHash, 0, transcriptHash.length);
+		return out;
 	}
 
-	/// Derives `Handshake Secret` and returns `(client_handshake_traffic_secret, server_handshake_traffic_secret)`.
-	public (MemoryRange<u8>, MemoryRange<u8>) deriveHandshakeSecrets(MemoryRange<u8> sharedSecret, MemoryRange<u8> chToShHash) {
-		if (self.closed) {
-			throw StateError("TlsKeySchedule is closed");
+	/// RFC 8446 §7.5 `TLS-Exporter(label, context, key_length)`.
+	public static MemoryRange<u8> exportKeyingMaterial(HashAlgorithm algo, MemoryRange<u8> exporterMasterSecret, string label, MemoryRange<u8> context, i64 length) {
+		if (length < 0 || length > TLS_HKDF_MAX_OUTPUT_BYTES) {
+			throw InvalidArgumentError("TLS exporter output length must be in 0..65535");
 		}
-		MemoryRange<u8> derivedEarly = TlsKeySchedule.deriveSecret(self.hashAlgo, self.earlySecret, "derived", self.emptyHash);
+		MemoryRange<u8> emptyHash = hashWith(algo, MemoryRange.allocate<u8>(0));
+		MemoryRange<u8> derived = TlsKeySchedule.deriveSecret(algo, exporterMasterSecret, label, emptyHash);
 		try {
-			MemoryRange<u8> hs = HKDF.extract(self.hashAlgo, sharedSecret, derivedEarly);
-			ConstantTime.wipeRangeWithFence(self.handshakeSecret, self.wipeFence);
-			self.handshakeSecret = hs;
-			MemoryRange<u8> cHs = TlsKeySchedule.deriveSecret(self.hashAlgo, hs, "c hs traffic", chToShHash);
-			MemoryRange<u8> sHs = TlsKeySchedule.deriveSecret(self.hashAlgo, hs, "s hs traffic", chToShHash);
-			ConstantTime.wipeRangeWithFence(self.clientHsSecret, self.wipeFence);
-			ConstantTime.wipeRangeWithFence(self.serverHsSecret, self.wipeFence);
-			self.clientHsSecret = cHs;
-			self.serverHsSecret = sHs;
+			MemoryRange<u8> ctxHash = hashWith(algo, context);
+			return TlsKeySchedule.hkdfExpandLabel(algo, derived, "exporter", ctxHash, length);
+		} finally {
+			ConstantTime.wipe(derived);
+		}
+	}
+
+	/// Advances to Handshake Secret using `sharedSecret` and returns `(clientHandshakeSecret, serverHandshakeSecret)`.
+	public (MemoryRange<u8>, MemoryRange<u8>) deriveHandshakeSecrets(MemoryRange<u8> sharedSecret, MemoryRange<u8> transcriptHash) {
+		if (self.closed) {
+			throw StateError("TlsKeySchedule has already been closed");
+		}
+		MemoryRange<u8> emptyHash = hashWith(self.hashAlgo, MemoryRange.allocate<u8>(0));
+		MemoryRange<u8> derived = TlsKeySchedule.deriveSecret(self.hashAlgo, self.currentSecret, "derived", emptyHash);
+		try {
+			MemoryRange<u8> hsSecret = HKDF.extract(self.hashAlgo, sharedSecret, derived);
+			ConstantTime.wipeRangeWithFence(self.currentSecret, self.wipeFence);
+			self.currentSecret = hsSecret;
+			MemoryRange<u8> cHs = TlsKeySchedule.deriveSecret(self.hashAlgo, hsSecret, "c hs traffic", transcriptHash);
+			MemoryRange<u8> sHs = TlsKeySchedule.deriveSecret(self.hashAlgo, hsSecret, "s hs traffic", transcriptHash);
 			return (cHs, sHs);
 		} finally {
-			ConstantTime.wipeRangeWithFence(derivedEarly, self.wipeFence);
+			ConstantTime.wipe(derived);
 		}
 	}
 
-	/// Derives `Master Secret` and returns `(client_application_traffic_secret_0, server_application_traffic_secret_0)`.
-	public (MemoryRange<u8>, MemoryRange<u8>) deriveApplicationSecrets(MemoryRange<u8> chToSfHash) {
-		if (self.closed || self.handshakeSecret.isEmpty) {
-			throw StateError("TlsKeySchedule handshake secret not derived");
+	/// Advances to Master Secret and returns `(clientAppSecret, serverAppSecret, exporterMasterSecret)`.
+	public (MemoryRange<u8>, MemoryRange<u8>, MemoryRange<u8>) deriveApplicationSecretsWithExporter(MemoryRange<u8> transcriptHash) {
+		if (self.closed) {
+			throw StateError("TlsKeySchedule has already been closed");
 		}
-		MemoryRange<u8> derivedHs = TlsKeySchedule.deriveSecret(self.hashAlgo, self.handshakeSecret, "derived", self.emptyHash);
+		MemoryRange<u8> emptyHash = hashWith(self.hashAlgo, MemoryRange.allocate<u8>(0));
+		MemoryRange<u8> derived = TlsKeySchedule.deriveSecret(self.hashAlgo, self.currentSecret, "derived", emptyHash);
 		MemoryRange<u8> zeros = MemoryRange.allocate<u8>(self.hashLen);
 		try {
-			MemoryRange<u8> ms = HKDF.extract(self.hashAlgo, zeros, derivedHs);
-			ConstantTime.wipeRangeWithFence(self.masterSecret, self.wipeFence);
-			self.masterSecret = ms;
-			MemoryRange<u8> cApp = TlsKeySchedule.deriveSecret(self.hashAlgo, ms, "c ap traffic", chToSfHash);
-			MemoryRange<u8> sApp = TlsKeySchedule.deriveSecret(self.hashAlgo, ms, "s ap traffic", chToSfHash);
-			return (cApp, sApp);
+			MemoryRange<u8> masterSecret = HKDF.extract(self.hashAlgo, zeros, derived);
+			ConstantTime.wipeRangeWithFence(self.currentSecret, self.wipeFence);
+			self.currentSecret = masterSecret;
+			MemoryRange<u8> cApp = TlsKeySchedule.deriveSecret(self.hashAlgo, masterSecret, "c ap traffic", transcriptHash);
+			MemoryRange<u8> sApp = TlsKeySchedule.deriveSecret(self.hashAlgo, masterSecret, "s ap traffic", transcriptHash);
+			MemoryRange<u8> expSec = TlsKeySchedule.deriveSecret(self.hashAlgo, masterSecret, "exp master", transcriptHash);
+			return (cApp, sApp, expSec);
 		} finally {
-			ConstantTime.wipeRangeWithFence(derivedHs, self.wipeFence);
+			ConstantTime.wipe(derived);
 		}
 	}
 
-	/// Computes client `Finished.verify_data` for `transcriptHash`.
-	public MemoryRange<u8> clientFinishedVerifyData(MemoryRange<u8> transcriptHash) {
-		return TlsKeySchedule.computeFinishedVerifyData(self.hashAlgo, self.clientHsSecret, transcriptHash);
+	/// Advances to Master Secret and returns `(clientAppSecret, serverAppSecret)`.
+	public (MemoryRange<u8>, MemoryRange<u8>) deriveApplicationSecrets(MemoryRange<u8> transcriptHash) {
+		var (cApp, sApp, expSec) = self.deriveApplicationSecretsWithExporter(transcriptHash);
+		ConstantTime.wipe(expSec);
+		return (cApp, sApp);
 	}
 
-	/// Computes server `Finished.verify_data` for `transcriptHash`.
-	public MemoryRange<u8> serverFinishedVerifyData(MemoryRange<u8> transcriptHash) {
-		return TlsKeySchedule.computeFinishedVerifyData(self.hashAlgo, self.serverHsSecret, transcriptHash);
+	/// Derives `resumption_master_secret` from the current Master Secret and post-client-Finished transcript hash.
+	public MemoryRange<u8> deriveResumptionMasterSecret(MemoryRange<u8> clientFinishedTranscriptHash) {
+		if (self.closed) {
+			throw StateError("TlsKeySchedule has already been closed");
+		}
+		return TlsKeySchedule.deriveSecret(self.hashAlgo, self.currentSecret, "res master", clientFinishedTranscriptHash);
+	}
+
+	/// Wipes all live key schedule secret material deterministically.
+	@closes @noThrow public void close() {
+		self.releaseSecrets();
 	}
 }
 
-/// Directional RFC 8446 §5.2/§5.3 AEAD record cipher with sequence-number nonce XOR, overflow guard, `KeyUpdate`, and wipe-on-close.
+/// Stateful zero-allocation TLS 1.3 AEAD record cipher supporting `KeyUpdate`, RFC 8446 §5.5 rekey limit, and zeroization (`@closes`).
 public class TlsRecordCipher {
 	private TlsCipherSuite suite;
+	private HashAlgorithm hashAlgo;
+	private bool isChaCha;
 	private MemoryRange<u8> trafficSecret;
-	private MemoryRange<u8> key;
-	private MemoryRange<u8> iv;
+	private MemoryRange<u8> keyBytes;
+	private MemoryRange<u8> ivBytes;
 	private MemoryRange<u8> nonceScratch;
-	private AESGCMKey? aesKey = null;
-	private u64 seqNum = 0;
+	private MemoryRange<u8> innerScratch;
+	private AESGCMKey? aesKey;
+	private AESGCMScratch? aesScratch;
+	private ChaCha20Poly1305Scratch? chachaScratch;
+	private u64 seq = 0;
 	private Atomic<u64> wipeFence;
 	private bool closed = false;
 
-	/// Creates a directional record cipher initialized from `trafficSecret` for `suite`.
-	public TlsRecordCipher(TlsCipherSuite suite, MemoryRange<u8> trafficSecret) {
-		var (k, v) = TlsKeySchedule.deriveTrafficKeyIv(suite, trafficSecret);
-		MemoryRange<u8> secCopy = MemoryRange.allocate<u8>(trafficSecret.length);
-		secCopy.copyFrom(trafficSecret);
+	/// Installs a new directional TLS 1.3 record cipher derived from `secret`.
+	public TlsRecordCipher(TlsCipherSuite suite, MemoryRange<u8> secret) {
+		HashAlgorithm algo = tlsCipherUsesSha384(suite) ? HashAlgorithm.SHA384 : HashAlgorithm.SHA256;
+		bool useChaCha = tlsCipherIsChaCha(suite);
+		MemoryRange<u8> secCopy = MemoryRange.allocate<u8>(secret.length);
+		secCopy.copyFrom(secret);
+		MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> key = TlsKeySchedule.hkdfExpandLabel(algo, secCopy, "key", empty, tlsCipherKeyBytes(suite));
+		MemoryRange<u8> iv = TlsKeySchedule.hkdfExpandLabel(algo, secCopy, "iv", empty, TLS_NONCE_BYTES);
 		self.suite = suite;
+		self.hashAlgo = algo;
+		self.isChaCha = useChaCha;
 		self.trafficSecret = secCopy;
-		self.key = k;
-		self.iv = v;
-		self.nonceScratch = MemoryRange.allocate<u8>(TLS_AEAD_IV_BYTES);
+		self.keyBytes = key;
+		self.ivBytes = iv;
+		self.nonceScratch = MemoryRange.allocate<u8>(TLS_NONCE_BYTES);
+		self.innerScratch = MemoryRange.allocate<u8>(TLS_MAX_PLAINTEXT_BYTES + 1);
+		self.aesKey = useChaCha ? null : AESGCMKey(key);
+		self.aesScratch = useChaCha ? null : AESGCMScratch();
+		self.chachaScratch = useChaCha ? ChaCha20Poly1305Scratch() : null;
 		self.wipeFence = Atomic<u64>(0);
-		if (!tlsCipherIsChaCha(suite)) {
-			self.aesKey = AESGCMKey(k);
-		}
 	}
 
 	~TlsRecordCipher() {
-		self.wipeKeys();
+		self.releaseKeys();
 	}
 
-	@realtime private void wipeKeys() {
-		ConstantTime.wipeRangeWithFence(self.trafficSecret, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.key, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.iv, self.wipeFence);
-		ConstantTime.wipeRangeWithFence(self.nonceScratch, self.wipeFence);
-	}
-
-	@inline @realtime public u64 sequenceNumber { get => self.seqNum; }
-	@inline @realtime public bool isClosed { get => self.closed; }
-
-	/// Zeroizes all key material immediately (`@closes`).
-	@closes @noThrow public void close() {
+	@noThrow private void releaseKeys() {
 		if (!self.closed) {
 			self.closed = true;
+			ConstantTime.wipeRangeWithFence(self.trafficSecret, self.wipeFence);
+			ConstantTime.wipeRangeWithFence(self.keyBytes, self.wipeFence);
+			ConstantTime.wipeRangeWithFence(self.ivBytes, self.wipeFence);
+			ConstantTime.wipeRangeWithFence(self.nonceScratch, self.wipeFence);
+			ConstantTime.wipeRangeWithFence(self.innerScratch, self.wipeFence);
+			self.aesScratch?.wipe();
+			self.chachaScratch?.wipe();
 			self.aesKey = null;
-			self.wipeKeys();
 		}
 	}
 
-	/// Ratchets this directional cipher forward per RFC 8446 §7.2 `KeyUpdate`, wiping prior keys and resetting `seqNum = 0`.
+	/// Current 64-bit record sequence number.
+	@inline @realtime public u64 sequenceNumber { get => self.seq; }
+
+	/// Whether this cipher has been closed and wiped.
+	@inline @realtime public bool isClosed { get => self.closed; }
+
+	/// Whether an AES-GCM cipher has reached the RFC 8446 §5.5 `2^24` record confidentiality rekey threshold.
+	@inline @realtime public bool needsRekey { get => !self.isChaCha && self.seq >= TLS_AES_GCM_REKEY_LIMIT; }
+
+	private void prepareNonce(u64 seqNum) {
+		self.nonceScratch.copyFrom(self.ivBytes);
+		for (i64 i = 0; i < 8; i += 1) {
+			u8 seqByte = u8((seqNum >> u64(56 - i * 8)) & 0xFF);
+			i64 idx = TLS_SEQ_OFFSET + i;
+			self.nonceScratch[idx] ^= seqByte;
+		}
+	}
+
+	/// Performs RFC 8446 §7.2 `KeyUpdate` rekeying (`application_traffic_secret_N+1`), resetting sequence number to `0`.
 	public void rekey() {
 		if (self.closed) {
-			throw StateError("TlsRecordCipher is closed");
+			throw StateError("cannot rekey a closed TlsRecordCipher");
 		}
-		MemoryRange<u8> nextSec = TlsKeySchedule.deriveNextTrafficSecret(tlsCipherHashAlgorithm(self.suite), self.trafficSecret);
-		var (nextKey, nextIv) = TlsKeySchedule.deriveTrafficKeyIv(self.suite, nextSec);
-		self.wipeKeys();
+		MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> nextSec = TlsKeySchedule.hkdfExpandLabel(self.hashAlgo, self.trafficSecret, "traffic upd", empty, self.trafficSecret.length);
+		MemoryRange<u8> nextKey = TlsKeySchedule.hkdfExpandLabel(self.hashAlgo, nextSec, "key", empty, tlsCipherKeyBytes(self.suite));
+		MemoryRange<u8> nextIv = TlsKeySchedule.hkdfExpandLabel(self.hashAlgo, nextSec, "iv", empty, TLS_NONCE_BYTES);
+		AESGCMKey? nextAes = self.isChaCha ? null : AESGCMKey(nextKey);
+		ConstantTime.wipeRangeWithFence(self.trafficSecret, self.wipeFence);
+		ConstantTime.wipeRangeWithFence(self.keyBytes, self.wipeFence);
+		ConstantTime.wipeRangeWithFence(self.ivBytes, self.wipeFence);
 		self.trafficSecret = nextSec;
-		self.key = nextKey;
-		self.iv = nextIv;
-		self.aesKey = tlsCipherIsChaCha(self.suite) ? null : AESGCMKey(nextKey);
-		self.seqNum = 0;
+		self.keyBytes = nextKey;
+		self.ivBytes = nextIv;
+		self.aesKey = nextAes;
+		self.seq = 0;
 	}
 
-	private void prepareNonce() {
+	/// Encrypts `(contentType, payload)` as a TLS 1.3 `TLSCiphertext` directly into `outWire` with zero heap allocations.
+	public i64 sealRecordInto(TlsContentType contentType, MemoryRange<u8> payload, MemoryRange<u8> outWire) {
 		if (self.closed) {
 			throw StateError("TlsRecordCipher is closed");
 		}
-		if (self.seqNum == U64_MAX) {
-			throw TlsError("TLS 1.3 record sequence number exhausted; KeyUpdate required", TlsAlertDescription.InternalError);
+		if (payload.length > TLS_MAX_PLAINTEXT_BYTES) {
+			throw TlsError("TLS record plaintext exceeds 16384-byte limit", TlsAlertDescription.RecordOverflow);
 		}
-		self.nonceScratch.copyFrom(self.iv);
-		u64 seq = self.seqNum;
-		for (i64 i = 0; i < 8; i += 1) {
-			i64 idx = TLS_SEQ_OFFSET + i;
-			self.nonceScratch[idx] ^= u8((seq >> u64((7 - i) * 8)) & TLS_BYTE_MASK);
+		if (self.seq >= TLS_MAX_RECORD_SEQ) {
+			throw TlsError("TLS record sequence number overflow", TlsAlertDescription.InternalError);
 		}
-	}
-
-	/// Encrypts `plaintext` with `innerType` into a full 5-byte-framed TLS 1.3 `TLSCiphertext` record inside `outRecordBuf`.
-	public i64 sealRecordInto(TlsContentType innerType, MemoryRange<u8> plaintext, MemoryRange<u8> outRecordBuf) {
-		if (plaintext.length > TLS_MAX_PLAINTEXT_BYTES) {
-			throw TlsError("TLS 1.3 plaintext fragment exceeds 16 KiB limit", TlsAlertDescription.RecordOverflow);
-		}
-		i64 innerLen = plaintext.length + 1;
+		i64 innerLen = payload.length + 1;
 		i64 ctLen = innerLen + TLS_AEAD_TAG_BYTES;
-		i64 totalLen = TLS_RECORD_HEADER_BYTES + ctLen;
-		if (outRecordBuf.length < totalLen) {
+		if (outWire.length < TLS_RECORD_HEADER_BYTES + ctLen) {
 			throw InvalidArgumentError("TLS output record buffer too small");
 		}
-		self.prepareNonce();
-		outRecordBuf[0] = u8(TlsContentType.ApplicationData);
-		CodecOps.writeU16BE(outRecordBuf, 1, TLS_LEGACY_VERSION);
-		CodecOps.writeU16BE(outRecordBuf, 3, u16(ctLen));
-		MemoryRange<u8> aad = outRecordBuf.slice(0, TLS_RECORD_HEADER_BYTES);
-		MemoryRange<u8> innerPt = MemoryRange.allocate<u8>(innerLen);
+		self.innerScratch.copyRange(0, payload, 0, payload.length);
+		self.innerScratch[payload.length] = u8(contentType);
+		outWire[0] = u8(TlsContentType.ApplicationData);
+		CodecOps.writeU16BE(outWire, 1, TLS_LEGACY_VERSION);
+		CodecOps.writeU16BE(outWire, 3, u16(ctLen));
+		MemoryRange<u8> aad = outWire.slice(0, TLS_RECORD_HEADER_BYTES);
+		MemoryRange<u8> ctOut = outWire.slice(TLS_RECORD_HEADER_BYTES, ctLen);
+		MemoryRange<u8> innerView = self.innerScratch.slice(0, innerLen);
+		self.prepareNonce(self.seq);
 		try {
-			if (plaintext.length > 0) {
-				innerPt.copyRange(0, plaintext, 0, plaintext.length);
-			}
-			innerPt[plaintext.length] = u8(innerType);
-			if (tlsCipherIsChaCha(self.suite)) {
-				ChaCha20Poly1305.sealInto(self.key, self.nonceScratch, innerPt, aad, outRecordBuf.slice(TLS_RECORD_HEADER_BYTES, ctLen));
+			if (self.isChaCha) {
+				ChaCha20Poly1305Scratch? csc = self.chachaScratch;
+				if (csc == null) {
+					throw StateError("ChaCha20 scratch unavailable");
+				}
+				ChaCha20Poly1305.sealIntoWithScratch(self.keyBytes, self.nonceScratch, innerView, aad, ctOut, csc);
 			} else {
 				AESGCMKey? ak = self.aesKey;
-				if (ak == null) {
-					throw StateError("AES-GCM key missing in TlsRecordCipher");
+				AESGCMScratch? asc = self.aesScratch;
+				if (ak == null || asc == null) {
+					throw StateError("AES-GCM key unavailable");
 				}
-				outRecordBuf.copyRange(TLS_RECORD_HEADER_BYTES, ak.seal(self.nonceScratch, innerPt, aad), 0, ctLen);
+				AESGCM.sealIntoWithScratch(ak, self.nonceScratch, innerView, aad, ctOut, asc);
 			}
-			self.seqNum += 1;
-			return totalLen;
+			self.seq += 1;
+			return TLS_RECORD_HEADER_BYTES + ctLen;
 		} finally {
-			ConstantTime.wipeRangeWithFence(innerPt, self.wipeFence);
-			ConstantTime.wipeRangeWithFence(self.nonceScratch, self.wipeFence);
+			ConstantTime.wipe(innerView);
 		}
 	}
 
-	/// Decrypts and authenticates a TLS 1.3 `TLSCiphertext` payload (`header5` = 5-byte AAD), returning `(innerType, plaintext)`.
-	public (u8, MemoryRange<u8>) openRecord(MemoryRange<u8> header5, MemoryRange<u8> ciphertextAndTag) {
+	/// Decrypts a TLS 1.3 `TLSCiphertext` into `outPlain` with zero heap allocations, returning `(innerContentType, plainLen)`.
+	public (u8, i64) openRecordInto(MemoryRange<u8> header5, MemoryRange<u8> ciphertext, MemoryRange<u8> outPlain) {
+		if (self.closed) {
+			throw StateError("TlsRecordCipher is closed");
+		}
 		if (header5.length != TLS_RECORD_HEADER_BYTES) {
-			throw InvalidArgumentError("TLS record AAD header must be 5 bytes");
+			throw TlsError("invalid TLS record header length", TlsAlertDescription.DecodeError);
 		}
-		if (ciphertextAndTag.length < TLS_AEAD_TAG_BYTES + 1) {
-			throw TlsError("TLS 1.3 encrypted record shorter than tag + content type", TlsAlertDescription.BadRecordMac);
+		if (ciphertext.length > TLS_MAX_CIPHERTEXT_BYTES) {
+			throw TlsError("TLS ciphertext record exceeds 16640 bytes", TlsAlertDescription.RecordOverflow);
 		}
-		if (ciphertextAndTag.length > TLS_MAX_CIPHERTEXT_BYTES) {
-			throw TlsError("TLS 1.3 encrypted record exceeds RFC 8446 max length", TlsAlertDescription.RecordOverflow);
+		if (ciphertext.length < TLS_AEAD_TAG_BYTES + 1) {
+			throw TlsError("TLS ciphertext record shorter than minimum authenticated frame", TlsAlertDescription.BadRecordMac);
 		}
-		self.prepareNonce();
-		MemoryRange<u8> inner = MemoryRange.allocate<u8>(0);
+		if (self.seq >= TLS_MAX_RECORD_SEQ) {
+			throw TlsError("TLS receive sequence number overflow", TlsAlertDescription.InternalError);
+		}
+		i64 innerLen = ciphertext.length - TLS_AEAD_TAG_BYTES;
+		if (innerLen > self.innerScratch.length) {
+			throw TlsError("TLS inner plaintext exceeds scratch buffer", TlsAlertDescription.RecordOverflow);
+		}
+		MemoryRange<u8> innerView = self.innerScratch.slice(0, innerLen);
+		self.prepareNonce(self.seq);
 		try {
-			if (tlsCipherIsChaCha(self.suite)) {
-				inner = ChaCha20Poly1305.open(self.key, self.nonceScratch, ciphertextAndTag, header5);
+			if (self.isChaCha) {
+				ChaCha20Poly1305Scratch? csc = self.chachaScratch;
+				if (csc == null) {
+					throw StateError("ChaCha20 scratch unavailable");
+				}
+				ChaCha20Poly1305.openIntoWithScratch(self.keyBytes, self.nonceScratch, ciphertext, header5, innerView, csc);
 			} else {
 				AESGCMKey? ak = self.aesKey;
-				if (ak == null) {
-					throw StateError("AES-GCM key missing in TlsRecordCipher");
+				AESGCMScratch? asc = self.aesScratch;
+				if (ak == null || asc == null) {
+					throw StateError("AES-GCM key unavailable");
 				}
-				inner = ak.open(self.nonceScratch, ciphertextAndTag, header5);
+				AESGCM.openIntoWithScratch(ak, self.nonceScratch, ciphertext, header5, innerView, asc);
 			}
+			self.seq += 1;
+			i64 end = innerLen - 1;
+			while (end >= 0 && innerView[end] == 0) {
+				end -= 1;
+			}
+			if (end < 0) {
+				throw TlsError("TLSInnerPlaintext missing non-zero content type byte", TlsAlertDescription.UnexpectedMessage);
+			}
+			u8 innerType = innerView[end];
+			if (end > TLS_MAX_PLAINTEXT_BYTES) {
+				throw TlsError("decrypted TLS plaintext exceeds 16384 bytes", TlsAlertDescription.RecordOverflow);
+			}
+			if (outPlain.length < end) {
+				throw InvalidArgumentError("TLS plaintext output buffer too small");
+			}
+			if (end > 0) {
+				outPlain.copyRange(0, innerView, 0, end);
+			}
+			return (innerType, end);
 		} catch (AuthenticationError e) {
-			ConstantTime.wipeRangeWithFence(self.nonceScratch, self.wipeFence);
-			throw TlsError("TLS 1.3 record AEAD authentication failed", TlsAlertDescription.BadRecordMac);
+			throw TlsError(f"TLS record AEAD authentication failed: {e.message()}", TlsAlertDescription.BadRecordMac);
+		} finally {
+			ConstantTime.wipe(innerView);
 		}
-		ConstantTime.wipeRangeWithFence(self.nonceScratch, self.wipeFence);
-		self.seqNum += 1;
-		i64 end = inner.length - 1;
-		while (end >= 0 && inner[end] == 0) {
-			end -= 1;
-		}
-		if (end < 0) {
-			throw TlsError("TLS 1.3 inner plaintext contains only zero padding bytes", TlsAlertDescription.UnexpectedMessage);
-		}
-		if (end > TLS_MAX_PLAINTEXT_BYTES) {
-			throw TlsError("TLS 1.3 decrypted plaintext exceeds 16 KiB limit", TlsAlertDescription.RecordOverflow);
-		}
-		return (inner[end], inner.slice(0, end));
-	}
-}
-
-/// Parsed fields of a received `ClientHello` handshake body.
-class ParsedClientHello {
-	MemoryRange<u8> legacySessionId;
-	Vector<u16> cipherSuites;
-	string sni;
-	bool supportsTls13;
-	Vector<TlsNamedGroup> supportedGroups;
-	Vector<TlsSignatureScheme> sigSchemes;
-	Vector<string> alpnProtocols;
-	Vector<(TlsNamedGroup, MemoryRange<u8>)> keyShares;
-	MemoryRange<u8>? cookie;
-
-	ParsedClientHello(MemoryRange<u8> sid, Vector<u16> suites, string sni, bool tls13, Vector<TlsNamedGroup> groups, Vector<TlsSignatureScheme> sigs, Vector<string> alpn, Vector<(TlsNamedGroup, MemoryRange<u8>)> shares, MemoryRange<u8>? cookie) {
-		self.legacySessionId = sid;
-		self.cipherSuites = suites;
-		self.sni = sni;
-		self.supportsTls13 = tls13;
-		self.supportedGroups = groups;
-		self.sigSchemes = sigs;
-		self.alpnProtocols = alpn;
-		self.keyShares = shares;
-		self.cookie = cookie;
-	}
-}
-
-/// Parsed fields of a received `ServerHello` or `HelloRetryRequest` body.
-class ParsedServerHello {
-	TlsCipherSuite cipherSuite;
-	bool isHrr;
-	TlsNamedGroup? selectedGroup;
-	MemoryRange<u8>? peerKeyShare;
-	MemoryRange<u8>? cookie;
-
-	ParsedServerHello(TlsCipherSuite suite, bool isHrr, TlsNamedGroup? selectedGroup, MemoryRange<u8>? peerKeyShare, MemoryRange<u8>? cookie) {
-		self.cipherSuite = suite;
-		self.isHrr = isHrr;
-		self.selectedGroup = selectedGroup;
-		self.peerKeyShare = peerKeyShare;
-		self.cookie = cookie;
-	}
-}
-
-/// Wire framing, extension, and handshake message encoders/decoders for RFC 8446 TLS 1.3.
-public class TlsWireCodec {
-	/// Wraps `body` with a 4-byte handshake message header (`msg_type(1) || uint24 length`).
-	public static MemoryRange<u8> wrapHandshake(TlsHandshakeType msgType, MemoryRange<u8> body) {
-		ByteBuffer buf = ByteBuffer(TLS_HANDSHAKE_HEADER_BYTES + body.length);
-		buf.writeU8(u8(msgType));
-		buf.writeU24BE(u32(body.length));
-		buf.writeBytes(body);
-		return buf.toMemoryRange();
 	}
 
-	/// Appends a `(type(2) || len(2) || payload)` extension to `dst`.
-	public static void writeExtension(ByteBuffer dst, u16 extType, MemoryRange<u8> payload) {
-		dst.writeU16BE(extType);
-		dst.writeU16BE(u16(payload.length));
-		dst.writeBytes(payload);
+	/// Convenience wrapper decrypting a TLS 1.3 record into a freshly allocated buffer.
+	public (u8, MemoryRange<u8>) openRecord(MemoryRange<u8> header5, MemoryRange<u8> ciphertext) {
+		MemoryRange<u8> tmp = MemoryRange.allocate<u8>(TLS_MAX_PLAINTEXT_BYTES);
+		var (innerType, plainLen) = self.openRecordInto(header5, ciphertext, tmp);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(plainLen);
+		if (plainLen > 0) {
+			out.copyRange(0, tmp, 0, plainLen);
+		}
+		ConstantTime.wipe(tmp.slice(0, plainLen));
+		return (innerType, out);
 	}
 
-	/// Builds an RFC 7301 `application_layer_protocol_negotiation` extension payload.
-	public static MemoryRange<u8> encodeAlpnExtension(Vector<string> protocols) {
-		ByteBuffer list = ByteBuffer();
-		for proto in protocols {
-			if (proto.isEmpty || proto.length > 255) {
-				throw InvalidArgumentError("ALPN protocol name must be 1..255 bytes");
-			}
-			list.writeU8(u8(proto.length));
-			list.writeString(proto);
-		}
-		MemoryRange<u8> listBytes = list.toMemoryRange();
-		ByteBuffer out = ByteBuffer(2 + listBytes.length);
-		out.writeU16BE(u16(listBytes.length));
-		out.writeBytes(listBytes);
-		return out.toMemoryRange();
-	}
-
-	/// Parses an RFC 7301 ALPN extension payload into protocol strings.
-	public static Vector<string> decodeAlpnExtension(MemoryRange<u8> payload) {
-		BinaryReader r = BinaryReader(payload);
-		i64 listLen = i64(r.readU16BE());
-		if (listLen != r.remaining || listLen == 0) {
-			throw TlsError("malformed ALPN extension length", TlsAlertDescription.DecodeError);
-		}
-		Vector<string> out = Vector<string>();
-		while (!r.isEOF) {
-			i64 plen = i64(r.readU8());
-			if (plen == 0 || plen > r.remaining) {
-				throw TlsError("malformed ALPN protocol entry", TlsAlertDescription.DecodeError);
-			}
-			out.push(r.readString(plen));
-		}
-		return out;
-	}
-
-	/// Parses a `uint16 len || extensions...` block into ordered `(extType, extData)` pairs, rejecting duplicates.
-	public static Vector<(u16, MemoryRange<u8>)> decodeExtensions(BinaryReader r) {
-		i64 totalLen = i64(r.readU16BE());
-		if (totalLen > r.remaining) {
-			throw TlsError("truncated TLS extensions block", TlsAlertDescription.DecodeError);
-		}
-		BinaryReader er = BinaryReader(r.readBytes(totalLen));
-		Vector<(u16, MemoryRange<u8>)> out = Vector<(u16, MemoryRange<u8>)>();
-		Vector<u16> seen = Vector<u16>();
-		while (!er.isEOF) {
-			u16 extType = er.readU16BE();
-			i64 extLen = i64(er.readU16BE());
-			if (extLen > er.remaining) {
-				throw TlsError("truncated TLS extension payload", TlsAlertDescription.DecodeError);
-			}
-			if (seen.contains(extType)) {
-				throw TlsError("duplicate TLS extension in handshake message", TlsAlertDescription.IllegalParameter);
-			}
-			seen.push(extType);
-			out.push((extType, er.readBytes(extLen)));
-		}
-		return out;
-	}
-
-	/// Returns whether `serverRandom` equals the RFC 8446 §4.1.3 `HelloRetryRequest` magic sentinel.
-	public static bool isHelloRetryRequestRandom(MemoryRange<u8> serverRandom) {
-		return ConstantTime.equals(serverRandom, tlsHelloRetryRequestRandom());
-	}
-
-	static MemoryRange<u8> buildClientHello(string serverName, Vector<TlsCipherSuite> suites, Vector<TlsNamedGroup> groups, Vector<string> alpns, MemoryRange<u8> clientRandom, MemoryRange<u8> sessionId, TlsNamedGroup shareGroup, MemoryRange<u8> sharePubKey, MemoryRange<u8>? cookie) {
-		ByteBuffer body = ByteBuffer(256);
-		body.writeU16BE(TLS_LEGACY_VERSION);
-		body.writeBytes(clientRandom);
-		body.writeU8(u8(sessionId.length));
-		body.writeBytes(sessionId);
-		body.writeU16BE(u16(suites.length * 2));
-		for suite in suites {
-			body.writeU16BE(u16(suite));
-		}
-		body.writeU8(1);
-		body.writeU8(0);
-		ByteBuffer exts = ByteBuffer(192);
-		if (!serverName.isEmpty && tryParseIPAddr(serverName) == null) {
-			ByteBuffer sni = ByteBuffer(5 + serverName.length);
-			sni.writeU16BE(u16(3 + serverName.length));
-			sni.writeU8(TLS_SNI_HOST_NAME_TYPE);
-			sni.writeU16BE(u16(serverName.length));
-			sni.writeString(serverName);
-			TlsWireCodec.writeExtension(exts, u16(TlsExtensionType.ServerName), sni.toMemoryRange());
-		}
-		ByteBuffer sv = ByteBuffer(3);
-		sv.writeU8(2);
-		sv.writeU16BE(TLS_VERSION_13);
-		TlsWireCodec.writeExtension(exts, u16(TlsExtensionType.SupportedVersions), sv.toMemoryRange());
-		ByteBuffer sg = ByteBuffer(2 + groups.length * 2);
-		sg.writeU16BE(u16(groups.length * 2));
-		for g in groups {
-			sg.writeU16BE(u16(g));
-		}
-		TlsWireCodec.writeExtension(exts, u16(TlsExtensionType.SupportedGroups), sg.toMemoryRange());
-		Vector<TlsSignatureScheme> sigs = [TlsSignatureScheme.EcdsaSecp256r1Sha256, TlsSignatureScheme.Ed25519, TlsSignatureScheme.RsaPssRsaeSha256, TlsSignatureScheme.RsaPssRsaeSha384, TlsSignatureScheme.RsaPssRsaeSha512, TlsSignatureScheme.RsaPkcs1Sha256, TlsSignatureScheme.RsaPkcs1Sha384, TlsSignatureScheme.RsaPkcs1Sha512];
-		ByteBuffer sa = ByteBuffer(2 + sigs.length * 2);
-		sa.writeU16BE(u16(sigs.length * 2));
-		for s in sigs {
-			sa.writeU16BE(u16(s));
-		}
-		TlsWireCodec.writeExtension(exts, u16(TlsExtensionType.SignatureAlgorithms), sa.toMemoryRange());
-		ByteBuffer psk = ByteBuffer(2);
-		psk.writeU8(1);
-		psk.writeU8(TLS_PSK_DHE_KE_MODE);
-		TlsWireCodec.writeExtension(exts, u16(TlsExtensionType.PskKeyExchangeModes), psk.toMemoryRange());
-		ByteBuffer ks = ByteBuffer(6 + sharePubKey.length);
-		ks.writeU16BE(u16(4 + sharePubKey.length));
-		ks.writeU16BE(u16(shareGroup));
-		ks.writeU16BE(u16(sharePubKey.length));
-		ks.writeBytes(sharePubKey);
-		TlsWireCodec.writeExtension(exts, u16(TlsExtensionType.KeyShare), ks.toMemoryRange());
-		if (!alpns.isEmpty) {
-			TlsWireCodec.writeExtension(exts, u16(TlsExtensionType.Alpn), TlsWireCodec.encodeAlpnExtension(alpns));
-		}
-		if (cookie != null) {
-			ByteBuffer ck = ByteBuffer(2 + cookie.length);
-			ck.writeU16BE(u16(cookie.length));
-			ck.writeBytes(cookie);
-			TlsWireCodec.writeExtension(exts, TLS_EXT_COOKIE, ck.toMemoryRange());
-		}
-		MemoryRange<u8> extBytes = exts.toMemoryRange();
-		body.writeU16BE(u16(extBytes.length));
-		body.writeBytes(extBytes);
-		return TlsWireCodec.wrapHandshake(TlsHandshakeType.ClientHello, body.toMemoryRange());
-	}
-
-	static ParsedServerHello parseServerHello(MemoryRange<u8> body, MemoryRange<u8> expectedSessionId, Vector<TlsCipherSuite> offeredSuites) {
-		BinaryReader r = BinaryReader(body);
-		if (r.readU16BE() != TLS_LEGACY_VERSION) {
-			throw TlsError("ServerHello legacy_version must be 0x0303", TlsAlertDescription.ProtocolVersion);
-		}
-		MemoryRange<u8> random = r.readBytes(TLS_RANDOM_BYTES);
-		i64 sidLen = i64(r.readU8());
-		if (sidLen > 32 || sidLen > r.remaining || !ConstantTime.equals(r.readBytes(sidLen), expectedSessionId)) {
-			throw TlsError("ServerHello legacy_session_id_echo mismatch", TlsAlertDescription.IllegalParameter);
-		}
-		TlsCipherSuite? suite = tlsCipherSuiteFromWire(r.readU16BE());
-		if (suite == null || !offeredSuites.contains(suite)) {
-			throw TlsError("ServerHello selected unoffered or unsupported cipher suite", TlsAlertDescription.IllegalParameter);
-		}
-		if (r.readU8() != 0) {
-			throw TlsError("ServerHello legacy_compression_method must be 0", TlsAlertDescription.IllegalParameter);
-		}
-		bool isHrr = TlsWireCodec.isHelloRetryRequestRandom(random);
-		bool hasTls13 = false;
-		TlsNamedGroup? selGroup = null;
-		MemoryRange<u8>? peerShare = null;
-		MemoryRange<u8>? cookie = null;
-		Vector<(u16, MemoryRange<u8>)> exts = TlsWireCodec.decodeExtensions(r);
-		if (!r.isEOF) {
-			throw TlsError("trailing bytes in ServerHello", TlsAlertDescription.DecodeError);
-		}
-		for ext in exts {
-			var (etype, edata) = ext;
-			if (etype == u16(TlsExtensionType.SupportedVersions)) {
-				if (edata.length != 2 || CodecOps.readU16BE(edata, 0) != TLS_VERSION_13) {
-					throw TlsError("peer did not negotiate TLS 1.3", TlsAlertDescription.ProtocolVersion);
-				}
-				hasTls13 = true;
-			} else if (etype == u16(TlsExtensionType.KeyShare)) {
-				BinaryReader kr = BinaryReader(edata);
-				TlsNamedGroup? grp = tlsNamedGroupFromWire(kr.readU16BE());
-				if (grp == null) {
-					throw TlsError("unsupported named group in ServerHello key_share", TlsAlertDescription.IllegalParameter);
-				}
-				selGroup = grp;
-				if (isHrr) {
-					if (!kr.isEOF) {
-						throw TlsError("trailing bytes in HelloRetryRequest key_share", TlsAlertDescription.DecodeError);
-					}
-				} else {
-					i64 klen = i64(kr.readU16BE());
-					if (klen != kr.remaining || klen != tlsNamedGroupPublicKeyBytes(grp)) {
-						throw TlsError("invalid ServerHello key_share public key length", TlsAlertDescription.IllegalParameter);
-					}
-					peerShare = kr.readBytes(klen);
-				}
-			} else if (etype == TLS_EXT_COOKIE && isHrr) {
-				BinaryReader cr = BinaryReader(edata);
-				i64 clen = i64(cr.readU16BE());
-				if (clen == 0 || clen != cr.remaining) {
-					throw TlsError("invalid HelloRetryRequest cookie extension", TlsAlertDescription.DecodeError);
-				}
-				cookie = cr.readBytes(clen);
-			}
-		}
-		if (!hasTls13 || selGroup == null) {
-			throw TlsError("ServerHello missing required TLS 1.3 extension", TlsAlertDescription.MissingExtension);
-		}
-		return ParsedServerHello(suite, isHrr, selGroup, peerShare, cookie);
-	}
-
-	static ParsedClientHello parseClientHello(MemoryRange<u8> body) {
-		BinaryReader r = BinaryReader(body);
-		if (r.readU16BE() != TLS_LEGACY_VERSION) {
-			throw TlsError("ClientHello legacy_version must be 0x0303", TlsAlertDescription.ProtocolVersion);
-		}
-		r.skip(TLS_RANDOM_BYTES);
-		i64 sidLen = i64(r.readU8());
-		if (sidLen > 32 || sidLen > r.remaining) {
-			throw TlsError("invalid ClientHello session_id length", TlsAlertDescription.DecodeError);
-		}
-		MemoryRange<u8> sid = MemoryRange.allocate<u8>(sidLen);
-		sid.copyFrom(r.readBytes(sidLen));
-		i64 csBytes = i64(r.readU16BE());
-		if (csBytes == 0 || (csBytes & 1) != 0 || csBytes > r.remaining) {
-			throw TlsError("invalid ClientHello cipher_suites length", TlsAlertDescription.DecodeError);
-		}
-		Vector<u16> suites = Vector<u16>(csBytes >> 1);
-		for (i64 i = 0; i < csBytes; i += 2) {
-			suites.push(r.readU16BE());
-		}
-		i64 compLen = i64(r.readU8());
-		if (compLen == 0 || compLen > r.remaining) {
-			throw TlsError("invalid ClientHello compression methods", TlsAlertDescription.DecodeError);
-		}
-		r.skip(compLen);
-		string sni = "";
-		bool hasTls13 = false;
-		Vector<TlsNamedGroup> groups = Vector<TlsNamedGroup>();
-		Vector<TlsSignatureScheme> sigs = Vector<TlsSignatureScheme>();
-		Vector<string> alpns = Vector<string>();
-		Vector<(TlsNamedGroup, MemoryRange<u8>)> shares = Vector<(TlsNamedGroup, MemoryRange<u8>)>();
-		MemoryRange<u8>? cookie = null;
-		Vector<(u16, MemoryRange<u8>)> exts = TlsWireCodec.decodeExtensions(r);
-		if (!r.isEOF) {
-			throw TlsError("trailing bytes in ClientHello", TlsAlertDescription.DecodeError);
-		}
-		for ext in exts {
-			var (etype, edata) = ext;
-			if (etype == u16(TlsExtensionType.ServerName)) {
-				BinaryReader sr = BinaryReader(edata);
-				if (i64(sr.readU16BE()) != sr.remaining) {
-					throw TlsError("malformed ClientHello SNI", TlsAlertDescription.DecodeError);
-				}
-				while (!sr.isEOF) {
-					u8 ntype = sr.readU8();
-					string name = sr.readString(i64(sr.readU16BE()));
-					if (ntype == TLS_SNI_HOST_NAME_TYPE) {
-						sni = name;
-					}
-				}
-			} else if (etype == u16(TlsExtensionType.SupportedVersions)) {
-				BinaryReader vr = BinaryReader(edata);
-				i64 vlen = i64(vr.readU8());
-				if (vlen == 0 || (vlen & 1) != 0 || vlen != vr.remaining) {
-					throw TlsError("malformed ClientHello supported_versions", TlsAlertDescription.DecodeError);
-				}
-				for (i64 i = 0; i < vlen; i += 2) {
-					if (vr.readU16BE() == TLS_VERSION_13) {
-						hasTls13 = true;
-					}
-				}
-			} else if (etype == u16(TlsExtensionType.SupportedGroups)) {
-				BinaryReader gr = BinaryReader(edata);
-				i64 glen = i64(gr.readU16BE());
-				if ((glen & 1) != 0 || glen != gr.remaining) {
-					throw TlsError("malformed ClientHello supported_groups", TlsAlertDescription.DecodeError);
-				}
-				for (i64 i = 0; i < glen; i += 2) {
-					TlsNamedGroup? ng = tlsNamedGroupFromWire(gr.readU16BE());
-					if (ng != null) {
-						groups.push(ng);
-					}
-				}
-			} else if (etype == u16(TlsExtensionType.SignatureAlgorithms)) {
-				BinaryReader sar = BinaryReader(edata);
-				i64 salen = i64(sar.readU16BE());
-				if ((salen & 1) != 0 || salen != sar.remaining) {
-					throw TlsError("malformed ClientHello signature_algorithms", TlsAlertDescription.DecodeError);
-				}
-				for (i64 i = 0; i < salen; i += 2) {
-					TlsSignatureScheme? ss = tlsSignatureSchemeFromWire(sar.readU16BE());
-					if (ss != null) {
-						sigs.push(ss);
-					}
-				}
-			} else if (etype == u16(TlsExtensionType.Alpn)) {
-				alpns = TlsWireCodec.decodeAlpnExtension(edata);
-			} else if (etype == u16(TlsExtensionType.KeyShare)) {
-				BinaryReader ksr = BinaryReader(edata);
-				if (i64(ksr.readU16BE()) != ksr.remaining) {
-					throw TlsError("malformed ClientHello key_share", TlsAlertDescription.DecodeError);
-				}
-				while (!ksr.isEOF) {
-					u16 gcode = ksr.readU16BE();
-					i64 pubLen = i64(ksr.readU16BE());
-					MemoryRange<u8> pubSlice = ksr.readBytes(pubLen);
-					TlsNamedGroup? ng = tlsNamedGroupFromWire(gcode);
-					if (ng != null && pubLen == tlsNamedGroupPublicKeyBytes(ng)) {
-						MemoryRange<u8> pubCopy = MemoryRange.allocate<u8>(pubLen);
-						pubCopy.copyFrom(pubSlice);
-						shares.push((ng, pubCopy));
-					}
-				}
-			} else if (etype == TLS_EXT_COOKIE) {
-				BinaryReader cr = BinaryReader(edata);
-				i64 clen = i64(cr.readU16BE());
-				if (clen == 0 || clen != cr.remaining) {
-					throw TlsError("malformed ClientHello cookie", TlsAlertDescription.DecodeError);
-				}
-				MemoryRange<u8> ckCopy = MemoryRange.allocate<u8>(clen);
-				ckCopy.copyFrom(cr.readBytes(clen));
-				cookie = ckCopy;
-			}
-		}
-		return ParsedClientHello(sid, suites, sni, hasTls13, groups, sigs, alpns, shares, cookie);
-	}
-
-	static MemoryRange<u8> buildServerHello(MemoryRange<u8> serverRandom, MemoryRange<u8> sessionIdEcho, TlsCipherSuite suite, TlsNamedGroup group, MemoryRange<u8>? serverPubKey, MemoryRange<u8>? hrrCookie) {
-		ByteBuffer body = ByteBuffer(128);
-		body.writeU16BE(TLS_LEGACY_VERSION);
-		body.writeBytes(serverRandom);
-		body.writeU8(u8(sessionIdEcho.length));
-		body.writeBytes(sessionIdEcho);
-		body.writeU16BE(u16(suite));
-		body.writeU8(0);
-		ByteBuffer exts = ByteBuffer(96);
-		ByteBuffer sv = ByteBuffer(2);
-		sv.writeU16BE(TLS_VERSION_13);
-		TlsWireCodec.writeExtension(exts, u16(TlsExtensionType.SupportedVersions), sv.toMemoryRange());
-		if (serverPubKey != null) {
-			ByteBuffer ks = ByteBuffer(4 + serverPubKey.length);
-			ks.writeU16BE(u16(group));
-			ks.writeU16BE(u16(serverPubKey.length));
-			ks.writeBytes(serverPubKey);
-			TlsWireCodec.writeExtension(exts, u16(TlsExtensionType.KeyShare), ks.toMemoryRange());
-		} else {
-			ByteBuffer hg = ByteBuffer(2);
-			hg.writeU16BE(u16(group));
-			TlsWireCodec.writeExtension(exts, u16(TlsExtensionType.KeyShare), hg.toMemoryRange());
-		}
-		if (hrrCookie != null) {
-			ByteBuffer ck = ByteBuffer(2 + hrrCookie.length);
-			ck.writeU16BE(u16(hrrCookie.length));
-			ck.writeBytes(hrrCookie);
-			TlsWireCodec.writeExtension(exts, TLS_EXT_COOKIE, ck.toMemoryRange());
-		}
-		MemoryRange<u8> extBytes = exts.toMemoryRange();
-		body.writeU16BE(u16(extBytes.length));
-		body.writeBytes(extBytes);
-		return TlsWireCodec.wrapHandshake(TlsHandshakeType.ServerHello, body.toMemoryRange());
-	}
-
-	static Vector<MemoryRange<u8>> parseCertificateMessage(MemoryRange<u8> body) {
-		BinaryReader r = BinaryReader(body);
-		if (r.readU8() != 0) {
-			throw TlsError("server Certificate message must have empty request context", TlsAlertDescription.IllegalParameter);
-		}
-		i64 listLen = i64(CodecOps.readU24BE(body, r.position));
-		r.skip(3);
-		if (listLen != r.remaining || listLen == 0) {
-			throw TlsError("invalid or empty Certificate list", TlsAlertDescription.DecodeError);
-		}
-		Vector<MemoryRange<u8>> ders = Vector<MemoryRange<u8>>();
-		while (!r.isEOF) {
-			i64 certLen = i64(CodecOps.readU24BE(body, r.position));
-			r.skip(3);
-			if (certLen == 0 || certLen > r.remaining) {
-				throw TlsError("invalid Certificate entry length", TlsAlertDescription.DecodeError);
-			}
-			MemoryRange<u8> certCopy = MemoryRange.allocate<u8>(certLen);
-			certCopy.copyFrom(r.readBytes(certLen));
-			ders.push(certCopy);
-			r.skip(i64(r.readU16BE()));
-		}
-		return ders;
-	}
-
-	static MemoryRange<u8> buildCertificateMessage(Vector<MemoryRange<u8>> chainDer) {
-		ByteBuffer entries = ByteBuffer(1024);
-		for der in chainDer {
-			entries.writeU24BE(u32(der.length));
-			entries.writeBytes(der);
-			entries.writeU16BE(0);
-		}
-		MemoryRange<u8> listBytes = entries.toMemoryRange();
-		ByteBuffer body = ByteBuffer(4 + listBytes.length);
-		body.writeU8(0);
-		body.writeU24BE(u32(listBytes.length));
-		body.writeBytes(listBytes);
-		return TlsWireCodec.wrapHandshake(TlsHandshakeType.Certificate, body.toMemoryRange());
+	/// Wipes traffic secret, AEAD key, IV, and scratch buffers deterministically.
+	@closes @noThrow public void close() {
+		self.releaseKeys();
 	}
 }

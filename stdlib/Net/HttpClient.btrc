@@ -1,0 +1,272 @@
+//! HttpClient: pure-btrc HTTP/1.1 & HTTPS (TLS 1.3) client with incremental framing, redirects, auth stripping, and decompression.
+
+import Library.Crypto.X509;
+import Library.Crypto.X509Key;
+import Library.Net.Http;
+import Library.Net.HttpFraming;
+import Library.Net.HttpTransportBackend;
+import Library.Net.Transport;
+import Library.Net.Url;
+
+const u16 HTTP_DEFAULT_PORT = 80;
+const u16 HTTPS_DEFAULT_PORT = 443;
+const i32 HTTP_DEFAULT_CONNECT_TIMEOUT_MS = 10000;
+const i32 HTTP_DEFAULT_READ_TIMEOUT_MS = 30000;
+const i32 HTTP_DEFAULT_WRITE_TIMEOUT_MS = 30000;
+const i64 HTTP_DEFAULT_MAX_REDIRECTS = 10;
+const i32 HTTP_REDIRECT_MOVED = 301;
+const i32 HTTP_REDIRECT_FOUND = 302;
+const i32 HTTP_REDIRECT_SEE_OTHER = 303;
+const i32 HTTP_REDIRECT_TEMP = 307;
+const i32 HTTP_REDIRECT_PERM = 308;
+
+/// Configuration for `HttpClient` covering TLS verification, mTLS, timeouts, framing limits, redirects, and decompression.
+public class HttpClientConfig {
+	/// Whether to verify peer TLS certificates and hostnames for `https://` requests (default `true`).
+	public bool verifyCertificates = true;
+	/// Optional DER-encoded pinned root CA certificates (`null` uses the cached OS system trust store).
+	public Vector<MemoryRange<u8>>? pinnedRootsDer = null;
+	/// Optional override UTC Unix timestamp for TLS certificate verification.
+	public i64? verificationTimeUnix = null;
+	/// ALPN protocol list offered during TLS 1.3 handshakes (default `["http/1.1"]`).
+	public Vector<string> alpnProtocols;
+	/// Whether to request OCSP stapling during TLS 1.3 handshakes.
+	public bool requestOcspStapling = false;
+	/// Optional client certificate chain DERs (`[0]` = leaf) for mutual TLS.
+	public Vector<MemoryRange<u8>>? clientCertChainDer = null;
+	/// Optional client private key for mutual TLS.
+	public X509PrivateKey? clientPrivateKey = null;
+	/// TCP connect timeout in milliseconds (`< 0` blocks indefinitely).
+	public i32 connectTimeoutMs = HTTP_DEFAULT_CONNECT_TIMEOUT_MS;
+	/// Socket read timeout in milliseconds (`< 0` blocks indefinitely).
+	public i32 readTimeoutMs = HTTP_DEFAULT_READ_TIMEOUT_MS;
+	/// Socket write timeout in milliseconds (`< 0` blocks indefinitely).
+	public i32 writeTimeoutMs = HTTP_DEFAULT_WRITE_TIMEOUT_MS;
+	/// Maximum permitted HTTP response header size in bytes.
+	public i64 maxHeaderBytes = HTTP_DEFAULT_MAX_HEADER_BYTES;
+	/// Maximum permitted HTTP response body size in bytes (also caps decompressed output against zip bombs).
+	public i64 maxBodyBytes = HTTP_DEFAULT_MAX_BODY_BYTES;
+	/// Maximum permitted HTTP chunked trailer block size in bytes.
+	public i64 maxTrailerBytes = HTTP_DEFAULT_MAX_TRAILER_BYTES;
+	/// Whether to follow `301`/`302`/`303`/`307`/`308` redirects automatically (default `true`).
+	public bool followRedirects = true;
+	/// Maximum number of redirect hops before throwing `FormatError` (default `10`).
+	public i64 maxRedirects = HTTP_DEFAULT_MAX_REDIRECTS;
+	/// Whether to advertise `Accept-Encoding: gzip, deflate, br` and automatically decompress responses (default `true`).
+	public bool autoDecompress = true;
+	/// Default `User-Agent` header value sent when caller does not supply one.
+	public string userAgent = "btrc";
+
+	/// Creates a default `HttpClientConfig` with TLS verification, timeouts, redirects, and decompression enabled.
+	public HttpClientConfig() {
+		self.alpnProtocols = ["http/1.1"];
+	}
+
+	/// Creates an `HttpClientConfig` trusting only the DER-encoded root CA certificates in `rootsDer`.
+	public static HttpClientConfig withPinnedRootsDer(Vector<MemoryRange<u8>> rootsDer) {
+		HttpClientConfig cfg = HttpClientConfig();
+		cfg.pinnedRootsDer = rootsDer;
+		return cfg;
+	}
+
+	/// Configures mutual TLS client credentials from PEM strings.
+	public void setClientAuthPem(string certChainPem, string privateKeyPem) {
+		Vector<X509Certificate> parsed = X509Certificate.parsePemBundle(certChainPem);
+		if (parsed.isEmpty) {
+			throw FormatError("no CERTIFICATE blocks found in client auth PEM");
+		}
+		Vector<MemoryRange<u8>> ders = Vector<MemoryRange<u8>>(parsed.length);
+		for c in parsed {
+			ders.push(c.rawDer);
+		}
+		self.clientCertChainDer = ders;
+		self.clientPrivateKey = X509PrivateKey.parsePem(privateKeyPem);
+	}
+}
+
+/// Pure-btrc HTTP/1.1 & HTTPS (RFC 8446 TLS 1.3) client with incremental framing, redirects, and decompression.
+public class HttpClient {
+	private HttpClientConfig config;
+	private PlatformHttpTransportSession session;
+
+	/// Creates an `HttpClient` using `config` (defaults to cached OS system trust store verification).
+	public HttpClient(HttpClientConfig? config = null) {
+		self.config = config || HttpClientConfig();
+		self.session = PlatformHttpTransportSession();
+	}
+
+	private static string requestTargetFromUrl(Url url) {
+		string p = url.path.isEmpty ? "/" : url.path;
+		string? q = url.query;
+		if (q != null) {
+			return f"{p}?{q}";
+		}
+		return p;
+	}
+
+	private static string hostHeaderValue(Url url, u16 port) {
+		bool isDefault = (url.scheme == "http" && port == HTTP_DEFAULT_PORT) || (url.scheme == "https" && port == HTTPS_DEFAULT_PORT);
+		string hostPart = url.host.contains(":") ? f"[{url.host}]" : url.host;
+		return isDefault ? hostPart : f"{hostPart}:{port}";
+	}
+
+	private static bool isRedirectStatus(i32 statusCode) {
+		return statusCode == HTTP_REDIRECT_MOVED || statusCode == HTTP_REDIRECT_FOUND || statusCode == HTTP_REDIRECT_SEE_OTHER || statusCode == HTTP_REDIRECT_TEMP || statusCode == HTTP_REDIRECT_PERM;
+	}
+
+	private static bool isSameOrigin(Url a, u16 aPort, Url b, u16 bPort) {
+		return a.scheme == b.scheme && a.host.toLowerAscii() == b.host.toLowerAscii() && aPort == bPort;
+	}
+
+	private static HttpHeaders copyAndSanitizeHeaders(HttpHeaders? src, bool stripSensitive) {
+		HttpHeaders out = HttpHeaders();
+		if (src == null) {
+			return out;
+		}
+		for entry in src.entries() {
+			var (k, v) = entry;
+			string low = k.toLowerAscii();
+			if (low == "host" || low == "content-length" || low == "transfer-encoding") {
+				continue;
+			}
+			if (stripSensitive && (low == "authorization" || low == "proxy-authorization" || low == "cookie")) {
+				continue;
+			}
+			out.add(k, v);
+		}
+		return out;
+	}
+
+	private MemoryRange<u8> buildWireRequest(HttpMethod method, Url url, u16 port, MemoryRange<u8>? body, HttpHeaders? baseHeaders) {
+		HttpHeaders reqHeaders = HttpClient.copyAndSanitizeHeaders(baseHeaders, false);
+		reqHeaders.set("Host", HttpClient.hostHeaderValue(url, port));
+		if (!reqHeaders.has("Connection")) {
+			reqHeaders.set("Connection", "close");
+		}
+		if (!reqHeaders.has("User-Agent") && !self.config.userAgent.isEmpty) {
+			reqHeaders.set("User-Agent", self.config.userAgent);
+		}
+		if (!reqHeaders.has("Accept")) {
+			reqHeaders.set("Accept", "*/*");
+		}
+		if (self.config.autoDecompress && !reqHeaders.has("Accept-Encoding")) {
+			reqHeaders.set("Accept-Encoding", "gzip, deflate, br");
+		}
+		HttpRequest req = HttpRequest(method, HttpClient.requestTargetFromUrl(url), reqHeaders, body, "HTTP/1.1");
+		return HttpCodec.encodeRequest(req, false);
+	}
+
+	private static (Url, u16) validateHttpUrl(string urlText) {
+		Url url = Url.parse(urlText);
+		if (url.scheme != "http" && url.scheme != "https") {
+			throw InvalidArgumentError(f"unsupported URL scheme '{url.scheme}' (expected 'http' or 'https')");
+		}
+		if (!url.hasAuthority || url.host.isEmpty) {
+			throw FormatError(f"HTTP URL missing host: '{urlText}'");
+		}
+		u16? effPort = url.effectivePort;
+		if (effPort == null) {
+			throw FormatError(f"HTTP URL missing port: '{urlText}'");
+		}
+		return (url, effPort);
+	}
+
+	private HttpLimits currentLimits() {
+		return HttpLimits(self.config.maxHeaderBytes, self.config.maxBodyBytes, self.config.maxTrailerBytes, HTTP_MAX_INTERIM_RESPONSES);
+	}
+
+	/// Executes a single HTTP/1.1 request/response directly over an already-open `ITransport` (portable across all targets).
+	public HttpResponse sendOverTransport(ITransport transport, HttpMethod method, string urlText, MemoryRange<u8>? body = null, HttpHeaders? headers = null) {
+		var (url, port) = HttpClient.validateHttpUrl(urlText);
+		MemoryRange<u8> wireReq = self.buildWireRequest(method, url, port, body, headers);
+		HttpResponse resp = HttpFraming.exchange(transport, method, wireReq, self.currentLimits());
+		if (self.config.autoDecompress) {
+			return HttpFraming.decompressIfEncoded(resp, self.config.maxBodyBytes);
+		}
+		return resp;
+	}
+
+	/// Sends an HTTP/1.1 request to `urlText` (`http://` or `https://`), following redirects and decompressing if configured.
+	public HttpResponse send(HttpMethod method, string urlText, MemoryRange<u8>? body = null, HttpHeaders? headers = null) {
+		var (curUrl, curPort) = HttpClient.validateHttpUrl(urlText);
+		HttpMethod curMethod = method;
+		MemoryRange<u8>? curBody = body;
+		HttpHeaders curHeaders = HttpClient.copyAndSanitizeHeaders(headers, false);
+		i64 hops = 0;
+
+		while (true) {
+			MemoryRange<u8> wireReq = self.buildWireRequest(curMethod, curUrl, curPort, curBody, curHeaders);
+			HttpResponse resp = self.session.exchange(curUrl.scheme, curUrl.host, curPort, curMethod, wireReq, self.config.pinnedRootsDer, self.config.verifyCertificates, self.config.verificationTimeUnix, self.config.alpnProtocols, self.config.requestOcspStapling, self.config.clientCertChainDer, self.config.clientPrivateKey, self.config.connectTimeoutMs, self.config.readTimeoutMs, self.config.writeTimeoutMs, self.currentLimits());
+			if (self.config.followRedirects && HttpClient.isRedirectStatus(resp.statusCode)) {
+				string? loc = resp.headers.get("Location");
+				if (loc != null && !loc.trim().isEmpty) {
+					hops += 1;
+					if (hops > self.config.maxRedirects) {
+						throw FormatError(f"exceeded maximum HTTP redirect limit ({self.config.maxRedirects})");
+					}
+					Url nextUrl = curUrl.resolve(loc.trim());
+					if (nextUrl.scheme != "http" && nextUrl.scheme != "https") {
+						throw InvalidArgumentError(f"redirect to unsupported URL scheme '{nextUrl.scheme}'");
+					}
+					u16? nextPort = nextUrl.effectivePort;
+					if (!nextUrl.hasAuthority || nextUrl.host.isEmpty || nextPort == null) {
+						throw FormatError(f"invalid redirect Location '{loc}'");
+					}
+					bool downgrade = curUrl.scheme == "https" && nextUrl.scheme == "http";
+					bool crossOrigin = !HttpClient.isSameOrigin(curUrl, curPort, nextUrl, nextPort);
+					if (crossOrigin || downgrade) {
+						curHeaders = HttpClient.copyAndSanitizeHeaders(curHeaders, true);
+					}
+					if (resp.statusCode == HTTP_REDIRECT_SEE_OTHER || ((resp.statusCode == HTTP_REDIRECT_MOVED || resp.statusCode == HTTP_REDIRECT_FOUND) && curMethod == HttpMethod.Post)) {
+						curMethod = HttpMethod.Get;
+						curBody = null;
+						curHeaders.remove("Content-Type");
+					}
+					curUrl = nextUrl;
+					curPort = nextPort;
+					continue;
+				}
+			}
+			if (self.config.autoDecompress) {
+				return HttpFraming.decompressIfEncoded(resp, self.config.maxBodyBytes);
+			}
+			return resp;
+		}
+		throw FormatError("unreachable HTTP client loop");
+	}
+
+	/// Performs an HTTP/HTTPS `GET` request against `urlText`.
+	public HttpResponse get(string urlText, HttpHeaders? headers = null) {
+		return self.send(HttpMethod.Get, urlText, null, headers);
+	}
+
+	/// Performs an HTTP/HTTPS `HEAD` request against `urlText`.
+	public HttpResponse head(string urlText, HttpHeaders? headers = null) {
+		return self.send(HttpMethod.Head, urlText, null, headers);
+	}
+
+	/// Performs an HTTP/HTTPS `POST` request with raw `body` bytes against `urlText`.
+	public HttpResponse post(string urlText, MemoryRange<u8> body, HttpHeaders? headers = null) {
+		return self.send(HttpMethod.Post, urlText, body, headers);
+	}
+
+	/// Performs an HTTP/HTTPS `PUT` request with raw `body` bytes against `urlText`.
+	public HttpResponse put(string urlText, MemoryRange<u8> body, HttpHeaders? headers = null) {
+		return self.send(HttpMethod.Put, urlText, body, headers);
+	}
+
+	/// Performs an HTTP/HTTPS `PATCH` request with raw `body` bytes against `urlText`.
+	public HttpResponse patch(string urlText, MemoryRange<u8> body, HttpHeaders? headers = null) {
+		return self.send(HttpMethod.Patch, urlText, body, headers);
+	}
+
+	/// Performs an HTTP/HTTPS `DELETE` request against `urlText`.
+	public HttpResponse delete(string urlText, HttpHeaders? headers = null) {
+		return self.send(HttpMethod.Delete, urlText, null, headers);
+	}
+
+	/// Performs an HTTP/HTTPS `POST` request with UTF-8 `bodyText` against `urlText`.
+	public HttpResponse postText(string urlText, string bodyText, HttpHeaders? headers = null) {
+		return self.send(HttpMethod.Post, urlText, bodyText.toBytes(), headers);
+	}
+}

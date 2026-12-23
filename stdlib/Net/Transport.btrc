@@ -1,0 +1,168 @@
+//! Transport: portable byte-stream transport abstraction (`ITransport`) and in-process `MemoryTransport`.
+
+import Library.Core.Bytes.Bytes;
+
+/// Bidirectional byte-stream transport implemented by `TcpStream`, `TlsStream`, and `MemoryTransport`.
+public interface ITransport {
+	/// Reads up to `buffer.length` bytes, returning `0` on clean EOF.
+	i64 read(MemoryRange<u8> buffer);
+
+	/// Writes up to `data.length` bytes and returns the number of bytes written.
+	i64 write(MemoryRange<u8> data);
+
+	/// Writes every byte in `data`, looping on short writes.
+	void writeAll(MemoryRange<u8> data);
+
+	/// Whether this transport has been closed.
+	@realtime bool isClosed { get; }
+
+	/// Closes the underlying transport deterministically. Safe to call more than once.
+	@closes @noThrow void close();
+}
+
+/// Shared unidirectional FIFO byte pipe backing a paired `MemoryTransport`.
+class MemoryPipe {
+	private Vector<u8> buf;
+	private i64 readPos = 0;
+	public bool eof = false;
+
+	MemoryPipe() {
+		self.buf = Vector<u8>(1024);
+	}
+
+	void push(MemoryRange<u8> data) {
+		if (data.length > 0) {
+			self.buf.extend(data);
+		}
+	}
+
+	i64 available() {
+		return self.buf.length - self.readPos;
+	}
+
+	private void copyFromBuf(MemoryRange<u8> dst, i64 srcOff, i64 len) {
+		dst.copyRange(0, self.buf.memoryRange(), srcOff, len);
+	}
+
+	i64 popInto(MemoryRange<u8> out) {
+		i64 avail = self.buf.length - self.readPos;
+		if (avail <= 0) {
+			return 0;
+		}
+		i64 take = Math.min(avail, out.length);
+		self.copyFromBuf(out, self.readPos, take);
+		self.readPos += take;
+		if (self.readPos >= self.buf.length) {
+			self.buf.clear();
+			self.readPos = 0;
+		}
+		return take;
+	}
+
+	MemoryRange<u8> drainAll() {
+		i64 avail = self.buf.length - self.readPos;
+		if (avail <= 0) {
+			return MemoryRange.allocate<u8>(0);
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(avail);
+		self.copyFromBuf(out, self.readPos, avail);
+		self.buf.clear();
+		self.readPos = 0;
+		return out;
+	}
+}
+
+/// Portable in-process `ITransport` for deterministic TLS 1.3 and HTTP/1.1 framing tests without OS sockets.
+public class MemoryTransport implements ITransport {
+	private MemoryPipe rx;
+	private MemoryPipe tx;
+	private bool closed = false;
+	private bool failWrites = false;
+	private i64 maxChunkSize = 0;
+
+	MemoryTransport(MemoryPipe rx, MemoryPipe tx) {
+		self.rx = rx;
+		self.tx = tx;
+	}
+
+	/// Creates a standalone `MemoryTransport` with scripted incoming bytes and readable outgoing capture.
+	public static MemoryTransport create() {
+		return MemoryTransport(MemoryPipe(), MemoryPipe());
+	}
+
+	/// Creates the opposite peer endpoint wired bidirectionally to `self` (`self.tx -> peer.rx` and `peer.tx -> self.rx`).
+	public MemoryTransport makePeer() {
+		return MemoryTransport(self.tx, self.rx);
+	}
+
+	/// Injects raw bytes directly into this transport's inbound receive buffer.
+	public void injectIncoming(MemoryRange<u8> data) {
+		self.rx.push(data);
+	}
+
+	/// Marks the inbound receive stream as reaching EOF after any buffered bytes are consumed.
+	public void markIncomingEof() {
+		self.rx.eof = true;
+	}
+
+	/// Limits each `read()` call to at most `maxBytes` (`0` = unlimited) to stress partial-read framing.
+	public void setMaxReadChunk(i64 maxBytes) {
+		self.maxChunkSize = maxBytes >= 0 ? maxBytes : 0;
+	}
+
+	/// Configures subsequent `write()` calls to fail with `StateError`.
+	public void setFailOnWrite(bool fail) {
+		self.failWrites = fail;
+	}
+
+	/// Drains and returns all bytes written to this transport's outbound pipe.
+	public MemoryRange<u8> drainOutgoing() {
+		return self.tx.drainAll();
+	}
+
+	/// Number of unread bytes currently queued in the inbound receive buffer.
+	@range(min = 0) public i64 inboundAvailable { get {
+		i64 n = self.rx.available();
+		return n >= 0 ? n : 0;
+	} }
+
+	/// Reads up to `buffer.length` bytes from the inbound pipe, returning `0` on EOF or empty queue.
+	public i64 read(MemoryRange<u8> buffer) {
+		if (self.closed) {
+			return 0;
+		}
+		if (buffer.length == 0) {
+			return 0;
+		}
+		MemoryRange<u8> dst = (self.maxChunkSize > 0 && buffer.length > self.maxChunkSize) ? buffer.slice(0, self.maxChunkSize) : buffer;
+		return self.rx.popInto(dst);
+	}
+
+	/// Writes `data` into the outbound pipe.
+	public i64 write(MemoryRange<u8> data) {
+		if (self.closed || self.failWrites) {
+			throw StateError("MemoryTransport write failed or transport closed");
+		}
+		if (data.length == 0) {
+			return 0;
+		}
+		self.tx.push(data);
+		return data.length;
+	}
+
+	/// Writes all bytes in `data` into the outbound pipe.
+	public void writeAll(MemoryRange<u8> data) {
+		if (data.length > 0) {
+			self.write(data);
+		}
+	}
+
+	/// Whether this transport has been closed.
+	@inline @realtime public bool isClosed { get => self.closed; }
+
+	/// Closes this transport and marks the outbound pipe at EOF.
+	@closes @noThrow public void close() {
+		self.closed = true;
+		self.tx.eof = true;
+	}
+}

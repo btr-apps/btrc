@@ -1,988 +1,507 @@
-//! X509: RFC 5280 X.509 v3 certificate parser, RFC 6125 hostname/SAN matching, and pure-btrc chain verifier.
+//! X509: strict RFC 5280 X.509 v3 certificate parser, extension validation, and OpenSSL `TRUSTED CERTIFICATE` support.
 
-import Library.Core.Bytes.{Ascii, CodecOps, Hex};
 import Library.Crypto.Asn1;
-import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;
-import Library.Crypto.Digest;
-import Library.Crypto.ECDSA;
-import Library.Crypto.Ed25519;
 import Library.Crypto.Errors;
-import Library.Crypto.RSA;
-import Library.Crypto.SHA256;
-import Library.Crypto.SHA512;
+import Library.Crypto.X509Key;
+import Library.Crypto.X509Name;
+import Library.Crypto.X509OidTable;
 
-const u8 X509_TAG_VERSION = 0xA0;
-const u8 X509_TAG_EXTENSIONS = 0xA3;
-const u8 X509_TAG_SAN_DNS = 0x82;
-const u8 X509_TAG_SAN_IP = 0x87;
-const u8 X509_TAG_PSS_HASH = 0xA0;
-const u8 X509_TAG_PSS_MGF = 0xA1;
-const u8 X509_TAG_PSS_TRAILER = 0xA3;
+const u8 ASN1_TAG_CTX0_CONSTRUCTED = 0xA0;
+const u8 ASN1_TAG_CTX3_CONSTRUCTED = 0xA3;
+const u8 ASN1_TAG_CTX0_PRIMITIVE = 0x80;
+const u8 ASN1_TAG_CTX1_PRIMITIVE = 0x81;
+const u8 ASN1_TAG_CTX2_PRIMITIVE = 0x82;
+const u8 ASN1_TAG_CTX7_PRIMITIVE = 0x87;
 
-/// X.509 KeyUsage `digitalSignature` bit (bit 0).
-public const u32 X509_KU_DIGITAL_SIGNATURE = 0x0080;
-/// X.509 KeyUsage `keyEncipherment` bit (bit 2).
-public const u32 X509_KU_KEY_ENCIPHERMENT = 0x0020;
-/// X.509 KeyUsage `keyCertSign` bit (bit 5).
-public const u32 X509_KU_KEY_CERT_SIGN = 0x0004;
-/// X.509 KeyUsage `cRLSign` bit (bit 6).
-public const u32 X509_KU_CRL_SIGN = 0x0002;
+const i64 X509_VERSION_V1_WIRE = 0;
+const i64 X509_VERSION_V2_WIRE = 1;
+const i64 X509_VERSION_V3_WIRE = 2;
+const i64 X509_TBS_MIN_FIELDS = 6;
+const i64 X509_KEY_USAGE_DIGITAL_SIG_BIT = 0;
+const i64 X509_KEY_USAGE_KEY_CERT_SIGN_BIT = 5;
+const i64 X509_SAN_IPV4_BYTES = 4;
+const i64 X509_SAN_IPV6_BYTES = 16;
 
-const i64 X509_MAX_CHAIN_DEPTH = 10;
-const i64 X509_P256_PRIV_BYTES = 32;
-const i64 X509_P256_PUB_BYTES = 65;
-const i64 X509_ED25519_KEY_BYTES = 32;
-const u8 X509_PSS_TRAILER_BYTE = 0xBC;
-const u8 X509_PKCS1_BLOCK_TYPE = 0x01;
-const u8 X509_PKCS1_PAD_BYTE = 0xFF;
-const u8 X509_BYTE_MASK = 0xFF;
-const i64 X509_IPV4_LEN = 4;
-const i64 X509_IPV6_LEN = 16;
+/// Outcome status of X.509 certificate chain verification.
+public enum X509VerifyStatus { Valid, EmptyChain, MalformedCertificate, Expired, NotYetValid, HostnameMismatch, UntrustedRoot, BadSignature, NotCa, PathLengthExceeded, KeyUsageViolation, ExtendedKeyUsageViolation, UnsupportedAlgorithm, CriticalExtensionUnsupported, NameConstraintsViolation, ChainTooLong, SignatureBudgetExceeded }
 
-/// Supported SubjectPublicKeyInfo asymmetric key families.
-public enum X509PublicKeyKind : u8 { Rsa = 1, EcdsaP256 = 2, Ed25519 = 3, Unsupported = 4 }
-
-/// Supported X.509 and TLS 1.3 signature algorithms.
-public enum X509SignatureAlg : u8 { RsaPkcs1Sha256 = 1, RsaPkcs1Sha384 = 2, RsaPkcs1Sha512 = 3, RsaPssSha256 = 4, RsaPssSha384 = 5, RsaPssSha512 = 6, EcdsaP256Sha256 = 7, Ed25519 = 8, Unsupported = 9 }
-
-/// Outcome codes for `X509Chain.verify`.
-public enum X509VerifyStatus : u8 { Valid = 0, EmptyChain = 1, MalformedCertificate = 2, Expired = 3, NotYetValid = 4, HostnameMismatch = 5, UntrustedRoot = 6, BadSignature = 7, NotCa = 8, PathLengthExceeded = 9, KeyUsageViolation = 10, ExtendedKeyUsageViolation = 11, UnsupportedAlgorithm = 12 }
-
-/// Result of `X509Chain.verify` pairing a structured status code with a diagnostic reason.
-public class X509VerifyResult {
-	public X509VerifyStatus status;
-	public string detail;
-
-	public X509VerifyResult(X509VerifyStatus status, string detail = "") {
-		self.status = status;
-		self.detail = detail;
-	}
-
-	/// Whether the certificate chain passed every check.
-	@inline @realtime public bool isValid { get => self.status == X509VerifyStatus.Valid; }
-}
-
-/// Multi-hash RSA PKCS#1 v1.5 and RSASSA-PSS verifier (SHA-256 / SHA-384 / SHA-512) over `RSAPublicKey`.
-class X509RsaVerify {
-	static MemoryRange<u8> mgf1(HashAlgorithm algo, MemoryRange<u8> seed, i64 maskLen) {
-		i64 hLen = hashDigestSize(algo);
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(maskLen);
-		IDigest hasher = createDigest(algo);
-		MemoryRange<u8> ctrBuf = MemoryRange.allocate<u8>(4);
-		i64 written = 0;
-		u32 counter = 0;
-		while (written < maskLen) {
-			CodecOps.writeU32BE(ctrBuf, 0, counter);
-			hasher.reset();
-			hasher.update(seed);
-			hasher.update(ctrBuf);
-			MemoryRange<u8> h = hasher.finish();
-			i64 take = Math.min(maskLen - written, hLen);
-			out.copyRange(written, h, 0, take);
-			written += take;
-			counter += 1;
-		}
-		return out;
-	}
-
-	static bool verifyPkcs1v15Hash(RSAPublicKey key, HashAlgorithm algo, string prefixHex, MemoryRange<u8> message, MemoryRange<u8> signature) {
-		if (signature.length != key.modulusBytes) {
-			return false;
-		}
-		BigInt s = BigInt.fromBigEndian(signature);
-		if (s >= key.n) {
-			return false;
-		}
-		MemoryRange<u8> prefix = Hex.decode(prefixHex);
-		MemoryRange<u8> digest = hashWith(algo, message);
-		i64 tLen = prefix.length + digest.length;
-		if (key.modulusBytes < tLen + 11) {
-			return false;
-		}
-		i64 psLen = key.modulusBytes - tLen - 3;
-		MemoryRange<u8> expected = MemoryRange.allocate<u8>(key.modulusBytes);
-		expected[0] = 0;
-		expected[1] = X509_PKCS1_BLOCK_TYPE;
-		expected.fillRange(X509_PKCS1_PAD_BYTE, 2, psLen);
-		expected[2 + psLen] = 0;
-		i64 off = 3 + psLen;
-		expected.copyRange(off, prefix, 0, prefix.length);
-		expected.copyRange(off + prefix.length, digest, 0, digest.length);
-		return ConstantTime.equals(key.rawVerify(s).toBigEndian(key.modulusBytes), expected);
-	}
-
-	static bool verifyPssHash(RSAPublicKey key, HashAlgorithm algo, MemoryRange<u8> message, MemoryRange<u8> signature) {
-		if (signature.length != key.modulusBytes) {
-			return false;
-		}
-		BigInt s = BigInt.fromBigEndian(signature);
-		if (s >= key.n) {
-			return false;
-		}
-		i64 hLen = hashDigestSize(algo);
-		i64 emBits = key.n.bitLength - 1;
-		i64 emLen = (emBits + 7) >> 3;
-		if (emLen < hLen * 2 + 2) {
-			return false;
-		}
-		BigInt m = key.rawVerify(s);
-		if (m.bitLength > emLen * 8) {
-			return false;
-		}
-		MemoryRange<u8> em = m.toBigEndian(emLen);
-		if (em[emLen - 1] != X509_PSS_TRAILER_BYTE) {
-			return false;
-		}
-		i64 topZeroBits = 8 * emLen - emBits;
-		if (topZeroBits > 0 && (em[0] & u8(X509_BYTE_MASK << u32(8 - topZeroBits))) != 0) {
-			return false;
-		}
-		i64 dbLen = emLen - hLen - 1;
-		MemoryRange<u8> maskedDb = em.slice(0, dbLen);
-		MemoryRange<u8> h = em.slice(dbLen, hLen);
-		MemoryRange<u8> dbMask = X509RsaVerify.mgf1(algo, h, dbLen);
-		MemoryRange<u8> db = MemoryRange.allocate<u8>(dbLen);
-		for (i64 i = 0; i < dbLen; i += 1) {
-			db[i] = maskedDb[i] ^ dbMask[i];
-		}
-		if (topZeroBits > 0) {
-			db[0] &= u8(X509_BYTE_MASK >> u32(topZeroBits));
-		}
-		i64 psEnd = dbLen - hLen - 1;
-		for (i64 i = 0; i < psEnd; i += 1) {
-			if (db[i] != 0) {
-				return false;
-			}
-		}
-		if (db[psEnd] != 1) {
-			return false;
-		}
-		MemoryRange<u8> mHash = hashWith(algo, message);
-		MemoryRange<u8> mPrime = MemoryRange.allocate<u8>(8 + hLen * 2);
-		mPrime.copyRange(8, mHash, 0, hLen);
-		mPrime.copyRange(8 + hLen, db, psEnd + 1, hLen);
-		return ConstantTime.equals(h, hashWith(algo, mPrime));
-	}
-}
-
-/// Parsed X.509 SubjectPublicKeyInfo capable of verifying RSA, ECDSA P-256, and Ed25519 signatures.
-public class X509PublicKey {
-	public X509PublicKeyKind kind;
-	public RSAPublicKey? rsaKey;
-	public MemoryRange<u8> rawBytes;
-
-	public X509PublicKey(X509PublicKeyKind kind, RSAPublicKey? rsaKey, MemoryRange<u8> rawBytes) {
-		self.kind = kind;
-		self.rsaKey = rsaKey;
-		self.rawBytes = rawBytes;
-	}
-
-	/// Verifies `signature` over `message` under `alg` using this public key.
-	public bool verifySignature(X509SignatureAlg alg, MemoryRange<u8> message, MemoryRange<u8> signature) {
-		switch (alg) {
-			case X509SignatureAlg.RsaPkcs1Sha256:
-				RSAPublicKey? rk = self.rsaKey;
-				return self.kind == X509PublicKeyKind.Rsa && rk != null && RSA.verifyPkcs1v15(rk, message, signature);
-			case X509SignatureAlg.RsaPkcs1Sha384:
-				RSAPublicKey? rk384 = self.rsaKey;
-				return self.kind == X509PublicKeyKind.Rsa && rk384 != null && X509RsaVerify.verifyPkcs1v15Hash(rk384, HashAlgorithm.SHA384, "3041300d060960864801650304020205000430", message, signature);
-			case X509SignatureAlg.RsaPkcs1Sha512:
-				RSAPublicKey? rk512 = self.rsaKey;
-				return self.kind == X509PublicKeyKind.Rsa && rk512 != null && X509RsaVerify.verifyPkcs1v15Hash(rk512, HashAlgorithm.SHA512, "3051300d060960864801650304020305000440", message, signature);
-			case X509SignatureAlg.RsaPssSha256:
-				RSAPublicKey? rp256 = self.rsaKey;
-				return self.kind == X509PublicKeyKind.Rsa && rp256 != null && RSA.verifyPss(rp256, message, signature, 32);
-			case X509SignatureAlg.RsaPssSha384:
-				RSAPublicKey? rp384 = self.rsaKey;
-				return self.kind == X509PublicKeyKind.Rsa && rp384 != null && X509RsaVerify.verifyPssHash(rp384, HashAlgorithm.SHA384, message, signature);
-			case X509SignatureAlg.RsaPssSha512:
-				RSAPublicKey? rp512 = self.rsaKey;
-				return self.kind == X509PublicKeyKind.Rsa && rp512 != null && X509RsaVerify.verifyPssHash(rp512, HashAlgorithm.SHA512, message, signature);
-			case X509SignatureAlg.EcdsaP256Sha256:
-				if (self.kind != X509PublicKeyKind.EcdsaP256) {
-					return false;
-				}
-				try {
-					return ECDSA.verifyP256(self.rawBytes, message, Asn1.decodeEcdsaP256Signature(signature));
-				} catch (FormatError ignored) {
-					return false;
-				}
-			case X509SignatureAlg.Ed25519:
-				return self.kind == X509PublicKeyKind.Ed25519 && Ed25519.verify(self.rawBytes, message, signature);
-			case X509SignatureAlg.Unsupported:
-				return false;
-		}
-	}
-}
-
-/// Private signing key (ECDSA P-256, Ed25519, or RSA) parsed from PKCS#8 / SEC1 / PKCS#1 DER or PEM with zeroing destructor.
-public class X509PrivateKey {
-	public X509PublicKeyKind kind;
-	private RSAPrivateKey? rsaKey;
-	private MemoryRange<u8> rawSecret;
-	private Atomic<u64> wipeFence;
-
-	public X509PrivateKey(X509PublicKeyKind kind, RSAPrivateKey? rsaKey, MemoryRange<u8> rawSecret) {
-		self.kind = kind;
-		self.rsaKey = rsaKey;
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(rawSecret.length);
-		copy.copyFrom(rawSecret);
-		self.rawSecret = copy;
-		self.wipeFence = Atomic<u64>(0);
-	}
-
-	~X509PrivateKey() {
-		ConstantTime.wipeRangeWithFence(self.rawSecret, self.wipeFence);
-	}
-
-	/// Creates an ECDSA P-256 signing key from a 32-byte big-endian private scalar.
-	public static X509PrivateKey fromEcdsaP256(MemoryRange<u8> scalar32) {
-		if (scalar32.length != X509_P256_PRIV_BYTES) {
-			throw InvalidKeyError("ECDSA P-256 private key must be 32 bytes");
-		}
-		return X509PrivateKey(X509PublicKeyKind.EcdsaP256, null, scalar32);
-	}
-
-	/// Creates an Ed25519 signing key from a 32-byte seed or 64-byte `seed || pub` secret key.
-	public static X509PrivateKey fromEd25519(MemoryRange<u8> seedOrSecret) {
-		if (seedOrSecret.length != X509_ED25519_KEY_BYTES && seedOrSecret.length != 64) {
-			throw InvalidKeyError("Ed25519 private key must be 32-byte seed or 64-byte secret key");
-		}
-		return X509PrivateKey(X509PublicKeyKind.Ed25519, null, seedOrSecret.slice(0, X509_ED25519_KEY_BYTES));
-	}
-
-	/// Creates an RSA signing key wrapping `RSAPrivateKey`.
-	public static X509PrivateKey fromRsa(RSAPrivateKey key) {
-		return X509PrivateKey(X509PublicKeyKind.Rsa, key, MemoryRange.allocate<u8>(0));
-	}
-
-	/// Parses a PKCS#1 (`RSA PRIVATE KEY`), SEC1 (`EC PRIVATE KEY`), or PKCS#8 (`PRIVATE KEY`) PEM string.
-	public static X509PrivateKey parsePem(string pemText) {
-		for blk in Asn1.decodePemBlocks(pemText) {
-			if (blk.label == "PRIVATE KEY") {
-				return X509PrivateKey.parsePkcs8Der(blk.der);
-			}
-			if (blk.label == "EC PRIVATE KEY") {
-				return X509PrivateKey.parseSec1EcDer(blk.der);
-			}
-			if (blk.label == "RSA PRIVATE KEY") {
-				return X509PrivateKey.parsePkcs1RsaDer(blk.der);
-			}
-		}
-		throw FormatError("no supported private key PEM block found");
-	}
-
-	/// Parses a DER-encoded PKCS#8 `PrivateKeyInfo` (RSA, ECDSA P-256, or Ed25519).
-	public static X509PrivateKey parsePkcs8Der(MemoryRange<u8> der) {
-		Asn1Element root = Asn1.parseExact(der);
-		root.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> parts = root.children();
-		if (parts.length < 3) {
-			throw FormatError("PKCS#8 PrivateKeyInfo requires at least 3 fields");
-		}
-		i64 ver = parts[0].asNonNegativeI64();
-		if (ver != 0 && ver != 1) {
-			throw FormatError(f"unsupported PKCS#8 version {ver}");
-		}
-		parts[1].expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> algFields = parts[1].children();
-		if (algFields.isEmpty) {
-			throw FormatError("empty PKCS#8 AlgorithmIdentifier");
-		}
-		string oid = algFields[0].asOidString();
-		MemoryRange<u8> innerKey = parts[2].asOctetString();
-		if (oid == "1.3.101.112") {
-			return X509PrivateKey.fromEd25519(Asn1.parseExact(innerKey).asOctetString());
-		}
-		if (oid == "1.2.840.10045.2.1") {
-			if (algFields.length < 2 || algFields[1].asOidString() != "1.2.840.10045.3.1.7") {
-				throw FormatError("only NIST P-256 (prime256v1) EC private keys are supported");
-			}
-			return X509PrivateKey.parseSec1EcDer(innerKey);
-		}
-		if (oid == "1.2.840.113549.1.1.1") {
-			return X509PrivateKey.parsePkcs1RsaDer(innerKey);
-		}
-		throw FormatError(f"unsupported PKCS#8 key algorithm OID '{oid}'");
-	}
-
-	/// Parses a DER-encoded SEC1 `ECPrivateKey` for NIST P-256.
-	public static X509PrivateKey parseSec1EcDer(MemoryRange<u8> der) {
-		Asn1Element root = Asn1.parseExact(der);
-		root.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> parts = root.children();
-		if (parts.length < 2 || parts[0].asNonNegativeI64() != 1) {
-			throw FormatError("invalid SEC1 ECPrivateKey structure");
-		}
-		MemoryRange<u8> rawPriv = parts[1].asOctetString();
-		if (rawPriv.length == 0 || rawPriv.length > X509_P256_PRIV_BYTES) {
-			throw FormatError("SEC1 P-256 private scalar length out of range");
-		}
-		MemoryRange<u8> padded = MemoryRange.allocate<u8>(X509_P256_PRIV_BYTES);
-		padded.copyRange(X509_P256_PRIV_BYTES - rawPriv.length, rawPriv, 0, rawPriv.length);
-		try {
-			return X509PrivateKey.fromEcdsaP256(padded);
-		} finally {
-			ConstantTime.wipe(padded);
-		}
-	}
-
-	/// Parses a DER-encoded PKCS#1 `RSAPrivateKey`.
-	public static X509PrivateKey parsePkcs1RsaDer(MemoryRange<u8> der) {
-		Asn1Element root = Asn1.parseExact(der);
-		root.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> parts = root.children();
-		if (parts.length < 4 || parts[0].asNonNegativeI64() != 0) {
-			throw FormatError("invalid PKCS#1 RSAPrivateKey structure");
-		}
-		BigInt n = BigInt.fromBigEndian(parts[1].asUnsignedIntegerBytes());
-		BigInt e = BigInt.fromBigEndian(parts[2].asUnsignedIntegerBytes());
-		BigInt d = BigInt.fromBigEndian(parts[3].asUnsignedIntegerBytes());
-		return X509PrivateKey.fromRsa(RSAPrivateKey(n, e, d));
-	}
-
-	/// Signs `message` using the signature algorithm matching this private key (DER-encoded for ECDSA).
-	public MemoryRange<u8> sign(X509SignatureAlg alg, MemoryRange<u8> message) {
-		switch (alg) {
-			case X509SignatureAlg.EcdsaP256Sha256:
-				if (self.kind != X509PublicKeyKind.EcdsaP256) {
-					throw InvalidKeyError("ECDSA P-256 signature requires an ECDSA P-256 private key");
-				}
-				return Asn1.encodeEcdsaP256Signature(ECDSA.signP256(self.rawSecret, message));
-			case X509SignatureAlg.Ed25519:
-				if (self.kind != X509PublicKeyKind.Ed25519) {
-					throw InvalidKeyError("Ed25519 signature requires an Ed25519 private key");
-				}
-				return Ed25519.sign(self.rawSecret, message);
-			case X509SignatureAlg.RsaPssSha256:
-				RSAPrivateKey? rpss = self.rsaKey;
-				if (self.kind != X509PublicKeyKind.Rsa || rpss == null) {
-					throw InvalidKeyError("RSA-PSS signature requires an RSA private key");
-				}
-				return RSA.signPss(rpss, message);
-			case X509SignatureAlg.RsaPkcs1Sha256:
-				RSAPrivateKey? rpk = self.rsaKey;
-				if (self.kind != X509PublicKeyKind.Rsa || rpk == null) {
-					throw InvalidKeyError("RSA PKCS#1 v1.5 signature requires an RSA private key");
-				}
-				return RSA.signPkcs1v15(rpk, message);
-			case X509SignatureAlg.RsaPkcs1Sha384:
-				throw InvalidKeyError("RSA PKCS#1 v1.5 SHA-384 signing is not supported");
-			case X509SignatureAlg.RsaPkcs1Sha512:
-				throw InvalidKeyError("RSA PKCS#1 v1.5 SHA-512 signing is not supported");
-			case X509SignatureAlg.RsaPssSha384:
-				throw InvalidKeyError("RSA-PSS SHA-384 signing is not supported");
-			case X509SignatureAlg.RsaPssSha512:
-				throw InvalidKeyError("RSA-PSS SHA-512 signing is not supported");
-			case X509SignatureAlg.Unsupported:
-				throw InvalidKeyError("unsupported signing algorithm for X509PrivateKey");
-		}
-	}
-}
-
-/// Parsed RFC 5280 X.509 certificate with raw TBS bytes, validity window, SANs, constraints, and public key.
+/// Parsed X.509 v1/v2/v3 certificate preserving exact DER slices, canonical DNs, extensions, and OpenSSL aux trust.
 public class X509Certificate {
+	/// Complete original DER encoding of this certificate.
 	public MemoryRange<u8> rawDer;
-	public MemoryRange<u8> tbsBytes;
+	/// Exact DER bytes of `tbsCertificate` covered by the issuer's signature.
+	public MemoryRange<u8> tbsRaw;
+	/// X.509 version (`1`, `2`, or `3`).
 	public i64 version;
-	public MemoryRange<u8> serialNumber;
-	public X509SignatureAlg signatureAlg;
-	public MemoryRange<u8> signatureValue;
-	public MemoryRange<u8> issuerRaw;
-	public MemoryRange<u8> subjectRaw;
-	public string issuerCommonName;
+	/// Exact DER bytes of `issuer` Name.
+	public MemoryRange<u8> issuerDer;
+	/// Exact DER bytes of `subject` Name.
+	public MemoryRange<u8> subjectDer;
+	/// RFC 5280 §7.1 canonicalized string form of `issuer` DN.
+	public string canonicalIssuer;
+	/// RFC 5280 §7.1 canonicalized string form of `subject` DN.
+	public string canonicalSubject;
+	/// Subject CommonName (`2.5.4.3`) if present, else `""`.
 	public string subjectCommonName;
+	/// Validity `notBefore` timestamp in UTC Unix seconds.
 	public i64 notBeforeUnix;
+	/// Validity `notAfter` timestamp in UTC Unix seconds.
 	public i64 notAfterUnix;
+	/// Parsed subject public key.
 	public X509PublicKey publicKey;
-	public bool hasBasicConstraints = false;
-	public bool isCa = false;
-	public i64? pathLenConstraint = null;
-	public bool hasKeyUsage = false;
-	public u32 keyUsageBits = 0;
-	public bool hasExtKeyUsage = false;
-	public Vector<string> extKeyUsageOids;
+	/// Outer and TBS signature algorithm (verified byte-identical at parse time).
+	public X509SignatureAlgorithm signatureAlgorithm;
+	/// Parsed RSA-PSS salt length (`-1` for non-PSS algorithms).
+	public i64 pssSaltLen;
+	/// Raw signature bytes extracted from the outer `BIT STRING`.
+	public MemoryRange<u8> signatureBytes;
+	/// Whether `BasicConstraints` extension was present.
+	public bool hasBasicConstraints;
+	/// `BasicConstraints.cA` flag.
+	public bool isCa;
+	/// Optional `BasicConstraints.pathLenConstraint`.
+	public i64? pathLenConstraint;
+	/// Whether `KeyUsage` extension was present.
+	public bool hasKeyUsage;
+	/// `KeyUsage` `digitalSignature` bit (bit 0).
+	public bool keyUsageDigitalSignature;
+	/// `KeyUsage` `keyCertSign` bit (bit 5).
+	public bool keyUsageKeyCertSign;
+	/// Whether `ExtendedKeyUsage` extension was present.
+	public bool hasExtendedKeyUsage;
+	/// Extended Key Usage OID strings.
+	public Vector<string> extendedKeyUsages;
+	/// Subject Alternative Name `dNSName` entries.
 	public Vector<string> sanDnsNames;
-	public Vector<MemoryRange<u8>> sanIpBytes;
+	/// Subject Alternative Name `iPAddress` entries (4 bytes for IPv4, 16 bytes for IPv6).
+	public Vector<MemoryRange<u8>> sanIpAddresses;
+	/// Optional `SubjectKeyIdentifier` bytes (`2.5.29.14`).
+	public MemoryRange<u8>? subjectKeyId;
+	/// Optional `AuthorityKeyIdentifier.keyIdentifier` bytes (`2.5.29.35`).
+	public MemoryRange<u8>? authorityKeyId;
+	/// Optional `NameConstraints` extension (`2.5.29.30`).
+	public X509NameConstraints? nameConstraints;
+	/// First unrecognized critical extension OID encountered (non-empty causes chain verification to reject).
+	public string unsupportedCriticalOid;
+	/// OpenSSL `TRUSTED CERTIFICATE` aux permitted trust purpose OIDs (empty means unrestricted).
+	public Vector<string> auxTrustOids;
+	/// OpenSSL `TRUSTED CERTIFICATE` aux explicitly distrusted purpose OIDs.
+	public Vector<string> auxRejectOids;
+	private bool selfIssuedFlag;
 
-	X509Certificate(MemoryRange<u8> rawDer, MemoryRange<u8> tbsBytes, i64 version, MemoryRange<u8> serialNumber, X509SignatureAlg signatureAlg, MemoryRange<u8> signatureValue, MemoryRange<u8> issuerRaw, MemoryRange<u8> subjectRaw, string issuerCn, string subjectCn, i64 notBeforeUnix, i64 notAfterUnix, X509PublicKey publicKey) {
+	X509Certificate(MemoryRange<u8> rawDer, MemoryRange<u8> tbsRaw, i64 version, MemoryRange<u8> issuerDer, MemoryRange<u8> subjectDer, string canonicalIssuer, string canonicalSubject, string subjectCommonName, i64 notBeforeUnix, i64 notAfterUnix, X509PublicKey publicKey, X509SignatureAlgorithm signatureAlgorithm, i64 pssSaltLen, MemoryRange<u8> signatureBytes, bool hasBasicConstraints, bool isCa, i64? pathLenConstraint, bool hasKeyUsage, bool keyUsageDigitalSignature, bool keyUsageKeyCertSign, bool hasExtendedKeyUsage, Vector<string> extendedKeyUsages, Vector<string> sanDnsNames, Vector<MemoryRange<u8>> sanIpAddresses, MemoryRange<u8>? subjectKeyId, MemoryRange<u8>? authorityKeyId, X509NameConstraints? nameConstraints, string unsupportedCriticalOid, Vector<string> auxTrustOids, Vector<string> auxRejectOids) {
 		self.rawDer = rawDer;
-		self.tbsBytes = tbsBytes;
+		self.tbsRaw = tbsRaw;
 		self.version = version;
-		self.serialNumber = serialNumber;
-		self.signatureAlg = signatureAlg;
-		self.signatureValue = signatureValue;
-		self.issuerRaw = issuerRaw;
-		self.subjectRaw = subjectRaw;
-		self.issuerCommonName = issuerCn;
-		self.subjectCommonName = subjectCn;
+		self.issuerDer = issuerDer;
+		self.subjectDer = subjectDer;
+		self.canonicalIssuer = canonicalIssuer;
+		self.canonicalSubject = canonicalSubject;
+		self.subjectCommonName = subjectCommonName;
 		self.notBeforeUnix = notBeforeUnix;
 		self.notAfterUnix = notAfterUnix;
 		self.publicKey = publicKey;
-		self.extKeyUsageOids = Vector<string>();
-		self.sanDnsNames = Vector<string>();
-		self.sanIpBytes = Vector<MemoryRange<u8>>();
+		self.signatureAlgorithm = signatureAlgorithm;
+		self.pssSaltLen = pssSaltLen;
+		self.signatureBytes = signatureBytes;
+		self.hasBasicConstraints = hasBasicConstraints;
+		self.isCa = isCa;
+		self.pathLenConstraint = pathLenConstraint;
+		self.hasKeyUsage = hasKeyUsage;
+		self.keyUsageDigitalSignature = keyUsageDigitalSignature;
+		self.keyUsageKeyCertSign = keyUsageKeyCertSign;
+		self.hasExtendedKeyUsage = hasExtendedKeyUsage;
+		self.extendedKeyUsages = extendedKeyUsages;
+		self.sanDnsNames = sanDnsNames;
+		self.sanIpAddresses = sanIpAddresses;
+		self.subjectKeyId = subjectKeyId;
+		self.authorityKeyId = authorityKeyId;
+		self.nameConstraints = nameConstraints;
+		self.unsupportedCriticalOid = unsupportedCriticalOid;
+		self.auxTrustOids = auxTrustOids;
+		self.auxRejectOids = auxRejectOids;
+		self.selfIssuedFlag = canonicalSubject == canonicalIssuer;
 	}
 
-	private static X509SignatureAlg parseRsaPssParams(Asn1Element paramSeq) {
-		paramSeq.expectTag(ASN1_TAG_SEQUENCE);
-		string hashOid = "2.16.840.1.101.3.4.2.1";
-		for field in paramSeq.children() {
-			if (field.tag == X509_TAG_PSS_HASH) {
-				Vector<Asn1Element> inner = field.children();
-				if (inner.length == 1 && inner[0].tag == ASN1_TAG_SEQUENCE) {
-					Vector<Asn1Element> alg = inner[0].children();
-					if (!alg.isEmpty) {
-						hashOid = alg[0].asOidString();
-					}
-				}
-			} else if (field.tag == X509_TAG_PSS_MGF) {
-				Vector<Asn1Element> inner = field.children();
-				if (inner.length == 1 && inner[0].tag == ASN1_TAG_SEQUENCE) {
-					Vector<Asn1Element> mgf = inner[0].children();
-					if (mgf.length < 2 || mgf[0].asOidString() != "1.2.840.113549.1.1.8") {
-						return X509SignatureAlg.Unsupported;
-					}
-				}
-			} else if (field.tag == X509_TAG_PSS_TRAILER) {
-				Vector<Asn1Element> inner = field.children();
-				if (inner.length != 1 || inner[0].asNonNegativeI64() != 1) {
-					return X509SignatureAlg.Unsupported;
-				}
-			}
+	private static bool bitStringHasBit(MemoryRange<u8> payload, u8 unusedBits, i64 bitIndex) {
+		i64 totalBits = payload.length * 8 - i64(unusedBits);
+		if (bitIndex < 0 || bitIndex >= totalBits) {
+			return false;
 		}
-		if (hashOid == "2.16.840.1.101.3.4.2.1") {
-			return X509SignatureAlg.RsaPssSha256;
-		}
-		if (hashOid == "2.16.840.1.101.3.4.2.2") {
-			return X509SignatureAlg.RsaPssSha384;
-		}
-		if (hashOid == "2.16.840.1.101.3.4.2.3") {
-			return X509SignatureAlg.RsaPssSha512;
-		}
-		return X509SignatureAlg.Unsupported;
+		u8 octet = payload[bitIndex >> 3];
+		u32 shift = u32(7 - (bitIndex & 7));
+		return ((octet >> shift) & 1) != 0;
 	}
 
-	private static X509SignatureAlg parseSignatureAlgorithm(Asn1Element algSeq) {
-		algSeq.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> fields = algSeq.children();
-		if (fields.isEmpty) {
-			throw FormatError("empty X.509 AlgorithmIdentifier");
-		}
-		string oid = fields[0].asOidString();
-		if (oid == "1.2.840.113549.1.1.11") {
-			return X509SignatureAlg.RsaPkcs1Sha256;
-		}
-		if (oid == "1.2.840.113549.1.1.12") {
-			return X509SignatureAlg.RsaPkcs1Sha384;
-		}
-		if (oid == "1.2.840.113549.1.1.13") {
-			return X509SignatureAlg.RsaPkcs1Sha512;
-		}
-		if (oid == "1.2.840.10045.4.3.2") {
-			return X509SignatureAlg.EcdsaP256Sha256;
-		}
-		if (oid == "1.3.101.112") {
-			return X509SignatureAlg.Ed25519;
-		}
-		if (oid == "1.2.840.113549.1.1.10" && fields.length >= 2) {
-			return X509Certificate.parseRsaPssParams(fields[1]);
-		}
-		return X509SignatureAlg.Unsupported;
-	}
-
-	private static X509PublicKey parseSpki(Asn1Element spkiSeq) {
-		spkiSeq.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> fields = spkiSeq.children();
-		if (fields.length != 2) {
-			throw FormatError("SubjectPublicKeyInfo must contain algorithm and public key BIT STRING");
-		}
-		fields[0].expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> alg = fields[0].children();
-		if (alg.isEmpty) {
-			throw FormatError("empty SubjectPublicKeyInfo AlgorithmIdentifier");
-		}
-		string algOid = alg[0].asOidString();
-		MemoryRange<u8> keyBits = fields[1].asBitStringBytes();
-		if (algOid == "1.2.840.113549.1.1.1") {
-			Asn1Element rsaSeq = Asn1.parseExact(keyBits);
-			rsaSeq.expectTag(ASN1_TAG_SEQUENCE);
-			Vector<Asn1Element> rsaParts = rsaSeq.children();
-			if (rsaParts.length != 2) {
-				throw FormatError("RSA SubjectPublicKey must contain modulus and exponent");
-			}
-			BigInt n = BigInt.fromBigEndian(rsaParts[0].asUnsignedIntegerBytes());
-			BigInt e = BigInt.fromBigEndian(rsaParts[1].asUnsignedIntegerBytes());
-			return X509PublicKey(X509PublicKeyKind.Rsa, RSAPublicKey(n, e), MemoryRange.allocate<u8>(0));
-		}
-		if (algOid == "1.2.840.10045.2.1") {
-			if (alg.length >= 2 && alg[1].tag == ASN1_TAG_OID && alg[1].asOidString() == "1.2.840.10045.3.1.7" && keyBits.length == X509_P256_PUB_BYTES) {
-				MemoryRange<u8> pubCopy = MemoryRange.allocate<u8>(keyBits.length);
-				pubCopy.copyFrom(keyBits);
-				return X509PublicKey(X509PublicKeyKind.EcdsaP256, null, pubCopy);
-			}
-			return X509PublicKey(X509PublicKeyKind.Unsupported, null, MemoryRange.allocate<u8>(0));
-		}
-		if (algOid == "1.3.101.112" && keyBits.length == X509_ED25519_KEY_BYTES) {
-			MemoryRange<u8> edCopy = MemoryRange.allocate<u8>(keyBits.length);
-			edCopy.copyFrom(keyBits);
-			return X509PublicKey(X509PublicKeyKind.Ed25519, null, edCopy);
-		}
-		return X509PublicKey(X509PublicKeyKind.Unsupported, null, MemoryRange.allocate<u8>(0));
-	}
-
-	private static string extractCommonName(Asn1Element nameSeq) {
-		nameSeq.expectTag(ASN1_TAG_SEQUENCE);
-		for rdn in nameSeq.children() {
-			if (rdn.tag != ASN1_TAG_SET) {
-				continue;
-			}
-			for atv in rdn.children() {
-				if (atv.tag != ASN1_TAG_SEQUENCE) {
-					continue;
+	private static (Vector<string>, Vector<string>) parseOpenSslCertAux(MemoryRange<u8> auxDer) {
+		Vector<string> trust = Vector<string>();
+		Vector<string> reject = Vector<string>();
+		Asn1Element seq = Asn1.parseExact(auxDer);
+		seq.expectTag(ASN1_TAG_SEQUENCE);
+		for child in seq.children() {
+			if (child.tag == ASN1_TAG_SEQUENCE) {
+				for oidElem in child.children() {
+					trust.push(oidElem.asOidString());
 				}
-				Vector<Asn1Element> kv = atv.children();
-				if (kv.length == 2 && kv[0].tag == ASN1_TAG_OID && kv[0].asOidString() == "2.5.4.3") {
-					try {
-						return kv[1].asTextString();
-					} catch (FormatError ignored) {
-						return "";
-					}
+			} else if (child.tag == ASN1_TAG_CTX0_CONSTRUCTED) {
+				for oidElem in child.children() {
+					reject.push(oidElem.asOidString());
 				}
 			}
 		}
-		return "";
+		return (trust, reject);
 	}
 
-	private void applyExtension(Asn1Element ext) {
-		ext.expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> ef = ext.children();
-		if (ef.length < 2 || ef.length > 3) {
-			throw FormatError("malformed X.509 Extension entry");
-		}
-		string extOid = ef[0].asOidString();
-		i64 valIdx = 1;
-		if (ef.length == 3) {
-			ef[1].asBool();
-			valIdx = 2;
-		}
-		MemoryRange<u8> extOctets = ef[valIdx].asOctetString();
-		if (extOid == "2.5.29.19") {
-			self.hasBasicConstraints = true;
-			Asn1Element bcSeq = Asn1.parseExact(extOctets);
-			bcSeq.expectTag(ASN1_TAG_SEQUENCE);
-			Vector<Asn1Element> bcFields = bcSeq.children();
-			i64 bcPos = 0;
-			if (bcPos < bcFields.length && bcFields[bcPos].tag == ASN1_TAG_BOOLEAN) {
-				self.isCa = bcFields[bcPos].asBool();
-				bcPos += 1;
-			}
-			if (bcPos < bcFields.length && bcFields[bcPos].tag == ASN1_TAG_INTEGER) {
-				self.pathLenConstraint = bcFields[bcPos].asNonNegativeI64();
-			}
-		} else if (extOid == "2.5.29.15") {
-			self.hasKeyUsage = true;
-			var (_, payload) = Asn1.parseExact(extOctets).asBitStringRaw();
-			if (payload.length >= 1) {
-				self.keyUsageBits = u32(payload[0]);
-			}
-		} else if (extOid == "2.5.29.37") {
-			self.hasExtKeyUsage = true;
-			Asn1Element ekuSeq = Asn1.parseExact(extOctets);
-			ekuSeq.expectTag(ASN1_TAG_SEQUENCE);
-			for oidElem in ekuSeq.children() {
-				self.extKeyUsageOids.push(oidElem.asOidString());
-			}
-		} else if (extOid == "2.5.29.17") {
-			Asn1Element sanSeq = Asn1.parseExact(extOctets);
-			sanSeq.expectTag(ASN1_TAG_SEQUENCE);
-			for gn in sanSeq.children() {
-				if (gn.tag == X509_TAG_SAN_DNS) {
-					self.sanDnsNames.push(string.fromBytes(gn.content));
-				} else if (gn.tag == X509_TAG_SAN_IP && (gn.content.length == X509_IPV4_LEN || gn.content.length == X509_IPV6_LEN)) {
-					MemoryRange<u8> ipCopy = MemoryRange.allocate<u8>(gn.content.length);
-					ipCopy.copyFrom(gn.content);
-					self.sanIpBytes.push(ipCopy);
-				}
-			}
-		}
-	}
-
-	/// Parses a single DER-encoded X.509 certificate.
+	/// Parses a DER-encoded X.509 certificate (strict RFC 5280 structural & extension validation).
 	public static X509Certificate parseDer(MemoryRange<u8> der) {
-		MemoryRange<u8> ownedDer = MemoryRange.allocate<u8>(der.length);
-		ownedDer.copyFrom(der);
-		Asn1Element certSeq = Asn1.parseExact(ownedDer);
+		var (certSeq, nextPos) = Asn1.parseAt(der, 0);
+		if (nextPos != der.length) {
+			throw FormatError("trailing bytes after DER X.509 Certificate");
+		}
+		return X509Certificate.parseCertElement(certSeq, der, Vector<string>(), Vector<string>());
+	}
+
+	/// Parses an OpenSSL `TRUSTED CERTIFICATE` DER payload (`Certificate || optional X509_CERT_AUX`).
+	public static X509Certificate parseTrustedDer(MemoryRange<u8> der) {
+		var (certSeq, nextPos) = Asn1.parseAt(der, 0);
+		Vector<string> auxTrust = Vector<string>();
+		Vector<string> auxReject = Vector<string>();
+		if (nextPos < der.length) {
+			var (t, r) = X509Certificate.parseOpenSslCertAux(der.slice(nextPos, der.length - nextPos));
+			auxTrust = t;
+			auxReject = r;
+		}
+		return X509Certificate.parseCertElement(certSeq, certSeq.raw, auxTrust, auxReject);
+	}
+
+	private static X509Certificate parseCertElement(Asn1Element certSeq, MemoryRange<u8> rawDer, Vector<string> auxTrust, Vector<string> auxReject) {
 		certSeq.expectTag(ASN1_TAG_SEQUENCE);
 		Vector<Asn1Element> top = certSeq.children();
 		if (top.length != 3) {
 			throw FormatError("X.509 Certificate must contain tbsCertificate, signatureAlgorithm, and signatureValue");
 		}
-		Asn1Element tbsElem = top[0];
-		tbsElem.expectTag(ASN1_TAG_SEQUENCE);
-		X509SignatureAlg outerSigAlg = X509Certificate.parseSignatureAlgorithm(top[1]);
-		MemoryRange<u8> sigValue = top[2].asBitStringBytes();
-		Vector<Asn1Element> tbs = tbsElem.children();
+		Asn1Element tbsSeq = top[0];
+		tbsSeq.expectTag(ASN1_TAG_SEQUENCE);
+		var (outerAlg, outerSaltLen) = parseX509SignatureAlgorithm(top[1]);
+		MemoryRange<u8> sigBytes = top[2].asBitStringBytes();
+
+		Vector<Asn1Element> tbs = tbsSeq.children();
 		i64 idx = 0;
 		i64 version = 1;
-		if (idx < tbs.length && tbs[idx].tag == X509_TAG_VERSION) {
-			Vector<Asn1Element> vInner = tbs[idx].children();
+		if (tbs.length > 0 && tbs[0].tag == ASN1_TAG_CTX0_CONSTRUCTED) {
+			Vector<Asn1Element> vInner = tbs[0].children();
 			if (vInner.length != 1) {
-				throw FormatError("malformed X.509 explicit version field");
+				throw FormatError("X.509 version wrapper must contain 1 INTEGER");
 			}
-			version = vInner[0].asNonNegativeI64() + 1;
-			idx += 1;
+			i64 vWire = vInner[0].asNonNegativeI64();
+			if (vWire == X509_VERSION_V1_WIRE) {
+				throw FormatError("non-canonical explicit X.509 v1 version tag (DEFAULT must be omitted in DER)");
+			}
+			if (vWire != X509_VERSION_V2_WIRE && vWire != X509_VERSION_V3_WIRE) {
+				throw FormatError(f"unsupported X.509 certificate version {vWire + 1}");
+			}
+			version = vWire + 1;
+			idx = 1;
 		}
-		if (tbs.length - idx < 6) {
-			throw FormatError("X.509 tbsCertificate missing required fields");
+		if (tbs.length - idx < X509_TBS_MIN_FIELDS) {
+			throw FormatError("truncated X.509 tbsCertificate");
 		}
-		tbs[idx].expectTag(ASN1_TAG_INTEGER);
-		MemoryRange<u8> serial = tbs[idx].content;
+		tbs[idx].validateCanonicalInteger();
 		idx += 1;
-		if (X509Certificate.parseSignatureAlgorithm(tbs[idx]) != outerSigAlg) {
-			throw FormatError("X.509 tbsCertificate.signature does not match outer signatureAlgorithm");
+		if (!ConstantTime.equals(tbs[idx].raw, top[1].raw)) {
+			throw FormatError("X.509 tbsCertificate.signature does not match outer signatureAlgorithm DER bytes");
 		}
 		idx += 1;
 		Asn1Element issuerElem = tbs[idx];
-		string issuerCn = X509Certificate.extractCommonName(issuerElem);
+		var (canonIssuer, _) = X509NameUtil.parseCanonicalNameAndCn(issuerElem);
 		idx += 1;
-		tbs[idx].expectTag(ASN1_TAG_SEQUENCE);
-		Vector<Asn1Element> times = tbs[idx].children();
+		Asn1Element validitySeq = tbs[idx];
+		validitySeq.expectTag(ASN1_TAG_SEQUENCE);
+		Vector<Asn1Element> times = validitySeq.children();
 		if (times.length != 2) {
 			throw FormatError("X.509 Validity must contain notBefore and notAfter");
 		}
 		i64 notBefore = times[0].asUnixSeconds();
 		i64 notAfter = times[1].asUnixSeconds();
+		if (notBefore > notAfter) {
+			throw FormatError("X.509 certificate validity notBefore exceeds notAfter");
+		}
 		idx += 1;
 		Asn1Element subjectElem = tbs[idx];
-		string subjectCn = X509Certificate.extractCommonName(subjectElem);
+		var (canonSubject, subjectCn) = X509NameUtil.parseCanonicalNameAndCn(subjectElem);
 		idx += 1;
-		X509PublicKey pubKey = X509Certificate.parseSpki(tbs[idx]);
+		X509PublicKey pubKey = parseX509Spki(tbs[idx]);
 		idx += 1;
 
-		X509Certificate cert = X509Certificate(ownedDer, tbsElem.raw, version, serial, outerSigAlg, sigValue, issuerElem.raw, subjectElem.raw, issuerCn, subjectCn, notBefore, notAfter, pubKey);
-		while (idx < tbs.length) {
-			Asn1Element opt = tbs[idx];
-			idx += 1;
-			if (opt.tag != X509_TAG_EXTENSIONS) {
-				continue;
-			}
-			if (version < 3) {
-				throw FormatError("X.509 extensions are only permitted in v3 certificates");
-			}
-			Vector<Asn1Element> extWrap = opt.children();
-			if (extWrap.length != 1) {
-				throw FormatError("malformed X.509 extensions wrapper");
-			}
-			extWrap[0].expectTag(ASN1_TAG_SEQUENCE);
-			for ext in extWrap[0].children() {
-				cert.applyExtension(ext);
+		bool hasBc = false;
+		bool isCa = false;
+		i64? pathLen = null;
+		bool hasKu = false;
+		bool kuDigSig = false;
+		bool kuCertSign = false;
+		bool hasEku = false;
+		Vector<string> ekus = Vector<string>();
+		Vector<string> sanDns = Vector<string>();
+		Vector<MemoryRange<u8>> sanIps = Vector<MemoryRange<u8>>();
+		MemoryRange<u8>? ski = null;
+		MemoryRange<u8>? aki = null;
+		X509NameConstraints? nc = null;
+		string unsupportedCritOid = "";
+
+		bool sawIssuerUid = false;
+		bool sawSubjectUid = false;
+		bool sawExtensions = false;
+		for (i64 k = idx; k < tbs.length; k += 1) {
+			Asn1Element opt = tbs[k];
+			if (opt.tag == ASN1_TAG_CTX1_PRIMITIVE) {
+				if (version < 2 || sawIssuerUid || sawSubjectUid || sawExtensions) {
+					throw FormatError("invalid, duplicate, or out-of-order issuerUniqueID in X.509 tbsCertificate");
+				}
+				sawIssuerUid = true;
+			} else if (opt.tag == ASN1_TAG_CTX2_PRIMITIVE) {
+				if (version < 2 || sawSubjectUid || sawExtensions) {
+					throw FormatError("invalid, duplicate, or out-of-order subjectUniqueID in X.509 tbsCertificate");
+				}
+				sawSubjectUid = true;
+			} else if (opt.tag == ASN1_TAG_CTX3_CONSTRUCTED) {
+				if (version < 3 || sawExtensions) {
+					throw FormatError("invalid or duplicate X.509 extensions block (requires v3)");
+				}
+				sawExtensions = true;
+				Vector<Asn1Element> extWrap = opt.children();
+				if (extWrap.length != 1) {
+					throw FormatError("X.509 extensions wrapper must contain 1 SEQUENCE");
+				}
+				extWrap[0].expectTag(ASN1_TAG_SEQUENCE);
+				Vector<Asn1Element> extList = extWrap[0].children();
+				if (extList.isEmpty) {
+					throw FormatError("empty X.509 v3 Extensions SEQUENCE");
+				}
+				Vector<string> seenOids = Vector<string>(extList.length);
+				for extElem in extList {
+					extElem.expectTag(ASN1_TAG_SEQUENCE);
+					Vector<Asn1Element> ef = extElem.children();
+					if (ef.length < 2 || ef.length > 3) {
+						throw FormatError("malformed X.509 Extension");
+					}
+					string extOidStr = ef[0].asOidString();
+					if (seenOids.contains(extOidStr)) {
+						throw FormatError(f"duplicate X.509 extension OID '{extOidStr}'");
+					}
+					seenOids.push(extOidStr);
+					bool critical = false;
+					MemoryRange<u8> extVal = MemoryRange.allocate<u8>(0);
+					if (ef.length == 3) {
+						critical = ef[1].asBool();
+						if (!critical) {
+							throw FormatError("non-canonical explicit critical=FALSE in DER X.509 extension");
+						}
+						extVal = ef[2].asOctetString();
+					} else {
+						extVal = ef[1].asOctetString();
+					}
+					X509Oid? extOid = x509OidFromString(extOidStr);
+					if (extOid == X509Oid.ExtBasicConstraints) {
+						hasBc = true;
+						Asn1Element bcSeq = Asn1.parseExact(extVal);
+						bcSeq.expectTag(ASN1_TAG_SEQUENCE);
+						Vector<Asn1Element> bcItems = bcSeq.children();
+						if (bcItems.length > 2) {
+							throw FormatError("BasicConstraints has trailing elements");
+						}
+						if (bcItems.length >= 1) {
+							isCa = bcItems[0].asBool();
+							if (!isCa) {
+								throw FormatError("non-canonical explicit cA=FALSE in DER BasicConstraints");
+							}
+						}
+						if (bcItems.length == 2) {
+							if (!isCa) {
+								throw FormatError("BasicConstraints pathLenConstraint forbidden when cA is FALSE");
+							}
+							pathLen = bcItems[1].asNonNegativeI64();
+						}
+					} else if (extOid == X509Oid.ExtKeyUsage) {
+						hasKu = true;
+						Asn1Element kuBit = Asn1.parseExact(extVal);
+						var (unused, payload) = kuBit.asBitStringRaw();
+						if (payload.length == 0) {
+							throw FormatError("empty KeyUsage BIT STRING");
+						}
+						kuDigSig = X509Certificate.bitStringHasBit(payload, unused, X509_KEY_USAGE_DIGITAL_SIG_BIT);
+						kuCertSign = X509Certificate.bitStringHasBit(payload, unused, X509_KEY_USAGE_KEY_CERT_SIGN_BIT);
+					} else if (extOid == X509Oid.ExtExtendedKeyUsage) {
+						hasEku = true;
+						Asn1Element ekuSeq = Asn1.parseExact(extVal);
+						ekuSeq.expectTag(ASN1_TAG_SEQUENCE);
+						Vector<Asn1Element> ekuItems = ekuSeq.children();
+						if (ekuItems.isEmpty) {
+							throw FormatError("empty ExtendedKeyUsage SEQUENCE");
+						}
+						for ekuItem in ekuItems {
+							ekus.push(ekuItem.asOidString());
+						}
+					} else if (extOid == X509Oid.ExtSubjectAltName) {
+						Asn1Element sanSeq = Asn1.parseExact(extVal);
+						sanSeq.expectTag(ASN1_TAG_SEQUENCE);
+						Vector<Asn1Element> sanItems = sanSeq.children();
+						if (sanItems.isEmpty) {
+							throw FormatError("empty SubjectAltName SEQUENCE");
+						}
+						for gn in sanItems {
+							if (gn.tag == ASN1_TAG_CTX2_PRIMITIVE) {
+								for (i64 bi = 0; bi < gn.content.length; bi += 1) {
+									if (gn.content[bi] == 0) {
+										throw FormatError("NUL byte in SAN dNSName");
+									}
+								}
+								sanDns.push(string.fromBytes(gn.content));
+							} else if (gn.tag == ASN1_TAG_CTX7_PRIMITIVE) {
+								if (gn.content.length != X509_SAN_IPV4_BYTES && gn.content.length != X509_SAN_IPV6_BYTES) {
+									throw FormatError("malformed SAN iPAddress byte length (must be 4 or 16)");
+								}
+								sanIps.push(gn.content);
+							}
+						}
+					} else if (extOid == X509Oid.ExtSubjectKeyId) {
+						Asn1Element skiElem = Asn1.parseExact(extVal);
+						ski = skiElem.asOctetString();
+					} else if (extOid == X509Oid.ExtAuthorityKeyId) {
+						Asn1Element akiSeq = Asn1.parseExact(extVal);
+						akiSeq.expectTag(ASN1_TAG_SEQUENCE);
+						for aChild in akiSeq.children() {
+							if (aChild.tag == ASN1_TAG_CTX0_PRIMITIVE) {
+								aki = aChild.content;
+								break;
+							}
+						}
+					} else if (extOid == X509Oid.ExtNameConstraints) {
+						nc = X509NameConstraints.parseDer(extVal);
+					} else if (critical && unsupportedCritOid.isEmpty) {
+						unsupportedCritOid = extOidStr;
+					}
+				}
+			} else {
+				throw FormatError(f"unexpected trailing tag {opt.tag} in X.509 tbsCertificate");
 			}
 		}
-		return cert;
+
+		return X509Certificate(rawDer, tbsSeq.raw, version, issuerElem.raw, subjectElem.raw, canonIssuer, canonSubject, subjectCn, notBefore, notAfter, pubKey, outerAlg, outerSaltLen, sigBytes, hasBc, isCa, pathLen, hasKu, kuDigSig, kuCertSign, hasEku, ekus, sanDns, sanIps, ski, aki, nc, unsupportedCritOid, auxTrust, auxReject);
 	}
 
-	/// Parses the first `CERTIFICATE` PEM block from `pemText`.
+	/// Parses the first `CERTIFICATE` or `TRUSTED CERTIFICATE` PEM block from `pemText`.
 	public static X509Certificate parsePem(string pemText) {
-		return X509Certificate.parseDer(Asn1.decodePemFirst(pemText, "CERTIFICATE"));
+		Vector<PemBlock> blocks = Asn1.decodePemBlocks(pemText);
+		for blk in blocks {
+			if (blk.label == "CERTIFICATE") {
+				return X509Certificate.parseDer(blk.der);
+			}
+			if (blk.label == "TRUSTED CERTIFICATE") {
+				return X509Certificate.parseTrustedDer(blk.der);
+			}
+		}
+		throw FormatError("no CERTIFICATE PEM block found");
 	}
 
-	/// Parses all valid `CERTIFICATE` PEM blocks from a PEM bundle (such as a system root store).
+	/// Parses all supported `CERTIFICATE` and `TRUSTED CERTIFICATE` PEM blocks in `pemText`, skipping unsupported/malformed entries.
 	public static Vector<X509Certificate> parsePemBundle(string pemText) {
-		Vector<PemBlock> blocks = Asn1.decodePemBlocks(pemText, "CERTIFICATE");
+		Vector<PemBlock> blocks = Asn1.decodePemBlocks(pemText);
 		Vector<X509Certificate> out = Vector<X509Certificate>(blocks.length);
 		for blk in blocks {
+			if (blk.label != "CERTIFICATE" && blk.label != "TRUSTED CERTIFICATE") {
+				continue;
+			}
 			try {
-				out.push(X509Certificate.parseDer(blk.der));
-			} catch (FormatError ignored) {}
+				if (blk.label == "TRUSTED CERTIFICATE") {
+					out.push(X509Certificate.parseTrustedDer(blk.der));
+				} else {
+					out.push(X509Certificate.parseDer(blk.der));
+				}
+			} catch (FormatError ignored) {} catch (InvalidKeyError ignored) {} catch (InvalidArgumentError ignored) {}
 		}
 		return out;
 	}
 
-	/// Whether `self.subjectRaw` equals `self.issuerRaw`.
-	public bool isSelfIssued() {
-		return ConstantTime.equals(self.subjectRaw, self.issuerRaw);
-	}
+	/// Whether this certificate is self-issued (`canonicalSubject == canonicalIssuer`).
+	@inline @realtime public bool isSelfIssued { get => self.selfIssuedFlag; }
 
-	/// Whether `unixSeconds` falls within `[notBeforeUnix, notAfterUnix]`.
-	@inline @realtime public bool isValidAt(i64 unixSeconds) {
-		return unixSeconds >= self.notBeforeUnix && unixSeconds <= self.notAfterUnix;
-	}
-
-	/// Whether KeyUsage is either absent or has every bit in `mask` set.
-	@inline @realtime public bool hasKeyUsageBit(u32 mask) {
-		return !self.hasKeyUsage || (self.keyUsageBits & mask) == mask;
-	}
-
-	/// Whether ExtendedKeyUsage is either absent or permits TLS server authentication.
+	/// Whether this certificate permits TLS server authentication (`serverAuth` or `anyExtendedKeyUsage`, respecting OpenSSL aux distrust).
 	public bool allowsServerAuth() {
-		if (!self.hasExtKeyUsage) {
-			return true;
-		}
-		return self.extKeyUsageOids.contains("1.3.6.1.5.5.7.3.1") || self.extKeyUsageOids.contains("2.5.29.37.0");
-	}
-
-	/// Verifies this certificate's TBS signature using `issuer`'s SubjectPublicKeyInfo.
-	public bool verifySignedBy(X509Certificate issuer) {
-		return issuer.publicKey.verifySignature(self.signatureAlg, self.tbsBytes, self.signatureValue);
-	}
-
-	private static MemoryRange<u8>? tryParseIpv4Bytes(string text) {
-		Vector<string> parts = text.split(".");
-		if (parts.length != X509_IPV4_LEN) {
-			return null;
-		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(X509_IPV4_LEN);
-		for (i64 i = 0; i < X509_IPV4_LEN; i += 1) {
-			string p = parts[i];
-			if (p.isEmpty || p.length > 3 || (p.length > 1 && p.byteAt(0) == '0')) {
-				return null;
-			}
-			i64 acc = 0;
-			for (i64 j = 0; j < p.length; j += 1) {
-				u8 ch = p.byteAt(j);
-				if (!Ascii.isDigit(ch)) {
-					return null;
-				}
-				acc = acc * 10 + i64(ch - '0');
-			}
-			if (acc > 255) {
-				return null;
-			}
-			out[i] = u8(acc);
-		}
-		return out;
-	}
-
-	private static bool parseIpv6Side(string side, Vector<u16> dst) {
-		if (side.isEmpty) {
-			return true;
-		}
-		for tok in side.split(":") {
-			if (tok.isEmpty || tok.length > 4) {
-				return false;
-			}
-			i32 acc = 0;
-			for (i64 i = 0; i < tok.length; i += 1) {
-				i32 d = Ascii.hexNibble(tok.byteAt(i));
-				if (d < 0) {
-					return false;
-				}
-				acc = (acc << 4) | d;
-			}
-			dst.push(u16(acc));
-		}
-		return true;
-	}
-
-	private static MemoryRange<u8>? tryParseIpv6Bytes(string text) {
-		if (!text.contains(":")) {
-			return null;
-		}
-		Vector<u16> groups = Vector<u16>();
-		i64 dbl = text.indexOf("::");
-		if (dbl >= 0) {
-			if (text.indexOf("::", dbl + 2) >= 0) {
-				return null;
-			}
-			Vector<u16> left = Vector<u16>();
-			Vector<u16> right = Vector<u16>();
-			if (!X509Certificate.parseIpv6Side(text.slice(0, dbl), left) || !X509Certificate.parseIpv6Side(text.slice(dbl + 2, text.length), right) || left.length + right.length >= 8) {
-				return null;
-			}
-			groups.extend(left);
-			groups.resize(8 - right.length, 0);
-			groups.extend(right);
-		} else if (!X509Certificate.parseIpv6Side(text, groups) || groups.length != 8) {
-			return null;
-		}
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(X509_IPV6_LEN);
-		for (i64 i = 0; i < 8; i += 1) {
-			CodecOps.writeU16BE(out, i * 2, groups[i]);
-		}
-		return out;
-	}
-
-	/// RFC 6125 strict single-label leftmost wildcard matching (case-insensitive ASCII).
-	public static bool matchDnsPattern(string pattern, string host) {
-		string p = pattern.toLowerAscii();
-		string h = host.toLowerAscii();
-		if (p.endsWith(".")) {
-			p = p.slice(0, p.length - 1);
-		}
-		if (h.endsWith(".")) {
-			h = h.slice(0, h.length - 1);
-		}
-		if (p.isEmpty || h.isEmpty) {
+		string sa = x509OidString(X509Oid.EkuServerAuth);
+		string anyEku = x509OidString(X509Oid.EkuAny);
+		if (self.auxRejectOids.contains(sa) || self.auxRejectOids.contains(anyEku)) {
 			return false;
 		}
-		for (i64 i = 0; i < p.length; i += 1) {
-			if (p.byteAt(i) == 0) {
+		if (!self.auxTrustOids.isEmpty && !self.auxTrustOids.contains(sa) && !self.auxTrustOids.contains(anyEku)) {
+			return false;
+		}
+		if (!self.hasExtendedKeyUsage) {
+			return true;
+		}
+		return self.extendedKeyUsages.contains(sa) || self.extendedKeyUsages.contains(anyEku);
+	}
+
+	/// Whether this certificate permits TLS client authentication (`clientAuth` or `anyExtendedKeyUsage`, respecting OpenSSL aux distrust).
+	public bool allowsClientAuth() {
+		string ca = x509OidString(X509Oid.EkuClientAuth);
+		string anyEku = x509OidString(X509Oid.EkuAny);
+		if (self.auxRejectOids.contains(ca) || self.auxRejectOids.contains(anyEku)) {
+			return false;
+		}
+		if (!self.auxTrustOids.isEmpty && !self.auxTrustOids.contains(ca) && !self.auxTrustOids.contains(anyEku)) {
+			return false;
+		}
+		if (!self.hasExtendedKeyUsage) {
+			return true;
+		}
+		return self.extendedKeyUsages.contains(ca) || self.extendedKeyUsages.contains(anyEku);
+	}
+
+	/// RFC 6125 strict DNS hostname and leftmost-label wildcard matcher.
+	public static bool matchDnsPattern(string pattern, string hostname) {
+		return X509NameUtil.matchDnsPattern(pattern, hostname);
+	}
+
+	/// Checks whether this certificate matches DNS `hostname` or IP literal `hostname` per RFC 6125 / RFC 2818.
+	public bool matchesHost(string hostname) {
+		if (hostname.isEmpty) {
+			return false;
+		}
+		for (i64 i = 0; i < hostname.length; i += 1) {
+			if (hostname.byteAt(i) == 0) {
 				return false;
 			}
 		}
-		if (!p.contains("*")) {
-			return p == h;
-		}
-		if (!p.startsWith("*.")) {
-			return false;
-		}
-		string suffix = p.slice(2, p.length);
-		if (suffix.contains("*") || !suffix.contains(".") || suffix.startsWith(".") || suffix.endsWith(".")) {
-			return false;
-		}
-		i64 dot = h.indexOf(".");
-		return dot > 0 && h.slice(dot + 1, h.length) == suffix;
-	}
-
-	/// Checks whether this certificate's SubjectAltName matches `hostname` (DNS name or IPv4/IPv6 literal).
-	public bool matchesHostname(string hostname) {
-		string target = hostname.trim();
-		if (target.isEmpty) {
-			return false;
-		}
-		if (target.startsWith("[") && target.endsWith("]") && target.length > 2) {
-			target = target.slice(1, target.length - 1);
-		}
-		MemoryRange<u8>? ip4 = X509Certificate.tryParseIpv4Bytes(target);
+		MemoryRange<u8>? ip4 = X509NameUtil.tryParseIpv4Bytes(hostname);
 		if (ip4 != null) {
-			for sanIp in self.sanIpBytes {
+			for sanIp in self.sanIpAddresses {
 				if (ConstantTime.equals(sanIp, ip4)) {
 					return true;
 				}
 			}
 			return false;
 		}
-		MemoryRange<u8>? ip6 = X509Certificate.tryParseIpv6Bytes(target);
+		MemoryRange<u8>? ip6 = X509NameUtil.tryParseIpv6Bytes(hostname);
 		if (ip6 != null) {
-			for sanIp in self.sanIpBytes {
+			for sanIp in self.sanIpAddresses {
 				if (ConstantTime.equals(sanIp, ip6)) {
 					return true;
 				}
 			}
 			return false;
 		}
-		for dns in self.sanDnsNames {
-			if (X509Certificate.matchDnsPattern(dns, target)) {
-				return true;
+		if (!self.sanDnsNames.isEmpty || !self.sanIpAddresses.isEmpty) {
+			for san in self.sanDnsNames {
+				if (X509NameUtil.matchDnsPattern(san, hostname)) {
+					return true;
+				}
 			}
+			return false;
+		}
+		if (!self.subjectCommonName.isEmpty) {
+			return X509NameUtil.matchDnsPattern(self.subjectCommonName, hostname);
 		}
 		return false;
-	}
-}
-
-/// Pure-btrc RFC 5280 certificate chain validator.
-public class X509Chain {
-	private static X509VerifyResult? checkValidity(X509Certificate cert, i64 nowUnixSeconds) {
-		if (nowUnixSeconds < cert.notBeforeUnix) {
-			return X509VerifyResult(X509VerifyStatus.NotYetValid, "certificate is not yet valid");
-		}
-		if (nowUnixSeconds > cert.notAfterUnix) {
-			return X509VerifyResult(X509VerifyStatus.Expired, "certificate has expired");
-		}
-		return null;
-	}
-
-	private static X509VerifyResult? checkCaConstraints(X509Certificate caCert, i64 intermediatesBelow, bool isTrustAnchor) {
-		if (caCert.hasBasicConstraints) {
-			if (!caCert.isCa) {
-				return X509VerifyResult(X509VerifyStatus.NotCa, "issuer certificate lacks BasicConstraints cA=true");
-			}
-			i64? limit = caCert.pathLenConstraint;
-			if (limit != null && intermediatesBelow > limit) {
-				return X509VerifyResult(X509VerifyStatus.PathLengthExceeded, "certificate chain exceeds BasicConstraints pathLenConstraint");
-			}
-		} else if (!isTrustAnchor || caCert.version >= 3) {
-			return X509VerifyResult(X509VerifyStatus.NotCa, "v3 CA certificate missing BasicConstraints extension");
-		}
-		if (!caCert.hasKeyUsageBit(X509_KU_KEY_CERT_SIGN)) {
-			return X509VerifyResult(X509VerifyStatus.KeyUsageViolation, "CA certificate KeyUsage lacks keyCertSign");
-		}
-		return null;
-	}
-
-	/// Verifies `chain` (`chain[0]` = leaf, optional intermediates) against `trustedRoots` at `nowUnixSeconds`.
-	public static X509VerifyResult verify(Vector<X509Certificate> chain, Vector<X509Certificate> trustedRoots, string hostname, i64 nowUnixSeconds, bool requireServerAuth = true) {
-		if (chain.isEmpty) {
-			return X509VerifyResult(X509VerifyStatus.EmptyChain, "peer presented an empty certificate chain");
-		}
-		X509Certificate leaf = chain[0];
-		X509VerifyResult? leafTimeErr = X509Chain.checkValidity(leaf, nowUnixSeconds);
-		if (leafTimeErr != null) {
-			return leafTimeErr;
-		}
-		if (!hostname.isEmpty && !leaf.matchesHostname(hostname)) {
-			return X509VerifyResult(X509VerifyStatus.HostnameMismatch, f"certificate SAN does not match '{hostname}'");
-		}
-		if (requireServerAuth && !leaf.allowsServerAuth()) {
-			return X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, "leaf certificate EKU does not permit serverAuth");
-		}
-		if (leaf.hasKeyUsage && !leaf.hasKeyUsageBit(X509_KU_DIGITAL_SIGNATURE)) {
-			return X509VerifyResult(X509VerifyStatus.KeyUsageViolation, "leaf certificate KeyUsage lacks digitalSignature");
-		}
-		for root in trustedRoots {
-			if (ConstantTime.equals(leaf.rawDer, root.rawDer)) {
-				if (leaf.isSelfIssued() && !leaf.verifySignedBy(leaf)) {
-					return X509VerifyResult(X509VerifyStatus.BadSignature, "pinned self-signed leaf failed signature verification");
-				}
-				return X509VerifyResult(X509VerifyStatus.Valid, "verified against pinned root");
-			}
-		}
-		X509Certificate current = leaf;
-		i64 intermediatesBelow = 0;
-		bool sawSignatureFailure = false;
-		for (i64 depth = 0; depth < X509_MAX_CHAIN_DEPTH; depth += 1) {
-			for root in trustedRoots {
-				if (!ConstantTime.equals(current.issuerRaw, root.subjectRaw) || current.signatureAlg == X509SignatureAlg.Unsupported || root.publicKey.kind == X509PublicKeyKind.Unsupported) {
-					continue;
-				}
-				if (!current.verifySignedBy(root)) {
-					sawSignatureFailure = true;
-					continue;
-				}
-				X509VerifyResult? rootTimeErr = X509Chain.checkValidity(root, nowUnixSeconds);
-				if (rootTimeErr != null) {
-					return rootTimeErr;
-				}
-				X509VerifyResult? rootCaErr = X509Chain.checkCaConstraints(root, intermediatesBelow, true);
-				if (rootCaErr != null) {
-					return rootCaErr;
-				}
-				return X509VerifyResult(X509VerifyStatus.Valid, "verified certificate chain to trust anchor");
-			}
-			X509Certificate? nextIssuer = null;
-			for (i64 i = 1; i < chain.length; i += 1) {
-				X509Certificate cand = chain[i];
-				if (ConstantTime.equals(cand.rawDer, current.rawDer) || !ConstantTime.equals(current.issuerRaw, cand.subjectRaw)) {
-					continue;
-				}
-				if (current.signatureAlg == X509SignatureAlg.Unsupported || cand.publicKey.kind == X509PublicKeyKind.Unsupported) {
-					return X509VerifyResult(X509VerifyStatus.UnsupportedAlgorithm, "unsupported signature or public key algorithm in chain");
-				}
-				if (!current.verifySignedBy(cand)) {
-					return X509VerifyResult(X509VerifyStatus.BadSignature, "certificate signature verification failed");
-				}
-				X509VerifyResult? intTimeErr = X509Chain.checkValidity(cand, nowUnixSeconds);
-				if (intTimeErr != null) {
-					return intTimeErr;
-				}
-				X509VerifyResult? intCaErr = X509Chain.checkCaConstraints(cand, intermediatesBelow, false);
-				if (intCaErr != null) {
-					return intCaErr;
-				}
-				nextIssuer = cand;
-				break;
-			}
-			if (nextIssuer == null) {
-				if (sawSignatureFailure) {
-					return X509VerifyResult(X509VerifyStatus.BadSignature, "certificate signature failed against candidate root CA");
-				}
-				return X509VerifyResult(X509VerifyStatus.UntrustedRoot, "certificate issuer chain does not terminate in a trusted root CA");
-			}
-			current = nextIssuer;
-			intermediatesBelow += 1;
-		}
-		return X509VerifyResult(X509VerifyStatus.PathLengthExceeded, "certificate chain exceeds maximum depth");
 	}
 }

@@ -5,6 +5,7 @@ import Library.Crypto.ConstantTime;
 import Library.Crypto.ECDH;
 import Library.Crypto.Errors;
 import Library.Crypto.HMAC;
+import Library.Crypto.P384;
 import Library.Crypto.SHA256;
 
 /// NIST P-256 ECDSA over SHA-256 with RFC 6979 deterministic `k` (never reuses nonces).
@@ -137,9 +138,9 @@ public class ECDSA {
 		return ECDSA.signP256Hash(privateKey, SHA256.hash(message));
 	}
 
-	/// Verifies a 64-byte raw `r || s` ECDSA P-256 signature over a 32-byte SHA-256 digest `hash32`.
-	public static bool verifyP256Hash(MemoryRange<u8> publicKey, MemoryRange<u8> hash32, MemoryRange<u8> signature) {
-		if (publicKey.length != 65 || hash32.length != 32 || signature.length != 64) {
+	/// Verifies a 64-byte raw `r || s` ECDSA P-256 signature over an arbitrary digest (FIPS 186-4 left-truncation to 256 bits).
+	public static bool verifyP256Digest(MemoryRange<u8> publicKey, MemoryRange<u8> digestBytes, MemoryRange<u8> signature) {
+		if (publicKey.length != 65 || digestBytes.length == 0 || signature.length != 64) {
 			return false;
 		}
 		P256Point q = P256Point.infinity();
@@ -154,7 +155,8 @@ public class ECDSA {
 		if (r.isZero || r >= n || s.isZero || s >= n) {
 			return false;
 		}
-		BigInt z = BigInt.fromBigEndian(hash32) % n;
+		MemoryRange<u8> zBytes = digestBytes.length > 32 ? digestBytes.slice(0, 32) : digestBytes;
+		BigInt z = BigInt.fromBigEndian(zBytes) % n;
 		BigInt w = s.modPow(n - BigInt.fromU64(2), n);
 		BigInt u1 = z.modMul(w, n);
 		BigInt u2 = r.modMul(w, n);
@@ -167,8 +169,41 @@ public class ECDSA {
 		return px % n == r;
 	}
 
+	/// Verifies a 64-byte raw `r || s` ECDSA P-256 signature over a 32-byte SHA-256 digest `hash32`.
+	public static bool verifyP256Hash(MemoryRange<u8> publicKey, MemoryRange<u8> hash32, MemoryRange<u8> signature) {
+		if (hash32.length != 32) {
+			return false;
+		}
+		return ECDSA.verifyP256Digest(publicKey, hash32, signature);
+	}
+
 	/// Verifies a 64-byte raw `r || s` ECDSA P-256 signature over `message` (hashed with SHA-256).
 	public static bool verifyP256(MemoryRange<u8> publicKey, MemoryRange<u8> message, MemoryRange<u8> signature) {
 		return ECDSA.verifyP256Hash(publicKey, SHA256.hash(message), signature);
+	}
+
+	/// Signs a precomputed 48-byte SHA-384 digest `hash48` with 48-byte P-384 `privateKey`, returning 96-byte `r || s`.
+	public static MemoryRange<u8> signP384Hash(MemoryRange<u8> privateKey, MemoryRange<u8> hash48) {
+		return P384.signHash(privateKey, hash48);
+	}
+
+	/// Signs `message` (hashed with SHA-384) under 48-byte P-384 `privateKey`, returning 96-byte `r || s`.
+	public static MemoryRange<u8> signP384(MemoryRange<u8> privateKey, MemoryRange<u8> message) {
+		return P384.sign(privateKey, message);
+	}
+
+	/// Verifies a 96-byte raw `r || s` ECDSA P-384 signature over an arbitrary digest (FIPS 186-4 left-truncation to 384 bits).
+	public static bool verifyP384Digest(MemoryRange<u8> publicKey, MemoryRange<u8> digestBytes, MemoryRange<u8> signature) {
+		return P384.verifyDigest(publicKey, digestBytes, signature);
+	}
+
+	/// Verifies a 96-byte raw `r || s` ECDSA P-384 signature over a 48-byte SHA-384 digest `hash48`.
+	public static bool verifyP384Hash(MemoryRange<u8> publicKey, MemoryRange<u8> hash48, MemoryRange<u8> signature) {
+		return P384.verifyHash(publicKey, hash48, signature);
+	}
+
+	/// Verifies a 96-byte raw `r || s` ECDSA P-384 signature over `message` (hashed with SHA-384).
+	public static bool verifyP384(MemoryRange<u8> publicKey, MemoryRange<u8> message, MemoryRange<u8> signature) {
+		return P384.verify(publicKey, message, signature);
 	}
 }

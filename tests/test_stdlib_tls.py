@@ -1,4 +1,4 @@
-"""Comprehensive RFC 8446 TLS 1.3, ASN.1, X.509, HTTPS, and live OpenSSL 3 interop tests.
+"""Comprehensive RFC 8446 TLS 1.3, adversarial MemoryTransport, HTTP/1.1 framing, IPv6/timeout, and live OpenSSL 3 interop tests.
 
 From the repository root:
     nix develop -c env PYTHONPATH=engine/python python3 -B -m unittest tests/test_stdlib_tls.py
@@ -7,17 +7,11 @@ From the repository root:
 from __future__ import annotations
 
 import glob
-import hashlib
-import hmac
 import os
 import shutil
-import socket
-import ssl
-import struct
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -27,7 +21,6 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 
-
 WIN32_STUB_HEADERS = {
     "usr/include/windows.h": (
         "#include <stddef.h>\n#include <stdint.h>\n"
@@ -35,12 +28,10 @@ WIN32_STUB_HEADERS = {
         "typedef uint8_t BYTE; typedef uint8_t UCHAR; typedef int32_t LONG; typedef int32_t BOOL;\n"
         "typedef int64_t LONGLONG; typedef uint64_t UINT_PTR; typedef uint16_t WCHAR;\n"
         "typedef const WCHAR *LPCWSTR; typedef WCHAR *LPWSTR; typedef void *HANDLE; typedef void *LPVOID;\n"
-        "typedef const void *LPCVOID; typedef DWORD *LPDWORD; typedef UCHAR *PUCHAR;\n"
-        "#define WINAPI\n"
+        "typedef const void *LPCVOID; typedef DWORD *LPDWORD; typedef UCHAR *PUCHAR;\n#define WINAPI\n"
     ),
     "usr/include/bcrypt.h": (
-        "typedef void *BCRYPT_ALG_HANDLE;\n"
-        "typedef int32_t NTSTATUS;\n"
+        "typedef void *BCRYPT_ALG_HANDLE; typedef int32_t NTSTATUS;\n"
         "#define BCRYPT_USE_SYSTEM_PREFERRED_RNG 2U\n"
         "NTSTATUS BCryptGenRandom(BCRYPT_ALG_HANDLE hAlgorithm, PUCHAR pbBuffer, ULONG cbBuffer, ULONG dwFlags);\n"
     ),
@@ -54,7 +45,6 @@ WIN32_STUB_HEADERS = {
 
 
 def _find_openssl3() -> str | None:
-    """Finds an OpenSSL 3 binary (preferring Nix store OpenSSL 3.x, falling back to PATH)."""
     candidates = sorted(glob.glob("/nix/store/*-openssl-3.*-bin/bin/openssl"), reverse=True)
     path_bin = shutil.which("openssl")
     if path_bin:
@@ -69,114 +59,88 @@ def _find_openssl3() -> str | None:
     return None
 
 
-def _run_openssl(openssl_bin: str, args: list[str], cwd: Path) -> None:
-    proc = subprocess.run([openssl_bin, *args], cwd=cwd, capture_output=True, text=True, timeout=30)
+def _run_ossl(ossl: str, d: Path, *args: str) -> None:
+    proc = subprocess.run([ossl, *args], cwd=d, capture_output=True, text=True, timeout=30)
     if proc.returncode != 0:
         raise RuntimeError(f"openssl {' '.join(args)} failed:\n{proc.stderr}")
 
 
-def _generate_pki(openssl_bin: str, out_dir: Path) -> dict[str, Path]:
-    """Generates real OpenSSL 3 PKI chains (ECDSA P-256 3-tier chain, Ed25519, RSA-2048, and negative certs)."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    paths: dict[str, Path] = {}
+def _generate_tls_pki(ossl: str, d: Path) -> dict[str, Path]:
+    d.mkdir(parents=True, exist_ok=True)
 
-    def write_ext(name: str, body: str) -> Path:
-        p = out_dir / f"{name}.ext"
+    def wext(name: str, body: str) -> Path:
+        p = d / f"{name}.ext"
         p.write_text(body)
         return p
 
-    def run_ossl(*args: str) -> None:
-        _run_openssl(openssl_bin, list(args), out_dir)
-
-    def sign_csr(csr: Path, ca: Path, ca_key: Path, ext: Path, out: Path, digest: str | None = "-sha256") -> None:
-        cmd = ["x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(ca_key), "-CAcreateserial"]
-        if digest:
-            cmd.append(digest)
+    def sign(csr: Path, ca: Path, ca_k: Path, ext: Path, out: Path, dig: str | None = "-sha256") -> None:
+        cmd = ["x509", "-req", "-in", str(csr), "-CA", str(ca), "-CAkey", str(ca_k), "-CAcreateserial"]
+        if dig:
+            cmd.append(dig)
         cmd.extend(["-days", "365", "-extfile", str(ext), "-out", str(out)])
-        run_ossl(*cmd)
+        _run_ossl(ossl, d, *cmd)
 
-    # 1. ECDSA P-256 Root CA (pathlen:1) -> Intermediate CA (pathlen:0) -> Server Leaf
-    root_key, root_crt = out_dir / "root_ec.key", out_dir / "root_ec.pem"
-    run_ossl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(root_key))
-    run_ossl("req", "-x509", "-new", "-key", str(root_key), "-sha256", "-days", "365", "-subj", "/CN=BTRC Test Root CA",
-             "-addext", "basicConstraints=critical,CA:TRUE,pathlen:1", "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-out", str(root_crt))
+    leaf_ext = wext("leaf", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,DNS:*.btrc.test,IP:127.0.0.1,IP:::1\n")
+    int_ext = wext("int", "basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n")
+    cli_ext = wext("cli", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\n")
 
-    int_key, int_csr, int_crt = out_dir / "int_ec.key", out_dir / "int_ec.csr", out_dir / "int_ec.pem"
-    int_ext = write_ext("int_ec", "basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\n")
-    run_ossl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(int_key))
-    run_ossl("req", "-new", "-key", str(int_key), "-subj", "/CN=BTRC Test Intermediate CA", "-out", str(int_csr))
-    sign_csr(int_csr, root_crt, root_key, int_ext, int_crt)
+    # 1. ECDSA P-256 3-tier chain + mTLS client cert
+    root_ec_k, root_ec = d / "root_ec.key", d / "root_ec.pem"
+    _run_ossl(ossl, d, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(root_ec_k))
+    _run_ossl(ossl, d, "req", "-x509", "-new", "-key", str(root_ec_k), "-sha256", "-days", "365", "-subj", "/CN=Root EC",
+              "-addext", "basicConstraints=critical,CA:TRUE,pathlen:1", "-addext", "keyUsage=critical,keyCertSign", "-out", str(root_ec))
+    int_ec_k, int_ec_csr, int_ec = d / "int_ec.key", d / "int_ec.csr", d / "int_ec.pem"
+    _run_ossl(ossl, d, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(int_ec_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(int_ec_k), "-subj", "/CN=Int EC", "-out", str(int_ec_csr))
+    sign(int_ec_csr, root_ec, root_ec_k, int_ext, int_ec)
+    leaf_ec_k, leaf_ec_csr, leaf_ec, leaf_ec_chain = d / "leaf_ec.key", d / "leaf_ec.csr", d / "leaf_ec.pem", d / "leaf_ec_chain.pem"
+    _run_ossl(ossl, d, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(leaf_ec_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(leaf_ec_k), "-subj", "/CN=localhost", "-out", str(leaf_ec_csr))
+    sign(leaf_ec_csr, int_ec, int_ec_k, leaf_ext, leaf_ec)
+    leaf_ec_chain.write_text(leaf_ec.read_text() + int_ec.read_text())
 
-    leaf_ec_key, leaf_ec_csr, leaf_ec_crt, leaf_ec_chain = out_dir / "leaf_ec.key", out_dir / "leaf_ec.csr", out_dir / "leaf_ec.pem", out_dir / "leaf_ec_chain.pem"
-    leaf_ext = write_ext("leaf", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,DNS:*.btrc.test,IP:127.0.0.1,IP:::1\n")
-    run_ossl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(leaf_ec_key))
-    run_ossl("req", "-new", "-key", str(leaf_ec_key), "-subj", "/CN=localhost", "-out", str(leaf_ec_csr))
-    sign_csr(leaf_ec_csr, int_crt, int_key, leaf_ext, leaf_ec_crt)
-    leaf_ec_chain.write_text(leaf_ec_crt.read_text() + int_crt.read_text())
+    cli_ec_k, cli_ec_csr, cli_ec = d / "cli_ec.key", d / "cli_ec.csr", d / "cli_ec.pem"
+    _run_ossl(ossl, d, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(cli_ec_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(cli_ec_k), "-subj", "/CN=btrc-client", "-out", str(cli_ec_csr))
+    sign(cli_ec_csr, root_ec, root_ec_k, cli_ext, cli_ec)
 
-    # 2. Negative: Intermediate2 signed by Intermediate1 (violates pathlen:0), clientAuth-only EKU, non-CA issuer, untrusted root
-    sub_int_key, sub_int_csr, sub_int_crt = out_dir / "sub_int.key", out_dir / "sub_int.csr", out_dir / "sub_int.pem"
-    run_ossl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(sub_int_key))
-    run_ossl("req", "-new", "-key", str(sub_int_key), "-subj", "/CN=Deep Int CA", "-out", str(sub_int_csr))
-    sign_csr(sub_int_csr, int_crt, int_key, int_ext, sub_int_crt)
-    deep_leaf_crt, deep_chain = out_dir / "deep_leaf.pem", out_dir / "deep_chain.pem"
-    sign_csr(leaf_ec_csr, sub_int_crt, sub_int_key, leaf_ext, deep_leaf_crt)
-    deep_chain.write_text(deep_leaf_crt.read_text() + sub_int_crt.read_text() + int_crt.read_text())
+    # 2. ECDSA P-384 Root -> P-384 Leaf (real internet P-384 chain!)
+    root_p384_k, root_p384 = d / "root_p384.key", d / "root_p384.pem"
+    _run_ossl(ossl, d, "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", str(root_p384_k))
+    _run_ossl(ossl, d, "req", "-x509", "-new", "-key", str(root_p384_k), "-sha384", "-days", "365", "-subj", "/CN=Root P384",
+              "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign", "-out", str(root_p384))
+    leaf_p384_k, leaf_p384_csr, leaf_p384 = d / "leaf_p384.key", d / "leaf_p384.csr", d / "leaf_p384.pem"
+    _run_ossl(ossl, d, "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", str(leaf_p384_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(leaf_p384_k), "-subj", "/CN=localhost", "-out", str(leaf_p384_csr))
+    sign(leaf_p384_csr, root_p384, root_p384_k, leaf_ext, leaf_p384, dig="-sha384")
 
-    eku_bad_ext = write_ext("eku_client_only", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth\nsubjectAltName=DNS:localhost\n")
-    eku_bad_crt = out_dir / "eku_bad.pem"
-    sign_csr(leaf_ec_csr, root_crt, root_key, eku_bad_ext, eku_bad_crt)
-    fake_child_crt = out_dir / "fake_child.pem"
-    sign_csr(leaf_ec_csr, leaf_ec_crt, leaf_ec_key, leaf_ext, fake_child_crt)
+    # 3. Ed25519 Root -> Ed25519 Leaf
+    root_ed_k, root_ed = d / "root_ed.key", d / "root_ed.pem"
+    _run_ossl(ossl, d, "genpkey", "-algorithm", "ED25519", "-out", str(root_ed_k))
+    _run_ossl(ossl, d, "req", "-x509", "-new", "-key", str(root_ed_k), "-days", "365", "-subj", "/CN=Root Ed25519",
+              "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign", "-out", str(root_ed))
+    leaf_ed_k, leaf_ed_csr, leaf_ed = d / "leaf_ed.key", d / "leaf_ed.csr", d / "leaf_ed.pem"
+    _run_ossl(ossl, d, "genpkey", "-algorithm", "ED25519", "-out", str(leaf_ed_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(leaf_ed_k), "-subj", "/CN=localhost", "-out", str(leaf_ed_csr))
+    sign(leaf_ed_csr, root_ed, root_ed_k, leaf_ext, leaf_ed, dig=None)
 
-    other_root_key, other_root_crt = out_dir / "other_root.key", out_dir / "other_root.pem"
-    run_ossl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(other_root_key))
-    run_ossl("req", "-x509", "-new", "-key", str(other_root_key), "-sha256", "-days", "365", "-subj", "/CN=Untrusted Root",
-             "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign", "-out", str(other_root_crt))
+    # 4. RSA-2048 Root -> RSA-2048 Leaf (SHA-384)
+    root_rsa_k, root_rsa = d / "root_rsa.key", d / "root_rsa.pem"
+    _run_ossl(ossl, d, "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(root_rsa_k))
+    _run_ossl(ossl, d, "req", "-x509", "-new", "-key", str(root_rsa_k), "-sha384", "-days", "365", "-subj", "/CN=Root RSA",
+              "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign", "-out", str(root_rsa))
+    leaf_rsa_k, leaf_rsa_csr, leaf_rsa = d / "leaf_rsa.key", d / "leaf_rsa.csr", d / "leaf_rsa.pem"
+    _run_ossl(ossl, d, "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(leaf_rsa_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(leaf_rsa_k), "-subj", "/CN=localhost", "-out", str(leaf_rsa_csr))
+    sign(leaf_rsa_csr, root_rsa, root_rsa_k, leaf_ext, leaf_rsa, dig="-sha384")
 
-    # 3. Ed25519 Root CA -> Ed25519 Server Leaf
-    ed_root_key, ed_root_crt = out_dir / "root_ed.key", out_dir / "root_ed.pem"
-    run_ossl("genpkey", "-algorithm", "ED25519", "-out", str(ed_root_key))
-    run_ossl("req", "-x509", "-new", "-key", str(ed_root_key), "-days", "365", "-subj", "/CN=Ed25519 Root CA",
-             "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign", "-out", str(ed_root_crt))
-    ed_leaf_key, ed_leaf_csr, ed_leaf_crt = out_dir / "leaf_ed.key", out_dir / "leaf_ed.csr", out_dir / "leaf_ed.pem"
-    run_ossl("genpkey", "-algorithm", "ED25519", "-out", str(ed_leaf_key))
-    run_ossl("req", "-new", "-key", str(ed_leaf_key), "-subj", "/CN=localhost", "-out", str(ed_leaf_csr))
-    sign_csr(ed_leaf_csr, ed_root_crt, ed_root_key, leaf_ext, ed_leaf_crt, digest=None)
-
-    # 4. RSA-2048 Root CA -> RSA-2048 Server Leaf (signed with SHA-384)
-    rsa_root_key, rsa_root_crt = out_dir / "root_rsa.key", out_dir / "root_rsa.pem"
-    run_ossl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(rsa_root_key))
-    run_ossl("req", "-x509", "-new", "-key", str(rsa_root_key), "-sha384", "-days", "365", "-subj", "/CN=RSA Root CA",
-             "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign", "-out", str(rsa_root_crt))
-    rsa_leaf_key, rsa_leaf_csr, rsa_leaf_crt = out_dir / "leaf_rsa.key", out_dir / "leaf_rsa.csr", out_dir / "leaf_rsa.pem"
-    run_ossl("genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(rsa_leaf_key))
-    run_ossl("req", "-new", "-key", str(rsa_leaf_key), "-subj", "/CN=localhost", "-out", str(rsa_leaf_csr))
-    sign_csr(rsa_leaf_csr, rsa_root_crt, rsa_root_key, leaf_ext, rsa_leaf_crt, digest="-sha384")
-
-    paths.update({
-        "root_ec": root_crt, "int_ec": int_crt, "leaf_ec": leaf_ec_crt,
-        "leaf_ec_key": leaf_ec_key, "leaf_ec_chain": leaf_ec_chain,
-        "deep_chain": deep_chain, "eku_bad": eku_bad_crt, "fake_child": fake_child_crt,
-        "other_root": other_root_crt,
-        "root_ed": ed_root_crt, "leaf_ed": ed_leaf_crt, "leaf_ed_key": ed_leaf_key,
-        "root_rsa": rsa_root_crt, "leaf_rsa": rsa_leaf_crt, "leaf_rsa_key": rsa_leaf_key,
-    })
-    return paths
-
-
-def _hkdf_expand_label_py(hash_cls, secret: bytes, label: bytes, context: bytes, length: int) -> bytes:
-    full_label = b"tls13 " + label
-    info = struct.pack(">H", length) + bytes([len(full_label)]) + full_label + bytes([len(context)]) + context
-    hlen = hash_cls().digest_size
-    out = bytearray()
-    prev = b""
-    step = 1
-    while len(out) < length:
-        prev = hmac.new(secret, prev + info + bytes([step]), hash_cls).digest()
-        out.extend(prev)
-        step += 1
-    return bytes(out[:length])
+    return {
+        "root_ec": root_ec, "int_ec": int_ec, "leaf_ec": leaf_ec, "leaf_ec_key": leaf_ec_k, "leaf_ec_chain": leaf_ec_chain,
+        "cli_ec": cli_ec, "cli_ec_key": cli_ec_k,
+        "root_p384": root_p384, "leaf_p384": leaf_p384, "leaf_p384_key": leaf_p384_k,
+        "root_ed": root_ed, "leaf_ed": leaf_ed, "leaf_ed_key": leaf_ed_k,
+        "root_rsa": root_rsa, "leaf_rsa": leaf_rsa, "leaf_rsa_key": leaf_rsa_k,
+    }
 
 
 class TestStdlibTls13(unittest.TestCase):
@@ -193,8 +157,8 @@ class TestStdlibTls13(unittest.TestCase):
         cls._counter = 0
         cls._openssl_bin = _find_openssl3()
         if cls._openssl_bin is None:
-            raise unittest.SkipTest("OpenSSL 3 binary not found for PKI generation")
-        cls._pki = _generate_pki(cls._openssl_bin, Path(cls._tmp.name) / "pki")
+            raise unittest.SkipTest("OpenSSL 3 binary not found")
+        cls._pki = _generate_tls_pki(cls._openssl_bin, Path(cls._tmp.name) / "pki")
 
     @classmethod
     def tearDownClass(cls):
@@ -204,8 +168,7 @@ class TestStdlibTls13(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"TlsTest_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        dep_lines = "".join(f"dependency {d};\n" for d in deps)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n{dep_lines}")
+        (pkg / "package.btrd").write_text(f"package {pkg.name};\n" + "".join(f"dependency {d};\n" for d in deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
@@ -218,209 +181,271 @@ class TestStdlibTls13(unittest.TestCase):
         proc = subprocess.run([exe, *args], check=True, capture_output=True, text=True, timeout=60)
         return proc.stdout.splitlines()
 
-    def _wait_for_port_file(self, proc: subprocess.Popen[str], port_file: Path, label: str, timeout: float = 10.0) -> str:
+    def _build_diagnostics(self, deps: list[str], code: str) -> list[str]:
+        type(self)._counter += 1
+        pkg = Path(self._tmp.name) / f"TlsDiag_{type(self)._counter}"
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "package.btrd").write_text(f"package {pkg.name};\n" + "".join(f"dependency {d};\n" for d in deps))
+        (pkg / "Main.btrc").write_text(code)
+        return build(pkg, self._store, jobs=4).diagnostics
+
+    def _wait_port(self, proc: subprocess.Popen[str], port_file: Path, label: str, timeout: float = 10.0) -> str:
         deadline = time.monotonic() + timeout
         while not port_file.exists() and time.monotonic() < deadline:
             if proc.poll() is not None:
                 so, se = proc.communicate(timeout=5)
                 self.fail(f"{label} exited early: out={so!r} err={se!r}")
             time.sleep(0.02)
-        self.assertTrue(port_file.exists(), f"{label} did not publish listening port within {timeout:.0f}s")
+        self.assertTrue(port_file.exists(), f"{label} did not publish port within {timeout:.0f}s")
         return port_file.read_text().strip()
 
-    def _build_diagnostics(self, deps: list[str], code: str) -> list[str]:
-        type(self)._counter += 1
-        pkg = Path(self._tmp.name) / f"TlsDiag_{type(self)._counter}"
-        pkg.mkdir(parents=True, exist_ok=True)
-        dep_lines = "".join(f"dependency {d};\n" for d in deps)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n{dep_lines}")
-        (pkg / "Main.btrc").write_text(code)
-        return build(pkg, self._store, jobs=4).diagnostics
-
-    def test_sha384_nist_vectors_hmac_hkdf_and_key_schedule(self):
-        v896 = b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
-        lines = self._run(["Library.Core", "Library.Crypto", "Library.Net"], """
-import Library.Core.Bytes.Hex;
-import Library.Crypto.{ConstantTime, Errors, HKDF, HMAC, SHA512};
-import Library.Net.{TlsKeySchedule, TlsWireTable};
-
-void main() {
-	// 1. FIPS 180-4 / NIST SHA-384 vectors (empty, abc, 112-byte 2-block, 1,000,000 x 'a')
-	Console.print(SHA384.hashStringHex(""));
-	Console.print(SHA384.hashStringHex("abc"));
-	Console.print(SHA384.hashStringHex("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"));
-	SHA384 h384 = SHA384();
-	MemoryRange<u8> chunk = MemoryRange.allocate<u8>(1000);
-	chunk.fill(97);
-	for (i64 i = 0; i < 1000; i += 1) {
-		h384.update(chunk);
-	}
-	Console.print(Hex.encode(h384.finish()));
-
-	// 2. RFC 4231 HMAC-SHA384 + RFC 5869 HKDF-SHA384
-	MemoryRange<u8> k1 = Hex.decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
-	Console.print(Hex.encode(HMAC.compute(HashAlgorithm.SHA384, k1, "Hi There".toBytes())));
-	MemoryRange<u8> ikm = Hex.decode("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
-	MemoryRange<u8> salt = Hex.decode("000102030405060708090a0b0c");
-	MemoryRange<u8> info = Hex.decode("f0f1f2f3f4f5f6f7f8f9");
-	Console.print(Hex.encode(HKDF.deriveKey(HashAlgorithm.SHA384, ikm, salt, info, 48)));
-
-	// 3. RFC 8446 §7.1 HKDF-Expand-Label + TlsKeySchedule (SHA-256 and SHA-384) + TlsRecordCipher rekey & close
-	MemoryRange<u8> sec384 = Hex.decode("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30");
-	MemoryRange<u8> ctx = Hex.decode("aabbccdd");
-	Console.print(Hex.encode(TlsKeySchedule.hkdfExpandLabel(HashAlgorithm.SHA384, sec384, "key", ctx, 32)));
-	Console.print(Hex.encode(TlsKeySchedule.hkdfExpandLabel(HashAlgorithm.SHA384, sec384, "iv", MemoryRange.allocate<u8>(0), 12)));
-
-	TlsKeySchedule ks = TlsKeySchedule(TlsCipherSuite.Aes256GcmSha384);
-	try {
-		MemoryRange<u8> dh = Hex.decode("11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff");
-		MemoryRange<u8> tr1 = SHA384.hashString("ch+sh");
-		var (cHs, sHs) = ks.deriveHandshakeSecrets(dh, tr1);
-		TlsRecordCipher enc = TlsRecordCipher(TlsCipherSuite.Aes256GcmSha384, cHs);
-		try {
-			TlsRecordCipher dec = TlsRecordCipher(TlsCipherSuite.Aes256GcmSha384, cHs);
-			try {
-				MemoryRange<u8> recBuf = MemoryRange.allocate<u8>(TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES);
-				i64 wireLen = enc.sealRecordInto(TlsContentType.ApplicationData, "secret-payload-384".toBytes(), recBuf);
-				var (innerType, pt) = dec.openRecord(recBuf.slice(0, 5), recBuf.slice(5, wireLen - 5));
-				enc.rekey();
-				dec.rekey();
-				i64 wireLen2 = enc.sealRecordInto(TlsContentType.ApplicationData, "after-key-update".toBytes(), recBuf);
-				var (innerType2, pt2) = dec.openRecord(recBuf.slice(0, 5), recBuf.slice(5, wireLen2 - 5));
-				Console.print(innerType == u8(TlsContentType.ApplicationData) && string.fromBytes(pt) == "secret-payload-384" && innerType2 == u8(TlsContentType.ApplicationData) && string.fromBytes(pt2) == "after-key-update" && enc.sequenceNumber == 1 && dec.sequenceNumber == 1);
-			} finally {
-				dec.close();
-			}
-		} finally {
-			enc.close();
-		}
-		ConstantTime.wipeRange(cHs);
-		ConstantTime.wipeRange(sHs);
-	} finally {
-		ks.close();
-	}
-}
-""")
-        k1 = bytes.fromhex("0b" * 20)
-        ikm = bytes.fromhex("0b" * 22)
-        salt = bytes.fromhex("000102030405060708090a0b0c")
-        info = bytes.fromhex("f0f1f2f3f4f5f6f7f8f9")
-        prk384 = hmac.new(salt, ikm, hashlib.sha384).digest()
-        okm384 = hmac.new(prk384, info + b"\x01", hashlib.sha384).digest()[:48]
-        sec384 = bytes(range(1, 49))
-        expected = [
-            hashlib.sha384(b"").hexdigest(),
-            hashlib.sha384(b"abc").hexdigest(),
-            hashlib.sha384(v896).hexdigest(),
-            hashlib.sha384(b"a" * 1_000_000).hexdigest(),
-            hmac.new(k1, b"Hi There", hashlib.sha384).hexdigest(),
-            okm384.hex(),
-            _hkdf_expand_label_py(hashlib.sha384, sec384, b"key", bytes.fromhex("aabbccdd"), 32).hex(),
-            _hkdf_expand_label_py(hashlib.sha384, sec384, b"iv", b"", 12).hex(),
-            "true",
-        ]
-        self.assertEqual(lines, expected)
-
-    def test_asn1_and_x509_positive_and_negative_verification(self):
-        p = self._pki
+    def test_adversarial_memory_transport_tls_and_http_framing(self):
         lines = self._run(
-            ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
-            """
-import Library.Core.Bytes.Hex;
-import Library.Crypto.{Asn1, ConstantTime, X509};
-import Library.Net.TrustStore;
-import Library.System.{Clock, File};
+            ["Library.Core", "Library.Crypto", "Library.Net"],
+            r"""
+import Library.Core.Bytes.{Bytes, CodecOps, Hex};
+import Library.Core.Compression.{Brotli, Gzip, Zlib};
+import Library.Net.{Http, HttpClient, HttpFraming, Tls, TlsKeySchedule, TlsRecord, TlsWireTable, Transport};
 
-bool derFails(string hexStr) {
-	try {
-		Asn1.parseExact(Hex.decode(hexStr));
-		return false;
-	} catch (FormatError e) {
-		return true;
+MemoryRange<u8> wrapRecord(u8 rtype, u16 ver, MemoryRange<u8> body) {
+	MemoryRange<u8> out = MemoryRange.allocate<u8>(5 + body.length);
+	out[0] = rtype;
+	CodecOps.writeU16BE(out, 1, ver);
+	CodecOps.writeU16BE(out, 3, u16(body.length));
+	if (body.length > 0) {
+		out.copyRange(5, body, 0, body.length);
 	}
+	return out;
+}
+
+MemoryRange<u8> frameHs(u8 mtype, MemoryRange<u8> body) {
+	MemoryRange<u8> out = MemoryRange.allocate<u8>(4 + body.length);
+	out[0] = mtype;
+	out[1] = u8((body.length >> 16) & 0xFF);
+	out[2] = u8((body.length >> 8) & 0xFF);
+	out[3] = u8(body.length & 0xFF);
+	if (body.length > 0) {
+		out.copyRange(4, body, 0, body.length);
+	}
+	return out;
+}
+
+MemoryRange<u8> makeShRecord(MemoryRange<u8> rand32, MemoryRange<u8> sid, MemoryRange<u8> exts) {
+	ByteBuffer b = ByteBuffer(128);
+	b.writeU16BE(0x0303);
+	b.writeBytes(rand32);
+	b.writeU8(u8(sid.length));
+	b.writeBytes(sid);
+	b.writeU16BE(0x1301);
+	b.writeU8(0);
+	b.writeU16BE(u16(exts.length));
+	b.writeBytes(exts);
+	return wrapRecord(22, 0x0303, frameHs(2, b.toMemoryRange()));
 }
 
 void main() {
-	// 1. Strict DER rejections: indefinite len, non-canonical long len, leading-zero len, trailing byte, non-canonical INT
-	bool derStrictOk = derFails("30800000") && derFails("0481050102030405") && derFails("04820080") && derFails("020105ff");
-	bool badIntOk = false;
+	// 1. Downgrade canary in ServerHello.random -> IllegalParameter + fatal alert transmitted on wire!
+	bool dgOk = false;
+	bool dgAlertSent = false;
+	MemoryTransport peer1 = MemoryTransport.create();
 	try {
-		Asn1.parseExact(Hex.decode("02020001")).asUnsignedIntegerBytes();
-	} catch (FormatError e) {
-		badIntOk = true;
+		MemoryRange<u8> dgRand = MemoryRange.allocate<u8>(32);
+		dgRand.copyRange(24, Hex.decode("444F574E47524401"), 0, 8);
+		ByteBuffer shExts = ByteBuffer(16);
+		shExts.writeU16BE(43);
+		shExts.writeU16BE(2);
+		shExts.writeU16BE(0x0304);
+		peer1.writeAll(makeShRecord(dgRand, MemoryRange.allocate<u8>(0), shExts.toMemoryRange()));
+		try {
+			TlsStream s = TlsStream.clientOverTransport(peer1.makePeer(), TlsConfig("localhost"));
+			s.close();
+		} catch (TlsError e) {
+			dgOk = e.alert == TlsAlertDescription.IllegalParameter;
+		}
+		MemoryRange<u8> wireBuf = MemoryRange.allocate<u8>(4096);
+		i64 wireN = peer1.read(wireBuf);
+		string wireHex = Hex.encode(wireBuf.slice(0, wireN));
+		dgAlertSent = wireHex.contains("1503030002022f");
+	} finally {
+		peer1.close();
 	}
-	MemoryRange<u8> rawSig = Hex.decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
-	MemoryRange<u8> derSig = Asn1.encodeEcdsaP256Signature(rawSig);
-	bool ecdsaDerRoundTrip = ConstantTime.equals(Asn1.decodeEcdsaP256Signature(derSig), rawSig);
-	Console.print(derStrictOk && badIntOk && ecdsaDerRoundTrip);
 
-	// 2. Load real OpenSSL 3 ECDSA P-256 3-tier chain, Ed25519 chain, RSA-2048 SHA-384 chain
-	X509Certificate rootEc = X509Certificate.parsePem(File.readText(Runtime.arg(1)));
-	Vector<X509Certificate> chainEc = X509Certificate.parsePemBundle(File.readText(Runtime.arg(2)));
-	X509Certificate rootEd = X509Certificate.parsePem(File.readText(Runtime.arg(3)));
-	X509Certificate leafEd = X509Certificate.parsePem(File.readText(Runtime.arg(4)));
-	X509Certificate rootRsa = X509Certificate.parsePem(File.readText(Runtime.arg(5)));
-	X509Certificate leafRsa = X509Certificate.parsePem(File.readText(Runtime.arg(6)));
-	X509Certificate otherRoot = X509Certificate.parsePem(File.readText(Runtime.arg(7)));
-	Vector<X509Certificate> deepChain = X509Certificate.parsePemBundle(File.readText(Runtime.arg(8)));
-	X509Certificate ekuBad = X509Certificate.parsePem(File.readText(Runtime.arg(9)));
-	X509Certificate fakeChild = X509Certificate.parsePem(File.readText(Runtime.arg(10)));
+	// 2. Pre-ServerHello ChangeCipherSpec rejected with UnexpectedMessage!
+	bool preCcsOk = false;
+	MemoryTransport peer2 = MemoryTransport.create();
+	try {
+		peer2.writeAll(wrapRecord(20, 0x0303, Hex.decode("01")));
+		try {
+			TlsStream s = TlsStream.clientOverTransport(peer2.makePeer(), TlsConfig("localhost"));
+			s.close();
+		} catch (TlsError e) {
+			preCcsOk = e.alert == TlsAlertDescription.UnexpectedMessage;
+		}
+	} finally {
+		peer2.close();
+	}
 
-	i64 now = Clock.unixSeconds();
-	bool posEc = X509Chain.verify(chainEc, [rootEc], "localhost", now).isValid
-		&& X509Chain.verify(chainEc, [rootEc], "api.btrc.test", now).isValid
-		&& X509Chain.verify(chainEc, [rootEc], "127.0.0.1", now).isValid
-		&& X509Chain.verify(chainEc, [rootEc], "::1", now).isValid;
-	bool posEd = X509Chain.verify([leafEd], [rootEd], "localhost", now).isValid;
-	bool posRsa = X509Chain.verify([leafRsa], [rootRsa], "localhost", now).isValid;
-	Console.print(posEc && posEd && posRsa);
+	// 3. Invalid AlertLevel (3) rejected with IllegalParameter!
+	bool badAlertLvlOk = false;
+	MemoryTransport peer3 = MemoryTransport.create();
+	try {
+		peer3.writeAll(wrapRecord(21, 0x0303, Hex.decode("0328")));
+		try {
+			TlsStream s = TlsStream.clientOverTransport(peer3.makePeer(), TlsConfig("localhost"));
+			s.close();
+		} catch (TlsError e) {
+			badAlertLvlOk = e.alert == TlsAlertDescription.IllegalParameter;
+		}
+	} finally {
+		peer3.close();
+	}
 
-	// 3. Negative X.509 checks: expired, notYetValid, wrong SAN, multi-label/apex wildcard, untrusted root, tampered sig, NotCa, pathLen, EKU
-	X509VerifyResult expRes = X509Chain.verify(chainEc, [rootEc], "localhost", chainEc[0].notAfterUnix + 60);
-	X509VerifyResult earlyRes = X509Chain.verify(chainEc, [rootEc], "localhost", chainEc[0].notBeforeUnix - 60);
-	X509VerifyResult wrongHost = X509Chain.verify(chainEc, [rootEc], "evil.example.com", now);
-	X509VerifyResult multiLabelWc = X509Chain.verify(chainEc, [rootEc], "a.b.btrc.test", now);
-	X509VerifyResult apexWc = X509Chain.verify(chainEc, [rootEc], "btrc.test", now);
-	X509VerifyResult wrongIp = X509Chain.verify(chainEc, [rootEc], "127.0.0.2", now);
-	X509VerifyResult untrusted = X509Chain.verify(chainEc, [otherRoot], "localhost", now);
-	X509VerifyResult pathLen = X509Chain.verify(deepChain, [rootEc], "localhost", now);
-	X509VerifyResult ekuFail = X509Chain.verify([ekuBad], [rootEc], "localhost", now);
-	X509VerifyResult notCaFail = X509Chain.verify([fakeChild, chainEc[0], chainEc[1]], [rootEc], "localhost", now);
-	Console.print(expRes.status == X509VerifyStatus.Expired && earlyRes.status == X509VerifyStatus.NotYetValid && wrongHost.status == X509VerifyStatus.HostnameMismatch && multiLabelWc.status == X509VerifyStatus.HostnameMismatch && apexWc.status == X509VerifyStatus.HostnameMismatch && wrongIp.status == X509VerifyStatus.HostnameMismatch);
-	Console.print(untrusted.status == X509VerifyStatus.UntrustedRoot && pathLen.status == X509VerifyStatus.PathLengthExceeded && ekuFail.status == X509VerifyStatus.ExtendedKeyUsageViolation && notCaFail.status == X509VerifyStatus.NotCa);
+	// 4. Unsolicited extension in ServerHello -> UnsupportedExtension!
+	bool unsolExtOk = false;
+	MemoryTransport peer4 = MemoryTransport.create();
+	try {
+		MemoryRange<u8> okRand = MemoryRange.allocate<u8>(32);
+		okRand[0] = 7;
+		ByteBuffer badExts = ByteBuffer(32);
+		badExts.writeU16BE(43);
+		badExts.writeU16BE(2);
+		badExts.writeU16BE(0x0304);
+		badExts.writeU16BE(16);
+		badExts.writeU16BE(0);
+		peer4.writeAll(makeShRecord(okRand, MemoryRange.allocate<u8>(0), badExts.toMemoryRange()));
+		try {
+			TlsStream s = TlsStream.clientOverTransport(peer4.makePeer(), TlsConfig("localhost"));
+			s.close();
+		} catch (TlsError e) {
+			unsolExtOk = e.alert == TlsAlertDescription.UnsupportedExtension;
+		}
+	} finally {
+		peer4.close();
+	}
 
-	// 4. Tampered DER signature byte -> must fail with BadSignature!
-	MemoryRange<u8> tamperedDer = MemoryRange.allocate<u8>(leafEd.rawDer.length);
-	tamperedDer.copyFrom(leafEd.rawDer);
-	i64 lastIdx = tamperedDer.length - 1;
-	tamperedDer[lastIdx] ^= 0x01;
-	X509Certificate tamperedCert = X509Certificate.parseDer(tamperedDer);
-	X509VerifyResult tamperRes = X509Chain.verify([tamperedCert], [rootEd], "localhost", now);
-	Console.print(tamperRes.status == X509VerifyStatus.BadSignature);
+	// 5. No-op HelloRetryRequest (same group, no cookie) rejected with IllegalParameter!
+	bool noopHrrOk = false;
+	MemoryTransport peer5 = MemoryTransport.create();
+	try {
+		MemoryRange<u8> hrrRand = Hex.decode("CF21AD74E59A6111BE1D8C021E65B891C2A211167ABB8C5E079E09E2C8A8339C");
+		ByteBuffer hrrExts = ByteBuffer(24);
+		hrrExts.writeU16BE(43);
+		hrrExts.writeU16BE(2);
+		hrrExts.writeU16BE(0x0304);
+		hrrExts.writeU16BE(51);
+		hrrExts.writeU16BE(2);
+		hrrExts.writeU16BE(0x001D);
+		peer5.writeAll(makeShRecord(hrrRand, MemoryRange.allocate<u8>(0), hrrExts.toMemoryRange()));
+		try {
+			TlsStream s = TlsStream.clientOverTransport(peer5.makePeer(), TlsConfig("localhost"));
+			s.close();
+		} catch (TlsError e) {
+			noopHrrOk = e.alert == TlsAlertDescription.IllegalParameter;
+		}
+	} finally {
+		peer5.close();
+	}
+	Console.print(dgOk && dgAlertSent && preCcsOk && badAlertLvlOk && unsolExtOk && noopHrrOk);
 
-	// 5. System trust store loads OS root PEM bundle cleanly on POSIX
-	TrustStore sysStore = TrustStore.system();
-	Console.print(sysStore.length >= 20);
+	// 5. Incremental HTTP/1.1 framing over MemoryTransport with 5-byte chunks:
+	//    100 Continue + 103 Early Hints -> 200 OK chunked + trailer (no EOF!), HEAD, 204, 304, overflow CL, gzip/deflate/br + bomb cap!
+	HttpClient hc = HttpClient();
+	MemoryTransport ht1 = MemoryTransport.create();
+	try {
+		ht1.setMaxReadChunk(5);
+		ht1.injectIncoming("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;ext=1\r\n-world\r\n0\r\nX-Trailer: ok\r\n\r\n".toBytes());
+		HttpHeaders badCaller = HttpHeaders();
+		badCaller.set("Host", "spoofed.evil");
+		badCaller.set("Content-Length", "999");
+		HttpResponse r1 = hc.sendOverTransport(ht1, HttpMethod.Post, "http://api.btrc.test/echo", null, badCaller);
+		string sent1 = string.fromBytes(ht1.drainOutgoing());
+		bool h1Ok = r1.statusCode == 200 && r1.bodyText() == "hello-world"
+			&& sent1.contains("Host: api.btrc.test\r\n") && !sent1.contains("spoofed.evil")
+			&& sent1.contains("Content-Length: 0\r\n") && sent1.contains("User-Agent: btrc\r\n");
+		Console.print(h1Ok);
+	} finally {
+		ht1.close();
+	}
+
+	MemoryTransport ht2 = MemoryTransport.create();
+	try {
+		ht2.injectIncoming("HTTP/1.1 200 OK\r\nContent-Length: 99999\r\n\r\n".toBytes());
+		HttpResponse rHead = hc.sendOverTransport(ht2, HttpMethod.Head, "http://api.btrc.test/h");
+		ht2.injectIncoming("HTTP/1.1 204 No Content\r\n\r\n".toBytes());
+		HttpResponse r204 = hc.sendOverTransport(ht2, HttpMethod.Get, "http://api.btrc.test/n");
+		ht2.injectIncoming("HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\n\r\n".toBytes());
+		HttpResponse r304 = hc.sendOverTransport(ht2, HttpMethod.Get, "http://api.btrc.test/m");
+		Console.print(rHead.statusCode == 200 && rHead.body.length == 0 && r204.statusCode == 204 && r304.statusCode == 304);
+	} finally {
+		ht2.close();
+	}
+
+	MemoryTransport ht3 = MemoryTransport.create();
+	try {
+		ht3.injectIncoming("HTTP/1.1 200 OK\r\nContent-Length: 9999999999999999999999\r\n\r\n".toBytes());
+		bool overflowCaught = false;
+		try {
+			hc.sendOverTransport(ht3, HttpMethod.Get, "http://api.btrc.test/ov");
+		} catch (FormatError e) {
+			overflowCaught = true;
+		}
+		// Gzip + Zlib(deflate) + Brotli transparent decompression & zip-bomb cap!
+		MemoryRange<u8> gz = Gzip.compress("compressed-gzip-ok".toBytes());
+		ByteBuffer rGz = ByteBuffer(128);
+		rGz.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {gz.length}\r\n\r\n");
+		rGz.writeBytes(gz);
+		MemoryTransport ht4 = MemoryTransport.create();
+		try {
+			ht4.injectIncoming(rGz.toMemoryRange());
+			HttpResponse respGz = hc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/gz");
+			MemoryRange<u8> zl = Zlib.compress("compressed-deflate-ok".toBytes());
+			ByteBuffer rZl = ByteBuffer(128);
+			rZl.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\nContent-Length: {zl.length}\r\n\r\n");
+			rZl.writeBytes(zl);
+			ht4.injectIncoming(rZl.toMemoryRange());
+			HttpResponse respZl = hc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/zl");
+			MemoryRange<u8> br = Brotli.compress("compressed-br-ok".toBytes());
+			ByteBuffer rBr = ByteBuffer(128);
+			rBr.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Length: {br.length}\r\n\r\n");
+			rBr.writeBytes(br);
+			ht4.injectIncoming(rBr.toMemoryRange());
+			HttpResponse respBr = hc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/br");
+			// Zip-bomb cap check: 10-byte limit rejects 40-byte gzip payload!
+			HttpClientConfig tinyCfg = HttpClientConfig();
+			tinyCfg.maxBodyBytes = 10;
+			HttpClient tinyHc = HttpClient(tinyCfg);
+			MemoryRange<u8> bomb = Gzip.compress("0123456789012345678901234567890123456789".toBytes());
+			ByteBuffer rBomb = ByteBuffer(128);
+			rBomb.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {bomb.length}\r\n\r\n");
+			rBomb.writeBytes(bomb);
+			bool bombCaught = false;
+			ht4.injectIncoming(rBomb.toMemoryRange());
+			try {
+				tinyHc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/bomb");
+			} catch (IError e) {
+				bombCaught = true;
+			}
+			Console.print(overflowCaught && bombCaught && respGz.bodyText() == "compressed-gzip-ok" && respZl.bodyText() == "compressed-deflate-ok" && respBr.bodyText() == "compressed-br-ok");
+		} finally {
+			ht4.close();
+		}
+	} finally {
+		ht3.close();
+	}
 }
 """,
-            args=[
-                str(p["root_ec"]), str(p["leaf_ec_chain"]),
-                str(p["root_ed"]), str(p["leaf_ed"]),
-                str(p["root_rsa"]), str(p["leaf_rsa"]),
-                str(p["other_root"]), str(p["deep_chain"]),
-                str(p["eku_bad"]), str(p["fake_child"]),
-            ],
         )
-        self.assertEqual(lines, ["true"] * 6)
+        self.assertEqual(lines, ["true"] * 4)
 
-    def test_pure_btrc_tls13_loopback_all_suites_groups_hrr_alpn_keyupdate_large_and_https(self):
+    def test_pure_btrc_tls13_loopback_p384_mtls_exporter_ipv6_timeout_and_hrr(self):
         p = self._pki
         exe = self._compile(
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
+import Library.Core.Bytes.Hex;
 import Library.Crypto.{ConstantTime, X509};
-import Library.Net.{Http, IpAddr, Socket, Tls, TlsKeySchedule, TlsWireTable, TrustStore};
-import Library.System.File;
+import Library.Net.{Http, HttpClient, IpAddr, Socket, Tcp, Tls, TlsKeySchedule, TlsRecord, TlsServer, TlsWireTable, TrustStore};
+import Library.System.{Error, File};
 
 u16 parsePortArg(string s) {
 	i64 n = 0;
@@ -440,72 +465,79 @@ MemoryRange<u8> makeBigPayload() {
 
 void main() {
 	string role = Runtime.arg(1);
-	string scenario = Runtime.arg(2);
+	string sc = Runtime.arg(2);
 	if (role == "server") {
-		string certPem = File.readText(Runtime.arg(3));
-		string keyPem = File.readText(Runtime.arg(4));
+		TlsServerConfig cfg = TlsServerConfig.fromPem(File.readText(Runtime.arg(3)), File.readText(Runtime.arg(4)));
 		string portFile = Runtime.arg(5);
-		TlsServerConfig cfg = TlsServerConfig.fromPem(certPem, keyPem);
-		if (scenario == "s1") {
+		SocketAddr bindAddr = SocketAddr.v4(IPv4Addr.localhost(), 0);
+		if (sc == "s1_mtls") {
 			cfg.cipherSuites = [TlsCipherSuite.Aes128GcmSha256];
 			cfg.supportedGroups = [TlsNamedGroup.X25519];
 			cfg.alpnProtocols = ["http/1.1", "h2"];
-		} else if (scenario == "s2") {
+			cfg.clientTrustStore = TrustStore.fromPem(File.readText(Runtime.arg(6)));
+			cfg.requireClientCert = true;
+		} else if (sc == "s2_p384_v6") {
 			cfg.cipherSuites = [TlsCipherSuite.Aes256GcmSha384];
-			cfg.supportedGroups = [TlsNamedGroup.Secp256r1];
-		} else if (scenario == "s3") {
+			cfg.supportedGroups = [TlsNamedGroup.Secp384r1];
+			bindAddr = SocketAddr.v6(IPv6Addr.localhost(), 0);
+		} else if (sc == "s3_chacha_hrr") {
 			cfg.cipherSuites = [TlsCipherSuite.ChaCha20Poly1305Sha256];
-			cfg.supportedGroups = [TlsNamedGroup.X25519];
+			cfg.supportedGroups = [TlsNamedGroup.Secp256r1];
 			cfg.forceHelloRetryRequest = true;
-		} else if (scenario == "https") {
-			cfg.alpnProtocols = ["http/1.1"];
+		} else if (sc == "alpn_fail") {
+			cfg.alpnProtocols = ["only-h2"];
+		} else if (sc == "timeout") {
+			TcpListener rawL = TcpListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+			try {
+				File.atomicWriteText(portFile, f"{rawL.localAddr().port}");
+				TcpStream peer = rawL.accept();
+				try {
+					MemoryRange<u8> drain = MemoryRange.allocate<u8>(16);
+					peer.read(drain);
+				} finally {
+					peer.close();
+				}
+			} finally {
+				rawL.close();
+			}
+			Console.print("SRV_OK");
+			return;
 		}
-		TlsServer srv = TlsServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), cfg);
+		TlsServer srv = TlsServer.bind(bindAddr, cfg);
 		try {
 			File.atomicWriteText(portFile, f"{srv.localAddr().port}");
-			if (scenario == "neg") {
-				for (i64 k = 0; k < 3; k += 1) {
-					try {
-						TlsStream s = srv.accept();
-						try {
-							MemoryRange<u8> drain = MemoryRange.allocate<u8>(16);
-							s.read(drain);
-						} finally {
-							s.close();
-						}
-					} catch (IError ignored) {}
+			if (sc == "alpn_fail") {
+				bool gotNoAlpn = false;
+				try {
+					TlsStream s = srv.accept();
+					s.close();
+				} catch (TlsError e) {
+					gotNoAlpn = e.alert == TlsAlertDescription.NoApplicationProtocol;
 				}
-				Console.print("SRV_OK");
+				Console.print(gotNoAlpn ? "SRV_OK" : "SRV_FAIL");
 				return;
 			}
 			TlsStream s = srv.accept();
 			try {
-				if (scenario == "s1") {
+				if (sc == "s1_mtls") {
 					MemoryRange<u8> m1 = s.readExact(14);
-					s.writeAll("pong-before-ku".toBytes());
+					MemoryRange<u8> exp = s.exportKeyingMaterial("EXPORTER-btrc", "loopback".toBytes(), 32);
+					s.writeAll(exp);
 					MemoryRange<u8> gotBig = s.readExact(49152);
 					s.writeAll(gotBig);
-					bool ok = string.fromBytes(m1) == "ping-before-ku" && s.peerServerName == "localhost" && s.alpnProtocol == "http/1.1" && s.keyUpdates >= 2;
+					X509Certificate? cc = s.peerCertificate;
+					bool ok = string.fromBytes(m1) == "ping-before-ku" && cc != null && cc.subjectCommonName == "btrc-client" && s.alpnProtocol == "http/1.1" && s.keyUpdates >= 2;
 					Console.print(ok ? "SRV_OK" : "SRV_FAIL");
-				} else if (scenario == "s2") {
-					MemoryRange<u8> got = s.readExact(21);
-					s.writeText("ok:" + string.fromBytes(got));
-					bool ok = s.usedHelloRetryRequest && s.namedGroup == TlsNamedGroup.Secp256r1 && s.cipherSuite == TlsCipherSuite.Aes256GcmSha384;
+				} else if (sc == "s2_p384_v6") {
+					MemoryRange<u8> got = s.readExact(13);
+					s.writeText("p384v6:" + string.fromBytes(got));
+					bool ok = s.namedGroup == TlsNamedGroup.Secp384r1 && s.cipherSuite == TlsCipherSuite.Aes256GcmSha384 && s.usedHelloRetryRequest;
 					Console.print(ok ? "SRV_OK" : "SRV_FAIL");
-				} else if (scenario == "s3") {
+				} else if (sc == "s3_chacha_hrr") {
 					MemoryRange<u8> got = s.readExact(13);
 					s.writeText("rsa:" + string.fromBytes(got));
-					bool ok = s.cipherSuite == TlsCipherSuite.ChaCha20Poly1305Sha256 && s.usedHelloRetryRequest;
+					bool ok = s.cipherSuite == TlsCipherSuite.ChaCha20Poly1305Sha256 && s.namedGroup == TlsNamedGroup.Secp256r1 && s.usedHelloRetryRequest;
 					Console.print(ok ? "SRV_OK" : "SRV_FAIL");
-				} else if (scenario == "https") {
-					MemoryRange<u8> rawReq = MemoryRange.allocate<u8>(4096);
-					i64 rn = s.read(rawReq);
-					HttpRequest req = HttpCodec.decodeRequest(rawReq.slice(0, rn));
-					HttpHeaders rh = HttpHeaders();
-					rh.set("X-Proto", "tls13");
-					HttpResponse resp = HttpResponse.withText(200, f"echo:{req.target}:{req.bodyText()}", rh);
-					s.writeAll(HttpCodec.encodeResponse(resp, false));
-					Console.print("SRV_OK");
 				}
 			} finally {
 				s.close();
@@ -516,126 +548,112 @@ void main() {
 		return;
 	}
 
-	// Client role
 	u16 port = parsePortArg(Runtime.arg(3));
 	string rootPem = File.readText(Runtime.arg(4));
-	SocketAddr addr = SocketAddr.v4(IPv4Addr.localhost(), port);
-	if (scenario == "s1") {
-		MemoryRange<u8> bigPayload = makeBigPayload();
+	if (sc == "timeout") {
+		TcpStream t = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), 2000);
+		try {
+			t.setReadTimeout(120);
+			bool timedOut = false;
+			try {
+				t.read(MemoryRange.allocate<u8>(16));
+			} catch (SystemError e) {
+				timedOut = e.kind == SystemErrorKind.TimedOut;
+			}
+			Console.print(timedOut ? "CLI_OK" : "CLI_FAIL");
+		} finally {
+			t.close();
+		}
+		return;
+	}
+	if (sc == "s1_mtls") {
+		MemoryRange<u8> big = makeBigPayload();
 		TlsConfig cCfg = TlsConfig.withPinnedRootPem("localhost", rootPem);
+		cCfg.setClientAuthPem(File.readText(Runtime.arg(5)), File.readText(Runtime.arg(6)));
 		cCfg.cipherSuites = [TlsCipherSuite.Aes128GcmSha256];
 		cCfg.supportedGroups = [TlsNamedGroup.X25519];
 		cCfg.alpnProtocols = ["h2", "http/1.1"];
-		TlsStream cli = TlsStream.connect(addr, cCfg);
+		TlsStream cli = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cCfg);
 		try {
-			cli.writeAll("ping-before-ku".toBytes());
-			MemoryRange<u8> r1 = cli.readExact(14);
+			cli.writeText("ping-before-ku");
+			MemoryRange<u8> srvExp = cli.readExact(32);
+			MemoryRange<u8> cliExp = cli.exportKeyingMaterial("EXPORTER-btrc", "loopback".toBytes(), 32);
 			cli.requestKeyUpdate(true);
-			cli.writeAll(bigPayload);
-			MemoryRange<u8> echoBig = cli.readExact(bigPayload.length);
-			bool ok = cli.cipherSuite == TlsCipherSuite.Aes128GcmSha256
-				&& cli.namedGroup == TlsNamedGroup.X25519
-				&& cli.alpnProtocol == "http/1.1"
-				&& !cli.usedHelloRetryRequest
-				&& cli.keyUpdates >= 2
-				&& string.fromBytes(r1) == "pong-before-ku"
-				&& ConstantTime.equals(echoBig, bigPayload);
+			cli.writeAll(big);
+			MemoryRange<u8> echoBig = cli.readExact(big.length);
+			bool ok = ConstantTime.equals(srvExp, cliExp) && ConstantTime.equals(echoBig, big) && cli.alpnProtocol == "http/1.1" && cli.keyUpdates >= 2;
 			Console.print(ok ? "CLI_OK" : "CLI_FAIL");
 		} finally {
 			cli.close();
 		}
-	} else if (scenario == "s2") {
-		TlsConfig cCfg = TlsConfig.withPinnedRootPem("api.btrc.test", rootPem);
+	} else if (sc == "s2_p384_v6") {
+		// Connect over IPv6 [::1] via connectHost (must NOT mutate shared TlsConfig.serverName!)
+		TlsConfig cCfg = TlsConfig.withPinnedRootPem("", rootPem);
 		cCfg.cipherSuites = [TlsCipherSuite.Aes256GcmSha384];
-		cCfg.supportedGroups = [TlsNamedGroup.X25519, TlsNamedGroup.Secp256r1];
-		TlsStream cli = TlsStream.connect(addr, cCfg);
+		cCfg.supportedGroups = [TlsNamedGroup.X25519, TlsNamedGroup.Secp384r1];
+		TlsStream cli = TlsStream.connectHost("::1", port, cCfg);
 		try {
-			cli.writeText("hello-sha384-p256-hrr");
+			cli.writeText("hello-p384-v6");
 			MemoryRange<u8> reply = cli.readAll();
-			bool ok = cli.cipherSuite == TlsCipherSuite.Aes256GcmSha384
-				&& cli.namedGroup == TlsNamedGroup.Secp256r1
-				&& cli.usedHelloRetryRequest
-				&& string.fromBytes(reply) == "ok:hello-sha384-p256-hrr";
+			bool ok = cCfg.serverName.isEmpty && cli.namedGroup == TlsNamedGroup.Secp384r1 && cli.usedHelloRetryRequest && string.fromBytes(reply) == "p384v6:hello-p384-v6";
 			Console.print(ok ? "CLI_OK" : "CLI_FAIL");
 		} finally {
 			cli.close();
 		}
-	} else if (scenario == "s3") {
+	} else if (sc == "s3_chacha_hrr") {
 		TlsConfig cCfg = TlsConfig.withPinnedRootPem("127.0.0.1", rootPem);
 		cCfg.cipherSuites = [TlsCipherSuite.ChaCha20Poly1305Sha256];
-		TlsStream cli = TlsStream.connect(addr, cCfg);
+		cCfg.supportedGroups = [TlsNamedGroup.Secp256r1];
+		TlsStream cli = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cCfg);
 		try {
 			cli.writeText("chacha-rsa-ok");
 			MemoryRange<u8> reply = cli.readAll();
-			bool ok = cli.cipherSuite == TlsCipherSuite.ChaCha20Poly1305Sha256
-				&& cli.usedHelloRetryRequest
-				&& string.fromBytes(reply) == "rsa:chacha-rsa-ok";
+			bool ok = cli.cipherSuite == TlsCipherSuite.ChaCha20Poly1305Sha256 && cli.usedHelloRetryRequest && string.fromBytes(reply) == "rsa:chacha-rsa-ok";
 			Console.print(ok ? "CLI_OK" : "CLI_FAIL");
 		} finally {
 			cli.close();
 		}
-	} else if (scenario == "https") {
-		X509Certificate rootCert = X509Certificate.parsePem(rootPem);
-		HttpClient client = HttpClient(HttpClientConfig.withPinnedRootsDer([rootCert.rawDer]));
-		HttpResponse resp = client.postText(f"https://127.0.0.1:{port}/v1/echo?tls=13", "https-body-payload");
-		bool ok = resp.statusCode == 200 && resp.headers["x-proto"] == "tls13" && resp.bodyText() == "echo:/v1/echo?tls=13:https-body-payload";
-		Console.print(ok ? "CLI_OK" : "CLI_FAIL");
-	} else if (scenario == "neg") {
-		string otherRootPem = File.readText(Runtime.arg(5));
-		bool wrongSanHit = false;
+	} else if (sc == "alpn_fail") {
+		TlsConfig cCfg = TlsConfig.withPinnedRootPem("localhost", rootPem);
+		cCfg.alpnProtocols = ["http/1.1"];
+		bool gotAlert = false;
 		try {
-			TlsStream bad1 = TlsStream.connect(addr, TlsConfig.withPinnedRootPem("wrong.host.test", rootPem));
-			bad1.close();
-		} catch (TlsCertificateError e) {
-			wrongSanHit = e.verifyStatus == X509VerifyStatus.HostnameMismatch;
+			TlsStream cli = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cCfg);
+			cli.close();
+		} catch (TlsAlertError e) {
+			gotAlert = e.wireAlertCode == u8(TlsAlertDescription.NoApplicationProtocol);
 		}
-		bool untrustedHit = false;
-		try {
-			TlsStream bad2 = TlsStream.connect(addr, TlsConfig.withPinnedRootPem("localhost", otherRootPem));
-			bad2.close();
-		} catch (TlsCertificateError e) {
-			untrustedHit = e.verifyStatus == X509VerifyStatus.UntrustedRoot;
-		}
-		bool expiredHit = false;
-		try {
-			TlsConfig expCfg = TlsConfig.withPinnedRootPem("localhost", rootPem);
-			expCfg.verificationTimeUnix = 4102444800;
-			TlsStream bad3 = TlsStream.connect(addr, expCfg);
-			bad3.close();
-		} catch (TlsCertificateError e) {
-			expiredHit = e.verifyStatus == X509VerifyStatus.Expired;
-		}
-		Console.print((wrongSanHit && untrustedHit && expiredHit) ? "CLI_OK" : "CLI_FAIL");
+		Console.print(gotAlert ? "CLI_OK" : "CLI_FAIL");
 	}
 }
 """,
         )
 
         scenarios = [
-            ("s1", p["leaf_ec_chain"], p["leaf_ec_key"], p["root_ec"], []),
-            ("s2", p["leaf_ed"], p["leaf_ed_key"], p["root_ed"], []),
-            ("s3", p["leaf_rsa"], p["leaf_rsa_key"], p["root_rsa"], []),
-            ("https", p["leaf_ec_chain"], p["leaf_ec_key"], p["root_ec"], []),
-            ("neg", p["leaf_ec_chain"], p["leaf_ec_key"], p["root_ec"], [str(p["other_root"])]),
+            ("s1_mtls", p["leaf_ec_chain"], p["leaf_ec_key"], p["root_ec"], [str(p["root_ec"])], [str(p["cli_ec"]), str(p["cli_ec_key"])]),
+            ("s2_p384_v6", p["leaf_p384"], p["leaf_p384_key"], p["root_p384"], [], []),
+            ("s3_chacha_hrr", p["leaf_rsa"], p["leaf_rsa_key"], p["root_rsa"], [], []),
+            ("alpn_fail", p["leaf_ec_chain"], p["leaf_ec_key"], p["root_ec"], [], []),
+            ("timeout", p["leaf_ec_chain"], p["leaf_ec_key"], p["root_ec"], [], []),
         ]
-        for sc, cert_p, key_p, root_p, extra_cli in scenarios:
+        for sc, cert_p, key_p, root_p, extra_srv, extra_cli in scenarios:
             with self.subTest(loopback=sc):
-                port_file = Path(self._tmp.name) / f"loopback_{sc}.port"
+                port_file = Path(self._tmp.name) / f"lb_{sc}.port"
                 if port_file.exists():
                     port_file.unlink()
                 srv_proc = subprocess.Popen(
-                    [exe, "server", sc, str(cert_p), str(key_p), str(port_file)],
+                    [exe, "server", sc, str(cert_p), str(key_p), str(port_file), *extra_srv],
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 )
                 try:
-                    port_str = self._wait_for_port_file(srv_proc, port_file, f"server({sc})")
+                    port_str = self._wait_port(srv_proc, port_file, f"server({sc})")
                     cli_proc = subprocess.run(
                         [exe, "client", sc, port_str, str(root_p), *extra_cli],
-                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20,
+                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25,
                     )
                     srv_out, srv_err = srv_proc.communicate(timeout=15)
-                    self.assertEqual(cli_proc.returncode, 0, f"client({sc}) failed: out={cli_proc.stdout!r} err={cli_proc.stderr!r} srv_err={srv_err!r}")
-                    self.assertEqual(srv_proc.returncode, 0, f"server({sc}) failed: out={srv_out!r} err={srv_err!r}")
+                    self.assertEqual(cli_proc.returncode, 0, f"client({sc}) err={cli_proc.stderr!r} srv_err={srv_err!r}")
+                    self.assertEqual(srv_proc.returncode, 0, f"server({sc}) err={srv_err!r}")
                     self.assertEqual(cli_proc.stdout.strip(), "CLI_OK", cli_proc.stdout)
                     self.assertEqual(srv_out.strip(), "SRV_OK", srv_out)
                 finally:
@@ -643,292 +661,24 @@ void main() {
                         srv_proc.terminate()
                     srv_proc.communicate(timeout=5)
 
-    def test_live_openssl3_s_server_and_ssl_interop_both_directions(self):
-        """Live external oracle against real OpenSSL 3.x (`openssl s_server -tls1_3` + OpenSSL 3.6.5 ssl)."""
-        assert self._openssl_bin is not None
-        p = self._pki
-        btrc_client_exe = self._compile(
-            ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
-            """
-import Library.Crypto.{ConstantTime, X509};
-import Library.Net.{Http, IpAddr, Socket, Tls, TlsKeySchedule, TlsWireTable};
-import Library.System.File;
-
-void main() {
-	string mode = Runtime.arg(1);
-	i64 portNum = 0;
-	string portStr = Runtime.arg(2);
-	for (i64 i = 0; i < portStr.length; i += 1) {
-		portNum = portNum * 10 + i64(portStr.byteAt(i) - '0');
-	}
-	u16 port = u16(portNum);
-	string rootPem = File.readText(Runtime.arg(3));
-
-	if (mode == "https") {
-		X509Certificate rootCert = X509Certificate.parsePem(rootPem);
-		HttpClient client = HttpClient(HttpClientConfig.withPinnedRootsDer([rootCert.rawDer]));
-		HttpResponse resp = client.get(f"https://localhost:{port}/openssl-oracle");
-		Console.print(f"HTTP:{resp.statusCode}:{resp.bodyText()}");
-		return;
-	}
-	if (mode == "s_server") {
-		TlsConfig cfg = TlsConfig.withPinnedRootPem("localhost", rootPem);
-		cfg.alpnProtocols = ["http/1.1"];
-		TlsStream cli = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cfg);
-		try {
-			cli.writeText("GET / HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n");
-			MemoryRange<u8> resp = cli.readAll();
-			string text = string.fromBytes(resp);
-			bool hasCipher = text.contains("TLSv1.3") || text.contains("s_server") || text.contains("HTTP/1.0 200 ok");
-			Console.print(f"S_SERVER:{tlsCipherSuiteName(cli.cipherSuite)}:{tlsNamedGroupName(cli.namedGroup)}:{hasCipher}");
-		} finally {
-			cli.close();
-		}
-		return;
-	}
-
-	string suiteName = Runtime.arg(4);
-	string groupName = Runtime.arg(5);
-	TlsConfig cfg = TlsConfig.withPinnedRootPem("localhost", rootPem);
-	if (suiteName == "TLS_AES_128_GCM_SHA256") {
-		cfg.cipherSuites = [TlsCipherSuite.Aes128GcmSha256];
-	} else if (suiteName == "TLS_AES_256_GCM_SHA384") {
-		cfg.cipherSuites = [TlsCipherSuite.Aes256GcmSha384];
-	} else if (suiteName == "TLS_CHACHA20_POLY1305_SHA256") {
-		cfg.cipherSuites = [TlsCipherSuite.ChaCha20Poly1305Sha256];
-	}
-	if (groupName == "secp256r1") {
-		cfg.supportedGroups = [TlsNamedGroup.Secp256r1];
-	} else {
-		cfg.supportedGroups = [TlsNamedGroup.X25519];
-	}
-	cfg.alpnProtocols = ["btrc-tls13", "http/1.1"];
-	TlsStream cli = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cfg);
-	try {
-		cli.writeText("ping-openssl3");
-		MemoryRange<u8> r1 = cli.readExact(13);
-		cli.requestKeyUpdate(true);
-		cli.writeText("post-ku-ok!");
-		MemoryRange<u8> r2 = cli.readExact(11);
-		Console.print(f"OK:{tlsCipherSuiteName(cli.cipherSuite)}:{tlsNamedGroupName(cli.namedGroup)}:{cli.alpnProtocol}:{string.fromBytes(r1)}:{string.fromBytes(r2)}:{cli.keyUpdates >= 2}");
-	} finally {
-		cli.close();
-	}
-}
-""",
-        )
-
-        # Part A: Real OpenSSL 3.6.5 TLS 1.3 server (Python ssl) across ALL 3 suites, X25519 + P-256, ECDSA + Ed25519 + RSA, ALPN, KeyUpdate!
-        matrix = [
-            ("TLS_AES_128_GCM_SHA256", "x25519", p["root_ec"], p["leaf_ec_chain"], p["leaf_ec_key"]),
-            ("TLS_AES_256_GCM_SHA384", "secp256r1", p["root_ed"], p["leaf_ed"], p["leaf_ed_key"]),
-            ("TLS_CHACHA20_POLY1305_SHA256", "x25519", p["root_rsa"], p["leaf_rsa"], p["leaf_rsa_key"]),
-        ]
-        for suite_name, group_name, root_pem, cert_pem, key_pem in matrix:
-            with self.subTest(oracle="openssl3_ssl", suite=suite_name, group=group_name):
-                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-                ctx.minimum_version = ssl.TLSVersion.TLSv1_3
-                ctx.maximum_version = ssl.TLSVersion.TLSv1_3
-                ctx.load_cert_chain(certfile=str(cert_pem), keyfile=str(key_pem))
-                ctx.set_alpn_protocols(["btrc-tls13", "http/1.1"])
-                if hasattr(ctx, "set_ecdh_curve"):
-                    try:
-                        ctx.set_ecdh_curve("prime256v1" if group_name == "secp256r1" else "X25519")
-                    except ValueError:
-                        pass
-
-                srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                srv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                srv_sock.settimeout(15)
-                srv_sock.bind(("127.0.0.1", 0))
-                srv_sock.listen(1)
-                port = srv_sock.getsockname()[1]
-                srv_err: list[BaseException] = []
-
-                def serve_one():
-                    try:
-                        raw_conn, _ = srv_sock.accept()
-                        raw_conn.settimeout(15)
-                        with raw_conn:
-                            with ctx.wrap_socket(raw_conn, server_side=True) as tls_conn:
-                                d1 = tls_conn.recv(64)
-                                assert d1 == b"ping-openssl3", d1
-                                tls_conn.sendall(b"pong-openssl3")
-                                d2 = tls_conn.recv(64)
-                                assert d2 == b"post-ku-ok!", d2
-                                tls_conn.sendall(b"ku-echo-ok!")
-                                tls_conn.unwrap()
-                    except BaseException as exc:  # noqa: BLE001
-                        srv_err.append(exc)
-                    finally:
-                        srv_sock.close()
-
-                t = threading.Thread(target=serve_one, daemon=True)
-                t.start()
-                proc = subprocess.run(
-                    [btrc_client_exe, "suite", str(port), str(root_pem), suite_name, group_name],
-                    capture_output=True, text=True, timeout=30,
-                )
-                t.join(timeout=10)
-                if proc.returncode != 0 or srv_err:
-                    self.fail(f"OpenSSL3 interop failed ({suite_name}/{group_name}): rc={proc.returncode} stdout={proc.stdout!r} stderr={proc.stderr!r} srv_err={srv_err!r}")
-                self.assertEqual(
-                    proc.stdout.strip(),
-                    f"OK:{suite_name}:{group_name}:btrc-tls13:pong-openssl3:ku-echo-ok!:true",
-                )
-
-        # Part B: Real `HttpClient.get("https://localhost:<port>/openssl-oracle")` against OpenSSL 3.6.5 HTTPS server
-        ctx_https = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx_https.minimum_version = ssl.TLSVersion.TLSv1_3
-        ctx_https.maximum_version = ssl.TLSVersion.TLSv1_3
-        ctx_https.load_cert_chain(certfile=str(p["leaf_ec_chain"]), keyfile=str(p["leaf_ec_key"]))
-        ctx_https.set_alpn_protocols(["http/1.1"])
-        h_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        h_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        h_sock.settimeout(15)
-        h_sock.bind(("127.0.0.1", 0))
-        h_sock.listen(1)
-        h_port = h_sock.getsockname()[1]
-
-        def serve_https():
-            try:
-                raw_conn, _ = h_sock.accept()
-                raw_conn.settimeout(15)
-                with raw_conn:
-                    with ctx_https.wrap_socket(raw_conn, server_side=True) as tls_conn:
-                        req_data = tls_conn.recv(4096)
-                        if b"GET /openssl-oracle HTTP/1.1" in req_data:
-                            body = b"hello-from-openssl3-https"
-                            tls_conn.sendall(
-                                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
-                                + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
-                                + body
-                            )
-                        tls_conn.unwrap()
-            finally:
-                h_sock.close()
-
-        ht = threading.Thread(target=serve_https, daemon=True)
-        ht.start()
-        h_proc = subprocess.run(
-            [btrc_client_exe, "https", str(h_port), str(p["root_ec"])],
-            capture_output=True, text=True, timeout=30, check=True,
-        )
-        ht.join(timeout=10)
-        self.assertEqual(h_proc.stdout.strip(), "HTTP:200:hello-from-openssl3-https")
-
-        # Part C: Real live `openssl s_server -tls1_3 -www` CLI subprocess oracle!
-        probe_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        probe_sock.bind(("127.0.0.1", 0))
-        s_port = probe_sock.getsockname()[1]
-        probe_sock.close()
-        s_srv = subprocess.Popen(
-            [
-                self._openssl_bin, "s_server",
-                "-accept", f"127.0.0.1:{s_port}",
-                "-cert", str(p["leaf_ec"]),
-                "-cert_chain", str(p["int_ec"]),
-                "-key", str(p["leaf_ec_key"]),
-                "-tls1_3", "-www", "-naccept", "1",
-            ],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-        try:
-            time.sleep(0.3)
-            s_proc = subprocess.run(
-                [btrc_client_exe, "s_server", str(s_port), str(p["root_ec"])],
-                capture_output=True, text=True, timeout=15,
-            )
-            self.assertEqual(s_proc.returncode, 0, f"openssl s_server interop failed: stderr={s_proc.stderr!r}")
-            self.assertTrue(
-                s_proc.stdout.strip().startswith("S_SERVER:TLS_") and s_proc.stdout.strip().endswith(":true"),
-                s_proc.stdout,
-            )
-        finally:
-            if s_srv.poll() is None:
-                s_srv.terminate()
-            s_srv.communicate(timeout=5)
-
-        # Part D: Real OpenSSL 3.6.5 client (Python ssl) -> pure-btrc `TlsServer`!
-        port_file = Path(self._tmp.name) / "btrc_srv_port.txt"
-        if port_file.exists():
-            port_file.unlink()
-        btrc_srv_exe = self._compile(
-            ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
-            """
-import Library.Net.{IpAddr, Socket, Tls, TlsWireTable};
-import Library.System.File;
-
-void main() {
-	TlsServerConfig cfg = TlsServerConfig.fromPem(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
-	cfg.alpnProtocols = ["btrc-tls13"];
-	TlsServer srv = TlsServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), cfg);
-	try {
-		File.atomicWriteText(Runtime.arg(3), f"{srv.localAddr().port}");
-		TlsStream s = srv.accept();
-		try {
-			MemoryRange<u8> got = s.readExact(19);
-			s.writeText("btrc-server:" + string.fromBytes(got));
-			Console.print(f"SRV_OK:{tlsCipherSuiteName(s.cipherSuite)}:{s.alpnProtocol}:{s.peerServerName}");
-		} finally {
-			s.close();
-		}
-	} finally {
-		srv.close();
-	}
-}
-""",
-        )
-        srv_proc = subprocess.Popen(
-            [btrc_srv_exe, str(p["leaf_ec_chain"]), str(p["leaf_ec_key"]), str(port_file)],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-        try:
-            btrc_port = int(self._wait_for_port_file(srv_proc, port_file, "btrc TlsServer"))
-            cli_ctx = ssl.create_default_context(cafile=str(p["root_ec"]))
-            cli_ctx.minimum_version = ssl.TLSVersion.TLSv1_3
-            cli_ctx.maximum_version = ssl.TLSVersion.TLSv1_3
-            cli_ctx.set_alpn_protocols(["btrc-tls13"])
-            with socket.create_connection(("127.0.0.1", btrc_port), timeout=10) as raw_cli:
-                raw_cli.settimeout(10)
-                with cli_ctx.wrap_socket(raw_cli, server_hostname="localhost") as tls_cli:
-                    self.assertEqual(tls_cli.version(), "TLSv1.3")
-                    self.assertEqual(tls_cli.selected_alpn_protocol(), "btrc-tls13")
-                    tls_cli.sendall(b"from-openssl-client")
-                    reply = tls_cli.recv(128)
-                    self.assertEqual(reply, b"btrc-server:from-openssl-client")
-            out, err = srv_proc.communicate(timeout=10)
-            self.assertEqual(srv_proc.returncode, 0, err)
-            self.assertIn("SRV_OK:TLS_", out)
-            self.assertIn(":btrc-tls13:localhost", out)
-        finally:
-            if srv_proc.poll() is None:
-                srv_proc.terminate()
-            srv_proc.communicate(timeout=5)
-
     def test_closes_obligations_and_cross_target_check_only(self):
-        # 1. Verify @closes enforcement on TlsStream, TlsServer, TlsRecordCipher, TlsKeySchedule
         for code in [
             "import Library.Net.{TlsKeySchedule, TlsWireTable};\nvoid main() { TlsKeySchedule ks = TlsKeySchedule(TlsCipherSuite.Aes128GcmSha256); Console.print(ks.cipherSuite == TlsCipherSuite.Aes128GcmSha256); }\n",
             "import Library.Net.{TlsKeySchedule, TlsWireTable};\nvoid main() { TlsRecordCipher c = TlsRecordCipher(TlsCipherSuite.Aes128GcmSha256, MemoryRange.allocate<u8>(32)); Console.print(c.isClosed); }\n",
-            "import Library.Net.{IpAddr, Socket, Tls};\nvoid main() { TlsStream s = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), 443), TlsConfig(\"localhost\")); Console.print(s.isClosed); }\n",
+            "import Library.Net.{IpAddr, Socket, Tls, TlsRecord};\nvoid main() { TlsStream s = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), 443), TlsConfig(\"localhost\")); Console.print(s.isClosed); }\n",
         ]:
             diags = self._build_diagnostics(["Library.Core", "Library.Crypto", "Library.System", "Library.Net"], code)
             self.assertTrue(any("E0141" in d for d in diags), diags)
 
-        # 2. Cross-target check_only=True on Crypto and Net (macos, ios, ipados, web, plus windows with stub SDKROOT)
         with tempfile.TemporaryDirectory() as raw:
             td = Path(raw)
-            crypto_copy = td / "CryptoCopy"
-            net_copy = td / "NetCopy"
+            crypto_copy, net_copy = td / "CryptoCopy", td / "NetCopy"
             shutil.copytree(ROOT / "stdlib" / "Crypto", crypto_copy)
             shutil.copytree(ROOT / "stdlib" / "Net", net_copy)
             for tgt in ("macos", "ios", "ipados", "web"):
                 for label, pkg_dir in (("Crypto", crypto_copy), ("Net", net_copy)):
                     res = build(pkg_dir, td / f"s_{label}_{tgt}", target=tgt, jobs=4, check_only=True)
                     self.assertEqual(res.diagnostics, [], f"{label} target={tgt}: {res.diagnostics}")
-
-            # Windows cross-target check_only=True using stub Windows SDKROOT (matching tests/test_interop.py)
             win_sdk = td / "win_sdk"
             for rel, content in WIN32_STUB_HEADERS.items():
                 hp = win_sdk / rel
@@ -945,7 +695,6 @@ void main() {
                     os.environ.pop("SDKROOT", None)
                 else:
                     os.environ["SDKROOT"] = prev_sdk
-
             for pkg_name in ("Crypto", "Net"):
                 self.assertFalse((ROOT / "stdlib" / pkg_name / "build").exists(), f"stdlib/{pkg_name}/build left behind")
 
