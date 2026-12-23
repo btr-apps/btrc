@@ -1,0 +1,4 @@
+//! Compile-time target OS template for Android.
+
+@render("file", body = "//! Generated compile-time target OS constant (`TargetOs.Android`). Do not edit.\n\nimport Library.System.PlatformTable;\n\n@inline @realtime TargetOs currentTargetOs() {{\n\treturn TargetOs.Android;\n}}\n")
+render file;

@@ -1,6 +1,9 @@
-//! RFC 9110 HTTP status code predicates and reason phrases backed by `HttpStatusTable`.
+//! RFC 9110 HTTP status code predicates, typed categories, and reason phrases backed by `HttpStatusTable`.
 
 import Library.Net.HttpStatusTable;
+
+/// Coarse RFC 9110 HTTP status code class (`1xx` through `5xx`).
+public enum HttpStatusCategory : u8 { Unknown = 0, Informational = 1, Success = 2, Redirect = 3, ClientError = 4, ServerError = 5 }
 
 /// HTTP status code metadata and classification helpers.
 public class HttpStatus {
@@ -9,8 +12,8 @@ public class HttpStatus {
 		return httpReasonPhrase(code);
 	}
 
-	/// Coarse status category string (`"informational"`, `"success"`, `"redirect"`, `"client_error"`, `"server_error"`).
-	@inline public static string category(i32 code) {
+	/// Coarse RFC 9110 status category enum (`Unknown` if unregistered).
+	@inline @realtime public static HttpStatusCategory category(i32 code) {
 		return httpStatusCategory(code);
 	}
 

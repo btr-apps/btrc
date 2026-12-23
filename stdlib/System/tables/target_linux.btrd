@@ -1,0 +1,4 @@
+//! Compile-time target OS template for Linux.
+
+@render("file", body = "//! Generated compile-time target OS constant (`TargetOs.Linux`). Do not edit.\n\nimport Library.System.PlatformTable;\n\n@inline @realtime TargetOs currentTargetOs() {{\n\treturn TargetOs.Linux;\n}}\n")
+render file;

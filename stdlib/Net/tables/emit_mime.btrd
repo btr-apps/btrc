@@ -1,6 +1,6 @@
 //! Render template generating `Library.Net.MimeTable`.
 
-@render("file", body = "//! Generated canonical MIME media-type database.\n\npublic string mimeForExtension(string ext) {{\n{@by_ext}\n\treturn \"\";\n}}\n\npublic bool mimeTableIsText(string mime) {{\n{@is_text}\n\treturn false;\n}}\n\npublic bool mimeTableIsCompressible(string mime) {{\n{@compressible}\n\treturn false;\n}}\n\npublic i64 mimeEntryCount() {{\n\treturn {@total};\n}}\n")
+@render("file", body = "//! Generated canonical MIME media-type database. Do not edit.\n\nstring mimeForExtension(string ext) {{\n{@by_ext}\n\treturn \"\";\n}}\n\nbool mimeTableIsText(string mime) {{\n{@is_text}\n\treturn false;\n}}\n\nbool mimeTableIsCompressible(string mime) {{\n{@compressible}\n\treturn false;\n}}\n\n@inline @realtime i64 mimeEntryCount() {{\n\treturn {@total};\n}}\n")
 render file;
 
 @render("by_ext", each = "mime_entry", unique = "ext", sort = "ext", sep = "\n",

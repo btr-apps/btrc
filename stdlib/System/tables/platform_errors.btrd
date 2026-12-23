@@ -1,6 +1,26 @@
 //! Canonical platform error table across portable POSIX, Linux, Darwin, Win32, WSA, and Apple OSStatus.
 
 @schema(
+	fields = "id, key",
+	required = "id, key",
+	types = "id:num, key:text"
+)
+schema error_platform;
+
+@row("error_platform", id = 0, key = "posix")
+row Posix;
+@row("error_platform", id = 1, key = "linux")
+row Linux;
+@row("error_platform", id = 2, key = "darwin")
+row Darwin;
+@row("error_platform", id = 3, key = "win32")
+row Win32;
+@row("error_platform", id = 4, key = "wsa")
+row Wsa;
+@row("error_platform", id = 5, key = "osstatus")
+row OsStatus;
+
+@schema(
 	fields = "platform, code, kind_id, symbol, message",
 	required = "platform, code, kind_id, symbol, message",
 	types = "platform:text, code:num, kind_id:num, symbol:text, message:text"
@@ -10,7 +30,7 @@ schema platform_error;
 // SystemErrorKind IDs:
 // 0=NotFound, 1=PermissionDenied, 2=AlreadyExists, 3=IsDirectory, 4=NotDirectory,
 // 5=InvalidPath, 6=Interrupted, 7=WouldBlock, 8=BrokenPipe, 9=TimedOut,
-// 10=ConnectionRefused, 11=Other
+// 10=ConnectionRefused, 11=Other, 12=Unsupported
 
 // Strictly portable POSIX errnos shared identically across Linux and Darwin (excludes 11 and >=35).
 @row("platform_error", platform = "posix", code = 1, kind_id = 1, symbol = "EPERM", message = "operation not permitted")

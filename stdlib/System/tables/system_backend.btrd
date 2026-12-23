@@ -1,0 +1,7 @@
+//! Marker schema for OS-dispatched Library.System backends.
+
+@schema(fields = "backend", required = "backend")
+schema system_backend;
+
+@row("system_backend", backend = "os")
+row active;

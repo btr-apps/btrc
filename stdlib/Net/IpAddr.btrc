@@ -1,6 +1,50 @@
-//! Cross-platform pure-btrc IPv4/IPv6 address types (`IPv4Addr`, `IPv6Addr`, `IpAddr`).
+//! Cross-platform pure-btrc IPv4/IPv6 address types (`IPv4Addr`, `IPv6Addr`, `IPAddr`) and shared port/hex helpers.
 
-import Library.Core.Bytes.{Ascii, Bytes, CodecOps};
+import Library.Core.Bytes.{Ascii, Hex};
+
+const i64 MAX_PORT_DIGITS = 5;
+const i32 MAX_PORT = 65535;
+const i64 HEX_U64_MAX_CHARS = 16;
+const i64 IPV4_OCTETS = 4;
+const i64 IPV4_MAX_OCTET_DIGITS = 3;
+const i64 MAX_IPV4_OCTET = 255;
+const i64 IPV6_GROUPS = 8;
+const i64 IPV6_MAX_GROUP_DIGITS = 4;
+
+/// Strict ASCII-digits-only port parser (`0..65535`; rejects `+`, `-`, spaces, or non-digits).
+u16? tryParsePortStrict(string portStr) {
+	if (portStr.isEmpty || portStr.length > MAX_PORT_DIGITS) {
+		return null;
+	}
+	i32 acc = 0;
+	for (i64 i = 0; i < portStr.length; i += 1) {
+		u8 ch = portStr.byteAt(i);
+		if (!Ascii.isDigit(ch)) {
+			return null;
+		}
+		acc = acc * 10 + i32(ch - '0');
+	}
+	if (acc > MAX_PORT) {
+		return null;
+	}
+	return u16(acc);
+}
+
+/// Formats `val` as minimal lowercase hexadecimal without leading zeros (`0` formats as `"0"`).
+string formatHexTrimmed(u64 val) {
+	if (val == 0) {
+		return "0";
+	}
+	MemoryRange<u8> buf = MemoryRange.allocate<u8>(HEX_U64_MAX_CHARS);
+	i64 pos = HEX_U64_MAX_CHARS;
+	u64 rem = val;
+	while (rem > 0) {
+		pos -= 1;
+		buf[pos] = Hex.encodeNibbleLower(u8(rem & 0x0F));
+		rem = rem >> 4;
+	}
+	return string.fromBytes(buf.slice(pos, HEX_U64_MAX_CHARS - pos));
+}
 
 /// Immutable IPv4 address (`a.b.c.d`).
 public class IPv4Addr implements IFormattable {
@@ -27,14 +71,14 @@ public class IPv4Addr implements IFormattable {
 	}
 
 	/// Strict dotted-quad IPv4 parser (`0.0.0.0` .. `255.255.255.255`), returning `null` if invalid.
-	public static IPv4Addr? parse(string text) {
+	public static IPv4Addr? tryParse(string text) {
 		Vector<string> parts = text.split(".");
-		if (parts.length != 4) {
+		if (parts.length != IPV4_OCTETS) {
 			return null;
 		}
-		Vector<u8> octets = Vector<u8>(4);
+		Vector<u8> octets = Vector<u8>(IPV4_OCTETS);
 		for p in parts {
-			if (p.isEmpty || p.length > 3) {
+			if (p.isEmpty || p.length > IPV4_MAX_OCTET_DIGITS) {
 				return null;
 			}
 			if (p.length > 1 && p.byteAt(0) == '0') {
@@ -48,12 +92,21 @@ public class IPv4Addr implements IFormattable {
 				}
 				acc = acc * 10 + i64(ch - '0');
 			}
-			if (acc > 255) {
+			if (acc > MAX_IPV4_OCTET) {
 				return null;
 			}
 			octets.push(u8(acc));
 		}
 		return IPv4Addr(octets[0], octets[1], octets[2], octets[3]);
+	}
+
+	/// Strict dotted-quad IPv4 parser (`0.0.0.0` .. `255.255.255.255`), throwing `FormatError` if invalid.
+	public static IPv4Addr parse(string text) {
+		IPv4Addr? parsed = IPv4Addr.tryParse(text);
+		if (parsed == null) {
+			throw FormatError(f"invalid IPv4 address '{text}'");
+		}
+		return parsed;
 	}
 
 	/// Formats this IPv4 address in dotted-decimal form.
@@ -95,7 +148,7 @@ public class IPv6Addr implements IFormattable {
 	}
 
 	static u16? parseHexGroup(string s) {
-		if (s.isEmpty || s.length > 4) {
+		if (s.isEmpty || s.length > IPV6_MAX_GROUP_DIGITS) {
 			return null;
 		}
 		i32 acc = 0;
@@ -117,7 +170,7 @@ public class IPv6Addr implements IFormattable {
 		for (i64 i = 0; i < parts.length; i += 1) {
 			string tok = parts[i];
 			if (allowEmbeddedV4 && i == parts.length - 1 && tok.contains(".")) {
-				IPv4Addr? v4 = IPv4Addr.parse(tok);
+				IPv4Addr? v4 = IPv4Addr.tryParse(tok);
 				if (v4 == null) {
 					return false;
 				}
@@ -135,7 +188,7 @@ public class IPv6Addr implements IFormattable {
 	}
 
 	/// Parses an RFC 4291 / RFC 5952 IPv6 address (including `::` compression and trailing embedded IPv4), or `null`.
-	public static IPv6Addr? parse(string text) {
+	public static IPv6Addr? tryParse(string text) {
 		if (text.isEmpty) {
 			return null;
 		}
@@ -151,34 +204,29 @@ public class IPv6Addr implements IFormattable {
 			if (!IPv6Addr.appendHexGroups(leftStr, left, false) || !IPv6Addr.appendHexGroups(rightStr, right, true)) {
 				return null;
 			}
-			if (left.length + right.length >= 8) {
+			if (left.length + right.length >= IPV6_GROUPS) {
 				return null;
 			}
-			Vector<u16> full = Vector<u16>(8);
+			Vector<u16> full = Vector<u16>(IPV6_GROUPS);
 			full.extend(left);
-			full.resize(8 - right.length, 0);
+			full.resize(IPV6_GROUPS - right.length, 0);
 			full.extend(right);
 			return IPv6Addr(full[0], full[1], full[2], full[3], full[4], full[5], full[6], full[7]);
 		}
 		Vector<u16> groups = Vector<u16>();
-		if (!IPv6Addr.appendHexGroups(text, groups, true) || groups.length != 8) {
+		if (!IPv6Addr.appendHexGroups(text, groups, true) || groups.length != IPV6_GROUPS) {
 			return null;
 		}
 		return IPv6Addr(groups[0], groups[1], groups[2], groups[3], groups[4], groups[5], groups[6], groups[7]);
 	}
 
-	static string formatHexU16(u16 val) {
-		if (val == 0) {
-			return "0";
+	/// Parses an RFC 4291 / RFC 5952 IPv6 address, throwing `FormatError` if invalid.
+	public static IPv6Addr parse(string text) {
+		IPv6Addr? parsed = IPv6Addr.tryParse(text);
+		if (parsed == null) {
+			throw FormatError(f"invalid IPv6 address '{text}'");
 		}
-		MemoryRange<u8> raw = MemoryRange.allocate<u8>(2);
-		CodecOps.writeU16BE(raw, 0, val);
-		string full = Bytes.hexEncode(raw);
-		i64 start = 0;
-		while (start < full.length - 1 && full.byteAt(start) == '0') {
-			start += 1;
-		}
-		return full.slice(start, full.length);
+		return parsed;
 	}
 
 	/// Formats this IPv6 address in canonical RFC 5952 compressed lowercase form.
@@ -187,7 +235,7 @@ public class IPv6Addr implements IFormattable {
 		i64 bestLen = 0;
 		i64 curStart = -1;
 		i64 curLen = 0;
-		for (i64 i = 0; i < 8; i += 1) {
+		for (i64 i = 0; i < IPV6_GROUPS; i += 1) {
 			if (self.segs[i] == 0) {
 				if (curStart < 0) {
 					curStart = i;
@@ -210,7 +258,7 @@ public class IPv6Addr implements IFormattable {
 		}
 		StringBuilder sb = StringBuilder();
 		i64 i = 0;
-		while (i < 8) {
+		while (i < IPV6_GROUPS) {
 			if (i == bestStart) {
 				sb.append("::");
 				i += bestLen;
@@ -219,14 +267,14 @@ public class IPv6Addr implements IFormattable {
 			if (i > 0 && !(bestStart >= 0 && i == bestStart + bestLen)) {
 				sb.append(":");
 			}
-			sb.append(IPv6Addr.formatHexU16(self.segs[i]));
+			sb.append(formatHexTrimmed(u64(self.segs[i])));
 			i += 1;
 		}
 		return sb.toString();
 	}
 
 	public bool operator ==(IPv6Addr other) {
-		for (i64 i = 0; i < 8; i += 1) {
+		for (i64 i = 0; i < IPV6_GROUPS; i += 1) {
 			if (self.segs[i] != other.segs[i]) {
 				return false;
 			}
@@ -236,4 +284,26 @@ public class IPv6Addr implements IFormattable {
 }
 
 /// Tagged IP address carrying either an IPv4 or IPv6 host address.
-public enum IpAddr { V4(IPv4Addr addr), V6(IPv6Addr addr) }
+public enum IPAddr { V4(IPv4Addr addr), V6(IPv6Addr addr) }
+
+/// Parses an IPv4 or IPv6 literal into `IPAddr`, returning `null` if invalid.
+public IPAddr? tryParseIPAddr(string text) {
+	IPv4Addr? v4 = IPv4Addr.tryParse(text);
+	if (v4 != null) {
+		return IPAddr.V4(v4);
+	}
+	IPv6Addr? v6 = IPv6Addr.tryParse(text);
+	if (v6 != null) {
+		return IPAddr.V6(v6);
+	}
+	return null;
+}
+
+/// Parses an IPv4 or IPv6 literal into `IPAddr`, throwing `FormatError` if invalid.
+public IPAddr parseIPAddr(string text) {
+	IPAddr? parsed = tryParseIPAddr(text);
+	if (parsed == null) {
+		throw FormatError(f"invalid IP address '{text}'");
+	}
+	return parsed;
+}

@@ -1,10 +1,11 @@
-//! High-resolution monotonic and wall-clock timestamps and EINTR-safe thread sleep.
+//! High-resolution monotonic and wall-clock timestamps, EINTR-safe sleep, and timer factories.
 
 import Interop.Posix.Process;
 import Library.Core.Time.Duration;
+import Library.Core.Time.Timer;
 import Library.System.Error;
 
-/// Monotonic, wall-clock, and sleep timing utilities.
+/// Monotonic, wall-clock, sleep, and stopwatch/deadline timing utilities.
 public class Clock {
 	/// Monotonic clock reading in nanoseconds (immune to wall-clock jumps).
 	public static i64 monotonicNanos() {
@@ -56,6 +57,29 @@ public class Clock {
 		if (millis <= 0) {
 			return;
 		}
-		Clock.sleepNanos(millis * NANOS_PER_MILLI);
+		Clock.sleepNanos(Math.satMul(millis, NANOS_PER_MILLI));
+	}
+
+	/// Suspends the calling thread for at least `duration`, retrying on `EINTR`.
+	public static void sleep(Duration duration) {
+		Clock.sleepNanos(duration.totalNanos);
+	}
+
+	/// Creates a `Stopwatch` backed by `Clock.monotonicNanos()` (started immediately by default).
+	public static Stopwatch stopwatch(bool start = true) {
+		if (start) {
+			return Stopwatch.startNew(() => Clock.monotonicNanos());
+		}
+		return Stopwatch(() => Clock.monotonicNanos());
+	}
+
+	/// Creates a `Deadline` expiring `timeout` after `Clock.monotonicNanos()`.
+	public static Deadline deadlineAfter(Duration timeout) {
+		return Deadline.after(timeout, () => Clock.monotonicNanos());
+	}
+
+	/// Creates a `BudgetTimer` armed for `budget` backed by `Clock.monotonicNanos()`.
+	public static BudgetTimer budgetTimer(Duration budget) {
+		return BudgetTimer(budget, () => Clock.monotonicNanos());
 	}
 }

@@ -1,10 +1,10 @@
-# Safe generated Windows Win32, Winsock2, WinHTTP, and BCrypt bindings.
+# Safe generated Windows Win32 and BCrypt bindings.
 
 [[native.bindings]]
 module = "Interop.Windows.Raw"
 os = ["windows"]
 conventions = "windows"
-sdk-header = ["windows.h", "winsock2.h", "winhttp.h", "bcrypt.h"]
+sdk-header = ["windows.h", "bcrypt.h"]
 symbols = [
 	"CreateFileW", "ReadFile", "WriteFile",
 	"DeleteFileW", "CreateDirectoryW", "RemoveDirectoryW",
@@ -12,8 +12,6 @@ symbols = [
 	"InitializeSRWLock", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
 	"InitializeConditionVariable", "WakeConditionVariable", "WakeAllConditionVariable",
 	"SleepConditionVariableSRW", "GetSystemPowerStatus",
-	"WSAStartup", "WSACleanup", "socket",
-	"WinHttpOpen",
 	"BCryptGenRandom",
 	"GENERIC_READ", "GENERIC_WRITE", "CREATE_ALWAYS", "OPEN_EXISTING",
 	"FILE_ATTRIBUTE_NORMAL", "ERROR_TIMEOUT", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
@@ -44,19 +42,6 @@ arg4 = "nullable"
 arg3 = "out"
 arg4 = "nullable"
 
-[native.bindings.overrides.WinHttpOpen]
-status = "nullWin"
-[native.bindings.overrides.WinHttpOpen.parameters]
-arg0 = "nullable_wide_text"
-arg2 = "nullable_wide_text"
-arg3 = "nullable_wide_text"
-
-[native.bindings.overrides.WSAStartup]
-status = "nonZero"
-
-[native.bindings.overrides.WSACleanup]
-status = "nonZero"
-
 [native.bindings.overrides.BCryptGenRandom.parameters]
 arg0 = "nullable"
 
@@ -82,13 +67,6 @@ fields = [
 	{ name = "ACLineStatus", btrc = "acLineStatus", type = "u8", read-only = true },
 	{ name = "BatteryFlag", btrc = "batteryFlag", type = "u8", read-only = true },
 	{ name = "BatteryLifePercent", btrc = "batteryLifePercent", type = "u8", read-only = true },
-]
-
-[[native.bindings.records]]
-name = "WsaData"
-c-type = "WSADATA"
-fields = [
-	{ name = "wVersion", btrc = "version", type = "u16", read-only = true },
 ]
 
 [[native.bindings.records]]

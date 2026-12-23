@@ -1,0 +1,4 @@
+//! Apple POSIX Unix socket hooks (`SO_NOSIGPIPE`).
+
+@render("file", body = "//! Generated Apple POSIX Unix socket hooks (`SO_NOSIGPIPE`). Do not edit.\n\nimport Library.Net.RawAppleSock;\nimport Library.Net.RawUnixSock;\n\n/// Suppresses `SIGPIPE` on socket `fd` via `SO_NOSIGPIPE`.\nvoid posixConfigureSocketNoSigpipe(i32 fd) {{\n\tMemoryRange<i32> flag = MemoryRange.allocate<i32>(1);\n\tflag[0] = 1;\n\ttry {{\n\t\tsetsockopt(fd, i32(SOL_SOCKET()), i32(SO_NOSIGPIPE()), flag.asBytes());\n\t}} catch (IError ignored) {{}}\n}}\n\n/// Writes `data` to `fd` without triggering `SIGPIPE` (`SO_NOSIGPIPE` configured on socket).\n@send i64 posixWriteSocketNoSigpipe(i32 fd, MemoryRange<u8> data) {{\n\treturn write(fd, data);\n}}\n")
+render file;

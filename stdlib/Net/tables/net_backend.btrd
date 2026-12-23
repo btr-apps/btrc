@@ -1,0 +1,7 @@
+//! Marker schema for OS-dispatched backend generation in Library.Net.
+
+@schema(fields = "kind", types = "kind:text")
+schema net_backend;
+
+@row("net_backend", kind = "active")
+row Active;

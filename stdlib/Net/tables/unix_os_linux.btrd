@@ -1,0 +1,4 @@
+//! Linux and Android POSIX Unix socket hooks (`MSG_NOSIGNAL`).
+
+@render("file", body = "//! Generated Linux/Android POSIX Unix socket hooks (`MSG_NOSIGNAL`). Do not edit.\n\nimport Library.Net.RawLinuxSock;\n\n/// No-op on Linux/Android where `MSG_NOSIGNAL` is supplied per `send()` call.\nvoid posixConfigureSocketNoSigpipe(i32 fd) {{}}\n\n/// Writes `data` to `fd` with `MSG_NOSIGNAL` so closed peers return `EPIPE` instead of `SIGPIPE`.\n@send i64 posixWriteSocketNoSigpipe(i32 fd, MemoryRange<u8> data) {{\n\treturn send(fd, data, i32(MSG_NOSIGNAL()));\n}}\n")
+render file;

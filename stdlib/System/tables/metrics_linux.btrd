@@ -1,0 +1,4 @@
+//! Linux and Android process metrics backend template (`ru_maxrss` reported in KiB).
+
+@render("file", body = "//! Generated Linux/Android process metrics backend (`ru_maxrss` in KiB). Do not edit.\n\nimport Library.System.PosixMetrics;\n\nconst i64 BYTES_PER_KIB = 1024;\n\n/// Samples live `(rssBytes, cpuNanos, wallNanos)` on Linux/Android POSIX targets.\n(i64, i64, i64) samplePlatformProcessMetrics() {{\n\treturn samplePosixProcessMetrics(BYTES_PER_KIB);\n}}\n")
+render file;

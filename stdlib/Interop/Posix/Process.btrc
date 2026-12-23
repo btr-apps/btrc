@@ -3,13 +3,15 @@
 import Interop.Posix.Raw;
 import Library.Core.Time.Duration;
 
+const i64 HOST_NAME_BUF_BYTES = 256;
+
 /// Process ID of the current process.
-public i32 pid() {
+public i32 processId() {
 	return getpid();
 }
 
 /// Parent process ID.
-public i32 parentPid() {
+public i32 parentProcessId() {
 	return getppid();
 }
 
@@ -30,7 +32,7 @@ public u32 gid() {
 
 /// Returns the system hostname.
 public string hostName() {
-	MemoryRange<i8> buf = MemoryRange.allocate<i8>(256);
+	MemoryRange<i8> buf = MemoryRange.allocate<i8>(HOST_NAME_BUF_BYTES);
 	gethostname(buf);
 	i64 len = 0;
 	while (len < buf.length && buf[len] != 0) {

@@ -15,6 +15,30 @@ module = "Library.Net.DnsPackets"
 schema = ["@Library.Core:tables/binary_codec.btrd", "tables/dns_headers.btrd"]
 template = "@Library.Core:tables/binary_codec_emit.btrd"
 
+[[generate]]
+module = "Library.Net.UnixSocketHooks"
+os = ["macos", "ios", "ipados"]
+schema = ["tables/net_backend.btrd"]
+template = "tables/unix_os_apple.btrd"
+
+[[generate]]
+module = "Library.Net.UnixSocketHooks"
+os = ["linux", "android"]
+schema = ["tables/net_backend.btrd"]
+template = "tables/unix_os_linux.btrd"
+
+[[generate]]
+module = "Library.Net.UnixSocketBackend"
+os = ["macos", "ios", "ipados", "linux", "android"]
+schema = ["tables/net_backend.btrd"]
+template = "tables/unix_sock_posix.btrd"
+
+[[generate]]
+module = "Library.Net.UnixSocketBackend"
+os = ["windows", "web"]
+schema = ["tables/net_backend.btrd"]
+template = "tables/unix_sock_fallback.btrd"
+
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
 modules = [
@@ -23,6 +47,7 @@ modules = [
 	"Tcp.btrc",
 	"Udp.btrc",
 	"Dns.btrc",
+	"PosixUnixSocket.btrc",
 ]
 
 [[native.bindings]]
@@ -125,3 +150,98 @@ arg2 = "out"
 [[native.bindings.records]]
 name = "ProbeSockAddr"
 c-type = "struct sockaddr"
+
+[[native.bindings]]
+module = "Library.Net.RawAppleSock"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = [
+	"sys/socket.h",
+]
+symbols = [
+	"setsockopt",
+	"SOL_SOCKET",
+	"SO_NOSIGPIPE",
+]
+
+[[native.bindings]]
+module = "Library.Net.RawLinuxSock"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = [
+	"sys/socket.h",
+]
+symbols = [
+	"send",
+	"MSG_NOSIGNAL",
+]
+
+[[native.bindings]]
+module = "Library.Net.RawUnixSock"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = [
+	"sys/socket.h",
+	"sys/un.h",
+	"unistd.h",
+	"poll.h",
+	"fcntl.h",
+	"errno.h",
+]
+symbols = [
+	"AF_UNIX",
+	"SOCK_STREAM",
+	"socket",
+	"bind",
+	"listen",
+	"accept",
+	"connect",
+	"read",
+	"write",
+	"close",
+	"unlink",
+	"poll",
+	"POLLIN",
+	"POLLOUT",
+	"POLLHUP",
+	"POLLERR",
+	"fcntl",
+	"F_SETFD",
+	"FD_CLOEXEC",
+	"EINTR",
+	"EAGAIN",
+	"EWOULDBLOCK",
+	"EINPROGRESS",
+	"EALREADY",
+	"EISCONN",
+]
+
+[native.bindings.overrides.fcntl]
+variadic = ["int"]
+
+[native.bindings.overrides.accept.parameters]
+arg1 = "nullable"
+arg2 = "nullable"
+
+[[native.bindings.records]]
+name = "UnixSockAddr"
+c-type = "struct sockaddr_un"
+handle-pattern = '^(?:const\s+)?sockaddr\s*\*$'
+handle-c-type = "struct sockaddr *"
+fields = [
+	{ name = "sun_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
+	{ name = "sun_path", btrc = "path", kind = "bytes", max-len = 104 },
+]
+
+[[native.bindings.records]]
+name = "UnixSockLen"
+c-type = "socklen_t"
+
+[[native.bindings.records]]
+name = "UnixPollFd"
+c-type = "struct pollfd"
+fields = [
+	{ name = "fd", btrc = "fd", type = "i32", c-type = "int" },
+	{ name = "events", btrc = "events", type = "i16", c-type = "short" },
+	{ name = "revents", btrc = "revents", type = "i16", read-only = true },
+]

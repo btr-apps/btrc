@@ -3,10 +3,13 @@
 import Interop.Windows.Raw;
 import Interop.Windows.WideString;
 
+const u32 FILE_SHARE_READ = 1;
+const u8 AC_LINE_ONLINE = 1;
+
 /// Opens an existing file for reading via `CreateFileW`.
 public WinHandle openRead(string path) {
 	MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
-	return CreateFileW(wide, u32(GENERIC_READ()), 1, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null);
+	return CreateFileW(wide, u32(GENERIC_READ()), FILE_SHARE_READ, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null);
 }
 
 /// Creates or truncates a file for reading and writing via `CreateFileW`.
@@ -25,8 +28,8 @@ public u32 writeFile(WinHandle handle, MemoryRange<u8> data) {
 	return WriteFile(handle, data, null);
 }
 
-/// Deletes a file at `path`.
-public void deleteFile(string path) {
+/// Removes a file at `path`.
+public void removeFile(string path) {
 	DeleteFileW(utf8ToWideNullTerminated(path));
 }
 
@@ -41,7 +44,7 @@ public void removeDirectory(string path) {
 }
 
 /// Returns the current Win32 process identifier.
-public u32 currentProcessId() {
+public u32 processId() {
 	return GetCurrentProcessId();
 }
 
@@ -152,5 +155,5 @@ public class PowerSnapshot {
 public PowerSnapshot powerStatus() {
 	SystemPowerStatus st = SystemPowerStatus();
 	GetSystemPowerStatus(st);
-	return PowerSnapshot(st.acLineStatus() == 1, st.batteryLifePercent());
+	return PowerSnapshot(st.acLineStatus() == AC_LINE_ONLINE, st.batteryLifePercent());
 }

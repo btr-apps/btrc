@@ -1,15 +1,17 @@
 //! Safe deterministic file handles (`@closes`) and high-level filesystem operations.
 
 import Interop.Posix.Fd;
+import Interop.Posix.FileSystem;
+import Interop.Posix.Process;
 import Interop.Posix.Raw;
 import Library.Core.Bytes.Bytes;
 import Library.System.Clock;
-import Library.System.Env;
 import Library.System.Error;
 import Library.System.Path;
 import Library.System.RawPosix;
 
 const i64 FILE_CHUNK_SIZE = 16384;
+const i64 ATOMIC_WRITE_MAX_ATTEMPTS = 64;
 
 /// Seek origin for `File.seek`.
 public enum SeekFrom : i32 { Start = 0, Current = 1, End = 2 }
@@ -18,15 +20,15 @@ public enum SeekFrom : i32 { Start = 0, Current = 1, End = 2 }
 public class FileInfo {
 	public i64 size;
 	public bool isFile;
-	public bool isDir;
+	public bool isDirectory;
 	public bool isSymlink;
 	public u32 mode;
 	public i64 modifiedSec;
 
-	public FileInfo(i64 size, bool isFile, bool isDir, bool isSymlink, u32 mode, i64 modifiedSec) {
+	public FileInfo(i64 size, bool isFile, bool isDirectory, bool isSymlink, u32 mode, i64 modifiedSec) {
 		self.size = size;
 		self.isFile = isFile;
-		self.isDir = isDir;
+		self.isDirectory = isDirectory;
 		self.isSymlink = isSymlink;
 		self.mode = mode;
 		self.modifiedSec = modifiedSec;
@@ -174,8 +176,8 @@ public class File {
 		}
 	}
 
-	/// Flushes buffered data and metadata to persistent storage (`fsync`).
-	public void flush() {
+	/// Synchronizes modified data and metadata to persistent storage (`fsync`).
+	public void sync() {
 		try {
 			self.fd.sync();
 		} catch (PlatformError e) {
@@ -193,7 +195,7 @@ public class File {
 	}
 
 	/// Returns metadata for this open file handle.
-	public FileInfo info() {
+	public FileInfo fileInfo() {
 		try {
 			StatBuf buf = StatBuf();
 			fstat(self.fd.raw(), buf);
@@ -220,8 +222,7 @@ public class File {
 
 	/// Reads the entire file at `path` as UTF-8 text.
 	public static string readText(string path) {
-		MemoryRange<u8> bytes = File.readBytes(path);
-		return string.fromBytes(bytes, bytes.length);
+		return string.fromBytes(File.readBytes(path));
 	}
 
 	/// Writes `data` to `path`, creating or truncating it.
@@ -245,13 +246,13 @@ public class File {
 			StatBuf buf = StatBuf();
 			stat(path, buf);
 			return true;
-		} catch (PlatformError e) {
+		} catch (PlatformError ignored) {
 			return false;
 		}
 	}
 
 	/// Returns metadata for `path`, following symbolic links.
-	public static FileInfo stat(string path) {
+	public static FileInfo info(string path) {
 		try {
 			StatBuf buf = StatBuf();
 			stat(path, buf);
@@ -262,7 +263,7 @@ public class File {
 	}
 
 	/// Returns metadata for `path` without following a trailing symbolic link.
-	public static FileInfo lstat(string path) {
+	public static FileInfo linkInfo(string path) {
 		try {
 			StatBuf buf = StatBuf();
 			lstat(path, buf);
@@ -270,6 +271,11 @@ public class File {
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e, path);
 		}
+	}
+
+	// Temporary alias for Library.Testing.PosixBridge until Wave S2B.
+	public static FileInfo lstat(string path) {
+		return File.linkInfo(path);
 	}
 
 	/// Deletes a file or symbolic link at `path`.
@@ -316,7 +322,7 @@ public class File {
 	}
 
 	/// Updates POSIX permission bits on `path`.
-	public static void chmod(string path, u32 mode) {
+	public static void setPermissions(string path, u32 mode) {
 		try {
 			chmod(path, mode);
 		} catch (PlatformError e) {
@@ -335,29 +341,23 @@ public class File {
 
 	/// Reads the target path of a symbolic link.
 	public static string readLink(string path) {
-		i64 cap = 4096;
-		while (cap <= 65536) {
-			MemoryRange<i8> raw = MemoryRange.allocate<i8>(cap);
-			try {
-				i64 n = readlink(path, raw);
-				if (n < cap) {
-					return string.fromBytes(raw.asBytes(), n);
-				}
-			} catch (PlatformError e) {
-				throw SystemError.fromPlatformError(e, path);
+		try {
+			return readLink(path);
+		} catch (PlatformError e) {
+			if (e.code == i32(ERANGE())) {
+				throw SystemError(SystemErrorKind.InvalidPath, e.code, "readLink", path, "symlink target too long");
 			}
-			cap = cap * 2;
+			throw SystemError.fromPlatformError(e, path);
 		}
-		throw SystemError(SystemErrorKind.InvalidPath, i32(ERANGE()), "readLink", path, "symlink target too long");
 	}
 
 	/// Writes `data` to a sibling temp file, fsyncs it, and atomically renames it over `path`.
 	public static void atomicWrite(string path, MemoryRange<u8> data) {
-		string dir = Path.dirname(path);
-		string base = Path.basename(path);
-		i32 pid = Env.pid();
+		string dir = Path.parent(path);
+		string base = Path.fileName(path);
+		i32 pid = processId();
 		i64 stamp = Clock.monotonicNanos();
-		for (i64 attempt = 0; attempt < 64; attempt += 1) {
+		for (i64 attempt = 0; attempt < ATOMIC_WRITE_MAX_ATTEMPTS; attempt += 1) {
 			string tmpName = f".{base}.tmp.{pid}.{stamp}.{attempt}";
 			string tmpPath = Path.join(dir, tmpName);
 			File? maybeFile = null;
@@ -375,7 +375,7 @@ public class File {
 				try {
 					try {
 						f.writeAll(data);
-						f.flush();
+						f.sync();
 					} finally {
 						f.close();
 					}

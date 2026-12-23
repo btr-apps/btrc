@@ -1,7 +1,13 @@
 //! Strict RFC 3986 URL parser, relative resolver, serializer, percent-encoding, and query codec (pure-btrc).
 
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.{Ascii, Hex};
 import Library.Net.IpAddr;
+
+const u8 ASCII_DEL = 0x7F;
+const u16 DEFAULT_HTTP_PORT = 80;
+const u16 DEFAULT_HTTPS_PORT = 443;
+const u16 DEFAULT_FTP_PORT = 21;
+const u16 DEFAULT_SSH_PORT = 22;
 
 /// Parsed RFC 3986 URI/URL with strict IPv6 authority validation, relative resolution, and query helpers.
 public class Url implements IFormattable {
@@ -29,14 +35,10 @@ public class Url implements IFormattable {
 		return Ascii.isAlphaNum(ch) || ch == '-' || ch == '.' || ch == '_' || ch == '~';
 	}
 
-	static u8 hexDigitUpper(i32 v) {
-		return v < 10 ? u8('0' + v) : u8('A' + (v - 10));
-	}
-
 	static void rejectControlOrSpace(string input, string what) {
 		for (i64 i = 0; i < input.length; i += 1) {
 			u8 ch = input.byteAt(i);
-			if (ch <= ' ' || ch == 0x7F) {
+			if (ch <= ' ' || ch == ASCII_DEL) {
 				throw FormatError(f"{what} contains control or whitespace characters");
 			}
 		}
@@ -55,23 +57,12 @@ public class Url implements IFormattable {
 		return true;
 	}
 
-	/// Strict ASCII-digits-only port parser (`0..65535`; rejects `+`, `-`, spaces, or non-digits).
-	static u16 parsePortStrict(string pStr) {
-		if (pStr.isEmpty || pStr.length > 5) {
+	static u16 requirePort(string pStr) {
+		u16? parsed = tryParsePortStrict(pStr);
+		if (parsed == null) {
 			throw FormatError(f"invalid URL port '{pStr}'");
 		}
-		i32 acc = 0;
-		for (i64 i = 0; i < pStr.length; i += 1) {
-			u8 ch = pStr.byteAt(i);
-			if (!Ascii.isDigit(ch)) {
-				throw FormatError(f"invalid URL port '{pStr}'");
-			}
-			acc = acc * 10 + i32(ch - '0');
-		}
-		if (acc > 65535) {
-			throw FormatError(f"URL port out of range '{pStr}'");
-		}
-		return u16(acc);
+		return parsed;
 	}
 
 	static (string, string, u16?) parseAuthority(string auth) {
@@ -90,7 +81,7 @@ public class Url implements IFormattable {
 				throw FormatError("unterminated IPv6 literal in URL host");
 			}
 			string v6Lit = hostPort.slice(1, close).toLowerAscii();
-			if (IPv6Addr.parse(v6Lit) == null) {
+			if (IPv6Addr.tryParse(v6Lit) == null) {
 				throw FormatError(f"invalid IPv6 literal '[{v6Lit}]' in URL host");
 			}
 			host = v6Lit;
@@ -101,7 +92,7 @@ public class Url implements IFormattable {
 				}
 				string pStr = after.slice(1, after.length);
 				if (!pStr.isEmpty) {
-					port = Url.parsePortStrict(pStr);
+					port = Url.requirePort(pStr);
 				}
 			}
 		} else if (hostPort.contains("[") || hostPort.contains("]")) {
@@ -115,7 +106,7 @@ public class Url implements IFormattable {
 					throw FormatError(f"unbracketed colon in URL host '{hostPort}'");
 				}
 				if (!pStr.isEmpty) {
-					port = Url.parsePortStrict(pStr);
+					port = Url.requirePort(pStr);
 				}
 			} else {
 				host = hostPort.toLowerAscii();
@@ -193,6 +184,15 @@ public class Url implements IFormattable {
 		return Url.parseParts(input, true);
 	}
 
+	/// Parses an absolute RFC 3986 URL, returning `null` if invalid.
+	public static Url? tryParse(string input) {
+		try {
+			return Url.parse(input);
+		} catch (FormatError ignored) {
+			return null;
+		}
+	}
+
 	/// Explicit port, or the scheme's default well-known port (`null` if unknown).
 	public u16? effectivePort { get {
 		u16? p = self.port;
@@ -200,16 +200,16 @@ public class Url implements IFormattable {
 			return p;
 		}
 		if (self.scheme == "http" || self.scheme == "ws") {
-			return u16(80);
+			return DEFAULT_HTTP_PORT;
 		}
 		if (self.scheme == "https" || self.scheme == "wss") {
-			return u16(443);
+			return DEFAULT_HTTPS_PORT;
 		}
 		if (self.scheme == "ftp") {
-			return u16(21);
+			return DEFAULT_FTP_PORT;
 		}
 		if (self.scheme == "ssh") {
-			return u16(22);
+			return DEFAULT_SSH_PORT;
 		}
 		return null;
 	} }
@@ -344,8 +344,8 @@ public class Url implements IFormattable {
 				sb.appendByte(ch);
 			} else {
 				sb.appendByte('%');
-				sb.appendByte(Url.hexDigitUpper(i32((ch >> 4) & 0x0F)));
-				sb.appendByte(Url.hexDigitUpper(i32(ch & 0x0F)));
+				sb.appendByte(Hex.encodeNibbleUpper(ch >> 4));
+				sb.appendByte(Hex.encodeNibbleUpper(ch & 0x0F));
 			}
 		}
 		return sb.toString();

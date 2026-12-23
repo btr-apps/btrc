@@ -1,4 +1,4 @@
-//! Thread synchronization: `Mutex`, `CondVar`, OS-blocking `@send` `BlockingQueue<T>`, and lock-free `@realtime` `@send` `Handoff<T>`.
+//! Thread synchronization: `Mutex`, `CondVar`, and multi-threaded `@send` `BlockingQueue<T>`.
 
 import Interop.Posix.Fd;
 import Interop.Posix.Raw;
@@ -6,8 +6,8 @@ import Interop.Posix.Sync;
 import Library.Core.Bytes.Bits;
 import Library.System.RawPosix;
 
-const i64 HANDOFF_MAX_CAPACITY = 1073741824;
 const i64 QUEUE_WAITER_SLOTS = 64;
+const u32 OVERFLOW_WAITER_SLEEP_USEC = 1000;
 
 /// Mutual-exclusion lock wrapping `Interop.Posix.Sync.PosixMutex`.
 public class Mutex {
@@ -42,16 +42,16 @@ public class CondVar {
 	}
 
 	/// Wakes one thread waiting on this condition variable.
-	public void signal() {
-		self.inner.signal();
+	public void wakeOne() {
+		self.inner.wakeOne();
 	}
 
 	/// Wakes all threads waiting on this condition variable.
-	public void broadcast() {
-		self.inner.broadcast();
+	public void wakeAll() {
+		self.inner.wakeAll();
 	}
 
-	/// Atomically unlocks `mutex`, waits for a signal, and re-acquires `mutex`.
+	/// Atomically unlocks `mutex`, waits for a wakeup, and re-acquires `mutex`.
 	public void wait(Mutex mutex) {
 		self.inner.wait(mutex.inner);
 	}
@@ -78,7 +78,7 @@ PipePair createWakePipe() {
 	}
 }
 
-/// Thread-safe `@send` FIFO queue with OS self-pipe blocking (0% CPU while idle), deadlock-safe locking, and clean close wakeups.
+/// Thread-safe `@send` FIFO queue with OS self-pipe blocking (0% CPU while idle).
 public class BlockingQueue<T> {
 	Atomic<i32> guard;
 	PipePair emptyPipe;
@@ -141,17 +141,17 @@ public class BlockingQueue<T> {
 		self.fullPipe.close();
 	}
 
-	private void acquireGuard() {
+	@noThrow @send private void acquireGuard() {
 		while (!self.guard.trySet(0, 1, MemoryOrder.Acquire)) {
 			while (self.guard.get(MemoryOrder.Relaxed) != 0) {}
 		}
 	}
 
-	private void releaseGuard() {
+	@noThrow @send private void releaseGuard() {
 		self.guard.set(0, MemoryOrder.Release);
 	}
 
-	private i64? tryClaimReadSlot() {
+	@send private i64? tryClaimReadSlot() {
 		while (true) {
 			u64 cur = self.slotMask.get(MemoryOrder.Acquire);
 			u64 free = ~cur;
@@ -167,7 +167,7 @@ public class BlockingQueue<T> {
 		return null;
 	}
 
-	private void releaseReadSlot(i64 bit) {
+	@send private void releaseReadSlot(i64 bit) {
 		u64 clearMask = ~(u64(1) << u64(bit));
 		while (true) {
 			u64 cur = self.slotMask.get(MemoryOrder.Acquire);
@@ -177,7 +177,7 @@ public class BlockingQueue<T> {
 		}
 	}
 
-	private void readOnePipeToken(FileDescriptor reader, MemoryRange<u8> buf) {
+	@send private void readOnePipeToken(FileDescriptor reader, MemoryRange<u8> buf) {
 		while (true) {
 			try {
 				reader.readBytes(buf);
@@ -191,7 +191,7 @@ public class BlockingQueue<T> {
 		}
 	}
 
-	private void waitPipeToken(FileDescriptor reader, i64 slot) {
+	@send private void waitPipeToken(FileDescriptor reader, i64 slot) {
 		try {
 			self.readOnePipeToken(reader, self.readSlots[slot]);
 		} finally {
@@ -199,13 +199,13 @@ public class BlockingQueue<T> {
 		}
 	}
 
-	private void sleepOverflowWaiter() {
+	@send private void sleepOverflowWaiter() {
 		try {
-			usleep(1000);
+			usleep(OVERFLOW_WAITER_SLEEP_USEC);
 		} catch (PlatformError ignored) {}
 	}
 
-	private void postPipeTokens(FileDescriptor writer, i64 tokens) {
+	@noThrow @send private void postPipeTokens(FileDescriptor writer, i64 tokens) {
 		for (i64 i = 0; i < tokens; i += 1) {
 			while (true) {
 				try {
@@ -216,12 +216,14 @@ public class BlockingQueue<T> {
 						continue;
 					}
 					return;
+				} catch (IError ignored) {
+					return;
 				}
 			}
 		}
 	}
 
-	private void enqueueNodeLocked(QueueNode<T> node) {
+	@send private void enqueueNodeLocked(QueueNode<T> node) {
 		QueueNode<T>? last = self.tail;
 		if (last != null) {
 			last.next = node;
@@ -232,7 +234,7 @@ public class BlockingQueue<T> {
 		self.count += 1;
 	}
 
-	private T? dequeueLocked() {
+	@send private T? dequeueLocked() {
 		QueueNode<T>? first = self.head;
 		if (first == null) {
 			return null;
@@ -390,20 +392,19 @@ public class BlockingQueue<T> {
 		return val;
 	}
 
-	/// Closes the queue and wakes all blocked producers and consumers.
-	@send public void close() {
+	/// Logical EOF signal that marks the queue closed and wakes all blocked producers and consumers.
+	/// Deliberately non-`@closes` so multiple threads can capture the queue across `spawn`; both internal
+	/// wake pipes are closed deterministically by `~BlockingQueue()` once every reference drops.
+	@noThrow @send public void close() {
 		i64 wakeC = 0;
 		i64 wakeP = 0;
 		self.acquireGuard();
-		try {
-			self.closed = true;
-			wakeC = self.emptyWaiters;
-			self.emptyWaiters = 0;
-			wakeP = self.fullWaiters;
-			self.fullWaiters = 0;
-		} finally {
-			self.releaseGuard();
-		}
+		self.closed = true;
+		wakeC = self.emptyWaiters;
+		self.emptyWaiters = 0;
+		wakeP = self.fullWaiters;
+		self.fullWaiters = 0;
+		self.releaseGuard();
 		self.postPipeTokens(self.emptyPipe.writer, wakeC);
 		self.postPipeTokens(self.fullPipe.writer, wakeP);
 	}
@@ -427,79 +428,4 @@ public class BlockingQueue<T> {
 			self.releaseGuard();
 		}
 	} }
-}
-
-/// Lock-free single-producer single-consumer (SPSC) bounded ring buffer with `@realtime` `@send` `tryPush`/`tryPop`.
-public class Handoff<T> {
-	Vector<T?> slots;
-	i64 cap;
-	i64 mask;
-	Atomic<i64> head;
-	Atomic<i64> tail;
-
-	/// Allocates a fixed power-of-two ring buffer holding at least `minCapacity` items (capped at `1 << 30`).
-	public Handoff(i64 minCapacity = 64) {
-		if (minCapacity < 1 || minCapacity > HANDOFF_MAX_CAPACITY) {
-			throw InvalidArgumentError("Handoff capacity must be in range 1..1073741824");
-		}
-		i64 size = Math.max(2, i64(Math.nextPow2(u64(minCapacity))));
-		Vector<T?> buf = Vector<T?>(size);
-		buf.resize(size, null);
-		self.slots = buf;
-		self.cap = size;
-		self.mask = size - 1;
-		self.head = Atomic<i64>(0);
-		self.tail = Atomic<i64>(0);
-	}
-
-	/// Fixed power-of-two slot capacity.
-	@inline @realtime public i64 capacity { get => self.cap; }
-
-	/// Lock-free, zero-allocation SPSC enqueue. Returns `false` when full.
-	@realtime @send public bool tryPush(T item) {
-		i64 t = self.tail.get(MemoryOrder.Relaxed);
-		i64 h = self.head.get(MemoryOrder.Acquire);
-		if (t - h >= self.cap) {
-			return false;
-		}
-		Vector<T?> buf = self.slots;
-		i64 idx = t & self.mask;
-		if (idx >= 0 && idx < buf.length) {
-			buf[idx] = item;
-			self.tail.set(t + 1, MemoryOrder.Release);
-			return true;
-		}
-		return false;
-	}
-
-	/// Lock-free, zero-allocation SPSC dequeue. Returns `null` when empty.
-	@realtime @send public T? tryPop() {
-		i64 h = self.head.get(MemoryOrder.Relaxed);
-		i64 t = self.tail.get(MemoryOrder.Acquire);
-		if (h >= t) {
-			return null;
-		}
-		Vector<T?> buf = self.slots;
-		i64 idx = h & self.mask;
-		if (idx >= 0 && idx < buf.length) {
-			T? val = buf[idx];
-			buf[idx] = null;
-			self.head.set(h + 1, MemoryOrder.Release);
-			return val;
-		}
-		return null;
-	}
-
-	/// Approximate item count currently buffered.
-	@realtime @send public i64 approximateLength { get {
-		i64 t = self.tail.get(MemoryOrder.Acquire);
-		i64 h = self.head.get(MemoryOrder.Acquire);
-		return t >= h ? t - h : 0;
-	} }
-
-	/// Whether the ring currently appears empty.
-	@realtime @send public bool isEmpty { get => self.approximateLength == 0; }
-
-	/// Whether the ring currently appears full.
-	@realtime @send public bool isFull { get => self.approximateLength >= self.cap; }
 }

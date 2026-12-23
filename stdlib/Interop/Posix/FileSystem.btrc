@@ -72,7 +72,7 @@ public FileInfo statFd(FileDescriptor file) {
 }
 
 /// Creates a directory at `path` with the given mode (default 0o755).
-public void makeDirectory(string path, u32 mode = 0o755) {
+public void createDirectory(string path, u32 mode = 0o755) {
 	mkdir(path, mode);
 }
 

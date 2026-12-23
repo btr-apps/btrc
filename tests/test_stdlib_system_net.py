@@ -1,11 +1,12 @@
-"""End-to-end build and live execution tests for `Library.System` and `Library.Net` (Step 16).
+"""End-to-end build and live execution tests for `Library.System` and `Library.Net`.
 
 From the repository root:
-    nix develop -c python3 -B -m unittest tests/test_stdlib_system_net.py
+    nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest tests/test_stdlib_system_net.py
 """
 
 from __future__ import annotations
 
+import os
 import struct
 import subprocess
 import sys
@@ -19,7 +20,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build  # noqa: E402
 
 
-def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.System"), args: list[str] = (), run_in_tempdir: bool = False) -> list[str]:
+def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.System"), args: list[str] = (), run_in_tempdir: bool = False, extra_env: dict[str, str] | None = None) -> list[str]:
     with tempfile.TemporaryDirectory() as raw:
         td = Path(raw)
         pkg = td / "SysNetTest"
@@ -30,7 +31,8 @@ def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.Syste
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        proc = subprocess.run([res.executable, *args], check=True, capture_output=True, text=True, timeout=30, cwd=td if run_in_tempdir else None)
+        run_env = {**os.environ, **extra_env} if extra_env else None
+        proc = subprocess.run([res.executable, *args], check=True, capture_output=True, text=True, timeout=30, cwd=td if run_in_tempdir else None, env=run_env)
         return proc.stdout.splitlines()
 
 
@@ -39,12 +41,10 @@ def _make_synthetic_elf64() -> bytes:
     strtab = b"\x00exported_fn\x00internal_fn\x00"
     off_exp = 1
     off_int = 1 + len("exported_fn") + 1
-    # 3 Elf64_Sym entries (24 bytes each): null, exported global (STB_GLOBAL=1, STT_FUNC=2), local (STB_LOCAL=0)
     sym0 = b"\x00" * 24
     sym1 = struct.pack("<IBBHQQ", off_exp, (1 << 4) | 2, 0, 1, 0x401000, 64)
     sym2 = struct.pack("<IBBHQQ", off_int, (0 << 4) | 2, 0, 1, 0x401040, 32)
     symtab = sym0 + sym1 + sym2
-    # Layout: 64-byte ELF header, 3 * 64-byte section headers at offset 64, symtab at 256, strtab at 328
     shoff = 64
     sym_off = 256
     str_off = sym_off + len(symtab)
@@ -66,16 +66,14 @@ def _make_synthetic_macho64() -> bytes:
     o_pub = 1
     o_priv = o_pub + len("_public_api") + 1
     o_dbg = o_priv + len("_priv_helper") + 1
-    # mach_header_64 (32) + LC_SYMTAB (24) = 56; symtab at 64 (3 * 16 = 48), strtab at 112
     hdr = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, 1, 24, 0, 0)
     symoff = 64
     stroff = symoff + 48
     cmd = struct.pack("<IIIIII", 0x02, 24, symoff, 3, stroff, len(strtab))
     pad = b"\x00" * (symoff - len(hdr) - len(cmd))
-    # nlist_64: n_strx(u32), n_type(u8), n_sect(u8), n_desc(u16), n_value(u64)
-    n1 = struct.pack("<IBBHQ", o_pub, 0x0F, 1, 0, 0x100003F00)   # N_SECT | N_EXT -> exported
-    n2 = struct.pack("<IBBHQ", o_priv, 0x0E, 1, 0, 0x100003F80)  # N_SECT local -> not exported
-    n3 = struct.pack("<IBBHQ", o_dbg, 0x20, 0, 0, 0x0)           # N_STAB -> filtered out
+    n1 = struct.pack("<IBBHQ", o_pub, 0x0F, 1, 0, 0x100003F00)
+    n2 = struct.pack("<IBBHQ", o_priv, 0x0E, 1, 0, 0x100003F80)
+    n3 = struct.pack("<IBBHQ", o_dbg, 0x20, 0, 0, 0x0)
     return hdr + cmd + pad + n1 + n2 + n3 + strtab
 
 
@@ -88,29 +86,21 @@ def _make_synthetic_pecoff() -> bytes:
     img[pe_off:pe_off + 4] = b"PE\x00\x00"
     coff_off = pe_off + 4
     opt_off = coff_off + 20
-    opt_size = 240  # PE32+ standard optional header with 16 data directories
+    opt_size = 240
     sec_off = opt_off + opt_size
     sym_off = 0x400
-    # COFF Header: Machine, NumberOfSections=1, ..., PointerToSymbolTable, NumberOfSymbols=2, SizeOfOptionalHeader
     struct.pack_into("<HHIIIHH", img, coff_off, 0x8664, 1, 0, sym_off, 2, opt_size, 0x2002)
-    # Optional Header (PE32+ magic 0x020B), DataDirectory[0] at opt_off + 112 -> RVA 0x2000, Size 0x100
     struct.pack_into("<H", img, opt_off, 0x020B)
     struct.pack_into("<II", img, opt_off + 112, 0x2000, 0x100)
-    # Section header ".edata": VirtualSize=0x100, VirtualAddress=0x2000, RawSize=0x100, RawOffset=0x200
     img[sec_off:sec_off + 6] = b".edata"
     struct.pack_into("<IIII", img, sec_off + 8, 0x100, 0x2000, 0x100, 0x200)
-    # Export Directory at file offset 0x200 (RVA 0x2000)
-    # NumFuncs=1, NumNames=1, FuncsRVA=0x2040, NamesRVA=0x2044, OrdsRVA=0x2048, NameStr at 0x2050
     struct.pack_into("<IIIII", img, 0x200 + 20, 1, 1, 0x2040, 0x2044, 0x2048)
-    struct.pack_into("<I", img, 0x240, 0x1234)  # function RVA
-    struct.pack_into("<I", img, 0x244, 0x2050)  # name RVA
-    struct.pack_into("<H", img, 0x248, 0)       # ordinal 0
+    struct.pack_into("<I", img, 0x240, 0x1234)
+    struct.pack_into("<I", img, 0x244, 0x2050)
+    struct.pack_into("<H", img, 0x248, 0)
     img[0x250:0x250 + 11] = b"DllExportA\x00"
-    # COFF Symbol Table at 0x400 (2 records * 18 = 36 bytes), string table at 0x424
-    # Sym 0: short name "coff_fn" (external, section 1, value 0x500)
     img[sym_off:sym_off + 7] = b"coff_fn"
     struct.pack_into("<IhhBB", img, sym_off + 8, 0x500, 1, 0, 2, 0)
-    # Sym 1: long name in string table at offset 4 "very_long_coff_symbol" (static/local class 3, sec 1, val 0x600)
     struct.pack_into("<IIIhhBB", img, sym_off + 18, 0, 4, 0x600, 1, 0, 3, 0)
     long_name = b"very_long_coff_symbol\x00"
     str_off = sym_off + 36
@@ -121,7 +111,8 @@ def _make_synthetic_pecoff() -> bytes:
 
 class TestLibrarySystem(unittest.TestCase):
     def test_tables_error_path_and_env_clock(self):
-        lines = _run_prog("""import Library.System.Clock;
+        lines = _run_prog("""import Library.Core.Time.{Duration, Timer};
+import Library.System.Clock;
 import Library.System.Env;
 import Library.System.Error;
 import Library.System.ErrorTable;
@@ -133,26 +124,28 @@ import Library.System.RawPosix;
 import Library.System.SignalTable;
 
 void main() {
-	// Declarative .btrd tables (strict Darwin vs Linux separation)
-	Console.print(errorTableCount() >= 80);
-	Console.print(SystemError.kindFromPlatform("win32", 2) == SystemErrorKind.NotFound);
-	Console.print(SystemError.kindFromPlatform("wsa", 10061) == SystemErrorKind.ConnectionRefused);
-	Console.print(SystemError.kindFromPlatform("osstatus", -43) == SystemErrorKind.NotFound);
-	Console.print(errorSymbol("darwin", 35) == "EAGAIN" && errorSymbol("darwin", 11) == "EDEADLK" && errorSymbol("darwin", 61) == "ECONNREFUSED" && errorSymbol("darwin", 48) == "EADDRINUSE" && errorSymbol("darwin", 54) == "ECONNRESET" && errorSymbol("darwin", 62) == "ELOOP");
-	Console.print(errorSymbol("linux", 11) == "EAGAIN" && errorSymbol("linux", 35) == "EDEADLK" && errorSymbol("linux", 111) == "ECONNREFUSED" && errorSymbol("posix", 35) == "UNKNOWN");
-	Console.print(posixErrnoSymbol(i32(EAGAIN())) == "EAGAIN" && posixErrnoSymbol(i32(EDEADLK())) == "EDEADLK" && posixErrnoSymbol(i32(ECONNREFUSED())) == "ECONNREFUSED" && hostSignalNumber("SIGCHLD") == i32(SIGCHLD()) && hostSignalNumber("SIGSTOP") == i32(SIGSTOP()));
-	Console.print(signalCount() >= 25);
-	Console.print(signalNumberForOs("darwin", "SIGCHLD") == 20 && signalNumberForOs("darwin", "SIGTSTP") == 18 && signalNumberForOs("darwin", "SIGBUS") == 10 && signalNumberForOs("darwin", "SIGURG") == 16 && signalNumberForOs("darwin", "SIGSTOP") == 17);
-	Console.print(signalNumberForOs("linux", "SIGCHLD") == 17 && signalNumberForOs("linux", "SIGTSTP") == 20 && signalNumberForOs("linux", "SIGBUS") == 7 && signalNumberForOs("linux", "SIGURG") == 23 && signalNumberForOs("linux", "SIGSTOP") == 19);
-	Console.print(signalIsCatchable("SIGKILL") == false && signalIsCatchable("SIGTERM") == true);
-	Console.print(signalDefaultAction("SIGTERM") == "terminate");
-	Console.print(platformCount() == 7);
-	PlatformInfo win = PlatformInfo.forOs("windows");
+	// Typed ErrorPlatform + live host errno classification
+	Console.print(SystemError.kindFromPlatform(ErrorPlatform.Win32, 2) == SystemErrorKind.NotFound);
+	Console.print(SystemError.kindFromPlatform(ErrorPlatform.Wsa, 10061) == SystemErrorKind.ConnectionRefused);
+	Console.print(SystemError.kindFromPlatform(ErrorPlatform.OsStatus, -43) == SystemErrorKind.NotFound);
+	Console.print(SystemError.symbolFromPlatform(ErrorPlatform.Darwin, 35) == "EAGAIN" && SystemError.symbolFromPlatform(ErrorPlatform.Darwin, 11) == "EDEADLK" && SystemError.symbolFromPlatform(ErrorPlatform.Darwin, 61) == "ECONNREFUSED" && SystemError.symbolFromPlatform(ErrorPlatform.Darwin, 48) == "EADDRINUSE" && SystemError.symbolFromPlatform(ErrorPlatform.Darwin, 54) == "ECONNRESET" && SystemError.symbolFromPlatform(ErrorPlatform.Darwin, 62) == "ELOOP");
+	Console.print(SystemError.symbolFromPlatform(ErrorPlatform.Linux, 11) == "EAGAIN" && SystemError.symbolFromPlatform(ErrorPlatform.Linux, 35) == "EDEADLK" && SystemError.symbolFromPlatform(ErrorPlatform.Linux, 111) == "ECONNREFUSED" && SystemError.symbolFromPlatform(ErrorPlatform.Posix, 35) == "UNKNOWN");
+	Console.print(SystemError.kindFromErrno(i32(EAGAIN())) == SystemErrorKind.WouldBlock && SystemError.kindFromErrno(i32(ECONNREFUSED())) == SystemErrorKind.ConnectionRefused);
+
+	// Typed Signal + SignalAction + TargetOs
+	Console.print(Process.signalNumber(Signal.SIGCHLD) == i32(SIGCHLD()) && Process.signalNumber(Signal.SIGSTOP) == i32(SIGSTOP()));
+	Console.print(Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGCHLD) == 20 && Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGTSTP) == 18 && Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGBUS) == 10 && Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGURG) == 16 && Process.signalNumberForOs(TargetOs.MacOS, Signal.SIGSTOP) == 17);
+	Console.print(Process.signalNumberForOs(TargetOs.Linux, Signal.SIGCHLD) == 17 && Process.signalNumberForOs(TargetOs.Linux, Signal.SIGTSTP) == 20 && Process.signalNumberForOs(TargetOs.Linux, Signal.SIGBUS) == 7 && Process.signalNumberForOs(TargetOs.Linux, Signal.SIGURG) == 23 && Process.signalNumberForOs(TargetOs.Linux, Signal.SIGSTOP) == 19);
+	Console.print(!Process.signalIsCatchable(Signal.SIGKILL) && Process.signalIsCatchable(Signal.SIGTERM) && Process.signalDefaultAction(Signal.SIGTERM) == SignalAction.Terminate && Process.signalName(Signal.SIGTERM) == "SIGTERM");
+
+	PlatformInfo win = PlatformInfo.forOs(TargetOs.Windows);
 	Console.print(win.pathSep == "\\\\" && win.exeSuffix == ".exe" && win.lineEnding == "\\r\\n" && !win.isPosix);
-	PlatformInfo mac = PlatformInfo.forOs("macos");
+	PlatformInfo mac = PlatformInfo.forOs(TargetOs.MacOS);
 	Console.print(mac.dylibSuffix == ".dylib" && mac.isPosix && mac.isDesktop && !mac.isMobile);
-	PlatformInfo web = PlatformInfo.forOs("web");
+	PlatformInfo web = PlatformInfo.forOs(TargetOs.Web);
 	Console.print(web.exeSuffix == ".wasm" && !web.isPosix);
+	PlatformInfo cur = PlatformInfo.current();
+	Console.print(cur.isPosix && !cur.os.isEmpty);
 
 	// Path utilities + edge cases
 	Console.print(Path.normalize("/a/b/../c/./d//e") == "/a/c/d/e");
@@ -160,39 +153,50 @@ void main() {
 	Console.print(Path.normalize("") == ".");
 	Console.print(Path.join("/usr/local/", "bin") == "/usr/local/bin");
 	Console.print(Path.join("/usr", "/etc/../etc/hosts") == "/etc/hosts");
-	Console.print(Path.dirname("/a/b/c.txt") == "/a/b");
-	Console.print(Path.basename("/a/b/c.txt") == "c.txt");
+	Console.print(Path.parent("/a/b/c.txt") == "/a/b");
+	Console.print(Path.fileName("/a/b/c.txt") == "c.txt");
 	Console.print(Path.extension("/a/b/archive.tar.gz") == ".gz");
 	Console.print(Path.extension("/home/.bashrc") == "");
 	Console.print(Path.stem("/a/b/hello.btrc") == "hello");
 	Console.print(Path.withExtension("/a/b/hello.btrc", "c") == "/a/b/hello.c" && Path.withExtension("/", "txt") == "/" && Path.withExtension(".", "txt") == ".");
 	Console.print(Path.relativeTo("/a/b/c/d", "/a/b/x") == "../c/d");
 	Console.print(Path.split("/a//b/c").length == 3);
-	Console.print(Path.hasTrailingSep("/tmp/") && !Path.hasTrailingSep("/tmp"));
-	Console.print(Path.isSafeRelative("sub/dir/file.txt") && !Path.isSafeRelative("../escape") && !Path.isSafeRelative("/abs"));
+	Console.print(Path.hasTrailingSeparator("/tmp/") && !Path.hasTrailingSeparator("/tmp"));
+	Console.print(Path.isSafeRelative("sub/dir/file.txt") && !Path.isSafeRelative("../escape") && !Path.isSafeRelative("/abs") && !Path.isSafeRelative("C:foo") && !Path.isSafeRelative("C:/foo"));
 
-	// Env + Clock
+	// Env + getBool + Process identity + Clock Duration/Stopwatch/Deadline/BudgetTimer
 	Env.set("BTRC_STEP16_TEST", "ok_val");
 	Console.print(Env.has("BTRC_STEP16_TEST") && Env.getOr("BTRC_STEP16_TEST", "no") == "ok_val");
 	Env.unset("BTRC_STEP16_TEST");
 	Console.print(!Env.has("BTRC_STEP16_TEST") && Env.getOr("BTRC_STEP16_TEST", "fb") == "fb");
-	Console.print(Env.pid() > 0 && Env.ppid() > 0 && Env.pageSize() >= 4096 && Env.cpuCount() >= 1 && !Env.hostname().isEmpty);
-	i64 t0 = Clock.monotonicNanos();
-	Clock.sleepMillis(15);
-	i64 t1 = Clock.monotonicNanos();
-	Console.print(t1 - t0 >= 10000000 && Clock.unixSeconds() > 1700000000);
+	Env.set("BTRC_BOOL_T", "  TrUe ");
+	Env.set("BTRC_BOOL_F", "off");
+	Env.set("BTRC_BOOL_X", "maybe");
+	bool boolOk = Env.getBool("BTRC_BOOL_T", false) && !Env.getBool("BTRC_BOOL_F", true) && Env.getBool("BTRC_BOOL_X", true) && !Env.getBool("BTRC_BOOL_UNSET_XYZ", false);
+	Env.unset("BTRC_BOOL_T");
+	Env.unset("BTRC_BOOL_F");
+	Env.unset("BTRC_BOOL_X");
+	Console.print(boolOk);
+	Console.print(Process.pid() > 0 && Process.parentPid() > 0 && Env.pageSize() >= 4096 && Runtime.cpuCount() >= 1 && !Env.hostName().isEmpty);
 
-	// Structured SystemError from real missing file
+	Stopwatch sw = Clock.stopwatch();
+	Deadline dl = Clock.deadlineAfter(Duration.fromMillis(500));
+	BudgetTimer bt = Clock.budgetTimer(Duration.fromMillis(500));
+	Clock.sleep(Duration.fromMillis(15));
+	Console.print(sw.elapsed().totalNanos >= 10000000 && !dl.isExpired && !bt.isExpired && Clock.unixSeconds() > 1700000000);
+
+	// Structured SystemError from real missing file (portable message format)
 	bool caughtNotFound = false;
 	try {
 		File.readText("/nonexistent_btrc_step16_path_xyz");
 	} catch (SystemError e) {
-		caughtNotFound = e.kind == SystemErrorKind.NotFound && e.osCode > 0 && e.path == "/nonexistent_btrc_step16_path_xyz";
+		string msg = e.message();
+		caughtNotFound = e.kind == SystemErrorKind.NotFound && e.osCode > 0 && e.path == "/nonexistent_btrc_step16_path_xyz" && msg.contains("(code ") && !msg.contains("(errno ");
 	}
 	Console.print(caughtNotFound);
 }
 """)
-        self.assertEqual(lines, ["true"] * 36)
+        self.assertEqual(lines, ["true"] * 35)
 
     def test_file_and_directory_lifecycle(self):
         lines = _run_prog("""import Library.System.Directory;
@@ -209,11 +213,11 @@ void main() {
 		File.writeText(f1, "hello");
 		Console.print(File.exists(f1) && File.readText(f1) == "hello");
 
-		// File handle append, seek, truncate, flush, stat
+		// File handle append, seek, truncate, sync, info
 		File fh = File.openAppend(f1);
 		try {
 			fh.writeAll(" world!".toBytes());
-			fh.flush();
+			fh.sync();
 		} finally {
 			fh.close();
 		}
@@ -224,26 +228,26 @@ void main() {
 			rw.truncate(5);
 			rw.seek(2, SeekFrom.Start);
 			MemoryRange<u8> rest = rw.readAll();
-			Console.print(string.fromBytes(rest, rest.length) == "cde");
-			Console.print(rw.info().size == 5);
+			Console.print(string.fromBytes(rest) == "cde");
+			Console.print(rw.fileInfo().size == 5);
 		} finally {
 			rw.close();
 		}
 
-		// atomicWrite, copy, rename, chmod, symlink, readLink
+		// atomicWrite, copy, rename, setPermissions, symlink, readLink, linkInfo, info
 		File.atomicWriteText(f1, "atomic-v2");
 		Console.print(File.readText(f1) == "atomic-v2");
 		Console.print(Directory.list(sub).length == 1);
 		string f2 = Path.join(root, "copied.txt");
 		i64 copied = File.copy(f1, f2);
 		Console.print(copied == 9 && File.readText(f2) == "atomic-v2");
-		File.chmod(f2, 0o644);
+		File.setPermissions(f2, 0o644);
 		string f3 = Path.join(root, "moved.txt");
 		File.rename(f2, f3);
 		Console.print(!File.exists(f2) && File.exists(f3));
 		string lnk = Path.join(root, "link.txt");
 		File.symlink(f3, lnk);
-		Console.print(File.readLink(lnk) == f3 && File.lstat(lnk).isSymlink && File.stat(lnk).isFile);
+		Console.print(File.readLink(lnk) == f3 && File.linkInfo(lnk).isSymlink && File.info(lnk).isFile && File.info(sub).isDirectory);
 
 		// atomicWrite failure cleanup (renaming over directory must leave 0 temp files)
 		string failTargetDir = Path.join(root, "cannot_overwrite_dir");
@@ -268,9 +272,16 @@ void main() {
 		}
 		Console.print(caughtDangling);
 
-		// walk & current directory
+		// walk & current directory (verify DirEntry.isDirectory)
 		Vector<DirEntry> walked = Directory.walk(root);
-		Console.print(walked.length >= 5);
+		bool sawDir = false;
+		for entry in walked {
+			if (entry.isDirectory) {
+				sawDir = true;
+				break;
+			}
+		}
+		Console.print(walked.length >= 5 && sawDir);
 		Console.print(!Directory.current().isEmpty);
 	} finally {
 		Directory.removeAll(root);
@@ -282,8 +293,10 @@ void main() {
 
     def test_process_terminal_power_and_cli(self):
         lines = _run_prog("""import Library.System.CLI;
+import Library.System.Env;
 import Library.System.Power;
 import Library.System.Process;
+import Library.System.SignalTable;
 import Library.System.Terminal;
 import Library.System.TerminalTable;
 
@@ -301,43 +314,41 @@ void main() {
 	}
 	Console.print(badQuote);
 
-	// Live Process.run capturing stdout, stderr, and exit code
+	// Live Process.run capturing parent-inherited env AND runtime Env.set/Env.unset propagation
+	ProcessOutput parentEnvOut = Process.run("/bin/sh", ["-c", "printf '%s' \\"$BTRC_PARENT_ENV_INHERIT\\""]);
+	Env.set("BTRC_FULL_ENV_INHERIT", "preserved_42");
+	ProcessOutput envOut = Process.run("/bin/sh", ["-c", "printf '%s' \\"$BTRC_FULL_ENV_INHERIT\\""]);
+	Env.unset("BTRC_FULL_ENV_INHERIT");
+	ProcessOutput unsetOut = Process.run("/bin/sh", ["-c", "printf '%s' \\"$BTRC_FULL_ENV_INHERIT\\""]);
+	Console.print(parentEnvOut.isSuccess && parentEnvOut.stdout == "from_parent_99" && envOut.isSuccess && envOut.stdout == "preserved_42" && unsetOut.isSuccess && unsetOut.stdout.isEmpty);
+
 	ProcessOutput out = Process.run("/bin/sh", ["-c", "printf 'out-ok'; printf 'err-ok' >&2; exit 7"]);
-	Console.print(out.exitCode == 7 && !out.success && out.stdout == "out-ok" && out.stderr == "err-ok");
+	Console.print(out.exitCode == 7 && !out.isSuccess && out.stdout == "out-ok" && out.stderr == "err-ok" && Process.runStatus("/bin/sh", ["-c", "exit 3"]) == 3);
 
 	// Simultaneous large stdout + stderr (verifies non-blocking dual pipe drain)
 	ProcessOutput big = Process.run("/bin/sh", ["-c", "i=0; while [ $i -lt 500 ]; do printf 'OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO\\n'; printf 'EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE\\n' >&2; i=$((i+1)); done"]);
-	Console.print(big.success && big.stdout.length == 32500 && big.stderr.length == 32500);
+	Console.print(big.isSuccess && big.stdout.length == 32500 && big.stderr.length == 32500);
 
-	// Spawn + tryWait + killByName("SIGTERM") + wait
+	// Spawn + tryWait + typed kill(Signal.SIGTERM) + wait + isClosed
 	ChildProcess child = Process.spawn("sleep", ["10"]);
 	try {
-		Console.print(child.pid > 0 && child.tryWait() == null);
-		child.killByName("SIGTERM");
+		Console.print(!child.isClosed && child.pid > 0 && child.tryWait() == null);
+		child.kill(Signal.SIGTERM);
 		i32 st = child.wait();
-		Console.print(st > 128 && child.terminationSignal == hostSignalNumber("SIGTERM"));
+		Console.print(st > 128 && child.terminationSignal == Process.signalNumber(Signal.SIGTERM));
 	} finally {
 		child.close();
 	}
 
-	// Terminal VT100/ANSI output & Power WakeLock
-	Console.print(vtEntryCount() >= 45);
-	string styled = Terminal.style("hi", "bold");
-	string colored = Terminal.color("ok", "green", "black");
+	// Typed Terminal VT100/ANSI output & honest PowerState
+	string styled = Terminal.style("hi", SgrStyle.Bold);
+	string colored = Terminal.color("ok", AnsiColor.Green, AnsiColor.Black);
 	Console.print(styled.startsWith(Terminal.csiPrefix() + "1m") && styled.endsWith(Terminal.ansiReset()));
 	Console.print(colored.startsWith(Terminal.csiPrefix() + "32;40m") && Terminal.moveCursor(3, 7) == Terminal.csiPrefix() + "3;7H");
 	Console.print(Terminal.clearScreen() == Terminal.csiPrefix() + "2J" + Terminal.csiPrefix() + "H");
 	PowerState ps = PowerState.current();
 	u8? pct = ps.percent;
-	Console.print(pct == null || pct <= 100);
-	WakeLock wl = WakeLock.acquire(WakeReason.Audio, "dsp-render");
-	bool activeBefore = false;
-	try {
-		activeBefore = wl.isActive && wl.label == "dsp-render" && wl.reason == WakeReason.Audio;
-	} finally {
-		wl.close();
-	}
-	Console.print(activeBefore);
+	Console.print((!ps.isSupported && pct == null) || (ps.isSupported && (pct == null || pct <= 100)));
 
 	// Declarative CLIParser
 	CommandDef def = CommandDef("btrtool", "Sample CLI", "1.0")
@@ -368,127 +379,71 @@ void main() {
 	}
 	Console.print(caughtUnknown && caughtMissing);
 }
-""")
-        self.assertEqual(lines, ["true"] * 17)
+""", extra_env={"BTRC_PARENT_ENV_INHERIT": "from_parent_99"})
+        self.assertEqual(lines, ["true"] * 16)
 
-    def test_sync_multithreaded_blocking_queue_and_realtime_handoff(self):
-        lines = _run_prog("""import Library.System.Sync;
-
-@realtime bool rtPush(Handoff<i64> ring, i64 v) {
-	return ring.tryPush(v);
-}
-
-@realtime i64? rtPop(Handoff<i64> ring) {
-	return ring.tryPop();
-}
+    def test_sync_work_scheduler_and_process_metrics(self):
+        lines = _run_prog("""import Library.System.ProcessMetrics;
+import Library.System.Sync;
+import Library.System.WorkScheduler;
 
 void main() {
-	// 1. Mutex withLock, CondVar, and Handoff capacity guard
+	// 1. Mutex withLock, CondVar wakeOne/wakeAll
 	Mutex mu = Mutex();
 	CondVar cv = CondVar();
-	cv.signal();
-	cv.broadcast();
+	cv.wakeOne();
+	cv.wakeAll();
 	i64 counter = 0;
 	mu.withLock(() => { counter += 42; });
-	bool capReject = false;
-	try {
-		Handoff<i64> bad = Handoff<i64>(1073741825);
-	} catch (InvalidArgumentError e) {
-		capReject = true;
-	}
-	Console.print(counter == 42 && capReject);
+	Console.print(counter == 42);
 
-	// 1b. BlockingQueue tryPush / tryPop / closed-push behavior
+	// 2. BlockingQueue tryPush / tryPop / close()
 	BlockingQueue<i64> bq = BlockingQueue<i64>(2);
-	try {
-		bool tp1 = bq.tryPush(10);
-		bool tp2 = bq.tryPush(20);
-		bool tp3 = bq.tryPush(30);
-		bool lenTwo = bq.length == 2;
-		i64? p1v = bq.tryPop();
-		i64? p2v = bq.tryPop();
-		i64? p3v = bq.tryPop();
-		bq.close();
-		Console.print(tp1 && tp2 && !tp3 && lenTwo && p1v == 10 && p2v == 20 && p3v == null && !bq.push(99) && !bq.tryPush(99));
-	} finally {
-		bq.close();
-	}
+	bool tp1 = bq.tryPush(10);
+	bool tp2 = bq.tryPush(20);
+	bool tp3 = bq.tryPush(30);
+	bool lenTwo = bq.length == 2;
+	i64? p1v = bq.tryPop();
+	i64? p2v = bq.tryPop();
+	i64? p3v = bq.tryPop();
+	bq.close();
+	Console.print(tp1 && tp2 && !tp3 && lenTwo && p1v == 10 && p2v == 20 && p3v == null && bq.isClosed && !bq.push(99) && !bq.tryPush(99));
 
-	// 2. Multi-threaded bounded BlockingQueue<i64> stress test (2 producers x 1500, 2 consumers)
+	// 3. Multi-threaded bounded BlockingQueue<i64> stress test (2 producers x 1500, 2 consumers)
 	BlockingQueue<i64> q = BlockingQueue<i64>(16);
+	var p1 = spawn(() => { for (i64 i = 1; i <= 1500; i += 1) { q.push(i); } });
+	var p2 = spawn(() => { for (i64 i = 1; i <= 1500; i += 1) { q.push(i); } });
+	Atomic<i64> sum = Atomic<i64>(0);
+	Atomic<i64> got = Atomic<i64>(0);
+	var c1 = spawn(() => { while (true) { i64? v = q.pop(); if (v != null) { sum.add(v); got.add(1); } else { break; } } });
+	var c2 = spawn(() => { while (true) { i64? v = q.pop(); if (v != null) { sum.add(v); got.add(1); } else { break; } } });
+	p1.join();
+	p2.join();
+	q.close();
+	c1.join();
+	c2.join();
+	Console.print(got.get() == 3000 && sum.get() == 2251500 && q.isClosed);
+
+	// 4. WorkScheduler close(), isClosed, and atomic failedJobCount tracking
+	WorkScheduler sched = WorkScheduler(2, 4);
 	try {
-		var p1 = spawn(() => {
-			for (i64 i = 1; i <= 1500; i += 1) {
-				q.push(i);
-			}
-		});
-		var p2 = spawn(() => {
-			for (i64 i = 1; i <= 1500; i += 1) {
-				q.push(i);
-			}
-		});
-		Atomic<i64> sum = Atomic<i64>(0);
-		Atomic<i64> got = Atomic<i64>(0);
-		var c1 = spawn(() => {
-			while (true) {
-				i64? v = q.pop();
-				if (v != null) {
-					sum.add(v);
-					got.add(1);
-				} else {
-					break;
-				}
-			}
-		});
-		var c2 = spawn(() => {
-			while (true) {
-				i64? v = q.pop();
-				if (v != null) {
-					sum.add(v);
-					got.add(1);
-				} else {
-					break;
-				}
-			}
-		});
-		p1.join();
-		p2.join();
-		q.close();
-		c1.join();
-		c2.join();
-		Console.print(got.get() == 3000 && sum.get() == 2251500 && q.isClosed);
+		bool wasOpen = !sched.isClosed;
+		Atomic<i64> okRan = Atomic<i64>(0);
+		sched.submit(WorkPriority.Critical, () => { okRan.add(1); }, 0);
+		sched.submit(WorkPriority.Visible, () => { throw StateError("intentional worker failure"); }, 0);
+		while (sched.completedCount < 2) {}
+		Console.print(wasOpen && okRan.get() == 1 && sched.failedJobCount == 1);
 	} finally {
-		q.close();
+		sched.close();
 	}
 
-	// 3. Lock-free SPSC @realtime Handoff<i64> stress test (8000 ordered items)
-	Handoff<i64> ring = Handoff<i64>(64);
-	Console.print(ring.capacity == 64 && ring.approximateLength == 0 && ring.isEmpty && !ring.isFull);
-	var prod = spawn(() => {
-		for (i64 i = 1; i <= 8000; i += 1) {
-			while (!rtPush(ring, i)) {
-			}
-		}
-	});
-	var cons = spawn(() => {
-		i64 expected = 1;
-		i64 acc = 0;
-		bool ordered = true;
-		while (expected <= 8000) {
-			i64? v = rtPop(ring);
-			if (v != null) {
-				if (v != expected) {
-					ordered = false;
-				}
-				acc += v;
-				expected += 1;
-			}
-		}
-		return ordered ? acc : -1;
-	});
-	prod.join();
-	i64 ringSum = cons.join();
-	Console.print(ringSum == 32004000 && ring.approximateLength == 0 && ring.isEmpty);
+	// 5. ProcessMetrics live sampling, diff, normalizeRssBytes, JSON serialization
+	ProcessSnapshot s0 = ProcessMetrics.sample(10);
+	i64 burn = 0;
+	for (i64 i = 0; i < 50000; i += 1) { burn += i; }
+	ProcessSnapshot s1 = ProcessMetrics.sample(25);
+	ProcessDelta d = ProcessMetrics.diff(s0, s1);
+	Console.print(burn > 0 && s0.rssBytes > 0 && s1.wallNanos >= s0.wallNanos && d.allocDelta == 15 && ProcessMetrics.normalizeRssBytes(10, false) == 10240 && s1.toJSON().contains("rss_bytes"));
 }
 """)
         self.assertEqual(lines, ["true"] * 5)
@@ -502,7 +457,6 @@ void main() {
             elf_p.write_bytes(_make_synthetic_elf64())
             macho_p.write_bytes(_make_synthetic_macho64())
             pe_p.write_bytes(_make_synthetic_pecoff())
-            # Malformed ELF64 with e_shoff = 0x7FFFFFFFFFFFFFE0 (signed i64 overflow bait)
             bad_elf = bytearray(64)
             bad_elf[0:4] = b"\x7fELF"
             bad_elf[4] = 2
@@ -510,11 +464,10 @@ void main() {
             struct.pack_into("<HHIQQQIHHHHHH", bad_elf, 16, 2, 0x3E, 1, 0, 0, 0x7FFFFFFFFFFFFFE0, 0, 64, 0, 0, 64, 1, 0)
             bad_elf_p = td / "bad.elf"
             bad_elf_p.write_bytes(bytes(bad_elf))
-            # Malformed PE32+ whose export dir RVA points into unbacked BSS virtual tail (rawSize < virtualSize)
             bad_pe = bytearray(_make_synthetic_pecoff())
-            struct.pack_into("<II", bad_pe, 0x80 + 4 + 20 + 112, 0x2150, 0x40)  # expRva beyond rawSize 0x100
-            struct.pack_into("<I", bad_pe, 0x80 + 4 + 20 + 240 + 8, 0x400)     # VirtualSize = 0x400, RawSize = 0x100
-            struct.pack_into("<I", bad_pe, 0x80 + 4 + 8, 0)                     # no COFF symtab
+            struct.pack_into("<II", bad_pe, 0x80 + 4 + 20 + 112, 0x2150, 0x40)
+            struct.pack_into("<I", bad_pe, 0x80 + 4 + 20 + 240 + 8, 0x400)
+            struct.pack_into("<I", bad_pe, 0x80 + 4 + 8, 0)
             struct.pack_into("<I", bad_pe, 0x80 + 4 + 12, 0)
             bad_pe_p = td / "bad_bss.pe"
             bad_pe_p.write_bytes(bytes(bad_pe))
@@ -533,11 +486,23 @@ bool hasSym(Vector<SymbolEntry> syms, string name, u64 addr, bool exported) {
 }
 
 void main() {
-	// 1. ELF64
+	// 1. ELF64 + SymbolResolver
 	MemoryRange<u8> elf = File.readBytes(Runtime.arg(1));
 	Console.print(BinarySymbols.detectFormat(elf) == BinaryFormat.Elf64);
 	Vector<SymbolEntry> elfSyms = BinarySymbols.parse(elf);
 	Console.print(elfSyms.length == 2 && hasSym(elfSyms, "exported_fn", 0x401000, true) && hasSym(elfSyms, "internal_fn", 0x401040, false));
+	SymbolResolver resolver = SymbolResolver.fromBinaryBytes(elf);
+	SymbolEntry? hit = resolver.findEntry(0x401010);
+	Vector<SymbolEntry> mixed = [
+		SymbolEntry("unsized_early", 0x1000, 0, true),
+		SymbolEntry("sized_mid", 0x1100, 0x40, true),
+		SymbolEntry("outer_fn", 0x2000, 0x200, true),
+		SymbolEntry("inner_fn", 0x2100, 0x20, true),
+		SymbolEntry("unsized_tail", 0x3000, 0, true)
+	];
+	SymbolResolver mixRes = SymbolResolver.fromSymbols(mixed);
+	bool mixOk = mixRes.resolve(0x1150) == null && mixRes.resolve(0x2150) == "outer_fn+0x150" && mixRes.resolve(0x2110) == "inner_fn+0x10" && mixRes.resolve(0x3020) == "unsized_tail+0x20";
+	Console.print(resolver.length == 2 && hit != null && hit.name == "exported_fn" && resolver.resolve(0x401000) == "exported_fn" && resolver.resolve(0x401010) == "exported_fn+0x10" && resolver.resolve(0x401050) == "internal_fn+0x10" && resolver.resolve(0x999999) == null && mixOk);
 
 	// 2. Mach-O 64
 	MemoryRange<u8> macho = File.readBytes(Runtime.arg(2));
@@ -571,24 +536,24 @@ void main() {
 	Console.print((selfFmt == BinaryFormat.MachO64 || selfFmt == BinaryFormat.Elf64) && selfSyms.length > 0 && foundMain);
 }
 """, args=[str(elf_p), str(macho_p), str(pe_p), str(bad_elf_p), str(bad_pe_p)])
-            self.assertEqual(lines, ["true"] * 8)
+            self.assertEqual(lines, ["true"] * 9)
 
 
 class TestLibraryNet(unittest.TestCase):
     def test_url_mime_http_status_and_codec(self):
         lines = _run_prog("""import Library.Net.Http;
 import Library.Net.HttpStatus;
-import Library.Net.HttpStatusTable;
-import Library.Net.MimeTable;
 import Library.Net.MimeType;
 import Library.Net.Url;
 
 void main() {
-	// URL RFC 3986 parsing, IPv6, percent-encoding, query, relative resolution
+	// URL RFC 3986 parsing, tryParse, IPv6, percent-encoding, query, relative resolution
 	Url u = Url.parse("HTTPS://alice:pw@Example.COM:8443/v1/items?a=1&msg=hello%20world#top");
 	Console.print(u.scheme == "https" && u.userInfo == "alice:pw" && u.host == "example.com" && u.port == u16(8443) && u.effectivePort == u16(8443));
 	Console.print(u.path == "/v1/items" && u.query == "a=1&msg=hello%20world" && u.fragment == "top");
 	Console.print(f"{u}" == "https://alice:pw@example.com:8443/v1/items?a=1&msg=hello%20world#top");
+	Url? okTry = Url.tryParse("https://btrc.dev/ok");
+	Console.print(okTry != null && okTry.host == "btrc.dev" && Url.tryParse("not a url") == null && Url.tryParse("") == null);
 
 	Url v6 = Url.parse("http://[2001:db8::1]:8080/status");
 	Console.print(v6.host == "2001:db8::1" && v6.port == u16(8080) && v6.toString() == "http://[2001:db8::1]:8080/status");
@@ -616,25 +581,26 @@ void main() {
 	}
 	Console.print(badPct);
 
-	// MimeType & HttpStatus generated tables
-	Console.print(mimeEntryCount() >= 80);
+	// MimeType (no Library.System.Path dependency) & typed HttpStatusCategory
 	Console.print(MimeType.fromExtension(".PNG") == "image/png" && !MimeType.isText("image/png") && !MimeType.isCompressible("image/png"));
 	Console.print(MimeType.fromPath("/srv/index.html") == "text/html; charset=utf-8" && MimeType.isText("text/html; charset=utf-8") && MimeType.isCompressible("text/html; charset=utf-8"));
-	Console.print(MimeType.fromPath("data.json") == "application/json" && MimeType.isText("application/json") && MimeType.fromExtension("unknownext") == "application/octet-stream");
-	Console.print(httpStatusCount() >= 60);
+	Console.print(MimeType.fromPath("data.json") == "application/json" && MimeType.fromPath("C:\\\\dir\\\\pic.PNG") == "image/png" && MimeType.fromPath("/a.b/noext") == "application/octet-stream" && MimeType.fromPath("/home/.bashrc") == "application/octet-stream");
 	Console.print(HttpStatus.reasonPhrase(200) == "OK" && HttpStatus.reasonPhrase(404) == "Not Found" && HttpStatus.reasonPhrase(418) == "I'm a Teapot" && HttpStatus.reasonPhrase(503) == "Service Unavailable");
+	Console.print(HttpStatus.category(101) == HttpStatusCategory.Informational && HttpStatus.category(200) == HttpStatusCategory.Success && HttpStatus.category(308) == HttpStatusCategory.Redirect && HttpStatus.category(404) == HttpStatusCategory.ClientError && HttpStatus.category(502) == HttpStatusCategory.ServerError && HttpStatus.category(999) == HttpStatusCategory.Unknown);
 	Console.print(HttpStatus.isInformational(101) && HttpStatus.isSuccess(204) && HttpStatus.isRedirect(308) && HttpStatus.isClientError(429) && HttpStatus.isServerError(502));
 
-	// HTTP/1.1 request/response Content-Length + chunked round-trips
+	// HTTP/1.1 request/response Content-Length + chunked round-trips + HttpHeaders.isEmpty
 	HttpHeaders reqH = HttpHeaders();
+	bool emptyInit = reqH.isEmpty;
 	reqH["Host"] = "example.com";
 	reqH.set("Content-Type", "application/json");
 	reqH.add("X-Tag", "one");
 	reqH.add("x-tag", "two");
+	bool nonEmptyAfter = !reqH.isEmpty;
 	HttpRequest req = HttpRequest.withText(HttpMethod.Post, "/api/v1/echo", "{\\"ok\\":true}", reqH);
 	MemoryRange<u8> rawReq = HttpCodec.encodeRequest(req, false);
 	HttpRequest decReq = HttpCodec.decodeRequest(rawReq);
-	Console.print(decReq.method == HttpMethod.Post && decReq.target == "/api/v1/echo" && decReq.bodyText() == "{\\"ok\\":true}");
+	Console.print(emptyInit && nonEmptyAfter && decReq.method == HttpMethod.Post && decReq.target == "/api/v1/echo" && decReq.bodyText() == "{\\"ok\\":true}");
 	Console.print(decReq.headers["host"] == "example.com" && decReq.headers.getAll("X-Tag").length == 2);
 
 	// Chunked response encode/decode + small chunk size + chunk extension/trailer decode
@@ -646,10 +612,10 @@ void main() {
 	Console.print(decResp.statusCode == 201 && decResp.reasonPhrase == "Created" && decResp.bodyText() == "chunked-payload-body-1234567890");
 	MemoryRange<u8> smallChunks = HttpCodec.encodeChunked("abcdefghijklm".toBytes(), 4);
 	MemoryRange<u8> smallDec = HttpCodec.decodeChunked(smallChunks);
-	Console.print(string.fromBytes(smallDec, smallDec.length) == "abcdefghijklm");
+	Console.print(string.fromBytes(smallDec) == "abcdefghijklm");
 	MemoryRange<u8> extChunked = "5;ext=1\\r\\nHello\\r\\n6\\r\\n World\\r\\n0\\r\\nX-Trailer: yes\\r\\n\\r\\n".toBytes();
 	MemoryRange<u8> extDec = HttpCodec.decodeChunked(extChunked);
-	Console.print(string.fromBytes(extDec, extDec.length) == "Hello World");
+	Console.print(string.fromBytes(extDec) == "Hello World");
 
 	// Security & negative tests: URL, IPv6, HTTP CRLF injection, chunked hex overflow, request smuggling
 	bool urlBad = true;
@@ -711,7 +677,7 @@ void main() {
 	}
 	Console.print(chunkSafe);
 
-	// HTTP smuggling rejections: TE+CL, duplicate CL, +5 CL, space before colon, obfuscated/multi TE
+	// HTTP smuggling rejections
 	bool smugBlocked = true;
 	Vector<string> badReqs = [
 		"POST / HTTP/1.1\\r\\nTransfer-Encoding: chunked\\r\\nContent-Length: 5\\r\\n\\r\\n0\\r\\n\\r\\n",
@@ -742,33 +708,50 @@ void main() {
 """, deps=("Library.Core", "Library.System", "Library.Net"))
         self.assertEqual(lines, ["true"] * 28)
 
-    def test_live_tcp_udp_loopback_and_dns(self):
+    def test_live_tcp_udp_unix_loopback_and_dns(self):
         lines = _run_prog("""import Library.Net.Dns;
 import Library.Net.Http;
 import Library.Net.IpAddr;
-import Library.Net.RawNet;
 import Library.Net.Socket;
 import Library.Net.Tcp;
 import Library.Net.Udp;
+import Library.Net.UnixSocket;
+import Library.System.Directory;
 import Library.System.Error;
+import Library.System.File;
+import Library.System.Path;
 
 void main() {
-	// 1. IPv4/IPv6/SocketAddr parsing & formatting + DNS resolution & RFC 1035 codec
-	IPv4Addr? v4 = IPv4Addr.parse("127.0.0.1");
-	IPv6Addr? v6a = IPv6Addr.parse("2001:0db8:0000:0000:0000:0000:0000:0001");
-	IPv6Addr? v6b = IPv6Addr.parse("2001:db8::1");
-	IPv6Addr? v6m = IPv6Addr.parse("::ffff:127.0.0.1");
-	Console.print(v4 != null && v4 == IPv4Addr.localhost() && IPv4Addr.parse("256.0.0.1") == null);
-	Console.print(v6a != null && v6b != null && v6a == v6b && v6a[0] == 0x2001 && v6a.toString() == "2001:db8::1" && v6m != null && IPv6Addr.parse("1.2.3.4::1") == null);
+	// 1. Unified parse / tryParse on IPv4Addr, IPv6Addr, IPAddr, SocketAddr
+	IPv4Addr v4 = IPv4Addr.parse("127.0.0.1");
+	IPv6Addr v6a = IPv6Addr.parse("2001:0db8:0000:0000:0000:0000:0000:0001");
+	IPv6Addr v6b = IPv6Addr.parse("2001:db8::1");
+	IPv6Addr? v6m = IPv6Addr.tryParse("::ffff:127.0.0.1");
+	bool badV4Throws = false;
+	try { IPv4Addr.parse("256.0.0.1"); } catch (FormatError e) { badV4Throws = true; }
+	bool badV6Throws = false;
+	try { IPv6Addr.parse("1.2.3.4::1"); } catch (FormatError e) { badV6Throws = true; }
+	IPAddr? anyIp = tryParseIPAddr("::1");
+	bool anyIpOk = false;
+	if (anyIp != null) {
+		switch (anyIp) {
+			case IPAddr.V6(addr):
+				anyIpOk = addr == IPv6Addr.localhost();
+			case IPAddr.V4(_):
+				anyIpOk = false;
+		}
+	}
+	Console.print(v4 == IPv4Addr.localhost() && IPv4Addr.tryParse("256.0.0.1") == null && badV4Throws);
+	Console.print(v6a == v6b && v6a[0] == 0x2001 && v6a.toString() == "2001:db8::1" && v6m != null && IPv6Addr.tryParse("1.2.3.4::1") == null && badV6Throws && anyIpOk);
 	SocketAddr sa4 = SocketAddr.parse("127.0.0.1:8080");
 	SocketAddr sa6 = SocketAddr.parse("[::1]:9000");
-	Console.print(sa4.toString() == "127.0.0.1:8080" && sa6.toString() == "[::1]:9000");
+	Console.print(sa4.toString() == "127.0.0.1:8080" && sa6.toString() == "[::1]:9000" && SocketAddr.tryParse("bad") == null);
 	Vector<string> locIps = Dns.resolve("localhost");
 	Console.print(locIps.contains("127.0.0.1"));
 	Vector<string> hostHits = Dns.parseHostsContent("# comment\\n10.0.0.5\\tapi.local mybox\\n", "API.LOCAL");
 	Console.print(hostHits.length == 1 && hostHits[0] == "10.0.0.5");
 
-	// RFC 1035 DNS encodeQuery + decodeARecords (TXID, QR=1, RCODE=0, reserved label tag, >255B name)
+	// RFC 1035 DNS encodeQuery + decodeARecords
 	MemoryRange<u8> q = Dns.encodeQuery("example.com", 0x1234, 1);
 	MemoryRange<u8> ans = MemoryRange.allocate<u8>(q.length + 16);
 	for (i64 i = 0; i < q.length; i += 1) {
@@ -776,19 +759,19 @@ void main() {
 	}
 	ans[2] = 0x81;
 	ans[3] = 0x80;
-	ans[7] = 1; // ANCOUNT = 1
+	ans[7] = 1;
 	i64 o = q.length;
-	ans[o] = 0xC0; ans[o + 1] = 12; // compressed pointer to offset 12
-	ans[o + 2] = 0; ans[o + 3] = 1; // TYPE A
-	ans[o + 4] = 0; ans[o + 5] = 1; // CLASS IN
-	ans[o + 10] = 0; ans[o + 11] = 4; // RDLENGTH 4
+	ans[o] = 0xC0; ans[o + 1] = 12;
+	ans[o + 2] = 0; ans[o + 3] = 1;
+	ans[o + 4] = 0; ans[o + 5] = 1;
+	ans[o + 10] = 0; ans[o + 11] = 4;
 	ans[o + 12] = 93; ans[o + 13] = 184; ans[o + 14] = 216; ans[o + 15] = 34;
 	Vector<IPv4Addr> aRecs = Dns.decodeARecords(ans, u16(0x1234));
 	bool wrongTxid = Dns.decodeARecords(ans, u16(0x9999)).length == 0;
-	ans[3] = 0x83; // NXDOMAIN
+	ans[3] = 0x83;
 	bool nxReject = Dns.decodeARecords(ans, u16(0x1234)).length == 0;
 	ans[3] = 0x80;
-	ans[o] = 0x40; // reserved label tag
+	ans[o] = 0x40;
 	bool badTagReject = Dns.decodeARecords(ans, u16(0x1234)).length == 0;
 	bool tooLongDns = false;
 	try {
@@ -799,81 +782,30 @@ void main() {
 	}
 	Console.print(aRecs.length == 1 && aRecs[0].toString() == "93.184.216.34" && wrongTxid && nxReject && badTagReject && tooLongDns);
 
-	// Non-IPv4 socket probe safety: IPv6 and 16-byte AF_UNIX sockets must throw SystemError without caching SockLen!
-	RawSocket s6 = RawSocket.open(i32(AF_INET6()), i32(SOCK_DGRAM()), 0);
-	bool v6Rejected = false;
-	try {
-		try {
-			s6.localAddr();
-		} catch (SystemError e) {
-			v6Rejected = true;
-		}
-	} finally {
-		s6.close();
-	}
-	RawSocket su = RawSocket.open(i32(AF_UNIX()), i32(SOCK_DGRAM()), 0);
-	bool unixRejected1 = false;
-	bool unixRejected2 = false;
-	try {
-		SockAddr usa = SockAddr();
-		usa.setFamily(u16(AF_UNIX()));
-		MemoryRange<u8> udata = MemoryRange.allocate<u8>(14);
-		MemoryRange<u8> upath = "btrc_u16_test".toBytes();
-		udata.copyRange(0, upath, 0, upath.length);
-		usa.setData(udata);
-		bind(su.rawFd(), usa, 16);
-		try {
-			su.localAddr();
-		} catch (SystemError e) {
-			unixRejected1 = true;
-		}
-		try {
-			su.localAddr();
-		} catch (SystemError e) {
-			unixRejected2 = true;
-		}
-	} finally {
-		su.close();
-	}
-	SockAddr badSa = SockAddr();
-	badSa.setFamily(u16(AF_INET6()));
-	bool famRejected = false;
-	try {
-		SocketAddr.fromPosixSockAddr(badSa);
-	} catch (SystemError e) {
-		famRejected = true;
-	}
-	Console.print(v6Rejected && unixRejected1 && unixRejected2 && famRejected);
-
-	// 2. Real localhost loopback TcpListener (port 0) <-> TcpStream HTTP/1.1 exchange
+	// 2. Real localhost loopback TcpListener (port 0) <-> TcpStream HTTP/1.1 exchange + isClosed
 	TcpListener listener = TcpListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 	try {
 		SocketAddr bound = listener.localAddr();
-		Console.print(bound.port > 0 && bound.ipv4 != null && bound.ipv4 == IPv4Addr.localhost() && listener.localAddr() == bound);
+		Console.print(!listener.isClosed && bound.port > 0 && bound.ipv4 != null && bound.ipv4 == IPv4Addr.localhost() && listener.localAddr() == bound);
 		TcpStream client = TcpStream.connect(bound);
 		try {
-			Console.print(listener.pollAcceptable(2000));
+			Console.print(!client.isClosed && listener.pollAcceptable(2000));
 			TcpStream server = listener.accept();
 			try {
-				Console.print(client.peerAddr().port == bound.port && server.peerAddr().port == client.localAddr().port);
+				Console.print(!server.isClosed && client.peerAddr().port == bound.port && server.peerAddr().port == client.localAddr().port);
 				HttpHeaders h = HttpHeaders();
 				h.set("Host", "localhost");
 				HttpRequest req = HttpRequest.withText(HttpMethod.Post, "/ping", "hello-tcp", h);
 				client.writeAll(HttpCodec.encodeRequest(req, false));
 				client.shutdown(ShutdownMode.Write);
-
-				MemoryRange<u8> reqBytes = server.readAll();
-				HttpRequest gotReq = HttpCodec.decodeRequest(reqBytes);
+				HttpRequest gotReq = HttpCodec.decodeRequest(server.readAll());
 				Console.print(gotReq.method == HttpMethod.Post && gotReq.target == "/ping" && gotReq.bodyText() == "hello-tcp");
-
 				HttpHeaders rh = HttpHeaders();
 				rh.set("X-Server", "btrc-net");
 				HttpResponse resp = HttpResponse.withText(200, "pong:" + gotReq.bodyText(), rh);
 				server.writeAll(HttpCodec.encodeResponse(resp, true));
 				server.shutdown(ShutdownMode.Write);
-
-				MemoryRange<u8> respBytes = client.readAll();
-				HttpResponse gotResp = HttpCodec.decodeResponse(respBytes);
+				HttpResponse gotResp = HttpCodec.decodeResponse(client.readAll());
 				Console.print(gotResp.statusCode == 200 && gotResp.headers.get("x-server") == "btrc-net" && gotResp.bodyText() == "pong:hello-tcp");
 			} finally {
 				server.close();
@@ -885,28 +817,61 @@ void main() {
 		listener.close();
 	}
 
-	// 3. Real localhost loopback UdpSocket datagram exchange
+	// 3. Real localhost loopback UdpSocket datagram exchange + bodyText() + isClosed
 	UdpSocket uSrv = UdpSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 	try {
 		UdpSocket uCli = UdpSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 		try {
 			SocketAddr srvAddr = uSrv.localAddr();
 			SocketAddr cliAddr = uCli.localAddr();
-			Console.print(srvAddr.port > 0 && cliAddr.port > 0 && srvAddr.port != cliAddr.port);
+			Console.print(!uSrv.isClosed && !uCli.isClosed && srvAddr.port > 0 && cliAddr.port > 0 && srvAddr.port != cliAddr.port);
 			i64 sent = uCli.sendTextTo("hello-udp-123", srvAddr);
 			Console.print(sent == 13 && uSrv.pollReadable(2000));
 			UdpDatagram d1 = uSrv.recvFrom(1024);
-			Console.print(d1.text() == "hello-udp-123" && d1.sender == cliAddr);
-			uSrv.sendTextTo("reply:" + d1.text(), d1.sender);
+			Console.print(d1.bodyText() == "hello-udp-123" && d1.sender == cliAddr);
+			uSrv.sendTextTo("reply:" + d1.bodyText(), d1.sender);
 			Console.print(uCli.pollReadable(2000));
 			UdpDatagram d2 = uCli.recvFrom(1024);
-			Console.print(d2.text() == "reply:hello-udp-123" && d2.sender == srvAddr);
+			Console.print(d2.bodyText() == "reply:hello-udp-123" && d2.sender == srvAddr);
 		} finally {
 			uCli.close();
 		}
 	} finally {
 		uSrv.close();
 	}
+
+	// 4. Relocated Library.Net.UnixSocket live AF_UNIX line + binary frame round-trip + auto-unlink
+	string sockPath = "btrc_net_unix.sock";
+	UnixListener uListener = UnixListener.bind(sockPath);
+	bool unixOk = false;
+	try {
+		UnixStream uClient = UnixStream.connect(sockPath);
+		try {
+			UnixStream? uServer = uListener.accept(2000);
+			if (uServer != null) {
+				try {
+					uClient.sendLine("hello-unix-line");
+					string? gotLine = uServer.recvLine(1024, 2000);
+					uServer.sendFrame("bin-frame-42".toBytes());
+					MemoryRange<u8>? gotFrame = uClient.recvFrame(1024, 2000);
+					bool timedOut = false;
+					try {
+						uServer.recvLine(1024, 20);
+					} catch (SystemError e) {
+						timedOut = e.kind == SystemErrorKind.TimedOut;
+					}
+					unixOk = !uListener.isClosed && !uClient.isClosed && gotLine == "hello-unix-line" && gotFrame != null && string.fromBytes(gotFrame) == "bin-frame-42" && timedOut;
+				} finally {
+					uServer.close();
+				}
+			}
+		} finally {
+			uClient.close();
+		}
+	} finally {
+		uListener.close();
+	}
+	Console.print(unixOk && !File.exists(sockPath));
 }
 """, deps=("Library.Core", "Library.System", "Library.Net"), run_in_tempdir=True)
         self.assertEqual(lines, ["true"] * 17)
@@ -925,12 +890,15 @@ void main() {
             (pkg / "Main.btrc").write_text(
                 "import Library.Net.Http;\n"
                 "import Library.Net.HttpStatus;\n"
+                "import Library.Net.IpAddr;\n"
                 "import Library.Net.MimeType;\n"
+                "import Library.Net.UnixSocket;\n"
                 "import Library.Net.Url;\n"
                 "import Library.System.CLI;\n"
                 "import Library.System.ErrorTable;\n"
                 "import Library.System.Path;\n"
                 "import Library.System.PlatformTable;\n"
+                "import Library.System.ProcessMetrics;\n"
                 "import Library.System.SignalTable;\n"
                 "import Library.System.Symbols;\n"
                 "import Library.System.TerminalTable;\n\n"
@@ -939,8 +907,16 @@ void main() {
                 "\tUrl u = Url.parse(\"https://example.com/\" + p);\n"
                 "\tstring m = MimeType.fromPath(u.path);\n"
                 "\tstring r = HttpStatus.reasonPhrase(200);\n"
+                "\tbool okCat = HttpStatus.category(200) == HttpStatusCategory.Success;\n"
+                "\tIPAddr ip = parseIPAddr(\"127.0.0.1\");\n"
+                "\tProcessSnapshot snap = ProcessMetrics.sample();\n"
+                "\tTargetOs osTag = TargetOs.Windows;\n"
+                "\tErrorPlatform ep = ErrorPlatform.Win32;\n"
+                "\tSignal sig = Signal.SIGTERM;\n"
+                "\tSgrStyle st = SgrStyle.Bold;\n"
+                "\tvalidateUnixSocketPath(\"/tmp/a.sock\");\n"
                 "\tHttpRequest req = HttpRequest.withText(HttpMethod.Get, u.path, m + r);\n"
-                "\tConsole.print(req.target + platformFamily(\"windows\") + vtStyleCode(\"reset\"));\n"
+                "\tConsole.print(f\"{req.target}:{okCat}:{snap.rssBytes}:{osTag == TargetOs.Windows}:{ep == ErrorPlatform.Win32}:{sig == Signal.SIGTERM}:{st == SgrStyle.Bold}\");\n"
                 "}\n"
             )
             for tgt in ("windows", "web"):
@@ -979,7 +955,7 @@ void main() {
 
 	// 4. Valid chunked trailer passes.
 	MemoryRange<u8> okChunk = HttpCodec.decodeChunked("5\\r\\nhello\\r\\n0\\r\\nX-Check: ok\\r\\n\\r\\n".toBytes());
-	Console.print(string.fromBytes(okChunk, okChunk.length) == "hello");
+	Console.print(string.fromBytes(okChunk) == "hello");
 
 	// 5. Invalid HTTP version token rejected.
 	Console.print(reqFails("GET / HTTP/abc\\r\\n\\r\\n".toBytes()));

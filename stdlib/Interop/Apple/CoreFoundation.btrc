@@ -53,7 +53,7 @@ public class Semaphore {
 	/// Creates a dispatch semaphore initialized to `initialCount` (must be >= 0).
 	public static Semaphore create(i64 initialCount) {
 		if (initialCount < 0) {
-			throw PlatformError("dispatch_semaphore_create", 22);
+			throw InvalidArgumentError("Semaphore initialCount must be non-negative");
 		}
 		return Semaphore(dispatch_semaphore_create(initialCount));
 	}

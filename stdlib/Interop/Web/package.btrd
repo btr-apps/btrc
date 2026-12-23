@@ -1,4 +1,4 @@
-//! Safe Web/WASM platform types and pure-btrc origin/header helpers.
+//! Safe Web/WASM platform types and Secure Context origin helpers.
 
 package Interop.Web;
 

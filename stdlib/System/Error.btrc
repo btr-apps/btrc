@@ -3,41 +3,55 @@
 import Library.System.ErrorTable;
 import Library.System.PosixHostTables;
 
-/// Portable classification of OS and I/O errors.
-public enum SystemErrorKind : i32 { NotFound = 0, PermissionDenied = 1, AlreadyExists = 2, IsDirectory = 3, NotDirectory = 4, InvalidPath = 5, Interrupted = 6, WouldBlock = 7, BrokenPipe = 8, TimedOut = 9, ConnectionRefused = 10, Other = 11 }
+const i32 ERR_KIND_NOT_FOUND = 0;
+const i32 ERR_KIND_PERMISSION_DENIED = 1;
+const i32 ERR_KIND_ALREADY_EXISTS = 2;
+const i32 ERR_KIND_IS_DIRECTORY = 3;
+const i32 ERR_KIND_NOT_DIRECTORY = 4;
+const i32 ERR_KIND_INVALID_PATH = 5;
+const i32 ERR_KIND_INTERRUPTED = 6;
+const i32 ERR_KIND_WOULD_BLOCK = 7;
+const i32 ERR_KIND_BROKEN_PIPE = 8;
+const i32 ERR_KIND_TIMED_OUT = 9;
+const i32 ERR_KIND_CONNECTION_REFUSED = 10;
+const i32 ERR_KIND_OTHER = 11;
+const i32 ERR_KIND_UNSUPPORTED = 12;
 
-/// Converts a generated `ErrorTable` kind identifier (`0..11`) to `SystemErrorKind`.
-public SystemErrorKind systemErrorKindFromId(i32 id) {
+/// Portable classification of OS and I/O errors.
+public enum SystemErrorKind : i32 { NotFound = 0, PermissionDenied = 1, AlreadyExists = 2, IsDirectory = 3, NotDirectory = 4, InvalidPath = 5, Interrupted = 6, WouldBlock = 7, BrokenPipe = 8, TimedOut = 9, ConnectionRefused = 10, Other = 11, Unsupported = 12 }
+
+@inline @realtime SystemErrorKind systemErrorKindFromId(i32 id) {
 	switch (id) {
-		case 0:
+		case ERR_KIND_NOT_FOUND:
 			return SystemErrorKind.NotFound;
-		case 1:
+		case ERR_KIND_PERMISSION_DENIED:
 			return SystemErrorKind.PermissionDenied;
-		case 2:
+		case ERR_KIND_ALREADY_EXISTS:
 			return SystemErrorKind.AlreadyExists;
-		case 3:
+		case ERR_KIND_IS_DIRECTORY:
 			return SystemErrorKind.IsDirectory;
-		case 4:
+		case ERR_KIND_NOT_DIRECTORY:
 			return SystemErrorKind.NotDirectory;
-		case 5:
+		case ERR_KIND_INVALID_PATH:
 			return SystemErrorKind.InvalidPath;
-		case 6:
+		case ERR_KIND_INTERRUPTED:
 			return SystemErrorKind.Interrupted;
-		case 7:
+		case ERR_KIND_WOULD_BLOCK:
 			return SystemErrorKind.WouldBlock;
-		case 8:
+		case ERR_KIND_BROKEN_PIPE:
 			return SystemErrorKind.BrokenPipe;
-		case 9:
+		case ERR_KIND_TIMED_OUT:
 			return SystemErrorKind.TimedOut;
-		case 10:
+		case ERR_KIND_CONNECTION_REFUSED:
 			return SystemErrorKind.ConnectionRefused;
+		case ERR_KIND_UNSUPPORTED:
+			return SystemErrorKind.Unsupported;
 		default:
 			return SystemErrorKind.Other;
 	}
 }
 
-/// Maps a live host POSIX `errno` value to its exact canonical symbolic name using host `<errno.h>` constants.
-@inline public string posixErrnoSymbol(i32 code) {
+@inline string posixErrnoSymbol(i32 code) {
 	return generatedPosixErrnoSymbol(code);
 }
 
@@ -57,7 +71,7 @@ public class SystemError extends Error {
 	}
 
 	/// Human-readable label for a `SystemErrorKind`.
-	public static string kindLabel(SystemErrorKind kind) {
+	@inline @noThrow public static string kindLabel(SystemErrorKind kind) {
 		switch (kind) {
 			case SystemErrorKind.NotFound:
 				return "not found";
@@ -81,6 +95,8 @@ public class SystemError extends Error {
 				return "timed out";
 			case SystemErrorKind.ConnectionRefused:
 				return "connection refused";
+			case SystemErrorKind.Unsupported:
+				return "unsupported";
 			case SystemErrorKind.Other:
 				return "system error";
 		}
@@ -95,9 +111,19 @@ public class SystemError extends Error {
 		return SystemErrorKind.Other;
 	}
 
-	/// Maps an error code from a named platform table (`"posix"`, `"linux"`, `"darwin"`, `"win32"`, `"wsa"`, `"osstatus"`).
-	public static SystemErrorKind kindFromPlatform(string platform, i32 code) {
+	/// Maps an error code from a typed `ErrorPlatform` namespace (`Posix`, `Linux`, `Darwin`, `Win32`, `Wsa`, `OsStatus`).
+	public static SystemErrorKind kindFromPlatform(ErrorPlatform platform, i32 code) {
 		return systemErrorKindFromId(errorKindCode(platform, code));
+	}
+
+	/// Returns the canonical symbolic error name for `code` in `platform` (or `"UNKNOWN"`).
+	public static string symbolFromPlatform(ErrorPlatform platform, i32 code) {
+		return errorSymbol(platform, code);
+	}
+
+	/// Returns the canonical description for `code` in `platform`.
+	public static string messageFromPlatform(ErrorPlatform platform, i32 code) {
+		return errorMessage(platform, code);
 	}
 
 	/// Constructs a `SystemError` from a live host POSIX `errno` value.
@@ -114,9 +140,10 @@ public class SystemError extends Error {
 	}
 
 	public override string message() {
+		string suffix = self.osCode != 0 ? f" (code {self.osCode})" : "";
 		if (!self.path.isEmpty) {
-			return f"{self.operation} '{self.path}': {self.text} (errno {self.osCode})";
+			return f"{self.operation} '{self.path}': {self.text}{suffix}";
 		}
-		return f"{self.operation}: {self.text} (errno {self.osCode})";
+		return f"{self.operation}: {self.text}{suffix}";
 	}
 }

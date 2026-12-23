@@ -1,7 +1,6 @@
 //! Canonical MIME media-type resolution backed by generated `MimeTable`.
 
 import Library.Net.MimeTable;
-import Library.System.Path;
 
 /// MIME media-type lookup and classification utilities.
 public class MimeType {
@@ -14,6 +13,16 @@ public class MimeType {
 		i64 semi = mime.indexOf(";");
 		string base = semi >= 0 ? mime.slice(0, semi) : mime;
 		return base.trim().toLowerAscii();
+	}
+
+	static string extractExtension(string path) {
+		i64 slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+		string file = slash >= 0 ? path.slice(slash + 1, path.length) : path;
+		i64 dot = file.lastIndexOf(".");
+		if (dot <= 0) {
+			return "";
+		}
+		return file.slice(dot + 1, file.length);
 	}
 
 	/// Resolves a file extension (with or without leading `.`) to its canonical MIME type.
@@ -31,7 +40,7 @@ public class MimeType {
 
 	/// Resolves a file path's extension to its canonical MIME type.
 	public static string fromPath(string path) {
-		return MimeType.fromExtension(Path.extension(path));
+		return MimeType.fromExtension(MimeType.extractExtension(path));
 	}
 
 	/// Returns `true` when `mime` represents textual content.

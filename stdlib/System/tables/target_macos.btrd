@@ -1,0 +1,4 @@
+//! Compile-time target OS template for macOS.
+
+@render("file", body = "//! Generated compile-time target OS constant (`TargetOs.MacOS`). Do not edit.\n\nimport Library.System.PlatformTable;\n\n@inline @realtime TargetOs currentTargetOs() {{\n\treturn TargetOs.MacOS;\n}}\n")
+render file;

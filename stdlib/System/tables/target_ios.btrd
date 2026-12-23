@@ -1,0 +1,4 @@
+//! Compile-time target OS template for iOS.
+
+@render("file", body = "//! Generated compile-time target OS constant (`TargetOs.IOS`). Do not edit.\n\nimport Library.System.PlatformTable;\n\n@inline @realtime TargetOs currentTargetOs() {{\n\treturn TargetOs.IOS;\n}}\n")
+render file;

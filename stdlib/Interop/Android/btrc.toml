@@ -1,13 +1,14 @@
-# Safe generated Android NDK bindings (`android/log.h`, `sys/random.h`, `unistd.h`).
+# Safe generated Android NDK bindings (`android/log.h`, `sys/random.h`, `unistd.h`, `errno.h`).
 
 [[native.bindings]]
 module = "Interop.Android.RawNdk"
 os = ["android"]
 conventions = "posix"
-sdk-header = ["unistd.h", "sys/random.h", "android/log.h"]
+sdk-header = ["unistd.h", "sys/random.h", "android/log.h", "errno.h"]
 symbols = [
 	"getpid",
 	"getrandom",
+	"EINTR",
 	"__android_log_write",
 	"ANDROID_LOG_DEBUG",
 	"ANDROID_LOG_INFO",

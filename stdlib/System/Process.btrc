@@ -1,4 +1,4 @@
-//! Shell quoting/splitting, child process handles (`@closes`), host signals, and `poll()`-driven piped execution.
+//! Shell quoting/splitting, child process handles (`@closes`), typed host signals, and `poll()`-driven piped execution.
 
 import Interop.Posix.Fd;
 import Interop.Posix.Process;
@@ -6,10 +6,21 @@ import Library.Core.Bytes.Ascii;
 import Library.System.Env;
 import Library.System.Error;
 import Library.System.File;
+import Library.System.HostEnvBackend;
+import Library.System.PlatformTable;
 import Library.System.PosixHostTables;
 import Library.System.RawPosix;
+import Library.System.SignalTable;
 
 const i64 PIPE_READ_CHUNK = 8192;
+const i32 WAIT_SIGNAL_MASK = 127;
+const i32 WAIT_EXIT_SHIFT = 8;
+const i32 WAIT_EXIT_MASK = 255;
+const i32 SIGNAL_EXIT_BASE = 128;
+const i32 STDOUT_FD = 1;
+const i32 STDERR_FD = 2;
+const i32 MIN_SAFE_PIPE_FD = 3;
+const i32 PIPE_POLL_SLICE_MS = 5;
 
 /// Pure-btrc POSIX shell argument quoting, joining, and splitting utilities.
 public class ShellWords {
@@ -159,15 +170,14 @@ public class ProcessOutput {
 	}
 
 	/// True when the child exited normally with exit status 0.
-	@inline @realtime public bool success { get => self.exitCode == 0 && self.signal == 0; }
+	@inline @realtime public bool isSuccess { get => self.exitCode == 0 && self.signal == 0; }
 }
 
-/// Maps any canonical POSIX signal name directly to the live host OS `<signal.h>` number (`-1` if unknown).
-@inline public i32 hostSignalNumber(string name) {
-	return generatedHostSignalNumber(name);
+@inline i32 hostSignalNumber(Signal sig) {
+	return generatedHostSignalNumber(sig);
 }
 
-/// Owned child process handle (`@closes`) supporting `wait`, `tryWait`, and `kill`.
+/// Owned child process handle (`@closes`) supporting `wait`, `tryWait`, and typed `kill(Signal)`.
 public class ChildProcess {
 	private i32 childPid;
 	private bool waited = false;
@@ -193,15 +203,18 @@ public class ChildProcess {
 	}
 
 	static (i32, i32) decodeWaitStatus(i32 rawStatus) {
-		i32 sig = rawStatus & 127;
+		i32 sig = rawStatus & WAIT_SIGNAL_MASK;
 		if (sig == 0) {
-			return ((rawStatus >> 8) & 255, 0);
+			return ((rawStatus >> WAIT_EXIT_SHIFT) & WAIT_EXIT_MASK, 0);
 		}
-		return (128 + sig, sig);
+		return (SIGNAL_EXIT_BASE + sig, sig);
 	}
 
 	/// OS process ID of the spawned child.
 	@inline @realtime public i32 pid { get => self.childPid; }
+
+	/// Whether this child handle has been reaped/closed.
+	@inline @realtime public bool isClosed { get => self.waited; }
 
 	/// Termination signal if killed by signal, or `0` if exited normally.
 	@inline @realtime public i32 terminationSignal { get => self.cachedSignal; }
@@ -251,26 +264,16 @@ public class ChildProcess {
 		}
 	}
 
-	/// Sends signal number `sig` (default `SIGTERM`) to the child process.
-	public void kill(i32? sig = null) {
+	/// Sends typed POSIX signal `sig` (default `Signal.SIGTERM`) resolved against the live host `<signal.h>`.
+	public void kill(Signal sig = Signal.SIGTERM) {
 		if (self.waited) {
 			return;
 		}
-		i32 targetSig = sig || i32(SIGTERM());
 		try {
-			sendSignal(self.childPid, targetSig);
+			sendSignal(self.childPid, hostSignalNumber(sig));
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e);
 		}
-	}
-
-	/// Sends a named POSIX signal resolved directly against the host OS `<signal.h>`.
-	public void killByName(string signalName) {
-		i32 num = hostSignalNumber(signalName);
-		if (num <= 0) {
-			throw InvalidArgumentError(f"unknown POSIX signal '{signalName}'");
-		}
-		self.kill(num);
 	}
 
 	/// Releases child resources, waiting if not yet reaped. Safe to call more than once.
@@ -279,23 +282,65 @@ public class ChildProcess {
 	}
 }
 
-/// Process spawning and captured execution over `posix_spawnp`, `FD_CLOEXEC` pipes, and `poll()`.
+/// Process identity, signal metadata, spawning, and captured execution over `posix_spawnp`, `FD_CLOEXEC` pipes, and `poll()`.
 public class Process {
+	/// Process ID of the current process.
+	public static i32 pid() {
+		return processId();
+	}
+
+	/// Parent process ID of the current process.
+	public static i32 parentPid() {
+		return parentProcessId();
+	}
+
+	/// Real user ID of the current process.
+	public static u32 uid() {
+		return uid();
+	}
+
+	/// Returns the live host OS `<signal.h>` number for `sig`.
+	@inline public static i32 signalNumber(Signal sig) {
+		return hostSignalNumber(sig);
+	}
+
+	/// Returns the OS-specific signal number for `sig` on `os`.
+	@inline @realtime public static i32 signalNumberForOs(TargetOs os, Signal sig) {
+		return signalNumberForOs(os, sig);
+	}
+
+	/// Returns the canonical POSIX signal name (e.g. `"SIGTERM"`).
+	@inline @noThrow public static string signalName(Signal sig) {
+		return signalName(sig);
+	}
+
+	/// Returns the default OS disposition for `sig`.
+	@inline @realtime public static SignalAction signalDefaultAction(Signal sig) {
+		return signalDefaultAction(sig);
+	}
+
+	/// Whether user code can install a handler for `sig` (`false` for `SIGKILL`/`SIGSTOP`).
+	@inline @realtime public static bool signalIsCatchable(Signal sig) {
+		return signalIsCatchable(sig);
+	}
+
+	/// Human-readable description of `sig`.
+	@inline @noThrow public static string signalDescription(Signal sig) {
+		return signalDescription(sig);
+	}
+
 	static Vector<string> defaultEnv() {
-		Vector<string> keys = ["PATH", "HOME", "TMPDIR", "USER", "LANG", "LC_ALL", "TERM", "SHELL"];
-		Vector<string> out = Vector<string>();
+		Vector<string> out = readHostEnvironment();
 		bool sawPath = false;
-		for k in keys {
-			string? v = Env.get(k);
-			if (v != null) {
-				out.push(f"{k}={v}");
-				if (k == "PATH") {
-					sawPath = true;
-				}
+		for entry in out {
+			if (entry.startsWith("PATH=")) {
+				sawPath = true;
+				break;
 			}
 		}
 		if (!sawPath) {
-			out.push("PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+			string? p = Env.get("PATH");
+			out.push(p != null ? f"PATH={p}" : "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
 		}
 		return out;
 	}
@@ -319,7 +364,7 @@ public class Process {
 	/// Duplicates `raw` to a `FD_CLOEXEC` descriptor guaranteed >= 3 (preventing fd 1/2 collisions).
 	static FileDescriptor dupSafePipeEnd(i32 raw) {
 		try {
-			i32 moved = fcntl(raw, i32(F_DUPFD_CLOEXEC()), 3);
+			i32 moved = fcntl(raw, i32(F_DUPFD_CLOEXEC()), MIN_SAFE_PIPE_FD);
 			return FileDescriptor(moved);
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e);
@@ -379,7 +424,7 @@ public class Process {
 				if (!outDone && !errDone) {
 					i32 waitFd = pollErrNext ? errFd : outFd;
 					pollErrNext = !pollErrNext;
-					pollDescriptor(waitFd, mask, 5);
+					pollDescriptor(waitFd, mask, PIPE_POLL_SLICE_MS);
 				} else {
 					i32 onlyFd = !outDone ? outFd : errFd;
 					pollDescriptor(onlyFd, mask, -1);
@@ -389,7 +434,7 @@ public class Process {
 		return (outSb.toString(), errSb.toString());
 	}
 
-	/// Spawns `program` with `args` (excluding `argv[0]`) inheriting stdio, returning a `ChildProcess`.
+	/// Spawns `program` with `args` (excluding `argv[0]`) inheriting stdio and full parent environment unless `env` is given.
 	public static ChildProcess spawn(string program, Vector<string> args, Vector<string>? env = null) {
 		Vector<string> argv = Process.buildArgv(program, args);
 		Vector<string> envp = env || Process.defaultEnv();
@@ -445,18 +490,18 @@ public class Process {
 					i32 ew = errWriter.raw();
 					i32 orFd = outReader.raw();
 					i32 erFd = errReader.raw();
-					posix_spawn_file_actions_adddup2(actions, ow, 1);
-					posix_spawn_file_actions_adddup2(actions, ew, 2);
-					if (orFd > 2) {
+					posix_spawn_file_actions_adddup2(actions, ow, STDOUT_FD);
+					posix_spawn_file_actions_adddup2(actions, ew, STDERR_FD);
+					if (orFd > STDERR_FD) {
 						posix_spawn_file_actions_addclose(actions, orFd);
 					}
-					if (ow > 2) {
+					if (ow > STDERR_FD) {
 						posix_spawn_file_actions_addclose(actions, ow);
 					}
-					if (erFd > 2) {
+					if (erFd > STDERR_FD) {
 						posix_spawn_file_actions_addclose(actions, erFd);
 					}
-					if (ew > 2) {
+					if (ew > STDERR_FD) {
 						posix_spawn_file_actions_addclose(actions, ew);
 					}
 					childPid = posix_spawnp(program, actions, null, argv, envp);
@@ -488,8 +533,8 @@ public class Process {
 		}
 	}
 
-	/// Runs `program` with `args` (discarding captured output) and returns its exit code.
-	public static i32 exec(string program, Vector<string> args, Vector<string>? env = null) {
+	/// Runs `program` with `args` (discarding captured output) and returns its exit status code.
+	public static i32 runStatus(string program, Vector<string> args, Vector<string>? env = null) {
 		return Process.run(program, args, env).exitCode;
 	}
 }

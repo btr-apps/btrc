@@ -29,7 +29,7 @@ public class TcpStream {
 				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
 			}
 			SockAddr sa = addr.toPosixSockAddr();
-			connect(holder.rawFd(), sa, 16);
+			connect(holder.rawFd(), sa, SOCKADDR_IN_SIZE);
 			RawSocket sock = holder;
 			holder = null;
 			return TcpStream(sock);
@@ -153,6 +153,9 @@ public class TcpStream {
 		return self.sock.pollEvent(i16(POLLIN()), timeoutMs);
 	}
 
+	/// Whether this TCP stream has been closed.
+	@inline @realtime public bool isClosed { get => self.sock.isClosed; }
+
 	/// Closes the TCP connection. Safe to call more than once.
 	@closes @noThrow public void close() {
 		self.sock.close();
@@ -180,7 +183,7 @@ public class TcpListener {
 			}
 			holder.setReuseAddr(true);
 			SockAddr sa = addr.toPosixSockAddr();
-			bind(holder.rawFd(), sa, 16);
+			bind(holder.rawFd(), sa, SOCKADDR_IN_SIZE);
 			listen(holder.rawFd(), backlog);
 			RawSocket sock = holder;
 			holder = null;
@@ -218,6 +221,9 @@ public class TcpListener {
 	public bool pollAcceptable(i32 timeoutMs) {
 		return self.sock.pollEvent(i16(POLLIN()), timeoutMs);
 	}
+
+	/// Whether this TCP listener has been closed.
+	@inline @realtime public bool isClosed { get => self.sock.isClosed; }
 
 	/// Closes the listening socket. Safe to call more than once.
 	@closes @noThrow public void close() {

@@ -19,7 +19,7 @@ public class PosixMutex {
 			self.initialized = false;
 			try {
 				pthread_mutex_destroy(self.inner);
-			} catch (IError e) {}
+			} catch (IError ignored) {}
 		}
 	}
 
@@ -61,17 +61,17 @@ public class PosixCondVar {
 			self.initialized = false;
 			try {
 				pthread_cond_destroy(self.inner);
-			} catch (IError e) {}
+			} catch (IError ignored) {}
 		}
 	}
 
 	/// Wakes one thread waiting on this condition variable.
-	public void signal() {
+	public void wakeOne() {
 		pthread_cond_signal(self.inner);
 	}
 
 	/// Wakes all threads waiting on this condition variable.
-	public void broadcast() {
+	public void wakeAll() {
 		pthread_cond_broadcast(self.inner);
 	}
 

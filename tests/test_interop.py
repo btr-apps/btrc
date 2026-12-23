@@ -335,7 +335,7 @@ class InteropPackagesTests(unittest.TestCase):
                 '\tstring sub = f"{root}/sub";\n'
                 '\tstring fpath = f"{sub}/data.txt";\n'
                 '\tstring lpath = f"{sub}/link.txt";\n'
-                "\tmakeDirectory(sub);\n"
+                "\tcreateDirectory(sub);\n"
                 "\tMemoryRange<u8> payload = \"hello-posix\".toNullTerminatedBytes();\n"
                 "\tFileDescriptor fd = createFile(fpath);\n"
                 "\ttry {\n"
@@ -383,7 +383,7 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tPosixMutex mu = PosixMutex();\n"
                 "\tPosixCondVar cv = PosixCondVar();\n"
                 "\ti32 locked = 0;\n"
-                "\tmu.withLock(() => { locked = 1; cv.signal(); });\n"
+                "\tmu.withLock(() => { locked = 1; cv.wakeOne(); });\n"
                 "\tbool errOk = false;\n"
                 "\ttry { statPath(\"/nonexistent/btrc_missing_path\"); } catch (PlatformError e) { errOk = e.code > 0; }\n"
                 "\tbool dirErrOk = false;\n"
@@ -391,7 +391,7 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tbool waitErrOk = false;\n"
                 "\ttry { waitProcess(-99999); } catch (PlatformError e) { waitErrOk = e.code > 0; }\n"
                 "\tbool semErrOk = false;\n"
-                "\ttry { Semaphore.create(-1); } catch (PlatformError e) { semErrOk = e.code > 0; }\n"
+                "\ttry { Semaphore.create(-1); } catch (InvalidArgumentError e) { semErrOk = true; }\n"
                 "\tvar cfs = createCFString(\"apple-interop\");\n"
                 "\tvar cfd = createCFData(payload.slice(0, 5));\n"
                 "\tMemoryRange<u8> rnd = MemoryRange.allocate<u8>(32);\n"
@@ -414,7 +414,7 @@ class InteropPackagesTests(unittest.TestCase):
                 "\t\tpaOk = e.code != 0;\n"
                 "\t}\n"
                 "\tbool ps = hasPowerSourcesInfo();\n"
-                "\tConsole.print(f\"posix={li.isSymlink}:{target == fpath}:{names.length}:{pback}:{evStr}:{ev2 == null}:{wp == child && wst == 0}:{t1 >= t0}:{wall > 0}:{locked}:{errOk && dirErrOk && waitErrOk}:{pid() > 0}:{currentDirectory().length > 0}\");\n"
+                "\tConsole.print(f\"posix={li.isSymlink}:{target == fpath}:{names.length}:{pback}:{evStr}:{ev2 == null}:{wp == child && wst == 0}:{t1 >= t0}:{wall > 0}:{locked}:{errOk && dirErrOk && waitErrOk}:{processId() > 0}:{currentDirectory().length > 0}\");\n"
                 "\tConsole.print(f\"apple={cfStringLength(cfs)}:{cfDataLength(cfd)}:{anyNz}:{nsStringLength(nss)}:{nsu}:{pname.length > 0}:{hname.length > 0}:{paOk && semErrOk}:{ps || !ps}\");\n"
                 "}\n"
             )
@@ -457,6 +457,7 @@ class InteropPackagesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="btrc-interop-pure-") as td:
             tmp = Path(td)
             main_src = (
+                "import Library.Core.Text.Locale;\n"
                 "import Interop.Windows.WideString;\n"
                 "import Interop.Android.AndroidTypes;\n"
                 "import Interop.Web.WebPlatform;\n"
@@ -480,15 +481,14 @@ class InteropPackagesTests(unittest.TestCase):
                 "\tovl[0] = 192; ovl[1] = 175;\n"
                 "\tMemoryRange<u16> wovl = utf8ToWideNullTerminated(string.fromBytes(ovl, 2));\n"
                 "\tbool ovlOk = wovl.length == 3 && wovl[0] == 65533 && wovl[1] == 65533 && wovl[2] == 0;\n"
-                '\tstring loc = normalizeLocaleTag("EN_us");\n'
-                '\tstring loc2 = normalizeLocaleTag("zh_Hans_cn");\n'
-                '\tstring loc3 = normalizeLocaleTag("de_DE_x_FOO");\n'
-                '\tstring loc4 = normalizeLocaleTag("x_ab_cd");\n'
-                '\tstring meth = methodName(HttpMethod.Post);\n'
+                '\tstring loc = Locale.normalizeTag("EN_us");\n'
+                '\tstring loc2 = Locale.normalizeTag("zh_Hans_cn");\n'
+                '\tstring loc3 = Locale.normalizeTag("de_DE_x_FOO");\n'
+                '\tstring loc4 = Locale.normalizeTag("x_ab_cd");\n'
                 '\tbool sec1 = isSecureOrigin("https://example.com") && isSecureOrigin("http://localhost:8080/a") && isSecureOrigin("https://[::1]:443");\n'
                 '\tbool sec2 = isSecureOrigin("http://example.com") || isSecureOrigin("http://localhost.evil.com") || isSecureOrigin("http://127.0.0.1.evil.com") || isSecureOrigin("http://localhost@evil.com") || isSecureOrigin("https://") || isSecureOrigin("https://?foo") || isSecureOrigin("https://#bar") || isSecureOrigin("http://localhost:99999") || isSecureOrigin("https://[not!ipv6]");\n'
-                '\tstring hdr = normalizeHeaderName("Content-Type");\n'
-                '\tConsole.print(f"{w1.length}:{w1[0]}:{w1[1]}:{w1[2]}:{w1[3]}:{r1 == s1}:{wr.length}:{wr[0]}:{wr[1]}:{r2 == rocket}:{repOk && ovlOk}:{wempty.length == 1 && wempty[0] == 0}:{loc}:{loc2}:{loc3}:{loc4}:{meth}:{sec1}:{sec2}:{hdr}");\n'
+                '\tWebPowerState wps = WebPowerState(true, 90);\n'
+                '\tConsole.print(f"{w1.length}:{w1[0]}:{w1[1]}:{w1[2]}:{w1[3]}:{r1 == s1}:{wr.length}:{wr[0]}:{wr[1]}:{r2 == rocket}:{repOk && ovlOk}:{wempty.length == 1 && wempty[0] == 0}:{loc}:{loc2}:{loc3}:{loc4}:{sec1}:{sec2}:{wps.charging}");\n'
                 "}\n"
             )
             pkg = _make_consumer(tmp, "PureInteropApp", [
@@ -500,7 +500,7 @@ class InteropPackagesTests(unittest.TestCase):
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertIsNotNone(res.executable)
             out = subprocess.check_output([res.executable], text=True).strip()
-            self.assertEqual(out, "4:65:233:20013:0:true:3:55357:56960:true:true:true:en-US:zh-Hans-CN:de-DE-x-foo:x-ab-cd:POST:true:false:content-type")
+            self.assertEqual(out, "4:65:233:20013:0:true:3:55357:56960:true:true:true:en-US:zh-Hans-CN:de-DE-x-foo:x-ab-cd:true:false:true")
 
     def test_cross_emit_and_c11_oracle_for_linux_windows_android_web(self):
         """Cross-emits Interop.{Posix, Windows, Android, Web} and verifies strict ISO C11
@@ -528,7 +528,7 @@ class InteropPackagesTests(unittest.TestCase):
                         "\t\ttry {\n"
                         "\t\t\tMemoryRange<u8> r = MemoryRange.allocate<u8>(8);\n"
                         "\t\t\tfillRandomBytes(r);\n"
-                        "\t\t\tConsole.print(pid());\n"
+                        "\t\t\tConsole.print(processId());\n"
                         "\t\t} finally { ep.close(); }\n"
                         "\t} finally { ev.close(); }\n"
                         "}\n"
@@ -565,7 +565,7 @@ class InteropPackagesTests(unittest.TestCase):
                         "\t\tWinSrwLock mu = WinSrwLock();\n"
                         "\t\tmu.withLock(() => { sleepMillis(1); });\n"
                         "\t\tPowerSnapshot ps = powerStatus();\n"
-                        "\t\tConsole.print(f\"{currentProcessId()}:{performanceCounter()}:{ps.onAcPower}\");\n"
+                        "\t\tConsole.print(f\"{processId()}:{performanceCounter()}:{ps.onAcPower}\");\n"
                         "\t} finally { h.close(); }\n"
                         "}\n"
                     ),
@@ -595,11 +595,12 @@ class InteropPackagesTests(unittest.TestCase):
                         'symbols = ["PowerManager.newWakeLock", "PowerManager.PARTIAL_WAKE_LOCK"]\n'
                     ),
                     "Main.btrc": (
+                        "import Library.Core.Text.Locale;\n"
                         "import Interop.Android.AndroidTypes;\n"
                         "import Interop.Android.AndroidLog;\n"
                         "import AndroidApp.Power;\n"
                         "void main() {\n"
-                        '\tlogWrite(LogPriority.Info, "btrc", normalizeLocaleTag("fr_fr"));\n'
+                        '\tlogWrite(LogPriority.Info, "btrc", Locale.normalizeTag("fr_fr"));\n'
                         "\tMemoryRange<u8> r = MemoryRange.allocate<u8>(8);\n"
                         "\tfillRandomBytes(r);\n"
                         "\tConsole.print(f\"{processId()}:{PARTIAL_WAKE_LOCK()}\");\n"
@@ -644,8 +645,8 @@ class InteropPackagesTests(unittest.TestCase):
                         "\tWebHost_logCode(42);\n"
                         "\tf64 t = WebHost_nowMillis();\n"
                         '\tbool sec = isSecureOrigin("https://btr.dev");\n'
-                        '\tstring hdr = normalizeHeaderName("X-Test");\n'
-                        '\tConsole.print(f"{methodName(HttpMethod.Get)}:{sec}:{hdr}:{t >= 0.0}");\n'
+                        '\tConsoleLevel lvl = ConsoleLevel.Log;\n'
+                        '\tConsole.print(f"{lvl == ConsoleLevel.Log}:{sec}:{t >= 0.0}");\n'
                         "}\n"
                     ),
                 })
@@ -669,7 +670,7 @@ class InteropPackagesTests(unittest.TestCase):
                                       capture_output=True, text=True)
                 self.assertEqual(comp.returncode, 0, comp.stderr)
                 wout = subprocess.check_output([str(exe)], text=True).strip()
-                self.assertEqual(wout, "GET:true:x-test:true")
+                self.assertEqual(wout, "true:true:true")
             finally:
                 if old_sdk is None:
                     os.environ.pop("SDKROOT", None)

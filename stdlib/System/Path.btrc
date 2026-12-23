@@ -12,8 +12,13 @@ public class Path {
 	}
 
 	/// Whether `path` ends with a trailing separator (`/`).
-	public static bool hasTrailingSep(string path) {
+	public static bool hasTrailingSeparator(string path) {
 		return !path.isEmpty && Path.isSep(path.byteAt(path.length - 1));
+	}
+
+	// Temporary alias for Library.Testing.UIAppDriver until Wave S2B.
+	public static bool hasTrailingSep(string path) {
+		return Path.hasTrailingSeparator(path);
 	}
 
 	/// Splits `path` into non-empty path segments (omitting empty components between slashes).
@@ -76,7 +81,7 @@ public class Path {
 		if (a.isEmpty) {
 			return b;
 		}
-		if (Path.hasTrailingSep(a)) {
+		if (Path.hasTrailingSeparator(a)) {
 			return a + b;
 		}
 		return a + "/" + b;
@@ -101,7 +106,7 @@ public class Path {
 	}
 
 	/// Returns the final path component, or `"/"` for root, or `""` for empty input.
-	public static string basename(string path) {
+	public static string fileName(string path) {
 		if (path.isEmpty) {
 			return "";
 		}
@@ -117,7 +122,7 @@ public class Path {
 	}
 
 	/// Returns the parent directory of `path`.
-	public static string dirname(string path) {
+	public static string parent(string path) {
 		if (path.isEmpty) {
 			return ".";
 		}
@@ -135,9 +140,14 @@ public class Path {
 		return Path.trimTrailingSeps(trimmed.slice(0, slash));
 	}
 
+	// Temporary alias for Library.Testing.TestRunner until Wave S2B.
+	public static string dirname(string path) {
+		return Path.parent(path);
+	}
+
 	/// Returns the trailing file extension including the leading dot (e.g., `".txt"`), or `""`.
 	public static string extension(string path) {
-		string base = Path.basename(path);
+		string base = Path.fileName(path);
 		if (base.isEmpty || base == "/" || base == "." || base == "..") {
 			return "";
 		}
@@ -150,7 +160,7 @@ public class Path {
 
 	/// Returns the filename component without its trailing extension.
 	public static string stem(string path) {
-		string base = Path.basename(path);
+		string base = Path.fileName(path);
 		if (base.isEmpty || base == "/" || base == "." || base == "..") {
 			return base;
 		}
@@ -166,11 +176,11 @@ public class Path {
 		if (path.isEmpty) {
 			return "";
 		}
-		string base = Path.basename(path);
+		string base = Path.fileName(path);
 		if (base.isEmpty || base == "/" || base == "." || base == "..") {
 			return path;
 		}
-		string dir = Path.dirname(path);
+		string dir = Path.parent(path);
 		string name = Path.stem(path);
 		string suffix = ext;
 		if (!suffix.isEmpty && suffix.byteAt(0) != '.') {
@@ -198,7 +208,7 @@ public class Path {
 		Vector<string> pParts = normP == "." ? Vector<string>() : Path.split(normP);
 		Vector<string> bParts = normB == "." ? Vector<string>() : Path.split(normB);
 		i64 common = 0;
-		i64 limit = pParts.length < bParts.length ? pParts.length : bParts.length;
+		i64 limit = Math.min(pParts.length, bParts.length);
 		while (common < limit && pParts[common] == bParts[common]) {
 			common += 1;
 		}
@@ -213,9 +223,12 @@ public class Path {
 		return string.join(out, "/");
 	}
 
-	/// Returns `true` when `path` is a non-empty relative path with no NUL bytes and no `..` escape.
+	/// Returns `true` when `path` is a non-empty relative path with no NUL bytes, backslashes, Windows drive prefixes (`C:`), or `..` traversal escape.
 	public static bool isSafeRelative(string path) {
 		if (path.isEmpty || Path.isAbsolute(path)) {
+			return false;
+		}
+		if (path.length >= 2 && path.byteAt(1) == ':') {
 			return false;
 		}
 		for (i64 i = 0; i < path.length; i += 1) {

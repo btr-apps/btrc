@@ -1,15 +1,18 @@
 //! Hardened pure-btrc HTTP/1.1 request/response wire codec (anti-smuggling, CRLF-injection safe, overflow-safe).
 
-import Library.Core.Bytes.{Ascii, Bytes, CodecOps};
+import Library.Core.Bytes.{Ascii, Bytes};
 import Library.Net.HttpStatus;
+import Library.Net.IpAddr;
 
 const i64 HTTP_MAX_CHUNK_SIZE = 1073741824;
+const i64 DEFAULT_CHUNK_SIZE = 4096;
+const u8 ASCII_DEL = 0x7F;
 
 /// Standard RFC 9110 HTTP request methods.
 public enum HttpMethod : i32 { Get = 0, Head = 1, Post = 2, Put = 3, Delete = 4, Connect = 5, Options = 6, Trace = 7, Patch = 8 }
 
 /// Returns the canonical uppercase token for an `HttpMethod`.
-public string httpMethodName(HttpMethod method) {
+@inline @noThrow public string httpMethodName(HttpMethod method) {
 	switch (method) {
 		case HttpMethod.Get:
 			return "GET";
@@ -85,7 +88,7 @@ void validateHeaderName(string name) {
 void validateHeaderValue(string value) {
 	for (i64 i = 0; i < value.length; i += 1) {
 		u8 ch = value.byteAt(i);
-		if ((ch < ' ' && ch != '\t') || ch == 0x7F) {
+		if ((ch < ' ' && ch != '\t') || ch == ASCII_DEL) {
 			throw FormatError("HTTP header value contains forbidden control byte");
 		}
 	}
@@ -118,7 +121,7 @@ void validateRequestToken(string s, string fieldName) {
 	}
 	for (i64 i = 0; i < s.length; i += 1) {
 		u8 ch = s.byteAt(i);
-		if (ch <= ' ' || ch == 0x7F) {
+		if (ch <= ' ' || ch == ASCII_DEL) {
 			throw FormatError(f"HTTP {fieldName} contains forbidden control or whitespace byte");
 		}
 	}
@@ -146,6 +149,9 @@ public class HttpHeaders {
 
 	/// Number of header entries stored.
 	@inline @realtime @range(min = 0) public i64 length { get => self.items.length; }
+
+	/// Whether zero headers are stored.
+	@inline @realtime public bool isEmpty { get => self.items.isEmpty; }
 
 	/// Reads the first value matching `name` (case-insensitively), or `null` if absent.
 	public string? operator [](string name) {
@@ -245,7 +251,7 @@ public class HttpRequest {
 
 	/// Decodes `body` bytes as UTF-8 text.
 	public string bodyText() {
-		return string.fromBytes(self.body, self.body.length);
+		return string.fromBytes(self.body);
 	}
 }
 
@@ -272,26 +278,12 @@ public class HttpResponse {
 
 	/// Decodes `body` bytes as UTF-8 text.
 	public string bodyText() {
-		return string.fromBytes(self.body, self.body.length);
+		return string.fromBytes(self.body);
 	}
 }
 
 /// Hardened pure-btrc HTTP/1.1 serializer and parser supporting Content-Length and chunked transfer encoding.
 public class HttpCodec {
-	static string hexLower(i64 value) {
-		if (value <= 0) {
-			return "0";
-		}
-		MemoryRange<u8> raw = MemoryRange.allocate<u8>(8);
-		CodecOps.writeU64BE(raw, 0, u64(value));
-		string full = Bytes.hexEncode(raw);
-		i64 start = 0;
-		while (start < full.length - 1 && full.byteAt(start) == '0') {
-			start += 1;
-		}
-		return full.slice(start, full.length);
-	}
-
 	/// Strict ASCII-digits-only decimal length parser (rejects `+`, `-`, spaces, non-digits, and overflow).
 	static i64 parseDecimalLength(string text, string fieldName) {
 		if (text.isEmpty) {
@@ -351,14 +343,14 @@ public class HttpCodec {
 	}
 
 	/// Encodes `body` using RFC 9112 chunked transfer coding with chunks up to `chunkSize` bytes.
-	public static MemoryRange<u8> encodeChunked(MemoryRange<u8> body, i64 chunkSize = 4096) {
-		i64 step = chunkSize > 0 ? chunkSize : 4096;
+	public static MemoryRange<u8> encodeChunked(MemoryRange<u8> body, i64 chunkSize = DEFAULT_CHUNK_SIZE) {
+		i64 step = chunkSize > 0 ? chunkSize : DEFAULT_CHUNK_SIZE;
 		ByteBuffer out = ByteBuffer(body.length + 32);
 		i64 offset = 0;
 		while (offset < body.length) {
 			i64 rem = body.length - offset;
-			i64 take = rem < step ? rem : step;
-			out.writeString(HttpCodec.hexLower(take));
+			i64 take = Math.min(rem, step);
+			out.writeString(formatHexTrimmed(u64(take)));
 			out.writeString("\r\n");
 			out.writeBytes(body.slice(offset, take));
 			out.writeString("\r\n");
@@ -377,7 +369,7 @@ public class HttpCodec {
 			if (lineEnd == null) {
 				throw FormatError("missing CRLF after HTTP chunk size");
 			}
-			string sizeLine = string.fromBytes(raw.slice(pos, lineEnd - pos), lineEnd - pos);
+			string sizeLine = string.fromBytes(raw.slice(pos, lineEnd - pos));
 			validateNoCrlfOrNul(sizeLine, "chunk size line");
 			i64 semi = sizeLine.indexOf(";");
 			string hexPart = sizeLine;
@@ -402,7 +394,7 @@ public class HttpCodec {
 						sawEnd = true;
 						break;
 					}
-					string trLine = string.fromBytes(raw.slice(pos, trEnd - pos), trEnd - pos);
+					string trLine = string.fromBytes(raw.slice(pos, trEnd - pos));
 					validateNoCrlfOrNul(trLine, "chunk trailer");
 					i64 trColon = trLine.indexOf(":");
 					if (trColon <= 0) {
@@ -555,7 +547,7 @@ public class HttpCodec {
 		if (headEnd == null) {
 			throw FormatError("incomplete HTTP request headers");
 		}
-		string headText = string.fromBytes(raw.slice(0, headEnd), headEnd);
+		string headText = string.fromBytes(raw.slice(0, headEnd));
 		Vector<string> lines = headText.split("\r\n");
 		if (lines.length == 0 || lines[0].isEmpty) {
 			throw FormatError("empty HTTP request line");
@@ -591,7 +583,7 @@ public class HttpCodec {
 		if (headEnd == null) {
 			throw FormatError("incomplete HTTP response headers");
 		}
-		string headText = string.fromBytes(raw.slice(0, headEnd), headEnd);
+		string headText = string.fromBytes(raw.slice(0, headEnd));
 		Vector<string> lines = headText.split("\r\n");
 		if (lines.length == 0 || lines[0].isEmpty) {
 			throw FormatError("empty HTTP status line");

@@ -1,4 +1,4 @@
-# Declarative table packs, platform module filters, and supplementary POSIX bindings for Library.System.
+# Declarative table packs, OS-dispatched backends, platform module filters, and POSIX bindings for Library.System.
 
 [[generate]]
 module = "Library.System.ErrorTable"
@@ -21,35 +21,87 @@ schema = ["tables/platform_dispatch.btrd"]
 template = "tables/emit_platform.btrd"
 
 [[generate]]
+module = "Library.System.CurrentTarget"
+os = ["macos"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/target_macos.btrd"
+
+[[generate]]
+module = "Library.System.CurrentTarget"
+os = ["ios"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/target_ios.btrd"
+
+[[generate]]
+module = "Library.System.CurrentTarget"
+os = ["ipados"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/target_ipados.btrd"
+
+[[generate]]
+module = "Library.System.CurrentTarget"
+os = ["linux"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/target_linux.btrd"
+
+[[generate]]
+module = "Library.System.CurrentTarget"
+os = ["windows"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/target_windows.btrd"
+
+[[generate]]
+module = "Library.System.CurrentTarget"
+os = ["android"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/target_android.btrd"
+
+[[generate]]
+module = "Library.System.CurrentTarget"
+os = ["web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/target_web.btrd"
+
+[[generate]]
 module = "Library.System.PosixHostTables"
 os = ["macos", "ios", "ipados", "linux", "android"]
 schema = ["tables/platform_errors.btrd", "tables/signals.btrd"]
 template = "tables/emit_posix_host.btrd"
 
 [[generate]]
+module = "Library.System.HostEnvBackend"
+os = ["macos", "ios", "ipados"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/host_env_apple.btrd"
+
+[[generate]]
+module = "Library.System.HostEnvBackend"
+os = ["linux", "android"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/host_env_linux.btrd"
+
+[[generate]]
+module = "Library.System.MetricsBackend"
+os = ["macos", "ios", "ipados"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/metrics_apple.btrd"
+
+[[generate]]
+module = "Library.System.MetricsBackend"
+os = ["linux", "android"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/metrics_linux.btrd"
+
+[[generate]]
+module = "Library.System.MetricsBackend"
+os = ["windows", "web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/metrics_fallback.btrd"
+
+[[generate]]
 module = "Library.System.SymbolHeaders"
 schema = ["@Library.Core:tables/binary_codec.btrd", "tables/symbol_headers.btrd"]
 template = "@Library.Core:tables/binary_codec_emit.btrd"
-
-[[generate]]
-module = "Library.System.FUSE.FsOpTables"
-schema = ["tables/fs_ops.btrd"]
-template = "tables/fs_ops_emit.btrd"
-
-[[generate]]
-module = "Library.System.FUSE.FusePackets"
-schema = ["@Library.Core:tables/binary_codec.btrd", "tables/fuse_packets.btrd"]
-template = "@Library.Core:tables/binary_codec_emit.btrd"
-
-[[generate]]
-module = "Library.System.CloudFiles.CloudTables"
-schema = ["tables/cloud_events.btrd"]
-template = "tables/cloud_events_emit.btrd"
-
-[[generate]]
-module = "Library.System.Daemon.DaemonTables"
-schema = ["tables/daemon_protocol.btrd"]
-template = "tables/daemon_protocol_emit.btrd"
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
@@ -60,9 +112,65 @@ modules = [
 	"File.btrc",
 	"Directory.btrc",
 	"Process.btrc",
+	"PosixMetrics.btrc",
 	"Terminal.btrc",
 	"Power.btrc",
 	"Sync.btrc",
+]
+
+[[native.bindings]]
+module = "Library.System.RawAppleEnv"
+os = ["macos", "ios", "ipados"]
+conventions = "apple_env"
+conventions-file = "apple_env.btrd"
+sdk-header = [
+	"Foundation/NSProcessInfo.h",
+	"Foundation/NSDictionary.h",
+	"Foundation/NSArray.h",
+	"Foundation/NSString.h",
+]
+symbols = [
+	"NSProcessInfo.processInfo",
+	"NSProcessInfo.environment",
+	"NSDictionary.allKeys",
+	"NSDictionary.objectForKey:",
+	"NSArray.count",
+	"NSArray.objectAtIndex:",
+	"NSString.UTF8String",
+]
+
+[[native.bindings]]
+module = "Library.System.RawPosixMetrics"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix"
+sdk-header = [
+	"sys/resource.h",
+	"time.h",
+]
+symbols = [
+	"getrusage",
+	"RUSAGE_SELF",
+	"clock_gettime",
+	"CLOCK_PROCESS_CPUTIME_ID",
+]
+
+[[native.bindings.records]]
+name = "Rusage"
+c-type = "struct rusage"
+fields = [
+	{ name = "ru_maxrss", btrc = "maxRss", type = "i64", read-only = true },
+	{ name = "ru_utime.tv_sec", btrc = "userSec", type = "i64", read-only = true },
+	{ name = "ru_utime.tv_usec", btrc = "userUsec", type = "i64", read-only = true },
+	{ name = "ru_stime.tv_sec", btrc = "sysSec", type = "i64", read-only = true },
+	{ name = "ru_stime.tv_usec", btrc = "sysUsec", type = "i64", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "CpuTimespec"
+c-type = "struct timespec"
+fields = [
+	{ name = "tv_sec", btrc = "sec", type = "i64", read-only = true },
+	{ name = "tv_nsec", btrc = "nsec", type = "i64", read-only = true },
 ]
 
 [[native.bindings]]

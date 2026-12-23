@@ -1,4 +1,4 @@
-//! Safe Windows Win32/CNG/Winsock/WinHTTP interop and pure-btrc UTF-16LE codec.
+//! Safe Windows Win32/CNG interop and pure-btrc UTF-16LE codec.
 
 package Interop.Windows;
 
