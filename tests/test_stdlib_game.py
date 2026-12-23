@@ -675,6 +675,7 @@ void main() {
 				try {
 					GpuPipelineDesc pDesc = GpuPipelineDesc("scene", GpuFormat.RGBA8Unorm, null, GpuTopology.TriangleList, GpuCullMode.None, false, GpuBlendFactor.SrcAlpha, GpuBlendFactor.OneMinusSrcAlpha, GpuBlendOp.Add, GpuCompareOp.Less, false, "sceneVert", "sceneFrag");
 					GpuRenderPipeline pipe = dev.createRenderPipeline(pDesc);
+					try {
 					Scene scene = Scene();
 					EntityId e1 = scene.spawn("BoxA");
 					scene.setPosition(e1, f32x3(-1.0, 0.0, 0.0));
@@ -792,6 +793,7 @@ void main() {
 						&& renderer.batchedDrawCount == 0 && renderer.cullVisibleSlots(cam) == 0;
 
 					ok = f1Ok && f2Ok && f3Ok && syncInvalidatesOk && camSwitchOk && targetSwitchOk && crossDevOk && noSlotLeakOk && invOk && rtSum >= 2;
+					} finally { pipe.close(); }
 				} finally { ib.close(); }
 			} finally { vb.close(); }
 		} finally { rt.close(); }
