@@ -1,6 +1,7 @@
 //! Apple Metal Shading Language (MSL) target for `@gpu(compute, vertex, pixel)` shaders.
 
 @partial
+@extends(gpu_clike)
 @reserved("kernel", "vertex", "fragment", "device", "constant", "thread", "threadgroup", "half", "bfloat",
 	"float", "float2", "float3", "float4", "half2", "half3", "half4", "int", "int2", "int3", "int4",
 	"uint", "uint2", "uint3", "uint4", "char", "uchar", "short", "ushort", "long", "ulong", "bool",
@@ -8,28 +9,15 @@
 	"struct", "typedef", "static", "inline", "const", "true", "false", "metal", "using", "namespace",
 	"auto", "class", "enum", "union", "sizeof", "main", "dot", "cross", "sqrt", "length", "normalize",
 	"transpose", "all", "any", "select", "discard_fragment", "threadgroup_barrier")
-@separator("_q")
-@binary("->", ".", precedence = 1, family = "member")
-@binary("*", "/", "%", precedence = 3, family = "arithmetic")
-@binary("+", "-", precedence = 4, family = "arithmetic")
-@binary("<<", ">>", precedence = 5, family = "shift")
-@binary("<", "<=", ">", ">=", precedence = 6, family = "relational")
-@binary("==", "!=", precedence = 7, family = "equality")
-@binary("&", associative, precedence = 8, family = "bitwise")
-@binary("^", associative, precedence = 9, family = "bitwise")
-@binary("|", associative, precedence = 10, family = "bitwise")
-@binary("&&", associative, precedence = 11, family = "logical")
-@binary("||", associative, precedence = 12, family = "logical")
+@binary("->", precedence = 1, family = "member")
 @binary("?", ":", right, precedence = 13, family = "conditional")
-@binary("=", right, precedence = 14, family = "assignment")
-@unary("!", "-", "~", cast, precedence = 2)
+@unary(cast, precedence = 2)
 @file("// {module}, written by btrc for Metal. Don't edit.\n\n#include <metal_stdlib>\nusing namespace metal;\nstruct btrc_qctx {{ uint3 gid; uint3 lid; uint3 wgid; uint vid; uint iid; float4 fpos; }};\n\n{types:\n}\n\n{layouts:\n\n}\n\n{declarations:\n}\n\n{helpers:\n\n}\n\n{definitions:\n\n}\n",
 	extension = "metal")
 target metal;
 
 // Scalar types (`f64` intentionally omitted: Metal has no 64-bit float).
 
-@emit("bool") type bool;
 @emit("char", math = "uint", bits = "8", suffix = "") type i8;
 @emit("short", math = "uint", bits = "16", suffix = "") type i16;
 @emit("int", math = "uint", bits = "32", suffix = "") type i32;
@@ -41,7 +29,6 @@ target metal;
 @emit("half", suffix = "h") type f16;
 @emit("bfloat", suffix = "bf") type bf16;
 @emit("float", suffix = "f") type f32;
-@emit("void") type void;
 
 // Native MSL vector, matrix, and storage buffer types.
 
@@ -56,31 +43,7 @@ target metal;
 @emit("btrc_qvout", layouts = "struct btrc_qvout {{\n\tfloat4 pos [[position]];\n}};")
 helper vout;
 
-// Declarations and shader entry points.
-
-@emit("") irreducible import;
-@emit("") irreducible importSeveral;
-@emit("") irreducible typeParameter;
-@emit("") irreducible dspEffect;
-@emit("") irreducible noThrowEffect;
-@emit("") irreducible realtimeEffect;
-@emit("") irreducible allocNoneEffect;
-@emit("{declaration}") irreducible public;
-@emit("{declaration}") irreducible effectDeclaration;
-@emit("{member}") irreducible effectMember;
-@emit("{declaration}") irreducible producedDeclaration;
-@emit("") irreducible gpuPublic;
-@emit("", declarations = "{declaration.inlineDeclarations}", helpers = "{declaration.inlineHelpers}")
-irreducible inlineDeclaration;
-@emit("", declarations = "{member.inlineDeclarations}", helpers = "{member.inlineHelpers}")
-irreducible inlineMember;
-@when(T, vector, matrix)
-@emit("", declarations = "#define {name} ({value})")
-irreducible constant;
-@emit("", declarations = "#define {name} (({type})({value}))")
-irreducible constant;
-
-@emit("{type} {name}") irreducible parameter;
+// Shader entry points and context-passing calls.
 
 @emit("{type} {name}", name = "{name}", gpuInit = "", implParam = "const device {E}* {name}", gpuParam = "const device {E}* {name} [[buffer({n})]]")
 irreducible gpuReadBufferParam;
@@ -113,126 +76,10 @@ irreducible gpuPixel3;
 @emit("fragment {result} {name}(float4 btrc_qfpos [[position]]{parameters.gpuParam+:, }) {{\n\tconst btrc_qctx btrc_q = {{ uint3(0u), uint3(0u), uint3(0u), 0u, 0u, btrc_qfpos }};\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n}}")
 irreducible gpuPixel4;
 
-// Statements.
-
-@emit("{value};") irreducible expressionStatement;
-@emit("{type} {name} = {value};") irreducible declare;
-@emit("{T} {name} = {value};") irreducible declareInferred;
-@emit("const {type} {name} = {value};") irreducible declareConstant;
-@emit("{{\n\t{statements:\n}\n}}") irreducible block;
-@emit("{block}") irreducible nested;
-@emit("if ({condition}) {then}") irreducible ifThen;
-@emit("if ({condition}) {then} else {otherwise}") irreducible ifElse;
-@emit("while ({condition}) {body}",
-	hoisted = "for (;;) {{\n\t{condition.before:\n}\n\tbool loop_q{n} = {condition};\n\t{condition.after:\n}\n\tif (!loop_q{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
-irreducible whileLoop;
-@emit("do {body} while ({condition});",
-	hoisted = "for (bool first_q{n} = true; ; first_q{n} = false) {{\n\tif (!first_q{n}) {{\n\t\t{condition.before:\n}\n\t\tbool loop_q{n} = {condition};\n\t\t{condition.after:\n}\n\t\tif (!loop_q{n}) {{\n\t\t\tbreak;\n\t\t}}\n\t}}\n\t{body}\n}}")
-irreducible doWhile;
-@emit("for (; {condition}; {step}) {body}",
-	hoisted = "for (bool first_q{n} = true; ; first_q{n} = false) {{\n\tif (!first_q{n}) {{\n\t\t{step.before:\n}\n\t\t{step};\n\t\t{step.after:\n}\n\t}}\n\t{condition.before:\n}\n\tbool loop_q{n} = {condition};\n\t{condition.after:\n}\n\tif (!loop_q{n}) {{\n\t\tbreak;\n\t}}\n\t{body}\n}}")
-irreducible forStep;
-@emit("break;") irreducible break;
-@emit("continue;") irreducible continue;
-@emit("return {value};") irreducible returnValue;
-@emit("return;") irreducible returnNothing;
-
-// Literals, conversions, variables, and calls.
-
-@emit("{digits}{T.suffix}") irreducible numberLiteral;
-@when(T, floating) @emit("-{digits}{T.suffix}") irreducible negativeLiteral;
-@emit("({T})-({T.math}){digits}u") irreducible negativeLiteral;
-@emit("({To}){value}") irreducible widen;
-@emit("({T}){value}") irreducible numberAs;
-@emit("({To}){value}") irreducible narrow;
-@emit("{result}", before = "{V} {name} = {value};") irreducible temporaryValue;
-@emit("{result}", before = "{first};") irreducible sequenceValue;
-@emit("true") irreducible true;
-@emit("false") irreducible false;
-@emit("{name}") irreducible read;
 @emit("{function}(btrc_q{arguments+:, })") irreducible call;
 @emit("{function}(btrc_q{arguments+:, })") irreducible callStatic;
 
-// Scalar operators.
-
-@emit("({T})(({T.math})0 - ({T.math}){a})") irreducible negate;
-@emit("-{a}") irreducible negateFloat;
-@emit("!{a}") irreducible not;
-@emit("({T})~{a}") irreducible bitwiseNot;
-@when(T, floating) @emit("{a} * {b}") irreducible multiply;
-@emit("({T})(({T.math}){a} * ({T.math}){b})") irreducible multiply;
-@emit("{a} / {b}") irreducible divide;
-@emit("({T})({a} / {b})") irreducible divideUnchecked;
-@emit("({T})({a} % {b})") irreducible remainderUnchecked;
-@when(T, floating) @emit("{a} + {b}") irreducible add;
-@emit("({T})(({T.math}){a} + ({T.math}){b})") irreducible add;
-@when(T, floating) @emit("{a} - {b}") irreducible subtract;
-@emit("({T})(({T.math}){a} - ({T.math}){b})") irreducible subtract;
-@emit("({T})(({T.math}){a} << (({T.math}){b} & ({T.bits} - 1)))") irreducible shiftLeft;
-@emit("({T})({a} >> (({T.math}){b} & ({T.bits} - 1)))") irreducible shiftRight;
-@emit("{a} & {b}") irreducible bitwiseAnd;
-@emit("{a} ^ {b}") irreducible bitwiseXor;
-@emit("{a} | {b}") irreducible bitwiseOr;
-@emit("{a} < {b}") irreducible less;
-@emit("{a} <= {b}") irreducible lessOrEqual;
-@emit("{a} > {b}") irreducible greater;
-@emit("{a} >= {b}") irreducible greaterOrEqual;
-@emit("{a} == {b}") irreducible equal;
-@emit("{a} == {b}") irreducible equalBool;
-@emit("{a} != {b}") irreducible notEqual;
-@emit("{a} != {b}") irreducible notEqualBool;
-@emit("{a} && {b}",
-	hoisted = "bool cond_q{n} = false;\nif ({a}) {{\n\t{b.before:\n}\n\tcond_q{n} = {b};\n\t{b.after:\n}\n}}",
-	hoistRef = "cond_q{n}")
-irreducible and;
-@emit("{a} || {b}",
-	hoisted = "bool cond_q{n} = true;\nif (!({a})) {{\n\t{b.before:\n}\n\tcond_q{n} = {b};\n\t{b.after:\n}\n}}",
-	hoistRef = "cond_q{n}")
-irreducible or;
-@emit("{condition} ? {then} : {otherwise}",
-	hoisted = "{ret} cond_q{n};\nif ({condition}) {{\n\t{then.before:\n}\n\tcond_q{n} = {then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\tcond_q{n} = {otherwise};\n\t{otherwise.after:\n}\n}}",
-	hoistedVoid = "if ({condition}) {{\n\t{then.before:\n}\n\t{then};\n\t{then.after:\n}\n}} else {{\n\t{otherwise.before:\n}\n\t{otherwise};\n\t{otherwise.after:\n}\n}}",
-	hoistRef = "cond_q{n}", hoistEmpty = "(void)0")
-irreducible conditional;
-@emit("{left} = {value}") irreducible assign;
-
-// Native MSL vectors, matrices, swizzles, buffers, and stage intrinsics.
-
-@emit("{Vec2<T>}({a}, {b})") irreducible vec2Of;
-@emit("{Vec3<T>}({a}, {b}, {c})") irreducible vec3Of;
-@emit("{Vec4<T>}({a}, {b}, {c}, {d})") irreducible vec4Of;
-@emit("{Vec2<T>}({values:, })") irreducible vec2New;
-@emit("{Vec3<T>}({values:, })") irreducible vec3New;
-@emit("{Vec4<T>}({values:, })") irreducible vec4New;
-@emit("{Mat3<T>}({columns:, })") irreducible mat3New;
-@emit("{Mat4<T>}({columns:, })") irreducible mat4New;
-
-@emit("{vector}.{lane}") irreducible lane1;
-@emit("{vector}.{lane}") irreducible lane2;
-@emit("{vector}.{lane}") irreducible lane3;
-@emit("{vector}.{lane}") irreducible lane4;
-
-@emit("{a} + {b}") irreducible vec2Add;
-@emit("{a} + {b}") irreducible vec3Add;
-@emit("{a} + {b}") irreducible vec4Add;
-@emit("{a} - {b}") irreducible vec2Sub;
-@emit("{a} - {b}") irreducible vec3Sub;
-@emit("{a} - {b}") irreducible vec4Sub;
-@emit("{a} * {b}") irreducible vec2Mul;
-@emit("{a} * {b}") irreducible vec3Mul;
-@emit("{a} * {b}") irreducible vec4Mul;
-@emit("{a} / {b}") irreducible vec2Div;
-@emit("{a} / {b}") irreducible vec3Div;
-@emit("{a} / {b}") irreducible vec4Div;
-@emit("-{a}") irreducible vec2Neg;
-@emit("-{a}") irreducible vec3Neg;
-@emit("-{a}") irreducible vec4Neg;
-@emit("-{a}") irreducible vec2NegInt;
-@emit("-{a}") irreducible vec3NegInt;
-@emit("-{a}") irreducible vec4NegInt;
-@emit("all({a} == {b})") irreducible vec2Eq;
-@emit("all({a} == {b})") irreducible vec3Eq;
-@emit("all({a} == {b})") irreducible vec4Eq;
+// Metal bfloat16 vector overrides and stage intrinsics.
 
 @when(T, bf16) @emit("bfloat(dot(float2({a}), float2({b})))") irreducible dot2;
 @emit("dot({a}, {b})") irreducible dot2;
@@ -244,16 +91,6 @@ irreducible conditional;
 @emit("cross({a}, {b})") irreducible cross3;
 @when(T, bf16) @emit("bfloat(sqrt(float({x})))") irreducible sqrtScalar;
 @emit("sqrt({x})") irreducible sqrtScalar;
-@emit("{a} * {b}") irreducible mat3MulVec;
-@emit("{a} * {b}") irreducible mat4MulVec;
-@emit("{a} * {b}") irreducible mat3MulMat;
-@emit("{a} * {b}") irreducible mat4MulMat;
-@emit("transpose({m})") irreducible transpose3;
-@emit("transpose({m})") irreducible transpose4;
-@emit("{m}[{index}]") irreducible mat3Col;
-@emit("{m}[{index}]") irreducible mat4Col;
-@emit("{buffer}[{index}]") irreducible readBufferGet;
-@emit("{buffer}[{index}]") irreducible rwBufferGet;
 
 @emit("btrc_q.gid") irreducible gpuGlobalId;
 @emit("btrc_q.lid") irreducible gpuLocalId;
