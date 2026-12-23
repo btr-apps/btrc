@@ -1,0 +1,20 @@
+[[generate]]
+module = "Library.GPU.Formats"
+schema = ["tables/formats.btrd"]
+template = "tables/formats_emit.btrd"
+
+[[generate]]
+module = "Library.GPU.PipelineState"
+schema = ["tables/pipeline_state.btrd"]
+template = "tables/pipeline_state_emit.btrd"
+from-targets = ["metal", "wgsl", "cuda", "spirv", "dxil"]
+
+[[generate]]
+module = "Library.GPU.Commands"
+schema = ["tables/gpu_ops.btrd"]
+template = "tables/gpu_ops_emit.btrd"
+
+[[generate]]
+module = "Library.GPU.ContainerHeaders"
+schema = ["@Library.Core:tables/binary_codec.btrd", "tables/gpu_headers.btrd"]
+template = "@Library.Core:tables/binary_codec_emit.btrd"

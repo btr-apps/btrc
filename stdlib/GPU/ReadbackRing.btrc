@@ -1,0 +1,218 @@
+//! ReadbackRing: fixed-slot asynchronous GPU-to-CPU readback ring with fence-ticket tracking
+//! and zero per-frame heap allocations.
+
+import Library.Core.Bytes.Ascii;
+import Library.Core.Error;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+import Library.GPU.Device;
+
+/// Lifecycle state of one preallocated readback slot.
+enum ReadbackSlotState : u8 { Free = 0, Pending = 1 }
+
+/// Outcome of polling an asynchronous readback ticket.
+public enum ReadbackPollResult { Ready(i64 byteLength), Pending, Unknown }
+
+/// Fixed preallocated readback slot header.
+class ReadbackSlot {
+	public ReadbackSlotState state = ReadbackSlotState.Free;
+	public i64 ticket = 0;
+	public i64 fence = 0;
+	public i64 byteLength = 0;
+	public i64 tag = 0;
+
+	public ReadbackSlot() {}
+
+	@inline @realtime public void reset() {
+		self.state = ReadbackSlotState.Free;
+		self.ticket = 0;
+		self.fence = 0;
+		self.byteLength = 0;
+		self.tag = 0;
+	}
+}
+
+/// Fixed-capacity ring of preallocated readback staging slots tracked by monotonic fence tickets.
+public class ReadbackRing {
+	MemoryRange<u8> backing;
+	Vector<ReadbackSlot> slots;
+	i64 numSlots;
+	i64 perSlotBytes;
+	i64 nextTicketId = 1;
+	i64 inFlight = 0;
+	i64 allocCursor = 0;
+
+	/// Preallocates `slotCount` readback slots of `slotCapacityBytes` each in one contiguous range.
+	public ReadbackRing(i64 slotCount, i64 slotCapacityBytes) {
+		if (slotCount < 1 || slotCount > 256) {
+			throw InvalidArgumentError("ReadbackRing slotCount must be in 1..256");
+		}
+		if (slotCapacityBytes < 1 || slotCount > I64_MAX / slotCapacityBytes) {
+			throw InvalidArgumentError("ReadbackRing slotCapacityBytes invalid or overflows i64");
+		}
+		self.backing = MemoryRange.allocate<u8>(slotCount * slotCapacityBytes);
+		Vector<ReadbackSlot> ring = Vector<ReadbackSlot>(slotCount);
+		for (i64 i = 0; i < slotCount; i += 1) {
+			ring.push(ReadbackSlot());
+		}
+		self.slots = ring;
+		self.numSlots = slotCount;
+		self.perSlotBytes = slotCapacityBytes;
+	}
+
+	/// Total fixed readback slots in this ring.
+	@inline @realtime @range(min = 0) public i64 capacity { get => self.slots.length; }
+
+	/// Maximum byte payload per readback slot.
+	@inline @realtime public i64 slotCapacityBytes { get => self.perSlotBytes; }
+
+	/// Number of in-flight readback tickets currently occupying slots.
+	@inline @realtime public i64 activeCount { get => self.inFlight; }
+
+	private i64? findFreeSlot() {
+		for (i64 i = 0; i < self.numSlots; i += 1) {
+			i64 idx = self.allocCursor + i;
+			if (idx >= self.numSlots) {
+				idx -= self.numSlots;
+			}
+			if (self.slots[idx].state == ReadbackSlotState.Free) {
+				self.allocCursor = idx + 1;
+				if (self.allocCursor == self.numSlots) {
+					self.allocCursor = 0;
+				}
+				return idx;
+			}
+		}
+		return null;
+	}
+
+	private i64? findTicketSlot(i64 ticket) {
+		if (ticket <= 0) {
+			return null;
+		}
+		for (i64 i = 0; i < self.numSlots; i += 1) {
+			ReadbackSlot s = self.slots[i];
+			if (s.state == ReadbackSlotState.Pending && s.ticket == ticket) {
+				return i;
+			}
+		}
+		return null;
+	}
+
+	private i64 claimSlot(i64 slotIdx, i64 byteLength, i64 fenceValue, i64 tag) {
+		i64 ticket = self.nextTicketId;
+		self.nextTicketId += 1;
+		ReadbackSlot s = self.slots[slotIdx];
+		s.state = ReadbackSlotState.Pending;
+		s.ticket = ticket;
+		s.fence = fenceValue;
+		s.byteLength = byteLength;
+		s.tag = tag;
+		self.inFlight += 1;
+		return ticket;
+	}
+
+	private i64 consumeSlot(i64 slotIdx, MemoryRange<u8> dst) {
+		ReadbackSlot s = self.slots[slotIdx];
+		i64 byteLen = s.byteLength;
+		if (dst.length < byteLen) {
+			throw InvalidArgumentError("destination buffer smaller than readback payload");
+		}
+		i64 base = slotIdx * self.perSlotBytes;
+		dst.copyRange(0, self.backing, base, byteLen);
+		s.reset();
+		self.inFlight -= 1;
+		return byteLen;
+	}
+
+	/// Enqueues a readback payload copied from `source` to become ready at `fenceValue`.
+	/// Returns a positive ticket ID, or `null` if all fixed slots are currently busy. Zero heap allocations.
+	public i64? requestReadback(MemoryRange<u8> source, i64 fenceValue, i64 tag = 0) {
+		if (fenceValue <= 0) {
+			throw InvalidArgumentError("ReadbackRing fenceValue must be positive");
+		}
+		if (source.length > self.perSlotBytes) {
+			throw InvalidArgumentError("readback payload exceeds slotCapacityBytes");
+		}
+		i64? slotOpt = self.findFreeSlot();
+		if (slotOpt == null) {
+			return null;
+		}
+		i64 slot = slotOpt;
+		self.backing.copyRange(slot * self.perSlotBytes, source, 0, source.length);
+		return self.claimSlot(slot, source.length, fenceValue, tag);
+	}
+
+	/// Enqueues a readback directly from a `GpuBuffer` slice into a preallocated slot (zero per-frame heap allocations).
+	public i64? requestFromBuffer(GpuBuffer srcBuf, i64 srcOffset, i64 byteCount, i64 fenceValue, i64 tag = 0) {
+		if (fenceValue <= 0) {
+			throw InvalidArgumentError("ReadbackRing fenceValue must be positive");
+		}
+		if (byteCount < 0 || byteCount > self.perSlotBytes) {
+			throw InvalidArgumentError("readback byteCount invalid or exceeds slotCapacityBytes");
+		}
+		i64? slotOpt = self.findFreeSlot();
+		if (slotOpt == null) {
+			return null;
+		}
+		i64 slot = slotOpt;
+		srcBuf.readInto(srcOffset, self.backing, slot * self.perSlotBytes, byteCount);
+		return self.claimSlot(slot, byteCount, fenceValue, tag);
+	}
+
+	/// Returns whether `ticket` is active and its fence has been reached by `completedFence`.
+	public bool isReady(i64 ticket, i64 completedFence) {
+		i64? slotOpt = self.findTicketSlot(ticket);
+		if (slotOpt == null) {
+			return false;
+		}
+		return completedFence >= self.slots[slotOpt].fence;
+	}
+
+	/// Polls `ticket` against `completedFence`, copying its bytes into `dst` and recycling the slot when ready.
+	public ReadbackPollResult pollReadback(i64 ticket, i64 completedFence, MemoryRange<u8> dst) {
+		i64? slotOpt = self.findTicketSlot(ticket);
+		if (slotOpt == null) {
+			return ReadbackPollResult.Unknown;
+		}
+		i64 slot = slotOpt;
+		if (completedFence < self.slots[slot].fence) {
+			return ReadbackPollResult.Pending;
+		}
+		return ReadbackPollResult.Ready(self.consumeSlot(slot, dst));
+	}
+
+	/// Polls the oldest ready readback slot (smallest ticket ID), copying into `dst` without rescanning.
+	/// Returns `(ticket, tag, byteLength)` or `null` when nothing is ready.
+	public (i64, i64, i64)? pollNextReady(i64 completedFence, MemoryRange<u8> dst) {
+		i64? bestSlot = null;
+		i64 bestTicket = 0;
+		for (i64 i = 0; i < self.numSlots; i += 1) {
+			ReadbackSlot s = self.slots[i];
+			if (s.state == ReadbackSlotState.Pending && completedFence >= s.fence) {
+				if (bestSlot == null || s.ticket < bestTicket) {
+					bestTicket = s.ticket;
+					bestSlot = i;
+				}
+			}
+		}
+		if (bestSlot == null) {
+			return null;
+		}
+		i64 slot = bestSlot;
+		i64 tag = self.slots[slot].tag;
+		i64 byteLen = self.consumeSlot(slot, dst);
+		return (bestTicket, tag, byteLen);
+	}
+
+	/// Cancels a pending readback ticket and immediately recycles its slot.
+	public bool cancel(i64 ticket) {
+		i64? slotOpt = self.findTicketSlot(ticket);
+		if (slotOpt == null) {
+			return false;
+		}
+		self.slots[slotOpt].reset();
+		self.inFlight -= 1;
+		return true;
+	}
+}

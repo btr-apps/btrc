@@ -1,0 +1,237 @@
+//! UploadRing: preallocated ring-buffered staging uploader with aligned wrap-around,
+//! per-frame byte budget enforcement, monotonic fence-based retirement, and zero steady-state allocations.
+
+import Library.Core.Error;
+import Library.Core.MemoryRange;
+import Library.Core.Pools.RingWindow;
+import Library.Core.Vector;
+
+/// Fixed preallocated frame slot tracking ring bytes bound to one submitted GPU fence.
+class UploadFrameSlot {
+	public i64 fence = 0;
+	public i64 ringBytes = 0;
+
+	public UploadFrameSlot() {}
+}
+
+/// Preallocated staging ring buffer backed by one contiguous `MemoryRange<u8>`.
+///
+/// Tracks per-frame allocations in fixed preallocated fence slots and records recent per-frame
+/// payload totals in a `RingWindow<i64>` so steady-state frames perform zero heap allocations.
+public class UploadRing {
+	MemoryRange<u8> staging;
+	Vector<UploadFrameSlot> slots;
+	RingWindow<i64> frameHistory;
+	i64 capBytes;
+	i64 frameBudget;
+	i64 maxFrames;
+	i64 head = 0;
+	i64 used = 0;
+	i64 curFramePayload = 0;
+	i64 curFrameRing = 0;
+	i64 activeFrameCount = 0;
+	i64 oldestSlot = 0;
+	i64 nextSlot = 0;
+	i64 lastSubmittedFence = 0;
+	i64 wrapCount = 0;
+	bool frameOpen = false;
+
+	/// Preallocates a staging ring of `capacityBytes` with `perFrameBudgetBytes` and `maxFramesInFlight` fence slots.
+	public UploadRing(i64 capacityBytes, i64 perFrameBudgetBytes, i64 maxFramesInFlight = 3, i64 historyFrames = 64) {
+		if (capacityBytes <= 0 || perFrameBudgetBytes <= 0 || perFrameBudgetBytes > capacityBytes) {
+			throw InvalidArgumentError("UploadRing requires 0 < perFrameBudgetBytes <= capacityBytes");
+		}
+		if (maxFramesInFlight < 1 || maxFramesInFlight > 32) {
+			throw InvalidArgumentError("UploadRing maxFramesInFlight must be in 1..32");
+		}
+		if (historyFrames < 1) {
+			throw InvalidArgumentError("UploadRing historyFrames must be positive");
+		}
+		self.staging = MemoryRange.allocate<u8>(capacityBytes);
+		Vector<UploadFrameSlot> frameSlots = Vector<UploadFrameSlot>(maxFramesInFlight);
+		for (i64 i = 0; i < maxFramesInFlight; i += 1) {
+			frameSlots.push(UploadFrameSlot());
+		}
+		self.slots = frameSlots;
+		self.frameHistory = RingWindow<i64>(historyFrames);
+		self.capBytes = capacityBytes;
+		self.frameBudget = perFrameBudgetBytes;
+		self.maxFrames = maxFramesInFlight;
+	}
+
+	/// Total ring buffer capacity in bytes.
+	@inline @realtime @range(min = 0) public i64 capacityBytes { get => self.staging.length; }
+
+	/// Maximum payload bytes allowed within a single frame.
+	@inline @realtime public i64 perFrameBudgetBytes { get => self.frameBudget; }
+
+	/// Total ring bytes currently occupied by live in-flight frames plus the open frame.
+	@inline @realtime public i64 usedBytes { get => self.used; }
+
+	/// Free ring bytes currently available for allocation.
+	@inline @realtime public i64 freeBytes { get => self.capBytes - self.used; }
+
+	/// Payload bytes allocated so far in the current open frame.
+	@inline @realtime public i64 currentFrameBytes { get => self.curFramePayload; }
+
+	/// Remaining byte budget available in the current frame.
+	@inline @realtime public i64 remainingFrameBudget { get => self.frameBudget - self.curFramePayload; }
+
+	/// Current ring write cursor offset.
+	@inline @realtime public i64 writeHead { get => self.head; }
+
+	/// Number of submitted frames awaiting fence retirement.
+	@inline @realtime public i64 inFlightFrames { get => self.activeFrameCount; }
+
+	/// Number of times allocations wrapped around from the end of the ring to offset 0.
+	@inline @realtime public i64 wrapAroundCount { get => self.wrapCount; }
+
+	/// Whether a frame recording scope is currently open.
+	@inline @realtime public bool isFrameOpen { get => self.frameOpen; }
+
+	/// Sliding window length of recent per-frame uploaded payload byte counts.
+	@inline @realtime @range(min = 0) public i64 recordedFrameHistoryLength { get => self.frameHistory.length; }
+
+	/// Most recently recorded frame's payload byte count, or `0` if none recorded.
+	@inline @realtime public i64 lastFramePayloadBytes { get => self.frameHistory.newest() || 0; }
+
+	/// Opens a new staging upload frame. Rejects nested frames or exhausted frame-in-flight slots.
+	public void beginFrame() {
+		if (self.frameOpen) {
+			throw StateError("UploadRing frame is already open");
+		}
+		if (self.activeFrameCount >= self.maxFrames) {
+			throw StateError("UploadRing has no free frame-in-flight slots; retire completed fences first");
+		}
+		self.frameOpen = true;
+		self.curFramePayload = 0;
+		self.curFrameRing = 0;
+	}
+
+	/// Sub-allocates `size` bytes aligned to power-of-two `align` without heap allocation.
+	/// Returns the aligned byte offset in `[0, capacityBytes)`, or `null` if invalid or budget/ring space is exhausted.
+	@realtime public i64? tryAllocate(i64 size, i64 align = 256) {
+		if (!self.frameOpen || size <= 0 || align <= 0 || (align & (align - 1)) != 0) {
+			return null;
+		}
+		if (size > self.capBytes || size > self.frameBudget - self.curFramePayload) {
+			return null;
+		}
+		i64 freeSpace = self.capBytes - self.used;
+		if (size > freeSpace) {
+			return null;
+		}
+		i64 mask = align - 1;
+		i64 alignPad = (align - (self.head & mask)) & mask;
+		i64 tailRoom = self.capBytes - self.head;
+		if (alignPad <= tailRoom && size <= tailRoom - alignPad) {
+			i64 need = alignPad + size;
+			if (need <= freeSpace) {
+				i64 offset = self.head + alignPad;
+				self.head = offset + size;
+				if (self.head == self.capBytes) {
+					self.head = 0;
+				}
+				self.used += need;
+				self.curFrameRing += need;
+				self.curFramePayload += size;
+				return offset;
+			}
+			return null;
+		}
+		// Wrap around to offset 0 (always aligned to any power-of-two alignment <= capacity).
+		i64 wrapPad = tailRoom;
+		if (wrapPad > freeSpace || size > freeSpace - wrapPad) {
+			return null;
+		}
+		i64 needWrap = wrapPad + size;
+		self.head = size;
+		if (self.head == self.capBytes) {
+			self.head = 0;
+		}
+		self.used += needWrap;
+		self.curFrameRing += needWrap;
+		self.curFramePayload += size;
+		self.wrapCount += 1;
+		return 0;
+	}
+
+	/// Reads a single byte from the staging ring at `offset` (`ring[offset]`).
+	@inline public u8 operator [](i64 offset) {
+		return self.staging[offset];
+	}
+
+	/// Writes a single byte into the staging ring at `offset` (`ring[offset] = value`).
+	@inline public void operator []=(i64 offset, u8 value) {
+		self.staging[offset] = value;
+	}
+
+	/// Writes a single byte into the staging ring at `offset` with zero allocations.
+	@inline public void writeByteAt(i64 offset, u8 value) {
+		self.staging[offset] = value;
+	}
+
+	/// Reads a single byte from the staging ring at `offset` with zero allocations.
+	@inline public u8 readByteAt(i64 offset) {
+		return self.staging[offset];
+	}
+
+	/// Copies `src` bytes into the staging ring starting at `offset` (zero heap allocations).
+	public void writeBytesAt(i64 offset, MemoryRange<u8> src) {
+		self.staging.copyRange(offset, src, 0, src.length);
+	}
+
+	/// Returns a zero-copy `MemoryRange<u8>` slice over `[offset, offset + length)`.
+	@inline public MemoryRange<u8> sliceAt(i64 offset, i64 length) {
+		return self.staging.slice(offset, length);
+	}
+
+	/// Closes the current frame and binds its ring bytes to a monotonic `fenceValue` (zero heap allocations).
+	public void endFrame(i64 fenceValue) {
+		if (!self.frameOpen) {
+			throw StateError("UploadRing endFrame called with no open frame");
+		}
+		if (fenceValue <= 0 || fenceValue < self.lastSubmittedFence) {
+			throw InvalidArgumentError("UploadRing fenceValue must be positive and monotonic");
+		}
+		UploadFrameSlot slot = self.slots[self.nextSlot];
+		slot.fence = fenceValue;
+		slot.ringBytes = self.curFrameRing;
+		self.nextSlot += 1;
+		if (self.nextSlot == self.maxFrames) {
+			self.nextSlot = 0;
+		}
+		self.lastSubmittedFence = fenceValue;
+		self.activeFrameCount += 1;
+		self.frameHistory.push(self.curFramePayload);
+		self.frameOpen = false;
+		self.curFramePayload = 0;
+		self.curFrameRing = 0;
+	}
+
+	/// Reclaims ring space for every submitted frame with `fenceValue <= completedFence` (zero heap allocations).
+	/// Resets `writeHead` to `0` whenever the ring becomes completely empty (`usedBytes == 0`), even if an empty frame is open.
+	public i64 retireFrame(i64 completedFence) {
+		i64 reclaimed = 0;
+		while (self.activeFrameCount > 0) {
+			UploadFrameSlot slot = self.slots[self.oldestSlot];
+			if (slot.fence > completedFence) {
+				break;
+			}
+			i64 bytes = slot.ringBytes;
+			self.used -= bytes;
+			reclaimed += bytes;
+			slot.fence = 0;
+			slot.ringBytes = 0;
+			self.oldestSlot += 1;
+			if (self.oldestSlot == self.maxFrames) {
+				self.oldestSlot = 0;
+			}
+			self.activeFrameCount -= 1;
+		}
+		if (self.used == 0) {
+			self.head = 0;
+		}
+		return reclaimed;
+	}
+}

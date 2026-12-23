@@ -1,0 +1,30 @@
+//! Binary container header specifications for SPIR-V, DXBC/DXIL, and btrc GPU shader bundles.
+//! Uses `@Library.Core:tables/binary_codec.btrd` and `@Library.Core:tables/binary_codec_emit.btrd`.
+
+@row("packet", size = 20, doc = "SPIR-V binary module header (20 bytes, little-endian, magic 0x07230203).")
+row SpirvHeader;
+@row("field", parent = "SpirvHeader", offset = 0, type = "u32", endian = "le", check = "0x07230203") row magic;
+@row("field", parent = "SpirvHeader", offset = 4, type = "u32", endian = "le") row version;
+@row("field", parent = "SpirvHeader", offset = 8, type = "u32", endian = "le") row generator;
+@row("field", parent = "SpirvHeader", offset = 12, type = "u32", endian = "le") row bound;
+@row("field", parent = "SpirvHeader", offset = 16, type = "u32", endian = "le") row schema;
+
+@row("packet", size = 32, doc = "DirectX DXBC/DXIL container header (32 bytes, magic 0x44584243 BE).")
+row DxbcHeader;
+@row("field", parent = "DxbcHeader", offset = 0, type = "u32", endian = "be", check = "0x44584243") row magic;
+@row("field", parent = "DxbcHeader", offset = 4, type = "u32", endian = "le") row checksum0;
+@row("field", parent = "DxbcHeader", offset = 8, type = "u32", endian = "le") row checksum1;
+@row("field", parent = "DxbcHeader", offset = 12, type = "u32", endian = "le") row checksum2;
+@row("field", parent = "DxbcHeader", offset = 16, type = "u32", endian = "le") row checksum3;
+@row("field", parent = "DxbcHeader", offset = 20, type = "u32", endian = "le") row version;
+@row("field", parent = "DxbcHeader", offset = 24, type = "u32", endian = "le") row totalSize;
+@row("field", parent = "DxbcHeader", offset = 28, type = "u32", endian = "le") row partCount;
+
+@row("packet", size = 24, doc = "btrc multi-target GPU shader bundle header (24 bytes, magic 0x42544753 BE).")
+row GpuShaderBundleHeader;
+@row("field", parent = "GpuShaderBundleHeader", offset = 0, type = "u32", endian = "be", check = "0x42544753") row magic;
+@row("field", parent = "GpuShaderBundleHeader", offset = 4, type = "u16", endian = "le") row version;
+@row("field", parent = "GpuShaderBundleHeader", offset = 6, type = "u16", endian = "le") row targetCount;
+@row("field", parent = "GpuShaderBundleHeader", offset = 8, type = "u32", endian = "le") row flags;
+@row("field", parent = "GpuShaderBundleHeader", offset = 12, type = "u32", endian = "le") row payloadBytes;
+@row("field", parent = "GpuShaderBundleHeader", offset = 16, type = "u64", endian = "le") row checksum;

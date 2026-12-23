@@ -1,0 +1,38 @@
+//! Kernels: portable `@gpu(vertex, pixel, compute)` shader entry points compiling cleanly
+//! across `metal`, `wgsl`, `spirv`, and `dxil` (with compute-only kernels in `Library.GPU.ComputeKernels`
+//! additionally targeting `cuda`).
+
+import Library.GPU.KernelMath;
+
+/// Fullscreen triangle vertex shader covering NDC `[-1, 1]^2` with 3 vertices and zero vertex buffers.
+@gpu(vertex) public f32x4 fullscreenQuadVert() {
+	u32 vid = Gpu.vertexIndex();
+	f32 x = vid == 1 ? 3.0 : -1.0;
+	f32 y = vid == 2 ? 3.0 : -1.0;
+	return f32x4(x, y, 0.0, 1.0);
+}
+
+/// Anti-aliased signed-distance rounded-rectangle pixel shader discarding outside fragments.
+@gpu(pixel) public f32x4 sdfRoundedRectFrag(f32x4 bounds, f32x4 fillColor, f32 cornerRadius, f32 feather) {
+	f32x4 fp = Gpu.pixelPosition();
+	f32x2 halfSize = f32x2(bounds.z * 0.5, bounds.w * 0.5);
+	f32x2 center = f32x2(bounds.x + halfSize.x, bounds.y + halfSize.y);
+	f32 d = sdfRoundedRect2d(fp.xy - center, halfSize, cornerRadius);
+	if (d > feather) {
+		discardPixel();
+	}
+	f32 invFeather = feather > 0.0001 ? 1.0 / feather : 1.0;
+	f32 coverage = clamp01(0.5 - d * invFeather);
+	return f32x4(fillColor.x, fillColor.y, fillColor.z, fillColor.w * coverage);
+}
+
+/// Converts `count` straight-alpha RGBA pixels in `src` into premultiplied RGBA in `dst`.
+@gpu(compute) public void premultiplyAlphaCompute(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 count) {
+	u32 idx = Gpu.globalId().x;
+	if (idx >= count) {
+		return;
+	}
+	f32x4 c = src[idx];
+	f32 a = clamp01(c.w);
+	dst[idx] = f32x4(c.x * a, c.y * a, c.z * a, a);
+}

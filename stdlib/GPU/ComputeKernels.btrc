@@ -1,0 +1,36 @@
+//! ComputeKernels: portable `@gpu(compute)` kernels compiling across ALL 5 GPU targets
+//! (`metal`, `wgsl`, `cuda`, `spirv`, and `dxil`).
+
+import Library.GPU.KernelMath;
+
+/// Converts `count` linear RGBA pixels in `src` to sRGB RGB + linear alpha in `dst`.
+@gpu(compute) public void linearToSrgbCompute(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 count) {
+	u32 idx = Gpu.globalId().x;
+	if (idx >= count) {
+		return;
+	}
+	dst[idx] = linearToSrgbRgba(src[idx]);
+}
+
+/// Generates a 2x2 box-filtered mip level from `src` (`srcWidth` stride) into `dst` (`dstWidth x dstHeight`).
+@gpu(compute) public void mipDownsample2x2(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 dstWidth, u32 dstHeight, u32 srcWidth) {
+	u32 x = Gpu.globalId().x;
+	u32 y = Gpu.globalId().y;
+	if (x >= dstWidth || y >= dstHeight) {
+		return;
+	}
+	u32 sx = x * 2;
+	u32 sy = y * 2;
+	u32 row0 = sy * srcWidth;
+	u32 row1 = (sy + 1) * srcWidth;
+	dst[y * dstWidth + x] = downsampleBox2x2(src[row0 + sx], src[row0 + sx + 1], src[row1 + sx], src[row1 + sx + 1]);
+}
+
+/// Applies exposure-scaled ACES filmic tone mapping and sRGB gamma encoding to `count` HDR pixels.
+@gpu(compute) public void gammaToneMapCompute(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 count, f32 exposure) {
+	u32 idx = Gpu.globalId().x;
+	if (idx >= count) {
+		return;
+	}
+	dst[idx] = acesToneMapRgba(src[idx], exposure);
+}

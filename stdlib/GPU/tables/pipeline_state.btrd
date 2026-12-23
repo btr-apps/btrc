@@ -1,0 +1,421 @@
+//! Declarative GPU pipeline state enums joined `complete` across Metal, Vulkan, D3D12, and WebGPU.
+//! Any missing or extra mapping row in any backend table triggers compile-time error `E0146`.
+
+@schema(fields = "order, fn_suffix, doc",
+	required = "order, fn_suffix, doc",
+	types = "order:num, fn_suffix:ident")
+schema state_enum;
+
+@schema(fields = "code", required = "code", types = "code:num", parent = "state_enum")
+schema state_val;
+
+@schema(fields = "val", required = "val", types = "val:num", parent = "state_enum", join = "state_val", complete)
+schema metal_state;
+
+@schema(fields = "val", required = "val", types = "val:num", parent = "state_enum", join = "state_val", complete)
+schema vulkan_state;
+
+@schema(fields = "val", required = "val", types = "val:num", parent = "state_enum", join = "state_val", complete)
+schema d3d12_state;
+
+@schema(fields = "label", required = "label", parent = "state_enum", join = "state_val", complete)
+schema webgpu_state;
+
+@schema(fields = "order, shader_target, compute, graphics, readback",
+	required = "order, shader_target, compute, graphics, readback",
+	types = "order:num, compute:flag, graphics:flag, readback:flag")
+schema backend_profile;
+
+// 12 pipeline, backend, and resource-barrier state enums.
+@row("state_enum", order = 1, fn_suffix = "BlendFactor", doc = "Color and alpha blend factors.") row GpuBlendFactor;
+@row("state_enum", order = 2, fn_suffix = "BlendOp", doc = "Blend arithmetic operations.") row GpuBlendOp;
+@row("state_enum", order = 3, fn_suffix = "CompareOp", doc = "Depth, stencil, and sampler comparison operators.") row GpuCompareOp;
+@row("state_enum", order = 4, fn_suffix = "CullMode", doc = "Triangle face culling modes.") row GpuCullMode;
+@row("state_enum", order = 5, fn_suffix = "Topology", doc = "Vertex primitive assembly topologies.") row GpuTopology;
+@row("state_enum", order = 6, fn_suffix = "LoadOp", doc = "Render-pass attachment load actions.") row GpuLoadOp;
+@row("state_enum", order = 7, fn_suffix = "StoreOp", doc = "Render-pass attachment store actions.") row GpuStoreOp;
+@row("state_enum", order = 8, fn_suffix = "FilterMode", doc = "Texture magnification, minification, and mip filtering modes.") row GpuFilterMode;
+@row("state_enum", order = 9, fn_suffix = "AddressMode", doc = "Texture coordinate wrap and clamp modes.") row GpuAddressMode;
+@row("state_enum", order = 10, fn_suffix = "ShaderStage", doc = "Programmable GPU shader pipeline stages.") row GpuShaderStage;
+@row("state_enum", order = 11, fn_suffix = "BackendKind", doc = "Target GPU execution backends.") row GpuBackendKind;
+@row("state_enum", order = 12, fn_suffix = "ResourceState", doc = "Resource synchronization states tracked across GPU barriers.") row GpuResourceState;
+
+// GpuBlendFactor variants.
+@row("state_val", parent = "GpuBlendFactor", code = 0) row Zero;
+@row("state_val", parent = "GpuBlendFactor", code = 1) row One;
+@row("state_val", parent = "GpuBlendFactor", code = 2) row SrcColor;
+@row("state_val", parent = "GpuBlendFactor", code = 3) row OneMinusSrcColor;
+@row("state_val", parent = "GpuBlendFactor", code = 4) row SrcAlpha;
+@row("state_val", parent = "GpuBlendFactor", code = 5) row OneMinusSrcAlpha;
+@row("state_val", parent = "GpuBlendFactor", code = 6) row DstColor;
+@row("state_val", parent = "GpuBlendFactor", code = 7) row OneMinusDstColor;
+@row("state_val", parent = "GpuBlendFactor", code = 8) row DstAlpha;
+@row("state_val", parent = "GpuBlendFactor", code = 9) row OneMinusDstAlpha;
+@row("state_val", parent = "GpuBlendFactor", code = 10) row SrcAlphaSaturated;
+@row("state_val", parent = "GpuBlendFactor", code = 11) row ConstantColor;
+@row("state_val", parent = "GpuBlendFactor", code = 12) row OneMinusConstantColor;
+
+@row("metal_state", parent = "GpuBlendFactor", val = 0) row Zero;
+@row("metal_state", parent = "GpuBlendFactor", val = 1) row One;
+@row("metal_state", parent = "GpuBlendFactor", val = 2) row SrcColor;
+@row("metal_state", parent = "GpuBlendFactor", val = 3) row OneMinusSrcColor;
+@row("metal_state", parent = "GpuBlendFactor", val = 4) row SrcAlpha;
+@row("metal_state", parent = "GpuBlendFactor", val = 5) row OneMinusSrcAlpha;
+@row("metal_state", parent = "GpuBlendFactor", val = 6) row DstColor;
+@row("metal_state", parent = "GpuBlendFactor", val = 7) row OneMinusDstColor;
+@row("metal_state", parent = "GpuBlendFactor", val = 8) row DstAlpha;
+@row("metal_state", parent = "GpuBlendFactor", val = 9) row OneMinusDstAlpha;
+@row("metal_state", parent = "GpuBlendFactor", val = 10) row SrcAlphaSaturated;
+@row("metal_state", parent = "GpuBlendFactor", val = 11) row ConstantColor;
+@row("metal_state", parent = "GpuBlendFactor", val = 12) row OneMinusConstantColor;
+
+@row("vulkan_state", parent = "GpuBlendFactor", val = 0) row Zero;
+@row("vulkan_state", parent = "GpuBlendFactor", val = 1) row One;
+@row("vulkan_state", parent = "GpuBlendFactor", val = 2) row SrcColor;
+@row("vulkan_state", parent = "GpuBlendFactor", val = 3) row OneMinusSrcColor;
+@row("vulkan_state", parent = "GpuBlendFactor", val = 6) row SrcAlpha;
+@row("vulkan_state", parent = "GpuBlendFactor", val = 7) row OneMinusSrcAlpha;
+@row("vulkan_state", parent = "GpuBlendFactor", val = 4) row DstColor;
+@row("vulkan_state", parent = "GpuBlendFactor", val = 5) row OneMinusDstColor;
+@row("vulkan_state", parent = "GpuBlendFactor", val = 8) row DstAlpha;
+@row("vulkan_state", parent = "GpuBlendFactor", val = 9) row OneMinusDstAlpha;
+@row("vulkan_state", parent = "GpuBlendFactor", val = 14) row SrcAlphaSaturated;
+@row("vulkan_state", parent = "GpuBlendFactor", val = 10) row ConstantColor;
+@row("vulkan_state", parent = "GpuBlendFactor", val = 11) row OneMinusConstantColor;
+
+@row("d3d12_state", parent = "GpuBlendFactor", val = 1) row Zero;
+@row("d3d12_state", parent = "GpuBlendFactor", val = 2) row One;
+@row("d3d12_state", parent = "GpuBlendFactor", val = 3) row SrcColor;
+@row("d3d12_state", parent = "GpuBlendFactor", val = 4) row OneMinusSrcColor;
+@row("d3d12_state", parent = "GpuBlendFactor", val = 5) row SrcAlpha;
+@row("d3d12_state", parent = "GpuBlendFactor", val = 6) row OneMinusSrcAlpha;
+@row("d3d12_state", parent = "GpuBlendFactor", val = 9) row DstColor;
+@row("d3d12_state", parent = "GpuBlendFactor", val = 10) row OneMinusDstColor;
+@row("d3d12_state", parent = "GpuBlendFactor", val = 7) row DstAlpha;
+@row("d3d12_state", parent = "GpuBlendFactor", val = 8) row OneMinusDstAlpha;
+@row("d3d12_state", parent = "GpuBlendFactor", val = 11) row SrcAlphaSaturated;
+@row("d3d12_state", parent = "GpuBlendFactor", val = 14) row ConstantColor;
+@row("d3d12_state", parent = "GpuBlendFactor", val = 15) row OneMinusConstantColor;
+
+@row("webgpu_state", parent = "GpuBlendFactor", label = "zero") row Zero;
+@row("webgpu_state", parent = "GpuBlendFactor", label = "one") row One;
+@row("webgpu_state", parent = "GpuBlendFactor", label = "src") row SrcColor;
+@row("webgpu_state", parent = "GpuBlendFactor", label = "one-minus-src") row OneMinusSrcColor;
+@row("webgpu_state", parent = "GpuBlendFactor", label = "src-alpha") row SrcAlpha;
+@row("webgpu_state", parent = "GpuBlendFactor", label = "one-minus-src-alpha") row OneMinusSrcAlpha;
+@row("webgpu_state", parent = "GpuBlendFactor", label = "dst") row DstColor;
+@row("webgpu_state", parent = "GpuBlendFactor", label = "one-minus-dst") row OneMinusDstColor;
+@row("webgpu_state", parent = "GpuBlendFactor", label = "dst-alpha") row DstAlpha;
+@row("webgpu_state", parent = "GpuBlendFactor", label = "one-minus-dst-alpha") row OneMinusDstAlpha;
+@row("webgpu_state", parent = "GpuBlendFactor", label = "src-alpha-saturated") row SrcAlphaSaturated;
+@row("webgpu_state", parent = "GpuBlendFactor", label = "constant") row ConstantColor;
+@row("webgpu_state", parent = "GpuBlendFactor", label = "one-minus-constant") row OneMinusConstantColor;
+
+// GpuBlendOp variants.
+@row("state_val", parent = "GpuBlendOp", code = 0) row Add;
+@row("state_val", parent = "GpuBlendOp", code = 1) row Subtract;
+@row("state_val", parent = "GpuBlendOp", code = 2) row ReverseSubtract;
+@row("state_val", parent = "GpuBlendOp", code = 3) row Min;
+@row("state_val", parent = "GpuBlendOp", code = 4) row Max;
+
+@row("metal_state", parent = "GpuBlendOp", val = 0) row Add;
+@row("metal_state", parent = "GpuBlendOp", val = 1) row Subtract;
+@row("metal_state", parent = "GpuBlendOp", val = 2) row ReverseSubtract;
+@row("metal_state", parent = "GpuBlendOp", val = 3) row Min;
+@row("metal_state", parent = "GpuBlendOp", val = 4) row Max;
+
+@row("vulkan_state", parent = "GpuBlendOp", val = 0) row Add;
+@row("vulkan_state", parent = "GpuBlendOp", val = 1) row Subtract;
+@row("vulkan_state", parent = "GpuBlendOp", val = 2) row ReverseSubtract;
+@row("vulkan_state", parent = "GpuBlendOp", val = 3) row Min;
+@row("vulkan_state", parent = "GpuBlendOp", val = 4) row Max;
+
+@row("d3d12_state", parent = "GpuBlendOp", val = 1) row Add;
+@row("d3d12_state", parent = "GpuBlendOp", val = 2) row Subtract;
+@row("d3d12_state", parent = "GpuBlendOp", val = 3) row ReverseSubtract;
+@row("d3d12_state", parent = "GpuBlendOp", val = 4) row Min;
+@row("d3d12_state", parent = "GpuBlendOp", val = 5) row Max;
+
+@row("webgpu_state", parent = "GpuBlendOp", label = "add") row Add;
+@row("webgpu_state", parent = "GpuBlendOp", label = "subtract") row Subtract;
+@row("webgpu_state", parent = "GpuBlendOp", label = "reverse-subtract") row ReverseSubtract;
+@row("webgpu_state", parent = "GpuBlendOp", label = "min") row Min;
+@row("webgpu_state", parent = "GpuBlendOp", label = "max") row Max;
+
+// GpuCompareOp variants.
+@row("state_val", parent = "GpuCompareOp", code = 0) row Never;
+@row("state_val", parent = "GpuCompareOp", code = 1) row Less;
+@row("state_val", parent = "GpuCompareOp", code = 2) row Equal;
+@row("state_val", parent = "GpuCompareOp", code = 3) row LessEqual;
+@row("state_val", parent = "GpuCompareOp", code = 4) row Greater;
+@row("state_val", parent = "GpuCompareOp", code = 5) row NotEqual;
+@row("state_val", parent = "GpuCompareOp", code = 6) row GreaterEqual;
+@row("state_val", parent = "GpuCompareOp", code = 7) row Always;
+
+@row("metal_state", parent = "GpuCompareOp", val = 0) row Never;
+@row("metal_state", parent = "GpuCompareOp", val = 1) row Less;
+@row("metal_state", parent = "GpuCompareOp", val = 2) row Equal;
+@row("metal_state", parent = "GpuCompareOp", val = 3) row LessEqual;
+@row("metal_state", parent = "GpuCompareOp", val = 4) row Greater;
+@row("metal_state", parent = "GpuCompareOp", val = 5) row NotEqual;
+@row("metal_state", parent = "GpuCompareOp", val = 6) row GreaterEqual;
+@row("metal_state", parent = "GpuCompareOp", val = 7) row Always;
+
+@row("vulkan_state", parent = "GpuCompareOp", val = 0) row Never;
+@row("vulkan_state", parent = "GpuCompareOp", val = 1) row Less;
+@row("vulkan_state", parent = "GpuCompareOp", val = 2) row Equal;
+@row("vulkan_state", parent = "GpuCompareOp", val = 3) row LessEqual;
+@row("vulkan_state", parent = "GpuCompareOp", val = 4) row Greater;
+@row("vulkan_state", parent = "GpuCompareOp", val = 5) row NotEqual;
+@row("vulkan_state", parent = "GpuCompareOp", val = 6) row GreaterEqual;
+@row("vulkan_state", parent = "GpuCompareOp", val = 7) row Always;
+
+@row("d3d12_state", parent = "GpuCompareOp", val = 1) row Never;
+@row("d3d12_state", parent = "GpuCompareOp", val = 2) row Less;
+@row("d3d12_state", parent = "GpuCompareOp", val = 3) row Equal;
+@row("d3d12_state", parent = "GpuCompareOp", val = 4) row LessEqual;
+@row("d3d12_state", parent = "GpuCompareOp", val = 5) row Greater;
+@row("d3d12_state", parent = "GpuCompareOp", val = 6) row NotEqual;
+@row("d3d12_state", parent = "GpuCompareOp", val = 7) row GreaterEqual;
+@row("d3d12_state", parent = "GpuCompareOp", val = 8) row Always;
+
+@row("webgpu_state", parent = "GpuCompareOp", label = "never") row Never;
+@row("webgpu_state", parent = "GpuCompareOp", label = "less") row Less;
+@row("webgpu_state", parent = "GpuCompareOp", label = "equal") row Equal;
+@row("webgpu_state", parent = "GpuCompareOp", label = "less-equal") row LessEqual;
+@row("webgpu_state", parent = "GpuCompareOp", label = "greater") row Greater;
+@row("webgpu_state", parent = "GpuCompareOp", label = "not-equal") row NotEqual;
+@row("webgpu_state", parent = "GpuCompareOp", label = "greater-equal") row GreaterEqual;
+@row("webgpu_state", parent = "GpuCompareOp", label = "always") row Always;
+
+// GpuCullMode variants.
+@row("state_val", parent = "GpuCullMode", code = 0) row None;
+@row("state_val", parent = "GpuCullMode", code = 1) row Front;
+@row("state_val", parent = "GpuCullMode", code = 2) row Back;
+
+@row("metal_state", parent = "GpuCullMode", val = 0) row None;
+@row("metal_state", parent = "GpuCullMode", val = 1) row Front;
+@row("metal_state", parent = "GpuCullMode", val = 2) row Back;
+
+@row("vulkan_state", parent = "GpuCullMode", val = 0) row None;
+@row("vulkan_state", parent = "GpuCullMode", val = 1) row Front;
+@row("vulkan_state", parent = "GpuCullMode", val = 2) row Back;
+
+@row("d3d12_state", parent = "GpuCullMode", val = 1) row None;
+@row("d3d12_state", parent = "GpuCullMode", val = 2) row Front;
+@row("d3d12_state", parent = "GpuCullMode", val = 3) row Back;
+
+@row("webgpu_state", parent = "GpuCullMode", label = "none") row None;
+@row("webgpu_state", parent = "GpuCullMode", label = "front") row Front;
+@row("webgpu_state", parent = "GpuCullMode", label = "back") row Back;
+
+// GpuTopology variants.
+@row("state_val", parent = "GpuTopology", code = 0) row PointList;
+@row("state_val", parent = "GpuTopology", code = 1) row LineList;
+@row("state_val", parent = "GpuTopology", code = 2) row LineStrip;
+@row("state_val", parent = "GpuTopology", code = 3) row TriangleList;
+@row("state_val", parent = "GpuTopology", code = 4) row TriangleStrip;
+
+@row("metal_state", parent = "GpuTopology", val = 0) row PointList;
+@row("metal_state", parent = "GpuTopology", val = 1) row LineList;
+@row("metal_state", parent = "GpuTopology", val = 2) row LineStrip;
+@row("metal_state", parent = "GpuTopology", val = 3) row TriangleList;
+@row("metal_state", parent = "GpuTopology", val = 4) row TriangleStrip;
+
+@row("vulkan_state", parent = "GpuTopology", val = 0) row PointList;
+@row("vulkan_state", parent = "GpuTopology", val = 1) row LineList;
+@row("vulkan_state", parent = "GpuTopology", val = 2) row LineStrip;
+@row("vulkan_state", parent = "GpuTopology", val = 3) row TriangleList;
+@row("vulkan_state", parent = "GpuTopology", val = 4) row TriangleStrip;
+
+@row("d3d12_state", parent = "GpuTopology", val = 1) row PointList;
+@row("d3d12_state", parent = "GpuTopology", val = 2) row LineList;
+@row("d3d12_state", parent = "GpuTopology", val = 3) row LineStrip;
+@row("d3d12_state", parent = "GpuTopology", val = 4) row TriangleList;
+@row("d3d12_state", parent = "GpuTopology", val = 5) row TriangleStrip;
+
+@row("webgpu_state", parent = "GpuTopology", label = "point-list") row PointList;
+@row("webgpu_state", parent = "GpuTopology", label = "line-list") row LineList;
+@row("webgpu_state", parent = "GpuTopology", label = "line-strip") row LineStrip;
+@row("webgpu_state", parent = "GpuTopology", label = "triangle-list") row TriangleList;
+@row("webgpu_state", parent = "GpuTopology", label = "triangle-strip") row TriangleStrip;
+
+// GpuLoadOp variants.
+@row("state_val", parent = "GpuLoadOp", code = 0) row DontCare;
+@row("state_val", parent = "GpuLoadOp", code = 1) row Load;
+@row("state_val", parent = "GpuLoadOp", code = 2) row Clear;
+
+@row("metal_state", parent = "GpuLoadOp", val = 0) row DontCare;
+@row("metal_state", parent = "GpuLoadOp", val = 1) row Load;
+@row("metal_state", parent = "GpuLoadOp", val = 2) row Clear;
+
+@row("vulkan_state", parent = "GpuLoadOp", val = 2) row DontCare;
+@row("vulkan_state", parent = "GpuLoadOp", val = 0) row Load;
+@row("vulkan_state", parent = "GpuLoadOp", val = 1) row Clear;
+
+@row("d3d12_state", parent = "GpuLoadOp", val = 0) row DontCare;
+@row("d3d12_state", parent = "GpuLoadOp", val = 1) row Load;
+@row("d3d12_state", parent = "GpuLoadOp", val = 2) row Clear;
+
+@row("webgpu_state", parent = "GpuLoadOp", label = "clear") row DontCare;
+@row("webgpu_state", parent = "GpuLoadOp", label = "load") row Load;
+@row("webgpu_state", parent = "GpuLoadOp", label = "clear") row Clear;
+
+// GpuStoreOp variants.
+@row("state_val", parent = "GpuStoreOp", code = 0) row DontCare;
+@row("state_val", parent = "GpuStoreOp", code = 1) row Store;
+
+@row("metal_state", parent = "GpuStoreOp", val = 0) row DontCare;
+@row("metal_state", parent = "GpuStoreOp", val = 1) row Store;
+
+@row("vulkan_state", parent = "GpuStoreOp", val = 1) row DontCare;
+@row("vulkan_state", parent = "GpuStoreOp", val = 0) row Store;
+
+@row("d3d12_state", parent = "GpuStoreOp", val = 0) row DontCare;
+@row("d3d12_state", parent = "GpuStoreOp", val = 1) row Store;
+
+@row("webgpu_state", parent = "GpuStoreOp", label = "discard") row DontCare;
+@row("webgpu_state", parent = "GpuStoreOp", label = "store") row Store;
+
+// GpuFilterMode variants.
+@row("state_val", parent = "GpuFilterMode", code = 0) row Nearest;
+@row("state_val", parent = "GpuFilterMode", code = 1) row Linear;
+
+@row("metal_state", parent = "GpuFilterMode", val = 0) row Nearest;
+@row("metal_state", parent = "GpuFilterMode", val = 1) row Linear;
+
+@row("vulkan_state", parent = "GpuFilterMode", val = 0) row Nearest;
+@row("vulkan_state", parent = "GpuFilterMode", val = 1) row Linear;
+
+@row("d3d12_state", parent = "GpuFilterMode", val = 0) row Nearest;
+@row("d3d12_state", parent = "GpuFilterMode", val = 1) row Linear;
+
+@row("webgpu_state", parent = "GpuFilterMode", label = "nearest") row Nearest;
+@row("webgpu_state", parent = "GpuFilterMode", label = "linear") row Linear;
+
+// GpuAddressMode variants.
+@row("state_val", parent = "GpuAddressMode", code = 0) row ClampToEdge;
+@row("state_val", parent = "GpuAddressMode", code = 1) row Repeat;
+@row("state_val", parent = "GpuAddressMode", code = 2) row MirrorRepeat;
+
+@row("metal_state", parent = "GpuAddressMode", val = 0) row ClampToEdge;
+@row("metal_state", parent = "GpuAddressMode", val = 2) row Repeat;
+@row("metal_state", parent = "GpuAddressMode", val = 3) row MirrorRepeat;
+
+@row("vulkan_state", parent = "GpuAddressMode", val = 2) row ClampToEdge;
+@row("vulkan_state", parent = "GpuAddressMode", val = 0) row Repeat;
+@row("vulkan_state", parent = "GpuAddressMode", val = 1) row MirrorRepeat;
+
+@row("d3d12_state", parent = "GpuAddressMode", val = 3) row ClampToEdge;
+@row("d3d12_state", parent = "GpuAddressMode", val = 1) row Repeat;
+@row("d3d12_state", parent = "GpuAddressMode", val = 2) row MirrorRepeat;
+
+@row("webgpu_state", parent = "GpuAddressMode", label = "clamp-to-edge") row ClampToEdge;
+@row("webgpu_state", parent = "GpuAddressMode", label = "repeat") row Repeat;
+@row("webgpu_state", parent = "GpuAddressMode", label = "mirror-repeat") row MirrorRepeat;
+
+// GpuShaderStage variants.
+@row("state_val", parent = "GpuShaderStage", code = 0) row Vertex;
+@row("state_val", parent = "GpuShaderStage", code = 1) row Pixel;
+@row("state_val", parent = "GpuShaderStage", code = 2) row Compute;
+
+@row("metal_state", parent = "GpuShaderStage", val = 1) row Vertex;
+@row("metal_state", parent = "GpuShaderStage", val = 2) row Pixel;
+@row("metal_state", parent = "GpuShaderStage", val = 4) row Compute;
+
+@row("vulkan_state", parent = "GpuShaderStage", val = 1) row Vertex;
+@row("vulkan_state", parent = "GpuShaderStage", val = 16) row Pixel;
+@row("vulkan_state", parent = "GpuShaderStage", val = 32) row Compute;
+
+@row("d3d12_state", parent = "GpuShaderStage", val = 1) row Vertex;
+@row("d3d12_state", parent = "GpuShaderStage", val = 5) row Pixel;
+@row("d3d12_state", parent = "GpuShaderStage", val = 0) row Compute;
+
+@row("webgpu_state", parent = "GpuShaderStage", label = "vertex") row Vertex;
+@row("webgpu_state", parent = "GpuShaderStage", label = "fragment") row Pixel;
+@row("webgpu_state", parent = "GpuShaderStage", label = "compute") row Compute;
+
+// GpuBackendKind variants.
+@row("state_val", parent = "GpuBackendKind", code = 0) row Software;
+@row("state_val", parent = "GpuBackendKind", code = 1) row Metal;
+@row("state_val", parent = "GpuBackendKind", code = 2) row Vulkan;
+@row("state_val", parent = "GpuBackendKind", code = 3) row D3D12;
+@row("state_val", parent = "GpuBackendKind", code = 4) row WebGPU;
+@row("state_val", parent = "GpuBackendKind", code = 5) row Cuda;
+
+@row("metal_state", parent = "GpuBackendKind", val = 0) row Software;
+@row("metal_state", parent = "GpuBackendKind", val = 1) row Metal;
+@row("metal_state", parent = "GpuBackendKind", val = 0) row Vulkan;
+@row("metal_state", parent = "GpuBackendKind", val = 0) row D3D12;
+@row("metal_state", parent = "GpuBackendKind", val = 0) row WebGPU;
+@row("metal_state", parent = "GpuBackendKind", val = 0) row Cuda;
+
+@row("vulkan_state", parent = "GpuBackendKind", val = 0) row Software;
+@row("vulkan_state", parent = "GpuBackendKind", val = 0) row Metal;
+@row("vulkan_state", parent = "GpuBackendKind", val = 1) row Vulkan;
+@row("vulkan_state", parent = "GpuBackendKind", val = 0) row D3D12;
+@row("vulkan_state", parent = "GpuBackendKind", val = 0) row WebGPU;
+@row("vulkan_state", parent = "GpuBackendKind", val = 0) row Cuda;
+
+@row("d3d12_state", parent = "GpuBackendKind", val = 0) row Software;
+@row("d3d12_state", parent = "GpuBackendKind", val = 0) row Metal;
+@row("d3d12_state", parent = "GpuBackendKind", val = 0) row Vulkan;
+@row("d3d12_state", parent = "GpuBackendKind", val = 1) row D3D12;
+@row("d3d12_state", parent = "GpuBackendKind", val = 0) row WebGPU;
+@row("d3d12_state", parent = "GpuBackendKind", val = 0) row Cuda;
+
+@row("webgpu_state", parent = "GpuBackendKind", label = "software") row Software;
+@row("webgpu_state", parent = "GpuBackendKind", label = "metal") row Metal;
+@row("webgpu_state", parent = "GpuBackendKind", label = "vulkan") row Vulkan;
+@row("webgpu_state", parent = "GpuBackendKind", label = "d3d12") row D3D12;
+@row("webgpu_state", parent = "GpuBackendKind", label = "webgpu") row WebGPU;
+@row("webgpu_state", parent = "GpuBackendKind", label = "cuda") row Cuda;
+
+// Declarative GpuBackend capability profiles (exhaustive switch checked against GpuBackendKind).
+@row("backend_profile", order = 0, shader_target = "c", compute = "true", graphics = "true", readback = "true") row Software;
+@row("backend_profile", order = 1, shader_target = "metal", compute = "true", graphics = "true", readback = "true") row Metal;
+@row("backend_profile", order = 2, shader_target = "spirv", compute = "true", graphics = "true", readback = "true") row Vulkan;
+@row("backend_profile", order = 3, shader_target = "dxil", compute = "true", graphics = "true", readback = "true") row D3D12;
+@row("backend_profile", order = 4, shader_target = "wgsl", compute = "true", graphics = "true", readback = "true") row WebGPU;
+@row("backend_profile", order = 5, shader_target = "cuda", compute = "true", graphics = "false", readback = "true") row Cuda;
+
+// GpuResourceState variants (Metal usage mask, Vulkan VkImageLayout, D3D12_RESOURCE_STATES, WebGPU label).
+@row("state_val", parent = "GpuResourceState", code = 0) row Undefined;
+@row("state_val", parent = "GpuResourceState", code = 1) row CopySrc;
+@row("state_val", parent = "GpuResourceState", code = 2) row CopyDst;
+@row("state_val", parent = "GpuResourceState", code = 3) row ShaderRead;
+@row("state_val", parent = "GpuResourceState", code = 4) row ShaderWrite;
+@row("state_val", parent = "GpuResourceState", code = 5) row RenderTarget;
+@row("state_val", parent = "GpuResourceState", code = 6) row Present;
+
+@row("metal_state", parent = "GpuResourceState", val = 0) row Undefined;
+@row("metal_state", parent = "GpuResourceState", val = 1) row CopySrc;
+@row("metal_state", parent = "GpuResourceState", val = 2) row CopyDst;
+@row("metal_state", parent = "GpuResourceState", val = 1) row ShaderRead;
+@row("metal_state", parent = "GpuResourceState", val = 2) row ShaderWrite;
+@row("metal_state", parent = "GpuResourceState", val = 3) row RenderTarget;
+@row("metal_state", parent = "GpuResourceState", val = 1) row Present;
+
+@row("vulkan_state", parent = "GpuResourceState", val = 0) row Undefined;
+@row("vulkan_state", parent = "GpuResourceState", val = 6) row CopySrc;
+@row("vulkan_state", parent = "GpuResourceState", val = 7) row CopyDst;
+@row("vulkan_state", parent = "GpuResourceState", val = 5) row ShaderRead;
+@row("vulkan_state", parent = "GpuResourceState", val = 1) row ShaderWrite;
+@row("vulkan_state", parent = "GpuResourceState", val = 2) row RenderTarget;
+@row("vulkan_state", parent = "GpuResourceState", val = 1000001002) row Present;
+
+@row("d3d12_state", parent = "GpuResourceState", val = 0) row Undefined;
+@row("d3d12_state", parent = "GpuResourceState", val = 2048) row CopySrc;
+@row("d3d12_state", parent = "GpuResourceState", val = 1024) row CopyDst;
+@row("d3d12_state", parent = "GpuResourceState", val = 192) row ShaderRead;
+@row("d3d12_state", parent = "GpuResourceState", val = 8) row ShaderWrite;
+@row("d3d12_state", parent = "GpuResourceState", val = 4) row RenderTarget;
+@row("d3d12_state", parent = "GpuResourceState", val = 0) row Present;
+
+@row("webgpu_state", parent = "GpuResourceState", label = "undefined") row Undefined;
+@row("webgpu_state", parent = "GpuResourceState", label = "copy-src") row CopySrc;
+@row("webgpu_state", parent = "GpuResourceState", label = "copy-dst") row CopyDst;
+@row("webgpu_state", parent = "GpuResourceState", label = "shader-read") row ShaderRead;
+@row("webgpu_state", parent = "GpuResourceState", label = "shader-write") row ShaderWrite;
+@row("webgpu_state", parent = "GpuResourceState", label = "render-target") row RenderTarget;
+@row("webgpu_state", parent = "GpuResourceState", label = "present") row Present;
