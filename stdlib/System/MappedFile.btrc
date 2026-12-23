@@ -1,0 +1,47 @@
+//! Portable read-only memory-mapped file (`@closes`) backed by POSIX `mmap` or target fallback.
+
+import Library.System.MappedFileBackend;
+
+/// Read-only memory-mapped file handle (`@closes`) with deterministic unmap on `close()` or destruction.
+public class MappedFile {
+	private MappedFileHandle inner;
+
+	MappedFile(@closes MappedFileHandle inner) {
+		self.inner = inner;
+	}
+
+	~MappedFile() {
+		self.inner.close();
+	}
+
+	/// Opens and maps an existing regular file at `path` for read-only access (safely handling 0-byte files).
+	public static MappedFile openReadOnly(string path) {
+		return MappedFile(MappedFileHandle.openReadOnly(path));
+	}
+
+	/// Total byte length of the mapped file.
+	@inline @realtime @range(min = 0) public i64 length { get => self.inner.length; }
+
+	/// Whether this mapping has been closed and released.
+	@inline @realtime public bool isClosed { get => self.inner.isClosed; }
+
+	/// Returns a fresh `MemoryRange<u8>` copy of `[offset, offset + count)` after bounds validation.
+	public MemoryRange<u8> readSlice(i64 offset, i64 count) {
+		return self.inner.readSlice(offset, count);
+	}
+
+	/// Copies `byteCount` (default remaining `dst` length) bytes from `srcOffset` into `dst[dstOffset..]`.
+	public void copyInto(i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset = 0, i64? byteCount = null) {
+		self.inner.copyInto(srcOffset, dst, dstOffset, byteCount);
+	}
+
+	/// Reads the single byte at `index` after bounds validation.
+	public u8 readByteAt(i64 index) {
+		return self.inner.readByteAt(index);
+	}
+
+	/// Unmaps and releases the underlying OS mapping. Safe to call more than once.
+	@closes @noThrow public void close() {
+		self.inner.close();
+	}
+}

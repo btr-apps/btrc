@@ -42,7 +42,7 @@ public class GpuLimits {
 	i32 wgSizeY;
 	i32 wgSizeZ;
 
-	public GpuLimits(i64 maxBufferBytes = 268435456, i32 maxTextureDimension2D = 16384, i32 maxTextureArrayLayers = 2048, i64 minUniformBufferOffsetAlignment = 256, i64 minStorageBufferOffsetAlignment = 256, i64 textureRowPitchAlignment = 256, i32 maxBindGroups = 4, i32 maxVertexBuffers = 8, i32 maxComputeWorkgroupSizeX = 256, i32 maxComputeWorkgroupSizeY = 256, i32 maxComputeWorkgroupSizeZ = 64) {
+	public GpuLimits(i64 maxBufferBytes = 268435456, i32 maxTextureDimension2D = 16384, i32 maxTextureArrayLayers = 2048, i64 minUniformBufferOffsetAlignment = 256, i64 minStorageBufferOffsetAlignment = 256, i64 textureRowPitchAlignment = 256, i32 maxBindGroups = 16, i32 maxVertexBuffers = 8, i32 maxComputeWorkgroupSizeX = 256, i32 maxComputeWorkgroupSizeY = 256, i32 maxComputeWorkgroupSizeZ = 64) {
 		if (maxBufferBytes <= 0 || maxTextureDimension2D <= 0 || maxTextureArrayLayers <= 0 || maxBindGroups <= 0 || maxVertexBuffers <= 0 || maxComputeWorkgroupSizeX <= 0 || maxComputeWorkgroupSizeY <= 0 || maxComputeWorkgroupSizeZ <= 0) {
 			throw InvalidArgumentError("GpuLimits dimensions, capacities, and slot counts must be positive");
 		}

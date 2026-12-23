@@ -349,4 +349,49 @@ public class ExifReader {
 		}
 		return ExifDocument(isBE, entries);
 	}
+
+	/// Extracts the `APP1` (`Exif\0\0`) segment from a JPEG byte stream and delegates to `ExifReader.parse(...)`.
+	/// Returns `null` when the JPEG contains no `APP1` EXIF segment; throws `FormatError` on malformed JPEG framing.
+	public static ExifDocument? parseJpeg(MemoryRange<u8> jpegBytes) {
+		if (jpegBytes.length < 4 || jpegBytes[0] != 0xFF || jpegBytes[1] != 0xD8) {
+			throw FormatError("EXIF: missing JPEG SOI marker (0xFF 0xD8)");
+		}
+		i64 pos = 2;
+		while (pos < jpegBytes.length) {
+			if (jpegBytes[pos] != 0xFF) {
+				throw FormatError("EXIF: expected 0xFF JPEG marker prefix");
+			}
+			while (pos < jpegBytes.length && jpegBytes[pos] == 0xFF) {
+				pos += 1;
+			}
+			if (pos >= jpegBytes.length) {
+				throw FormatError("EXIF: truncated JPEG marker code");
+			}
+			u8 marker = jpegBytes[pos];
+			pos += 1;
+			if (marker == 0x00 || marker == 0xD8) {
+				throw FormatError("EXIF: invalid JPEG marker in header stream");
+			}
+			if (marker == 0xD9 || marker == 0xDA) {
+				return null;
+			}
+			if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
+				continue;
+			}
+			if (pos + 2 > jpegBytes.length) {
+				throw FormatError("EXIF: truncated JPEG segment length");
+			}
+			i64 segLen = i64(CodecOps.readU16BE(jpegBytes, pos));
+			if (segLen < 2 || pos + segLen > jpegBytes.length) {
+				throw FormatError("EXIF: JPEG segment length out of bounds");
+			}
+			i64 payloadStart = pos + 2;
+			i64 payloadLen = segLen - 2;
+			if (marker == 0xE1 && payloadLen >= 6 && jpegBytes[payloadStart] == 'E' && jpegBytes[payloadStart + 1] == 'x' && jpegBytes[payloadStart + 2] == 'i' && jpegBytes[payloadStart + 3] == 'f' && jpegBytes[payloadStart + 4] == 0 && jpegBytes[payloadStart + 5] == 0) {
+				return ExifReader.parse(jpegBytes.slice(payloadStart, payloadLen));
+			}
+			pos += segLen;
+		}
+		return null;
+	}
 }

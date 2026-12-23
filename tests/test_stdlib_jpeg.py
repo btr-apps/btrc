@@ -261,8 +261,9 @@ void main() {
 	// 3. Truncated segment length and length < 2
 	Console.print(rejectsFormat([0xFF, 0xD8, 0xFF, 0xE0, 0x00]));
 	Console.print(rejectsFormat([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x01]));
-	// 4. Progressive SOF2 rejected
-	Console.print(rejectsFormat([0xFF, 0xD8, 0xFF, 0xC2, 0x00, 0x0B, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+	// 4. Unsupported SOF3 (lossless) rejected, and SOF2 with no scan rejected
+	Console.print(rejectsFormat([0xFF, 0xD8, 0xFF, 0xC3, 0x00, 0x0B, 8, 0, 8, 0, 8, 1, 1, 0x11, 0]));
+	Console.print(rejectsFormat([0xFF, 0xD8, 0xFF, 0xC2, 0x00, 0x0B, 8, 0, 8, 0, 8, 1, 1, 0x11, 0, 0xFF, 0xD9]));
 	// 5. Zero dimension in SOF0 rejected
 	Console.print(rejectsFormat([0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 8, 0, 0, 0, 8, 1, 1, 0x11, 0]));
 	// 6. Zero quant value in DQT rejected
@@ -348,7 +349,588 @@ void main() {
 	Console.print(badApp0Null && badIhdrComp && rejectsFormat(badScanFf));
 }
 """)
-        self.assertEqual(lines, ["true"] * 17)
+        self.assertEqual(lines, ["true"] * 18)
+
+    def test_jpeg_exif_icc_passthrough_and_exif_parse_jpeg(self):
+        """Tests APP1 EXIF + multi-chunk APP2 ICC passthrough in JpegCodec and ExifReader.parseJpeg."""
+        lines = self._run("""
+import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Media.{Exif, ExifTables, Image, JpegCodec};
+
+MemoryRange<u8> buildCameraExif() {
+	// Little-endian TIFF with IFD0 (Make="Leica", Model="M11", Orientation=6, ExifIFDPointer)
+	// and EXIF Sub-IFD (ExposureTime=1/250, ISOSpeedRatings=800).
+	ByteBuffer b = ByteBuffer(256);
+	b.writeU8('I');
+	b.writeU8('I');
+	b.writeU16LE(42);
+	b.writeU32LE(8); // IFD0 offset
+
+	// IFD0 at offset 8: 4 entries (4*12 = 48) + 2 count + 4 next = 54 bytes -> ends at 62
+	b.writeU16LE(4);
+	// Make (0x010F, ASCII=2, count=6, "Leica\\0" at offset 62)
+	b.writeU16LE(0x010F);
+	b.writeU16LE(2);
+	b.writeU32LE(6);
+	b.writeU32LE(62);
+	// Model (0x0110, ASCII=2, count=4, inline "M11\\0")
+	b.writeU16LE(0x0110);
+	b.writeU16LE(2);
+	b.writeU32LE(4);
+	b.writeU8('M');
+	b.writeU8('1');
+	b.writeU8('1');
+	b.writeU8(0);
+	// Orientation (0x0112, SHORT=3, count=1, value=6)
+	b.writeU16LE(0x0112);
+	b.writeU16LE(3);
+	b.writeU32LE(1);
+	b.writeU16LE(6);
+	b.writeU16LE(0);
+	// ExifIFDPointer (0x8769, LONG=4, count=1, offset=68)
+	b.writeU16LE(0x8769);
+	b.writeU16LE(4);
+	b.writeU32LE(1);
+	b.writeU32LE(68);
+	// next IFD = 0
+	b.writeU32LE(0);
+
+	// offset 62: "Leica\\0" (6 bytes)
+	b.writeBytes("Leica".toBytes());
+	b.writeU8(0);
+
+	// offset 68: EXIF Sub-IFD: 2 entries -> 2 + 24 + 4 = 30 bytes -> ends at 98
+	b.writeU16LE(2);
+	// ExposureTime (0x829A, RATIONAL=5, count=1, offset=98)
+	b.writeU16LE(0x829A);
+	b.writeU16LE(5);
+	b.writeU32LE(1);
+	b.writeU32LE(98);
+	// ISOSpeedRatings (0x8827, SHORT=3, count=1, value=800)
+	b.writeU16LE(0x8827);
+	b.writeU16LE(3);
+	b.writeU32LE(1);
+	b.writeU16LE(800);
+	b.writeU16LE(0);
+	// next IFD = 0
+	b.writeU32LE(0);
+
+	// offset 98: rational 1/250
+	b.writeU32LE(1);
+	b.writeU32LE(250);
+	return b.toMemoryRange();
+}
+
+void main() {
+	ImageBuffer src = ImageBuffer.allocateRGBA8(24, 16);
+	for (i64 y = 0; y < 16; y += 1) {
+		for (i64 x = 0; x < 24; x += 1) {
+			src.setPixelRGBA8(x, y, u8(40 + x * 8), u8(30 + y * 12), 180, 255);
+		}
+	}
+
+	MemoryRange<u8> exifRaw = buildCameraExif();
+	// Multi-chunk ICC profile: 140000 bytes -> spans 3 APP2 chunks (65519 + 65519 + 8962)!
+	i64 iccLen = 140000;
+	MemoryRange<u8> iccRaw = MemoryRange.allocate<u8>(iccLen);
+	for (i64 i = 0; i < iccLen; i += 1) {
+		iccRaw[i] = u8((i * 31 + 7) & 0xFF);
+	}
+	// Put valid ICC 'acsp' signature at offset 36
+	iccRaw[36] = 'a';
+	iccRaw[37] = 'c';
+	iccRaw[38] = 's';
+	iccRaw[39] = 'p';
+
+	// 1. Round-trip encode + decodeWithMetadata + ExifReader.parseJpeg
+	MemoryRange<u8> jpg = JpegCodec.encode(src, 90, false, exifRaw, iccRaw);
+	var (decImg, meta) = JpegCodec.decodeWithMetadata(jpg);
+	MemoryRange<u8>? gotExif = meta.exifPayload;
+	MemoryRange<u8>? gotIcc = meta.iccProfile;
+	bool roundtripOk = decImg.width == 24 && decImg.height == 16
+		&& gotExif != null && gotExif == exifRaw
+		&& gotIcc != null && gotIcc == iccRaw;
+	Console.print(roundtripOk);
+
+	// 2. ExifReader.parseJpeg extracts Make/Model/Orientation/ISO/ExposureTime cleanly
+	ExifDocument? doc = ExifReader.parseJpeg(jpg);
+	bool exifOk = false;
+	if (doc != null) {
+		f64? expSec = doc.getRationalF64(ExifTag.ExposureTime);
+		exifOk = (doc.getString(ExifTag.Make) || "") == "Leica"
+			&& (doc.getString(ExifTag.Model) || "") == "M11"
+			&& doc.orientation == 6
+			&& (doc.getInt(ExifTag.ISOSpeedRatings) || 0) == 800
+			&& expSec != null && Math.absFloat(expSec - 0.004) < 1e-6;
+	}
+	Console.print(exifOk);
+
+	// 3. JPEG without EXIF/ICC returns null metadata and ExifReader.parseJpeg returns null
+	MemoryRange<u8> plainJpg = JpegCodec.encode(src, 85);
+	var (_, plainMeta) = JpegCodec.decodeWithMetadata(plainJpg);
+	Console.print(plainMeta.exifPayload == null && plainMeta.iccProfile == null && ExifReader.parseJpeg(plainJpg) == null);
+
+	// 4. Pre-prefixed "Exif\\0\\0" payload passed to encode does not double-prefix
+	ByteBuffer preBuf = ByteBuffer(exifRaw.length + 6);
+	preBuf.writeBytes("Exif".toBytes());
+	preBuf.writeU8(0);
+	preBuf.writeU8(0);
+	preBuf.writeBytes(exifRaw);
+	MemoryRange<u8> preJpg = JpegCodec.encode(src, 85, false, preBuf.toMemoryRange());
+	var (_, preMeta) = JpegCodec.decodeWithMetadata(preJpg);
+	ExifDocument? preDoc = ExifReader.parseJpeg(preJpg);
+	Console.print(preMeta.exifPayload != null && preMeta.exifPayload == exifRaw && preDoc != null && (preDoc.getString(ExifTag.Make) || "") == "Leica");
+
+	// 5. Oversized EXIF payload (> 65533 bytes) rejected cleanly by encode
+	bool hugeExifRejected = false;
+	try {
+		JpegCodec.encode(src, 85, false, MemoryRange.allocate<u8>(65530));
+	} catch (InvalidArgumentError e) {
+		hugeExifRejected = true;
+	}
+	// Invalid JPEG passed to ExifReader.parseJpeg throws FormatError
+	bool badExifJpegRejected = false;
+	try {
+		ExifReader.parseJpeg("not-a-jpeg".toBytes());
+	} catch (FormatError e) {
+		badExifJpegRejected = true;
+	}
+	Console.print(hugeExifRejected && badExifJpegRejected);
+}
+""")
+        self.assertEqual(lines, ["true", "true", "true", "true", "true"])
+
+    def test_jpeg_progressive_sof2_decode_parity_and_oracle(self):
+        """Builds real multi-scan progressive SOF2 JPEGs (DC first/refine, AC spectral bands,
+        AC successive approximation with EOB runs + DRI restarts) and verifies pixel parity."""
+        import math
+
+        zz = [
+            0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+            12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+            35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+            58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+        ]
+        # Annex K.3 DC luma + Annex K.5 AC luma (covers EOB0..EOB14, ZRL, and sizes 1..10!)
+        dc_bits = [0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+        dc_vals = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        # Clean canonical AC Huffman table covering all valid progressive AC symbols:
+        # EOB0..EOB14 (15), ZRL 0xF0 (1), and (run<<4)|size for run 0..15, size 1..10 (160) -> 176 symbols (8-bit codes 0x00..0xAF).
+        ac_vals = (
+            [r << 4 for r in range(16)]
+            + [(r << 4) | s for r in range(16) for s in range(1, 11)]
+        )
+        ac_bits = [0, 0, 0, 0, 0, 0, 0, len(ac_vals), 0, 0, 0, 0, 0, 0, 0, 0]
+
+        def make_enc_table(bits, vals):
+            tbl = {}
+            code = 0
+            idx = 0
+            for bl in range(1, 17):
+                for _ in range(bits[bl - 1]):
+                    tbl[vals[idx]] = (code, bl)
+                    code += 1
+                    idx += 1
+                code <<= 1
+            return tbl
+
+        dc_enc = make_enc_table(dc_bits, dc_vals)
+        ac_enc = make_enc_table(ac_bits, ac_vals)
+
+        class BitWriter:
+            def __init__(self):
+                self.buf = bytearray()
+                self.acc = 0
+                self.cnt = 0
+
+            def write(self, val, nbits):
+                if nbits == 0:
+                    return
+                self.acc = (self.acc << nbits) | (val & ((1 << nbits) - 1))
+                self.cnt += nbits
+                while self.cnt >= 8:
+                    self.cnt -= 8
+                    b = (self.acc >> self.cnt) & 0xFF
+                    self.buf.append(b)
+                    if b == 0xFF:
+                        self.buf.append(0x00)
+
+            def flush(self):
+                if self.cnt > 0:
+                    pad = 8 - self.cnt
+                    self.write((1 << pad) - 1, pad)
+                return bytes(self.buf)
+
+        def cat_and_bits(v):
+            if v == 0:
+                return 0, 0
+            mag = abs(v)
+            c = mag.bit_length()
+            return c, (v + (1 << c) - 1) if v < 0 else v
+
+        # Orthonormal 8x8 FDCT matching JpegDct
+        basis = [[(1.0 / math.sqrt(8.0) if u == 0 else 0.5) * math.cos(((2 * x + 1) * u) * math.pi / 16.0)
+                  for x in range(8)] for u in range(8)]
+
+        def fdct_quant(block8x8, qnat):
+            tmp = [[sum(block8x8[r][x] * basis[u][x] for x in range(8)) for u in range(8)] for r in range(8)]
+            freq = [sum(basis[v][y] * tmp[y][u] for y in range(8)) for v in range(8) for u in range(8)]
+            return [int(round(freq[zz[k]] / qnat[zz[k]])) for k in range(64)]
+
+        # 29x21 odd-dimension 4:2:0 color image -> tests non-interleaved scanBlocksX != mcuCols*hSamp!
+        W, H = 29, 21
+        q_y = [8] * 64
+        q_c = [12] * 64
+        rgb = [[(
+            20 + (x * 200) // W,
+            35 + (y * 185) // H,
+            215 - ((x + y) * 150) // (W + H),
+        ) for x in range(W)] for y in range(H)]
+
+        def rgb_to_ycbcr(r, g, b):
+            return (
+                0.299 * r + 0.587 * g + 0.114 * b - 128.0,
+                -0.168736 * r - 0.331264 * g + 0.5 * b,
+                0.5 * r - 0.418688 * g - 0.081312 * b,
+            )
+
+        mcu_cols = (W + 15) // 16
+        mcu_rows = (H + 15) // 16
+        y_blocks = [[None] * (mcu_cols * 2) for _ in range(mcu_rows * 2)]
+        cb_blocks = [[None] * mcu_cols for _ in range(mcu_rows)]
+        cr_blocks = [[None] * mcu_cols for _ in range(mcu_rows)]
+        for my in range(mcu_rows):
+            for mx in range(mcu_cols):
+                for vy in range(2):
+                    for hx in range(2):
+                        blk = [[rgb_to_ycbcr(*rgb[min(my * 16 + vy * 8 + dy, H - 1)][min(mx * 16 + hx * 8 + dx, W - 1)])[0]
+                                for dx in range(8)] for dy in range(8)]
+                        y_blocks[my * 2 + vy][mx * 2 + hx] = fdct_quant(blk, q_y)
+                cb_blk = [[0.0] * 8 for _ in range(8)]
+                cr_blk = [[0.0] * 8 for _ in range(8)]
+                for dy in range(8):
+                    for dx in range(8):
+                        s_cb = s_cr = 0.0
+                        for oy in range(2):
+                            for ox in range(2):
+                                _, cbv, crv = rgb_to_ycbcr(*rgb[min(my * 16 + dy * 2 + oy, H - 1)][min(mx * 16 + dx * 2 + ox, W - 1)])
+                                s_cb += cbv
+                                s_cr += crv
+                        cb_blk[dy][dx] = s_cb * 0.25
+                        cr_blk[dy][dx] = s_cr * 0.25
+                cb_blocks[my][mx] = fdct_quant(cb_blk, q_c)
+                cr_blocks[my][mx] = fdct_quant(cr_blk, q_c)
+
+        def seg(marker, payload):
+            return bytes([0xFF, marker]) + struct.pack(">H", len(payload) + 2) + payload
+
+        def encode_dc_first_interleaved(al, dri_interval=0):
+            bw = BitWriter()
+            preds = [0, 0, 0]
+            mcu_idx = 0
+            rst = 0
+            for my in range(mcu_rows):
+                for mx in range(mcu_cols):
+                    if dri_interval > 0 and mcu_idx > 0 and mcu_idx % dri_interval == 0:
+                        bw.flush()
+                        bw.buf.extend([0xFF, 0xD0 + (rst & 7)])
+                        rst += 1
+                        preds = [0, 0, 0]
+                    for vy in range(2):
+                        for hx in range(2):
+                            v = y_blocks[my * 2 + vy][mx * 2 + hx][0] >> al
+                            diff = v - preds[0]
+                            preds[0] = v
+                            c, b = cat_and_bits(diff)
+                            bw.write(*dc_enc[c])
+                            bw.write(b, c)
+                    for ci, grid in ((1, cb_blocks), (2, cr_blocks)):
+                        v = grid[my][mx][0] >> al
+                        diff = v - preds[ci]
+                        preds[ci] = v
+                        c, b = cat_and_bits(diff)
+                        bw.write(*dc_enc[c])
+                        bw.write(b, c)
+                    mcu_idx += 1
+            return bw.flush()
+
+        def encode_dc_refine_interleaved(al, dri_interval=0):
+            bw = BitWriter()
+            mcu_idx = 0
+            rst = 0
+            for my in range(mcu_rows):
+                for mx in range(mcu_cols):
+                    if dri_interval > 0 and mcu_idx > 0 and mcu_idx % dri_interval == 0:
+                        bw.flush()
+                        bw.buf.extend([0xFF, 0xD0 + (rst & 7)])
+                        rst += 1
+                    for vy in range(2):
+                        for hx in range(2):
+                            bw.write((y_blocks[my * 2 + vy][mx * 2 + hx][0] >> al) & 1, 1)
+                    bw.write((cb_blocks[my][mx][0] >> al) & 1, 1)
+                    bw.write((cr_blocks[my][mx][0] >> al) & 1, 1)
+                    mcu_idx += 1
+            return bw.flush()
+
+        def encode_ac_first(grid, scan_x, scan_y, ss, se, al, dri_interval=0):
+            bw = BitWriter()
+            eob_run = 0
+            blk_idx = 0
+            rst = 0
+
+            def flush_eob():
+                nonlocal eob_run
+                if eob_run > 0:
+                    nbits = eob_run.bit_length() - 1
+                    bw.write(*ac_enc[nbits << 4])
+                    bw.write(eob_run - (1 << nbits), nbits)
+                    eob_run = 0
+
+            for by in range(scan_y):
+                for bx in range(scan_x):
+                    if dri_interval > 0 and blk_idx > 0 and blk_idx % dri_interval == 0:
+                        flush_eob()
+                        bw.flush()
+                        bw.buf.extend([0xFF, 0xD0 + (rst & 7)])
+                        rst += 1
+                    blk_idx += 1
+                    blk = grid[by][bx]
+                    vals = [int(blk[k] / (1 << al)) for k in range(ss, se + 1)]
+                    if all(v == 0 for v in vals):
+                        eob_run += 1
+                        if eob_run == 32767:
+                            flush_eob()
+                        continue
+                    flush_eob()
+                    run = 0
+                    for v in vals:
+                        if v == 0:
+                            run += 1
+                        else:
+                            while run >= 16:
+                                bw.write(*ac_enc[0xF0])
+                                run -= 16
+                            c, b = cat_and_bits(v)
+                            bw.write(*ac_enc[(run << 4) | c])
+                            bw.write(b, c)
+                            run = 0
+                    if run > 0:
+                        eob_run = 1
+            flush_eob()
+            return bw.flush()
+
+        def encode_ac_refine(grid, scan_x, scan_y, ss, se, al, dri_interval=0):
+            bw = BitWriter()
+            eob_run = 0
+            eob_bits = []
+            blk_idx = 0
+            rst = 0
+
+            def flush_eob():
+                nonlocal eob_run
+                if eob_run > 0:
+                    nbits = eob_run.bit_length() - 1
+                    bw.write(*ac_enc[nbits << 4])
+                    bw.write(eob_run - (1 << nbits), nbits)
+                    for bit in eob_bits:
+                        bw.write(bit, 1)
+                    eob_run = 0
+                    eob_bits.clear()
+
+            for by in range(scan_y):
+                for bx in range(scan_x):
+                    if dri_interval > 0 and blk_idx > 0 and blk_idx % dri_interval == 0:
+                        flush_eob()
+                        bw.flush()
+                        bw.buf.extend([0xFF, 0xD0 + (rst & 7)])
+                        rst += 1
+                    blk_idx += 1
+                    blk = grid[by][bx]
+                    # Check if block has any newly non-zero coeff at bit al
+                    new_positions = [k for k in range(ss, se + 1) if (abs(blk[k]) >> (al + 1)) == 0 and ((abs(blk[k]) >> al) & 1) != 0]
+                    if not new_positions:
+                        eob_run += 1
+                        for k in range(ss, se + 1):
+                            if (abs(blk[k]) >> (al + 1)) != 0:
+                                eob_bits.append((abs(blk[k]) >> al) & 1)
+                        continue
+                    flush_eob()
+                    last_new = new_positions[-1]
+                    zero_run = 0
+                    pending_ref = []
+                    for k in range(ss, se + 1):
+                        mag = abs(blk[k])
+                        prev_nz = (mag >> (al + 1)) != 0
+                        cur_bit = (mag >> al) & 1
+                        if prev_nz:
+                            pending_ref.append(cur_bit)
+                        elif cur_bit != 0:
+                            bw.write(*ac_enc[(zero_run << 4) | 1])
+                            bw.write(1 if blk[k] > 0 else 0, 1)
+                            for b in pending_ref:
+                                bw.write(b, 1)
+                            pending_ref.clear()
+                            zero_run = 0
+                        else:
+                            zero_run += 1
+                            if zero_run == 16 and k < last_new:
+                                bw.write(*ac_enc[0xF0])
+                                for b in pending_ref:
+                                    bw.write(b, 1)
+                                pending_ref.clear()
+                                zero_run = 0
+                    if zero_run > 0 or pending_ref:
+                        eob_run = 1
+                        eob_bits.extend(pending_ref)
+            flush_eob()
+            return bw.flush()
+
+        # Non-interleaved scan block dimensions for 29x21 4:2:0:
+        # Y: ceil(29/8)=4, ceil(21/8)=3 (note mcuCols*2=4, mcuRows*2=4 -> scanY=3 != 4!)
+        # Cb/Cr: ceil(15/8)=2, ceil(11/8)=2
+        y_scan_x, y_scan_y = (W + 7) // 8, (H + 7) // 8
+        c_scan_x, c_scan_y = ((W + 1) // 2 + 7) // 8, ((H + 1) // 2 + 7) // 8
+
+        # Assemble real multi-scan progressive SOF2 JPEG with JFIF APP0 + 10 scans + DRI=2!
+        prog = bytearray(b"\xFF\xD8")
+        prog += seg(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+        prog += seg(0xDB, bytes([0]) + bytes(q_y[zz[i]] for i in range(64)))
+        prog += seg(0xDB, bytes([1]) + bytes(q_c[zz[i]] for i in range(64)))
+        prog += seg(0xC2, struct.pack(">BHHB", 8, H, W, 3) + bytes([1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]))
+        prog += seg(0xC4, bytes([0x00]) + bytes(dc_bits) + bytes(dc_vals))
+        prog += seg(0xC4, bytes([0x10]) + bytes(ac_bits) + bytes(ac_vals))
+        prog += seg(0xDD, struct.pack(">H", 2))  # DRI = 2!
+        # Scan 1: Interleaved DC first (Al=1)
+        prog += seg(0xDA, bytes([3, 1, 0x00, 2, 0x00, 3, 0x00, 0, 0, 0x01])) + encode_dc_first_interleaved(1, 2)
+        # Scan 2: Interleaved DC refine (Ah=1, Al=0)
+        prog += seg(0xDA, bytes([3, 1, 0x00, 2, 0x00, 3, 0x00, 0, 0, 0x10])) + encode_dc_refine_interleaved(0, 2)
+        # Scan 3: Y AC 1..5 first (Al=2)
+        prog += seg(0xDA, bytes([1, 1, 0x00, 1, 5, 0x02])) + encode_ac_first(y_blocks, y_scan_x, y_scan_y, 1, 5, 2, 2)
+        # Scan 4: Y AC 6..63 first (Al=2)
+        prog += seg(0xDA, bytes([1, 1, 0x00, 6, 63, 0x02])) + encode_ac_first(y_blocks, y_scan_x, y_scan_y, 6, 63, 2, 2)
+        # Scan 5: Y AC 1..63 refine (Ah=2, Al=1)
+        prog += seg(0xDA, bytes([1, 1, 0x00, 1, 63, 0x21])) + encode_ac_refine(y_blocks, y_scan_x, y_scan_y, 1, 63, 1, 2)
+        # Scan 6: Y AC 1..63 refine (Ah=1, Al=0)
+        prog += seg(0xDA, bytes([1, 1, 0x00, 1, 63, 0x10])) + encode_ac_refine(y_blocks, y_scan_x, y_scan_y, 1, 63, 0, 2)
+        # Scans 7-10: Cb and Cr AC first (Al=1) + refine (Ah=1, Al=0)
+        prog += seg(0xDA, bytes([1, 2, 0x00, 1, 63, 0x01])) + encode_ac_first(cb_blocks, c_scan_x, c_scan_y, 1, 63, 1, 2)
+        prog += seg(0xDA, bytes([1, 2, 0x00, 1, 63, 0x10])) + encode_ac_refine(cb_blocks, c_scan_x, c_scan_y, 1, 63, 0, 2)
+        prog += seg(0xDA, bytes([1, 3, 0x00, 1, 63, 0x01])) + encode_ac_first(cr_blocks, c_scan_x, c_scan_y, 1, 63, 1, 2)
+        prog += seg(0xDA, bytes([1, 3, 0x00, 1, 63, 0x10])) + encode_ac_refine(cr_blocks, c_scan_x, c_scan_y, 1, 63, 0, 2)
+        prog += b"\xFF\xD9"
+
+        with tempfile.TemporaryDirectory(prefix="btrc-jpeg-prog-") as td:
+            prog_path = str((Path(td) / "prog_420.jpg").resolve())
+            Path(prog_path).write_bytes(prog)
+            if os.path.isfile("/usr/bin/sips") and not (os.environ.get("NIX_BUILD_TOP") and not os.environ.get("IN_NIX_SHELL")):
+                sp = subprocess.run(
+                    ["/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", "-g", "format", prog_path],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(sp.returncode, 0, sp.stderr)
+                self.assertIn(f"pixelWidth: {W}", sp.stdout)
+                self.assertIn(f"pixelHeight: {H}", sp.stdout)
+            lines = self._run(f"""
+import Library.Media.{{Image, JpegCodec, PixelTables}};
+import Library.System.File;
+
+void main() {{
+	MemoryRange<u8> progBytes = File.readBytes("{prog_path}");
+	ImageBuffer dec = JpegCodec.decode(progBytes);
+	i64 w = {W};
+	i64 h = {H};
+	f64 mse = 0.0;
+	i64 maxDiff = 0;
+	for (i64 y = 0; y < h; y += 1) {{
+		for (i64 x = 0; x < w; x += 1) {{
+			i64 er = 20 + (x * 200) / w;
+			i64 eg = 35 + (y * 185) / h;
+			i64 eb = 215 - ((x + y) * 150) / (w + h);
+			var (r, g, b, a) = dec.getPixelRGBA8(x, y);
+			i64 dr = Math.abs(i64(r) - er);
+			i64 dg = Math.abs(i64(g) - eg);
+			i64 db = Math.abs(i64(b) - eb);
+			if (dr > maxDiff) {{ maxDiff = dr; }}
+			if (dg > maxDiff) {{ maxDiff = dg; }}
+			if (db > maxDiff) {{ maxDiff = db; }}
+			if (a != 255) {{ maxDiff = 999; }}
+			mse += f64(dr * dr + dg * dg + db * db);
+		}}
+	}}
+	mse = mse / f64(w * h * 3);
+	f64 psnr = mse <= 1e-12 ? 100.0 : (10.0 * Math.log(255.0 * 255.0 / mse) / Math.log(10.0));
+	Console.print(dec.width == w && dec.height == h && dec.format == PixelFormat.RGBA8 && psnr >= 36.0 && maxDiff <= 12);
+}}
+""", extra_deps=("Library.System",))
+            self.assertEqual(lines, ["true"])
+
+    def test_jpeg_progressive_strictness_regressions(self):
+        """Regression tests for DC refine |= idempotency, AC refine ZRL overflow, and finishScan 0xFF 0x00 skipping."""
+        def seg(marker: int, payload: bytes) -> bytes:
+            return bytes([0xFF, marker]) + struct.pack(">H", len(payload) + 2) + payload
+
+        hdr = (
+            b"\xFF\xD8"
+            + seg(0xDB, bytes([0]) + bytes([16] * 64))
+            + seg(0xC2, struct.pack(">BHHB", 8, 8, 8, 1) + bytes([1, 0x11, 0]))
+            + seg(0xC4, bytes([0x00, 1, 1] + [0] * 14 + [0x00, 0x01]))
+            + seg(0xC4, bytes([0x10, 1, 1] + [0] * 14 + [0x00, 0xF0]))
+        )
+        sos_dc_first = seg(0xDA, bytes([1, 1, 0x00, 0, 0, 0x01]))  # Al=1
+        sos_dc_ref = seg(0xDA, bytes([1, 1, 0x00, 0, 0, 0x10]))    # Ah=1, Al=0
+        sos_ac_eob = seg(0xDA, bytes([1, 1, 0x00, 1, 63, 0x00]))
+        # 1. Repeated DC refine idempotency: DC=1<<1=2, refine |= 1 -> 3, duplicate refine |= 1 -> still 3 (pixel 134, not 136)
+        dc_idem = hdr + sos_dc_first + b"\xBF" + sos_dc_ref + b"\x80" + sos_dc_ref + b"\x80" + sos_ac_eob + b"\x00\xFF\xD9"
+        # 2. Corrupt AC refinement ZRL (0xF0) overflowing band Ss=1..Se=5 -> must throw FormatError
+        sos_dc0 = seg(0xDA, bytes([1, 1, 0x00, 0, 0, 0x00]))
+        sos_ac_ref5 = seg(0xDA, bytes([1, 1, 0x00, 1, 5, 0x10]))
+        bad_zrl = hdr + sos_dc0 + b"\x00" + sos_ac_ref5 + b"\x80\xFF\xD9"
+        # 3. finishScan() skipping trailing stuffed 0xFF 0x00 after DC refine scan before next SOS -> pixel 134
+        stuffed_ok = hdr + sos_dc_first + b"\xBF" + sos_dc_ref + b"\x80\xFF\x00" + sos_ac_eob + b"\x00\xFF\xD9"
+        # 4. finishScan() rejecting invalid 0xFF 0xFF 0x00 after DC refine scan -> FormatError
+        stuffed_bad = hdr + sos_dc_first + b"\xBF" + sos_dc_ref + b"\x80\xFF\xFF\x00" + sos_ac_eob + b"\x00\xFF\xD9"
+
+        def lit(b: bytes) -> str:
+            return ", ".join(str(x) for x in b)
+
+        lines = self._run(f"""
+import Library.Media.{{Image, JpegCodec}};
+
+MemoryRange<u8> toRange(Vector<u8> v) {{
+	MemoryRange<u8> r = MemoryRange.allocate<u8>(v.length);
+	for (i64 i = 0; i < v.length; i += 1) {{
+		r[i] = v[i];
+	}}
+	return r;
+}}
+
+void main() {{
+	ImageBuffer imgIdem = JpegCodec.decode(toRange([{lit(dc_idem)}]));
+	var (r1, g1, b1, a1) = imgIdem.getPixelRGBA8(0, 0);
+	Console.print(r1 == 134 && g1 == 134 && b1 == 134 && a1 == 255);
+
+	bool zrlRejected = false;
+	try {{
+		JpegCodec.decode(toRange([{lit(bad_zrl)}]));
+	}} catch (FormatError e) {{
+		zrlRejected = true;
+	}}
+	Console.print(zrlRejected);
+
+	ImageBuffer imgStuff = JpegCodec.decode(toRange([{lit(stuffed_ok)}]));
+	var (r2, g2, b2, a2) = imgStuff.getPixelRGBA8(0, 0);
+	Console.print(r2 == 134 && g2 == 134 && b2 == 134 && a2 == 255);
+
+	bool badStuffRejected = false;
+	try {{
+		JpegCodec.decode(toRange([{lit(stuffed_bad)}]));
+	}} catch (FormatError e) {{
+		badStuffRejected = true;
+	}}
+	Console.print(badStuffRejected);
+}}
+""")
+        self.assertEqual(lines, ["true", "true", "true", "true"])
 
 
 if __name__ == "__main__":

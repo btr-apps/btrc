@@ -69,6 +69,12 @@ schema = ["tables/platform_errors.btrd", "tables/signals.btrd"]
 template = "tables/emit_posix_host.btrd"
 
 [[generate]]
+module = "Library.System.PosixHostTables"
+os = ["windows", "web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/emit_posix_host_fallback.btrd"
+
+[[generate]]
 module = "Library.System.ProcessOsHooks"
 os = ["macos"]
 schema = ["tables/system_backend.btrd"]
@@ -129,6 +135,36 @@ schema = ["tables/system_backend.btrd"]
 template = "tables/metrics_fallback.btrd"
 
 [[generate]]
+module = "Library.System.ExecPathBackend"
+os = ["macos", "ios", "ipados"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/exec_path_apple.btrd"
+
+[[generate]]
+module = "Library.System.ExecPathBackend"
+os = ["linux", "android"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/exec_path_linux.btrd"
+
+[[generate]]
+module = "Library.System.ExecPathBackend"
+os = ["windows", "web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/exec_path_fallback.btrd"
+
+[[generate]]
+module = "Library.System.MappedFileBackend"
+os = ["macos", "ios", "ipados", "linux", "android"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/mapped_file_posix.btrd"
+
+[[generate]]
+module = "Library.System.MappedFileBackend"
+os = ["windows", "web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/mapped_file_fallback.btrd"
+
+[[generate]]
 module = "Library.System.SymbolHeaders"
 schema = ["@Library.Core:tables/binary_codec.btrd", "tables/symbol_headers.btrd"]
 template = "@Library.Core:tables/binary_codec_emit.btrd"
@@ -136,13 +172,13 @@ template = "@Library.Core:tables/binary_codec_emit.btrd"
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
 modules = [
-	"Error.btrc",
 	"Clock.btrc",
 	"Env.btrc",
 	"File.btrc",
 	"Directory.btrc",
 	"Process.btrc",
 	"PosixMetrics.btrc",
+	"MappedFilePosix.btrc",
 	"Terminal.btrc",
 	"Power.btrc",
 	"Sync.btrc",
@@ -151,15 +187,15 @@ modules = [
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["HostEnvApple.btrc", "ProcessKqueueMux.btrc"]
+modules = ["HostEnvApple.btrc", "ProcessExecApple.btrc", "ProcessKqueueMux.btrc"]
 
 [[platform.modules]]
 os = ["linux", "android"]
-modules = ["HostEnvLinux.btrc", "ProcessEpollMux.btrc"]
+modules = ["HostEnvLinux.btrc", "ProcessExecLinux.btrc", "ProcessEpollMux.btrc"]
 
 [[platform.modules]]
 os = ["windows", "web"]
-modules = ["HostEnvFallback.btrc"]
+modules = ["HostEnvFallback.btrc", "ProcessExecFallback.btrc", "MappedFileFallback.btrc"]
 
 [[platform.modules]]
 os = ["macos", "linux"]
@@ -528,3 +564,68 @@ fields = [
 	{ name = "events", btrc = "events", type = "u32", c-type = "uint32_t" },
 	{ name = "data.fd", btrc = "fd", type = "i32", c-type = "int" },
 ]
+
+[[native.bindings]]
+module = "Library.System.RawAppleDyld"
+os = ["macos", "ios", "ipados"]
+conventions = "apple_dyld"
+conventions-file = "apple_dyld.btrd"
+sdk-header = [
+	"stdlib.h",
+	"string.h",
+	"strings.h",
+	"mach-o/dyld.h",
+]
+symbols = [
+	"calloc",
+	"free",
+	"memcpy",
+	"bcopy",
+	"_NSGetExecutablePath",
+]
+
+[native.bindings.overrides.calloc]
+status = "nullErrno"
+
+[native.bindings.overrides._NSGetExecutablePath]
+status = "none"
+[native.bindings.overrides._NSGetExecutablePath.parameters]
+arg0 = "borrowed"
+arg1 = "borrowed"
+
+[[native.bindings]]
+module = "Library.System.RawPosixMmap"
+os = ["macos", "ios", "ipados", "linux", "android"]
+conventions = "posix_mmap"
+conventions-file = "posix_mmap.btrd"
+sdk-header = [
+	"sys/mman.h",
+	"stdio.h",
+]
+symbols = [
+	"mmap",
+	"munmap",
+	"PROT_READ",
+	"MAP_PRIVATE",
+	"fmemopen",
+	"fseeko",
+	"fread",
+	"snprintf",
+]
+
+[native.bindings.overrides.mmap]
+status = "none"
+[native.bindings.overrides.mmap.parameters]
+arg0 = "nullable"
+
+[native.bindings.overrides.munmap.parameters]
+arg0 = "borrowed"
+
+[native.bindings.overrides.fmemopen]
+status = "nullErrno"
+[native.bindings.overrides.fmemopen.parameters]
+arg0 = "borrowed"
+
+[native.bindings.overrides.snprintf]
+variadic = ["void *"]
+status = "none"

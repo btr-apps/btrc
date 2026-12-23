@@ -501,6 +501,8 @@ public class SoftwareGpuBackend implements IGpuBackend {
 		i64? activeRenderPipeline = null;
 		i64? activeComputePipeline = null;
 		bool hasIndexBuffer = false;
+		Map<i32, i64> boundBuffers = Map<i32, i64>();
+		Map<i32, i64> boundTextures = Map<i32, i64>();
 		for cmd in cmdBuf {
 			switch (cmd) {
 				case GpuCommand.BeginRenderPass(targetId, loadOp, _, cr, cg, cb, ca):
@@ -510,16 +512,24 @@ public class SoftwareGpuBackend implements IGpuBackend {
 					}
 					activeRenderPipeline = null;
 					hasIndexBuffer = false;
+					boundBuffers.clear();
+					boundTextures.clear();
 					if (loadOp == GpuLoadOp.Clear) {
 						self.applyClear(td, cr, cg, cb, ca);
 					}
 				case GpuCommand.EndRenderPass:
 					activeRenderPipeline = null;
 					hasIndexBuffer = false;
+					boundBuffers.clear();
+					boundTextures.clear();
 				case GpuCommand.BeginComputePass:
 					activeComputePipeline = null;
+					boundBuffers.clear();
+					boundTextures.clear();
 				case GpuCommand.EndComputePass:
 					activeComputePipeline = null;
+					boundBuffers.clear();
+					boundTextures.clear();
 				case GpuCommand.SetRenderPipeline(pid):
 					if (!self.renderPipelines.has(pid)) {
 						throw StateError("unknown or closed render pipeline");
@@ -534,7 +544,11 @@ public class SoftwareGpuBackend implements IGpuBackend {
 					if (gi < 0 || gi >= maxBindGroups) {
 						throw IndexError(i64(gi), i64(maxBindGroups));
 					}
-					if (!self.buffers.has(rid) && !self.textures.has(rid)) {
+					if (self.buffers.has(rid)) {
+						boundBuffers[gi] = rid;
+					} else if (self.textures.has(rid)) {
+						boundTextures[gi] = rid;
+					} else {
 						throw StateError("SetBindGroup references unknown or closed resource");
 					}
 				case GpuCommand.SetVertexBuffer(sl, bid, off):

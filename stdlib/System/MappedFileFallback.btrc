@@ -1,0 +1,78 @@
+//! Portable non-POSIX `MappedFile` fallback (Windows and Web).
+
+import Library.System.Error;
+
+/// Portable fallback backing for `MappedFile` on targets without POSIX `mmap`.
+class FallbackMappedFile {
+	private MemoryRange<u8> bytes;
+	private bool closedFlag = false;
+
+	FallbackMappedFile(MemoryRange<u8> bytes) {
+		self.bytes = bytes;
+	}
+
+	~FallbackMappedFile() {
+		self.closedFlag = true;
+	}
+
+	static FallbackMappedFile openReadOnly(string path) {
+		throw SystemError(SystemErrorKind.Unsupported, 0, "MappedFile.openReadOnly", path, "MappedFile is not supported on this target");
+	}
+
+	@inline @realtime @range(min = 0) i64 length { get => self.bytes.length; }
+
+	@inline @realtime bool isClosed { get => self.closedFlag; }
+
+	void copyInto(i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64? byteCount) {
+		if (self.closedFlag) {
+			throw StateError("cannot read from closed MappedFile");
+		}
+		if (dstOffset < 0 || dstOffset > dst.length) {
+			throw IndexError(dstOffset, dst.length);
+		}
+		i64 len = byteCount || (dst.length - dstOffset);
+		if (len < 0) {
+			throw InvalidArgumentError("MappedFile copyInto byteCount must be non-negative");
+		}
+		if (len > dst.length - dstOffset) {
+			throw IndexError(dstOffset, dst.length);
+		}
+		if (srcOffset < 0 || srcOffset > self.bytes.length || len > self.bytes.length - srcOffset) {
+			throw IndexError(srcOffset, self.bytes.length);
+		}
+		if (len > 0) {
+			dst.copyRange(dstOffset, self.bytes, srcOffset, len);
+		}
+	}
+
+	MemoryRange<u8> readSlice(i64 offset, i64 count) {
+		if (self.closedFlag) {
+			throw StateError("cannot read from closed MappedFile");
+		}
+		if (count < 0) {
+			throw InvalidArgumentError("MappedFile readSlice count must be non-negative");
+		}
+		if (offset < 0 || offset > self.bytes.length || count > self.bytes.length - offset) {
+			throw IndexError(offset, self.bytes.length);
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
+		if (count > 0) {
+			out.copyRange(0, self.bytes, offset, count);
+		}
+		return out;
+	}
+
+	u8 readByteAt(i64 index) {
+		if (self.closedFlag) {
+			throw StateError("cannot read from closed MappedFile");
+		}
+		if (index < 0 || index >= self.bytes.length) {
+			throw IndexError(index, self.bytes.length);
+		}
+		return self.bytes[index];
+	}
+
+	@closes @noThrow void close() {
+		self.closedFlag = true;
+	}
+}

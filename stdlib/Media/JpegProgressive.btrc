@@ -1,0 +1,514 @@
+//! JpegProgressive: ISO/IEC 10918-1 Annex G progressive DCT (`SOF2`) multi-scan decoder
+//! (spectral selection, successive approximation, EOB runs, DRI restarts) and shared MCU RGBA8 renderer.
+
+import Library.Media.{ColorTables, Image, JpegBits, JpegDct, JpegTables};
+
+const u8 JPEG_PROG_RST0 = 0xD0;
+const u8 JPEG_PROG_RST_MASK = 7;
+const u8 JPEG_PROG_ALPHA_OPAQUE = 255;
+const i32 JPEG_PROG_MAX_DC_CAT = 11;
+const i32 JPEG_PROG_MAX_AC_CAT = 14;
+const i32 JPEG_PROG_MAX_POINT_SHIFT = 13;
+const i64 JPEG_PROG_ZRL_RUN = 16;
+const i64 JPEG_PROG_COEFF_BYTES = 4;
+
+/// SOF0/SOF2 + SOS component descriptor shared between baseline and progressive JPEG decoding.
+class JpegComponent {
+	u8 id;
+	i32 hSamp;
+	i32 vSamp;
+	i32 quantId;
+	i32 dcTableId = 0;
+	i32 acTableId = 0;
+	i64 dcPred = 0;
+
+	JpegComponent(u8 id, i32 hSamp, i32 vSamp, i32 quantId) {
+		self.id = id;
+		self.hSamp = hSamp;
+		self.vSamp = vSamp;
+		self.quantId = quantId;
+	}
+}
+
+/// Writes one decoded MCU's component planes (`1` grayscale or `3` YCbCr) into `outBytes` (`RGBA8`).
+void writeMcuToRgba8(MemoryRange<u8> outBytes, i64 width, i64 height, i64 baseX, i64 baseY, i64 mcuW, i64 mcuH, i32 maxH, i32 maxV, Vector<JpegComponent> comps, Vector<MemoryRange<u8>> compPlanes) {
+	i64 limY = Math.min(mcuH, height - baseY);
+	i64 limX = Math.min(mcuW, width - baseX);
+	if (comps.length == 1) {
+		MemoryRange<u8> yPlane = compPlanes[0];
+		for (i64 ly = 0; ly < limY; ly += 1) {
+			i64 rowOff = (baseY + ly) * width * 4;
+			i64 yRow = ly * JPEG_BLOCK_DIM;
+			for (i64 lx = 0; lx < limX; lx += 1) {
+				u8 yv = yPlane[yRow + lx];
+				i64 o = rowOff + (baseX + lx) * 4;
+				outBytes[o] = yv;
+				outBytes[o + 1] = yv;
+				outBytes[o + 2] = yv;
+				outBytes[o + 3] = JPEG_PROG_ALPHA_OPAQUE;
+			}
+		}
+		return;
+	}
+	JpegComponent cY = comps[0];
+	JpegComponent cCb = comps[1];
+	JpegComponent cCr = comps[2];
+	MemoryRange<u8> pY = compPlanes[0];
+	MemoryRange<u8> pCb = compPlanes[1];
+	MemoryRange<u8> pCr = compPlanes[2];
+	i64 wY = i64(cY.hSamp) * JPEG_BLOCK_DIM;
+	i64 wCb = i64(cCb.hSamp) * JPEG_BLOCK_DIM;
+	i64 wCr = i64(cCr.hSamp) * JPEG_BLOCK_DIM;
+	for (i64 ly = 0; ly < limY; ly += 1) {
+		i64 rowOff = (baseY + ly) * width * 4;
+		i64 yy = (ly * i64(cY.vSamp)) / i64(maxV);
+		i64 cby = (ly * i64(cCb.vSamp)) / i64(maxV);
+		i64 cry = (ly * i64(cCr.vSamp)) / i64(maxV);
+		for (i64 lx = 0; lx < limX; lx += 1) {
+			i64 yx = (lx * i64(cY.hSamp)) / i64(maxH);
+			i64 cbx = (lx * i64(cCb.hSamp)) / i64(maxH);
+			i64 crx = (lx * i64(cCr.hSamp)) / i64(maxH);
+			u8 yv = pY[yy * wY + yx];
+			u8 cbv = pCb[cby * wCb + cbx];
+			u8 crv = pCr[cry * wCr + crx];
+			var (r, g, b) = jpegYCbCrToRgb(yv, cbv, crv);
+			i64 o = rowOff + (baseX + lx) * 4;
+			outBytes[o] = r;
+			outBytes[o + 1] = g;
+			outBytes[o + 2] = b;
+			outBytes[o + 3] = JPEG_PROG_ALPHA_OPAQUE;
+		}
+	}
+}
+
+/// Persistent quantized zigzag DCT coefficient planes accumulated across progressive `SOF2` scans.
+class JpegProgressiveState {
+	i64 width;
+	i64 height;
+	i32 maxH;
+	i32 maxV;
+	i64 mcuW;
+	i64 mcuH;
+	i64 mcuCols;
+	i64 mcuRows;
+	Vector<JpegComponent> comps;
+	Vector<MemoryRange<i32>> compCoeffs;
+	Vector<i64> strideBlocksX;
+	Vector<i64> scanBlocksX;
+	Vector<i64> scanBlocksY;
+	i64 scansDecoded = 0;
+
+	JpegProgressiveState(i64 width, i64 height, i32 maxH, i32 maxV, Vector<JpegComponent> comps, i64 maxBytes) {
+		i64 mcuW = i64(maxH) * JPEG_BLOCK_DIM;
+		i64 mcuH = i64(maxV) * JPEG_BLOCK_DIM;
+		i64 mcuCols = (width + mcuW - 1) / mcuW;
+		i64 mcuRows = (height + mcuH - 1) / mcuH;
+		Vector<MemoryRange<i32>> compCoeffs = Vector<MemoryRange<i32>>(comps.length);
+		Vector<i64> strideBlocksX = Vector<i64>(comps.length);
+		Vector<i64> scanBlocksX = Vector<i64>(comps.length);
+		Vector<i64> scanBlocksY = Vector<i64>(comps.length);
+
+		i64 coeffBudget = maxBytes > I64_MAX / 4 ? I64_MAX : (maxBytes * 4);
+		i64 totalCoeffBytes = 0;
+		for c in comps {
+			i64 bxStride = mcuCols * i64(c.hSamp);
+			i64 byStride = mcuRows * i64(c.vSamp);
+			if (bxStride <= 0 || byStride <= 0 || bxStride > I64_MAX / byStride) {
+				throw OutOfMemory(maxBytes);
+			}
+			i64 totalBlocks = bxStride * byStride;
+			if (totalBlocks > I64_MAX / (JPEG_BLOCK_SIZE * JPEG_PROG_COEFF_BYTES)) {
+				throw OutOfMemory(maxBytes);
+			}
+			i64 planeBytes = totalBlocks * JPEG_BLOCK_SIZE * JPEG_PROG_COEFF_BYTES;
+			if (planeBytes > coeffBudget - totalCoeffBytes) {
+				throw OutOfMemory(totalCoeffBytes + planeBytes);
+			}
+			totalCoeffBytes += planeBytes;
+
+			i64 compW = (width * i64(c.hSamp) + i64(maxH) - 1) / i64(maxH);
+			i64 compH = (height * i64(c.vSamp) + i64(maxV) - 1) / i64(maxV);
+			strideBlocksX.push(bxStride);
+			scanBlocksX.push((compW + JPEG_BLOCK_DIM - 1) / JPEG_BLOCK_DIM);
+			scanBlocksY.push((compH + JPEG_BLOCK_DIM - 1) / JPEG_BLOCK_DIM);
+			compCoeffs.push(MemoryRange.allocate<i32>(totalBlocks * JPEG_BLOCK_SIZE));
+		}
+		self.width = width;
+		self.height = height;
+		self.maxH = maxH;
+		self.maxV = maxV;
+		self.mcuW = mcuW;
+		self.mcuH = mcuH;
+		self.mcuCols = mcuCols;
+		self.mcuRows = mcuRows;
+		self.comps = comps;
+		self.compCoeffs = compCoeffs;
+		self.strideBlocksX = strideBlocksX;
+		self.scanBlocksX = scanBlocksX;
+		self.scanBlocksY = scanBlocksY;
+	}
+
+	private void decodeDcFirst(JpegBitReader br, i64 restartInterval, Vector<i64> scanOrder, i32 al, Map<i32, JpegHuffDecTable> dcTables) {
+		i32 dcScale = i32(1) << al;
+		u8 expectedRst = JPEG_PROG_RST0;
+		if (scanOrder.length == 1) {
+			i64 sIdx = scanOrder[0];
+			JpegComponent comp = self.comps[sIdx];
+			JpegHuffDecTable? dcOpt = dcTables[comp.dcTableId];
+			if (dcOpt == null) {
+				throw FormatError("JPEG: progressive DC scan references undefined DHT table");
+			}
+			MemoryRange<i32> coeffs = self.compCoeffs[sIdx];
+			i64 strideX = self.strideBlocksX[sIdx];
+			i64 scanX = self.scanBlocksX[sIdx];
+			i64 scanY = self.scanBlocksY[sIdx];
+			i64 blockIdx = 0;
+			for (i64 by = 0; by < scanY; by += 1) {
+				for (i64 bx = 0; bx < scanX; bx += 1) {
+					if (restartInterval > 0 && blockIdx > 0 && (blockIdx % restartInterval) == 0) {
+						br.consumeRestartMarker(expectedRst);
+						expectedRst = u8(JPEG_PROG_RST0 + ((expectedRst - JPEG_PROG_RST0 + 1) & JPEG_PROG_RST_MASK));
+						comp.dcPred = 0;
+					}
+					i32 dcCat = br.decodeSymbol(dcOpt);
+					if (dcCat > JPEG_PROG_MAX_DC_CAT) {
+						throw FormatError("JPEG: progressive DC category exceeds limit (11)");
+					}
+					i32 diff = jpegExtendSign(br.readBits(dcCat), dcCat);
+					comp.dcPred += i64(diff);
+					coeffs[(by * strideX + bx) * JPEG_BLOCK_SIZE] = i32(comp.dcPred) * dcScale;
+					blockIdx += 1;
+				}
+			}
+			return;
+		}
+		i64 mcuIdx = 0;
+		for (i64 my = 0; my < self.mcuRows; my += 1) {
+			for (i64 mx = 0; mx < self.mcuCols; mx += 1) {
+				if (restartInterval > 0 && mcuIdx > 0 && (mcuIdx % restartInterval) == 0) {
+					br.consumeRestartMarker(expectedRst);
+					expectedRst = u8(JPEG_PROG_RST0 + ((expectedRst - JPEG_PROG_RST0 + 1) & JPEG_PROG_RST_MASK));
+					for sIdx in scanOrder {
+						self.comps[sIdx].dcPred = 0;
+					}
+				}
+				for sIdx in scanOrder {
+					JpegComponent comp = self.comps[sIdx];
+					JpegHuffDecTable? dcOpt = dcTables[comp.dcTableId];
+					if (dcOpt == null) {
+						throw FormatError("JPEG: progressive DC scan references undefined DHT table");
+					}
+					MemoryRange<i32> coeffs = self.compCoeffs[sIdx];
+					i64 strideX = self.strideBlocksX[sIdx];
+					for (i32 vy = 0; vy < comp.vSamp; vy += 1) {
+						i64 by = my * i64(comp.vSamp) + i64(vy);
+						for (i32 hx = 0; hx < comp.hSamp; hx += 1) {
+							i64 bx = mx * i64(comp.hSamp) + i64(hx);
+							i32 dcCat = br.decodeSymbol(dcOpt);
+							if (dcCat > JPEG_PROG_MAX_DC_CAT) {
+								throw FormatError("JPEG: progressive DC category exceeds limit (11)");
+							}
+							i32 diff = jpegExtendSign(br.readBits(dcCat), dcCat);
+							comp.dcPred += i64(diff);
+							coeffs[(by * strideX + bx) * JPEG_BLOCK_SIZE] = i32(comp.dcPred) * dcScale;
+						}
+					}
+				}
+				mcuIdx += 1;
+			}
+		}
+	}
+
+	private void decodeDcRefine(JpegBitReader br, i64 restartInterval, Vector<i64> scanOrder, i32 al) {
+		i32 bitVal = i32(1) << al;
+		u8 expectedRst = JPEG_PROG_RST0;
+		if (scanOrder.length == 1) {
+			i64 sIdx = scanOrder[0];
+			MemoryRange<i32> coeffs = self.compCoeffs[sIdx];
+			i64 strideX = self.strideBlocksX[sIdx];
+			i64 scanX = self.scanBlocksX[sIdx];
+			i64 scanY = self.scanBlocksY[sIdx];
+			i64 blockIdx = 0;
+			for (i64 by = 0; by < scanY; by += 1) {
+				for (i64 bx = 0; bx < scanX; bx += 1) {
+					if (restartInterval > 0 && blockIdx > 0 && (blockIdx % restartInterval) == 0) {
+						br.consumeRestartMarker(expectedRst);
+						expectedRst = u8(JPEG_PROG_RST0 + ((expectedRst - JPEG_PROG_RST0 + 1) & JPEG_PROG_RST_MASK));
+					}
+					if (br.readBits(1) != 0) {
+						i64 idx = (by * strideX + bx) * JPEG_BLOCK_SIZE;
+						coeffs[idx] |= bitVal;
+					}
+					blockIdx += 1;
+				}
+			}
+			return;
+		}
+		i64 mcuIdx = 0;
+		for (i64 my = 0; my < self.mcuRows; my += 1) {
+			for (i64 mx = 0; mx < self.mcuCols; mx += 1) {
+				if (restartInterval > 0 && mcuIdx > 0 && (mcuIdx % restartInterval) == 0) {
+					br.consumeRestartMarker(expectedRst);
+					expectedRst = u8(JPEG_PROG_RST0 + ((expectedRst - JPEG_PROG_RST0 + 1) & JPEG_PROG_RST_MASK));
+				}
+				for sIdx in scanOrder {
+					JpegComponent comp = self.comps[sIdx];
+					MemoryRange<i32> coeffs = self.compCoeffs[sIdx];
+					i64 strideX = self.strideBlocksX[sIdx];
+					for (i32 vy = 0; vy < comp.vSamp; vy += 1) {
+						i64 by = my * i64(comp.vSamp) + i64(vy);
+						for (i32 hx = 0; hx < comp.hSamp; hx += 1) {
+							i64 bx = mx * i64(comp.hSamp) + i64(hx);
+							if (br.readBits(1) != 0) {
+								i64 idx = (by * strideX + bx) * JPEG_BLOCK_SIZE;
+								coeffs[idx] |= bitVal;
+							}
+						}
+					}
+				}
+				mcuIdx += 1;
+			}
+		}
+	}
+
+	private void decodeAcFirst(JpegBitReader br, i64 restartInterval, i64 sIdx, i32 ss, i32 se, i32 al, JpegHuffDecTable acHuff) {
+		i32 acScale = i32(1) << al;
+		MemoryRange<i32> coeffs = self.compCoeffs[sIdx];
+		i64 strideX = self.strideBlocksX[sIdx];
+		i64 scanX = self.scanBlocksX[sIdx];
+		i64 scanY = self.scanBlocksY[sIdx];
+		i64 ss64 = i64(ss);
+		i64 se64 = i64(se);
+		i64 eobRun = 0;
+		i64 blockIdx = 0;
+		u8 expectedRst = JPEG_PROG_RST0;
+
+		for (i64 by = 0; by < scanY; by += 1) {
+			for (i64 bx = 0; bx < scanX; bx += 1) {
+				if (restartInterval > 0 && blockIdx > 0 && (blockIdx % restartInterval) == 0) {
+					br.consumeRestartMarker(expectedRst);
+					expectedRst = u8(JPEG_PROG_RST0 + ((expectedRst - JPEG_PROG_RST0 + 1) & JPEG_PROG_RST_MASK));
+					eobRun = 0;
+				}
+				blockIdx += 1;
+				if (eobRun > 0) {
+					eobRun -= 1;
+					continue;
+				}
+				i64 blockBase = (by * strideX + bx) * JPEG_BLOCK_SIZE;
+				i64 k = ss64;
+				while (k <= se64) {
+					i32 sym = br.decodeSymbol(acHuff);
+					i32 r = (sym >> 4) & 0x0F;
+					i32 s = sym & 0x0F;
+					if (s == 0) {
+						if (r == 15) {
+							k += JPEG_PROG_ZRL_RUN;
+							if (k > se64 + 1) {
+								throw FormatError("JPEG: progressive AC ZRL run exceeds Se");
+							}
+						} else {
+							eobRun = (i64(1) << i64(r)) + i64(br.readBits(r)) - 1;
+							break;
+						}
+					} else {
+						if (s > JPEG_PROG_MAX_AC_CAT) {
+							throw FormatError("JPEG: progressive AC category exceeds limit");
+						}
+						k += i64(r);
+						if (k > se64) {
+							throw FormatError("JPEG: progressive AC coefficient index exceeds Se");
+						}
+						i32 v = jpegExtendSign(br.readBits(s), s);
+						coeffs[blockBase + k] = v * acScale;
+						k += 1;
+					}
+				}
+			}
+		}
+	}
+
+	private static void refineCoeff(MemoryRange<i32> coeffs, i64 idx, JpegBitReader br, i32 p1) {
+		i32 cur = coeffs[idx];
+		if (cur != 0 && br.readBits(1) != 0) {
+			if ((u32(cur) & u32(p1)) == 0) {
+				coeffs[idx] = cur > 0 ? (cur + p1) : (cur - p1);
+			}
+		}
+	}
+
+	private void decodeAcRefine(JpegBitReader br, i64 restartInterval, i64 sIdx, i32 ss, i32 se, i32 al, JpegHuffDecTable acHuff) {
+		i32 p1 = i32(1) << al;
+		MemoryRange<i32> coeffs = self.compCoeffs[sIdx];
+		i64 strideX = self.strideBlocksX[sIdx];
+		i64 scanX = self.scanBlocksX[sIdx];
+		i64 scanY = self.scanBlocksY[sIdx];
+		i64 ss64 = i64(ss);
+		i64 se64 = i64(se);
+		i64 eobRun = 0;
+		i64 blockIdx = 0;
+		u8 expectedRst = JPEG_PROG_RST0;
+
+		for (i64 by = 0; by < scanY; by += 1) {
+			for (i64 bx = 0; bx < scanX; bx += 1) {
+				if (restartInterval > 0 && blockIdx > 0 && (blockIdx % restartInterval) == 0) {
+					br.consumeRestartMarker(expectedRst);
+					expectedRst = u8(JPEG_PROG_RST0 + ((expectedRst - JPEG_PROG_RST0 + 1) & JPEG_PROG_RST_MASK));
+					eobRun = 0;
+				}
+				blockIdx += 1;
+				i64 blockBase = (by * strideX + bx) * JPEG_BLOCK_SIZE;
+				i64 k = ss64;
+				if (eobRun == 0) {
+					while (k <= se64) {
+						i32 sym = br.decodeSymbol(acHuff);
+						i32 r = (sym >> 4) & 0x0F;
+						i32 s = sym & 0x0F;
+						i32 newVal = 0;
+						if (s != 0) {
+							if (s != 1) {
+								throw FormatError("JPEG: progressive AC refine non-zero magnitude must have size 1");
+							}
+							newVal = br.readBits(1) != 0 ? p1 : -p1;
+						} else if (r != 15) {
+							eobRun = (i64(1) << i64(r)) + i64(br.readBits(r));
+							break;
+						}
+						while (k <= se64) {
+							i64 idx = blockBase + k;
+							if (coeffs[idx] != 0) {
+								JpegProgressiveState.refineCoeff(coeffs, idx, br, p1);
+							} else {
+								if (r == 0) {
+									break;
+								}
+								r -= 1;
+							}
+							k += 1;
+						}
+						if (newVal != 0) {
+							if (k > se64) {
+								throw FormatError("JPEG: progressive AC refine new coefficient index exceeds Se");
+							}
+							coeffs[blockBase + k] = newVal;
+							k += 1;
+						} else {
+							if (k > se64) {
+								throw FormatError("progressive AC refinement ZRL overflow");
+							}
+							k += 1;
+						}
+					}
+				}
+				if (eobRun > 0) {
+					while (k <= se64) {
+						JpegProgressiveState.refineCoeff(coeffs, blockBase + k, br, p1);
+						k += 1;
+					}
+					eobRun -= 1;
+				}
+			}
+		}
+	}
+
+	/// Decodes one progressive `SOS` entropy scan and returns `(nextMarker, posAfterMarker)`.
+	(u8, i64) decodeScan(MemoryRange<u8> bytes, i64 scanPos, i64 restartInterval, Vector<i64> scanOrder, i32 ss, i32 se, i32 ah, i32 al, Map<i32, JpegHuffDecTable> dcTables, Map<i32, JpegHuffDecTable> acTables) {
+		if (ss < 0 || se < ss || se >= i32(JPEG_BLOCK_SIZE)) {
+			throw FormatError("JPEG: invalid progressive spectral selection range Ss..Se");
+		}
+		if (ah < 0 || ah > JPEG_PROG_MAX_POINT_SHIFT || al < 0 || al > JPEG_PROG_MAX_POINT_SHIFT) {
+			throw FormatError("JPEG: invalid progressive successive approximation bit position");
+		}
+		if (ah > 0 && ah != al + 1) {
+			throw FormatError("JPEG: progressive successive approximation requires Ah == Al + 1");
+		}
+		if (ss == 0 && se != 0) {
+			throw FormatError("JPEG: progressive DC scan must have Se == 0");
+		}
+		if (ss > 0 && scanOrder.length != 1) {
+			throw FormatError("JPEG: progressive AC scan must contain exactly 1 component");
+		}
+		for sIdx in scanOrder {
+			self.comps[sIdx].dcPred = 0;
+		}
+		JpegBitReader br = JpegBitReader(bytes, scanPos);
+		if (ss == 0) {
+			if (ah == 0) {
+				self.decodeDcFirst(br, restartInterval, scanOrder, al, dcTables);
+			} else {
+				self.decodeDcRefine(br, restartInterval, scanOrder, al);
+			}
+		} else {
+			i64 sIdx = scanOrder[0];
+			JpegHuffDecTable? acOpt = acTables[self.comps[sIdx].acTableId];
+			if (acOpt == null) {
+				throw FormatError("JPEG: progressive AC scan references undefined DHT table");
+			}
+			if (ah == 0) {
+				self.decodeAcFirst(br, restartInterval, sIdx, ss, se, al, acOpt);
+			} else {
+				self.decodeAcRefine(br, restartInterval, sIdx, ss, se, al, acOpt);
+			}
+		}
+		self.scansDecoded += 1;
+		return br.finishScan();
+	}
+
+	/// Runs dequantization, 8x8 IDCT, upsampling, and BT.601 YCbCr->RGBA8 conversion over accumulated coefficients.
+	ImageBuffer render(Map<i32, MemoryRange<i32>> quantTables) {
+		if (self.scansDecoded <= 0) {
+			throw FormatError("JPEG: progressive stream reached EOI without any SOS scan");
+		}
+		for c in self.comps {
+			if (!quantTables.has(c.quantId)) {
+				throw FormatError("JPEG: progressive frame references undefined DQT quantization table");
+			}
+		}
+		ImageBuffer img = ImageBuffer.allocateRGBA8(self.width, self.height, ColorSpace.SRGB);
+		MemoryRange<u8> outBytes = img.bytes;
+		JpegDctKernel dct = JpegDctKernel();
+		MemoryRange<f64> coeff = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+		MemoryRange<f64> tmp = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+		MemoryRange<u8> blockOut = MemoryRange.allocate<u8>(JPEG_BLOCK_SIZE);
+
+		Vector<MemoryRange<u8>> compPlanes = Vector<MemoryRange<u8>>(self.comps.length);
+		for c in self.comps {
+			compPlanes.push(MemoryRange.allocate<u8>(i64(c.hSamp) * JPEG_BLOCK_DIM * i64(c.vSamp) * JPEG_BLOCK_DIM));
+		}
+
+		for (i64 my = 0; my < self.mcuRows; my += 1) {
+			for (i64 mx = 0; mx < self.mcuCols; mx += 1) {
+				for (i64 cIdx = 0; cIdx < self.comps.length; cIdx += 1) {
+					JpegComponent comp = self.comps[cIdx];
+					MemoryRange<i32>? qOpt = quantTables[comp.quantId];
+					if (qOpt == null) {
+						throw FormatError("JPEG: missing DQT table during progressive IDCT");
+					}
+					MemoryRange<i32> qCoeffs = self.compCoeffs[cIdx];
+					i64 strideX = self.strideBlocksX[cIdx];
+					MemoryRange<u8> plane = compPlanes[cIdx];
+					i64 planeW = i64(comp.hSamp) * JPEG_BLOCK_DIM;
+					for (i32 vy = 0; vy < comp.vSamp; vy += 1) {
+						i64 by = my * i64(comp.vSamp) + i64(vy);
+						for (i32 hx = 0; hx < comp.hSamp; hx += 1) {
+							i64 bx = mx * i64(comp.hSamp) + i64(hx);
+							i64 blockBase = (by * strideX + bx) * JPEG_BLOCK_SIZE;
+							for (i64 k = 0; k < JPEG_BLOCK_SIZE; k += 1) {
+								i64 natIdx = i64(jpegZigzagNatural(k));
+								coeff[natIdx] = f64(qCoeffs[blockBase + k]) * f64(qOpt[natIdx]);
+							}
+							dct.inverseToU8(coeff, tmp, blockOut);
+							i64 dstY0 = i64(vy) * JPEG_BLOCK_DIM;
+							i64 dstX0 = i64(hx) * JPEG_BLOCK_DIM;
+							for (i64 r = 0; r < JPEG_BLOCK_DIM; r += 1) {
+								plane.copyRange((dstY0 + r) * planeW + dstX0, blockOut, r * JPEG_BLOCK_DIM, JPEG_BLOCK_DIM);
+							}
+						}
+					}
+				}
+				writeMcuToRgba8(outBytes, self.width, self.height, mx * self.mcuW, my * self.mcuH, self.mcuW, self.mcuH, self.maxH, self.maxV, self.comps, compPlanes);
+			}
+		}
+		return img;
+	}
+}

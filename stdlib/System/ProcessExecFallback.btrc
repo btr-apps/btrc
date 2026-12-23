@@ -1,0 +1,8 @@
+//! Portable fallback executable path lookup for non-POSIX targets (Windows and Web).
+
+import Library.System.Error;
+
+/// Throws `SystemError(SystemErrorKind.Unsupported)` when executable path lookup is unavailable on this target.
+string fallbackExecutablePath() {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Process.executablePath", "", "executablePath is not supported on this target");
+}

@@ -166,4 +166,42 @@ class JpegBitReader {
 			throw FormatError("JPEG: mismatched restart marker sequence");
 		}
 	}
+
+	/// Ends the current entropy scan, discards remaining bit padding, and returns `(nextMarker, posAfterMarker)`.
+	/// Returns `(0, pos)` if the stream ended without another marker.
+	(u8, i64) finishScan() {
+		self.bitBuf = 0;
+		self.bitCount = 0;
+		if (self.pendingMarker != 0) {
+			u8 m = self.pendingMarker;
+			self.pendingMarker = 0;
+			return (m, self.pos);
+		}
+		while (self.pos < self.data.length) {
+			while (self.pos < self.data.length && self.data[self.pos] != JPEG_MARKER_PREFIX) {
+				self.pos += 1;
+			}
+			if (self.pos >= self.data.length) {
+				return (0, self.pos);
+			}
+			i64 ffCount = 0;
+			while (self.pos < self.data.length && self.data[self.pos] == JPEG_MARKER_PREFIX) {
+				self.pos += 1;
+				ffCount += 1;
+			}
+			if (self.pos >= self.data.length) {
+				throw FormatError("JPEG: truncated marker after entropy scan");
+			}
+			u8 m = self.data[self.pos];
+			self.pos += 1;
+			if (m == 0x00) {
+				if (ffCount > 1) {
+					throw FormatError("JPEG: invalid stuffed 0x00 byte after fill 0xFF markers");
+				}
+				continue;
+			}
+			return (m, self.pos);
+		}
+		return (0, self.pos);
+	}
 }

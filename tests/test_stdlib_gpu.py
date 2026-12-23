@@ -372,12 +372,14 @@ void main() {
 					enc.beginComputePass();
 					enc.setComputePipeline(cp.id);
 					enc.setBindGroup(0, dstBuf.id);
+					enc.setBindGroup(0, tex.id);
+					enc.setBindGroup(15, padBuf.id);
 					enc.dispatch(2, 1, 1);
 					enc.endComputePass();
 					GpuCommandBuffer built = enc.finish();
 					i64 fTick = dev.queue.submit(built);
 					MemoryRange<u8> back = dstBuf.readBytes(0, 16);
-					execOk = idOk && descDefaultsEmpty && ovOk && clearOk && fTick == 3 && dev.queue.completedFence == 3
+					execOk = idOk && descDefaultsEmpty && ovOk && clearOk && dev.limits.maxBindGroups == 16 && fTick == 3 && dev.queue.completedFence == 3
 						&& dev.queue.fence.isSignaled(3) && !dev.queue.fence.isSignaled(4)
 						&& dev.queue.fence.waitFor(3, I64_MAX)
 						&& !rp.isClosed && !cp.isClosed

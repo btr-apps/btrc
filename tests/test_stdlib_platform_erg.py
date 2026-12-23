@@ -357,12 +357,204 @@ void main() {
                 "\tConsole.print(ApplicationDirectories.configDir(\"btrvpn\", TargetOs.Windows, env));\n"
                 "}\n"
             )
-            for tgt in ("windows", "web"):
+            for tgt in ("ios", "ipados", "windows", "web"):
                 with self.subTest(target=tgt):
                     r_sys = build(sys_copy, td / f"store_sys_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(r_sys.diagnostics, [], r_sys.diagnostics)
                     r_app = build(app, td / f"store_app_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
+
+    def test_process_find_executable_and_executable_path(self):
+        with tempfile.TemporaryDirectory(prefix="btrc-exec-path-") as raw:
+            td = Path(raw)
+            bin_dir = td / "mybin"
+            bin_dir.mkdir()
+            exec_file = bin_dir / "btrc_custom_tool"
+            exec_file.write_text("#!/bin/sh\nexit 0\n")
+            os.chmod(exec_file, 0o755)
+            nonexec_file = bin_dir / "btrc_nonexec"
+            nonexec_file.write_text("data\n")
+            os.chmod(nonexec_file, 0o644)
+            sub_dir = bin_dir / "btrc_subdir"
+            sub_dir.mkdir()
+            os.chmod(sub_dir, 0o755)
+
+            pkg = td / "ExecPathApp"
+            pkg.mkdir()
+            (pkg / "package.btrd").write_text("package ExecPathApp;\ndependency Library.Core;\ndependency Library.System;\n")
+            (pkg / "Main.btrc").write_text(f"""
+import Library.System.Env;
+import Library.System.File;
+import Library.System.Process;
+
+void main() {{
+	// 1. findExecutable("sh") locates a real executable on PATH
+	string? shPath = Process.findExecutable("sh");
+	bool shOk = shPath != null && File.exists(shPath) && File.info(shPath).isFile && (File.info(shPath).mode & 0o111) != 0;
+	Console.print(shOk);
+
+	// 2. Direct path lookup checks regular file + executable bit, rejecting dirs, non-exec, empty, NUL, missing
+	string? directExec = Process.findExecutable("{exec_file}");
+	string? directNonExec = Process.findExecutable("{nonexec_file}");
+	string? directDir = Process.findExecutable("{sub_dir}");
+	string? missingExe = Process.findExecutable("btrc_definitely_missing_exe_99999");
+	string? emptyExe = Process.findExecutable("");
+	MemoryRange<u8> nulBytes = MemoryRange.allocate<u8>(4);
+	nulBytes[0] = 's';
+	nulBytes[1] = 'h';
+	nulBytes[2] = 0;
+	nulBytes[3] = 'x';
+	string? nulExe = Process.findExecutable(string.fromBytes(nulBytes, 4));
+	Console.print(directExec == "{exec_file}" && directNonExec == null && directDir == null && missingExe == null && emptyExe == null && nulExe == null);
+
+	// 3. PATH lookup honors custom bin_dir and skips non-executable / directory entries
+	string oldPath = Env.getOr("PATH", "/usr/bin:/bin");
+	Env.set("PATH", "{bin_dir}:" + oldPath);
+	string? foundCustom = Process.findExecutable("btrc_custom_tool");
+	string? skippedNonExec = Process.findExecutable("btrc_nonexec");
+	string? skippedDir = Process.findExecutable("btrc_subdir");
+	Console.print(foundCustom == "{exec_file}" && skippedNonExec == null && skippedDir == null);
+
+	// 4. Process.executablePath() returns the actual compiled test binary path!
+	Console.print(Process.executablePath());
+}}
+""")
+            res = build(pkg, self._store, jobs=4)
+            self.assertEqual(res.diagnostics, [], res.diagnostics)
+            proc = subprocess.run([res.executable], check=True, capture_output=True, text=True, timeout=30)
+            lines = proc.stdout.splitlines()
+            self.assertEqual(lines[:3], ["true", "true", "true"])
+            self.assertEqual(os.path.realpath(lines[3]), os.path.realpath(res.executable))
+
+    def test_mapped_file_normal_empty_errors_and_closes_e0141(self):
+        with tempfile.TemporaryDirectory(prefix="btrc-mmap-") as raw:
+            td = Path(raw)
+            data_path = td / "payload.bin"
+            # Multi-page payload (20 KiB) so non-zero offsets cross page boundaries cleanly
+            payload = bytes((i * 73 + 19) & 0xFF for i in range(20480))
+            data_path.write_bytes(payload)
+            empty_path = td / "empty.bin"
+            empty_path.write_bytes(b"")
+            missing_path = td / "does_not_exist.bin"
+            sub_dir = td / "dir_entry"
+            sub_dir.mkdir()
+
+            lines = self._run(["Library.Core", "Library.System"], f"""
+import Library.System.Error;
+import Library.System.MappedFile;
+
+void main() {{
+	// 1. Multi-page MappedFile open, length, readSlice, copyInto, readByteAt, bounds, close & post-close guard
+	MappedFile mf = MappedFile.openReadOnly("{data_path}");
+	bool normalOk = false;
+	try {{
+		MemoryRange<u8> head = mf.readSlice(0, 16);
+		MemoryRange<u8> mid = mf.readSlice(8193, 64);
+		MemoryRange<u8> tail = mf.readSlice(20464, 16);
+		MemoryRange<u8> emptySlice = mf.readSlice(20480, 0);
+		MemoryRange<u8> dst = MemoryRange.allocate<u8>(40);
+		mf.copyInto(12287, dst, 4, 32);
+
+		bool bytesMatch = mf.length == 20480 && !mf.isClosed && emptySlice.isEmpty;
+		for (i64 i = 0; i < 16; i += 1) {{
+			if (head[i] != u8((i * 73 + 19) & 0xFF)) {{ bytesMatch = false; }}
+			if (tail[i] != u8(((20464 + i) * 73 + 19) & 0xFF)) {{ bytesMatch = false; }}
+		}}
+		for (i64 i = 0; i < 64; i += 1) {{
+			if (mid[i] != u8(((8193 + i) * 73 + 19) & 0xFF)) {{ bytesMatch = false; }}
+		}}
+		for (i64 i = 0; i < 32; i += 1) {{
+			if (dst[4 + i] != u8(((12287 + i) * 73 + 19) & 0xFF)) {{ bytesMatch = false; }}
+		}}
+		i64 lastIdx = 20479;
+		bool singleByteOk = mf.readByteAt(0) == u8(19) && mf.readByteAt(lastIdx) == u8((lastIdx * 73 + 19) & 0xFF);
+		bool oobRejected = false;
+		try {{ mf.readSlice(20470, 20); }} catch (IndexError e) {{ oobRejected = true; }}
+		bool oobByteRejected = false;
+		try {{ mf.readByteAt(20480); }} catch (IndexError e) {{ oobByteRejected = true; }}
+		normalOk = bytesMatch && singleByteOk && oobRejected && oobByteRejected;
+	}} finally {{
+		mf.close();
+	}}
+	Console.print(normalOk);
+
+	// 2. 0-byte file opens safely without EINVAL from mmap(len=0)
+	MappedFile zf = MappedFile.openReadOnly("{empty_path}");
+	bool zeroOk = false;
+	try {{
+		MemoryRange<u8> zs = zf.readSlice(0, 0);
+		MemoryRange<u8> zbuf = MemoryRange.allocate<u8>(4);
+		zf.copyInto(0, zbuf, 0, 0);
+		bool zOob = false;
+		try {{ zf.readByteAt(0); }} catch (IndexError e) {{ zOob = true; }}
+		zeroOk = zf.length == 0 && !zf.isClosed && zs.isEmpty && zOob;
+	}} finally {{
+		zf.close();
+	}}
+	Console.print(zeroOk);
+
+	// 3. Missing file throws NotFound and directory throws IsDirectory
+	bool missingOk = false;
+	try {{
+		MappedFile bad = MappedFile.openReadOnly("{missing_path}");
+		bad.close();
+	}} catch (SystemError e) {{
+		missingOk = e.kind == SystemErrorKind.NotFound;
+	}}
+	bool dirOk = false;
+	try {{
+		MappedFile badDir = MappedFile.openReadOnly("{sub_dir}");
+		badDir.close();
+	}} catch (SystemError e) {{
+		dirOk = e.kind == SystemErrorKind.IsDirectory;
+	}}
+	Console.print(missingOk && dirOk);
+}}
+""")
+            self.assertEqual(lines, ["true", "true", "true"])
+
+            # 4. @closes E0141 enforcement when a MappedFile is never closed
+            leak_pkg = td / "MappedLeakApp"
+            leak_pkg.mkdir()
+            (leak_pkg / "package.btrd").write_text("package MappedLeakApp;\ndependency Library.Core;\ndependency Library.System;\n")
+            (leak_pkg / "Main.btrc").write_text(
+                "import Library.System.MappedFile;\n\n"
+                f"void main() {{\n\tMappedFile mf = MappedFile.openReadOnly(\"{data_path}\");\n\tConsole.print(mf.length);\n}}\n"
+            )
+            leak_res = build(leak_pkg, self._store, jobs=2, check_only=True)
+            self.assertTrue(any("E0141" in d for d in leak_res.diagnostics), leak_res.diagnostics)
+
+            # 4b. @closes E0141 enforcement on use-after-close
+            uac_pkg = td / "MappedUseAfterCloseApp"
+            uac_pkg.mkdir()
+            (uac_pkg / "package.btrd").write_text("package MappedUseAfterCloseApp;\ndependency Library.Core;\ndependency Library.System;\n")
+            (uac_pkg / "Main.btrc").write_text(
+                "import Library.System.MappedFile;\n\n"
+                f"void main() {{\n\tMappedFile mf = MappedFile.openReadOnly(\"{data_path}\");\n\tmf.close();\n\tConsole.print(mf.readByteAt(0));\n}}\n"
+            )
+            uac_res = build(uac_pkg, self._store, jobs=2, check_only=True)
+            self.assertTrue(any("E0141" in d for d in uac_res.diagnostics), uac_res.diagnostics)
+
+            # 5. Portable MappedFile + Error compile cleanly on Windows and Web targets
+            port_pkg = td / "MappedCrossApp"
+            port_pkg.mkdir()
+            (port_pkg / "package.btrd").write_text("package MappedCrossApp;\ndependency Library.Core;\ndependency Library.System;\n")
+            (port_pkg / "Main.btrc").write_text(
+                "import Library.System.Error;\n"
+                "import Library.System.MappedFile;\n\n"
+                "void main() {\n"
+                "\ttry {\n"
+                "\t\tMappedFile mf = MappedFile.openReadOnly(\"demo.bin\");\n"
+                "\t\ttry { Console.print(mf.length); } finally { mf.close(); }\n"
+                "\t} catch (SystemError e) {\n"
+                "\t\tConsole.print(e.kind == SystemErrorKind.Unsupported);\n"
+                "\t}\n"
+                "}\n"
+            )
+            for tgt in ("ios", "ipados", "windows", "web"):
+                with self.subTest(mapped_target=tgt):
+                    r = build(port_pkg, td / f"store_mf_{tgt}", target=tgt, jobs=2, check_only=True)
+                    self.assertEqual(r.diagnostics, [], r.diagnostics)
 
 
 if __name__ == "__main__":

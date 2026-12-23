@@ -1,0 +1,8 @@
+//! Linux and Android current executable path lookup via `readlink("/proc/self/exe")`.
+
+import Library.System.File;
+
+/// Returns the current executable path on Linux and Android via `/proc/self/exe`.
+string linuxExecutablePath() {
+	return File.readLink("/proc/self/exe");
+}

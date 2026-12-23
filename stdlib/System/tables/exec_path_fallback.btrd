@@ -1,0 +1,4 @@
+//! Thin fallback executable path dispatch shim (`ProcessExecFallback`).
+
+@render("file", body = "//! Generated fallback executable path dispatch shim. Do not edit.\n\nimport Library.System.ProcessExecFallback;\n\nstring currentExecutablePath() {{\n\treturn fallbackExecutablePath();\n}}\n")
+render file;

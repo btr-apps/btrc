@@ -454,6 +454,128 @@ void main() {{
 """)
             self.assertEqual(lines, ["true", "true", "true", "true", "true", "true", "true", "true"])
 
+    @unittest.skipUnless(sys.platform == "darwin" and not _in_sandbox(), "live macOS Metal GPU required")
+    def test_live_metal_simultaneous_buffer0_and_texture0_bind_slots(self):
+        """Verifies Metal compute binds [[buffer(0)]], [[texture(0)]], and [[texture(1)]] simultaneously."""
+        tint_msl = json.dumps(
+            "#include <metal_stdlib>\n"
+            "using namespace metal;\n"
+            "kernel void tintCopy(\n"
+            "    texture2d<float, access::read> src [[texture(0)]],\n"
+            "    texture2d<float, access::write> dst [[texture(1)]],\n"
+            "    constant float4& params [[buffer(0)]],\n"
+            "    uint2 gid [[thread_position_in_grid]]) {\n"
+            "    if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) { return; }\n"
+            "    float4 c = src.read(gid);\n"
+            "    dst.write(clamp(c * params, 0.0f, 1.0f), gid);\n"
+            "}\n"
+        )
+        lines = self._run_prog(f"""
+import Library.Core.Bytes.CodecOps;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Formats;
+import Library.GPU.MetalBackend;
+import Library.GPU.PipelineState;
+
+void main() {{
+	MetalGpuBackend metal = MetalGpuBackend.create();
+	GpuDevice dev = GpuDevice.create(metal, metal.adapterInfo());
+	try {{
+		// Default maxBindGroups raised to 16 while preserving customLimits overrides.
+		GpuLimits customLim = GpuLimits(maxBindGroups = 4);
+		GpuAdapterInfo customInfo = metal.adapterInfo(customLim);
+		bool limitsOk = dev.limits.maxBindGroups == 16 && customInfo.limits.maxBindGroups == 4;
+
+		metal.loadLibrary({tint_msl});
+		GpuComputePipeline pipe = dev.createComputePipeline("tintCopy", 4, 4, 1, "tint");
+		try {{
+			GpuTexture srcTex = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_RENDER_TARGET, 1, 1, "src");
+			try {{
+				GpuTexture dstTex = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_RENDER_TARGET, 1, 1, "dst");
+				try {{
+					GpuBuffer paramsBuf = dev.createBuffer(16, BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST, 16, "params");
+					try {{
+						// Scale RGBA (0.8, 0.4, 1.0, 1.0) by (0.5, 1.0, 0.25, 1.0) => (0.4, 0.4, 0.25, 1.0) => ~(102, 102, 64, 255)
+						MemoryRange<u8> pBytes = MemoryRange.allocate<u8>(16);
+						CodecOps.writeF32LE(pBytes, 0, 0.5);
+						CodecOps.writeF32LE(pBytes, 4, 1.0);
+						CodecOps.writeF32LE(pBytes, 8, 0.25);
+						CodecOps.writeF32LE(pBytes, 12, 1.0);
+						paramsBuf.writeBytes(0, pBytes);
+
+						// 1. GpuCommandEncoder compute pass binding BOTH [[texture(0)]] AND [[buffer(0)]] (plus [[texture(1)]])!
+						GpuCommandEncoder enc = dev.createCommandEncoder("coexist-slots");
+						enc.beginRenderPass(srcTex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.8, 0.4, 1.0, 1.0);
+						enc.endRenderPass();
+						enc.beginComputePass();
+						enc.setComputePipeline(pipe.id);
+						enc.setBindGroup(0, srcTex.id);
+						enc.setBindGroup(1, dstTex.id);
+						enc.setBindGroup(0, paramsBuf.id);
+						enc.dispatch(2, 2, 1);
+						enc.endComputePass();
+						dev.queue.submit(enc.finish());
+
+						MemoryRange<u8> out0 = dstTex.readMipBytes(0, 0);
+						i64 pitch = dstTex.mipRowPitch(0);
+						i64 lastOff = 7 * pitch + 7 * 4;
+						bool encOk = out0[0] >= 101 && out0[0] <= 103
+							&& out0[1] >= 101 && out0[1] <= 103
+							&& out0[2] >= 63 && out0[2] <= 65
+							&& out0[3] == 255
+							&& out0[lastOff] >= 101 && out0[lastOff] <= 103
+							&& out0[lastOff + 2] >= 63 && out0[lastOff + 2] <= 65;
+
+						// 2. Direct dispatchComputeResources binding bufferIds=[paramsBuf.id] and textureIds=[srcTex.id, dstTex.id]
+						CodecOps.writeF32LE(pBytes, 0, 0.25);
+						CodecOps.writeF32LE(pBytes, 4, 0.5);
+						CodecOps.writeF32LE(pBytes, 8, 0.75);
+						CodecOps.writeF32LE(pBytes, 12, 1.0);
+						paramsBuf.writeBytes(0, pBytes);
+						metal.dispatchComputeResources(pipe.id, [paramsBuf.id], [srcTex.id, dstTex.id], 8, 8, 1, 4, 4, 1);
+						MemoryRange<u8> out1 = dstTex.readMipBytes(0, 0);
+						// (0.8*0.25=0.2 -> 51, 0.4*0.5=0.2 -> 51, 1.0*0.75=0.75 -> 191, 1.0 -> 255)
+						bool directOk = out1[0] >= 50 && out1[0] <= 52
+							&& out1[1] >= 50 && out1[1] <= 52
+							&& out1[2] >= 190 && out1[2] <= 192
+							&& out1[3] == 255;
+
+						// 3. Passing a texture ID in bufferIds to dispatchComputeResources must throw StateError,
+						//    and invalid dimensions must report dispatchComputeResources in InvalidArgumentError
+						bool wrongKindRejected = false;
+						try {{
+							metal.dispatchComputeResources(pipe.id, [srcTex.id], [dstTex.id], 8, 8, 1);
+						}} catch (StateError e) {{
+							wrongKindRejected = true;
+						}}
+						bool opNameOk = false;
+						try {{
+							metal.dispatchComputeResources(pipe.id, [], [], 0, 1, 1);
+						}} catch (InvalidArgumentError e) {{
+							opNameOk = e.message().contains("dispatchComputeResources");
+						}}
+
+						Console.print(limitsOk && encOk && directOk && wrongKindRejected && opNameOk);
+					}} finally {{
+						paramsBuf.close();
+					}}
+				}} finally {{
+					dstTex.close();
+				}}
+			}} finally {{
+				srcTex.close();
+			}}
+		}} finally {{
+			pipe.close();
+		}}
+	}} finally {{
+		dev.close();
+	}}
+}}
+""")
+        self.assertEqual(lines, ["true"])
+
 
 if __name__ == "__main__":
     unittest.main()

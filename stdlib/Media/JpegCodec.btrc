@@ -1,16 +1,19 @@
-//! JpegCodec: pure-btrc ISO/IEC 10918-1 Baseline DCT (`SOF0`) JPEG encoder and decoder.
+//! JpegCodec: pure-btrc ISO/IEC 10918-1 Baseline (`SOF0`) & Progressive (`SOF2`) JPEG codec with APP1 EXIF & APP2 ICC passthrough.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
-import Library.Media.{ColorTables, Image, ImageHeaders, JpegBits, JpegDct, JpegTables, PixelTables};
+import Library.Media.{ColorTables, Image, ImageHeaders, JpegBits, JpegDct, JpegProgressive, JpegTables, PixelTables};
 
 const u8 JPEG_SOI = 0xD8;
 const u8 JPEG_EOI = 0xD9;
 const u8 JPEG_SOF0 = 0xC0;
+const u8 JPEG_SOF2 = 0xC2;
 const u8 JPEG_DHT = 0xC4;
 const u8 JPEG_DQT = 0xDB;
 const u8 JPEG_DRI = 0xDD;
 const u8 JPEG_SOS = 0xDA;
 const u8 JPEG_APP0 = 0xE0;
+const u8 JPEG_APP1 = 0xE1;
+const u8 JPEG_APP2 = 0xE2;
 const u8 JPEG_APP15 = 0xEF;
 const u8 JPEG_COM = 0xFE;
 const u8 JPEG_RST0 = 0xD0;
@@ -39,28 +42,42 @@ const i32 JPEG_MAX_AC_CAT = 10;
 const i64 JPEG_ZRL_RUN = 16;
 const u8 JPEG_SPECTRAL_END = 63;
 const u8 JPEG_RST_MASK = 7;
-const u8 JPEG_ALPHA_OPAQUE = 255;
+const i64 JPEG_MAX_SEGMENT_PAYLOAD = 65533;
+const i64 JPEG_EXIF_HEADER_LEN = 6;
+const i64 JPEG_ICC_ID_LEN = 12;
+const i64 JPEG_ICC_HEADER_LEN = 14;
+const i64 JPEG_ICC_MAX_CHUNK_BYTES = 65519;
+const i64 JPEG_ICC_MAX_CHUNKS = 255;
+const i64 JPEG_MAX_ICC_BYTES = 16707345;
 
-/// SOF0 + SOS component descriptor for baseline decoding.
-class JpegComponent {
-	u8 id;
-	i32 hSamp;
-	i32 vSamp;
-	i32 quantId;
-	i32 dcTableId = 0;
-	i32 acTableId = 0;
-	i64 dcPred = 0;
+/// Optional JPEG metadata segments extracted from `APP1` (`Exif\0\0`) and multi-chunk `APP2` (`ICC_PROFILE\0`).
+public class JpegMetadata {
+	MemoryRange<u8>? exifBytes;
+	MemoryRange<u8>? iccBytes;
 
-	JpegComponent(u8 id, i32 hSamp, i32 vSamp, i32 quantId) {
-		self.id = id;
-		self.hSamp = hSamp;
-		self.vSamp = vSamp;
-		self.quantId = quantId;
+	/// Creates a `JpegMetadata` container holding optional raw TIFF EXIF bytes and ICC profile bytes.
+	public JpegMetadata(MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
+		self.exifBytes = exifPayload;
+		self.iccBytes = iccProfile;
 	}
+
+	/// Raw TIFF/EXIF payload extracted from `APP1` (`Exif\0\0`) without the 6-byte `Exif\0\0` prefix, or `null` if absent.
+	@inline @realtime public MemoryRange<u8>? exifPayload { get => self.exifBytes; }
+
+	/// Reassembled ICC color profile extracted from `APP2` (`ICC_PROFILE\0`) segments, or `null` if absent.
+	@inline @realtime public MemoryRange<u8>? iccProfile { get => self.iccBytes; }
 }
 
-/// Pure-btrc ISO/IEC 10918-1 Baseline DCT (`SOF0`) JPEG encoder and decoder.
+/// Pure-btrc ISO/IEC 10918-1 Baseline (`SOF0`) and Progressive (`SOF2`) JPEG encoder and decoder.
 public class JpegCodec {
+	private static bool hasExifPrefix(MemoryRange<u8> bytes, i64 offset, i64 length) {
+		return length >= JPEG_EXIF_HEADER_LEN && bytes[offset] == 'E' && bytes[offset + 1] == 'x' && bytes[offset + 2] == 'i' && bytes[offset + 3] == 'f' && bytes[offset + 4] == 0 && bytes[offset + 5] == 0;
+	}
+
+	private static bool hasIccPrefix(MemoryRange<u8> bytes, i64 offset, i64 length) {
+		return length >= JPEG_ICC_HEADER_LEN && bytes[offset] == 'I' && bytes[offset + 1] == 'C' && bytes[offset + 2] == 'C' && bytes[offset + 3] == '_' && bytes[offset + 4] == 'P' && bytes[offset + 5] == 'R' && bytes[offset + 6] == 'O' && bytes[offset + 7] == 'F' && bytes[offset + 8] == 'I' && bytes[offset + 9] == 'L' && bytes[offset + 10] == 'E' && bytes[offset + 11] == 0;
+	}
+
 	private static void writeMarker(ByteBuffer out, u8 code) {
 		out.writeU8(JPEG_MARKER_PREFIX);
 		out.writeU8(code);
@@ -69,6 +86,50 @@ public class JpegCodec {
 	private static void writeApp0Jfif(ByteBuffer out) {
 		JpegJfifApp0Header app0 = JpegJfifApp0Header(0xFFE0, 16, 0x4A464946, 0, 1, 1, 0, 1, 1, 0, 0);
 		out.writeBytes(app0.encode());
+	}
+
+	private static void writeApp1Exif(ByteBuffer out, MemoryRange<u8> exifPayload) {
+		if (exifPayload.isEmpty) {
+			return;
+		}
+		bool prefixed = JpegCodec.hasExifPrefix(exifPayload, 0, exifPayload.length);
+		i64 payloadLen = prefixed ? exifPayload.length : (JPEG_EXIF_HEADER_LEN + exifPayload.length);
+		if (payloadLen > JPEG_MAX_SEGMENT_PAYLOAD) {
+			throw InvalidArgumentError("JpegCodec.encode EXIF payload exceeds 65533-byte JPEG APP1 segment limit");
+		}
+		JpegCodec.writeMarker(out, JPEG_APP1);
+		out.writeU16BE(u16(2 + payloadLen));
+		if (!prefixed) {
+			out.writeU8('E');
+			out.writeU8('x');
+			out.writeU8('i');
+			out.writeU8('f');
+			out.writeU8(0);
+			out.writeU8(0);
+		}
+		out.writeBytes(exifPayload);
+	}
+
+	private static void writeApp2Icc(ByteBuffer out, MemoryRange<u8> iccProfile) {
+		if (iccProfile.isEmpty) {
+			return;
+		}
+		i64 totalChunks = (iccProfile.length + JPEG_ICC_MAX_CHUNK_BYTES - 1) / JPEG_ICC_MAX_CHUNK_BYTES;
+		if (totalChunks > JPEG_ICC_MAX_CHUNKS) {
+			throw InvalidArgumentError("JpegCodec.encode ICC profile exceeds 255-chunk JPEG APP2 limit");
+		}
+		MemoryRange<u8> iccId = "ICC_PROFILE".toBytes();
+		for (i64 chunkIdx = 0; chunkIdx < totalChunks; chunkIdx += 1) {
+			i64 off = chunkIdx * JPEG_ICC_MAX_CHUNK_BYTES;
+			i64 chunkLen = Math.min(JPEG_ICC_MAX_CHUNK_BYTES, iccProfile.length - off);
+			JpegCodec.writeMarker(out, JPEG_APP2);
+			out.writeU16BE(u16(2 + JPEG_ICC_HEADER_LEN + chunkLen));
+			out.writeBytes(iccId);
+			out.writeU8(0);
+			out.writeU8(u8(chunkIdx + 1));
+			out.writeU8(u8(totalChunks));
+			out.writeBytes(iccProfile.slice(off, chunkLen));
+		}
 	}
 
 	private static void writeDqt(ByteBuffer out, u8 tableId, MemoryRange<i32> quantNat) {
@@ -135,8 +196,9 @@ public class JpegCodec {
 
 	/// Encodes `img` into an ISO/IEC 10918-1 Baseline DCT (`SOF0`) JFIF byte stream (`quality` in `1..100`).
 	/// `Gray8` images encode as 1-component grayscale; color images encode as 3-component BT.601 YCbCr
-	/// (`4:4:4` by default, or `4:2:0` when `subsample420` is `true`).
-	public static MemoryRange<u8> encode(ImageBuffer img, i64 quality = 85, bool subsample420 = false) {
+	/// (`4:4:4` by default, or `4:2:0` when `subsample420` is `true`). Optional `exifPayload` (`APP1`)
+	/// and `iccProfile` (chunked `APP2`) segments are emitted immediately after `APP0` JFIF.
+	public static MemoryRange<u8> encode(ImageBuffer img, i64 quality = 85, bool subsample420 = false, MemoryRange<u8>? exifPayload = null, MemoryRange<u8>? iccProfile = null) {
 		if (quality < JPEG_MIN_QUALITY || quality > JPEG_MAX_QUALITY) {
 			throw InvalidArgumentError("JpegCodec.encode quality must be between 1 and 100");
 		}
@@ -144,6 +206,17 @@ public class JpegCodec {
 		i64 h = img.height;
 		if (w <= 0 || h <= 0 || w > JPEG_MAX_DIM || h > JPEG_MAX_DIM) {
 			throw InvalidArgumentError("JpegCodec.encode dimensions must be in 1..65535");
+		}
+		if (exifPayload != null && !exifPayload.isEmpty) {
+			i64 exifLen = JpegCodec.hasExifPrefix(exifPayload, 0, exifPayload.length) ? exifPayload.length : (JPEG_EXIF_HEADER_LEN + exifPayload.length);
+			if (exifLen > JPEG_MAX_SEGMENT_PAYLOAD) {
+				throw InvalidArgumentError("JpegCodec.encode EXIF payload exceeds 65533-byte JPEG APP1 segment limit");
+			}
+		}
+		if (iccProfile != null && !iccProfile.isEmpty) {
+			if (iccProfile.length > JPEG_MAX_ICC_BYTES) {
+				throw InvalidArgumentError("JpegCodec.encode ICC profile exceeds 255-chunk JPEG APP2 limit");
+			}
 		}
 
 		bool isGray = img.format == PixelFormat.Gray8;
@@ -159,10 +232,17 @@ public class JpegCodec {
 		JpegHuffEncTable acC = JpegHuffEncTable(acCBits, acCVals);
 		JpegDctKernel dct = JpegDctKernel();
 
-		i64 initialCap = Math.min(JPEG_INITIAL_HEADER_BYTES + (w * h) / 2, JPEG_MAX_INITIAL_OUT_BYTES);
+		i64 metaCap = (exifPayload != null ? exifPayload.length : 0) + (iccProfile != null ? iccProfile.length : 0);
+		i64 initialCap = Math.min(JPEG_INITIAL_HEADER_BYTES + metaCap + (w * h) / 2, JPEG_MAX_INITIAL_OUT_BYTES);
 		ByteBuffer out = ByteBuffer(initialCap);
 		JpegCodec.writeMarker(out, JPEG_SOI);
 		JpegCodec.writeApp0Jfif(out);
+		if (exifPayload != null) {
+			JpegCodec.writeApp1Exif(out, exifPayload);
+		}
+		if (iccProfile != null) {
+			JpegCodec.writeApp2Icc(out, iccProfile);
+		}
 		JpegCodec.writeDqt(out, 0, qY);
 		if (!isGray) {
 			JpegCodec.writeDqt(out, 1, qC);
@@ -435,10 +515,35 @@ public class JpegCodec {
 		return dc;
 	}
 
-	/// Decodes a Baseline DCT (`SOF0`) JPEG byte stream into an `RGBA8` `ImageBuffer`.
-	/// Supports 1-component grayscale and 3-component YCbCr (`4:4:4`, `4:2:2`, `4:2:0`, `4:4:0`),
-	/// 8-bit/16-bit DQT tables, dynamic DHT tables, and DRI restart intervals.
+	private static MemoryRange<u8>? assembleIccProfile(Map<i64, MemoryRange<u8>> chunks, i64 expectedTotal, i64 totalBytes) {
+		if (expectedTotal <= 0) {
+			return null;
+		}
+		if (chunks.length != expectedTotal) {
+			throw FormatError("JPEG: incomplete multi-chunk APP2 ICC_PROFILE");
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(totalBytes);
+		i64 off = 0;
+		for (i64 seq = 1; seq <= expectedTotal; seq += 1) {
+			MemoryRange<u8>? part = chunks[seq];
+			if (part == null) {
+				throw FormatError("JPEG: missing sequence chunk in APP2 ICC_PROFILE");
+			}
+			out.copyRange(off, part, 0, part.length);
+			off += part.length;
+		}
+		return out;
+	}
+
+	/// Decodes a Baseline (`SOF0`) or Progressive (`SOF2`) JPEG byte stream into an `RGBA8` `ImageBuffer`.
 	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_BYTES) {
+		var (img, _) = JpegCodec.decodeWithMetadata(bytes, maxBytes);
+		return img;
+	}
+
+	/// Decodes a Baseline (`SOF0`) or Progressive (`SOF2`) JPEG byte stream into `(ImageBuffer, JpegMetadata)`,
+	/// preserving `APP1` EXIF and reassembled multi-chunk `APP2` ICC profile payloads.
+	public static (ImageBuffer, JpegMetadata) decodeWithMetadata(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_BYTES) {
 		if (bytes.length < 4 || bytes[0] != JPEG_MARKER_PREFIX || bytes[1] != JPEG_SOI) {
 			throw FormatError("JPEG: missing SOI marker (0xFF 0xD8)");
 		}
@@ -446,26 +551,37 @@ public class JpegCodec {
 		Map<i32, JpegHuffDecTable> dcTables = Map<i32, JpegHuffDecTable>();
 		Map<i32, JpegHuffDecTable> acTables = Map<i32, JpegHuffDecTable>();
 		Vector<JpegComponent> comps = Vector<JpegComponent>();
+		MemoryRange<u8>? exifPayload = null;
+		Map<i64, MemoryRange<u8>> iccChunks = Map<i64, MemoryRange<u8>>();
+		i64 iccExpectedTotal = 0;
+		i64 iccTotalBytes = 0;
+		JpegProgressiveState? progState = null;
 		bool hasSof = false;
+		bool isProgressive = false;
 		i64 width = 0;
 		i64 height = 0;
 		i32 maxH = 1;
 		i32 maxV = 1;
 		i64 restartInterval = 0;
 		i64 pos = 2;
+		u8 preReadMarker = 0;
 
-		while (pos < bytes.length) {
-			if (bytes[pos] != JPEG_MARKER_PREFIX) {
-				throw FormatError("JPEG: expected 0xFF marker prefix");
-			}
-			while (pos < bytes.length && bytes[pos] == JPEG_MARKER_PREFIX) {
+		while (preReadMarker != 0 || pos < bytes.length) {
+			u8 marker = preReadMarker;
+			preReadMarker = 0;
+			if (marker == 0) {
+				if (bytes[pos] != JPEG_MARKER_PREFIX) {
+					throw FormatError("JPEG: expected 0xFF marker prefix");
+				}
+				while (pos < bytes.length && bytes[pos] == JPEG_MARKER_PREFIX) {
+					pos += 1;
+				}
+				if (pos >= bytes.length) {
+					throw FormatError("JPEG: truncated marker code");
+				}
+				marker = bytes[pos];
 				pos += 1;
 			}
-			if (pos >= bytes.length) {
-				throw FormatError("JPEG: truncated marker code");
-			}
-			u8 marker = bytes[pos];
-			pos += 1;
 
 			if (marker == 0x00) {
 				throw FormatError("JPEG: unexpected 0x00 byte after 0xFF marker prefix");
@@ -474,6 +590,11 @@ public class JpegCodec {
 				throw FormatError("JPEG: duplicate SOI marker inside stream");
 			}
 			if (marker == JPEG_EOI) {
+				if (progState != null) {
+					ImageBuffer progImg = progState.render(quantTables);
+					MemoryRange<u8>? icc = JpegCodec.assembleIccProfile(iccChunks, iccExpectedTotal, iccTotalBytes);
+					return (progImg, JpegMetadata(exifPayload, icc));
+				}
 				throw FormatError("JPEG: reached EOI before SOS image scan");
 			}
 			if (marker == JPEG_TEM || (marker >= JPEG_RST0 && marker <= JPEG_RST7)) {
@@ -484,6 +605,7 @@ public class JpegCodec {
 			i64 segLen = JpegCodec.readSegmentLength(bytes, pos);
 			i64 payloadStart = pos + 2;
 			i64 payloadEnd = pos + segLen;
+			i64 payloadLen = payloadEnd - payloadStart;
 			pos = payloadEnd;
 
 			if (marker == JPEG_DQT) {
@@ -495,25 +617,25 @@ public class JpegCodec {
 					throw FormatError("JPEG: invalid DRI segment length");
 				}
 				restartInterval = i64(CodecOps.readU16BE(bytes, payloadStart));
-			} else if (marker == JPEG_SOF0) {
+			} else if (marker == JPEG_SOF0 || marker == JPEG_SOF2) {
 				if (hasSof) {
-					throw FormatError("JPEG: duplicate SOF0 frame header");
+					throw FormatError("JPEG: duplicate SOF frame header");
 				}
 				if (segLen < JpegSof0Header.byteSize()) {
-					throw FormatError("JPEG: truncated SOF0 header");
+					throw FormatError("JPEG: truncated SOF header");
 				}
 				JpegSof0Header sof = JpegSof0Header.decode(bytes, segStart);
 				height = i64(sof.height);
 				width = i64(sof.width);
 				i64 numComps = i64(sof.componentCount);
 				if (width <= 0 || height <= 0) {
-					throw FormatError("JPEG: SOF0 width and height must be positive");
+					throw FormatError("JPEG: SOF width and height must be positive");
 				}
 				if (numComps != 1 && numComps != 3) {
 					throw FormatError("JPEG: only 1-component grayscale and 3-component YCbCr are supported");
 				}
 				if (segLen != JpegSof0Header.byteSize() + numComps * JpegSofComponent.byteSize()) {
-					throw FormatError("JPEG: SOF0 length does not match component count");
+					throw FormatError("JPEG: SOF length does not match component count");
 				}
 				ImageBuffer.checkedByteSize(width, height, 4, maxBytes);
 				i64 totalBlocksPerMcu = 0;
@@ -528,11 +650,11 @@ public class JpegCodec {
 						throw FormatError("JPEG: invalid component sampling factors");
 					}
 					if (qId >= i32(JPEG_MAX_TABLE_SLOTS)) {
-						throw FormatError("JPEG: invalid SOF0 quantization table selector");
+						throw FormatError("JPEG: invalid SOF quantization table selector");
 					}
 					for existing in comps {
 						if (existing.id == cid) {
-							throw FormatError("JPEG: duplicate component ID in SOF0");
+							throw FormatError("JPEG: duplicate component ID in SOF");
 						}
 					}
 					maxH = Math.max(maxH, hSamp);
@@ -549,18 +671,25 @@ public class JpegCodec {
 					throw FormatError("JPEG: MCU block count exceeds ISO/IEC 10918-1 limit (10)");
 				}
 				hasSof = true;
-			} else if ((marker >= 0xC1 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7) || (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF)) {
-				throw FormatError("JPEG: unsupported SOF marker (only baseline DCT SOF0 is supported)");
+				isProgressive = marker == JPEG_SOF2;
+				if (isProgressive) {
+					progState = JpegProgressiveState(width, height, maxH, maxV, comps, maxBytes);
+				}
+			} else if (marker == 0xC1 || marker == 0xC3 || (marker >= 0xC5 && marker <= 0xC7) || (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF)) {
+				throw FormatError("JPEG: unsupported SOF marker (only baseline SOF0 and progressive SOF2 are supported)");
 			} else if (marker == JPEG_SOS) {
 				if (!hasSof) {
-					throw FormatError("JPEG: encountered SOS before SOF0");
+					throw FormatError("JPEG: encountered SOS before SOF");
 				}
 				if (segLen < 6) {
 					throw FormatError("JPEG: truncated SOS header");
 				}
 				i64 ns = i64(bytes[payloadStart]);
-				if (ns != comps.length || segLen != 6 + 2 * ns) {
-					throw FormatError("JPEG: unsupported multi-scan or invalid SOS header length");
+				if (ns < 1 || ns > comps.length || segLen != 6 + 2 * ns) {
+					throw FormatError("JPEG: invalid SOS component count or length");
+				}
+				if (!isProgressive && ns != comps.length) {
+					throw FormatError("JPEG: unsupported multi-scan baseline SOS header");
 				}
 				Vector<i64> scanOrder = Vector<i64>(ns);
 				for (i64 i = 0; i < ns; i += 1) {
@@ -593,17 +722,57 @@ public class JpegCodec {
 				u8 ss = bytes[payloadStart + 1 + 2 * ns];
 				u8 se = bytes[payloadStart + 2 + 2 * ns];
 				u8 ahAl = bytes[payloadStart + 3 + 2 * ns];
-				if (ss != 0 || se != JPEG_SPECTRAL_END || ahAl != 0) {
-					throw FormatError("JPEG: invalid SOS spectral selection for baseline DCT");
-				}
-				for c in comps {
-					if (!quantTables.has(c.quantId) || !dcTables.has(c.dcTableId) || !acTables.has(c.acTableId)) {
-						throw FormatError("JPEG: SOS references undefined DQT or DHT table");
+				if (progState != null) {
+					i32 ah = i32((ahAl >> 4) & 0x0F);
+					i32 al = i32(ahAl & 0x0F);
+					var (nextMarker, nextPos) = progState.decodeScan(bytes, pos, restartInterval, scanOrder, i32(ss), i32(se), ah, al, dcTables, acTables);
+					pos = nextPos;
+					if (nextMarker == 0) {
+						throw FormatError("JPEG: truncated progressive stream missing EOI");
 					}
+					preReadMarker = nextMarker;
+				} else {
+					if (ss != 0 || se != JPEG_SPECTRAL_END || ahAl != 0) {
+						throw FormatError("JPEG: invalid SOS spectral selection for baseline DCT");
+					}
+					for c in comps {
+						if (!quantTables.has(c.quantId) || !dcTables.has(c.dcTableId) || !acTables.has(c.acTableId)) {
+							throw FormatError("JPEG: SOS references undefined DQT or DHT table");
+						}
+					}
+					ImageBuffer img = JpegCodec.decodeScan(bytes, pos, width, height, maxH, maxV, restartInterval, comps, scanOrder, quantTables, dcTables, acTables);
+					MemoryRange<u8>? icc = JpegCodec.assembleIccProfile(iccChunks, iccExpectedTotal, iccTotalBytes);
+					return (img, JpegMetadata(exifPayload, icc));
 				}
-				return JpegCodec.decodeScan(bytes, pos, width, height, maxH, maxV, restartInterval, comps, scanOrder, quantTables, dcTables, acTables);
+			} else if (marker == JPEG_APP1 && exifPayload == null && JpegCodec.hasExifPrefix(bytes, payloadStart, payloadLen)) {
+				i64 tiffLen = payloadLen - JPEG_EXIF_HEADER_LEN;
+				MemoryRange<u8> copy = MemoryRange.allocate<u8>(tiffLen);
+				copy.copyRange(0, bytes, payloadStart + JPEG_EXIF_HEADER_LEN, tiffLen);
+				exifPayload = copy;
+			} else if (marker == JPEG_APP2 && JpegCodec.hasIccPrefix(bytes, payloadStart, payloadLen)) {
+				i64 seqNo = i64(bytes[payloadStart + JPEG_ICC_ID_LEN]);
+				i64 totalChunks = i64(bytes[payloadStart + JPEG_ICC_ID_LEN + 1]);
+				if (totalChunks < 1 || seqNo < 1 || seqNo > totalChunks) {
+					throw FormatError("JPEG: invalid APP2 ICC_PROFILE chunk sequence header");
+				}
+				if (iccExpectedTotal == 0) {
+					iccExpectedTotal = totalChunks;
+				} else if (iccExpectedTotal != totalChunks) {
+					throw FormatError("JPEG: inconsistent APP2 ICC_PROFILE total chunk count");
+				}
+				if (iccChunks.has(seqNo)) {
+					throw FormatError("JPEG: duplicate APP2 ICC_PROFILE sequence chunk");
+				}
+				i64 chunkLen = payloadLen - JPEG_ICC_HEADER_LEN;
+				if (chunkLen > JPEG_MAX_ICC_BYTES - iccTotalBytes) {
+					throw OutOfMemory(iccTotalBytes + chunkLen);
+				}
+				MemoryRange<u8> chunk = MemoryRange.allocate<u8>(chunkLen);
+				chunk.copyRange(0, bytes, payloadStart + JPEG_ICC_HEADER_LEN, chunkLen);
+				iccChunks[seqNo] = chunk;
+				iccTotalBytes += chunkLen;
 			} else if ((marker >= JPEG_APP0 && marker <= JPEG_APP15) || marker == JPEG_COM) {
-				// Skip application metadata and comment segments.
+				// Skip other application metadata and comment segments.
 			} else {
 				// Skip unknown optional marker segments cleanly.
 			}
@@ -664,55 +833,7 @@ public class JpegCodec {
 					}
 				}
 
-				i64 baseX = mx * mcuW;
-				i64 baseY = my * mcuH;
-				i64 limY = Math.min(mcuH, height - baseY);
-				i64 limX = Math.min(mcuW, width - baseX);
-				if (comps.length == 1) {
-					MemoryRange<u8> yPlane = compPlanes[0];
-					for (i64 ly = 0; ly < limY; ly += 1) {
-						i64 rowOff = (baseY + ly) * width * 4;
-						i64 yRow = ly * JPEG_BLOCK_DIM;
-						for (i64 lx = 0; lx < limX; lx += 1) {
-							u8 yv = yPlane[yRow + lx];
-							i64 o = rowOff + (baseX + lx) * 4;
-							outBytes[o] = yv;
-							outBytes[o + 1] = yv;
-							outBytes[o + 2] = yv;
-							outBytes[o + 3] = JPEG_ALPHA_OPAQUE;
-						}
-					}
-				} else {
-					JpegComponent cY = comps[0];
-					JpegComponent cCb = comps[1];
-					JpegComponent cCr = comps[2];
-					MemoryRange<u8> pY = compPlanes[0];
-					MemoryRange<u8> pCb = compPlanes[1];
-					MemoryRange<u8> pCr = compPlanes[2];
-					i64 wY = i64(cY.hSamp) * JPEG_BLOCK_DIM;
-					i64 wCb = i64(cCb.hSamp) * JPEG_BLOCK_DIM;
-					i64 wCr = i64(cCr.hSamp) * JPEG_BLOCK_DIM;
-					for (i64 ly = 0; ly < limY; ly += 1) {
-						i64 rowOff = (baseY + ly) * width * 4;
-						i64 yy = (ly * i64(cY.vSamp)) / i64(maxV);
-						i64 cby = (ly * i64(cCb.vSamp)) / i64(maxV);
-						i64 cry = (ly * i64(cCr.vSamp)) / i64(maxV);
-						for (i64 lx = 0; lx < limX; lx += 1) {
-							i64 yx = (lx * i64(cY.hSamp)) / i64(maxH);
-							i64 cbx = (lx * i64(cCb.hSamp)) / i64(maxH);
-							i64 crx = (lx * i64(cCr.hSamp)) / i64(maxH);
-							u8 yv = pY[yy * wY + yx];
-							u8 cbv = pCb[cby * wCb + cbx];
-							u8 crv = pCr[cry * wCr + crx];
-							var (r, g, b) = jpegYCbCrToRgb(yv, cbv, crv);
-							i64 o = rowOff + (baseX + lx) * 4;
-							outBytes[o] = r;
-							outBytes[o + 1] = g;
-							outBytes[o + 2] = b;
-							outBytes[o + 3] = JPEG_ALPHA_OPAQUE;
-						}
-					}
-				}
+				writeMcuToRgba8(outBytes, width, height, mx * mcuW, my * mcuH, mcuW, mcuH, maxH, maxV, comps, compPlanes);
 				mcuIndex += 1;
 				if (mcuIndex >= totalMcus) {
 					break;

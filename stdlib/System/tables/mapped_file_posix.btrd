@@ -1,0 +1,33 @@
+//! Thin POSIX `MappedFile` dispatch shim (`MappedFilePosix`).
+
+@render("file",
+	body = "//! Generated POSIX MappedFile dispatch shim. Do not edit.\n\nimport Library.System.MappedFilePosix;\n\nclass MappedFileHandle {{\n{@fields}\n{@open}\n{@props}\n{@read_slice}\n{@copy_into}\n{@read_byte}\n{@close}\n}}\n")
+render file;
+
+@render("fields",
+	body = "\tprivate PosixMappedFile inner;\n\tMappedFileHandle(@closes PosixMappedFile inner) {{ self.inner = inner; }}")
+render fields;
+
+@render("open",
+	body = "\tstatic MappedFileHandle openReadOnly(string path) {{ return MappedFileHandle(PosixMappedFile.openReadOnly(path)); }}")
+render open;
+
+@render("props",
+	body = "\t@inline @realtime @range(min = 0) i64 length {{ get => self.inner.length; }}\n\t@inline @realtime bool isClosed {{ get => self.inner.isClosed; }}")
+render props;
+
+@render("read_slice",
+	body = "\tMemoryRange<u8> readSlice(i64 offset, i64 count) {{ return self.inner.readSlice(offset, count); }}")
+render read_slice;
+
+@render("copy_into",
+	body = "\tvoid copyInto(i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64? byteCount) {{ self.inner.copyInto(srcOffset, dst, dstOffset, byteCount); }}")
+render copy_into;
+
+@render("read_byte",
+	body = "\tu8 readByteAt(i64 index) {{ return self.inner.readByteAt(index); }}")
+render read_byte;
+
+@render("close",
+	body = "\t@closes @noThrow void close() {{ self.inner.close(); }}")
+render close;
