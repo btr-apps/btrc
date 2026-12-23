@@ -1,5 +1,6 @@
 //! UIAppDriver: `@closes` in-process JSON-RPC 2.0 and MCP server over `AF_UNIX` driving any `IUiDriverTarget`.
 
+import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
 import Library.Media.Image;
@@ -18,12 +19,6 @@ import Library.UI.TestingHooks;
 /// Default maximum JSON-RPC line payload accepted by `UIAppDriver` (`1 MiB`).
 public const i64 DRIVER_MAX_LINE_BYTES = 1048576;
 
-const i64 RPC_ERR_PARSE = -32700;
-const i64 RPC_ERR_INVALID_REQUEST = -32600;
-const i64 RPC_ERR_METHOD_NOT_FOUND = -32601;
-const i64 RPC_ERR_INVALID_PARAMS = -32602;
-const i64 RPC_ERR_INTERNAL = -32603;
-const i64 RPC_ERR_APP = -32001;
 const i32 DRIVER_IO_TIMEOUT_MS = 5000;
 const f64 DRIVER_MAX_RESIZE_DIM = 8192.0;
 
@@ -276,23 +271,25 @@ public class UIAppDriver {
 		JSONValue parsed = JSON.parse(rawJson);
 		Map<string, JSONValue>? obj = JSON.asObject(parsed);
 		if (obj == null) {
-			return UIAppDriver.errResponse(RPC_ERR_INTERNAL, "invalid MCP response from target", reqId);
+			return UIAppDriver.errResponse(MCP_ERR_INTERNAL, "invalid MCP response from target", reqId);
 		}
+		JSONValue? errVal = obj["error"];
+		bool hasError = errVal != null && !JSON.isNull(errVal);
 		JSONValue? okVal = obj["ok"];
-		bool ok = okVal != null && JSON.asBool(okVal) == true;
-		if (ok) {
+		bool isLegacyOk = okVal != null && JSON.asBool(okVal) == true;
+		bool isRpc2Ok = okVal == null && obj.has("result");
+		if (!hasError && (isRpc2Ok || isLegacyOk)) {
 			JSONValue resVal = obj["result"] || JSONValue.Null;
 			return UIAppDriver.okResponse(resVal, reqId);
 		}
-		i64 errCode = RPC_ERR_APP;
+		i64 errCode = MCP_ERR_CONFLICT;
 		string errMsg = "command failed";
-		JSONValue? errVal = obj["error"];
-		if (errVal != null) {
+		if (errVal != null && !JSON.isNull(errVal)) {
 			Map<string, JSONValue>? errObj = JSON.asObject(errVal);
 			if (errObj != null) {
 				JSONValue? cVal = errObj["code"];
 				if (cVal != null) {
-					errCode = JSON.asInt(cVal) || RPC_ERR_APP;
+					errCode = JSON.asInt(cVal) || MCP_ERR_CONFLICT;
 				}
 				JSONValue? mVal = errObj["message"];
 				if (mVal != null) {
@@ -369,7 +366,7 @@ public class UIAppDriver {
 		if (tag != null) {
 			u64? resolved = self.resolveTargetHandle(params, false);
 			if (resolved == null) {
-				return UIAppDriver.errResponse(RPC_ERR_INVALID_PARAMS, f"no node found with tag '{tag}'", reqId);
+				return UIAppDriver.errResponse(MCP_ERR_INVALID_PARAMS, f"no node found with tag '{tag}'", reqId);
 			}
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.Click(resolved));
 			Map<string, JSONValue> res = {"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(resolved))};
@@ -408,15 +405,6 @@ public class UIAppDriver {
 		return UIAppDriver.okResponse(JSONValue.Object(res), reqId);
 	}
 
-	@inline @realtime private static bool isJsonNull(JSONValue value) {
-		switch (value) {
-			case JSONValue.Null:
-				return true;
-			default:
-				return false;
-		}
-	}
-
 	private string handleCommand(Map<string, JSONValue> params, JSONValue? reqId) {
 		string? cmdId = UIAppDriver.optionalStringParam(params, "id") || UIAppDriver.optionalStringParam(params, "name");
 		if (cmdId == null || cmdId.isEmpty) {
@@ -426,7 +414,7 @@ public class UIAppDriver {
 		callParams["name"] = JSONValue.Text(cmdId);
 		JSONValue? args = params["arguments"] || params["args"];
 		if (args != null) {
-			if (UIAppDriver.isJsonNull(args)) {
+			if (JSON.isNull(args)) {
 				callParams["arguments"] = JSONValue.Object(Map<string, JSONValue>());
 			} else if (JSON.asObject(args) == null) {
 				throw InvalidArgumentError("command 'arguments' must be a JSON object");
@@ -511,33 +499,33 @@ public class UIAppDriver {
 	/// Dispatches one JSON-RPC 2.0 request line in-process and returns the compact JSON-RPC 2.0 response string.
 	public string handleJsonRpc(string requestLine) {
 		if (requestLine.length > self.maxLineBytes) {
-			return UIAppDriver.errResponse(RPC_ERR_INVALID_REQUEST, f"request exceeds maxLineBytes ({self.maxLineBytes})", null);
+			return UIAppDriver.errResponse(MCP_ERR_INVALID_REQUEST, f"request exceeds maxLineBytes ({self.maxLineBytes})", null);
 		}
 		JSONValue? parsed = null;
 		try {
 			parsed = JSON.parse(requestLine);
 		} catch (IError err) {
-			return UIAppDriver.errResponse(RPC_ERR_PARSE, err.message(), null);
+			return UIAppDriver.errResponse(MCP_ERR_PARSE, err.message(), null);
 		}
 		Map<string, JSONValue>? req = JSON.asObject(parsed);
 		if (req == null) {
-			return UIAppDriver.errResponse(RPC_ERR_INVALID_REQUEST, "JSON-RPC request must be a JSON object", null);
+			return UIAppDriver.errResponse(MCP_ERR_INVALID_REQUEST, "JSON-RPC request must be a JSON object", null);
 		}
 		JSONValue? reqId = req["id"];
 		JSONValue? methodVal = req["method"];
 		if (methodVal == null) {
-			return UIAppDriver.errResponse(RPC_ERR_INVALID_REQUEST, "missing string 'method' field", reqId);
+			return UIAppDriver.errResponse(MCP_ERR_INVALID_REQUEST, "missing string 'method' field", reqId);
 		}
 		string? method = JSON.asString(methodVal);
 		if (method == null) {
-			return UIAppDriver.errResponse(RPC_ERR_INVALID_REQUEST, "'method' must be a string", reqId);
+			return UIAppDriver.errResponse(MCP_ERR_INVALID_REQUEST, "'method' must be a string", reqId);
 		}
 		Map<string, JSONValue> params = Map<string, JSONValue>();
 		JSONValue? paramsVal = req["params"];
 		if (paramsVal != null) {
 			Map<string, JSONValue>? pObj = JSON.asObject(paramsVal);
 			if (pObj == null) {
-				return UIAppDriver.errResponse(RPC_ERR_INVALID_PARAMS, "'params' must be a JSON object", reqId);
+				return UIAppDriver.errResponse(MCP_ERR_INVALID_PARAMS, "'params' must be a JSON object", reqId);
 			}
 			params = pObj;
 		}
@@ -573,7 +561,7 @@ public class UIAppDriver {
 				string txt = UIAppDriver.requireStringParam(params, "text");
 				u64? h = self.resolveTargetHandle(params, true);
 				if (h == null) {
-					return UIAppDriver.errResponse(RPC_ERR_INVALID_PARAMS, "no target node available for textInput", reqId);
+					return UIAppDriver.errResponse(MCP_ERR_INVALID_PARAMS, "no target node available for textInput", reqId);
 				}
 				bool ok = self.target.dispatchEvent(UiSyntheticEvent.SetText(h, txt));
 				return UIAppDriver.okResponse(JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h))}), reqId);
@@ -597,7 +585,7 @@ public class UIAppDriver {
 				f64 dy = UIAppDriver.requireFiniteParam(params, "deltaY");
 				u64? h = self.resolveTargetHandle(params, false);
 				if (h == null) {
-					return UIAppDriver.errResponse(RPC_ERR_INVALID_PARAMS, "no target node available for scroll", reqId);
+					return UIAppDriver.errResponse(MCP_ERR_INVALID_PARAMS, "no target node available for scroll", reqId);
 				}
 				bool ok = self.target.dispatchEvent(UiSyntheticEvent.Scroll(h, dy));
 				return UIAppDriver.okResponse(JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h))}), reqId);
@@ -624,11 +612,11 @@ public class UIAppDriver {
 				self.quitFlag = true;
 				return UIAppDriver.okResponse(JSONValue.Object({"quitting": JSONValue.Bool(true)}), reqId);
 			}
-			return UIAppDriver.errResponse(RPC_ERR_METHOD_NOT_FOUND, f"unknown method '{method}'", reqId);
+			return UIAppDriver.errResponse(MCP_ERR_METHOD_NOT_FOUND, f"unknown method '{method}'", reqId);
 		} catch (InvalidArgumentError err) {
-			return UIAppDriver.errResponse(RPC_ERR_INVALID_PARAMS, err.message(), reqId);
+			return UIAppDriver.errResponse(MCP_ERR_INVALID_PARAMS, err.message(), reqId);
 		} catch (IError err) {
-			return UIAppDriver.errResponse(RPC_ERR_INTERNAL, err.message(), reqId);
+			return UIAppDriver.errResponse(MCP_ERR_INTERNAL, err.message(), reqId);
 		}
 	}
 
@@ -666,7 +654,7 @@ public class UIAppDriver {
 				line = cli.recvLine(self.maxLineBytes, lineTimeoutMs);
 			} catch (FormatError err) {
 				try {
-					cli.sendLine(UIAppDriver.errResponse(RPC_ERR_INVALID_REQUEST, err.message(), null));
+					cli.sendLine(UIAppDriver.errResponse(MCP_ERR_INVALID_REQUEST, err.message(), null));
 				} catch (IError ignored) {}
 				self.closeClient();
 				return true;

@@ -377,16 +377,16 @@ void main() {
 		&& Math.isNaN(Math.cbrt(Math.nan()));
 	Console.print(f"cbrt:{cbrtOk}");
 
-	// Math.clamp01 (f32) and Math.clamp01F64 (f64), NaN -> 0.0
+	// Math.clamp01<T : floating> (f32 and f64), NaN -> 0.0
 	f32 nan32 = f32(Math.nan());
-	bool clampOk = Math.clamp01(-0.5) == f32(0.0)
-		&& Math.clamp01(0.25) == f32(0.25)
-		&& Math.clamp01(2.5) == f32(1.0)
+	bool clampOk = Math.clamp01(f32(-0.5)) == f32(0.0)
+		&& Math.clamp01(f32(0.25)) == f32(0.25)
+		&& Math.clamp01(f32(2.5)) == f32(1.0)
 		&& Math.clamp01(nan32) == f32(0.0)
-		&& Math.clamp01F64(-1.0) == 0.0
-		&& Math.clamp01F64(0.75) == 0.75
-		&& Math.clamp01F64(5.0) == 1.0
-		&& Math.clamp01F64(Math.nan()) == 0.0;
+		&& Math.clamp01(f64(-1.0)) == 0.0
+		&& Math.clamp01<f64>(0.75) == 0.75
+		&& Math.clamp01(f64(5.0)) == 1.0
+		&& Math.clamp01(Math.nan()) == 0.0;
 	Console.print(f"clamp01:{clampOk}");
 
 	// Saturating integer arithmetic
@@ -465,6 +465,33 @@ void main() {
 	bool mqPush = mq.tryPush(1) && mq.tryPush(2) && mq.tryPush(3) && mq.tryPush(4) && !mq.tryPush(5);
 	i64? m1 = mq.tryPop(); i64? m2 = mq.tryPop(); i64? m3 = mq.tryPop(); i64? m4 = mq.tryPop();
 	bool mpscOk = mqPush && m1 == 1 && m2 == 2 && m3 == 3 && m4 == 4 && mq.isEmpty;
+	MpscRing<i64> mtq = MpscRing<i64>(64);
+	Task<i64> p1 = spawn(() => {
+		i64 sent = 0;
+		for (i64 i = 1; i <= 100; i += 1) {
+			while (!mtq.tryPush(i)) {}
+			sent += i;
+		}
+		return sent;
+	});
+	Task<i64> p2 = spawn(() => {
+		i64 sent = 0;
+		for (i64 i = 101; i <= 200; i += 1) {
+			while (!mtq.tryPush(i)) {}
+			sent += i;
+		}
+		return sent;
+	});
+	i64 gotCount = 0;
+	i64 gotSum = 0;
+	while (gotCount < 200) {
+		i64? v = mtq.tryPop();
+		if (v != null) {
+			gotSum += v;
+			gotCount += 1;
+		}
+	}
+	bool mpscMtOk = gotSum == (p1.join() + p2.join()) && gotSum == 20100 && mtq.isEmpty;
 	BankSwitch<i64> bank = BankSwitch<i64>([100, 200], false);
 	i64? stIdx = bank.tryStage();
 	bool bankOk = false;
@@ -477,7 +504,7 @@ void main() {
 			bankOk = rdIdx == stIdx && val == 300 && bank.activeReaders(rdIdx) == 0;
 		}
 	}
-	Console.print(f"pools:{spscOk && mpscOk && bankOk}");
+	Console.print(f"pools:{spscOk && mpscOk && mpscMtOk && bankOk}");
 
 	// JSON-RPC 2.0 MCP: revisions, confirmation tokens, barriers, typed JournalEventKind, toJSONValue/toJSON
 	State st = State();
@@ -487,7 +514,7 @@ void main() {
 		i64 prev = st.n; st.n += 1; i64 nxt = st.n;
 		return CommandOutcome(JSONValue.Int(nxt), () => { st.n = prev; }, () => { st.n = nxt; });
 	});
-	disp.register(CommandSpec("wipe", "Wipe", false, "", null, "File", "Wipe", "", "", true, true, "wipe"), (JSONValue p) => {
+	disp.register(CommandSpec("wipe", "Wipe", false, "", null, "File", "Wipe", "", "", true, true), (JSONValue p) => {
 		st.n = 0;
 		return CommandOutcome(JSONValue.Bool(true));
 	});
@@ -535,6 +562,257 @@ void main() {
             res = build(pkg, td / "store", jobs=2)
             self.assertIsNone(res.executable)
             self.assertTrue(any("E0141" in d for d in res.diagnostics), res.diagnostics)
+
+    def test_audit1_command_dispatcher_transaction_history_and_compression_polish(self):
+        lines = _run_prog("""import Library.Core.Bytes.{BitStream, Bytes};
+import Library.Core.Commands.Commands;
+import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip};
+import Library.Core.Data.JSON;
+
+class Counter { public i64 x = 0; public i64 y = 0; public Counter() {} }
+
+void main() {
+	// 1. CommandDispatcher.transaction: atomic journal + revision buffering, rollback, destructive rejection
+	Counter c = Counter();
+	CommandDispatcher d = CommandDispatcher(3, 500);
+	d.register(CommandSpec("addX", "Add X", true, "dragX"), (JSONValue p) => {
+		i64 prev = c.x; i64 nxt = prev + 1; c.x = nxt;
+		return CommandOutcome(JSONValue.Int(nxt), () => { c.x = prev; }, () => { c.x = nxt; });
+	});
+	d.register(CommandSpec("addY", "Add Y", true, ""), (JSONValue p) => {
+		i64 prev = c.y; i64 nxt = prev + 10; c.y = nxt;
+		return CommandOutcome(JSONValue.Int(nxt), () => { c.y = prev; }, () => { c.y = nxt; });
+	});
+	d.register(CommandSpec("nuke", "Nuke", false, "", null, "File", "Nuke", "", "", true, false), (JSONValue p) => {
+		c.x = 0; c.y = 0;
+		return CommandOutcome(JSONValue.Bool(true));
+	});
+	JSONValue empty = JSONValue.Object(Map<string, JSONValue>());
+	bool midUnbumped = false;
+	d.transaction("both", () => {
+		d.invoke("addX", empty, 100);
+		d.invoke("addY", empty, 101);
+		midUnbumped = d.revision == 0 && d.journal.length == 0 && d.isInTransaction;
+	});
+	bool txCommitOk = midUnbumped && !d.isInTransaction && d.revision == 1 && d.journal.length == 2
+		&& d.history.undoCount == 1 && c.x == 1 && c.y == 10;
+	// Rollback discards journal entries, revision bump, and reverts state
+	bool rbCaught = false;
+	try {
+		d.transaction("failTx", () => {
+			d.invoke("addX", empty, 200);
+			d.invoke("addY", empty, 201);
+			throw StateError("abort");
+		});
+	} catch (StateError e) { rbCaught = true; }
+	bool txRollbackOk = rbCaught && !d.isInTransaction && d.revision == 1 && d.journal.length == 2
+		&& d.history.undoCount == 1 && c.x == 1 && c.y == 10;
+	// Destructive command rejected inside transaction with StateError (and prior step rolled back!)
+	bool destRejected = false;
+	try {
+		d.transaction("badDest", () => {
+			d.invoke("addX", empty, 300);
+			d.invoke("nuke", empty, 301);
+		});
+	} catch (StateError e) { destRejected = true; }
+	bool txDestOk = destRejected && !d.isInTransaction && d.revision == 1 && d.journal.length == 2 && c.x == 1;
+	// Empty transaction does not bump revision
+	d.transaction("noop", () => {});
+	bool txEmptyOk = d.revision == 1 && d.journal.length == 2;
+	// Undo reverts the committed compound transaction
+	d.undo(400);
+	bool txUndoOk = c.x == 0 && c.y == 0 && d.revision == 2;
+	Console.print(f"tx:{txCommitOk && txRollbackOk && txDestOk && txEmptyOk && txUndoOk}");
+
+	// 2. P0 #4 + P2 #4: negative window/depth rejected, timestamp==0 does NOT coalesce outside gesture, Deque eviction
+	bool negWinErr = false;
+	try {
+		CommandHistory(10, -1);
+	} catch (InvalidArgumentError e) {
+		negWinErr = true;
+	}
+	bool negDepthErr = false;
+	try {
+		CommandHistory(-1, 100);
+	} catch (InvalidArgumentError e) {
+		negDepthErr = true;
+	}
+	CommandDispatcher d2 = CommandDispatcher(3, 5000);
+	Counter c2 = Counter();
+	d2.register(CommandSpec("drag", "Drag", true, "k"), (JSONValue p) => {
+		i64 prev = c2.x;
+		i64 nxt = prev + 1;
+		c2.x = nxt;
+		return CommandOutcome(JSONValue.Int(nxt), () => { c2.x = prev; }, () => { c2.x = nxt; });
+	});
+	// timestamp == 0 outside gesture MUST NOT coalesce
+	d2.invoke("drag", empty, 0);
+	d2.invoke("drag", empty, 0);
+	bool noZeroCoal = d2.history.undoCount == 2;
+	// timestamp == 0 inside explicit gesture DOES coalesce
+	d2.history.beginGesture("k");
+	d2.invoke("drag", empty, 0);
+	d2.invoke("drag", empty, 0);
+	d2.history.endGesture();
+	bool gestureCoal = d2.history.undoCount == 3 && c2.x == 4;
+	// Pushing 4th & 5th records evicts oldest O(1) from Deque keeping maxDepth == 3
+	d2.invoke("drag", empty, 0);
+	d2.invoke("drag", empty, 0);
+	bool evictOk = d2.history.undoCount == 3 && c2.x == 6;
+	// Rollback clears txBuffer even when an undoAction throws mid-rollback
+	CommandHistory hThrow = CommandHistory();
+	hThrow.beginTransaction("throw_rb");
+	hThrow.push(CommandRecord(hThrow.allocateId(), "step", () => { throw StateError("undo boom"); }, () => {}));
+	bool rbThrew = false;
+	try {
+		hThrow.rollbackTransaction();
+	} catch (StateError e) {
+		rbThrew = true;
+	}
+	hThrow.beginTransaction("clean_after");
+	hThrow.commitTransaction();
+	bool rbCleanupOk = rbThrew && hThrow.undoCount == 0 && !hThrow.isInTransaction;
+	Console.print(f"hist:{negWinErr && negDepthErr && noZeroCoal && gestureCoal && evictOk && rbCleanupOk}");
+
+	// 3. BitReader throws FormatError (no CompressionError dep), Deflate/Brotli catch FormatError -> CompressionError, Gzip rejects NUL filename, JSON.isNull
+	BitReader emptyBr = BitReader(MemoryRange.allocate<u8>(0));
+	bool brFmtErr = false;
+	try {
+		emptyBr.readBitsLSB(8);
+	} catch (FormatError e) {
+		brFmtErr = true;
+	}
+	bool defCompErr = false;
+	try {
+		Deflate.decompress(MemoryRange.allocate<u8>(0));
+	} catch (CompressionError e) {
+		defCompErr = true;
+	}
+	bool brCompErr = false;
+	try {
+		Brotli.decompress(Bytes.hexDecode("00"));
+	} catch (CompressionError e) {
+		brCompErr = true;
+	}
+	MemoryRange<u8> nulNameBytes = MemoryRange.allocate<u8>(3);
+	nulNameBytes[0] = 'a';
+	nulNameBytes[1] = 0;
+	nulNameBytes[2] = 'b';
+	bool gzNulErr = false;
+	try {
+		Gzip.compress("hi".toBytes(), string.fromBytes(nulNameBytes, 3));
+	} catch (InvalidArgumentError e) {
+		gzNulErr = true;
+	}
+	bool jsonNullOk = JSON.isNull(JSONValue.Null) && !JSON.isNull(JSONValue.Int(0)) && !JSON.isNull(JSONValue.Bool(false));
+	Console.print(f"polish:{brFmtErr && defCompErr && brCompErr && gzNulErr && jsonNullOk}");
+}
+""")
+        self.assertEqual(lines, ["tx:true", "hist:true", "polish:true"])
+
+    def test_audit1_reactive_and_typed_command_schema(self):
+        lines = _run_prog("""import Library.Core.Commands.Commands;
+import Library.Core.Data.JSON;
+import Library.Core.Reactive.Reactive;
+
+class OptNode {
+	public i64 tag;
+	public OptNode(i64 tag) { self.tag = tag; }
+}
+
+void main() {
+	// P0 #2: ComputedCell<i64?> and ComputedCell<OptNode?> cleanly hold & return null (non-flattening CellBox)
+	ReactiveGraph g = ReactiveGraph();
+	StateCell<bool> hasOpt = StateCell<bool>(g, false);
+	ComputedCell<i64?> optInt = ComputedCell<i64?>(g, () => hasOpt.get() ? i64(42) : null);
+	ComputedCell<OptNode?> optObj = ComputedCell<OptNode?>(g, () => hasOpt.get() ? OptNode(7) : null);
+	bool optNullInit = optInt.get() == null && optInt.peek() == null && optObj.get() == null && optObj.peek() == null;
+	hasOpt.set(true);
+	OptNode? liveNode = optObj.get();
+	bool optPresent = optInt.get() == 42 && liveNode != null && liveNode.tag == 7;
+	hasOpt.set(false);
+	bool optBackNull = optInt.get() == null && optObj.get() == null;
+	Console.print(f"cellbox:{optNullInit && optPresent && optBackNull}");
+
+	// P0 #3 & P1 #4: Kahn's epoch-stamped topological sort (dynamic diamond glitch-free) + destructor unregistration
+	ReactiveGraph dg = ReactiveGraph();
+	StateCell<bool> dFlag = StateCell<bool>(dg, false);
+	StateCell<i64> dx = StateCell<i64>(dg, 1);
+	ComputedCell<i64> dMid1 = ComputedCell<i64>(dg, () => dx.get() * 2);
+	ComputedCell<i64> dMid2 = ComputedCell<i64>(dg, () => dMid1.get() + 1);
+	ComputedCell<i64> dJoin = ComputedCell<i64>(dg, () => dFlag.get() ? (dx.get() + dMid2.get()) : dx.get());
+	bool glitchFree = true;
+	i64 leafRuns = 0;
+	ComputedCell<i64> dLeaf = ComputedCell<i64>(dg, () => {
+		leafRuns += 1;
+		i64 xv = dx.get();
+		i64 jv = dJoin.get();
+		if (dFlag.peek() && jv != xv + (xv * 2 + 1)) {
+			glitchFree = false;
+		}
+		return jv * 10 + xv;
+	});
+	Vector<i64> leafSeen = Vector<i64>();
+	Subscription subLeaf = dLeaf.subscribe((v) => { leafSeen.push(v); });
+	try {
+		dFlag.set(true);
+		leafRuns = 0;
+		dx.set(5);
+		dx.set(9);
+	} finally {
+		subLeaf.close();
+	}
+	bool dynDiamondOk = glitchFree && leafRuns == 2 && leafSeen.length == 3 && leafSeen[1] == 165 && leafSeen[2] == 289;
+	i64 baseNodes = dg.nodeCount;
+	{
+		StateCell<i64> tmpS = StateCell<i64>(dg, 10);
+		ComputedCell<i64> tmpC = ComputedCell<i64>(dg, () => dx.get() + tmpS.get());
+		if (tmpC.get() != 19 || dg.nodeCount != baseNodes + 2) {
+			dynDiamondOk = false;
+		}
+	}
+	bool unregOk = dg.nodeCount == baseNodes;
+	dx.set(10);
+	Console.print(f"reactive:{dynDiamondOk && unregOk}");
+
+	// P1 #1: Typed CommandSchema builder + full type validation (string/integer/number/boolean/object/array)
+	CommandDispatcher d = CommandDispatcher();
+	JSONValue typedSchema = CommandSchema()
+		.param("path", ParamKind.String, true, "Target file")
+		.param("count", ParamKind.Int, true)
+		.param("gain", ParamKind.Number, false)
+		.param("flag", ParamKind.Bool, false)
+		.param("meta", ParamKind.Object, false)
+		.param("tags", ParamKind.Array, false)
+		.build();
+	d.register(CommandSpec("typed.op", "Typed op", false, "", typedSchema), (JSONValue p) => CommandOutcome(JSONValue.Bool(true)));
+	string okTyped = d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 20, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"typed.op\\", \\"arguments\\": {\\"path\\": \\"a.txt\\", \\"count\\": 3, \\"gain\\": 1.5, \\"flag\\": true, \\"meta\\": {}, \\"tags\\": [1]}}}");
+	string okIntAsNum = d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 21, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"typed.op\\", \\"arguments\\": {\\"path\\": \\"a.txt\\", \\"count\\": 2, \\"gain\\": 4}}}");
+	string badStr = d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 22, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"typed.op\\", \\"arguments\\": {\\"path\\": 99, \\"count\\": 1}}}");
+	string badInt = d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 23, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"typed.op\\", \\"arguments\\": {\\"path\\": \\"a\\", \\"count\\": 1.5}}}");
+	string badNum = d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 24, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"typed.op\\", \\"arguments\\": {\\"path\\": \\"a\\", \\"count\\": 1, \\"gain\\": \\"hi\\"}}}");
+	string badBool = d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 25, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"typed.op\\", \\"arguments\\": {\\"path\\": \\"a\\", \\"count\\": 1, \\"flag\\": 1}}}");
+	string badObj = d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 26, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"typed.op\\", \\"arguments\\": {\\"path\\": \\"a\\", \\"count\\": 1, \\"meta\\": []}}}");
+	string badArr = d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 27, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"typed.op\\", \\"arguments\\": {\\"path\\": \\"a\\", \\"count\\": 1, \\"tags\\": {}}}}");
+	bool dupParamErr = false;
+	try {
+		CommandSchema().param("a", ParamKind.String).param("a", ParamKind.Int);
+	} catch (InvalidArgumentError e) {
+		dupParamErr = true;
+	}
+	bool schemaTypedOk = okTyped.contains("\\"result\\": true")
+		&& okIntAsNum.contains("\\"result\\": true")
+		&& badStr.contains("-32602")
+		&& badInt.contains("-32602")
+		&& badNum.contains("-32602")
+		&& badBool.contains("-32602")
+		&& badObj.contains("-32602")
+		&& badArr.contains("-32602")
+		&& dupParamErr;
+	Console.print(f"schema:{schemaTypedOk}");
+}
+""")
+        self.assertEqual(lines, ["cellbox:true", "reactive:true", "schema:true"])
 
 
 if __name__ == "__main__":

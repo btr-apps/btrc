@@ -1,8 +1,8 @@
 //! Base64: RFC 4648 standard and URL-safe Base64 using branchless constant-time sextet conversion.
 
-import Library.Core.Atomic;
+import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.Bytes;
 import Library.Core.Error;
-import Library.Core.IError;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Core.String;
@@ -14,31 +14,12 @@ public class Base64 {
 		return u8(((v | (0 - v)) >> 31) ^ 1);
 	}
 
-	@inline @realtime private static u8 inRangeU8(u8 ch, u8 lo, u8 hi) {
-		u32 c = u32(ch);
-		u32 geLo = ((c - u32(lo)) >> 31) ^ 1;
-		u32 leHi = ((u32(hi) - c) >> 31) ^ 1;
-		return u8(geLo & leHi);
-	}
-
-	@noThrow private static void wipeBytes(MemoryRange<u8> buf) {
-		buf.fill(0);
-		try {
-			Atomic<u64> fence = Atomic<u64>(0);
-			u64 acc = 0;
-			for b in buf {
-				acc = acc | u64(b);
-			}
-			fence.set(acc, MemoryOrder.SequentiallyConsistent);
-		} catch (IError ignored) {}
-	}
-
 	/// Encodes a 6-bit value (`0..63`) to ASCII without tables or secret-dependent branches.
 	@inline @realtime public static u8 encodeSextet(u8 sextet, bool urlSafe) {
 		u8 v = sextet & 0x3F;
-		u8 isUpper = Base64.inRangeU8(v, 0, 25);
-		u8 isLower = Base64.inRangeU8(v, 26, 51);
-		u8 isDigit = Base64.inRangeU8(v, 52, 61);
+		u8 isUpper = Ascii.inRangeU8(v, 0, 25);
+		u8 isLower = Ascii.inRangeU8(v, 26, 51);
+		u8 isDigit = Ascii.inRangeU8(v, 52, 61);
 		u8 is62 = Base64.isZeroU8(v ^ 62);
 		u8 is63 = Base64.isZeroU8(v ^ 63);
 		u8 ch62 = urlSafe ? '-' : '+';
@@ -48,9 +29,9 @@ public class Base64 {
 
 	/// Decodes one Base64 ASCII character branchlessly, returning `(sextet, validFlag)`.
 	@inline @realtime public static (u8, u8) decodeSextet(u8 ch, bool urlSafe) {
-		u8 isUpper = Base64.inRangeU8(ch, 'A', 'Z');
-		u8 isLower = Base64.inRangeU8(ch, 'a', 'z');
-		u8 isDigit = Base64.inRangeU8(ch, '0', '9');
+		u8 isUpper = Ascii.inRangeU8(ch, 'A', 'Z');
+		u8 isLower = Ascii.inRangeU8(ch, 'a', 'z');
+		u8 isDigit = Ascii.inRangeU8(ch, '0', '9');
 		u8 ch62 = urlSafe ? '-' : '+';
 		u8 ch63 = urlSafe ? '_' : '/';
 		u8 is62 = Base64.isZeroU8(ch ^ ch62);
@@ -196,7 +177,7 @@ public class Base64 {
 				break;
 		}
 		if (allValid == 0) {
-			Base64.wipeBytes(out);
+			Bytes.wipeBytes(out);
 			throw FormatError("invalid Base64 data or non-canonical trailing bits");
 		}
 		return out;

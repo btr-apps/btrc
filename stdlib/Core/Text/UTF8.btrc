@@ -114,23 +114,30 @@ public class UTF8 {
 		if (codePoint < 0 || codePoint > 0x10FFFF || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) {
 			throw FormatError("invalid Unicode scalar value");
 		}
-		ByteBuffer buf = ByteBuffer(4);
 		if (codePoint < 0x80) {
-			buf.writeU8(u8(codePoint));
-		} else if (codePoint < 0x800) {
-			buf.writeU8(u8(0xC0 | (codePoint >> 6)));
-			buf.writeU8(u8(0x80 | (codePoint & 0x3F)));
-		} else if (codePoint < 0x10000) {
-			buf.writeU8(u8(0xE0 | (codePoint >> 12)));
-			buf.writeU8(u8(0x80 | ((codePoint >> 6) & 0x3F)));
-			buf.writeU8(u8(0x80 | (codePoint & 0x3F)));
-		} else {
-			buf.writeU8(u8(0xF0 | (codePoint >> 18)));
-			buf.writeU8(u8(0x80 | ((codePoint >> 12) & 0x3F)));
-			buf.writeU8(u8(0x80 | ((codePoint >> 6) & 0x3F)));
-			buf.writeU8(u8(0x80 | (codePoint & 0x3F)));
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(1);
+			out[0] = u8(codePoint);
+			return out;
 		}
-		return buf.toMemoryRange();
+		if (codePoint < 0x800) {
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(2);
+			out[0] = u8(0xC0 | (codePoint >> 6));
+			out[1] = u8(0x80 | (codePoint & 0x3F));
+			return out;
+		}
+		if (codePoint < 0x10000) {
+			MemoryRange<u8> out = MemoryRange.allocate<u8>(3);
+			out[0] = u8(0xE0 | (codePoint >> 12));
+			out[1] = u8(0x80 | ((codePoint >> 6) & 0x3F));
+			out[2] = u8(0x80 | (codePoint & 0x3F));
+			return out;
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(4);
+		out[0] = u8(0xF0 | (codePoint >> 18));
+		out[1] = u8(0x80 | ((codePoint >> 12) & 0x3F));
+		out[2] = u8(0x80 | ((codePoint >> 6) & 0x3F));
+		out[3] = u8(0x80 | (codePoint & 0x3F));
+		return out;
 	}
 
 	/// Decodes `bytes` into valid UTF-8, replacing malformed maximal subparts with U+FFFD.

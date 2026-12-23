@@ -191,6 +191,14 @@ public class Deflate {
 		if (maxOutputBytes != null && maxOutputBytes < 0) {
 			throw InvalidArgumentError("maxOutputBytes must be non-negative");
 		}
+		try {
+			return Deflate.decompressWithConsumedInner(input, maxOutputBytes);
+		} catch (FormatError err) {
+			throw CompressionError(err.message());
+		}
+	}
+
+	private static (MemoryRange<u8>, i64) decompressWithConsumedInner(MemoryRange<u8> input, i64? maxOutputBytes) {
 		BitReader br = BitReader(input);
 		i64 initCap = Math.min(Math.satAdd(Math.satMul(input.length, 2), 16), 65536);
 		if (maxOutputBytes != null) {

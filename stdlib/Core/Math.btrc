@@ -121,13 +121,8 @@ public class Math {
 	}
 
 	/// Clamps `x` into `[0.0, 1.0]`, returning `0.0` for `NaN`.
-	@inline @realtime @send public static f32 clamp01(f32 x) {
-		return x > 0.0 ? (x < 1.0 ? x : 1.0) : 0.0;
-	}
-
-	/// Clamps `x` into `[0.0, 1.0]`, returning `0.0` for `NaN`.
-	@inline @realtime @send public static f64 clamp01F64(f64 x) {
-		return x > 0.0 ? (x < 1.0 ? x : 1.0) : 0.0;
+	@inline @realtime @send public static T clamp01<T : floating>(T x) {
+		return x > 0 ? (x < 1 ? x : 1) : 0;
 	}
 
 	/// Saturating signed 64-bit addition clamped to `[I64_MIN, I64_MAX]`.
@@ -316,7 +311,7 @@ public class Math {
 	}
 
 	/// Sign-preserving IEEE-754 cube root using exponent reduction and Halley refinement (full double precision).
-	@inline @realtime @send public static f64 cbrt(f64 x) {
+	@realtime @send public static f64 cbrt(f64 x) {
 		if (Math.isNaN(x) || x == 0.0 || Math.isInfinite(x)) {
 			return x;
 		}

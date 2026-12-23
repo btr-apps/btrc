@@ -1,7 +1,9 @@
-//! Commands: universal command specifications, undo/redo history with gesture coalescing & transactions,
-//! optimistic revision concurrency, bounded FIFO destructive confirmation tokens, append-only audit journal,
-//! and standard JSON-RPC 2.0 MCP dispatch.
+//! Commands: universal command specifications, typed parameter schemas, undo/redo history with
+//! gesture coalescing & transactions, optimistic revision concurrency, bounded FIFO destructive
+//! confirmation tokens, append-only audit journal, and standard JSON-RPC 2.0 MCP dispatch.
 
+import Library.Core.Collections.Deque;
+import Library.Core.Commands.CommandProtocol;
 import Library.Core.Data.JSON;
 import Library.Core.Error;
 import Library.Core.IError;
@@ -22,13 +24,125 @@ public const i64 MCP_ERR_METHOD_NOT_FOUND = -32601;
 /// JSON-RPC 2.0 invalid parameters error (`-32602`).
 public const i64 MCP_ERR_INVALID_PARAMS = -32602;
 
+/// JSON-RPC 2.0 internal error (`-32603`).
+public const i64 MCP_ERR_INTERNAL = -32603;
+
 /// Application state or revision conflict error (`-32001`).
 public const i64 MCP_ERR_CONFLICT = -32001;
+
+/// Default maximum undo history depth (`512` records).
+public const i64 DEFAULT_MAX_HISTORY = 512;
+
+/// Default gesture coalescing window in nanoseconds (`500 ms`).
+public const i64 DEFAULT_COALESCE_WINDOW_NANOS = 500000000;
 
 const i64 MAX_PENDING_CONFIRMATIONS = 64;
 
 /// Typed event tag for entries stored in `CommandJournal`.
 public enum JournalEventKind : u8 { Exec = 0, Undo = 1, Redo = 2, Barrier = 3 }
+
+/// JSON Schema parameter value type tag for `CommandParam` and `CommandSchema`.
+public enum ParamKind : u8 { String = 0, Int = 1, Number = 2, Bool = 3, Object = 4, Array = 5 }
+
+@inline @noThrow string paramKindTypeName(ParamKind kind) {
+	switch (kind) {
+		case ParamKind.String:
+			return "string";
+		case ParamKind.Int:
+			return "integer";
+		case ParamKind.Number:
+			return "number";
+		case ParamKind.Bool:
+			return "boolean";
+		case ParamKind.Object:
+			return "object";
+		case ParamKind.Array:
+			return "array";
+	}
+}
+
+/// Typed declaration of one command parameter for JSON Schema generation and runtime validation.
+public class CommandParam {
+	private string paramName;
+	private ParamKind paramKind;
+	private bool paramRequired;
+	private string paramDescription;
+
+	/// Creates a typed command parameter declaration.
+	public CommandParam(string name, ParamKind kind, bool required = false, string description = "") {
+		if (name.isEmpty) {
+			throw InvalidArgumentError("CommandParam name must be non-empty");
+		}
+		self.paramName = name;
+		self.paramKind = kind;
+		self.paramRequired = required;
+		self.paramDescription = description;
+	}
+
+	/// Parameter key name in the command arguments object.
+	@inline @realtime public string name { get => self.paramName; }
+
+	/// Expected JSON value type for this parameter.
+	@inline @realtime public ParamKind kind { get => self.paramKind; }
+
+	/// Whether this parameter must be present in command arguments.
+	@inline @realtime public bool required { get => self.paramRequired; }
+
+	/// Optional human-readable parameter summary.
+	@inline @realtime public string description { get => self.paramDescription; }
+}
+
+/// Fluent typed builder producing a JSON Schema `JSONValue.Object` for `CommandSpec.paramsSchema`.
+public class CommandSchema {
+	Vector<CommandParam> items;
+
+	/// Creates an empty object parameter schema builder.
+	public CommandSchema() {
+		self.items = Vector<CommandParam>();
+	}
+
+	/// Appends a typed parameter definition and returns `self` for chaining.
+	public CommandSchema param(string name, ParamKind kind, bool required = false, string description = "") {
+		return self.add(CommandParam(name, kind, required, description));
+	}
+
+	/// Appends a pre-built `CommandParam` and returns `self` for chaining.
+	public CommandSchema add(CommandParam entry) {
+		for existing in self.items {
+			if (existing.name == entry.name) {
+				throw InvalidArgumentError(f"duplicate command parameter '{entry.name}'");
+			}
+		}
+		self.items.push(entry);
+		return self;
+	}
+
+	/// Number of declared parameters.
+	@inline @realtime @range(min = 0) public i64 length { get => self.items.length; }
+
+	/// Returns a snapshot of declared parameters in declaration order.
+	public Vector<CommandParam> params() {
+		return self.items.clone();
+	}
+
+	/// Builds a JSON Schema `JSONValue.Object` with `type`, `properties`, and `required`.
+	public JSONValue build() {
+		Map<string, JSONValue> props = Map<string, JSONValue>();
+		Vector<JSONValue> req = Vector<JSONValue>();
+		for p in self.items {
+			Map<string, JSONValue> prop = {"type": JSONValue.Text(paramKindTypeName(p.kind))};
+			if (!p.description.isEmpty) {
+				prop["description"] = JSONValue.Text(p.description);
+			}
+			props[p.name] = JSONValue.Object(prop);
+			if (p.required) {
+				req.push(JSONValue.Text(p.name));
+			}
+		}
+		Map<string, JSONValue> root = {"type": JSONValue.Text("object"), "properties": JSONValue.Object(props), "required": JSONValue.Array(req)};
+		return JSONValue.Object(root);
+	}
+}
 
 /// Declarative metadata describing an application command exposed locally, via CLI, and over MCP.
 public class CommandSpec {
@@ -43,10 +157,9 @@ public class CommandSpec {
 	private bool specRequiresConfirmation;
 	private string specCoalesceKey;
 	private JSONValue specParamsSchema;
-	private string specQaEdge;
 
 	/// Creates a command specification with an optional direct `JSONValue` parameter schema.
-	public CommandSpec(string name, string description = "", bool undoable = true, string coalesceKey = "", JSONValue? paramsSchema = null, string category = "", string label = "", string shortcut = "", string menuPath = "", bool destructive = false, bool requiresConfirmation = false, string qaEdge = "") {
+	public CommandSpec(string name, string description = "", bool undoable = true, string coalesceKey = "", JSONValue? paramsSchema = null, string category = "", string label = "", string shortcut = "", string menuPath = "", bool destructive = false, bool requiresConfirmation = false) {
 		self.specName = name;
 		self.specDescription = description;
 		self.specUndoable = undoable;
@@ -58,7 +171,6 @@ public class CommandSpec {
 		self.specMenuPath = menuPath;
 		self.specDestructive = destructive;
 		self.specRequiresConfirmation = requiresConfirmation;
-		self.specQaEdge = qaEdge;
 	}
 
 	/// Canonical command identifier (for example `"edit.rename"`).
@@ -94,12 +206,9 @@ public class CommandSpec {
 	/// JSON Schema object describing accepted command parameters.
 	@inline @realtime public JSONValue paramsSchema { get => self.specParamsSchema; }
 
-	/// Optional QA state-graph edge label.
-	@inline @realtime public string qaEdge { get => self.specQaEdge; }
-
 	/// Serializes this command spec to a `JSONValue.Object` suitable for MCP `tools/list` discovery.
 	public JSONValue toJSONValue() {
-		Map<string, JSONValue> obj = {"name": JSONValue.Text(self.specName), "description": JSONValue.Text(self.specDescription), "category": JSONValue.Text(self.specCategory), "label": JSONValue.Text(self.specLabel), "shortcut": JSONValue.Text(self.specShortcut), "menuPath": JSONValue.Text(self.specMenuPath), "undoable": JSONValue.Bool(self.specUndoable), "destructive": JSONValue.Bool(self.specDestructive), "requiresConfirmation": JSONValue.Bool(self.specRequiresConfirmation), "coalesceKey": JSONValue.Text(self.specCoalesceKey), "inputSchema": self.specParamsSchema, "qaEdge": JSONValue.Text(self.specQaEdge)};
+		Map<string, JSONValue> obj = {"name": JSONValue.Text(self.specName), "description": JSONValue.Text(self.specDescription), "category": JSONValue.Text(self.specCategory), "label": JSONValue.Text(self.specLabel), "shortcut": JSONValue.Text(self.specShortcut), "menuPath": JSONValue.Text(self.specMenuPath), "undoable": JSONValue.Bool(self.specUndoable), "destructive": JSONValue.Bool(self.specDestructive), "requiresConfirmation": JSONValue.Bool(self.specRequiresConfirmation), "coalesceKey": JSONValue.Text(self.specCoalesceKey), "inputSchema": self.specParamsSchema};
 		return JSONValue.Object(obj);
 	}
 
@@ -208,7 +317,7 @@ public class JournalEntry {
 	}
 }
 
-string journalEventKindName(JournalEventKind kind) {
+@inline @noThrow string journalEventKindName(JournalEventKind kind) {
 	switch (kind) {
 		case JournalEventKind.Exec:
 			return "exec";
@@ -267,9 +376,9 @@ public class CommandJournal {
 	}
 }
 
-/// Undo/redo command history supporting gesture coalescing, atomic transactions, and bounded depth.
+/// Undo/redo command history supporting gesture coalescing, atomic transactions, and bounded O(1) depth eviction.
 public class CommandHistory {
-	Vector<CommandRecord> undoStack;
+	Deque<CommandRecord> undoStack;
 	Vector<CommandRecord> redoStack;
 	i64 maxDepth;
 	i64 coalesceWindowNanos;
@@ -279,9 +388,15 @@ public class CommandHistory {
 	Vector<CommandRecord> txBuffer;
 	i64 nextRecordId = 1;
 
-	/// Creates a command history with optional maximum stack depth (`0` = unbounded) and coalescing window.
-	public CommandHistory(i64 maxDepth = 512, i64 coalesceWindowNanos = 500000000) {
-		self.undoStack = Vector<CommandRecord>();
+	/// Creates a command history with optional maximum stack depth (`0` = unbounded) and non-negative coalescing window.
+	public CommandHistory(i64 maxDepth = DEFAULT_MAX_HISTORY, i64 coalesceWindowNanos = DEFAULT_COALESCE_WINDOW_NANOS) {
+		if (maxDepth < 0) {
+			throw InvalidArgumentError("CommandHistory maxDepth must be non-negative");
+		}
+		if (coalesceWindowNanos < 0) {
+			throw InvalidArgumentError("CommandHistory coalesceWindowNanos must be non-negative");
+		}
+		self.undoStack = Deque<CommandRecord>();
 		self.redoStack = Vector<CommandRecord>();
 		self.maxDepth = maxDepth;
 		self.coalesceWindowNanos = coalesceWindowNanos;
@@ -294,11 +409,14 @@ public class CommandHistory {
 	/// Number of redoable steps currently on the stack.
 	@inline @realtime @range(min = 0) public i64 redoCount { get => self.redoStack.length; }
 
+	/// Whether a transaction is currently open on this history.
+	@inline @realtime public bool isInTransaction { get => self.inTransaction; }
+
 	/// Whether `undo()` can be performed.
-	@inline @realtime public bool canUndo { get => !self.inTransaction && self.undoStack.length > 0; }
+	@inline @realtime public bool canUndo { get => !self.inTransaction && !self.undoStack.isEmpty; }
 
 	/// Whether `redo()` can be performed.
-	@inline @realtime public bool canRedo { get => !self.inTransaction && self.redoStack.length > 0; }
+	@inline @realtime public bool canRedo { get => !self.inTransaction && !self.redoStack.isEmpty; }
 
 	/// Allocates the next monotonic record identifier.
 	public i64 allocateId() {
@@ -309,8 +427,9 @@ public class CommandHistory {
 
 	/// Begins an explicit continuous gesture; seals any prior top record so earlier edits never merge into it.
 	public void beginGesture(string coalesceKey) {
-		if (self.undoStack.length > 0) {
-			self.undoStack[self.undoStack.length - 1].seal();
+		CommandRecord? top = self.undoStack.peekBack();
+		if (top != null) {
+			top.seal();
 		}
 		self.activeGestureKey = coalesceKey;
 	}
@@ -318,8 +437,9 @@ public class CommandHistory {
 	/// Ends the current gesture and seals the top undo record so subsequent commands never coalesce into it.
 	public void endGesture() {
 		self.activeGestureKey = "";
-		if (self.undoStack.length > 0) {
-			self.undoStack[self.undoStack.length - 1].seal();
+		CommandRecord? top = self.undoStack.peekBack();
+		if (top != null) {
+			top.seal();
 		}
 	}
 
@@ -351,7 +471,7 @@ public class CommandHistory {
 			throw StateError("no open transaction to commit");
 		}
 		self.inTransaction = false;
-		if (self.txBuffer.length == 0) {
+		if (self.txBuffer.isEmpty) {
 			return;
 		}
 		Vector<CommandRecord> steps = self.txBuffer.clone();
@@ -375,13 +495,16 @@ public class CommandHistory {
 			throw StateError("no open transaction to roll back");
 		}
 		self.inTransaction = false;
-		for (i64 i = self.txBuffer.length - 1; i >= 0; i -= 1) {
-			self.txBuffer[i].undoAction();
+		try {
+			for (i64 i = self.txBuffer.length - 1; i >= 0; i -= 1) {
+				self.txBuffer[i].undoAction();
+			}
+		} finally {
+			self.txBuffer.clear();
 		}
-		self.txBuffer.clear();
 	}
 
-	/// Pushes a command record, coalescing with the top entry when part of the same unsealed gesture or window.
+	/// Pushes a command record, coalescing with the top entry when part of the same unsealed gesture or positive timestamp window.
 	public void push(CommandRecord record) {
 		if (self.inTransaction) {
 			self.txBuffer.push(record);
@@ -392,19 +515,21 @@ public class CommandHistory {
 
 	private void pushCommitted(CommandRecord record) {
 		self.redoStack.clear();
-		if (self.undoStack.length > 0 && record.coalesceKey.length > 0) {
-			CommandRecord top = self.undoStack[self.undoStack.length - 1];
-			bool sameKey = !top.sealed && top.coalesceKey == record.coalesceKey;
-			bool inGesture = self.activeGestureKey.length > 0 && self.activeGestureKey == record.coalesceKey;
-			bool withinWindow = record.timestampNanos >= top.timestampNanos && (record.timestampNanos - top.timestampNanos) <= self.coalesceWindowNanos;
-			if (sameKey && (inGesture || withinWindow)) {
-				top.coalesceWith(record);
-				return;
+		if (!self.undoStack.isEmpty && !record.coalesceKey.isEmpty) {
+			CommandRecord? top = self.undoStack.peekBack();
+			if (top != null) {
+				bool sameKey = !top.sealed && top.coalesceKey == record.coalesceKey;
+				bool inGesture = !self.activeGestureKey.isEmpty && self.activeGestureKey == record.coalesceKey;
+				bool withinWindow = record.timestampNanos > 0 && top.timestampNanos > 0 && record.timestampNanos >= top.timestampNanos && (record.timestampNanos - top.timestampNanos) <= self.coalesceWindowNanos;
+				if (sameKey && (inGesture || withinWindow)) {
+					top.coalesceWith(record);
+					return;
+				}
 			}
 		}
-		self.undoStack.push(record);
+		self.undoStack.pushBack(record);
 		if (self.maxDepth > 0 && self.undoStack.length > self.maxDepth) {
-			self.undoStack.removeAt(0);
+			self.undoStack.popFront();
 		}
 	}
 
@@ -413,12 +538,12 @@ public class CommandHistory {
 		if (self.inTransaction) {
 			throw StateError("cannot undo while a transaction is open");
 		}
-		if (self.undoStack.length == 0) {
+		CommandRecord? rec = self.undoStack.peekBack();
+		if (rec == null) {
 			return false;
 		}
-		CommandRecord rec = self.undoStack[self.undoStack.length - 1];
 		rec.undoAction();
-		self.undoStack.pop();
+		self.undoStack.popBack();
 		self.redoStack.push(rec);
 		return true;
 	}
@@ -428,13 +553,16 @@ public class CommandHistory {
 		if (self.inTransaction) {
 			throw StateError("cannot redo while a transaction is open");
 		}
-		if (self.redoStack.length == 0) {
+		if (self.redoStack.isEmpty) {
 			return false;
 		}
 		CommandRecord rec = self.redoStack[self.redoStack.length - 1];
 		rec.redoAction();
 		self.redoStack.pop();
-		self.undoStack.push(rec);
+		self.undoStack.pushBack(rec);
+		if (self.maxDepth > 0 && self.undoStack.length > self.maxDepth) {
+			self.undoStack.popFront();
+		}
 		return true;
 	}
 
@@ -483,8 +611,22 @@ class PendingConfirmation {
 	}
 }
 
+class PendingJournalEvent {
+	JournalEventKind kind;
+	string name;
+	string detailJson;
+	i64 timestampNanos;
+
+	PendingJournalEvent(JournalEventKind kind, string name, string detailJson, i64 timestampNanos) {
+		self.kind = kind;
+		self.name = name;
+		self.detailJson = detailJson;
+		self.timestampNanos = timestampNanos;
+	}
+}
+
 /// Central command registry & dispatcher supporting optimistic revisions, single-use confirmation tokens,
-/// undo/redo history, undo barriers, append-only journaling, and standard JSON-RPC 2.0 MCP dispatch.
+/// atomic transactions, undo/redo history, undo barriers, append-only journaling, and JSON-RPC 2.0 MCP dispatch.
 public class CommandDispatcher {
 	Map<string, RegisteredCommand> commands;
 	Vector<string> orderedNames;
@@ -492,18 +634,22 @@ public class CommandDispatcher {
 	CommandJournal log;
 	Map<string, PendingConfirmation> pendingConfirm;
 	RingWindow<string> confirmRing;
+	Vector<PendingJournalEvent> txJournal;
+	bool inTx = false;
+	i64 txExecCount = 0;
 	i64 rev = 0;
 	i64 tokenSeq = 0;
 	i64 barrierCount = 0;
 
 	/// Creates a command dispatcher with its own `CommandHistory` and `CommandJournal`.
-	public CommandDispatcher(i64 maxHistory = 512, i64 coalesceWindowNanos = 500000000) {
+	public CommandDispatcher(i64 maxHistory = DEFAULT_MAX_HISTORY, i64 coalesceWindowNanos = DEFAULT_COALESCE_WINDOW_NANOS) {
 		self.commands = Map<string, RegisteredCommand>();
 		self.orderedNames = Vector<string>();
 		self.hist = CommandHistory(maxHistory, coalesceWindowNanos);
 		self.log = CommandJournal();
 		self.pendingConfirm = Map<string, PendingConfirmation>();
 		self.confirmRing = RingWindow<string>(MAX_PENDING_CONFIRMATIONS);
+		self.txJournal = Vector<PendingJournalEvent>();
 	}
 
 	/// Underlying `CommandHistory` for gesture coalescing and transactions.
@@ -512,7 +658,10 @@ public class CommandDispatcher {
 	/// Underlying append-only `CommandJournal`.
 	@inline @realtime public CommandJournal journal { get => self.log; }
 
-	/// Monotonic state revision incremented on every committed command, undo, or redo.
+	/// Whether a dispatcher transaction is currently open.
+	@inline @realtime public bool isInTransaction { get => self.inTx; }
+
+	/// Monotonic state revision incremented on every committed command, transaction, undo, or redo.
 	@inline @realtime @range(min = 0) public i64 revision { get => self.rev >= 0 ? self.rev : 0; }
 
 	/// Number of destructive undo barriers executed.
@@ -536,32 +685,46 @@ public class CommandDispatcher {
 		return self.commands[name].spec;
 	}
 
+	/// Runs `body` inside an atomic transaction across history, journal, and revision.
+	/// Buffers journal entries and revision bump until commit; rolls back all changes on error.
+	/// Rejects destructive commands while a transaction is open with `StateError`.
+	public void transaction(string label, Function<void()> body) {
+		if (self.inTx) {
+			throw StateError("nested CommandDispatcher transactions are not supported");
+		}
+		self.hist.beginTransaction(label);
+		self.inTx = true;
+		self.txJournal.clear();
+		self.txExecCount = 0;
+		bool committed = false;
+		try {
+			body();
+			self.hist.commitTransaction();
+			for ev in self.txJournal {
+				self.log.append(ev.kind, ev.name, ev.detailJson, ev.timestampNanos);
+			}
+			if (self.txExecCount > 0) {
+				self.rev += 1;
+			}
+			committed = true;
+		} finally {
+			self.inTx = false;
+			self.txJournal.clear();
+			self.txExecCount = 0;
+			if (!committed && self.hist.isInTransaction) {
+				self.hist.rollbackTransaction();
+			}
+		}
+	}
+
 	/// Applies a destructive undo barrier, clearing undo/redo stacks and logging `JournalEventKind.Barrier`.
 	public void applyUndoBarrier(string reason = "barrier", i64 timestampNanos = 0) {
+		if (self.inTx) {
+			throw StateError("undo barrier is not allowed while a transaction is open");
+		}
 		self.hist.clear();
 		self.barrierCount += 1;
 		self.log.append(JournalEventKind.Barrier, reason, "{}", timestampNanos);
-	}
-
-	private static void validateSchema(CommandSpec spec, Map<string, JSONValue> paramFields) {
-		Map<string, JSONValue>? sf = JSON.asObject(spec.paramsSchema);
-		if (sf == null) {
-			return;
-		}
-		JSONValue? reqVal = sf["required"];
-		if (reqVal == null) {
-			return;
-		}
-		Vector<JSONValue>? reqList = JSON.asArray(reqVal);
-		if (reqList == null) {
-			return;
-		}
-		for item in reqList {
-			string? reqKey = JSON.asString(item);
-			if (reqKey != null && !paramFields.has(reqKey)) {
-				throw InvalidArgumentError(f"missing required parameter '{reqKey}'");
-			}
-		}
 	}
 
 	/// Executes command `name` with optional optimistic `expectRevision` guard and single-use `confirmation` token.
@@ -573,11 +736,14 @@ public class CommandDispatcher {
 		if (reg == null) {
 			throw InvalidArgumentError(f"unknown command '{name}'");
 		}
+		if (self.inTx && reg.spec.destructive) {
+			throw StateError(f"destructive command '{name}' is not allowed inside a transaction");
+		}
 		Map<string, JSONValue>? pf = JSON.asObject(params);
 		if (pf == null) {
 			throw InvalidArgumentError("command params must be a JSON object");
 		}
-		CommandDispatcher.validateSchema(reg.spec, pf);
+		CommandProtocol.validateSchema(reg.spec, pf);
 		string canonicalArgs = JSON.stringify(params, sortKeys = true);
 		if (reg.spec.requiresConfirmation) {
 			if (confirmation == null || confirmation.isEmpty) {
@@ -607,11 +773,16 @@ public class CommandDispatcher {
 			CommandRecord rec = CommandRecord(self.hist.allocateId(), name, undoFn, redoFn, canonicalArgs, reg.spec.coalesceKey, timestampNanos);
 			self.hist.push(rec);
 		}
-		self.log.append(JournalEventKind.Exec, name, canonicalArgs, timestampNanos);
-		if (reg.spec.destructive) {
-			self.applyUndoBarrier(name, timestampNanos);
+		if (self.inTx) {
+			self.txJournal.push(PendingJournalEvent(JournalEventKind.Exec, name, canonicalArgs, timestampNanos));
+			self.txExecCount += 1;
+		} else {
+			self.log.append(JournalEventKind.Exec, name, canonicalArgs, timestampNanos);
+			if (reg.spec.destructive) {
+				self.applyUndoBarrier(name, timestampNanos);
+			}
+			self.rev += 1;
 		}
-		self.rev += 1;
 		return outcome.result;
 	}
 
@@ -659,102 +830,6 @@ public class CommandDispatcher {
 
 	/// Handles a standard JSON-RPC 2.0 MCP request (`tools/list`, `tools/call`, `history/undo`, `history/redo`).
 	public string handleMcpJSON(string requestJson, i64 timestampNanos = 0) {
-		JSONValue? parsedReq = null;
-		try {
-			parsedReq = JSON.parse(requestJson);
-		} catch (IError err) {
-			return self.rpcError(MCP_ERR_PARSE, err.message(), null);
-		}
-		Map<string, JSONValue>? req = JSON.asObject(parsedReq);
-		if (req == null) {
-			return self.rpcError(MCP_ERR_INVALID_REQUEST, "JSON-RPC request must be a JSON object", null);
-		}
-		JSONValue? reqId = req["id"];
-		JSONValue? verVal = req["jsonrpc"];
-		if (verVal != null) {
-			string? ver = JSON.asString(verVal);
-			if (ver == null || ver != "2.0") {
-				return self.rpcError(MCP_ERR_INVALID_REQUEST, "JSON-RPC 'jsonrpc' field must be \"2.0\"", reqId);
-			}
-		}
-		try {
-			JSONValue? mVal = req["method"];
-			string? method = mVal != null ? JSON.asString(mVal) : null;
-			if (method == null) {
-				return self.rpcError(MCP_ERR_INVALID_REQUEST, "missing string 'method' field", reqId);
-			}
-			if (method == "tools/list") {
-				Map<string, JSONValue> payload = {"tools": self.toolsListValue(), "revision": JSONValue.Int(self.rev)};
-				return self.rpcOk(JSONValue.Object(payload), reqId);
-			}
-			if (method == "history/undo") {
-				return self.rpcOk(JSONValue.Bool(self.undo(timestampNanos)), reqId);
-			}
-			if (method == "history/redo") {
-				return self.rpcOk(JSONValue.Bool(self.redo(timestampNanos)), reqId);
-			}
-			if (method == "tools/call") {
-				JSONValue? pVal = req["params"];
-				Map<string, JSONValue>? params = pVal != null ? JSON.asObject(pVal) : null;
-				if (params == null) {
-					return self.rpcError(MCP_ERR_INVALID_PARAMS, "tools/call requires object 'params'", reqId);
-				}
-				JSONValue? nVal = params["name"];
-				string? toolName = nVal != null ? JSON.asString(nVal) : null;
-				if (toolName == null) {
-					return self.rpcError(MCP_ERR_INVALID_PARAMS, "tools/call requires string 'name'", reqId);
-				}
-				if (!self.commands.has(toolName)) {
-					return self.rpcError(MCP_ERR_METHOD_NOT_FOUND, f"unknown command '{toolName}'", reqId);
-				}
-				JSONValue args = JSONValue.Object(Map<string, JSONValue>());
-				JSONValue? aVal = params["arguments"];
-				if (aVal != null) {
-					if (JSON.asObject(aVal) == null) {
-						return self.rpcError(MCP_ERR_INVALID_PARAMS, "tools/call 'arguments' must be a JSON object", reqId);
-					}
-					args = aVal;
-				}
-				i64? expectRev = null;
-				JSONValue? rVal = params["expectRevision"];
-				if (rVal != null) {
-					i64? parsedRev = JSON.asInt(rVal);
-					if (parsedRev == null) {
-						return self.rpcError(MCP_ERR_INVALID_PARAMS, "'expectRevision' must be an integer", reqId);
-					}
-					expectRev = parsedRev;
-				}
-				string? confirmTok = null;
-				JSONValue? cVal = params["confirmation"];
-				if (cVal != null) {
-					string? parsedTok = JSON.asString(cVal);
-					if (parsedTok == null) {
-						return self.rpcError(MCP_ERR_INVALID_PARAMS, "'confirmation' must be a string", reqId);
-					}
-					confirmTok = parsedTok;
-				}
-				JSONValue res = self.execute(toolName, args, expectRev, confirmTok, timestampNanos);
-				return self.rpcOk(res, reqId);
-			}
-			return self.rpcError(MCP_ERR_METHOD_NOT_FOUND, f"unsupported MCP method '{method}'", reqId);
-		} catch (StateError err) {
-			return self.rpcError(MCP_ERR_CONFLICT, err.message(), reqId);
-		} catch (InvalidArgumentError err) {
-			return self.rpcError(MCP_ERR_INVALID_PARAMS, err.message(), reqId);
-		} catch (IError err) {
-			return self.rpcError(MCP_ERR_CONFLICT, err.message(), reqId);
-		}
-	}
-
-	private string rpcOk(JSONValue result, JSONValue? reqId) {
-		Map<string, JSONValue> env = {"jsonrpc": JSONValue.Text("2.0"), "id": reqId || JSONValue.Null, "result": result};
-		return JSON.stringify(JSONValue.Object(env), sortKeys = true);
-	}
-
-	private string rpcError(i64 code, string msg, JSONValue? reqId) {
-		Map<string, JSONValue> dataObj = {"revision": JSONValue.Int(self.rev)};
-		Map<string, JSONValue> errObj = {"code": JSONValue.Int(code), "message": JSONValue.Text(msg), "data": JSONValue.Object(dataObj)};
-		Map<string, JSONValue> env = {"jsonrpc": JSONValue.Text("2.0"), "id": reqId || JSONValue.Null, "error": JSONValue.Object(errObj)};
-		return JSON.stringify(JSONValue.Object(env), sortKeys = true);
+		return CommandProtocol.handleMcpJSON(self, requestJson, timestampNanos);
 	}
 }

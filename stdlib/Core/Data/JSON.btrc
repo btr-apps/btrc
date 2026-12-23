@@ -77,8 +77,13 @@ class JSONParser {
 	}
 
 	private void expectLiteral(string lit) {
-		if (self.pos + lit.length > self.src.length || self.src.slice(self.pos, self.pos + lit.length) != lit) {
+		if (self.pos + lit.length > self.src.length) {
 			throw FormatError(f"expected JSON literal '{lit}'");
+		}
+		for (i64 i = 0; i < lit.length; i += 1) {
+			if (self.src.byteAt(self.pos + i) != lit.byteAt(i)) {
+				throw FormatError(f"expected JSON literal '{lit}'");
+			}
 		}
 		self.pos += lit.length;
 	}
@@ -198,14 +203,13 @@ class JSONParser {
 				self.pos += 1;
 			}
 		}
-		string raw = self.src.slice(start, self.pos);
 		if (!isFloat) {
-			i64? iv = raw.parseI64();
+			i64? iv = self.src.parseI64Range(start, self.pos);
 			if (iv != null) {
 				return JSONValue.Int(iv);
 			}
 		}
-		f64? fv = raw.parseF64();
+		f64? fv = self.src.parseF64Range(start, self.pos);
 		if (fv == null || !Math.isFinite(fv)) {
 			throw FormatError("failed to parse JSON number");
 		}
@@ -440,6 +444,16 @@ public class JSON {
 					JSON.writeIndent(sb, depth * indent);
 				}
 				sb.appendByte('}');
+		}
+	}
+
+	/// Whether `value` is `JSONValue.Null`.
+	@inline @realtime public static bool isNull(JSONValue value) {
+		switch (value) {
+			case JSONValue.Null:
+				return true;
+			default:
+				return false;
 		}
 	}
 

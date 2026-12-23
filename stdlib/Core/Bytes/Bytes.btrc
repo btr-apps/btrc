@@ -419,4 +419,10 @@ public class Bytes {
 	public static string toString(MemoryRange<u8> data) {
 		return string.fromBytes(data);
 	}
+
+	/// Zeroes `buf` in place and executes a sequentially consistent memory barrier with zero heap allocations.
+	@realtime static void wipeBytes(MemoryRange<u8> buf) {
+		buf.fill(0);
+		buf.fence();
+	}
 }

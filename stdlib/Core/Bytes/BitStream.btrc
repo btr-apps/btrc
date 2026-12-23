@@ -1,7 +1,6 @@
 //! BitStream: LSB-first and MSB-first `BitReader` and `BitWriter` for compression codecs.
 
 import Library.Core.Bytes.Bytes;
-import Library.Core.Compression.CompressionError;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 
@@ -50,7 +49,7 @@ public class BitReader {
 		return self.bitBuf & ((u64(1) << u64(n)) - 1);
 	}
 
-	/// Consumes `n` LSB-first bits previously peeked or read, throwing `CompressionError` on underflow.
+	/// Consumes `n` LSB-first bits previously peeked or read, throwing `FormatError` on underflow.
 	public void dropBitsLSB(i64 n) {
 		if (n == 0) {
 			return;
@@ -60,7 +59,7 @@ public class BitReader {
 		}
 		self.fillLSB(n);
 		if (self.bitCount < n) {
-			throw CompressionError("unexpected end of bit stream");
+			throw FormatError("unexpected end of bit stream");
 		}
 		self.bitBuf = self.bitBuf >> u64(n);
 		self.bitCount -= n;
@@ -76,7 +75,7 @@ public class BitReader {
 		}
 		self.fillLSB(n);
 		if (self.bitCount < n) {
-			throw CompressionError("unexpected end of bit stream");
+			throw FormatError("unexpected end of bit stream");
 		}
 		u64 mask = (u64(1) << u64(n)) - 1;
 		u64 val = self.bitBuf & mask;
@@ -104,7 +103,7 @@ public class BitReader {
 			return b;
 		}
 		if (self.bytePos >= self.data.length) {
-			throw CompressionError("unexpected end of byte-aligned stream");
+			throw FormatError("unexpected end of byte-aligned stream");
 		}
 		u8 b = self.data[self.bytePos];
 		self.bytePos += 1;
@@ -121,7 +120,7 @@ public class BitReader {
 		}
 		self.bitBuf = 0;
 		if (count < 0 || count > self.data.length - self.bytePos) {
-			throw CompressionError("unexpected end of byte-aligned stream");
+			throw FormatError("unexpected end of byte-aligned stream");
 		}
 		MemoryRange<u8> out = self.data.slice(self.bytePos, count);
 		self.bytePos += count;
@@ -142,7 +141,7 @@ public class BitReader {
 			self.bitCount += 8;
 		}
 		if (self.bitCount < n) {
-			throw CompressionError("unexpected end of MSB bit stream");
+			throw FormatError("unexpected end of MSB bit stream");
 		}
 		i64 shift = self.bitCount - n;
 		u64 mask = (u64(1) << u64(n)) - 1;

@@ -305,6 +305,14 @@ public class Brotli {
 		if (maxOutputBytes != null && maxOutputBytes < 0) {
 			throw InvalidArgumentError("maxOutputBytes must be non-negative");
 		}
+		try {
+			return Brotli.decompressInner(input, maxOutputBytes);
+		} catch (FormatError err) {
+			throw CompressionError(err.message());
+		}
+	}
+
+	private static MemoryRange<u8> decompressInner(MemoryRange<u8> input, i64? maxOutputBytes) {
 		if (input.length == 0) {
 			throw CompressionError("empty Brotli stream");
 		}

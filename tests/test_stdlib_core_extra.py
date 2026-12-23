@@ -140,15 +140,8 @@ void main() {
 }
 """)
         self.assertEqual(lines, [
-            "arr:39:0:10:3",
-            "dq:-19:19:28",
-            "heap:true:a:mid",
-            "ht:v1:true:true:true:v3:true:2",
-            "pm:0:120:119:50:9999:true:true",
-            "wc:true",
-            "wc_cycles:0",
-            "ii:2:2:3",
-            "rm:9:100:4:true",
+            "arr:39:0:10:3", "dq:-19:19:28", "heap:true:a:mid", "ht:v1:true:true:true:v3:true:2",
+            "pm:0:120:119:50:9999:true:true", "wc:true", "wc_cycles:0", "ii:2:2:3", "rm:9:100:4:true",
         ])
 
     def test_pools_all(self):
@@ -164,7 +157,11 @@ void main() {
 	bool aligned = a1 != null && a2 != null && arena.used == 18;
 	var oom = arena.tryAllocate(100, 8);
 	bool allocOom = false;
-	try { arena.allocate(100, 8); } catch (OutOfMemory e) { allocOom = true; }
+	try {
+		arena.allocate(100, 8);
+	} catch (OutOfMemory e) {
+		allocOom = true;
+	}
 	arena.rewind(m);
 	bool rewound = arena.used == 3;
 	var a3 = arena.allocate(4, 4);
@@ -174,13 +171,13 @@ void main() {
 
 	// BufferPool bucketing, reuse, retention cap, .length
 	BufferPool bp = BufferPool(512);
-	var b1 = bp.acquire(100); // 128
-	var b2 = bp.acquire(200); // 256
+	var b1 = bp.acquire(100);
+	var b2 = bp.acquire(200);
 	bool r1 = bp.release(b1);
 	bool r2 = bp.release(b2);
-	var b3 = bp.acquire(300); // 512 -> exceeds remaining cap on release
+	var b3 = bp.acquire(300);
 	bool r3 = bp.release(b3);
-	var b4 = bp.acquire(90); // reuses 128 bucket
+	var b4 = bp.acquire(90);
 	Console.print(f"bp:{b1.length}:{r1 && r2 && !r3 && bp.length == 1}:{bp.reuseHits}:{b4.length}:{bp.retainedBytes}");
 
 	// SlabPool O(1) acquire/release/full
@@ -216,25 +213,14 @@ void main() {
 }
 """)
         self.assertEqual(lines, [
-            "arena:true:true:true:0:64",
-            "bp:128:true:1:128:256",
-            "slab:true:11:true:44:2",
-            "sp:true:true:true:true:true:true",
-            "rw:3:30:50:40:5",
+            "arena:true:true:true:0:64", "bp:128:true:1:128:256", "slab:true:11:true:44:2",
+            "sp:true:true:true:true:true:true", "rw:3:30:50:40:5",
         ])
 
     def test_bytes_bits_bitstream_hashes_base64_and_math_python_cross_check(self):
         samples = [
-            b"",
-            b"a",
-            b"ab",
-            b"abc",
-            b"123456789",
-            b"The quick brown fox jumps over the lazy dog",
-            bytes(range(64)),
-            b"x" * 55,
-            b"y" * 56,
-            b"z" * 128,
+            b"", b"a", b"ab", b"abc", b"123456789", b"The quick brown fox jumps over the lazy dog",
+            bytes(range(64)), b"x" * 55, b"y" * 56, b"z" * 128,
         ]
         hex_inputs = [s.hex() for s in samples]
         big_a = (1 << 100) + 9876543210123456789
@@ -375,9 +361,13 @@ void main() {
 		&& UTF8.toCodePoints(UTF8.decodeLossy(Bytes.hexDecode("e08080"))).length == 3
 		&& UTF8.toCodePoints(UTF8.decodeLossy(surr)).length == 3
 		&& UTF8.decodeUTF16UnitsNullTerminated(u16z) == em
-		&& normalizeLocaleTag("en_us") == "en-US"
-		&& normalizeLocaleTag("zh_hant_tw") == "zh-Hant-TW"
-		&& Locale.normalizeTag("") == "en-US";
+		&& UTF8.encode(0x41).length == 1 && UTF8.encode(0x00E9).length == 2
+		&& UTF8.encode(0x4E2D).length == 3 && UTF8.encode(0x1F600).length == 4
+		&& Locale.normalizeTag("en_us") == "en-US"
+		&& Locale.normalizeTag("zh_hant_tw") == "zh-Hant-TW"
+		&& Locale.normalizeTag("") == ""
+		&& Locale.normalizeTag("__--") == ""
+		&& Locale.normalizeTag("--en__US--") == "en-US";
 	Console.print(f"utf8:{!UTF8.isValid(overlong)}:{!UTF8.isValid(surr)}:{!UTF8.isValid(oob)}:{UTF8.isValidString(em)}:{UTF8.codePointCount(em)}:{UTF8.decodeUTF16LE(u16) == em}:{UTF8.toCodePoints(UTF8.decodeLossy(overlong))[0] == 0xFFFD && maxSubpartOk}");
 
 	// Unicode properties, case folding, display width, NFC/NFD, grapheme clusters
@@ -396,24 +386,15 @@ void main() {
 	Console.print(f"uni:{Unicode.isLetter(0x03A9)}:{Unicode.isDigit(55)}:{Unicode.isWhitespace(0x3000)}:{Unicode.toLower(\"CAFÉ\") == \"café\"}:{Unicode.toUpper(\"café\") == \"CAFÉ\"}:{Unicode.displayWidth(em)}:{Unicode.normalizeNFC(nfdCafe) == \"café\"}:{Unicode.normalizeNFC(Unicode.normalizeNFD(hStr)) == hStr}:{Unicode.graphemeCount(gsb.toString())}");
 
 	// CLDR Plurals across families
-	bool plOk = Plurals.pluralCategory("en-US", 1) == PluralCategory.One
-		&& Plurals.pluralCategory("en-US", 0) == PluralCategory.Other
-		&& Plurals.pluralCategory("fr", 0) == PluralCategory.One
-		&& Plurals.pluralCategory("zh", 1) == PluralCategory.Other
-		&& Plurals.pluralCategory("ru", 1) == PluralCategory.One
-		&& Plurals.pluralCategory("ru", 2) == PluralCategory.Few
-		&& Plurals.pluralCategory("ru", 5) == PluralCategory.Many
-		&& Plurals.pluralCategory("ru", 11) == PluralCategory.Many
-		&& Plurals.pluralCategory("ru", 21) == PluralCategory.One
-		&& Plurals.pluralCategory("pl", 2) == PluralCategory.Few
-		&& Plurals.pluralCategory("pl", 12) == PluralCategory.Many
-		&& Plurals.pluralCategory("cs", 3) == PluralCategory.Few
-		&& Plurals.pluralCategory("ar", 0) == PluralCategory.Zero
-		&& Plurals.pluralCategory("ar", 2) == PluralCategory.Two
-		&& Plurals.pluralCategory("ar", 5) == PluralCategory.Few
-		&& Plurals.pluralCategory("ar", 15) == PluralCategory.Many
-		&& Plurals.pluralCategory("cy", 6) == PluralCategory.Many
-		&& Plurals.pluralCategory("lt", 22) == PluralCategory.Few;
+	bool plOk = Plurals.pluralCategory("en-US", 1) == PluralCategory.One && Plurals.pluralCategory("en-US", 0) == PluralCategory.Other
+		&& Plurals.pluralCategory("fr", 0) == PluralCategory.One && Plurals.pluralCategory("zh", 1) == PluralCategory.Other
+		&& Plurals.pluralCategory("ru", 1) == PluralCategory.One && Plurals.pluralCategory("ru", 2) == PluralCategory.Few
+		&& Plurals.pluralCategory("ru", 5) == PluralCategory.Many && Plurals.pluralCategory("ru", 11) == PluralCategory.Many
+		&& Plurals.pluralCategory("ru", 21) == PluralCategory.One && Plurals.pluralCategory("pl", 2) == PluralCategory.Few
+		&& Plurals.pluralCategory("pl", 12) == PluralCategory.Many && Plurals.pluralCategory("cs", 3) == PluralCategory.Few
+		&& Plurals.pluralCategory("ar", 0) == PluralCategory.Zero && Plurals.pluralCategory("ar", 2) == PluralCategory.Two
+		&& Plurals.pluralCategory("ar", 5) == PluralCategory.Few && Plurals.pluralCategory("ar", 15) == PluralCategory.Many
+		&& Plurals.pluralCategory("cy", 6) == PluralCategory.Many && Plurals.pluralCategory("lt", 22) == PluralCategory.Few;
 	Console.print(f"plurals:{plOk}");
 
 	// Glob
@@ -437,11 +418,8 @@ void main() {
 }
 """)
         self.assertEqual(lines, [
-            "utf8:true:true:true:true:5:true:true",
-            "uni:true:true:true:true:true:7:true:true:4",
-            "plurals:true",
-            "glob:true",
-            "regex:true:true:true:true:2:a-b-c:true:true",
+            "utf8:true:true:true:true:5:true:true", "uni:true:true:true:true:true:7:true:true:4",
+            "plurals:true", "glob:true", "regex:true:true:true:true:2:a-b-c:true:true",
         ])
         # Full binary including Thompson NFA a?^25 a^25 must avoid exponential backtracking (2^25 steps).
         self.assertLess(elapsed_ms, 5000.0)
@@ -459,18 +437,10 @@ void main() {
 
         # Pre-1970 + modern UTC timestamps verified against Python datetime
         test_dates = [
-            (1969, 12, 31, 23, 59, 59),
-            (1969, 12, 31, 0, 0, 0),
-            (1960, 2, 29, 12, 30, 45),
-            (1900, 3, 1, 0, 0, 0),
-            (1970, 1, 1, 0, 0, 0),
-            (2000, 2, 29, 6, 15, 0),
-            (2026, 12, 22, 20, 48, 46),
+            (1969, 12, 31, 23, 59, 59), (1969, 12, 31, 0, 0, 0), (1960, 2, 29, 12, 30, 45),
+            (1900, 3, 1, 0, 0, 0), (1970, 1, 1, 0, 0, 0), (2000, 2, 29, 6, 15, 0), (2026, 12, 22, 20, 48, 46),
         ]
-        ts_args = [
-            str(int(datetime.datetime(*d, tzinfo=datetime.timezone.utc).timestamp()))
-            for d in test_dates
-        ]
+        ts_args = [str(int(datetime.datetime(*d, tzinfo=datetime.timezone.utc).timestamp())) for d in test_dates]
 
         lines, _ = _run_prog("""
 import Library.Core.Data.JSON;
@@ -978,14 +948,8 @@ void main() {
            br_dup.hex(), br_over.hex(), br_single_cl.hex(), br_complex_multi.hex()])
 
         self.assertEqual(lines, [
-            "react_batch:true",
-            "react_cycles:0",
-            "toml_strict:true",
-            "glob_strict:true",
-            "zip_strict:true",
-            "comp_strict:true",
-            "cmd_strict:true",
-            "misc_strict:true",
+            "react_batch:true", "react_cycles:0", "toml_strict:true", "glob_strict:true",
+            "zip_strict:true", "comp_strict:true", "cmd_strict:true", "misc_strict:true",
         ])
 
 

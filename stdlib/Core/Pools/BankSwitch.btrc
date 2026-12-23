@@ -71,19 +71,19 @@ public class BankSwitch<T> {
 	}
 
 	/// Number of banks in this switcher (`>= 2`).
-	@inline @dsp @realtime @send @range(min = 2) public i64 bankCount { get {
+	@inline @dsp @send @range(min = 2) public i64 bankCount { get {
 		i64 v = self.count;
 		return v >= 2 ? v : 2;
 	} }
 
 	/// Index of the most recently published bank, or `null` if nothing has been published yet.
-	@inline @dsp @realtime @send public i64? publishedBank { get {
+	@inline @dsp @send public i64? publishedBank { get {
 		i64 idx = self.published.get(MemoryOrder.Acquire);
 		return idx >= 0 ? idx : null;
 	} }
 
 	/// Number of active readers currently pinned inside `bankIdx`.
-	@inline @dsp @realtime @send @range(min = 0) public i64 activeReaders(i64 bankIdx) {
+	@inline @dsp @send @range(min = 0) public i64 activeReaders(i64 bankIdx) {
 		Vector<BankSlot<T>> slots = self.slots;
 		if (bankIdx < 0 || bankIdx >= slots.length) {
 			return 0;
@@ -93,7 +93,7 @@ public class BankSwitch<T> {
 	}
 
 	/// Whether `bankIdx` is closed to new readers and has zero readers inside (safe to mutate).
-	@inline @dsp @realtime @send public bool isIdle(i64 bankIdx) {
+	@inline @dsp @send public bool isIdle(i64 bankIdx) {
 		Vector<BankSlot<T>> slots = self.slots;
 		if (bankIdx < 0 || bankIdx >= slots.length) {
 			return false;
@@ -102,7 +102,7 @@ public class BankSwitch<T> {
 	}
 
 	/// Finds an idle writable bank index for the writer thread, or `null` if every non-published bank is busy.
-	@dsp @realtime @send public i64? tryStage() {
+	@dsp @send public i64? tryStage() {
 		i64 pub = self.published.get(MemoryOrder.Acquire);
 		i64 next = pub < 0 ? 0 : (pub + 1);
 		if (next >= self.count) {
@@ -121,7 +121,7 @@ public class BankSwitch<T> {
 	}
 
 	/// Atomically publishes `bankIdx` as the active bank for readers (writer thread only).
-	@dsp @realtime @send public void publish(i64 bankIdx) {
+	@dsp @send public void publish(i64 bankIdx) {
 		i64 prev = self.published.get(MemoryOrder.Relaxed);
 		Vector<BankSlot<T>> slots = self.slots;
 		if (bankIdx < 0 || bankIdx >= slots.length) {
@@ -154,7 +154,7 @@ public class BankSwitch<T> {
 
 	/// Pins the currently published bank for reading without locking or allocating.
 	/// Returns the pinned bank index, or `null` if no bank has been published yet or reader count saturates.
-	@dsp @realtime @send public i64? enter() {
+	@dsp @send public i64? enter() {
 		Vector<BankSlot<T>> slots = self.slots;
 		while (true) {
 			i64 idx = self.published.get(MemoryOrder.Acquire);
@@ -177,7 +177,7 @@ public class BankSwitch<T> {
 	}
 
 	/// Releases a reader pin previously acquired from `enter()`. Underflow-safe via atomic CAS.
-	@dsp @realtime @send public void leave(i64 bankIdx) {
+	@dsp @send public void leave(i64 bankIdx) {
 		Vector<BankSlot<T>> slots = self.slots;
 		if (bankIdx < 0 || bankIdx >= slots.length) {
 			return;
@@ -195,7 +195,7 @@ public class BankSwitch<T> {
 	}
 
 	/// Returns the snapshot object stored in `bankIdx`, or `null` if out of range.
-	@inline @dsp @realtime @send public T? bank(i64 bankIdx) {
+	@inline @dsp @send public T? bank(i64 bankIdx) {
 		Vector<BankSlot<T>> slots = self.slots;
 		if (bankIdx < 0 || bankIdx >= slots.length) {
 			return null;
@@ -204,7 +204,7 @@ public class BankSwitch<T> {
 	}
 
 	/// Replaces the object stored in an idle staging bank (writer thread only; returns false if busy).
-	@dsp @realtime @send public bool setStagingBank(i64 bankIdx, T value) {
+	@send public bool setStagingBank(i64 bankIdx, T value) {
 		if (!self.isIdle(bankIdx)) {
 			return false;
 		}

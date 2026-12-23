@@ -658,6 +658,18 @@ bool sameOptionalObject<A : object, B : object>(Optional<A> a, B b) {
 	a != null && a === b
 }
 
+/// Reference identity when the right operand is optional (`cur === prev`).
+@reducible("a === b", precedence = 6)
+bool sameObjectOptional<A : object, B : object>(A a, Optional<B> b) {
+	b != null && a === b
+}
+
+/// Reference identity when both operands are optional (`prev === next`, with both `null` equal).
+@reducible("a === b", precedence = 6)
+bool sameOptionalObjects<A : object, B : object>(Optional<A> a, Optional<B> b) {
+	a != null ? (b != null && a === b) : b == null
+}
+
 /// Reference non-identity on two objects: `a !== b` is `!(a === b)`.
 @reducible("a !== b", precedence = 6)
 bool differentObject<A : object, B : object>(A a, B b) {
@@ -667,6 +679,18 @@ bool differentObject<A : object, B : object>(A a, B b) {
 /// Reference non-identity when the left operand is optional.
 @reducible("a !== b", precedence = 6)
 bool differentOptionalObject<A : object, B : object>(Optional<A> a, B b) {
+	!(a === b)
+}
+
+/// Reference non-identity when the right operand is optional.
+@reducible("a !== b", precedence = 6)
+bool differentObjectOptional<A : object, B : object>(A a, Optional<B> b) {
+	!(a === b)
+}
+
+/// Reference non-identity when both operands are optional.
+@reducible("a !== b", precedence = 6)
+bool differentOptionalObjects<A : object, B : object>(Optional<A> a, Optional<B> b) {
 	!(a === b)
 }
 

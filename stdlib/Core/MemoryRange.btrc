@@ -214,6 +214,10 @@ public class MemoryRange<T> implements IIterable<T> {
 		return @addressInt(self.rangeAddr);
 	}
 
+	@realtime void fence() {
+		self.owned?.fence();
+	}
+
 	@inline @realtime bool coversFullBacking() {
 		IStoragePin? s = self.owned;
 		if (self.baseOffset != 0 || s == null) {

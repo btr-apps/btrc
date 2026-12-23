@@ -318,8 +318,13 @@ class JSONTapeParser {
 	}
 
 	private void expectLiteral(string lit) {
-		if (self.pos + lit.length > self.src.length || self.src.slice(self.pos, self.pos + lit.length) != lit) {
+		if (self.pos + lit.length > self.src.length) {
 			throw FormatError(f"expected JSON literal '{lit}'");
+		}
+		for (i64 i = 0; i < lit.length; i += 1) {
+			if (self.src.byteAt(self.pos + i) != lit.byteAt(i)) {
+				throw FormatError(f"expected JSON literal '{lit}'");
+			}
 		}
 		self.pos += lit.length;
 	}
@@ -515,15 +520,14 @@ class JSONTapeParser {
 				self.pos += 1;
 			}
 		}
-		string raw = self.src.slice(start, self.pos);
 		if (!isFloat) {
-			i64? iv = raw.parseI64();
+			i64? iv = self.src.parseI64Range(start, self.pos);
 			if (iv != null) {
 				self.pushNode(JSONTapeKind.Int, iv, self.kinds.length + 1);
 				return;
 			}
 		}
-		f64? fv = raw.parseF64();
+		f64? fv = self.src.parseF64Range(start, self.pos);
 		if (fv == null || !Math.isFinite(fv)) {
 			throw FormatError("failed to parse JSON number");
 		}

@@ -9,7 +9,7 @@ import Library.Core.MemoryRange;
 
 /// Subtraction-safe, overflow-proof LE/BE readers and writers over `MemoryRange<u8>`.
 public class CodecOps {
-	private static void checkSpan(MemoryRange<u8> buf, i64 off, i64 need) {
+	@inline private static void checkSpan(MemoryRange<u8> buf, i64 off, i64 need) {
 		if (off < 0 || off > buf.length || buf.length - off < need) {
 			throw FormatError("binary codec buffer out of bounds");
 		}
@@ -70,15 +70,15 @@ public class CodecOps {
 
 	@inline public static u64 readU64LE(MemoryRange<u8> buf, i64 off) {
 		CodecOps.checkSpan(buf, off, 8);
-		u64 lo = u64(CodecOps.readU32LE(buf, off));
-		u64 hi = u64(CodecOps.readU32LE(buf, off + 4));
+		u64 lo = u64(buf[off]) | (u64(buf[off + 1]) << 8) | (u64(buf[off + 2]) << 16) | (u64(buf[off + 3]) << 24);
+		u64 hi = u64(buf[off + 4]) | (u64(buf[off + 5]) << 8) | (u64(buf[off + 6]) << 16) | (u64(buf[off + 7]) << 24);
 		return lo | (hi << 32);
 	}
 
 	@inline public static u64 readU64BE(MemoryRange<u8> buf, i64 off) {
 		CodecOps.checkSpan(buf, off, 8);
-		u64 hi = u64(CodecOps.readU32BE(buf, off));
-		u64 lo = u64(CodecOps.readU32BE(buf, off + 4));
+		u64 hi = (u64(buf[off]) << 24) | (u64(buf[off + 1]) << 16) | (u64(buf[off + 2]) << 8) | u64(buf[off + 3]);
+		u64 lo = (u64(buf[off + 4]) << 24) | (u64(buf[off + 5]) << 16) | (u64(buf[off + 6]) << 8) | u64(buf[off + 7]);
 		return (hi << 32) | lo;
 	}
 
@@ -169,14 +169,26 @@ public class CodecOps {
 
 	@inline public static void writeU64LE(MemoryRange<u8> buf, i64 off, u64 v) {
 		CodecOps.checkSpan(buf, off, 8);
-		CodecOps.writeU32LE(buf, off, u32(v & 0xFFFFFFFF));
-		CodecOps.writeU32LE(buf, off + 4, u32(v >> 32));
+		buf[off] = u8(v & 0xFF);
+		buf[off + 1] = u8((v >> 8) & 0xFF);
+		buf[off + 2] = u8((v >> 16) & 0xFF);
+		buf[off + 3] = u8((v >> 24) & 0xFF);
+		buf[off + 4] = u8((v >> 32) & 0xFF);
+		buf[off + 5] = u8((v >> 40) & 0xFF);
+		buf[off + 6] = u8((v >> 48) & 0xFF);
+		buf[off + 7] = u8((v >> 56) & 0xFF);
 	}
 
 	@inline public static void writeU64BE(MemoryRange<u8> buf, i64 off, u64 v) {
 		CodecOps.checkSpan(buf, off, 8);
-		CodecOps.writeU32BE(buf, off, u32(v >> 32));
-		CodecOps.writeU32BE(buf, off + 4, u32(v & 0xFFFFFFFF));
+		buf[off] = u8((v >> 56) & 0xFF);
+		buf[off + 1] = u8((v >> 48) & 0xFF);
+		buf[off + 2] = u8((v >> 40) & 0xFF);
+		buf[off + 3] = u8((v >> 32) & 0xFF);
+		buf[off + 4] = u8((v >> 24) & 0xFF);
+		buf[off + 5] = u8((v >> 16) & 0xFF);
+		buf[off + 6] = u8((v >> 8) & 0xFF);
+		buf[off + 7] = u8(v & 0xFF);
 	}
 
 	@inline public static void writeI64LE(MemoryRange<u8> buf, i64 off, i64 v) {

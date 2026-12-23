@@ -9,10 +9,25 @@ import Library.Core.Error;
 import Library.Core.MemoryRange;
 import Library.Core.String;
 
+const u8 GZIP_ID1 = 0x1F;
+const u8 GZIP_ID2 = 0x8B;
+const u8 GZIP_METHOD_DEFLATE = 8;
+const u8 GZIP_OS_UNKNOWN = 0xFF;
+const u8 GZIP_FLG_FHCRC = 0x02;
+const u8 GZIP_FLG_FEXTRA = 0x04;
+const u8 GZIP_FLG_FNAME = 0x08;
+const u8 GZIP_FLG_FCOMMENT = 0x10;
+const u8 GZIP_FLG_RESERVED = 0xE0;
+
 /// Pure-btrc RFC 1952 Gzip framing codec.
 public class Gzip {
 	/// Compresses `input` into a standard RFC 1952 Gzip stream with optional `filename`.
 	public static MemoryRange<u8> compress(MemoryRange<u8> input, string filename = "") {
+		for (i64 i = 0; i < filename.length; i += 1) {
+			if (filename.byteAt(i) == 0) {
+				throw InvalidArgumentError("Gzip filename must not contain NUL bytes");
+			}
+		}
 		MemoryRange<u8> deflated = Deflate.compress(input);
 		u32 crc = CRC32.compute(input);
 		u32 isize = u32(input.length & 0xFFFFFFFF);
@@ -20,7 +35,7 @@ public class Gzip {
 		i64 nameBytes = hasName ? (filename.length + 1) : 0;
 		i64 totalLen = GzipHeader.byteSize() + nameBytes + deflated.length + GzipTrailer.byteSize();
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(totalLen);
-		GzipHeader hdr = GzipHeader(0x1F, 0x8B, 8, hasName ? u8(0x08) : u8(0x00), 0, 0, 0xFF);
+		GzipHeader hdr = GzipHeader(GZIP_ID1, GZIP_ID2, GZIP_METHOD_DEFLATE, hasName ? GZIP_FLG_FNAME : u8(0), 0, 0, GZIP_OS_UNKNOWN);
 		hdr.encodeInto(out, 0);
 		i64 pos = GzipHeader.byteSize();
 		if (hasName) {
@@ -53,12 +68,12 @@ public class Gzip {
 		}
 		GzipHeader hdr = GzipHeader.decode(input, 0);
 		u8 flg = hdr.flags;
-		if ((flg & 0xE0) != 0) {
+		if ((flg & GZIP_FLG_RESERVED) != 0) {
 			throw CompressionError("reserved Gzip header flag bits set");
 		}
 		i64 pos = GzipHeader.byteSize();
 		// FEXTRA
-		if ((flg & 0x04) != 0) {
+		if ((flg & GZIP_FLG_FEXTRA) != 0) {
 			if (pos + 2 > input.length) {
 				throw CompressionError("truncated Gzip FEXTRA length");
 			}
@@ -69,7 +84,7 @@ public class Gzip {
 			}
 		}
 		// FNAME
-		if ((flg & 0x08) != 0) {
+		if ((flg & GZIP_FLG_FNAME) != 0) {
 			while (pos < input.length && input[pos] != 0) {
 				pos += 1;
 			}
@@ -79,7 +94,7 @@ public class Gzip {
 			pos += 1;
 		}
 		// FCOMMENT
-		if ((flg & 0x10) != 0) {
+		if ((flg & GZIP_FLG_FCOMMENT) != 0) {
 			while (pos < input.length && input[pos] != 0) {
 				pos += 1;
 			}
@@ -89,7 +104,7 @@ public class Gzip {
 			pos += 1;
 		}
 		// FHCRC: verify lower 16 bits of IEEE CRC-32 over all preceding header bytes.
-		if ((flg & 0x02) != 0) {
+		if ((flg & GZIP_FLG_FHCRC) != 0) {
 			if (pos + 2 > input.length) {
 				throw CompressionError("truncated Gzip FHCRC");
 			}

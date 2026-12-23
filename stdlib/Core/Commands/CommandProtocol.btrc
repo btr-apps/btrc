@@ -1,0 +1,173 @@
+//! CommandProtocol: package-internal JSON Schema validation and JSON-RPC 2.0 MCP dispatch helpers.
+
+import Library.Core.Commands.Commands;
+import Library.Core.Data.JSON;
+import Library.Core.Error;
+import Library.Core.IError;
+import Library.Core.Map;
+import Library.Core.String;
+import Library.Core.Vector;
+
+class CommandProtocol {
+	@noThrow static bool matchesJsonType(JSONValue value, string expectedType) {
+		if (expectedType == "string") {
+			return JSON.asString(value) != null;
+		}
+		if (expectedType == "integer") {
+			return JSON.asInt(value) != null;
+		}
+		if (expectedType == "number") {
+			return JSON.asNumber(value) != null;
+		}
+		if (expectedType == "boolean") {
+			return JSON.asBool(value) != null;
+		}
+		if (expectedType == "object") {
+			return JSON.asObject(value) != null;
+		}
+		if (expectedType == "array") {
+			return JSON.asArray(value) != null;
+		}
+		if (expectedType == "null") {
+			return JSON.isNull(value);
+		}
+		return true;
+	}
+
+	static void validateSchema(CommandSpec spec, Map<string, JSONValue> paramFields) {
+		Map<string, JSONValue>? sf = JSON.asObject(spec.paramsSchema);
+		if (sf == null) {
+			return;
+		}
+		JSONValue? reqVal = sf["required"];
+		if (reqVal != null) {
+			Vector<JSONValue>? reqList = JSON.asArray(reqVal);
+			if (reqList != null) {
+				for item in reqList {
+					string? reqKey = JSON.asString(item);
+					if (reqKey != null && !paramFields.has(reqKey)) {
+						throw InvalidArgumentError(f"missing required parameter '{reqKey}'");
+					}
+				}
+			}
+		}
+		JSONValue? propsVal = sf["properties"];
+		Map<string, JSONValue>? props = propsVal != null ? JSON.asObject(propsVal) : null;
+		if (props == null) {
+			return;
+		}
+		for key in props.keys() {
+			JSONValue? provided = paramFields[key];
+			if (provided == null) {
+				continue;
+			}
+			JSONValue? propSpecVal = props[key];
+			Map<string, JSONValue>? propSpec = propSpecVal != null ? JSON.asObject(propSpecVal) : null;
+			JSONValue? typeVal = propSpec != null ? propSpec["type"] : null;
+			string? expectedType = typeVal != null ? JSON.asString(typeVal) : null;
+			if (expectedType != null && !CommandProtocol.matchesJsonType(provided, expectedType)) {
+				throw InvalidArgumentError(f"parameter '{key}' must be of type '{expectedType}'");
+			}
+		}
+	}
+
+	static string rpcOk(JSONValue result, JSONValue? reqId) {
+		Map<string, JSONValue> env = {"jsonrpc": JSONValue.Text("2.0"), "id": reqId || JSONValue.Null, "result": result};
+		return JSON.stringify(JSONValue.Object(env), sortKeys = true);
+	}
+
+	static string rpcError(i64 code, string msg, JSONValue? reqId, i64 revision) {
+		Map<string, JSONValue> dataObj = {"revision": JSONValue.Int(revision)};
+		Map<string, JSONValue> errObj = {"code": JSONValue.Int(code), "message": JSONValue.Text(msg), "data": JSONValue.Object(dataObj)};
+		Map<string, JSONValue> env = {"jsonrpc": JSONValue.Text("2.0"), "id": reqId || JSONValue.Null, "error": JSONValue.Object(errObj)};
+		return JSON.stringify(JSONValue.Object(env), sortKeys = true);
+	}
+
+	static string handleMcpJSON(CommandDispatcher disp, string requestJson, i64 timestampNanos) {
+		JSONValue? parsedReq = null;
+		try {
+			parsedReq = JSON.parse(requestJson);
+		} catch (IError err) {
+			return CommandProtocol.rpcError(MCP_ERR_PARSE, err.message(), null, disp.revision);
+		}
+		Map<string, JSONValue>? req = JSON.asObject(parsedReq);
+		if (req == null) {
+			return CommandProtocol.rpcError(MCP_ERR_INVALID_REQUEST, "JSON-RPC request must be a JSON object", null, disp.revision);
+		}
+		JSONValue? reqId = req["id"];
+		JSONValue? verVal = req["jsonrpc"];
+		if (verVal != null) {
+			string? ver = JSON.asString(verVal);
+			if (ver == null || ver != "2.0") {
+				return CommandProtocol.rpcError(MCP_ERR_INVALID_REQUEST, "JSON-RPC 'jsonrpc' field must be \"2.0\"", reqId, disp.revision);
+			}
+		}
+		try {
+			JSONValue? mVal = req["method"];
+			string? method = mVal != null ? JSON.asString(mVal) : null;
+			if (method == null) {
+				return CommandProtocol.rpcError(MCP_ERR_INVALID_REQUEST, "missing string 'method' field", reqId, disp.revision);
+			}
+			if (method == "tools/list") {
+				Map<string, JSONValue> payload = {"tools": disp.toolsListValue(), "revision": JSONValue.Int(disp.revision)};
+				return CommandProtocol.rpcOk(JSONValue.Object(payload), reqId);
+			}
+			if (method == "history/undo") {
+				return CommandProtocol.rpcOk(JSONValue.Bool(disp.undo(timestampNanos)), reqId);
+			}
+			if (method == "history/redo") {
+				return CommandProtocol.rpcOk(JSONValue.Bool(disp.redo(timestampNanos)), reqId);
+			}
+			if (method == "tools/call") {
+				JSONValue? pVal = req["params"];
+				Map<string, JSONValue>? params = pVal != null ? JSON.asObject(pVal) : null;
+				if (params == null) {
+					return CommandProtocol.rpcError(MCP_ERR_INVALID_PARAMS, "tools/call requires object 'params'", reqId, disp.revision);
+				}
+				JSONValue? nVal = params["name"];
+				string? toolName = nVal != null ? JSON.asString(nVal) : null;
+				if (toolName == null) {
+					return CommandProtocol.rpcError(MCP_ERR_INVALID_PARAMS, "tools/call requires string 'name'", reqId, disp.revision);
+				}
+				if (!disp.has(toolName)) {
+					return CommandProtocol.rpcError(MCP_ERR_METHOD_NOT_FOUND, f"unknown command '{toolName}'", reqId, disp.revision);
+				}
+				JSONValue args = JSONValue.Object(Map<string, JSONValue>());
+				JSONValue? aVal = params["arguments"];
+				if (aVal != null) {
+					if (JSON.asObject(aVal) == null) {
+						return CommandProtocol.rpcError(MCP_ERR_INVALID_PARAMS, "tools/call 'arguments' must be a JSON object", reqId, disp.revision);
+					}
+					args = aVal;
+				}
+				i64? expectRev = null;
+				JSONValue? rVal = params["expectRevision"];
+				if (rVal != null) {
+					i64? parsedRev = JSON.asInt(rVal);
+					if (parsedRev == null) {
+						return CommandProtocol.rpcError(MCP_ERR_INVALID_PARAMS, "'expectRevision' must be an integer", reqId, disp.revision);
+					}
+					expectRev = parsedRev;
+				}
+				string? confirmTok = null;
+				JSONValue? cVal = params["confirmation"];
+				if (cVal != null) {
+					string? parsedTok = JSON.asString(cVal);
+					if (parsedTok == null) {
+						return CommandProtocol.rpcError(MCP_ERR_INVALID_PARAMS, "'confirmation' must be a string", reqId, disp.revision);
+					}
+					confirmTok = parsedTok;
+				}
+				JSONValue res = disp.execute(toolName, args, expectRev, confirmTok, timestampNanos);
+				return CommandProtocol.rpcOk(res, reqId);
+			}
+			return CommandProtocol.rpcError(MCP_ERR_METHOD_NOT_FOUND, f"unsupported MCP method '{method}'", reqId, disp.revision);
+		} catch (StateError err) {
+			return CommandProtocol.rpcError(MCP_ERR_CONFLICT, err.message(), reqId, disp.revision);
+		} catch (InvalidArgumentError err) {
+			return CommandProtocol.rpcError(MCP_ERR_INVALID_PARAMS, err.message(), reqId, disp.revision);
+		} catch (IError err) {
+			return CommandProtocol.rpcError(MCP_ERR_CONFLICT, err.message(), reqId, disp.revision);
+		}
+	}
+}

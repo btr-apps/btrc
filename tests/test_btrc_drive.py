@@ -879,6 +879,110 @@ i32 main(Vector<string> args) {
 
         self.assertFalse((BTRC_DRIVE_PKG / "build").exists(), "tools/btrc-drive left build/ behind")
 
+    def test_driver_unwrap_mcp_jsonrpc2_and_legacy(self):
+        lines = self._run("""import Library.Core.Commands.Commands;
+import Library.Core.Data.JSON;
+import Library.Media.Image;
+import Library.Testing.Expect;
+import Library.Testing.TestRunner;
+import Library.Testing.UIAppDriver;
+import Library.UI.TestingHooks;
+
+class Rpc2DriverTarget implements IUiDriverTarget {
+	public CommandDispatcher disp;
+	public string? rawOverride = null;
+
+	public Rpc2DriverTarget() {
+		self.disp = CommandDispatcher();
+		self.disp.register(CommandSpec("core.echo", "Echo"), (JSONValue p) => CommandOutcome(JSONValue.Object({"val": JSONValue.Int(42)})));
+		self.disp.register(CommandSpec("core.nullop", "Null result"), (JSONValue p) => CommandOutcome(JSONValue.Null));
+	}
+
+	public Vector<UiInspectNode> inspectTree() {
+		return Vector<UiInspectNode>();
+	}
+
+	public UiInspectNode? inspectNode(u64 handle) {
+		return null;
+	}
+
+	public bool dispatchEvent(UiSyntheticEvent evt) {
+		return false;
+	}
+
+	public string invokeMcpJson(string requestJson) {
+		string? ov = self.rawOverride;
+		return ov != null ? ov : self.disp.handleMcpJSON(requestJson);
+	}
+
+	public ImageBuffer captureFrame() {
+		return ImageBuffer.allocateRGBA8(1, 1);
+	}
+
+	public i64 viewRebuildCount { get => 0; }
+}
+
+Map<string, JSONValue> parseObj(string text) {
+	return Expect.notNull(JSON.asObject(JSON.parse(text)));
+}
+
+void main() {
+	Rpc2DriverTarget target = Rpc2DriverTarget();
+	TestDir td = TestDir.create("rpc2_unwrap_");
+	try {
+		UIAppDriver drv = UIAppDriver.bind(td.path("u.sock"), target);
+		try {
+			// 1. Live CommandDispatcher JSON-RPC 2.0 object result + tools/list
+			Map<string, JSONValue> r1 = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.echo\\"}}"));
+			Map<string, JSONValue> r1Body = Expect.notNull(JSON.asObject(Expect.notNull(r1["result"])));
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(r1Body["val"]))), 42);
+			Expect.isFalse(r1.has("error"));
+			Map<string, JSONValue> rList = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":2,\\"method\\":\\"tools/list\\"}"));
+			Expect.isTrue(rList.has("result") && !rList.has("error"));
+
+			// 2. Live CommandDispatcher JSON-RPC 2.0 `"result": null`
+			Map<string, JSONValue> rNull = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":3,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.nullop\\"}}"));
+			Expect.isTrue(rNull.has("result") && JSON.isNull(Expect.notNull(rNull["result"])) && !rNull.has("error"));
+
+			// 3. Live CommandDispatcher JSON-RPC 2.0 `"error": {"code": -32601, "message": ...}`
+			Map<string, JSONValue> rMiss = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":4,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.missing\\"}}"));
+			Map<string, JSONValue> eMiss = Expect.notNull(JSON.asObject(Expect.notNull(rMiss["error"])));
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(eMiss["code"]))), MCP_ERR_METHOD_NOT_FOUND);
+
+			// 4. JSON-RPC 2.0 explicit `"error": null` alongside `"result"`
+			target.rawOverride = "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":5,\\"error\\":null,\\"result\\":{\\"ok\\":1}}";
+			Map<string, JSONValue> rErrNull = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":5,\\"method\\":\\"tools/list\\"}"));
+			Map<string, JSONValue> rErrNullBody = Expect.notNull(JSON.asObject(Expect.notNull(rErrNull["result"])));
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(rErrNullBody["ok"]))), 1);
+
+			// 5. Legacy `"ok": true` fallback
+			target.rawOverride = "{\\"ok\\":true,\\"revision\\":3,\\"result\\":\\"legacy_val\\"}";
+			Map<string, JSONValue> rLegOk = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":6,\\"method\\":\\"tools/list\\"}"));
+			Expect.equalText(Expect.notNull(JSON.asString(Expect.notNull(rLegOk["result"]))), "legacy_val");
+
+			// 6. Legacy `"ok": false` error envelope (even if `"result"` is also present)
+			target.rawOverride = "{\\"ok\\":false,\\"result\\":\\"ignored\\",\\"error\\":{\\"code\\":-32001,\\"message\\":\\"conflict\\"}}";
+			Map<string, JSONValue> rLegErr = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":7,\\"method\\":\\"tools/list\\"}"));
+			Map<string, JSONValue> eLeg = Expect.notNull(JSON.asObject(Expect.notNull(rLegErr["error"])));
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(eLeg["code"]))), MCP_ERR_CONFLICT);
+			Expect.equalText(Expect.notNull(JSON.asString(Expect.notNull(eLeg["message"]))), "conflict");
+
+			// 7. Non-object MCP response returns MCP_ERR_INTERNAL (-32603)
+			target.rawOverride = "[1, 2, 3]";
+			Map<string, JSONValue> rNonObj = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":8,\\"method\\":\\"tools/list\\"}"));
+			Map<string, JSONValue> eNonObj = Expect.notNull(JSON.asObject(Expect.notNull(rNonObj["error"])));
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(eNonObj["code"]))), MCP_ERR_INTERNAL);
+			Console.print(true);
+		} finally {
+			drv.close();
+		}
+	} finally {
+		td.close();
+	}
+}
+""")
+        self.assertEqual(lines, ["true"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -273,6 +273,66 @@ class Operators(Case):
             "}",
             before=before, corpus="Gallery")
 
+    def test_symmetric_optional_reference_identity(self):
+        before = (
+            "interface INode { i64 id(); }\n"
+            "class Node implements INode {\n"
+            "\tpublic i64 n;\n"
+            "\tpublic Node(i64 n) { self.n = n; }\n"
+            "\tpublic i64 id() { return self.n; }\n"
+            "}\n\n"
+            "class Counter {\n"
+            "\tpublic i64 calls = 0;\n"
+            "\tpublic Node item;\n"
+            "\tpublic Counter(Node item) { self.item = item; }\n"
+            "\tpublic Node? nextOpt(bool present) {\n"
+            "\t\tself.calls += 1;\n"
+            "\t\treturn present ? self.item : null;\n"
+            "\t}\n"
+            "}\n\n"
+            "@realtime @noThrow bool checkRtIdentity(Node a, Node b, Node? optA, Node? optB, Node? none) {\n"
+            "\treturn (a === optA) && !(a === optB) && !(a === none)\n"
+            "\t\t&& !(a !== optA) && (a !== optB) && (a !== none)\n"
+            "\t\t&& (optA === optA) && !(optA === optB) && (optA !== optB)\n"
+            "\t\t&& !(optA === none) && !(none === optA) && (optA !== none)\n"
+            "\t\t&& (none === none) && !(none !== none);\n"
+            "}\n\n"
+        )
+        self.prints(
+            ["true", "false", "false", "false", "true", "true",
+             "true", "false", "true", "false", "true", "false",
+             "true", "true", "true", "true", "4", "true"],
+            "Node a = Node(1);",
+            "Node b = Node(1);",
+            "Node? optA = a;",
+            "Node? optB = b;",
+            "Node? none1 = null;",
+            "Node? none2 = null;",
+            "INode? ifaceOpt = a;",
+            "Console.print(a === optA);",
+            "Console.print(a === optB);",
+            "Console.print(a === none1);",
+            "Console.print(a !== optA);",
+            "Console.print(a !== optB);",
+            "Console.print(a !== none1);",
+            "Console.print(optA === optA);",
+            "Console.print(optA === optB);",
+            "Console.print(optA !== optB);",
+            "Console.print(optA === none1);",
+            "Console.print(none1 === none2);",
+            "Console.print(none1 !== none2);",
+            "Console.print(a === ifaceOpt && ifaceOpt === optA && !(b === ifaceOpt));",
+            "Console.print(optA !== none1 && none1 !== optA);",
+            "Console.print(checkRtIdentity(a, b, optA, optB, none1));",
+            "Counter ctr = Counter(a);",
+            "bool once1 = ctr.nextOpt(true) === ctr.nextOpt(true);",
+            "bool once2 = a === ctr.nextOpt(true) && !(ctr.nextOpt(false) === a);",
+            "Console.print(once1 && once2);",
+            "Console.print(ctr.calls);",
+            "INode? ifaceNone = null;",
+            "Console.print(none1 === ifaceNone && !(none1 !== ifaceNone));",
+            before=before, corpus="Hello")
+
     def test_operator_misuses_report_real_names(self):
         box = "class Box {\n\tpublic i64 v;\n\tpublic Box(i64 v) {\n\t\tself.v = v;\n\t}\n}\n\n"
         secret = (

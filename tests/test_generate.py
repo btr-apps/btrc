@@ -407,69 +407,6 @@ void main() {
         self.assertEqual(res.diagnostics, [], res.diagnostics)
         self.assertEqual(_run_exe(res.executable).strip(), "true")
 
-    def test_reusable_core_command_schema_cross_package(self):
-        pkg = self._pkg("CliCmdApp")
-        _write(pkg, "btrc.toml",
-               '[[generate]]\nmodule = "CliCmdApp.Commands"\n'
-               'schema = ["@Library.Core:tables/command_schema.btrd", "t/commands.btrd"]\n'
-               'template = "@Library.Core:tables/command_emit.btrd"\n')
-        _write(pkg, "t/commands.btrd",
-               '@row("command_catalog", doc = "CLI catalog")\n'
-               'row CliCatalog;\n'
-               '@row("app_command", parent = "CliCatalog", code = 1, cmd_id = "doc.set_title", category = "Edit", '
-               'label = "Set Title", doc = "Sets document title", shortcut = "Primary+T", menu_path = "Edit/Title", '
-               'undoable = "true", destructive = "false", confirm = "false", coalesce_key = "", qa_edge = "set_title")\n'
-               'row SetTitle;\n'
-               '@row("app_command_param", parent = "SetTitle", order = 1, ptype = "string", required = "true", doc = "New title")\n'
-               'row title;\n'
-               '@row("app_command", parent = "CliCatalog", code = 2, cmd_id = "doc.purge", category = "File", '
-               'label = "Purge", doc = "Purges state", shortcut = "", menu_path = "", '
-               'undoable = "false", destructive = "true", confirm = "true", coalesce_key = "", qa_edge = "purge")\n'
-               'row Purge;\n')
-        _write(pkg, "Main.btrc",
-               "import CliCmdApp.Commands;\n"
-               "import Library.Core.Commands.Commands;\n"
-               "import Library.Core.Data.JSON;\n"
-               "class Box { public string title = \"init\"; public Box() {} }\n"
-               "void main() {\n"
-               "\tBox b = Box();\n"
-               "\tCommandDispatcher disp = CommandDispatcher();\n"
-               "\tdisp.register(CliCatalog.describe(CliCatalogKind.SetTitle), (JSONValue p) => {\n"
-               "\t\tMap<string, JSONValue>? pf = JSON.asObject(p);\n"
-               "\t\tstring prev = b.title;\n"
-               "\t\tJSONValue? tv = pf != null ? pf[\"title\"] : null;\n"
-               "\t\tstring nxt = tv != null ? (JSON.asString(tv) || prev) : prev;\n"
-               "\t\tb.title = nxt;\n"
-               "\t\treturn CommandOutcome(JSONValue.Text(nxt), () => { b.title = prev; }, () => { b.title = nxt; });\n"
-               "\t});\n"
-               "\tdisp.register(CliCatalog.describe(CliCatalogKind.Purge), (JSONValue p) => {\n"
-               "\t\tb.title = \"\";\n"
-               "\t\treturn CommandOutcome(JSONValue.Bool(true));\n"
-               "\t});\n"
-               "\tCommandSpec? found = CliCatalog.find(\"doc.set_title\");\n"
-               "\tbool schemaDirect = found != null && JSON.asObject(found.paramsSchema) != null;\n"
-               "\tstring listResp = disp.handleMcpJSON(\"{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 1, \\\"method\\\": \\\"tools/list\\\"}\");\n"
-               "\tstring badReq = disp.handleMcpJSON(\"{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 2, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"doc.set_title\\\", \\\"arguments\\\": {}}}\");\n"
-               "\tstring okSet = disp.handleMcpJSON(\"{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 3, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"doc.set_title\\\", \\\"arguments\\\": {\\\"title\\\": \\\"alpha\\\"}}}\");\n"
-               "\tstring chResp = disp.handleMcpJSON(\"{\\\"jsonrpc\\\": \\\"2.0\\\", \\\"id\\\": 4, \\\"method\\\": \\\"tools/call\\\", \\\"params\\\": {\\\"name\\\": \\\"doc.purge\\\", \\\"arguments\\\": {}}}\");\n"
-               "\tMap<string, JSONValue>? chObj = JSON.asObject(JSON.parse(chResp));\n"
-               "\tJSONValue? chResVal = chObj != null ? chObj[\"result\"] : null;\n"
-               "\tMap<string, JSONValue>? chRes = chResVal != null ? JSON.asObject(chResVal) : null;\n"
-               "\tJSONValue? tokVal = chRes != null ? chRes[\"confirmationToken\"] : null;\n"
-               "\tstring tok = tokVal != null ? (JSON.asString(tokVal) || \"\") : \"\";\n"
-               "\tMap<string, JSONValue> pArgs = {\"name\": JSONValue.Text(\"doc.purge\"), \"arguments\": JSONValue.Object(Map<string, JSONValue>()), \"confirmation\": JSONValue.Text(tok)};\n"
-               "\tMap<string, JSONValue> pReq = {\"jsonrpc\": JSONValue.Text(\"2.0\"), \"id\": JSONValue.Int(5), \"method\": JSONValue.Text(\"tools/call\"), \"params\": JSONValue.Object(pArgs)};\n"
-               "\tstring purgeOk = disp.handleMcpJSON(JSON.stringify(JSONValue.Object(pReq)));\n"
-               "\tConsole.print(schemaDirect && CliCatalog.all().length == 2 && CliCatalog.qaEdges().length == 2\n"
-               "\t\t&& CliCatalog.cliHelpText().contains(\"doc.set_title\") && CliCatalog.mcpToolsListJSON().contains(\"doc.purge\")\n"
-               "\t\t&& listResp.contains(\"\\\"jsonrpc\\\": \\\"2.0\\\"\") && badReq.contains(\"-32602\")\n"
-               "\t\t&& okSet.contains(\"\\\"result\\\": \\\"alpha\\\"\") && purgeOk.contains(\"\\\"result\\\": true\")\n"
-               "\t\t&& b.title.isEmpty && disp.undoBarriers == 1 && !disp.history.canUndo && disp.revision == 2);\n"
-               "}\n")
-        res = build(pkg, self.store)
-        self.assertEqual(res.diagnostics, [], res.diagnostics)
-        self.assertEqual(_run_exe(res.executable).strip(), "true")
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,6 @@
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Map;
-import Library.Core.Set;
 import Library.Core.Vector;
 
 class ListenerEntry {
@@ -25,11 +24,20 @@ class WeakHolder<O : object> {
 	}
 }
 
+class CellBox<T> {
+	public T value;
+
+	public CellBox(T value) {
+		self.value = value;
+	}
+}
+
 class ReactiveNode {
 	public i64 id;
-	public i64 depth = 0;
 	public bool dirty = false;
 	public bool evaluating = false;
+	public i64 visitStamp = 0;
+	public i64 inDegree = 0;
 	public Vector<i64> deps;
 	public Vector<i64> dependents;
 	public Function<void()>? recomputeFn = null;
@@ -52,6 +60,13 @@ class ReactiveNode {
 		i64 idx = self.dependents.indexOf(childId);
 		if (idx >= 0) {
 			self.dependents.swapRemove(idx);
+		}
+	}
+
+	public void removeDep(i64 depId) {
+		i64 idx = self.deps.indexOf(depId);
+		if (idx >= 0) {
+			self.deps.swapRemove(idx);
 		}
 	}
 
@@ -102,16 +117,31 @@ public class ReactiveGraph {
 	Map<i64, ReactiveNode> nodes;
 	Vector<i64> evalStack;
 	Vector<i64> pendingDirty;
+	Vector<i64> flushSeeds;
+	Vector<i64> flushQueue;
+	Vector<i64> flushOrder;
+	Vector<ListenerEntry> flushListeners;
+	Vector<i64> flushDead;
+	i64 flushEpoch = 0;
 	i64 nextNodeId = 1;
 	i64 nextSubId = 1;
 	i64 batchDepth = 0;
+	bool flushing = false;
 
 	/// Creates a new isolated reactive dependency graph.
 	public ReactiveGraph() {
 		self.nodes = Map<i64, ReactiveNode>();
 		self.evalStack = Vector<i64>();
 		self.pendingDirty = Vector<i64>();
+		self.flushSeeds = Vector<i64>();
+		self.flushQueue = Vector<i64>();
+		self.flushOrder = Vector<i64>();
+		self.flushListeners = Vector<ListenerEntry>();
+		self.flushDead = Vector<i64>();
 	}
+
+	/// Number of live reactive nodes currently registered in this graph.
+	@inline @realtime @range(min = 0) public i64 nodeCount { get => self.nodes.length; }
 
 	/// Runs `action` inside a batch; all state mutations coalesce into one glitch-free flush on exit,
 	/// even when `action` throws an error.
@@ -136,6 +166,29 @@ public class ReactiveGraph {
 		return id;
 	}
 
+	@noThrow void unregisterNode(i64 nodeId) {
+		try {
+			ReactiveNode? node = self.nodes.remove(nodeId);
+			if (node == null) {
+				return;
+			}
+			for depId in node.deps {
+				self.nodes[depId]?.removeDependent(nodeId);
+			}
+			for childId in node.dependents {
+				self.nodes[childId]?.removeDep(nodeId);
+			}
+			node.deps.clear();
+			node.dependents.clear();
+			node.listeners.clear();
+			node.recomputeFn = null;
+			i64 pIdx = self.pendingDirty.indexOf(nodeId);
+			if (pIdx >= 0) {
+				self.pendingDirty.swapRemove(pIdx);
+			}
+		} catch (IError ignored) {}
+	}
+
 	void setRecompute(i64 nodeId, Function<void()> recomputeFn) {
 		ReactiveNode? node = self.nodes[nodeId];
 		if (node != null) {
@@ -144,7 +197,7 @@ public class ReactiveGraph {
 	}
 
 	void recordRead(i64 sourceId) {
-		if (self.evalStack.length == 0) {
+		if (self.evalStack.isEmpty) {
 			return;
 		}
 		i64 consumerId = self.evalStack[self.evalStack.length - 1];
@@ -159,9 +212,6 @@ public class ReactiveGraph {
 		if (!consumer.deps.contains(sourceId)) {
 			consumer.deps.push(sourceId);
 			source.addDependent(consumerId);
-		}
-		if (source.depth + 1 > consumer.depth) {
-			consumer.depth = source.depth + 1;
 		}
 	}
 
@@ -178,13 +228,12 @@ public class ReactiveGraph {
 			self.nodes[oldDepId]?.removeDependent(nodeId);
 		}
 		node.deps.clear();
-		node.depth = 1;
 		node.evaluating = true;
 		self.evalStack.push(nodeId);
 	}
 
 	void endEvaluate(i64 nodeId, bool succeeded) {
-		if (self.evalStack.length > 0 && self.evalStack[self.evalStack.length - 1] == nodeId) {
+		if (!self.evalStack.isEmpty && self.evalStack[self.evalStack.length - 1] == nodeId) {
 			self.evalStack.pop();
 		}
 		ReactiveNode? node = self.nodes[nodeId];
@@ -225,22 +274,41 @@ public class ReactiveGraph {
 	}
 
 	private void flush() {
-		if (self.pendingDirty.length == 0) {
+		if (self.flushing || self.pendingDirty.isEmpty) {
 			return;
 		}
-		Vector<i64> seeds = self.pendingDirty.clone();
+		self.flushing = true;
+		try {
+			while (!self.pendingDirty.isEmpty) {
+				self.flushOnce();
+			}
+		} finally {
+			self.flushing = false;
+			self.flushListeners.clear();
+		}
+	}
+
+	private void flushOnce() {
+		self.flushSeeds.clear();
+		for s in self.pendingDirty {
+			self.flushSeeds.push(s);
+		}
 		self.pendingDirty.clear();
-		// BFS/DFS all reachable downstream nodes and mark computed dependents dirty.
-		Set<i64> affected = Set<i64>();
-		Vector<i64> queue = Vector<i64>();
-		for s in seeds {
-			if (affected.add(s)) {
-				queue.push(s);
+		self.flushEpoch += 1;
+		i64 epoch = self.flushEpoch;
+		// BFS all reachable downstream nodes using `visitStamp == epoch` and mark computed dependents dirty.
+		self.flushQueue.clear();
+		for s in self.flushSeeds {
+			ReactiveNode? seedNode = self.nodes[s];
+			if (seedNode != null && seedNode.visitStamp != epoch) {
+				seedNode.visitStamp = epoch;
+				seedNode.inDegree = 0;
+				self.flushQueue.push(s);
 			}
 		}
 		i64 qPos = 0;
-		while (qPos < queue.length) {
-			i64 curId = queue[qPos];
+		while (qPos < self.flushQueue.length) {
+			i64 curId = self.flushQueue[qPos];
 			qPos += 1;
 			ReactiveNode? cur = self.nodes[curId];
 			if (cur == null) {
@@ -250,30 +318,62 @@ public class ReactiveGraph {
 				ReactiveNode? depNode = self.nodes[depId];
 				if (depNode != null) {
 					depNode.dirty = true;
-					if (cur.depth + 1 > depNode.depth) {
-						depNode.depth = cur.depth + 1;
-					}
-					if (affected.add(depId)) {
-						queue.push(depId);
+					if (depNode.visitStamp != epoch) {
+						depNode.visitStamp = epoch;
+						depNode.inDegree = 0;
+						self.flushQueue.push(depId);
 					}
 				}
 			}
 		}
-		// Sort affected nodes by topological depth ascending so every upstream dependency
-		// settles before any downstream computed node or subscriber runs (zero diamond glitches!).
-		Vector<i64> ordered = affected.toVector();
-		ordered.sortBy((a, b) => {
-			ReactiveNode? na = self.nodes[a];
-			ReactiveNode? nb = self.nodes[b];
-			i64 da = na.depth || 0;
-			i64 db = nb.depth || 0;
-			if (da != db) {
-				return da < db ? -1 : 1;
+		// Kahn's O(V + E) topological sort over visited nodes (`visitStamp == epoch`) with zero per-flush allocations.
+		for id in self.flushQueue {
+			ReactiveNode? cur = self.nodes[id];
+			if (cur == null) {
+				continue;
 			}
-			return a < b ? -1 : (a > b ? 1 : 0);
-		});
+			for childId in cur.dependents {
+				ReactiveNode? child = self.nodes[childId];
+				if (child != null && child.visitStamp == epoch) {
+					child.inDegree += 1;
+				}
+			}
+		}
+		self.flushOrder.clear();
+		for id in self.flushQueue {
+			ReactiveNode? node = self.nodes[id];
+			if (node != null && node.inDegree == 0) {
+				self.flushOrder.push(id);
+			}
+		}
+		i64 kPos = 0;
+		while (kPos < self.flushOrder.length) {
+			i64 curId = self.flushOrder[kPos];
+			kPos += 1;
+			ReactiveNode? cur = self.nodes[curId];
+			if (cur == null) {
+				continue;
+			}
+			for childId in cur.dependents {
+				ReactiveNode? child = self.nodes[childId];
+				if (child != null && child.visitStamp == epoch) {
+					child.inDegree -= 1;
+					if (child.inDegree == 0) {
+						self.flushOrder.push(childId);
+					}
+				}
+			}
+		}
+		if (self.flushOrder.length < self.flushQueue.length) {
+			for id in self.flushQueue {
+				ReactiveNode? node = self.nodes[id];
+				if (node != null && node.inDegree > 0) {
+					self.flushOrder.push(id);
+				}
+			}
+		}
 		// Phase 1: Recompute all dirty computed cells in topological order.
-		for id in ordered {
+		for id in self.flushOrder {
 			ReactiveNode? node = self.nodes[id];
 			if (node != null && node.dirty) {
 				Function<void()>? rf = node.recomputeFn;
@@ -283,21 +383,28 @@ public class ReactiveGraph {
 			}
 		}
 		// Phase 2: Notify every affected node's subscribers at most once with final settled values,
-		// pruning any expired `@weak` observers automatically.
-		for id in ordered {
+		// pruning any expired `@weak` observers automatically without per-flush allocations.
+		for id in self.flushOrder {
 			ReactiveNode? node = self.nodes[id];
-			if (node == null || node.listeners.length == 0) {
+			if (node == null || node.listeners.isEmpty) {
 				continue;
 			}
-			Vector<ListenerEntry> snapshot = node.listeners.clone();
-			Vector<i64> dead = Vector<i64>();
-			for entry in snapshot {
+			self.flushListeners.clear();
+			for entry in node.listeners {
+				self.flushListeners.push(entry);
+			}
+			self.flushDead.clear();
+			for entry in self.flushListeners {
 				if (!entry.notify()) {
-					dead.push(entry.id);
+					self.flushDead.push(entry.id);
 				}
 			}
-			for subId in dead {
-				node.removeListener(subId);
+			self.flushListeners.clear();
+			if (!self.flushDead.isEmpty) {
+				for subId in self.flushDead {
+					node.removeListener(subId);
+				}
+				self.flushDead.clear();
 			}
 		}
 	}
@@ -314,6 +421,11 @@ public class StateCell<T> {
 		self.graph = graph;
 		self.current = initial;
 		self.nodeId = graph.registerNode(null);
+	}
+
+	/// Unregisters this cell's node and edges from its owning graph.
+	~StateCell() {
+		self.graph.unregisterNode(self.nodeId);
 	}
 
 	/// Reactive property view of this cell (`cell.value` tracks reads; `cell.value = v` writes and propagates).
@@ -374,8 +486,7 @@ public class ComputedCell<T> {
 	ReactiveGraph graph;
 	i64 nodeId;
 	Function<T()> compute;
-	T? cached = null;
-	bool initialized = false;
+	CellBox<T>? cached = null;
 
 	/// Creates a computed cell in `graph` evaluated by `compute`.
 	public ComputedCell(ReactiveGraph graph, Function<T()> compute) {
@@ -389,32 +500,37 @@ public class ComputedCell<T> {
 		self.recompute();
 	}
 
+	/// Unregisters this computed cell's node, edges, and closures from its owning graph.
+	~ComputedCell() {
+		self.graph.unregisterNode(self.nodeId);
+	}
+
 	/// Up-to-date computed value, registering a dependency if read inside another `ComputedCell`.
 	public T value { get => self.get(); }
 
 	/// Returns the up-to-date computed value, registering a dependency if read inside another `ComputedCell`.
 	public T get() {
-		if (!self.initialized || self.graph.isNodeDirty(self.nodeId)) {
+		if (self.cached == null || self.graph.isNodeDirty(self.nodeId)) {
 			self.recompute();
 		}
 		self.graph.recordRead(self.nodeId);
-		T? v = self.cached;
-		if (v == null) {
+		CellBox<T>? box = self.cached;
+		if (box == null) {
 			throw StateError("computed cell has no value");
 		}
-		return v;
+		return box.value;
 	}
 
 	/// Returns the up-to-date computed value without recording a reactive dependency.
 	public T peek() {
-		if (!self.initialized || self.graph.isNodeDirty(self.nodeId)) {
+		if (self.cached == null || self.graph.isNodeDirty(self.nodeId)) {
 			self.recompute();
 		}
-		T? v = self.cached;
-		if (v == null) {
+		CellBox<T>? box = self.cached;
+		if (box == null) {
 			throw StateError("computed cell has no value");
 		}
-		return v;
+		return box.value;
 	}
 
 	/// Subscribes `listener` to settled recomputations of this computed cell with zero ARC cycles.
@@ -451,8 +567,12 @@ public class ComputedCell<T> {
 		bool ok = false;
 		try {
 			T next = self.compute();
-			self.cached = next;
-			self.initialized = true;
+			CellBox<T>? box = self.cached;
+			if (box != null) {
+				box.value = next;
+			} else {
+				self.cached = CellBox<T>(next);
+			}
 			ok = true;
 		} finally {
 			self.graph.endEvaluate(self.nodeId, ok);

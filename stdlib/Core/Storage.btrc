@@ -9,6 +9,7 @@ import Library.Core.Memory;
 interface IStoragePin {
 	@realtime @send void pin();
 	@realtime @send void unpin();
+	@realtime @send void fence();
 	@realtime @send u64 backingStartAddress();
 	@realtime @send i64 backingByteCapacity();
 }
@@ -47,6 +48,10 @@ class Storage<T> implements IStoragePin {
 
 	@realtime @send public void unpin() {
 		self.pinned.add(-1);
+	}
+
+	@realtime @send public void fence() {
+		self.pinned.add(0, MemoryOrder.SequentiallyConsistent);
 	}
 
 	@realtime @send public u64 backingStartAddress() {
