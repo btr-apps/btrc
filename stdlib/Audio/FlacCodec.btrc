@@ -256,7 +256,7 @@ public class FlacCodec {
 
 	/// Encodes `audio` into a lossless RFC 9639 FLAC bitstream with STREAMINFO, MD5, CRC-8, and CRC-16 in O(N) time.
 	public static MemoryRange<u8> encode(FlacAudio audio, i64 blockSize = 1024) {
-		i64 bs = blockSize < 16 ? 16 : (blockSize > 65535 ? 65535 : blockSize);
+		i64 bs = Math.clamp(blockSize, 16, 65535);
 		i64 effBlock = audio.frameCount > 0 && audio.frameCount < bs ? audio.frameCount : bs;
 		if (effBlock < 16) {
 			effBlock = 16;

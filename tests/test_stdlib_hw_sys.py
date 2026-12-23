@@ -392,7 +392,7 @@ import Library.System.FUSE.Fuse;
 import Library.System.FUSE.FusePackets;
 
 MemoryRange<u8> makeReq(u32 opcode, u64 unique, u64 nodeid, MemoryRange<u8>? payload = null) {
-	i64 pLen = payload != null ? payload.length : 0;
+	i64 pLen = payload.length || 0;
 	i64 total = FuseInHeader.byteSize() + pLen;
 	ByteBuffer buf = ByteBuffer(total);
 	buf.writeBytes(FuseInHeader(u32(total), opcode, unique, nodeid, 1000, 1000, 42, 0).encode());

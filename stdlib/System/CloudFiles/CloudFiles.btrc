@@ -181,11 +181,7 @@ public class CloudSyncEngine {
 
 	/// Looks up a tracked item snapshot by `path`, or `null`.
 	public CloudItem? item(string path) {
-		CloudItem? found = self.items[path];
-		if (found == null) {
-			return null;
-		}
-		return found.clone();
+		return self.items[path]?.clone();
 	}
 
 	/// Snapshot of all write-ahead journal entries in sequence order.

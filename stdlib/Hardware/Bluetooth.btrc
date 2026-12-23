@@ -184,7 +184,7 @@ public class BleCharacteristic {
 	public bool notifying = false;
 
 	public BleCharacteristic(BleUuid uuid, u8 properties, u16 valueHandle, MemoryRange<u8>? initialValue = null) {
-		MemoryRange<u8> val = initialValue != null ? MemoryRange.allocate<u8>(initialValue.length) : MemoryRange.allocate<u8>(0);
+		MemoryRange<u8> val = MemoryRange.allocate<u8>(initialValue.length || 0);
 		if (initialValue != null) {
 			val.copyFrom(initialValue);
 		}

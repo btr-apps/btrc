@@ -80,14 +80,14 @@ public class MidiEvent {
 
 	/// Creates a 14-bit signed Pitch Bend event (`bend` in `[-8192, 8191]`, center = `0`).
 	public static MidiEvent pitchBend(i64 tick, i32 channel, i32 bend) {
-		i32 clamped = bend < -8192 ? -8192 : (bend > 8191 ? 8191 : bend);
+		i32 clamped = Math.clamp(bend, i32(-8192), i32(8191));
 		i32 raw = clamped + 8192;
 		return MidiEvent(tick, u8(MidiStatus.PitchBend) | u8(channel & 0x0F), u8(raw & 0x7F), u8((raw >> 7) & 0x7F));
 	}
 
 	/// Creates an SMF Set Tempo meta event (`0xFF 0x51 0x03`, microseconds per quarter note).
 	public static MidiEvent setTempo(i64 tick, i64 microsPerQuarter) {
-		i64 mpq = microsPerQuarter < 1 ? 1 : (microsPerQuarter > 0xFFFFFF ? 0xFFFFFF : microsPerQuarter);
+		i64 mpq = Math.clamp(microsPerQuarter, 1, 0xFFFFFF);
 		MemoryRange<u8> d = MemoryRange.allocate<u8>(3);
 		CodecOps.write_u8_be(d, 0, u8((mpq >> 16) & 0xFF));
 		CodecOps.write_u16_be(d, 1, u16(mpq & 0xFFFF));
@@ -510,7 +510,7 @@ public class MpeZone {
 
 	/// Creates an MPE Lower Zone (master ch 0, members `1..memberCount`) or Upper Zone (master ch 15, members `15-memberCount..14`).
 	public MpeZone(bool isLowerZone = true, i32 memberCount = 15, i32 pitchBendRangeSemitones = 48) {
-		i32 clamped = memberCount < 1 ? 1 : (memberCount > 15 ? 15 : memberCount);
+		i32 clamped = Math.clamp(memberCount, i32(1), i32(15));
 		self.isLowerZone = isLowerZone;
 		self.masterChannel = isLowerZone ? 0 : 15;
 		self.firstMemberChannel = isLowerZone ? 1 : (15 - clamped);
