@@ -1,0 +1,259 @@
+//! CujRunner: offline PNG visual verification helpers (`diff`, `crop2x`, `filmstrip`) and JSON CUJ script execution.
+
+import BtrcDrive.Client;
+import Library.Core.Data.JSON;
+import Library.Media.Image;
+import Library.Media.PngCodec;
+import Library.System.File;
+import Library.Testing.Expect;
+import Library.Testing.PngDiff;
+import Library.Testing.UIAppDriver;
+
+/// Visual verification and scripted Critical User Journey runner over `DriverClient` and `PngDiff`.
+public class CujRunner {
+	/// Decodes PNG files `beforePath` and `afterPath`, compares them via `PngDiff.comparePng`, and optionally writes the diff image.
+	public static ImageDiffResult diffPngFiles(string beforePath, string afterPath, DiffRoi? roi = null, i32 channelTolerance = 0, string? diffOutPath = null) {
+		MemoryRange<u8> beforeBytes = File.readBytes(beforePath);
+		MemoryRange<u8> afterBytes = File.readBytes(afterPath);
+		ImageDiffResult res = PngDiff.comparePng(beforeBytes, afterBytes, roi, channelTolerance);
+		if (diffOutPath != null) {
+			validateDriverOutputPath(diffOutPath);
+			File.writeBytes(diffOutPath, PngCodec.encode(res.diffImage));
+		}
+		return res;
+	}
+
+	/// Asserts that at least `minChangedPixels` pixels differ between `beforePath` and `afterPath`.
+	public static ImageDiffResult assertVisualChange(string beforePath, string afterPath, i64 minChangedPixels, i32 channelTolerance = 0) {
+		if (minChangedPixels < 0) {
+			throw InvalidArgumentError("minChangedPixels must be non-negative");
+		}
+		ImageDiffResult res = CujRunner.diffPngFiles(beforePath, afterPath, null, channelTolerance);
+		if (res.changedPixels < minChangedPixels) {
+			throw AssertionError("assertVisualChange", f"changedPixels >= {minChangedPixels}", f"{res.changedPixels} ({res.changedFraction})", f"{beforePath} vs {afterPath}");
+		}
+		return res;
+	}
+
+	/// Asserts that at most `maxChangedPixels` pixels differ between `beforePath` and `afterPath`.
+	public static ImageDiffResult assertNoJump(string beforePath, string afterPath, i64 maxChangedPixels, i32 channelTolerance = 0) {
+		if (maxChangedPixels < 0) {
+			throw InvalidArgumentError("maxChangedPixels must be non-negative");
+		}
+		ImageDiffResult res = CujRunner.diffPngFiles(beforePath, afterPath, null, channelTolerance);
+		if (res.changedPixels > maxChangedPixels) {
+			throw AssertionError("assertNoJump", f"changedPixels <= {maxChangedPixels}", f"{res.changedPixels} ({res.changedFraction})", f"{beforePath} vs {afterPath}");
+		}
+		return res;
+	}
+
+	/// Crops `(x, y, w, h)` from `inPath`, magnifies 2x nearest-neighbor, writes `outPath`, and returns `(outW, outH)`.
+	public static (i64, i64) crop2xPngFile(string inPath, i64 x, i64 y, i64 w, i64 h, string outPath) {
+		validateDriverOutputPath(outPath);
+		ImageBuffer img = PngCodec.decode(File.readBytes(inPath));
+		ImageBuffer zoomed = PngDiff.crop2x(img, x, y, w, h);
+		File.writeBytes(outPath, PngCodec.encode(zoomed));
+		return (zoomed.width, zoomed.height);
+	}
+
+	/// Decodes `imagePaths`, stitches a labeled contact sheet via `PngDiff.composeFilmstrip`, writes `outPath`, and returns `(sheetW, sheetH)`.
+	public static (i64, i64) composeFilmstripFromFiles(string outPath, Vector<string> labels, Vector<string> imagePaths, i64 cols = 4, i64 thumbW = 240, i64 thumbH = 160) {
+		validateDriverOutputPath(outPath);
+		if (imagePaths.isEmpty) {
+			throw InvalidArgumentError("composeFilmstripFromFiles requires at least one image path");
+		}
+		if (cols <= 0 || thumbW <= 0 || thumbH <= 0) {
+			throw InvalidArgumentError("composeFilmstripFromFiles cols, thumbW, and thumbH must be positive");
+		}
+		if (!labels.isEmpty && labels.length != imagePaths.length) {
+			throw InvalidArgumentError("composeFilmstripFromFiles labels count must match imagePaths count");
+		}
+		Vector<ImageBuffer> frames = Vector<ImageBuffer>(imagePaths.length);
+		for p in imagePaths {
+			frames.push(PngCodec.decode(File.readBytes(p)));
+		}
+		ImageBuffer sheet = PngDiff.composeFilmstrip(frames, labels, cols, thumbW, thumbH);
+		File.writeBytes(outPath, PngCodec.encode(sheet));
+		return (sheet.width, sheet.height);
+	}
+
+	private static string reqStr(Map<string, JSONValue> obj, string key) {
+		JSONValue? v = obj[key];
+		if (v == null) {
+			throw InvalidArgumentError(f"CUJ step missing required string '{key}'");
+		}
+		string? s = JSON.asString(v);
+		if (s == null) {
+			throw InvalidArgumentError(f"CUJ step field '{key}' must be a string");
+		}
+		return s;
+	}
+
+	private static f64 reqNum(Map<string, JSONValue> obj, string key) {
+		JSONValue? v = obj[key];
+		if (v == null) {
+			throw InvalidArgumentError(f"CUJ step missing required number '{key}'");
+		}
+		f64? n = JSON.asNumber(v);
+		if (n == null || !Math.isFinite(n)) {
+			throw InvalidArgumentError(f"CUJ step field '{key}' must be a finite number");
+		}
+		return n;
+	}
+
+	private static i64 reqInt(Map<string, JSONValue> obj, string key) {
+		JSONValue? v = obj[key];
+		if (v == null) {
+			throw InvalidArgumentError(f"CUJ step missing required integer '{key}'");
+		}
+		i64? iv = JSON.asInt(v);
+		if (iv == null) {
+			throw InvalidArgumentError(f"CUJ step field '{key}' must be an integer");
+		}
+		return iv;
+	}
+
+	private static i64? optInt(Map<string, JSONValue> obj, string key) {
+		JSONValue? v = obj[key];
+		if (v == null) {
+			return null;
+		}
+		i64? iv = JSON.asInt(v);
+		if (iv == null) {
+			throw InvalidArgumentError(f"CUJ step field '{key}' must be an integer");
+		}
+		return iv;
+	}
+
+	private static string? optStr(Map<string, JSONValue> obj, string key) {
+		JSONValue? v = obj[key];
+		if (v == null) {
+			return null;
+		}
+		string? s = JSON.asString(v);
+		if (s == null) {
+			throw InvalidArgumentError(f"CUJ step field '{key}' must be a string");
+		}
+		return s;
+	}
+
+	private static u64? optHandle(Map<string, JSONValue> obj, string key) {
+		i64? h = CujRunner.optInt(obj, key);
+		if (h == null) {
+			return null;
+		}
+		if (h < 0) {
+			throw InvalidArgumentError(f"CUJ step field '{key}' must be non-negative");
+		}
+		return u64(h);
+	}
+
+	private static JSONValue executeStep(DriverClient client, Map<string, JSONValue> step) {
+		string op = CujRunner.reqStr(step, "op");
+		if (op == "ping") {
+			return client.ping();
+		} else if (op == "inspect") {
+			return client.inspect(CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"));
+		} else if (op == "screenshot") {
+			return client.screenshot(CujRunner.optStr(step, "path"));
+		} else if (op == "click") {
+			u64? uh = CujRunner.optHandle(step, "handle");
+			if (uh != null) {
+				return client.clickHandle(uh);
+			}
+			string? tag = CujRunner.optStr(step, "tag");
+			if (tag != null) {
+				return client.clickTag(tag);
+			}
+			return client.click(CujRunner.reqNum(step, "x"), CujRunner.reqNum(step, "y"));
+		} else if (op == "drag") {
+			i64 steps = CujRunner.optInt(step, "steps") || 8;
+			return client.drag(CujRunner.reqNum(step, "x0"), CujRunner.reqNum(step, "y0"), CujRunner.reqNum(step, "x1"), CujRunner.reqNum(step, "y1"), steps);
+		} else if (op == "text") {
+			return client.textInput(CujRunner.reqStr(step, "text"), CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"));
+		} else if (op == "key") {
+			return client.keyPress(CujRunner.reqStr(step, "chord"));
+		} else if (op == "resize") {
+			return client.resize(CujRunner.reqNum(step, "width"), CujRunner.reqNum(step, "height"));
+		} else if (op == "scroll") {
+			return client.scroll(CujRunner.reqNum(step, "deltaY"), CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag"));
+		} else if (op == "command") {
+			return client.command(CujRunner.reqStr(step, "id"), step["arguments"]);
+		} else if (op == "undo") {
+			return client.undo();
+		} else if (op == "redo") {
+			return client.redo();
+		} else if (op == "telemetry") {
+			return client.telemetry();
+		} else if (op == "audit") {
+			return client.layoutAudit();
+		} else if (op == "goals") {
+			return client.goals();
+		} else if (op == "diff") {
+			string a = CujRunner.reqStr(step, "before");
+			string b = CujRunner.reqStr(step, "after");
+			i64 tol = CujRunner.optInt(step, "tolerance") || 0;
+			if (tol < 0 || tol > 255) {
+				throw InvalidArgumentError("CUJ diff 'tolerance' must be in 0..255");
+			}
+			i64? minChanged = CujRunner.optInt(step, "minChanged");
+			if (minChanged != null && minChanged < 0) {
+				throw InvalidArgumentError("CUJ diff 'minChanged' must be non-negative");
+			}
+			i64? maxChanged = CujRunner.optInt(step, "maxChanged");
+			if (maxChanged != null && maxChanged < 0) {
+				throw InvalidArgumentError("CUJ diff 'maxChanged' must be non-negative");
+			}
+			ImageDiffResult res = CujRunner.diffPngFiles(a, b, null, i32(tol), CujRunner.optStr(step, "out"));
+			if (minChanged != null && res.changedPixels < minChanged) {
+				throw AssertionError("cuj.diff", f"changedPixels >= {minChanged}", f"{res.changedPixels}", f"{a} vs {b}");
+			}
+			if (maxChanged != null && res.changedPixels > maxChanged) {
+				throw AssertionError("cuj.diff", f"changedPixels <= {maxChanged}", f"{res.changedPixels}", f"{a} vs {b}");
+			}
+			return res.toJsonValue();
+		} else if (op == "crop2x") {
+			var (ow, oh) = CujRunner.crop2xPngFile(CujRunner.reqStr(step, "input"), CujRunner.reqInt(step, "x"), CujRunner.reqInt(step, "y"), CujRunner.reqInt(step, "width"), CujRunner.reqInt(step, "height"), CujRunner.reqStr(step, "out"));
+			return JSONValue.Object({"width": JSONValue.Int(ow), "height": JSONValue.Int(oh)});
+		} else if (op == "quit") {
+			return client.quit();
+		}
+		throw InvalidArgumentError(f"unsupported CUJ step op '{op}'");
+	}
+
+	/// Loads and executes a JSON CUJ script (`{"name": "...", "steps": [...]}` or `[...]`) against `client`.
+	public static JSONValue runCujScript(DriverClient client, string scriptPath) {
+		JSONValue root = JSON.parse(File.readText(scriptPath));
+		string name = scriptPath;
+		Vector<JSONValue>? stepVals = JSON.asArray(root);
+		if (stepVals == null) {
+			Map<string, JSONValue>? obj = JSON.asObject(root);
+			if (obj == null) {
+				throw FormatError("CUJ script root must be a JSON object or array");
+			}
+			name = CujRunner.optStr(obj, "name") || scriptPath;
+			JSONValue? rawSteps = obj["steps"];
+			if (rawSteps == null) {
+				throw FormatError("CUJ script object missing 'steps' array");
+			}
+			stepVals = JSON.asArray(rawSteps);
+			if (stepVals == null) {
+				throw FormatError("CUJ script 'steps' must be an array");
+			}
+		}
+		Vector<JSONValue> results = Vector<JSONValue>(stepVals.length);
+		for (i64 i = 0; i < stepVals.length; i += 1) {
+			Map<string, JSONValue>? stepObj = JSON.asObject(stepVals[i]);
+			if (stepObj == null) {
+				throw FormatError(f"CUJ step {i} must be a JSON object");
+			}
+			results.push(CujRunner.executeStep(client, stepObj));
+		}
+		Map<string, JSONValue> summary = Map<string, JSONValue>();
+		summary["name"] = JSONValue.Text(name);
+		summary["steps"] = JSONValue.Int(results.length);
+		summary["passed"] = JSONValue.Bool(true);
+		summary["results"] = JSONValue.Array(results);
+		return JSONValue.Object(summary);
+	}
+}

@@ -1,0 +1,382 @@
+//! Main: pure-btrc `btrc-drive` CLI driving `UIAppDriver` apps, offline PNG diff/crop/filmstrip tools, CUJ scripts, and stdio MCP.
+
+import BtrcDrive.Client;
+import BtrcDrive.CujRunner;
+import BtrcDrive.McpServer;
+import Library.Core.Bytes.Ascii;
+import Library.Core.Data.JSON;
+import Library.System.Env;
+import Library.System.Path;
+import Library.Testing.PngDiff;
+
+string usageText() {
+	Vector<string> lines = ["Usage: btrc-drive [--sock <path>] [--timeout <ms>] <subcommand> [args...]", "Subcommands:", "  help", "  ping", "  inspect [--handle <id> | --tag <tag>]", "  screenshot <out.png>", "  click <x> <y> | click --handle <id> | click --tag <tag>", "  drag <x0> <y0> <x1> <y1> [steps]", "  text <str> [--handle <id> | --tag <tag>]", "  key <chord>", "  resize <w> <h>", "  scroll <deltaY> [--handle <id> | --tag <tag>]", "  command <id> [jsonArgs]", "  undo | redo | telemetry | audit | goals | quit", "  diff <a.png> <b.png> [--min-changed N] [--max-changed N] [--tolerance T] [--out diff.png]", "  crop2x <in.png> <x> <y> <w> <h> <out.png>", "  filmstrip <out.png> <label1=p1.png> ... [--cols C] [--thumb-w W] [--thumb-h H]", "  cuj <script.json>", "  mcp"];
+	return string.join(lines, "\n");
+}
+
+f64 parseFiniteF64(string raw, string name) {
+	f64? v = raw.parseF64();
+	if (v == null || !Math.isFinite(v)) {
+		throw InvalidArgumentError(f"invalid number for {name}: '{raw}'");
+	}
+	return v;
+}
+
+i64 parseRequiredI64(string raw, string name) {
+	i64? v = raw.parseI64();
+	if (v == null) {
+		throw InvalidArgumentError(f"invalid integer for {name}: '{raw}'");
+	}
+	return v;
+}
+
+u64 parseRequiredU64(string raw, string name) {
+	u64? v = raw.parseU64();
+	if (v == null || v > u64(I64_MAX)) {
+		throw InvalidArgumentError(f"invalid handle for {name}: '{raw}'");
+	}
+	return v;
+}
+
+string resolveSocketPath(string? flagSock) {
+	string? sock = flagSock || Env.get("BTRC_DRIVER_SOCK");
+	if (sock == null || sock.trim().isEmpty) {
+		throw InvalidArgumentError("missing driver socket path (pass --sock <path> or set BTRC_DRIVER_SOCK)");
+	}
+	return sock.trim();
+}
+
+i32 runDiffCommand(Vector<string> pos) {
+	if (pos.length < 2) {
+		throw InvalidArgumentError("diff requires <a.png> <b.png>");
+	}
+	string pathA = pos[0];
+	string pathB = pos[1];
+	i64? minChanged = null;
+	i64? maxChanged = null;
+	i32 tol = 0;
+	string? outPath = null;
+	i64 i = 2;
+	while (i < pos.length) {
+		string tok = pos[i];
+		if (tok == "--min-changed") {
+			if (i + 1 >= pos.length) {
+				throw InvalidArgumentError("--min-changed requires an integer value");
+			}
+			i64 mv = parseRequiredI64(pos[i + 1], "--min-changed");
+			if (mv < 0) {
+				throw InvalidArgumentError("--min-changed must be non-negative");
+			}
+			minChanged = mv;
+			i += 2;
+		} else if (tok == "--max-changed") {
+			if (i + 1 >= pos.length) {
+				throw InvalidArgumentError("--max-changed requires an integer value");
+			}
+			i64 mv = parseRequiredI64(pos[i + 1], "--max-changed");
+			if (mv < 0) {
+				throw InvalidArgumentError("--max-changed must be non-negative");
+			}
+			maxChanged = mv;
+			i += 2;
+		} else if (tok == "--tolerance") {
+			if (i + 1 >= pos.length) {
+				throw InvalidArgumentError("--tolerance requires an integer value");
+			}
+			i64 tv = parseRequiredI64(pos[i + 1], "--tolerance");
+			if (tv < 0 || tv > 255) {
+				throw InvalidArgumentError("--tolerance must be in 0..255");
+			}
+			tol = i32(tv);
+			i += 2;
+		} else if (tok == "--out") {
+			if (i + 1 >= pos.length) {
+				throw InvalidArgumentError("--out requires a file path");
+			}
+			outPath = pos[i + 1];
+			i += 2;
+		} else {
+			throw InvalidArgumentError(f"unknown diff option '{tok}'");
+		}
+	}
+	ImageDiffResult res = CujRunner.diffPngFiles(pathA, pathB, null, tol, outPath);
+	Console.print(res.toJson());
+	if (minChanged != null && res.changedPixels < minChanged) {
+		string.printError(f"diff assertion failed: changedPixels {res.changedPixels} < min-changed {minChanged}");
+		return 1;
+	}
+	if (maxChanged != null && res.changedPixels > maxChanged) {
+		string.printError(f"diff assertion failed: changedPixels {res.changedPixels} > max-changed {maxChanged}");
+		return 1;
+	}
+	return 0;
+}
+
+i32 runCrop2xCommand(Vector<string> pos) {
+	if (pos.length != 6) {
+		throw InvalidArgumentError("crop2x requires <in.png> <x> <y> <w> <h> <out.png>");
+	}
+	var (ow, oh) = CujRunner.crop2xPngFile(pos[0], parseRequiredI64(pos[1], "x"), parseRequiredI64(pos[2], "y"), parseRequiredI64(pos[3], "w"), parseRequiredI64(pos[4], "h"), pos[5]);
+	Map<string, JSONValue> obj = {"width": JSONValue.Int(ow), "height": JSONValue.Int(oh), "path": JSONValue.Text(pos[5])};
+	Console.print(JSON.stringify(JSONValue.Object(obj), true));
+	return 0;
+}
+
+i32 runFilmstripCommand(Vector<string> pos) {
+	if (pos.length < 2) {
+		throw InvalidArgumentError("filmstrip requires <out.png> <label=path.png>...");
+	}
+	string outPath = pos[0];
+	Vector<string> labels = Vector<string>();
+	Vector<string> paths = Vector<string>();
+	i64 cols = 4;
+	i64 thumbW = 240;
+	i64 thumbH = 160;
+	i64 i = 1;
+	while (i < pos.length) {
+		string tok = pos[i];
+		if (tok == "--cols") {
+			if (i + 1 >= pos.length) {
+				throw InvalidArgumentError("--cols requires a positive integer");
+			}
+			cols = parseRequiredI64(pos[i + 1], "--cols");
+			i += 2;
+		} else if (tok == "--thumb-w") {
+			if (i + 1 >= pos.length) {
+				throw InvalidArgumentError("--thumb-w requires a positive integer");
+			}
+			thumbW = parseRequiredI64(pos[i + 1], "--thumb-w");
+			i += 2;
+		} else if (tok == "--thumb-h") {
+			if (i + 1 >= pos.length) {
+				throw InvalidArgumentError("--thumb-h requires a positive integer");
+			}
+			thumbH = parseRequiredI64(pos[i + 1], "--thumb-h");
+			i += 2;
+		} else if (tok.startsWith("--")) {
+			throw InvalidArgumentError(f"unknown filmstrip option '{tok}'");
+		} else {
+			i64 eq = tok.indexOf("=");
+			if (eq > 0 && eq + 1 < tok.length) {
+				labels.push(tok.slice(0, eq));
+				paths.push(tok.slice(eq + 1, tok.length));
+			} else {
+				labels.push(Path.stem(tok));
+				paths.push(tok);
+			}
+			i += 1;
+		}
+	}
+	var (sw, sh) = CujRunner.composeFilmstripFromFiles(outPath, labels, paths, cols, thumbW, thumbH);
+	Map<string, JSONValue> obj = {"width": JSONValue.Int(sw), "height": JSONValue.Int(sh), "frames": JSONValue.Int(paths.length), "path": JSONValue.Text(outPath)};
+	Console.print(JSON.stringify(JSONValue.Object(obj), true));
+	return 0;
+}
+
+(u64?, string?, Vector<string>) extractTargetFlags(Vector<string> raw) {
+	u64? handle = null;
+	string? tag = null;
+	Vector<string> rest = Vector<string>();
+	i64 i = 0;
+	while (i < raw.length) {
+		string tok = raw[i];
+		if (tok == "--handle") {
+			if (i + 1 >= raw.length) {
+				throw InvalidArgumentError("--handle requires a handle value");
+			}
+			handle = parseRequiredU64(raw[i + 1], "--handle");
+			i += 2;
+		} else if (tok == "--tag") {
+			if (i + 1 >= raw.length) {
+				throw InvalidArgumentError("--tag requires a tag value");
+			}
+			tag = raw[i + 1];
+			i += 2;
+		} else {
+			rest.push(tok);
+			i += 1;
+		}
+	}
+	return (handle, tag, rest);
+}
+
+void requireNoArgs(string cmd, Vector<string> subArgs) {
+	if (!subArgs.isEmpty) {
+		throw InvalidArgumentError(f"'{cmd}' does not accept extra argument '{subArgs[0]}'");
+	}
+}
+
+bool isConnectedSubcommand(string cmd) {
+	return cmd == "mcp" || cmd == "ping" || cmd == "inspect" || cmd == "screenshot" || cmd == "click" || cmd == "drag" || cmd == "text" || cmd == "key" || cmd == "resize" || cmd == "scroll" || cmd == "command" || cmd == "undo" || cmd == "redo" || cmd == "telemetry" || cmd == "audit" || cmd == "goals" || cmd == "cuj" || cmd == "quit";
+}
+
+i32 runConnectedCommand(string cmd, Vector<string> subArgs, string sockPath, i32 timeoutMs) {
+	DriverClient client = DriverClient.connect(sockPath, timeoutMs);
+	try {
+		if (cmd == "mcp") {
+			requireNoArgs(cmd, subArgs);
+			McpServer server = McpServer();
+			server.serve(client);
+			return 0;
+		}
+		JSONValue result = JSONValue.Null;
+		if (cmd == "ping") {
+			requireNoArgs(cmd, subArgs);
+			result = client.ping();
+		} else if (cmd == "inspect") {
+			var (h, t, extra) = extractTargetFlags(subArgs);
+			requireNoArgs(cmd, extra);
+			result = client.inspect(h, t);
+		} else if (cmd == "screenshot") {
+			if (subArgs.length > 1) {
+				throw InvalidArgumentError("screenshot accepts at most one <out.png> path");
+			}
+			result = client.screenshot(subArgs.first());
+		} else if (cmd == "click") {
+			var (h, t, rest) = extractTargetFlags(subArgs);
+			if (h != null && t != null) {
+				throw InvalidArgumentError("click accepts either --handle or --tag, not both");
+			}
+			if (h != null) {
+				requireNoArgs(cmd, rest);
+				result = client.clickHandle(h);
+			} else if (t != null) {
+				requireNoArgs(cmd, rest);
+				result = client.clickTag(t);
+			} else if (rest.length == 2) {
+				result = client.click(parseFiniteF64(rest[0], "x"), parseFiniteF64(rest[1], "y"));
+			} else {
+				throw InvalidArgumentError("click requires <x> <y>, --handle <id>, or --tag <tag>");
+			}
+		} else if (cmd == "drag") {
+			if (subArgs.length < 4 || subArgs.length > 5) {
+				throw InvalidArgumentError("drag requires <x0> <y0> <x1> <y1> [steps]");
+			}
+			i64 steps = subArgs.length == 5 ? parseRequiredI64(subArgs[4], "steps") : 8;
+			result = client.drag(parseFiniteF64(subArgs[0], "x0"), parseFiniteF64(subArgs[1], "y0"), parseFiniteF64(subArgs[2], "x1"), parseFiniteF64(subArgs[3], "y1"), steps);
+		} else if (cmd == "text") {
+			var (h, t, rest) = extractTargetFlags(subArgs);
+			if (rest.length != 1) {
+				throw InvalidArgumentError("text requires <str>");
+			}
+			result = client.textInput(rest[0], h, t);
+		} else if (cmd == "key") {
+			if (subArgs.length != 1) {
+				throw InvalidArgumentError("key requires <chord>");
+			}
+			result = client.keyPress(subArgs[0]);
+		} else if (cmd == "resize") {
+			if (subArgs.length != 2) {
+				throw InvalidArgumentError("resize requires <w> <h>");
+			}
+			result = client.resize(parseFiniteF64(subArgs[0], "width"), parseFiniteF64(subArgs[1], "height"));
+		} else if (cmd == "scroll") {
+			var (h, t, rest) = extractTargetFlags(subArgs);
+			if (rest.length != 1) {
+				throw InvalidArgumentError("scroll requires <deltaY>");
+			}
+			result = client.scroll(parseFiniteF64(rest[0], "deltaY"), h, t);
+		} else if (cmd == "command") {
+			if (subArgs.isEmpty || subArgs.length > 2) {
+				throw InvalidArgumentError("command requires <id> [jsonArgs]");
+			}
+			JSONValue? argVal = null;
+			if (subArgs.length == 2) {
+				argVal = JSON.parse(subArgs[1]);
+			}
+			result = client.command(subArgs[0], argVal);
+		} else if (cmd == "undo") {
+			requireNoArgs(cmd, subArgs);
+			result = client.undo();
+		} else if (cmd == "redo") {
+			requireNoArgs(cmd, subArgs);
+			result = client.redo();
+		} else if (cmd == "telemetry") {
+			requireNoArgs(cmd, subArgs);
+			result = client.telemetry();
+		} else if (cmd == "audit") {
+			requireNoArgs(cmd, subArgs);
+			result = client.layoutAudit();
+		} else if (cmd == "goals") {
+			requireNoArgs(cmd, subArgs);
+			result = client.goals();
+		} else if (cmd == "cuj") {
+			if (subArgs.length != 1) {
+				throw InvalidArgumentError("cuj requires <script.json>");
+			}
+			result = CujRunner.runCujScript(client, subArgs[0]);
+		} else if (cmd == "quit") {
+			requireNoArgs(cmd, subArgs);
+			result = client.quit();
+		} else {
+			throw InvalidArgumentError(f"unknown subcommand '{cmd}'");
+		}
+		Console.print(JSON.stringify(result, true));
+		return 0;
+	} finally {
+		client.close();
+	}
+}
+
+i32 main(Vector<string> args) {
+	try {
+		string? flagSock = null;
+		i32 timeoutMs = CLIENT_DEFAULT_TIMEOUT_MS;
+		i64 i = 1;
+		while (i < args.length) {
+			string tok = args[i];
+			if (tok == "--sock") {
+				if (i + 1 >= args.length) {
+					throw InvalidArgumentError("--sock requires a path argument");
+				}
+				flagSock = args[i + 1];
+				i += 2;
+			} else if (tok.startsWith("--sock=")) {
+				flagSock = tok.slice(7, tok.length);
+				i += 1;
+			} else if (tok == "--timeout") {
+				if (i + 1 >= args.length) {
+					throw InvalidArgumentError("--timeout requires a millisecond value");
+				}
+				i64 tv = parseRequiredI64(args[i + 1], "--timeout");
+				if (tv <= 0 || tv > 600000) {
+					throw InvalidArgumentError("--timeout must be in 1..600000");
+				}
+				timeoutMs = i32(tv);
+				i += 2;
+			} else if (tok.startsWith("--timeout=")) {
+				i64 tv = parseRequiredI64(tok.slice(10, tok.length), "--timeout");
+				if (tv <= 0 || tv > 600000) {
+					throw InvalidArgumentError("--timeout must be in 1..600000");
+				}
+				timeoutMs = i32(tv);
+				i += 1;
+			} else if (tok == "-h" || tok == "--help") {
+				Console.print(usageText());
+				return 0;
+			} else {
+				break;
+			}
+		}
+		if (i >= args.length || args[i] == "help") {
+			Console.print(usageText());
+			return 0;
+		}
+		string cmd = args[i];
+		Vector<string> subArgs = args.slice(i + 1, args.length);
+		if (cmd == "diff") {
+			return runDiffCommand(subArgs);
+		} else if (cmd == "crop2x") {
+			return runCrop2xCommand(subArgs);
+		} else if (cmd == "filmstrip") {
+			return runFilmstripCommand(subArgs);
+		}
+		if (!isConnectedSubcommand(cmd)) {
+			throw InvalidArgumentError(f"unknown subcommand '{cmd}'");
+		}
+		return runConnectedCommand(cmd, subArgs, resolveSocketPath(flagSock), timeoutMs);
+	} catch (IError err) {
+		string.printError(f"btrc-drive: {err.message()}");
+		return 1;
+	}
+}

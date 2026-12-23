@@ -463,8 +463,23 @@ class WatchdogShared {
 	}
 }
 
+/// Non-owning monitoring interface implemented by `UIWatchdog` for drivers and QA harnesses.
+public interface IUIWatchdog {
+	/// Total number of distinct stall events detected so far.
+	i64 stallCount { get; }
+
+	/// Longest observed stall duration in nanoseconds.
+	i64 maxStallNanos { get; }
+
+	/// Records a live UI frame heartbeat using the current monotonic clock.
+	void beat(i64 frameIndex = 0, QaPhase phase = QaPhase.Present, u64 instructionAddress = 0);
+
+	/// Serializes watchdog counters and stall events to JSON.
+	string toJson(bool pretty = false);
+}
+
 /// Owned, deterministically joined background UI stall watchdog (`@closes`, 5ms atomic heartbeat polling).
-public class UIWatchdog {
+public class UIWatchdog implements IUIWatchdog {
 	private WatchdogShared shared;
 	private SymbolResolver? resolver;
 	private VoidTask? worker = null;

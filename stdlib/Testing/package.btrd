@@ -1,4 +1,4 @@
-//! Testing, assertions, process metrics, Unix domain sockets, QA graph coverage, telemetry, watchdog, visual PNG diffing, and declarative goals.
+//! Testing, assertions, process metrics, Unix domain sockets, QA graph coverage, telemetry, watchdog, visual PNG diffing, declarative goals, UI layout auditing, in-process UI driver, and auto-QA harness.
 
 package Library.Testing;
 
@@ -6,3 +6,4 @@ dependency Library.Core;
 dependency Library.System;
 dependency Library.Media;
 dependency Library.Crypto;
+dependency Library.UI;

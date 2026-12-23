@@ -20,7 +20,7 @@
       # What the tests read besides: the limits they enforce, and the rules whose paths they check.
       checked = lib.fileset.toSource {
         root = ./.;
-        fileset = lib.fileset.unions [ ./engine ./spec ./stdlib ./tests ./limits.toml ./AGENTS.md ];
+        fileset = lib.fileset.unions [ ./engine ./spec ./stdlib ./tests ./tools ./limits.toml ./AGENTS.md ];
       };
     in {
       packages = each (pkgs: rec {

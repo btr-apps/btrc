@@ -1,0 +1,775 @@
+//! UIMonkey: in-process layout auditing (`LayoutAudit`), resize-sweep and playback benchmarking, and deterministic seeded monkey fuzzing.
+
+import Library.Core.Data.JSON;
+import Library.Media.Image;
+import Library.Testing.PlatformBridge;
+import Library.Testing.ProcessMetrics;
+import Library.Testing.QASuite;
+import Library.Testing.QaTables;
+import Library.Testing.UITelemetry;
+import Library.UI.ControlCatalog;
+import Library.UI.TestingHooks;
+
+/// Default minimum touch/click hit target size in logical pixels (`24.0px`).
+public const f64 LAYOUT_MIN_HIT_TARGET_PX = 24.0;
+
+/// Default maximum fraction of viewport area occupied by chrome (`0.65`).
+public const f64 LAYOUT_MAX_CHROME_RATIO = 0.65;
+
+/// Maximum logical viewport dimension accepted by `UIMonkey` benchmarks (`8192.0px`).
+public const f64 UI_MONKEY_MAX_VIEWPORT_DIM = 8192.0;
+
+const f64 LAYOUT_OVERLAP_EPS = 0.5;
+const f64 LAYOUT_CLIP_EPS = 0.5;
+
+@inline @realtime bool isOverlayKind(ControlKind kind) {
+	return kind == ControlKind.PopoverView || kind == ControlKind.ContentDialog;
+}
+
+bool isChromeNode(UiInspectNode node) {
+	if (node.kind == ControlKind.Toolbar || node.role == "toolbar") {
+		return true;
+	}
+	string lowTag = node.tag.toLowerAscii();
+	return lowTag.contains("toolbar") || lowTag.contains("statusbar") || lowTag.contains("chrome");
+}
+
+bool hasEllipsisTruncation(string text) {
+	if (text.endsWith("...")) {
+		return true;
+	}
+	i64 n = text.length;
+	return n >= 3 && text.byteAt(n - 3) == 0xE2 && text.byteAt(n - 2) == 0x80 && text.byteAt(n - 1) == 0xA6;
+}
+
+/// Immutable finding emitted by `LayoutAudit`.
+public class LayoutViolation {
+	private QaSeverity sevVal;
+	private string codeVal;
+	private string msgVal;
+	private u64 handleVal;
+	private string tagVal;
+	private u64 otherHandleVal;
+	private UiRect? rectVal;
+
+	/// Creates an immutable `LayoutViolation`.
+	public LayoutViolation(QaSeverity severity, string code, string message, u64 handle = 0, string tag = "", u64 otherHandle = 0, UiRect? rect = null) {
+		self.sevVal = severity;
+		self.codeVal = code;
+		self.msgVal = message;
+		self.handleVal = handle;
+		self.tagVal = tag;
+		self.otherHandleVal = otherHandle;
+		self.rectVal = rect;
+	}
+
+	/// Finding severity level.
+	@inline @realtime public QaSeverity severity { get => self.sevVal; }
+
+	/// Machine-readable layout rule code.
+	@inline @realtime public string code { get => self.codeVal; }
+
+	/// Human-readable description of the layout defect.
+	@inline @realtime public string message { get => self.msgVal; }
+
+	/// Primary offending node handle (`0` for viewport-level findings).
+	@inline @realtime public u64 handle { get => self.handleVal; }
+
+	/// Primary offending node tag, if set.
+	@inline @realtime public string tag { get => self.tagVal; }
+
+	/// Secondary colliding sibling handle (`0` if not an overlap).
+	@inline @realtime public u64 otherHandle { get => self.otherHandleVal; }
+
+	/// Offending layout rectangle, or `null` if viewport-level.
+	@inline @realtime public UiRect? rect { get => self.rectVal; }
+
+	/// Whether this finding fails the layout audit gate.
+	@inline @realtime public bool failsGate { get => qaSeverityFailsGate(self.sevVal); }
+
+	/// Converts this layout finding into a generic `QAViolation`.
+	public QAViolation toQaViolation() {
+		return QAViolation(self.sevVal, self.codeVal, self.msgVal, self.tagVal);
+	}
+
+	/// Serializes this finding into a `JSONValue.Object`.
+	public JSONValue toJsonValue() {
+		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		obj["severity"] = JSONValue.Text(qaSeverityName(self.sevVal));
+		obj["code"] = JSONValue.Text(self.codeVal);
+		obj["message"] = JSONValue.Text(self.msgVal);
+		obj["handle"] = JSONValue.Int(i64(self.handleVal));
+		if (!self.tagVal.isEmpty) {
+			obj["tag"] = JSONValue.Text(self.tagVal);
+		}
+		if (self.otherHandleVal != 0) {
+			obj["other_handle"] = JSONValue.Int(i64(self.otherHandleVal));
+		}
+		UiRect? r = self.rectVal;
+		if (r != null) {
+			obj["rect"] = r.toJSON();
+		}
+		return JSONValue.Object(obj);
+	}
+}
+
+/// Immutable layout audit report produced by `LayoutAudit`.
+public class LayoutAuditReport {
+	private bool passedVal;
+	private i64 nodeCountVal;
+	private i64 interactiveCountVal;
+	private f64 viewportWVal;
+	private f64 viewportHVal;
+	private f64 chromeAreaVal;
+	private f64 canvasAreaVal;
+	private f64 chromeRatioVal;
+	private Vector<LayoutViolation> violationsVal;
+
+	/// Creates an immutable `LayoutAuditReport` with defensive copying of `violations`.
+	public LayoutAuditReport(bool passed, i64 nodeCount, i64 interactiveCount, f64 viewportWidth, f64 viewportHeight, f64 chromeArea, f64 canvasArea, f64 chromeRatio, Vector<LayoutViolation> violations) {
+		self.passedVal = passed;
+		self.nodeCountVal = Math.max(0, nodeCount);
+		self.interactiveCountVal = Math.max(0, interactiveCount);
+		self.viewportWVal = (Math.isFinite(viewportWidth) && viewportWidth >= 0.0) ? viewportWidth : 0.0;
+		self.viewportHVal = (Math.isFinite(viewportHeight) && viewportHeight >= 0.0) ? viewportHeight : 0.0;
+		self.chromeAreaVal = (Math.isFinite(chromeArea) && chromeArea >= 0.0) ? chromeArea : 0.0;
+		self.canvasAreaVal = (Math.isFinite(canvasArea) && canvasArea >= 0.0) ? canvasArea : 0.0;
+		self.chromeRatioVal = Math.isFinite(chromeRatio) ? Math.clamp(chromeRatio, 0.0, 1.0) : 0.0;
+		self.violationsVal = violations.clone();
+	}
+
+	/// Whether zero gate-failing layout defects were detected.
+	@inline @realtime public bool passed { get => self.passedVal; }
+
+	/// Total inspected nodes.
+	@inline @realtime @range(min = 0) public i64 nodeCount { get {
+		i64 v = self.nodeCountVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Total visible interactive controls inspected.
+	@inline @realtime @range(min = 0) public i64 interactiveCount { get {
+		i64 v = self.interactiveCountVal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Audited viewport width in logical pixels.
+	@inline @realtime public f64 viewportWidth { get => self.viewportWVal; }
+
+	/// Audited viewport height in logical pixels.
+	@inline @realtime public f64 viewportHeight { get => self.viewportHVal; }
+
+	/// Total logical pixel area occupied by chrome controls.
+	@inline @realtime public f64 chromeArea { get => self.chromeAreaVal; }
+
+	/// Remaining logical pixel canvas area (`viewportArea - chromeArea`).
+	@inline @realtime public f64 canvasArea { get => self.canvasAreaVal; }
+
+	/// Fraction of viewport area occupied by chrome (`0.0..1.0`).
+	@inline @realtime public f64 chromeRatio { get => self.chromeRatioVal; }
+
+	/// All layout findings detected during the audit (defensive copy).
+	public Vector<LayoutViolation> violations { get => self.violationsVal.clone(); }
+
+	/// Serializes this audit report into a `JSONValue.Object`.
+	public JSONValue toJsonValue() {
+		Vector<JSONValue> viols = Vector<JSONValue>(self.violationsVal.length);
+		for v in self.violationsVal {
+			viols.push(v.toJsonValue());
+		}
+		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		obj["passed"] = JSONValue.Bool(self.passedVal);
+		obj["node_count"] = JSONValue.Int(self.nodeCountVal);
+		obj["interactive_count"] = JSONValue.Int(self.interactiveCountVal);
+		obj["viewport_width"] = JSONValue.Number(self.viewportWVal);
+		obj["viewport_height"] = JSONValue.Number(self.viewportHVal);
+		obj["chrome_area"] = JSONValue.Number(self.chromeAreaVal);
+		obj["canvas_area"] = JSONValue.Number(self.canvasAreaVal);
+		obj["chrome_ratio"] = JSONValue.Number(self.chromeRatioVal);
+		obj["violations"] = JSONValue.Array(viols);
+		return JSONValue.Object(obj);
+	}
+
+	/// Serializes this audit report to JSON text.
+	public string toJson(bool pretty = false) {
+		return JSON.stringify(self.toJsonValue(), true, pretty ? 2 : -1);
+	}
+}
+
+/// Static layout auditor detecting overlaps, viewport clipping, zero-area controls, truncated labels, tiny hit targets, and excessive chrome.
+///
+/// ```btrc ignore
+/// import Library.Testing.UIMonkey;
+/// import Library.UI.Backends.GpuSdfBackend;
+/// import Library.UI.ControlCatalog;
+///
+/// void main() {
+/// 	UiSession ses = UiSession(640, 400);
+/// 	try {
+/// 		u64 win = ses.host.createNode(ControlKind.Window, "win");
+/// 		u64 btn = ses.host.createNode(ControlKind.Button, "ok");
+/// 		ses.tree.setTitle(btn, "OK");
+/// 		ses.tree.setPreferredSize(btn, 80.0, 32.0);
+/// 		ses.host.appendChild(win, btn);
+/// 		ses.sync();
+/// 		LayoutAuditReport rep = LayoutAudit.audit(ses, 640.0, 400.0);
+/// 		Console.print(rep.passed); // => true
+/// 	} finally {
+/// 		ses.close();
+/// 	}
+/// }
+/// ```
+public class LayoutAudit {
+	/// Audits `target`'s live `inspectTree()` snapshot against `(viewportW, viewportH)` (inferring from window/frame when `<= 0`).
+	public static LayoutAuditReport audit(IUiDriverTarget target, f64 viewportW = 0.0, f64 viewportH = 0.0, f64 minHitTargetPx = LAYOUT_MIN_HIT_TARGET_PX, f64 maxChromeRatio = LAYOUT_MAX_CHROME_RATIO) {
+		if (!Math.isFinite(viewportW) || !Math.isFinite(viewportH) || viewportW < 0.0 || viewportH < 0.0) {
+			throw InvalidArgumentError("LayoutAudit viewport dimensions must be finite and non-negative");
+		}
+		Vector<UiInspectNode> nodes = target.inspectTree();
+		f64 vw = viewportW;
+		f64 vh = viewportH;
+		if (vw <= 0.0 || vh <= 0.0) {
+			for n in nodes {
+				if (n.kind == ControlKind.Window && n.rect.width > 0.0 && n.rect.height > 0.0) {
+					if (vw <= 0.0) {
+						vw = n.rect.width;
+					}
+					if (vh <= 0.0) {
+						vh = n.rect.height;
+					}
+					break;
+				}
+			}
+		}
+		if (vw <= 0.0 || vh <= 0.0) {
+			ImageBuffer frame = target.captureFrame();
+			if (vw <= 0.0) {
+				vw = f64(frame.width);
+			}
+			if (vh <= 0.0) {
+				vh = f64(frame.height);
+			}
+		}
+		return LayoutAudit.auditNodes(nodes, vw, vh, minHitTargetPx, maxChromeRatio);
+	}
+
+	/// Audits a pre-order `UiInspectNode` snapshot vector against `(viewportW, viewportH)`.
+	public static LayoutAuditReport auditNodes(Vector<UiInspectNode> nodes, f64 viewportW, f64 viewportH, f64 minHitTargetPx = LAYOUT_MIN_HIT_TARGET_PX, f64 maxChromeRatio = LAYOUT_MAX_CHROME_RATIO) {
+		if (!Math.isFinite(viewportW) || !Math.isFinite(viewportH) || viewportW < 0.0 || viewportH < 0.0) {
+			throw InvalidArgumentError("LayoutAudit viewport dimensions must be finite and non-negative");
+		}
+		if (!Math.isFinite(minHitTargetPx) || minHitTargetPx < 0.0) {
+			throw InvalidArgumentError("LayoutAudit minHitTargetPx must be finite and non-negative");
+		}
+		if (!Math.isFinite(maxChromeRatio) || maxChromeRatio <= 0.0 || maxChromeRatio > 1.0) {
+			throw InvalidArgumentError("LayoutAudit maxChromeRatio must be in (0.0, 1.0]");
+		}
+
+		i64 n = nodes.length;
+		Vector<i64?> parentIdx = Vector<i64?>(n);
+		Vector<bool> inOverlay = Vector<bool>(n);
+		Vector<bool> inChrome = Vector<bool>(n);
+		Vector<i64> stackNode = Vector<i64>();
+		Vector<i64> stackRem = Vector<i64>();
+
+		for (i64 i = 0; i < n; i += 1) {
+			i64? par = null;
+			if (!stackNode.isEmpty) {
+				i64 top = stackNode.length - 1;
+				par = stackNode[top];
+				i64 rem = stackRem[top] - 1;
+				if (rem <= 0) {
+					stackNode.pop();
+					stackRem.pop();
+				} else {
+					stackRem[top] = rem;
+				}
+			}
+			parentIdx.push(par);
+			UiInspectNode node = nodes[i];
+			bool ov = isOverlayKind(node.kind) || (par != null && inOverlay[par]);
+			inOverlay.push(ov);
+			bool parChrome = par != null && inChrome[par];
+			bool chr = parChrome || isChromeNode(node);
+			inChrome.push(chr);
+			if (node.childCount > 0 && controlIsContainer(node.kind)) {
+				stackNode.push(i);
+				stackRem.push(node.childCount);
+			}
+		}
+
+		Vector<LayoutViolation> violations = Vector<LayoutViolation>();
+		i64 interactiveCount = 0;
+		f64 chromeArea = 0.0;
+
+		for (i64 i = 0; i < n; i += 1) {
+			UiInspectNode node = nodes[i];
+			if (!node.visible) {
+				continue;
+			}
+			UiRect r = node.rect;
+			string label = !node.tag.isEmpty ? node.tag : controlKindName(node.kind);
+
+			// 1. Interactive control geometry checks (zero-area & undersized hit target).
+			if (controlIsInteractive(node.kind)) {
+				interactiveCount += 1;
+				if (r.isEmpty) {
+					violations.push(LayoutViolation(QaSeverity.Error, "zero_area_interactive", f"visible interactive node \"{label}\" has zero area ({r.width}x{r.height})", node.handle, node.tag, 0, r));
+				} else if (r.width < minHitTargetPx || r.height < minHitTargetPx) {
+					violations.push(LayoutViolation(QaSeverity.Error, "undersized_hit_target", f"interactive node \"{label}\" ({r.width}x{r.height}) is below {minHitTargetPx}px hit target", node.handle, node.tag, 0, r));
+				}
+			}
+
+			// 2. Out-of-viewport clipping check.
+			if (viewportW > 0.0 && viewportH > 0.0 && !inOverlay[i] && !r.isEmpty) {
+				if (r.x < -LAYOUT_CLIP_EPS || r.y < -LAYOUT_CLIP_EPS || r.right > viewportW + LAYOUT_CLIP_EPS || r.bottom > viewportH + LAYOUT_CLIP_EPS) {
+					violations.push(LayoutViolation(QaSeverity.Error, "viewport_clip", f"node \"{label}\" ({r.x},{r.y},{r.width}x{r.height}) clips outside viewport ({viewportW}x{viewportH})", node.handle, node.tag, 0, r));
+				}
+			}
+
+			// 3. Truncated label detection ("..." or Unicode ellipsis).
+			if (hasEllipsisTruncation(node.title) || hasEllipsisTruncation(node.text)) {
+				string shown = hasEllipsisTruncation(node.text) ? node.text : node.title;
+				violations.push(LayoutViolation(QaSeverity.Error, "truncated_label", f"node \"{label}\" displays truncated label \"{shown}\"", node.handle, node.tag, 0, r));
+			}
+
+			// 4. Top-level chrome area accumulation (avoid double-counting nested chrome).
+			i64? par = parentIdx[i];
+			bool parChrome = par != null && inChrome[par];
+			if (isChromeNode(node) && !parChrome && !inOverlay[i]) {
+				f64 area = r.width * r.height;
+				if (Math.isFinite(area) && area > 0.0) {
+					chromeArea += area;
+				}
+			}
+		}
+
+		// 5. Overlapping sibling bounds (and overlapping non-overlay leaf controls).
+		for (i64 i = 0; i < n; i += 1) {
+			UiInspectNode a = nodes[i];
+			if (!a.visible || inOverlay[i] || a.rect.isEmpty) {
+				continue;
+			}
+			bool aLeaf = !controlIsContainer(a.kind);
+			for (i64 j = i + 1; j < n; j += 1) {
+				UiInspectNode b = nodes[j];
+				if (!b.visible || inOverlay[j] || b.rect.isEmpty) {
+					continue;
+				}
+				i64? pi = parentIdx[i];
+				i64? pj = parentIdx[j];
+				bool sameParent = (pi == null && pj == null) || (pi != null && pj == pi);
+				bool bothLeaves = aLeaf && !controlIsContainer(b.kind);
+				if (!sameParent && !bothLeaves) {
+					continue;
+				}
+				f64 ox0 = Math.max(a.rect.x, b.rect.x);
+				f64 oy0 = Math.max(a.rect.y, b.rect.y);
+				f64 ox1 = Math.min(a.rect.right, b.rect.right);
+				f64 oy1 = Math.min(a.rect.bottom, b.rect.bottom);
+				if ((ox1 - ox0) > LAYOUT_OVERLAP_EPS && (oy1 - oy0) > LAYOUT_OVERLAP_EPS) {
+					string aName = !a.tag.isEmpty ? a.tag : controlKindName(a.kind);
+					string bName = !b.tag.isEmpty ? b.tag : controlKindName(b.kind);
+					violations.push(LayoutViolation(QaSeverity.Error, "sibling_overlap", f"nodes \"{aName}\" and \"{bName}\" overlap by {ox1 - ox0}x{oy1 - oy0}px", a.handle, a.tag, b.handle, a.rect));
+				}
+			}
+		}
+
+		// 6. Chrome-vs-canvas ratio check.
+		f64 viewportArea = viewportW * viewportH;
+		if (!Math.isFinite(viewportArea) || viewportArea < 0.0) {
+			viewportArea = 0.0;
+		}
+		f64 clampedChrome = Math.min(chromeArea, viewportArea);
+		f64 canvasArea = Math.max(0.0, viewportArea - clampedChrome);
+		f64 chromeRatio = viewportArea > 0.0 ? Math.clamp(clampedChrome / viewportArea, 0.0, 1.0) : 0.0;
+		if (viewportArea > 0.0 && chromeRatio > maxChromeRatio) {
+			violations.push(LayoutViolation(QaSeverity.Error, "excessive_chrome", f"chrome occupies {chromeRatio * 100.0}% of viewport (limit {maxChromeRatio * 100.0}%)"));
+		}
+
+		bool passed = true;
+		for v in violations {
+			if (v.failsGate) {
+				passed = false;
+			}
+		}
+		return LayoutAuditReport(passed, n, interactiveCount, viewportW, viewportH, clampedChrome, canvasArea, chromeRatio, violations);
+	}
+}
+
+/// Immutable resize-sweep benchmark report produced by `UIMonkey.benchmarkResizeSweep`.
+public class ResizeSweepReport {
+	private bool passedVal;
+	private i64 stepsVal;
+	private i64 rebuildsBeforeVal;
+	private i64 rebuildsAfterVal;
+	private TelemetryStats statsVal;
+	private Vector<QAViolation> violationsVal;
+
+	/// Creates an immutable `ResizeSweepReport`.
+	public ResizeSweepReport(bool passed, i64 steps, i64 rebuildsBefore, i64 rebuildsAfter, TelemetryStats stats, Vector<QAViolation> violations) {
+		self.passedVal = passed;
+		self.stepsVal = Math.max(0, steps);
+		self.rebuildsBeforeVal = Math.max(0, rebuildsBefore);
+		self.rebuildsAfterVal = Math.max(0, rebuildsAfter);
+		self.statsVal = stats;
+		self.violationsVal = violations.clone();
+	}
+
+	@inline @realtime public bool passed { get => self.passedVal; }
+	@inline @realtime @range(min = 0) public i64 steps { get {
+		i64 v = self.stepsVal;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 viewRebuildsBefore { get {
+		i64 v = self.rebuildsBeforeVal;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 viewRebuildsAfter { get {
+		i64 v = self.rebuildsAfterVal;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 viewRebuildDelta { get {
+		i64 d = self.rebuildsAfterVal - self.rebuildsBeforeVal;
+		return d >= 0 ? d : 0;
+	} }
+	@inline @realtime public TelemetryStats stats { get => self.statsVal; }
+	public Vector<QAViolation> violations { get => self.violationsVal.clone(); }
+
+	/// Serializes this resize sweep report into a `JSONValue.Object`.
+	public JSONValue toJsonValue() {
+		Vector<JSONValue> viols = Vector<JSONValue>(self.violationsVal.length);
+		for v in self.violationsVal {
+			viols.push(v.toJsonValue());
+		}
+		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		obj["passed"] = JSONValue.Bool(self.passedVal);
+		obj["steps"] = JSONValue.Int(self.stepsVal);
+		obj["view_rebuilds_before"] = JSONValue.Int(self.rebuildsBeforeVal);
+		obj["view_rebuilds_after"] = JSONValue.Int(self.rebuildsAfterVal);
+		obj["view_rebuild_delta"] = JSONValue.Int(self.viewRebuildDelta);
+		obj["telemetry"] = self.statsVal.toJsonValue();
+		obj["violations"] = JSONValue.Array(viols);
+		return JSONValue.Object(obj);
+	}
+
+	/// Serializes this resize sweep report to JSON text.
+	public string toJson(bool pretty = false) {
+		return JSON.stringify(self.toJsonValue(), true, pretty ? 2 : -1);
+	}
+}
+
+/// Immutable continuous-frame playback benchmark report produced by `UIMonkey.benchmarkPlayback`.
+public class PlaybackReport {
+	private bool passedVal;
+	private i64 framesVal;
+	private TelemetryStats statsVal;
+	private Vector<QAViolation> violationsVal;
+
+	/// Creates an immutable `PlaybackReport`.
+	public PlaybackReport(bool passed, i64 frames, TelemetryStats stats, Vector<QAViolation> violations) {
+		self.passedVal = passed;
+		self.framesVal = Math.max(0, frames);
+		self.statsVal = stats;
+		self.violationsVal = violations.clone();
+	}
+
+	@inline @realtime public bool passed { get => self.passedVal; }
+	@inline @realtime @range(min = 0) public i64 frames { get {
+		i64 v = self.framesVal;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime public TelemetryStats stats { get => self.statsVal; }
+	public Vector<QAViolation> violations { get => self.violationsVal.clone(); }
+
+	/// Serializes this playback report into a `JSONValue.Object`.
+	public JSONValue toJsonValue() {
+		Vector<JSONValue> viols = Vector<JSONValue>(self.violationsVal.length);
+		for v in self.violationsVal {
+			viols.push(v.toJsonValue());
+		}
+		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		obj["passed"] = JSONValue.Bool(self.passedVal);
+		obj["frames"] = JSONValue.Int(self.framesVal);
+		obj["telemetry"] = self.statsVal.toJsonValue();
+		obj["violations"] = JSONValue.Array(viols);
+		return JSONValue.Object(obj);
+	}
+
+	/// Serializes this playback report to JSON text.
+	public string toJson(bool pretty = false) {
+		return JSON.stringify(self.toJsonValue(), true, pretty ? 2 : -1);
+	}
+}
+
+/// Immutable deterministic monkey run report produced by `UIMonkey.runSeededMonkey`.
+public class MonkeyRunReport {
+	private bool passedVal;
+	private u64 seedVal;
+	private i64 stepsVal;
+	private i64 dispatchedVal;
+	private i64 rebuildDeltaVal;
+	private Vector<string> actionsVal;
+	private TelemetryStats statsVal;
+	private Vector<QAViolation> violationsVal;
+
+	/// Creates an immutable `MonkeyRunReport`.
+	public MonkeyRunReport(bool passed, u64 seed, i64 stepsExecuted, i64 dispatchedCount, i64 viewRebuildDelta, Vector<string> actions, TelemetryStats stats, Vector<QAViolation> violations) {
+		self.passedVal = passed;
+		self.seedVal = seed;
+		self.stepsVal = Math.max(0, stepsExecuted);
+		self.dispatchedVal = Math.max(0, dispatchedCount);
+		self.rebuildDeltaVal = Math.max(0, viewRebuildDelta);
+		self.actionsVal = actions.clone();
+		self.statsVal = stats;
+		self.violationsVal = violations.clone();
+	}
+
+	@inline @realtime public bool passed { get => self.passedVal; }
+	@inline @realtime public u64 seed { get => self.seedVal; }
+	@inline @realtime @range(min = 0) public i64 stepsExecuted { get {
+		i64 v = self.stepsVal;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 dispatchedCount { get {
+		i64 v = self.dispatchedVal;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 viewRebuildDelta { get {
+		i64 v = self.rebuildDeltaVal;
+		return v >= 0 ? v : 0;
+	} }
+	public Vector<string> actions { get => self.actionsVal.clone(); }
+	@inline @realtime public TelemetryStats stats { get => self.statsVal; }
+	public Vector<QAViolation> violations { get => self.violationsVal.clone(); }
+
+	/// Serializes this monkey report into a `JSONValue.Object`.
+	public JSONValue toJsonValue() {
+		Vector<JSONValue> acts = Vector<JSONValue>(self.actionsVal.length);
+		for a in self.actionsVal {
+			acts.push(JSONValue.Text(a));
+		}
+		Vector<JSONValue> viols = Vector<JSONValue>(self.violationsVal.length);
+		for v in self.violationsVal {
+			viols.push(v.toJsonValue());
+		}
+		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		obj["passed"] = JSONValue.Bool(self.passedVal);
+		obj["seed"] = JSONValue.Int(i64(self.seedVal));
+		obj["steps_executed"] = JSONValue.Int(self.stepsVal);
+		obj["dispatched_count"] = JSONValue.Int(self.dispatchedVal);
+		obj["view_rebuild_delta"] = JSONValue.Int(self.rebuildDeltaVal);
+		obj["actions"] = JSONValue.Array(acts);
+		obj["telemetry"] = self.statsVal.toJsonValue();
+		obj["violations"] = JSONValue.Array(viols);
+		return JSONValue.Object(obj);
+	}
+
+	/// Serializes this monkey report to JSON text.
+	public string toJson(bool pretty = false) {
+		return JSON.stringify(self.toJsonValue(), true, pretty ? 2 : -1);
+	}
+}
+
+/// Strictly in-process UI benchmark and deterministic monkey fuzzing driver (zero global HID injection).
+public class UIMonkey {
+	/// Sweeps viewport `(minW, minH) -> mid -> (maxW, maxH) -> (minW, minH)` in-process via `Resize`, recording `UITelemetry` and asserting zero view rebuilds.
+	public static ResizeSweepReport benchmarkResizeSweep(IUiDriverTarget target, f64 minW, f64 minH, f64 maxW, f64 maxH, i64 steps, UITelemetry telemetry, QABudget? budget = null) {
+		if (!Math.isFinite(minW) || !Math.isFinite(minH) || !Math.isFinite(maxW) || !Math.isFinite(maxH)) {
+			throw InvalidArgumentError("benchmarkResizeSweep dimensions must be finite");
+		}
+		if (minW < 1.0 || minH < 1.0 || maxW < minW || maxH < minH || maxW > UI_MONKEY_MAX_VIEWPORT_DIM || maxH > UI_MONKEY_MAX_VIEWPORT_DIM) {
+			throw InvalidArgumentError("benchmarkResizeSweep dimensions must satisfy 1 <= min <= max <= 8192");
+		}
+		if (steps <= 0) {
+			throw InvalidArgumentError("benchmarkResizeSweep steps must be positive");
+		}
+
+		i64 rebuildsBefore = target.viewRebuildCount;
+		Vector<QAViolation> violations = Vector<QAViolation>();
+		i64 peakIdx = steps / 2;
+
+		for (i64 i = 0; i < steps; i += 1) {
+			f64 t = 0.0;
+			if (steps > 1) {
+				if (i <= peakIdx) {
+					t = peakIdx > 0 ? f64(i) / f64(peakIdx) : 1.0;
+				} else {
+					i64 downSpan = steps - 1 - peakIdx;
+					t = downSpan > 0 ? f64(steps - 1 - i) / f64(downSpan) : 0.0;
+				}
+			}
+			f64 w = minW + (maxW - minW) * t;
+			f64 h = minH + (maxH - minH) * t;
+			i64 t0 = platformMonotonicNanos();
+			bool ok = target.dispatchEvent(UiSyntheticEvent.Resize(w, h));
+			i64 dt = Math.max(0, platformMonotonicNanos() - t0);
+			telemetry.recordFrame(0, 0, dt, 0, 0, 0, 0, dt);
+			if (!ok) {
+				violations.push(QAViolation(QaSeverity.Error, "resize_rejected", f"Resize({w}, {h}) returned false at step {i}"));
+			}
+		}
+
+		i64 rebuildsAfter = target.viewRebuildCount;
+		if (rebuildsAfter > rebuildsBefore || rebuildsAfter > 0) {
+			violations.push(QAViolation(QaSeverity.Error, "view_rebuild_on_resize", f"viewRebuildCount changed from {rebuildsBefore} to {rebuildsAfter} during resize sweep"));
+		}
+
+		TelemetryStats stats = telemetry.summarize();
+		if (budget != null) {
+			ProcessSnapshot snap = ProcessMetrics.sample();
+			Vector<QAViolation> bViols = budget.evaluate(stats.p99Ns, stats.maxAllocDelta, snap.rssBytes, stats.hitchCount);
+			for bv in bViols {
+				violations.push(bv);
+			}
+		} else if (stats.maxAllocDelta > 0) {
+			violations.push(QAViolation(QaSeverity.Error, "frame_allocs", f"resize sweep incurred {stats.maxAllocDelta} frame allocations (expected 0)"));
+		}
+
+		bool passed = true;
+		for v in violations {
+			if (v.failsGate) {
+				passed = false;
+			}
+		}
+		return ResizeSweepReport(passed, steps, rebuildsBefore, rebuildsAfter, stats, violations);
+	}
+
+	/// Renders `frames` continuous frames via `target.captureFrame()`, recording per-frame timings into `telemetry`.
+	public static PlaybackReport benchmarkPlayback(IUiDriverTarget target, i64 frames, UITelemetry telemetry, QABudget? budget = null) {
+		if (frames <= 0) {
+			throw InvalidArgumentError("benchmarkPlayback frames must be positive");
+		}
+		Vector<QAViolation> violations = Vector<QAViolation>();
+		for (i64 i = 0; i < frames; i += 1) {
+			i64 t0 = platformMonotonicNanos();
+			ImageBuffer fb = target.captureFrame();
+			i64 dt = Math.max(0, platformMonotonicNanos() - t0);
+			telemetry.recordFrame(0, 0, 0, dt, 0, 0, 0, dt);
+			if (fb.width <= 0 || fb.height <= 0) {
+				violations.push(QAViolation(QaSeverity.Error, "empty_framebuffer", f"captureFrame returned empty dimensions at frame {i}"));
+			}
+		}
+		TelemetryStats stats = telemetry.summarize();
+		if (budget != null) {
+			ProcessSnapshot snap = ProcessMetrics.sample();
+			Vector<QAViolation> bViols = budget.evaluate(stats.p99Ns, stats.maxAllocDelta, snap.rssBytes, stats.hitchCount);
+			for bv in bViols {
+				violations.push(bv);
+			}
+		} else if (stats.maxAllocDelta > 0) {
+			violations.push(QAViolation(QaSeverity.Error, "frame_allocs", f"playback incurred {stats.maxAllocDelta} frame allocations (expected 0)"));
+		}
+		bool passed = true;
+		for v in violations {
+			if (v.failsGate) {
+				passed = false;
+			}
+		}
+		return PlaybackReport(passed, frames, stats, violations);
+	}
+
+	/// Runs a deterministic xorshift64* seeded monkey driving clicks, drags, key presses, text inputs, and resizes strictly via `target.dispatchEvent`.
+	public static MonkeyRunReport runSeededMonkey(IUiDriverTarget target, u64 seed, i64 steps, UITelemetry telemetry) {
+		if (steps < 0) {
+			throw InvalidArgumentError("runSeededMonkey steps must be non-negative");
+		}
+		XorShift64Star rng = XorShift64Star(seed);
+		Vector<string> chords = ["Tab", "Shift+Tab", "Primary+Z", "Primary+Shift+Z", "Enter", "Escape", "Space"];
+		Vector<string> actions = Vector<string>(steps);
+		Vector<QAViolation> violations = Vector<QAViolation>();
+		i64 rebuildsBefore = target.viewRebuildCount;
+		i64 dispatched = 0;
+
+		for (i64 step = 0; step < steps; step += 1) {
+			Vector<UiInspectNode> nodes = target.inspectTree();
+			Vector<UiInspectNode> interactive = Vector<UiInspectNode>();
+			Vector<UiInspectNode> textFields = Vector<UiInspectNode>();
+			f64 winW = 640.0;
+			f64 winH = 400.0;
+			for nd in nodes {
+				if (nd.kind == ControlKind.Window && nd.rect.width > 0.0 && nd.rect.height > 0.0) {
+					winW = nd.rect.width;
+					winH = nd.rect.height;
+				}
+				if (nd.visible && nd.enabled && controlIsInteractive(nd.kind)) {
+					interactive.push(nd);
+					if (nd.kind == ControlKind.TextField || nd.kind == ControlKind.SearchField) {
+						textFields.push(nd);
+					}
+				}
+			}
+
+			i64 op = rng.nextIndex(5);
+			string label = "";
+			i64 t0 = platformMonotonicNanos();
+			try {
+				bool ok = false;
+				if (op == 0 && !interactive.isEmpty) {
+					UiInspectNode pick = interactive[rng.nextIndex(interactive.length)];
+					string nm = !pick.tag.isEmpty ? pick.tag : controlKindName(pick.kind);
+					if (pick.kind == ControlKind.Switch) {
+						ok = target.dispatchEvent(UiSyntheticEvent.ToggleSwitch(pick.handle));
+						label = f"toggle:{nm}";
+					} else if (pick.kind == ControlKind.Slider) {
+						f64 val = f64(rng.nextIndex(101));
+						ok = target.dispatchEvent(UiSyntheticEvent.SetSlider(pick.handle, val, true));
+						label = f"slider:{nm}:{val}";
+					} else {
+						ok = target.dispatchEvent(UiSyntheticEvent.Click(pick.handle));
+						label = f"click:{nm}";
+					}
+				} else if (op == 1) {
+					i64 wSpan = Math.max(1, i64(Math.floor(Math.clamp(winW, 1.0, UI_MONKEY_MAX_VIEWPORT_DIM))));
+					i64 hSpan = Math.max(1, i64(Math.floor(Math.clamp(winH, 1.0, UI_MONKEY_MAX_VIEWPORT_DIM))));
+					f64 x0 = f64(rng.nextIndex(wSpan));
+					f64 y0 = f64(rng.nextIndex(hSpan));
+					f64 x1 = f64(rng.nextIndex(wSpan));
+					f64 y1 = f64(rng.nextIndex(hSpan));
+					bool d0 = target.dispatchEvent(UiSyntheticEvent.PointerDown(x0, y0));
+					bool d1 = target.dispatchEvent(UiSyntheticEvent.PointerMove((x0 + x1) * 0.5, (y0 + y1) * 0.5));
+					bool d2 = target.dispatchEvent(UiSyntheticEvent.PointerUp(x1, y1));
+					ok = d0 || d1 || d2;
+					label = f"drag:{i64(x0)},{i64(y0)}->{i64(x1)},{i64(y1)}";
+				} else if (op == 2) {
+					string chord = chords[rng.nextIndex(chords.length)];
+					ok = target.dispatchEvent(UiSyntheticEvent.KeyPress(chord));
+					label = f"key:{chord}";
+				} else if (op == 3 && !textFields.isEmpty) {
+					UiInspectNode tf = textFields[rng.nextIndex(textFields.length)];
+					string nm = !tf.tag.isEmpty ? tf.tag : "text";
+					string payload = f"m_{seed}_{step}";
+					ok = target.dispatchEvent(UiSyntheticEvent.SetText(tf.handle, payload));
+					label = f"text:{nm}:{payload}";
+				} else {
+					f64 rw = f64(320 + rng.nextIndex(641));
+					f64 rh = f64(240 + rng.nextIndex(481));
+					ok = target.dispatchEvent(UiSyntheticEvent.Resize(rw, rh));
+					label = f"resize:{i64(rw)}x{i64(rh)}";
+				}
+				if (ok) {
+					dispatched += 1;
+				}
+			} catch (IError err) {
+				label = f"error:step_{step}";
+				violations.push(QAViolation(QaSeverity.Error, "monkey_exception", f"seeded monkey threw at step {step}: {err.message()}"));
+			}
+			i64 dt = Math.max(0, platformMonotonicNanos() - t0);
+			telemetry.recordFrame(dt, 0, 0, 0, 0, 0, 0, dt);
+			actions.push(label);
+		}
+
+		i64 rebuildDelta = Math.max(0, target.viewRebuildCount - rebuildsBefore);
+		if (rebuildDelta > 0) {
+			violations.push(QAViolation(QaSeverity.Error, "view_rebuild_during_monkey", f"viewRebuildCount increased by {rebuildDelta} during seeded monkey run"));
+		}
+
+		bool passed = true;
+		for v in violations {
+			if (v.failsGate) {
+				passed = false;
+			}
+		}
+		return MonkeyRunReport(passed, seed, steps, dispatched, rebuildDelta, actions, telemetry.summarize(), violations);
+	}
+}

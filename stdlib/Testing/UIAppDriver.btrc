@@ -1,0 +1,703 @@
+//! UIAppDriver: `@closes` in-process JSON-RPC 2.0 and MCP server over `AF_UNIX` driving any `IUiDriverTarget`.
+
+import Library.Core.Data.JSON;
+import Library.Crypto.SHA256;
+import Library.Media.Image;
+import Library.Media.PngCodec;
+import Library.System.Path;
+import Library.Testing.Goals;
+import Library.Testing.PlatformBridge;
+import Library.Testing.ProcessMetrics;
+import Library.Testing.UIMonkey;
+import Library.Testing.UITelemetry;
+import Library.Testing.UIWatchdog;
+import Library.Testing.UnixSocket;
+import Library.UI.ControlCatalog;
+import Library.UI.TestingHooks;
+
+/// Default maximum JSON-RPC line payload accepted by `UIAppDriver` (`1 MiB`).
+public const i64 DRIVER_MAX_LINE_BYTES = 1048576;
+
+const i64 RPC_ERR_PARSE = -32700;
+const i64 RPC_ERR_INVALID_REQUEST = -32600;
+const i64 RPC_ERR_METHOD_NOT_FOUND = -32601;
+const i64 RPC_ERR_INVALID_PARAMS = -32602;
+const i64 RPC_ERR_INTERNAL = -32603;
+const i64 RPC_ERR_APP = -32001;
+const i32 DRIVER_IO_TIMEOUT_MS = 5000;
+const f64 DRIVER_MAX_RESIZE_DIM = 8192.0;
+
+/// Validates an output file path against empty strings, trailing slashes, `.`/`/`, NUL/control/DEL bytes, backslashes, `..` traversal, and symlinks.
+public void validateDriverOutputPath(string path) {
+	if (path.isEmpty || path == "." || path == "/" || Path.hasTrailingSep(path)) {
+		throw InvalidArgumentError("output path must be a non-empty file path without trailing separator");
+	}
+	for (i64 i = 0; i < path.length; i += 1) {
+		u8 ch = path.byteAt(i);
+		if (ch < 0x20 || ch == 0x7F || ch == '\\') {
+			throw InvalidArgumentError("output path contains forbidden control character or backslash");
+		}
+	}
+	Vector<string> parts = Path.split(path);
+	if (parts.isEmpty) {
+		throw InvalidArgumentError("output path must contain a filename component");
+	}
+	for seg in parts {
+		if (seg == "..") {
+			throw InvalidArgumentError("output path must not contain '..' traversal segments");
+		}
+	}
+	if (platformIsSymlink(path)) {
+		throw InvalidArgumentError("output path must not target a symbolic link");
+	}
+}
+
+/// Owned, deterministically closed in-process JSON-RPC 2.0 + MCP UI driver server over `AF_UNIX` (`@closes`).
+public class UIAppDriver {
+	private UnixListener listener;
+	private UnixStream? activeClient = null;
+	private IUiDriverTarget target;
+	private UITelemetry? telemetryRef;
+	private IUIWatchdog? watchdogRef;
+	private GoalRegistry? goalsRef;
+	private i64 maxLineBytes;
+	private bool backgroundMode;
+	private bool quitFlag = false;
+	private bool closedFlag = false;
+	private i64 requestsHandled = 0;
+
+	UIAppDriver(@closes UnixListener listener, IUiDriverTarget target, UITelemetry? telemetry, IUIWatchdog? watchdog, GoalRegistry? goals, i64 maxLineBytes) {
+		self.listener = listener;
+		self.target = target;
+		self.telemetryRef = telemetry;
+		self.watchdogRef = watchdog;
+		self.goalsRef = goals;
+		self.maxLineBytes = maxLineBytes;
+		self.backgroundMode = UIAppDriver.isBackgroundMode();
+	}
+
+	~UIAppDriver() {
+		self.closeInternal();
+	}
+
+	/// Reads `BTRC_DRIVER_SOCK` from the environment, returning `null` if unset or empty.
+	public static string? envSocketPath() {
+		string? raw = platformGetEnv("BTRC_DRIVER_SOCK");
+		if (raw == null) {
+			return null;
+		}
+		string trimmed = raw.trim();
+		return trimmed.isEmpty ? null : trimmed;
+	}
+
+	/// Returns `true` when `BTRC_GUI_BACKGROUND` is `"1"`, `"true"`, `"yes"`, or `"on"`.
+	public static bool isBackgroundMode() {
+		string? raw = platformGetEnv("BTRC_GUI_BACKGROUND");
+		if (raw == null) {
+			return false;
+		}
+		string norm = raw.trim().toLowerAscii();
+		return norm == "1" || norm == "true" || norm == "yes" || norm == "on";
+	}
+
+	/// Binds a `UIAppDriver` on `sockPath` driving `target` and optional telemetry/watchdog/goals.
+	public static UIAppDriver bind(string sockPath, IUiDriverTarget target, UITelemetry? telemetry = null, IUIWatchdog? watchdog = null, GoalRegistry? goals = null, i64 maxLineBytes = DRIVER_MAX_LINE_BYTES) {
+		if (maxLineBytes <= 0) {
+			throw InvalidArgumentError("UIAppDriver maxLineBytes must be positive");
+		}
+		UnixListener listener = UnixListener.bind(sockPath);
+		return UIAppDriver(listener, target, telemetry, watchdog, goals, maxLineBytes);
+	}
+
+	/// Binds a `UIAppDriver` if `BTRC_DRIVER_SOCK` is set in the environment, else returns `null`.
+	public static UIAppDriver? bindFromEnv(IUiDriverTarget target, UITelemetry? telemetry = null, IUIWatchdog? watchdog = null, GoalRegistry? goals = null, i64 maxLineBytes = DRIVER_MAX_LINE_BYTES) {
+		string? sockPath = UIAppDriver.envSocketPath();
+		if (sockPath == null) {
+			return null;
+		}
+		return UIAppDriver.bind(sockPath, target, telemetry, watchdog, goals, maxLineBytes);
+	}
+
+	/// Bound filesystem `AF_UNIX` socket path.
+	@inline @realtime public string socketPath { get => self.listener.path; }
+
+	/// Whether `BTRC_GUI_BACKGROUND` was active when the driver started.
+	@inline @realtime public bool isBackground { get => self.backgroundMode; }
+
+	/// Whether a `quit` request has been received.
+	@inline @realtime public bool quitRequested { get => self.quitFlag; }
+
+	/// Whether this driver has been closed.
+	@inline @realtime public bool isClosed { get => self.closedFlag; }
+
+	/// Number of JSON-RPC requests handled so far.
+	@inline @realtime @range(min = 0) public i64 requestCount { get {
+		i64 v = self.requestsHandled;
+		return v >= 0 ? v : 0;
+	} }
+
+	@noThrow private void closeClient() {
+		UnixStream? cli = self.activeClient;
+		self.activeClient = null;
+		cli?.close();
+	}
+
+	@noThrow private void closeInternal() {
+		if (!self.closedFlag) {
+			self.closedFlag = true;
+			self.closeClient();
+			self.listener.close();
+		}
+	}
+
+	/// Closes active client connection and listener socket cleanly (idempotent, `@closes`).
+	@closes @noThrow public void close() {
+		self.closeInternal();
+	}
+
+	private static string okResponse(JSONValue result, JSONValue? reqId) {
+		Map<string, JSONValue> env = Map<string, JSONValue>();
+		env["jsonrpc"] = JSONValue.Text("2.0");
+		env["id"] = reqId || JSONValue.Null;
+		env["result"] = result;
+		return JSON.stringify(JSONValue.Object(env), true);
+	}
+
+	private static string errResponse(i64 code, string message, JSONValue? reqId) {
+		Map<string, JSONValue> errObj = Map<string, JSONValue>();
+		errObj["code"] = JSONValue.Int(code);
+		errObj["message"] = JSONValue.Text(message);
+		Map<string, JSONValue> env = Map<string, JSONValue>();
+		env["jsonrpc"] = JSONValue.Text("2.0");
+		env["id"] = reqId || JSONValue.Null;
+		env["error"] = JSONValue.Object(errObj);
+		return JSON.stringify(JSONValue.Object(env), true);
+	}
+
+	private static f64 requireFiniteParam(Map<string, JSONValue> params, string key) {
+		JSONValue? raw = params[key];
+		if (raw == null) {
+			throw InvalidArgumentError(f"missing numeric parameter '{key}'");
+		}
+		f64? num = JSON.asNumber(raw);
+		if (num == null || !Math.isFinite(num)) {
+			throw InvalidArgumentError(f"parameter '{key}' must be a finite number");
+		}
+		return num;
+	}
+
+	private static f64 optionalFiniteParam(Map<string, JSONValue> params, string key, f64 fallback) {
+		JSONValue? raw = params[key];
+		if (raw == null) {
+			return fallback;
+		}
+		f64? num = JSON.asNumber(raw);
+		if (num == null || !Math.isFinite(num)) {
+			throw InvalidArgumentError(f"parameter '{key}' must be a finite number");
+		}
+		return num;
+	}
+
+	private static string requireStringParam(Map<string, JSONValue> params, string key) {
+		JSONValue? raw = params[key];
+		if (raw == null) {
+			throw InvalidArgumentError(f"missing string parameter '{key}'");
+		}
+		string? txt = JSON.asString(raw);
+		if (txt == null) {
+			throw InvalidArgumentError(f"parameter '{key}' must be a string");
+		}
+		return txt;
+	}
+
+	private static string? optionalStringParam(Map<string, JSONValue> params, string key) {
+		JSONValue? raw = params[key];
+		if (raw == null) {
+			return null;
+		}
+		string? txt = JSON.asString(raw);
+		if (txt == null) {
+			throw InvalidArgumentError(f"parameter '{key}' must be a string");
+		}
+		return txt;
+	}
+
+	private static u64? optionalHandleParam(Map<string, JSONValue> params, string key) {
+		JSONValue? raw = params[key];
+		if (raw == null) {
+			return null;
+		}
+		i64? iv = JSON.asInt(raw);
+		if (iv == null || iv < 0) {
+			throw InvalidArgumentError(f"parameter '{key}' must be a non-negative integer");
+		}
+		return u64(iv);
+	}
+
+	private u64? resolveTargetHandle(Map<string, JSONValue> params, bool preferTextField) {
+		u64? explicitHandle = UIAppDriver.optionalHandleParam(params, "handle");
+		if (explicitHandle != null) {
+			return explicitHandle;
+		}
+		string? tag = UIAppDriver.optionalStringParam(params, "tag");
+		Vector<UiInspectNode> nodes = self.target.inspectTree();
+		if (tag != null) {
+			for nd in nodes {
+				if (nd.tag == tag) {
+					return nd.handle;
+				}
+			}
+			return null;
+		}
+		u64? focused = null;
+		u64? fallback = null;
+		for nd in nodes {
+			if (nd.focused) {
+				focused = nd.handle;
+			}
+			if (fallback == null) {
+				if (preferTextField && (nd.kind == ControlKind.TextField || nd.kind == ControlKind.SearchField)) {
+					fallback = nd.handle;
+				} else if (!preferTextField && nd.kind == ControlKind.ScrollView) {
+					fallback = nd.handle;
+				}
+			}
+		}
+		if (focused != null) {
+			return focused;
+		}
+		if (fallback != null) {
+			return fallback;
+		}
+		return nodes.first().handle;
+	}
+
+	private string unwrapMcpResponse(string rawJson, JSONValue? reqId) {
+		JSONValue parsed = JSON.parse(rawJson);
+		Map<string, JSONValue>? obj = JSON.asObject(parsed);
+		if (obj == null) {
+			return UIAppDriver.errResponse(RPC_ERR_INTERNAL, "invalid MCP response from target", reqId);
+		}
+		JSONValue? okVal = obj["ok"];
+		bool ok = okVal != null && JSON.asBool(okVal) == true;
+		if (ok) {
+			JSONValue resVal = obj["result"] || JSONValue.Null;
+			return UIAppDriver.okResponse(resVal, reqId);
+		}
+		i64 errCode = RPC_ERR_APP;
+		string errMsg = "command failed";
+		JSONValue? errVal = obj["error"];
+		if (errVal != null) {
+			Map<string, JSONValue>? errObj = JSON.asObject(errVal);
+			if (errObj != null) {
+				JSONValue? cVal = errObj["code"];
+				if (cVal != null) {
+					errCode = JSON.asInt(cVal) || RPC_ERR_APP;
+				}
+				JSONValue? mVal = errObj["message"];
+				if (mVal != null) {
+					errMsg = JSON.asString(mVal) || errMsg;
+				}
+			}
+		}
+		return UIAppDriver.errResponse(errCode, errMsg, reqId);
+	}
+
+	private string handleInspect(Map<string, JSONValue> params, JSONValue? reqId) {
+		u64? handle = UIAppDriver.optionalHandleParam(params, "handle");
+		if (handle != null) {
+			UiInspectNode? nd = self.target.inspectNode(handle);
+			Map<string, JSONValue> res = Map<string, JSONValue>();
+			res["node"] = nd?.toJSON() || JSONValue.Null;
+			return UIAppDriver.okResponse(JSONValue.Object(res), reqId);
+		}
+		string? tag = UIAppDriver.optionalStringParam(params, "tag");
+		Vector<UiInspectNode> nodes = self.target.inspectTree();
+		if (tag != null) {
+			JSONValue matched = JSONValue.Null;
+			for nd in nodes {
+				if (nd.tag == tag) {
+					matched = nd.toJSON();
+					break;
+				}
+			}
+			Map<string, JSONValue> res = Map<string, JSONValue>();
+			res["node"] = matched;
+			return UIAppDriver.okResponse(JSONValue.Object(res), reqId);
+		}
+		Vector<JSONValue> arr = Vector<JSONValue>(nodes.length);
+		for nd in nodes {
+			arr.push(nd.toJSON());
+		}
+		Map<string, JSONValue> res = Map<string, JSONValue>();
+		res["nodes"] = JSONValue.Array(arr);
+		res["count"] = JSONValue.Int(nodes.length);
+		res["view_rebuilds"] = JSONValue.Int(self.target.viewRebuildCount);
+		return UIAppDriver.okResponse(JSONValue.Object(res), reqId);
+	}
+
+	private string handleScreenshot(Map<string, JSONValue> params, JSONValue? reqId) {
+		string? outPath = UIAppDriver.optionalStringParam(params, "path");
+		if (outPath != null) {
+			validateDriverOutputPath(outPath);
+		}
+		ImageBuffer frame = self.target.captureFrame();
+		MemoryRange<u8> pngBytes = PngCodec.encode(frame);
+		if (outPath != null) {
+			platformWriteBytes(outPath, pngBytes);
+		}
+		Map<string, JSONValue> res = Map<string, JSONValue>();
+		res["width"] = JSONValue.Int(frame.width);
+		res["height"] = JSONValue.Int(frame.height);
+		res["bytes"] = JSONValue.Int(pngBytes.length);
+		res["sha256"] = JSONValue.Text(SHA256.hashHex(frame.bytes));
+		res["png_sha256"] = JSONValue.Text(SHA256.hashHex(pngBytes));
+		if (outPath != null) {
+			res["path"] = JSONValue.Text(outPath);
+		}
+		return UIAppDriver.okResponse(JSONValue.Object(res), reqId);
+	}
+
+	private string handleClick(Map<string, JSONValue> params, JSONValue? reqId) {
+		u64? handle = UIAppDriver.optionalHandleParam(params, "handle");
+		if (handle != null) {
+			bool ok = self.target.dispatchEvent(UiSyntheticEvent.Click(handle));
+			Map<string, JSONValue> res = {"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(handle))};
+			return UIAppDriver.okResponse(JSONValue.Object(res), reqId);
+		}
+		string? tag = UIAppDriver.optionalStringParam(params, "tag");
+		if (tag != null) {
+			u64? resolved = self.resolveTargetHandle(params, false);
+			if (resolved == null) {
+				return UIAppDriver.errResponse(RPC_ERR_INVALID_PARAMS, f"no node found with tag '{tag}'", reqId);
+			}
+			bool ok = self.target.dispatchEvent(UiSyntheticEvent.Click(resolved));
+			Map<string, JSONValue> res = {"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(resolved))};
+			return UIAppDriver.okResponse(JSONValue.Object(res), reqId);
+		}
+		f64 x = UIAppDriver.requireFiniteParam(params, "x");
+		f64 y = UIAppDriver.requireFiniteParam(params, "y");
+		bool down = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x, y));
+		self.target.dispatchEvent(UiSyntheticEvent.PointerUp(x, y));
+		Map<string, JSONValue> res = {"dispatched": JSONValue.Bool(down), "x": JSONValue.Number(x), "y": JSONValue.Number(y)};
+		return UIAppDriver.okResponse(JSONValue.Object(res), reqId);
+	}
+
+	private string handleDrag(Map<string, JSONValue> params, JSONValue? reqId) {
+		f64 x0 = UIAppDriver.requireFiniteParam(params, "x0");
+		f64 y0 = UIAppDriver.requireFiniteParam(params, "y0");
+		f64 x1 = UIAppDriver.requireFiniteParam(params, "x1");
+		f64 y1 = UIAppDriver.requireFiniteParam(params, "y1");
+		i64 steps = 8;
+		JSONValue? sVal = params["steps"];
+		if (sVal != null) {
+			i64? parsedSteps = JSON.asInt(sVal);
+			if (parsedSteps == null || parsedSteps < 1 || parsedSteps > 128) {
+				throw InvalidArgumentError("drag 'steps' must be an integer in 1..128");
+			}
+			steps = parsedSteps;
+		}
+		bool down = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x0, y0));
+		for (i64 i = 1; i <= steps; i += 1) {
+			f64 t = f64(i) / f64(steps);
+			f64 inv = 1.0 - t;
+			self.target.dispatchEvent(UiSyntheticEvent.PointerMove(inv * x0 + t * x1, inv * y0 + t * y1));
+		}
+		bool up = self.target.dispatchEvent(UiSyntheticEvent.PointerUp(x1, y1));
+		Map<string, JSONValue> res = {"dispatched": JSONValue.Bool(down || up), "steps": JSONValue.Int(steps)};
+		return UIAppDriver.okResponse(JSONValue.Object(res), reqId);
+	}
+
+	@inline @realtime private static bool isJsonNull(JSONValue value) {
+		switch (value) {
+			case JSONValue.Null:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	private string handleCommand(Map<string, JSONValue> params, JSONValue? reqId) {
+		string? cmdId = UIAppDriver.optionalStringParam(params, "id") || UIAppDriver.optionalStringParam(params, "name");
+		if (cmdId == null || cmdId.isEmpty) {
+			throw InvalidArgumentError("command requires non-empty string 'id' or 'name'");
+		}
+		Map<string, JSONValue> callParams = Map<string, JSONValue>();
+		callParams["name"] = JSONValue.Text(cmdId);
+		JSONValue? args = params["arguments"] || params["args"];
+		if (args != null) {
+			if (UIAppDriver.isJsonNull(args)) {
+				callParams["arguments"] = JSONValue.Object(Map<string, JSONValue>());
+			} else if (JSON.asObject(args) == null) {
+				throw InvalidArgumentError("command 'arguments' must be a JSON object");
+			} else {
+				callParams["arguments"] = args;
+			}
+		}
+		JSONValue? expRev = params["expectRevision"];
+		if (expRev != null) {
+			callParams["expectRevision"] = expRev;
+		}
+		JSONValue? confirm = params["confirmation"];
+		if (confirm != null) {
+			callParams["confirmation"] = confirm;
+		}
+		Map<string, JSONValue> mcpReq = {"method": JSONValue.Text("tools/call"), "params": JSONValue.Object(callParams)};
+		return self.unwrapMcpResponse(self.target.invokeMcpJson(JSON.stringify(JSONValue.Object(mcpReq), true)), reqId);
+	}
+
+	private string handleTelemetry(JSONValue? reqId) {
+		Map<string, JSONValue> res = Map<string, JSONValue>();
+		res["view_rebuilds"] = JSONValue.Int(self.target.viewRebuildCount);
+		res["process"] = ProcessMetrics.sample().toJsonValue();
+		UITelemetry? tel = self.telemetryRef;
+		if (tel != null) {
+			res["attached"] = JSONValue.Bool(true);
+			res["summary"] = tel.summarize().toJsonValue();
+		} else {
+			res["attached"] = JSONValue.Bool(false);
+		}
+		IUIWatchdog? wd = self.watchdogRef;
+		if (wd != null) {
+			res["watchdog"] = JSON.parse(wd.toJson());
+		}
+		return UIAppDriver.okResponse(JSONValue.Object(res), reqId);
+	}
+
+	private string handleGoals(Map<string, JSONValue> params, JSONValue? reqId) {
+		GoalRegistry? reg = self.goalsRef;
+		if (reg == null) {
+			Map<string, JSONValue> empty = {"attached": JSONValue.Bool(false), "total_goals": JSONValue.Int(0), "goals": JSONValue.Array(Vector<JSONValue>())};
+			return UIAppDriver.okResponse(JSONValue.Object(empty), reqId);
+		}
+		Map<string, i64> meas = Map<string, i64>();
+		UITelemetry? tel = self.telemetryRef;
+		if (tel != null) {
+			TelemetryStats st = tel.summarize();
+			meas["frame_p99_ns"] = st.p99Ns;
+			meas["max_frame_allocs"] = st.maxAllocDelta;
+			meas["hitch_count"] = st.hitchCount;
+		}
+		meas["peak_rss_bytes"] = ProcessMetrics.sample().rssBytes;
+		meas["view_rebuilds"] = self.target.viewRebuildCount;
+		IUIWatchdog? wd = self.watchdogRef;
+		if (wd != null) {
+			meas["watchdog_stalls"] = wd.stallCount;
+		}
+		JSONValue? rawMeas = params["measurements"];
+		if (rawMeas != null) {
+			Map<string, JSONValue>? mObj = JSON.asObject(rawMeas);
+			if (mObj == null) {
+				throw InvalidArgumentError("goals 'measurements' must be a JSON object");
+			}
+			for key in mObj.keysList() {
+				JSONValue? mv = mObj[key];
+				if (mv != null) {
+					i64? iv = JSON.asInt(mv);
+					if (iv != null) {
+						meas[key] = iv;
+					}
+				}
+			}
+		}
+		GoalReport rep = reg.evaluate(meas);
+		Map<string, JSONValue> res = Map<string, JSONValue>();
+		res["attached"] = JSONValue.Bool(true);
+		res["catalog"] = JSON.parse(reg.toCatalogJson());
+		res["report"] = rep.toJsonValue();
+		return UIAppDriver.okResponse(JSONValue.Object(res), reqId);
+	}
+
+	/// Dispatches one JSON-RPC 2.0 request line in-process and returns the compact JSON-RPC 2.0 response string.
+	public string handleJsonRpc(string requestLine) {
+		if (requestLine.length > self.maxLineBytes) {
+			return UIAppDriver.errResponse(RPC_ERR_INVALID_REQUEST, f"request exceeds maxLineBytes ({self.maxLineBytes})", null);
+		}
+		JSONValue? parsed = null;
+		try {
+			parsed = JSON.parse(requestLine);
+		} catch (IError err) {
+			return UIAppDriver.errResponse(RPC_ERR_PARSE, err.message(), null);
+		}
+		Map<string, JSONValue>? req = JSON.asObject(parsed);
+		if (req == null) {
+			return UIAppDriver.errResponse(RPC_ERR_INVALID_REQUEST, "JSON-RPC request must be a JSON object", null);
+		}
+		JSONValue? reqId = req["id"];
+		JSONValue? methodVal = req["method"];
+		if (methodVal == null) {
+			return UIAppDriver.errResponse(RPC_ERR_INVALID_REQUEST, "missing string 'method' field", reqId);
+		}
+		string? method = JSON.asString(methodVal);
+		if (method == null) {
+			return UIAppDriver.errResponse(RPC_ERR_INVALID_REQUEST, "'method' must be a string", reqId);
+		}
+		Map<string, JSONValue> params = Map<string, JSONValue>();
+		JSONValue? paramsVal = req["params"];
+		if (paramsVal != null) {
+			Map<string, JSONValue>? pObj = JSON.asObject(paramsVal);
+			if (pObj == null) {
+				return UIAppDriver.errResponse(RPC_ERR_INVALID_PARAMS, "'params' must be a JSON object", reqId);
+			}
+			params = pObj;
+		}
+		self.requestsHandled += 1;
+		try {
+			if (method == "ping") {
+				Map<string, JSONValue> res = {"pong": JSONValue.Bool(true), "background": JSONValue.Bool(self.backgroundMode), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount), "socket": JSONValue.Text(self.listener.path)};
+				return UIAppDriver.okResponse(JSONValue.Object(res), reqId);
+			} else if (method == "inspect") {
+				return self.handleInspect(params, reqId);
+			} else if (method == "screenshot") {
+				return self.handleScreenshot(params, reqId);
+			} else if (method == "click") {
+				return self.handleClick(params, reqId);
+			} else if (method == "pointerMove") {
+				f64 x = UIAppDriver.requireFiniteParam(params, "x");
+				f64 y = UIAppDriver.requireFiniteParam(params, "y");
+				bool ok = self.target.dispatchEvent(UiSyntheticEvent.PointerMove(x, y));
+				return UIAppDriver.okResponse(JSONValue.Object({"dispatched": JSONValue.Bool(ok)}), reqId);
+			} else if (method == "pointerDown") {
+				f64 x = UIAppDriver.requireFiniteParam(params, "x");
+				f64 y = UIAppDriver.requireFiniteParam(params, "y");
+				bool ok = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x, y));
+				return UIAppDriver.okResponse(JSONValue.Object({"dispatched": JSONValue.Bool(ok)}), reqId);
+			} else if (method == "pointerUp") {
+				f64 x = UIAppDriver.requireFiniteParam(params, "x");
+				f64 y = UIAppDriver.requireFiniteParam(params, "y");
+				bool ok = self.target.dispatchEvent(UiSyntheticEvent.PointerUp(x, y));
+				return UIAppDriver.okResponse(JSONValue.Object({"dispatched": JSONValue.Bool(ok)}), reqId);
+			} else if (method == "drag") {
+				return self.handleDrag(params, reqId);
+			} else if (method == "textInput") {
+				string txt = UIAppDriver.requireStringParam(params, "text");
+				u64? h = self.resolveTargetHandle(params, true);
+				if (h == null) {
+					return UIAppDriver.errResponse(RPC_ERR_INVALID_PARAMS, "no target node available for textInput", reqId);
+				}
+				bool ok = self.target.dispatchEvent(UiSyntheticEvent.SetText(h, txt));
+				return UIAppDriver.okResponse(JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h))}), reqId);
+			} else if (method == "keyPress") {
+				string? chord = UIAppDriver.optionalStringParam(params, "chord") || UIAppDriver.optionalStringParam(params, "key");
+				if (chord == null || chord.isEmpty) {
+					throw InvalidArgumentError("keyPress requires non-empty string 'chord'");
+				}
+				bool ok = self.target.dispatchEvent(UiSyntheticEvent.KeyPress(chord));
+				return UIAppDriver.okResponse(JSONValue.Object({"dispatched": JSONValue.Bool(ok), "chord": JSONValue.Text(chord)}), reqId);
+			} else if (method == "resize") {
+				f64 w = UIAppDriver.requireFiniteParam(params, "width");
+				f64 h = UIAppDriver.requireFiniteParam(params, "height");
+				if (w < 1.0 || h < 1.0 || w > DRIVER_MAX_RESIZE_DIM || h > DRIVER_MAX_RESIZE_DIM) {
+					throw InvalidArgumentError("resize dimensions must be in 1..8192");
+				}
+				bool ok = self.target.dispatchEvent(UiSyntheticEvent.Resize(w, h));
+				Map<string, JSONValue> res = {"dispatched": JSONValue.Bool(ok), "width": JSONValue.Number(w), "height": JSONValue.Number(h), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount)};
+				return UIAppDriver.okResponse(JSONValue.Object(res), reqId);
+			} else if (method == "scroll") {
+				f64 dy = UIAppDriver.requireFiniteParam(params, "deltaY");
+				u64? h = self.resolveTargetHandle(params, false);
+				if (h == null) {
+					return UIAppDriver.errResponse(RPC_ERR_INVALID_PARAMS, "no target node available for scroll", reqId);
+				}
+				bool ok = self.target.dispatchEvent(UiSyntheticEvent.Scroll(h, dy));
+				return UIAppDriver.okResponse(JSONValue.Object({"dispatched": JSONValue.Bool(ok), "handle": JSONValue.Int(i64(h))}), reqId);
+			} else if (method == "command" || method == "tools/call") {
+				return self.handleCommand(params, reqId);
+			} else if (method == "undo") {
+				return self.unwrapMcpResponse(self.target.invokeMcpJson("{\"method\":\"history/undo\"}"), reqId);
+			} else if (method == "redo") {
+				return self.unwrapMcpResponse(self.target.invokeMcpJson("{\"method\":\"history/redo\"}"), reqId);
+			} else if (method == "tools/list") {
+				return self.unwrapMcpResponse(self.target.invokeMcpJson("{\"method\":\"tools/list\"}"), reqId);
+			} else if (method == "telemetry") {
+				return self.handleTelemetry(reqId);
+			} else if (method == "layoutAudit") {
+				f64 vw = UIAppDriver.optionalFiniteParam(params, "viewportWidth", 0.0);
+				f64 vh = UIAppDriver.optionalFiniteParam(params, "viewportHeight", 0.0);
+				f64 minHit = UIAppDriver.optionalFiniteParam(params, "minHitTargetPx", LAYOUT_MIN_HIT_TARGET_PX);
+				f64 maxChrome = UIAppDriver.optionalFiniteParam(params, "maxChromeRatio", LAYOUT_MAX_CHROME_RATIO);
+				LayoutAuditReport rep = LayoutAudit.audit(self.target, vw, vh, minHit, maxChrome);
+				return UIAppDriver.okResponse(rep.toJsonValue(), reqId);
+			} else if (method == "goals") {
+				return self.handleGoals(params, reqId);
+			} else if (method == "quit") {
+				self.quitFlag = true;
+				return UIAppDriver.okResponse(JSONValue.Object({"quitting": JSONValue.Bool(true)}), reqId);
+			}
+			return UIAppDriver.errResponse(RPC_ERR_METHOD_NOT_FOUND, f"unknown method '{method}'", reqId);
+		} catch (InvalidArgumentError err) {
+			return UIAppDriver.errResponse(RPC_ERR_INVALID_PARAMS, err.message(), reqId);
+		} catch (IError err) {
+			return UIAppDriver.errResponse(RPC_ERR_INTERNAL, err.message(), reqId);
+		}
+	}
+
+	/// Polls once for up to `timeoutMs` ms, servicing at most one JSON-RPC request; returns `true` if a request was processed.
+	public bool pollOnce(i32 timeoutMs = 0) {
+		if (self.closedFlag || self.quitFlag) {
+			return false;
+		}
+		for (i64 attempt = 0; attempt < 2; attempt += 1) {
+			if (self.activeClient == null) {
+				UnixStream? accepted = self.listener.accept(timeoutMs);
+				if (accepted == null) {
+					return false;
+				}
+				self.activeClient = accepted;
+			}
+			UnixStream? cli = self.activeClient;
+			if (cli == null) {
+				return false;
+			}
+			i32 readWait = attempt == 0 ? timeoutMs : 0;
+			bool readable = false;
+			try {
+				readable = cli.pollReadable(readWait);
+			} catch (IError ignored) {
+				self.closeClient();
+				continue;
+			}
+			if (!readable) {
+				return false;
+			}
+			i32 lineTimeoutMs = timeoutMs < 0 ? DRIVER_IO_TIMEOUT_MS : Math.clamp(timeoutMs, i32(1), DRIVER_IO_TIMEOUT_MS);
+			string? line = null;
+			try {
+				line = cli.recvLine(self.maxLineBytes, lineTimeoutMs);
+			} catch (FormatError err) {
+				try {
+					cli.sendLine(UIAppDriver.errResponse(RPC_ERR_INVALID_REQUEST, err.message(), null));
+				} catch (IError ignored) {}
+				self.closeClient();
+				return true;
+			} catch (IError ignored) {
+				self.closeClient();
+				continue;
+			}
+			if (line == null) {
+				self.closeClient();
+				continue;
+			}
+			string response = self.handleJsonRpc(line);
+			try {
+				cli.sendLine(response);
+			} catch (IError ignored) {
+				self.closeClient();
+			}
+			return true;
+		}
+		return false;
+	}
+
+	/// Runs the driver server loop until a `quit` request arrives or `close()` is called, returning requests handled.
+	public i64 serveLoop(i32 pollTimeoutMs = 25) {
+		i32 waitMs = Math.clamp(pollTimeoutMs, i32(1), i32(1000));
+		i64 handled = 0;
+		while (!self.closedFlag && !self.quitFlag) {
+			if (self.pollOnce(waitMs)) {
+				handled += 1;
+			}
+		}
+		return handled;
+	}
+}

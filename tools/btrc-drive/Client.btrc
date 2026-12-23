@@ -1,0 +1,268 @@
+//! Client: `@closes` JSON-RPC 2.0 client over `AF_UNIX` communicating with `Library.Testing.UIAppDriver`.
+
+import Library.Core.Data.JSON;
+import Library.Testing.UIAppDriver;
+import Library.Testing.UnixSocket;
+
+/// Default RPC request timeout in milliseconds (`5000ms`).
+public const i32 CLIENT_DEFAULT_TIMEOUT_MS = 5000;
+
+const i64 CLIENT_RPC_ERR_INTERNAL = -32603;
+
+/// Owned, deterministically closed JSON-RPC 2.0 client over `UnixStream` (`@closes`).
+public class DriverClient {
+	private UnixStream stream;
+	private i32 timeoutMsVal;
+	private i64 maxLineBytesVal;
+	private i64 nextReqId = 1;
+	private bool closedFlag = false;
+
+	DriverClient(@closes UnixStream stream, i32 timeoutMs, i64 maxLineBytes) {
+		self.stream = stream;
+		self.timeoutMsVal = timeoutMs;
+		self.maxLineBytesVal = maxLineBytes;
+	}
+
+	~DriverClient() {
+		self.closeInternal();
+	}
+
+	/// Connects to a `UIAppDriver` socket at `sockPath` with bounded `timeoutMs` and `maxLineBytes`.
+	public static DriverClient connect(string sockPath, i32 timeoutMs = CLIENT_DEFAULT_TIMEOUT_MS, i64 maxLineBytes = DRIVER_MAX_LINE_BYTES) {
+		if (timeoutMs <= 0 || timeoutMs > 600000) {
+			throw InvalidArgumentError("DriverClient timeoutMs must be in 1..600000");
+		}
+		if (maxLineBytes <= 0) {
+			throw InvalidArgumentError("DriverClient maxLineBytes must be positive");
+		}
+		UnixStream s = UnixStream.connect(sockPath);
+		return DriverClient(s, timeoutMs, maxLineBytes);
+	}
+
+	/// Whether this client stream has been closed.
+	@inline @realtime public bool isClosed { get => self.closedFlag || self.stream.isClosed; }
+
+	/// Configured per-call RPC timeout in milliseconds.
+	@inline @realtime @range(min = 1) public i32 timeoutMs { get {
+		i32 v = self.timeoutMsVal;
+		return v >= 1 ? v : 1;
+	} }
+
+	@noThrow private void closeInternal() {
+		if (!self.closedFlag) {
+			self.closedFlag = true;
+			self.stream.close();
+		}
+	}
+
+	/// Closes the underlying `UnixStream` cleanly (idempotent, `@closes`).
+	@closes @noThrow public void close() {
+		self.closeInternal();
+	}
+
+	private void ensureOpen() {
+		if (self.closedFlag || self.stream.isClosed) {
+			throw StateError("DriverClient is closed");
+		}
+	}
+
+	@inline @realtime private static bool isJsonNull(JSONValue value) {
+		switch (value) {
+			case JSONValue.Null:
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/// Sends one JSON-RPC 2.0 request, verifies the response `"id"`, and returns the parsed response envelope object.
+	public JSONValue callRaw(string method, JSONValue? params = null) {
+		self.ensureOpen();
+		i64 reqId = self.nextReqId;
+		self.nextReqId += 1;
+		Map<string, JSONValue> req = Map<string, JSONValue>();
+		req["jsonrpc"] = JSONValue.Text("2.0");
+		req["id"] = JSONValue.Int(reqId);
+		req["method"] = JSONValue.Text(method);
+		req["params"] = params || JSONValue.Object(Map<string, JSONValue>());
+		self.stream.sendLine(JSON.stringify(JSONValue.Object(req), true));
+		string? line = self.stream.recvLine(self.maxLineBytesVal, self.timeoutMsVal);
+		if (line == null) {
+			throw StateError(f"driver closed connection while awaiting response to '{method}'");
+		}
+		JSONValue parsed = JSON.parse(line);
+		Map<string, JSONValue>? obj = JSON.asObject(parsed);
+		if (obj == null) {
+			throw FormatError(f"expected JSON-RPC response object for '{method}'");
+		}
+		JSONValue? idVal = obj["id"];
+		if (idVal == null || JSON.asInt(idVal) != reqId) {
+			throw StateError(f"JSON-RPC response id mismatch for '{method}' (expected {reqId})");
+		}
+		return parsed;
+	}
+
+	/// Sends one JSON-RPC 2.0 request, throwing `StateError` if the server returned an error object.
+	public JSONValue call(string method, JSONValue? params = null) {
+		JSONValue raw = self.callRaw(method, params);
+		Map<string, JSONValue>? obj = JSON.asObject(raw);
+		if (obj == null) {
+			throw FormatError(f"expected JSON-RPC response object for '{method}'");
+		}
+		JSONValue? errVal = obj["error"];
+		if (errVal != null && !DriverClient.isJsonNull(errVal)) {
+			Map<string, JSONValue>? errObj = JSON.asObject(errVal);
+			i64 code = CLIENT_RPC_ERR_INTERNAL;
+			string msg = "unknown RPC error";
+			if (errObj != null) {
+				JSONValue? cVal = errObj["code"];
+				if (cVal != null) {
+					code = JSON.asInt(cVal) || code;
+				}
+				JSONValue? mVal = errObj["message"];
+				if (mVal != null) {
+					msg = JSON.asString(mVal) || msg;
+				}
+			}
+			throw StateError(f"RPC '{method}' failed ({code}): {msg}");
+		}
+		if (!obj.has("result")) {
+			throw FormatError(f"JSON-RPC response for '{method}' missing 'result' field");
+		}
+		return obj["result"] || JSONValue.Null;
+	}
+
+	public JSONValue ping() {
+		return self.call("ping");
+	}
+
+	public JSONValue inspect(u64? handle = null, string? tag = null) {
+		Map<string, JSONValue> p = Map<string, JSONValue>();
+		if (handle != null) {
+			p["handle"] = JSONValue.Int(i64(handle));
+		}
+		if (tag != null) {
+			p["tag"] = JSONValue.Text(tag);
+		}
+		return self.call("inspect", JSONValue.Object(p));
+	}
+
+	public JSONValue screenshot(string? outPath = null) {
+		Map<string, JSONValue> p = Map<string, JSONValue>();
+		if (outPath != null) {
+			p["path"] = JSONValue.Text(outPath);
+		}
+		return self.call("screenshot", JSONValue.Object(p));
+	}
+
+	public JSONValue click(f64 x, f64 y) {
+		if (!Math.isFinite(x) || !Math.isFinite(y)) {
+			throw InvalidArgumentError("click coordinates must be finite");
+		}
+		Map<string, JSONValue> p = {"x": JSONValue.Number(x), "y": JSONValue.Number(y)};
+		return self.call("click", JSONValue.Object(p));
+	}
+
+	public JSONValue clickHandle(u64 handle) {
+		Map<string, JSONValue> p = {"handle": JSONValue.Int(i64(handle))};
+		return self.call("click", JSONValue.Object(p));
+	}
+
+	public JSONValue clickTag(string tag) {
+		Map<string, JSONValue> p = {"tag": JSONValue.Text(tag)};
+		return self.call("click", JSONValue.Object(p));
+	}
+
+	public JSONValue drag(f64 x0, f64 y0, f64 x1, f64 y1, i64 steps = 8) {
+		if (!Math.isFinite(x0) || !Math.isFinite(y0) || !Math.isFinite(x1) || !Math.isFinite(y1)) {
+			throw InvalidArgumentError("drag coordinates must be finite");
+		}
+		if (steps < 1 || steps > 128) {
+			throw InvalidArgumentError("drag steps must be in 1..128");
+		}
+		Map<string, JSONValue> p = {"x0": JSONValue.Number(x0), "y0": JSONValue.Number(y0), "x1": JSONValue.Number(x1), "y1": JSONValue.Number(y1), "steps": JSONValue.Int(steps)};
+		return self.call("drag", JSONValue.Object(p));
+	}
+
+	public JSONValue textInput(string text, u64? handle = null, string? tag = null) {
+		Map<string, JSONValue> p = {"text": JSONValue.Text(text)};
+		if (handle != null) {
+			p["handle"] = JSONValue.Int(i64(handle));
+		}
+		if (tag != null) {
+			p["tag"] = JSONValue.Text(tag);
+		}
+		return self.call("textInput", JSONValue.Object(p));
+	}
+
+	public JSONValue keyPress(string chord) {
+		Map<string, JSONValue> p = {"chord": JSONValue.Text(chord)};
+		return self.call("keyPress", JSONValue.Object(p));
+	}
+
+	public JSONValue resize(f64 width, f64 height) {
+		if (!Math.isFinite(width) || !Math.isFinite(height)) {
+			throw InvalidArgumentError("resize dimensions must be finite");
+		}
+		Map<string, JSONValue> p = {"width": JSONValue.Number(width), "height": JSONValue.Number(height)};
+		return self.call("resize", JSONValue.Object(p));
+	}
+
+	public JSONValue scroll(f64 deltaY, u64? handle = null, string? tag = null) {
+		if (!Math.isFinite(deltaY)) {
+			throw InvalidArgumentError("scroll deltaY must be finite");
+		}
+		Map<string, JSONValue> p = {"deltaY": JSONValue.Number(deltaY)};
+		if (handle != null) {
+			p["handle"] = JSONValue.Int(i64(handle));
+		}
+		if (tag != null) {
+			p["tag"] = JSONValue.Text(tag);
+		}
+		return self.call("scroll", JSONValue.Object(p));
+	}
+
+	public JSONValue command(string id, JSONValue? arguments = null) {
+		Map<string, JSONValue> p = {"id": JSONValue.Text(id)};
+		if (arguments != null) {
+			p["arguments"] = arguments;
+		}
+		return self.call("command", JSONValue.Object(p));
+	}
+
+	public JSONValue undo() {
+		return self.call("undo");
+	}
+
+	public JSONValue redo() {
+		return self.call("redo");
+	}
+
+	public JSONValue telemetry() {
+		return self.call("telemetry");
+	}
+
+	public JSONValue layoutAudit() {
+		return self.call("layoutAudit");
+	}
+
+	public JSONValue goals() {
+		return self.call("goals");
+	}
+
+	public JSONValue toolsList() {
+		return self.call("tools/list");
+	}
+
+	public JSONValue toolsCall(string name, JSONValue? arguments = null) {
+		Map<string, JSONValue> p = {"name": JSONValue.Text(name)};
+		if (arguments != null) {
+			p["arguments"] = arguments;
+		}
+		return self.call("tools/call", JSONValue.Object(p));
+	}
+
+	public JSONValue quit() {
+		return self.call("quit");
+	}
+}
