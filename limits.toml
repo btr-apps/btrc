@@ -42,6 +42,7 @@ files = [
     "spec/targets/windows.btrd",
     "spec/targets/android.btrd",
     "spec/targets/web.btrd",
+    "spec/targets/gpu_clike.btrd",
     "spec/targets/metal.btrd",
     "spec/targets/wgsl.btrd",
     "spec/targets/cuda.btrd",
