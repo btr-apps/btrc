@@ -64,6 +64,11 @@ public class Poly1305 {
 		self.wipeState();
 	}
 
+	/// Wipes all Poly1305 key, accumulator, and block state with a sequentially consistent memory fence.
+	@noThrow public void wipe() {
+		self.wipeState();
+	}
+
 	@noThrow private void wipeState() {
 		self.r0 = 0;
 		self.r1 = 0;

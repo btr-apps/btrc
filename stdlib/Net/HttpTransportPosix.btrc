@@ -1,6 +1,5 @@
 //! HttpTransportPosix: POSIX HTTP (`TcpStream`) and HTTPS (`TlsStream`) transport adapter with cached default `TrustStore`.
 
-import Library.Crypto.X509Key;
 import Library.Net.Http;
 import Library.Net.HttpFraming;
 import Library.Net.Tcp;
@@ -8,13 +7,16 @@ import Library.Net.Tls;
 import Library.Net.TlsRecord;
 import Library.Net.TrustStore;
 
-/// Per-`HttpClient` POSIX transport session caching the parsed default OS `TrustStore` across requests.
+/// Per-`HttpClient` POSIX transport session caching the parsed default OS `TrustStore` across requests (bypassing cache when env overrides are active).
 public class PosixHttpTransportSession {
 	private TrustStore? cachedSystemStore = null;
 
 	public PosixHttpTransportSession() {}
 
 	private TrustStore defaultTrustStore() {
+		if (TrustStore.hasEnvOverride()) {
+			return TrustStore.system();
+		}
 		TrustStore? existing = self.cachedSystemStore;
 		if (existing != null) {
 			return existing;
@@ -24,38 +26,47 @@ public class PosixHttpTransportSession {
 		return loaded;
 	}
 
-	/// Executes one HTTP/1.1 request over TCP (`http`) or TLS 1.3 (`https`) using `HttpFraming`.
-	public HttpResponse exchange(string scheme, string host, u16 port, HttpMethod method, MemoryRange<u8> wireRequest, Vector<MemoryRange<u8>>? pinnedRootsDer, bool verifyCertificates, i64? verificationTimeUnix, Vector<string> alpnProtocols, bool requestOcspStapling, Vector<MemoryRange<u8>>? clientCertChainDer, X509PrivateKey? clientPrivateKey, i32 connectTimeoutMs, i32 readTimeoutMs, i32 writeTimeoutMs, HttpLimits limits) {
+	/// Executes one HTTP/1.1 request over TCP (`http`) or TLS 1.3 (`https`) using `HttpFraming` and `config`.
+	public HttpResponse exchange(string scheme, string host, u16 port, HttpMethod method, MemoryRange<u8> wireRequest, HttpClientConfig config, bool stripClientAuth = false) {
+		HttpLimits limits = config.limits();
 		if (scheme == "https") {
-			TlsConfig cfg = TlsConfig(host);
-			cfg.verifyCertificates = verifyCertificates;
-			cfg.verificationTimeUnix = verificationTimeUnix;
-			cfg.alpnProtocols = alpnProtocols;
-			cfg.requestOcspStapling = requestOcspStapling;
-			cfg.clientCertChainDer = clientCertChainDer;
-			cfg.clientPrivateKey = clientPrivateKey;
-			cfg.connectTimeoutMs = connectTimeoutMs;
-			cfg.readTimeoutMs = readTimeoutMs;
-			cfg.writeTimeoutMs = writeTimeoutMs;
-			if (pinnedRootsDer != null) {
-				cfg.trustStore = TrustStore.fromDerCertificates(pinnedRootsDer);
-			} else if (verifyCertificates) {
-				cfg.trustStore = self.defaultTrustStore();
+			TlsConfig tlsCfg = TlsConfig(host);
+			tlsCfg.verifyCertificates = config.verifyCertificates;
+			tlsCfg.verificationTimeUnix = config.verificationTimeUnix;
+			tlsCfg.alpnProtocols = config.alpnProtocols;
+			tlsCfg.requestOcspStapling = config.requestOcspStapling;
+			if (!stripClientAuth) {
+				tlsCfg.clientCertChainDer = config.clientCertChainDer;
+				tlsCfg.clientPrivateKey = config.clientPrivateKey;
 			}
-			TlsStream tls = TlsStream.connectHost(host, port, cfg);
+			tlsCfg.connectTimeoutMs = config.connectTimeoutMs;
+			tlsCfg.readTimeoutMs = config.readTimeoutMs;
+			tlsCfg.writeTimeoutMs = config.writeTimeoutMs;
+			Vector<MemoryRange<u8>>? pinned = config.pinnedRootsDer;
+			if (config.certificateVerifier != null) {
+				tlsCfg.certificateVerifier = config.certificateVerifier;
+			} else if (pinned != null) {
+				tlsCfg.trustStore = TrustStore.fromDerCertificates(pinned);
+			} else if (config.verifyCertificates) {
+				TrustStore sys = self.defaultTrustStore();
+				if (!sys.isEmpty) {
+					tlsCfg.trustStore = sys;
+				}
+			}
+			TlsStream tls = TlsStream.connectHost(host, port, tlsCfg);
 			try {
 				return HttpFraming.exchange(tls, method, wireRequest, limits);
 			} finally {
 				tls.close();
 			}
 		}
-		TcpStream tcp = TcpStream.connectHost(host, port, connectTimeoutMs);
+		TcpStream tcp = TcpStream.connectHost(host, port, config.connectTimeoutMs);
 		try {
-			if (readTimeoutMs >= 0) {
-				tcp.setReadTimeout(readTimeoutMs);
+			if (config.readTimeoutMs >= 0) {
+				tcp.setReadTimeout(config.readTimeoutMs);
 			}
-			if (writeTimeoutMs >= 0) {
-				tcp.setWriteTimeout(writeTimeoutMs);
+			if (config.writeTimeoutMs >= 0) {
+				tcp.setWriteTimeout(config.writeTimeoutMs);
 			}
 			return HttpFraming.exchange(tcp, method, wireRequest, limits);
 		} finally {

@@ -2,7 +2,10 @@
 
 import Library.Core.Bytes.Bytes;
 import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip, Zlib};
+import Library.Crypto.X509;
+import Library.Crypto.X509Key;
 import Library.Net.Http;
+import Library.Net.TlsKeySchedule;
 import Library.Net.Transport;
 
 /// Default maximum HTTP response header block size (`64 KiB`).
@@ -13,6 +16,13 @@ public const i64 HTTP_DEFAULT_MAX_BODY_BYTES = 67108864;
 public const i64 HTTP_DEFAULT_MAX_TRAILER_BYTES = 16384;
 /// Maximum number of `1xx` interim responses skipped before final response.
 public const i64 HTTP_MAX_INTERIM_RESPONSES = 16;
+/// Maximum stacked `Content-Encoding` layers decoded automatically.
+public const i64 HTTP_MAX_CONTENT_ENCODINGS = 4;
+
+const i32 HTTP_DEFAULT_CONNECT_TIMEOUT_MS = 10000;
+const i32 HTTP_DEFAULT_READ_TIMEOUT_MS = 30000;
+const i32 HTTP_DEFAULT_WRITE_TIMEOUT_MS = 30000;
+const i64 HTTP_DEFAULT_MAX_REDIRECTS = 10;
 
 const i64 HTTP_IO_CHUNK_BYTES = 16384;
 const i64 HTTP_BODY_INIT_CAPACITY = 4096;
@@ -39,6 +49,77 @@ public class HttpLimits {
 		self.maxBodyBytes = maxBodyBytes >= 0 ? maxBodyBytes : HTTP_DEFAULT_MAX_BODY_BYTES;
 		self.maxTrailerBytes = maxTrailerBytes > 0 ? maxTrailerBytes : HTTP_DEFAULT_MAX_TRAILER_BYTES;
 		self.maxInterimResponses = maxInterimResponses > 0 ? maxInterimResponses : HTTP_MAX_INTERIM_RESPONSES;
+	}
+}
+
+/// Portable configuration for `HttpClient` covering TLS verification, custom verifiers/`TrustStore`, mTLS, timeouts, limits, redirects, and decompression.
+public class HttpClientConfig {
+	/// Whether to verify peer TLS certificates and hostnames for `https://` requests (default `true`).
+	public bool verifyCertificates = true;
+	/// Optional custom `ICertificateVerifier` (accepts any `TrustStore`, `AppleSecTrustVerifier`, or user verifier).
+	public ICertificateVerifier? certificateVerifier = null;
+	/// Optional DER-encoded pinned root CA certificates (`null` uses `certificateVerifier` or cached OS system trust store).
+	public Vector<MemoryRange<u8>>? pinnedRootsDer = null;
+	/// Optional override UTC Unix timestamp for TLS certificate verification.
+	public i64? verificationTimeUnix = null;
+	/// ALPN protocol list offered during TLS 1.3 handshakes (default `["http/1.1"]`).
+	public Vector<string> alpnProtocols;
+	/// Whether to request OCSP stapling during TLS 1.3 handshakes.
+	public bool requestOcspStapling = false;
+	/// Optional client certificate chain DERs (`[0]` = leaf) for mutual TLS.
+	public Vector<MemoryRange<u8>>? clientCertChainDer = null;
+	/// Optional client private key for mutual TLS.
+	public X509PrivateKey? clientPrivateKey = null;
+	/// TCP connect timeout in milliseconds (`< 0` blocks indefinitely).
+	public i32 connectTimeoutMs = HTTP_DEFAULT_CONNECT_TIMEOUT_MS;
+	/// Socket read timeout in milliseconds (`< 0` blocks indefinitely).
+	public i32 readTimeoutMs = HTTP_DEFAULT_READ_TIMEOUT_MS;
+	/// Socket write timeout in milliseconds (`< 0` blocks indefinitely).
+	public i32 writeTimeoutMs = HTTP_DEFAULT_WRITE_TIMEOUT_MS;
+	/// Maximum permitted HTTP response header size in bytes.
+	public i64 maxHeaderBytes = HTTP_DEFAULT_MAX_HEADER_BYTES;
+	/// Maximum permitted HTTP response body size in bytes (also caps decompressed output against zip bombs).
+	public i64 maxBodyBytes = HTTP_DEFAULT_MAX_BODY_BYTES;
+	/// Maximum permitted HTTP chunked trailer block size in bytes.
+	public i64 maxTrailerBytes = HTTP_DEFAULT_MAX_TRAILER_BYTES;
+	/// Whether to follow `301`/`302`/`303`/`307`/`308` redirects automatically (default `true`).
+	public bool followRedirects = true;
+	/// Maximum number of redirect hops before throwing `FormatError` (default `10`).
+	public i64 maxRedirects = HTTP_DEFAULT_MAX_REDIRECTS;
+	/// Whether to advertise `Accept-Encoding: gzip, deflate` and automatically decompress responses (default `true`).
+	public bool autoDecompress = true;
+	/// Default `User-Agent` header value sent when caller does not supply one.
+	public string userAgent = "btrc";
+
+	/// Creates a default `HttpClientConfig` with TLS verification, timeouts, redirects, and decompression enabled.
+	public HttpClientConfig() {
+		self.alpnProtocols = ["http/1.1"];
+	}
+
+	/// Creates an `HttpClientConfig` trusting only the DER-encoded root CA certificates in `rootsDer`.
+	public static HttpClientConfig withPinnedRootsDer(Vector<MemoryRange<u8>> rootsDer) {
+		HttpClientConfig cfg = HttpClientConfig();
+		cfg.pinnedRootsDer = rootsDer;
+		return cfg;
+	}
+
+	/// Configures mutual TLS client credentials from PEM strings.
+	public void setClientAuthPem(string certChainPem, string privateKeyPem) {
+		Vector<X509Certificate> parsed = X509Certificate.parsePemBundle(certChainPem);
+		if (parsed.isEmpty) {
+			throw FormatError("no CERTIFICATE blocks found in client auth PEM");
+		}
+		Vector<MemoryRange<u8>> ders = Vector<MemoryRange<u8>>(parsed.length);
+		for c in parsed {
+			ders.push(c.rawDer);
+		}
+		self.clientCertChainDer = ders;
+		self.clientPrivateKey = X509PrivateKey.parsePem(privateKeyPem);
+	}
+
+	/// Builds `HttpLimits` reflecting this configuration's header, body, and trailer caps.
+	public HttpLimits limits() {
+		return HttpLimits(self.maxHeaderBytes, self.maxBodyBytes, self.maxTrailerBytes, HTTP_MAX_INTERIM_RESPONSES);
 	}
 }
 
@@ -338,39 +419,48 @@ public class HttpFraming {
 		throw FormatError("unreachable response reader");
 	}
 
-	/// Decompresses `resp.body` according to `Content-Encoding` (`gzip`, `deflate`, `br`) with a strict `maxOutputBytes` bomb cap.
+	/// Decompresses `resp.body` across all `Content-Encoding` headers (`gzip`, `deflate`, `br`) with strict depth (`<= 4`) and `maxOutputBytes` bomb caps.
 	public static HttpResponse decompressIfEncoded(HttpResponse resp, i64 maxOutputBytes) {
-		string? enc = resp.headers.get("Content-Encoding");
-		if (enc == null || enc.trim().isEmpty || resp.body.length == 0) {
+		Vector<string> hdrVals = resp.headers.getAll("Content-Encoding");
+		if (hdrVals.isEmpty || resp.body.length == 0) {
 			return resp;
 		}
-		Vector<string> rawCodings = enc.split(",");
-		MemoryRange<u8> data = resp.body;
-		bool changed = false;
-		for (i64 i = rawCodings.length - 1; i >= 0; i -= 1) {
-			string coding = HttpCodec.trimOws(rawCodings[i]).toLowerAscii();
-			if (coding.isEmpty || coding == "identity") {
-				continue;
+		Vector<string> codings = Vector<string>();
+		for hv in hdrVals {
+			for tok in hv.split(",") {
+				string c = HttpCodec.trimOws(tok).toLowerAscii();
+				if (c.isEmpty || c == "identity") {
+					continue;
+				}
+				codings.push(c);
+				if (codings.length > HTTP_MAX_CONTENT_ENCODINGS) {
+					throw FormatError(f"HTTP response exceeds maximum stacked Content-Encoding depth ({HTTP_MAX_CONTENT_ENCODINGS})");
+				}
 			}
+		}
+		if (codings.isEmpty) {
+			return resp;
+		}
+		// Pre-validate every coding before mutating or decompressing any layer.
+		for c in codings {
+			if (c != "gzip" && c != "x-gzip" && c != "deflate" && c != "br") {
+				return resp;
+			}
+		}
+		MemoryRange<u8> data = resp.body;
+		for (i64 i = codings.length - 1; i >= 0; i -= 1) {
+			string coding = codings[i];
 			if (coding == "gzip" || coding == "x-gzip") {
 				data = Gzip.decompress(data, maxOutputBytes);
-				changed = true;
 			} else if (coding == "deflate") {
 				try {
 					data = Zlib.decompress(data, maxOutputBytes);
 				} catch (CompressionError ignored) {
 					data = Deflate.decompress(data, maxOutputBytes);
 				}
-				changed = true;
 			} else if (coding == "br") {
 				data = Brotli.decompress(data, maxOutputBytes);
-				changed = true;
-			} else {
-				return resp;
 			}
-		}
-		if (!changed) {
-			return resp;
 		}
 		resp.headers.remove("Content-Encoding");
 		resp.headers.remove("Content-Length");

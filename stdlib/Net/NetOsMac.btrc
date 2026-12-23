@@ -1,0 +1,71 @@
+//! NetOsMac: macOS native `Security.framework` system anchor extraction and `Foundation.NSHost` OS DNS resolver.
+
+import Library.Net.NetOsAppleCommon;
+import Library.Net.RawMacTrustAndDns;
+import Library.Net.TlsKeySchedule;
+
+/// Extracts DER-encoded system root CA certificates from macOS `SecTrustCopyAnchorCertificates`.
+Vector<MemoryRange<u8>> macSystemAnchorDers() {
+	Vector<MemoryRange<u8>> out = Vector<MemoryRange<u8>>();
+	try {
+		SecRef? anchors = SecTrustCopyAnchorCertificates();
+		if (anchors == null) {
+			return out;
+		}
+		u64 count = NSArray_count(anchors);
+		for (u64 i = 0; i < count; i += 1) {
+			SecRef? certRef = NSArray_objectAtIndex(anchors, i);
+			if (certRef == null) {
+				continue;
+			}
+			SecRef? dataRef = SecCertificateCopyData(certRef);
+			if (dataRef == null) {
+				continue;
+			}
+			u64 byteLen = NSData_length(dataRef);
+			if (byteLen == 0) {
+				continue;
+			}
+			MemoryRange<u8> der = MemoryRange.allocate<u8>(i64(byteLen));
+			NSData_getBytes_length(dataRef, der);
+			out.push(der);
+		}
+	} catch (IError ignored) {}
+	return out;
+}
+
+/// Returns the native macOS `AppleSecTrustVerifier`.
+ICertificateVerifier? macDefaultCertVerifier() {
+	return appleDefaultCertVerifier();
+}
+
+/// Resolves `host` via macOS `NSHost` (mDNSResponder, split-DNS, VPNs, `/etc/hosts`, IPv4 and IPv6).
+Vector<string> macResolveHostIps(string host) {
+	Vector<string> out = Vector<string>();
+	try {
+		SecRef? nsName = NSString_stringWithUTF8String(host);
+		if (nsName == null) {
+			return out;
+		}
+		SecRef? hostObj = NSHost_hostWithName(nsName);
+		if (hostObj == null) {
+			return out;
+		}
+		SecRef? addrs = NSHost_addresses(hostObj);
+		if (addrs == null) {
+			return out;
+		}
+		u64 count = NSArray_count(addrs);
+		for (u64 i = 0; i < count; i += 1) {
+			SecRef? item = NSArray_objectAtIndex(addrs, i);
+			if (item == null) {
+				continue;
+			}
+			string? ipStr = NSString_UTF8String(item);
+			if (ipStr != null && !ipStr.isEmpty && !out.contains(ipStr)) {
+				out.push(ipStr);
+			}
+		}
+	} catch (IError ignored) {}
+	return out;
+}

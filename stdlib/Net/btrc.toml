@@ -56,6 +56,24 @@ os = ["windows", "web"]
 schema = ["tables/net_backend.btrd"]
 template = "tables/unix_sock_fallback.btrd"
 
+[[generate]]
+module = "Library.Net.NetOsHooks"
+os = ["macos"]
+schema = ["tables/net_backend.btrd"]
+template = "tables/net_os_macos.btrd"
+
+[[generate]]
+module = "Library.Net.NetOsHooks"
+os = ["ios", "ipados"]
+schema = ["tables/net_backend.btrd"]
+template = "tables/net_os_apple_mobile.btrd"
+
+[[generate]]
+module = "Library.Net.NetOsHooks"
+os = ["linux", "android"]
+schema = ["tables/net_backend.btrd"]
+template = "tables/net_os_linux.btrd"
+
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
 modules = [
@@ -74,12 +92,16 @@ modules = [
 ]
 
 [[platform.modules]]
+os = ["macos"]
+modules = ["NetOsMac.btrc"]
+
+[[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["UnixOsApple.btrc"]
+modules = ["UnixOsApple.btrc", "NetOsAppleCommon.btrc"]
 
 [[platform.modules]]
 os = ["linux", "android"]
-modules = ["UnixOsLinux.btrc"]
+modules = ["UnixOsLinux.btrc", "NetOsLinux.btrc"]
 
 [[platform.modules]]
 os = ["windows", "web"]
@@ -129,12 +151,11 @@ symbols = [
 	"SHUT_RDWR",
 	"IPPROTO_TCP",
 	"IPPROTO_UDP",
-	"IPPROTO_IPV6",
-	"IPV6_V6ONLY",
 	"POLLIN",
 	"POLLOUT",
 	"POLLERR",
 	"POLLHUP",
+	"POLLNVAL",
 	"EINTR",
 	"EAGAIN",
 	"EWOULDBLOCK",
@@ -275,7 +296,7 @@ handle-pattern = '^(?:const\s+)?sockaddr\s*\*$'
 handle-c-type = "struct sockaddr *"
 fields = [
 	{ name = "sin6_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
-	{ name = "sin6_port", btrc = "port", type = "u16", c-type = "in_port_t" },
+	{ name = "sin6_port", btrc = "portBytes", kind = "bytes", max-len = 2 },
 	{ name = "sin6_flowinfo", btrc = "flowinfo", type = "u32", c-type = "uint32_t" },
 	{ name = "sin6_addr.s6_addr", btrc = "addr", kind = "bytes", max-len = 16 },
 	{ name = "sin6_scope_id", btrc = "scopeId", type = "u32", c-type = "uint32_t" },
@@ -284,3 +305,64 @@ fields = [
 [[native.bindings.records]]
 name = "SockLen6"
 c-type = "socklen_t"
+
+[[native.bindings]]
+module = "Library.Net.RawAppleTrust"
+os = ["macos", "ios", "ipados"]
+conventions = "apple_sec"
+conventions-file = "apple_sec.btrd"
+sdk-header = [
+	"CoreFoundation/CFBase.h",
+	"CoreFoundation/CFString.h",
+	"CoreFoundation/CFData.h",
+	"Foundation/NSArray.h",
+	"Foundation/NSData.h",
+	"Security/SecCertificate.h",
+	"Security/SecPolicy.h",
+	"Security/SecTrust.h",
+]
+symbols = [
+	"CFStringCreateWithCString",
+	"kCFStringEncodingUTF8",
+	"CFDataCreate",
+	"NSMutableArray.arrayWithCapacity:",
+	"NSMutableArray.addObject:",
+	"SecCertificateCreateWithData",
+	"SecPolicyCreateSSL",
+	"SecTrustCreateWithCertificates",
+	"SecTrustEvaluateWithError",
+]
+
+[native.bindings.overrides.SecTrustCreateWithCertificates.parameters]
+arg2 = "out"
+
+[[native.bindings]]
+module = "Library.Net.RawMacTrustAndDns"
+os = ["macos"]
+conventions = "apple_sec"
+conventions-file = "apple_sec.btrd"
+sdk-header = [
+	"CoreFoundation/CFBase.h",
+	"CoreFoundation/CFData.h",
+	"Foundation/NSArray.h",
+	"Foundation/NSData.h",
+	"Foundation/NSString.h",
+	"Foundation/NSHost.h",
+	"Security/SecCertificate.h",
+	"Security/SecTrust.h",
+]
+symbols = [
+	"SecTrustCopyAnchorCertificates",
+	"SecCertificateCopyData",
+	"NSArray.count",
+	"NSArray.objectAtIndex:",
+	"NSData.length",
+	"NSData.getBytes:length:",
+	"NSHost.hostWithName:",
+	"NSHost.addresses",
+	"NSString.stringWithUTF8String:",
+	"NSString.UTF8String",
+]
+
+[native.bindings.overrides.SecTrustCopyAnchorCertificates.parameters]
+arg0 = "out"

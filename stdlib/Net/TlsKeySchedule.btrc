@@ -32,6 +32,10 @@ public const i64 TLS_MAX_CIPHERTEXT_BYTES = 16640;
 public const i64 TLS_NONCE_BYTES = 12;
 /// TLS 1.3 AEAD tag length (`16` bytes).
 public const i64 TLS_AEAD_TAG_BYTES = 16;
+/// RFC 8446 §5.4 maximum TLSInnerPlaintext length (`16640 - 16 = 16624` bytes, accommodating padding).
+public const i64 TLS_MAX_INNER_PLAINTEXT_BYTES = TLS_MAX_CIPHERTEXT_BYTES - TLS_AEAD_TAG_BYTES;
+/// RFC 8446 §7.1 maximum HKDF label/context length (`u8` max).
+const i64 TLS_HKDF_MAX_LABEL_BYTES = 255;
 /// Byte offset of the 64-bit sequence number inside a 12-byte TLS 1.3 nonce.
 public const i64 TLS_SEQ_OFFSET = 4;
 /// Hard sequence number limit (RFC 8446 §5.3: must never wrap `2^64 - 1`).
@@ -81,6 +85,12 @@ public class TlsCertificateError extends TlsError {
 		super(text, alert);
 		self.verifyStatus = verifyStatus;
 	}
+}
+
+/// Pluggable certificate chain verifier hook for `TlsConfig` and `HttpClientConfig` (implemented by `TrustStore`, `AppleSecTrustVerifier`, or custom verifiers).
+public interface ICertificateVerifier {
+	/// Verifies `certChainDer` (`[0]` = leaf) for `serverName`, returning the verified leaf certificate or throwing `TlsCertificateError`.
+	X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDer, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false);
 }
 
 /// Maps a TLS 1.3 `TlsSignatureScheme` to its corresponding `X509SignatureAlgorithm`.
@@ -285,7 +295,7 @@ public class TlsKeySchedule {
 			throw InvalidArgumentError("HKDF-Expand-Label length must be in 0..65535");
 		}
 		MemoryRange<u8> fullLabel = f"tls13 {label}".toBytes();
-		if (fullLabel.length > 255 || context.length > 255) {
+		if (fullLabel.length > TLS_HKDF_MAX_LABEL_BYTES || context.length > TLS_HKDF_MAX_LABEL_BYTES) {
 			throw InvalidArgumentError("HKDF-Expand-Label label or context exceeds 255 bytes");
 		}
 		ByteBuffer info = ByteBuffer(4 + fullLabel.length + context.length);
@@ -433,7 +443,7 @@ public class TlsRecordCipher {
 		self.keyBytes = key;
 		self.ivBytes = iv;
 		self.nonceScratch = MemoryRange.allocate<u8>(TLS_NONCE_BYTES);
-		self.innerScratch = MemoryRange.allocate<u8>(TLS_MAX_PLAINTEXT_BYTES + 1);
+		self.innerScratch = MemoryRange.allocate<u8>(TLS_MAX_INNER_PLAINTEXT_BYTES);
 		self.aesKey = useChaCha ? null : AESGCMKey(key);
 		self.aesScratch = useChaCha ? null : AESGCMScratch();
 		self.chachaScratch = useChaCha ? ChaCha20Poly1305Scratch() : null;
@@ -489,6 +499,10 @@ public class TlsRecordCipher {
 		ConstantTime.wipeRangeWithFence(self.trafficSecret, self.wipeFence);
 		ConstantTime.wipeRangeWithFence(self.keyBytes, self.wipeFence);
 		ConstantTime.wipeRangeWithFence(self.ivBytes, self.wipeFence);
+		ConstantTime.wipeRangeWithFence(self.nonceScratch, self.wipeFence);
+		ConstantTime.wipeRangeWithFence(self.innerScratch, self.wipeFence);
+		self.aesScratch?.wipe();
+		self.chachaScratch?.wipe();
 		self.trafficSecret = nextSec;
 		self.keyBytes = nextKey;
 		self.ivBytes = nextIv;
@@ -496,24 +510,30 @@ public class TlsRecordCipher {
 		self.seq = 0;
 	}
 
-	/// Encrypts `(contentType, payload)` as a TLS 1.3 `TLSCiphertext` directly into `outWire` with zero heap allocations.
-	public i64 sealRecordInto(TlsContentType contentType, MemoryRange<u8> payload, MemoryRange<u8> outWire) {
+	/// Encrypts `(contentType, payload)` plus optional RFC 8446 §5.4 trailing `zeroPadBytes` into `outWire` with zero heap allocations.
+	public i64 sealRecordInto(TlsContentType contentType, MemoryRange<u8> payload, MemoryRange<u8> outWire, i64 zeroPadBytes = 0) {
 		if (self.closed) {
 			throw StateError("TlsRecordCipher is closed");
 		}
 		if (payload.length > TLS_MAX_PLAINTEXT_BYTES) {
 			throw TlsError("TLS record plaintext exceeds 16384-byte limit", TlsAlertDescription.RecordOverflow);
 		}
+		if (zeroPadBytes < 0 || payload.length + 1 + zeroPadBytes > TLS_MAX_INNER_PLAINTEXT_BYTES) {
+			throw TlsError("TLS padded inner plaintext exceeds 16624-byte limit", TlsAlertDescription.RecordOverflow);
+		}
 		if (self.seq >= TLS_MAX_RECORD_SEQ) {
 			throw TlsError("TLS record sequence number overflow", TlsAlertDescription.InternalError);
 		}
-		i64 innerLen = payload.length + 1;
+		i64 innerLen = payload.length + 1 + zeroPadBytes;
 		i64 ctLen = innerLen + TLS_AEAD_TAG_BYTES;
 		if (outWire.length < TLS_RECORD_HEADER_BYTES + ctLen) {
 			throw InvalidArgumentError("TLS output record buffer too small");
 		}
 		self.innerScratch.copyRange(0, payload, 0, payload.length);
 		self.innerScratch[payload.length] = u8(contentType);
+		if (zeroPadBytes > 0) {
+			self.innerScratch.fillRange(0, payload.length + 1, zeroPadBytes);
+		}
 		outWire[0] = u8(TlsContentType.ApplicationData);
 		CodecOps.writeU16BE(outWire, 1, TLS_LEGACY_VERSION);
 		CodecOps.writeU16BE(outWire, 3, u16(ctLen));

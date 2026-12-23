@@ -22,8 +22,8 @@ const i64 TLS_LEGACY_SESSION_ID_BYTES = 32;
 public class TlsStream implements ITransport {
 	TlsRecordEngine engine;
 
-	TlsStream(@closes ITransport transport) {
-		self.engine = TlsRecordEngine(transport);
+	TlsStream(@closes ITransport transport, bool isServer = false) {
+		self.engine = TlsRecordEngine(transport, isServer);
 	}
 
 	~TlsStream() {
@@ -379,8 +379,22 @@ public class TlsStream implements ITransport {
 							if (customVer != null) {
 								leafCert = customVer.verifyPeerChain(certMsg.certsDer, effectiveServerName, config.verificationTimeUnix, true, false);
 							} else {
-								TrustStore store = config.trustStore || TrustStore.system();
-								leafCert = store.verifyPeerChain(certMsg.certsDer, effectiveServerName, config.verificationTimeUnix, true, false);
+								TrustStore? cfgStore = config.trustStore;
+								if (cfgStore != null) {
+									leafCert = cfgStore.verifyPeerChain(certMsg.certsDer, effectiveServerName, config.verificationTimeUnix, true, false);
+								} else {
+									TrustStore sysStore = TrustStore.system();
+									if (!sysStore.isEmpty) {
+										leafCert = sysStore.verifyPeerChain(certMsg.certsDer, effectiveServerName, config.verificationTimeUnix, true, false);
+									} else {
+										ICertificateVerifier? osVer = TrustStore.platformVerifier();
+										if (osVer != null) {
+											leafCert = osVer.verifyPeerChain(certMsg.certsDer, effectiveServerName, config.verificationTimeUnix, true, false);
+										} else {
+											leafCert = sysStore.verifyPeerChain(certMsg.certsDer, effectiveServerName, config.verificationTimeUnix, true, false);
+										}
+									}
+								}
 							}
 						} else {
 							leafCert = X509Certificate.parseDer(certMsg.certsDer[0]);

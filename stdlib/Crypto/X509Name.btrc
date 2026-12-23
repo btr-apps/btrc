@@ -3,7 +3,7 @@
 import Library.Core.Bytes.{Ascii, Hex};
 import Library.Crypto.Asn1;
 import Library.Crypto.ConstantTime;
-import Library.Crypto.X509OidTable;
+import Library.Crypto.X509Oids;
 
 const u8 X509_GN_DNS_TAG = 0x82;
 const u8 X509_GN_IP_TAG = 0x87;
@@ -28,23 +28,52 @@ public class X509NameConstraints {
 	public Vector<(MemoryRange<u8>, MemoryRange<u8>)> permittedIp;
 	/// Excluded IP CIDR subtrees as `(networkBytes, maskBytes)` (4B or 16B each).
 	public Vector<(MemoryRange<u8>, MemoryRange<u8>)> excludedIp;
-	/// True if an unsupported `GeneralName` type appeared in `permittedSubtrees` or `excludedSubtrees`.
-	public bool hasUnsupportedConstraint;
+	/// Unsupported `GeneralName` ASN.1 tags constrained by this extension (checked only against matching leaf SAN types per RFC 5280 §4.2.1.10).
+	public Vector<u8> constrainedUnsupportedTags;
 
-	public X509NameConstraints(Vector<string> permittedDns, Vector<string> excludedDns, Vector<(MemoryRange<u8>, MemoryRange<u8>)> permittedIp, Vector<(MemoryRange<u8>, MemoryRange<u8>)> excludedIp, bool hasUnsupportedConstraint) {
+	public X509NameConstraints(Vector<string> permittedDns, Vector<string> excludedDns, Vector<(MemoryRange<u8>, MemoryRange<u8>)> permittedIp, Vector<(MemoryRange<u8>, MemoryRange<u8>)> excludedIp, Vector<u8> constrainedUnsupportedTags) {
 		self.permittedDns = permittedDns;
 		self.excludedDns = excludedDns;
 		self.permittedIp = permittedIp;
 		self.excludedIp = excludedIp;
-		self.hasUnsupportedConstraint = hasUnsupportedConstraint;
+		self.constrainedUnsupportedTags = constrainedUnsupportedTags;
 	}
 
-	/// RFC 5280 §4.2.1.10 DNS subtree match (`"example.com"` matches exact and subdomains; `".example.com"` matches subdomains only).
+	private static string stripTrailingDot(string s) {
+		string out = s.toLowerAscii();
+		if (out.endsWith(".")) {
+			out = out.slice(0, out.length - 1);
+		}
+		return out;
+	}
+
+	/// Validates that CIDR `mask` consists of contiguous `1` bits followed by `0` bits (`1*0*`).
+	public static void validateContiguousCidrMask(MemoryRange<u8> mask) {
+		bool sawZero = false;
+		for (i64 i = 0; i < mask.length; i += 1) {
+			u8 b = mask[i];
+			for (i64 bit = 7; bit >= 0; bit -= 1) {
+				bool isOne = ((b >> u32(bit)) & 1) != 0;
+				if (isOne) {
+					if (sawZero) {
+						throw FormatError("non-contiguous IP CIDR mask in X.509 NameConstraints");
+					}
+				} else {
+					sawZero = true;
+				}
+			}
+		}
+	}
+
+	/// RFC 5280 §4.2.1.10 DNS subtree match (`"example.com"` matches exact and subdomains; `".example.com"` matches subdomains only; trailing dots normalized).
 	public static bool dnsMatchesSubtree(string dnsName, string constraint) {
-		string name = dnsName.toLowerAscii();
-		string pat = constraint.toLowerAscii();
+		string name = X509NameConstraints.stripTrailingDot(dnsName);
+		string pat = X509NameConstraints.stripTrailingDot(constraint);
 		if (pat.isEmpty) {
 			return true;
+		}
+		if (name.isEmpty) {
+			return false;
 		}
 		if (pat.startsWith(".")) {
 			return name.length > pat.length && name.endsWith(pat);
@@ -56,6 +85,26 @@ public class X509NameConstraints {
 			return name.byteAt(name.length - pat.length - 1) == '.';
 		}
 		return false;
+	}
+
+	/// Returns `true` if a wildcard DNS SAN (e.g. `*.example.com`) overlaps an excluded DNS constraint (e.g. `secret.example.com` or `.sub.example.com`).
+	private static bool dnsWildcardOverlapsExcluded(string dnsName, string excludedConstraint) {
+		string name = X509NameConstraints.stripTrailingDot(dnsName);
+		if (!name.startsWith("*.")) {
+			return false;
+		}
+		string ex = X509NameConstraints.stripTrailingDot(excludedConstraint);
+		if (ex.isEmpty) {
+			return true;
+		}
+		if (ex.startsWith(".")) {
+			ex = ex.slice(1, ex.length);
+		}
+		string base = name.slice(2, name.length);
+		if (base.isEmpty || ex.isEmpty) {
+			return true;
+		}
+		return ex == base || (ex.length > base.length + 1 && ex.endsWith(base) && ex.byteAt(ex.length - base.length - 1) == '.');
 	}
 
 	/// RFC 5280 §4.2.1.10 IP CIDR subtree match (`(ip & mask) == (net & mask)` for matching address family).
@@ -71,13 +120,10 @@ public class X509NameConstraints {
 		return true;
 	}
 
-	/// Checks whether `dnsName` satisfies these DNS name constraints.
+	/// Checks whether `dnsName` satisfies DNS name constraints (rejecting wildcard SANs overlapping any excluded subtree).
 	public bool allowsDns(string dnsName) {
-		if (self.hasUnsupportedConstraint) {
-			return false;
-		}
 		for ex in self.excludedDns {
-			if (X509NameConstraints.dnsMatchesSubtree(dnsName, ex)) {
+			if (X509NameConstraints.dnsMatchesSubtree(dnsName, ex) || X509NameConstraints.dnsWildcardOverlapsExcluded(dnsName, ex)) {
 				return false;
 			}
 		}
@@ -96,11 +142,8 @@ public class X509NameConstraints {
 		return true;
 	}
 
-	/// Checks whether `ipBytes` (4B IPv4 or 16B IPv6) satisfies these IP name constraints.
+	/// Checks whether `ipBytes` (4B IPv4 or 16B IPv6) satisfies IP name constraints.
 	public bool allowsIp(MemoryRange<u8> ipBytes) {
-		if (self.hasUnsupportedConstraint) {
-			return false;
-		}
 		for ex in self.excludedIp {
 			var (net, mask) = ex;
 			if (X509NameConstraints.ipMatchesSubtree(ipBytes, net, mask)) {
@@ -123,7 +166,7 @@ public class X509NameConstraints {
 		return true;
 	}
 
-	private static void parseSubtrees(Asn1Element seq, Vector<string> dnsOut, Vector<(MemoryRange<u8>, MemoryRange<u8>)> ipOut, Vector<bool> unsupportedFlag) {
+	private static void parseSubtrees(Asn1Element seq, Vector<string> dnsOut, Vector<(MemoryRange<u8>, MemoryRange<u8>)> ipOut, Vector<u8> unsupportedTags) {
 		Vector<Asn1Element> subtrees = seq.children();
 		if (subtrees.isEmpty) {
 			throw FormatError("empty GeneralSubtrees in NameConstraints");
@@ -147,14 +190,18 @@ public class X509NameConstraints {
 				dnsOut.push(string.fromBytes(gn.content).toLowerAscii());
 			} else if (gn.tag == X509_GN_IP_TAG) {
 				if (gn.content.length == X509_IPV4_CIDR_BYTES) {
-					ipOut.push((gn.content.slice(0, X509_IPV4_BYTES), gn.content.slice(X509_IPV4_BYTES, X509_IPV4_BYTES)));
+					MemoryRange<u8> mask4 = gn.content.slice(X509_IPV4_BYTES, X509_IPV4_BYTES);
+					X509NameConstraints.validateContiguousCidrMask(mask4);
+					ipOut.push((gn.content.slice(0, X509_IPV4_BYTES), mask4));
 				} else if (gn.content.length == X509_IPV6_CIDR_BYTES) {
-					ipOut.push((gn.content.slice(0, X509_IPV6_BYTES), gn.content.slice(X509_IPV6_BYTES, X509_IPV6_BYTES)));
+					MemoryRange<u8> mask6 = gn.content.slice(X509_IPV6_BYTES, X509_IPV6_BYTES);
+					X509NameConstraints.validateContiguousCidrMask(mask6);
+					ipOut.push((gn.content.slice(0, X509_IPV6_BYTES), mask6));
 				} else {
 					throw FormatError("invalid IP CIDR length in NameConstraints");
 				}
-			} else {
-				unsupportedFlag[0] = true;
+			} else if (!unsupportedTags.contains(gn.tag)) {
+				unsupportedTags.push(gn.tag);
 			}
 		}
 	}
@@ -171,7 +218,7 @@ public class X509NameConstraints {
 		Vector<string> exclDns = Vector<string>();
 		Vector<(MemoryRange<u8>, MemoryRange<u8>)> permIp = Vector<(MemoryRange<u8>, MemoryRange<u8>)>();
 		Vector<(MemoryRange<u8>, MemoryRange<u8>)> exclIp = Vector<(MemoryRange<u8>, MemoryRange<u8>)>();
-		Vector<bool> unsupportedFlag = [false];
+		Vector<u8> unsupportedTags = Vector<u8>();
 		bool sawPerm = false;
 		bool sawExcl = false;
 		for item in parts {
@@ -180,18 +227,18 @@ public class X509NameConstraints {
 					throw FormatError("duplicate or out-of-order permittedSubtrees in NameConstraints");
 				}
 				sawPerm = true;
-				X509NameConstraints.parseSubtrees(item, permDns, permIp, unsupportedFlag);
+				X509NameConstraints.parseSubtrees(item, permDns, permIp, unsupportedTags);
 			} else if (item.tag == X509_NC_EXCLUDED_TAG) {
 				if (sawExcl) {
 					throw FormatError("duplicate excludedSubtrees in NameConstraints");
 				}
 				sawExcl = true;
-				X509NameConstraints.parseSubtrees(item, exclDns, exclIp, unsupportedFlag);
+				X509NameConstraints.parseSubtrees(item, exclDns, exclIp, unsupportedTags);
 			} else {
 				throw FormatError("unexpected tag in NameConstraints");
 			}
 		}
-		return X509NameConstraints(permDns, exclDns, permIp, exclIp, unsupportedFlag[0]);
+		return X509NameConstraints(permDns, exclDns, permIp, exclIp, unsupportedTags);
 	}
 }
 
@@ -216,13 +263,12 @@ class X509NameUtil {
 		return sb.toString();
 	}
 
-	/// Parses an X.509 `Name` returning `(canonicalDnString, commonName)`.
+	/// Parses an X.509 `Name` returning an injective length-prefixed `(canonicalDnString, commonName)` per RFC 5280 §7.1.
 	static (string, string) parseCanonicalNameAndCn(Asn1Element nameSeq) {
 		nameSeq.expectTag(ASN1_TAG_SEQUENCE);
 		Vector<Asn1Element> rdns = nameSeq.children();
 		StringBuilder canon = StringBuilder(64);
 		string cn = "";
-		string cnOid = x509OidString(X509Oid.CommonName);
 		for (i64 r = 0; r < rdns.length; r += 1) {
 			rdns[r].expectTag(ASN1_TAG_SET);
 			Vector<Asn1Element> avas = rdns[r].children();
@@ -238,25 +284,24 @@ class X509NameUtil {
 				u8 vt = pair[1].tag;
 				if (vt == ASN1_TAG_UTF8_STRING || vt == ASN1_TAG_PRINTABLE_STRING || vt == ASN1_TAG_IA5_STRING || vt == ASN1_TAG_TELETEX_STRING || vt == ASN1_TAG_BMP_STRING || vt == ASN1_TAG_UNIVERSAL_STRING) {
 					string txt = pair[1].asTextString();
-					if (oid == cnOid && cn.isEmpty) {
+					if (oid == X509Oids.commonName() && cn.isEmpty) {
 						cn = txt;
 					}
-					normVal = f"s:{X509NameUtil.normalizeDnValue(txt)}";
+					string nv = X509NameUtil.normalizeDnValue(txt);
+					normVal = f"s:{nv.length}:{nv}";
 				} else {
-					normVal = f"b:{vt}:{Hex.encode(pair[1].content)}";
+					string hx = Hex.encode(pair[1].content);
+					normVal = f"b:{vt}:{hx.length}:{hx}";
 				}
-				avaParts.push(f"{oid}={normVal}");
+				avaParts.push(f"{oid.length}:{oid}={normVal}");
 			}
 			avaParts.sort();
-			if (r > 0) {
-				canon.appendByte('/');
-			}
+			canon.append(f"[{avaParts.length}:");
 			for (i64 a = 0; a < avaParts.length; a += 1) {
-				if (a > 0) {
-					canon.appendByte('+');
-				}
-				canon.append(avaParts[a]);
+				string entry = avaParts[a];
+				canon.append(f"{entry.length}:{entry};");
 			}
+			canon.appendByte(']');
 		}
 		return (canon.toString(), cn);
 	}

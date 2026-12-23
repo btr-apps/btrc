@@ -5,8 +5,12 @@ import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.KeyPair;
 import Library.Crypto.P384;
+import Library.Crypto.ShortWeierstrass;
 import Library.Crypto.SystemRandom;
 import Library.Crypto.X25519;
+
+const i64 P256_BITS = 256;
+const i64 P256_LIMBS = 8;
 
 /// Point on NIST P-256 (`secp256r1`) in homogeneous projective coordinates `(X : Y : Z)` (`Z == 0` is infinity).
 class P256Point {
@@ -74,163 +78,21 @@ class P256Point {
 		return self.toAffineConstantTime();
 	}
 
-	/// Complete Renes-Costello-Batina (2015) Algorithm 4 projective addition for `a = -3` (zero special cases).
-	private static (MemoryRange<u32>, MemoryRange<u32>, MemoryRange<u32>) rcbAdd(MontgomeryContext ctx, MemoryRange<u32> mb, MemoryRange<u32> x1, MemoryRange<u32> y1, MemoryRange<u32> z1, MemoryRange<u32> x2, MemoryRange<u32> y2, MemoryRange<u32> z2) {
-		MemoryRange<u32> t0 = ctx.mul(x1, x2);
-		MemoryRange<u32> t1 = ctx.mul(y1, y2);
-		MemoryRange<u32> t2 = ctx.mul(z1, z2);
-		MemoryRange<u32> t3 = ctx.add(x1, y1);
-		MemoryRange<u32> t4 = ctx.add(x2, y2);
-		t3 = ctx.mul(t3, t4);
-		t4 = ctx.add(t0, t1);
-		t3 = ctx.sub(t3, t4);
-		t4 = ctx.add(y1, z1);
-		MemoryRange<u32> x3 = ctx.add(y2, z2);
-		t4 = ctx.mul(t4, x3);
-		x3 = ctx.add(t1, t2);
-		t4 = ctx.sub(t4, x3);
-		x3 = ctx.add(x1, z1);
-		MemoryRange<u32> y3 = ctx.add(x2, z2);
-		x3 = ctx.mul(x3, y3);
-		y3 = ctx.add(t0, t2);
-		y3 = ctx.sub(x3, y3);
-		MemoryRange<u32> z3 = ctx.mul(mb, t2);
-		x3 = ctx.sub(y3, z3);
-		z3 = ctx.add(x3, x3);
-		x3 = ctx.add(x3, z3);
-		z3 = ctx.sub(t1, x3);
-		x3 = ctx.add(t1, x3);
-		y3 = ctx.mul(mb, y3);
-		t1 = ctx.add(t2, t2);
-		t2 = ctx.add(t1, t2);
-		y3 = ctx.sub(y3, t2);
-		y3 = ctx.sub(y3, t0);
-		t1 = ctx.add(y3, y3);
-		y3 = ctx.add(t1, y3);
-		t1 = ctx.add(t0, t0);
-		t0 = ctx.add(t1, t0);
-		t0 = ctx.sub(t0, t2);
-		t1 = ctx.mul(t4, y3);
-		t2 = ctx.mul(t0, y3);
-		y3 = ctx.mul(x3, z3);
-		y3 = ctx.add(y3, t2);
-		x3 = ctx.mul(t3, x3);
-		x3 = ctx.sub(x3, t1);
-		z3 = ctx.mul(t4, z3);
-		t1 = ctx.mul(t3, t0);
-		z3 = ctx.add(z3, t1);
-		return (x3, y3, z3);
-	}
-
-	/// Complete Renes-Costello-Batina (2015) Algorithm 6 projective doubling for `a = -3` (zero special cases).
-	private static (MemoryRange<u32>, MemoryRange<u32>, MemoryRange<u32>) rcbDouble(MontgomeryContext ctx, MemoryRange<u32> mb, MemoryRange<u32> x, MemoryRange<u32> y, MemoryRange<u32> z) {
-		MemoryRange<u32> t0 = ctx.mul(x, x);
-		MemoryRange<u32> t1 = ctx.mul(y, y);
-		MemoryRange<u32> t2 = ctx.mul(z, z);
-		MemoryRange<u32> t3 = ctx.mul(x, y);
-		t3 = ctx.add(t3, t3);
-		MemoryRange<u32> z3 = ctx.mul(x, z);
-		z3 = ctx.add(z3, z3);
-		MemoryRange<u32> y3 = ctx.mul(mb, t2);
-		y3 = ctx.sub(y3, z3);
-		MemoryRange<u32> x3 = ctx.add(y3, y3);
-		y3 = ctx.add(x3, y3);
-		x3 = ctx.sub(t1, y3);
-		y3 = ctx.add(t1, y3);
-		y3 = ctx.mul(x3, y3);
-		x3 = ctx.mul(x3, t3);
-		t3 = ctx.add(t2, t2);
-		t2 = ctx.add(t2, t3);
-		z3 = ctx.mul(mb, z3);
-		z3 = ctx.sub(z3, t2);
-		z3 = ctx.sub(z3, t0);
-		t3 = ctx.add(z3, z3);
-		z3 = ctx.add(z3, t3);
-		t3 = ctx.add(t0, t0);
-		t0 = ctx.add(t3, t0);
-		t0 = ctx.sub(t0, t2);
-		t0 = ctx.mul(t0, z3);
-		y3 = ctx.add(y3, t0);
-		t0 = ctx.mul(y, z);
-		t0 = ctx.add(t0, t0);
-		z3 = ctx.mul(t0, z3);
-		x3 = ctx.sub(x3, z3);
-		z3 = ctx.mul(t0, t1);
-		z3 = ctx.add(z3, z3);
-		z3 = ctx.add(z3, z3);
-		return (x3, y3, z3);
-	}
-
 	/// Complete projective point addition `self + other` (works identically for identity, doubling, and inverses).
 	P256Point addPoint(P256Point other, BigInt p) {
-		MontgomeryContext ctx = MontgomeryContext(p);
-		MemoryRange<u32> mb = ctx.toMont(P256Point.paramB());
-		var (rx, ry, rz) = P256Point.rcbAdd(ctx, mb, ctx.toMont(self.x), ctx.toMont(self.y), ctx.toMont(self.z), ctx.toMont(other.x), ctx.toMont(other.y), ctx.toMont(other.z));
-		if (ctx.isZero(rz)) {
-			return P256Point.infinity();
-		}
-		return P256Point(ctx.fromMont(rx), ctx.fromMont(ry), ctx.fromMont(rz));
+		var (rx, ry, rz) = ShortWeierstrass.addProjective(p, P256Point.paramB(), self.x, self.y, self.z, other.x, other.y, other.z);
+		return P256Point(rx, ry, rz);
 	}
 
-	/// Constant-time 256-bit Montgomery ladder scalar multiplication using complete RCB formulas and limb cswap.
+	/// Constant-time 256-bit Montgomery ladder scalar multiplication using shared RCB workspace with full secret wipe.
 	P256Point scalarMult(BigInt scalar) {
-		MontgomeryContext ctx = MontgomeryContext(P256Point.prime());
-		MemoryRange<u32> mb = ctx.toMont(P256Point.paramB());
-		MemoryRange<u32> kWords = MemoryRange.allocate<u32>(8);
-		for (i64 i = 0; i < 8; i += 1) {
-			kWords[i] = scalar.limbAt(i);
-		}
-		MemoryRange<u32> r0x = MemoryRange.allocate<u32>(ctx.n);
-		MemoryRange<u32> r0y = ctx.toMont(BigInt.one());
-		MemoryRange<u32> r0z = MemoryRange.allocate<u32>(ctx.n);
-		MemoryRange<u32> r1x = ctx.toMont(self.x);
-		MemoryRange<u32> r1y = ctx.toMont(self.y);
-		MemoryRange<u32> r1z = ctx.toMont(self.z);
-		try {
-			for (i64 i = 255; i >= 0; i -= 1) {
-				u32 bit = (kWords[i >> 5] >> u32(i & 31)) & 1;
-				ctx.cswap(bit, r0x, r1x);
-				ctx.cswap(bit, r0y, r1y);
-				ctx.cswap(bit, r0z, r1z);
-				var (ax, ay, az) = P256Point.rcbAdd(ctx, mb, r0x, r0y, r0z, r1x, r1y, r1z);
-				var (dx, dy, dz) = P256Point.rcbDouble(ctx, mb, r0x, r0y, r0z);
-				r0x = dx;
-				r0y = dy;
-				r0z = dz;
-				r1x = ax;
-				r1y = ay;
-				r1z = az;
-				ctx.cswap(bit, r0x, r1x);
-				ctx.cswap(bit, r0y, r1y);
-				ctx.cswap(bit, r0z, r1z);
-			}
-			if (ctx.isZero(r0z)) {
-				return P256Point.infinity();
-			}
-			return P256Point(ctx.fromMont(r0x), ctx.fromMont(r0y), ctx.fromMont(r0z));
-		} finally {
-			ConstantTime.wipeU32(kWords);
-			ConstantTime.wipeU32(r0x);
-			ConstantTime.wipeU32(r0y);
-			ConstantTime.wipeU32(r0z);
-			ConstantTime.wipeU32(r1x);
-			ConstantTime.wipeU32(r1y);
-			ConstantTime.wipeU32(r1z);
-		}
+		var (rx, ry, rz) = ShortWeierstrass.scalarMultProjective(P256Point.prime(), P256Point.paramB(), P256_BITS, P256_LIMBS, self.x, self.y, self.z, scalar);
+		return P256Point(rx, ry, rz);
 	}
 
 	/// Validates that affine `(x, y)` lies on NIST P-256 (`0 <= x, y < p` and `y^2 == x^3 - 3x + b mod p`).
 	static bool isOnCurve(BigInt x, BigInt y) {
-		BigInt p = P256Point.prime();
-		if (x >= p || y >= p) {
-			return false;
-		}
-		BigInt lhs = y.modMul(y, p);
-		BigInt x2 = x.modMul(x, p);
-		BigInt x3 = x2.modMul(x, p);
-		BigInt threeX = x.modAdd(x, p).modAdd(x, p);
-		BigInt rhs = x3.modSub(threeX, p).modAdd(P256Point.paramB(), p);
-		return lhs == rhs;
+		return ShortWeierstrass.isOnCurve(P256Point.prime(), P256Point.paramB(), x, y);
 	}
 
 	/// Encodes this non-infinity point in SEC1 uncompressed form (`0x04 || X(32) || Y(32)`).
@@ -272,6 +134,16 @@ public class ECDH {
 			throw InvalidKeyError("P-256 private key scalar must satisfy 1 <= d < n");
 		}
 		return d;
+	}
+
+	/// Returns `true` when `publicKey` is a valid 65-byte SEC1 uncompressed NIST P-256 point on the curve.
+	public static bool isValidP256PublicKey(MemoryRange<u8> publicKey) {
+		try {
+			P256Point.decodeUncompressed(publicKey);
+			return true;
+		} catch (InvalidKeyError ignored) {
+			return false;
+		}
 	}
 
 	/// Derives the 65-byte SEC1 uncompressed P-256 public key for a 32-byte private key.

@@ -1,0 +1,4 @@
+//! Thin macOS Security.framework trust & Foundation NSHost DNS dispatch shim (`NetOsMac`).
+
+@render("file", body = "//! Generated macOS trust & DNS hooks dispatch shim. Do not edit.\n\nimport Library.Net.NetOsMac;\nimport Library.Net.TlsKeySchedule;\n\nVector<MemoryRange<u8>> osSystemAnchorDers() {{ return macSystemAnchorDers(); }}\nICertificateVerifier? osDefaultCertVerifier() {{ return macDefaultCertVerifier(); }}\nVector<string> osResolveHostIps(string host) {{ return macResolveHostIps(host); }}\n")
+render file;

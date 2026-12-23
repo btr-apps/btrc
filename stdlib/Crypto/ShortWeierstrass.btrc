@@ -1,0 +1,226 @@
+//! ShortWeierstrass: shared constant-time complete projective `a = -3` curve arithmetic (Renes-Costello-Batina 2015) with scratch reuse.
+
+import Library.Crypto.BigInt;
+import Library.Crypto.ConstantTime;
+
+/// Preallocated Montgomery-limb scratch buffers for zero-allocation RCB projective addition, doubling, and Montgomery ladders.
+class ShortWeierstrassScratch {
+	MemoryRange<u32> t0;
+	MemoryRange<u32> t1;
+	MemoryRange<u32> t2;
+	MemoryRange<u32> t3;
+	MemoryRange<u32> t4;
+	MemoryRange<u32> t5;
+	private Atomic<u64> wipeFence;
+
+	ShortWeierstrassScratch(i64 limbs) {
+		self.t0 = MemoryRange.allocate<u32>(limbs);
+		self.t1 = MemoryRange.allocate<u32>(limbs);
+		self.t2 = MemoryRange.allocate<u32>(limbs);
+		self.t3 = MemoryRange.allocate<u32>(limbs);
+		self.t4 = MemoryRange.allocate<u32>(limbs);
+		self.t5 = MemoryRange.allocate<u32>(limbs);
+		self.wipeFence = Atomic<u64>(0);
+	}
+
+	@noThrow void wipe() {
+		ConstantTime.wipeU32WithFence(self.t0, self.wipeFence);
+		ConstantTime.wipeU32WithFence(self.t1, self.wipeFence);
+		ConstantTime.wipeU32WithFence(self.t2, self.wipeFence);
+		ConstantTime.wipeU32WithFence(self.t3, self.wipeFence);
+		ConstantTime.wipeU32WithFence(self.t4, self.wipeFence);
+		ConstantTime.wipeU32WithFence(self.t5, self.wipeFence);
+	}
+}
+
+/// Shared Renes-Costello-Batina (2015) complete projective arithmetic for NIST `a = -3` short Weierstrass curves (P-256 & P-384).
+class ShortWeierstrass {
+	/// Complete RCB Algorithm 4 projective addition `(x3, y3, z3) = (x1, y1, z1) + (x2, y2, z2)` (zero allocations; outputs distinct from inputs).
+	static void rcbAddInto(MontgomeryContext ctx, MemoryRange<u32> mb, ShortWeierstrassScratch sc, MemoryRange<u32> x1, MemoryRange<u32> y1, MemoryRange<u32> z1, MemoryRange<u32> x2, MemoryRange<u32> y2, MemoryRange<u32> z2, MemoryRange<u32> x3, MemoryRange<u32> y3, MemoryRange<u32> z3) {
+		ctx.mulInto(x1, x2, sc.t0);
+		ctx.mulInto(y1, y2, sc.t1);
+		ctx.mulInto(z1, z2, sc.t2);
+		ctx.addInto(x1, y1, sc.t3);
+		ctx.addInto(x2, y2, sc.t4);
+		ctx.mulInto(sc.t3, sc.t4, sc.t5);
+		ctx.addInto(sc.t0, sc.t1, sc.t4);
+		ctx.subInto(sc.t5, sc.t4, sc.t3);
+		ctx.addInto(y1, z1, sc.t4);
+		ctx.addInto(y2, z2, x3);
+		ctx.mulInto(sc.t4, x3, sc.t5);
+		ctx.addInto(sc.t1, sc.t2, x3);
+		ctx.subInto(sc.t5, x3, sc.t4);
+		ctx.addInto(x1, z1, x3);
+		ctx.addInto(x2, z2, y3);
+		ctx.mulInto(x3, y3, sc.t5);
+		ctx.addInto(sc.t0, sc.t2, y3);
+		ctx.subInto(sc.t5, y3, y3);
+		ctx.mulInto(mb, sc.t2, z3);
+		ctx.subInto(y3, z3, x3);
+		ctx.addInto(x3, x3, z3);
+		ctx.addInto(x3, z3, x3);
+		ctx.subInto(sc.t1, x3, z3);
+		ctx.addInto(sc.t1, x3, x3);
+		ctx.mulInto(mb, y3, sc.t5);
+		ctx.addInto(sc.t2, sc.t2, sc.t1);
+		ctx.addInto(sc.t1, sc.t2, sc.t2);
+		ctx.subInto(sc.t5, sc.t2, y3);
+		ctx.subInto(y3, sc.t0, y3);
+		ctx.addInto(y3, y3, sc.t1);
+		ctx.addInto(sc.t1, y3, y3);
+		ctx.addInto(sc.t0, sc.t0, sc.t1);
+		ctx.addInto(sc.t1, sc.t0, sc.t0);
+		ctx.subInto(sc.t0, sc.t2, sc.t0);
+		ctx.mulInto(sc.t4, y3, sc.t1);
+		ctx.mulInto(sc.t0, y3, sc.t2);
+		ctx.mulInto(x3, z3, y3);
+		ctx.addInto(y3, sc.t2, y3);
+		ctx.mulInto(sc.t3, x3, sc.t5);
+		ctx.subInto(sc.t5, sc.t1, x3);
+		ctx.mulInto(sc.t4, z3, sc.t5);
+		ctx.mulInto(sc.t3, sc.t0, sc.t1);
+		ctx.addInto(sc.t5, sc.t1, z3);
+	}
+
+	/// Complete RCB Algorithm 6 projective doubling `(x3, y3, z3) = 2 * (x, y, z)` (zero allocations; outputs distinct from inputs).
+	static void rcbDoubleInto(MontgomeryContext ctx, MemoryRange<u32> mb, ShortWeierstrassScratch sc, MemoryRange<u32> x, MemoryRange<u32> y, MemoryRange<u32> z, MemoryRange<u32> x3, MemoryRange<u32> y3, MemoryRange<u32> z3) {
+		ctx.mulInto(x, x, sc.t0);
+		ctx.mulInto(y, y, sc.t1);
+		ctx.mulInto(z, z, sc.t2);
+		ctx.mulInto(x, y, sc.t3);
+		ctx.addInto(sc.t3, sc.t3, sc.t3);
+		ctx.mulInto(x, z, z3);
+		ctx.addInto(z3, z3, z3);
+		ctx.mulInto(mb, sc.t2, y3);
+		ctx.subInto(y3, z3, y3);
+		ctx.addInto(y3, y3, x3);
+		ctx.addInto(x3, y3, y3);
+		ctx.subInto(sc.t1, y3, x3);
+		ctx.addInto(sc.t1, y3, y3);
+		ctx.mulInto(x3, y3, sc.t5);
+		y3.copyFrom(sc.t5);
+		ctx.mulInto(x3, sc.t3, sc.t5);
+		x3.copyFrom(sc.t5);
+		ctx.addInto(sc.t2, sc.t2, sc.t3);
+		ctx.addInto(sc.t2, sc.t3, sc.t2);
+		ctx.mulInto(mb, z3, sc.t5);
+		ctx.subInto(sc.t5, sc.t2, z3);
+		ctx.subInto(z3, sc.t0, z3);
+		ctx.addInto(z3, z3, sc.t3);
+		ctx.addInto(z3, sc.t3, z3);
+		ctx.addInto(sc.t0, sc.t0, sc.t3);
+		ctx.addInto(sc.t3, sc.t0, sc.t0);
+		ctx.subInto(sc.t0, sc.t2, sc.t0);
+		ctx.mulInto(sc.t0, z3, sc.t5);
+		ctx.addInto(y3, sc.t5, y3);
+		ctx.mulInto(y, z, sc.t0);
+		ctx.addInto(sc.t0, sc.t0, sc.t0);
+		ctx.mulInto(sc.t0, z3, sc.t5);
+		ctx.subInto(x3, sc.t5, x3);
+		ctx.mulInto(sc.t0, sc.t1, z3);
+		ctx.addInto(z3, z3, z3);
+		ctx.addInto(z3, z3, z3);
+	}
+
+	/// Complete projective addition returning `(rx, ry, rz)` or `(0, 1, 0)` on infinity.
+	static (BigInt, BigInt, BigInt) addProjective(BigInt prime, BigInt paramB, BigInt x1, BigInt y1, BigInt z1, BigInt x2, BigInt y2, BigInt z2) {
+		MontgomeryContext ctx = MontgomeryContext(prime);
+		ShortWeierstrassScratch sc = ShortWeierstrassScratch(ctx.n);
+		MemoryRange<u32> mb = ctx.toMont(paramB);
+		MemoryRange<u32> mx1 = ctx.toMont(x1);
+		MemoryRange<u32> my1 = ctx.toMont(y1);
+		MemoryRange<u32> mz1 = ctx.toMont(z1);
+		MemoryRange<u32> mx2 = ctx.toMont(x2);
+		MemoryRange<u32> my2 = ctx.toMont(y2);
+		MemoryRange<u32> mz2 = ctx.toMont(z2);
+		MemoryRange<u32> rx = MemoryRange.allocate<u32>(ctx.n);
+		MemoryRange<u32> ry = MemoryRange.allocate<u32>(ctx.n);
+		MemoryRange<u32> rz = MemoryRange.allocate<u32>(ctx.n);
+		try {
+			ShortWeierstrass.rcbAddInto(ctx, mb, sc, mx1, my1, mz1, mx2, my2, mz2, rx, ry, rz);
+			if (ctx.isZero(rz)) {
+				return (BigInt.zero(), BigInt.one(), BigInt.zero());
+			}
+			return (ctx.fromMont(rx), ctx.fromMont(ry), ctx.fromMont(rz));
+		} finally {
+			sc.wipe();
+			ctx.wipeScratch();
+		}
+	}
+
+	/// Constant-time Montgomery ladder scalar multiplication with zero per-bit allocations and fenced secret wipe in `finally`.
+	static (BigInt, BigInt, BigInt) scalarMultProjective(BigInt prime, BigInt paramB, i64 bits, i64 limbs, BigInt px, BigInt py, BigInt pz, BigInt scalar) {
+		MontgomeryContext ctx = MontgomeryContext(prime);
+		ShortWeierstrassScratch sc = ShortWeierstrassScratch(ctx.n);
+		MemoryRange<u32> mb = ctx.toMont(paramB);
+		MemoryRange<u32> kWords = MemoryRange.allocate<u32>(limbs);
+		for (i64 i = 0; i < limbs; i += 1) {
+			kWords[i] = scalar.limbAt(i);
+		}
+		MemoryRange<u32> r0x = MemoryRange.allocate<u32>(ctx.n);
+		MemoryRange<u32> r0y = ctx.toMont(BigInt.one());
+		MemoryRange<u32> r0z = MemoryRange.allocate<u32>(ctx.n);
+		MemoryRange<u32> r1x = ctx.toMont(px);
+		MemoryRange<u32> r1y = ctx.toMont(py);
+		MemoryRange<u32> r1z = ctx.toMont(pz);
+		MemoryRange<u32> ax = MemoryRange.allocate<u32>(ctx.n);
+		MemoryRange<u32> ay = MemoryRange.allocate<u32>(ctx.n);
+		MemoryRange<u32> az = MemoryRange.allocate<u32>(ctx.n);
+		MemoryRange<u32> dx = MemoryRange.allocate<u32>(ctx.n);
+		MemoryRange<u32> dy = MemoryRange.allocate<u32>(ctx.n);
+		MemoryRange<u32> dz = MemoryRange.allocate<u32>(ctx.n);
+		Atomic<u64> fence = Atomic<u64>(0);
+		try {
+			for (i64 i = bits - 1; i >= 0; i -= 1) {
+				u32 bit = (kWords[i >> 5] >> u32(i & 31)) & 1;
+				ctx.cswap(bit, r0x, r1x);
+				ctx.cswap(bit, r0y, r1y);
+				ctx.cswap(bit, r0z, r1z);
+				ShortWeierstrass.rcbAddInto(ctx, mb, sc, r0x, r0y, r0z, r1x, r1y, r1z, ax, ay, az);
+				ShortWeierstrass.rcbDoubleInto(ctx, mb, sc, r0x, r0y, r0z, dx, dy, dz);
+				r0x.copyFrom(dx);
+				r0y.copyFrom(dy);
+				r0z.copyFrom(dz);
+				r1x.copyFrom(ax);
+				r1y.copyFrom(ay);
+				r1z.copyFrom(az);
+				ctx.cswap(bit, r0x, r1x);
+				ctx.cswap(bit, r0y, r1y);
+				ctx.cswap(bit, r0z, r1z);
+			}
+			if (ctx.isZero(r0z)) {
+				return (BigInt.zero(), BigInt.one(), BigInt.zero());
+			}
+			return (ctx.fromMont(r0x), ctx.fromMont(r0y), ctx.fromMont(r0z));
+		} finally {
+			sc.wipe();
+			ctx.wipeScratch();
+			ConstantTime.wipeU32WithFence(kWords, fence);
+			ConstantTime.wipeU32WithFence(r0x, fence);
+			ConstantTime.wipeU32WithFence(r0y, fence);
+			ConstantTime.wipeU32WithFence(r0z, fence);
+			ConstantTime.wipeU32WithFence(r1x, fence);
+			ConstantTime.wipeU32WithFence(r1y, fence);
+			ConstantTime.wipeU32WithFence(r1z, fence);
+			ConstantTime.wipeU32WithFence(ax, fence);
+			ConstantTime.wipeU32WithFence(ay, fence);
+			ConstantTime.wipeU32WithFence(az, fence);
+			ConstantTime.wipeU32WithFence(dx, fence);
+			ConstantTime.wipeU32WithFence(dy, fence);
+			ConstantTime.wipeU32WithFence(dz, fence);
+		}
+	}
+
+	/// Checks whether affine `(x, y)` satisfies `0 <= x, y < p` and `y^2 == x^3 - 3x + b mod p`.
+	static bool isOnCurve(BigInt prime, BigInt paramB, BigInt x, BigInt y) {
+		if (x >= prime || y >= prime) {
+			return false;
+		}
+		BigInt lhs = y.modMul(y, prime);
+		BigInt x2 = x.modMul(x, prime);
+		BigInt x3 = x2.modMul(x, prime);
+		BigInt threeX = x.modAdd(x, prime).modAdd(x, prime);
+		BigInt rhs = x3.modSub(threeX, prime).modAdd(paramB, prime);
+		return lhs == rhs;
+	}
+}

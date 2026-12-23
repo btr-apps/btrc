@@ -1,8 +1,10 @@
 //! TrustStore: pinned root CA verification, custom `ICertificateVerifier`, fail-closed env overrides, and POSIX/Android PEM & `SSL_CERT_DIR` loader.
 
+import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.X509;
 import Library.Crypto.X509Chain;
+import Library.Net.NetOsHooks;
 import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireTable;
 import Library.System.Clock;
@@ -11,11 +13,8 @@ import Library.System.Env;
 import Library.System.Error;
 import Library.System.File;
 
-/// Pluggable certificate chain verifier hook for `TlsConfig` (implemented by `TrustStore` or custom verifiers).
-public interface ICertificateVerifier {
-	/// Verifies `certChainDer` (`[0]` = leaf) for `serverName`, returning the verified leaf certificate or throwing `TlsCertificateError`.
-	X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDer, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false);
-}
+/// Maximum individual certificate file size read by `loadCertDir` (`4 MiB`).
+const i64 TRUST_MAX_CERT_FILE_BYTES = 4194304;
 
 /// Collection of trusted X.509 root CA certificates used to verify TLS peer certificate chains.
 public class TrustStore implements ICertificateVerifier {
@@ -59,15 +58,42 @@ public class TrustStore implements ICertificateVerifier {
 				continue;
 			}
 			try {
-				string text = File.readText(entry.path);
+				FileInfo fi = File.info(entry.path);
+				if (!fi.isFile || fi.size <= 0 || fi.size > TRUST_MAX_CERT_FILE_BYTES) {
+					continue;
+				}
+				MemoryRange<u8> raw = File.readBytes(entry.path);
+				string text = string.fromBytes(raw);
 				if (text.contains("-----BEGIN ")) {
 					store.addPem(text);
 				} else {
-					MemoryRange<u8> raw = File.readBytes(entry.path);
 					store.addRootDer(raw);
 				}
 			} catch (IError ignored) {}
 		}
+	}
+
+	/// Returns `true` when any explicit trust-store environment override (`CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NIX_SSL_CERT_FILE`, or `SSL_CERT_DIR`) is active.
+	public static bool hasEnvOverride() {
+		string? curlBundle = Env.get("CURL_CA_BUNDLE");
+		if (curlBundle != null && !curlBundle.isEmpty) {
+			return true;
+		}
+		string? sslFile = Env.get("SSL_CERT_FILE");
+		if (sslFile != null && !sslFile.isEmpty) {
+			return true;
+		}
+		string? nixFile = Env.get("NIX_SSL_CERT_FILE");
+		if (nixFile != null && !nixFile.isEmpty && nixFile != "/no-cert-file.crt") {
+			return true;
+		}
+		string? sslDir = Env.get("SSL_CERT_DIR");
+		return sslDir != null && !sslDir.isEmpty;
+	}
+
+	/// Returns the native OS certificate verifier when available (`AppleSecTrustVerifier` on macOS/iOS/iPadOS), or `null`.
+	public static ICertificateVerifier? platformVerifier() {
+		return osDefaultCertVerifier();
 	}
 
 	private static TrustStore loadStrictEnvFile(string envName, string path) {
@@ -127,10 +153,20 @@ public class TrustStore implements ICertificateVerifier {
 				try {
 					store.addPem(File.readText(path));
 					if (!store.isEmpty) {
-						return store;
+						break;
 					}
 				} catch (IError ignored) {}
 			}
+		}
+		// Merge native OS system anchors (e.g. macOS Security.framework SecTrustCopyAnchorCertificates), deduplicated by DER.
+		Vector<MemoryRange<u8>> osAnchors = osSystemAnchorDers();
+		for anchorDer in osAnchors {
+			try {
+				store.addRootDer(anchorDer);
+			} catch (IError ignored) {}
+		}
+		if (!store.isEmpty) {
+			return store;
 		}
 		// Android Conscrypt / legacy Android / POSIX hashed cert directories.
 		Vector<string> dirCandidates = ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts", "/etc/ssl/certs"];
@@ -153,21 +189,31 @@ public class TrustStore implements ICertificateVerifier {
 	/// Whether zero root CAs are currently loaded.
 	@inline @realtime public bool isEmpty { get => self.roots.isEmpty; }
 
-	/// Adds a parsed `X509Certificate` root CA to this trust store.
+	/// Adds a parsed `X509Certificate` root CA, deduplicating by `rawDer` while merging any `TRUSTED CERTIFICATE` distrust OIDs.
 	public void addRoot(X509Certificate cert) {
+		for existing in self.roots {
+			if (ConstantTime.equals(existing.rawDer, cert.rawDer)) {
+				for rej in cert.auxRejectOids {
+					if (!existing.auxRejectOids.contains(rej)) {
+						existing.auxRejectOids.push(rej);
+					}
+				}
+				return;
+			}
+		}
 		self.roots.push(cert);
 	}
 
-	/// Parses and adds a single DER-encoded root CA certificate.
+	/// Parses and adds a single DER-encoded root CA trust anchor (allowing legacy self-signed anchor signatures).
 	public void addRootDer(MemoryRange<u8> der) {
-		self.roots.push(X509Certificate.parseDer(der));
+		self.addRoot(X509Certificate.parseDer(der, true));
 	}
 
-	/// Parses and adds all `CERTIFICATE` and `TRUSTED CERTIFICATE` PEM blocks from `pemText`.
+	/// Parses and adds all `CERTIFICATE` and `TRUSTED CERTIFICATE` PEM blocks from `pemText` as trust anchors.
 	public void addPem(string pemText) {
-		Vector<X509Certificate> parsed = X509Certificate.parsePemBundle(pemText);
+		Vector<X509Certificate> parsed = X509Certificate.parsePemBundle(pemText, true);
 		for cert in parsed {
-			self.roots.push(cert);
+			self.addRoot(cert);
 		}
 	}
 

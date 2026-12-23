@@ -66,9 +66,25 @@ public class X509Chain {
 		return null;
 	}
 
+	private static bool isExplicitlyDistrusted(X509Certificate cert, Vector<X509Certificate> trustedRoots, bool requireServerAuth, bool requireClientAuth) {
+		for anchor in trustedRoots {
+			if (ConstantTime.equals(anchor.rawDer, cert.rawDer) || ConstantTime.equals(anchor.tbsRaw, cert.tbsRaw)) {
+				if (requireServerAuth && anchor.isDistrustedForServerAuth()) {
+					return true;
+				}
+				if (requireClientAuth && anchor.isDistrustedForClientAuth()) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	private static bool leafSatisfiesConstraints(X509Certificate leaf, X509NameConstraints nc) {
-		if (nc.hasUnsupportedConstraint) {
-			return false;
+		for otherTag in leaf.sanOtherTags {
+			if (nc.constrainedUnsupportedTags.contains(otherTag)) {
+				return false;
+			}
 		}
 		for dns in leaf.sanDnsNames {
 			if (!nc.allowsDns(dns)) {
@@ -80,7 +96,7 @@ public class X509Chain {
 				return false;
 			}
 		}
-		if (leaf.sanDnsNames.isEmpty && leaf.sanIpAddresses.isEmpty && !leaf.subjectCommonName.isEmpty) {
+		if (!leaf.hasSanExtension && !leaf.subjectCommonName.isEmpty) {
 			if (!nc.allowsDns(leaf.subjectCommonName)) {
 				return false;
 			}
@@ -145,7 +161,15 @@ public class X509Chain {
 				return 45;
 			case X509VerifyStatus.ChainTooLong:
 				return 40;
-			default:
+			case X509VerifyStatus.EmptyChain:
+				return 35;
+			case X509VerifyStatus.MalformedCertificate:
+				return 30;
+			case X509VerifyStatus.HostnameMismatch:
+				return 25;
+			case X509VerifyStatus.UnsupportedAlgorithm:
+				return 20;
+			case X509VerifyStatus.UntrustedRoot:
 				return 10;
 		}
 	}
@@ -184,6 +208,10 @@ public class X509Chain {
 		// 1. Try direct trust anchors matching `current.canonicalIssuer` (SKI/AKI matches first).
 		Vector<X509Certificate> rootCands = X509Chain.candidateIssuers(current, trustedRoots);
 		for root in rootCands {
+			if (X509Chain.isExplicitlyDistrusted(root, trustedRoots, requireServerAuth, requireClientAuth)) {
+				bestErr = X509Chain.pickBetterError(bestErr, X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, "trust anchor is explicitly distrusted for requested purpose"));
+				continue;
+			}
 			if (sigBudget[0] <= 0) {
 				return X509VerifyResult(X509VerifyStatus.SignatureBudgetExceeded, "X.509 chain verification exceeded signature budget");
 			}
@@ -204,6 +232,10 @@ public class X509Chain {
 		Vector<X509Certificate> intCands = X509Chain.candidateIssuers(current, intermediates);
 		for inter in intCands {
 			if (X509Chain.certListContainsDer(visitedDers, inter.rawDer)) {
+				continue;
+			}
+			if (X509Chain.isExplicitlyDistrusted(inter, trustedRoots, requireServerAuth, requireClientAuth)) {
+				bestErr = X509Chain.pickBetterError(bestErr, X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, "intermediate CA is explicitly distrusted for requested purpose"));
 				continue;
 			}
 			if (sigBudget[0] <= 0) {
@@ -258,9 +290,19 @@ public class X509Chain {
 		if (leaf.hasKeyUsage && !leaf.keyUsageDigitalSignature) {
 			return X509VerifyResult(X509VerifyStatus.KeyUsageViolation, "leaf certificate KeyUsage missing digitalSignature");
 		}
-		// Self-signed leaf directly pinned in trustedRoots.
+		if (X509Chain.isExplicitlyDistrusted(leaf, trustedRoots, requireServerAuth, requireClientAuth)) {
+			return X509VerifyResult(X509VerifyStatus.ExtendedKeyUsageViolation, "leaf certificate is explicitly distrusted for requested purpose");
+		}
+		// Self-signed leaf directly pinned in trustedRoots (still enforcing anchor EKU/trust and critical extensions).
 		for root in trustedRoots {
 			if (ConstantTime.equals(root.rawDer, leaf.rawDer)) {
+				if (!root.unsupportedCriticalOid.isEmpty) {
+					return X509VerifyResult(X509VerifyStatus.CriticalExtensionUnsupported, f"pinned certificate has unsupported critical extension '{root.unsupportedCriticalOid}'");
+				}
+				X509VerifyResult? pinEkuErr = X509Chain.checkPurposeEku(root, requireServerAuth, requireClientAuth);
+				if (pinEkuErr != null) {
+					return pinEkuErr;
+				}
 				return X509VerifyResult.ok();
 			}
 		}

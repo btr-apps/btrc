@@ -38,8 +38,48 @@ public class TcpStream implements ITransport {
 		}
 	}
 
-	/// Connects a new TCP stream to IPv4 or IPv6 `addr` with optional `connectTimeoutMs` (`< 0` blocks until OS completes).
-	public static TcpStream connect(SocketAddr addr, i32 connectTimeoutMs = -1) {
+	private static void waitForConnectCompletion(RawSocket holder, SocketAddr addr, i64? deadlineNs, i32 timeoutMs) {
+		while (true) {
+			i32 waitMs = -1;
+			if (deadlineNs != null) {
+				i64 remNs = deadlineNs - Clock.monotonicNanos();
+				if (remNs <= 0) {
+					throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
+				}
+				i64 remMs = (remNs + TCP_NANOS_PER_MS - 1) / TCP_NANOS_PER_MS;
+				waitMs = remMs > i64(I32_MAX) ? I32_MAX : i32(remMs);
+			}
+			i16 rev = holder.pollRevents(i16(POLLOUT()), waitMs);
+			if (rev == 0) {
+				throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {timeoutMs}ms");
+			}
+			if ((rev & i16(POLLNVAL())) != 0) {
+				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "TCP connect failed with POLLNVAL");
+			}
+			bool hasErrFlag = (rev & (i16(POLLERR()) | i16(POLLHUP()))) != 0;
+			try {
+				TcpStream.connectOnce(holder, addr);
+				if (hasErrFlag) {
+					// Confirm peer association; throws ENOTCONN/ConnectionRefused if the handshake aborted.
+					holder.peerAddr();
+				}
+				return;
+			} catch (PlatformError e) {
+				if (e.code == i32(EISCONN())) {
+					if (hasErrFlag) {
+						holder.peerAddr();
+					}
+					return;
+				}
+				if (!hasErrFlag && (e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY()) || e.code == i32(EINTR()) || e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK()))) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e, addr.toString());
+			}
+		}
+	}
+
+	private static TcpStream connectWithDeadline(SocketAddr addr, i64? deadlineNs, i32 timeoutMs) {
 		i32 domain = addr.ipv6 != null ? i32(AF_INET6()) : i32(AF_INET());
 		RawSocket? holder = RawSocket.open(domain, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
@@ -47,40 +87,30 @@ public class TcpStream implements ITransport {
 				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
 			}
 			posixConfigureSocketNoSigpipe(holder.rawFd());
-			if (connectTimeoutMs >= 0) {
+			if (deadlineNs != null) {
 				holder.setNonBlocking(true);
-				i64 deadlineNs = Clock.monotonicNanos() + i64(connectTimeoutMs) * TCP_NANOS_PER_MS;
-				while (true) {
-					try {
-						TcpStream.connectOnce(holder, addr);
-						break;
-					} catch (PlatformError e) {
-						if (e.code == i32(EISCONN())) {
-							break;
-						}
-						if (e.code == i32(EINTR()) || e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY())) {
-							i64 remNs = deadlineNs - Clock.monotonicNanos();
-							if (remNs <= 0) {
-								throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {connectTimeoutMs}ms");
-							}
-							i64 remMs = (remNs + TCP_NANOS_PER_MS - 1) / TCP_NANOS_PER_MS;
-							i32 waitMs = remMs > i64(I32_MAX) ? I32_MAX : i32(remMs);
-							i16 rev = holder.pollRevents(i16(POLLOUT()), waitMs);
-							if (rev == 0) {
-								throw SystemError(SystemErrorKind.TimedOut, 0, "connect", addr.toString(), f"TCP connect timed out after {connectTimeoutMs}ms");
-							}
-							if ((rev & i16(POLLERR())) != 0) {
-								TcpStream.connectOnce(holder, addr);
-								throw SystemError(SystemErrorKind.ConnectionRefused, 0, "connect", addr.toString(), "TCP connect failed with POLLERR");
-							}
-							continue;
-						}
+				try {
+					TcpStream.connectOnce(holder, addr);
+				} catch (PlatformError e) {
+					if (e.code == i32(EISCONN())) {
+						// Already connected.
+					} else if (e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY()) || e.code == i32(EINTR()) || e.code == i32(EAGAIN()) || e.code == i32(EWOULDBLOCK())) {
+						TcpStream.waitForConnectCompletion(holder, addr, deadlineNs, timeoutMs);
+					} else {
 						throw e;
 					}
 				}
 				holder.setNonBlocking(false);
 			} else {
-				TcpStream.connectOnce(holder, addr);
+				try {
+					TcpStream.connectOnce(holder, addr);
+				} catch (PlatformError e) {
+					if (e.code == i32(EINTR()) || e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY())) {
+						TcpStream.waitForConnectCompletion(holder, addr, null, -1);
+					} else if (e.code != i32(EISCONN())) {
+						throw e;
+					}
+				}
 			}
 			RawSocket sock = holder;
 			holder = null;
@@ -92,16 +122,26 @@ public class TcpStream implements ITransport {
 		}
 	}
 
-	/// Resolves `host` (IPv4 and IPv6) and connects to `port`, trying each resolved address in order.
+	/// Connects a new TCP stream to IPv4 or IPv6 `addr` with optional `connectTimeoutMs` (`< 0` blocks until OS completes).
+	public static TcpStream connect(SocketAddr addr, i32 connectTimeoutMs = -1) {
+		i64? deadlineNs = connectTimeoutMs >= 0 ? (Clock.monotonicNanos() + i64(connectTimeoutMs) * TCP_NANOS_PER_MS) : null;
+		return TcpStream.connectWithDeadline(addr, deadlineNs, connectTimeoutMs);
+	}
+
+	/// Resolves `host` (IPv4 and IPv6) and connects to `port`, sharing a single `connectTimeoutMs` deadline across all resolved addresses.
 	public static TcpStream connectHost(string host, u16 port, i32 connectTimeoutMs = -1) {
 		Vector<IPAddr> addrs = Dns.resolveAddrs(host);
 		if (addrs.length == 0) {
 			throw SystemError(SystemErrorKind.NotFound, 0, "connectHost", host, "host resolution returned no IP addresses");
 		}
+		i64? deadlineNs = connectTimeoutMs >= 0 ? (Clock.monotonicNanos() + i64(connectTimeoutMs) * TCP_NANOS_PER_MS) : null;
 		IError? lastErr = null;
 		for ip in addrs {
+			if (deadlineNs != null && Clock.monotonicNanos() >= deadlineNs) {
+				throw SystemError(SystemErrorKind.TimedOut, 0, "connectHost", host, f"TCP connectHost timed out after {connectTimeoutMs}ms");
+			}
 			try {
-				return TcpStream.connect(SocketAddr(ip, port), connectTimeoutMs);
+				return TcpStream.connectWithDeadline(SocketAddr(ip, port), deadlineNs, connectTimeoutMs);
 			} catch (SystemError e) {
 				lastErr = e;
 			}

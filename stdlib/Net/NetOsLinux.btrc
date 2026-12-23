@@ -1,0 +1,15 @@
+//! NetOsLinux: Linux/Android POSIX trust & DNS hook implementations (relying on PEM bundles, `/etc/hosts`, and UDP DNS).
+
+import Library.Net.TlsKeySchedule;
+
+Vector<MemoryRange<u8>> linuxSystemAnchorDers() {
+	return Vector<MemoryRange<u8>>();
+}
+
+ICertificateVerifier? linuxDefaultCertVerifier() {
+	return null;
+}
+
+Vector<string> linuxResolveHostIps(string host) {
+	return Vector<string>();
+}

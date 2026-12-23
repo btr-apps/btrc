@@ -12,6 +12,7 @@ const i64 RSA_PKCS1_MIN_PAD_BYTES = 11;
 const i64 RSA_PSS_TRAILER_BYTE = 0xBC;
 const i64 RSA_PSS_MPRIME_PREFIX_BYTES = 8;
 const i64 RSA_MGF1_COUNTER_BYTES = 4;
+const i64 RSA_DEFAULT_PSS_SALT_BYTES = 32;
 
 i64 validateRsaModulusAndExponent(BigInt n, BigInt e) {
 	i64 bits = n.bitLength;
@@ -60,11 +61,16 @@ public class RSAPublicKey {
 	}
 }
 
-/// RSA private key `(n, e, d)` that uses constant-time exponentiation and wipes `d` on destruction.
+/// RSA private key `(n, e, d)` with optional PKCS#1 CRT factors `(p, q, dP, dQ, qInv)`, constant-time exponentiation, and zeroing destructor.
 public class RSAPrivateKey {
 	private BigInt modulus;
 	private BigInt exponent;
 	private BigInt d;
+	private BigInt? crtP = null;
+	private BigInt? crtQ = null;
+	private BigInt? crtDp = null;
+	private BigInt? crtDq = null;
+	private BigInt? crtQInv = null;
 	private i64 modBytes;
 	private Atomic<u64> wipeFence;
 
@@ -81,8 +87,26 @@ public class RSAPrivateKey {
 		self.wipeFence = Atomic<u64>(0);
 	}
 
+	/// Creates an RSA private key with PKCS#1 CRT factors `(p, q, dP, dQ, qInv)` for ~4x faster signing with Bellcore verification.
+	public static RSAPrivateKey fromCrt(BigInt n, BigInt e, BigInt d, BigInt p, BigInt q, BigInt dP, BigInt dQ, BigInt qInv) {
+		RSAPrivateKey key = RSAPrivateKey(n, e, d);
+		if (p.isOdd && q.isOdd && p * q == n && !dP.isZero && dP < p && !dQ.isZero && dQ < q && !qInv.isZero && qInv < p && q.modMul(qInv, p) == BigInt.one()) {
+			key.crtP = p + BigInt.zero();
+			key.crtQ = q + BigInt.zero();
+			key.crtDp = dP + BigInt.zero();
+			key.crtDq = dQ + BigInt.zero();
+			key.crtQInv = qInv + BigInt.zero();
+		}
+		return key;
+	}
+
 	~RSAPrivateKey() {
 		self.d.wipeWithFence(self.wipeFence);
+		self.crtP?.wipeWithFence(self.wipeFence);
+		self.crtQ?.wipeWithFence(self.wipeFence);
+		self.crtDp?.wipeWithFence(self.wipeFence);
+		self.crtDq?.wipeWithFence(self.wipeFence);
+		self.crtQInv?.wipeWithFence(self.wipeFence);
 	}
 
 	/// RSA modulus `n`.
@@ -107,8 +131,34 @@ public class RSAPrivateKey {
 		return RSAPublicKey(self.modulus, self.exponent);
 	}
 
-	/// Computes `m^d mod n` in constant time with fixed modulus bit width (internal padded-scheme primitive).
+	/// Computes `m^d mod n` in constant time (using CRT with Bellcore fault check when available).
 	BigInt rawSign(BigInt msgInt) {
+		BigInt? p = self.crtP;
+		BigInt? q = self.crtQ;
+		BigInt? dP = self.crtDp;
+		BigInt? dQ = self.crtDq;
+		BigInt? qInv = self.crtQInv;
+		if (p != null && q != null && dP != null && dQ != null && qInv != null) {
+			BigInt mp = msgInt % p;
+			BigInt mq = msgInt % q;
+			BigInt m1 = mp.modPowConstantTime(dP, p, p.bitLength);
+			BigInt m2 = mq.modPowConstantTime(dQ, q, q.bitLength);
+			BigInt diff = m1.modSub(m2 % p, p);
+			BigInt h = diff.modMulConstantTime(qInv, p);
+			try {
+				BigInt s = m2 + h * q;
+				if (s < self.modulus && s.modPow(self.exponent, self.modulus) == msgInt) {
+					return s;
+				}
+			} finally {
+				mp.wipe();
+				mq.wipe();
+				m1.wipe();
+				m2.wipe();
+				diff.wipe();
+				h.wipe();
+			}
+		}
 		return msgInt.modPowConstantTime(self.d, self.modulus, self.modulus.bitLength);
 	}
 }
@@ -195,9 +245,14 @@ public class RSA {
 		if (s >= key.n) {
 			return false;
 		}
+		MemoryRange<u8> expected = MemoryRange.allocate<u8>(0);
+		try {
+			expected = RSA.emsaPkcs1v15(algo, message, key.modulusBytes);
+		} catch (InvalidKeyError ignored) {
+			return false;
+		}
 		BigInt m = key.rawVerify(s);
 		MemoryRange<u8> actual = m.toBigEndian(key.modulusBytes);
-		MemoryRange<u8> expected = RSA.emsaPkcs1v15(algo, message, key.modulusBytes);
 		return ConstantTime.equals(actual, expected);
 	}
 
@@ -261,11 +316,14 @@ public class RSA {
 		return RSA.signPssWithHash(key, HashAlgorithm.SHA256, message);
 	}
 
-	/// Verifies an RSASSA-PSS signature using `algo` and `saltLen` per RFC 8017 §9.1.2.
+	/// Verifies an RSASSA-PSS signature using `algo` and `saltLen` (`-1` selects `hLen`; `< -1` returns `false`) per RFC 8017 §9.1.2.
 	public static bool verifyPssWithHash(RSAPublicKey key, HashAlgorithm algo, MemoryRange<u8> message, MemoryRange<u8> signature, i64 saltLen = -1) {
+		if (saltLen < -1) {
+			return false;
+		}
 		i64 hLen = hashDigestSize(algo);
-		i64 sLen = saltLen < 0 ? hLen : saltLen;
-		if (signature.length != key.modulusBytes || sLen < 0) {
+		i64 sLen = saltLen == -1 ? hLen : saltLen;
+		if (signature.length != key.modulusBytes) {
 			return false;
 		}
 		BigInt s = BigInt.fromBigEndian(signature);
@@ -321,7 +379,7 @@ public class RSA {
 	}
 
 	/// Verifies an RSASSA-PSS (SHA-256, MGF1-SHA256) signature per RFC 8017 §9.1.2.
-	public static bool verifyPss(RSAPublicKey key, MemoryRange<u8> message, MemoryRange<u8> signature, i64 saltLen = 32) {
+	public static bool verifyPss(RSAPublicKey key, MemoryRange<u8> message, MemoryRange<u8> signature, i64 saltLen = RSA_DEFAULT_PSS_SALT_BYTES) {
 		if (saltLen < 0) {
 			return false;
 		}

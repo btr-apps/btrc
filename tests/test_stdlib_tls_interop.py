@@ -75,7 +75,7 @@ class TestStdlibTls13Interop(unittest.TestCase):
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             r"""
 import Library.Crypto.X509;
-import Library.Net.{Http, HttpClient, IpAddr, Socket, Tls, TlsRecord, TlsWireTable};
+import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Socket, Tls, TlsRecord, TlsWireTable};
 import Library.System.File;
 
 u16 parsePort(string s) {
@@ -92,12 +92,22 @@ void main() {
 	string rootPem = File.readText(Runtime.arg(3));
 	if (mode == "https_redirect") {
 		X509Certificate rc = X509Certificate.parsePem(rootPem);
-		HttpClient client = HttpClient(HttpClientConfig.withPinnedRootsDer([rc.rawDer]));
+		HttpClientConfig hCfg = HttpClientConfig.withPinnedRootsDer([rc.rawDer]);
+		hCfg.setClientAuthPem(File.readText(Runtime.arg(4)), File.readText(Runtime.arg(5)));
+		HttpClient client = HttpClient(hCfg);
 		HttpHeaders hdrs = HttpHeaders();
 		hdrs.set("Authorization", "Bearer top-secret");
 		hdrs.set("Cookie", "sid=secret123");
 		HttpResponse resp = client.get(f"https://localhost:{port}/start", hdrs);
 		Console.print(f"HTTPS:{resp.statusCode}:{resp.bodyText()}");
+		return;
+	}
+	if (mode == "https_303_head") {
+		X509Certificate rc = X509Certificate.parsePem(rootPem);
+		HttpClient client = HttpClient(HttpClientConfig.withPinnedRootsDer([rc.rawDer]));
+		HttpResponse resp = client.head(f"https://localhost:{port}/head303");
+		string xm = resp.headers.get("X-Method") || "";
+		Console.print(f"HEAD303:{resp.statusCode}:{resp.body.length}:{xm}");
 		return;
 	}
 	if (mode == "s_server") {
@@ -192,55 +202,68 @@ void main() {
                     self.fail(f"OpenSSL3 interop failed ({suite_name}/{group_name}): rc={proc.returncode} err={proc.stderr!r} srv_err={srv_err!r}")
                 self.assertEqual(proc.stdout.strip(), f"OK:{suite_name}:{group_name}:btrc-tls13:pong-openssl3:ku-echo-ok!:true")
 
-        # Part B: Live OpenSSL 3.6.5 HTTPS cross-origin redirect (strips Authorization & Cookie!) + chunked + gzip response!
-        ctx_h = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx_h.minimum_version = ssl.TLSVersion.TLSv1_3
-        ctx_h.maximum_version = ssl.TLSVersion.TLSv1_3
-        ctx_h.load_cert_chain(certfile=str(p["leaf_ec_chain"]), keyfile=str(p["leaf_ec_key"]))
-        ctx_h.set_alpn_protocols(["http/1.1"])
+        # Part B: Live OpenSSL 3.6.5 HTTPS cross-origin redirect (strips Authorization, Cookie, AND mTLS client cert!) + chunked + gzip + 303 preserves HEAD!
+        ctx_h1 = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx_h1.minimum_version = ssl.TLSVersion.TLSv1_3
+        ctx_h1.maximum_version = ssl.TLSVersion.TLSv1_3
+        ctx_h1.load_cert_chain(certfile=str(p["leaf_ec_chain"]), keyfile=str(p["leaf_ec_key"]))
+        ctx_h1.load_verify_locations(cafile=str(p["root_ec"]))
+        ctx_h1.verify_mode = ssl.CERT_OPTIONAL
+        ctx_h1.set_alpn_protocols(["http/1.1"])
         s1, s2 = socket.socket(), socket.socket()
         for sk in (s1, s2):
             sk.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sk.settimeout(15)
             sk.bind(("127.0.0.1", 0))
-            sk.listen(1)
+            sk.listen(2)
         p1, p2 = s1.getsockname()[1], s2.getsockname()[1]
 
         def serve_hop1():
             try:
-                rc, _ = s1.accept()
-                rc.settimeout(15)
-                with rc, ctx_h.wrap_socket(rc, server_side=True) as tc:
-                    req = tc.recv(4096)
-                    assert b"Authorization: Bearer top-secret" in req
-                    tc.sendall(f"HTTP/1.1 302 Found\r\nLocation: https://localhost:{p2}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
-                    tc.unwrap()
+                for _ in range(2):
+                    rc, _ = s1.accept()
+                    rc.settimeout(15)
+                    with rc, ctx_h1.wrap_socket(rc, server_side=True) as tc:
+                        req = tc.recv(4096)
+                        if req.startswith(b"HEAD "):
+                            tc.sendall(f"HTTP/1.1 303 See Other\r\nLocation: https://localhost:{p2}/head-final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+                        else:
+                            assert b"Authorization: Bearer top-secret" in req
+                            assert tc.getpeercert() is not None, "hop1 expected mTLS client cert"
+                            tc.sendall(f"HTTP/1.1 302 Found\r\nLocation: https://localhost:{p2}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+                        tc.unwrap()
             finally:
                 s1.close()
 
         def serve_hop2():
             try:
-                rc, _ = s2.accept()
-                rc.settimeout(15)
-                with rc, ctx_h.wrap_socket(rc, server_side=True) as tc:
-                    req = tc.recv(4096)
-                    stripped = b"Authorization:" not in req and b"Cookie:" not in req
-                    gz_body = gzip.compress(b"redirect-stripped-gzip-ok" if stripped else b"LEAKED")
-                    tc.sendall(
-                        b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
-                        + f"{len(gz_body):x}\r\n".encode() + gz_body + b"\r\n0\r\n\r\n"
-                    )
-                    tc.unwrap()
+                for _ in range(2):
+                    rc, _ = s2.accept()
+                    rc.settimeout(15)
+                    with rc, ctx_h1.wrap_socket(rc, server_side=True) as tc:
+                        req = tc.recv(4096)
+                        if req.startswith(b"HEAD "):
+                            tc.sendall(b"HTTP/1.1 200 OK\r\nX-Method: HEAD\r\nContent-Length: 999\r\nConnection: close\r\n\r\n")
+                        else:
+                            stripped = b"Authorization:" not in req and b"Cookie:" not in req and tc.getpeercert() is None
+                            gz_body = gzip.compress(b"redirect-stripped-gzip-ok" if stripped else b"LEAKED")
+                            tc.sendall(
+                                b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                                + f"{len(gz_body):x}\r\n".encode() + gz_body + b"\r\n0\r\n\r\n"
+                            )
+                        tc.unwrap()
             finally:
                 s2.close()
 
         t1, t2 = threading.Thread(target=serve_hop1, daemon=True), threading.Thread(target=serve_hop2, daemon=True)
         t1.start()
         t2.start()
-        hp = subprocess.run([btrc_cli_exe, "https_redirect", str(p1), str(p["root_ec"])], capture_output=True, text=True, timeout=30, check=True)
+        hp = subprocess.run([btrc_cli_exe, "https_redirect", str(p1), str(p["root_ec"]), str(p["cli_ec"]), str(p["cli_ec_key"])], capture_output=True, text=True, timeout=30, check=True)
+        hp_head = subprocess.run([btrc_cli_exe, "https_303_head", str(p1), str(p["root_ec"])], capture_output=True, text=True, timeout=30, check=True)
         t1.join(timeout=10)
         t2.join(timeout=10)
         self.assertEqual(hp.stdout.strip(), "HTTPS:200:redirect-stripped-gzip-ok")
+        self.assertEqual(hp_head.stdout.strip(), "HEAD303:200:0:HEAD")
 
         # Part C: Real live `openssl s_server -tls1_3 -www` CLI subprocess oracle!
         probe = socket.socket()

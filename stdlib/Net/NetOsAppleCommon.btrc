@@ -1,0 +1,60 @@
+//! NetOsAppleCommon: native Apple Security.framework `SecTrust` TLS certificate verifier (`macos`, `ios`, `ipados`).
+
+import Library.Crypto.Errors;
+import Library.Crypto.X509;
+import Library.Net.RawAppleTrust;
+import Library.Net.TlsKeySchedule;
+import Library.Net.TlsWireTable;
+
+/// Native Apple `Security.framework` certificate verifier (`SecTrustCreateWithCertificates` + `SecTrustEvaluateWithError`).
+/// Evaluates certificate chains against the OS Keychain trust store (including enterprise/admin roots on macOS and system roots on iOS/iPadOS).
+public class AppleSecTrustVerifier implements ICertificateVerifier {
+	public AppleSecTrustVerifier() {}
+
+	/// Verifies `certChainDer` (`[0]` = leaf) using Apple `SecPolicyCreateSSL` and `SecTrustEvaluateWithError`.
+	public X509Certificate verifyPeerChain(Vector<MemoryRange<u8>> certChainDer, string serverName, i64? nowUnixSeconds = null, bool requireServerAuth = true, bool requireClientAuth = false) {
+		if (certChainDer.isEmpty) {
+			throw TlsCertificateError("peer sent empty certificate chain", X509VerifyStatus.EmptyChain, TlsAlertDescription.CertificateRequired);
+		}
+		X509Certificate leaf = X509Certificate.parseDer(certChainDer[0]);
+		SecRef? certArr = NSMutableArray_arrayWithCapacity(u64(certChainDer.length));
+		if (certArr == null) {
+			throw TlsCertificateError("failed to allocate Apple certificate array", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.InternalError);
+		}
+		for der in certChainDer {
+			SecRef? cfData = CFDataCreate(null, der);
+			if (cfData == null) {
+				throw TlsCertificateError("failed to wrap DER certificate as CFData", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.BadCertificate);
+			}
+			SecRef? secCert = SecCertificateCreateWithData(null, cfData);
+			if (secCert == null) {
+				throw TlsCertificateError("Apple Security rejected malformed DER certificate", X509VerifyStatus.MalformedCertificate, TlsAlertDescription.BadCertificate);
+			}
+			NSMutableArray_addObject(certArr, secCert);
+		}
+		SecRef? hostCf = serverName.isEmpty ? null : CFStringCreateWithCString(null, serverName, kCFStringEncodingUTF8());
+		SecRef? policy = SecPolicyCreateSSL(requireServerAuth && !requireClientAuth, hostCf);
+		if (policy == null) {
+			throw TlsCertificateError("failed to create Apple SSL trust policy", X509VerifyStatus.UntrustedRoot, TlsAlertDescription.InternalError);
+		}
+		SecRef? trust = null;
+		try {
+			trust = SecTrustCreateWithCertificates(certArr, policy);
+		} catch (PlatformError e) {
+			throw TlsCertificateError(f"SecTrustCreateWithCertificates failed: {e.message()}", X509VerifyStatus.UntrustedRoot, TlsAlertDescription.BadCertificate);
+		}
+		if (trust == null) {
+			throw TlsCertificateError("SecTrustCreateWithCertificates returned null", X509VerifyStatus.UntrustedRoot, TlsAlertDescription.BadCertificate);
+		}
+		var (trusted, _) = SecTrustEvaluateWithError(trust);
+		if (!trusted) {
+			throw TlsCertificateError("Apple Security SecTrust evaluation rejected certificate chain", X509VerifyStatus.UntrustedRoot, TlsAlertDescription.UnknownCa);
+		}
+		return leaf;
+	}
+}
+
+/// Returns the default Apple `Security.framework` verifier (`AppleSecTrustVerifier`).
+ICertificateVerifier? appleDefaultCertVerifier() {
+	return AppleSecTrustVerifier();
+}

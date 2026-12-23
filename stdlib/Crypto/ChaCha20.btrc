@@ -9,6 +9,13 @@ const u32 CHACHA_C0 = 0x61707865;
 const u32 CHACHA_C1 = 0x3320646e;
 const u32 CHACHA_C2 = 0x79622d32;
 const u32 CHACHA_C3 = 0x6b206574;
+const i64 CHACHA_KEY_BYTES = 32;
+const i64 CHACHA_NONCE_BYTES = 12;
+const i64 CHACHA_TAG_BYTES = 16;
+const i64 CHACHA_BLOCK_BYTES = 64;
+const i64 CHACHA_STATE_WORDS = 16;
+const i64 CHACHA_MAX_PLAINTEXT_BYTES = 274877906880;
+const i64 XCHACHA_NONCE_BYTES = 24;
 
 /// RFC 8439 ChaCha20 stream cipher and HChaCha20 subkey derivation.
 public class ChaCha20 {
@@ -188,14 +195,14 @@ public class ChaCha20Poly1305Scratch {
 
 	/// Allocates a reusable ChaCha20-Poly1305 scratch workspace.
 	public ChaCha20Poly1305Scratch() {
-		self.init = MemoryRange.allocate<u32>(16);
-		self.work = MemoryRange.allocate<u32>(16);
-		self.ks = MemoryRange.allocate<u8>(64);
-		self.block0 = MemoryRange.allocate<u8>(64);
-		self.zeros = MemoryRange.allocate<u8>(16);
-		self.lens = MemoryRange.allocate<u8>(16);
-		self.expectedTag = MemoryRange.allocate<u8>(16);
-		self.poly = Poly1305(MemoryRange.allocate<u8>(32));
+		self.init = MemoryRange.allocate<u32>(CHACHA_STATE_WORDS);
+		self.work = MemoryRange.allocate<u32>(CHACHA_STATE_WORDS);
+		self.ks = MemoryRange.allocate<u8>(CHACHA_BLOCK_BYTES);
+		self.block0 = MemoryRange.allocate<u8>(CHACHA_BLOCK_BYTES);
+		self.zeros = MemoryRange.allocate<u8>(CHACHA_TAG_BYTES);
+		self.lens = MemoryRange.allocate<u8>(CHACHA_TAG_BYTES);
+		self.expectedTag = MemoryRange.allocate<u8>(CHACHA_TAG_BYTES);
+		self.poly = Poly1305(MemoryRange.allocate<u8>(CHACHA_KEY_BYTES));
 		self.wipeFence = Atomic<u64>(0);
 	}
 
@@ -203,7 +210,7 @@ public class ChaCha20Poly1305Scratch {
 		self.wipe();
 	}
 
-	/// Wipes all scratch buffers with a sequentially consistent memory fence.
+	/// Wipes all scratch buffers and Poly1305 key state with a sequentially consistent memory fence.
 	@noThrow public void wipe() {
 		ConstantTime.wipeU32WithFence(self.init, self.wipeFence);
 		ConstantTime.wipeU32WithFence(self.work, self.wipeFence);
@@ -211,6 +218,7 @@ public class ChaCha20Poly1305Scratch {
 		ConstantTime.wipeWithFence(self.block0, self.wipeFence);
 		ConstantTime.wipeWithFence(self.lens, self.wipeFence);
 		ConstantTime.wipeWithFence(self.expectedTag, self.wipeFence);
+		self.poly.wipe();
 	}
 }
 
@@ -219,18 +227,18 @@ public class ChaCha20Poly1305 {
 	private static void computeTagWithScratch(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertext, MemoryRange<u8> aad, MemoryRange<u8> tagOut, ChaCha20Poly1305Scratch sc) {
 		ChaCha20.initState(sc.init, key, 0, nonce);
 		ChaCha20.blockWithScratch(sc.init, sc.work, 0, sc.block0);
-		sc.poly.reset(sc.block0.slice(0, 32));
-		sc.block0.fill(0);
+		sc.poly.reset(sc.block0.slice(0, CHACHA_KEY_BYTES));
+		ConstantTime.wipe(sc.block0);
 		if (aad.length > 0) {
 			sc.poly.update(aad);
-			i64 padAad = (16 - (aad.length & 15)) & 15;
+			i64 padAad = (CHACHA_TAG_BYTES - (aad.length & (CHACHA_TAG_BYTES - 1))) & (CHACHA_TAG_BYTES - 1);
 			if (padAad > 0) {
 				sc.poly.update(sc.zeros.slice(0, padAad));
 			}
 		}
 		if (ciphertext.length > 0) {
 			sc.poly.update(ciphertext);
-			i64 padCt = (16 - (ciphertext.length & 15)) & 15;
+			i64 padCt = (CHACHA_TAG_BYTES - (ciphertext.length & (CHACHA_TAG_BYTES - 1))) & (CHACHA_TAG_BYTES - 1);
 			if (padCt > 0) {
 				sc.poly.update(sc.zeros.slice(0, padCt));
 			}
@@ -243,48 +251,49 @@ public class ChaCha20Poly1305 {
 
 	/// Zero-allocation ChaCha20-Poly1305 encryption into `out` (`out.length >= plaintext.length + 16`) using preallocated `scratch`.
 	public static void sealIntoWithScratch(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> plaintext, MemoryRange<u8> aad, MemoryRange<u8> out, ChaCha20Poly1305Scratch scratch) {
-		if (key.length != 32) {
+		if (key.length != CHACHA_KEY_BYTES) {
 			throw InvalidKeyError("ChaCha20Poly1305 key must be 32 bytes");
 		}
-		if (nonce.length != 12) {
+		if (nonce.length != CHACHA_NONCE_BYTES) {
 			throw InvalidKeyError("ChaCha20Poly1305 nonce must be 12 bytes");
 		}
-		if (plaintext.length > 274877906880) {
+		if (plaintext.length > CHACHA_MAX_PLAINTEXT_BYTES) {
 			throw InvalidArgumentError("ChaCha20Poly1305 plaintext exceeds RFC 8439 counter limit");
 		}
-		if (out.length < plaintext.length + 16) {
+		if (out.length < plaintext.length + CHACHA_TAG_BYTES) {
 			throw InvalidArgumentError("ChaCha20Poly1305 output buffer too small");
 		}
 		MemoryRange<u8> ctSlice = out.slice(0, plaintext.length);
-		MemoryRange<u8> tagSlice = out.slice(plaintext.length, 16);
+		MemoryRange<u8> tagSlice = out.slice(plaintext.length, CHACHA_TAG_BYTES);
 		ChaCha20.xorWithScratch(key, 1, nonce, plaintext, ctSlice, scratch.init, scratch.work, scratch.ks);
 		ChaCha20Poly1305.computeTagWithScratch(key, nonce, ctSlice, aad, tagSlice, scratch);
 	}
 
 	/// Zero-allocation ChaCha20-Poly1305 verification and decryption into `out` (`out.length >= ciphertextAndTag.length - 16`).
 	public static void openIntoWithScratch(MemoryRange<u8> key, MemoryRange<u8> nonce, MemoryRange<u8> ciphertextAndTag, MemoryRange<u8> aad, MemoryRange<u8> out, ChaCha20Poly1305Scratch scratch) {
-		if (key.length != 32) {
+		if (key.length != CHACHA_KEY_BYTES) {
 			throw InvalidKeyError("ChaCha20Poly1305 key must be 32 bytes");
 		}
-		if (nonce.length != 12) {
+		if (nonce.length != CHACHA_NONCE_BYTES) {
 			throw InvalidKeyError("ChaCha20Poly1305 nonce must be 12 bytes");
 		}
-		if (ciphertextAndTag.length < 16) {
+		if (ciphertextAndTag.length < CHACHA_TAG_BYTES) {
 			throw AuthenticationError("ciphertext shorter than 16-byte Poly1305 tag");
 		}
-		i64 ctLen = ciphertextAndTag.length - 16;
-		if (ctLen > 274877906880) {
+		i64 ctLen = ciphertextAndTag.length - CHACHA_TAG_BYTES;
+		if (ctLen > CHACHA_MAX_PLAINTEXT_BYTES) {
 			throw InvalidArgumentError("ChaCha20Poly1305 ciphertext exceeds RFC 8439 counter limit");
 		}
 		if (out.length < ctLen) {
 			throw InvalidArgumentError("ChaCha20Poly1305 plaintext buffer too small");
 		}
 		MemoryRange<u8> ctSlice = ciphertextAndTag.slice(0, ctLen);
-		MemoryRange<u8> givenTag = ciphertextAndTag.slice(ctLen, 16);
+		MemoryRange<u8> givenTag = ciphertextAndTag.slice(ctLen, CHACHA_TAG_BYTES);
 		ChaCha20Poly1305.computeTagWithScratch(key, nonce, ctSlice, aad, scratch.expectedTag, scratch);
 		bool ok = ConstantTime.equals(scratch.expectedTag, givenTag);
-		scratch.expectedTag.fill(0);
+		ConstantTime.wipe(scratch.expectedTag);
 		if (!ok) {
+			scratch.wipe();
 			ConstantTime.wipe(out.slice(0, ctLen));
 			throw AuthenticationError("ChaCha20Poly1305 tag verification failed");
 		}

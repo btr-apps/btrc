@@ -143,19 +143,32 @@ public class AESGCM {
 		return p;
 	}
 
+	/// Branchless constant-time GF(2^8) squaring (`x^2 mod 0x11B`) via linear bit basis with zero lookup tables.
+	@inline @realtime static u8 gf256Sq(u8 x) {
+		u8 r = (0 - (x & 1)) & 0x01;
+		r ^= (0 - ((x >> 1) & 1)) & 0x04;
+		r ^= (0 - ((x >> 2) & 1)) & 0x10;
+		r ^= (0 - ((x >> 3) & 1)) & 0x40;
+		r ^= (0 - ((x >> 4) & 1)) & 0x1B;
+		r ^= (0 - ((x >> 5) & 1)) & 0x6C;
+		r ^= (0 - ((x >> 6) & 1)) & 0xAB;
+		r ^= (0 - ((x >> 7) & 1)) & 0x9A;
+		return r;
+	}
+
 	/// Branchless GF(2^8) multiplicative inverse via `x^254` squaring/multiply chain (`0 -> 0`).
 	@realtime static u8 gf256Inv(u8 x) {
-		u8 x2 = AESGCM.gf256Mul(x, x);
+		u8 x2 = AESGCM.gf256Sq(x);
 		u8 x3 = AESGCM.gf256Mul(x2, x);
-		u8 x6 = AESGCM.gf256Mul(x3, x3);
-		u8 x12 = AESGCM.gf256Mul(x6, x6);
+		u8 x6 = AESGCM.gf256Sq(x3);
+		u8 x12 = AESGCM.gf256Sq(x6);
 		u8 x15 = AESGCM.gf256Mul(x12, x3);
-		u8 x30 = AESGCM.gf256Mul(x15, x15);
-		u8 x60 = AESGCM.gf256Mul(x30, x30);
-		u8 x120 = AESGCM.gf256Mul(x60, x60);
+		u8 x30 = AESGCM.gf256Sq(x15);
+		u8 x60 = AESGCM.gf256Sq(x30);
+		u8 x120 = AESGCM.gf256Sq(x60);
 		u8 x126 = AESGCM.gf256Mul(x120, x6);
 		u8 x127 = AESGCM.gf256Mul(x126, x);
-		return AESGCM.gf256Mul(x127, x127);
+		return AESGCM.gf256Sq(x127);
 	}
 
 	/// Branchless FIPS 197 AES SubBytes S-box: GF(2^8) inversion followed by the affine transform.
@@ -381,6 +394,7 @@ public class AESGCM {
 		MemoryRange<u8> givenTag = ciphertextAndTag.slice(ctLen, AESGCM_TAG_BYTES);
 		AESGCM.computeTagWithScratch(key, scratch.j0, aad, ctSlice, scratch.expectedTag, scratch);
 		if (!ConstantTime.equals(scratch.expectedTag, givenTag)) {
+			scratch.wipe();
 			ConstantTime.wipe(out.slice(0, ctLen));
 			throw AuthenticationError("AES-GCM tag verification failed");
 		}

@@ -4,6 +4,7 @@ import Library.Core.Bytes.{Ascii, Bytes};
 import Library.Core.Math.Random;
 import Library.Net.DnsPackets;
 import Library.Net.IpAddr;
+import Library.Net.NetOsHooks;
 import Library.Net.Socket;
 import Library.Net.Udp;
 import Library.System.Clock;
@@ -257,7 +258,7 @@ public class Dns {
 		return null;
 	}
 
-	/// Resolves `host` into IPv4 addresses (numeric literal, `/etc/hosts`, `localhost`, then sender-verified DNS UDP).
+	/// Resolves `host` into IPv4 addresses (numeric literal, OS resolver on macOS, `/etc/hosts`, `localhost`, then sender-verified DNS UDP).
 	public static Vector<IPv4Addr> resolveIPv4(string host) {
 		Vector<IPv4Addr> out = Vector<IPv4Addr>();
 		string clean = host.trim();
@@ -267,6 +268,16 @@ public class Dns {
 		IPv4Addr? direct = IPv4Addr.tryParse(clean);
 		if (direct != null) {
 			out.push(direct);
+			return out;
+		}
+		Vector<string> osHits = osResolveHostIps(clean);
+		for hit in osHits {
+			IPv4Addr? ip = IPv4Addr.tryParse(hit);
+			if (ip != null) {
+				out.push(ip);
+			}
+		}
+		if (out.length > 0) {
 			return out;
 		}
 		if (File.exists("/etc/hosts")) {
@@ -312,7 +323,7 @@ public class Dns {
 		return out;
 	}
 
-	/// Resolves `host` into IPv6 addresses (numeric literal, `/etc/hosts`, `localhost`, then sender-verified DNS `AAAA`).
+	/// Resolves `host` into IPv6 addresses (numeric literal, OS resolver on macOS, `/etc/hosts`, `localhost`, then sender-verified DNS `AAAA`).
 	public static Vector<IPv6Addr> resolveIPv6(string host) {
 		Vector<IPv6Addr> out = Vector<IPv6Addr>();
 		string clean = host.trim();
@@ -325,6 +336,16 @@ public class Dns {
 		IPv6Addr? direct = IPv6Addr.tryParse(clean);
 		if (direct != null) {
 			out.push(direct);
+			return out;
+		}
+		Vector<string> osHits = osResolveHostIps(clean);
+		for hit in osHits {
+			IPv6Addr? ip = IPv6Addr.tryParse(hit);
+			if (ip != null) {
+				out.push(ip);
+			}
+		}
+		if (out.length > 0) {
 			return out;
 		}
 		if (File.exists("/etc/hosts")) {

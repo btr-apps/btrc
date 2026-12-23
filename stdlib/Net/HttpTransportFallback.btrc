@@ -1,6 +1,5 @@
 //! HttpTransportFallback: non-POSIX HTTP/HTTPS socket fallback stub.
 
-import Library.Crypto.X509Key;
 import Library.Net.Http;
 import Library.Net.HttpFraming;
 
@@ -8,7 +7,8 @@ import Library.Net.HttpFraming;
 public class FallbackHttpTransportSession {
 	public FallbackHttpTransportSession() {}
 
-	public HttpResponse exchange(string scheme, string host, u16 port, HttpMethod method, MemoryRange<u8> wireRequest, Vector<MemoryRange<u8>>? pinnedRootsDer, bool verifyCertificates, i64? verificationTimeUnix, Vector<string> alpnProtocols, bool requestOcspStapling, Vector<MemoryRange<u8>>? clientCertChainDer, X509PrivateKey? clientPrivateKey, i32 connectTimeoutMs, i32 readTimeoutMs, i32 writeTimeoutMs, HttpLimits limits) {
-		throw StateError(f"HTTP/HTTPS socket transport for '{scheme}' is not supported on this platform");
+	/// Throws `StateError` on targets lacking native TCP/TLS sockets; use `HttpClient.sendOverTransport` with an `ITransport`.
+	public HttpResponse exchange(string scheme, string host, u16 port, HttpMethod method, MemoryRange<u8> wireRequest, HttpClientConfig config, bool stripClientAuth = false) {
+		throw StateError(f"HttpClient socket transport for '{scheme}://{host}:{port}' is unavailable on this target; use sendOverTransport");
 	}
 }

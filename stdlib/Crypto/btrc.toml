@@ -26,11 +26,6 @@ module = "Library.Crypto.SchemeTable"
 schema = ["tables/oid_schemes.btrd"]
 template = "tables/oid_schemes_emit.btrd"
 
-[[generate]]
-module = "Library.Crypto.X509OidTable"
-schema = ["tables/x509_oids.btrd"]
-template = "tables/x509_oids_emit.btrd"
-
 [[native.bindings]]
 module = "Library.Crypto.RawRandomApple"
 os = ["macos", "ios", "ipados"]

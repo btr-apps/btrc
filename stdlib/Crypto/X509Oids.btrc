@@ -1,0 +1,118 @@
+//! X509Oids: canonical RFC 4055 / 5280 / 5758 / 8410 ASN.1 Object Identifier string accessors.
+
+/// Canonical RFC 4055 / 5280 / 5758 / 8410 ASN.1 OID string constants.
+public class X509Oids {
+	/// X.500 `commonName` (`2.5.4.3`).
+	@inline public static string commonName() {
+		return "2.5.4.3";
+	}
+
+	/// Digest algorithm `id-sha256` (`2.16.840.1.101.3.4.2.1`).
+	@inline public static string sha256() {
+		return "2.16.840.1.101.3.4.2.1";
+	}
+	/// Digest algorithm `id-sha384` (`2.16.840.1.101.3.4.2.2`).
+	@inline public static string sha384() {
+		return "2.16.840.1.101.3.4.2.2";
+	}
+	/// Digest algorithm `id-sha512` (`2.16.840.1.101.3.4.2.3`).
+	@inline public static string sha512() {
+		return "2.16.840.1.101.3.4.2.3";
+	}
+
+	/// Public key / PKCS#8 `rsaEncryption` (`1.2.840.113549.1.1.1`).
+	@inline public static string rsaEncryption() {
+		return "1.2.840.113549.1.1.1";
+	}
+	/// Mask generation function `id-mgf1` (`1.2.840.113549.1.1.8`).
+	@inline public static string mgf1() {
+		return "1.2.840.113549.1.1.8";
+	}
+	/// Signature / SPKI `id-RSASSA-PSS` (`1.2.840.113549.1.1.10`).
+	@inline public static string rsaSsaPss() {
+		return "1.2.840.113549.1.1.10";
+	}
+	/// Signature `sha256WithRSAEncryption` (`1.2.840.113549.1.1.11`).
+	@inline public static string sha256WithRsa() {
+		return "1.2.840.113549.1.1.11";
+	}
+	/// Signature `sha384WithRSAEncryption` (`1.2.840.113549.1.1.12`).
+	@inline public static string sha384WithRsa() {
+		return "1.2.840.113549.1.1.12";
+	}
+	/// Signature `sha512WithRSAEncryption` (`1.2.840.113549.1.1.13`).
+	@inline public static string sha512WithRsa() {
+		return "1.2.840.113549.1.1.13";
+	}
+
+	/// Public key / PKCS#8 `id-ecPublicKey` (`1.2.840.10045.2.1`).
+	@inline public static string ecPublicKey() {
+		return "1.2.840.10045.2.1";
+	}
+	/// Named curve `prime256v1` / `secp256r1` (`1.2.840.10045.3.1.7`).
+	@inline public static string prime256v1() {
+		return "1.2.840.10045.3.1.7";
+	}
+	/// Named curve `secp384r1` (`1.3.132.0.34`).
+	@inline public static string secp384r1() {
+		return "1.3.132.0.34";
+	}
+	/// Signature `ecdsa-with-SHA256` (`1.2.840.10045.4.3.2`).
+	@inline public static string ecdsaWithSha256() {
+		return "1.2.840.10045.4.3.2";
+	}
+	/// Signature `ecdsa-with-SHA384` (`1.2.840.10045.4.3.3`).
+	@inline public static string ecdsaWithSha384() {
+		return "1.2.840.10045.4.3.3";
+	}
+	/// Signature `ecdsa-with-SHA512` (`1.2.840.10045.4.3.4`).
+	@inline public static string ecdsaWithSha512() {
+		return "1.2.840.10045.4.3.4";
+	}
+	/// Public key & signature `id-Ed25519` (`1.3.101.112`).
+	@inline public static string ed25519() {
+		return "1.3.101.112";
+	}
+
+	/// Extension `id-ce-subjectKeyIdentifier` (`2.5.29.14`).
+	@inline public static string extSubjectKeyId() {
+		return "2.5.29.14";
+	}
+	/// Extension `id-ce-keyUsage` (`2.5.29.15`).
+	@inline public static string extKeyUsage() {
+		return "2.5.29.15";
+	}
+	/// Extension `id-ce-subjectAltName` (`2.5.29.17`).
+	@inline public static string extSubjectAltName() {
+		return "2.5.29.17";
+	}
+	/// Extension `id-ce-basicConstraints` (`2.5.29.19`).
+	@inline public static string extBasicConstraints() {
+		return "2.5.29.19";
+	}
+	/// Extension `id-ce-nameConstraints` (`2.5.29.30`).
+	@inline public static string extNameConstraints() {
+		return "2.5.29.30";
+	}
+	/// Extension `id-ce-authorityKeyIdentifier` (`2.5.29.35`).
+	@inline public static string extAuthorityKeyId() {
+		return "2.5.29.35";
+	}
+	/// Extension `id-ce-extKeyUsage` (`2.5.29.37`).
+	@inline public static string extExtendedKeyUsage() {
+		return "2.5.29.37";
+	}
+
+	/// EKU `anyExtendedKeyUsage` (`2.5.29.37.0`).
+	@inline public static string ekuAny() {
+		return "2.5.29.37.0";
+	}
+	/// EKU `id-kp-serverAuth` (`1.3.6.1.5.5.7.3.1`).
+	@inline public static string ekuServerAuth() {
+		return "1.3.6.1.5.5.7.3.1";
+	}
+	/// EKU `id-kp-clientAuth` (`1.3.6.1.5.5.7.3.2`).
+	@inline public static string ekuClientAuth() {
+		return "1.3.6.1.5.5.7.3.2";
+	}
+}

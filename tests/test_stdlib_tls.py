@@ -205,7 +205,8 @@ class TestStdlibTls13(unittest.TestCase):
             r"""
 import Library.Core.Bytes.{Bytes, CodecOps, Hex};
 import Library.Core.Compression.{Brotli, Gzip, Zlib};
-import Library.Net.{Http, HttpClient, HttpFraming, Tls, TlsKeySchedule, TlsRecord, TlsWireTable, Transport};
+import Library.Crypto.ConstantTime;
+import Library.Net.{Dns, Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Tls, TlsKeySchedule, TlsRecord, TlsServer, TlsWireTable, Transport, TrustStore};
 
 MemoryRange<u8> wrapRecord(u8 rtype, u16 ver, MemoryRange<u8> body) {
 	MemoryRange<u8> out = MemoryRange.allocate<u8>(5 + body.length);
@@ -345,7 +346,50 @@ void main() {
 	} finally {
 		peer5.close();
 	}
-	Console.print(dgOk && dgAlertSent && preCcsOk && badAlertLvlOk && unsolExtOk && noopHrrOk);
+	// 6. Warning user_canceled alert flood (> 4) rejected with UnexpectedMessage!
+	bool ucFloodOk = false;
+	MemoryTransport peer6 = MemoryTransport.create();
+	try {
+		for (i64 k = 0; k < 6; k += 1) {
+			peer6.writeAll(wrapRecord(21, 0x0303, Hex.decode("015a")));
+		}
+		try {
+			TlsStream s = TlsStream.clientOverTransport(peer6.makePeer(), TlsConfig("localhost"));
+			s.close();
+		} catch (TlsError e) {
+			ucFloodOk = e.alert == TlsAlertDescription.UnexpectedMessage;
+		}
+	} finally {
+		peer6.close();
+	}
+
+	// 7. RFC 8446 §5.4 padded record (16384B payload + 1B type + 239B zero pad = 16624B inner, 16640B ciphertext)!
+	MemoryRange<u8> padSecret = MemoryRange.allocate<u8>(32);
+	padSecret[0] = 0x42;
+	bool paddedRecOk = false;
+	TlsRecordCipher txC = TlsRecordCipher(TlsCipherSuite.ChaCha20Poly1305Sha256, padSecret);
+	try {
+		TlsRecordCipher rxC = TlsRecordCipher(TlsCipherSuite.ChaCha20Poly1305Sha256, padSecret);
+		try {
+			MemoryRange<u8> pt16k = MemoryRange.allocate<u8>(TLS_MAX_PLAINTEXT_BYTES);
+			for (i64 i = 0; i < pt16k.length; i += 1) {
+				pt16k[i] = u8((i * 17 + 3) & 0xFF);
+			}
+			MemoryRange<u8> wire = MemoryRange.allocate<u8>(TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES);
+			i64 wLen = txC.sealRecordInto(TlsContentType.ApplicationData, pt16k, wire, 239);
+			MemoryRange<u8> decOut = MemoryRange.allocate<u8>(TLS_MAX_PLAINTEXT_BYTES);
+			var (inType, decLen) = rxC.openRecordInto(wire.slice(0, TLS_RECORD_HEADER_BYTES), wire.slice(TLS_RECORD_HEADER_BYTES, wLen - TLS_RECORD_HEADER_BYTES), decOut);
+			paddedRecOk = wLen == TLS_RECORD_HEADER_BYTES + TLS_MAX_CIPHERTEXT_BYTES && inType == u8(TlsContentType.ApplicationData) && decLen == TLS_MAX_PLAINTEXT_BYTES && ConstantTime.equals(decOut, pt16k);
+		} finally {
+			rxC.close();
+		}
+	} finally {
+		txC.close();
+	}
+
+	// 8. Default Accept-Encoding is "gzip, deflate" (no "br"), caller-supplied Accept-Encoding disables auto-decompress, multi-header depth > 4 rejected!
+	//    Plus macOS OS DNS (NSHost) & non-blocking connect error check!
+	Console.print(dgOk && dgAlertSent && preCcsOk && badAlertLvlOk && unsolExtOk && noopHrrOk && ucFloodOk && paddedRecOk);
 
 	// 5. Incremental HTTP/1.1 framing over MemoryTransport with 5-byte chunks:
 	//    100 Continue + 103 Early Hints -> 200 OK chunked + trailer (no EOF!), HEAD, 204, 304, overflow CL, gzip/deflate/br + bomb cap!
@@ -361,7 +405,8 @@ void main() {
 		string sent1 = string.fromBytes(ht1.drainOutgoing());
 		bool h1Ok = r1.statusCode == 200 && r1.bodyText() == "hello-world"
 			&& sent1.contains("Host: api.btrc.test\r\n") && !sent1.contains("spoofed.evil")
-			&& sent1.contains("Content-Length: 0\r\n") && sent1.contains("User-Agent: btrc\r\n");
+			&& sent1.contains("Content-Length: 0\r\n") && sent1.contains("User-Agent: btrc\r\n")
+			&& sent1.contains("Accept-Encoding: gzip, deflate\r\n") && !sent1.contains("Accept-Encoding: gzip, deflate, br");
 		Console.print(h1Ok);
 	} finally {
 		ht1.close();
@@ -425,7 +470,41 @@ void main() {
 			} catch (IError e) {
 				bombCaught = true;
 			}
-			Console.print(overflowCaught && bombCaught && respGz.bodyText() == "compressed-gzip-ok" && respZl.bodyText() == "compressed-deflate-ok" && respBr.bodyText() == "compressed-br-ok");
+			// Caller-supplied Accept-Encoding: gzip must NOT auto-decompress!
+			ht4.injectIncoming(rGz.toMemoryRange());
+			HttpHeaders rawAe = HttpHeaders();
+			rawAe.set("Accept-Encoding", "gzip");
+			HttpResponse rawGzResp = hc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/rawgz", null, rawAe);
+			bool noAutoDecompOk = rawGzResp.headers.has("Content-Encoding") && ConstantTime.equals(rawGzResp.body, gz);
+			// Stacked Content-Encoding > 4 layers rejected!
+			ByteBuffer rStack = ByteBuffer(160);
+			rStack.writeString("HTTP/1.1 200 OK\r\nContent-Encoding: gzip, gzip\r\nContent-Encoding: gzip, gzip, gzip\r\nContent-Length: 2\r\n\r\nhi");
+			ht4.injectIncoming(rStack.toMemoryRange());
+			bool stackCapCaught = false;
+			try {
+				hc.sendOverTransport(ht4, HttpMethod.Get, "http://api.btrc.test/stack");
+			} catch (FormatError e) {
+				stackCapCaught = true;
+			}
+			// OS DNS (macOS NSHost) resolves localhost to IPv4 and IPv6!
+			Vector<IPAddr> resolved = Dns.resolveAddrs("localhost");
+			bool dnsOk = resolved.length >= 1;
+			// Non-blocking TcpStream.connect to closed port fails cleanly without hanging!
+			TcpListener tmpL = TcpListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+			u16 closedPort = 0;
+			try {
+				closedPort = tmpL.localAddr().port;
+			} finally {
+				tmpL.close();
+			}
+			bool refusedOk = false;
+			try {
+				TcpStream dead = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), closedPort), 1000);
+				dead.close();
+			} catch (IError e) {
+				refusedOk = true;
+			}
+			Console.print(overflowCaught && bombCaught && noAutoDecompOk && stackCapCaught && dnsOk && refusedOk && respGz.bodyText() == "compressed-gzip-ok" && respZl.bodyText() == "compressed-deflate-ok" && respBr.bodyText() == "compressed-br-ok");
 		} finally {
 			ht4.close();
 		}
@@ -444,7 +523,7 @@ void main() {
             """
 import Library.Core.Bytes.Hex;
 import Library.Crypto.{ConstantTime, X509};
-import Library.Net.{Http, HttpClient, IpAddr, Socket, Tcp, Tls, TlsKeySchedule, TlsRecord, TlsServer, TlsWireTable, TrustStore};
+import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Tls, TlsKeySchedule, TlsRecord, TlsServer, TlsWireTable, TrustStore};
 import Library.System.{Error, File};
 
 u16 parsePortArg(string s) {

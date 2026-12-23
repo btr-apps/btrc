@@ -51,7 +51,7 @@ public class TlsServerConfig {
 		}
 		self.certChainDer = certChainDer;
 		self.privateKey = privateKey;
-		self.cipherSuites = [TlsCipherSuite.Aes128GcmSha256, TlsCipherSuite.Aes256GcmSha384, TlsCipherSuite.ChaCha20Poly1305Sha256];
+		self.cipherSuites = [TlsCipherSuite.ChaCha20Poly1305Sha256, TlsCipherSuite.Aes128GcmSha256, TlsCipherSuite.Aes256GcmSha384];
 		self.supportedGroups = [TlsNamedGroup.X25519, TlsNamedGroup.Secp256r1, TlsNamedGroup.Secp384r1];
 		self.alpnProtocols = Vector<string>();
 	}
@@ -125,7 +125,7 @@ public class TlsServer {
 
 	/// Runs an RFC 8446 TLS 1.3 server handshake over any `ITransport` (`TcpStream`, `MemoryTransport`, etc.).
 	public static TlsStream handshakeOverTransport(@closes ITransport transport, TlsServerConfig config) {
-		TlsStream? holder = TlsStream(transport);
+		TlsStream? holder = TlsStream(transport, true);
 		try {
 			if (holder == null) {
 				throw TlsError("failed to allocate TlsStream", TlsAlertDescription.InternalError);
@@ -206,6 +206,9 @@ public class TlsServer {
 	}
 
 	private static void runServerHandshake(TlsRecordEngine stream, TlsServerConfig config) {
+		if (config.requireClientCert && config.clientTrustStore == null) {
+			throw TlsError("TlsServerConfig requireClientCert requires an explicit clientTrustStore", TlsAlertDescription.InternalError);
+		}
 		TlsTranscript transcript = TlsTranscript();
 		var (chType, chFull, chBody) = stream.readNextHandshakeMessage();
 		if (chType != u8(TlsHandshakeType.ClientHello)) {
@@ -268,10 +271,21 @@ public class TlsServer {
 			if (gotCookie == null || !ConstantTime.equals(gotCookie, hrrCookie)) {
 				throw TlsError("missing or invalid cookie in second ClientHello", TlsAlertDescription.IllegalParameter);
 			}
+			if (ch2.keyShares.length != 1) {
+				throw TlsError("second ClientHello after HRR must contain exactly 1 key_share", TlsAlertDescription.IllegalParameter);
+			}
 			clientShare = TlsServer.findShare(ch2.keyShares, chosenGroup);
 			if (clientShare == null) {
 				throw TlsError("second ClientHello missing requested key_share group", TlsAlertDescription.IllegalParameter);
 			}
+			if (TlsServer.selectAlpn(config, ch2.alpnProtocols) != chosenAlpn) {
+				throw TlsError("second ClientHello after HRR changed ALPN selection", TlsAlertDescription.IllegalParameter);
+			}
+			TlsSignatureScheme? sig2 = TlsStream.selectSigningScheme(config.privateKey, ch2.sigSchemes);
+			if (sig2 == null) {
+				throw TlsError("second ClientHello after HRR dropped compatible signature schemes", TlsAlertDescription.IllegalParameter);
+			}
+			sigScheme = sig2;
 			transcript.update(ch2Full);
 			ch = ch2;
 		}
@@ -349,7 +363,10 @@ public class TlsServer {
 									throw TlsError("client failed to provide required mTLS certificate", TlsAlertDescription.CertificateRequired);
 								}
 							} else {
-								TrustStore cStore = config.clientTrustStore || TrustStore.system();
+								TrustStore? cStore = config.clientTrustStore;
+								if (cStore == null) {
+									throw TlsError("client certificate provided without configured clientTrustStore", TlsAlertDescription.InternalError);
+								}
 								clientCert = cStore.verifyPeerChain(cliCertMsg.certsDer, "", config.verificationTimeUnix, false, true);
 								MemoryRange<u8> preCliCvHash = transcript.currentHash(hashAlgo);
 								var (ccvType, ccvFull, ccvBody) = stream.readNextHandshakeMessage();

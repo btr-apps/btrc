@@ -161,6 +161,41 @@ def _generate_x509_pki(ossl: str, d: Path) -> dict[str, Path]:
     # 9. OpenSSL TRUSTED CERTIFICATE with explicit serverAuth distrust (`-addreject serverAuth`)
     distrusted_root = d / "distrusted_root.pem"
     _run_ossl(ossl, d, "x509", "-in", str(root_ec), "-trustout", "-addreject", "serverAuth", "-out", str(distrusted_root))
+    distrusted_leaf = d / "distrusted_leaf.pem"
+    _run_ossl(ossl, d, "x509", "-in", str(leaf_ec), "-trustout", "-addreject", "serverAuth", "-out", str(distrusted_leaf))
+
+    # 9b. NameConstraints with email+DNS permitted (like Hellenic RootCA 2011) + wildcard-excluded NC + trailing-dot NC
+    nc_mixed_k, nc_mixed_csr, nc_mixed_ca = d / "nc_mix.key", d / "nc_mix.csr", d / "nc_mix.pem"
+    nc_mixed_ext = wext("nc_mix", "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\nnameConstraints=critical,permitted;DNS:.edu,permitted;email:.edu,excluded;DNS:secret.mit.edu\n")
+    _run_ossl(ossl, d, "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(nc_mixed_k))
+    _run_ossl(ossl, d, "req", "-new", "-key", str(nc_mixed_k), "-subj", "/CN=Mixed NC CA", "-out", str(nc_mixed_csr))
+    sign(nc_mixed_csr, root_ec, root_ec_k, nc_mixed_ext, nc_mixed_ca)
+    nc_mix_ok = d / "nc_mix_ok.pem"
+    sign(leaf_ec_csr, nc_mixed_ca, nc_mixed_k, wext("nc_mix_ok", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:www.mit.edu\n"), nc_mix_ok)
+    nc_mix_wc = d / "nc_mix_wc.pem"
+    sign(leaf_ec_csr, nc_mixed_ca, nc_mixed_k, wext("nc_mix_wc", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:*.mit.edu\n"), nc_mix_wc)
+    nc_mix_dot = d / "nc_mix_dot.pem"
+    sign(leaf_ec_csr, nc_mixed_ca, nc_mixed_k, wext("nc_mix_dot", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:secret.mit.edu.\n"), nc_mix_dot)
+    nc_mix_email = d / "nc_mix_email.pem"
+    sign(leaf_ec_csr, nc_mixed_ca, nc_mixed_k, wext("nc_mix_email", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:www.mit.edu,email:a@mit.edu\n"), nc_mix_email)
+
+    # 9c. Non-DNS SAN leaf (must NOT fall back to CN), Canonical DN delimiter-collision pair, and SHA-1 self-signed root + peer
+    email_only_leaf = d / "email_only.pem"
+    sign(leaf_ec_csr, int_ec, int_ec_k, wext("email_only", "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=email:ops@localhost\n"), email_only_leaf)
+    dn_a_csr, dn_a = d / "dn_a.csr", d / "dn_a.pem"
+    _run_ossl(ossl, d, "req", "-new", "-key", str(leaf_ec_k), "-subj", "/CN=foo/O=bar", "-out", str(dn_a_csr))
+    sign(dn_a_csr, root_ec, root_ec_k, leaf_ext, dn_a)
+    dn_b_csr, dn_b = d / "dn_b.csr", d / "dn_b.pem"
+    _run_ossl(ossl, d, "req", "-new", "-key", str(leaf_ec_k), "-subj", "/CN=foo\\/2.5.4.10=s:bar", "-out", str(dn_b_csr))
+    sign(dn_b_csr, root_ec, root_ec_k, leaf_ext, dn_b)
+    sha1_root_k, sha1_root = d / "sha1_root.key", d / "sha1_root.pem"
+    _run_ossl(ossl, d, "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", str(sha1_root_k))
+    _run_ossl(ossl, d, "req", "-x509", "-new", "-key", str(sha1_root_k), "-sha1", "-days", "365", "-subj", "/CN=Legacy SHA1 Root",
+              "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign", "-out", str(sha1_root))
+    sha1_child = d / "sha1_child.pem"
+    sign(leaf_ec_csr, sha1_root, sha1_root_k, leaf_ext, sha1_child, dig="-sha256")
+    sha1_bad_leaf = d / "sha1_bad_leaf.pem"
+    sign(leaf_ec_csr, sha1_root, sha1_root_k, leaf_ext, sha1_bad_leaf, dig="-sha1")
 
     # 10. Pathlen violation chain & SSL_CERT_DIR directory
     sub_k, sub_csr, sub_int = d / "sub.key", d / "sub.csr", d / "sub.pem"
@@ -185,7 +220,11 @@ def _generate_x509_pki(ossl: str, d: Path) -> dict[str, Path]:
         "crit_leaf": crit_leaf,
         "nc_ca": nc_ca, "nc_ok_leaf": nc_ok_leaf, "nc_bad_dns_leaf": nc_bad_dns_leaf, "nc_bad_ip_leaf": nc_bad_ip_leaf,
         "cli_int": cli_int, "srv_under_cli_int": srv_under_cli_int, "cli_leaf": cli_leaf,
-        "distrusted_root": distrusted_root, "deep_chain": deep_chain, "cert_dir": cert_dir,
+        "distrusted_root": distrusted_root, "distrusted_leaf": distrusted_leaf,
+        "nc_mixed_ca": nc_mixed_ca, "nc_mix_ok": nc_mix_ok, "nc_mix_wc": nc_mix_wc, "nc_mix_dot": nc_mix_dot, "nc_mix_email": nc_mix_email,
+        "email_only_leaf": email_only_leaf, "dn_a": dn_a, "dn_b": dn_b,
+        "sha1_root": sha1_root, "sha1_child": sha1_child, "sha1_bad_leaf": sha1_bad_leaf,
+        "deep_chain": deep_chain, "cert_dir": cert_dir,
     }
 
 
@@ -346,8 +385,8 @@ void main() {
             ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
             """
 import Library.Core.Bytes.{Bytes, Hex};
-import Library.Crypto.{Asn1, ConstantTime, Errors, X509, X509Chain, X509Key};
-import Library.Net.TrustStore;
+import Library.Crypto.{Asn1, ConstantTime, Digest, Errors, RSA, X509, X509Chain, X509Key, X509Name};
+import Library.Net.{TlsKeySchedule, TrustStore};
 import Library.System.{Clock, File};
 
 bool parseFails(string hexStr) {
@@ -456,19 +495,67 @@ void main() {
 		&& X509Chain.verify(deepChain, [rootEc], "localhost", now).status == X509VerifyStatus.PathLengthExceeded;
 	Console.print(neg1Ok && neg2Ok);
 
-	// 4. RSA-PSS params validation: omitted hash (SHA-1 default) rejected, MGF1 hash mismatch rejected
+	// 4. RSA-PSS params validation, RSA short-modulus/negative-salt safety, and non-contiguous CIDR mask rejection
 	bool pssOmittedSha1Rejected = false;
 	try {
-		// AlgorithmIdentifier { id-RSASSA-PSS, SEQUENCE {} }
 		parseX509SignatureAlgorithm(Asn1.parseExact(Hex.decode("300d06092a864886f70d01010a3000")));
 	} catch (FormatError e) {
 		pssOmittedSha1Rejected = true;
 	}
-	Console.print(pssOmittedSha1Rejected);
+	bool badMaskRejected = false;
+	try {
+		X509NameConstraints.validateContiguousCidrMask(Hex.decode("ff00ff00"));
+	} catch (FormatError e) {
+		badMaskRejected = true;
+	}
+	RSAPublicKey? rsaPub = leafRsaPss.publicKey.rsaKey;
+	bool rsaEdgeOk = rsaPub != null && !RSA.verifyPssWithHash(rsaPub, HashAlgorithm.SHA256, "m".toBytes(), MemoryRange.allocate<u8>(256), -2);
+	Console.print(pssOmittedSha1Rejected && badMaskRejected && rsaEdgeOk);
 
-	// 5. TrustStore.system() loads POSIX system bundle cleanly
+	// 5. Round-2 P0/Critical fixes: wildcard/trailing-dot/per-tag NameConstraints, canonical DN injectivity,
+	//    hasSanExtension no-CN-fallback, distrust overriding pinned leaf & duplicate root, SHA-1 root anchor vs SHA-1 peer, and ALL 123 macOS roots!
+	X509Certificate ncMixCa = X509Certificate.parsePem(File.readText(Runtime.arg(21)));
+	X509Certificate ncMixOk = X509Certificate.parsePem(File.readText(Runtime.arg(22)));
+	X509Certificate ncMixWc = X509Certificate.parsePem(File.readText(Runtime.arg(23)));
+	X509Certificate ncMixDot = X509Certificate.parsePem(File.readText(Runtime.arg(24)));
+	X509Certificate ncMixEmail = X509Certificate.parsePem(File.readText(Runtime.arg(25)));
+	X509Certificate emailOnlyLeaf = X509Certificate.parsePem(File.readText(Runtime.arg(26)));
+	X509Certificate dnA = X509Certificate.parsePem(File.readText(Runtime.arg(27)));
+	X509Certificate dnB = X509Certificate.parsePem(File.readText(Runtime.arg(28)));
+	X509Certificate sha1Root = X509Certificate.parsePem(File.readText(Runtime.arg(29)), true);
+	X509Certificate sha1Child = X509Certificate.parsePem(File.readText(Runtime.arg(30)));
+	X509Certificate distrustedLeaf = X509Certificate.parsePem(File.readText(Runtime.arg(31)));
+
+	bool sha1PeerRejected = false;
+	try {
+		X509Certificate.parsePem(File.readText(Runtime.arg(32)));
+	} catch (FormatError e) {
+		sha1PeerRejected = true;
+	}
+	bool r2NcOk = X509Chain.verify([ncMixOk, ncMixCa], [rootEc], "www.mit.edu", now).isValid
+		&& X509Chain.verify([ncMixWc, ncMixCa], [rootEc], "foo.mit.edu", now).status == X509VerifyStatus.NameConstraintsViolation
+		&& X509Chain.verify([ncMixDot, ncMixCa], [rootEc], "secret.mit.edu", now).status == X509VerifyStatus.NameConstraintsViolation
+		&& X509Chain.verify([ncMixEmail, ncMixCa], [rootEc], "www.mit.edu", now).status == X509VerifyStatus.NameConstraintsViolation;
+	bool r2DistrustAndDnOk = dnA.canonicalSubject != dnB.canonicalSubject
+		&& emailOnlyLeaf.hasSanExtension && !emailOnlyLeaf.matchesHost("localhost")
+		&& X509Chain.verify([chainEc[0]], [distrustedLeaf], "localhost", now).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify(chainEc, [rootEc, distrustedRoot], "localhost", now).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify(chainEc, [distrustedRoot, rootEc], "localhost", now).status == X509VerifyStatus.ExtendedKeyUsageViolation
+		&& X509Chain.verify([sha1Child], [sha1Root], "localhost", now).isValid
+		&& sha1PeerRejected && !sha1Root.publicKey.verifySignature(X509SignatureAlgorithm.UnsupportedLegacy, sha1Root.tbsRaw, sha1Root.signatureBytes);
+	TrustStore macPem = TrustStore.fromPemFile("/etc/ssl/cert.pem");
 	TrustStore sys = TrustStore.system();
-	Console.print(sys.length >= 20);
+	ICertificateVerifier? appleVer = TrustStore.platformVerifier();
+	bool appleRejectsSelfSigned = false;
+	if (appleVer != null) {
+		try {
+			appleVer.verifyPeerChain([rootEc.rawDer], "localhost");
+		} catch (TlsCertificateError e) {
+			appleRejectsSelfSigned = true;
+		}
+	}
+	bool macRootsOk = macPem.length == 123 && sys.length >= 123 && appleVer != null && appleRejectsSelfSigned;
+	Console.print(r2NcOk && r2DistrustAndDnOk && macRootsOk);
 }
 """,
             args=[
@@ -480,6 +567,9 @@ void main() {
                 str(p["nc_ca"]), str(p["nc_ok_leaf"]), str(p["nc_bad_dns_leaf"]), str(p["nc_bad_ip_leaf"]),
                 str(p["cli_int"]), str(p["srv_under_cli_int"]), str(p["cli_leaf"]),
                 str(p["distrusted_root"]), str(p["deep_chain"]),
+                str(p["nc_mixed_ca"]), str(p["nc_mix_ok"]), str(p["nc_mix_wc"]), str(p["nc_mix_dot"]), str(p["nc_mix_email"]),
+                str(p["email_only_leaf"]), str(p["dn_a"]), str(p["dn_b"]),
+                str(p["sha1_root"]), str(p["sha1_child"]), str(p["distrusted_leaf"]), str(p["sha1_bad_leaf"]),
             ],
         )
         self.assertEqual(lines, ["true"] * 5)

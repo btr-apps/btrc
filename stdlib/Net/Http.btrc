@@ -324,25 +324,49 @@ public class HttpCodec {
 		return acc;
 	}
 
-	static i64? findHeaderEndFrom(MemoryRange<u8> raw, i64 from) {
+	@realtime static i64? findHeaderEndFrom(MemoryRange<u8> raw, i64 from) {
 		i64 start = from >= 0 ? from : 0;
-		for (i64 i = start; i + 3 < raw.length; i += 1) {
-			if (raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n') {
-				return i;
+		i64 n = raw.length;
+		u8 state = 0;
+		for (i64 i = start; i < n; i += 1) {
+			if (i >= 0 && i < raw.length) {
+				u8 b = raw[i];
+				if (state == 0) {
+					state = b == '\r' ? 1 : 0;
+				} else if (state == 1) {
+					state = b == '\n' ? 2 : (b == '\r' ? 1 : 0);
+				} else if (state == 2) {
+					state = b == '\r' ? 3 : 0;
+				} else {
+					if (b == '\n') {
+						return i - 3;
+					}
+					state = b == '\r' ? 1 : 0;
+				}
 			}
 		}
 		return null;
 	}
 
-	static i64? findHeaderEnd(MemoryRange<u8> raw) {
+	@realtime static i64? findHeaderEnd(MemoryRange<u8> raw) {
 		return HttpCodec.findHeaderEndFrom(raw, 0);
 	}
 
-	static i64? findCrlf(MemoryRange<u8> raw, i64 from) {
+	@realtime static i64? findCrlf(MemoryRange<u8> raw, i64 from) {
 		i64 start = from >= 0 ? from : 0;
-		for (i64 i = start; i + 1 < raw.length; i += 1) {
-			if (raw[i] == '\r' && raw[i + 1] == '\n') {
-				return i;
+		i64 n = raw.length;
+		u8 state = 0;
+		for (i64 i = start; i < n; i += 1) {
+			if (i >= 0 && i < raw.length) {
+				u8 b = raw[i];
+				if (state == 0) {
+					state = b == '\r' ? 1 : 0;
+				} else {
+					if (b == '\n') {
+						return i - 1;
+					}
+					state = b == '\r' ? 1 : 0;
+				}
 			}
 		}
 		return null;
