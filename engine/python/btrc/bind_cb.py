@@ -206,11 +206,10 @@ def _emit_callback(surf: Surface, conv: Convention, cb: dict, mod: ClassifiedMod
     val_ps, eff = [p for p in ps if p["role"] == "value"], _eff_prefix(surf, rt, thread)
     fn_type = cp("fnType").format(effects=eff, ret=res_t, params=", ".join(p["type"] for p in val_ps))
     extra_p = "".join(f", {p['type']} {p['name']}" for p in val_ps)
-    call_s = cp("dispCallVoid" if res_t == raw_void else "dispCallRet").format(
-        args=", ".join(p["name"] for p in val_ps))
     disp_n, tramp_n = f"_disp_{name}", f"_tramp_{name}"
-    disp = cp("dispFn").format(attrs=eff, raw_result=res_t, name=disp_n, fn_type=fn_type,
-                               extra_params=extra_p, call=call_s)
+    disp = cp("dispFn").format(attrs=eff, raw_result=res_t, name=disp_n, ctx_type=fn_type, ctx_name="cb_handler",
+                               extra_params=extra_p, ret_pfx="" if res_t == raw_void else cp("dispRetPfx"),
+                               callee="cb_handler", args=", ".join(p["name"] for p in val_ps))
     t_ps = ([cp("cbBlockCtx").format(name="blk_ctx")] if mode == "objcBlock" else []) + [
         (cp("cbCtx").format(c_type=p["c_type"], name=p["name"]) if p["role"] == "context"
          else cp("cbParam").format(c_type=p["c_type"], raw_type=p["type"], name=p["name"])) for p in ps
@@ -285,10 +284,10 @@ def _emit_multi_sink(surf: Surface, conv: Convention, kind: str, spec: dict, uni
         h_args.append(mname)
         disp_n, tramp_n = f"_disp_{name}_{mname}", f"_tramp_{name}_{mname}"
         extra_p = "".join(f", {p['type']} {p['name']}" for p in ps)
-        call_s = cp("dispHoldCallVoid" if res_t == raw_void else "dispHoldCallRet").format(
-            field=mname, args=", ".join(p["name"] for p in ps))
-        blocks.append(cp("dispHoldFn").format(attrs=eff, raw_result=res_t, name=disp_n, holder=holder,
-                                              extra_params=extra_p, call=call_s))
+        blocks.append(cp("dispFn").format(attrs=eff, raw_result=res_t, name=disp_n, ctx_type=holder,
+                                          ctx_name="cb_hold", extra_params=extra_p,
+                                          ret_pfx="" if res_t == raw_void else cp("dispRetPfx"),
+                                          callee=f"cb_hold.{mname}", args=", ".join(p["name"] for p in ps)))
         t_head = ([cp("cbObjcSelf").format(name="self_obj"), cp("cbObjcCmd").format(name="cmd_sel")] if is_objc
                   else [cp("cbComSelf").format(name="self_obj")])
         t_ps = t_head + [cp("cbParam").format(c_type=p["c_type"], raw_type=p["type"], name=p["name"]) for p in ps]
@@ -315,14 +314,15 @@ def _emit_multi_sink(surf: Surface, conv: Convention, kind: str, spec: dict, uni
         p_suffix = "".join(f", {cp('objcProto').format(name=p)}" for p in protos)
         blocks.append(cp("objcDecl").format(cls_name=spec["objc-name"], super_name=sup, protos=p_suffix,
                                             factory=factory, methods=m_suffix))
-        blocks.append(cp("objcClass").format(name=name, params=", ".join(h_params), holder=holder,
-                                             args=", ".join(h_args), factory=factory))
+    else:
+        iid_s = ", ".join(cp("comIid").format(bytes=parse_guid_bytes(u)) for u in spec.get("iids", ()))
+        blocks.append(cp("comDecl").format(iids=iid_s, factory=factory, methods=m_suffix))
+    blocks.append(cp("sinkClass").format(name=name, params=", ".join(h_params), holder=holder,
+                                         args=", ".join(h_args), factory=factory,
+                                         release=cp("objcRelease" if is_objc else "comRelease")))
+    if is_objc:
         return blocks, {"name": name, "objc_name": spec["objc-name"], "super": sup, "protocols": protos,
                         "thread": thread, "handle_pattern": hp, "handle_c_type": hc, "methods": rep_ms}
-    iid_s = ", ".join(cp("comIid").format(bytes=parse_guid_bytes(u)) for u in spec.get("iids", ()))
-    blocks.append(cp("comDecl").format(iids=iid_s, factory=factory, methods=m_suffix))
-    blocks.append(cp("comClass").format(name=name, params=", ".join(h_params), holder=holder,
-                                        args=", ".join(h_args), factory=factory))
     return blocks, {"name": name, "iids": list(spec.get("iids", ())),
                     "handle_pattern": hp, "handle_c_type": hc, "methods": rep_ms}
 

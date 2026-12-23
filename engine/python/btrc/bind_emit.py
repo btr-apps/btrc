@@ -9,13 +9,6 @@ from .bind_rules import consumes_result, format_c_abi
 from .conventions import (C_ABI_RE, BindingError, BoundConst, BoundFunc, BoundParam, ClassifiedModule, Convention,
                           HandleSpec, RawUnit, Surface)
 
-STATUS_TPL = {
-    "errno": "checkErrno", "nonZero": "checkNonZero", "negative": "checkNeg",
-    "winBool": "checkWinBool", "nullErrno": "checkNullErr",
-    "wsa": "checkWsa", "nullWin": "checkNullWin", "invalidWin": "checkInvalidWin",
-}
-
-
 LIT_STR_RE = re.compile(r'\A"(?:\\["\\nrt0]|[^"\\\r\n])*"\Z')
 
 
@@ -213,14 +206,11 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
         for pb in u_handles[idx_a + 1:]:
             if pa.handle == pb.handle and "consumed" in (pa.ownership, pb.ownership):
                 if handles[pa.handle].raw_type == raw_ptr:
-                    preps.append(wp("aliasCheckPtr").format(a=pa.name, b=pb.name, op=fn.name))
-                elif pa.nullable and pb.nullable:
-                    preps.append(wp("aliasCheckScalarOpt2").format(a=pa.name, b=pb.name, op=fn.name))
-                elif pa.nullable or pb.nullable:
-                    opt = pa.name if pa.nullable else pb.name
-                    preps.append(wp("aliasCheckScalarOpt1").format(opt=opt, a=pa.name, b=pb.name, op=fn.name))
+                    cond = wp("aliasPtrCond").format(a=pa.name, b=pb.name)
                 else:
-                    preps.append(wp("aliasCheckScalar").format(a=pa.name, b=pb.name, op=fn.name))
+                    pfx = "".join(wp("aliasOpt").format(opt=x.name) for x in (pa, pb) if x.nullable)
+                    cond = pfx + wp("aliasEqCond").format(a=pa.name, b=pb.name)
+                preps.append(wp("aliasCheck").format(cond=cond, op=fn.name))
     args = [arg_by_idx[idx] for idx in sorted(arg_by_idx)]
     if fn.kind == "objc_msg":
         recv = objc_recv or wp("objcClassRecv").format(owner=_check_lit(fn.owner, "owner"))
@@ -245,13 +235,14 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
         if o.role == "out_handle":
             oh = handles[o.handle]
             if oh.raw_type == raw_ptr and oh.release and not oh.out_retain:
-                body_lines.append(wp("wrapOptHandleStmt").format(
-                    type=o.handle, out=f"{o.name}_wrap", expr=f"{o.name}_out"))
+                body_lines.append(_wrap_opt_handle(surf, oh, f"{o.name}_out", f"{o.name}_wrap", False))
                 pre_wrapped.add(o.name)
                 if oh.closes:
                     pre_closes.append(f"{o.name}_wrap")
-    if fn.status and (tpl := STATUS_TPL.get(fn.status.get("check", ""))):
-        st_blk = wp(tpl).format(fail_val=fn.status.get("fail", "-1"), ok_val=fn.status.get("ok", "0"), op=fn.name)
+    st_kinds = set(wp("statusKinds").split(","))
+    if fn.status and (chk := fn.status.get("check", "")) in st_kinds:
+        st_blk = wp(f"status_{chk}").format(fail_val=fn.status.get("fail", "-1"), ok_val=fn.status.get("ok", "0"),
+                                            op=fn.name)
         body_lines.append(wp("guardBlock").format(
             body="\n".join("\t" + ln for ln in st_blk.splitlines()),
             closes="\n".join(wp("closeOptParam").format(name=nm) for nm in pre_closes)) if pre_closes else st_blk)
@@ -273,19 +264,32 @@ def _emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
                                        params=", ".join(safe_params), body=body)
 
 
-def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec]) -> tuple[str, list[str], str]:
+def _wrap_opt_handle(surf: Surface, h: HandleSpec, expr: str, out: str, needs_ret: bool) -> str:
+    wp = lambda k: surf.part("wrapper", k)
+    cond = wp("condNonNull" if h.raw_type == surf.part("module", "rawPtr") else "condNonZero").format(expr=expr)
+    ret = wp("retainInd").format(retain_fn=_hlp_name(h.retain), expr=expr) if needs_ret else ""
+    return wp("wrapOptHandle").format(type=h.name, out=out, cond=cond, retain=ret, expr=expr)
+
+
+def _wrap_handle(surf: Surface, h: HandleSpec, expr: str, out: str, nullable: bool, needs_ret: bool,
+                 force_local: bool = False) -> tuple[list[str], str]:
+    wp = lambda k: surf.part("wrapper", k)
+    if nullable:
+        return [_wrap_opt_handle(surf, h, expr, out, needs_ret)], out
+    pre = [wp("retainStmt").format(retain_fn=_hlp_name(h.retain), expr=expr)] if needs_ret else []
+    if force_local:
+        return [*pre, wp("wrapHandleLocal").format(type=h.name, out=out, expr=expr)], out
+    return pre, wp("wrapHandle").format(type=h.name, expr=expr)
+
+
+def _wrap_primary(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec],
+                  force_local: bool = False) -> tuple[str, list[str], str]:
     wp = lambda k: surf.part("wrapper", k)
     if fn.ret_role == "handle":
         h = handles[fn.ret_handle]
         needs_ret = fn.ret_ownership == "borrowed" and h.ownership == "rc" and bool(h.retain)
-        rfn = _hlp_name(h.retain) if h.retain else ""
-        if fn.ret_nullable:
-            is_ptr = h.raw_type == surf.part("module", "rawPtr")
-            tpl = (("wrapOptRetainHandleStmt" if needs_ret else "wrapOptHandleStmt") if is_ptr
-                   else ("wrapOptScalarRetainHandleStmt" if needs_ret else "wrapOptScalarHandleStmt"))
-            return fn.ret_type, [wp(tpl).format(type=h.name, out="res_out", expr="raw_res", retain_fn=rfn)], "res_out"
-        pre = [wp("retainStmt").format(retain_fn=rfn, expr="raw_res")] if needs_ret else []
-        return fn.ret_type, pre, wp("wrapHandle").format(type=h.name, expr="raw_res")
+        pl, pe = _wrap_handle(surf, h, "raw_res", "res_out", fn.ret_nullable, needs_ret, force_local)
+        return fn.ret_type, pl, pe
     if fn.ret_role == "text":
         st = wp("wrapOptText" if fn.ret_nullable else "wrapText").format(out="str_out", expr="raw_res")
         return fn.ret_type, [st], "str_out"
@@ -300,47 +304,27 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
         r_types, r_exprs, handle_pre, guard_pre, text_pre = [], [], [], [], []
         has_throw_after = any(o.role == "out_handle" and o.name in pre_wrapped and not o.nullable for o in outs)
         if fn.ret_role != "unit" and not status_consumes:
-            pt, pl, pe = _wrap_primary(surf, fn, handles)
+            has_throw_after = has_throw_after or fn.ret_role == "text"
+            pt, pl, pe = _wrap_primary(surf, fn, handles, force_local=has_throw_after)
             r_types.append(pt)
-            if fn.ret_role == "text":
-                has_throw_after = True
-                text_pre.extend(pl)
-                r_exprs.append(pe)
-            elif fn.ret_role == "handle" and not fn.ret_nullable and has_throw_after:
-                handle_pre.extend(pl)
-                handle_pre.append(wp("wrapHandleLocal").format(type=fn.ret_handle, out="res_out", expr="raw_res"))
-                r_exprs.append("res_out")
-            else:
-                handle_pre.extend(pl)
-                r_exprs.append(pe)
+            (text_pre if fn.ret_role == "text" else handle_pre).extend(pl)
+            r_exprs.append(pe)
         for o in outs:
             if o.role == "out_array":
                 r_types.extend([o.elem_type] * o.count)
                 r_exprs.extend(wp("outArrElem").format(name=o.name, idx=k) for k in range(o.count))
             elif o.role == "out_handle":
                 r_types.append(o.btrc_type)
-                oh = handles[o.handle]
-                needs_ret = oh.out_retain and bool(oh.retain)
-                rfn = _hlp_name(oh.retain) if oh.retain else ""
-                out_v = f"{o.name}_wrap"
+                oh, out_v = handles[o.handle], f"{o.name}_wrap"
                 if o.name in pre_wrapped:
                     if not o.nullable:
                         guard_pre.append(wp("outHandleGuard").format(out=out_v, op=fn.name))
                     r_exprs.append(out_v)
-                elif o.nullable:
-                    is_ptr = oh.raw_type == surf.part("module", "rawPtr")
-                    tpl = (("wrapOptRetainHandleStmt" if needs_ret else "wrapOptHandleStmt") if is_ptr
-                           else ("wrapOptScalarRetainHandleStmt" if needs_ret else "wrapOptScalarHandleStmt"))
-                    handle_pre.append(wp(tpl).format(type=o.handle, out=out_v, expr=f"{o.name}_out", retain_fn=rfn))
-                    r_exprs.append(out_v)
                 else:
-                    if needs_ret:
-                        handle_pre.append(wp("retainStmt").format(retain_fn=rfn, expr=f"{o.name}_out"))
-                    if has_throw_after:
-                        handle_pre.append(wp("wrapHandleLocal").format(type=o.handle, out=out_v, expr=f"{o.name}_out"))
-                        r_exprs.append(out_v)
-                    else:
-                        r_exprs.append(wp("wrapHandle").format(type=o.handle, expr=f"{o.name}_out"))
+                    pl, pe = _wrap_handle(surf, oh, f"{o.name}_out", out_v, o.nullable,
+                                          oh.out_retain and bool(oh.retain), has_throw_after)
+                    handle_pre.extend(pl)
+                    r_exprs.append(pe)
             else:
                 r_types.append(o.btrc_type)
                 r_exprs.append(f"{o.name}_out")
@@ -382,16 +366,12 @@ def _emit_const(surf: Surface, reader_kind: str, c: BoundConst, handles: dict[st
         return surf.part("value_const", "optCstr" if c.nullable else "cstr").format(
             name=c.name, symbol=_check_c_sym(c.symbol))
     if c.kind == "handle" and c.handle in handles:
-        h = handles[c.handle]
+        h, vc = handles[c.handle], lambda k: surf.part("value_const", k)
         has_ret, is_ptr = h.ownership == "rc" and bool(h.retain), h.raw_type == surf.part("module", "rawPtr")
-        if c.nullable:
-            tpl = (("optHandle" if has_ret else "optHandleDirect") if is_ptr
-                   else ("optScalarHandle" if has_ret else "optScalarHandleDirect"))
-        else:
-            tpl = "handle" if has_ret else "handleDirect"
-        return surf.part("value_const", tpl).format(
+        retain = vc("constRetain").format(retain_fn=_hlp_name(h.retain)) if has_ret else ""
+        return vc("optHandle" if c.nullable else "handle").format(
             type=h.name, name=c.name, symbol=_check_c_sym(c.symbol), raw_type=h.raw_type,
-            retain_fn=_hlp_name(h.retain) if h.retain else "",
+            null_cond=vc("nullPtr" if is_ptr else "nullScalar"), retain=retain,
         )
     return surf.main("value_const").format(type=c.btrc_type, name=c.name, symbol=_check_c_sym(c.symbol))
 

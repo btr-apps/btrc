@@ -18,9 +18,28 @@ PARAM_KEYS = frozenset({"name", "c-type", "type", "role"})
 FIELD_KEYS = frozenset({"name", "btrc", "kind", "type", "c-type", "read-only", "max-len",
                         "callback", "ctx-field", "fn-c-type"})
 CALL_KEYS = frozenset({"name", "symbol", "fn", "ctx", "fn-c-type"})
-STATUS_TPL = {"errno": "checkErrno", "nonZero": "checkNonZero", "negative": "checkNeg",
-              "winBool": "checkWinBool", "nullErrno": "checkNullErr", "wsa": "checkWsa",
-              "nullWin": "checkNullWin", "invalidWin": "checkInvalidWin"}
+
+
+def _check_setter(btrc: str, reserved: frozenset[str], used_m: set[str], owner: str) -> str:
+    sname = f"set{_pascal(btrc)}"
+    if sname in reserved or sname in used_m:
+        raise BindingError("E0144", f"record '{owner}' setter '{sname}' collides")
+    used_m.add(sname)
+    return sname
+
+
+def _finish_wrap(surf: Surface, name: str, safe_ps: list[str], preps: list[str], raw_name: str, args: list[str],
+                 res_t: str, chk: str = "", consumes: bool = False) -> str:
+    wp, raw_void = lambda k: surf.part("wrapper", k), surf.part("module", "rawVoid")
+    if res_t == raw_void:
+        call = wp("callVoid").format(raw_name=raw_name, args=", ".join(args)) + "\n"
+        ret_t, ret_s = raw_void, ""
+    else:
+        call = wp("callAssign").format(raw_result=res_t, raw_name=raw_name, args=", ".join(args)) + "\n"
+        ret_t = raw_void if consumes else res_t
+        ret_s = "" if consumes else (wp("retStmt").format(expr="raw_res") + "\n")
+    return surf.part("cb", "comCallWrap").format(ret_type=ret_t, name=name, params=", ".join(safe_ps),
+                                                 preps="".join(preps), call=call, checks=chk, ret=ret_s)
 
 
 def is_id(s: str) -> bool:
@@ -162,10 +181,7 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
             methods.append(cp("recGetScalar").format(type=bt, btrc=btrc, c_type=ct, field=fname))
             fct = ""
             if not ro:
-                sname = f"set{_pascal(btrc)}"
-                if sname in reserved or sname in used_m:
-                    raise BindingError("E0144", f"record '{name}.{fname}' setter '{sname}' collides")
-                used_m.add(sname)
+                sname = _check_setter(btrc, reserved, used_m, f"{name}.{fname}")
                 raw_fc = f.get("c-type", "") or _reverse_c_type(bt, conv)
                 if not raw_fc:
                     raise BindingError("E0144", f"record '{name}.{fname}' requires explicit 'c-type'")
@@ -186,10 +202,7 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
             else:
                 methods.append(cp("recGetBytes").format(btrc=btrc, c_type=ct, field=fname, max_len=ml))
                 if not ro:
-                    sname = f"set{_pascal(btrc)}"
-                    if sname in reserved or sname in used_m:
-                        raise BindingError("E0144", f"record '{name}.{fname}' setter '{sname}' collides")
-                    used_m.add(sname)
+                    sname = _check_setter(btrc, reserved, used_m, f"{name}.{fname}")
                     methods.append(cp("recSetBytes").format(setter=sname, c_type=ct, field=fname, max_len=ml))
             rep_fields.append({"name": fname, "btrc": btrc, "kind": kind, "max_len": ml, "read_only": ro})
         elif kind == "callback":
@@ -299,13 +312,7 @@ def emit_cb_call(surf: Surface, conv: Convention, cb_name: str, mode: str, call_
     raw_name = f"raw_cb_{out_name}"
     bridge = surf.part("module", "cBridge").format(symbol=sym, c_result=r_ct, raw_result=r_bt,
                                                    raw_name=raw_name, raw_params=", ".join(abi_ps))
-    if r_bt == raw_void:
-        wrap = cp("comCallVoid").format(name=out_name, params=", ".join(safe_ps), preps="".join(preps),
-                                        raw_name=raw_name, args=", ".join(call_args), checks="")
-    else:
-        wrap = cp("comCallRet").format(
-            ret_type=r_bt, name=out_name, params=", ".join(safe_ps), preps="".join(preps), raw_result=r_bt,
-            raw_name=raw_name, args=", ".join(call_args), checks="", ret=wp("retStmt").format(expr="raw_res") + "\n")
+    wrap = _finish_wrap(surf, out_name, safe_ps, preps, raw_name, call_args, r_bt)
     return [bridge, wrap], {"name": out_name, "symbol": sym, "fn": fn_p, "ctx": ctx_p,
                             "fn_c_type": fn_c_used, "c_result": r_ct, "result": r_bt, "params": rep_ps}
 
@@ -337,24 +344,16 @@ def emit_com_call(surf: Surface, conv: Convention, spec: dict, scalar_types: fro
     raw_name = f"raw_com_{name}"
     bridge = cp("comCallBridge").format(slot=slot, c_result=c_res, raw_result=res_t, raw_name=raw_name,
                                         raw_params=", ".join(raw_ps))
-    st, chk = spec.get("status", ""), ""
+    st, chk, st_kinds = spec.get("status", ""), "", set(wp("statusKinds").split(","))
     if st and st != "none":
-        if st not in STATUS_TPL:
+        if st not in st_kinds:
             raise BindingError("E0144", f"com-call '{name}' has unknown status '{st}'")
         ret_role = "unit" if res_t == raw_void else "scalar"
         if check_status_compat(st, "c_fn", ret_role, res_t, raw_ptr, signed_types, int_types):
             raise BindingError("E0144", f"com-call '{name}' status '{st}' incompatible with '{res_t}'")
-        chk = wp(STATUS_TPL[st]).format(fail_val="-1", ok_val="0", op=name) + "\n"
-    if res_t == raw_void:
-        wrap = cp("comCallVoid").format(name=name, params=", ".join(safe_ps), preps="".join(preps),
-                                        raw_name=raw_name, args=", ".join(args), checks=chk)
-    else:
-        consumes = st in ("negative", "nonZero", "winBool")
-        ret_t = raw_void if consumes else res_t
-        ret_s = "" if consumes else (wp("retStmt").format(expr="raw_res") + "\n")
-        wrap = cp("comCallRet").format(ret_type=ret_t, name=name, params=", ".join(safe_ps), preps="".join(preps),
-                                       raw_result=res_t, raw_name=raw_name, args=", ".join(args),
-                                       checks=chk, ret=ret_s)
+        chk = wp(f"status_{st}").format(fail_val="-1", ok_val="0", op=name) + "\n"
+    wrap = _finish_wrap(surf, name, safe_ps, preps, raw_name, args, res_t, chk,
+                        consumes=st in ("negative", "nonZero", "winBool"))
     return [bridge, wrap], {"name": name, "handle": handle, "slot": slot, "c_result": c_res, "result": res_t,
                             "status": st, "params": [{"name": p["name"], "c_type": p["c_type"], "type": p["type"]}
                                                      for p in ps]}
