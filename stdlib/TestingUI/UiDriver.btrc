@@ -28,7 +28,8 @@ const u8 ASCII_CONTROL_LIMIT = 0x20;
 const u8 ASCII_DEL = 0x7F;
 const i64 DRIVER_DEFAULT_DRAG_STEPS = 8;
 const i64 DRIVER_MAX_DRAG_STEPS = 128;
-const i32 DRIVER_DEFAULT_POLL_TIMEOUT_MS = 25;
+/// Default per-iteration socket poll timeout in milliseconds for `UiDriver.serveLoop`.
+public const i32 DRIVER_DEFAULT_POLL_TIMEOUT_MS = 25;
 const i32 DRIVER_MAX_POLL_TIMEOUT_MS = 1000;
 
 /// Validates an output file path against empty strings, trailing separators, `.`/`/` targets, control/DEL bytes, backslashes, `..` traversal, and symlinks.
@@ -249,20 +250,14 @@ public class UiDriver {
 	}
 
 	private static ThemeMode parseThemeModeParam(string raw) {
-		string norm = raw.trim().toLowerAscii();
-		if (norm == "light") {
-			return ThemeMode.Light;
+		ThemeMode? parsed = parseThemeMode(raw);
+		if (parsed == null) {
+			throw InvalidArgumentError(f"unsupported theme mode '{raw}' (expected 'light', 'dark', or 'high_contrast')");
 		}
-		if (norm == "dark") {
-			return ThemeMode.Dark;
-		}
-		if (norm == "high_contrast" || norm == "high-contrast" || norm == "highcontrast") {
-			return ThemeMode.HighContrast;
-		}
-		throw InvalidArgumentError(f"unsupported theme mode '{raw}' (expected 'light', 'dark', or 'high_contrast')");
+		return parsed;
 	}
 
-	@noThrow private static string themeModeName(ThemeMode mode) {
+	@noThrow private static string themeModeRpcName(ThemeMode mode) {
 		switch (mode) {
 			case ThemeMode.Light:
 				return "light";
@@ -516,7 +511,7 @@ public class UiDriver {
 		} else if (kind == "setTheme" || kind == "theme") {
 			ThemeMode mode = UiDriver.parseThemeModeParam(UiDriver.requireStringParam(params, "mode"));
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.SetTheme(mode));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "mode": JSONValue.Text(UiDriver.themeModeName(mode))});
+			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "mode": JSONValue.Text(UiDriver.themeModeRpcName(mode))});
 		} else if (kind == "setScale" || kind == "scale") {
 			string key = params.has("backingScale") && !params.has("scale") ? "backingScale" : "scale";
 			f64 sc = UiDriver.requireFiniteParam(params, key);

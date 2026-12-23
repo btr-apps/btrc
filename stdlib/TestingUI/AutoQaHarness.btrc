@@ -281,7 +281,7 @@ public class AutoQaHarness {
 	}
 
 	/// Serves `UiDriver` over `BTRC_DRIVER_SOCK` if set in the environment, returning handled request count or `null` if unset.
-	public static i64? serveIfDriverSockSet(IUiDriverTarget target, UiTelemetry? telemetry = null, IUiWatchdog? watchdog = null, GoalRegistry? goals = null, i32 pollTimeoutMs = 25) {
+	public static i64? serveIfDriverSockSet(IUiDriverTarget target, UiTelemetry? telemetry = null, IUiWatchdog? watchdog = null, GoalRegistry? goals = null, i32 pollTimeoutMs = DRIVER_DEFAULT_POLL_TIMEOUT_MS) {
 		string? sockPath = UiDriver.envSocketPath();
 		if (sockPath == null) {
 			return null;
