@@ -1,0 +1,579 @@
+//! GpuSdfBackend: deterministic RGBA8 SDF renderer (`IUiBackend` + `IFrameCapture`) and `UiSession`
+//! (`@closes`, `IUiDriverTarget`) for headless rendering, pixel verification, and opt-in themed GPU UI.
+
+import Library.Core.Bytes.Ascii;
+import Library.Media.Image;
+import Library.Media.PngCodec;
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.LayoutEngine;
+import Library.UI.MaterialCatalog;
+import Library.UI.TestingHooks;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.CommandBus;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.ViewTree;
+
+/// Packs 7 rows of 5 bits (`row 0` in bits `30..34`, ..., `row 6` in bits `0..4`) for crisp 5x7 glyphs.
+@inline @realtime u64 packGlyph(u64 r0, u64 r1, u64 r2, u64 r3, u64 r4, u64 r5, u64 r6) {
+	return (r0 << 30) | (r1 << 25) | (r2 << 20) | (r3 << 15) | (r4 << 10) | (r5 << 5) | r6;
+}
+
+/// Returns packed 5x7 bitmap rows for ASCII character `ch` (uppercase normalized for legibility).
+@realtime u64 glyphBitmap5x7(u8 ch) {
+	u8 c = Ascii.toUpperByte(ch);
+	switch (c) {
+		case 'A':
+			return packGlyph(0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11);
+		case 'B':
+			return packGlyph(0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E);
+		case 'C':
+			return packGlyph(0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E);
+		case 'D':
+			return packGlyph(0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C);
+		case 'E':
+			return packGlyph(0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F);
+		case 'F':
+			return packGlyph(0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10);
+		case 'G':
+			return packGlyph(0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F);
+		case 'H':
+			return packGlyph(0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11);
+		case 'I':
+			return packGlyph(0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E);
+		case 'J':
+			return packGlyph(0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C);
+		case 'K':
+			return packGlyph(0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11);
+		case 'L':
+			return packGlyph(0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F);
+		case 'M':
+			return packGlyph(0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11);
+		case 'N':
+			return packGlyph(0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11);
+		case 'O':
+			return packGlyph(0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E);
+		case 'P':
+			return packGlyph(0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10);
+		case 'Q':
+			return packGlyph(0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D);
+		case 'R':
+			return packGlyph(0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11);
+		case 'S':
+			return packGlyph(0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E);
+		case 'T':
+			return packGlyph(0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04);
+		case 'U':
+			return packGlyph(0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E);
+		case 'V':
+			return packGlyph(0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04);
+		case 'W':
+			return packGlyph(0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11);
+		case 'X':
+			return packGlyph(0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11);
+		case 'Y':
+			return packGlyph(0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04);
+		case 'Z':
+			return packGlyph(0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F);
+		case '0':
+			return packGlyph(0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E);
+		case '1':
+			return packGlyph(0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E);
+		case '2':
+			return packGlyph(0x0E, 0x11, 0x01, 0x06, 0x08, 0x10, 0x1F);
+		case '3':
+			return packGlyph(0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E);
+		case '4':
+			return packGlyph(0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02);
+		case '5':
+			return packGlyph(0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E);
+		case '6':
+			return packGlyph(0x0E, 0x10, 0x10, 0x1E, 0x11, 0x11, 0x0E);
+		case '7':
+			return packGlyph(0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08);
+		case '8':
+			return packGlyph(0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E);
+		case '9':
+			return packGlyph(0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E);
+		case '-':
+			return packGlyph(0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00);
+		case '+':
+			return packGlyph(0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00);
+		case '.':
+			return packGlyph(0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C);
+		case ':':
+			return packGlyph(0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00);
+		case '/':
+			return packGlyph(0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10);
+		case '|':
+			return packGlyph(0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04);
+		case '!':
+			return packGlyph(0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04);
+		default:
+			return 0;
+	}
+}
+
+/// Deterministic software/GPU SDF UI backend producing pixel-verifiable RGBA8 `ImageBuffer` frames.
+public class GpuSdfBackend implements IUiBackend, IFrameCapture {
+	i64 fbWidth;
+	i64 fbHeight;
+	ThemeMode mode;
+	ImageBuffer surface;
+	Map<u64, ControlKind> peerKinds;
+	ViewTree? boundTree = null;
+	LayoutEngine? boundLayout = null;
+	i64 batchDepth = 0;
+	i64 arrangeCalls = 0;
+	i64 propUpdates = 0;
+
+	/// Creates a deterministic SDF UI backend with framebuffer dimensions `(width, height)`.
+	public GpuSdfBackend(i64 width = 640, i64 height = 400, ThemeMode theme = ThemeMode.Dark) {
+		if (width < 1 || height < 1 || width > 8192 || height > 8192) {
+			throw InvalidArgumentError("GpuSdfBackend dimensions must be in 1..8192");
+		}
+		self.fbWidth = width;
+		self.fbHeight = height;
+		self.mode = theme;
+		self.surface = ImageBuffer.allocateRGBA8(width, height);
+		self.peerKinds = Map<u64, ControlKind>();
+	}
+
+	/// Current theme mode used for semantic colors.
+	@inline @realtime public ThemeMode themeMode { get => self.mode; }
+
+	/// Framebuffer width in pixels.
+	@inline @realtime @range(min = 1) public i64 width { get {
+		i64 v = self.fbWidth;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Framebuffer height in pixels.
+	@inline @realtime @range(min = 1) public i64 height { get {
+		i64 v = self.fbHeight;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Number of live backend peer nodes currently tracked.
+	@inline @realtime @range(min = 0) public i64 peerCount { get => self.peerKinds.length; }
+
+	/// Total `arrangeNode` calls received.
+	@inline @realtime @range(min = 0) public i64 arrangeCallCount { get {
+		i64 v = self.arrangeCalls;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Total `updateProps` calls received.
+	@inline @realtime @range(min = 0) public i64 propUpdateCount { get {
+		i64 v = self.propUpdates;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Current open `beginBatchArrange` nesting depth.
+	@inline @realtime @range(min = 0) public i64 batchArrangeDepth { get {
+		i64 v = self.batchDepth;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Identifies this backend family.
+	@inline @realtime public UiBackendKind backendKind { get => UiBackendKind.GpuSdf; }
+
+	/// Binds `tree` and `layout` so `captureFrame()` renders directly from solved `LayoutFrame` geometry.
+	@inline @noThrow public void bindScene(ViewTree tree, LayoutEngine layout) {
+		self.boundTree = tree;
+		self.boundLayout = layout;
+	}
+
+	/// Switches the active theme mode (`Light`, `Dark`, or `HighContrast`).
+	@inline @realtime public void setThemeMode(ThemeMode theme) {
+		self.mode = theme;
+	}
+
+	/// Resizes the backing `ImageBuffer` when viewport dimensions change.
+	public void resizeSurface(i64 width, i64 height) {
+		if (width < 1 || height < 1 || width > 8192 || height > 8192) {
+			throw InvalidArgumentError("GpuSdfBackend resize dimensions out of range");
+		}
+		if (width != self.fbWidth || height != self.fbHeight) {
+			self.fbWidth = width;
+			self.fbHeight = height;
+			self.surface = ImageBuffer.allocateRGBA8(width, height);
+		}
+	}
+
+	public void createNativeNode(u64 handle, ControlKind kind) {
+		self.peerKinds[handle] = kind;
+	}
+
+	public void destroyNativeNode(u64 handle) {
+		self.peerKinds.remove(handle);
+	}
+
+	public void attachChild(u64 parent, u64 child) {}
+	public void detachChild(u64 parent, u64 child) {}
+
+	public void updateProps(ViewTree tree, u64 handle, u64 dirtyMask) {
+		self.boundTree = tree;
+		self.propUpdates += 1;
+	}
+
+	public void beginBatchArrange() {
+		self.batchDepth += 1;
+	}
+
+	public void arrangeNode(u64 handle, f64 x, f64 y, f64 width, f64 height) {
+		self.arrangeCalls += 1;
+	}
+
+	public void endBatchArrange() {
+		if (self.batchDepth > 0) {
+			self.batchDepth -= 1;
+		}
+	}
+
+	@inline @realtime private static f64 sdRoundedBox(f64 px, f64 py, f64 bx, f64 by, f64 r) {
+		f64 qx = Math.absFloat(px) - bx + r;
+		f64 qy = Math.absFloat(py) - by + r;
+		f64 ox = Math.max(qx, 0.0);
+		f64 oy = Math.max(qy, 0.0);
+		return Math.hypot(ox, oy) + Math.min(Math.max(qx, qy), 0.0) - r;
+	}
+
+	private void blendPixel(i64 x, i64 y, u8 r, u8 g, u8 b, f64 alpha) {
+		if (x < 0 || x >= self.fbWidth || y < 0 || y >= self.fbHeight || !Math.isFinite(alpha) || alpha <= 0.001) {
+			return;
+		}
+		f64 a = Math.clamp(alpha, 0.0, 1.0);
+		i64 off = (y * self.fbWidth + x) * 4;
+		f64 dr = f64(self.surface.bytes[off]);
+		f64 dg = f64(self.surface.bytes[off + 1]);
+		f64 db = f64(self.surface.bytes[off + 2]);
+		f64 inv = 1.0 - a;
+		self.surface.bytes[off] = u8(Math.clamp(i64(Math.round(f64(r) * a + dr * inv)), 0, 255));
+		self.surface.bytes[off + 1] = u8(Math.clamp(i64(Math.round(f64(g) * a + dg * inv)), 0, 255));
+		self.surface.bytes[off + 2] = u8(Math.clamp(i64(Math.round(f64(b) * a + db * inv)), 0, 255));
+		self.surface.bytes[off + 3] = 255;
+	}
+
+	private void drawRoundedRect(f64 x, f64 y, f64 w, f64 h, f64 radius, ThemeColor fill, ThemeColor border, f64 borderW, f64 opacity) {
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(w) || !Math.isFinite(h) || !Math.isFinite(radius) || !Math.isFinite(borderW) || !Math.isFinite(opacity)) {
+			return;
+		}
+		if (w <= 0.0 || h <= 0.0 || opacity <= 0.001) {
+			return;
+		}
+		f64 fw = f64(self.fbWidth);
+		f64 fh = f64(self.fbHeight);
+		f64 xEnd = x + w;
+		f64 yEnd = y + h;
+		if (!Math.isFinite(xEnd) || !Math.isFinite(yEnd) || xEnd <= -1.0 || yEnd <= -1.0 || x >= fw + 1.0 || y >= fh + 1.0) {
+			return;
+		}
+		i64 x0 = i64(Math.floor(Math.clamp(x - 1.0, 0.0, fw)));
+		i64 y0 = i64(Math.floor(Math.clamp(y - 1.0, 0.0, fh)));
+		i64 x1 = i64(Math.ceil(Math.clamp(xEnd + 1.0, 0.0, fw)));
+		i64 y1 = i64(Math.ceil(Math.clamp(yEnd + 1.0, 0.0, fh)));
+		f64 cx = x + w * 0.5;
+		f64 cy = y + h * 0.5;
+		f64 bx = w * 0.5;
+		f64 by = h * 0.5;
+		f64 rad = Math.min(Math.max(0.0, radius), Math.min(bx, by));
+		f64 fillA = (f64(fill.a) / 255.0) * opacity;
+		f64 borderA = (f64(border.a) / 255.0) * opacity;
+		for (i64 py = y0; py < y1; py += 1) {
+			f64 dy = (f64(py) + 0.5) - cy;
+			for (i64 px = x0; px < x1; px += 1) {
+				f64 dx = (f64(px) + 0.5) - cx;
+				f64 d = GpuSdfBackend.sdRoundedBox(dx, dy, bx, by, rad);
+				if (d < 0.75) {
+					f64 cov = Math.clamp(0.5 - d, 0.0, 1.0);
+					if (borderW > 0.0 && d > -borderW) {
+						self.blendPixel(px, py, border.r, border.g, border.b, cov * borderA);
+					} else {
+						self.blendPixel(px, py, fill.r, fill.g, fill.b, cov * fillA);
+					}
+				}
+			}
+		}
+	}
+
+	private void drawText(string text, f64 x, f64 y, f64 maxW, ThemeColor ink, f64 opacity) {
+		if (text.isEmpty || !Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(maxW) || !Math.isFinite(opacity) || maxW <= 4.0 || opacity <= 0.001) {
+			return;
+		}
+		f64 fw = f64(self.fbWidth);
+		f64 fh = f64(self.fbHeight);
+		f64 endX = x + maxW;
+		if (!Math.isFinite(endX) || x >= fw || endX <= 0.0 || y >= fh || y + 7.0 <= 0.0 || x < -65536.0 || y < -65536.0) {
+			return;
+		}
+		f64 a = (f64(ink.a) / 255.0) * opacity;
+		i64 cursorX = i64(Math.round(x));
+		i64 baseY = i64(Math.round(y));
+		i64 maxX = i64(Math.floor(Math.min(endX, fw + 6.0)));
+		for (i64 i = 0; i < text.length; i += 1) {
+			if (cursorX + 5 > maxX) {
+				break;
+			}
+			u64 bits = glyphBitmap5x7(text.byteAt(i));
+			if (bits != 0) {
+				for (i64 row = 0; row < 7; row += 1) {
+					u64 rowBits = (bits >> u64((6 - row) * 5)) & 0x1F;
+					for (i64 col = 0; col < 5; col += 1) {
+						if (((rowBits >> u64(4 - col)) & 1) != 0) {
+							self.blendPixel(cursorX + col, baseY + row, ink.r, ink.g, ink.b, a);
+						}
+					}
+				}
+			}
+			cursorX += 6;
+		}
+	}
+
+	private static ThemeColor resolveColor(u32? overrideRgba, ThemeColor fallback) {
+		if (overrideRgba != null) {
+			return ThemeColor.fromPacked(overrideRgba);
+		}
+		return fallback;
+	}
+
+	private void renderNode(ViewTree tree, u64 handle, f64 x, f64 y, f64 w, f64 h) {
+		ControlKind kind = tree.kindOf(handle);
+		f64 op = tree.opacityOf(handle);
+		if (!tree.isEnabled(handle)) {
+			op = op * 0.5;
+		}
+		ThemeColor surf = themeColor(self.mode, ColorToken.Surface);
+		ThemeColor elev = themeColor(self.mode, ColorToken.Elevated);
+		ThemeColor canv = themeColor(self.mode, ColorToken.Canvas);
+		ThemeColor ink = themeColor(self.mode, ColorToken.TextPrimary);
+		ThemeColor acc = themeColor(self.mode, ColorToken.Accent);
+		ThemeColor accInk = themeColor(self.mode, ColorToken.AccentForeground);
+		ThemeColor bdr = themeColor(self.mode, ColorToken.Border);
+		u32? customBg = tree.backgroundOf(handle);
+		u32? customFg = tree.foregroundOf(handle);
+		u32? customBdr = tree.borderColorOf(handle);
+		ThemeColor fgColor = GpuSdfBackend.resolveColor(customFg, ink);
+		ThemeColor borderColor = tree.isFocused(handle) ? acc : GpuSdfBackend.resolveColor(customBdr, bdr);
+		f64 borderW = tree.isFocused(handle) ? 2.0 : tree.borderWidthOf(handle);
+		f64 rad = tree.cornerRadiusOf(handle);
+		MaterialKind mat = tree.materialOf(handle);
+
+		switch (kind) {
+			case ControlKind.Window:
+				ThemeColor bg = GpuSdfBackend.resolveColor(customBg, canv);
+				self.drawRoundedRect(x, y, w, h, 0.0, bg, borderColor, 0.0, op);
+			case ControlKind.MaterialView:
+			case ControlKind.Toolbar:
+			case ControlKind.PopoverView:
+			case ControlKind.ContentDialog:
+				ThemeColor matBase = mat != MaterialKind.None ? ThemeColor.fromPacked(materialTintRgba(mat)) : elev;
+				ThemeColor fill = GpuSdfBackend.resolveColor(customBg, matBase);
+				ThemeColor matBdr = mat != MaterialKind.None ? ThemeColor.fromPacked(materialBorderRgba(mat)) : borderColor;
+				self.drawRoundedRect(x, y, w, h, rad, fill, matBdr, Math.max(1.0, borderW), op);
+			case ControlKind.Panel:
+				ThemeColor pFill = GpuSdfBackend.resolveColor(customBg, surf);
+				self.drawRoundedRect(x, y, w, h, rad, pFill, borderColor, Math.max(1.0, borderW), op);
+			case ControlKind.Button:
+				ThemeColor btnBg = GpuSdfBackend.resolveColor(customBg, acc);
+				ThemeColor btnInk = GpuSdfBackend.resolveColor(customFg, accInk);
+				self.drawRoundedRect(x, y, w, h, rad, btnBg, borderColor, borderW, op);
+				string lbl = tree.titleOf(handle);
+				if (lbl.isEmpty) {
+					lbl = tree.textOf(handle);
+				}
+				self.drawText(lbl, x + 8.0, y + Math.max(2.0, (h - 7.0) * 0.5), w - 16.0, btnInk, op);
+			case ControlKind.Switch:
+				bool on = tree.isChecked(handle);
+				ThemeColor track = on ? acc : elev;
+				self.drawRoundedRect(x, y, w, h, h * 0.5, track, borderColor, 1.0, op);
+				f64 knobSz = Math.max(4.0, h - 6.0);
+				f64 knobX = on ? (x + w - knobSz - 3.0) : (x + 3.0);
+				self.drawRoundedRect(knobX, y + 3.0, knobSz, knobSz, knobSz * 0.5, accInk, borderColor, 0.0, op);
+			case ControlKind.Slider:
+				f64 lo = tree.minValueOf(handle);
+				f64 hi = tree.maxValueOf(handle);
+				f64 span = hi - lo;
+				f64 delta = tree.valueOf(handle) - lo;
+				f64 norm = (Math.isFinite(span) && span > 0.0 && Math.isFinite(delta)) ? Math.clamp(delta / span, 0.0, 1.0) : 0.0;
+				f64 trackY = y + h * 0.5 - 3.0;
+				self.drawRoundedRect(x + 4.0, trackY, Math.max(0.0, w - 8.0), 6.0, 3.0, elev, borderColor, 1.0, op);
+				self.drawRoundedRect(x + 4.0, trackY, Math.max(0.0, (w - 8.0) * norm), 6.0, 3.0, acc, acc, 0.0, op);
+				f64 thumbX = x + 4.0 + Math.max(0.0, (w - 16.0) * norm);
+				self.drawRoundedRect(thumbX, y + h * 0.5 - 6.0, 12.0, 12.0, 6.0, accInk, acc, 1.5, op);
+			case ControlKind.ProgressIndicator:
+			case ControlKind.LevelIndicator:
+				f64 frac = tree.progressOf(handle);
+				self.drawRoundedRect(x, y, w, h, h * 0.5, elev, borderColor, 1.0, op);
+				self.drawRoundedRect(x, y, w * frac, h, h * 0.5, acc, acc, 0.0, op);
+			case ControlKind.TextField:
+			case ControlKind.SearchField:
+				ThemeColor fieldBg = GpuSdfBackend.resolveColor(customBg, elev);
+				self.drawRoundedRect(x, y, w, h, rad, fieldBg, borderColor, Math.max(1.0, borderW), op);
+				string valTxt = tree.textOf(handle);
+				string shown = valTxt.isEmpty ? tree.placeholderOf(handle) : valTxt;
+				self.drawText(shown, x + 6.0, y + Math.max(2.0, (h - 7.0) * 0.5), w - 12.0, fgColor, op);
+			case ControlKind.Label:
+				string txt = tree.textOf(handle);
+				if (txt.isEmpty) {
+					txt = tree.titleOf(handle);
+				}
+				self.drawText(txt, x + 2.0, y + Math.max(1.0, (h - 7.0) * 0.5), w - 4.0, fgColor, op);
+			default:
+				if (customBg != null) {
+					self.drawRoundedRect(x, y, w, h, rad, ThemeColor.fromPacked(customBg), borderColor, borderW, op);
+				}
+		}
+	}
+
+	/// Renders the current bound `ViewTree` + `LayoutFrame` into `surface` and returns a cloned `ImageBuffer` snapshot.
+	public ImageBuffer captureFrame() {
+		ThemeColor bg = themeColor(self.mode, ColorToken.Canvas);
+		for (i64 py = 0; py < self.fbHeight; py += 1) {
+			for (i64 px = 0; px < self.fbWidth; px += 1) {
+				i64 off = (py * self.fbWidth + px) * 4;
+				self.surface.bytes[off] = bg.r;
+				self.surface.bytes[off + 1] = bg.g;
+				self.surface.bytes[off + 2] = bg.b;
+				self.surface.bytes[off + 3] = 255;
+			}
+		}
+		ViewTree? tree = self.boundTree;
+		LayoutEngine? layout = self.boundLayout;
+		if (tree != null && layout != null) {
+			LayoutFrame fr = layout.frame;
+			for (i64 i = 0; i < fr.visibleNodeCount; i += 1) {
+				i64 s = fr.topoSlotAt(i);
+				u64 h = tree.handleAtSlot(s);
+				if (h != 0 && tree.isValid(h)) {
+					var (rx, ry, rw, rh) = fr.rectTupleAtSlot(s);
+					self.renderNode(tree, h, rx, ry, rw, rh);
+				}
+			}
+		}
+		ImageBuffer snapshot = ImageBuffer.allocateRGBA8(self.fbWidth, self.fbHeight);
+		snapshot.bytes.copyFrom(self.surface.bytes);
+		return snapshot;
+	}
+
+	/// Renders the current frame and encodes it as a valid PNG byte stream via `PngCodec`.
+	public MemoryRange<u8> capturePng() {
+		return PngCodec.encode(self.captureFrame());
+	}
+}
+
+/// Owned cross-platform UI session (`@closes`) uniting `GpuSdfBackend`, `ControlHost`, and `CommandBus`.
+public class UiSession implements IUiDriverTarget, IFrameCapture {
+	GpuSdfBackend sdfBackend;
+	ControlHost uiHost;
+	CommandBus cmdBus;
+	bool appleShortcuts;
+	bool closedFlag = false;
+
+	/// Creates a deterministic headless/GPU UI session at `(width, height)` with `theme`.
+	public UiSession(i64 width = 640, i64 height = 400, ThemeMode theme = ThemeMode.Dark, i64 initialCapacity = 128, bool isApple = false) {
+		GpuSdfBackend be = GpuSdfBackend(width, height, theme);
+		ControlHost host = ControlHost(be, initialCapacity);
+		be.bindScene(host.tree, host.layout);
+		self.sdfBackend = be;
+		self.uiHost = host;
+		self.cmdBus = CommandBus();
+		self.appleShortcuts = isApple;
+	}
+
+	@inline @realtime public bool isClosed { get => self.closedFlag; }
+	@inline @realtime public bool isAppleShortcuts { get => self.appleShortcuts; }
+	@inline @realtime public GpuSdfBackend backend { get => self.sdfBackend; }
+	@inline @realtime public ControlHost host { get => self.uiHost; }
+	@inline @realtime public ViewTree tree { get => self.uiHost.tree; }
+	@inline @realtime public CommandBus commands { get => self.cmdBus; }
+
+	private void ensureOpen() {
+		if (self.closedFlag) {
+			throw StateError("UiSession is closed");
+		}
+	}
+
+	/// Reconciles dirty properties and runs 6-pass layout at the session's framebuffer dimensions.
+	public i64 sync() {
+		self.ensureOpen();
+		return self.uiHost.syncFrame(f64(self.sdfBackend.width), f64(self.sdfBackend.height));
+	}
+
+	public Vector<UiInspectNode> inspectTree() {
+		self.ensureOpen();
+		return self.uiHost.inspectTree();
+	}
+
+	public UiInspectNode? inspectNode(u64 handle) {
+		self.ensureOpen();
+		return self.uiHost.inspectNode(handle);
+	}
+
+	public bool dispatchEvent(UiSyntheticEvent evt) {
+		self.ensureOpen();
+		switch (evt) {
+			case UiSyntheticEvent.Click(target):
+				return self.uiHost.dispatchClick(target);
+			case UiSyntheticEvent.PointerDown(x, y):
+				u64? hit = self.uiHost.hitTest(x, y);
+				if (hit != null) {
+					self.uiHost.setPointerCapture(hit);
+					return self.uiHost.dispatchClick(hit);
+				}
+				return false;
+			case UiSyntheticEvent.PointerMove(x, y):
+				return self.uiHost.hitTest(x, y) != null;
+			case UiSyntheticEvent.PointerUp(x, y):
+				self.uiHost.setPointerCapture(null);
+				return true;
+			case UiSyntheticEvent.SetText(target, text):
+				return self.uiHost.dispatchSetText(target, text);
+			case UiSyntheticEvent.SetSlider(target, value, commit):
+				return self.uiHost.dispatchSlider(target, value, commit);
+			case UiSyntheticEvent.ToggleSwitch(target):
+				return self.uiHost.dispatchToggle(target);
+			case UiSyntheticEvent.KeyPress(chord):
+				return self.cmdBus.dispatchShortcut(chord, self.appleShortcuts);
+			case UiSyntheticEvent.Scroll(target, deltaY):
+				return self.uiHost.tree.isValid(target) && Math.isFinite(deltaY);
+			case UiSyntheticEvent.Resize(width, height):
+				if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > 8192.0 || height > 8192.0) {
+					return false;
+				}
+				self.sdfBackend.resizeSurface(i64(Math.round(width)), i64(Math.round(height)));
+				self.uiHost.syncFrame(width, height);
+				return true;
+		}
+	}
+
+	public string invokeMcpJson(string requestJson) {
+		self.ensureOpen();
+		return self.cmdBus.handleMcpJson(requestJson);
+	}
+
+	public ImageBuffer captureFrame() {
+		self.ensureOpen();
+		self.sync();
+		return self.sdfBackend.captureFrame();
+	}
+
+	public MemoryRange<u8> capturePng() {
+		self.ensureOpen();
+		self.sync();
+		return self.sdfBackend.capturePng();
+	}
+
+	public i64 viewRebuildCount { get {
+		self.ensureOpen();
+		return self.uiHost.viewRebuilds;
+	} }
+
+	/// Releases the session cleanly (idempotent, `@closes`).
+	@closes @noThrow public void close() {
+		self.closedFlag = true;
+	}
+
+	~UiSession() {
+		self.closedFlag = true;
+	}
+}

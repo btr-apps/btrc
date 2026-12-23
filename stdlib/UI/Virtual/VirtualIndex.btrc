@@ -1,0 +1,236 @@
+//! VirtualIndex: dense O(1) uniform and O(log N) Fenwick-tree variable-height scroll offset index.
+//!
+//! Stores 8 bytes per item in contiguous `MemoryRange<f64>` storage, answering `offsetOf`,
+//! `itemAtOffset`, and `visibleRange` with `@alloc(none)` zero heap allocations at 100,000+ item scale.
+
+/// Virtual scroll offset index supporting both O(1) uniform rows and O(log N) variable-height Fenwick rows.
+///
+/// ```btrc
+/// import Library.UI.Virtual.VirtualIndex;
+///
+/// void main() {
+/// 	VirtualIndex idx = VirtualIndex.uniform(100000, 32.0);
+/// 	var (first, end) = idx.visibleRange(32000.0, 320.0, 2);
+/// 	Console.print(f"{idx.itemAtOffset(32000.0)}:{first}:{end}"); // => 1000:998:1012
+/// }
+/// ```
+public class VirtualIndex {
+	bool uniformMode;
+	i64 count;
+	f64 fixedH;
+	f64 sumHeight;
+	i64 maxBit;
+	MemoryRange<f64> heights;
+	MemoryRange<f64> fenwick;
+
+	private VirtualIndex(bool uniformMode, i64 count, f64 fixedH, f64 sumHeight, i64 maxBit, MemoryRange<f64> heights, MemoryRange<f64> fenwick) {
+		self.uniformMode = uniformMode;
+		self.count = count;
+		self.fixedH = fixedH;
+		self.sumHeight = sumHeight;
+		self.maxBit = maxBit;
+		self.heights = heights;
+		self.fenwick = fenwick;
+	}
+
+	private static i64 highestPow2Le(i64 n) {
+		if (n <= 0) {
+			return 0;
+		}
+		u64 p = Math.nextPow2(u64(n));
+		if (i64(p) > n) {
+			return i64(p >> 1);
+		}
+		return i64(p);
+	}
+
+	/// Creates an O(1) uniform-height index of `itemCount` items each `itemHeight` px tall.
+	public static VirtualIndex uniform(i64 itemCount, f64 itemHeight) {
+		if (itemCount < 0) {
+			throw InvalidArgumentError("VirtualIndex itemCount must be non-negative");
+		}
+		if (!Math.isFinite(itemHeight) || itemHeight <= 0.0) {
+			throw InvalidArgumentError("VirtualIndex itemHeight must be finite and positive");
+		}
+		f64 total = f64(itemCount) * itemHeight;
+		if (!Math.isFinite(total)) {
+			throw InvalidArgumentError("VirtualIndex totalHeight overflow");
+		}
+		return VirtualIndex(true, itemCount, itemHeight, total, 0, MemoryRange.allocate<f64>(0), MemoryRange.allocate<f64>(0));
+	}
+
+	/// Creates a variable-height O(log N) Fenwick index initialized with `defaultHeight` per item.
+	public static VirtualIndex variable(i64 itemCount, f64 defaultHeight) {
+		if (itemCount < 0 || itemCount > 16777216) {
+			throw InvalidArgumentError("VirtualIndex variable itemCount out of range");
+		}
+		if (!Math.isFinite(defaultHeight) || defaultHeight <= 0.0) {
+			throw InvalidArgumentError("VirtualIndex defaultHeight must be finite and positive");
+		}
+		f64 total = f64(itemCount) * defaultHeight;
+		if (!Math.isFinite(total)) {
+			throw InvalidArgumentError("VirtualIndex totalHeight overflow");
+		}
+		MemoryRange<f64> h = MemoryRange.allocate<f64>(itemCount);
+		MemoryRange<f64> bit = MemoryRange.allocate<f64>(itemCount + 1);
+		h.fill(defaultHeight);
+		// O(N) Fenwick tree construction directly from uniform initial height.
+		for (i64 i = 1; i <= itemCount; i += 1) {
+			bit[i] = bit[i] + defaultHeight;
+			i64 parent = i + (i & (-i));
+			if (parent <= itemCount) {
+				bit[parent] = bit[parent] + bit[i];
+			}
+		}
+		return VirtualIndex(false, itemCount, defaultHeight, total, VirtualIndex.highestPow2Le(itemCount), h, bit);
+	}
+
+	/// Creates a variable-height O(log N) Fenwick index from caller-provided `itemHeights`.
+	public static VirtualIndex fromHeights(MemoryRange<f64> itemHeights) {
+		i64 n = itemHeights.length;
+		if (n > 16777216) {
+			throw InvalidArgumentError("VirtualIndex itemCount exceeds limit");
+		}
+		MemoryRange<f64> h = MemoryRange.allocate<f64>(n);
+		MemoryRange<f64> bit = MemoryRange.allocate<f64>(n + 1);
+		f64 total = 0.0;
+		for (i64 i = 0; i < n; i += 1) {
+			f64 v = itemHeights[i];
+			if (!Math.isFinite(v) || v <= 0.0) {
+				throw InvalidArgumentError("VirtualIndex height must be finite and positive");
+			}
+			total += v;
+			if (!Math.isFinite(total)) {
+				throw InvalidArgumentError("VirtualIndex totalHeight overflow");
+			}
+			h[i] = v;
+			i64 idx = i + 1;
+			bit[idx] = bit[idx] + v;
+			i64 parent = idx + (idx & (-idx));
+			if (parent <= n) {
+				bit[parent] = bit[parent] + bit[idx];
+			}
+		}
+		return VirtualIndex(false, n, 0.0, total, VirtualIndex.highestPow2Le(n), h, bit);
+	}
+
+	/// Number of indexed items.
+	@inline @realtime @range(min = 0) public i64 itemCount { get {
+		i64 v = self.count;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Whether this index uses constant uniform height.
+	@inline @realtime public bool isUniform { get => self.uniformMode; }
+
+	/// Total scroll height across all items.
+	@inline @realtime public f64 totalHeight { get => self.sumHeight; }
+
+	/// Height of item `index` in O(1) without allocating.
+	@ui public f64 heightOf(i64 index) {
+		if (index < 0 || index >= self.count) {
+			throw IndexError(index, self.count);
+		}
+		if (self.uniformMode) {
+			return self.fixedH;
+		}
+		return self.heights[index];
+	}
+
+	/// Updates item `index` to `newHeight` in O(log N) without allocating (variable mode only).
+	@ui public void updateHeight(i64 index, f64 newHeight) {
+		if (self.uniformMode) {
+			throw StateError("cannot update individual height on a uniform VirtualIndex");
+		}
+		if (index < 0 || index >= self.count) {
+			throw IndexError(index, self.count);
+		}
+		if (!Math.isFinite(newHeight) || newHeight <= 0.0) {
+			throw InvalidArgumentError("VirtualIndex newHeight must be finite and positive");
+		}
+		f64 oldH = self.heights[index];
+		f64 delta = newHeight - oldH;
+		if (delta == 0.0) {
+			return;
+		}
+		f64 nextSum = self.sumHeight + delta;
+		if (!Math.isFinite(nextSum) || nextSum < 0.0) {
+			throw InvalidArgumentError("VirtualIndex totalHeight overflow");
+		}
+		self.heights[index] = newHeight;
+		self.sumHeight = nextSum;
+		i64 k = index + 1;
+		while (k <= self.count) {
+			self.fenwick[k] = self.fenwick[k] + delta;
+			k += k & (-k);
+		}
+	}
+
+	/// Top scroll offset of item `index` (`0 .. itemCount`), in O(1) uniform or O(log N) Fenwick.
+	@ui public f64 offsetOf(i64 index) {
+		if (index < 0 || index > self.count) {
+			throw IndexError(index, self.count);
+		}
+		if (index == 0) {
+			return 0.0;
+		}
+		if (index == self.count) {
+			return self.sumHeight;
+		}
+		if (self.uniformMode) {
+			return f64(index) * self.fixedH;
+		}
+		f64 acc = 0.0;
+		i64 k = index;
+		while (k > 0) {
+			acc += self.fenwick[k];
+			k -= k & (-k);
+		}
+		return acc;
+	}
+
+	/// Item index containing `scrollY` in O(1) uniform or O(log N) Fenwick binary lifting (zero allocations).
+	@ui public i64 itemAtOffset(f64 scrollY) {
+		if (self.count == 0 || !Math.isFinite(scrollY) || scrollY <= 0.0) {
+			return 0;
+		}
+		if (scrollY >= self.sumHeight) {
+			return self.count - 1;
+		}
+		if (self.uniformMode) {
+			f64 ratio = scrollY / self.fixedH;
+			if (!Math.isFinite(ratio) || ratio >= f64(self.count - 1)) {
+				return self.count - 1;
+			}
+			return Math.clamp(i64(Math.floor(ratio)), 0, self.count - 1);
+		}
+		i64 idx = 0;
+		f64 acc = 0.0;
+		i64 bit = self.maxBit;
+		while (bit > 0) {
+			i64 next = idx + bit;
+			if (next <= self.count && acc + self.fenwick[next] <= scrollY) {
+				acc += self.fenwick[next];
+				idx = next;
+			}
+			bit = bit >> 1;
+		}
+		return Math.clamp(idx, 0, self.count - 1);
+	}
+
+	/// Computes `[first, end)` item indices intersecting `[scrollY, scrollY + viewportHeight)` plus `overscan`.
+	@ui public (i64, i64) visibleRange(f64 scrollY, f64 viewportHeight, i64 overscan = 2) {
+		if (self.count == 0 || !Math.isFinite(scrollY) || !Math.isFinite(viewportHeight) || viewportHeight <= 0.0) {
+			return (0, 0);
+		}
+		i64 pad = Math.clamp(overscan, 0, self.count);
+		f64 top = Math.max(0.0, scrollY);
+		f64 bot = top + viewportHeight - 0.0001;
+		i64 firstVis = self.itemAtOffset(top);
+		i64 lastVis = (Math.isFinite(bot) && bot < self.sumHeight) ? self.itemAtOffset(Math.max(top, bot)) : (self.count - 1);
+		i64 first = Math.max(0, firstVis - pad);
+		i64 nextEnd = lastVis + 1;
+		i64 end = (self.count - nextEnd <= pad) ? self.count : (nextEnd + pad);
+		return (first, end);
+	}
+}

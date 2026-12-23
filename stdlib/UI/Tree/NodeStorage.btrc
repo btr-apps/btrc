@@ -1,0 +1,277 @@
+//! NodeStorage: dense SoA backing arrays and slot growth for `ViewTree`.
+
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.MaterialCatalog;
+
+/// Cross-axis alignment inside container layouts.
+public enum LayoutAlign : u8 { Start = 0, Center = 1, End = 2, Stretch = 3 }
+
+const u32 NODE_FLAG_ENABLED = 1;
+const u32 NODE_FLAG_VISIBLE = 2;
+const u32 NODE_FLAG_CHECKED = 4;
+const u32 NODE_FLAG_FOCUSED = 8;
+const u32 NODE_FLAG_HORIZONTAL = 16;
+const u32 NODE_FLAG_HAS_BG = 32;
+const u32 NODE_FLAG_HAS_FG = 64;
+const u32 NODE_FLAG_HAS_BORDER = 128;
+
+/// Dense preallocated SoA node storage owned by `ViewTree` (package-internal).
+class NodeStorage {
+	i64 cap;
+	MemoryRange<u64> slotHandles;
+	Vector<ControlKind> kinds;
+	MemoryRange<u64> dirtyMasks;
+	MemoryRange<u8> inDirty;
+	MemoryRange<i64> dirtyQueue;
+	MemoryRange<i64> flushQueue;
+
+	MemoryRange<i64> parentSlots;
+	MemoryRange<i64> firstChildren;
+	MemoryRange<i64> lastChildren;
+	MemoryRange<i64> prevSiblings;
+	MemoryRange<i64> nextSiblings;
+	MemoryRange<i64> childCounts;
+
+	MemoryRange<u32> flags;
+	MemoryRange<f64> values;
+	MemoryRange<f64> minVals;
+	MemoryRange<f64> maxVals;
+	MemoryRange<f64> progresses;
+	MemoryRange<f64> opacities;
+	MemoryRange<f64> borderWidths;
+	MemoryRange<f64> cornerRadii;
+	MemoryRange<f64> fontSizes;
+	MemoryRange<i64> selectedIndices;
+	MemoryRange<u32> bgColors;
+	MemoryRange<u32> fgColors;
+	MemoryRange<u32> borderColors;
+	Vector<MaterialKind> materials;
+	Vector<IconKind> icons;
+
+	MemoryRange<f64> prefW;
+	MemoryRange<f64> prefH;
+	MemoryRange<f64> minW;
+	MemoryRange<f64> minH;
+	MemoryRange<f64> maxW;
+	MemoryRange<f64> maxH;
+	MemoryRange<f64> flexGrows;
+	MemoryRange<f64> padL;
+	MemoryRange<f64> padT;
+	MemoryRange<f64> padR;
+	MemoryRange<f64> padB;
+	MemoryRange<f64> gaps;
+	MemoryRange<i64> gridCols;
+	MemoryRange<f64> splitRatios;
+	Vector<LayoutAlign> alignments;
+
+	Vector<string> tags;
+	Vector<string> titles;
+	Vector<string> texts;
+	Vector<string> placeholders;
+	Vector<string> ariaLabels;
+
+	NodeStorage(i64 capacity) {
+		if (capacity < 1 || capacity > 1048576) {
+			throw InvalidArgumentError("NodeStorage capacity out of range");
+		}
+		self.cap = capacity;
+		self.slotHandles = MemoryRange.allocate<u64>(capacity);
+		self.kinds = Vector<ControlKind>(capacity);
+		self.dirtyMasks = MemoryRange.allocate<u64>(capacity);
+		self.inDirty = MemoryRange.allocate<u8>(capacity);
+		self.dirtyQueue = MemoryRange.allocate<i64>(capacity);
+		self.flushQueue = MemoryRange.allocate<i64>(capacity);
+		self.parentSlots = MemoryRange.allocate<i64>(capacity);
+		self.firstChildren = MemoryRange.allocate<i64>(capacity);
+		self.lastChildren = MemoryRange.allocate<i64>(capacity);
+		self.prevSiblings = MemoryRange.allocate<i64>(capacity);
+		self.nextSiblings = MemoryRange.allocate<i64>(capacity);
+		self.childCounts = MemoryRange.allocate<i64>(capacity);
+		self.flags = MemoryRange.allocate<u32>(capacity);
+		self.values = MemoryRange.allocate<f64>(capacity);
+		self.minVals = MemoryRange.allocate<f64>(capacity);
+		self.maxVals = MemoryRange.allocate<f64>(capacity);
+		self.progresses = MemoryRange.allocate<f64>(capacity);
+		self.opacities = MemoryRange.allocate<f64>(capacity);
+		self.borderWidths = MemoryRange.allocate<f64>(capacity);
+		self.cornerRadii = MemoryRange.allocate<f64>(capacity);
+		self.fontSizes = MemoryRange.allocate<f64>(capacity);
+		self.selectedIndices = MemoryRange.allocate<i64>(capacity);
+		self.bgColors = MemoryRange.allocate<u32>(capacity);
+		self.fgColors = MemoryRange.allocate<u32>(capacity);
+		self.borderColors = MemoryRange.allocate<u32>(capacity);
+		self.materials = Vector<MaterialKind>(capacity);
+		self.icons = Vector<IconKind>(capacity);
+		self.prefW = MemoryRange.allocate<f64>(capacity);
+		self.prefH = MemoryRange.allocate<f64>(capacity);
+		self.minW = MemoryRange.allocate<f64>(capacity);
+		self.minH = MemoryRange.allocate<f64>(capacity);
+		self.maxW = MemoryRange.allocate<f64>(capacity);
+		self.maxH = MemoryRange.allocate<f64>(capacity);
+		self.flexGrows = MemoryRange.allocate<f64>(capacity);
+		self.padL = MemoryRange.allocate<f64>(capacity);
+		self.padT = MemoryRange.allocate<f64>(capacity);
+		self.padR = MemoryRange.allocate<f64>(capacity);
+		self.padB = MemoryRange.allocate<f64>(capacity);
+		self.gaps = MemoryRange.allocate<f64>(capacity);
+		self.gridCols = MemoryRange.allocate<i64>(capacity);
+		self.splitRatios = MemoryRange.allocate<f64>(capacity);
+		self.alignments = Vector<LayoutAlign>(capacity);
+		self.tags = Vector<string>(capacity);
+		self.titles = Vector<string>(capacity);
+		self.texts = Vector<string>(capacity);
+		self.placeholders = Vector<string>(capacity);
+		self.ariaLabels = Vector<string>(capacity);
+		self.parentSlots.fill(-1);
+		self.firstChildren.fill(-1);
+		self.lastChildren.fill(-1);
+		self.prevSiblings.fill(-1);
+		self.nextSiblings.fill(-1);
+		for (i64 i = 0; i < capacity; i += 1) {
+			self.kinds.push(ControlKind.View);
+			self.materials.push(MaterialKind.None);
+			self.icons.push(IconKind.None);
+			self.alignments.push(LayoutAlign.Stretch);
+			self.tags.push("");
+			self.titles.push("");
+			self.texts.push("");
+			self.placeholders.push("");
+			self.ariaLabels.push("");
+		}
+	}
+
+	private static MemoryRange<T> growRange<T : scalar>(MemoryRange<T> src, i64 newCap, T fillVal) {
+		MemoryRange<T> dst = MemoryRange.allocate<T>(newCap);
+		dst.copyRange(0, src, 0, src.length);
+		if (fillVal != dst[newCap - 1]) {
+			dst.fillRange(fillVal, src.length, newCap - src.length);
+		}
+		return dst;
+	}
+
+	/// Doubles the SoA backing arrays while preserving every existing slot value.
+	i64 grow() {
+		if (self.cap > 524288) {
+			throw OutOfMemory(self.cap * 2);
+		}
+		i64 oldCap = self.cap;
+		i64 nextCap = oldCap * 2;
+		self.slotHandles = NodeStorage.growRange<u64>(self.slotHandles, nextCap, 0);
+		self.dirtyMasks = NodeStorage.growRange<u64>(self.dirtyMasks, nextCap, 0);
+		self.inDirty = NodeStorage.growRange<u8>(self.inDirty, nextCap, 0);
+		self.dirtyQueue = NodeStorage.growRange<i64>(self.dirtyQueue, nextCap, 0);
+		self.flushQueue = NodeStorage.growRange<i64>(self.flushQueue, nextCap, 0);
+		self.parentSlots = NodeStorage.growRange<i64>(self.parentSlots, nextCap, -1);
+		self.firstChildren = NodeStorage.growRange<i64>(self.firstChildren, nextCap, -1);
+		self.lastChildren = NodeStorage.growRange<i64>(self.lastChildren, nextCap, -1);
+		self.prevSiblings = NodeStorage.growRange<i64>(self.prevSiblings, nextCap, -1);
+		self.nextSiblings = NodeStorage.growRange<i64>(self.nextSiblings, nextCap, -1);
+		self.childCounts = NodeStorage.growRange<i64>(self.childCounts, nextCap, 0);
+		self.flags = NodeStorage.growRange<u32>(self.flags, nextCap, 0);
+		self.values = NodeStorage.growRange<f64>(self.values, nextCap, 0.0);
+		self.minVals = NodeStorage.growRange<f64>(self.minVals, nextCap, 0.0);
+		self.maxVals = NodeStorage.growRange<f64>(self.maxVals, nextCap, 1.0);
+		self.progresses = NodeStorage.growRange<f64>(self.progresses, nextCap, 0.0);
+		self.opacities = NodeStorage.growRange<f64>(self.opacities, nextCap, 1.0);
+		self.borderWidths = NodeStorage.growRange<f64>(self.borderWidths, nextCap, 0.0);
+		self.cornerRadii = NodeStorage.growRange<f64>(self.cornerRadii, nextCap, 0.0);
+		self.fontSizes = NodeStorage.growRange<f64>(self.fontSizes, nextCap, 13.0);
+		self.selectedIndices = NodeStorage.growRange<i64>(self.selectedIndices, nextCap, 0);
+		self.bgColors = NodeStorage.growRange<u32>(self.bgColors, nextCap, 0);
+		self.fgColors = NodeStorage.growRange<u32>(self.fgColors, nextCap, 0);
+		self.borderColors = NodeStorage.growRange<u32>(self.borderColors, nextCap, 0);
+		self.prefW = NodeStorage.growRange<f64>(self.prefW, nextCap, 0.0);
+		self.prefH = NodeStorage.growRange<f64>(self.prefH, nextCap, 0.0);
+		self.minW = NodeStorage.growRange<f64>(self.minW, nextCap, 0.0);
+		self.minH = NodeStorage.growRange<f64>(self.minH, nextCap, 0.0);
+		self.maxW = NodeStorage.growRange<f64>(self.maxW, nextCap, 1000000.0);
+		self.maxH = NodeStorage.growRange<f64>(self.maxH, nextCap, 1000000.0);
+		self.flexGrows = NodeStorage.growRange<f64>(self.flexGrows, nextCap, 0.0);
+		self.padL = NodeStorage.growRange<f64>(self.padL, nextCap, 0.0);
+		self.padT = NodeStorage.growRange<f64>(self.padT, nextCap, 0.0);
+		self.padR = NodeStorage.growRange<f64>(self.padR, nextCap, 0.0);
+		self.padB = NodeStorage.growRange<f64>(self.padB, nextCap, 0.0);
+		self.gaps = NodeStorage.growRange<f64>(self.gaps, nextCap, 0.0);
+		self.gridCols = NodeStorage.growRange<i64>(self.gridCols, nextCap, 2);
+		self.splitRatios = NodeStorage.growRange<f64>(self.splitRatios, nextCap, 0.25);
+		for (i64 i = oldCap; i < nextCap; i += 1) {
+			self.kinds.push(ControlKind.View);
+			self.materials.push(MaterialKind.None);
+			self.icons.push(IconKind.None);
+			self.alignments.push(LayoutAlign.Stretch);
+			self.tags.push("");
+			self.titles.push("");
+			self.texts.push("");
+			self.placeholders.push("");
+			self.ariaLabels.push("");
+		}
+		self.cap = nextCap;
+		return nextCap;
+	}
+
+	/// Resets a newly allocated or recycled slot `s` to canonical defaults (preserves `inDirty` queue invariant).
+	void resetSlot(i64 s, u64 handle, ControlKind kind, string tag) {
+		self.slotHandles[s] = handle;
+		self.kinds[s] = kind;
+		self.dirtyMasks[s] = 0;
+		self.parentSlots[s] = -1;
+		self.firstChildren[s] = -1;
+		self.lastChildren[s] = -1;
+		self.prevSiblings[s] = -1;
+		self.nextSiblings[s] = -1;
+		self.childCounts[s] = 0;
+		self.flags[s] = NODE_FLAG_ENABLED | NODE_FLAG_VISIBLE;
+		self.values[s] = 0.0;
+		self.minVals[s] = 0.0;
+		self.maxVals[s] = 1.0;
+		self.progresses[s] = 0.0;
+		self.opacities[s] = 1.0;
+		self.borderWidths[s] = 1.0;
+		self.cornerRadii[s] = 6.0;
+		self.fontSizes[s] = 13.0;
+		self.selectedIndices[s] = 0;
+		self.bgColors[s] = 0;
+		self.fgColors[s] = 0;
+		self.borderColors[s] = 0;
+		self.materials[s] = MaterialKind.None;
+		self.icons[s] = IconKind.None;
+		self.prefW[s] = 0.0;
+		self.prefH[s] = 0.0;
+		self.minW[s] = 0.0;
+		self.minH[s] = 0.0;
+		self.maxW[s] = 1000000.0;
+		self.maxH[s] = 1000000.0;
+		self.flexGrows[s] = 0.0;
+		self.padL[s] = 0.0;
+		self.padT[s] = 0.0;
+		self.padR[s] = 0.0;
+		self.padB[s] = 0.0;
+		self.gaps[s] = 0.0;
+		self.gridCols[s] = 2;
+		self.splitRatios[s] = 0.25;
+		self.alignments[s] = LayoutAlign.Stretch;
+		self.tags[s] = tag;
+		self.titles[s] = "";
+		self.texts[s] = "";
+		self.placeholders[s] = "";
+		self.ariaLabels[s] = "";
+	}
+
+	/// Clears topology links and string references of destroyed slot `s` (preserves `inDirty` queue invariant).
+	void clearDestroyedSlot(i64 s) {
+		self.slotHandles[s] = 0;
+		self.dirtyMasks[s] = 0;
+		self.parentSlots[s] = -1;
+		self.firstChildren[s] = -1;
+		self.lastChildren[s] = -1;
+		self.prevSiblings[s] = -1;
+		self.nextSiblings[s] = -1;
+		self.childCounts[s] = 0;
+		self.tags[s] = "";
+		self.titles[s] = "";
+		self.texts[s] = "";
+		self.placeholders[s] = "";
+		self.ariaLabels[s] = "";
+	}
+}

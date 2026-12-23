@@ -1,0 +1,281 @@
+//! LodRefinery: progressive in-place LOD content refinement (`Placeholder -> Preview -> Viewport -> Retina2x`)
+//! backed by per-stage `SlotPool`s and `Library.System.WorkScheduler` atomic generation cancellation.
+
+import Library.Core.Pools.SlotPool;
+import Library.System.Sync;
+import Library.System.WorkScheduler;
+
+/// Progressive visual refinement stages refined in place without blocking the UI thread.
+public enum LodStage : u8 { Placeholder = 0, Preview = 1, Viewport = 2, Retina2x = 3 }
+
+class PendingLodResult<T> {
+	i64 key;
+	LodStage stage;
+	i64 laneGen;
+	i64 directEpoch;
+	T payload;
+
+	PendingLodResult(i64 key, LodStage stage, i64 laneGen, i64 directEpoch, T payload) {
+		self.key = key;
+		self.stage = stage;
+		self.laneGen = laneGen;
+		self.directEpoch = directEpoch;
+		self.payload = payload;
+	}
+}
+
+/// Progressive multi-stage LOD refinery over 4 per-stage `SlotPool`s and one shared `WorkScheduler`.
+public class LodRefinery<T> {
+	SlotPool<T> placeholderPool;
+	SlotPool<T> previewPool;
+	SlotPool<T> viewportPool;
+	SlotPool<T> retinaPool;
+	Vector<Map<i64, i64>> stageEpochs;
+	WorkScheduler scheduler;
+	i64 lane;
+	i64 activeGen;
+	i64 directSeq = 0;
+	BlockingQueue<PendingLodResult<T>> readyQueue;
+	i64 scheduledTotal = 0;
+	i64 committedTotal = 0;
+	i64 staleDroppedTotal = 0;
+	bool closedFlag = false;
+
+	/// Creates a `LodRefinery` with per-stage slot capacities bound to `scheduler` on `lane`.
+	public LodRefinery(i64 placeholderCap, i64 previewCap, i64 viewportCap, i64 retinaCap, WorkScheduler scheduler, i64 lane = 0) {
+		if (placeholderCap < 1 || previewCap < 1 || viewportCap < 1 || retinaCap < 1) {
+			throw InvalidArgumentError("LodRefinery stage capacities must be positive");
+		}
+		if (lane < 0 || lane >= scheduler.laneCount) {
+			throw InvalidArgumentError("LodRefinery lane out of WorkScheduler bounds");
+		}
+		self.placeholderPool = SlotPool<T>(placeholderCap);
+		self.previewPool = SlotPool<T>(previewCap);
+		self.viewportPool = SlotPool<T>(viewportCap);
+		self.retinaPool = SlotPool<T>(retinaCap);
+		Vector<Map<i64, i64>> epochs = Vector<Map<i64, i64>>(4);
+		for (i64 i = 0; i < 4; i += 1) {
+			epochs.push(Map<i64, i64>());
+		}
+		self.stageEpochs = epochs;
+		self.scheduler = scheduler;
+		self.lane = lane;
+		self.activeGen = scheduler.laneGeneration(lane);
+		self.readyQueue = BlockingQueue<PendingLodResult<T>>();
+	}
+
+	/// Whether this refinery has been closed.
+	@inline @realtime public bool isClosed { get => self.closedFlag; }
+
+	/// Current cancellation generation on this refinery's scheduler lane.
+	@inline @realtime public i64 generation { get => self.activeGen; }
+
+	/// Total background refinement jobs submitted.
+	@inline @realtime @range(min = 0) public i64 scheduledCount { get {
+		i64 v = self.scheduledTotal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Total refinements committed into stage pools.
+	@inline @realtime @range(min = 0) public i64 committedCount { get {
+		i64 v = self.committedTotal;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Total completed results dropped on drain because their generation or epoch was superseded.
+	@inline @realtime @range(min = 0) public i64 staleDroppedCount { get {
+		i64 v = self.staleDroppedTotal;
+		return v >= 0 ? v : 0;
+	} }
+
+	private void ensureOpen() {
+		if (self.closedFlag) {
+			throw StateError("LodRefinery is closed");
+		}
+	}
+
+	private SlotPool<T> poolFor(LodStage stage) {
+		switch (stage) {
+			case LodStage.Placeholder:
+				return self.placeholderPool;
+			case LodStage.Preview:
+				return self.previewPool;
+			case LodStage.Viewport:
+				return self.viewportPool;
+			case LodStage.Retina2x:
+				return self.retinaPool;
+		}
+	}
+
+	/// Pins visible keys `[first, end)` across all 4 stage pools and evicts invisible slots.
+	public i64 setVisibleWindow(i64 first, i64 end) {
+		self.ensureOpen();
+		self.placeholderPool.setVisibleWindow(first, end);
+		self.previewPool.setVisibleWindow(first, end);
+		self.viewportPool.setVisibleWindow(first, end);
+		self.retinaPool.setVisibleWindow(first, end);
+		i64 ev = self.placeholderPool.evictInvisible();
+		ev += self.previewPool.evictInvisible();
+		ev += self.viewportPool.evictInvisible();
+		ev += self.retinaPool.evictInvisible();
+		return ev;
+	}
+
+	/// Synchronously commits `payload` for `itemKey` at `stage` (e.g. instant `Placeholder`).
+	/// Advances the per-key direct epoch and slot generation so older in-flight jobs cannot overwrite it.
+	public bool commitDirect(i64 itemKey, LodStage stage, T payload) {
+		self.ensureOpen();
+		self.directSeq += 1;
+		self.stageEpochs[i64(u8(stage))][itemKey] = self.directSeq;
+		SlotPool<T> pool = self.poolFor(stage);
+		var (slot, _) = pool.acquireSlot(itemKey);
+		if (slot < 0) {
+			return false;
+		}
+		u32 freshGen = pool.beginLoad(slot);
+		bool ok = pool.commit(slot, freshGen, payload);
+		if (ok) {
+			self.committedTotal += 1;
+		} else {
+			pool.releaseSlot(slot);
+		}
+		return ok;
+	}
+
+	/// Schedules asynchronous refinement for `(itemKey, stage)` ordered by stage rank and visibility distance.
+	/// Slot acquisition is deferred to `drainCompleted()` on the UI thread so canceled or failing jobs never leak slots.
+	public bool requestRefine(i64 itemKey, LodStage stage, i64 distanceFromCenter, @send Function<T()> producer) {
+		self.ensureOpen();
+		i64 gen = self.activeGen;
+		i64 expectedEpoch = self.stageEpochs[i64(u8(stage))][itemKey] || 0;
+		i64 dist = Math.clamp(distanceFromCenter, 0, 99999);
+		i64 score = i64(u8(stage)) * 100000 + dist;
+		BlockingQueue<PendingLodResult<T>> q = self.readyQueue;
+		WorkScheduler sched = self.scheduler;
+		i64 myLane = self.lane;
+		bool queued = sched.schedule(score, myLane, gen, () => {
+			if (sched.laneGeneration(myLane) != gen) {
+				return;
+			}
+			try {
+				T val = producer();
+				if (sched.laneGeneration(myLane) != gen) {
+					return;
+				}
+				q.push(PendingLodResult<T>(itemKey, stage, gen, expectedEpoch, val));
+			} catch (IError ignored) {}
+		});
+		if (queued) {
+			self.scheduledTotal += 1;
+		}
+		return queued;
+	}
+
+	/// Atomically cancels all queued stale refinement work by advancing the lane generation in O(1).
+	public i64 cancelStaleWork() {
+		self.ensureOpen();
+		self.activeGen = self.scheduler.advanceGeneration(self.lane);
+		try {
+			for (i64 i = 0; i < 4; i += 1) {
+				self.stageEpochs[i].clear();
+			}
+		} catch (IError ignored) {}
+		return self.activeGen;
+	}
+
+	/// Drains up to `maxCommits` completed refinements on the UI thread, dropping any stale generation or superseded epoch.
+	public i64 drainCompleted(i64 maxCommits = 64) {
+		self.ensureOpen();
+		i64 budget = Math.max(1, maxCommits);
+		i64 applied = 0;
+		while (applied < budget) {
+			PendingLodResult<T>? item = self.readyQueue.tryPop();
+			if (item == null) {
+				break;
+			}
+			if (item.laneGen != self.activeGen) {
+				self.staleDroppedTotal += 1;
+				continue;
+			}
+			i64 curEpoch = self.stageEpochs[i64(u8(item.stage))][item.key] || 0;
+			if (item.directEpoch != curEpoch) {
+				self.staleDroppedTotal += 1;
+				continue;
+			}
+			SlotPool<T> pool = self.poolFor(item.stage);
+			var (slot, _) = pool.acquireSlot(item.key);
+			if (slot < 0) {
+				self.staleDroppedTotal += 1;
+				continue;
+			}
+			u32 freshGen = pool.beginLoad(slot);
+			if (pool.commit(slot, freshGen, item.payload)) {
+				self.committedTotal += 1;
+				applied += 1;
+			} else {
+				pool.releaseSlot(slot);
+				self.staleDroppedTotal += 1;
+			}
+		}
+		return applied;
+	}
+
+	/// Returns the highest-quality resident `(stage, payload)` for `itemKey` in O(1) without blocking.
+	public (LodStage, T?) bestAvailable(i64 itemKey) {
+		self.ensureOpen();
+		i64 s3 = self.retinaPool.findSlot(itemKey);
+		if (s3 >= 0 && self.retinaPool.stateOf(s3) == SlotResidency.Ready) {
+			return (LodStage.Retina2x, self.retinaPool.payloadOf(s3));
+		}
+		i64 s2 = self.viewportPool.findSlot(itemKey);
+		if (s2 >= 0 && self.viewportPool.stateOf(s2) == SlotResidency.Ready) {
+			return (LodStage.Viewport, self.viewportPool.payloadOf(s2));
+		}
+		i64 s1 = self.previewPool.findSlot(itemKey);
+		if (s1 >= 0 && self.previewPool.stateOf(s1) == SlotResidency.Ready) {
+			return (LodStage.Preview, self.previewPool.payloadOf(s1));
+		}
+		i64 s0 = self.placeholderPool.findSlot(itemKey);
+		if (s0 >= 0 && self.placeholderPool.stateOf(s0) == SlotResidency.Ready) {
+			return (LodStage.Placeholder, self.placeholderPool.payloadOf(s0));
+		}
+		return (LodStage.Placeholder, null);
+	}
+
+	private void releaseInternal() {
+		if (self.closedFlag) {
+			return;
+		}
+		self.closedFlag = true;
+		try {
+			self.activeGen = self.scheduler.advanceGeneration(self.lane);
+		} catch (IError ignored) {}
+		try {
+			self.readyQueue.close();
+		} catch (IError ignored) {}
+		try {
+			for (i64 i = 0; i < 4; i += 1) {
+				self.stageEpochs[i].clear();
+			}
+		} catch (IError ignored) {}
+		self.placeholderPool.setVisibleWindow(0, 0);
+		self.previewPool.setVisibleWindow(0, 0);
+		self.viewportPool.setVisibleWindow(0, 0);
+		self.retinaPool.setVisibleWindow(0, 0);
+		try {
+			self.placeholderPool.evictInvisible();
+			self.previewPool.evictInvisible();
+			self.viewportPool.evictInvisible();
+			self.retinaPool.evictInvisible();
+		} catch (IError ignored) {}
+	}
+
+	/// Cancels queued work on this lane, closes the completion queue, and releases all 4 stage pools.
+	@closes @noThrow public void close() {
+		self.releaseInternal();
+	}
+
+	~LodRefinery() {
+		self.releaseInternal();
+	}
+}

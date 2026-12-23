@@ -1,0 +1,13 @@
+//! Built-in sample workspace shell template demonstrating zero-parse compile-time UI generation.
+
+@row("ui_template", doc = "Default studio workspace shell with toolbar, split sidebar/canvas, and status bar.") row WorkspaceShell;
+
+@row("ui_node", parent = "WorkspaceShell", order = 0, kind = "Window", field_name = "root", title = "btrc Studio", width = 1280, height = 720, padding = 0, gap = 0) row root;
+@row("ui_node", parent = "WorkspaceShell", order = 1, kind = "Toolbar", parent_node = "root", field_name = "toolbar", width = 1280, height = 44, padding = 8, gap = 8, horizontal = "true", material = "ToolbarGlass") row toolbar;
+@row("ui_node", parent = "WorkspaceShell", order = 2, kind = "Button", parent_node = "toolbar", field_name = "playBtn", title = "Play", width = 84, height = 28) row playBtn;
+@row("ui_node", parent = "WorkspaceShell", order = 3, kind = "SearchField", parent_node = "toolbar", field_name = "searchField", text = "", width = 220, height = 28) row searchField;
+@row("ui_node", parent = "WorkspaceShell", order = 4, kind = "SplitLayout", parent_node = "root", field_name = "body", flex = 1, horizontal = "true", gap = 1) row body;
+@row("ui_node", parent = "WorkspaceShell", order = 5, kind = "MaterialView", parent_node = "body", field_name = "sidebar", width = 240, height = 600, padding = 10, gap = 6, material = "SidebarGlass") row sidebar;
+@row("ui_node", parent = "WorkspaceShell", order = 6, kind = "Label", parent_node = "sidebar", field_name = "sidebarTitle", text = "Inspector", width = 200, height = 24) row sidebarTitle;
+@row("ui_node", parent = "WorkspaceShell", order = 7, kind = "Panel", parent_node = "body", field_name = "canvas", flex = 1, padding = 12, gap = 8) row canvas;
+@row("ui_node", parent = "WorkspaceShell", order = 8, kind = "Label", parent_node = "canvas", field_name = "statusText", text = "Ready", width = 200, height = 24) row statusText;

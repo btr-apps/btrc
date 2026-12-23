@@ -1,0 +1,10 @@
+//! Declarative cross-platform native UI foundation: 9-backend control/service/material catalogs,
+//! WCAG-verified theme tokens, 5-family icon catalog, reusable app command & UI template schemas,
+//! zero-alloc retained view tree & layout engine, Fenwick/SlotPool virtualization & LOD refinery,
+//! composable prefabs, deterministic GPU/software SDF backend, and live macOS AppKit backend.
+
+package Library.UI;
+
+dependency Library.Core;
+dependency Library.System;
+dependency Library.Media;

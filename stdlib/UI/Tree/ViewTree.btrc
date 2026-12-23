@@ -1,0 +1,705 @@
+//! ViewTree: dense SoA retained UI tree over `HandleTable` with `u64` dirty-property bitmasks.
+//!
+//! All steady-state property updates and `reconcile()` flushes perform zero heap allocations,
+//! visiting only `O(dirty_nodes)` entries while enforcing parent/child tree integrity and cycle rejection.
+
+import Library.Core.Collections.HandleTable;
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.MaterialCatalog;
+import Library.UI.Tree.NodeStorage;
+
+/// Receiver notified once per dirty node during `ViewTree.reconcile()`.
+public interface IUiReconcileSink {
+	/// Applies the `dirtyMask` properties of `handle` from `tree`.
+	void onNodeDirty(ViewTree tree, u64 handle, u64 dirtyMask);
+}
+
+/// Dense SoA retained UI node store with generational handles and `O(dirty_props)` reconciliation.
+///
+/// ```btrc
+/// import Library.UI.ControlCatalog;
+/// import Library.UI.Tree.ViewTree;
+///
+/// void main() {
+/// 	ViewTree tree = ViewTree();
+/// 	u64 win = tree.createNode(ControlKind.Window, "root");
+/// 	u64 btn = tree.createNode(ControlKind.Button, "ok");
+/// 	tree.appendChild(win, btn);
+/// 	tree.setTitle(btn, "Apply");
+/// 	Console.print(f"{tree.nodeCount}:{tree.titleOf(btn)}"); // => 2:Apply
+/// }
+/// ```
+public class ViewTree {
+	HandleTable<i64> handles;
+	NodeStorage store;
+	MemoryRange<i64> freeSlots;
+	i64 usedSlots = 0;
+	i64 liveNodes = 0;
+	i64 freeTop = 0;
+	i64 dirtyCount = 0;
+	bool reconciling = false;
+	Map<string, u64> tagIndex;
+
+	/// Creates a retained `ViewTree` with `initialCapacity` preallocated node slots.
+	public ViewTree(i64 initialCapacity = 128) {
+		if (initialCapacity < 1 || initialCapacity > 1048576) {
+			throw InvalidArgumentError("ViewTree initialCapacity out of range");
+		}
+		i64 c = i64(Math.nextPow2(u64(initialCapacity)));
+		self.handles = HandleTable<i64>(c);
+		self.store = NodeStorage(c);
+		self.freeSlots = MemoryRange.allocate<i64>(c);
+		self.tagIndex = Map<string, u64>(c);
+	}
+
+	/// Number of live nodes currently in this tree.
+	@inline @realtime @range(min = 0) public i64 nodeCount { get {
+		i64 v = self.liveNodes;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Current preallocated SoA slot capacity.
+	@inline @realtime @range(min = 1) public i64 slotCapacity { get {
+		i64 v = self.store.cap;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Number of nodes queued with pending dirty property bits.
+	@inline @realtime @range(min = 0) public i64 dirtyNodeCount { get {
+		i64 v = self.dirtyCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Underlying package-internal SoA storage (used directly by `LayoutEngine` for zero-alloc passes).
+	@inline @realtime NodeStorage storage { get => self.store; }
+
+	/// Whether `handle` refers to a currently live node.
+	@inline @realtime public bool isValid(u64 handle) {
+		return self.handles.isValid(handle);
+	}
+
+	/// Looks up a live node by unique `tag`, or `null` if absent.
+	public u64? findByTag(string tag) {
+		u64? h = self.tagIndex[tag];
+		if (h != null && self.handles.isValid(h)) {
+			return h;
+		}
+		return null;
+	}
+
+	/// Internal slot index for `handle`, or `null` if stale or invalid.
+	@inline @realtime public i64? slotOf(u64 handle) {
+		return self.handles[handle];
+	}
+
+	/// Returns the live handle stored in `slot`, or `0` if unoccupied.
+	@inline @ui public u64 handleAtSlot(i64 slot) {
+		if (slot < 0 || slot >= self.store.cap) {
+			return 0;
+		}
+		return self.store.slotHandles[slot];
+	}
+
+	private i64 requireSlot(u64 handle) {
+		i64? s = self.handles[handle];
+		if (s == null) {
+			throw InvalidArgumentError("stale or invalid ViewTree node handle");
+		}
+		return s;
+	}
+
+	private static void requireFinite(f64 v, string what) {
+		if (!Math.isFinite(v)) {
+			throw InvalidArgumentError(f"{what} must be finite");
+		}
+	}
+
+	private static void requireNonNeg(f64 v, string what) {
+		if (!Math.isFinite(v) || v < 0.0) {
+			throw InvalidArgumentError(f"{what} must be finite and non-negative");
+		}
+	}
+
+	@inline @ui private void markDirtySlot(i64 slot, u64 mask) {
+		self.store.dirtyMasks[slot] = self.store.dirtyMasks[slot] | mask;
+		if (self.store.inDirty[slot] == 0) {
+			self.store.inDirty[slot] = 1;
+			self.store.dirtyQueue[self.dirtyCount] = slot;
+			self.dirtyCount += 1;
+		}
+	}
+
+	/// Allocates a new node of `kind` with optional unique lookup `tag`, returning its generational handle.
+	public u64 createNode(ControlKind kind, string tag = "") {
+		i64 slot = 0;
+		if (self.freeTop > 0) {
+			self.freeTop -= 1;
+			slot = self.freeSlots[self.freeTop];
+		} else {
+			if (self.usedSlots == self.store.cap) {
+				i64 nextCap = self.store.grow();
+				MemoryRange<i64> nextFree = MemoryRange.allocate<i64>(nextCap);
+				nextFree.copyRange(0, self.freeSlots, 0, self.freeSlots.length);
+				self.freeSlots = nextFree;
+			}
+			slot = self.usedSlots;
+			self.usedSlots += 1;
+		}
+		u64 handle = self.handles.insert(slot);
+		self.store.resetSlot(slot, handle, kind, tag);
+		if (tag.length > 0) {
+			self.tagIndex[tag] = handle;
+		}
+		self.liveNodes += 1;
+		self.markDirtySlot(slot, PROP_BIT_LAYOUT | PROP_BIT_VISIBLE | PROP_BIT_ENABLED);
+		return handle;
+	}
+
+	private void detachSlot(i64 childSlot) {
+		i64 oldParent = self.store.parentSlots[childSlot];
+		if (oldParent < 0) {
+			return;
+		}
+		i64 prev = self.store.prevSiblings[childSlot];
+		i64 next = self.store.nextSiblings[childSlot];
+		if (prev >= 0) {
+			self.store.nextSiblings[prev] = next;
+		} else {
+			self.store.firstChildren[oldParent] = next;
+		}
+		if (next >= 0) {
+			self.store.prevSiblings[next] = prev;
+		} else {
+			self.store.lastChildren[oldParent] = prev;
+		}
+		self.store.parentSlots[childSlot] = -1;
+		self.store.prevSiblings[childSlot] = -1;
+		self.store.nextSiblings[childSlot] = -1;
+		self.store.childCounts[oldParent] -= 1;
+		self.markDirtySlot(oldParent, PROP_BIT_CHILDREN | PROP_BIT_LAYOUT);
+	}
+
+	/// Appends `child` to `parent`, rejecting non-containers, self-parenting, and ancestor cycles.
+	public void appendChild(u64 parent, u64 child) {
+		i64 pSlot = self.requireSlot(parent);
+		i64 cSlot = self.requireSlot(child);
+		if (pSlot == cSlot) {
+			throw InvalidArgumentError("ViewTree cannot parent a node to itself");
+		}
+		if (!controlIsContainer(self.store.kinds[pSlot])) {
+			throw InvalidArgumentError("ViewTree parent must be a container control");
+		}
+		i64 cursor = pSlot;
+		while (cursor >= 0) {
+			if (cursor == cSlot) {
+				throw InvalidArgumentError("ViewTree cycle rejected");
+			}
+			cursor = self.store.parentSlots[cursor];
+		}
+		self.detachSlot(cSlot);
+		self.store.parentSlots[cSlot] = pSlot;
+		i64 tail = self.store.lastChildren[pSlot];
+		if (tail >= 0) {
+			self.store.nextSiblings[tail] = cSlot;
+			self.store.prevSiblings[cSlot] = tail;
+			self.store.lastChildren[pSlot] = cSlot;
+		} else {
+			self.store.firstChildren[pSlot] = cSlot;
+			self.store.lastChildren[pSlot] = cSlot;
+		}
+		self.store.childCounts[pSlot] += 1;
+		self.markDirtySlot(pSlot, PROP_BIT_CHILDREN | PROP_BIT_LAYOUT);
+		self.markDirtySlot(cSlot, PROP_BIT_LAYOUT);
+	}
+
+	/// Removes `child` from `parent`, throwing if `child` is not currently a direct child of `parent`.
+	public void removeChild(u64 parent, u64 child) {
+		i64 pSlot = self.requireSlot(parent);
+		i64 cSlot = self.requireSlot(child);
+		if (self.store.parentSlots[cSlot] != pSlot) {
+			throw InvalidArgumentError("node is not a direct child of parent");
+		}
+		self.detachSlot(cSlot);
+		self.markDirtySlot(cSlot, PROP_BIT_LAYOUT);
+	}
+
+	/// Destroys `root` and every descendant, invalidating all generational handles in the subtree.
+	public Vector<u64> destroySubtree(u64 root) {
+		i64 rootSlot = self.requireSlot(root);
+		self.detachSlot(rootSlot);
+		Vector<i64> stack = Vector<i64>();
+		Vector<i64> order = Vector<i64>();
+		stack.push(rootSlot);
+		while (stack.length > 0) {
+			i64? popped = stack.pop();
+			if (popped == null) {
+				break;
+			}
+			i64 s = popped;
+			order.push(s);
+			i64 ch = self.store.firstChildren[s];
+			while (ch >= 0) {
+				stack.push(ch);
+				ch = self.store.nextSiblings[ch];
+			}
+		}
+		Vector<u64> destroyed = Vector<u64>(order.length);
+		for (i64 i = order.length - 1; i >= 0; i -= 1) {
+			i64 s = order[i];
+			u64 h = self.store.slotHandles[s];
+			destroyed.push(h);
+			string t = self.store.tags[s];
+			if (t.length > 0) {
+				u64? mapped = self.tagIndex[t];
+				if (mapped == h) {
+					self.tagIndex.remove(t);
+				}
+			}
+			self.handles.remove(h);
+			self.store.clearDestroyedSlot(s);
+			self.freeSlots[self.freeTop] = s;
+			self.freeTop += 1;
+			self.liveNodes -= 1;
+		}
+		return destroyed;
+	}
+
+	/// Flushes only dirty nodes in `O(dirty_nodes)` with zero heap allocations, returning the flushed count.
+	public i64 reconcile(IUiReconcileSink sink) {
+		if (self.reconciling) {
+			throw StateError("re-entrant ViewTree.reconcile is not allowed");
+		}
+		i64 count = self.dirtyCount;
+		if (count == 0) {
+			return 0;
+		}
+		self.reconciling = true;
+		MemoryRange<i64> batch = self.store.dirtyQueue;
+		self.store.dirtyQueue = self.store.flushQueue;
+		self.store.flushQueue = batch;
+		self.dirtyCount = 0;
+		i64 flushed = 0;
+		i64 idx = 0;
+		try {
+			while (idx < count) {
+				i64 s = batch[idx];
+				idx += 1;
+				u64 mask = self.store.dirtyMasks[s];
+				u64 h = self.store.slotHandles[s];
+				self.store.dirtyMasks[s] = 0;
+				self.store.inDirty[s] = 0;
+				if (mask != 0 && h != 0 && self.handles.isValid(h)) {
+					try {
+						sink.onNodeDirty(self, h, mask);
+					} catch (IError err) {
+						if (self.handles.isValid(h)) {
+							self.markDirtySlot(s, mask);
+						}
+						throw err;
+					}
+					flushed += 1;
+				}
+			}
+		} finally {
+			while (idx < count) {
+				i64 rem = batch[idx];
+				idx += 1;
+				if (rem >= 0 && rem < self.store.cap) {
+					u64 remMask = self.store.dirtyMasks[rem];
+					u64 remH = self.store.slotHandles[rem];
+					self.store.inDirty[rem] = 0;
+					if (remMask != 0 && remH != 0 && self.handles.isValid(remH)) {
+						self.markDirtySlot(rem, remMask);
+					} else {
+						self.store.dirtyMasks[rem] = 0;
+					}
+				}
+			}
+			self.reconciling = false;
+		}
+		return flushed;
+	}
+
+	/// Clears all pending dirty flags without invoking a sink.
+	@ui public void clearDirty() {
+		for (i64 i = 0; i < self.dirtyCount; i += 1) {
+			i64 s = self.store.dirtyQueue[i];
+			self.store.dirtyMasks[s] = 0;
+			self.store.inDirty[s] = 0;
+		}
+		self.dirtyCount = 0;
+	}
+
+	/// Parent handle of `handle`, or `null` for root nodes.
+	public u64? parentOf(u64 handle) {
+		i64 p = self.store.parentSlots[self.requireSlot(handle)];
+		return p >= 0 ? self.store.slotHandles[p] : null;
+	}
+
+	/// First child handle of `handle`, or `null` if leaf.
+	public u64? firstChildOf(u64 handle) {
+		i64 c = self.store.firstChildren[self.requireSlot(handle)];
+		return c >= 0 ? self.store.slotHandles[c] : null;
+	}
+
+	/// Next sibling handle of `handle`, or `null` if last child.
+	public u64? nextSiblingOf(u64 handle) {
+		i64 n = self.store.nextSiblings[self.requireSlot(handle)];
+		return n >= 0 ? self.store.slotHandles[n] : null;
+	}
+
+	public i64 childCountOf(u64 handle) {
+		return self.store.childCounts[self.requireSlot(handle)];
+	}
+	public ControlKind kindOf(u64 handle) {
+		return self.store.kinds[self.requireSlot(handle)];
+	}
+	public string tagOf(u64 handle) {
+		return self.store.tags[self.requireSlot(handle)];
+	}
+	public string titleOf(u64 handle) {
+		return self.store.titles[self.requireSlot(handle)];
+	}
+	public string textOf(u64 handle) {
+		return self.store.texts[self.requireSlot(handle)];
+	}
+	public string placeholderOf(u64 handle) {
+		return self.store.placeholders[self.requireSlot(handle)];
+	}
+	public string ariaLabelOf(u64 handle) {
+		return self.store.ariaLabels[self.requireSlot(handle)];
+	}
+	public f64 valueOf(u64 handle) {
+		return self.store.values[self.requireSlot(handle)];
+	}
+	public f64 minValueOf(u64 handle) {
+		return self.store.minVals[self.requireSlot(handle)];
+	}
+	public f64 maxValueOf(u64 handle) {
+		return self.store.maxVals[self.requireSlot(handle)];
+	}
+	public f64 progressOf(u64 handle) {
+		return self.store.progresses[self.requireSlot(handle)];
+	}
+	public f64 opacityOf(u64 handle) {
+		return self.store.opacities[self.requireSlot(handle)];
+	}
+	public f64 borderWidthOf(u64 handle) {
+		return self.store.borderWidths[self.requireSlot(handle)];
+	}
+	public f64 cornerRadiusOf(u64 handle) {
+		return self.store.cornerRadii[self.requireSlot(handle)];
+	}
+	public f64 fontSizeOf(u64 handle) {
+		return self.store.fontSizes[self.requireSlot(handle)];
+	}
+	public i64 selectedIndexOf(u64 handle) {
+		return self.store.selectedIndices[self.requireSlot(handle)];
+	}
+	public bool isEnabled(u64 handle) {
+		return (self.store.flags[self.requireSlot(handle)] & NODE_FLAG_ENABLED) != 0;
+	}
+	public bool isVisible(u64 handle) {
+		return (self.store.flags[self.requireSlot(handle)] & NODE_FLAG_VISIBLE) != 0;
+	}
+	public bool isChecked(u64 handle) {
+		return (self.store.flags[self.requireSlot(handle)] & NODE_FLAG_CHECKED) != 0;
+	}
+	public bool isFocused(u64 handle) {
+		return (self.store.flags[self.requireSlot(handle)] & NODE_FLAG_FOCUSED) != 0;
+	}
+	public bool isHorizontal(u64 handle) {
+		return (self.store.flags[self.requireSlot(handle)] & NODE_FLAG_HORIZONTAL) != 0;
+	}
+	public MaterialKind materialOf(u64 handle) {
+		return self.store.materials[self.requireSlot(handle)];
+	}
+	public IconKind iconOf(u64 handle) {
+		return self.store.icons[self.requireSlot(handle)];
+	}
+	public u32? backgroundOf(u64 handle) {
+		i64 s = self.requireSlot(handle);
+		return (self.store.flags[s] & NODE_FLAG_HAS_BG) != 0 ? self.store.bgColors[s] : null;
+	}
+	public u32? foregroundOf(u64 handle) {
+		i64 s = self.requireSlot(handle);
+		return (self.store.flags[s] & NODE_FLAG_HAS_FG) != 0 ? self.store.fgColors[s] : null;
+	}
+	public u32? borderColorOf(u64 handle) {
+		i64 s = self.requireSlot(handle);
+		return (self.store.flags[s] & NODE_FLAG_HAS_BORDER) != 0 ? self.store.borderColors[s] : null;
+	}
+	public u64 dirtyMaskOf(u64 handle) {
+		return self.store.dirtyMasks[self.requireSlot(handle)];
+	}
+
+	public void setTitle(u64 handle, string title) {
+		i64 s = self.requireSlot(handle);
+		if (self.store.titles[s] != title) {
+			self.store.titles[s] = title;
+			self.markDirtySlot(s, PROP_BIT_TITLE | PROP_BIT_LAYOUT);
+		}
+	}
+
+	public void setText(u64 handle, string text) {
+		i64 s = self.requireSlot(handle);
+		if (self.store.texts[s] != text) {
+			self.store.texts[s] = text;
+			self.markDirtySlot(s, PROP_BIT_TEXT | PROP_BIT_LAYOUT);
+		}
+	}
+
+	public void setPlaceholder(u64 handle, string text) {
+		i64 s = self.requireSlot(handle);
+		if (self.store.placeholders[s] != text) {
+			self.store.placeholders[s] = text;
+			self.markDirtySlot(s, PROP_BIT_PLACEHOLDER);
+		}
+	}
+
+	public void setAriaLabel(u64 handle, string label) {
+		i64 s = self.requireSlot(handle);
+		if (self.store.ariaLabels[s] != label) {
+			self.store.ariaLabels[s] = label;
+			self.markDirtySlot(s, PROP_BIT_ARIA_LABEL);
+		}
+	}
+
+	public void setRange(u64 handle, f64 minValue, f64 maxValue) {
+		ViewTree.requireFinite(minValue, "minValue");
+		ViewTree.requireFinite(maxValue, "maxValue");
+		if (minValue > maxValue) {
+			throw InvalidArgumentError("minValue must be <= maxValue");
+		}
+		i64 s = self.requireSlot(handle);
+		self.store.minVals[s] = minValue;
+		self.store.maxVals[s] = maxValue;
+		self.store.values[s] = Math.clamp(self.store.values[s], minValue, maxValue);
+		self.markDirtySlot(s, PROP_BIT_MIN_VALUE | PROP_BIT_MAX_VALUE | PROP_BIT_VALUE);
+	}
+
+	public void setValue(u64 handle, f64 value) {
+		ViewTree.requireFinite(value, "value");
+		i64 s = self.requireSlot(handle);
+		f64 clamped = Math.clamp(value, self.store.minVals[s], self.store.maxVals[s]);
+		if (self.store.values[s] != clamped) {
+			self.store.values[s] = clamped;
+			self.markDirtySlot(s, PROP_BIT_VALUE);
+		}
+	}
+
+	public void setProgress(u64 handle, f64 progress) {
+		ViewTree.requireFinite(progress, "progress");
+		i64 s = self.requireSlot(handle);
+		f64 clamped = Math.clamp(progress, 0.0, 1.0);
+		if (self.store.progresses[s] != clamped) {
+			self.store.progresses[s] = clamped;
+			self.markDirtySlot(s, PROP_BIT_PROGRESS);
+		}
+	}
+
+	public void setSelectedIndex(u64 handle, i64 index) {
+		if (index < 0) {
+			throw InvalidArgumentError("selectedIndex must be non-negative");
+		}
+		i64 s = self.requireSlot(handle);
+		if (self.store.selectedIndices[s] != index) {
+			self.store.selectedIndices[s] = index;
+			self.markDirtySlot(s, PROP_BIT_SELECTED_INDEX);
+		}
+	}
+
+	private void setFlagBit(i64 slot, u32 flagBit, bool on, u64 dirtyBit) {
+		u32 cur = self.store.flags[slot];
+		u32 next = on ? (cur | flagBit) : (cur & (~flagBit));
+		if (next != cur) {
+			self.store.flags[slot] = next;
+			self.markDirtySlot(slot, dirtyBit);
+		}
+	}
+
+	public void setEnabled(u64 handle, bool enabled) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_ENABLED, enabled, PROP_BIT_ENABLED);
+	}
+	public void setVisible(u64 handle, bool visible) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_VISIBLE, visible, PROP_BIT_VISIBLE | PROP_BIT_LAYOUT);
+	}
+	public void setChecked(u64 handle, bool checkedState) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_CHECKED, checkedState, PROP_BIT_CHECKED);
+	}
+	public void setFocused(u64 handle, bool focused) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_FOCUSED, focused, PROP_BIT_FOCUSED);
+	}
+	public void setHorizontal(u64 handle, bool horizontal) {
+		self.setFlagBit(self.requireSlot(handle), NODE_FLAG_HORIZONTAL, horizontal, PROP_BIT_LAYOUT);
+	}
+
+	public void setOpacity(u64 handle, f64 opacity) {
+		ViewTree.requireFinite(opacity, "opacity");
+		i64 s = self.requireSlot(handle);
+		f64 clamped = Math.clamp(opacity, 0.0, 1.0);
+		if (self.store.opacities[s] != clamped) {
+			self.store.opacities[s] = clamped;
+			self.markDirtySlot(s, PROP_BIT_OPACITY);
+		}
+	}
+
+	public void setBackground(u64 handle, u32 rgba) {
+		i64 s = self.requireSlot(handle);
+		self.store.bgColors[s] = rgba;
+		self.store.flags[s] = self.store.flags[s] | NODE_FLAG_HAS_BG;
+		self.markDirtySlot(s, PROP_BIT_BACKGROUND);
+	}
+
+	public void setForeground(u64 handle, u32 rgba) {
+		i64 s = self.requireSlot(handle);
+		self.store.fgColors[s] = rgba;
+		self.store.flags[s] = self.store.flags[s] | NODE_FLAG_HAS_FG;
+		self.markDirtySlot(s, PROP_BIT_FOREGROUND);
+	}
+
+	public void setBorderColor(u64 handle, u32 rgba) {
+		i64 s = self.requireSlot(handle);
+		self.store.borderColors[s] = rgba;
+		self.store.flags[s] = self.store.flags[s] | NODE_FLAG_HAS_BORDER;
+		self.markDirtySlot(s, PROP_BIT_BORDER_COLOR);
+	}
+
+	public void setBorderWidth(u64 handle, f64 width) {
+		ViewTree.requireNonNeg(width, "borderWidth");
+		i64 s = self.requireSlot(handle);
+		if (self.store.borderWidths[s] != width) {
+			self.store.borderWidths[s] = width;
+			self.markDirtySlot(s, PROP_BIT_BORDER_WIDTH);
+		}
+	}
+
+	public void setCornerRadius(u64 handle, f64 radius) {
+		ViewTree.requireNonNeg(radius, "cornerRadius");
+		i64 s = self.requireSlot(handle);
+		if (self.store.cornerRadii[s] != radius) {
+			self.store.cornerRadii[s] = radius;
+			self.markDirtySlot(s, PROP_BIT_CORNER_RADIUS);
+		}
+	}
+
+	public void setFontSize(u64 handle, f64 sizePt) {
+		ViewTree.requireNonNeg(sizePt, "fontSize");
+		if (sizePt < 1.0) {
+			throw InvalidArgumentError("fontSize must be >= 1.0");
+		}
+		i64 s = self.requireSlot(handle);
+		if (self.store.fontSizes[s] != sizePt) {
+			self.store.fontSizes[s] = sizePt;
+			self.markDirtySlot(s, PROP_BIT_FONT_SIZE | PROP_BIT_LAYOUT);
+		}
+	}
+
+	public void setMaterial(u64 handle, MaterialKind material) {
+		i64 s = self.requireSlot(handle);
+		if (self.store.materials[s] != material) {
+			self.store.materials[s] = material;
+			self.markDirtySlot(s, PROP_BIT_MATERIAL);
+		}
+	}
+
+	public void setIcon(u64 handle, IconKind icon) {
+		i64 s = self.requireSlot(handle);
+		if (self.store.icons[s] != icon) {
+			self.store.icons[s] = icon;
+			self.markDirtySlot(s, PROP_BIT_ICON);
+		}
+	}
+
+	public void setPreferredSize(u64 handle, f64 width, f64 height) {
+		ViewTree.requireNonNeg(width, "preferredWidth");
+		ViewTree.requireNonNeg(height, "preferredHeight");
+		i64 s = self.requireSlot(handle);
+		self.store.prefW[s] = width;
+		self.store.prefH[s] = height;
+		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+	}
+
+	public void setMinSize(u64 handle, f64 width, f64 height) {
+		ViewTree.requireNonNeg(width, "minWidth");
+		ViewTree.requireNonNeg(height, "minHeight");
+		i64 s = self.requireSlot(handle);
+		self.store.minW[s] = width;
+		self.store.minH[s] = height;
+		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+	}
+
+	public void setMaxSize(u64 handle, f64 width, f64 height) {
+		ViewTree.requireNonNeg(width, "maxWidth");
+		ViewTree.requireNonNeg(height, "maxHeight");
+		i64 s = self.requireSlot(handle);
+		self.store.maxW[s] = width;
+		self.store.maxH[s] = height;
+		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+	}
+
+	public void setFlexGrow(u64 handle, f64 grow) {
+		ViewTree.requireNonNeg(grow, "flexGrow");
+		i64 s = self.requireSlot(handle);
+		if (self.store.flexGrows[s] != grow) {
+			self.store.flexGrows[s] = grow;
+			self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		}
+	}
+
+	public void setPadding(u64 handle, f64 left, f64 top, f64 right, f64 bottom) {
+		ViewTree.requireNonNeg(left, "padLeft");
+		ViewTree.requireNonNeg(top, "padTop");
+		ViewTree.requireNonNeg(right, "padRight");
+		ViewTree.requireNonNeg(bottom, "padBottom");
+		i64 s = self.requireSlot(handle);
+		self.store.padL[s] = left;
+		self.store.padT[s] = top;
+		self.store.padR[s] = right;
+		self.store.padB[s] = bottom;
+		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+	}
+
+	public void setPaddingUniform(u64 handle, f64 pad) {
+		self.setPadding(handle, pad, pad, pad, pad);
+	}
+
+	public void setGap(u64 handle, f64 gap) {
+		ViewTree.requireNonNeg(gap, "gap");
+		i64 s = self.requireSlot(handle);
+		if (self.store.gaps[s] != gap) {
+			self.store.gaps[s] = gap;
+			self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		}
+	}
+
+	public void setAlign(u64 handle, LayoutAlign align) {
+		i64 s = self.requireSlot(handle);
+		if (self.store.alignments[s] != align) {
+			self.store.alignments[s] = align;
+			self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		}
+	}
+
+	public void setGridColumns(u64 handle, i64 cols) {
+		if (cols < 1 || cols > 256) {
+			throw InvalidArgumentError("gridColumns must be in 1..256");
+		}
+		i64 s = self.requireSlot(handle);
+		if (self.store.gridCols[s] != cols) {
+			self.store.gridCols[s] = cols;
+			self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		}
+	}
+
+	public void setSplitRatio(u64 handle, f64 ratio) {
+		ViewTree.requireFinite(ratio, "splitRatio");
+		i64 s = self.requireSlot(handle);
+		f64 clamped = Math.clamp(ratio, 0.05, 0.95);
+		if (self.store.splitRatios[s] != clamped) {
+			self.store.splitRatios[s] = clamped;
+			self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		}
+	}
+}

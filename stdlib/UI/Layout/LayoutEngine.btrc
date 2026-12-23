@@ -1,0 +1,776 @@
+//! LayoutEngine: zero-alloc-per-frame 6-pass non-recursive constraint/flex/grid/split layout solver.
+//!
+//! Uses a double-buffered `LayoutFrame` (`prev` + `curr` flat rect arrays) so steady-state
+//! `solve()` runs perform zero heap allocations and emit a single diffed `batchArrange` slot list.
+
+import Library.UI.ControlCatalog;
+import Library.UI.TestingHooks;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.ViewTree;
+
+const f64 LAYOUT_EPS = 0.001;
+
+/// Fixed-capacity direct-mapped text metric cache performing zero allocations per lookup.
+public class TextMeasureCache {
+	i64 mask;
+	MemoryRange<u64> keys;
+	MemoryRange<f64> widths;
+	MemoryRange<f64> heights;
+	i64 hits = 0;
+	i64 misses = 0;
+
+	/// Creates a text measurement cache with power-of-two `capacity` slots.
+	public TextMeasureCache(i64 capacity = 256) {
+		i64 c = i64(Math.nextPow2(u64(Math.clamp(capacity, 16, 16384))));
+		self.mask = c - 1;
+		self.keys = MemoryRange.allocate<u64>(c);
+		self.widths = MemoryRange.allocate<f64>(c);
+		self.heights = MemoryRange.allocate<f64>(c);
+	}
+
+	/// Number of cache hits since creation or `clear()`.
+	@inline @realtime @range(min = 0) public i64 hitCount { get {
+		i64 v = self.hits;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Number of cache misses since creation or `clear()`.
+	@inline @realtime @range(min = 0) public i64 missCount { get {
+		i64 v = self.misses;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Clears all cached metrics without reallocating.
+	@realtime public void clear() {
+		self.keys.fill(0);
+		self.hits = 0;
+		self.misses = 0;
+	}
+
+	/// Measures `(width, height)` for `text` at `fontSize` with O(1) zero-allocation caching.
+	@ui public (f64, f64) measure(string text, f64 fontSize) {
+		f64 fs = Math.isFinite(fontSize) && fontSize >= 1.0 ? fontSize : 13.0;
+		u64 h = 14695981039346656037;
+		for (i64 i = 0; i < text.length; i += 1) {
+			h = (h ^ u64(text.byteAt(i))) * 1099511628211;
+		}
+		h = h ^ (Math.f64ToBits(fs) * 1099511628211);
+		if (h == 0) {
+			h = 1;
+		}
+		i64 slot = i64(h & u64(self.mask));
+		if (self.keys[slot] == h) {
+			self.hits += 1;
+			return (self.widths[slot], self.heights[slot]);
+		}
+		self.misses += 1;
+		i64 maxCols = 0;
+		i64 curCols = 0;
+		i64 lines = 1;
+		for (i64 i = 0; i < text.length; i += 1) {
+			u8 ch = text.byteAt(i);
+			if (ch == '\n') {
+				maxCols = Math.max(maxCols, curCols);
+				curCols = 0;
+				lines += 1;
+			} else {
+				curCols += 1;
+			}
+		}
+		maxCols = Math.max(maxCols, curCols);
+		f64 w = f64(maxCols) * fs * 0.62;
+		f64 ht = f64(lines) * fs * 1.35;
+		self.keys[slot] = h;
+		self.widths[slot] = w;
+		self.heights[slot] = ht;
+		return (w, ht);
+	}
+}
+
+/// Double-buffered flat layout frame storing `prev` and `curr` rectangles and changed arrange slots.
+public class LayoutFrame {
+	i64 cap;
+	MemoryRange<u64> prevHandles;
+	MemoryRange<i64> prevParentSlots;
+	MemoryRange<f64> prevX;
+	MemoryRange<f64> prevY;
+	MemoryRange<f64> prevW;
+	MemoryRange<f64> prevH;
+	MemoryRange<f64> prevRelX;
+	MemoryRange<f64> prevRelY;
+	MemoryRange<f64> currX;
+	MemoryRange<f64> currY;
+	MemoryRange<f64> currW;
+	MemoryRange<f64> currH;
+	MemoryRange<f64> relX;
+	MemoryRange<f64> relY;
+	MemoryRange<f64> measW;
+	MemoryRange<f64> measH;
+	MemoryRange<i64> topoSlots;
+	MemoryRange<i64> dfsStack;
+	MemoryRange<i64> dirtySlots;
+	i64 topoCount = 0;
+	i64 changedCount = 0;
+	i64 solves = 0;
+
+	/// Creates a double-buffered `LayoutFrame` sized for `initialCapacity` slots.
+	public LayoutFrame(i64 initialCapacity = 128) {
+		i64 c = i64(Math.nextPow2(u64(Math.clamp(initialCapacity, 16, 1048576))));
+		self.cap = c;
+		self.prevHandles = MemoryRange.allocate<u64>(c);
+		self.prevParentSlots = MemoryRange.allocate<i64>(c);
+		self.prevX = MemoryRange.allocate<f64>(c);
+		self.prevY = MemoryRange.allocate<f64>(c);
+		self.prevW = MemoryRange.allocate<f64>(c);
+		self.prevH = MemoryRange.allocate<f64>(c);
+		self.prevRelX = MemoryRange.allocate<f64>(c);
+		self.prevRelY = MemoryRange.allocate<f64>(c);
+		self.currX = MemoryRange.allocate<f64>(c);
+		self.currY = MemoryRange.allocate<f64>(c);
+		self.currW = MemoryRange.allocate<f64>(c);
+		self.currH = MemoryRange.allocate<f64>(c);
+		self.relX = MemoryRange.allocate<f64>(c);
+		self.relY = MemoryRange.allocate<f64>(c);
+		self.measW = MemoryRange.allocate<f64>(c);
+		self.measH = MemoryRange.allocate<f64>(c);
+		self.topoSlots = MemoryRange.allocate<i64>(c);
+		self.dfsStack = MemoryRange.allocate<i64>(c);
+		self.dirtySlots = MemoryRange.allocate<i64>(c);
+		self.prevParentSlots.fill(-1);
+		self.prevW.fill(-1.0);
+	}
+
+	/// Preallocated slot capacity of this frame.
+	@inline @realtime @range(min = 1) public i64 capacity { get {
+		i64 v = self.cap;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Number of visible nodes traversed in the latest solve.
+	@inline @realtime @range(min = 0) public i64 visibleNodeCount { get {
+		i64 v = self.topoCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Number of rectangles that changed between `prev` and `curr` on the latest solve.
+	@inline @realtime @range(min = 0) public i64 dirtyRectCount { get {
+		i64 v = self.changedCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Total completed solve invocations.
+	@inline @realtime @range(min = 0) public i64 solveCount { get {
+		i64 v = self.solves;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Ensures backing capacity fits `requiredSlots` (no-op once sized; capped at 1,048,576 slots).
+	public void ensureCapacity(i64 requiredSlots) {
+		if (requiredSlots > 1048576) {
+			throw OutOfMemory(requiredSlots);
+		}
+		if (requiredSlots <= self.cap) {
+			return;
+		}
+		i64 c = i64(Math.nextPow2(u64(requiredSlots)));
+		MemoryRange<u64> nPrevHdl = MemoryRange.allocate<u64>(c);
+		MemoryRange<i64> nPrevPar = MemoryRange.allocate<i64>(c);
+		MemoryRange<f64> nPrevX = MemoryRange.allocate<f64>(c);
+		MemoryRange<f64> nPrevY = MemoryRange.allocate<f64>(c);
+		MemoryRange<f64> nPrevW = MemoryRange.allocate<f64>(c);
+		MemoryRange<f64> nPrevH = MemoryRange.allocate<f64>(c);
+		MemoryRange<f64> nPrevRelX = MemoryRange.allocate<f64>(c);
+		MemoryRange<f64> nPrevRelY = MemoryRange.allocate<f64>(c);
+		nPrevPar.fill(-1);
+		nPrevW.fill(-1.0);
+		nPrevHdl.copyRange(0, self.prevHandles, 0, self.cap);
+		nPrevPar.copyRange(0, self.prevParentSlots, 0, self.cap);
+		nPrevX.copyRange(0, self.prevX, 0, self.cap);
+		nPrevY.copyRange(0, self.prevY, 0, self.cap);
+		nPrevW.copyRange(0, self.prevW, 0, self.cap);
+		nPrevH.copyRange(0, self.prevH, 0, self.cap);
+		nPrevRelX.copyRange(0, self.prevRelX, 0, self.cap);
+		nPrevRelY.copyRange(0, self.prevRelY, 0, self.cap);
+		self.prevHandles = nPrevHdl;
+		self.prevParentSlots = nPrevPar;
+		self.prevX = nPrevX;
+		self.prevY = nPrevY;
+		self.prevW = nPrevW;
+		self.prevH = nPrevH;
+		self.prevRelX = nPrevRelX;
+		self.prevRelY = nPrevRelY;
+		self.currX = MemoryRange.allocate<f64>(c);
+		self.currY = MemoryRange.allocate<f64>(c);
+		self.currW = MemoryRange.allocate<f64>(c);
+		self.currH = MemoryRange.allocate<f64>(c);
+		self.relX = MemoryRange.allocate<f64>(c);
+		self.relY = MemoryRange.allocate<f64>(c);
+		self.measW = MemoryRange.allocate<f64>(c);
+		self.measH = MemoryRange.allocate<f64>(c);
+		self.topoSlots = MemoryRange.allocate<i64>(c);
+		self.dfsStack = MemoryRange.allocate<i64>(c);
+		self.dirtySlots = MemoryRange.allocate<i64>(c);
+		self.cap = c;
+	}
+
+	/// Marks `slot` as dirty for arrangement on the next solve (e.g. after reparent or detach/reattach).
+	@inline @ui public void invalidateSlot(i64 slot) {
+		if (slot >= 0 && slot < self.cap) {
+			self.prevHandles[slot] = 0;
+			self.prevParentSlots[slot] = -1;
+		}
+	}
+
+	/// Solved rectangle for `slot` (`x, y, width, height`) with zero allocation.
+	@inline @ui public (f64, f64, f64, f64) rectTupleAtSlot(i64 slot) {
+		return (self.currX[slot], self.currY[slot], self.currW[slot], self.currH[slot]);
+	}
+
+	/// Solved `UiRect` for `handle`, or `null` if invalid or out of capacity.
+	public UiRect? rectOf(ViewTree tree, u64 handle) {
+		i64? slot = tree.slotOf(handle);
+		if (slot == null || slot < 0 || slot >= self.cap) {
+			return null;
+		}
+		return UiRect(self.currX[slot], self.currY[slot], self.currW[slot], self.currH[slot]);
+	}
+
+	/// Topological slot at `index` (`0 .. visibleNodeCount - 1`).
+	@inline @ui public i64 topoSlotAt(i64 index) {
+		return self.topoSlots[index];
+	}
+
+	/// Changed arrange slot at `index` (`0 .. dirtyRectCount - 1`).
+	@inline @ui public i64 dirtySlotAt(i64 index) {
+		return self.dirtySlots[index];
+	}
+}
+
+/// 6-pass non-recursive layout solver with zero steady-state heap allocations.
+public class LayoutEngine {
+	LayoutFrame layoutFrame;
+	TextMeasureCache measureCache;
+
+	/// Creates a `LayoutEngine` with preallocated `LayoutFrame` and `TextMeasureCache`.
+	public LayoutEngine(i64 initialCapacity = 128) {
+		self.layoutFrame = LayoutFrame(initialCapacity);
+		self.measureCache = TextMeasureCache(256);
+	}
+
+	/// Current double-buffered `LayoutFrame`.
+	@inline @realtime public LayoutFrame frame { get => self.layoutFrame; }
+
+	/// Text measurement cache used during intrinsic measure passes.
+	@inline @realtime public TextMeasureCache textCache { get => self.measureCache; }
+
+	@ui private void measureLeaf(NodeStorage st, i64 s) {
+		ControlKind k = st.kinds[s];
+		f64 pw = st.prefW[s];
+		f64 ph = st.prefH[s];
+		f64 mw = pw;
+		f64 mh = ph;
+		if (mw <= 0.0 || mh <= 0.0) {
+			switch (k) {
+				case ControlKind.Label:
+					string txt = st.texts[s];
+					if (txt.isEmpty) {
+						txt = st.titles[s];
+					}
+					var (tw, th) = self.measureCache.measure(txt, st.fontSizes[s]);
+					mw = mw > 0.0 ? mw : Math.max(24.0, tw + 8.0);
+					mh = mh > 0.0 ? mh : Math.max(20.0, th + 4.0);
+				case ControlKind.Button:
+					string lbl = st.titles[s];
+					if (lbl.isEmpty) {
+						lbl = st.texts[s];
+					}
+					var (bw, bh) = self.measureCache.measure(lbl, st.fontSizes[s]);
+					mw = mw > 0.0 ? mw : Math.max(64.0, bw + 24.0);
+					mh = mh > 0.0 ? mh : Math.max(28.0, bh + 10.0);
+				case ControlKind.TextField:
+				case ControlKind.SearchField:
+					mw = mw > 0.0 ? mw : 180.0;
+					mh = mh > 0.0 ? mh : 28.0;
+				case ControlKind.Slider:
+					mw = mw > 0.0 ? mw : 140.0;
+					mh = mh > 0.0 ? mh : 24.0;
+				case ControlKind.Switch:
+					mw = mw > 0.0 ? mw : 44.0;
+					mh = mh > 0.0 ? mh : 24.0;
+				case ControlKind.ProgressIndicator:
+				case ControlKind.LevelIndicator:
+					mw = mw > 0.0 ? mw : 140.0;
+					mh = mh > 0.0 ? mh : 14.0;
+				default:
+					mw = mw > 0.0 ? mw : 80.0;
+					mh = mh > 0.0 ? mh : 28.0;
+			}
+		}
+		f64 cMinW = st.minW[s];
+		f64 cMaxW = Math.max(cMinW, st.maxW[s]);
+		f64 cMinH = st.minH[s];
+		f64 cMaxH = Math.max(cMinH, st.maxH[s]);
+		self.layoutFrame.measW[s] = Math.clamp(mw, cMinW, cMaxW);
+		self.layoutFrame.measH[s] = Math.clamp(mh, cMinH, cMaxH);
+	}
+
+	@ui private void measureContainer(NodeStorage st, i64 s) {
+		f64 pl = st.padL[s];
+		f64 pt = st.padT[s];
+		f64 pr = st.padR[s];
+		f64 pb = st.padB[s];
+		f64 gap = st.gaps[s];
+		f64 contentW = 0.0;
+		f64 contentH = 0.0;
+		if (st.kinds[s] == ControlKind.Grid) {
+			i64 cols = Math.max(1, st.gridCols[s]);
+			i64 col = 0;
+			i64 rows = 0;
+			i64 visKids = 0;
+			f64 maxCellW = 0.0;
+			f64 rowMaxH = 0.0;
+			f64 totalGridH = 0.0;
+			i64 ch = st.firstChildren[s];
+			while (ch >= 0) {
+				if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+					maxCellW = Math.max(maxCellW, self.layoutFrame.measW[ch]);
+					rowMaxH = Math.max(rowMaxH, self.layoutFrame.measH[ch]);
+					col += 1;
+					visKids += 1;
+					if (col >= cols) {
+						if (rows > 0) {
+							totalGridH += gap;
+						}
+						totalGridH += rowMaxH;
+						rows += 1;
+						col = 0;
+						rowMaxH = 0.0;
+					}
+				}
+				ch = st.nextSiblings[ch];
+			}
+			if (col > 0) {
+				if (rows > 0) {
+					totalGridH += gap;
+				}
+				totalGridH += rowMaxH;
+			}
+			i64 usedCols = Math.min(visKids, cols);
+			contentW = usedCols > 0 ? (maxCellW * f64(usedCols) + gap * f64(usedCols - 1)) : 0.0;
+			contentH = totalGridH;
+		} else {
+			bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0;
+			f64 sumW = 0.0;
+			f64 sumH = 0.0;
+			f64 maxW = 0.0;
+			f64 maxH = 0.0;
+			i64 visKids = 0;
+			i64 ch = st.firstChildren[s];
+			while (ch >= 0) {
+				if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+					f64 cw = self.layoutFrame.measW[ch];
+					f64 chH = self.layoutFrame.measH[ch];
+					sumW += cw;
+					sumH += chH;
+					maxW = Math.max(maxW, cw);
+					maxH = Math.max(maxH, chH);
+					visKids += 1;
+				}
+				ch = st.nextSiblings[ch];
+			}
+			f64 totalGap = visKids > 1 ? gap * f64(visKids - 1) : 0.0;
+			contentW = horiz ? (sumW + totalGap) : maxW;
+			contentH = horiz ? maxH : (sumH + totalGap);
+		}
+		f64 pw = st.prefW[s];
+		f64 ph = st.prefH[s];
+		f64 mw = pw > 0.0 ? pw : (contentW + pl + pr);
+		f64 mh = ph > 0.0 ? ph : (contentH + pt + pb);
+		f64 cMinW = st.minW[s];
+		f64 cMaxW = Math.max(cMinW, st.maxW[s]);
+		f64 cMinH = st.minH[s];
+		f64 cMaxH = Math.max(cMinH, st.maxH[s]);
+		self.layoutFrame.measW[s] = Math.clamp(mw, cMinW, cMaxW);
+		self.layoutFrame.measH[s] = Math.clamp(mh, cMinH, cMaxH);
+	}
+
+	@ui private void constrainChildren(NodeStorage st, i64 s) {
+		f64 pl = st.padL[s];
+		f64 pt = st.padT[s];
+		f64 pr = st.padR[s];
+		f64 pb = st.padB[s];
+		f64 innerW = Math.max(0.0, self.layoutFrame.currW[s] - pl - pr);
+		f64 innerH = Math.max(0.0, self.layoutFrame.currH[s] - pt - pb);
+		f64 gap = st.gaps[s];
+		ControlKind kind = st.kinds[s];
+		bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0;
+
+		if (kind == ControlKind.SplitLayout) {
+			f64 ratio = st.splitRatios[s];
+			i64 c0 = st.firstChildren[s];
+			while (c0 >= 0 && (st.flags[c0] & NODE_FLAG_VISIBLE) == 0) {
+				c0 = st.nextSiblings[c0];
+			}
+			if (c0 < 0) {
+				return;
+			}
+			i64 c1 = st.nextSiblings[c0];
+			while (c1 >= 0 && (st.flags[c1] & NODE_FLAG_VISIBLE) == 0) {
+				c1 = st.nextSiblings[c1];
+			}
+			f64 minW0 = st.minW[c0];
+			f64 maxW0 = Math.max(minW0, st.maxW[c0]);
+			f64 minH0 = st.minH[c0];
+			f64 maxH0 = Math.max(minH0, st.maxH[c0]);
+			if (c1 < 0) {
+				self.layoutFrame.currW[c0] = Math.clamp(innerW, minW0, maxW0);
+				self.layoutFrame.currH[c0] = Math.clamp(innerH, minH0, maxH0);
+				return;
+			}
+			f64 minW1 = st.minW[c1];
+			f64 maxW1 = Math.max(minW1, st.maxW[c1]);
+			f64 minH1 = st.minH[c1];
+			f64 maxH1 = Math.max(minH1, st.maxH[c1]);
+			if (horiz) {
+				f64 avail = Math.max(0.0, innerW - gap);
+				f64 w0 = Math.clamp(Math.floor(avail * ratio), minW0, maxW0);
+				if (w0 > avail && avail >= minW0) {
+					w0 = avail;
+				}
+				f64 rem1 = Math.max(0.0, avail - w0);
+				if (rem1 < minW1 && avail >= (minW0 + minW1)) {
+					w0 = Math.clamp(avail - minW1, minW0, maxW0);
+					rem1 = Math.max(0.0, avail - w0);
+				}
+				f64 w1 = Math.clamp(rem1, minW1, maxW1);
+				self.layoutFrame.currW[c0] = w0;
+				self.layoutFrame.currH[c0] = Math.clamp(innerH, minH0, maxH0);
+				self.layoutFrame.currW[c1] = w1;
+				self.layoutFrame.currH[c1] = Math.clamp(innerH, minH1, maxH1);
+			} else {
+				f64 avail = Math.max(0.0, innerH - gap);
+				f64 h0 = Math.clamp(Math.floor(avail * ratio), minH0, maxH0);
+				if (h0 > avail && avail >= minH0) {
+					h0 = avail;
+				}
+				f64 rem1 = Math.max(0.0, avail - h0);
+				if (rem1 < minH1 && avail >= (minH0 + minH1)) {
+					h0 = Math.clamp(avail - minH1, minH0, maxH0);
+					rem1 = Math.max(0.0, avail - h0);
+				}
+				f64 h1 = Math.clamp(rem1, minH1, maxH1);
+				self.layoutFrame.currW[c0] = Math.clamp(innerW, minW0, maxW0);
+				self.layoutFrame.currH[c0] = h0;
+				self.layoutFrame.currW[c1] = Math.clamp(innerW, minW1, maxW1);
+				self.layoutFrame.currH[c1] = h1;
+			}
+			i64 extra = st.nextSiblings[c1];
+			while (extra >= 0) {
+				if ((st.flags[extra] & NODE_FLAG_VISIBLE) != 0) {
+					self.layoutFrame.currW[extra] = 0.0;
+					self.layoutFrame.currH[extra] = 0.0;
+				}
+				extra = st.nextSiblings[extra];
+			}
+			return;
+		}
+
+		if (kind == ControlKind.Grid) {
+			i64 cols = Math.max(1, st.gridCols[s]);
+			f64 cellW = Math.max(0.0, (innerW - gap * f64(cols - 1)) / f64(cols));
+			i64 ch = st.firstChildren[s];
+			while (ch >= 0) {
+				if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+					f64 cMinW = st.minW[ch];
+					f64 cMaxW = Math.max(cMinW, st.maxW[ch]);
+					f64 cMinH = st.minH[ch];
+					f64 cMaxH = Math.max(cMinH, st.maxH[ch]);
+					self.layoutFrame.currW[ch] = Math.clamp(cellW, cMinW, cMaxW);
+					self.layoutFrame.currH[ch] = Math.clamp(self.layoutFrame.measH[ch], cMinH, cMaxH);
+				}
+				ch = st.nextSiblings[ch];
+			}
+			return;
+		}
+
+		// Flex/stack distribution along main axis, stretch/align along cross axis.
+		f64 fixedMain = 0.0;
+		f64 totalFlex = 0.0;
+		i64 visKids = 0;
+		i64 ch = st.firstChildren[s];
+		while (ch >= 0) {
+			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+				f64 fl = st.flexGrows[ch];
+				if (fl > 0.0) {
+					totalFlex += fl;
+				} else {
+					fixedMain += horiz ? self.layoutFrame.measW[ch] : self.layoutFrame.measH[ch];
+				}
+				visKids += 1;
+			}
+			ch = st.nextSiblings[ch];
+		}
+		f64 totalGap = visKids > 1 ? gap * f64(visKids - 1) : 0.0;
+		f64 availMain = Math.max(0.0, (horiz ? innerW : innerH) - fixedMain - totalGap);
+		LayoutAlign align = st.alignments[s];
+
+		ch = st.firstChildren[s];
+		while (ch >= 0) {
+			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+				f64 fl = st.flexGrows[ch];
+				f64 mainSz = fl > 0.0 && totalFlex > 0.0 ? (availMain * (fl / totalFlex)) : (horiz ? self.layoutFrame.measW[ch] : self.layoutFrame.measH[ch]);
+				f64 crossAvail = horiz ? innerH : innerW;
+				f64 crossMeas = horiz ? self.layoutFrame.measH[ch] : self.layoutFrame.measW[ch];
+				f64 crossSz = align == LayoutAlign.Stretch ? crossAvail : Math.min(crossMeas, crossAvail);
+				f64 w = horiz ? mainSz : crossSz;
+				f64 h = horiz ? crossSz : mainSz;
+				f64 cMinW = st.minW[ch];
+				f64 cMaxW = Math.max(cMinW, st.maxW[ch]);
+				f64 cMinH = st.minH[ch];
+				f64 cMaxH = Math.max(cMinH, st.maxH[ch]);
+				self.layoutFrame.currW[ch] = Math.clamp(w, cMinW, cMaxW);
+				self.layoutFrame.currH[ch] = Math.clamp(h, cMinH, cMaxH);
+			}
+			ch = st.nextSiblings[ch];
+		}
+	}
+
+	@ui private void alignChildren(NodeStorage st, i64 s) {
+		f64 pl = st.padL[s];
+		f64 pt = st.padT[s];
+		f64 pr = st.padR[s];
+		f64 pb = st.padB[s];
+		f64 innerW = Math.max(0.0, self.layoutFrame.currW[s] - pl - pr);
+		f64 innerH = Math.max(0.0, self.layoutFrame.currH[s] - pt - pb);
+		f64 gap = st.gaps[s];
+		ControlKind kind = st.kinds[s];
+
+		if (kind == ControlKind.SplitLayout) {
+			bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0;
+			i64 c0 = st.firstChildren[s];
+			while (c0 >= 0 && (st.flags[c0] & NODE_FLAG_VISIBLE) == 0) {
+				c0 = st.nextSiblings[c0];
+			}
+			if (c0 < 0) {
+				return;
+			}
+			self.layoutFrame.relX[c0] = pl;
+			self.layoutFrame.relY[c0] = pt;
+			i64 c1 = st.nextSiblings[c0];
+			while (c1 >= 0 && (st.flags[c1] & NODE_FLAG_VISIBLE) == 0) {
+				c1 = st.nextSiblings[c1];
+			}
+			if (c1 < 0) {
+				return;
+			}
+			if (horiz) {
+				self.layoutFrame.relX[c1] = pl + self.layoutFrame.currW[c0] + gap;
+				self.layoutFrame.relY[c1] = pt;
+			} else {
+				self.layoutFrame.relX[c1] = pl;
+				self.layoutFrame.relY[c1] = pt + self.layoutFrame.currH[c0] + gap;
+			}
+			i64 extra = st.nextSiblings[c1];
+			while (extra >= 0) {
+				if ((st.flags[extra] & NODE_FLAG_VISIBLE) != 0) {
+					self.layoutFrame.relX[extra] = pl;
+					self.layoutFrame.relY[extra] = pt;
+				}
+				extra = st.nextSiblings[extra];
+			}
+			return;
+		}
+
+		if (kind == ControlKind.Grid) {
+			i64 cols = Math.max(1, st.gridCols[s]);
+			f64 cellW = Math.max(0.0, (innerW - gap * f64(cols - 1)) / f64(cols));
+			i64 col = 0;
+			f64 cursorX = pl;
+			f64 cursorY = pt;
+			f64 rowMaxH = 0.0;
+			i64 ch = st.firstChildren[s];
+			while (ch >= 0) {
+				if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+					self.layoutFrame.relX[ch] = cursorX;
+					self.layoutFrame.relY[ch] = cursorY;
+					rowMaxH = Math.max(rowMaxH, self.layoutFrame.currH[ch]);
+					col += 1;
+					if (col >= cols) {
+						col = 0;
+						cursorX = pl;
+						cursorY += rowMaxH + gap;
+						rowMaxH = 0.0;
+					} else {
+						cursorX += cellW + gap;
+					}
+				}
+				ch = st.nextSiblings[ch];
+			}
+			return;
+		}
+
+		bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0;
+		LayoutAlign align = st.alignments[s];
+		f64 cursor = horiz ? pl : pt;
+		i64 ch = st.firstChildren[s];
+		while (ch >= 0) {
+			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+				f64 cw = self.layoutFrame.currW[ch];
+				f64 chH = self.layoutFrame.currH[ch];
+				f64 crossAvail = horiz ? innerH : innerW;
+				f64 crossSz = horiz ? chH : cw;
+				f64 crossOff = 0.0;
+				switch (align) {
+					case LayoutAlign.Center:
+						crossOff = Math.max(0.0, (crossAvail - crossSz) * 0.5);
+					case LayoutAlign.End:
+						crossOff = Math.max(0.0, crossAvail - crossSz);
+					case LayoutAlign.Start:
+					case LayoutAlign.Stretch:
+						crossOff = 0.0;
+				}
+				if (horiz) {
+					self.layoutFrame.relX[ch] = cursor;
+					self.layoutFrame.relY[ch] = pt + crossOff;
+					cursor += cw + gap;
+				} else {
+					self.layoutFrame.relX[ch] = pl + crossOff;
+					self.layoutFrame.relY[ch] = cursor;
+					cursor += chH + gap;
+				}
+			}
+			ch = st.nextSiblings[ch];
+		}
+	}
+
+	/// Runs all 6 non-recursive passes for `rootHandle` inside `(viewportWidth, viewportHeight)`.
+	/// Automatically grows frame buffers only when `tree.slotCapacity` exceeds current capacity.
+	public i64 solve(ViewTree tree, u64 rootHandle, f64 viewportWidth, f64 viewportHeight) {
+		self.layoutFrame.ensureCapacity(tree.slotCapacity);
+		return self.solveZeroAlloc(tree, rootHandle, viewportWidth, viewportHeight);
+	}
+
+	/// Steady-state non-blocking 6-pass layout solve performing zero steady-state heap allocations.
+	@ui public i64 solveZeroAlloc(ViewTree tree, u64 rootHandle, f64 viewportWidth, f64 viewportHeight) {
+		if (!Math.isFinite(viewportWidth) || !Math.isFinite(viewportHeight) || viewportWidth < 0.0 || viewportHeight < 0.0) {
+			throw InvalidArgumentError("LayoutEngine viewport dimensions must be finite and non-negative");
+		}
+		i64? rootSlotOpt = tree.slotOf(rootHandle);
+		if (rootSlotOpt == null) {
+			throw InvalidArgumentError("LayoutEngine root handle is invalid");
+		}
+		i64 rootSlot = rootSlotOpt;
+		if (tree.slotCapacity > self.layoutFrame.capacity) {
+			throw StateError("LayoutFrame capacity smaller than ViewTree slotCapacity");
+		}
+		LayoutFrame fr = self.layoutFrame;
+		NodeStorage st = tree.storage;
+
+		// Pass 1: iterative topological DFS (pre-order, preserving sibling order).
+		i64 topoLen = 0;
+		i64 sp = 0;
+		if ((st.flags[rootSlot] & NODE_FLAG_VISIBLE) != 0) {
+			fr.dfsStack[0] = rootSlot;
+			sp = 1;
+		}
+		while (sp > 0) {
+			sp -= 1;
+			i64 s = fr.dfsStack[sp];
+			fr.topoSlots[topoLen] = s;
+			topoLen += 1;
+			i64 childCount = st.childCounts[s];
+			if (childCount > 0) {
+				i64 base = sp;
+				i64 ch = st.firstChildren[s];
+				while (ch >= 0) {
+					if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+						fr.dfsStack[sp] = ch;
+						sp += 1;
+					}
+					ch = st.nextSiblings[ch];
+				}
+				i64 lo = base;
+				i64 hi = sp - 1;
+				while (lo < hi) {
+					i64 tmp = fr.dfsStack[lo];
+					fr.dfsStack[lo] = fr.dfsStack[hi];
+					fr.dfsStack[hi] = tmp;
+					lo += 1;
+					hi -= 1;
+				}
+			}
+		}
+		fr.topoCount = topoLen;
+		if (topoLen == 0) {
+			fr.changedCount = 0;
+			fr.solves += 1;
+			return 0;
+		}
+
+		// Pass 2: bottom-up intrinsic measurement.
+		for (i64 i = topoLen - 1; i >= 0; i -= 1) {
+			i64 s = fr.topoSlots[i];
+			if (controlIsContainer(st.kinds[s])) {
+				self.measureContainer(st, s);
+			} else {
+				self.measureLeaf(st, s);
+			}
+		}
+
+		// Pass 3: top-down flex/grid/split constraint sizing.
+		fr.currW[rootSlot] = viewportWidth;
+		fr.currH[rootSlot] = viewportHeight;
+		fr.relX[rootSlot] = 0.0;
+		fr.relY[rootSlot] = 0.0;
+		for (i64 i = 0; i < topoLen; i += 1) {
+			i64 s = fr.topoSlots[i];
+			if (controlIsContainer(st.kinds[s])) {
+				self.constrainChildren(st, s);
+			}
+		}
+
+		// Pass 4: local alignment offsets within each parent.
+		for (i64 i = 0; i < topoLen; i += 1) {
+			i64 s = fr.topoSlots[i];
+			if (controlIsContainer(st.kinds[s])) {
+				self.alignChildren(st, s);
+			}
+		}
+
+		// Pass 5: top-down absolute position accumulation.
+		fr.currX[rootSlot] = 0.0;
+		fr.currY[rootSlot] = 0.0;
+		for (i64 i = 1; i < topoLen; i += 1) {
+			i64 s = fr.topoSlots[i];
+			i64 p = st.parentSlots[s];
+			f64 px = p >= 0 ? fr.currX[p] : 0.0;
+			f64 py = p >= 0 ? fr.currY[p] : 0.0;
+			fr.currX[s] = px + fr.relX[s];
+			fr.currY[s] = py + fr.relY[s];
+		}
+
+		// Pass 6: double-buffer handle, parent, and dirty-rect diff into single batchArrange list.
+		i64 dirty = 0;
+		for (i64 i = 0; i < topoLen; i += 1) {
+			i64 s = fr.topoSlots[i];
+			u64 h = st.slotHandles[s];
+			i64 pSlot = st.parentSlots[s];
+			bool changed = fr.prevHandles[s] != h || fr.prevParentSlots[s] != pSlot || Math.absFloat(fr.currX[s] - fr.prevX[s]) > LAYOUT_EPS || Math.absFloat(fr.currY[s] - fr.prevY[s]) > LAYOUT_EPS || Math.absFloat(fr.currW[s] - fr.prevW[s]) > LAYOUT_EPS || Math.absFloat(fr.currH[s] - fr.prevH[s]) > LAYOUT_EPS || Math.absFloat(fr.relX[s] - fr.prevRelX[s]) > LAYOUT_EPS || Math.absFloat(fr.relY[s] - fr.prevRelY[s]) > LAYOUT_EPS;
+			if (changed) {
+				fr.dirtySlots[dirty] = s;
+				dirty += 1;
+				fr.prevHandles[s] = h;
+				fr.prevParentSlots[s] = pSlot;
+				fr.prevX[s] = fr.currX[s];
+				fr.prevY[s] = fr.currY[s];
+				fr.prevW[s] = fr.currW[s];
+				fr.prevH[s] = fr.currH[s];
+				fr.prevRelX[s] = fr.relX[s];
+				fr.prevRelY[s] = fr.relY[s];
+			}
+		}
+		fr.changedCount = dirty;
+		fr.solves += 1;
+		return dirty;
+	}
+}

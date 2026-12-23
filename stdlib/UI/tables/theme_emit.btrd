@@ -1,0 +1,41 @@
+//! Renderer for `Library.UI.ThemeCatalog`: emits `ThemeMode`, `ColorToken`, `TypeScale`,
+//! `SpacingToken`, immutable `ThemeColor`, palette accessors, and WCAG 2.1 contrast verification.
+
+@render("file", body = "//! Generated semantic UI theme catalog with WCAG 2.1 contrast checks. Do not edit.\n\n/// UI appearance theme modes.\npublic enum ThemeMode : u8 {{\n{@mode_variants}\n}}\n\n/// Semantic color roles mapped across Light, Dark, and HighContrast themes.\npublic enum ColorToken : u8 {{\n{@token_variants}\n}}\n\n/// Dynamic Type typography scale levels.\npublic enum TypeScale : u8 {{\n{@type_variants}\n}}\n\n/// Spacing and corner-radius design tokens.\npublic enum SpacingToken : u8 {{\n{@space_variants}\n}}\n\n/// Immutable RGBA8 color value with packed `0xRRGGBBAA` conversion.\npublic class ThemeColor {{\n\tprivate u8 redVal;\n\tprivate u8 greenVal;\n\tprivate u8 blueVal;\n\tprivate u8 alphaVal;\n\n\tpublic ThemeColor(u8 r, u8 g, u8 b, u8 a = 255) {{\n\t\tself.redVal = r;\n\t\tself.greenVal = g;\n\t\tself.blueVal = b;\n\t\tself.alphaVal = a;\n\t}}\n\n\t/// Unpacks a `0xRRGGBBAA` integer into a `ThemeColor`.\n\tpublic static ThemeColor fromPacked(u32 rgba) {{\n\t\treturn ThemeColor(u8((rgba >> 24) & 0xFF), u8((rgba >> 16) & 0xFF), u8((rgba >> 8) & 0xFF), u8(rgba & 0xFF));\n\t}}\n\n\t@inline @realtime public u8 r {{ get => self.redVal; }}\n\t@inline @realtime public u8 g {{ get => self.greenVal; }}\n\t@inline @realtime public u8 b {{ get => self.blueVal; }}\n\t@inline @realtime public u8 a {{ get => self.alphaVal; }}\n\t@inline @realtime public u32 packedRgba {{ get => (u32(self.redVal) << 24) | (u32(self.greenVal) << 16) | (u32(self.blueVal) << 8) | u32(self.alphaVal); }}\n}}\n\n/// Minimum WCAG contrast ratio required for `mode` (`4.5` for Light/Dark AA, `7.0` for HighContrast AAA).\n@inline @realtime public f64 themeMinContrast(ThemeMode mode) {{\n\tswitch (mode) {{\n{@mode_min_cases}\n\t}}\n}}\n\n/// Semantic `ThemeColor` for `(mode, token)`.\npublic ThemeColor themeColor(ThemeMode mode, ColorToken token) {{\n\tswitch (mode) {{\n\t\tcase ThemeMode.Light:\n\t\t\tswitch (token) {{\n{@light_cases}\n\t\t\t}}\n\t\tcase ThemeMode.Dark:\n\t\t\tswitch (token) {{\n{@dark_cases}\n\t\t\t}}\n\t\tcase ThemeMode.HighContrast:\n\t\t\tswitch (token) {{\n{@hc_cases}\n\t\t\t}}\n\t}}\n}}\n\n/// Point size for Dynamic Type `scale`.\n@inline @realtime @range(min = 1) public i64 typeScaleSize(TypeScale scale) {{\n\tswitch (scale) {{\n{@type_size_cases}\n\t}}\n}}\n\n/// Line height in points for Dynamic Type `scale`.\n@inline @realtime @range(min = 1) public i64 typeScaleLineHeight(TypeScale scale) {{\n\tswitch (scale) {{\n{@type_lh_cases}\n\t}}\n}}\n\n/// CSS-compatible font weight (`400..700`) for Dynamic Type `scale`.\n@inline @realtime @range(min = 100) public i64 typeScaleWeight(TypeScale scale) {{\n\tswitch (scale) {{\n{@type_wt_cases}\n\t}}\n}}\n\n/// Pixel value for spacing/radius `token`.\n@inline @realtime @range(min = 0) public i64 spacingPx(SpacingToken token) {{\n\tswitch (token) {{\n{@space_px_cases}\n\t}}\n}}\n\n@inline @realtime f64 srgbToLinearChannel(u8 c8) {{\n\tf64 c = f64(c8) / 255.0;\n\tif (c <= 0.04045) {{\n\t\treturn c / 12.92;\n\t}}\n\treturn Math.pow((c + 0.055) / 1.055, 2.4);\n}}\n\n/// WCAG 2.1 relative luminance in `[0.0, 1.0]` for `color`.\n@realtime public f64 relativeLuminance(ThemeColor color) {{\n\tf64 rl = srgbToLinearChannel(color.r);\n\tf64 gl = srgbToLinearChannel(color.g);\n\tf64 bl = srgbToLinearChannel(color.b);\n\treturn 0.2126 * rl + 0.7152 * gl + 0.0722 * bl;\n}}\n\n/// WCAG 2.1 contrast ratio in `[1.0, 21.0]` between `fg` and `bg`.\n@realtime public f64 contrastRatio(ThemeColor fg, ThemeColor bg) {{\n\tf64 l1 = relativeLuminance(fg);\n\tf64 l2 = relativeLuminance(bg);\n\tf64 hi = Math.max(l1, l2);\n\tf64 lo = Math.min(l1, l2);\n\treturn (hi + 0.05) / (lo + 0.05);\n}}\n\n/// Verifies every semantic foreground/background pair in `mode` meets WCAG AA (`4.5`) or HighContrast AAA (`7.0`).\npublic bool verifyContrast(ThemeMode mode) {{\n\tf64 req = themeMinContrast(mode);\n\tThemeColor surf = themeColor(mode, ColorToken.Surface);\n\tThemeColor elev = themeColor(mode, ColorToken.Elevated);\n\tThemeColor canv = themeColor(mode, ColorToken.Canvas);\n\tThemeColor txt1 = themeColor(mode, ColorToken.TextPrimary);\n\tThemeColor txt2 = themeColor(mode, ColorToken.TextSecondary);\n\tThemeColor acc = themeColor(mode, ColorToken.Accent);\n\tThemeColor accFg = themeColor(mode, ColorToken.AccentForeground);\n\tThemeColor err = themeColor(mode, ColorToken.Danger);\n\tThemeColor warn = themeColor(mode, ColorToken.Warning);\n\tThemeColor ok = themeColor(mode, ColorToken.Success);\n\treturn contrastRatio(txt1, surf) >= req\n\t\t&& contrastRatio(txt1, elev) >= req\n\t\t&& contrastRatio(txt1, canv) >= req\n\t\t&& contrastRatio(txt2, surf) >= req\n\t\t&& contrastRatio(txt2, elev) >= req\n\t\t&& contrastRatio(txt2, canv) >= req\n\t\t&& contrastRatio(accFg, acc) >= req\n\t\t&& contrastRatio(acc, surf) >= req\n\t\t&& contrastRatio(acc, elev) >= req\n\t\t&& contrastRatio(err, surf) >= req\n\t\t&& contrastRatio(err, elev) >= req\n\t\t&& contrastRatio(warn, surf) >= req\n\t\t&& contrastRatio(warn, elev) >= req\n\t\t&& contrastRatio(ok, surf) >= req\n\t\t&& contrastRatio(ok, elev) >= req;\n}}\n")
+render file;
+
+@render("mode_variants", each = "theme_mode", sort = "code", sep = ",\n", body = "\t{name} = {code}")
+render mode_variants;
+
+@render("mode_min_cases", each = "theme_mode", sort = "code", sep = "\n", body = "\t\tcase ThemeMode.{name}:\n\t\t\treturn f64({min_contrast_x10}) / 10.0;")
+render mode_min_cases;
+
+@render("token_variants", each = "color_token", sort = "code", sep = ",\n", body = "\t{name} = {code}")
+render token_variants;
+
+@render("light_cases", each = "color_token", sort = "code", sep = "\n", body = "\t\t\t\tcase ColorToken.{name}:\n\t\t\t\t\treturn ThemeColor({light_color.r}, {light_color.g}, {light_color.b}, {light_color.a});")
+render light_cases;
+
+@render("dark_cases", each = "color_token", sort = "code", sep = "\n", body = "\t\t\t\tcase ColorToken.{name}:\n\t\t\t\t\treturn ThemeColor({dark_color.r}, {dark_color.g}, {dark_color.b}, {dark_color.a});")
+render dark_cases;
+
+@render("hc_cases", each = "color_token", sort = "code", sep = "\n", body = "\t\t\t\tcase ColorToken.{name}:\n\t\t\t\t\treturn ThemeColor({high_contrast_color.r}, {high_contrast_color.g}, {high_contrast_color.b}, {high_contrast_color.a});")
+render hc_cases;
+
+@render("type_variants", each = "type_scale", sort = "code", sep = ",\n", body = "\t{name} = {code}")
+render type_variants;
+
+@render("type_size_cases", each = "type_scale", sort = "code", sep = "\n", body = "\t\tcase TypeScale.{name}:\n\t\t\treturn {size_pt};")
+render type_size_cases;
+
+@render("type_lh_cases", each = "type_scale", sort = "code", sep = "\n", body = "\t\tcase TypeScale.{name}:\n\t\t\treturn {line_height_pt};")
+render type_lh_cases;
+
+@render("type_wt_cases", each = "type_scale", sort = "code", sep = "\n", body = "\t\tcase TypeScale.{name}:\n\t\t\treturn {weight};")
+render type_wt_cases;
+
+@render("space_variants", each = "spacing_token", sort = "code", sep = ",\n", body = "\t{name} = {code}")
+render space_variants;
+
+@render("space_px_cases", each = "spacing_token", sort = "code", sep = "\n", body = "\t\tcase SpacingToken.{name}:\n\t\t\treturn {px};")
+render space_px_cases;

@@ -1,0 +1,33 @@
+//! Declarative canonical studio/system icon table mapped across all 5 icon families:
+//! Apple SF Symbols, Windows Fluent glyphs, Linux Freedesktop, Android Material, and SVG vector path.
+
+@schema(fields = "code, sf_symbol, fluent_glyph, freedesktop, material, vector_path",
+	required = "code, sf_symbol, fluent_glyph, freedesktop, material, vector_path",
+	types = "code:num")
+schema icon;
+
+@row("icon", code = 0, sf_symbol = "circle.dashed", fluent_glyph = "E739", freedesktop = "image-missing", material = "radio_button_unchecked", vector_path = "M8 2a6 6 0 1 0 0 12") row None;
+@row("icon", code = 1, sf_symbol = "play.fill", fluent_glyph = "E768", freedesktop = "media-playback-start", material = "play_arrow", vector_path = "M4 3L13 8L4 13Z") row Play;
+@row("icon", code = 2, sf_symbol = "pause.fill", fluent_glyph = "E769", freedesktop = "media-playback-pause", material = "pause", vector_path = "M4 3H7V13H4ZM9 3H12V13H9Z") row Pause;
+@row("icon", code = 3, sf_symbol = "stop.fill", fluent_glyph = "E71A", freedesktop = "media-playback-stop", material = "stop", vector_path = "M4 4H12V12H4Z") row Stop;
+@row("icon", code = 4, sf_symbol = "record.circle.fill", fluent_glyph = "E7C8", freedesktop = "media-record", material = "fiber_manual_record", vector_path = "M8 3a5 5 0 1 1 0 10a5 5 0 1 1 0-10Z") row Record;
+@row("icon", code = 5, sf_symbol = "arrow.uturn.backward", fluent_glyph = "E7A7", freedesktop = "edit-undo", material = "undo", vector_path = "M6 4L2 8L6 12M2 8H11a3 3 0 0 1 0 6") row Undo;
+@row("icon", code = 6, sf_symbol = "arrow.uturn.forward", fluent_glyph = "E7A6", freedesktop = "edit-redo", material = "redo", vector_path = "M10 4L14 8L10 12M14 8H5a3 3 0 0 0 0 6") row Redo;
+@row("icon", code = 7, sf_symbol = "magnifyingglass", fluent_glyph = "E721", freedesktop = "edit-find", material = "search", vector_path = "M7 2a5 5 0 1 0 0 10M11 11L14 14") row Search;
+@row("icon", code = 8, sf_symbol = "gearshape.fill", fluent_glyph = "E713", freedesktop = "preferences-system", material = "settings", vector_path = "M8 5a3 3 0 1 0 0 6a3 3 0 1 0 0-6Z") row Settings;
+@row("icon", code = 9, sf_symbol = "folder.fill", fluent_glyph = "E8B7", freedesktop = "folder", material = "folder", vector_path = "M2 4H6L8 6H14V13H2Z") row Folder;
+@row("icon", code = 10, sf_symbol = "doc.fill", fluent_glyph = "E8A5", freedesktop = "text-x-generic", material = "description", vector_path = "M4 2H10L13 5V14H4Z") row File;
+@row("icon", code = 11, sf_symbol = "square.and.arrow.down", fluent_glyph = "E74E", freedesktop = "document-save", material = "save", vector_path = "M3 2H11L13 4V14H3ZM5 2V6H10V2") row Save;
+@row("icon", code = 12, sf_symbol = "square.and.arrow.up", fluent_glyph = "EDE1", freedesktop = "document-export", material = "ios_share", vector_path = "M8 2L4 6H7V11H9V6H12ZM3 12H13V14H3Z") row Export;
+@row("icon", code = 13, sf_symbol = "plus", fluent_glyph = "E710", freedesktop = "list-add", material = "add", vector_path = "M8 3V13M3 8H13") row Add;
+@row("icon", code = 14, sf_symbol = "minus", fluent_glyph = "E738", freedesktop = "list-remove", material = "remove", vector_path = "M3 8H13") row Remove;
+@row("icon", code = 15, sf_symbol = "trash.fill", fluent_glyph = "E74D", freedesktop = "user-trash", material = "delete", vector_path = "M3 4H13M5 4V13H11V4M6 2H10") row Trash;
+@row("icon", code = 16, sf_symbol = "xmark", fluent_glyph = "E711", freedesktop = "window-close", material = "close", vector_path = "M4 4L12 12M12 4L4 12") row Close;
+@row("icon", code = 17, sf_symbol = "checkmark", fluent_glyph = "E73E", freedesktop = "emblem-ok-symbolic", material = "check", vector_path = "M3 8L6 11L13 4") row Check;
+@row("icon", code = 18, sf_symbol = "exclamationmark.triangle.fill", fluent_glyph = "E7BA", freedesktop = "dialog-warning", material = "warning", vector_path = "M8 2L14 13H2ZM8 6V9M8 11V12") row Warning;
+@row("icon", code = 19, sf_symbol = "xmark.octagon.fill", fluent_glyph = "EA39", freedesktop = "dialog-error", material = "error", vector_path = "M5 2H11L14 5V11L11 14H5L2 11V5Z") row Error;
+@row("icon", code = 20, sf_symbol = "info.circle.fill", fluent_glyph = "E946", freedesktop = "dialog-information", material = "info", vector_path = "M8 2a6 6 0 1 0 0 12M8 7V11M8 5V5.5") row Info;
+@row("icon", code = 21, sf_symbol = "chevron.right", fluent_glyph = "E76C", freedesktop = "go-next", material = "chevron_right", vector_path = "M6 3L11 8L6 13") row ChevronRight;
+@row("icon", code = 22, sf_symbol = "chevron.down", fluent_glyph = "E70D", freedesktop = "go-down", material = "expand_more", vector_path = "M3 6L8 11L13 6") row ChevronDown;
+@row("icon", code = 23, sf_symbol = "sidebar.left", fluent_glyph = "E89F", freedesktop = "view-left-pane", material = "dock_to_left", vector_path = "M2 3H14V13H2ZM6 3V13") row Sidebar;
+@row("icon", code = 24, sf_symbol = "sidebar.right", fluent_glyph = "E8A0", freedesktop = "view-right-pane", material = "dock_to_right", vector_path = "M2 3H14V13H2ZM10 3V13") row Inspector;

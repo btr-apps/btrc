@@ -1,0 +1,58 @@
+//! Reusable renderer (`@Library.UI:tables/ui_emit.btrd`) generating zero-parse typed UI tree builders.
+
+@render("file", body = "//! Generated compile-time typed UI tree builders. Do not edit.\n\nimport Library.UI.ControlCatalog;\nimport Library.UI.MaterialCatalog;\nimport Library.UI.Tree.ViewTree;\n\n{@tpl_blocks}\n")
+render file;
+
+@render("tpl_blocks", each = "ui_template", sep = "\n\n",
+	body = "/// Typed node handle references created by `build{name}`: {doc}\npublic class {name}Refs {{\n{@ref_fields}\n\n\tpublic {name}Refs({@ctor_params}) {{\n{@ctor_assigns}\n\t}}\n\n{@ref_props}\n}}\n\n/// Builds the `{name}` UI subtree directly into `tree` with zero runtime template parsing.\npublic {name}Refs build{name}(ViewTree tree) {{\n{@node_creates}\n{@node_attaches}\n\treturn {name}Refs({@ctor_args});\n}}")
+render tpl_blocks;
+
+@render("ref_fields", each = ".ui_node", sort = "order", sep = "\n", body = "\tprivate u64 ref{field_name:pascal};")
+render ref_fields;
+
+@render("ctor_params", each = ".ui_node", sort = "order", sep = ", ", body = "u64 {field_name}")
+render ctor_params;
+
+@render("ctor_assigns", each = ".ui_node", sort = "order", sep = "\n", body = "\t\tself.ref{field_name:pascal} = {field_name};")
+render ctor_assigns;
+
+@render("ref_props", each = ".ui_node", sort = "order", sep = "\n", body = "\t@inline @realtime public u64 {field_name} {{ get => self.ref{field_name:pascal}; }}")
+render ref_props;
+
+@render("node_creates", each = ".ui_node", sort = "order", sep = "\n",
+	body = "\tu64 node{field_name:pascal} = tree.createNode(ControlKind.{kind}, \"{field_name:escape}\");{@set_title}{@set_text}{@set_size}{@set_flex}{@set_pad}{@set_gap}{@set_horiz}{@set_mat}")
+render node_creates;
+
+@render("set_title", when = "title", body = "\n\ttree.setTitle(node{field_name:pascal}, \"{title:escape}\");")
+render set_title;
+
+@render("set_text", when = "text", body = "\n\ttree.setText(node{field_name:pascal}, \"{text:escape}\");")
+render set_text;
+
+@render("set_size", when = "width", body = "\n\ttree.setPreferredSize(node{field_name:pascal}, f64({width|0}), f64({height|0}));")
+render set_size_w;
+
+@render("set_size", unless = "width", when = "height", body = "\n\ttree.setPreferredSize(node{field_name:pascal}, 0.0, f64({height|0}));")
+render set_size_h;
+
+@render("set_flex", when = "flex", body = "\n\ttree.setFlexGrow(node{field_name:pascal}, f64({flex}));")
+render set_flex;
+
+@render("set_pad", when = "padding", body = "\n\ttree.setPaddingUniform(node{field_name:pascal}, f64({padding}));")
+render set_pad;
+
+@render("set_gap", when = "gap", body = "\n\ttree.setGap(node{field_name:pascal}, f64({gap}));")
+render set_gap;
+
+@render("set_horiz", when = "horizontal=true", body = "\n\ttree.setHorizontal(node{field_name:pascal}, true);")
+render set_horiz;
+
+@render("set_mat", when = "material", body = "\n\ttree.setMaterial(node{field_name:pascal}, MaterialKind.{material});")
+render set_mat;
+
+@render("node_attaches", each = ".ui_node", filter = "parent_node", sort = "order", sep = "\n",
+	body = "\ttree.appendChild(node{parent_node:pascal}, node{field_name:pascal});")
+render node_attaches;
+
+@render("ctor_args", each = ".ui_node", sort = "order", sep = ", ", body = "node{field_name:pascal}")
+render ctor_args;

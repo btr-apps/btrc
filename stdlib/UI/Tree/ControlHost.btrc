@@ -1,0 +1,606 @@
+//! ControlHost: shared backend host managing lifecycle, `quietDepth` re-entrancy suppression,
+//! focus traversal, pointer capture, slider preview/commit/cancel coalescing, and inspection.
+
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.LayoutEngine;
+import Library.UI.TestingHooks;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.ViewTree;
+
+/// Backend abstraction implemented by native OS backends (`AppKitBackend`, etc.) and `GpuSdfBackend`.
+public interface IUiBackend {
+	/// Identifies this backend family.
+	UiBackendKind backendKind { get; }
+
+	/// Allocates the backend peer for retained node `handle`.
+	void createNativeNode(u64 handle, ControlKind kind);
+
+	/// Releases the backend peer for `handle`.
+	void destroyNativeNode(u64 handle);
+
+	/// Attaches `child`'s peer beneath `parent`'s peer.
+	void attachChild(u64 parent, u64 child);
+
+	/// Detaches `child`'s peer from `parent`'s peer.
+	void detachChild(u64 parent, u64 child);
+
+	/// Synchronizes only the dirty properties indicated by `dirtyMask`.
+	void updateProps(ViewTree tree, u64 handle, u64 dirtyMask);
+
+	/// Opens a batched geometry transaction (`NSAnimationContext`, `BeginDeferWindowPos`, etc.).
+	void beginBatchArrange();
+
+	/// Updates one node's solved frame inside an open batch arrange transaction.
+	void arrangeNode(u64 handle, f64 x, f64 y, f64 width, f64 height);
+
+	/// Commits the open batched geometry transaction.
+	void endBatchArrange();
+}
+
+class HostReconcileSink implements IUiReconcileSink {
+	IUiBackend backend;
+
+	public HostReconcileSink(IUiBackend backend) {
+		self.backend = backend;
+	}
+
+	public void onNodeDirty(ViewTree tree, u64 handle, u64 dirtyMask) {
+		self.backend.updateProps(tree, handle, dirtyMask);
+	}
+}
+
+/// Shared host coordinating `ViewTree`, `LayoutEngine`, and any `IUiBackend` without view rebuilds.
+public class ControlHost {
+	ViewTree uiTree;
+	LayoutEngine layoutEngine;
+	IUiBackend uiBackend;
+	HostReconcileSink sink;
+	u64 rootNode = 0;
+	f64 lastViewportW = 0.0;
+	f64 lastViewportH = 0.0;
+	i64 quietLevel = 0;
+	u64? focusedNode = null;
+	u64? capturedNode = null;
+	i64 rebuildCount = 0;
+	i64 arrangeTxCount = 0;
+	i64 arrangedNodeCount = 0;
+	i64 reconciledPropCount = 0;
+
+	// Slider gesture preview/commit/cancel state.
+	bool sliderActive = false;
+	u64 sliderNode = 0;
+	f64 sliderInitialVal = 0.0;
+	f64 sliderCurrentVal = 0.0;
+
+	// Interactive callbacks keyed by node handle.
+	Map<u64, Function<void(u64)>> clickHandlers;
+	Map<u64, Function<void(u64, string)>> textHandlers;
+	Map<u64, Function<void(u64, f64, bool)>> sliderHandlers;
+	Map<u64, Function<void(u64, bool)>> toggleHandlers;
+
+	/// Creates a `ControlHost` bound to `backend` with preallocated `ViewTree` and `LayoutEngine`.
+	public ControlHost(IUiBackend backend, i64 initialCapacity = 128) {
+		self.uiTree = ViewTree(initialCapacity);
+		self.layoutEngine = LayoutEngine(initialCapacity);
+		self.uiBackend = backend;
+		self.sink = HostReconcileSink(backend);
+		self.clickHandlers = Map<u64, Function<void(u64)>>();
+		self.textHandlers = Map<u64, Function<void(u64, string)>>();
+		self.sliderHandlers = Map<u64, Function<void(u64, f64, bool)>>();
+		self.toggleHandlers = Map<u64, Function<void(u64, bool)>>();
+	}
+
+	/// Underlying retained `ViewTree`.
+	@inline @realtime public ViewTree tree { get => self.uiTree; }
+
+	/// Underlying zero-alloc `LayoutEngine`.
+	@inline @realtime public LayoutEngine layout { get => self.layoutEngine; }
+
+	/// Bound UI backend.
+	@inline @realtime public IUiBackend backend { get => self.uiBackend; }
+
+	/// Active root handle (`0` if unset).
+	@inline @realtime public u64 root { get => self.rootNode; }
+
+	/// Current re-entrancy suppression nesting depth (`> 0` suppresses user event callbacks).
+	@inline @realtime @range(min = 0) public i64 quietDepth { get {
+		i64 v = self.quietLevel;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Whether user callbacks are currently suppressed.
+	@inline @realtime public bool isQuiet { get => self.quietLevel > 0; }
+
+	/// Currently focused node handle, or `null`.
+	@inline @realtime public u64? focusedHandle { get => self.focusedNode; }
+
+	/// Currently pointer-captured node handle, or `null`.
+	@inline @realtime public u64? capturedHandle { get => self.capturedNode; }
+
+	/// Total native view rebuilds (must remain `0` across live resize and property updates).
+	@inline @realtime @range(min = 0) public i64 viewRebuilds { get {
+		i64 v = self.rebuildCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Total `batchArrange` transactions submitted to the backend.
+	@inline @realtime @range(min = 0) public i64 batchArrangeTransactions { get {
+		i64 v = self.arrangeTxCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Total nodes arranged across all `batchArrange` transactions.
+	@inline @realtime @range(min = 0) public i64 totalArrangedNodes { get {
+		i64 v = self.arrangedNodeCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Total dirty nodes reconciled to the backend.
+	@inline @realtime @range(min = 0) public i64 totalReconciledNodes { get {
+		i64 v = self.reconciledPropCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Last solved viewport width.
+	@inline @realtime public f64 viewportWidth { get => self.lastViewportW; }
+
+	/// Last solved viewport height.
+	@inline @realtime public f64 viewportHeight { get => self.lastViewportH; }
+
+	/// Runs `action` with `quietDepth` incremented so programmatic sync cannot re-enter event handlers.
+	public void withQuiet(Function<void()> action) {
+		self.quietLevel += 1;
+		try {
+			action();
+		} finally {
+			self.quietLevel -= 1;
+		}
+	}
+
+	/// Creates a node in both `ViewTree` and the bound backend.
+	public u64 createNode(ControlKind kind, string tag = "") {
+		u64 h = self.uiTree.createNode(kind, tag);
+		try {
+			self.uiBackend.createNativeNode(h, kind);
+		} catch (IError err) {
+			if (self.uiTree.isValid(h)) {
+				self.uiTree.destroySubtree(h);
+			}
+			throw err;
+		}
+		if (self.rootNode == 0 && kind == ControlKind.Window) {
+			self.rootNode = h;
+		}
+		return h;
+	}
+
+	/// Sets the root node handle used by `syncFrame()` and focus/inspection queries.
+	public void setRoot(u64 handle) {
+		if (!self.uiTree.isValid(handle)) {
+			throw InvalidArgumentError("root handle is not valid");
+		}
+		self.rootNode = handle;
+	}
+
+	/// Appends `child` beneath `parent` in both `ViewTree` and backend.
+	public void appendChild(u64 parent, u64 child) {
+		u64? oldParent = self.uiTree.parentOf(child);
+		self.uiTree.appendChild(parent, child);
+		if (oldParent != null) {
+			self.uiBackend.detachChild(oldParent, child);
+		}
+		self.uiBackend.attachChild(parent, child);
+		i64? cSlot = self.uiTree.slotOf(child);
+		if (cSlot != null) {
+			self.layoutEngine.frame.invalidateSlot(cSlot);
+		}
+	}
+
+	/// Detaches `child` from `parent` in both `ViewTree` and backend.
+	public void removeChild(u64 parent, u64 child) {
+		self.uiTree.removeChild(parent, child);
+		self.uiBackend.detachChild(parent, child);
+		i64? cSlot = self.uiTree.slotOf(child);
+		if (cSlot != null) {
+			self.layoutEngine.frame.invalidateSlot(cSlot);
+		}
+	}
+
+	/// Destroys `subtreeRoot` and all descendants from both `ViewTree` and backend.
+	public void destroySubtree(u64 subtreeRoot) {
+		u64? oldParent = self.uiTree.parentOf(subtreeRoot);
+		if (oldParent != null) {
+			self.uiBackend.detachChild(oldParent, subtreeRoot);
+		}
+		Vector<u64> destroyed = self.uiTree.destroySubtree(subtreeRoot);
+		for h in destroyed {
+			self.uiBackend.destroyNativeNode(h);
+			self.clickHandlers.remove(h);
+			self.textHandlers.remove(h);
+			self.sliderHandlers.remove(h);
+			self.toggleHandlers.remove(h);
+			if (self.focusedNode == h) {
+				self.focusedNode = null;
+			}
+			if (self.capturedNode == h) {
+				self.capturedNode = null;
+			}
+			if (self.sliderActive && self.sliderNode == h) {
+				self.sliderActive = false;
+			}
+			if (self.rootNode == h) {
+				self.rootNode = 0;
+			}
+		}
+	}
+
+	private void requireValidHandle(u64 handle) {
+		if (!self.uiTree.isValid(handle)) {
+			throw InvalidArgumentError("ControlHost node handle is invalid");
+		}
+	}
+
+	private bool isAttachedAndVisible(u64 handle) {
+		if (!self.uiTree.isValid(handle)) {
+			return false;
+		}
+		i64? slotOpt = self.uiTree.slotOf(handle);
+		if (slotOpt == null) {
+			return false;
+		}
+		NodeStorage st = self.uiTree.storage;
+		i64 cur = slotOpt;
+		i64? rootSlot = null;
+		if (self.rootNode != 0) {
+			i64? rs = self.uiTree.slotOf(self.rootNode);
+			if (rs == null) {
+				return false;
+			}
+			rootSlot = rs;
+		}
+		while (cur >= 0) {
+			if ((st.flags[cur] & NODE_FLAG_VISIBLE) == 0) {
+				return false;
+			}
+			if (rootSlot == cur) {
+				return true;
+			}
+			cur = st.parentSlots[cur];
+		}
+		return rootSlot == null;
+	}
+
+	private bool isEffectivelyEnabled(u64 handle) {
+		if (!self.uiTree.isValid(handle)) {
+			return false;
+		}
+		i64? slotOpt = self.uiTree.slotOf(handle);
+		if (slotOpt == null) {
+			return false;
+		}
+		NodeStorage st = self.uiTree.storage;
+		i64 cur = slotOpt;
+		while (cur >= 0) {
+			if ((st.flags[cur] & NODE_FLAG_ENABLED) == 0) {
+				return false;
+			}
+			cur = st.parentSlots[cur];
+		}
+		return true;
+	}
+
+	private bool isInteractable(u64 handle) {
+		return self.isAttachedAndVisible(handle) && self.isEffectivelyEnabled(handle);
+	}
+
+	public void onClick(u64 handle, Function<void(u64)> handler) {
+		self.requireValidHandle(handle);
+		self.clickHandlers[handle] = handler;
+	}
+	public void onTextChanged(u64 handle, Function<void(u64, string)> handler) {
+		self.requireValidHandle(handle);
+		self.textHandlers[handle] = handler;
+	}
+	public void onSliderChanged(u64 handle, Function<void(u64, f64, bool)> handler) {
+		self.requireValidHandle(handle);
+		self.sliderHandlers[handle] = handler;
+	}
+	public void onToggled(u64 handle, Function<void(u64, bool)> handler) {
+		self.requireValidHandle(handle);
+		self.toggleHandlers[handle] = handler;
+	}
+
+	/// Reconciles dirty props, runs the 6-pass layout solver, and emits at most one `batchArrange` transaction.
+	public i64 syncFrame(f64 viewportW, f64 viewportH) {
+		if (!Math.isFinite(viewportW) || !Math.isFinite(viewportH) || viewportW < 0.0 || viewportH < 0.0) {
+			throw InvalidArgumentError("ControlHost viewport dimensions must be finite and non-negative");
+		}
+		if (self.rootNode == 0 || !self.uiTree.isValid(self.rootNode)) {
+			if (self.focusedNode != null) {
+				self.setFocus(null);
+			}
+			self.capturedNode = null;
+			self.sliderActive = false;
+			return 0;
+		}
+		u64? foc = self.focusedNode;
+		if (foc != null && !self.isInteractable(foc)) {
+			self.setFocus(null);
+		}
+		u64? cap = self.capturedNode;
+		if (cap != null && !self.isInteractable(cap)) {
+			self.capturedNode = null;
+		}
+		if (self.sliderActive && !self.isInteractable(self.sliderNode)) {
+			self.sliderActive = false;
+		}
+		i64 flushed = self.uiTree.reconcile(self.sink);
+		self.reconciledPropCount += flushed;
+		i64 changed = self.layoutEngine.solve(self.uiTree, self.rootNode, viewportW, viewportH);
+		self.lastViewportW = viewportW;
+		self.lastViewportH = viewportH;
+		if (changed > 0) {
+			LayoutFrame fr = self.layoutEngine.frame;
+			self.uiBackend.beginBatchArrange();
+			try {
+				for (i64 i = 0; i < changed; i += 1) {
+					i64 slot = fr.dirtySlotAt(i);
+					u64 h = self.uiTree.handleAtSlot(slot);
+					var (rx, ry, rw, rh) = fr.rectTupleAtSlot(slot);
+					self.uiBackend.arrangeNode(h, rx, ry, rw, rh);
+				}
+			} finally {
+				self.uiBackend.endBatchArrange();
+			}
+			self.arrangeTxCount += 1;
+			self.arrangedNodeCount += changed;
+		}
+		return changed;
+	}
+
+	/// Sets keyboard focus to `handle` (or clears focus when `null`), updating `PROP_BIT_FOCUSED`.
+	public bool setFocus(u64? handle) {
+		if (handle != null) {
+			if (!self.isInteractable(handle)) {
+				return false;
+			}
+			if (!controlIsFocusable(self.uiTree.kindOf(handle))) {
+				return false;
+			}
+		}
+		u64? prev = self.focusedNode;
+		if (prev != null && self.uiTree.isValid(prev)) {
+			self.uiTree.setFocused(prev, false);
+		}
+		self.focusedNode = handle;
+		if (handle != null) {
+			self.uiTree.setFocused(handle, true);
+		}
+		return true;
+	}
+
+	private Vector<u64> collectFocusable() {
+		Vector<u64> out = Vector<u64>();
+		LayoutFrame fr = self.layoutEngine.frame;
+		NodeStorage st = self.uiTree.storage;
+		for (i64 i = 0; i < fr.visibleNodeCount; i += 1) {
+			i64 s = fr.topoSlotAt(i);
+			u64 h = self.uiTree.handleAtSlot(s);
+			if (h != 0 && self.isInteractable(h) && controlIsFocusable(st.kinds[s])) {
+				out.push(h);
+			}
+		}
+		return out;
+	}
+
+	/// Advances keyboard focus to the next focusable visible control, wrapping around.
+	public u64? focusNext() {
+		Vector<u64> chain = self.collectFocusable();
+		if (chain.isEmpty) {
+			self.setFocus(null);
+			return null;
+		}
+		i64 nextIdx = 0;
+		u64? cur = self.focusedNode;
+		if (cur != null) {
+			for (i64 i = 0; i < chain.length; i += 1) {
+				if (chain[i] == cur) {
+					nextIdx = (i + 1) % chain.length;
+					break;
+				}
+			}
+		}
+		self.setFocus(chain[nextIdx]);
+		return chain[nextIdx];
+	}
+
+	/// Moves keyboard focus to the previous focusable visible control, wrapping around.
+	public u64? focusPrev() {
+		Vector<u64> chain = self.collectFocusable();
+		if (chain.isEmpty) {
+			self.setFocus(null);
+			return null;
+		}
+		i64 prevIdx = chain.length - 1;
+		u64? cur = self.focusedNode;
+		if (cur != null) {
+			for (i64 i = 0; i < chain.length; i += 1) {
+				if (chain[i] == cur) {
+					prevIdx = i == 0 ? (chain.length - 1) : (i - 1);
+					break;
+				}
+			}
+		}
+		self.setFocus(chain[prevIdx]);
+		return chain[prevIdx];
+	}
+
+	/// Sets or clears active pointer capture.
+	public void setPointerCapture(u64? handle) {
+		if (handle != null && !self.uiTree.isValid(handle)) {
+			throw InvalidArgumentError("cannot capture invalid node handle");
+		}
+		self.capturedNode = handle;
+	}
+
+	/// Hit-tests solved `LayoutFrame` rects back-to-front, returning the deepest visible node under `(x, y)`.
+	public u64? hitTest(f64 x, f64 y) {
+		if (!Math.isFinite(x) || !Math.isFinite(y)) {
+			return null;
+		}
+		LayoutFrame fr = self.layoutEngine.frame;
+		for (i64 i = fr.visibleNodeCount - 1; i >= 0; i -= 1) {
+			i64 s = fr.topoSlotAt(i);
+			var (rx, ry, rw, rh) = fr.rectTupleAtSlot(s);
+			if (x >= rx && x < (rx + rw) && y >= ry && y < (ry + rh)) {
+				u64 h = self.uiTree.handleAtSlot(s);
+				if (h != 0 && self.isAttachedAndVisible(h)) {
+					return h;
+				}
+			}
+		}
+		return null;
+	}
+
+	/// Triggers a button click or interactive activation on `target` (suppressed when `isQuiet`).
+	public bool dispatchClick(u64 target) {
+		if (!self.isInteractable(target)) {
+			return false;
+		}
+		if (controlIsFocusable(self.uiTree.kindOf(target))) {
+			self.setFocus(target);
+		}
+		if (self.uiTree.kindOf(target) == ControlKind.Switch) {
+			return self.dispatchToggle(target);
+		}
+		if (self.quietLevel > 0) {
+			return true;
+		}
+		Function<void(u64)>? cb = self.clickHandlers[target];
+		if (cb != null) {
+			cb(target);
+		}
+		return true;
+	}
+
+	/// Updates text input on `target` and fires registered text callback unless suppressed by `quietDepth`.
+	public bool dispatchSetText(u64 target, string text) {
+		if (!self.isInteractable(target)) {
+			return false;
+		}
+		self.uiTree.setText(target, text);
+		if (self.quietLevel > 0) {
+			return true;
+		}
+		Function<void(u64, string)>? cb = self.textHandlers[target];
+		if (cb != null) {
+			cb(target, text);
+		}
+		return true;
+	}
+
+	/// Toggles a `Switch` node and notifies its registered callback unless suppressed by `quietDepth`.
+	public bool dispatchToggle(u64 target) {
+		if (!self.isInteractable(target)) {
+			return false;
+		}
+		bool next = !self.uiTree.isChecked(target);
+		self.uiTree.setChecked(target, next);
+		if (self.quietLevel > 0) {
+			return true;
+		}
+		Function<void(u64, bool)>? cb = self.toggleHandlers[target];
+		if (cb != null) {
+			cb(target, next);
+		}
+		return true;
+	}
+
+	/// Starts a coalesced slider preview gesture, capturing the rollback baseline value.
+	public bool beginSliderGesture(u64 target) {
+		if (!self.isInteractable(target)) {
+			return false;
+		}
+		self.sliderActive = true;
+		self.sliderNode = target;
+		self.sliderInitialVal = self.uiTree.valueOf(target);
+		self.sliderCurrentVal = self.sliderInitialVal;
+		self.capturedNode = target;
+		return true;
+	}
+
+	/// Updates slider value during drag (`commit = false`) or finishes and commits (`commit = true`).
+	public bool dispatchSlider(u64 target, f64 value, bool commit) {
+		if (!Math.isFinite(value) || !self.isInteractable(target)) {
+			return false;
+		}
+		if (!self.sliderActive || self.sliderNode != target) {
+			self.beginSliderGesture(target);
+		}
+		self.uiTree.setValue(target, value);
+		self.sliderCurrentVal = self.uiTree.valueOf(target);
+		if (commit) {
+			self.sliderActive = false;
+			if (self.capturedNode == target) {
+				self.capturedNode = null;
+			}
+		}
+		if (self.quietLevel > 0) {
+			return true;
+		}
+		Function<void(u64, f64, bool)>? cb = self.sliderHandlers[target];
+		if (cb != null) {
+			cb(target, self.sliderCurrentVal, commit);
+		}
+		return true;
+	}
+
+	/// Cancels an in-flight slider preview gesture and restores its initial value.
+	public bool cancelSliderGesture() {
+		if (!self.sliderActive) {
+			return false;
+		}
+		u64 target = self.sliderNode;
+		f64 initial = self.sliderInitialVal;
+		self.sliderActive = false;
+		if (self.capturedNode == target) {
+			self.capturedNode = null;
+		}
+		if (!self.uiTree.isValid(target)) {
+			return false;
+		}
+		self.uiTree.setValue(target, initial);
+		f64 restored = self.uiTree.valueOf(target);
+		if (self.quietLevel == 0) {
+			Function<void(u64, f64, bool)>? cb = self.sliderHandlers[target];
+			if (cb != null) {
+				cb(target, restored, false);
+			}
+		}
+		return true;
+	}
+
+	/// Projects one node into an immutable `UiInspectNode` snapshot.
+	public UiInspectNode? inspectNode(u64 handle) {
+		if (!self.uiTree.isValid(handle)) {
+			return null;
+		}
+		UiRect rect = self.layoutEngine.frame.rectOf(self.uiTree, handle) || UiRect(0.0, 0.0, 0.0, 0.0);
+		ControlKind kind = self.uiTree.kindOf(handle);
+		return UiInspectNode(handle, self.uiTree.tagOf(handle), kind, controlRole(kind), self.uiTree.titleOf(handle), self.uiTree.textOf(handle), self.uiTree.valueOf(handle), self.uiTree.isChecked(handle), self.uiTree.isEnabled(handle), self.uiTree.isVisible(handle), self.uiTree.isFocused(handle), rect, self.uiTree.childCountOf(handle));
+	}
+
+	/// Projects every visible node in solved topological order for `UIAppDriver` and `UIMonkey`.
+	public Vector<UiInspectNode> inspectTree() {
+		LayoutFrame fr = self.layoutEngine.frame;
+		Vector<UiInspectNode> out = Vector<UiInspectNode>(fr.visibleNodeCount);
+		for (i64 i = 0; i < fr.visibleNodeCount; i += 1) {
+			u64 h = self.uiTree.handleAtSlot(fr.topoSlotAt(i));
+			UiInspectNode? snap = self.inspectNode(h);
+			if (snap != null) {
+				out.push(snap);
+			}
+		}
+		return out;
+	}
+}

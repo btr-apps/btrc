@@ -1,0 +1,162 @@
+//! TestingHooks: driver, inspection, synthetic input, and frame-capture contracts shared with `Library.Testing`.
+
+import Library.Core.Data.JSON;
+import Library.Media.Image;
+import Library.UI.ControlCatalog;
+
+/// Immutable validated layout rectangle in logical window coordinates.
+public class UiRect {
+	private f64 rx;
+	private f64 ry;
+	private f64 rw;
+	private f64 rh;
+
+	/// Creates a validated rectangle, rejecting non-finite coordinates or negative dimensions.
+	public UiRect(f64 x, f64 y, f64 width, f64 height) {
+		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(width) || !Math.isFinite(height)) {
+			throw InvalidArgumentError("UiRect coordinates and dimensions must be finite");
+		}
+		if (width < 0.0 || height < 0.0) {
+			throw InvalidArgumentError("UiRect width and height must be non-negative");
+		}
+		self.rx = x;
+		self.ry = y;
+		self.rw = width;
+		self.rh = height;
+	}
+
+	/// Left coordinate.
+	@inline @realtime public f64 x { get => self.rx; }
+
+	/// Top coordinate.
+	@inline @realtime public f64 y { get => self.ry; }
+
+	/// Rectangle width.
+	@inline @realtime public f64 width { get => self.rw; }
+
+	/// Rectangle height.
+	@inline @realtime public f64 height { get => self.rh; }
+
+	/// Right edge (`x + width`).
+	@inline @realtime public f64 right { get => self.rx + self.rw; }
+
+	/// Bottom edge (`y + height`).
+	@inline @realtime public f64 bottom { get => self.ry + self.rh; }
+
+	/// Horizontal center coordinate.
+	@inline @realtime public f64 centerX { get => self.rx + self.rw * 0.5; }
+
+	/// Vertical center coordinate.
+	@inline @realtime public f64 centerY { get => self.ry + self.rh * 0.5; }
+
+	/// Whether either width or height is zero.
+	@inline @realtime public bool isEmpty { get => self.rw <= 0.0 || self.rh <= 0.0; }
+
+	/// Whether point `(px, py)` lies inside `[x, right) x [y, bottom)`.
+	@inline @realtime public bool contains(f64 px, f64 py) {
+		if (!Math.isFinite(px) || !Math.isFinite(py)) {
+			return false;
+		}
+		return px >= self.rx && px < (self.rx + self.rw) && py >= self.ry && py < (self.ry + self.rh);
+	}
+
+	/// Whether this rectangle matches `other` within tolerance `eps`.
+	@inline @realtime public bool equalsApprox(UiRect other, f64 eps = 0.001) {
+		return Math.absFloat(self.rx - other.rx) <= eps && Math.absFloat(self.ry - other.ry) <= eps && Math.absFloat(self.rw - other.rw) <= eps && Math.absFloat(self.rh - other.rh) <= eps;
+	}
+
+	/// Serializes this rectangle to a `JSONValue.Object`.
+	public JSONValue toJSON() {
+		Map<string, JSONValue> obj = {"x": JSONValue.Number(self.rx), "y": JSONValue.Number(self.ry), "width": JSONValue.Number(self.rw), "height": JSONValue.Number(self.rh)};
+		return JSONValue.Object(obj);
+	}
+}
+
+/// Immutable accessibility and layout snapshot of one node for `UIAppDriver` and `UIMonkey`.
+public class UiInspectNode {
+	private u64 nodeHandle;
+	private string nodeTag;
+	private ControlKind nodeKind;
+	private string nodeRole;
+	private string nodeTitle;
+	private string nodeText;
+	private f64 nodeValue;
+	private bool nodeChecked;
+	private bool nodeEnabled;
+	private bool nodeVisible;
+	private bool nodeFocused;
+	private UiRect nodeRect;
+	private i64 nodeChildren;
+
+	public UiInspectNode(u64 handle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checkedState, bool enabled, bool visible, bool focused, UiRect rect, i64 childCount) {
+		self.nodeHandle = handle;
+		self.nodeTag = tag;
+		self.nodeKind = kind;
+		self.nodeRole = role;
+		self.nodeTitle = title;
+		self.nodeText = text;
+		self.nodeValue = Math.isFinite(value) ? value : 0.0;
+		self.nodeChecked = checkedState;
+		self.nodeEnabled = enabled;
+		self.nodeVisible = visible;
+		self.nodeFocused = focused;
+		self.nodeRect = rect;
+		self.nodeChildren = Math.max(0, childCount);
+	}
+
+	@inline @realtime public u64 handle { get => self.nodeHandle; }
+	@inline @realtime public string tag { get => self.nodeTag; }
+	@inline @realtime public ControlKind kind { get => self.nodeKind; }
+	@inline @realtime public string role { get => self.nodeRole; }
+	@inline @realtime public string title { get => self.nodeTitle; }
+	@inline @realtime public string text { get => self.nodeText; }
+	@inline @realtime public f64 value { get => self.nodeValue; }
+	@inline @realtime public bool checked { get => self.nodeChecked; }
+	@inline @realtime public bool enabled { get => self.nodeEnabled; }
+	@inline @realtime public bool visible { get => self.nodeVisible; }
+	@inline @realtime public bool focused { get => self.nodeFocused; }
+	@inline @realtime public UiRect rect { get => self.nodeRect; }
+	@inline @realtime @range(min = 0) public i64 childCount { get {
+		i64 v = self.nodeChildren;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Serializes this node snapshot to a JSON object for driver inspection protocols.
+	public JSONValue toJSON() {
+		Map<string, JSONValue> obj = {"handle": JSONValue.Int(i64(self.nodeHandle)), "tag": JSONValue.Text(self.nodeTag), "kind": JSONValue.Text(controlKindName(self.nodeKind)), "role": JSONValue.Text(self.nodeRole), "title": JSONValue.Text(self.nodeTitle), "text": JSONValue.Text(self.nodeText), "value": JSONValue.Number(self.nodeValue), "checked": JSONValue.Bool(self.nodeChecked), "enabled": JSONValue.Bool(self.nodeEnabled), "visible": JSONValue.Bool(self.nodeVisible), "focused": JSONValue.Bool(self.nodeFocused), "rect": self.nodeRect.toJSON(), "childCount": JSONValue.Int(self.nodeChildren)};
+		return JSONValue.Object(obj);
+	}
+}
+
+/// Synthetic in-process UI events delivered directly through `IUiDriverTarget` (zero global HID injection).
+public enum UiSyntheticEvent { Click(u64 target), PointerDown(f64 x, f64 y), PointerMove(f64 x, f64 y), PointerUp(f64 x, f64 y), SetText(u64 target, string text), SetSlider(u64 target, f64 value, bool commit), ToggleSwitch(u64 target), KeyPress(string chord), Scroll(u64 target, f64 deltaY), Resize(f64 width, f64 height) }
+
+/// Framebuffer capture contract implemented by GPU/software and native backends.
+public interface IFrameCapture {
+	/// Captures the current rendered UI frame as an `RGBA8` `ImageBuffer`.
+	ImageBuffer captureFrame();
+
+	/// Captures the current rendered UI frame encoded as PNG bytes.
+	MemoryRange<u8> capturePng();
+}
+
+/// Unified in-process driver target consumed by `Library.Testing` (`UIAppDriver` and `UIMonkey`).
+public interface IUiDriverTarget {
+	/// Returns snapshots of all nodes in current layout order.
+	Vector<UiInspectNode> inspectTree();
+
+	/// Returns the snapshot for `handle`, or `null` if invalid or destroyed.
+	UiInspectNode? inspectNode(u64 handle);
+
+	/// Dispatches a synthetic event directly to the host without injecting OS HID events.
+	bool dispatchEvent(UiSyntheticEvent evt);
+
+	/// Executes an MCP JSON request against the application's `CommandBus`.
+	string invokeMcpJson(string requestJson);
+
+	/// Captures the current framebuffer for visual diffing and assertions.
+	ImageBuffer captureFrame();
+
+	/// Total count of full native view rebuilds (must stay `0` across live resizes).
+	i64 viewRebuildCount { get; }
+}

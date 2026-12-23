@@ -1,0 +1,45 @@
+//! CommandTypes: canonical `AppCommandDesc` shared by `CommandBus`, `BuiltinCommands`, and app command tables.
+
+/// Immutable metadata descriptor for one declarative application command.
+public class AppCommandDesc {
+	private string cmdId;
+	private string cmdCategory;
+	private string cmdLabel;
+	private string cmdDoc;
+	private string cmdShortcut;
+	private string cmdMenuPath;
+	private bool isUndoable;
+	private bool isDestructive;
+	private bool needsConfirm;
+	private string cmdCoalesceKey;
+	private string cmdParamsSchemaJson;
+	private string cmdQaEdge;
+
+	public AppCommandDesc(string id, string category, string label, string doc, string shortcut, string menuPath, bool undoable, bool destructive, bool requiresConfirmation, string coalesceKey, string paramsSchemaJson, string qaEdge) {
+		self.cmdId = id;
+		self.cmdCategory = category;
+		self.cmdLabel = label;
+		self.cmdDoc = doc;
+		self.cmdShortcut = shortcut;
+		self.cmdMenuPath = menuPath;
+		self.isUndoable = undoable;
+		self.isDestructive = destructive;
+		self.needsConfirm = requiresConfirmation;
+		self.cmdCoalesceKey = coalesceKey;
+		self.cmdParamsSchemaJson = paramsSchemaJson;
+		self.cmdQaEdge = qaEdge;
+	}
+
+	@inline @realtime public string id { get => self.cmdId; }
+	@inline @realtime public string category { get => self.cmdCategory; }
+	@inline @realtime public string label { get => self.cmdLabel; }
+	@inline @realtime public string doc { get => self.cmdDoc; }
+	@inline @realtime public string shortcut { get => self.cmdShortcut; }
+	@inline @realtime public string menuPath { get => self.cmdMenuPath; }
+	@inline @realtime public bool undoable { get => self.isUndoable; }
+	@inline @realtime public bool destructive { get => self.isDestructive; }
+	@inline @realtime public bool requiresConfirmation { get => self.needsConfirm; }
+	@inline @realtime public string coalesceKey { get => self.cmdCoalesceKey; }
+	@inline @realtime public string paramsSchemaJson { get => self.cmdParamsSchemaJson; }
+	@inline @realtime public string qaEdge { get => self.cmdQaEdge; }
+}

@@ -1,0 +1,13 @@
+//! Reusable compile-time UI tree template schema (`@Library.UI:tables/ui_schema.btrd`).
+//!
+//! Replaces runtime `.ui.toml` parsing with typed compile-time generated `ViewTree` builder
+//! functions and handle-reference classes.
+
+@schema(fields = "doc", required = "doc")
+schema ui_template;
+
+@schema(fields = "order, kind, parent_node, field_name, title, text, width, height, flex, padding, gap, horizontal, material",
+	required = "order, kind, field_name",
+	types = "order:num, kind:ident, field_name:ident, width:num, height:num, flex:num, padding:num, gap:num, horizontal:flag",
+	parent = "ui_template")
+schema ui_node;

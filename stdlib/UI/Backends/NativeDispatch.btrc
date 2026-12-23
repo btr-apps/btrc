@@ -1,0 +1,51 @@
+//! NativeDispatch: cross-platform UI backend selection and live display refresh-budget helpers.
+//!
+//! Compiles cleanly across all 7 OS targets (`macos`, `ios`, `ipados`, `linux`, `windows`,
+//! `android`, `web`) with zero platform-specific native imports.
+
+import Library.UI.ControlCatalog;
+
+/// Resolves the default native `UiBackendKind` for an operating system identifier.
+@noThrow public UiBackendKind defaultBackendForOs(string osName) {
+	if (osName == "macos") {
+		return UiBackendKind.AppKit;
+	} else if (osName == "ios" || osName == "ipados") {
+		return UiBackendKind.UIKit;
+	} else if (osName == "windows") {
+		return UiBackendKind.WinUI3;
+	} else if (osName == "linux") {
+		return UiBackendKind.GTK4;
+	} else if (osName == "android") {
+		return UiBackendKind.Android;
+	} else if (osName == "web") {
+		return UiBackendKind.Web;
+	}
+	return UiBackendKind.GpuSdf;
+}
+
+/// Selects either the opt-in themed `GpuSdf` backend or the native OS backend for `osName`.
+@noThrow public UiBackendKind selectUiBackend(string osName, bool preferGpuSdf = false, bool preferQt6 = false, bool preferWin32 = false) {
+	if (preferGpuSdf) {
+		return UiBackendKind.GpuSdf;
+	}
+	if (osName == "linux" && preferQt6) {
+		return UiBackendKind.Qt6;
+	}
+	if (osName == "windows" && preferWin32) {
+		return UiBackendKind.Win32;
+	}
+	return defaultBackendForOs(osName);
+}
+
+/// Whether `osName` uses Apple keyboard conventions (`Primary+` -> `Cmd+`).
+@noThrow public bool isApplePlatformOs(string osName) {
+	return osName == "macos" || osName == "ios" || osName == "ipados";
+}
+
+/// Computes the per-frame refresh period budget in milliseconds from live `refreshHz` (`60Hz` fallback).
+@inline @realtime public f64 displayRefreshPeriodMs(f64 refreshHz) {
+	if (!Math.isFinite(refreshHz) || refreshHz < 15.0 || refreshHz > 1000.0) {
+		return 1000.0 / 60.0;
+	}
+	return 1000.0 / refreshHz;
+}

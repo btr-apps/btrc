@@ -1,0 +1,59 @@
+//! Renderer for `Library.UI.MaterialCatalog`: emits `MaterialKind`, SDF tint/blur/border
+//! metrics, AppKit `NSVisualEffectMaterial` constants, and 9-backend spec strings.
+
+@render("file", body = "//! Generated 9-backend semantic translucent material catalog. Do not edit.\n\nimport Library.UI.ControlCatalog;\n\n/// Semantic translucent surface materials across all 9 UI backends.\npublic enum MaterialKind : u8 {{\n{@mat_variants}\n}}\n\n/// Blur radius in logical pixels for `mat`.\n@inline @realtime @range(min = 0) public i64 materialBlurPx(MaterialKind mat) {{\n\tswitch (mat) {{\n{@blur_cases}\n\t}}\n}}\n\n/// Packed `0xRRGGBBAA` translucent tint color for `mat`.\n@inline @realtime public u32 materialTintRgba(MaterialKind mat) {{\n\tswitch (mat) {{\n{@tint_cases}\n\t}}\n}}\n\n/// Packed `0xRRGGBBAA` hairline border color for `mat`.\n@inline @realtime public u32 materialBorderRgba(MaterialKind mat) {{\n\tswitch (mat) {{\n{@border_cases}\n\t}}\n}}\n\n/// Shadow elevation level for `mat`.\n@inline @realtime @range(min = 0) public i64 materialElevation(MaterialKind mat) {{\n\tswitch (mat) {{\n{@elev_cases}\n\t}}\n}}\n\n/// macOS `NSVisualEffectMaterial` enum scalar for `mat`.\n@inline @realtime public i64 appkitVisualEffectMaterial(MaterialKind mat) {{\n\tswitch (mat) {{\n{@ak_mat_cases}\n\t}}\n}}\n\n/// macOS `NSVisualEffectBlendingMode` scalar for `mat` (`0` = behind window, `1` = within window).\n@inline @realtime public i64 appkitVisualEffectBlending(MaterialKind mat) {{\n\tswitch (mat) {{\n{@ak_blend_cases}\n\t}}\n}}\n\n/// Web CSS `backdrop-filter` specification string for `mat`.\n@inline @noThrow public string webMaterialCss(MaterialKind mat) {{\n\tswitch (mat) {{\n{@web_cases}\n\t}}\n}}\n\n/// Native material specification string for `mat` on `backend`.\n@inline @noThrow public string materialBackendSpec(MaterialKind mat, UiBackendKind backend) {{\n\tswitch (backend) {{\n\t\tcase UiBackendKind.AppKit:\n\t\t\tswitch (mat) {{\n{@ak_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.UIKit:\n\t\t\tswitch (mat) {{\n{@uk_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.WinUI3:\n\t\t\tswitch (mat) {{\n{@w3_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.Win32:\n\t\t\tswitch (mat) {{\n{@w32_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.GTK4:\n\t\t\tswitch (mat) {{\n{@gtk_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.Qt6:\n\t\t\tswitch (mat) {{\n{@qt_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.Android:\n\t\t\tswitch (mat) {{\n{@and_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.Web:\n\t\t\tswitch (mat) {{\n{@web_spec_cases}\n\t\t\t}}\n\t\tcase UiBackendKind.GpuSdf:\n\t\t\tswitch (mat) {{\n{@gpu_spec_cases}\n\t\t\t}}\n\t}}\n}}\n\n/// Parses a `MaterialKind` from its canonical name, returning `MaterialKind.None` if empty or unknown.\n@noThrow public MaterialKind parseMaterialKind(string name) {{\n{@mat_parse_cases}\n\treturn MaterialKind.None;\n}}\n")
+render file;
+
+@render("mat_variants", each = "material", sort = "code", sep = ",\n", body = "\t{name} = {code}")
+render mat_variants;
+
+@render("blur_cases", each = "material", sort = "code", sep = "\n", body = "\t\tcase MaterialKind.{name}:\n\t\t\treturn {blur_px};")
+render blur_cases;
+
+@render("tint_cases", each = "material", sort = "code", sep = "\n", body = "\t\tcase MaterialKind.{name}:\n\t\t\treturn {tint_rgba};")
+render tint_cases;
+
+@render("border_cases", each = "material", sort = "code", sep = "\n", body = "\t\tcase MaterialKind.{name}:\n\t\t\treturn {border_rgba};")
+render border_cases;
+
+@render("elev_cases", each = "material", sort = "code", sep = "\n", body = "\t\tcase MaterialKind.{name}:\n\t\t\treturn {elevation};")
+render elev_cases;
+
+@render("ak_mat_cases", each = "material", sort = "code", sep = "\n", body = "\t\tcase MaterialKind.{name}:\n\t\t\treturn {appkit_material.ve_material};")
+render ak_mat_cases;
+
+@render("ak_blend_cases", each = "material", sort = "code", sep = "\n", body = "\t\tcase MaterialKind.{name}:\n\t\t\treturn {appkit_material.blending};")
+render ak_blend_cases;
+
+@render("web_cases", each = "material", sort = "code", sep = "\n", body = "\t\tcase MaterialKind.{name}:\n\t\t\treturn \"{web_material.spec:escape}\";")
+render web_cases;
+
+@render("ak_spec_cases", each = "material", sort = "code", sep = "\n", body = "\t\t\t\tcase MaterialKind.{name}:\n\t\t\t\t\treturn \"{appkit_material.spec:escape}\";")
+render ak_spec_cases;
+
+@render("uk_spec_cases", each = "material", sort = "code", sep = "\n", body = "\t\t\t\tcase MaterialKind.{name}:\n\t\t\t\t\treturn \"{uikit_material.spec:escape}\";")
+render uk_spec_cases;
+
+@render("w3_spec_cases", each = "material", sort = "code", sep = "\n", body = "\t\t\t\tcase MaterialKind.{name}:\n\t\t\t\t\treturn \"{winui3_material.spec:escape}\";")
+render w3_spec_cases;
+
+@render("w32_spec_cases", each = "material", sort = "code", sep = "\n", body = "\t\t\t\tcase MaterialKind.{name}:\n\t\t\t\t\treturn \"{win32_material.spec:escape}\";")
+render w32_spec_cases;
+
+@render("gtk_spec_cases", each = "material", sort = "code", sep = "\n", body = "\t\t\t\tcase MaterialKind.{name}:\n\t\t\t\t\treturn \"{gtk4_material.spec:escape}\";")
+render gtk_spec_cases;
+
+@render("qt_spec_cases", each = "material", sort = "code", sep = "\n", body = "\t\t\t\tcase MaterialKind.{name}:\n\t\t\t\t\treturn \"{qt6_material.spec:escape}\";")
+render qt6_spec_cases;
+
+@render("and_spec_cases", each = "material", sort = "code", sep = "\n", body = "\t\t\t\tcase MaterialKind.{name}:\n\t\t\t\t\treturn \"{android_material.spec:escape}\";")
+render and_spec_cases;
+
+@render("web_spec_cases", each = "material", sort = "code", sep = "\n", body = "\t\t\t\tcase MaterialKind.{name}:\n\t\t\t\t\treturn \"{web_material.spec:escape}\";")
+render web_spec_cases;
+
+@render("gpu_spec_cases", each = "material", sort = "code", sep = "\n", body = "\t\t\t\tcase MaterialKind.{name}:\n\t\t\t\t\treturn \"{gpu_material.spec:escape}\";")
+render gpu_spec_cases;
+
+@render("mat_parse_cases", each = "material", sort = "code", sep = "\n", body = "\tif (name == \"{name:escape}\") {{\n\t\treturn MaterialKind.{name};\n\t}}")
+render mat_parse_cases;

@@ -1,0 +1,100 @@
+//! Declarative UI theme tokens: Light, Dark, and HighContrast semantic colors (joined `complete`),
+//! Dynamic Type typography scale, and spacing/corner-radius metrics.
+
+@schema(fields = "code, min_contrast_x10", required = "code, min_contrast_x10", types = "code:num, min_contrast_x10:num")
+schema theme_mode;
+
+@schema(fields = "code, doc", required = "code, doc", types = "code:num")
+schema color_token;
+
+@schema(fields = "r, g, b, a", required = "r, g, b, a", types = "r:num, g:num, b:num, a:num", join = "color_token", complete)
+schema light_color;
+
+@schema(fields = "r, g, b, a", required = "r, g, b, a", types = "r:num, g:num, b:num, a:num", join = "color_token", complete)
+schema dark_color;
+
+@schema(fields = "r, g, b, a", required = "r, g, b, a", types = "r:num, g:num, b:num, a:num", join = "color_token", complete)
+schema high_contrast_color;
+
+@schema(fields = "code, size_pt, line_height_pt, weight",
+	required = "code, size_pt, line_height_pt, weight",
+	types = "code:num, size_pt:num, line_height_pt:num, weight:num")
+schema type_scale;
+
+@schema(fields = "code, px", required = "code, px", types = "code:num, px:num")
+schema spacing_token;
+
+// 3 theme modes (min_contrast_x10: 45 => 4.5 WCAG AA, 70 => 7.0 WCAG AAA).
+@row("theme_mode", code = 0, min_contrast_x10 = 45) row Light;
+@row("theme_mode", code = 1, min_contrast_x10 = 45) row Dark;
+@row("theme_mode", code = 2, min_contrast_x10 = 70) row HighContrast;
+
+// 11 semantic color tokens.
+@row("color_token", code = 0, doc = "Primary window and panel background surface.") row Surface;
+@row("color_token", code = 1, doc = "Raised card, popover, or inspector surface.") row Elevated;
+@row("color_token", code = 2, doc = "Workspace canvas backdrop behind content.") row Canvas;
+@row("color_token", code = 3, doc = "High-emphasis primary label and body ink.") row TextPrimary;
+@row("color_token", code = 4, doc = "Secondary metadata and caption ink.") row TextSecondary;
+@row("color_token", code = 5, doc = "Interactive accent fill and focus ring.") row Accent;
+@row("color_token", code = 6, doc = "Foreground text/glyph drawn over Accent.") row AccentForeground;
+@row("color_token", code = 7, doc = "Hairline control and divider stroke.") row Border;
+@row("color_token", code = 8, doc = "Destructive action and error status color.") row Danger;
+@row("color_token", code = 9, doc = "Caution and non-fatal alert status color.") row Warning;
+@row("color_token", code = 10, doc = "Positive confirmation and pass status color.") row Success;
+
+// Light mode palette (WCAG AA >= 4.5:1 on all foreground/background pairs).
+@row("light_color", r = 248, g = 249, b = 251, a = 255) row Surface;
+@row("light_color", r = 255, g = 255, b = 255, a = 255) row Elevated;
+@row("light_color", r = 238, g = 240, b = 244, a = 255) row Canvas;
+@row("light_color", r = 20, g = 24, b = 31, a = 255) row TextPrimary;
+@row("light_color", r = 74, g = 82, b = 96, a = 255) row TextSecondary;
+@row("light_color", r = 12, g = 92, b = 214, a = 255) row Accent;
+@row("light_color", r = 255, g = 255, b = 255, a = 255) row AccentForeground;
+@row("light_color", r = 196, g = 202, b = 212, a = 255) row Border;
+@row("light_color", r = 185, g = 28, b = 28, a = 255) row Danger;
+@row("light_color", r = 146, g = 64, b = 14, a = 255) row Warning;
+@row("light_color", r = 21, g = 115, b = 58, a = 255) row Success;
+
+// Dark mode palette (WCAG AA >= 4.5:1 on all foreground/background pairs).
+@row("dark_color", r = 24, g = 26, b = 30, a = 255) row Surface;
+@row("dark_color", r = 36, g = 39, b = 46, a = 255) row Elevated;
+@row("dark_color", r = 16, g = 18, b = 22, a = 255) row Canvas;
+@row("dark_color", r = 242, g = 244, b = 248, a = 255) row TextPrimary;
+@row("dark_color", r = 168, g = 176, b = 190, a = 255) row TextSecondary;
+@row("dark_color", r = 76, g = 154, b = 255, a = 255) row Accent;
+@row("dark_color", r = 12, g = 16, b = 24, a = 255) row AccentForeground;
+@row("dark_color", r = 66, g = 72, b = 84, a = 255) row Border;
+@row("dark_color", r = 255, g = 118, b = 118, a = 255) row Danger;
+@row("dark_color", r = 245, g = 180, b = 66, a = 255) row Warning;
+@row("dark_color", r = 84, g = 214, b = 134, a = 255) row Success;
+
+// HighContrast mode palette (WCAG AAA >= 7.0:1 on all foreground/background pairs).
+@row("high_contrast_color", r = 0, g = 0, b = 0, a = 255) row Surface;
+@row("high_contrast_color", r = 14, g = 14, b = 18, a = 255) row Elevated;
+@row("high_contrast_color", r = 0, g = 0, b = 0, a = 255) row Canvas;
+@row("high_contrast_color", r = 255, g = 255, b = 255, a = 255) row TextPrimary;
+@row("high_contrast_color", r = 226, g = 232, b = 242, a = 255) row TextSecondary;
+@row("high_contrast_color", r = 120, g = 200, b = 255, a = 255) row Accent;
+@row("high_contrast_color", r = 0, g = 0, b = 0, a = 255) row AccentForeground;
+@row("high_contrast_color", r = 255, g = 255, b = 255, a = 255) row Border;
+@row("high_contrast_color", r = 255, g = 148, b = 148, a = 255) row Danger;
+@row("high_contrast_color", r = 255, g = 224, b = 92, a = 255) row Warning;
+@row("high_contrast_color", r = 118, g = 245, b = 162, a = 255) row Success;
+
+// Dynamic Type scale.
+@row("type_scale", code = 0, size_pt = 11, line_height_pt = 14, weight = 400) row Caption;
+@row("type_scale", code = 1, size_pt = 13, line_height_pt = 18, weight = 400) row Body;
+@row("type_scale", code = 2, size_pt = 14, line_height_pt = 20, weight = 500) row Subheadline;
+@row("type_scale", code = 3, size_pt = 16, line_height_pt = 22, weight = 600) row Headline;
+@row("type_scale", code = 4, size_pt = 20, line_height_pt = 26, weight = 600) row Title;
+@row("type_scale", code = 5, size_pt = 28, line_height_pt = 34, weight = 700) row LargeTitle;
+
+// Spacing and corner radii.
+@row("spacing_token", code = 0, px = 4) row Xs;
+@row("spacing_token", code = 1, px = 8) row Sm;
+@row("spacing_token", code = 2, px = 12) row Md;
+@row("spacing_token", code = 3, px = 16) row Lg;
+@row("spacing_token", code = 4, px = 24) row Xl;
+@row("spacing_token", code = 5, px = 4) row RadiusSm;
+@row("spacing_token", code = 6, px = 8) row RadiusMd;
+@row("spacing_token", code = 7, px = 12) row RadiusLg;

@@ -1,0 +1,39 @@
+//! Package-local AppKit UI binding convention extending `apple`.
+//!
+//! Unifies the single-rooted `NSView` hierarchy (plus `NSObject` / `id` for dynamic runtime class
+//! instantiation) onto one RC `NSView` handle and the `NSLayoutAnchor` hierarchy onto one RC
+//! `NSLayoutAnchor` handle via Step 18.0 `unify = "true"`, keeping all AppKit bindings strictly
+//! scalar/pointer with zero struct-by-value ABI.
+
+@extends(apple) @reader(c)
+convention appkit_ui;
+
+@syntax("OBJC_RETURNS_RETAINED")
+syntax returns_retained;
+
+@syntax("OBJC_AVAILABLE", "OBJC_SWIFT_UNAVAILABLE", "OBJC_DEPRECATED", "OBJC_OSX_DEPRECATED_OTHERS_UNAVAILABLE")
+syntax ignored;
+
+@syntax("OBJC_EXPORT", "OBJC_EXTERN", "OBJC_ARC_UNAVAILABLE", "OBJC_ISA_AVAILABILITY", "OBJC_ROOT_CLASS", "NS_DESIGNATED_INITIALIZER")
+syntax bare_ignored;
+
+@map(pattern = "^Class$", name = "ObjcClass", ownership = "borrowed", rawType = "Address<u8>", cType = "Class")
+handle appkit_objc_class;
+
+@map(pattern = "^(NSResponder|NSView|NSButton|NSTextField|NSSlider|NSSwitch|NSVisualEffectView|NSControl|NSScrollView|NSStackView|NSObject)\\s*\\*$",
+	name = "NSView", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle appkit_unified_view;
+
+@map(pattern = "^id$",
+	name = "NSView", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle appkit_unified_id;
+
+@map(pattern = "^(NSLayoutAnchor|NSLayoutXAxisAnchor|NSLayoutYAxisAnchor|NSLayoutDimension)(?:<[^>]+>)?\\s*\\*$",
+	name = "NSLayoutAnchor", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle appkit_unified_anchor;
+
+@map(kind = "enum_scalar", foreign = "NSVisualEffectState", to = "i64")
+rule appkit_enum_ve_state;

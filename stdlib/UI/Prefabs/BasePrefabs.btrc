@@ -1,0 +1,689 @@
+//! BasePrefabs: typed `IPrefab<TProps>` contract and all 11 composable standard UI prefabs.
+
+import Library.UI.ControlCatalog;
+import Library.UI.IconCatalog;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.ViewTree;
+
+/// Typed composable UI prefab mounted into and incrementally updated within a `ViewTree`.
+public interface IPrefab<TProps> {
+	/// Mounts this prefab beneath `parent` in `tree`, returning its root node handle.
+	u64 mount(ViewTree tree, u64 parent, TProps props);
+
+	/// Incrementally updates an existing mounted prefab root in place (zero view rebuilds).
+	void update(ViewTree tree, u64 root, TProps props);
+}
+
+/// Properties for `SplitWorkspace`.
+public class SplitWorkspaceProps {
+	private f64 ratioVal;
+	private bool horizVal;
+	private MaterialKind sidebarMat;
+
+	public SplitWorkspaceProps(f64 splitRatio = 0.24, bool horizontal = true, MaterialKind sidebarMaterial = MaterialKind.SidebarGlass) {
+		self.ratioVal = Math.isFinite(splitRatio) ? Math.clamp(splitRatio, 0.05, 0.95) : 0.24;
+		self.horizVal = horizontal;
+		self.sidebarMat = sidebarMaterial;
+	}
+
+	@inline @realtime public f64 splitRatio { get => self.ratioVal; }
+	@inline @realtime public bool horizontal { get => self.horizVal; }
+	@inline @realtime public MaterialKind sidebarMaterial { get => self.sidebarMat; }
+}
+
+/// Resizable two-pane split workspace (`sidebar` + `content`).
+public class SplitWorkspace implements IPrefab<SplitWorkspaceProps> {
+	private u64 sidebarNode = 0;
+	private u64 contentNode = 0;
+
+	@inline @realtime public u64 sidebarHandle { get => self.sidebarNode; }
+	@inline @realtime public u64 contentHandle { get => self.contentNode; }
+
+	public u64 mount(ViewTree tree, u64 parent, SplitWorkspaceProps props) {
+		u64 split = tree.createNode(ControlKind.SplitLayout, "splitWorkspace");
+		try {
+			tree.setFlexGrow(split, 1.0);
+			tree.setHorizontal(split, props.horizontal);
+			tree.setSplitRatio(split, props.splitRatio);
+			tree.setGap(split, 1.0);
+			u64 sidebar = tree.createNode(ControlKind.MaterialView, "splitWorkspace.sidebar");
+			tree.appendChild(split, sidebar);
+			tree.setMaterial(sidebar, props.sidebarMaterial);
+			tree.setPaddingUniform(sidebar, 10.0);
+			tree.setGap(sidebar, 8.0);
+			u64 content = tree.createNode(ControlKind.Panel, "splitWorkspace.content");
+			tree.appendChild(split, content);
+			tree.setPaddingUniform(content, 12.0);
+			tree.setGap(content, 8.0);
+			tree.appendChild(parent, split);
+			self.sidebarNode = sidebar;
+			self.contentNode = content;
+			return split;
+		} catch (IError err) {
+			if (tree.isValid(split)) {
+				tree.destroySubtree(split);
+			}
+			throw err;
+		}
+	}
+
+	public void update(ViewTree tree, u64 root, SplitWorkspaceProps props) {
+		tree.setHorizontal(root, props.horizontal);
+		tree.setSplitRatio(root, props.splitRatio);
+		if (self.sidebarNode != 0 && tree.isValid(self.sidebarNode)) {
+			tree.setMaterial(self.sidebarNode, props.sidebarMaterial);
+		}
+	}
+}
+
+/// Properties for `AdaptiveToolbar`.
+public class AdaptiveToolbarProps {
+	private string titleVal;
+	private f64 heightVal;
+	private MaterialKind matVal;
+
+	public AdaptiveToolbarProps(string title = "", f64 height = 44.0, MaterialKind material = MaterialKind.ToolbarGlass) {
+		self.titleVal = title;
+		self.heightVal = Math.isFinite(height) && height >= 24.0 ? height : 44.0;
+		self.matVal = material;
+	}
+
+	@inline @realtime public string title { get => self.titleVal; }
+	@inline @realtime public f64 height { get => self.heightVal; }
+	@inline @realtime public MaterialKind material { get => self.matVal; }
+}
+
+/// Translucent horizontal top toolbar hosting title and action controls.
+public class AdaptiveToolbar implements IPrefab<AdaptiveToolbarProps> {
+	private u64 titleNode = 0;
+
+	@inline @realtime public u64 titleHandle { get => self.titleNode; }
+
+	public u64 mount(ViewTree tree, u64 parent, AdaptiveToolbarProps props) {
+		u64 bar = tree.createNode(ControlKind.Toolbar, "adaptiveToolbar");
+		try {
+			tree.setHorizontal(bar, true);
+			tree.setPreferredSize(bar, 0.0, props.height);
+			tree.setPadding(bar, 12.0, 6.0, 12.0, 6.0);
+			tree.setGap(bar, 8.0);
+			tree.setAlign(bar, LayoutAlign.Center);
+			tree.setMaterial(bar, props.material);
+			u64 lbl = tree.createNode(ControlKind.Label, "adaptiveToolbar.title");
+			tree.appendChild(bar, lbl);
+			tree.setText(lbl, props.title);
+			tree.setFontSize(lbl, 14.0);
+			tree.appendChild(parent, bar);
+			self.titleNode = lbl;
+			return bar;
+		} catch (IError err) {
+			if (tree.isValid(bar)) {
+				tree.destroySubtree(bar);
+			}
+			throw err;
+		}
+	}
+
+	public void update(ViewTree tree, u64 root, AdaptiveToolbarProps props) {
+		tree.setPreferredSize(root, 0.0, props.height);
+		tree.setMaterial(root, props.material);
+		if (self.titleNode != 0 && tree.isValid(self.titleNode)) {
+			tree.setText(self.titleNode, props.title);
+		}
+	}
+}
+
+/// Properties for `SearchBar`.
+public class SearchBarProps {
+	private string phVal;
+	private string qVal;
+	private f64 wVal;
+
+	public SearchBarProps(string placeholder = "Search...", string query = "", f64 width = 220.0) {
+		self.phVal = placeholder;
+		self.qVal = query;
+		self.wVal = Math.isFinite(width) && width >= 60.0 ? width : 220.0;
+	}
+
+	@inline @realtime public string placeholder { get => self.phVal; }
+	@inline @realtime public string query { get => self.qVal; }
+	@inline @realtime public f64 width { get => self.wVal; }
+}
+
+/// Composable search field prefab with search icon.
+public class SearchBar implements IPrefab<SearchBarProps> {
+	public u64 mount(ViewTree tree, u64 parent, SearchBarProps props) {
+		u64 field = tree.createNode(ControlKind.SearchField, "searchBar");
+		try {
+			tree.setPlaceholder(field, props.placeholder);
+			tree.setText(field, props.query);
+			tree.setIcon(field, IconKind.Search);
+			tree.setPreferredSize(field, props.width, 28.0);
+			tree.appendChild(parent, field);
+			return field;
+		} catch (IError err) {
+			if (tree.isValid(field)) {
+				tree.destroySubtree(field);
+			}
+			throw err;
+		}
+	}
+
+	public void update(ViewTree tree, u64 root, SearchBarProps props) {
+		tree.setPlaceholder(root, props.placeholder);
+		tree.setText(root, props.query);
+		tree.setPreferredSize(root, props.width, 28.0);
+	}
+}
+
+/// Properties for `InspectorForm`.
+public class InspectorFormProps {
+	private string headingVal;
+	private f64 widthVal;
+
+	public InspectorFormProps(string heading = "Inspector", f64 width = 260.0) {
+		self.headingVal = heading;
+		self.widthVal = Math.isFinite(width) && width >= 120.0 ? width : 260.0;
+	}
+
+	@inline @realtime public string heading { get => self.headingVal; }
+	@inline @realtime public f64 width { get => self.widthVal; }
+}
+
+/// Vertical key/value parameter inspector container.
+public class InspectorForm implements IPrefab<InspectorFormProps> {
+	private u64 headingNode = 0;
+
+	@inline @realtime public u64 headingHandle { get => self.headingNode; }
+
+	public u64 mount(ViewTree tree, u64 parent, InspectorFormProps props) {
+		u64 box = tree.createNode(ControlKind.Stack, "inspectorForm");
+		try {
+			tree.setPreferredSize(box, props.width, 0.0);
+			tree.setPaddingUniform(box, 10.0);
+			tree.setGap(box, 8.0);
+			u64 head = tree.createNode(ControlKind.Label, "inspectorForm.heading");
+			tree.appendChild(box, head);
+			tree.setText(head, props.heading);
+			tree.setFontSize(head, 15.0);
+			tree.appendChild(parent, box);
+			self.headingNode = head;
+			return box;
+		} catch (IError err) {
+			if (tree.isValid(box)) {
+				tree.destroySubtree(box);
+			}
+			throw err;
+		}
+	}
+
+	public void update(ViewTree tree, u64 root, InspectorFormProps props) {
+		tree.setPreferredSize(root, props.width, 0.0);
+		if (self.headingNode != 0 && tree.isValid(self.headingNode)) {
+			tree.setText(self.headingNode, props.heading);
+		}
+	}
+}
+
+/// Properties for `PropertySlider`.
+public class PropertySliderProps {
+	private string labelVal;
+	private f64 val;
+	private f64 minV;
+	private f64 maxV;
+
+	public PropertySliderProps(string label, f64 value, f64 minValue = 0.0, f64 maxValue = 1.0) {
+		f64 lo = Math.isFinite(minValue) ? minValue : 0.0;
+		f64 hi = Math.isFinite(maxValue) && maxValue >= lo ? maxValue : (lo + 1.0);
+		self.labelVal = label;
+		self.minV = lo;
+		self.maxV = hi;
+		self.val = Math.isFinite(value) ? Math.clamp(value, lo, hi) : lo;
+	}
+
+	@inline @realtime public string label { get => self.labelVal; }
+	@inline @realtime public f64 value { get => self.val; }
+	@inline @realtime public f64 minValue { get => self.minV; }
+	@inline @realtime public f64 maxValue { get => self.maxV; }
+}
+
+/// Labeled slider row combining a `Label` and a ranged `Slider`.
+public class PropertySlider implements IPrefab<PropertySliderProps> {
+	private u64 labelNode = 0;
+	private u64 sliderNode = 0;
+
+	@inline @realtime public u64 labelHandle { get => self.labelNode; }
+	@inline @realtime public u64 sliderHandle { get => self.sliderNode; }
+
+	public u64 mount(ViewTree tree, u64 parent, PropertySliderProps props) {
+		u64 row = tree.createNode(ControlKind.Stack, f"propertySlider.{props.label}");
+		try {
+			tree.setHorizontal(row, true);
+			tree.setGap(row, 8.0);
+			tree.setAlign(row, LayoutAlign.Center);
+			u64 lbl = tree.createNode(ControlKind.Label, f"propertySlider.{props.label}.label");
+			tree.appendChild(row, lbl);
+			tree.setText(lbl, props.label);
+			tree.setPreferredSize(lbl, 96.0, 24.0);
+			u64 sld = tree.createNode(ControlKind.Slider, f"propertySlider.{props.label}.slider");
+			tree.appendChild(row, sld);
+			tree.setRange(sld, props.minValue, props.maxValue);
+			tree.setValue(sld, props.value);
+			tree.setFlexGrow(sld, 1.0);
+			tree.appendChild(parent, row);
+			self.labelNode = lbl;
+			self.sliderNode = sld;
+			return row;
+		} catch (IError err) {
+			if (tree.isValid(row)) {
+				tree.destroySubtree(row);
+			}
+			throw err;
+		}
+	}
+
+	public void update(ViewTree tree, u64 root, PropertySliderProps props) {
+		if (self.labelNode != 0 && tree.isValid(self.labelNode)) {
+			tree.setText(self.labelNode, props.label);
+		}
+		if (self.sliderNode != 0 && tree.isValid(self.sliderNode)) {
+			tree.setRange(self.sliderNode, props.minValue, props.maxValue);
+			tree.setValue(self.sliderNode, props.value);
+		}
+	}
+}
+
+/// Properties for `RotaryKnob`.
+public class RotaryKnobProps {
+	private string labelVal;
+	private f64 val;
+	private f64 minV;
+	private f64 maxV;
+	private f64 sz;
+
+	public RotaryKnobProps(string label, f64 value, f64 minValue = 0.0, f64 maxValue = 1.0, f64 size = 48.0) {
+		f64 lo = Math.isFinite(minValue) ? minValue : 0.0;
+		f64 hi = Math.isFinite(maxValue) && maxValue >= lo ? maxValue : (lo + 1.0);
+		self.labelVal = label;
+		self.minV = lo;
+		self.maxV = hi;
+		self.val = Math.isFinite(value) ? Math.clamp(value, lo, hi) : lo;
+		self.sz = Math.isFinite(size) && size >= 24.0 ? size : 48.0;
+	}
+
+	@inline @realtime public string label { get => self.labelVal; }
+	@inline @realtime public f64 value { get => self.val; }
+	@inline @realtime public f64 minValue { get => self.minV; }
+	@inline @realtime public f64 maxValue { get => self.maxV; }
+	@inline @realtime public f64 size { get => self.sz; }
+}
+
+/// Studio rotary dial knob prefab with caption.
+public class RotaryKnob implements IPrefab<RotaryKnobProps> {
+	private u64 dialNode = 0;
+	private u64 captionNode = 0;
+
+	@inline @realtime public u64 dialHandle { get => self.dialNode; }
+	@inline @realtime public u64 captionHandle { get => self.captionNode; }
+
+	public u64 mount(ViewTree tree, u64 parent, RotaryKnobProps props) {
+		u64 col = tree.createNode(ControlKind.Stack, f"rotaryKnob.{props.label}");
+		try {
+			tree.setGap(col, 4.0);
+			tree.setAlign(col, LayoutAlign.Center);
+			u64 dial = tree.createNode(ControlKind.Slider, f"rotaryKnob.{props.label}.dial");
+			tree.appendChild(col, dial);
+			tree.setPreferredSize(dial, props.size, props.size);
+			tree.setCornerRadius(dial, props.size * 0.5);
+			tree.setRange(dial, props.minValue, props.maxValue);
+			tree.setValue(dial, props.value);
+			u64 cap = tree.createNode(ControlKind.Label, f"rotaryKnob.{props.label}.caption");
+			tree.appendChild(col, cap);
+			tree.setText(cap, props.label);
+			tree.setFontSize(cap, 11.0);
+			tree.appendChild(parent, col);
+			self.dialNode = dial;
+			self.captionNode = cap;
+			return col;
+		} catch (IError err) {
+			if (tree.isValid(col)) {
+				tree.destroySubtree(col);
+			}
+			throw err;
+		}
+	}
+
+	public void update(ViewTree tree, u64 root, RotaryKnobProps props) {
+		if (self.dialNode != 0 && tree.isValid(self.dialNode)) {
+			tree.setPreferredSize(self.dialNode, props.size, props.size);
+			tree.setCornerRadius(self.dialNode, props.size * 0.5);
+			tree.setRange(self.dialNode, props.minValue, props.maxValue);
+			tree.setValue(self.dialNode, props.value);
+		}
+		if (self.captionNode != 0 && tree.isValid(self.captionNode)) {
+			tree.setText(self.captionNode, props.label);
+		}
+	}
+}
+
+/// Properties for `LogViewer`.
+public class LogViewerProps {
+	private string headingVal;
+	private string contentVal;
+
+	public LogViewerProps(string heading = "Output", string content = "") {
+		self.headingVal = heading;
+		self.contentVal = content;
+	}
+
+	@inline @realtime public string heading { get => self.headingVal; }
+	@inline @realtime public string content { get => self.contentVal; }
+}
+
+/// Scrollable log viewer prefab.
+public class LogViewer implements IPrefab<LogViewerProps> {
+	private u64 bodyNode = 0;
+
+	@inline @realtime public u64 bodyHandle { get => self.bodyNode; }
+
+	public u64 mount(ViewTree tree, u64 parent, LogViewerProps props) {
+		u64 scroll = tree.createNode(ControlKind.ScrollView, "logViewer");
+		try {
+			tree.setTitle(scroll, props.heading);
+			tree.setFlexGrow(scroll, 1.0);
+			tree.setPaddingUniform(scroll, 8.0);
+			u64 body = tree.createNode(ControlKind.Label, "logViewer.body");
+			tree.appendChild(scroll, body);
+			tree.setText(body, props.content);
+			tree.setFontSize(body, 12.0);
+			tree.appendChild(parent, scroll);
+			self.bodyNode = body;
+			return scroll;
+		} catch (IError err) {
+			if (tree.isValid(scroll)) {
+				tree.destroySubtree(scroll);
+			}
+			throw err;
+		}
+	}
+
+	public void update(ViewTree tree, u64 root, LogViewerProps props) {
+		tree.setTitle(root, props.heading);
+		if (self.bodyNode != 0 && tree.isValid(self.bodyNode)) {
+			tree.setText(self.bodyNode, props.content);
+		}
+	}
+}
+
+/// Properties for `CommandPalette`.
+public class CommandPaletteProps {
+	private string phVal;
+	private bool openVal;
+	private f64 wVal;
+
+	public CommandPaletteProps(string placeholder = "Type a command...", bool open = false, f64 width = 480.0) {
+		self.phVal = placeholder;
+		self.openVal = open;
+		self.wVal = Math.isFinite(width) && width >= 160.0 ? width : 480.0;
+	}
+
+	@inline @realtime public string placeholder { get => self.phVal; }
+	@inline @realtime public bool open { get => self.openVal; }
+	@inline @realtime public f64 width { get => self.wVal; }
+}
+
+/// Floating glass command palette overlay (`Primary+K`).
+public class CommandPalette implements IPrefab<CommandPaletteProps> {
+	private u64 queryNode = 0;
+
+	@inline @realtime public u64 queryHandle { get => self.queryNode; }
+
+	public u64 mount(ViewTree tree, u64 parent, CommandPaletteProps props) {
+		u64 pop = tree.createNode(ControlKind.PopoverView, "commandPalette");
+		try {
+			tree.setMaterial(pop, MaterialKind.PopoverGlass);
+			tree.setPreferredSize(pop, props.width, 320.0);
+			tree.setPaddingUniform(pop, 12.0);
+			tree.setGap(pop, 8.0);
+			tree.setVisible(pop, props.open);
+			u64 q = tree.createNode(ControlKind.SearchField, "commandPalette.query");
+			tree.appendChild(pop, q);
+			tree.setPlaceholder(q, props.placeholder);
+			tree.appendChild(parent, pop);
+			self.queryNode = q;
+			return pop;
+		} catch (IError err) {
+			if (tree.isValid(pop)) {
+				tree.destroySubtree(pop);
+			}
+			throw err;
+		}
+	}
+
+	public void update(ViewTree tree, u64 root, CommandPaletteProps props) {
+		tree.setVisible(root, props.open);
+		tree.setPreferredSize(root, props.width, 320.0);
+		if (self.queryNode != 0 && tree.isValid(self.queryNode)) {
+			tree.setPlaceholder(self.queryNode, props.placeholder);
+		}
+	}
+}
+
+/// Properties for `StatusBar`.
+public class StatusBarProps {
+	private string leftVal;
+	private string rightVal;
+	private f64 hVal;
+
+	public StatusBarProps(string leftText = "Ready", string rightText = "", f64 height = 24.0) {
+		self.leftVal = leftText;
+		self.rightVal = rightText;
+		self.hVal = Math.isFinite(height) && height >= 18.0 ? height : 24.0;
+	}
+
+	@inline @realtime public string leftText { get => self.leftVal; }
+	@inline @realtime public string rightText { get => self.rightVal; }
+	@inline @realtime public f64 height { get => self.hVal; }
+}
+
+/// Bottom application status bar with left and right status indicators.
+public class StatusBar implements IPrefab<StatusBarProps> {
+	private u64 leftNode = 0;
+	private u64 rightNode = 0;
+
+	@inline @realtime public u64 leftHandle { get => self.leftNode; }
+	@inline @realtime public u64 rightHandle { get => self.rightNode; }
+
+	public u64 mount(ViewTree tree, u64 parent, StatusBarProps props) {
+		u64 bar = tree.createNode(ControlKind.Panel, "statusBar");
+		try {
+			tree.setHorizontal(bar, true);
+			tree.setPreferredSize(bar, 0.0, props.height);
+			tree.setPadding(bar, 10.0, 2.0, 10.0, 2.0);
+			tree.setGap(bar, 8.0);
+			tree.setAlign(bar, LayoutAlign.Center);
+			u64 l = tree.createNode(ControlKind.Label, "statusBar.left");
+			tree.appendChild(bar, l);
+			tree.setText(l, props.leftText);
+			tree.setFontSize(l, 11.0);
+			tree.setFlexGrow(l, 1.0);
+			u64 r = tree.createNode(ControlKind.Label, "statusBar.right");
+			tree.appendChild(bar, r);
+			tree.setText(r, props.rightText);
+			tree.setFontSize(r, 11.0);
+			tree.appendChild(parent, bar);
+			self.leftNode = l;
+			self.rightNode = r;
+			return bar;
+		} catch (IError err) {
+			if (tree.isValid(bar)) {
+				tree.destroySubtree(bar);
+			}
+			throw err;
+		}
+	}
+
+	public void update(ViewTree tree, u64 root, StatusBarProps props) {
+		tree.setPreferredSize(root, 0.0, props.height);
+		if (self.leftNode != 0 && tree.isValid(self.leftNode)) {
+			tree.setText(self.leftNode, props.leftText);
+		}
+		if (self.rightNode != 0 && tree.isValid(self.rightNode)) {
+			tree.setText(self.rightNode, props.rightText);
+		}
+	}
+}
+
+/// Properties for `TelemetryOverlay`.
+public class TelemetryOverlayProps {
+	private string fpsVal;
+	private string frameVal;
+	private string allocVal;
+	private bool visVal;
+
+	public TelemetryOverlayProps(string fpsText = "60 fps", string frameMsText = "1.2 ms", string allocsText = "0 allocs", bool visible = true) {
+		self.fpsVal = fpsText;
+		self.frameVal = frameMsText;
+		self.allocVal = allocsText;
+		self.visVal = visible;
+	}
+
+	@inline @realtime public string fpsText { get => self.fpsVal; }
+	@inline @realtime public string frameMsText { get => self.frameVal; }
+	@inline @realtime public string allocsText { get => self.allocVal; }
+	@inline @realtime public bool visible { get => self.visVal; }
+}
+
+/// Translucent HUD performance overlay displaying FPS, frame duration, and allocation counts.
+public class TelemetryOverlay implements IPrefab<TelemetryOverlayProps> {
+	private u64 summaryNode = 0;
+
+	@inline @realtime public u64 summaryHandle { get => self.summaryNode; }
+
+	public u64 mount(ViewTree tree, u64 parent, TelemetryOverlayProps props) {
+		u64 hud = tree.createNode(ControlKind.MaterialView, "telemetryOverlay");
+		try {
+			tree.setMaterial(hud, MaterialKind.HudGlass);
+			tree.setPaddingUniform(hud, 8.0);
+			tree.setPreferredSize(hud, 220.0, 32.0);
+			tree.setVisible(hud, props.visible);
+			u64 lbl = tree.createNode(ControlKind.Label, "telemetryOverlay.summary");
+			tree.appendChild(hud, lbl);
+			tree.setText(lbl, f"{props.fpsText} | {props.frameMsText} | {props.allocsText}");
+			tree.setFontSize(lbl, 11.0);
+			tree.appendChild(parent, hud);
+			self.summaryNode = lbl;
+			return hud;
+		} catch (IError err) {
+			if (tree.isValid(hud)) {
+				tree.destroySubtree(hud);
+			}
+			throw err;
+		}
+	}
+
+	public void update(ViewTree tree, u64 root, TelemetryOverlayProps props) {
+		tree.setVisible(root, props.visible);
+		if (self.summaryNode != 0 && tree.isValid(self.summaryNode)) {
+			tree.setText(self.summaryNode, f"{props.fpsText} | {props.frameMsText} | {props.allocsText}");
+		}
+	}
+}
+
+/// Properties for `AlertSheet`.
+public class AlertSheetProps {
+	private string titleVal;
+	private string msgVal;
+	private string okVal;
+	private string cancelVal;
+	private bool destrVal;
+	private bool visVal;
+
+	public AlertSheetProps(string title, string message, string confirmLabel = "Confirm", string cancelLabel = "Cancel", bool destructive = false, bool visible = true) {
+		self.titleVal = title;
+		self.msgVal = message;
+		self.okVal = confirmLabel;
+		self.cancelVal = cancelLabel;
+		self.destrVal = destructive;
+		self.visVal = visible;
+	}
+
+	@inline @realtime public string title { get => self.titleVal; }
+	@inline @realtime public string message { get => self.msgVal; }
+	@inline @realtime public string confirmLabel { get => self.okVal; }
+	@inline @realtime public string cancelLabel { get => self.cancelVal; }
+	@inline @realtime public bool destructive { get => self.destrVal; }
+	@inline @realtime public bool visible { get => self.visVal; }
+}
+
+/// Modal alert sheet dialog with message, cancel button, and confirm/destructive action button.
+public class AlertSheet implements IPrefab<AlertSheetProps> {
+	private u64 msgNode = 0;
+	private u64 confirmNode = 0;
+	private u64 cancelNode = 0;
+
+	@inline @realtime public u64 confirmHandle { get => self.confirmNode; }
+	@inline @realtime public u64 cancelHandle { get => self.cancelNode; }
+
+	private static void applyConfirmStyle(ViewTree tree, u64 okBtn, bool destructive) {
+		if (destructive) {
+			tree.setBackground(okBtn, themeColor(ThemeMode.Dark, ColorToken.Danger).packedRgba);
+			tree.setAriaLabel(okBtn, "destructive");
+		} else {
+			tree.setBackground(okBtn, themeColor(ThemeMode.Dark, ColorToken.Accent).packedRgba);
+			tree.setAriaLabel(okBtn, "confirm");
+		}
+	}
+
+	public u64 mount(ViewTree tree, u64 parent, AlertSheetProps props) {
+		u64 dlg = tree.createNode(ControlKind.ContentDialog, "alertSheet");
+		try {
+			tree.setTitle(dlg, props.title);
+			tree.setMaterial(dlg, MaterialKind.SheetGlass);
+			tree.setPreferredSize(dlg, 360.0, 160.0);
+			tree.setPaddingUniform(dlg, 16.0);
+			tree.setGap(dlg, 12.0);
+			tree.setVisible(dlg, props.visible);
+			u64 msg = tree.createNode(ControlKind.Label, "alertSheet.message");
+			tree.appendChild(dlg, msg);
+			tree.setText(msg, props.message);
+			u64 row = tree.createNode(ControlKind.Stack, "alertSheet.actions");
+			tree.appendChild(dlg, row);
+			tree.setHorizontal(row, true);
+			tree.setGap(row, 8.0);
+			u64 cancelBtn = tree.createNode(ControlKind.Button, "alertSheet.cancel");
+			tree.appendChild(row, cancelBtn);
+			tree.setTitle(cancelBtn, props.cancelLabel);
+			u64 okBtn = tree.createNode(ControlKind.Button, "alertSheet.confirm");
+			tree.appendChild(row, okBtn);
+			tree.setTitle(okBtn, props.confirmLabel);
+			AlertSheet.applyConfirmStyle(tree, okBtn, props.destructive);
+			tree.appendChild(parent, dlg);
+			self.msgNode = msg;
+			self.confirmNode = okBtn;
+			self.cancelNode = cancelBtn;
+			return dlg;
+		} catch (IError err) {
+			if (tree.isValid(dlg)) {
+				tree.destroySubtree(dlg);
+			}
+			throw err;
+		}
+	}
+
+	public void update(ViewTree tree, u64 root, AlertSheetProps props) {
+		tree.setTitle(root, props.title);
+		tree.setVisible(root, props.visible);
+		if (self.msgNode != 0 && tree.isValid(self.msgNode)) {
+			tree.setText(self.msgNode, props.message);
+		}
+		if (self.confirmNode != 0 && tree.isValid(self.confirmNode)) {
+			tree.setTitle(self.confirmNode, props.confirmLabel);
+			AlertSheet.applyConfirmStyle(tree, self.confirmNode, props.destructive);
+		}
+		if (self.cancelNode != 0 && tree.isValid(self.cancelNode)) {
+			tree.setTitle(self.cancelNode, props.cancelLabel);
+		}
+	}
+}
