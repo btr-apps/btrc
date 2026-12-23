@@ -1,24 +1,21 @@
-//! UITelemetry: 2,048-frame `RingWindow<FrameMetrics>`, percentile stats, live refresh-rate hitch budgets, and JSON export.
+//! UiTelemetry: 2,048-frame `RingWindow<FrameMetrics>`, percentile stats, live VRR/high-Hz hitch budgets, and JSON export.
 
-import Library.Core.Bytes.Ascii;
 import Library.Core.Data.JSON;
 import Library.Core.Pools.RingWindow;
 import Library.Testing.PlatformBridge;
 import Library.Testing.QaTables;
 
-/// Fixed sliding window capacity retained by `UITelemetry` (`2,048` frames).
+/// Fixed sliding window capacity retained by `UiTelemetry` (`2,048` frames).
 public const i64 TELEMETRY_RING_CAPACITY = 2048;
 
-@inline @realtime i64 satAddTelemetry(i64 a, i64 b) {
-	i64 ca = Math.max(0, a);
-	i64 cb = Math.max(0, b);
-	if (cb > I64_MAX - ca) {
-		return I64_MAX;
-	}
-	return ca + cb;
+@inline @realtime i64 sumFramePhases(i64 a, i64 b, i64 c, i64 d, i64 e, i64 f) {
+	i64 ab = Math.satAdd(Math.max(0, a), Math.max(0, b));
+	i64 cd = Math.satAdd(Math.max(0, c), Math.max(0, d));
+	i64 ef = Math.satAdd(Math.max(0, e), Math.max(0, f));
+	return Math.satAdd(Math.satAdd(ab, cd), ef);
 }
 
-/// Immutable per-frame phase timing and allocation record stored in `UITelemetry`.
+/// Immutable per-frame phase timing and allocation record stored in `UiTelemetry`.
 public class FrameMetrics {
 	private i64 frameIdxVal;
 	private i64 inputNsVal;
@@ -40,7 +37,7 @@ public class FrameMetrics {
 		i64 pnt = Math.max(0, paintNs);
 		i64 upl = Math.max(0, uploadNs);
 		i64 prs = Math.max(0, presentNs);
-		i64 summed = satAddTelemetry(satAddTelemetry(satAddTelemetry(inp, rec), satAddTelemetry(lay, pnt)), satAddTelemetry(upl, prs));
+		i64 summed = sumFramePhases(inp, rec, lay, pnt, upl, prs);
 		self.frameIdxVal = fi;
 		self.inputNsVal = inp;
 		self.reconcileNsVal = rec;
@@ -111,7 +108,7 @@ public class FrameMetrics {
 	@inline @realtime public bool hitch { get => self.hitchVal; }
 
 	/// Serializes this frame record into a `JSONValue.Object`.
-	public JSONValue toJsonValue() {
+	public JSONValue toJSONValue() {
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
 		obj["frame"] = JSONValue.Int(self.frameIdxVal);
 		obj["input_ns"] = JSONValue.Int(self.inputNsVal);
@@ -125,13 +122,18 @@ public class FrameMetrics {
 		obj["hitch"] = JSONValue.Bool(self.hitchVal);
 		return JSONValue.Object(obj);
 	}
+
+	/// Serializes this frame record to JSON text.
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
+	}
 }
 
-/// Immutable summary statistics over the `UITelemetry` sliding window.
+/// Immutable summary statistics over the `UiTelemetry` sliding window.
 public class TelemetryStats {
 	private i64 sampleCountVal;
 	private i64 totalFramesVal;
-	private i64 refreshHzVal;
+	private f64 refreshHzVal;
 	private i64 frameBudgetNsVal;
 	private i64 hitchCountVal;
 	private i64 p50NsVal;
@@ -142,12 +144,13 @@ public class TelemetryStats {
 	private i64 maxAllocVal;
 	private i64 totalAllocVal;
 
-	/// Creates an immutable `TelemetryStats` snapshot.
-	public TelemetryStats(i64 sampleCount, i64 totalFrames, i64 displayRefreshHz, i64 frameBudgetNs, i64 hitchCount, i64 p50Ns, i64 p95Ns, i64 p99Ns, i64 maxNs, i64 meanNs, i64 maxAllocDelta, i64 totalAllocDelta) {
+	/// Creates an immutable `TelemetryStats` snapshot keyed to live `displayRefreshHz` (no hardcoded refresh fallback).
+	public TelemetryStats(i64 sampleCount, i64 totalFrames, f64 displayRefreshHz, i64 frameBudgetNs, i64 hitchCount, i64 p50Ns, i64 p95Ns, i64 p99Ns, i64 maxNs, i64 meanNs, i64 maxAllocDelta, i64 totalAllocDelta) {
+		i64 computedBudget = frameBudgetNanosForHz(displayRefreshHz);
 		self.sampleCountVal = Math.max(0, sampleCount);
 		self.totalFramesVal = Math.max(0, totalFrames);
-		self.refreshHzVal = displayRefreshHz > 0 ? displayRefreshHz : 60;
-		self.frameBudgetNsVal = frameBudgetNs > 0 ? frameBudgetNs : frameBudgetNanosForHz(60);
+		self.refreshHzVal = displayRefreshHz;
+		self.frameBudgetNsVal = frameBudgetNs > 0 ? frameBudgetNs : computedBudget;
 		self.hitchCountVal = Math.max(0, hitchCount);
 		self.p50NsVal = Math.max(0, p50Ns);
 		self.p95NsVal = Math.max(0, p95Ns);
@@ -170,11 +173,8 @@ public class TelemetryStats {
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Configured display refresh rate in Hz.
-	@inline @realtime @range(min = 1) public i64 displayRefreshHz { get {
-		i64 v = self.refreshHzVal;
-		return v >= 1 ? v : 1;
-	} }
+	/// Live display refresh rate in Hz.
+	@inline @realtime public f64 displayRefreshHz { get => self.refreshHzVal; }
 
 	/// Single-frame refresh period budget in nanoseconds.
 	@inline @realtime @range(min = 1) public i64 frameBudgetNs { get {
@@ -234,11 +234,11 @@ public class TelemetryStats {
 	@inline @realtime public bool withinBudget { get => self.hitchCountVal == 0 && self.p99NsVal <= self.frameBudgetNsVal && self.maxAllocVal == 0; }
 
 	/// Serializes this summary into a `JSONValue.Object`.
-	public JSONValue toJsonValue() {
+	public JSONValue toJSONValue() {
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
 		obj["sample_count"] = JSONValue.Int(self.sampleCountVal);
 		obj["total_frames"] = JSONValue.Int(self.totalFramesVal);
-		obj["display_refresh_hz"] = JSONValue.Int(self.refreshHzVal);
+		obj["display_refresh_hz"] = JSONValue.Number(self.refreshHzVal);
 		obj["frame_budget_ns"] = JSONValue.Int(self.frameBudgetNsVal);
 		obj["hitch_count"] = JSONValue.Int(self.hitchCountVal);
 		obj["p50_ns"] = JSONValue.Int(self.p50NsVal);
@@ -252,23 +252,23 @@ public class TelemetryStats {
 		return JSONValue.Object(obj);
 	}
 
-	/// Serializes this summary to compact JSON text.
-	public string toJson(bool pretty = false) {
-		return JSON.stringify(self.toJsonValue(), true, pretty ? 2 : -1);
+	/// Serializes this summary to JSON text.
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
 /// 2,048-frame sliding telemetry recorder with atomic heartbeat tracking and `BTRC_TELEMETRY` JSON export.
-public class UITelemetry {
+public class UiTelemetry {
 	private RingWindow<FrameMetrics> ring;
-	private i64 refreshHzVal;
+	private f64 refreshHzVal;
 	private i64 frameBudgetNsVal;
 	private i64 hitchThresholdNsVal;
 	private Atomic<i64> heartbeatNs;
 	private Atomic<i64> frameSeq;
 
-	/// Creates a `UITelemetry` recorder paced to `displayRefreshHz` (`hitchThresholdNs <= 0` defaults to `frameBudgetNs`).
-	public UITelemetry(i64 displayRefreshHz = 60, i64 hitchThresholdNs = 0) {
+	/// Creates a `UiTelemetry` recorder paced to live `displayRefreshHz` (`hitchThresholdNs <= 0` defaults to `frameBudgetNs`).
+	public UiTelemetry(f64 displayRefreshHz, i64 hitchThresholdNs = 0) {
 		i64 budget = frameBudgetNanosForHz(displayRefreshHz);
 		self.ring = RingWindow<FrameMetrics>(TELEMETRY_RING_CAPACITY);
 		self.refreshHzVal = displayRefreshHz;
@@ -276,6 +276,11 @@ public class UITelemetry {
 		self.hitchThresholdNsVal = hitchThresholdNs > 0 ? hitchThresholdNs : budget;
 		self.heartbeatNs = Atomic<i64>(platformMonotonicNanos());
 		self.frameSeq = Atomic<i64>(0);
+	}
+
+	/// Creates a `UiTelemetry` recorder for live `displayRefreshHz` with hitch threshold `multiplier * framePeriod`.
+	public static UiTelemetry forRefreshHz(f64 displayRefreshHz, f64 hitchMultiplier = 1.5) {
+		return UiTelemetry(displayRefreshHz, hitchThresholdNanosForHz(displayRefreshHz, hitchMultiplier));
 	}
 
 	/// Fixed sliding window capacity (`2048`).
@@ -287,11 +292,8 @@ public class UITelemetry {
 	/// Total frames recorded since creation or `clear()`.
 	@inline @realtime @range(min = 0) public i64 totalFrames { get => self.ring.totalPushed; }
 
-	/// Configured display refresh rate in Hz.
-	@inline @realtime @range(min = 1) public i64 displayRefreshHz { get {
-		i64 v = self.refreshHzVal;
-		return v >= 1 ? v : 1;
-	} }
+	/// Live display refresh rate in Hz.
+	@inline @realtime public f64 displayRefreshHz { get => self.refreshHzVal; }
 
 	/// Single-frame refresh period budget in nanoseconds.
 	@inline @realtime @range(min = 1) public i64 frameBudgetNs { get {
@@ -322,7 +324,7 @@ public class UITelemetry {
 		if (totalOverrideNs != null && totalOverrideNs < 0) {
 			throw InvalidArgumentError("totalOverrideNs must be non-negative");
 		}
-		i64 sumNs = satAddTelemetry(satAddTelemetry(satAddTelemetry(inputNs, reconcileNs), satAddTelemetry(layoutNs, paintNs)), satAddTelemetry(uploadNs, presentNs));
+		i64 sumNs = sumFramePhases(inputNs, reconcileNs, layoutNs, paintNs, uploadNs, presentNs);
 		i64 totalNs = totalOverrideNs || sumNs;
 		bool isHitch = totalNs > self.hitchThresholdNsVal;
 		i64 idx = self.frameSeq.get(MemoryOrder.Relaxed);
@@ -384,42 +386,43 @@ public class UITelemetry {
 			if (alloc > maxAlloc) {
 				maxAlloc = alloc;
 			}
-			sumAlloc = satAddTelemetry(sumAlloc, alloc);
+			sumAlloc = Math.satAdd(sumAlloc, Math.max(0, alloc));
 		}
 		totals.sort();
-		i64 p50 = UITelemetry.percentileSorted(totals, 50);
-		i64 p95 = UITelemetry.percentileSorted(totals, 95);
-		i64 p99 = UITelemetry.percentileSorted(totals, 99);
+		i64 p50 = UiTelemetry.percentileSorted(totals, 50);
+		i64 p95 = UiTelemetry.percentileSorted(totals, 95);
+		i64 p99 = UiTelemetry.percentileSorted(totals, 99);
 		i64 maxVal = totals[n - 1];
 		i64 meanVal = meanQ;
 		return TelemetryStats(n, self.ring.totalPushed, self.refreshHzVal, self.frameBudgetNsVal, hitches, p50, p95, p99, maxVal, meanVal, maxAlloc, sumAlloc);
 	}
 
-	/// Serializes summary statistics and retained frame samples to structured JSON.
-	public string toJson(bool includeFrames = true, bool pretty = false) {
+	/// Serializes summary statistics and optional retained frame samples into a `JSONValue.Object`.
+	public JSONValue toJSONValue(bool includeFrames = true) {
 		TelemetryStats st = self.summarize();
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj["summary"] = st.toJsonValue();
+		obj["summary"] = st.toJSONValue();
 		obj["hitch_threshold_ns"] = JSONValue.Int(self.hitchThresholdNsVal);
 		if (includeFrames) {
 			i64 n = self.ring.length;
 			Vector<JSONValue> frames = Vector<JSONValue>(n);
 			for (i64 i = 0; i < n; i += 1) {
-				frames.push(self.ring[i].toJsonValue());
+				frames.push(self.ring[i].toJSONValue());
 			}
 			obj["frames"] = JSONValue.Array(frames);
 		}
-		return JSON.stringify(JSONValue.Object(obj), true, pretty ? 2 : -1);
+		return JSONValue.Object(obj);
 	}
 
-	/// Returns `true` when `BTRC_TELEMETRY` is set to a truthy value (`1`, `true`, `yes`) or `BTRC_TELEMETRY_OUT` is set.
+	/// Serializes summary statistics and retained frame samples to structured JSON.
+	public string toJSON(bool includeFrames = true, bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(includeFrames), sortKeys = true, indent = pretty ? 2 : -1);
+	}
+
+	/// Returns `true` when `BTRC_TELEMETRY` is truthy or `BTRC_TELEMETRY_OUT` is non-empty.
 	public static bool isEnvEnabled() {
-		string? flag = platformGetEnv("BTRC_TELEMETRY");
-		if (flag != null) {
-			string norm = flag.trim().toLowerAscii();
-			if (norm == "1" || norm == "true" || norm == "yes" || norm == "on") {
-				return true;
-			}
+		if (platformGetEnvBool("BTRC_TELEMETRY")) {
+			return true;
 		}
 		string? outPath = platformGetEnv("BTRC_TELEMETRY_OUT");
 		return outPath != null && !outPath.isEmpty;
@@ -430,7 +433,7 @@ public class UITelemetry {
 		if (path.isEmpty) {
 			throw InvalidArgumentError("telemetry export path must not be empty");
 		}
-		platformWriteText(path, self.toJson(includeFrames, true));
+		platformWriteText(path, self.toJSON(includeFrames, true));
 	}
 
 	/// Exports telemetry JSON to `BTRC_TELEMETRY_OUT` when set, returning the written path or `null`.

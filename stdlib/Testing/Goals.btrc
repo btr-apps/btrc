@@ -1,71 +1,73 @@
-//! Goals: runtime goal registry, milestone progress tracking, metric threshold evaluation, and JSON reporting backing `goals_schema.btrd`.
+//! Goals: runtime goal registry, milestone progress tracking, `f64` metric threshold evaluation, and JSON reporting backing `goals_schema.btrd`.
 
-import Library.Core.Bytes.Ascii;
 import Library.Core.Data.JSON;
 
-/// Comparison operator used to evaluate a goal's measured metric against its target.
+/// Comparison operator used to evaluate a goal's observed metric against its `f64` target.
 public enum GoalComparator : u8 { LessOrEqual = 0, GreaterOrEqual = 1, Equal = 2, LessThan = 3, GreaterThan = 4 }
 
 /// Evaluation status of a single declared goal.
 public enum GoalStatus : u8 { Pending = 0, Passed = 1, Failed = 2 }
 
-/// Parsing and formatting utilities for `GoalComparator`.
-public class GoalComparatorOps {
-	/// Parses comparator identifier (`"lte"`, `"gte"`, `"eq"`, `"lt"`, `"gt"`), or returns `null`.
-	@noThrow public static GoalComparator? parse(string token) {
-		if (token == "lte" || token == "<=") {
-			return GoalComparator.LessOrEqual;
-		} else if (token == "gte" || token == ">=") {
-			return GoalComparator.GreaterOrEqual;
-		} else if (token == "eq" || token == "==") {
-			return GoalComparator.Equal;
-		} else if (token == "lt" || token == "<") {
-			return GoalComparator.LessThan;
-		} else if (token == "gt" || token == ">") {
-			return GoalComparator.GreaterThan;
-		}
-		return null;
+/// Parses comparator identifier (`"lte"`, `"gte"`, `"eq"`, `"lt"`, `"gt"`, operators, or PascalCase names), or returns `null`.
+@noThrow public GoalComparator? parseGoalComparator(string token) {
+	if (token == "lte" || token == "<=" || token == "LessOrEqual") {
+		return GoalComparator.LessOrEqual;
+	} else if (token == "gte" || token == ">=" || token == "GreaterOrEqual") {
+		return GoalComparator.GreaterOrEqual;
+	} else if (token == "eq" || token == "==" || token == "Equal") {
+		return GoalComparator.Equal;
+	} else if (token == "lt" || token == "<" || token == "LessThan") {
+		return GoalComparator.LessThan;
+	} else if (token == "gt" || token == ">" || token == "GreaterThan") {
+		return GoalComparator.GreaterThan;
 	}
+	return null;
+}
 
-	/// Parses comparator identifier or throws `InvalidArgumentError`.
-	public static GoalComparator parseOrThrow(string token) {
-		GoalComparator? parsed = GoalComparatorOps.parse(token);
-		if (parsed == null) {
-			throw InvalidArgumentError(f"unknown GoalComparator \"{token}\"");
-		}
-		return parsed;
+/// Canonical wire name for `cmp` (`"lte"`, `"gte"`, `"eq"`, `"lt"`, `"gt"`).
+@noThrow public string goalComparatorName(GoalComparator cmp) {
+	switch (cmp) {
+		case GoalComparator.LessOrEqual:
+			return "lte";
+		case GoalComparator.GreaterOrEqual:
+			return "gte";
+		case GoalComparator.Equal:
+			return "eq";
+		case GoalComparator.LessThan:
+			return "lt";
+		case GoalComparator.GreaterThan:
+			return "gt";
 	}
+}
 
-	/// Canonical wire name (`"lte"`, `"gte"`, `"eq"`, `"lt"`, `"gt"`).
-	@noThrow public static string wireName(GoalComparator cmp) {
-		switch (cmp) {
-			case GoalComparator.LessOrEqual:
-				return "lte";
-			case GoalComparator.GreaterOrEqual:
-				return "gte";
-			case GoalComparator.Equal:
-				return "eq";
-			case GoalComparator.LessThan:
-				return "lt";
-			case GoalComparator.GreaterThan:
-				return "gt";
-		}
+/// Evaluates `observed <cmp> target` for finite `f64` values (non-finite values always return `false`).
+@inline @realtime public bool goalComparatorMatches(GoalComparator cmp, f64 observed, f64 target) {
+	if (!Math.isFinite(observed) || !Math.isFinite(target)) {
+		return false;
 	}
+	switch (cmp) {
+		case GoalComparator.LessOrEqual:
+			return observed <= target;
+		case GoalComparator.GreaterOrEqual:
+			return observed >= target;
+		case GoalComparator.Equal:
+			return observed == target;
+		case GoalComparator.LessThan:
+			return observed < target;
+		case GoalComparator.GreaterThan:
+			return observed > target;
+	}
+}
 
-	/// Evaluates `measured <cmp> target`.
-	@inline @realtime public static bool matches(GoalComparator cmp, i64 measured, i64 target) {
-		switch (cmp) {
-			case GoalComparator.LessOrEqual:
-				return measured <= target;
-			case GoalComparator.GreaterOrEqual:
-				return measured >= target;
-			case GoalComparator.Equal:
-				return measured == target;
-			case GoalComparator.LessThan:
-				return measured < target;
-			case GoalComparator.GreaterThan:
-				return measured > target;
-		}
+/// Wire name for `status` (`"pending"`, `"passed"`, or `"failed"`).
+@noThrow public string goalStatusName(GoalStatus status) {
+	switch (status) {
+		case GoalStatus.Pending:
+			return "pending";
+		case GoalStatus.Passed:
+			return "passed";
+		case GoalStatus.Failed:
+			return "failed";
 	}
 }
 
@@ -95,12 +97,17 @@ public class MilestoneSpec {
 	@inline @realtime public i64 order { get => self.orderVal; }
 
 	/// Serializes this milestone into a `JSONValue.Object`.
-	public JSONValue toJsonValue() {
+	public JSONValue toJSONValue() {
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
 		obj["id"] = JSONValue.Text(self.idVal);
 		obj["title"] = JSONValue.Text(self.titleVal);
 		obj["order"] = JSONValue.Int(self.orderVal);
 		return JSONValue.Object(obj);
+	}
+
+	/// Serializes this milestone to JSON text.
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
@@ -111,16 +118,19 @@ public class GoalSpec {
 	private string categoryVal;
 	private string metricVal;
 	private GoalComparator cmpVal;
-	private i64 targetVal;
+	private f64 targetVal;
 	private string unitVal;
 	private string verifyCmdVal;
 	private string milestoneVal;
 	private i64 weightVal;
 
-	/// Creates a validated `GoalSpec`.
-	public GoalSpec(string id, string title, string category, string metric, GoalComparator comparator, i64 target, string unit, string verifyCmd, string milestone = "default", i64 weight = 1) {
+	/// Creates a validated `GoalSpec` with a finite `f64` target threshold.
+	public GoalSpec(string id, string title, string category, string metric, GoalComparator comparator, f64 target, string unit, string verifyCmd, string milestone = "default", i64 weight = 1) {
 		if (id.isEmpty || title.isEmpty || metric.isEmpty) {
 			throw InvalidArgumentError("GoalSpec id, title, and metric must not be empty");
+		}
+		if (!Math.isFinite(target)) {
+			throw InvalidArgumentError("GoalSpec target must be finite");
 		}
 		if (weight <= 0) {
 			throw InvalidArgumentError("GoalSpec weight must be positive");
@@ -152,10 +162,10 @@ public class GoalSpec {
 	/// Comparison operator against `target`.
 	@inline @realtime public GoalComparator comparator { get => self.cmpVal; }
 
-	/// Numeric target threshold in `unit`.
-	@inline @realtime public i64 target { get => self.targetVal; }
+	/// Numeric `f64` target threshold in `unit` (supports fractional ratios and integer counts).
+	@inline @realtime public f64 target { get => self.targetVal; }
 
-	/// Metric unit label (for example `"ns"`, `"bytes"`, `"%"`).
+	/// Metric unit label (for example `"ns"`, `"bytes"`, `"ratio"`, `"%"`).
 	@inline @realtime public string unit { get => self.unitVal; }
 
 	/// Verification command associated with this goal.
@@ -170,25 +180,30 @@ public class GoalSpec {
 		return v >= 1 ? v : 1;
 	} }
 
-	/// Evaluates whether `measured` satisfies this goal's threshold.
-	@inline @realtime public bool evaluate(i64 measured) {
-		return GoalComparatorOps.matches(self.cmpVal, measured, self.targetVal);
+	/// Evaluates whether `observed` satisfies this goal's threshold.
+	@inline @realtime public bool evaluate(f64 observed) {
+		return goalComparatorMatches(self.cmpVal, observed, self.targetVal);
 	}
 
 	/// Serializes this goal specification into a `JSONValue.Object`.
-	public JSONValue toJsonValue() {
+	public JSONValue toJSONValue() {
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
 		obj["id"] = JSONValue.Text(self.idVal);
 		obj["title"] = JSONValue.Text(self.titleVal);
 		obj["category"] = JSONValue.Text(self.categoryVal);
 		obj["metric"] = JSONValue.Text(self.metricVal);
-		obj["comparator"] = JSONValue.Text(GoalComparatorOps.wireName(self.cmpVal));
-		obj["target"] = JSONValue.Int(self.targetVal);
+		obj["comparator"] = JSONValue.Text(goalComparatorName(self.cmpVal));
+		obj["target"] = JSONValue.Number(self.targetVal);
 		obj["unit"] = JSONValue.Text(self.unitVal);
 		obj["verify_cmd"] = JSONValue.Text(self.verifyCmdVal);
 		obj["milestone"] = JSONValue.Text(self.milestoneVal);
 		obj["weight"] = JSONValue.Int(self.weightVal);
 		return JSONValue.Object(obj);
+	}
+
+	/// Serializes this goal specification to JSON text.
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
@@ -196,13 +211,16 @@ public class GoalSpec {
 public class GoalEvaluation {
 	private GoalSpec specVal;
 	private GoalStatus statusVal;
-	private i64? measuredVal;
+	private f64? observedVal;
 
 	/// Creates an immutable `GoalEvaluation`.
-	public GoalEvaluation(GoalSpec spec, GoalStatus status, i64? measured) {
+	public GoalEvaluation(GoalSpec spec, GoalStatus status, f64? observed) {
+		if (observed != null && !Math.isFinite(observed)) {
+			throw InvalidArgumentError("GoalEvaluation observed value must be finite or null");
+		}
 		self.specVal = spec;
 		self.statusVal = status;
-		self.measuredVal = measured;
+		self.observedVal = observed;
 	}
 
 	/// Evaluated goal specification.
@@ -212,39 +230,31 @@ public class GoalEvaluation {
 	@inline @realtime public GoalStatus status { get => self.statusVal; }
 
 	/// Observed metric value, or `null` when pending.
-	@inline @realtime public i64? measured { get => self.measuredVal; }
+	@inline @realtime public f64? observed { get => self.observedVal; }
 
 	/// Whether this goal passed.
 	@inline @realtime public bool passed { get => self.statusVal == GoalStatus.Passed; }
 
 	/// Wire status token (`"pending"`, `"passed"`, or `"failed"`).
-	@noThrow public string statusName { get {
-		switch (self.statusVal) {
-			case GoalStatus.Pending:
-				return "pending";
-			case GoalStatus.Passed:
-				return "passed";
-			case GoalStatus.Failed:
-				return "failed";
-		}
-	} }
+	@noThrow public string statusName { get => goalStatusName(self.statusVal); }
 
 	/// Serializes this evaluation into a `JSONValue.Object`.
-	public JSONValue toJsonValue() {
+	public JSONValue toJSONValue() {
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
 		obj["id"] = JSONValue.Text(self.specVal.id);
 		obj["metric"] = JSONValue.Text(self.specVal.metric);
 		obj["status"] = JSONValue.Text(self.statusName);
-		obj["target"] = JSONValue.Int(self.specVal.target);
-		obj["comparator"] = JSONValue.Text(GoalComparatorOps.wireName(self.specVal.comparator));
+		obj["target"] = JSONValue.Number(self.specVal.target);
+		obj["comparator"] = JSONValue.Text(goalComparatorName(self.specVal.comparator));
 		obj["weight"] = JSONValue.Int(self.specVal.weight);
-		i64? mv = self.measuredVal;
-		if (mv != null) {
-			obj["measured"] = JSONValue.Int(mv);
-		} else {
-			obj["measured"] = JSONValue.Null;
-		}
+		f64? ov = self.observedVal;
+		obj["observed"] = ov != null ? JSONValue.Number(ov) : JSONValue.Null;
 		return JSONValue.Object(obj);
+	}
+
+	/// Serializes this evaluation to JSON text.
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
@@ -267,19 +277,11 @@ public class GoalReport {
 		self.passedWeightVal = 0;
 		for ev in self.evalList {
 			i64 w = ev.spec.weight;
-			if (w > I64_MAX - self.totalWeightVal) {
-				self.totalWeightVal = I64_MAX;
-			} else {
-				self.totalWeightVal += w;
-			}
+			self.totalWeightVal = Math.satAdd(self.totalWeightVal, w);
 			switch (ev.status) {
 				case GoalStatus.Passed:
 					self.passedCountVal += 1;
-					if (w > I64_MAX - self.passedWeightVal) {
-						self.passedWeightVal = I64_MAX;
-					} else {
-						self.passedWeightVal += w;
-					}
+					self.passedWeightVal = Math.satAdd(self.passedWeightVal, w);
 				case GoalStatus.Failed:
 					self.failedCountVal += 1;
 				case GoalStatus.Pending:
@@ -331,10 +333,10 @@ public class GoalReport {
 	@inline @realtime public bool allPassed { get => self.failedCountVal == 0 && self.pendingCountVal == 0; }
 
 	/// Serializes this report into a `JSONValue.Object`.
-	public JSONValue toJsonValue() {
+	public JSONValue toJSONValue() {
 		Vector<JSONValue> arr = Vector<JSONValue>(self.evalList.length);
 		for ev in self.evalList {
-			arr.push(ev.toJsonValue());
+			arr.push(ev.toJSONValue());
 		}
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
 		obj["total_goals"] = JSONValue.Int(self.evalList.length);
@@ -350,8 +352,8 @@ public class GoalReport {
 	}
 
 	/// Serializes this report to JSON text.
-	public string toJson(bool pretty = false) {
-		return JSON.stringify(self.toJsonValue(), true, pretty ? 2 : -1);
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
@@ -430,12 +432,14 @@ public class GoalRegistry {
 	}
 
 	/// Evaluates all registered goals against `measurements` (matching by `spec.metric` first, then `spec.id`).
-	public GoalReport evaluate(Map<string, i64> measurements) {
+	public GoalReport evaluate(Map<string, f64> measurements) {
 		Vector<GoalEvaluation> evals = Vector<GoalEvaluation>(self.goalList.length);
 		for g in self.goalList {
-			i64? mv = measurements[g.metric] || measurements[g.id];
+			f64? mv = measurements[g.metric] || measurements[g.id];
 			if (mv == null) {
 				evals.push(GoalEvaluation(g, GoalStatus.Pending, null));
+			} else if (!Math.isFinite(mv)) {
+				evals.push(GoalEvaluation(g, GoalStatus.Failed, null));
 			} else if (g.evaluate(mv)) {
 				evals.push(GoalEvaluation(g, GoalStatus.Passed, mv));
 			} else {
@@ -445,19 +449,34 @@ public class GoalRegistry {
 		return GoalReport(evals);
 	}
 
-	/// Serializes all milestones and goal specifications into a JSON catalog document.
-	public string toCatalogJson(bool pretty = false) {
+	/// Serializes all milestones and goal specifications into a `JSONValue.Object`.
+	public JSONValue toCatalogJSONValue() {
 		Vector<JSONValue> msArr = Vector<JSONValue>(self.msList.length);
 		for m in self.msList {
-			msArr.push(m.toJsonValue());
+			msArr.push(m.toJSONValue());
 		}
 		Vector<JSONValue> gArr = Vector<JSONValue>(self.goalList.length);
 		for g in self.goalList {
-			gArr.push(g.toJsonValue());
+			gArr.push(g.toJSONValue());
 		}
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
 		obj["milestones"] = JSONValue.Array(msArr);
 		obj["goals"] = JSONValue.Array(gArr);
-		return JSON.stringify(JSONValue.Object(obj), true, pretty ? 2 : -1);
+		return JSONValue.Object(obj);
+	}
+
+	/// Serializes all milestones and goal specifications into a JSON catalog document.
+	public string toCatalogJSON(bool pretty = false) {
+		return JSON.stringify(self.toCatalogJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
+	}
+
+	/// Alias of `toCatalogJSONValue()` for uniform JSON serialization across `Library.Testing`.
+	public JSONValue toJSONValue() {
+		return self.toCatalogJSONValue();
+	}
+
+	/// Alias of `toCatalogJSON(pretty)` for uniform JSON serialization across `Library.Testing`.
+	public string toJSON(bool pretty = false) {
+		return self.toCatalogJSON(pretty);
 	}
 }

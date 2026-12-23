@@ -1,18 +1,21 @@
-//! Reusable render template generating a typed `GoalSpec` catalog, `GoalRegistry` builder, JSON serializer, and progress evaluator.
+//! Reusable render template generating namespaced `GoalRegistry` catalog classes from `goals_schema.btrd`.
 
-@render("file", body = "//! Generated declarative goals catalog and progress evaluator. Do not edit.\n\nimport Library.Testing.Goals;\n\n/// Declared milestones ordered by `order`.\npublic Vector<MilestoneSpec> catalogMilestones() {{\n\tVector<MilestoneSpec> out = Vector<MilestoneSpec>({@ms_total});\n{@ms_entries}\n\treturn out;\n}}\n\n/// Declared goal specifications.\npublic Vector<GoalSpec> catalogGoalSpecs() {{\n\tVector<GoalSpec> out = Vector<GoalSpec>({@goal_total});\n{@goal_entries}\n\treturn out;\n}}\n\n/// Builds a `GoalRegistry` populated with every declared milestone and goal.\npublic GoalRegistry buildGoalRegistry() {{\n\tGoalRegistry reg = GoalRegistry();\n\tfor m in catalogMilestones() {{\n\t\treg.addMilestone(m);\n\t}}\n\tfor g in catalogGoalSpecs() {{\n\t\treg.addGoal(g);\n\t}}\n\treturn reg;\n}}\n\n/// Number of declared goals in this catalog.\n@inline @realtime @range(min = 0) public i64 declaredGoalCount() {{\n\treturn {@goal_total};\n}}\n\n/// Serializes the declared goals catalog to JSON.\npublic string goalCatalogJson() {{\n\treturn buildGoalRegistry().toCatalogJson();\n}}\n\n/// Evaluates all declared goals against `measurements` and returns a `GoalReport`.\npublic GoalReport evaluateGoalCatalog(Map<string, i64> measurements) {{\n\treturn buildGoalRegistry().evaluate(measurements);\n}}\n")
+@render("file", body = "//! Generated declarative goals catalogs and progress evaluators. Do not edit.\n\nimport Library.Testing.Goals;\n\n{@catalogs}\n")
 render file;
 
-@render("ms_entries", each = "milestone", sort = "order", sep = "\n",
-	body = "\tout.push(MilestoneSpec(\"{id:escape}\", \"{title:escape}\", {order:num}));")
+@render("catalogs", each = "goal_catalog", sep = "\n\n", body = "/// {doc|Declarative goals catalog.}\npublic class {name} {{\n\t/// Declared milestones ordered by `order`.\n\tpublic static Vector<MilestoneSpec> milestones() {{\n\t\tVector<MilestoneSpec> out = Vector<MilestoneSpec>({@ms_total});\n{@ms_entries}\t\treturn out;\n\t}}\n\n\t/// Declared goal specifications.\n\tpublic static Vector<GoalSpec> goalSpecs() {{\n\t\tVector<GoalSpec> out = Vector<GoalSpec>({@goal_total});\n{@goal_entries}\t\treturn out;\n\t}}\n\n\t/// Builds a `GoalRegistry` populated with every declared milestone and goal.\n\tpublic static GoalRegistry buildRegistry() {{\n\t\tGoalRegistry reg = GoalRegistry();\n\t\tfor m in {name}.milestones() {{\n\t\t\treg.addMilestone(m);\n\t\t}}\n\t\tfor g in {name}.goalSpecs() {{\n\t\t\treg.addGoal(g);\n\t\t}}\n\t\treturn reg;\n\t}}\n\n\t/// Number of declared goals in this catalog.\n\t@inline @realtime @range(min = 0) public static i64 goalCount() {{\n\t\treturn {@goal_total};\n\t}}\n\n\t/// Serializes the declared goals catalog to JSON.\n\tpublic static string catalogJSON(bool pretty = false) {{\n\t\treturn {name}.buildRegistry().toCatalogJSON(pretty);\n\t}}\n\n\t/// Evaluates all declared goals against `measurements` and returns a `GoalReport`.\n\tpublic static GoalReport evaluate(Map<string, f64> measurements) {{\n\t\treturn {name}.buildRegistry().evaluate(measurements);\n\t}}\n}}")
+render catalogs;
+
+@render("ms_entries", each = ".milestone", sort = "order", sep = "",
+	body = "\t\tout.push(MilestoneSpec(\"{id:escape}\", \"{title:escape}\", {order:num}));\n")
 render ms_entries;
 
-@render("ms_total", each = "milestone", sep = " + ", empty = "0", body = "1")
+@render("ms_total", each = ".milestone", sep = " + ", empty = "0", body = "1")
 render ms_total;
 
-@render("goal_entries", each = "goal", sort = "id", sep = "\n",
-	body = "\tout.push(GoalSpec(\"{id:escape}\", \"{title:escape}\", \"{category:escape}\", \"{metric:escape}\", GoalComparatorOps.parseOrThrow(\"{comparator:escape}\"), {target:num}, \"{unit:escape}\", \"{verify_cmd:escape}\", \"{milestone:escape|default}\", {weight:num|1}));")
+@render("goal_entries", each = ".goal", sort = "id", sep = "",
+	body = "\t\tout.push(GoalSpec(\"{id:escape}\", \"{title:escape}\", \"{category:escape}\", \"{metric:escape}\", GoalComparator.{comparator}, f64({target}), \"{unit:escape}\", \"{verify_cmd:escape}\", \"{milestone:escape|default}\", {weight:num|1}));\n")
 render goal_entries;
 
-@render("goal_total", each = "goal", sep = " + ", empty = "0", body = "1")
+@render("goal_total", each = ".goal", sep = " + ", empty = "0", body = "1")
 render goal_total;

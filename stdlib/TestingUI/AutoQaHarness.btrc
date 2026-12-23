@@ -1,21 +1,23 @@
-//! AutoQAHarness: unified headless QA orchestration combining `LayoutAudit`, `UIMonkey`, `QASuite`, `UITelemetry`, `UIWatchdog`, `GoalRegistry`, filmstrips, and `UIAppDriver`.
+//! AutoQaHarness: unified headless QA orchestration combining `LayoutAudit`, `UiMonkey`, `QaSuite`, `UiTelemetry`, `UiWatchdog`, `GoalRegistry`, filmstrips, and `UiDriver`.
 
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
 import Library.Media.Image;
+import Library.System.ProcessMetrics;
 import Library.Testing.Goals;
 import Library.Testing.PlatformBridge;
-import Library.Testing.PngDiff;
-import Library.Testing.ProcessMetrics;
-import Library.Testing.QASuite;
+import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
-import Library.Testing.UIAppDriver;
-import Library.Testing.UIMonkey;
-import Library.Testing.UITelemetry;
-import Library.Testing.UIWatchdog;
-import Library.UI.TestingHooks;
+import Library.Testing.UiTelemetry;
+import Library.Testing.UiWatchdog;
+import Library.Testing.UI.ImageDiff;
+import Library.Testing.UI.LayoutAudit;
+import Library.Testing.UI.UiDriver;
+import Library.Testing.UI.UiMonkey;
+import Library.UI.Inspection;
+import Library.UI.PixelSurface;
 
-/// Named step executed during `AutoQAHarness.captureFilmstripJourney`.
+/// Named step executed during `AutoQaHarness.captureFilmstripJourney`.
 public class FilmstripStep {
 	private string nameVal;
 	private Function<void()> actionVal;
@@ -38,7 +40,7 @@ public class FilmstripStep {
 	}
 }
 
-/// Immutable stitched filmstrip journey result produced by `AutoQAHarness.captureFilmstripJourney`.
+/// Immutable stitched filmstrip journey result produced by `AutoQaHarness.captureFilmstripJourney`.
 public class FilmstripJourneyResult {
 	private ImageBuffer sheetVal;
 	private Vector<string> labelsVal;
@@ -63,9 +65,9 @@ public class FilmstripJourneyResult {
 	/// Lowercase SHA-256 hex digest of each captured RGBA8 frame (defensive copy).
 	public Vector<string> frameSha256s { get => self.hashesVal.clone(); }
 
-	/// Encodes `sheet` to a PNG byte stream via `PngDiff.encodePng`.
+	/// Encodes `sheet` to a PNG byte stream via `ImageDiff.encodePng`.
 	public MemoryRange<u8> encodePng() {
-		return PngDiff.encodePng(self.sheetVal);
+		return ImageDiff.encodePng(self.sheetVal);
 	}
 
 	/// Writes the encoded filmstrip PNG to validated `path`, returning byte count.
@@ -77,7 +79,7 @@ public class FilmstripJourneyResult {
 	}
 
 	/// Serializes filmstrip metadata and per-frame SHA-256 digests into a `JSONValue.Object`.
-	public JSONValue toJsonValue() {
+	public JSONValue toJSONValue() {
 		Vector<JSONValue> lblArr = Vector<JSONValue>(self.labelsVal.length);
 		for l in self.labelsVal {
 			lblArr.push(JSONValue.Text(l));
@@ -96,26 +98,26 @@ public class FilmstripJourneyResult {
 	}
 
 	/// Serializes filmstrip metadata to JSON text.
-	public string toJson(bool pretty = false) {
-		return JSON.stringify(self.toJsonValue(), true, pretty ? 2 : -1);
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
-/// Immutable unified QA report produced by `AutoQAHarness.runHeadlessSuite`.
-public class AutoQAReport {
+/// Immutable unified QA report produced by `AutoQaHarness.runHeadlessSuite`.
+public class AutoQaReport {
 	private bool passedVal;
 	private LayoutAuditReport layoutVal;
 	private ResizeSweepReport resizeVal;
 	private MonkeyRunReport monkeyVal;
-	private QACoverageReport? suiteVal;
+	private QaCoverageReport? suiteVal;
 	private GoalReport? goalVal;
 	private TelemetryStats statsVal;
 	private i64 stallCountVal;
 	private i64 viewRebuildsVal;
-	private Vector<QAViolation> violationsVal;
+	private Vector<QaViolation> violationsVal;
 
-	/// Creates an immutable `AutoQAReport` with defensive copying of `violations`.
-	public AutoQAReport(bool passed, LayoutAuditReport layoutReport, ResizeSweepReport resizeReport, MonkeyRunReport monkeyReport, QACoverageReport? suiteReport, GoalReport? goalReport, TelemetryStats telemetryStats, i64 watchdogStallCount, i64 viewRebuildCount, Vector<QAViolation> violations) {
+	/// Creates an immutable `AutoQaReport` with defensive copying of `violations`.
+	public AutoQaReport(bool passed, LayoutAuditReport layoutReport, ResizeSweepReport resizeReport, MonkeyRunReport monkeyReport, QaCoverageReport? suiteReport, GoalReport? goalReport, TelemetryStats telemetryStats, i64 watchdogStallCount, i64 viewRebuildCount, Vector<QaViolation> violations) {
 		self.passedVal = passed;
 		self.layoutVal = layoutReport;
 		self.resizeVal = resizeReport;
@@ -132,7 +134,7 @@ public class AutoQAReport {
 	@inline @realtime public LayoutAuditReport layoutReport { get => self.layoutVal; }
 	@inline @realtime public ResizeSweepReport resizeReport { get => self.resizeVal; }
 	@inline @realtime public MonkeyRunReport monkeyReport { get => self.monkeyVal; }
-	@inline @realtime public QACoverageReport? suiteReport { get => self.suiteVal; }
+	@inline @realtime public QaCoverageReport? suiteReport { get => self.suiteVal; }
 	@inline @realtime public GoalReport? goalReport { get => self.goalVal; }
 	@inline @realtime public TelemetryStats telemetryStats { get => self.statsVal; }
 	@inline @realtime @range(min = 0) public i64 watchdogStallCount { get {
@@ -143,28 +145,28 @@ public class AutoQAReport {
 		i64 v = self.viewRebuildsVal;
 		return v >= 0 ? v : 0;
 	} }
-	public Vector<QAViolation> violations { get => self.violationsVal.clone(); }
+	public Vector<QaViolation> violations { get => self.violationsVal.clone(); }
 
 	/// Serializes this unified QA report into a `JSONValue.Object`.
-	public JSONValue toJsonValue() {
+	public JSONValue toJSONValue() {
 		Vector<JSONValue> viols = Vector<JSONValue>(self.violationsVal.length);
 		for v in self.violationsVal {
-			viols.push(v.toJsonValue());
+			viols.push(v.toJSONValue());
 		}
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
 		obj["passed"] = JSONValue.Bool(self.passedVal);
-		obj["layout"] = self.layoutVal.toJsonValue();
-		obj["resize"] = self.resizeVal.toJsonValue();
-		obj["monkey"] = self.monkeyVal.toJsonValue();
-		QACoverageReport? sr = self.suiteVal;
+		obj["layout"] = self.layoutVal.toJSONValue();
+		obj["resize"] = self.resizeVal.toJSONValue();
+		obj["monkey"] = self.monkeyVal.toJSONValue();
+		QaCoverageReport? sr = self.suiteVal;
 		if (sr != null) {
-			obj["suite"] = sr.toJsonValue();
+			obj["suite"] = sr.toJSONValue();
 		}
 		GoalReport? gr = self.goalVal;
 		if (gr != null) {
-			obj["goals"] = gr.toJsonValue();
+			obj["goals"] = gr.toJSONValue();
 		}
-		obj["telemetry"] = self.statsVal.toJsonValue();
+		obj["telemetry"] = self.statsVal.toJSONValue();
 		obj["watchdog_stalls"] = JSONValue.Int(self.stallCountVal);
 		obj["view_rebuilds"] = JSONValue.Int(self.viewRebuildsVal);
 		obj["violations"] = JSONValue.Array(viols);
@@ -172,39 +174,19 @@ public class AutoQAReport {
 	}
 
 	/// Serializes this unified QA report to JSON text.
-	public string toJson(bool pretty = false) {
-		return JSON.stringify(self.toJsonValue(), true, pretty ? 2 : -1);
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
 /// High-level automated UI QA orchestrator combining layout auditing, resize sweeps, seeded monkey, state-graph coverage, goals, filmstrips, and live driver serving.
-///
-/// ```btrc ignore
-/// import Library.Testing.AutoQAHarness;
-/// import Library.UI.Backends.GpuSdfBackend;
-/// import Library.UI.ControlCatalog;
-///
-/// void main() {
-/// 	UiSession ses = UiSession(640, 400);
-/// 	try {
-/// 		u64 win = ses.host.createNode(ControlKind.Window, "win");
-/// 		u64 btn = ses.host.createNode(ControlKind.Button, "go");
-/// 		ses.tree.setTitle(btn, "Go");
-/// 		ses.tree.setPreferredSize(btn, 96.0, 32.0);
-/// 		ses.host.appendChild(win, btn);
-/// 		ses.sync();
-/// 		AutoQAReport rep = AutoQAHarness.runHeadlessSuite(ses, 320.0, 240.0, 640.0, 400.0, 5, 42, 6);
-/// 		Console.print(rep.passed && rep.viewRebuildCount == 0); // => true
-/// 	} finally {
-/// 		ses.close();
-/// 	}
-/// }
-/// ```
-public class AutoQAHarness {
-	/// Runs `LayoutAudit` + `benchmarkResizeSweep` + `runSeededMonkey` + optional `QASuite` + optional `GoalRegistry`, returning an `AutoQAReport`.
-	public static AutoQAReport runHeadlessSuite(IUiDriverTarget target, f64 minW = 320.0, f64 minH = 240.0, f64 maxW = 1024.0, f64 maxH = 768.0, i64 resizeSteps = 8, u64 monkeySeed = 1337, i64 monkeySteps = 20, i64 displayRefreshHz = 60, QABudget? budget = null, QASuite? suite = null, GoalRegistry? goals = null, IUIWatchdog? watchdog = null) {
-		UITelemetry telemetry = UITelemetry(displayRefreshHz);
-		Vector<QAViolation> violations = Vector<QAViolation>();
+public class AutoQaHarness {
+	/// Runs `LayoutAudit` + `benchmarkResizeSweep` + `runSeededMonkey` + optional `QaSuite` + optional `GoalRegistry`.
+	/// Queries live `target.displayRefreshHz` when `displayRefreshHz` is omitted (zero hardcoded refresh defaults).
+	public static AutoQaReport runHeadlessSuite(IUiDriverTarget target, f64 minW = 320.0, f64 minH = 240.0, f64 maxW = 1024.0, f64 maxH = 768.0, i64 resizeSteps = 8, u64 monkeySeed = 1337, i64 monkeySteps = 20, f64? displayRefreshHz = null, QaBudget? budget = null, QaSuite? suite = null, GoalRegistry? goals = null, IUiWatchdog? watchdog = null) {
+		f64 liveHz = displayRefreshHz || target.displayRefreshHz;
+		UiTelemetry telemetry = UiTelemetry(liveHz);
+		Vector<QaViolation> violations = Vector<QaViolation>();
 
 		watchdog?.beat(0, QaPhase.Layout);
 		LayoutAuditReport layoutRep = LayoutAudit.audit(target);
@@ -213,27 +195,27 @@ public class AutoQAHarness {
 		}
 
 		watchdog?.beat(1, QaPhase.Layout);
-		ResizeSweepReport resizeRep = UIMonkey.benchmarkResizeSweep(target, minW, minH, maxW, maxH, resizeSteps, telemetry, budget);
+		ResizeSweepReport resizeRep = UiMonkey.benchmarkResizeSweep(target, minW, minH, maxW, maxH, resizeSteps, telemetry, budget);
 		for rv in resizeRep.violations {
 			violations.push(rv);
 		}
 
 		watchdog?.beat(2, QaPhase.Input);
-		MonkeyRunReport monkeyRep = UIMonkey.runSeededMonkey(target, monkeySeed, monkeySteps, telemetry);
+		MonkeyRunReport monkeyRep = UiMonkey.runSeededMonkey(target, monkeySeed, monkeySteps, telemetry);
 		for mv in monkeyRep.violations {
 			violations.push(mv);
 		}
 
 		TelemetryStats stats = telemetry.summarize();
 		if (budget == null && stats.maxAllocDelta > 0 && resizeRep.stats.maxAllocDelta == 0) {
-			violations.push(QAViolation(QaSeverity.Error, "frame_allocs", f"headless QA suite incurred {stats.maxAllocDelta} frame allocations (expected 0)"));
+			violations.push(QaViolation(QaSeverity.Error, "frame_allocs", f"headless QA suite incurred {stats.maxAllocDelta} frame allocations (expected 0)"));
 		}
-		QACoverageReport? suiteRep = null;
+		QaCoverageReport? suiteRep = null;
 		if (suite != null) {
 			watchdog?.beat(3, QaPhase.Reconcile);
 			ProcessSnapshot snap = ProcessMetrics.sample();
 			suite.recordFrameSample(stats.p99Ns, stats.maxAllocDelta, snap.rssBytes);
-			QACoverageReport cov = suite.verifyFullCoverage();
+			QaCoverageReport cov = suite.verifyFullCoverage();
 			suiteRep = cov;
 			for sv in cov.violations {
 				violations.push(sv);
@@ -242,26 +224,27 @@ public class AutoQAHarness {
 
 		i64 stallCount = watchdog.stallCount || 0;
 		if (stallCount > 0) {
-			violations.push(QAViolation(QaSeverity.Error, "watchdog_stall", f"UIWatchdog recorded {stallCount} stall event(s)"));
+			violations.push(QaViolation(QaSeverity.Error, "watchdog_stall", f"UiWatchdog recorded {stallCount} stall event(s)"));
 		}
 
 		GoalReport? goalRep = null;
 		if (goals != null) {
-			Map<string, i64> meas = Map<string, i64>();
-			meas["frame_p99_ns"] = stats.p99Ns;
-			meas["max_frame_allocs"] = stats.maxAllocDelta;
-			meas["hitch_count"] = stats.hitchCount;
-			meas["peak_rss_bytes"] = ProcessMetrics.sample().rssBytes;
-			meas["view_rebuilds"] = target.viewRebuildCount;
-			meas["layout_violations"] = layoutRep.violations.length;
-			meas["watchdog_stalls"] = stallCount;
+			Map<string, f64> meas = Map<string, f64>();
+			meas["frame_p99_ns"] = f64(stats.p99Ns);
+			meas["max_frame_allocs"] = f64(stats.maxAllocDelta);
+			meas["hitch_count"] = f64(stats.hitchCount);
+			meas["peak_rss_bytes"] = f64(ProcessMetrics.sample().rssBytes);
+			meas["view_rebuilds"] = f64(target.viewRebuildCount);
+			meas["layout_violations"] = f64(layoutRep.violations.length);
+			meas["chrome_ratio"] = layoutRep.chromeRatio;
+			meas["content_ratio"] = layoutRep.contentRatio;
+			meas["watchdog_stalls"] = f64(stallCount);
 			f64 rawCov = suiteRep.edgeCoveragePct || 100.0;
-			f64 safeCov = Math.isFinite(rawCov) ? Math.clamp(rawCov, 0.0, 100.0) : 100.0;
-			meas["edge_coverage_pct"] = i64(Math.round(safeCov));
+			meas["edge_coverage_pct"] = Math.isFinite(rawCov) ? Math.clamp(rawCov, 0.0, 100.0) : 100.0;
 			GoalReport gr = goals.evaluate(meas);
 			goalRep = gr;
 			if (!gr.allPassed) {
-				violations.push(QAViolation(QaSeverity.Error, "goals_failed", f"GoalRegistry reported {gr.failedGoals} failed and {gr.pendingGoals} pending goal(s)"));
+				violations.push(QaViolation(QaSeverity.Error, "goals_failed", f"GoalRegistry reported {gr.failedGoals} failed and {gr.pendingGoals} pending goal(s)"));
 			}
 		}
 
@@ -271,10 +254,10 @@ public class AutoQAHarness {
 				passed = false;
 			}
 		}
-		return AutoQAReport(passed, layoutRep, resizeRep, monkeyRep, suiteRep, goalRep, stats, stallCount, target.viewRebuildCount, violations);
+		return AutoQaReport(passed, layoutRep, resizeRep, monkeyRep, suiteRep, goalRep, stats, stallCount, target.viewRebuildCount, violations);
 	}
 
-	/// Executes named `steps` sequentially on `target`, captures each frame, and stitches a filmstrip via `PngDiff.composeFilmstrip`.
+	/// Executes named `steps` sequentially on `target`, captures each `RgbaFrame`, and stitches a filmstrip via `ImageDiff.composeFilmstrip`.
 	public static FilmstripJourneyResult captureFilmstripJourney(IUiDriverTarget target, Vector<FilmstripStep> steps, i64 cols = 4, i64 thumbW = 160, i64 thumbH = 120) {
 		if (steps.isEmpty) {
 			throw InvalidArgumentError("captureFilmstripJourney requires at least one step");
@@ -287,22 +270,23 @@ public class AutoQAHarness {
 		Vector<string> hashes = Vector<string>(steps.length);
 		for step in steps {
 			step.invoke();
-			ImageBuffer frame = target.captureFrame();
+			RgbaFrame raw = target.captureFrame();
+			ImageBuffer frame = ImageDiff.rgbaFrameToImageBuffer(raw);
 			frames.push(frame);
 			labels.push(step.name);
-			hashes.push(SHA256.hashHex(frame.bytes));
+			hashes.push(SHA256.hashHex(raw.bytes));
 		}
-		ImageBuffer sheet = PngDiff.composeFilmstrip(frames, labels, cols, thumbW, thumbH);
+		ImageBuffer sheet = ImageDiff.composeFilmstrip(frames, labels, cols, thumbW, thumbH);
 		return FilmstripJourneyResult(sheet, labels, hashes);
 	}
 
-	/// Serves `UIAppDriver` over `BTRC_DRIVER_SOCK` if set in the environment, returning handled request count or `null` if unset.
-	public static i64? serveIfDriverSockSet(IUiDriverTarget target, UITelemetry? telemetry = null, IUIWatchdog? watchdog = null, GoalRegistry? goals = null, i32 pollTimeoutMs = 25) {
-		string? sockPath = UIAppDriver.envSocketPath();
+	/// Serves `UiDriver` over `BTRC_DRIVER_SOCK` if set in the environment, returning handled request count or `null` if unset.
+	public static i64? serveIfDriverSockSet(IUiDriverTarget target, UiTelemetry? telemetry = null, IUiWatchdog? watchdog = null, GoalRegistry? goals = null, i32 pollTimeoutMs = 25) {
+		string? sockPath = UiDriver.envSocketPath();
 		if (sockPath == null) {
 			return null;
 		}
-		UIAppDriver driver = UIAppDriver.bind(sockPath, target, telemetry, watchdog, goals);
+		UiDriver driver = UiDriver.bind(sockPath, target, telemetry, watchdog, goals);
 		try {
 			return driver.serveLoop(pollTimeoutMs);
 		} finally {

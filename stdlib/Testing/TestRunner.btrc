@@ -1,6 +1,5 @@
 //! TestRunner: `TestSuite`, `TestCase`, `TestResult`, `TestSummary`, `TestRunner`, and `@closes` isolated `TestDir`.
 
-import Library.Core.Bytes.Ascii;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.System.Path;
@@ -94,7 +93,7 @@ public class TestResult {
 	} }
 
 	/// Serializes this test result into a `JSONValue.Object`.
-	public JSONValue toJsonValue() {
+	public JSONValue toJSONValue() {
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
 		obj["suite"] = JSONValue.Text(self.suiteNameVal);
 		obj["name"] = JSONValue.Text(self.caseNameVal);
@@ -106,9 +105,9 @@ public class TestResult {
 		return JSONValue.Object(obj);
 	}
 
-	/// Serializes this test result to compact JSON.
-	public string toJson() {
-		return JSON.stringify(self.toJsonValue(), true);
+	/// Serializes this test result to JSON text.
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
@@ -136,12 +135,7 @@ public class TestSummary {
 				case TestStatus.Skipped:
 					self.skippedCountVal += 1;
 			}
-			i64 dur = r.durationNanos;
-			if (dur > I64_MAX - self.totalDurationNsVal) {
-				self.totalDurationNsVal = I64_MAX;
-			} else {
-				self.totalDurationNsVal += dur;
-			}
+			self.totalDurationNsVal = Math.satAdd(self.totalDurationNsVal, r.durationNanos);
 		}
 	}
 
@@ -179,10 +173,10 @@ public class TestSummary {
 	public Vector<TestResult> results { get => self.items.clone(); }
 
 	/// Serializes this summary into a `JSONValue.Object`.
-	public JSONValue toJsonValue() {
+	public JSONValue toJSONValue() {
 		Vector<JSONValue> arr = Vector<JSONValue>(self.items.length);
 		for r in self.items {
-			arr.push(r.toJsonValue());
+			arr.push(r.toJSONValue());
 		}
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
 		obj["total"] = JSONValue.Int(self.items.length);
@@ -196,8 +190,8 @@ public class TestSummary {
 	}
 
 	/// Serializes this summary to structured JSON.
-	public string toJson(bool pretty = false) {
-		return JSON.stringify(self.toJsonValue(), true, pretty ? 2 : -1);
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 
 	/// Formats a concise human-readable report suitable for CI logs and terminal output.
@@ -406,9 +400,9 @@ public class TestDir {
 	/// Writes UTF-8 `content` to relative path `rel`, creating parent directories automatically.
 	public string writeText(string rel, string content) {
 		string full = self.path(rel);
-		string parent = Path.dirname(full);
-		if (parent != self.rootPath) {
-			platformCreateDirAll(parent);
+		string parentDir = Path.parent(full);
+		if (parentDir != self.rootPath) {
+			platformCreateDirAll(parentDir);
 		}
 		platformWriteText(full, content);
 		return full;
@@ -422,9 +416,9 @@ public class TestDir {
 	/// Writes raw bytes `data` to relative path `rel`, creating parent directories automatically.
 	public string writeBytes(string rel, MemoryRange<u8> data) {
 		string full = self.path(rel);
-		string parent = Path.dirname(full);
-		if (parent != self.rootPath) {
-			platformCreateDirAll(parent);
+		string parentDir = Path.parent(full);
+		if (parentDir != self.rootPath) {
+			platformCreateDirAll(parentDir);
 		}
 		platformWriteBytes(full, data);
 		return full;

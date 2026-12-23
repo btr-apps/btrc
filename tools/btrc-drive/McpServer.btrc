@@ -2,6 +2,7 @@
 
 import BtrcDrive.Client;
 import Library.Core.Bytes.Ascii;
+import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.System.Terminal;
 
@@ -9,11 +10,6 @@ const i64 MCP_READ_CHUNK_BYTES = 4096;
 const i64 MCP_MAX_MESSAGE_BYTES = 4194304;
 const i64 MCP_MAX_HEADER_LINES = 32;
 const i64 MCP_MAX_HEADER_BYTES = 16384;
-const i64 MCP_ERR_PARSE = -32700;
-const i64 MCP_ERR_INVALID_REQUEST = -32600;
-const i64 MCP_ERR_METHOD_NOT_FOUND = -32601;
-const i64 MCP_ERR_INVALID_PARAMS = -32602;
-const i64 MCP_ERR_INTERNAL = -32603;
 
 class McpFrame {
 	private string bodyVal;
@@ -39,15 +35,6 @@ public class McpServer {
 	/// Creates a stdio MCP server bridge.
 	public McpServer() {
 		self.rxData = MemoryRange.allocate<u8>(MCP_READ_CHUNK_BYTES);
-	}
-
-	@inline @realtime private static bool isJsonNull(JSONValue value) {
-		switch (value) {
-			case JSONValue.Null:
-				return true;
-			default:
-				return false;
-		}
 	}
 
 	private static i64? parseStrictUnsignedI64(string raw) {
@@ -101,7 +88,7 @@ public class McpServer {
 			}
 			if (self.rxLen > self.rxData.length - count) {
 				i64 needed = self.rxLen + count;
-				if (needed > MCP_MAX_MESSAGE_BYTES + 4096) {
+				if (needed > MCP_MAX_MESSAGE_BYTES + MCP_READ_CHUNK_BYTES) {
 					throw FormatError("MCP stdio input exceeds maximum message size");
 				}
 				i64 nextCap = i64(Math.nextPow2(u64(Math.max(MCP_READ_CHUNK_BYTES, needed))));
@@ -240,13 +227,13 @@ public class McpServer {
 
 	private static string okEnvelope(JSONValue result, JSONValue reqId) {
 		Map<string, JSONValue> env = {"jsonrpc": JSONValue.Text("2.0"), "id": reqId, "result": result};
-		return JSON.stringify(JSONValue.Object(env), true);
+		return JSON.stringify(JSONValue.Object(env), sortKeys = true);
 	}
 
 	private static string errEnvelope(i64 code, string message, JSONValue reqId) {
 		Map<string, JSONValue> errObj = {"code": JSONValue.Int(code), "message": JSONValue.Text(message)};
 		Map<string, JSONValue> env = {"jsonrpc": JSONValue.Text("2.0"), "id": reqId, "error": JSONValue.Object(errObj)};
-		return JSON.stringify(JSONValue.Object(env), true);
+		return JSON.stringify(JSONValue.Object(env), sortKeys = true);
 	}
 
 	private string? dispatchRequest(DriverClient client, string body) {
@@ -302,7 +289,7 @@ public class McpServer {
 					return McpServer.errEnvelope(MCP_ERR_INTERNAL, "malformed driver response", reqId);
 				}
 				JSONValue? errVal = respObj["error"];
-				if (errVal != null && !McpServer.isJsonNull(errVal)) {
+				if (errVal != null && !JSON.isNull(errVal)) {
 					Map<string, JSONValue>? errObj = JSON.asObject(errVal);
 					i64 code = MCP_ERR_INTERNAL;
 					string msg = "tool call failed";
@@ -318,8 +305,11 @@ public class McpServer {
 					}
 					return McpServer.errEnvelope(code, msg, reqId);
 				}
+				if (!respObj.has("result")) {
+					return McpServer.errEnvelope(MCP_ERR_INTERNAL, "driver response missing 'result' field", reqId);
+				}
 				JSONValue toolRes = respObj["result"] || JSONValue.Null;
-				Map<string, JSONValue> textItem = {"type": JSONValue.Text("text"), "text": JSONValue.Text(JSON.stringify(toolRes, true))};
+				Map<string, JSONValue> textItem = {"type": JSONValue.Text("text"), "text": JSONValue.Text(JSON.stringify(toolRes, sortKeys = true))};
 				Vector<JSONValue> content = [JSONValue.Object(textItem)];
 				Map<string, JSONValue> mcpRes = {"content": JSONValue.Array(content), "result": toolRes, "isError": JSONValue.Bool(false)};
 				return McpServer.okEnvelope(JSONValue.Object(mcpRes), reqId);

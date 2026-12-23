@@ -1,14 +1,9 @@
-# Declarative QA/goal table packs, OS-dispatched backends, platform modules, and POSIX metric/socket bindings for Library.Testing.
+# Declarative QA/goal table packs, OS-dispatched bridges, platform modules, and watchdog clock bindings for Library.Testing.
 
 [[generate]]
 module = "Library.Testing.QaTables"
 schema = ["tables/qa_tables.btrd"]
 template = "tables/qa_tables_emit.btrd"
-
-[[generate]]
-module = "Library.Testing.SampleGoals"
-schema = ["tables/goals_schema.btrd", "tables/sample_goals.btrd"]
-template = "tables/goals_emit.btrd"
 
 [[generate]]
 module = "Library.Testing.PosixOsHooks"
@@ -34,76 +29,10 @@ os = ["windows", "web"]
 schema = ["tables/platform_backend.btrd"]
 template = "tables/platform_fallback.btrd"
 
-[[generate]]
-module = "Library.Testing.MetricsBackend"
-os = ["macos", "ios", "ipados"]
-schema = ["tables/platform_backend.btrd"]
-template = "tables/metrics_apple.btrd"
-
-[[generate]]
-module = "Library.Testing.MetricsBackend"
-os = ["linux", "android"]
-schema = ["tables/platform_backend.btrd"]
-template = "tables/metrics_linux.btrd"
-
-[[generate]]
-module = "Library.Testing.MetricsBackend"
-os = ["windows", "web"]
-schema = ["tables/platform_backend.btrd"]
-template = "tables/metrics_fallback.btrd"
-
-[[generate]]
-module = "Library.Testing.UnixSocketBackend"
-os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/platform_backend.btrd"]
-template = "tables/unix_sock_posix.btrd"
-
-[[generate]]
-module = "Library.Testing.UnixSocketBackend"
-os = ["windows", "web"]
-schema = ["tables/platform_backend.btrd"]
-template = "tables/unix_sock_fallback.btrd"
-
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
 modules = [
 	"PosixBridge.btrc",
-	"PosixMetrics.btrc",
-	"PosixUnixSocket.btrc",
-]
-
-[[native.bindings]]
-module = "Library.Testing.RawPosixMetrics"
-os = ["macos", "ios", "ipados", "linux", "android"]
-conventions = "posix"
-sdk-header = [
-	"sys/resource.h",
-	"time.h",
-]
-symbols = [
-	"getrusage",
-	"RUSAGE_SELF",
-	"clock_gettime",
-	"CLOCK_PROCESS_CPUTIME_ID",
-]
-
-[[native.bindings.records]]
-name = "Rusage"
-c-type = "struct rusage"
-fields = [
-	{ name = "ru_maxrss", btrc = "maxRss", type = "i64", read-only = true },
-	{ name = "ru_utime.tv_sec", btrc = "userSec", type = "i64", read-only = true },
-	{ name = "ru_utime.tv_usec", btrc = "userUsec", type = "i64", read-only = true },
-	{ name = "ru_stime.tv_sec", btrc = "sysSec", type = "i64", read-only = true },
-	{ name = "ru_stime.tv_usec", btrc = "sysUsec", type = "i64", read-only = true },
-]
-
-[[native.bindings.records]]
-name = "CpuTimespec"
-c-type = "struct timespec"
-fields = [
-	{ name = "tv_sec", btrc = "sec", type = "i64", read-only = true },
-	{ name = "tv_nsec", btrc = "nsec", type = "i64", read-only = true },
 ]
 
 [[native.bindings]]
@@ -129,34 +58,23 @@ fields = [
 ]
 
 [[native.bindings]]
-module = "Library.Testing.RawAppleSock"
-os = ["macos", "ios", "ipados"]
-conventions = "posix"
-sdk-header = [
-	"sys/socket.h",
-]
-symbols = [
-	"setsockopt",
-	"SOL_SOCKET",
-	"SO_NOSIGPIPE",
-]
-
-[[native.bindings]]
 module = "Library.Testing.RawLinuxHooks"
 os = ["linux", "android"]
 conventions = "posix"
 sdk-header = [
 	"sys/timerfd.h",
 	"time.h",
-	"sys/socket.h",
+	"unistd.h",
+	"errno.h",
 ]
 symbols = [
 	"timerfd_create",
 	"timerfd_settime",
 	"CLOCK_MONOTONIC",
 	"TFD_CLOEXEC",
-	"send",
-	"MSG_NOSIGNAL",
+	"read",
+	"close",
+	"EINTR",
 ]
 
 [native.bindings.overrides.timerfd_settime.parameters]
@@ -170,74 +88,4 @@ fields = [
 	{ name = "it_interval.tv_nsec", btrc = "intervalNsec", type = "i64", c-type = "long" },
 	{ name = "it_value.tv_sec", btrc = "valueSec", type = "i64", c-type = "time_t" },
 	{ name = "it_value.tv_nsec", btrc = "valueNsec", type = "i64", c-type = "long" },
-]
-
-[[native.bindings]]
-module = "Library.Testing.RawUnixSock"
-os = ["macos", "ios", "ipados", "linux", "android"]
-conventions = "posix"
-sdk-header = [
-	"sys/socket.h",
-	"sys/un.h",
-	"unistd.h",
-	"poll.h",
-	"fcntl.h",
-	"errno.h",
-]
-symbols = [
-	"AF_UNIX",
-	"SOCK_STREAM",
-	"socket",
-	"bind",
-	"listen",
-	"accept",
-	"connect",
-	"read",
-	"write",
-	"close",
-	"unlink",
-	"poll",
-	"POLLIN",
-	"POLLOUT",
-	"POLLHUP",
-	"POLLERR",
-	"fcntl",
-	"F_SETFD",
-	"FD_CLOEXEC",
-	"EINTR",
-	"EAGAIN",
-	"EWOULDBLOCK",
-	"EINPROGRESS",
-	"EALREADY",
-	"EISCONN",
-]
-
-[native.bindings.overrides.fcntl]
-variadic = ["int"]
-
-[native.bindings.overrides.accept.parameters]
-arg1 = "nullable"
-arg2 = "nullable"
-
-[[native.bindings.records]]
-name = "UnixSockAddr"
-c-type = "struct sockaddr_un"
-handle-pattern = '^(?:const\s+)?sockaddr\s*\*$'
-handle-c-type = "struct sockaddr *"
-fields = [
-	{ name = "sun_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
-	{ name = "sun_path", btrc = "path", kind = "bytes", max-len = 104 },
-]
-
-[[native.bindings.records]]
-name = "UnixSockLen"
-c-type = "socklen_t"
-
-[[native.bindings.records]]
-name = "UnixPollFd"
-c-type = "struct pollfd"
-fields = [
-	{ name = "fd", btrc = "fd", type = "i32", c-type = "int" },
-	{ name = "events", btrc = "events", type = "i16", c-type = "short" },
-	{ name = "revents", btrc = "revents", type = "i16", read-only = true },
 ]

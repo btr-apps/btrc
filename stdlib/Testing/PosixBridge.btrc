@@ -1,4 +1,4 @@
-//! POSIX runtime bridge backing `Library.Testing.PlatformBridge` (`Clock`, `Env`, `File`, `Directory`, `lstat`, and `@send` watchdog timing).
+//! Package-private POSIX runtime bridge backing `Library.Testing.PlatformBridge` (`Clock`, `Env`, `File.linkInfo`, `Directory`, and `@send` watchdog timing).
 
 import Library.System.Clock;
 import Library.System.Directory;
@@ -7,80 +7,85 @@ import Library.System.File;
 import Library.Testing.PosixOsHooks;
 
 /// Monotonic clock reading in nanoseconds via `Library.System.Clock`.
-public i64 posixMonotonicNanos() {
+i64 posixMonotonicNanos() {
 	return Clock.monotonicNanos();
 }
 
 /// Initializes OS-native watchdog clock state for `sliceMs`, returning `(watchFd, numer, denom)`.
-public (i32, u64, u64) posixBridgeWatchClockOpen(i64 sliceMs) {
+(i32, u64, u64) posixBridgeWatchClockOpen(i64 sliceMs) {
 	return posixWatchClockOpen(sliceMs);
 }
 
 /// Closes any OS descriptor owned by the watchdog clock.
-@send public void posixBridgeWatchClockClose(i32 fd) {
+@send void posixBridgeWatchClockClose(i32 fd) {
 	posixWatchClockClose(fd);
 }
 
 /// Waits one watchdog poll slice (`@send`), returning `CLOCK_MONOTONIC` timer ticks where applicable.
-@send public u64 posixBridgeWatchWaitSliceSend(i32 fd, i64 sliceMs, MemoryRange<u8> scratchBytes, MemoryRange<u64> scratchU64) {
+@send u64 posixBridgeWatchWaitSliceSend(i32 fd, i64 sliceMs, MemoryRange<u8> scratchBytes, MemoryRange<u64> scratchU64) {
 	return posixWatchWaitSliceSend(fd, sliceMs, scratchBytes, scratchU64);
 }
 
 /// Thread-safe (`@send`) direct monotonic kernel tick reading, or `null` when timerfd-driven.
-@send public u64? posixBridgeWatchReadTicksSend() {
+@send u64? posixBridgeWatchReadTicksSend() {
 	return posixWatchReadTicksSend();
 }
 
 /// Reads environment variable `name`, or `null` if unset.
-public string? posixGetEnv(string name) {
+string? posixGetEnv(string name) {
 	return Env.get(name);
 }
 
+/// Reads boolean environment variable `name` via `Library.System.Env.getBool`.
+bool posixGetEnvBool(string name, bool defaultValue = false) {
+	return Env.getBool(name, defaultValue);
+}
+
 /// Writes UTF-8 `text` to `path`.
-public void posixWriteText(string path, string text) {
+void posixWriteText(string path, string text) {
 	File.writeText(path, text);
 }
 
 /// Reads UTF-8 text from `path`.
-public string posixReadText(string path) {
+string posixReadText(string path) {
 	return File.readText(path);
 }
 
 /// Writes raw bytes `data` to `path`.
-public void posixWriteBytes(string path, MemoryRange<u8> data) {
+void posixWriteBytes(string path, MemoryRange<u8> data) {
 	File.writeBytes(path, data);
 }
 
 /// Reads raw bytes from `path`.
-public MemoryRange<u8> posixReadBytes(string path) {
+MemoryRange<u8> posixReadBytes(string path) {
 	return File.readBytes(path);
 }
 
 /// Returns `true` when `path` exists.
-public bool posixFileExists(string path) {
+bool posixFileExists(string path) {
 	return File.exists(path);
 }
 
-/// Returns `true` when `path` exists and is a symbolic link (via `lstat`).
-public bool posixIsSymlink(string path) {
+/// Returns `true` when `path` exists and is a symbolic link (via `File.linkInfo`).
+bool posixIsSymlink(string path) {
 	try {
-		return File.lstat(path).isSymlink;
+		return File.linkInfo(path).isSymlink;
 	} catch (IError ignored) {
 		return false;
 	}
 }
 
 /// Creates a unique private (`0o700`) temporary directory under `Directory.tempDir()`.
-public string posixMakeTempDir(string prefix) {
+string posixMakeTempDir(string prefix) {
 	return Directory.makeTempDir(prefix);
 }
 
 /// Creates directory `path` and any missing parents.
-public void posixCreateDirAll(string path) {
+void posixCreateDirAll(string path) {
 	Directory.createAll(path);
 }
 
 /// Recursively removes `path` without following symbolic links.
-public void posixRemoveDirAll(string path) {
+void posixRemoveDirAll(string path) {
 	Directory.removeAll(path);
 }

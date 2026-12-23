@@ -1,13 +1,21 @@
-//! Client: `@closes` JSON-RPC 2.0 client over `AF_UNIX` communicating with `Library.Testing.UIAppDriver`.
+//! Client: `@closes` JSON-RPC 2.0 client over `Library.Net.UnixSocket` communicating with `Library.Testing.UI.UiDriver`.
 
+import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
-import Library.Testing.UIAppDriver;
-import Library.Testing.UnixSocket;
+import Library.Net.UnixSocket;
+import Library.Testing.UI.UiDriver;
 
 /// Default RPC request timeout in milliseconds (`5000ms`).
 public const i32 CLIENT_DEFAULT_TIMEOUT_MS = 5000;
 
-const i64 CLIENT_RPC_ERR_INTERNAL = -32603;
+/// Maximum RPC request timeout in milliseconds (`600000ms`).
+public const i32 CLIENT_MAX_TIMEOUT_MS = 600000;
+
+/// Default interpolated step count for `drag` gestures (`8`).
+public const i64 CLIENT_DEFAULT_DRAG_STEPS = 8;
+
+/// Maximum interpolated step count for `drag` gestures (`128`).
+public const i64 CLIENT_MAX_DRAG_STEPS = 128;
 
 /// Owned, deterministically closed JSON-RPC 2.0 client over `UnixStream` (`@closes`).
 public class DriverClient {
@@ -27,10 +35,10 @@ public class DriverClient {
 		self.closeInternal();
 	}
 
-	/// Connects to a `UIAppDriver` socket at `sockPath` with bounded `timeoutMs` and `maxLineBytes`.
+	/// Connects to a `UiDriver` socket at `sockPath` with bounded `timeoutMs` and `maxLineBytes`.
 	public static DriverClient connect(string sockPath, i32 timeoutMs = CLIENT_DEFAULT_TIMEOUT_MS, i64 maxLineBytes = DRIVER_MAX_LINE_BYTES) {
-		if (timeoutMs <= 0 || timeoutMs > 600000) {
-			throw InvalidArgumentError("DriverClient timeoutMs must be in 1..600000");
+		if (timeoutMs <= 0 || timeoutMs > CLIENT_MAX_TIMEOUT_MS) {
+			throw InvalidArgumentError(f"DriverClient timeoutMs must be in 1..{CLIENT_MAX_TIMEOUT_MS}");
 		}
 		if (maxLineBytes <= 0) {
 			throw InvalidArgumentError("DriverClient maxLineBytes must be positive");
@@ -66,15 +74,6 @@ public class DriverClient {
 		}
 	}
 
-	@inline @realtime private static bool isJsonNull(JSONValue value) {
-		switch (value) {
-			case JSONValue.Null:
-				return true;
-			default:
-				return false;
-		}
-	}
-
 	/// Sends one JSON-RPC 2.0 request, verifies the response `"id"`, and returns the parsed response envelope object.
 	public JSONValue callRaw(string method, JSONValue? params = null) {
 		self.ensureOpen();
@@ -85,7 +84,7 @@ public class DriverClient {
 		req["id"] = JSONValue.Int(reqId);
 		req["method"] = JSONValue.Text(method);
 		req["params"] = params || JSONValue.Object(Map<string, JSONValue>());
-		self.stream.sendLine(JSON.stringify(JSONValue.Object(req), true));
+		self.stream.sendLine(JSON.stringify(JSONValue.Object(req), sortKeys = true));
 		string? line = self.stream.recvLine(self.maxLineBytesVal, self.timeoutMsVal);
 		if (line == null) {
 			throw StateError(f"driver closed connection while awaiting response to '{method}'");
@@ -110,9 +109,9 @@ public class DriverClient {
 			throw FormatError(f"expected JSON-RPC response object for '{method}'");
 		}
 		JSONValue? errVal = obj["error"];
-		if (errVal != null && !DriverClient.isJsonNull(errVal)) {
+		if (errVal != null && !JSON.isNull(errVal)) {
 			Map<string, JSONValue>? errObj = JSON.asObject(errVal);
-			i64 code = CLIENT_RPC_ERR_INTERNAL;
+			i64 code = MCP_ERR_INTERNAL;
 			string msg = "unknown RPC error";
 			if (errObj != null) {
 				JSONValue? cVal = errObj["code"];
@@ -132,10 +131,12 @@ public class DriverClient {
 		return obj["result"] || JSONValue.Null;
 	}
 
+	/// Pings the connected `UiDriver` and returns its live status object.
 	public JSONValue ping() {
 		return self.call("ping");
 	}
 
+	/// Inspects the full UI tree or a single node selected by `handle` or `tag`.
 	public JSONValue inspect(u64? handle = null, string? tag = null) {
 		Map<string, JSONValue> p = Map<string, JSONValue>();
 		if (handle != null) {
@@ -147,6 +148,13 @@ public class DriverClient {
 		return self.call("inspect", JSONValue.Object(p));
 	}
 
+	/// Dispatches a batch of synthetic UI event objects to the connected driver.
+	public JSONValue events(Vector<JSONValue> eventList) {
+		Map<string, JSONValue> p = {"events": JSONValue.Array(eventList)};
+		return self.call("events", JSONValue.Object(p));
+	}
+
+	/// Captures the target framebuffer PNG, optionally writing it to `outPath`.
 	public JSONValue screenshot(string? outPath = null) {
 		Map<string, JSONValue> p = Map<string, JSONValue>();
 		if (outPath != null) {
@@ -155,6 +163,7 @@ public class DriverClient {
 		return self.call("screenshot", JSONValue.Object(p));
 	}
 
+	/// Synthesizes a pointer click at logical coordinates `(x, y)`.
 	public JSONValue click(f64 x, f64 y) {
 		if (!Math.isFinite(x) || !Math.isFinite(y)) {
 			throw InvalidArgumentError("click coordinates must be finite");
@@ -163,27 +172,31 @@ public class DriverClient {
 		return self.call("click", JSONValue.Object(p));
 	}
 
+	/// Synthesizes a pointer click at the center of node `handle`.
 	public JSONValue clickHandle(u64 handle) {
 		Map<string, JSONValue> p = {"handle": JSONValue.Int(i64(handle))};
 		return self.call("click", JSONValue.Object(p));
 	}
 
+	/// Synthesizes a pointer click at the center of the node matching `tag`.
 	public JSONValue clickTag(string tag) {
 		Map<string, JSONValue> p = {"tag": JSONValue.Text(tag)};
 		return self.call("click", JSONValue.Object(p));
 	}
 
-	public JSONValue drag(f64 x0, f64 y0, f64 x1, f64 y1, i64 steps = 8) {
+	/// Synthesizes a pointer drag from `(x0, y0)` to `(x1, y1)` across `steps` interpolated moves.
+	public JSONValue drag(f64 x0, f64 y0, f64 x1, f64 y1, i64 steps = CLIENT_DEFAULT_DRAG_STEPS) {
 		if (!Math.isFinite(x0) || !Math.isFinite(y0) || !Math.isFinite(x1) || !Math.isFinite(y1)) {
 			throw InvalidArgumentError("drag coordinates must be finite");
 		}
-		if (steps < 1 || steps > 128) {
-			throw InvalidArgumentError("drag steps must be in 1..128");
+		if (steps < 1 || steps > CLIENT_MAX_DRAG_STEPS) {
+			throw InvalidArgumentError(f"drag steps must be in 1..{CLIENT_MAX_DRAG_STEPS}");
 		}
 		Map<string, JSONValue> p = {"x0": JSONValue.Number(x0), "y0": JSONValue.Number(y0), "x1": JSONValue.Number(x1), "y1": JSONValue.Number(y1), "steps": JSONValue.Int(steps)};
 		return self.call("drag", JSONValue.Object(p));
 	}
 
+	/// Sends a `TextInput` event with `text` to `handle`, `tag`, or the resolved text target.
 	public JSONValue textInput(string text, u64? handle = null, string? tag = null) {
 		Map<string, JSONValue> p = {"text": JSONValue.Text(text)};
 		if (handle != null) {
@@ -195,11 +208,13 @@ public class DriverClient {
 		return self.call("textInput", JSONValue.Object(p));
 	}
 
+	/// Dispatches a `KeyPress` shortcut chord such as `"Primary+Z"` or `"Tab"`.
 	public JSONValue keyPress(string chord) {
 		Map<string, JSONValue> p = {"chord": JSONValue.Text(chord)};
 		return self.call("keyPress", JSONValue.Object(p));
 	}
 
+	/// Resizes the target logical viewport to `(width, height)`.
 	public JSONValue resize(f64 width, f64 height) {
 		if (!Math.isFinite(width) || !Math.isFinite(height)) {
 			throw InvalidArgumentError("resize dimensions must be finite");
@@ -208,11 +223,12 @@ public class DriverClient {
 		return self.call("resize", JSONValue.Object(p));
 	}
 
-	public JSONValue scroll(f64 deltaY, u64? handle = null, string? tag = null) {
-		if (!Math.isFinite(deltaY)) {
-			throw InvalidArgumentError("scroll deltaY must be finite");
+	/// Sends a `Scroll` event by `(deltaX, deltaY)` to `handle`, `tag`, or the resolved viewport.
+	public JSONValue scroll(f64 deltaY, u64? handle = null, string? tag = null, f64 deltaX = 0.0) {
+		if (!Math.isFinite(deltaX) || !Math.isFinite(deltaY)) {
+			throw InvalidArgumentError("scroll deltas must be finite");
 		}
-		Map<string, JSONValue> p = {"deltaY": JSONValue.Number(deltaY)};
+		Map<string, JSONValue> p = {"deltaX": JSONValue.Number(deltaX), "deltaY": JSONValue.Number(deltaY)};
 		if (handle != null) {
 			p["handle"] = JSONValue.Int(i64(handle));
 		}
@@ -222,6 +238,7 @@ public class DriverClient {
 		return self.call("scroll", JSONValue.Object(p));
 	}
 
+	/// Invokes a registered application command `id` with optional JSON `arguments`.
 	public JSONValue command(string id, JSONValue? arguments = null) {
 		Map<string, JSONValue> p = {"id": JSONValue.Text(id)};
 		if (arguments != null) {
@@ -230,30 +247,37 @@ public class DriverClient {
 		return self.call("command", JSONValue.Object(p));
 	}
 
+	/// Undoes the latest command in the target application's command history.
 	public JSONValue undo() {
 		return self.call("undo");
 	}
 
+	/// Redoes the most recently undone command in the target application's command history.
 	public JSONValue redo() {
 		return self.call("redo");
 	}
 
+	/// Fetches live process metrics, frame telemetry, and watchdog status from the driver.
 	public JSONValue telemetry() {
 		return self.call("telemetry");
 	}
 
+	/// Runs a live `LayoutAudit` pass against the connected UI tree.
 	public JSONValue layoutAudit() {
 		return self.call("layoutAudit");
 	}
 
+	/// Evaluates registered application goals against live metrics.
 	public JSONValue goals() {
 		return self.call("goals");
 	}
 
+	/// Lists MCP tool schemas exposed by the connected application.
 	public JSONValue toolsList() {
 		return self.call("tools/list");
 	}
 
+	/// Invokes an MCP tool `name` with optional JSON `arguments` on the connected application.
 	public JSONValue toolsCall(string name, JSONValue? arguments = null) {
 		Map<string, JSONValue> p = {"name": JSONValue.Text(name)};
 		if (arguments != null) {
@@ -262,6 +286,7 @@ public class DriverClient {
 		return self.call("tools/call", JSONValue.Object(p));
 	}
 
+	/// Requests clean shutdown of the connected driver and application.
 	public JSONValue quit() {
 		return self.call("quit");
 	}

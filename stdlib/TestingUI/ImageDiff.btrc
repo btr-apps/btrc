@@ -1,21 +1,51 @@
-//! PngDiff: pure-btrc visual regression diffing, SHA-256 hashing, 2x nearest-neighbor inspection crops, and filmstrip sheets.
+//! ImageDiff: pure-btrc visual regression diffing, `RgbaFrame` bridging, SHA-256 hashing, 2x inspection crops, and filmstrip sheets.
 
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
 import Library.Media.{ColorTables, Image, PixelTables, PngCodec};
 import Library.Testing.Expect;
+import Library.UI.PixelSurface;
 
-/// Validated rectangular region of interest inside an image buffer.
-public class DiffRoi {
+const i32 DIFF_MAX_CHANNEL_TOLERANCE = 255;
+const i64 DIFF_RGBA_CHANNELS = 4;
+const u8 DIFF_HIGHLIGHT_R = 255;
+const u8 DIFF_HIGHLIGHT_G = 0;
+const u8 DIFF_HIGHLIGHT_B = 200;
+const u8 DIFF_OPAQUE_A = 255;
+const i32 DIFF_DIM_DIVISOR = 3;
+const i64 FILMSTRIP_PAD_PX = 8;
+const i64 FILMSTRIP_BORDER_PX = 1;
+const i64 FILMSTRIP_LABEL_HEIGHT_PX = 12;
+const i64 FILMSTRIP_LABEL_GAP_PX = 2;
+const i64 FILMSTRIP_BAR_PAD_X = 2;
+const i64 FILMSTRIP_BAR_OFFSET_Y = 3;
+const i64 FILMSTRIP_BAR_HEIGHT_PX = 4;
+const i64 FILMSTRIP_BAR_MIN_W = 6;
+const i64 FILMSTRIP_BAR_CHAR_PX = 3;
+const u8 FILMSTRIP_BG_R = 20;
+const u8 FILMSTRIP_BG_G = 22;
+const u8 FILMSTRIP_BG_B = 26;
+const u8 FILMSTRIP_BORDER_R = 68;
+const u8 FILMSTRIP_BORDER_G = 74;
+const u8 FILMSTRIP_BORDER_B = 86;
+const u8 FILMSTRIP_LABEL_BG_R = 34;
+const u8 FILMSTRIP_LABEL_BG_G = 38;
+const u8 FILMSTRIP_LABEL_BG_B = 46;
+const u8 FILMSTRIP_BAR_R = 110;
+const u8 FILMSTRIP_BAR_G = 185;
+const u8 FILMSTRIP_BAR_B = 255;
+
+/// Validated non-empty rectangular region of interest inside an image buffer or `RgbaFrame`.
+public class ImageRegion {
 	private i64 xVal;
 	private i64 yVal;
 	private i64 wVal;
 	private i64 hVal;
 
 	/// Creates a validated non-empty region `(x, y, width, height)`.
-	public DiffRoi(i64 x, i64 y, i64 width, i64 height) {
+	public ImageRegion(i64 x, i64 y, i64 width, i64 height) {
 		if (x < 0 || y < 0 || width <= 0 || height <= 0) {
-			throw InvalidArgumentError("DiffRoi requires x >= 0, y >= 0, width > 0, height > 0");
+			throw InvalidArgumentError("ImageRegion requires x >= 0, y >= 0, width > 0, height > 0");
 		}
 		self.xVal = x;
 		self.yVal = y;
@@ -23,9 +53,14 @@ public class DiffRoi {
 		self.hVal = height;
 	}
 
-	/// Returns an ROI covering the entire dimensions of `img`.
-	public static DiffRoi full(ImageBuffer img) {
-		return DiffRoi(0, 0, img.width, img.height);
+	/// Returns an `ImageRegion` covering the entire dimensions of `img`.
+	public static ImageRegion full(ImageBuffer img) {
+		return ImageRegion(0, 0, img.width, img.height);
+	}
+
+	/// Returns an `ImageRegion` covering the entire dimensions of `frame`.
+	public static ImageRegion fullFrame(RgbaFrame frame) {
+		return ImageRegion(0, 0, frame.width, frame.height);
 	}
 
 	/// Left pixel coordinate.
@@ -51,9 +86,24 @@ public class DiffRoi {
 		i64 v = self.hVal;
 		return v >= 1 ? v : 1;
 	} }
+
+	/// Serializes this region into a `JSONValue.Object`.
+	public JSONValue toJSONValue() {
+		Map<string, JSONValue> obj = Map<string, JSONValue>();
+		obj["x"] = JSONValue.Int(self.xVal);
+		obj["y"] = JSONValue.Int(self.yVal);
+		obj["width"] = JSONValue.Int(self.wVal);
+		obj["height"] = JSONValue.Int(self.hVal);
+		return JSONValue.Object(obj);
+	}
+
+	/// Serializes this region to JSON text.
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
+	}
 }
 
-/// Immutable result of comparing two images via `PngDiff.compare`.
+/// Immutable result of comparing two images or frames via `ImageDiff`.
 public class ImageDiffResult {
 	private i64 changedPixelsVal;
 	private i64 totalPixelsVal;
@@ -108,7 +158,7 @@ public class ImageDiffResult {
 	@inline @realtime public ImageBuffer diffImage { get => self.diffImgVal; }
 
 	/// Serializes numeric diff metrics and SHA-256 hashes into a `JSONValue.Object`.
-	public JSONValue toJsonValue() {
+	public JSONValue toJSONValue() {
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
 		obj["changed_pixels"] = JSONValue.Int(self.changedPixelsVal);
 		obj["total_pixels"] = JSONValue.Int(self.totalPixelsVal);
@@ -121,21 +171,31 @@ public class ImageDiffResult {
 	}
 
 	/// Serializes diff metrics to JSON text.
-	public string toJson(bool pretty = false) {
-		return JSON.stringify(self.toJsonValue(), true, pretty ? 2 : -1);
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
-/// Pure-btrc visual verification engine over `Library.Media.{Image, PngCodec}` and `Library.Crypto.SHA256`.
-public class PngDiff {
+/// Pure-btrc visual verification engine bridging `Library.UI.PixelSurface.RgbaFrame`, `Library.Media`, and `Library.Crypto.SHA256`.
+public class ImageDiff {
 	private static ImageBuffer ensureRgba8(ImageBuffer img) {
 		return img.format == PixelFormat.RGBA8 ? img : img.toRGBA8();
 	}
 
-	private static void validateRoi(DiffRoi roi, i64 imgW, i64 imgH) {
+	private static void validateRegion(ImageRegion roi, i64 imgW, i64 imgH) {
 		if (roi.width > imgW || roi.height > imgH || roi.x > imgW - roi.width || roi.y > imgH - roi.height) {
-			throw InvalidArgumentError(f"DiffRoi ({roi.x}, {roi.y}, {roi.width}x{roi.height}) exceeds image bounds ({imgW}x{imgH})");
+			throw InvalidArgumentError(f"ImageRegion ({roi.x}, {roi.y}, {roi.width}x{roi.height}) exceeds image bounds ({imgW}x{imgH})");
 		}
+	}
+
+	/// Converts a lightweight `Library.UI.PixelSurface.RgbaFrame` into a `Library.Media.Image.ImageBuffer` (`RGBA8`, `SRGB`).
+	public static ImageBuffer rgbaFrameToImageBuffer(RgbaFrame frame) {
+		return ImageBuffer.fromRGBA8(frame.width, frame.height, frame.bytes, ColorSpace.SRGB);
+	}
+
+	/// Encodes a `Library.UI.PixelSurface.RgbaFrame` directly to a PNG byte stream via `PngCodec`.
+	public static MemoryRange<u8> encodeRgbaFramePng(RgbaFrame frame) {
+		return PngCodec.encode(ImageDiff.rgbaFrameToImageBuffer(frame));
 	}
 
 	/// Encodes `img` to a PNG byte stream via `PngCodec`.
@@ -149,18 +209,18 @@ public class PngDiff {
 	}
 
 	/// Compares `before` and `after` over `roi` (default full image) with per-channel tolerance `channelTolerance` (`0..255`).
-	public static ImageDiffResult compare(ImageBuffer before, ImageBuffer after, DiffRoi? roi = null, i32 channelTolerance = 0) {
+	public static ImageDiffResult compare(ImageBuffer before, ImageBuffer after, ImageRegion? roi = null, i32 channelTolerance = 0) {
 		if (before.width != after.width || before.height != after.height) {
 			throw InvalidArgumentError(f"image dimension mismatch: {before.width}x{before.height} vs {after.width}x{after.height}");
 		}
-		if (channelTolerance < 0 || channelTolerance > 255) {
-			throw InvalidArgumentError("channelTolerance must be in 0..255");
+		if (channelTolerance < 0 || channelTolerance > DIFF_MAX_CHANNEL_TOLERANCE) {
+			throw InvalidArgumentError(f"channelTolerance must be in 0..{DIFF_MAX_CHANNEL_TOLERANCE}");
 		}
-		DiffRoi activeRoi = roi || DiffRoi.full(before);
-		PngDiff.validateRoi(activeRoi, before.width, before.height);
+		ImageRegion activeRoi = roi || ImageRegion.full(before);
+		ImageDiff.validateRegion(activeRoi, before.width, before.height);
 
-		ImageBuffer a = PngDiff.ensureRgba8(before);
-		ImageBuffer b = PngDiff.ensureRgba8(after);
+		ImageBuffer a = ImageDiff.ensureRgba8(before);
+		ImageBuffer b = ImageDiff.ensureRgba8(after);
 		string shaBefore = SHA256.hashHex(a.bytes);
 		string shaAfter = SHA256.hashHex(b.bytes);
 
@@ -176,10 +236,10 @@ public class PngDiff {
 		i32 maxDelta = 0;
 		i64 absSum = 0;
 		for (i64 y = 0; y < h; y += 1) {
-			i64 rowBase = y * w * 4;
+			i64 rowBase = y * w * DIFF_RGBA_CHANNELS;
 			bool inRow = y >= ry0 && y < ry1;
 			for (i64 x = 0; x < w; x += 1) {
-				i64 o = rowBase + x * 4;
+				i64 o = rowBase + x * DIFF_RGBA_CHANNELS;
 				u8 br = b.bytes[o];
 				u8 bg = b.bytes[o + 1];
 				u8 bb = b.bytes[o + 2];
@@ -195,36 +255,41 @@ public class PngDiff {
 					absSum += i64(dr + dg + db + da);
 					if (pxMax > channelTolerance) {
 						changed += 1;
-						diff.bytes[o] = 255;
-						diff.bytes[o + 1] = 0;
-						diff.bytes[o + 2] = 200;
-						diff.bytes[o + 3] = 255;
+						diff.bytes[o] = DIFF_HIGHLIGHT_R;
+						diff.bytes[o + 1] = DIFF_HIGHLIGHT_G;
+						diff.bytes[o + 2] = DIFF_HIGHLIGHT_B;
+						diff.bytes[o + 3] = DIFF_OPAQUE_A;
 						continue;
 					}
 				}
-				diff.bytes[o] = u8(i32(br) / 3);
-				diff.bytes[o + 1] = u8(i32(bg) / 3);
-				diff.bytes[o + 2] = u8(i32(bb) / 3);
-				diff.bytes[o + 3] = 255;
+				diff.bytes[o] = u8(i32(br) / DIFF_DIM_DIVISOR);
+				diff.bytes[o + 1] = u8(i32(bg) / DIFF_DIM_DIVISOR);
+				diff.bytes[o + 2] = u8(i32(bb) / DIFF_DIM_DIVISOR);
+				diff.bytes[o + 3] = DIFF_OPAQUE_A;
 			}
 		}
 
 		i64 totalPx = activeRoi.width * activeRoi.height;
-		f64 mae = f64(absSum) / f64(totalPx * 4);
+		f64 mae = f64(absSum) / f64(totalPx * DIFF_RGBA_CHANNELS);
 		return ImageDiffResult(changed, totalPx, maxDelta, mae, shaBefore, shaAfter, diff);
 	}
 
-	/// Decodes two PNG byte streams and compares them via `PngDiff.compare`.
-	public static ImageDiffResult comparePng(MemoryRange<u8> beforePng, MemoryRange<u8> afterPng, DiffRoi? roi = null, i32 channelTolerance = 0) {
-		return PngDiff.compare(PngCodec.decode(beforePng), PngCodec.decode(afterPng), roi, channelTolerance);
+	/// Compares two `RgbaFrame` surfaces via `ImageDiff.compare`.
+	public static ImageDiffResult compareFrames(RgbaFrame before, RgbaFrame after, ImageRegion? roi = null, i32 channelTolerance = 0) {
+		return ImageDiff.compare(ImageDiff.rgbaFrameToImageBuffer(before), ImageDiff.rgbaFrameToImageBuffer(after), roi, channelTolerance);
+	}
+
+	/// Decodes two PNG byte streams and compares them via `ImageDiff.compare`.
+	public static ImageDiffResult comparePng(MemoryRange<u8> beforePng, MemoryRange<u8> afterPng, ImageRegion? roi = null, i32 channelTolerance = 0) {
+		return ImageDiff.compare(PngCodec.decode(beforePng), PngCodec.decode(afterPng), roi, channelTolerance);
 	}
 
 	/// Asserts that at least `minChangedFraction` of pixels changed between `before` and `after`, returning the `ImageDiffResult`.
-	public static ImageDiffResult assertVisualChange(ImageBuffer before, ImageBuffer after, f64 minChangedFraction, DiffRoi? roi = null, i32 channelTolerance = 0, string detail = "") {
+	public static ImageDiffResult assertVisualChange(ImageBuffer before, ImageBuffer after, f64 minChangedFraction, ImageRegion? roi = null, i32 channelTolerance = 0, string detail = "") {
 		if (Math.isNaN(minChangedFraction) || minChangedFraction < 0.0 || minChangedFraction > 1.0) {
 			throw InvalidArgumentError("minChangedFraction must be in 0.0..1.0");
 		}
-		ImageDiffResult res = PngDiff.compare(before, after, roi, channelTolerance);
+		ImageDiffResult res = ImageDiff.compare(before, after, roi, channelTolerance);
 		if (res.changedFraction < minChangedFraction) {
 			throw AssertionError("assertVisualChange", f"changedFraction >= {minChangedFraction}", f"{res.changedFraction} ({res.changedPixels}/{res.totalPixels} px, maxDelta={res.maxChannelDelta})", detail);
 		}
@@ -232,11 +297,11 @@ public class PngDiff {
 	}
 
 	/// Asserts that at most `maxChangedFraction` of pixels changed between `before` and `after`, returning the `ImageDiffResult`.
-	public static ImageDiffResult assertNoJump(ImageBuffer before, ImageBuffer after, f64 maxChangedFraction, DiffRoi? roi = null, i32 channelTolerance = 0, string detail = "") {
+	public static ImageDiffResult assertNoJump(ImageBuffer before, ImageBuffer after, f64 maxChangedFraction, ImageRegion? roi = null, i32 channelTolerance = 0, string detail = "") {
 		if (Math.isNaN(maxChangedFraction) || maxChangedFraction < 0.0 || maxChangedFraction > 1.0) {
 			throw InvalidArgumentError("maxChangedFraction must be in 0.0..1.0");
 		}
-		ImageDiffResult res = PngDiff.compare(before, after, roi, channelTolerance);
+		ImageDiffResult res = ImageDiff.compare(before, after, roi, channelTolerance);
 		if (res.changedFraction > maxChangedFraction) {
 			throw AssertionError("assertNoJump", f"changedFraction <= {maxChangedFraction}", f"{res.changedFraction} ({res.changedPixels}/{res.totalPixels} px, maxDelta={res.maxChannelDelta})", detail);
 		}
@@ -251,38 +316,39 @@ public class PngDiff {
 		if (w > IMAGE_MAX_DIM / 2 || h > IMAGE_MAX_DIM / 2) {
 			throw InvalidArgumentError("crop2x output dimensions exceed IMAGE_MAX_DIM");
 		}
-		ImageBuffer src = PngDiff.ensureRgba8(img);
+		ImageBuffer src = ImageDiff.ensureRgba8(img);
 		i64 outW = w * 2;
 		i64 outH = h * 2;
 		ImageBuffer out = ImageBuffer.allocateRGBA8(outW, outH, src.colorSpace);
+		i64 pairStride = DIFF_RGBA_CHANNELS * 2;
 		for (i64 sy = 0; sy < h; sy += 1) {
-			i64 srcRow = (y + sy) * src.width * 4;
-			i64 dstRow0 = (sy * 2) * outW * 4;
-			i64 dstRow1 = (sy * 2 + 1) * outW * 4;
+			i64 srcRow = (y + sy) * src.width * DIFF_RGBA_CHANNELS;
+			i64 dstRow0 = (sy * 2) * outW * DIFF_RGBA_CHANNELS;
+			i64 dstRow1 = (sy * 2 + 1) * outW * DIFF_RGBA_CHANNELS;
 			for (i64 sx = 0; sx < w; sx += 1) {
-				i64 so = srcRow + (x + sx) * 4;
+				i64 so = srcRow + (x + sx) * DIFF_RGBA_CHANNELS;
 				u8 r = src.bytes[so];
 				u8 g = src.bytes[so + 1];
 				u8 b = src.bytes[so + 2];
 				u8 a = src.bytes[so + 3];
-				i64 d0 = dstRow0 + sx * 8;
-				i64 d1 = dstRow1 + sx * 8;
+				i64 d0 = dstRow0 + sx * pairStride;
+				i64 d1 = dstRow1 + sx * pairStride;
 				out.bytes[d0] = r;
 				out.bytes[d0 + 1] = g;
 				out.bytes[d0 + 2] = b;
 				out.bytes[d0 + 3] = a;
-				out.bytes[d0 + 4] = r;
-				out.bytes[d0 + 5] = g;
-				out.bytes[d0 + 6] = b;
-				out.bytes[d0 + 7] = a;
+				out.bytes[d0 + DIFF_RGBA_CHANNELS] = r;
+				out.bytes[d0 + DIFF_RGBA_CHANNELS + 1] = g;
+				out.bytes[d0 + DIFF_RGBA_CHANNELS + 2] = b;
+				out.bytes[d0 + DIFF_RGBA_CHANNELS + 3] = a;
 				out.bytes[d1] = r;
 				out.bytes[d1 + 1] = g;
 				out.bytes[d1 + 2] = b;
 				out.bytes[d1 + 3] = a;
-				out.bytes[d1 + 4] = r;
-				out.bytes[d1 + 5] = g;
-				out.bytes[d1 + 6] = b;
-				out.bytes[d1 + 7] = a;
+				out.bytes[d1 + DIFF_RGBA_CHANNELS] = r;
+				out.bytes[d1 + DIFF_RGBA_CHANNELS + 1] = g;
+				out.bytes[d1 + DIFF_RGBA_CHANNELS + 2] = b;
+				out.bytes[d1 + DIFF_RGBA_CHANNELS + 3] = a;
 			}
 		}
 		return out;
@@ -292,9 +358,9 @@ public class PngDiff {
 		i64 xEnd = Math.min(dst.width, x0 + rw);
 		i64 yEnd = Math.min(dst.height, y0 + rh);
 		for (i64 y = Math.max(0, y0); y < yEnd; y += 1) {
-			i64 rowBase = y * dst.width * 4;
+			i64 rowBase = y * dst.width * DIFF_RGBA_CHANNELS;
 			for (i64 x = Math.max(0, x0); x < xEnd; x += 1) {
-				i64 o = rowBase + x * 4;
+				i64 o = rowBase + x * DIFF_RGBA_CHANNELS;
 				dst.bytes[o] = r;
 				dst.bytes[o + 1] = g;
 				dst.bytes[o + 2] = b;
@@ -311,9 +377,9 @@ public class PngDiff {
 		if (cols <= 0 || thumbW <= 0 || thumbH <= 0) {
 			throw InvalidArgumentError("composeFilmstrip cols, thumbW, and thumbH must be positive");
 		}
-		i64 pad = 8;
-		i64 border = 1;
-		i64 labelH = labels.isEmpty ? 0 : 12;
+		i64 pad = FILMSTRIP_PAD_PX;
+		i64 border = FILMSTRIP_BORDER_PX;
+		i64 labelH = labels.isEmpty ? 0 : FILMSTRIP_LABEL_HEIGHT_PX;
 		i64 effCols = Math.min(cols, frames.length);
 		i64 rows = (frames.length + effCols - 1) / effCols;
 		if (thumbW > IMAGE_MAX_DIM - pad * 2 || thumbH > IMAGE_MAX_DIM - pad * 2 - labelH) {
@@ -327,34 +393,32 @@ public class PngDiff {
 		i64 sheetW = pad + effCols * (cellW + pad);
 		i64 sheetH = pad + rows * (cellH + pad);
 		ImageBuffer sheet = ImageBuffer.allocateRGBA8(sheetW, sheetH, ColorSpace.SRGB);
-		PngDiff.fillRectRgba8(sheet, 0, 0, sheetW, sheetH, 20, 22, 26, 255);
+		ImageDiff.fillRectRgba8(sheet, 0, 0, sheetW, sheetH, FILMSTRIP_BG_R, FILMSTRIP_BG_G, FILMSTRIP_BG_B, DIFF_OPAQUE_A);
 
 		for (i64 idx = 0; idx < frames.length; idx += 1) {
 			i64 row = idx / effCols;
 			i64 col = idx % effCols;
 			i64 cx = pad + col * (cellW + pad);
 			i64 cy = pad + row * (cellH + pad);
-			// Crisp 1px border frame around each cell.
-			PngDiff.fillRectRgba8(sheet, cx, cy + labelH, cellW, thumbH + border * 2, 68, 74, 86, 255);
-			// Header marker strip encoding frame progress when labels are supplied.
+			ImageDiff.fillRectRgba8(sheet, cx, cy + labelH, cellW, thumbH + border * 2, FILMSTRIP_BORDER_R, FILMSTRIP_BORDER_G, FILMSTRIP_BORDER_B, DIFF_OPAQUE_A);
 			if (labelH > 0) {
-				PngDiff.fillRectRgba8(sheet, cx, cy, cellW, labelH - 2, 34, 38, 46, 255);
-				i64 maxBarW = cellW - 4;
+				ImageDiff.fillRectRgba8(sheet, cx, cy, cellW, labelH - FILMSTRIP_LABEL_GAP_PX, FILMSTRIP_LABEL_BG_R, FILMSTRIP_LABEL_BG_G, FILMSTRIP_LABEL_BG_B, DIFF_OPAQUE_A);
+				i64 maxBarW = cellW - FILMSTRIP_BAR_PAD_X * 2;
 				if (maxBarW > 0) {
 					i64 rawLen = idx < labels.length ? labels[idx].length : 0;
 					i64 cappedLen = Math.min(rawLen, maxBarW);
-					i64 minBarW = Math.min(6, maxBarW);
-					i64 barW = Math.clamp(cappedLen * 3, minBarW, maxBarW);
-					PngDiff.fillRectRgba8(sheet, cx + 2, cy + 3, barW, 4, 110, 185, 255, 255);
+					i64 minBarW = Math.min(FILMSTRIP_BAR_MIN_W, maxBarW);
+					i64 barW = Math.clamp(cappedLen * FILMSTRIP_BAR_CHAR_PX, minBarW, maxBarW);
+					ImageDiff.fillRectRgba8(sheet, cx + FILMSTRIP_BAR_PAD_X, cy + FILMSTRIP_BAR_OFFSET_Y, barW, FILMSTRIP_BAR_HEIGHT_PX, FILMSTRIP_BAR_R, FILMSTRIP_BAR_G, FILMSTRIP_BAR_B, DIFF_OPAQUE_A);
 				}
 			}
-			ImageBuffer src = PngDiff.ensureRgba8(frames[idx]);
+			ImageBuffer src = ImageDiff.ensureRgba8(frames[idx]);
 			ImageBuffer thumb = (src.width == thumbW && src.height == thumbH) ? src : src.resizeBilinear(thumbW, thumbH);
 			i64 dstX = cx + border;
 			i64 dstY = cy + labelH + border;
-			i64 rowBytes = thumbW * 4;
+			i64 rowBytes = thumbW * DIFF_RGBA_CHANNELS;
 			for (i64 y = 0; y < thumbH; y += 1) {
-				sheet.bytes.copyRange(((dstY + y) * sheetW + dstX) * 4, thumb.bytes, y * rowBytes, rowBytes);
+				sheet.bytes.copyRange(((dstY + y) * sheetW + dstX) * DIFF_RGBA_CHANNELS, thumb.bytes, y * rowBytes, rowBytes);
 			}
 		}
 		return sheet;

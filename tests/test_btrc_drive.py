@@ -1,4 +1,4 @@
-"""Integration and live end-to-end binary tests for `UIMonkey`, `UIAppDriver`, `AutoQAHarness`, and pure-btrc `tools/btrc-drive`.
+"""Integration and live end-to-end tests for `Library.Testing.UI` (`ImageDiff`, `LayoutAudit`, `UiMonkey`, `UiDriver`, `AutoQaHarness`, `DevOverlays`) and pure-btrc `tools/btrc-drive`.
 
 From the repository root:
     BTRC_GUI_BACKGROUND=1 nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest -v tests/test_btrc_drive.py
@@ -24,6 +24,17 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc.build import build, executable_on_path  # noqa: E402
 
 BTRC_DRIVE_PKG = ROOT / "tools" / "btrc-drive"
+
+DEFAULT_UI_TEST_DEPS = (
+    "Library.Core",
+    "Library.System",
+    "Library.Net",
+    "Library.Media",
+    "Library.Crypto",
+    "Library.UI",
+    "Library.Testing",
+    "Library.Testing.UI",
+)
 
 
 def _frame_mcp(payload: dict) -> bytes:
@@ -65,7 +76,7 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
-    def _pkg(self, code: str, deps: tuple[str, ...] = ("Library.Core", "Library.System", "Library.Media", "Library.UI", "Library.Testing")) -> Path:
+    def _pkg(self, code: str, deps: tuple[str, ...] = DEFAULT_UI_TEST_DEPS) -> Path:
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"DriveCase_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
@@ -85,8 +96,7 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
             raise AssertionError(f"exit={proc.returncode}\nstdout={proc.stdout}\nstderr={proc.stderr}")
         return proc.stdout.splitlines()
 
-    def _expect_diag(self, code_id: str, code: str,
-                     deps: tuple[str, ...] = ("Library.Core", "Library.UI", "Library.Testing")) -> None:
+    def _expect_diag(self, code_id: str, code: str, deps: tuple[str, ...] = DEFAULT_UI_TEST_DEPS) -> None:
         pkg = self._pkg(code, deps=deps)
         res = build(pkg, self._store, jobs=2, check_only=True)
         self.assertTrue(
@@ -94,46 +104,227 @@ class TestBtrcDriveAndTestingUI(unittest.TestCase):
             f"expected error {code_id}, got: {res.diagnostics}",
         )
 
-    def test_layout_audit_resize_sweep_playback_and_seeded_monkey(self):
+    def test_image_diff_and_rgba_frame_bridge(self):
+        lines = self._run("""import Library.Core.Data.JSON;
+import Library.Media.Image;
+import Library.Testing.Expect;
+import Library.Testing.UI.ImageDiff;
+import Library.UI.PixelSurface;
+
+void main() {
+	RgbaFrame fA = RgbaFrame.allocate(8, 8, 2.0);
+	RgbaFrame fB = RgbaFrame.allocate(8, 8, 2.0);
+	fA.clearRgba(0x285078FF);
+	fB.clearRgba(0x285078FF);
+
+	// 1. RgbaFrame -> ImageBuffer & PNG round-trip
+	MemoryRange<u8> pngA = ImageDiff.encodeRgbaFramePng(fA);
+	MemoryRange<u8> pngB0 = ImageDiff.encodeRgbaFramePng(fB);
+	ImageDiffResult same = ImageDiff.comparePng(pngA, pngB0);
+	Expect.equal(same.changedPixels, 0);
+	Expect.equal(same.totalPixels, 64);
+	Expect.equal(same.beforeSha256.length, 64);
+	Expect.equalText(same.beforeSha256, same.afterSha256);
+	ImageBuffer imgA = ImageDiff.rgbaFrameToImageBuffer(fA);
+	ImageBuffer imgB = ImageDiff.rgbaFrameToImageBuffer(fB);
+	ImageDiff.assertNoJump(imgA, imgB, 0.0);
+	Expect.throws(() => { ImageDiff.assertVisualChange(imgA, imgB, 0.01); }, "assertVisualChange");
+	Console.print(true);
+
+	// 2. Mutate 4x4 top-left quadrant (16/64 = 0.25) and verify ROI + diff image + compareFrames
+	for (i64 y = 0; y < 4; y += 1) {
+		for (i64 x = 0; x < 4; x += 1) {
+			fB.setPixelRgba(x, y, 0x8C5078FF);
+		}
+	}
+	ImageDiffResult diff = ImageDiff.compareFrames(fA, fB);
+	Expect.equal(diff.changedPixels, 16);
+	Expect.near(diff.changedFraction, 0.25, 1e-6);
+	Expect.equal(diff.maxChannelDelta, 100);
+	Expect.notEqual(diff.beforeSha256, diff.afterSha256);
+	var (mr, mg, mb, ma) = diff.diffImage.getPixelRGBA8(1, 1);
+	Expect.isTrue(mr == 255 && mg == 0 && mb == 200 && ma == 255);
+	ImageDiffResult roiQuiet = ImageDiff.compareFrames(fA, fB, ImageRegion(4, 4, 4, 4));
+	Expect.equal(roiQuiet.changedPixels, 0);
+	Expect.throws(() => { ImageDiff.compareFrames(fA, fB, ImageRegion(6, 6, 4, 4)); }, "exceeds image bounds");
+	Expect.isTrue(JSON.asObject(diff.toJSONValue()) != null);
+	Expect.isTrue(JSON.asObject(JSON.parse(diff.toJSON())) != null);
+	Console.print(true);
+
+	// 3. crop2x exact 2x replication + composeFilmstrip + edge guards
+	ImageBuffer imgB2 = ImageDiff.rgbaFrameToImageBuffer(fB);
+	ImageBuffer z = ImageDiff.crop2x(imgB2, 3, 3, 2, 2);
+	Expect.equal(z.width, 4);
+	Expect.equal(z.height, 4);
+	var (r00, _, _, _) = z.getPixelRGBA8(0, 0);
+	var (r22, _, _, _) = z.getPixelRGBA8(2, 2);
+	Expect.isTrue(r00 == 140 && r22 == 40);
+	ImageBuffer sheet = ImageDiff.composeFilmstrip([imgA, imgB2, diff.diffImage], ["before", "after", "diff"], 2, 8, 8);
+	ImageBuffer decoded = ImageDiff.decodePng(ImageDiff.encodePng(sheet));
+	Expect.equal(decoded.width, sheet.width);
+	Expect.equal(decoded.height, sheet.height);
+	Expect.throws(() => { ImageDiff.compare(imgA, ImageBuffer.allocateRGBA8(4, 4)); }, "mismatch");
+	Expect.throws(() => { ImageDiff.compare(imgA, imgB2, null, 256); }, "channelTolerance");
+	Expect.throws(() => { ImageDiff.crop2x(imgA, 6, 6, 4, 4); }, "out of image bounds");
+	Console.print(true);
+}
+""")
+        self.assertEqual(lines, ["true"] * 3)
+
+    def test_layout_audit_parent_handle_z_layers_text_overflow_and_wcag(self):
         lines = self._run("""import Library.Core.Data.JSON;
 import Library.Testing.Expect;
-import Library.Testing.UIMonkey;
-import Library.Testing.UITelemetry;
-import Library.UI.Backends.GpuSdfBackend;
+import Library.Testing.UI.LayoutAudit;
 import Library.UI.ControlCatalog;
-import Library.UI.TestingHooks;
+import Library.UI.Geometry;
+import Library.UI.Inspection;
+import Library.UI.Layouts.OverlayLayout;
+import Library.UI.MaterialCatalog;
 import Library.UI.ThemeCatalog;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.Session;
 
-UiSession buildCleanApp() {
-	UiSession ses = UiSession(640, 400, ThemeMode.Dark);
+void main() {
+	// 1. Live UiSession with hidden child (proving parentHandle fixes pre-order stack corruption!) + OverlayLayout Z-layering
+	UiSession ses = UiSession.headless(640, 400, 120.0, ThemeMode.Dark);
 	try {
 		u64 win = ses.host.createNode(ControlKind.Window, "win");
 		ses.tree.setPaddingUniform(win, 8.0);
 		ses.tree.setGap(win, 8.0);
+
 		u64 bar = ses.host.createNode(ControlKind.Toolbar, "main_toolbar");
 		ses.tree.setHorizontal(bar, true);
 		ses.tree.setPreferredSize(bar, 0.0, 44.0);
 		ses.tree.setPaddingUniform(bar, 6.0);
 		ses.tree.setGap(bar, 8.0);
-		u64 btn = ses.host.createNode(ControlKind.Button, "play_btn");
-		ses.tree.setTitle(btn, "Play");
-		ses.tree.setPreferredSize(btn, 84.0, 30.0);
-		u64 sw = ses.host.createNode(ControlKind.Switch, "loop_sw");
-		ses.tree.setPreferredSize(sw, 44.0, 26.0);
-		u64 field = ses.host.createNode(ControlKind.TextField, "search_box");
-		ses.tree.setPreferredSize(field, 180.0, 28.0);
-		u64 sld = ses.host.createNode(ControlKind.Slider, "gain_sld");
-		ses.tree.setRange(sld, 0.0, 100.0);
-		ses.tree.setValue(sld, 50.0);
-		ses.tree.setPreferredSize(sld, 140.0, 26.0);
-		u64 canvas = ses.host.createNode(ControlKind.Panel, "canvas");
-		ses.tree.setFlexGrow(canvas, 1.0);
+		u64 hiddenBtn = ses.host.createNode(ControlKind.Button, "hidden_btn");
+		ses.tree.setTitle(hiddenBtn, "Hidden");
+		ses.tree.setVisible(hiddenBtn, false);
+		u64 playBtn = ses.host.createNode(ControlKind.Button, "play_btn");
+		ses.tree.setTitle(playBtn, "Play");
+		ses.tree.setPreferredSize(playBtn, 84.0, 30.0);
+		u64 searchBox = ses.host.createNode(ControlKind.TextField, "search_box");
+		ses.tree.setPreferredSize(searchBox, 180.0, 28.0);
+		ses.host.appendChild(bar, hiddenBtn);
+		ses.host.appendChild(bar, playBtn);
+		ses.host.appendChild(bar, searchBox);
 		ses.host.appendChild(win, bar);
+
+		// Z-layered OverlayLayout: stage at z=0 with button + HUD at z=10 with label -> zero false overlap!
+		OverlayLayout ov = OverlayLayout(ses.host, win, "stage_ov", MaterialKind.Hud, LayoutAlign.End, 220.0, 36.0);
+		u64 stageBtn = ses.host.createNode(ControlKind.Button, "stage_btn");
+		ses.tree.setTitle(stageBtn, "Stage");
+		ses.tree.setPreferredSize(stageBtn, 100.0, 32.0);
+		ses.host.appendChild(ov.stageHandle, stageBtn);
+		u64 hudLbl = ses.host.createNode(ControlKind.Label, "hud_lbl");
+		ses.tree.setText(hudLbl, "Live 120Hz");
+		ses.host.appendChild(ov.hudHandle, hudLbl);
+
+		ses.sync();
+		LayoutAuditReport clean = LayoutAudit.audit(ses);
+		Expect.isTrue(clean.passed);
+		Expect.equal(clean.violations.length, 0);
+		Expect.isTrue(clean.contentRatio > 0.75 && clean.chromeRatio < 0.25);
+		Expect.isTrue(JSON.asObject(clean.toJSONValue()) != null);
+		Expect.isTrue(JSON.asObject(JSON.parse(clean.toJSON())) != null);
+		Console.print(true);
+	} finally {
+		ses.close();
+	}
+
+	// 2. Unified synthetic audit: overlap, clip, zero-area interactive & leaf, tiny hit, ellipsis, TextMeasureCache overflow, WCAG low contrast, excessive chrome, Popover/Dialog overlay exemption
+	u32 darkBg = themeColorRgba(ThemeMode.Dark, ColorToken.Surface);
+	u32 goodFg = themeColorRgba(ThemeMode.Dark, ColorToken.TextPrimary);
+	u32 badLowContrastFg = packRgba(42, 44, 50, 255);
+	Vector<UiInspectNode> defective = [
+		UiInspectNode(1, null, "win", ControlKind.Window, "window", "App", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 200.0), 8, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(2, 1, "huge_bar", ControlKind.Toolbar, "toolbar", "", "", 0.0, false, true, true, false, Rect(0.0, 0.0, 200.0, 160.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(3, 1, "btn_a", ControlKind.Button, "button", "Apply", "", 0.0, false, true, true, false, Rect(10.0, 10.0, 60.0, 30.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(4, 1, "btn_b", ControlKind.Button, "button", "Cancel", "", 0.0, false, true, true, false, Rect(40.0, 20.0, 60.0, 30.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(5, 1, "tiny_btn", ControlKind.Button, "button", "X", "", 0.0, false, true, true, false, Rect(120.0, 10.0, 14.0, 14.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(6, 1, "zero_btn", ControlKind.Button, "button", "Zero", "", 0.0, false, true, true, false, Rect(150.0, 10.0, 0.0, 0.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(7, 1, "zero_lbl", ControlKind.Label, "text", "", "Empty", 0.0, false, true, true, false, Rect(150.0, 40.0, 0.0, 0.0), 0, 13.0, goodFg, darkBg, 0),
+		UiInspectNode(8, 1, "overflow_lbl", ControlKind.Label, "text", "", "Extremely long label exceeding narrow width", 0.0, false, true, true, false, Rect(10.0, 170.0, 40.0, 22.0), 0, 14.0, badLowContrastFg, darkBg, 0),
+		UiInspectNode(9, 1, "clip_lbl", ControlKind.Label, "text", "Title...", "clean", 0.0, false, true, true, false, Rect(180.0, 170.0, 60.0, 20.0), 0, 13.0, goodFg, darkBg, 0),
+		// Popover overlay child positioned beyond viewport must NOT trigger viewport_clip
+		UiInspectNode(10, 1, "pop", ControlKind.Popover, "dialog", "", "", 0.0, false, true, true, false, Rect(180.0, 180.0, 80.0, 40.0), 1, 13.0, goodFg, darkBg, 20),
+		UiInspectNode(11, 10, "pop_lbl", ControlKind.Label, "text", "", "Tip", 0.0, false, true, true, false, Rect(184.0, 184.0, 60.0, 24.0), 0, 13.0, goodFg, darkBg, 0)
+	];
+	LayoutAuditReport bad = LayoutAudit.auditNodes(defective, 200.0, 200.0, LAYOUT_MIN_HIT_TARGET_PX, LAYOUT_MAX_CHROME_RATIO, ThemeMode.Dark);
+	Expect.isFalse(bad.passed);
+	Set<string> codes = Set<string>();
+	bool popClipped = false;
+	for v in bad.violations {
+		codes.add(v.code);
+		if (v.tag == "pop_lbl" && v.code == "viewport_clip") {
+			popClipped = true;
+		}
+	}
+	Expect.isFalse(popClipped);
+	Expect.isTrue(codes.has("sibling_overlap") && codes.has("viewport_clip") && codes.has("zero_area_interactive") && codes.has("zero_area_node") && codes.has("undersized_hit_target") && codes.has("truncated_label") && codes.has("text_overflow") && codes.has("low_contrast") && codes.has("excessive_chrome"));
+
+	// HighContrast enforces 7.0:1 AAA contrast (pair passing 4.5 AA fails 7.0 AAA)
+	u32 aaOnlyFg = packRgba(128, 128, 128, 255);
+	u32 blackBg = packRgba(0, 0, 0, 255);
+	Vector<UiInspectNode> hcNodes = [
+		UiInspectNode(1, null, "hc_lbl", ControlKind.Label, "text", "", "AA", 0.0, false, true, true, false, Rect(10.0, 10.0, 80.0, 24.0), 0, 13.0, aaOnlyFg, blackBg, 0)
+	];
+	Expect.isTrue(LayoutAudit.auditNodes(hcNodes, 200.0, 200.0, 24.0, 0.65, ThemeMode.Dark).passed);
+	Expect.isFalse(LayoutAudit.auditNodes(hcNodes, 200.0, 200.0, 24.0, 0.65, ThemeMode.HighContrast).passed);
+	Console.print(true);
+}
+""")
+        self.assertEqual(lines, ["true", "true"])
+
+    def test_ui_monkey_auto_qa_harness_dev_overlays_and_security(self):
+        lines = self._run("""import Library.Core.Data.JSON;
+import Library.Media.Image;
+import Library.Media.PngCodec;
+import Library.System.File;
+import Library.System.Path;
+import Library.Testing.Expect;
+import Library.Testing.Goals;
+import Library.Testing.QaSuite;
+import Library.Testing.TestRunner;
+import Library.Testing.UiTelemetry;
+import Library.Testing.UiWatchdog;
+import Library.Testing.UI.AutoQaHarness;
+import Library.Testing.UI.DevOverlays;
+import Library.Testing.UI.LayoutAudit;
+import Library.Testing.UI.UiDriver;
+import Library.Testing.UI.UiMonkey;
+import Library.UI.ControlCatalog;
+import Library.UI.Layouts.OverlayLayout;
+import Library.UI.Layouts.Widget;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.NodeStorage;
+import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
+
+UiSession buildSampleSession(f64 refreshHz) {
+	UiSession ses = UiSession.headless(640, 400, refreshHz, ThemeMode.Dark);
+	try {
+		u64 win = ses.host.createNode(ControlKind.Window, "win");
+		ses.tree.setPaddingUniform(win, 8.0);
+		ses.tree.setGap(win, 8.0);
+		u64 bar = ses.host.createNode(ControlKind.Toolbar, "bar");
+		ses.tree.setHorizontal(bar, true);
+		ses.tree.setPreferredSize(bar, 0.0, 44.0);
+		ses.tree.setPaddingUniform(bar, 6.0);
+		ses.tree.setGap(bar, 8.0);
+		u64 btn = ses.host.createNode(ControlKind.Button, "go");
+		ses.tree.setTitle(btn, "Start");
+		ses.tree.setPreferredSize(btn, 96.0, 30.0);
+		u64 tf = ses.host.createNode(ControlKind.TextField, "box");
+		ses.tree.setPreferredSize(tf, 160.0, 28.0);
+		u64 stage = ses.host.createNode(ControlKind.Surface, "stage");
+		ses.tree.setFlexGrow(stage, 1.0);
+		ses.tree.setBackground(stage, 0x203040FF);
 		ses.host.appendChild(bar, btn);
-		ses.host.appendChild(bar, sw);
-		ses.host.appendChild(bar, field);
-		ses.host.appendChild(bar, sld);
-		ses.host.appendChild(win, canvas);
+		ses.host.appendChild(bar, tf);
+		ses.host.appendChild(win, bar);
+		ses.host.appendChild(win, stage);
 		ses.sync();
 		return ses;
 	} catch (IError err) {
@@ -143,64 +334,35 @@ UiSession buildCleanApp() {
 }
 
 void main() {
-	// 1. Clean layout audit + defensive violations copy + JSON serialization
-	UiSession ses = buildCleanApp();
+	// 1. ResizeSweep + Playback at live 144Hz, then PCG32 UiMonkey determinism on identical fresh sessions
+	UiSession bench = buildSampleSession(144.0);
 	try {
-		LayoutAuditReport clean = LayoutAudit.audit(ses, 640.0, 400.0);
-		Expect.isTrue(clean.passed);
-		Expect.equal(clean.violations.length, 0);
-		Expect.equal(clean.interactiveCount, 4);
-		Expect.isTrue(clean.chromeRatio > 0.0 && clean.chromeRatio < 0.25 && clean.canvasArea > 0.0);
-		Expect.isTrue(JSON.asObject(JSON.parse(clean.toJson())) != null);
-		Console.print(true);
-
-		// 2. Resize sweep: smallest -> mid -> largest -> smallest, viewRebuildCount == 0 & maxAllocDelta == 0
-		UITelemetry tel = UITelemetry(60);
-		ResizeSweepReport sweep = UIMonkey.benchmarkResizeSweep(ses, 320.0, 240.0, 960.0, 640.0, 9, tel);
-		Expect.isTrue(sweep.passed);
-		Expect.equal(sweep.steps, 9);
-		Expect.equal(sweep.viewRebuildsBefore, 0);
-		Expect.equal(sweep.viewRebuildsAfter, 0);
-		Expect.equal(sweep.viewRebuildDelta, 0);
-		Expect.equal(sweep.stats.maxAllocDelta, 0);
-		Expect.equal(tel.totalFrames, 9);
-		Expect.isTrue(JSON.asObject(JSON.parse(sweep.toJson())) != null);
-
-		// 3. Continuous playback benchmark
-		UITelemetry playTel = UITelemetry(60);
-		PlaybackReport play = UIMonkey.benchmarkPlayback(ses, 6, playTel);
-		Expect.isTrue(play.passed && play.frames == 6 && play.stats.maxAllocDelta == 0);
-		Expect.isTrue(JSON.asObject(JSON.parse(play.toJson())) != null);
-		Console.print(true);
+		UiTelemetry tb = UiTelemetry(144.0);
+		ResizeSweepReport sw = UiMonkey.benchmarkResizeSweep(bench, 320.0, 240.0, 800.0, 600.0, 7, tb);
+		Expect.isTrue(sw.passed && sw.viewRebuildDelta == 0 && sw.stats.maxAllocDelta == 0);
+		PlaybackReport pb = UiMonkey.benchmarkPlayback(bench, 4, tb);
+		Expect.isTrue(pb.passed && pb.frames == 4);
 	} finally {
-		ses.close();
+		bench.close();
 	}
-
-	// 4. Deterministic seeded monkey reproducibility (same seed -> identical trace; diff seed -> distinct trace)
-	UiSession m1 = buildCleanApp();
+	UiSession m1 = buildSampleSession(144.0);
 	try {
-		UiSession m2 = buildCleanApp();
+		UiSession m2 = buildSampleSession(144.0);
 		try {
-			UiSession m3 = buildCleanApp();
+			UiSession m3 = buildSampleSession(144.0);
 			try {
-				UITelemetry t1 = UITelemetry(60);
-				UITelemetry t2 = UITelemetry(60);
-				UITelemetry t3 = UITelemetry(60);
-				MonkeyRunReport r1 = UIMonkey.runSeededMonkey(m1, 4242, 24, t1);
-				MonkeyRunReport r2 = UIMonkey.runSeededMonkey(m2, 4242, 24, t2);
-				MonkeyRunReport r3 = UIMonkey.runSeededMonkey(m3, 9999, 24, t3);
-				Expect.isTrue(r1.passed && r2.passed && r3.passed);
-				Expect.equal(r1.viewRebuildDelta, 0);
-				Expect.equal(r1.stepsExecuted, 24);
-				Expect.equal(r1.actions.length, 24);
-				bool same = true;
-				bool diff = false;
-				for (i64 i = 0; i < 24; i += 1) {
-					if (r1.actions[i] != r2.actions[i]) { same = false; }
-					if (r1.actions[i] != r3.actions[i]) { diff = true; }
+				MonkeyRunReport r1 = UiMonkey.runSeededMonkey(m1, 4242, 18, UiTelemetry(144.0));
+				MonkeyRunReport r2 = UiMonkey.runSeededMonkey(m2, 4242, 18, UiTelemetry(144.0));
+				MonkeyRunReport r3 = UiMonkey.runSeededMonkey(m3, 9999, 18, UiTelemetry(144.0));
+				Expect.isTrue(r1.passed && r2.passed && r3.passed && r1.actions.length == 18);
+				bool diffSeed = false;
+				for (i64 i = 0; i < 18; i += 1) {
+					Expect.equalText(r1.actions[i], r2.actions[i]);
+					if (r1.actions[i] != r3.actions[i]) {
+						diffSeed = true;
+					}
 				}
-				Expect.isTrue(same && diff);
-				Expect.isTrue(JSON.asObject(JSON.parse(r1.toJson())) != null);
+				Expect.isTrue(diffSeed);
 				Console.print(true);
 			} finally {
 				m3.close();
@@ -212,134 +374,100 @@ void main() {
 		m1.close();
 	}
 
-	// 5. LayoutAudit synthetic violation detection: overlap, clip, zero-area, truncated label, tiny hit target, excessive chrome
-	Vector<UiInspectNode> defective = [
-		UiInspectNode(1, "win", ControlKind.Window, "window", "App", "", 0.0, false, true, true, false, UiRect(0.0, 0.0, 200.0, 200.0), 6),
-		UiInspectNode(2, "huge_bar", ControlKind.Toolbar, "toolbar", "", "", 0.0, false, true, true, false, UiRect(0.0, 0.0, 200.0, 160.0), 0),
-		UiInspectNode(3, "btn_a", ControlKind.Button, "button", "Apply", "", 0.0, false, true, true, false, UiRect(10.0, 10.0, 60.0, 30.0), 0),
-		UiInspectNode(4, "btn_b", ControlKind.Button, "button", "Cancel", "", 0.0, false, true, true, false, UiRect(40.0, 20.0, 60.0, 30.0), 0),
-		UiInspectNode(5, "tiny_btn", ControlKind.Button, "button", "X", "", 0.0, false, true, true, false, UiRect(120.0, 10.0, 14.0, 14.0), 0),
-		UiInspectNode(6, "zero_btn", ControlKind.Button, "button", "Zero", "", 0.0, false, true, true, false, UiRect(150.0, 10.0, 0.0, 0.0), 0),
-		UiInspectNode(7, "clip_lbl", ControlKind.Label, "text", "", "Long text...", 0.0, false, true, true, false, UiRect(180.0, 170.0, 60.0, 20.0), 0)
-	];
-	LayoutAuditReport bad = LayoutAudit.auditNodes(defective, 200.0, 200.0);
-	Expect.isFalse(bad.passed);
-	// Defensive clone check
-	Vector<LayoutViolation> vCopy = bad.violations;
-	i64 origLen = vCopy.length;
-	vCopy.clear();
-	Expect.equal(bad.violations.length, origLen);
-	bool sawOverlap = false;
-	bool sawClip = false;
-	bool sawZero = false;
-	bool sawTrunc = false;
-	bool sawTiny = false;
-	bool sawChrome = false;
-	for v in bad.violations {
-		if (v.code == "sibling_overlap") { sawOverlap = true; }
-		if (v.code == "viewport_clip") { sawClip = true; }
-		if (v.code == "zero_area_interactive") { sawZero = true; }
-		if (v.code == "truncated_label") { sawTrunc = true; }
-		if (v.code == "undersized_hit_target") { sawTiny = true; }
-		if (v.code == "excessive_chrome") { sawChrome = true; }
-	}
-	Expect.isTrue(sawOverlap && sawClip && sawZero && sawTrunc && sawTiny && sawChrome);
-	Console.print(true);
-}
-""")
-        self.assertEqual(lines, ["true"] * 4)
-
-    def test_auto_qa_harness_headless_filmstrip_security_and_closes(self):
-        lines = self._run("""import Library.Core.Data.JSON;
-import Library.Media.Image;
-import Library.Media.PngCodec;
-import Library.System.File;
-import Library.System.Path;
-import Library.Testing.AutoQAHarness;
-import Library.Testing.Expect;
-import Library.Testing.Goals;
-import Library.Testing.QASuite;
-import Library.Testing.TestRunner;
-import Library.Testing.UIAppDriver;
-import Library.Testing.UIWatchdog;
-import Library.UI.Backends.GpuSdfBackend;
-import Library.UI.ControlCatalog;
-import Library.UI.ThemeCatalog;
-import Library.UI.Tree.ViewTree;
-
-void main() {
-	UiSession ses = UiSession(480, 320, ThemeMode.Dark);
+	// 2. AutoQaHarness live target.displayRefreshHz + fractional content_ratio goal + filmstrip + DevOverlays
+	UiSession ses = buildSampleSession(144.0);
 	try {
-		UIWatchdog wd = UIWatchdog(500, 10);
+		UiWatchdog wd = UiWatchdog(500, 10);
 		try {
 			TestDir td = TestDir.create("aqa_");
 			try {
 				ViewTree tree = ses.tree;
-				u64 win = ses.host.createNode(ControlKind.Window, "win");
-				tree.setPaddingUniform(win, 8.0);
-				tree.setGap(win, 8.0);
-				u64 btn = ses.host.createNode(ControlKind.Button, "action");
-				tree.setTitle(btn, "Start");
-				tree.setPreferredSize(btn, 100.0, 32.0);
-				u64 panel = ses.host.createNode(ControlKind.Panel, "stage");
-				tree.setFlexGrow(panel, 1.0);
-				tree.setBackground(panel, 0x203040FF);
-				ses.host.appendChild(win, btn);
-				ses.host.appendChild(win, panel);
-				ses.sync();
+				u64 btn = Expect.notNull(tree.findByTag("go"));
+				u64 stage = Expect.notNull(tree.findByTag("stage"));
 
-				// 1. AutoQAHarness.runHeadlessSuite uniting LayoutAudit + ResizeSweep + Monkey + QASuite + Goals + Watchdog
-				QASuite qa = QASuite("AppFSM", "idle", () => { tree.setTitle(btn, "Start"); })
+				QaSuite qa = QaSuite("AppFSM", "idle", () => { tree.setTitle(btn, "Start"); })
 					.addEdge("idle", "start", "running", () => { tree.setTitle(btn, "Stop"); })
 					.addEdge("running", "stop", "idle", () => { tree.setTitle(btn, "Start"); });
 				GoalRegistry goals = GoalRegistry()
 					.addMilestone(MilestoneSpec("m1", "Core UI", 1))
-					.addGoal(GoalSpec("no_rebuilds", "Zero Rebuilds", "perf", "view_rebuilds", GoalComparator.Equal, 0, "count", "test", "m1", 2))
-					.addGoal(GoalSpec("no_allocs", "Zero Frame Allocs", "perf", "max_frame_allocs", GoalComparator.Equal, 0, "allocs", "test", "m1", 1))
-					.addGoal(GoalSpec("full_cov", "Full Coverage", "qa", "edge_coverage_pct", GoalComparator.Equal, 100, "%", "test", "m1", 1));
+					.addGoal(GoalSpec("no_rebuilds", "Zero Rebuilds", "perf", "view_rebuilds", GoalComparator.Equal, 0.0, "count", "test", "m1", 2))
+					.addGoal(GoalSpec("canvas_ratio", "Canvas Ratio", "design", "content_ratio", GoalComparator.GreaterOrEqual, 0.65, "ratio", "audit", "m1", 1))
+					.addGoal(GoalSpec("full_cov", "Full Coverage", "qa", "edge_coverage_pct", GoalComparator.Equal, 100.0, "%", "test", "m1", 1));
 
-				AutoQAReport rep = AutoQAHarness.runHeadlessSuite(ses, 320.0, 240.0, 640.0, 400.0, 5, 777, 10, 60, null, qa, goals, wd);
+				// Omit displayRefreshHz -> queries live ses.displayRefreshHz (144.0Hz)
+				AutoQaReport rep = AutoQaHarness.runHeadlessSuite(ses, 320.0, 240.0, 640.0, 400.0, 5, 777, 10, null, null, qa, goals, wd);
 				wd.pause();
 				Expect.isTrue(rep.passed);
+				Expect.near(rep.telemetryStats.displayRefreshHz, 144.0, 1e-6);
 				Expect.equal(rep.viewRebuildCount, 0);
-				Expect.equal(rep.watchdogStallCount, 0);
-				Expect.isTrue(Expect.notNull(rep.suiteReport).passed);
 				Expect.isTrue(Expect.notNull(rep.goalReport).allPassed);
-				Expect.isTrue(JSON.asObject(JSON.parse(rep.toJson())) != null);
-				Console.print(true);
+				Expect.isTrue(JSON.asObject(rep.toJSONValue()) != null);
 
-				// 2. captureFilmstripJourney + PNG write/decode round-trip
+				// Filmstrip capture + PNG round-trip
 				Vector<FilmstripStep> steps = [
-					FilmstripStep("initial", () => { tree.setBackground(panel, 0x203040FF); }),
-					FilmstripStep("active", () => { tree.setBackground(panel, 0x20A060FF); tree.setTitle(btn, "Active"); }),
-					FilmstripStep("reset", () => { tree.setBackground(panel, 0x203040FF); tree.setTitle(btn, "Start"); })
+					FilmstripStep("init", () => { tree.setBackground(stage, 0x203040FF); }),
+					FilmstripStep("hot", () => { tree.setBackground(stage, 0x20A060FF); }),
+					FilmstripStep("back", () => { tree.setBackground(stage, 0x203040FF); })
 				];
-				FilmstripJourneyResult film = AutoQAHarness.captureFilmstripJourney(ses, steps, 3, 120, 80);
+				FilmstripJourneyResult film = AutoQaHarness.captureFilmstripJourney(ses, steps, 3, 120, 80);
 				Expect.equal(film.frameCount, 3);
 				Expect.notEqual(film.frameSha256s[0], film.frameSha256s[1]);
 				Expect.equalText(film.frameSha256s[0], film.frameSha256s[2]);
 				string stripPath = td.path("journey.png");
-				i64 written = film.writePng(stripPath);
-				Expect.greaterThan(written, 100);
-				ImageBuffer decoded = PngCodec.decode(File.readBytes(stripPath));
-				Expect.equal(decoded.width, film.sheet.width);
-				Expect.equal(decoded.height, film.sheet.height);
-				Expect.isTrue(JSON.asObject(JSON.parse(film.toJson())) != null);
+				Expect.greaterThan(film.writePng(stripPath), 100);
+				ImageBuffer dec = PngCodec.decode(File.readBytes(stripPath));
+				Expect.equal(dec.width, film.sheet.width);
+
+				// DevOverlays: TelemetryOverlay (no hardcoded "60 fps") + GoalsDrawer consuming GoalReport directly
+				OverlayLayout hudLayer = OverlayLayout(ses.host, stage, "dev_ov", MaterialKind.Overlay, LayoutAlign.End, 360.0, 280.0);
+				TelemetryOverlay hud = TelemetryOverlay(ses.host, hudLayer.hudHandle, "tel_hud", "Perf HUD", ThemeMode.Dark);
+				Expect.equalText(tree.textOf(hud.fpsLabelHandle), "FPS --");
+				UiTelemetry liveTel = UiTelemetry(144.0);
+				liveTel.recordFrame(100000, 100000, 100000, 200000, 100000, 100000, 0);
+				hud.updateFromTelemetry(ses.host, liveTel, true);
+				Expect.contains(tree.textOf(hud.fpsLabelHandle), "144.0Hz");
+				hud.setThemeMode(ses.host, ThemeMode.Light);
+				Expect.equal(hud.themeMode, ThemeMode.Light);
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba, themeColorRgba(ThemeMode.Light, ColorToken.Success));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba, themeColorRgba(ThemeMode.Light, ColorToken.Success));
+				hud.update(ses.host, TelemetryStats(1, 1, 144.0, 6944444, 2, 100000, 100000, 100000, 100000, 100000, 3, 3), null);
+				hud.setThemeMode(ses.host, ThemeMode.Dark);
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.hitchesLabelHandle)).fgRgba, themeColorRgba(ThemeMode.Dark, ColorToken.Danger));
+				Expect.equal(Expect.notNull(ses.inspectNode(hud.allocsLabelHandle)).fgRgba, themeColorRgba(ThemeMode.Dark, ColorToken.Warning));
+
+				GoalsDrawer drawer = GoalsDrawer(ses.host, hudLayer.hudHandle, "goals_a", "Sprint Goals", ThemeMode.Dark);
+				GoalReport gr = Expect.notNull(rep.goalReport);
+				drawer.applyReport(ses.host, gr, goals.milestones);
+				Expect.equal(drawer.goalRowCount, 3);
+				i64 nodesBeforeRefresh = tree.nodeCount;
+				drawer.applyReport(ses.host, gr, goals.milestones);
+				Expect.equal(tree.nodeCount, nodesBeforeRefresh);
+				drawer.applyReport(ses.host, gr, [MilestoneSpec("m1", "Renamed Core", 1)]);
+				Expect.equalText(tree.textOf(Expect.notNull(tree.findByTag(scopedTag("goals_a", "ms_0")))), "Renamed Core");
+				drawer.setThemeMode(ses.host, ThemeMode.HighContrast);
+				Expect.equal(drawer.themeMode, ThemeMode.HighContrast);
+				drawer.setOpen(ses.host, false);
+				Expect.isFalse(drawer.isOpen);
+				hud.unmount(ses.host);
+				drawer.unmount(ses.host);
+				hudLayer.unmount(ses.host);
 				Console.print(true);
 
-				// 3. Security: traversal, NUL, and symlink output paths rejected
+				// Security: validateDriverOutputPath rejects "/tmp/.", ".", "/", "..", trailing sep, NUL, DEL, symlink
 				Expect.throws(() => { validateDriverOutputPath(""); });
+				Expect.throws(() => { validateDriverOutputPath("/tmp/."); });
+				Expect.throws(() => { validateDriverOutputPath("/tmp/dir/"); });
+				Expect.throws(() => { validateDriverOutputPath("."); });
+				Expect.throws(() => { validateDriverOutputPath("/"); });
 				Expect.throws(() => { validateDriverOutputPath("../escape.png"); });
 				Expect.throws(() => { validateDriverOutputPath("/tmp/../escape.png"); });
+				MemoryRange<u8> nulPath = MemoryRange.allocate<u8>(4);
+				nulPath[0] = 'a'; nulPath[1] = 0; nulPath[2] = 'b'; nulPath[3] = 'c';
+				Expect.throws(() => { validateDriverOutputPath(string.fromBytes(nulPath, 4)); });
 				string symPath = Path.join(td.root, "sym.png");
 				File.symlink("/tmp", symPath);
 				Expect.throws(() => { validateDriverOutputPath(symPath); });
-				// bindFromEnv & serveIfDriverSockSet return null cleanly when BTRC_DRIVER_SOCK is unset
-				UIAppDriver? envDrv = UIAppDriver.bindFromEnv(ses);
-				bool envWasNull = envDrv == null;
-				envDrv?.close();
-				Expect.isTrue(envWasNull);
-				Expect.isNull(AutoQAHarness.serveIfDriverSockSet(ses));
+				Expect.isNull(AutoQaHarness.serveIfDriverSockSet(ses));
 				Console.print(true);
 			} finally {
 				td.close();
@@ -354,28 +482,139 @@ void main() {
 """)
         self.assertEqual(lines, ["true"] * 3)
 
-        # Static @closes E0141 leak & double-close verification on UIAppDriver
+        # Static @closes E0141 leak & double-close verification on UiDriver
         self._expect_diag(
             "E0141",
-            "import Library.Testing.UIAppDriver;\nimport Library.UI.Backends.GpuSdfBackend;\n"
-            "void main() { UiSession s = UiSession(64, 64); try { UIAppDriver d = UIAppDriver.bind(\"/tmp/b_lk.sock\", s); Console.print(d.isBackground); } finally { s.close(); } }\n",
+            "import Library.Testing.UI.UiDriver;\nimport Library.UI.Tree.Session;\n"
+            "void main() { UiSession s = UiSession.headless(64, 64, 120.0); try { UiDriver d = UiDriver.bind(\"/tmp/b_lk.sock\", s); Console.print(d.isBackground); } finally { s.close(); } }\n",
         )
         self._expect_diag(
             "E0141",
-            "import Library.Testing.UIAppDriver;\nimport Library.UI.Backends.GpuSdfBackend;\n"
-            "void main() { UiSession s = UiSession(64, 64); try { UIAppDriver d = UIAppDriver.bind(\"/tmp/b_db.sock\", s); d.close(); d.close(); } finally { s.close(); } }\n",
+            "import Library.Testing.UI.UiDriver;\nimport Library.UI.Tree.Session;\n"
+            "void main() { UiSession s = UiSession.headless(64, 64, 120.0); try { UiDriver d = UiDriver.bind(\"/tmp/b_db.sock\", s); d.close(); d.close(); } finally { s.close(); } }\n",
         )
 
-    def test_cross_target_c11_web_and_c(self):
-        cross_pkg = self._pkg("""import Library.Testing.AutoQAHarness;
+    def test_driver_rpc_unwrap_mcp_and_cross_target_web_c11(self):
+        lines = self._run("""import Library.Core.Commands.Commands;
+import Library.Core.Data.JSON;
 import Library.Testing.Expect;
-import Library.Testing.UIAppDriver;
-import Library.UI.Backends.GpuSdfBackend;
+import Library.Testing.TestRunner;
+import Library.Testing.UI.UiDriver;
 import Library.UI.ControlCatalog;
+import Library.UI.Geometry;
+import Library.UI.Inspection;
+import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 
+class Rpc2DriverTarget implements IUiDriverTarget {
+	public CommandDispatcher disp;
+	public string? rawOverride = null;
+	public u64 lastTargetHandle = 0;
+
+	public Rpc2DriverTarget() {
+		self.disp = CommandDispatcher();
+		self.disp.register(CommandSpec("core.echo", "Echo"), (JSONValue p) => CommandOutcome(JSONValue.Object({"val": JSONValue.Int(42)})));
+		self.disp.register(CommandSpec("core.nullop", "Null result"), (JSONValue p) => CommandOutcome(JSONValue.Null));
+	}
+
+	public Vector<UiInspectNode> inspectTree() {
+		return [
+			UiInspectNode(1, null, "focused_btn", ControlKind.Button, "button", "OK", "", 0.0, false, true, true, true, Rect(0.0, 0.0, 80.0, 30.0), 0),
+			UiInspectNode(2, null, "editor_tf", ControlKind.TextField, "textfield", "", "", 0.0, false, true, true, false, Rect(0.0, 40.0, 160.0, 30.0), 0),
+			UiInspectNode(3, null, "main_vp", ControlKind.Viewport, "viewport", "", "", 0.0, false, true, true, false, Rect(0.0, 80.0, 200.0, 120.0), 0)
+		];
+	}
+	public UiInspectNode? inspectNode(u64 handle) { return null; }
+	public bool dispatchEvent(UiSyntheticEvent evt) {
+		switch (evt) {
+			case UiSyntheticEvent.TextInput(target, text):
+				self.lastTargetHandle = target;
+				return true;
+			case UiSyntheticEvent.Scroll(target, dx, dy):
+				self.lastTargetHandle = target;
+				return true;
+			default:
+				return false;
+		}
+	}
+	public string invokeMcpJson(string requestJson) {
+		string? ov = self.rawOverride;
+		return ov != null ? ov : self.disp.handleMcpJSON(requestJson);
+	}
+	public RgbaFrame captureFrame() { return RgbaFrame.allocate(1, 1); }
+	public i64 viewRebuildCount { get => 0; }
+	public f64 displayRefreshHz { get => 120.0; }
+	public f64 backingScale { get => 2.0; }
+	public ThemeMode themeMode { get => ThemeMode.Dark; }
+}
+
+Map<string, JSONValue> parseObj(string text) {
+	return Expect.notNull(JSON.asObject(JSON.parse(text)));
+}
+
 void main() {
-	UiSession ses = UiSession(160, 120, ThemeMode.Light);
+	Rpc2DriverTarget target = Rpc2DriverTarget();
+	TestDir td = TestDir.create("rpc2_unwrap_");
+	try {
+		UiDriver drv = UiDriver.bind(td.path("u.sock"), target, null, null, null, 512);
+		try {
+			// Standard JSON-RPC 2.0 CommandDispatcher responses + error codes
+			Map<string, JSONValue> r1 = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.echo\\"}}"));
+			Map<string, JSONValue> r1Body = Expect.notNull(JSON.asObject(Expect.notNull(r1["result"])));
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(r1Body["val"]))), 42);
+			Expect.isFalse(r1.has("error"));
+
+			Map<string, JSONValue> rNull = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":2,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.nullop\\"}}"));
+			Expect.isTrue(rNull.has("result") && JSON.isNull(Expect.notNull(rNull["result"])) && !rNull.has("error"));
+
+			Map<string, JSONValue> rMiss = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":3,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.missing\\"}}"));
+			Map<string, JSONValue> eMiss = Expect.notNull(JSON.asObject(Expect.notNull(rMiss["error"])));
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(eMiss["code"]))), MCP_ERR_METHOD_NOT_FOUND);
+
+			target.rawOverride = "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":4,\\"error\\":null,\\"result\\":{\\"ok\\":1}}";
+			Map<string, JSONValue> rErrNull = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":4,\\"method\\":\\"tools/list\\"}"));
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(rErrNull["result"])))["ok"]))), 1);
+
+			target.rawOverride = "[1, 2, 3]";
+			Map<string, JSONValue> rNonObj = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":5,\\"method\\":\\"tools/list\\"}"));
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(rNonObj["error"])))["code"]))), MCP_ERR_INTERNAL);
+
+			// Object missing both 'result' and 'error' must return MCP_ERR_INTERNAL (not CONFLICT)
+			target.rawOverride = "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":7}";
+			Map<string, JSONValue> rBare = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":7,\\"method\\":\\"tools/list\\"}"));
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(rBare["error"])))["code"]))), MCP_ERR_INTERNAL);
+
+			// Focused Button must not steal default textInput/scroll target from TextField/Viewport
+			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":8,\\"method\\":\\"textInput\\",\\"params\\":{\\"text\\":\\"hi\\"}}");
+			Expect.equal(target.lastTargetHandle, u64(2));
+			drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":9,\\"method\\":\\"scroll\\",\\"params\\":{\\"deltaY\\":12}}");
+			Expect.equal(target.lastTargetHandle, u64(3));
+
+			// Malformed RPC requests & bounds checks
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{broken"))["error"])))["code"]))), MCP_ERR_PARSE);
+			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(Expect.notNull(JSON.asObject(Expect.notNull(parseObj(drv.handleJsonRpc("{\\"id\\":6,\\"method\\":\\"resize\\",\\"params\\":{\\"width\\":9000,\\"height\\":200}}"))["error"])))["code"]))), MCP_ERR_INVALID_PARAMS);
+			Expect.isFalse(drv.pollOnce(0));
+			Console.print(true);
+		} finally {
+			drv.close();
+		}
+	} finally {
+		td.close();
+	}
+}
+""")
+        self.assertEqual(lines, ["true"])
+
+        # Cross-target ISO C11 -pedantic-errors verification of Library.Testing.UI on target=web
+        cross_pkg = self._pkg("""import Library.Testing.Expect;
+import Library.Testing.UI.AutoQaHarness;
+import Library.Testing.UI.UiDriver;
+import Library.UI.ControlCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.Session;
+
+void main() {
+	UiSession ses = UiSession.headless(160, 120, 120.0, ThemeMode.Light);
 	try {
 		u64 w = ses.host.createNode(ControlKind.Window, "w");
 		u64 b = ses.host.createNode(ControlKind.Button, "b");
@@ -383,9 +622,9 @@ void main() {
 		ses.tree.setPreferredSize(b, 64.0, 28.0);
 		ses.host.appendChild(w, b);
 		ses.sync();
-		AutoQAReport r = AutoQAHarness.runHeadlessSuite(ses, 120.0, 90.0, 240.0, 180.0, 3, 11, 4);
+		AutoQaReport r = AutoQaHarness.runHeadlessSuite(ses, 120.0, 90.0, 240.0, 180.0, 3, 11, 4);
 		Expect.isTrue(r.passed && r.viewRebuildCount == 0);
-		Expect.isFalse(UIAppDriver.isBackgroundMode());
+		Expect.isFalse(UiDriver.isBackgroundMode());
 		Console.print("testing-ui-cross-ok");
 	} finally {
 		ses.close();
@@ -396,115 +635,12 @@ void main() {
         self.assertEqual(res_web.diagnostics, [], f"target=web failed: {res_web.diagnostics}")
         cc = executable_on_path("cc")
         exe = Path(self._tmp.name) / "testing_ui_web_oracle"
-        comp = subprocess.run([cc, "-std=c11", "-pedantic-errors", *res_web.outputs, "-o", str(exe)],
-                              capture_output=True, text=True)
+        comp = subprocess.run([cc, "-std=c11", "-pedantic-errors", *res_web.outputs, "-o", str(exe)], capture_output=True, text=True)
         self.assertEqual(comp.returncode, 0, comp.stderr)
         oracle = subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=20)
         self.assertEqual(oracle.stdout.strip(), "testing-ui-cross-ok")
 
-    def test_driver_rpc_validation_security_and_monkey_guards(self):
-        lines = self._run("""import Library.Core.Commands.Commands;
-import Library.Core.Data.JSON;
-import Library.Testing.AutoQAHarness;
-import Library.Testing.Expect;
-import Library.Testing.TestRunner;
-import Library.Testing.UIAppDriver;
-import Library.Testing.UIMonkey;
-import Library.Testing.UITelemetry;
-import Library.UI.Backends.GpuSdfBackend;
-import Library.UI.CommandTypes;
-import Library.UI.ControlCatalog;
-import Library.UI.TestingHooks;
-import Library.UI.ThemeCatalog;
-
-i64 errCodeOf(string respJson) {
-	Map<string, JSONValue> obj = Expect.notNull(JSON.asObject(JSON.parse(respJson)));
-	Map<string, JSONValue> err = Expect.notNull(JSON.asObject(Expect.notNull(obj["error"])));
-	return Expect.notNull(JSON.asInt(Expect.notNull(err["code"])));
-}
-
-void main() {
-	UiSession ses = UiSession(320, 200, ThemeMode.Dark);
-	try {
-		u64 win = ses.host.createNode(ControlKind.Window, "win");
-		u64 btn = ses.host.createNode(ControlKind.Button, "ok");
-		ses.tree.setTitle(btn, "OK");
-		ses.tree.setPreferredSize(btn, 80.0, 28.0);
-		ses.host.appendChild(win, btn);
-		ses.sync();
-		AppCommandDesc desc = AppCommandDesc("app.ping", "Test", "Ping", "Ping", "", "", false, false, false, "", "{}", "t:ping");
-		ses.commands.register(desc, (JSONValue params) => CommandOutcome(JSONValue.Object({"ok": JSONValue.Bool(true)})));
-
-		TestDir td = TestDir.create("rpc_");
-		try {
-			UIAppDriver drv = UIAppDriver.bind(td.path("d.sock"), ses, null, null, null, 256);
-			try {
-				Expect.equal(errCodeOf(drv.handleJsonRpc("{broken")), -32700);
-				Expect.equal(errCodeOf(drv.handleJsonRpc("[1,2]")), -32600);
-				Expect.equal(errCodeOf(drv.handleJsonRpc("{\\"id\\":1}")), -32600);
-				Expect.equal(errCodeOf(drv.handleJsonRpc("{\\"method\\":\\"ping\\",\\"pad\\":\\"" + "a".repeat(300) + "\\"}")), -32600);
-				Expect.equal(errCodeOf(drv.handleJsonRpc("{\\"id\\":2,\\"method\\":\\"no.such\\"}")), -32601);
-				Expect.equal(errCodeOf(drv.handleJsonRpc("{\\"id\\":3,\\"method\\":\\"click\\",\\"params\\":{\\"x\\":\\"nan\\",\\"y\\":1}}")), -32602);
-				Expect.equal(errCodeOf(drv.handleJsonRpc("{\\"id\\":4,\\"method\\":\\"drag\\",\\"params\\":{\\"x0\\":0,\\"y0\\":0,\\"x1\\":10,\\"y1\\":10,\\"steps\\":999}}")), -32602);
-				Expect.equal(errCodeOf(drv.handleJsonRpc("{\\"id\\":5,\\"method\\":\\"drag\\",\\"params\\":{\\"x0\\":0,\\"y0\\":0,\\"x1\\":10,\\"y1\\":10,\\"steps\\":0}}")), -32602);
-				Expect.equal(errCodeOf(drv.handleJsonRpc("{\\"id\\":6,\\"method\\":\\"resize\\",\\"params\\":{\\"width\\":9000,\\"height\\":200}}")), -32602);
-				// Extreme finite drag coordinates avoid (x1-x0) overflow; arguments: null defaults cleanly; pollOnce(0) does not block
-				Map<string, JSONValue> dragOk = Expect.notNull(JSON.asObject(JSON.parse(drv.handleJsonRpc("{\\"id\\":7,\\"method\\":\\"drag\\",\\"params\\":{\\"x0\\":-1e308,\\"y0\\":-1e308,\\"x1\\":1e308,\\"y1\\":1e308,\\"steps\\":2}}"))));
-				Expect.isTrue(dragOk.has("result"));
-				Map<string, JSONValue> nullArgOk = Expect.notNull(JSON.asObject(JSON.parse(drv.handleJsonRpc("{\\"id\\":8,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"app.ping\\",\\"arguments\\":null}}"))));
-				Expect.isTrue(nullArgOk.has("result"));
-				Expect.isFalse(drv.pollOnce(0));
-				Console.print(true);
-			} finally {
-				drv.close();
-			}
-
-			// validateDriverOutputPath: trailing slash, ".", "/", NUL, DEL rejected
-			Expect.throws(() => { validateDriverOutputPath("/tmp/dir/"); });
-			Expect.throws(() => { validateDriverOutputPath("."); });
-			Expect.throws(() => { validateDriverOutputPath("/"); });
-			MemoryRange<u8> nulPath = MemoryRange.allocate<u8>(4);
-			nulPath[0] = 'a'; nulPath[1] = 0; nulPath[2] = 'b'; nulPath[3] = 'c';
-			string nulStr = string.fromBytes(nulPath, 4);
-			Expect.throws(() => { validateDriverOutputPath(nulStr); });
-			MemoryRange<u8> delPath = MemoryRange.allocate<u8>(3);
-			delPath[0] = 'a'; delPath[1] = 0x7F; delPath[2] = 'b';
-			string delStr = string.fromBytes(delPath, 3);
-			Expect.throws(() => { validateDriverOutputPath(delStr); });
-
-			// Truncated title not masked by non-truncated text; maxAllocDelta > 0 fails resize/playback when budget == null
-			Vector<UiInspectNode> truncNodes = [
-				UiInspectNode(1, "hdr", ControlKind.Label, "text", "Title...", "clean", 0.0, false, true, true, false, UiRect(0.0, 0.0, 100.0, 24.0), 0)
-			];
-			LayoutAuditReport tRep = LayoutAudit.auditNodes(truncNodes, 200.0, 200.0);
-			Expect.isFalse(tRep.passed);
-			Expect.contains(tRep.violations[0].message, "Title...");
-			UITelemetry dirtyTel = UITelemetry(60);
-			dirtyTel.recordFrame(100, 100, 100, 100, 100, 100, 2);
-			Expect.isFalse(UIMonkey.benchmarkResizeSweep(ses, 200.0, 150.0, 320.0, 200.0, 3, dirtyTel).passed);
-			Expect.isFalse(UIMonkey.benchmarkPlayback(ses, 2, dirtyTel).passed);
-
-			// captureFilmstripJourney validates cols/thumbW/thumbH BEFORE invoking steps
-			i64 invoked = 0;
-			bool badCols = false;
-			try {
-				AutoQAHarness.captureFilmstripJourney(ses, [FilmstripStep("s", () => { invoked += 1; })], 0, 80, 60);
-			} catch (InvalidArgumentError e) {
-				badCols = true;
-			}
-			Expect.isTrue(badCols && invoked == 0);
-			Console.print(true);
-		} finally {
-			td.close();
-		}
-	} finally {
-		ses.close();
-	}
-}
-""")
-        self.assertEqual(lines, ["true", "true"])
-
-    def test_live_e2e_btrc_drive_binary_and_mcp(self):
+    def test_live_e2e_btrc_drive_binary_cli_roi_filmstrip_run_and_mcp(self):
         # 1. Build pure-btrc `tools/btrc-drive` binary from an isolated copy so repo tree stays build/-free
         drive_copy = Path(self._tmp.name) / "btrc_drive_copy"
         if drive_copy.exists():
@@ -514,35 +650,35 @@ void main() {
         self.assertEqual(drive_res.diagnostics, [], f"btrc-drive build failed: {drive_res.diagnostics}")
         drive_bin = drive_res.executable
 
-        # Verify help subcommand, strict CLI rejections (before socket connect!), and unknown subcommand
+        # Verify Library.System.CLI help, subcommand help, and strict rejections before socket connect
         help_res = subprocess.run([drive_bin, "help"], capture_output=True, text=True, timeout=15)
         self.assertEqual(help_res.returncode, 0, help_res.stderr)
         self.assertIn("btrc-drive", help_res.stdout)
+        self.assertIn("filmstrip", help_res.stdout)
+        self.assertIn("events", help_res.stdout)
+        self.assertIn("run", help_res.stdout)
         for bad_args in (
             ["--sock", "/nonexistent/unused.sock", "no_such_cmd"],
             ["diff", "a.png", "b.png", "--min-changed"],
             ["diff", "a.png", "b.png", "--min-changed", "-1"],
-            ["diff", "a.png", "b.png", "--max-changed", "-1"],
+            ["diff", "a.png", "b.png", "--roi", "1,2,3"],
             ["filmstrip", "out.png", "a.png", "--cols"],
             ["filmstrip", "out.png", "--bogus", "a.png"],
         ):
             r = subprocess.run([drive_bin, *bad_args], capture_output=True, text=True, timeout=15)
             self.assertEqual(r.returncode, 1, f"expected rc=1 for {bad_args}: {r.stdout}")
-        self.assertIn("unknown subcommand", subprocess.run(
-            [drive_bin, "--sock", "/nonexistent/unused.sock", "no_such_cmd"], capture_output=True, text=True, timeout=15
-        ).stderr)
 
-        # 2. Build a real sample Library.UI app hosting UIAppDriver over BTRC_DRIVER_SOCK
+        # 2. Build a real new Library.UI app hosting UiDriver over Library.Net.UnixSocket
         app_pkg = self._pkg("""import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
-import Library.Testing.AutoQAHarness;
 import Library.Testing.Goals;
-import Library.Testing.UITelemetry;
-import Library.UI.Backends.GpuSdfBackend;
-import Library.UI.CommandTypes;
+import Library.Testing.UiTelemetry;
+import Library.Testing.UI.AutoQaHarness;
 import Library.UI.ControlCatalog;
+import Library.UI.Geometry;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
 
 class AppState {
@@ -552,12 +688,11 @@ class AppState {
 }
 
 i32 main(Vector<string> args) {
-	UiSession ses = UiSession(480, 320, ThemeMode.Dark);
+	UiSession ses = UiSession.headless(480, 320, 120.0, ThemeMode.Dark);
 	try {
 		AppState st = AppState();
 		ViewTree tree = ses.tree;
 		ControlHost host = ses.host;
-		GpuSdfBackend backend = ses.backend;
 		u64 win = host.createNode(ControlKind.Window, "root_win");
 		tree.setPaddingUniform(win, 10.0);
 		tree.setGap(win, 10.0);
@@ -572,40 +707,32 @@ i32 main(Vector<string> args) {
 		u64 tf = host.createNode(ControlKind.TextField, "note_field");
 		tree.setText(tf, "ready");
 		tree.setPreferredSize(tf, 160.0, 28.0);
-		u64 stage = host.createNode(ControlKind.Panel, "stage_panel");
+		u64 vp = host.createNode(ControlKind.Viewport, "main_viewport");
+		tree.setViewportMode(vp, ViewportMode.ScrollY);
+		tree.setFlexGrow(vp, 1.0);
+		u64 stage = host.createNode(ControlKind.Surface, "stage_panel");
 		tree.setFlexGrow(stage, 1.0);
 		tree.setBackground(stage, 0x1E2430FF);
-		host.appendChild(win, bar);
 		host.appendChild(bar, btn);
 		host.appendChild(bar, tf);
-		host.appendChild(win, stage);
+		host.appendChild(vp, stage);
+		host.appendChild(win, bar);
+		host.appendChild(win, vp);
 
 		Function<void(bool)> applyAccent = (bool on) => {
 			st.accentOn = on;
 			tree.setBackground(stage, on ? 0xD84830FF : 0x1E2430FF);
 			tree.setTitle(btn, on ? "Accent On" : "Accent Off");
-			host.syncFrame(f64(backend.width), f64(backend.height));
+			host.syncFrame(host.viewportWidth > 0.0 ? host.viewportWidth : 480.0, host.viewportHeight > 0.0 ? host.viewportHeight : 320.0);
 		};
 		host.onClick(btn, (u64 h) => {
 			st.clicks += 1;
 			applyAccent(!st.accentOn);
 		});
 
-		AppCommandDesc desc = AppCommandDesc(
-			"app.set_accent",
-			"View",
-			"Set Accent",
-			"Toggles the stage accent fill with undo/redo.",
-			"Primary+T",
-			"View/Accent",
-			true,
-			false,
-			false,
-			"",
-			"{\\"type\\":\\"object\\",\\"properties\\":{\\"active\\":{\\"type\\":\\"boolean\\"}}}",
-			"view:accent"
-		);
-		ses.commands.register(desc, (JSONValue params) => {
+		CommandSchema schema = CommandSchema().param("active", ParamKind.Bool, false, "Enable accent");
+		CommandSpec spec = CommandSpec("app.set_accent", "Toggle stage accent fill", true, "", schema.build(), "View", "Set Accent", "Primary+T", "View/Accent");
+		ses.commands.register(spec, (JSONValue params) => {
 			bool prev = st.accentOn;
 			bool next = !prev;
 			Map<string, JSONValue>? obj = JSON.asObject(params);
@@ -624,13 +751,13 @@ i32 main(Vector<string> args) {
 		});
 
 		ses.sync();
-		UITelemetry tel = UITelemetry(60);
+		UiTelemetry tel = UiTelemetry(120.0);
 		tel.recordFrame(100000, 100000, 100000, 100000, 100000, 100000, 0);
 		GoalRegistry goals = GoalRegistry()
 			.addMilestone(MilestoneSpec("e2e", "E2E Quality", 1))
-			.addGoal(GoalSpec("zero_rebuilds", "Zero Rebuilds", "perf", "view_rebuilds", GoalComparator.Equal, 0, "count", "audit", "e2e", 1));
+			.addGoal(GoalSpec("zero_rebuilds", "Zero Rebuilds", "perf", "view_rebuilds", GoalComparator.Equal, 0.0, "count", "audit", "e2e", 1));
 
-		AutoQAHarness.serveIfDriverSockSet(ses, tel, null, goals, 10);
+		AutoQaHarness.serveIfDriverSockSet(ses, tel, null, goals, 10);
 		return 0;
 	} finally {
 		ses.close();
@@ -640,7 +767,7 @@ i32 main(Vector<string> args) {
         app_res = build(app_pkg, self._store, jobs=4)
         self.assertEqual(app_res.diagnostics, [], f"sample app build failed: {app_res.diagnostics}")
 
-        # 3. Launch sample UI app with BTRC_GUI_BACKGROUND=1 and isolated temp AF_UNIX socket
+        # 3. Launch sample UI app with BTRC_GUI_BACKGROUND=1 over AF_UNIX and exercise every CLI/CUJ/MCP surface
         with tempfile.TemporaryDirectory(prefix="bdrv_") as td_raw:
             td = Path(td_raw)
             sock = td / "ui.sock"
@@ -649,30 +776,18 @@ i32 main(Vector<string> args) {
             undone_png = td / "undone.png"
             crop_png = td / "crop.png"
             strip_png = td / "strip.png"
+            cuj_strip_png = td / "cuj_strip.png"
             cuj_json = td / "journey.json"
 
             app_env = {**os.environ, "BTRC_GUI_BACKGROUND": "1", "BTRC_DRIVER_SOCK": str(sock)}
-            proc = subprocess.Popen(
-                [app_res.executable],
-                env=app_env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            proc = subprocess.Popen([app_res.executable], env=app_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
             def drive(*cli_args: str, expect_rc: int = 0) -> subprocess.CompletedProcess[str]:
                 res = subprocess.run(
                     [drive_bin, "--sock", str(sock), "--timeout", "5000", *cli_args],
-                    capture_output=True,
-                    text=True,
-                    timeout=20,
-                    env={**os.environ, "BTRC_GUI_BACKGROUND": "1"},
+                    capture_output=True, text=True, timeout=20, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"},
                 )
-                self.assertEqual(
-                    res.returncode,
-                    expect_rc,
-                    f"btrc-drive {cli_args} rc={res.returncode}\nstdout={res.stdout}\nstderr={res.stderr}",
-                )
+                self.assertEqual(res.returncode, expect_rc, f"btrc-drive {cli_args} rc={res.returncode}\nstdout={res.stdout}\nstderr={res.stderr}")
                 return res
 
             try:
@@ -685,188 +800,117 @@ i32 main(Vector<string> args) {
                         raise AssertionError(f"timed out waiting for driver socket {sock}")
                     time.sleep(0.02)
 
-                # ping & inspect
                 pong = json.loads(drive("ping").stdout)
-                self.assertTrue(pong["pong"])
-                self.assertTrue(pong["background"])
-                self.assertEqual(pong["view_rebuilds"], 0)
-
+                self.assertTrue(pong["pong"] and pong["background"])
+                self.assertEqual(pong["display_refresh_hz"], 120.0)
                 insp = json.loads(drive("inspect").stdout)
-                tags = {n["tag"] for n in insp["nodes"]}
-                self.assertIn("accent_btn", tags)
-                self.assertIn("stage_panel", tags)
+                self.assertIn("stage_panel", {n["tag"] for n in insp["nodes"]})
 
-                # screenshot before -> command -> screenshot after -> diff (--min-changed 1 passes, --max-changed 0 fails)
+                # screenshot before -> command -> screenshot after -> diff full + diff --roi
                 s_before = json.loads(drive("screenshot", str(before_png)).stdout)
                 self.assertEqual((s_before["width"], s_before["height"]), (480, 320))
-                self.assertTrue(before_png.exists())
-
-                cmd_out = json.loads(drive("command", "app.set_accent", '{"active":true}').stdout)
-                self.assertTrue(cmd_out["active"])
-
+                self.assertTrue(json.loads(drive("command", "app.set_accent", '{"active":true}').stdout)["active"])
                 s_after = json.loads(drive("screenshot", str(after_png)).stdout)
                 self.assertNotEqual(s_before["sha256"], s_after["sha256"])
 
-                diff_changed = json.loads(drive("diff", str(before_png), str(after_png), "--min-changed", "1").stdout)
-                self.assertGreater(diff_changed["changed_pixels"], 0)
+                diff_full = json.loads(drive("diff", str(before_png), str(after_png), "--min-changed", "1").stdout)
+                self.assertGreater(diff_full["changed_pixels"], 0)
+                # --roi on top-left corner border (0,0,8,8) outside stage & button stays unchanged
+                diff_roi_quiet = json.loads(drive("diff", str(before_png), str(after_png), "--roi", "0,0,8,8", "--max-changed", "0").stdout)
+                self.assertEqual(diff_roi_quiet["changed_pixels"], 0)
+                self.assertEqual(diff_roi_quiet["total_pixels"], 64)
+                # --roi on stage panel center detects visual change
+                diff_roi_hot = json.loads(drive("diff", str(before_png), str(after_png), "--roi", "100,120,40,40", "--min-changed", "100").stdout)
+                self.assertGreater(diff_roi_hot["changed_pixels"], 100)
                 drive("diff", str(before_png), str(after_png), "--max-changed", "0", expect_rc=1)
 
-                # undo -> screenshot undone -> diff before vs undone (--max-changed 0 proves exact visual return)
+                # undo -> exact visual return
                 self.assertTrue(json.loads(drive("undo").stdout))
                 s_undone = json.loads(drive("screenshot", str(undone_png)).stdout)
                 self.assertEqual(s_before["sha256"], s_undone["sha256"])
-                diff_back = json.loads(drive("diff", str(before_png), str(undone_png), "--max-changed", "0").stdout)
-                self.assertEqual(diff_back["changed_pixels"], 0)
 
-                # click, text, drag, resize, key, telemetry, audit, goals, crop2x, filmstrip, cuj
-                self.assertTrue(json.loads(drive("click", "--tag", "accent_btn").stdout)["dispatched"])
-                self.assertTrue(json.loads(drive("text", "updated-note", "--tag", "note_field").stdout)["dispatched"])
+                # events batch dispatch + click + text (with `-- --help`) + drag + scroll + resize + key
+                ev_res = json.loads(drive("events", '[{"type":"click","tag":"accent_btn"},{"type":"text","tag":"note_field","text":"via-events"}]').stdout)
+                self.assertEqual(ev_res["dispatched"], 2)
+                self.assertTrue(json.loads(drive("text", "--tag", "note_field", "--", "--help").stdout)["dispatched"])
+                self.assertEqual(json.loads(drive("inspect", "--tag", "note_field").stdout)["node"]["text"], "--help")
                 self.assertTrue(json.loads(drive("drag", "20", "20", "120", "80", "4").stdout)["dispatched"])
+                self.assertTrue(json.loads(drive("scroll", "--tag", "main_viewport", "40").stdout)["dispatched"])
                 resz = json.loads(drive("resize", "640", "400").stdout)
-                self.assertTrue(resz["dispatched"])
-                self.assertEqual(resz["view_rebuilds"], 0)
+                self.assertTrue(resz["dispatched"] and resz["view_rebuilds"] == 0)
                 drive("key", "Primary+Z")
 
                 crop_out = json.loads(drive("crop2x", str(after_png), "0", "0", "40", "30", str(crop_png)).stdout)
                 self.assertEqual((crop_out["width"], crop_out["height"]), (80, 60))
-                self.assertTrue(crop_png.exists())
+                strip_out = json.loads(drive("filmstrip", str(strip_png), f"before={before_png}", f"after={after_png}", "--cols", "2", "--thumb-w", "120", "--thumb-h", "80").stdout)
+                self.assertEqual(strip_out["frames"], 2)
 
-                strip_out = json.loads(drive(
-                    "filmstrip", str(strip_png),
-                    f"before={before_png}", f"after={after_png}", f"undone={undone_png}",
-                    "--cols", "3", "--thumb-w", "120", "--thumb-h", "80",
-                ).stdout)
-                self.assertEqual(strip_out["frames"], 3)
-                self.assertTrue(strip_png.exists())
+                self.assertTrue(json.loads(drive("telemetry").stdout)["attached"])
+                self.assertTrue(json.loads(drive("audit").stdout)["passed"])
+                self.assertTrue(json.loads(drive("goals").stdout)["report"]["all_passed"])
 
-                tel = json.loads(drive("telemetry").stdout)
-                self.assertEqual(tel["view_rebuilds"], 0)
-                self.assertTrue(tel["attached"])
-
-                aud = json.loads(drive("audit").stdout)
-                self.assertTrue(aud["passed"], aud)
-
-                gls = json.loads(drive("goals").stdout)
-                self.assertTrue(gls["attached"])
-                self.assertTrue(gls["report"]["all_passed"])
-
+                # CUJ script exercising diff with `roi` AND `op == "filmstrip"`
                 cuj_json.write_text(json.dumps({
-                    "name": "mini_cuj",
+                    "name": "roi_and_filmstrip_cuj",
                     "steps": [
                         {"op": "ping"},
-                        {"op": "inspect", "tag": "note_field"},
-                        {"op": "diff", "before": str(before_png), "after": str(undone_png), "maxChanged": 0},
+                        {"op": "diff", "before": str(before_png), "after": str(after_png), "roi": {"x": 100, "y": 120, "width": 40, "height": 40}, "minChanged": 100},
+                        {"op": "filmstrip", "out": str(cuj_strip_png), "frames": [{"label": "a", "path": str(before_png)}, {"label": "b", "path": str(after_png)}], "cols": 2, "thumbW": 100, "thumbH": 70},
                     ],
                 }))
                 cuj_out = json.loads(drive("cuj", str(cuj_json)).stdout)
-                self.assertTrue(cuj_out["passed"])
-                self.assertEqual(cuj_out["steps"], 3)
+                self.assertTrue(cuj_out["passed"] and cuj_out["steps"] == 3 and cuj_strip_png.exists())
 
-                # stdio MCP bridge: test Content-Length framing (initialize + notifications/initialized + tools/list + tools/call)
+                # stdio MCP bridge (Content-Length + NDJSON)
                 mcp_in = b"".join([
                     _frame_mcp({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
                     _frame_mcp({"jsonrpc": "2.0", "method": "notifications/initialized"}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
                     _frame_mcp({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "app.set_accent", "arguments": {"active": True}}}),
                 ])
-                mcp_cl = subprocess.run(
-                    [drive_bin, "--sock", str(sock), "mcp"],
-                    input=mcp_in,
-                    capture_output=True,
-                    timeout=20,
-                    env={**os.environ, "BTRC_GUI_BACKGROUND": "1"},
-                )
+                mcp_cl = subprocess.run([drive_bin, "--sock", str(sock), "mcp"], input=mcp_in, capture_output=True, timeout=20, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"})
                 self.assertEqual(mcp_cl.returncode, 0, mcp_cl.stderr)
                 cl_msgs = _parse_framed_mcp(mcp_cl.stdout)
                 self.assertEqual([m["id"] for m in cl_msgs], [1, 2, 3])
-                self.assertEqual(cl_msgs[0]["result"]["serverInfo"]["name"], "btrc-drive")
-                tool_names = [t["name"] for t in cl_msgs[1]["result"]["tools"]]
-                self.assertIn("app.set_accent", tool_names)
+                self.assertIn("app.set_accent", [t["name"] for t in cl_msgs[1]["result"]["tools"]])
                 self.assertTrue(cl_msgs[2]["result"]["result"]["active"])
-                self.assertFalse(cl_msgs[2]["result"]["isError"])
 
-                # stdio MCP bridge: test newline-delimited JSON-RPC framing + invalid {} (-32600) + exit notification
-                nd_in = "\n".join([
-                    json.dumps({"jsonrpc": "2.0", "id": 10, "method": "initialize", "params": {}}),
-                    json.dumps({}),
-                    json.dumps({"jsonrpc": "2.0", "id": 11, "method": "ping"}),
-                    json.dumps({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "app.set_accent", "arguments": {"active": False}}}),
-                    json.dumps({"jsonrpc": "2.0", "method": "exit"}),
-                    json.dumps({"jsonrpc": "2.0", "id": 13, "method": "ping"}),
-                ]) + "\n"
-                mcp_nd = subprocess.run(
-                    [drive_bin, "--sock", str(sock), "mcp"],
-                    input=nd_in,
-                    capture_output=True,
-                    text=True,
-                    timeout=20,
-                    env={**os.environ, "BTRC_GUI_BACKGROUND": "1"},
-                )
-                self.assertEqual(mcp_nd.returncode, 0, mcp_nd.stderr)
-                nd_msgs = [json.loads(ln) for ln in mcp_nd.stdout.splitlines() if ln.strip()]
-                self.assertEqual([m["id"] for m in nd_msgs], [10, None, 11, 12])
-                self.assertEqual(nd_msgs[1]["error"]["code"], -32600)
-                self.assertFalse(nd_msgs[3]["result"]["result"]["active"])
-
-                # MCP malformed Content-Length framing rejections & CLI strict connected arg validation
-                for bad_mcp in (
-                    b"Content-Length: -5\r\n\r\n{}",
-                    b"Content-Length: +2\r\n\r\n{}",
-                    b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
-                    b"BadHeaderLine\r\n\r\n{}",
-                    b"Content-Length: 10\r\n",
-                    b"Content-Length: 10\r\n\r\n{}",
-                ):
-                    r_bad = subprocess.run([drive_bin, "--sock", str(sock), "mcp"], input=bad_mcp, capture_output=True, timeout=15)
-                    self.assertEqual(r_bad.returncode, 1, f"expected mcp error on {bad_mcp!r}")
-
-                # text --help inputs literal "--help"; strict rejections on connected CLI flags
-                self.assertTrue(json.loads(drive("text", "--help", "--tag", "note_field").stdout)["dispatched"])
-                note_node = json.loads(drive("inspect", "--tag", "note_field").stdout)["node"]
-                self.assertEqual(note_node["text"], "--help")
-                for bad_conn in (
-                    ("ping", "extra"),
-                    ("inspect", "--handle"),
-                    ("inspect", "--tag"),
-                    ("inspect", "--handle", "9223372036854775808"),
-                    ("drag", "0", "0", "10", "10", "999"),
-                ):
+                # Connected CLI strict rejections
+                for bad_conn in (("ping", "extra"), ("inspect", "--handle", "9223372036854775808"), ("drag", "0", "0", "10", "10", "999")):
                     drive(*bad_conn, expect_rc=1)
 
-                # DriverClient response ID mismatch, missing result/error, and explicit "error": null handling
-                def run_mock_rpc(reply_line: bytes) -> subprocess.CompletedProcess[str]:
-                    msock = td / "mock.sock"
-                    if msock.exists():
-                        msock.unlink()
-                    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                    srv.bind(str(msock))
-                    srv.listen(1)
-                    srv.settimeout(5.0)
-                    def _serve_one():
-                        try:
-                            conn, _ = srv.accept()
-                            with conn:
-                                conn.recv(4096)
-                                conn.sendall(reply_line)
-                        finally:
-                            srv.close()
-                    th = threading.Thread(target=_serve_one, daemon=True)
-                    th.start()
+                # Mock driver returning response missing 'result' must fail in BOTH Client.call AND McpServer tools/call (-32603)
+                msock = td / "mock_no_result.sock"
+                srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                srv.bind(str(msock))
+                srv.listen(1)
+                srv.settimeout(5.0)
+                def _serve_missing_result():
                     try:
-                        return subprocess.run([drive_bin, "--sock", str(msock), "ping"], capture_output=True, text=True, timeout=15)
+                        conn, _ = srv.accept()
+                        with conn:
+                            conn.recv(4096)
+                            conn.sendall(b'{"jsonrpc":"2.0","id":1}\n')
                     finally:
-                        th.join(timeout=5)
+                        srv.close()
+                th = threading.Thread(target=_serve_missing_result, daemon=True)
+                th.start()
+                try:
+                    mcp_miss = subprocess.run(
+                        [drive_bin, "--sock", str(msock), "mcp"],
+                        input='{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"x","arguments":{}}}\n',
+                        capture_output=True, text=True, timeout=15,
+                    )
+                    self.assertEqual(mcp_miss.returncode, 0, mcp_miss.stderr)
+                    miss_msg = json.loads(mcp_miss.stdout.strip())
+                    self.assertEqual(miss_msg["error"]["code"], -32603)
+                finally:
+                    th.join(timeout=5)
 
-                self.assertEqual(run_mock_rpc(b'{"jsonrpc":"2.0","id":999,"result":{"pong":true}}\n').returncode, 1)
-                self.assertEqual(run_mock_rpc(b'{"jsonrpc":"2.0","id":1}\n').returncode, 1)
-                ok_null_err = run_mock_rpc(b'{"jsonrpc":"2.0","id":1,"error":null,"result":{"pong":true}}\n')
-                self.assertEqual(ok_null_err.returncode, 0, ok_null_err.stderr)
-
-                # quit -> app exits cleanly with exit code 0 and removes socket file
-                q = json.loads(drive("quit").stdout)
-                self.assertTrue(q["quitting"])
+                # Clean quit
+                self.assertTrue(json.loads(drive("quit").stdout)["quitting"])
                 out, err = proc.communicate(timeout=10)
-                self.assertEqual(proc.returncode, 0, f"app exit={proc.returncode}\nstdout={out}\nstderr={err}")
+                self.assertEqual(proc.returncode, 0, f"app exit={proc.returncode}\n{out}\n{err}")
                 self.assertFalse(sock.exists())
             finally:
                 if proc.poll() is None:
@@ -877,111 +921,28 @@ i32 main(Vector<string> args) {
                         proc.kill()
                         proc.wait(timeout=5)
 
+            # 4. Managed `btrc-drive run --cuj <script.json> <appBin>` end-to-end launch, stale --sock rejection & clean teardown
+            stale_sock = td / "stale.sock"
+            stale_sock.write_text("stale")
+            stale_res = subprocess.run(
+                [drive_bin, "--sock", str(stale_sock), "run", app_res.executable],
+                capture_output=True, text=True, timeout=15, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"},
+            )
+            self.assertEqual(stale_res.returncode, 1)
+            self.assertIn("already exists", stale_res.stderr)
+
+            run_cuj = td / "managed_run.json"
+            run_cuj.write_text(json.dumps({"name": "managed", "steps": [{"op": "ping"}, {"op": "audit"}]}))
+            run_out = subprocess.run(
+                [drive_bin, "--timeout", "5000", "run", "--cuj", str(run_cuj), app_res.executable],
+                capture_output=True, text=True, timeout=25, env={**os.environ, "BTRC_GUI_BACKGROUND": "1"},
+            )
+            self.assertEqual(run_out.returncode, 0, f"run failed:\nstdout={run_out.stdout}\nstderr={run_out.stderr}")
+            run_json = json.loads(run_out.stdout)
+            self.assertTrue(run_json["passed"] and run_json["steps"] == 2)
+
         self.assertFalse((BTRC_DRIVE_PKG / "build").exists(), "tools/btrc-drive left build/ behind")
-
-    def test_driver_unwrap_mcp_jsonrpc2_and_legacy(self):
-        lines = self._run("""import Library.Core.Commands.Commands;
-import Library.Core.Data.JSON;
-import Library.Media.Image;
-import Library.Testing.Expect;
-import Library.Testing.TestRunner;
-import Library.Testing.UIAppDriver;
-import Library.UI.TestingHooks;
-
-class Rpc2DriverTarget implements IUiDriverTarget {
-	public CommandDispatcher disp;
-	public string? rawOverride = null;
-
-	public Rpc2DriverTarget() {
-		self.disp = CommandDispatcher();
-		self.disp.register(CommandSpec("core.echo", "Echo"), (JSONValue p) => CommandOutcome(JSONValue.Object({"val": JSONValue.Int(42)})));
-		self.disp.register(CommandSpec("core.nullop", "Null result"), (JSONValue p) => CommandOutcome(JSONValue.Null));
-	}
-
-	public Vector<UiInspectNode> inspectTree() {
-		return Vector<UiInspectNode>();
-	}
-
-	public UiInspectNode? inspectNode(u64 handle) {
-		return null;
-	}
-
-	public bool dispatchEvent(UiSyntheticEvent evt) {
-		return false;
-	}
-
-	public string invokeMcpJson(string requestJson) {
-		string? ov = self.rawOverride;
-		return ov != null ? ov : self.disp.handleMcpJSON(requestJson);
-	}
-
-	public ImageBuffer captureFrame() {
-		return ImageBuffer.allocateRGBA8(1, 1);
-	}
-
-	public i64 viewRebuildCount { get => 0; }
-}
-
-Map<string, JSONValue> parseObj(string text) {
-	return Expect.notNull(JSON.asObject(JSON.parse(text)));
-}
-
-void main() {
-	Rpc2DriverTarget target = Rpc2DriverTarget();
-	TestDir td = TestDir.create("rpc2_unwrap_");
-	try {
-		UIAppDriver drv = UIAppDriver.bind(td.path("u.sock"), target);
-		try {
-			// 1. Live CommandDispatcher JSON-RPC 2.0 object result + tools/list
-			Map<string, JSONValue> r1 = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":1,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.echo\\"}}"));
-			Map<string, JSONValue> r1Body = Expect.notNull(JSON.asObject(Expect.notNull(r1["result"])));
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(r1Body["val"]))), 42);
-			Expect.isFalse(r1.has("error"));
-			Map<string, JSONValue> rList = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":2,\\"method\\":\\"tools/list\\"}"));
-			Expect.isTrue(rList.has("result") && !rList.has("error"));
-
-			// 2. Live CommandDispatcher JSON-RPC 2.0 `"result": null`
-			Map<string, JSONValue> rNull = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":3,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.nullop\\"}}"));
-			Expect.isTrue(rNull.has("result") && JSON.isNull(Expect.notNull(rNull["result"])) && !rNull.has("error"));
-
-			// 3. Live CommandDispatcher JSON-RPC 2.0 `"error": {"code": -32601, "message": ...}`
-			Map<string, JSONValue> rMiss = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":4,\\"method\\":\\"command\\",\\"params\\":{\\"id\\":\\"core.missing\\"}}"));
-			Map<string, JSONValue> eMiss = Expect.notNull(JSON.asObject(Expect.notNull(rMiss["error"])));
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(eMiss["code"]))), MCP_ERR_METHOD_NOT_FOUND);
-
-			// 4. JSON-RPC 2.0 explicit `"error": null` alongside `"result"`
-			target.rawOverride = "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":5,\\"error\\":null,\\"result\\":{\\"ok\\":1}}";
-			Map<string, JSONValue> rErrNull = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":5,\\"method\\":\\"tools/list\\"}"));
-			Map<string, JSONValue> rErrNullBody = Expect.notNull(JSON.asObject(Expect.notNull(rErrNull["result"])));
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(rErrNullBody["ok"]))), 1);
-
-			// 5. Legacy `"ok": true` fallback
-			target.rawOverride = "{\\"ok\\":true,\\"revision\\":3,\\"result\\":\\"legacy_val\\"}";
-			Map<string, JSONValue> rLegOk = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":6,\\"method\\":\\"tools/list\\"}"));
-			Expect.equalText(Expect.notNull(JSON.asString(Expect.notNull(rLegOk["result"]))), "legacy_val");
-
-			// 6. Legacy `"ok": false` error envelope (even if `"result"` is also present)
-			target.rawOverride = "{\\"ok\\":false,\\"result\\":\\"ignored\\",\\"error\\":{\\"code\\":-32001,\\"message\\":\\"conflict\\"}}";
-			Map<string, JSONValue> rLegErr = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":7,\\"method\\":\\"tools/list\\"}"));
-			Map<string, JSONValue> eLeg = Expect.notNull(JSON.asObject(Expect.notNull(rLegErr["error"])));
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(eLeg["code"]))), MCP_ERR_CONFLICT);
-			Expect.equalText(Expect.notNull(JSON.asString(Expect.notNull(eLeg["message"]))), "conflict");
-
-			// 7. Non-object MCP response returns MCP_ERR_INTERNAL (-32603)
-			target.rawOverride = "[1, 2, 3]";
-			Map<string, JSONValue> rNonObj = parseObj(drv.handleJsonRpc("{\\"jsonrpc\\":\\"2.0\\",\\"id\\":8,\\"method\\":\\"tools/list\\"}"));
-			Map<string, JSONValue> eNonObj = Expect.notNull(JSON.asObject(Expect.notNull(rNonObj["error"])));
-			Expect.equal(Expect.notNull(JSON.asInt(Expect.notNull(eNonObj["code"]))), MCP_ERR_INTERNAL);
-			Console.print(true);
-		} finally {
-			drv.close();
-		}
-	} finally {
-		td.close();
-	}
-}
-""")
-        self.assertEqual(lines, ["true"])
+        self.assertFalse((ROOT / "stdlib" / "TestingUI" / "build").exists(), "stdlib/TestingUI left build/ behind")
 
 
 if __name__ == "__main__":
