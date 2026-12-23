@@ -1,0 +1,905 @@
+//! JpegCodec: pure-btrc ISO/IEC 10918-1 Baseline DCT (`SOF0`) JPEG encoder and decoder.
+
+import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Media.{ColorTables, Image, JpegDct, PixelTables};
+
+const u8 JPEG_MARKER_PREFIX = 0xFF;
+const u8 JPEG_SOI = 0xD8;
+const u8 JPEG_EOI = 0xD9;
+const u8 JPEG_SOF0 = 0xC0;
+const u8 JPEG_DHT = 0xC4;
+const u8 JPEG_DQT = 0xDB;
+const u8 JPEG_DRI = 0xDD;
+const u8 JPEG_SOS = 0xDA;
+const u8 JPEG_APP0 = 0xE0;
+const u8 JPEG_APP15 = 0xEF;
+const u8 JPEG_COM = 0xFE;
+const u8 JPEG_RST0 = 0xD0;
+const u8 JPEG_RST7 = 0xD7;
+const u8 JPEG_TEM = 0x01;
+const u8 JPEG_AC_EOB = 0x00;
+const u8 JPEG_AC_ZRL = 0xF0;
+
+const i64 JPEG_MIN_QUALITY = 1;
+const i64 JPEG_MAX_QUALITY = 100;
+const i64 JPEG_MAX_DIM = 65535;
+const i64 JPEG_MAX_TABLE_SLOTS = 4;
+const i64 JPEG_MAX_MCU_BLOCKS = 10;
+const i64 JPEG_MAX_SAMPLING_FACTOR = 4;
+const i64 JPEG_SOF_BASELINE_PRECISION = 8;
+const i64 JPEG_MAX_INITIAL_OUT_BYTES = 4194304;
+const i64 JPEG_INITIAL_HEADER_BYTES = 1024;
+const i32 JPEG_BASELINE_DC_MIN = -1024;
+const i32 JPEG_BASELINE_DC_MAX = 1023;
+const i32 JPEG_BASELINE_AC_MIN = -1023;
+const i32 JPEG_BASELINE_AC_MAX = 1023;
+const i32 JPEG_BASELINE_DC_DIFF_MIN = -2047;
+const i32 JPEG_BASELINE_DC_DIFF_MAX = 2047;
+const i32 JPEG_MAX_DC_CAT = 11;
+const i32 JPEG_MAX_AC_CAT = 10;
+const i64 JPEG_ZRL_RUN = 16;
+const u8 JPEG_SPECTRAL_END = 63;
+const u8 JPEG_RST_MASK = 7;
+const u8 JPEG_ALPHA_OPAQUE = 255;
+
+/// MSB-first JPEG entropy bit writer with automatic `0xFF -> 0xFF 0x00` byte stuffing.
+class JpegBitWriter {
+	ByteBuffer out;
+	u32 bitBuf = 0;
+	i32 bitCount = 0;
+
+	JpegBitWriter(ByteBuffer out) {
+		self.out = out;
+	}
+
+	private void emitByteStuffed(u8 b) {
+		self.out.writeU8(b);
+		if (b == JPEG_MARKER_PREFIX) {
+			self.out.writeU8(0x00);
+		}
+	}
+
+	void writeBits(u32 bits, i32 count) {
+		if (count <= 0) {
+			return;
+		}
+		u32 mask = count == 32 ? u32(0xFFFFFFFF) : ((u32(1) << u32(count)) - 1);
+		self.bitBuf = (self.bitBuf << u32(count)) | (bits & mask);
+		self.bitCount += count;
+		while (self.bitCount >= 8) {
+			self.bitCount -= 8;
+			u8 byteOut = u8((self.bitBuf >> u32(self.bitCount)) & 0xFF);
+			self.emitByteStuffed(byteOut);
+		}
+		if (self.bitCount == 0) {
+			self.bitBuf = 0;
+		} else {
+			self.bitBuf = self.bitBuf & ((u32(1) << u32(self.bitCount)) - 1);
+		}
+	}
+
+	void flush() {
+		if (self.bitCount > 0) {
+			i32 pad = 8 - self.bitCount;
+			u32 padBits = (u32(1) << u32(pad)) - 1;
+			self.writeBits(padBits, pad);
+		}
+	}
+}
+
+/// MSB-first JPEG entropy bit reader handling `0xFF 0x00` unstuffing, fill bytes, and `RSTm` markers.
+class JpegBitReader {
+	MemoryRange<u8> data;
+	i64 pos;
+	u32 bitBuf = 0;
+	i32 bitCount = 0;
+	u8 pendingMarker = 0;
+
+	JpegBitReader(MemoryRange<u8> data, i64 startPos) {
+		self.data = data;
+		self.pos = startPos;
+	}
+
+	private void fillUpTo(i32 needed) {
+		while (self.bitCount < needed && self.pendingMarker == 0 && self.pos < self.data.length) {
+			u8 b = self.data[self.pos];
+			self.pos += 1;
+			if (b == JPEG_MARKER_PREFIX) {
+				while (self.pos < self.data.length && self.data[self.pos] == JPEG_MARKER_PREFIX) {
+					self.pos += 1;
+				}
+				if (self.pos >= self.data.length) {
+					throw FormatError("JPEG: truncated marker inside entropy stream");
+				}
+				u8 next = self.data[self.pos];
+				self.pos += 1;
+				if (next != 0x00) {
+					self.pendingMarker = next;
+					return;
+				}
+			}
+			self.bitBuf = (self.bitBuf << 8) | u32(b);
+			self.bitCount += 8;
+		}
+	}
+
+	i32 decodeSymbol(JpegHuffDecTable tbl) {
+		self.fillUpTo(16);
+		if (self.bitCount == 0) {
+			throw FormatError("JPEG: unexpected end of entropy stream");
+		}
+		if (self.bitCount >= JPEG_FAST_HUFF_BITS) {
+			i64 peek8 = i64((self.bitBuf >> u32(self.bitCount - JPEG_FAST_HUFF_BITS)) & 0xFF);
+			i32 flen = tbl.fastLen[peek8];
+			if (flen > 0) {
+				self.bitCount -= flen;
+				return tbl.fastSym[peek8];
+			}
+		}
+		i32 code = 0;
+		for (i64 bitLen = 1; bitLen <= JPEG_MAX_HUFF_BITS; bitLen += 1) {
+			if (self.bitCount == 0) {
+				self.fillUpTo(1);
+			}
+			if (self.bitCount == 0) {
+				throw FormatError("JPEG: truncated Huffman code in entropy stream");
+			}
+			self.bitCount -= 1;
+			code = (code << 1) | i32((self.bitBuf >> u32(self.bitCount)) & 1);
+			i32 maxC = tbl.maxCode[bitLen];
+			if (maxC >= 0 && code >= tbl.minCode[bitLen] && code <= maxC) {
+				i64 idx = i64(tbl.valPtr[bitLen] + (code - tbl.minCode[bitLen]));
+				if (idx < 0 || idx >= tbl.symbols.length) {
+					throw FormatError("JPEG: Huffman table index out of bounds");
+				}
+				return i32(tbl.symbols[idx]);
+			}
+		}
+		throw FormatError("JPEG: invalid Huffman code in entropy stream");
+	}
+
+	i32 readBits(i32 count) {
+		if (count == 0) {
+			return 0;
+		}
+		self.fillUpTo(count);
+		if (self.bitCount < count) {
+			throw FormatError("JPEG: truncated coefficient magnitude bits");
+		}
+		self.bitCount -= count;
+		u32 mask = (u32(1) << u32(count)) - 1;
+		return i32((self.bitBuf >> u32(self.bitCount)) & mask);
+	}
+
+	void consumeRestartMarker(u8 expectedRst) {
+		self.bitBuf = 0;
+		self.bitCount = 0;
+		u8 marker = self.pendingMarker;
+		self.pendingMarker = 0;
+		if (marker == 0) {
+			if (self.pos >= self.data.length || self.data[self.pos] != JPEG_MARKER_PREFIX) {
+				throw FormatError("JPEG: expected restart marker");
+			}
+			while (self.pos < self.data.length && self.data[self.pos] == JPEG_MARKER_PREFIX) {
+				self.pos += 1;
+			}
+			if (self.pos >= self.data.length) {
+				throw FormatError("JPEG: truncated restart marker");
+			}
+			marker = self.data[self.pos];
+			self.pos += 1;
+		}
+		if (marker != expectedRst) {
+			throw FormatError("JPEG: mismatched restart marker sequence");
+		}
+	}
+}
+
+/// SOF0 + SOS component descriptor for baseline decoding.
+class JpegComponent {
+	u8 id;
+	i32 hSamp;
+	i32 vSamp;
+	i32 quantId;
+	i32 dcTableId = 0;
+	i32 acTableId = 0;
+	i64 dcPred = 0;
+
+	JpegComponent(u8 id, i32 hSamp, i32 vSamp, i32 quantId) {
+		self.id = id;
+		self.hSamp = hSamp;
+		self.vSamp = vSamp;
+		self.quantId = quantId;
+	}
+}
+
+/// Pure-btrc ISO/IEC 10918-1 Baseline DCT (`SOF0`) JPEG encoder and decoder.
+public class JpegCodec {
+	private static void writeMarker(ByteBuffer out, u8 code) {
+		out.writeU8(JPEG_MARKER_PREFIX);
+		out.writeU8(code);
+	}
+
+	private static void writeApp0Jfif(ByteBuffer out) {
+		JpegCodec.writeMarker(out, JPEG_APP0);
+		out.writeU16BE(16);
+		out.writeU8(0x4A); // 'J'
+		out.writeU8(0x46); // 'F'
+		out.writeU8(0x49); // 'I'
+		out.writeU8(0x46); // 'F'
+		out.writeU8(0x00);
+		out.writeU8(1); // JFIF major version 1
+		out.writeU8(1); // JFIF minor version 1
+		out.writeU8(0); // aspect ratio units
+		out.writeU16BE(1); // X density
+		out.writeU16BE(1); // Y density
+		out.writeU8(0); // thumbnail width
+		out.writeU8(0); // thumbnail height
+	}
+
+	private static void writeDqt(ByteBuffer out, u8 tableId, MemoryRange<i32> quantNat, MemoryRange<i32> zz) {
+		JpegCodec.writeMarker(out, JPEG_DQT);
+		out.writeU16BE(u16(2 + 1 + JPEG_BLOCK_SIZE));
+		out.writeU8(tableId);
+		for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
+			out.writeU8(u8(quantNat[i64(zz[i])]));
+		}
+	}
+
+	private static void writeDht(ByteBuffer out, u8 tableClass, u8 tableId, MemoryRange<u8> bits, MemoryRange<u8> vals) {
+		JpegCodec.writeMarker(out, JPEG_DHT);
+		out.writeU16BE(u16(2 + 1 + JPEG_MAX_HUFF_BITS + vals.length));
+		out.writeU8(u8((tableClass << 4) | tableId));
+		out.writeBytes(bits);
+		out.writeBytes(vals);
+	}
+
+	private static i32 encodeBlock(JpegBitWriter bw, JpegDctKernel dct, MemoryRange<f64> spatial, MemoryRange<f64> tmp, MemoryRange<f64> freq, MemoryRange<i32> qzz, MemoryRange<i32> quantNat, MemoryRange<i32> zz, JpegHuffEncTable dcHuff, JpegHuffEncTable acHuff, i32 prevDc) {
+		dct.forward(spatial, tmp, freq);
+		for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
+			i64 natIdx = i64(zz[i]);
+			i64 rounded = i64(Math.round(freq[natIdx] / f64(quantNat[natIdx])));
+			if (i == 0) {
+				qzz[0] = i32(Math.clamp(rounded, i64(JPEG_BASELINE_DC_MIN), i64(JPEG_BASELINE_DC_MAX)));
+			} else {
+				qzz[i] = i32(Math.clamp(rounded, i64(JPEG_BASELINE_AC_MIN), i64(JPEG_BASELINE_AC_MAX)));
+			}
+		}
+
+		i32 dc = qzz[0];
+		i32 diff = i32(Math.clamp(i64(dc) - i64(prevDc), i64(JPEG_BASELINE_DC_DIFF_MIN), i64(JPEG_BASELINE_DC_DIFF_MAX)));
+		i32 dcCat = jpegCategory(diff);
+		bw.writeBits(dcHuff.codes[i64(dcCat)], dcHuff.lengths[i64(dcCat)]);
+		if (dcCat > 0) {
+			i32 encodedDiff = diff < 0 ? (diff + (1 << dcCat) - 1) : diff;
+			bw.writeBits(u32(encodedDiff), dcCat);
+		}
+
+		i32 zeroRun = 0;
+		for (i64 k = 1; k < JPEG_BLOCK_SIZE; k += 1) {
+			i32 ac = qzz[k];
+			if (ac == 0) {
+				zeroRun += 1;
+				continue;
+			}
+			while (zeroRun >= i32(JPEG_ZRL_RUN)) {
+				bw.writeBits(acHuff.codes[i64(JPEG_AC_ZRL)], acHuff.lengths[i64(JPEG_AC_ZRL)]);
+				zeroRun -= i32(JPEG_ZRL_RUN);
+			}
+			i32 acCat = jpegCategory(ac);
+			i64 rs = i64((zeroRun << 4) | acCat);
+			bw.writeBits(acHuff.codes[rs], acHuff.lengths[rs]);
+			i32 encodedAc = ac < 0 ? (ac + (1 << acCat) - 1) : ac;
+			bw.writeBits(u32(encodedAc), acCat);
+			zeroRun = 0;
+		}
+		if (zeroRun > 0) {
+			bw.writeBits(acHuff.codes[i64(JPEG_AC_EOB)], acHuff.lengths[i64(JPEG_AC_EOB)]);
+		}
+		return dc;
+	}
+
+	/// Encodes `img` into an ISO/IEC 10918-1 Baseline DCT (`SOF0`) JFIF byte stream (`quality` in `1..100`).
+	/// `Gray8` images encode as 1-component grayscale; color images encode as 3-component BT.601 YCbCr
+	/// (`4:4:4` by default, or `4:2:0` when `subsample420` is `true`).
+	public static MemoryRange<u8> encode(ImageBuffer img, i64 quality = 85, bool subsample420 = false) {
+		if (quality < JPEG_MIN_QUALITY || quality > JPEG_MAX_QUALITY) {
+			throw InvalidArgumentError("JpegCodec.encode quality must be between 1 and 100");
+		}
+		i64 w = img.width;
+		i64 h = img.height;
+		if (w <= 0 || h <= 0 || w > JPEG_MAX_DIM || h > JPEG_MAX_DIM) {
+			throw InvalidArgumentError("JpegCodec.encode dimensions must be in 1..65535");
+		}
+
+		bool isGray = img.format == PixelFormat.Gray8;
+		MemoryRange<i32> zz = jpegZigzagToNatural();
+		MemoryRange<i32> qY = jpegScaleQuantTable(jpegStdLumaQuantBase(), quality);
+		MemoryRange<i32> qC = jpegScaleQuantTable(jpegStdChromaQuantBase(), quality);
+		var (dcYBits, dcYVals) = jpegStdDcLumaHuffSpec();
+		var (acYBits, acYVals) = jpegStdAcLumaHuffSpec();
+		var (dcCBits, dcCVals) = jpegStdDcChromaHuffSpec();
+		var (acCBits, acCVals) = jpegStdAcChromaHuffSpec();
+		JpegHuffEncTable dcY = JpegHuffEncTable(dcYBits, dcYVals);
+		JpegHuffEncTable acY = JpegHuffEncTable(acYBits, acYVals);
+		JpegHuffEncTable dcC = JpegHuffEncTable(dcCBits, dcCVals);
+		JpegHuffEncTable acC = JpegHuffEncTable(acCBits, acCVals);
+		JpegDctKernel dct = JpegDctKernel();
+
+		i64 initialCap = Math.min(JPEG_INITIAL_HEADER_BYTES + (w * h) / 2, JPEG_MAX_INITIAL_OUT_BYTES);
+		ByteBuffer out = ByteBuffer(initialCap);
+		JpegCodec.writeMarker(out, JPEG_SOI);
+		JpegCodec.writeApp0Jfif(out);
+		JpegCodec.writeDqt(out, 0, qY, zz);
+		if (!isGray) {
+			JpegCodec.writeDqt(out, 1, qC, zz);
+		}
+
+		// SOF0 frame header
+		JpegCodec.writeMarker(out, JPEG_SOF0);
+		i64 numComps = isGray ? 1 : 3;
+		out.writeU16BE(u16(8 + 3 * numComps));
+		out.writeU8(u8(JPEG_SOF_BASELINE_PRECISION));
+		out.writeU16BE(u16(h));
+		out.writeU16BE(u16(w));
+		out.writeU8(u8(numComps));
+		if (isGray) {
+			out.writeU8(1);
+			out.writeU8(0x11);
+			out.writeU8(0);
+		} else {
+			u8 ySamp = subsample420 ? u8(0x22) : u8(0x11);
+			out.writeU8(1);
+			out.writeU8(ySamp);
+			out.writeU8(0);
+			out.writeU8(2);
+			out.writeU8(0x11);
+			out.writeU8(1);
+			out.writeU8(3);
+			out.writeU8(0x11);
+			out.writeU8(1);
+		}
+
+		// DHT Huffman tables
+		JpegCodec.writeDht(out, 0, 0, dcYBits, dcYVals);
+		JpegCodec.writeDht(out, 1, 0, acYBits, acYVals);
+		if (!isGray) {
+			JpegCodec.writeDht(out, 0, 1, dcCBits, dcCVals);
+			JpegCodec.writeDht(out, 1, 1, acCBits, acCVals);
+		}
+
+		// SOS scan header
+		JpegCodec.writeMarker(out, JPEG_SOS);
+		out.writeU16BE(u16(6 + 2 * numComps));
+		out.writeU8(u8(numComps));
+		out.writeU8(1);
+		out.writeU8(0x00);
+		if (!isGray) {
+			out.writeU8(2);
+			out.writeU8(0x11);
+			out.writeU8(3);
+			out.writeU8(0x11);
+		}
+		out.writeU8(0); // Ss
+		out.writeU8(JPEG_SPECTRAL_END); // Se
+		out.writeU8(0); // Ah/Al
+
+		JpegBitWriter bw = JpegBitWriter(out);
+		MemoryRange<f64> blockY = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+		MemoryRange<f64> blockCb = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+		MemoryRange<f64> blockCr = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+		MemoryRange<f64> tmp = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+		MemoryRange<f64> freq = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+		MemoryRange<i32> qzz = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
+
+		if (isGray) {
+			MemoryRange<u8> gray = img.bytes;
+			i32 prevY = 0;
+			for (i64 by = 0; by < h; by += JPEG_BLOCK_DIM) {
+				for (i64 bx = 0; bx < w; bx += JPEG_BLOCK_DIM) {
+					for (i64 dy = 0; dy < JPEG_BLOCK_DIM; dy += 1) {
+						i64 sy = Math.min(by + dy, h - 1);
+						for (i64 dx = 0; dx < JPEG_BLOCK_DIM; dx += 1) {
+							i64 sx = Math.min(bx + dx, w - 1);
+							blockY[dy * JPEG_BLOCK_DIM + dx] = f64(gray[sy * w + sx]) - JPEG_LEVEL_SHIFT;
+						}
+					}
+					prevY = JpegCodec.encodeBlock(bw, dct, blockY, tmp, freq, qzz, qY, zz, dcY, acY, prevY);
+				}
+			}
+		} else {
+			MemoryRange<u8> rgba = img.rgba8BytesOrConvert();
+			i32 prevY = 0;
+			i32 prevCb = 0;
+			i32 prevCr = 0;
+			if (!subsample420) {
+				for (i64 by = 0; by < h; by += JPEG_BLOCK_DIM) {
+					for (i64 bx = 0; bx < w; bx += JPEG_BLOCK_DIM) {
+						for (i64 dy = 0; dy < JPEG_BLOCK_DIM; dy += 1) {
+							i64 sy = Math.min(by + dy, h - 1);
+							for (i64 dx = 0; dx < JPEG_BLOCK_DIM; dx += 1) {
+								i64 sx = Math.min(bx + dx, w - 1);
+								i64 pOff = (sy * w + sx) * 4;
+								var (yv, cbv, crv) = jpegRgbToYCbCrShifted(rgba[pOff], rgba[pOff + 1], rgba[pOff + 2]);
+								i64 bi = dy * JPEG_BLOCK_DIM + dx;
+								blockY[bi] = yv;
+								blockCb[bi] = cbv;
+								blockCr[bi] = crv;
+							}
+						}
+						prevY = JpegCodec.encodeBlock(bw, dct, blockY, tmp, freq, qzz, qY, zz, dcY, acY, prevY);
+						prevCb = JpegCodec.encodeBlock(bw, dct, blockCb, tmp, freq, qzz, qC, zz, dcC, acC, prevCb);
+						prevCr = JpegCodec.encodeBlock(bw, dct, blockCr, tmp, freq, qzz, qC, zz, dcC, acC, prevCr);
+					}
+				}
+			} else {
+				i64 mcuDim = JPEG_BLOCK_DIM * 2;
+				for (i64 my = 0; my < h; my += mcuDim) {
+					for (i64 mx = 0; mx < w; mx += mcuDim) {
+						// 4 luminance blocks in row-major 2x2 order
+						for (i64 vy = 0; vy < 2; vy += 1) {
+							for (i64 hx = 0; hx < 2; hx += 1) {
+								i64 baseY = my + vy * JPEG_BLOCK_DIM;
+								i64 baseX = mx + hx * JPEG_BLOCK_DIM;
+								for (i64 dy = 0; dy < JPEG_BLOCK_DIM; dy += 1) {
+									i64 sy = Math.min(baseY + dy, h - 1);
+									for (i64 dx = 0; dx < JPEG_BLOCK_DIM; dx += 1) {
+										i64 sx = Math.min(baseX + dx, w - 1);
+										i64 pOff = (sy * w + sx) * 4;
+										var (yv, _, _) = jpegRgbToYCbCrShifted(rgba[pOff], rgba[pOff + 1], rgba[pOff + 2]);
+										blockY[dy * JPEG_BLOCK_DIM + dx] = yv;
+									}
+								}
+								prevY = JpegCodec.encodeBlock(bw, dct, blockY, tmp, freq, qzz, qY, zz, dcY, acY, prevY);
+							}
+						}
+						// 2x2 box-averaged Cb and Cr blocks
+						for (i64 dy = 0; dy < JPEG_BLOCK_DIM; dy += 1) {
+							i64 sy0 = Math.min(my + dy * 2, h - 1);
+							i64 sy1 = Math.min(my + dy * 2 + 1, h - 1);
+							for (i64 dx = 0; dx < JPEG_BLOCK_DIM; dx += 1) {
+								i64 sx0 = Math.min(mx + dx * 2, w - 1);
+								i64 sx1 = Math.min(mx + dx * 2 + 1, w - 1);
+								i64 o00 = (sy0 * w + sx0) * 4;
+								i64 o10 = (sy0 * w + sx1) * 4;
+								i64 o01 = (sy1 * w + sx0) * 4;
+								i64 o11 = (sy1 * w + sx1) * 4;
+								var (_, cb00, cr00) = jpegRgbToYCbCrShifted(rgba[o00], rgba[o00 + 1], rgba[o00 + 2]);
+								var (_, cb10, cr10) = jpegRgbToYCbCrShifted(rgba[o10], rgba[o10 + 1], rgba[o10 + 2]);
+								var (_, cb01, cr01) = jpegRgbToYCbCrShifted(rgba[o01], rgba[o01 + 1], rgba[o01 + 2]);
+								var (_, cb11, cr11) = jpegRgbToYCbCrShifted(rgba[o11], rgba[o11 + 1], rgba[o11 + 2]);
+								i64 bi = dy * JPEG_BLOCK_DIM + dx;
+								blockCb[bi] = (cb00 + cb10 + cb01 + cb11) * 0.25;
+								blockCr[bi] = (cr00 + cr10 + cr01 + cr11) * 0.25;
+							}
+						}
+						prevCb = JpegCodec.encodeBlock(bw, dct, blockCb, tmp, freq, qzz, qC, zz, dcC, acC, prevCb);
+						prevCr = JpegCodec.encodeBlock(bw, dct, blockCr, tmp, freq, qzz, qC, zz, dcC, acC, prevCr);
+					}
+				}
+			}
+		}
+
+		bw.flush();
+		JpegCodec.writeMarker(out, JPEG_EOI);
+		return out.toMemoryRange();
+	}
+
+	private static i64 readSegmentLength(MemoryRange<u8> bytes, i64 pos) {
+		if (pos + 2 > bytes.length) {
+			throw FormatError("JPEG: truncated segment length");
+		}
+		i64 segLen = i64(CodecOps.readU16BE(bytes, pos));
+		if (segLen < 2 || pos + segLen > bytes.length) {
+			throw FormatError("JPEG: segment length out of bounds");
+		}
+		return segLen;
+	}
+
+	private static void parseDqt(MemoryRange<u8> bytes, i64 start, i64 end, MemoryRange<i32> zz, Map<i32, MemoryRange<i32>> quantTables) {
+		if (start >= end) {
+			throw FormatError("JPEG: empty DQT segment");
+		}
+		i64 p = start;
+		while (p < end) {
+			u8 pqTq = bytes[p];
+			p += 1;
+			i32 pq = i32((pqTq >> 4) & 0x0F);
+			i32 tq = i32(pqTq & 0x0F);
+			if (pq > 1 || tq >= i32(JPEG_MAX_TABLE_SLOTS)) {
+				throw FormatError("JPEG: invalid DQT precision or table ID");
+			}
+			i64 need = pq == 0 ? JPEG_BLOCK_SIZE : (JPEG_BLOCK_SIZE * 2);
+			if (p + need > end) {
+				throw FormatError("JPEG: truncated DQT quantization table");
+			}
+			MemoryRange<i32> qNat = MemoryRange.allocate<i32>(JPEG_BLOCK_SIZE);
+			for (i64 i = 0; i < JPEG_BLOCK_SIZE; i += 1) {
+				i32 qv = 0;
+				if (pq == 0) {
+					qv = i32(bytes[p]);
+					p += 1;
+				} else {
+					qv = i32(CodecOps.readU16BE(bytes, p));
+					p += 2;
+				}
+				if (qv <= 0) {
+					throw FormatError("JPEG: zero quantization coefficient in DQT");
+				}
+				qNat[i64(zz[i])] = qv;
+			}
+			quantTables[tq] = qNat;
+		}
+	}
+
+	private static void parseDht(MemoryRange<u8> bytes, i64 start, i64 end, Map<i32, JpegHuffDecTable> dcTables, Map<i32, JpegHuffDecTable> acTables) {
+		if (start >= end) {
+			throw FormatError("JPEG: empty DHT segment");
+		}
+		i64 p = start;
+		while (p < end) {
+			u8 tcTh = bytes[p];
+			p += 1;
+			i32 tc = i32((tcTh >> 4) & 0x0F);
+			i32 th = i32(tcTh & 0x0F);
+			if (tc > 1 || th >= i32(JPEG_MAX_TABLE_SLOTS)) {
+				throw FormatError("JPEG: invalid DHT table class or ID");
+			}
+			if (p + JPEG_MAX_HUFF_BITS > end) {
+				throw FormatError("JPEG: truncated DHT bit counts");
+			}
+			MemoryRange<u8> bits = bytes.slice(p, JPEG_MAX_HUFF_BITS);
+			p += JPEG_MAX_HUFF_BITS;
+			i64 totalSyms = 0;
+			for (i64 i = 0; i < JPEG_MAX_HUFF_BITS; i += 1) {
+				totalSyms += i64(bits[i]);
+			}
+			if (totalSyms > JPEG_HUFF_MAX_SYMBOLS || p + totalSyms > end) {
+				throw FormatError("JPEG: invalid or truncated DHT symbol payload");
+			}
+			MemoryRange<u8> vals = bytes.slice(p, totalSyms);
+			p += totalSyms;
+			JpegHuffDecTable tbl = JpegHuffDecTable(bits, vals);
+			if (tc == 0) {
+				dcTables[th] = tbl;
+			} else {
+				acTables[th] = tbl;
+			}
+		}
+	}
+
+	private static i64 decodeBlock(JpegBitReader br, JpegDctKernel dct, MemoryRange<i32> quantNat, MemoryRange<i32> zz, JpegHuffDecTable dcHuff, JpegHuffDecTable acHuff, i64 prevDc, MemoryRange<f64> coeff, MemoryRange<f64> tmp, MemoryRange<u8> outSamples) {
+		coeff.fill(0.0);
+		i32 dcCat = br.decodeSymbol(dcHuff);
+		if (dcCat > JPEG_MAX_DC_CAT) {
+			throw FormatError("JPEG: DC category exceeds baseline limit (11)");
+		}
+		i32 dcDiff = jpegExtendSign(br.readBits(dcCat), dcCat);
+		i64 dc = prevDc + i64(dcDiff);
+		coeff[0] = f64(dc) * f64(quantNat[0]);
+
+		i64 k = 1;
+		while (k < JPEG_BLOCK_SIZE) {
+			i32 sym = br.decodeSymbol(acHuff);
+			if (sym == i32(JPEG_AC_EOB)) {
+				break;
+			}
+			i64 run = i64((sym >> 4) & 0x0F);
+			i32 size = sym & 0x0F;
+			if (size == 0) {
+				if (sym != i32(JPEG_AC_ZRL)) {
+					throw FormatError("JPEG: invalid AC symbol with zero magnitude");
+				}
+				k += JPEG_ZRL_RUN;
+				if (k > JPEG_BLOCK_SIZE) {
+					throw FormatError("JPEG: AC ZRL zero run exceeds 64 coefficients");
+				}
+				continue;
+			}
+			if (size > JPEG_MAX_AC_CAT) {
+				throw FormatError("JPEG: AC category exceeds baseline limit (10)");
+			}
+			k += run;
+			if (k >= JPEG_BLOCK_SIZE) {
+				throw FormatError("JPEG: AC coefficient index exceeds 63");
+			}
+			i32 ac = jpegExtendSign(br.readBits(size), size);
+			i64 natIdx = i64(zz[k]);
+			coeff[natIdx] = f64(ac) * f64(quantNat[natIdx]);
+			k += 1;
+		}
+
+		dct.inverseToU8(coeff, tmp, outSamples);
+		return dc;
+	}
+
+	/// Decodes a Baseline DCT (`SOF0`) JPEG byte stream into an `RGBA8` `ImageBuffer`.
+	/// Supports 1-component grayscale and 3-component YCbCr (`4:4:4`, `4:2:2`, `4:2:0`, `4:4:0`),
+	/// 8-bit/16-bit DQT tables, dynamic DHT tables, and DRI restart intervals.
+	public static ImageBuffer decode(MemoryRange<u8> bytes, i64 maxBytes = IMAGE_MAX_BYTES) {
+		if (bytes.length < 4 || bytes[0] != JPEG_MARKER_PREFIX || bytes[1] != JPEG_SOI) {
+			throw FormatError("JPEG: missing SOI marker (0xFF 0xD8)");
+		}
+		MemoryRange<i32> zz = jpegZigzagToNatural();
+		Map<i32, MemoryRange<i32>> quantTables = Map<i32, MemoryRange<i32>>();
+		Map<i32, JpegHuffDecTable> dcTables = Map<i32, JpegHuffDecTable>();
+		Map<i32, JpegHuffDecTable> acTables = Map<i32, JpegHuffDecTable>();
+		Vector<JpegComponent> comps = Vector<JpegComponent>();
+		bool hasSof = false;
+		i64 width = 0;
+		i64 height = 0;
+		i32 maxH = 1;
+		i32 maxV = 1;
+		i64 restartInterval = 0;
+		i64 pos = 2;
+
+		while (pos < bytes.length) {
+			if (bytes[pos] != JPEG_MARKER_PREFIX) {
+				throw FormatError("JPEG: expected 0xFF marker prefix");
+			}
+			while (pos < bytes.length && bytes[pos] == JPEG_MARKER_PREFIX) {
+				pos += 1;
+			}
+			if (pos >= bytes.length) {
+				throw FormatError("JPEG: truncated marker code");
+			}
+			u8 marker = bytes[pos];
+			pos += 1;
+
+			if (marker == 0x00) {
+				throw FormatError("JPEG: unexpected 0x00 byte after 0xFF marker prefix");
+			}
+			if (marker == JPEG_SOI) {
+				throw FormatError("JPEG: duplicate SOI marker inside stream");
+			}
+			if (marker == JPEG_EOI) {
+				throw FormatError("JPEG: reached EOI before SOS image scan");
+			}
+			if (marker == JPEG_TEM || (marker >= JPEG_RST0 && marker <= JPEG_RST7)) {
+				continue;
+			}
+
+			i64 segLen = JpegCodec.readSegmentLength(bytes, pos);
+			i64 payloadStart = pos + 2;
+			i64 payloadEnd = pos + segLen;
+			pos = payloadEnd;
+
+			if (marker == JPEG_DQT) {
+				JpegCodec.parseDqt(bytes, payloadStart, payloadEnd, zz, quantTables);
+			} else if (marker == JPEG_DHT) {
+				JpegCodec.parseDht(bytes, payloadStart, payloadEnd, dcTables, acTables);
+			} else if (marker == JPEG_DRI) {
+				if (segLen != 4) {
+					throw FormatError("JPEG: invalid DRI segment length");
+				}
+				restartInterval = i64(CodecOps.readU16BE(bytes, payloadStart));
+			} else if (marker == JPEG_SOF0) {
+				if (hasSof) {
+					throw FormatError("JPEG: duplicate SOF0 frame header");
+				}
+				if (segLen < 8) {
+					throw FormatError("JPEG: truncated SOF0 header");
+				}
+				u8 precision = bytes[payloadStart];
+				if (precision != u8(JPEG_SOF_BASELINE_PRECISION)) {
+					throw FormatError("JPEG: only 8-bit baseline precision is supported");
+				}
+				height = i64(CodecOps.readU16BE(bytes, payloadStart + 1));
+				width = i64(CodecOps.readU16BE(bytes, payloadStart + 3));
+				i64 numComps = i64(bytes[payloadStart + 5]);
+				if (width <= 0 || height <= 0) {
+					throw FormatError("JPEG: SOF0 width and height must be positive");
+				}
+				if (numComps != 1 && numComps != 3) {
+					throw FormatError("JPEG: only 1-component grayscale and 3-component YCbCr are supported");
+				}
+				if (segLen != 8 + 3 * numComps) {
+					throw FormatError("JPEG: SOF0 length does not match component count");
+				}
+				ImageBuffer.checkedByteSize(width, height, 4, maxBytes);
+				i64 totalBlocksPerMcu = 0;
+				for (i64 c = 0; c < numComps; c += 1) {
+					i64 off = payloadStart + 6 + c * 3;
+					u8 cid = bytes[off];
+					u8 hv = bytes[off + 1];
+					i32 hSamp = i32((hv >> 4) & 0x0F);
+					i32 vSamp = i32(hv & 0x0F);
+					i32 qId = i32(bytes[off + 2]);
+					if (hSamp < 1 || hSamp > i32(JPEG_MAX_SAMPLING_FACTOR) || vSamp < 1 || vSamp > i32(JPEG_MAX_SAMPLING_FACTOR)) {
+						throw FormatError("JPEG: invalid component sampling factors");
+					}
+					if (qId >= i32(JPEG_MAX_TABLE_SLOTS)) {
+						throw FormatError("JPEG: invalid SOF0 quantization table selector");
+					}
+					for existing in comps {
+						if (existing.id == cid) {
+							throw FormatError("JPEG: duplicate component ID in SOF0");
+						}
+					}
+					maxH = Math.max(maxH, hSamp);
+					maxV = Math.max(maxV, vSamp);
+					totalBlocksPerMcu += i64(hSamp) * i64(vSamp);
+					comps.push(JpegComponent(cid, hSamp, vSamp, qId));
+				}
+				if (numComps == 1) {
+					comps[0].hSamp = 1;
+					comps[0].vSamp = 1;
+					maxH = 1;
+					maxV = 1;
+				} else if (totalBlocksPerMcu > JPEG_MAX_MCU_BLOCKS) {
+					throw FormatError("JPEG: MCU block count exceeds ISO/IEC 10918-1 limit (10)");
+				}
+				hasSof = true;
+			} else if ((marker >= 0xC1 && marker <= 0xC3) || (marker >= 0xC5 && marker <= 0xC7) || (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF)) {
+				throw FormatError("JPEG: unsupported SOF marker (only baseline DCT SOF0 is supported)");
+			} else if (marker == JPEG_SOS) {
+				if (!hasSof) {
+					throw FormatError("JPEG: encountered SOS before SOF0");
+				}
+				if (segLen < 6) {
+					throw FormatError("JPEG: truncated SOS header");
+				}
+				i64 ns = i64(bytes[payloadStart]);
+				if (ns != comps.length || segLen != 6 + 2 * ns) {
+					throw FormatError("JPEG: unsupported multi-scan or invalid SOS header length");
+				}
+				Vector<i64> scanOrder = Vector<i64>(ns);
+				for (i64 i = 0; i < ns; i += 1) {
+					u8 cs = bytes[payloadStart + 1 + i * 2];
+					u8 tdTa = bytes[payloadStart + 2 + i * 2];
+					i32 td = i32((tdTa >> 4) & 0x0F);
+					i32 ta = i32(tdTa & 0x0F);
+					if (td >= i32(JPEG_MAX_TABLE_SLOTS) || ta >= i32(JPEG_MAX_TABLE_SLOTS)) {
+						throw FormatError("JPEG: invalid SOS Huffman table selector");
+					}
+					i64 foundIdx = -1;
+					for (i64 c = 0; c < comps.length; c += 1) {
+						if (comps[c].id == cs) {
+							foundIdx = c;
+							break;
+						}
+					}
+					if (foundIdx < 0) {
+						throw FormatError("JPEG: SOS references unknown component ID");
+					}
+					for prev in scanOrder {
+						if (prev == foundIdx) {
+							throw FormatError("JPEG: duplicate component in SOS");
+						}
+					}
+					comps[foundIdx].dcTableId = td;
+					comps[foundIdx].acTableId = ta;
+					scanOrder.push(foundIdx);
+				}
+				u8 ss = bytes[payloadStart + 1 + 2 * ns];
+				u8 se = bytes[payloadStart + 2 + 2 * ns];
+				u8 ahAl = bytes[payloadStart + 3 + 2 * ns];
+				if (ss != 0 || se != JPEG_SPECTRAL_END || ahAl != 0) {
+					throw FormatError("JPEG: invalid SOS spectral selection for baseline DCT");
+				}
+				for c in comps {
+					if (!quantTables.has(c.quantId) || !dcTables.has(c.dcTableId) || !acTables.has(c.acTableId)) {
+						throw FormatError("JPEG: SOS references undefined DQT or DHT table");
+					}
+				}
+				return JpegCodec.decodeScan(bytes, pos, width, height, maxH, maxV, restartInterval, comps, scanOrder, zz, quantTables, dcTables, acTables);
+			} else if ((marker >= JPEG_APP0 && marker <= JPEG_APP15) || marker == JPEG_COM) {
+				// Skip application metadata and comment segments.
+			} else {
+				// Skip unknown optional marker segments cleanly.
+			}
+		}
+		throw FormatError("JPEG: reached end of stream without image scan");
+	}
+
+	private static ImageBuffer decodeScan(MemoryRange<u8> bytes, i64 scanPos, i64 width, i64 height, i32 maxH, i32 maxV, i64 restartInterval, Vector<JpegComponent> comps, Vector<i64> scanOrder, MemoryRange<i32> zz, Map<i32, MemoryRange<i32>> quantTables, Map<i32, JpegHuffDecTable> dcTables, Map<i32, JpegHuffDecTable> acTables) {
+		ImageBuffer img = ImageBuffer.allocateRGBA8(width, height, ColorSpace.SRGB);
+		MemoryRange<u8> outBytes = img.bytes;
+		JpegBitReader br = JpegBitReader(bytes, scanPos);
+		JpegDctKernel dct = JpegDctKernel();
+		MemoryRange<f64> coeff = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+		MemoryRange<f64> tmp = MemoryRange.allocate<f64>(JPEG_BLOCK_SIZE);
+		MemoryRange<u8> blockOut = MemoryRange.allocate<u8>(JPEG_BLOCK_SIZE);
+
+		i64 mcuW = i64(maxH) * JPEG_BLOCK_DIM;
+		i64 mcuH = i64(maxV) * JPEG_BLOCK_DIM;
+		i64 mcuCols = (width + mcuW - 1) / mcuW;
+		i64 mcuRows = (height + mcuH - 1) / mcuH;
+		i64 totalMcus = mcuCols * mcuRows;
+
+		Vector<MemoryRange<u8>> compPlanes = Vector<MemoryRange<u8>>(comps.length);
+		for c in comps {
+			compPlanes.push(MemoryRange.allocate<u8>(i64(c.hSamp) * JPEG_BLOCK_DIM * i64(c.vSamp) * JPEG_BLOCK_DIM));
+		}
+
+		i64 mcuIndex = 0;
+		u8 expectedRst = JPEG_RST0;
+		for (i64 my = 0; my < mcuRows; my += 1) {
+			for (i64 mx = 0; mx < mcuCols; mx += 1) {
+				if (restartInterval > 0 && mcuIndex > 0 && (mcuIndex % restartInterval) == 0) {
+					br.consumeRestartMarker(expectedRst);
+					expectedRst = u8(JPEG_RST0 + ((expectedRst - JPEG_RST0 + 1) & JPEG_RST_MASK));
+					for c in comps {
+						c.dcPred = 0;
+					}
+				}
+				for sIdx in scanOrder {
+					JpegComponent comp = comps[sIdx];
+					MemoryRange<i32>? qOpt = quantTables[comp.quantId];
+					JpegHuffDecTable? dcOpt = dcTables[comp.dcTableId];
+					JpegHuffDecTable? acOpt = acTables[comp.acTableId];
+					if (qOpt == null || dcOpt == null || acOpt == null) {
+						throw FormatError("JPEG: missing DQT or DHT table during scan");
+					}
+					MemoryRange<u8> plane = compPlanes[sIdx];
+					i64 planeW = i64(comp.hSamp) * JPEG_BLOCK_DIM;
+					for (i32 vy = 0; vy < comp.vSamp; vy += 1) {
+						for (i32 hx = 0; hx < comp.hSamp; hx += 1) {
+							comp.dcPred = JpegCodec.decodeBlock(br, dct, qOpt, zz, dcOpt, acOpt, comp.dcPred, coeff, tmp, blockOut);
+							i64 dstY0 = i64(vy) * JPEG_BLOCK_DIM;
+							i64 dstX0 = i64(hx) * JPEG_BLOCK_DIM;
+							for (i64 r = 0; r < JPEG_BLOCK_DIM; r += 1) {
+								plane.copyRange((dstY0 + r) * planeW + dstX0, blockOut, r * JPEG_BLOCK_DIM, JPEG_BLOCK_DIM);
+							}
+						}
+					}
+				}
+
+				i64 baseX = mx * mcuW;
+				i64 baseY = my * mcuH;
+				i64 limY = Math.min(mcuH, height - baseY);
+				i64 limX = Math.min(mcuW, width - baseX);
+				if (comps.length == 1) {
+					MemoryRange<u8> yPlane = compPlanes[0];
+					for (i64 ly = 0; ly < limY; ly += 1) {
+						i64 rowOff = (baseY + ly) * width * 4;
+						i64 yRow = ly * JPEG_BLOCK_DIM;
+						for (i64 lx = 0; lx < limX; lx += 1) {
+							u8 yv = yPlane[yRow + lx];
+							i64 o = rowOff + (baseX + lx) * 4;
+							outBytes[o] = yv;
+							outBytes[o + 1] = yv;
+							outBytes[o + 2] = yv;
+							outBytes[o + 3] = JPEG_ALPHA_OPAQUE;
+						}
+					}
+				} else {
+					JpegComponent cY = comps[0];
+					JpegComponent cCb = comps[1];
+					JpegComponent cCr = comps[2];
+					MemoryRange<u8> pY = compPlanes[0];
+					MemoryRange<u8> pCb = compPlanes[1];
+					MemoryRange<u8> pCr = compPlanes[2];
+					i64 wY = i64(cY.hSamp) * JPEG_BLOCK_DIM;
+					i64 wCb = i64(cCb.hSamp) * JPEG_BLOCK_DIM;
+					i64 wCr = i64(cCr.hSamp) * JPEG_BLOCK_DIM;
+					for (i64 ly = 0; ly < limY; ly += 1) {
+						i64 rowOff = (baseY + ly) * width * 4;
+						i64 yy = (ly * i64(cY.vSamp)) / i64(maxV);
+						i64 cby = (ly * i64(cCb.vSamp)) / i64(maxV);
+						i64 cry = (ly * i64(cCr.vSamp)) / i64(maxV);
+						for (i64 lx = 0; lx < limX; lx += 1) {
+							i64 yx = (lx * i64(cY.hSamp)) / i64(maxH);
+							i64 cbx = (lx * i64(cCb.hSamp)) / i64(maxH);
+							i64 crx = (lx * i64(cCr.hSamp)) / i64(maxH);
+							u8 yv = pY[yy * wY + yx];
+							u8 cbv = pCb[cby * wCb + cbx];
+							u8 crv = pCr[cry * wCr + crx];
+							var (r, g, b) = jpegYCbCrToRgb(yv, cbv, crv);
+							i64 o = rowOff + (baseX + lx) * 4;
+							outBytes[o] = r;
+							outBytes[o + 1] = g;
+							outBytes[o + 2] = b;
+							outBytes[o + 3] = JPEG_ALPHA_OPAQUE;
+						}
+					}
+				}
+				mcuIndex += 1;
+				if (mcuIndex >= totalMcus) {
+					break;
+				}
+			}
+		}
+		return img;
+	}
+}

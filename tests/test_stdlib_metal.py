@@ -1,0 +1,355 @@
+"""Live macOS Apple Metal `MetalGpuBackend` execution tests and cross-target `Library.GPU` checks.
+
+Compiles a real btrc `@gpu(compute)` shader with `--target metal`, loads it onto the real
+Apple Silicon / macOS Metal GPU through `Library.GPU.MetalBackend` (`MTLDevice`, `MTLCommandQueue`,
+`MTLBuffer`, `MTLTexture`, `MTLLibrary`, `MTLComputePipelineState`, `MTLComputeCommandEncoder`,
+`MTLBlitCommandEncoder`), dispatches live GPU compute kernels, reads back exact GPU-computed
+`f32` outputs, and verifies `Library.GPU` stays 100% green on `target="windows"` and `target="web"`.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest tests/test_stdlib_metal.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+from btrc.build import build  # noqa: E402
+
+
+def _in_sandbox() -> bool:
+    return bool(os.environ.get("NIX_BUILD_TOP")) and not os.environ.get("IN_NIX_SHELL")
+
+
+class TestStdlibMetal(unittest.TestCase):
+    def _run_prog(self, code: str) -> list[str]:
+        with tempfile.TemporaryDirectory(prefix="btrc-metal-live-") as raw:
+            td = Path(raw)
+            pkg = td / "MetalApp"
+            pkg.mkdir()
+            (pkg / "package.btrd").write_text(
+                "package MetalApp;\n"
+                "dependency Library.Core;\n"
+                "dependency Library.System;\n"
+                "dependency Library.GPU;\n"
+            )
+            (pkg / "Main.btrc").write_text(code)
+            res = build(pkg, td / "store", jobs=4)
+            if res.diagnostics:
+                raise AssertionError("\n".join(res.diagnostics))
+            proc = subprocess.run(
+                [res.executable],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                env={**os.environ, "BTRC_GUI_BACKGROUND": "1"},
+            )
+            if proc.returncode != 0:
+                raise AssertionError(f"exit={proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}")
+            return proc.stdout.splitlines()
+
+    def test_gpu_cross_target_windows_and_web_check_only(self):
+        """Verifies `MetalBackend.btrc` and `RawMetal` are Apple-gated so Windows/Web stay green."""
+        with tempfile.TemporaryDirectory(prefix="btrc-gpu-xtarget-") as raw:
+            td = Path(raw)
+            gpu_copy = td / "GpuCopy"
+            shutil.copytree(ROOT / "stdlib" / "GPU", gpu_copy)
+            app = td / "CrossGpuApp"
+            app.mkdir()
+            (app / "package.btrd").write_text(
+                "package CrossGpuApp;\n"
+                "dependency Library.Core;\n"
+                "dependency Library.GPU;\n"
+            )
+            (app / "Main.btrc").write_text(
+                "import Library.GPU.Device;\n"
+                "import Library.GPU.Formats;\n"
+                "import Library.GPU.PipelineState;\n\n"
+                "void main() {\n"
+                "\tGpuDevice dev = GpuDevice.createSoftware();\n"
+                "\ttry {\n"
+                "\t\tConsole.print(dev.backend.kind == GpuBackendKind.Software && bytesPerPixel(GpuFormat.RGBA8Unorm) == 4);\n"
+                "\t} finally {\n"
+                "\t\tdev.close();\n"
+                "\t}\n"
+                "}\n"
+            )
+            for tgt in ("windows", "web"):
+                with self.subTest(target=tgt):
+                    r_gpu = build(gpu_copy, td / f"store_gpu_{tgt}", target=tgt, jobs=2, check_only=True)
+                    self.assertEqual(r_gpu.diagnostics, [], r_gpu.diagnostics)
+                    r_app = build(app, td / f"store_app_{tgt}", target=tgt, jobs=2, check_only=True)
+                    self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
+
+    @unittest.skipUnless(sys.platform == "darwin" and not _in_sandbox(), "live macOS Metal GPU required")
+    def test_live_macos_metal_backend_btrc_compute_shader_buffers_and_textures(self):
+        """Compiles a real btrc `@gpu(compute)` kernel to MSL and executes it live on the macOS Metal GPU."""
+        # 1. Compile a real btrc `@gpu(compute)` shader with `--target metal`!
+        with tempfile.TemporaryDirectory(prefix="btrc-metal-shader-") as raw:
+            td = Path(raw)
+            sh_pkg = td / "LiveShader"
+            sh_pkg.mkdir()
+            (sh_pkg / "package.btrd").write_text("package LiveShader;\n")
+            (sh_pkg / "MathKernel.btrc").write_text(
+                "@gpu(compute)\n"
+                "public void fmaKernel(ReadBuffer<f32> a, ReadBuffer<f32> b, ReadWriteBuffer<f32> out) {\n"
+                "\tu32 i = Gpu.globalId().x;\n"
+                "\tout[i] = a[i] * 3.0 + b[i] + 1.5;\n"
+                "}\n"
+            )
+            r_msl = build(sh_pkg, td / "store_msl", target="metal", jobs=2)
+            self.assertEqual(r_msl.diagnostics, [], r_msl.diagnostics)
+            msl_src = Path(r_msl.outputs[0]).read_text()
+            self.assertIn("LiveShader_qMathKernel_qfmaKernel", msl_src)
+            msl_lit = json.dumps(msl_src)
+
+            # 2. Also exercise a shader with inline constant uniform bytes via dispatchComputeThreads
+            scale_msl = json.dumps(
+                "#include <metal_stdlib>\n"
+                "using namespace metal;\n"
+                "kernel void scaleAdd(\n"
+                "    device const float* src [[buffer(0)]],\n"
+                "    device float* dst [[buffer(1)]],\n"
+                "    constant float& factor [[buffer(2)]],\n"
+                "    uint tid [[thread_position_in_grid]]) {\n"
+                "    dst[tid] = src[tid] * factor + 10.0f;\n"
+                "}\n"
+            )
+            tex_fill_msl = json.dumps(
+                "#include <metal_stdlib>\n"
+                "using namespace metal;\n"
+                "kernel void fillTex(\n"
+                "    texture2d<float, access::write> outTex [[texture(0)]],\n"
+                "    uint2 gid [[thread_position_in_grid]]) {\n"
+                "    outTex.write(float4(1.0f, 0.0f, 0.5f, 1.0f), gid);\n"
+                "}\n"
+            )
+
+            lines = self._run_prog(f"""
+import Library.Core.Bytes.CodecOps;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Formats;
+import Library.GPU.MetalBackend;
+import Library.GPU.PipelineState;
+
+void main() {{
+	MetalGpuBackend metal = MetalGpuBackend.create();
+	GpuDevice dev = GpuDevice.create(metal, metal.adapterInfo());
+	try {{
+		Console.print(!metal.deviceName.isEmpty && metal.maxBufferLength > 0 && dev.backend.kind == GpuBackendKind.Metal && !dev.adapterInfo.isSoftware);
+
+		// 1. Load btrc-compiled Metal shader and create GpuComputePipeline via standard GpuDevice API
+		metal.loadLibrary({msl_lit});
+		GpuComputePipeline fmaPipe = dev.createComputePipeline("LiveShader_qMathKernel_qfmaKernel", 16, 1, 1, "fma");
+		try {{
+			i64 count = 64;
+			i64 byteLen = count * 4;
+			GpuBuffer bufA = dev.createBuffer(byteLen, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC, 256, "a");
+			try {{
+				GpuBuffer bufB = dev.createBuffer(byteLen, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC, 256, "b");
+				try {{
+					GpuBuffer bufOut = dev.createBuffer(byteLen, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_READ, 256, "out");
+					try {{
+						GpuBuffer bufCopy = dev.createBuffer(byteLen, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ, 256, "copy");
+						try {{
+							MemoryRange<u8> aBytes = MemoryRange.allocate<u8>(byteLen);
+				MemoryRange<u8> bBytes = MemoryRange.allocate<u8>(byteLen);
+				for (i64 i = 0; i < count; i += 1) {{
+					CodecOps.writeF32LE(aBytes, i * 4, f32(i) * 0.5);
+					CodecOps.writeF32LE(bBytes, i * 4, f32(i) * 2.0);
+				}}
+				bufA.writeBytes(0, aBytes);
+				// Exercise offset write on bufB (first half + second half)
+				bufB.writeBytes(0, bBytes.slice(0, byteLen / 2));
+				bufB.writeBytes(byteLen / 2, bBytes.slice(byteLen / 2, byteLen / 2));
+
+				// Dispatch 4 workgroups x 16 threads = 64 threads on REAL Apple Silicon GPU via GpuCommandEncoder!
+				GpuCommandEncoder enc = dev.createCommandEncoder("fma-pass");
+				enc.beginComputePass();
+				enc.setComputePipeline(fmaPipe.id);
+				enc.setBindGroup(0, bufA.id);
+				enc.setBindGroup(1, bufB.id);
+				enc.setBindGroup(2, bufOut.id);
+				enc.dispatch(4, 1, 1);
+				enc.endComputePass();
+				// GPU blit CopyBufferToBuffer from bufOut -> bufCopy
+				enc.copyBufferToBuffer(bufOut.id, 0, bufCopy.id, 0, byteLen);
+				i64 fenceVal = dev.queue.submit(enc.finish());
+
+				MemoryRange<u8> resOut = bufOut.readBytes(0, byteLen);
+				MemoryRange<u8> resCopy = bufCopy.readBytes(0, byteLen);
+				// Also test offset readback on last 4 floats
+				MemoryRange<u8> tail = bufCopy.readBytes((count - 4) * 4, 16);
+				bool fmaExact = fenceVal == 1 && dev.executedDispatches == 1 && dev.executedCopies == 1;
+				for (i64 i = 0; i < count; i += 1) {{
+					f32 expected = (f32(i) * 0.5) * 3.0 + (f32(i) * 2.0) + 1.5;
+					f32 got1 = CodecOps.readF32LE(resOut, i * 4);
+					f32 got2 = CodecOps.readF32LE(resCopy, i * 4);
+					if (Math.absFloat(f64(got1 - expected)) > 1e-5 || Math.absFloat(f64(got2 - expected)) > 1e-5) {{
+						fmaExact = false;
+					}}
+				}}
+				f32 tail0 = CodecOps.readF32LE(tail, 0);
+				f32 exp60 = (60.0 * 0.5) * 3.0 + (60.0 * 2.0) + 1.5;
+				Console.print(fmaExact && Math.absFloat(f64(tail0 - exp60)) <= 1e-5);
+
+				// 2. Direct dispatchComputeThreads with inline constant uniform bytes (non-multiple-of-16 grid = 37 threads)
+				i64 scalePid = metal.compileComputePipeline({scale_msl}, "scaleAdd", 32, 1, 1);
+				MemoryRange<u8> factorBytes = MemoryRange.allocate<u8>(4);
+				CodecOps.writeF32LE(factorBytes, 0, 4.0);
+				metal.dispatchComputeThreads(scalePid, [bufA.id, bufOut.id], 37, 1, 1, 16, 1, 1, factorBytes, 2);
+				MemoryRange<u8> scaled = bufOut.readBytes(0, 37 * 4);
+				bool scaleExact = true;
+				for (i64 i = 0; i < 37; i += 1) {{
+					f32 exp = (f32(i) * 0.5) * 4.0 + 10.0;
+					f32 got = CodecOps.readF32LE(scaled, i * 4);
+					if (Math.absFloat(f64(got - exp)) > 1e-5) {{
+						scaleExact = false;
+					}}
+				}}
+				Console.print(scaleExact && dev.executedDispatches == 2);
+						}} finally {{
+							bufCopy.close();
+						}}
+					}} finally {{
+						bufOut.close();
+					}}
+				}} finally {{
+					bufB.close();
+				}}
+			}} finally {{
+				bufA.close();
+			}}
+		}} finally {{
+			fmaPipe.close();
+		}}
+
+		// 3. Real MTLTexture allocation + Clear + CopyBufferToTexture + CopyTextureToBuffer + readMipBytes
+		GpuTexture tex = dev.createTexture(8, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_RENDER_TARGET, 1, 1, "rt");
+		try {{
+			GpuBuffer stage = dev.createBuffer(tex.mipByteSize(0), BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST, 256, "stage");
+			try {{
+				GpuCommandEncoder enc2 = dev.createCommandEncoder("tex-pass");
+				enc2.beginRenderPass(tex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 1.0, 0.0, 1.0);
+				enc2.endRenderPass();
+				enc2.copyTextureToBuffer(tex.id, 0, 0, 0, 8, 4, stage.id, 0, tex.mipRowPitch(0));
+				dev.queue.submit(enc2.finish());
+				MemoryRange<u8> mip0 = tex.readMipBytes(0, 0);
+				MemoryRange<u8> rb = stage.readBytes(0, 16);
+				Console.print(mip0[0] == 0 && mip0[1] == 255 && mip0[2] == 0 && mip0[3] == 255 && rb[0] == 0 && rb[1] == 255 && rb[2] == 0 && rb[3] == 255);
+			}} finally {{
+				stage.close();
+			}}
+		}} finally {{
+			tex.close();
+		}}
+
+		// 4. Non-buffer-backed mipmapped MTLTexture (mipLevels = 2, arrayLayers = 1):
+		//    GPU compute write + blitTextureToBuffer readback AND CopyBufferToTexture sub-rect blitBufferToTexture on mip 1!
+		i64 fillPid = metal.compileComputePipeline({tex_fill_msl}, "fillTex", 4, 4, 1);
+		GpuTexture mipTex = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_COPY_DST | TEXTURE_USAGE_COPY_SRC | TEXTURE_USAGE_RENDER_TARGET, 2, 1, "mip2");
+		try {{
+			metal.dispatchComputeThreads(fillPid, [mipTex.id], 8, 8, 1, 4, 4, 1);
+			MemoryRange<u8> mipBytes = mipTex.readMipBytes(0, 0);
+			// Expect R=255, G=0, B=128 (0.5f -> 128), A=255 written directly by GPU shader into non-buffer-backed MTLTexture!
+			bool mipSyncOk = mipBytes[0] == 255 && mipBytes[1] == 0 && (mipBytes[2] == 127 || mipBytes[2] == 128) && mipBytes[3] == 255;
+
+			// Upload 2x2 sub-rect at (x=1, y=2) on last mip (mip 1 is 4x4) via CopyBufferToTexture -> exercises blitBufferToTexture with srcBytesPerImage=0!
+			GpuBuffer subBuf = dev.createBuffer(16, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST, 4, "sub-mip1");
+			try {{
+				MemoryRange<u8> patch = MemoryRange.allocate<u8>(16);
+				for (i64 p = 0; p < 4; p += 1) {{
+					patch[p * 4] = 10;
+					patch[p * 4 + 1] = 20;
+					patch[p * 4 + 2] = 30;
+					patch[p * 4 + 3] = 255;
+				}}
+				subBuf.writeBytes(0, patch);
+				GpuCommandEncoder encMip = dev.createCommandEncoder("mip1-subrect");
+				encMip.beginRenderPass(mipTex.id, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 1.0, 1.0);
+				encMip.endRenderPass();
+				encMip.copyBufferToTexture(subBuf.id, 0, 8, mipTex.id, 1, 1, 2, 2, 2);
+				dev.queue.submit(encMip.finish());
+				MemoryRange<u8> mip0Clear = mipTex.readMipBytes(0, 0);
+				MemoryRange<u8> mip1Bytes = mipTex.readMipBytes(1, 0);
+				i64 m1Pitch = mipTex.mipRowPitch(1);
+				i64 pixOff = 2 * m1Pitch + 1 * 4;
+				bool subRectOk = mip0Clear[0] == 0 && mip0Clear[1] == 0 && mip0Clear[2] == 255 && mip0Clear[3] == 255
+					&& mip1Bytes[pixOff] == 10 && mip1Bytes[pixOff + 1] == 20 && mip1Bytes[pixOff + 2] == 30 && mip1Bytes[pixOff + 3] == 255;
+				Console.print(mipSyncOk && subRectOk);
+			}} finally {{
+				subBuf.close();
+			}}
+		}} finally {{
+			mipTex.close();
+		}}
+
+		// 5. Unaligned 3-byte offset buffer write/read/copy (no <4-byte GPU blit!)
+		GpuBuffer uBufA = dev.createBuffer(19, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_MAP_READ, 4, "unaligned-a");
+		try {{
+			GpuBuffer uBufB = dev.createBuffer(19, BUFFER_USAGE_COPY_DST | BUFFER_USAGE_MAP_READ, 4, "unaligned-b");
+			try {{
+				MemoryRange<u8> three = MemoryRange.allocate<u8>(3);
+				three[0] = 0x11;
+				three[1] = 0x22;
+				three[2] = 0x33;
+				uBufA.writeBytes(5, three);
+				GpuCommandEncoder encU = dev.createCommandEncoder("unaligned-copy");
+				encU.copyBufferToBuffer(uBufA.id, 5, uBufB.id, 7, 3);
+				dev.queue.submit(encU.finish());
+				MemoryRange<u8> gotU = uBufB.readBytes(7, 3);
+				Console.print(gotU[0] == 0x11 && gotU[1] == 0x22 && gotU[2] == 0x33);
+			}} finally {{
+				uBufB.close();
+			}}
+		}} finally {{
+			uBufA.close();
+		}}
+
+		// 6. Invalid MSL + hardware limit validation guards (tg < 0, uniformSlot < 0, uniformBytes > 4096)
+		bool badMslRejected = false;
+		try {{
+			metal.loadLibrary("this is not valid metal shading language !!!");
+		}} catch (InvalidArgumentError e) {{
+			badMslRejected = true;
+		}}
+		bool badTgRejected = false;
+		try {{
+			metal.dispatchComputeThreads(fillPid, [], 4, 1, 1, -1, 1, 1);
+		}} catch (InvalidArgumentError e) {{
+			badTgRejected = true;
+		}}
+		bool badSlotRejected = false;
+		try {{
+			metal.dispatchComputeThreads(fillPid, [], 4, 1, 1, 1, 1, 1, MemoryRange.allocate<u8>(4), -1);
+		}} catch (InvalidArgumentError e) {{
+			badSlotRejected = true;
+		}}
+		bool bigUniformRejected = false;
+		try {{
+			metal.dispatchComputeThreads(fillPid, [], 4, 1, 1, 1, 1, 1, MemoryRange.allocate<u8>(4097), 0);
+		}} catch (InvalidArgumentError e) {{
+			bigUniformRejected = true;
+		}}
+		Console.print(badMslRejected && badTgRejected && badSlotRejected && bigUniformRejected);
+	}} finally {{
+		dev.close();
+	}}
+}}
+""")
+            self.assertEqual(lines, ["true", "true", "true", "true", "true", "true", "true"])
+
+
+if __name__ == "__main__":
+    unittest.main()

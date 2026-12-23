@@ -1,0 +1,4 @@
+//! Portable non-POSIX host environment fallback template (Windows and Web).
+
+@render("file", body = "//! Generated portable host environment fallback backend. Do not edit.\n\n/// Portable fallback returning `null` when no POSIX environment backend is linked.\nstring? lookupHostEnv(string name) {{\n\treturn null;\n}}\n\n/// Portable no-op key tracking hook.\nvoid recordTrackedEnvKey(string key) {{}}\n\n/// Portable no-op key untrack hook.\nvoid removeTrackedEnvKey(string key) {{}}\n\n/// Portable fallback returning an empty environment snapshot.\nVector<string> readHostEnvironment() {{\n\treturn Vector<string>();\n}}\n")
+render file;

@@ -69,6 +69,30 @@ schema = ["tables/platform_errors.btrd", "tables/signals.btrd"]
 template = "tables/emit_posix_host.btrd"
 
 [[generate]]
+module = "Library.System.ProcessOsHooks"
+os = ["macos"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/process_os_macos.btrd"
+
+[[generate]]
+module = "Library.System.ProcessOsHooks"
+os = ["ios", "ipados"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/process_os_ios.btrd"
+
+[[generate]]
+module = "Library.System.ProcessOsHooks"
+os = ["linux"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/process_os_linux.btrd"
+
+[[generate]]
+module = "Library.System.ProcessOsHooks"
+os = ["android"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/process_os_android.btrd"
+
+[[generate]]
 module = "Library.System.HostEnvBackend"
 os = ["macos", "ios", "ipados"]
 schema = ["tables/system_backend.btrd"]
@@ -79,6 +103,12 @@ module = "Library.System.HostEnvBackend"
 os = ["linux", "android"]
 schema = ["tables/system_backend.btrd"]
 template = "tables/host_env_linux.btrd"
+
+[[generate]]
+module = "Library.System.HostEnvBackend"
+os = ["windows", "web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/host_env_fallback.btrd"
 
 [[generate]]
 module = "Library.System.MetricsBackend"
@@ -195,6 +225,11 @@ symbols = [
 	"posix_spawn_file_actions_destroy",
 	"posix_spawn_file_actions_adddup2",
 	"posix_spawn_file_actions_addclose",
+	"posix_spawnattr_init",
+	"posix_spawnattr_destroy",
+	"posix_spawnattr_setflags",
+	"posix_spawnattr_setpgroup",
+	"POSIX_SPAWN_SETPGROUP",
 	"posix_spawnp",
 	"F_GETFL",
 	"F_SETFL",
@@ -236,6 +271,7 @@ symbols = [
 	"ECONNRESET",
 	"ENOTCONN",
 	"ETIMEDOUT",
+	"EOPNOTSUPP",
 	"ECONNREFUSED",
 	"EHOSTUNREACH",
 	"EINPROGRESS",
@@ -283,6 +319,18 @@ status = "nonZero"
 [native.bindings.overrides.posix_spawn_file_actions_addclose]
 status = "nonZero"
 
+[native.bindings.overrides.posix_spawnattr_init]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawnattr_destroy]
+status = "none"
+
+[native.bindings.overrides.posix_spawnattr_setflags]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawnattr_setpgroup]
+status = "nonZero"
+
 [native.bindings.overrides.posix_spawnp]
 status = "nonZero"
 [native.bindings.overrides.posix_spawnp.parameters]
@@ -297,4 +345,240 @@ c-type = "posix_spawn_file_actions_t"
 [[native.bindings.records]]
 name = "SpawnAttr"
 c-type = "posix_spawnattr_t"
-alloc = false
+
+[[native.bindings]]
+module = "Library.System.RawApplePipe"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = [
+	"fcntl.h",
+	"unistd.h",
+]
+symbols = [
+	"pipe",
+	"F_SETNOSIGPIPE",
+	"write",
+]
+
+[[native.bindings]]
+module = "Library.System.RawAppleKqueue"
+os = ["macos", "ios", "ipados"]
+conventions = "posix"
+sdk-header = [
+	"sys/types.h",
+	"sys/event.h",
+	"sys/time.h",
+]
+symbols = [
+	"kqueue",
+	"kevent",
+	"EVFILT_READ",
+	"EVFILT_WRITE",
+	"EV_ADD",
+	"EV_DELETE",
+	"EV_EOF",
+	"EV_ERROR",
+]
+
+[native.bindings.overrides.kevent.parameters]
+arg1 = "nullable"
+arg3 = "nullable"
+arg5 = "nullable"
+
+[[native.bindings.records]]
+name = "Kevent"
+c-type = "struct kevent"
+fields = [
+	{ name = "ident", btrc = "ident", type = "u64", c-type = "uintptr_t" },
+	{ name = "filter", btrc = "filter", type = "i16", c-type = "int16_t" },
+	{ name = "flags", btrc = "flags", type = "u16", c-type = "uint16_t" },
+	{ name = "fflags", btrc = "fflags", type = "u32", c-type = "uint32_t" },
+	{ name = "data", btrc = "data", type = "i64", c-type = "intptr_t" },
+]
+
+[[native.bindings.records]]
+name = "KqTimespec"
+c-type = "struct timespec"
+fields = [
+	{ name = "tv_sec", btrc = "sec", type = "i64", c-type = "time_t" },
+	{ name = "tv_nsec", btrc = "nsec", type = "i64", c-type = "long" },
+]
+
+[[native.bindings]]
+module = "Library.System.RawMacosSpawn"
+os = ["macos"]
+conventions = "posix"
+sdk-header = [
+	"fcntl.h",
+	"spawn.h",
+]
+symbols = [
+	"fcntl",
+	"F_SETFD",
+	"FD_CLOEXEC",
+	"posix_spawn_file_actions_init",
+	"posix_spawn_file_actions_destroy",
+	"posix_spawn_file_actions_adddup2",
+	"posix_spawn_file_actions_addclose",
+	"posix_spawn_file_actions_addchdir_np",
+	"posix_spawnattr_init",
+	"posix_spawnattr_destroy",
+	"posix_spawnattr_setflags",
+	"posix_spawnattr_setpgroup",
+	"POSIX_SPAWN_SETPGROUP",
+	"posix_spawnp",
+]
+
+[native.bindings.overrides.fcntl]
+variadic = ["int"]
+
+[native.bindings.overrides.posix_spawn_file_actions_init]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawn_file_actions_destroy]
+status = "none"
+
+[native.bindings.overrides.posix_spawn_file_actions_adddup2]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawn_file_actions_addclose]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawn_file_actions_addchdir_np]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawnattr_init]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawnattr_destroy]
+status = "none"
+
+[native.bindings.overrides.posix_spawnattr_setflags]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawnattr_setpgroup]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawnp]
+status = "nonZero"
+[native.bindings.overrides.posix_spawnp.parameters]
+arg0 = "out"
+arg2 = "nullable"
+arg3 = "nullable"
+
+[[native.bindings.records]]
+name = "MacosSpawnFileActions"
+c-type = "posix_spawn_file_actions_t"
+
+[[native.bindings.records]]
+name = "MacosSpawnAttr"
+c-type = "posix_spawnattr_t"
+
+[[native.bindings]]
+module = "Library.System.RawLinuxSpawn"
+os = ["linux"]
+conventions = "posix"
+sdk-header = [
+	"spawn.h",
+]
+symbols = [
+	"posix_spawn_file_actions_init",
+	"posix_spawn_file_actions_destroy",
+	"posix_spawn_file_actions_adddup2",
+	"posix_spawn_file_actions_addclose",
+	"posix_spawn_file_actions_addchdir_np",
+	"posix_spawnattr_init",
+	"posix_spawnattr_destroy",
+	"posix_spawnattr_setflags",
+	"posix_spawnattr_setpgroup",
+	"POSIX_SPAWN_SETPGROUP",
+	"posix_spawnp",
+]
+
+[native.bindings.overrides.posix_spawn_file_actions_init]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawn_file_actions_destroy]
+status = "none"
+
+[native.bindings.overrides.posix_spawn_file_actions_adddup2]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawn_file_actions_addclose]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawn_file_actions_addchdir_np]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawnattr_init]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawnattr_destroy]
+status = "none"
+
+[native.bindings.overrides.posix_spawnattr_setflags]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawnattr_setpgroup]
+status = "nonZero"
+
+[native.bindings.overrides.posix_spawnp]
+status = "nonZero"
+[native.bindings.overrides.posix_spawnp.parameters]
+arg0 = "out"
+arg2 = "nullable"
+arg3 = "nullable"
+
+[[native.bindings.records]]
+name = "LinuxSpawnFileActions"
+c-type = "posix_spawn_file_actions_t"
+
+[[native.bindings.records]]
+name = "LinuxSpawnAttr"
+c-type = "posix_spawnattr_t"
+
+[[native.bindings]]
+module = "Library.System.RawLinuxStdinSock"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = [
+	"sys/socket.h",
+]
+symbols = [
+	"socketpair",
+	"send",
+	"AF_UNIX",
+	"SOCK_STREAM",
+	"MSG_NOSIGNAL",
+]
+
+[[native.bindings]]
+module = "Library.System.RawLinuxEpoll"
+os = ["linux", "android"]
+conventions = "posix"
+sdk-header = [
+	"sys/epoll.h",
+]
+symbols = [
+	"epoll_create1",
+	"epoll_ctl",
+	"epoll_wait",
+	"EPOLL_CLOEXEC",
+	"EPOLL_CTL_ADD",
+	"EPOLL_CTL_DEL",
+	"EPOLLIN",
+	"EPOLLOUT",
+	"EPOLLERR",
+	"EPOLLHUP",
+]
+
+[native.bindings.overrides.epoll_ctl.parameters]
+arg3 = "nullable"
+
+[[native.bindings.records]]
+name = "EpollEvent"
+c-type = "struct epoll_event"
+fields = [
+	{ name = "events", btrc = "events", type = "u32", c-type = "uint32_t" },
+	{ name = "data.fd", btrc = "fd", type = "i32", c-type = "int" },
+]

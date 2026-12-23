@@ -18,3 +18,114 @@ template = "tables/gpu_ops_emit.btrd"
 module = "Library.GPU.ContainerHeaders"
 schema = ["@Library.Core:tables/binary_codec.btrd", "tables/gpu_headers.btrd"]
 template = "@Library.Core:tables/binary_codec_emit.btrd"
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android"]
+modules = ["FrameStream.btrc", "TilePyramid.btrc"]
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados"]
+modules = ["MetalPool.btrc", "MetalBlit.btrc", "MetalBackend.btrc"]
+
+[[native.bindings]]
+module = "Library.GPU.RawApplePool"
+os = ["macos", "ios", "ipados"]
+conventions = "metal_pool"
+conventions-file = "metal_pool.btrd"
+sdk-header = [
+	"objc/runtime.h",
+	"Foundation/NSAutoreleasePool.h",
+	"Foundation/NSMethodSignature.h",
+	"Foundation/NSInvocation.h",
+]
+symbols = [
+	"objc_lookUpClass",
+	"class_createInstance",
+	"sel_registerName",
+	"NSMethodSignature.signatureWithObjCTypes:",
+	"NSInvocation.invocationWithMethodSignature:",
+	"NSInvocation.setTarget:",
+	"NSInvocation.setSelector:",
+	"NSInvocation.invoke",
+	"NSAutoreleasePool.drain",
+]
+
+[[native.bindings]]
+module = "Library.GPU.RawMetal"
+os = ["macos", "ios", "ipados"]
+conventions = "metal_gpu"
+conventions-file = "metal_gpu.btrd"
+sdk-header = [
+	"string.h",
+	"strings.h",
+	"objc/runtime.h",
+	"Foundation/NSString.h",
+	"Foundation/NSData.h",
+	"Foundation/NSError.h",
+	"Foundation/NSKeyValueCoding.h",
+	"Foundation/NSMethodSignature.h",
+	"Foundation/NSInvocation.h",
+	"Metal/MTLDevice.h",
+	"Metal/MTLBuffer.h",
+	"Metal/MTLCommandQueue.h",
+	"Metal/MTLCommandBuffer.h",
+	"Metal/MTLCommandEncoder.h",
+	"Metal/MTLComputeCommandEncoder.h",
+	"Metal/MTLComputePipeline.h",
+	"Metal/MTLBlitCommandEncoder.h",
+	"Metal/MTLLibrary.h",
+	"Metal/MTLTexture.h",
+	"Metal/MTLResource.h",
+]
+symbols = [
+	"memcpy",
+	"bcopy",
+	"sel_registerName",
+	"objc_lookUpClass",
+	"class_createInstance",
+	"NSObject.valueForKey:",
+	"NSString.stringWithUTF8String:",
+	"NSString.UTF8String",
+	"NSData.dataWithBytes:length:",
+	"NSData.bytes",
+	"NSError.localizedDescription",
+	"NSMethodSignature.signatureWithObjCTypes:",
+	"NSInvocation.invocationWithMethodSignature:",
+	"NSInvocation.setTarget:",
+	"NSInvocation.setSelector:",
+	"NSInvocation.setArgument:atIndex:",
+	"NSInvocation.getReturnValue:",
+	"NSInvocation.invoke",
+	"MTLDevice.name",
+	"MTLDevice.hasUnifiedMemory",
+	"MTLDevice.maxBufferLength",
+	"MTLDevice.minimumLinearTextureAlignmentForPixelFormat:",
+	"MTLDevice.newCommandQueue",
+	"MTLDevice.newBufferWithLength:options:",
+	"MTLDevice.newBufferWithBytes:length:options:",
+	"MTLDevice.newLibraryWithSource:options:error:",
+	"MTLDevice.newComputePipelineStateWithFunction:error:",
+	"MTLDevice.newTextureWithDescriptor:",
+	"MTLLibrary.newFunctionWithName:",
+	"MTLComputePipelineState.maxTotalThreadsPerThreadgroup",
+	"MTLBuffer.contents",
+	"MTLBuffer.newTextureWithDescriptor:offset:bytesPerRow:",
+	"MTLCommandQueue.commandBuffer",
+	"MTLCommandBuffer.computeCommandEncoder",
+	"MTLCommandBuffer.blitCommandEncoder",
+	"MTLCommandBuffer.commit",
+	"MTLCommandBuffer.waitUntilCompleted",
+	"MTLCommandBuffer.status",
+	"MTLCommandEncoder.endEncoding",
+	"MTLComputeCommandEncoder.setComputePipelineState:",
+	"MTLComputeCommandEncoder.setBuffer:offset:atIndex:",
+	"MTLComputeCommandEncoder.setBytes:length:atIndex:",
+	"MTLComputeCommandEncoder.setTexture:atIndex:",
+	"MTLBlitCommandEncoder.copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:",
+	"MTLTextureDescriptor.texture2DDescriptorWithPixelFormat:width:height:mipmapped:",
+	"MTLTextureDescriptor.setTextureType:",
+	"MTLTextureDescriptor.setUsage:",
+	"MTLTextureDescriptor.setStorageMode:",
+	"MTLTextureDescriptor.setMipmapLevelCount:",
+	"MTLTextureDescriptor.setArrayLength:",
+]

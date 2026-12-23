@@ -334,6 +334,15 @@ public class ImageBuffer {
 		return dst;
 	}
 
+	/// Returns `RGBA8` pixel bytes directly with zero copy when already `PixelFormat.RGBA8`, otherwise allocates a converted copy.
+	/// When zero-copy applies, the returned `MemoryRange<u8>` aliases this buffer's backing storage and should be treated as read-only unless in-place mutation is intended.
+	public MemoryRange<u8> rgba8BytesOrConvert() {
+		if (self.imgFormat == PixelFormat.RGBA8) {
+			return self.byteData;
+		}
+		return self.toRGBA8().bytes;
+	}
+
 	/// Crops rectangle `(x, y, w, h)` losslessly via raw row-slice byte copies.
 	public ImageBuffer crop(i64 x, i64 y, i64 w, i64 h) {
 		if (x < 0 || y < 0 || w <= 0 || h <= 0 || x > self.imgWidth - w || y > self.imgHeight - h) {

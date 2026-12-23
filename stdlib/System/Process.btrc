@@ -2,7 +2,9 @@
 
 import Interop.Posix.Fd;
 import Interop.Posix.Process;
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.{Ascii, Bytes};
+import Library.Core.Time.Duration;
+import Library.System.Clock;
 import Library.System.Env;
 import Library.System.Error;
 import Library.System.ErrorTable;
@@ -10,16 +12,20 @@ import Library.System.File;
 import Library.System.HostEnvBackend;
 import Library.System.PlatformTable;
 import Library.System.PosixHostTables;
+import Library.System.ProcessOsHooks;
 import Library.System.RawPosix;
 import Library.System.SignalTable;
 
 const i64 PIPE_READ_CHUNK = 8192;
+const i64 STDIN_WRITE_CHUNK = 4096;
+const u8 EVENT_CHILD_EXITED = 1;
+const i64 WAKE_EVENT_BUF_BYTES = 4;
 const i32 WAIT_SIGNAL_MASK = 127;
 const i32 WAIT_EXIT_SHIFT = 8;
 const i32 WAIT_EXIT_MASK = 255;
 const i32 SIGNAL_EXIT_BASE = 128;
-const i32 STDOUT_FD = 1;
-const i32 STDERR_FD = 2;
+const i64 WAIT_PACK_CODE_SHIFT = 32;
+const i64 WAIT_PACK_SIG_MASK = 0xFFFFFFFF;
 const i32 MIN_SAFE_PIPE_FD = 3;
 
 /// Pure-btrc POSIX shell argument quoting, joining, and splitting utilities.
@@ -299,6 +305,11 @@ public class Process {
 		return uid();
 	}
 
+	/// Effective user ID of the current process.
+	public static u32 effectiveUid() {
+		return effectiveUid();
+	}
+
 	/// Returns the live host OS `<signal.h>` number for `sig`.
 	@inline public static i32 signalNumber(Signal sig) {
 		return hostSignalNumber(sig);
@@ -345,6 +356,46 @@ public class Process {
 		return out;
 	}
 
+	static Vector<string> buildEnv(Map<string, string>? overrides) {
+		Vector<string> base = Process.defaultEnv();
+		if (overrides == null) {
+			return base;
+		}
+		Vector<string> ovKeys = overrides.keys();
+		for k in ovKeys {
+			if (k.isEmpty || k.contains("=")) {
+				throw InvalidArgumentError("Process.run environment variable names must be non-empty and must not contain '='");
+			}
+			for (i64 i = 0; i < k.length; i += 1) {
+				if (k.byteAt(i) == 0) {
+					throw InvalidArgumentError("Process.run environment variable names must not contain NUL bytes");
+				}
+			}
+		}
+		Map<string, string> merged = Map<string, string>();
+		for entry in base {
+			i64 eq = entry.indexOf("=");
+			if (eq > 0) {
+				merged[entry.slice(0, eq)] = entry.slice(eq + 1, entry.length);
+			}
+		}
+		for k in ovKeys {
+			string? val = overrides[k];
+			if (val != null) {
+				merged[k] = val;
+			}
+		}
+		Vector<string> out = Vector<string>(merged.length);
+		Vector<string> allKeys = merged.keys();
+		for k in allKeys {
+			string? val = merged[k];
+			if (val != null) {
+				out.push(f"{k}={val}");
+			}
+		}
+		return out;
+	}
+
 	static Vector<string> buildArgv(string program, Vector<string> args) {
 		Vector<string> argv = Vector<string>(args.length + 1);
 		argv.push(program);
@@ -352,7 +403,7 @@ public class Process {
 		return argv;
 	}
 
-	/// Duplicates `raw` to a `FD_CLOEXEC` descriptor guaranteed >= 3 (preventing fd 1/2 collisions).
+	/// Duplicates `raw` to a `FD_CLOEXEC` descriptor guaranteed >= 3 (preventing fd 0/1/2 collisions).
 	static FileDescriptor dupSafePipeEnd(i32 raw) {
 		try {
 			i32 moved = fcntl(raw, i32(F_DUPFD_CLOEXEC()), MIN_SAFE_PIPE_FD);
@@ -362,50 +413,303 @@ public class Process {
 		}
 	}
 
-	@send static string drainPipeBlocking(FileDescriptor reader) {
-		MemoryRange<u8> acc = MemoryRange.allocate<u8>(PIPE_READ_CHUNK);
-		i64 total = 0;
-		while (true) {
-			if (total == acc.length) {
-				if (acc.length > I64_MAX / 2) {
-					throw OutOfMemory(acc.length);
-				}
-				MemoryRange<u8> grown = MemoryRange.allocate<u8>(acc.length * 2);
-				grown.copyRange(0, acc, 0, total);
-				acc = grown;
-			}
+	/// Enables `O_NONBLOCK` on descriptor `fd`.
+	static void setNonBlocking(i32 fd) {
+		try {
+			i32 flags = fcntl(fd, i32(F_GETFL()), 0);
+			fcntl(fd, i32(F_SETFL()), flags | i32(O_NONBLOCK()));
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	/// Sends `SIGKILL` to the child's entire process group (`-childPid`) plus `childPid` fallback.
+	@noThrow static void killChildGroup(i32 childPid) {
+		try {
+			i32 sigKill = hostSignalNumber(Signal.SIGKILL);
 			try {
-				i64 n = reader.readBytes(acc.slice(total, acc.length - total));
+				sendSignal(-childPid, sigKill);
+			} catch (IError ignored) {}
+			try {
+				sendSignal(childPid, sigKill);
+			} catch (IError ignored) {}
+		} catch (IError ignored) {}
+	}
+
+	/// Reaps `childPid` synchronously, retrying on `EINTR` (safety net when waiter task was not spawned).
+	@noThrow static void waitPidRetryNoThrow(i32 childPid) {
+		while (true) {
+			try {
+				waitProcess(childPid, 0);
+				return;
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				return;
+			} catch (IError ignored) {
+				return;
+			}
+		}
+	}
+
+	/// Non-blocking drain step for one child output pipe; returns `true` when EOF (`read == 0`) is reached.
+	static bool drainPipeNonBlocking(FileDescriptor reader, ByteBuffer acc, MemoryRange<u8> chunk, string program) {
+		while (true) {
+			try {
+				i64 n = reader.readBytes(chunk);
 				if (n == 0) {
-					break;
+					return true;
 				}
 				if (n > 0) {
-					total += n;
+					acc.writeBytes(chunk.slice(0, n));
 				}
+			} catch (PlatformError e) {
+				SystemErrorKind kind = SystemError.kindFromErrno(e.code);
+				if (kind == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				if (kind == SystemErrorKind.WouldBlock) {
+					return false;
+				}
+				throw SystemError.fromPlatformError(e, program);
+			}
+		}
+		return false;
+	}
+
+	/// Non-blocking write step for child stdin; returns `(nextOffset, finished)`.
+	static (i64, bool) feedStdinNonBlocking(i32 inFd, MemoryRange<u8> data, i64 offset) {
+		i64 off = offset;
+		while (off < data.length) {
+			i64 chunkLen = Math.min(STDIN_WRITE_CHUNK, data.length - off);
+			try {
+				i64 wrote = writeStdinNoSigpipe(inFd, data.slice(off, chunkLen));
+				if (wrote <= 0) {
+					return (off, true);
+				}
+				off += wrote;
+			} catch (PlatformError e) {
+				SystemErrorKind kind = SystemError.kindFromErrno(e.code);
+				if (kind == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				if (kind == SystemErrorKind.WouldBlock) {
+					return (off, false);
+				}
+				return (off, true);
+			}
+		}
+		return (off, true);
+	}
+
+	@send static void postWakeEvent(FileDescriptor writer, u8 code) {
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(1);
+		buf[0] = code;
+		while (true) {
+			try {
+				writer.writeBytes(buf);
+				return;
 			} catch (PlatformError e) {
 				if (SystemError.kindFromPlatform(ErrorPlatform.Posix, e.code) == SystemErrorKind.Interrupted) {
 					continue;
 				}
-				throw e;
+				return;
+			} catch (IError ignored) {
+				return;
 			}
 		}
-		return string.fromBytes(acc, total);
 	}
 
-	static (string, string) drainTwoPipes(@closes FileDescriptor outReader, FileDescriptor errReader) {
+	@send static i64 waitChildPidAndNotify(i32 childPid, FileDescriptor eventWriter) {
+		i32 code = 0;
+		i32 sig = 0;
 		try {
-			Task<string>? errTask = null;
-			string? outText = null;
-			try {
-				errTask = spawn(() => Process.drainPipeBlocking(errReader));
-				outText = Process.drainPipeBlocking(outReader);
-			} finally {
-				outReader.close();
+			while (true) {
+				try {
+					var (wpid, rawStatus) = waitPidBlocking(childPid);
+					if (wpid == childPid) {
+						sig = rawStatus & WAIT_SIGNAL_MASK;
+						code = sig == 0 ? ((rawStatus >> WAIT_EXIT_SHIFT) & WAIT_EXIT_MASK) : (SIGNAL_EXIT_BASE + sig);
+						break;
+					}
+				} catch (PlatformError e) {
+					if (SystemError.kindFromPlatform(ErrorPlatform.Posix, e.code) == SystemErrorKind.Interrupted) {
+						continue;
+					}
+					code = -1;
+					sig = e.code;
+					break;
+				}
 			}
-			string errText = errTask != null ? errTask.join() : "";
-			return (outText || "", errText);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
+		} finally {
+			Process.postWakeEvent(eventWriter, EVENT_CHILD_EXITED);
+		}
+		return (i64(code) << WAIT_PACK_CODE_SHIFT) | (i64(sig) & WAIT_PACK_SIG_MASK);
+	}
+
+	static ProcessOutput executePipes(FileDescriptor outReader, FileDescriptor errReader, @closes FileDescriptor? inWriter, FileDescriptor evReader, FileDescriptor evWriter, i32 childPid, string program, MemoryRange<u8>? stdinData, i32? timeoutMs) {
+		FileDescriptor? activeIn = inWriter;
+		Task<i64>? waitTask = null;
+		bool waitJoined = false;
+		bool childDone = false;
+		bool timedOut = false;
+		i64 packedStatus = 0;
+		try {
+			Process.setNonBlocking(outReader.raw());
+			Process.setNonBlocking(errReader.raw());
+			Process.setNonBlocking(evReader.raw());
+			if (activeIn != null) {
+				Process.setNonBlocking(activeIn.raw());
+			}
+			ProcessMux mux = ProcessMux.create();
+			try {
+				i32 outFd = outReader.raw();
+				i32 errFd = errReader.raw();
+				i32 evFd = evReader.raw();
+				i32 inFd = -1;
+				i64 stdinOff = 0;
+				mux.addRead(outFd);
+				mux.addRead(errFd);
+				mux.addRead(evFd);
+				if (stdinData != null && activeIn != null) {
+					if (stdinData.isEmpty) {
+						activeIn.close();
+						activeIn = null;
+					} else {
+						inFd = activeIn.raw();
+						mux.addWrite(inFd);
+					}
+				}
+
+				waitTask = spawn(() => Process.waitChildPidAndNotify(childPid, evWriter));
+
+				bool hasDeadline = timeoutMs != null;
+				i64 deadlineNs = 0;
+				if (timeoutMs != null) {
+					deadlineNs = Math.satAdd(Clock.monotonicNanos(), Math.satMul(i64(timeoutMs), NANOS_PER_MILLI));
+				}
+
+				ByteBuffer outBuf = ByteBuffer();
+				ByteBuffer errBuf = ByteBuffer();
+				MemoryRange<u8> ioChunk = MemoryRange.allocate<u8>(PIPE_READ_CHUNK);
+				MemoryRange<u8> evBuf = MemoryRange.allocate<u8>(WAKE_EVENT_BUF_BYTES);
+				bool outEof = false;
+				bool errEof = false;
+				bool evRemoved = false;
+
+				while (!childDone || !outEof || !errEof) {
+					i64 remNs = -1;
+					if (hasDeadline) {
+						i64 nowNs = Clock.monotonicNanos();
+						if (nowNs >= deadlineNs) {
+							timedOut = true;
+							break;
+						}
+						remNs = deadlineNs - nowNs;
+					}
+					var (readyFd, isWrite, isEofOrErr) = mux.waitOne(remNs);
+					if (readyFd < 0) {
+						continue;
+					}
+					if (readyFd == evFd && !evRemoved) {
+						while (true) {
+							try {
+								i64 got = evReader.readBytes(evBuf);
+								if (got <= 0) {
+									break;
+								}
+								childDone = true;
+							} catch (PlatformError e) {
+								SystemErrorKind kind = SystemError.kindFromErrno(e.code);
+								if (kind == SystemErrorKind.Interrupted) {
+									continue;
+								}
+								if (kind == SystemErrorKind.WouldBlock) {
+									break;
+								}
+								childDone = true;
+								break;
+							}
+						}
+						if (childDone) {
+							mux.removeRead(evFd);
+							evRemoved = true;
+						}
+					} else if (readyFd == outFd && !outEof) {
+						if (Process.drainPipeNonBlocking(outReader, outBuf, ioChunk, program)) {
+							outEof = true;
+							mux.removeRead(outFd);
+						}
+					} else if (readyFd == errFd && !errEof) {
+						if (Process.drainPipeNonBlocking(errReader, errBuf, ioChunk, program)) {
+							errEof = true;
+							mux.removeRead(errFd);
+						}
+					} else if ((isWrite || isEofOrErr) && readyFd == inFd && activeIn != null && stdinData != null) {
+						if (isEofOrErr) {
+							mux.removeWrite(inFd);
+							activeIn.close();
+							activeIn = null;
+							inFd = -1;
+						} else {
+							var (nextOff, done) = Process.feedStdinNonBlocking(inFd, stdinData, stdinOff);
+							stdinOff = nextOff;
+							if (done) {
+								mux.removeWrite(inFd);
+								activeIn.close();
+								activeIn = null;
+								inFd = -1;
+							}
+						}
+					}
+				}
+
+				if (activeIn != null) {
+					if (inFd >= 0) {
+						mux.removeWrite(inFd);
+					}
+					activeIn.close();
+					activeIn = null;
+				}
+				if (timedOut) {
+					Process.killChildGroup(childPid);
+				}
+				if (!waitJoined && waitTask != null) {
+					waitJoined = true;
+					packedStatus = waitTask.join();
+					childDone = true;
+				}
+				if (timedOut) {
+					i32 limitVal = timeoutMs || 0;
+					throw SystemError(SystemErrorKind.TimedOut, i32(ETIMEDOUT()), "Process.run", program, f"process timed out after {limitVal} ms");
+				}
+				i32 exitCode = i32(packedStatus >> WAIT_PACK_CODE_SHIFT);
+				i32 termSig = i32(packedStatus & WAIT_PACK_SIG_MASK);
+				if (exitCode < 0) {
+					throw SystemError.fromPlatformError(PlatformError("waitpid", termSig), program);
+				}
+				MemoryRange<u8> outBytes = outBuf.toMemoryRange();
+				MemoryRange<u8> errBytes = errBuf.toMemoryRange();
+				return ProcessOutput(exitCode, termSig, string.fromBytes(outBytes, outBytes.length), string.fromBytes(errBytes, errBytes.length));
+			} finally {
+				mux.close();
+			}
+		} finally {
+			activeIn?.close();
+			activeIn = null;
+			if (!childDone) {
+				Process.killChildGroup(childPid);
+			}
+			if (!waitJoined && waitTask != null) {
+				waitJoined = true;
+				try {
+					waitTask.join();
+				} catch (IError ignored) {}
+			}
+			if (!childDone && waitTask == null) {
+				Process.waitPidRetryNoThrow(childPid);
+			}
 		}
 	}
 
@@ -421,16 +725,48 @@ public class Process {
 		}
 	}
 
-	/// Runs `program` with `args`, capturing stdout and stderr concurrently via blocking `FD_CLOEXEC` pipes (>= 3).
-	public static ProcessOutput run(string program, Vector<string> args, Vector<string>? env = null) {
-		Vector<string> argv = Process.buildArgv(program, args);
-		Vector<string> envp = env || Process.defaultEnv();
+	/// Runs `program` with optional `args`, `env` overrides, working directory `cwd`, piped `stdinData`, and `timeoutMs` deadline.
+	public static ProcessOutput run(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null) {
+		if (timeoutMs != null && timeoutMs < 0) {
+			throw InvalidArgumentError("Process.run timeoutMs must be non-negative");
+		}
+		if (cwd != null) {
+			if (cwd.isEmpty) {
+				throw InvalidArgumentError("Process.run cwd must not be empty");
+			}
+			FileInfo cwdInfo = File.info(cwd);
+			if (!cwdInfo.isDirectory) {
+				throw SystemError(SystemErrorKind.NotDirectory, i32(ENOTDIR()), "Process.run", cwd, "working directory is not a directory");
+			}
+		}
+		Vector<string> argv = Process.buildArgv(program, args || Vector<string>());
+		Vector<string> envp = Process.buildEnv(env);
+		FileDescriptor? inReader = null;
+		FileDescriptor? inWriter = null;
 		FileDescriptor? outReader = null;
 		FileDescriptor? outWriter = null;
 		FileDescriptor? errReader = null;
 		FileDescriptor? errWriter = null;
+		FileDescriptor? evReader = null;
+		FileDescriptor? evWriter = null;
 		try {
 			try {
+				if (stdinData != null) {
+					var (rawInR, rawInW) = createStdinFdPair();
+					FileDescriptor? rawR = FileDescriptor(rawInR);
+					FileDescriptor? rawW = null;
+					try {
+						rawW = FileDescriptor(rawInW);
+						inReader = Process.dupSafePipeEnd(rawR.raw());
+						inWriter = Process.dupSafePipeEnd(rawW.raw());
+						if (inWriter != null) {
+							configureStdinNoSigpipe(inWriter.raw());
+						}
+					} finally {
+						rawW?.close();
+						rawR?.close();
+					}
+				}
 				PipePair rawOut = PipePair.create();
 				try {
 					outReader = Process.dupSafePipeEnd(rawOut.reader.raw());
@@ -445,73 +781,39 @@ public class Process {
 				} finally {
 					rawErr.close();
 				}
+				PipePair rawEv = PipePair.create();
+				try {
+					evReader = Process.dupSafePipeEnd(rawEv.reader.raw());
+					evWriter = Process.dupSafePipeEnd(rawEv.writer.raw());
+				} finally {
+					rawEv.close();
+				}
 			} catch (PlatformError e) {
 				throw SystemError.fromPlatformError(e, program);
 			}
-			if (outReader == null || outWriter == null || errReader == null || errWriter == null) {
+			if (outReader == null || outWriter == null || errReader == null || errWriter == null || evReader == null || evWriter == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "pipe", program, "failed to create process pipes");
 			}
 
-			SpawnFileActions actions = SpawnFileActions();
-			try {
-				posix_spawn_file_actions_init(actions);
-			} catch (PlatformError e) {
-				throw SystemError.fromPlatformError(e, program);
-			}
-			i32 childPid = -1;
-			try {
-				try {
-					i32 ow = outWriter.raw();
-					i32 ew = errWriter.raw();
-					i32 orFd = outReader.raw();
-					i32 erFd = errReader.raw();
-					posix_spawn_file_actions_adddup2(actions, ow, STDOUT_FD);
-					posix_spawn_file_actions_adddup2(actions, ew, STDERR_FD);
-					if (orFd > STDERR_FD) {
-						posix_spawn_file_actions_addclose(actions, orFd);
-					}
-					if (ow > STDERR_FD) {
-						posix_spawn_file_actions_addclose(actions, ow);
-					}
-					if (erFd > STDERR_FD) {
-						posix_spawn_file_actions_addclose(actions, erFd);
-					}
-					if (ew > STDERR_FD) {
-						posix_spawn_file_actions_addclose(actions, ew);
-					}
-					childPid = posix_spawnp(program, actions, null, argv, envp);
-				} catch (PlatformError e) {
-					throw SystemError.fromPlatformError(e, program);
-				}
-			} finally {
-				posix_spawn_file_actions_destroy(actions);
-			}
+			i32 irFd = inReader != null ? inReader.raw() : -1;
+			i32 iwFd = inWriter != null ? inWriter.raw() : -1;
+			i32 childPid = spawnChildProcessWithPipes(program, argv, envp, irFd, iwFd, outReader.raw(), outWriter.raw(), errReader.raw(), errWriter.raw(), cwd);
 
+			inReader?.close();
+			inReader = null;
 			outWriter.close();
 			outWriter = null;
 			errWriter.close();
 			errWriter = null;
 
-			ChildProcess child = ChildProcess(childPid);
-			try {
-				string? outText = null;
-				string? errText = null;
-				try {
-					FileDescriptor outRd = outReader;
-					outReader = null;
-					var (o, e) = Process.drainTwoPipes(outRd, errReader);
-					outText = o;
-					errText = e;
-				} finally {
-					errReader.close();
-					errReader = null;
-				}
-				i32 code = child.wait();
-				return ProcessOutput(code, child.terminationSignal, outText || "", errText || "");
-			} finally {
-				child.close();
-			}
+			FileDescriptor? inWr = inWriter;
+			inWriter = null;
+			return Process.executePipes(outReader, errReader, inWr, evReader, evWriter, childPid, program, stdinData, timeoutMs);
 		} finally {
+			evWriter?.close();
+			evReader?.close();
+			inWriter?.close();
+			inReader?.close();
 			errWriter?.close();
 			errReader?.close();
 			outWriter?.close();
@@ -519,8 +821,8 @@ public class Process {
 		}
 	}
 
-	/// Runs `program` with `args` (discarding captured output) and returns its exit status code.
-	public static i32 runStatus(string program, Vector<string> args, Vector<string>? env = null) {
-		return Process.run(program, args, env).exitCode;
+	/// Runs `program` with optional `args`, `env`, `cwd`, `stdinData`, and `timeoutMs`, returning its exit status code.
+	public static i32 runStatus(string program, Vector<string>? args = null, Map<string, string>? env = null, string? cwd = null, MemoryRange<u8>? stdinData = null, i32? timeoutMs = null) {
+		return Process.run(program, args, env, cwd, stdinData, timeoutMs).exitCode;
 	}
 }

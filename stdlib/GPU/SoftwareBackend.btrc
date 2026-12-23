@@ -60,6 +60,98 @@ i64 checkedMulPositive(i64 a, i64 b, string what) {
 	return u32(i32(clamped * f32(maxVal) + 0.5));
 }
 
+/// Fills a 2D surface slice `(width x height, rowPitch)` with a format-encoded clear color.
+void fillClearSurface(MemoryRange<u8> dst, i32 width, i32 height, i64 pitch, GpuFormat format, f32 cr, f32 cg, f32 cb, f32 ca) {
+	i64 bpp = bytesPerPixel(format);
+	i64 rowBytes = i64(width) * bpp;
+	u8 r8 = floatToUnorm8(cr);
+	u8 g8 = floatToUnorm8(cg);
+	u8 b8 = floatToUnorm8(cb);
+	u8 a8 = floatToUnorm8(ca);
+	if (format == GpuFormat.R8Unorm) {
+		dst.fillRange(r8, 0, rowBytes);
+		for (i32 y = 1; y < height; y += 1) {
+			dst.copyRange(i64(y) * pitch, dst, 0, rowBytes);
+		}
+		return;
+	}
+	MemoryRange<u8> pixel = MemoryRange.allocate<u8>(bpp);
+	switch (format) {
+		case GpuFormat.R8Unorm:
+			pixel[0] = r8;
+		case GpuFormat.RG8Unorm:
+			pixel[0] = r8;
+			pixel[1] = g8;
+		case GpuFormat.RGBA8Unorm:
+			pixel[0] = r8;
+			pixel[1] = g8;
+			pixel[2] = b8;
+			pixel[3] = a8;
+		case GpuFormat.RGBA8UnormSrgb:
+			pixel[0] = r8;
+			pixel[1] = g8;
+			pixel[2] = b8;
+			pixel[3] = a8;
+		case GpuFormat.BGRA8Unorm:
+			pixel[0] = b8;
+			pixel[1] = g8;
+			pixel[2] = r8;
+			pixel[3] = a8;
+		case GpuFormat.BGRA8UnormSrgb:
+			pixel[0] = b8;
+			pixel[1] = g8;
+			pixel[2] = r8;
+			pixel[3] = a8;
+		case GpuFormat.R16Float:
+			CodecOps.writeU16LE(pixel, 0, CodecOps.f32ToF16Bits(cr));
+		case GpuFormat.RG16Float:
+			CodecOps.writeU16LE(pixel, 0, CodecOps.f32ToF16Bits(cr));
+			CodecOps.writeU16LE(pixel, 2, CodecOps.f32ToF16Bits(cg));
+		case GpuFormat.RGBA16Float:
+			CodecOps.writeU16LE(pixel, 0, CodecOps.f32ToF16Bits(cr));
+			CodecOps.writeU16LE(pixel, 2, CodecOps.f32ToF16Bits(cg));
+			CodecOps.writeU16LE(pixel, 4, CodecOps.f32ToF16Bits(cb));
+			CodecOps.writeU16LE(pixel, 6, CodecOps.f32ToF16Bits(ca));
+		case GpuFormat.R32Float:
+			CodecOps.writeF32LE(pixel, 0, cr);
+		case GpuFormat.RG32Float:
+			CodecOps.writeF32LE(pixel, 0, cr);
+			CodecOps.writeF32LE(pixel, 4, cg);
+		case GpuFormat.RGBA32Float:
+			CodecOps.writeF32LE(pixel, 0, cr);
+			CodecOps.writeF32LE(pixel, 4, cg);
+			CodecOps.writeF32LE(pixel, 8, cb);
+			CodecOps.writeF32LE(pixel, 12, ca);
+		case GpuFormat.R32Uint:
+			CodecOps.writeU32LE(pixel, 0, u32(r8));
+		case GpuFormat.RG32Uint:
+			CodecOps.writeU32LE(pixel, 0, u32(r8));
+			CodecOps.writeU32LE(pixel, 4, u32(g8));
+		case GpuFormat.RGBA32Uint:
+			CodecOps.writeU32LE(pixel, 0, u32(r8));
+			CodecOps.writeU32LE(pixel, 4, u32(g8));
+			CodecOps.writeU32LE(pixel, 8, u32(b8));
+			CodecOps.writeU32LE(pixel, 12, u32(a8));
+		case GpuFormat.RGB10A2Unorm:
+			u32 r10 = floatToUnormBits(cr, 1023);
+			u32 g10 = floatToUnormBits(cg, 1023);
+			u32 b10 = floatToUnormBits(cb, 1023);
+			u32 a2 = floatToUnormBits(ca, 3);
+			CodecOps.writeU32LE(pixel, 0, r10 | (g10 << 10) | (b10 << 20) | (a2 << 30));
+		case GpuFormat.D32Float:
+			CodecOps.writeF32LE(pixel, 0, cr);
+		case GpuFormat.D24PlusStencil8:
+			u32 d24 = floatToUnormBits(cr, 16777215);
+			CodecOps.writeU32LE(pixel, 0, d24);
+	}
+	for (i32 x = 0; x < width; x += 1) {
+		dst.copyRange(i64(x) * bpp, pixel, 0, bpp);
+	}
+	for (i32 y = 1; y < height; y += 1) {
+		dst.copyRange(i64(y) * pitch, dst, 0, rowBytes);
+	}
+}
+
 /// Layout geometry for a single texture mip level.
 class MipLevelLayout {
 	i64 byteOffset;
@@ -338,96 +430,7 @@ public class SoftwareGpuBackend implements IGpuBackend {
 
 	/// Clears mip 0 of `td` to `(cr, cg, cb, ca)` across every `GpuFormat`.
 	private void applyClear(SoftwareTextureData td, f32 cr, f32 cg, f32 cb, f32 ca) {
-		MipLevelLayout mip0 = td.mips[0];
-		i64 pitch = mip0.rowPitch;
-		i64 bpp = bytesPerPixel(td.format);
-		i64 rowBytes = i64(td.width) * bpp;
-		u8 r8 = floatToUnorm8(cr);
-		u8 g8 = floatToUnorm8(cg);
-		u8 b8 = floatToUnorm8(cb);
-		u8 a8 = floatToUnorm8(ca);
-		if (td.format == GpuFormat.R8Unorm) {
-			td.bytes.fillRange(r8, 0, rowBytes);
-			for (i32 y = 1; y < td.height; y += 1) {
-				td.bytes.copyRange(i64(y) * pitch, td.bytes, 0, rowBytes);
-			}
-			return;
-		}
-		MemoryRange<u8> pixel = MemoryRange.allocate<u8>(bpp);
-		switch (td.format) {
-			case GpuFormat.R8Unorm:
-				pixel[0] = r8;
-			case GpuFormat.RG8Unorm:
-				pixel[0] = r8;
-				pixel[1] = g8;
-			case GpuFormat.RGBA8Unorm:
-				pixel[0] = r8;
-				pixel[1] = g8;
-				pixel[2] = b8;
-				pixel[3] = a8;
-			case GpuFormat.RGBA8UnormSrgb:
-				pixel[0] = r8;
-				pixel[1] = g8;
-				pixel[2] = b8;
-				pixel[3] = a8;
-			case GpuFormat.BGRA8Unorm:
-				pixel[0] = b8;
-				pixel[1] = g8;
-				pixel[2] = r8;
-				pixel[3] = a8;
-			case GpuFormat.BGRA8UnormSrgb:
-				pixel[0] = b8;
-				pixel[1] = g8;
-				pixel[2] = r8;
-				pixel[3] = a8;
-			case GpuFormat.R16Float:
-				CodecOps.writeU16LE(pixel, 0, CodecOps.f32ToF16Bits(cr));
-			case GpuFormat.RG16Float:
-				CodecOps.writeU16LE(pixel, 0, CodecOps.f32ToF16Bits(cr));
-				CodecOps.writeU16LE(pixel, 2, CodecOps.f32ToF16Bits(cg));
-			case GpuFormat.RGBA16Float:
-				CodecOps.writeU16LE(pixel, 0, CodecOps.f32ToF16Bits(cr));
-				CodecOps.writeU16LE(pixel, 2, CodecOps.f32ToF16Bits(cg));
-				CodecOps.writeU16LE(pixel, 4, CodecOps.f32ToF16Bits(cb));
-				CodecOps.writeU16LE(pixel, 6, CodecOps.f32ToF16Bits(ca));
-			case GpuFormat.R32Float:
-				CodecOps.writeF32LE(pixel, 0, cr);
-			case GpuFormat.RG32Float:
-				CodecOps.writeF32LE(pixel, 0, cr);
-				CodecOps.writeF32LE(pixel, 4, cg);
-			case GpuFormat.RGBA32Float:
-				CodecOps.writeF32LE(pixel, 0, cr);
-				CodecOps.writeF32LE(pixel, 4, cg);
-				CodecOps.writeF32LE(pixel, 8, cb);
-				CodecOps.writeF32LE(pixel, 12, ca);
-			case GpuFormat.R32Uint:
-				CodecOps.writeU32LE(pixel, 0, u32(r8));
-			case GpuFormat.RG32Uint:
-				CodecOps.writeU32LE(pixel, 0, u32(r8));
-				CodecOps.writeU32LE(pixel, 4, u32(g8));
-			case GpuFormat.RGBA32Uint:
-				CodecOps.writeU32LE(pixel, 0, u32(r8));
-				CodecOps.writeU32LE(pixel, 4, u32(g8));
-				CodecOps.writeU32LE(pixel, 8, u32(b8));
-				CodecOps.writeU32LE(pixel, 12, u32(a8));
-			case GpuFormat.RGB10A2Unorm:
-				u32 r10 = floatToUnormBits(cr, 1023);
-				u32 g10 = floatToUnormBits(cg, 1023);
-				u32 b10 = floatToUnormBits(cb, 1023);
-				u32 a2 = floatToUnormBits(ca, 3);
-				CodecOps.writeU32LE(pixel, 0, r10 | (g10 << 10) | (b10 << 20) | (a2 << 30));
-			case GpuFormat.D32Float:
-				CodecOps.writeF32LE(pixel, 0, cr);
-			case GpuFormat.D24PlusStencil8:
-				u32 d24 = floatToUnormBits(cr, 16777215);
-				CodecOps.writeU32LE(pixel, 0, d24);
-		}
-		for (i32 x = 0; x < td.width; x += 1) {
-			td.bytes.copyRange(i64(x) * bpp, pixel, 0, bpp);
-		}
-		for (i32 y = 1; y < td.height; y += 1) {
-			td.bytes.copyRange(i64(y) * pitch, td.bytes, 0, rowBytes);
-		}
+		fillClearSurface(td.bytes, td.width, td.height, td.mips[0].rowPitch, td.format, cr, cg, cb, ca);
 	}
 
 	private void execCopyBufToBuf(i64 srcId, i64 srcOff, i64 dstId, i64 dstOff, i64 count) {

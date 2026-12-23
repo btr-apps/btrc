@@ -24,20 +24,22 @@ public class FileInfo {
 	public bool isSymlink;
 	public u32 mode;
 	public i64 modifiedSec;
+	public u32 uid;
 
-	public FileInfo(i64 size, bool isFile, bool isDirectory, bool isSymlink, u32 mode, i64 modifiedSec) {
+	public FileInfo(i64 size, bool isFile, bool isDirectory, bool isSymlink, u32 mode, i64 modifiedSec, u32 uid = 0) {
 		self.size = size;
 		self.isFile = isFile;
 		self.isDirectory = isDirectory;
 		self.isSymlink = isSymlink;
 		self.mode = mode;
 		self.modifiedSec = modifiedSec;
+		self.uid = uid;
 	}
 
 	static FileInfo fromStatBuf(StatBuf buf) {
 		u32 m = buf.mode();
 		u32 kind = m & u32(S_IFMT());
-		return FileInfo(buf.size(), kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), m, buf.modifiedSec());
+		return FileInfo(buf.size(), kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), m, buf.modifiedSec(), buf.uid());
 	}
 }
 
@@ -73,6 +75,11 @@ public class File {
 		return File.openChecked(path, i32(O_RDONLY()), 0);
 	}
 
+	/// Opens an existing file for reading and writing without truncating its contents.
+	public static File openReadWrite(string path) {
+		return File.openChecked(path, i32(O_RDWR()), 0);
+	}
+
 	/// Opens or creates a file for writing (truncating any existing contents).
 	public static File openWrite(string path, u32 mode = 0o644) {
 		return File.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_TRUNC()), mode);
@@ -98,7 +105,7 @@ public class File {
 
 	/// Reads up to `buffer.length` bytes, retrying on `EINTR`. Returns 0 at EOF.
 	public i64 read(MemoryRange<u8> buffer) {
-		if (buffer.length == 0) {
+		if (buffer.isEmpty) {
 			return 0;
 		}
 		while (true) {
@@ -116,7 +123,7 @@ public class File {
 
 	/// Writes up to `data.length` bytes, retrying on `EINTR`.
 	public i64 write(MemoryRange<u8> data) {
-		if (data.length == 0) {
+		if (data.isEmpty) {
 			return 0;
 		}
 		while (true) {
@@ -351,18 +358,21 @@ public class File {
 		}
 	}
 
-	/// Writes `data` to a sibling temp file, fsyncs it, and atomically renames it over `path`.
-	public static void atomicWrite(string path, MemoryRange<u8> data) {
+	/// Writes `data` to a sibling temp file, fsyncs it, optionally applies `mode` before rename, and atomically renames it over `path`.
+	/// When `mode` is `null`, temp file creation honors the process `umask` (`0o666 & ~umask`); when `mode` is specified,
+	/// the temp file is created `0o600` first and `chmod`ed to `mode` before rename so secret contents are never briefly world-readable.
+	public static void atomicWrite(string path, MemoryRange<u8> data, u32? mode = null) {
 		string dir = Path.parent(path);
 		string base = Path.fileName(path);
 		i32 pid = processId();
 		i64 stamp = Clock.monotonicNanos();
+		u32 createMode = mode != null ? 0o600 : 0o666;
 		for (i64 attempt = 0; attempt < ATOMIC_WRITE_MAX_ATTEMPTS; attempt += 1) {
 			string tmpName = f".{base}.tmp.{pid}.{stamp}.{attempt}";
 			string tmpPath = Path.join(dir, tmpName);
 			File? maybeFile = null;
 			try {
-				maybeFile = File.createExclusive(tmpPath, 0o644);
+				maybeFile = File.createExclusive(tmpPath, createMode);
 			} catch (SystemError e) {
 				if (e.kind == SystemErrorKind.AlreadyExists) {
 					continue;
@@ -379,6 +389,9 @@ public class File {
 					} finally {
 						f.close();
 					}
+					if (mode != null) {
+						File.setPermissions(tmpPath, mode);
+					}
 					File.rename(tmpPath, path);
 					committed = true;
 				} finally {
@@ -394,9 +407,9 @@ public class File {
 		throw SystemError(SystemErrorKind.AlreadyExists, i32(EEXIST()), "atomicWrite", path, "could not allocate temp file");
 	}
 
-	/// Atomically writes UTF-8 text `content` over `path`.
-	public static void atomicWriteText(string path, string content) {
-		File.atomicWrite(path, content.toBytes());
+	/// Atomically writes UTF-8 text `content` over `path`, honoring process `umask` by default or applying explicit `mode` before rename.
+	public static void atomicWriteText(string path, string content, u32? mode = null) {
+		File.atomicWrite(path, content.toBytes(), mode);
 	}
 }
 
@@ -407,7 +420,8 @@ bool pollDescriptor(i32 fd, i16 events, i32 timeoutMs) {
 	pfd.setEvents(events);
 	try {
 		i32 ready = poll(pfd, 1, timeoutMs);
-		return ready > 0 && (pfd.revents() & (events | i16(POLLHUP()) | i16(POLLERR()))) != 0;
+		i16 rev = ready > 0 ? pfd.revents() : i16(0);
+		return (rev & (events | i16(POLLHUP()) | i16(POLLERR()))) != 0;
 	} catch (PlatformError e) {
 		if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
 			return false;
@@ -419,4 +433,9 @@ bool pollDescriptor(i32 fd, i16 events, i32 timeoutMs) {
 /// Package-internal `WNOHANG` flag from `Interop.Posix.Raw`.
 i32 waitNoHangFlag() {
 	return i32(WNOHANG());
+}
+
+/// Package-internal `@send` blocking `waitpid(pid, 0)` wrapper over `Interop.Posix.Raw.waitpid`.
+@send (i32, i32) waitPidBlocking(i32 pid) {
+	return waitpid(pid, 0);
 }

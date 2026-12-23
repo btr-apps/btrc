@@ -1,0 +1,26 @@
+//! Package-local Apple NSAutoreleasePool binding convention (borrowed handle to avoid retaining/double-releasing pools).
+
+@extends(apple) @reader(c)
+convention metal_pool;
+
+@syntax("OBJC_RETURNS_RETAINED")
+syntax returns_retained;
+
+@syntax("OBJC_AVAILABLE", "OBJC_SWIFT_UNAVAILABLE", "OBJC_DEPRECATED", "OBJC_OSX_DEPRECATED_OTHERS_UNAVAILABLE")
+syntax ignored;
+
+@syntax("OBJC_EXPORT", "OBJC_EXTERN", "OBJC_ARC_UNAVAILABLE", "OBJC_ISA_AVAILABILITY", "OBJC_ROOT_CLASS", "NS_DESIGNATED_INITIALIZER")
+syntax bare_ignored;
+
+@map(pattern = "^Class$", name = "PoolClass", ownership = "borrowed", rawType = "Address<u8>", cType = "Class")
+handle pool_objc_class;
+
+@map(pattern = "^id$", name = "PoolRef", ownership = "borrowed", rawType = "Address<u8>", cType = "id", unify = "true")
+handle pool_ref_id;
+
+@map(pattern = "^NSAutoreleasePool\\s*\\*$", name = "PoolRef", ownership = "borrowed",
+	noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle pool_ref_obj;
+
+@map(kind = "link_flags", prefix = "Foundation/", flags = "-framework,Foundation,-lobjc")
+rule pool_fw_link;

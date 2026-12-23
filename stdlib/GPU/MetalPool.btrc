@@ -1,0 +1,46 @@
+//! MetalPool: scoped Apple `NSAutoreleasePool` drainage for CLI and worker threads.
+
+import Library.GPU.RawApplePool;
+
+/// Caches an `NSAutoreleasePool` initializer `NSInvocation` so Foundation and Metal autoreleased
+/// temporaries are drained deterministically at the end of every backend scope.
+class MetalAutoreleaseHelper {
+	PoolClass? poolClass;
+	NSInvocation? cachedInitInv;
+
+	MetalAutoreleaseHelper() {
+		PoolClass? cls = objc_lookUpClass("NSAutoreleasePool");
+		NSInvocation? inv = null;
+		if (cls != null) {
+			NSMethodSignature? sig = NSMethodSignature_signatureWithObjCTypes("@@:");
+			inv = sig != null ? NSInvocation_invocationWithMethodSignature(sig) : null;
+			if (inv != null) {
+				NSInvocation_setSelector(inv, sel_registerName("init"));
+			}
+		}
+		self.poolClass = cls;
+		self.cachedInitInv = inv;
+	}
+
+	/// Executes `action` inside a fresh `NSAutoreleasePool` that always drains in `finally`.
+	void withPool(Function<void()> action) {
+		PoolClass? cls = self.poolClass;
+		NSInvocation? initInv = self.cachedInitInv;
+		if (cls == null || initInv == null) {
+			action();
+			return;
+		}
+		PoolRef? pool = class_createInstance(cls, 0);
+		if (pool == null) {
+			action();
+			return;
+		}
+		NSInvocation_setTarget(initInv, pool);
+		NSInvocation_invoke(initInv);
+		try {
+			action();
+		} finally {
+			NSAutoreleasePool_drain(pool);
+		}
+	}
+}

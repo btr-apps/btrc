@@ -1,0 +1,58 @@
+//! Package-local Apple Metal GPU binding convention extending `apple`.
+//!
+//! Unifies Metal ObjC protocol objects (`id<MTLDevice>`, `id<MTLCommandQueue>`, `id<MTLBuffer>`,
+//! `id<MTLLibrary>`, `id<MTLFunction>`, `id<MTLComputePipelineState>`, `id<MTLCommandBuffer>`,
+//! `id<MTLComputeCommandEncoder>`, `id<MTLBlitCommandEncoder>`, `id<MTLTexture>`) plus `NSObject` /
+//! `NSData` / `id` onto one RC `MtlObject` handle, binds `MTLBuffer.contents` / `NSData.bytes` /
+//! `memcpy` / `bcopy` / `NSInvocation.setArgument:atIndex:` via borrowed `RawVoidPtr`, and keeps
+//! all Metal SDK bindings strictly scalar/pointer with zero native `.c`/`.m` shims.
+
+@extends(apple) @reader(c)
+convention metal_gpu;
+
+@syntax("OBJC_RETURNS_RETAINED")
+syntax returns_retained;
+
+@syntax("OBJC_AVAILABLE", "OBJC_SWIFT_UNAVAILABLE", "OBJC_DEPRECATED", "OBJC_OSX_DEPRECATED_OTHERS_UNAVAILABLE")
+syntax ignored;
+
+@syntax("OBJC_EXPORT", "OBJC_EXTERN", "OBJC_ARC_UNAVAILABLE", "OBJC_ISA_AVAILABILITY", "OBJC_ROOT_CLASS", "NS_DESIGNATED_INITIALIZER")
+syntax bare_ignored;
+
+@map(pattern = "^Class$", name = "ObjcClass", ownership = "borrowed", rawType = "Address<u8>", cType = "Class")
+handle metal_objc_class;
+
+@map(pattern = "^(?:const\\s+)?void\\s*\\*$", name = "RawVoidPtr", ownership = "borrowed",
+	rawType = "Address<u8>", cType = "void *", recTag = "*")
+handle metal_void_ptr;
+
+@map(pattern = "^(NSObject|NSData|MTLDevice|MTLCommandQueue|MTLBuffer|MTLLibrary|MTLFunction|MTLComputePipelineState|MTLCommandBuffer|MTLCommandEncoder|MTLComputeCommandEncoder|MTLBlitCommandEncoder|MTLTexture)\\s*\\*$",
+	name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle metal_unified_obj;
+
+@map(pattern = "^id$",
+	name = "MtlObject", ownership = "rc", retain = "objc_retain", release = "objc_release",
+	outRetain = "true", rawType = "Address<u8>", cType = "id", unify = "true")
+handle metal_unified_id;
+
+@map(kind = "enum_scalar", foreign = "MTLResourceOptions", to = "u64")
+rule metal_enum_res_opts;
+
+@map(kind = "enum_scalar", foreign = "MTLPixelFormat", to = "u64")
+rule metal_enum_pix_fmt;
+
+@map(kind = "enum_scalar", foreign = "MTLTextureType", to = "u64")
+rule metal_enum_tex_type;
+
+@map(kind = "enum_scalar", foreign = "MTLTextureUsage", to = "u64")
+rule metal_enum_tex_usage;
+
+@map(kind = "enum_scalar", foreign = "MTLStorageMode", to = "u64")
+rule metal_enum_storage_mode;
+
+@map(kind = "enum_scalar", foreign = "MTLCommandBufferStatus", to = "u64")
+rule metal_enum_cb_status;
+
+@map(kind = "link_flags", prefix = "Metal/", flags = "-framework,Metal,-framework,Foundation,-framework,QuartzCore,-lobjc")
+rule metal_fw_link;
