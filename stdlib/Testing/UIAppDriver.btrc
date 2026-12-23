@@ -490,7 +490,7 @@ public class UIAppDriver {
 			if (mObj == null) {
 				throw InvalidArgumentError("goals 'measurements' must be a JSON object");
 			}
-			for key in mObj.keysList() {
+			for key in mObj.keys() {
 				JSONValue? mv = mObj[key];
 				if (mv != null) {
 					i64? iv = JSON.asInt(mv);

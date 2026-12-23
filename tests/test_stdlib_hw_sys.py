@@ -405,7 +405,7 @@ MemoryRange<u8> makeReq(u32 opcode, u64 unique, u64 nodeid, MemoryRange<u8>? pay
 MemoryRange<u8> cstr(string s) {
 	ByteBuffer b = ByteBuffer(s.length + 1);
 	b.writeString(s);
-	b.pushU8(0);
+	b.writeU8(0);
 	return b.toMemoryRange();
 }
 
@@ -597,7 +597,7 @@ import Library.System.Daemon.DaemonTables;
 MemoryRange<u8> rawFrame(string jsonText) {
 	MemoryRange<u8> body = jsonText.toBytes();
 	MemoryRange<u8> wire = MemoryRange.allocate<u8>(4 + body.length);
-	CodecOps.write_u32_be(wire, 0, u32(body.length));
+	CodecOps.writeU32BE(wire, 0, u32(body.length));
 	wire.copyRange(4, body, 0, body.length);
 	return wire;
 }

@@ -2,6 +2,7 @@
 //! multiline strings, table origin validation, and recursion depth limits.
 
 import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.Hex;
 import Library.Core.Error;
 import Library.Core.Map;
 import Library.Core.Math;
@@ -94,13 +95,8 @@ class TOMLParser {
 
 	private void skipInlineWs() {
 		i64 n = self.src.length;
-		while (self.pos < n) {
-			u8 c = self.src.byteAt(self.pos);
-			if (c == ' ' || c == '\t') {
-				self.pos += 1;
-			} else {
-				break;
-			}
+		while (self.pos < n && (self.src.byteAt(self.pos) == ' ' || self.src.byteAt(self.pos) == '\t')) {
+			self.pos += 1;
 		}
 	}
 
@@ -678,20 +674,11 @@ class TOMLParser {
 		if (raw == "nan" || raw == "+nan" || raw == "-nan") {
 			return TOMLValue.Float(Math.nan());
 		}
-		if (raw.startsWith("0x")) {
+		if (raw.startsWith("0x") || raw.startsWith("0o") || raw.startsWith("0b")) {
+			i64 base = raw.byteAt(1) == 'x' ? 16 : (raw.byteAt(1) == 'o' ? 8 : 2);
 			string digs = raw.slice(2, raw.length);
-			TOMLParser.validateDigitsSegment(digs, 16, true);
-			return TOMLValue.Int(TOMLParser.parseRadix(digs.replace("_", ""), 16));
-		}
-		if (raw.startsWith("0o")) {
-			string digs = raw.slice(2, raw.length);
-			TOMLParser.validateDigitsSegment(digs, 8, true);
-			return TOMLValue.Int(TOMLParser.parseRadix(digs.replace("_", ""), 8));
-		}
-		if (raw.startsWith("0b")) {
-			string digs = raw.slice(2, raw.length);
-			TOMLParser.validateDigitsSegment(digs, 2, true);
-			return TOMLValue.Int(TOMLParser.parseRadix(digs.replace("_", ""), 2));
+			TOMLParser.validateDigitsSegment(digs, base, true);
+			return TOMLValue.Int(TOMLParser.parseRadix(digs.replace("_", ""), base));
 		}
 		if (raw.startsWith("0X") || raw.startsWith("0O") || raw.startsWith("0B")) {
 			throw FormatError("uppercase radix prefix is forbidden in TOML v1.0");
@@ -769,7 +756,7 @@ class TOMLParser {
 	}
 }
 
-/// Strict TOML v1.0 parser entry point.
+/// Strict TOML v1.0 parser, serializer, and typed value extractors.
 public class TOML {
 	/// Parses a TOML v1.0 document into its root table map, enforcing `maxDepth` nesting and strict v1.0 rules.
 	public static Map<string, TOMLValue> parse(string text, i64 maxDepth = 64) {
@@ -778,5 +765,234 @@ public class TOML {
 		}
 		TOMLParser p = TOMLParser(text, maxDepth);
 		return p.parseDocument();
+	}
+
+	/// Serializes `root` to valid TOML v1.0 text, optionally sorting keys lexicographically at each level.
+	public static string stringify(Map<string, TOMLValue> root, bool sortKeys = false) {
+		StringBuilder sb = StringBuilder();
+		TOML.writeTableBody(sb, "", root, sortKeys, false);
+		return sb.toString();
+	}
+
+	private static bool isBareKey(string key) {
+		if (key.isEmpty) {
+			return false;
+		}
+		for (i64 i = 0; i < key.length; i += 1) {
+			u8 c = key.byteAt(i);
+			if (!Ascii.isAlphaNum(c) && c != '_' && c != '-') {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private static void writeBasicString(StringBuilder sb, string text) {
+		sb.appendByte('"');
+		for (i64 i = 0; i < text.length; i += 1) {
+			u8 c = text.byteAt(i);
+			u8 named = jsonEscapeChar(c);
+			if (named != 0) {
+				sb.appendByte('\\');
+				sb.appendByte(named);
+			} else if (c < 0x20 || c == 0x7F) {
+				sb.append("\\u00");
+				sb.appendByte(Hex.encodeNibbleLower(c >> 4));
+				sb.appendByte(Hex.encodeNibbleLower(c & 15));
+			} else {
+				sb.appendByte(c);
+			}
+		}
+		sb.appendByte('"');
+	}
+
+	private static string formatKey(string key) {
+		if (TOML.isBareKey(key)) {
+			return key;
+		}
+		StringBuilder sb = StringBuilder(key.length + 4);
+		TOML.writeBasicString(sb, key);
+		return sb.toString();
+	}
+
+	private static void writeFloat(StringBuilder sb, f64 n) {
+		if (Math.isNaN(n)) {
+			sb.append("nan");
+			return;
+		}
+		if (!Math.isFinite(n)) {
+			sb.append(n < 0.0 ? "-inf" : "inf");
+			return;
+		}
+		StringBuilder tmp = StringBuilder(32);
+		tmp.appendNumber(n);
+		string s = tmp.toString();
+		sb.append(s);
+		if (!s.contains(".") && !s.contains("e") && !s.contains("E")) {
+			sb.append(".0");
+		}
+	}
+
+	private static Vector<string> orderedKeys(Map<string, TOMLValue> fields, bool sortKeys) {
+		Vector<string> keys = fields.keys();
+		if (sortKeys) {
+			keys.sort();
+		}
+		return keys;
+	}
+
+	private static Vector<TOMLValue>? arrayOfTables(TOMLValue val) {
+		Vector<TOMLValue>? items = TOML.asArray(val);
+		if (items == null || items.isEmpty) {
+			return null;
+		}
+		for item in items {
+			if (TOML.asTable(item) == null) {
+				return null;
+			}
+		}
+		return items;
+	}
+
+	private static void writeInlineValue(StringBuilder sb, TOMLValue val, bool sortKeys) {
+		switch (val) {
+			case TOMLValue.Bool(b):
+				sb.append(b ? "true" : "false");
+			case TOMLValue.Int(i):
+				sb.appendNumber(i);
+			case TOMLValue.Float(n):
+				TOML.writeFloat(sb, n);
+			case TOMLValue.Text(s):
+				TOML.writeBasicString(sb, s);
+			case TOMLValue.Array(items):
+				sb.appendByte('[');
+				for (i64 idx = 0; idx < items.length; idx += 1) {
+					if (idx > 0) {
+						sb.append(", ");
+					}
+					TOML.writeInlineValue(sb, items[idx], sortKeys);
+				}
+				sb.appendByte(']');
+			case TOMLValue.Table(fields):
+				Vector<string> keys = TOML.orderedKeys(fields, sortKeys);
+				if (keys.isEmpty) {
+					sb.append("{}");
+					return;
+				}
+				sb.append("{ ");
+				for (i64 idx = 0; idx < keys.length; idx += 1) {
+					if (idx > 0) {
+						sb.append(", ");
+					}
+					string k = keys[idx];
+					sb.append(f"{TOML.formatKey(k)} = ");
+					TOMLValue? v = fields[k];
+					if (v != null) {
+						TOML.writeInlineValue(sb, v, sortKeys);
+					}
+				}
+				sb.append(" }");
+		}
+	}
+
+	private static void writeTableBody(StringBuilder sb, string prefix, Map<string, TOMLValue> fields, bool sortKeys, bool emitHeader) {
+		if (emitHeader) {
+			sb.append(sb.length > 0 ? f"\n[{prefix}]\n" : f"[{prefix}]\n");
+		}
+		Vector<string> keys = TOML.orderedKeys(fields, sortKeys);
+		for k in keys {
+			TOMLValue? v = fields[k];
+			if (v == null || TOML.asTable(v) != null || TOML.arrayOfTables(v) != null) {
+				continue;
+			}
+			sb.append(f"{TOML.formatKey(k)} = ");
+			TOML.writeInlineValue(sb, v, sortKeys);
+			sb.appendByte('\n');
+		}
+		for k in keys {
+			TOMLValue? v = fields[k];
+			if (v == null) {
+				continue;
+			}
+			string fk = TOML.formatKey(k);
+			string subPrefix = prefix.isEmpty ? fk : f"{prefix}.{fk}";
+			Map<string, TOMLValue>? sub = TOML.asTable(v);
+			if (sub != null) {
+				TOML.writeTableBody(sb, subPrefix, sub, sortKeys, true);
+				continue;
+			}
+			Vector<TOMLValue>? aot = TOML.arrayOfTables(v);
+			if (aot != null) {
+				for item in aot {
+					Map<string, TOMLValue>? elem = TOML.asTable(item);
+					if (elem != null) {
+						sb.append(sb.length > 0 ? f"\n[[{subPrefix}]]\n" : f"[[{subPrefix}]]\n");
+						TOML.writeTableBody(sb, subPrefix, elem, sortKeys, false);
+					}
+				}
+			}
+		}
+	}
+
+	/// Extracts the `string` payload from `TOMLValue.Text`, or `null` otherwise.
+	@noThrow public static string? asString(TOMLValue value) {
+		switch (value) {
+			case TOMLValue.Text(s):
+				return s;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts the `bool` payload from `TOMLValue.Bool`, or `null` otherwise.
+	@noThrow public static bool? asBool(TOMLValue value) {
+		switch (value) {
+			case TOMLValue.Bool(b):
+				return b;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts the `i64` payload from `TOMLValue.Int`, or `null` otherwise.
+	@noThrow public static i64? asInt(TOMLValue value) {
+		switch (value) {
+			case TOMLValue.Int(i):
+				return i;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts a numeric `f64` from `TOMLValue.Float` or `TOMLValue.Int`, or `null` otherwise.
+	@noThrow public static f64? asFloat(TOMLValue value) {
+		switch (value) {
+			case TOMLValue.Float(n):
+				return n;
+			case TOMLValue.Int(i):
+				return f64(i);
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts the `Vector<TOMLValue>` payload from `TOMLValue.Array`, or `null` otherwise.
+	@noThrow public static Vector<TOMLValue>? asArray(TOMLValue value) {
+		switch (value) {
+			case TOMLValue.Array(items):
+				return items;
+			default:
+				return null;
+		}
+	}
+
+	/// Extracts the `Map<string, TOMLValue>` payload from `TOMLValue.Table`, or `null` otherwise.
+	@noThrow public static Map<string, TOMLValue>? asTable(TOMLValue value) {
+		switch (value) {
+			case TOMLValue.Table(fields):
+				return fields;
+			default:
+				return null;
+		}
 	}
 }

@@ -107,7 +107,7 @@ public class BLAKE2b implements IDigest {
 		MemoryRange<u64> v = self.v;
 		MemoryRange<u64> m = self.m;
 		for (i64 i = 0; i < 16; i += 1) {
-			m[i] = CodecOps.read_u64_le(src, offset + i * 8);
+			m[i] = CodecOps.readU64LE(src, offset + i * 8);
 		}
 		for (i64 i = 0; i < 8; i += 1) {
 			v[i] = self.h[i];
@@ -160,7 +160,7 @@ public class BLAKE2b implements IDigest {
 		self.compress(self.block, 0, true);
 		MemoryRange<u8> full = MemoryRange.allocate<u8>(64);
 		for (i64 i = 0; i < 8; i += 1) {
-			CodecOps.write_u64_le(full, i * 8, self.h[i]);
+			CodecOps.writeU64LE(full, i * 8, self.h[i]);
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(self.outLen);
 		out.copyRange(0, full, 0, self.outLen);

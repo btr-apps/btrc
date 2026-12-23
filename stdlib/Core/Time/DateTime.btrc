@@ -10,13 +10,13 @@ import Library.Core.Time.Duration;
 
 /// UTC calendar timestamp in the proleptic Gregorian calendar with nanosecond sub-second precision.
 public class DateTime implements IFormattable, IHashable {
-	public i64 year;
-	public i64 month;
-	public i64 day;
-	public i64 hour;
-	public i64 minute;
-	public i64 second;
-	public i32 nanosecond;
+	private i64 yr;
+	private i64 mo;
+	private i64 dy;
+	private i64 hr;
+	private i64 mn;
+	private i64 sc;
+	private i32 ns;
 
 	/// Creates a validated UTC `DateTime`.
 	public DateTime(i64 year, i64 month, i64 day, i64 hour = 0, i64 minute = 0, i64 second = 0, i32 nanosecond = 0) {
@@ -30,17 +30,38 @@ public class DateTime implements IFormattable, IHashable {
 		if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59 || nanosecond < 0 || nanosecond >= 1000000000) {
 			throw InvalidArgumentError("time component out of range");
 		}
-		self.year = year;
-		self.month = month;
-		self.day = day;
-		self.hour = hour;
-		self.minute = minute;
-		self.second = second;
-		self.nanosecond = nanosecond;
+		self.yr = year;
+		self.mo = month;
+		self.dy = day;
+		self.hr = hour;
+		self.mn = minute;
+		self.sc = second;
+		self.ns = nanosecond;
 	}
 
+	/// Calendar year (proleptic Gregorian).
+	@inline @realtime public i64 year { get => self.yr; }
+
+	/// Calendar month (`1..12`).
+	@inline @realtime public i64 month { get => self.mo; }
+
+	/// Day of month (`1..31`).
+	@inline @realtime public i64 day { get => self.dy; }
+
+	/// Hour of day (`0..23`).
+	@inline @realtime public i64 hour { get => self.hr; }
+
+	/// Minute of hour (`0..59`).
+	@inline @realtime public i64 minute { get => self.mn; }
+
+	/// Second of minute (`0..59`).
+	@inline @realtime public i64 second { get => self.sc; }
+
+	/// Sub-second nanoseconds (`0..999,999,999`).
+	@inline @realtime public i32 nanosecond { get => self.ns; }
+
 	/// Euclidean floor division (`floor(a / b)` for positive `b`), exact for negative `a`.
-	@inline @realtime public static i64 floorDiv(i64 a, i64 b) {
+	@inline @realtime private static i64 floorDiv(i64 a, i64 b) {
 		if (b <= 0) {
 			return 0;
 		}
@@ -53,7 +74,7 @@ public class DateTime implements IFormattable, IHashable {
 	}
 
 	/// Euclidean modulo (`a mod b` in `[0, b)` for positive `b`), exact for negative `a`.
-	@inline @realtime public static i64 floorMod(i64 a, i64 b) {
+	@inline @realtime private static i64 floorMod(i64 a, i64 b) {
 		if (b <= 0) {
 			return 0;
 		}

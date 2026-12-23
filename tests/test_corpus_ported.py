@@ -464,7 +464,7 @@ void main() {
 	bool rejReintFullOfSlice = !pool.release(big.slice(0, 16).asBytes());
 	MemoryRange<u8> full = MemoryRange.allocate<u8>(64);
 	bool accFull = pool.release(full);
-	bool poolOk = rejSliceBytes && rejSliceReint && rejReintFullOfSlice && accFull && pool.pooledCount == 1;
+	bool poolOk = rejSliceBytes && rejSliceReint && rejReintFullOfSlice && accFull && pool.length == 1;
 
 	// 2. Deque huge capacity throws OutOfMemory immediately instead of infinite cap *= 2 loop.
 	bool deqCtorOom = false;

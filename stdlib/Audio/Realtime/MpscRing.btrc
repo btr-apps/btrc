@@ -16,7 +16,6 @@
 //! ```
 
 import Library.Core.Atomic;
-import Library.Core.Bytes.Bits;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
@@ -38,7 +37,7 @@ public class MpscRing<T : scalar> {
 		if (minCapacity <= 0 || minCapacity > MPSC_MAX_CAPACITY) {
 			throw InvalidArgumentError("MpscRing capacity must be in [1, 2^20]");
 		}
-		i64 cap = minCapacity <= 2 ? 2 : i64(Bits.nextPow2(u64(minCapacity)));
+		i64 cap = Math.max(2, i64(Math.nextPow2(u64(minCapacity))));
 		self.cap = cap;
 		self.mask = cap - 1;
 		self.slots = MemoryRange.allocate<T>(cap);

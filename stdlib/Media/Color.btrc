@@ -396,7 +396,7 @@ public class IccProfile {
 		if (profSize < ICC_TAG_TABLE_OFFSET || profSize > bytes.length) {
 			throw FormatError("ICC profile size mismatch or truncated");
 		}
-		u32 tagCountU = CodecOps.read_u32_be(bytes, ICC_HEADER_SIZE);
+		u32 tagCountU = CodecOps.readU32BE(bytes, ICC_HEADER_SIZE);
 		if (tagCountU > u32(ICC_MAX_TAGS)) {
 			throw FormatError("ICC profile tag count exceeds safe limit");
 		}
@@ -417,9 +417,9 @@ public class IccProfile {
 			}
 			tags.push(rec);
 			if (rec.signature == ICC_TAG_DESC && s64 >= 12) {
-				u32 tagType = CodecOps.read_u32_be(bytes, o64);
+				u32 tagType = CodecOps.readU32BE(bytes, o64);
 				if (tagType == ICC_TAG_DESC) {
-					u32 strLen = CodecOps.read_u32_be(bytes, o64 + 8);
+					u32 strLen = CodecOps.readU32BE(bytes, o64 + 8);
 					i64 sl = i64(strLen);
 					if (sl > 0 && sl <= s64 - 12) {
 						i64 trimmed = bytes[o64 + 12 + sl - 1] == 0 ? (sl - 1) : sl;

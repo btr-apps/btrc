@@ -242,7 +242,7 @@ public class FuseDispatcher {
 			out.writeBytes(dh.encode());
 			out.writeBytes(nameBytes);
 			for (i64 p = 0; p < pad; p += 1) {
-				out.pushU8(0);
+				out.writeU8(0);
 			}
 		}
 		return FuseDispatcher.encodeOkReply(unique, out.toMemoryRange());
@@ -471,7 +471,7 @@ public class MemoryFuseFS implements IFuseFileSystem {
 
 	public Vector<FuseDirEntry> readdir(u64 ino, u64 offset) {
 		MemFuseNode dir = self.requireDir(ino);
-		Vector<string> names = dir.children.keysList();
+		Vector<string> names = dir.children.keys();
 		names.sort();
 		Vector<FuseDirEntry> out = Vector<FuseDirEntry>();
 		u64 entryOff = 0;

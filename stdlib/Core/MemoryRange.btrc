@@ -1,6 +1,5 @@
 //! MemoryRange: a bounds-checked contiguous view over elements of type `T`.
 
-import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;
@@ -19,16 +18,11 @@ public class MemoryRange<T> implements IIterable<T> {
 		self.rangeAddr = rangeAddr;
 		self.count = count;
 		self.baseOffset = baseOffset;
-		if (owned != null) {
-			owned.pin();
-		}
+		owned?.pin();
 	}
 
 	~MemoryRange() {
-		IStoragePin? s = self.owned;
-		if (s != null) {
-			s.unpin();
-		}
+		self.owned?.unpin();
 	}
 
 	/// Allocates a new zero-initialized range of `count` scalar elements.
@@ -77,11 +71,16 @@ public class MemoryRange<T> implements IIterable<T> {
 	}
 
 	/// Returns a sub-range starting at `offset` with `length` elements.
-	@send public MemoryRange<T> slice(i64 offset, i64 length) {
+	@send public MemoryRange<T> subrange(i64 offset, i64 length) {
 		if (offset < 0 || length < 0 || offset > self.count - length) {
 			throw IndexError(offset, self.count);
 		}
-		return MemoryRange<T>(self.owned, Memory.offset(self.rangeAddr, offset), length, self.baseOffset + offset);
+		return MemoryRange<T>(self.owned, Memory.offset(self.rangeAddr, offset), length, self.baseOffset < 0 ? -1 : self.baseOffset + offset);
+	}
+
+	/// Alias for `subrange(offset, length)`: returns a sub-range starting at `offset` with `length` elements.
+	@send public MemoryRange<T> slice(i64 offset, i64 length) {
+		return self.subrange(offset, length);
 	}
 
 	/// Returns a sub-range from `offset` through the end of this range.
@@ -199,7 +198,7 @@ public class MemoryRange<T> implements IIterable<T> {
 	}
 
 	/// Elementwise equality comparison against `other`.
-	@when(T : IEquatable) public bool equals(MemoryRange<T> other) {
+	@when(T : IEquatable) public bool operator ==(MemoryRange<T> other) {
 		if (self.count != other.count) {
 			return false;
 		}

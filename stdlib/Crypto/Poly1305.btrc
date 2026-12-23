@@ -34,10 +34,10 @@ public class Poly1305 {
 		if (key.length != 32) {
 			throw InvalidKeyError("Poly1305 key must be 32 bytes");
 		}
-		u64 t0 = u64(CodecOps.read_u32_le(key, 0));
-		u64 t1 = u64(CodecOps.read_u32_le(key, 4));
-		u64 t2 = u64(CodecOps.read_u32_le(key, 8));
-		u64 t3 = u64(CodecOps.read_u32_le(key, 12));
+		u64 t0 = u64(CodecOps.readU32LE(key, 0));
+		u64 t1 = u64(CodecOps.readU32LE(key, 4));
+		u64 t2 = u64(CodecOps.readU32LE(key, 8));
+		u64 t3 = u64(CodecOps.readU32LE(key, 12));
 		u64 lr0 = t0 & 0x3ffffff;
 		u64 lr1 = ((t0 >> 26) | (t1 << 6)) & 0x3ffff03;
 		u64 lr2 = ((t1 >> 20) | (t2 << 12)) & 0x3ffc0ff;
@@ -52,10 +52,10 @@ public class Poly1305 {
 		self.s2 = lr2 * 5;
 		self.s3 = lr3 * 5;
 		self.s4 = lr4 * 5;
-		self.pad0 = u64(CodecOps.read_u32_le(key, 16));
-		self.pad1 = u64(CodecOps.read_u32_le(key, 20));
-		self.pad2 = u64(CodecOps.read_u32_le(key, 24));
-		self.pad3 = u64(CodecOps.read_u32_le(key, 28));
+		self.pad0 = u64(CodecOps.readU32LE(key, 16));
+		self.pad1 = u64(CodecOps.readU32LE(key, 20));
+		self.pad2 = u64(CodecOps.readU32LE(key, 24));
+		self.pad3 = u64(CodecOps.readU32LE(key, 28));
 		self.block = MemoryRange.allocate<u8>(16);
 		self.wipeFence = Atomic<u64>(0);
 	}
@@ -87,10 +87,10 @@ public class Poly1305 {
 	}
 
 	private void processBlock(MemoryRange<u8> src, i64 offset, u64 hibit) {
-		u64 t0 = u64(CodecOps.read_u32_le(src, offset));
-		u64 t1 = u64(CodecOps.read_u32_le(src, offset + 4));
-		u64 t2 = u64(CodecOps.read_u32_le(src, offset + 8));
-		u64 t3 = u64(CodecOps.read_u32_le(src, offset + 12));
+		u64 t0 = u64(CodecOps.readU32LE(src, offset));
+		u64 t1 = u64(CodecOps.readU32LE(src, offset + 4));
+		u64 t2 = u64(CodecOps.readU32LE(src, offset + 8));
+		u64 t3 = u64(CodecOps.readU32LE(src, offset + 12));
 		u64 h0 = self.h0 + (t0 & 0x3ffffff);
 		u64 h1 = self.h1 + (((t0 >> 26) | (t1 << 6)) & 0x3ffffff);
 		u64 h2 = self.h2 + (((t1 >> 20) | (t2 << 12)) & 0x3ffffff);
@@ -232,10 +232,10 @@ public class Poly1305 {
 		u64 a2 = f2 + self.pad2 + (a1 >> 32);
 		u64 a3 = f3 + self.pad3 + (a2 >> 32);
 
-		CodecOps.write_u32_le(out, 0, u32(a0 & 0xffffffff));
-		CodecOps.write_u32_le(out, 4, u32(a1 & 0xffffffff));
-		CodecOps.write_u32_le(out, 8, u32(a2 & 0xffffffff));
-		CodecOps.write_u32_le(out, 12, u32(a3 & 0xffffffff));
+		CodecOps.writeU32LE(out, 0, u32(a0 & 0xffffffff));
+		CodecOps.writeU32LE(out, 4, u32(a1 & 0xffffffff));
+		CodecOps.writeU32LE(out, 8, u32(a2 & 0xffffffff));
+		CodecOps.writeU32LE(out, 12, u32(a3 & 0xffffffff));
 		self.wipeState();
 	}
 

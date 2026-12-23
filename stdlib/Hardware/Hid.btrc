@@ -264,14 +264,14 @@ public class HidReportDescriptorParser {
 			if (items.length >= HID_MAX_ITEMS) {
 				throw FormatError("HID report descriptor exceeds maximum item count");
 			}
-			u8 prefix = CodecOps.read_u8_le(bytes, pos);
+			u8 prefix = CodecOps.readU8LE(bytes, pos);
 			pos += 1;
 			if (prefix == HID_LONG_ITEM_PREFIX) {
 				if (total - pos < 2) {
 					throw FormatError("truncated HID long item header");
 				}
-				u8 dataSize = CodecOps.read_u8_le(bytes, pos);
-				u8 longTag = CodecOps.read_u8_le(bytes, pos + 1);
+				u8 dataSize = CodecOps.readU8LE(bytes, pos);
+				u8 longTag = CodecOps.readU8LE(bytes, pos + 1);
 				pos += 2;
 				if (total - pos < i64(dataSize)) {
 					throw FormatError("truncated HID long item payload");
@@ -292,11 +292,11 @@ public class HidReportDescriptorParser {
 				case 0:
 					uval = 0;
 				case 1:
-					uval = u32(CodecOps.read_u8_le(bytes, pos));
+					uval = u32(CodecOps.readU8LE(bytes, pos));
 				case 2:
-					uval = u32(CodecOps.read_u16_le(bytes, pos));
+					uval = u32(CodecOps.readU16LE(bytes, pos));
 				default:
-					uval = CodecOps.read_u32_le(bytes, pos);
+					uval = CodecOps.readU32LE(bytes, pos);
 			}
 			pos += i64(dataSize);
 			i32 sval = HidReportDescriptorParser.signExtend(uval, dataSize);

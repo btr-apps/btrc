@@ -1,7 +1,6 @@
 //! ReverbDelay: preallocated `@dsp` circular delay lines, comb filters, all-pass diffusers,
 //! and Schroeder/Freeverb reverb tank primitives with zero audio-thread allocations.
 
-import Library.Core.Bytes.Bits;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 
@@ -22,7 +21,7 @@ public class DelayLine {
 	/// Allocates a circular delay line holding at least `minSamples` samples (rounded to power of 2).
 	public DelayLine(i64 minSamples) {
 		i64 want = Math.clamp(minSamples, 64, 262144);
-		i64 cap = i64(Bits.nextPow2(u64(want)));
+		i64 cap = i64(Math.nextPow2(u64(want)));
 		self.buf = MemoryRange.allocate<f32>(cap);
 		self.mask = cap - 1;
 	}

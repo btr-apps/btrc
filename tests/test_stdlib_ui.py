@@ -673,7 +673,7 @@ void main() {
 		// 3. Undo via MCP -> framebuffer must match baseline byte-for-byte!
 		ses.invokeMcpJson("{\\"method\\":\\"history/undo\\"}");
 		ImageBuffer frameUndo = ses.captureFrame();
-		bool undoRestored = before.equals(frameUndo.bytes);
+		bool undoRestored = before == frameUndo.bytes;
 		bool inspectOk = ses.inspectTree().length == 6 && ses.viewRebuildCount == 0;
 
 		Console.print(f"{pngOk}:{diffPixels > 100}:{undoRestored}:{inspectOk}");

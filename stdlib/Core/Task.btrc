@@ -48,7 +48,7 @@ public class Task<T> {
 			box.count = 1;
 		});
 		if (started == null) {
-			throw Error("failed to start thread");
+			throw StateError("failed to start thread");
 		}
 		return Task<T>(started, box);
 	}
@@ -60,7 +60,7 @@ public class Task<T> {
 			throw err;
 		}
 		if (self.box.count == 0) {
-			throw Error("task produced no result");
+			throw StateError("task produced no result");
 		}
 		return Memory.read(self.box.slot, 0);
 	}
@@ -83,7 +83,7 @@ public class VoidTask {
 	@blocking(spawn) @allocates public static VoidTask start(@send Function<void()> entry) {
 		Address<ThreadSlot>? started = Thread.start(entry);
 		if (started == null) {
-			throw Error("failed to start thread");
+			throw StateError("failed to start thread");
 		}
 		return VoidTask(started);
 	}

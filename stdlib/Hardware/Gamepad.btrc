@@ -288,7 +288,7 @@ public class GamepadManager {
 
 	/// Snapshot of all currently connected device IDs.
 	public Vector<i32> connectedIds() {
-		return self.devices.keysList();
+		return self.devices.keys();
 	}
 
 	private GamepadDevice requireDevice(i32 id) {

@@ -1,22 +1,6 @@
-//! Ascii: numeric limit constants and `@realtime` ASCII classification/hex helpers.
+//! Ascii: `@realtime` ASCII character classification and hex nibble helpers.
 
-/// Maximum value of `i64` (`2^63 - 1`).
-public const i64 I64_MAX = 9223372036854775807;
-
-/// Minimum value of `i64` (`-2^63`).
-public const i64 I64_MIN = -9223372036854775808;
-
-/// Maximum value of `i32` (`2^31 - 1`).
-public const i32 I32_MAX = 2147483647;
-
-/// Minimum value of `i32` (`-2^31`).
-public const i32 I32_MIN = -2147483648;
-
-/// Maximum value of `u32` (`2^32 - 1`).
-public const u32 U32_MAX = 4294967295;
-
-/// Maximum value of `u64` (`2^64 - 1`).
-public const u64 U64_MAX = 18446744073709551615;
+const u8 ASCII_CASE_DIFF = u8('a') - u8('A');
 
 /// Pure `@realtime` ASCII character predicates and hex decoding helpers.
 public class Ascii {
@@ -59,11 +43,11 @@ public class Ascii {
 
 	/// Converts `'A'..'Z'` to lowercase; returns other bytes unchanged.
 	@inline @realtime public static u8 toLowerByte(u8 ch) {
-		return (ch >= 'A' && ch <= 'Z') ? ch + 32 : ch;
+		return (ch >= 'A' && ch <= 'Z') ? ch + ASCII_CASE_DIFF : ch;
 	}
 
 	/// Converts `'a'..'z'` to uppercase; returns other bytes unchanged.
 	@inline @realtime public static u8 toUpperByte(u8 ch) {
-		return (ch >= 'a' && ch <= 'z') ? ch - 32 : ch;
+		return (ch >= 'a' && ch <= 'z') ? ch - ASCII_CASE_DIFF : ch;
 	}
 }

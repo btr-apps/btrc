@@ -351,6 +351,191 @@ void main() {
             self.assertIsNone(bad_res.executable)
             self.assertTrue(any("asBytes" in d for d in bad_res.diagnostics), bad_res.diagnostics)
 
+    def test_phase_s0_prelude_limits_math_and_ergonomics(self):
+        lines = _run_prog("""void main() {
+	// Prelude integer limit constants (no extra imports required)
+	bool limitsOk = I8_MIN == -128 && I8_MAX == 127 && U8_MAX == 255
+		&& I16_MIN == -32768 && I16_MAX == 32767 && U16_MAX == 65535
+		&& I32_MIN == -2147483648 && I32_MAX == 2147483647 && U32_MAX == 4294967295
+		&& I64_MIN == (-9223372036854775807 - 1) && I64_MAX == 9223372036854775807
+		&& U64_MAX == u64(18446744073709551615);
+	Console.print(f"limits:{limitsOk}");
+
+	// Math.cbrt (positive, negative, zero, -0.0, exact subnormal 27*2^-1050, inf, NaN)
+	f64 cPos = Math.cbrt(27.0);
+	f64 cNeg = Math.cbrt(-27.0);
+	f64 cZero = Math.cbrt(0.0);
+	f64 cNegZero = Math.cbrt(-0.0);
+	f64 cSub = Math.cbrt(Math.ldexp(27.0, -1050));
+	f64 expSub = Math.ldexp(3.0, -350);
+	bool cbrtOk = Math.absFloat(cPos - 3.0) < 1e-14
+		&& Math.absFloat(cNeg + 3.0) < 1e-14
+		&& cZero == 0.0 && (Math.f64ToBits(cNegZero) >> 63) == 1
+		&& Math.absFloat(cSub - expSub) <= expSub * 1e-14
+		&& Math.isInfinite(Math.cbrt(Math.inf())) && Math.cbrt(Math.inf()) > 0.0
+		&& Math.isInfinite(Math.cbrt(-Math.inf())) && Math.cbrt(-Math.inf()) < 0.0
+		&& Math.isNaN(Math.cbrt(Math.nan()));
+	Console.print(f"cbrt:{cbrtOk}");
+
+	// Math.clamp01 (f32) and Math.clamp01F64 (f64), NaN -> 0.0
+	f32 nan32 = f32(Math.nan());
+	bool clampOk = Math.clamp01(-0.5) == f32(0.0)
+		&& Math.clamp01(0.25) == f32(0.25)
+		&& Math.clamp01(2.5) == f32(1.0)
+		&& Math.clamp01(nan32) == f32(0.0)
+		&& Math.clamp01F64(-1.0) == 0.0
+		&& Math.clamp01F64(0.75) == 0.75
+		&& Math.clamp01F64(5.0) == 1.0
+		&& Math.clamp01F64(Math.nan()) == 0.0;
+	Console.print(f"clamp01:{clampOk}");
+
+	// Saturating integer arithmetic
+	bool satOk = Math.satAdd(I64_MAX, 10) == I64_MAX
+		&& Math.satAdd(I64_MIN, -10) == I64_MIN
+		&& Math.satAdd(100, -40) == 60
+		&& Math.satMul(I64_MAX, 2) == I64_MAX
+		&& Math.satMul(I64_MAX, -2) == I64_MIN
+		&& Math.satMul(I64_MIN, -1) == I64_MAX
+		&& Math.satMul(-7, 6) == -42
+		&& Math.satAddU64(U64_MAX, 5) == U64_MAX
+		&& Math.satAddU64(10, 20) == 30;
+	Console.print(f"sat:{satOk}");
+
+	// string.fromBytes 1-arg default, StringBuilder.appendBytes 1-arg, MemoryRange == / subrange, Map keys/values
+	MemoryRange<u8> hello = "hello world".toBytes();
+	string sAll = string.fromBytes(hello);
+	string sSub = string.fromBytes(hello, 5);
+	StringBuilder sb = StringBuilder();
+	sb.appendBytes(hello.subrange(6, 5));
+	MemoryRange<u8> worldA = hello.subrange(6, 5);
+	MemoryRange<u8> worldB = "world".toBytes();
+	MemoryRange<u8> other = "other".toBytes();
+	Map<string, i64> m = {"a": 1, "b": 2};
+	Vector<string> ks = m.keys();
+	Vector<i64> vs = m.values();
+	bool ergoOk = sAll == "hello world" && sSub == "hello" && sb.toString() == "world"
+		&& worldA == worldB && worldA != other
+		&& ks.length == 2 && ks[0] == "a" && ks[1] == "b"
+		&& vs.length == 2 && vs[0] == 1 && vs[1] == 2;
+	Console.print(f"ergo:{ergoOk}");
+
+	// Task propagates typed StateError cleanly from worker
+	Task<i64> t = spawn(() => 42);
+	i64 res = t.join();
+	Task<i64> tFail = spawn(() => {
+		throw StateError("worker boom");
+		return 0;
+	});
+	bool workerErr = false;
+	try { tFail.join(); } catch (StateError e) { workerErr = e.message() == "worker boom"; }
+	Console.print(f"task:{res == 42 && workerErr}");
+}
+""")
+        self.assertEqual(lines, [
+            "limits:true",
+            "cbrt:true",
+            "clamp01:true",
+            "sat:true",
+            "ergo:true",
+            "task:true",
+        ])
+
+    def test_phase_s0_lockfree_pools_mcp_commands_and_subscription_closes(self):
+        lines = _run_prog("""import Library.Core.Commands.Commands;
+import Library.Core.Data.JSON;
+import Library.Core.Pools.{BankSwitch, MpscRing, SpscRing};
+
+class State { public i64 n = 0; public State() {} }
+
+string rpcCall(i64 id, string name, Map<string, JSONValue> args, i64? expectRev = null, string? confirm = null) {
+	Map<string, JSONValue> p = {"name": JSONValue.Text(name), "arguments": JSONValue.Object(args)};
+	if (expectRev != null) { p["expectRevision"] = JSONValue.Int(expectRev); }
+	if (confirm != null) { p["confirmation"] = JSONValue.Text(confirm); }
+	Map<string, JSONValue> req = {"jsonrpc": JSONValue.Text("2.0"), "id": JSONValue.Int(id), "method": JSONValue.Text("tools/call"), "params": JSONValue.Object(p)};
+	return JSON.stringify(JSONValue.Object(req));
+}
+
+void main() {
+	// Core.Pools lock-free primitives: SpscRing, MpscRing, BankSwitch
+	SpscRing<i64> sq = SpscRing<i64>(4);
+	bool sqPush = sq.tryPush(10) && sq.tryPush(20) && sq.tryPush(30) && sq.tryPush(40) && !sq.tryPush(50);
+	i64? sa = sq.tryPop(); i64? sb = sq.tryPop(); i64? sc = sq.tryPop(); i64? sd = sq.tryPop(); i64? se = sq.tryPop();
+	bool spscOk = sqPush && sa == 10 && sb == 20 && sc == 30 && sd == 40 && se == null && sq.isEmpty;
+	MpscRing<i64> mq = MpscRing<i64>(4);
+	bool mqPush = mq.tryPush(1) && mq.tryPush(2) && mq.tryPush(3) && mq.tryPush(4) && !mq.tryPush(5);
+	i64? m1 = mq.tryPop(); i64? m2 = mq.tryPop(); i64? m3 = mq.tryPop(); i64? m4 = mq.tryPop();
+	bool mpscOk = mqPush && m1 == 1 && m2 == 2 && m3 == 3 && m4 == 4 && mq.isEmpty;
+	BankSwitch<i64> bank = BankSwitch<i64>([100, 200], false);
+	i64? stIdx = bank.tryStage();
+	bool bankOk = false;
+	if (stIdx != null && bank.setStagingBank(stIdx, 300)) {
+		bank.publish(stIdx);
+		i64? rdIdx = bank.enter();
+		if (rdIdx != null) {
+			i64? val = bank.bank(rdIdx);
+			bank.leave(rdIdx);
+			bankOk = rdIdx == stIdx && val == 300 && bank.activeReaders(rdIdx) == 0;
+		}
+	}
+	Console.print(f"pools:{spscOk && mpscOk && bankOk}");
+
+	// JSON-RPC 2.0 MCP: revisions, confirmation tokens, barriers, typed JournalEventKind, toJSONValue/toJSON
+	State st = State();
+	CommandDispatcher disp = CommandDispatcher(64, 500);
+	CommandSpec incSpec = CommandSpec("inc", "Increment", true, "");
+	disp.register(incSpec, (JSONValue p) => {
+		i64 prev = st.n; st.n += 1; i64 nxt = st.n;
+		return CommandOutcome(JSONValue.Int(nxt), () => { st.n = prev; }, () => { st.n = nxt; });
+	});
+	disp.register(CommandSpec("wipe", "Wipe", false, "", null, "File", "Wipe", "", "", true, true, "wipe"), (JSONValue p) => {
+		st.n = 0;
+		return CommandOutcome(JSONValue.Bool(true));
+	});
+	disp.handleMcpJSON(rpcCall(1, "inc", Map<string, JSONValue>()), 10);
+	string badParse = disp.handleMcpJSON("{not json");
+	string badVer = disp.handleMcpJSON("{\\"jsonrpc\\": \\"1.0\\", \\"id\\": 2, \\"method\\": \\"tools/list\\"}");
+	string badCmd = disp.handleMcpJSON(rpcCall(3, "missing.cmd", Map<string, JSONValue>()));
+	string conflict = disp.handleMcpJSON(rpcCall(4, "inc", Map<string, JSONValue>(), 999));
+	string chResp = disp.handleMcpJSON(rpcCall(5, "wipe", {"mode": JSONValue.Text("all")}), 20);
+	Map<string, JSONValue>? chObj = JSON.asObject(JSON.parse(chResp));
+	JSONValue? chResVal = chObj != null ? chObj["result"] : null;
+	Map<string, JSONValue>? chRes = chResVal != null ? JSON.asObject(chResVal) : null;
+	JSONValue? tokVal = chRes != null ? chRes["confirmationToken"] : null;
+	string tok = tokVal != null ? (JSON.asString(tokVal) || "") : "";
+	string mismatch = disp.handleMcpJSON(rpcCall(6, "wipe", {"mode": JSONValue.Text("other")}, null, tok), 21);
+	string wipeOk = disp.handleMcpJSON(rpcCall(7, "wipe", {"mode": JSONValue.Text("all")}, null, tok), 22);
+	string replay = disp.handleMcpJSON(rpcCall(8, "wipe", {"mode": JSONValue.Text("all")}, null, tok), 23);
+	bool rpcOk = badParse.contains("-32700") && badVer.contains("-32600") && badCmd.contains("-32601")
+		&& conflict.contains("-32001") && mismatch.contains("-32602") && wipeOk.contains("\\"result\\": true")
+		&& replay.contains("-32602") && st.n == 0 && disp.undoBarriers == 1 && !disp.history.canUndo && disp.revision == 2;
+	Vector<JournalEntry> entries = disp.journal.entries();
+	bool jOk = entries.length == 3 && entries[0].kind == JournalEventKind.Exec && entries[2].kind == JournalEventKind.Barrier
+		&& JSON.asObject(incSpec.toJSONValue()) != null && incSpec.toJSON(true).contains("\\n")
+		&& JSON.asArray(disp.journal.toJSONValue()) != null && disp.journal.toJSON(true).contains("\\n");
+	Console.print(f"mcp:{rpcOk && jOk}");
+}
+""")
+        self.assertEqual(lines, ["pools:true", "mcp:true"])
+
+        # Verify @closes linear enforcement catches leaked Subscription at compile time (E0141).
+        with tempfile.TemporaryDirectory() as raw:
+            td = Path(raw)
+            pkg = td / "LeakSub"
+            pkg.mkdir()
+            (pkg / "package.btrd").write_text("package LeakSub;\ndependency Library.Core;\n")
+            (pkg / "Main.btrc").write_text(
+                "import Library.Core.Reactive.Reactive;\n"
+                "void main() {\n"
+                "\tReactiveGraph g = ReactiveGraph();\n"
+                "\tStateCell<i64> a = StateCell<i64>(g, 1);\n"
+                "\tSubscription s = a.subscribe((v) => {});\n"
+                "\tConsole.print(s.isActive);\n"
+                "}\n"
+            )
+            res = build(pkg, td / "store", jobs=2)
+            self.assertIsNone(res.executable)
+            self.assertTrue(any("E0141" in d for d in res.diagnostics), res.diagnostics)
+
 
 if __name__ == "__main__":
     unittest.main()

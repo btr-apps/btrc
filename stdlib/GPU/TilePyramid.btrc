@@ -196,7 +196,7 @@ public class TilePyramidCache {
 	@inline @realtime public i64 totalRefinements { get => self.committedRefinements; }
 
 	/// Number of recycled slots currently assigned in `SlotPool`.
-	@inline @realtime @range(min = 0) public i64 activeSlotCount { get => self.slotPool.activeCount; }
+	@inline @realtime @range(min = 0) public i64 activeSlotCount { get => self.slotPool.length; }
 
 	/// Resets the per-frame byte upload budget counter at the start of a new frame.
 	@inline @realtime public void beginFrame() {
@@ -233,7 +233,7 @@ public class TilePyramidCache {
 	}
 
 	private void syncEvictedSlots() {
-		for slot in self.slotKeys.keysList() {
+		for slot in self.slotKeys.keys() {
 			TileKey? k = self.slotKeys[slot];
 			if (k != null && !self.byteCache.has(k)) {
 				self.slotPool.releaseSlot(slot);

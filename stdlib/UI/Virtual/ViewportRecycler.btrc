@@ -35,7 +35,7 @@ public class ViewportRecycler<T> {
 	@inline @realtime @range(min = 1) public i64 capacity { get => self.slotPool.capacity; }
 
 	/// Current number of active occupied slots (`<= visibleWindow + 2 * overscan`).
-	@inline @realtime @range(min = 0) public i64 activeSlots { get => self.slotPool.activeCount; }
+	@inline @realtime @range(min = 0) public i64 activeSlots { get => self.slotPool.length; }
 
 	/// Overscan margin rows per edge.
 	@inline @realtime @range(min = 0) public i64 overscan { get {

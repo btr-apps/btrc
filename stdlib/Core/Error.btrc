@@ -163,10 +163,3 @@ public class RangeOpenError extends StateError {
 		super(text);
 	}
 }
-
-/// Thrown when compression or decompression encounters invalid or truncated input.
-public class CompressionError extends Error {
-	public CompressionError(string text = "compression error") {
-		super(text);
-	}
-}

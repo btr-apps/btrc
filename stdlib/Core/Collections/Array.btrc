@@ -118,7 +118,7 @@ public class Array<T> implements IIterable<T> {
 	}
 
 	/// Copies `count` elements from `source` starting at `srcOffset` into `dstOffset`.
-	public void copyFrom(i64 dstOffset, Array<T> source, i64 srcOffset, i64 count) {
+	public void copyRange(i64 dstOffset, Array<T> source, i64 srcOffset, i64 count) {
 		if (count < 0 || dstOffset < 0 || srcOffset < 0 || dstOffset > self.storage.count - count || srcOffset > source.storage.count - count) {
 			throw IndexError(dstOffset, self.storage.count);
 		}

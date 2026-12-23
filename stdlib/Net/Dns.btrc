@@ -84,10 +84,10 @@ public class Dns {
 			if (qnameBytes > 255) {
 				throw FormatError("DNS domain exceeds RFC 1035 maximum 255-byte wire length");
 			}
-			pkt.pushU8(u8(lbl.length));
+			pkt.writeU8(u8(lbl.length));
 			pkt.writeString(lbl);
 		}
-		pkt.pushU8(0);
+		pkt.writeU8(0);
 		// QTYPE & QCLASS (IN = 1)
 		pkt.writeU16BE(qtype);
 		pkt.writeU16BE(1);

@@ -1,4 +1,40 @@
-//! Math: deterministic numeric utilities and pure-btrc IEEE-754 transcendental functions.
+//! Math: numeric limit constants, deterministic numeric utilities, and pure-btrc IEEE-754 transcendental functions.
+
+/// Maximum value of `i8` (`127`).
+public const i8 I8_MAX = 127;
+
+/// Minimum value of `i8` (`-128`).
+public const i8 I8_MIN = -128;
+
+/// Maximum value of `u8` (`255`).
+public const u8 U8_MAX = 255;
+
+/// Maximum value of `i16` (`32,767`).
+public const i16 I16_MAX = 32767;
+
+/// Minimum value of `i16` (`-32,768`).
+public const i16 I16_MIN = -32768;
+
+/// Maximum value of `u16` (`65,535`).
+public const u16 U16_MAX = 65535;
+
+/// Maximum value of `i32` (`2^31 - 1`).
+public const i32 I32_MAX = 2147483647;
+
+/// Minimum value of `i32` (`-2^31`).
+public const i32 I32_MIN = -2147483648;
+
+/// Maximum value of `u32` (`2^32 - 1`).
+public const u32 U32_MAX = 4294967295;
+
+/// Maximum value of `i64` (`2^63 - 1`).
+public const i64 I64_MAX = 9223372036854775807;
+
+/// Minimum value of `i64` (`-2^63`).
+public const i64 I64_MIN = -9223372036854775808;
+
+/// Maximum value of `u64` (`2^64 - 1`).
+public const u64 U64_MAX = 18446744073709551615;
 
 /// Mathematical constants and functions.
 public class Math {
@@ -82,6 +118,58 @@ public class Math {
 			return high;
 		}
 		return value;
+	}
+
+	/// Clamps `x` into `[0.0, 1.0]`, returning `0.0` for `NaN`.
+	@inline @realtime @send public static f32 clamp01(f32 x) {
+		return x > 0.0 ? (x < 1.0 ? x : 1.0) : 0.0;
+	}
+
+	/// Clamps `x` into `[0.0, 1.0]`, returning `0.0` for `NaN`.
+	@inline @realtime @send public static f64 clamp01F64(f64 x) {
+		return x > 0.0 ? (x < 1.0 ? x : 1.0) : 0.0;
+	}
+
+	/// Saturating signed 64-bit addition clamped to `[I64_MIN, I64_MAX]`.
+	@inline @realtime @send public static i64 satAdd(i64 a, i64 b) {
+		if (b > 0 && a > I64_MAX - b) {
+			return I64_MAX;
+		}
+		if (b < 0 && a < I64_MIN - b) {
+			return I64_MIN;
+		}
+		return a + b;
+	}
+
+	/// Saturating signed 64-bit multiplication clamped to `[I64_MIN, I64_MAX]`.
+	@inline @realtime @send public static i64 satMul(i64 a, i64 b) {
+		if (a == 0 || b == 0) {
+			return 0;
+		}
+		if (a > 0) {
+			if (b > 0) {
+				if (a > @divideUnchecked(I64_MAX, b)) {
+					return I64_MAX;
+				}
+			} else if (b < @divideUnchecked(I64_MIN, a)) {
+				return I64_MIN;
+			}
+		} else if (b > 0) {
+			if (a < @divideUnchecked(I64_MIN, b)) {
+				return I64_MIN;
+			}
+		} else if (a < @divideUnchecked(I64_MAX, b)) {
+			return I64_MAX;
+		}
+		return a * b;
+	}
+
+	/// Saturating unsigned 64-bit addition clamped to `U64_MAX`.
+	@inline @realtime @send public static u64 satAddU64(u64 a, u64 b) {
+		if (b > U64_MAX - a) {
+			return U64_MAX;
+		}
+		return a + b;
 	}
 
 	/// Absolute value of a number.
@@ -225,6 +313,41 @@ public class Math {
 			y = 0.5 * (y + v / y);
 		}
 		return shift != 0 ? Math.ldexp(y, shift) : y;
+	}
+
+	/// Sign-preserving IEEE-754 cube root using exponent reduction and Halley refinement (full double precision).
+	@inline @realtime @send public static f64 cbrt(f64 x) {
+		if (Math.isNaN(x) || x == 0.0 || Math.isInfinite(x)) {
+			return x;
+		}
+		bool neg = x < 0.0;
+		f64 v = Math.absFloat(x);
+		i64 shift = 0;
+		if (v < 2.2250738585072014e-308) {
+			v = Math.ldexp(v, 54);
+			shift = -18;
+		}
+		u64 bits = @f64Bits(v);
+		i64 exp = i64((bits >> 52) & 0x7FF) - 1023;
+		i64 q = @divideUnchecked(exp, 3);
+		i64 r = @remainderUnchecked(exp, 3);
+		if (r < 0) {
+			q -= 1;
+			r += 3;
+		}
+		f64 m = @fromF64Bits((bits & 0x000FFFFFFFFFFFFF) | 0x3FF0000000000000);
+		if (r == 1) {
+			m *= 2.0;
+		} else if (r == 2) {
+			m *= 4.0;
+		}
+		f64 y = 0.85 + 0.15 * m;
+		for (i64 i = 0; i < 4; i += 1) {
+			f64 y3 = y * y * y;
+			y = y * (y3 + 2.0 * m) / (2.0 * y3 + m);
+		}
+		f64 res = Math.ldexp(y, q + shift);
+		return neg ? -res : res;
 	}
 
 	/// Exponential function `e^x`.
@@ -601,8 +724,8 @@ public class Math {
 		if (Math.isNaN(ax) || Math.isNaN(ay)) {
 			return Math.nan();
 		}
-		f64 hi = ax > ay ? ax : ay;
-		f64 lo = ax > ay ? ay : ax;
+		f64 hi = Math.max(ax, ay);
+		f64 lo = Math.min(ax, ay);
 		if (hi == 0.0) {
 			return 0.0;
 		}

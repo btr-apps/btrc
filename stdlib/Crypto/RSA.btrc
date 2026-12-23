@@ -116,7 +116,7 @@ public class RSA {
 		i64 written = 0;
 		u32 counter = 0;
 		while (written < maskLen) {
-			CodecOps.write_u32_be(ctrBuf, 0, counter);
+			CodecOps.writeU32BE(ctrBuf, 0, counter);
 			hasher.reset();
 			hasher.update(seed);
 			hasher.update(ctrBuf);

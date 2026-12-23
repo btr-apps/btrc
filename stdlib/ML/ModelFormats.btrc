@@ -120,7 +120,7 @@ public class SafetensorsFile {
 		var (n, st) = Tensor.checkedLayout(e.shape);
 		MemoryRange<f32> vals = MemoryRange.allocate<f32>(n);
 		for (i64 i = 0; i < n; i += 1) {
-			vals[i] = CodecOps.read_f32_le(raw, i * 4);
+			vals[i] = CodecOps.readF32LE(raw, i * 4);
 		}
 		return Tensor(e.shape, st, vals, n);
 	}
@@ -251,12 +251,12 @@ public class Safetensors {
 
 	/// Serializes a map of `F32` tensors and optional string metadata into a Safetensors byte stream.
 	public static MemoryRange<u8> write(Map<string, Tensor> tensors, Map<string, string>? metadata = null) {
-		Vector<string> keys = tensors.keysList();
+		Vector<string> keys = tensors.keys();
 		keys.sort();
 		Map<string, JSONValue> rootFields = Map<string, JSONValue>();
 		if (metadata != null && !metadata.isEmpty) {
 			Map<string, JSONValue> metaObj = Map<string, JSONValue>();
-			Vector<string> mKeys = metadata.keysList();
+			Vector<string> mKeys = metadata.keys();
 			mKeys.sort();
 			for mk in mKeys {
 				string? mv = metadata[mk];
@@ -552,9 +552,9 @@ public class GgufReader {
 		if (strMeta.has("general.alignment")) {
 			throw InvalidArgumentError("GGUF general.alignment must be specified via the alignment parameter");
 		}
-		Vector<string> mKeys = strMeta.keysList();
+		Vector<string> mKeys = strMeta.keys();
 		mKeys.sort();
-		Vector<string> tKeys = tensors.keysList();
+		Vector<string> tKeys = tensors.keys();
 		tKeys.sort();
 
 		bool emitAlign = alignment != GGUF_DEFAULT_ALIGNMENT;
@@ -584,7 +584,7 @@ public class GgufReader {
 			}
 			Tensor t = mt;
 			while (dataBuf.length % alignment != 0) {
-				dataBuf.pushU8(0);
+				dataBuf.writeU8(0);
 			}
 			u64 relOff = u64(dataBuf.length);
 			for (i64 j = 0; j < t.numel; j += 1) {
@@ -599,7 +599,7 @@ public class GgufReader {
 			out.writeU64LE(relOff);
 		}
 		while (out.length % alignment != 0) {
-			out.pushU8(0);
+			out.writeU8(0);
 		}
 		out.writeBytes(dataBuf.toMemoryRange());
 		return out.toMemoryRange();

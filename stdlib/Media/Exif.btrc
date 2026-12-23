@@ -123,19 +123,19 @@ public class ExifDocument {
 /// Pure-btrc TIFF/EXIF reader with byte-order dispatch, sub-IFD traversal, and offset/cycle protection.
 public class ExifReader {
 	@inline private static u16 readU16(MemoryRange<u8> buf, i64 off, bool be) {
-		return be ? CodecOps.read_u16_be(buf, off) : CodecOps.read_u16_le(buf, off);
+		return be ? CodecOps.readU16BE(buf, off) : CodecOps.readU16LE(buf, off);
 	}
 
 	@inline private static u32 readU32(MemoryRange<u8> buf, i64 off, bool be) {
-		return be ? CodecOps.read_u32_be(buf, off) : CodecOps.read_u32_le(buf, off);
+		return be ? CodecOps.readU32BE(buf, off) : CodecOps.readU32LE(buf, off);
 	}
 
 	@inline private static i16 readI16(MemoryRange<u8> buf, i64 off, bool be) {
-		return be ? CodecOps.read_i16_be(buf, off) : CodecOps.read_i16_le(buf, off);
+		return be ? CodecOps.readI16BE(buf, off) : CodecOps.readI16LE(buf, off);
 	}
 
 	@inline private static i32 readI32(MemoryRange<u8> buf, i64 off, bool be) {
-		return be ? CodecOps.read_i32_be(buf, off) : CodecOps.read_i32_le(buf, off);
+		return be ? CodecOps.readI32BE(buf, off) : CodecOps.readI32LE(buf, off);
 	}
 
 	private static ExifValue decodeValue(MemoryRange<u8> tiff, i64 dataOff, ExifFieldType ft, u32 count, i64 byteLen, bool be) {
@@ -172,10 +172,10 @@ public class ExifReader {
 				i32 den = ExifReader.readI32(tiff, dataOff + 4, be);
 				return ExifValue.SRational(num, den);
 			case ExifFieldType.Float:
-				f32 f = be ? CodecOps.read_f32_be(tiff, dataOff) : CodecOps.read_f32_le(tiff, dataOff);
+				f32 f = be ? CodecOps.readF32BE(tiff, dataOff) : CodecOps.readF32LE(tiff, dataOff);
 				return ExifValue.Float(f64(f));
 			case ExifFieldType.Double:
-				f64 d = be ? CodecOps.read_f64_be(tiff, dataOff) : CodecOps.read_f64_le(tiff, dataOff);
+				f64 d = be ? CodecOps.readF64BE(tiff, dataOff) : CodecOps.readF64LE(tiff, dataOff);
 				return ExifValue.Float(d);
 			case ExifFieldType.Undefined:
 				return ExifValue.Bytes(tiff.slice(dataOff, byteLen));

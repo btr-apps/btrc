@@ -23,7 +23,7 @@ public class TOMLTape {
 	Vector<i64> a;
 	Vector<i64> b;
 
-	public TOMLTape(MemoryRange<u8> bytes, Vector<TOMLTapeKind> kinds, Vector<i64> a, Vector<i64> b) {
+	TOMLTape(MemoryRange<u8> bytes, Vector<TOMLTapeKind> kinds, Vector<i64> a, Vector<i64> b) {
 		self.bytes = bytes;
 		self.kinds = kinds;
 		self.a = a;
@@ -75,7 +75,7 @@ public class TOMLTape {
 
 	private static void writeStringNode(string s, ByteArena arena, Vector<TOMLTapeKind> kinds, Vector<i64> a, Vector<i64> b) {
 		i64 off = arena.used;
-		MemoryRange<u8> dst = arena.allocOrThrow(s.length, 1);
+		MemoryRange<u8> dst = arena.allocate(s.length, 1);
 		s.copyIntoRange(dst, 0);
 		kinds.push(TOMLTapeKind.Text);
 		a.push(off);
@@ -239,7 +239,7 @@ public class TOMLTape {
 		if (len == 0) {
 			return "";
 		}
-		return string.fromBytes(self.bytes.slice(off, len), len);
+		return string.fromBytes(self.bytes.slice(off, len));
 	}
 
 	/// Looks up `key` inside `Table` node `tableIdx` with zero allocations, returning `-1` if absent.

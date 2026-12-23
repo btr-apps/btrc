@@ -52,17 +52,17 @@ public class QoiCodec {
 			if (r == pr && g == pg && b == pb && a == pa) {
 				run += 1;
 				if (run == QOI_MAX_RUN || i == totalPixels - 1) {
-					out.pushU8(u8(u8(QoiOp.Run) | u8(run - 1)));
+					out.writeU8(u8(u8(QoiOp.Run) | u8(run - 1)));
 					run = 0;
 				}
 			} else {
 				if (run > 0) {
-					out.pushU8(u8(u8(QoiOp.Run) | u8(run - 1)));
+					out.writeU8(u8(u8(QoiOp.Run) | u8(run - 1)));
 					run = 0;
 				}
 				i64 hIdx = QoiCodec.colorHash(r, g, b, a) * 4;
 				if (table[hIdx] == r && table[hIdx + 1] == g && table[hIdx + 2] == b && table[hIdx + 3] == a) {
-					out.pushU8(u8(hIdx >> 2));
+					out.writeU8(u8(hIdx >> 2));
 				} else {
 					table[hIdx] = r;
 					table[hIdx + 1] = g;
@@ -75,22 +75,22 @@ public class QoiCodec {
 						i32 vgR = vr - vg;
 						i32 vgB = vb - vg;
 						if (vr > -3 && vr < 2 && vg > -3 && vg < 2 && vb > -3 && vb < 2) {
-							out.pushU8(u8(i32(u8(QoiOp.Diff)) | ((vr + 2) << 4) | ((vg + 2) << 2) | (vb + 2)));
+							out.writeU8(u8(i32(u8(QoiOp.Diff)) | ((vr + 2) << 4) | ((vg + 2) << 2) | (vb + 2)));
 						} else if (vgR > -9 && vgR < 8 && vg > -33 && vg < 32 && vgB > -9 && vgB < 8) {
-							out.pushU8(u8(i32(u8(QoiOp.Luma)) | (vg + 32)));
-							out.pushU8(u8(((vgR + 8) << 4) | (vgB + 8)));
+							out.writeU8(u8(i32(u8(QoiOp.Luma)) | (vg + 32)));
+							out.writeU8(u8(((vgR + 8) << 4) | (vgB + 8)));
 						} else {
-							out.pushU8(u8(QoiOp.Rgb));
-							out.pushU8(r);
-							out.pushU8(g);
-							out.pushU8(b);
+							out.writeU8(u8(QoiOp.Rgb));
+							out.writeU8(r);
+							out.writeU8(g);
+							out.writeU8(b);
 						}
 					} else {
-						out.pushU8(u8(QoiOp.Rgba));
-						out.pushU8(r);
-						out.pushU8(g);
-						out.pushU8(b);
-						out.pushU8(a);
+						out.writeU8(u8(QoiOp.Rgba));
+						out.writeU8(r);
+						out.writeU8(g);
+						out.writeU8(b);
+						out.writeU8(a);
 					}
 				}
 				pr = r;

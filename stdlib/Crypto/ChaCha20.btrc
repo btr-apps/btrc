@@ -42,12 +42,12 @@ public class ChaCha20 {
 		init[2] = CHACHA_C2;
 		init[3] = CHACHA_C3;
 		for (i64 i = 0; i < 8; i += 1) {
-			init[4 + i] = CodecOps.read_u32_le(key, i * 4);
+			init[4 + i] = CodecOps.readU32LE(key, i * 4);
 		}
 		init[12] = counter;
-		init[13] = CodecOps.read_u32_le(nonce, 0);
-		init[14] = CodecOps.read_u32_le(nonce, 4);
-		init[15] = CodecOps.read_u32_le(nonce, 8);
+		init[13] = CodecOps.readU32LE(nonce, 0);
+		init[14] = CodecOps.readU32LE(nonce, 4);
+		init[15] = CodecOps.readU32LE(nonce, 8);
 	}
 
 	private static void blockWithScratch(MemoryRange<u32> init, MemoryRange<u32> work, u32 counter, MemoryRange<u8> out) {
@@ -55,7 +55,7 @@ public class ChaCha20 {
 		work.copyFrom(init);
 		ChaCha20.coreRounds(work);
 		for (i64 i = 0; i < 16; i += 1) {
-			CodecOps.write_u32_le(out, i * 4, work[i] + init[i]);
+			CodecOps.writeU32LE(out, i * 4, work[i] + init[i]);
 		}
 	}
 
@@ -143,16 +143,16 @@ public class ChaCha20 {
 		st[2] = CHACHA_C2;
 		st[3] = CHACHA_C3;
 		for (i64 i = 0; i < 8; i += 1) {
-			st[4 + i] = CodecOps.read_u32_le(key, i * 4);
+			st[4 + i] = CodecOps.readU32LE(key, i * 4);
 		}
 		for (i64 i = 0; i < 4; i += 1) {
-			st[12 + i] = CodecOps.read_u32_le(nonce16, i * 4);
+			st[12 + i] = CodecOps.readU32LE(nonce16, i * 4);
 		}
 		ChaCha20.coreRounds(st);
 		MemoryRange<u8> subkey = MemoryRange.allocate<u8>(32);
 		for (i64 i = 0; i < 4; i += 1) {
-			CodecOps.write_u32_le(subkey, i * 4, st[i]);
-			CodecOps.write_u32_le(subkey, 16 + i * 4, st[12 + i]);
+			CodecOps.writeU32LE(subkey, i * 4, st[i]);
+			CodecOps.writeU32LE(subkey, 16 + i * 4, st[12 + i]);
 		}
 		ConstantTime.wipeU32(st);
 		return subkey;
@@ -182,8 +182,8 @@ public class ChaCha20Poly1305 {
 			}
 		}
 		MemoryRange<u8> lens = MemoryRange.allocate<u8>(16);
-		CodecOps.write_u64_le(lens, 0, u64(aad.length));
-		CodecOps.write_u64_le(lens, 8, u64(ciphertext.length));
+		CodecOps.writeU64LE(lens, 0, u64(aad.length));
+		CodecOps.writeU64LE(lens, 8, u64(ciphertext.length));
 		poly.update(lens);
 		poly.finishInto(tagOut);
 	}

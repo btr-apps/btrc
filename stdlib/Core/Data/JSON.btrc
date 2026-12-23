@@ -1,7 +1,7 @@
 //! JSON: strict RFC 8259 parser and Python `json.dumps`-compatible serializer.
 
 import Library.Core.Bytes.Ascii;
-import Library.Core.Bytes.Tables;
+import Library.Core.Bytes.Hex;
 import Library.Core.Error;
 import Library.Core.Map;
 import Library.Core.Math;
@@ -310,12 +310,11 @@ public class JSON {
 	}
 
 	private static void writeHex4(StringBuilder sb, i32 codeUnit) {
-		string hex = hexLowerAlphabet();
 		sb.append("\\u");
-		sb.appendByte(hex.byteAt(i64((codeUnit >> 12) & 15)));
-		sb.appendByte(hex.byteAt(i64((codeUnit >> 8) & 15)));
-		sb.appendByte(hex.byteAt(i64((codeUnit >> 4) & 15)));
-		sb.appendByte(hex.byteAt(i64(codeUnit & 15)));
+		sb.appendByte(Hex.encodeNibbleLower(u8((codeUnit >> 12) & 15)));
+		sb.appendByte(Hex.encodeNibbleLower(u8((codeUnit >> 8) & 15)));
+		sb.appendByte(Hex.encodeNibbleLower(u8((codeUnit >> 4) & 15)));
+		sb.appendByte(Hex.encodeNibbleLower(u8(codeUnit & 15)));
 	}
 
 	private static void writeString(StringBuilder sb, string text, bool escapeNonAscii) {
@@ -413,7 +412,7 @@ public class JSON {
 					sb.append("{}");
 					return;
 				}
-				Vector<string> keys = fields.keysList();
+				Vector<string> keys = fields.keys();
 				if (sortKeys) {
 					keys.sort();
 				}

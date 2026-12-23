@@ -1,6 +1,5 @@
 //! IntervalIndex: augmented interval tree for point and range overlap queries.
 
-import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Vector;

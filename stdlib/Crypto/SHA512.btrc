@@ -45,7 +45,7 @@ class SHA512Core {
 	private void compress(MemoryRange<u8> src, i64 offset) {
 		MemoryRange<u64> w = self.schedule;
 		for (i64 i = 0; i < 16; i += 1) {
-			w[i] = CodecOps.read_u64_be(src, offset + i * 8);
+			w[i] = CodecOps.readU64BE(src, offset + i * 8);
 		}
 		for (i64 i = 16; i < 80; i += 1) {
 			u64 s0 = Bits.rotr64(w[i - 15], 1) ^ Bits.rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
@@ -129,12 +129,12 @@ class SHA512Core {
 			self.blockLen = 0;
 		}
 		self.block.fillRange(0, self.blockLen, 112 - self.blockLen);
-		CodecOps.write_u64_be(self.block, 112, bitsHi);
-		CodecOps.write_u64_be(self.block, 120, bitsLo);
+		CodecOps.writeU64BE(self.block, 112, bitsHi);
+		CodecOps.writeU64BE(self.block, 120, bitsLo);
 		self.compress(self.block, 0);
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(wordCount * 8);
 		for (i64 i = 0; i < wordCount; i += 1) {
-			CodecOps.write_u64_be(out, i * 8, self.state[i]);
+			CodecOps.writeU64BE(out, i * 8, self.state[i]);
 		}
 		self.reset();
 		return out;

@@ -173,11 +173,11 @@ void main() {
 	ByteBuffer icc = ByteBuffer(totalIcc);
 	IccProfileHeader ih = IccProfileHeader(u32(totalIcc), 0x6170706C, 0x04300000, 0x6D6E7472, 0x52474220, 0x58595A20, 2026, 1, 1, 0, 0, 0, 0x61637370);
 	icc.writeBytes(ih.encode());
-	for (i64 k = 40; k < 128; k += 1) { icc.pushU8(0); }
+	for (i64 k = 40; k < 128; k += 1) { icc.writeU8(0); }
 	icc.writeU32BE(1); // 1 tag
 	icc.writeBytes(IccTagRecord(0x64657363, u32(descOff), u32(descSize)).encode());
 	icc.writeU32BE(0x64657363); icc.writeU32BE(0); icc.writeU32BE(u32(descTxt.length + 1));
-	icc.writeString(descTxt); icc.pushU8(0);
+	icc.writeString(descTxt); icc.writeU8(0);
 	MemoryRange<u8> iccBytes = icc.toMemoryRange();
 	IccProfile parsedIcc = IccProfile.parse(iccBytes);
 	ColorSpace? inferred = parsedIcc.inferColorSpace();
@@ -240,11 +240,11 @@ void main() {
 	ImageBuffer cropped = g.crop(2, 0, 2, 2);
 	var (cr, _, _, _) = cropped.getPixelRGBA8(1, 1);
 	ImageBuffer u16Img = ImageBuffer.allocate(2, 2, PixelFormat.RGBA16, ColorSpace.SRGB);
-	CodecOps.write_u16_le(u16Img.bytes, 0, 1);
-	CodecOps.write_u16_le(u16Img.bytes, 2, 65534);
+	CodecOps.writeU16LE(u16Img.bytes, 0, 1);
+	CodecOps.writeU16LE(u16Img.bytes, 2, 65534);
 	ImageBuffer u16Rot = u16Img.rotate90CW();
-	u16 rotR = CodecOps.read_u16_le(u16Rot.bytes, 1 * 8);
-	u16 rotG = CodecOps.read_u16_le(u16Rot.bytes, 1 * 8 + 2);
+	u16 rotR = CodecOps.readU16LE(u16Rot.bytes, 1 * 8);
+	u16 rotG = CodecOps.readU16LE(u16Rot.bytes, 1 * 8 + 2);
 	Console.print(rot.width == 2 && rot.height == 4 && r1 == 10 && g1 == 20 && b1 == 30 && r2 == 200 && g2 == 150 && b2 == 100 && cr == 200 && rotR == 1 && rotG == 65534 && g.pixelCount == 8 && g.strideBytes == 16);
 
 	// Bilinear & Lanczos-3 resampling preserve constant field accurately
@@ -304,7 +304,7 @@ void main() {
 		MemoryRange<u8> enc = PngCodec.encode(rgba, fm);
 		if (fm == PngFilter.Adaptive) { adaptivePng = enc; }
 		ImageBuffer dec = PngCodec.decode(enc);
-		if (dec.width != 11 || dec.height != 9 || dec.format != PixelFormat.RGBA8 || !dec.bytes.equals(rgba.bytes)) {
+		if (dec.width != 11 || dec.height != 9 || dec.format != PixelFormat.RGBA8 || dec.bytes != rgba.bytes) {
 			allFiltersOk = false;
 		}
 	}
@@ -320,7 +320,7 @@ void main() {
 	}
 	ImageBuffer rgbDec = PngCodec.decode(PngCodec.encode(rgb, PngFilter.Paeth));
 	ImageBuffer grayDec = PngCodec.decode(PngCodec.encode(gray, PngFilter.Average));
-	Console.print(rgbDec.format == PixelFormat.RGB8 && rgbDec.bytes.equals(rgb.bytes) && grayDec.format == PixelFormat.Gray8 && grayDec.bytes.equals(gray.bytes));
+	Console.print(rgbDec.format == PixelFormat.RGB8 && rgbDec.bytes == rgb.bytes && grayDec.format == PixelFormat.Gray8 && grayDec.bytes == gray.bytes);
 
 	// Security checks: bad CRC, truncation, bad Adler-32, zip-bomb
 	MemoryRange<u8> badCrc = MemoryRange.allocate<u8>(adaptivePng.length);
@@ -338,7 +338,7 @@ void main() {
 	i64 idatCrcOff = badAdler.length - 16;
 	badAdler[idatCrcOff - 1] = badAdler[idatCrcOff - 1] ^ 1;
 	i64 idatStart = 8 + 25 + 13;
-	CodecOps.write_u32_be(badAdler, idatCrcOff, CRC32.compute(badAdler.slice(idatStart + 4, idatCrcOff - (idatStart + 4))));
+	CodecOps.writeU32BE(badAdler, idatCrcOff, CRC32.compute(badAdler.slice(idatStart + 4, idatCrcOff - (idatStart + 4))));
 	bool caughtAdler = false;
 	try { PngCodec.decode(badAdler); } catch (FormatError e) { caughtAdler = true; }
 	Console.print(caughtCrc && caughtTrunc && caughtBomb && caughtAdler);
@@ -429,9 +429,9 @@ MemoryRange<u8> buildTestExif(bool bigEndian) {
 		b.writeU16LE(0x8825); b.writeU16LE(4); b.writeU32LE(1); b.writeU32LE(136);
 		b.writeU32LE(0);
 	}
-	while (b.length < 64) { b.pushU8(0); }
-	b.writeString("Canon"); b.pushU8(0);
-	while (b.length < 80) { b.pushU8(0); }
+	while (b.length < 64) { b.writeU8(0); }
+	b.writeString("Canon"); b.writeU8(0);
+	while (b.length < 80) { b.writeU8(0); }
 	if (bigEndian) {
 		b.writeU16BE(3);
 		b.writeU16BE(0x829A); b.writeU16BE(5); b.writeU32BE(1); b.writeU32BE(124);
@@ -445,16 +445,16 @@ MemoryRange<u8> buildTestExif(bool bigEndian) {
 		b.writeU16LE(0x9003); b.writeU16LE(2); b.writeU32LE(4); b.writeString("2026");
 		b.writeU32LE(0);
 	}
-	while (b.length < 124) { b.pushU8(0); }
+	while (b.length < 124) { b.writeU8(0); }
 	if (bigEndian) { b.writeU32BE(1); b.writeU32BE(250); } else { b.writeU32LE(1); b.writeU32LE(250); }
-	while (b.length < 136) { b.pushU8(0); }
+	while (b.length < 136) { b.writeU8(0); }
 	if (bigEndian) {
 		b.writeU16BE(1);
-		b.writeU16BE(0x0001); b.writeU16BE(2); b.writeU32BE(2); b.writeString("N"); b.pushU8(0); b.pushU8(0); b.pushU8(0);
+		b.writeU16BE(0x0001); b.writeU16BE(2); b.writeU32BE(2); b.writeString("N"); b.writeU8(0); b.writeU8(0); b.writeU8(0);
 		b.writeU32BE(0);
 	} else {
 		b.writeU16LE(1);
-		b.writeU16LE(0x0001); b.writeU16LE(2); b.writeU32LE(2); b.writeString("N"); b.pushU8(0); b.pushU8(0); b.pushU8(0);
+		b.writeU16LE(0x0001); b.writeU16LE(2); b.writeU32LE(2); b.writeString("N"); b.writeU8(0); b.writeU8(0); b.writeU8(0);
 		b.writeU32LE(0);
 	}
 	return b.toMemoryRange();
@@ -475,7 +475,7 @@ void main() {
 	}
 	MemoryRange<u8> qoiBytes = QoiCodec.encode(img);
 	ImageBuffer qoiDec = QoiCodec.decode(qoiBytes);
-	Console.print(qoiDec.width == 16 && qoiDec.height == 12 && qoiDec.bytes.equals(img.bytes));
+	Console.print(qoiDec.width == 16 && qoiDec.height == 12 && qoiDec.bytes == img.bytes);
 
 	ImageBuffer rgb = ImageBuffer.allocate(8, 6, PixelFormat.RGB8, ColorSpace.LinearSRGB);
 	for (i64 y = 0; y < 6; y += 1) {
@@ -484,20 +484,20 @@ void main() {
 		}
 	}
 	ImageBuffer rgbDec = QoiCodec.decode(QoiCodec.encode(rgb));
-	Console.print(rgbDec.format == PixelFormat.RGB8 && rgbDec.colorSpace == ColorSpace.LinearSRGB && rgbDec.bytes.equals(rgb.bytes));
+	Console.print(rgbDec.format == PixelFormat.RGB8 && rgbDec.colorSpace == ColorSpace.LinearSRGB && rgbDec.bytes == rgb.bytes);
 
 	// Blocker #3: QOI_OP_RUN MUST update hash table slot 53 for (0,0,0,255) so QOI_OP_INDEX(53) recovers alpha=255
 	ByteBuffer runIdx = ByteBuffer(); runIdx.writeBytes(QoiHeader(0x716F6966, 2, 1, 4, 0).encode());
-	runIdx.pushU8(0xC0); runIdx.pushU8(53); runIdx.writeBytes(QoiEndMarker(1).encode());
+	runIdx.writeU8(0xC0); runIdx.writeU8(53); runIdx.writeBytes(QoiEndMarker(1).encode());
 	var (qr1, qg1, qb1, qa1) = QoiCodec.decode(runIdx.toMemoryRange()).getPixelRGBA8(1, 0);
 
 	// Major #3: trailing garbage byte before end marker & unconsumed run length rejected + bad magic
 	ByteBuffer trailing = ByteBuffer(); trailing.writeBytes(QoiHeader(0x716F6966, 1, 1, 4, 0).encode());
-	trailing.pushU8(0xC0); trailing.pushU8(0x00); trailing.writeBytes(QoiEndMarker(1).encode());
+	trailing.writeU8(0xC0); trailing.writeU8(0x00); trailing.writeBytes(QoiEndMarker(1).encode());
 	bool caughtTrail = false; try { QoiCodec.decode(trailing.toMemoryRange()); } catch (FormatError e) { caughtTrail = true; }
 
 	ByteBuffer overRun = ByteBuffer(); overRun.writeBytes(QoiHeader(0x716F6966, 1, 1, 4, 0).encode());
-	overRun.pushU8(0xC2); overRun.writeBytes(QoiEndMarker(1).encode());
+	overRun.writeU8(0xC2); overRun.writeBytes(QoiEndMarker(1).encode());
 	bool caughtOverRun = false; try { QoiCodec.decode(overRun.toMemoryRange()); } catch (FormatError e) { caughtOverRun = true; }
 
 	bool badQoi = false; qoiBytes[0] = 0;
@@ -507,7 +507,7 @@ void main() {
 	// EXIF LE & BE (using orientation property)
 	ExifDocument leDoc = ExifReader.parse(buildTestExif(false));
 	ByteBuffer app1 = ByteBuffer();
-	app1.writeString("Exif"); app1.pushU8(0); app1.pushU8(0);
+	app1.writeString("Exif"); app1.writeU8(0); app1.writeU8(0);
 	app1.writeBytes(buildTestExif(true));
 	ExifDocument beDoc = ExifReader.parse(app1.toMemoryRange());
 
@@ -879,7 +879,7 @@ void main() {
 	string overlapJson = "{\\"a\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[2],\\"data_offsets\\":[0,8]},\\"b\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[2],\\"data_offsets\\":[4,12]}}";
 	ByteBuffer badOv = ByteBuffer();
 	badOv.writeBytes(SafetensorsHeaderLen(u64(overlapJson.length)).encode()); badOv.writeString(overlapJson);
-	for (i64 k = 0; k < 12; k += 1) { badOv.pushU8(0); }
+	for (i64 k = 0; k < 12; k += 1) { badOv.writeU8(0); }
 	bool cOv = false; try { Safetensors.read(badOv.toMemoryRange()); } catch (FormatError e) { cOv = true; }
 
 	string oobJson = "{\\"a\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[2],\\"data_offsets\\":[0,8]}}";
@@ -918,7 +918,7 @@ void main() {
 	}
 	MemoryRange<u8> rawW32 = gf32.tensorBytes("weight");
 	MemoryRange<u8> rawW64 = gf64.tensorBytes("weight");
-	Console.print(gf32.length == 2 && gf32.version == 3 && gf32.alignment == 32 && gf64.alignment == 64 && gf64.metadataKvCount == 3 && gf64.dataOffset % 64 == 0 && rawW32.equals(rawW64) && rawW32.length == 24 && metaArchOk && cAlign0 && cAlign48);
+	Console.print(gf32.length == 2 && gf32.version == 3 && gf32.alignment == 32 && gf64.alignment == 64 && gf64.metadataKvCount == 3 && gf64.dataOffset % 64 == 0 && rawW32 == rawW64 && rawW32.length == 24 && metaArchOk && cAlign0 && cAlign48);
 
 	// 3. GGUF malformed rejections (Major #15): bad magic, truncated, invalid general.alignment, dup name, unaligned & overlapping offsets
 	MemoryRange<u8> badMagic = MemoryRange.allocate<u8>(gguf32.length);
@@ -933,18 +933,18 @@ void main() {
 
 	ByteBuffer gDup = ByteBuffer(); gDup.writeBytes(GgufHeader(GGUF_MAGIC, 3, 2, 0).encode());
 	for (i64 k = 0; k < 2; k += 1) { gDup.writeU64LE(1); gDup.writeString("t"); gDup.writeU32LE(1); gDup.writeU64LE(1); gDup.writeU32LE(0); gDup.writeU64LE(u64(k * 32)); }
-	while (gDup.length < 128) { gDup.pushU8(0); }
+	while (gDup.length < 128) { gDup.writeU8(0); }
 	bool cGDup = false; try { GgufReader.parse(gDup.toMemoryRange()); } catch (FormatError e) { cGDup = true; }
 
 	ByteBuffer gUnal = ByteBuffer(); gUnal.writeBytes(GgufHeader(GGUF_MAGIC, 3, 1, 0).encode());
 	gUnal.writeU64LE(1); gUnal.writeString("t"); gUnal.writeU32LE(1); gUnal.writeU64LE(1); gUnal.writeU32LE(0); gUnal.writeU64LE(4);
-	while (gUnal.length < 128) { gUnal.pushU8(0); }
+	while (gUnal.length < 128) { gUnal.writeU8(0); }
 	bool cGUnal = false; try { GgufReader.parse(gUnal.toMemoryRange()); } catch (FormatError e) { cGUnal = true; }
 
 	ByteBuffer gOv = ByteBuffer(); gOv.writeBytes(GgufHeader(GGUF_MAGIC, 3, 2, 0).encode());
 	gOv.writeU64LE(1); gOv.writeString("a"); gOv.writeU32LE(1); gOv.writeU64LE(2); gOv.writeU32LE(0); gOv.writeU64LE(0);
 	gOv.writeU64LE(1); gOv.writeString("b"); gOv.writeU32LE(1); gOv.writeU64LE(2); gOv.writeU32LE(0); gOv.writeU64LE(0);
-	while (gOv.length < 128) { gOv.pushU8(0); }
+	while (gOv.length < 128) { gOv.writeU8(0); }
 	bool cGOv = false; try { GgufReader.parse(gOv.toMemoryRange()); } catch (FormatError e) { cGOv = true; }
 	Console.print(cMagic && cTrunc && cBadAl && cGDup && cGUnal && cGOv);
 }

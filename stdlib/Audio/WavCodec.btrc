@@ -93,13 +93,13 @@ public class WavCodec {
 	}
 
 	@inline private static void writeI24LE(MemoryRange<u8> buf, i64 off, i32 val) {
-		CodecOps.write_u16_le(buf, off, u16(val & 0xFFFF));
-		CodecOps.write_u8_le(buf, off + 2, u8((val >> 16) & 0xFF));
+		CodecOps.writeU16LE(buf, off, u16(val & 0xFFFF));
+		CodecOps.writeU8LE(buf, off + 2, u8((val >> 16) & 0xFF));
 	}
 
 	@inline private static i32 readI24LE(MemoryRange<u8> buf, i64 off) {
-		u32 lo = u32(CodecOps.read_u16_le(buf, off));
-		u32 hi = u32(CodecOps.read_u8_le(buf, off + 2));
+		u32 lo = u32(CodecOps.readU16LE(buf, off));
+		u32 hi = u32(CodecOps.readU8LE(buf, off + 2));
 		u32 raw = lo | (hi << 16);
 		if ((raw & 0x800000) != u32(0)) {
 			raw = raw | 0xFF000000;
@@ -151,7 +151,7 @@ public class WavCodec {
 					case SampleFormat.I16:
 						{
 							i16 v = i16(WavCodec.quantizeSigned(s, 32768.0, -32768, 32767));
-							CodecOps.write_i16_le(out, pos, v);
+							CodecOps.writeI16LE(out, pos, v);
 							pos += 2;
 						}
 					case SampleFormat.I24:
@@ -162,7 +162,7 @@ public class WavCodec {
 						}
 					case SampleFormat.F32:
 						{
-							CodecOps.write_f32_le(out, pos, s);
+							CodecOps.writeF32LE(out, pos, s);
 							pos += 4;
 						}
 					default:
@@ -276,7 +276,7 @@ public class WavCodec {
 				switch (sampleFmt) {
 					case SampleFormat.I16:
 						{
-							i16 v = CodecOps.read_i16_le(bytes, cur);
+							i16 v = CodecOps.readI16LE(bytes, cur);
 							sample = f32(v) / 32768.0;
 							cur += 2;
 						}
@@ -288,7 +288,7 @@ public class WavCodec {
 						}
 					case SampleFormat.F32:
 						{
-							sample = CodecOps.read_f32_le(bytes, cur);
+							sample = CodecOps.readF32LE(bytes, cur);
 							cur += 4;
 						}
 					default:

@@ -1,0 +1,11 @@
+//! CompressionError: error class for compression and archive codecs.
+
+import Library.Core.Error;
+import Library.Core.String;
+
+/// Thrown when compression or decompression encounters invalid, truncated, or oversized input.
+public class CompressionError extends Error {
+	public CompressionError(string text = "compression error") {
+		super(text);
+	}
+}

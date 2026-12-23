@@ -1,76 +1,227 @@
 //! Commands: universal command specifications, undo/redo history with gesture coalescing & transactions,
-//! typed dispatcher with MCP JSON invocation, and append-only audit journal.
+//! optimistic revision concurrency, bounded FIFO destructive confirmation tokens, append-only audit journal,
+//! and standard JSON-RPC 2.0 MCP dispatch.
 
 import Library.Core.Data.JSON;
 import Library.Core.Error;
 import Library.Core.IError;
 import Library.Core.Map;
+import Library.Core.Pools.RingWindow;
 import Library.Core.String;
 import Library.Core.Vector;
 
-/// Declarative metadata describing an application command exposed both locally and over MCP.
-public class CommandSpec {
-	public string name;
-	public string description;
-	public bool undoable;
-	public string coalesceKey;
-	public string paramsSchemaJson;
+/// JSON-RPC 2.0 parse error (`-32700`).
+public const i64 MCP_ERR_PARSE = -32700;
 
-	public CommandSpec(string name, string description = "", bool undoable = true, string coalesceKey = "", string paramsSchemaJson = "{}") {
-		self.name = name;
-		self.description = description;
-		self.undoable = undoable;
-		self.coalesceKey = coalesceKey;
-		self.paramsSchemaJson = paramsSchemaJson;
+/// JSON-RPC 2.0 invalid request error (`-32600`).
+public const i64 MCP_ERR_INVALID_REQUEST = -32600;
+
+/// JSON-RPC 2.0 method not found error (`-32601`).
+public const i64 MCP_ERR_METHOD_NOT_FOUND = -32601;
+
+/// JSON-RPC 2.0 invalid parameters error (`-32602`).
+public const i64 MCP_ERR_INVALID_PARAMS = -32602;
+
+/// Application state or revision conflict error (`-32001`).
+public const i64 MCP_ERR_CONFLICT = -32001;
+
+const i64 MAX_PENDING_CONFIRMATIONS = 64;
+
+/// Typed event tag for entries stored in `CommandJournal`.
+public enum JournalEventKind : u8 { Exec = 0, Undo = 1, Redo = 2, Barrier = 3 }
+
+/// Declarative metadata describing an application command exposed locally, via CLI, and over MCP.
+public class CommandSpec {
+	private string specName;
+	private string specDescription;
+	private string specCategory;
+	private string specLabel;
+	private string specShortcut;
+	private string specMenuPath;
+	private bool specUndoable;
+	private bool specDestructive;
+	private bool specRequiresConfirmation;
+	private string specCoalesceKey;
+	private JSONValue specParamsSchema;
+	private string specQaEdge;
+
+	/// Creates a command specification with an optional direct `JSONValue` parameter schema.
+	public CommandSpec(string name, string description = "", bool undoable = true, string coalesceKey = "", JSONValue? paramsSchema = null, string category = "", string label = "", string shortcut = "", string menuPath = "", bool destructive = false, bool requiresConfirmation = false, string qaEdge = "") {
+		self.specName = name;
+		self.specDescription = description;
+		self.specUndoable = undoable;
+		self.specCoalesceKey = coalesceKey;
+		self.specParamsSchema = paramsSchema || JSONValue.Object(Map<string, JSONValue>());
+		self.specCategory = category;
+		self.specLabel = label;
+		self.specShortcut = shortcut;
+		self.specMenuPath = menuPath;
+		self.specDestructive = destructive;
+		self.specRequiresConfirmation = requiresConfirmation;
+		self.specQaEdge = qaEdge;
 	}
 
-	/// Serializes this command spec to a `JSONValue.Object` suitable for MCP tool discovery.
-	public JSONValue toJSON() {
-		Map<string, JSONValue> obj = {"name": JSONValue.Text(self.name), "description": JSONValue.Text(self.description), "undoable": JSONValue.Bool(self.undoable), "coalesceKey": JSONValue.Text(self.coalesceKey), "schema": JSON.parse(self.paramsSchemaJson)};
+	/// Canonical command identifier (for example `"edit.rename"`).
+	@inline @realtime public string name { get => self.specName; }
+
+	/// Human-readable command summary.
+	@inline @realtime public string description { get => self.specDescription; }
+
+	/// Optional logical grouping category.
+	@inline @realtime public string category { get => self.specCategory; }
+
+	/// Optional display label for menus or command palettes.
+	@inline @realtime public string label { get => self.specLabel; }
+
+	/// Optional platform-neutral shortcut chord (for example `"Primary+Z"`).
+	@inline @realtime public string shortcut { get => self.specShortcut; }
+
+	/// Optional menu path (for example `"Edit/Rename"`).
+	@inline @realtime public string menuPath { get => self.specMenuPath; }
+
+	/// Whether executions of this command can be pushed onto `CommandHistory`.
+	@inline @realtime public bool undoable { get => self.specUndoable; }
+
+	/// Whether execution triggers an undo barrier clearing prior undo/redo stacks.
+	@inline @realtime public bool destructive { get => self.specDestructive; }
+
+	/// Whether execution requires a single-use confirmation token challenge.
+	@inline @realtime public bool requiresConfirmation { get => self.specRequiresConfirmation; }
+
+	/// Optional coalescing key for continuous gestures.
+	@inline @realtime public string coalesceKey { get => self.specCoalesceKey; }
+
+	/// JSON Schema object describing accepted command parameters.
+	@inline @realtime public JSONValue paramsSchema { get => self.specParamsSchema; }
+
+	/// Optional QA state-graph edge label.
+	@inline @realtime public string qaEdge { get => self.specQaEdge; }
+
+	/// Serializes this command spec to a `JSONValue.Object` suitable for MCP `tools/list` discovery.
+	public JSONValue toJSONValue() {
+		Map<string, JSONValue> obj = {"name": JSONValue.Text(self.specName), "description": JSONValue.Text(self.specDescription), "category": JSONValue.Text(self.specCategory), "label": JSONValue.Text(self.specLabel), "shortcut": JSONValue.Text(self.specShortcut), "menuPath": JSONValue.Text(self.specMenuPath), "undoable": JSONValue.Bool(self.specUndoable), "destructive": JSONValue.Bool(self.specDestructive), "requiresConfirmation": JSONValue.Bool(self.specRequiresConfirmation), "coalesceKey": JSONValue.Text(self.specCoalesceKey), "inputSchema": self.specParamsSchema, "qaEdge": JSONValue.Text(self.specQaEdge)};
 		return JSONValue.Object(obj);
+	}
+
+	/// Serializes this command spec to a JSON string.
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
 /// One undoable/redoable command execution record stored in `CommandHistory`.
 public class CommandRecord {
-	public i64 id;
-	public string name;
-	public string paramsJson;
-	public string coalesceKey;
-	public i64 timestampNanos;
-	public bool sealed = false;
-	public Function<void()> undoAction;
-	public Function<void()> redoAction;
+	private i64 recId;
+	private string recName;
+	private string recParamsJson;
+	private string recCoalesceKey;
+	private i64 recTimestampNanos;
+	private bool recSealed = false;
+	private Function<void()> recUndoAction;
+	private Function<void()> recRedoAction;
 
 	public CommandRecord(i64 id, string name, Function<void()> undoAction, Function<void()> redoAction, string paramsJson = "{}", string coalesceKey = "", i64 timestampNanos = 0) {
-		self.id = id;
-		self.name = name;
-		self.undoAction = undoAction;
-		self.redoAction = redoAction;
-		self.paramsJson = paramsJson;
-		self.coalesceKey = coalesceKey;
-		self.timestampNanos = timestampNanos;
+		self.recId = id;
+		self.recName = name;
+		self.recUndoAction = undoAction;
+		self.recRedoAction = redoAction;
+		self.recParamsJson = paramsJson;
+		self.recCoalesceKey = coalesceKey;
+		self.recTimestampNanos = timestampNanos;
+	}
+
+	/// Monotonic identifier assigned by `CommandHistory`.
+	@inline @realtime public i64 id { get => self.recId; }
+
+	/// Command identifier or compound transaction label.
+	@inline @realtime public string name { get => self.recName; }
+
+	/// Canonical JSON parameters recorded for this step.
+	@inline @realtime public string paramsJson { get => self.recParamsJson; }
+
+	/// Gesture coalescing key, or empty if non-coalescing.
+	@inline @realtime public string coalesceKey { get => self.recCoalesceKey; }
+
+	/// Monotonic timestamp in nanoseconds.
+	@inline @realtime public i64 timestampNanos { get => self.recTimestampNanos; }
+
+	/// Whether further gesture updates are blocked from coalescing into this record.
+	@inline @realtime public bool sealed { get => self.recSealed; }
+
+	/// Undo thunk restoring prior state.
+	@inline @realtime public Function<void()> undoAction { get => self.recUndoAction; }
+
+	/// Redo thunk reapplying the command state.
+	@inline @realtime public Function<void()> redoAction { get => self.recRedoAction; }
+
+	void seal() {
+		self.recSealed = true;
+	}
+
+	void coalesceWith(CommandRecord next) {
+		self.recRedoAction = next.recRedoAction;
+		self.recParamsJson = next.recParamsJson;
+		self.recTimestampNanos = next.recTimestampNanos;
 	}
 }
 
-/// One entry in the append-only `CommandJournal`.
+/// One immutable entry in the append-only `CommandJournal`.
 public class JournalEntry {
-	public i64 sequence;
-	public string kind;
-	public string commandName;
-	public string detailJson;
-	public i64 timestampNanos;
+	private i64 seqVal;
+	private JournalEventKind kindVal;
+	private string commandNameVal;
+	private string detailJsonVal;
+	private i64 timestampNanosVal;
 
-	public JournalEntry(i64 sequence, string kind, string commandName, string detailJson, i64 timestampNanos) {
-		self.sequence = sequence;
-		self.kind = kind;
-		self.commandName = commandName;
-		self.detailJson = detailJson;
-		self.timestampNanos = timestampNanos;
+	public JournalEntry(i64 sequence, JournalEventKind kind, string commandName, string detailJson, i64 timestampNanos) {
+		self.seqVal = sequence;
+		self.kindVal = kind;
+		self.commandNameVal = commandName;
+		self.detailJsonVal = detailJson;
+		self.timestampNanosVal = timestampNanos;
+	}
+
+	/// Monotonic 1-based sequence number assigned by `CommandJournal`.
+	@inline @realtime public i64 sequence { get => self.seqVal; }
+
+	/// Typed journal event kind (`Exec`, `Undo`, `Redo`, or `Barrier`).
+	@inline @realtime public JournalEventKind kind { get => self.kindVal; }
+
+	/// Canonical command identifier or barrier reason.
+	@inline @realtime public string commandName { get => self.commandNameVal; }
+
+	/// Canonical JSON detail payload associated with this event.
+	@inline @realtime public string detailJson { get => self.detailJsonVal; }
+
+	/// Caller-supplied monotonic timestamp in nanoseconds.
+	@inline @realtime public i64 timestampNanos { get => self.timestampNanosVal; }
+
+	/// Serializes this entry to a `JSONValue.Object`.
+	public JSONValue toJSONValue() {
+		Map<string, JSONValue> obj = {"seq": JSONValue.Int(self.seqVal), "kind": JSONValue.Text(journalEventKindName(self.kindVal)), "name": JSONValue.Text(self.commandNameVal), "detail": JSONValue.Text(self.detailJsonVal), "ts": JSONValue.Int(self.timestampNanosVal)};
+		return JSONValue.Object(obj);
+	}
+
+	/// Serializes this entry to a JSON string.
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
-/// Append-only structured audit log of executed, undone, and redone commands.
+string journalEventKindName(JournalEventKind kind) {
+	switch (kind) {
+		case JournalEventKind.Exec:
+			return "exec";
+		case JournalEventKind.Undo:
+			return "undo";
+		case JournalEventKind.Redo:
+			return "redo";
+		case JournalEventKind.Barrier:
+			return "barrier";
+	}
+}
+
+/// Append-only structured audit log of executed, undone, redone, and barrier events.
 public class CommandJournal {
 	Vector<JournalEntry> items;
 	i64 nextSeq = 1;
@@ -84,7 +235,7 @@ public class CommandJournal {
 	@inline @realtime @range(min = 0) public i64 length { get => self.items.length; }
 
 	/// Appends a journal entry and returns its assigned sequence number.
-	public i64 append(string kind, string commandName, string detailJson = "{}", i64 timestampNanos = 0) {
+	public i64 append(JournalEventKind kind, string commandName, string detailJson = "{}", i64 timestampNanos = 0) {
 		i64 seq = self.nextSeq;
 		self.nextSeq += 1;
 		self.items.push(JournalEntry(seq, kind, commandName, detailJson, timestampNanos));
@@ -101,14 +252,18 @@ public class CommandJournal {
 		self.items.clear();
 	}
 
-	/// Exports the journal as a JSON array string.
-	public string toJSON() {
+	/// Exports the journal as a `JSONValue.Array`.
+	public JSONValue toJSONValue() {
 		Vector<JSONValue> arr = Vector<JSONValue>(self.items.length);
 		for e in self.items {
-			Map<string, JSONValue> obj = {"seq": JSONValue.Int(e.sequence), "kind": JSONValue.Text(e.kind), "name": JSONValue.Text(e.commandName), "detail": JSONValue.Text(e.detailJson), "ts": JSONValue.Int(e.timestampNanos)};
-			arr.push(JSONValue.Object(obj));
+			arr.push(e.toJSONValue());
 		}
-		return JSON.stringify(JSONValue.Array(arr), sortKeys = true);
+		return JSONValue.Array(arr);
+	}
+
+	/// Exports the journal as a JSON array string.
+	public string toJSON(bool pretty = false) {
+		return JSON.stringify(self.toJSONValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 }
 
@@ -155,7 +310,7 @@ public class CommandHistory {
 	/// Begins an explicit continuous gesture; seals any prior top record so earlier edits never merge into it.
 	public void beginGesture(string coalesceKey) {
 		if (self.undoStack.length > 0) {
-			self.undoStack[self.undoStack.length - 1].sealed = true;
+			self.undoStack[self.undoStack.length - 1].seal();
 		}
 		self.activeGestureKey = coalesceKey;
 	}
@@ -164,7 +319,7 @@ public class CommandHistory {
 	public void endGesture() {
 		self.activeGestureKey = "";
 		if (self.undoStack.length > 0) {
-			self.undoStack[self.undoStack.length - 1].sealed = true;
+			self.undoStack[self.undoStack.length - 1].seal();
 		}
 	}
 
@@ -243,9 +398,7 @@ public class CommandHistory {
 			bool inGesture = self.activeGestureKey.length > 0 && self.activeGestureKey == record.coalesceKey;
 			bool withinWindow = record.timestampNanos >= top.timestampNanos && (record.timestampNanos - top.timestampNanos) <= self.coalesceWindowNanos;
 			if (sameKey && (inGesture || withinWindow)) {
-				top.redoAction = record.redoAction;
-				top.paramsJson = record.paramsJson;
-				top.timestampNanos = record.timestampNanos;
+				top.coalesceWith(record);
 				return;
 			}
 		}
@@ -309,30 +462,67 @@ public class CommandOutcome {
 }
 
 class RegisteredCommand {
-	public CommandSpec spec;
-	public Function<CommandOutcome(JSONValue)> handler;
+	CommandSpec spec;
+	Function<CommandOutcome(JSONValue)> handler;
 
-	public RegisteredCommand(CommandSpec spec, Function<CommandOutcome(JSONValue)> handler) {
+	RegisteredCommand(CommandSpec spec, Function<CommandOutcome(JSONValue)> handler) {
 		self.spec = spec;
 		self.handler = handler;
 	}
 }
 
-/// Central command registry & dispatcher supporting typed execution, automatic undo history, journaling, and MCP JSON.
+class PendingConfirmation {
+	string cmdId;
+	string canonicalArgs;
+	i64 issuedRev;
+
+	PendingConfirmation(string cmdId, string canonicalArgs, i64 issuedRev) {
+		self.cmdId = cmdId;
+		self.canonicalArgs = canonicalArgs;
+		self.issuedRev = issuedRev;
+	}
+}
+
+/// Central command registry & dispatcher supporting optimistic revisions, single-use confirmation tokens,
+/// undo/redo history, undo barriers, append-only journaling, and standard JSON-RPC 2.0 MCP dispatch.
 public class CommandDispatcher {
 	Map<string, RegisteredCommand> commands;
-	public CommandHistory history;
-	public CommandJournal journal;
+	Vector<string> orderedNames;
+	CommandHistory hist;
+	CommandJournal log;
+	Map<string, PendingConfirmation> pendingConfirm;
+	RingWindow<string> confirmRing;
+	i64 rev = 0;
+	i64 tokenSeq = 0;
+	i64 barrierCount = 0;
 
 	/// Creates a command dispatcher with its own `CommandHistory` and `CommandJournal`.
 	public CommandDispatcher(i64 maxHistory = 512, i64 coalesceWindowNanos = 500000000) {
 		self.commands = Map<string, RegisteredCommand>();
-		self.history = CommandHistory(maxHistory, coalesceWindowNanos);
-		self.journal = CommandJournal();
+		self.orderedNames = Vector<string>();
+		self.hist = CommandHistory(maxHistory, coalesceWindowNanos);
+		self.log = CommandJournal();
+		self.pendingConfirm = Map<string, PendingConfirmation>();
+		self.confirmRing = RingWindow<string>(MAX_PENDING_CONFIRMATIONS);
 	}
+
+	/// Underlying `CommandHistory` for gesture coalescing and transactions.
+	@inline @realtime public CommandHistory history { get => self.hist; }
+
+	/// Underlying append-only `CommandJournal`.
+	@inline @realtime public CommandJournal journal { get => self.log; }
+
+	/// Monotonic state revision incremented on every committed command, undo, or redo.
+	@inline @realtime @range(min = 0) public i64 revision { get => self.rev >= 0 ? self.rev : 0; }
+
+	/// Number of destructive undo barriers executed.
+	@inline @realtime @range(min = 0) public i64 undoBarriers { get => self.barrierCount >= 0 ? self.barrierCount : 0; }
 
 	/// Registers a command specification and its handler.
 	public void register(CommandSpec spec, Function<CommandOutcome(JSONValue)> handler) {
+		if (!self.commands.has(spec.name)) {
+			self.orderedNames.push(spec.name);
+		}
 		self.commands[spec.name] = RegisteredCommand(spec, handler);
 	}
 
@@ -341,11 +531,20 @@ public class CommandDispatcher {
 		return self.commands.has(name);
 	}
 
+	/// Returns the registered `CommandSpec` for `name`, or `null` if unknown.
+	public CommandSpec? spec(string name) {
+		return self.commands[name].spec;
+	}
+
+	/// Applies a destructive undo barrier, clearing undo/redo stacks and logging `JournalEventKind.Barrier`.
+	public void applyUndoBarrier(string reason = "barrier", i64 timestampNanos = 0) {
+		self.hist.clear();
+		self.barrierCount += 1;
+		self.log.append(JournalEventKind.Barrier, reason, "{}", timestampNanos);
+	}
+
 	private static void validateSchema(CommandSpec spec, Map<string, JSONValue> paramFields) {
-		if (spec.paramsSchemaJson.length <= 2) {
-			return;
-		}
-		Map<string, JSONValue>? sf = JSON.asObject(JSON.parse(spec.paramsSchemaJson));
+		Map<string, JSONValue>? sf = JSON.asObject(spec.paramsSchema);
 		if (sf == null) {
 			return;
 		}
@@ -365,8 +564,11 @@ public class CommandDispatcher {
 		}
 	}
 
-	/// Invokes command `name` with `params`, recording undo history and journal audit entries.
-	public JSONValue invoke(string name, JSONValue params, i64 timestampNanos = 0) {
+	/// Executes command `name` with optional optimistic `expectRevision` guard and single-use `confirmation` token.
+	public JSONValue execute(string name, JSONValue params, i64? expectRevision = null, string? confirmation = null, i64 timestampNanos = 0) {
+		if (expectRevision != null && expectRevision != self.rev) {
+			throw StateError(f"revision conflict: expected {expectRevision}, current {self.rev}");
+		}
 		RegisteredCommand? reg = self.commands[name];
 		if (reg == null) {
 			throw InvalidArgumentError(f"unknown command '{name}'");
@@ -376,106 +578,183 @@ public class CommandDispatcher {
 			throw InvalidArgumentError("command params must be a JSON object");
 		}
 		CommandDispatcher.validateSchema(reg.spec, pf);
+		string canonicalArgs = JSON.stringify(params, sortKeys = true);
+		if (reg.spec.requiresConfirmation) {
+			if (confirmation == null || confirmation.isEmpty) {
+				if (self.confirmRing.isFull) {
+					string? oldest = self.confirmRing.oldest();
+					if (oldest != null) {
+						self.pendingConfirm.remove(oldest);
+					}
+				}
+				self.tokenSeq += 1;
+				string tok = f"confirm:{name}:{self.rev}:{self.tokenSeq}";
+				self.confirmRing.push(tok);
+				self.pendingConfirm[tok] = PendingConfirmation(name, canonicalArgs, self.rev);
+				Map<string, JSONValue> challenge = {"requiresConfirmation": JSONValue.Bool(true), "confirmationToken": JSONValue.Text(tok), "command": JSONValue.Text(name), "revision": JSONValue.Int(self.rev)};
+				return JSONValue.Object(challenge);
+			}
+			PendingConfirmation? entry = self.pendingConfirm[confirmation];
+			if (entry == null || entry.cmdId != name || entry.canonicalArgs != canonicalArgs || entry.issuedRev != self.rev) {
+				throw InvalidArgumentError("invalid, stale-revision, argument-mismatched, or already-consumed confirmation token");
+			}
+			self.pendingConfirm.remove(confirmation);
+		}
 		CommandOutcome outcome = reg.handler(params);
-		string paramsText = JSON.stringify(params, sortKeys = true);
 		Function<void()>? undoFn = outcome.undoAction;
 		Function<void()>? redoFn = outcome.redoAction;
-		if (reg.spec.undoable && undoFn != null && redoFn != null) {
-			CommandRecord rec = CommandRecord(self.history.allocateId(), name, undoFn, redoFn, paramsText, reg.spec.coalesceKey, timestampNanos);
-			self.history.push(rec);
+		if (reg.spec.undoable && !reg.spec.destructive && undoFn != null && redoFn != null) {
+			CommandRecord rec = CommandRecord(self.hist.allocateId(), name, undoFn, redoFn, canonicalArgs, reg.spec.coalesceKey, timestampNanos);
+			self.hist.push(rec);
 		}
-		self.journal.append("exec", name, paramsText, timestampNanos);
+		self.log.append(JournalEventKind.Exec, name, canonicalArgs, timestampNanos);
+		if (reg.spec.destructive) {
+			self.applyUndoBarrier(name, timestampNanos);
+		}
+		self.rev += 1;
 		return outcome.result;
 	}
 
-	/// Undoes the latest command and logs the undo in the journal.
+	/// Invokes command `name` with `params`, recording undo history and journal audit entries.
+	public JSONValue invoke(string name, JSONValue params, i64 timestampNanos = 0) {
+		return self.execute(name, params, null, null, timestampNanos);
+	}
+
+	/// Undoes the latest command, logs `JournalEventKind.Undo`, and increments `revision` when a step ran.
 	public bool undo(i64 timestampNanos = 0) {
-		bool ok = self.history.undo();
+		bool ok = self.hist.undo();
 		if (ok) {
-			self.journal.append("undo", "", "{}", timestampNanos);
+			self.log.append(JournalEventKind.Undo, "", "{}", timestampNanos);
+			self.rev += 1;
 		}
 		return ok;
 	}
 
-	/// Redoes the latest undone command and logs the redo in the journal.
+	/// Redoes the latest undone command, logs `JournalEventKind.Redo`, and increments `revision` when a step ran.
 	public bool redo(i64 timestampNanos = 0) {
-		bool ok = self.history.redo();
+		bool ok = self.hist.redo();
 		if (ok) {
-			self.journal.append("redo", "", "{}", timestampNanos);
+			self.log.append(JournalEventKind.Redo, "", "{}", timestampNanos);
+			self.rev += 1;
 		}
 		return ok;
 	}
 
-	/// Handles an MCP-style JSON request `{"method": "...", "params": {...}}`, returning JSON `{"ok": ..., ...}`.
-	public string invokeJSON(string requestJson, i64 timestampNanos = 0) {
-		try {
-			Map<string, JSONValue>? fields = JSON.asObject(JSON.parse(requestJson));
-			if (fields == null) {
-				return CommandDispatcher.errorEnvelope("MCP command request must be a JSON object");
-			}
-			JSONValue? methodVal = fields["method"];
-			if (methodVal == null) {
-				return CommandDispatcher.errorEnvelope("missing 'method' field");
-			}
-			string? method = JSON.asString(methodVal);
-			if (method == null) {
-				return CommandDispatcher.errorEnvelope("'method' must be a string");
-			}
-			JSONValue params = JSONValue.Object(Map<string, JSONValue>());
-			if (fields.has("params")) {
-				JSONValue? rawParams = fields["params"];
-				if (rawParams == null) {
-					return CommandDispatcher.errorEnvelope("'params' must be a JSON object");
-				}
-				Map<string, JSONValue>? pf = JSON.asObject(rawParams);
-				if (pf == null) {
-					return CommandDispatcher.errorEnvelope("'params' must be a JSON object");
-				}
-				params = JSONValue.Object(pf);
-			}
-			if (method == "history.undo") {
-				bool undone = self.undo(timestampNanos);
-				return CommandDispatcher.okEnvelope(JSONValue.Bool(undone));
-			}
-			if (method == "history.redo") {
-				bool redone = self.redo(timestampNanos);
-				return CommandDispatcher.okEnvelope(JSONValue.Bool(redone));
-			}
-			if (method == "commands.list") {
-				return CommandDispatcher.okEnvelope(self.listSpecsValue());
-			}
-			JSONValue result = self.invoke(method, params, timestampNanos);
-			return CommandDispatcher.okEnvelope(result);
-		} catch (IError err) {
-			return CommandDispatcher.errorEnvelope(err.message());
-		}
-	}
-
-	/// Returns all registered command specs serialized as a JSON array string.
-	public string listSpecsJSON() {
-		return JSON.stringify(self.listSpecsValue(), sortKeys = true);
-	}
-
-	private JSONValue listSpecsValue() {
-		Vector<JSONValue> arr = Vector<JSONValue>(self.commands.length);
-		Vector<string> names = self.commands.keysList();
-		names.sort();
-		for name in names {
+	/// Returns all registered command specs as a `JSONValue.Array` in registration order.
+	public JSONValue toolsListValue() {
+		Vector<JSONValue> arr = Vector<JSONValue>(self.orderedNames.length);
+		for name in self.orderedNames {
 			RegisteredCommand? reg = self.commands[name];
 			if (reg != null) {
-				arr.push(reg.spec.toJSON());
+				arr.push(reg.spec.toJSONValue());
 			}
 		}
 		return JSONValue.Array(arr);
 	}
 
-	private static string okEnvelope(JSONValue result) {
-		Map<string, JSONValue> resp = {"ok": JSONValue.Bool(true), "result": result};
-		return JSON.stringify(JSONValue.Object(resp), sortKeys = true);
+	/// Returns all registered command specs serialized as a JSON array string.
+	public string listSpecsJSON(bool pretty = false) {
+		return JSON.stringify(self.toolsListValue(), sortKeys = true, indent = pretty ? 2 : -1);
 	}
 
-	private static string errorEnvelope(string msg) {
-		Map<string, JSONValue> resp = {"ok": JSONValue.Bool(false), "error": JSONValue.Text(msg)};
-		return JSON.stringify(JSONValue.Object(resp), sortKeys = true);
+	/// Handles a standard JSON-RPC 2.0 MCP request (`tools/list`, `tools/call`, `history/undo`, `history/redo`).
+	public string handleMcpJSON(string requestJson, i64 timestampNanos = 0) {
+		JSONValue? parsedReq = null;
+		try {
+			parsedReq = JSON.parse(requestJson);
+		} catch (IError err) {
+			return self.rpcError(MCP_ERR_PARSE, err.message(), null);
+		}
+		Map<string, JSONValue>? req = JSON.asObject(parsedReq);
+		if (req == null) {
+			return self.rpcError(MCP_ERR_INVALID_REQUEST, "JSON-RPC request must be a JSON object", null);
+		}
+		JSONValue? reqId = req["id"];
+		JSONValue? verVal = req["jsonrpc"];
+		if (verVal != null) {
+			string? ver = JSON.asString(verVal);
+			if (ver == null || ver != "2.0") {
+				return self.rpcError(MCP_ERR_INVALID_REQUEST, "JSON-RPC 'jsonrpc' field must be \"2.0\"", reqId);
+			}
+		}
+		try {
+			JSONValue? mVal = req["method"];
+			string? method = mVal != null ? JSON.asString(mVal) : null;
+			if (method == null) {
+				return self.rpcError(MCP_ERR_INVALID_REQUEST, "missing string 'method' field", reqId);
+			}
+			if (method == "tools/list") {
+				Map<string, JSONValue> payload = {"tools": self.toolsListValue(), "revision": JSONValue.Int(self.rev)};
+				return self.rpcOk(JSONValue.Object(payload), reqId);
+			}
+			if (method == "history/undo") {
+				return self.rpcOk(JSONValue.Bool(self.undo(timestampNanos)), reqId);
+			}
+			if (method == "history/redo") {
+				return self.rpcOk(JSONValue.Bool(self.redo(timestampNanos)), reqId);
+			}
+			if (method == "tools/call") {
+				JSONValue? pVal = req["params"];
+				Map<string, JSONValue>? params = pVal != null ? JSON.asObject(pVal) : null;
+				if (params == null) {
+					return self.rpcError(MCP_ERR_INVALID_PARAMS, "tools/call requires object 'params'", reqId);
+				}
+				JSONValue? nVal = params["name"];
+				string? toolName = nVal != null ? JSON.asString(nVal) : null;
+				if (toolName == null) {
+					return self.rpcError(MCP_ERR_INVALID_PARAMS, "tools/call requires string 'name'", reqId);
+				}
+				if (!self.commands.has(toolName)) {
+					return self.rpcError(MCP_ERR_METHOD_NOT_FOUND, f"unknown command '{toolName}'", reqId);
+				}
+				JSONValue args = JSONValue.Object(Map<string, JSONValue>());
+				JSONValue? aVal = params["arguments"];
+				if (aVal != null) {
+					if (JSON.asObject(aVal) == null) {
+						return self.rpcError(MCP_ERR_INVALID_PARAMS, "tools/call 'arguments' must be a JSON object", reqId);
+					}
+					args = aVal;
+				}
+				i64? expectRev = null;
+				JSONValue? rVal = params["expectRevision"];
+				if (rVal != null) {
+					i64? parsedRev = JSON.asInt(rVal);
+					if (parsedRev == null) {
+						return self.rpcError(MCP_ERR_INVALID_PARAMS, "'expectRevision' must be an integer", reqId);
+					}
+					expectRev = parsedRev;
+				}
+				string? confirmTok = null;
+				JSONValue? cVal = params["confirmation"];
+				if (cVal != null) {
+					string? parsedTok = JSON.asString(cVal);
+					if (parsedTok == null) {
+						return self.rpcError(MCP_ERR_INVALID_PARAMS, "'confirmation' must be a string", reqId);
+					}
+					confirmTok = parsedTok;
+				}
+				JSONValue res = self.execute(toolName, args, expectRev, confirmTok, timestampNanos);
+				return self.rpcOk(res, reqId);
+			}
+			return self.rpcError(MCP_ERR_METHOD_NOT_FOUND, f"unsupported MCP method '{method}'", reqId);
+		} catch (StateError err) {
+			return self.rpcError(MCP_ERR_CONFLICT, err.message(), reqId);
+		} catch (InvalidArgumentError err) {
+			return self.rpcError(MCP_ERR_INVALID_PARAMS, err.message(), reqId);
+		} catch (IError err) {
+			return self.rpcError(MCP_ERR_CONFLICT, err.message(), reqId);
+		}
+	}
+
+	private string rpcOk(JSONValue result, JSONValue? reqId) {
+		Map<string, JSONValue> env = {"jsonrpc": JSONValue.Text("2.0"), "id": reqId || JSONValue.Null, "result": result};
+		return JSON.stringify(JSONValue.Object(env), sortKeys = true);
+	}
+
+	private string rpcError(i64 code, string msg, JSONValue? reqId) {
+		Map<string, JSONValue> dataObj = {"revision": JSONValue.Int(self.rev)};
+		Map<string, JSONValue> errObj = {"code": JSONValue.Int(code), "message": JSONValue.Text(msg), "data": JSONValue.Object(dataObj)};
+		Map<string, JSONValue> env = {"jsonrpc": JSONValue.Text("2.0"), "id": reqId || JSONValue.Null, "error": JSONValue.Object(errObj)};
+		return JSON.stringify(JSONValue.Object(env), sortKeys = true);
 	}
 }

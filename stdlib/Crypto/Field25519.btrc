@@ -104,12 +104,12 @@ public class Field25519 {
 		if (s.length != 32) {
 			throw InvalidKeyError("Field25519 byte encoding must be 32 bytes");
 		}
-		i64 h0 = i64(CodecOps.read_u32_le(s, 0));
+		i64 h0 = i64(CodecOps.readU32LE(s, 0));
 		i64 h1 = i64(Field25519.load3(s, 4) << 6);
 		i64 h2 = i64(Field25519.load3(s, 7) << 5);
 		i64 h3 = i64(Field25519.load3(s, 10) << 3);
 		i64 h4 = i64(Field25519.load3(s, 13) << 2);
-		i64 h5 = i64(CodecOps.read_u32_le(s, 16));
+		i64 h5 = i64(CodecOps.readU32LE(s, 16));
 		i64 h6 = i64(Field25519.load3(s, 20) << 7);
 		i64 h7 = i64(Field25519.load3(s, 23) << 5);
 		i64 h8 = i64(Field25519.load3(s, 26) << 4);

@@ -29,7 +29,7 @@ public class SystemRandom {
 		MemoryRange<u8> buf = MemoryRange.allocate<u8>(8);
 		try {
 			SystemRandom.fill(buf);
-			return CodecOps.read_u64_le(buf, 0);
+			return CodecOps.readU64LE(buf, 0);
 		} finally {
 			ConstantTime.wipe(buf);
 		}

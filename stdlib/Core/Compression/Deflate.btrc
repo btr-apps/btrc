@@ -4,8 +4,10 @@ import Library.Core.Bytes.BitStream;
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.CodecOps;
+import Library.Core.Compression.CompressionError;
 import Library.Core.Compression.DeflateTables;
 import Library.Core.Error;
+import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
 
@@ -149,14 +151,14 @@ public class Deflate {
 		return (HuffmanDecoder(litLens, hlit), HuffmanDecoder(distLens, hdist));
 	}
 
-	private static void decodeHuffmanBlock(BitReader br, HuffmanDecoder litTree, HuffmanDecoder distTree, ByteBuffer out, i64 maxOutputBytes) {
+	private static void decodeHuffmanBlock(BitReader br, HuffmanDecoder litTree, HuffmanDecoder distTree, ByteBuffer out, i64? maxOutputBytes) {
 		while (true) {
 			i64 sym = litTree.decode(br);
 			if (sym < 256) {
-				if (maxOutputBytes >= 0 && out.length >= maxOutputBytes) {
+				if (maxOutputBytes != null && out.length >= maxOutputBytes) {
 					throw CompressionError("Deflate output exceeds maximum allowed size");
 				}
-				out.pushU8(u8(sym));
+				out.writeU8(u8(sym));
 			} else if (sym == 256) {
 				return;
 			} else {
@@ -173,23 +175,26 @@ public class Deflate {
 				if (dist <= 0 || dist > out.length) {
 					throw CompressionError("Deflate backreference distance exceeds output buffer");
 				}
-				if (maxOutputBytes >= 0 && length > maxOutputBytes - out.length) {
+				if (maxOutputBytes != null && length > maxOutputBytes - out.length) {
 					throw CompressionError("Deflate output exceeds maximum allowed size");
 				}
 				for (i64 i = 0; i < length; i += 1) {
 					u8 b = out[out.length - dist];
-					out.pushU8(b);
+					out.writeU8(b);
 				}
 			}
 		}
 	}
 
-	/// Decompresses a raw RFC 1951 Deflate stream with an optional output byte cap (`maxOutputBytes < 0` means uncapped).
-	public static (MemoryRange<u8>, i64) decompressWithConsumed(MemoryRange<u8> input, i64 maxOutputBytes = -1) {
+	/// Decompresses a raw RFC 1951 Deflate stream with an optional output byte cap (`null` means uncapped).
+	public static (MemoryRange<u8>, i64) decompressWithConsumed(MemoryRange<u8> input, i64? maxOutputBytes = null) {
+		if (maxOutputBytes != null && maxOutputBytes < 0) {
+			throw InvalidArgumentError("maxOutputBytes must be non-negative");
+		}
 		BitReader br = BitReader(input);
-		i64 initCap = input.length * 2 + 16;
-		if (maxOutputBytes >= 0 && initCap > maxOutputBytes) {
-			initCap = maxOutputBytes;
+		i64 initCap = Math.min(Math.satAdd(Math.satMul(input.length, 2), 16), 65536);
+		if (maxOutputBytes != null) {
+			initCap = Math.min(initCap, maxOutputBytes);
 		}
 		ByteBuffer out = ByteBuffer(initCap);
 		bool isFinal = false;
@@ -199,12 +204,12 @@ public class Deflate {
 			switch (btype) {
 				case 0:
 					MemoryRange<u8> hdr = br.readAlignedBytes(4);
-					u16 len = CodecOps.read_u16_le(hdr, 0);
-					u16 nlen = CodecOps.read_u16_le(hdr, 2);
+					u16 len = CodecOps.readU16LE(hdr, 0);
+					u16 nlen = CodecOps.readU16LE(hdr, 2);
 					if ((len ^ nlen) != 0xFFFF) {
 						throw CompressionError("corrupt Deflate stored block length complement");
 					}
-					if (maxOutputBytes >= 0 && i64(len) > maxOutputBytes - out.length) {
+					if (maxOutputBytes != null && i64(len) > maxOutputBytes - out.length) {
 						throw CompressionError("Deflate output exceeds maximum allowed size");
 					}
 					MemoryRange<u8> raw = br.readAlignedBytes(i64(len));
@@ -222,8 +227,8 @@ public class Deflate {
 		return (out.toMemoryRange(), br.bytePosition);
 	}
 
-	/// Decompresses a raw RFC 1951 Deflate stream with an optional maximum output byte limit.
-	public static MemoryRange<u8> decompress(MemoryRange<u8> input, i64 maxOutputBytes = -1) {
+	/// Decompresses a raw RFC 1951 Deflate stream with an optional maximum output byte limit (`null` means uncapped).
+	public static MemoryRange<u8> decompress(MemoryRange<u8> input, i64? maxOutputBytes = null) {
 		var (out, _) = Deflate.decompressWithConsumed(input, maxOutputBytes);
 		return out;
 	}
@@ -233,7 +238,7 @@ public class Deflate {
 		ByteBuffer out = ByteBuffer(input.length + 16);
 		i64 n = input.length;
 		if (n == 0) {
-			out.pushU8(0x01);
+			out.writeU8(0x01);
 			out.writeU16LE(0);
 			out.writeU16LE(0xFFFF);
 			return out.toMemoryRange();
@@ -245,7 +250,7 @@ public class Deflate {
 				chunk = 65535;
 			}
 			bool last = (off + chunk) == n;
-			out.pushU8(last ? u8(0x01) : u8(0x00));
+			out.writeU8(last ? u8(0x01) : u8(0x00));
 			u16 ulen = u16(chunk);
 			out.writeU16LE(ulen);
 			out.writeU16LE(u16(~ulen));

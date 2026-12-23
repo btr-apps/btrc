@@ -2,6 +2,7 @@
 
 import Library.Core.Bytes.CRC32;
 import Library.Core.Bytes.CodecOps;
+import Library.Core.Compression.CompressionError;
 import Library.Core.Compression.Deflate;
 import Library.Core.Compression.Headers;
 import Library.Core.Error;
@@ -34,16 +35,19 @@ public class Gzip {
 		return out;
 	}
 
-	/// Decompresses an RFC 1952 Gzip stream, validating magic, optional headers, CRC-32, and ISIZE.
-	public static MemoryRange<u8> decompress(MemoryRange<u8> input) {
+	/// Decompresses an RFC 1952 Gzip stream, validating magic, optional headers, CRC-32, ISIZE, and optional `maxOutputBytes` cap (`null` means uncapped).
+	public static MemoryRange<u8> decompress(MemoryRange<u8> input, i64? maxOutputBytes = null) {
+		if (maxOutputBytes != null && maxOutputBytes < 0) {
+			throw InvalidArgumentError("maxOutputBytes must be non-negative");
+		}
 		try {
-			return Gzip.decompressInner(input);
+			return Gzip.decompressInner(input, maxOutputBytes);
 		} catch (FormatError err) {
 			throw CompressionError(err.message());
 		}
 	}
 
-	private static MemoryRange<u8> decompressInner(MemoryRange<u8> input) {
+	private static MemoryRange<u8> decompressInner(MemoryRange<u8> input, i64? maxOutputBytes) {
 		if (input.length < GzipHeader.byteSize() + GzipTrailer.byteSize()) {
 			throw CompressionError("truncated Gzip stream");
 		}
@@ -58,7 +62,7 @@ public class Gzip {
 			if (pos + 2 > input.length) {
 				throw CompressionError("truncated Gzip FEXTRA length");
 			}
-			i64 xlen = i64(CodecOps.read_u16_le(input, pos));
+			i64 xlen = i64(CodecOps.readU16LE(input, pos));
 			pos += 2 + xlen;
 			if (pos > input.length) {
 				throw CompressionError("truncated Gzip FEXTRA payload");
@@ -89,7 +93,7 @@ public class Gzip {
 			if (pos + 2 > input.length) {
 				throw CompressionError("truncated Gzip FHCRC");
 			}
-			u16 expectedHcrc = CodecOps.read_u16_le(input, pos);
+			u16 expectedHcrc = CodecOps.readU16LE(input, pos);
 			u16 actualHcrc = u16(CRC32.compute(input.slice(0, pos)) & 0xFFFF);
 			if (actualHcrc != expectedHcrc) {
 				throw CompressionError("Gzip FHCRC checksum mismatch");
@@ -101,7 +105,7 @@ public class Gzip {
 			throw CompressionError("truncated Gzip payload");
 		}
 		MemoryRange<u8> payload = input.slice(pos, input.length - pos - trailerSize);
-		var (plain, consumed) = Deflate.decompressWithConsumed(payload);
+		var (plain, consumed) = Deflate.decompressWithConsumed(payload, maxOutputBytes);
 		i64 trailerOff = pos + consumed;
 		if (trailerOff + trailerSize > input.length) {
 			throw CompressionError("truncated Gzip CRC32/ISIZE trailer");

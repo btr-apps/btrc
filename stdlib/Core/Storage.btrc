@@ -1,8 +1,8 @@
 //! Storage: the one owner of heap memory.
 
 import Library.Core.Atomic;
-import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
+import Library.Core.Math;
 import Library.Core.Memory;
 
 /// Package-private pin contract allowing `MemoryRange<U>` views to keep underlying `Storage<T>` alive.

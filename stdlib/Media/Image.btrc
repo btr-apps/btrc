@@ -151,17 +151,17 @@ public class ImageBuffer {
 				return f32x4(g, g, g, 1.0);
 			case PixelFormat.RGBA16:
 				i64 o = idx * 8;
-				f32 r = f32(CodecOps.read_u16_le(self.bytes, o)) * inv65535;
-				f32 g = f32(CodecOps.read_u16_le(self.bytes, o + 2)) * inv65535;
-				f32 b = f32(CodecOps.read_u16_le(self.bytes, o + 4)) * inv65535;
-				f32 a = f32(CodecOps.read_u16_le(self.bytes, o + 6)) * inv65535;
+				f32 r = f32(CodecOps.readU16LE(self.bytes, o)) * inv65535;
+				f32 g = f32(CodecOps.readU16LE(self.bytes, o + 2)) * inv65535;
+				f32 b = f32(CodecOps.readU16LE(self.bytes, o + 4)) * inv65535;
+				f32 a = f32(CodecOps.readU16LE(self.bytes, o + 6)) * inv65535;
 				return f32x4(r, g, b, a);
 			case PixelFormat.RGBA16F:
 				i64 o = idx * 8;
-				f32 r = CodecOps.f16BitsToF32(CodecOps.read_u16_le(self.bytes, o));
-				f32 g = CodecOps.f16BitsToF32(CodecOps.read_u16_le(self.bytes, o + 2));
-				f32 b = CodecOps.f16BitsToF32(CodecOps.read_u16_le(self.bytes, o + 4));
-				f32 a = CodecOps.f16BitsToF32(CodecOps.read_u16_le(self.bytes, o + 6));
+				f32 r = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.bytes, o));
+				f32 g = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.bytes, o + 2));
+				f32 b = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.bytes, o + 4));
+				f32 a = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.bytes, o + 6));
 				return f32x4(r, g, b, a);
 			case PixelFormat.RGBA32F:
 				i64 o = idx * 4;
@@ -199,16 +199,16 @@ public class ImageBuffer {
 				self.bytes[idx] = ImageBuffer.floatToU8(lum);
 			case PixelFormat.RGBA16:
 				i64 o = idx * 8;
-				CodecOps.write_u16_le(self.bytes, o, ImageBuffer.floatToU16(rgba.r));
-				CodecOps.write_u16_le(self.bytes, o + 2, ImageBuffer.floatToU16(rgba.g));
-				CodecOps.write_u16_le(self.bytes, o + 4, ImageBuffer.floatToU16(rgba.b));
-				CodecOps.write_u16_le(self.bytes, o + 6, ImageBuffer.floatToU16(rgba.a));
+				CodecOps.writeU16LE(self.bytes, o, ImageBuffer.floatToU16(rgba.r));
+				CodecOps.writeU16LE(self.bytes, o + 2, ImageBuffer.floatToU16(rgba.g));
+				CodecOps.writeU16LE(self.bytes, o + 4, ImageBuffer.floatToU16(rgba.b));
+				CodecOps.writeU16LE(self.bytes, o + 6, ImageBuffer.floatToU16(rgba.a));
 			case PixelFormat.RGBA16F:
 				i64 o = idx * 8;
-				CodecOps.write_u16_le(self.bytes, o, CodecOps.f32ToF16Bits(rgba.r));
-				CodecOps.write_u16_le(self.bytes, o + 2, CodecOps.f32ToF16Bits(rgba.g));
-				CodecOps.write_u16_le(self.bytes, o + 4, CodecOps.f32ToF16Bits(rgba.b));
-				CodecOps.write_u16_le(self.bytes, o + 6, CodecOps.f32ToF16Bits(rgba.a));
+				CodecOps.writeU16LE(self.bytes, o, CodecOps.f32ToF16Bits(rgba.r));
+				CodecOps.writeU16LE(self.bytes, o + 2, CodecOps.f32ToF16Bits(rgba.g));
+				CodecOps.writeU16LE(self.bytes, o + 4, CodecOps.f32ToF16Bits(rgba.b));
+				CodecOps.writeU16LE(self.bytes, o + 6, CodecOps.f32ToF16Bits(rgba.a));
 			case PixelFormat.RGBA32F:
 				i64 o = idx * 4;
 				self.floats[o] = rgba.r;

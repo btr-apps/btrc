@@ -1,0 +1,20 @@
+//! Reusable declarative command schema (`@Library.Core:tables/command_schema.btrd`).
+//!
+//! Any CLI, daemon, or UI package declaring a `commands.btrd` table against this schema generates
+//! a closed `{Name}Kind` enum and a `{Name}` catalog class returning canonical `Library.Core.Commands.CommandSpec`
+//! values with direct `JSONValue` parameter schemas, MCP `tools/list` output, CLI help text, and QA edges.
+
+@schema(fields = "doc", required = "doc")
+schema command_catalog;
+
+@schema(fields = "code, cmd_id, category, label, doc, shortcut, menu_path, undoable, destructive, confirm, coalesce_key, qa_edge",
+	required = "code, cmd_id, category, label, doc, undoable, destructive, confirm",
+	types = "code:num, undoable:flag, destructive:flag, confirm:flag",
+	parent = "command_catalog")
+schema app_command;
+
+@schema(fields = "order, ptype, required, doc",
+	required = "order, ptype, required, doc",
+	types = "order:num, required:flag",
+	parent = "app_command")
+schema app_command_param;

@@ -47,7 +47,7 @@ public class SlotPool<T> {
 	@inline @realtime @range(min = 1) public i64 capacity { get => self.cap; }
 
 	/// Number of non-empty slots currently assigned to keys.
-	@inline @realtime @range(min = 0) public i64 activeCount { get => self.active; }
+	@inline @realtime @range(min = 0) public i64 length { get => self.active; }
 
 	/// Sets the pinned visible key range `[first, end)` protected from eviction.
 	@inline @realtime public void setVisibleWindow(i64 first, i64 end) {

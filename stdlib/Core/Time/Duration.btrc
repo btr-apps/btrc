@@ -1,8 +1,8 @@
 //! Duration: signed nanosecond time span with arithmetic, comparisons, and human-readable formatting.
 
-import Library.Core.Bytes.Ascii;
 import Library.Core.IFormattable;
 import Library.Core.IHashable;
+import Library.Core.Math;
 import Library.Core.String;
 import Library.Core.StringBuilder;
 
@@ -104,7 +104,7 @@ public class Duration implements IFormattable, IHashable {
 		if (self.totalNanos == I64_MIN) {
 			return Duration(I64_MAX);
 		}
-		return Duration(self.totalNanos < 0 ? -self.totalNanos : self.totalNanos);
+		return Duration(Math.abs(self.totalNanos));
 	}
 
 	/// Adds two durations.

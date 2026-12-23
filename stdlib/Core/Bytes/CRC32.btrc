@@ -1,6 +1,6 @@
-//! CRC32: incremental IEEE CRC-32 and Castagnoli CRC-32C backed by `Bytes.Tables`.
+//! CRC32: incremental IEEE CRC-32 and Castagnoli CRC-32C backed by `Bytes.Crc32Tables`.
 
-import Library.Core.Bytes.Tables;
+import Library.Core.Bytes.Crc32Tables;
 import Library.Core.MemoryRange;
 import Library.Core.String;
 

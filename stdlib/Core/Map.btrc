@@ -7,6 +7,8 @@ import Library.Core.Memory;
 import Library.Core.Storage;
 import Library.Core.Vector;
 
+const i64 MAP_MAX_CAPACITY = i64(1) << 62;
+
 class MapEntry<K, V> {
 	public K key;
 	public V value;
@@ -32,7 +34,7 @@ public class Map<K : IEquatable, V> {
 	public Map(i64 capacity = 0) {
 		self.entries = Vector<MapEntry<K, V>?>(capacity);
 		self.buckets = Storage<i64>(0);
-		self.initialCapacity = capacity > 0 ? capacity : 0;
+		self.initialCapacity = Math.max(0, capacity);
 	}
 
 	/// How many live entries the map contains.
@@ -80,7 +82,7 @@ public class Map<K : IEquatable, V> {
 	}
 
 	private void rehash(i64 newCap) {
-		i64 target = Math.clamp(newCap, 8, 4611686018427387904);
+		i64 target = Math.clamp(newCap, 8, MAP_MAX_CAPACITY);
 		i64 cap = i64(Math.nextPow2(u64(target)));
 		Storage<i64> next = Storage<i64>(cap);
 		next.count = cap;
@@ -270,7 +272,7 @@ public class Map<K : IEquatable, V> {
 	}
 
 	/// Snapshot of all keys in insertion order.
-	public Vector<K> keysList() {
+	public Vector<K> keys() {
 		if (self.dirty) {
 			self.compact();
 		}
@@ -284,7 +286,7 @@ public class Map<K : IEquatable, V> {
 	}
 
 	/// Snapshot of all values in insertion order.
-	public Vector<V> valuesList() {
+	public Vector<V> values() {
 		if (self.dirty) {
 			self.compact();
 		}

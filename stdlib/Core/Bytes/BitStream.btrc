@@ -1,6 +1,7 @@
 //! BitStream: LSB-first and MSB-first `BitReader` and `BitWriter` for compression codecs.
 
 import Library.Core.Bytes.Bytes;
+import Library.Core.Compression.CompressionError;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 
@@ -178,7 +179,7 @@ public class BitWriter {
 		self.bitBuf = self.bitBuf | ((value & mask) << u64(self.bitCount));
 		self.bitCount += n;
 		while (self.bitCount >= 8) {
-			self.out.pushU8(u8(self.bitBuf & 0xFF));
+			self.out.writeU8(u8(self.bitBuf & 0xFF));
 			self.bitBuf = self.bitBuf >> 8;
 			self.bitCount -= 8;
 		}
@@ -187,7 +188,7 @@ public class BitWriter {
 	/// Pads the current LSB-first byte with zero bits if not already byte-aligned.
 	public void alignLSB() {
 		if (self.bitCount > 0) {
-			self.out.pushU8(u8(self.bitBuf & 0xFF));
+			self.out.writeU8(u8(self.bitBuf & 0xFF));
 			self.bitBuf = 0;
 			self.bitCount = 0;
 		}
@@ -219,7 +220,7 @@ public class BitWriter {
 		while (self.bitCount >= 8) {
 			self.bitCount -= 8;
 			u8 b = u8((self.bitBuf >> u64(self.bitCount)) & 0xFF);
-			self.out.pushU8(b);
+			self.out.writeU8(b);
 			self.bitBuf = self.bitCount == 0 ? u64(0) : (self.bitBuf & ((u64(1) << u64(self.bitCount)) - 1));
 		}
 	}
@@ -228,7 +229,7 @@ public class BitWriter {
 	public MemoryRange<u8> finishMSB() {
 		if (self.bitCount > 0) {
 			u8 b = u8((self.bitBuf << u64(8 - self.bitCount)) & 0xFF);
-			self.out.pushU8(b);
+			self.out.writeU8(b);
 			self.bitBuf = 0;
 			self.bitCount = 0;
 		}

@@ -2,6 +2,7 @@
 
 import Library.Core.Bytes.CodecOps;
 import Library.Core.Compression.Adler32;
+import Library.Core.Compression.CompressionError;
 import Library.Core.Compression.Deflate;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
@@ -17,12 +18,15 @@ public class Zlib {
 		out[0] = 0x78;
 		out[1] = 0x9C;
 		out.copyRange(2, deflated, 0, deflated.length);
-		CodecOps.write_u32_be(out, 2 + deflated.length, adler);
+		CodecOps.writeU32BE(out, 2 + deflated.length, adler);
 		return out;
 	}
 
-	/// Decompresses an RFC 1950 Zlib stream, validating header flags and trailing Adler-32 checksum.
-	public static MemoryRange<u8> decompress(MemoryRange<u8> input) {
+	/// Decompresses an RFC 1950 Zlib stream, validating header flags, trailing Adler-32 checksum, and optional `maxOutputBytes` cap (`null` means uncapped).
+	public static MemoryRange<u8> decompress(MemoryRange<u8> input, i64? maxOutputBytes = null) {
+		if (maxOutputBytes != null && maxOutputBytes < 0) {
+			throw InvalidArgumentError("maxOutputBytes must be non-negative");
+		}
 		if (input.length < 6) {
 			throw CompressionError("truncated Zlib stream");
 		}
@@ -41,12 +45,12 @@ public class Zlib {
 			throw CompressionError("preset Zlib dictionaries are not supported");
 		}
 		MemoryRange<u8> payload = input.slice(2, input.length - 6);
-		var (plain, consumed) = Deflate.decompressWithConsumed(payload);
+		var (plain, consumed) = Deflate.decompressWithConsumed(payload, maxOutputBytes);
 		i64 trailerOff = 2 + consumed;
 		if (trailerOff + 4 > input.length) {
 			throw CompressionError("truncated Zlib Adler-32 trailer");
 		}
-		u32 expected = CodecOps.read_u32_be(input, trailerOff);
+		u32 expected = CodecOps.readU32BE(input, trailerOff);
 		u32 actual = Adler32.compute(plain);
 		if (actual != expected) {
 			throw CompressionError("Zlib Adler-32 checksum mismatch");

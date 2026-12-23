@@ -15,135 +15,135 @@ public class CodecOps {
 		}
 	}
 
-	@inline public static u8 read_u8_le(MemoryRange<u8> buf, i64 off) {
+	@inline public static u8 readU8LE(MemoryRange<u8> buf, i64 off) {
 		CodecOps.checkSpan(buf, off, 1);
 		return buf[off];
 	}
 
-	@inline public static u8 read_u8_be(MemoryRange<u8> buf, i64 off) {
-		return CodecOps.read_u8_le(buf, off);
+	@inline public static u8 readU8BE(MemoryRange<u8> buf, i64 off) {
+		return CodecOps.readU8LE(buf, off);
 	}
 
-	@inline public static i8 read_i8_le(MemoryRange<u8> buf, i64 off) {
-		return i8(CodecOps.read_u8_le(buf, off));
+	@inline public static i8 readI8LE(MemoryRange<u8> buf, i64 off) {
+		return i8(CodecOps.readU8LE(buf, off));
 	}
 
-	@inline public static i8 read_i8_be(MemoryRange<u8> buf, i64 off) {
-		return i8(CodecOps.read_u8_le(buf, off));
+	@inline public static i8 readI8BE(MemoryRange<u8> buf, i64 off) {
+		return i8(CodecOps.readU8LE(buf, off));
 	}
 
-	@inline public static u16 read_u16_le(MemoryRange<u8> buf, i64 off) {
+	@inline public static u16 readU16LE(MemoryRange<u8> buf, i64 off) {
 		CodecOps.checkSpan(buf, off, 2);
 		return u16(buf[off]) | (u16(buf[off + 1]) << 8);
 	}
 
-	@inline public static u16 read_u16_be(MemoryRange<u8> buf, i64 off) {
+	@inline public static u16 readU16BE(MemoryRange<u8> buf, i64 off) {
 		CodecOps.checkSpan(buf, off, 2);
 		return (u16(buf[off]) << 8) | u16(buf[off + 1]);
 	}
 
-	@inline public static i16 read_i16_le(MemoryRange<u8> buf, i64 off) {
-		return i16(CodecOps.read_u16_le(buf, off));
+	@inline public static i16 readI16LE(MemoryRange<u8> buf, i64 off) {
+		return i16(CodecOps.readU16LE(buf, off));
 	}
 
-	@inline public static i16 read_i16_be(MemoryRange<u8> buf, i64 off) {
-		return i16(CodecOps.read_u16_be(buf, off));
+	@inline public static i16 readI16BE(MemoryRange<u8> buf, i64 off) {
+		return i16(CodecOps.readU16BE(buf, off));
 	}
 
-	@inline public static u32 read_u32_le(MemoryRange<u8> buf, i64 off) {
+	@inline public static u32 readU32LE(MemoryRange<u8> buf, i64 off) {
 		CodecOps.checkSpan(buf, off, 4);
 		return u32(buf[off]) | (u32(buf[off + 1]) << 8) | (u32(buf[off + 2]) << 16) | (u32(buf[off + 3]) << 24);
 	}
 
-	@inline public static u32 read_u32_be(MemoryRange<u8> buf, i64 off) {
+	@inline public static u32 readU32BE(MemoryRange<u8> buf, i64 off) {
 		CodecOps.checkSpan(buf, off, 4);
 		return (u32(buf[off]) << 24) | (u32(buf[off + 1]) << 16) | (u32(buf[off + 2]) << 8) | u32(buf[off + 3]);
 	}
 
-	@inline public static i32 read_i32_le(MemoryRange<u8> buf, i64 off) {
-		return i32(CodecOps.read_u32_le(buf, off));
+	@inline public static i32 readI32LE(MemoryRange<u8> buf, i64 off) {
+		return i32(CodecOps.readU32LE(buf, off));
 	}
 
-	@inline public static i32 read_i32_be(MemoryRange<u8> buf, i64 off) {
-		return i32(CodecOps.read_u32_be(buf, off));
+	@inline public static i32 readI32BE(MemoryRange<u8> buf, i64 off) {
+		return i32(CodecOps.readU32BE(buf, off));
 	}
 
-	@inline public static u64 read_u64_le(MemoryRange<u8> buf, i64 off) {
+	@inline public static u64 readU64LE(MemoryRange<u8> buf, i64 off) {
 		CodecOps.checkSpan(buf, off, 8);
-		u64 lo = u64(CodecOps.read_u32_le(buf, off));
-		u64 hi = u64(CodecOps.read_u32_le(buf, off + 4));
+		u64 lo = u64(CodecOps.readU32LE(buf, off));
+		u64 hi = u64(CodecOps.readU32LE(buf, off + 4));
 		return lo | (hi << 32);
 	}
 
-	@inline public static u64 read_u64_be(MemoryRange<u8> buf, i64 off) {
+	@inline public static u64 readU64BE(MemoryRange<u8> buf, i64 off) {
 		CodecOps.checkSpan(buf, off, 8);
-		u64 hi = u64(CodecOps.read_u32_be(buf, off));
-		u64 lo = u64(CodecOps.read_u32_be(buf, off + 4));
+		u64 hi = u64(CodecOps.readU32BE(buf, off));
+		u64 lo = u64(CodecOps.readU32BE(buf, off + 4));
 		return (hi << 32) | lo;
 	}
 
-	@inline public static i64 read_i64_le(MemoryRange<u8> buf, i64 off) {
-		return i64(CodecOps.read_u64_le(buf, off));
+	@inline public static i64 readI64LE(MemoryRange<u8> buf, i64 off) {
+		return i64(CodecOps.readU64LE(buf, off));
 	}
 
-	@inline public static i64 read_i64_be(MemoryRange<u8> buf, i64 off) {
-		return i64(CodecOps.read_u64_be(buf, off));
+	@inline public static i64 readI64BE(MemoryRange<u8> buf, i64 off) {
+		return i64(CodecOps.readU64BE(buf, off));
 	}
 
-	@inline public static f32 read_f32_le(MemoryRange<u8> buf, i64 off) {
-		return Math.f32FromBits(CodecOps.read_u32_le(buf, off));
+	@inline public static f32 readF32LE(MemoryRange<u8> buf, i64 off) {
+		return Math.f32FromBits(CodecOps.readU32LE(buf, off));
 	}
 
-	@inline public static f32 read_f32_be(MemoryRange<u8> buf, i64 off) {
-		return Math.f32FromBits(CodecOps.read_u32_be(buf, off));
+	@inline public static f32 readF32BE(MemoryRange<u8> buf, i64 off) {
+		return Math.f32FromBits(CodecOps.readU32BE(buf, off));
 	}
 
-	@inline public static f64 read_f64_le(MemoryRange<u8> buf, i64 off) {
-		return Math.f64FromBits(CodecOps.read_u64_le(buf, off));
+	@inline public static f64 readF64LE(MemoryRange<u8> buf, i64 off) {
+		return Math.f64FromBits(CodecOps.readU64LE(buf, off));
 	}
 
-	@inline public static f64 read_f64_be(MemoryRange<u8> buf, i64 off) {
-		return Math.f64FromBits(CodecOps.read_u64_be(buf, off));
+	@inline public static f64 readF64BE(MemoryRange<u8> buf, i64 off) {
+		return Math.f64FromBits(CodecOps.readU64BE(buf, off));
 	}
 
-	@inline public static void write_u8_le(MemoryRange<u8> buf, i64 off, u8 v) {
+	@inline public static void writeU8LE(MemoryRange<u8> buf, i64 off, u8 v) {
 		CodecOps.checkSpan(buf, off, 1);
 		buf[off] = v;
 	}
 
-	@inline public static void write_u8_be(MemoryRange<u8> buf, i64 off, u8 v) {
-		CodecOps.write_u8_le(buf, off, v);
+	@inline public static void writeU8BE(MemoryRange<u8> buf, i64 off, u8 v) {
+		CodecOps.writeU8LE(buf, off, v);
 	}
 
-	@inline public static void write_i8_le(MemoryRange<u8> buf, i64 off, i8 v) {
-		CodecOps.write_u8_le(buf, off, u8(v));
+	@inline public static void writeI8LE(MemoryRange<u8> buf, i64 off, i8 v) {
+		CodecOps.writeU8LE(buf, off, u8(v));
 	}
 
-	@inline public static void write_i8_be(MemoryRange<u8> buf, i64 off, i8 v) {
-		CodecOps.write_u8_le(buf, off, u8(v));
+	@inline public static void writeI8BE(MemoryRange<u8> buf, i64 off, i8 v) {
+		CodecOps.writeU8LE(buf, off, u8(v));
 	}
 
-	@inline public static void write_u16_le(MemoryRange<u8> buf, i64 off, u16 v) {
+	@inline public static void writeU16LE(MemoryRange<u8> buf, i64 off, u16 v) {
 		CodecOps.checkSpan(buf, off, 2);
 		buf[off] = u8(v & 0xFF);
 		buf[off + 1] = u8((v >> 8) & 0xFF);
 	}
 
-	@inline public static void write_u16_be(MemoryRange<u8> buf, i64 off, u16 v) {
+	@inline public static void writeU16BE(MemoryRange<u8> buf, i64 off, u16 v) {
 		CodecOps.checkSpan(buf, off, 2);
 		buf[off] = u8((v >> 8) & 0xFF);
 		buf[off + 1] = u8(v & 0xFF);
 	}
 
-	@inline public static void write_i16_le(MemoryRange<u8> buf, i64 off, i16 v) {
-		CodecOps.write_u16_le(buf, off, u16(v));
+	@inline public static void writeI16LE(MemoryRange<u8> buf, i64 off, i16 v) {
+		CodecOps.writeU16LE(buf, off, u16(v));
 	}
 
-	@inline public static void write_i16_be(MemoryRange<u8> buf, i64 off, i16 v) {
-		CodecOps.write_u16_be(buf, off, u16(v));
+	@inline public static void writeI16BE(MemoryRange<u8> buf, i64 off, i16 v) {
+		CodecOps.writeU16BE(buf, off, u16(v));
 	}
 
-	@inline public static void write_u32_le(MemoryRange<u8> buf, i64 off, u32 v) {
+	@inline public static void writeU32LE(MemoryRange<u8> buf, i64 off, u32 v) {
 		CodecOps.checkSpan(buf, off, 4);
 		buf[off] = u8(v & 0xFF);
 		buf[off + 1] = u8((v >> 8) & 0xFF);
@@ -151,7 +151,7 @@ public class CodecOps {
 		buf[off + 3] = u8((v >> 24) & 0xFF);
 	}
 
-	@inline public static void write_u32_be(MemoryRange<u8> buf, i64 off, u32 v) {
+	@inline public static void writeU32BE(MemoryRange<u8> buf, i64 off, u32 v) {
 		CodecOps.checkSpan(buf, off, 4);
 		buf[off] = u8((v >> 24) & 0xFF);
 		buf[off + 1] = u8((v >> 16) & 0xFF);
@@ -159,48 +159,48 @@ public class CodecOps {
 		buf[off + 3] = u8(v & 0xFF);
 	}
 
-	@inline public static void write_i32_le(MemoryRange<u8> buf, i64 off, i32 v) {
-		CodecOps.write_u32_le(buf, off, u32(v));
+	@inline public static void writeI32LE(MemoryRange<u8> buf, i64 off, i32 v) {
+		CodecOps.writeU32LE(buf, off, u32(v));
 	}
 
-	@inline public static void write_i32_be(MemoryRange<u8> buf, i64 off, i32 v) {
-		CodecOps.write_u32_be(buf, off, u32(v));
+	@inline public static void writeI32BE(MemoryRange<u8> buf, i64 off, i32 v) {
+		CodecOps.writeU32BE(buf, off, u32(v));
 	}
 
-	@inline public static void write_u64_le(MemoryRange<u8> buf, i64 off, u64 v) {
+	@inline public static void writeU64LE(MemoryRange<u8> buf, i64 off, u64 v) {
 		CodecOps.checkSpan(buf, off, 8);
-		CodecOps.write_u32_le(buf, off, u32(v & 0xFFFFFFFF));
-		CodecOps.write_u32_le(buf, off + 4, u32(v >> 32));
+		CodecOps.writeU32LE(buf, off, u32(v & 0xFFFFFFFF));
+		CodecOps.writeU32LE(buf, off + 4, u32(v >> 32));
 	}
 
-	@inline public static void write_u64_be(MemoryRange<u8> buf, i64 off, u64 v) {
+	@inline public static void writeU64BE(MemoryRange<u8> buf, i64 off, u64 v) {
 		CodecOps.checkSpan(buf, off, 8);
-		CodecOps.write_u32_be(buf, off, u32(v >> 32));
-		CodecOps.write_u32_be(buf, off + 4, u32(v & 0xFFFFFFFF));
+		CodecOps.writeU32BE(buf, off, u32(v >> 32));
+		CodecOps.writeU32BE(buf, off + 4, u32(v & 0xFFFFFFFF));
 	}
 
-	@inline public static void write_i64_le(MemoryRange<u8> buf, i64 off, i64 v) {
-		CodecOps.write_u64_le(buf, off, u64(v));
+	@inline public static void writeI64LE(MemoryRange<u8> buf, i64 off, i64 v) {
+		CodecOps.writeU64LE(buf, off, u64(v));
 	}
 
-	@inline public static void write_i64_be(MemoryRange<u8> buf, i64 off, i64 v) {
-		CodecOps.write_u64_be(buf, off, u64(v));
+	@inline public static void writeI64BE(MemoryRange<u8> buf, i64 off, i64 v) {
+		CodecOps.writeU64BE(buf, off, u64(v));
 	}
 
-	@inline public static void write_f32_le(MemoryRange<u8> buf, i64 off, f32 v) {
-		CodecOps.write_u32_le(buf, off, Math.f32ToBits(v));
+	@inline public static void writeF32LE(MemoryRange<u8> buf, i64 off, f32 v) {
+		CodecOps.writeU32LE(buf, off, Math.f32ToBits(v));
 	}
 
-	@inline public static void write_f32_be(MemoryRange<u8> buf, i64 off, f32 v) {
-		CodecOps.write_u32_be(buf, off, Math.f32ToBits(v));
+	@inline public static void writeF32BE(MemoryRange<u8> buf, i64 off, f32 v) {
+		CodecOps.writeU32BE(buf, off, Math.f32ToBits(v));
 	}
 
-	@inline public static void write_f64_le(MemoryRange<u8> buf, i64 off, f64 v) {
-		CodecOps.write_u64_le(buf, off, Math.f64ToBits(v));
+	@inline public static void writeF64LE(MemoryRange<u8> buf, i64 off, f64 v) {
+		CodecOps.writeU64LE(buf, off, Math.f64ToBits(v));
 	}
 
-	@inline public static void write_f64_be(MemoryRange<u8> buf, i64 off, f64 v) {
-		CodecOps.write_u64_be(buf, off, Math.f64ToBits(v));
+	@inline public static void writeF64BE(MemoryRange<u8> buf, i64 off, f64 v) {
+		CodecOps.writeU64BE(buf, off, Math.f64ToBits(v));
 	}
 
 	/// Converts `f32` to IEEE-754 binary16 bits with round-to-nearest-even (including subnormals).

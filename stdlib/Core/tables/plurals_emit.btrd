@@ -1,6 +1,6 @@
 //! Renderer for Library.Core.Text.PluralTables.
 
-@render("file", body = "//! Generated CLDR cardinal plural rule lookup tables.\n\nimport Library.Core.String;\n\n/// CLDR cardinal plural rule families.\npublic enum PluralRule : u8 {{\n{@rules}\n}}\n\n/// Returns the CLDR cardinal rule for a normalized lowercase language tag.\n@noThrow public PluralRule pluralRuleForLanguage(string lang) {{\n{@dispatch}\n\treturn PluralRule.OneIs1;\n}}\n")
+@render("file", body = "//! Generated CLDR cardinal plural rule lookup tables.\n\nimport Library.Core.String;\n\n/// CLDR cardinal plural rule families.\nenum PluralRule : u8 {{\n{@rules}\n}}\n\n/// Returns the CLDR cardinal rule for a normalized lowercase language tag.\n@noThrow PluralRule pluralRuleForLanguage(string lang) {{\n{@dispatch}\n\treturn PluralRule.OneIs1;\n}}\n")
 render file;
 
 @render("rules", each = "plural_rule", sort = "code", sep = ",\n", body = "\t{name} = {code}")

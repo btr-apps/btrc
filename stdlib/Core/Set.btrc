@@ -50,7 +50,7 @@ public class Set<T : IEquatable> implements IIterable<T> {
 
 	/// Snapshot of all elements in insertion order.
 	public Vector<T> toVector() {
-		return self.items.keysList();
+		return self.items.keys();
 	}
 
 	/// Returns a new set containing elements present in either this set or `other`.

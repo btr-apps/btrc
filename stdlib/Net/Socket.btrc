@@ -131,7 +131,7 @@ public class SocketAddr implements IFormattable {
 		SockAddr sa = SockAddr();
 		sa.setFamily(u16(AF_INET()));
 		MemoryRange<u8> data = MemoryRange.allocate<u8>(14);
-		CodecOps.write_u16_be(data, 0, self.port);
+		CodecOps.writeU16BE(data, 0, self.port);
 		data[2] = ip.a;
 		data[3] = ip.b;
 		data[4] = ip.c;
@@ -147,7 +147,7 @@ public class SocketAddr implements IFormattable {
 			throw SystemError(SystemErrorKind.InvalidPath, 0, "sockaddr", "", f"unsupported address family {fam} (expected AF_INET)");
 		}
 		MemoryRange<u8> data = raw.data();
-		u16 port = CodecOps.read_u16_be(data, 0);
+		u16 port = CodecOps.readU16BE(data, 0);
 		IPv4Addr ip = IPv4Addr(data[2], data[3], data[4], data[5]);
 		return SocketAddr.v4(ip, port);
 	}

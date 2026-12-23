@@ -28,7 +28,7 @@ public class PBKDF2 {
 		try {
 			i64 written = 0;
 			for (i64 b = 1; b <= blockCount; b += 1) {
-				CodecOps.write_u32_be(intBlock, 0, u32(b));
+				CodecOps.writeU32BE(intBlock, 0, u32(b));
 				mac.reset();
 				mac.update(salt);
 				mac.update(intBlock);

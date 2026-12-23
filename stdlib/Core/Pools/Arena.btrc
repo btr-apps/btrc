@@ -37,7 +37,7 @@ public class ByteArena {
 	@inline @realtime @range(min = 0) public i64 remaining { get => self.backing.length - self.offset; }
 
 	/// Allocates a slice of `bytes` aligned to power-of-two `align`, or returns `null` if exhausted.
-	@arenaAllocates public MemoryRange<u8>? alloc(i64 bytes, i64 align = 8) {
+	@arenaAllocates public MemoryRange<u8>? tryAllocate(i64 bytes, i64 align = 8) {
 		if (bytes < 0 || align <= 0 || !Bits.isPow2(u64(align))) {
 			throw InvalidArgumentError("invalid arena allocation size or alignment");
 		}
@@ -51,8 +51,8 @@ public class ByteArena {
 	}
 
 	/// Allocates a slice of `bytes` aligned to `align`, throwing `OutOfMemory` if exhausted.
-	@arenaAllocates public MemoryRange<u8> allocOrThrow(i64 bytes, i64 align = 8) {
-		MemoryRange<u8>? region = self.alloc(bytes, align);
+	@arenaAllocates public MemoryRange<u8> allocate(i64 bytes, i64 align = 8) {
+		MemoryRange<u8>? region = self.tryAllocate(bytes, align);
 		if (region == null) {
 			throw OutOfMemory(bytes);
 		}

@@ -89,8 +89,8 @@ public class MidiEvent {
 	public static MidiEvent setTempo(i64 tick, i64 microsPerQuarter) {
 		i64 mpq = Math.clamp(microsPerQuarter, 1, 0xFFFFFF);
 		MemoryRange<u8> d = MemoryRange.allocate<u8>(3);
-		CodecOps.write_u8_be(d, 0, u8((mpq >> 16) & 0xFF));
-		CodecOps.write_u16_be(d, 1, u16(mpq & 0xFFFF));
+		CodecOps.writeU8BE(d, 0, u8((mpq >> 16) & 0xFF));
+		CodecOps.writeU16BE(d, 1, u16(mpq & 0xFFFF));
 		return MidiEvent(tick, MIDI_STATUS_META, u8(0), u8(0), u8(MidiMetaType.SetTempo), d);
 	}
 
@@ -203,19 +203,19 @@ public class MidiFile {
 		u8 b2 = u8((value >> 14) & 0x7F);
 		u8 b3 = u8((value >> 21) & 0x7F);
 		if (value >= 0x200000) {
-			out.pushU8(b3 | 0x80);
-			out.pushU8(b2 | 0x80);
-			out.pushU8(b1 | 0x80);
-			out.pushU8(b0);
+			out.writeU8(b3 | 0x80);
+			out.writeU8(b2 | 0x80);
+			out.writeU8(b1 | 0x80);
+			out.writeU8(b0);
 		} else if (value >= 0x4000) {
-			out.pushU8(b2 | 0x80);
-			out.pushU8(b1 | 0x80);
-			out.pushU8(b0);
+			out.writeU8(b2 | 0x80);
+			out.writeU8(b1 | 0x80);
+			out.writeU8(b0);
 		} else if (value >= 0x80) {
-			out.pushU8(b1 | 0x80);
-			out.pushU8(b0);
+			out.writeU8(b1 | 0x80);
+			out.writeU8(b0);
 		} else {
-			out.pushU8(b0);
+			out.writeU8(b0);
 		}
 	}
 
@@ -265,8 +265,8 @@ public class MidiFile {
 				lastTick = ev.tick;
 				MidiFile.encodeVlq(delta, body);
 				if (ev.status == MIDI_STATUS_META) {
-					body.pushU8(MIDI_STATUS_META);
-					body.pushU8(ev.metaType);
+					body.writeU8(MIDI_STATUS_META);
+					body.writeU8(ev.metaType);
 					MidiFile.encodeVlq(ev.metaData.length, body);
 					body.writeBytes(ev.metaData);
 					if (ev.metaType == u8(MidiMetaType.EndOfTrack)) {
@@ -277,18 +277,18 @@ public class MidiFile {
 					if (st == null) {
 						throw FormatError("MIDI unsupported status byte during encode");
 					}
-					body.pushU8(ev.status);
-					body.pushU8(ev.data1 & 0x7F);
+					body.writeU8(ev.status);
+					body.writeU8(ev.data1 & 0x7F);
 					if (midiStatusDataBytes(st) == 2) {
-						body.pushU8(ev.data2 & 0x7F);
+						body.writeU8(ev.data2 & 0x7F);
 					}
 				}
 			}
 			if (!wroteEot) {
 				MidiFile.encodeVlq(0, body);
-				body.pushU8(MIDI_STATUS_META);
-				body.pushU8(u8(MidiMetaType.EndOfTrack));
-				body.pushU8(u8(0x00));
+				body.writeU8(MIDI_STATUS_META);
+				body.writeU8(u8(MidiMetaType.EndOfTrack));
+				body.writeU8(u8(0x00));
 			}
 			if (body.length > i64(U32_MAX)) {
 				throw FormatError("MIDI MTrk payload exceeds u32 maximum");

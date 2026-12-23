@@ -442,7 +442,7 @@ public class Handoff<T> {
 		if (minCapacity < 1 || minCapacity > HANDOFF_MAX_CAPACITY) {
 			throw InvalidArgumentError("Handoff capacity must be in range 1..1073741824");
 		}
-		i64 size = minCapacity <= 2 ? 2 : i64(Bits.nextPow2(u64(minCapacity)));
+		i64 size = Math.max(2, i64(Math.nextPow2(u64(minCapacity))));
 		Vector<T?> buf = Vector<T?>(size);
 		buf.resize(size, null);
 		self.slots = buf;

@@ -90,7 +90,7 @@ public class BleAddress implements IFormattable {
 
 	/// Value equality on address type and all 6 octets.
 	@noThrow public bool operator ==(BleAddress other) {
-		return self.addressType == other.addressType && self.bytes.equals(other.bytes);
+		return self.addressType == other.addressType && self.bytes == other.bytes;
 	}
 
 	/// Whether two addresses have identical octets and address type.
@@ -112,7 +112,7 @@ public class BleUuid implements IFormattable, IHashable {
 	/// Expands a 16-bit Bluetooth SIG UUID into `0000xxxx-0000-1000-8000-00805f9b34fb`.
 	public static BleUuid fromShort16(u16 id) {
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(2);
-		CodecOps.write_u16_be(raw, 0, id);
+		CodecOps.writeU16BE(raw, 0, id);
 		string hex4 = Bytes.hexEncode(raw, false);
 		return BleUuid(f"0000{hex4}-0000-1000-8000-00805f9b34fb", id);
 	}
@@ -127,7 +127,7 @@ public class BleUuid implements IFormattable, IHashable {
 		string low = text.trim().toLowerAscii();
 		if (low.length == 4) {
 			MemoryRange<u8> raw = Bytes.hexDecode(low);
-			return BleUuid.fromShort16(CodecOps.read_u16_be(raw, 0));
+			return BleUuid.fromShort16(CodecOps.readU16BE(raw, 0));
 		}
 		if (low.length != 36) {
 			throw FormatError("invalid BLE UUID length");
@@ -146,7 +146,7 @@ public class BleUuid implements IFormattable, IHashable {
 		u16 shortId = 0;
 		if (low.startsWith("0000") && low.endsWith("-0000-1000-8000-00805f9b34fb")) {
 			MemoryRange<u8> raw = Bytes.hexDecode(low.slice(4, 8));
-			shortId = CodecOps.read_u16_be(raw, 0);
+			shortId = CodecOps.readU16BE(raw, 0);
 		}
 		return BleUuid(low, shortId);
 	}
@@ -337,7 +337,7 @@ public class BleAdvPacket {
 							if (valLen < 2) {
 								throw FormatError("BLE Manufacturer Specific Data requires at least 2 bytes");
 							}
-							pkt.manufacturerId = CodecOps.read_u16_le(val, 0);
+							pkt.manufacturerId = CodecOps.readU16LE(val, 0);
 							MemoryRange<u8> md = MemoryRange.allocate<u8>(valLen - 2);
 							if (valLen > 2) {
 								md.copyRange(0, val, 2, valLen - 2);
@@ -355,7 +355,7 @@ public class BleAdvPacket {
 			throw FormatError("BLE 16-bit Service UUID AD structure length must be even");
 		}
 		for (i64 i = 0; i < valLen; i += 2) {
-			pkt.serviceUuids.push(BleUuid.fromShort16(CodecOps.read_u16_le(val, i)));
+			pkt.serviceUuids.push(BleUuid.fromShort16(CodecOps.readU16LE(val, i)));
 		}
 	}
 
@@ -366,8 +366,8 @@ public class BleAdvPacket {
 			if (s.data.length > 254) {
 				throw InvalidArgumentError("BLE AD structure payload exceeds 254 bytes");
 			}
-			buf.pushU8(u8(s.data.length + 1));
-			buf.pushU8(s.adType);
+			buf.writeU8(u8(s.data.length + 1));
+			buf.writeU8(s.adType);
 			buf.writeBytes(s.data);
 		}
 		return buf.toMemoryRange();

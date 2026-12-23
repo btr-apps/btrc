@@ -1,6 +1,5 @@
 //! StringBuilder: builds text in one growable byte buffer.
 
-import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
 import Library.Core.IFormattable;
 import Library.Core.Math;
@@ -93,17 +92,18 @@ public class StringBuilder {
 		self.storage.count += 4;
 	}
 
-	/// Appends the first `length` bytes from `bytes`.
-	public void appendBytes(MemoryRange<u8> bytes, i64 length) {
-		if (length < 0 || length > bytes.length) {
-			throw IndexError(length, bytes.length);
+	/// Appends the first `length` bytes from `bytes` (defaulting to `bytes.length`).
+	public void appendBytes(MemoryRange<u8> bytes, i64? length = null) {
+		i64 n = length || bytes.length;
+		if (n < 0 || n > bytes.length) {
+			throw IndexError(n, bytes.length);
 		}
-		if (length == 0) {
+		if (n == 0) {
 			return;
 		}
-		self.reserve(length);
-		Memory.move(Memory.offset(self.storage.start, self.storage.count), bytes.rangeAddr, length);
-		self.storage.count += length;
+		self.reserve(n);
+		Memory.move(Memory.offset(self.storage.start, self.storage.count), bytes.rangeAddr, n);
+		self.storage.count += n;
 	}
 
 	/// Appends a number formatted in decimal.

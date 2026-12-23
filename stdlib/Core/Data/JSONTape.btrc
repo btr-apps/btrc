@@ -27,7 +27,7 @@ public class JSONTape {
 	Vector<i64> a;
 	Vector<i64> b;
 
-	public JSONTape(MemoryRange<u8> bytes, Vector<JSONTapeKind> kinds, Vector<i64> a, Vector<i64> b) {
+	JSONTape(MemoryRange<u8> bytes, Vector<JSONTapeKind> kinds, Vector<i64> a, Vector<i64> b) {
 		self.bytes = bytes;
 		self.kinds = kinds;
 		self.a = a;
@@ -135,6 +135,18 @@ public class JSONTape {
 		return true;
 	}
 
+	private static bool sliceEquals(MemoryRange<u8> bytes, i64 off, i64 len, string src, i64 start, i64 slen) {
+		if (len != slen) {
+			return false;
+		}
+		for (i64 i = 0; i < len; i += 1) {
+			if (bytes[off + i] != src.byteAt(start + i)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	/// Materializes the UTF-8 string stored at `Text` node `idx`.
 	public string textAt(i64 idx) {
 		self.checkIndex(idx);
@@ -146,7 +158,7 @@ public class JSONTape {
 		if (len == 0) {
 			return "";
 		}
-		return string.fromBytes(self.bytes.slice(off, len), len);
+		return string.fromBytes(self.bytes.slice(off, len));
 	}
 
 	/// Looks up `key` inside `Object` node `objIdx` with zero allocations.
@@ -166,6 +178,44 @@ public class JSONTape {
 			cur = self.nextSibling(valIdx);
 		}
 		return found;
+	}
+
+	/// Traverses a dot-separated key path (such as `"server.port"`) from `objIdx` with zero allocations, returning `null` if absent.
+	public i64? findPath(string dottedPath, i64 objIdx = 0) {
+		i64 cur = objIdx;
+		i64 start = 0;
+		i64 n = dottedPath.length;
+		if (n == 0) {
+			return null;
+		}
+		while (start <= n) {
+			i64 dot = start;
+			while (dot < n && dottedPath.byteAt(dot) != '.') {
+				dot += 1;
+			}
+			if (cur < 0 || cur >= self.kinds.length || self.kinds[cur] != JSONTapeKind.Object) {
+				return null;
+			}
+			i64 end = self.b[cur];
+			i64 scan = cur + 1;
+			i64? nextNode = null;
+			while (scan < end) {
+				i64 valIdx = scan + 1;
+				if (self.kinds[scan] == JSONTapeKind.Text && JSONTape.sliceEquals(self.bytes, self.a[scan], self.b[scan], dottedPath, start, dot - start)) {
+					nextNode = valIdx;
+				}
+				scan = self.nextSibling(valIdx);
+			}
+			if (nextNode == null) {
+				return null;
+			}
+			cur = nextNode;
+			if (dot >= n) {
+				return cur;
+			}
+			start = dot + 1;
+		}
+		return null;
 	}
 
 	/// Returns the tape node index of element `elemIndex` inside `Array` node `arrIdx`, or `-1` if out of range.
@@ -343,7 +393,7 @@ class JSONTapeParser {
 				i64 rawLen = self.pos - start;
 				self.pos += 1;
 				i64 off = self.arena.used;
-				MemoryRange<u8> dst = self.arena.allocOrThrow(rawLen, 1);
+				MemoryRange<u8> dst = self.arena.allocate(rawLen, 1);
 				for (i64 k = 0; k < rawLen; k += 1) {
 					dst[k] = self.src.byteAt(start + k);
 				}
@@ -371,7 +421,7 @@ class JSONTapeParser {
 				self.pos += 1;
 				string decoded = sb.toString();
 				i64 off = self.arena.used;
-				MemoryRange<u8> dst = self.arena.allocOrThrow(decoded.length, 1);
+				MemoryRange<u8> dst = self.arena.allocate(decoded.length, 1);
 				decoded.copyIntoRange(dst, 0);
 				self.pushNode(JSONTapeKind.Text, off, decoded.length);
 				return;

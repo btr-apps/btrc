@@ -1,6 +1,5 @@
 //! Vector: a growable contiguous list of values.
 
-import Library.Core.Bytes.Ascii;
 import Library.Core.Error;
 import Library.Core.IIterable;
 import Library.Core.Math;

@@ -1,15 +1,13 @@
 //! Bytes: `ByteBuffer` builder, bounds-checked `BinaryReader`, and hex/string conversion helpers.
 
-import Library.Core.Bytes.Ascii;
 import Library.Core.Bytes.CodecOps;
-import Library.Core.Bytes.Tables;
+import Library.Core.Bytes.Hex;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Memory;
 import Library.Core.MemoryRange;
 import Library.Core.Storage;
 import Library.Core.String;
-import Library.Core.StringBuilder;
 
 /// Growable byte builder supporting little-endian and big-endian binary serialization.
 public class ByteBuffer {
@@ -18,7 +16,7 @@ public class ByteBuffer {
 	/// Creates an empty byte buffer with optional initial `capacity`.
 	public ByteBuffer(i64 capacity = 0) {
 		if (capacity < 0) {
-			throw IndexError(capacity, 0);
+			throw InvalidArgumentError("ByteBuffer capacity must be non-negative");
 		}
 		self.storage = Storage<u8>(capacity);
 	}
@@ -83,8 +81,8 @@ public class ByteBuffer {
 		self.storage.count = 0;
 	}
 
-	/// Appends one byte.
-	public void pushU8(u8 value) {
+	/// Appends one unsigned byte.
+	public void writeU8(u8 value) {
 		self.reserve(1);
 		Memory.initialize(self.storage.start, self.storage.count, value);
 		self.storage.count += 1;
@@ -92,7 +90,7 @@ public class ByteBuffer {
 
 	/// Appends a signed 8-bit integer.
 	public void writeI8(i8 value) {
-		self.pushU8(u8(value));
+		self.writeU8(u8(value));
 	}
 
 	/// Appends a little-endian `u16`.
@@ -232,7 +230,7 @@ public class ByteBuffer {
 
 	/// Copies the accumulated bytes into a UTF-8 `string`.
 	public string toString() {
-		return string.fromBytes(self.toMemoryRange(), self.storage.count);
+		return string.fromBytes(self.toMemoryRange());
 	}
 }
 
@@ -295,14 +293,14 @@ public class BinaryReader {
 
 	/// Reads a little-endian `u16`.
 	public u16 readU16LE() {
-		u16 v = CodecOps.read_u16_le(self.data, self.pos);
+		u16 v = CodecOps.readU16LE(self.data, self.pos);
 		self.pos += 2;
 		return v;
 	}
 
 	/// Reads a big-endian `u16`.
 	public u16 readU16BE() {
-		u16 v = CodecOps.read_u16_be(self.data, self.pos);
+		u16 v = CodecOps.readU16BE(self.data, self.pos);
 		self.pos += 2;
 		return v;
 	}
@@ -319,14 +317,14 @@ public class BinaryReader {
 
 	/// Reads a little-endian `u32`.
 	public u32 readU32LE() {
-		u32 v = CodecOps.read_u32_le(self.data, self.pos);
+		u32 v = CodecOps.readU32LE(self.data, self.pos);
 		self.pos += 4;
 		return v;
 	}
 
 	/// Reads a big-endian `u32`.
 	public u32 readU32BE() {
-		u32 v = CodecOps.read_u32_be(self.data, self.pos);
+		u32 v = CodecOps.readU32BE(self.data, self.pos);
 		self.pos += 4;
 		return v;
 	}
@@ -343,14 +341,14 @@ public class BinaryReader {
 
 	/// Reads a little-endian `u64`.
 	public u64 readU64LE() {
-		u64 v = CodecOps.read_u64_le(self.data, self.pos);
+		u64 v = CodecOps.readU64LE(self.data, self.pos);
 		self.pos += 8;
 		return v;
 	}
 
 	/// Reads a big-endian `u64`.
 	public u64 readU64BE() {
-		u64 v = CodecOps.read_u64_be(self.data, self.pos);
+		u64 v = CodecOps.readU64BE(self.data, self.pos);
 		self.pos += 8;
 		return v;
 	}
@@ -404,31 +402,12 @@ public class BinaryReader {
 public class Bytes {
 	/// Encodes `data` into lowercase (or uppercase when `upper == true`) hexadecimal text.
 	public static string hexEncode(MemoryRange<u8> data, bool upper = false) {
-		string digits = upper ? hexUpperAlphabet() : hexLowerAlphabet();
-		StringBuilder sb = StringBuilder(data.length * 2);
-		for b in data {
-			sb.appendByte(digits.byteAt(i64(b >> 4)));
-			sb.appendByte(digits.byteAt(i64(b & 15)));
-		}
-		return sb.toString();
+		return Hex.encode(data, upper);
 	}
 
 	/// Decodes a hexadecimal string into raw bytes, throwing `FormatError` on odd length or invalid digits.
 	public static MemoryRange<u8> hexDecode(string hex) {
-		if ((hex.length & 1) != 0) {
-			throw FormatError("hex string length must be even");
-		}
-		i64 outLen = hex.length >> 1;
-		MemoryRange<u8> out = MemoryRange.allocate<u8>(outLen);
-		for (i64 i = 0; i < outLen; i += 1) {
-			i32 hi = Ascii.hexNibble(hex.byteAt(i * 2));
-			i32 lo = Ascii.hexNibble(hex.byteAt(i * 2 + 1));
-			if (hi < 0 || lo < 0) {
-				throw FormatError("invalid hexadecimal character");
-			}
-			out[i] = u8((hi << 4) | lo);
-		}
-		return out;
+		return Hex.decode(hex);
 	}
 
 	/// Copies the UTF-8 bytes of `text` into a fresh `MemoryRange<u8>`.
@@ -438,6 +417,6 @@ public class Bytes {
 
 	/// Copies `data` into a `string`.
 	public static string toString(MemoryRange<u8> data) {
-		return string.fromBytes(data, data.length);
+		return string.fromBytes(data);
 	}
 }

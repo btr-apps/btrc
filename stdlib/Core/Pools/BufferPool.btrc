@@ -2,6 +2,7 @@
 
 import Library.Core.Bytes.Bits;
 import Library.Core.Error;
+import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
 
@@ -38,7 +39,7 @@ public class BufferPool {
 	@inline @realtime @range(min = 0) public i64 retainedBytes { get => self.retained; }
 
 	/// Total idle buffers currently pooled.
-	@inline @realtime @range(min = 0) public i64 pooledCount { get => self.idleCount; }
+	@inline @realtime @range(min = 0) public i64 length { get => self.idleCount; }
 
 	/// Number of `acquire` calls satisfied by reusing a pooled buffer.
 	@inline @realtime @range(min = 0) public i64 reuseHits { get => self.hits; }
@@ -54,7 +55,7 @@ public class BufferPool {
 		if (minBytes > maxBucketSize) {
 			return (-1, minBytes);
 		}
-		u64 size = Bits.nextPow2(u64(minBytes));
+		u64 size = Math.nextPow2(u64(minBytes));
 		i64 idx = Bits.ctz64(size) - 6;
 		return (idx, i64(size));
 	}

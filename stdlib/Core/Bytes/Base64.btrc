@@ -1,52 +1,118 @@
-//! Base64: RFC 4648 standard and URL-safe Base64 encoding and strict decoding.
+//! Base64: RFC 4648 standard and URL-safe Base64 using branchless constant-time sextet conversion.
 
-import Library.Core.Bytes.Bytes;
-import Library.Core.Bytes.Tables;
+import Library.Core.Atomic;
 import Library.Core.Error;
+import Library.Core.IError;
+import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Core.String;
-import Library.Core.StringBuilder;
 
-/// RFC 4648 Base64 codec supporting standard (`+/`) and URL-safe (`-_`) alphabets.
+/// Branchless RFC 4648 Base64 codec supporting standard (`+/`) and URL-safe (`-_`) alphabets.
 public class Base64 {
+	@inline @realtime private static u8 isZeroU8(u8 x) {
+		u32 v = u32(x);
+		return u8(((v | (0 - v)) >> 31) ^ 1);
+	}
+
+	@inline @realtime private static u8 inRangeU8(u8 ch, u8 lo, u8 hi) {
+		u32 c = u32(ch);
+		u32 geLo = ((c - u32(lo)) >> 31) ^ 1;
+		u32 leHi = ((u32(hi) - c) >> 31) ^ 1;
+		return u8(geLo & leHi);
+	}
+
+	@noThrow private static void wipeBytes(MemoryRange<u8> buf) {
+		buf.fill(0);
+		try {
+			Atomic<u64> fence = Atomic<u64>(0);
+			u64 acc = 0;
+			for b in buf {
+				acc = acc | u64(b);
+			}
+			fence.set(acc, MemoryOrder.SequentiallyConsistent);
+		} catch (IError ignored) {}
+	}
+
+	/// Encodes a 6-bit value (`0..63`) to ASCII without tables or secret-dependent branches.
+	@inline @realtime public static u8 encodeSextet(u8 sextet, bool urlSafe) {
+		u8 v = sextet & 0x3F;
+		u8 isUpper = Base64.inRangeU8(v, 0, 25);
+		u8 isLower = Base64.inRangeU8(v, 26, 51);
+		u8 isDigit = Base64.inRangeU8(v, 52, 61);
+		u8 is62 = Base64.isZeroU8(v ^ 62);
+		u8 is63 = Base64.isZeroU8(v ^ 63);
+		u8 ch62 = urlSafe ? '-' : '+';
+		u8 ch63 = urlSafe ? '_' : '/';
+		return ((0 - isUpper) & u8(v + 'A')) | ((0 - isLower) & u8(v + ('a' - 26))) | ((0 - isDigit) & u8(v - (52 - '0'))) | ((0 - is62) & ch62) | ((0 - is63) & ch63);
+	}
+
+	/// Decodes one Base64 ASCII character branchlessly, returning `(sextet, validFlag)`.
+	@inline @realtime public static (u8, u8) decodeSextet(u8 ch, bool urlSafe) {
+		u8 isUpper = Base64.inRangeU8(ch, 'A', 'Z');
+		u8 isLower = Base64.inRangeU8(ch, 'a', 'z');
+		u8 isDigit = Base64.inRangeU8(ch, '0', '9');
+		u8 ch62 = urlSafe ? '-' : '+';
+		u8 ch63 = urlSafe ? '_' : '/';
+		u8 is62 = Base64.isZeroU8(ch ^ ch62);
+		u8 is63 = Base64.isZeroU8(ch ^ ch63);
+		u8 val = ((0 - isUpper) & u8(ch - 'A')) | ((0 - isLower) & u8(ch - 'a' + 26)) | ((0 - isDigit) & u8(ch - '0' + 52)) | ((0 - is62) & u8(62)) | ((0 - is63) & u8(63));
+		u8 valid = isUpper | isLower | isDigit | is62 | is63;
+		return (val, valid);
+	}
+
 	/// Encodes `data` into Base64 text (`urlSafe` selects `-_` alphabet; `pad` controls `=` padding).
 	public static string encode(MemoryRange<u8> data, bool urlSafe = false, bool pad = true) {
-		string alpha = urlSafe ? base64UrlAlphabet() : base64StdAlphabet();
 		i64 n = data.length;
 		if (n == 0) {
 			return "";
 		}
-		StringBuilder sb = StringBuilder(((n + 2) / 3) * 4);
-		i64 i = 0;
-		while (i + 3 <= n) {
-			u32 v = (u32(data[i]) << 16) | (u32(data[i + 1]) << 8) | u32(data[i + 2]);
-			sb.appendByte(alpha.byteAt(i64((v >> 18) & 63)));
-			sb.appendByte(alpha.byteAt(i64((v >> 12) & 63)));
-			sb.appendByte(alpha.byteAt(i64((v >> 6) & 63)));
-			sb.appendByte(alpha.byteAt(i64(v & 63)));
-			i += 3;
+		i64 fullGroups = n / 3;
+		if (fullGroups > (I64_MAX - 4) / 4) {
+			throw OutOfMemory(n);
 		}
-		i64 rem = n - i;
+		i64 rem = n % 3;
+		i64 outLen = fullGroups * 4;
 		switch (rem) {
 			case 1:
-				u32 v = u32(data[i]) << 16;
-				sb.appendByte(alpha.byteAt(i64((v >> 18) & 63)));
-				sb.appendByte(alpha.byteAt(i64((v >> 12) & 63)));
+				outLen += pad ? 4 : 2;
+			case 2:
+				outLen += pad ? 4 : 3;
+			default:
+				break;
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(outLen);
+		i64 inPos = 0;
+		i64 outPos = 0;
+		for (i64 g = 0; g < fullGroups; g += 1) {
+			u32 triple = (u32(data[inPos]) << 16) | (u32(data[inPos + 1]) << 8) | u32(data[inPos + 2]);
+			out[outPos] = Base64.encodeSextet(u8((triple >> 18) & 0x3F), urlSafe);
+			out[outPos + 1] = Base64.encodeSextet(u8((triple >> 12) & 0x3F), urlSafe);
+			out[outPos + 2] = Base64.encodeSextet(u8((triple >> 6) & 0x3F), urlSafe);
+			out[outPos + 3] = Base64.encodeSextet(u8(triple & 0x3F), urlSafe);
+			inPos += 3;
+			outPos += 4;
+		}
+		switch (rem) {
+			case 1:
+				u32 b0 = u32(data[inPos]);
+				out[outPos] = Base64.encodeSextet(u8((b0 >> 2) & 0x3F), urlSafe);
+				out[outPos + 1] = Base64.encodeSextet(u8((b0 << 4) & 0x3F), urlSafe);
 				if (pad) {
-					sb.append("==");
+					out[outPos + 2] = '=';
+					out[outPos + 3] = '=';
 				}
 			case 2:
-				u32 v = (u32(data[i]) << 16) | (u32(data[i + 1]) << 8);
-				sb.appendByte(alpha.byteAt(i64((v >> 18) & 63)));
-				sb.appendByte(alpha.byteAt(i64((v >> 12) & 63)));
-				sb.appendByte(alpha.byteAt(i64((v >> 6) & 63)));
+				u32 pair = (u32(data[inPos]) << 8) | u32(data[inPos + 1]);
+				out[outPos] = Base64.encodeSextet(u8((pair >> 10) & 0x3F), urlSafe);
+				out[outPos + 1] = Base64.encodeSextet(u8((pair >> 4) & 0x3F), urlSafe);
+				out[outPos + 2] = Base64.encodeSextet(u8((pair << 2) & 0x3F), urlSafe);
 				if (pad) {
-					sb.appendByte('=');
+					out[outPos + 3] = '=';
 				}
 			default:
 				break;
 		}
-		return sb.toString();
+		return string.fromBytes(out);
 	}
 
 	/// Encodes a UTF-8 string into Base64 text.
@@ -54,85 +120,90 @@ public class Base64 {
 		return Base64.encode(text.toBytes(), urlSafe, pad);
 	}
 
+	/// Encodes `data` with RFC 4648 URL-safe Base64 (`-`, `_`, optional `=` padding).
+	public static string encodeUrl(MemoryRange<u8> data, bool pad = false) {
+		return Base64.encode(data, true, pad);
+	}
+
 	/// Strictly decodes Base64 text into bytes, validating alphabet, length, padding, and canonical zero bits.
 	/// Throws `FormatError` on malformed input.
 	public static MemoryRange<u8> decode(string text, bool urlSafe = false, bool requirePadding = true) {
-		i64 n = text.length;
-		if (n == 0) {
+		i64 len = text.length;
+		if (len == 0) {
 			return MemoryRange.allocate<u8>(0);
 		}
-		if (requirePadding && (n & 3) != 0) {
-			throw FormatError("Base64 length must be a multiple of 4");
+		i64 padCount = 0;
+		if (requirePadding) {
+			if ((len & 3) != 0) {
+				throw FormatError("Base64 length must be a multiple of 4");
+			}
+			if (text.byteAt(len - 1) == '=') {
+				padCount += 1;
+				if (text.byteAt(len - 2) == '=') {
+					padCount += 1;
+				}
+			}
+		} else {
+			while (len > 0 && text.byteAt(len - 1) == '=') {
+				len -= 1;
+				padCount += 1;
+				if (padCount > 2) {
+					throw FormatError("excessive Base64 padding");
+				}
+			}
+			if (padCount > 0 && ((len + padCount) & 3) != 0) {
+				throw FormatError("padded Base64 input must have length divisible by 4");
+			}
 		}
-		if ((n & 3) == 1) {
+		i64 bodyLen = requirePadding ? (len - padCount) : len;
+		i64 rem = bodyLen & 3;
+		if (rem == 1) {
 			throw FormatError("invalid Base64 length mod 4 == 1");
 		}
-		// Count trailing '=' padding (at most 2, only at the very end).
-		i64 padCount = 0;
-		if (n >= 1 && text.byteAt(n - 1) == '=') {
-			padCount += 1;
-			if (n >= 2 && text.byteAt(n - 2) == '=') {
-				padCount += 1;
-			}
+		i64 fullGroups = bodyLen >> 2;
+		i64 outLen = fullGroups * 3 + (rem == 2 ? 1 : (rem == 3 ? 2 : 0));
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(outLen);
+		u8 allValid = 1;
+		i64 inPos = 0;
+		i64 outPos = 0;
+		for (i64 g = 0; g < fullGroups; g += 1) {
+			var (s0, v0) = Base64.decodeSextet(text.byteAt(inPos), urlSafe);
+			var (s1, v1) = Base64.decodeSextet(text.byteAt(inPos + 1), urlSafe);
+			var (s2, v2) = Base64.decodeSextet(text.byteAt(inPos + 2), urlSafe);
+			var (s3, v3) = Base64.decodeSextet(text.byteAt(inPos + 3), urlSafe);
+			u32 triple = (u32(s0) << 18) | (u32(s1) << 12) | (u32(s2) << 6) | u32(s3);
+			out[outPos] = u8((triple >> 16) & 0xFF);
+			out[outPos + 1] = u8((triple >> 8) & 0xFF);
+			out[outPos + 2] = u8(triple & 0xFF);
+			allValid = allValid & v0 & v1 & v2 & v3;
+			inPos += 4;
+			outPos += 3;
 		}
-		if (padCount > 0 && (n & 3) != 0) {
-			throw FormatError("padded Base64 input must have length divisible by 4");
-		}
-		i64 dataChars = n - padCount;
-		ByteBuffer out = ByteBuffer((dataChars * 3) / 4 + 3);
-		i64 i = 0;
-		while (i + 4 <= dataChars) {
-			i64 c0 = base64DecodeChar(text.byteAt(i), urlSafe);
-			i64 c1 = base64DecodeChar(text.byteAt(i + 1), urlSafe);
-			i64 c2 = base64DecodeChar(text.byteAt(i + 2), urlSafe);
-			i64 c3 = base64DecodeChar(text.byteAt(i + 3), urlSafe);
-			if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) {
-				throw FormatError("invalid Base64 character");
-			}
-			u32 v = (u32(c0) << 18) | (u32(c1) << 12) | (u32(c2) << 6) | u32(c3);
-			out.pushU8(u8((v >> 16) & 0xFF));
-			out.pushU8(u8((v >> 8) & 0xFF));
-			out.pushU8(u8(v & 0xFF));
-			i += 4;
-		}
-		i64 rem = dataChars - i;
 		switch (rem) {
-			case 1:
-				throw FormatError("invalid Base64 quantum");
 			case 2:
-				if (requirePadding && padCount != 2) {
-					throw FormatError("expected '==' Base64 padding");
-				}
-				i64 c0 = base64DecodeChar(text.byteAt(i), urlSafe);
-				i64 c1 = base64DecodeChar(text.byteAt(i + 1), urlSafe);
-				if (c0 < 0 || c1 < 0) {
-					throw FormatError("invalid Base64 character");
-				}
-				if ((c1 & 0x0F) != 0) {
-					throw FormatError("non-canonical trailing bits in Base64");
-				}
-				out.pushU8(u8((u32(c0) << 2) | (u32(c1) >> 4)));
+				var (s0, v0) = Base64.decodeSextet(text.byteAt(inPos), urlSafe);
+				var (s1, v1) = Base64.decodeSextet(text.byteAt(inPos + 1), urlSafe);
+				allValid = allValid & v0 & v1 & Base64.isZeroU8(s1 & 0x0F);
+				out[outPos] = u8((s0 << 2) | (s1 >> 4));
 			case 3:
-				if (requirePadding && padCount != 1) {
-					throw FormatError("expected '=' Base64 padding");
-				}
-				i64 c0 = base64DecodeChar(text.byteAt(i), urlSafe);
-				i64 c1 = base64DecodeChar(text.byteAt(i + 1), urlSafe);
-				i64 c2 = base64DecodeChar(text.byteAt(i + 2), urlSafe);
-				if (c0 < 0 || c1 < 0 || c2 < 0) {
-					throw FormatError("invalid Base64 character");
-				}
-				if ((c2 & 0x03) != 0) {
-					throw FormatError("non-canonical trailing bits in Base64");
-				}
-				u32 v = (u32(c0) << 12) | (u32(c1) << 6) | u32(c2);
-				out.pushU8(u8((v >> 10) & 0xFF));
-				out.pushU8(u8((v >> 2) & 0xFF));
+				var (s0, v0) = Base64.decodeSextet(text.byteAt(inPos), urlSafe);
+				var (s1, v1) = Base64.decodeSextet(text.byteAt(inPos + 1), urlSafe);
+				var (s2, v2) = Base64.decodeSextet(text.byteAt(inPos + 2), urlSafe);
+				allValid = allValid & v0 & v1 & v2 & Base64.isZeroU8(s2 & 0x03);
+				out[outPos] = u8((s0 << 2) | (s1 >> 4));
+				out[outPos + 1] = u8((s1 << 4) | (s2 >> 2));
 			default:
-				if (padCount != 0) {
-					throw FormatError("unexpected Base64 padding");
-				}
+				break;
 		}
-		return out.toMemoryRange();
+		if (allValid == 0) {
+			Base64.wipeBytes(out);
+			throw FormatError("invalid Base64 data or non-canonical trailing bits");
+		}
+		return out;
+	}
+
+	/// Decodes RFC 4648 URL-safe Base64 (accepting padded or unpadded forms).
+	public static MemoryRange<u8> decodeUrl(string text) {
+		return Base64.decode(text, true, false);
 	}
 }

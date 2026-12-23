@@ -2,7 +2,7 @@
 
 Covers: Collections, Pools, Bytes, Math, Text, Data (Python `json.dumps` parity), Time (pre-1970
 Hinnant dates), Compression (Python `zlib`/`gzip`/`zipfile` cross-interop + Brotli), Commands,
-Reactive (diamond glitch-freedom, cycle detection, `@weak` subscriptions), and AOP.
+and Reactive (diamond glitch-freedom, cycle detection, `@weak` subscriptions, `@closes`).
 
 From the repository root:
     nix develop -c python3 -B -m unittest tests/test_stdlib_core_extra.py
@@ -13,7 +13,6 @@ from __future__ import annotations
 import base64
 import datetime
 import gzip
-import hashlib
 import io
 import json
 import subprocess
@@ -66,7 +65,7 @@ void main() {
 	i64 arrSum = 0;
 	for x in arr { arrSum += x; }
 	Array<i64> z = Array.zeroed<i64>(3);
-	arr.copyFrom(1, arr, 0, 3); // overlapping forward copy: [3, 3, 10, 3, 20]
+	arr.copyRange(1, arr, 0, 3); // overlapping forward copy: [3, 3, 10, 3, 20]
 	Console.print(f"arr:{arrSum}:{z[2]}:{arr[2]}:{arr.slice(1, 4).length}");
 
 	// Deque wrap-around across growth
@@ -154,22 +153,26 @@ void main() {
 
     def test_pools_all(self):
         lines, _ = _run_prog("""
-import Library.Core.Pools.{Arena, BufferPool, SlabPool, SlotPool, RingWindow};
+import Library.Core.Pools.{Arena, BufferPool, RingWindow, SlabPool, SlotPool};
 
 void main() {
-	// ByteArena alignment, mark/rewind, OOM, reset
+	// ByteArena alignment, mark/rewind, tryAllocate/allocate OOM, reset
 	ByteArena arena = ByteArena(64);
-	var a1 = arena.alloc(3, 1);
+	var a1 = arena.tryAllocate(3, 1);
 	i64 m = arena.mark();
-	var a2 = arena.alloc(10, 8);
+	var a2 = arena.tryAllocate(10, 8);
 	bool aligned = a1 != null && a2 != null && arena.used == 18;
-	var oom = arena.alloc(100, 8);
+	var oom = arena.tryAllocate(100, 8);
+	bool allocOom = false;
+	try { arena.allocate(100, 8); } catch (OutOfMemory e) { allocOom = true; }
 	arena.rewind(m);
 	bool rewound = arena.used == 3;
+	var a3 = arena.allocate(4, 4);
+	bool allocOk = a3.length == 4 && arena.used == 8;
 	arena.reset();
-	Console.print(f"arena:{aligned}:{oom == null}:{rewound}:{arena.used}:{arena.remaining}");
+	Console.print(f"arena:{aligned && allocOom && allocOk}:{oom == null}:{rewound}:{arena.used}:{arena.remaining}");
 
-	// BufferPool bucketing, reuse, retention cap
+	// BufferPool bucketing, reuse, retention cap, .length
 	BufferPool bp = BufferPool(512);
 	var b1 = bp.acquire(100); // 128
 	var b2 = bp.acquire(200); // 256
@@ -178,7 +181,7 @@ void main() {
 	var b3 = bp.acquire(300); // 512 -> exceeds remaining cap on release
 	bool r3 = bp.release(b3);
 	var b4 = bp.acquire(90); // reuses 128 bucket
-	Console.print(f"bp:{b1.length}:{r1 && r2 && !r3}:{bp.reuseHits}:{b4.length}:{bp.retainedBytes}");
+	Console.print(f"bp:{b1.length}:{r1 && r2 && !r3 && bp.length == 1}:{bp.reuseHits}:{b4.length}:{bp.retainedBytes}");
 
 	// SlabPool O(1) acquire/release/full
 	SlabPool<i64> slab = SlabPool<i64>(2);
@@ -189,7 +192,7 @@ void main() {
 	i64 s2 = slab.acquire(44);
 	Console.print(f"slab:{sFull == -1}:{rel || 0}:{s2 == s0}:{slab.get(s2) || 0}:{slab.length}");
 
-	// SlotPool residency, pinned window, stale generation drop
+	// SlotPool residency, pinned window, stale generation drop, .length
 	SlotPool<string> sp = SlotPool<string>(2);
 	sp.setVisibleWindow(10, 12);
 	var (sl0, g0) = sp.acquireSlot(10);
@@ -204,7 +207,7 @@ void main() {
 	// Stale commit with old generation g0 MUST be rejected!
 	bool staleRejected = !sp.commit(sl0, g0, "stale10");
 	bool freshOk = sp.commit(sl2, g2, "page12");
-	Console.print(f"sp:{c0 && c1}:{blocked == -1}:{sl2 == sl0}:{staleRejected}:{freshOk}:{sp.stateOf(sl2) == SlotResidency.Ready}");
+	Console.print(f"sp:{c0 && c1 && sp.length == 2}:{blocked == -1}:{sl2 == sl0}:{staleRejected}:{freshOk}:{sp.stateOf(sl2) == SlotResidency.Ready}");
 
 	// RingWindow sliding eviction
 	RingWindow<i64> rw = RingWindow<i64>(3);
@@ -238,28 +241,31 @@ void main() {
         big_b = (1 << 40) + 1234567890123
 
         lines, _ = _run_prog("""
-import Library.Core.Bytes.{Bytes, Bits, BitStream, Base64, CRC32, Fnv1a64, MD5};
+import Library.Core.Bytes.{Bytes, Bits, BitStream, Base64, Hex, CRC32, Fnv1a64};
 import Library.Core.Math.{Int128, Random};
 
 void main() {
-	// BinaryReader/ByteBuffer LE/BE + float round-trip
+	// BinaryReader/ByteBuffer LE/BE + float round-trip + negative capacity guard
+	bool negCapErr = false;
+	try { ByteBuffer(-1); } catch (InvalidArgumentError e) { negCapErr = true; }
 	ByteBuffer bb = ByteBuffer();
+	bb.writeU8(0x42);
 	bb.writeU16LE(0x1234); bb.writeU16BE(0x5678);
 	bb.writeU32LE(0xDEADBEEF); bb.writeU32BE(0xCAFEBABE);
 	bb.writeU64LE(0x0123456789ABCDEF); bb.writeU64BE(0xFEDCBA9876543210);
 	bb.writeF32LE(f32(-12.25)); bb.writeF64LE(3.141592653589793);
 	BinaryReader br = BinaryReader(bb.toMemoryRange());
-	bool binOk = br.readU16LE() == 0x1234 && br.readU16BE() == 0x5678
+	bool binOk = negCapErr && br.readU8() == 0x42 && br.readU16LE() == 0x1234 && br.readU16BE() == 0x5678
 		&& br.readU32LE() == 0xDEADBEEF && br.readU32BE() == 0xCAFEBABE
 		&& br.readU64LE() == 0x0123456789ABCDEF && br.readU64BE() == 0xFEDCBA9876543210
 		&& br.readF32LE() == f32(-12.25) && br.readF64LE() == 3.141592653589793 && br.isEOF;
 	Console.print(f"bin:{binOk}");
 
-	// Bits Hacker's Delight
+	// Bits Hacker's Delight + Math.nextPow2
 	bool bitsOk = Bits.clz64(0) == 64 && Bits.clz64(1) == 63 && Bits.clz64(0x8000000000000000) == 0
 		&& Bits.ctz64(0) == 64 && Bits.ctz64(1) == 0 && Bits.ctz64(0x8000000000000000) == 63
 		&& Bits.popcount64(0xF0F0F0F0F0F0F0F0) == 32 && Bits.isPow2(4096) && !Bits.isPow2(4095)
-		&& Bits.nextPow2(1000) == 1024 && Bits.bswap32(0x12345678) == 0x78563412
+		&& Math.nextPow2(1000) == 1024 && Bits.bswap32(0x12345678) == 0x78563412
 		&& Bits.rotl32(0x12345678, 8) == 0x34567812 && Bits.rotr32(0x12345678, 8) == 0x78123456
 		&& Bits.bitReverse8(0xB4) == 0x2D;
 	Console.print(f"bits:{bitsOk}");
@@ -275,12 +281,18 @@ void main() {
 	bool msbOk = brm.readBitsMSB(3) == 0x5 && brm.readBitsMSB(9) == 0x1AB && brm.readBitsMSB(6) == 0x3F;
 	Console.print(f"bitstream:{lsbOk && msbOk}");
 
-	// Strict Base64 invalid padding rejection
+	// Strict branchless Base64 + Hex rejection and round-trip
 	bool b64Reject = false;
 	try { Base64.decode("Zg="); } catch (FormatError e) { b64Reject = true; }
 	bool b64CanonReject = false;
 	try { Base64.decode("AB=="); } catch (FormatError e) { b64CanonReject = true; }
-	Console.print(f"b64err:{b64Reject && b64CanonReject}");
+	bool hexBadOdd = false;
+	try { Hex.decode("abc"); } catch (FormatError e) { hexBadOdd = true; }
+	bool hexBadChar = false;
+	try { Hex.decode("zz"); } catch (FormatError e) { hexBadChar = true; }
+	MemoryRange<u8> hexRaw = Hex.decode("DeAdBeEf");
+	bool hexOk = hexBadOdd && hexBadChar && Hex.encode(hexRaw) == "deadbeef" && Hex.encodeUpper(hexRaw) == "DEADBEEF";
+	Console.print(f"b64err:{b64Reject && b64CanonReject && hexOk}");
 
 	// CRC32C Castagnoli official test vector ("123456789" -> 0xE3069283 = 3808858755)
 	Console.print(f"crc32c:{CRC32.computeCString(\"123456789\")}");
@@ -308,23 +320,15 @@ void main() {
 	f64 u = sm.nextF64();
 	Console.print(f"rng:{det}:{sum == 28}:{u >= 0.0 && u < 1.0}");
 
-	// Cross-check every hex input arg for Base64, CRC32, MD5
+	// Cross-check every hex input arg for Base64, Hex, CRC32
 	Vector<string> args = Runtime.args();
 	for (i64 i = 1; i < args.length; i += 1) {
-		MemoryRange<u8> raw = Bytes.hexDecode(args[i]);
+		MemoryRange<u8> raw = Hex.decode(args[i]);
 		string b64s = Base64.encode(raw, false, true);
 		string b64u = Base64.encode(raw, true, false);
-		bool rt = Base64.decode(b64s, false, true).equals(raw) && Base64.decode(b64u, true, false).equals(raw);
+		bool rt = Base64.decode(b64s, false, true) == raw && Base64.decode(b64u, true, false) == raw && Hex.encode(raw) == args[i];
 		u32 crc = CRC32.compute(raw);
-		// Streaming MD5 in 7-byte slices to stress buffering
-		MD5 md = MD5();
-		i64 off = 0;
-		while (off < raw.length) {
-			i64 take = (raw.length - off) > 7 ? 7 : (raw.length - off);
-			md.update(raw.slice(off, take));
-			off += take;
-		}
-		Console.print(f"vec:{rt}:{b64s}:{b64u}:{crc}:{md.finishHex()}");
+		Console.print(f"vec:{rt}:{b64s}:{b64u}:{crc}");
 	}
 }
 """, args=hex_inputs)
@@ -344,12 +348,12 @@ void main() {
             exp_b64 = base64.b64encode(raw).decode("ascii")
             exp_url = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
             exp_crc = zlib.crc32(raw) & 0xFFFFFFFF
-            exp_md5 = hashlib.md5(raw).hexdigest()
-            self.assertEqual(lines[8 + idx], f"vec:true:{exp_b64}:{exp_url}:{exp_crc}:{exp_md5}")
+            self.assertEqual(lines[8 + idx], f"vec:true:{exp_b64}:{exp_url}:{exp_crc}")
 
     def test_text_utf8_unicode_plurals_glob_and_regex_redos(self):
         lines, elapsed_ms = _run_prog("""
 import Library.Core.Bytes.Bytes;
+import Library.Core.Text.Locale;
 import Library.Core.Text.UTF8;
 import Library.Core.Text.Unicode;
 import Library.Core.Text.Plurals;
@@ -357,7 +361,7 @@ import Library.Core.Text.Glob;
 import Library.Core.Text.Regex;
 
 void main() {
-	// UTF8 strict validation + lossy + UTF-16LE surrogate pairs
+	// UTF8 strict validation + Unicode §3.9 maximal-subpart lossy + UTF-16LE surrogate pairs + Locale
 	MemoryRange<u8> overlong = Bytes.hexDecode("c080");
 	MemoryRange<u8> surr = Bytes.hexDecode("eda080");
 	MemoryRange<u8> oob = Bytes.hexDecode("f4908080");
@@ -365,7 +369,16 @@ void main() {
 	emSb.append("Hi "); emSb.appendChar(0x1F600); emSb.appendChar(0x4E2D);
 	string em = emSb.toString();
 	MemoryRange<u8> u16 = UTF8.encodeUTF16LE(em);
-	Console.print(f"utf8:{!UTF8.isValid(overlong)}:{!UTF8.isValid(surr)}:{!UTF8.isValid(oob)}:{UTF8.isValidString(em)}:{UTF8.codePointCount(em)}:{UTF8.decodeUTF16LE(u16) == em}:{UTF8.toCodePoints(UTF8.decodeLossy(overlong))[0] == 0xFFFD}");
+	MemoryRange<u16> u16z = UTF8.encodeUTF16UnitsNullTerminated(em);
+	bool maxSubpartOk = UTF8.toCodePoints(UTF8.decodeLossy(Bytes.hexDecode("e282"))).length == 1
+		&& UTF8.toCodePoints(UTF8.decodeLossy(Bytes.hexDecode("f09f98"))).length == 1
+		&& UTF8.toCodePoints(UTF8.decodeLossy(Bytes.hexDecode("e08080"))).length == 3
+		&& UTF8.toCodePoints(UTF8.decodeLossy(surr)).length == 3
+		&& UTF8.decodeUTF16UnitsNullTerminated(u16z) == em
+		&& normalizeLocaleTag("en_us") == "en-US"
+		&& normalizeLocaleTag("zh_hant_tw") == "zh-Hant-TW"
+		&& Locale.normalizeTag("") == "en-US";
+	Console.print(f"utf8:{!UTF8.isValid(overlong)}:{!UTF8.isValid(surr)}:{!UTF8.isValid(oob)}:{UTF8.isValidString(em)}:{UTF8.codePointCount(em)}:{UTF8.decodeUTF16LE(u16) == em}:{UTF8.toCodePoints(UTF8.decodeLossy(overlong))[0] == 0xFFFD && maxSubpartOk}");
 
 	// Unicode properties, case folding, display width, NFC/NFD, grapheme clusters
 	StringBuilder decSb = StringBuilder();
@@ -461,6 +474,7 @@ void main() {
 
         lines, _ = _run_prog("""
 import Library.Core.Data.JSON;
+import Library.Core.Data.JSONTape;
 import Library.Core.Data.TOML;
 import Library.Core.Time.Duration;
 import Library.Core.Time.DateTime;
@@ -476,31 +490,42 @@ void main() {
 	Console.print(JSON.stringify(parsed, sortKeys = true, indent = 2, escapeNonAscii = true));
 	Console.print("IND_END");
 
-	// Strict RFC 8259 rejections: leading zero, trailing comma, unpaired surrogate, depth limit
+	// Strict RFC 8259 rejections + JSONTape.findPath
 	bool bad0 = false; try { JSON.parse("01"); } catch (FormatError e) { bad0 = true; }
 	bool bad1 = false; try { JSON.parse("[1,]"); } catch (FormatError e) { bad1 = true; }
 	bool bad2 = false; try { JSON.parse("\\"\\\\uD800\\""); } catch (FormatError e) { bad2 = true; }
 	bool bad3 = false; try { JSON.parse("[[[1]]]", 2); } catch (FormatError e) { bad3 = true; }
-	Console.print(f"json_err:{bad0 && bad1 && bad2 && bad3}");
+	JSONTape jt = JSONTape.parse("{\\"server\\": {\\"port\\": 8080, \\"port\\": 9090}, \\"name\\": \\"ok\\"}");
+	i64? portNode = jt.findPath("server.port");
+	i64? missNode = jt.findPath("server.missing");
+	bool jtPathOk = portNode != null && jt.intAt(portNode) == 9090 && missNode == null;
+	Console.print(f"json_err:{bad0 && bad1 && bad2 && bad3 && jtPathOk}");
 
-	// Strict TOML v1.0 parser
+	// Strict TOML v1.0 parser + extractors + TOML.stringify round-trip
 	string doc = "# header\\nname = \\"btrc\\"\\nhex = 0xDEAD_BEEF\\noct = 0o755\\nbin = 0b1010_0101\\npi = 3.14_15\\nlit = 'c:\\\\raw'\\nml = \\"\\"\\"\\nline1\\nline2\\"\\"\\"\\ninline = { a = 1, b = true }\\n[a.b]\\narr = [1, 2, 3,]\\n[[gen]]\\nmod = \\"One\\"\\n[[gen]]\\nmod = \\"Two\\"\\n";
 	Map<string, TOMLValue> t = TOML.parse(doc);
 	bool tomlOk = t.has("name") && t.has("hex") && t.has("oct") && t.has("bin") && t.has("pi")
 		&& t.has("lit") && t.has("ml") && t.has("inline") && t.has("a") && t.has("gen");
-	i64 hexVal = 0;
-	switch (t.get("hex") || TOMLValue.Int(0)) {
-		case TOMLValue.Int(v): hexVal = v;
-		default: break;
-	}
-	i64 genLen = 0;
-	switch (t.get("gen") || TOMLValue.Int(0)) {
-		case TOMLValue.Array(items): genLen = items.length;
-		default: break;
-	}
+	TOMLValue? vHex = t["hex"]; TOMLValue? vGen = t["gen"]; TOMLValue? vName = t["name"];
+	TOMLValue? vPi = t["pi"]; TOMLValue? vInl = t["inline"];
+	i64 hexVal = vHex != null ? (TOML.asInt(vHex) || 0) : 0;
+	Vector<TOMLValue>? genArr = vGen != null ? TOML.asArray(vGen) : null;
+	i64 genLen = genArr != null ? genArr.length : 0;
+	string tName = vName != null ? (TOML.asString(vName) || "") : "";
+	f64 tPi = vPi != null ? (TOML.asFloat(vPi) || 0.0) : 0.0;
+	Map<string, TOMLValue>? tInline = vInl != null ? TOML.asTable(vInl) : null;
+	TOMLValue? vInlB = tInline != null ? tInline["b"] : null;
+	bool tInlineB = vInlB != null && TOML.asBool(vInlB) == true;
+	Map<string, TOMLValue> rt = TOML.parse(TOML.stringify(t, sortKeys = true));
+	TOMLValue? rName = rt["name"]; TOMLValue? rHex = rt["hex"]; TOMLValue? rGenVal = rt["gen"];
+	Vector<TOMLValue>? rGen = rGenVal != null ? TOML.asArray(rGenVal) : null;
+	bool rtOk = tName == "btrc" && Math.absFloat(tPi - 3.1415) < 1e-9 && tInlineB
+		&& rName != null && (TOML.asString(rName) || "") == "btrc"
+		&& rHex != null && (TOML.asInt(rHex) || 0) == 0xDEADBEEF
+		&& rGen != null && rGen.length == 2;
 	bool dupReject = false;
 	try { TOML.parse("k = 1\\nk = 2\\n"); } catch (FormatError e) { dupReject = true; }
-	Console.print(f"toml:{tomlOk}:{hexVal == 0xDEADBEEF}:{genLen}:{dupReject}");
+	Console.print(f"toml:{tomlOk && rtOk}:{hexVal == 0xDEADBEEF}:{genLen}:{dupReject}");
 
 	// Duration + Timer
 	ManualClock clk = ManualClock(0);
@@ -513,11 +538,12 @@ void main() {
 	bool endOk = bt.isExpired && dl.isExpired && (Duration.fromMillis(1500).toString() == "1.5s");
 	Console.print(f"time_helpers:{midOk && endOk}");
 
-	// Pre-1970 + leap-year Hinnant DateTime checks + operator +/-
+	// Pre-1970 + leap-year Hinnant DateTime checks + read-only properties + operator +/-
 	bool leapOk = !DateTime.isLeapYear(1900) && DateTime.isLeapYear(2000) && DateTime.isLeapYear(1600) && DateTime.isLeapYear(1960);
 	DateTime tz = DateTime.parseISO8601("2026-12-22T22:48:46.25+02:00");
 	DateTime tzPlus = tz + Duration.fromSeconds(60);
-	bool dtOpsOk = (tzPlus - tz) == Duration.fromSeconds(60);
+	bool dtOpsOk = (tzPlus - tz) == Duration.fromSeconds(60)
+		&& tz.year == 2026 && tz.month == 12 && tz.day == 22 && tz.hour == 20 && tz.minute == 48 && tz.second == 46 && tz.nanosecond == 250000000;
 	Console.print(f"dt_meta:{leapOk && dtOpsOk}:{tz.formatISO8601()}");
 	for (i64 i = 2; i < args.length; i += 1) {
 		i64 ts = args[i].parseI64() || 0;
@@ -573,7 +599,7 @@ void main() {
 
         lines, _ = _run_prog("""
 import Library.Core.Bytes.Bytes;
-import Library.Core.Compression.{Adler32, Deflate, Zlib, Gzip, Zip, Brotli};
+import Library.Core.Compression.{Adler32, Brotli, CompressionError, Deflate, Gzip, Zip, Zlib};
 
 void main() {
 	Vector<string> args = Runtime.args();
@@ -587,15 +613,15 @@ void main() {
 
 	// Decode all Python-generated streams
 	Console.print(f"adler:{Adler32.compute(orig)}");
-	Console.print(f"py_stored:{Deflate.decompress(pStored).equals(orig)}");
-	Console.print(f"py_fixed:{Deflate.decompress(pFixed).equals(orig)}");
-	Console.print(f"py_dyn:{Deflate.decompress(pDyn).equals(orig)}");
-	Console.print(f"py_zlib:{Zlib.decompress(pZlib).equals(orig)}");
-	Console.print(f"py_gzip:{Gzip.decompress(pGzip).equals(orig)}");
+	Console.print(f"py_stored:{Deflate.decompress(pStored) == orig}");
+	Console.print(f"py_fixed:{Deflate.decompress(pFixed) == orig}");
+	Console.print(f"py_dyn:{Deflate.decompress(pDyn) == orig}");
+	Console.print(f"py_zlib:{Zlib.decompress(pZlib) == orig}");
+	Console.print(f"py_gzip:{Gzip.decompress(pGzip) == orig}");
 	ZipReader zr = ZipReader.open(pZip);
 	bool pyZipOk = zr.length == 2
 		&& zr.readText("META-INF/MANIFEST.MF") == "Manifest-Version: 1.0\\n"
-		&& zr.readEntry("pkg/Data.bin").equals(orig);
+		&& zr.readEntry("pkg/Data.bin") == orig;
 	Console.print(f"py_zip:{pyZipOk}");
 
 	// Emit btrc-compressed streams for Python to verify!
@@ -607,14 +633,23 @@ void main() {
 	zw.addEntry("blob.bin", orig, true);
 	Console.print("OUT_ZIP:" + Bytes.hexEncode(zw.finish()));
 
-	// Brotli round-trip (high-entropy stored + low-entropy Huffman compressed + empty)
+	// Brotli round-trip + decompression bomb guards on Gzip, Zlib, Brotli
 	MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
 	bool brEmpty = Brotli.decompress(Brotli.compress(empty)).length == 0;
-	bool brFull = Brotli.decompress(Brotli.compress(orig)).equals(orig);
+	MemoryRange<u8> brOrig = Brotli.compress(orig);
+	bool brFull = Brotli.decompress(brOrig) == orig;
 	MemoryRange<u8> lowEnt = "AAABBBCCCAAABBBCCCAAABBBCCCAAABBBCCC".toBytes();
 	MemoryRange<u8> brLow = Brotli.compress(lowEnt);
-	bool brHuff = Brotli.decompress(brLow).equals(lowEnt) && brLow.length < lowEnt.length;
-	Console.print(f"brotli:{brEmpty && brFull && brHuff}");
+	bool brHuff = Brotli.decompress(brLow) == lowEnt && brLow.length < lowEnt.length;
+	bool gzBomb = false; try { Gzip.decompress(pGzip, 16); } catch (CompressionError e) { gzBomb = true; }
+	bool zlBomb = false; try { Zlib.decompress(pZlib, 16); } catch (CompressionError e) { zlBomb = true; }
+	bool brBomb = false; try { Brotli.decompress(brOrig, 16); } catch (CompressionError e) { brBomb = true; }
+	bool brHuffBomb = false; try { Brotli.decompress(brLow, 16); } catch (CompressionError e) { brHuffBomb = true; }
+	bool defNeg = false; try { Deflate.decompress(pStored, -1); } catch (InvalidArgumentError e) { defNeg = true; }
+	bool gzNeg = false; try { Gzip.decompress(pGzip, -5); } catch (InvalidArgumentError e) { gzNeg = true; }
+	bool zlNeg = false; try { Zlib.decompress(pZlib, -1); } catch (InvalidArgumentError e) { zlNeg = true; }
+	bool brNeg = false; try { Brotli.decompress(brOrig, -2); } catch (InvalidArgumentError e) { brNeg = true; }
+	Console.print(f"brotli:{brEmpty && brFull && brHuff && gzBomb && zlBomb && brBomb && brHuffBomb && defNeg && gzNeg && zlNeg && brNeg}");
 }
 """, args=[payload.hex(), raw_stored.hex(), raw_fixed.hex(), raw_dyn.hex(), py_zlib.hex(), py_gzip.hex(), py_zip.hex()])
 
@@ -641,109 +676,82 @@ void main() {
             self.assertEqual(zf.read("hello.txt"), b"Hello from btrc ZipWriter!")
             self.assertEqual(zf.read("blob.bin"), payload)
 
-    def test_commands_reactive_diamond_weak_cycle_and_aop(self):
+    def test_commands_and_reactive_diamond_weak_cycle(self):
         lines, _ = _run_prog("""
 import Library.Core.Data.JSON;
 import Library.Core.Commands.Commands;
 import Library.Core.Reactive.Reactive;
-import Library.Core.AOP.AOP;
 
-class DocState {
-	public i64 x = 0;
-	public i64 y = 0;
-	public DocState() {}
-}
-
-class WeakListener {
-	public Vector<i64> log;
-	public WeakListener(Vector<i64> log) { self.log = log; }
-}
+class DocState { public i64 x = 0; public i64 y = 0; public DocState() {} }
+class WeakListener { public Vector<i64> log; public WeakListener(Vector<i64> log) { self.log = log; } }
 
 void main() {
-	// Commands: MCP JSON, gesture coalescing, transactions (commit & rollback), undo/redo, journal
 	DocState doc = DocState();
 	CommandDispatcher disp = CommandDispatcher(64, 500);
 	disp.register(CommandSpec("moveX", "Move X", true, "dragX"), (JSONValue p) => {
-		i64 prev = doc.x;
-		i64 next = prev;
-		switch (p) {
-			case JSONValue.Object(f):
-				var v = f.get("x");
-				if (v != null) {
-					switch (v) { case JSONValue.Int(n): next = n; default: break; }
-				}
-			default: break;
-		}
+		i64 prev = doc.x; i64 next = prev;
+		Map<string, JSONValue>? f = JSON.asObject(p);
+		JSONValue? xv = f != null ? f["x"] : null;
+		if (xv != null) { next = JSON.asInt(xv) || prev; }
 		doc.x = next;
 		return CommandOutcome(JSONValue.Int(next), () => { doc.x = prev; }, () => { doc.x = next; });
 	});
 	disp.register(CommandSpec("moveY", "Move Y", true, ""), (JSONValue p) => {
-		i64 prev = doc.y;
-		i64 next = prev;
-		switch (p) {
-			case JSONValue.Object(f):
-				var v = f.get("y");
-				if (v != null) {
-					switch (v) { case JSONValue.Int(n): next = n; default: break; }
-				}
-			default: break;
-		}
+		i64 prev = doc.y; i64 next = prev;
+		Map<string, JSONValue>? f = JSON.asObject(p);
+		JSONValue? yv = f != null ? f["y"] : null;
+		if (yv != null) { next = JSON.asInt(yv) || prev; }
 		doc.y = next;
 		return CommandOutcome(JSONValue.Int(next), () => { doc.y = prev; }, () => { doc.y = next; });
 	});
-	// Coalesced drag gesture (3 calls within window -> 1 undo step)
-	disp.invokeJSON("{\\"method\\": \\"moveX\\", \\"params\\": {\\"x\\": 10}}", 100);
-	disp.invokeJSON("{\\"method\\": \\"moveX\\", \\"params\\": {\\"x\\": 25}}", 200);
-	disp.invokeJSON("{\\"method\\": \\"moveX\\", \\"params\\": {\\"x\\": 40}}", 300);
+	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 1, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"moveX\\", \\"arguments\\": {\\"x\\": 10}}}", 100);
+	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 2, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"moveX\\", \\"arguments\\": {\\"x\\": 25}}}", 200);
+	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 3, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"moveX\\", \\"arguments\\": {\\"x\\": 40}}}", 300);
 	bool coalOk = doc.x == 40 && disp.history.undoCount == 1;
-	// Atomic transaction commit (2 commands -> 1 compound undo step)
 	disp.history.beginTransaction("moveBoth");
-	disp.invokeJSON("{\\"method\\": \\"moveX\\", \\"params\\": {\\"x\\": 99}}", 2000);
-	disp.invokeJSON("{\\"method\\": \\"moveY\\", \\"params\\": {\\"y\\": 77}}", 2001);
+	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 4, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"moveX\\", \\"arguments\\": {\\"x\\": 99}}}", 2000);
+	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 5, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"moveY\\", \\"arguments\\": {\\"y\\": 77}}}", 2001);
 	disp.history.commitTransaction();
 	bool txCommitOk = doc.x == 99 && doc.y == 77 && disp.history.undoCount == 2;
-	// Rollback transaction
 	disp.history.beginTransaction("abortMe");
-	disp.invokeJSON("{\\"method\\": \\"moveY\\", \\"params\\": {\\"y\\": 500}}", 3000);
+	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 6, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"moveY\\", \\"arguments\\": {\\"y\\": 500}}}", 3000);
 	disp.history.rollbackTransaction();
 	bool txRollOk = doc.y == 77 && disp.history.undoCount == 2;
-	// MCP undo/redo + unknown method error envelope
-	string u1 = disp.invokeJSON("{\\"method\\": \\"history.undo\\"}", 4000);
-	bool afterUndo1 = doc.x == 40 && doc.y == 0 && u1.contains("\\"ok\\": true");
-	disp.invokeJSON("{\\"method\\": \\"history.undo\\"}", 4001);
+	string u1 = disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": \\"u1\\", \\"method\\": \\"history/undo\\"}", 4000);
+	bool afterUndo1 = doc.x == 40 && doc.y == 0 && u1.contains("\\"jsonrpc\\": \\"2.0\\"") && u1.contains("\\"id\\": \\"u1\\"") && u1.contains("\\"result\\": true");
+	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 8, \\"method\\": \\"history/undo\\"}", 4001);
 	bool afterUndo2 = doc.x == 0 && doc.y == 0;
-	disp.invokeJSON("{\\"method\\": \\"history.redo\\"}", 4002);
+	disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 9, \\"method\\": \\"history/redo\\"}", 4002);
 	bool afterRedo1 = doc.x == 40 && doc.y == 0;
-	string badCmd = disp.invokeJSON("{\\"method\\": \\"does.not.exist\\"}", 4003);
-	Console.print(f"cmd:{coalOk && txCommitOk && txRollOk && afterUndo1 && afterUndo2 && afterRedo1}:{badCmd.contains("\\"ok\\": false")}:{disp.journal.length > 0}");
+	string badCmd = disp.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 10, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"does.not.exist\\"}}", 4003);
+	Console.print(f"cmd:{coalOk && txCommitOk && txRollOk && afterUndo1 && afterUndo2 && afterRedo1}:{badCmd.contains("-32601")}:{disp.journal.length > 0}");
 
-	// Reactive: diamond glitch-freedom, batching, @weak auto-expiry, cycle detection
 	ReactiveGraph g = ReactiveGraph();
 	StateCell<i64> a = StateCell<i64>(g, 2);
 	ComputedCell<i64> b = ComputedCell<i64>(g, () => a.get() * 10);
 	ComputedCell<i64> c = ComputedCell<i64>(g, () => a.get() + 1);
 	ComputedCell<i64> d = ComputedCell<i64>(g, () => b.get() + c.get());
+	bool peekBefore = d.peek() == 23;
 	Vector<i64> dSeen = Vector<i64>();
 	Subscription subD = d.subscribe((v) => { dSeen.push(v); });
-	a.set(5); // b=50, c=6 -> d MUST fire ONCE with 56 (never glitch 53 or 26!)
-	g.batch(() => {
-		a.set(6);
-		a.set(10);
-	}); // batch coalesces -> d fires ONCE more with 111!
-	bool diamondOk = dSeen.length == 2 && dSeen[0] == 56 && dSeen[1] == 111;
-	subD.dispose();
+	try {
+		a.set(5);
+		g.batch(() => { a.set(6); a.set(10); });
+	} finally { subD.close(); }
+	bool diamondOk = peekBefore && dSeen.length == 2 && dSeen[0] == 56 && dSeen[1] == 111 && d.peek() == 111;
 
-	// @weak observer auto-expires once dropped
 	Vector<i64> weakLog = Vector<i64>();
-	{
-		WeakListener wl = WeakListener(weakLog);
-		a.subscribeWeak(wl, (o, v) => { o.log.push(v); });
-		a.set(12);
-	}
-	a.value = 13; // wl is dead -> weakLog must NOT receive 13!
+	Subscription? weakSub = null;
+	try {
+		{
+			WeakListener wl = WeakListener(weakLog);
+			weakSub = a.subscribeWeak(wl, (o, v) => { o.log.push(v); });
+			a.set(12);
+		}
+		a.value = 13;
+	} finally { if (weakSub != null) { weakSub.close(); } }
 	bool weakOk = weakLog.length == 1 && weakLog[0] == 12 && a.value == 13 && d.value == (13 * 10 + 13 + 1);
 
-	// Reactive cycle detection
 	ComputedCell<i64>? cycRef = null;
 	bool cycleCaught = false;
 	try {
@@ -753,31 +761,11 @@ void main() {
 		});
 		cycRef = cyc;
 		a.set(14);
-	} catch (StateError err) {
-		cycleCaught = true;
-	}
+	} catch (StateError err) { cycleCaught = true; }
 	Console.print(f"reactive:{diamondOk}:{weakOk}:{cycleCaught}");
-
-	// AOP: priority ordering, metadata propagation, short-circuit, removal
-	AspectChain chain = AspectChain();
-	chain.addAround("inner", (site, proceed) => {
-		site.setAttr("tag", "ok");
-		return "(" + proceed(site) + ")";
-	}, 5);
-	chain.addAround("outer", (site, proceed) => "[" + proceed(site) + ":" + site.attrOr("tag") + "]", 20);
-	string r1 = chain.invoke(CallSite("save", "doc"), (s) => s.operation + "=" + s.payload);
-	chain.addAround("blocker", (site, proceed) => "DENIED", 100);
-	string r2 = chain.invoke(CallSite("save", "doc"), (s) => "never");
-	bool removed = chain.remove("blocker");
-	string r3 = chain.invoke(CallSite("save", "doc"), (s) => s.payload);
-	Console.print(f"aop:{r1}:{r2}:{removed}:{r3}");
 }
 """)
-        self.assertEqual(lines, [
-            "cmd:true:true:true",
-            "reactive:true:true:true",
-            "aop:[(save=doc):ok]:DENIED:true:[(doc):ok]",
-        ])
+        self.assertEqual(lines, ["cmd:true:true:true", "reactive:true:true:true"])
 
     def test_audit_regressions_and_negative_cases(self):
         # Build malicious ZIPs (Zip-Slip ../../etc/passwd, absolute /etc/passwd, truncated CD, ZIP64 sentinel)
@@ -846,7 +834,7 @@ void main() {
         lines, _ = _run_prog("""
 import Library.Core.Bytes.{Bytes, BitStream, Bits};
 import Library.Core.Pools.BufferPool;
-import Library.Core.Compression.{Deflate, Zlib, Gzip, Zip, Brotli};
+import Library.Core.Compression.{Brotli, CompressionError, Deflate, Gzip, Zip, Zlib};
 import Library.Core.{Commands.Commands, Data.JSON, Data.TOML, Math.Int128, Reactive.Reactive};
 import Library.Core.Text.{Glob, Regex, UTF8};
 import Library.Core.Time.{DateTime, Duration};
@@ -866,10 +854,20 @@ void main() {
 		StateCell<i64> s = StateCell<i64>(g, 1);
 		ComputedCell<i64> c = ComputedCell<i64>(g, () => s.get() * 3);
 		Holder h = Holder();
-		s.subscribe((v) => { h.v = v; }); c.subscribe((v) => { h.v = v; });
-		s.subscribeWeak(h, (o, v) => { o.v = v; }); c.subscribeWeak(h, (o, v) => { o.v = v; });
+		Subscription? s1 = null; Subscription? s2 = null; Subscription? s3 = null; Subscription? s4 = null;
 		bool threw = false;
-		try { g.batch(() => { s.set(7); throw StateError("boom"); }); } catch (StateError e) { threw = true; }
+		try {
+			s1 = s.subscribe((v) => { h.v = v; });
+			s2 = c.subscribe((v) => { h.v = v; });
+			s3 = s.subscribeWeak(h, (o, v) => { o.v = v; });
+			s4 = c.subscribeWeak(h, (o, v) => { o.v = v; });
+			try { g.batch(() => { s.set(7); throw StateError("boom"); }); } catch (StateError e) { threw = true; }
+		} finally {
+			if (s1 != null) { s1.close(); }
+			if (s2 != null) { s2.close(); }
+			if (s3 != null) { s3.close(); }
+			if (s4 != null) { s4.close(); }
+		}
 		Console.print(f"react_batch:{threw && c.get() == 21 && h.v == 21}");
 	}
 	Console.print(f"react_cycles:{Runtime.collectCycles()}");
@@ -906,39 +904,36 @@ void main() {
 
 	Holder st = Holder();
 	CommandDispatcher d = CommandDispatcher(64, 5000);
-	d.register(CommandSpec("set", "Set", true, "drag", "{\\"required\\": [\\"v\\"]}"), (JSONValue p) => {
+	d.register(CommandSpec("set", "Set", true, "drag", JSON.parse("{\\"required\\": [\\"v\\"]}")), (JSONValue p) => {
 		i64 prev = st.v; i64 nxt = prev;
-		switch (p) {
-			case JSONValue.Object(f):
-				var vv = f.get("v");
-				if (vv != null) { switch (vv) { case JSONValue.Int(n): nxt = n; default: break; } }
-			default: break;
-		}
+		Map<string, JSONValue>? f = JSON.asObject(p);
+		JSONValue? vv = f != null ? f["v"] : null;
+		if (vv != null) { nxt = JSON.asInt(vv) || prev; }
 		st.v = nxt;
 		return CommandOutcome(JSONValue.Int(nxt), () => { st.v = prev; }, () => { st.v = nxt; });
 	});
-	d.invokeJSON("{\\"method\\": \\"set\\", \\"params\\": {\\"v\\": 0}}", 5); // pre-gesture
+	d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 1, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": {\\"v\\": 0}}}", 5); // pre-gesture
 	d.history.beginGesture("drag"); // MUST seal pre-gesture top record!
-	d.invokeJSON("{\\"method\\": \\"set\\", \\"params\\": {\\"v\\": 1}}", 10);
-	d.invokeJSON("{\\"method\\": \\"set\\", \\"params\\": {\\"v\\": 2}}", 20);
+	d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 2, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": {\\"v\\": 1}}}", 10);
+	d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 3, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": {\\"v\\": 2}}}", 20);
 	d.history.endGesture();
-	d.invokeJSON("{\\"method\\": \\"set\\", \\"params\\": {\\"v\\": 3}}", 25); // sealed -> MUST NOT merge!
+	d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 4, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": {\\"v\\": 3}}}", 25); // sealed -> MUST NOT merge!
 	bool sealOk = d.history.undoCount == 3;
 	d.undo(); bool redoAvail = d.history.canRedo;
-	d.invokeJSON("{\\"method\\": \\"set\\", \\"params\\": {\\"v\\": 4}}", 30);
+	d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 5, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": {\\"v\\": 4}}}", 30);
 	bool redoCleared = !d.history.canRedo;
-	string badParams = d.invokeJSON("{\\"method\\": \\"set\\", \\"params\\": 123}", 40);
-	string missReq = d.invokeJSON("{\\"method\\": \\"set\\", \\"params\\": {}}", 41);
+	string badParams = d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 6, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": 123}}", 40);
+	string missReq = d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 7, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": {}}}", 41);
 	bool txUndoErr = false; bool txRedoErr = false; bool txThrew = false;
 	try {
 		d.history.transaction("auto", () => {
-			d.invokeJSON("{\\"method\\": \\"set\\", \\"params\\": {\\"v\\": 99}}", 50);
+			d.handleMcpJSON("{\\"jsonrpc\\": \\"2.0\\", \\"id\\": 8, \\"method\\": \\"tools/call\\", \\"params\\": {\\"name\\": \\"set\\", \\"arguments\\": {\\"v\\": 99}}}", 50);
 			try { d.history.undo(); } catch (StateError e) { txUndoErr = true; }
 			try { d.history.redo(); } catch (StateError e) { txRedoErr = true; }
 			throw StateError("fail");
 		});
 	} catch (StateError e) { txThrew = true; }
-	Console.print(f"cmd_strict:{sealOk && redoAvail && redoCleared && txThrew && txUndoErr && txRedoErr && st.v == 4 && badParams.contains("\\"ok\\": false") && missReq.contains("\\"ok\\": false")}");
+	Console.print(f"cmd_strict:{sealOk && redoAvail && redoCleared && txThrew && txUndoErr && txRedoErr && st.v == 4 && badParams.contains("-32602") && missReq.contains("-32602")}");
 
 	bool jsonEmptyDepth = false; try { JSON.parse("[[[]]]", 2); } catch (FormatError e) { jsonEmptyDepth = true; }
 	JSON.parse("[[]]", 2);

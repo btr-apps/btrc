@@ -172,7 +172,7 @@ public class IPv6Addr implements IFormattable {
 			return "0";
 		}
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(2);
-		CodecOps.write_u16_be(raw, 0, val);
+		CodecOps.writeU16BE(raw, 0, val);
 		string full = Bytes.hexEncode(raw);
 		i64 start = 0;
 		while (start < full.length - 1 && full.byteAt(start) == '0') {

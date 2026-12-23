@@ -4,7 +4,9 @@ import Library.Core.Bytes.BitStream;
 import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Compression.BrotliTables;
+import Library.Core.Compression.CompressionError;
 import Library.Core.Error;
+import Library.Core.Math;
 import Library.Core.MemoryRange;
 import Library.Core.Vector;
 
@@ -298,14 +300,21 @@ public class Brotli {
 		return (insLen, cpyLen);
 	}
 
-	/// Decompresses an RFC 7932 Brotli stream (uncompressed, metadata, and prefix-coded compressed meta-blocks).
-	public static MemoryRange<u8> decompress(MemoryRange<u8> input) {
+	/// Decompresses an RFC 7932 Brotli stream with an optional `maxOutputBytes` cap (`null` means uncapped).
+	public static MemoryRange<u8> decompress(MemoryRange<u8> input, i64? maxOutputBytes = null) {
+		if (maxOutputBytes != null && maxOutputBytes < 0) {
+			throw InvalidArgumentError("maxOutputBytes must be non-negative");
+		}
 		if (input.length == 0) {
 			throw CompressionError("empty Brotli stream");
 		}
 		BitReader br = BitReader(input);
 		Brotli.decodeWindowBits(br);
-		ByteBuffer out = ByteBuffer(input.length * 2 + 16);
+		i64 initCap = Math.min(Math.satAdd(Math.satMul(input.length, 2), 16), 65536);
+		if (maxOutputBytes != null) {
+			initCap = Math.min(initCap, maxOutputBytes);
+		}
+		ByteBuffer out = ByteBuffer(initCap);
 		bool isLast = false;
 		while (!isLast) {
 			isLast = br.readBitsLSB(1) != 0;
@@ -328,6 +337,9 @@ public class Brotli {
 			}
 			i64 mnibbles = mnibblesCode + 4;
 			i64 mlen = i64(br.readBitsLSB(mnibbles * 4)) + 1;
+			if (maxOutputBytes != null && mlen > maxOutputBytes - out.length) {
+				throw CompressionError("Brotli output exceeds maximum allowed size");
+			}
 			bool isUncompressed = false;
 			if (!isLast) {
 				isUncompressed = br.readBitsLSB(1) != 0;
@@ -363,7 +375,7 @@ public class Brotli {
 				i64 cmd = cmdTree.decode(br);
 				var (insLen, cpyLen) = Brotli.decodeInsertCopy(br, cmd);
 				for (i64 k = 0; k < insLen && written < mlen; k += 1) {
-					out.pushU8(u8(litTree.decode(br)));
+					out.writeU8(u8(litTree.decode(br)));
 					written += 1;
 				}
 				if (written >= mlen) {
@@ -394,7 +406,7 @@ public class Brotli {
 					throw CompressionError("Brotli backreference distance out of bounds");
 				}
 				for (i64 k = 0; k < cpyLen && written < mlen; k += 1) {
-					out.pushU8(out[out.length - dist]);
+					out.writeU8(out[out.length - dist]);
 					written += 1;
 				}
 			}

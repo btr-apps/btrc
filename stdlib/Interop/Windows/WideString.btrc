@@ -1,127 +1,15 @@
-//! Pure-btrc UTF-8 <-> UTF-16LE codec for Win32 `LPCWSTR` (`wide_text`) APIs.
+//! Pure-btrc UTF-8 <-> UTF-16LE codec for Win32 `LPCWSTR` (`wide_text`) APIs, backed by `Library.Core.Text.UTF8`.
+
+import Library.Core.Text.UTF8;
 
 /// Encodes a UTF-8 `string` into a NUL-terminated UTF-16LE `MemoryRange<u16>`.
 /// Ill-formed UTF-8 byte subsequences are replaced per Unicode maximal-subpart U+FFFD rules.
 public MemoryRange<u16> utf8ToWideNullTerminated(string text) {
-	Vector<u16> units = Vector<u16>(text.length + 1);
-	i64 i = 0;
-	i64 n = text.length;
-	while (i < n) {
-		u32 b0 = u32(text.byteAt(i));
-		if (b0 < 0x80) {
-			units.push(u16(b0));
-			i += 1;
-			continue;
-		}
-		if (b0 >= 0xC2 && b0 <= 0xDF) {
-			if (i + 1 < n) {
-				u32 b1 = u32(text.byteAt(i + 1));
-				if ((b1 & 0xC0) == 0x80) {
-					units.push(u16(((b0 & 0x1F) << 6) | (b1 & 0x3F)));
-					i += 2;
-					continue;
-				}
-			}
-			units.push(u16(0xFFFD));
-			i += 1;
-			continue;
-		}
-		if (b0 >= 0xE0 && b0 <= 0xEF) {
-			u32 lo1 = (b0 == 0xE0) ? 0xA0 : 0x80;
-			u32 hi1 = (b0 == 0xED) ? 0x9F : 0xBF;
-			if (i + 1 < n) {
-				u32 b1 = u32(text.byteAt(i + 1));
-				if (b1 >= lo1 && b1 <= hi1) {
-					if (i + 2 < n) {
-						u32 b2 = u32(text.byteAt(i + 2));
-						if ((b2 & 0xC0) == 0x80) {
-							units.push(u16(((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)));
-							i += 3;
-							continue;
-						}
-					}
-					units.push(u16(0xFFFD));
-					i += 2;
-					continue;
-				}
-			}
-			units.push(u16(0xFFFD));
-			i += 1;
-			continue;
-		}
-		if (b0 >= 0xF0 && b0 <= 0xF4) {
-			u32 lo1 = (b0 == 0xF0) ? 0x90 : 0x80;
-			u32 hi1 = (b0 == 0xF4) ? 0x8F : 0xBF;
-			if (i + 1 < n) {
-				u32 b1 = u32(text.byteAt(i + 1));
-				if (b1 >= lo1 && b1 <= hi1) {
-					if (i + 2 < n) {
-						u32 b2 = u32(text.byteAt(i + 2));
-						if ((b2 & 0xC0) == 0x80) {
-							if (i + 3 < n) {
-								u32 b3 = u32(text.byteAt(i + 3));
-								if ((b3 & 0xC0) == 0x80) {
-									u32 cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F);
-									u32 adj = cp - 0x10000;
-									units.push(u16(0xD800 + (adj >> 10)));
-									units.push(u16(0xDC00 + (adj & 0x03FF)));
-									i += 4;
-									continue;
-								}
-							}
-							units.push(u16(0xFFFD));
-							i += 3;
-							continue;
-						}
-					}
-					units.push(u16(0xFFFD));
-					i += 2;
-					continue;
-				}
-			}
-			units.push(u16(0xFFFD));
-			i += 1;
-			continue;
-		}
-		units.push(u16(0xFFFD));
-		i += 1;
-	}
-	units.push(u16(0));
-	return units.memoryRange();
+	return UTF8.encodeUTF16UnitsNullTerminated(text);
 }
 
 /// Decodes a UTF-16LE `MemoryRange<u16>` (stopping at the first NUL unit if present) to UTF-8.
 /// Unpaired surrogates are replaced with U+FFFD.
 public string wideToUtf8(MemoryRange<u16> wide) {
-	StringBuilder sb = StringBuilder(wide.length);
-	i64 i = 0;
-	i64 n = wide.length;
-	while (i < n) {
-		u32 u = u32(wide[i]);
-		if (u == 0) {
-			break;
-		}
-		if (u >= 0xD800 && u <= 0xDBFF) {
-			if (i + 1 < n) {
-				u32 lo = u32(wide[i + 1]);
-				if (lo >= 0xDC00 && lo <= 0xDFFF) {
-					u32 cp = 0x10000 + (((u - 0xD800) << 10) | (lo - 0xDC00));
-					sb.appendChar(i32(cp));
-					i += 2;
-					continue;
-				}
-			}
-			sb.appendChar(0xFFFD);
-			i += 1;
-			continue;
-		}
-		if (u >= 0xDC00 && u <= 0xDFFF) {
-			sb.appendChar(0xFFFD);
-			i += 1;
-			continue;
-		}
-		sb.appendChar(i32(u));
-		i += 1;
-	}
-	return sb.toString();
+	return UTF8.decodeUTF16UnitsNullTerminated(wide);
 }

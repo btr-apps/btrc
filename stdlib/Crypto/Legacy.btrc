@@ -3,10 +3,11 @@
 //! DO NOT use `SHA1` or `MD5` for signatures, password hashing, integrity checks against
 //! adversaries, or new protocols. Use `SHA256`, `SHA512`, or `BLAKE2b` instead.
 
-import Library.Core.Bytes.{Bits, CodecOps, Tables};
+import Library.Core.Bytes.{Bits, CodecOps};
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 import Library.Crypto.Hex;
+import Library.Crypto.MD5Table;
 
 /// Legacy FIPS 180-4 SHA-1 digest (20 bytes). NON-CRYPTOGRAPHIC: collision attacks are practical.
 public class SHA1 implements IDigest {
@@ -66,7 +67,7 @@ public class SHA1 implements IDigest {
 	private void compress(MemoryRange<u8> src, i64 offset) {
 		MemoryRange<u32> w = self.w;
 		for (i64 i = 0; i < 16; i += 1) {
-			w[i] = CodecOps.read_u32_be(src, offset + i * 4);
+			w[i] = CodecOps.readU32BE(src, offset + i * 4);
 		}
 		for (i64 i = 16; i < 80; i += 1) {
 			w[i] = Bits.rotl32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
@@ -137,11 +138,11 @@ public class SHA1 implements IDigest {
 			self.blockLen = 0;
 		}
 		self.block.fillRange(0, self.blockLen, 56 - self.blockLen);
-		CodecOps.write_u64_be(self.block, 56, totalBits);
+		CodecOps.writeU64BE(self.block, 56, totalBits);
 		self.compress(self.block, 0);
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(20);
 		for (i64 i = 0; i < 5; i += 1) {
-			CodecOps.write_u32_be(out, i * 4, self.state[i]);
+			CodecOps.writeU32BE(out, i * 4, self.state[i]);
 		}
 		self.reset();
 		return out;
@@ -216,7 +217,7 @@ public class MD5 implements IDigest {
 	private void compress(MemoryRange<u8> src, i64 offset) {
 		MemoryRange<u32> m = self.m;
 		for (i64 i = 0; i < 16; i += 1) {
-			m[i] = CodecOps.read_u32_le(src, offset + i * 4);
+			m[i] = CodecOps.readU32LE(src, offset + i * 4);
 		}
 		u32 a = self.state[0];
 		u32 b = self.state[1];
@@ -281,11 +282,11 @@ public class MD5 implements IDigest {
 			self.blockLen = 0;
 		}
 		self.block.fillRange(0, self.blockLen, 56 - self.blockLen);
-		CodecOps.write_u64_le(self.block, 56, totalBits);
+		CodecOps.writeU64LE(self.block, 56, totalBits);
 		self.compress(self.block, 0);
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(16);
 		for (i64 i = 0; i < 4; i += 1) {
-			CodecOps.write_u32_le(out, i * 4, self.state[i]);
+			CodecOps.writeU32LE(out, i * 4, self.state[i]);
 		}
 		self.reset();
 		return out;

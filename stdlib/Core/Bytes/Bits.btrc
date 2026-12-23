@@ -1,7 +1,6 @@
-//! Bits: branchless Hacker's Delight bit manipulation utilities backed by `Bytes.Tables`.
+//! Bits: branchless Hacker's Delight bit manipulation utilities backed by `Bytes.BitsTables`.
 
-import Library.Core.Bytes.Tables;
-import Library.Core.Math;
+import Library.Core.Bytes.BitsTables;
 
 /// Branchless bit-level operations (`clz`, `ctz`, `popcount`, rotations, swaps, power-of-two helpers).
 public class Bits {
@@ -89,11 +88,6 @@ public class Bits {
 	/// Whether `x` is an exact power of two (`x > 0 && (x & (x - 1)) == 0`).
 	@inline @realtime public static bool isPow2(u64 x) {
 		return x != 0 && (x & (x - 1)) == 0;
-	}
-
-	/// Smallest power of two `>= x` (`1` when `x <= 1`; wraps to `0` on overflow past `2^63`).
-	@inline @realtime public static u64 nextPow2(u64 x) {
-		return Math.nextPow2(x);
 	}
 
 	/// Reverses the byte order of a 16-bit unsigned integer.

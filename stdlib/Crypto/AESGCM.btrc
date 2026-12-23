@@ -26,7 +26,7 @@ public class AESGCMKey {
 		i64 totalWords = 4 * (nr + 1);
 		MemoryRange<u32> w = MemoryRange.allocate<u32>(totalWords);
 		for (i64 i = 0; i < nk; i += 1) {
-			w[i] = CodecOps.read_u32_be(key, i * 4);
+			w[i] = CodecOps.readU32BE(key, i * 4);
 		}
 		u8 rcon = 0x01;
 		for (i64 i = nk; i < totalWords; i += 1) {
@@ -45,8 +45,8 @@ public class AESGCMKey {
 		self.roundKeys = w;
 		self.wipeFence = Atomic<u64>(0);
 		self.rounds = nr;
-		self.hHi = CodecOps.read_u64_be(hBlock, 0);
-		self.hLo = CodecOps.read_u64_be(hBlock, 8);
+		self.hHi = CodecOps.readU64BE(hBlock, 0);
+		self.hLo = CodecOps.readU64BE(hBlock, 8);
 		ConstantTime.wipeWithFence(hBlock, self.wipeFence);
 	}
 
@@ -228,8 +228,8 @@ public class AESGCM {
 		u64 curLo = yLo;
 		i64 pos = 0;
 		while (data.length - pos >= 16) {
-			curHi = curHi ^ CodecOps.read_u64_be(data, pos);
-			curLo = curLo ^ CodecOps.read_u64_be(data, pos + 8);
+			curHi = curHi ^ CodecOps.readU64BE(data, pos);
+			curLo = curLo ^ CodecOps.readU64BE(data, pos + 8);
 			var (nh, nl) = AESGCM.gf128Mul(curHi, curLo, hHi, hLo);
 			curHi = nh;
 			curLo = nl;
@@ -238,8 +238,8 @@ public class AESGCM {
 		if (pos < data.length) {
 			MemoryRange<u8> tail = MemoryRange.allocate<u8>(16);
 			tail.copyRange(0, data, pos, data.length - pos);
-			curHi = curHi ^ CodecOps.read_u64_be(tail, 0);
-			curLo = curLo ^ CodecOps.read_u64_be(tail, 8);
+			curHi = curHi ^ CodecOps.readU64BE(tail, 0);
+			curLo = curLo ^ CodecOps.readU64BE(tail, 8);
 			var (nh, nl) = AESGCM.gf128Mul(curHi, curLo, hHi, hLo);
 			curHi = nh;
 			curLo = nl;
@@ -261,14 +261,14 @@ public class AESGCM {
 		var (ghHi, ghLo) = AESGCM.ghashUpdate(0, 0, key.hHi, key.hLo, nonce);
 		u64 nBits = u64(nonce.length) << 3;
 		var (fHi, fLo) = AESGCM.gf128Mul(ghHi, ghLo ^ nBits, key.hHi, key.hLo);
-		CodecOps.write_u64_be(j0, 0, fHi);
-		CodecOps.write_u64_be(j0, 8, fLo);
+		CodecOps.writeU64BE(j0, 0, fHi);
+		CodecOps.writeU64BE(j0, 8, fLo);
 		return j0;
 	}
 
 	private static void inc32(MemoryRange<u8> counter) {
-		u32 v = CodecOps.read_u32_be(counter, 12) + 1;
-		CodecOps.write_u32_be(counter, 12, v);
+		u32 v = CodecOps.readU32BE(counter, 12) + 1;
+		CodecOps.writeU32BE(counter, 12, v);
 	}
 
 	private static void gctr(AESGCMKey key, MemoryRange<u8> icb, MemoryRange<u8> input, MemoryRange<u8> output) {
@@ -297,8 +297,8 @@ public class AESGCM {
 		var (sHi, sLo) = AESGCM.gf128Mul(y2Hi ^ aadBits, y2Lo ^ ctBits, key.hHi, key.hLo);
 		MemoryRange<u8> sBlock = MemoryRange.allocate<u8>(16);
 		MemoryRange<u8> eJ0 = MemoryRange.allocate<u8>(16);
-		CodecOps.write_u64_be(sBlock, 0, sHi);
-		CodecOps.write_u64_be(sBlock, 8, sLo);
+		CodecOps.writeU64BE(sBlock, 0, sHi);
+		CodecOps.writeU64BE(sBlock, 8, sLo);
 		key.encryptBlock(j0, eJ0);
 		for (i64 i = 0; i < 16; i += 1) {
 			tagOut[i] = sBlock[i] ^ eJ0[i];

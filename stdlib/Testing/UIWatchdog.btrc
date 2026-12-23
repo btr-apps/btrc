@@ -1,7 +1,6 @@
 //! UIWatchdog: 5ms background thread stall detector with atomic heartbeat, preallocated zero-alloc stall ring, symbolication via `BinarySymbols`, and clean `@closes` join.
 
-import Library.Core.Bytes.Ascii;
-import Library.Core.Bytes.Tables;
+import Library.Core.Bytes.Hex;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.System.Symbols;
@@ -15,12 +14,7 @@ public const i64 WATCHDOG_POLL_INTERVAL_MS = 5;
 public const i64 WATCHDOG_EVENT_RING_CAPACITY = 256;
 
 @inline @realtime @send i64 satAddWatchdog(i64 a, i64 b) {
-	i64 ca = Math.max(0, a);
-	i64 cb = Math.max(0, b);
-	if (cb > I64_MAX - ca) {
-		return I64_MAX;
-	}
-	return ca + cb;
+	return Math.satAdd(Math.max(0, a), Math.max(0, b));
 }
 
 @inline @realtime @send u64 satAddU64(u64 a, u64 b, u64 cap) {
@@ -128,11 +122,10 @@ public class SymbolResolver {
 		if (val == 0) {
 			return "0";
 		}
-		string digits = hexLowerAlphabet();
 		Vector<u8> rev = Vector<u8>(16);
 		u64 v = val;
 		while (v > 0) {
-			rev.push(digits.byteAt(i64(v & 15)));
+			rev.push(Hex.encodeNibbleLower(u8(v & 15)));
 			v = v >> 4;
 		}
 		StringBuilder sb = StringBuilder(rev.length);

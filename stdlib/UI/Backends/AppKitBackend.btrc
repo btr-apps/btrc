@@ -537,7 +537,7 @@ public class AppKitBackend implements IUiBackend {
 			} catch (IError ignored) {}
 		}
 		try {
-			Vector<AppKitConstraints> allC = self.constraints.valuesList();
+			Vector<AppKitConstraints> allC = self.constraints.values();
 			for c in allC {
 				c.deactivate();
 			}

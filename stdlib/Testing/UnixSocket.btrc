@@ -278,7 +278,7 @@ public class UnixStream {
 			throw InvalidArgumentError("UnixStream frame payload exceeds u32 length prefix");
 		}
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(payload.length + 4);
-		CodecOps.write_u32_be(out, 0, u32(payload.length));
+		CodecOps.writeU32BE(out, 0, u32(payload.length));
 		if (payload.length > 0) {
 			UnixStream.copyBytes(out, 4, payload, 0, payload.length);
 		}
@@ -329,7 +329,7 @@ public class UnixStream {
 			}
 			throw FormatError("UnixStream truncated frame header at EOF");
 		}
-		i64 payloadLen = i64(CodecOps.read_u32_be(self.rxData, self.rxPos));
+		i64 payloadLen = i64(CodecOps.readU32BE(self.rxData, self.rxPos));
 		if (payloadLen > maxBytes) {
 			throw FormatError("UnixStream frame exceeds maxBytes");
 		}
@@ -362,7 +362,7 @@ public class UnixStream {
 			}
 			throw FormatError("UnixStream truncated frame header at EOF");
 		}
-		i64 payloadLen = i64(CodecOps.read_u32_be(self.rxData, self.rxPos));
+		i64 payloadLen = i64(CodecOps.readU32BE(self.rxData, self.rxPos));
 		if (payloadLen > maxBytes) {
 			throw FormatError(f"UnixStream frame length {payloadLen} exceeds maxBytes {maxBytes}");
 		}

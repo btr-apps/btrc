@@ -2,6 +2,7 @@
 //! diamond glitch-free propagation, and cycle detection.
 
 import Library.Core.Error;
+import Library.Core.IError;
 import Library.Core.Map;
 import Library.Core.Set;
 import Library.Core.Vector;
@@ -81,14 +82,16 @@ public class Subscription {
 	public bool isActive { get => self.active && self.graph != null; }
 
 	/// Unsubscribes the listener immediately. Safe to call multiple times.
-	public void dispose() {
+	@closes @noThrow public void close() {
 		if (!self.active) {
 			return;
 		}
 		self.active = false;
 		ReactiveGraph? g = self.graph;
 		if (g != null) {
-			g.unsubscribe(self.nodeId, self.subId);
+			try {
+				g.unsubscribe(self.nodeId, self.subId);
+			} catch (IError ignored) {}
 		}
 		self.graph = null;
 	}
@@ -172,10 +175,7 @@ public class ReactiveGraph {
 		}
 		// Detach old dependency links before re-tracking fresh reads.
 		for oldDepId in node.deps {
-			ReactiveNode? oldDep = self.nodes[oldDepId];
-			if (oldDep != null) {
-				oldDep.removeDependent(nodeId);
-			}
+			self.nodes[oldDepId]?.removeDependent(nodeId);
 		}
 		node.deps.clear();
 		node.depth = 1;
@@ -197,8 +197,7 @@ public class ReactiveGraph {
 	}
 
 	bool isNodeDirty(i64 nodeId) {
-		ReactiveNode? node = self.nodes[nodeId];
-		return node != null && node.dirty;
+		return self.nodes[nodeId].dirty == true;
 	}
 
 	void markChanged(i64 sourceId) {
@@ -222,10 +221,7 @@ public class ReactiveGraph {
 	}
 
 	void unsubscribe(i64 nodeId, i64 subId) {
-		ReactiveNode? node = self.nodes[nodeId];
-		if (node != null) {
-			node.removeListener(subId);
-		}
+		self.nodes[nodeId]?.removeListener(subId);
 	}
 
 	private void flush() {
@@ -388,10 +384,7 @@ public class ComputedCell<T> {
 		self.nodeId = graph.registerNode(null);
 		WeakHolder<ComputedCell<T>> weakSelf = WeakHolder<ComputedCell<T>>(self);
 		graph.setRecompute(self.nodeId, () => {
-			ComputedCell<T>? cell = weakSelf.target;
-			if (cell != null) {
-				cell.recompute();
-			}
+			weakSelf.target?.recompute();
 		});
 		self.recompute();
 	}
@@ -405,6 +398,18 @@ public class ComputedCell<T> {
 			self.recompute();
 		}
 		self.graph.recordRead(self.nodeId);
+		T? v = self.cached;
+		if (v == null) {
+			throw StateError("computed cell has no value");
+		}
+		return v;
+	}
+
+	/// Returns the up-to-date computed value without recording a reactive dependency.
+	public T peek() {
+		if (!self.initialized || self.graph.isNodeDirty(self.nodeId)) {
+			self.recompute();
+		}
 		T? v = self.cached;
 		if (v == null) {
 			throw StateError("computed cell has no value");

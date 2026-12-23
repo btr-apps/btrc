@@ -1,7 +1,7 @@
 //! PngCodec: pure-btrc PNG encoder and decoder with all 5 scanline filters, CRC-32/Adler-32 checks, and zip-bomb bounds.
 
 import Library.Core.Bytes.{Ascii, Bytes, CRC32, CodecOps};
-import Library.Core.Compression.{Adler32, Deflate, Zlib};
+import Library.Core.Compression.{Adler32, CompressionError, Deflate, Zlib};
 import Library.Media.{ColorTables, Image, ImageHeaders, PixelTables};
 
 /// Default upper limit on decompressed PNG image bytes (`64` MiB) to block zip-bombs.
@@ -257,7 +257,7 @@ public class PngCodec {
 		if (trailerOff > zbytes.length - 4) {
 			throw FormatError("PNG: truncated Zlib Adler-32 trailer");
 		}
-		u32 expected = CodecOps.read_u32_be(zbytes, trailerOff);
+		u32 expected = CodecOps.readU32BE(zbytes, trailerOff);
 		u32 actual = Adler32.compute(plain);
 		if (actual != expected) {
 			throw FormatError("PNG: Zlib Adler-32 checksum mismatch");
@@ -294,7 +294,7 @@ public class PngCodec {
 			i64 crcOff = dataOff + clen;
 			CRC32 crc = CRC32(false);
 			crc.update(bytes.slice(pos + 4, 4 + clen));
-			u32 expectedCrc = CodecOps.read_u32_be(bytes, crcOff);
+			u32 expectedCrc = CodecOps.readU32BE(bytes, crcOff);
 			if (crc.finish() != expectedCrc) {
 				throw FormatError("PNG: chunk CRC-32 mismatch");
 			}

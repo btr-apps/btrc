@@ -619,8 +619,8 @@ void main() {
 	Console.print(ok2432);
 
 	MemoryRange<u8> badMagic = MemoryRange.allocate<u8>(wav16.length); badMagic.copyFrom(wav16); badMagic[0] = u8(0x58);
-	MemoryRange<u8> hugeChunk = MemoryRange.allocate<u8>(wav16.length); hugeChunk.copyFrom(wav16); CodecOps.write_u32_le(hugeChunk, 40, u32(0x7FFFFFFF));
-	MemoryRange<u8> badCh = MemoryRange.allocate<u8>(wav16.length); badCh.copyFrom(wav16); CodecOps.write_u16_le(badCh, 22, u16(0));
+	MemoryRange<u8> hugeChunk = MemoryRange.allocate<u8>(wav16.length); hugeChunk.copyFrom(wav16); CodecOps.writeU32LE(hugeChunk, 40, u32(0x7FFFFFFF));
+	MemoryRange<u8> badCh = MemoryRange.allocate<u8>(wav16.length); badCh.copyFrom(wav16); CodecOps.writeU16LE(badCh, 22, u16(0));
 	Console.print(expectWavFail(badMagic) && expectWavFail(wav16.slice(0, 20)) && expectWavFail(hugeChunk) && expectWavFail(badCh));
 
 	// 2. FLAC 16-bit & 24-bit round-trip + BLOCKER 1 (160 frames linear O(N) encode & 2-byte UTF-8 frame numbers).
@@ -645,12 +645,12 @@ void main() {
 
 	// Patch STREAMINFO streamPacked (offset 18..25) to declare 1,000,000,000 samples (BLOCKER 2 DoS).
 	MemoryRange<u8> dosBuf = MemoryRange.allocate<u8>(flac24Bytes.length); dosBuf.copyFrom(flac24Bytes);
-	u64 origPacked = CodecOps.read_u64_be(dosBuf, 18);
-	CodecOps.write_u64_be(dosBuf, 18, (origPacked & ~u64(0xFFFFFFFFF)) | u64(1000000000));
+	u64 origPacked = CodecOps.readU64BE(dosBuf, 18);
+	CodecOps.writeU64BE(dosBuf, 18, (origPacked & ~u64(0xFFFFFFFFF)) | u64(1000000000));
 
 	// Patch STREAMINFO sampleRate = 700000 (> 655350) -> must throw FormatError (MAJOR 13).
 	MemoryRange<u8> badSr = MemoryRange.allocate<u8>(flac24Bytes.length); badSr.copyFrom(flac24Bytes);
-	CodecOps.write_u64_be(badSr, 18, (origPacked & ~(u64(0xFFFFF) << 44)) | (u64(700000) << 44));
+	CodecOps.writeU64BE(badSr, 18, (origPacked & ~(u64(0xFFFFF) << 44)) | (u64(700000) << 44));
 
 	// Patch frame header reserved sync bit (offset 43: 0xF8 -> 0xFA), srCode (offset 44), ssCode/reserved (offset 45), CRC tamper.
 	MemoryRange<u8> badSync = MemoryRange.allocate<u8>(flac24Bytes.length); badSync.copyFrom(flac24Bytes); badSync[43] = u8(0xFA);
@@ -736,9 +736,9 @@ void main() {
 	ByteBuffer rs = ByteBuffer(64);
 	rs.writeU32BE(0x4D546864); rs.writeU32BE(6); rs.writeU16BE(0); rs.writeU16BE(1); rs.writeU16BE(480);
 	rs.writeU32BE(0x4D54726B); rs.writeU32BE(11);
-	rs.pushU8(0x00); rs.pushU8(0x90); rs.pushU8(60); rs.pushU8(100);
-	rs.pushU8(16); rs.pushU8(64); rs.pushU8(80);
-	rs.pushU8(0x00); rs.pushU8(0xFF); rs.pushU8(0x2F); rs.pushU8(0x00);
+	rs.writeU8(0x00); rs.writeU8(0x90); rs.writeU8(60); rs.writeU8(100);
+	rs.writeU8(16); rs.writeU8(64); rs.writeU8(80);
+	rs.writeU8(0x00); rs.writeU8(0xFF); rs.writeU8(0x2F); rs.writeU8(0x00);
 	MidiEvent rs1 = MidiFile.decode(rs.toMemoryRange()).tracks[0].events[1];
 
 	ByteBuffer badFmt0 = ByteBuffer(32);
@@ -748,8 +748,8 @@ void main() {
 	ByteBuffer badData = ByteBuffer(64);
 	badData.writeU32BE(0x4D546864); badData.writeU32BE(6); badData.writeU16BE(0); badData.writeU16BE(1); badData.writeU16BE(480);
 	badData.writeU32BE(0x4D54726B); badData.writeU32BE(8);
-	badData.pushU8(0x00); badData.pushU8(0x90); badData.pushU8(0x90); badData.pushU8(100);
-	badData.pushU8(0x00); badData.pushU8(0xFF); badData.pushU8(0x2F); badData.pushU8(0x00);
+	badData.writeU8(0x00); badData.writeU8(0x90); badData.writeU8(0x90); badData.writeU8(100);
+	badData.writeU8(0x00); badData.writeU8(0xFF); badData.writeU8(0x2F); badData.writeU8(0x00);
 	bool rejData = false; try { MidiFile.decode(badData.toMemoryRange()); } catch (FormatError e) { rejData = true; }
 	Console.print(rs1.tick == 16 && rs1.kind == MidiStatus.NoteOn && rs1.data1 == u8(64) && rs1.data2 == u8(80) && rejFmt0 && rejData);
 
