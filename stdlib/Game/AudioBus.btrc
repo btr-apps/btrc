@@ -1,0 +1,586 @@
+//! AudioBus: hierarchical game audio bus mixer (`Master` <- `Music`, `Sfx`, `Voice`, `Ui`)
+//! built over `Library.Audio.DSP.SignalGraph` and `Library.Audio.Transport` with per-bus dB gain,
+//! mute/solo routing, sidechain ducking, 2D/3D spatial attenuation/panning, and `@dsp`-safe mixing.
+//! ```btrc ignore
+//! import Library.Game.AudioBus;
+//! import Library.Game.GameTables;
+//!
+//! void main() {
+//! 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
+//! 	mixer.setBusGainDb(AudioBusId.Sfx, -6.0);
+//! 	Console.print(mixer.effectiveBusGain(AudioBusId.Sfx) < 0.6); // => true
+//! }
+//! ```
+
+import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.SignalGraph;
+import Library.Audio.Transport;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+import Library.Game.GameTables;
+import Library.Game.Math3D;
+
+const f32 MIN_GAIN_DB = -96.0;
+const f32 MAX_GAIN_DB = 24.0;
+const f64 AUDIO_EPSILON = 1.0e-7;
+
+/// Distance rolloff curve for 2D/3D spatial audio attenuation.
+public enum AttenuationModel : u8 { InverseDistance = 0, Linear = 1, Exponential = 2 }
+
+/// Converts decibels to linear amplitude (`<= -96 dB` -> `0.0`, clamps `[-96, +24]`, `@inline @dsp`).
+@inline @dsp public f32 dbToLinear(f32 db) {
+	if (!Math.isFinite(f64(db)) || db <= MIN_GAIN_DB) {
+		return 0.0;
+	}
+	f32 clamped = Math.clamp(db, MIN_GAIN_DB, MAX_GAIN_DB);
+	return f32(Math.pow(10.0, f64(clamped) / 20.0));
+}
+
+/// Converts linear amplitude to decibels (`<= 0` -> `-96.0`, `@inline @dsp`).
+@inline @dsp public f32 linearToDb(f32 linear) {
+	if (!Math.isFinite(f64(linear)) || linear <= 0.0) {
+		return MIN_GAIN_DB;
+	}
+	f32 db = f32(20.0 * Math.log10(f64(linear)));
+	return Math.clamp(db, MIN_GAIN_DB, MAX_GAIN_DB);
+}
+
+/// Computes normalized distance attenuation gain in `[0.0, 1.0]` (`@dsp`, guards NaN/Inf/degenerate distances).
+@dsp public f32 distanceAttenuation(f32 distance, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
+	f64 dist = f64(distance);
+	f64 refRaw = f64(refDistance);
+	f64 maxRaw = f64(maxDistance);
+	f64 rollRaw = f64(rolloff);
+	if (!Math.isFinite(dist) || !Math.isFinite(refRaw) || !Math.isFinite(maxRaw) || !Math.isFinite(rollRaw)) {
+		return 0.0;
+	}
+	f64 refD = Math.max(refRaw, 0.001);
+	f64 maxD = Math.max(maxRaw, refD);
+	f64 r = Math.clamp(rollRaw, 0.0, 16.0);
+	if (dist <= refD) {
+		return 1.0;
+	}
+	if (maxD <= refD || dist >= maxD) {
+		return 0.0;
+	}
+	f64 d = Math.clamp(dist, refD, maxD);
+	f64 out = 0.0;
+	switch (model) {
+		case AttenuationModel.InverseDistance:
+			f64 denom = refD + r * (d - refD);
+			out = (Math.isFinite(denom) && denom > 0.0) ? (refD / denom) : 0.0;
+		case AttenuationModel.Linear:
+			f64 span = maxD - refD;
+			out = (Math.isFinite(span) && span > 0.0) ? (1.0 - r * ((d - refD) / span)) : 0.0;
+		case AttenuationModel.Exponential:
+			f64 ratio = d / refD;
+			out = Math.isFinite(ratio) ? Math.pow(ratio, -r) : 0.0;
+	}
+	if (!Math.isFinite(out)) {
+		return 0.0;
+	}
+	return f32(Math.clamp(out, 0.0, 1.0));
+}
+
+/// Computes equal-power stereo `(leftGain, rightGain)` from pan in `[-1.0, 1.0]` scaled by `attenuation` (`@inline @dsp`).
+@inline @dsp public (f32, f32) equalPowerStereoGains(f32 pan, f32 attenuation = 1.0) {
+	if (!Math.isFinite(f64(pan)) || !Math.isFinite(f64(attenuation)) || attenuation <= 0.0) {
+		return (0.0, 0.0);
+	}
+	f64 p = Math.clamp(f64(pan), -1.0, 1.0);
+	f64 angle = (p + 1.0) * (Math.pi() * 0.25);
+	f32 att = Math.clamp(attenuation, f32(0.0), f32(4.0));
+	return (f32(Math.cos(angle)) * att, f32(Math.sin(angle)) * att);
+}
+
+/// Computes 2D spatialized equal-power stereo gains `(leftGain, rightGain)` (`@dsp`, overflow-safe `f64`).
+@dsp public (f32, f32) spatialStereoGains2D(f32x2 listenerPos, f32x2 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
+	if (!isFiniteVec2(listenerPos) || !isFiniteVec2(sourcePos)) {
+		return (0.0, 0.0);
+	}
+	f64 dx = f64(sourcePos.x) - f64(listenerPos.x);
+	f64 dy = f64(sourcePos.y) - f64(listenerPos.y);
+	f64 dist = Math.hypot(dx, dy);
+	if (!Math.isFinite(dist) || !Math.isFinite(f64(f32(dist)))) {
+		return (0.0, 0.0);
+	}
+	f32 att = distanceAttenuation(f32(dist), refDistance, maxDistance, rolloff, model);
+	f32 pan = dist > AUDIO_EPSILON ? f32(Math.clamp(dx / dist, -1.0, 1.0)) : f32(0.0);
+	return equalPowerStereoGains(pan, att);
+}
+
+/// Computes 3D spatialized equal-power stereo gains `(leftGain, rightGain)` relative to `listenerRight` (`@dsp`, overflow-safe `f64`).
+@dsp public (f32, f32) spatialStereoGains3D(f32x3 listenerPos, f32x3 listenerRight, f32x3 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
+	if (!isFiniteVec3(listenerPos) || !isFiniteVec3(listenerRight) || !isFiniteVec3(sourcePos)) {
+		return (0.0, 0.0);
+	}
+	f64 dx = f64(sourcePos.x) - f64(listenerPos.x);
+	f64 dy = f64(sourcePos.y) - f64(listenerPos.y);
+	f64 dz = f64(sourcePos.z) - f64(listenerPos.z);
+	f64 dist = Math.hypot(Math.hypot(dx, dy), dz);
+	if (!Math.isFinite(dist) || !Math.isFinite(f64(f32(dist)))) {
+		return (0.0, 0.0);
+	}
+	f32 att = distanceAttenuation(f32(dist), refDistance, maxDistance, rolloff, model);
+	f64 rx = f64(listenerRight.x);
+	f64 ry = f64(listenerRight.y);
+	f64 rz = f64(listenerRight.z);
+	f64 rLen = Math.hypot(Math.hypot(rx, ry), rz);
+	if (dist <= AUDIO_EPSILON || !Math.isFinite(rLen) || rLen <= AUDIO_EPSILON) {
+		return equalPowerStereoGains(0.0, att);
+	}
+	f64 panF64 = ((dx / dist) * (rx / rLen)) + ((dy / dist) * (ry / rLen)) + ((dz / dist) * (rz / rLen));
+	f32 pan = Math.isFinite(panF64) ? f32(Math.clamp(panF64, -1.0, 1.0)) : f32(0.0);
+	return equalPowerStereoGains(pan, att);
+}
+
+/// Sidechain ducking rule reducing `targetBus` gain whenever `triggerBus` exceeds `thresholdLinear`.
+class SidechainDuckRule {
+	AudioBusId trigBus;
+	AudioBusId tgtBus;
+	f32 threshLin;
+	f32 duckLin;
+	f32 atkMs;
+	f32 relMs;
+	f32 envMult = 1.0;
+
+	SidechainDuckRule(AudioBusId triggerBus, AudioBusId targetBus, f32 thresholdLinear, f32 duckLinear, f32 attackMs, f32 releaseMs) {
+		self.trigBus = triggerBus;
+		self.tgtBus = targetBus;
+		self.threshLin = thresholdLinear;
+		self.duckLin = duckLinear;
+		self.atkMs = attackMs;
+		self.relMs = releaseMs;
+	}
+
+	@inline @dsp public AudioBusId triggerBus { get => self.trigBus; }
+	@inline @dsp public AudioBusId targetBus { get => self.tgtBus; }
+	@inline @dsp public f32 thresholdLinear { get => self.threshLin; }
+	@inline @dsp public f32 duckLinear { get => self.duckLin; }
+	@inline @dsp public f32 attackMs { get => self.atkMs; }
+	@inline @dsp public f32 releaseMs { get => self.relMs; }
+}
+
+/// Optional DSP effect inserted on one mixer bus.
+class BusEffectBinding {
+	AudioBusId busId;
+	EffectProcessor fx;
+
+	BusEffectBinding(AudioBusId bus, EffectProcessor processor) {
+		self.busId = bus;
+		self.fx = processor;
+	}
+
+	@inline @dsp public AudioBusId bus { get => self.busId; }
+	@inline @dsp public EffectProcessor processor { get => self.fx; }
+}
+
+/// Hierarchical 5-bus game audio mixer (`Master` <- `Music`, `Sfx`, `Voice`, `Ui`) backed by
+/// `Library.Audio.DSP.SignalGraph` and `Library.Audio.Transport`.
+public class AudioBusMixer {
+	f64 rate;
+	i64 blockCap;
+	i64 busTotal;
+	SignalGraph graph;
+	AudioTransport audioTransport;
+	Vector<MemoryRange<f32>> stageL;
+	Vector<MemoryRange<f32>> stageR;
+	MemoryRange<f32> gainDbArr;
+	MemoryRange<u8> mutedArr;
+	MemoryRange<u8> soloArr;
+	MemoryRange<f32> duckMultArr;
+	MemoryRange<f32> peakLevelArr;
+	Vector<SidechainDuckRule> duckRules;
+	Vector<BusEffectBinding> busEffects;
+
+	/// Creates a hierarchical audio bus mixer at `sampleRate` Hz with preallocated `maxBlockFrames` stereo scratch buffers.
+	public AudioBusMixer(f64 sampleRate = 48000.0, i64 maxBlockFrames = 256, f64 bpm = 120.0) {
+		if (!Math.isFinite(sampleRate) || sampleRate < 1000.0 || sampleRate > 768000.0) {
+			throw InvalidArgumentError("AudioBusMixer sampleRate must be finite and in [1000, 768000]");
+		}
+		if (maxBlockFrames <= 0) {
+			throw InvalidArgumentError("AudioBusMixer maxBlockFrames must be positive");
+		}
+		i64 count = audioBusCount();
+		self.rate = sampleRate;
+		self.blockCap = maxBlockFrames;
+		self.busTotal = count;
+		self.graph = SignalGraph(sampleRate);
+		self.audioTransport = AudioTransport(sampleRate, bpm);
+		self.stageL = Vector<MemoryRange<f32>>(count);
+		self.stageR = Vector<MemoryRange<f32>>(count);
+		self.gainDbArr = MemoryRange.allocate<f32>(count);
+		self.mutedArr = MemoryRange.allocate<u8>(count);
+		self.soloArr = MemoryRange.allocate<u8>(count);
+		self.duckMultArr = MemoryRange.allocate<f32>(count);
+		self.peakLevelArr = MemoryRange.allocate<f32>(count);
+		self.duckRules = Vector<SidechainDuckRule>();
+		self.busEffects = Vector<BusEffectBinding>();
+		self.audioTransport.play();
+		self.duckMultArr.fill(1.0);
+		for (i64 i = 0; i < count; i += 1) {
+			self.stageL.push(MemoryRange.allocate<f32>(maxBlockFrames));
+			self.stageR.push(MemoryRange.allocate<f32>(maxBlockFrames));
+			AudioBusId? bid = audioBusFromIndex(i32(i));
+			if (bid != null) {
+				self.gainDbArr[i] = audioBusDefaultGainDb(bid);
+			}
+		}
+		self.rebuildGraph();
+	}
+
+	@inline @dsp public f64 sampleRate { get => self.rate; }
+	@inline @dsp @range(min = 1) public i64 maxBlockFrames { get {
+		i64 v = self.blockCap;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @dsp @range(min = 0) public i64 busCount { get {
+		i64 v = self.busTotal;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @dsp public SignalGraph signalGraph { get => self.graph; }
+	@inline @dsp public AudioTransport transport { get => self.audioTransport; }
+
+	/// Deterministic Merkle-like digest of the underlying `SignalGraph` routing topology.
+	public u64 graphDigest() {
+		return self.graph.digest();
+	}
+
+	private void rebuildGraph() {
+		SignalGraph g = SignalGraph(self.rate);
+		i64 count = self.busTotal;
+		MemoryRange<i64> busMixIds = MemoryRange.allocate<i64>(count);
+		MemoryRange<i64> busOutIds = MemoryRange.allocate<i64>(count);
+		for (i64 i = 0; i < count; i += 1) {
+			i64 mixId = g.addMixer(1.0);
+			busMixIds[i] = mixId;
+			i64 srcId = g.addBufferInput(self.stageL[i], self.stageR[i]);
+			g.connect(srcId, mixId, 1.0);
+			i64 tailId = mixId;
+			AudioBusId? bid = audioBusFromIndex(i32(i));
+			if (bid != null) {
+				for fxBind in self.busEffects {
+					if (fxBind.bus == bid) {
+						i64 fxNode = g.addEffect(fxBind.processor);
+						g.connect(tailId, fxNode, 1.0);
+						tailId = fxNode;
+					}
+				}
+			}
+			busOutIds[i] = tailId;
+		}
+		i64 outId = g.addOutput();
+		for (i64 i = 0; i < count; i += 1) {
+			AudioBusId? bid = audioBusFromIndex(i32(i));
+			if (bid != null) {
+				AudioBusId? parent = audioBusParent(bid);
+				if (parent != null) {
+					i64 pIdx = i64(audioBusIndex(parent));
+					g.connect(busOutIds[i], busMixIds[pIdx], 1.0);
+				} else {
+					g.connect(busOutIds[i], outId, 1.0);
+				}
+			}
+		}
+		g.prepare(self.blockCap);
+		self.graph = g;
+	}
+
+	/// Inserts a DSP `EffectProcessor` into `bus` inside the underlying `SignalGraph`.
+	public void addBusEffect(AudioBusId bus, EffectProcessor processor) {
+		self.busEffects.push(BusEffectBinding(bus, processor));
+		self.rebuildGraph();
+	}
+
+	/// Adds a sidechain ducking rule (e.g. `Voice` ducking `Music` by `-12 dB`).
+	public void addDuckingRule(AudioBusId triggerBus, AudioBusId targetBus, f32 duckDb = -12.0, f32 thresholdLinear = 0.05, f32 attackMs = 10.0, f32 releaseMs = 150.0) {
+		if (triggerBus == targetBus) {
+			throw InvalidArgumentError("sidechain ducking triggerBus and targetBus must differ");
+		}
+		if (!Math.isFinite(f64(duckDb)) || duckDb > 0.0) {
+			throw InvalidArgumentError("sidechain duckDb must be finite and <= 0.0");
+		}
+		if (!Math.isFinite(f64(thresholdLinear)) || thresholdLinear < 0.0) {
+			throw InvalidArgumentError("sidechain thresholdLinear must be finite and non-negative");
+		}
+		if (!Math.isFinite(f64(attackMs)) || attackMs <= 0.0 || !Math.isFinite(f64(releaseMs)) || releaseMs <= 0.0) {
+			throw InvalidArgumentError("sidechain attackMs and releaseMs must be finite and positive");
+		}
+		f32 duckLin = dbToLinear(duckDb);
+		self.duckRules.push(SidechainDuckRule(triggerBus, targetBus, thresholdLinear, duckLin, attackMs, releaseMs));
+	}
+
+	/// Sets dB gain for `bus` (`[-96, +24]`, ignores non-finite values, `@inline @dsp`).
+	@inline @dsp public void setBusGainDb(AudioBusId bus, f32 db) {
+		if (!Math.isFinite(f64(db))) {
+			return;
+		}
+		i64 idx = i64(audioBusIndex(bus));
+		MemoryRange<f32> arr = self.gainDbArr;
+		if (idx >= 0 && idx < arr.length) {
+			arr[idx] = Math.clamp(db, MIN_GAIN_DB, MAX_GAIN_DB);
+		}
+	}
+
+	/// Reads current dB gain for `bus` (`@inline @dsp`).
+	@inline @dsp public f32 busGainDb(AudioBusId bus) {
+		i64 idx = i64(audioBusIndex(bus));
+		MemoryRange<f32> arr = self.gainDbArr;
+		if (idx < 0 || idx >= arr.length) {
+			return MIN_GAIN_DB;
+		}
+		return arr[idx];
+	}
+
+	/// Mutes or unmutes `bus` (`@inline @dsp`).
+	@inline @dsp public void setBusMuted(AudioBusId bus, bool muted) {
+		i64 idx = i64(audioBusIndex(bus));
+		MemoryRange<u8> arr = self.mutedArr;
+		if (idx >= 0 && idx < arr.length) {
+			arr[idx] = muted ? u8(1) : u8(0);
+		}
+	}
+
+	/// Whether `bus` is explicitly muted (`@inline @dsp`).
+	@inline @dsp public bool isBusMuted(AudioBusId bus) {
+		i64 idx = i64(audioBusIndex(bus));
+		MemoryRange<u8> arr = self.mutedArr;
+		return idx >= 0 && idx < arr.length && arr[idx] != u8(0);
+	}
+
+	/// Solos or unsolos `bus` (`@inline @dsp`). When any child bus is soloed, non-soloed child buses are silenced.
+	@inline @dsp public void setBusSolo(AudioBusId bus, bool solo) {
+		i64 idx = i64(audioBusIndex(bus));
+		MemoryRange<u8> arr = self.soloArr;
+		if (idx >= 0 && idx < arr.length) {
+			arr[idx] = solo ? u8(1) : u8(0);
+		}
+	}
+
+	/// Whether `bus` is currently soloed (`@inline @dsp`).
+	@inline @dsp public bool isBusSolo(AudioBusId bus) {
+		i64 idx = i64(audioBusIndex(bus));
+		MemoryRange<u8> arr = self.soloArr;
+		return idx >= 0 && idx < arr.length && arr[idx] != u8(0);
+	}
+
+	/// Current dynamic sidechain ducking multiplier in `(0, 1]` applied to `bus` (`@inline @dsp`).
+	@inline @dsp public f32 busDuckMultiplier(AudioBusId bus) {
+		i64 idx = i64(audioBusIndex(bus));
+		MemoryRange<f32> arr = self.duckMultArr;
+		if (idx < 0 || idx >= arr.length) {
+			return 1.0;
+		}
+		return arr[idx];
+	}
+
+	@dsp private bool anyChildSoloed() {
+		MemoryRange<u8> solos = self.soloArr;
+		i64 masterIdx = i64(audioBusIndex(AudioBusId.Master));
+		for (i64 i = 0; i < solos.length; i += 1) {
+			if (i != masterIdx && i < solos.length && solos[i] != u8(0)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	@dsp private bool isBusAudible(AudioBusId bus) {
+		if (self.isBusMuted(bus)) {
+			return false;
+		}
+		AudioBusId? parent = audioBusParent(bus);
+		if (parent != null) {
+			if (self.anyChildSoloed() && !self.isBusSolo(bus)) {
+				return false;
+			}
+			return self.isBusAudible(parent);
+		}
+		return true;
+	}
+
+	/// Computes effective linear gain for `bus` combining dB gain, mute, solo, ducking, and parent bus (`@dsp`).
+	@dsp public f32 effectiveBusGain(AudioBusId bus) {
+		i64 idx = i64(audioBusIndex(bus));
+		MemoryRange<f32> gains = self.gainDbArr;
+		MemoryRange<u8> mutes = self.mutedArr;
+		MemoryRange<u8> solos = self.soloArr;
+		MemoryRange<f32> ducks = self.duckMultArr;
+		if (idx < 0 || idx >= gains.length || idx >= mutes.length || idx >= solos.length || idx >= ducks.length) {
+			return 0.0;
+		}
+		bool muted = mutes[idx] != u8(0);
+		if (muted) {
+			return 0.0;
+		}
+		bool soloed = solos[idx] != u8(0);
+		f32 gainDb = gains[idx];
+		f32 duck = ducks[idx];
+		AudioBusId? parent = audioBusParent(bus);
+		if (parent != null && self.anyChildSoloed() && !soloed) {
+			return 0.0;
+		}
+		f32 g = dbToLinear(gainDb) * duck;
+		if (parent != null) {
+			g = g * self.effectiveBusGain(parent);
+		}
+		return g;
+	}
+
+	/// Clears all per-bus staging buffers back to silence (`@dsp`).
+	@dsp public void clearBusInputs() {
+		Vector<MemoryRange<f32>> ls = self.stageL;
+		Vector<MemoryRange<f32>> rs = self.stageR;
+		for (i64 i = 0; i < ls.length; i += 1) {
+			if (i < ls.length) {
+				ls[i].fill(0.0);
+			}
+			if (i < rs.length) {
+				rs[i].fill(0.0);
+			}
+		}
+	}
+
+	/// Mixes a stereo voice buffer into `bus` scaled by `(leftGain, rightGain)` (`@dsp`, zero alloc).
+	@dsp public void mixVoiceStereo(AudioBusId bus, MemoryRange<f32> srcL, MemoryRange<f32> srcR, i64 frames, f32 leftGain = 1.0, f32 rightGain = 1.0) {
+		if (!Math.isFinite(f64(leftGain)) || !Math.isFinite(f64(rightGain)) || frames <= 0) {
+			return;
+		}
+		i64 idx = i64(audioBusIndex(bus));
+		Vector<MemoryRange<f32>> ls = self.stageL;
+		Vector<MemoryRange<f32>> rs = self.stageR;
+		if (idx < 0 || idx >= ls.length || idx >= rs.length) {
+			return;
+		}
+		MemoryRange<f32> dstL = ls[idx];
+		MemoryRange<f32> dstR = rs[idx];
+		i64 n = Math.min(frames, Math.min(self.blockCap, Math.min(srcL.length, srcR.length)));
+		for (i64 i = 0; i < n; i += 1) {
+			if (i < dstL.length && i < dstR.length && i < srcL.length && i < srcR.length) {
+				f32 rawL = srcL[i];
+				f32 rawR = srcR[i];
+				f32 cleanL = Math.isFinite(f64(rawL)) ? rawL : f32(0.0);
+				f32 cleanR = Math.isFinite(f64(rawR)) ? rawR : f32(0.0);
+				f32 nextL = dstL[i] + cleanL * leftGain;
+				f32 nextR = dstR[i] + cleanR * rightGain;
+				dstL[i] = Math.isFinite(f64(nextL)) ? nextL : f32(0.0);
+				dstR[i] = Math.isFinite(f64(nextR)) ? nextR : f32(0.0);
+			}
+		}
+	}
+
+	/// Mixes a mono voice into `bus` with 3D distance attenuation and equal-power stereo panning (`@dsp`, zero alloc).
+	@dsp public void mixSpatialVoice3D(AudioBusId bus, MemoryRange<f32> monoSrc, i64 frames, f32x3 listenerPos, f32x3 listenerRight, f32x3 sourcePos, f32 refDistance = 1.0, f32 maxDistance = 50.0, f32 rolloff = 1.0, AttenuationModel model = AttenuationModel.InverseDistance) {
+		var (gL, gR) = spatialStereoGains3D(listenerPos, listenerRight, sourcePos, refDistance, maxDistance, rolloff, model);
+		self.mixVoiceStereo(bus, monoSrc, monoSrc, frames, gL, gR);
+	}
+
+	/// Renders one `@dsp`-safe stereo block through sidechain ducking, per-bus gain/mute/solo,
+	/// `Library.Audio.DSP.SignalGraph`, and advances `AudioTransport` (zero heap allocations).
+	@dsp public void processBlock(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
+		i64 n = Math.min(frames, Math.min(self.blockCap, Math.min(outL.length, outR.length)));
+		if (n <= 0) {
+			return;
+		}
+		Vector<MemoryRange<f32>> ls = self.stageL;
+		Vector<MemoryRange<f32>> rs = self.stageR;
+		MemoryRange<f32> peaks = self.peakLevelArr;
+		MemoryRange<f32> ducks = self.duckMultArr;
+		// 1. Measure pre-gain per-bus peak levels for sidechain triggers.
+		for (i64 b = 0; b < self.busTotal; b += 1) {
+			f32 pk = 0.0;
+			if (b < ls.length && b < rs.length) {
+				MemoryRange<f32> bL = ls[b];
+				MemoryRange<f32> bR = rs[b];
+				for (i64 i = 0; i < n; i += 1) {
+					if (i < bL.length && i < bR.length) {
+						f32 aL = Math.abs(bL[i]);
+						f32 aR = Math.abs(bR[i]);
+						if (aL > pk) {
+							pk = aL;
+						}
+						if (aR > pk) {
+							pk = aR;
+						}
+					}
+				}
+			}
+			if (b < peaks.length) {
+				peaks[b] = pk;
+			}
+		}
+		// 2. Update per-rule sidechain envelopes using actual frame count and combine by minimum per target bus.
+		f64 blockSec = f64(n) / self.rate;
+		ducks.tryFillRange(1.0, 0, self.busTotal);
+		Vector<SidechainDuckRule> rules = self.duckRules;
+		for (i64 r = 0; r < rules.length; r += 1) {
+			if (r >= rules.length) {
+				break;
+			}
+			SidechainDuckRule rule = rules[r];
+			i64 trigIdx = i64(audioBusIndex(rule.triggerBus));
+			i64 tgtIdx = i64(audioBusIndex(rule.targetBus));
+			bool trigAudible = self.isBusAudible(rule.triggerBus);
+			f32 thresh = rule.thresholdLinear;
+			f32 duckLin = rule.duckLinear;
+			f32 atkMs = rule.attackMs;
+			f32 relMs = rule.releaseMs;
+			f32 atk = f32(Math.clamp(1.0 - Math.exp(-blockSec / (f64(atkMs) * 0.001)), 0.01, 1.0));
+			f32 rel = f32(Math.clamp(1.0 - Math.exp(-blockSec / (f64(relMs) * 0.001)), 0.005, 1.0));
+			if (trigIdx >= 0 && trigIdx < peaks.length) {
+				bool active = peaks[trigIdx] > thresh && trigAudible;
+				f32 target = active ? duckLin : f32(1.0);
+				f32 coeff = active ? atk : rel;
+				f32 nextEnv = Math.clamp(rule.envMult + (target - rule.envMult) * coeff, f32(0.0), f32(1.0));
+				rule.envMult = nextEnv;
+				if (tgtIdx >= 0 && tgtIdx < ducks.length) {
+					f32 curDuck = ducks[tgtIdx];
+					f32 merged = Math.min(curDuck, nextEnv);
+					if (tgtIdx >= 0 && tgtIdx < ducks.length) {
+						ducks[tgtIdx] = merged;
+					}
+				}
+			}
+		}
+		// 3. Apply effective per-bus gains into staging buffers before SignalGraph evaluation.
+		for (i64 b = 0; b < self.busTotal; b += 1) {
+			AudioBusId? bid = audioBusFromIndex(i32(b));
+			f32 g = 0.0;
+			if (bid != null) {
+				g = self.effectiveBusGain(bid);
+			}
+			if (b < ls.length && b < rs.length) {
+				MemoryRange<f32> bL = ls[b];
+				MemoryRange<f32> bR = rs[b];
+				if (g == f32(0.0)) {
+					bL.tryFillRange(0.0, 0, n);
+					bR.tryFillRange(0.0, 0, n);
+				} else {
+					for (i64 i = 0; i < n; i += 1) {
+						if (i < bL.length && i < bR.length) {
+							f32 vL = bL[i] * g;
+							f32 vR = bR[i] * g;
+							bL[i] = Math.isFinite(f64(vL)) ? vL : f32(0.0);
+							bR[i] = Math.isFinite(f64(vR)) ? vR : f32(0.0);
+						}
+					}
+				}
+			}
+		}
+		// 4. Rewind staging BufferInputs (preserving stateful DSP effects), run SignalGraph, and advance transport.
+		self.graph.rewindBufferInputs();
+		self.graph.processBlock(outL, outR, n);
+		self.audioTransport.advance(n);
+		// 5. Clear full staging buffers so unused tail samples never bleed into subsequent larger blocks.
+		for (i64 b = 0; b < self.busTotal; b += 1) {
+			if (b < ls.length) {
+				ls[b].fill(0.0);
+			}
+			if (b < rs.length) {
+				rs[b].fill(0.0);
+			}
+		}
+	}
+}

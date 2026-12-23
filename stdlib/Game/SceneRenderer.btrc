@@ -1,0 +1,379 @@
+//! SceneRenderer: retained render-slot cache, `@realtime` frustum visibility culling, instanced
+//! draw batching, and revision-cached `GpuCommandBuffer` generation over `Library.GPU`.
+//! ```btrc ignore
+//! import Library.GPU.Device;
+//! import Library.GPU.Formats;
+//! import Library.GPU.FrameStream;
+//! import Library.Game.Camera;
+//! import Library.Game.Scene;
+//! import Library.Game.SceneRenderer;
+//!
+//! void main() {
+//! 	SceneRenderer renderer = SceneRenderer();
+//! 	Console.print(renderer.cacheHitCount == 0); // => true
+//! }
+//! ```
+
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Vector;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.FrameStream;
+import Library.GPU.PipelineState;
+import Library.Game.Camera;
+import Library.Game.Scene;
+
+/// Retained per-entity render entry cached across frames until `Scene.componentRevision` changes.
+public class RenderSlot {
+	u64 entRaw;
+	i64 rowIdx;
+	Renderable item;
+	f32x3 wBoundsMin = f32x3(0.0, 0.0, 0.0);
+	f32x3 wBoundsMax = f32x3(0.0, 0.0, 0.0);
+	bool bounded = false;
+	bool hierarchyVis = true;
+	bool frustumVis = true;
+	u64 seenXformRev = 0;
+
+	RenderSlot(u64 entityRaw, i64 denseRow, Renderable renderable) {
+		self.entRaw = entityRaw;
+		self.rowIdx = denseRow;
+		self.item = renderable;
+	}
+
+	@inline @realtime public u64 entityRaw { get => self.entRaw; }
+	@inline @realtime public i64 denseRow { get => self.rowIdx; }
+	@inline @realtime public Renderable renderable { get => self.item; }
+	@inline @realtime public f32x3 worldBoundsMin { get => self.wBoundsMin; }
+	@inline @realtime public f32x3 worldBoundsMax { get => self.wBoundsMax; }
+	@inline @realtime public bool hasBounds { get => self.bounded; }
+	@inline @realtime public bool visibleInHierarchy { get => self.hierarchyVis; }
+	@inline @realtime public bool visibleInFrustum { get => self.frustumVis; }
+}
+
+/// Instanced GPU draw batch merging adjacent visible slots with identical pipeline and buffers.
+public class DrawBatch {
+	i64 pipeId;
+	i64 vbId;
+	i64 ibId;
+	i64 bgId;
+	i32 vertCount;
+	i32 idxCount;
+	i32 instCount;
+
+	DrawBatch(i64 pipelineId, i64 vertexBufferId, i64 indexBufferId, i64 bindGroupResourceId, i32 vertexCount, i32 indexCount, i32 instanceCount) {
+		self.pipeId = pipelineId;
+		self.vbId = vertexBufferId;
+		self.ibId = indexBufferId;
+		self.bgId = bindGroupResourceId;
+		self.vertCount = vertexCount;
+		self.idxCount = indexCount;
+		self.instCount = instanceCount;
+	}
+
+	@inline @realtime public i64 pipelineId { get => self.pipeId; }
+	@inline @realtime public i64 vertexBufferId { get => self.vbId; }
+	@inline @realtime public i64 indexBufferId { get => self.ibId; }
+	@inline @realtime public i64 bindGroupResourceId { get => self.bgId; }
+	@inline @realtime @range(min = 0) public i32 vertexCount { get {
+		i32 v = self.vertCount;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i32 indexCount { get {
+		i32 v = self.idxCount;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 1) public i32 instanceCount { get {
+		i32 v = self.instCount;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime public bool isIndexed { get => self.idxCount > 0 && self.ibId > 0; }
+}
+
+/// Retained scene renderer emitting batched `GpuCommandBuffer` draws with dirty-slot and revision caching.
+public class SceneRenderer {
+	Vector<RenderSlot> slots;
+	Vector<DrawBatch> batches;
+	GpuCommandBuffer? cachedCmdBuf = null;
+	Scene? boundScene = null;
+	Camera3D? boundCamera = null;
+	GpuDevice? boundDevice = null;
+	GpuTexture? boundTarget = null;
+	u64 lastCompRev = 0;
+	u64 lastVisRev = 0;
+	u64 lastXformRev = 0;
+	u64 lastCamRev = 0;
+	GpuLoadOp lastLoadOp = GpuLoadOp.Clear;
+	f32x4 lastClearRgba = f32x4(0.0, 0.0, 0.0, 1.0);
+	i64 visibleCount = 0;
+	i64 culledCount = 0;
+	i64 slotRebuilds = 0;
+	i64 visRebuilds = 0;
+	i64 cmdRebuilds = 0;
+	i64 cacheHits = 0;
+
+	/// Creates an empty retained scene renderer.
+	public SceneRenderer() {
+		self.slots = Vector<RenderSlot>();
+		self.batches = Vector<DrawBatch>();
+	}
+
+	@inline @realtime @range(min = 0) public i64 retainedSlotCount { get => self.slots.length; }
+	@inline @realtime @range(min = 0) public i64 visibleSlotCount { get {
+		i64 v = self.visibleCount;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 culledSlotCount { get {
+		i64 v = self.culledCount;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 batchedDrawCount { get => self.batches.length; }
+	@inline @realtime @range(min = 0) public i64 slotRebuildCount { get {
+		i64 v = self.slotRebuilds;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 visibilityRebuildCount { get {
+		i64 v = self.visRebuilds;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 commandRebuildCount { get {
+		i64 v = self.cmdRebuilds;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 cacheHitCount { get {
+		i64 v = self.cacheHits;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Invalidates cached command buffers, retained slots, draw batches, and visibility counts.
+	public void invalidate() {
+		self.slots.clear();
+		self.batches.clear();
+		self.cachedCmdBuf = null;
+		self.boundScene = null;
+		self.boundCamera = null;
+		self.boundDevice = null;
+		self.boundTarget = null;
+		self.lastCompRev = 0;
+		self.lastVisRev = 0;
+		self.lastXformRev = 0;
+		self.lastCamRev = 0;
+		self.visibleCount = 0;
+		self.culledCount = 0;
+	}
+
+	private static i64 compareSlots(RenderSlot a, RenderSlot b) {
+		Renderable ra = a.renderable;
+		Renderable rb = b.renderable;
+		if (ra.sortKey != rb.sortKey) {
+			return ra.sortKey < rb.sortKey ? -1 : 1;
+		}
+		if (ra.pipelineId != rb.pipelineId) {
+			return ra.pipelineId < rb.pipelineId ? -1 : 1;
+		}
+		if (ra.vertexBufferId != rb.vertexBufferId) {
+			return ra.vertexBufferId < rb.vertexBufferId ? -1 : 1;
+		}
+		if (ra.indexBufferId != rb.indexBufferId) {
+			return ra.indexBufferId < rb.indexBufferId ? -1 : 1;
+		}
+		if (ra.bindGroupResourceId != rb.bindGroupResourceId) {
+			return ra.bindGroupResourceId < rb.bindGroupResourceId ? -1 : 1;
+		}
+		return 0;
+	}
+
+	private void sortSlots() {
+		self.slots.sortBy((a, b) => SceneRenderer.compareSlots(a, b));
+	}
+
+	/// Synchronizes retained slots with `scene`, doing zero work when revisions are unchanged.
+	public void syncSlots(Scene scene) {
+		Scene? prevScene = self.boundScene;
+		bool sceneChanged = prevScene == null || !prevScene.isSameInstance(scene);
+		bool compDirty = sceneChanged || self.lastCompRev != scene.componentRevision;
+		bool visDirty = compDirty || self.lastVisRev != scene.visibilityRevision;
+		bool xformDirty = compDirty || self.lastXformRev != scene.transformRevision;
+		if (!compDirty && !visDirty && !xformDirty) {
+			return;
+		}
+		self.cachedCmdBuf = null;
+		self.batches.clear();
+		if (compDirty) {
+			self.slots.clear();
+			i64 total = scene.entityCount;
+			for (i64 row = 0; row < total; row += 1) {
+				Renderable? r = scene.renderableAt(row);
+				EntityId? eid = scene.entityAt(row);
+				if (r != null && eid != null) {
+					self.slots.push(RenderSlot(eid.raw, row, r));
+				}
+			}
+			self.sortSlots();
+			self.boundScene = scene;
+			self.lastCompRev = scene.componentRevision;
+			self.slotRebuilds += 1;
+		}
+		if (visDirty) {
+			for slot in self.slots {
+				slot.hierarchyVis = scene.isRowVisible(slot.rowIdx);
+			}
+			self.lastVisRev = scene.visibilityRevision;
+			self.visRebuilds += 1;
+		}
+		if (xformDirty) {
+			for slot in self.slots {
+				u64 curRev = scene.refreshTransformAt(slot.rowIdx);
+				if (compDirty || slot.seenXformRev != curRev) {
+					(f32x3, f32x3)? wb = scene.worldBoundsAt(slot.rowIdx);
+					if (wb != null) {
+						var (bMin, bMax) = wb;
+						slot.wBoundsMin = bMin;
+						slot.wBoundsMax = bMax;
+						slot.bounded = true;
+					} else {
+						slot.bounded = false;
+					}
+					slot.seenXformRev = curRev;
+				}
+			}
+			self.lastXformRev = scene.transformRevision;
+		}
+	}
+
+	/// Tests every retained slot against `camera`'s 6 frustum planes with ZERO allocations (`@realtime`).
+	@realtime @range(min = 0) public i64 cullVisibleSlots(Camera3D camera) {
+		Vector<RenderSlot> list = self.slots;
+		i64 vis = 0;
+		i64 culled = 0;
+		for (i64 i = 0; i < list.length; i += 1) {
+			if (i >= list.length) {
+				break;
+			}
+			RenderSlot slot = list[i];
+			bool inView = slot.hierarchyVis;
+			if (inView && slot.bounded) {
+				inView = camera.aabbMinMaxVisible(slot.wBoundsMin, slot.wBoundsMax);
+			}
+			slot.frustumVis = inView;
+			if (inView) {
+				vis += 1;
+			} else {
+				culled += 1;
+			}
+		}
+		self.visibleCount = vis;
+		self.culledCount = culled;
+		return vis >= 0 ? vis : 0;
+	}
+
+	private void rebuildBatches() {
+		self.batches.clear();
+		for slot in self.slots {
+			if (!slot.frustumVis) {
+				continue;
+			}
+			Renderable r = slot.renderable;
+			if (!self.batches.isEmpty) {
+				DrawBatch prev = self.batches[self.batches.length - 1];
+				bool canMerge = prev.pipelineId == r.pipelineId && prev.vertexBufferId == r.vertexBufferId && prev.indexBufferId == r.indexBufferId && prev.bindGroupResourceId == r.bindGroupResourceId && prev.vertexCount == r.vertexCount && prev.indexCount == r.indexCount;
+				if (canMerge) {
+					prev.instCount += 1;
+					continue;
+				}
+			}
+			self.batches.push(DrawBatch(r.pipelineId, r.vertexBufferId, r.indexBufferId, r.bindGroupResourceId, r.vertexCount, r.indexCount, 1));
+		}
+	}
+
+	/// Builds or reuses a cached batched `GpuCommandBuffer` for `(scene, camera, device, colorTarget)`.
+	/// Validates open device/target, exact device ownership, and finite clear color; skips rebuild
+	/// only when scene, camera, device, color target, and clear state are all unchanged.
+	public GpuCommandBuffer buildCommandBuffer(Scene scene, Camera3D camera, GpuDevice device, GpuTexture colorTarget, GpuLoadOp loadOp = GpuLoadOp.Clear, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0) {
+		if (device.isClosed) {
+			throw StateError("cannot build command buffer on closed GpuDevice");
+		}
+		if (colorTarget.isClosed) {
+			throw StateError("cannot render to closed GpuTexture");
+		}
+		if (!device.ownsTexture(colorTarget)) {
+			throw StateError("colorTarget texture does not belong to this GpuDevice");
+		}
+		if (!Math.isFinite(f64(clearR)) || !Math.isFinite(f64(clearG)) || !Math.isFinite(f64(clearB)) || !Math.isFinite(f64(clearA))) {
+			throw InvalidArgumentError("SceneRenderer clear color components must be finite");
+		}
+		f32x4 clearVec = f32x4(clearR, clearG, clearB, clearA);
+		GpuCommandBuffer? cached = self.cachedCmdBuf;
+		Scene? prevScene = self.boundScene;
+		Camera3D? prevCam = self.boundCamera;
+		GpuDevice? prevDev = self.boundDevice;
+		GpuTexture? prevTarget = self.boundTarget;
+		bool sameScene = prevScene != null && prevScene.isSameInstance(scene) && self.lastCompRev == scene.componentRevision && self.lastVisRev == scene.visibilityRevision && self.lastXformRev == scene.transformRevision;
+		bool sameCam = prevCam != null && prevCam.isSameInstance(camera) && self.lastCamRev == camera.revision;
+		bool sameDev = prevDev != null && prevDev.isSameInstance(device);
+		bool sameTarget = prevTarget != null && prevTarget.isSameInstance(colorTarget) && self.lastLoadOp == loadOp && self.lastClearRgba == clearVec;
+		if (cached != null && sameScene && sameCam && sameDev && sameTarget) {
+			self.cacheHits += 1;
+			return cached;
+		}
+		self.syncSlots(scene);
+		self.cullVisibleSlots(camera);
+		self.rebuildBatches();
+		GpuCommandEncoder enc = device.createCommandEncoder("SceneRenderer");
+		enc.beginRenderPass(colorTarget.id, loadOp, GpuStoreOp.Store, clearR, clearG, clearB, clearA);
+		enc.setViewport(0.0, 0.0, f32(colorTarget.width), f32(colorTarget.height));
+		enc.setScissor(0, 0, colorTarget.width, colorTarget.height);
+		i64 boundPipe = 0;
+		i64 boundVb = 0;
+		i64 boundIb = 0;
+		i64 boundBg = 0;
+		for batch in self.batches {
+			if (batch.pipelineId != boundPipe) {
+				enc.setRenderPipeline(batch.pipelineId);
+				boundPipe = batch.pipelineId;
+			}
+			if (batch.vertexBufferId > 0 && batch.vertexBufferId != boundVb) {
+				enc.setVertexBuffer(0, batch.vertexBufferId, 0);
+				boundVb = batch.vertexBufferId;
+			}
+			if (batch.bindGroupResourceId > 0 && batch.bindGroupResourceId != boundBg) {
+				enc.setBindGroup(0, batch.bindGroupResourceId);
+				boundBg = batch.bindGroupResourceId;
+			}
+			if (batch.isIndexed) {
+				if (batch.indexBufferId != boundIb) {
+					enc.setIndexBuffer(batch.indexBufferId, 0, true);
+					boundIb = batch.indexBufferId;
+				}
+				enc.drawIndexed(batch.indexCount, batch.instanceCount);
+			} else {
+				enc.draw(batch.vertexCount, batch.instanceCount);
+			}
+		}
+		enc.endRenderPass();
+		GpuCommandBuffer cmd = enc.finish();
+		self.cachedCmdBuf = cmd;
+		self.boundCamera = camera;
+		self.boundDevice = device;
+		self.boundTarget = colorTarget;
+		self.lastCamRev = camera.revision;
+		self.lastLoadOp = loadOp;
+		self.lastClearRgba = clearVec;
+		self.cmdRebuilds += 1;
+		return cmd;
+	}
+
+	/// End-to-end display-paced frame render validating & building commands before acquiring from `stream`
+	/// so command-build errors never leak a recording `FrameSlot`.
+	public (FrameTiming, GpuCommandBuffer)? renderFrame(Scene scene, Camera3D camera, GpuDevice device, GpuTexture colorTarget, FrameStream stream, i64? nowNs = null, GpuLoadOp loadOp = GpuLoadOp.Clear, f32 clearR = 0.0, f32 clearG = 0.0, f32 clearB = 0.0, f32 clearA = 1.0) {
+		GpuCommandBuffer cmd = self.buildCommandBuffer(scene, camera, device, colorTarget, loadOp, clearR, clearG, clearB, clearA);
+		FrameSlot? slot = stream.acquireNextFrame(device.queue.completedFence, nowNs);
+		if (slot == null) {
+			return null;
+		}
+		i64 fence = device.queue.submit(cmd);
+		FrameTiming timing = stream.present(slot, fence, nowNs);
+		return (timing, cmd);
+	}
+}

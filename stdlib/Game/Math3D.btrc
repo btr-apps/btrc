@@ -1,0 +1,972 @@
+//! Math3D: SIMD `f32x4`/`f32x4x4` quaternions, hierarchical cached transforms, exact 2D/3D
+//! collision primitives (`Aabb2D`, `Aabb3D`, `Circle`, `Sphere`, `Ray3D`), and flat-array `SpatialHash2D`.
+//! ```btrc ignore
+//! import Library.Game.Math3D;
+//!
+//! void main() {
+//! 	Quaternion q = Quaternion.fromAxisAngle(f32x3(0.0, 1.0, 0.0), f32(Math.pi() * 0.5));
+//! 	f32x3 rotated = q.rotateVec3(f32x3(1.0, 0.0, 0.0));
+//! 	Console.print(Math.absFloat(f64(rotated.z + 1.0)) < 1e-4); // => true
+//! }
+//! ```
+
+import Library.Core.Bytes.Ascii;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+
+const f64 NORM_EPSILON = 1.0e-12;
+const f64 RAY_EPSILON_F64 = 1.0e-7;
+const i64 MAX_HIERARCHY_DEPTH = 256;
+const i64 MAX_HASH_BUCKETS = 1073741824;
+const f64 MAX_SAFE_CELL_F64 = 1.0e15;
+
+/// Returns whether all lanes of `v` are finite IEEE-754 floats.
+@inline @realtime public bool isFiniteVec2(f32x2 v) {
+	return Math.isFinite(f64(v.x)) && Math.isFinite(f64(v.y));
+}
+
+/// Returns whether all lanes of `v` are finite IEEE-754 floats.
+@inline @realtime public bool isFiniteVec3(f32x3 v) {
+	return Math.isFinite(f64(v.x)) && Math.isFinite(f64(v.y)) && Math.isFinite(f64(v.z));
+}
+
+/// Returns whether all lanes of `v` are finite IEEE-754 floats.
+@inline @realtime public bool isFiniteVec4(f32x4 v) {
+	return Math.isFinite(f64(v.x)) && Math.isFinite(f64(v.y)) && Math.isFinite(f64(v.z)) && Math.isFinite(f64(v.w));
+}
+
+/// Normalizes a raw `(x, y, z, w)` quaternion vector, falling back to identity `(0, 0, 0, 1)` on NaN/Inf/zero.
+@inline @realtime public f32x4 quatNormalizeRaw(f32x4 q) {
+	if (!isFiniteVec4(q)) {
+		return f32x4(0.0, 0.0, 0.0, 1.0);
+	}
+	f64 n2 = f64(q.x) * f64(q.x) + f64(q.y) * f64(q.y) + f64(q.z) * f64(q.z) + f64(q.w) * f64(q.w);
+	if (!Math.isFinite(n2) || n2 <= NORM_EPSILON) {
+		return f32x4(0.0, 0.0, 0.0, 1.0);
+	}
+	f32 inv = f32(1.0 / Math.sqrt(n2));
+	return q * inv;
+}
+
+/// Constructs a unit quaternion `f32x4` from `axis` and `angleRadians` without allocating (identity on invalid input).
+@realtime public f32x4 quatFromAxisAngleRaw(f32x3 axis, f32 angleRadians) {
+	if (!isFiniteVec3(axis) || !Math.isFinite(f64(angleRadians))) {
+		return f32x4(0.0, 0.0, 0.0, 1.0);
+	}
+	f64 len2 = f64(axis.x) * f64(axis.x) + f64(axis.y) * f64(axis.y) + f64(axis.z) * f64(axis.z);
+	if (!Math.isFinite(len2) || len2 <= NORM_EPSILON) {
+		return f32x4(0.0, 0.0, 0.0, 1.0);
+	}
+	f32 invLen = f32(1.0 / Math.sqrt(len2));
+	f32x3 n = axis * invLen;
+	f64 half = f64(angleRadians) * 0.5;
+	f32 s = f32(Math.sin(half));
+	f32 c = f32(Math.cos(half));
+	return quatNormalizeRaw(f32x4(n.x * s, n.y * s, n.z * s, c));
+}
+
+/// Constructs a unit quaternion `f32x4` from right-handed XYZ Euler angles (applied X, then Y, then Z).
+@realtime public f32x4 quatFromEulerRaw(f32 pitchX, f32 yawY, f32 rollZ) {
+	if (!Math.isFinite(f64(pitchX)) || !Math.isFinite(f64(yawY)) || !Math.isFinite(f64(rollZ))) {
+		return f32x4(0.0, 0.0, 0.0, 1.0);
+	}
+	f64 hx = f64(pitchX) * 0.5;
+	f64 hy = f64(yawY) * 0.5;
+	f64 hz = f64(rollZ) * 0.5;
+	f64 sx = Math.sin(hx);
+	f64 cx = Math.cos(hx);
+	f64 sy = Math.sin(hy);
+	f64 cy = Math.cos(hy);
+	f64 sz = Math.sin(hz);
+	f64 cz = Math.cos(hz);
+	return quatNormalizeRaw(f32x4(f32(sx * cy * cz - cx * sy * sz), f32(cx * sy * cz + sx * cy * sz), f32(cx * cy * sz - sx * sy * cz), f32(cx * cy * cz + sx * sy * sz)));
+}
+
+/// Rotates `v` by unit quaternion `q` using SIMD cross products (`@inline @realtime`).
+@inline @realtime public f32x3 quatRotateVec3Raw(f32x4 q, f32x3 v) {
+	if (!isFiniteVec4(q) || !isFiniteVec3(v)) {
+		return f32x3(0.0, 0.0, 0.0);
+	}
+	f32x3 qv = q.xyz;
+	f32x3 t = cross(qv, v) * f32(2.0);
+	return v + t * q.w + cross(qv, t);
+}
+
+/// Converts unit quaternion `q` into a column-major `f32x4x4` rotation matrix (`@realtime`).
+@realtime public f32x4x4 quatToMat4Raw(f32x4 q) {
+	f32x4 u = quatNormalizeRaw(q);
+	f32 x2 = u.x + u.x;
+	f32 y2 = u.y + u.y;
+	f32 z2 = u.z + u.z;
+	f32 xx = u.x * x2;
+	f32 yy = u.y * y2;
+	f32 zz = u.z * z2;
+	f32 xy = u.x * y2;
+	f32 xz = u.x * z2;
+	f32 yz = u.y * z2;
+	f32 wx = u.w * x2;
+	f32 wy = u.w * y2;
+	f32 wz = u.w * z2;
+	return f32x4x4(f32x4(f32(1.0) - (yy + zz), xy + wz, xz - wy, 0.0), f32x4(xy - wz, f32(1.0) - (xx + zz), yz + wx, 0.0), f32x4(xz + wy, yz - wx, f32(1.0) - (xx + yy), 0.0), f32x4(0.0, 0.0, 0.0, 1.0));
+}
+
+/// Immutable unit quaternion backed by SIMD `f32x4` `(x, y, z, w)`.
+public class Quaternion {
+	f32x4 xyzw;
+
+	/// Creates a normalized unit quaternion, defaulting to identity `(0, 0, 0, 1)` on NaN/Inf/zero.
+	public Quaternion(f32 x = 0.0, f32 y = 0.0, f32 z = 0.0, f32 w = 1.0) {
+		self.xyzw = quatNormalizeRaw(f32x4(x, y, z, w));
+	}
+
+	/// Identity rotation `(0, 0, 0, 1)`.
+	@noThrow public static Quaternion identity() {
+		return Quaternion(0.0, 0.0, 0.0, 1.0);
+	}
+
+	/// Creates a unit quaternion from a SIMD `f32x4` `(x, y, z, w)`.
+	@noThrow public static Quaternion fromVec4(f32x4 v) {
+		return Quaternion(v.x, v.y, v.z, v.w);
+	}
+
+	/// Creates a unit quaternion rotating `angleRadians` around `axis` (identity on zero/non-finite axis).
+	@noThrow public static Quaternion fromAxisAngle(f32x3 axis, f32 angleRadians) {
+		return Quaternion.fromVec4(quatFromAxisAngleRaw(axis, angleRadians));
+	}
+
+	/// Creates a unit quaternion from right-handed XYZ Euler angles (applied X, then Y, then Z).
+	@noThrow public static Quaternion fromEuler(f32 pitchX, f32 yawY, f32 rollZ) {
+		return Quaternion.fromVec4(quatFromEulerRaw(pitchX, yawY, rollZ));
+	}
+
+	@inline @realtime public f32 x { get => self.xyzw.x; }
+	@inline @realtime public f32 y { get => self.xyzw.y; }
+	@inline @realtime public f32 z { get => self.xyzw.z; }
+	@inline @realtime public f32 w { get => self.xyzw.w; }
+	@inline @realtime public f32x4 components { get => self.xyzw; }
+	@inline @realtime public f32 length { get => length(self.xyzw); }
+
+	/// Dot product with `other`.
+	@inline @realtime public f32 dotWith(Quaternion other) {
+		return dot(self.xyzw, other.xyzw);
+	}
+
+	/// Hamilton product `self * other`, renormalized to eliminate float drift.
+	@noThrow public Quaternion operator *(Quaternion other) {
+		f32x4 a = self.xyzw;
+		f32x4 b = other.xyzw;
+		return Quaternion(a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z);
+	}
+
+	/// Exact componentwise equality.
+	@inline @realtime public bool operator ==(Quaternion other) {
+		return self.xyzw == other.xyzw;
+	}
+
+	/// Conjugate (inverse for unit quaternions).
+	@noThrow public Quaternion conjugate() {
+		return Quaternion(-self.xyzw.x, -self.xyzw.y, -self.xyzw.z, self.xyzw.w);
+	}
+
+	/// Returns a freshly normalized unit copy.
+	@noThrow public Quaternion normalized() {
+		return Quaternion.fromVec4(self.xyzw);
+	}
+
+	/// Rotates 3D vector `v` by this quaternion (`@inline @realtime`).
+	@inline @realtime public f32x3 rotateVec3(f32x3 v) {
+		return quatRotateVec3Raw(self.xyzw, v);
+	}
+
+	/// Converts this unit quaternion to a column-major `f32x4x4` rotation matrix (`@realtime`).
+	@realtime public f32x4x4 toMat4() {
+		return quatToMat4Raw(self.xyzw);
+	}
+
+	/// Shortest-arc spherical linear interpolation between `a` and `b` at `t` clamped to `[0, 1]`.
+	@noThrow public static Quaternion slerp(Quaternion a, Quaternion b, f32 t) {
+		f64 alpha = Math.isFinite(f64(t)) ? Math.clamp(f64(t), 0.0, 1.0) : 0.0;
+		f32x4 qa = a.xyzw;
+		f32x4 qb = b.xyzw;
+		f64 cosTheta = f64(dot(qa, qb));
+		if (cosTheta < 0.0) {
+			qb = -qb;
+			cosTheta = -cosTheta;
+		}
+		if (cosTheta > 0.9995) {
+			f32 w0 = f32(1.0 - alpha);
+			f32 w1 = f32(alpha);
+			return Quaternion.fromVec4(qa * w0 + qb * w1);
+		}
+		f64 theta = Math.acos(Math.clamp(cosTheta, -1.0, 1.0));
+		f64 sinTheta = Math.sin(theta);
+		if (Math.absFloat(sinTheta) <= NORM_EPSILON) {
+			return a.normalized();
+		}
+		f32 s0 = f32(Math.sin((1.0 - alpha) * theta) / sinTheta);
+		f32 s1 = f32(Math.sin(alpha * theta) / sinTheta);
+		return Quaternion.fromVec4(qa * s0 + qb * s1);
+	}
+}
+
+/// Hierarchical 3D TRS transform with dirty-tracked cached `f32x4x4` local/world matrices (zero alloc on refresh).
+public class Transform {
+	Transform? parentRef = null;
+	f32x3 localPos = f32x3(0.0, 0.0, 0.0);
+	f32x4 localRot = f32x4(0.0, 0.0, 0.0, 1.0);
+	f32x3 localScl = f32x3(1.0, 1.0, 1.0);
+	f32x4x4 cachedLocal = f32x4x4(1.0);
+	f32x4x4 cachedWorld = f32x4x4(1.0);
+	f32x3 cachedWorldPos = f32x3(0.0, 0.0, 0.0);
+	bool localDirty = true;
+	bool worldDirty = true;
+	u64 rev = 1;
+	u64 seenParentRev = 0;
+	i64 identityProbe = 0;
+
+	/// Creates an identity transform optionally attached to `parent` (enforcing maximum hierarchy depth).
+	public Transform(Transform? parent = null) {
+		Transform? cursor = parent;
+		i64 depth = 0;
+		while (cursor != null) {
+			depth += 1;
+			if (depth > MAX_HIERARCHY_DEPTH) {
+				throw StateError("Transform hierarchy exceeded maximum depth");
+			}
+			cursor = cursor.parentRef;
+		}
+		self.parentRef = parent;
+	}
+
+	@inline @realtime public f32x3 position { get => self.localPos; }
+	@inline @realtime public f32x4 rotationComponents { get => self.localRot; }
+	@inline @realtime public f32x3 scale { get => self.localScl; }
+	@inline @realtime public Transform? parent { get => self.parentRef; }
+	@inline @realtime public u64 revision { get => self.rev; }
+
+	/// Whether local or any ancestor's matrices need refreshing (`@realtime`).
+	@realtime public bool isDirty { get {
+		Transform? cur = self;
+		for (i64 depth = 0; depth <= MAX_HIERARCHY_DEPTH; depth += 1) {
+			if (cur == null) {
+				return false;
+			}
+			if (cur.localDirty || cur.worldDirty) {
+				return true;
+			}
+			Transform? p = cur.parentRef;
+			if (p == null) {
+				return false;
+			}
+			if (p.rev != cur.seenParentRev) {
+				return true;
+			}
+			cur = p;
+		}
+		return true;
+	} }
+
+	/// Returns a detached copy of this transform's local TRS state (no shared parent reference).
+	public Transform cloneLocalDetached() {
+		Transform copy = Transform();
+		copy.localPos = self.localPos;
+		copy.localRot = self.localRot;
+		copy.localScl = self.localScl;
+		return copy;
+	}
+
+	@inline @realtime private void markLocalDirty() {
+		self.localDirty = true;
+		self.worldDirty = true;
+	}
+
+	/// Returns local rotation as an immutable `Quaternion`.
+	@noThrow public Quaternion rotation() {
+		return Quaternion.fromVec4(self.localRot);
+	}
+
+	/// Sets local position (ignores non-finite coordinates, `@realtime`).
+	@inline @realtime public void setPosition(f32x3 pos) {
+		if (!isFiniteVec3(pos) || pos == self.localPos) {
+			return;
+		}
+		self.localPos = pos;
+		self.markLocalDirty();
+	}
+
+	/// Sets local rotation from a `Quaternion` (`@realtime`).
+	@inline @realtime public void setRotation(Quaternion q) {
+		f32x4 c = q.components;
+		if (c == self.localRot) {
+			return;
+		}
+		self.localRot = c;
+		self.markLocalDirty();
+	}
+
+	/// Sets local rotation directly from axis and angle without allocating (`@realtime`).
+	@realtime public void setRotationAxisAngle(f32x3 axis, f32 angleRadians) {
+		f32x4 q = quatFromAxisAngleRaw(axis, angleRadians);
+		if (q == self.localRot) {
+			return;
+		}
+		self.localRot = q;
+		self.markLocalDirty();
+	}
+
+	/// Sets local rotation directly from XYZ Euler angles without allocating (`@realtime`).
+	@realtime public void setRotationEuler(f32 pitchX, f32 yawY, f32 rollZ) {
+		f32x4 q = quatFromEulerRaw(pitchX, yawY, rollZ);
+		if (q == self.localRot) {
+			return;
+		}
+		self.localRot = q;
+		self.markLocalDirty();
+	}
+
+	/// Sets local scale (ignores non-finite factors, `@realtime`).
+	@inline @realtime public void setScale(f32x3 scale) {
+		if (!isFiniteVec3(scale) || scale == self.localScl) {
+			return;
+		}
+		self.localScl = scale;
+		self.markLocalDirty();
+	}
+
+	/// Attaches or detaches a parent transform, rejecting ancestry cycles with `StateError`.
+	public void setParent(Transform? parent) {
+		Transform? cursor = parent;
+		i64 depth = 0;
+		while (cursor != null) {
+			i64 probeBefore = self.identityProbe;
+			cursor.identityProbe += 1;
+			bool isSelf = self.identityProbe != probeBefore;
+			cursor.identityProbe -= 1;
+			if (isSelf) {
+				throw StateError("Transform hierarchy cycle detected");
+			}
+			depth += 1;
+			if (depth > MAX_HIERARCHY_DEPTH) {
+				throw StateError("Transform hierarchy exceeded maximum depth");
+			}
+			cursor = cursor.parentRef;
+		}
+		self.parentRef = parent;
+		self.seenParentRev = 0;
+		self.worldDirty = true;
+	}
+
+	/// Updates dirty cached local and world `f32x4x4` matrices with zero allocations (`@realtime`).
+	@realtime public u64 refresh() {
+		Transform? p = self.parentRef;
+		if (p != null) {
+			u64 pRev = p.refresh();
+			if (pRev != self.seenParentRev) {
+				self.seenParentRev = pRev;
+				self.worldDirty = true;
+			}
+		}
+		if (!self.localDirty && !self.worldDirty) {
+			return self.rev;
+		}
+		if (self.localDirty) {
+			f32x4x4 rotMat = quatToMat4Raw(self.localRot);
+			f32x4 c0 = rotMat[0] * self.localScl.x;
+			f32x4 c1 = rotMat[1] * self.localScl.y;
+			f32x4 c2 = rotMat[2] * self.localScl.z;
+			f32x4 c3 = f32x4(self.localPos.x, self.localPos.y, self.localPos.z, 1.0);
+			self.cachedLocal = f32x4x4(c0, c1, c2, c3);
+			self.localDirty = false;
+		}
+		if (p != null) {
+			self.cachedWorld = p.cachedWorld * self.cachedLocal;
+		} else {
+			self.cachedWorld = self.cachedLocal;
+		}
+		self.cachedWorldPos = self.cachedWorld[3].xyz;
+		self.worldDirty = false;
+		self.rev += 1;
+		return self.rev;
+	}
+
+	/// Returns cached local TRS `f32x4x4` matrix (`@realtime`, zero alloc).
+	@realtime public f32x4x4 localMatrix() {
+		self.refresh();
+		return self.cachedLocal;
+	}
+
+	/// Returns cached world `f32x4x4` matrix including all ancestors (`@realtime`, zero alloc).
+	@realtime public f32x4x4 worldMatrix() {
+		self.refresh();
+		return self.cachedWorld;
+	}
+
+	/// Returns world-space origin of this transform (`@realtime`, zero alloc).
+	@realtime public f32x3 worldPosition() {
+		self.refresh();
+		return self.cachedWorldPos;
+	}
+
+	/// Transforms a local-space point into world space (`@realtime`).
+	@realtime public f32x3 transformPoint(f32x3 localPoint) {
+		if (!isFiniteVec3(localPoint)) {
+			return f32x3(0.0, 0.0, 0.0);
+		}
+		self.refresh();
+		f32x4 r = self.cachedWorld * f32x4(localPoint.x, localPoint.y, localPoint.z, 1.0);
+		return r.xyz;
+	}
+
+	/// Transforms a local-space direction vector into world space without translation (`@realtime`).
+	@realtime public f32x3 transformDirection(f32x3 localDir) {
+		if (!isFiniteVec3(localDir)) {
+			return f32x3(0.0, 0.0, 0.0);
+		}
+		self.refresh();
+		f32x4 r = self.cachedWorld * f32x4(localDir.x, localDir.y, localDir.z, 0.0);
+		return r.xyz;
+	}
+
+	/// Transforms a world-space point into local space (`@realtime`, handles degenerate zero scales safely).
+	@realtime public f32x3 inverseTransformPoint(f32x3 worldPoint) {
+		if (!isFiniteVec3(worldPoint)) {
+			return f32x3(0.0, 0.0, 0.0);
+		}
+		self.refresh();
+		f32x3 d = worldPoint - self.cachedWorldPos;
+		f32x3 c0 = self.cachedWorld[0].xyz;
+		f32x3 c1 = self.cachedWorld[1].xyz;
+		f32x3 c2 = self.cachedWorld[2].xyz;
+		// Cramer's rule on 3x3 upper-left basis handles arbitrary non-uniform scale and parent shear.
+		f32x3 r0 = cross(c1, c2);
+		f32 det = dot(c0, r0);
+		if (!Math.isFinite(f64(det)) || Math.absFloat(f64(det)) <= NORM_EPSILON) {
+			return f32x3(0.0, 0.0, 0.0);
+		}
+		f32 invDet = f32(1.0 / f64(det));
+		f32x3 r1 = cross(c2, c0);
+		f32x3 r2 = cross(c0, c1);
+		return f32x3(dot(r0, d) * invDet, dot(r1, d) * invDet, dot(r2, d) * invDet);
+	}
+}
+
+/// Validated 2D axis-aligned bounding box with finite `min <= max`.
+public class Aabb2D {
+	f32x2 minPt;
+	f32x2 maxPt;
+
+	/// Creates a 2D AABB; rejects non-finite coordinates or `min > max`.
+	public Aabb2D(f32x2 minPoint, f32x2 maxPoint) {
+		if (!isFiniteVec2(minPoint) || !isFiniteVec2(maxPoint)) {
+			throw InvalidArgumentError("Aabb2D bounds must be finite");
+		}
+		if (minPoint.x > maxPoint.x || minPoint.y > maxPoint.y) {
+			throw InvalidArgumentError("Aabb2D min must be <= max on every axis");
+		}
+		self.minPt = minPoint;
+		self.maxPt = maxPoint;
+	}
+
+	/// Constructs an `Aabb2D` centered at `center` with non-negative `halfExtents`.
+	public static Aabb2D fromCenterExtents(f32x2 center, f32x2 halfExtents) {
+		if (!isFiniteVec2(center) || !isFiniteVec2(halfExtents) || halfExtents.x < 0.0 || halfExtents.y < 0.0) {
+			throw InvalidArgumentError("Aabb2D center and non-negative halfExtents must be finite");
+		}
+		return Aabb2D(center - halfExtents, center + halfExtents);
+	}
+
+	@inline @realtime public f32x2 min { get => self.minPt; }
+	@inline @realtime public f32x2 max { get => self.maxPt; }
+	@inline @realtime public f32x2 center { get => (self.minPt + self.maxPt) * f32(0.5); }
+	@inline @realtime public f32x2 extents { get => (self.maxPt - self.minPt) * f32(0.5); }
+	@inline @realtime public f32x2 size { get => self.maxPt - self.minPt; }
+	@inline @realtime public f32 width { get => self.maxPt.x - self.minPt.x; }
+	@inline @realtime public f32 height { get => self.maxPt.y - self.minPt.y; }
+	@inline @realtime public f32 area { get => (self.maxPt.x - self.minPt.x) * (self.maxPt.y - self.minPt.y); }
+
+	/// Whether `point` lies inside or on the boundary of this box (`@inline @realtime`).
+	@inline @realtime public bool containsPoint(f32x2 point) {
+		if (!isFiniteVec2(point)) {
+			return false;
+		}
+		return point.x >= self.minPt.x && point.x <= self.maxPt.x && point.y >= self.minPt.y && point.y <= self.maxPt.y;
+	}
+
+	/// Whether this box overlaps `other` (`@inline @realtime`).
+	@inline @realtime public bool intersects(Aabb2D other) {
+		return self.minPt.x <= other.maxPt.x && self.maxPt.x >= other.minPt.x && self.minPt.y <= other.maxPt.y && self.maxPt.y >= other.minPt.y;
+	}
+
+	/// Whether this box intersects `circle` (`@inline @realtime`).
+	@inline @realtime public bool intersectsCircle(Circle circle) {
+		f32x2 c = f32x2(Math.clamp(circle.center.x, self.minPt.x, self.maxPt.x), Math.clamp(circle.center.y, self.minPt.y, self.maxPt.y));
+		f32x2 d = circle.center - c;
+		return dot(d, d) <= circle.radius * circle.radius;
+	}
+}
+
+/// Validated 2D circle primitive with finite center and non-negative finite radius.
+public class Circle {
+	f32x2 centerPt;
+	f32 rad;
+
+	public Circle(f32x2 center, f32 radius) {
+		if (!isFiniteVec2(center) || !Math.isFinite(f64(radius)) || radius < 0.0) {
+			throw InvalidArgumentError("Circle requires finite center and non-negative finite radius");
+		}
+		self.centerPt = center;
+		self.rad = radius;
+	}
+
+	@inline @realtime public f32x2 center { get => self.centerPt; }
+	@inline @realtime public f32 radius { get => self.rad; }
+
+	@inline @realtime public bool containsPoint(f32x2 point) {
+		if (!isFiniteVec2(point)) {
+			return false;
+		}
+		f32x2 d = point - self.centerPt;
+		return dot(d, d) <= self.rad * self.rad;
+	}
+
+	@inline @realtime public bool intersects(Circle other) {
+		f32x2 d = self.centerPt - other.centerPt;
+		f32 rSum = self.rad + other.rad;
+		return dot(d, d) <= rSum * rSum;
+	}
+
+	@inline @realtime public bool intersectsAabb(Aabb2D box) {
+		return box.intersectsCircle(self);
+	}
+}
+
+/// Validated 3D axis-aligned bounding box with finite `min <= max`.
+public class Aabb3D {
+	f32x3 minPt;
+	f32x3 maxPt;
+
+	public Aabb3D(f32x3 minPoint, f32x3 maxPoint) {
+		if (!isFiniteVec3(minPoint) || !isFiniteVec3(maxPoint)) {
+			throw InvalidArgumentError("Aabb3D bounds must be finite");
+		}
+		if (minPoint.x > maxPoint.x || minPoint.y > maxPoint.y || minPoint.z > maxPoint.z) {
+			throw InvalidArgumentError("Aabb3D min must be <= max on every axis");
+		}
+		self.minPt = minPoint;
+		self.maxPt = maxPoint;
+	}
+
+	public static Aabb3D fromCenterExtents(f32x3 center, f32x3 halfExtents) {
+		if (!isFiniteVec3(center) || !isFiniteVec3(halfExtents) || halfExtents.x < 0.0 || halfExtents.y < 0.0 || halfExtents.z < 0.0) {
+			throw InvalidArgumentError("Aabb3D center and non-negative halfExtents must be finite");
+		}
+		return Aabb3D(center - halfExtents, center + halfExtents);
+	}
+
+	@inline @realtime public f32x3 min { get => self.minPt; }
+	@inline @realtime public f32x3 max { get => self.maxPt; }
+	@inline @realtime public f32x3 center { get => (self.minPt + self.maxPt) * f32(0.5); }
+	@inline @realtime public f32x3 extents { get => (self.maxPt - self.minPt) * f32(0.5); }
+	@inline @realtime public f32x3 size { get => self.maxPt - self.minPt; }
+	@inline @realtime public f32 volume { get => (self.maxPt.x - self.minPt.x) * (self.maxPt.y - self.minPt.y) * (self.maxPt.z - self.minPt.z); }
+
+	@inline @realtime public bool containsPoint(f32x3 point) {
+		if (!isFiniteVec3(point)) {
+			return false;
+		}
+		return point.x >= self.minPt.x && point.x <= self.maxPt.x && point.y >= self.minPt.y && point.y <= self.maxPt.y && point.z >= self.minPt.z && point.z <= self.maxPt.z;
+	}
+
+	@inline @realtime public bool intersects(Aabb3D other) {
+		return self.minPt.x <= other.maxPt.x && self.maxPt.x >= other.minPt.x && self.minPt.y <= other.maxPt.y && self.maxPt.y >= other.minPt.y && self.minPt.z <= other.maxPt.z && self.maxPt.z >= other.minPt.z;
+	}
+
+	@inline @realtime public f32x3 closestPoint(f32x3 point) {
+		if (!isFiniteVec3(point)) {
+			return self.center;
+		}
+		return f32x3(Math.clamp(point.x, self.minPt.x, self.maxPt.x), Math.clamp(point.y, self.minPt.y, self.maxPt.y), Math.clamp(point.z, self.minPt.z, self.maxPt.z));
+	}
+
+	@inline @realtime public bool intersectsSphere(Sphere sphere) {
+		f32x3 c = self.closestPoint(sphere.center);
+		f32x3 d = sphere.center - c;
+		return dot(d, d) <= sphere.radius * sphere.radius;
+	}
+}
+
+/// Validated 3D sphere primitive with finite center and non-negative finite radius.
+public class Sphere {
+	f32x3 centerPt;
+	f32 rad;
+
+	public Sphere(f32x3 center, f32 radius) {
+		if (!isFiniteVec3(center) || !Math.isFinite(f64(radius)) || radius < 0.0) {
+			throw InvalidArgumentError("Sphere requires finite center and non-negative finite radius");
+		}
+		self.centerPt = center;
+		self.rad = radius;
+	}
+
+	@inline @realtime public f32x3 center { get => self.centerPt; }
+	@inline @realtime public f32 radius { get => self.rad; }
+
+	@inline @realtime public bool containsPoint(f32x3 point) {
+		if (!isFiniteVec3(point)) {
+			return false;
+		}
+		f32x3 d = point - self.centerPt;
+		return dot(d, d) <= self.rad * self.rad;
+	}
+
+	@inline @realtime public bool intersects(Sphere other) {
+		f32x3 d = self.centerPt - other.centerPt;
+		f32 rSum = self.rad + other.rad;
+		return dot(d, d) <= rSum * rSum;
+	}
+
+	@inline @realtime public bool intersectsAabb(Aabb3D box) {
+		return box.intersectsSphere(self);
+	}
+}
+
+/// Validated 3D ray with finite origin and unit-normalized direction.
+public class Ray3D {
+	f32x3 orig;
+	f32x3 dir;
+
+	/// Creates a ray from `origin` along `direction` (normalized automatically; rejects zero/non-finite vectors).
+	public Ray3D(f32x3 origin, f32x3 direction) {
+		if (!isFiniteVec3(origin) || !isFiniteVec3(direction)) {
+			throw InvalidArgumentError("Ray3D origin and direction must be finite");
+		}
+		f64 len2 = f64(direction.x) * f64(direction.x) + f64(direction.y) * f64(direction.y) + f64(direction.z) * f64(direction.z);
+		if (!Math.isFinite(len2) || len2 <= NORM_EPSILON) {
+			throw InvalidArgumentError("Ray3D direction must be non-zero");
+		}
+		self.orig = origin;
+		self.dir = direction * f32(1.0 / Math.sqrt(len2));
+	}
+
+	@inline @realtime public f32x3 origin { get => self.orig; }
+	@inline @realtime public f32x3 direction { get => self.dir; }
+
+	/// Evaluates `origin + direction * t` (`@inline @realtime`).
+	@inline @realtime public f32x3 pointAt(f32 t) {
+		if (!Math.isFinite(f64(t))) {
+			return self.orig;
+		}
+		return self.orig + self.dir * t;
+	}
+
+	@inline @realtime private static (bool, f64, f64) slabAxis(f64 o, f64 d, f64 lo, f64 hi, f64 tMin, f64 tMax) {
+		if (Math.absFloat(d) < RAY_EPSILON_F64) {
+			return (o >= lo && o <= hi, tMin, tMax);
+		}
+		f64 invD = 1.0 / d;
+		f64 t0 = (lo - o) * invD;
+		f64 t1 = (hi - o) * invD;
+		if (!Math.isFinite(t0) || !Math.isFinite(t1)) {
+			return (false, tMin, tMax);
+		}
+		f64 nextMin = Math.max(Math.min(t0, t1), tMin);
+		f64 nextMax = Math.min(Math.max(t0, t1), tMax);
+		return (nextMax >= nextMin, nextMin, nextMax);
+	}
+
+	/// Exact slab raycast against `box` in `f64`, returning finite hit distance `>= 0.0` (`0.0` if inside) or `null`.
+	@inline @realtime public f32? intersectAabb(Aabb3D box) {
+		var (okX, minX, maxX) = Ray3D.slabAxis(f64(self.orig.x), f64(self.dir.x), f64(box.min.x), f64(box.max.x), 0.0, Math.inf());
+		if (!okX) {
+			return null;
+		}
+		var (okY, minY, maxY) = Ray3D.slabAxis(f64(self.orig.y), f64(self.dir.y), f64(box.min.y), f64(box.max.y), minX, maxX);
+		if (!okY) {
+			return null;
+		}
+		var (okZ, minZ, maxZ) = Ray3D.slabAxis(f64(self.orig.z), f64(self.dir.z), f64(box.min.z), f64(box.max.z), minY, maxY);
+		if (!okZ || !Math.isFinite(minZ) || maxZ < 0.0) {
+			return null;
+		}
+		f32 hit = f32(Math.max(minZ, 0.0));
+		return Math.isFinite(f64(hit)) ? hit : null;
+	}
+
+	/// Exact raycast against `sphere` in `f64` (overflow-safe), returning finite hit distance `>= 0.0` or `null`.
+	@inline @realtime public f32? intersectSphere(Sphere sphere) {
+		f64 ocX = f64(self.orig.x) - f64(sphere.center.x);
+		f64 ocY = f64(self.orig.y) - f64(sphere.center.y);
+		f64 ocZ = f64(self.orig.z) - f64(sphere.center.z);
+		f64 b = ocX * f64(self.dir.x) + ocY * f64(self.dir.y) + ocZ * f64(self.dir.z);
+		f64 rad = f64(sphere.radius);
+		f64 c = (ocX * ocX + ocY * ocY + ocZ * ocZ) - rad * rad;
+		f64 disc = b * b - c;
+		if (!Math.isFinite(disc) || disc < 0.0) {
+			return null;
+		}
+		f64 root = Math.sqrt(disc);
+		f64 t0 = -b - root;
+		f64 t1 = -b + root;
+		if (!Math.isFinite(t1) || t1 < 0.0) {
+			return null;
+		}
+		f32 hit = f32(Math.max(t0, 0.0));
+		return Math.isFinite(f64(hit)) ? hit : null;
+	}
+
+	/// Raycast against plane `dot(planeNormal, p) + planeD = 0` in `f64`, returning finite distance `>= 0.0` or `null`.
+	@inline @realtime public f32? intersectPlane(f32x3 planeNormal, f32 planeD) {
+		if (!isFiniteVec3(planeNormal) || !Math.isFinite(f64(planeD))) {
+			return null;
+		}
+		f64 nx = f64(planeNormal.x);
+		f64 ny = f64(planeNormal.y);
+		f64 nz = f64(planeNormal.z);
+		f64 denom = nx * f64(self.dir.x) + ny * f64(self.dir.y) + nz * f64(self.dir.z);
+		if (!Math.isFinite(denom) || Math.absFloat(denom) <= NORM_EPSILON) {
+			return null;
+		}
+		f64 numer = nx * f64(self.orig.x) + ny * f64(self.orig.y) + nz * f64(self.orig.z) + f64(planeD);
+		f64 t = -numer / denom;
+		if (!Math.isFinite(t) || t < 0.0) {
+			return null;
+		}
+		f32 hit = f32(t);
+		return Math.isFinite(f64(hit)) ? hit : null;
+	}
+}
+
+/// Broad-phase 2D spatial hash grid backed by flat preallocated storage for `@realtime` queries.
+public class SpatialHash2D {
+	f32 cellDim;
+	i64 bucketCap;
+	u64 bucketMask;
+	MemoryRange<i32> bucketHeads;
+	MemoryRange<i32> linkNext;
+	MemoryRange<i32> linkEntry;
+	MemoryRange<i64> entryIds;
+	Vector<f32x4> entryBounds;
+	MemoryRange<i32> entryStamps;
+	i64 countEntries = 0;
+	i64 countLinks = 0;
+	i32 queryStamp = 0;
+
+	/// Creates a spatial hash grid with positive finite `cellSize` and power-of-two bucket table.
+	public SpatialHash2D(f32 cellSize = 64.0, i64 bucketCount = 1024, i64 maxEntries = 1024, i64 maxLinks = 4096) {
+		if (!Math.isFinite(f64(cellSize)) || f64(cellSize) <= 0.0) {
+			throw InvalidArgumentError("SpatialHash2D cellSize must be finite and positive");
+		}
+		if (bucketCount <= 0 || bucketCount > MAX_HASH_BUCKETS) {
+			throw InvalidArgumentError("SpatialHash2D bucketCount must be in 1..1073741824");
+		}
+		if (maxEntries <= 0 || maxEntries > i64(I32_MAX) || maxLinks <= 0 || maxLinks > i64(I32_MAX)) {
+			throw InvalidArgumentError("SpatialHash2D maxEntries and maxLinks must be in 1..I32_MAX");
+		}
+		u64 pow2 = Math.nextPow2(u64(bucketCount));
+		i64 bCap = (pow2 > 0 && pow2 <= u64(MAX_HASH_BUCKETS)) ? i64(pow2) : MAX_HASH_BUCKETS;
+		self.cellDim = cellSize;
+		self.bucketCap = bCap;
+		self.bucketMask = u64(bCap - 1);
+		MemoryRange<i32> heads = MemoryRange.allocate<i32>(bCap);
+		heads.fill(-1);
+		self.bucketHeads = heads;
+		self.linkNext = MemoryRange.allocate<i32>(maxLinks);
+		self.linkEntry = MemoryRange.allocate<i32>(maxLinks);
+		self.entryIds = MemoryRange.allocate<i64>(maxEntries);
+		Vector<f32x4> bounds = Vector<f32x4>(maxEntries);
+		bounds.resize(maxEntries, f32x4(0.0, 0.0, 0.0, 0.0));
+		self.entryBounds = bounds;
+		self.entryStamps = MemoryRange.allocate<i32>(maxEntries);
+	}
+
+	@inline @realtime public f32 cellSize { get => self.cellDim; }
+	@inline @realtime @range(min = 0) public i64 entryCount { get {
+		i64 v = self.countEntries;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 bucketCount { get {
+		i64 v = self.bucketCap;
+		return v >= 0 ? v : 0;
+	} }
+
+	@inline @realtime private i64? safeCellCoord(f32 v) {
+		f64 q = Math.floor(f64(v) / f64(self.cellDim));
+		if (!Math.isFinite(q) || q < -MAX_SAFE_CELL_F64 || q > MAX_SAFE_CELL_F64) {
+			return null;
+		}
+		return i64(q);
+	}
+
+	@inline @realtime private i64 bucketFor(i64 cx, i64 cy) {
+		u64 h = (u64(cx) * 73856093) ^ (u64(cy) * 19349663);
+		return i64(h & self.bucketMask);
+	}
+
+	/// Clears all entries and buckets in O(buckets) with zero heap allocations (`@realtime`).
+	@realtime public void clear() {
+		self.countEntries = 0;
+		self.countLinks = 0;
+		self.bucketHeads.fill(-1);
+	}
+
+	/// Inserts `(id, minX..maxY)` into preallocated flat storage without allocating (`@realtime`).
+	/// Returns `false` if bounds are invalid, overflow cell range, or preallocated capacity is full.
+	@realtime public bool tryInsert(i64 id, f32 minX, f32 minY, f32 maxX, f32 maxY) {
+		if (!isFiniteVec4(f32x4(minX, minY, maxX, maxY)) || minX > maxX || minY > maxY) {
+			return false;
+		}
+		i64? x0Opt = self.safeCellCoord(minX);
+		i64? y0Opt = self.safeCellCoord(minY);
+		i64? x1Opt = self.safeCellCoord(maxX);
+		i64? y1Opt = self.safeCellCoord(maxY);
+		if (x0Opt == null || y0Opt == null || x1Opt == null || y1Opt == null) {
+			return false;
+		}
+		i64 x0 = x0Opt;
+		i64 y0 = y0Opt;
+		i64 spanX = x1Opt - x0 + 1;
+		i64 spanY = y1Opt - y0 + 1;
+		if (spanX <= 0 || spanY <= 0 || spanX > 65536 || spanY > 65536) {
+			return false;
+		}
+		MemoryRange<i64> ids = self.entryIds;
+		Vector<f32x4> bounds = self.entryBounds;
+		MemoryRange<i32> stamps = self.entryStamps;
+		MemoryRange<i32> heads = self.bucketHeads;
+		MemoryRange<i32> lNext = self.linkNext;
+		MemoryRange<i32> lEntry = self.linkEntry;
+		i64 idx = self.countEntries;
+		i64 needed = spanX * spanY;
+		if (needed > lNext.length - self.countLinks || needed > lEntry.length - self.countLinks) {
+			return false;
+		}
+		if (idx < 0 || idx >= ids.length || idx >= bounds.length || idx >= stamps.length) {
+			return false;
+		}
+		ids[idx] = id;
+		bounds[idx] = f32x4(minX, minY, maxX, maxY);
+		stamps[idx] = 0;
+		self.countEntries = idx + 1;
+		for (i64 iy = 0; iy < spanY; iy += 1) {
+			i64 cy = y0 + iy;
+			for (i64 ix = 0; ix < spanX; ix += 1) {
+				i64 cx = x0 + ix;
+				i64 b = self.bucketFor(cx, cy);
+				i64 l = self.countLinks;
+				if (b >= 0 && b < heads.length && l >= 0 && l < lNext.length && l < lEntry.length) {
+					i32 oldHead = heads[b];
+					lNext[l] = oldHead;
+					lEntry[l] = i32(idx);
+					heads[b] = i32(l);
+					self.countLinks = l + 1;
+				}
+			}
+		}
+		return true;
+	}
+
+	/// Inserts `(id, box)` into the grid, throwing `StateError` if preallocated capacity is exceeded.
+	public void insert(i64 id, Aabb2D box) {
+		if (!self.tryInsert(id, box.min.x, box.min.y, box.max.x, box.max.y)) {
+			throw StateError("SpatialHash2D capacity exceeded or entry span too large");
+		}
+	}
+
+	/// Queries overlapping entry IDs into `outIds` with zero heap allocations (`@realtime`).
+	@realtime @range(min = 0) public i64 queryInto(f32 minX, f32 minY, f32 maxX, f32 maxY, MemoryRange<i64> outIds) {
+		if (!isFiniteVec4(f32x4(minX, minY, maxX, maxY)) || minX > maxX || minY > maxY || self.countEntries <= 0 || outIds.length <= 0) {
+			return 0;
+		}
+		if (self.queryStamp >= I32_MAX - 1) {
+			self.entryStamps.fill(0);
+			self.queryStamp = 1;
+		} else {
+			self.queryStamp += 1;
+		}
+		i32 stamp = self.queryStamp;
+		i64? x0Opt = self.safeCellCoord(minX);
+		i64? y0Opt = self.safeCellCoord(minY);
+		i64? x1Opt = self.safeCellCoord(maxX);
+		i64? y1Opt = self.safeCellCoord(maxY);
+		bool useFallback = x0Opt == null || y0Opt == null || x1Opt == null || y1Opt == null;
+		i64 x0 = x0Opt || 0;
+		i64 y0 = y0Opt || 0;
+		i64 x1 = x1Opt || 0;
+		i64 y1 = y1Opt || 0;
+		i64 spanX = useFallback ? 0 : (x1 - x0 + 1);
+		i64 spanY = useFallback ? 0 : (y1 - y0 + 1);
+		i64 written = 0;
+		MemoryRange<i32> heads = self.bucketHeads;
+		MemoryRange<i32> lNext = self.linkNext;
+		MemoryRange<i32> lEntry = self.linkEntry;
+		MemoryRange<i32> stamps = self.entryStamps;
+		MemoryRange<i64> ids = self.entryIds;
+		Vector<f32x4> bounds = self.entryBounds;
+		// Fall back to dense entry scan if query spans extreme coordinates or more cells than stored entries.
+		if (useFallback || spanX <= 0 || spanY <= 0 || spanX > 4096 || spanY > 4096 || spanX * spanY > self.countEntries) {
+			for (i64 i = 0; i < self.countEntries; i += 1) {
+				if (written >= outIds.length) {
+					break;
+				}
+				if (i >= 0 && i < bounds.length && i < ids.length) {
+					f32x4 eb = bounds[i];
+					i64 eid = ids[i];
+					if (eb.x <= maxX && eb.z >= minX && eb.y <= maxY && eb.w >= minY) {
+						if (written >= 0 && written < outIds.length) {
+							outIds[written] = eid;
+							written += 1;
+						}
+					}
+				}
+			}
+			return written >= 0 ? written : 0;
+		}
+		for (i64 iy = 0; iy < spanY; iy += 1) {
+			i64 cy = y0 + iy;
+			for (i64 ix = 0; ix < spanX; ix += 1) {
+				i64 cx = x0 + ix;
+				i64 b = self.bucketFor(cx, cy);
+				if (b < 0 || b >= heads.length) {
+					continue;
+				}
+				i64 node = i64(heads[b]);
+				while (node >= 0 && node < lEntry.length && node < lNext.length) {
+					i64 idx = i64(lEntry[node]);
+					node = i64(lNext[node]);
+					if (idx < 0 || idx >= stamps.length || idx >= ids.length || idx >= bounds.length) {
+						continue;
+					}
+					if (stamps[idx] == stamp) {
+						continue;
+					}
+					stamps[idx] = stamp;
+					f32x4 eb = bounds[idx];
+					i64 eid = ids[idx];
+					if (eb.x <= maxX && eb.z >= minX && eb.y <= maxY && eb.w >= minY) {
+						if (written >= 0 && written < outIds.length) {
+							outIds[written] = eid;
+							written += 1;
+						}
+					}
+				}
+			}
+		}
+		return written >= 0 ? written : 0;
+	}
+
+	/// Convenience allocating query returning all entry IDs overlapping `box`.
+	public Vector<i64> query(Aabb2D box) {
+		i64 cap = Math.max(self.countEntries, 1);
+		MemoryRange<i64> buf = MemoryRange.allocate<i64>(cap);
+		i64 n = self.queryInto(box.min.x, box.min.y, box.max.x, box.max.y, buf);
+		Vector<i64> out = Vector<i64>(n);
+		for (i64 i = 0; i < n; i += 1) {
+			if (i < buf.length) {
+				out.push(buf[i]);
+			}
+		}
+		return out;
+	}
+}

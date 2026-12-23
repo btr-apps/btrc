@@ -1,0 +1,126 @@
+//! Render template generating `Library.Game.GameTables`.
+
+@render("file", body = "//! Generated declarative game engine catalogs and metadata lookups. Do not edit.\n\n/// Collision layer identifier.\npublic enum CollisionLayer : u8 {{ {@layer_variants} }}\n\n/// Collision primitive shape family.\npublic enum ColliderShape : u8 {{ {@shape_variants} }}\n\n/// Standard gameplay and menu input action verb.\npublic enum InputAction : u8 {{ {@action_variants} }}\n\n/// Built-in camera projection preset.\npublic enum CameraPreset : u8 {{ {@preset_variants} }}\n\n/// Tilemap cell metadata flag.\npublic enum TileFlag : u8 {{ {@tile_variants} }}\n\n/// Hierarchical game audio mixer bus.\npublic enum AudioBusId : u8 {{ {@bus_variants} }}\n\n/// Number of built-in collision layers.\n@inline @realtime @range(min = 0) public i64 collisionLayerCount() {{\n\treturn {@layer_total};\n}}\n\n/// Single-bit mask for collision `layer`.\n@inline @realtime public u32 collisionLayerBit(CollisionLayer layer) {{\n\tswitch (layer) {{\n{@layer_bits}\n\t}}\n}}\n\n/// Default collision interaction bitmask for `layer`.\n@inline @realtime public u32 collisionLayerDefaultMask(CollisionLayer layer) {{\n\tswitch (layer) {{\n{@layer_masks}\n\t}}\n}}\n\n/// Display name for collision `layer`.\n@noThrow public string collisionLayerName(CollisionLayer layer) {{\n\tswitch (layer) {{\n{@layer_names}\n\t}}\n}}\n\n/// Converts bit index back to `CollisionLayer`, or `null` if out of range.\n@inline @realtime public CollisionLayer? collisionLayerFromBit(i32 bit) {{\n\tswitch (bit) {{\n{@layer_from_bit}\n\t\tdefault: return null;\n\t}}\n}}\n\n/// Number of built-in collider shapes.\n@inline @realtime @range(min = 0) public i64 colliderShapeCount() {{\n\treturn {@shape_total};\n}}\n\n/// Spatial dimensionality (`2` or `3`) for `shape`.\n@inline @realtime @range(min = 2) public i32 colliderShapeDimensions(ColliderShape shape) {{\n\tswitch (shape) {{\n{@shape_dims}\n\t}}\n}}\n\n/// Whether `shape` is geometrically convex.\n@inline @realtime public bool colliderShapeIsConvex(ColliderShape shape) {{\n\tswitch (shape) {{\n{@shape_convex}\n\t}}\n}}\n\n/// Display name for `shape`.\n@noThrow public string colliderShapeName(ColliderShape shape) {{\n\tswitch (shape) {{\n{@shape_names}\n\t}}\n}}\n\n/// Number of standard input actions.\n@inline @realtime @range(min = 0) public i64 inputActionCount() {{\n\treturn {@action_total};\n}}\n\n/// Zero-based dense index for `action`.\n@inline @realtime @range(min = 0) public i32 inputActionIndex(InputAction action) {{\n\tswitch (action) {{\n{@action_ids}\n\t}}\n}}\n\n/// Converts dense index back to `InputAction`, or `null` if out of range.\n@inline @realtime public InputAction? inputActionFromIndex(i32 index) {{\n\tswitch (index) {{\n{@action_from_id}\n\t\tdefault: return null;\n\t}}\n}}\n\n/// Whether `action` represents a continuous analog axis rather than a digital button.\n@inline @realtime public bool inputActionIsAxis(InputAction action) {{\n\tswitch (action) {{\n{@action_is_axis}\n\t}}\n}}\n\n/// Default input buffer window in seconds for `action`.\n@inline @realtime public f64 inputActionDefaultBufferSec(InputAction action) {{\n\tswitch (action) {{\n{@action_buffer_sec}\n\t}}\n}}\n\n/// Display name for `action`.\n@noThrow public string inputActionName(InputAction action) {{\n\tswitch (action) {{\n{@action_names}\n\t}}\n}}\n\n/// Number of camera projection presets.\n@inline @realtime @range(min = 0) public i64 cameraPresetCount() {{\n\treturn {@preset_total};\n}}\n\n/// Whether camera `preset` uses orthographic projection.\n@inline @realtime public bool cameraPresetIsOrtho(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_ortho}\n\t}}\n}}\n\n/// Vertical field-of-view in degrees for `preset` (`0.0` for orthographic presets).\n@inline @realtime public f32 cameraPresetFovDegrees(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_fov}\n\t}}\n}}\n\n/// Near clip plane distance for `preset`.\n@inline @realtime public f32 cameraPresetNearPlane(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_near}\n\t}}\n}}\n\n/// Far clip plane distance for `preset`.\n@inline @realtime public f32 cameraPresetFarPlane(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_far}\n\t}}\n}}\n\n/// Default orthographic half-height for `preset`.\n@inline @realtime public f32 cameraPresetOrthoSize(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_ortho_size}\n\t}}\n}}\n\n/// Display name for `preset`.\n@noThrow public string cameraPresetName(CameraPreset preset) {{\n\tswitch (preset) {{\n{@preset_names}\n\t}}\n}}\n\n/// Number of tilemap metadata flags.\n@inline @realtime @range(min = 0) public i64 tileFlagCount() {{\n\treturn {@tile_total};\n}}\n\n/// Single-bit mask for `flag`.\n@inline @realtime public u32 tileFlagBit(TileFlag flag) {{\n\tswitch (flag) {{\n{@tile_bits}\n\t}}\n}}\n\n/// Whether tiles with `flag` impede body movement.\n@inline @realtime public bool tileFlagBlocksMovement(TileFlag flag) {{\n\tswitch (flag) {{\n{@tile_blocks}\n\t}}\n}}\n\n/// Display name for `flag`.\n@noThrow public string tileFlagName(TileFlag flag) {{\n\tswitch (flag) {{\n{@tile_names}\n\t}}\n}}\n\n/// Number of built-in audio mixer buses.\n@inline @dsp @range(min = 0) public i64 audioBusCount() {{\n\treturn {@bus_total};\n}}\n\n/// Zero-based dense index for audio `bus`.\n@inline @dsp @range(min = 0) public i32 audioBusIndex(AudioBusId bus) {{\n\tswitch (bus) {{\n{@bus_ids}\n\t}}\n}}\n\n/// Converts dense index back to `AudioBusId`, or `null` if out of range.\n@inline @dsp public AudioBusId? audioBusFromIndex(i32 index) {{\n\tswitch (index) {{\n{@bus_from_id}\n\t\tdefault: return null;\n\t}}\n}}\n\n/// Parent routing target for `bus`, or `null` for the root `Master` bus.\n@inline @dsp public AudioBusId? audioBusParent(AudioBusId bus) {{\n\tswitch (bus) {{\n{@bus_parents}\n\t}}\n}}\n\n/// Default dB gain attenuation for `bus`.\n@inline @dsp public f32 audioBusDefaultGainDb(AudioBusId bus) {{\n\tswitch (bus) {{\n{@bus_default_db}\n\t}}\n}}\n\n/// Sidechain ducking priority for `bus` (higher priority buses duck lower priority buses).\n@inline @dsp @range(min = 0) public i32 audioBusDuckPriority(AudioBusId bus) {{\n\tswitch (bus) {{\n{@bus_duck_prio}\n\t}}\n}}\n\n/// Display name for audio `bus`.\n@noThrow public string audioBusName(AudioBusId bus) {{\n\tswitch (bus) {{\n{@bus_names}\n\t}}\n}}\n")
+render file;
+
+// Collision layers
+@render("layer_variants", each = "collision_layer", sort = "bit", sep = ", ", body = "{name} = {bit:num}")
+render layer_variants;
+@render("layer_total", each = "collision_layer", sep = " + ", empty = "0", body = "1")
+render layer_total;
+@render("layer_bits", each = "collision_layer", sort = "bit", sep = "\n",
+	body = "\t\tcase CollisionLayer.{name}: return u32(1) << {bit:num};")
+render layer_bits;
+@render("layer_masks", each = "collision_layer", sort = "bit", sep = "\n",
+	body = "\t\tcase CollisionLayer.{name}: return u32({default_mask:num});")
+render layer_masks;
+@render("layer_names", each = "collision_layer", sort = "bit", sep = "\n",
+	body = "\t\tcase CollisionLayer.{name}: return \"{label:escape}\";")
+render layer_names;
+@render("layer_from_bit", each = "collision_layer", sort = "bit", sep = "\n",
+	body = "\t\tcase {bit:num}: return CollisionLayer.{name};")
+render layer_from_bit;
+
+// Collider shapes
+@render("shape_variants", each = "collider_shape", sort = "id", sep = ", ", body = "{name} = {id:num}")
+render shape_variants;
+@render("shape_total", each = "collider_shape", sep = " + ", empty = "0", body = "1")
+render shape_total;
+@render("shape_dims", each = "collider_shape", sort = "id", sep = "\n",
+	body = "\t\tcase ColliderShape.{name}: return {dims:num};")
+render shape_dims;
+@render("shape_convex", each = "collider_shape", sort = "id", sep = "\n",
+	body = "\t\tcase ColliderShape.{name}: return {is_convex};")
+render shape_convex;
+@render("shape_names", each = "collider_shape", sort = "id", sep = "\n",
+	body = "\t\tcase ColliderShape.{name}: return \"{label:escape}\";")
+render shape_names;
+
+// Input actions
+@render("action_variants", each = "input_action", sort = "id", sep = ", ", body = "{name} = {id:num}")
+render action_variants;
+@render("action_total", each = "input_action", sep = " + ", empty = "0", body = "1")
+render action_total;
+@render("action_ids", each = "input_action", sort = "id", sep = "\n",
+	body = "\t\tcase InputAction.{name}: return {id:num};")
+render action_ids;
+@render("action_from_id", each = "input_action", sort = "id", sep = "\n",
+	body = "\t\tcase {id:num}: return InputAction.{name};")
+render action_from_id;
+@render("action_is_axis", each = "input_action", sort = "id", sep = "\n",
+	body = "\t\tcase InputAction.{name}: return {is_axis};")
+render action_is_axis;
+@render("action_buffer_sec", each = "input_action", sort = "id", sep = "\n",
+	body = "\t\tcase InputAction.{name}: return f64({buffer_ms:num}) / 1000.0;")
+render action_buffer_sec;
+@render("action_names", each = "input_action", sort = "id", sep = "\n",
+	body = "\t\tcase InputAction.{name}: return \"{label:escape}\";")
+render action_names;
+
+// Camera presets
+@render("preset_variants", each = "camera_preset", sort = "id", sep = ", ", body = "{name} = {id:num}")
+render preset_variants;
+@render("preset_total", each = "camera_preset", sep = " + ", empty = "0", body = "1")
+render preset_total;
+@render("preset_ortho", each = "camera_preset", sort = "id", sep = "\n",
+	body = "\t\tcase CameraPreset.{name}: return {is_ortho};")
+render preset_ortho;
+@render("preset_fov", each = "camera_preset", sort = "id", sep = "\n",
+	body = "\t\tcase CameraPreset.{name}: return f32({fov_deg});")
+render preset_fov;
+@render("preset_near", each = "camera_preset", sort = "id", sep = "\n",
+	body = "\t\tcase CameraPreset.{name}: return f32({near_plane});")
+render preset_near;
+@render("preset_far", each = "camera_preset", sort = "id", sep = "\n",
+	body = "\t\tcase CameraPreset.{name}: return f32({far_plane});")
+render preset_far;
+@render("preset_ortho_size", each = "camera_preset", sort = "id", sep = "\n",
+	body = "\t\tcase CameraPreset.{name}: return f32({ortho_size});")
+render preset_ortho_size;
+@render("preset_names", each = "camera_preset", sort = "id", sep = "\n",
+	body = "\t\tcase CameraPreset.{name}: return \"{label:escape}\";")
+render preset_names;
+
+// Tile flags
+@render("tile_variants", each = "tile_flag", sort = "bit", sep = ", ", body = "{name} = {bit:num}")
+render tile_variants;
+@render("tile_total", each = "tile_flag", sep = " + ", empty = "0", body = "1")
+render tile_total;
+@render("tile_bits", each = "tile_flag", sort = "bit", sep = "\n",
+	body = "\t\tcase TileFlag.{name}: return u32(1) << {bit:num};")
+render tile_bits;
+@render("tile_blocks", each = "tile_flag", sort = "bit", sep = "\n",
+	body = "\t\tcase TileFlag.{name}: return {blocks_movement};")
+render tile_blocks;
+@render("tile_names", each = "tile_flag", sort = "bit", sep = "\n",
+	body = "\t\tcase TileFlag.{name}: return \"{label:escape}\";")
+render tile_names;
+
+// Audio bus topology (complete-joined with audio_bus_route)
+@render("bus_variants", each = "audio_bus", sort = "id", sep = ", ", body = "{name} = {id:num}")
+render bus_variants;
+@render("bus_total", each = "audio_bus", sep = " + ", empty = "0", body = "1")
+render bus_total;
+@render("bus_ids", each = "audio_bus", sort = "id", sep = "\n",
+	body = "\t\tcase AudioBusId.{name}: return {id:num};")
+render bus_ids;
+@render("bus_from_id", each = "audio_bus", sort = "id", sep = "\n",
+	body = "\t\tcase {id:num}: return AudioBusId.{name};")
+render bus_from_id;
+@render("bus_parents", each = "audio_bus", sort = "id", sep = "\n",
+	body = "\t\tcase AudioBusId.{name}: {@bus_parent_expr}")
+render bus_parents;
+@render("bus_parent_expr", when = "audio_bus_route.has_parent",
+	body = "return AudioBusId.{audio_bus_route.parent_bus};")
+render bus_parent_some;
+@render("bus_parent_expr", body = "return null;")
+render bus_parent_none;
+@render("bus_default_db", each = "audio_bus", sort = "id", sep = "\n",
+	body = "\t\tcase AudioBusId.{name}: return f32({audio_bus_route.default_db});")
+render bus_default_db;
+@render("bus_duck_prio", each = "audio_bus", sort = "id", sep = "\n",
+	body = "\t\tcase AudioBusId.{name}: return {audio_bus_route.duck_priority:num};")
+render bus_duck_prio;
+@render("bus_names", each = "audio_bus", sort = "id", sep = "\n",
+	body = "\t\tcase AudioBusId.{name}: return \"{label:escape}\";")
+render bus_names;

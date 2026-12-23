@@ -1,0 +1,297 @@
+//! Loop: deterministic fixed-timestep simulation clock with spiral-of-death clamping
+//! and live display-refresh pacing integrated with `Library.GPU.FrameStream`.
+//! ```btrc ignore
+//! import Library.Game.Loop;
+//!
+//! void main() {
+//! 	FixedTimestepClock clock = FixedTimestepClock(60.0, 0.25, 4);
+//! 	i64 steps = clock.advance(1.0 / 30.0);
+//! 	Console.print(steps == 2 && clock.alpha >= 0.0 && clock.alpha <= 1.0); // => true
+//! }
+//! ```
+
+import Library.Core.Bytes.Ascii;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Time.Duration;
+import Library.GPU.FrameStream;
+import Library.System.Clock;
+
+const f64 MIN_FIXED_HZ = 1.0;
+const f64 MAX_FIXED_HZ = 1000.0;
+const i64 MAX_ALLOWED_STEPS = 1024;
+
+/// Deterministic fixed-timestep accumulator with spiral-of-death protection and NaN/Inf/negative dt rejection.
+public class FixedTimestepClock {
+	f64 hz;
+	f64 stepSec;
+	f64 maxDtSec;
+	i64 maxSteps;
+	f64 accumSec = 0.0;
+	f64 simTimeSec = 0.0;
+	f64 rawElapsedSec = 0.0;
+	f64 lastDtSec = 0.0;
+	f64 interpAlpha = 0.0;
+	i64 stepCount = 0;
+	i64 frameCount = 0;
+	i64 clampedCount = 0;
+	i64 rejectedCount = 0;
+	bool pausedFlag = false;
+
+	/// Creates a fixed-timestep clock ticking at `fixedHz` (`[1, 1000]`), clamping frame deltas
+	/// to `maxDeltaSec` and capping catch-up work at `maxStepsPerFrame` (`[1, 1024]`).
+	public FixedTimestepClock(f64 fixedHz = 60.0, f64 maxDeltaSec = 0.25, i64 maxStepsPerFrame = 8) {
+		if (!Math.isFinite(fixedHz) || fixedHz < MIN_FIXED_HZ || fixedHz > MAX_FIXED_HZ) {
+			throw InvalidArgumentError("FixedTimestepClock fixedHz must be finite and in [1.0, 1000.0]");
+		}
+		if (!Math.isFinite(maxDeltaSec) || maxDeltaSec <= 0.0) {
+			throw InvalidArgumentError("FixedTimestepClock maxDeltaSec must be finite and positive");
+		}
+		if (maxStepsPerFrame < 1 || maxStepsPerFrame > MAX_ALLOWED_STEPS) {
+			throw InvalidArgumentError("FixedTimestepClock maxStepsPerFrame must be in 1..1024");
+		}
+		self.hz = fixedHz;
+		self.stepSec = 1.0 / fixedHz;
+		self.maxDtSec = maxDeltaSec;
+		self.maxSteps = maxStepsPerFrame;
+	}
+
+	/// Fixed simulation frequency in Hz.
+	@inline @realtime public f64 fixedHz { get => self.hz; }
+
+	/// Fixed simulation step duration in seconds (`1.0 / fixedHz`).
+	@inline @realtime public f64 fixedStepSec { get => self.stepSec; }
+
+	/// Maximum accepted frame delta in seconds before spiral-of-death clamping.
+	@inline @realtime public f64 maxDeltaSec { get => self.maxDtSec; }
+
+	/// Maximum fixed simulation steps executed per frame.
+	@inline @realtime @range(min = 1) public i64 maxStepsPerFrame { get {
+		i64 v = self.maxSteps;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Remaining sub-step time currently held in the accumulator in seconds.
+	@inline @realtime public f64 accumulatorSec { get => self.accumSec; }
+
+	/// Total simulated time advanced across completed fixed steps in seconds.
+	@inline @realtime public f64 simulationTimeSec { get => self.simTimeSec; }
+
+	/// Total accepted frame time elapsed in seconds (after delta clamping).
+	@inline @realtime public f64 totalElapsedSec { get => self.rawElapsedSec; }
+
+	/// Last accepted frame delta in seconds (`0.0` if paused or rejected).
+	@inline @realtime public f64 lastDeltaSec { get => self.lastDtSec; }
+
+	/// Normalized render interpolation factor in `[0.0, 1.0]` (`accumulatorSec / fixedStepSec`).
+	@inline @realtime public f64 alpha { get => self.interpAlpha; }
+
+	/// Total fixed simulation steps executed since creation or reset.
+	@inline @realtime @range(min = 0) public i64 totalSteps { get {
+		i64 v = self.stepCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Total valid frames processed since creation or reset.
+	@inline @realtime @range(min = 0) public i64 totalFrames { get {
+		i64 v = self.frameCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Number of frames where spiral-of-death delta or step clamping engaged.
+	@inline @realtime @range(min = 0) public i64 clampedFrames { get {
+		i64 v = self.clampedCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Number of invalid (`NaN`, `Inf`, or negative) delta inputs rejected.
+	@inline @realtime @range(min = 0) public i64 rejectedDeltas { get {
+		i64 v = self.rejectedCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Whether simulation stepping is currently paused.
+	@inline @realtime public bool paused { get => self.pausedFlag; }
+
+	/// Pauses or resumes fixed-step advancement without allocating.
+	@inline @realtime public void setPaused(bool paused) {
+		self.pausedFlag = paused;
+	}
+
+	/// Updates fixed simulation frequency in Hz when finite and in `[1.0, 1000.0]`.
+	@inline @realtime public void setFixedHz(f64 fixedHz) {
+		if (!Math.isFinite(fixedHz) || fixedHz < MIN_FIXED_HZ || fixedHz > MAX_FIXED_HZ) {
+			return;
+		}
+		self.hz = fixedHz;
+		self.stepSec = 1.0 / fixedHz;
+		self.interpAlpha = Math.clamp(self.accumSec / self.stepSec, 0.0, 1.0);
+	}
+
+	/// Resets accumulator, elapsed clocks, and telemetry counters to zero.
+	@inline @realtime public void reset() {
+		self.accumSec = 0.0;
+		self.simTimeSec = 0.0;
+		self.rawElapsedSec = 0.0;
+		self.lastDtSec = 0.0;
+		self.interpAlpha = 0.0;
+		self.stepCount = 0;
+		self.frameCount = 0;
+		self.clampedCount = 0;
+		self.rejectedCount = 0;
+	}
+
+	/// Advances the clock by `deltaSec`, returning the number of fixed simulation steps to execute (`@realtime`).
+	/// Rejects `NaN`, `Inf`, and negative deltas safely without mutating simulation state.
+	@realtime @range(min = 0) public i64 advance(f64 deltaSec) {
+		if (!Math.isFinite(deltaSec) || deltaSec < 0.0) {
+			if (self.rejectedCount < I64_MAX) {
+				self.rejectedCount += 1;
+			}
+			self.lastDtSec = 0.0;
+			return 0;
+		}
+		if (self.frameCount < I64_MAX) {
+			self.frameCount += 1;
+		}
+		if (self.pausedFlag) {
+			self.lastDtSec = 0.0;
+			return 0;
+		}
+		f64 dt = deltaSec;
+		bool clampedThisFrame = false;
+		if (dt > self.maxDtSec) {
+			dt = self.maxDtSec;
+			clampedThisFrame = true;
+		}
+		self.lastDtSec = dt;
+		self.rawElapsedSec += dt;
+		self.accumSec += dt;
+		i64 steps = 0;
+		while (self.accumSec + 1.0e-12 >= self.stepSec && steps < self.maxSteps) {
+			self.accumSec -= self.stepSec;
+			if (self.accumSec < 0.0) {
+				self.accumSec = 0.0;
+			}
+			self.simTimeSec += self.stepSec;
+			steps += 1;
+			if (self.stepCount < I64_MAX) {
+				self.stepCount += 1;
+			}
+		}
+		if (self.accumSec >= self.stepSec) {
+			self.accumSec = 0.0;
+			clampedThisFrame = true;
+		}
+		if (clampedThisFrame && self.clampedCount < I64_MAX) {
+			self.clampedCount += 1;
+		}
+		self.interpAlpha = Math.clamp(self.accumSec / self.stepSec, 0.0, 1.0);
+		return steps;
+	}
+
+	/// Advances the clock by `deltaNanos` nanoseconds (`@realtime`, rejects negative deltas).
+	@realtime @range(min = 0) public i64 advanceNanos(i64 deltaNanos) {
+		if (deltaNanos < 0) {
+			if (self.rejectedCount < I64_MAX) {
+				self.rejectedCount += 1;
+			}
+			self.lastDtSec = 0.0;
+			return 0;
+		}
+		return self.advance(f64(deltaNanos) / f64(NANOS_PER_SECOND));
+	}
+}
+
+/// High-level game loop pairing a `FixedTimestepClock` with live `FrameStream` display refresh pacing.
+public class GameLoop {
+	FixedTimestepClock stepClock;
+	FrameStream stream;
+	i64? lastTickNs = null;
+	bool runningFlag = false;
+
+	/// Creates a game loop running simulation at `fixedHz` and pacing presentation to `displayRefreshHz`.
+	public GameLoop(f64 fixedHz = 60.0, i64 displayRefreshHz = 60, i32 swapchainBuffers = 3, f64 maxDeltaSec = 0.25, i64 maxStepsPerFrame = 8) {
+		self.stepClock = FixedTimestepClock(fixedHz, maxDeltaSec, maxStepsPerFrame);
+		self.stream = FrameStream(displayRefreshHz, swapchainBuffers);
+	}
+
+	/// Underlying fixed-timestep simulation clock.
+	@inline @realtime public FixedTimestepClock clock { get => self.stepClock; }
+
+	/// Underlying display-refresh-paced swapchain `FrameStream`.
+	@inline @realtime public FrameStream frameStream { get => self.stream; }
+
+	/// Whether the loop is currently active.
+	@inline @realtime public bool isRunning { get => self.runningFlag; }
+
+	/// Current render interpolation factor in `[0.0, 1.0]`.
+	@inline @realtime public f64 alpha { get => self.stepClock.alpha; }
+
+	/// Fixed simulation step duration in seconds.
+	@inline @realtime public f64 fixedStepSec { get => self.stepClock.fixedStepSec; }
+
+	/// Active display refresh rate in Hz read from `frameStream`.
+	@inline @realtime public i64 displayRefreshHz { get => self.stream.refreshRateHz; }
+
+	/// Target frame budget in nanoseconds derived from the current display refresh rate.
+	@inline @realtime public i64 targetFrameBudgetNs { get => self.stream.targetBudgetNs; }
+
+	/// Total fixed simulation steps executed.
+	@inline @realtime @range(min = 0) public i64 totalSteps { get => self.stepClock.totalSteps; }
+
+	/// Total frames processed.
+	@inline @realtime @range(min = 0) public i64 totalFrames { get => self.stepClock.totalFrames; }
+
+	/// Marks the loop running without allocating.
+	@inline @realtime public void start() {
+		self.runningFlag = true;
+	}
+
+	/// Marks the loop stopped without allocating.
+	@inline @realtime public void stop() {
+		self.runningFlag = false;
+	}
+
+	/// Updates live display refresh rate pacing (for example when moving between 60 Hz and 120 Hz displays).
+	public void setDisplayRefreshHz(i64 refreshHz) {
+		self.stream.setRefreshHz(refreshHz);
+	}
+
+	/// Advances fixed-timestep simulation by explicit `deltaSec` with zero allocations (`@realtime`).
+	@realtime @range(min = 0) public i64 tickDelta(f64 deltaSec) {
+		return self.stepClock.advance(deltaSec);
+	}
+
+	/// Advances fixed-timestep simulation using a monotonic nanosecond timestamp (`@realtime`).
+	/// The first call seeds the baseline timestamp and returns `0`; backwards timestamps are rejected safely.
+	@realtime @range(min = 0) public i64 tickAtNanos(i64 nowNanos) {
+		if (nowNanos < 0) {
+			return self.stepClock.advanceNanos(-1);
+		}
+		i64? prev = self.lastTickNs;
+		if (prev == null) {
+			self.lastTickNs = nowNanos;
+			return 0;
+		}
+		if (nowNanos < prev) {
+			return self.stepClock.advanceNanos(-1);
+		}
+		i64 delta = nowNanos - prev;
+		self.lastTickNs = nowNanos;
+		return self.stepClock.advanceNanos(delta);
+	}
+
+	/// Acquires the next display-paced `FrameSlot` and advances the fixed-timestep clock at `nowNs`.
+	public (FrameSlot?, i64) beginFrame(i64 completedFence, i64? nowNs = null) {
+		i64 ts = nowNs || Clock.monotonicNanos();
+		FrameSlot? slot = self.stream.acquireNextFrame(completedFence, ts);
+		i64 steps = self.tickAtNanos(ts);
+		return (slot, steps);
+	}
+
+	/// Presents `slot` with `submittedFence` and records frame-pacing telemetry in `FrameStream`.
+	public FrameTiming endFrame(FrameSlot slot, i64 submittedFence, i64? nowNs = null) {
+		return self.stream.present(slot, submittedFence, nowNs);
+	}
+}
