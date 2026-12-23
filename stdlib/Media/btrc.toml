@@ -21,11 +21,6 @@ schema = ["tables/raw_cameras.btrd"]
 template = "tables/raw_cameras_emit.btrd"
 
 [[generate]]
-module = "Library.Media.FilterCatalog"
-schema = ["tables/filters.btrd"]
-template = "tables/filters_emit.btrd"
-
-[[generate]]
 module = "Library.Media.ImageHeaders"
 schema = ["@Library.Core:tables/binary_codec.btrd", "tables/image_headers.btrd"]
 template = "@Library.Core:tables/binary_codec_emit.btrd"

@@ -26,7 +26,7 @@ schema webgpu_state;
 	types = "order:num, compute:flag, graphics:flag, readback:flag")
 schema backend_profile;
 
-// 12 pipeline, backend, and resource-barrier state enums.
+// 11 pipeline and resource-barrier state enums.
 @row("state_enum", order = 1, fn_suffix = "BlendFactor", doc = "Color and alpha blend factors.") row GpuBlendFactor;
 @row("state_enum", order = 2, fn_suffix = "BlendOp", doc = "Blend arithmetic operations.") row GpuBlendOp;
 @row("state_enum", order = 3, fn_suffix = "CompareOp", doc = "Depth, stencil, and sampler comparison operators.") row GpuCompareOp;
@@ -37,8 +37,7 @@ schema backend_profile;
 @row("state_enum", order = 8, fn_suffix = "FilterMode", doc = "Texture magnification, minification, and mip filtering modes.") row GpuFilterMode;
 @row("state_enum", order = 9, fn_suffix = "AddressMode", doc = "Texture coordinate wrap and clamp modes.") row GpuAddressMode;
 @row("state_enum", order = 10, fn_suffix = "ShaderStage", doc = "Programmable GPU shader pipeline stages.") row GpuShaderStage;
-@row("state_enum", order = 11, fn_suffix = "BackendKind", doc = "Target GPU execution backends.") row GpuBackendKind;
-@row("state_enum", order = 12, fn_suffix = "ResourceState", doc = "Resource synchronization states tracked across GPU barriers.") row GpuResourceState;
+@row("state_enum", order = 11, fn_suffix = "ResourceState", doc = "Resource synchronization states tracked across GPU barriers.") row GpuResourceState;
 
 // GpuBlendFactor variants.
 @row("state_val", parent = "GpuBlendFactor", code = 0) row Zero;
@@ -335,43 +334,7 @@ schema backend_profile;
 @row("webgpu_state", parent = "GpuShaderStage", label = "fragment") row Pixel;
 @row("webgpu_state", parent = "GpuShaderStage", label = "compute") row Compute;
 
-// GpuBackendKind variants.
-@row("state_val", parent = "GpuBackendKind", code = 0) row Software;
-@row("state_val", parent = "GpuBackendKind", code = 1) row Metal;
-@row("state_val", parent = "GpuBackendKind", code = 2) row Vulkan;
-@row("state_val", parent = "GpuBackendKind", code = 3) row D3D12;
-@row("state_val", parent = "GpuBackendKind", code = 4) row WebGPU;
-@row("state_val", parent = "GpuBackendKind", code = 5) row Cuda;
-
-@row("metal_state", parent = "GpuBackendKind", val = 0) row Software;
-@row("metal_state", parent = "GpuBackendKind", val = 1) row Metal;
-@row("metal_state", parent = "GpuBackendKind", val = 0) row Vulkan;
-@row("metal_state", parent = "GpuBackendKind", val = 0) row D3D12;
-@row("metal_state", parent = "GpuBackendKind", val = 0) row WebGPU;
-@row("metal_state", parent = "GpuBackendKind", val = 0) row Cuda;
-
-@row("vulkan_state", parent = "GpuBackendKind", val = 0) row Software;
-@row("vulkan_state", parent = "GpuBackendKind", val = 0) row Metal;
-@row("vulkan_state", parent = "GpuBackendKind", val = 1) row Vulkan;
-@row("vulkan_state", parent = "GpuBackendKind", val = 0) row D3D12;
-@row("vulkan_state", parent = "GpuBackendKind", val = 0) row WebGPU;
-@row("vulkan_state", parent = "GpuBackendKind", val = 0) row Cuda;
-
-@row("d3d12_state", parent = "GpuBackendKind", val = 0) row Software;
-@row("d3d12_state", parent = "GpuBackendKind", val = 0) row Metal;
-@row("d3d12_state", parent = "GpuBackendKind", val = 0) row Vulkan;
-@row("d3d12_state", parent = "GpuBackendKind", val = 1) row D3D12;
-@row("d3d12_state", parent = "GpuBackendKind", val = 0) row WebGPU;
-@row("d3d12_state", parent = "GpuBackendKind", val = 0) row Cuda;
-
-@row("webgpu_state", parent = "GpuBackendKind", label = "software") row Software;
-@row("webgpu_state", parent = "GpuBackendKind", label = "metal") row Metal;
-@row("webgpu_state", parent = "GpuBackendKind", label = "vulkan") row Vulkan;
-@row("webgpu_state", parent = "GpuBackendKind", label = "d3d12") row D3D12;
-@row("webgpu_state", parent = "GpuBackendKind", label = "webgpu") row WebGPU;
-@row("webgpu_state", parent = "GpuBackendKind", label = "cuda") row Cuda;
-
-// Declarative GpuBackend capability profiles (exhaustive switch checked against GpuBackendKind).
+// Declarative GpuBackendKind enum and capability profiles (no backend-constant mapping).
 @row("backend_profile", order = 0, shader_target = "c", compute = "true", graphics = "true", readback = "true") row Software;
 @row("backend_profile", order = 1, shader_target = "metal", compute = "true", graphics = "true", readback = "true") row Metal;
 @row("backend_profile", order = 2, shader_target = "spirv", compute = "true", graphics = "true", readback = "true") row Vulkan;

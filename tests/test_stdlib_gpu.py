@@ -96,19 +96,15 @@ void main() {
 		&& rowPitch(GpuFormat.RGBA8Unorm, 16, -8) == null
 		&& rowPitch(GpuFormat.RGBA32Float, I64_MAX) == null;
 
-	var (cx, cy, cz, cw, ck) = cudaChannelDesc(GpuFormat.RGB10A2Unorm);
-	var (fx, fy, fz, fw, fk) = cudaChannelDesc(GpuFormat.RGBA16Float);
 	bool backendOk = metalPixelFormat(GpuFormat.BGRA8UnormSrgb) == 81
 		&& vulkanFormat(GpuFormat.RGBA8Unorm) == 37
 		&& vulkanFormat(GpuFormat.D24PlusStencil8) == 129
 		&& dxgiFormat(GpuFormat.RGBA16Float) == 10
 		&& dxgiFormat(GpuFormat.D32Float) == 40
 		&& webgpuFormatName(GpuFormat.BGRA8UnormSrgb) == "bgra8unorm-srgb"
-		&& webgpuFormatName(GpuFormat.D24PlusStencil8) == "depth24plus-stencil8"
-		&& cx == 10 && cy == 10 && cz == 10 && cw == 2 && ck == CudaChannelKind.Unsigned
-		&& fx == 16 && fy == 16 && fz == 16 && fw == 16 && fk == CudaChannelKind.Float;
+		&& webgpuFormatName(GpuFormat.D24PlusStencil8) == "depth24plus-stencil8";
 
-	// All 12 PipelineState enums (including GpuResourceState) + declarative GpuBackend profiles.
+	// All 11 PipelineState enums + declarative GpuBackendKind profiles.
 	GpuBackend cudaBe = GpuBackend.forKind(GpuBackendKind.Cuda);
 	GpuBackend metalBe = GpuBackend.forKind(GpuBackendKind.Metal);
 	bool pipeOk = metalBlendFactor(GpuBlendFactor.OneMinusSrcAlpha) == 5
@@ -176,6 +172,8 @@ void main() {
             ("GpuDevice", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); }\n"),
             ("GpuBuffer", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuBuffer b = d.createBuffer(64, BUFFER_USAGE_STORAGE); } finally { d.close(); } }\n"),
             ("GpuTexture", "import Library.GPU.Device;\nimport Library.GPU.Formats;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuTexture t = d.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED); } finally { d.close(); } }\n"),
+            ("GpuRenderPipeline", "import Library.GPU.Device;\nimport Library.GPU.Formats;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuRenderPipeline p = d.createRenderPipeline(GpuPipelineDesc(\"rp\", GpuFormat.RGBA8Unorm)); } finally { d.close(); } }\n"),
+            ("GpuComputePipeline", "import Library.GPU.Device;\nvoid main() { GpuDevice d = GpuDevice.createSoftware(); try { GpuComputePipeline p = d.createComputePipeline(\"mipDownsample2x2\"); } finally { d.close(); } }\n"),
             ("TilePyramidCache", "import Library.GPU.TilePyramid;\nimport Library.System.WorkScheduler;\nvoid main() { WorkScheduler s = WorkScheduler(1, 2); try { TilePyramidCache c = TilePyramidCache(4, 1024, 512, s, 0); } finally { s.shutdown(); } }\n"),
         )
         for label, src in cases:
@@ -232,11 +230,13 @@ void main() {
     def test_command_encoder_state_machine_and_software_device(self):
         lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
 import Library.Core.Math;
+import Library.GPU.Backend;
 import Library.GPU.Commands;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
+import Library.GPU.SoftwareBackend;
 
 void main() {
 	// 1. Metadata queries on split SetRenderPipeline / SetComputePipeline + typed barriers.
@@ -321,8 +321,8 @@ void main() {
 					try {
 						GpuTexture otherTex = dev2.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, 1, 1, "rt");
 						try {
-							idOk = dev.isSameInstance(dev) && !dev.isSameInstance(dev2)
-								&& tex.isSameInstance(tex) && !tex.isSameInstance(otherTex)
+							idOk = (dev === dev) && (dev !== dev2)
+								&& (tex === tex) && (tex !== otherTex)
 								&& dev.ownsTexture(tex) && !dev.ownsTexture(otherTex) && dev2.ownsTexture(otherTex);
 						} finally {
 							otherTex.close();
@@ -330,8 +330,16 @@ void main() {
 					} finally {
 						dev2.close();
 					}
-					GpuRenderPipeline rp = dev.createRenderPipeline(GpuPipelineDesc("ui", GpuFormat.RGBA8Unorm));
-					GpuComputePipeline cp = dev.createComputePipeline("linearToSrgbCompute", 64, 1, 1, "srgb");
+					GpuPipelineDesc rpDesc = GpuPipelineDesc("ui", GpuFormat.RGBA8Unorm);
+					bool descDefaultsEmpty = rpDesc.vertexEntry == "" && rpDesc.pixelEntry == "";
+					i64 closedRpId = 0;
+					i64 closedCpId = 0;
+					GpuRenderPipeline rp = dev.createRenderPipeline(rpDesc);
+					try {
+					closedRpId = rp.id;
+					GpuComputePipeline cp = dev.createComputePipeline("mipDownsample2x2", 64, 1, 1, "mip");
+					try {
+					closedCpId = cp.id;
 
 					// NaN / negative / >1.0 clear color must clamp safely without C11 UB.
 					GpuCommandEncoder nanEnc = dev.createCommandEncoder("nanClear");
@@ -369,10 +377,12 @@ void main() {
 					GpuCommandBuffer built = enc.finish();
 					i64 fTick = dev.queue.submit(built);
 					MemoryRange<u8> back = dstBuf.readBytes(0, 16);
-					execOk = idOk && ovOk && clearOk && fTick == 3 && dev.queue.completedFence == 3
+					execOk = idOk && descDefaultsEmpty && ovOk && clearOk && fTick == 3 && dev.queue.completedFence == 3
+						&& dev.queue.fence.isSignaled(3) && !dev.queue.fence.isSignaled(4)
 						&& dev.queue.fence.waitFor(3, I64_MAX)
+						&& !rp.isClosed && !cp.isClosed
 						&& built.drawCount == 2 && built.dispatchCount == 1 && built.copyCount == 2 && built.barrierCount == 4
-						&& dev.executedDrawCalls == 2 && dev.executedDispatches == 1
+						&& dev.executedDraws == 2 && dev.executedDispatches == 1
 						&& back[0] == 255 && back[1] == 128 && back[2] == 0 && back[3] == 255
 						&& dev.textureState(tex.id) == GpuResourceState.CopyDst
 						&& dev.bufferState(padBuf.id) == GpuResourceState.CopySrc
@@ -405,6 +415,19 @@ void main() {
 					GpuCommandEncoder badPitch = dev.createCommandEncoder("badPitch");
 					badPitch.copyBufferToTexture(padBuf.id, 0, I64_MAX, tex.id, 0, 0, 0, 2, 2);
 					try { dev.queue.submit(badPitch.finish()); guardsOk = false; } catch (IndexError e) {}
+					} finally { cp.close(); }
+					} finally { rp.close(); }
+					// Closing pipelines unregisters them from backend state.
+					GpuCommandEncoder closedPipeEnc = dev.createCommandEncoder("closedPipe");
+					closedPipeEnc.beginRenderPass(tex.id, GpuLoadOp.Load, GpuStoreOp.Store);
+					closedPipeEnc.setRenderPipeline(closedRpId);
+					closedPipeEnc.endRenderPass();
+					try { dev.queue.submit(closedPipeEnc.finish()); guardsOk = false; } catch (StateError e) {}
+					GpuCommandEncoder closedCompEnc = dev.createCommandEncoder("closedComp");
+					closedCompEnc.beginComputePass();
+					closedCompEnc.setComputePipeline(closedCpId);
+					closedCompEnc.endComputePass();
+					try { dev.queue.submit(closedCompEnc.finish()); guardsOk = false; } catch (StateError e) {}
 				} finally { r8Tex.close(); }
 				} finally { tex.close(); }
 			} finally { dstBuf.close(); }
@@ -416,8 +439,44 @@ void main() {
 		try { try { leakedRef.readBytes(0, 4); } catch (StateError e) { closedChildOk = leakedRef.isClosed; } } finally { leakedRef.close(); }
 	}
 
+	// Custom IGpuBackend polymorphism via GpuDevice.create + mismatch & post-close submit guards.
+	SoftwareGpuBackend customImpl = SoftwareGpuBackend(GpuBackendKind.Metal);
+	GpuAdapterInfo customInfo = GpuAdapterInfo("Custom Metal Backend", "Apple", GpuBackendKind.Metal, false, true, GpuLimits());
+	bool mismatchRejected = false;
+	try {
+		GpuDevice badDev = GpuDevice.create(SoftwareGpuBackend(GpuBackendKind.Vulkan), customInfo);
+		badDev.close();
+	} catch (InvalidArgumentError e) {
+		mismatchRejected = true;
+	}
+	GpuDevice customDev = GpuDevice.create(customImpl, customInfo);
+	GpuQueue? closedQueue = null;
+	GpuCommandBuffer? postCloseCmd = null;
+	bool customBackendOk = false;
+	try {
+		closedQueue = customDev.queue;
+		postCloseCmd = customDev.createCommandEncoder("postClose").finish();
+		GpuBuffer cb = customDev.createBuffer(32, BUFFER_USAGE_COPY_SRC | BUFFER_USAGE_COPY_DST);
+		try {
+			MemoryRange<u8> payload = MemoryRange.allocate<u8>(4);
+			payload[0] = 0xDE;
+			payload[1] = 0xAD;
+			payload[2] = 0xBE;
+			payload[3] = 0xEF;
+			cb.writeBytes(0, payload);
+			MemoryRange<u8> got = cb.readBytes(0, 4);
+			customBackendOk = customDev.backend.kind == GpuBackendKind.Metal && customDev.adapterInfo.backend == GpuBackendKind.Metal
+				&& !customImpl.isClosed && got[0] == 0xDE && got[3] == 0xEF;
+		} finally { cb.close(); }
+	} finally { customDev.close(); }
+	bool closedSubmitRejected = false;
+	if (closedQueue != null && postCloseCmd != null) {
+		try { closedQueue.submit(postCloseCmd); } catch (StateError e) { closedSubmitRejected = true; }
+	}
+	customBackendOk = customBackendOk && customImpl.isClosed && mismatchRejected && closedSubmitRejected;
+
 	Console.print(metaOk && encErrs && sealed.length == 4 && limErrs);
-	Console.print(execOk && guardsOk && closedChildOk);
+	Console.print(execOk && guardsOk && closedChildOk && customBackendOk);
 }
 """)
         self.assertEqual(lines, ["true", "true"])
@@ -564,31 +623,35 @@ void main() {
 		TilePyramidCache cache = TilePyramidCache(4, 1024, 512, sched, 0);
 		try {
 			cache.beginFrame();
-			bool rLow = cache.refineTileSync(k0, TileLODState.LowRes, MemoryRange.allocate<u8>(128));
-			bool rMid = cache.refineTileSync(k0, TileLODState.MidRes, MemoryRange.allocate<u8>(256));
-			bool rOverBudget = cache.refineTileSync(k0, TileLODState.FullRes, MemoryRange.allocate<u8>(512));
+			bool rLow = cache.refineTileSync(k0, TileLodState.LowRes, MemoryRange.allocate<u8>(128));
+			bool rMid = cache.refineTileSync(k0, TileLodState.MidRes, MemoryRange.allocate<u8>(256));
+			bool rOverBudget = cache.refineTileSync(k0, TileLodState.FullRes, MemoryRange.allocate<u8>(512));
 			cache.beginFrame();
-			bool rFull = cache.refineTileSync(k0, TileLODState.FullRes, MemoryRange.allocate<u8>(512));
+			bool rFull = cache.refineTileSync(k0, TileLodState.FullRes, MemoryRange.allocate<u8>(512));
 			// Oversized tile (> maxMemoryBytes) must fail cleanly without leaking a SlotPool slot!
 			TilePyramidCache tinyMem = TilePyramidCache(4, 256, 512, sched, 3);
 			bool oversizedSafe = false;
 			try {
 				tinyMem.beginFrame();
-				bool okSmall = tinyMem.refineTileSync(k0, TileLODState.LowRes, MemoryRange.allocate<u8>(128));
-				bool failBig = tinyMem.refineTileSync(k1, TileLODState.FullRes, MemoryRange.allocate<u8>(512));
-				oversizedSafe = okSmall && !failBig && tinyMem.activeSlotCount == tinyMem.residentCount && tinyMem.residentCount == 1;
+				bool okSmall = tinyMem.refineTileSync(k0, TileLodState.LowRes, MemoryRange.allocate<u8>(128));
+				bool failBig = tinyMem.refineTileSync(k1, TileLodState.FullRes, MemoryRange.allocate<u8>(512));
+				oversizedSafe = !tinyMem.isClosed && okSmall && !failBig && tinyMem.activeSlotCount == tinyMem.residentCount && tinyMem.residentCount == 1;
 			} finally {
 				tinyMem.close();
 			}
 			// Weighted eviction sync: k1 (512) + k2 (512) evicts k0; slot count always == residentCount!
 			cache.beginFrame();
-			bool addK1 = cache.refineTileSync(k1, TileLODState.FullRes, MemoryRange.allocate<u8>(512));
+			bool addK1 = cache.refineTileSync(k1, TileLodState.FullRes, MemoryRange.allocate<u8>(512));
 			cache.beginFrame();
-			bool addK2 = cache.refineTileSync(k2, TileLODState.FullRes, MemoryRange.allocate<u8>(512));
+			bool addK2 = cache.refineTileSync(k2, TileLodState.FullRes, MemoryRange.allocate<u8>(512));
 			tileSyncOk = rLow && rMid && !rOverBudget && rFull && oversizedSafe && addK1 && addK2
-				&& cache.lodOf(k0) == TileLODState.Empty && cache[k1] != null && cache[k2] != null
+				&& cache.lodOf(k0) == TileLodState.Empty && cache[k1] != null && cache[k2] != null
 				&& cache.residentBytes == 1024 && cache.weightedEvictions >= 1
 				&& cache.activeSlotCount == cache.residentCount;
+
+			// Null producer must throw InvalidArgumentError; TileLodState.Empty must short-circuit without scheduling.
+			bool nullProducerRejected = false;
+			try { cache.requestTileAsync(k0, TileLodState.LowRes, null, 100); } catch (InvalidArgumentError e) { nullProducerRejected = true; }
 
 			// WorkScheduler cancellation must NEVER leak or desync SlotPool slots!
 			BlockingQueue<i64> gate = BlockingQueue<i64>();
@@ -598,22 +661,29 @@ void main() {
 			TileKey staleA = TileKey(1, 5, 5, 0);
 			TileKey staleB = TileKey(1, 5, 6, 0);
 			TileKey freshTile = TileKey(1, 6, 6, 0);
-			cache.requestTileAsync(staleA, TileLODState.LowRes, 100);
-			cache.requestTileAsync(staleB, TileLODState.LowRes, 110);
+			@send Function<MemoryRange<u8>(TileKey, TileLodState)> tileMaker = (TileKey tk, TileLodState lod) => {
+				i64 sz = lod == TileLodState.FullRes ? 512 : (lod == TileLodState.MidRes ? 256 : 64);
+				MemoryRange<u8> buf = MemoryRange.allocate<u8>(sz);
+				buf.fill(u8((tk.x + tk.y + tileLodRank(lod)) & 255));
+				return buf;
+			};
+			bool emptyLodSkipped = !cache.requestTileAsync(k0, TileLodState.Empty, tileMaker, 100) && cache.lodOf(k0) == TileLodState.Empty;
+			cache.requestTileAsync(staleA, TileLodState.LowRes, tileMaker, 100);
+			cache.requestTileAsync(staleB, TileLodState.LowRes, tileMaker, 110);
 			i64 genNext = cache.beginViewport(freshTile.packedKey, freshTile.packedKey + 1);
-			cache.requestTileAsync(freshTile, TileLODState.MidRes, 50);
+			cache.requestTileAsync(freshTile, TileLodState.MidRes, tileMaker, 50);
 			gate.push(1);
 			for (i64 spin = 0; spin < 200; spin += 1) {
 				cache.pumpUploads();
-				if (cache.lodOf(freshTile) == TileLODState.MidRes) {
+				if (cache.lodOf(freshTile) == TileLodState.MidRes) {
 					break;
 				}
 				Clock.sleepMillis(2);
 			}
-			tileCancelSyncOk = genNext > 1
-				&& cache.lodOf(freshTile) == TileLODState.MidRes
-				&& cache.lodOf(staleA) == TileLODState.Empty
-				&& cache.lodOf(staleB) == TileLODState.Empty
+			tileCancelSyncOk = nullProducerRejected && emptyLodSkipped && genNext > 1
+				&& cache.lodOf(freshTile) == TileLodState.MidRes
+				&& cache.lodOf(staleA) == TileLodState.Empty
+				&& cache.lodOf(staleB) == TileLodState.Empty
 				&& cache.totalDroppedStale >= 2
 				&& cache.activeSlotCount == cache.residentCount;
 		} finally {
@@ -624,9 +694,9 @@ void main() {
 		TilePyramidCache slotPress = TilePyramidCache(2, 65536, 4096, sched, 2);
 		try {
 			slotPress.beginFrame();
-			bool a = slotPress.refineTileSync(k0, TileLODState.LowRes, MemoryRange.allocate<u8>(64));
-			bool b = slotPress.refineTileSync(k1, TileLODState.LowRes, MemoryRange.allocate<u8>(64));
-			bool c = slotPress.refineTileSync(k2, TileLODState.LowRes, MemoryRange.allocate<u8>(64));
+			bool a = slotPress.refineTileSync(k0, TileLodState.LowRes, MemoryRange.allocate<u8>(64));
+			bool b = slotPress.refineTileSync(k1, TileLodState.LowRes, MemoryRange.allocate<u8>(64));
+			bool c = slotPress.refineTileSync(k2, TileLodState.LowRes, MemoryRange.allocate<u8>(64));
 			slotPressOk = a && b && c && slotPress.residentCount == 2 && slotPress.activeSlotCount == 2;
 		} finally {
 			slotPress.close();
@@ -645,7 +715,7 @@ void main() {
 	// Negative timestamps must be rejected BEFORE mutating slot/counter state in acquireNextFrame and present.
 	bool negTsOk = true;
 	try { fs.acquireNextFrame(0, -1); negTsOk = false; } catch (InvalidArgumentError e) {}
-	if (fs.inFlightCount(0) != 0 || fs.droppedFrameCount != 0) { negTsOk = false; }
+	if (fs.inFlightCount != 0 || fs.retireAndCountInFlight(0) != 0 || fs.droppedFrameCount != 0) { negTsOk = false; }
 	FrameStream otherFs = FrameStream(120, 3, 16);
 	FrameSlot? s1 = fs.acquireNextFrame(0, 1000000);
 	if (s1 != null) {
@@ -665,9 +735,10 @@ void main() {
 		FrameTiming t1 = fs.present(s1, 1, 5000000);   // 4ms
 		FrameTiming t2 = fs.present(s2, 2, 12000000);  // 10ms > 8.33ms
 		FrameTiming t3 = fs.present(s3, 3, 6000000);   // 3ms
+		bool pureCountOk = fs.inFlightCount == 3 && fs.retireAndCountInFlight(1) == 2 && fs.inFlightCount == 2;
 		FrameSlot? s4 = fs.acquireNextFrame(1, 13000000);
-		fs.setRefreshHz(60);
-		fsOk = !t1.overBudget && t2.overBudget && !t3.overBudget
+		fs.setRefreshRateHz(60);
+		fsOk = pureCountOk && !t1.overBudget && t2.overBudget && !t3.overBudget
 			&& fs.presentedCount == 3 && fs.missedDeadlineCount == 1
 			&& s4 != null && s4.slotIndex == 0 && fs.targetBudgetNs == 16666666
 			&& fs.averageFrameNs == 5666666 && fs.maxFrameNs == 10000000;
@@ -720,13 +791,12 @@ void main() {
                         self.assertNotIn("threadgroup_barrier", Path(c_out).read_text())
                         verify_metal_live(k_out, (
                             "Library_qGPU_qKernels_qfullscreenQuadVert",
-                            "Library_qGPU_qKernels_qsdfRoundedRectFrag",
                             "Library_qGPU_qKernels_qpremultiplyAlphaCompute",
                         ))
                         verify_metal_live(c_out, (
-                            "Library_qGPU_qComputeKernels_qlinearToSrgbCompute",
                             "Library_qGPU_qComputeKernels_qmipDownsample2x2",
-                            "Library_qGPU_qComputeKernels_qgammaToneMapCompute",
+                            "Library_qGPU_qComputeKernels_qacesToneMapCompute",
+                            "Library_qGPU_qComputeKernels_qboxBlurHorizontal",
                         ))
                     elif tgt == "wgsl":
                         self.assertNotIn("workgroupBarrier", Path(k_out).read_text())
@@ -796,15 +866,13 @@ void main() {{
 	for (i64 i = 0; i < 32; i += 1) {{ dm[i] = db[i]; }}
 	DxbcHeader dh = DxbcHeader.decode(dm);
 
-	f32 srgbMid = linearToSrgbChannel(0.5);
 	f32 toneHi = acesFilmicChannel(4.0);
-	f32 sdfInside = sdfRoundedRect2d(f32x2(0.0, 0.0), f32x2(10.0, 10.0), 2.0);
-	f32 sdfOutside = sdfRoundedRect2d(f32x2(15.0, 0.0), f32x2(10.0, 10.0), 2.0);
+	f32x4 toneVec = acesToneMapRgba(f32x4(2.0, 1.0, 0.5, 1.5), 1.0);
 	f32x4 avg = downsampleBox2x2(f32x4(1.0), f32x4(3.0), f32x4(5.0), f32x4(7.0));
 
 	Console.print(sh.magic == 0x07230203 && sh.version == 0x00010500 && sh.bound > 0);
 	Console.print(dh.magic == 0x44584243 && dh.version == 1 && dh.partCount == 4 && dh.totalSize > 32);
-	Console.print(srgbMid > 0.72 && srgbMid < 0.75 && toneHi > 0.90 && toneHi <= 1.0 && sdfInside < 0.0 && sdfOutside > 4.0 && avg.x == 4.0);
+	Console.print(toneHi > 0.90 && toneHi <= 1.0 && toneVec.w == 1.0 && avg.x == 4.0);
 }}
 """)
             self.assertEqual(lines, ["true", "true", "true"])

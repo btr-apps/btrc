@@ -8,8 +8,8 @@ const u32 QOI_MAGIC = 0x716F6966;
 const i64 QOI_MAX_RUN = 62;
 const u8 QOI_TAG_MASK = 0xC0;
 
-/// QOI v1.0 chunk opcodes and tag prefixes.
-public enum QoiOp : u8 { Index = 0x00, Diff = 0x40, Luma = 0x80, Run = 0xC0, Rgb = 0xFE, Rgba = 0xFF }
+/// Package-private QOI v1.0 wire chunk opcodes and tag prefixes.
+enum QoiOp : u8 { Index = 0x00, Diff = 0x40, Luma = 0x80, Run = 0xC0, Rgb = 0xFE, Rgba = 0xFF }
 
 /// Pure-btrc QOI lossless image encoder and decoder backed by generated `QoiHeader` and `QoiEndMarker`.
 public class QoiCodec {

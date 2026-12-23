@@ -7,62 +7,108 @@ const f64 AUTOGRAD_SILU_SATURATION = 60.0;
 
 /// One differentiable value node recorded on an `AutogradTape`.
 public class VarNode {
-	public i64 id;
-	public Tensor value;
-	public Tensor grad;
-	public bool requiresGrad;
-	public TapeOp? op;
-	public i64? inputA;
-	public i64? inputB;
-	public f32 auxEps;
-	i64 verifyStamp = 0;
+	i64 nodeId;
+	Tensor valueTensor;
+	Tensor gradTensor;
+	bool reqGrad;
+	TapeOp? nodeOp;
+	i64? nodeInputA;
+	i64? nodeInputB;
+	f32 nodeAuxEps;
 
 	VarNode(i64 id, Tensor value, bool requiresGrad, TapeOp? op = null, i64? inputA = null, i64? inputB = null, f32 auxEps = 1e-5) {
-		self.id = id;
-		self.value = value;
-		self.grad = Tensor.zeros(value.shape);
-		self.requiresGrad = requiresGrad;
-		self.op = op;
-		self.inputA = inputA;
-		self.inputB = inputB;
-		self.auxEps = auxEps;
+		self.nodeId = id;
+		self.valueTensor = value;
+		self.gradTensor = Tensor.zeros(value.shape);
+		self.reqGrad = requiresGrad;
+		self.nodeOp = op;
+		self.nodeInputA = inputA;
+		self.nodeInputB = inputB;
+		self.nodeAuxEps = auxEps;
 	}
+
+	/// Stable index of this node on its owning `AutogradTape`.
+	@inline @realtime public i64 id { get => self.nodeId; }
+
+	/// Forward value tensor produced at this node.
+	@inline @realtime public Tensor value { get => self.valueTensor; }
+
+	/// Accumulated gradient tensor computed during `backward`.
+	@inline @realtime public Tensor grad { get => self.gradTensor; }
+
+	/// Whether gradients propagate into this node.
+	@inline @realtime public bool requiresGrad { get => self.reqGrad; }
 }
 
 /// Wengert tape recording forward tensor operations and computing exact reverse-mode gradients across all `TapeOp` ops.
 public class AutogradTape {
 	Vector<VarNode> nodes;
-	i64 checkSeq = 0;
+	Vector<VarNode> registeredParams;
 
 	/// Creates an empty autograd tape.
 	public AutogradTape() {
 		self.nodes = Vector<VarNode>();
+		self.registeredParams = Vector<VarNode>();
 	}
 
 	/// Number of recorded nodes on the tape.
 	@inline @realtime @range(min = 0) public i64 length { get => self.nodes.length; }
 
-	/// Verifies `node` is the exact `VarNode` instance recorded at `node.id` on `self`.
+	/// Verifies `node` is the exact `VarNode` instance recorded at `node.id` on `self` via object identity (`!==`).
 	private void checkNode(VarNode node) {
-		if (node.id < 0 || node.id >= self.nodes.length) {
+		if (node.nodeId < 0 || node.nodeId >= self.nodes.length || self.nodes[node.nodeId] !== node) {
 			throw InvalidArgumentError("VarNode does not belong to this AutogradTape");
-		}
-		VarNode stored = self.nodes[node.id];
-		self.checkSeq += 1;
-		i64 stamp = self.checkSeq;
-		stored.verifyStamp = stamp;
-		bool same = node.verifyStamp == stamp;
-		stored.verifyStamp = 0;
-		if (!same) {
-			throw InvalidArgumentError("VarNode belongs to a different AutogradTape");
 		}
 	}
 
-	/// Registers a trainable parameter node (`requiresGrad = true`).
+	/// Registers a trainable parameter node (`requiresGrad = true`), deduplicating shared/tied `Tensor` instances by `===`.
 	public VarNode param(Tensor data) {
+		for existing in self.registeredParams {
+			if (existing.valueTensor === data) {
+				return existing;
+			}
+		}
 		VarNode node = VarNode(self.nodes.length, data, true);
 		self.nodes.push(node);
+		self.registeredParams.push(node);
 		return node;
+	}
+
+	/// Looks up the registered parameter `VarNode` for `data` by object identity (`===`), or `null` if not registered.
+	@noThrow public VarNode? paramNode(Tensor data) {
+		for existing in self.registeredParams {
+			if (existing.valueTensor === data) {
+				return existing;
+			}
+		}
+		return null;
+	}
+
+	/// Returns all unique parameter `VarNode`s registered on this tape in registration order.
+	public Vector<VarNode> paramNodes() {
+		return self.registeredParams.clone();
+	}
+
+	/// Resolves each parameter `Tensor` in `params` to its unique recorded `VarNode` on this tape (deduplicating tied weights).
+	public Vector<VarNode> paramNodesFor(Vector<Tensor> params) {
+		Vector<VarNode> out = Vector<VarNode>(params.length);
+		for t in params {
+			VarNode? found = self.paramNode(t);
+			if (found == null) {
+				continue;
+			}
+			bool dup = false;
+			for prev in out {
+				if (prev === found) {
+					dup = true;
+					break;
+				}
+			}
+			if (!dup) {
+				out.push(found);
+			}
+		}
+		return out;
 	}
 
 	/// Registers a constant input/target node (`requiresGrad = false`).
@@ -73,9 +119,9 @@ public class AutogradTape {
 	}
 
 	private VarNode pushOp(Tensor value, TapeOp op, VarNode a, VarNode? b = null, f32 auxEps = 1e-5) {
-		bool req = a.requiresGrad || (b != null && b.requiresGrad);
-		i64? bId = b.id;
-		VarNode node = VarNode(self.nodes.length, value, req, op, a.id, bId, auxEps);
+		bool req = a.reqGrad || (b != null && b.reqGrad);
+		i64? bId = b != null ? b.nodeId : null;
+		VarNode node = VarNode(self.nodes.length, value, req, op, a.nodeId, bId, auxEps);
 		self.nodes.push(node);
 		return node;
 	}
@@ -84,77 +130,77 @@ public class AutogradTape {
 	public VarNode add(VarNode a, VarNode b) {
 		self.checkNode(a);
 		self.checkNode(b);
-		return self.pushOp(a.value.add(b.value), TapeOp.Add, a, b);
+		return self.pushOp(a.valueTensor.add(b.valueTensor), TapeOp.Add, a, b);
 	}
 
 	/// Differentiable subtraction (supports identical shapes and `[M, N] - [N]` broadcast).
 	public VarNode sub(VarNode a, VarNode b) {
 		self.checkNode(a);
 		self.checkNode(b);
-		return self.pushOp(a.value.sub(b.value), TapeOp.Sub, a, b);
+		return self.pushOp(a.valueTensor.sub(b.valueTensor), TapeOp.Sub, a, b);
 	}
 
 	/// Differentiable element-wise multiplication (supports identical shapes and `[M, N] * [N]` broadcast).
 	public VarNode mul(VarNode a, VarNode b) {
 		self.checkNode(a);
 		self.checkNode(b);
-		return self.pushOp(a.value.mul(b.value), TapeOp.Mul, a, b);
+		return self.pushOp(a.valueTensor.mul(b.valueTensor), TapeOp.Mul, a, b);
 	}
 
 	/// Differentiable 2D matrix multiplication `[M, K] @ [K, N] -> [M, N]`.
-	public VarNode matmul(VarNode a, VarNode b) {
+	public VarNode matMul(VarNode a, VarNode b) {
 		self.checkNode(a);
 		self.checkNode(b);
-		return self.pushOp(a.value.matmul(b.value), TapeOp.MatMul, a, b);
+		return self.pushOp(a.valueTensor.matMul(b.valueTensor), TapeOp.MatMul, a, b);
 	}
 
 	/// Differentiable ReLU activation.
 	public VarNode relu(VarNode x) {
 		self.checkNode(x);
-		return self.pushOp(x.value.relu(), TapeOp.Relu, x);
+		return self.pushOp(x.valueTensor.relu(), TapeOp.Relu, x);
 	}
 
 	/// Differentiable GELU activation (tanh approximation).
 	public VarNode gelu(VarNode x) {
 		self.checkNode(x);
-		return self.pushOp(x.value.gelu(), TapeOp.Gelu, x);
+		return self.pushOp(x.valueTensor.gelu(), TapeOp.Gelu, x);
 	}
 
 	/// Differentiable SiLU activation `x * sigmoid(x)`.
 	public VarNode silu(VarNode x) {
 		self.checkNode(x);
-		return self.pushOp(x.value.silu(), TapeOp.Silu, x);
+		return self.pushOp(x.valueTensor.silu(), TapeOp.Silu, x);
 	}
 
 	/// Differentiable softmax along the last dimension.
 	public VarNode softmax(VarNode x) {
 		self.checkNode(x);
-		return self.pushOp(x.value.softmax(), TapeOp.Softmax, x);
+		return self.pushOp(x.valueTensor.softmax(), TapeOp.Softmax, x);
 	}
 
 	/// Differentiable layer normalization along the last dimension.
 	public VarNode layerNorm(VarNode x, f32 eps = 1e-5) {
 		self.checkNode(x);
-		return self.pushOp(x.value.layerNorm(null, null, eps), TapeOp.LayerNorm, x, null, eps);
+		return self.pushOp(x.valueTensor.layerNorm(null, null, eps), TapeOp.LayerNorm, x, null, eps);
 	}
 
 	/// Differentiable root-mean-square normalization along the last dimension.
 	public VarNode rmsNorm(VarNode x, f32 eps = 1e-5) {
 		self.checkNode(x);
-		return self.pushOp(x.value.rmsNorm(null, eps), TapeOp.RmsNorm, x, null, eps);
+		return self.pushOp(x.valueTensor.rmsNorm(null, eps), TapeOp.RmsNorm, x, null, eps);
 	}
 
 	/// Differentiable reduction summing all elements into a `[1]` scalar tensor.
 	public VarNode sum(VarNode x) {
 		self.checkNode(x);
-		Tensor s = Tensor.full([1], x.value.sum());
+		Tensor s = Tensor.full([1], x.valueTensor.sum());
 		return self.pushOp(s, TapeOp.Sum, x);
 	}
 
 	/// Differentiable reduction averaging all elements into a `[1]` scalar tensor.
 	public VarNode mean(VarNode x) {
 		self.checkNode(x);
-		Tensor m = Tensor.full([1], x.value.mean());
+		Tensor m = Tensor.full([1], x.valueTensor.mean());
 		return self.pushOp(m, TapeOp.Mean, x);
 	}
 
@@ -162,18 +208,18 @@ public class AutogradTape {
 	public VarNode crossEntropy(VarNode logits, VarNode targetProbs) {
 		self.checkNode(logits);
 		self.checkNode(targetProbs);
-		if (!logits.value.sameShape(targetProbs.value)) {
+		if (!logits.valueTensor.sameShape(targetProbs.valueTensor)) {
 			throw InvalidArgumentError("crossEntropy requires matching logits and targetProbs shapes");
 		}
-		i64 cols = logits.value.dim(logits.value.rank - 1);
-		i64 rows = logits.value.numel / cols;
+		i64 cols = logits.valueTensor.dim(logits.valueTensor.rank - 1);
+		i64 rows = logits.valueTensor.elementCount / cols;
 		f64 totalLoss = 0.0;
 		for (i64 r = 0; r < rows; r += 1) {
 			i64 base = r * cols;
-			f64 mx = f64(logits.value.data[base]);
+			f64 mx = f64(logits.valueTensor.data[base]);
 			for (i64 c = 0; c < cols; c += 1) {
-				f64 v = f64(logits.value.data[base + c]);
-				if (!Math.isFinite(v) || !Math.isFinite(f64(targetProbs.value.data[base + c]))) {
+				f64 v = f64(logits.valueTensor.data[base + c]);
+				if (!Math.isFinite(v) || !Math.isFinite(f64(targetProbs.valueTensor.data[base + c]))) {
 					throw InvalidArgumentError("crossEntropy inputs must be finite");
 				}
 				if (v > mx) {
@@ -182,11 +228,11 @@ public class AutogradTape {
 			}
 			f64 sumExp = 0.0;
 			for (i64 c = 0; c < cols; c += 1) {
-				sumExp += Math.exp(f64(logits.value.data[base + c]) - mx);
+				sumExp += Math.exp(f64(logits.valueTensor.data[base + c]) - mx);
 			}
 			f64 lse = mx + Math.log(sumExp);
 			for (i64 c = 0; c < cols; c += 1) {
-				totalLoss -= f64(targetProbs.value.data[base + c]) * (f64(logits.value.data[base + c]) - lse);
+				totalLoss -= f64(targetProbs.valueTensor.data[base + c]) * (f64(logits.valueTensor.data[base + c]) - lse);
 			}
 		}
 		Tensor lossVal = Tensor.full([1], f32(totalLoss / f64(rows)));
@@ -196,13 +242,13 @@ public class AutogradTape {
 	/// Differentiable reshape preserving element count.
 	public VarNode reshape(VarNode x, Vector<i64> newShape) {
 		self.checkNode(x);
-		return self.pushOp(x.value.reshape(newShape), TapeOp.Reshape, x);
+		return self.pushOp(x.valueTensor.reshape(newShape), TapeOp.Reshape, x);
 	}
 
 	/// Differentiable 2D matrix transpose `[M, N] -> [N, M]`.
 	public VarNode transpose(VarNode x) {
 		self.checkNode(x);
-		return self.pushOp(x.value.transpose2D(), TapeOp.Transpose, x);
+		return self.pushOp(x.valueTensor.transpose(), TapeOp.Transpose, x);
 	}
 
 	/// Differentiable mean-squared error loss `mean((pred - target)^2)`.
@@ -215,21 +261,21 @@ public class AutogradTape {
 	/// Zeros all gradient buffers on the tape.
 	public void zeroGrad() {
 		for node in self.nodes {
-			node.grad.data.fill(0.0);
+			node.gradTensor.data.fill(0.0);
 		}
 	}
 
 	private static void accumSameOrBroadcast(Tensor dstGrad, Tensor srcGrad, f32 scale = 1.0) {
 		if (dstGrad.sameShape(srcGrad)) {
-			for (i64 i = 0; i < dstGrad.numel; i += 1) {
+			for (i64 i = 0; i < dstGrad.elementCount; i += 1) {
 				dstGrad.data[i] = dstGrad.data[i] + srcGrad.data[i] * scale;
 			}
 			return;
 		}
-		// Reduce [M, N] upstream gradient down to [N] row-bias gradient.
-		if (srcGrad.shape.length == 2 && dstGrad.shape.length == 1 && srcGrad.shape[1] == dstGrad.shape[0]) {
-			i64 rows = srcGrad.shape[0];
-			i64 cols = srcGrad.shape[1];
+		// Reduce rank >= 2 [..., N] upstream gradient down to [N] last-axis parameter gradient.
+		if (srcGrad.rank >= 2 && dstGrad.rank == 1 && srcGrad.dim(srcGrad.rank - 1) == dstGrad.dim(0)) {
+			i64 cols = dstGrad.dim(0);
+			i64 rows = srcGrad.elementCount / cols;
 			for (i64 r = 0; r < rows; r += 1) {
 				i64 base = r * cols;
 				for (i64 c = 0; c < cols; c += 1) {
@@ -251,67 +297,67 @@ public class AutogradTape {
 	/// Runs reverse-mode automatic differentiation starting from scalar node `loss`.
 	public void backward(VarNode loss) {
 		self.checkNode(loss);
-		if (loss.value.numel != 1) {
-			throw InvalidArgumentError("backward requires a scalar (numel == 1) loss node");
+		if (loss.valueTensor.elementCount != 1) {
+			throw InvalidArgumentError("backward requires a scalar (elementCount == 1) loss node");
 		}
 		self.zeroGrad();
-		loss.grad.data[0] = 1.0;
+		loss.gradTensor.data[0] = 1.0;
 
-		for (i64 idx = loss.id; idx >= 0; idx -= 1) {
+		for (i64 idx = loss.nodeId; idx >= 0; idx -= 1) {
 			VarNode node = self.nodes[idx];
-			TapeOp? maybeOp = node.op;
-			if (maybeOp == null || !node.requiresGrad) {
+			TapeOp? maybeOp = node.nodeOp;
+			if (maybeOp == null || !node.reqGrad) {
 				continue;
 			}
 			TapeOp op = maybeOp;
-			Tensor dy = node.grad;
-			VarNode a = self.requireOperand(node.inputA);
+			Tensor dy = node.gradTensor;
+			VarNode a = self.requireOperand(node.nodeInputA);
 			switch (op) {
 				case TapeOp.Add:
-					VarNode b = self.requireOperand(node.inputB);
-					if (a.requiresGrad) {
-						AutogradTape.accumSameOrBroadcast(a.grad, dy, 1.0);
+					VarNode b = self.requireOperand(node.nodeInputB);
+					if (a.reqGrad) {
+						AutogradTape.accumSameOrBroadcast(a.gradTensor, dy, 1.0);
 					}
-					if (b.requiresGrad) {
-						AutogradTape.accumSameOrBroadcast(b.grad, dy, 1.0);
+					if (b.reqGrad) {
+						AutogradTape.accumSameOrBroadcast(b.gradTensor, dy, 1.0);
 					}
 				case TapeOp.Sub:
-					VarNode b = self.requireOperand(node.inputB);
-					if (a.requiresGrad) {
-						AutogradTape.accumSameOrBroadcast(a.grad, dy, 1.0);
+					VarNode b = self.requireOperand(node.nodeInputB);
+					if (a.reqGrad) {
+						AutogradTape.accumSameOrBroadcast(a.gradTensor, dy, 1.0);
 					}
-					if (b.requiresGrad) {
-						AutogradTape.accumSameOrBroadcast(b.grad, dy, -1.0);
+					if (b.reqGrad) {
+						AutogradTape.accumSameOrBroadcast(b.gradTensor, dy, -1.0);
 					}
 				case TapeOp.Mul:
-					VarNode b = self.requireOperand(node.inputB);
-					if (a.requiresGrad) {
-						AutogradTape.accumSameOrBroadcast(a.grad, dy.mul(b.value), 1.0);
+					VarNode b = self.requireOperand(node.nodeInputB);
+					if (a.reqGrad) {
+						AutogradTape.accumSameOrBroadcast(a.gradTensor, dy.mul(b.valueTensor), 1.0);
 					}
-					if (b.requiresGrad) {
-						AutogradTape.accumSameOrBroadcast(b.grad, dy.mul(a.value), 1.0);
+					if (b.reqGrad) {
+						AutogradTape.accumSameOrBroadcast(b.gradTensor, dy.mul(a.valueTensor), 1.0);
 					}
 				case TapeOp.MatMul:
-					VarNode b = self.requireOperand(node.inputB);
-					if (a.requiresGrad) {
-						AutogradTape.accumSameOrBroadcast(a.grad, dy.matmul(b.value.transpose2D()), 1.0);
+					VarNode b = self.requireOperand(node.nodeInputB);
+					if (a.reqGrad) {
+						AutogradTape.accumSameOrBroadcast(a.gradTensor, dy.matMul(b.valueTensor.transpose()), 1.0);
 					}
-					if (b.requiresGrad) {
-						AutogradTape.accumSameOrBroadcast(b.grad, a.value.transpose2D().matmul(dy), 1.0);
+					if (b.reqGrad) {
+						AutogradTape.accumSameOrBroadcast(b.gradTensor, a.valueTensor.transpose().matMul(dy), 1.0);
 					}
 				case TapeOp.Relu:
-					if (a.requiresGrad) {
-						for (i64 i = 0; i < a.value.numel; i += 1) {
-							if (a.value.data[i] > 0.0) {
-								a.grad.data[i] = a.grad.data[i] + dy.data[i];
+					if (a.reqGrad) {
+						for (i64 i = 0; i < a.valueTensor.elementCount; i += 1) {
+							if (a.valueTensor.data[i] > 0.0) {
+								a.gradTensor.data[i] = a.gradTensor.data[i] + dy.data[i];
 							}
 						}
 					}
 				case TapeOp.Gelu:
-					if (a.requiresGrad) {
+					if (a.reqGrad) {
 						f64 c0 = Math.sqrt(2.0 / Math.pi());
-						for (i64 i = 0; i < a.value.numel; i += 1) {
-							f64 x = f64(a.value.data[i]);
+						for (i64 i = 0; i < a.valueTensor.elementCount; i += 1) {
+							f64 x = f64(a.valueTensor.data[i]);
 							f64 inner = c0 * (x + 0.044715 * x * x * x);
 							f64 th = 0.0;
 							if (inner > 20.0) {
@@ -324,13 +370,13 @@ public class AutogradTape {
 							}
 							f64 sech2 = 1.0 - th * th;
 							f64 deriv = 0.5 * (1.0 + th) + 0.5 * x * sech2 * c0 * (1.0 + 3.0 * 0.044715 * x * x);
-							a.grad.data[i] = a.grad.data[i] + dy.data[i] * f32(deriv);
+							a.gradTensor.data[i] = a.gradTensor.data[i] + dy.data[i] * f32(deriv);
 						}
 					}
 				case TapeOp.Silu:
-					if (a.requiresGrad) {
-						for (i64 i = 0; i < a.value.numel; i += 1) {
-							f64 x = f64(a.value.data[i]);
+					if (a.reqGrad) {
+						for (i64 i = 0; i < a.valueTensor.elementCount; i += 1) {
+							f64 x = f64(a.valueTensor.data[i]);
 							f64 deriv = 0.0;
 							if (x < -AUTOGRAD_SILU_SATURATION) {
 								deriv = 0.0;
@@ -340,14 +386,14 @@ public class AutogradTape {
 								f64 sig = 1.0 / (1.0 + Math.exp(-x));
 								deriv = sig * (1.0 + x * (1.0 - sig));
 							}
-							a.grad.data[i] = a.grad.data[i] + dy.data[i] * f32(deriv);
+							a.gradTensor.data[i] = a.gradTensor.data[i] + dy.data[i] * f32(deriv);
 						}
 					}
 				case TapeOp.Softmax:
-					if (a.requiresGrad) {
-						Tensor y = node.value;
+					if (a.reqGrad) {
+						Tensor y = node.valueTensor;
 						i64 cols = y.dim(y.rank - 1);
-						i64 rows = y.numel / cols;
+						i64 rows = y.elementCount / cols;
 						for (i64 r = 0; r < rows; r += 1) {
 							i64 base = r * cols;
 							f64 dot = 0.0;
@@ -356,25 +402,25 @@ public class AutogradTape {
 							}
 							for (i64 c = 0; c < cols; c += 1) {
 								f64 yi = f64(y.data[base + c]);
-								a.grad.data[base + c] = a.grad.data[base + c] + f32(yi * (f64(dy.data[base + c]) - dot));
+								a.gradTensor.data[base + c] = a.gradTensor.data[base + c] + f32(yi * (f64(dy.data[base + c]) - dot));
 							}
 						}
 					}
 				case TapeOp.LayerNorm:
-					if (a.requiresGrad) {
-						i64 cols = a.value.dim(a.value.rank - 1);
-						i64 rows = a.value.numel / cols;
-						f64 eps64 = f64(node.auxEps);
+					if (a.reqGrad) {
+						i64 cols = a.valueTensor.dim(a.valueTensor.rank - 1);
+						i64 rows = a.valueTensor.elementCount / cols;
+						f64 eps64 = f64(node.nodeAuxEps);
 						for (i64 r = 0; r < rows; r += 1) {
 							i64 base = r * cols;
 							f64 mu = 0.0;
 							for (i64 c = 0; c < cols; c += 1) {
-								mu += f64(a.value.data[base + c]);
+								mu += f64(a.valueTensor.data[base + c]);
 							}
 							mu = mu / f64(cols);
 							f64 varSum = 0.0;
 							for (i64 c = 0; c < cols; c += 1) {
-								f64 d = f64(a.value.data[base + c]) - mu;
+								f64 d = f64(a.valueTensor.data[base + c]) - mu;
 								varSum += d * d;
 							}
 							f64 invStd = 1.0 / Math.sqrt(varSum / f64(cols) + eps64);
@@ -382,64 +428,64 @@ public class AutogradTape {
 							f64 sumDyXhat = 0.0;
 							for (i64 c = 0; c < cols; c += 1) {
 								f64 dyc = f64(dy.data[base + c]);
-								f64 xhat = (f64(a.value.data[base + c]) - mu) * invStd;
+								f64 xhat = (f64(a.valueTensor.data[base + c]) - mu) * invStd;
 								sumDy += dyc;
 								sumDyXhat += dyc * xhat;
 							}
 							for (i64 c = 0; c < cols; c += 1) {
 								f64 dyc = f64(dy.data[base + c]);
-								f64 xhat = (f64(a.value.data[base + c]) - mu) * invStd;
+								f64 xhat = (f64(a.valueTensor.data[base + c]) - mu) * invStd;
 								f64 dxc = invStd * (dyc - (sumDy + xhat * sumDyXhat) / f64(cols));
-								a.grad.data[base + c] = a.grad.data[base + c] + f32(dxc);
+								a.gradTensor.data[base + c] = a.gradTensor.data[base + c] + f32(dxc);
 							}
 						}
 					}
 				case TapeOp.RmsNorm:
-					if (a.requiresGrad) {
-						i64 cols = a.value.dim(a.value.rank - 1);
-						i64 rows = a.value.numel / cols;
-						f64 eps64 = f64(node.auxEps);
+					if (a.reqGrad) {
+						i64 cols = a.valueTensor.dim(a.valueTensor.rank - 1);
+						i64 rows = a.valueTensor.elementCount / cols;
+						f64 eps64 = f64(node.nodeAuxEps);
 						for (i64 r = 0; r < rows; r += 1) {
 							i64 base = r * cols;
 							f64 sq = 0.0;
 							f64 dotDyX = 0.0;
 							for (i64 c = 0; c < cols; c += 1) {
-								f64 x = f64(a.value.data[base + c]);
+								f64 x = f64(a.valueTensor.data[base + c]);
 								sq += x * x;
 								dotDyX += f64(dy.data[base + c]) * x;
 							}
 							f64 invRms = 1.0 / Math.sqrt(sq / f64(cols) + eps64);
 							f64 coeff = (invRms * invRms * invRms / f64(cols)) * dotDyX;
 							for (i64 c = 0; c < cols; c += 1) {
-								f64 dxc = f64(dy.data[base + c]) * invRms - f64(a.value.data[base + c]) * coeff;
-								a.grad.data[base + c] = a.grad.data[base + c] + f32(dxc);
+								f64 dxc = f64(dy.data[base + c]) * invRms - f64(a.valueTensor.data[base + c]) * coeff;
+								a.gradTensor.data[base + c] = a.gradTensor.data[base + c] + f32(dxc);
 							}
 						}
 					}
 				case TapeOp.Sum:
-					if (a.requiresGrad) {
+					if (a.reqGrad) {
 						f32 g = dy.data[0];
-						for (i64 i = 0; i < a.value.numel; i += 1) {
-							a.grad.data[i] = a.grad.data[i] + g;
+						for (i64 i = 0; i < a.valueTensor.elementCount; i += 1) {
+							a.gradTensor.data[i] = a.gradTensor.data[i] + g;
 						}
 					}
 				case TapeOp.Mean:
-					if (a.requiresGrad) {
-						f32 g = dy.data[0] / f32(a.value.numel);
-						for (i64 i = 0; i < a.value.numel; i += 1) {
-							a.grad.data[i] = a.grad.data[i] + g;
+					if (a.reqGrad) {
+						f32 g = dy.data[0] / f32(a.valueTensor.elementCount);
+						for (i64 i = 0; i < a.valueTensor.elementCount; i += 1) {
+							a.gradTensor.data[i] = a.gradTensor.data[i] + g;
 						}
 					}
 				case TapeOp.CrossEntropy:
-					VarNode b = self.requireOperand(node.inputB);
-					i64 cols = a.value.dim(a.value.rank - 1);
-					i64 rows = a.value.numel / cols;
+					VarNode b = self.requireOperand(node.nodeInputB);
+					i64 cols = a.valueTensor.dim(a.valueTensor.rank - 1);
+					i64 rows = a.valueTensor.elementCount / cols;
 					f64 g = f64(dy.data[0]) / f64(rows);
 					for (i64 r = 0; r < rows; r += 1) {
 						i64 base = r * cols;
-						f64 mx = f64(a.value.data[base]);
+						f64 mx = f64(a.valueTensor.data[base]);
 						for (i64 c = 1; c < cols; c += 1) {
-							f64 v = f64(a.value.data[base + c]);
+							f64 v = f64(a.valueTensor.data[base + c]);
 							if (v > mx) {
 								mx = v;
 							}
@@ -447,28 +493,28 @@ public class AutogradTape {
 						f64 sumExp = 0.0;
 						f64 targetSum = 0.0;
 						for (i64 c = 0; c < cols; c += 1) {
-							sumExp += Math.exp(f64(a.value.data[base + c]) - mx);
-							targetSum += f64(b.value.data[base + c]);
+							sumExp += Math.exp(f64(a.valueTensor.data[base + c]) - mx);
+							targetSum += f64(b.valueTensor.data[base + c]);
 						}
 						f64 lse = mx + Math.log(sumExp);
 						for (i64 c = 0; c < cols; c += 1) {
-							f64 logP = f64(a.value.data[base + c]) - lse;
-							if (a.requiresGrad) {
+							f64 logP = f64(a.valueTensor.data[base + c]) - lse;
+							if (a.reqGrad) {
 								f64 p = Math.exp(logP);
-								a.grad.data[base + c] = a.grad.data[base + c] + f32(g * (p * targetSum - f64(b.value.data[base + c])));
+								a.gradTensor.data[base + c] = a.gradTensor.data[base + c] + f32(g * (p * targetSum - f64(b.valueTensor.data[base + c])));
 							}
-							if (b.requiresGrad) {
-								b.grad.data[base + c] = b.grad.data[base + c] + f32(g * (-logP));
+							if (b.reqGrad) {
+								b.gradTensor.data[base + c] = b.gradTensor.data[base + c] + f32(g * (-logP));
 							}
 						}
 					}
 				case TapeOp.Reshape:
-					if (a.requiresGrad) {
-						AutogradTape.accumSameOrBroadcast(a.grad, dy.reshape(a.value.shape), 1.0);
+					if (a.reqGrad) {
+						AutogradTape.accumSameOrBroadcast(a.gradTensor, dy.reshape(a.valueTensor.shape), 1.0);
 					}
 				case TapeOp.Transpose:
-					if (a.requiresGrad) {
-						AutogradTape.accumSameOrBroadcast(a.grad, dy.transpose2D(), 1.0);
+					if (a.reqGrad) {
+						AutogradTape.accumSameOrBroadcast(a.gradTensor, dy.transpose(), 1.0);
 					}
 			}
 		}

@@ -1,6 +1,5 @@
-//! USB HID 1.11 report descriptor parser, device metadata, and `@closes` virtual HID device handle.
+//! USB HID 1.11 report descriptor parser, `IHidTransport`, `VirtualHidTransport`, and `@closes` `HidDevice`.
 
-import Library.Core.Bytes.Ascii;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.CodecOps;
 import Library.Core.Collections.Deque;
@@ -107,80 +106,117 @@ public enum HidLocalTag : u8 { Usage = 0x0, UsageMinimum = 0x1, UsageMaximum = 0
 
 /// One decoded item from a USB HID 1.11 report descriptor byte stream.
 public class HidReportItem {
-	public HidItemType itemType;
-	public u8 tag;
-	public u8 dataSize;
-	public u32 unsignedValue;
-	public i32 signedValue;
-	public bool isLongItem;
+	HidItemType typeVal;
+	u8 tagVal;
+	u8 sizeVal;
+	u32 uVal;
+	i32 sVal;
+	bool longFlag;
 
 	public HidReportItem(HidItemType itemType, u8 tag, u8 dataSize, u32 unsignedValue, i32 signedValue, bool isLongItem = false) {
-		self.itemType = itemType;
-		self.tag = tag;
-		self.dataSize = dataSize;
-		self.unsignedValue = unsignedValue;
-		self.signedValue = signedValue;
-		self.isLongItem = isLongItem;
+		self.typeVal = itemType;
+		self.tagVal = tag;
+		self.sizeVal = dataSize;
+		self.uVal = unsignedValue;
+		self.sVal = signedValue;
+		self.longFlag = isLongItem;
 	}
+
+	@inline @realtime public HidItemType itemType { get => self.typeVal; }
+	@inline @realtime public u8 tag { get => self.tagVal; }
+	@inline @realtime public u8 dataSize { get => self.sizeVal; }
+	@inline @realtime public u32 unsignedValue { get => self.uVal; }
+	@inline @realtime public i32 signedValue { get => self.sVal; }
+	@inline @realtime public bool isLongItem { get => self.longFlag; }
 }
 
 /// Decoded Input, Output, or Feature field combining Main item flags with active Global and Local state.
 public class HidReportField {
-	public HidReportKind kind;
-	public u8 reportId;
-	public u16 usagePage;
-	public u32 usageMin;
-	public u32 usageMax;
-	public i32 logicalMin;
-	public i32 logicalMax;
-	public u32 reportSize;
-	public u32 reportCount;
-	public u32 flags;
-	public i32 collectionDepth;
+	HidReportKind kindVal;
+	u8 repIdVal;
+	u16 usagePageVal;
+	u32 usageMinVal;
+	u32 usageMaxVal;
+	i32 logicalMinVal;
+	i32 logicalMaxVal;
+	u32 reportSizeVal;
+	u32 reportCountVal;
+	u32 flagsVal;
+	i32 depthVal;
 
 	public HidReportField(HidReportKind kind, u8 reportId, u16 usagePage, u32 usageMin, u32 usageMax, i32 logicalMin, i32 logicalMax, u32 reportSize, u32 reportCount, u32 flags, i32 collectionDepth) {
-		self.kind = kind;
-		self.reportId = reportId;
-		self.usagePage = usagePage;
-		self.usageMin = usageMin;
-		self.usageMax = usageMax;
-		self.logicalMin = logicalMin;
-		self.logicalMax = logicalMax;
-		self.reportSize = reportSize;
-		self.reportCount = reportCount;
-		self.flags = flags;
-		self.collectionDepth = collectionDepth;
+		self.kindVal = kind;
+		self.repIdVal = reportId;
+		self.usagePageVal = usagePage;
+		self.usageMinVal = usageMin;
+		self.usageMaxVal = usageMax;
+		self.logicalMinVal = logicalMin;
+		self.logicalMaxVal = logicalMax;
+		self.reportSizeVal = reportSize;
+		self.reportCountVal = reportCount;
+		self.flagsVal = flags;
+		self.depthVal = collectionDepth;
 	}
 
+	@inline @realtime public HidReportKind kind { get => self.kindVal; }
+	@inline @realtime public u8 reportId { get => self.repIdVal; }
+	@inline @realtime public u16 usagePage { get => self.usagePageVal; }
+	@inline @realtime public u32 usageMin { get => self.usageMinVal; }
+	@inline @realtime public u32 usageMax { get => self.usageMaxVal; }
+	@inline @realtime public i32 logicalMin { get => self.logicalMinVal; }
+	@inline @realtime public i32 logicalMax { get => self.logicalMaxVal; }
+	@inline @realtime public u32 reportSize { get => self.reportSizeVal; }
+	@inline @realtime public u32 reportCount { get => self.reportCountVal; }
+	@inline @realtime public u32 flags { get => self.flagsVal; }
+	@inline @realtime public i32 collectionDepth { get => self.depthVal; }
+
 	/// Whether `HidMainFlag.Constant` is set (padding field rather than mutable data).
-	@inline @realtime public bool isConstant { get => (self.flags & u32(HidMainFlag.Constant)) != 0; }
+	@inline @realtime public bool isConstant { get => (self.flagsVal & u32(HidMainFlag.Constant)) != 0; }
 
 	/// Whether `HidMainFlag.Variable` is set (per-control value rather than array index).
-	@inline @realtime public bool isVariable { get => (self.flags & u32(HidMainFlag.Variable)) != 0; }
+	@inline @realtime public bool isVariable { get => (self.flagsVal & u32(HidMainFlag.Variable)) != 0; }
 
 	/// Whether `HidMainFlag.Relative` is set (delta per report rather than absolute position).
-	@inline @realtime public bool isRelative { get => (self.flags & u32(HidMainFlag.Relative)) != 0; }
+	@inline @realtime public bool isRelative { get => (self.flagsVal & u32(HidMainFlag.Relative)) != 0; }
 
 	/// Total bits occupied by this field (`u64(reportSize) * u64(reportCount)`, overflow-free).
-	@inline @realtime public u64 totalBits { get => u64(self.reportSize) * u64(self.reportCount); }
+	@inline @realtime public u64 totalBits { get => u64(self.reportSizeVal) * u64(self.reportCountVal); }
 }
 
 /// Result of parsing a complete USB HID 1.11 report descriptor.
 public class HidParsedDescriptor {
-	public Vector<HidReportItem> items;
-	public Vector<HidReportField> fields;
-	public i32 maxCollectionDepth;
+	Vector<HidReportItem> itemList;
+	Vector<HidReportField> fieldList;
+	i32 peakDepthVal;
 
 	public HidParsedDescriptor(Vector<HidReportItem> items, Vector<HidReportField> fields, i32 maxCollectionDepth) {
-		self.items = items;
-		self.fields = fields;
-		self.maxCollectionDepth = maxCollectionDepth;
+		self.itemList = items.clone();
+		self.fieldList = fields.clone();
+		self.peakDepthVal = maxCollectionDepth;
 	}
+
+	@inline @realtime @range(min = 0) public i64 itemCount { get => self.itemList.length; }
+	public HidReportItem itemAt(i64 index) {
+		return self.itemList[index];
+	}
+	public Vector<HidReportItem> copyItems() {
+		return self.itemList.clone();
+	}
+
+	@inline @realtime @range(min = 0) public i64 fieldCount { get => self.fieldList.length; }
+	public HidReportField fieldAt(i64 index) {
+		return self.fieldList[index];
+	}
+	public Vector<HidReportField> copyFields() {
+		return self.fieldList.clone();
+	}
+
+	@inline @realtime public i32 maxCollectionDepth { get => self.peakDepthVal; }
 
 	/// Sum of bits across all fields of `kind` with overflow protection.
 	public u64 totalBitsForKind(HidReportKind kind) {
 		u64 bits = 0;
-		for f in self.fields {
+		for f in self.fieldList {
 			if (f.kind == kind) {
 				u64 fieldBits = f.totalBits;
 				if (U64_MAX - bits < fieldBits) {
@@ -496,90 +532,95 @@ public class HidReportDescriptorParser {
 
 /// Static identification metadata for an enumerated HID device.
 public class HidDeviceInfo {
-	public string path;
-	public u16 vendorId;
-	public u16 productId;
-	public u16 usagePage;
-	public u16 usage;
-	public string manufacturer;
-	public string product;
-	public string serialNumber;
-	public i32 interfaceNumber;
+	string pathVal;
+	u16 vidVal;
+	u16 pidVal;
+	u16 usagePageVal;
+	u16 usageVal;
+	string mfgVal;
+	string prodVal;
+	string serialVal;
+	i32 ifaceVal;
 
 	public HidDeviceInfo(string path, u16 vendorId, u16 productId, u16 usagePage, u16 usage, string manufacturer = "", string product = "", string serialNumber = "", i32 interfaceNumber = 0) {
-		self.path = path;
-		self.vendorId = vendorId;
-		self.productId = productId;
-		self.usagePage = usagePage;
-		self.usage = usage;
-		self.manufacturer = manufacturer;
-		self.product = product;
-		self.serialNumber = serialNumber;
-		self.interfaceNumber = interfaceNumber;
+		self.pathVal = path;
+		self.vidVal = vendorId;
+		self.pidVal = productId;
+		self.usagePageVal = usagePage;
+		self.usageVal = usage;
+		self.mfgVal = manufacturer;
+		self.prodVal = product;
+		self.serialVal = serialNumber;
+		self.ifaceVal = interfaceNumber;
 	}
 
-	/// Maps `usagePage` to a known `HidUsagePage` variant, or `null`.
-	@inline @realtime public HidUsagePage? usagePageKind { get => hidUsagePageFromCode(self.usagePage); }
+	@inline @realtime public string path { get => self.pathVal; }
+	@inline @realtime public u16 vendorId { get => self.vidVal; }
+	@inline @realtime public u16 productId { get => self.pidVal; }
+	@inline @realtime public u16 usagePage { get => self.usagePageVal; }
+	@inline @realtime public u16 usage { get => self.usageVal; }
+	@inline @realtime public string manufacturer { get => self.mfgVal; }
+	@inline @realtime public string product { get => self.prodVal; }
+	@inline @realtime public string serialNumber { get => self.serialVal; }
+	@inline @realtime public i32 interfaceNumber { get => self.ifaceVal; }
 
-	/// Identifies a known game controller model from `vendorId` and `productId`, or `null`.
-	@inline @realtime public KnownControllerKind? knownController { get => identifyController(self.vendorId, self.productId); }
+	/// Maps `usagePage` to a known `HidUsagePage` variant, or `null`.
+	@inline @realtime public HidUsagePage? usagePageKind { get => hidUsagePageFromCode(self.usagePageVal); }
 }
 
-/// Owned, deterministically closed (`@closes`) HID device session with report framing and virtual I/O queues.
-public class HidDevice {
-	public HidDeviceInfo info;
+/// Pluggable low-level HID transport implemented by OS providers or `VirtualHidTransport`.
+public interface IHidTransport {
+	/// Returns a copy of the device's raw HID report descriptor bytes.
+	MemoryRange<u8> readDescriptor();
+
+	/// Reads the next pending input report, or returns `null` when none is queued.
+	MemoryRange<u8>? readReport();
+
+	/// Writes an output report to the device and returns the number of bytes written.
+	i64 writeReport(MemoryRange<u8> report);
+
+	/// Sends a feature report keyed by `reportId`.
+	void sendFeatureReport(u8 reportId, MemoryRange<u8> payload);
+
+	/// Retrieves a copy of the feature report keyed by `reportId`, or `null` if unavailable.
+	MemoryRange<u8>? getFeatureReport(u8 reportId);
+
+	/// Releases transport resources when the owning `HidDevice` closes.
+	@noThrow void closeTransport();
+}
+
+/// Deterministic in-memory `IHidTransport` test double for host-independent HID protocol testing.
+public class VirtualHidTransport implements IHidTransport {
 	MemoryRange<u8> reportDescriptor;
 	Deque<MemoryRange<u8>> inputQueue;
-	Vector<MemoryRange<u8>> outputHistory;
+	Vector<MemoryRange<u8>> sentReports;
 	Map<u8, MemoryRange<u8>> featureReports;
 	bool closed = false;
 
-	HidDevice(HidDeviceInfo info, MemoryRange<u8> reportDescriptor) {
-		self.info = info;
-		self.reportDescriptor = reportDescriptor;
+	public VirtualHidTransport(MemoryRange<u8> reportDescriptor) {
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(reportDescriptor.length);
+		copy.copyFrom(reportDescriptor);
+		self.reportDescriptor = copy;
 		self.inputQueue = Deque<MemoryRange<u8>>();
-		self.outputHistory = Vector<MemoryRange<u8>>();
+		self.sentReports = Vector<MemoryRange<u8>>();
 		self.featureReports = Map<u8, MemoryRange<u8>>();
 	}
 
-	~HidDevice() {
-		self.dispose();
-	}
+	/// Number of output reports captured by this virtual transport.
+	@inline @realtime @range(min = 0) public i64 sentReportCount { get => self.sentReports.length; }
 
-	/// Opens a deterministic virtual HID device backed by `reportDescriptor` for safe cross-platform use and testing.
-	public static HidDevice openVirtual(HidDeviceInfo info, MemoryRange<u8> reportDescriptor) {
-		if (info.path.isEmpty) {
-			throw InvalidArgumentError("HID device path must not be empty");
-		}
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(reportDescriptor.length);
-		copy.copyFrom(reportDescriptor);
-		return HidDevice(info, copy);
+	/// Returns a defensive copy of captured output report at `index`.
+	public MemoryRange<u8> sentReportAt(i64 index) {
+		MemoryRange<u8> src = self.sentReports[index];
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(src.length);
+		copy.copyFrom(src);
+		return copy;
 	}
 
 	private void requireOpen() {
 		if (self.closed) {
-			throw StateError("HID device is closed");
+			throw StateError("VirtualHidTransport is closed");
 		}
-	}
-
-	/// Whether this device handle has been closed.
-	@inline @realtime public bool isClosed { get => self.closed; }
-
-	/// Number of output reports written so far.
-	@inline @realtime @range(min = 0) public i64 writtenReportCount { get => self.outputHistory.length; }
-
-	/// Returns a copy of the device's raw HID report descriptor bytes.
-	public MemoryRange<u8> descriptorBytes() {
-		self.requireOpen();
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(self.reportDescriptor.length);
-		copy.copyFrom(self.reportDescriptor);
-		return copy;
-	}
-
-	/// Parses the device's HID report descriptor into items and fields.
-	public HidParsedDescriptor parsedDescriptor() {
-		self.requireOpen();
-		return HidReportDescriptorParser.parse(self.reportDescriptor);
 	}
 
 	/// Enqueues a synthetic input report for deterministic host-side reads in O(1) amortized time.
@@ -590,25 +631,26 @@ public class HidDevice {
 		self.inputQueue.pushBack(copy);
 	}
 
-	/// Reads and removes the next queued input report in O(1), or returns `null` when none is pending.
+	public MemoryRange<u8> readDescriptor() {
+		self.requireOpen();
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(self.reportDescriptor.length);
+		copy.copyFrom(self.reportDescriptor);
+		return copy;
+	}
+
 	public MemoryRange<u8>? readReport() {
 		self.requireOpen();
 		return self.inputQueue.popFront();
 	}
 
-	/// Sends an output report to the device, returning the byte count written.
 	public i64 writeReport(MemoryRange<u8> report) {
 		self.requireOpen();
-		if (report.isEmpty) {
-			throw InvalidArgumentError("HID output report must not be empty");
-		}
 		MemoryRange<u8> copy = MemoryRange.allocate<u8>(report.length);
 		copy.copyFrom(report);
-		self.outputHistory.push(copy);
+		self.sentReports.push(copy);
 		return report.length;
 	}
 
-	/// Stores a feature report keyed by `reportId`.
 	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
 		self.requireOpen();
 		MemoryRange<u8> copy = MemoryRange.allocate<u8>(payload.length);
@@ -616,7 +658,6 @@ public class HidDevice {
 		self.featureReports[reportId] = copy;
 	}
 
-	/// Retrieves a defensive copy of the stored feature report for `reportId`, or `null`.
 	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
 		self.requireOpen();
 		MemoryRange<u8>? stored = self.featureReports[reportId];
@@ -626,6 +667,98 @@ public class HidDevice {
 		MemoryRange<u8> copy = MemoryRange.allocate<u8>(stored.length);
 		copy.copyFrom(stored);
 		return copy;
+	}
+
+	@noThrow public void closeTransport() {
+		if (!self.closed) {
+			self.closed = true;
+			try {
+				self.inputQueue.clear();
+				self.sentReports.clear();
+				self.featureReports.clear();
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+/// Owned, deterministically closed (`@closes`) HID device session backed by `IHidTransport`.
+public class HidDevice {
+	HidDeviceInfo devInfo;
+	IHidTransport transport;
+	i64 writtenCount = 0;
+	bool closed = false;
+
+	HidDevice(HidDeviceInfo info, IHidTransport transport) {
+		self.devInfo = info;
+		self.transport = transport;
+	}
+
+	~HidDevice() {
+		self.dispose();
+	}
+
+	/// Opens a HID device session over `transport` (OS provider or `VirtualHidTransport`).
+	public static HidDevice open(HidDeviceInfo info, IHidTransport transport) {
+		if (info.path.isEmpty) {
+			throw InvalidArgumentError("HID device path must not be empty");
+		}
+		return HidDevice(info, transport);
+	}
+
+	private void requireOpen() {
+		if (self.closed) {
+			throw StateError("HID device is closed");
+		}
+	}
+
+	/// Identification metadata for this HID device.
+	@inline @realtime public HidDeviceInfo info { get => self.devInfo; }
+
+	/// Whether this device handle has been closed.
+	@inline @realtime public bool isClosed { get => self.closed; }
+
+	/// Total count of output reports written through this session.
+	@inline @realtime public i64 writtenReportCount { get => self.writtenCount; }
+
+	/// Returns a copy of the device's raw HID report descriptor bytes.
+	public MemoryRange<u8> descriptorBytes() {
+		self.requireOpen();
+		return self.transport.readDescriptor();
+	}
+
+	/// Parses the device's HID report descriptor into items and fields.
+	public HidParsedDescriptor parsedDescriptor() {
+		self.requireOpen();
+		return HidReportDescriptorParser.parse(self.transport.readDescriptor());
+	}
+
+	/// Reads and removes the next queued input report, or returns `null` when none is pending.
+	public MemoryRange<u8>? readReport() {
+		self.requireOpen();
+		return self.transport.readReport();
+	}
+
+	/// Sends an output report to the device, returning the byte count written.
+	public i64 writeReport(MemoryRange<u8> report) {
+		self.requireOpen();
+		if (report.isEmpty) {
+			throw InvalidArgumentError("HID output report must not be empty");
+		}
+		i64 n = self.transport.writeReport(report);
+		self.writtenCount += 1;
+		return n;
+	}
+
+	/// Stores a feature report keyed by `reportId`.
+	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+		self.requireOpen();
+		self.transport.sendFeatureReport(reportId, payload);
+	}
+
+	/// Retrieves a defensive copy of the stored feature report for `reportId`, or `null`.
+	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
+		self.requireOpen();
+		return self.transport.getFeatureReport(reportId);
 	}
 
 	/// Encodes a `HidReportHeader` + `payload` frame using the generated binary codec.
@@ -643,15 +776,11 @@ public class HidDevice {
 	@noThrow private void dispose() {
 		if (!self.closed) {
 			self.closed = true;
-			try {
-				self.inputQueue.clear();
-				self.outputHistory.clear();
-				self.featureReports.clear();
-			} catch (IError ignored) {}
+			self.transport.closeTransport();
 		}
 	}
 
-	/// Closes the device handle and releases queued report buffers.
+	/// Closes the device handle and tears down its underlying transport.
 	@closes @noThrow public void close() {
 		self.dispose();
 	}

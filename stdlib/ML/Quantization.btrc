@@ -1,0 +1,126 @@
+//! Quantization: GGUF block quantization and dequantization (`Q8_0` and `Q4_0`) for dense `f32` `Tensor`s.
+
+import Library.Core.Bytes.CodecOps;
+import Library.ML.{DTypeTables, Tensor};
+
+/// Largest finite IEEE-754 binary16 value (`65504.0`).
+const f32 F16_MAX_FINITE = 65504.0;
+
+/// Block quantization codecs for GGUF-compatible `Q8_0` and `Q4_0` tensor representations.
+public class Quantization {
+	/// Quantizes `t` into GGUF `Q8_0` blocks (32 elements -> 2B f16 scale + 32B `i8` = 34B/block).
+	public static MemoryRange<u8> quantizeQ8_0(Tensor t) {
+		if (t.elementCount % 32 != 0) {
+			throw InvalidArgumentError("Q8_0 quantization requires elementCount divisible by 32");
+		}
+		i64 blocks = t.elementCount / 32;
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(dtypeStorageBytes(DType.Q8_0, t.elementCount));
+		for (i64 b = 0; b < blocks; b += 1) {
+			i64 srcOff = b * 32;
+			f32 amax = 0.0;
+			for (i64 i = 0; i < 32; i += 1) {
+				f32 v = t.data[srcOff + i];
+				if (!Math.isFinite(f64(v))) {
+					throw InvalidArgumentError("Q8_0 quantization requires finite elements");
+				}
+				f32 a = f32(Math.absFloat(f64(v)));
+				if (a > amax) {
+					amax = a;
+				}
+			}
+			f32 d = amax / 127.0;
+			if (!Math.isFinite(f64(d)) || d > F16_MAX_FINITE) {
+				throw InvalidArgumentError("Q8_0 block scale exceeds finite binary16 range");
+			}
+			f64 invD = d > 0.0 ? (1.0 / f64(d)) : 0.0;
+			i64 dstOff = b * 34;
+			CodecOps.writeU16LE(out, dstOff, CodecOps.f32ToF16Bits(d));
+			for (i64 i = 0; i < 32; i += 1) {
+				i64 q = Math.clamp(i64(Math.round(f64(t.data[srcOff + i]) * invD)), -127, 127);
+				out[dstOff + 2 + i] = u8(i8(q));
+			}
+		}
+		return out;
+	}
+
+	/// Dequantizes GGUF `Q8_0` blocks into a dense `f32` `Tensor` of `shape`.
+	public static Tensor dequantizeQ8_0(MemoryRange<u8> bytes, Vector<i64> shape) {
+		var (n, st) = Tensor.checkedLayout(shape);
+		i64 expectedBytes = dtypeStorageBytes(DType.Q8_0, n);
+		if (bytes.length < expectedBytes) {
+			throw FormatError("Q8_0 buffer truncated");
+		}
+		i64 blocks = n / 32;
+		MemoryRange<f32> out = MemoryRange.allocate<f32>(n);
+		for (i64 b = 0; b < blocks; b += 1) {
+			i64 srcOff = b * 34;
+			f32 d = CodecOps.f16BitsToF32(CodecOps.readU16LE(bytes, srcOff));
+			i64 dstOff = b * 32;
+			for (i64 i = 0; i < 32; i += 1) {
+				i8 q = i8(bytes[srcOff + 2 + i]);
+				out[dstOff + i] = f32(q) * d;
+			}
+		}
+		return Tensor(shape, st, out, n);
+	}
+
+	/// Quantizes `t` into GGUF `Q4_0` blocks (32 elements -> 2B f16 scale + 16B packed nibbles = 18B/block).
+	public static MemoryRange<u8> quantizeQ4_0(Tensor t) {
+		if (t.elementCount % 32 != 0) {
+			throw InvalidArgumentError("Q4_0 quantization requires elementCount divisible by 32");
+		}
+		i64 blocks = t.elementCount / 32;
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(dtypeStorageBytes(DType.Q4_0, t.elementCount));
+		for (i64 b = 0; b < blocks; b += 1) {
+			i64 srcOff = b * 32;
+			f32 amax = 0.0;
+			for (i64 i = 0; i < 32; i += 1) {
+				f32 v = t.data[srcOff + i];
+				if (!Math.isFinite(f64(v))) {
+					throw InvalidArgumentError("Q4_0 quantization requires finite elements");
+				}
+				f32 a = f32(Math.absFloat(f64(v)));
+				if (a > amax) {
+					amax = a;
+				}
+			}
+			f32 d = amax / 7.0;
+			if (!Math.isFinite(f64(d)) || d > F16_MAX_FINITE) {
+				throw InvalidArgumentError("Q4_0 block scale exceeds finite binary16 range");
+			}
+			f64 invD = d > 0.0 ? (1.0 / f64(d)) : 0.0;
+			i64 dstOff = b * 18;
+			CodecOps.writeU16LE(out, dstOff, CodecOps.f32ToF16Bits(d));
+			for (i64 i = 0; i < 16; i += 1) {
+				i64 qLo = Math.clamp(i64(Math.round(f64(t.data[srcOff + i]) * invD)) + 8, 0, 15);
+				i64 qHi = Math.clamp(i64(Math.round(f64(t.data[srcOff + i + 16]) * invD)) + 8, 0, 15);
+				out[dstOff + 2 + i] = u8((qHi << 4) | qLo);
+			}
+		}
+		return out;
+	}
+
+	/// Dequantizes GGUF `Q4_0` blocks into a dense `f32` `Tensor` of `shape`.
+	public static Tensor dequantizeQ4_0(MemoryRange<u8> bytes, Vector<i64> shape) {
+		var (n, st) = Tensor.checkedLayout(shape);
+		i64 expectedBytes = dtypeStorageBytes(DType.Q4_0, n);
+		if (bytes.length < expectedBytes) {
+			throw FormatError("Q4_0 buffer truncated");
+		}
+		i64 blocks = n / 32;
+		MemoryRange<f32> out = MemoryRange.allocate<f32>(n);
+		for (i64 b = 0; b < blocks; b += 1) {
+			i64 srcOff = b * 18;
+			f32 d = CodecOps.f16BitsToF32(CodecOps.readU16LE(bytes, srcOff));
+			i64 dstOff = b * 32;
+			for (i64 i = 0; i < 16; i += 1) {
+				u8 packed = bytes[srcOff + 2 + i];
+				i32 qLo = i32(packed & 0x0F) - 8;
+				i32 qHi = i32((packed >> 4) & 0x0F) - 8;
+				out[dstOff + i] = f32(qLo) * d;
+				out[dstOff + i + 16] = f32(qHi) * d;
+			}
+		}
+		return Tensor(shape, st, out, n);
+	}
+}

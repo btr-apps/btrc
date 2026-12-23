@@ -7,8 +7,18 @@ template = "tables/gamepad_layouts_emit.btrd"
 
 [[generate]]
 module = "Library.Hardware.HidTables"
-schema = ["tables/hid_usb_bt.btrd"]
-template = "tables/hid_usb_bt_emit.btrd"
+schema = ["tables/hid_tables.btrd"]
+template = "tables/hid_tables_emit.btrd"
+
+[[generate]]
+module = "Library.Hardware.UsbTables"
+schema = ["tables/usb_tables.btrd"]
+template = "tables/usb_tables_emit.btrd"
+
+[[generate]]
+module = "Library.Hardware.BluetoothTables"
+schema = ["tables/bluetooth_tables.btrd"]
+template = "tables/bluetooth_tables_emit.btrd"
 
 [[generate]]
 module = "Library.Hardware.PacketHeaders"

@@ -3,4 +3,3 @@
 package Library.Hardware;
 
 dependency Library.Core;
-dependency Library.System;

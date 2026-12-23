@@ -213,3 +213,13 @@ schema web_gamepad_axis;
 @row("web_gamepad_axis", code = 3, symbol = "WEB_AXIS_3") row RightY;
 @row("web_gamepad_axis", code = 6, symbol = "WEB_TRIGGER_L") row LeftTrigger;
 @row("web_gamepad_axis", code = 7, symbol = "WEB_TRIGGER_R") row RightTrigger;
+
+// Known Game Controller VID/PID Catalog
+@schema(fields = "id, vid, pid, layout, label", required = "id, vid, pid, layout, label", types = "id:num, vid:num, pid:num, layout:text, label:text")
+schema known_controller;
+
+@row("known_controller", id = 0, vid = "0x054C", pid = "0x0CE6", layout = "sony", label = "DualSense") row DualSense;
+@row("known_controller", id = 1, vid = "0x054C", pid = "0x09CC", layout = "sony", label = "DualShock 4") row DualShock4;
+@row("known_controller", id = 2, vid = "0x045E", pid = "0x0B12", layout = "xbox", label = "Xbox Series X|S") row XboxSeries;
+@row("known_controller", id = 3, vid = "0x057E", pid = "0x2009", layout = "nintendo", label = "Nintendo Switch Pro") row SwitchPro;
+@row("known_controller", id = 4, vid = "0x045E", pid = "0x028E", layout = "xbox", label = "Generic XInput") row GenericXInput;

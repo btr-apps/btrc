@@ -1,13 +1,7 @@
-//! ImageKernels: portable `@gpu(compute)` image processing kernels targeting Metal, WGSL, SPIR-V, DXIL, and CUDA.
+//! ImageKernels: portable `@gpu(compute)` color conversion kernels targeting Metal, WGSL, SPIR-V, DXIL, and CUDA.
 
 @inline @realtime f32 clampZeroOne(f32 v) {
-	if (v < 0.0) {
-		return 0.0;
-	}
-	if (v > 1.0) {
-		return 1.0;
-	}
-	return v;
+	return v > 0.0 ? (v < 1.0 ? v : 1.0) : 0.0;
 }
 
 /// Fast full-f32-precision linear -> sRGB OETF using `sqrt` and 3 Newton steps on `y^3 = x * sqrt(sqrt(x))`.
@@ -25,29 +19,6 @@
 	y = (2.0 * y + rhs / (y * y)) / 3.0;
 	y = (2.0 * y + rhs / (y * y)) / 3.0;
 	return 1.055 * y - 0.055;
-}
-
-/// Applies exposure multiplier and mid-gray pivot contrast to RGBA32F pixels in parallel.
-@gpu(compute) public void imageExposureContrast(ReadBuffer<f32x4> src, ReadWriteBuffer<f32x4> dst, u32 pixelCount, f32 exposureGain, f32 contrast) {
-	u32 idx = Gpu.globalId().x;
-	if (idx >= pixelCount) {
-		return;
-	}
-	f32x4 px = src[idx];
-	f32x3 rgb = px.rgb * exposureGain;
-	f32 slope = 1.0 + contrast * 0.85;
-	f32x3 pivot = f32x3(0.18);
-	f32x3 outRgb = pivot + (rgb - pivot) * slope;
-	if (outRgb.x < 0.0) {
-		outRgb.x = 0.0;
-	}
-	if (outRgb.y < 0.0) {
-		outRgb.y = 0.0;
-	}
-	if (outRgb.z < 0.0) {
-		outRgb.z = 0.0;
-	}
-	dst[idx] = f32x4(outRgb.x, outRgb.y, outRgb.z, px.a);
 }
 
 /// Multiplies each RGBA32F pixel's RGB channels by a 3x3 color transform matrix (preserving alpha).

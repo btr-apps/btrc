@@ -1,4 +1,4 @@
-//! Declarative binary headers and records for PNG, QOI, TIFF/EXIF (LE & BE), OpenEXR, and ICC profiles.
+//! Declarative binary headers and records for PNG, QOI, TIFF/EXIF (LE & BE), and ICC profiles.
 //!
 //! Uses `@Library.Core:tables/binary_codec.btrd` and `@Library.Core:tables/binary_codec_emit.btrd`
 //! to generate subtraction-safe, bounds-checked decoders and encoders.
@@ -91,13 +91,6 @@ row fieldType;
 row count;
 @row("field", parent = "TiffIfdEntryBE", offset = 8, type = "u32", endian = "be")
 row valueOrOffset;
-
-@row("packet", size = 8, doc = "OpenEXR 8-byte little-endian file header (magic 20000630 and version/flags).")
-row ExrHeader;
-@row("field", parent = "ExrHeader", offset = 0, type = "u32", endian = "le", check = "20000630")
-row magic;
-@row("field", parent = "ExrHeader", offset = 4, type = "u32", endian = "le")
-row versionField;
 
 @row("packet", size = 40, doc = "ICC profile 40-byte big-endian leading header with 'acsp' signature check at offset 36.")
 row IccProfileHeader;

@@ -1,13 +1,15 @@
-//! SoftwareBackend: package-private deterministic CPU software GPU reference store and transfer executor.
+//! SoftwareBackend: deterministic pure-btrc CPU reference `IGpuBackend` implementation.
 
 import Library.Core.Atomic;
-import Library.Core.Bytes.Ascii;
 import Library.Core.Bytes.CodecOps;
 import Library.Core.Error;
 import Library.Core.Map;
 import Library.Core.MemoryRange;
 import Library.Core.Set;
 import Library.Core.Vector;
+import Library.GPU.Backend;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Commands;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
 
@@ -48,24 +50,14 @@ i64 checkedMulPositive(i64 a, i64 b, string what) {
 
 /// Converts a normalized float color component in `[0, 1]` to `u8`, clamping `NaN` and `<= 0` safely to `0`.
 @inline @realtime u8 floatToUnorm8(f32 c) {
-	if (!(c > 0.0)) {
-		return 0;
-	}
-	if (c >= 1.0) {
-		return 255;
-	}
-	return u8(i32(c * 255.0 + 0.5));
+	f32 clamped = Math.clamp01(c);
+	return u8(i32(clamped * 255.0 + 0.5));
 }
 
 /// Converts a normalized float in `[0, 1]` to an `n`-bit unsigned integer safely across `NaN`.
 @inline @realtime u32 floatToUnormBits(f32 c, u32 maxVal) {
-	if (!(c > 0.0)) {
-		return 0;
-	}
-	if (c >= 1.0) {
-		return maxVal;
-	}
-	return u32(i32(c * f32(maxVal) + 0.5));
+	f32 clamped = Math.clamp01(c);
+	return u32(i32(clamped * f32(maxVal) + 0.5));
 }
 
 /// Layout geometry for a single texture mip level.
@@ -117,21 +109,23 @@ class SoftwareTextureData {
 	}
 }
 
-/// Shared software reference device state (DAG leaf: zero back-pointers to device/buffer/texture handles).
-class SoftwareDeviceState {
+/// Deterministic CPU software reference GPU backend implementing `IGpuBackend`.
+public class SoftwareGpuBackend implements IGpuBackend {
+	GpuBackendKind kindVal;
 	Atomic<i64> nextId;
 	Map<i64, SoftwareBufferData> buffers;
 	Map<i64, SoftwareTextureData> textures;
 	Set<i64> renderPipelines;
 	Set<i64> computePipelines;
-	i64 executedDraws = 0;
-	i64 executedDispatches = 0;
-	i64 executedCopies = 0;
-	i64 executedBarriers = 0;
-	bool closed = false;
-	i64 identityProbe = 0;
+	i64 drawsCount = 0;
+	i64 dispatchesCount = 0;
+	i64 copiesCount = 0;
+	i64 barriersCount = 0;
+	bool closedFlag = false;
 
-	SoftwareDeviceState() {
+	/// Creates a fresh software reference GPU backend reporting `backendKind`.
+	public SoftwareGpuBackend(GpuBackendKind backendKind = GpuBackendKind.Software) {
+		self.kindVal = backendKind;
 		self.nextId = Atomic<i64>(0);
 		self.buffers = Map<i64, SoftwareBufferData>();
 		self.textures = Map<i64, SoftwareTextureData>();
@@ -139,30 +133,211 @@ class SoftwareDeviceState {
 		self.computePipelines = Set<i64>();
 	}
 
-	/// Returns whether `other` refers to the exact same `SoftwareDeviceState` instance.
-	@inline @realtime bool isSameInstance(SoftwareDeviceState other) {
-		i64 before = self.identityProbe;
-		other.identityProbe += 1;
-		bool same = self.identityProbe != before;
-		other.identityProbe -= 1;
-		return same;
-	}
+	@inline @realtime public GpuBackendKind kind { get => self.kindVal; }
+	@inline @realtime public bool isClosed { get => self.closedFlag; }
+	@inline @realtime public i64 executedDraws { get => self.drawsCount; }
+	@inline @realtime public i64 executedDispatches { get => self.dispatchesCount; }
+	@inline @realtime public i64 executedCopies { get => self.copiesCount; }
+	@inline @realtime public i64 executedBarriers { get => self.barriersCount; }
 
-	/// Allocates a unique monotonic positive resource ID.
-	@inline @realtime i64 allocateId() {
+	@inline @realtime private i64 allocateId() {
 		return self.nextId.add(1, MemoryOrder.SequentiallyConsistent) + 1;
 	}
 
-	void clearAll() {
-		self.closed = true;
-		self.buffers.clear();
-		self.textures.clear();
-		self.renderPipelines.clear();
-		self.computePipelines.clear();
+	private void requireOpen(string what) {
+		if (self.closedFlag) {
+			throw StateError(f"cannot {what} on closed GpuDevice");
+		}
+	}
+
+	public i64 createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
+		self.requireOpen("create buffer");
+		MemoryRange<u8> backing = MemoryRange.allocate<u8>(alignedByteLength);
+		MemoryRange<u8> logical = backing.slice(0, byteLength);
+		i64 id = self.allocateId();
+		self.buffers[id] = SoftwareBufferData(logical);
+		return id;
+	}
+
+	public void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src) {
+		if (self.closedFlag) {
+			throw StateError("cannot write to closed GpuBuffer");
+		}
+		SoftwareBufferData? entry = self.buffers[bufferId];
+		if (entry == null) {
+			throw StateError("GpuBuffer is closed or has no backing memory");
+		}
+		MemoryRange<u8> buf = entry.bytes;
+		if (dstOffset < 0 || dstOffset > buf.length || src.length > buf.length - dstOffset) {
+			throw IndexError(dstOffset, buf.length);
+		}
+		buf.copyRange(dstOffset, src, 0, src.length);
+	}
+
+	public void readBufferInto(i64 bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount) {
+		if (self.closedFlag) {
+			throw StateError("cannot read from closed GpuBuffer");
+		}
+		SoftwareBufferData? entry = self.buffers[bufferId];
+		if (entry == null) {
+			throw StateError("GpuBuffer is closed or has no backing memory");
+		}
+		MemoryRange<u8> buf = entry.bytes;
+		if (dstOffset < 0 || dstOffset > dst.length) {
+			throw IndexError(dstOffset, dst.length);
+		}
+		if (byteCount < 0) {
+			throw InvalidArgumentError("readInto byteCount must be non-negative");
+		}
+		if (byteCount > dst.length - dstOffset) {
+			throw IndexError(dstOffset, dst.length);
+		}
+		if (srcOffset < 0 || srcOffset > buf.length || byteCount > buf.length - srcOffset) {
+			throw IndexError(srcOffset, buf.length);
+		}
+		dst.copyRange(dstOffset, buf, srcOffset, byteCount);
+	}
+
+	@noThrow public void destroyBuffer(i64 bufferId) {
+		try {
+			self.buffers.remove(bufferId);
+		} catch (IError ignored) {}
+	}
+
+	public GpuResourceState? bufferState(i64 bufferId) {
+		return self.buffers[bufferId].state;
+	}
+
+	public (i64, i64) createTexture(i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, u32 usage, i64 rowPitchAlignment, i64 maxMemoryBytes, string label) {
+		self.requireOpen("create texture");
+		Vector<MipLevelLayout> mips = Vector<MipLevelLayout>(i64(mipLevels));
+		i64 layerBytes = 0;
+		for (i32 m = 0; m < mipLevels; m += 1) {
+			i32 mw = textureMipExtent(width, m);
+			i32 mh = textureMipExtent(height, m);
+			i64? pitchOpt = rowPitch(format, i64(mw), rowPitchAlignment);
+			if (pitchOpt == null) {
+				throw InvalidArgumentError("texture mip rowPitch overflow");
+			}
+			i64 pitch = pitchOpt;
+			if (pitch <= 0) {
+				throw InvalidArgumentError("texture mip rowPitch invalid");
+			}
+			i64 mipBytes = checkedMulPositive(pitch, i64(mh), "texture mip surface");
+			if (layerBytes > I64_MAX - mipBytes) {
+				throw InvalidArgumentError("texture mip chain byte size overflow");
+			}
+			mips.push(MipLevelLayout(layerBytes, pitch, mipBytes));
+			layerBytes += mipBytes;
+		}
+		i64 totalBytes = checkedMulPositive(layerBytes, i64(arrayLayers), "texture array bytes");
+		if (totalBytes > maxMemoryBytes) {
+			throw InvalidArgumentError("texture totalBytes exceeds device memory limit");
+		}
+		MemoryRange<u8> backing = MemoryRange.allocate<u8>(totalBytes);
+		SoftwareTextureData td = SoftwareTextureData(width, height, arrayLayers, mipLevels, format, mips, layerBytes, backing);
+		i64 id = self.allocateId();
+		self.textures[id] = td;
+		return (id, totalBytes);
+	}
+
+	public i64 textureMipRowPitch(i64 textureId, i32 mipLevel) {
+		if (self.closedFlag) {
+			throw StateError("texture is closed");
+		}
+		SoftwareTextureData? td = self.textures[textureId];
+		if (td == null) {
+			throw StateError("texture is closed");
+		}
+		if (mipLevel < 0 || mipLevel >= td.mipLevels) {
+			throw IndexError(i64(mipLevel), i64(td.mipLevels));
+		}
+		return td.mips[i64(mipLevel)].rowPitch;
+	}
+
+	public i64 textureMipByteSize(i64 textureId, i32 mipLevel) {
+		if (self.closedFlag) {
+			throw StateError("texture is closed");
+		}
+		SoftwareTextureData? td = self.textures[textureId];
+		if (td == null) {
+			throw StateError("texture is closed");
+		}
+		if (mipLevel < 0 || mipLevel >= td.mipLevels) {
+			throw IndexError(i64(mipLevel), i64(td.mipLevels));
+		}
+		return td.mips[i64(mipLevel)].byteSize;
+	}
+
+	public MemoryRange<u8> readTextureMipBytes(i64 textureId, i32 mipLevel, i32 layer) {
+		if (self.closedFlag) {
+			throw StateError("cannot read from closed GpuTexture");
+		}
+		SoftwareTextureData? td = self.textures[textureId];
+		if (td == null) {
+			throw StateError("GpuTexture is closed or has no backing data");
+		}
+		if (mipLevel < 0 || mipLevel >= td.mipLevels) {
+			throw IndexError(i64(mipLevel), i64(td.mipLevels));
+		}
+		if (layer < 0 || layer >= td.arrayLayers) {
+			throw IndexError(i64(layer), i64(td.arrayLayers));
+		}
+		MipLevelLayout mip = td.mips[i64(mipLevel)];
+		i64 off = i64(layer) * td.layerStrideBytes + mip.byteOffset;
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(mip.byteSize);
+		out.copyRange(0, td.bytes, off, mip.byteSize);
+		return out;
+	}
+
+	@noThrow public void destroyTexture(i64 textureId) {
+		try {
+			self.textures.remove(textureId);
+		} catch (IError ignored) {}
+	}
+
+	public GpuResourceState? textureState(i64 textureId) {
+		return self.textures[textureId].state;
+	}
+
+	public i64 createRenderPipeline(string label, GpuFormat colorFormat, string vertexEntry, string pixelEntry) {
+		self.requireOpen("create render pipeline");
+		i64 id = self.allocateId();
+		self.renderPipelines.add(id);
+		return id;
+	}
+
+	@noThrow public void destroyRenderPipeline(i64 pipelineId) {
+		try {
+			self.renderPipelines.remove(pipelineId);
+		} catch (IError ignored) {}
+	}
+
+	public i64 createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label) {
+		self.requireOpen("create compute pipeline");
+		i64 id = self.allocateId();
+		self.computePipelines.add(id);
+		return id;
+	}
+
+	@noThrow public void destroyComputePipeline(i64 pipelineId) {
+		try {
+			self.computePipelines.remove(pipelineId);
+		} catch (IError ignored) {}
+	}
+
+	@noThrow public void closeBackend() {
+		self.closedFlag = true;
+		try {
+			self.buffers.clear();
+			self.textures.clear();
+			self.renderPipelines.clear();
+			self.computePipelines.clear();
+		} catch (IError ignored) {}
 	}
 
 	/// Clears mip 0 of `td` to `(cr, cg, cb, ca)` across every `GpuFormat`.
-	void applyClear(SoftwareTextureData td, f32 cr, f32 cg, f32 cb, f32 ca) {
+	private void applyClear(SoftwareTextureData td, f32 cr, f32 cg, f32 cb, f32 ca) {
 		MipLevelLayout mip0 = td.mips[0];
 		i64 pitch = mip0.rowPitch;
 		i64 bpp = bytesPerPixel(td.format);
@@ -255,8 +430,7 @@ class SoftwareDeviceState {
 		}
 	}
 
-	/// Executes a checked buffer-to-buffer copy (safe for overlapping slices, strictly bounded to logical `byteLength`).
-	void execCopyBufToBuf(i64 srcId, i64 srcOff, i64 dstId, i64 dstOff, i64 count) {
+	private void execCopyBufToBuf(i64 srcId, i64 srcOff, i64 dstId, i64 dstOff, i64 count) {
 		if (count <= 0) {
 			throw InvalidArgumentError("copyBufferToBuffer byteCount must be positive");
 		}
@@ -272,11 +446,10 @@ class SoftwareDeviceState {
 			throw IndexError(dstOff, dst.bytes.length);
 		}
 		dst.bytes.copyRange(dstOff, src.bytes, srcOff, count);
-		self.executedCopies += 1;
+		self.copiesCount += 1;
 	}
 
-	/// Executes a checked 2D row-strided copy between a linear buffer and a texture mip region.
-	void execCopyTexRegion(bool bufToTex, i64 bufId, i64 bufOff, i64 bufRowPitch, i64 texId, i32 mipLevel, i32 texX, i32 texY, i32 width, i32 height) {
+	private void execCopyTexRegion(bool bufToTex, i64 bufId, i64 bufOff, i64 bufRowPitch, i64 texId, i32 mipLevel, i32 texX, i32 texY, i32 width, i32 height) {
 		SoftwareBufferData? buf = self.buffers[bufId];
 		SoftwareTextureData? td = self.textures[texId];
 		if (buf == null || td == null) {
@@ -323,6 +496,119 @@ class SoftwareDeviceState {
 				buf.bytes.copyRange(bOff, td.bytes, tOff, copyRowBytes);
 			}
 		}
-		self.executedCopies += 1;
+		self.copiesCount += 1;
+	}
+
+	public void submitCommandBuffer(GpuCommandBuffer cmdBuf, i32 maxBindGroups, i32 maxVertexBuffers) {
+		self.requireOpen("submit");
+		i64? activeRenderPipeline = null;
+		i64? activeComputePipeline = null;
+		bool hasIndexBuffer = false;
+		for cmd in cmdBuf {
+			switch (cmd) {
+				case GpuCommand.BeginRenderPass(targetId, loadOp, _, cr, cg, cb, ca):
+					SoftwareTextureData? td = self.textures[targetId];
+					if (td == null) {
+						throw StateError("BeginRenderPass references unknown or closed target texture");
+					}
+					activeRenderPipeline = null;
+					hasIndexBuffer = false;
+					if (loadOp == GpuLoadOp.Clear) {
+						self.applyClear(td, cr, cg, cb, ca);
+					}
+				case GpuCommand.EndRenderPass:
+					activeRenderPipeline = null;
+					hasIndexBuffer = false;
+				case GpuCommand.BeginComputePass:
+					activeComputePipeline = null;
+				case GpuCommand.EndComputePass:
+					activeComputePipeline = null;
+				case GpuCommand.SetRenderPipeline(pid):
+					if (!self.renderPipelines.has(pid)) {
+						throw StateError("unknown or closed render pipeline");
+					}
+					activeRenderPipeline = pid;
+				case GpuCommand.SetComputePipeline(pid):
+					if (!self.computePipelines.has(pid)) {
+						throw StateError("unknown or closed compute pipeline");
+					}
+					activeComputePipeline = pid;
+				case GpuCommand.SetBindGroup(gi, rid):
+					if (gi < 0 || gi >= maxBindGroups) {
+						throw IndexError(i64(gi), i64(maxBindGroups));
+					}
+					if (!self.buffers.has(rid) && !self.textures.has(rid)) {
+						throw StateError("SetBindGroup references unknown or closed resource");
+					}
+				case GpuCommand.SetVertexBuffer(sl, bid, off):
+					if (sl < 0 || sl >= maxVertexBuffers) {
+						throw IndexError(i64(sl), i64(maxVertexBuffers));
+					}
+					SoftwareBufferData? vb = self.buffers[bid];
+					if (vb == null) {
+						throw StateError("SetVertexBuffer references unknown or closed buffer");
+					}
+					if (off < 0 || off > vb.bytes.length) {
+						throw IndexError(off, vb.bytes.length);
+					}
+				case GpuCommand.SetIndexBuffer(bid, off, _):
+					SoftwareBufferData? ib = self.buffers[bid];
+					if (ib == null) {
+						throw StateError("SetIndexBuffer references unknown or closed buffer");
+					}
+					if (off < 0 || off > ib.bytes.length) {
+						throw IndexError(off, ib.bytes.length);
+					}
+					hasIndexBuffer = true;
+				case GpuCommand.SetViewport(_, _, _, _, _, _):
+					{}
+				case GpuCommand.SetScissor(_, _, _, _):
+					{}
+				case GpuCommand.Draw(_, _, _, _):
+					if (activeRenderPipeline == null) {
+						throw StateError("Draw requires a bound render pipeline");
+					}
+					self.drawsCount += 1;
+				case GpuCommand.DrawIndexed(_, _, _, _, _):
+					if (activeRenderPipeline == null) {
+						throw StateError("DrawIndexed requires a bound render pipeline");
+					}
+					if (!hasIndexBuffer) {
+						throw StateError("DrawIndexed requires a bound index buffer");
+					}
+					self.drawsCount += 1;
+				case GpuCommand.Dispatch(_, _, _):
+					if (activeComputePipeline == null) {
+						throw StateError("Dispatch requires a bound compute pipeline");
+					}
+					self.dispatchesCount += 1;
+				case GpuCommand.CopyBufferToBuffer(sb, so, db, doff, cnt):
+					self.execCopyBufToBuf(sb, so, db, doff, cnt);
+				case GpuCommand.CopyBufferToTexture(sb, so, srp, dt, mip, dx, dy, w, h):
+					self.execCopyTexRegion(true, sb, so, srp, dt, mip, dx, dy, w, h);
+				case GpuCommand.CopyTextureToBuffer(st, mip, sx, sy, w, h, db, doff, drp):
+					self.execCopyTexRegion(false, db, doff, drp, st, mip, sx, sy, w, h);
+				case GpuCommand.TextureBarrier(tid, beforeState, afterState):
+					SoftwareTextureData? td = self.textures[tid];
+					if (td == null) {
+						throw StateError("TextureBarrier references unknown or closed texture");
+					}
+					if (beforeState != GpuResourceState.Undefined && td.state != beforeState) {
+						throw StateError("TextureBarrier beforeState does not match tracked texture state");
+					}
+					td.state = afterState;
+					self.barriersCount += 1;
+				case GpuCommand.BufferBarrier(bid, beforeState, afterState):
+					SoftwareBufferData? bd = self.buffers[bid];
+					if (bd == null) {
+						throw StateError("BufferBarrier references unknown or closed buffer");
+					}
+					if (beforeState != GpuResourceState.Undefined && bd.state != beforeState) {
+						throw StateError("BufferBarrier beforeState does not match tracked buffer state");
+					}
+					bd.state = afterState;
+					self.barriersCount += 1;
+			}
+		}
 	}
 }

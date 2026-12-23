@@ -1,7 +1,6 @@
-//! Gamepad state, axial/radial deadzone filtering, rumble envelopes, and 6-backend `GamepadManager`.
+//! Gamepad state, axial/radial deadzone filtering, rumble envelopes, `IGamepadProvider`, and `GamepadManager`.
 
 import Library.Hardware.GamepadTables;
-import Library.Hardware.HidTables;
 
 /// Deadzone filtering geometry for dual-axis analog thumbsticks.
 public enum DeadzoneMode : u8 { Axial = 0, Radial = 1 }
@@ -15,48 +14,54 @@ public enum DeadzoneMode : u8 { Axial = 0, Radial = 1 }
 
 /// Haptics rumble motor intensities and attack/sustain/decay envelope over time.
 public class RumbleCommand {
-	public f32 lowFrequency;
-	public f32 highFrequency;
-	public i64 durationMillis;
-	public i64 attackMillis;
-	public i64 decayMillis;
+	f32 lowFreqVal;
+	f32 highFreqVal;
+	i64 durationVal;
+	i64 attackVal;
+	i64 decayVal;
 
 	public RumbleCommand(f32 lowFrequency, f32 highFrequency, i64 durationMillis, i64 attackMillis = 0, i64 decayMillis = 0) {
 		if (durationMillis < 0 || attackMillis < 0 || decayMillis < 0) {
 			throw InvalidArgumentError("rumble envelope durations must be non-negative");
 		}
-		self.lowFrequency = sanitizeClamp(lowFrequency, f32(0.0), f32(1.0));
-		self.highFrequency = sanitizeClamp(highFrequency, f32(0.0), f32(1.0));
-		self.durationMillis = durationMillis;
-		self.attackMillis = attackMillis;
-		self.decayMillis = decayMillis;
+		self.lowFreqVal = sanitizeClamp(lowFrequency, f32(0.0), f32(1.0));
+		self.highFreqVal = sanitizeClamp(highFrequency, f32(0.0), f32(1.0));
+		self.durationVal = durationMillis;
+		self.attackVal = attackMillis;
+		self.decayVal = decayMillis;
 	}
+
+	@inline @realtime public f32 lowFrequency { get => self.lowFreqVal; }
+	@inline @realtime public f32 highFrequency { get => self.highFreqVal; }
+	@inline @realtime public i64 durationMillis { get => self.durationVal; }
+	@inline @realtime public i64 attackMillis { get => self.attackVal; }
+	@inline @realtime public i64 decayMillis { get => self.decayVal; }
 
 	/// Evaluates the normalized envelope gain `[0, 1]` at `elapsedMillis`.
 	@realtime public f32 envelopeGainAt(i64 elapsedMillis) {
-		if (self.durationMillis <= 0 || elapsedMillis < 0 || elapsedMillis >= self.durationMillis) {
+		if (self.durationVal <= 0 || elapsedMillis < 0 || elapsedMillis >= self.durationVal) {
 			return f32(0.0);
 		}
 		f32 gain = f32(1.0);
-		if (self.attackMillis > 0 && elapsedMillis < self.attackMillis) {
-			gain = Math.min(gain, f32(elapsedMillis) / f32(self.attackMillis));
+		if (self.attackVal > 0 && elapsedMillis < self.attackVal) {
+			gain = Math.min(gain, f32(elapsedMillis) / f32(self.attackVal));
 		}
-		i64 remaining = self.durationMillis - elapsedMillis;
-		if (self.decayMillis > 0 && remaining < self.decayMillis) {
-			gain = Math.min(gain, f32(remaining) / f32(self.decayMillis));
+		i64 remaining = self.durationVal - elapsedMillis;
+		if (self.decayVal > 0 && remaining < self.decayVal) {
+			gain = Math.min(gain, f32(remaining) / f32(self.decayVal));
 		}
 		return Math.clamp(gain, f32(0.0), f32(1.0));
 	}
 
 	/// Whether this rumble command is still producing output at `elapsedMillis`.
 	@inline @realtime public bool isActiveAt(i64 elapsedMillis) {
-		return elapsedMillis >= 0 && elapsedMillis < self.durationMillis;
+		return elapsedMillis >= 0 && elapsedMillis < self.durationVal;
 	}
 
 	/// Low- and high-frequency motor intensities scaled by the envelope at `elapsedMillis`.
 	@inline @realtime public (f32, f32) intensitiesAt(i64 elapsedMillis) {
 		f32 gain = self.envelopeGainAt(elapsedMillis);
-		return (self.lowFrequency * gain, self.highFrequency * gain);
+		return (self.lowFreqVal * gain, self.highFreqVal * gain);
 	}
 }
 
@@ -123,29 +128,43 @@ public class RumbleCommand {
 
 /// Snapshot of a standard gamepad's button bitmask and normalized analog axes.
 public class GamepadState {
-	public u32 buttons = 0;
-	public f32 leftX = 0.0;
-	public f32 leftY = 0.0;
-	public f32 rightX = 0.0;
-	public f32 rightY = 0.0;
-	public f32 leftTrigger = 0.0;
-	public f32 rightTrigger = 0.0;
-	public i64 timestampNanos = 0;
+	u32 buttonMask = 0;
+	f32 lx = 0.0;
+	f32 ly = 0.0;
+	f32 rx = 0.0;
+	f32 ry = 0.0;
+	f32 lt = 0.0;
+	f32 rt = 0.0;
+	i64 tsNanos = 0;
 
 	public GamepadState() {}
 
+	@inline @realtime public u32 buttons { get => self.buttonMask; }
+	@inline @realtime public f32 leftX { get => self.lx; }
+	@inline @realtime public f32 leftY { get => self.ly; }
+	@inline @realtime public f32 rightX { get => self.rx; }
+	@inline @realtime public f32 rightY { get => self.ry; }
+	@inline @realtime public f32 leftTrigger { get => self.lt; }
+	@inline @realtime public f32 rightTrigger { get => self.rt; }
+	@inline @realtime public i64 timestampNanos { get => self.tsNanos; }
+
+	/// Sets the monotonic capture timestamp in nanoseconds.
+	@inline @realtime public void setTimestampNanos(i64 timestampNanos) {
+		self.tsNanos = timestampNanos;
+	}
+
 	/// Whether `button` is currently pressed in `buttons`.
 	@inline @realtime public bool isPressed(GamepadButton button) {
-		return (self.buttons & gamepadButtonBit(button)) != 0;
+		return (self.buttonMask & gamepadButtonBit(button)) != 0;
 	}
 
 	/// Sets or clears `button` in `buttons`.
 	@inline @realtime public void setButton(GamepadButton button, bool pressed) {
 		u32 mask = gamepadButtonBit(button);
 		if (pressed) {
-			self.buttons = self.buttons | mask;
+			self.buttonMask = self.buttonMask | mask;
 		} else {
-			self.buttons = self.buttons & (~mask);
+			self.buttonMask = self.buttonMask & (~mask);
 		}
 	}
 
@@ -153,17 +172,17 @@ public class GamepadState {
 	@realtime public f32 operator [](GamepadAxis axis) {
 		switch (axis) {
 			case GamepadAxis.LeftX:
-				return self.leftX;
+				return self.lx;
 			case GamepadAxis.LeftY:
-				return self.leftY;
+				return self.ly;
 			case GamepadAxis.RightX:
-				return self.rightX;
+				return self.rx;
 			case GamepadAxis.RightY:
-				return self.rightY;
+				return self.ry;
 			case GamepadAxis.LeftTrigger:
-				return self.leftTrigger;
+				return self.lt;
 			case GamepadAxis.RightTrigger:
-				return self.rightTrigger;
+				return self.rt;
 		}
 	}
 
@@ -171,17 +190,17 @@ public class GamepadState {
 	@realtime public void operator []=(GamepadAxis axis, f32 value) {
 		switch (axis) {
 			case GamepadAxis.LeftX:
-				self.leftX = sanitizeClamp(value, f32(-1.0), f32(1.0));
+				self.lx = sanitizeClamp(value, f32(-1.0), f32(1.0));
 			case GamepadAxis.LeftY:
-				self.leftY = sanitizeClamp(value, f32(-1.0), f32(1.0));
+				self.ly = sanitizeClamp(value, f32(-1.0), f32(1.0));
 			case GamepadAxis.RightX:
-				self.rightX = sanitizeClamp(value, f32(-1.0), f32(1.0));
+				self.rx = sanitizeClamp(value, f32(-1.0), f32(1.0));
 			case GamepadAxis.RightY:
-				self.rightY = sanitizeClamp(value, f32(-1.0), f32(1.0));
+				self.ry = sanitizeClamp(value, f32(-1.0), f32(1.0));
 			case GamepadAxis.LeftTrigger:
-				self.leftTrigger = sanitizeClamp(value, f32(0.0), f32(1.0));
+				self.lt = sanitizeClamp(value, f32(0.0), f32(1.0));
 			case GamepadAxis.RightTrigger:
-				self.rightTrigger = sanitizeClamp(value, f32(0.0), f32(1.0));
+				self.rt = sanitizeClamp(value, f32(0.0), f32(1.0));
 		}
 	}
 
@@ -198,70 +217,103 @@ public class GamepadState {
 	/// Returns an independent copy of this state snapshot.
 	public GamepadState clone() {
 		GamepadState out = GamepadState();
-		out.buttons = self.buttons;
-		out.leftX = self.leftX;
-		out.leftY = self.leftY;
-		out.rightX = self.rightX;
-		out.rightY = self.rightY;
-		out.leftTrigger = self.leftTrigger;
-		out.rightTrigger = self.rightTrigger;
-		out.timestampNanos = self.timestampNanos;
+		out.buttonMask = self.buttonMask;
+		out.lx = self.lx;
+		out.ly = self.ly;
+		out.rx = self.rx;
+		out.ry = self.ry;
+		out.lt = self.lt;
+		out.rt = self.rt;
+		out.tsNanos = self.tsNanos;
 		return out;
 	}
 
 	/// Returns a new `GamepadState` with deadzone filtering applied to both sticks and both triggers.
 	public GamepadState withDeadzone(f32 stickDeadzone, DeadzoneMode mode = DeadzoneMode.Radial, f32 triggerDeadzone = 0.05) {
 		GamepadState out = self.clone();
-		var (lx, ly) = applyDeadzone(self.leftX, self.leftY, stickDeadzone, mode);
-		var (rx, ry) = applyDeadzone(self.rightX, self.rightY, stickDeadzone, mode);
-		out.leftX = lx;
-		out.leftY = ly;
-		out.rightX = rx;
-		out.rightY = ry;
-		out.leftTrigger = applyTriggerDeadzone(self.leftTrigger, triggerDeadzone);
-		out.rightTrigger = applyTriggerDeadzone(self.rightTrigger, triggerDeadzone);
+		var (dlx, dly) = applyDeadzone(self.lx, self.ly, stickDeadzone, mode);
+		var (drx, dry) = applyDeadzone(self.rx, self.ry, stickDeadzone, mode);
+		out.lx = dlx;
+		out.ly = dly;
+		out.rx = drx;
+		out.ry = dry;
+		out.lt = applyTriggerDeadzone(self.lt, triggerDeadzone);
+		out.rt = applyTriggerDeadzone(self.rt, triggerDeadzone);
 		return out;
 	}
 }
 
-/// Connected physical or virtual game controller tracked by `GamepadManager`.
+/// Connected physical or virtual game controller tracked by an `IGamepadProvider`.
 public class GamepadDevice {
-	public i32 id;
-	public string name;
-	public u16 vendorId;
-	public u16 productId;
-	public GamepadBackend backend;
-	public bool connected = true;
-	public GamepadState state;
-	public RumbleCommand? activeRumble = null;
+	i32 idVal;
+	string nameVal;
+	u16 vidVal;
+	u16 pidVal;
+	GamepadBackend backendVal;
+	bool connectedFlag = true;
+	GamepadState liveState;
+	RumbleCommand? rumbleCmd = null;
 
 	public GamepadDevice(i32 id, string name, u16 vendorId, u16 productId, GamepadBackend backend) {
-		self.id = id;
-		self.name = name;
-		self.vendorId = vendorId;
-		self.productId = productId;
-		self.backend = backend;
-		self.state = GamepadState();
+		self.idVal = id;
+		self.nameVal = name;
+		self.vidVal = vendorId;
+		self.pidVal = productId;
+		self.backendVal = backend;
+		self.liveState = GamepadState();
+	}
+
+	@inline @realtime public i32 id { get => self.idVal; }
+	@inline @realtime public string name { get => self.nameVal; }
+	@inline @realtime public u16 vendorId { get => self.vidVal; }
+	@inline @realtime public u16 productId { get => self.pidVal; }
+	@inline @realtime public GamepadBackend backend { get => self.backendVal; }
+	@inline @realtime public bool isConnected { get => self.connectedFlag; }
+	@inline @realtime public RumbleCommand? activeRumble { get => self.rumbleCmd; }
+
+	/// Returns a defensive copy of this device's current button and axis state.
+	public GamepadState copyState() {
+		return self.liveState.clone();
 	}
 
 	/// Identifies this controller against the generated VID/PID catalog, or `null`.
-	@inline @realtime public KnownControllerKind? knownKind { get => identifyController(self.vendorId, self.productId); }
+	@inline @realtime public KnownControllerKind? controllerKind { get => identifyController(self.vidVal, self.pidVal); }
 }
 
-/// Cross-platform gamepad registry with 6-backend code translation and deterministic virtual device injection.
-public class GamepadManager {
+/// Pluggable gamepad enumeration and I/O provider implemented by OS backends or `VirtualGamepadProvider`.
+public interface IGamepadProvider {
+	/// Number of currently connected gamepads.
+	@realtime @range(min = 0) i64 deviceCount { get; }
+
+	/// Looks up a connected device by `id`, or `null`.
+	GamepadDevice? device(i32 id);
+
+	/// Snapshot of all currently connected device IDs.
+	Vector<i32> connectedIds();
+
+	/// Disconnects device `id`, returning whether it existed.
+	bool disconnect(i32 id);
+
+	/// Schedules a rumble envelope on device `id`.
+	void setRumble(i32 id, RumbleCommand command);
+
+	/// Returns a cloned (and optionally deadzone-filtered) state snapshot for device `id`.
+	GamepadState? state(i32 id, f32 stickDeadzone, DeadzoneMode mode);
+}
+
+/// Deterministic in-memory `IGamepadProvider` test double supporting all 6 backends via `GamepadBackendKey`.
+public class VirtualGamepadProvider implements IGamepadProvider {
 	Map<i32, GamepadDevice> devices;
 	i32 nextId = 1;
 
-	public GamepadManager() {
+	public VirtualGamepadProvider() {
 		self.devices = Map<i32, GamepadDevice>();
 	}
 
-	/// Connected device count.
-	@inline @realtime @range(min = 0) public i64 count { get => self.devices.length; }
+	@inline @realtime @range(min = 0) public i64 deviceCount { get => self.devices.length; }
 
-	/// Connects a virtual controller bound to `backend`.
-	public i32 connectVirtual(string name, u16 vendorId = 0x045E, u16 productId = 0x0B12, GamepadBackend backend = GamepadBackend.Evdev) {
+	/// Connects a virtual controller bound to `backend` and returns its unique ID.
+	public i32 connectDevice(string name, u16 vendorId = 0x045E, u16 productId = 0x0B12, GamepadBackend backend = GamepadBackend.Evdev) {
 		if (name.isEmpty) {
 			throw InvalidArgumentError("gamepad name must not be empty");
 		}
@@ -271,22 +323,19 @@ public class GamepadManager {
 		return id;
 	}
 
-	/// Disconnects and removes device `id`, returning whether it existed.
 	public bool disconnect(i32 id) {
 		GamepadDevice? dev = self.devices.remove(id);
 		if (dev == null) {
 			return false;
 		}
-		dev.connected = false;
+		dev.connectedFlag = false;
 		return true;
 	}
 
-	/// Looks up a connected device by `id`, or `null`.
 	public GamepadDevice? device(i32 id) {
 		return self.devices[id];
 	}
 
-	/// Snapshot of all currently connected device IDs.
 	public Vector<i32> connectedIds() {
 		return self.devices.keys();
 	}
@@ -299,83 +348,94 @@ public class GamepadManager {
 		return dev;
 	}
 
-	/// Injects a canonical button state change on device `id`.
+	/// Injects a canonical button state change on virtual device `id`.
 	public void injectButton(i32 id, GamepadButton button, bool pressed, i64 timestampNanos = 0) {
 		GamepadDevice dev = self.requireDevice(id);
-		dev.state.setButton(button, pressed);
-		dev.state.timestampNanos = timestampNanos;
+		dev.liveState.setButton(button, pressed);
+		dev.liveState.setTimestampNanos(timestampNanos);
 	}
 
-	/// Injects a canonical axis reading on device `id`.
+	/// Injects a canonical axis reading on virtual device `id`.
 	public void injectAxis(i32 id, GamepadAxis axis, f32 value, i64 timestampNanos = 0) {
 		GamepadDevice dev = self.requireDevice(id);
-		dev.state[axis] = value;
-		dev.state.timestampNanos = timestampNanos;
+		dev.liveState[axis] = value;
+		dev.liveState.setTimestampNanos(timestampNanos);
 	}
 
-	/// Translates a backend-native numeric button code through `GamepadTables` and applies it to device `id`.
-	public bool injectBackendButton(i32 id, i32 rawCode, bool pressed, i64 timestampNanos = 0) {
+	/// Translates a uniform backend-native button `key` (`Code` or `Name`) through `GamepadTables` and applies it to `id`.
+	public bool injectBackendButton(i32 id, GamepadBackendKey key, bool pressed, i64 timestampNanos = 0) {
 		GamepadDevice dev = self.requireDevice(id);
-		GamepadButton? mapped = gamepadButtonFromBackendCode(dev.backend, rawCode);
+		GamepadButton? mapped = gamepadButtonFromBackendKey(dev.backendVal, key);
 		if (mapped == null) {
 			return false;
 		}
-		dev.state.setButton(mapped, pressed);
-		dev.state.timestampNanos = timestampNanos;
+		dev.liveState.setButton(mapped, pressed);
+		dev.liveState.setTimestampNanos(timestampNanos);
 		return true;
 	}
 
-	/// Translates an Apple GameController button element key through `GamepadTables` and applies it to device `id`.
-	public bool injectAppleGCButton(i32 id, string elementKey, bool pressed, i64 timestampNanos = 0) {
+	/// Translates a uniform backend-native axis `key` (`Code` or `Name`) through `GamepadTables` and applies it to `id`.
+	public bool injectBackendAxis(i32 id, GamepadBackendKey key, f32 value, i64 timestampNanos = 0) {
 		GamepadDevice dev = self.requireDevice(id);
-		GamepadButton? mapped = gamepadButtonFromAppleGCKey(elementKey);
+		GamepadAxis? mapped = gamepadAxisFromBackendKey(dev.backendVal, key);
 		if (mapped == null) {
 			return false;
 		}
-		dev.state.setButton(mapped, pressed);
-		dev.state.timestampNanos = timestampNanos;
+		dev.liveState[mapped] = value;
+		dev.liveState.setTimestampNanos(timestampNanos);
 		return true;
 	}
 
-	/// Translates a backend-native numeric axis code through `GamepadTables` and applies it to device `id`.
-	public bool injectBackendAxis(i32 id, i32 rawCode, f32 value, i64 timestampNanos = 0) {
-		GamepadDevice dev = self.requireDevice(id);
-		GamepadAxis? mapped = gamepadAxisFromBackendCode(dev.backend, rawCode);
-		if (mapped == null) {
-			return false;
-		}
-		dev.state[mapped] = value;
-		dev.state.timestampNanos = timestampNanos;
-		return true;
-	}
-
-	/// Translates an Apple GameController axis element key through `GamepadTables` and applies it to device `id`.
-	public bool injectAppleGCAxis(i32 id, string elementKey, f32 value, i64 timestampNanos = 0) {
-		GamepadDevice dev = self.requireDevice(id);
-		GamepadAxis? mapped = gamepadAxisFromAppleGCKey(elementKey);
-		if (mapped == null) {
-			return false;
-		}
-		dev.state[mapped] = value;
-		dev.state.timestampNanos = timestampNanos;
-		return true;
-	}
-
-	/// Schedules a rumble envelope on device `id`.
 	public void setRumble(i32 id, RumbleCommand command) {
 		GamepadDevice dev = self.requireDevice(id);
-		dev.activeRumble = command;
+		dev.rumbleCmd = command;
 	}
 
-	/// Returns a cloned (and optionally deadzone-filtered) state snapshot for device `id`.
-	public GamepadState? state(i32 id, f32 stickDeadzone = 0.0, DeadzoneMode mode = DeadzoneMode.Radial) {
+	public GamepadState? state(i32 id, f32 stickDeadzone, DeadzoneMode mode) {
 		GamepadDevice? dev = self.devices[id];
 		if (dev == null) {
 			return null;
 		}
 		if (stickDeadzone > f32(0.0)) {
-			return dev.state.withDeadzone(stickDeadzone, mode);
+			return dev.liveState.withDeadzone(stickDeadzone, mode);
 		}
-		return dev.state.clone();
+		return dev.liveState.clone();
+	}
+}
+
+/// Cross-platform gamepad registry delegating enumeration, rumble, and polling to an `IGamepadProvider`.
+public class GamepadManager {
+	IGamepadProvider provider;
+
+	public GamepadManager(IGamepadProvider provider) {
+		self.provider = provider;
+	}
+
+	/// Number of currently connected gamepads.
+	@inline @realtime @range(min = 0) public i64 deviceCount { get => self.provider.deviceCount; }
+
+	/// Disconnects and removes device `id`, returning whether it existed.
+	public bool disconnect(i32 id) {
+		return self.provider.disconnect(id);
+	}
+
+	/// Looks up a connected device by `id`, or `null`.
+	public GamepadDevice? device(i32 id) {
+		return self.provider.device(id);
+	}
+
+	/// Snapshot of all currently connected device IDs.
+	public Vector<i32> connectedIds() {
+		return self.provider.connectedIds();
+	}
+
+	/// Schedules a rumble envelope on device `id`.
+	public void setRumble(i32 id, RumbleCommand command) {
+		self.provider.setRumble(id, command);
+	}
+
+	/// Returns a cloned (and optionally deadzone-filtered) state snapshot for device `id`.
+	public GamepadState? state(i32 id, f32 stickDeadzone = 0.0, DeadzoneMode mode = DeadzoneMode.Radial) {
+		return self.provider.state(id, stickDeadzone, mode);
 	}
 }

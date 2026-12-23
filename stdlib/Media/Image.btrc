@@ -11,12 +11,12 @@ public const i64 IMAGE_MAX_BYTES = 536870912;
 
 /// Overflow-checked, bounds-safe 2D image buffer supporting 8-bit, 16-bit, half-float, and RGBA32F working surfaces.
 public class ImageBuffer {
-	public i64 width;
-	public i64 height;
-	public PixelFormat format;
-	public ColorSpace colorSpace;
-	public MemoryRange<u8> bytes;
-	public MemoryRange<f32> floats;
+	i64 imgWidth;
+	i64 imgHeight;
+	PixelFormat imgFormat;
+	ColorSpace imgColorSpace;
+	MemoryRange<u8> byteData;
+	MemoryRange<f32> floatData;
 	i64 numPixels;
 	i64 rowStrideBytes;
 
@@ -43,13 +43,15 @@ public class ImageBuffer {
 				throw InvalidArgumentError("ImageBuffer float storage length does not match width * height * channels");
 			}
 			actualBytes = floats.asBytes();
+		} else if (floats.length != 0) {
+			throw InvalidArgumentError("ImageBuffer float storage must be empty for non-float formats");
 		}
-		self.width = width;
-		self.height = height;
-		self.format = format;
-		self.colorSpace = colorSpace;
-		self.bytes = actualBytes;
-		self.floats = floats;
+		self.imgWidth = width;
+		self.imgHeight = height;
+		self.imgFormat = format;
+		self.imgColorSpace = colorSpace;
+		self.byteData = actualBytes;
+		self.floatData = floats;
 		self.numPixels = px;
 		self.rowStrideBytes = sb;
 	}
@@ -94,10 +96,39 @@ public class ImageBuffer {
 		return ImageBuffer.allocate(width, height, PixelFormat.RGBA8, colorSpace);
 	}
 
+	/// Allocates an `RGBA8` image populated with a defensive copy of `rgbaBytes`.
+	public static ImageBuffer fromRGBA8(i64 width, i64 height, MemoryRange<u8> rgbaBytes, ColorSpace colorSpace = ColorSpace.SRGB) {
+		i64 expected = ImageBuffer.checkedByteSize(width, height, 4);
+		if (rgbaBytes.length != expected) {
+			throw InvalidArgumentError("fromRGBA8 byte length must equal width * height * 4");
+		}
+		ImageBuffer img = ImageBuffer.allocateRGBA8(width, height, colorSpace);
+		img.byteData.copyFrom(rgbaBytes);
+		return img;
+	}
+
 	/// Allocates a zero-initialized `RGBA32F` linear working-surface image.
 	public static ImageBuffer allocateRGBA32F(i64 width, i64 height, ColorSpace colorSpace = ColorSpace.LinearSRGB) {
 		return ImageBuffer.allocate(width, height, PixelFormat.RGBA32F, colorSpace);
 	}
+
+	/// Image width in pixels.
+	@inline @realtime public i64 width { get => self.imgWidth; }
+
+	/// Image height in pixels.
+	@inline @realtime public i64 height { get => self.imgHeight; }
+
+	/// Storage pixel format.
+	@inline @realtime public PixelFormat format { get => self.imgFormat; }
+
+	/// Color space metadata associated with this image.
+	@inline @realtime public ColorSpace colorSpace { get => self.imgColorSpace; }
+
+	/// Backing byte buffer view (`length == width * height * bytesPerPixel`).
+	@inline @realtime public MemoryRange<u8> bytes { get => self.byteData; }
+
+	/// Backing float buffer view for `RGBA32F` / `R32F` images (empty for non-float formats).
+	@inline @realtime public MemoryRange<f32> floats { get => self.floatData; }
 
 	/// Number of pixels (`width * height`).
 	@inline @realtime @range(min = 0) public i64 pixelCount { get {
@@ -112,11 +143,11 @@ public class ImageBuffer {
 	} }
 
 	/// Total backing byte length.
-	@inline @realtime @range(min = 0) public i64 byteLength { get => self.bytes.length; }
+	@inline @realtime @range(min = 0) public i64 byteLength { get => self.byteData.length; }
 
 	private void checkCoords(i64 x, i64 y) {
-		if (x < 0 || x >= self.width || y < 0 || y >= self.height) {
-			throw IndexError(y * self.width + x, self.width * self.height);
+		if (x < 0 || x >= self.imgWidth || y < 0 || y >= self.imgHeight) {
+			throw IndexError(y * self.imgWidth + x, self.numPixels);
 		}
 	}
 
@@ -133,41 +164,41 @@ public class ImageBuffer {
 	/// Reads pixel `(x, y)` normalized to `RGBA` `f32x4` (`[0, 1]` for integer formats, scene values for float formats).
 	public f32x4 getPixelF32(i64 x, i64 y) {
 		self.checkCoords(x, y);
-		i64 idx = y * self.width + x;
+		i64 idx = y * self.imgWidth + x;
 		f32 inv255 = 1.0 / 255.0;
 		f32 inv65535 = 1.0 / 65535.0;
-		switch (self.format) {
+		switch (self.imgFormat) {
 			case PixelFormat.RGBA8:
 				i64 o = idx * 4;
-				return f32x4(f32(self.bytes[o]) * inv255, f32(self.bytes[o + 1]) * inv255, f32(self.bytes[o + 2]) * inv255, f32(self.bytes[o + 3]) * inv255);
+				return f32x4(f32(self.byteData[o]) * inv255, f32(self.byteData[o + 1]) * inv255, f32(self.byteData[o + 2]) * inv255, f32(self.byteData[o + 3]) * inv255);
 			case PixelFormat.BGRA8:
 				i64 o = idx * 4;
-				return f32x4(f32(self.bytes[o + 2]) * inv255, f32(self.bytes[o + 1]) * inv255, f32(self.bytes[o]) * inv255, f32(self.bytes[o + 3]) * inv255);
+				return f32x4(f32(self.byteData[o + 2]) * inv255, f32(self.byteData[o + 1]) * inv255, f32(self.byteData[o]) * inv255, f32(self.byteData[o + 3]) * inv255);
 			case PixelFormat.RGB8:
 				i64 o = idx * 3;
-				return f32x4(f32(self.bytes[o]) * inv255, f32(self.bytes[o + 1]) * inv255, f32(self.bytes[o + 2]) * inv255, 1.0);
+				return f32x4(f32(self.byteData[o]) * inv255, f32(self.byteData[o + 1]) * inv255, f32(self.byteData[o + 2]) * inv255, 1.0);
 			case PixelFormat.Gray8:
-				f32 g = f32(self.bytes[idx]) * inv255;
+				f32 g = f32(self.byteData[idx]) * inv255;
 				return f32x4(g, g, g, 1.0);
 			case PixelFormat.RGBA16:
 				i64 o = idx * 8;
-				f32 r = f32(CodecOps.readU16LE(self.bytes, o)) * inv65535;
-				f32 g = f32(CodecOps.readU16LE(self.bytes, o + 2)) * inv65535;
-				f32 b = f32(CodecOps.readU16LE(self.bytes, o + 4)) * inv65535;
-				f32 a = f32(CodecOps.readU16LE(self.bytes, o + 6)) * inv65535;
+				f32 r = f32(CodecOps.readU16LE(self.byteData, o)) * inv65535;
+				f32 g = f32(CodecOps.readU16LE(self.byteData, o + 2)) * inv65535;
+				f32 b = f32(CodecOps.readU16LE(self.byteData, o + 4)) * inv65535;
+				f32 a = f32(CodecOps.readU16LE(self.byteData, o + 6)) * inv65535;
 				return f32x4(r, g, b, a);
 			case PixelFormat.RGBA16F:
 				i64 o = idx * 8;
-				f32 r = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.bytes, o));
-				f32 g = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.bytes, o + 2));
-				f32 b = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.bytes, o + 4));
-				f32 a = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.bytes, o + 6));
+				f32 r = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.byteData, o));
+				f32 g = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.byteData, o + 2));
+				f32 b = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.byteData, o + 4));
+				f32 a = CodecOps.f16BitsToF32(CodecOps.readU16LE(self.byteData, o + 6));
 				return f32x4(r, g, b, a);
 			case PixelFormat.RGBA32F:
 				i64 o = idx * 4;
-				return f32x4(self.floats[o], self.floats[o + 1], self.floats[o + 2], self.floats[o + 3]);
+				return f32x4(self.floatData[o], self.floatData[o + 1], self.floatData[o + 2], self.floatData[o + 3]);
 			case PixelFormat.R32F:
-				f32 v = self.floats[idx];
+				f32 v = self.floatData[idx];
 				return f32x4(v, v, v, 1.0);
 		}
 	}
@@ -175,67 +206,67 @@ public class ImageBuffer {
 	/// Writes `rgba` (`f32x4`) at pixel `(x, y)`, converting into this image's storage format.
 	public void setPixelF32(i64 x, i64 y, f32x4 rgba) {
 		self.checkCoords(x, y);
-		i64 idx = y * self.width + x;
-		switch (self.format) {
+		i64 idx = y * self.imgWidth + x;
+		switch (self.imgFormat) {
 			case PixelFormat.RGBA8:
 				i64 o = idx * 4;
-				self.bytes[o] = ImageBuffer.floatToU8(rgba.r);
-				self.bytes[o + 1] = ImageBuffer.floatToU8(rgba.g);
-				self.bytes[o + 2] = ImageBuffer.floatToU8(rgba.b);
-				self.bytes[o + 3] = ImageBuffer.floatToU8(rgba.a);
+				self.byteData[o] = ImageBuffer.floatToU8(rgba.r);
+				self.byteData[o + 1] = ImageBuffer.floatToU8(rgba.g);
+				self.byteData[o + 2] = ImageBuffer.floatToU8(rgba.b);
+				self.byteData[o + 3] = ImageBuffer.floatToU8(rgba.a);
 			case PixelFormat.BGRA8:
 				i64 o = idx * 4;
-				self.bytes[o] = ImageBuffer.floatToU8(rgba.b);
-				self.bytes[o + 1] = ImageBuffer.floatToU8(rgba.g);
-				self.bytes[o + 2] = ImageBuffer.floatToU8(rgba.r);
-				self.bytes[o + 3] = ImageBuffer.floatToU8(rgba.a);
+				self.byteData[o] = ImageBuffer.floatToU8(rgba.b);
+				self.byteData[o + 1] = ImageBuffer.floatToU8(rgba.g);
+				self.byteData[o + 2] = ImageBuffer.floatToU8(rgba.r);
+				self.byteData[o + 3] = ImageBuffer.floatToU8(rgba.a);
 			case PixelFormat.RGB8:
 				i64 o = idx * 3;
-				self.bytes[o] = ImageBuffer.floatToU8(rgba.r);
-				self.bytes[o + 1] = ImageBuffer.floatToU8(rgba.g);
-				self.bytes[o + 2] = ImageBuffer.floatToU8(rgba.b);
+				self.byteData[o] = ImageBuffer.floatToU8(rgba.r);
+				self.byteData[o + 1] = ImageBuffer.floatToU8(rgba.g);
+				self.byteData[o + 2] = ImageBuffer.floatToU8(rgba.b);
 			case PixelFormat.Gray8:
 				f32 lum = rgba.r * 0.2126 + rgba.g * 0.7152 + rgba.b * 0.0722;
-				self.bytes[idx] = ImageBuffer.floatToU8(lum);
+				self.byteData[idx] = ImageBuffer.floatToU8(lum);
 			case PixelFormat.RGBA16:
 				i64 o = idx * 8;
-				CodecOps.writeU16LE(self.bytes, o, ImageBuffer.floatToU16(rgba.r));
-				CodecOps.writeU16LE(self.bytes, o + 2, ImageBuffer.floatToU16(rgba.g));
-				CodecOps.writeU16LE(self.bytes, o + 4, ImageBuffer.floatToU16(rgba.b));
-				CodecOps.writeU16LE(self.bytes, o + 6, ImageBuffer.floatToU16(rgba.a));
+				CodecOps.writeU16LE(self.byteData, o, ImageBuffer.floatToU16(rgba.r));
+				CodecOps.writeU16LE(self.byteData, o + 2, ImageBuffer.floatToU16(rgba.g));
+				CodecOps.writeU16LE(self.byteData, o + 4, ImageBuffer.floatToU16(rgba.b));
+				CodecOps.writeU16LE(self.byteData, o + 6, ImageBuffer.floatToU16(rgba.a));
 			case PixelFormat.RGBA16F:
 				i64 o = idx * 8;
-				CodecOps.writeU16LE(self.bytes, o, CodecOps.f32ToF16Bits(rgba.r));
-				CodecOps.writeU16LE(self.bytes, o + 2, CodecOps.f32ToF16Bits(rgba.g));
-				CodecOps.writeU16LE(self.bytes, o + 4, CodecOps.f32ToF16Bits(rgba.b));
-				CodecOps.writeU16LE(self.bytes, o + 6, CodecOps.f32ToF16Bits(rgba.a));
+				CodecOps.writeU16LE(self.byteData, o, CodecOps.f32ToF16Bits(rgba.r));
+				CodecOps.writeU16LE(self.byteData, o + 2, CodecOps.f32ToF16Bits(rgba.g));
+				CodecOps.writeU16LE(self.byteData, o + 4, CodecOps.f32ToF16Bits(rgba.b));
+				CodecOps.writeU16LE(self.byteData, o + 6, CodecOps.f32ToF16Bits(rgba.a));
 			case PixelFormat.RGBA32F:
 				i64 o = idx * 4;
-				self.floats[o] = rgba.r;
-				self.floats[o + 1] = rgba.g;
-				self.floats[o + 2] = rgba.b;
-				self.floats[o + 3] = rgba.a;
+				self.floatData[o] = rgba.r;
+				self.floatData[o + 1] = rgba.g;
+				self.floatData[o + 2] = rgba.b;
+				self.floatData[o + 3] = rgba.a;
 			case PixelFormat.R32F:
-				self.floats[idx] = rgba.r;
+				self.floatData[idx] = rgba.r;
 		}
 	}
 
 	/// Reads pixel `(x, y)` as an 8-bit `(r, g, b, a)` tuple.
 	public (u8, u8, u8, u8) getPixelRGBA8(i64 x, i64 y) {
 		self.checkCoords(x, y);
-		i64 idx = y * self.width + x;
-		switch (self.format) {
+		i64 idx = y * self.imgWidth + x;
+		switch (self.imgFormat) {
 			case PixelFormat.RGBA8:
 				i64 o = idx * 4;
-				return (self.bytes[o], self.bytes[o + 1], self.bytes[o + 2], self.bytes[o + 3]);
+				return (self.byteData[o], self.byteData[o + 1], self.byteData[o + 2], self.byteData[o + 3]);
 			case PixelFormat.BGRA8:
 				i64 o = idx * 4;
-				return (self.bytes[o + 2], self.bytes[o + 1], self.bytes[o], self.bytes[o + 3]);
+				return (self.byteData[o + 2], self.byteData[o + 1], self.byteData[o], self.byteData[o + 3]);
 			case PixelFormat.RGB8:
 				i64 o = idx * 3;
-				return (self.bytes[o], self.bytes[o + 1], self.bytes[o + 2], 255);
+				return (self.byteData[o], self.byteData[o + 1], self.byteData[o + 2], 255);
 			case PixelFormat.Gray8:
-				u8 g = self.bytes[idx];
+				u8 g = self.byteData[idx];
 				return (g, g, g, 255);
 			default:
 				f32x4 p = self.getPixelF32(x, y);
@@ -246,27 +277,27 @@ public class ImageBuffer {
 	/// Writes an 8-bit `(r, g, b, a)` pixel at `(x, y)`.
 	public void setPixelRGBA8(i64 x, i64 y, u8 r, u8 g, u8 b, u8 a = 255) {
 		self.checkCoords(x, y);
-		i64 idx = y * self.width + x;
-		switch (self.format) {
+		i64 idx = y * self.imgWidth + x;
+		switch (self.imgFormat) {
 			case PixelFormat.RGBA8:
 				i64 o = idx * 4;
-				self.bytes[o] = r;
-				self.bytes[o + 1] = g;
-				self.bytes[o + 2] = b;
-				self.bytes[o + 3] = a;
+				self.byteData[o] = r;
+				self.byteData[o + 1] = g;
+				self.byteData[o + 2] = b;
+				self.byteData[o + 3] = a;
 			case PixelFormat.BGRA8:
 				i64 o = idx * 4;
-				self.bytes[o] = b;
-				self.bytes[o + 1] = g;
-				self.bytes[o + 2] = r;
-				self.bytes[o + 3] = a;
+				self.byteData[o] = b;
+				self.byteData[o + 1] = g;
+				self.byteData[o + 2] = r;
+				self.byteData[o + 3] = a;
 			case PixelFormat.RGB8:
 				i64 o = idx * 3;
-				self.bytes[o] = r;
-				self.bytes[o + 1] = g;
-				self.bytes[o + 2] = b;
+				self.byteData[o] = r;
+				self.byteData[o + 1] = g;
+				self.byteData[o + 2] = b;
 			case PixelFormat.Gray8:
-				self.bytes[idx] = r;
+				self.byteData[idx] = r;
 			default:
 				f32 inv = 1.0 / 255.0;
 				self.setPixelF32(x, y, f32x4(f32(r) * inv, f32(g) * inv, f32(b) * inv, f32(a) * inv));
@@ -275,13 +306,13 @@ public class ImageBuffer {
 
 	/// Converts this image into an `RGBA32F` working buffer preserving its `colorSpace`.
 	public ImageBuffer toRGBA32F() {
-		ImageBuffer dst = ImageBuffer.allocate(self.width, self.height, PixelFormat.RGBA32F, self.colorSpace);
-		if (self.format == PixelFormat.RGBA32F) {
-			dst.floats.copyFrom(self.floats);
+		ImageBuffer dst = ImageBuffer.allocate(self.imgWidth, self.imgHeight, PixelFormat.RGBA32F, self.imgColorSpace);
+		if (self.imgFormat == PixelFormat.RGBA32F) {
+			dst.floatData.copyFrom(self.floatData);
 			return dst;
 		}
-		for (i64 y = 0; y < self.height; y += 1) {
-			for (i64 x = 0; x < self.width; x += 1) {
+		for (i64 y = 0; y < self.imgHeight; y += 1) {
+			for (i64 x = 0; x < self.imgWidth; x += 1) {
 				dst.setPixelF32(x, y, self.getPixelF32(x, y));
 			}
 		}
@@ -290,13 +321,13 @@ public class ImageBuffer {
 
 	/// Converts this image into an `RGBA8` buffer preserving its `colorSpace`.
 	public ImageBuffer toRGBA8() {
-		ImageBuffer dst = ImageBuffer.allocate(self.width, self.height, PixelFormat.RGBA8, self.colorSpace);
-		if (self.format == PixelFormat.RGBA8) {
-			dst.bytes.copyFrom(self.bytes);
+		ImageBuffer dst = ImageBuffer.allocate(self.imgWidth, self.imgHeight, PixelFormat.RGBA8, self.imgColorSpace);
+		if (self.imgFormat == PixelFormat.RGBA8) {
+			dst.byteData.copyFrom(self.byteData);
 			return dst;
 		}
-		for (i64 y = 0; y < self.height; y += 1) {
-			for (i64 x = 0; x < self.width; x += 1) {
+		for (i64 y = 0; y < self.imgHeight; y += 1) {
+			for (i64 x = 0; x < self.imgWidth; x += 1) {
 				dst.setPixelF32(x, y, self.getPixelF32(x, y));
 			}
 		}
@@ -305,28 +336,28 @@ public class ImageBuffer {
 
 	/// Crops rectangle `(x, y, w, h)` losslessly via raw row-slice byte copies.
 	public ImageBuffer crop(i64 x, i64 y, i64 w, i64 h) {
-		if (x < 0 || y < 0 || w <= 0 || h <= 0 || x > self.width - w || y > self.height - h) {
+		if (x < 0 || y < 0 || w <= 0 || h <= 0 || x > self.imgWidth - w || y > self.imgHeight - h) {
 			throw InvalidArgumentError("crop rectangle out of image bounds");
 		}
-		ImageBuffer out = ImageBuffer.allocate(w, h, self.format, self.colorSpace);
-		i64 bpp = pixelFormatBytesPerPixel(self.format);
-		i64 srcStride = self.width * bpp;
+		ImageBuffer out = ImageBuffer.allocate(w, h, self.imgFormat, self.imgColorSpace);
+		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
+		i64 srcStride = self.imgWidth * bpp;
 		i64 dstStride = w * bpp;
 		for (i64 row = 0; row < h; row += 1) {
-			out.bytes.copyRange(row * dstStride, self.bytes, (y + row) * srcStride + x * bpp, dstStride);
+			out.byteData.copyRange(row * dstStride, self.byteData, (y + row) * srcStride + x * bpp, dstStride);
 		}
 		return out;
 	}
 
 	/// Returns a horizontally mirrored copy via lossless raw pixel byte copies.
 	public ImageBuffer flipHorizontal() {
-		ImageBuffer out = ImageBuffer.allocate(self.width, self.height, self.format, self.colorSpace);
-		i64 bpp = pixelFormatBytesPerPixel(self.format);
-		i64 stride = self.width * bpp;
-		for (i64 y = 0; y < self.height; y += 1) {
+		ImageBuffer out = ImageBuffer.allocate(self.imgWidth, self.imgHeight, self.imgFormat, self.imgColorSpace);
+		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
+		i64 stride = self.imgWidth * bpp;
+		for (i64 y = 0; y < self.imgHeight; y += 1) {
 			i64 rowBase = y * stride;
-			for (i64 x = 0; x < self.width; x += 1) {
-				out.bytes.copyRange(rowBase + (self.width - 1 - x) * bpp, self.bytes, rowBase + x * bpp, bpp);
+			for (i64 x = 0; x < self.imgWidth; x += 1) {
+				out.byteData.copyRange(rowBase + (self.imgWidth - 1 - x) * bpp, self.byteData, rowBase + x * bpp, bpp);
 			}
 		}
 		return out;
@@ -334,25 +365,25 @@ public class ImageBuffer {
 
 	/// Returns a vertically mirrored copy via lossless raw row-slice byte copies.
 	public ImageBuffer flipVertical() {
-		ImageBuffer out = ImageBuffer.allocate(self.width, self.height, self.format, self.colorSpace);
+		ImageBuffer out = ImageBuffer.allocate(self.imgWidth, self.imgHeight, self.imgFormat, self.imgColorSpace);
 		i64 stride = self.strideBytes;
-		for (i64 y = 0; y < self.height; y += 1) {
-			out.bytes.copyRange((self.height - 1 - y) * stride, self.bytes, y * stride, stride);
+		for (i64 y = 0; y < self.imgHeight; y += 1) {
+			out.byteData.copyRange((self.imgHeight - 1 - y) * stride, self.byteData, y * stride, stride);
 		}
 		return out;
 	}
 
 	/// Returns a copy rotated 90 degrees clockwise via lossless raw pixel byte copies.
 	public ImageBuffer rotate90CW() {
-		ImageBuffer out = ImageBuffer.allocate(self.height, self.width, self.format, self.colorSpace);
-		i64 bpp = pixelFormatBytesPerPixel(self.format);
-		i64 srcStride = self.width * bpp;
-		i64 dstStride = self.height * bpp;
-		for (i64 y = 0; y < self.height; y += 1) {
-			i64 dstXOff = (self.height - 1 - y) * bpp;
+		ImageBuffer out = ImageBuffer.allocate(self.imgHeight, self.imgWidth, self.imgFormat, self.imgColorSpace);
+		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
+		i64 srcStride = self.imgWidth * bpp;
+		i64 dstStride = self.imgHeight * bpp;
+		for (i64 y = 0; y < self.imgHeight; y += 1) {
+			i64 dstXOff = (self.imgHeight - 1 - y) * bpp;
 			i64 srcRow = y * srcStride;
-			for (i64 x = 0; x < self.width; x += 1) {
-				out.bytes.copyRange(x * dstStride + dstXOff, self.bytes, srcRow + x * bpp, bpp);
+			for (i64 x = 0; x < self.imgWidth; x += 1) {
+				out.byteData.copyRange(x * dstStride + dstXOff, self.byteData, srcRow + x * bpp, bpp);
 			}
 		}
 		return out;
@@ -360,14 +391,14 @@ public class ImageBuffer {
 
 	/// Returns a copy rotated 180 degrees via lossless raw pixel byte copies.
 	public ImageBuffer rotate180() {
-		ImageBuffer out = ImageBuffer.allocate(self.width, self.height, self.format, self.colorSpace);
-		i64 bpp = pixelFormatBytesPerPixel(self.format);
-		i64 stride = self.width * bpp;
-		for (i64 y = 0; y < self.height; y += 1) {
+		ImageBuffer out = ImageBuffer.allocate(self.imgWidth, self.imgHeight, self.imgFormat, self.imgColorSpace);
+		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
+		i64 stride = self.imgWidth * bpp;
+		for (i64 y = 0; y < self.imgHeight; y += 1) {
 			i64 srcRow = y * stride;
-			i64 dstRow = (self.height - 1 - y) * stride;
-			for (i64 x = 0; x < self.width; x += 1) {
-				out.bytes.copyRange(dstRow + (self.width - 1 - x) * bpp, self.bytes, srcRow + x * bpp, bpp);
+			i64 dstRow = (self.imgHeight - 1 - y) * stride;
+			for (i64 x = 0; x < self.imgWidth; x += 1) {
+				out.byteData.copyRange(dstRow + (self.imgWidth - 1 - x) * bpp, self.byteData, srcRow + x * bpp, bpp);
 			}
 		}
 		return out;
@@ -375,15 +406,15 @@ public class ImageBuffer {
 
 	/// Returns a copy rotated 270 degrees clockwise (90 degrees counter-clockwise) via lossless raw pixel byte copies.
 	public ImageBuffer rotate270CW() {
-		ImageBuffer out = ImageBuffer.allocate(self.height, self.width, self.format, self.colorSpace);
-		i64 bpp = pixelFormatBytesPerPixel(self.format);
-		i64 srcStride = self.width * bpp;
-		i64 dstStride = self.height * bpp;
-		for (i64 y = 0; y < self.height; y += 1) {
+		ImageBuffer out = ImageBuffer.allocate(self.imgHeight, self.imgWidth, self.imgFormat, self.imgColorSpace);
+		i64 bpp = pixelFormatBytesPerPixel(self.imgFormat);
+		i64 srcStride = self.imgWidth * bpp;
+		i64 dstStride = self.imgHeight * bpp;
+		for (i64 y = 0; y < self.imgHeight; y += 1) {
 			i64 dstXOff = y * bpp;
 			i64 srcRow = y * srcStride;
-			for (i64 x = 0; x < self.width; x += 1) {
-				out.bytes.copyRange((self.width - 1 - x) * dstStride + dstXOff, self.bytes, srcRow + x * bpp, bpp);
+			for (i64 x = 0; x < self.imgWidth; x += 1) {
+				out.byteData.copyRange((self.imgWidth - 1 - x) * dstStride + dstXOff, self.byteData, srcRow + x * bpp, bpp);
 			}
 		}
 		return out;
@@ -391,18 +422,18 @@ public class ImageBuffer {
 
 	/// Bilinearly resamples this image to `(newW, newH)`.
 	public ImageBuffer resizeBilinear(i64 newW, i64 newH) {
-		ImageBuffer out = ImageBuffer.allocate(newW, newH, self.format, self.colorSpace);
-		f64 sx = f64(self.width) / f64(newW);
-		f64 sy = f64(self.height) / f64(newH);
+		ImageBuffer out = ImageBuffer.allocate(newW, newH, self.imgFormat, self.imgColorSpace);
+		f64 sx = f64(self.imgWidth) / f64(newW);
+		f64 sy = f64(self.imgHeight) / f64(newH);
 		for (i64 y = 0; y < newH; y += 1) {
 			f64 fy = (f64(y) + 0.5) * sy - 0.5;
-			i64 y0 = Math.clamp(i64(Math.floor(fy)), 0, self.height - 1);
-			i64 y1 = Math.clamp(y0 + 1, 0, self.height - 1);
+			i64 y0 = Math.clamp(i64(Math.floor(fy)), 0, self.imgHeight - 1);
+			i64 y1 = Math.clamp(y0 + 1, 0, self.imgHeight - 1);
 			f32 ty = f32(Math.clamp(fy - f64(y0), 0.0, 1.0));
 			for (i64 x = 0; x < newW; x += 1) {
 				f64 fx = (f64(x) + 0.5) * sx - 0.5;
-				i64 x0 = Math.clamp(i64(Math.floor(fx)), 0, self.width - 1);
-				i64 x1 = Math.clamp(x0 + 1, 0, self.width - 1);
+				i64 x0 = Math.clamp(i64(Math.floor(fx)), 0, self.imgWidth - 1);
+				i64 x1 = Math.clamp(x0 + 1, 0, self.imgWidth - 1);
 				f32 tx = f32(Math.clamp(fx - f64(x0), 0.0, 1.0));
 				f32x4 c00 = self.getPixelF32(x0, y0);
 				f32x4 c10 = self.getPixelF32(x1, y0);
@@ -431,16 +462,16 @@ public class ImageBuffer {
 
 	/// Separable two-pass Lanczos-3 resampling to `(newW, newH)`.
 	public ImageBuffer resizeLanczos3(i64 newW, i64 newH) {
-		ImageBuffer srcF = self.format == PixelFormat.RGBA32F ? self : self.toRGBA32F();
-		ImageBuffer horiz = ImageBuffer.allocateRGBA32F(newW, self.height, self.colorSpace);
-		f64 scaleX = f64(self.width) / f64(newW);
+		ImageBuffer srcF = self.imgFormat == PixelFormat.RGBA32F ? self : self.toRGBA32F();
+		ImageBuffer horiz = ImageBuffer.allocateRGBA32F(newW, self.imgHeight, self.imgColorSpace);
+		f64 scaleX = f64(self.imgWidth) / f64(newW);
 		f64 filterScaleX = scaleX > 1.0 ? scaleX : 1.0;
 		f64 radiusX = 3.0 * filterScaleX;
-		for (i64 y = 0; y < self.height; y += 1) {
+		for (i64 y = 0; y < self.imgHeight; y += 1) {
 			for (i64 x = 0; x < newW; x += 1) {
 				f64 center = (f64(x) + 0.5) * scaleX - 0.5;
 				i64 lo = Math.max(0, i64(Math.floor(center - radiusX)));
-				i64 hi = Math.min(self.width - 1, i64(Math.ceil(center + radiusX)));
+				i64 hi = Math.min(self.imgWidth - 1, i64(Math.ceil(center + radiusX)));
 				f32x4 acc = f32x4(0.0);
 				f64 wSum = 0.0;
 				for (i64 ix = lo; ix <= hi; ix += 1) {
@@ -454,14 +485,14 @@ public class ImageBuffer {
 				horiz.setPixelF32(x, y, acc);
 			}
 		}
-		ImageBuffer out = ImageBuffer.allocate(newW, newH, self.format, self.colorSpace);
-		f64 scaleY = f64(self.height) / f64(newH);
+		ImageBuffer out = ImageBuffer.allocate(newW, newH, self.imgFormat, self.imgColorSpace);
+		f64 scaleY = f64(self.imgHeight) / f64(newH);
 		f64 filterScaleY = scaleY > 1.0 ? scaleY : 1.0;
 		f64 radiusY = 3.0 * filterScaleY;
 		for (i64 y = 0; y < newH; y += 1) {
 			f64 center = (f64(y) + 0.5) * scaleY - 0.5;
 			i64 lo = Math.max(0, i64(Math.floor(center - radiusY)));
-			i64 hi = Math.min(self.height - 1, i64(Math.ceil(center + radiusY)));
+			i64 hi = Math.min(self.imgHeight - 1, i64(Math.ceil(center + radiusY)));
 			for (i64 x = 0; x < newW; x += 1) {
 				f32x4 acc = f32x4(0.0);
 				f64 wSum = 0.0;

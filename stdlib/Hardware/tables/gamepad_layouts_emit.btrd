@@ -1,6 +1,6 @@
 //! Render template generating `Library.Hardware.GamepadTables`.
 
-@render("file", body = "//! Generated 6-backend gamepad button and axis mapping tables. Do not edit.\n\n/// Canonical standard gamepad button.\npublic enum GamepadButton : u8 {{ {@button_variants} }}\n\n/// Canonical standard gamepad analog axis.\npublic enum GamepadAxis : u8 {{ {@axis_variants} }}\n\n/// Supported OS input backends covered by complete-join mapping tables.\npublic enum GamepadBackend : u8 {{ Evdev = 0, AppleGC = 1, XInput = 2, RawInput = 3, Android = 4, WebGamepad = 5 }}\n\n/// Number of canonical gamepad buttons.\n@inline @realtime @range(min = 0) public i64 gamepadButtonCount() {{\n\treturn {@button_total};\n}}\n\n/// Number of canonical gamepad axes.\n@inline @realtime @range(min = 0) public i64 gamepadAxisCount() {{\n\treturn {@axis_total};\n}}\n\n/// Number of OS input backends with complete mappings.\n@inline @realtime @range(min = 0) public i64 gamepadBackendCount() {{\n\treturn 6;\n}}\n\n/// Bitmask bit for `btn`.\n@inline @realtime public u32 gamepadButtonBit(GamepadButton btn) {{\n\tswitch (btn) {{\n{@button_bits}\n\t}}\n}}\n\n/// Canonical display name for `btn`.\n@noThrow public string gamepadButtonName(GamepadButton btn) {{\n\tswitch (btn) {{\n{@button_names}\n\t}}\n}}\n\n/// Converts bit index `0..14` back to `GamepadButton`, or `null` if out of range.\n@inline @realtime public GamepadButton? gamepadButtonFromBit(i32 bit) {{\n\tswitch (bit) {{\n{@button_from_bit}\n\t\tdefault: return null;\n\t}}\n}}\n\n/// Zero-based index for `axis`.\n@inline @realtime @range(min = 0) public i32 gamepadAxisIndex(GamepadAxis axis) {{\n\tswitch (axis) {{\n{@axis_ids}\n\t}}\n}}\n\n/// Whether `axis` is a unipolar `[0, 1]` trigger.\n@inline @realtime public bool gamepadAxisIsTrigger(GamepadAxis axis) {{\n\tswitch (axis) {{\n{@axis_triggers}\n\t}}\n}}\n\n/// Canonical display name for `axis`.\n@noThrow public string gamepadAxisName(GamepadAxis axis) {{\n\tswitch (axis) {{\n{@axis_names}\n\t}}\n}}\n\n/// Numeric button code for `backend`, or `null` for string-keyed `GamepadBackend.AppleGC`.\n@realtime public i32? gamepadButtonCodeForBackend(GamepadBackend backend, GamepadButton btn) {{\n\tswitch (backend) {{\n\t\tcase GamepadBackend.Evdev:\n\t\t\tswitch (btn) {{\n{@evdev_btn_to_code}\n\t\t\t}}\n\t\tcase GamepadBackend.AppleGC:\n\t\t\treturn null;\n\t\tcase GamepadBackend.XInput:\n\t\t\tswitch (btn) {{\n{@xinput_btn_to_code}\n\t\t\t}}\n\t\tcase GamepadBackend.RawInput:\n\t\t\tswitch (btn) {{\n{@rawinput_btn_to_code}\n\t\t\t}}\n\t\tcase GamepadBackend.Android:\n\t\t\tswitch (btn) {{\n{@android_btn_to_code}\n\t\t\t}}\n\t\tcase GamepadBackend.WebGamepad:\n\t\t\tswitch (btn) {{\n{@web_btn_to_code}\n\t\t\t}}\n\t}}\n}}\n\n/// Apple GameController element key for `btn`.\n@noThrow public string gamepadButtonKeyForAppleGC(GamepadButton btn) {{\n\tswitch (btn) {{\n{@apple_btn_to_key}\n\t}}\n}}\n\n/// Reverse lookup from backend numeric button code to `GamepadButton`, or `null`.\n@realtime public GamepadButton? gamepadButtonFromBackendCode(GamepadBackend backend, i32 code) {{\n\tswitch (backend) {{\n\t\tcase GamepadBackend.Evdev:\n\t\t\tswitch (code) {{\n{@evdev_code_to_btn}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.AppleGC:\n\t\t\treturn null;\n\t\tcase GamepadBackend.XInput:\n\t\t\tswitch (code) {{\n{@xinput_code_to_btn}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.RawInput:\n\t\t\tswitch (code) {{\n{@rawinput_code_to_btn}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.Android:\n\t\t\tswitch (code) {{\n{@android_code_to_btn}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.WebGamepad:\n\t\t\tswitch (code) {{\n{@web_code_to_btn}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t}}\n}}\n\n/// Reverse lookup from Apple GameController element key to `GamepadButton`.\n@noThrow public GamepadButton? gamepadButtonFromAppleGCKey(string key) {{\n{@apple_key_to_btn}\n\treturn null;\n}}\n\n/// Numeric axis code for `backend`, or `null` for string-keyed `GamepadBackend.AppleGC`.\n@realtime public i32? gamepadAxisCodeForBackend(GamepadBackend backend, GamepadAxis axis) {{\n\tswitch (backend) {{\n\t\tcase GamepadBackend.Evdev:\n\t\t\tswitch (axis) {{\n{@evdev_axis_to_code}\n\t\t\t}}\n\t\tcase GamepadBackend.AppleGC:\n\t\t\treturn null;\n\t\tcase GamepadBackend.XInput:\n\t\t\tswitch (axis) {{\n{@xinput_axis_to_code}\n\t\t\t}}\n\t\tcase GamepadBackend.RawInput:\n\t\t\tswitch (axis) {{\n{@rawinput_axis_to_code}\n\t\t\t}}\n\t\tcase GamepadBackend.Android:\n\t\t\tswitch (axis) {{\n{@android_axis_to_code}\n\t\t\t}}\n\t\tcase GamepadBackend.WebGamepad:\n\t\t\tswitch (axis) {{\n{@web_axis_to_code}\n\t\t\t}}\n\t}}\n}}\n\n/// Apple GameController element key for `axis`.\n@noThrow public string gamepadAxisKeyForAppleGC(GamepadAxis axis) {{\n\tswitch (axis) {{\n{@apple_axis_to_key}\n\t}}\n}}\n\n/// Reverse lookup from backend numeric axis code to `GamepadAxis`, or `null`.\n@realtime public GamepadAxis? gamepadAxisFromBackendCode(GamepadBackend backend, i32 code) {{\n\tswitch (backend) {{\n\t\tcase GamepadBackend.Evdev:\n\t\t\tswitch (code) {{\n{@evdev_code_to_axis}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.AppleGC:\n\t\t\treturn null;\n\t\tcase GamepadBackend.XInput:\n\t\t\tswitch (code) {{\n{@xinput_code_to_axis}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.RawInput:\n\t\t\tswitch (code) {{\n{@rawinput_code_to_axis}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.Android:\n\t\t\tswitch (code) {{\n{@android_code_to_axis}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.WebGamepad:\n\t\t\tswitch (code) {{\n{@web_code_to_axis}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t}}\n}}\n\n/// Reverse lookup from Apple GameController element key to `GamepadAxis`.\n@noThrow public GamepadAxis? gamepadAxisFromAppleGCKey(string key) {{\n{@apple_key_to_axis}\n\treturn null;\n}}\n")
+@render("file", body = "//! Generated 6-backend gamepad button, axis, and controller catalog tables. Do not edit.\n\n/// Canonical standard gamepad button.\npublic enum GamepadButton : u8 {{ {@button_variants} }}\n\n/// Canonical standard gamepad analog axis.\npublic enum GamepadAxis : u8 {{ {@axis_variants} }}\n\n/// Supported OS input backends covered by complete-join mapping tables.\npublic enum GamepadBackend : u8 {{ Evdev = 0, AppleGC = 1, XInput = 2, RawInput = 3, Android = 4, WebGamepad = 5 }}\n\n/// Uniform backend-native button or axis identifier (numeric code or named element key).\npublic enum GamepadBackendKey {{ Code(i32 code), Name(string name) }}\n\n/// Known game controller hardware model.\npublic enum KnownControllerKind : u8 {{ {@ctrl_variants} }}\n\n/// Number of canonical gamepad buttons.\n@inline @realtime @range(min = 0) public i64 gamepadButtonCount() {{\n\treturn {@button_total};\n}}\n\n/// Number of canonical gamepad axes.\n@inline @realtime @range(min = 0) public i64 gamepadAxisCount() {{\n\treturn {@axis_total};\n}}\n\n/// Number of OS input backends with complete mappings.\n@inline @realtime @range(min = 0) public i64 gamepadBackendCount() {{\n\treturn 6;\n}}\n\n/// Bitmask bit for `btn`.\n@inline @realtime public u32 gamepadButtonBit(GamepadButton btn) {{\n\tswitch (btn) {{\n{@button_bits}\n\t}}\n}}\n\n/// Canonical display name for `btn`.\n@noThrow public string gamepadButtonName(GamepadButton btn) {{\n\tswitch (btn) {{\n{@button_names}\n\t}}\n}}\n\n/// Converts bit index `0..14` back to `GamepadButton`, or `null` if out of range.\n@inline @realtime public GamepadButton? gamepadButtonFromBit(i32 bit) {{\n\tswitch (bit) {{\n{@button_from_bit}\n\t\tdefault: return null;\n\t}}\n}}\n\n/// Zero-based index for `axis`.\n@inline @realtime @range(min = 0) public i32 gamepadAxisIndex(GamepadAxis axis) {{\n\tswitch (axis) {{\n{@axis_ids}\n\t}}\n}}\n\n/// Whether `axis` is a unipolar `[0, 1]` trigger.\n@inline @realtime public bool gamepadAxisIsTrigger(GamepadAxis axis) {{\n\tswitch (axis) {{\n{@axis_triggers}\n\t}}\n}}\n\n/// Canonical display name for `axis`.\n@noThrow public string gamepadAxisName(GamepadAxis axis) {{\n\tswitch (axis) {{\n{@axis_names}\n\t}}\n}}\n\n/// Backend-native button key (`Code` or `Name`) for `btn` on `backend`.\n@noThrow public GamepadBackendKey gamepadButtonKeyForBackend(GamepadBackend backend, GamepadButton btn) {{\n\tswitch (backend) {{\n\t\tcase GamepadBackend.Evdev:\n\t\t\tswitch (btn) {{\n{@evdev_btn_to_key}\n\t\t\t}}\n\t\tcase GamepadBackend.AppleGC:\n\t\t\tswitch (btn) {{\n{@apple_btn_to_key}\n\t\t\t}}\n\t\tcase GamepadBackend.XInput:\n\t\t\tswitch (btn) {{\n{@xinput_btn_to_key}\n\t\t\t}}\n\t\tcase GamepadBackend.RawInput:\n\t\t\tswitch (btn) {{\n{@rawinput_btn_to_key}\n\t\t\t}}\n\t\tcase GamepadBackend.Android:\n\t\t\tswitch (btn) {{\n{@android_btn_to_key}\n\t\t\t}}\n\t\tcase GamepadBackend.WebGamepad:\n\t\t\tswitch (btn) {{\n{@web_btn_to_key}\n\t\t\t}}\n\t}}\n}}\n\n/// Reverse lookup from a backend-native button `key` on `backend` to `GamepadButton`, or `null`.\n@noThrow public GamepadButton? gamepadButtonFromBackendKey(GamepadBackend backend, GamepadBackendKey key) {{\n\tswitch (backend) {{\n\t\tcase GamepadBackend.Evdev:\n\t\t\tswitch (key) {{\n\t\t\t\tcase GamepadBackendKey.Code(code):\n\t\t\t\t\tswitch (code) {{\n{@evdev_code_to_btn}\n\t\t\t\t\t\tdefault: return null;\n\t\t\t\t\t}}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.AppleGC:\n\t\t\tswitch (key) {{\n\t\t\t\tcase GamepadBackendKey.Name(name):\n{@apple_key_to_btn}\n\t\t\t\t\treturn null;\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.XInput:\n\t\t\tswitch (key) {{\n\t\t\t\tcase GamepadBackendKey.Code(code):\n\t\t\t\t\tswitch (code) {{\n{@xinput_code_to_btn}\n\t\t\t\t\t\tdefault: return null;\n\t\t\t\t\t}}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.RawInput:\n\t\t\tswitch (key) {{\n\t\t\t\tcase GamepadBackendKey.Code(code):\n\t\t\t\t\tswitch (code) {{\n{@rawinput_code_to_btn}\n\t\t\t\t\t\tdefault: return null;\n\t\t\t\t\t}}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.Android:\n\t\t\tswitch (key) {{\n\t\t\t\tcase GamepadBackendKey.Code(code):\n\t\t\t\t\tswitch (code) {{\n{@android_code_to_btn}\n\t\t\t\t\t\tdefault: return null;\n\t\t\t\t\t}}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.WebGamepad:\n\t\t\tswitch (key) {{\n\t\t\t\tcase GamepadBackendKey.Code(code):\n\t\t\t\t\tswitch (code) {{\n{@web_code_to_btn}\n\t\t\t\t\t\tdefault: return null;\n\t\t\t\t\t}}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t}}\n}}\n\n/// Backend-native axis key (`Code` or `Name`) for `axis` on `backend`.\n@noThrow public GamepadBackendKey gamepadAxisKeyForBackend(GamepadBackend backend, GamepadAxis axis) {{\n\tswitch (backend) {{\n\t\tcase GamepadBackend.Evdev:\n\t\t\tswitch (axis) {{\n{@evdev_axis_to_key}\n\t\t\t}}\n\t\tcase GamepadBackend.AppleGC:\n\t\t\tswitch (axis) {{\n{@apple_axis_to_key}\n\t\t\t}}\n\t\tcase GamepadBackend.XInput:\n\t\t\tswitch (axis) {{\n{@xinput_axis_to_key}\n\t\t\t}}\n\t\tcase GamepadBackend.RawInput:\n\t\t\tswitch (axis) {{\n{@rawinput_axis_to_key}\n\t\t\t}}\n\t\tcase GamepadBackend.Android:\n\t\t\tswitch (axis) {{\n{@android_axis_to_key}\n\t\t\t}}\n\t\tcase GamepadBackend.WebGamepad:\n\t\t\tswitch (axis) {{\n{@web_axis_to_key}\n\t\t\t}}\n\t}}\n}}\n\n/// Reverse lookup from a backend-native axis `key` on `backend` to `GamepadAxis`, or `null`.\n@noThrow public GamepadAxis? gamepadAxisFromBackendKey(GamepadBackend backend, GamepadBackendKey key) {{\n\tswitch (backend) {{\n\t\tcase GamepadBackend.Evdev:\n\t\t\tswitch (key) {{\n\t\t\t\tcase GamepadBackendKey.Code(code):\n\t\t\t\t\tswitch (code) {{\n{@evdev_code_to_axis}\n\t\t\t\t\t\tdefault: return null;\n\t\t\t\t\t}}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.AppleGC:\n\t\t\tswitch (key) {{\n\t\t\t\tcase GamepadBackendKey.Name(name):\n{@apple_key_to_axis}\n\t\t\t\t\treturn null;\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.XInput:\n\t\t\tswitch (key) {{\n\t\t\t\tcase GamepadBackendKey.Code(code):\n\t\t\t\t\tswitch (code) {{\n{@xinput_code_to_axis}\n\t\t\t\t\t\tdefault: return null;\n\t\t\t\t\t}}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.RawInput:\n\t\t\tswitch (key) {{\n\t\t\t\tcase GamepadBackendKey.Code(code):\n\t\t\t\t\tswitch (code) {{\n{@rawinput_code_to_axis}\n\t\t\t\t\t\tdefault: return null;\n\t\t\t\t\t}}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.Android:\n\t\t\tswitch (key) {{\n\t\t\t\tcase GamepadBackendKey.Code(code):\n\t\t\t\t\tswitch (code) {{\n{@android_code_to_axis}\n\t\t\t\t\t\tdefault: return null;\n\t\t\t\t\t}}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t\tcase GamepadBackend.WebGamepad:\n\t\t\tswitch (key) {{\n\t\t\t\tcase GamepadBackendKey.Code(code):\n\t\t\t\t\tswitch (code) {{\n{@web_code_to_axis}\n\t\t\t\t\t\tdefault: return null;\n\t\t\t\t\t}}\n\t\t\t\tdefault: return null;\n\t\t\t}}\n\t}}\n}}\n\n/// Identifies a known controller from USB/BT vendor and product IDs, or `null`.\n@inline @realtime public KnownControllerKind? identifyController(u16 vendorId, u16 productId) {{\n{@ctrl_identify}\n\treturn null;\n}}\n\n/// USB/BT vendor ID for `kind`.\n@inline @realtime public u16 controllerVendorId(KnownControllerKind kind) {{\n\tswitch (kind) {{\n{@ctrl_vid}\n\t}}\n}}\n\n/// USB/BT product ID for `kind`.\n@inline @realtime public u16 controllerProductId(KnownControllerKind kind) {{\n\tswitch (kind) {{\n{@ctrl_pid}\n\t}}\n}}\n\n/// Human-readable controller name for `kind`.\n@noThrow public string controllerDisplayName(KnownControllerKind kind) {{\n\tswitch (kind) {{\n{@ctrl_name}\n\t}}\n}}\n\n/// Layout family (`sony`, `xbox`, `nintendo`) for `kind`.\n@noThrow public string controllerLayoutFamily(KnownControllerKind kind) {{\n\tswitch (kind) {{\n{@ctrl_layout}\n\t}}\n}}\n")
 render file;
 
 @render("button_variants", each = "gamepad_button", sort = "bit", sep = ", ", body = "{name} = {bit:num}")
@@ -8,6 +8,9 @@ render button_variants;
 
 @render("axis_variants", each = "gamepad_axis", sort = "id", sep = ", ", body = "{name} = {id:num}")
 render axis_variants;
+
+@render("ctrl_variants", each = "known_controller", sort = "id", sep = ", ", body = "{name} = {id:num}")
+render ctrl_variants;
 
 @render("button_total", each = "gamepad_button", sep = " + ", empty = "0", body = "1")
 render button_total;
@@ -39,98 +42,118 @@ render axis_triggers;
 	body = "\t\tcase GamepadAxis.{name}: return \"{label:escape}\";")
 render axis_names;
 
-@render("evdev_btn_to_code", each = "gamepad_button", sort = "bit", sep = "\n",
-	body = "\t\t\t\tcase GamepadButton.{name}: return {evdev_button.code:num};")
-render evdev_btn_to_code;
-
-@render("xinput_btn_to_code", each = "gamepad_button", sort = "bit", sep = "\n",
-	body = "\t\t\t\tcase GamepadButton.{name}: return {xinput_button.code:num};")
-render xinput_btn_to_code;
-
-@render("rawinput_btn_to_code", each = "gamepad_button", sort = "bit", sep = "\n",
-	body = "\t\t\t\tcase GamepadButton.{name}: return {rawinput_button.code:num};")
-render rawinput_btn_to_code;
-
-@render("android_btn_to_code", each = "gamepad_button", sort = "bit", sep = "\n",
-	body = "\t\t\t\tcase GamepadButton.{name}: return {android_button.code:num};")
-render android_btn_to_code;
-
-@render("web_btn_to_code", each = "gamepad_button", sort = "bit", sep = "\n",
-	body = "\t\t\t\tcase GamepadButton.{name}: return {web_gamepad_button.code:num};")
-render web_btn_to_code;
+@render("evdev_btn_to_key", each = "gamepad_button", sort = "bit", sep = "\n",
+	body = "\t\t\t\tcase GamepadButton.{name}: return GamepadBackendKey.Code({evdev_button.code:num});")
+render evdev_btn_to_key;
 
 @render("apple_btn_to_key", each = "gamepad_button", sort = "bit", sep = "\n",
-	body = "\t\tcase GamepadButton.{name}: return \"{apple_gc_button.key:escape}\";")
+	body = "\t\t\t\tcase GamepadButton.{name}: return GamepadBackendKey.Name(\"{apple_gc_button.key:escape}\");")
 render apple_btn_to_key;
 
+@render("xinput_btn_to_key", each = "gamepad_button", sort = "bit", sep = "\n",
+	body = "\t\t\t\tcase GamepadButton.{name}: return GamepadBackendKey.Code({xinput_button.code:num});")
+render xinput_btn_to_key;
+
+@render("rawinput_btn_to_key", each = "gamepad_button", sort = "bit", sep = "\n",
+	body = "\t\t\t\tcase GamepadButton.{name}: return GamepadBackendKey.Code({rawinput_button.code:num});")
+render rawinput_btn_to_key;
+
+@render("android_btn_to_key", each = "gamepad_button", sort = "bit", sep = "\n",
+	body = "\t\t\t\tcase GamepadButton.{name}: return GamepadBackendKey.Code({android_button.code:num});")
+render android_btn_to_key;
+
+@render("web_btn_to_key", each = "gamepad_button", sort = "bit", sep = "\n",
+	body = "\t\t\t\tcase GamepadButton.{name}: return GamepadBackendKey.Code({web_gamepad_button.code:num});")
+render web_btn_to_key;
+
 @render("evdev_code_to_btn", each = "evdev_button", sort = "code", sep = "\n",
-	body = "\t\t\t\tcase {code:num}: return GamepadButton.{name};")
+	body = "\t\t\t\t\t\tcase {code:num}: return GamepadButton.{name};")
 render evdev_code_to_btn;
 
 @render("xinput_code_to_btn", each = "xinput_button", sort = "code", sep = "\n",
-	body = "\t\t\t\tcase {code:num}: return GamepadButton.{name};")
+	body = "\t\t\t\t\t\tcase {code:num}: return GamepadButton.{name};")
 render xinput_code_to_btn;
 
 @render("rawinput_code_to_btn", each = "rawinput_button", sort = "code", sep = "\n",
-	body = "\t\t\t\tcase {code:num}: return GamepadButton.{name};")
+	body = "\t\t\t\t\t\tcase {code:num}: return GamepadButton.{name};")
 render rawinput_code_to_btn;
 
 @render("android_code_to_btn", each = "android_button", sort = "code", sep = "\n",
-	body = "\t\t\t\tcase {code:num}: return GamepadButton.{name};")
+	body = "\t\t\t\t\t\tcase {code:num}: return GamepadButton.{name};")
 render android_code_to_btn;
 
 @render("web_code_to_btn", each = "web_gamepad_button", sort = "code", sep = "\n",
-	body = "\t\t\t\tcase {code:num}: return GamepadButton.{name};")
+	body = "\t\t\t\t\t\tcase {code:num}: return GamepadButton.{name};")
 render web_code_to_btn;
 
 @render("apple_key_to_btn", each = "apple_gc_button", sort = "key", sep = "\n",
-	body = "\tif (key == \"{key:escape}\") {{\n\t\treturn GamepadButton.{name};\n\t}}")
+	body = "\t\t\t\t\tif (name == \"{key:escape}\") {{ return GamepadButton.{name}; }}")
 render apple_key_to_btn;
 
-@render("evdev_axis_to_code", each = "gamepad_axis", sort = "id", sep = "\n",
-	body = "\t\t\t\tcase GamepadAxis.{name}: return {evdev_axis.code:num};")
-render evdev_axis_to_code;
-
-@render("xinput_axis_to_code", each = "gamepad_axis", sort = "id", sep = "\n",
-	body = "\t\t\t\tcase GamepadAxis.{name}: return {xinput_axis.code:num};")
-render xinput_axis_to_code;
-
-@render("rawinput_axis_to_code", each = "gamepad_axis", sort = "id", sep = "\n",
-	body = "\t\t\t\tcase GamepadAxis.{name}: return {rawinput_axis.code:num};")
-render rawinput_axis_to_code;
-
-@render("android_axis_to_code", each = "gamepad_axis", sort = "id", sep = "\n",
-	body = "\t\t\t\tcase GamepadAxis.{name}: return {android_axis.code:num};")
-render android_axis_to_code;
-
-@render("web_axis_to_code", each = "gamepad_axis", sort = "id", sep = "\n",
-	body = "\t\t\t\tcase GamepadAxis.{name}: return {web_gamepad_axis.code:num};")
-render web_axis_to_code;
+@render("evdev_axis_to_key", each = "gamepad_axis", sort = "id", sep = "\n",
+	body = "\t\t\t\tcase GamepadAxis.{name}: return GamepadBackendKey.Code({evdev_axis.code:num});")
+render evdev_axis_to_key;
 
 @render("apple_axis_to_key", each = "gamepad_axis", sort = "id", sep = "\n",
-	body = "\t\tcase GamepadAxis.{name}: return \"{apple_gc_axis.key:escape}\";")
+	body = "\t\t\t\tcase GamepadAxis.{name}: return GamepadBackendKey.Name(\"{apple_gc_axis.key:escape}\");")
 render apple_axis_to_key;
 
+@render("xinput_axis_to_key", each = "gamepad_axis", sort = "id", sep = "\n",
+	body = "\t\t\t\tcase GamepadAxis.{name}: return GamepadBackendKey.Code({xinput_axis.code:num});")
+render xinput_axis_to_key;
+
+@render("rawinput_axis_to_key", each = "gamepad_axis", sort = "id", sep = "\n",
+	body = "\t\t\t\tcase GamepadAxis.{name}: return GamepadBackendKey.Code({rawinput_axis.code:num});")
+render rawinput_axis_to_key;
+
+@render("android_axis_to_key", each = "gamepad_axis", sort = "id", sep = "\n",
+	body = "\t\t\t\tcase GamepadAxis.{name}: return GamepadBackendKey.Code({android_axis.code:num});")
+render android_axis_to_key;
+
+@render("web_axis_to_key", each = "gamepad_axis", sort = "id", sep = "\n",
+	body = "\t\t\t\tcase GamepadAxis.{name}: return GamepadBackendKey.Code({web_gamepad_axis.code:num});")
+render web_axis_to_key;
+
 @render("evdev_code_to_axis", each = "evdev_axis", sort = "code", sep = "\n",
-	body = "\t\t\t\tcase {code:num}: return GamepadAxis.{name};")
+	body = "\t\t\t\t\t\tcase {code:num}: return GamepadAxis.{name};")
 render evdev_code_to_axis;
 
 @render("xinput_code_to_axis", each = "xinput_axis", sort = "code", sep = "\n",
-	body = "\t\t\t\tcase {code:num}: return GamepadAxis.{name};")
+	body = "\t\t\t\t\t\tcase {code:num}: return GamepadAxis.{name};")
 render xinput_code_to_axis;
 
 @render("rawinput_code_to_axis", each = "rawinput_axis", sort = "code", sep = "\n",
-	body = "\t\t\t\tcase {code:num}: return GamepadAxis.{name};")
+	body = "\t\t\t\t\t\tcase {code:num}: return GamepadAxis.{name};")
 render rawinput_code_to_axis;
 
 @render("android_code_to_axis", each = "android_axis", sort = "code", sep = "\n",
-	body = "\t\t\t\tcase {code:num}: return GamepadAxis.{name};")
+	body = "\t\t\t\t\t\tcase {code:num}: return GamepadAxis.{name};")
 render android_code_to_axis;
 
 @render("web_code_to_axis", each = "web_gamepad_axis", sort = "code", sep = "\n",
-	body = "\t\t\t\tcase {code:num}: return GamepadAxis.{name};")
+	body = "\t\t\t\t\t\tcase {code:num}: return GamepadAxis.{name};")
 render web_code_to_axis;
 
 @render("apple_key_to_axis", each = "apple_gc_axis", sort = "key", sep = "\n",
-	body = "\tif (key == \"{key:escape}\") {{\n\t\treturn GamepadAxis.{name};\n\t}}")
+	body = "\t\t\t\t\tif (name == \"{key:escape}\") {{ return GamepadAxis.{name}; }}")
 render apple_key_to_axis;
+
+@render("ctrl_identify", each = "known_controller", sort = "id", sep = "\n",
+	body = "\tif (vendorId == u16({vid:num}) && productId == u16({pid:num})) {{\n\t\treturn KnownControllerKind.{name};\n\t}}")
+render ctrl_identify;
+
+@render("ctrl_vid", each = "known_controller", sort = "id", sep = "\n",
+	body = "\t\tcase KnownControllerKind.{name}: return u16({vid:num});")
+render ctrl_vid;
+
+@render("ctrl_pid", each = "known_controller", sort = "id", sep = "\n",
+	body = "\t\tcase KnownControllerKind.{name}: return u16({pid:num});")
+render ctrl_pid;
+
+@render("ctrl_name", each = "known_controller", sort = "id", sep = "\n",
+	body = "\t\tcase KnownControllerKind.{name}: return \"{label:escape}\";")
+render ctrl_name;
+
+@render("ctrl_layout", each = "known_controller", sort = "id", sep = "\n",
+	body = "\t\tcase KnownControllerKind.{name}: return \"{layout:escape}\";")
+render ctrl_layout;

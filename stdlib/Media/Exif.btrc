@@ -17,34 +17,65 @@ public enum ExifValue { Ascii(string text), Unsigned(u64 val), Signed(i64 val), 
 
 /// One decoded TIFF/EXIF directory entry.
 public class ExifEntry {
-	public u16 tagId;
-	public string tagName;
-	public u16 fieldType;
-	public u32 count;
-	public ExifValue value;
+	u16 tagCode;
+	ExifTag? knownTag;
+	string tagLabel;
+	ExifFieldType typeVal;
+	u32 countVal;
+	ExifValue valueVal;
 
-	public ExifEntry(u16 tagId, string tagName, u16 fieldType, u32 count, ExifValue value) {
-		self.tagId = tagId;
-		self.tagName = tagName;
-		self.fieldType = fieldType;
-		self.count = count;
-		self.value = value;
+	public ExifEntry(u16 tagId, ExifFieldType fieldType, u32 count, ExifValue value) {
+		self.tagCode = tagId;
+		self.knownTag = exifTagFromCode(tagId);
+		self.tagLabel = exifTagNameFromCode(tagId);
+		self.typeVal = fieldType;
+		self.countVal = count;
+		self.valueVal = value;
 	}
+
+	/// Raw 16-bit TIFF/EXIF tag identifier.
+	@inline @realtime public u16 tagId { get => self.tagCode; }
+
+	/// Typed `ExifTag` enum variant when `tagId` is a standard known tag, or `null` for vendor/unknown tags.
+	@inline @realtime public ExifTag? tag { get => self.knownTag; }
+
+	/// Standard EXIF tag name, or `"Unknown"` for unrecognized codes.
+	@inline @realtime public string tagName { get => self.tagLabel; }
+
+	/// Typed TIFF IFD field type.
+	@inline @realtime public ExifFieldType fieldType { get => self.typeVal; }
+
+	/// Number of field components encoded in the IFD entry.
+	@inline @realtime public u32 count { get => self.countVal; }
+
+	/// Decoded entry payload.
+	@inline @realtime public ExifValue value { get => self.valueVal; }
 }
 
 /// Parsed TIFF/EXIF metadata document containing entries from IFD0, EXIF Sub-IFD, and GPS Sub-IFD.
 public class ExifDocument {
-	public bool isBigEndian;
-	public Vector<ExifEntry> entries;
+	bool bigEndianFlag;
+	Vector<ExifEntry> entryList;
 
 	public ExifDocument(bool isBigEndian, Vector<ExifEntry> entries) {
-		self.isBigEndian = isBigEndian;
-		self.entries = entries;
+		self.bigEndianFlag = isBigEndian;
+		self.entryList = entries.clone();
 	}
 
-	/// Looks up the first entry matching `tagId`, or `null` if absent.
-	@noThrow public ExifEntry? findTag(u16 tagId) {
-		for e in self.entries {
+	/// Whether the TIFF container used Motorola big-endian (`MM`) byte order.
+	@inline @realtime public bool isBigEndian { get => self.bigEndianFlag; }
+
+	/// Number of decoded IFD entries across all visited directories.
+	@inline @realtime @range(min = 0) public i64 entryCount { get => self.entryList.length; }
+
+	/// Returns decoded entry at `index`.
+	public ExifEntry entryAt(i64 index) {
+		return self.entryList[index];
+	}
+
+	/// Looks up the first entry matching raw 16-bit `tagId`, or `null` if absent.
+	@noThrow public ExifEntry? findRawTag(u16 tagId) {
+		for e in self.entryList {
 			if (e.tagId == tagId) {
 				return e;
 			}
@@ -52,9 +83,14 @@ public class ExifDocument {
 		return null;
 	}
 
-	/// Looks up an ASCII string tag by `tagId`, or `null` if absent or non-ASCII.
-	@noThrow public string? getString(u16 tagId) {
-		ExifEntry? e = self.findTag(tagId);
+	/// Looks up the first entry matching typed `ExifTag`, or `null` if absent.
+	@noThrow public ExifEntry? findTag(ExifTag tag) {
+		return self.findRawTag(u16(tag));
+	}
+
+	/// Looks up an ASCII string tag by `ExifTag`, or `null` if absent or non-ASCII.
+	@noThrow public string? getString(ExifTag tag) {
+		ExifEntry? e = self.findTag(tag);
 		if (e == null) {
 			return null;
 		}
@@ -66,9 +102,9 @@ public class ExifDocument {
 		}
 	}
 
-	/// Looks up an integer tag by `tagId`, or `null` if absent or non-integer.
-	@noThrow public i64? getInt(u16 tagId) {
-		ExifEntry? e = self.findTag(tagId);
+	/// Looks up an integer tag by `ExifTag`, or `null` if absent or non-integer.
+	@noThrow public i64? getInt(ExifTag tag) {
+		ExifEntry? e = self.findTag(tag);
 		if (e == null) {
 			return null;
 		}
@@ -83,8 +119,8 @@ public class ExifDocument {
 	}
 
 	/// Looks up a rational or float tag as `f64`, or `null` if absent, non-numeric, or zero denominator.
-	@noThrow public f64? getRationalF64(u16 tagId) {
-		ExifEntry? e = self.findTag(tagId);
+	@noThrow public f64? getRationalF64(ExifTag tag) {
+		ExifEntry? e = self.findTag(tag);
 		if (e == null) {
 			return null;
 		}
@@ -112,7 +148,7 @@ public class ExifDocument {
 
 	/// EXIF Orientation (`1..8`), defaulting to `1`.
 	@noThrow public i64 orientation { get {
-		i64? v = self.getInt(u16(ExifTag.Orientation));
+		i64? v = self.getInt(ExifTag.Orientation);
 		if (v == null || v < 1 || v > 8) {
 			return 1;
 		}
@@ -211,27 +247,27 @@ public class ExifReader {
 		for (i64 i = 0; i < entryCount; i += 1) {
 			i64 eOff = entriesStart + i * entrySize;
 			u16 tagId = 0;
-			u16 fieldType = 0;
+			u16 fieldTypeCode = 0;
 			u32 count = 0;
 			u32 valOrOff = 0;
 			if (be) {
 				TiffIfdEntryBE rec = TiffIfdEntryBE.decode(tiff, eOff);
 				tagId = rec.tagId;
-				fieldType = rec.fieldType;
+				fieldTypeCode = rec.fieldType;
 				count = rec.count;
 				valOrOff = rec.valueOrOffset;
 			} else {
 				TiffIfdEntryLE rec = TiffIfdEntryLE.decode(tiff, eOff);
 				tagId = rec.tagId;
-				fieldType = rec.fieldType;
+				fieldTypeCode = rec.fieldType;
 				count = rec.count;
 				valOrOff = rec.valueOrOffset;
 			}
-			ExifFieldType? ft = exifFieldTypeFromCode(fieldType);
+			ExifFieldType? ft = exifFieldTypeFromCode(fieldTypeCode);
 			if (ft == null) {
 				continue;
 			}
-			i64 compSize = exifTypeByteSize(fieldType);
+			i64 compSize = exifTypeByteSize(ft);
 			i64 cnt64 = i64(count);
 			if (cnt64 > tiff.length / compSize) {
 				throw FormatError("EXIF: entry value byte size overflows buffer");
@@ -251,7 +287,7 @@ public class ExifReader {
 				dataOff = valPtr;
 			}
 			ExifValue val = ExifReader.decodeValue(tiff, dataOff, ft, count, byteLen, be);
-			entries.push(ExifEntry(tagId, exifTagName(tagId), fieldType, count, val));
+			entries.push(ExifEntry(tagId, ft, count, val));
 
 			bool isSubIfd = tagId == u16(ExifTag.ExifIFDPointer) || tagId == u16(ExifTag.GPSInfoIFDPointer);
 			if (isSubIfd && ft == ExifFieldType.Long && count == 1) {

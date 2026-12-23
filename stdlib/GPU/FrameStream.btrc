@@ -42,7 +42,6 @@ public class FrameSlot {
 	i64 fenceVal = 0;
 	i64 acqNs = 0;
 	FrameSlotState slotState = FrameSlotState.Available;
-	i64 identityProbe = 0;
 
 	FrameSlot(i32 slotIndex) {
 		self.idx = slotIndex;
@@ -90,14 +89,15 @@ public class FrameStream {
 	i64 refreshHz;
 	i64 targetNs;
 	i64 nextFrameIndex = 0;
+	i64 inFlight = 0;
 	i64 presented = 0;
 	i64 dropped = 0;
 	i64 missedDeadlines = 0;
 
-	/// Creates a swapchain ring with `bufferCount` slots (`2..8`, default `3`) paced to `refreshHz`.
-	public FrameStream(i64 refreshHz = 60, i32 bufferCount = 3, i64 historyFrames = 120) {
-		if (refreshHz <= 0 || refreshHz > NANOS_PER_SECOND) {
-			throw InvalidArgumentError("FrameStream refreshHz must be in 1..1000000000");
+	/// Creates a swapchain ring with `bufferCount` slots (`2..8`, default `3`) paced to live `refreshRateHz`.
+	public FrameStream(i64 refreshRateHz, i32 bufferCount = 3, i64 historyFrames = 120) {
+		if (refreshRateHz <= 0 || refreshRateHz > NANOS_PER_SECOND) {
+			throw InvalidArgumentError("FrameStream refreshRateHz must be in 1..1000000000");
 		}
 		if (bufferCount < 2 || bufferCount > 8) {
 			throw InvalidArgumentError("FrameStream bufferCount must be in 2..8");
@@ -112,16 +112,16 @@ public class FrameStream {
 		self.slots = ring;
 		self.history = RingWindow<FrameTiming>(historyFrames);
 		self.numBuffers = bufferCount;
-		self.refreshHz = refreshHz;
-		self.targetNs = FrameStream.frameBudgetNs(refreshHz);
+		self.refreshHz = refreshRateHz;
+		self.targetNs = FrameStream.frameBudgetNs(refreshRateHz);
 	}
 
-	/// Computes one display refresh period in nanoseconds (`floor(1e9 / refreshHz)`, `0` if `refreshHz <= 0`).
-	@inline @realtime @range(min = 0) public static i64 frameBudgetNs(i64 refreshHz) {
-		if (refreshHz <= 0) {
+	/// Computes one display refresh period in nanoseconds (`floor(1e9 / refreshRateHz)`, `0` if `refreshRateHz <= 0`).
+	@inline @realtime @range(min = 0) public static i64 frameBudgetNs(i64 refreshRateHz) {
+		if (refreshRateHz <= 0) {
 			return 0;
 		}
-		i64 ns = NANOS_PER_SECOND / refreshHz;
+		i64 ns = NANOS_PER_SECOND / refreshRateHz;
 		return ns > 0 ? ns : 0;
 	}
 
@@ -133,6 +133,12 @@ public class FrameStream {
 
 	/// Target frame budget in nanoseconds derived from the current display refresh rate.
 	@inline @realtime public i64 targetBudgetNs { get => self.targetNs; }
+
+	/// Current count of slots recording or submitted without mutating queue state (`@inline @realtime`).
+	@inline @realtime @range(min = 0) public i64 inFlightCount { get {
+		i64 v = self.inFlight;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Total frames presented through `present()`.
 	@inline @realtime public i64 presentedCount { get => self.presented; }
@@ -179,13 +185,13 @@ public class FrameStream {
 		return peak;
 	} }
 
-	/// Updates display refresh pacing at runtime (for example, when moving across 60 Hz and 120 Hz displays).
-	public void setRefreshHz(i64 refreshHz) {
-		if (refreshHz <= 0 || refreshHz > NANOS_PER_SECOND) {
-			throw InvalidArgumentError("refreshHz must be in 1..1000000000");
+	/// Updates display refresh pacing at runtime from the live display refresh rate.
+	public void setRefreshRateHz(i64 refreshRateHz) {
+		if (refreshRateHz <= 0 || refreshRateHz > NANOS_PER_SECOND) {
+			throw InvalidArgumentError("refreshRateHz must be in 1..1000000000");
 		}
-		self.refreshHz = refreshHz;
-		self.targetNs = FrameStream.frameBudgetNs(refreshHz);
+		self.refreshHz = refreshRateHz;
+		self.targetNs = FrameStream.frameBudgetNs(refreshRateHz);
 	}
 
 	/// Retires any submitted swapchain slots whose GPU fence has completed.
@@ -194,10 +200,17 @@ public class FrameStream {
 		for s in self.slots {
 			if (s.state == FrameSlotState.Submitted && s.fenceValue <= completedFence) {
 				s.markAvailable();
+				self.inFlight -= 1;
 				retired += 1;
 			}
 		}
 		return retired;
+	}
+
+	/// Retires slots completed by `completedFence` and returns the remaining in-flight slot count.
+	public i64 retireAndCountInFlight(i64 completedFence) {
+		self.retireCompleted(completedFence);
+		return self.inFlightCount;
 	}
 
 	/// Acquires the next available swapchain slot without blocking, retiring completed fences first.
@@ -221,6 +234,7 @@ public class FrameStream {
 				}
 				self.nextFrameIndex += 1;
 				slot.markRecording(self.nextFrameIndex, ts);
+				self.inFlight += 1;
 				self.cursor = idx + 1;
 				if (self.cursor == self.numBuffers) {
 					self.cursor = 0;
@@ -241,9 +255,7 @@ public class FrameStream {
 			throw InvalidArgumentError("FrameSlot index out of range");
 		}
 		FrameSlot owned = self.slots[i64(slot.slotIndex)];
-		i64 probeBefore = slot.identityProbe;
-		owned.identityProbe += 1;
-		if (slot.identityProbe == probeBefore) {
+		if (owned !== slot) {
 			throw StateError("FrameSlot does not belong to this FrameStream");
 		}
 		if (owned.state != FrameSlotState.Recording) {
@@ -266,17 +278,5 @@ public class FrameStream {
 		FrameTiming timing = FrameTiming(owned.frameIndex, owned.acquireNs, ts, duration, self.targetNs, over);
 		self.history.push(timing);
 		return timing;
-	}
-
-	/// Counts slots currently recording or submitted and not yet retired by `completedFence`.
-	public i32 inFlightCount(i64 completedFence) {
-		self.retireCompleted(completedFence);
-		i32 busy = 0;
-		for s in self.slots {
-			if (s.state != FrameSlotState.Available) {
-				busy += 1;
-			}
-		}
-		return busy;
 	}
 }

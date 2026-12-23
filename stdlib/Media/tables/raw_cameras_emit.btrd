@@ -1,15 +1,11 @@
 //! Renderer for `Library.Media.RawTables`.
 
-@render("file", body = "//! Generated camera RAW format profiles, CFA mosaic layouts, and D65 color matrix presets.\n\n/// Primary sensor color filter channel.\npublic enum CfaChannel : u8 {{\n\tRed = 0,\n\tGreen = 1,\n\tBlue = 2\n}}\n\n/// Sensor Color Filter Array mosaic layout.\npublic enum CfaPattern : u8 {{\n{@cfa_variants}\n}}\n\n/// Supported camera RAW format families.\npublic enum RawFormat : u8 {{\n{@raw_variants}\n}}\n\n/// Tile width (`2` for Bayer, `6` for X-Trans) for `cfa`.\n@inline @realtime public i64 cfaTileWidth(CfaPattern cfa) {{\n\tswitch (cfa) {{\n{@cfa_w}\n\t}}\n}}\n\n/// Tile height (`2` for Bayer, `6` for X-Trans) for `cfa`.\n@inline @realtime public i64 cfaTileHeight(CfaPattern cfa) {{\n\tswitch (cfa) {{\n{@cfa_h}\n\t}}\n}}\n\n/// Returns the sensor `CfaChannel` (`Red`, `Green`, or `Blue`) at pixel `(x, y)` for `cfa`.\n@realtime public CfaChannel cfaChannelAt(CfaPattern cfa, i64 x, i64 y) {{\n\tswitch (cfa) {{\n\t\tcase CfaPattern.RGGB:\n\t\t\ti64 p = ((y & 1) << 1) | (x & 1);\n\t\t\treturn p == 0 ? CfaChannel.Red : (p == 3 ? CfaChannel.Blue : CfaChannel.Green);\n\t\tcase CfaPattern.BGGR:\n\t\t\ti64 p = ((y & 1) << 1) | (x & 1);\n\t\t\treturn p == 0 ? CfaChannel.Blue : (p == 3 ? CfaChannel.Red : CfaChannel.Green);\n\t\tcase CfaPattern.GRBG:\n\t\t\ti64 p = ((y & 1) << 1) | (x & 1);\n\t\t\treturn p == 1 ? CfaChannel.Red : (p == 2 ? CfaChannel.Blue : CfaChannel.Green);\n\t\tcase CfaPattern.GBRG:\n\t\t\ti64 p = ((y & 1) << 1) | (x & 1);\n\t\t\treturn p == 1 ? CfaChannel.Blue : (p == 2 ? CfaChannel.Red : CfaChannel.Green);\n\t\tcase CfaPattern.XTrans6x6:\n\t\t\ti64 rx = x % 6;\n\t\t\tif (rx < 0) {{ rx += 6; }}\n\t\t\ti64 ry = y % 6;\n\t\t\tif (ry < 0) {{ ry += 6; }}\n\t\t\tswitch (ry * 6 + rx) {{\n{@xt_cases}\n\t\t\t\tdefault: return CfaChannel.Green;\n\t\t\t}}\n\t}}\n}}\n\n/// Canonical format name for `fmt`.\n@noThrow public string rawFormatName(RawFormat fmt) {{\n\tswitch (fmt) {{\n{@raw_names}\n\t}}\n}}\n\n/// Primary vendor associated with `fmt`.\n@noThrow public string rawFormatVendor(RawFormat fmt) {{\n\tswitch (fmt) {{\n{@raw_vendors}\n\t}}\n}}\n\n/// Default CFA pattern for `fmt`.\n@inline @realtime public CfaPattern rawFormatCfa(RawFormat fmt) {{\n\tswitch (fmt) {{\n{@raw_cfas}\n\t}}\n}}\n\n/// Default sensor black level for `fmt`.\n@inline @realtime public i64 rawFormatBlackLevel(RawFormat fmt) {{\n\tswitch (fmt) {{\n{@raw_blacks}\n\t}}\n}}\n\n/// Default sensor saturation white level for `fmt`.\n@inline @realtime public i64 rawFormatWhiteLevel(RawFormat fmt) {{\n\tswitch (fmt) {{\n{@raw_whites}\n\t}}\n}}\n\n/// Row-major entry `idx` (`0..8`) of the D65 Camera-RGB -> Linear sRGB 3x3 preset matrix.\n@realtime public f32 rawFormatMatrixEntry(RawFormat fmt, i64 idx) {{\n\tswitch (fmt) {{\n{@raw_mats}\n\t}}\n}}\n\n/// Looks up a `RawFormat` by lowercase file extension (without leading dot), or `null` if unknown.\n@noThrow public RawFormat? rawFormatFromExtension(string ext) {{\n{@raw_ext_ifs}\n\treturn null;\n}}\n")
+@render("file", body = "//! Generated sensor Color Filter Array (CFA) mosaic layouts.\n\n/// Primary sensor color filter channel.\npublic enum CfaChannel : u8 {{\n\tRed = 0,\n\tGreen = 1,\n\tBlue = 2\n}}\n\n/// Sensor Color Filter Array mosaic layout.\npublic enum CfaPattern : u8 {{\n{@cfa_variants}\n}}\n\n/// Tile width (`2` for Bayer, `6` for X-Trans) for `cfa`.\n@inline @realtime public i64 cfaTileWidth(CfaPattern cfa) {{\n\tswitch (cfa) {{\n{@cfa_w}\n\t}}\n}}\n\n/// Tile height (`2` for Bayer, `6` for X-Trans) for `cfa`.\n@inline @realtime public i64 cfaTileHeight(CfaPattern cfa) {{\n\tswitch (cfa) {{\n{@cfa_h}\n\t}}\n}}\n\n/// Returns the sensor `CfaChannel` (`Red`, `Green`, or `Blue`) at pixel `(x, y)` for `cfa`.\n@realtime public CfaChannel cfaChannelAt(CfaPattern cfa, i64 x, i64 y) {{\n\tswitch (cfa) {{\n\t\tcase CfaPattern.RGGB:\n\t\t\ti64 p = ((y & 1) << 1) | (x & 1);\n\t\t\treturn p == 0 ? CfaChannel.Red : (p == 3 ? CfaChannel.Blue : CfaChannel.Green);\n\t\tcase CfaPattern.BGGR:\n\t\t\ti64 p = ((y & 1) << 1) | (x & 1);\n\t\t\treturn p == 0 ? CfaChannel.Blue : (p == 3 ? CfaChannel.Red : CfaChannel.Green);\n\t\tcase CfaPattern.GRBG:\n\t\t\ti64 p = ((y & 1) << 1) | (x & 1);\n\t\t\treturn p == 1 ? CfaChannel.Red : (p == 2 ? CfaChannel.Blue : CfaChannel.Green);\n\t\tcase CfaPattern.GBRG:\n\t\t\ti64 p = ((y & 1) << 1) | (x & 1);\n\t\t\treturn p == 1 ? CfaChannel.Blue : (p == 2 ? CfaChannel.Red : CfaChannel.Green);\n\t\tcase CfaPattern.XTrans6x6:\n\t\t\ti64 rx = x % 6;\n\t\t\tif (rx < 0) {{ rx += 6; }}\n\t\t\ti64 ry = y % 6;\n\t\t\tif (ry < 0) {{ ry += 6; }}\n\t\t\tswitch (ry * 6 + rx) {{\n{@xt_cases}\n\t\t\t\tdefault: return CfaChannel.Green;\n\t\t\t}}\n\t}}\n}}\n")
 render file;
 
 @render("cfa_variants", each = "cfa_pattern", sort = "code", sep = ",\n",
 	body = "\t{name} = {code}")
 render cfa_variants;
-
-@render("raw_variants", each = "raw_profile", sort = "code", sep = ",\n",
-	body = "\t{name} = {code}")
-render raw_variants;
 
 @render("cfa_w", each = "cfa_pattern", sort = "code", sep = "\n",
 	body = "\t\tcase CfaPattern.{name}: return {tile_w};")
@@ -31,31 +27,3 @@ render xt_ch_g;
 
 @render("xt_ch", body = "CfaChannel.Blue")
 render xt_ch_b;
-
-@render("raw_names", each = "raw_profile", sort = "code", sep = "\n",
-	body = "\t\tcase RawFormat.{name}: return \"{name}\";")
-render raw_names;
-
-@render("raw_vendors", each = "raw_profile", sort = "code", sep = "\n",
-	body = "\t\tcase RawFormat.{name}: return \"{vendor:escape}\";")
-render raw_vendors;
-
-@render("raw_cfas", each = "raw_profile", sort = "code", sep = "\n",
-	body = "\t\tcase RawFormat.{name}: return CfaPattern.{cfa};")
-render raw_cfas;
-
-@render("raw_blacks", each = "raw_profile", sort = "code", sep = "\n",
-	body = "\t\tcase RawFormat.{name}: return {black_level};")
-render raw_blacks;
-
-@render("raw_whites", each = "raw_profile", sort = "code", sep = "\n",
-	body = "\t\tcase RawFormat.{name}: return {white_level};")
-render raw_whites;
-
-@render("raw_mats", each = "raw_profile", sort = "code", sep = "\n",
-	body = "\t\tcase RawFormat.{name}:\n\t\t\tswitch (idx) {{\n\t\t\t\tcase 0: return {c00};\n\t\t\t\tcase 1: return {c01};\n\t\t\t\tcase 2: return {c02};\n\t\t\t\tcase 3: return {c10};\n\t\t\t\tcase 4: return {c11};\n\t\t\t\tcase 5: return {c12};\n\t\t\t\tcase 6: return {c20};\n\t\t\t\tcase 7: return {c21};\n\t\t\t\tcase 8: return {c22};\n\t\t\t\tdefault: return 0.0;\n\t\t\t}}")
-render raw_mats;
-
-@render("raw_ext_ifs", each = "raw_profile", sort = "code", sep = "\n",
-	body = "\tif (ext == \"{ext:escape}\") {{ return RawFormat.{name}; }}")
-render raw_ext_ifs;

@@ -1,0 +1,15 @@
+//! Render template generating `Library.Hardware.UsbTables`.
+
+@render("file", body = "//! Generated USB-IF class code table. Do not edit.\n\n/// Standard USB-IF class code.\npublic enum UsbClassCode : u8 {{ {@usb_variants} }}\n\n/// Converts a raw USB class byte to `UsbClassCode`, or `null` if unknown.\n@inline @realtime public UsbClassCode? usbClassFromCode(u8 code) {{\n\tswitch (code) {{\n{@usb_from_code}\n\t\tdefault: return null;\n\t}}\n}}\n\n/// Human-readable label for a raw USB class byte.\n@noThrow public string usbClassName(u8 code) {{\n\tswitch (code) {{\n{@usb_names}\n\t\tdefault: return \"Unknown\";\n\t}}\n}}\n")
+render file;
+
+@render("usb_variants", each = "usb_class", sort = "code", sep = ", ", body = "{name} = {code:num}")
+render usb_variants;
+
+@render("usb_from_code", each = "usb_class", sort = "code", sep = "\n",
+	body = "\t\tcase {code:num}: return UsbClassCode.{name};")
+render usb_from_code;
+
+@render("usb_names", each = "usb_class", sort = "code", sep = "\n",
+	body = "\t\tcase {code:num}: return \"{label:escape}\";")
+render usb_names;

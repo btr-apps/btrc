@@ -1,0 +1,13 @@
+//! Declarative USB HID 1.11 usage page catalog.
+
+@schema(fields = "code, label", required = "code, label", types = "code:num, label:text")
+schema hid_usage_page;
+
+// Standard USB HID 1.11 Usage Pages
+@row("hid_usage_page", code = "0x01", label = "Generic Desktop") row GenericDesktop;
+@row("hid_usage_page", code = "0x02", label = "Simulation Controls") row Simulation;
+@row("hid_usage_page", code = "0x07", label = "Keyboard/Keypad") row Keyboard;
+@row("hid_usage_page", code = "0x08", label = "LEDs") row Led;
+@row("hid_usage_page", code = "0x09", label = "Button") row Button;
+@row("hid_usage_page", code = "0x0C", label = "Consumer") row Consumer;
+@row("hid_usage_page", code = "0x0D", label = "Digitizers") row Digitizer;

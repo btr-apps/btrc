@@ -1,9 +1,9 @@
-//! Bluetooth Low Energy addresses, UUIDs, GATT characteristics, AD TLV packet parsing, and `@closes` `BleDevice`.
+//! Bluetooth Low Energy addresses, UUIDs, GATT characteristics, AD TLV parsing, `IBleTransport`, and `@closes` `BleDevice`.
 
 import Library.Core.Bytes.Ascii;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.CodecOps;
-import Library.Hardware.HidTables;
+import Library.Hardware.BluetoothTables;
 import Library.Hardware.PacketHeaders;
 
 const u8 BLE_PDU_FLAG_TX_RANDOM = 0x40;
@@ -38,20 +38,20 @@ public enum BleAdType : u8 { Flags = 0x01, IncompleteUuids16 = 0x02, CompleteUui
 	}
 }
 
-/// 48-bit Bluetooth device address stored in canonical display order (`AA:BB:CC:DD:EE:FF`).
+/// Immutable 48-bit Bluetooth device address stored in canonical display order (`AA:BB:CC:DD:EE:FF`).
 public class BleAddress implements IFormattable {
-	public MemoryRange<u8> bytes;
-	public BleAddressType addressType;
+	MemoryRange<u8> addrBytes;
+	BleAddressType addrType;
 
 	BleAddress(MemoryRange<u8> bytes, BleAddressType addressType) {
-		self.bytes = bytes;
-		self.addressType = addressType;
+		self.addrBytes = bytes;
+		self.addrType = addressType;
 	}
 
-	/// Constructs a `BleAddress` from an exact 6-byte range.
+	/// Constructs a `BleAddress` from an exact 6-byte range (throws `InvalidArgumentError` if length != 6).
 	public static BleAddress fromBytes(MemoryRange<u8> raw, BleAddressType addressType = BleAddressType.Public) {
 		if (raw.length != 6) {
-			throw FormatError("BLE address must be exactly 6 bytes");
+			throw InvalidArgumentError("BLE address must be exactly 6 bytes");
 		}
 		MemoryRange<u8> copy = MemoryRange.allocate<u8>(6);
 		copy.copyFrom(raw);
@@ -75,9 +75,24 @@ public class BleAddress implements IFormattable {
 		return BleAddress.fromBytes(Bytes.hexDecode(hex.toString()), addressType);
 	}
 
+	/// Advertiser address type (`Public` or `Random`).
+	@inline @realtime public BleAddressType addressType { get => self.addrType; }
+
+	/// Octet at index `0..5`.
+	public u8 byteAt(i64 index) {
+		return self.addrBytes[index];
+	}
+
+	/// Returns a defensive 6-byte copy of this address.
+	public MemoryRange<u8> copyBytes() {
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(6);
+		copy.copyFrom(self.addrBytes);
+		return copy;
+	}
+
 	/// Formats this address as uppercase `"AA:BB:CC:DD:EE:FF"`.
 	public string toString() {
-		string h = Bytes.hexEncode(self.bytes, true);
+		string h = Bytes.hexEncode(self.addrBytes, true);
 		StringBuilder sb = StringBuilder(17);
 		for (i64 i = 0; i < 6; i += 1) {
 			if (i > 0) {
@@ -90,24 +105,25 @@ public class BleAddress implements IFormattable {
 
 	/// Value equality on address type and all 6 octets.
 	@noThrow public bool operator ==(BleAddress other) {
-		return self.addressType == other.addressType && self.bytes == other.bytes;
-	}
-
-	/// Whether two addresses have identical octets and address type.
-	@inline @noThrow public bool equals(BleAddress other) {
-		return self == other;
+		return self.addrType == other.addrType && self.addrBytes == other.addrBytes;
 	}
 }
 
-/// Canonical 128-bit Bluetooth UUID with Bluetooth Base UUID 16-bit shortcut extraction.
+/// Immutable canonical 128-bit Bluetooth UUID with Bluetooth Base UUID 16-bit shortcut extraction.
 public class BleUuid implements IFormattable, IHashable {
-	public string canonical;
-	public u16 shortId;
+	string canonicalVal;
+	u16 shortIdVal;
 
 	BleUuid(string canonical, u16 shortId) {
-		self.canonical = canonical;
-		self.shortId = shortId;
+		self.canonicalVal = canonical;
+		self.shortIdVal = shortId;
 	}
+
+	/// Canonical lowercase 128-bit UUID string.
+	@inline @realtime public string canonical { get => self.canonicalVal; }
+
+	/// Standard 16-bit Bluetooth SIG UUID if derived from the Bluetooth Base UUID, or `0`.
+	@inline @realtime public u16 shortId { get => self.shortIdVal; }
 
 	/// Expands a 16-bit Bluetooth SIG UUID into `0000xxxx-0000-1000-8000-00805f9b34fb`.
 	public static BleUuid fromShort16(u16 id) {
@@ -117,7 +133,7 @@ public class BleUuid implements IFormattable, IHashable {
 		return BleUuid(f"0000{hex4}-0000-1000-8000-00805f9b34fb", id);
 	}
 
-	/// Constructs a `BleUuid` for a standard `BleGattService` from `HidTables`.
+	/// Constructs a `BleUuid` for a standard `BleGattService` from `BluetoothTables`.
 	public static BleUuid fromService(BleGattService svc) {
 		return BleUuid(bleGattUuid128(svc), bleGattUuid16(svc));
 	}
@@ -153,55 +169,63 @@ public class BleUuid implements IFormattable, IHashable {
 
 	/// Canonical lowercase 128-bit UUID string.
 	@noThrow public string toString() {
-		return self.canonical;
+		return self.canonicalVal;
 	}
 
 	/// Hash code consistent with `operator ==`.
 	@noThrow public u64 hashCode() {
-		return self.canonical.hashCode();
+		return self.canonicalVal.hashCode();
 	}
 
-	/// Human-readable GATT service name if listed in `HidTables`, or empty string.
-	@inline @noThrow public string knownServiceName { get => bleGattServiceNameFromUuid128(self.canonical); }
+	/// Human-readable GATT service name if listed in `BluetoothTables`, or empty string.
+	@inline @noThrow public string knownServiceName { get => bleGattServiceNameFromUuid128(self.canonicalVal); }
 
 	/// Value equality on canonical 128-bit UUIDs.
 	@noThrow public bool operator ==(BleUuid other) {
-		return self.canonical == other.canonical;
-	}
-
-	/// Value equality helper equivalent to `self == other`.
-	@inline @noThrow public bool equals(BleUuid other) {
-		return self == other;
+		return self.canonicalVal == other.canonicalVal;
 	}
 }
 
 /// GATT characteristic model with permission checks and cached value storage.
 public class BleCharacteristic {
-	public BleUuid uuid;
-	public u8 properties;
-	public u16 valueHandle;
+	BleUuid uuidVal;
+	u8 propsVal;
+	u16 handleVal;
 	MemoryRange<u8> currentValue;
-	public bool notifying = false;
+	bool notifyingFlag = false;
 
 	public BleCharacteristic(BleUuid uuid, u8 properties, u16 valueHandle, MemoryRange<u8>? initialValue = null) {
-		MemoryRange<u8> val = MemoryRange.allocate<u8>(initialValue.length || 0);
+		MemoryRange<u8> val = MemoryRange.allocate<u8>(initialValue != null ? initialValue.length : 0);
 		if (initialValue != null) {
 			val.copyFrom(initialValue);
 		}
-		self.uuid = uuid;
-		self.properties = properties;
-		self.valueHandle = valueHandle;
+		self.uuidVal = uuid;
+		self.propsVal = properties;
+		self.handleVal = valueHandle;
 		self.currentValue = val;
 	}
 
+	@inline @realtime public BleUuid uuid { get => self.uuidVal; }
+	@inline @realtime public u8 properties { get => self.propsVal; }
+	@inline @realtime public u16 valueHandle { get => self.handleVal; }
+	@inline @realtime public bool isNotifying { get => self.notifyingFlag; }
+
 	/// Whether `BleCharProperty.Read` is permitted.
-	@inline @realtime public bool canRead { get => (self.properties & u8(BleCharProperty.Read)) != 0; }
+	@inline @realtime public bool canRead { get => (self.propsVal & u8(BleCharProperty.Read)) != 0; }
 
 	/// Whether `BleCharProperty.Write` or `BleCharProperty.WriteWithoutResponse` is permitted.
-	@inline @realtime public bool canWrite { get => (self.properties & (u8(BleCharProperty.Write) | u8(BleCharProperty.WriteWithoutResponse))) != 0; }
+	@inline @realtime public bool canWrite { get => (self.propsVal & (u8(BleCharProperty.Write) | u8(BleCharProperty.WriteWithoutResponse))) != 0; }
 
 	/// Whether `BleCharProperty.Notify` or `BleCharProperty.Indicate` is permitted.
-	@inline @realtime public bool canNotify { get => (self.properties & (u8(BleCharProperty.Notify) | u8(BleCharProperty.Indicate))) != 0; }
+	@inline @realtime public bool canNotify { get => (self.propsVal & (u8(BleCharProperty.Notify) | u8(BleCharProperty.Indicate))) != 0; }
+
+	/// Enables or disables notifications/indications when permitted by `properties`.
+	public void setNotifying(bool enabled) {
+		if (enabled && !self.canNotify) {
+			throw StateError("BLE characteristic does not support notifications or indications");
+		}
+		self.notifyingFlag = enabled;
+	}
 
 	/// Reads a copy of the characteristic value, enforcing the Read property bit.
 	public MemoryRange<u8> readValue() {
@@ -224,36 +248,75 @@ public class BleCharacteristic {
 	}
 }
 
-/// Single BLE Advertising Data (AD) Type-Length-Value structure.
+/// Immutable single BLE Advertising Data (AD) Type-Length-Value structure.
 public class BleAdStructure {
-	public u8 adType;
-	public MemoryRange<u8> data;
+	u8 adTypeVal;
+	MemoryRange<u8> payloadData;
 
 	public BleAdStructure(u8 adType, MemoryRange<u8> data) {
-		self.adType = adType;
-		self.data = data;
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(data.length);
+		copy.copyFrom(data);
+		self.adTypeVal = adType;
+		self.payloadData = copy;
+	}
+
+	@inline @realtime public u8 adType { get => self.adTypeVal; }
+	@inline @realtime @range(min = 0) public i64 dataLength { get => self.payloadData.length; }
+
+	/// Returns a defensive copy of the AD structure payload bytes.
+	public MemoryRange<u8> copyData() {
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(self.payloadData.length);
+		copy.copyFrom(self.payloadData);
+		return copy;
 	}
 }
 
 /// Decoded Bluetooth LE advertising packet with subtraction-safe AD TLV parsing.
 public class BleAdvPacket {
-	public BleAdvHeader header;
-	public BleAddress? advertiserAddress;
-	public Vector<BleAdStructure> structures;
-	public u8 flags = 0;
-	public string localName = "";
-	public i8 txPowerLevel = 0;
-	public bool hasTxPower = false;
-	public Vector<BleUuid> serviceUuids;
-	public u16 manufacturerId = 0;
-	public MemoryRange<u8> manufacturerData;
+	BleAdvHeader headerVal;
+	BleAddress? addrVal;
+	Vector<BleAdStructure> structList;
+	u8 flagsVal = 0;
+	string localNameVal = "";
+	i8 txPowerVal = 0;
+	bool hasTxPowerFlag = false;
+	Vector<BleUuid> uuidList;
+	u16 mfgIdVal = 0;
+	MemoryRange<u8> mfgDataVal;
 
 	BleAdvPacket(BleAdvHeader header, BleAddress? advertiserAddress) {
-		self.header = header;
-		self.advertiserAddress = advertiserAddress;
-		self.structures = Vector<BleAdStructure>();
-		self.serviceUuids = Vector<BleUuid>();
-		self.manufacturerData = MemoryRange.allocate<u8>(0);
+		self.headerVal = header;
+		self.addrVal = advertiserAddress;
+		self.structList = Vector<BleAdStructure>();
+		self.uuidList = Vector<BleUuid>();
+		self.mfgDataVal = MemoryRange.allocate<u8>(0);
+	}
+
+	@inline @realtime public BleAdvHeader header { get => self.headerVal; }
+	@inline @realtime public BleAddress? advertiserAddress { get => self.addrVal; }
+	@inline @realtime @range(min = 0) public i64 structureCount { get => self.structList.length; }
+	@inline @realtime public u8 flags { get => self.flagsVal; }
+	@inline @realtime public string localName { get => self.localNameVal; }
+	@inline @realtime public i8 txPowerLevel { get => self.txPowerVal; }
+	@inline @realtime public bool hasTxPower { get => self.hasTxPowerFlag; }
+	@inline @realtime @range(min = 0) public i64 serviceUuidCount { get => self.uuidList.length; }
+	@inline @realtime public u16 manufacturerId { get => self.mfgIdVal; }
+
+	/// Returns decoded AD structure at `index`.
+	public BleAdStructure structureAt(i64 index) {
+		return self.structList[index];
+	}
+
+	/// Returns advertised service UUID at `index`.
+	public BleUuid serviceUuidAt(i64 index) {
+		return self.uuidList[index];
+	}
+
+	/// Returns a defensive copy of the manufacturer-specific payload bytes.
+	public MemoryRange<u8> copyManufacturerData() {
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(self.mfgDataVal.length);
+		copy.copyFrom(self.mfgDataVal);
+		return copy;
 	}
 
 	/// Parses raw BLE Advertising Data TLV structures from `bytes[offset .. offset + length]` with subtraction-safe bounds checks.
@@ -309,7 +372,7 @@ public class BleAdvPacket {
 			if (valLen > 0) {
 				val.copyRange(0, bytes, pos + 1, valLen);
 			}
-			pkt.structures.push(BleAdStructure(adType, val));
+			pkt.structList.push(BleAdStructure(adType, val));
 			BleAdType? kind = bleAdTypeFromByte(adType);
 			if (kind != null) {
 				switch (kind) {
@@ -317,32 +380,32 @@ public class BleAdvPacket {
 						if (valLen < 1) {
 							throw FormatError("BLE Flags AD structure requires at least 1 byte");
 						}
-						pkt.flags = val[0];
+						pkt.flagsVal = val[0];
 					case BleAdType.IncompleteUuids16:
 						BleAdvPacket.parseUuids16(pkt, val, valLen);
 					case BleAdType.CompleteUuids16:
 						BleAdvPacket.parseUuids16(pkt, val, valLen);
 					case BleAdType.ShortLocalName:
-						pkt.localName = string.fromBytes(val, valLen);
+						pkt.localNameVal = string.fromBytes(val, valLen);
 					case BleAdType.CompleteLocalName:
-						pkt.localName = string.fromBytes(val, valLen);
+						pkt.localNameVal = string.fromBytes(val, valLen);
 					case BleAdType.TxPowerLevel:
 						if (valLen != 1) {
 							throw FormatError("BLE TX Power AD structure must be 1 byte");
 						}
-						pkt.txPowerLevel = i8(val[0]);
-						pkt.hasTxPower = true;
+						pkt.txPowerVal = i8(val[0]);
+						pkt.hasTxPowerFlag = true;
 					case BleAdType.ManufacturerData:
 						{
 							if (valLen < 2) {
 								throw FormatError("BLE Manufacturer Specific Data requires at least 2 bytes");
 							}
-							pkt.manufacturerId = CodecOps.readU16LE(val, 0);
+							pkt.mfgIdVal = CodecOps.readU16LE(val, 0);
 							MemoryRange<u8> md = MemoryRange.allocate<u8>(valLen - 2);
 							if (valLen > 2) {
 								md.copyRange(0, val, 2, valLen - 2);
 							}
-							pkt.manufacturerData = md;
+							pkt.mfgDataVal = md;
 						}
 				}
 			}
@@ -355,7 +418,7 @@ public class BleAdvPacket {
 			throw FormatError("BLE 16-bit Service UUID AD structure length must be even");
 		}
 		for (i64 i = 0; i < valLen; i += 2) {
-			pkt.serviceUuids.push(BleUuid.fromShort16(CodecOps.readU16LE(val, i)));
+			pkt.uuidList.push(BleUuid.fromShort16(CodecOps.readU16LE(val, i)));
 		}
 	}
 
@@ -363,40 +426,109 @@ public class BleAdvPacket {
 	public static MemoryRange<u8> encodeAdStructures(Vector<BleAdStructure> items) {
 		ByteBuffer buf = ByteBuffer();
 		for s in items {
-			if (s.data.length > 254) {
+			if (s.payloadData.length > 254) {
 				throw InvalidArgumentError("BLE AD structure payload exceeds 254 bytes");
 			}
-			buf.writeU8(u8(s.data.length + 1));
-			buf.writeU8(s.adType);
-			buf.writeBytes(s.data);
+			buf.writeU8(u8(s.payloadData.length + 1));
+			buf.writeU8(s.adTypeVal);
+			buf.writeBytes(s.payloadData);
 		}
 		return buf.toMemoryRange();
 	}
 }
 
-/// Owned, deterministically closed (`@closes`) Bluetooth LE peripheral session.
-public class BleDevice {
-	public BleAddress address;
-	public string name;
-	public i32 rssi;
+/// Pluggable low-level BLE GATT transport implemented by OS providers or `VirtualBleTransport`.
+public interface IBleTransport {
+	/// Looks up a GATT characteristic by `uuid`, or `null`.
+	BleCharacteristic? characteristic(BleUuid uuid);
+
+	/// Reads the value of the characteristic identified by `uuid`.
+	MemoryRange<u8> readCharacteristic(BleUuid uuid);
+
+	/// Writes `data` to the characteristic identified by `uuid`.
+	void writeCharacteristic(BleUuid uuid, MemoryRange<u8> data);
+
+	/// Releases transport resources when the owning `BleDevice` closes.
+	@noThrow void closeTransport();
+}
+
+/// Deterministic in-memory `IBleTransport` test double for host-independent GATT testing.
+public class VirtualBleTransport implements IBleTransport {
 	Map<BleUuid, BleCharacteristic> characteristics;
+	bool closed = false;
+
+	public VirtualBleTransport() {
+		self.characteristics = Map<BleUuid, BleCharacteristic>();
+	}
+
+	private void requireOpen() {
+		if (self.closed) {
+			throw StateError("VirtualBleTransport is closed");
+		}
+	}
+
+	/// Registers a GATT characteristic exposed by this virtual peripheral.
+	public void registerCharacteristic(BleCharacteristic characteristic) {
+		self.requireOpen();
+		self.characteristics[characteristic.uuid] = characteristic;
+	}
+
+	public BleCharacteristic? characteristic(BleUuid uuid) {
+		self.requireOpen();
+		return self.characteristics[uuid];
+	}
+
+	public MemoryRange<u8> readCharacteristic(BleUuid uuid) {
+		self.requireOpen();
+		BleCharacteristic? ch = self.characteristics[uuid];
+		if (ch == null) {
+			throw StateError("BLE characteristic not found");
+		}
+		return ch.readValue();
+	}
+
+	public void writeCharacteristic(BleUuid uuid, MemoryRange<u8> data) {
+		self.requireOpen();
+		BleCharacteristic? ch = self.characteristics[uuid];
+		if (ch == null) {
+			throw StateError("BLE characteristic not found");
+		}
+		ch.writeValue(data);
+	}
+
+	@noThrow public void closeTransport() {
+		if (!self.closed) {
+			self.closed = true;
+			try {
+				self.characteristics.clear();
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+/// Owned, deterministically closed (`@closes`) Bluetooth LE peripheral session backed by `IBleTransport`.
+public class BleDevice {
+	BleAddress addrVal;
+	string nameVal;
+	i32 rssiVal;
+	IBleTransport transport;
 	bool connected = true;
 	bool closed = false;
 
-	BleDevice(BleAddress address, string name, i32 rssi) {
-		self.address = address;
-		self.name = name;
-		self.rssi = rssi;
-		self.characteristics = Map<BleUuid, BleCharacteristic>();
+	BleDevice(BleAddress address, string name, IBleTransport transport, i32 rssi) {
+		self.addrVal = address;
+		self.nameVal = name;
+		self.transport = transport;
+		self.rssiVal = rssi;
 	}
 
 	~BleDevice() {
 		self.dispose();
 	}
 
-	/// Opens a deterministic virtual BLE peripheral connection for cross-platform GATT testing.
-	public static BleDevice connectVirtual(BleAddress address, string name, i32 rssi = -55) {
-		return BleDevice(address, name, rssi);
+	/// Connects a BLE peripheral session over `transport` (OS provider or `VirtualBleTransport`).
+	public static BleDevice connect(BleAddress address, string name, IBleTransport transport, i32 rssi = -55) {
+		return BleDevice(address, name, transport, rssi);
 	}
 
 	private void requireConnected() {
@@ -405,49 +537,39 @@ public class BleDevice {
 		}
 	}
 
+	@inline @realtime public BleAddress address { get => self.addrVal; }
+	@inline @realtime public string name { get => self.nameVal; }
+	@inline @realtime public i32 rssi { get => self.rssiVal; }
+
 	/// Whether this peripheral session is currently connected and open.
 	@inline @realtime public bool isConnected { get => self.connected && !self.closed; }
 
 	/// Whether this device handle has been closed.
 	@inline @realtime public bool isClosed { get => self.closed; }
 
-	/// Registers a GATT characteristic exposed by this peripheral.
-	public void registerCharacteristic(BleCharacteristic characteristic) {
-		self.requireConnected();
-		self.characteristics[characteristic.uuid] = characteristic;
-	}
-
 	/// Looks up a GATT characteristic by `uuid`, or `null`.
 	public BleCharacteristic? characteristic(BleUuid uuid) {
 		self.requireConnected();
-		return self.characteristics[uuid];
+		return self.transport.characteristic(uuid);
 	}
 
 	/// Reads the value of the characteristic identified by `uuid`.
 	public MemoryRange<u8> readCharacteristic(BleUuid uuid) {
-		BleCharacteristic? ch = self.characteristic(uuid);
-		if (ch == null) {
-			throw StateError("BLE characteristic not found");
-		}
-		return ch.readValue();
+		self.requireConnected();
+		return self.transport.readCharacteristic(uuid);
 	}
 
 	/// Writes `data` to the characteristic identified by `uuid`.
 	public void writeCharacteristic(BleUuid uuid, MemoryRange<u8> data) {
-		BleCharacteristic? ch = self.characteristic(uuid);
-		if (ch == null) {
-			throw StateError("BLE characteristic not found");
-		}
-		ch.writeValue(data);
+		self.requireConnected();
+		self.transport.writeCharacteristic(uuid, data);
 	}
 
 	@noThrow private void dispose() {
 		if (!self.closed) {
 			self.closed = true;
 			self.connected = false;
-			try {
-				self.characteristics.clear();
-			} catch (IError ignored) {}
+			self.transport.closeTransport();
 		}
 	}
 

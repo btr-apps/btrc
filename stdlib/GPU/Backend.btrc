@@ -1,0 +1,80 @@
+//! Backend: polymorphic `IGpuBackend` contract separating logical `GpuDevice` handles
+//! from concrete execution backends (software reference, Metal, Vulkan, D3D12, WebGPU).
+
+import Library.Core.MemoryRange;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Formats;
+import Library.GPU.PipelineState;
+
+/// Polymorphic backend interface executed behind `GpuDevice`, `GpuBuffer`, `GpuTexture`,
+/// `GpuRenderPipeline`, `GpuComputePipeline`, and `GpuQueue`.
+public interface IGpuBackend {
+	/// Target backend family implemented by this instance.
+	@realtime GpuBackendKind kind { get; }
+
+	/// Whether this backend has been closed.
+	@realtime bool isClosed { get; }
+
+	/// Total draw commands executed by this backend.
+	@realtime i64 executedDraws { get; }
+
+	/// Total compute dispatch commands executed by this backend.
+	@realtime i64 executedDispatches { get; }
+
+	/// Total copy commands executed by this backend.
+	@realtime i64 executedCopies { get; }
+
+	/// Total resource barrier commands validated by this backend.
+	@realtime i64 executedBarriers { get; }
+
+	/// Allocates a linear GPU buffer of `byteLength` (backing `alignedByteLength`) and returns its positive ID.
+	i64 createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label);
+
+	/// Copies `src` bytes into buffer `bufferId` at `dstOffset`.
+	void writeBufferBytes(i64 bufferId, i64 dstOffset, MemoryRange<u8> src);
+
+	/// Copies `byteCount` bytes from buffer `bufferId` starting at `srcOffset` into `dst[dstOffset .. dstOffset + byteCount)`.
+	void readBufferInto(i64 bufferId, i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64 byteCount);
+
+	/// Releases buffer `bufferId` and removes it from backend tracking.
+	@noThrow void destroyBuffer(i64 bufferId);
+
+	/// Current tracked resource barrier state for buffer `bufferId`, or `null` if unknown/closed.
+	GpuResourceState? bufferState(i64 bufferId);
+
+	/// Allocates a 2D or 2D-array texture with validated mip chain and returns `(textureId, totalBytes)`.
+	(i64, i64) createTexture(i32 width, i32 height, i32 arrayLayers, i32 mipLevels, GpuFormat format, u32 usage, i64 rowPitchAlignment, i64 maxMemoryBytes, string label);
+
+	/// Aligned row pitch in bytes for `mipLevel` of texture `textureId`.
+	i64 textureMipRowPitch(i64 textureId, i32 mipLevel);
+
+	/// Byte size of one layer's `mipLevel` surface for texture `textureId`.
+	i64 textureMipByteSize(i64 textureId, i32 mipLevel);
+
+	/// Returns a fresh byte copy of `(mipLevel, layer)` from texture `textureId`.
+	MemoryRange<u8> readTextureMipBytes(i64 textureId, i32 mipLevel, i32 layer);
+
+	/// Releases texture `textureId` and removes it from backend tracking.
+	@noThrow void destroyTexture(i64 textureId);
+
+	/// Current tracked resource barrier state for texture `textureId`, or `null` if unknown/closed.
+	GpuResourceState? textureState(i64 textureId);
+
+	/// Registers a render pipeline and returns its positive ID.
+	i64 createRenderPipeline(string label, GpuFormat colorFormat, string vertexEntry, string pixelEntry);
+
+	/// Releases render pipeline `pipelineId` and removes it from backend tracking.
+	@noThrow void destroyRenderPipeline(i64 pipelineId);
+
+	/// Registers a compute pipeline and returns its positive ID.
+	i64 createComputePipeline(string entryPoint, i32 workgroupX, i32 workgroupY, i32 workgroupZ, string label);
+
+	/// Releases compute pipeline `pipelineId` and removes it from backend tracking.
+	@noThrow void destroyComputePipeline(i64 pipelineId);
+
+	/// Validates and executes all recorded commands in `cmdBuf`.
+	void submitCommandBuffer(GpuCommandBuffer cmdBuf, i32 maxBindGroups, i32 maxVertexBuffers);
+
+	/// Tears down the backend and frees all tracked resources.
+	@noThrow void closeBackend();
+}

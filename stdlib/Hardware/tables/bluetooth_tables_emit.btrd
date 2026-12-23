@@ -1,0 +1,23 @@
+//! Render template generating `Library.Hardware.BluetoothTables`.
+
+@render("file", body = "//! Generated Bluetooth LE GATT standard service UUID table. Do not edit.\n\n/// Standard BLE GATT service identifier.\npublic enum BleGattService : u8 {{ {@ble_variants} }}\n\n/// Canonical lowercase 128-bit UUID string for `svc`.\n@noThrow public string bleGattUuid128(BleGattService svc) {{\n\tswitch (svc) {{\n{@ble_uuid128}\n\t}}\n}}\n\n/// Standard 16-bit SIG UUID for `svc`, or `0` for custom 128-bit services.\n@inline @realtime public u16 bleGattUuid16(BleGattService svc) {{\n\tswitch (svc) {{\n{@ble_uuid16}\n\t}}\n}}\n\n/// Converts a 16-bit SIG UUID to `BleGattService`, or `null` if unrecognized.\n@inline @realtime public BleGattService? bleGattServiceFromUuid16(u16 uuid) {{\n\tswitch (uuid) {{\n{@ble_from_uuid16}\n\t\tdefault: return null;\n\t}}\n}}\n\n/// Human-readable BLE GATT service name from canonical lowercase 128-bit UUID, or empty string.\n@noThrow public string bleGattServiceNameFromUuid128(string uuid) {{\n{@ble_name_from_uuid128}\n\treturn \"\";\n}}\n")
+render file;
+
+@render("ble_variants", each = "ble_gatt_service", sort = "id", sep = ", ", body = "{name} = {id:num}")
+render ble_variants;
+
+@render("ble_uuid128", each = "ble_gatt_service", sort = "id", sep = "\n",
+	body = "\t\tcase BleGattService.{name}: return \"{uuid128:escape}\";")
+render ble_uuid128;
+
+@render("ble_uuid16", each = "ble_gatt_service", sort = "id", sep = "\n",
+	body = "\t\tcase BleGattService.{name}: return u16({uuid16:num});")
+render ble_uuid16;
+
+@render("ble_from_uuid16", each = "ble_gatt_service", filter = "uuid16!=0", sort = "uuid16", sep = "\n",
+	body = "\t\tcase {uuid16:num}: return BleGattService.{name};")
+render ble_from_uuid16;
+
+@render("ble_name_from_uuid128", each = "ble_gatt_service", sort = "id", sep = "\n",
+	body = "\tif (uuid == \"{uuid128:escape}\") {{\n\t\treturn \"{label:escape}\";\n\t}}")
+render ble_name_from_uuid128;

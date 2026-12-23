@@ -1,8 +1,8 @@
-//! USB 2.0/3.x speed/transfer enums, declarative descriptor parsing via `PacketHeaders`, and `@closes` `UsbDevice`.
+//! USB 2.0/3.x speed/transfer enums, declarative descriptor parsing via `PacketHeaders`, `IUsbTransport`, and `@closes` `UsbDevice`.
 
 import Library.Core.Collections.Deque;
-import Library.Hardware.HidTables;
 import Library.Hardware.PacketHeaders;
+import Library.Hardware.UsbTables;
 
 const u8 USB_ENDPOINT_NUM_MASK = 0x0F;
 const u8 USB_ENDPOINT_DIR_IN = 0x80;
@@ -46,21 +46,28 @@ public enum UsbDescriptorType : u8 { Device = 1, Configuration = 2, String = 3, 
 
 /// High-level decoded endpoint descriptor metadata.
 public class UsbEndpointInfo {
-	public u8 address;
-	public u8 number;
-	public UsbDirection direction;
-	public UsbTransferType transferType;
-	public u16 maxPacketSize;
-	public u8 interval;
+	u8 addrVal;
+	u8 numVal;
+	UsbDirection dirVal;
+	UsbTransferType ttVal;
+	u16 maxPktVal;
+	u8 intervalVal;
 
 	public UsbEndpointInfo(u8 address, u8 number, UsbDirection direction, UsbTransferType transferType, u16 maxPacketSize, u8 interval) {
-		self.address = address;
-		self.number = number;
-		self.direction = direction;
-		self.transferType = transferType;
-		self.maxPacketSize = maxPacketSize;
-		self.interval = interval;
+		self.addrVal = address;
+		self.numVal = number;
+		self.dirVal = direction;
+		self.ttVal = transferType;
+		self.maxPktVal = maxPacketSize;
+		self.intervalVal = interval;
 	}
+
+	@inline @realtime public u8 address { get => self.addrVal; }
+	@inline @realtime public u8 number { get => self.numVal; }
+	@inline @realtime public UsbDirection direction { get => self.dirVal; }
+	@inline @realtime public UsbTransferType transferType { get => self.ttVal; }
+	@inline @realtime public u16 maxPacketSize { get => self.maxPktVal; }
+	@inline @realtime public u8 interval { get => self.intervalVal; }
 
 	/// Decodes endpoint fields from a generated `UsbEndpointDescriptor`.
 	public static UsbEndpointInfo fromDescriptor(UsbEndpointDescriptor desc) {
@@ -83,92 +90,141 @@ public class UsbEndpointInfo {
 
 /// Decoded USB interface descriptor and its attached endpoints.
 public class UsbInterfaceInfo {
-	public u8 interfaceNumber;
-	public u8 alternateSetting;
-	public u8 interfaceClass;
-	public u8 interfaceSubClass;
-	public u8 interfaceProtocol;
-	public Vector<UsbEndpointInfo> endpoints;
+	u8 ifaceNumVal;
+	u8 altSettingVal;
+	u8 ifaceClassVal;
+	u8 ifaceSubClassVal;
+	u8 ifaceProtoVal;
+	Vector<UsbEndpointInfo> endpointList;
 
 	public UsbInterfaceInfo(u8 interfaceNumber, u8 alternateSetting, u8 interfaceClass, u8 interfaceSubClass, u8 interfaceProtocol) {
-		self.interfaceNumber = interfaceNumber;
-		self.alternateSetting = alternateSetting;
-		self.interfaceClass = interfaceClass;
-		self.interfaceSubClass = interfaceSubClass;
-		self.interfaceProtocol = interfaceProtocol;
-		self.endpoints = Vector<UsbEndpointInfo>();
+		self.ifaceNumVal = interfaceNumber;
+		self.altSettingVal = alternateSetting;
+		self.ifaceClassVal = interfaceClass;
+		self.ifaceSubClassVal = interfaceSubClass;
+		self.ifaceProtoVal = interfaceProtocol;
+		self.endpointList = Vector<UsbEndpointInfo>();
 	}
 
-	/// Maps `interfaceClass` through `HidTables`, or `null` if unknown.
-	@inline @realtime public UsbClassCode? classKind { get => usbClassFromCode(self.interfaceClass); }
+	@inline @realtime public u8 interfaceNumber { get => self.ifaceNumVal; }
+	@inline @realtime public u8 alternateSetting { get => self.altSettingVal; }
+	@inline @realtime public u8 interfaceClass { get => self.ifaceClassVal; }
+	@inline @realtime public u8 interfaceSubClass { get => self.ifaceSubClassVal; }
+	@inline @realtime public u8 interfaceProtocol { get => self.ifaceProtoVal; }
+	@inline @realtime @range(min = 0) public i64 endpointCount { get => self.endpointList.length; }
+
+	/// Returns endpoint metadata at `index`.
+	public UsbEndpointInfo endpointAt(i64 index) {
+		return self.endpointList[index];
+	}
+
+	/// Returns a defensive copy of attached endpoints.
+	public Vector<UsbEndpointInfo> copyEndpoints() {
+		return self.endpointList.clone();
+	}
+
+	/// Maps `interfaceClass` through `UsbTables`, or `null` if unknown.
+	@inline @realtime public UsbClassCode? classKind { get => usbClassFromCode(self.ifaceClassVal); }
 }
 
 /// Decoded USB configuration tree containing interfaces and endpoints.
 public class UsbConfigurationInfo {
-	public u8 configurationValue;
-	public u16 totalLength;
-	public u8 attributes;
-	public u16 maxPowerMa;
-	public Vector<UsbInterfaceInfo> interfaces;
+	u8 configVal;
+	u16 totalLenVal;
+	u8 attrVal;
+	u16 maxPowerVal;
+	Vector<UsbInterfaceInfo> ifaceList;
 
 	public UsbConfigurationInfo(u8 configurationValue, u16 totalLength, u8 attributes, u16 maxPowerMa) {
-		self.configurationValue = configurationValue;
-		self.totalLength = totalLength;
-		self.attributes = attributes;
-		self.maxPowerMa = maxPowerMa;
-		self.interfaces = Vector<UsbInterfaceInfo>();
+		self.configVal = configurationValue;
+		self.totalLenVal = totalLength;
+		self.attrVal = attributes;
+		self.maxPowerVal = maxPowerMa;
+		self.ifaceList = Vector<UsbInterfaceInfo>();
+	}
+
+	@inline @realtime public u8 configurationValue { get => self.configVal; }
+	@inline @realtime public u16 totalLength { get => self.totalLenVal; }
+	@inline @realtime public u8 attributes { get => self.attrVal; }
+	@inline @realtime public u16 maxPowerMa { get => self.maxPowerVal; }
+	@inline @realtime @range(min = 0) public i64 interfaceCount { get => self.ifaceList.length; }
+
+	/// Returns interface metadata at `index`.
+	public UsbInterfaceInfo interfaceAt(i64 index) {
+		return self.ifaceList[index];
+	}
+
+	/// Returns a defensive copy of parsed interfaces.
+	public Vector<UsbInterfaceInfo> copyInterfaces() {
+		return self.ifaceList.clone();
 	}
 
 	/// Whether `USB_CONFIG_ATTR_SELF_POWERED` is set in `bmAttributes`.
-	@inline @realtime public bool isSelfPowered { get => (self.attributes & USB_CONFIG_ATTR_SELF_POWERED) != 0; }
+	@inline @realtime public bool isSelfPowered { get => (self.attrVal & USB_CONFIG_ATTR_SELF_POWERED) != 0; }
 
 	/// Whether `USB_CONFIG_ATTR_REMOTE_WAKEUP` is set in `bmAttributes`.
-	@inline @realtime public bool supportsRemoteWakeup { get => (self.attributes & USB_CONFIG_ATTR_REMOTE_WAKEUP) != 0; }
+	@inline @realtime public bool supportsRemoteWakeup { get => (self.attrVal & USB_CONFIG_ATTR_REMOTE_WAKEUP) != 0; }
 }
 
 /// Static identification and descriptor summary for a USB device.
 public class UsbDeviceInfo {
-	public u8 busNumber;
-	public u8 deviceAddress;
-	public u16 vendorId;
-	public u16 productId;
-	public u16 bcdUsb;
-	public u16 bcdDevice;
-	public u8 deviceClass;
-	public u8 deviceSubClass;
-	public u8 deviceProtocol;
-	public u8 maxPacketSize0;
-	public u8 numConfigurations;
-	public UsbSpeed speed;
-	public string manufacturer;
-	public string product;
-	public string serialNumber;
+	u8 busNumVal;
+	u8 devAddrVal;
+	u16 vidVal;
+	u16 pidVal;
+	u16 bcdUsbVal;
+	u16 bcdDevVal;
+	u8 devClassVal;
+	u8 devSubClassVal;
+	u8 devProtoVal;
+	u8 maxPkt0Val;
+	u8 numCfgVal;
+	UsbSpeed speedVal;
+	string mfgVal;
+	string prodVal;
+	string serialVal;
 
 	public UsbDeviceInfo(u8 busNumber, u8 deviceAddress, u16 vendorId, u16 productId, u16 bcdUsb, u16 bcdDevice, u8 deviceClass, u8 deviceSubClass, u8 deviceProtocol, u8 maxPacketSize0, u8 numConfigurations, UsbSpeed speed = UsbSpeed.Full, string manufacturer = "", string product = "", string serialNumber = "") {
-		self.busNumber = busNumber;
-		self.deviceAddress = deviceAddress;
-		self.vendorId = vendorId;
-		self.productId = productId;
-		self.bcdUsb = bcdUsb;
-		self.bcdDevice = bcdDevice;
-		self.deviceClass = deviceClass;
-		self.deviceSubClass = deviceSubClass;
-		self.deviceProtocol = deviceProtocol;
-		self.maxPacketSize0 = maxPacketSize0;
-		self.numConfigurations = numConfigurations;
-		self.speed = speed;
-		self.manufacturer = manufacturer;
-		self.product = product;
-		self.serialNumber = serialNumber;
+		self.busNumVal = busNumber;
+		self.devAddrVal = deviceAddress;
+		self.vidVal = vendorId;
+		self.pidVal = productId;
+		self.bcdUsbVal = bcdUsb;
+		self.bcdDevVal = bcdDevice;
+		self.devClassVal = deviceClass;
+		self.devSubClassVal = deviceSubClass;
+		self.devProtoVal = deviceProtocol;
+		self.maxPkt0Val = maxPacketSize0;
+		self.numCfgVal = numConfigurations;
+		self.speedVal = speed;
+		self.mfgVal = manufacturer;
+		self.prodVal = product;
+		self.serialVal = serialNumber;
 	}
+
+	@inline @realtime public u8 busNumber { get => self.busNumVal; }
+	@inline @realtime public u8 deviceAddress { get => self.devAddrVal; }
+	@inline @realtime public u16 vendorId { get => self.vidVal; }
+	@inline @realtime public u16 productId { get => self.pidVal; }
+	@inline @realtime public u16 bcdUsb { get => self.bcdUsbVal; }
+	@inline @realtime public u16 bcdDevice { get => self.bcdDevVal; }
+	@inline @realtime public u8 deviceClass { get => self.devClassVal; }
+	@inline @realtime public u8 deviceSubClass { get => self.devSubClassVal; }
+	@inline @realtime public u8 deviceProtocol { get => self.devProtoVal; }
+	@inline @realtime public u8 maxPacketSize0 { get => self.maxPkt0Val; }
+	@inline @realtime public u8 numConfigurations { get => self.numCfgVal; }
+	@inline @realtime public UsbSpeed speed { get => self.speedVal; }
+	@inline @realtime public string manufacturer { get => self.mfgVal; }
+	@inline @realtime public string product { get => self.prodVal; }
+	@inline @realtime public string serialNumber { get => self.serialVal; }
 
 	/// Builds `UsbDeviceInfo` from a decoded `UsbDeviceDescriptor`.
 	public static UsbDeviceInfo fromDescriptor(UsbDeviceDescriptor desc, u8 busNumber = 0, u8 deviceAddress = 0, UsbSpeed speed = UsbSpeed.Full, string manufacturer = "", string product = "", string serialNumber = "") {
 		return UsbDeviceInfo(busNumber, deviceAddress, desc.idVendor, desc.idProduct, desc.bcdUsb, desc.bcdDevice, desc.deviceClass, desc.deviceSubClass, desc.deviceProtocol, desc.maxPacketSize0, desc.numConfigurations, speed, manufacturer, product, serialNumber);
 	}
 
-	/// Maps `deviceClass` through `HidTables`, or `null` if composite (`0`) or unknown.
-	@inline @realtime public UsbClassCode? classKind { get => usbClassFromCode(self.deviceClass); }
+	/// Maps `deviceClass` through `UsbTables`, or `null` if composite (`0`) or unknown.
+	@inline @realtime public UsbClassCode? classKind { get => usbClassFromCode(self.devClassVal); }
 }
 
 /// Bounds-checked USB 2.0 descriptor parser backed by generated `Library.Hardware.PacketHeaders` codecs.
@@ -214,7 +270,7 @@ public class UsbDescriptorParser {
 						{
 							UsbInterfaceDescriptor ifaceDesc = UsbInterfaceDescriptor.decode(bytes, pos);
 							UsbInterfaceInfo iface = UsbInterfaceInfo(ifaceDesc.interfaceNumber, ifaceDesc.alternateSetting, ifaceDesc.interfaceClass, ifaceDesc.interfaceSubClass, ifaceDesc.interfaceProtocol);
-							info.interfaces.push(iface);
+							info.ifaceList.push(iface);
 							curIface = iface;
 						}
 					case UsbDescriptorType.Endpoint:
@@ -223,7 +279,7 @@ public class UsbDescriptorParser {
 								throw FormatError("USB endpoint descriptor appeared before interface descriptor");
 							}
 							UsbEndpointDescriptor epDesc = UsbEndpointDescriptor.decode(bytes, pos);
-							curIface.endpoints.push(UsbEndpointInfo.fromDescriptor(epDesc));
+							curIface.endpointList.push(UsbEndpointInfo.fromDescriptor(epDesc));
 						}
 					case UsbDescriptorType.Device:
 						{}
@@ -243,80 +299,53 @@ public class UsbDescriptorParser {
 	}
 }
 
-/// Owned, deterministically closed (`@closes`) USB device session with interface claiming and virtual bulk transfers.
-public class UsbDevice {
-	public UsbDeviceInfo info;
-	Vector<UsbConfigurationInfo> configs;
-	u8 activeConfiguration = 0;
-	Map<u8, bool> claimedInterfaces;
+/// Pluggable low-level USB transport implemented by OS providers or `VirtualUsbTransport`.
+public interface IUsbTransport {
+	/// Activates configuration `configValue` on the device.
+	void setConfiguration(u8 configValue);
+
+	/// Claims USB interface `interfaceNumber`.
+	void claimInterface(u8 interfaceNumber);
+
+	/// Releases USB interface `interfaceNumber`.
+	void releaseInterface(u8 interfaceNumber);
+
+	/// Reads up to `maxLength` bytes from an IN endpoint, or returns `null` when no packet is pending.
+	MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength);
+
+	/// Writes `payload` to an OUT endpoint, returning bytes written.
+	i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload);
+
+	/// Releases transport resources when the owning `UsbDevice` closes.
+	@noThrow void closeTransport();
+}
+
+/// Deterministic in-memory `IUsbTransport` test double for host-independent USB protocol testing.
+public class VirtualUsbTransport implements IUsbTransport {
 	Map<u8, Deque<MemoryRange<u8>>> bulkInQueues;
-	Vector<MemoryRange<u8>> bulkOutHistory;
+	Vector<MemoryRange<u8>> sentOutPayloads;
 	bool closed = false;
 
-	UsbDevice(UsbDeviceInfo info, Vector<UsbConfigurationInfo> configurations) {
-		self.info = info;
-		self.configs = configurations.clone();
-		self.activeConfiguration = configurations.isEmpty ? u8(0) : configurations[0].configurationValue;
-		self.claimedInterfaces = Map<u8, bool>();
+	public VirtualUsbTransport() {
 		self.bulkInQueues = Map<u8, Deque<MemoryRange<u8>>>();
-		self.bulkOutHistory = Vector<MemoryRange<u8>>();
+		self.sentOutPayloads = Vector<MemoryRange<u8>>();
 	}
 
-	~UsbDevice() {
-		self.dispose();
-	}
+	/// Number of OUT transfers captured by this virtual transport.
+	@inline @realtime @range(min = 0) public i64 sentOutCount { get => self.sentOutPayloads.length; }
 
-	/// Opens a deterministic virtual USB device for safe testing and host-independent protocol flows.
-	public static UsbDevice openVirtual(UsbDeviceInfo info, Vector<UsbConfigurationInfo> configurations) {
-		return UsbDevice(info, configurations);
+	/// Returns a defensive copy of captured OUT payload at `index`.
+	public MemoryRange<u8> sentOutAt(i64 index) {
+		MemoryRange<u8> src = self.sentOutPayloads[index];
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(src.length);
+		copy.copyFrom(src);
+		return copy;
 	}
 
 	private void requireOpen() {
 		if (self.closed) {
-			throw StateError("USB device is closed");
+			throw StateError("VirtualUsbTransport is closed");
 		}
-	}
-
-	/// Whether this device handle has been closed.
-	@inline @realtime public bool isClosed { get => self.closed; }
-
-	/// Currently active USB configuration value (`0` when unconfigured).
-	@inline @realtime public u8 configuration { get => self.activeConfiguration; }
-
-	/// Snapshot of configurations advertised by this USB device.
-	public Vector<UsbConfigurationInfo> configurations { get => self.configs.clone(); }
-
-	/// Selects an active configuration value (`0` for unconfigured, or a value present in `configurations`).
-	public void setConfiguration(u8 configValue) {
-		self.requireOpen();
-		if (configValue == 0) {
-			self.activeConfiguration = 0;
-			return;
-		}
-		for cfg in self.configs {
-			if (cfg.configurationValue == configValue) {
-				self.activeConfiguration = configValue;
-				return;
-			}
-		}
-		throw InvalidArgumentError(f"unknown USB configuration value {configValue}");
-	}
-
-	/// Claims USB interface `interfaceNumber`.
-	public void claimInterface(u8 interfaceNumber) {
-		self.requireOpen();
-		self.claimedInterfaces[interfaceNumber] = true;
-	}
-
-	/// Releases USB interface `interfaceNumber`.
-	public void releaseInterface(u8 interfaceNumber) {
-		self.requireOpen();
-		self.claimedInterfaces.remove(interfaceNumber);
-	}
-
-	/// Whether `interfaceNumber` is currently claimed.
-	public bool isInterfaceClaimed(u8 interfaceNumber) {
-		return self.claimedInterfaces.getOr(interfaceNumber, false);
 	}
 
 	/// Queues synthetic IN endpoint bytes for deterministic virtual reads.
@@ -337,8 +366,150 @@ public class UsbDevice {
 		}
 	}
 
-	/// Reads up to `maxLength` bytes from an IN endpoint (`endpointAddress & 0x80 != 0`), throwing on babble overflow.
-	public MemoryRange<u8> bulkTransferIn(u8 endpointAddress, i64 maxLength) {
+	public void setConfiguration(u8 configValue) {
+		self.requireOpen();
+	}
+
+	public void claimInterface(u8 interfaceNumber) {
+		self.requireOpen();
+	}
+
+	public void releaseInterface(u8 interfaceNumber) {
+		self.requireOpen();
+	}
+
+	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
+		self.requireOpen();
+		Deque<MemoryRange<u8>>? q = self.bulkInQueues[endpointAddress];
+		if (q == null) {
+			return null;
+		}
+		MemoryRange<u8>? pkt = q.peekFront();
+		if (pkt == null) {
+			return null;
+		}
+		if (pkt.length > maxLength) {
+			throw StateError("USB bulk IN babble: packet length exceeds requested maxLength");
+		}
+		return q.popFront();
+	}
+
+	public i64 bulkTransferOut(u8 endpointAddress, MemoryRange<u8> payload) {
+		self.requireOpen();
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(payload.length);
+		copy.copyFrom(payload);
+		self.sentOutPayloads.push(copy);
+		return payload.length;
+	}
+
+	@noThrow public void closeTransport() {
+		if (!self.closed) {
+			self.closed = true;
+			try {
+				self.bulkInQueues.clear();
+				self.sentOutPayloads.clear();
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+/// Owned, deterministically closed (`@closes`) USB device session backed by `IUsbTransport`.
+public class UsbDevice {
+	UsbDeviceInfo devInfo;
+	Vector<UsbConfigurationInfo> configs;
+	IUsbTransport transport;
+	u8 activeConfiguration = 0;
+	Map<u8, bool> claimedInterfaces;
+	i64 outTransferCount = 0;
+	bool closed = false;
+
+	UsbDevice(UsbDeviceInfo info, Vector<UsbConfigurationInfo> configurations, IUsbTransport transport) {
+		self.devInfo = info;
+		self.configs = configurations.clone();
+		self.transport = transport;
+		self.activeConfiguration = configurations.isEmpty ? u8(0) : configurations[0].configurationValue;
+		self.claimedInterfaces = Map<u8, bool>();
+	}
+
+	~UsbDevice() {
+		self.dispose();
+	}
+
+	/// Opens a USB device session over `transport` (OS provider or `VirtualUsbTransport`).
+	public static UsbDevice open(UsbDeviceInfo info, Vector<UsbConfigurationInfo> configurations, IUsbTransport transport) {
+		return UsbDevice(info, configurations, transport);
+	}
+
+	private void requireOpen() {
+		if (self.closed) {
+			throw StateError("USB device is closed");
+		}
+	}
+
+	/// Static device identification summary.
+	@inline @realtime public UsbDeviceInfo info { get => self.devInfo; }
+
+	/// Whether this device handle has been closed.
+	@inline @realtime public bool isClosed { get => self.closed; }
+
+	/// Currently active USB configuration value (`0` when unconfigured).
+	@inline @realtime public u8 configuration { get => self.activeConfiguration; }
+
+	/// Number of configurations advertised by this USB device.
+	@inline @realtime @range(min = 0) public i64 configurationCount { get => self.configs.length; }
+
+	/// Total OUT bulk transfers written through this session.
+	@inline @realtime public i64 writtenTransferCount { get => self.outTransferCount; }
+
+	/// Returns configuration metadata at `index`.
+	public UsbConfigurationInfo configurationAt(i64 index) {
+		return self.configs[index];
+	}
+
+	/// Returns a defensive copy of all advertised USB configurations.
+	public Vector<UsbConfigurationInfo> copyConfigurations() {
+		return self.configs.clone();
+	}
+
+	/// Selects an active configuration value (`0` for unconfigured, or a value present in advertised configurations).
+	public void setConfiguration(u8 configValue) {
+		self.requireOpen();
+		if (configValue == 0) {
+			self.transport.setConfiguration(0);
+			self.activeConfiguration = 0;
+			return;
+		}
+		for cfg in self.configs {
+			if (cfg.configurationValue == configValue) {
+				self.transport.setConfiguration(configValue);
+				self.activeConfiguration = configValue;
+				return;
+			}
+		}
+		throw InvalidArgumentError(f"unknown USB configuration value {configValue}");
+	}
+
+	/// Claims USB interface `interfaceNumber`.
+	public void claimInterface(u8 interfaceNumber) {
+		self.requireOpen();
+		self.transport.claimInterface(interfaceNumber);
+		self.claimedInterfaces[interfaceNumber] = true;
+	}
+
+	/// Releases USB interface `interfaceNumber`.
+	public void releaseInterface(u8 interfaceNumber) {
+		self.requireOpen();
+		self.transport.releaseInterface(interfaceNumber);
+		self.claimedInterfaces.remove(interfaceNumber);
+	}
+
+	/// Whether `interfaceNumber` is currently claimed.
+	public bool isInterfaceClaimed(u8 interfaceNumber) {
+		return self.claimedInterfaces.getOr(interfaceNumber, false);
+	}
+
+	/// Reads up to `maxLength` bytes from an IN endpoint (`endpointAddress & 0x80 != 0`), returning `null` if none pending.
+	public MemoryRange<u8>? bulkTransferIn(u8 endpointAddress, i64 maxLength) {
 		self.requireOpen();
 		if ((endpointAddress & USB_ENDPOINT_DIR_IN) == 0) {
 			throw InvalidArgumentError("bulkTransferIn requires an IN endpoint address (bit 7 set)");
@@ -346,19 +517,7 @@ public class UsbDevice {
 		if (maxLength < 0) {
 			throw InvalidArgumentError("maxLength must be non-negative");
 		}
-		Deque<MemoryRange<u8>>? q = self.bulkInQueues[endpointAddress];
-		if (q == null) {
-			return MemoryRange.allocate<u8>(0);
-		}
-		MemoryRange<u8>? pkt = q.peekFront();
-		if (pkt == null) {
-			return MemoryRange.allocate<u8>(0);
-		}
-		if (pkt.length > maxLength) {
-			throw StateError("USB bulk IN babble: packet length exceeds requested maxLength");
-		}
-		q.popFront();
-		return pkt;
+		return self.transport.bulkTransferIn(endpointAddress, maxLength);
 	}
 
 	/// Writes `payload` to an OUT endpoint (`endpointAddress & 0x80 == 0`), returning bytes written.
@@ -367,25 +526,23 @@ public class UsbDevice {
 		if ((endpointAddress & USB_ENDPOINT_DIR_IN) != 0) {
 			throw InvalidArgumentError("bulkTransferOut requires an OUT endpoint address (bit 7 clear)");
 		}
-		MemoryRange<u8> copy = MemoryRange.allocate<u8>(payload.length);
-		copy.copyFrom(payload);
-		self.bulkOutHistory.push(copy);
-		return payload.length;
+		i64 written = self.transport.bulkTransferOut(endpointAddress, payload);
+		self.outTransferCount += 1;
+		return written;
 	}
 
 	@noThrow private void dispose() {
 		if (!self.closed) {
 			self.closed = true;
+			self.transport.closeTransport();
 			try {
 				self.configs.clear();
 				self.claimedInterfaces.clear();
-				self.bulkInQueues.clear();
-				self.bulkOutHistory.clear();
 			} catch (IError ignored) {}
 		}
 	}
 
-	/// Closes the USB device, releasing all claimed interfaces, configuration snapshots, and transfer queues.
+	/// Closes the USB device, releasing all claimed interfaces, configuration snapshots, and underlying transport.
 	@closes @noThrow public void close() {
 		self.dispose();
 	}

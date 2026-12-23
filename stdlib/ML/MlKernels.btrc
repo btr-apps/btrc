@@ -1,7 +1,7 @@
 //! MlKernels: portable `@gpu(compute)` ML compute kernels targeting Metal, WGSL, SPIR-V, DXIL, and CUDA.
 
 /// Dense 2D matrix multiplication `C[M, N] = A[M, K] @ B[K, N]` over flattened `f32` buffers.
-@gpu(compute) public void mlMatMulNaive(ReadBuffer<f32> a, ReadBuffer<f32> b, ReadWriteBuffer<f32> c, u32 m, u32 n, u32 k) {
+@gpu(compute) public void mlMatMul(ReadBuffer<f32> a, ReadBuffer<f32> b, ReadWriteBuffer<f32> c, u32 m, u32 n, u32 k) {
 	u32 row = Gpu.globalId().y;
 	u32 col = Gpu.globalId().x;
 	if (row >= m || col >= n) {

@@ -1,6 +1,6 @@
 //! PngCodec: pure-btrc PNG encoder and decoder with all 5 scanline filters, CRC-32/Adler-32 checks, and zip-bomb bounds.
 
-import Library.Core.Bytes.{Ascii, Bytes, CRC32, CodecOps};
+import Library.Core.Bytes.{Bytes, CRC32, CodecOps};
 import Library.Core.Compression.{Adler32, CompressionError, Deflate, Zlib};
 import Library.Media.{ColorTables, Image, ImageHeaders, PixelTables};
 
@@ -10,14 +10,17 @@ public const i64 PNG_DEFAULT_MAX_DECOMPRESSED = 67108864;
 /// Maximum PNG chunk payload length (`2^31 - 1` per PNG spec §5.3).
 const i64 PNG_MAX_CHUNK_BYTES = i64(I32_MAX);
 
-/// PNG scanline filter strategy.
-public enum PngFilter : u8 { None = 0, Sub = 1, Up = 2, Average = 3, Paeth = 4, Adaptive = 5 }
+/// Public PNG encoder scanline filter selection strategy.
+public enum PngFilterMode : u8 { None = 0, Sub = 1, Up = 2, Average = 3, Paeth = 4, Adaptive = 5 }
 
 /// PNG IHDR color type codes.
 public enum PngColorType : u8 { Gray = 0, RGB = 2, Indexed = 3, GrayAlpha = 4, RGBA = 6 }
 
-/// Standard PNG chunk FourCC type codes.
-public enum PngChunkType : u32 { IHDR = 0x49484452, PLTE = 0x504C5445, IDAT = 0x49444154, IEND = 0x49454E44, SRGB = 0x73524742 }
+/// Package-private PNG wire scanline filter byte codes (`0..4`).
+enum PngWireFilter : u8 { None = 0, Sub = 1, Up = 2, Average = 3, Paeth = 4 }
+
+/// Package-private PNG chunk FourCC type codes.
+enum PngChunkType : u32 { IHDR = 0x49484452, PLTE = 0x504C5445, IDAT = 0x49444154, IEND = 0x49454E44, SRGB = 0x73524742 }
 
 /// Pure-btrc PNG encoder and decoder supporting `RGBA8`, `RGB8`, `Gray8`, and all 5 PNG scanline filters.
 public class PngCodec {
@@ -38,19 +41,36 @@ public class PngCodec {
 		return c;
 	}
 
-	@inline @realtime private static PngFilter? filterFromByte(u8 code) {
+	@inline @realtime private static PngWireFilter? wireFilterFromByte(u8 code) {
 		switch (code) {
 			case 0:
-				return PngFilter.None;
+				return PngWireFilter.None;
 			case 1:
-				return PngFilter.Sub;
+				return PngWireFilter.Sub;
 			case 2:
-				return PngFilter.Up;
+				return PngWireFilter.Up;
 			case 3:
-				return PngFilter.Average;
+				return PngWireFilter.Average;
 			case 4:
-				return PngFilter.Paeth;
+				return PngWireFilter.Paeth;
 			default:
+				return null;
+		}
+	}
+
+	@inline @realtime private static PngWireFilter? fixedWireFilter(PngFilterMode mode) {
+		switch (mode) {
+			case PngFilterMode.None:
+				return PngWireFilter.None;
+			case PngFilterMode.Sub:
+				return PngWireFilter.Sub;
+			case PngFilterMode.Up:
+				return PngWireFilter.Up;
+			case PngFilterMode.Average:
+				return PngWireFilter.Average;
+			case PngFilterMode.Paeth:
+				return PngWireFilter.Paeth;
+			case PngFilterMode.Adaptive:
 				return null;
 		}
 	}
@@ -86,27 +106,27 @@ public class PngCodec {
 		out.writeU32BE(crc.finish());
 	}
 
-	private static void filterRow(PngFilter filterType, MemoryRange<u8> cur, MemoryRange<u8> prev, bool hasPrev, i64 rowBytes, i64 bpp, MemoryRange<u8> dst) {
+	private static void filterRow(PngWireFilter filterType, MemoryRange<u8> cur, MemoryRange<u8> prev, bool hasPrev, i64 rowBytes, i64 bpp, MemoryRange<u8> dst) {
 		switch (filterType) {
-			case PngFilter.None:
+			case PngWireFilter.None:
 				dst.copyRange(0, cur, 0, rowBytes);
-			case PngFilter.Sub:
+			case PngWireFilter.Sub:
 				for (i64 i = 0; i < rowBytes; i += 1) {
 					u8 left = i >= bpp ? cur[i - bpp] : u8(0);
 					dst[i] = u8((i32(cur[i]) - i32(left)) & 0xFF);
 				}
-			case PngFilter.Up:
+			case PngWireFilter.Up:
 				for (i64 i = 0; i < rowBytes; i += 1) {
 					u8 up = hasPrev ? prev[i] : u8(0);
 					dst[i] = u8((i32(cur[i]) - i32(up)) & 0xFF);
 				}
-			case PngFilter.Average:
+			case PngWireFilter.Average:
 				for (i64 i = 0; i < rowBytes; i += 1) {
 					i32 left = i >= bpp ? i32(cur[i - bpp]) : 0;
 					i32 up = hasPrev ? i32(prev[i]) : 0;
 					dst[i] = u8((i32(cur[i]) - ((left + up) >> 1)) & 0xFF);
 				}
-			case PngFilter.Paeth:
+			case PngWireFilter.Paeth:
 				for (i64 i = 0; i < rowBytes; i += 1) {
 					u8 left = i >= bpp ? cur[i - bpp] : u8(0);
 					u8 up = hasPrev ? prev[i] : u8(0);
@@ -114,8 +134,6 @@ public class PngCodec {
 					u8 pred = PngCodec.paethPredictor(left, up, upLeft);
 					dst[i] = u8((i32(cur[i]) - i32(pred)) & 0xFF);
 				}
-			case PngFilter.Adaptive:
-				dst.copyRange(0, cur, 0, rowBytes);
 		}
 	}
 
@@ -128,27 +146,27 @@ public class PngCodec {
 		return score;
 	}
 
-	private static void unfilterRow(PngFilter filterType, MemoryRange<u8> raw, i64 rawOff, MemoryRange<u8> out, i64 dstOff, i64 prevOff, bool hasPrev, i64 rowBytes, i64 bpp) {
+	private static void unfilterRow(PngWireFilter filterType, MemoryRange<u8> raw, i64 rawOff, MemoryRange<u8> out, i64 dstOff, i64 prevOff, bool hasPrev, i64 rowBytes, i64 bpp) {
 		switch (filterType) {
-			case PngFilter.None:
+			case PngWireFilter.None:
 				out.copyRange(dstOff, raw, rawOff, rowBytes);
-			case PngFilter.Sub:
+			case PngWireFilter.Sub:
 				for (i64 i = 0; i < rowBytes; i += 1) {
 					u8 left = i >= bpp ? out[dstOff + i - bpp] : u8(0);
 					out[dstOff + i] = u8((i32(raw[rawOff + i]) + i32(left)) & 0xFF);
 				}
-			case PngFilter.Up:
+			case PngWireFilter.Up:
 				for (i64 i = 0; i < rowBytes; i += 1) {
 					u8 up = hasPrev ? out[prevOff + i] : u8(0);
 					out[dstOff + i] = u8((i32(raw[rawOff + i]) + i32(up)) & 0xFF);
 				}
-			case PngFilter.Average:
+			case PngWireFilter.Average:
 				for (i64 i = 0; i < rowBytes; i += 1) {
 					i32 left = i >= bpp ? i32(out[dstOff + i - bpp]) : 0;
 					i32 up = hasPrev ? i32(out[prevOff + i]) : 0;
 					out[dstOff + i] = u8((i32(raw[rawOff + i]) + ((left + up) >> 1)) & 0xFF);
 				}
-			case PngFilter.Paeth:
+			case PngWireFilter.Paeth:
 				for (i64 i = 0; i < rowBytes; i += 1) {
 					u8 left = i >= bpp ? out[dstOff + i - bpp] : u8(0);
 					u8 up = hasPrev ? out[prevOff + i] : u8(0);
@@ -156,13 +174,11 @@ public class PngCodec {
 					u8 pred = PngCodec.paethPredictor(left, up, upLeft);
 					out[dstOff + i] = u8((i32(raw[rawOff + i]) + i32(pred)) & 0xFF);
 				}
-			case PngFilter.Adaptive:
-				throw FormatError("PNG: invalid Adaptive filter code in scanline");
 		}
 	}
 
 	/// Encodes `img` (`RGBA8`, `RGB8`, or `Gray8`) into a valid PNG byte stream.
-	public static MemoryRange<u8> encode(ImageBuffer img, PngFilter filterMode = PngFilter.Adaptive) {
+	public static MemoryRange<u8> encode(ImageBuffer img, PngFilterMode filterMode = PngFilterMode.Adaptive) {
 		PngColorType colorType = PngColorType.RGBA;
 		i64 bpp = 4;
 		switch (img.format) {
@@ -189,15 +205,15 @@ public class PngCodec {
 		MemoryRange<u8> raw = MemoryRange.allocate<u8>(scanlineLen * h);
 		MemoryRange<u8> cand = MemoryRange.allocate<u8>(rowBytes);
 		MemoryRange<u8> bestBuf = MemoryRange.allocate<u8>(rowBytes);
-		Vector<PngFilter> allFilters = [PngFilter.None, PngFilter.Sub, PngFilter.Up, PngFilter.Average, PngFilter.Paeth];
+		Vector<PngWireFilter> allFilters = [PngWireFilter.None, PngWireFilter.Sub, PngWireFilter.Up, PngWireFilter.Average, PngWireFilter.Paeth];
+		PngWireFilter? fixedFilter = PngCodec.fixedWireFilter(filterMode);
 
 		for (i64 y = 0; y < h; y += 1) {
 			MemoryRange<u8> cur = img.bytes.slice(y * rowBytes, rowBytes);
 			bool hasPrev = y > 0;
 			MemoryRange<u8> prev = hasPrev ? img.bytes.slice((y - 1) * rowBytes, rowBytes) : cur;
-			PngFilter chosen = filterMode;
-			if (filterMode == PngFilter.Adaptive) {
-				chosen = PngFilter.None;
+			PngWireFilter chosen = PngWireFilter.None;
+			if (fixedFilter == null) {
 				i64 bestScore = I64_MAX;
 				for ft in allFilters {
 					PngCodec.filterRow(ft, cur, prev, hasPrev, rowBytes, bpp, cand);
@@ -209,6 +225,7 @@ public class PngCodec {
 					}
 				}
 			} else {
+				chosen = fixedFilter;
 				PngCodec.filterRow(chosen, cur, prev, hasPrev, rowBytes, bpp, bestBuf);
 			}
 			i64 outOff = y * scanlineLen;
@@ -405,7 +422,7 @@ public class PngCodec {
 		i64 scanlineLen = rowBytes + 1;
 		for (i64 y = 0; y < height; y += 1) {
 			i64 rawOff = y * scanlineLen;
-			PngFilter? ft = PngCodec.filterFromByte(plain[rawOff]);
+			PngWireFilter? ft = PngCodec.wireFilterFromByte(plain[rawOff]);
 			if (ft == null) {
 				throw FormatError("PNG: unsupported scanline filter type");
 			}

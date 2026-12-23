@@ -1,4 +1,4 @@
-//! Color: exact EOTF/OETF transfer functions, SIMD 3x3 chromatic adaptation matrices, Oklab, and ICC profile reader.
+//! Color: exact EOTF/OETF transfer functions, native `f32x3x3` chromatic adaptation matrices, Oklab, and ICC profile reader.
 
 import Library.Core.Bytes.{Bytes, CodecOps};
 import Library.Media.{ColorTables, Image, ImageHeaders};
@@ -9,89 +9,54 @@ const i64 ICC_TAG_TABLE_OFFSET = 132;
 const i64 ICC_MAX_TAGS = 4096;
 const u32 ICC_TAG_DESC = 0x64657363;
 
-/// Row-major 3x3 color transform matrix backed by SIMD `f32x3` rows.
-public class ColorMatrix3x3 {
-	public f32x3 row0;
-	public f32x3 row1;
-	public f32x3 row2;
-
-	public ColorMatrix3x3(f32x3 row0, f32x3 row1, f32x3 row2) {
-		self.row0 = row0;
-		self.row1 = row1;
-		self.row2 = row2;
+/// Transfer functions, native `f32x3x3` gamut/adaptation transforms, Oklab conversions, and image color conversion.
+public class Color {
+	/// Identity 3x3 color matrix (`f32x3x3`).
+	@inline @realtime public static f32x3x3 matrixIdentity() {
+		return f32x3x3(1.0);
 	}
 
-	/// Identity 3x3 matrix.
-	@noThrow public static ColorMatrix3x3 identity() {
-		return ColorMatrix3x3(f32x3(1.0, 0.0, 0.0), f32x3(0.0, 1.0, 0.0), f32x3(0.0, 0.0, 1.0));
+	/// Constructs a column-major `f32x3x3` color transform matrix from 3 row vectors `(row0, row1, row2)`.
+	@inline @realtime public static f32x3x3 matrixFromRows(f32x3 row0, f32x3 row1, f32x3 row2) {
+		return f32x3x3(f32x3(row0.x, row1.x, row2.x), f32x3(row0.y, row1.y, row2.y), f32x3(row0.z, row1.z, row2.z));
 	}
 
-	/// Applies this 3x3 color matrix to an RGB/XYZ `f32x3` vector using SIMD `dot`.
-	@inline @realtime public f32x3 apply(f32x3 v) {
-		return f32x3(dot(self.row0, v), dot(self.row1, v), dot(self.row2, v));
+	/// Linear `cs` -> `XYZ_D65` `f32x3x3` matrix from `ColorTables`.
+	@realtime public static f32x3x3 matrixToXyzD65(ColorSpace cs) {
+		return Color.matrixFromRows(f32x3(f32(colorSpaceToXyzD65(cs, 0)), f32(colorSpaceToXyzD65(cs, 1)), f32(colorSpaceToXyzD65(cs, 2))), f32x3(f32(colorSpaceToXyzD65(cs, 3)), f32(colorSpaceToXyzD65(cs, 4)), f32(colorSpaceToXyzD65(cs, 5))), f32x3(f32(colorSpaceToXyzD65(cs, 6)), f32(colorSpaceToXyzD65(cs, 7)), f32(colorSpaceToXyzD65(cs, 8))));
 	}
 
-	/// Matrix composition `self * other`.
-	@noThrow public ColorMatrix3x3 operator *(ColorMatrix3x3 other) {
-		f32x3 c0 = f32x3(other.row0.x, other.row1.x, other.row2.x);
-		f32x3 c1 = f32x3(other.row0.y, other.row1.y, other.row2.y);
-		f32x3 c2 = f32x3(other.row0.z, other.row1.z, other.row2.z);
-		return ColorMatrix3x3(f32x3(dot(self.row0, c0), dot(self.row0, c1), dot(self.row0, c2)), f32x3(dot(self.row1, c0), dot(self.row1, c1), dot(self.row1, c2)), f32x3(dot(self.row2, c0), dot(self.row2, c1), dot(self.row2, c2)));
+	/// `XYZ_D65` -> linear `cs` `f32x3x3` matrix from `ColorTables`.
+	@realtime public static f32x3x3 matrixFromXyzD65(ColorSpace cs) {
+		return Color.matrixFromRows(f32x3(f32(colorSpaceFromXyzD65(cs, 0)), f32(colorSpaceFromXyzD65(cs, 1)), f32(colorSpaceFromXyzD65(cs, 2))), f32x3(f32(colorSpaceFromXyzD65(cs, 3)), f32(colorSpaceFromXyzD65(cs, 4)), f32(colorSpaceFromXyzD65(cs, 5))), f32x3(f32(colorSpaceFromXyzD65(cs, 6)), f32(colorSpaceFromXyzD65(cs, 7)), f32(colorSpaceFromXyzD65(cs, 8))));
 	}
 
-	/// Exact element-wise matrix equality (`IEquatable`).
-	@noThrow public bool operator ==(ColorMatrix3x3 other) {
-		return self.row0 == other.row0 && self.row1 == other.row1 && self.row2 == other.row2;
-	}
-
-	/// Linear `cs` -> `XYZ_D65` matrix from `ColorTables`.
-	@noThrow public static ColorMatrix3x3 toXyzD65(ColorSpace cs) {
-		return ColorMatrix3x3(f32x3(f32(colorSpaceToXyzD65(cs, 0)), f32(colorSpaceToXyzD65(cs, 1)), f32(colorSpaceToXyzD65(cs, 2))), f32x3(f32(colorSpaceToXyzD65(cs, 3)), f32(colorSpaceToXyzD65(cs, 4)), f32(colorSpaceToXyzD65(cs, 5))), f32x3(f32(colorSpaceToXyzD65(cs, 6)), f32(colorSpaceToXyzD65(cs, 7)), f32(colorSpaceToXyzD65(cs, 8))));
-	}
-
-	/// `XYZ_D65` -> linear `cs` matrix from `ColorTables`.
-	@noThrow public static ColorMatrix3x3 fromXyzD65(ColorSpace cs) {
-		return ColorMatrix3x3(f32x3(f32(colorSpaceFromXyzD65(cs, 0)), f32(colorSpaceFromXyzD65(cs, 1)), f32(colorSpaceFromXyzD65(cs, 2))), f32x3(f32(colorSpaceFromXyzD65(cs, 3)), f32(colorSpaceFromXyzD65(cs, 4)), f32(colorSpaceFromXyzD65(cs, 5))), f32x3(f32(colorSpaceFromXyzD65(cs, 6)), f32(colorSpaceFromXyzD65(cs, 7)), f32(colorSpaceFromXyzD65(cs, 8))));
-	}
-
-	/// Direct linear gamut conversion matrix from `src` to `dst` via `XYZ_D65`.
-	@noThrow public static ColorMatrix3x3 between(ColorSpace src, ColorSpace dst) {
+	/// Direct linear gamut conversion `f32x3x3` matrix from `src` to `dst` via `XYZ_D65`.
+	@realtime public static f32x3x3 matrixBetween(ColorSpace src, ColorSpace dst) {
 		if (src == dst) {
-			return ColorMatrix3x3.identity();
+			return f32x3x3(1.0);
 		}
-		return ColorMatrix3x3.fromXyzD65(dst) * ColorMatrix3x3.toXyzD65(src);
+		return Color.matrixFromXyzD65(dst) * Color.matrixToXyzD65(src);
 	}
 
 	@inline @realtime private static bool isFiniteVec3(f32x3 v) {
 		return Math.isFinite(f64(v.x)) && Math.isFinite(f64(v.y)) && Math.isFinite(f64(v.z));
 	}
 
-	/// Builds a Bradford chromatic adaptation 3x3 matrix mapping `srcWhiteXyz` to `dstWhiteXyz`.
-	public static ColorMatrix3x3 bradfordAdapt(f32x3 srcWhiteXyz, f32x3 dstWhiteXyz) {
-		if (!ColorMatrix3x3.isFiniteVec3(srcWhiteXyz) || !ColorMatrix3x3.isFiniteVec3(dstWhiteXyz)) {
+	/// Builds a Bradford chromatic adaptation `f32x3x3` matrix mapping `srcWhiteXyz` to `dstWhiteXyz`.
+	public static f32x3x3 bradfordAdapt(f32x3 srcWhiteXyz, f32x3 dstWhiteXyz) {
+		if (!Color.isFiniteVec3(srcWhiteXyz) || !Color.isFiniteVec3(dstWhiteXyz)) {
 			throw InvalidArgumentError("bradfordAdapt requires finite white-point XYZ coordinates");
 		}
-		ColorMatrix3x3 fwd = ColorMatrix3x3(f32x3(f32(bradfordForward(0)), f32(bradfordForward(1)), f32(bradfordForward(2))), f32x3(f32(bradfordForward(3)), f32(bradfordForward(4)), f32(bradfordForward(5))), f32x3(f32(bradfordForward(6)), f32(bradfordForward(7)), f32(bradfordForward(8))));
-		ColorMatrix3x3 inv = ColorMatrix3x3(f32x3(f32(bradfordInverse(0)), f32(bradfordInverse(1)), f32(bradfordInverse(2))), f32x3(f32(bradfordInverse(3)), f32(bradfordInverse(4)), f32(bradfordInverse(5))), f32x3(f32(bradfordInverse(6)), f32(bradfordInverse(7)), f32(bradfordInverse(8))));
-		f32x3 cs = fwd.apply(srcWhiteXyz);
-		f32x3 cd = fwd.apply(dstWhiteXyz);
+		f32x3x3 fwd = Color.matrixFromRows(f32x3(f32(bradfordForward(0)), f32(bradfordForward(1)), f32(bradfordForward(2))), f32x3(f32(bradfordForward(3)), f32(bradfordForward(4)), f32(bradfordForward(5))), f32x3(f32(bradfordForward(6)), f32(bradfordForward(7)), f32(bradfordForward(8))));
+		f32x3x3 inv = Color.matrixFromRows(f32x3(f32(bradfordInverse(0)), f32(bradfordInverse(1)), f32(bradfordInverse(2))), f32x3(f32(bradfordInverse(3)), f32(bradfordInverse(4)), f32(bradfordInverse(5))), f32x3(f32(bradfordInverse(6)), f32(bradfordInverse(7)), f32(bradfordInverse(8))));
+		f32x3 cs = fwd * srcWhiteXyz;
+		f32x3 cd = fwd * dstWhiteXyz;
 		if (Math.absFloat(f64(cs.x)) < 1e-12 || Math.absFloat(f64(cs.y)) < 1e-12 || Math.absFloat(f64(cs.z)) < 1e-12) {
 			throw InvalidArgumentError("bradfordAdapt source cone response is degenerate");
 		}
-		ColorMatrix3x3 diag = ColorMatrix3x3(f32x3(cd.x / cs.x, 0.0, 0.0), f32x3(0.0, cd.y / cs.y, 0.0), f32x3(0.0, 0.0, cd.z / cs.z));
+		f32x3x3 diag = f32x3x3(f32x3(cd.x / cs.x, 0.0, 0.0), f32x3(0.0, cd.y / cs.y, 0.0), f32x3(0.0, 0.0, cd.z / cs.z));
 		return inv * (diag * fwd);
-	}
-}
-
-/// Transfer functions, Oklab perceptual conversions, and full image color-space conversion.
-public class Color {
-	/// Sign-preserving cube root.
-	@realtime public static f64 cbrt(f64 x) {
-		if (x == 0.0) {
-			return 0.0;
-		}
-		f64 mag = Math.pow(Math.absFloat(x), 1.0 / 3.0);
-		return x < 0.0 ? -mag : mag;
 	}
 
 	/// IEC 61966-2-1 sRGB EOTF (encoded -> linear).
@@ -279,9 +244,9 @@ public class Color {
 		f64 l = 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b;
 		f64 m = 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b;
 		f64 s = 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b;
-		f64 lc = Color.cbrt(l);
-		f64 mc = Color.cbrt(m);
-		f64 sc = Color.cbrt(s);
+		f64 lc = Math.cbrt(l);
+		f64 mc = Math.cbrt(m);
+		f64 sc = Math.cbrt(s);
 		f64 L = 0.2104542553 * lc + 0.7936177850 * mc - 0.0040720468 * sc;
 		f64 A = 1.9779984951 * lc - 2.4285922050 * mc + 0.4505937099 * sc;
 		f64 B = 0.0259040371 * lc + 0.7827717662 * mc - 0.8086757660 * sc;
@@ -306,24 +271,24 @@ public class Color {
 	}
 
 	/// Converts a single RGB/Lab triple from `src` to `dst` color space.
-	public static f32x3 convertTriplet(f32x3 c, ColorSpace src, ColorSpace dst) {
+	@realtime public static f32x3 convertTriplet(f32x3 c, ColorSpace src, ColorSpace dst) {
 		if (src == dst) {
 			return c;
 		}
 		f32x3 xyz = f32x3(0.0);
 		if (src == ColorSpace.Oklab) {
 			f32x3 linSrgb = Color.oklabToRgb(c);
-			xyz = ColorMatrix3x3.toXyzD65(ColorSpace.LinearSRGB).apply(linSrgb);
+			xyz = Color.matrixToXyzD65(ColorSpace.LinearSRGB) * linSrgb;
 		} else {
 			TransferFunction stf = colorSpaceTransfer(src);
 			f32x3 lin = f32x3(Color.decodeTransfer(stf, c.x), Color.decodeTransfer(stf, c.y), Color.decodeTransfer(stf, c.z));
-			xyz = ColorMatrix3x3.toXyzD65(src).apply(lin);
+			xyz = Color.matrixToXyzD65(src) * lin;
 		}
 		if (dst == ColorSpace.Oklab) {
-			f32x3 linSrgb = ColorMatrix3x3.fromXyzD65(ColorSpace.LinearSRGB).apply(xyz);
+			f32x3 linSrgb = Color.matrixFromXyzD65(ColorSpace.LinearSRGB) * xyz;
 			return Color.rgbToOklab(linSrgb);
 		}
-		f32x3 dstLin = ColorMatrix3x3.fromXyzD65(dst).apply(xyz);
+		f32x3 dstLin = Color.matrixFromXyzD65(dst) * xyz;
 		TransferFunction dtf = colorSpaceTransfer(dst);
 		return f32x3(Color.encodeTransfer(dtf, dstLin.x), Color.encodeTransfer(dtf, dstLin.y), Color.encodeTransfer(dtf, dstLin.z));
 	}
@@ -337,25 +302,24 @@ public class Color {
 		ImageBuffer out = ImageBuffer.allocateRGBA32F(img.width, img.height, dst);
 		TransferFunction stf = colorSpaceTransfer(src);
 		TransferFunction dtf = colorSpaceTransfer(dst);
-		// Hoist all 3x3 transform matrices outside the pixel loop so per-pixel cost is pure SIMD arithmetic.
-		ColorMatrix3x3 srcToXyz = src == ColorSpace.Oklab ? ColorMatrix3x3.toXyzD65(ColorSpace.LinearSRGB) : ColorMatrix3x3.toXyzD65(src);
-		ColorMatrix3x3 xyzToDst = dst == ColorSpace.Oklab ? ColorMatrix3x3.fromXyzD65(ColorSpace.LinearSRGB) : ColorMatrix3x3.fromXyzD65(dst);
-		ColorMatrix3x3 direct = (src != ColorSpace.Oklab && dst != ColorSpace.Oklab) ? (xyzToDst * srcToXyz) : ColorMatrix3x3.identity();
+		f32x3x3 srcToXyz = src == ColorSpace.Oklab ? Color.matrixToXyzD65(ColorSpace.LinearSRGB) : Color.matrixToXyzD65(src);
+		f32x3x3 xyzToDst = dst == ColorSpace.Oklab ? Color.matrixFromXyzD65(ColorSpace.LinearSRGB) : Color.matrixFromXyzD65(dst);
+		f32x3x3 direct = (src != ColorSpace.Oklab && dst != ColorSpace.Oklab) ? (xyzToDst * srcToXyz) : f32x3x3(1.0);
 		for (i64 y = 0; y < img.height; y += 1) {
 			for (i64 x = 0; x < img.width; x += 1) {
 				f32x4 px = img.getPixelF32(x, y);
 				f32x3 res = f32x3(0.0);
 				if (src == ColorSpace.Oklab) {
-					f32x3 xyz = srcToXyz.apply(Color.oklabToRgb(px.rgb));
-					f32x3 dstLin = xyzToDst.apply(xyz);
+					f32x3 xyz = srcToXyz * Color.oklabToRgb(px.rgb);
+					f32x3 dstLin = xyzToDst * xyz;
 					res = f32x3(Color.encodeTransfer(dtf, dstLin.x), Color.encodeTransfer(dtf, dstLin.y), Color.encodeTransfer(dtf, dstLin.z));
 				} else if (dst == ColorSpace.Oklab) {
 					f32x3 lin = f32x3(Color.decodeTransfer(stf, px.r), Color.decodeTransfer(stf, px.g), Color.decodeTransfer(stf, px.b));
-					f32x3 linSrgb = xyzToDst.apply(srcToXyz.apply(lin));
+					f32x3 linSrgb = xyzToDst * (srcToXyz * lin);
 					res = Color.rgbToOklab(linSrgb);
 				} else {
 					f32x3 lin = f32x3(Color.decodeTransfer(stf, px.r), Color.decodeTransfer(stf, px.g), Color.decodeTransfer(stf, px.b));
-					f32x3 mapped = direct.apply(lin);
+					f32x3 mapped = direct * lin;
 					res = f32x3(Color.encodeTransfer(dtf, mapped.x), Color.encodeTransfer(dtf, mapped.y), Color.encodeTransfer(dtf, mapped.z));
 				}
 				out.setPixelF32(x, y, f32x4(res.x, res.y, res.z, px.a));
@@ -367,14 +331,14 @@ public class Color {
 
 /// Parsed ICC.1 profile header and validated tag table backed by generated `IccProfileHeader` and `IccTagRecord`.
 public class IccProfile {
-	public IccProfileHeader header;
-	public Vector<IccTagRecord> tags;
-	public string description;
+	IccProfileHeader headerVal;
+	Vector<IccTagRecord> tagList;
+	string descText;
 
 	public IccProfile(IccProfileHeader header, Vector<IccTagRecord> tags, string description) {
-		self.header = header;
-		self.tags = tags;
-		self.description = description;
+		self.headerVal = header;
+		self.tagList = tags.clone();
+		self.descText = description;
 	}
 
 	private static string fourCC(u32 v) {
@@ -383,8 +347,22 @@ public class IccProfile {
 		return buf.toString();
 	}
 
+	/// Decoded 128-byte ICC profile header.
+	@inline @realtime public IccProfileHeader header { get => self.headerVal; }
+
+	/// Profile description string extracted from the `'desc'` tag, if present.
+	@inline @realtime public string description { get => self.descText; }
+
+	/// Number of parsed tag records in this ICC profile.
+	@inline @realtime @range(min = 0) public i64 tagCount { get => self.tagList.length; }
+
+	/// Returns tag record at `index`.
+	public IccTagRecord tagAt(i64 index) {
+		return self.tagList[index];
+	}
+
 	/// FourCC name of the profile's data color space (e.g. `"RGB "`, `"GRAY"`).
-	public string colorSpaceTag { get => IccProfile.fourCC(self.header.colorSpace); }
+	public string colorSpaceTag { get => IccProfile.fourCC(self.headerVal.colorSpace); }
 
 	/// Parses and validates an ICC.1 profile header (`128` bytes, `'acsp'` check) and its tag table.
 	public static IccProfile parse(MemoryRange<u8> bytes) {
@@ -433,7 +411,7 @@ public class IccProfile {
 
 	/// Looks up a tag record by 32-bit big-endian FourCC signature.
 	@noThrow public IccTagRecord? findTag(u32 signature) {
-		for e in self.tags {
+		for e in self.tagList {
 			if (e.signature == signature) {
 				return e;
 			}
@@ -443,7 +421,7 @@ public class IccProfile {
 
 	/// Infers a `ColorSpace` from the parsed ICC description if recognized.
 	public ColorSpace? inferColorSpace() {
-		string low = self.description.toLowerAscii();
+		string low = self.descText.toLowerAscii();
 		if (low.contains("display p3") || low.contains("dci-p3")) {
 			return ColorSpace.DisplayP3;
 		}

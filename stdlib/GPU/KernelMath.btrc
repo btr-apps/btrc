@@ -1,15 +1,9 @@
 //! KernelMath: pure 32-bit float shader math shared across CPU and all 5 GPU shader targets
 //! (Metal, WGSL, CUDA, SPIR-V, and DXIL). Uses only baseline portable GPU operations.
 
-/// Clamps `x` into `[0.0, 1.0]`.
-@inline @realtime public f32 clamp01(f32 x) {
-	if (x < 0.0) {
-		return 0.0;
-	}
-	if (x > 1.0) {
-		return 1.0;
-	}
-	return x;
+/// Package-private unit-interval clamp for GPU shader targets (where host `@send` helpers are unavailable).
+@inline @realtime f32 clampUnit(f32 x) {
+	return x > 0.0 ? (x < 1.0 ? x : 1.0) : 0.0;
 }
 
 /// Absolute value of an `f32`.
@@ -27,50 +21,21 @@
 	return a < b ? a : b;
 }
 
-/// Fast IEC sRGB transfer function (`linear -> sRGB`) using portable `sqrt` only (< 0.0005 max error).
-@inline @realtime public f32 linearToSrgbChannel(f32 c) {
-	f32 x = clamp01(c);
-	if (x <= 0.0031308) {
-		return x * 12.92;
-	}
-	f32 s1 = sqrt(x);
-	f32 s2 = sqrt(s1);
-	f32 s3 = sqrt(s2);
-	return clamp01(0.662002687 * s1 + 0.684122060 * s2 - 0.323583601 * s3 - 0.0225411470 * x);
-}
-
-/// Converts a linear RGBA color to sRGB RGB while preserving clamped linear alpha.
-@inline @realtime public f32x4 linearToSrgbRgba(f32x4 color) {
-	return f32x4(linearToSrgbChannel(color.x), linearToSrgbChannel(color.y), linearToSrgbChannel(color.z), clamp01(color.w));
-}
-
-/// Narkowicz ACES filmic tone-mapping curve for one HDR channel.
+/// Narkowicz ACES filmic tone-mapping curve for one linear HDR channel.
 @inline @realtime public f32 acesFilmicChannel(f32 x) {
 	f32 v = maxF32(x, 0.0);
 	f32 num = v * (2.51 * v + 0.03);
 	f32 den = v * (2.43 * v + 0.59) + 0.14;
-	return clamp01(num / den);
+	return clampUnit(num / den);
 }
 
-/// Exposure-scaled ACES filmic tone mapping followed by sRGB encoding.
+/// Exposure-scaled ACES filmic tone mapping returning linear RGBA with clamped alpha.
 @inline @realtime public f32x4 acesToneMapRgba(f32x4 hdr, f32 exposure) {
 	f32 e = maxF32(exposure, 0.0);
-	f32 r = linearToSrgbChannel(acesFilmicChannel(hdr.x * e));
-	f32 g = linearToSrgbChannel(acesFilmicChannel(hdr.y * e));
-	f32 b = linearToSrgbChannel(acesFilmicChannel(hdr.z * e));
-	return f32x4(r, g, b, clamp01(hdr.w));
-}
-
-/// Exact 2D signed distance to an axis-aligned rounded rectangle centered at the origin.
-@inline @realtime public f32 sdfRoundedRect2d(f32x2 p, f32x2 halfSize, f32 radius) {
-	f32 r = minF32(maxF32(radius, 0.0), minF32(halfSize.x, halfSize.y));
-	f32 qx = absF32(p.x) - halfSize.x + r;
-	f32 qy = absF32(p.y) - halfSize.y + r;
-	f32 ox = maxF32(qx, 0.0);
-	f32 oy = maxF32(qy, 0.0);
-	f32 outside = length(f32x2(ox, oy));
-	f32 inside = minF32(maxF32(qx, qy), 0.0);
-	return outside + inside - r;
+	f32 r = acesFilmicChannel(hdr.x * e);
+	f32 g = acesFilmicChannel(hdr.y * e);
+	f32 b = acesFilmicChannel(hdr.z * e);
+	return f32x4(r, g, b, clampUnit(hdr.w));
 }
 
 /// 2x2 box-filter average for mipmap downsampling.
