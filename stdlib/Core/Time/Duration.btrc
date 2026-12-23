@@ -6,6 +6,8 @@ import Library.Core.Math;
 import Library.Core.String;
 import Library.Core.StringBuilder;
 
+const u64 DURATION_HASH_GOLDEN_RATIO = 0x9E3779B97F4A7C15;
+
 /// Nanoseconds in one microsecond (`1,000`).
 public const i64 NANOS_PER_MICRO = 1000;
 
@@ -144,7 +146,7 @@ public class Duration implements IFormattable, IHashable {
 
 	/// 64-bit hash code.
 	@inline @realtime public u64 hashCode() {
-		return u64(self.totalNanos) * 0x9E3779B97F4A7C15;
+		return u64(self.totalNanos) * DURATION_HASH_GOLDEN_RATIO;
 	}
 
 	/// Formats this duration with adaptive units (`ns`, `us`, `ms`, `s`).

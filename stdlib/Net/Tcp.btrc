@@ -5,6 +5,7 @@ import Library.Net.Dns;
 import Library.Net.IpAddr;
 import Library.Net.RawNet;
 import Library.Net.Socket;
+import Library.Net.UnixSocketHooks;
 import Library.System.Error;
 
 const i64 TCP_READ_CHUNK = 16384;
@@ -28,6 +29,7 @@ public class TcpStream {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
 			}
+			posixConfigureSocketNoSigpipe(holder.rawFd());
 			SockAddr sa = addr.toPosixSockAddr();
 			connect(holder.rawFd(), sa, SOCKADDR_IN_SIZE);
 			RawSocket sock = holder;
@@ -67,14 +69,14 @@ public class TcpStream {
 		return 0;
 	}
 
-	/// Writes up to `data.length` bytes, retrying on `EINTR`.
+	/// Writes up to `data.length` bytes, retrying on `EINTR` without raising `SIGPIPE` on closed peers.
 	public i64 write(MemoryRange<u8> data) {
 		if (data.length == 0) {
 			return 0;
 		}
 		while (true) {
 			try {
-				return send(self.sock.rawFd(), data, 0);
+				return posixWriteSocketNoSigpipe(self.sock.rawFd(), data);
 			} catch (PlatformError e) {
 				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
 					continue;
@@ -181,6 +183,7 @@ public class TcpListener {
 			if (holder == null) {
 				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
 			}
+			posixConfigureSocketNoSigpipe(holder.rawFd());
 			holder.setReuseAddr(true);
 			SockAddr sa = addr.toPosixSockAddr();
 			bind(holder.rawFd(), sa, SOCKADDR_IN_SIZE);
@@ -205,8 +208,18 @@ public class TcpListener {
 		while (true) {
 			try {
 				i32 clientFd = accept(self.sock.rawFd(), null, null);
-				RawSocket clientSock = RawSocket.adopt(clientFd);
-				return TcpStream(clientSock);
+				RawSocket? holder = RawSocket.adopt(clientFd);
+				try {
+					if (holder == null) {
+						throw SystemError(SystemErrorKind.Other, 0, "accept", "", "socket adopt failed");
+					}
+					posixConfigureSocketNoSigpipe(holder.rawFd(), true);
+					RawSocket clientSock = holder;
+					holder = null;
+					return TcpStream(clientSock);
+				} finally {
+					holder?.close();
+				}
 			} catch (PlatformError e) {
 				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
 					continue;

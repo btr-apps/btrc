@@ -78,7 +78,6 @@ symbols = [
 	"listen",
 	"accept",
 	"connect",
-	"send",
 	"recv",
 	"sendto",
 	"recvfrom",
@@ -92,7 +91,6 @@ symbols = [
 	"FD_CLOEXEC",
 	"AF_UNIX",
 	"AF_INET",
-	"AF_INET6",
 	"SOCK_STREAM",
 	"SOCK_DGRAM",
 	"SOL_SOCKET",
@@ -169,11 +167,13 @@ os = ["macos", "ios", "ipados"]
 conventions = "posix"
 sdk-header = [
 	"sys/socket.h",
+	"errno.h",
 ]
 symbols = [
 	"setsockopt",
 	"SOL_SOCKET",
 	"SO_NOSIGPIPE",
+	"EINVAL",
 ]
 
 [[native.bindings]]

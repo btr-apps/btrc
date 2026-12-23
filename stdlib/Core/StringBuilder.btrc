@@ -152,7 +152,7 @@ public class StringBuilder {
 				capacity = needed;
 				break;
 			}
-			capacity = capacity * 2;
+			capacity *= 2;
 		}
 		Storage<u8> larger = Storage<u8>(capacity);
 		if (self.storage.count > 0) {

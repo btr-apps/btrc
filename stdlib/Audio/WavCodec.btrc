@@ -59,13 +59,22 @@ public class WavAudio {
 	}
 
 	/// Sample rate in Hz.
-	@inline @realtime public i64 sampleRate { get => self.sampleRateVal; }
+	@inline @realtime @range(min = 1) public i64 sampleRate { get {
+		i64 v = self.sampleRateVal;
+		return v >= 1 ? v : 1;
+	} }
 
 	/// Channel count (`[1, 64]`).
-	@inline @realtime public i64 channels { get => self.channelsVal; }
+	@inline @realtime @range(min = 1) public i64 channels { get {
+		i64 v = self.channelsVal;
+		return v >= 1 ? v : 1;
+	} }
 
 	/// Samples per channel.
-	@inline @realtime public i64 frameCount { get => self.frameCountVal; }
+	@inline @realtime @range(min = 0) public i64 frameCount { get {
+		i64 v = self.frameCountVal;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// PCM/IEEE sample format (`I16`, `I24`, or `F32`).
 	@inline @realtime public SampleFormat format { get => self.formatVal; }
@@ -89,9 +98,14 @@ public class WavCodec {
 				return (WAV_FORMAT_PCM, u16(24));
 			case SampleFormat.F32:
 				return (WAV_FORMAT_IEEE_FLOAT, u16(32));
-			default:
-				throw InvalidArgumentError("WavCodec supports SampleFormat I16, I24, and F32 only");
+			case SampleFormat.F64:
+				break;
+			case SampleFormat.I32:
+				break;
+			case SampleFormat.U8:
+				break;
 		}
+		throw InvalidArgumentError("WavCodec supports SampleFormat I16, I24, and F32 only");
 	}
 
 	@inline @realtime private static i32 quantizeSigned(f32 sample, f64 scale, i32 minVal, i32 maxVal) {
@@ -104,21 +118,6 @@ public class WavCodec {
 			return maxVal;
 		}
 		return i32(q);
-	}
-
-	@inline private static void writeI24LE(MemoryRange<u8> buf, i64 off, i32 val) {
-		CodecOps.writeU16LE(buf, off, u16(val & 0xFFFF));
-		CodecOps.writeU8LE(buf, off + 2, u8((val >> 16) & 0xFF));
-	}
-
-	@inline private static i32 readI24LE(MemoryRange<u8> buf, i64 off) {
-		u32 lo = u32(CodecOps.readU16LE(buf, off));
-		u32 hi = u32(CodecOps.readU8LE(buf, off + 2));
-		u32 raw = lo | (hi << 16);
-		if ((raw & 0x800000) != u32(0)) {
-			raw = raw | 0xFF000000;
-		}
-		return i32(raw);
 	}
 
 	/// Encodes `audio` into a valid RIFF/WAVE byte buffer using generated container headers.
@@ -172,7 +171,7 @@ public class WavCodec {
 					case SampleFormat.I24:
 						{
 							i32 v = WavCodec.quantizeSigned(s, 8388608.0, -8388608, 8388607);
-							WavCodec.writeI24LE(out, pos, v);
+							CodecOps.writeI24LE(out, pos, v);
 							pos += 3;
 						}
 					case SampleFormat.F32:
@@ -180,7 +179,11 @@ public class WavCodec {
 							CodecOps.writeF32LE(out, pos, s);
 							pos += 4;
 						}
-					default:
+					case SampleFormat.F64:
+						throw InvalidArgumentError("WavCodec supports SampleFormat I16, I24, and F32 only");
+					case SampleFormat.I32:
+						throw InvalidArgumentError("WavCodec supports SampleFormat I16, I24, and F32 only");
+					case SampleFormat.U8:
 						throw InvalidArgumentError("WavCodec supports SampleFormat I16, I24, and F32 only");
 				}
 			}
@@ -297,7 +300,7 @@ public class WavCodec {
 						}
 					case SampleFormat.I24:
 						{
-							i32 v = WavCodec.readI24LE(bytes, cur);
+							i32 v = CodecOps.readI24LE(bytes, cur);
 							sample = f32(v) / 8388608.0;
 							cur += 3;
 						}
@@ -306,7 +309,11 @@ public class WavCodec {
 							sample = CodecOps.readF32LE(bytes, cur);
 							cur += 4;
 						}
-					default:
+					case SampleFormat.F64:
+						throw FormatError("WAV unsupported sample format");
+					case SampleFormat.I32:
+						throw FormatError("WAV unsupported sample format");
+					case SampleFormat.U8:
 						throw FormatError("WAV unsupported sample format");
 				}
 				chBuf[f] = sample;

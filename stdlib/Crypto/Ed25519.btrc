@@ -28,9 +28,9 @@ class EdPoint {
 	}
 
 	static Field25519 curveD() {
-		Field25519 num = Field25519.fromSmall(121665).neg();
+		Field25519 num = -Field25519.fromSmall(121665);
 		Field25519 den = Field25519.fromSmall(121666).inv();
-		return num.mul(den);
+		return num * den;
 	}
 
 	static Field25519 sqrtM1() {
@@ -39,7 +39,7 @@ class EdPoint {
 	}
 
 	static EdPoint basePoint() {
-		Field25519 by = Field25519.fromSmall(4).mul(Field25519.fromSmall(5).inv());
+		Field25519 by = Field25519.fromSmall(4) * Field25519.fromSmall(5).inv();
 		EdPoint? decoded = EdPoint.decode(by.toBytes());
 		if (decoded == null) {
 			throw CryptoError("internal error: Ed25519 base point decode failed");
@@ -51,26 +51,26 @@ class EdPoint {
 		Field25519 a = self.x.sq();
 		Field25519 b = self.y.sq();
 		Field25519 z2 = self.z.sq();
-		Field25519 c = z2.add(z2);
-		Field25519 h = a.add(b);
-		Field25519 xy = self.x.add(self.y);
-		Field25519 e = h.sub(xy.sq());
-		Field25519 g = a.sub(b);
-		Field25519 f = c.add(g);
-		return EdPoint(e.mul(f), g.mul(h), f.mul(g), e.mul(h));
+		Field25519 c = z2 + z2;
+		Field25519 h = a + b;
+		Field25519 xy = self.x + self.y;
+		Field25519 e = h - xy.sq();
+		Field25519 g = a - b;
+		Field25519 f = c + g;
+		return EdPoint(e * f, g * h, f * g, e * h);
 	}
 
 	EdPoint addPoint(EdPoint other, Field25519 d2) {
-		Field25519 a = self.y.sub(self.x).mul(other.y.sub(other.x));
-		Field25519 b = self.y.add(self.x).mul(other.y.add(other.x));
-		Field25519 c = self.t.mul(d2).mul(other.t);
-		Field25519 z12 = self.z.mul(other.z);
-		Field25519 d = z12.add(z12);
-		Field25519 e = b.sub(a);
-		Field25519 f = d.sub(c);
-		Field25519 g = d.add(c);
-		Field25519 h = b.add(a);
-		return EdPoint(e.mul(f), g.mul(h), f.mul(g), e.mul(h));
+		Field25519 a = (self.y - self.x) * (other.y - other.x);
+		Field25519 b = (self.y + self.x) * (other.y + other.x);
+		Field25519 c = self.t * d2 * other.t;
+		Field25519 z12 = self.z * other.z;
+		Field25519 d = z12 + z12;
+		Field25519 e = b - a;
+		Field25519 f = d - c;
+		Field25519 g = d + c;
+		Field25519 h = b + a;
+		return EdPoint(e * f, g * h, f * g, e * h);
 	}
 
 	static (EdPoint, EdPoint) cswap(i64 swap, EdPoint a, EdPoint b) {
@@ -83,7 +83,7 @@ class EdPoint {
 
 	static EdPoint scalarMult(EdPoint point, MemoryRange<u8> scalar32) {
 		Field25519 d = EdPoint.curveD();
-		Field25519 d2 = d.add(d);
+		Field25519 d2 = d + d;
 		EdPoint r0 = EdPoint.identity();
 		EdPoint r1 = point;
 		for (i64 i = 255; i >= 0; i -= 1) {
@@ -100,10 +100,10 @@ class EdPoint {
 
 	MemoryRange<u8> encode() {
 		Field25519 zInv = self.z.inv();
-		Field25519 x = self.x.mul(zInv);
-		Field25519 y = self.y.mul(zInv);
+		Field25519 x = self.x * zInv;
+		Field25519 y = self.y * zInv;
 		MemoryRange<u8> out = y.toBytes();
-		out[31] = out[31] | (x.isNegative() << 7);
+		out[31] |= x.isNegative() << 7;
 		return out;
 	}
 
@@ -126,27 +126,27 @@ class EdPoint {
 		Field25519 y = Field25519.fromBytes(bytes);
 		Field25519 d = EdPoint.curveD();
 		Field25519 y2 = y.sq();
-		Field25519 u = y2.sub(Field25519.one());
-		Field25519 v = d.mul(y2).add(Field25519.one());
+		Field25519 u = y2 - Field25519.one();
+		Field25519 v = d * y2 + Field25519.one();
 		Field25519 v2 = v.sq();
-		Field25519 v3 = v2.mul(v);
-		Field25519 v7 = v3.sq().mul(v);
-		Field25519 x = u.mul(v3).mul(u.mul(v7).pow22523());
+		Field25519 v3 = v2 * v;
+		Field25519 v7 = v3.sq() * v;
+		Field25519 x = u * v3 * (u * v7).pow22523();
 
-		Field25519 check = v.mul(x.sq());
+		Field25519 check = v * x.sq();
 		if (check != u) {
-			if (check != u.neg()) {
+			if (check != -u) {
 				return null;
 			}
-			x = x.mul(EdPoint.sqrtM1());
+			x *= EdPoint.sqrtM1();
 		}
 		if (x.isZero && xSign == 1) {
 			return null;
 		}
 		if (x.isNegative() != xSign) {
-			x = x.neg();
+			x = -x;
 		}
-		return EdPoint(x, y, Field25519.one(), x.mul(y));
+		return EdPoint(x, y, Field25519.one(), x * y);
 	}
 }
 
@@ -155,7 +155,7 @@ public class Ed25519 {
 	private static MemoryRange<u8> clampScalar(MemoryRange<u8> digest) {
 		MemoryRange<u8> a = MemoryRange.allocate<u8>(32);
 		a.copyRange(0, digest, 0, 32);
-		a[0] = a[0] & 0xF8;
+		a[0] &= 0xF8;
 		a[31] = (a[31] & 0x7F) | 0x40;
 		return a;
 	}
@@ -274,7 +274,7 @@ public class Ed25519 {
 		MemoryRange<u8> sEnc = signature.slice(32, 32);
 		BigInt order = Ed25519.groupOrder();
 		BigInt sVal = BigInt.fromLittleEndian(sEnc);
-		if (sVal.compare(order) >= 0) {
+		if (sVal >= order) {
 			return false;
 		}
 		EdPoint? aPt = EdPoint.decode(publicKey);
@@ -290,11 +290,11 @@ public class Ed25519 {
 		kHash.update(publicKey);
 		kHash.update(message);
 		MemoryRange<u8> kDigest = kHash.finish();
-		BigInt kScalar = BigInt.fromLittleEndian(kDigest).mod(order);
+		BigInt kScalar = BigInt.fromLittleEndian(kDigest) % order;
 		MemoryRange<u8> kBytes = kScalar.toLittleEndian(32);
 
 		Field25519 d = EdPoint.curveD();
-		Field25519 d2 = d.add(d);
+		Field25519 d2 = d + d;
 		EdPoint lhs = EdPoint.scalarMult(EdPoint.basePoint(), sEnc);
 		EdPoint kA = EdPoint.scalarMult(aPt, kBytes);
 		EdPoint rhs = rPt.addPoint(kA, d2);

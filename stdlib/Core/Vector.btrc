@@ -66,7 +66,7 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// Returns the first element, or `null` when empty.
-	@inline public T? first() {
+	@inline @realtime public T? first() {
 		if (self.storage.count == 0) {
 			return null;
 		}
@@ -74,7 +74,7 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// Returns the last element, or `null` when empty.
-	@inline public T? last() {
+	@inline @realtime public T? last() {
 		if (self.storage.count == 0) {
 			return null;
 		}
@@ -350,7 +350,7 @@ public class Vector<T> implements IIterable<T> {
 						Memory.write(self.storage.start, m, Memory.read(scratch.start, m));
 					}
 				}
-				width = width * 2;
+				width *= 2;
 			}
 		} finally {
 			self.storage.unpin();

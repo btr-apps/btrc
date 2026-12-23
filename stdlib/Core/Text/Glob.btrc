@@ -25,7 +25,11 @@ public class Glob {
 					}
 				}
 				return negated ? !found : found;
-			default:
+			case GlobToken.Star:
+				return false;
+			case GlobToken.GlobStar:
+				return false;
+			case GlobToken.GlobStarDir:
 				return false;
 		}
 	}
@@ -165,6 +169,7 @@ public class Glob {
 				if (!cur[k]) {
 					continue;
 				}
+				bool matchSingle = false;
 				switch (tok) {
 					case GlobToken.GlobStarDir:
 						if (b == '/') {
@@ -180,10 +185,15 @@ public class Glob {
 							nxt[k] = true;
 							nxt[k + 1] = true;
 						}
-					default:
-						if (Glob.matchesByte(tok, b, pathMode)) {
-							nxt[k + 1] = true;
-						}
+					case GlobToken.Literal(_):
+						matchSingle = true;
+					case GlobToken.AnyChar:
+						matchSingle = true;
+					case GlobToken.CharClass(_, _, _):
+						matchSingle = true;
+				}
+				if (matchSingle && Glob.matchesByte(tok, b, pathMode)) {
+					nxt[k + 1] = true;
 				}
 			}
 			Glob.expand(tokens, nxt);
@@ -210,7 +220,11 @@ public class Glob {
 					states[k + 1] = true;
 				case GlobToken.GlobStarDir:
 					states[k + 1] = true;
-				default:
+				case GlobToken.Literal(_):
+					break;
+				case GlobToken.AnyChar:
+					break;
+				case GlobToken.CharClass(_, _, _):
 					break;
 			}
 		}

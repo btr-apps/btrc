@@ -63,7 +63,11 @@ public class TOMLTape {
 				return total;
 			case TOMLValue.Table(fields):
 				return TOMLTape.measureTableBytes(fields);
-			default:
+			case TOMLValue.Bool(_):
+				return 0;
+			case TOMLValue.Int(_):
+				return 0;
+			case TOMLValue.Float(_):
 				return 0;
 		}
 	}

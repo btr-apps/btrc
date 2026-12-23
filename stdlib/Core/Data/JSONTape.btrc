@@ -45,11 +45,15 @@ public class JSONTape {
 
 	/// Parses strict RFC 8259 JSON directly into a flat arena-backed tape without intermediate node objects.
 	public static JSONTape parse(string src, i64 maxDepth = JSON_TAPE_DEFAULT_MAX_DEPTH) {
-		if (!UTF8.isValidString(src)) {
-			throw FormatError("invalid UTF-8 in JSON input");
-		}
 		if (maxDepth < 1) {
 			throw InvalidArgumentError("maxDepth must be at least 1");
+		}
+		return JSONTape.parseRaw(src, maxDepth);
+	}
+
+	static JSONTape parseRaw(string src, i64 maxDepth) {
+		if (!UTF8.isValidString(src)) {
+			throw FormatError("invalid UTF-8 in JSON input");
 		}
 		JSONTapeParser p = JSONTapeParser(src, maxDepth);
 		return p.parseRoot();

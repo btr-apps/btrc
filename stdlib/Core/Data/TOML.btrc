@@ -222,9 +222,16 @@ class TOMLParser {
 					default:
 						throw FormatError(f"TOML key '{key}' is not a table");
 				}
-			default:
-				throw FormatError(f"TOML key '{key}' already defined as scalar");
+			case TOMLValue.Bool(_):
+				break;
+			case TOMLValue.Int(_):
+				break;
+			case TOMLValue.Float(_):
+				break;
+			case TOMLValue.Text(_):
+				break;
 		}
+		throw FormatError(f"TOML key '{key}' already defined as scalar");
 	}
 
 	private (Map<string, TOMLValue>, string) ensureTable(Map<string, TOMLValue> root, Vector<string> path) {
@@ -314,7 +321,13 @@ class TOMLParser {
 				}
 			case TOMLValue.Array(items):
 				self.origins[valPath] = TomlOrigin.StaticArray;
-			default:
+			case TOMLValue.Bool(_):
+				break;
+			case TOMLValue.Int(_):
+				break;
+			case TOMLValue.Float(_):
+				break;
+			case TOMLValue.Text(_):
 				break;
 		}
 	}
@@ -809,7 +822,13 @@ public class TOML {
 				return n;
 			case TOMLValue.Int(i):
 				return f64(i);
-			default:
+			case TOMLValue.Bool(_):
+				return null;
+			case TOMLValue.Text(_):
+				return null;
+			case TOMLValue.Array(_):
+				return null;
+			case TOMLValue.Table(_):
 				return null;
 		}
 	}

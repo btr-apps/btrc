@@ -51,9 +51,20 @@ class ScriptBuiltins {
 					return ScriptValue.ofInt(items.length);
 				case ScriptData.Map(entries):
 					return ScriptValue.ofInt(entries.length);
-				default:
-					throw ScriptRuntimeError(f"len() unsupported on {args[0].typeName}");
+				case ScriptData.Null:
+					break;
+				case ScriptData.Bool(_):
+					break;
+				case ScriptData.Int(_):
+					break;
+				case ScriptData.Float(_):
+					break;
+				case ScriptData.Func(_):
+					break;
+				case ScriptData.Native(_):
+					break;
 			}
+			throw ScriptRuntimeError(f"len() unsupported on {args[0].typeName}");
 		}
 		if (name == "type") {
 			ScriptBuiltins.checkArity(name, args, 1);
@@ -81,9 +92,18 @@ class ScriptBuiltins {
 						throw ScriptRuntimeError(f"cannot parse '{s}' as int");
 					}
 					return ScriptValue.ofInt(parsed);
-				default:
-					throw ScriptRuntimeError(f"cannot convert {args[0].typeName} to int");
+				case ScriptData.Null:
+					break;
+				case ScriptData.List(_):
+					break;
+				case ScriptData.Map(_):
+					break;
+				case ScriptData.Func(_):
+					break;
+				case ScriptData.Native(_):
+					break;
 			}
+			throw ScriptRuntimeError(f"cannot convert {args[0].typeName} to int");
 		}
 		if (name == "float") {
 			ScriptBuiltins.checkArity(name, args, 1);
@@ -98,9 +118,20 @@ class ScriptBuiltins {
 						throw ScriptRuntimeError(f"cannot parse '{s}' as float");
 					}
 					return ScriptValue.ofFloat(parsed);
-				default:
-					throw ScriptRuntimeError(f"cannot convert {args[0].typeName} to float");
+				case ScriptData.Null:
+					break;
+				case ScriptData.Bool(_):
+					break;
+				case ScriptData.List(_):
+					break;
+				case ScriptData.Map(_):
+					break;
+				case ScriptData.Func(_):
+					break;
+				case ScriptData.Native(_):
+					break;
 			}
+			throw ScriptRuntimeError(f"cannot convert {args[0].typeName} to float");
 		}
 		if (name == "abs") {
 			ScriptBuiltins.checkArity(name, args, 1);
@@ -112,9 +143,22 @@ class ScriptBuiltins {
 					return ScriptValue.ofInt(Math.abs(i));
 				case ScriptData.Float(f):
 					return ScriptValue.ofFloat(Math.absFloat(f));
-				default:
-					throw ScriptRuntimeError("abs() expects a number");
+				case ScriptData.Null:
+					break;
+				case ScriptData.Bool(_):
+					break;
+				case ScriptData.Text(_):
+					break;
+				case ScriptData.List(_):
+					break;
+				case ScriptData.Map(_):
+					break;
+				case ScriptData.Func(_):
+					break;
+				case ScriptData.Native(_):
+					break;
 			}
+			throw ScriptRuntimeError("abs() expects a number");
 		}
 		if (name == "min" || name == "max") {
 			ScriptBuiltins.checkArity(name, args, 2);
@@ -176,9 +220,20 @@ class ScriptBuiltins {
 					return ScriptValue.ofBool(m.has(args[1].asText()));
 				case ScriptData.List(items):
 					return ScriptValue.ofBool(items.contains(args[1]));
-				default:
-					throw ScriptRuntimeError(f"contains() unsupported on {args[0].typeName}");
+				case ScriptData.Null:
+					break;
+				case ScriptData.Bool(_):
+					break;
+				case ScriptData.Int(_):
+					break;
+				case ScriptData.Float(_):
+					break;
+				case ScriptData.Func(_):
+					break;
+				case ScriptData.Native(_):
+					break;
 			}
+			throw ScriptRuntimeError(f"contains() unsupported on {args[0].typeName}");
 		}
 		if (name == "split") {
 			ScriptBuiltins.checkArity(name, args, 2);
@@ -232,9 +287,22 @@ class ScriptBuiltins {
 					i64 lEnd = args.length == 3 ? Math.clamp(args[2].asInt(), lStart, items.length) : items.length;
 					chargeMemory((lEnd - lStart) + 1);
 					return ScriptValue.ofList(items.slice(lStart, lEnd));
-				default:
-					throw ScriptRuntimeError(f"slice() unsupported on {args[0].typeName}");
+				case ScriptData.Null:
+					break;
+				case ScriptData.Bool(_):
+					break;
+				case ScriptData.Int(_):
+					break;
+				case ScriptData.Float(_):
+					break;
+				case ScriptData.Map(_):
+					break;
+				case ScriptData.Func(_):
+					break;
+				case ScriptData.Native(_):
+					break;
 			}
+			throw ScriptRuntimeError(f"slice() unsupported on {args[0].typeName}");
 		}
 		if (name == "range") {
 			i64 start = 0;

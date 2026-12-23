@@ -41,7 +41,7 @@ public class PBKDF2 {
 					ConstantTime.wipe(u);
 					u = next;
 					for (i64 i = 0; i < hLen; i += 1) {
-						acc[i] = acc[i] ^ u[i];
+						acc[i] ^= u[i];
 					}
 				}
 				ConstantTime.wipe(u);

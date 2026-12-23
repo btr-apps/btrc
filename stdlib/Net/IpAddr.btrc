@@ -41,7 +41,7 @@ string formatHexTrimmed(u64 val) {
 	while (rem > 0) {
 		pos -= 1;
 		buf[pos] = Hex.encodeNibbleLower(u8(rem & 0x0F));
-		rem = rem >> 4;
+		rem >>= 4;
 	}
 	return string.fromBytes(buf.slice(pos, HEX_U64_MAX_CHARS - pos));
 }

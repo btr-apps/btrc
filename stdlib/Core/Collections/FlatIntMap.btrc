@@ -7,6 +7,8 @@ import Library.Core.Storage;
 
 const i64 FLAT_INT_MAP_MIN_CAPACITY = 8;
 const i64 FLAT_INT_MAP_MAX_CAPACITY = i64(1) << 58;
+const u64 SPLITMIX64_MIX1 = 0xBF58476D1CE4E5B9;
+const u64 SPLITMIX64_MIX2 = 0x94D049BB133111EB;
 
 /// Preallocated flat open-addressing `i64 -> i64` hash map with zero per-entry allocations.
 ///
@@ -54,8 +56,8 @@ public class FlatIntMap {
 
 	@inline @realtime private static u64 mixKey(i64 key) {
 		u64 x = u64(key);
-		x = (x ^ (x >> 30)) * u64(0xBF58476D1CE4E5B9);
-		x = (x ^ (x >> 27)) * u64(0x94D049BB133111EB);
+		x = (x ^ (x >> 30)) * SPLITMIX64_MIX1;
+		x = (x ^ (x >> 27)) * SPLITMIX64_MIX2;
 		return x ^ (x >> 31);
 	}
 

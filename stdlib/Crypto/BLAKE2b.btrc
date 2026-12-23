@@ -106,13 +106,13 @@ public class BLAKE2b implements IDigest {
 
 	private void mix(i64 a, i64 b, i64 c, i64 d, u64 x, u64 y) {
 		MemoryRange<u64> v = self.v;
-		v[a] = v[a] + v[b] + x;
+		v[a] += v[b] + x;
 		v[d] = Bits.rotr64(v[d] ^ v[a], 32);
-		v[c] = v[c] + v[d];
+		v[c] += v[d];
 		v[b] = Bits.rotr64(v[b] ^ v[c], 24);
-		v[a] = v[a] + v[b] + y;
+		v[a] += v[b] + y;
 		v[d] = Bits.rotr64(v[d] ^ v[a], 16);
-		v[c] = v[c] + v[d];
+		v[c] += v[d];
 		v[b] = Bits.rotr64(v[b] ^ v[c], 63);
 	}
 
@@ -126,8 +126,8 @@ public class BLAKE2b implements IDigest {
 			v[i] = self.h[i];
 			v[i + BLAKE2B_STATE_WORDS] = blake2bIv(i);
 		}
-		v[12] = v[12] ^ self.tLo;
-		v[13] = v[13] ^ self.tHi;
+		v[12] ^= self.tLo;
+		v[13] ^= self.tHi;
 		if (isLast) {
 			v[14] = ~v[14];
 		}
@@ -142,7 +142,7 @@ public class BLAKE2b implements IDigest {
 			self.mix(3, 4, 9, 14, m[blake2bSigma(r, 14)], m[blake2bSigma(r, 15)]);
 		}
 		for (i64 i = 0; i < BLAKE2B_STATE_WORDS; i += 1) {
-			self.h[i] = self.h[i] ^ v[i] ^ v[i + BLAKE2B_STATE_WORDS];
+			self.h[i] ^= v[i] ^ v[i + BLAKE2B_STATE_WORDS];
 		}
 	}
 

@@ -427,20 +427,14 @@ public class CommandHistory {
 
 	/// Begins an explicit continuous gesture; seals any prior top record so earlier edits never merge into it.
 	public void beginGesture(string coalesceKey) {
-		CommandRecord? top = self.undoStack.peekBack();
-		if (top != null) {
-			top.seal();
-		}
+		self.undoStack.peekBack()?.seal();
 		self.activeGestureKey = coalesceKey;
 	}
 
 	/// Ends the current gesture and seals the top undo record so subsequent commands never coalesce into it.
 	public void endGesture() {
 		self.activeGestureKey = "";
-		CommandRecord? top = self.undoStack.peekBack();
-		if (top != null) {
-			top.seal();
-		}
+		self.undoStack.peekBack()?.seal();
 	}
 
 	/// Runs `body` inside an atomic transaction: commits on normal return and rolls back automatically on error.
@@ -685,6 +679,18 @@ public class CommandDispatcher {
 		return self.commands[name].spec;
 	}
 
+	/// Returns all registered `CommandSpec` entries in registration order.
+	public Vector<CommandSpec> specs() {
+		Vector<CommandSpec> out = Vector<CommandSpec>(self.orderedNames.length);
+		for name in self.orderedNames {
+			RegisteredCommand? reg = self.commands[name];
+			if (reg != null) {
+				out.push(reg.spec);
+			}
+		}
+		return out;
+	}
+
 	/// Runs `body` inside an atomic transaction across history, journal, and revision.
 	/// Buffers journal entries and revision bump until commit; rolls back all changes on error.
 	/// Rejects destructive commands while a transaction is open with `StateError`.
@@ -813,12 +819,10 @@ public class CommandDispatcher {
 
 	/// Returns all registered command specs as a `JSONValue.Array` in registration order.
 	public JSONValue toolsListValue() {
-		Vector<JSONValue> arr = Vector<JSONValue>(self.orderedNames.length);
-		for name in self.orderedNames {
-			RegisteredCommand? reg = self.commands[name];
-			if (reg != null) {
-				arr.push(reg.spec.toJSONValue());
-			}
+		Vector<CommandSpec> all = self.specs();
+		Vector<JSONValue> arr = Vector<JSONValue>(all.length);
+		for spec in all {
+			arr.push(spec.toJSONValue());
 		}
 		return JSONValue.Array(arr);
 	}

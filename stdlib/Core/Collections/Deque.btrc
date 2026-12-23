@@ -36,7 +36,7 @@ public class Deque<T> implements IIterable<T> {
 	/// Current ring buffer capacity.
 	@inline @realtime @range(min = 0) public i64 capacity { get => self.slots.capacity; }
 
-	private i64 physicalIndex(i64 logical) {
+	@inline @realtime private i64 physicalIndex(i64 logical) {
 		return i64((u64(self.head) + u64(logical)) & u64(self.slots.capacity - 1));
 	}
 

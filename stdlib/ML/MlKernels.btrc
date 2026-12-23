@@ -10,7 +10,7 @@
 	f32 acc = 0.0;
 	u32 aBase = row * k;
 	for (u32 p = 0; p < k; p += 1) {
-		acc = acc + a[aBase + p] * b[p * n + col];
+		acc += a[aBase + p] * b[p * n + col];
 	}
 	c[row * n + col] = acc;
 }

@@ -16,7 +16,7 @@ public class ScriptEngine {
 	}
 
 	/// Defensive copy of the active sandbox permissions policy.
-	public ScriptPermissions permissions { get => self.vm.permissions; }
+	@inline public ScriptPermissions permissions { get => self.vm.permissions; }
 
 	/// Registers a first-class host callback callable from scripts under `name`.
 	public void registerHostFunction(string name, Function<ScriptValue(Vector<ScriptValue>)> callback) {

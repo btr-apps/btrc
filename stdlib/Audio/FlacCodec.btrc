@@ -81,16 +81,28 @@ public class FlacAudio {
 	}
 
 	/// Sample rate in Hz (`[1, 655350]`).
-	@inline @realtime public i64 sampleRate { get => self.sampleRateVal; }
+	@inline @realtime @range(min = 1) public i64 sampleRate { get {
+		i64 v = self.sampleRateVal;
+		return v >= 1 ? v : 1;
+	} }
 
 	/// Channel count (`[1, 8]`).
-	@inline @realtime public i64 channels { get => self.channelsVal; }
+	@inline @realtime @range(min = 1) public i64 channels { get {
+		i64 v = self.channelsVal;
+		return v >= 1 ? v : 1;
+	} }
 
 	/// Bit depth (`16` or `24`).
-	@inline @realtime public i64 bitsPerSample { get => self.bitsPerSampleVal; }
+	@inline @realtime @range(min = 1) public i64 bitsPerSample { get {
+		i64 v = self.bitsPerSampleVal;
+		return v >= 1 ? v : 1;
+	} }
 
 	/// Samples per channel.
-	@inline @realtime public i64 frameCount { get => self.frameCountVal; }
+	@inline @realtime @range(min = 0) public i64 frameCount { get {
+		i64 v = self.frameCountVal;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Per-channel PCM buffers (returns a shallow copy of the channel list to preserve validated invariants).
 	public Vector<MemoryRange<i32>> channelPcm { get => self.pcmChannels.clone(); }
@@ -106,7 +118,7 @@ public class FlacCodec {
 	private static u8 crc8(MemoryRange<u8> data, i64 start, i64 length) {
 		u32 crc = 0;
 		for (i64 i = 0; i < length; i += 1) {
-			crc = crc ^ u32(data[start + i]);
+			crc ^= u32(data[start + i]);
 			for (i64 b = 0; b < 8; b += 1) {
 				if ((crc & 0x80) != u32(0)) {
 					crc = ((crc << 1) ^ 0x07) & 0xFF;
@@ -121,7 +133,7 @@ public class FlacCodec {
 	private static u16 crc16(MemoryRange<u8> data, i64 start, i64 length) {
 		u32 crc = 0;
 		for (i64 i = 0; i < length; i += 1) {
-			crc = crc ^ (u32(data[start + i]) << 8);
+			crc ^= u32(data[start + i]) << 8;
 			for (i64 b = 0; b < 8; b += 1) {
 				if ((crc & 0x8000) != u32(0)) {
 					crc = ((crc << 1) ^ 0x8005) & 0xFFFF;
@@ -144,8 +156,7 @@ public class FlacCodec {
 				if (bpsBytes == 2) {
 					CodecOps.writeI16LE(raw, pos, i16(v));
 				} else {
-					CodecOps.writeU16LE(raw, pos, u16(v & 0xFFFF));
-					CodecOps.writeU8LE(raw, pos + 2, u8((v >> 16) & 0xFF));
+					CodecOps.writeI24LE(raw, pos, v);
 				}
 				pos += bpsBytes;
 			}
@@ -251,8 +262,7 @@ public class FlacCodec {
 		if (bits == 16) {
 			out.writeI16BE(i16(val));
 		} else {
-			out.writeU8(u8((val >> 16) & 0xFF));
-			out.writeU16BE(u16(val & 0xFFFF));
+			out.writeI24BE(val);
 		}
 	}
 
@@ -260,13 +270,7 @@ public class FlacCodec {
 		if (bits == 16) {
 			return i32(CodecOps.readI16BE(data, pos));
 		}
-		u32 hi = u32(CodecOps.readU8BE(data, pos));
-		u32 lo = u32(CodecOps.readU16BE(data, pos + 1));
-		u32 raw = (hi << 16) | lo;
-		if ((raw & 0x800000) != u32(0)) {
-			raw = raw | 0xFF000000;
-		}
-		return i32(raw);
+		return CodecOps.readI24BE(data, pos);
 	}
 
 	/// Encodes `audio` into a lossless RFC 9639 FLAC bitstream with STREAMINFO, MD5, CRC-8, and CRC-16 in O(N) time.

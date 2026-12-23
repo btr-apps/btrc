@@ -8,6 +8,8 @@ import Library.Core.String;
 import Library.Core.StringBuilder;
 import Library.Core.Vector;
 
+const u64 GOLDEN_RATIO_64 = 0x9E3779B97F4A7C15;
+
 /// Pure-btrc unsigned 128-bit integer represented as `(hi, lo)` 64-bit limbs.
 public class UInt128 implements IFormattable, IHashable {
 	public u64 hi;
@@ -80,11 +82,11 @@ public class UInt128 implements IFormattable, IHashable {
 			if (ge) {
 				u64 borrow = rLo < divisor.lo ? u64(1) : u64(0);
 				rHi = rHi - divisor.hi - borrow;
-				rLo = rLo - divisor.lo;
+				rLo -= divisor.lo;
 				if (bit >= 64) {
-					qHi = qHi | (u64(1) << u64(bit - 64));
+					qHi |= u64(1) << u64(bit - 64);
 				} else {
-					qLo = qLo | (u64(1) << u64(bit));
+					qLo |= u64(1) << u64(bit);
 				}
 			}
 		}
@@ -168,7 +170,7 @@ public class UInt128 implements IFormattable, IHashable {
 
 	/// 64-bit hash mixing both limbs.
 	@inline @realtime public u64 hashCode() {
-		return (self.hi * 0x9E3779B97F4A7C15) ^ self.lo;
+		return (self.hi * GOLDEN_RATIO_64) ^ self.lo;
 	}
 
 	/// Formats this value in base 10.
@@ -334,7 +336,7 @@ public class Int128 implements IFormattable, IHashable {
 
 	/// 64-bit hash mixing both limbs.
 	@inline @realtime public u64 hashCode() {
-		return (self.hi * 0x9E3779B97F4A7C15) ^ self.lo;
+		return (self.hi * GOLDEN_RATIO_64) ^ self.lo;
 	}
 
 	/// Formats this signed 128-bit integer in base 10.

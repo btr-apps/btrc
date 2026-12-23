@@ -284,14 +284,11 @@ public class ScriptCompiler {
 	}
 
 	private static bool compileStatementInner(ScriptCompileState st, ScriptToken tok, bool keepExprResult) {
-		switch (tok.kind) {
-			case ScriptTokenKind.KwLet:
+		switch (tokenStmtKind(tok.kind)) {
+			case ScriptStmtKind.VarDecl:
 				ScriptCompiler.compileVarDecl(st);
 				return false;
-			case ScriptTokenKind.KwVar:
-				ScriptCompiler.compileVarDecl(st);
-				return false;
-			case ScriptTokenKind.KwFn:
+			case ScriptStmtKind.FnDecl:
 				if (st.peek(1).kind == ScriptTokenKind.Ident) {
 					ScriptCompiler.compileFnDecl(st);
 					return false;
@@ -302,19 +299,19 @@ public class ScriptCompiler {
 					st.emit(ScriptOpcode.Pop, 0, 0, tok.line);
 				}
 				return keepExprResult;
-			case ScriptTokenKind.KwIf:
+			case ScriptStmtKind.If:
 				ScriptCompiler.compileIf(st);
 				return false;
-			case ScriptTokenKind.KwWhile:
+			case ScriptStmtKind.While:
 				ScriptCompiler.compileWhile(st);
 				return false;
-			case ScriptTokenKind.KwFor:
+			case ScriptStmtKind.For:
 				ScriptCompiler.compileFor(st);
 				return false;
-			case ScriptTokenKind.KwTry:
+			case ScriptStmtKind.Try:
 				ScriptCompiler.compileTry(st);
 				return false;
-			case ScriptTokenKind.KwReturn:
+			case ScriptStmtKind.Return:
 				st.advance();
 				if (st.check(ScriptTokenKind.Semicolon) || st.check(ScriptTokenKind.RBrace) || st.check(ScriptTokenKind.Eof)) {
 					st.match(ScriptTokenKind.Semicolon);
@@ -325,13 +322,13 @@ public class ScriptCompiler {
 				}
 				st.emit(ScriptOpcode.Return, 0, 0, tok.line);
 				return false;
-			case ScriptTokenKind.KwThrow:
+			case ScriptStmtKind.Throw:
 				st.advance();
 				ScriptExprCompiler.compileExpression(st);
 				st.match(ScriptTokenKind.Semicolon);
 				st.emit(ScriptOpcode.Throw, 0, 0, tok.line);
 				return false;
-			case ScriptTokenKind.KwBreak:
+			case ScriptStmtKind.Break:
 				st.advance();
 				st.match(ScriptTokenKind.Semicolon);
 				LoopScope? curBreak = st.current.loops.last();
@@ -343,7 +340,7 @@ public class ScriptCompiler {
 				}
 				curBreak.breakJumps.push(st.emit(ScriptOpcode.Jump, 0, 0, tok.line));
 				return false;
-			case ScriptTokenKind.KwContinue:
+			case ScriptStmtKind.Continue:
 				st.advance();
 				st.match(ScriptTokenKind.Semicolon);
 				LoopScope? curCont = st.current.loops.last();
@@ -355,13 +352,13 @@ public class ScriptCompiler {
 				}
 				curCont.continueJumps.push(st.emit(ScriptOpcode.Jump, 0, 0, tok.line));
 				return false;
-			case ScriptTokenKind.LBrace:
+			case ScriptStmtKind.Block:
 				ScriptCompiler.compileBlock(st);
 				return false;
-			case ScriptTokenKind.Semicolon:
+			case ScriptStmtKind.Empty:
 				st.advance();
 				return false;
-			default:
+			case ScriptStmtKind.Expr:
 				ScriptExprCompiler.compileExpression(st);
 				st.match(ScriptTokenKind.Semicolon);
 				if (!keepExprResult) {

@@ -34,7 +34,7 @@ class RegexCompiler {
 		self.code = Vector<RegexInst>();
 	}
 
-	private static i64 shiftTarget(i64 target, i64 fromIdx, i64 toIdx, i64 delta) {
+	@inline @realtime private static i64 shiftTarget(i64 target, i64 fromIdx, i64 toIdx, i64 delta) {
 		return (target >= fromIdx && target < toIdx) ? (target + delta) : target;
 	}
 
@@ -84,7 +84,19 @@ class RegexCompiler {
 		switch (inst) {
 			case RegexInst.Split(out1, _):
 				return RegexInst.Split(out1, target);
-			default:
+			case RegexInst.Char(_, _):
+				return inst;
+			case RegexInst.Dot(_):
+				return inst;
+			case RegexInst.Class(_, _, _, _):
+				return inst;
+			case RegexInst.Jmp(_):
+				return inst;
+			case RegexInst.AnchorStart(_):
+				return inst;
+			case RegexInst.AnchorEnd(_):
+				return inst;
+			case RegexInst.Match:
 				return inst;
 		}
 	}
@@ -597,7 +609,19 @@ public class Regex {
 							bestStart = st;
 							bestEnd = pos;
 						}
-					default:
+					case RegexInst.Char(_, _):
+						break;
+					case RegexInst.Dot(_):
+						break;
+					case RegexInst.Class(_, _, _, _):
+						break;
+					case RegexInst.Split(_, _):
+						break;
+					case RegexInst.Jmp(_):
+						break;
+					case RegexInst.AnchorStart(_):
+						break;
+					case RegexInst.AnchorEnd(_):
 						break;
 				}
 			}
@@ -634,7 +658,15 @@ public class Regex {
 						if (negated ? !hit : hit) {
 							self.addState(out1, st, pos + 1, n, visited, gen, nextStates, nextStarts);
 						}
-					default:
+					case RegexInst.Split(_, _):
+						break;
+					case RegexInst.Jmp(_):
+						break;
+					case RegexInst.AnchorStart(_):
+						break;
+					case RegexInst.AnchorEnd(_):
+						break;
+					case RegexInst.Match:
 						break;
 				}
 			}
@@ -702,6 +734,7 @@ public class Regex {
 				continue;
 			}
 			visited[cur] = gen;
+			bool emit = false;
 			switch (self.code[cur]) {
 				case RegexInst.Jmp(out1):
 					stack.push(out1);
@@ -716,9 +749,18 @@ public class Regex {
 					if (pos == textLen) {
 						stack.push(out1);
 					}
-				default:
-					outPc.push(cur);
-					outStart.push(matchStart);
+				case RegexInst.Char(_, _):
+					emit = true;
+				case RegexInst.Dot(_):
+					emit = true;
+				case RegexInst.Class(_, _, _, _):
+					emit = true;
+				case RegexInst.Match:
+					emit = true;
+			}
+			if (emit) {
+				outPc.push(cur);
+				outStart.push(matchStart);
 			}
 		}
 	}

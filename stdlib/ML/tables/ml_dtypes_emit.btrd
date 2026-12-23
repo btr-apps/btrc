@@ -1,10 +1,16 @@
 //! Renderer for `Library.ML.DTypeTables`.
 
-@render("file", body = "//! Generated ML `DType` enum, block sizes, GGUF type codes, and Safetensors names.\n\n{@dtype_enum}\n\n{@block_bytes_fn}\n\n{@block_elems_fn}\n\n{@gguf_type_fn}\n\n{@st_name_fn}\n\n{@is_float_fn}\n\n{@is_quant_fn}\n\n{@dtype_name_fn}\n\n{@from_gguf_fn}\n\n{@from_st_fn}\n")
+@render("file", body = "//! Generated ML `DType` enum, GGUF metadata value type table, block sizes, GGUF type codes, and Safetensors names.\n\n{@dtype_enum}\n\n{@gguf_vtype_enum}\n\n{@gguf_vtype_from_code_fn}\n\n{@block_bytes_fn}\n\n{@block_elems_fn}\n\n{@gguf_type_fn}\n\n{@st_name_fn}\n\n{@is_float_fn}\n\n{@is_quant_fn}\n\n{@dtype_name_fn}\n\n{@from_gguf_fn}\n\n{@from_st_fn}\n")
 render file;
 
 @render("dtype_enum", body = "/// Tensor element and block-quantization data types.\npublic enum DType : u8 {{\n{@variants}\n}}")
 render dtype_enum;
+
+@render("gguf_vtype_enum", body = "/// GGUF metadata value wire type codes (GGUF specification §Metadata).\npublic enum GgufValueType : u32 {{\n{@gguf_vtype_variants}\n}}")
+render gguf_vtype_enum;
+
+@render("gguf_vtype_from_code_fn", body = "/// Maps a wire GGUF metadata type code to `GgufValueType`, or `null` if unknown.\n@inline @realtime public GgufValueType? ggufValueTypeFromCode(u32 code) {{\n\tswitch (code) {{\n{@gguf_vtype_from_code}\n\t\tdefault: return null;\n\t}}\n}}")
+render gguf_vtype_from_code_fn;
 
 @render("block_bytes_fn", body = "/// Encoded byte size of one scalar element or quantization block for `dt`.\n@inline @realtime public i64 dtypeBlockBytes(DType dt) {{\n\tswitch (dt) {{\n{@bb_cases}\n\t}}\n}}")
 render block_bytes_fn;
@@ -36,6 +42,14 @@ render from_st_fn;
 @render("variants", each = "ml_dtype", sort = "code", sep = ",\n",
 	body = "\t{name} = {code}")
 render variants;
+
+@render("gguf_vtype_variants", each = "gguf_value_type", sort = "code", sep = ",\n",
+	body = "\t{name} = {code}")
+render gguf_vtype_variants;
+
+@render("gguf_vtype_from_code", each = "gguf_value_type", sort = "code", sep = "\n",
+	body = "\t\tcase {code}: return GgufValueType.{name};")
+render gguf_vtype_from_code;
 
 @render("bb_cases", each = "ml_dtype", sort = "code", sep = "\n",
 	body = "\t\tcase DType.{name}: return {block_bytes};")

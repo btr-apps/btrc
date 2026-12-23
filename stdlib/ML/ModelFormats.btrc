@@ -22,43 +22,6 @@ const i64 GGUF_MAX_ALIGNMENT = 65536;
 /// Maximum byte length accepted for a single GGUF metadata or tensor name string (`1` MiB).
 const i64 GGUF_MAX_STRING_BYTES = 1048576;
 
-/// GGUF metadata value wire type codes (GGUF specification §Metadata).
-public enum GgufValueType : u32 { UInt8 = 0, Int8 = 1, UInt16 = 2, Int16 = 3, UInt32 = 4, Int32 = 5, Float32 = 6, Bool = 7, String = 8, Array = 9, UInt64 = 10, Int64 = 11, Float64 = 12 }
-
-/// Maps a wire GGUF metadata type code to `GgufValueType`, or `null` if unknown.
-@inline @realtime public GgufValueType? ggufValueTypeFromCode(u32 code) {
-	switch (code) {
-		case 0:
-			return GgufValueType.UInt8;
-		case 1:
-			return GgufValueType.Int8;
-		case 2:
-			return GgufValueType.UInt16;
-		case 3:
-			return GgufValueType.Int16;
-		case 4:
-			return GgufValueType.UInt32;
-		case 5:
-			return GgufValueType.Int32;
-		case 6:
-			return GgufValueType.Float32;
-		case 7:
-			return GgufValueType.Bool;
-		case 8:
-			return GgufValueType.String;
-		case 9:
-			return GgufValueType.Array;
-		case 10:
-			return GgufValueType.UInt64;
-		case 11:
-			return GgufValueType.Int64;
-		case 12:
-			return GgufValueType.Float64;
-		default:
-			return null;
-	}
-}
-
 /// One tensor descriptor inside a Safetensors archive.
 public class SafetensorsEntry {
 	string entryName;
@@ -91,7 +54,10 @@ public class SafetensorsEntry {
 	@inline @realtime public i64 dataEnd { get => self.endOff; }
 
 	/// Tensor byte length (`dataEnd - dataStart`).
-	@inline @realtime public i64 byteSize { get => self.endOff - self.startOff; }
+	@inline @realtime @range(min = 0) public i64 byteSize { get {
+		i64 sz = self.endOff - self.startOff;
+		return sz >= 0 ? sz : 0;
+	} }
 }
 
 /// Parsed and validated Safetensors archive with zero-copy tensor byte slices.
@@ -394,7 +360,10 @@ public class GgufTensorInfo {
 	@inline @realtime public u64 offset { get => self.relOffset; }
 
 	/// Tensor payload byte length.
-	@inline @realtime public i64 byteSize { get => self.byteLen; }
+	@inline @realtime @range(min = 0) public i64 byteSize { get {
+		i64 v = self.byteLen;
+		return v >= 0 ? v : 0;
+	} }
 }
 
 /// Parsed and bounds-verified GGUF v2/v3 archive.
@@ -442,7 +411,10 @@ public class GgufFile {
 	@inline @realtime public i64 dataOffset { get => self.dataStartOffset; }
 
 	/// Tensor data alignment in bytes.
-	@inline @realtime public i64 alignment { get => self.alignBytes; }
+	@inline @realtime @range(min = 1) public i64 alignment { get {
+		i64 v = self.alignBytes;
+		return v >= 1 ? v : 1;
+	} }
 
 	/// Defensive copy of tensor directory entries.
 	public Vector<GgufTensorInfo> tensors { get => self.tensorList.clone(); }
@@ -618,7 +590,7 @@ public class GgufCodec {
 				if (di > TENSOR_MAX_ELEMENTS / elemCount) {
 					throw FormatError("GGUF: tensor element count overflow");
 				}
-				elemCount = elemCount * di;
+				elemCount *= di;
 				dims.push(di);
 			}
 			u32 gType = br.readU32LE();

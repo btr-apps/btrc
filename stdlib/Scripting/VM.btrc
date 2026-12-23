@@ -12,6 +12,10 @@ const i64 VM_STACK_SLOTS_PER_FRAME = 32;
 const i64 VM_TRY_HANDLERS_PER_FRAME = 4;
 const i64 VM_BYTES_PER_MEMORY_UNIT = 64;
 
+enum ArithOp : u8 { Add, Sub, Mul, Div, Mod }
+
+enum CompareOp : u8 { Lt, Le, Gt, Ge }
+
 /// Stack-based bytecode virtual machine enforcing strict instruction, call-depth, stack, and memory quotas.
 public class ScriptVM {
 	private ScriptPermissions perms;
@@ -43,7 +47,7 @@ public class ScriptVM {
 	}
 
 	/// Defensive copy of the active sandbox permissions policy.
-	public ScriptPermissions permissions { get => self.perms.clone(); }
+	@inline public ScriptPermissions permissions { get => self.perms.clone(); }
 
 	/// Number of bytecode instructions executed during the most recent `run`/`callFunction`.
 	@inline @realtime @range(min = 0) public i64 instructionsExecuted { get {
@@ -185,6 +189,7 @@ public class ScriptVM {
 					return;
 				}
 				self.pushCallFrame(self.closures[closureId], args, line);
+				return;
 			case ScriptData.Native(name):
 				Function<ScriptValue(Vector<ScriptValue>)>? hostFn = self.hostFns[name];
 				if (hostFn != null) {
@@ -207,15 +212,29 @@ public class ScriptVM {
 					return;
 				}
 				self.raiseCatchable(f"unknown native function '{name}'", line);
-			default:
-				self.raiseCatchable(f"value of type '{callee.typeName}' is not callable", line);
+				return;
+			case ScriptData.Null:
+				break;
+			case ScriptData.Bool(_):
+				break;
+			case ScriptData.Int(_):
+				break;
+			case ScriptData.Float(_):
+				break;
+			case ScriptData.Text(_):
+				break;
+			case ScriptData.List(_):
+				break;
+			case ScriptData.Map(_):
+				break;
 		}
+		self.raiseCatchable(f"value of type '{callee.typeName}' is not callable", line);
 	}
 
-	private void executeBinaryArith(ScriptOpcode op, i64 line) {
+	private void executeBinaryArith(ArithOp op, i64 line) {
 		ScriptValue b = self.pop();
 		ScriptValue a = self.pop();
-		if (op == ScriptOpcode.Add && (a.isText || b.isText)) {
+		if (op == ArithOp.Add && (a.isText || b.isText)) {
 			string aStr = a.isText ? a.asText() : a.toStringWithBudget((i64 u) => {
 				self.chargeMemory(u);
 			});
@@ -229,25 +248,25 @@ public class ScriptVM {
 		if (a.isInt && b.isInt) {
 			i64 ai = a.asInt();
 			i64 bi = b.asInt();
-			if ((op == ScriptOpcode.Div || op == ScriptOpcode.Mod) && bi == 0) {
+			if ((op == ArithOp.Div || op == ArithOp.Mod) && bi == 0) {
 				self.raiseCatchable("division by zero", line);
 				return;
 			}
-			if ((op == ScriptOpcode.Div || op == ScriptOpcode.Mod) && ai == I64_MIN && bi == -1) {
+			if ((op == ArithOp.Div || op == ArithOp.Mod) && ai == I64_MIN && bi == -1) {
 				self.raiseCatchable("integer division overflow", line);
 				return;
 			}
 			i64 res = 0;
 			switch (op) {
-				case ScriptOpcode.Add:
+				case ArithOp.Add:
 					res = ai + bi;
-				case ScriptOpcode.Sub:
+				case ArithOp.Sub:
 					res = ai - bi;
-				case ScriptOpcode.Mul:
+				case ArithOp.Mul:
 					res = ai * bi;
-				case ScriptOpcode.Div:
+				case ArithOp.Div:
 					res = ai / bi;
-				default:
+				case ArithOp.Mod:
 					res = ai % bi;
 			}
 			self.push(ScriptValue.ofInt(res));
@@ -256,24 +275,23 @@ public class ScriptVM {
 		if (a.isNumber && b.isNumber) {
 			f64 af = a.asNumber();
 			f64 bf = b.asNumber();
-			if (op == ScriptOpcode.Div && bf == 0.0) {
+			if (op == ArithOp.Div && bf == 0.0) {
 				self.raiseCatchable("division by zero", line);
-				return;
-			}
-			if (op == ScriptOpcode.Mod) {
-				self.raiseCatchable("modulo requires integer operands", line);
 				return;
 			}
 			f64 res = 0.0;
 			switch (op) {
-				case ScriptOpcode.Add:
+				case ArithOp.Add:
 					res = af + bf;
-				case ScriptOpcode.Sub:
+				case ArithOp.Sub:
 					res = af - bf;
-				case ScriptOpcode.Mul:
+				case ArithOp.Mul:
 					res = af * bf;
-				default:
+				case ArithOp.Div:
 					res = af / bf;
+				case ArithOp.Mod:
+					self.raiseCatchable("modulo requires integer operands", line);
+					return;
 			}
 			self.push(ScriptValue.ofFloat(res));
 			return;
@@ -281,7 +299,7 @@ public class ScriptVM {
 		self.raiseCatchable(f"invalid operands '{a.typeName}' and '{b.typeName}'", line);
 	}
 
-	private void executeCompare(ScriptOpcode op, i64 line) {
+	private void executeCompare(CompareOp op, i64 line) {
 		ScriptValue b = self.pop();
 		ScriptValue a = self.pop();
 		if (a.isInt && b.isInt) {
@@ -289,13 +307,13 @@ public class ScriptVM {
 			i64 bi = b.asInt();
 			bool res = false;
 			switch (op) {
-				case ScriptOpcode.Lt:
+				case CompareOp.Lt:
 					res = ai < bi;
-				case ScriptOpcode.Le:
+				case CompareOp.Le:
 					res = ai <= bi;
-				case ScriptOpcode.Gt:
+				case CompareOp.Gt:
 					res = ai > bi;
-				default:
+				case CompareOp.Ge:
 					res = ai >= bi;
 			}
 			self.push(ScriptValue.ofBool(res));
@@ -306,13 +324,13 @@ public class ScriptVM {
 			f64 bf = b.asNumber();
 			bool res = false;
 			switch (op) {
-				case ScriptOpcode.Lt:
+				case CompareOp.Lt:
 					res = af < bf;
-				case ScriptOpcode.Le:
+				case CompareOp.Le:
 					res = af <= bf;
-				case ScriptOpcode.Gt:
+				case CompareOp.Gt:
 					res = af > bf;
-				default:
+				case CompareOp.Ge:
 					res = af >= bf;
 			}
 			self.push(ScriptValue.ofBool(res));
@@ -323,13 +341,13 @@ public class ScriptVM {
 			string bStr = b.asText();
 			bool res = false;
 			switch (op) {
-				case ScriptOpcode.Lt:
+				case CompareOp.Lt:
 					res = aStr < bStr;
-				case ScriptOpcode.Le:
+				case CompareOp.Le:
 					res = aStr <= bStr;
-				case ScriptOpcode.Gt:
+				case CompareOp.Gt:
 					res = aStr > bStr;
-				default:
+				case CompareOp.Ge:
 					res = aStr >= bStr;
 			}
 			self.push(ScriptValue.ofBool(res));
@@ -353,6 +371,7 @@ public class ScriptVM {
 					return;
 				}
 				self.push(items[idx]);
+				return;
 			case ScriptData.Map(entries):
 				if (!key.isText) {
 					self.raiseCatchable("map key must be a string", line);
@@ -360,6 +379,7 @@ public class ScriptVM {
 				}
 				ScriptValue? found = entries[key.asText()];
 				self.push(found || ScriptValue.ofNull());
+				return;
 			case ScriptData.Text(s):
 				if (!key.isInt) {
 					self.raiseCatchable("string index must be an integer", line);
@@ -371,9 +391,21 @@ public class ScriptVM {
 					return;
 				}
 				self.push(ScriptValue.ofText(s.slice(idx, idx + 1)));
-			default:
-				self.raiseCatchable(f"cannot index value of type '{target.typeName}'", line);
+				return;
+			case ScriptData.Null:
+				break;
+			case ScriptData.Bool(_):
+				break;
+			case ScriptData.Int(_):
+				break;
+			case ScriptData.Float(_):
+				break;
+			case ScriptData.Func(_):
+				break;
+			case ScriptData.Native(_):
+				break;
 		}
+		self.raiseCatchable(f"cannot index value of type '{target.typeName}'", line);
 	}
 
 	private void executeSetIndex(i64 line) {
@@ -396,6 +428,7 @@ public class ScriptVM {
 				}
 				items[idx] = val;
 				self.push(val);
+				return;
 			case ScriptData.Map(entries):
 				if (!key.isText) {
 					self.raiseCatchable("map key must be a string", line);
@@ -407,9 +440,23 @@ public class ScriptVM {
 				}
 				entries[k] = val;
 				self.push(val);
-			default:
-				self.raiseCatchable(f"cannot assign index on '{target.typeName}'", line);
+				return;
+			case ScriptData.Null:
+				break;
+			case ScriptData.Bool(_):
+				break;
+			case ScriptData.Int(_):
+				break;
+			case ScriptData.Float(_):
+				break;
+			case ScriptData.Text(_):
+				break;
+			case ScriptData.Func(_):
+				break;
+			case ScriptData.Native(_):
+				break;
 		}
+		self.raiseCatchable(f"cannot assign index on '{target.typeName}'", line);
 	}
 
 	private void executeMakeCollection(bool isMap, i64 count, i64 line) {
@@ -498,15 +545,15 @@ public class ScriptVM {
 				}
 				self.globalVars[name] = self.pop();
 			case ScriptOpcode.Add:
-				self.executeBinaryArith(ScriptOpcode.Add, inst.line);
+				self.executeBinaryArith(ArithOp.Add, inst.line);
 			case ScriptOpcode.Sub:
-				self.executeBinaryArith(ScriptOpcode.Sub, inst.line);
+				self.executeBinaryArith(ArithOp.Sub, inst.line);
 			case ScriptOpcode.Mul:
-				self.executeBinaryArith(ScriptOpcode.Mul, inst.line);
+				self.executeBinaryArith(ArithOp.Mul, inst.line);
 			case ScriptOpcode.Div:
-				self.executeBinaryArith(ScriptOpcode.Div, inst.line);
+				self.executeBinaryArith(ArithOp.Div, inst.line);
 			case ScriptOpcode.Mod:
-				self.executeBinaryArith(ScriptOpcode.Mod, inst.line);
+				self.executeBinaryArith(ArithOp.Mod, inst.line);
 			case ScriptOpcode.Neg:
 				ScriptValue v = self.pop();
 				if (v.isInt) {
@@ -525,15 +572,15 @@ public class ScriptVM {
 			case ScriptOpcode.Neq:
 				ScriptValue b = self.pop();
 				ScriptValue a = self.pop();
-				self.push(ScriptValue.ofBool(!(a == b)));
+				self.push(ScriptValue.ofBool(a != b));
 			case ScriptOpcode.Lt:
-				self.executeCompare(ScriptOpcode.Lt, inst.line);
+				self.executeCompare(CompareOp.Lt, inst.line);
 			case ScriptOpcode.Le:
-				self.executeCompare(ScriptOpcode.Le, inst.line);
+				self.executeCompare(CompareOp.Le, inst.line);
 			case ScriptOpcode.Gt:
-				self.executeCompare(ScriptOpcode.Gt, inst.line);
+				self.executeCompare(CompareOp.Gt, inst.line);
 			case ScriptOpcode.Ge:
-				self.executeCompare(ScriptOpcode.Ge, inst.line);
+				self.executeCompare(CompareOp.Ge, inst.line);
 			case ScriptOpcode.Jump:
 				frame.ip = inst.a;
 			case ScriptOpcode.JumpIfFalse:
@@ -558,15 +605,32 @@ public class ScriptVM {
 				self.executeSetIndex(inst.line);
 			case ScriptOpcode.Len:
 				ScriptValue target = self.pop();
+				bool okLen = false;
 				switch (target.data) {
 					case ScriptData.List(items):
 						self.push(ScriptValue.ofInt(items.length));
+						okLen = true;
 					case ScriptData.Text(s):
 						self.push(ScriptValue.ofInt(s.length));
+						okLen = true;
 					case ScriptData.Map(entries):
 						self.push(ScriptValue.ofInt(entries.length));
-					default:
-						self.raiseCatchable(f"cannot iterate over '{target.typeName}'", inst.line);
+						okLen = true;
+					case ScriptData.Null:
+						break;
+					case ScriptData.Bool(_):
+						break;
+					case ScriptData.Int(_):
+						break;
+					case ScriptData.Float(_):
+						break;
+					case ScriptData.Func(_):
+						break;
+					case ScriptData.Native(_):
+						break;
+				}
+				if (!okLen) {
+					self.raiseCatchable(f"cannot iterate over '{target.typeName}'", inst.line);
 				}
 			case ScriptOpcode.MakeClosure:
 				i64 fnIdx = inst.a + frame.closure.funcOffset;
@@ -695,8 +759,23 @@ public class ScriptVM {
 				}
 				self.pushCallFrame(self.closures[closureId], args, 0);
 				return self.runFrames();
-			default:
-				throw ScriptRuntimeError(f"global '{fnName}' is not a script function");
+			case ScriptData.Null:
+				break;
+			case ScriptData.Bool(_):
+				break;
+			case ScriptData.Int(_):
+				break;
+			case ScriptData.Float(_):
+				break;
+			case ScriptData.Text(_):
+				break;
+			case ScriptData.List(_):
+				break;
+			case ScriptData.Map(_):
+				break;
+			case ScriptData.Native(_):
+				break;
 		}
+		throw ScriptRuntimeError(f"global '{fnName}' is not a script function");
 	}
 }

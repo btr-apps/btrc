@@ -19,7 +19,7 @@ public class X25519 {
 		MemoryRange<u8> k = MemoryRange.allocate<u8>(32);
 		try {
 			k.copyFrom(scalar);
-			k[0] = k[0] & 0xF8;
+			k[0] &= 0xF8;
 			k[31] = (k[31] & 0x7F) | 0x40;
 
 			Field25519 x1 = Field25519.fromBytes(uCoord);
@@ -31,7 +31,7 @@ public class X25519 {
 
 			for (i64 t = 254; t >= 0; t -= 1) {
 				i64 kt = i64((k[t >> 3] >> u8(t & 7)) & 1);
-				swap = swap ^ kt;
+				swap ^= kt;
 				var (nx2, nx3) = Field25519.cswap(swap, x2, x3);
 				var (nz2, nz3) = Field25519.cswap(swap, z2, z3);
 				x2 = nx2;
@@ -40,23 +40,23 @@ public class X25519 {
 				z3 = nz3;
 				swap = kt;
 
-				Field25519 a = x2.add(z2);
+				Field25519 a = x2 + z2;
 				Field25519 aa = a.sq();
-				Field25519 b = x2.sub(z2);
+				Field25519 b = x2 - z2;
 				Field25519 bb = b.sq();
-				Field25519 e = aa.sub(bb);
-				Field25519 c = x3.add(z3);
-				Field25519 d = x3.sub(z3);
-				Field25519 da = d.mul(a);
-				Field25519 cb = c.mul(b);
-				x3 = da.add(cb).sq();
-				z3 = x1.mul(da.sub(cb).sq());
-				x2 = aa.mul(bb);
-				z2 = e.mul(aa.add(e.mul121665()));
+				Field25519 e = aa - bb;
+				Field25519 c = x3 + z3;
+				Field25519 d = x3 - z3;
+				Field25519 da = d * a;
+				Field25519 cb = c * b;
+				x3 = (da + cb).sq();
+				z3 = x1 * (da - cb).sq();
+				x2 = aa * bb;
+				z2 = e * (aa + e.mul121665());
 			}
 			var (fx2, _) = Field25519.cswap(swap, x2, x3);
 			var (fz2, _) = Field25519.cswap(swap, z2, z3);
-			return fx2.mul(fz2.inv()).toBytes();
+			return (fx2 * fz2.inv()).toBytes();
 		} finally {
 			ConstantTime.wipe(k);
 		}
@@ -67,7 +67,7 @@ public class X25519 {
 		MemoryRange<u8> shared = X25519.scalarMultRaw(privateKey, peerPublicKey);
 		u8 acc = 0;
 		for b in shared {
-			acc = acc | b;
+			acc |= b;
 		}
 		if (ConstantTime.isZeroU8(acc) == 1) {
 			ConstantTime.wipe(shared);

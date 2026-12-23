@@ -41,23 +41,23 @@ public class Bits {
 	/// Count of leading zero bits in a 64-bit unsigned integer (`64` when `x == 0`).
 	@inline @realtime public static i64 clz64(u64 x) {
 		u64 v = x;
-		v = v | (v >> 1);
-		v = v | (v >> 2);
-		v = v | (v >> 4);
-		v = v | (v >> 8);
-		v = v | (v >> 16);
-		v = v | (v >> 32);
+		v |= v >> 1;
+		v |= v >> 2;
+		v |= v >> 4;
+		v |= v >> 8;
+		v |= v >> 16;
+		v |= v >> 32;
 		return 64 - Bits.popcount64(v);
 	}
 
 	/// Count of leading zero bits in a 32-bit unsigned integer (`32` when `x == 0`).
 	@inline @realtime public static i64 clz32(u32 x) {
 		u32 v = x;
-		v = v | (v >> 1);
-		v = v | (v >> 2);
-		v = v | (v >> 4);
-		v = v | (v >> 8);
-		v = v | (v >> 16);
+		v |= v >> 1;
+		v |= v >> 2;
+		v |= v >> 4;
+		v |= v >> 8;
+		v |= v >> 16;
 		return 32 - Bits.popcount32(v);
 	}
 

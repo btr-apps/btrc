@@ -94,9 +94,9 @@ public class AESGCM {
 		u8 bb = b;
 		for (i64 i = 0; i < 8; i += 1) {
 			u8 mask = 0 - (bb & 1);
-			p = p ^ (aa & mask);
+			p ^= aa & mask;
 			aa = AESGCM.gf256Xtime(aa);
-			bb = bb >> 1;
+			bb >>= 1;
 		}
 		return p;
 	}
@@ -139,10 +139,14 @@ public class AESGCM {
 		i64 base = round * 4;
 		for (i64 c = 0; c < 4; c += 1) {
 			u32 rk = w[base + c];
-			st[c * 4] = st[c * 4] ^ u8((rk >> 24) & 0xFF);
-			st[c * 4 + 1] = st[c * 4 + 1] ^ u8((rk >> 16) & 0xFF);
-			st[c * 4 + 2] = st[c * 4 + 2] ^ u8((rk >> 8) & 0xFF);
-			st[c * 4 + 3] = st[c * 4 + 3] ^ u8(rk & 0xFF);
+			i64 o0 = c * 4;
+			i64 o1 = o0 + 1;
+			i64 o2 = o0 + 2;
+			i64 o3 = o0 + 3;
+			st[o0] ^= u8((rk >> 24) & 0xFF);
+			st[o1] ^= u8((rk >> 16) & 0xFF);
+			st[o2] ^= u8((rk >> 8) & 0xFF);
+			st[o3] ^= u8(rk & 0xFF);
 		}
 	}
 
@@ -209,8 +213,8 @@ public class AESGCM {
 		for (i64 i = 0; i < 64; i += 1) {
 			u64 bit = (xHi >> u64(63 - i)) & 1;
 			u64 mask = 0 - bit;
-			zHi = zHi ^ (vHi & mask);
-			zLo = zLo ^ (vLo & mask);
+			zHi ^= vHi & mask;
+			zLo ^= vLo & mask;
 			u64 rMask = 0 - (vLo & 1);
 			vLo = (vLo >> 1) | ((vHi & 1) << 63);
 			vHi = (vHi >> 1) ^ (0xE100000000000000 & rMask);
@@ -218,8 +222,8 @@ public class AESGCM {
 		for (i64 i = 0; i < 64; i += 1) {
 			u64 bit = (xLo >> u64(63 - i)) & 1;
 			u64 mask = 0 - bit;
-			zHi = zHi ^ (vHi & mask);
-			zLo = zLo ^ (vLo & mask);
+			zHi ^= vHi & mask;
+			zLo ^= vLo & mask;
 			u64 rMask = 0 - (vLo & 1);
 			vLo = (vLo >> 1) | ((vHi & 1) << 63);
 			vHi = (vHi >> 1) ^ (0xE100000000000000 & rMask);
@@ -232,8 +236,8 @@ public class AESGCM {
 		u64 curLo = yLo;
 		i64 pos = 0;
 		while (data.length - pos >= AESGCM_BLOCK_BYTES) {
-			curHi = curHi ^ CodecOps.readU64BE(data, pos);
-			curLo = curLo ^ CodecOps.readU64BE(data, pos + 8);
+			curHi ^= CodecOps.readU64BE(data, pos);
+			curLo ^= CodecOps.readU64BE(data, pos + 8);
 			var (nh, nl) = AESGCM.gf128Mul(curHi, curLo, hHi, hLo);
 			curHi = nh;
 			curLo = nl;
@@ -242,8 +246,8 @@ public class AESGCM {
 		if (pos < data.length) {
 			MemoryRange<u8> tail = MemoryRange.allocate<u8>(AESGCM_BLOCK_BYTES);
 			tail.copyRange(0, data, pos, data.length - pos);
-			curHi = curHi ^ CodecOps.readU64BE(tail, 0);
-			curLo = curLo ^ CodecOps.readU64BE(tail, 8);
+			curHi ^= CodecOps.readU64BE(tail, 0);
+			curLo ^= CodecOps.readU64BE(tail, 8);
 			var (nh, nl) = AESGCM.gf128Mul(curHi, curLo, hHi, hLo);
 			curHi = nh;
 			curLo = nl;

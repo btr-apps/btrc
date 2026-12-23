@@ -1,64 +1,64 @@
-//! Declarative token definitions, keywords, and Pratt infix precedences for `Library.Scripting`.
+//! Declarative token definitions, keywords, Pratt precedences, and parser dispatch metadata for `Library.Scripting`.
 
-@schema(fields = "code, label, keyword, prec, right_assoc",
+@schema(fields = "code, label, keyword, prec, right_assoc, assign, compound_op, bin_op, stmt, prefix, infix",
 	required = "code, label, prec, right_assoc",
-	types = "code:num, label:text, keyword:text, prec:num, right_assoc:flag")
+	types = "code:num, label:text, keyword:text, prec:num, right_assoc:flag, assign:flag, compound_op:text, bin_op:text, stmt:text, prefix:text, infix:text")
 schema token;
 
 @row("token", code = 0, label = "EOF", prec = 0, right_assoc = "false") row Eof;
-@row("token", code = 1, label = "INT", prec = 0, right_assoc = "false") row IntLit;
-@row("token", code = 2, label = "FLOAT", prec = 0, right_assoc = "false") row FloatLit;
-@row("token", code = 3, label = "STRING", prec = 0, right_assoc = "false") row StringLit;
-@row("token", code = 4, label = "IDENT", prec = 0, right_assoc = "false") row Ident;
+@row("token", code = 1, label = "INT", prec = 0, right_assoc = "false", prefix = "IntLit") row IntLit;
+@row("token", code = 2, label = "FLOAT", prec = 0, right_assoc = "false", prefix = "FloatLit") row FloatLit;
+@row("token", code = 3, label = "STRING", prec = 0, right_assoc = "false", prefix = "StringLit") row StringLit;
+@row("token", code = 4, label = "IDENT", prec = 0, right_assoc = "false", prefix = "Ident") row Ident;
 
-@row("token", code = 10, label = "let", keyword = "let", prec = 0, right_assoc = "false") row KwLet;
-@row("token", code = 11, label = "var", keyword = "var", prec = 0, right_assoc = "false") row KwVar;
-@row("token", code = 12, label = "fn", keyword = "fn", prec = 0, right_assoc = "false") row KwFn;
-@row("token", code = 13, label = "if", keyword = "if", prec = 0, right_assoc = "false") row KwIf;
+@row("token", code = 10, label = "let", keyword = "let", prec = 0, right_assoc = "false", stmt = "VarDecl") row KwLet;
+@row("token", code = 11, label = "var", keyword = "var", prec = 0, right_assoc = "false", stmt = "VarDecl") row KwVar;
+@row("token", code = 12, label = "fn", keyword = "fn", prec = 0, right_assoc = "false", stmt = "FnDecl", prefix = "FnExpr") row KwFn;
+@row("token", code = 13, label = "if", keyword = "if", prec = 0, right_assoc = "false", stmt = "If") row KwIf;
 @row("token", code = 14, label = "else", keyword = "else", prec = 0, right_assoc = "false") row KwElse;
-@row("token", code = 15, label = "while", keyword = "while", prec = 0, right_assoc = "false") row KwWhile;
-@row("token", code = 16, label = "for", keyword = "for", prec = 0, right_assoc = "false") row KwFor;
+@row("token", code = 15, label = "while", keyword = "while", prec = 0, right_assoc = "false", stmt = "While") row KwWhile;
+@row("token", code = 16, label = "for", keyword = "for", prec = 0, right_assoc = "false", stmt = "For") row KwFor;
 @row("token", code = 17, label = "in", keyword = "in", prec = 0, right_assoc = "false") row KwIn;
-@row("token", code = 18, label = "return", keyword = "return", prec = 0, right_assoc = "false") row KwReturn;
-@row("token", code = 19, label = "break", keyword = "break", prec = 0, right_assoc = "false") row KwBreak;
-@row("token", code = 20, label = "continue", keyword = "continue", prec = 0, right_assoc = "false") row KwContinue;
-@row("token", code = 21, label = "try", keyword = "try", prec = 0, right_assoc = "false") row KwTry;
+@row("token", code = 18, label = "return", keyword = "return", prec = 0, right_assoc = "false", stmt = "Return") row KwReturn;
+@row("token", code = 19, label = "break", keyword = "break", prec = 0, right_assoc = "false", stmt = "Break") row KwBreak;
+@row("token", code = 20, label = "continue", keyword = "continue", prec = 0, right_assoc = "false", stmt = "Continue") row KwContinue;
+@row("token", code = 21, label = "try", keyword = "try", prec = 0, right_assoc = "false", stmt = "Try") row KwTry;
 @row("token", code = 22, label = "catch", keyword = "catch", prec = 0, right_assoc = "false") row KwCatch;
-@row("token", code = 23, label = "throw", keyword = "throw", prec = 0, right_assoc = "false") row KwThrow;
-@row("token", code = 24, label = "true", keyword = "true", prec = 0, right_assoc = "false") row KwTrue;
-@row("token", code = 25, label = "false", keyword = "false", prec = 0, right_assoc = "false") row KwFalse;
-@row("token", code = 26, label = "null", keyword = "null", prec = 0, right_assoc = "false") row KwNull;
+@row("token", code = 23, label = "throw", keyword = "throw", prec = 0, right_assoc = "false", stmt = "Throw") row KwThrow;
+@row("token", code = 24, label = "true", keyword = "true", prec = 0, right_assoc = "false", prefix = "TrueLit") row KwTrue;
+@row("token", code = 25, label = "false", keyword = "false", prec = 0, right_assoc = "false", prefix = "FalseLit") row KwFalse;
+@row("token", code = 26, label = "null", keyword = "null", prec = 0, right_assoc = "false", prefix = "NullLit") row KwNull;
 
-@row("token", code = 30, label = "(", prec = 10, right_assoc = "false") row LParen;
+@row("token", code = 30, label = "(", prec = 10, right_assoc = "false", prefix = "GroupOrLambda", infix = "Call") row LParen;
 @row("token", code = 31, label = ")", prec = 0, right_assoc = "false") row RParen;
-@row("token", code = 32, label = "{", prec = 0, right_assoc = "false") row LBrace;
+@row("token", code = 32, label = "{", prec = 0, right_assoc = "false", stmt = "Block", prefix = "MapLit") row LBrace;
 @row("token", code = 33, label = "}", prec = 0, right_assoc = "false") row RBrace;
-@row("token", code = 34, label = "[", prec = 10, right_assoc = "false") row LBracket;
+@row("token", code = 34, label = "[", prec = 10, right_assoc = "false", prefix = "ListLit", infix = "Index") row LBracket;
 @row("token", code = 35, label = "]", prec = 0, right_assoc = "false") row RBracket;
 @row("token", code = 36, label = ",", prec = 0, right_assoc = "false") row Comma;
-@row("token", code = 37, label = ".", prec = 10, right_assoc = "false") row Dot;
+@row("token", code = 37, label = ".", prec = 10, right_assoc = "false", infix = "Prop") row Dot;
 @row("token", code = 38, label = ":", prec = 0, right_assoc = "false") row Colon;
-@row("token", code = 39, label = ";", prec = 0, right_assoc = "false") row Semicolon;
-@row("token", code = 40, label = "?", prec = 2, right_assoc = "true") row Question;
+@row("token", code = 39, label = ";", prec = 0, right_assoc = "false", stmt = "Empty") row Semicolon;
+@row("token", code = 40, label = "?", prec = 2, right_assoc = "true", infix = "Ternary") row Question;
 @row("token", code = 41, label = "=>", prec = 0, right_assoc = "false") row Arrow;
 
-@row("token", code = 50, label = "=", prec = 1, right_assoc = "true") row Assign;
-@row("token", code = 51, label = "+=", prec = 1, right_assoc = "true") row PlusAssign;
-@row("token", code = 52, label = "-=", prec = 1, right_assoc = "true") row MinusAssign;
-@row("token", code = 53, label = "*=", prec = 1, right_assoc = "true") row StarAssign;
-@row("token", code = 54, label = "/=", prec = 1, right_assoc = "true") row SlashAssign;
+@row("token", code = 50, label = "=", prec = 1, right_assoc = "true", assign = "true") row Assign;
+@row("token", code = 51, label = "+=", prec = 1, right_assoc = "true", assign = "true", compound_op = "Add") row PlusAssign;
+@row("token", code = 52, label = "-=", prec = 1, right_assoc = "true", assign = "true", compound_op = "Sub") row MinusAssign;
+@row("token", code = 53, label = "*=", prec = 1, right_assoc = "true", assign = "true", compound_op = "Mul") row StarAssign;
+@row("token", code = 54, label = "/=", prec = 1, right_assoc = "true", assign = "true", compound_op = "Div") row SlashAssign;
 
-@row("token", code = 60, label = "||", prec = 3, right_assoc = "false") row Or;
-@row("token", code = 61, label = "&&", prec = 4, right_assoc = "false") row And;
-@row("token", code = 62, label = "==", prec = 5, right_assoc = "false") row EqEq;
-@row("token", code = 63, label = "!=", prec = 5, right_assoc = "false") row BangEq;
-@row("token", code = 64, label = "<", prec = 6, right_assoc = "false") row Lt;
-@row("token", code = 65, label = "<=", prec = 6, right_assoc = "false") row LtEq;
-@row("token", code = 66, label = ">", prec = 6, right_assoc = "false") row Gt;
-@row("token", code = 67, label = ">=", prec = 6, right_assoc = "false") row GtEq;
-@row("token", code = 68, label = "+", prec = 7, right_assoc = "false") row Plus;
-@row("token", code = 69, label = "-", prec = 7, right_assoc = "false") row Minus;
-@row("token", code = 70, label = "*", prec = 8, right_assoc = "false") row Star;
-@row("token", code = 71, label = "/", prec = 8, right_assoc = "false") row Slash;
-@row("token", code = 72, label = "%", prec = 8, right_assoc = "false") row Percent;
-@row("token", code = 73, label = "!", prec = 0, right_assoc = "false") row Bang;
+@row("token", code = 60, label = "||", prec = 3, right_assoc = "false", infix = "Or") row Or;
+@row("token", code = 61, label = "&&", prec = 4, right_assoc = "false", infix = "And") row And;
+@row("token", code = 62, label = "==", prec = 5, right_assoc = "false", bin_op = "Eq", infix = "Binary") row EqEq;
+@row("token", code = 63, label = "!=", prec = 5, right_assoc = "false", bin_op = "Neq", infix = "Binary") row BangEq;
+@row("token", code = 64, label = "<", prec = 6, right_assoc = "false", bin_op = "Lt", infix = "Binary") row Lt;
+@row("token", code = 65, label = "<=", prec = 6, right_assoc = "false", bin_op = "Le", infix = "Binary") row LtEq;
+@row("token", code = 66, label = ">", prec = 6, right_assoc = "false", bin_op = "Gt", infix = "Binary") row Gt;
+@row("token", code = 67, label = ">=", prec = 6, right_assoc = "false", bin_op = "Ge", infix = "Binary") row GtEq;
+@row("token", code = 68, label = "+", prec = 7, right_assoc = "false", bin_op = "Add", infix = "Binary") row Plus;
+@row("token", code = 69, label = "-", prec = 7, right_assoc = "false", bin_op = "Sub", prefix = "Neg", infix = "Binary") row Minus;
+@row("token", code = 70, label = "*", prec = 8, right_assoc = "false", bin_op = "Mul", infix = "Binary") row Star;
+@row("token", code = 71, label = "/", prec = 8, right_assoc = "false", bin_op = "Div", infix = "Binary") row Slash;
+@row("token", code = 72, label = "%", prec = 8, right_assoc = "false", bin_op = "Mod", infix = "Binary") row Percent;
+@row("token", code = 73, label = "!", prec = 0, right_assoc = "false", prefix = "Not") row Bang;

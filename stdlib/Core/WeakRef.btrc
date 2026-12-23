@@ -1,0 +1,37 @@
+//! WeakRef: reusable generic weak-reference box for breaking ARC retain cycles in closures and observers.
+
+/// Generic box holding a `@weak` reference to a heap object `T`.
+///
+/// Capturing a `WeakRef<T>` inside a closure avoids strong retain cycles while allowing the
+/// closure to promote the target safely on demand via `value`.
+public class WeakRef<T : object> {
+	@weak private T? target = null;
+
+	/// Creates a weak-reference box pointing to `target` (or empty when `null`).
+	public WeakRef(T? target = null) {
+		self.target = target;
+	}
+
+	/// Promotes the weak target to a strong reference, or returns `null` if expired or cleared.
+	@get @inline @realtime public T? value() {
+		return self.target;
+	}
+
+	/// Replaces the weak target with `target` (or clears it when `null`).
+	@set @inline @noThrow public void value(T? target) {
+		self.target = target;
+	}
+
+	/// Whether the referenced object is still alive.
+	@inline @realtime public bool isAlive { get => self.target != null; }
+
+	/// Updates the weak target to `target` (or clears it when `null`).
+	@inline @noThrow public void set(T? target) {
+		self.target = target;
+	}
+
+	/// Clears the weak reference.
+	@inline @noThrow public void clear() {
+		self.target = null;
+	}
+}

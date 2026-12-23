@@ -53,7 +53,7 @@ class P256Point {
 			throw InvalidKeyError("cannot convert point at infinity to affine coordinates");
 		}
 		BigInt p = P256Point.prime();
-		BigInt zInv = self.z.modPowConstantTime(p.sub(BigInt.fromU64(2)), p, 256);
+		BigInt zInv = self.z.modPowConstantTime(p - BigInt.fromU64(2), p, 256);
 		try {
 			return (self.x.modMulConstantTime(zInv, p), self.y.modMulConstantTime(zInv, p));
 		} finally {
@@ -221,7 +221,7 @@ class P256Point {
 	/// Validates that affine `(x, y)` lies on NIST P-256 (`0 <= x, y < p` and `y^2 == x^3 - 3x + b mod p`).
 	static bool isOnCurve(BigInt x, BigInt y) {
 		BigInt p = P256Point.prime();
-		if (x.compare(p) >= 0 || y.compare(p) >= 0) {
+		if (x >= p || y >= p) {
 			return false;
 		}
 		BigInt lhs = y.modMul(y, p);
@@ -229,7 +229,7 @@ class P256Point {
 		BigInt x3 = x2.modMul(x, p);
 		BigInt threeX = x.modAdd(x, p).modAdd(x, p);
 		BigInt rhs = x3.modSub(threeX, p).modAdd(P256Point.paramB(), p);
-		return lhs.compare(rhs) == 0;
+		return lhs == rhs;
 	}
 
 	/// Encodes this non-infinity point in SEC1 uncompressed form (`0x04 || X(32) || Y(32)`).
@@ -266,7 +266,7 @@ public class ECDH {
 		}
 		BigInt d = BigInt.fromBigEndian(privateKey);
 		BigInt n = P256Point.order();
-		if (d.isZero || d.compare(n) >= 0) {
+		if (d.isZero || d >= n) {
 			d.wipe();
 			throw InvalidKeyError("P-256 private key scalar must satisfy 1 <= d < n");
 		}
@@ -316,14 +316,12 @@ public class ECDH {
 			try {
 				BigInt cand = BigInt.fromBigEndian(priv);
 				d = cand;
-				if (!cand.isZero && cand.compare(n) < 0) {
+				if (!cand.isZero && cand < n) {
 					MemoryRange<u8> pub = P256Point.generator().scalarMult(cand).encodeUncompressed();
 					return KeyPair(pub, priv);
 				}
 			} finally {
-				if (d != null) {
-					d.wipe();
-				}
+				d?.wipe();
 				ConstantTime.wipe(priv);
 			}
 		}

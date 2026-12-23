@@ -156,7 +156,7 @@ public class Base64 {
 			out[outPos] = u8((triple >> 16) & 0xFF);
 			out[outPos + 1] = u8((triple >> 8) & 0xFF);
 			out[outPos + 2] = u8(triple & 0xFF);
-			allValid = allValid & v0 & v1 & v2 & v3;
+			allValid &= v0 & v1 & v2 & v3;
 			inPos += 4;
 			outPos += 3;
 		}
@@ -164,13 +164,13 @@ public class Base64 {
 			case 2:
 				var (s0, v0) = Base64.decodeSextet(text.byteAt(inPos), urlSafe);
 				var (s1, v1) = Base64.decodeSextet(text.byteAt(inPos + 1), urlSafe);
-				allValid = allValid & v0 & v1 & Base64.isZeroU8(s1 & 0x0F);
+				allValid &= v0 & v1 & Base64.isZeroU8(s1 & 0x0F);
 				out[outPos] = u8((s0 << 2) | (s1 >> 4));
 			case 3:
 				var (s0, v0) = Base64.decodeSextet(text.byteAt(inPos), urlSafe);
 				var (s1, v1) = Base64.decodeSextet(text.byteAt(inPos + 1), urlSafe);
 				var (s2, v2) = Base64.decodeSextet(text.byteAt(inPos + 2), urlSafe);
-				allValid = allValid & v0 & v1 & v2 & Base64.isZeroU8(s2 & 0x03);
+				allValid &= v0 & v1 & v2 & Base64.isZeroU8(s2 & 0x03);
 				out[outPos] = u8((s0 << 2) | (s1 >> 4));
 				out[outPos + 1] = u8((s1 << 4) | (s2 >> 2));
 			default:

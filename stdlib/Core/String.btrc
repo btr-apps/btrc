@@ -123,7 +123,7 @@ public class string implements IFormattable, IHashable {
 	}
 
 	/// A string is already text.
-	@noThrow public string toString() {
+	@inline @realtime public string toString() {
 		return self;
 	}
 
@@ -474,10 +474,10 @@ public class string implements IFormattable, IHashable {
 		i64 e = exp;
 		while (e > 0) {
 			if ((e & 1) != 0) {
-				factor = factor * base10;
+				factor *= base10;
 			}
-			base10 = base10 * base10;
-			e = e >> 1;
+			base10 *= base10;
+			e >>= 1;
 		}
 		return factor;
 	}
@@ -585,10 +585,10 @@ public class string implements IFormattable, IHashable {
 				val = @fromF64Bits(0x7FF0000000000000);
 			} else {
 				while (totalExp > 300) {
-					val = val * 1e300;
+					val *= 1e300;
 					totalExp -= 300;
 				}
-				val = val * string.pow10Small(totalExp);
+				val *= string.pow10Small(totalExp);
 			}
 		} else if (totalExp < 0) {
 			i64 rem = -totalExp;
@@ -596,10 +596,10 @@ public class string implements IFormattable, IHashable {
 				val = 0.0;
 			} else {
 				while (rem > 300) {
-					val = val / 1e300;
+					val /= 1e300;
 					rem -= 300;
 				}
-				val = val / string.pow10Small(rem);
+				val /= string.pow10Small(rem);
 			}
 		}
 		return neg ? -val : val;

@@ -243,7 +243,7 @@ public class Unicode {
 		return unicodeGraphemeBreak(cp);
 	}
 
-	private static bool isControlOrNewline(GraphemeBreakProp p) {
+	@inline @realtime private static bool isControlOrNewline(GraphemeBreakProp p) {
 		return p == GraphemeBreakProp.CR || p == GraphemeBreakProp.LF || p == GraphemeBreakProp.Control;
 	}
 

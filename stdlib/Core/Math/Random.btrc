@@ -3,6 +3,13 @@
 import Library.Core.Error;
 import Library.Core.Vector;
 
+const u64 SPLITMIX64_GAMMA = 0x9E3779B97F4A7C15;
+const u64 SPLITMIX64_MIX1 = 0xBF58476D1CE4E5B9;
+const u64 SPLITMIX64_MIX2 = 0x94D049BB133111EB;
+const u64 PCG32_DEFAULT_SEED = 0x853C49E6748FEA9B;
+const u64 PCG32_DEFAULT_STREAM = 0xDA3E39CB94B95BDB;
+const u64 PCG32_MULTIPLIER = 6364136223846793005;
+
 /// Base class for deterministic pseudo-random number generators sharing floating-point, range, and shuffle logic.
 public abstract class RandomGenerator {
 	/// Generates the next 64-bit unsigned integer.
@@ -55,16 +62,16 @@ public class SplitMix64 extends RandomGenerator {
 	u64 state;
 
 	/// Creates a `SplitMix64` generator initialized with `seed`.
-	public SplitMix64(u64 seed = 0x9E3779B97F4A7C15) {
+	public SplitMix64(u64 seed = SPLITMIX64_GAMMA) {
 		self.state = seed;
 	}
 
 	/// Generates the next 64-bit unsigned integer.
 	@inline @realtime public override u64 nextU64() {
-		self.state = self.state + 0x9E3779B97F4A7C15;
+		self.state += SPLITMIX64_GAMMA;
 		u64 z = self.state;
-		z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9;
-		z = (z ^ (z >> 27)) * 0x94D049BB133111EB;
+		z = (z ^ (z >> 30)) * SPLITMIX64_MIX1;
+		z = (z ^ (z >> 27)) * SPLITMIX64_MIX2;
 		return z ^ (z >> 31);
 	}
 }
@@ -75,18 +82,18 @@ public class PCG32 extends RandomGenerator {
 	u64 inc = 0;
 
 	/// Creates a `PCG32` generator from `seed` and `stream` (both deterministic across platforms).
-	public PCG32(u64 seed = 0x853C49E6748FEA9B, u64 stream = 0xDA3E39CB94B95BDB) {
+	public PCG32(u64 seed = PCG32_DEFAULT_SEED, u64 stream = PCG32_DEFAULT_STREAM) {
 		self.state = 0;
 		self.inc = (stream << 1) | 1;
 		self.nextU32();
-		self.state = self.state + seed;
+		self.state += seed;
 		self.nextU32();
 	}
 
 	/// Generates the next 32-bit unsigned integer (`@realtime`, zero allocation).
 	@inline @realtime public override u32 nextU32() {
 		u64 oldState = self.state;
-		self.state = oldState * 6364136223846793005 + self.inc;
+		self.state = oldState * PCG32_MULTIPLIER + self.inc;
 		u32 xorshifted = u32(((oldState >> 18) ^ oldState) >> 27);
 		u32 rot = u32(oldState >> 59);
 		return (xorshifted >> rot) | (xorshifted << ((0 - rot) & 31));

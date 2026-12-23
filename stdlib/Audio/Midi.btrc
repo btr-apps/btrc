@@ -115,8 +115,7 @@ public class MidiEvent {
 	public static MidiEvent setTempo(i64 tick, i64 microsPerQuarter) {
 		i64 mpq = Math.clamp(microsPerQuarter, 1, 0xFFFFFF);
 		MemoryRange<u8> d = MemoryRange.allocate<u8>(3);
-		CodecOps.writeU8BE(d, 0, u8((mpq >> 16) & 0xFF));
-		CodecOps.writeU16BE(d, 1, u16(mpq & 0xFFFF));
+		CodecOps.writeU24BE(d, 0, u32(mpq));
 		return MidiEvent(tick, MIDI_STATUS_META, u8(0), u8(0), u8(MidiMetaType.SetTempo), d);
 	}
 
@@ -148,14 +147,13 @@ public class MidiEvent {
 
 	/// Decodes microseconds per quarter note from a Set Tempo meta event (or default 500,000 when zero/invalid).
 	@dsp @range(min = 1) public i64 tempoMicros { get {
-		MemoryRange<u8> d = self.metaData;
-		i64 i0 = 0;
-		i64 i1 = 1;
-		i64 i2 = 2;
-		if (self.status == MIDI_STATUS_META && self.metaType == u8(MidiMetaType.SetTempo) && i0 < d.length && i1 < d.length && i2 < d.length) {
-			i64 val = (i64(d[i0]) << 16) | (i64(d[i1]) << 8) | i64(d[i2]);
-			if (val > 0) {
-				return val;
+		if (self.status == MIDI_STATUS_META && self.metaType == u8(MidiMetaType.SetTempo)) {
+			u32? raw = CodecOps.tryReadU24BE(self.metaData, 0);
+			if (raw != null) {
+				i64 val = i64(raw);
+				if (val > 0) {
+					return val;
+				}
 			}
 		}
 		i64 fallback = DEFAULT_TEMPO_MICROS;
@@ -595,7 +593,10 @@ public class MpeZone {
 	@inline @dsp public bool isLowerZone { get => self.lowerZoneFlag; }
 	@inline @dsp public i32 masterChannel { get => self.masterCh; }
 	@inline @dsp public i32 firstMemberChannel { get => self.firstMemberCh; }
-	@inline @dsp public i32 memberCount { get => self.memberTotal; }
+	@inline @dsp @range(min = 0) public i32 memberCount { get {
+		i32 v = self.memberTotal;
+		return v >= 0 ? v : 0;
+	} }
 	@inline @dsp public i32 pitchBendRangeSemitones { get => self.bendRangeSemis; }
 
 	/// Returns the read-only voice state for `channel` (`0..15`), or `null` if out of range (`@inline @dsp`).

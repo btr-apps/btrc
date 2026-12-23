@@ -160,9 +160,9 @@ public class GamepadState {
 	@inline @realtime public void setButton(GamepadButton button, bool pressed) {
 		u32 mask = gamepadButtonBit(button);
 		if (pressed) {
-			self.buttonMask = self.buttonMask | mask;
+			self.buttonMask |= mask;
 		} else {
-			self.buttonMask = self.buttonMask & (~mask);
+			self.buttonMask &= ~mask;
 		}
 	}
 
@@ -299,6 +299,9 @@ public interface IGamepadProvider {
 	GamepadState? state(i32 id, f32 stickDeadzone, DeadzoneMode mode);
 }
 
+const u16 DEFAULT_GAMEPAD_VENDOR_ID = 0x045E;
+const u16 DEFAULT_GAMEPAD_PRODUCT_ID = 0x0B12;
+
 /// Deterministic in-memory `IGamepadProvider` test double supporting all 6 backends via `GamepadBackendKey`.
 public class VirtualGamepadProvider implements IGamepadProvider {
 	Map<i32, GamepadDevice> devices;
@@ -311,7 +314,7 @@ public class VirtualGamepadProvider implements IGamepadProvider {
 	@inline @realtime @range(min = 0) public i64 deviceCount { get => self.devices.length; }
 
 	/// Connects a virtual controller bound to `backend` and returns its unique ID.
-	public i32 connectDevice(string name, u16 vendorId = 0x045E, u16 productId = 0x0B12, GamepadBackend backend = GamepadBackend.Evdev) {
+	public i32 connectDevice(string name, u16 vendorId = DEFAULT_GAMEPAD_VENDOR_ID, u16 productId = DEFAULT_GAMEPAD_PRODUCT_ID, GamepadBackend backend = GamepadBackend.Evdev) {
 		if (name.isEmpty) {
 			throw InvalidArgumentError("gamepad name must not be empty");
 		}

@@ -302,10 +302,7 @@ public class SignalGraph {
 				node.outL = MemoryRange.allocate<f32>(target);
 				node.outR = MemoryRange.allocate<f32>(target);
 			}
-			IAudioProcessor? proc = node.processor;
-			if (proc != null) {
-				proc.prepare(self.rate, target);
-			}
+			node.processor?.prepare(self.rate, target);
 		}
 		self.preparedFrames = target;
 		self.prepareDirty = false;
@@ -318,10 +315,7 @@ public class SignalGraph {
 			if (i < ns.length) {
 				SignalNode node = ns[i];
 				node.sampleCursor = 0;
-				IAudioProcessor? proc = node.processor;
-				if (proc != null) {
-					proc.reset();
-				}
+				node.processor?.reset();
 			}
 		}
 	}
@@ -442,10 +436,7 @@ public class SignalGraph {
 						node.sampleCursor = cur + n;
 					}
 				case SignalNodeKind.Processor:
-					IAudioProcessor? proc = node.processor;
-					if (proc != null) {
-						proc.processBlock(dstL, dstR, n);
-					}
+					node.processor?.processBlock(dstL, dstR, n);
 				case SignalNodeKind.Mixer:
 					f32 g = node.gain;
 					if (g == f32(0.0)) {
@@ -546,7 +537,7 @@ public class SignalGraph {
 		for edge in self.edges {
 			i64 toIdx = self.liveHandles.indexOf(edge.toNode);
 			if (toIdx >= 0) {
-				indeg[toIdx] = indeg[toIdx] + 1;
+				indeg[toIdx] += 1;
 			}
 		}
 		Vector<u64> orderHandles = Vector<u64>(n);
@@ -574,7 +565,7 @@ public class SignalGraph {
 				if (edge.fromNode == h) {
 					i64 toIdx = self.liveHandles.indexOf(edge.toNode);
 					if (toIdx >= 0) {
-						indeg[toIdx] = indeg[toIdx] - 1;
+						indeg[toIdx] -= 1;
 					}
 				}
 			}

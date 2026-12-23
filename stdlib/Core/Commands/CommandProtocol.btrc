@@ -51,8 +51,7 @@ class CommandProtocol {
 				}
 			}
 		}
-		JSONValue? propsVal = sf["properties"];
-		Map<string, JSONValue>? props = propsVal != null ? JSON.asObject(propsVal) : null;
+		Map<string, JSONValue>? props = JSON.asObject(sf["properties"]);
 		if (props == null) {
 			return;
 		}
@@ -61,10 +60,8 @@ class CommandProtocol {
 			if (provided == null) {
 				continue;
 			}
-			JSONValue? propSpecVal = props[key];
-			Map<string, JSONValue>? propSpec = propSpecVal != null ? JSON.asObject(propSpecVal) : null;
-			JSONValue? typeVal = propSpec != null ? propSpec["type"] : null;
-			string? expectedType = typeVal != null ? JSON.asString(typeVal) : null;
+			Map<string, JSONValue>? propSpec = JSON.asObject(props[key]);
+			string? expectedType = JSON.asString(propSpec != null ? propSpec["type"] : null);
 			if (expectedType != null && !CommandProtocol.matchesJsonType(provided, expectedType)) {
 				throw InvalidArgumentError(f"parameter '{key}' must be of type '{expectedType}'");
 			}
@@ -103,8 +100,7 @@ class CommandProtocol {
 			}
 		}
 		try {
-			JSONValue? mVal = req["method"];
-			string? method = mVal != null ? JSON.asString(mVal) : null;
+			string? method = JSON.asString(req["method"]);
 			if (method == null) {
 				return CommandProtocol.rpcError(MCP_ERR_INVALID_REQUEST, "missing string 'method' field", reqId, disp.revision);
 			}
@@ -119,13 +115,11 @@ class CommandProtocol {
 				return CommandProtocol.rpcOk(JSONValue.Bool(disp.redo(timestampNanos)), reqId);
 			}
 			if (method == "tools/call") {
-				JSONValue? pVal = req["params"];
-				Map<string, JSONValue>? params = pVal != null ? JSON.asObject(pVal) : null;
+				Map<string, JSONValue>? params = JSON.asObject(req["params"]);
 				if (params == null) {
 					return CommandProtocol.rpcError(MCP_ERR_INVALID_PARAMS, "tools/call requires object 'params'", reqId, disp.revision);
 				}
-				JSONValue? nVal = params["name"];
-				string? toolName = nVal != null ? JSON.asString(nVal) : null;
+				string? toolName = JSON.asString(params["name"]);
 				if (toolName == null) {
 					return CommandProtocol.rpcError(MCP_ERR_INVALID_PARAMS, "tools/call requires string 'name'", reqId, disp.revision);
 				}

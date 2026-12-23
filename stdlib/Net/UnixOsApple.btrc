@@ -1,15 +1,24 @@
-//! Apple POSIX Unix socket hooks (`SO_NOSIGPIPE`).
+//! Apple POSIX socket hooks (`SO_NOSIGPIPE`).
 
 import Library.Net.RawAppleSock;
 import Library.Net.RawUnixSock;
 
 /// Suppresses `SIGPIPE` on socket `fd` via `SO_NOSIGPIPE`.
-void appleConfigureSocketNoSigpipe(i32 fd) {
+///
+/// When `allowPeerReset` is `true` (for an already-accepted socket that also inherits `SO_NOSIGPIPE`
+/// from its listening socket), tolerates `EINVAL` returned by Darwin if the peer reset before `accept()`.
+/// All other `setsockopt` failures propagate as `PlatformError`.
+void appleConfigureSocketNoSigpipe(i32 fd, bool allowPeerReset = false) {
 	MemoryRange<i32> flag = MemoryRange.allocate<i32>(1);
 	flag[0] = 1;
 	try {
 		setsockopt(fd, i32(SOL_SOCKET()), i32(SO_NOSIGPIPE()), flag.asBytes());
-	} catch (IError ignored) {}
+	} catch (PlatformError e) {
+		if (allowPeerReset && e.code == i32(EINVAL())) {
+			return;
+		}
+		throw e;
+	}
 }
 
 /// Writes `data` to `fd` without triggering `SIGPIPE` (`SO_NOSIGPIPE` configured on socket).

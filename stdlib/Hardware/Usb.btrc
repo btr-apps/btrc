@@ -459,7 +459,10 @@ public class UsbDevice {
 	@inline @realtime @range(min = 0) public i64 configurationCount { get => self.configs.length; }
 
 	/// Total OUT bulk transfers written through this session.
-	@inline @realtime public i64 writtenTransferCount { get => self.outTransferCount; }
+	@inline @realtime @range(min = 0) public i64 writtenTransferCount { get {
+		i64 v = self.outTransferCount;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Returns configuration metadata at `index`.
 	public UsbConfigurationInfo configurationAt(i64 index) {

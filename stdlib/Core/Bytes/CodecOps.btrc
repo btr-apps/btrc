@@ -50,6 +50,44 @@ public class CodecOps {
 		return i16(CodecOps.readU16BE(buf, off));
 	}
 
+	/// Reads an unsigned 24-bit little-endian integer into the low 24 bits of a `u32`.
+	@inline public static u32 readU24LE(MemoryRange<u8> buf, i64 off) {
+		CodecOps.checkSpan(buf, off, 3);
+		return u32(buf[off]) | (u32(buf[off + 1]) << 8) | (u32(buf[off + 2]) << 16);
+	}
+
+	/// Reads an unsigned 24-bit big-endian integer into the low 24 bits of a `u32`.
+	@inline public static u32 readU24BE(MemoryRange<u8> buf, i64 off) {
+		CodecOps.checkSpan(buf, off, 3);
+		return (u32(buf[off]) << 16) | (u32(buf[off + 1]) << 8) | u32(buf[off + 2]);
+	}
+
+	/// Reads a signed two's-complement 24-bit little-endian integer sign-extended to `i32`.
+	@inline public static i32 readI24LE(MemoryRange<u8> buf, i64 off) {
+		u32 raw = CodecOps.readU24LE(buf, off);
+		return i32(raw ^ 0x800000) - 0x800000;
+	}
+
+	/// Reads a signed two's-complement 24-bit big-endian integer sign-extended to `i32`.
+	@inline public static i32 readI24BE(MemoryRange<u8> buf, i64 off) {
+		u32 raw = CodecOps.readU24BE(buf, off);
+		return i32(raw ^ 0x800000) - 0x800000;
+	}
+
+	/// Reads an unsigned 24-bit big-endian integer without throwing, returning `null` if out of bounds.
+	@inline @dsp public static u32? tryReadU24BE(MemoryRange<u8> buf, i64 off) {
+		if (off < 0 || off > buf.length || buf.length - off < 3) {
+			return null;
+		}
+		i64 i0 = off;
+		i64 i1 = off + 1;
+		i64 i2 = off + 2;
+		if (i0 >= 0 && i0 < buf.length && i1 >= 0 && i1 < buf.length && i2 >= 0 && i2 < buf.length) {
+			return (u32(buf[i0]) << 16) | (u32(buf[i1]) << 8) | u32(buf[i2]);
+		}
+		return null;
+	}
+
 	@inline public static u32 readU32LE(MemoryRange<u8> buf, i64 off) {
 		CodecOps.checkSpan(buf, off, 4);
 		return u32(buf[off]) | (u32(buf[off + 1]) << 8) | (u32(buf[off + 2]) << 16) | (u32(buf[off + 3]) << 24);
@@ -141,6 +179,32 @@ public class CodecOps {
 
 	@inline public static void writeI16BE(MemoryRange<u8> buf, i64 off, i16 v) {
 		CodecOps.writeU16BE(buf, off, u16(v));
+	}
+
+	/// Writes the low 24 bits of `v` in little-endian byte order.
+	@inline public static void writeU24LE(MemoryRange<u8> buf, i64 off, u32 v) {
+		CodecOps.checkSpan(buf, off, 3);
+		buf[off] = u8(v & 0xFF);
+		buf[off + 1] = u8((v >> 8) & 0xFF);
+		buf[off + 2] = u8((v >> 16) & 0xFF);
+	}
+
+	/// Writes the low 24 bits of `v` in big-endian byte order.
+	@inline public static void writeU24BE(MemoryRange<u8> buf, i64 off, u32 v) {
+		CodecOps.checkSpan(buf, off, 3);
+		buf[off] = u8((v >> 16) & 0xFF);
+		buf[off + 1] = u8((v >> 8) & 0xFF);
+		buf[off + 2] = u8(v & 0xFF);
+	}
+
+	/// Writes the low 24 bits of signed `v` in little-endian byte order.
+	@inline public static void writeI24LE(MemoryRange<u8> buf, i64 off, i32 v) {
+		CodecOps.writeU24LE(buf, off, u32(v));
+	}
+
+	/// Writes the low 24 bits of signed `v` in big-endian byte order.
+	@inline public static void writeI24BE(MemoryRange<u8> buf, i64 off, i32 v) {
+		CodecOps.writeU24BE(buf, off, u32(v));
 	}
 
 	@inline public static void writeU32LE(MemoryRange<u8> buf, i64 off, u32 v) {
@@ -269,7 +333,7 @@ public class CodecOps {
 			} else {
 				i32 e = -14;
 				while ((mant & 0x0400) == 0) {
-					mant = mant << 1;
+					mant <<= 1;
 					e -= 1;
 				}
 				out = sign | (u32(e + 127) << 23) | ((mant & 0x03FF) << 13);

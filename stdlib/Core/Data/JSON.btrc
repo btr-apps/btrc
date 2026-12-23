@@ -1,7 +1,7 @@
 //! JSON: strict RFC 8259 parser and Python `json.dumps`-compatible serializer.
 
-import Library.Core.Bytes.Ascii;
 import Library.Core.Bytes.Hex;
+import Library.Core.Data.JSONTape;
 import Library.Core.Error;
 import Library.Core.Map;
 import Library.Core.Math;
@@ -14,290 +14,11 @@ import Library.Core.Vector;
 /// Tagged-union representation of any JSON value.
 public enum JSONValue { Null, Bool(bool b), Number(f64 n), Int(i64 i), Text(string s), Array(Vector<JSONValue> items), Object(Map<string, JSONValue> fields) }
 
-class JSONParser {
-	string src;
-	i64 pos = 0;
-	i64 maxDepth;
-
-	public JSONParser(string src, i64 maxDepth) {
-		self.src = src;
-		self.maxDepth = maxDepth;
-	}
-
-	public JSONValue parseRoot() {
-		self.skipWs();
-		JSONValue val = self.parseValue(0);
-		self.skipWs();
-		if (self.pos != self.src.length) {
-			throw FormatError("trailing characters after JSON root value");
-		}
-		return val;
-	}
-
-	private void skipWs() {
-		i64 n = self.src.length;
-		while (self.pos < n && Ascii.isSpace(self.src.byteAt(self.pos))) {
-			self.pos += 1;
-		}
-	}
-
-	private JSONValue parseValue(i64 depth) {
-		if (depth > self.maxDepth) {
-			throw FormatError("JSON nesting depth exceeded");
-		}
-		if (self.pos >= self.src.length) {
-			throw FormatError("unexpected end of JSON input");
-		}
-		u8 c = self.src.byteAt(self.pos);
-		if (c == 'n') {
-			self.expectLiteral("null");
-			return JSONValue.Null;
-		}
-		if (c == 't') {
-			self.expectLiteral("true");
-			return JSONValue.Bool(true);
-		}
-		if (c == 'f') {
-			self.expectLiteral("false");
-			return JSONValue.Bool(false);
-		}
-		if (c == '"') {
-			return JSONValue.Text(self.parseString());
-		}
-		if (c == '[') {
-			return self.parseArray(depth + 1);
-		}
-		if (c == '{') {
-			return self.parseObject(depth + 1);
-		}
-		if (c == '-' || Ascii.isDigit(c)) {
-			return self.parseNumber();
-		}
-		throw FormatError("unexpected token in JSON");
-	}
-
-	private void expectLiteral(string lit) {
-		if (self.pos + lit.length > self.src.length) {
-			throw FormatError(f"expected JSON literal '{lit}'");
-		}
-		for (i64 i = 0; i < lit.length; i += 1) {
-			if (self.src.byteAt(self.pos + i) != lit.byteAt(i)) {
-				throw FormatError(f"expected JSON literal '{lit}'");
-			}
-		}
-		self.pos += lit.length;
-	}
-
-	private i32 parseHex4() {
-		if (self.pos + 4 > self.src.length) {
-			throw FormatError("truncated \\uXXXX escape in JSON string");
-		}
-		i32 val = 0;
-		for (i64 i = 0; i < 4; i += 1) {
-			i32 d = Ascii.hexNibble(self.src.byteAt(self.pos + i));
-			if (d < 0) {
-				throw FormatError("invalid hex digit in JSON \\uXXXX escape");
-			}
-			val = (val << 4) | d;
-		}
-		self.pos += 4;
-		return val;
-	}
-
-	private string parseString() {
-		self.pos += 1;
-		StringBuilder sb = StringBuilder();
-		i64 n = self.src.length;
-		while (self.pos < n) {
-			u8 c = self.src.byteAt(self.pos);
-			if (c == '"') {
-				self.pos += 1;
-				return sb.toString();
-			}
-			if (c < 0x20) {
-				throw FormatError("unescaped control character in JSON string");
-			}
-			if (c == '\\') {
-				self.pos += 1;
-				if (self.pos >= n) {
-					throw FormatError("unterminated escape sequence in JSON string");
-				}
-				u8 esc = self.src.byteAt(self.pos);
-				self.pos += 1;
-				if (esc == 'u') {
-					i32 u = self.parseHex4();
-					if (u >= 0xD800 && u <= 0xDBFF) {
-						if (self.pos + 2 > n || self.src.byteAt(self.pos) != '\\' || self.src.byteAt(self.pos + 1) != 'u') {
-							throw FormatError("unpaired high surrogate in JSON string");
-						}
-						self.pos += 2;
-						i32 low = self.parseHex4();
-						if (low < 0xDC00 || low > 0xDFFF) {
-							throw FormatError("invalid low surrogate in JSON string");
-						}
-						i32 cp = 0x10000 + (((u - 0xD800) << 10) | (low - 0xDC00));
-						sb.appendChar(cp);
-					} else if (u >= 0xDC00 && u <= 0xDFFF) {
-						throw FormatError("unpaired low surrogate in JSON string");
-					} else {
-						sb.appendChar(u);
-					}
-				} else {
-					i32 mapped = jsonUnescapeByte(esc);
-					if (mapped < 0) {
-						throw FormatError("invalid JSON escape sequence");
-					}
-					sb.appendByte(u8(mapped));
-				}
-			} else {
-				sb.appendByte(c);
-				self.pos += 1;
-			}
-		}
-		throw FormatError("unterminated JSON string");
-	}
-
-	private JSONValue parseNumber() {
-		i64 start = self.pos;
-		i64 n = self.src.length;
-		if (self.src.byteAt(self.pos) == '-') {
-			self.pos += 1;
-		}
-		if (self.pos >= n) {
-			throw FormatError("invalid JSON number");
-		}
-		u8 first = self.src.byteAt(self.pos);
-		if (first == '0') {
-			self.pos += 1;
-			if (self.pos < n && Ascii.isDigit(self.src.byteAt(self.pos))) {
-				throw FormatError("leading zero in JSON number");
-			}
-		} else if (first >= '1' && first <= '9') {
-			while (self.pos < n && Ascii.isDigit(self.src.byteAt(self.pos))) {
-				self.pos += 1;
-			}
-		} else {
-			throw FormatError("invalid JSON number");
-		}
-		bool isFloat = false;
-		if (self.pos < n && self.src.byteAt(self.pos) == '.') {
-			isFloat = true;
-			self.pos += 1;
-			if (self.pos >= n || !Ascii.isDigit(self.src.byteAt(self.pos))) {
-				throw FormatError("missing digits after decimal point in JSON number");
-			}
-			while (self.pos < n && Ascii.isDigit(self.src.byteAt(self.pos))) {
-				self.pos += 1;
-			}
-		}
-		if (self.pos < n && (self.src.byteAt(self.pos) == 'e' || self.src.byteAt(self.pos) == 'E')) {
-			isFloat = true;
-			self.pos += 1;
-			if (self.pos < n && (self.src.byteAt(self.pos) == '+' || self.src.byteAt(self.pos) == '-')) {
-				self.pos += 1;
-			}
-			if (self.pos >= n || !Ascii.isDigit(self.src.byteAt(self.pos))) {
-				throw FormatError("missing exponent digits in JSON number");
-			}
-			while (self.pos < n && Ascii.isDigit(self.src.byteAt(self.pos))) {
-				self.pos += 1;
-			}
-		}
-		if (!isFloat) {
-			i64? iv = self.src.parseI64Range(start, self.pos);
-			if (iv != null) {
-				return JSONValue.Int(iv);
-			}
-		}
-		f64? fv = self.src.parseF64Range(start, self.pos);
-		if (fv == null || !Math.isFinite(fv)) {
-			throw FormatError("failed to parse JSON number");
-		}
-		return JSONValue.Number(fv);
-	}
-
-	private JSONValue parseArray(i64 depth) {
-		if (depth > self.maxDepth) {
-			throw FormatError("JSON nesting depth exceeded");
-		}
-		self.pos += 1;
-		self.skipWs();
-		Vector<JSONValue> items = Vector<JSONValue>();
-		if (self.pos < self.src.length && self.src.byteAt(self.pos) == ']') {
-			self.pos += 1;
-			return JSONValue.Array(items);
-		}
-		while (self.pos < self.src.length) {
-			self.skipWs();
-			items.push(self.parseValue(depth));
-			self.skipWs();
-			if (self.pos >= self.src.length) {
-				throw FormatError("unterminated JSON array");
-			}
-			u8 sep = self.src.byteAt(self.pos);
-			if (sep == ']') {
-				self.pos += 1;
-				return JSONValue.Array(items);
-			}
-			if (sep != ',') {
-				throw FormatError("expected ',' or ']' in JSON array");
-			}
-			self.pos += 1;
-		}
-		throw FormatError("unterminated JSON array");
-	}
-
-	private JSONValue parseObject(i64 depth) {
-		if (depth > self.maxDepth) {
-			throw FormatError("JSON nesting depth exceeded");
-		}
-		self.pos += 1;
-		self.skipWs();
-		Map<string, JSONValue> fields = Map<string, JSONValue>();
-		if (self.pos < self.src.length && self.src.byteAt(self.pos) == '}') {
-			self.pos += 1;
-			return JSONValue.Object(fields);
-		}
-		while (self.pos < self.src.length) {
-			self.skipWs();
-			if (self.pos >= self.src.length || self.src.byteAt(self.pos) != '"') {
-				throw FormatError("expected string key in JSON object");
-			}
-			string key = self.parseString();
-			self.skipWs();
-			if (self.pos >= self.src.length || self.src.byteAt(self.pos) != ':') {
-				throw FormatError("expected ':' after JSON object key");
-			}
-			self.pos += 1;
-			self.skipWs();
-			fields[key] = self.parseValue(depth);
-			self.skipWs();
-			if (self.pos >= self.src.length) {
-				throw FormatError("unterminated JSON object");
-			}
-			u8 sep = self.src.byteAt(self.pos);
-			if (sep == '}') {
-				self.pos += 1;
-				return JSONValue.Object(fields);
-			}
-			if (sep != ',') {
-				throw FormatError("expected ',' or '}' in JSON object");
-			}
-			self.pos += 1;
-		}
-		throw FormatError("unterminated JSON object");
-	}
-}
-
 /// Strict RFC 8259 JSON parser and serializer with exact Python `json.dumps` formatting parity.
 public class JSON {
 	/// Parses a strict RFC 8259 JSON document, enforcing `maxDepth` nesting limit.
 	public static JSONValue parse(string text, i64 maxDepth = 128) {
-		if (!UTF8.isValidString(text)) {
-			throw FormatError("invalid UTF-8 in JSON input");
-		}
-		JSONParser p = JSONParser(text, maxDepth);
-		return p.parseRoot();
+		return JSONTape.parseRaw(text, maxDepth).toValue();
 	}
 
 	/// Serializes `value` to JSON matching Python `json.dumps(obj, sort_keys=sortKeys, indent=..., ensure_ascii=escapeNonAscii)`.
@@ -448,7 +169,10 @@ public class JSON {
 	}
 
 	/// Whether `value` is `JSONValue.Null`.
-	@inline @realtime public static bool isNull(JSONValue value) {
+	@inline @realtime public static bool isNull(JSONValue? value) {
+		if (value == null) {
+			return false;
+		}
 		switch (value) {
 			case JSONValue.Null:
 				return true;
@@ -457,8 +181,11 @@ public class JSON {
 		}
 	}
 
-	/// Extracts the `string` payload from a `JSONValue.Text`, or `null` for any other variant.
-	@noThrow public static string? asString(JSONValue value) {
+	/// Extracts the `string` payload from a `JSONValue.Text`, or `null` for `null` or any other variant.
+	@noThrow public static string? asString(JSONValue? value) {
+		if (value == null) {
+			return null;
+		}
 		switch (value) {
 			case JSONValue.Text(s):
 				return s;
@@ -467,8 +194,11 @@ public class JSON {
 		}
 	}
 
-	/// Extracts the `bool` payload from a `JSONValue.Bool`, or `null` for any other variant.
-	@noThrow public static bool? asBool(JSONValue value) {
+	/// Extracts the `bool` payload from a `JSONValue.Bool`, or `null` for `null` or any other variant.
+	@noThrow public static bool? asBool(JSONValue? value) {
+		if (value == null) {
+			return null;
+		}
 		switch (value) {
 			case JSONValue.Bool(b):
 				return b;
@@ -477,8 +207,11 @@ public class JSON {
 		}
 	}
 
-	/// Extracts the `i64` payload from a `JSONValue.Int`, or `null` for any other variant.
-	@noThrow public static i64? asInt(JSONValue value) {
+	/// Extracts the `i64` payload from a `JSONValue.Int`, or `null` for `null` or any other variant.
+	@noThrow public static i64? asInt(JSONValue? value) {
+		if (value == null) {
+			return null;
+		}
 		switch (value) {
 			case JSONValue.Int(i):
 				return i;
@@ -488,19 +221,33 @@ public class JSON {
 	}
 
 	/// Extracts a numeric `f64` from `JSONValue.Number` or `JSONValue.Int`, or `null` otherwise.
-	@noThrow public static f64? asNumber(JSONValue value) {
+	@noThrow public static f64? asNumber(JSONValue? value) {
+		if (value == null) {
+			return null;
+		}
 		switch (value) {
 			case JSONValue.Number(n):
 				return n;
 			case JSONValue.Int(i):
 				return f64(i);
-			default:
+			case JSONValue.Null:
+				return null;
+			case JSONValue.Bool(_):
+				return null;
+			case JSONValue.Text(_):
+				return null;
+			case JSONValue.Array(_):
+				return null;
+			case JSONValue.Object(_):
 				return null;
 		}
 	}
 
 	/// Extracts the `Vector<JSONValue>` payload from `JSONValue.Array`, or `null` otherwise.
-	@noThrow public static Vector<JSONValue>? asArray(JSONValue value) {
+	@noThrow public static Vector<JSONValue>? asArray(JSONValue? value) {
+		if (value == null) {
+			return null;
+		}
 		switch (value) {
 			case JSONValue.Array(items):
 				return items;
@@ -510,7 +257,10 @@ public class JSON {
 	}
 
 	/// Extracts the `Map<string, JSONValue>` payload from `JSONValue.Object`, or `null` otherwise.
-	@noThrow public static Map<string, JSONValue>? asObject(JSONValue value) {
+	@noThrow public static Map<string, JSONValue>? asObject(JSONValue? value) {
+		if (value == null) {
+			return null;
+		}
 		switch (value) {
 			case JSONValue.Object(fields):
 				return fields;

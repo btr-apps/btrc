@@ -366,14 +366,8 @@ public class DelayProcessor extends AudioProcessorBase {
 	}
 
 	@dsp public override void reset() {
-		DelayLine? dl = self.delayL;
-		if (dl != null) {
-			dl.reset();
-		}
-		DelayLine? dr = self.delayR;
-		if (dr != null) {
-			dr.reset();
-		}
+		self.delayL?.reset();
+		self.delayR?.reset();
 	}
 
 	@dsp public override void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
@@ -429,10 +423,7 @@ public class ReverbProcessor extends AudioProcessorBase {
 	}
 
 	@dsp public override void reset() {
-		ReverbTank? rv = self.tank;
-		if (rv != null) {
-			rv.reset();
-		}
+		self.tank?.reset();
 	}
 
 	@dsp public override void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
@@ -786,7 +777,7 @@ public class EffectChain {
 	/// Returns the `IAudioProcessor` for live `handle`, or `null` if stale (`@inline @dsp`).
 	@inline @dsp public IAudioProcessor? get(u64 handle) {
 		ChainStage? st = self.table[handle];
-		return st != null ? st.proc : null;
+		return st.proc;
 	}
 
 	/// Indexed handle lookup: `chain[handle]` (`@inline @dsp`).

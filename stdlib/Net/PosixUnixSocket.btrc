@@ -147,6 +147,7 @@ i32 posixUnixBindFd(string path, i32 backlog) {
 	try {
 		fd = socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0);
 		markUnixFdCloexec(fd);
+		posixConfigureSocketNoSigpipe(fd);
 		bind(fd, addr, addrLen);
 		didBind = true;
 		listen(fd, backlog);
@@ -366,7 +367,7 @@ class PosixUnixListener {
 				i32 clientFd = accept(fd, null, null);
 				try {
 					markUnixFdCloexec(clientFd);
-					posixConfigureSocketNoSigpipe(clientFd);
+					posixConfigureSocketNoSigpipe(clientFd, true);
 					return clientFd;
 				} catch (IError err) {
 					try {

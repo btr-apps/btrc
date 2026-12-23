@@ -950,6 +950,49 @@ void main() {
 """)
         self.assertEqual(lines, ["cellbox:true", "reactive:true", "schema:true", "wc_sound:true"])
 
+    def test_step19_weakref_specs_json_opt_and_24bit_codecs(self):
+        lines = _run_prog("""import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Commands.Commands;
+import Library.Core.Data.JSON;
+
+class BoxedItem { public string label; public BoxedItem(string label) { self.label = label; } }
+
+@dsp u32? readDspU24(MemoryRange<u8> buf, i64 off) { return CodecOps.tryReadU24BE(buf, off); }
+
+void main() {
+	WeakRef<BoxedItem> wr = WeakRef<BoxedItem>();
+	bool wrOk = !wr.isAlive && wr.value == null;
+	{
+		BoxedItem item = BoxedItem("alpha");
+		wr.value = item;
+		wrOk = wrOk && wr.isAlive && wr.value.label == "alpha";
+	}
+	wrOk = wrOk && !wr.isAlive && wr.value == null;
+	CommandDispatcher disp = CommandDispatcher();
+	disp.register(CommandSpec("file.open", "Open", false, "", null, "File", "Open...", "Primary+O"), (JSONValue p) => CommandOutcome(JSONValue.Null));
+	disp.register(CommandSpec("edit.undo", "Undo", false, "", null, "Edit", "Undo", "Primary+Z"), (JSONValue p) => CommandOutcome(JSONValue.Null));
+	Vector<CommandSpec> specs = disp.specs();
+	bool specsOk = specs.length == 2 && specs[0].name == "file.open" && specs[0].shortcut == "Primary+O" && specs[1].name == "edit.undo";
+	JSONValue? absent = null;
+	Map<string, JSONValue>? fs = JSON.asObject(JSON.parse("{\\"s\\":\\"hi\\",\\"i\\":-7,\\"f\\":2.5,\\"b\\":true,\\"a\\":[1],\\"o\\":{},\\"n\\":null}"));
+	bool jsonOk = fs != null && JSON.asString(absent) == null && JSON.asInt(absent) == null && JSON.asNumber(absent) == null
+		&& JSON.asBool(absent) == null && JSON.asArray(absent) == null && JSON.asObject(absent) == null && !JSON.isNull(absent)
+		&& JSON.isNull(fs["n"]) && JSON.asString(fs["s"]) == "hi" && JSON.asInt(fs["i"]) == -7 && JSON.asNumber(fs["f"]) == 2.5
+		&& JSON.asBool(fs["b"]) == true && JSON.asArray(fs["a"]) != null && JSON.asObject(fs["o"]) != null && JSON.asString(fs["x"]) == null;
+	MemoryRange<u8> buf = MemoryRange.allocate<u8>(12);
+	CodecOps.writeU24LE(buf, 0, u32(0x123456)); CodecOps.writeU24BE(buf, 3, u32(0xABCDEF));
+	CodecOps.writeI24LE(buf, 6, -8388608); CodecOps.writeI24BE(buf, 9, -1);
+	ByteBuffer bb = ByteBuffer(); bb.writeI24LE(-12345); bb.writeI24BE(8388607); MemoryRange<u8> bbOut = bb.toMemoryRange();
+	bool c24Ok = CodecOps.readU24LE(buf, 0) == u32(0x123456) && CodecOps.readU24BE(buf, 3) == u32(0xABCDEF)
+		&& CodecOps.readI24LE(buf, 6) == -8388608 && CodecOps.readI24BE(buf, 9) == -1
+		&& readDspU24(buf.slice(3, 3), 0) == u32(0xABCDEF) && readDspU24(buf.slice(0, 2), 0) == null
+		&& readDspU24(buf, I64_MAX) == null && readDspU24(buf, I64_MAX - 1) == null && readDspU24(buf, -1) == null
+		&& CodecOps.readI24LE(bbOut, 0) == -12345 && CodecOps.readI24BE(bbOut, 3) == 8388607;
+	Console.print(f"step19:{wrOk && specsOk && jsonOk && c24Ok}");
+}
+""")
+        self.assertEqual(lines, ["step19:true"])
+
 
 if __name__ == "__main__":
     unittest.main()

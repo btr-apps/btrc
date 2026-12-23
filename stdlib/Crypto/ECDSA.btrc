@@ -38,11 +38,11 @@ public class ECDSA {
 		MemoryRange<u8> v = MemoryRange.allocate<u8>(0);
 		MemoryRange<u8> kKey = MemoryRange.allocate<u8>(0);
 		try {
-			if (d.isZero || d.compare(n) >= 0) {
+			if (d.isZero || d >= n) {
 				throw InvalidKeyError("ECDSA P-256 private key must satisfy 1 <= d < n");
 			}
 			BigInt z = BigInt.fromBigEndian(hash32);
-			BigInt zMod = z.mod(n);
+			BigInt zMod = z % n;
 			xBytes = d.toBigEndian(32);
 			MemoryRange<u8> hBytes = zMod.toBigEndian(32);
 			MemoryRange<u8> empty = MemoryRange.allocate<u8>(0);
@@ -65,7 +65,7 @@ public class ECDSA {
 			v = nextV;
 
 			P256Point g = P256Point.generator();
-			BigInt nMinus2 = n.sub(BigInt.fromU64(2));
+			BigInt nMinus2 = n - BigInt.fromU64(2);
 			for (i64 attempt = 0; attempt < 1024; attempt += 1) {
 				if (attempt > 0) {
 					nextK = ECDSA.hmacConcat(kKey, v, 0x00, empty, empty);
@@ -86,7 +86,7 @@ public class ECDSA {
 				BigInt rd = BigInt.zero();
 				BigInt zPlusRd = BigInt.zero();
 				try {
-					if (k.isZero || k.compare(n) >= 0) {
+					if (k.isZero || k >= n) {
 						continue;
 					}
 					rPt = g.scalarMult(k);
@@ -151,11 +151,11 @@ public class ECDSA {
 		BigInt n = P256Point.order();
 		BigInt r = BigInt.fromBigEndian(signature.slice(0, 32));
 		BigInt s = BigInt.fromBigEndian(signature.slice(32, 32));
-		if (r.isZero || r.compare(n) >= 0 || s.isZero || s.compare(n) >= 0) {
+		if (r.isZero || r >= n || s.isZero || s >= n) {
 			return false;
 		}
-		BigInt z = BigInt.fromBigEndian(hash32).mod(n);
-		BigInt w = s.modPow(n.sub(BigInt.fromU64(2)), n);
+		BigInt z = BigInt.fromBigEndian(hash32) % n;
+		BigInt w = s.modPow(n - BigInt.fromU64(2), n);
 		BigInt u1 = z.modMul(w, n);
 		BigInt u2 = r.modMul(w, n);
 		BigInt p = P256Point.prime();
@@ -164,7 +164,7 @@ public class ECDSA {
 			return false;
 		}
 		var (px, _) = pt.toAffine();
-		return px.mod(n).compare(r) == 0;
+		return px % n == r;
 	}
 
 	/// Verifies a 64-byte raw `r || s` ECDSA P-256 signature over `message` (hashed with SHA-256).

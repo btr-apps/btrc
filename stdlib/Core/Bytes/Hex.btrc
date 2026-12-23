@@ -72,7 +72,7 @@ public class Hex {
 			var (hi, okHi) = Hex.decodeNibble(hex.byteAt(i * 2));
 			var (lo, okLo) = Hex.decodeNibble(hex.byteAt(i * 2 + 1));
 			out[i] = u8((hi << 4) | lo);
-			allValid = allValid & okHi & okLo;
+			allValid &= okHi & okLo;
 		}
 		if (allValid == 0) {
 			Bytes.wipeBytes(out);

@@ -72,12 +72,12 @@ public class RangeMaximum {
 		}
 		i64 pos = self.base + index;
 		Memory.write(self.tree.start, pos, value);
-		pos = pos >> 1;
+		pos >>= 1;
 		while (pos > 0) {
 			i64 a = Memory.read(self.tree.start, pos * 2);
 			i64 b = Memory.read(self.tree.start, pos * 2 + 1);
 			Memory.write(self.tree.start, pos, Math.max(a, b));
-			pos = pos >> 1;
+			pos >>= 1;
 		}
 	}
 
@@ -107,8 +107,8 @@ public class RangeMaximum {
 					result = v;
 				}
 			}
-			lo = lo >> 1;
-			hi = hi >> 1;
+			lo >>= 1;
+			hi >>= 1;
 		}
 		return result;
 	}

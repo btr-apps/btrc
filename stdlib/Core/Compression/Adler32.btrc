@@ -52,8 +52,8 @@ public class Adler32 {
 				b += a;
 				i += 1;
 			}
-			a = a % ADLER32_MOD;
-			b = b % ADLER32_MOD;
+			a %= ADLER32_MOD;
+			b %= ADLER32_MOD;
 		}
 		self.s1 = a;
 		self.s2 = b;

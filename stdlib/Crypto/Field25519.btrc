@@ -46,10 +46,6 @@ class Field25519 {
 		return Field25519(v, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 	}
 
-	private static u64 load3(MemoryRange<u8> s, i64 off) {
-		return u64(s[off]) | (u64(s[off + 1]) << 8) | (u64(s[off + 2]) << 16);
-	}
-
 	private static Field25519 carryReduce(i64 l0, i64 l1, i64 l2, i64 l3, i64 l4, i64 l5, i64 l6, i64 l7, i64 l8, i64 l9) {
 		i64 h0 = l0;
 		i64 h1 = l1;
@@ -105,15 +101,15 @@ class Field25519 {
 			throw InvalidKeyError("Field25519 byte encoding must be 32 bytes");
 		}
 		i64 h0 = i64(CodecOps.readU32LE(s, 0));
-		i64 h1 = i64(Field25519.load3(s, 4) << 6);
-		i64 h2 = i64(Field25519.load3(s, 7) << 5);
-		i64 h3 = i64(Field25519.load3(s, 10) << 3);
-		i64 h4 = i64(Field25519.load3(s, 13) << 2);
+		i64 h1 = i64(u64(CodecOps.readU24LE(s, 4)) << 6);
+		i64 h2 = i64(u64(CodecOps.readU24LE(s, 7)) << 5);
+		i64 h3 = i64(u64(CodecOps.readU24LE(s, 10)) << 3);
+		i64 h4 = i64(u64(CodecOps.readU24LE(s, 13)) << 2);
 		i64 h5 = i64(CodecOps.readU32LE(s, 16));
-		i64 h6 = i64(Field25519.load3(s, 20) << 7);
-		i64 h7 = i64(Field25519.load3(s, 23) << 5);
-		i64 h8 = i64(Field25519.load3(s, 26) << 4);
-		i64 h9 = i64((Field25519.load3(s, 29) & 0x7fffff) << 2);
+		i64 h6 = i64(u64(CodecOps.readU24LE(s, 20)) << 7);
+		i64 h7 = i64(u64(CodecOps.readU24LE(s, 23)) << 5);
+		i64 h8 = i64(u64(CodecOps.readU24LE(s, 26)) << 4);
+		i64 h9 = i64((u64(CodecOps.readU24LE(s, 29)) & 0x7fffff) << 2);
 		return Field25519.carryReduce(h0, h1, h2, h3, h4, h5, h6, h7, h8, h9);
 	}
 
@@ -218,7 +214,7 @@ class Field25519 {
 
 	/// Field squaring `self^2` modulo `2^255 - 19`.
 	Field25519 sq() {
-		return self.mul(self);
+		return self * self;
 	}
 
 	private Field25519 sqN(i64 times) {
@@ -231,29 +227,29 @@ class Field25519 {
 
 	private (Field25519, Field25519) pow2250() {
 		Field25519 z2 = self.sq();
-		Field25519 z9 = z2.sq().sq().mul(self);
-		Field25519 z11 = z9.mul(z2);
-		Field25519 t0 = z11.sq().mul(z9);
-		Field25519 t1 = t0.sqN(5).mul(t0);
-		Field25519 t2 = t1.sqN(10).mul(t1);
-		Field25519 t3 = t2.sqN(20).mul(t2);
-		Field25519 t4 = t3.sqN(10).mul(t1);
-		Field25519 t5 = t4.sqN(50).mul(t4);
-		Field25519 t6 = t5.sqN(100).mul(t5);
-		Field25519 t7 = t6.sqN(50).mul(t4);
+		Field25519 z9 = z2.sq().sq() * self;
+		Field25519 z11 = z9 * z2;
+		Field25519 t0 = z11.sq() * z9;
+		Field25519 t1 = t0.sqN(5) * t0;
+		Field25519 t2 = t1.sqN(10) * t1;
+		Field25519 t3 = t2.sqN(20) * t2;
+		Field25519 t4 = t3.sqN(10) * t1;
+		Field25519 t5 = t4.sqN(50) * t4;
+		Field25519 t6 = t5.sqN(100) * t5;
+		Field25519 t7 = t6.sqN(50) * t4;
 		return (t7, z11);
 	}
 
 	/// Computes `self^(2^255 - 21) = self^(-1) mod p` (`0 -> 0`).
 	Field25519 inv() {
 		var (t7, z11) = self.pow2250();
-		return t7.sqN(5).mul(z11);
+		return t7.sqN(5) * z11;
 	}
 
 	/// Computes `self^(2^252 - 3) = self^((p - 5) / 8) mod p` for Ed25519 square roots.
 	Field25519 pow22523() {
 		var (t7, _) = self.pow2250();
-		return t7.sqN(2).mul(self);
+		return t7.sqN(2) * self;
 	}
 
 	/// Constant-time conditional swap of `(a, b)` when `swap & 1 == 1`.
@@ -351,34 +347,34 @@ class Field25519 {
 		// Step 3: branchlessly subtract p = 2^255 - 19 iff value >= p (i.e. value + 19 >= 2^255).
 		i64 t0 = h0 + 19;
 		i64 tc = t0 >> 26;
-		t0 = t0 & 0x3ffffff;
+		t0 &= 0x3ffffff;
 		i64 t1 = h1 + tc;
 		tc = t1 >> 25;
-		t1 = t1 & 0x1ffffff;
+		t1 &= 0x1ffffff;
 		i64 t2 = h2 + tc;
 		tc = t2 >> 26;
-		t2 = t2 & 0x3ffffff;
+		t2 &= 0x3ffffff;
 		i64 t3 = h3 + tc;
 		tc = t3 >> 25;
-		t3 = t3 & 0x1ffffff;
+		t3 &= 0x1ffffff;
 		i64 t4 = h4 + tc;
 		tc = t4 >> 26;
-		t4 = t4 & 0x3ffffff;
+		t4 &= 0x3ffffff;
 		i64 t5 = h5 + tc;
 		tc = t5 >> 25;
-		t5 = t5 & 0x1ffffff;
+		t5 &= 0x1ffffff;
 		i64 t6 = h6 + tc;
 		tc = t6 >> 26;
-		t6 = t6 & 0x3ffffff;
+		t6 &= 0x3ffffff;
 		i64 t7 = h7 + tc;
 		tc = t7 >> 25;
-		t7 = t7 & 0x1ffffff;
+		t7 &= 0x1ffffff;
 		i64 t8 = h8 + tc;
 		tc = t8 >> 26;
-		t8 = t8 & 0x3ffffff;
+		t8 &= 0x3ffffff;
 		i64 t9 = h9 + tc;
 		u64 carry = u64(t9 >> 25) & 1;
-		t9 = t9 & 0x1ffffff;
+		t9 &= 0x1ffffff;
 
 		u64 mask = 0 - carry;
 		u64 u0 = ConstantTime.selectU64Mask(mask, u64(t0), u64(h0));
@@ -439,13 +435,13 @@ class Field25519 {
 		MemoryRange<u8> bytes = self.toBytes();
 		u8 acc = 0;
 		for b in bytes {
-			acc = acc | b;
+			acc |= b;
 		}
 		return ConstantTime.isZeroU8(acc) == 1;
 	} }
 
 	/// Constant-time field equality `self == other (mod p)`.
 	bool equals(Field25519 other) {
-		return self.sub(other).isZero;
+		return (self - other).isZero;
 	}
 }

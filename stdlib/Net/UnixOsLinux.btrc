@@ -3,7 +3,7 @@
 import Library.Net.RawLinuxSock;
 
 /// No-op on Linux/Android where `MSG_NOSIGNAL` is supplied per `send()` call.
-void linuxConfigureSocketNoSigpipe(i32 fd) {}
+void linuxConfigureSocketNoSigpipe(i32 fd, bool allowPeerReset = false) {}
 
 /// Writes `data` to `fd` with `MSG_NOSIGNAL` so closed peers return `EPIPE` instead of `SIGPIPE`.
 @send i64 linuxWriteSocketNoSigpipe(i32 fd, MemoryRange<u8> data) {

@@ -51,10 +51,10 @@ public class ZipEntry {
 	@inline @realtime public u32 crc32 { get => self.entryCrc32; }
 
 	/// Compressed payload size in bytes.
-	@inline @realtime public i64 compressedSize { get => self.entryCompressedSize; }
+	@inline @realtime @range(min = 0) public i64 compressedSize { get => self.entryCompressedSize >= 0 ? self.entryCompressedSize : 0; }
 
 	/// Uncompressed payload size in bytes.
-	@inline @realtime public i64 uncompressedSize { get => self.entryUncompressedSize; }
+	@inline @realtime @range(min = 0) public i64 uncompressedSize { get => self.entryUncompressedSize >= 0 ? self.entryUncompressedSize : 0; }
 
 	/// Byte offset of this entry's local file header within the archive.
 	@inline @realtime public i64 localHeaderOffset { get => self.entryLocalHeaderOffset; }

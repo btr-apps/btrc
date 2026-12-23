@@ -31,7 +31,7 @@ public class BitReader {
 			throw InvalidArgumentError("fillLSB requires 0 <= n <= 56");
 		}
 		while (self.bitCount < n && self.bytePos < self.data.length) {
-			self.bitBuf = self.bitBuf | (u64(self.data[self.bytePos]) << u64(self.bitCount));
+			self.bitBuf |= u64(self.data[self.bytePos]) << u64(self.bitCount);
 			self.bytePos += 1;
 			self.bitCount += 8;
 		}
@@ -61,7 +61,7 @@ public class BitReader {
 		if (self.bitCount < n) {
 			throw FormatError("unexpected end of bit stream");
 		}
-		self.bitBuf = self.bitBuf >> u64(n);
+		self.bitBuf >>= u64(n);
 		self.bitCount -= n;
 	}
 
@@ -79,7 +79,7 @@ public class BitReader {
 		}
 		u64 mask = (u64(1) << u64(n)) - 1;
 		u64 val = self.bitBuf & mask;
-		self.bitBuf = self.bitBuf >> u64(n);
+		self.bitBuf >>= u64(n);
 		self.bitCount -= n;
 		return val;
 	}
@@ -88,7 +88,7 @@ public class BitReader {
 	public void alignToByte() {
 		i64 rem = self.bitCount & 7;
 		if (rem > 0) {
-			self.bitBuf = self.bitBuf >> u64(rem);
+			self.bitBuf >>= u64(rem);
 			self.bitCount -= rem;
 		}
 	}
@@ -98,7 +98,7 @@ public class BitReader {
 		self.alignToByte();
 		if (self.bitCount >= 8) {
 			u8 b = u8(self.bitBuf & 0xFF);
-			self.bitBuf = self.bitBuf >> 8;
+			self.bitBuf >>= 8;
 			self.bitCount -= 8;
 			return b;
 		}
@@ -164,7 +164,7 @@ public class BitWriter {
 	}
 
 	/// Number of whole bytes already flushed to the output buffer.
-	@inline @realtime public i64 byteLength { get => self.out.length; }
+	@inline @realtime @range(min = 0) public i64 byteLength { get => self.out.length; }
 
 	/// Appends the low `n` bits of `value` (`0..56`) in LSB-first order (Deflate/Brotli).
 	public void writeBitsLSB(u64 value, i64 n) {
@@ -175,11 +175,11 @@ public class BitWriter {
 			throw InvalidArgumentError("writeBitsLSB requires 0 <= n <= 56");
 		}
 		u64 mask = (u64(1) << u64(n)) - 1;
-		self.bitBuf = self.bitBuf | ((value & mask) << u64(self.bitCount));
+		self.bitBuf |= (value & mask) << u64(self.bitCount);
 		self.bitCount += n;
 		while (self.bitCount >= 8) {
 			self.out.writeU8(u8(self.bitBuf & 0xFF));
-			self.bitBuf = self.bitBuf >> 8;
+			self.bitBuf >>= 8;
 			self.bitCount -= 8;
 		}
 	}

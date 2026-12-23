@@ -24,7 +24,7 @@ class HuffmanDecoder {
 				throw CompressionError("invalid Huffman code length");
 			}
 			if (len > 0) {
-				cnt[len] = cnt[len] + 1;
+				cnt[len] += 1;
 			}
 		}
 		// Check for oversubscribed tree.

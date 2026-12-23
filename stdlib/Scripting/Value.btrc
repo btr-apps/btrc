@@ -167,7 +167,19 @@ public class ScriptValue implements IFormattable {
 				return true;
 			case ScriptData.Float(_):
 				return true;
-			default:
+			case ScriptData.Null:
+				return false;
+			case ScriptData.Bool(_):
+				return false;
+			case ScriptData.Text(_):
+				return false;
+			case ScriptData.List(_):
+				return false;
+			case ScriptData.Map(_):
+				return false;
+			case ScriptData.Func(_):
+				return false;
+			case ScriptData.Native(_):
 				return false;
 		}
 	} }
@@ -209,7 +221,19 @@ public class ScriptValue implements IFormattable {
 				return true;
 			case ScriptData.Native(_):
 				return true;
-			default:
+			case ScriptData.Null:
+				return false;
+			case ScriptData.Bool(_):
+				return false;
+			case ScriptData.Int(_):
+				return false;
+			case ScriptData.Float(_):
+				return false;
+			case ScriptData.Text(_):
+				return false;
+			case ScriptData.List(_):
+				return false;
+			case ScriptData.Map(_):
 				return false;
 		}
 	} }
@@ -241,7 +265,19 @@ public class ScriptValue implements IFormattable {
 				return f64(i);
 			case ScriptData.Float(f):
 				return f;
-			default:
+			case ScriptData.Null:
+				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
+			case ScriptData.Bool(_):
+				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
+			case ScriptData.Text(_):
+				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
+			case ScriptData.List(_):
+				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
+			case ScriptData.Map(_):
+				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
+			case ScriptData.Func(_):
+				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
+			case ScriptData.Native(_):
 				throw ScriptRuntimeError(f"expected number, got {self.typeName}");
 		}
 	}
@@ -431,7 +467,13 @@ public class ScriptValue implements IFormattable {
 					default:
 						return false;
 				}
-			default:
+			case ScriptData.List(_):
+				return false;
+			case ScriptData.Map(_):
+				return false;
+			case ScriptData.Func(_):
+				return false;
+			case ScriptData.Native(_):
 				return false;
 		}
 	}
@@ -464,7 +506,19 @@ public class ScriptValue implements IFormattable {
 						return i == i2;
 					case ScriptData.Float(f2):
 						return f64(i) == f2;
-					default:
+					case ScriptData.Null:
+						return false;
+					case ScriptData.Bool(_):
+						return false;
+					case ScriptData.Text(_):
+						return false;
+					case ScriptData.List(_):
+						return false;
+					case ScriptData.Map(_):
+						return false;
+					case ScriptData.Func(_):
+						return false;
+					case ScriptData.Native(_):
 						return false;
 				}
 			case ScriptData.Float(f):
@@ -473,7 +527,19 @@ public class ScriptValue implements IFormattable {
 						return f == f2;
 					case ScriptData.Int(i2):
 						return f == f64(i2);
-					default:
+					case ScriptData.Null:
+						return false;
+					case ScriptData.Bool(_):
+						return false;
+					case ScriptData.Text(_):
+						return false;
+					case ScriptData.List(_):
+						return false;
+					case ScriptData.Map(_):
+						return false;
+					case ScriptData.Func(_):
+						return false;
+					case ScriptData.Native(_):
 						return false;
 				}
 			case ScriptData.Text(s):

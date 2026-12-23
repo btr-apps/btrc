@@ -65,7 +65,7 @@ public class ByteBuffer {
 				nextCap = needed;
 				break;
 			}
-			nextCap = nextCap * 2;
+			nextCap *= 2;
 		}
 		Storage<u8> larger = Storage<u8>(nextCap);
 		if (self.storage.count > 0) {
@@ -109,6 +109,36 @@ public class ByteBuffer {
 		Memory.initialize(self.storage.start, n, u8((value >> 8) & 0xFF));
 		Memory.initialize(self.storage.start, n + 1, u8(value & 0xFF));
 		self.storage.count = n + 2;
+	}
+
+	/// Appends the low 24 bits of `value` in little-endian byte order.
+	public void writeU24LE(u32 value) {
+		self.reserve(3);
+		i64 n = self.storage.count;
+		Memory.initialize(self.storage.start, n, u8(value & 0xFF));
+		Memory.initialize(self.storage.start, n + 1, u8((value >> 8) & 0xFF));
+		Memory.initialize(self.storage.start, n + 2, u8((value >> 16) & 0xFF));
+		self.storage.count = n + 3;
+	}
+
+	/// Appends the low 24 bits of `value` in big-endian byte order.
+	public void writeU24BE(u32 value) {
+		self.reserve(3);
+		i64 n = self.storage.count;
+		Memory.initialize(self.storage.start, n, u8((value >> 16) & 0xFF));
+		Memory.initialize(self.storage.start, n + 1, u8((value >> 8) & 0xFF));
+		Memory.initialize(self.storage.start, n + 2, u8(value & 0xFF));
+		self.storage.count = n + 3;
+	}
+
+	/// Appends the low 24 bits of signed `value` in little-endian byte order.
+	public void writeI24LE(i32 value) {
+		self.writeU24LE(u32(value));
+	}
+
+	/// Appends the low 24 bits of signed `value` in big-endian byte order.
+	public void writeI24BE(i32 value) {
+		self.writeU24BE(u32(value));
 	}
 
 	/// Appends a little-endian `u32`.

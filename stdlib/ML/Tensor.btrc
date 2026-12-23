@@ -80,14 +80,14 @@ public class Tensor implements IFormattable {
 			if (d > TENSOR_MAX_ELEMENTS / total) {
 				throw OutOfMemory(TENSOR_MAX_ELEMENTS);
 			}
-			total = total * d;
+			total *= d;
 		}
 		Vector<i64> st = Vector<i64>(r);
 		st.resize(r, 1);
 		i64 stride = 1;
 		for (i64 i = r - 1; i >= 0; i -= 1) {
 			st[i] = stride;
-			stride = stride * shape[i];
+			stride *= shape[i];
 		}
 		return (total, st);
 	}
@@ -158,7 +158,10 @@ public class Tensor implements IFormattable {
 	@inline @realtime public MemoryRange<f32> data { get => self.elemData; }
 
 	/// Total number of scalar elements (`product(shape)`).
-	@inline @realtime public i64 elementCount { get => self.elemCount; }
+	@inline @realtime @range(min = 0) public i64 elementCount { get {
+		i64 v = self.elemCount;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Tensor rank (number of dimensions).
 	@inline @realtime @range(min = 0) public i64 rank { get => self.shapeDims.length; }
@@ -421,7 +424,8 @@ public class Tensor implements IFormattable {
 							f32 av = self.elemData[aRow + p];
 							i64 bRow = p * n;
 							for (i64 j = jj; j < jEnd; j += 1) {
-								out.elemData[cRow + j] = out.elemData[cRow + j] + av * other.elemData[bRow + j];
+								i64 cIdx = cRow + j;
+								out.elemData[cIdx] += av * other.elemData[bRow + j];
 							}
 						}
 					}
@@ -555,7 +559,7 @@ public class Tensor implements IFormattable {
 			for (i64 c = 0; c < cols; c += 1) {
 				mu += f64(self.elemData[base + c]);
 			}
-			mu = mu / f64(cols);
+			mu /= f64(cols);
 			f64 varSum = 0.0;
 			for (i64 c = 0; c < cols; c += 1) {
 				f64 d = f64(self.elemData[base + c]) - mu;

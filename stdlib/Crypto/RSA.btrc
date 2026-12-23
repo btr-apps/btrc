@@ -12,7 +12,7 @@ i64 validateRsaModulusAndExponent(BigInt n, BigInt e) {
 	if (bits < 512 || !n.isOdd) {
 		throw InvalidKeyError("RSA modulus must be an odd integer of at least 512 bits");
 	}
-	if (e.compare(BigInt.fromU64(3)) < 0 || !e.isOdd) {
+	if (e < BigInt.fromU64(3) || !e.isOdd) {
 		throw InvalidKeyError("RSA public exponent must be an odd integer >= 3");
 	}
 	return (bits + 7) >> 3;
@@ -65,12 +65,12 @@ public class RSAPrivateKey {
 	/// Creates an RSA private key from modulus `n`, public exponent `e`, and private exponent `d`.
 	public RSAPrivateKey(BigInt n, BigInt e, BigInt d) {
 		i64 modBytes = validateRsaModulusAndExponent(n, e);
-		if (d.isZero || d.compare(n) >= 0) {
+		if (d.isZero || d >= n) {
 			throw InvalidKeyError("RSA private exponent must satisfy 1 <= d < n");
 		}
 		self.modulus = n;
 		self.exponent = e;
-		self.d = d.add(BigInt.zero());
+		self.d = d + BigInt.zero();
 		self.modBytes = modBytes;
 		self.wipeFence = Atomic<u64>(0);
 	}
@@ -165,7 +165,7 @@ public class RSA {
 			return false;
 		}
 		BigInt s = BigInt.fromBigEndian(signature);
-		if (s.compare(key.n) >= 0) {
+		if (s >= key.n) {
 			return false;
 		}
 		BigInt m = key.rawVerify(s);
@@ -200,7 +200,7 @@ public class RSA {
 		}
 		i64 topZeroBits = 8 * emLen - emBits;
 		if (topZeroBits > 0) {
-			em[0] = em[0] & u8(0xff >> u32(topZeroBits));
+			em[0] &= u8(0xff >> u32(topZeroBits));
 		}
 		em.copyRange(dbLen, h, 0, hLen);
 		em[emLen - 1] = 0xbc;
@@ -225,7 +225,7 @@ public class RSA {
 			return false;
 		}
 		BigInt s = BigInt.fromBigEndian(signature);
-		if (s.compare(key.n) >= 0) {
+		if (s >= key.n) {
 			return false;
 		}
 		i64 emBits = key.n.bitLength - 1;
@@ -258,7 +258,7 @@ public class RSA {
 			db[i] = maskedDb[i] ^ dbMask[i];
 		}
 		if (topZeroBits > 0) {
-			db[0] = db[0] & u8(0xff >> u32(topZeroBits));
+			db[0] &= u8(0xff >> u32(topZeroBits));
 		}
 		i64 psEnd = dbLen - saltLen - 1;
 		for (i64 i = 0; i < psEnd; i += 1) {

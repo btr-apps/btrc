@@ -29,7 +29,7 @@ class BrotliPrefixTree {
 			if (l > 0) {
 				nonZero += 1;
 				only = i;
-				cnt[l] = cnt[l] + 1;
+				cnt[l] += 1;
 			}
 		}
 		self.counts = cnt;

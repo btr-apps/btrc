@@ -1,7 +1,7 @@
 //! Portable non-POSIX Unix domain socket fallback (Windows and Web targets).
 
 /// Monotonic clock fallback on non-POSIX targets.
-i64 fallbackUnixSocketMonotonicNanos() {
+@inline @realtime i64 fallbackUnixSocketMonotonicNanos() {
 	return 0;
 }
 
@@ -27,7 +27,7 @@ class FallbackUnixStream {
 
 	@inline @realtime @send bool isClosed { get => self.closed; }
 
-	bool pollReadable(i32 timeoutMs) {
+	@inline @realtime bool pollReadable(i32 timeoutMs) {
 		return false;
 	}
 
@@ -67,7 +67,7 @@ class FallbackUnixListener {
 
 	@inline @realtime bool isClosed { get => self.closed; }
 
-	bool pollAcceptable(i32 timeoutMs) {
+	@inline @realtime bool pollAcceptable(i32 timeoutMs) {
 		return false;
 	}
 

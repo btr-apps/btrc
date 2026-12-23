@@ -8,6 +8,8 @@ import Library.Core.String;
 import Library.Core.StringBuilder;
 import Library.Core.Time.Duration;
 
+const u64 DATETIME_HASH_GOLDEN_RATIO = 0x9E3779B97F4A7C15;
+
 /// UTC calendar timestamp in the proleptic Gregorian calendar with nanosecond sub-second precision.
 public class DateTime implements IFormattable, IHashable {
 	private i64 yr;
@@ -231,7 +233,7 @@ public class DateTime implements IFormattable, IHashable {
 
 	/// 64-bit hash code.
 	@realtime public u64 hashCode() {
-		return (u64(self.toUnixSeconds()) * 0x9E3779B97F4A7C15) ^ u64(self.nanosecond);
+		return (u64(self.toUnixSeconds()) * DATETIME_HASH_GOLDEN_RATIO) ^ u64(self.nanosecond);
 	}
 
 	private static void appendPadded(StringBuilder sb, i64 val, i64 width) {
@@ -353,7 +355,7 @@ public class DateTime implements IFormattable, IHashable {
 			while (pos < text.length && Ascii.isDigit(text.byteAt(pos))) {
 				if (scale > 0) {
 					nanos += i32(i64(text.byteAt(pos) - '0') * scale);
-					scale = scale / 10;
+					scale /= 10;
 				}
 				pos += 1;
 			}

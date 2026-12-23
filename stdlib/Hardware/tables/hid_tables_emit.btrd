@@ -1,7 +1,22 @@
 //! Render template generating `Library.Hardware.HidTables`.
 
-@render("file", body = "//! Generated USB HID 1.11 usage page table. Do not edit.\n\n/// Standard USB HID usage page.\npublic enum HidUsagePage : u16 {{ {@hid_variants} }}\n\n/// Converts a raw HID usage page code to `HidUsagePage`, or `null` if unknown.\n@inline @realtime public HidUsagePage? hidUsagePageFromCode(u16 code) {{\n\tswitch (code) {{\n{@hid_from_code}\n\t\tdefault: return null;\n\t}}\n}}\n\n/// Human-readable label for a raw HID usage page code.\n@noThrow public string hidUsagePageName(u16 code) {{\n\tswitch (code) {{\n{@hid_names}\n\t\tdefault: return \"Unknown\";\n\t}}\n}}\n")
+@render("file", body = "{@header}\n{@usage_page_sec}\n{@main_tag_sec}\n{@global_tag_sec}\n{@local_tag_sec}\n")
 render file;
+
+@render("header", body = "//! Generated USB HID 1.11 usage page and short-item tag tables. Do not edit.\n")
+render header;
+
+@render("usage_page_sec", body = "/// Standard USB HID usage page.\npublic enum HidUsagePage : u16 {{ {@hid_variants} }}\n\n/// Converts a raw HID usage page code to `HidUsagePage`, or `null` if unknown.\n@inline @realtime public HidUsagePage? hidUsagePageFromCode(u16 code) {{\n\tswitch (code) {{\n{@hid_from_code}\n\t\tdefault: return null;\n\t}}\n}}\n\n/// Human-readable label for a raw HID usage page code.\n@noThrow public string hidUsagePageName(u16 code) {{\n\tswitch (code) {{\n{@hid_names}\n\t\tdefault: return \"Unknown\";\n\t}}\n}}\n")
+render usage_page_sec;
+
+@render("main_tag_sec", body = "/// USB HID 1.11 Main item short tags.\npublic enum HidMainTag : u8 {{ {@main_variants} }}\n\n/// Decodes a raw USB HID 1.11 Main short-item tag, or `null` if unknown.\n@inline @realtime public HidMainTag? hidMainTagFromRaw(u8 raw) {{\n\tswitch (raw) {{\n{@main_from_raw}\n\t\tdefault: return null;\n\t}}\n}}\n")
+render main_tag_sec;
+
+@render("global_tag_sec", body = "/// USB HID 1.11 Global item short tags.\npublic enum HidGlobalTag : u8 {{ {@global_variants} }}\n\n/// Decodes a raw USB HID 1.11 Global short-item tag, or `null` if unknown.\n@inline @realtime public HidGlobalTag? hidGlobalTagFromRaw(u8 raw) {{\n\tswitch (raw) {{\n{@global_from_raw}\n\t\tdefault: return null;\n\t}}\n}}\n")
+render global_tag_sec;
+
+@render("local_tag_sec", body = "/// USB HID 1.11 Local item short tags.\npublic enum HidLocalTag : u8 {{ {@local_variants} }}\n\n/// Decodes a raw USB HID 1.11 Local short-item tag, or `null` if unknown.\n@inline @realtime public HidLocalTag? hidLocalTagFromRaw(u8 raw) {{\n\tswitch (raw) {{\n{@local_from_raw}\n\t\tdefault: return null;\n\t}}\n}}\n")
+render local_tag_sec;
 
 @render("hid_variants", each = "hid_usage_page", sort = "code", sep = ", ", body = "{name} = {code:num}")
 render hid_variants;
@@ -13,3 +28,24 @@ render hid_from_code;
 @render("hid_names", each = "hid_usage_page", sort = "code", sep = "\n",
 	body = "\t\tcase {code:num}: return \"{label:escape}\";")
 render hid_names;
+
+@render("main_variants", each = "hid_main_tag", sort = "code", sep = ", ", body = "{name} = {code:num}")
+render main_variants;
+
+@render("main_from_raw", each = "hid_main_tag", sort = "code", sep = "\n",
+	body = "\t\tcase {code:num}: return HidMainTag.{name};")
+render main_from_raw;
+
+@render("global_variants", each = "hid_global_tag", sort = "code", sep = ", ", body = "{name} = {code:num}")
+render global_variants;
+
+@render("global_from_raw", each = "hid_global_tag", sort = "code", sep = "\n",
+	body = "\t\tcase {code:num}: return HidGlobalTag.{name};")
+render global_from_raw;
+
+@render("local_variants", each = "hid_local_tag", sort = "code", sep = ", ", body = "{name} = {code:num}")
+render local_variants;
+
+@render("local_from_raw", each = "hid_local_tag", sort = "code", sep = "\n",
+	body = "\t\tcase {code:num}: return HidLocalTag.{name};")
+render local_from_raw;

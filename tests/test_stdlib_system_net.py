@@ -776,32 +776,18 @@ void main() {
 	// RFC 1035 DNS encodeQuery + decodeARecords
 	MemoryRange<u8> q = Dns.encodeQuery("example.com", 0x1234, 1);
 	MemoryRange<u8> ans = MemoryRange.allocate<u8>(q.length + 16);
-	for (i64 i = 0; i < q.length; i += 1) {
-		ans[i] = q[i];
-	}
-	ans[2] = 0x81;
-	ans[3] = 0x80;
-	ans[7] = 1;
+	for (i64 i = 0; i < q.length; i += 1) { ans[i] = q[i]; }
+	ans[2] = 0x81; ans[3] = 0x80; ans[7] = 1;
 	i64 o = q.length;
-	ans[o] = 0xC0; ans[o + 1] = 12;
-	ans[o + 2] = 0; ans[o + 3] = 1;
-	ans[o + 4] = 0; ans[o + 5] = 1;
-	ans[o + 10] = 0; ans[o + 11] = 4;
+	ans[o] = 0xC0; ans[o + 1] = 12; ans[o + 2] = 0; ans[o + 3] = 1;
+	ans[o + 4] = 0; ans[o + 5] = 1; ans[o + 10] = 0; ans[o + 11] = 4;
 	ans[o + 12] = 93; ans[o + 13] = 184; ans[o + 14] = 216; ans[o + 15] = 34;
 	Vector<IPv4Addr> aRecs = Dns.decodeARecords(ans, u16(0x1234));
 	bool wrongTxid = Dns.decodeARecords(ans, u16(0x9999)).length == 0;
-	ans[3] = 0x83;
-	bool nxReject = Dns.decodeARecords(ans, u16(0x1234)).length == 0;
-	ans[3] = 0x80;
-	ans[o] = 0x40;
-	bool badTagReject = Dns.decodeARecords(ans, u16(0x1234)).length == 0;
+	ans[3] = 0x83; bool nxReject = Dns.decodeARecords(ans, u16(0x1234)).length == 0;
+	ans[3] = 0x80; ans[o] = 0x40; bool badTagReject = Dns.decodeARecords(ans, u16(0x1234)).length == 0;
 	bool tooLongDns = false;
-	try {
-		string seg = "a".repeat(60);
-		Dns.encodeQuery(f"{seg}.{seg}.{seg}.{seg}.{seg}", 1, 1);
-	} catch (FormatError e) {
-		tooLongDns = true;
-	}
+	try { string seg = "a".repeat(60); Dns.encodeQuery(f"{seg}.{seg}.{seg}.{seg}.{seg}", 1, 1); } catch (FormatError e) { tooLongDns = true; }
 	Console.print(aRecs.length == 1 && aRecs[0].toString() == "93.184.216.34" && wrongTxid && nxReject && badTagReject && tooLongDns);
 
 	// 2. Real localhost loopback TcpListener (port 0) <-> TcpStream HTTP/1.1 exchange + isClosed
@@ -829,15 +815,37 @@ void main() {
 				server.shutdown(ShutdownMode.Write);
 				HttpResponse gotResp = HttpCodec.decodeResponse(client.readAll());
 				Console.print(gotResp.statusCode == 200 && gotResp.headers.get("x-server") == "btrc-net" && gotResp.bodyText() == "pong:hello-tcp");
-			} finally {
-				server.close();
+			} finally { server.close(); }
+		} finally { client.close(); }
+		// Verify writing to a closed TCP peer raises SystemError (BrokenPipe) without SIGPIPE death (both connect and accept paths).
+		bool cliPipeOk = false;
+		bool srvPipeOk = false;
+		MemoryRange<u8> probe = MemoryRange.allocate<u8>(256);
+		MemoryRange<u8> drain = MemoryRange.allocate<u8>(16);
+		TcpStream c2 = TcpStream.connect(bound);
+		try {
+			TcpStream s2 = listener.accept();
+			s2.close();
+			c2.pollReadable(2000);
+			c2.read(drain);
+			for (i64 k = 0; k < 64 && !cliPipeOk; k += 1) {
+				try { c2.write(probe); c2.pollReadable(20); } catch (SystemError e) { if (e.kind == SystemErrorKind.BrokenPipe) { cliPipeOk = true; } }
 			}
-		} finally {
-			client.close();
-		}
-	} finally {
-		listener.close();
-	}
+		} finally { c2.close(); }
+		TcpStream? s3 = null;
+		try {
+			TcpStream c3 = TcpStream.connect(bound);
+			try { s3 = listener.accept(); } finally { c3.close(); }
+			if (s3 != null) {
+				s3.pollReadable(2000);
+				s3.read(drain);
+				for (i64 k = 0; k < 64 && !srvPipeOk; k += 1) {
+					try { s3.write(probe); s3.pollReadable(20); } catch (SystemError e) { if (e.kind == SystemErrorKind.BrokenPipe) { srvPipeOk = true; } }
+				}
+			}
+		} finally { s3?.close(); }
+		Console.print(cliPipeOk && srvPipeOk);
+	} finally { listener.close(); }
 
 	// 3. Real localhost loopback UdpSocket datagram exchange + bodyText() + isClosed
 	UdpSocket uSrv = UdpSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
@@ -855,12 +863,8 @@ void main() {
 			Console.print(uCli.pollReadable(2000));
 			UdpDatagram d2 = uCli.recvFrom(1024);
 			Console.print(d2.bodyText() == "reply:hello-udp-123" && d2.sender == srvAddr);
-		} finally {
-			uCli.close();
-		}
-	} finally {
-		uSrv.close();
-	}
+		} finally { uCli.close(); }
+	} finally { uSrv.close(); }
 
 	// 4. Relocated Library.Net.UnixSocket live AF_UNIX line + binary frame round-trip + auto-unlink
 	string sockPath = "btrc_net_unix.sock";
@@ -889,20 +893,14 @@ void main() {
 						timedOut = e.kind == SystemErrorKind.TimedOut;
 					}
 					unixOk = !uListener.isClosed && !uClient.isClosed && gotLine == "hello-unix-line" && gotFrame != null && string.fromBytes(gotFrame) == "bin-frame-42" && gotNegLine == "neg-timeout-line" && gotNegFrame != null && string.fromBytes(gotNegFrame) == "neg-timeout-frame" && sendThreadOk && timedOut;
-				} finally {
-					uServer.close();
-				}
+				} finally { uServer.close(); }
 			}
-		} finally {
-			uClient.close();
-		}
-	} finally {
-		uListener.close();
-	}
+		} finally { uClient.close(); }
+	} finally { uListener.close(); }
 	Console.print(unixOk && !File.exists(sockPath));
 }
 """, deps=("Library.Core", "Library.System", "Library.Net"), run_in_tempdir=True)
-        self.assertEqual(lines, ["true"] * 17)
+        self.assertEqual(lines, ["true"] * 18)
 
     def test_cross_target_windows_and_web_builds(self):
         with tempfile.TemporaryDirectory() as raw:

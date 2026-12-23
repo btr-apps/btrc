@@ -20,90 +20,6 @@ public enum HidReportKind : u8 { Input = 1, Output = 2, Feature = 3 }
 /// USB HID 1.11 Main item data-field flag bits.
 public enum HidMainFlag : u32 { Constant = 0x01, Variable = 0x02, Relative = 0x04, Wrap = 0x08, NonLinear = 0x10, NoPreferred = 0x20, NullState = 0x40, Volatile = 0x80 }
 
-/// USB HID 1.11 Main item short tags.
-public enum HidMainTag : u8 { Input = 0x8, Output = 0x9, Collection = 0xA, Feature = 0xB, EndCollection = 0xC }
-
-/// USB HID 1.11 Global item short tags.
-public enum HidGlobalTag : u8 { UsagePage = 0x0, LogicalMinimum = 0x1, LogicalMaximum = 0x2, PhysicalMinimum = 0x3, PhysicalMaximum = 0x4, UnitExponent = 0x5, Unit = 0x6, ReportSize = 0x7, ReportId = 0x8, ReportCount = 0x9, Push = 0xA, Pop = 0xB }
-
-/// USB HID 1.11 Local item short tags.
-public enum HidLocalTag : u8 { Usage = 0x0, UsageMinimum = 0x1, UsageMaximum = 0x2, DesignatorIndex = 0x3, DesignatorMinimum = 0x4, DesignatorMaximum = 0x5, StringIndex = 0x7, StringMinimum = 0x8, StringMaximum = 0x9, Delimiter = 0xA }
-
-@inline @realtime HidMainTag? hidMainTagFromRaw(u8 raw) {
-	switch (raw) {
-		case 0x8:
-			return HidMainTag.Input;
-		case 0x9:
-			return HidMainTag.Output;
-		case 0xA:
-			return HidMainTag.Collection;
-		case 0xB:
-			return HidMainTag.Feature;
-		case 0xC:
-			return HidMainTag.EndCollection;
-		default:
-			return null;
-	}
-}
-
-@inline @realtime HidGlobalTag? hidGlobalTagFromRaw(u8 raw) {
-	switch (raw) {
-		case 0x0:
-			return HidGlobalTag.UsagePage;
-		case 0x1:
-			return HidGlobalTag.LogicalMinimum;
-		case 0x2:
-			return HidGlobalTag.LogicalMaximum;
-		case 0x3:
-			return HidGlobalTag.PhysicalMinimum;
-		case 0x4:
-			return HidGlobalTag.PhysicalMaximum;
-		case 0x5:
-			return HidGlobalTag.UnitExponent;
-		case 0x6:
-			return HidGlobalTag.Unit;
-		case 0x7:
-			return HidGlobalTag.ReportSize;
-		case 0x8:
-			return HidGlobalTag.ReportId;
-		case 0x9:
-			return HidGlobalTag.ReportCount;
-		case 0xA:
-			return HidGlobalTag.Push;
-		case 0xB:
-			return HidGlobalTag.Pop;
-		default:
-			return null;
-	}
-}
-
-@inline @realtime HidLocalTag? hidLocalTagFromRaw(u8 raw) {
-	switch (raw) {
-		case 0x0:
-			return HidLocalTag.Usage;
-		case 0x1:
-			return HidLocalTag.UsageMinimum;
-		case 0x2:
-			return HidLocalTag.UsageMaximum;
-		case 0x3:
-			return HidLocalTag.DesignatorIndex;
-		case 0x4:
-			return HidLocalTag.DesignatorMinimum;
-		case 0x5:
-			return HidLocalTag.DesignatorMaximum;
-		case 0x7:
-			return HidLocalTag.StringIndex;
-		case 0x8:
-			return HidLocalTag.StringMinimum;
-		case 0x9:
-			return HidLocalTag.StringMaximum;
-		case 0xA:
-			return HidLocalTag.Delimiter;
-		default:
-			return null;
-	}
-}
-
 /// One decoded item from a USB HID 1.11 report descriptor byte stream.
 public class HidReportItem {
 	HidItemType typeVal;
@@ -168,7 +84,10 @@ public class HidReportField {
 	@inline @realtime public u32 reportSize { get => self.reportSizeVal; }
 	@inline @realtime public u32 reportCount { get => self.reportCountVal; }
 	@inline @realtime public u32 flags { get => self.flagsVal; }
-	@inline @realtime public i32 collectionDepth { get => self.depthVal; }
+	@inline @realtime @range(min = 0) public i32 collectionDepth { get {
+		i32 v = self.depthVal;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Whether `HidMainFlag.Constant` is set (padding field rather than mutable data).
 	@inline @realtime public bool isConstant { get => (self.flagsVal & u32(HidMainFlag.Constant)) != 0; }
@@ -211,7 +130,10 @@ public class HidParsedDescriptor {
 		return self.fieldList.clone();
 	}
 
-	@inline @realtime public i32 maxCollectionDepth { get => self.peakDepthVal; }
+	@inline @realtime @range(min = 0) public i32 maxCollectionDepth { get {
+		i32 v = self.peakDepthVal;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Sum of bits across all fields of `kind` with overflow protection.
 	public u64 totalBitsForKind(HidReportKind kind) {
@@ -718,7 +640,10 @@ public class HidDevice {
 	@inline @realtime public bool isClosed { get => self.closed; }
 
 	/// Total count of output reports written through this session.
-	@inline @realtime public i64 writtenReportCount { get => self.writtenCount; }
+	@inline @realtime @range(min = 0) public i64 writtenReportCount { get {
+		i64 v = self.writtenCount;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Returns a copy of the device's raw HID report descriptor bytes.
 	public MemoryRange<u8> descriptorBytes() {

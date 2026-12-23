@@ -155,19 +155,29 @@ public class CompiledScript {
 				throw ScriptRuntimeError(f"invalid bytecode: invalid capture metadata in '{fn.name}'");
 			}
 			for constant in fn.chunk.constants {
+				bool validConst = false;
 				switch (constant.data) {
 					case ScriptData.Null:
-						{}
+						validConst = true;
 					case ScriptData.Bool(_):
-						{}
+						validConst = true;
 					case ScriptData.Int(_):
-						{}
+						validConst = true;
 					case ScriptData.Float(_):
-						{}
+						validConst = true;
 					case ScriptData.Text(_):
-						{}
-					default:
-						throw ScriptRuntimeError(f"invalid bytecode: forbidden runtime value in constant pool of '{fn.name}'");
+						validConst = true;
+					case ScriptData.List(_):
+						break;
+					case ScriptData.Map(_):
+						break;
+					case ScriptData.Func(_):
+						break;
+					case ScriptData.Native(_):
+						break;
+				}
+				if (!validConst) {
+					throw ScriptRuntimeError(f"invalid bytecode: forbidden runtime value in constant pool of '{fn.name}'");
 				}
 			}
 		}
@@ -252,8 +262,56 @@ public class CompiledScript {
 								throw ScriptRuntimeError("invalid bytecode: MakeClosure capture slot out of range", inst.line);
 							}
 						}
-					default:
-						{}
+					case ScriptOpcode.Nop:
+						break;
+					case ScriptOpcode.LoadNull:
+						break;
+					case ScriptOpcode.LoadTrue:
+						break;
+					case ScriptOpcode.LoadFalse:
+						break;
+					case ScriptOpcode.Pop:
+						break;
+					case ScriptOpcode.Dup:
+						break;
+					case ScriptOpcode.Add:
+						break;
+					case ScriptOpcode.Sub:
+						break;
+					case ScriptOpcode.Mul:
+						break;
+					case ScriptOpcode.Div:
+						break;
+					case ScriptOpcode.Mod:
+						break;
+					case ScriptOpcode.Neg:
+						break;
+					case ScriptOpcode.Not:
+						break;
+					case ScriptOpcode.Eq:
+						break;
+					case ScriptOpcode.Neq:
+						break;
+					case ScriptOpcode.Lt:
+						break;
+					case ScriptOpcode.Le:
+						break;
+					case ScriptOpcode.Gt:
+						break;
+					case ScriptOpcode.Ge:
+						break;
+					case ScriptOpcode.GetIndex:
+						break;
+					case ScriptOpcode.SetIndex:
+						break;
+					case ScriptOpcode.Len:
+						break;
+					case ScriptOpcode.Return:
+						break;
+					case ScriptOpcode.PopTry:
+						break;
+					case ScriptOpcode.Throw:
+						break;
 				}
 			}
 		}

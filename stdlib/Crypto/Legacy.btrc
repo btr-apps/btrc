@@ -95,11 +95,11 @@ public class SHA1 implements IDigest {
 			b = a;
 			a = temp;
 		}
-		self.state[0] = self.state[0] + a;
-		self.state[1] = self.state[1] + b;
-		self.state[2] = self.state[2] + c;
-		self.state[3] = self.state[3] + d;
-		self.state[4] = self.state[4] + e;
+		self.state[0] += a;
+		self.state[1] += b;
+		self.state[2] += c;
+		self.state[3] += d;
+		self.state[4] += e;
 	}
 
 	/// Absorbs `data` into the SHA-1 state.
@@ -255,14 +255,14 @@ public class MD5 implements IDigest {
 			}
 			u32 nextD = c;
 			c = b;
-			b = b + Bits.rotl32(a + f + md5K(i) + m[g], md5Shift(i));
+			b += Bits.rotl32(a + f + md5K(i) + m[g], md5Shift(i));
 			a = d;
 			d = nextD;
 		}
-		self.state[0] = self.state[0] + a;
-		self.state[1] = self.state[1] + b;
-		self.state[2] = self.state[2] + c;
-		self.state[3] = self.state[3] + d;
+		self.state[0] += a;
+		self.state[1] += b;
+		self.state[2] += c;
+		self.state[3] += d;
 	}
 
 	/// Absorbs `data` into the MD5 state.

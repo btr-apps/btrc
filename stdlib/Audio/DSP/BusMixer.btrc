@@ -142,13 +142,13 @@ public class AudioBusMixer {
 	/// Name of live bus `busHandle`, or `null` if stale (`@inline @dsp`).
 	@inline @dsp public string? busName(u64 busHandle) {
 		BusState? b = self.busTable[busHandle];
-		return b != null ? b.busName : null;
+		return b.busName;
 	}
 
 	/// Parent bus handle for live `busHandle`, or `null` for root buses or stale handles (`@inline @dsp`).
 	@inline @dsp public u64? busParent(u64 busHandle) {
 		BusState? b = self.busTable[busHandle];
-		return b != null ? b.parentHandle : null;
+		return b.parentHandle;
 	}
 
 	/// Deterministic Merkle-like digest of the underlying `SignalGraph` routing topology and processors.
@@ -257,7 +257,7 @@ public class AudioBusMixer {
 					throw StateError("AudioBusMixer cycle detected in bus routing");
 				}
 				BusState? p = self.busTable[cur];
-				u64? nextParent = p != null ? p.parentHandle : null;
+				u64? nextParent = p.parentHandle;
 				if (nextParent != null) {
 					parentAncestorDepth += 1;
 					if (parentAncestorDepth >= MAX_BUS_DEPTH) {
@@ -383,7 +383,7 @@ public class AudioBusMixer {
 	/// Reads current dB gain for `busHandle` (`AUDIO_MIN_DB` if stale, `@inline @dsp`).
 	@inline @dsp public f32 busGainDb(u64 busHandle) {
 		BusState? bus = self.busTable[busHandle];
-		return bus != null ? bus.gainDb : AUDIO_MIN_DB;
+		return bus.gainDb || AUDIO_MIN_DB;
 	}
 
 	/// Mutes or unmutes `busHandle` (`@inline @dsp`).
@@ -417,7 +417,7 @@ public class AudioBusMixer {
 	/// Current dynamic sidechain ducking multiplier in `[0.0, 1.0]` applied to `busHandle` (`@inline @dsp`).
 	@inline @dsp public f32 busDuckMultiplier(u64 busHandle) {
 		BusState? bus = self.busTable[busHandle];
-		return bus != null ? f32(bus.duckMultVal) : 1.0;
+		return f32(bus.duckMultVal || 1.0);
 	}
 
 	@dsp private bool anyBusSoloed() {

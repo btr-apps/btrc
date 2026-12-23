@@ -13,13 +13,13 @@ const u32 CHACHA_C3 = 0x6b206574;
 /// RFC 8439 ChaCha20 stream cipher and HChaCha20 subkey derivation.
 public class ChaCha20 {
 	private static void quarterRound(MemoryRange<u32> st, i64 a, i64 b, i64 c, i64 d) {
-		st[a] = st[a] + st[b];
+		st[a] += st[b];
 		st[d] = Bits.rotl32(st[d] ^ st[a], 16);
-		st[c] = st[c] + st[d];
+		st[c] += st[d];
 		st[b] = Bits.rotl32(st[b] ^ st[c], 12);
-		st[a] = st[a] + st[b];
+		st[a] += st[b];
 		st[d] = Bits.rotl32(st[d] ^ st[a], 8);
-		st[c] = st[c] + st[d];
+		st[c] += st[d];
 		st[b] = Bits.rotl32(st[b] ^ st[c], 7);
 	}
 
