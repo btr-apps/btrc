@@ -598,7 +598,7 @@ public class GpuQueue {
 		for cmd in cmdBuf {
 			switch (cmd) {
 				case GpuCommand.BeginRenderPass(targetId, loadOp, _, cr, cg, cb, ca):
-					SoftwareTextureData? td = self.store.textures.get(targetId);
+					SoftwareTextureData? td = self.store.textures[targetId];
 					if (td == null) {
 						throw StateError("BeginRenderPass references unknown or closed target texture");
 					}
@@ -635,7 +635,7 @@ public class GpuQueue {
 					if (sl < 0 || sl >= self.deviceLimits.maxVertexBuffers) {
 						throw IndexError(i64(sl), i64(self.deviceLimits.maxVertexBuffers));
 					}
-					SoftwareBufferData? vb = self.store.buffers.get(bid);
+					SoftwareBufferData? vb = self.store.buffers[bid];
 					if (vb == null) {
 						throw StateError("SetVertexBuffer references unknown or closed buffer");
 					}
@@ -643,7 +643,7 @@ public class GpuQueue {
 						throw IndexError(off, vb.bytes.length);
 					}
 				case GpuCommand.SetIndexBuffer(bid, off, _):
-					SoftwareBufferData? ib = self.store.buffers.get(bid);
+					SoftwareBufferData? ib = self.store.buffers[bid];
 					if (ib == null) {
 						throw StateError("SetIndexBuffer references unknown or closed buffer");
 					}
@@ -680,7 +680,7 @@ public class GpuQueue {
 				case GpuCommand.CopyTextureToBuffer(st, mip, sx, sy, w, h, db, doff, drp):
 					self.store.execCopyTexRegion(false, db, doff, drp, st, mip, sx, sy, w, h);
 				case GpuCommand.TextureBarrier(tid, beforeState, afterState):
-					SoftwareTextureData? td = self.store.textures.get(tid);
+					SoftwareTextureData? td = self.store.textures[tid];
 					if (td == null) {
 						throw StateError("TextureBarrier references unknown or closed texture");
 					}
@@ -690,7 +690,7 @@ public class GpuQueue {
 					td.state = afterState;
 					self.store.executedBarriers += 1;
 				case GpuCommand.BufferBarrier(bid, beforeState, afterState):
-					SoftwareBufferData? bd = self.store.buffers.get(bid);
+					SoftwareBufferData? bd = self.store.buffers[bid];
 					if (bd == null) {
 						throw StateError("BufferBarrier references unknown or closed buffer");
 					}
@@ -767,7 +767,7 @@ public class GpuDevice {
 		MemoryRange<u8> backing = MemoryRange.allocate<u8>(aligned);
 		MemoryRange<u8> logical = backing.slice(0, byteLength);
 		i64 id = self.store.allocateId();
-		self.store.buffers.set(id, SoftwareBufferData(logical));
+		self.store.buffers[id] = SoftwareBufferData(logical);
 		return GpuBuffer(self.store, id, byteLength, aligned, alignment, usage, label, logical);
 	}
 
@@ -813,7 +813,7 @@ public class GpuDevice {
 		MemoryRange<u8> backing = MemoryRange.allocate<u8>(totalBytes);
 		SoftwareTextureData td = SoftwareTextureData(width, height, arrayLayers, mipLevels, format, mips, layerBytes, backing);
 		i64 id = self.store.allocateId();
-		self.store.textures.set(id, td);
+		self.store.textures[id] = td;
 		return GpuTexture(self.store, id, width, height, arrayLayers, mipLevels, format, usage, totalBytes, label, td);
 	}
 
@@ -858,12 +858,12 @@ public class GpuDevice {
 
 	/// Current tracked barrier state for buffer `id`, or `null` if unknown/closed.
 	public GpuResourceState? bufferState(i64 id) {
-		return self.store.buffers.get(id).state;
+		return self.store.buffers[id].state;
 	}
 
 	/// Current tracked barrier state for texture `id`, or `null` if unknown/closed.
 	public GpuResourceState? textureState(i64 id) {
-		return self.store.textures.get(id).state;
+		return self.store.textures[id].state;
 	}
 
 	@noThrow private void closeInternal() {

@@ -250,8 +250,8 @@ class SoftwareDeviceState {
 		if (count <= 0) {
 			throw InvalidArgumentError("copyBufferToBuffer byteCount must be positive");
 		}
-		SoftwareBufferData? src = self.buffers.get(srcId);
-		SoftwareBufferData? dst = self.buffers.get(dstId);
+		SoftwareBufferData? src = self.buffers[srcId];
+		SoftwareBufferData? dst = self.buffers[dstId];
 		if (src == null || dst == null) {
 			throw StateError("copyBufferToBuffer references unknown or closed buffer");
 		}
@@ -267,8 +267,8 @@ class SoftwareDeviceState {
 
 	/// Executes a checked 2D row-strided copy between a linear buffer and a texture mip region.
 	void execCopyTexRegion(bool bufToTex, i64 bufId, i64 bufOff, i64 bufRowPitch, i64 texId, i32 mipLevel, i32 texX, i32 texY, i32 width, i32 height) {
-		SoftwareBufferData? buf = self.buffers.get(bufId);
-		SoftwareTextureData? td = self.textures.get(texId);
+		SoftwareBufferData? buf = self.buffers[bufId];
+		SoftwareTextureData? td = self.textures[texId];
 		if (buf == null || td == null) {
 			throw StateError("texture copy references unknown or closed resource");
 		}

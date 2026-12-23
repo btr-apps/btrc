@@ -160,7 +160,7 @@ public class CloudSyncEngine {
 	}
 
 	private CloudItem requireItem(string path) {
-		CloudItem? item = self.items.get(path);
+		CloudItem? item = self.items[path];
 		if (item == null) {
 			throw StateError(f"cloud item not tracked: {path}");
 		}
@@ -174,14 +174,14 @@ public class CloudSyncEngine {
 		}
 		CloudItem item = CloudItem(path, remoteHash, version, size, modifiedSec, SyncState.Placeholder, false);
 		SyncJournalEntry entry = self.appendJournal(path, CloudEventKind.PlaceholderCreated, SyncState.Placeholder, SyncState.Placeholder, "placeholder seeded");
-		self.items.set(path, item);
+		self.items[path] = item;
 		self.commitEntry(entry);
 		return item.clone();
 	}
 
 	/// Looks up a tracked item snapshot by `path`, or `null`.
 	public CloudItem? item(string path) {
-		CloudItem? found = self.items.get(path);
+		CloudItem? found = self.items[path];
 		if (found == null) {
 			return null;
 		}
@@ -344,9 +344,9 @@ public class CloudSyncEngine {
 
 		SyncPlan plan = SyncPlan();
 		for path in allPaths {
-			CloudItem? b = baseSnap.get(path);
-			CloudItem? l = localSnap.get(path);
-			CloudItem? r = remoteSnap.get(path);
+			CloudItem? b = baseSnap[path];
+			CloudItem? l = localSnap[path];
+			CloudItem? r = remoteSnap[path];
 			bool localChanged = CloudSyncEngine.isLocalDiverged(b, l);
 			bool remoteChanged = CloudSyncEngine.isRemoteDiverged(b, r);
 
@@ -393,7 +393,7 @@ public class CloudSyncEngine {
 				case ConflictPolicy.Manual:
 					{
 						plan.add(SyncAction(path, SyncActionKind.FlagManualConflict, "manual conflict resolution required"));
-						CloudItem? tracked = self.items.get(path);
+						CloudItem? tracked = self.items[path];
 						if (tracked != null && canTransition(tracked.state, SyncState.Conflict)) {
 							self.transition(path, SyncState.Conflict, CloudEventKind.ConflictDetected, "divergent local and remote edits");
 						}

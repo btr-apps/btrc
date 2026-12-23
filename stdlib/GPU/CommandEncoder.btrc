@@ -51,12 +51,12 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 
 	/// Returns the recorded command at `index`.
 	@inline public GpuCommand get(i64 index) {
-		return self.ops.get(index);
+		return self.ops[index];
 	}
 
 	/// Returns the recorded command at `index`: `cmdBuf[i]`.
 	@inline public GpuCommand operator [](i64 index) {
-		return self.ops.get(index);
+		return self.ops[index];
 	}
 }
 

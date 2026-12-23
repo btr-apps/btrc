@@ -104,10 +104,10 @@ public class DaemonFrame {
 			throw InvalidArgumentError("maxFrameSize must be within 1..U32_MAX");
 		}
 		Map<string, JSONValue> obj = Map<string, JSONValue>();
-		obj.set("kind", JSONValue.Text(daemonMessageWireName(self.kind)));
-		obj.set("id", JSONValue.Int(self.requestId));
-		obj.set("payload", JSONValue.Text(self.payload));
-		obj.set("code", JSONValue.Int(i64(self.errorCode)));
+		obj["kind"] = JSONValue.Text(daemonMessageWireName(self.kind));
+		obj["id"] = JSONValue.Int(self.requestId);
+		obj["payload"] = JSONValue.Text(self.payload);
+		obj["code"] = JSONValue.Int(i64(self.errorCode));
 		string jsonText = JSON.stringify(JSONValue.Object(obj), true);
 		MemoryRange<u8> body = jsonText.toBytes();
 		if (body.length > maxFrameSize) {

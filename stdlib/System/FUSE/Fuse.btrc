@@ -154,7 +154,7 @@ public class FuseDispatcher {
 	}
 
 	private static MemoryRange<u8> encodeOkReply(u64 unique, MemoryRange<u8>? body = null) {
-		i64 bodyLen = body != null ? body.length : 0;
+		i64 bodyLen = body.length || 0;
 		i64 totalLen = FuseOutHeader.byteSize() + bodyLen;
 		if (totalLen > i64(I32_MAX)) {
 			throw FormatError("FUSE reply exceeds wire length limit");
@@ -411,11 +411,11 @@ public class MemoryFuseFS implements IFuseFileSystem {
 
 	public MemoryFuseFS() {
 		self.nodes = Map<u64, MemFuseNode>();
-		self.nodes.set(u64(1), MemFuseNode(u64(1), u64(1), true, u32(FuseFileMode.Directory) | u32(0o755)));
+		self.nodes[u64(1)] = MemFuseNode(u64(1), u64(1), true, u32(FuseFileMode.Directory) | u32(0o755));
 	}
 
 	private MemFuseNode requireNode(u64 ino) {
-		MemFuseNode? node = self.nodes.get(ino);
+		MemFuseNode? node = self.nodes[ino];
 		if (node == null) {
 			throw FuseErrnoError(FuseErrno.ENoEnt, "inode not found");
 		}
@@ -446,7 +446,7 @@ public class MemoryFuseFS implements IFuseFileSystem {
 			if (cur == 1) {
 				return false;
 			}
-			MemFuseNode? node = self.nodes.get(cur);
+			MemFuseNode? node = self.nodes[cur];
 			if (node == null || node.parentIno == cur) {
 				return false;
 			}
@@ -458,7 +458,7 @@ public class MemoryFuseFS implements IFuseFileSystem {
 	public FuseAttr lookup(u64 parent, string name) {
 		MemoryFuseFS.validateName(name);
 		MemFuseNode dir = self.requireDir(parent);
-		u64? childIno = dir.children.get(name);
+		u64? childIno = dir.children[name];
 		if (childIno == null) {
 			throw FuseErrnoError(FuseErrno.ENoEnt, "entry not found");
 		}
@@ -480,7 +480,7 @@ public class MemoryFuseFS implements IFuseFileSystem {
 			if (entryOff <= offset) {
 				continue;
 			}
-			u64? childIno = dir.children.get(name);
+			u64? childIno = dir.children[name];
 			if (childIno != null) {
 				MemFuseNode child = self.requireNode(childIno);
 				FuseEntryType dType = child.isDir ? FuseEntryType.Directory : FuseEntryType.RegularFile;
@@ -522,7 +522,7 @@ public class MemoryFuseFS implements IFuseFileSystem {
 		if (node.isDir) {
 			throw FuseErrnoError(FuseErrno.EIsDir, "cannot write directory");
 		}
-		if (offset > u64(MEM_FUSE_MAX_WRITE_BYTES) || data.length > MEM_FUSE_MAX_WRITE_BYTES) {
+		if (offset > u64(MEM_FUSE_MAX_WRITE_BYTES) || data.length > MEM_FUSE_MAX_WRITE_BYTES - i64(offset)) {
 			throw FuseErrnoError(FuseErrno.ENoSpc, "write exceeds in-memory filesystem limit");
 		}
 		i64 end = i64(offset) + data.length;
@@ -545,8 +545,8 @@ public class MemoryFuseFS implements IFuseFileSystem {
 		self.nextIno += 1;
 		u32 fileMode = u32(FuseFileMode.RegularFile) | (mode & u32(0o7777));
 		MemFuseNode file = MemFuseNode(ino, parent, false, fileMode);
-		self.nodes.set(ino, file);
-		dir.children.set(name, ino);
+		self.nodes[ino] = file;
+		dir.children[name] = ino;
 		u64 fh = self.nextFh;
 		self.nextFh += 1;
 		return FuseCreateResult(file.toAttr(), fh);
@@ -555,7 +555,7 @@ public class MemoryFuseFS implements IFuseFileSystem {
 	public void unlink(u64 parent, string name) {
 		MemoryFuseFS.validateName(name);
 		MemFuseNode dir = self.requireDir(parent);
-		u64? childIno = dir.children.get(name);
+		u64? childIno = dir.children[name];
 		if (childIno == null) {
 			throw FuseErrnoError(FuseErrno.ENoEnt, "entry not found");
 		}
@@ -577,8 +577,8 @@ public class MemoryFuseFS implements IFuseFileSystem {
 		self.nextIno += 1;
 		u32 dirMode = u32(FuseFileMode.Directory) | (mode & u32(0o7777));
 		MemFuseNode child = MemFuseNode(ino, parent, true, dirMode);
-		self.nodes.set(ino, child);
-		dir.children.set(name, ino);
+		self.nodes[ino] = child;
+		dir.children[name] = ino;
 		dir.nlink += 1;
 		return child.toAttr();
 	}
@@ -586,7 +586,7 @@ public class MemoryFuseFS implements IFuseFileSystem {
 	public void rmdir(u64 parent, string name) {
 		MemoryFuseFS.validateName(name);
 		MemFuseNode dir = self.requireDir(parent);
-		u64? childIno = dir.children.get(name);
+		u64? childIno = dir.children[name];
 		if (childIno == null) {
 			throw FuseErrnoError(FuseErrno.ENoEnt, "directory not found");
 		}
@@ -609,7 +609,7 @@ public class MemoryFuseFS implements IFuseFileSystem {
 		MemoryFuseFS.validateName(newName);
 		MemFuseNode srcDir = self.requireDir(oldParent);
 		MemFuseNode dstDir = self.requireDir(newParent);
-		u64? srcIno = srcDir.children.get(oldName);
+		u64? srcIno = srcDir.children[oldName];
 		if (srcIno == null) {
 			throw FuseErrnoError(FuseErrno.ENoEnt, "source entry not found");
 		}
@@ -617,7 +617,7 @@ public class MemoryFuseFS implements IFuseFileSystem {
 		if (srcNode.isDir && self.isAncestorOrSelf(srcIno, newParent)) {
 			throw FuseErrnoError(FuseErrno.EInval, "cannot move directory into itself or its descendant");
 		}
-		u64? existingDst = dstDir.children.get(newName);
+		u64? existingDst = dstDir.children[newName];
 		if (existingDst != null && existingDst != srcIno) {
 			MemFuseNode dstNode = self.requireNode(existingDst);
 			if (srcNode.isDir && !dstNode.isDir) {
@@ -634,7 +634,7 @@ public class MemoryFuseFS implements IFuseFileSystem {
 			self.nodes.remove(existingDst);
 		}
 		srcDir.children.remove(oldName);
-		dstDir.children.set(newName, srcIno);
+		dstDir.children[newName] = srcIno;
 		srcNode.parentIno = newParent;
 		if (srcNode.isDir && oldParent != newParent) {
 			if (srcDir.nlink > 2) {

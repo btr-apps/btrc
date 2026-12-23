@@ -344,7 +344,9 @@ class JSONTapeParser {
 				self.pos += 1;
 				i64 off = self.arena.used;
 				MemoryRange<u8> dst = self.arena.allocOrThrow(rawLen, 1);
-				self.src.slice(start, start + rawLen).copyIntoRange(dst, 0);
+				for (i64 k = 0; k < rawLen; k += 1) {
+					dst[k] = self.src.byteAt(start + k);
+				}
 				self.pushNode(JSONTapeKind.Text, off, rawLen);
 				return;
 			}

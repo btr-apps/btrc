@@ -125,7 +125,7 @@ public class ScriptVM {
 				}
 				self.pushCallFrame(self.closures[closureId], args, line);
 			case ScriptData.Native(name):
-				Function<ScriptValue(Vector<ScriptValue>)>? hostFn = self.hostFunctions.get(name);
+				Function<ScriptValue(Vector<ScriptValue>)>? hostFn = self.hostFunctions[name];
 				if (hostFn != null) {
 					try {
 						self.push(hostFn(args));
@@ -245,7 +245,7 @@ public class ScriptVM {
 					self.raiseCatchable("map key must be a string", line);
 					return;
 				}
-				ScriptValue? found = entries.get(key.asText());
+				ScriptValue? found = entries[key.asText()];
 				self.push(found || ScriptValue.ofNull());
 			case ScriptData.Text(s):
 				if (!key.isInt) {
@@ -356,7 +356,7 @@ public class ScriptVM {
 				frame.closure.upvalues[inst.a].value = self.peek(0);
 			case ScriptOpcode.GetGlobal:
 				string name = chunk.constants[inst.a].asText();
-				ScriptValue? g = self.globals.get(name);
+				ScriptValue? g = self.globals[name];
 				if (g != null) {
 					self.push(g);
 				} else if (self.hostFunctions.has(name) || ScriptBuiltins.isBuiltin(name)) {
@@ -555,7 +555,7 @@ public class ScriptVM {
 
 	/// Invokes a named script function stored in `globals` with `args`.
 	public ScriptValue callFunction(string fnName, Vector<ScriptValue> args) {
-		ScriptValue? found = self.globals.get(fnName);
+		ScriptValue? found = self.globals[fnName];
 		if (found == null) {
 			throw ScriptRuntimeError(f"undefined script function '{fnName}'");
 		}

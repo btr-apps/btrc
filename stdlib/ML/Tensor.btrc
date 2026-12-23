@@ -33,7 +33,7 @@ public class Tensor implements IFormattable {
 			throw InvalidArgumentError("Tensor strides rank does not match shape rank");
 		}
 		for (i64 i = 0; i < expectedStrides.length; i += 1) {
-			if (strides.get(i) != expectedStrides.get(i)) {
+			if (strides[i] != expectedStrides[i]) {
 				throw InvalidArgumentError("Tensor strides must match contiguous row-major layout");
 			}
 		}
@@ -73,8 +73,8 @@ public class Tensor implements IFormattable {
 		st.resize(r, 1);
 		i64 stride = 1;
 		for (i64 i = r - 1; i >= 0; i -= 1) {
-			st.set(i, stride);
-			stride = stride * shape.get(i);
+			st[i] = stride;
+			stride = stride * shape[i];
 		}
 		return (total, st);
 	}
@@ -140,7 +140,7 @@ public class Tensor implements IFormattable {
 
 	/// Size along `axis`.
 	@inline public i64 dim(i64 axis) {
-		return self.shape.get(axis);
+		return self.shape[axis];
 	}
 
 	/// Flat element indexing getter.
@@ -181,7 +181,7 @@ public class Tensor implements IFormattable {
 			if (i > 0) {
 				sb.append(", ");
 			}
-			sb.append(f"{self.shape.get(i)}");
+			sb.append(f"{self.shape[i]}");
 		}
 		sb.append(f"], numel={self.numel})");
 		return sb.toString();
@@ -193,7 +193,7 @@ public class Tensor implements IFormattable {
 			return false;
 		}
 		for (i64 i = 0; i < self.shape.length; i += 1) {
-			if (self.shape.get(i) != other.shape.get(i)) {
+			if (self.shape[i] != other.shape[i]) {
 				return false;
 			}
 		}
@@ -206,12 +206,12 @@ public class Tensor implements IFormattable {
 		}
 		i64 off = 0;
 		for (i64 i = 0; i < indices.length; i += 1) {
-			i64 idx = indices.get(i);
-			i64 d = self.shape.get(i);
+			i64 idx = indices[i];
+			i64 d = self.shape[i];
 			if (idx < 0 || idx >= d) {
 				throw IndexError(idx, d);
 			}
-			off += idx * self.strides.get(i);
+			off += idx * self.strides[i];
 		}
 		return off;
 	}
@@ -228,18 +228,18 @@ public class Tensor implements IFormattable {
 
 	/// Fast 2D element getter.
 	public f32 at2D(i64 row, i64 col) {
-		if (self.shape.length != 2 || row < 0 || row >= self.shape.get(0) || col < 0 || col >= self.shape.get(1)) {
+		if (self.shape.length != 2 || row < 0 || row >= self.shape[0] || col < 0 || col >= self.shape[1]) {
 			throw InvalidArgumentError("at2D index or rank invalid");
 		}
-		return self.data[row * self.strides.get(0) + col];
+		return self.data[row * self.strides[0] + col];
 	}
 
 	/// Fast 2D element setter.
 	public void setAt2D(i64 row, i64 col, f32 value) {
-		if (self.shape.length != 2 || row < 0 || row >= self.shape.get(0) || col < 0 || col >= self.shape.get(1)) {
+		if (self.shape.length != 2 || row < 0 || row >= self.shape[0] || col < 0 || col >= self.shape[1]) {
 			throw InvalidArgumentError("setAt2D index or rank invalid");
 		}
-		self.data[row * self.strides.get(0) + col] = value;
+		self.data[row * self.strides[0] + col] = value;
 	}
 
 	/// Deep copies this tensor.
@@ -265,8 +265,8 @@ public class Tensor implements IFormattable {
 		if (self.shape.length != 2) {
 			throw InvalidArgumentError("transpose2D requires a rank-2 tensor");
 		}
-		i64 rows = self.shape.get(0);
-		i64 cols = self.shape.get(1);
+		i64 rows = self.shape[0];
+		i64 cols = self.shape[1];
 		Tensor out = Tensor.zeros([cols, rows]);
 		for (i64 r = 0; r < rows; r += 1) {
 			i64 srcRow = r * cols;
@@ -286,9 +286,9 @@ public class Tensor implements IFormattable {
 			}
 			return out;
 		}
-		if (self.shape.length == 2 && other.shape.length == 1 && self.shape.get(1) == other.shape.get(0)) {
-			i64 rows = self.shape.get(0);
-			i64 cols = self.shape.get(1);
+		if (self.shape.length == 2 && other.shape.length == 1 && self.shape[1] == other.shape[0]) {
+			i64 rows = self.shape[0];
+			i64 cols = self.shape[1];
 			Tensor out = Tensor.zeros(self.shape);
 			for (i64 r = 0; r < rows; r += 1) {
 				i64 base = r * cols;
@@ -310,9 +310,9 @@ public class Tensor implements IFormattable {
 			}
 			return out;
 		}
-		if (self.shape.length == 2 && other.shape.length == 1 && self.shape.get(1) == other.shape.get(0)) {
-			i64 rows = self.shape.get(0);
-			i64 cols = self.shape.get(1);
+		if (self.shape.length == 2 && other.shape.length == 1 && self.shape[1] == other.shape[0]) {
+			i64 rows = self.shape[0];
+			i64 cols = self.shape[1];
 			Tensor out = Tensor.zeros(self.shape);
 			for (i64 r = 0; r < rows; r += 1) {
 				i64 base = r * cols;
@@ -334,9 +334,9 @@ public class Tensor implements IFormattable {
 			}
 			return out;
 		}
-		if (self.shape.length == 2 && other.shape.length == 1 && self.shape.get(1) == other.shape.get(0)) {
-			i64 rows = self.shape.get(0);
-			i64 cols = self.shape.get(1);
+		if (self.shape.length == 2 && other.shape.length == 1 && self.shape[1] == other.shape[0]) {
+			i64 rows = self.shape[0];
+			i64 cols = self.shape[1];
 			Tensor out = Tensor.zeros(self.shape);
 			for (i64 r = 0; r < rows; r += 1) {
 				i64 base = r * cols;
@@ -363,12 +363,12 @@ public class Tensor implements IFormattable {
 		if (self.shape.length != 2 || other.shape.length != 2) {
 			throw InvalidArgumentError("matmul requires rank-2 tensors");
 		}
-		i64 m = self.shape.get(0);
-		i64 k = self.shape.get(1);
-		if (other.shape.get(0) != k) {
+		i64 m = self.shape[0];
+		i64 k = self.shape[1];
+		if (other.shape[0] != k) {
 			throw InvalidArgumentError("matmul inner dimension mismatch");
 		}
-		i64 n = other.shape.get(1);
+		i64 n = other.shape[1];
 		Tensor out = Tensor.zeros([m, n]);
 		i64 tile = 32;
 		for (i64 ii = 0; ii < m; ii += tile) {
@@ -444,7 +444,7 @@ public class Tensor implements IFormattable {
 
 	/// Numerically stable `f64` max-shifted softmax along the last dimension (handles extreme & infinite rows).
 	public Tensor softmax() {
-		i64 cols = self.shape.get(self.shape.length - 1);
+		i64 cols = self.shape[self.shape.length - 1];
 		i64 rows = self.numel / cols;
 		Tensor out = Tensor.zeros(self.shape);
 		for (i64 r = 0; r < rows; r += 1) {
@@ -505,7 +505,7 @@ public class Tensor implements IFormattable {
 		if (!Math.isFinite(f64(eps)) || eps <= 0.0) {
 			throw InvalidArgumentError("layerNorm eps must be finite and positive");
 		}
-		i64 cols = self.shape.get(self.shape.length - 1);
+		i64 cols = self.shape[self.shape.length - 1];
 		i64 rows = self.numel / cols;
 		if (gamma != null && gamma.numel != cols) {
 			throw InvalidArgumentError("layerNorm gamma length mismatch");
@@ -542,7 +542,7 @@ public class Tensor implements IFormattable {
 		if (!Math.isFinite(f64(eps)) || eps <= 0.0) {
 			throw InvalidArgumentError("rmsNorm eps must be finite and positive");
 		}
-		i64 cols = self.shape.get(self.shape.length - 1);
+		i64 cols = self.shape[self.shape.length - 1];
 		i64 rows = self.numel / cols;
 		if (weight != null && weight.numel != cols) {
 			throw InvalidArgumentError("rmsNorm weight length mismatch");
@@ -572,8 +572,8 @@ public class Tensor implements IFormattable {
 		if (self.shape.length != 2) {
 			throw InvalidArgumentError("rope requires a rank-2 [seqLen, headDim] tensor");
 		}
-		i64 seqLen = self.shape.get(0);
-		i64 headDim = self.shape.get(1);
+		i64 seqLen = self.shape[0];
+		i64 headDim = self.shape[1];
 		if ((headDim & 1) != 0) {
 			throw InvalidArgumentError("rope requires an even headDim");
 		}
@@ -648,11 +648,11 @@ public class Tensor implements IFormattable {
 			if (!Math.isFinite(f64(d)) || d > F16_MAX_FINITE) {
 				throw InvalidArgumentError("Q8_0 block scale exceeds finite binary16 range");
 			}
-			f32 invD = d > 0.0 ? (1.0 / d) : 0.0;
+			f64 invD = d > 0.0 ? (1.0 / f64(d)) : 0.0;
 			i64 dstOff = b * 34;
 			CodecOps.write_u16_le(out, dstOff, CodecOps.f32ToF16Bits(d));
 			for (i64 i = 0; i < 32; i += 1) {
-				i64 q = Math.clamp(i64(Math.round(f64(t.data[srcOff + i] * invD))), -127, 127);
+				i64 q = Math.clamp(i64(Math.round(f64(t.data[srcOff + i]) * invD)), -127, 127);
 				out[dstOff + 2 + i] = u8(i8(q));
 			}
 		}
@@ -704,12 +704,12 @@ public class Tensor implements IFormattable {
 			if (!Math.isFinite(f64(d)) || d > F16_MAX_FINITE) {
 				throw InvalidArgumentError("Q4_0 block scale exceeds finite binary16 range");
 			}
-			f32 invD = d > 0.0 ? (1.0 / d) : 0.0;
+			f64 invD = d > 0.0 ? (1.0 / f64(d)) : 0.0;
 			i64 dstOff = b * 18;
 			CodecOps.write_u16_le(out, dstOff, CodecOps.f32ToF16Bits(d));
 			for (i64 i = 0; i < 16; i += 1) {
-				i64 qLo = Math.clamp(i64(Math.round(f64(t.data[srcOff + i] * invD))) + 8, 0, 15);
-				i64 qHi = Math.clamp(i64(Math.round(f64(t.data[srcOff + i + 16] * invD))) + 8, 0, 15);
+				i64 qLo = Math.clamp(i64(Math.round(f64(t.data[srcOff + i]) * invD)) + 8, 0, 15);
+				i64 qHi = Math.clamp(i64(Math.round(f64(t.data[srcOff + i + 16]) * invD)) + 8, 0, 15);
 				out[dstOff + 2 + i] = u8((qHi << 4) | qLo);
 			}
 		}

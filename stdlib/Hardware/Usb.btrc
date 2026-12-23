@@ -305,7 +305,7 @@ public class UsbDevice {
 	/// Claims USB interface `interfaceNumber`.
 	public void claimInterface(u8 interfaceNumber) {
 		self.requireOpen();
-		self.claimedInterfaces.set(interfaceNumber, true);
+		self.claimedInterfaces[interfaceNumber] = true;
 	}
 
 	/// Releases USB interface `interfaceNumber`.
@@ -327,11 +327,11 @@ public class UsbDevice {
 		}
 		MemoryRange<u8> copy = MemoryRange.allocate<u8>(payload.length);
 		copy.copyFrom(payload);
-		Deque<MemoryRange<u8>>? q = self.bulkInQueues.get(endpointAddress);
+		Deque<MemoryRange<u8>>? q = self.bulkInQueues[endpointAddress];
 		if (q == null) {
 			Deque<MemoryRange<u8>> fresh = Deque<MemoryRange<u8>>();
 			fresh.pushBack(copy);
-			self.bulkInQueues.set(endpointAddress, fresh);
+			self.bulkInQueues[endpointAddress] = fresh;
 		} else {
 			q.pushBack(copy);
 		}
@@ -346,7 +346,7 @@ public class UsbDevice {
 		if (maxLength < 0) {
 			throw InvalidArgumentError("maxLength must be non-negative");
 		}
-		Deque<MemoryRange<u8>>? q = self.bulkInQueues.get(endpointAddress);
+		Deque<MemoryRange<u8>>? q = self.bulkInQueues[endpointAddress];
 		if (q == null) {
 			return MemoryRange.allocate<u8>(0);
 		}

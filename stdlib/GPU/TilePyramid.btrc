@@ -16,16 +16,7 @@ public enum TileLODState : u8 { Empty = 0, LowRes = 1, MidRes = 2, FullRes = 3 }
 
 /// Numeric refinement rank for `state` (`0..3`).
 @inline @realtime @range(min = 0) public i32 tileLodRank(TileLODState state) {
-	switch (state) {
-		case TileLODState.Empty:
-			return 0;
-		case TileLODState.LowRes:
-			return 1;
-		case TileLODState.MidRes:
-			return 2;
-		case TileLODState.FullRes:
-			return 3;
-	}
+	return u8(state);
 }
 
 /// Next progressive refinement stage above `state`.
@@ -233,17 +224,17 @@ public class TilePyramidCache {
 
 	/// Looks up and promotes `key` to most-recently-used in `WeightedCache`.
 	public TileEntry? tile(TileKey key) {
-		return self.byteCache.get(key);
+		return self.byteCache[key];
 	}
 
 	/// Looks up and promotes `key` to most-recently-used in `WeightedCache`: `cache[key]`.
 	public TileEntry? operator [](TileKey key) {
-		return self.byteCache.get(key);
+		return self.byteCache[key];
 	}
 
 	private void syncEvictedSlots() {
 		for slot in self.slotKeys.keysList() {
-			TileKey? k = self.slotKeys.get(slot);
+			TileKey? k = self.slotKeys[slot];
 			if (k != null && !self.byteCache.has(k)) {
 				self.slotPool.releaseSlot(slot);
 				self.slotKeys.remove(slot);
@@ -270,7 +261,7 @@ public class TilePyramidCache {
 		if (slot < 0) {
 			return false;
 		}
-		TileKey? displaced = self.slotKeys.get(slot);
+		TileKey? displaced = self.slotKeys[slot];
 		if (displaced != null && displaced != key) {
 			self.byteCache.remove(displaced);
 			self.slotKeys.remove(slot);
@@ -293,7 +284,7 @@ public class TilePyramidCache {
 			self.staleDropped += 1;
 			return false;
 		}
-		self.slotKeys.set(slot, key);
+		self.slotKeys[slot] = key;
 		self.frameBytesUploaded += pixels.length;
 		self.committedRefinements += 1;
 		return true;

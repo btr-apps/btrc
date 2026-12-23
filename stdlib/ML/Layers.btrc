@@ -251,15 +251,15 @@ public class AdamW {
 		f64 eps64 = f64(self.eps);
 
 		for (i64 pIdx = 0; pIdx < params.length; pIdx += 1) {
-			VarNode p = params.get(pIdx);
+			VarNode p = params[pIdx];
 			i64 n = p.value.numel;
 			while (self.moments.length <= pIdx) {
 				self.moments.push(AdamMomentState(n));
 			}
-			AdamMomentState st = self.moments.get(pIdx);
+			AdamMomentState st = self.moments[pIdx];
 			if (st.m.length != n) {
 				st = AdamMomentState(n);
-				self.moments.set(pIdx, st);
+				self.moments[pIdx] = st;
 			}
 			for (i64 i = 0; i < n; i += 1) {
 				f64 g = f64(p.grad.data[i]);
@@ -303,15 +303,15 @@ public class SGD {
 	/// Updates each parameter tensor in `params` in-place from its `.grad`.
 	public void step(Vector<VarNode> params) {
 		for (i64 pIdx = 0; pIdx < params.length; pIdx += 1) {
-			VarNode p = params.get(pIdx);
+			VarNode p = params[pIdx];
 			i64 n = p.value.numel;
 			while (self.velocities.length <= pIdx) {
 				self.velocities.push(MemoryRange.allocate<f32>(n));
 			}
-			MemoryRange<f32> vel = self.velocities.get(pIdx);
+			MemoryRange<f32> vel = self.velocities[pIdx];
 			if (vel.length != n) {
 				vel = MemoryRange.allocate<f32>(n);
-				self.velocities.set(pIdx, vel);
+				self.velocities[pIdx] = vel;
 			}
 			for (i64 i = 0; i < n; i += 1) {
 				f32 g = p.grad.data[i] + self.weightDecay * p.value.data[i];

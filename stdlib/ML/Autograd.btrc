@@ -47,7 +47,7 @@ public class AutogradTape {
 		if (node.id < 0 || node.id >= self.nodes.length) {
 			throw InvalidArgumentError("VarNode does not belong to this AutogradTape");
 		}
-		VarNode stored = self.nodes.get(node.id);
+		VarNode stored = self.nodes[node.id];
 		self.checkSeq += 1;
 		i64 stamp = self.checkSeq;
 		stored.verifyStamp = stamp;
@@ -74,7 +74,7 @@ public class AutogradTape {
 
 	private VarNode pushOp(Tensor value, TapeOp op, VarNode a, VarNode? b = null, f32 auxEps = 1e-5) {
 		bool req = a.requiresGrad || (b != null && b.requiresGrad);
-		i64? bId = b != null ? b.id : null;
+		i64? bId = b.id;
 		VarNode node = VarNode(self.nodes.length, value, req, op, a.id, bId, auxEps);
 		self.nodes.push(node);
 		return node;
@@ -227,9 +227,9 @@ public class AutogradTape {
 			return;
 		}
 		// Reduce [M, N] upstream gradient down to [N] row-bias gradient.
-		if (srcGrad.shape.length == 2 && dstGrad.shape.length == 1 && srcGrad.shape.get(1) == dstGrad.shape.get(0)) {
-			i64 rows = srcGrad.shape.get(0);
-			i64 cols = srcGrad.shape.get(1);
+		if (srcGrad.shape.length == 2 && dstGrad.shape.length == 1 && srcGrad.shape[1] == dstGrad.shape[0]) {
+			i64 rows = srcGrad.shape[0];
+			i64 cols = srcGrad.shape[1];
 			for (i64 r = 0; r < rows; r += 1) {
 				i64 base = r * cols;
 				for (i64 c = 0; c < cols; c += 1) {
@@ -245,7 +245,7 @@ public class AutogradTape {
 		if (optId == null) {
 			throw StateError("autograd node missing recorded operand index");
 		}
-		return self.nodes.get(optId);
+		return self.nodes[optId];
 	}
 
 	/// Runs reverse-mode automatic differentiation starting from scalar node `loss`.
@@ -258,7 +258,7 @@ public class AutogradTape {
 		loss.grad.data[0] = 1.0;
 
 		for (i64 idx = loss.id; idx >= 0; idx -= 1) {
-			VarNode node = self.nodes.get(idx);
+			VarNode node = self.nodes[idx];
 			TapeOp? maybeOp = node.op;
 			if (maybeOp == null || !node.requiresGrad) {
 				continue;

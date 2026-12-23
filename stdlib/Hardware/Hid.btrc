@@ -613,13 +613,13 @@ public class HidDevice {
 		self.requireOpen();
 		MemoryRange<u8> copy = MemoryRange.allocate<u8>(payload.length);
 		copy.copyFrom(payload);
-		self.featureReports.set(reportId, copy);
+		self.featureReports[reportId] = copy;
 	}
 
 	/// Retrieves a defensive copy of the stored feature report for `reportId`, or `null`.
 	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
 		self.requireOpen();
-		MemoryRange<u8>? stored = self.featureReports.get(reportId);
+		MemoryRange<u8>? stored = self.featureReports[reportId];
 		if (stored == null) {
 			return null;
 		}

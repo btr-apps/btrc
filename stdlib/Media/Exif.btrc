@@ -307,7 +307,7 @@ public class ExifReader {
 		i64 head = 0;
 		i64 budgetUsed = 0;
 		while (head < queue.length) {
-			i64 off = queue.get(head);
+			i64 off = queue[head];
 			head += 1;
 			budgetUsed = ExifReader.parseIfd(tiff, off, isBE, visited, entries, queue, budgetUsed);
 		}

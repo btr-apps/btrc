@@ -555,21 +555,21 @@ void main() {
 	Map<string, CloudItem> localSnap = Map<string, CloudItem>();
 	Map<string, CloudItem> remoteSnap = Map<string, CloudItem>();
 
-	baseSnap.set("empty_hash.txt", CloudItem("empty_hash.txt", "h0", 1, 10, 100, SyncState.Hydrated));
-	localSnap.set("empty_hash.txt", CloudItem("empty_hash.txt", "", 1, 10, 101, SyncState.Modified));
-	remoteSnap.set("empty_hash.txt", CloudItem("empty_hash.txt", "", 2, 10, 102, SyncState.Hydrated));
+	baseSnap["empty_hash.txt"] = CloudItem("empty_hash.txt", "h0", 1, 10, 100, SyncState.Hydrated);
+	localSnap["empty_hash.txt"] = CloudItem("empty_hash.txt", "", 1, 10, 101, SyncState.Modified);
+	remoteSnap["empty_hash.txt"] = CloudItem("empty_hash.txt", "", 2, 10, 102, SyncState.Hydrated);
 
 	// Major #10: colliding conflict-copy path disambiguation (-2)
-	baseSnap.set("note.txt", CloudItem("note.txt", "hN0", 1, 10, 100, SyncState.Hydrated));
-	localSnap.set("note.txt", CloudItem("note.txt", "hN_loc", 1, 12, 105, SyncState.Modified));
-	remoteSnap.set("note.txt", CloudItem("note.txt", "hN_rem", 2, 14, 106, SyncState.Hydrated));
-	localSnap.set("note.conflict-local.txt", CloudItem("note.conflict-local.txt", "hExist", 1, 4, 100, SyncState.Hydrated));
-	baseSnap.set("note.conflict-local.txt", CloudItem("note.conflict-local.txt", "hExist", 1, 4, 100, SyncState.Hydrated));
-	remoteSnap.set("note.conflict-local.txt", CloudItem("note.conflict-local.txt", "hExist", 1, 4, 100, SyncState.Hydrated));
+	baseSnap["note.txt"] = CloudItem("note.txt", "hN0", 1, 10, 100, SyncState.Hydrated);
+	localSnap["note.txt"] = CloudItem("note.txt", "hN_loc", 1, 12, 105, SyncState.Modified);
+	remoteSnap["note.txt"] = CloudItem("note.txt", "hN_rem", 2, 14, 106, SyncState.Hydrated);
+	localSnap["note.conflict-local.txt"] = CloudItem("note.conflict-local.txt", "hExist", 1, 4, 100, SyncState.Hydrated);
+	baseSnap["note.conflict-local.txt"] = CloudItem("note.conflict-local.txt", "hExist", 1, 4, 100, SyncState.Hydrated);
+	remoteSnap["note.conflict-local.txt"] = CloudItem("note.conflict-local.txt", "hExist", 1, 4, 100, SyncState.Hydrated);
 
 	// Major #10: edit-vs-delete under KeepBoth must keep surviving edit without bogus conflict copy
-	baseSnap.set("edit_del.txt", CloudItem("edit_del.txt", "hED0", 1, 10, 100, SyncState.Hydrated));
-	localSnap.set("edit_del.txt", CloudItem("edit_del.txt", "hED_loc", 1, 20, 108, SyncState.Modified));
+	baseSnap["edit_del.txt"] = CloudItem("edit_del.txt", "hED0", 1, 10, 100, SyncState.Hydrated);
+	localSnap["edit_del.txt"] = CloudItem("edit_del.txt", "hED_loc", 1, 20, 108, SyncState.Modified);
 
 	i64 journalBefore = eng.committedJournalCount;
 	SyncPlan plan = eng.reconcile(baseSnap, localSnap, remoteSnap);
@@ -620,7 +620,7 @@ void main() {
 	// Blocker #2: XML escaping, systemd ExecStart $VAR doubling, Environment non-doubling, trailing backslash & leading '-' rejection
 	DaemonConfig cfg = DaemonConfig("com.btrc.sync", "/opt/btrc/bin/worker", "Sync <Main> 100%", "/var/lib/btrc");
 	cfg.arguments.push("--expr=$HOME/data");
-	cfg.environment.set("TOKEN", "$RAW_DOLLAR%1");
+	cfg.environment["TOKEN"] = "$RAW_DOLLAR%1";
 
 	string plist = ServiceDescriptorGenerator.generate(ServiceBackend.Launchd, cfg);
 	Console.print(plist.contains("<string>com.btrc.sync</string>") && plist.contains("<string>--expr=$HOME/data</string>"));

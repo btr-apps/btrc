@@ -267,7 +267,7 @@ public class GamepadManager {
 		}
 		i32 id = self.nextId;
 		self.nextId += 1;
-		self.devices.set(id, GamepadDevice(id, name, vendorId, productId, backend));
+		self.devices[id] = GamepadDevice(id, name, vendorId, productId, backend);
 		return id;
 	}
 
@@ -283,7 +283,7 @@ public class GamepadManager {
 
 	/// Looks up a connected device by `id`, or `null`.
 	public GamepadDevice? device(i32 id) {
-		return self.devices.get(id);
+		return self.devices[id];
 	}
 
 	/// Snapshot of all currently connected device IDs.
@@ -292,7 +292,7 @@ public class GamepadManager {
 	}
 
 	private GamepadDevice requireDevice(i32 id) {
-		GamepadDevice? dev = self.devices.get(id);
+		GamepadDevice? dev = self.devices[id];
 		if (dev == null) {
 			throw StateError(f"gamepad {id} is not connected");
 		}
@@ -369,7 +369,7 @@ public class GamepadManager {
 
 	/// Returns a cloned (and optionally deadzone-filtered) state snapshot for device `id`.
 	public GamepadState? state(i32 id, f32 stickDeadzone = 0.0, DeadzoneMode mode = DeadzoneMode.Radial) {
-		GamepadDevice? dev = self.devices.get(id);
+		GamepadDevice? dev = self.devices[id];
 		if (dev == null) {
 			return null;
 		}

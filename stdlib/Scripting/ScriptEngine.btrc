@@ -30,7 +30,7 @@ public class ScriptEngine {
 
 	/// Reads a global variable by `name`, or `null` if absent.
 	public ScriptValue? getGlobal(string name) {
-		return self.vm.globals.get(name);
+		return self.vm.globals[name];
 	}
 
 	/// Compiles `source` into reusable bytecode without executing it.

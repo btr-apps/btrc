@@ -45,7 +45,7 @@ public class MidiEvent {
 		self.data1 = data1;
 		self.data2 = data2;
 		self.metaType = metaType;
-		self.metaData = metaData != null ? metaData : MemoryRange.allocate<u8>(0);
+		self.metaData = metaData || MemoryRange.allocate<u8>(0);
 	}
 
 	/// Creates a Note On event (`0x90 | ch`).
@@ -544,7 +544,7 @@ public class MpeZone {
 				}
 			}
 		}
-		i32 chosen = freeCh != null ? freeCh : oldestCh;
+		i32 chosen = freeCh || oldestCh;
 		i64 cIdx = i64(chosen);
 		self.seq += 1;
 		if (cIdx >= 0 && cIdx < vs.length) {

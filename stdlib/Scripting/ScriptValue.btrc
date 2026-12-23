@@ -496,7 +496,7 @@ public class ScriptValue implements IFormattable {
 							return false;
 						}
 						for k, v in entries {
-							ScriptValue? v2 = entries2.get(k);
+							ScriptValue? v2 = entries2[k];
 							if (v2 == null || !v.equalsBounded(v2, depth + 1, budget)) {
 								return false;
 							}

@@ -119,12 +119,12 @@ public class TrustedKeys {
 
 	/// Looks up a trusted key by `label`, or returns `null`.
 	public PublicKey? get(string label) {
-		return self.entries.get(label);
+		return self.entries[label];
 	}
 
 	/// Looks up a trusted key by `label`, or returns `null`.
 	public PublicKey? operator [](string label) {
-		return self.entries.get(label);
+		return self.entries[label];
 	}
 
 	/// Whether `key` matches any trusted key in this set.

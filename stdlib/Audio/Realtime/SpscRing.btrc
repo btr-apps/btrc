@@ -16,6 +16,7 @@
 //! ```
 
 import Library.Core.Atomic;
+import Library.Core.Bytes.Bits;
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 
@@ -35,10 +36,7 @@ public class SpscRing<T : scalar> {
 		if (minCapacity <= 0 || minCapacity > SPSC_MAX_CAPACITY) {
 			throw InvalidArgumentError("SpscRing capacity must be in [1, 2^30]");
 		}
-		i64 cap = 2;
-		while (cap < minCapacity && cap < SPSC_MAX_CAPACITY) {
-			cap = cap * 2;
-		}
+		i64 cap = minCapacity <= 2 ? 2 : i64(Bits.nextPow2(u64(minCapacity)));
 		self.cap = cap;
 		self.mask = cap - 1;
 		self.slots = MemoryRange.allocate<T>(cap);

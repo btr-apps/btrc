@@ -336,9 +336,10 @@ public class BinarySymbols {
 			} else if (optMagic == 0x020B && optSizeU >= 120) {
 				ddOff = optOff + 112;
 			}
-			if (ddOff != null && BinarySymbols.rangeFits(u64(ddOff), 8, total)) {
-				u64 expRva = u64(CodecOps.read_u32_le(bytes, ddOff));
-				u64 expSize = u64(CodecOps.read_u32_le(bytes, ddOff + 4));
+			if (ddOff != null && BinarySymbols.rangeFits(u64(ddOff), u64(PeDataDirectory.byteSize()), total)) {
+				PeDataDirectory dd = PeDataDirectory.decode(bytes, ddOff);
+				u64 expRva = u64(dd.virtualAddress);
+				u64 expSize = u64(dd.size);
 				if (expRva != 0 && expSize >= u64(PeExportDir.byteSize())) {
 					i64? expOff = BinarySymbols.rvaToFileOffset(expRva, sections, total);
 					if (expOff != null && BinarySymbols.rangeFits(u64(expOff), u64(PeExportDir.byteSize()), total)) {
@@ -376,9 +377,10 @@ public class BinarySymbols {
 			}
 		}
 
-		// 2. Parse COFF Symbol Table (18 bytes per record + trailing string table) if present.
-		if (symTableOffU > 0 && numSymbolsU > 0 && BinarySymbols.tableFits(symTableOffU, numSymbolsU, 18, total)) {
-			u64 strTabOffU = symTableOffU + numSymbolsU * 18;
+		// 2. Parse COFF Symbol Table (`CoffSymbolRecord` + trailing string table) if present.
+		i64 coffSymSize = CoffSymbolRecord.byteSize();
+		if (symTableOffU > 0 && numSymbolsU > 0 && BinarySymbols.tableFits(symTableOffU, numSymbolsU, u64(coffSymSize), total)) {
+			u64 strTabOffU = symTableOffU + numSymbolsU * u64(coffSymSize);
 			i64 strTabOff = i64(strTabOffU);
 			i64 strTabEnd = bytes.length;
 			if (BinarySymbols.rangeFits(strTabOffU, 4, total)) {
@@ -391,11 +393,11 @@ public class BinarySymbols {
 			i64 numSymbols = i64(numSymbolsU);
 			i64 idx = 0;
 			while (idx < numSymbols) {
-				i64 recOff = symTableOff + idx * 18;
-				u32 first4 = CodecOps.read_u32_le(bytes, recOff);
+				i64 recOff = symTableOff + idx * coffSymSize;
+				CoffSymbolRecord rec = CoffSymbolRecord.decode(bytes, recOff);
 				string name = "";
-				if (first4 == 0) {
-					u64 sOffU = u64(CodecOps.read_u32_le(bytes, recOff + 4));
+				if (rec.nameFirst4 == 0) {
+					u64 sOffU = u64(rec.nameSecond4);
 					if (sOffU >= 4 && strTabOffU <= u64(strTabEnd) && sOffU < u64(strTabEnd) - strTabOffU) {
 						name = BinarySymbols.readCString(bytes, strTabOff + i64(sOffU), strTabEnd);
 					}
@@ -408,15 +410,11 @@ public class BinarySymbols {
 						name = string.fromBytes(bytes.slice(recOff, len), len);
 					}
 				}
-				u32 val = CodecOps.read_u32_le(bytes, recOff + 8);
-				i16 secNum = CodecOps.read_i16_le(bytes, recOff + 12);
-				u8 storageClass = bytes[recOff + 16];
-				i64 auxCount = i64(bytes[recOff + 17]);
 				if (!name.isEmpty) {
-					bool exported = storageClass == 2 && secNum > 0;
-					out.push(SymbolEntry(name, u64(val), 0, exported));
+					bool exported = rec.storageClass == 2 && rec.sectionNumber > 0;
+					out.push(SymbolEntry(name, u64(rec.value), 0, exported));
 				}
-				idx += 1 + auxCount;
+				idx += 1 + i64(rec.auxCount);
 			}
 		}
 

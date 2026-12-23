@@ -242,7 +242,7 @@ public class Safetensors {
 		Vector<SafetensorsEntry> ordered = entries.clone();
 		ordered.sortBy((a, b) => a.dataStart < b.dataStart ? -1 : (a.dataStart > b.dataStart ? 1 : 0));
 		for (i64 i = 1; i < ordered.length; i += 1) {
-			if (ordered.get(i).dataStart < ordered.get(i - 1).dataEnd) {
+			if (ordered[i].dataStart < ordered[i - 1].dataEnd) {
 				throw FormatError("Safetensors: overlapping tensor data_offsets");
 			}
 		}
@@ -259,7 +259,7 @@ public class Safetensors {
 			Vector<string> mKeys = metadata.keysList();
 			mKeys.sort();
 			for mk in mKeys {
-				string? mv = metadata.get(mk);
+				string? mv = metadata[mk];
 				if (mv != null) {
 					metaObj[mk] = JSONValue.Text(mv);
 				}
@@ -269,7 +269,7 @@ public class Safetensors {
 
 		ByteBuffer payload = ByteBuffer();
 		for k in keys {
-			Tensor? mt = tensors.get(k);
+			Tensor? mt = tensors[k];
 			if (mt == null) {
 				continue;
 			}
@@ -530,8 +530,8 @@ public class GgufReader {
 		Vector<GgufTensorInfo> ordered = tensors.clone();
 		ordered.sortBy((a, b) => a.offset < b.offset ? -1 : (a.offset > b.offset ? 1 : 0));
 		for (i64 i = 1; i < ordered.length; i += 1) {
-			GgufTensorInfo prev = ordered.get(i - 1);
-			GgufTensorInfo cur = ordered.get(i);
+			GgufTensorInfo prev = ordered[i - 1];
+			GgufTensorInfo cur = ordered[i];
 			if (prev.offset + u64(prev.byteSize) > cur.offset) {
 				throw FormatError("GGUF: overlapping tensor data offsets");
 			}
@@ -570,15 +570,15 @@ public class GgufReader {
 			out.writeU32LE(u32(alignment));
 		}
 		for k in mKeys {
-			string? v = strMeta.get(k);
+			string? v = strMeta[k];
 			GgufReader.writeGgufString(out, k);
 			out.writeU32LE(u32(GgufValueType.String));
-			GgufReader.writeGgufString(out, v != null ? v : "");
+			GgufReader.writeGgufString(out, v || "");
 		}
 
 		ByteBuffer dataBuf = ByteBuffer();
 		for name in tKeys {
-			Tensor? mt = tensors.get(name);
+			Tensor? mt = tensors[name];
 			if (mt == null) {
 				continue;
 			}

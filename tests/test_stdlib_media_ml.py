@@ -267,8 +267,8 @@ void main() {
 		}
 	}
 	Vector<ImageBuffer> mips = mipSrc.generateMipmaps();
-	f32x4 top = mips.get(3).getPixelF32(0, 0);
-	Console.print(mips.length == 4 && mips.get(3).width == 1 && mips.get(3).height == 1 && Math.absFloat(f64(top.r) - 0.5) < 1e-5);
+	f32x4 top = mips[3].getPixelF32(0, 0);
+	Console.print(mips.length == 4 && mips[3].width == 1 && mips[3].height == 1 && Math.absFloat(f64(top.r) - 0.5) < 1e-5);
 }
 """)
         self.assertEqual(lines, ["true"] * 5)
@@ -873,7 +873,7 @@ void main() {
 	SafetensorsFile st = Safetensors.read(Safetensors.write(tensors, meta));
 	Tensor wRead = st.tensorF32("weight");
 	Tensor bRead = st.tensorF32("bias");
-	Console.print(st.length == 2 && st.rawBytes("weight").length == 24 && st.metadata.get("format") == "pt" && wRead == w && bRead == b);
+	Console.print(st.length == 2 && st.rawBytes("weight").length == 24 && st.metadata["format"] == "pt" && wRead == w && bRead == b);
 
 	// Malformed Safetensors: overlapping, OOB, duplicate tensor name, shape overflow -> FormatError (Major #15)
 	string overlapJson = "{\\"a\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[2],\\"data_offsets\\":[0,8]},\\"b\\":{\\"dtype\\":\\"F32\\",\\"shape\\":[2],\\"data_offsets\\":[4,12]}}";
@@ -909,7 +909,7 @@ void main() {
 	bool cAlign0 = false; try { GgufReader.writeF32Archive(gMeta, tensors, 0); } catch (InvalidArgumentError e) { cAlign0 = true; }
 	bool cAlign48 = false; try { GgufReader.writeF32Archive(gMeta, tensors, 48); } catch (InvalidArgumentError e) { cAlign48 = true; }
 	bool metaArchOk = false;
-	GgufValue? archVal = gf32.metadata.get("general.architecture");
+	GgufValue? archVal = gf32.metadata["general.architecture"];
 	if (archVal != null) {
 		switch (archVal) {
 			case GgufValue.String(s): metaArchOk = s == "llama";

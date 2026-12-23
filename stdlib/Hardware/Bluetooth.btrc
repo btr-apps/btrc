@@ -264,7 +264,7 @@ public class BleAdvPacket {
 		if (length != null && length < 0) {
 			throw FormatError("BLE advertising payload length must be non-negative");
 		}
-		i64 actualLen = length != null ? length : (bytes.length - offset);
+		i64 actualLen = length || (bytes.length - offset);
 		if (bytes.length - offset < actualLen) {
 			throw FormatError("BLE advertising payload bounds out of range");
 		}
@@ -414,13 +414,13 @@ public class BleDevice {
 	/// Registers a GATT characteristic exposed by this peripheral.
 	public void registerCharacteristic(BleCharacteristic characteristic) {
 		self.requireConnected();
-		self.characteristics.set(characteristic.uuid, characteristic);
+		self.characteristics[characteristic.uuid] = characteristic;
 	}
 
 	/// Looks up a GATT characteristic by `uuid`, or `null`.
 	public BleCharacteristic? characteristic(BleUuid uuid) {
 		self.requireConnected();
-		return self.characteristics.get(uuid);
+		return self.characteristics[uuid];
 	}
 
 	/// Reads the value of the characteristic identified by `uuid`.

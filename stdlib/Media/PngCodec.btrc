@@ -1,6 +1,6 @@
 //! PngCodec: pure-btrc PNG encoder and decoder with all 5 scanline filters, CRC-32/Adler-32 checks, and zip-bomb bounds.
 
-import Library.Core.Bytes.{Bytes, CRC32, CodecOps};
+import Library.Core.Bytes.{Ascii, Bytes, CRC32, CodecOps};
 import Library.Core.Compression.{Adler32, Deflate, Zlib};
 import Library.Media.{ColorTables, Image, ImageHeaders, PixelTables};
 
@@ -8,7 +8,7 @@ import Library.Media.{ColorTables, Image, ImageHeaders, PixelTables};
 public const i64 PNG_DEFAULT_MAX_DECOMPRESSED = 67108864;
 
 /// Maximum PNG chunk payload length (`2^31 - 1` per PNG spec §5.3).
-const i64 PNG_MAX_CHUNK_BYTES = 2147483647;
+const i64 PNG_MAX_CHUNK_BYTES = i64(I32_MAX);
 
 /// PNG scanline filter strategy.
 public enum PngFilter : u8 { None = 0, Sub = 1, Up = 2, Average = 3, Paeth = 4, Adaptive = 5 }
@@ -198,7 +198,7 @@ public class PngCodec {
 			PngFilter chosen = filterMode;
 			if (filterMode == PngFilter.Adaptive) {
 				chosen = PngFilter.None;
-				i64 bestScore = 9223372036854775807;
+				i64 bestScore = I64_MAX;
 				for ft in allFilters {
 					PngCodec.filterRow(ft, cur, prev, hasPrev, rowBytes, bpp, cand);
 					i64 sc = PngCodec.scoreFiltered(cand, rowBytes);

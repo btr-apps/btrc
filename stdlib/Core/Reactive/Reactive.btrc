@@ -269,8 +269,8 @@ public class ReactiveGraph {
 		ordered.sortBy((a, b) => {
 			ReactiveNode? na = self.nodes[a];
 			ReactiveNode? nb = self.nodes[b];
-			i64 da = na != null ? na.depth : 0;
-			i64 db = nb != null ? nb.depth : 0;
+			i64 da = na.depth || 0;
+			i64 db = nb.depth || 0;
 			if (da != db) {
 				return da < db ? -1 : 1;
 			}
