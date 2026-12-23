@@ -1,4 +1,27 @@
 //! Thin macOS `Library.UI.Services.PlatformServices` forwarding shim over `AppKitServices`.
 
-@render("file", body = "//! Generated macOS AppKit OS services forwarding shim. Do not edit.\n\nimport Library.UI.Services.AppKitServices;\n\nstring? platformClipboardReadText(string? boardName) {{ return appkitClipboardReadText(boardName); }}\nbool platformClipboardWriteText(string text, string? boardName) {{ return appkitClipboardWriteText(text, boardName); }}\nvoid platformClipboardClear(string? boardName) {{ appkitClipboardClear(boardName); }}\n\nclass PlatformMenuPeer extends AppKitMenuPeer {{\n\tPlatformMenuPeer(string title, Function<void(string)> onInvoke) {{ super(title, onInvoke); }}\n}}\n\n(bool, Vector<string>) platformFilePickerOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {{\n\treturn appkitFilePickerOpen(title, canChooseFiles, canChooseDirectories, allowsMultiple, allowedExtensions, defaultFileName, initialDir, dryRun);\n}}\n\n(bool, string?) platformFilePickerSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {{\n\treturn appkitFilePickerSave(title, allowedExtensions, defaultFileName, initialDir, dryRun);\n}}\n\nclass PlatformTrayPeer extends AppKitTrayPeer {{\n\tPlatformTrayPeer(string title, string tooltip, string symbolIcon) {{ super(title, tooltip, symbolIcon); }}\n}}\n")
+@render("file", body = "{@header}\n\n{@clipboard}\n\n{@menu}\n\n{@picker_open}\n\n{@picker_save}\n\n{@tray}\n")
 render file;
+
+@render("header", body = "//! Generated macOS AppKit OS services forwarding shim. Do not edit.\n\nimport Library.UI.Services.AppKitServices;")
+render header;
+
+@render("clipboard",
+	body = "string? platformClipboardReadText(string? boardName) {{ return appkitClipboardReadText(boardName); }}\nbool platformClipboardWriteText(string text, string? boardName) {{ return appkitClipboardWriteText(text, boardName); }}\nvoid platformClipboardClear(string? boardName) {{ appkitClipboardClear(boardName); }}")
+render clipboard;
+
+@render("menu",
+	body = "class PlatformMenuPeer extends AppKitMenuPeer {{\n\tPlatformMenuPeer(string title, Function<void(string)> onInvoke) {{ super(title, onInvoke); }}\n}}")
+render menu;
+
+@render("picker_open",
+	body = "(bool, Vector<string>) platformFilePickerOpen(string title, bool canChooseFiles, bool canChooseDirectories, bool allowsMultiple, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {{\n\treturn appkitFilePickerOpen(title, canChooseFiles, canChooseDirectories, allowsMultiple, allowedExtensions, defaultFileName, initialDir, dryRun);\n}}")
+render picker_open;
+
+@render("picker_save",
+	body = "(bool, string?) platformFilePickerSave(string title, Vector<string> allowedExtensions, string defaultFileName, string initialDir, bool dryRun) {{\n\treturn appkitFilePickerSave(title, allowedExtensions, defaultFileName, initialDir, dryRun);\n}}")
+render picker_save;
+
+@render("tray",
+	body = "class PlatformTrayPeer extends AppKitTrayPeer {{\n\tPlatformTrayPeer(string title, string tooltip, string symbolIcon) {{ super(title, tooltip, symbolIcon); }}\n}}")
+render tray;

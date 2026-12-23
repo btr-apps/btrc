@@ -19,9 +19,6 @@ public const i64 FILMSTRIP_DEFAULT_THUMB_W = 240;
 /// Default filmstrip thumbnail height in pixels (`160`).
 public const i64 FILMSTRIP_DEFAULT_THUMB_H = 160;
 
-/// Maximum per-channel pixel diff tolerance (`255`).
-public const i64 MAX_CHANNEL_TOLERANCE = 255;
-
 /// Visual verification and scripted Critical User Journey runner over `DriverClient` and `ImageDiff`.
 public class CujRunner {
 	/// Parses a comma-separated `"x,y,w,h"` region string into a validated `ImageRegion`.
@@ -444,7 +441,7 @@ public class CujRunner {
 			}
 			return (client.click(CujRunner.reqNum(step, "x"), CujRunner.reqNum(step, "y")), true);
 		} else if (op == "drag") {
-			i64 steps = CujRunner.optInt(step, "steps") || CLIENT_DEFAULT_DRAG_STEPS;
+			i64 steps = CujRunner.optInt(step, "steps") || DRIVER_DEFAULT_DRAG_STEPS;
 			return (client.drag(CujRunner.reqNum(step, "x0"), CujRunner.reqNum(step, "y0"), CujRunner.reqNum(step, "x1"), CujRunner.reqNum(step, "y1"), steps), true);
 		} else if (op == "text") {
 			return (client.textInput(CujRunner.reqStr(step, "text"), CujRunner.optHandle(step, "handle"), CujRunner.optStr(step, "tag")), true);
@@ -482,8 +479,8 @@ public class CujRunner {
 			string b = CujRunner.reqStr(step, "after");
 			ImageRegion? roi = CujRunner.optRoi(step, "roi");
 			i64 tol = CujRunner.optInt(step, "tolerance") || 0;
-			if (tol < 0 || tol > MAX_CHANNEL_TOLERANCE) {
-				throw InvalidArgumentError(f"CUJ diff 'tolerance' must be in 0..{MAX_CHANNEL_TOLERANCE}");
+			if (tol < 0 || tol > i64(DIFF_MAX_CHANNEL_TOLERANCE)) {
+				throw InvalidArgumentError(f"CUJ diff 'tolerance' must be in 0..{DIFF_MAX_CHANNEL_TOLERANCE}");
 			}
 			i64? minChanged = CujRunner.optInt(step, "minChanged");
 			if (minChanged != null && minChanged < 0) {

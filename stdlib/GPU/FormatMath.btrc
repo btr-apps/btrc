@@ -1,0 +1,35 @@
+//! FormatMath: overflow-safe aligned row byte pitch computation for GPU textures and transfer buffers.
+
+/// Computes overflow-safe aligned byte pitch for `width` pixels of `bytesPerPixel` bytes aligned to `align`.
+/// Returns `null` when `bytesPerPixel <= 0`, `align <= 0`, or on `i64` overflow, and `0` when `width <= 0`.
+@inline @realtime public i64? alignedRowPitch(i64 bytesPerPixel, i64 width, i64 align = 256) {
+	if (bytesPerPixel <= 0 || align <= 0) {
+		return null;
+	}
+	if (width <= 0) {
+		return 0;
+	}
+	if (width > I64_MAX / bytesPerPixel) {
+		return null;
+	}
+	i64 raw = width * bytesPerPixel;
+	if (align == 1) {
+		return raw;
+	}
+	if ((align & (align - 1)) == 0) {
+		i64 mask = align - 1;
+		if (raw > I64_MAX - mask) {
+			return null;
+		}
+		return (raw + mask) & ~mask;
+	}
+	i64 rem = raw % align;
+	if (rem == 0) {
+		return raw;
+	}
+	i64 pad = align - rem;
+	if (raw > I64_MAX - pad) {
+		return null;
+	}
+	return raw + pad;
+}

@@ -163,21 +163,21 @@ void main() {
 	ImageBuffer decoded = ImageDiff.decodePng(ImageDiff.encodePng(sheet));
 	Expect.equal(decoded.width, sheet.width);
 	Expect.equal(decoded.height, sheet.height);
-	// Verify crisp 5x7 ASCII glyph pixels (mixed text ink & label bg, distinct labels produce distinct header pixels)
+	// Verify crisp 5x7 ASCII glyph pixels (mixed text ink & label bg, distinct labels, whole-glyph truncation with zero sheared overflow)
 	i64 tileStepX = 36 + 2 + 8;
 	i64 ink0 = 0;
 	i64 bg0 = 0;
-	bool headerDiffers = false;
+	bool headerDiffers = false; bool sheared = false;
 	for (i64 ly = 8; ly < 19; ly += 1) {
 		for (i64 lx = 0; lx < 36; lx += 1) {
 			var (r0, g0, b0, _) = sheet.getPixelRGBA8(8 + lx, ly);
 			var (r1, g1, b1, _) = sheet.getPixelRGBA8(8 + tileStepX + lx, ly);
-			if (r0 == 235 && g0 == 240 && b0 == 248) { ink0 += 1; }
+			if (r0 == 235 && g0 == 240 && b0 == 248) { ink0 += 1; if (lx >= 32) { sheared = true; } }
 			if (r0 == 34 && g0 == 38 && b0 == 46) { bg0 += 1; }
 			if (r0 != r1 || g0 != g1 || b0 != b1) { headerDiffers = true; }
 		}
 	}
-	Expect.isTrue(ink0 > 20 && bg0 > 20 && headerDiffers);
+	Expect.isTrue(ink0 > 20 && bg0 > 20 && headerDiffers && !sheared);
 	Expect.throws(() => { ImageDiff.compare(imgA, ImageBuffer.allocateRGBA8(4, 4)); }, "mismatch");
 	Expect.throws(() => { ImageDiff.compare(imgA, imgB2, null, 256); }, "channelTolerance");
 	Expect.throws(() => { ImageDiff.crop2x(imgA, 6, 6, 4, 4); }, "out of image bounds");

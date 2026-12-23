@@ -8,11 +8,9 @@ import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
 import Library.Testing.UiTelemetry;
 import Library.UI.ControlCatalog;
+import Library.UI.Geometry;
 import Library.UI.Inspection;
 import Library.UI.PixelSurface;
-
-/// Maximum logical viewport dimension accepted by `UiMonkey` benchmarks (`8192.0px`).
-public const f64 UI_MONKEY_MAX_VIEWPORT_DIM = 8192.0;
 
 const f64 MONKEY_FALLBACK_VIEWPORT_W = 640.0;
 const f64 MONKEY_FALLBACK_VIEWPORT_H = 400.0;
@@ -204,8 +202,8 @@ public class UiMonkey {
 		if (!Math.isFinite(minW) || !Math.isFinite(minH) || !Math.isFinite(maxW) || !Math.isFinite(maxH)) {
 			throw InvalidArgumentError("benchmarkResizeSweep dimensions must be finite");
 		}
-		if (minW < 1.0 || minH < 1.0 || maxW < minW || maxH < minH || maxW > UI_MONKEY_MAX_VIEWPORT_DIM || maxH > UI_MONKEY_MAX_VIEWPORT_DIM) {
-			throw InvalidArgumentError("benchmarkResizeSweep dimensions must satisfy 1 <= min <= max <= 8192");
+		if (minW < 1.0 || minH < 1.0 || maxW < minW || maxH < minH || maxW > UI_MAX_SURFACE_DIM || maxH > UI_MAX_SURFACE_DIM) {
+			throw InvalidArgumentError(f"benchmarkResizeSweep dimensions must satisfy 1 <= min <= max <= {UI_MAX_SURFACE_DIM}");
 		}
 		if (steps <= 0) {
 			throw InvalidArgumentError("benchmarkResizeSweep steps must be positive");
@@ -346,8 +344,8 @@ public class UiMonkey {
 						label = f"click:{nm}";
 					}
 				} else if (op == 1) {
-					i64 wSpan = Math.max(1, i64(Math.floor(Math.clamp(winW, 1.0, UI_MONKEY_MAX_VIEWPORT_DIM))));
-					i64 hSpan = Math.max(1, i64(Math.floor(Math.clamp(winH, 1.0, UI_MONKEY_MAX_VIEWPORT_DIM))));
+					i64 wSpan = Math.max(1, i64(Math.floor(Math.clamp(winW, 1.0, UI_MAX_SURFACE_DIM))));
+					i64 hSpan = Math.max(1, i64(Math.floor(Math.clamp(winH, 1.0, UI_MAX_SURFACE_DIM))));
 					f64 x0 = f64(rng.nextRange(0, wSpan));
 					f64 y0 = f64(rng.nextRange(0, hSpan));
 					f64 x1 = f64(rng.nextRange(0, wSpan));

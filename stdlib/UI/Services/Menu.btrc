@@ -143,7 +143,7 @@ public class Menu {
 		return false;
 	}
 
-	private void closeInternal() {
+	@noThrow private void closeInternal() {
 		if (self.closedFlag) {
 			return;
 		}
@@ -209,7 +209,7 @@ public class MenuBar {
 		return self.rootMenu.triggerItem(itemId);
 	}
 
-	private void closeInternal() {
+	@noThrow private void closeInternal() {
 		if (self.closedFlag) {
 			return;
 		}
@@ -255,7 +255,7 @@ public class ContextMenu {
 		return self.backing.triggerItem(itemId);
 	}
 
-	private void closeInternal() {
+	@noThrow private void closeInternal() {
 		if (self.closedFlag) {
 			return;
 		}

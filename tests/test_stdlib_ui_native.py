@@ -115,9 +115,7 @@ void main() {
 		edge.setPixelRgba(1, 0, 0x00000000);
 		ses.tree.setImage(fringe, edge);
 
-		Vector<string> opts = Vector<string>();
-		opts.push("Alpha");
-		opts.push("Beta");
+		Vector<string> opts = ["Alpha", "Beta"];
 		ses.tree.setOptions(pk, opts);
 		ses.tree.setSelectedIndex(pk, 1);
 		ses.tree.setLocalPosition(pk, 10.0, 105.0);
@@ -197,20 +195,35 @@ void main() {
 		u32 hugePx = hugeCap.pixelRgba(70, 70);
 		bool hugeVpOk = rgbaR(hugePx) == 0 && rgbaG(hugePx) == 255 && rgbaB(hugePx) == 0;
 
-		// Audit #11: Shared BitmapFont superset glyphs & themeModeName/parseThemeMode roundtrip.
+		// Audit #11 + #13: Shared BitmapFont superset glyphs, themeModeName/themeModeWireName/parseThemeMode, and LevelIndicator range parity.
 		RgbaFrame fontSurf = RgbaFrame.allocate(80, 16, 1.0);
 		fontSurf.clearRgba(0x000000FF);
 		BitmapFont.drawText5x7(fontSurf, 2, 2, "_=,?()[]%#|", 0xFFFFFFFF, 1, 0, 0, 80, 16);
 		bool fontOk = BitmapFont.glyph5x7(u8('#')) != 0 && BitmapFont.glyph5x7(u8('%')) != 0 && BitmapFont.glyph5x7(u8('|')) != 0 && rgbaR(fontSurf.pixelRgba(2, 8)) == 255;
-		bool themeNameOk = themeModeName(ThemeMode.Dark) == "Dark" && parseThemeMode("high_contrast") == ThemeMode.HighContrast && parseThemeMode("light") == ThemeMode.Light && parseThemeMode("nope") == null;
+		ThemeColor tc = themeColor(ThemeMode.Dark, ColorToken.Accent);
+		bool themeNameOk = tc.packedRgba == themeColorRgba(ThemeMode.Dark, ColorToken.Accent) && ThemeColor(tc.r, tc.g, tc.b, tc.a).packedRgba == tc.packedRgba && themeModeName(ThemeMode.Dark) == "Dark" && themeModeWireName(ThemeMode.Light) == "light" && themeModeWireName(ThemeMode.Dark) == "dark" && themeModeWireName(ThemeMode.HighContrast) == "high_contrast" && parseThemeMode("high_contrast") == ThemeMode.HighContrast && parseThemeMode("light") == ThemeMode.Light && parseThemeMode("nope") == null;
 
-		Console.print(f"{centerOk}:{cornerClipped}:{zeroFringe}:{minChan}:{badX}:{clearedOk}:{vpClipOk}:{hugeVpOk}:{fontOk}:{themeNameOk}:{ses.tree.optionsOf(pk).length}:{ses.tree.imageOf(img) == null}");
+		u64 lvlRange = ses.host.createNode(ControlKind.LevelIndicator, "lvl_range");
+		ses.host.appendChild(root, lvlRange);
+		ses.tree.setLocalPosition(lvlRange, 10.0, 148.0);
+		ses.tree.setPreferredSize(lvlRange, 100.0, 12.0);
+		ses.tree.setZIndex(lvlRange, 10);
+		ses.tree.setRange(lvlRange, -20.0, 20.0);
+		ses.tree.setValue(lvlRange, 10.0);
+		ses.sync();
+		RgbaFrame lvlCap = ses.captureFrame();
+		u32 lvlAcc = themeColorRgba(ThemeMode.Light, ColorToken.Accent);
+		u32 lvlFilled = lvlCap.pixelRgba(60, 154);
+		u32 lvlEmpty = lvlCap.pixelRgba(95, 154);
+		bool lvlOk = rgbaR(lvlFilled) == rgbaR(lvlAcc) && rgbaG(lvlFilled) == rgbaG(lvlAcc) && rgbaB(lvlFilled) == rgbaB(lvlAcc) && lvlEmpty != lvlAcc;
+
+		Console.print(f"{centerOk}:{cornerClipped}:{zeroFringe}:{minChan}:{badX}:{clearedOk}:{vpClipOk}:{hugeVpOk}:{fontOk}:{themeNameOk}:{lvlOk}:{ses.tree.optionsOf(pk).length}:{ses.tree.imageOf(img) == null}");
 	} finally {
 		ses.close();
 	}
 }
 """)
-        self.assertEqual(lines, ["true:true:true:255:-1:true:true:true:true:true:2:true"])
+        self.assertEqual(lines, ["true:true:true:255:-1:true:true:true:true:true:true:2:true"])
 
     def test_widgets_image_binding_picker_zoom_and_local_lod(self):
         """Verifies FramebufferView, ZoomCanvas wipe clamp/syncFrame, GridView/StripView bindTile, Inspector picker, and LodRefinery."""
@@ -301,10 +314,7 @@ void main() {
 			}
 			h.tree.setImage(imgH, green);
 		});
-		Vector<string> sItems = Vector<string>();
-		sItems.push("A");
-		sItems.push("B");
-		sItems.push("C");
+		Vector<string> sItems = ["A", "B", "C"];
 		strip.setItems(ses.host, sItems, 200.0);
 		bool stripImgBound = stripBound >= 3 && firstStripImg != 0 && ses.tree.imageOf(firstStripImg) != null;
 
@@ -322,10 +332,7 @@ void main() {
 			return CommandOutcome(JSONValue.Null);
 		});
 		Inspector insp = Inspector(ses.host, root, "insp", ses.commands);
-		Vector<string> codecs = Vector<string>();
-		codecs.push("RAW");
-		codecs.push("HEIF");
-		codecs.push("PNG");
+		Vector<string> codecs = ["RAW", "HEIF", "PNG"];
 		u64 pk = insp.addPicker(ses.host, "Format", "", 0, codecs, "codec.select", "choice");
 		ses.host.dispatchSelect(pk, 2);
 		bool oobSelect = ses.host.dispatchSelect(pk, 99);
@@ -462,6 +469,7 @@ import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
 import Library.UI.Geometry;
 import Library.UI.IconCatalog;
+import Library.UI.Inspection;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
@@ -564,18 +572,13 @@ void main() {
 				ses.tree.setPreferredSize(sw, 44.0, 24.0);
 				ses.tree.setChecked(sw, true);
 
-				Vector<string> pkOpts = Vector<string>();
-				pkOpts.push("WireGuard");
-				pkOpts.push("IKEv2");
-				pkOpts.push("Auto");
+				Vector<string> pkOpts = ["WireGuard", "IKEv2", "Auto"];
 				ses.tree.setLocalPosition(pk, 12.0, 184.0);
 				ses.tree.setPreferredSize(pk, 130.0, 28.0);
 				ses.tree.setOptions(pk, pkOpts);
 				ses.tree.setSelectedIndex(pk, 1);
 
-				Vector<string> segOpts = Vector<string>();
-				segOpts.push("Grid");
-				segOpts.push("Loupe");
+				Vector<string> segOpts = ["Grid", "Loupe"];
 				ses.tree.setLocalPosition(seg, 154.0, 184.0);
 				ses.tree.setPreferredSize(seg, 130.0, 28.0);
 				ses.tree.setOptions(seg, segOpts);
@@ -635,10 +638,7 @@ void main() {
 					&& be.nativeSwitchStateOf(sw) == true;
 
 				// Blocker #3: Duplicate Picker option titles never trigger NSRangeException.
-				Vector<string> dupOpts = Vector<string>();
-				dupOpts.push("Auto");
-				dupOpts.push("Auto");
-				dupOpts.push("Manual");
+				Vector<string> dupOpts = ["Auto", "Auto", "Manual"];
 				ses.tree.setSelectedIndex(pk, 2);
 				ses.tree.setOptions(pk, dupOpts);
 				ses.sync();
@@ -685,7 +685,24 @@ void main() {
 				be.setThemeMode(ThemeMode.Dark);
 				bool darkOk = be.nativeAppearanceNameOf(root) == "NSAppearanceNameDarkAqua";
 
-				Console.print(f"{classesOk}:{propsOk}:{actionsOk}:{captureOk}:{lightOk && darkOk}:{pumped >= 0}");
+				// Audit #13: UiSession.dispatchEvent SetTheme, Resize, and SetScale forward cleanly to AppKitBackend in lockstep.
+				bool evLight = ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.Light));
+				bool sesLightOk = evLight && ses.themeMode == ThemeMode.Light && be.themeMode == ThemeMode.Light && be.nativeAppearanceNameOf(root) == "NSAppearanceNameAqua" && be.nativeAppearanceNameOf(surf) == "NSAppearanceNameAqua";
+				bool evHc = ses.dispatchEvent(UiSyntheticEvent.SetTheme(ThemeMode.HighContrast));
+				string hcRootApp = be.nativeAppearanceNameOf(root) || "";
+				string hcSurfApp = be.nativeAppearanceNameOf(surf) || "";
+				bool hcNameOk = hcRootApp == "NSAppearanceNameAccessibilityHighContrastDarkAqua" || hcRootApp == "NSAppearanceNameDarkAqua";
+				bool sesHcOk = evHc && ses.themeMode == ThemeMode.HighContrast && be.themeMode == ThemeMode.HighContrast && hcNameOk && hcSurfApp == hcRootApp;
+				bool evResize = ses.dispatchEvent(UiSyntheticEvent.Resize(300.0, 220.0));
+				Rect? resizedRoot = be.nativeFrameOf(root);
+				bool sesResizeOk = evResize && resizedRoot != null && Math.absFloat(resizedRoot.width - 300.0) < 0.5 && Math.absFloat(resizedRoot.height - 220.0) < 0.5 && ses.viewRebuildCount == 0;
+				bool evScale2 = ses.dispatchEvent(UiSyntheticEvent.SetScale(2.0));
+				RgbaFrame cap2x = ses.captureFrame();
+				bool evScale1 = ses.dispatchEvent(UiSyntheticEvent.SetScale(1.0));
+				RgbaFrame cap1x = ses.captureFrame();
+				bool sesScaleOk = evScale2 && evScale1 && Math.absFloat(cap2x.backingScale - 2.0) < 0.001 && cap2x.width == 600 && cap2x.height == 440 && Math.absFloat(cap1x.backingScale - 1.0) < 0.001 && cap1x.width == 300 && cap1x.height == 220 && Math.absFloat(be.backingScale - 1.0) < 0.001;
+
+				Console.print(f"{classesOk}:{propsOk}:{actionsOk}:{captureOk}:{lightOk && darkOk}:{sesLightOk && sesHcOk && sesResizeOk && sesScaleOk}:{pumped >= 0}");
 			} finally {
 				ses.close();
 			}
@@ -697,7 +714,7 @@ void main() {
 	}
 }
 """)
-        self.assertEqual(lines, ["true:true:true:true:true:true"])
+        self.assertEqual(lines, ["true:true:true:true:true:true:true"])
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS AppKit OS services require macOS")
     def test_live_macos_os_services(self):
@@ -804,9 +821,7 @@ void main() {
 	}
 
 	// Non-blocking NSOpenPanel & NSSavePanel probes + Major #5 option validation.
-	Vector<string> exts = Vector<string>();
-	exts.push(".png");
-	exts.push("raw");
+	Vector<string> exts = [".png", "raw"];
 	FilePickerOptions openOpts = FilePickerOptions("Choose Photos", true, true, true, exts);
 	bool extNormalized = openOpts.allowedExtensions.length == 2 && openOpts.allowedExtensions[0] == "png";
 	FilePickerResult openRes = FilePicker.probeOpenPanel(openOpts);
@@ -818,8 +833,7 @@ void main() {
 	bool rejNoChoice = false;
 	try { FilePickerOptions("T", true, false, false, null, "../bad.png"); } catch (InvalidArgumentError _e) { rejBadName = true; }
 	try { FilePickerOptions("T", true, false, false, null, "", "/tmp/../etc"); } catch (InvalidArgumentError _e) { rejBadDir = true; }
-	Vector<string> badExts = Vector<string>();
-	badExts.push("*.png");
+	Vector<string> badExts = ["*.png"];
 	try { FilePickerOptions("T", true, false, false, badExts); } catch (InvalidArgumentError _e) { rejBadExt = true; }
 	try { FilePicker.probeOpenPanel(FilePickerOptions("T", false, false)); } catch (InvalidArgumentError _e) { rejNoChoice = true; }
 	bool pickerOk = extNormalized && openRes.accepted && openRes.firstPath == "Choose Photos" && saveRes.accepted && saveRes.firstPath == "render.png" && rejBadName && rejBadDir && rejBadExt && rejNoChoice;

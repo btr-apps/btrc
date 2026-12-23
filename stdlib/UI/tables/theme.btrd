@@ -1,7 +1,7 @@
 //! Declarative UI theme tokens: Light, Dark, and HighContrast semantic colors (joined `complete`),
 //! Dynamic Type typography scale, `SpacingToken`, and separated `RadiusToken`.
 
-@schema(fields = "code, min_contrast_x10", required = "code, min_contrast_x10", types = "code:num, min_contrast_x10:num")
+@schema(fields = "code, wire_name, min_contrast_x10", required = "code, wire_name, min_contrast_x10", types = "code:num, min_contrast_x10:num")
 schema theme_mode;
 
 @schema(fields = "code, doc", required = "code, doc", types = "code:num")
@@ -28,9 +28,9 @@ schema spacing_token;
 schema radius_token;
 
 // 3 theme modes (min_contrast_x10: 45 => 4.5 WCAG AA, 70 => 7.0 WCAG AAA).
-@row("theme_mode", code = 0, min_contrast_x10 = 45) row Light;
-@row("theme_mode", code = 1, min_contrast_x10 = 45) row Dark;
-@row("theme_mode", code = 2, min_contrast_x10 = 70) row HighContrast;
+@row("theme_mode", code = 0, wire_name = "light", min_contrast_x10 = 45) row Light;
+@row("theme_mode", code = 1, wire_name = "dark", min_contrast_x10 = 45) row Dark;
+@row("theme_mode", code = 2, wire_name = "high_contrast", min_contrast_x10 = 70) row HighContrast;
 
 // 11 semantic color tokens.
 @row("color_token", code = 0, doc = "Primary window and panel background surface.") row Surface;

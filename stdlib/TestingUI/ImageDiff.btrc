@@ -6,8 +6,10 @@ import Library.Media.{ColorTables, Image, PixelTables, PngCodec};
 import Library.Testing.Expect;
 import Library.UI.BitmapFont;
 import Library.UI.PixelSurface;
+import Library.UI.ThemeCatalog;
 
-const i32 DIFF_MAX_CHANNEL_TOLERANCE = 255;
+/// Maximum per-channel pixel diff tolerance (`255`).
+public const i32 DIFF_MAX_CHANNEL_TOLERANCE = 255;
 const i64 DIFF_RGBA_CHANNELS = 4;
 const u8 DIFF_HIGHLIGHT_R = 255;
 const u8 DIFF_HIGHLIGHT_G = 0;
@@ -368,40 +370,12 @@ public class ImageDiff {
 	}
 
 	private static void drawAsciiText5x7(ImageBuffer dst, string text, i64 x0, i64 y0, i64 maxW, u8 r, u8 g, u8 b, u8 a) {
-		if (text.isEmpty || maxW < BITMAP_FONT_WIDTH) {
+		i64 availW = Math.min(dst.width, x0 + maxW) - x0;
+		if (text.isEmpty || availW < BITMAP_FONT_WIDTH) {
 			return;
 		}
-		i64 cursorX = x0;
-		i64 maxX = Math.min(dst.width, x0 + maxW);
-		for (i64 i = 0; i < text.length; i += 1) {
-			if (cursorX + BITMAP_FONT_WIDTH > maxX) {
-				break;
-			}
-			u64 bits = BitmapFont.glyph5x7(text.byteAt(i));
-			if (bits != 0) {
-				for (i64 row = 0; row < BITMAP_FONT_HEIGHT; row += 1) {
-					i64 py = y0 + row;
-					if (py < 0 || py >= dst.height) {
-						continue;
-					}
-					u64 rowBits = (bits >> u64((BITMAP_FONT_HEIGHT - 1 - row) * BITMAP_FONT_WIDTH)) & BITMAP_FONT_ROW_MASK;
-					i64 rowBase = py * dst.width * DIFF_RGBA_CHANNELS;
-					for (i64 col = 0; col < BITMAP_FONT_WIDTH; col += 1) {
-						if (((rowBits >> u64(BITMAP_FONT_WIDTH - 1 - col)) & 1) != 0) {
-							i64 px = cursorX + col;
-							if (px >= 0 && px < dst.width) {
-								i64 o = rowBase + px * DIFF_RGBA_CHANNELS;
-								dst.bytes[o] = r;
-								dst.bytes[o + 1] = g;
-								dst.bytes[o + 2] = b;
-								dst.bytes[o + 3] = a;
-							}
-						}
-					}
-				}
-			}
-			cursorX += BITMAP_FONT_ADVANCE;
-		}
+		i64 clipX1 = x0 + ((availW - BITMAP_FONT_WIDTH) / BITMAP_FONT_ADVANCE) * BITMAP_FONT_ADVANCE + BITMAP_FONT_WIDTH;
+		BitmapFont.drawText5x7Bytes(dst.bytes, dst.width, dst.height, x0, y0, text, packRgba(r, g, b, a), 1, x0, y0, clipX1, dst.height);
 	}
 
 	/// Composes `frames` into a grid contact sheet (`cols` wide, each tile `thumbW x thumbH`) for filmstrip inspection.

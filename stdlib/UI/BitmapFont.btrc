@@ -140,21 +140,19 @@ public class BitmapFont {
 		}
 	}
 
-	/// Renders `text` into `frame` at physical pixel origin `(startX, startY)` with alpha blending and clip bounds.
-	@realtime public static void drawText5x7(RgbaFrame frame, i64 startX, i64 startY, string text, u32 rgba, i64 scale = 1, i64 clipX0 = 0, i64 clipY0 = 0, i64 clipX1 = -1, i64 clipY1 = -1) {
-		if (text.isEmpty) {
+	/// Renders `text` directly into raw `RGBA8` `bytes` (`width x height`) at `(startX, startY)` with alpha blending and clip bounds.
+	@realtime public static void drawText5x7Bytes(MemoryRange<u8> bytes, i64 width, i64 height, i64 startX, i64 startY, string text, u32 rgba, i64 scale = 1, i64 clipX0 = 0, i64 clipY0 = 0, i64 clipX1 = -1, i64 clipY1 = -1) {
+		if (text.isEmpty || width < 1 || height < 1) {
 			return;
 		}
 		f64 alpha = f64(rgba & 0xFF) / FONT_CHANNEL_MAX;
 		if (alpha <= FONT_ALPHA_EPS) {
 			return;
 		}
-		i64 fw = frame.width;
-		i64 fh = frame.height;
-		i64 x0 = Math.clamp(clipX0, 0, fw);
-		i64 y0 = Math.clamp(clipY0, 0, fh);
-		i64 x1 = clipX1 < 0 ? fw : Math.clamp(clipX1, 0, fw);
-		i64 y1 = clipY1 < 0 ? fh : Math.clamp(clipY1, 0, fh);
+		i64 x0 = Math.clamp(clipX0, 0, width);
+		i64 y0 = Math.clamp(clipY0, 0, height);
+		i64 x1 = clipX1 < 0 ? width : Math.clamp(clipX1, 0, width);
+		i64 y1 = clipY1 < 0 ? height : Math.clamp(clipY1, 0, height);
 		if (x0 >= x1 || y0 >= y1) {
 			return;
 		}
@@ -173,7 +171,6 @@ public class BitmapFont {
 		f64 premulR = f64(r) * a;
 		f64 premulG = f64(g) * a;
 		f64 premulB = f64(b) * a;
-		MemoryRange<u8> buf = frame.bytes;
 		i64 cursorX = startX;
 		for (i64 i = 0; i < text.length; i += 1) {
 			if (cursorX >= x1) {
@@ -196,7 +193,7 @@ public class BitmapFont {
 									if (py < y0 || py >= y1) {
 										continue;
 									}
-									i64 rowOff = py * fw;
+									i64 rowOff = py * width;
 									for (i64 dx = 0; dx < pixScale; dx += 1) {
 										i64 px = pxBase + dx;
 										if (px < x0 || px >= x1) {
@@ -206,11 +203,11 @@ public class BitmapFont {
 										i64 i1 = i0 + 1;
 										i64 i2 = i0 + 2;
 										i64 i3 = i0 + 3;
-										if (i0 >= 0 && i0 < buf.length && i1 >= 0 && i1 < buf.length && i2 >= 0 && i2 < buf.length && i3 >= 0 && i3 < buf.length) {
-											buf[i0] = u8(Math.clamp(i64(Math.round(premulR + f64(buf[i0]) * inv)), 0, 255));
-											buf[i1] = u8(Math.clamp(i64(Math.round(premulG + f64(buf[i1]) * inv)), 0, 255));
-											buf[i2] = u8(Math.clamp(i64(Math.round(premulB + f64(buf[i2]) * inv)), 0, 255));
-											buf[i3] = 255;
+										if (i0 >= 0 && i0 < bytes.length && i1 >= 0 && i1 < bytes.length && i2 >= 0 && i2 < bytes.length && i3 >= 0 && i3 < bytes.length) {
+											bytes[i0] = u8(Math.clamp(i64(Math.round(premulR + f64(bytes[i0]) * inv)), 0, 255));
+											bytes[i1] = u8(Math.clamp(i64(Math.round(premulG + f64(bytes[i1]) * inv)), 0, 255));
+											bytes[i2] = u8(Math.clamp(i64(Math.round(premulB + f64(bytes[i2]) * inv)), 0, 255));
+											bytes[i3] = 255;
 										}
 									}
 								}
@@ -221,5 +218,10 @@ public class BitmapFont {
 			}
 			cursorX += advance;
 		}
+	}
+
+	/// Renders `text` into `frame` at physical pixel origin `(startX, startY)` with alpha blending and clip bounds.
+	@realtime public static void drawText5x7(RgbaFrame frame, i64 startX, i64 startY, string text, u32 rgba, i64 scale = 1, i64 clipX0 = 0, i64 clipY0 = 0, i64 clipX1 = -1, i64 clipY1 = -1) {
+		BitmapFont.drawText5x7Bytes(frame.bytes, frame.width, frame.height, startX, startY, text, rgba, scale, clipX0, clipY0, clipX1, clipY1);
 	}
 }

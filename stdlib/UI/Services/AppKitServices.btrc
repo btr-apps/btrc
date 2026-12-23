@@ -303,7 +303,7 @@ class AppKitMenuPeer {
 		NSApplication_setMainMenu(app, self.menuObj);
 	}
 
-	private void closeInternal() {
+	@noThrow private void closeInternal() {
 		if (self.closedFlag) {
 			return;
 		}
@@ -547,7 +547,7 @@ class AppKitTrayPeer {
 		NSStatusItem_setMenu(st, menu != null ? menu.nativeMenuObject : null);
 	}
 
-	private void closeInternal() {
+	@noThrow private void closeInternal() {
 		if (self.closedFlag) {
 			return;
 		}

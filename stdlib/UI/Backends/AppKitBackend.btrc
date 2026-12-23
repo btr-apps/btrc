@@ -96,6 +96,9 @@ public class AppKitWindow {
 			NSViewController_setView(vc, rootView);
 			w = NSWindow_windowWithContentViewController(vc);
 			if (w != null) {
+				if (app != null) {
+					NSAppearanceCustomization_setAppearance(w, app);
+				}
 				NSWindow_setTitle(w, makeAppKitString(title));
 				NSWindow_orderOut(w, null);
 			}
@@ -133,14 +136,16 @@ public class AppKitWindow {
 		NSWindow_setTitle(w, makeAppKitString(title));
 	}
 
-	/// Applies `ThemeMode` appearance (`Aqua` / `DarkAqua`) to the window's content view.
+	/// Applies `ThemeMode` appearance (`Aqua`, `DarkAqua`, or HighContrast) to the window and content view.
 	public void setThemeMode(ThemeMode theme) {
+		NSView? w = self.win;
 		NSView? rv = self.rootContainer;
-		if (self.closedFlag || rv == null) {
+		if (self.closedFlag || w == null || rv == null) {
 			throw StateError("AppKitWindow is closed");
 		}
 		NSAppearance? app = appearanceForTheme(theme);
 		if (app != null) {
+			NSAppearanceCustomization_setAppearance(w, app);
 			NSAppearanceCustomization_setAppearance(rv, app);
 		}
 	}
@@ -165,8 +170,8 @@ public class AppKitWindow {
 		if (self.closedFlag || w == null) {
 			throw StateError("AppKitWindow is closed");
 		}
-		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0) {
-			throw InvalidArgumentError("AppKitWindow contentSize must be finite and >= 1");
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
+			throw InvalidArgumentError(f"AppKitWindow contentSize must be finite and in 1..{UI_MAX_SURFACE_DIM}");
 		}
 		self.sizeScratch.setX(width);
 		self.sizeScratch.setY(height);
@@ -187,7 +192,7 @@ public class AppKitWindow {
 		}
 	}
 
-	private void closeInternal() {
+	@noThrow private void closeInternal() {
 		if (self.closedFlag) {
 			return;
 		}
@@ -236,6 +241,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	@weak ControlHost? eventHost = null;
 	u64 windowNodeHandle = 0;
 	ThemeMode mode;
+	f64? scaleOverride = null;
 	CgRect rectScratch;
 	NSInvocation invSetFrame;
 	NSInvocation invGetFrame;
@@ -244,11 +250,15 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 	NSInvocation invSetSize;
 	NSInvocation invSetCornerRadius;
 	NSInvocation invSetBorderWidth;
+	ObjcSel selSetBackgroundColor;
+	ObjcSel selSetBorderColor;
+	ObjcSel selRenderInContext;
+	NSString runLoopDefaultModeStr;
 	i64 batchDepth = 0;
 	i64 directFrameWrites = 0;
 	bool closedFlag = false;
 
-	/// Creates an `AppKitBackend` preallocating `CgRect` scratch and `NSInvocation` bridges once.
+	/// Creates an `AppKitBackend` preallocating `CgRect` scratch, `NSInvocation` bridges, and hot ObjC selectors once.
 	public AppKitBackend(ThemeMode theme = ThemeMode.Dark) {
 		ensureFlippedViewClass();
 		self.views = Map<u64, NSView>();
@@ -274,6 +284,10 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		self.invSetSize = makeAppKitInvocation("v@:{CGSize=dd}", "setSize:");
 		self.invSetCornerRadius = makeAppKitInvocation("v@:d", "setCornerRadius:");
 		self.invSetBorderWidth = makeAppKitInvocation("v@:d", "setBorderWidth:");
+		self.selSetBackgroundColor = sel_registerName("setBackgroundColor:");
+		self.selSetBorderColor = sel_registerName("setBorderColor:");
+		self.selRenderInContext = sel_registerName("renderInContext:");
+		self.runLoopDefaultModeStr = makeAppKitString("kCFRunLoopDefaultMode");
 	}
 
 	private void ensureOpen() {
@@ -311,16 +325,32 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		return v >= 0 ? v : 0;
 	} }
 
+	/// Active backing scale factor (`scaleOverride` when set, else the attached window's scale or `1.0`).
+	public f64 backingScale { get {
+		self.ensureOpen();
+		f64? ov = self.scaleOverride;
+		if (ov != null) {
+			return ov;
+		}
+		AppKitWindow? hw = self.hostWindow;
+		if (hw != null && !hw.isClosed) {
+			f64 ws = hw.backingScaleFactor;
+			if (Math.isFinite(ws) && ws > 0.0) {
+				return ws;
+			}
+		}
+		return 1.0;
+	} }
+
 	/// Non-blocking AppKit event pump processing up to `maxEvents` queued events (`NSDate.distantPast`).
 	public i64 pumpEvents(i64 maxEvents = DEFAULT_PUMP_EVENT_LIMIT) {
 		self.ensureOpen();
 		NSApplication app = ensureAppKitApplication();
 		NSDate? past = NSDate_distantPast();
-		NSString modeStr = makeAppKitString("kCFRunLoopDefaultMode");
 		i64 limit = Math.max(0, maxEvents);
 		i64 count = 0;
 		while (count < limit) {
-			NSEvent? ev = NSApplication_nextEventMatchingMask_untilDate_inMode_dequeue(app, APPKIT_EVENT_MASK_ANY, past, modeStr, true);
+			NSEvent? ev = NSApplication_nextEventMatchingMask_untilDate_inMode_dequeue(app, APPKIT_EVENT_MASK_ANY, past, self.runLoopDefaultModeStr, true);
 			if (ev == null) {
 				break;
 			}
@@ -331,7 +361,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		return count;
 	}
 
-	/// Updates live `NSAppearance` (`Aqua` / `DarkAqua`) across the attached window and all mounted views.
+	/// Updates live `NSAppearance` (`Aqua`, `DarkAqua`, or HighContrast) across the attached window and all mounted views.
 	public void setThemeMode(ThemeMode theme) {
 		self.ensureOpen();
 		self.mode = theme;
@@ -346,6 +376,40 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		for v in self.views.values() {
 			NSAppearanceCustomization_setAppearance(v, app);
 		}
+	}
+
+	/// Resizes the attached `AppKitWindow` content area and root container view to logical `(width, height)`.
+	public void resizeSurface(f64 width, f64 height) {
+		self.ensureOpen();
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
+			throw InvalidArgumentError(f"AppKitBackend resize dimensions must be finite and in 1..{UI_MAX_SURFACE_DIM}");
+		}
+		AppKitWindow? hw = self.hostWindow;
+		if (hw != null && !hw.isClosed) {
+			hw.setContentSize(width, height);
+			NSView? hwRoot = hw.rootView;
+			if (hwRoot != null) {
+				self.applyFrame(hwRoot, 0.0, 0.0, width, height);
+			}
+		} else if (self.windowNodeHandle != 0) {
+			NSView? rv = self.views[self.windowNodeHandle];
+			if (rv != null) {
+				self.applyFrame(rv, 0.0, 0.0, width, height);
+			}
+		}
+		if (self.windowNodeHandle != 0) {
+			self.worldW[self.windowNodeHandle] = width;
+			self.worldH[self.windowNodeHandle] = height;
+		}
+	}
+
+	/// Sets an explicit backing scale factor override used by `captureFrame()`.
+	public void setBackingScale(f64 scale) {
+		self.ensureOpen();
+		if (!Math.isFinite(scale) || scale <= 0.0 || scale > UI_MAX_BACKING_SCALE) {
+			throw InvalidArgumentError(f"AppKitBackend backingScale must be in (0, {UI_MAX_BACKING_SCALE}]");
+		}
+		self.scaleOverride = scale;
 	}
 
 	private void applyFrame(NSView view, f64 x, f64 y, f64 width, f64 height) {
@@ -731,7 +795,7 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 		if (v == null) {
 			return;
 		}
-		syncControlVisualProps(tree, handle, kind, v, dirtyMask, self.mode, self.invSetSize, self.invSetCornerRadius, self.invSetBorderWidth, self.rectScratch);
+		syncControlVisualProps(tree, handle, kind, v, dirtyMask, self.mode, self.invSetSize, self.invSetCornerRadius, self.invSetBorderWidth, self.rectScratch, self.selSetBackgroundColor, self.selSetBorderColor);
 		if (kind == ControlKind.Viewport && (dirtyMask & PROP_BIT_LAYOUT) != 0) {
 			ViewportMode vm = tree.viewportModeOf(handle);
 			NSScrollView_setHasVerticalScroller(v, vm == ViewportMode.ScrollY || vm == ViewportMode.PanZoom2D);
@@ -823,6 +887,10 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 				scale = ws;
 			}
 		}
+		f64? ov = self.scaleOverride;
+		if (ov != null) {
+			scale = ov;
+		}
 		if (rootView == null && self.windowNodeHandle != 0) {
 			rootView = self.views[self.windowNodeHandle];
 		}
@@ -836,14 +904,15 @@ public class AppKitBackend implements IUiBackend, IFrameCapture {
 			logW = self.worldW[self.windowNodeHandle] || logW;
 			logH = self.worldH[self.windowNodeHandle] || logH;
 		}
-		return captureNativeViewToRgbaFrame(rootView, logW, logH, scale, self.mode);
+		return captureNativeViewToRgbaFrame(rootView, logW, logH, scale, self.mode, self.selRenderInContext);
 	}
 
-	private void closeInternal() {
+	@noThrow private void closeInternal() {
 		if (self.closedFlag) {
 			return;
 		}
 		self.closedFlag = true;
+		self.scaleOverride = null;
 		while (self.batchDepth > 0) {
 			self.batchDepth -= 1;
 			try {

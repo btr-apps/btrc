@@ -64,7 +64,7 @@ public class TrayItem {
 		}
 	}
 
-	private void closeInternal() {
+	@noThrow private void closeInternal() {
 		if (self.closedFlag) {
 			return;
 		}

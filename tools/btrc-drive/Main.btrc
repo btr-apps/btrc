@@ -17,6 +17,7 @@ import Library.System.Path;
 import Library.System.Process;
 import Library.System.SignalTable;
 import Library.Testing.UI.ImageDiff;
+import Library.Testing.UI.UiDriver;
 
 const i64 MANAGED_POLL_INITIAL_MS = 1;
 const i64 MANAGED_POLL_MAX_MS = 15;
@@ -70,7 +71,7 @@ CommandDef buildCli() {
 	dragCmd.addArg("y0", "Start Y", true);
 	dragCmd.addArg("x1", "End X", true);
 	dragCmd.addArg("y1", "End Y", true);
-	dragCmd.addArg("steps", f"Interpolated move steps (default {CLIENT_DEFAULT_DRAG_STEPS})", false);
+	dragCmd.addArg("steps", f"Interpolated move steps (default {DRIVER_DEFAULT_DRAG_STEPS})", false);
 	root.addSubcommand(dragCmd);
 
 	CommandDef textCmd = CommandDef("text", "Send TextInput event to focused, --handle, or --tag target");
@@ -125,7 +126,7 @@ CommandDef buildCli() {
 	diffCmd.addOption("roi", "", "X,Y,W,H", "Restrict diff to region x,y,w,h");
 	diffCmd.addOption("min-changed", "", "N", "Fail if changed pixels < N");
 	diffCmd.addOption("max-changed", "", "N", "Fail if changed pixels > N");
-	diffCmd.addOption("tolerance", "", "T", f"Per-channel tolerance in 0..{MAX_CHANNEL_TOLERANCE}", "0");
+	diffCmd.addOption("tolerance", "", "T", f"Per-channel tolerance in 0..{DIFF_MAX_CHANNEL_TOLERANCE}", "0");
 	diffCmd.addOption("out", "", "PATH", "Write visual diff PNG to path");
 	diffCmd.addArg("before", "Before PNG path", true);
 	diffCmd.addArg("after", "After PNG path", true);
@@ -230,8 +231,8 @@ i32 runDiffCommand(ParsedArgs sub) {
 		throw InvalidArgumentError("--max-changed must be non-negative");
 	}
 	i64 tolRaw = sub.optionI64("tolerance") || 0;
-	if (tolRaw < 0 || tolRaw > MAX_CHANNEL_TOLERANCE) {
-		throw InvalidArgumentError(f"--tolerance must be in 0..{MAX_CHANNEL_TOLERANCE}");
+	if (tolRaw < 0 || tolRaw > i64(DIFF_MAX_CHANNEL_TOLERANCE)) {
+		throw InvalidArgumentError(f"--tolerance must be in 0..{DIFF_MAX_CHANNEL_TOLERANCE}");
 	}
 	string? outPath = sub.option("out");
 	ImageDiffResult res = CujRunner.diffPngFiles(pathA, pathB, roi, i32(tolRaw), outPath);
@@ -471,7 +472,7 @@ i32 runConnectedCommand(string cmd, ParsedArgs sub, string sockPath, i32 timeout
 			}
 		} else if (cmd == "drag") {
 			Vector<string> pos = sub.positionals();
-			i64 steps = pos.length == 5 ? parseRequiredI64(pos[4], "steps") : CLIENT_DEFAULT_DRAG_STEPS;
+			i64 steps = pos.length == 5 ? parseRequiredI64(pos[4], "steps") : DRIVER_DEFAULT_DRAG_STEPS;
 			result = client.drag(parseFiniteF64(pos[0], "x0"), parseFiniteF64(pos[1], "y0"), parseFiniteF64(pos[2], "x1"), parseFiniteF64(pos[3], "y1"), steps);
 		} else if (cmd == "text") {
 			string payload = sub.positional(0) || "";

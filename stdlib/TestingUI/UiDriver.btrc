@@ -13,6 +13,7 @@ import Library.Testing.UiWatchdog;
 import Library.Testing.UI.ImageDiff;
 import Library.Testing.UI.LayoutAudit;
 import Library.UI.ControlCatalog;
+import Library.UI.Geometry;
 import Library.UI.Inspection;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
@@ -20,14 +21,16 @@ import Library.UI.ThemeCatalog;
 /// Default maximum JSON-RPC line payload accepted by `UiDriver` (`1 MiB`).
 public const i64 DRIVER_MAX_LINE_BYTES = 1048576;
 
+/// Default interpolated step count for `drag` gestures (`8`).
+public const i64 DRIVER_DEFAULT_DRAG_STEPS = 8;
+
+/// Maximum interpolated step count for `drag` gestures (`128`).
+public const i64 DRIVER_MAX_DRAG_STEPS = 128;
+
 const i32 DRIVER_IO_TIMEOUT_MS = 5000;
 const i32 DRIVER_READ_MIN_TIMEOUT_MS = 500;
-const f64 DRIVER_MAX_RESIZE_DIM = 8192.0;
-const f64 DRIVER_MAX_BACKING_SCALE = 8.0;
 const u8 ASCII_CONTROL_LIMIT = 0x20;
 const u8 ASCII_DEL = 0x7F;
-const i64 DRIVER_DEFAULT_DRAG_STEPS = 8;
-const i64 DRIVER_MAX_DRAG_STEPS = 128;
 /// Default per-iteration socket poll timeout in milliseconds for `UiDriver.serveLoop`.
 public const i32 DRIVER_DEFAULT_POLL_TIMEOUT_MS = 25;
 const i32 DRIVER_MAX_POLL_TIMEOUT_MS = 1000;
@@ -257,17 +260,6 @@ public class UiDriver {
 		return parsed;
 	}
 
-	@noThrow private static string themeModeRpcName(ThemeMode mode) {
-		switch (mode) {
-			case ThemeMode.Light:
-				return "light";
-			case ThemeMode.Dark:
-				return "dark";
-			case ThemeMode.HighContrast:
-				return "high_contrast";
-		}
-	}
-
 	private u64? resolveTargetHandleFor(Map<string, JSONValue> params, ControlKind primary, ControlKind? secondary = null) {
 		u64? explicitHandle = UiDriver.optionalHandleParam(params, "handle");
 		if (explicitHandle != null) {
@@ -494,8 +486,8 @@ public class UiDriver {
 		} else if (kind == "resize") {
 			f64 w = UiDriver.requireFiniteParam(params, "width");
 			f64 h = UiDriver.requireFiniteParam(params, "height");
-			if (w < 1.0 || h < 1.0 || w > DRIVER_MAX_RESIZE_DIM || h > DRIVER_MAX_RESIZE_DIM) {
-				throw InvalidArgumentError("resize dimensions must be in 1..8192");
+			if (w < 1.0 || h < 1.0 || w > UI_MAX_SURFACE_DIM || h > UI_MAX_SURFACE_DIM) {
+				throw InvalidArgumentError(f"resize dimensions must be in 1..{UI_MAX_SURFACE_DIM}");
 			}
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.Resize(w, h));
 			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "width": JSONValue.Number(w), "height": JSONValue.Number(h), "view_rebuilds": JSONValue.Int(self.target.viewRebuildCount)});
@@ -511,12 +503,12 @@ public class UiDriver {
 		} else if (kind == "setTheme" || kind == "theme") {
 			ThemeMode mode = UiDriver.parseThemeModeParam(UiDriver.requireStringParam(params, "mode"));
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.SetTheme(mode));
-			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "mode": JSONValue.Text(UiDriver.themeModeRpcName(mode))});
+			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "mode": JSONValue.Text(themeModeWireName(mode))});
 		} else if (kind == "setScale" || kind == "scale") {
 			string key = params.has("backingScale") && !params.has("scale") ? "backingScale" : "scale";
 			f64 sc = UiDriver.requireFiniteParam(params, key);
-			if (sc <= 0.0 || sc > DRIVER_MAX_BACKING_SCALE) {
-				throw InvalidArgumentError(f"setScale 'scale' must be in (0, {DRIVER_MAX_BACKING_SCALE}]");
+			if (sc <= 0.0 || sc > UI_MAX_BACKING_SCALE) {
+				throw InvalidArgumentError(f"setScale 'scale' must be in (0, {UI_MAX_BACKING_SCALE}]");
 			}
 			bool ok = self.target.dispatchEvent(UiSyntheticEvent.SetScale(sc));
 			return JSONValue.Object({"dispatched": JSONValue.Bool(ok), "scale": JSONValue.Number(sc), "backing_scale": JSONValue.Number(self.target.backingScale)});

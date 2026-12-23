@@ -6,6 +6,7 @@
 
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
+import Library.UI.Geometry;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.MaterialCatalog;
 import Library.UI.PixelSurface;
@@ -14,8 +15,6 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.ViewTree;
 
-const i64 MAX_SDF_DIM = 8192;
-const f64 MAX_BACKING_SCALE = 8.0;
 const i64 BYTES_PER_PIXEL = 4;
 const f64 ALPHA_EPS = 0.001;
 const f64 TEXT_CLIP_MIN_COORD = -65536.0;
@@ -43,14 +42,15 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 
 	/// Creates a deterministic SDF UI backend at logical `(width, height)` and display `backingScale`.
 	public GpuSdfBackend(i64 width = 640, i64 height = 400, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0) {
-		if (width < 1 || height < 1 || width > MAX_SDF_DIM || height > MAX_SDF_DIM) {
-			throw InvalidArgumentError("GpuSdfBackend logical dimensions must be in 1..8192");
+		i64 maxDim = i64(UI_MAX_SURFACE_DIM);
+		if (width < 1 || height < 1 || width > maxDim || height > maxDim) {
+			throw InvalidArgumentError(f"GpuSdfBackend logical dimensions must be in 1..{UI_MAX_SURFACE_DIM}");
 		}
-		if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > MAX_BACKING_SCALE) {
-			throw InvalidArgumentError("GpuSdfBackend backingScale must be in (0, 8]");
+		if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > UI_MAX_BACKING_SCALE) {
+			throw InvalidArgumentError(f"GpuSdfBackend backingScale must be in (0, {UI_MAX_BACKING_SCALE}]");
 		}
-		i64 pw = Math.clamp(i64(Math.ceil(f64(width) * backingScale)), 1, MAX_SDF_DIM);
-		i64 ph = Math.clamp(i64(Math.ceil(f64(height) * backingScale)), 1, MAX_SDF_DIM);
+		i64 pw = Math.clamp(i64(Math.ceil(f64(width) * backingScale)), 1, maxDim);
+		i64 ph = Math.clamp(i64(Math.ceil(f64(height) * backingScale)), 1, maxDim);
 		self.logW = width;
 		self.logH = height;
 		self.scale = backingScale;
@@ -121,13 +121,14 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 
 	/// Updates backing scale and reallocates the physical framebuffer surface.
 	public void setBackingScale(f64 backingScale) {
-		if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > MAX_BACKING_SCALE) {
-			throw InvalidArgumentError("GpuSdfBackend backingScale must be in (0, 8]");
+		if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > UI_MAX_BACKING_SCALE) {
+			throw InvalidArgumentError(f"GpuSdfBackend backingScale must be in (0, {UI_MAX_BACKING_SCALE}]");
 		}
 		if (backingScale != self.scale) {
 			self.scale = backingScale;
-			i64 pw = Math.clamp(i64(Math.ceil(f64(self.logW) * self.scale)), 1, MAX_SDF_DIM);
-			i64 ph = Math.clamp(i64(Math.ceil(f64(self.logH) * self.scale)), 1, MAX_SDF_DIM);
+			i64 maxDim = i64(UI_MAX_SURFACE_DIM);
+			i64 pw = Math.clamp(i64(Math.ceil(f64(self.logW) * self.scale)), 1, maxDim);
+			i64 ph = Math.clamp(i64(Math.ceil(f64(self.logH) * self.scale)), 1, maxDim);
 			self.fbWidth = pw;
 			self.fbHeight = ph;
 			self.surface = RgbaFrame.allocate(pw, ph, self.scale);
@@ -135,14 +136,17 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 	}
 
 	/// Resizes logical viewport dimensions and reallocates physical surface when changed.
-	public void resizeSurface(i64 width, i64 height) {
-		if (width < 1 || height < 1 || width > MAX_SDF_DIM || height > MAX_SDF_DIM) {
+	public void resizeSurface(f64 width, f64 height) {
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
 			throw InvalidArgumentError("GpuSdfBackend resize dimensions out of range");
 		}
-		i64 pw = Math.clamp(i64(Math.ceil(f64(width) * self.scale)), 1, MAX_SDF_DIM);
-		i64 ph = Math.clamp(i64(Math.ceil(f64(height) * self.scale)), 1, MAX_SDF_DIM);
-		self.logW = width;
-		self.logH = height;
+		i64 maxDim = i64(UI_MAX_SURFACE_DIM);
+		i64 lw = Math.clamp(i64(Math.round(width)), 1, maxDim);
+		i64 lh = Math.clamp(i64(Math.round(height)), 1, maxDim);
+		i64 pw = Math.clamp(i64(Math.ceil(f64(lw) * self.scale)), 1, maxDim);
+		i64 ph = Math.clamp(i64(Math.ceil(f64(lh) * self.scale)), 1, maxDim);
+		self.logW = lw;
+		self.logH = lh;
 		if (pw != self.fbWidth || ph != self.fbHeight) {
 			self.fbWidth = pw;
 			self.fbHeight = ph;
@@ -440,8 +444,19 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 			self.drawRoundedRect(x + 4.0, trackY, Math.max(0.0, (w - 8.0) * norm), 6.0, 3.0, acc, acc, 0.0, op);
 			f64 thumbX = x + 4.0 + Math.max(0.0, (w - 16.0) * norm);
 			self.drawRoundedRect(thumbX, y + h * 0.5 - 6.0, 12.0, 12.0, 6.0, accInk, acc, 1.5, op);
-		} else if (kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator) {
-			f64 frac = tree.progressOf(handle);
+		} else if (kind == ControlKind.ProgressIndicator) {
+			f64 frac = Math.clamp(tree.progressOf(handle), 0.0, 1.0);
+			self.drawRoundedRect(x, y, w, h, h * 0.5, elev, borderColor, 1.0, op);
+			self.drawRoundedRect(x, y, w * frac, h, h * 0.5, acc, acc, 0.0, op);
+		} else if (kind == ControlKind.LevelIndicator) {
+			f64 lo = tree.minValueOf(handle);
+			f64 hi = tree.maxValueOf(handle);
+			f64 val = tree.valueOf(handle);
+			f64 span = hi - lo;
+			f64 frac = Math.clamp(tree.progressOf(handle), 0.0, 1.0);
+			if (Math.isFinite(span) && span > 0.0 && Math.isFinite(val) && (lo != 0.0 || hi != 1.0 || val != 0.0)) {
+				frac = Math.clamp((val - lo) / span, 0.0, 1.0);
+			}
 			self.drawRoundedRect(x, y, w, h, h * 0.5, elev, borderColor, 1.0, op);
 			self.drawRoundedRect(x, y, w * frac, h, h * 0.5, acc, acc, 0.0, op);
 		} else if (kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {

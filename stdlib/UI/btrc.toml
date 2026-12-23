@@ -29,14 +29,14 @@ template = "tables/icons_emit.btrd"
 [[generate]]
 module = "Library.UI.Virtual.LodRefinery"
 os = ["macos", "ios", "ipados", "linux", "android"]
-schema = ["tables/ui_backend_marker.btrd"]
-template = "tables/lod_worker_posix.btrd"
+schema = ["tables/lod_worker_posix.btrd"]
+template = "tables/lod_refinery_emit.btrd"
 
 [[generate]]
 module = "Library.UI.Virtual.LodRefinery"
 os = ["windows", "web"]
-schema = ["tables/ui_backend_marker.btrd"]
-template = "tables/lod_worker_fallback.btrd"
+schema = ["tables/lod_worker_fallback.btrd"]
+template = "tables/lod_refinery_emit.btrd"
 
 [[generate]]
 module = "Library.UI.Services.PlatformServices"

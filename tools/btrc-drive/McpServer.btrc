@@ -5,6 +5,7 @@ import Library.Core.Bytes.Ascii;
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.System.Terminal;
+import Library.Testing.UI.UiDriver;
 
 const i64 MCP_READ_CHUNK_BYTES = 4096;
 const i64 MCP_MAX_MESSAGE_BYTES = 4194304;
@@ -278,7 +279,7 @@ public class McpServer {
 		dragSchema.param("y0", ParamKind.Number, true, "Start logical Y coordinate");
 		dragSchema.param("x1", ParamKind.Number, true, "End logical X coordinate");
 		dragSchema.param("y1", ParamKind.Number, true, "End logical Y coordinate");
-		dragSchema.param("steps", ParamKind.Int, false, f"Interpolated move steps in 1..{CLIENT_MAX_DRAG_STEPS} (default {CLIENT_DEFAULT_DRAG_STEPS})");
+		dragSchema.param("steps", ParamKind.Int, false, f"Interpolated move steps in 1..{DRIVER_MAX_DRAG_STEPS} (default {DRIVER_DEFAULT_DRAG_STEPS})");
 		specs.push(McpServer.driverToolSpec("drag", "Synthesize a pointer drag gesture from (x0, y0) to (x1, y1)", dragSchema));
 
 		CommandSchema textSchema = CommandSchema();

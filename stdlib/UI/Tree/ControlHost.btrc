@@ -40,6 +40,15 @@ public interface IUiBackend {
 
 	/// Commits the open batched geometry transaction.
 	void endBatchArrange();
+
+	/// Updates the backend's active theme mode (`Light`, `Dark`, or `HighContrast`).
+	void setThemeMode(ThemeMode mode);
+
+	/// Resizes the backend surface or host window content area to logical `(width, height)`.
+	void resizeSurface(f64 width, f64 height);
+
+	/// Updates the backend's display backing scale factor.
+	void setBackingScale(f64 scale);
 }
 
 class HostReconcileSink implements IUiReconcileSink {

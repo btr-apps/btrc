@@ -15,16 +15,13 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
 
-const f64 MAX_SESSION_EXTENT = 8192.0;
 const f64 DEFAULT_DRAG_SWEEP_PX = 200.0;
 const f64 DEFAULT_VALUE_PER_PIXEL = 0.005;
-const f64 MAX_BACKING_SCALE = 8.0;
 
 /// Backend-agnostic UI session (`@closes`, `IUiDriverTarget`) wiring `ControlHost`, `CommandDispatcher`,
 /// `Keymap`, `GestureRecognizer`, `Animator`, and `ReactiveGraph`.
 public class UiSession implements IUiDriverTarget, IFrameCapture {
 	IUiBackend uiBackend;
-	GpuSdfBackend? sdfBackend;
 	IFrameCapture? frameCapture;
 	ControlHost uiHost;
 	CommandDispatcher cmdDispatcher;
@@ -40,22 +37,18 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	bool appleShortcuts;
 	bool closedFlag = false;
 
-	private UiSession(IUiBackend backend, GpuSdfBackend? sdf, IFrameCapture? capture, f64 width, f64 height, f64 displayRefreshHz, ThemeMode theme, f64 backingScale, i64 initialCapacity, bool isApple) {
-		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > MAX_SESSION_EXTENT || height > MAX_SESSION_EXTENT) {
-			throw InvalidArgumentError("UiSession dimensions must be in 1..8192");
+	private UiSession(IUiBackend backend, IFrameCapture? capture, f64 width, f64 height, f64 displayRefreshHz, ThemeMode theme, f64 backingScale, i64 initialCapacity, bool isApple) {
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
+			throw InvalidArgumentError(f"UiSession dimensions must be in 1..{UI_MAX_SURFACE_DIM}");
 		}
 		if (!Math.isFinite(displayRefreshHz) || displayRefreshHz <= 0.0) {
 			throw InvalidArgumentError("UiSession displayRefreshHz must be finite and positive");
 		}
-		if (!Math.isFinite(backingScale) || backingScale <= 0.0) {
-			throw InvalidArgumentError("UiSession backingScale must be finite and positive");
+		if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > UI_MAX_BACKING_SCALE) {
+			throw InvalidArgumentError(f"UiSession backingScale must be finite and in (0, {UI_MAX_BACKING_SCALE}]");
 		}
 		ControlHost host = ControlHost(backend, initialCapacity, backingScale, theme);
-		if (sdf != null) {
-			sdf.bindScene(host.tree, host.layout);
-		}
 		self.uiBackend = backend;
-		self.sdfBackend = sdf;
 		self.frameCapture = capture;
 		self.uiHost = host;
 		self.cmdDispatcher = CommandDispatcher();
@@ -74,12 +67,14 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 	/// Creates a deterministic headless `GpuSdfBackend` session with explicit hardware/test `displayRefreshHz`.
 	public static UiSession headless(i64 width, i64 height, f64 displayRefreshHz, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
 		GpuSdfBackend sdf = GpuSdfBackend(width, height, theme, backingScale);
-		return UiSession(sdf, sdf, sdf, f64(width), f64(height), displayRefreshHz, theme, backingScale, initialCapacity, isApple);
+		UiSession ses = UiSession(sdf, sdf, f64(width), f64(height), displayRefreshHz, theme, backingScale, initialCapacity, isApple);
+		sdf.bindScene(ses.uiHost.tree, ses.uiHost.layout);
+		return ses;
 	}
 
 	/// Creates a session over any caller-supplied `IUiBackend` (such as `AppKitBackend`) and optional `IFrameCapture`.
 	public static UiSession withBackend(IUiBackend backend, f64 width, f64 height, f64 displayRefreshHz, IFrameCapture? capture = null, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
-		return UiSession(backend, null, capture, width, height, displayRefreshHz, theme, backingScale, initialCapacity, isApple);
+		return UiSession(backend, capture, width, height, displayRefreshHz, theme, backingScale, initialCapacity, isApple);
 	}
 
 	@inline @realtime public bool isClosed { get => self.closedFlag; }
@@ -255,15 +250,12 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				}
 				return self.uiHost.dispatchScroll(target, deltaX, deltaY);
 			case UiSyntheticEvent.Resize(width, height):
-				if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > MAX_SESSION_EXTENT || height > MAX_SESSION_EXTENT) {
+				if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > UI_MAX_SURFACE_DIM || height > UI_MAX_SURFACE_DIM) {
 					return false;
 				}
+				self.uiBackend.resizeSurface(width, height);
 				self.viewportW = width;
 				self.viewportH = height;
-				GpuSdfBackend? sdf = self.sdfBackend;
-				if (sdf != null) {
-					sdf.resizeSurface(i64(Math.round(width)), i64(Math.round(height)));
-				}
 				self.uiHost.syncFrame(width, height);
 				return true;
 			case UiSyntheticEvent.TextInput(target, text):
@@ -280,23 +272,17 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 				}
 				return true;
 			case UiSyntheticEvent.SetTheme(themeMode):
+				self.uiBackend.setThemeMode(themeMode);
 				self.mode = themeMode;
 				self.uiHost.themeMode = themeMode;
-				GpuSdfBackend? sdfT = self.sdfBackend;
-				if (sdfT != null) {
-					sdfT.setThemeMode(themeMode);
-				}
 				return true;
 			case UiSyntheticEvent.SetScale(backingScale):
-				if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > MAX_BACKING_SCALE) {
+				if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > UI_MAX_BACKING_SCALE) {
 					return false;
 				}
+				self.uiBackend.setBackingScale(backingScale);
 				self.scale = backingScale;
 				self.uiHost.backingScale = backingScale;
-				GpuSdfBackend? sdfS = self.sdfBackend;
-				if (sdfS != null) {
-					sdfS.setBackingScale(backingScale);
-				}
 				self.uiHost.syncFrame(self.viewportW, self.viewportH);
 				return true;
 		}
@@ -322,7 +308,7 @@ public class UiSession implements IUiDriverTarget, IFrameCapture {
 		return self.uiHost.viewRebuilds;
 	} }
 
-	private void closeInternal() {
+	@noThrow private void closeInternal() {
 		if (self.closedFlag) {
 			return;
 		}

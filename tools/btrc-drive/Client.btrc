@@ -11,12 +11,6 @@ public const i32 CLIENT_DEFAULT_TIMEOUT_MS = 5000;
 /// Maximum RPC request timeout in milliseconds (`600000ms`).
 public const i32 CLIENT_MAX_TIMEOUT_MS = 600000;
 
-/// Default interpolated step count for `drag` gestures (`8`).
-public const i64 CLIENT_DEFAULT_DRAG_STEPS = 8;
-
-/// Maximum interpolated step count for `drag` gestures (`128`).
-public const i64 CLIENT_MAX_DRAG_STEPS = 128;
-
 /// Owned, deterministically closed JSON-RPC 2.0 client over `UnixStream` (`@closes`).
 public class DriverClient {
 	private UnixStream stream;
@@ -185,12 +179,12 @@ public class DriverClient {
 	}
 
 	/// Synthesizes a pointer drag from `(x0, y0)` to `(x1, y1)` across `steps` interpolated moves.
-	public JSONValue drag(f64 x0, f64 y0, f64 x1, f64 y1, i64 steps = CLIENT_DEFAULT_DRAG_STEPS) {
+	public JSONValue drag(f64 x0, f64 y0, f64 x1, f64 y1, i64 steps = DRIVER_DEFAULT_DRAG_STEPS) {
 		if (!Math.isFinite(x0) || !Math.isFinite(y0) || !Math.isFinite(x1) || !Math.isFinite(y1)) {
 			throw InvalidArgumentError("drag coordinates must be finite");
 		}
-		if (steps < 1 || steps > CLIENT_MAX_DRAG_STEPS) {
-			throw InvalidArgumentError(f"drag steps must be in 1..{CLIENT_MAX_DRAG_STEPS}");
+		if (steps < 1 || steps > DRIVER_MAX_DRAG_STEPS) {
+			throw InvalidArgumentError(f"drag steps must be in 1..{DRIVER_MAX_DRAG_STEPS}");
 		}
 		Map<string, JSONValue> p = {"x0": JSONValue.Number(x0), "y0": JSONValue.Number(y0), "x1": JSONValue.Number(x1), "y1": JSONValue.Number(y1), "steps": JSONValue.Int(steps)};
 		return self.call("drag", JSONValue.Object(p));

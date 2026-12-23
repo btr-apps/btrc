@@ -331,7 +331,7 @@ public class LodRefineryBase<T> {
 		return (LOD_STAGE_PLACEHOLDER, null);
 	}
 
-	private void releaseInternal() {
+	@noThrow private void releaseInternal() {
 		if (self.closedFlag) {
 			return;
 		}

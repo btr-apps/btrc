@@ -5,6 +5,10 @@ import Library.Core.Data.JSON;
 
 public const f64 DEFAULT_MIN_ZOOM = 0.05;
 public const f64 DEFAULT_MAX_ZOOM = 64.0;
+/// Maximum supported logical or physical UI surface extent in pixels (`8192.0`).
+public const f64 UI_MAX_SURFACE_DIM = 8192.0;
+/// Maximum supported UI display backing scale factor (`8.0`).
+public const f64 UI_MAX_BACKING_SCALE = 8.0;
 const f64 CAMERA_EPS = 1.0e-9;
 
 /// Snaps scalar coordinate `value` to the physical pixel grid of `backingScale` (`round(v * scale) / scale`).

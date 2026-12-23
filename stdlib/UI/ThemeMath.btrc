@@ -13,6 +13,31 @@ const f64 WCAG_LUMA_G = 0.7152;
 const f64 WCAG_LUMA_B = 0.0722;
 const f64 WCAG_CONTRAST_OFFSET = 0.05;
 
+/// Packs RGBA8 channels into `0xRRGGBBAA` with zero heap allocation.
+@inline @realtime public u32 colorPackRgba(u8 r, u8 g, u8 b, u8 a = 255) {
+	return (u32(r) << 24) | (u32(g) << 16) | (u32(b) << 8) | u32(a);
+}
+
+/// Extracts the red channel from packed `0xRRGGBBAA`.
+@inline @realtime public u8 colorRgbaR(u32 rgba) {
+	return u8((rgba >> 24) & 0xFF);
+}
+
+/// Extracts the green channel from packed `0xRRGGBBAA`.
+@inline @realtime public u8 colorRgbaG(u32 rgba) {
+	return u8((rgba >> 16) & 0xFF);
+}
+
+/// Extracts the blue channel from packed `0xRRGGBBAA`.
+@inline @realtime public u8 colorRgbaB(u32 rgba) {
+	return u8((rgba >> 8) & 0xFF);
+}
+
+/// Extracts the alpha channel from packed `0xRRGGBBAA`.
+@inline @realtime public u8 colorRgbaA(u32 rgba) {
+	return u8(rgba & 0xFF);
+}
+
 /// Linearizes an 8-bit sRGB channel into `[0.0, 1.0]` per IEC 61966-2-1.
 @inline @realtime public f64 srgbToLinearChannel(u8 c8) {
 	f64 c = f64(c8) / SRGB_CHANNEL_MAX;
@@ -24,9 +49,9 @@ const f64 WCAG_CONTRAST_OFFSET = 0.05;
 
 /// Zero-allocation WCAG 2.1 relative luminance in `[0.0, 1.0]` for packed `0xRRGGBBAA`.
 @inline @realtime public f64 wcagRelativeLuminanceRgba(u32 rgba) {
-	f64 rl = srgbToLinearChannel(u8((rgba >> 24) & 0xFF));
-	f64 gl = srgbToLinearChannel(u8((rgba >> 16) & 0xFF));
-	f64 bl = srgbToLinearChannel(u8((rgba >> 8) & 0xFF));
+	f64 rl = srgbToLinearChannel(colorRgbaR(rgba));
+	f64 gl = srgbToLinearChannel(colorRgbaG(rgba));
+	f64 bl = srgbToLinearChannel(colorRgbaB(rgba));
 	return WCAG_LUMA_R * rl + WCAG_LUMA_G * gl + WCAG_LUMA_B * bl;
 }
 

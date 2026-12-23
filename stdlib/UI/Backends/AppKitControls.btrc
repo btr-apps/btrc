@@ -101,10 +101,17 @@ NSString makeAppKitString(string text) {
 	return ns;
 }
 
-/// Maps `ThemeMode` to a macOS `NSAppearance` (`Aqua` for Light, `DarkAqua` for Dark / HighContrast).
+/// Maps `ThemeMode` to a macOS `NSAppearance` (`Aqua`, `DarkAqua`, or `AccessibilityHighContrastDarkAqua` with `DarkAqua` fallback).
 NSAppearance? appearanceForTheme(ThemeMode mode) {
-	string name = mode == ThemeMode.Light ? "NSAppearanceNameAqua" : "NSAppearanceNameDarkAqua";
-	return NSAppearance_appearanceNamed(makeAppKitString(name));
+	switch (mode) {
+		case ThemeMode.Light:
+			return NSAppearance_appearanceNamed(makeAppKitString("NSAppearanceNameAqua"));
+		case ThemeMode.Dark:
+			return NSAppearance_appearanceNamed(makeAppKitString("NSAppearanceNameDarkAqua"));
+		case ThemeMode.HighContrast:
+			NSAppearance? hc = NSAppearance_appearanceNamed(makeAppKitString("NSAppearanceNameAccessibilityHighContrastDarkAqua"));
+			return hc != null ? hc : NSAppearance_appearanceNamed(makeAppKitString("NSAppearanceNameDarkAqua"));
+	}
 }
 
 /// Converts packed `0xRRGGBBAA` to an sRGB `NSColor`.
@@ -346,13 +353,13 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot, Map<u64, N
 				NSImageView_setImageScaling(cv, APPKIT_IMAGE_SCALE_AXES);
 			}
 			return cv;
-		default:
+		case ControlKind.WebView:
 			return allocObjcView("BtrcUiFlippedView");
 	}
 }
 
 /// Applies dirty visual, value, selection, icon, layer, and image properties onto native AppKit view `v`.
-void syncControlVisualProps(ViewTree tree, u64 handle, ControlKind kind, NSView v, u64 dirtyMask, ThemeMode mode, NSInvocation invSetSize, NSInvocation invSetCornerRadius, NSInvocation invSetBorderWidth, CgRect sizeScratch) {
+void syncControlVisualProps(ViewTree tree, u64 handle, ControlKind kind, NSView v, u64 dirtyMask, ThemeMode mode, NSInvocation invSetSize, NSInvocation invSetCornerRadius, NSInvocation invSetBorderWidth, CgRect sizeScratch, ObjcSel selSetBackgroundColor, ObjcSel selSetBorderColor) {
 	if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
 		NSView_setHidden(v, !tree.isVisible(handle));
 	}
@@ -477,13 +484,13 @@ void syncControlVisualProps(ViewTree tree, u64 handle, ControlKind kind, NSView 
 				if (bg != null && app != null) {
 					NSView? cgBg = rgbaToCgColor(bg);
 					if (cgBg != null) {
-						NSApplication_sendAction_to_from(app, sel_registerName("setBackgroundColor:"), layer, cgBg);
+						NSApplication_sendAction_to_from(app, selSetBackgroundColor, layer, cgBg);
 					}
 				}
 				if (bdr != null && app != null) {
 					NSView? cgBdr = rgbaToCgColor(bdr);
 					if (cgBdr != null) {
-						NSApplication_sendAction_to_from(app, sel_registerName("setBorderColor:"), layer, cgBdr);
+						NSApplication_sendAction_to_from(app, selSetBorderColor, layer, cgBdr);
 					}
 					sizeScratch.setX(tree.borderWidthOf(handle));
 					NSInvocation_setArgument_atIndex(invSetBorderWidth, sizeScratch, OBJC_INVOCATION_FIRST_ARG);

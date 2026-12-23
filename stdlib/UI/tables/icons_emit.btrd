@@ -1,7 +1,48 @@
 //! Renderer for `Library.UI.IconCatalog`: emits `IconKind`, `IconFamily`, and 5-family lookups.
 
-@render("file", body = "//! Generated 5-family canonical UI icon catalog. Do not edit.\n\n/// Platform icon family.\npublic enum IconFamily : u8 {{\n\tSfSymbol = 0,\n\tFluentGlyph = 1,\n\tFreedesktop = 2,\n\tMaterial = 3,\n\tVectorPath = 4\n}}\n\n/// Canonical cross-platform studio and system icons.\npublic enum IconKind : u8 {{\n{@icon_variants}\n}}\n\n/// Total number of canonical icons.\npublic const i64 ICON_KIND_COUNT = 25;\n\n/// Apple SF Symbols identifier for `icon`.\n@inline @noThrow public string iconSfSymbol(IconKind icon) {{\n\tswitch (icon) {{\n{@sf_cases}\n\t}}\n}}\n\n/// Windows Fluent MDL2/Icons Unicode glyph codepoint hex for `icon`.\n@inline @noThrow public string iconFluentGlyph(IconKind icon) {{\n\tswitch (icon) {{\n{@fl_cases}\n\t}}\n}}\n\n/// Linux Freedesktop icon theme name for `icon`.\n@inline @noThrow public string iconFreedesktop(IconKind icon) {{\n\tswitch (icon) {{\n{@fd_cases}\n\t}}\n}}\n\n/// Android Material Symbols name for `icon`.\n@inline @noThrow public string iconMaterial(IconKind icon) {{\n\tswitch (icon) {{\n{@mat_cases}\n\t}}\n}}\n\n/// Portable 16x16 SVG vector path fallback for `icon`.\n@inline @noThrow public string iconVectorPath(IconKind icon) {{\n\tswitch (icon) {{\n{@vec_cases}\n\t}}\n}}\n\n/// Returns the icon identifier or vector path for `(icon, family)`.\n@inline @noThrow public string iconForFamily(IconKind icon, IconFamily family) {{\n\tswitch (family) {{\n\t\tcase IconFamily.SfSymbol:\n\t\t\treturn iconSfSymbol(icon);\n\t\tcase IconFamily.FluentGlyph:\n\t\t\treturn iconFluentGlyph(icon);\n\t\tcase IconFamily.Freedesktop:\n\t\t\treturn iconFreedesktop(icon);\n\t\tcase IconFamily.Material:\n\t\t\treturn iconMaterial(icon);\n\t\tcase IconFamily.VectorPath:\n\t\t\treturn iconVectorPath(icon);\n\t}}\n}}\n")
+@render("file", body = "{@header}\n\n{@enums}\n\n{@lookup_fns}\n\n{@fn_for_family}\n")
 render file;
+
+@render("header", body = "//! Generated 5-family canonical UI icon catalog. Do not edit.")
+render header;
+
+@render("enums", body = "{@enum_family}\n\n{@enum_kind}")
+render enums;
+
+@render("enum_family",
+	body = "/// Platform icon family.\npublic enum IconFamily : u8 {{\n\tSfSymbol = 0,\n\tFluentGlyph = 1,\n\tFreedesktop = 2,\n\tMaterial = 3,\n\tVectorPath = 4\n}}")
+render enum_family;
+
+@render("enum_kind",
+	body = "/// Canonical cross-platform studio and system icons.\npublic enum IconKind : u8 {{\n{@icon_variants}\n}}\n\n/// Total number of canonical icons.\npublic const i64 ICON_KIND_COUNT = 25;")
+render enum_kind;
+
+@render("lookup_fns", body = "{@fn_sf}\n\n{@fn_fl}\n\n{@fn_fd}\n\n{@fn_mat}\n\n{@fn_vec}")
+render lookup_fns;
+
+@render("fn_sf",
+	body = "/// Apple SF Symbols identifier for `icon`.\n@inline @noThrow public string iconSfSymbol(IconKind icon) {{\n\tswitch (icon) {{\n{@sf_cases}\n\t}}\n}}")
+render fn_sf;
+
+@render("fn_fl",
+	body = "/// Windows Fluent MDL2/Icons Unicode glyph codepoint hex for `icon`.\n@inline @noThrow public string iconFluentGlyph(IconKind icon) {{\n\tswitch (icon) {{\n{@fl_cases}\n\t}}\n}}")
+render fn_fl;
+
+@render("fn_fd",
+	body = "/// Linux Freedesktop icon theme name for `icon`.\n@inline @noThrow public string iconFreedesktop(IconKind icon) {{\n\tswitch (icon) {{\n{@fd_cases}\n\t}}\n}}")
+render fn_fd;
+
+@render("fn_mat",
+	body = "/// Android Material Symbols name for `icon`.\n@inline @noThrow public string iconMaterial(IconKind icon) {{\n\tswitch (icon) {{\n{@mat_cases}\n\t}}\n}}")
+render fn_mat;
+
+@render("fn_vec",
+	body = "/// Portable 16x16 SVG vector path fallback for `icon`.\n@inline @noThrow public string iconVectorPath(IconKind icon) {{\n\tswitch (icon) {{\n{@vec_cases}\n\t}}\n}}")
+render fn_vec;
+
+@render("fn_for_family",
+	body = "/// Returns the icon identifier or vector path for `(icon, family)`.\n@inline @noThrow public string iconForFamily(IconKind icon, IconFamily family) {{\n\tswitch (family) {{\n\t\tcase IconFamily.SfSymbol:\n\t\t\treturn iconSfSymbol(icon);\n\t\tcase IconFamily.FluentGlyph:\n\t\t\treturn iconFluentGlyph(icon);\n\t\tcase IconFamily.Freedesktop:\n\t\t\treturn iconFreedesktop(icon);\n\t\tcase IconFamily.Material:\n\t\t\treturn iconMaterial(icon);\n\t\tcase IconFamily.VectorPath:\n\t\t\treturn iconVectorPath(icon);\n\t}}\n}}")
+render fn_for_family;
 
 @render("icon_variants", each = "icon", sort = "code", sep = ",\n", body = "\t{name} = {code}")
 render icon_variants;
