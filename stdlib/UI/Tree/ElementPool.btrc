@@ -1,0 +1,320 @@
+//! ElementPool: whole-subtree cell template recycling keyed by `templateId` with
+//! focus, pointer-capture, and IME-composition slot pinning and clean return reset.
+//!
+//! Eliminates OS `addSubview`/`removeFromSuperview` churn during high-Hz scrolling by hiding
+//! returned template subtrees in place and rebinding them under `ControlHost.withQuiet`.
+
+import Library.UI.Tree.ControlHost;
+
+/// Pin bit: slot owns keyboard focus and cannot be evicted while scrolled off-screen.
+public const u32 ELEMENT_PIN_FOCUS = 1;
+
+/// Pin bit: slot owns active pointer capture (e.g. slider/knob drag) and cannot be evicted.
+public const u32 ELEMENT_PIN_POINTER = 2;
+
+/// Pin bit: slot owns active IME text composition and cannot be evicted.
+public const u32 ELEMENT_PIN_IME = 4;
+
+/// One pooled subtree instance mounted once under a container and recycled across item indices.
+public class PoolSlot {
+	private u32 tplId;
+	private i64 idx;
+	private u64 root;
+	private Vector<u64> parts;
+	i64 itemKey = -1;
+	bool active = false;
+	u32 pins = 0;
+
+	public PoolSlot(u32 templateId, i64 slotIndex, u64 rootHandle, Vector<u64> partHandles) {
+		self.tplId = templateId;
+		self.idx = slotIndex;
+		self.root = rootHandle;
+		self.parts = partHandles.clone();
+	}
+
+	@inline @realtime public u32 templateId { get => self.tplId; }
+	@inline @realtime @range(min = 0) public i64 slotIndex { get {
+		i64 v = self.idx;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime public u64 rootHandle { get => self.root; }
+	@inline @realtime public i64 boundItemKey { get => self.itemKey; }
+	@inline @realtime public bool inUse { get => self.active; }
+	@inline @realtime public u32 pinMask { get => self.pins; }
+	@inline @realtime public bool isPinned { get => self.pins != 0; }
+	@inline @realtime @range(min = 0) public i64 partCount { get => self.parts.length; }
+
+	/// Returns the retained handle for template child part `index`.
+	public u64 partHandle(i64 index) {
+		if (index < 0 || index >= self.parts.length) {
+			throw IndexError(index, self.parts.length);
+		}
+		return self.parts[index];
+	}
+
+	/// Returns a snapshot copy of all retained node handles owned by this template slot.
+	public Vector<u64> allHandles() {
+		return self.parts.clone();
+	}
+}
+
+/// Template factory and reset callback registered with `ElementPool`.
+public class CellTemplate {
+	private u32 tplId;
+	private Function<PoolSlot(ControlHost, u64, i64)> mountFn;
+	private Function<void(ControlHost, PoolSlot)> resetFn;
+
+	public CellTemplate(u32 templateId, Function<PoolSlot(ControlHost, u64, i64)> mountFn, Function<void(ControlHost, PoolSlot)> resetFn) {
+		self.tplId = templateId;
+		self.mountFn = mountFn;
+		self.resetFn = resetFn;
+	}
+
+	@inline @realtime public u32 templateId { get => self.tplId; }
+	@inline @realtime public Function<PoolSlot(ControlHost, u64, i64)> mountSubtree { get => self.mountFn; }
+	@inline @realtime public Function<void(ControlHost, PoolSlot)> resetSubtree { get => self.resetFn; }
+}
+
+/// Fixed-template retained subtree pool avoiding OS subview churn while pinning focused/captured/IME slots.
+public class ElementPool {
+	Map<u32, CellTemplate> templates;
+	Map<u32, Vector<PoolSlot>> freeLists;
+	Map<i64, PoolSlot> activeByItem;
+	Vector<PoolSlot> allSlots;
+	i64 nextSlotIdx = 0;
+	i64 mountedCount = 0;
+	i64 recycledCount = 0;
+	i64 refusedEvictions = 0;
+
+	public ElementPool() {
+		self.templates = Map<u32, CellTemplate>();
+		self.freeLists = Map<u32, Vector<PoolSlot>>();
+		self.activeByItem = Map<i64, PoolSlot>();
+		self.allSlots = Vector<PoolSlot>();
+	}
+
+	@inline @realtime @range(min = 0) public i64 totalMountedCount { get {
+		i64 v = self.mountedCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	@inline @realtime @range(min = 0) public i64 totalRecycledCount { get {
+		i64 v = self.recycledCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	@inline @realtime @range(min = 0) public i64 activeSlotCount { get => self.activeByItem.length; }
+
+	@inline @realtime @range(min = 0) public i64 totalSlotCount { get => self.allSlots.length; }
+
+	@inline @realtime @range(min = 0) public i64 evictionRefusedCount { get {
+		i64 v = self.refusedEvictions;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Total idle slots waiting across all template free lists.
+	@range(min = 0) public i64 freeSlotCount { get {
+		i64 total = 0;
+		for list in self.freeLists.values() {
+			total += list.length;
+		}
+		return total >= 0 ? total : 0;
+	} }
+
+	/// Number of currently active slots carrying at least one focus/pointer/IME pin.
+	@range(min = 0) public i64 pinnedSlotCount { get {
+		i64 n = 0;
+		for slot in self.activeByItem.values() {
+			if (slot.isPinned) {
+				n += 1;
+			}
+		}
+		return n >= 0 ? n : 0;
+	} }
+
+	/// Returns a snapshot of all currently active slots (including off-screen pinned slots).
+	public Vector<PoolSlot> activeSlots() {
+		Vector<PoolSlot> out = Vector<PoolSlot>(self.activeByItem.length);
+		for slot in self.activeByItem.values() {
+			out.push(slot);
+		}
+		return out;
+	}
+
+	/// Registers a reusable multi-node subtree `CellTemplate` under `templateId`.
+	public void registerTemplate(u32 templateId, Function<PoolSlot(ControlHost, u64, i64)> mountSubtree, Function<void(ControlHost, PoolSlot)> resetSubtree) {
+		self.templates[templateId] = CellTemplate(templateId, mountSubtree, resetSubtree);
+		if (!self.freeLists.has(templateId)) {
+			self.freeLists[templateId] = Vector<PoolSlot>();
+		}
+	}
+
+	/// Looks up the active `PoolSlot` bound to `itemKey`, or `null` if not currently mounted.
+	public PoolSlot? slotForItem(i64 itemKey) {
+		return self.activeByItem[itemKey];
+	}
+
+	/// Acquires an existing, recycled, or freshly mounted `PoolSlot` for `(templateId, itemKey)`.
+	/// Recycled slots are unhided in place with zero OS `addSubview`/`removeFromSuperview` churn.
+	public PoolSlot acquire(ControlHost host, u64 containerHandle, u32 templateId, i64 itemKey) {
+		PoolSlot? existing = self.activeByItem[itemKey];
+		if (existing != null) {
+			if (existing.templateId == templateId) {
+				host.withQuiet(() => {
+					if (host.tree.isValid(existing.rootHandle)) {
+						host.tree.setVisible(existing.rootHandle, true);
+					}
+				});
+				return existing;
+			}
+			if (!existing.isPinned) {
+				self.release(host, itemKey);
+			} else {
+				throw StateError(f"ElementPool cannot rebind pinned item {itemKey} from template {existing.templateId} to {templateId}");
+			}
+		}
+		CellTemplate? tpl = self.templates[templateId];
+		if (tpl == null) {
+			throw InvalidArgumentError(f"ElementPool unknown templateId {templateId}");
+		}
+		Vector<PoolSlot>? free = self.freeLists[templateId];
+		PoolSlot? slot = null;
+		if (free != null && !free.isEmpty) {
+			slot = free.pop();
+			if (slot != null) {
+				self.recycledCount += 1;
+			}
+		}
+		if (slot == null) {
+			i64 sIdx = self.nextSlotIdx;
+			self.nextSlotIdx += 1;
+			PoolSlot fresh = tpl.mountSubtree(host, containerHandle, sIdx);
+			self.allSlots.push(fresh);
+			self.mountedCount += 1;
+			slot = fresh;
+		}
+		PoolSlot resolved = slot;
+		resolved.itemKey = itemKey;
+		resolved.active = true;
+		self.activeByItem[itemKey] = resolved;
+		u64 rootH = resolved.rootHandle;
+		host.withQuiet(() => {
+			if (host.tree.isValid(rootH)) {
+				host.tree.setVisible(rootH, true);
+			}
+		});
+		return resolved;
+	}
+
+	private void setPinBit(i64 itemKey, u32 bit, bool on) {
+		PoolSlot? slot = self.activeByItem[itemKey];
+		if (slot == null) {
+			return;
+		}
+		slot.pins = on ? (slot.pins | bit) : (slot.pins & (~bit));
+	}
+
+	/// Pins or unpins `itemKey`'s slot for active keyboard focus (prevents eviction while pinned).
+	public void pinFocus(i64 itemKey, bool pinned) {
+		self.setPinBit(itemKey, ELEMENT_PIN_FOCUS, pinned);
+	}
+
+	/// Pins or unpins `itemKey`'s slot for active pointer capture (prevents eviction while pinned).
+	public void pinPointer(i64 itemKey, bool pinned) {
+		self.setPinBit(itemKey, ELEMENT_PIN_POINTER, pinned);
+	}
+
+	/// Pins or unpins `itemKey`'s slot for active IME composition (prevents eviction while pinned).
+	public void pinIme(i64 itemKey, bool pinned) {
+		self.setPinBit(itemKey, ELEMENT_PIN_IME, pinned);
+	}
+
+	/// Returns whether `itemKey`'s active slot holds any focus, pointer, or IME pin.
+	public bool isPinned(i64 itemKey) {
+		PoolSlot? slot = self.activeByItem[itemKey];
+		return slot != null && slot.isPinned;
+	}
+
+	/// Returns the active pin bitmask for `itemKey` (`0` if unpinned or inactive).
+	public u32 pinMaskOf(i64 itemKey) {
+		PoolSlot? slot = self.activeByItem[itemKey];
+		return slot != null ? slot.pinMask : 0;
+	}
+
+	/// Returns `itemKey`'s slot to the template free list, running `resetSubtree`, clearing callbacks,
+	/// and hiding the root without removing OS subviews. Refuses eviction and returns `false` if pinned!
+	public bool release(ControlHost host, i64 itemKey) {
+		PoolSlot? slot = self.activeByItem[itemKey];
+		if (slot == null) {
+			return false;
+		}
+		if (slot.isPinned) {
+			self.refusedEvictions += 1;
+			return false;
+		}
+		PoolSlot resolved = slot;
+		self.activeByItem.remove(itemKey);
+		resolved.itemKey = -1;
+		resolved.active = false;
+		CellTemplate? tplOpt = self.templates[resolved.templateId];
+		u64 rootH = resolved.rootHandle;
+		Vector<u64> parts = resolved.allHandles();
+		host.withQuiet(() => {
+			if (tplOpt != null) {
+				CellTemplate t = tplOpt;
+				t.resetSubtree(host, resolved);
+			}
+			host.clearNodeHandlers(rootH);
+			if (host.tree.isValid(rootH)) {
+				host.tree.clearSubscriptions(rootH);
+				host.tree.setVisible(rootH, false);
+			}
+			for part in parts {
+				host.clearNodeHandlers(part);
+				if (host.tree.isValid(part)) {
+					host.tree.clearSubscriptions(part);
+				}
+			}
+		});
+		Vector<PoolSlot>? free = self.freeLists[resolved.templateId];
+		if (free == null) {
+			Vector<PoolSlot> created = Vector<PoolSlot>();
+			created.push(resolved);
+			self.freeLists[resolved.templateId] = created;
+		} else {
+			free.push(resolved);
+		}
+		return true;
+	}
+
+	/// Releases every unpinned active slot outside `[firstKey, endKey)`, preserving all pinned slots.
+	public i64 releaseOutsideWindow(ControlHost host, i64 firstKey, i64 endKey) {
+		Vector<i64> keys = self.activeByItem.keys();
+		i64 released = 0;
+		for k in keys {
+			if (k < firstKey || k >= endKey) {
+				if (self.release(host, k)) {
+					released += 1;
+				}
+			}
+		}
+		return released;
+	}
+
+	/// Unpins and destroys every pooled subtree from `host` cleanly.
+	public void destroyAll(ControlHost host) {
+		for slot in self.allSlots {
+			slot.pins = 0;
+			slot.active = false;
+			slot.itemKey = -1;
+			if (host.tree.isValid(slot.rootHandle)) {
+				host.destroySubtree(slot.rootHandle);
+			}
+		}
+		self.activeByItem.clear();
+		for free in self.freeLists.values() {
+			free.clear();
+		}
+		self.allSlots.clear();
+	}
+}

@@ -1,0 +1,172 @@
+//! ListView: 1-column virtualized vertical list built on `Viewport(ScrollY)` + `ElementPool`.
+//! Only the visible window plus overscan margin exists in recycled multi-node row templates.
+
+import Library.UI.ControlCatalog;
+import Library.UI.Geometry;
+import Library.UI.Layout.GridTrack;
+import Library.UI.Layouts.Widget;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.ElementPool;
+import Library.UI.Virtual.Viewport;
+import Library.UI.Virtual.VirtualIndex;
+
+const u32 LIST_ROW_TEMPLATE_ID = 1;
+
+/// Virtualized vertical list displaying arbitrary `T` rows in recycled multi-node `ElementPool` slots.
+public class ListView<T> implements IUiWidget {
+	u64 rootH;
+	ElementPool slotPool;
+	Viewport viewport;
+	string prefix;
+	f64 rowH;
+	Vector<T> items;
+	Function<string(i64, T)> formatTitle;
+	Function<string(i64, T)> formatSubtitle;
+	Function<void(i64, T)>? selectHandler = null;
+	i64 selectedIdx = -1;
+	bool unmounted = false;
+
+	/// Mounts a virtualized `ListView<T>` under `parentHandle` with recycled 3-node row templates.
+	public ListView(ControlHost host, u64? parentHandle, string tagPrefix, f64 rowHeight = 32.0, i64 overscan = 3, Function<string(i64, T)>? titleFormatter = null, Function<string(i64, T)>? subtitleFormatter = null) {
+		if (!Math.isFinite(rowHeight) || rowHeight <= 0.0 || overscan < 0) {
+			throw InvalidArgumentError("ListView rowHeight must be positive and overscan non-negative");
+		}
+		self.prefix = tagPrefix;
+		self.rowH = rowHeight;
+		self.items = Vector<T>();
+		self.formatTitle = titleFormatter || ((i64 idx, T _item) => f"Item {idx}");
+		self.formatSubtitle = subtitleFormatter || ((i64 _idx, T _item) => "");
+
+		u64 vpNode = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
+		self.rootH = vpNode;
+		host.tree.setViewportMode(vpNode, ViewportMode.ScrollY);
+		host.tree.setFlexGrow(vpNode, 1.0);
+		if (parentHandle != null) {
+			host.appendChild(parentHandle, vpNode);
+		}
+
+		ElementPool pool = ElementPool();
+		self.slotPool = pool;
+		string pfx = tagPrefix;
+		f64 rh = rowHeight;
+		pool.registerTemplate(LIST_ROW_TEMPLATE_ID, (ControlHost h, u64 container, i64 slotIdx) => {
+			u64 row = h.createNode(ControlKind.Grid, scopedTag(pfx, f"row_{slotIdx}"));
+			u64 title = h.createNode(ControlKind.Label, scopedTag(pfx, f"row_{slotIdx}_title"));
+			u64 sub = h.createNode(ControlKind.Label, scopedTag(pfx, f"row_{slotIdx}_sub"));
+			h.tree.setPreferredSize(row, 0.0, rh);
+			h.tree.setPadding(row, 10.0, 4.0, 10.0, 4.0);
+			Vector<GridTrack> cols = Vector<GridTrack>(2);
+			cols.push(GridTrack.fr(1.0));
+			cols.push(GridTrack.auto());
+			Vector<GridTrack> rows = Vector<GridTrack>(1);
+			rows.push(GridTrack.fr(1.0));
+			h.tree.setGridTrackColumns(row, cols, 8.0);
+			h.tree.setGridTrackRows(row, rows, 0.0);
+			h.tree.setGridPlacement(title, 0, 0, 1, 1);
+			h.tree.setGridPlacement(sub, 1, 0, 1, 1);
+			h.tree.setFontSize(sub, f64(typeScaleSize(TypeScale.Caption)));
+			h.appendChild(row, title);
+			h.appendChild(row, sub);
+			h.appendChild(container, row);
+			Vector<u64> parts = Vector<u64>(2);
+			parts.push(title);
+			parts.push(sub);
+			return PoolSlot(LIST_ROW_TEMPLATE_ID, slotIdx, row, parts);
+		}, (ControlHost h, PoolSlot slot) => {
+			u64 t = slot.partHandle(0);
+			if (h.tree.isValid(t)) {
+				h.tree.setText(t, "");
+			}
+			u64 s = slot.partHandle(1);
+			if (h.tree.isValid(s)) {
+				h.tree.setText(s, "");
+			}
+			if (h.tree.isValid(slot.rootHandle)) {
+				h.tree.setSelectedIndex(slot.rootHandle, 0);
+			}
+		});
+		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, rowHeight), pool, LIST_ROW_TEMPLATE_ID, 320.0, 400.0, overscan, host.backingScale, 1, 0.0);
+	}
+
+	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @noThrow public string tagPrefix { get => self.prefix; }
+	@inline @realtime public Viewport view { get => self.viewport; }
+	@inline @realtime public ElementPool pool { get => self.slotPool; }
+	@inline @realtime @range(min = 0) public i64 itemCount { get => self.items.length; }
+	@inline @realtime public i64 selectedIndex { get => self.selectedIdx; }
+	@inline @realtime @range(min = 0) public i64 activeRowSlotCount { get {
+		i64 v = self.slotPool.activeSlotCount;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 totalRowSlotCount { get {
+		i64 v = self.slotPool.totalSlotCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Replaces the item dataset and refreshes the visible recycled row window.
+	public void setItems(ControlHost host, Vector<T> nextItems, f64 viewportW = 320.0, f64 viewportH = 400.0) {
+		self.items = nextItems.clone();
+		self.viewport.setIndex(VirtualIndex.uniform(self.items.length, self.rowH));
+		self.syncVisible(host, viewportW, viewportH);
+	}
+
+	/// Registers a row selection handler.
+	public void onSelect(Function<void(i64, T)> handler) {
+		self.selectHandler = handler;
+	}
+
+	/// Selects row `index` programmatically and invokes the selection handler if valid.
+	public bool selectIndex(ControlHost host, i64 index) {
+		if (index < 0 || index >= self.items.length) {
+			return false;
+		}
+		self.selectedIdx = index;
+		Function<void(i64, T)>? cb = self.selectHandler;
+		if (cb != null) {
+			cb(index, self.items[index]);
+		}
+		return true;
+	}
+
+	/// Scrolls the list to `scrollY` and updates recycled visible row slots.
+	public i64 scrollTo(ControlHost host, f64 scrollY, f64 viewportW, f64 viewportH) {
+		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
+		self.viewport.scrollTo(0.0, Math.max(0.0, scrollY));
+		return self.syncVisible(host, viewportW, viewportH);
+	}
+
+	/// Synchronizes the visible window of recycled multi-node row slots in viewport-relative coordinates.
+	public i64 syncVisible(ControlHost host, f64 viewportW, f64 viewportH) {
+		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
+		Vector<T> data = self.items;
+		Function<string(i64, T)> fmtTitle = self.formatTitle;
+		Function<string(i64, T)> fmtSub = self.formatSubtitle;
+		i64 sel = self.selectedIdx;
+		return self.viewport.syncVisible(host, self.rootH, data.length, (ControlHost h, PoolSlot slot, i64 itemKey, Rect _relRect) => {
+			if (itemKey < 0 || itemKey >= data.length) {
+				return;
+			}
+			T entry = data[itemKey];
+			u64 t = slot.partHandle(0);
+			if (h.tree.isValid(t)) {
+				h.tree.setText(t, fmtTitle(itemKey, entry));
+			}
+			u64 s = slot.partHandle(1);
+			if (h.tree.isValid(s)) {
+				h.tree.setText(s, fmtSub(itemKey, entry));
+			}
+			h.tree.setSelectedIndex(slot.rootHandle, itemKey == sel ? 1 : 0);
+		});
+	}
+
+	public void unmount(ControlHost host) {
+		if (self.unmounted) {
+			return;
+		}
+		self.unmounted = true;
+		if (host.tree.isValid(self.rootH)) {
+			host.destroySubtree(self.rootH);
+		}
+	}
+}

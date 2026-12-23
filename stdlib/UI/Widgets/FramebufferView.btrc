@@ -1,0 +1,156 @@
+//! FramebufferView: aspect-fit / integer-scale framebuffer viewport built on `Viewport(Fixed)`
+//! + `Canvas` + Z-layered caller-supplied overlay `Label`.
+
+import Library.UI.ControlCatalog;
+import Library.UI.Geometry;
+import Library.UI.Layout.GridTrack;
+import Library.UI.Layouts.Widget;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.NodeStorage;
+
+/// Scaling policy for presenting a fixed-resolution pixel framebuffer inside a resizable viewport.
+public enum FrameScaleMode : u8 { AspectFit = 0, IntegerScale = 1, Fill = 2 }
+
+/// Domain-neutral framebuffer presenter with integer-pixel scaling and optional Z-layered HUD label.
+public class FramebufferView implements IUiWidget {
+	u64 rootH;
+	u64 canvasH;
+	u64 overlaySurfH;
+	u64 overlayLblH;
+	string prefix;
+	i64 srcW;
+	i64 srcH;
+	FrameScaleMode scaleMode;
+	bool unmounted = false;
+
+	/// Mounts a `FramebufferView` presenting a `(sourceWidth x sourceHeight)` buffer under `parentHandle`.
+	public FramebufferView(ControlHost host, u64? parentHandle, string tagPrefix, i64 sourceWidth, i64 sourceHeight, FrameScaleMode mode = FrameScaleMode.AspectFit) {
+		if (sourceWidth < 1 || sourceHeight < 1) {
+			throw InvalidArgumentError("FramebufferView source dimensions must be positive");
+		}
+		self.prefix = tagPrefix;
+		self.srcW = sourceWidth;
+		self.srcH = sourceHeight;
+		self.scaleMode = mode;
+
+		u64 vp = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
+		u64 stage = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "stage"));
+		u64 canv = host.createNode(ControlKind.Canvas, scopedTag(tagPrefix, "canvas"));
+		u64 ovSurf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "overlay"));
+		u64 ovLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "overlay_text"));
+		self.rootH = vp;
+		self.canvasH = canv;
+		self.overlaySurfH = ovSurf;
+		self.overlayLblH = ovLbl;
+
+		host.tree.setViewportMode(vp, ViewportMode.Fixed);
+		host.tree.setFlexGrow(vp, 1.0);
+
+		Vector<GridTrack> single = Vector<GridTrack>(1);
+		single.push(GridTrack.fr(1.0));
+		host.tree.setGridTrackColumns(stage, single, 0.0);
+		host.tree.setGridTrackRows(stage, single, 0.0);
+		host.tree.setAlign(stage, LayoutAlign.Stretch);
+		host.tree.setFlexGrow(stage, 1.0);
+
+		host.tree.setGridPlacement(canv, 0, 0, 1, 1);
+		host.tree.setAlignSelf(canv, LayoutAlign.Stretch);
+		host.tree.setZIndex(canv, 0);
+		host.tree.setFlexGrow(canv, 1.0);
+
+		host.tree.setGridPlacement(ovSurf, 0, 0, 1, 1);
+		host.tree.setAlignSelf(ovSurf, LayoutAlign.Start);
+		host.tree.setZIndex(ovSurf, 10);
+		host.tree.setMaterial(ovSurf, MaterialKind.Hud);
+		host.tree.setPadding(ovSurf, 8.0, 4.0, 8.0, 4.0);
+		host.tree.setCornerRadius(ovSurf, f64(radiusPx(RadiusToken.Sm)));
+		host.tree.setVisible(ovSurf, false);
+		host.tree.setFontSize(ovLbl, f64(typeScaleSize(TypeScale.Caption)));
+
+		host.appendChild(vp, stage);
+		host.appendChild(stage, canv);
+		host.appendChild(stage, ovSurf);
+		host.appendChild(ovSurf, ovLbl);
+		if (parentHandle != null) {
+			host.appendChild(parentHandle, vp);
+		}
+	}
+
+	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @noThrow public string tagPrefix { get => self.prefix; }
+	@inline @realtime public u64 canvasHandle { get => self.canvasH; }
+	@inline @realtime public u64 overlayLabelHandle { get => self.overlayLblH; }
+	@inline @realtime @range(min = 1) public i64 sourceWidth { get {
+		i64 v = self.srcW;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i64 sourceHeight { get {
+		i64 v = self.srcH;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime public FrameScaleMode scalingMode { get => self.scaleMode; }
+
+	/// Updates the source framebuffer resolution in place.
+	public void setSourceResolution(i64 width, i64 height) {
+		if (width < 1 || height < 1) {
+			throw InvalidArgumentError("FramebufferView source dimensions must be positive");
+		}
+		self.srcW = width;
+		self.srcH = height;
+	}
+
+	/// Changes scaling policy (`AspectFit`, `IntegerScale`, `Fill`).
+	public void setScalingMode(FrameScaleMode mode) {
+		self.scaleMode = mode;
+	}
+
+	/// Updates caller-supplied overlay HUD text (hides overlay cleanly when `text` is empty).
+	public void setOverlayText(ControlHost host, string text) {
+		host.tree.setText(self.overlayLblH, text);
+		host.tree.setVisible(self.overlaySurfH, !text.isEmpty);
+	}
+
+	/// Computes the `backingScale`-snapped destination `Rect` inside `(viewportW, viewportH)`.
+	public Rect computeTargetRect(f64 viewportW, f64 viewportH, f64 backingScale = 1.0) {
+		if (!Math.isFinite(viewportW) || viewportW <= 0.0 || !Math.isFinite(viewportH) || viewportH <= 0.0) {
+			return Rect(0.0, 0.0, 0.0, 0.0);
+		}
+		f64 sw = f64(self.srcW);
+		f64 sh = f64(self.srcH);
+		f64 scale = Math.isFinite(backingScale) && backingScale > 0.0 ? backingScale : 1.0;
+		f64 dstW = viewportW;
+		f64 dstH = viewportH;
+		if (self.scaleMode == FrameScaleMode.AspectFit) {
+			f64 k = Math.min(viewportW / sw, viewportH / sh);
+			dstW = sw * k;
+			dstH = sh * k;
+		} else if (self.scaleMode == FrameScaleMode.IntegerScale) {
+			f64 physW = viewportW * scale;
+			f64 physH = viewportH * scale;
+			f64 mult = Math.floor(Math.min(physW / sw, physH / sh));
+			if (mult < 1.0) {
+				f64 k = Math.min(viewportW / sw, viewportH / sh);
+				dstW = sw * k;
+				dstH = sh * k;
+			} else {
+				dstW = (sw * mult) / scale;
+				dstH = (sh * mult) / scale;
+			}
+		}
+		f64 x = snapToBackingScale(Math.max(0.0, (viewportW - dstW) * 0.5), scale);
+		f64 y = snapToBackingScale(Math.max(0.0, (viewportH - dstH) * 0.5), scale);
+		return Rect(x, y, snapToBackingScale(dstW, scale), snapToBackingScale(dstH, scale));
+	}
+
+	public void unmount(ControlHost host) {
+		if (self.unmounted) {
+			return;
+		}
+		self.unmounted = true;
+		if (host.tree.isValid(self.rootH)) {
+			host.destroySubtree(self.rootH);
+		}
+	}
+}

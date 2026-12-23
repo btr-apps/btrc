@@ -1,0 +1,292 @@
+//! Knob & LabeledSlider: precision parameter controls with linear/logarithmic/skew tapers,
+//! Option/Alt fine scaling, double-click default reset, and real multi-node primitive mounts.
+
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.GridTrack;
+import Library.UI.Layouts.Widget;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+
+const f64 KNOB_FINE_DRAG_SCALE = 0.1;
+
+/// Taper curve mapping normalized `[0, 1]` gesture position to parameter domain `[minValue, maxValue]`.
+public enum ValueTaper : u8 { Linear = 0, Logarithmic = 1, Skew = 2 }
+
+/// Maps normalized `t in [0, 1]` to `[minVal, maxVal]` using `taper` (`@realtime`).
+@inline @realtime public f64 taperToValue(f64 norm, f64 minVal, f64 maxVal, ValueTaper taper, f64 skewFactor = 1.0) {
+	f64 t = Math.isFinite(norm) ? Math.clamp(norm, 0.0, 1.0) : 0.0;
+	if (!Math.isFinite(minVal) || !Math.isFinite(maxVal) || maxVal <= minVal) {
+		return minVal;
+	}
+	if (taper == ValueTaper.Logarithmic && minVal > 0.0) {
+		f64 ratio = maxVal / minVal;
+		return minVal * Math.pow(ratio, t);
+	}
+	if (taper == ValueTaper.Skew && Math.isFinite(skewFactor) && skewFactor > 0.0) {
+		return minVal + (maxVal - minVal) * Math.pow(t, skewFactor);
+	}
+	return minVal + (maxVal - minVal) * t;
+}
+
+/// Maps domain value `val in [minVal, maxVal]` to normalized `[0, 1]` using `taper` (`@realtime`).
+@inline @realtime public f64 valueToTaper(f64 val, f64 minVal, f64 maxVal, ValueTaper taper, f64 skewFactor = 1.0) {
+	if (!Math.isFinite(val) || !Math.isFinite(minVal) || !Math.isFinite(maxVal) || maxVal <= minVal) {
+		return 0.0;
+	}
+	f64 clamped = Math.clamp(val, minVal, maxVal);
+	if (taper == ValueTaper.Logarithmic && minVal > 0.0) {
+		return Math.clamp(Math.log(clamped / minVal) / Math.log(maxVal / minVal), 0.0, 1.0);
+	}
+	f64 lin = (clamped - minVal) / (maxVal - minVal);
+	if (taper == ValueTaper.Skew && Math.isFinite(skewFactor) && skewFactor > 0.0) {
+		return Math.clamp(Math.pow(lin, 1.0 / skewFactor), 0.0, 1.0);
+	}
+	return Math.clamp(lin, 0.0, 1.0);
+}
+
+/// Precision continuous rotary dial mounted on real primitives (`Grid` + title `Label` + `Slider` dial + value `Label`).
+public class Knob implements IUiWidget {
+	u64 rootH;
+	u64 dialH;
+	u64 readoutH;
+	string prefix;
+	f64 minV;
+	f64 maxV;
+	f64 defaultV;
+	f64 currentV;
+	ValueTaper taperKind;
+	f64 skew;
+	string unitSuffix;
+	Function<void(f64, bool)>? changeHandler = null;
+	bool unmounted = false;
+
+	/// Mounts a `Knob` with linear/logarithmic/skew taper, Option/Alt fine drag, and double-click reset.
+	public Knob(ControlHost host, u64? parentHandle, string tagPrefix, string label, f64 minValue = 0.0, f64 maxValue = 1.0, f64 defaultValue = 0.5, ValueTaper taper = ValueTaper.Linear, f64 skewFactor = 1.0, string unit = "") {
+		if (!Math.isFinite(minValue) || !Math.isFinite(maxValue) || maxValue <= minValue) {
+			throw InvalidArgumentError("Knob minValue < maxValue must be finite");
+		}
+		f64 defV = Math.clamp(defaultValue, minValue, maxValue);
+		self.prefix = tagPrefix;
+		self.minV = minValue;
+		self.maxV = maxValue;
+		self.defaultV = defV;
+		self.currentV = defV;
+		self.taperKind = taper;
+		f64 sk = Math.isFinite(skewFactor) && skewFactor > 0.0 ? skewFactor : 1.0;
+		self.skew = sk;
+		self.unitSuffix = unit;
+
+		u64 root = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
+		u64 title = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "title"));
+		u64 dial = host.createNode(ControlKind.Slider, scopedTag(tagPrefix, "dial"));
+		u64 valLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "value"));
+		self.rootH = root;
+		self.dialH = dial;
+		self.readoutH = valLbl;
+
+		host.tree.setPreferredSize(root, 72.0, 76.0);
+		Vector<GridTrack> cols = Vector<GridTrack>(1);
+		cols.push(GridTrack.fr(1.0));
+		Vector<GridTrack> rows = Vector<GridTrack>(3);
+		rows.push(GridTrack.fixed(18.0));
+		rows.push(GridTrack.fr(1.0));
+		rows.push(GridTrack.fixed(18.0));
+		host.tree.setGridTrackColumns(root, cols, 0.0);
+		host.tree.setGridTrackRows(root, rows, 2.0);
+
+		host.tree.setText(title, label);
+		host.tree.setFontSize(title, f64(typeScaleSize(TypeScale.Caption)));
+		host.tree.setGridPlacement(title, 0, 0, 1, 1);
+
+		host.tree.setRange(dial, 0.0, 1.0);
+		host.tree.setValue(dial, valueToTaper(defV, minValue, maxValue, taper, sk));
+		host.tree.setGridPlacement(dial, 0, 1, 1, 1);
+
+		host.tree.setFontSize(valLbl, f64(typeScaleSize(TypeScale.Caption)));
+		host.tree.setGridPlacement(valLbl, 0, 2, 1, 1);
+		self.updateReadout(host);
+
+		host.appendChild(root, title);
+		host.appendChild(root, dial);
+		host.appendChild(root, valLbl);
+
+		host.onSliderChanged(dial, (u64 _h, f64 norm, bool commit) => {
+			f64 mapped = taperToValue(norm, self.minV, self.maxV, self.taperKind, self.skew);
+			self.currentV = mapped;
+			self.updateReadout(host);
+			Function<void(f64, bool)>? cb = self.changeHandler;
+			if (cb != null) {
+				cb(mapped, commit);
+			}
+		});
+
+		if (parentHandle != null) {
+			host.appendChild(parentHandle, root);
+		}
+	}
+
+	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @noThrow public string tagPrefix { get => self.prefix; }
+	@inline @realtime public u64 dialHandle { get => self.dialH; }
+	@inline @realtime public u64 readoutHandle { get => self.readoutH; }
+	@inline @realtime public f64 value { get => self.currentV; }
+	@inline @realtime public f64 defaultValue { get => self.defaultV; }
+	@inline @realtime public f64 normalizedValue { get => valueToTaper(self.currentV, self.minV, self.maxV, self.taperKind, self.skew); }
+
+	private void updateReadout(ControlHost host) {
+		f64 rounded = Math.round(self.currentV * 100.0) / 100.0;
+		string txt = self.unitSuffix.isEmpty ? f"{rounded}" : f"{rounded} {self.unitSuffix}";
+		host.tree.setText(self.readoutH, txt);
+	}
+
+	/// Registers a value change callback `(domainValue, isCommit)`.
+	public void onChange(Function<void(f64, bool)> handler) {
+		self.changeHandler = handler;
+	}
+
+	/// Sets domain value programmatically without emitting user input loops.
+	public void setValue(ControlHost host, f64 nextVal) {
+		if (!Math.isFinite(nextVal)) {
+			return;
+		}
+		self.currentV = Math.clamp(nextVal, self.minV, self.maxV);
+		f64 norm = valueToTaper(self.currentV, self.minV, self.maxV, self.taperKind, self.skew);
+		host.withQuiet(() => {
+			host.tree.setValue(self.dialH, norm);
+			self.updateReadout(host);
+		});
+	}
+
+	/// Applies vertical drag delta `deltaY` with Option/Alt `0.1x` fine scaling (`commit` finalizes gesture).
+	public f64 applyDragDelta(ControlHost host, f64 deltaY, bool optionFine, bool commit, f64 pixelsPerFullSweep = 180.0) {
+		if (!Math.isFinite(deltaY) || pixelsPerFullSweep <= 0.0) {
+			return self.currentV;
+		}
+		f64 scale = optionFine ? KNOB_FINE_DRAG_SCALE : 1.0;
+		f64 curNorm = valueToTaper(self.currentV, self.minV, self.maxV, self.taperKind, self.skew);
+		f64 nextNorm = Math.clamp(curNorm - (deltaY / pixelsPerFullSweep) * scale, 0.0, 1.0);
+		host.dispatchSlider(self.dialH, nextNorm, commit);
+		return self.currentV;
+	}
+
+	/// Double-click reset returning the knob to `defaultValue` as a committed change.
+	public void resetToDefault(ControlHost host) {
+		f64 defNorm = valueToTaper(self.defaultV, self.minV, self.maxV, self.taperKind, self.skew);
+		host.dispatchSlider(self.dialH, defNorm, true);
+	}
+
+	public void unmount(ControlHost host) {
+		if (self.unmounted) {
+			return;
+		}
+		self.unmounted = true;
+		if (host.tree.isValid(self.rootH)) {
+			host.destroySubtree(self.rootH);
+		}
+	}
+}
+
+/// Composed horizontal parameter slider: `Grid` + title `Label` + `Slider` + formatted value `Label`.
+public class LabeledSlider implements IUiWidget {
+	u64 rootH;
+	u64 sliderH;
+	u64 valueH;
+	string prefix;
+	string unitSuffix;
+	f64 defaultV;
+	Function<void(f64, bool)>? changeHandler = null;
+	bool unmounted = false;
+
+	/// Mounts a `LabeledSlider` (`Grid` + `Label` + `Slider` + value `Label`) under `parentHandle`.
+	public LabeledSlider(ControlHost host, u64? parentHandle, string tagPrefix, string label, f64 minValue = 0.0, f64 maxValue = 100.0, f64 initialValue = 50.0, string unit = "") {
+		if (!Math.isFinite(minValue) || !Math.isFinite(maxValue) || maxValue <= minValue) {
+			throw InvalidArgumentError("LabeledSlider minValue < maxValue must be finite");
+		}
+		self.prefix = tagPrefix;
+		self.unitSuffix = unit;
+		self.defaultV = Math.clamp(initialValue, minValue, maxValue);
+
+		u64 root = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
+		u64 lbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "label"));
+		u64 sld = host.createNode(ControlKind.Slider, scopedTag(tagPrefix, "slider"));
+		u64 val = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "value"));
+		self.rootH = root;
+		self.sliderH = sld;
+		self.valueH = val;
+
+		host.tree.setPreferredSize(root, 0.0, 28.0);
+		Vector<GridTrack> cols = Vector<GridTrack>(3);
+		cols.push(GridTrack.fixed(96.0));
+		cols.push(GridTrack.fr(1.0));
+		cols.push(GridTrack.fixed(56.0));
+		Vector<GridTrack> rows = Vector<GridTrack>(1);
+		rows.push(GridTrack.fr(1.0));
+		host.tree.setGridTrackColumns(root, cols, 8.0);
+		host.tree.setGridTrackRows(root, rows, 0.0);
+
+		host.tree.setText(lbl, label);
+		host.tree.setGridPlacement(lbl, 0, 0, 1, 1);
+
+		host.tree.setRange(sld, minValue, maxValue);
+		host.tree.setValue(sld, self.defaultV);
+		host.tree.setGridPlacement(sld, 1, 0, 1, 1);
+
+		host.tree.setFontSize(val, f64(typeScaleSize(TypeScale.Caption)));
+		host.tree.setGridPlacement(val, 2, 0, 1, 1);
+		self.refreshValueText(host, self.defaultV);
+
+		host.appendChild(root, lbl);
+		host.appendChild(root, sld);
+		host.appendChild(root, val);
+
+		host.onSliderChanged(sld, (u64 _h, f64 nextV, bool commit) => {
+			self.refreshValueText(host, nextV);
+			Function<void(f64, bool)>? cb = self.changeHandler;
+			if (cb != null) {
+				cb(nextV, commit);
+			}
+		});
+
+		if (parentHandle != null) {
+			host.appendChild(parentHandle, root);
+		}
+	}
+
+	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @noThrow public string tagPrefix { get => self.prefix; }
+	@inline @realtime public u64 sliderHandle { get => self.sliderH; }
+	@inline @realtime public u64 valueLabelHandle { get => self.valueH; }
+
+	private void refreshValueText(ControlHost host, f64 v) {
+		f64 rounded = Math.round(v * 100.0) / 100.0;
+		host.tree.setText(self.valueH, self.unitSuffix.isEmpty ? f"{rounded}" : f"{rounded}{self.unitSuffix}");
+	}
+
+	/// Registers a slider value change handler `(value, isCommit)`.
+	public void onChange(Function<void(f64, bool)> handler) {
+		self.changeHandler = handler;
+	}
+
+	/// Updates the slider and readout label programmatically under `withQuiet`.
+	public void setValue(ControlHost host, f64 v) {
+		host.withQuiet(() => {
+			host.tree.setValue(self.sliderH, v);
+			self.refreshValueText(host, host.tree.valueOf(self.sliderH));
+		});
+	}
+
+	/// Resets the slider to its initial default value.
+	public void resetToDefault(ControlHost host) {
+		host.dispatchSlider(self.sliderH, self.defaultV, true);
+	}
+
+	public void unmount(ControlHost host) {
+		if (self.unmounted) {
+			return;
+		}
+		self.unmounted = true;
+		if (host.tree.isValid(self.rootH)) {
+			host.destroySubtree(self.rootH);
+		}
+	}
+}

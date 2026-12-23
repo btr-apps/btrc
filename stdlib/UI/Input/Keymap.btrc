@@ -1,0 +1,235 @@
+//! Keymap: platform-neutral `KeyChord` (`Primary+` -> `Cmd+` on Apple, `Ctrl+` elsewhere)
+//! and keyboard shortcut routing directly over `Library.Core.Commands.CommandDispatcher`.
+
+import Library.Core.Commands.Commands;
+import Library.Core.Data.JSON;
+
+/// Immutable parsed keyboard shortcut chord supporting cross-platform `Primary+` resolution.
+public class KeyChord {
+	private bool modPrimary;
+	private bool modCtrl;
+	private bool modAlt;
+	private bool modShift;
+	private bool modMeta;
+	private string keyName;
+
+	public KeyChord(bool primary, bool ctrl, bool alt, bool shift, bool meta, string key) {
+		self.modPrimary = primary;
+		self.modCtrl = ctrl;
+		self.modAlt = alt;
+		self.modShift = shift;
+		self.modMeta = meta;
+		self.keyName = key;
+	}
+
+	@inline @realtime public bool primary { get => self.modPrimary; }
+	@inline @realtime public bool ctrl { get => self.modCtrl; }
+	@inline @realtime public bool alt { get => self.modAlt; }
+	@inline @realtime public bool shift { get => self.modShift; }
+	@inline @realtime public bool meta { get => self.modMeta; }
+	@inline @realtime public string key { get => self.keyName; }
+
+	/// Parses a chord string such as `"Primary+Shift+Z"`, `"Cmd+K"`, `"Ctrl+0"`, or `"Escape"`.
+	public static KeyChord? parse(string raw) {
+		string trimmed = raw.trim();
+		if (trimmed.isEmpty) {
+			return null;
+		}
+		Vector<string> parts = trimmed.split("+");
+		bool primary = false;
+		bool ctrl = false;
+		bool alt = false;
+		bool shift = false;
+		bool meta = false;
+		string key = "";
+		for (i64 i = 0; i < parts.length; i += 1) {
+			string tok = parts[i].trim();
+			string low = tok.toLowerAscii();
+			if (i < parts.length - 1) {
+				if (low == "primary") {
+					primary = true;
+				} else if (low == "ctrl" || low == "control") {
+					ctrl = true;
+				} else if (low == "alt" || low == "option" || low == "opt") {
+					alt = true;
+				} else if (low == "shift") {
+					shift = true;
+				} else if (low == "cmd" || low == "command" || low == "meta" || low == "super") {
+					meta = true;
+				} else {
+					return null;
+				}
+			} else if (tok.isEmpty) {
+				return null;
+			} else {
+				key = low;
+			}
+		}
+		if (key.isEmpty) {
+			return null;
+		}
+		return KeyChord(primary, ctrl, alt, shift, meta, key);
+	}
+
+	/// Formats this chord resolved for `isApple` (`Primary+` -> `Cmd+` on Apple, `Ctrl+` elsewhere).
+	public string format(bool isApple) {
+		bool effCtrl = self.modCtrl || (self.modPrimary && !isApple);
+		bool effMeta = self.modMeta || (self.modPrimary && isApple);
+		StringBuilder sb = StringBuilder();
+		if (effCtrl) {
+			sb.append("Ctrl+");
+		}
+		if (self.modAlt) {
+			sb.append("Alt+");
+		}
+		if (self.modShift) {
+			sb.append("Shift+");
+		}
+		if (effMeta) {
+			sb.append(isApple ? "Cmd+" : "Meta+");
+		}
+		sb.append(self.keyName.toUpperAscii());
+		return sb.toString();
+	}
+
+	/// Whether this chord matches `other` after resolving `Primary+` for `isApple`.
+	@noThrow public bool matches(KeyChord other, bool isApple) {
+		bool aCtrl = self.modCtrl || (self.modPrimary && !isApple);
+		bool aMeta = self.modMeta || (self.modPrimary && isApple);
+		bool bCtrl = other.modCtrl || (other.modPrimary && !isApple);
+		bool bMeta = other.modMeta || (other.modPrimary && isApple);
+		return aCtrl == bCtrl && aMeta == bMeta && self.modAlt == other.modAlt && self.modShift == other.modShift && self.keyName == other.keyName;
+	}
+}
+
+class KeyBinding {
+	KeyChord chord;
+	string commandName;
+
+	KeyBinding(KeyChord chord, string commandName) {
+		self.chord = chord;
+		self.commandName = commandName;
+	}
+}
+
+/// Action kind returned when resolving a keyboard chord against `Keymap`.
+public enum KeyDispatchOutcome : u8 { Unhandled = 0, Command = 1, Undo = 2, Redo = 3, FocusNext = 4, FocusPrev = 5, Cancel = 6 }
+
+/// Keyboard shortcut registry dispatching chords to `Library.Core.Commands.CommandDispatcher` and focus traversal.
+public class Keymap {
+	Vector<KeyBinding> bindings;
+	KeyChord undoChord;
+	KeyChord redoChord;
+	KeyChord tabChord;
+	KeyChord shiftTabChord;
+	KeyChord escChord;
+
+	/// Creates a `Keymap` with standard `Primary+Z`, `Primary+Shift+Z`, `Tab`, `Shift+Tab`, and `Escape` bindings.
+	public Keymap() {
+		self.bindings = Vector<KeyBinding>();
+		self.undoChord = KeyChord(true, false, false, false, false, "z");
+		self.redoChord = KeyChord(true, false, false, true, false, "z");
+		self.tabChord = KeyChord(false, false, false, false, false, "tab");
+		self.shiftTabChord = KeyChord(false, false, false, true, false, "tab");
+		self.escChord = KeyChord(false, false, false, false, false, "escape");
+	}
+
+	/// Number of custom command bindings currently registered.
+	@inline @realtime @range(min = 0) public i64 bindingCount { get => self.bindings.length; }
+
+	/// Binds `chordText` (e.g. `"Primary+K"`) to command identifier `commandName`, replacing any matching chord.
+	public void bind(string chordText, string commandName) {
+		KeyChord? parsed = KeyChord.parse(chordText);
+		if (parsed == null || commandName.isEmpty) {
+			throw InvalidArgumentError("Keymap.bind requires valid chord and non-empty commandName");
+		}
+		for (i64 i = 0; i < self.bindings.length; i += 1) {
+			if (self.bindings[i].chord.matches(parsed, true) && self.bindings[i].chord.matches(parsed, false)) {
+				self.bindings[i] = KeyBinding(parsed, commandName);
+				return;
+			}
+		}
+		self.bindings.push(KeyBinding(parsed, commandName));
+	}
+
+	/// Removes any binding matching `chordText`.
+	public bool unbind(string chordText, bool isApple = false) {
+		KeyChord? parsed = KeyChord.parse(chordText);
+		if (parsed == null) {
+			return false;
+		}
+		for (i64 i = 0; i < self.bindings.length; i += 1) {
+			if (self.bindings[i].chord.matches(parsed, isApple)) {
+				self.bindings.removeAt(i);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/// Indexes every command registered in `dispatcher` that declares a non-empty `shortcut`.
+	public i64 bindFromDispatcher(CommandDispatcher dispatcher) {
+		i64 bound = 0;
+		Vector<JSONValue>? tools = JSON.asArray(dispatcher.toolsListValue());
+		if (tools == null) {
+			return 0;
+		}
+		for entry in tools {
+			Map<string, JSONValue>? obj = JSON.asObject(entry);
+			if (obj == null) {
+				continue;
+			}
+			string name = JSON.asString(obj["name"] || JSONValue.Null) || "";
+			string sc = JSON.asString(obj["shortcut"] || JSONValue.Null) || "";
+			if (!name.isEmpty && !sc.isEmpty && KeyChord.parse(sc) != null) {
+				self.bind(sc, name);
+				bound += 1;
+			}
+		}
+		return bound;
+	}
+
+	/// Looks up the command identifier bound to `rawChord`, or `null` if none matches.
+	public string? lookupCommand(string rawChord, bool isApple) {
+		KeyChord? incoming = KeyChord.parse(rawChord);
+		if (incoming == null) {
+			return null;
+		}
+		for b in self.bindings {
+			if (b.chord.matches(incoming, isApple)) {
+				return b.commandName;
+			}
+		}
+		return null;
+	}
+
+	/// Resolves and dispatches `rawChord` against `dispatcher`, returning the `KeyDispatchOutcome`.
+	public KeyDispatchOutcome dispatch(string rawChord, CommandDispatcher dispatcher, bool isApple, i64 timestampNanos = 0) {
+		KeyChord? incoming = KeyChord.parse(rawChord);
+		if (incoming == null) {
+			return KeyDispatchOutcome.Unhandled;
+		}
+		if (incoming.matches(self.escChord, isApple)) {
+			return KeyDispatchOutcome.Cancel;
+		}
+		if (incoming.matches(self.tabChord, isApple)) {
+			return KeyDispatchOutcome.FocusNext;
+		}
+		if (incoming.matches(self.shiftTabChord, isApple)) {
+			return KeyDispatchOutcome.FocusPrev;
+		}
+		for b in self.bindings {
+			if (b.chord.matches(incoming, isApple) && dispatcher.has(b.commandName)) {
+				dispatcher.execute(b.commandName, JSONValue.Object(Map<string, JSONValue>()), null, null, timestampNanos);
+				return KeyDispatchOutcome.Command;
+			}
+		}
+		if (incoming.matches(self.redoChord, isApple)) {
+			return dispatcher.redo(timestampNanos) ? KeyDispatchOutcome.Redo : KeyDispatchOutcome.Unhandled;
+		}
+		if (incoming.matches(self.undoChord, isApple)) {
+			return dispatcher.undo(timestampNanos) ? KeyDispatchOutcome.Undo : KeyDispatchOutcome.Unhandled;
+		}
+		return KeyDispatchOutcome.Unhandled;
+	}
+}

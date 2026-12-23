@@ -1,13 +1,17 @@
-//! ViewTree: dense SoA retained UI tree over `HandleTable` with `u64` dirty-property bitmasks.
-//!
-//! All steady-state property updates and `reconcile()` flushes perform zero heap allocations,
-//! visiting only `O(dirty_nodes)` entries while enforcing parent/child tree integrity and cycle rejection.
+//! ViewTree: dense SoA retained UI tree over `HandleTable` with `u64` dirty-property bitmasks,
+//! unified Z-layered `Grid` track & placement properties, `Viewport` camera metadata, and
+//! automatic per-node `Reactive.Subscription` cleanup on unmount.
 
 import Library.Core.Collections.HandleTable;
+import Library.Core.Reactive.Reactive;
 import Library.UI.ControlCatalog;
+import Library.UI.Geometry;
 import Library.UI.IconCatalog;
+import Library.UI.Layout.GridTrack;
 import Library.UI.MaterialCatalog;
 import Library.UI.Tree.NodeStorage;
+
+const i64 MAX_GRID_COLUMNS = 128;
 
 /// Receiver notified once per dirty node during `ViewTree.reconcile()`.
 public interface IUiReconcileSink {
@@ -40,10 +44,11 @@ public class ViewTree {
 	i64 dirtyCount = 0;
 	bool reconciling = false;
 	Map<string, u64> tagIndex;
+	NodeSubTable nodeSubs;
 
 	/// Creates a retained `ViewTree` with `initialCapacity` preallocated node slots.
 	public ViewTree(i64 initialCapacity = 128) {
-		if (initialCapacity < 1 || initialCapacity > 1048576) {
+		if (initialCapacity < 1 || initialCapacity > MAX_NODE_STORAGE_CAP) {
 			throw InvalidArgumentError("ViewTree initialCapacity out of range");
 		}
 		i64 c = i64(Math.nextPow2(u64(initialCapacity)));
@@ -51,21 +56,19 @@ public class ViewTree {
 		self.store = NodeStorage(c);
 		self.freeSlots = MemoryRange.allocate<i64>(c);
 		self.tagIndex = Map<string, u64>(c);
+		self.nodeSubs = NodeSubTable();
 	}
 
-	/// Number of live nodes currently in this tree.
 	@inline @realtime @range(min = 0) public i64 nodeCount { get {
 		i64 v = self.liveNodes;
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Current preallocated SoA slot capacity.
 	@inline @realtime @range(min = 1) public i64 slotCapacity { get {
 		i64 v = self.store.cap;
 		return v >= 1 ? v : 1;
 	} }
 
-	/// Number of nodes queued with pending dirty property bits.
 	@inline @realtime @range(min = 0) public i64 dirtyNodeCount { get {
 		i64 v = self.dirtyCount;
 		return v >= 0 ? v : 0;
@@ -73,6 +76,14 @@ public class ViewTree {
 
 	/// Underlying package-internal SoA storage (used directly by `LayoutEngine` for zero-alloc passes).
 	@inline @realtime NodeStorage storage { get => self.store; }
+
+	/// Package-internal lookup of per-slot `GridTrackConfig`, or `null` if default.
+	@ui GridTrackConfig? gridConfigAtSlot(i64 slot) {
+		if (slot < 0 || slot >= self.store.cap) {
+			return null;
+		}
+		return self.store.gridConfigs[slot];
+	}
 
 	/// Whether `handle` refers to a currently live node.
 	@inline @realtime public bool isValid(u64 handle) {
@@ -130,6 +141,30 @@ public class ViewTree {
 		}
 	}
 
+	/// Attaches reactive `Subscription` `sub` to `handle`; closed automatically when `handle` is destroyed.
+	public void attachSubscription(u64 handle, @closes Subscription sub) {
+		if (!self.handles.isValid(handle)) {
+			sub.close();
+			throw InvalidArgumentError("stale or invalid ViewTree node handle");
+		}
+		self.nodeSubs.attach(handle, sub);
+	}
+
+	/// Closes and detaches every reactive `Subscription` bound to `handle`.
+	public i64 clearSubscriptions(u64 handle) {
+		return self.nodeSubs.clearHandle(handle);
+	}
+
+	/// Closes and detaches every reactive `Subscription` across all nodes in this tree.
+	public i64 clearAllSubscriptions() {
+		return self.nodeSubs.clearAll();
+	}
+
+	/// Number of reactive subscriptions currently attached to `handle`.
+	public i64 subscriptionCountOf(u64 handle) {
+		return self.nodeSubs.countOf(handle);
+	}
+
 	/// Allocates a new node of `kind` with optional unique lookup `tag`, returning its generational handle.
 	public u64 createNode(ControlKind kind, string tag = "") {
 		i64 slot = 0;
@@ -148,7 +183,7 @@ public class ViewTree {
 		}
 		u64 handle = self.handles.insert(slot);
 		self.store.resetSlot(slot, handle, kind, tag);
-		if (tag.length > 0) {
+		if (!tag.isEmpty) {
 			self.tagIndex[tag] = handle;
 		}
 		self.liveNodes += 1;
@@ -224,14 +259,14 @@ public class ViewTree {
 		self.markDirtySlot(cSlot, PROP_BIT_LAYOUT);
 	}
 
-	/// Destroys `root` and every descendant, invalidating all generational handles in the subtree.
+	/// Destroys `root` and every descendant, closing all attached reactive subscriptions and invalidating handles.
 	public Vector<u64> destroySubtree(u64 root) {
 		i64 rootSlot = self.requireSlot(root);
 		self.detachSlot(rootSlot);
 		Vector<i64> stack = Vector<i64>();
 		Vector<i64> order = Vector<i64>();
 		stack.push(rootSlot);
-		while (stack.length > 0) {
+		while (!stack.isEmpty) {
 			i64? popped = stack.pop();
 			if (popped == null) {
 				break;
@@ -249,8 +284,9 @@ public class ViewTree {
 			i64 s = order[i];
 			u64 h = self.store.slotHandles[s];
 			destroyed.push(h);
+			self.clearSubscriptions(h);
 			string t = self.store.tags[s];
-			if (t.length > 0) {
+			if (!t.isEmpty) {
 				u64? mapped = self.tagIndex[t];
 				if (mapped == h) {
 					self.tagIndex.remove(t);
@@ -331,24 +367,18 @@ public class ViewTree {
 		self.dirtyCount = 0;
 	}
 
-	/// Parent handle of `handle`, or `null` for root nodes.
 	public u64? parentOf(u64 handle) {
 		i64 p = self.store.parentSlots[self.requireSlot(handle)];
 		return p >= 0 ? self.store.slotHandles[p] : null;
 	}
-
-	/// First child handle of `handle`, or `null` if leaf.
 	public u64? firstChildOf(u64 handle) {
 		i64 c = self.store.firstChildren[self.requireSlot(handle)];
 		return c >= 0 ? self.store.slotHandles[c] : null;
 	}
-
-	/// Next sibling handle of `handle`, or `null` if last child.
 	public u64? nextSiblingOf(u64 handle) {
 		i64 n = self.store.nextSiblings[self.requireSlot(handle)];
 		return n >= 0 ? self.store.slotHandles[n] : null;
 	}
-
 	public i64 childCountOf(u64 handle) {
 		return self.store.childCounts[self.requireSlot(handle)];
 	}
@@ -397,6 +427,9 @@ public class ViewTree {
 	public i64 selectedIndexOf(u64 handle) {
 		return self.store.selectedIndices[self.requireSlot(handle)];
 	}
+	public i64 zIndexOf(u64 handle) {
+		return self.store.zIndices[self.requireSlot(handle)];
+	}
 	public bool isEnabled(u64 handle) {
 		return (self.store.flags[self.requireSlot(handle)] & NODE_FLAG_ENABLED) != 0;
 	}
@@ -418,6 +451,24 @@ public class ViewTree {
 	public IconKind iconOf(u64 handle) {
 		return self.store.icons[self.requireSlot(handle)];
 	}
+	public ViewportMode viewportModeOf(u64 handle) {
+		return self.store.viewportModes[self.requireSlot(handle)];
+	}
+	public f64 viewportScrollXOf(u64 handle) {
+		return self.store.scrollX[self.requireSlot(handle)];
+	}
+	public f64 viewportScrollYOf(u64 handle) {
+		return self.store.scrollY[self.requireSlot(handle)];
+	}
+	public f64 viewportZoomOf(u64 handle) {
+		return self.store.zoomVals[self.requireSlot(handle)];
+	}
+	public f64 viewportContentWidthOf(u64 handle) {
+		return self.store.contentW[self.requireSlot(handle)];
+	}
+	public f64 viewportContentHeightOf(u64 handle) {
+		return self.store.contentH[self.requireSlot(handle)];
+	}
 	public u32? backgroundOf(u64 handle) {
 		i64 s = self.requireSlot(handle);
 		return (self.store.flags[s] & NODE_FLAG_HAS_BG) != 0 ? self.store.bgColors[s] : null;
@@ -434,36 +485,50 @@ public class ViewTree {
 		return self.store.dirtyMasks[self.requireSlot(handle)];
 	}
 
+	private void setStringProp(u64 handle, Vector<string> arr, string val, u64 dirtyBit) {
+		i64 s = self.requireSlot(handle);
+		if (arr[s] != val) {
+			arr[s] = val;
+			self.markDirtySlot(s, dirtyBit);
+		}
+	}
+
+	private void setNonNegProp(u64 handle, MemoryRange<f64> arr, f64 val, string what, u64 dirtyBit) {
+		ViewTree.requireNonNeg(val, what);
+		i64 s = self.requireSlot(handle);
+		if (arr[s] != val) {
+			arr[s] = val;
+			self.markDirtySlot(s, dirtyBit);
+		}
+	}
+
+	private void setNonNegPair(u64 handle, MemoryRange<f64> arrW, MemoryRange<f64> arrH, f64 w, f64 h, string whatW, string whatH) {
+		ViewTree.requireNonNeg(w, whatW);
+		ViewTree.requireNonNeg(h, whatH);
+		i64 s = self.requireSlot(handle);
+		arrW[s] = w;
+		arrH[s] = h;
+		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+	}
+
+	private void setColorProp(u64 handle, MemoryRange<u32> arr, u32 rgba, u32 flagBit, u64 dirtyBit) {
+		i64 s = self.requireSlot(handle);
+		arr[s] = rgba;
+		self.store.flags[s] = self.store.flags[s] | flagBit;
+		self.markDirtySlot(s, dirtyBit);
+	}
+
 	public void setTitle(u64 handle, string title) {
-		i64 s = self.requireSlot(handle);
-		if (self.store.titles[s] != title) {
-			self.store.titles[s] = title;
-			self.markDirtySlot(s, PROP_BIT_TITLE | PROP_BIT_LAYOUT);
-		}
+		self.setStringProp(handle, self.store.titles, title, PROP_BIT_TITLE | PROP_BIT_LAYOUT);
 	}
-
 	public void setText(u64 handle, string text) {
-		i64 s = self.requireSlot(handle);
-		if (self.store.texts[s] != text) {
-			self.store.texts[s] = text;
-			self.markDirtySlot(s, PROP_BIT_TEXT | PROP_BIT_LAYOUT);
-		}
+		self.setStringProp(handle, self.store.texts, text, PROP_BIT_TEXT | PROP_BIT_LAYOUT);
 	}
-
 	public void setPlaceholder(u64 handle, string text) {
-		i64 s = self.requireSlot(handle);
-		if (self.store.placeholders[s] != text) {
-			self.store.placeholders[s] = text;
-			self.markDirtySlot(s, PROP_BIT_PLACEHOLDER);
-		}
+		self.setStringProp(handle, self.store.placeholders, text, PROP_BIT_PLACEHOLDER);
 	}
-
 	public void setAriaLabel(u64 handle, string label) {
-		i64 s = self.requireSlot(handle);
-		if (self.store.ariaLabels[s] != label) {
-			self.store.ariaLabels[s] = label;
-			self.markDirtySlot(s, PROP_BIT_ARIA_LABEL);
-		}
+		self.setStringProp(handle, self.store.ariaLabels, label, PROP_BIT_ARIA_LABEL);
 	}
 
 	public void setRange(u64 handle, f64 minValue, f64 maxValue) {
@@ -546,42 +611,19 @@ public class ViewTree {
 	}
 
 	public void setBackground(u64 handle, u32 rgba) {
-		i64 s = self.requireSlot(handle);
-		self.store.bgColors[s] = rgba;
-		self.store.flags[s] = self.store.flags[s] | NODE_FLAG_HAS_BG;
-		self.markDirtySlot(s, PROP_BIT_BACKGROUND);
+		self.setColorProp(handle, self.store.bgColors, rgba, NODE_FLAG_HAS_BG, PROP_BIT_BACKGROUND);
 	}
-
 	public void setForeground(u64 handle, u32 rgba) {
-		i64 s = self.requireSlot(handle);
-		self.store.fgColors[s] = rgba;
-		self.store.flags[s] = self.store.flags[s] | NODE_FLAG_HAS_FG;
-		self.markDirtySlot(s, PROP_BIT_FOREGROUND);
+		self.setColorProp(handle, self.store.fgColors, rgba, NODE_FLAG_HAS_FG, PROP_BIT_FOREGROUND);
 	}
-
 	public void setBorderColor(u64 handle, u32 rgba) {
-		i64 s = self.requireSlot(handle);
-		self.store.borderColors[s] = rgba;
-		self.store.flags[s] = self.store.flags[s] | NODE_FLAG_HAS_BORDER;
-		self.markDirtySlot(s, PROP_BIT_BORDER_COLOR);
+		self.setColorProp(handle, self.store.borderColors, rgba, NODE_FLAG_HAS_BORDER, PROP_BIT_BORDER_COLOR);
 	}
-
 	public void setBorderWidth(u64 handle, f64 width) {
-		ViewTree.requireNonNeg(width, "borderWidth");
-		i64 s = self.requireSlot(handle);
-		if (self.store.borderWidths[s] != width) {
-			self.store.borderWidths[s] = width;
-			self.markDirtySlot(s, PROP_BIT_BORDER_WIDTH);
-		}
+		self.setNonNegProp(handle, self.store.borderWidths, width, "borderWidth", PROP_BIT_BORDER_WIDTH);
 	}
-
 	public void setCornerRadius(u64 handle, f64 radius) {
-		ViewTree.requireNonNeg(radius, "cornerRadius");
-		i64 s = self.requireSlot(handle);
-		if (self.store.cornerRadii[s] != radius) {
-			self.store.cornerRadii[s] = radius;
-			self.markDirtySlot(s, PROP_BIT_CORNER_RADIUS);
-		}
+		self.setNonNegProp(handle, self.store.cornerRadii, radius, "cornerRadius", PROP_BIT_CORNER_RADIUS);
 	}
 
 	public void setFontSize(u64 handle, f64 sizePt) {
@@ -589,11 +631,7 @@ public class ViewTree {
 		if (sizePt < 1.0) {
 			throw InvalidArgumentError("fontSize must be >= 1.0");
 		}
-		i64 s = self.requireSlot(handle);
-		if (self.store.fontSizes[s] != sizePt) {
-			self.store.fontSizes[s] = sizePt;
-			self.markDirtySlot(s, PROP_BIT_FONT_SIZE | PROP_BIT_LAYOUT);
-		}
+		self.setNonNegProp(handle, self.store.fontSizes, sizePt, "fontSize", PROP_BIT_FONT_SIZE | PROP_BIT_LAYOUT);
 	}
 
 	public void setMaterial(u64 handle, MaterialKind material) {
@@ -613,39 +651,16 @@ public class ViewTree {
 	}
 
 	public void setPreferredSize(u64 handle, f64 width, f64 height) {
-		ViewTree.requireNonNeg(width, "preferredWidth");
-		ViewTree.requireNonNeg(height, "preferredHeight");
-		i64 s = self.requireSlot(handle);
-		self.store.prefW[s] = width;
-		self.store.prefH[s] = height;
-		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		self.setNonNegPair(handle, self.store.prefW, self.store.prefH, width, height, "preferredWidth", "preferredHeight");
 	}
-
 	public void setMinSize(u64 handle, f64 width, f64 height) {
-		ViewTree.requireNonNeg(width, "minWidth");
-		ViewTree.requireNonNeg(height, "minHeight");
-		i64 s = self.requireSlot(handle);
-		self.store.minW[s] = width;
-		self.store.minH[s] = height;
-		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		self.setNonNegPair(handle, self.store.minW, self.store.minH, width, height, "minWidth", "minHeight");
 	}
-
 	public void setMaxSize(u64 handle, f64 width, f64 height) {
-		ViewTree.requireNonNeg(width, "maxWidth");
-		ViewTree.requireNonNeg(height, "maxHeight");
-		i64 s = self.requireSlot(handle);
-		self.store.maxW[s] = width;
-		self.store.maxH[s] = height;
-		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		self.setNonNegPair(handle, self.store.maxW, self.store.maxH, width, height, "maxWidth", "maxHeight");
 	}
-
 	public void setFlexGrow(u64 handle, f64 grow) {
-		ViewTree.requireNonNeg(grow, "flexGrow");
-		i64 s = self.requireSlot(handle);
-		if (self.store.flexGrows[s] != grow) {
-			self.store.flexGrows[s] = grow;
-			self.markDirtySlot(s, PROP_BIT_LAYOUT);
-		}
+		self.setNonNegProp(handle, self.store.flexGrows, grow, "flexGrow", PROP_BIT_LAYOUT);
 	}
 
 	public void setPadding(u64 handle, f64 left, f64 top, f64 right, f64 bottom) {
@@ -664,14 +679,8 @@ public class ViewTree {
 	public void setPaddingUniform(u64 handle, f64 pad) {
 		self.setPadding(handle, pad, pad, pad, pad);
 	}
-
 	public void setGap(u64 handle, f64 gap) {
-		ViewTree.requireNonNeg(gap, "gap");
-		i64 s = self.requireSlot(handle);
-		if (self.store.gaps[s] != gap) {
-			self.store.gaps[s] = gap;
-			self.markDirtySlot(s, PROP_BIT_LAYOUT);
-		}
+		self.setNonNegProp(handle, self.store.gaps, gap, "gap", PROP_BIT_LAYOUT);
 	}
 
 	public void setAlign(u64 handle, LayoutAlign align) {
@@ -683,8 +692,8 @@ public class ViewTree {
 	}
 
 	public void setGridColumns(u64 handle, i64 cols) {
-		if (cols < 1 || cols > 256) {
-			throw InvalidArgumentError("gridColumns must be in 1..256");
+		if (cols < 1 || cols > MAX_GRID_COLUMNS) {
+			throw InvalidArgumentError("gridColumns must be in 1..128");
 		}
 		i64 s = self.requireSlot(handle);
 		if (self.store.gridCols[s] != cols) {
@@ -693,12 +702,176 @@ public class ViewTree {
 		}
 	}
 
-	public void setSplitRatio(u64 handle, f64 ratio) {
-		ViewTree.requireFinite(ratio, "splitRatio");
+	/// Sets explicit Z-layered Grid cell placement `(col, row)` with `(colSpan, rowSpan)` (pass `-1` for auto-flow).
+	public void setGridPlacement(u64 handle, i64 col, i64 row, i64 colSpan = 1, i64 rowSpan = 1) {
+		if (colSpan < 1 || rowSpan < 1) {
+			throw InvalidArgumentError("Grid spans must be >= 1");
+		}
 		i64 s = self.requireSlot(handle);
-		f64 clamped = Math.clamp(ratio, 0.05, 0.95);
-		if (self.store.splitRatios[s] != clamped) {
-			self.store.splitRatios[s] = clamped;
+		self.store.gridCol[s] = col;
+		self.store.gridRow[s] = row;
+		self.store.gridColSpan[s] = colSpan;
+		self.store.gridRowSpan[s] = rowSpan;
+		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+	}
+
+	/// Sets explicit Z-order layer index within the parent container (higher draws on top and hit-tests first).
+	public void setZIndex(u64 handle, i64 zIndex) {
+		i64 s = self.requireSlot(handle);
+		if (self.store.zIndices[s] != zIndex) {
+			self.store.zIndices[s] = zIndex;
+			self.markDirtySlot(s, PROP_BIT_Z_INDEX | PROP_BIT_LAYOUT);
+		}
+	}
+
+	private GridTrackConfig ensureGridConfig(i64 slot) {
+		GridTrackConfig? cfg = self.store.gridConfigs[slot];
+		if (cfg != null) {
+			return cfg;
+		}
+		GridTrackConfig created = GridTrackConfig();
+		self.store.gridConfigs[slot] = created;
+		return created;
+	}
+
+	/// Configures explicit column tracks (`Fixed`, `Fr`, `Auto`, `Virtual`) on a `Grid` container.
+	public void setGridTrackColumns(u64 handle, Vector<GridTrack> tracks, f64 colGap = -1.0) {
+		i64 s = self.requireSlot(handle);
+		GridTrackConfig cfg = self.ensureGridConfig(s);
+		cfg.colTracks = tracks.clone();
+		if (colGap >= 0.0 && Math.isFinite(colGap)) {
+			cfg.colGap = colGap;
+		}
+		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+	}
+
+	/// Configures explicit row tracks (`Fixed`, `Fr`, `Auto`, `Virtual`) on a `Grid` container.
+	public void setGridTrackRows(u64 handle, Vector<GridTrack> tracks, f64 rowGap = -1.0) {
+		i64 s = self.requireSlot(handle);
+		GridTrackConfig cfg = self.ensureGridConfig(s);
+		cfg.rowTracks = tracks.clone();
+		if (rowGap >= 0.0 && Math.isFinite(rowGap)) {
+			cfg.rowGap = rowGap;
+		}
+		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+	}
+
+	/// Configures responsive column breakpoints (e.g. 12-column responsive grids) on a `Grid` container.
+	public void setGridBreakpoints(u64 handle, Vector<GridBreakpoint> breakpoints) {
+		i64 s = self.requireSlot(handle);
+		GridTrackConfig cfg = self.ensureGridConfig(s);
+		cfg.breakpoints = breakpoints.clone();
+		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+	}
+
+	/// Updates one Grid track's `Fr` weight or `Fixed` pixel extent and marks layout dirty.
+	public bool setTrackFraction(u64 handle, bool isRow, i64 trackIndex, f64 fraction) {
+		i64 s = self.requireSlot(handle);
+		GridTrackConfig? cfg = self.store.gridConfigs[s];
+		if (cfg == null) {
+			return false;
+		}
+		if (cfg.setTrackFraction(isRow, trackIndex, fraction)) {
+			self.markDirtySlot(s, PROP_BIT_LAYOUT);
+			return true;
+		}
+		return false;
+	}
+
+	/// Resizes two adjacent Grid split tracks around `dividerIndex` by `deltaPx` inside `containerExtent`.
+	public bool dragGridDivider(u64 handle, bool isRow, i64 dividerIndex, f64 deltaPx, f64 containerExtent) {
+		i64 s = self.requireSlot(handle);
+		GridTrackConfig? cfg = self.store.gridConfigs[s];
+		if (cfg == null) {
+			return false;
+		}
+		if (cfg.dragDivider(isRow, dividerIndex, deltaPx, containerExtent)) {
+			self.markDirtySlot(s, PROP_BIT_LAYOUT);
+			return true;
+		}
+		return false;
+	}
+
+	/// Reads the current value (`Fr` weight or `Fixed`/`Virtual` px) of Grid track `trackIndex`, or `null`.
+	public f64? trackValueOf(u64 handle, bool isRow, i64 trackIndex) {
+		i64 s = self.requireSlot(handle);
+		GridTrackConfig? cfg = self.store.gridConfigs[s];
+		return cfg != null ? cfg.trackValueOf(isRow, trackIndex) : null;
+	}
+
+	/// Sets scroll/camera mode (`Fixed`, `ScrollY`, `ScrollX`, `PanZoom2D`) on a `Viewport` node.
+	public void setViewportMode(u64 handle, ViewportMode mode) {
+		i64 s = self.requireSlot(handle);
+		if (self.store.viewportModes[s] != mode) {
+			self.store.viewportModes[s] = mode;
+			self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		}
+	}
+
+	/// Sets camera world origin `(x, y)` and magnification `zoom` on a `Viewport` node.
+	public void setViewportCamera(u64 handle, f64 x, f64 y, f64 zoom = 1.0) {
+		ViewTree.requireFinite(x, "scrollX");
+		ViewTree.requireFinite(y, "scrollY");
+		ViewTree.requireFinite(zoom, "zoom");
+		if (zoom <= 0.0) {
+			throw InvalidArgumentError("Viewport zoom must be positive");
+		}
+		i64 s = self.requireSlot(handle);
+		self.store.scrollX[s] = x;
+		self.store.scrollY[s] = y;
+		self.store.zoomVals[s] = zoom;
+		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+	}
+
+	/// Sets logical content dimensions on a `Viewport` node for native scrollbars.
+	public void setViewportContentSize(u64 handle, f64 width, f64 height) {
+		ViewTree.requireNonNeg(width, "contentWidth");
+		ViewTree.requireNonNeg(height, "contentHeight");
+		i64 s = self.requireSlot(handle);
+		self.store.contentW[s] = width;
+		self.store.contentH[s] = height;
+		self.markDirtySlot(s, PROP_BIT_LAYOUT);
+	}
+
+	/// Pins `handle` to an explicit parent-relative offset `(x, y)` (used by virtualized `Viewport` slots and canvas handles).
+	public void setLocalPosition(u64 handle, f64 x, f64 y) {
+		ViewTree.requireFinite(x, "localX");
+		ViewTree.requireFinite(y, "localY");
+		i64 s = self.requireSlot(handle);
+		bool had = (self.store.flags[s] & NODE_FLAG_EXPLICIT_POS) != 0;
+		if (!had || self.store.posX[s] != x || self.store.posY[s] != y) {
+			self.store.posX[s] = x;
+			self.store.posY[s] = y;
+			self.store.flags[s] = self.store.flags[s] | NODE_FLAG_EXPLICIT_POS;
+			self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		}
+	}
+
+	/// Clears any explicit parent-relative offset on `handle`, returning it to normal container layout flow.
+	public void clearLocalPosition(u64 handle) {
+		i64 s = self.requireSlot(handle);
+		if ((self.store.flags[s] & NODE_FLAG_EXPLICIT_POS) != 0) {
+			self.store.flags[s] = self.store.flags[s] & (~NODE_FLAG_EXPLICIT_POS);
+			self.store.posX[s] = 0.0;
+			self.store.posY[s] = 0.0;
+			self.markDirtySlot(s, PROP_BIT_LAYOUT);
+		}
+	}
+
+	/// Overrides the parent container's alignment for `handle` alone (`null` inherits parent alignment).
+	public void setAlignSelf(u64 handle, LayoutAlign? align) {
+		i64 s = self.requireSlot(handle);
+		if (align == null) {
+			if ((self.store.flags[s] & NODE_FLAG_HAS_ALIGN_SELF) != 0) {
+				self.store.flags[s] = self.store.flags[s] & (~NODE_FLAG_HAS_ALIGN_SELF);
+				self.markDirtySlot(s, PROP_BIT_LAYOUT);
+			}
+			return;
+		}
+		bool had = (self.store.flags[s] & NODE_FLAG_HAS_ALIGN_SELF) != 0;
+		if (!had || self.store.selfAligns[s] != align) {
+			self.store.selfAligns[s] = align;
+			self.store.flags[s] = self.store.flags[s] | NODE_FLAG_HAS_ALIGN_SELF;
 			self.markDirtySlot(s, PROP_BIT_LAYOUT);
 		}
 	}

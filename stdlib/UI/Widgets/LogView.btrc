@@ -1,0 +1,279 @@
+//! LogView: bounded `RingWindow` log stream on virtualized `Viewport(ScrollY)` + `ElementPool`
+//! with a follow-tail `Switch` and filter `SearchField`.
+
+import Library.Core.Pools.RingWindow;
+import Library.UI.ControlCatalog;
+import Library.UI.Geometry;
+import Library.UI.Layout.GridTrack;
+import Library.UI.Layouts.Widget;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.ElementPool;
+import Library.UI.Virtual.Viewport;
+import Library.UI.Virtual.VirtualIndex;
+
+const u32 LOG_ROW_TEMPLATE_ID = 5;
+const i64 MIN_LOG_RING_CAPACITY = 16;
+const i64 LOG_FILTER_COMPACT_THRESHOLD = 256;
+
+/// Severity level for `LogView` entries.
+public enum LogLevel : u8 { Debug = 0, Info = 1, Warn = 2, Error = 3 }
+
+/// Immutable log record stored inside `LogView`'s bounded `RingWindow`.
+public class LogEntry {
+	public LogLevel level;
+	public string message;
+	public i64 timestampNs;
+	i64 seq;
+
+	public LogEntry(LogLevel level, string message, i64 timestampNs = 0, i64 seq = 0) {
+		self.level = level;
+		self.message = message;
+		self.timestampNs = timestampNs;
+		self.seq = seq;
+	}
+}
+
+/// Virtualized streaming log viewer backed by a fixed-capacity `RingWindow` and follow-tail toggle.
+public class LogView implements IUiWidget {
+	u64 rootH;
+	u64 searchH;
+	u64 followSwH;
+	u64 countLblH;
+	u64 vpH;
+	Viewport viewport;
+	RingWindow<LogEntry> ring;
+	Vector<LogEntry> filtered;
+	i64 filteredHead = 0;
+	i64 nextSeq = 1;
+	string prefix;
+	string filterQuery = "";
+	f64 rowH;
+	bool followTailFlag = true;
+	bool unmounted = false;
+
+	/// Mounts a bounded `LogView` with toolbar (`SearchField` + follow-tail `Switch` + count `Label`) and virtual `Viewport`.
+	public LogView(ControlHost host, u64? parentHandle, string tagPrefix, i64 ringCapacity = 4096, f64 rowHeight = 22.0, i64 overscan = 4) {
+		if (ringCapacity < MIN_LOG_RING_CAPACITY || !Math.isFinite(rowHeight) || rowHeight <= 0.0) {
+			throw InvalidArgumentError("LogView parameters out of range");
+		}
+		self.prefix = tagPrefix;
+		self.rowH = rowHeight;
+		self.ring = RingWindow<LogEntry>(ringCapacity);
+		self.filtered = Vector<LogEntry>();
+
+		u64 root = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
+		u64 bar = host.createNode(ControlKind.Toolbar, scopedTag(tagPrefix, "toolbar"));
+		u64 search = host.createNode(ControlKind.SearchField, scopedTag(tagPrefix, "filter"));
+		u64 follow = host.createNode(ControlKind.Switch, scopedTag(tagPrefix, "followTail"));
+		u64 countLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "count"));
+		u64 vpNode = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "vp"));
+
+		self.rootH = root;
+		self.searchH = search;
+		self.followSwH = follow;
+		self.countLblH = countLbl;
+		self.vpH = vpNode;
+
+		host.tree.setFlexGrow(root, 1.0);
+		Vector<GridTrack> rCols = Vector<GridTrack>(1);
+		rCols.push(GridTrack.fr(1.0));
+		Vector<GridTrack> rRows = Vector<GridTrack>(2);
+		rRows.push(GridTrack.fixed(34.0));
+		rRows.push(GridTrack.fr(1.0));
+		host.tree.setGridTrackColumns(root, rCols, 0.0);
+		host.tree.setGridTrackRows(root, rRows, 4.0);
+
+		host.tree.setHorizontal(bar, true);
+		host.tree.setGap(bar, 8.0);
+		host.tree.setPadding(bar, 8.0, 4.0, 8.0, 4.0);
+		host.tree.setGridPlacement(bar, 0, 0, 1, 1);
+
+		host.tree.setPlaceholder(search, "Filter logs...");
+		host.tree.setFlexGrow(search, 1.0);
+		host.tree.setChecked(follow, true);
+		host.tree.setTitle(follow, "Follow");
+		host.tree.setText(countLbl, "0");
+		host.tree.setFontSize(countLbl, f64(typeScaleSize(TypeScale.Caption)));
+
+		host.tree.setViewportMode(vpNode, ViewportMode.ScrollY);
+		host.tree.setGridPlacement(vpNode, 0, 1, 1, 1);
+
+		host.appendChild(root, bar);
+		host.appendChild(bar, search);
+		host.appendChild(bar, follow);
+		host.appendChild(bar, countLbl);
+		host.appendChild(root, vpNode);
+
+		ElementPool pool = ElementPool();
+		string pfx = tagPrefix;
+		f64 rh = rowHeight;
+		pool.registerTemplate(LOG_ROW_TEMPLATE_ID, (ControlHost h, u64 container, i64 slotIdx) => {
+			u64 row = h.createNode(ControlKind.Grid, scopedTag(pfx, f"log_{slotIdx}"));
+			u64 lvl = h.createNode(ControlKind.Label, scopedTag(pfx, f"log_{slotIdx}_lvl"));
+			u64 msg = h.createNode(ControlKind.Label, scopedTag(pfx, f"log_{slotIdx}_msg"));
+			h.tree.setPreferredSize(row, 0.0, rh);
+			Vector<GridTrack> cols = Vector<GridTrack>(2);
+			cols.push(GridTrack.fixed(56.0));
+			cols.push(GridTrack.fr(1.0));
+			Vector<GridTrack> rows = Vector<GridTrack>(1);
+			rows.push(GridTrack.fr(1.0));
+			h.tree.setGridTrackColumns(row, cols, 6.0);
+			h.tree.setGridTrackRows(row, rows, 0.0);
+			h.tree.setGridPlacement(lvl, 0, 0, 1, 1);
+			h.tree.setGridPlacement(msg, 1, 0, 1, 1);
+			h.tree.setFontSize(lvl, f64(typeScaleSize(TypeScale.Caption)));
+			h.tree.setFontSize(msg, f64(typeScaleSize(TypeScale.Caption)));
+			h.appendChild(row, lvl);
+			h.appendChild(row, msg);
+			h.appendChild(container, row);
+			Vector<u64> parts = Vector<u64>(2);
+			parts.push(lvl);
+			parts.push(msg);
+			return PoolSlot(LOG_ROW_TEMPLATE_ID, slotIdx, row, parts);
+		}, (ControlHost h, PoolSlot slot) => {
+			u64 lv = slot.partHandle(0);
+			if (h.tree.isValid(lv)) {
+				h.tree.setText(lv, "");
+			}
+			u64 ms = slot.partHandle(1);
+			if (h.tree.isValid(ms)) {
+				h.tree.setText(ms, "");
+			}
+		});
+		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, rowHeight), pool, LOG_ROW_TEMPLATE_ID, 480.0, 300.0, overscan, host.backingScale, 1, 0.0);
+
+		host.onToggled(follow, (u64 _h, bool checked) => {
+			self.followTailFlag = checked;
+		});
+		host.onTextChanged(search, (u64 _h, string text) => {
+			self.setFilter(host, text);
+		});
+
+		if (parentHandle != null) {
+			host.appendChild(parentHandle, root);
+		}
+	}
+
+	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @noThrow public string tagPrefix { get => self.prefix; }
+	@inline @realtime public u64 searchFieldHandle { get => self.searchH; }
+	@inline @realtime public u64 followSwitchHandle { get => self.followSwH; }
+	@inline @realtime public Viewport view { get => self.viewport; }
+	@inline @realtime public bool isFollowTail { get => self.followTailFlag; }
+	@inline @realtime @range(min = 0) public i64 storedEntryCount { get => self.ring.length; }
+	@inline @realtime @range(min = 0) public i64 visibleEntryCount { get {
+		i64 v = self.filtered.length - self.filteredHead;
+		return v >= 0 ? v : 0;
+	} }
+
+	private static string levelTag(LogLevel lv) {
+		switch (lv) {
+			case LogLevel.Debug:
+				return "DBG";
+			case LogLevel.Info:
+				return "INF";
+			case LogLevel.Warn:
+				return "WRN";
+			case LogLevel.Error:
+				return "ERR";
+		}
+	}
+
+	private void refreshViewportAfterFilter(ControlHost host, f64 viewportW, f64 viewportH) {
+		i64 visCount = Math.max(0, self.filtered.length - self.filteredHead);
+		host.tree.setText(self.countLblH, f"{visCount}");
+		self.viewport.setIndex(VirtualIndex.uniform(visCount, self.rowH));
+		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
+		if (self.followTailFlag && visCount > 0) {
+			f64 maxScroll = Math.max(0.0, f64(visCount) * self.rowH - viewportH);
+			self.viewport.scrollTo(0.0, maxScroll);
+		}
+		self.syncVisible(host, viewportW, viewportH);
+	}
+
+	private void rebuildFiltered(ControlHost host, f64 viewportW = 480.0, f64 viewportH = 300.0) {
+		self.filtered.clear();
+		self.filteredHead = 0;
+		i64 n = self.ring.length;
+		for (i64 i = 0; i < n; i += 1) {
+			LogEntry e = self.ring[i];
+			if (self.filterQuery.isEmpty || e.message.contains(self.filterQuery)) {
+				self.filtered.push(e);
+			}
+		}
+		self.refreshViewportAfterFilter(host, viewportW, viewportH);
+	}
+
+	/// Appends a log entry into the bounded `RingWindow` in amortized O(1), updating filtered view incrementally.
+	public void append(ControlHost host, LogLevel level, string message, i64 timestampNs = 0, f64 viewportW = 480.0, f64 viewportH = 300.0) {
+		i64 evictedSeq = -1;
+		if (self.ring.isFull && !self.ring.isEmpty) {
+			evictedSeq = self.ring[0].seq;
+		}
+		i64 seq = self.nextSeq;
+		self.nextSeq += 1;
+		LogEntry entry = LogEntry(level, message, timestampNs, seq);
+		self.ring.push(entry);
+		if (evictedSeq >= 0 && self.filteredHead < self.filtered.length && self.filtered[self.filteredHead].seq == evictedSeq) {
+			self.filteredHead += 1;
+			if (self.filteredHead >= LOG_FILTER_COMPACT_THRESHOLD && self.filteredHead * 2 >= self.filtered.length) {
+				Vector<LogEntry> compacted = Vector<LogEntry>(self.filtered.length - self.filteredHead);
+				for (i64 i = self.filteredHead; i < self.filtered.length; i += 1) {
+					compacted.push(self.filtered[i]);
+				}
+				self.filtered = compacted;
+				self.filteredHead = 0;
+			}
+		}
+		if (self.filterQuery.isEmpty || message.contains(self.filterQuery)) {
+			self.filtered.push(entry);
+		}
+		self.refreshViewportAfterFilter(host, viewportW, viewportH);
+	}
+
+	/// Updates the substring filter query and refreshes visible rows.
+	public void setFilter(ControlHost host, string query, f64 viewportW = 480.0, f64 viewportH = 300.0) {
+		self.filterQuery = query;
+		self.rebuildFiltered(host, viewportW, viewportH);
+	}
+
+	/// Toggles follow-tail mode programmatically.
+	public void setFollowTail(ControlHost host, bool enabled) {
+		self.followTailFlag = enabled;
+		host.tree.setChecked(self.followSwH, enabled);
+	}
+
+	/// Synchronizes visible log rows in recycled `ElementPool` slots.
+	public i64 syncVisible(ControlHost host, f64 viewportW, f64 viewportH) {
+		self.viewport.setViewportSize(viewportW, viewportH, host.backingScale);
+		Vector<LogEntry> rows = self.filtered;
+		i64 head = self.filteredHead;
+		i64 visCount = Math.max(0, rows.length - head);
+		return self.viewport.syncVisible(host, self.vpH, visCount, (ControlHost h, PoolSlot slot, i64 idx, Rect _relRect) => {
+			i64 pos = head + idx;
+			if (idx < 0 || pos >= rows.length) {
+				return;
+			}
+			LogEntry e = rows[pos];
+			u64 lv = slot.partHandle(0);
+			if (h.tree.isValid(lv)) {
+				h.tree.setText(lv, LogView.levelTag(e.level));
+			}
+			u64 ms = slot.partHandle(1);
+			if (h.tree.isValid(ms)) {
+				h.tree.setText(ms, e.message);
+			}
+		});
+	}
+
+	public void unmount(ControlHost host) {
+		if (self.unmounted) {
+			return;
+		}
+		self.unmounted = true;
+		if (host.tree.isValid(self.rootH)) {
+			host.destroySubtree(self.rootH);
+		}
+	}
+}

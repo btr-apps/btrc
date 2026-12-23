@@ -1,9 +1,19 @@
-//! Declarative semantic translucent materials joined `complete` (`E0146`) across all 9 UI backends.
+//! Declarative role-based translucent surface materials joined `complete` (`E0146`) across
+//! all 9 UI backends and all 3 `ThemeMode`s (`Light`, `Dark`, `HighContrast`).
 
-@schema(fields = "code, blur_px, tint_rgba, border_rgba, elevation",
-	required = "code, blur_px, tint_rgba, border_rgba, elevation",
-	types = "code:num, blur_px:num, tint_rgba:num, border_rgba:num, elevation:num")
+@schema(fields = "code, blur_px, elevation",
+	required = "code, blur_px, elevation",
+	types = "code:num, blur_px:num, elevation:num")
 schema material;
+
+@schema(fields = "tint_rgba, border_rgba", required = "tint_rgba, border_rgba", types = "tint_rgba:num, border_rgba:num", join = "material", complete)
+schema light_material;
+
+@schema(fields = "tint_rgba, border_rgba", required = "tint_rgba, border_rgba", types = "tint_rgba:num, border_rgba:num", join = "material", complete)
+schema dark_material;
+
+@schema(fields = "tint_rgba, border_rgba", required = "tint_rgba, border_rgba", types = "tint_rgba:num, border_rgba:num", join = "material", complete)
+schema high_contrast_material;
 
 @schema(fields = "ve_material, blending, spec", required = "ve_material, blending, spec", types = "ve_material:num, blending:num", join = "material", complete)
 schema appkit_material;
@@ -32,92 +42,119 @@ schema web_material;
 @schema(fields = "spec", required = "spec", join = "material", complete)
 schema gpu_material;
 
-// 7 canonical semantic materials.
-@row("material", code = 0, blur_px = 0, tint_rgba = 0x00000000, border_rgba = 0x00000000, elevation = 0) row None;
-@row("material", code = 1, blur_px = 24, tint_rgba = 0x1A1E26D8, border_rgba = 0xFFFFFF2E, elevation = 4) row HudGlass;
-@row("material", code = 2, blur_px = 20, tint_rgba = 0x1E222AE0, border_rgba = 0xFFFFFF1F, elevation = 1) row SidebarGlass;
-@row("material", code = 3, blur_px = 28, tint_rgba = 0x222630E8, border_rgba = 0xFFFFFF33, elevation = 6) row PopoverGlass;
-@row("material", code = 4, blur_px = 32, tint_rgba = 0x242832EC, border_rgba = 0xFFFFFF38, elevation = 8) row SheetGlass;
-@row("material", code = 5, blur_px = 16, tint_rgba = 0x1C2028DF, border_rgba = 0xFFFFFF24, elevation = 2) row ToolbarGlass;
-@row("material", code = 6, blur_px = 14, tint_rgba = 0x12151CC4, border_rgba = 0xFFFFFF2A, elevation = 3) row CanvasOverlay;
+// 7 canonical role-based materials.
+@row("material", code = 0, blur_px = 0, elevation = 0) row None;
+@row("material", code = 1, blur_px = 24, elevation = 4) row Hud;
+@row("material", code = 2, blur_px = 20, elevation = 1) row Sidebar;
+@row("material", code = 3, blur_px = 28, elevation = 6) row Popover;
+@row("material", code = 4, blur_px = 32, elevation = 8) row Sheet;
+@row("material", code = 5, blur_px = 16, elevation = 2) row Toolbar;
+@row("material", code = 6, blur_px = 14, elevation = 3) row Overlay;
+
+// Light mode translucent tints & borders (bright frosted surfaces, dark subtle hairlines).
+@row("light_material", tint_rgba = 0x00000000, border_rgba = 0x00000000) row None;
+@row("light_material", tint_rgba = 0xF5F7FCE6, border_rgba = 0x14181F28) row Hud;
+@row("light_material", tint_rgba = 0xEEF1F7EB, border_rgba = 0x14181F20) row Sidebar;
+@row("light_material", tint_rgba = 0xFFFFFFF2, border_rgba = 0x14181F2E) row Popover;
+@row("light_material", tint_rgba = 0xFAFBFFF5, border_rgba = 0x14181F33) row Sheet;
+@row("light_material", tint_rgba = 0xF3F5FAEB, border_rgba = 0x14181F24) row Toolbar;
+@row("light_material", tint_rgba = 0xF0F3F9DC, border_rgba = 0x14181F2A) row Overlay;
+
+// Dark mode translucent tints & borders.
+@row("dark_material", tint_rgba = 0x00000000, border_rgba = 0x00000000) row None;
+@row("dark_material", tint_rgba = 0x1A1E26D8, border_rgba = 0xFFFFFF2E) row Hud;
+@row("dark_material", tint_rgba = 0x1E222AE0, border_rgba = 0xFFFFFF1F) row Sidebar;
+@row("dark_material", tint_rgba = 0x222630E8, border_rgba = 0xFFFFFF33) row Popover;
+@row("dark_material", tint_rgba = 0x242832EC, border_rgba = 0xFFFFFF38) row Sheet;
+@row("dark_material", tint_rgba = 0x1C2028DF, border_rgba = 0xFFFFFF24) row Toolbar;
+@row("dark_material", tint_rgba = 0x12151CC4, border_rgba = 0xFFFFFF2A) row Overlay;
+
+// HighContrast mode tints & borders (crisp near-opaque surfaces with bright borders).
+@row("high_contrast_material", tint_rgba = 0x00000000, border_rgba = 0x00000000) row None;
+@row("high_contrast_material", tint_rgba = 0x080A0EF5, border_rgba = 0xFFFFFFFF) row Hud;
+@row("high_contrast_material", tint_rgba = 0x0C0E12F5, border_rgba = 0xFFFFFFFF) row Sidebar;
+@row("high_contrast_material", tint_rgba = 0x0E1016FA, border_rgba = 0xFFFFFFFF) row Popover;
+@row("high_contrast_material", tint_rgba = 0x101218FA, border_rgba = 0xFFFFFFFF) row Sheet;
+@row("high_contrast_material", tint_rgba = 0x0A0C10F5, border_rgba = 0xFFFFFFFF) row Toolbar;
+@row("high_contrast_material", tint_rgba = 0x06080CF0, border_rgba = 0xFFFFFFFF) row Overlay;
 
 // AppKit NSVisualEffectMaterial + blendingMode (0 = BehindWindow, 1 = WithinWindow).
 @row("appkit_material", ve_material = 12, blending = 0, spec = "NSVisualEffectMaterialWindowBackground") row None;
-@row("appkit_material", ve_material = 13, blending = 0, spec = "NSVisualEffectMaterialHUDWindow") row HudGlass;
-@row("appkit_material", ve_material = 7, blending = 0, spec = "NSVisualEffectMaterialSidebar") row SidebarGlass;
-@row("appkit_material", ve_material = 6, blending = 0, spec = "NSVisualEffectMaterialPopover") row PopoverGlass;
-@row("appkit_material", ve_material = 11, blending = 0, spec = "NSVisualEffectMaterialSheet") row SheetGlass;
-@row("appkit_material", ve_material = 3, blending = 1, spec = "NSVisualEffectMaterialTitlebar") row ToolbarGlass;
-@row("appkit_material", ve_material = 15, blending = 1, spec = "NSVisualEffectMaterialFullScreenUI") row CanvasOverlay;
+@row("appkit_material", ve_material = 13, blending = 0, spec = "NSVisualEffectMaterialHUDWindow") row Hud;
+@row("appkit_material", ve_material = 7, blending = 0, spec = "NSVisualEffectMaterialSidebar") row Sidebar;
+@row("appkit_material", ve_material = 6, blending = 0, spec = "NSVisualEffectMaterialPopover") row Popover;
+@row("appkit_material", ve_material = 11, blending = 0, spec = "NSVisualEffectMaterialSheet") row Sheet;
+@row("appkit_material", ve_material = 3, blending = 1, spec = "NSVisualEffectMaterialTitlebar") row Toolbar;
+@row("appkit_material", ve_material = 15, blending = 1, spec = "NSVisualEffectMaterialFullScreenUI") row Overlay;
 
 // UIKit Glass.
 @row("uikit_material", spec = "none") row None;
-@row("uikit_material", spec = "UIBlurEffectStyleSystemChromeMaterial") row HudGlass;
-@row("uikit_material", spec = "UIBlurEffectStyleSystemMaterial") row SidebarGlass;
-@row("uikit_material", spec = "UIBlurEffectStyleSystemThickMaterial") row PopoverGlass;
-@row("uikit_material", spec = "UIBlurEffectStyleSystemThickMaterial") row SheetGlass;
-@row("uikit_material", spec = "UIBlurEffectStyleSystemThinMaterial") row ToolbarGlass;
-@row("uikit_material", spec = "UIBlurEffectStyleSystemUltraThinMaterial") row CanvasOverlay;
+@row("uikit_material", spec = "UIBlurEffectStyleSystemChromeMaterial") row Hud;
+@row("uikit_material", spec = "UIBlurEffectStyleSystemMaterial") row Sidebar;
+@row("uikit_material", spec = "UIBlurEffectStyleSystemThickMaterial") row Popover;
+@row("uikit_material", spec = "UIBlurEffectStyleSystemThickMaterial") row Sheet;
+@row("uikit_material", spec = "UIBlurEffectStyleSystemThinMaterial") row Toolbar;
+@row("uikit_material", spec = "UIBlurEffectStyleSystemUltraThinMaterial") row Overlay;
 
 // WinUI 3 Mica / Acrylic.
 @row("winui3_material", spec = "SolidColorBrush") row None;
-@row("winui3_material", spec = "DesktopAcrylicBackdrop") row HudGlass;
-@row("winui3_material", spec = "MicaBackdrop(BaseAlt)") row SidebarGlass;
-@row("winui3_material", spec = "DesktopAcrylicBackdrop(Transient)") row PopoverGlass;
-@row("winui3_material", spec = "MicaBackdrop(Base)") row SheetGlass;
-@row("winui3_material", spec = "MicaBackdrop(Base)") row ToolbarGlass;
-@row("winui3_material", spec = "AcrylicBrush(InApp)") row CanvasOverlay;
+@row("winui3_material", spec = "DesktopAcrylicBackdrop") row Hud;
+@row("winui3_material", spec = "MicaBackdrop(BaseAlt)") row Sidebar;
+@row("winui3_material", spec = "DesktopAcrylicBackdrop(Transient)") row Popover;
+@row("winui3_material", spec = "MicaBackdrop(Base)") row Sheet;
+@row("winui3_material", spec = "MicaBackdrop(Base)") row Toolbar;
+@row("winui3_material", spec = "AcrylicBrush(InApp)") row Overlay;
 
 // Win32 DWM System Backdrop.
 @row("win32_material", spec = "DWMSBT_NONE") row None;
-@row("win32_material", spec = "DWMSBT_TRANSIENTWINDOW") row HudGlass;
-@row("win32_material", spec = "DWMSBT_TABBEDWINDOW") row SidebarGlass;
-@row("win32_material", spec = "DWMSBT_TRANSIENTWINDOW") row PopoverGlass;
-@row("win32_material", spec = "DWMSBT_MAINWINDOW") row SheetGlass;
-@row("win32_material", spec = "DWMSBT_MAINWINDOW") row ToolbarGlass;
-@row("win32_material", spec = "DWM_BLURBEHIND") row CanvasOverlay;
+@row("win32_material", spec = "DWMSBT_TRANSIENTWINDOW") row Hud;
+@row("win32_material", spec = "DWMSBT_TABBEDWINDOW") row Sidebar;
+@row("win32_material", spec = "DWMSBT_TRANSIENTWINDOW") row Popover;
+@row("win32_material", spec = "DWMSBT_MAINWINDOW") row Sheet;
+@row("win32_material", spec = "DWMSBT_MAINWINDOW") row Toolbar;
+@row("win32_material", spec = "DWM_BLURBEHIND") row Overlay;
 
 // GTK 4 / libadwaita CSS surfaces.
 @row("gtk4_material", spec = "surface-solid") row None;
-@row("gtk4_material", spec = "osd") row HudGlass;
-@row("gtk4_material", spec = "sidebar-pane") row SidebarGlass;
-@row("gtk4_material", spec = "popover") row PopoverGlass;
-@row("gtk4_material", spec = "dialog-sheet") row SheetGlass;
-@row("gtk4_material", spec = "headerbar") row ToolbarGlass;
-@row("gtk4_material", spec = "osd-overlay") row CanvasOverlay;
+@row("gtk4_material", spec = "osd") row Hud;
+@row("gtk4_material", spec = "sidebar-pane") row Sidebar;
+@row("gtk4_material", spec = "popover") row Popover;
+@row("gtk4_material", spec = "dialog-sheet") row Sheet;
+@row("gtk4_material", spec = "headerbar") row Toolbar;
+@row("gtk4_material", spec = "osd-overlay") row Overlay;
 
 // Qt 6 translucent window/effect hints.
 @row("qt6_material", spec = "QPalette::Window") row None;
-@row("qt6_material", spec = "WA_TranslucentBackground+Blur24") row HudGlass;
-@row("qt6_material", spec = "WA_TranslucentBackground+Sidebar") row SidebarGlass;
-@row("qt6_material", spec = "WA_TranslucentBackground+Popup") row PopoverGlass;
-@row("qt6_material", spec = "WA_TranslucentBackground+Sheet") row SheetGlass;
-@row("qt6_material", spec = "WA_TranslucentBackground+Toolbar") row ToolbarGlass;
-@row("qt6_material", spec = "WA_TranslucentBackground+Overlay") row CanvasOverlay;
+@row("qt6_material", spec = "WA_TranslucentBackground+Blur24") row Hud;
+@row("qt6_material", spec = "WA_TranslucentBackground+Sidebar") row Sidebar;
+@row("qt6_material", spec = "WA_TranslucentBackground+Popup") row Popover;
+@row("qt6_material", spec = "WA_TranslucentBackground+Sheet") row Sheet;
+@row("qt6_material", spec = "WA_TranslucentBackground+Toolbar") row Toolbar;
+@row("qt6_material", spec = "WA_TranslucentBackground+Overlay") row Overlay;
 
 // Android Material 3 surface containers / RenderEffect blur.
 @row("android_material", spec = "colorSurface") row None;
-@row("android_material", spec = "RenderEffect.createBlurEffect(24)") row HudGlass;
-@row("android_material", spec = "colorSurfaceContainerLow") row SidebarGlass;
-@row("android_material", spec = "colorSurfaceContainerHighest") row PopoverGlass;
-@row("android_material", spec = "colorSurfaceContainerHigh") row SheetGlass;
-@row("android_material", spec = "colorSurfaceContainer") row ToolbarGlass;
-@row("android_material", spec = "RenderEffect.createBlurEffect(14)") row CanvasOverlay;
+@row("android_material", spec = "RenderEffect.createBlurEffect(24)") row Hud;
+@row("android_material", spec = "colorSurfaceContainerLow") row Sidebar;
+@row("android_material", spec = "colorSurfaceContainerHighest") row Popover;
+@row("android_material", spec = "colorSurfaceContainerHigh") row Sheet;
+@row("android_material", spec = "colorSurfaceContainer") row Toolbar;
+@row("android_material", spec = "RenderEffect.createBlurEffect(14)") row Overlay;
 
 // Web CSS backdrop-filter specs.
 @row("web_material", spec = "none") row None;
-@row("web_material", spec = "blur(24px) saturate(180%)") row HudGlass;
-@row("web_material", spec = "blur(20px) saturate(160%)") row SidebarGlass;
-@row("web_material", spec = "blur(28px) saturate(180%)") row PopoverGlass;
-@row("web_material", spec = "blur(32px) saturate(190%)") row SheetGlass;
-@row("web_material", spec = "blur(16px) saturate(150%)") row ToolbarGlass;
-@row("web_material", spec = "blur(14px) saturate(140%)") row CanvasOverlay;
+@row("web_material", spec = "blur(24px) saturate(180%)") row Hud;
+@row("web_material", spec = "blur(20px) saturate(160%)") row Sidebar;
+@row("web_material", spec = "blur(28px) saturate(180%)") row Popover;
+@row("web_material", spec = "blur(32px) saturate(190%)") row Sheet;
+@row("web_material", spec = "blur(16px) saturate(150%)") row Toolbar;
+@row("web_material", spec = "blur(14px) saturate(140%)") row Overlay;
 
-// GPU SDF compositor glass modes.
+// GPU SDF compositor surface modes.
 @row("gpu_material", spec = "sdf:opaque") row None;
-@row("gpu_material", spec = "sdf:dual-kawase-24") row HudGlass;
-@row("gpu_material", spec = "sdf:dual-kawase-20") row SidebarGlass;
-@row("gpu_material", spec = "sdf:dual-kawase-28") row PopoverGlass;
-@row("gpu_material", spec = "sdf:dual-kawase-32") row SheetGlass;
-@row("gpu_material", spec = "sdf:dual-kawase-16") row ToolbarGlass;
-@row("gpu_material", spec = "sdf:dual-kawase-14") row CanvasOverlay;
+@row("gpu_material", spec = "sdf:dual-kawase-24") row Hud;
+@row("gpu_material", spec = "sdf:dual-kawase-20") row Sidebar;
+@row("gpu_material", spec = "sdf:dual-kawase-28") row Popover;
+@row("gpu_material", spec = "sdf:dual-kawase-32") row Sheet;
+@row("gpu_material", spec = "sdf:dual-kawase-16") row Toolbar;
+@row("gpu_material", spec = "sdf:dual-kawase-14") row Overlay;

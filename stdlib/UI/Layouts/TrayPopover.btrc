@@ -1,0 +1,129 @@
+//! TrayPopover: menu-bar / system-tray popover built from `Popover` + `Surface(Popover)` + `Grid`.
+
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.GridTrack;
+import Library.UI.Layouts.Widget;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+
+/// System-tray popover scaffold with translucent material backdrop, status header, body, and actions.
+public class TrayPopover implements IUiWidget {
+	u64 rootH;
+	u64 surfaceH;
+	u64 titleH;
+	u64 statusH;
+	u64 contentH;
+	u64 actionsH;
+	string prefix;
+	i64 actionCount = 0;
+	bool unmounted = false;
+
+	/// Mounts a `Popover` + `Surface(MaterialKind.Popover)` + `Grid` under `parentHandle`.
+	public TrayPopover(ControlHost host, u64? parentHandle, string tagPrefix, string title, string statusText = "", f64 widthPx = 300.0, f64 heightPx = 340.0, ThemeMode mode = ThemeMode.Dark) {
+		self.prefix = tagPrefix;
+		u64 pop = host.createNode(ControlKind.Popover, scopedTag(tagPrefix, "root"));
+		u64 surf = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "surface"));
+		u64 grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "grid"));
+		u64 titleLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "title"));
+		u64 statusLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "status"));
+		u64 body = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "content"));
+		u64 footer = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "actions"));
+
+		self.rootH = pop;
+		self.surfaceH = surf;
+		self.titleH = titleLbl;
+		self.statusH = statusLbl;
+		self.contentH = body;
+		self.actionsH = footer;
+
+		host.tree.setPreferredSize(pop, Math.max(160.0, widthPx), Math.max(120.0, heightPx));
+		host.tree.setMaterial(surf, MaterialKind.Popover);
+		host.tree.setCornerRadius(surf, f64(radiusPx(RadiusToken.Lg)));
+		host.tree.setFlexGrow(surf, 1.0);
+		host.tree.setPaddingUniform(surf, f64(spacingPx(SpacingToken.Md)));
+
+		host.tree.setFlexGrow(grid, 1.0);
+		host.tree.setGap(grid, f64(spacingPx(SpacingToken.Sm)));
+		Vector<GridTrack> cols = Vector<GridTrack>(1);
+		cols.push(GridTrack.fr(1.0));
+		Vector<GridTrack> rows = Vector<GridTrack>(4);
+		rows.push(GridTrack.fixed(24.0));
+		rows.push(GridTrack.fixed(20.0));
+		rows.push(GridTrack.fr(1.0));
+		rows.push(GridTrack.fixed(32.0));
+		host.tree.setGridTrackColumns(grid, cols, 0.0);
+		host.tree.setGridTrackRows(grid, rows, f64(spacingPx(SpacingToken.Sm)));
+
+		host.tree.setText(titleLbl, title);
+		host.tree.setFontSize(titleLbl, f64(typeScaleSize(TypeScale.Headline)));
+		host.tree.setGridPlacement(titleLbl, 0, 0, 1, 1);
+
+		host.tree.setText(statusLbl, statusText);
+		host.tree.setFontSize(statusLbl, f64(typeScaleSize(TypeScale.Caption)));
+		host.tree.setGridPlacement(statusLbl, 0, 1, 1, 1);
+
+		host.tree.setGridPlacement(body, 0, 2, 1, 1);
+		host.tree.setHorizontal(footer, true);
+		host.tree.setGap(footer, f64(spacingPx(SpacingToken.Sm)));
+		host.tree.setGridPlacement(footer, 0, 3, 1, 1);
+
+		host.appendChild(pop, surf);
+		host.appendChild(surf, grid);
+		host.appendChild(grid, titleLbl);
+		host.appendChild(grid, statusLbl);
+		host.appendChild(grid, body);
+		host.appendChild(grid, footer);
+		self.applyTheme(host, mode);
+		if (parentHandle != null) {
+			host.appendChild(parentHandle, pop);
+		}
+	}
+
+	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @noThrow public string tagPrefix { get => self.prefix; }
+	@inline @realtime public u64 contentHandle { get => self.contentH; }
+	@inline @realtime public u64 titleHandle { get => self.titleH; }
+	@inline @realtime public u64 statusHandle { get => self.statusH; }
+	@inline @realtime public u64 actionsHandle { get => self.actionsH; }
+
+	/// Updates theme-aware text and border tokens for `mode` (Light, Dark, or HighContrast).
+	public void applyTheme(ControlHost host, ThemeMode mode) {
+		host.tree.setForeground(self.titleH, themeColorRgba(mode, ColorToken.TextPrimary));
+		host.tree.setForeground(self.statusH, themeColorRgba(mode, ColorToken.TextSecondary));
+		host.tree.setBorderColor(self.surfaceH, materialBorderRgba(mode, MaterialKind.Popover));
+	}
+
+	/// Updates the popover's status subtitle in place.
+	public void setStatusText(ControlHost host, string text) {
+		host.tree.setText(self.statusH, text);
+	}
+
+	/// Appends a footer action `Button` wired to `onClick` and returns its handle.
+	public u64 addAction(ControlHost host, string label, Function<void(u64)> onClick) {
+		i64 idx = self.actionCount;
+		self.actionCount += 1;
+		u64 btn = host.createNode(ControlKind.Button, scopedTag(self.prefix, f"action_{idx}"));
+		host.tree.setTitle(btn, label);
+		host.tree.setFlexGrow(btn, 1.0);
+		host.tree.setPreferredSize(btn, 0.0, 28.0);
+		host.appendChild(self.actionsH, btn);
+		host.onClick(btn, onClick);
+		return btn;
+	}
+
+	/// Shows or hides the popover in place.
+	public void setOpen(ControlHost host, bool open) {
+		host.tree.setVisible(self.rootH, open);
+	}
+
+	public void unmount(ControlHost host) {
+		if (self.unmounted) {
+			return;
+		}
+		self.unmounted = true;
+		if (host.tree.isValid(self.rootH)) {
+			host.destroySubtree(self.rootH);
+		}
+	}
+}

@@ -1,14 +1,25 @@
-//! LayoutEngine: zero-alloc-per-frame 6-pass non-recursive constraint/flex/grid/split layout solver.
+//! LayoutEngine: zero-alloc-per-frame 6-pass non-recursive unified Z-layered `Grid` layout solver.
 //!
-//! Uses a double-buffered `LayoutFrame` (`prev` + `curr` flat rect arrays) so steady-state
-//! `solve()` runs perform zero heap allocations and emit a single diffed `batchArrange` slot list.
+//! Unifies single-axis stacks, Fixed/Fr/Auto/Virtual tracks, resizable split dividers, 12-column
+//! responsive breakpoints, and Z-layered overlapping cells (multiple children sharing `(col, row)`
+//! ordered by `zIndex`). Emits a double-buffered `O(dirty)` `batchArrange` slot list snapped to
+//! `backingScale` on settle with `view_rebuilds == 0` across resizes.
 
 import Library.UI.ControlCatalog;
-import Library.UI.TestingHooks;
+import Library.UI.Geometry;
+import Library.UI.Layout.GridTrack;
 import Library.UI.Tree.NodeStorage;
 import Library.UI.Tree.ViewTree;
 
 const f64 LAYOUT_EPS = 0.001;
+const i64 MAX_SOLVER_TRACKS = 128;
+const i64 TEXT_CACHE_MIN_CAP = 16;
+const i64 TEXT_CACHE_MAX_CAP = 16384;
+const f64 DEFAULT_MEASURE_FONT_PT = 13.0;
+const u64 FNV1A_OFFSET_BASIS = 14695981039346656037;
+const u64 FNV1A_PRIME = 1099511628211;
+const f64 GLYPH_WIDTH_FACTOR = 0.62;
+const f64 GLYPH_LINE_HEIGHT_FACTOR = 1.35;
 
 /// Fixed-capacity direct-mapped text metric cache performing zero allocations per lookup.
 public class TextMeasureCache {
@@ -21,20 +32,18 @@ public class TextMeasureCache {
 
 	/// Creates a text measurement cache with power-of-two `capacity` slots.
 	public TextMeasureCache(i64 capacity = 256) {
-		i64 c = i64(Math.nextPow2(u64(Math.clamp(capacity, 16, 16384))));
+		i64 c = i64(Math.nextPow2(u64(Math.clamp(capacity, TEXT_CACHE_MIN_CAP, TEXT_CACHE_MAX_CAP))));
 		self.mask = c - 1;
 		self.keys = MemoryRange.allocate<u64>(c);
 		self.widths = MemoryRange.allocate<f64>(c);
 		self.heights = MemoryRange.allocate<f64>(c);
 	}
 
-	/// Number of cache hits since creation or `clear()`.
 	@inline @realtime @range(min = 0) public i64 hitCount { get {
 		i64 v = self.hits;
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Number of cache misses since creation or `clear()`.
 	@inline @realtime @range(min = 0) public i64 missCount { get {
 		i64 v = self.misses;
 		return v >= 0 ? v : 0;
@@ -49,12 +58,12 @@ public class TextMeasureCache {
 
 	/// Measures `(width, height)` for `text` at `fontSize` with O(1) zero-allocation caching.
 	@ui public (f64, f64) measure(string text, f64 fontSize) {
-		f64 fs = Math.isFinite(fontSize) && fontSize >= 1.0 ? fontSize : 13.0;
-		u64 h = 14695981039346656037;
+		f64 fs = Math.isFinite(fontSize) && fontSize >= 1.0 ? fontSize : DEFAULT_MEASURE_FONT_PT;
+		u64 h = FNV1A_OFFSET_BASIS;
 		for (i64 i = 0; i < text.length; i += 1) {
-			h = (h ^ u64(text.byteAt(i))) * 1099511628211;
+			h = (h ^ u64(text.byteAt(i))) * FNV1A_PRIME;
 		}
-		h = h ^ (Math.f64ToBits(fs) * 1099511628211);
+		h = h ^ (Math.f64ToBits(fs) * FNV1A_PRIME);
 		if (h == 0) {
 			h = 1;
 		}
@@ -78,8 +87,8 @@ public class TextMeasureCache {
 			}
 		}
 		maxCols = Math.max(maxCols, curCols);
-		f64 w = f64(maxCols) * fs * 0.62;
-		f64 ht = f64(lines) * fs * 1.35;
+		f64 w = f64(maxCols) * fs * GLYPH_WIDTH_FACTOR;
+		f64 ht = f64(lines) * fs * GLYPH_LINE_HEIGHT_FACTOR;
 		self.keys[slot] = h;
 		self.widths[slot] = w;
 		self.heights[slot] = ht;
@@ -87,7 +96,7 @@ public class TextMeasureCache {
 	}
 }
 
-/// Double-buffered flat layout frame storing `prev` and `curr` rectangles and changed arrange slots.
+/// Double-buffered flat SoA layout frame storing `prev` and `curr` rectangles, Z-sorted DFS order, and dirty slots.
 public class LayoutFrame {
 	i64 cap;
 	MemoryRange<u64> prevHandles;
@@ -109,13 +118,17 @@ public class LayoutFrame {
 	MemoryRange<i64> topoSlots;
 	MemoryRange<i64> dfsStack;
 	MemoryRange<i64> dirtySlots;
+	MemoryRange<f64> colOff;
+	MemoryRange<f64> colSz;
+	MemoryRange<f64> rowOff;
+	MemoryRange<f64> rowSz;
+	MemoryRange<f64> trackAuto;
 	i64 topoCount = 0;
 	i64 changedCount = 0;
 	i64 solves = 0;
 
-	/// Creates a double-buffered `LayoutFrame` sized for `initialCapacity` slots.
 	public LayoutFrame(i64 initialCapacity = 128) {
-		i64 c = i64(Math.nextPow2(u64(Math.clamp(initialCapacity, 16, 1048576))));
+		i64 c = i64(Math.nextPow2(u64(Math.clamp(initialCapacity, 16, MAX_NODE_STORAGE_CAP))));
 		self.cap = c;
 		self.prevHandles = MemoryRange.allocate<u64>(c);
 		self.prevParentSlots = MemoryRange.allocate<i64>(c);
@@ -136,37 +149,37 @@ public class LayoutFrame {
 		self.topoSlots = MemoryRange.allocate<i64>(c);
 		self.dfsStack = MemoryRange.allocate<i64>(c);
 		self.dirtySlots = MemoryRange.allocate<i64>(c);
+		self.colOff = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
+		self.colSz = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
+		self.rowOff = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
+		self.rowSz = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
+		self.trackAuto = MemoryRange.allocate<f64>(MAX_SOLVER_TRACKS);
 		self.prevParentSlots.fill(-1);
 		self.prevW.fill(-1.0);
 	}
 
-	/// Preallocated slot capacity of this frame.
 	@inline @realtime @range(min = 1) public i64 capacity { get {
 		i64 v = self.cap;
 		return v >= 1 ? v : 1;
 	} }
 
-	/// Number of visible nodes traversed in the latest solve.
 	@inline @realtime @range(min = 0) public i64 visibleNodeCount { get {
 		i64 v = self.topoCount;
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Number of rectangles that changed between `prev` and `curr` on the latest solve.
 	@inline @realtime @range(min = 0) public i64 dirtyRectCount { get {
 		i64 v = self.changedCount;
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Total completed solve invocations.
 	@inline @realtime @range(min = 0) public i64 solveCount { get {
 		i64 v = self.solves;
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Ensures backing capacity fits `requiredSlots` (no-op once sized; capped at 1,048,576 slots).
 	public void ensureCapacity(i64 requiredSlots) {
-		if (requiredSlots > 1048576) {
+		if (requiredSlots > MAX_NODE_STORAGE_CAP) {
 			throw OutOfMemory(requiredSlots);
 		}
 		if (requiredSlots <= self.cap) {
@@ -213,7 +226,6 @@ public class LayoutFrame {
 		self.cap = c;
 	}
 
-	/// Marks `slot` as dirty for arrangement on the next solve (e.g. after reparent or detach/reattach).
 	@inline @ui public void invalidateSlot(i64 slot) {
 		if (slot >= 0 && slot < self.cap) {
 			self.prevHandles[slot] = 0;
@@ -221,54 +233,45 @@ public class LayoutFrame {
 		}
 	}
 
-	/// Solved rectangle for `slot` (`x, y, width, height`) with zero allocation.
 	@inline @ui public (f64, f64, f64, f64) rectTupleAtSlot(i64 slot) {
 		return (self.currX[slot], self.currY[slot], self.currW[slot], self.currH[slot]);
 	}
 
-	/// Solved `UiRect` for `handle`, or `null` if invalid or out of capacity.
-	public UiRect? rectOf(ViewTree tree, u64 handle) {
+	/// Solved `Rect` for `handle`, or `null` if invalid or out of capacity.
+	public Rect? rectOf(ViewTree tree, u64 handle) {
 		i64? slot = tree.slotOf(handle);
 		if (slot == null || slot < 0 || slot >= self.cap) {
 			return null;
 		}
-		return UiRect(self.currX[slot], self.currY[slot], self.currW[slot], self.currH[slot]);
+		return Rect(self.currX[slot], self.currY[slot], self.currW[slot], self.currH[slot]);
 	}
 
-	/// Topological slot at `index` (`0 .. visibleNodeCount - 1`).
 	@inline @ui public i64 topoSlotAt(i64 index) {
 		return self.topoSlots[index];
 	}
 
-	/// Changed arrange slot at `index` (`0 .. dirtyRectCount - 1`).
 	@inline @ui public i64 dirtySlotAt(i64 index) {
 		return self.dirtySlots[index];
 	}
 }
 
-/// 6-pass non-recursive layout solver with zero steady-state heap allocations.
+/// 6-pass non-recursive unified Z-layered `Grid` layout solver with zero steady-state heap allocations.
 public class LayoutEngine {
 	LayoutFrame layoutFrame;
 	TextMeasureCache measureCache;
 
-	/// Creates a `LayoutEngine` with preallocated `LayoutFrame` and `TextMeasureCache`.
 	public LayoutEngine(i64 initialCapacity = 128) {
 		self.layoutFrame = LayoutFrame(initialCapacity);
 		self.measureCache = TextMeasureCache(256);
 	}
 
-	/// Current double-buffered `LayoutFrame`.
 	@inline @realtime public LayoutFrame frame { get => self.layoutFrame; }
-
-	/// Text measurement cache used during intrinsic measure passes.
 	@inline @realtime public TextMeasureCache textCache { get => self.measureCache; }
 
 	@ui private void measureLeaf(NodeStorage st, i64 s) {
 		ControlKind k = st.kinds[s];
-		f64 pw = st.prefW[s];
-		f64 ph = st.prefH[s];
-		f64 mw = pw;
-		f64 mh = ph;
+		f64 mw = st.prefW[s];
+		f64 mh = st.prefH[s];
 		if (mw <= 0.0 || mh <= 0.0) {
 			switch (k) {
 				case ControlKind.Label:
@@ -288,6 +291,8 @@ public class LayoutEngine {
 					mw = mw > 0.0 ? mw : Math.max(64.0, bw + 24.0);
 					mh = mh > 0.0 ? mh : Math.max(28.0, bh + 10.0);
 				case ControlKind.TextField:
+					mw = mw > 0.0 ? mw : 180.0;
+					mh = mh > 0.0 ? mh : 28.0;
 				case ControlKind.SearchField:
 					mw = mw > 0.0 ? mw : 180.0;
 					mh = mh > 0.0 ? mh : 28.0;
@@ -297,7 +302,15 @@ public class LayoutEngine {
 				case ControlKind.Switch:
 					mw = mw > 0.0 ? mw : 44.0;
 					mh = mh > 0.0 ? mh : 24.0;
+				case ControlKind.Picker:
+					mw = mw > 0.0 ? mw : 140.0;
+					mh = mh > 0.0 ? mh : 28.0;
+				case ControlKind.SegmentedControl:
+					mw = mw > 0.0 ? mw : 140.0;
+					mh = mh > 0.0 ? mh : 28.0;
 				case ControlKind.ProgressIndicator:
+					mw = mw > 0.0 ? mw : 140.0;
+					mh = mh > 0.0 ? mh : 14.0;
 				case ControlKind.LevelIndicator:
 					mw = mw > 0.0 ? mw : 140.0;
 					mh = mh > 0.0 ? mh : 14.0;
@@ -314,7 +327,7 @@ public class LayoutEngine {
 		self.layoutFrame.measH[s] = Math.clamp(mh, cMinH, cMaxH);
 	}
 
-	@ui private void measureContainer(NodeStorage st, i64 s) {
+	@ui private void measureContainer(ViewTree tree, NodeStorage st, i64 s) {
 		f64 pl = st.padL[s];
 		f64 pt = st.padT[s];
 		f64 pr = st.padR[s];
@@ -322,41 +335,49 @@ public class LayoutEngine {
 		f64 gap = st.gaps[s];
 		f64 contentW = 0.0;
 		f64 contentH = 0.0;
-		if (st.kinds[s] == ControlKind.Grid) {
-			i64 cols = Math.max(1, st.gridCols[s]);
-			i64 col = 0;
-			i64 rows = 0;
-			i64 visKids = 0;
+		GridTrackConfig? cfg = tree.gridConfigAtSlot(s);
+		if (cfg != null || (st.kinds[s] == ControlKind.Grid && st.gridCols[s] > 1)) {
+			i64 cols = cfg != null && !cfg.colTracks.isEmpty ? cfg.colTracks.length : Math.max(1, st.gridCols[s]);
+			f64 cGap = cfg != null && cfg.colGap > 0.0 ? cfg.colGap : gap;
+			f64 rGap = cfg != null && cfg.rowGap > 0.0 ? cfg.rowGap : gap;
 			f64 maxCellW = 0.0;
 			f64 rowMaxH = 0.0;
 			f64 totalGridH = 0.0;
+			i64 col = 0;
+			i64 rows = 0;
+			i64 visKids = 0;
 			i64 ch = st.firstChildren[s];
 			while (ch >= 0) {
 				if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
 					maxCellW = Math.max(maxCellW, self.layoutFrame.measW[ch]);
 					rowMaxH = Math.max(rowMaxH, self.layoutFrame.measH[ch]);
-					col += 1;
-					visKids += 1;
-					if (col >= cols) {
-						if (rows > 0) {
-							totalGridH += gap;
+					if (st.gridCol[ch] < 0 || st.gridRow[ch] < 0) {
+						col += 1;
+						visKids += 1;
+						if (col >= cols) {
+							if (rows > 0) {
+								totalGridH += rGap;
+							}
+							totalGridH += rowMaxH;
+							rows += 1;
+							col = 0;
+							rowMaxH = 0.0;
 						}
-						totalGridH += rowMaxH;
-						rows += 1;
-						col = 0;
-						rowMaxH = 0.0;
+					} else {
+						visKids = Math.max(visKids, 1);
+						totalGridH = Math.max(totalGridH, self.layoutFrame.measH[ch]);
 					}
 				}
 				ch = st.nextSiblings[ch];
 			}
 			if (col > 0) {
 				if (rows > 0) {
-					totalGridH += gap;
+					totalGridH += rGap;
 				}
 				totalGridH += rowMaxH;
 			}
 			i64 usedCols = Math.min(visKids, cols);
-			contentW = usedCols > 0 ? (maxCellW * f64(usedCols) + gap * f64(usedCols - 1)) : 0.0;
+			contentW = usedCols > 0 ? (maxCellW * f64(usedCols) + cGap * f64(usedCols - 1)) : 0.0;
 			contentH = totalGridH;
 		} else {
 			bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0;
@@ -370,11 +391,16 @@ public class LayoutEngine {
 				if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
 					f64 cw = self.layoutFrame.measW[ch];
 					f64 chH = self.layoutFrame.measH[ch];
-					sumW += cw;
-					sumH += chH;
-					maxW = Math.max(maxW, cw);
-					maxH = Math.max(maxH, chH);
-					visKids += 1;
+					if (st.gridCol[ch] == 0 && st.gridRow[ch] == 0) {
+						maxW = Math.max(maxW, cw);
+						maxH = Math.max(maxH, chH);
+					} else {
+						sumW += cw;
+						sumH += chH;
+						maxW = Math.max(maxW, cw);
+						maxH = Math.max(maxH, chH);
+						visKids += 1;
+					}
 				}
 				ch = st.nextSiblings[ch];
 			}
@@ -394,117 +420,256 @@ public class LayoutEngine {
 		self.layoutFrame.measH[s] = Math.clamp(mh, cMinH, cMaxH);
 	}
 
-	@ui private void constrainChildren(NodeStorage st, i64 s) {
+	@ui private void solveTracks(Vector<GridTrack> tracks, i64 count, f64 availExtent, f64 gap, MemoryRange<f64> autoSizes, MemoryRange<f64> outOff, MemoryRange<f64> outSz) {
+		i64 n = Math.min(count, MAX_SOLVER_TRACKS);
+		if (n <= 0) {
+			return;
+		}
+		f64 totalGap = n > 1 ? gap * f64(n - 1) : 0.0;
+		f64 freeSpace = Math.max(0.0, availExtent - totalGap);
+		f64 used = 0.0;
+		f64 totalFr = 0.0;
+		for (i64 i = 0; i < n; i += 1) {
+			if (i < tracks.length) {
+				GridTrack tr = tracks[i];
+				switch (tr.unit) {
+					case TrackUnit.Fixed:
+						f64 fsz = Math.clamp(tr.value, tr.minPx, tr.maxPx);
+						outSz[i] = fsz;
+						used += fsz;
+					case TrackUnit.Virtual:
+						f64 vsz = Math.clamp(tr.value, tr.minPx, tr.maxPx);
+						outSz[i] = vsz;
+						used += vsz;
+					case TrackUnit.Auto:
+						f64 asz = Math.clamp(autoSizes[i], tr.minPx, tr.maxPx);
+						outSz[i] = asz;
+						used += asz;
+					case TrackUnit.Fr:
+						outSz[i] = 0.0;
+						totalFr += tr.value;
+				}
+			} else {
+				outSz[i] = 0.0;
+				totalFr += 1.0;
+			}
+		}
+		f64 rem = Math.max(0.0, freeSpace - used);
+		for (i64 i = 0; i < n; i += 1) {
+			if (i < tracks.length) {
+				GridTrack tr = tracks[i];
+				if (tr.unit == TrackUnit.Fr && totalFr > 0.0) {
+					outSz[i] = Math.clamp(rem * (tr.value / totalFr), tr.minPx, tr.maxPx);
+				}
+			} else if (totalFr > 0.0) {
+				outSz[i] = rem / totalFr;
+			}
+		}
+		f64 cur = 0.0;
+		for (i64 i = 0; i < n; i += 1) {
+			outOff[i] = cur;
+			cur += outSz[i] + gap;
+		}
+	}
+
+	@ui private void layoutUnifiedGrid(NodeStorage st, i64 s, GridTrackConfig? cfg) {
+		LayoutFrame fr = self.layoutFrame;
 		f64 pl = st.padL[s];
 		f64 pt = st.padT[s];
 		f64 pr = st.padR[s];
 		f64 pb = st.padB[s];
-		f64 innerW = Math.max(0.0, self.layoutFrame.currW[s] - pl - pr);
-		f64 innerH = Math.max(0.0, self.layoutFrame.currH[s] - pt - pb);
+		f64 innerW = Math.max(0.0, fr.currW[s] - pl - pr);
+		f64 innerH = Math.max(0.0, fr.currH[s] - pt - pb);
+		f64 baseGap = st.gaps[s];
+		f64 cGap = cfg != null && cfg.colGap > 0.0 ? cfg.colGap : baseGap;
+		f64 rGap = cfg != null && cfg.rowGap > 0.0 ? cfg.rowGap : baseGap;
+
+		i64 numCols = Math.max(1, st.gridCols[s]);
+		bool hasBp = cfg != null && !cfg.breakpoints.isEmpty;
+		bool hasColTracks = !hasBp && cfg != null && !cfg.colTracks.isEmpty;
+		if (hasBp && cfg != null) {
+			var (bpCols, bpGutter) = cfg.resolveBreakpoint(innerW, numCols, cGap);
+			numCols = Math.min(bpCols, MAX_SOLVER_TRACKS);
+			cGap = bpGutter;
+		} else if (hasColTracks && cfg != null) {
+			numCols = Math.min(cfg.colTracks.length, MAX_SOLVER_TRACKS);
+		}
+		numCols = Math.clamp(numCols, 1, MAX_SOLVER_TRACKS);
+
+		// Determine required row count and auto-track sizes.
+		fr.trackAuto.fill(0.0);
+		i64 numRows = cfg != null && !cfg.rowTracks.isEmpty ? Math.min(cfg.rowTracks.length, MAX_SOLVER_TRACKS) : 0;
+		i64 autoIdx = 0;
+		i64 ch = st.firstChildren[s];
+		while (ch >= 0) {
+			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0 && (st.flags[ch] & NODE_FLAG_EXPLICIT_POS) == 0) {
+				i64 c = st.gridCol[ch];
+				i64 r = st.gridRow[ch];
+				i64 cSpan = Math.max(1, st.gridColSpan[ch]);
+				i64 rSpan = Math.max(1, st.gridRowSpan[ch]);
+				if (c < 0 || r < 0) {
+					i64 span = Math.min(cSpan, numCols);
+					i64 colRem = autoIdx % numCols;
+					if (colRem + span > numCols) {
+						autoIdx += numCols - colRem;
+					}
+					c = autoIdx % numCols;
+					r = autoIdx / numCols;
+					autoIdx += span;
+				}
+				if (c >= 0 && c < MAX_SOLVER_TRACKS && cSpan == 1) {
+					fr.trackAuto[c] = Math.max(fr.trackAuto[c], fr.measW[ch]);
+				}
+				numRows = Math.max(numRows, Math.min(MAX_SOLVER_TRACKS, r + rSpan));
+			}
+			ch = st.nextSiblings[ch];
+		}
+		numRows = Math.clamp(numRows, 1, MAX_SOLVER_TRACKS);
+
+		// Solve column tracks.
+		if (hasColTracks && cfg != null) {
+			self.solveTracks(cfg.colTracks, numCols, innerW, cGap, fr.trackAuto, fr.colOff, fr.colSz);
+		} else {
+			f64 cellW = Math.max(0.0, (innerW - cGap * f64(numCols - 1)) / f64(numCols));
+			f64 cx = 0.0;
+			for (i64 i = 0; i < numCols; i += 1) {
+				fr.colOff[i] = cx;
+				fr.colSz[i] = cellW;
+				cx += cellW + cGap;
+			}
+		}
+
+		// Collect auto row heights.
+		fr.trackAuto.fill(0.0);
+		autoIdx = 0;
+		ch = st.firstChildren[s];
+		while (ch >= 0) {
+			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0 && (st.flags[ch] & NODE_FLAG_EXPLICIT_POS) == 0) {
+				i64 c = st.gridCol[ch];
+				i64 r = st.gridRow[ch];
+				i64 cSpan = Math.max(1, st.gridColSpan[ch]);
+				i64 rSpan = Math.max(1, st.gridRowSpan[ch]);
+				if (c < 0 || r < 0) {
+					i64 span = Math.min(cSpan, numCols);
+					i64 colRem = autoIdx % numCols;
+					if (colRem + span > numCols) {
+						autoIdx += numCols - colRem;
+					}
+					c = autoIdx % numCols;
+					r = autoIdx / numCols;
+					autoIdx += span;
+				}
+				if (r >= 0 && r < MAX_SOLVER_TRACKS && rSpan == 1) {
+					fr.trackAuto[r] = Math.max(fr.trackAuto[r], fr.measH[ch]);
+				}
+			}
+			ch = st.nextSiblings[ch];
+		}
+
+		// Solve row tracks.
+		bool hasRowTracks = cfg != null && !cfg.rowTracks.isEmpty;
+		if (hasRowTracks && cfg != null) {
+			self.solveTracks(cfg.rowTracks, numRows, innerH, rGap, fr.trackAuto, fr.rowOff, fr.rowSz);
+		} else {
+			f64 cy = 0.0;
+			for (i64 r = 0; r < numRows; r += 1) {
+				f64 rh = numRows == 1 && hasColTracks ? innerH : fr.trackAuto[r];
+				fr.rowOff[r] = cy;
+				fr.rowSz[r] = rh;
+				cy += rh + rGap;
+			}
+		}
+
+		// Place every visible child into its (possibly Z-shared) spanned cell box.
+		LayoutAlign align = st.alignments[s];
+		autoIdx = 0;
+		ch = st.firstChildren[s];
+		while (ch >= 0) {
+			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+				f64 cMinW = st.minW[ch];
+				f64 cMaxW = Math.max(cMinW, st.maxW[ch]);
+				f64 cMinH = st.minH[ch];
+				f64 cMaxH = Math.max(cMinH, st.maxH[ch]);
+				if ((st.flags[ch] & NODE_FLAG_EXPLICIT_POS) != 0) {
+					fr.currW[ch] = Math.clamp(fr.measW[ch], cMinW, cMaxW);
+					fr.currH[ch] = Math.clamp(fr.measH[ch], cMinH, cMaxH);
+					fr.relX[ch] = pl + st.posX[ch];
+					fr.relY[ch] = pt + st.posY[ch];
+				} else {
+					i64 c = st.gridCol[ch];
+					i64 r = st.gridRow[ch];
+					i64 cSpan = Math.max(1, st.gridColSpan[ch]);
+					i64 rSpan = Math.max(1, st.gridRowSpan[ch]);
+					if (c < 0 || r < 0) {
+						i64 span = Math.min(cSpan, numCols);
+						i64 colRem = autoIdx % numCols;
+						if (colRem + span > numCols) {
+							autoIdx += numCols - colRem;
+						}
+						c = autoIdx % numCols;
+						r = autoIdx / numCols;
+						autoIdx += span;
+					}
+					i64 c0 = Math.clamp(c, 0, numCols - 1);
+					i64 c1 = Math.clamp(c0 + cSpan - 1, c0, numCols - 1);
+					i64 r0 = Math.clamp(r, 0, numRows - 1);
+					i64 r1 = Math.clamp(r0 + rSpan - 1, r0, numRows - 1);
+					f64 cellX = pl + fr.colOff[c0];
+					f64 cellY = pt + fr.rowOff[r0];
+					f64 cellW = Math.max(0.0, (fr.colOff[c1] + fr.colSz[c1]) - fr.colOff[c0]);
+					f64 cellH = Math.max(0.0, (fr.rowOff[r1] + fr.rowSz[r1]) - fr.rowOff[r0]);
+					LayoutAlign childAlign = (st.flags[ch] & NODE_FLAG_HAS_ALIGN_SELF) != 0 ? st.selfAligns[ch] : align;
+					f64 w = Math.clamp(childAlign == LayoutAlign.Stretch ? cellW : Math.min(fr.measW[ch], cellW), cMinW, cMaxW);
+					f64 h = Math.clamp(childAlign == LayoutAlign.Stretch ? cellH : Math.min(fr.measH[ch], cellH), cMinH, cMaxH);
+					f64 ox = 0.0;
+					f64 oy = 0.0;
+					switch (childAlign) {
+						case LayoutAlign.Center:
+							ox = Math.max(0.0, (cellW - w) * 0.5);
+							oy = Math.max(0.0, (cellH - h) * 0.5);
+						case LayoutAlign.End:
+							ox = Math.max(0.0, cellW - w);
+							oy = Math.max(0.0, cellH - h);
+						case LayoutAlign.Start:
+							ox = 0.0;
+							oy = 0.0;
+						case LayoutAlign.Stretch:
+							ox = 0.0;
+							oy = 0.0;
+					}
+					fr.currW[ch] = w;
+					fr.currH[ch] = h;
+					fr.relX[ch] = cellX + ox;
+					fr.relY[ch] = cellY + oy;
+				}
+			}
+			ch = st.nextSiblings[ch];
+		}
+	}
+
+	@ui private void layoutFlexStack(NodeStorage st, i64 s) {
+		LayoutFrame fr = self.layoutFrame;
+		f64 pl = st.padL[s];
+		f64 pt = st.padT[s];
+		f64 pr = st.padR[s];
+		f64 pb = st.padB[s];
+		f64 innerW = Math.max(0.0, fr.currW[s] - pl - pr);
+		f64 innerH = Math.max(0.0, fr.currH[s] - pt - pb);
 		f64 gap = st.gaps[s];
-		ControlKind kind = st.kinds[s];
 		bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0;
+		LayoutAlign align = st.alignments[s];
 
-		if (kind == ControlKind.SplitLayout) {
-			f64 ratio = st.splitRatios[s];
-			i64 c0 = st.firstChildren[s];
-			while (c0 >= 0 && (st.flags[c0] & NODE_FLAG_VISIBLE) == 0) {
-				c0 = st.nextSiblings[c0];
-			}
-			if (c0 < 0) {
-				return;
-			}
-			i64 c1 = st.nextSiblings[c0];
-			while (c1 >= 0 && (st.flags[c1] & NODE_FLAG_VISIBLE) == 0) {
-				c1 = st.nextSiblings[c1];
-			}
-			f64 minW0 = st.minW[c0];
-			f64 maxW0 = Math.max(minW0, st.maxW[c0]);
-			f64 minH0 = st.minH[c0];
-			f64 maxH0 = Math.max(minH0, st.maxH[c0]);
-			if (c1 < 0) {
-				self.layoutFrame.currW[c0] = Math.clamp(innerW, minW0, maxW0);
-				self.layoutFrame.currH[c0] = Math.clamp(innerH, minH0, maxH0);
-				return;
-			}
-			f64 minW1 = st.minW[c1];
-			f64 maxW1 = Math.max(minW1, st.maxW[c1]);
-			f64 minH1 = st.minH[c1];
-			f64 maxH1 = Math.max(minH1, st.maxH[c1]);
-			if (horiz) {
-				f64 avail = Math.max(0.0, innerW - gap);
-				f64 w0 = Math.clamp(Math.floor(avail * ratio), minW0, maxW0);
-				if (w0 > avail && avail >= minW0) {
-					w0 = avail;
-				}
-				f64 rem1 = Math.max(0.0, avail - w0);
-				if (rem1 < minW1 && avail >= (minW0 + minW1)) {
-					w0 = Math.clamp(avail - minW1, minW0, maxW0);
-					rem1 = Math.max(0.0, avail - w0);
-				}
-				f64 w1 = Math.clamp(rem1, minW1, maxW1);
-				self.layoutFrame.currW[c0] = w0;
-				self.layoutFrame.currH[c0] = Math.clamp(innerH, minH0, maxH0);
-				self.layoutFrame.currW[c1] = w1;
-				self.layoutFrame.currH[c1] = Math.clamp(innerH, minH1, maxH1);
-			} else {
-				f64 avail = Math.max(0.0, innerH - gap);
-				f64 h0 = Math.clamp(Math.floor(avail * ratio), minH0, maxH0);
-				if (h0 > avail && avail >= minH0) {
-					h0 = avail;
-				}
-				f64 rem1 = Math.max(0.0, avail - h0);
-				if (rem1 < minH1 && avail >= (minH0 + minH1)) {
-					h0 = Math.clamp(avail - minH1, minH0, maxH0);
-					rem1 = Math.max(0.0, avail - h0);
-				}
-				f64 h1 = Math.clamp(rem1, minH1, maxH1);
-				self.layoutFrame.currW[c0] = Math.clamp(innerW, minW0, maxW0);
-				self.layoutFrame.currH[c0] = h0;
-				self.layoutFrame.currW[c1] = Math.clamp(innerW, minW1, maxW1);
-				self.layoutFrame.currH[c1] = h1;
-			}
-			i64 extra = st.nextSiblings[c1];
-			while (extra >= 0) {
-				if ((st.flags[extra] & NODE_FLAG_VISIBLE) != 0) {
-					self.layoutFrame.currW[extra] = 0.0;
-					self.layoutFrame.currH[extra] = 0.0;
-				}
-				extra = st.nextSiblings[extra];
-			}
-			return;
-		}
-
-		if (kind == ControlKind.Grid) {
-			i64 cols = Math.max(1, st.gridCols[s]);
-			f64 cellW = Math.max(0.0, (innerW - gap * f64(cols - 1)) / f64(cols));
-			i64 ch = st.firstChildren[s];
-			while (ch >= 0) {
-				if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
-					f64 cMinW = st.minW[ch];
-					f64 cMaxW = Math.max(cMinW, st.maxW[ch]);
-					f64 cMinH = st.minH[ch];
-					f64 cMaxH = Math.max(cMinH, st.maxH[ch]);
-					self.layoutFrame.currW[ch] = Math.clamp(cellW, cMinW, cMaxW);
-					self.layoutFrame.currH[ch] = Math.clamp(self.layoutFrame.measH[ch], cMinH, cMaxH);
-				}
-				ch = st.nextSiblings[ch];
-			}
-			return;
-		}
-
-		// Flex/stack distribution along main axis, stretch/align along cross axis.
 		f64 fixedMain = 0.0;
 		f64 totalFlex = 0.0;
 		i64 visKids = 0;
 		i64 ch = st.firstChildren[s];
 		while (ch >= 0) {
-			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0 && (st.flags[ch] & NODE_FLAG_EXPLICIT_POS) == 0 && !(st.gridCol[ch] == 0 && st.gridRow[ch] == 0)) {
 				f64 fl = st.flexGrows[ch];
 				if (fl > 0.0) {
 					totalFlex += fl;
 				} else {
-					fixedMain += horiz ? self.layoutFrame.measW[ch] : self.layoutFrame.measH[ch];
+					fixedMain += horiz ? fr.measW[ch] : fr.measH[ch];
 				}
 				visKids += 1;
 			}
@@ -512,148 +677,76 @@ public class LayoutEngine {
 		}
 		f64 totalGap = visKids > 1 ? gap * f64(visKids - 1) : 0.0;
 		f64 availMain = Math.max(0.0, (horiz ? innerW : innerH) - fixedMain - totalGap);
-		LayoutAlign align = st.alignments[s];
+		f64 cursor = horiz ? pl : pt;
 
 		ch = st.firstChildren[s];
 		while (ch >= 0) {
 			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
-				f64 fl = st.flexGrows[ch];
-				f64 mainSz = fl > 0.0 && totalFlex > 0.0 ? (availMain * (fl / totalFlex)) : (horiz ? self.layoutFrame.measW[ch] : self.layoutFrame.measH[ch]);
-				f64 crossAvail = horiz ? innerH : innerW;
-				f64 crossMeas = horiz ? self.layoutFrame.measH[ch] : self.layoutFrame.measW[ch];
-				f64 crossSz = align == LayoutAlign.Stretch ? crossAvail : Math.min(crossMeas, crossAvail);
-				f64 w = horiz ? mainSz : crossSz;
-				f64 h = horiz ? crossSz : mainSz;
 				f64 cMinW = st.minW[ch];
 				f64 cMaxW = Math.max(cMinW, st.maxW[ch]);
 				f64 cMinH = st.minH[ch];
 				f64 cMaxH = Math.max(cMinH, st.maxH[ch]);
-				self.layoutFrame.currW[ch] = Math.clamp(w, cMinW, cMaxW);
-				self.layoutFrame.currH[ch] = Math.clamp(h, cMinH, cMaxH);
-			}
-			ch = st.nextSiblings[ch];
-		}
-	}
-
-	@ui private void alignChildren(NodeStorage st, i64 s) {
-		f64 pl = st.padL[s];
-		f64 pt = st.padT[s];
-		f64 pr = st.padR[s];
-		f64 pb = st.padB[s];
-		f64 innerW = Math.max(0.0, self.layoutFrame.currW[s] - pl - pr);
-		f64 innerH = Math.max(0.0, self.layoutFrame.currH[s] - pt - pb);
-		f64 gap = st.gaps[s];
-		ControlKind kind = st.kinds[s];
-
-		if (kind == ControlKind.SplitLayout) {
-			bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0;
-			i64 c0 = st.firstChildren[s];
-			while (c0 >= 0 && (st.flags[c0] & NODE_FLAG_VISIBLE) == 0) {
-				c0 = st.nextSiblings[c0];
-			}
-			if (c0 < 0) {
-				return;
-			}
-			self.layoutFrame.relX[c0] = pl;
-			self.layoutFrame.relY[c0] = pt;
-			i64 c1 = st.nextSiblings[c0];
-			while (c1 >= 0 && (st.flags[c1] & NODE_FLAG_VISIBLE) == 0) {
-				c1 = st.nextSiblings[c1];
-			}
-			if (c1 < 0) {
-				return;
-			}
-			if (horiz) {
-				self.layoutFrame.relX[c1] = pl + self.layoutFrame.currW[c0] + gap;
-				self.layoutFrame.relY[c1] = pt;
-			} else {
-				self.layoutFrame.relX[c1] = pl;
-				self.layoutFrame.relY[c1] = pt + self.layoutFrame.currH[c0] + gap;
-			}
-			i64 extra = st.nextSiblings[c1];
-			while (extra >= 0) {
-				if ((st.flags[extra] & NODE_FLAG_VISIBLE) != 0) {
-					self.layoutFrame.relX[extra] = pl;
-					self.layoutFrame.relY[extra] = pt;
-				}
-				extra = st.nextSiblings[extra];
-			}
-			return;
-		}
-
-		if (kind == ControlKind.Grid) {
-			i64 cols = Math.max(1, st.gridCols[s]);
-			f64 cellW = Math.max(0.0, (innerW - gap * f64(cols - 1)) / f64(cols));
-			i64 col = 0;
-			f64 cursorX = pl;
-			f64 cursorY = pt;
-			f64 rowMaxH = 0.0;
-			i64 ch = st.firstChildren[s];
-			while (ch >= 0) {
-				if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
-					self.layoutFrame.relX[ch] = cursorX;
-					self.layoutFrame.relY[ch] = cursorY;
-					rowMaxH = Math.max(rowMaxH, self.layoutFrame.currH[ch]);
-					col += 1;
-					if (col >= cols) {
-						col = 0;
-						cursorX = pl;
-						cursorY += rowMaxH + gap;
-						rowMaxH = 0.0;
+				if ((st.flags[ch] & NODE_FLAG_EXPLICIT_POS) != 0) {
+					fr.currW[ch] = Math.clamp(fr.measW[ch], cMinW, cMaxW);
+					fr.currH[ch] = Math.clamp(fr.measH[ch], cMinH, cMaxH);
+					fr.relX[ch] = pl + st.posX[ch];
+					fr.relY[ch] = pt + st.posY[ch];
+				} else if (st.gridCol[ch] == 0 && st.gridRow[ch] == 0) {
+					// Explicit Z-layered overlay child occupies inner container without shifting flow.
+					fr.currW[ch] = Math.clamp(innerW, cMinW, cMaxW);
+					fr.currH[ch] = Math.clamp(innerH, cMinH, cMaxH);
+					fr.relX[ch] = pl;
+					fr.relY[ch] = pt;
+				} else {
+					f64 fl = st.flexGrows[ch];
+					f64 mainSz = fl > 0.0 && totalFlex > 0.0 ? (availMain * (fl / totalFlex)) : (horiz ? fr.measW[ch] : fr.measH[ch]);
+					f64 crossAvail = horiz ? innerH : innerW;
+					f64 crossMeas = horiz ? fr.measH[ch] : fr.measW[ch];
+					LayoutAlign childAlign = (st.flags[ch] & NODE_FLAG_HAS_ALIGN_SELF) != 0 ? st.selfAligns[ch] : align;
+					f64 crossSz = childAlign == LayoutAlign.Stretch ? crossAvail : Math.min(crossMeas, crossAvail);
+					f64 w = Math.clamp(horiz ? mainSz : crossSz, cMinW, cMaxW);
+					f64 h = Math.clamp(horiz ? crossSz : mainSz, cMinH, cMaxH);
+					f64 crossOff = 0.0;
+					switch (childAlign) {
+						case LayoutAlign.Center:
+							crossOff = Math.max(0.0, (crossAvail - (horiz ? h : w)) * 0.5);
+						case LayoutAlign.End:
+							crossOff = Math.max(0.0, crossAvail - (horiz ? h : w));
+						case LayoutAlign.Start:
+							crossOff = 0.0;
+						case LayoutAlign.Stretch:
+							crossOff = 0.0;
+					}
+					fr.currW[ch] = w;
+					fr.currH[ch] = h;
+					if (horiz) {
+						fr.relX[ch] = cursor;
+						fr.relY[ch] = pt + crossOff;
+						cursor += w + gap;
 					} else {
-						cursorX += cellW + gap;
+						fr.relX[ch] = pl + crossOff;
+						fr.relY[ch] = cursor;
+						cursor += h + gap;
 					}
 				}
-				ch = st.nextSiblings[ch];
-			}
-			return;
-		}
-
-		bool horiz = (st.flags[s] & NODE_FLAG_HORIZONTAL) != 0;
-		LayoutAlign align = st.alignments[s];
-		f64 cursor = horiz ? pl : pt;
-		i64 ch = st.firstChildren[s];
-		while (ch >= 0) {
-			if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
-				f64 cw = self.layoutFrame.currW[ch];
-				f64 chH = self.layoutFrame.currH[ch];
-				f64 crossAvail = horiz ? innerH : innerW;
-				f64 crossSz = horiz ? chH : cw;
-				f64 crossOff = 0.0;
-				switch (align) {
-					case LayoutAlign.Center:
-						crossOff = Math.max(0.0, (crossAvail - crossSz) * 0.5);
-					case LayoutAlign.End:
-						crossOff = Math.max(0.0, crossAvail - crossSz);
-					case LayoutAlign.Start:
-					case LayoutAlign.Stretch:
-						crossOff = 0.0;
-				}
-				if (horiz) {
-					self.layoutFrame.relX[ch] = cursor;
-					self.layoutFrame.relY[ch] = pt + crossOff;
-					cursor += cw + gap;
-				} else {
-					self.layoutFrame.relX[ch] = pl + crossOff;
-					self.layoutFrame.relY[ch] = cursor;
-					cursor += chH + gap;
-				}
 			}
 			ch = st.nextSiblings[ch];
 		}
 	}
 
-	/// Runs all 6 non-recursive passes for `rootHandle` inside `(viewportWidth, viewportHeight)`.
-	/// Automatically grows frame buffers only when `tree.slotCapacity` exceeds current capacity.
-	public i64 solve(ViewTree tree, u64 rootHandle, f64 viewportWidth, f64 viewportHeight) {
+	/// Runs all 6 non-recursive passes for `rootHandle` inside `(viewportWidth, viewportHeight)` at `backingScale`.
+	public i64 solve(ViewTree tree, u64 rootHandle, f64 viewportWidth, f64 viewportHeight, f64 backingScale = 1.0) {
 		self.layoutFrame.ensureCapacity(tree.slotCapacity);
-		return self.solveZeroAlloc(tree, rootHandle, viewportWidth, viewportHeight);
+		return self.solveZeroAlloc(tree, rootHandle, viewportWidth, viewportHeight, backingScale);
 	}
 
-	/// Steady-state non-blocking 6-pass layout solve performing zero steady-state heap allocations.
-	@ui public i64 solveZeroAlloc(ViewTree tree, u64 rootHandle, f64 viewportWidth, f64 viewportHeight) {
+	/// Steady-state non-blocking 6-pass layout solve performing zero heap allocations.
+	@ui public i64 solveZeroAlloc(ViewTree tree, u64 rootHandle, f64 viewportWidth, f64 viewportHeight, f64 backingScale = 1.0) {
 		if (!Math.isFinite(viewportWidth) || !Math.isFinite(viewportHeight) || viewportWidth < 0.0 || viewportHeight < 0.0) {
 			throw InvalidArgumentError("LayoutEngine viewport dimensions must be finite and non-negative");
+		}
+		if (!Math.isFinite(backingScale) || backingScale <= 0.0) {
+			throw InvalidArgumentError("LayoutEngine backingScale must be finite and positive");
 		}
 		i64? rootSlotOpt = tree.slotOf(rootHandle);
 		if (rootSlotOpt == null) {
@@ -666,7 +759,7 @@ public class LayoutEngine {
 		LayoutFrame fr = self.layoutFrame;
 		NodeStorage st = tree.storage;
 
-		// Pass 1: iterative topological DFS (pre-order, preserving sibling order).
+		// Pass 1: iterative Z-sorted topological DFS (lower zIndex paints first; higher hit-tests first).
 		i64 topoLen = 0;
 		i64 sp = 0;
 		if ((st.flags[rootSlot] & NODE_FLAG_VISIBLE) != 0) {
@@ -678,17 +771,37 @@ public class LayoutEngine {
 			i64 s = fr.dfsStack[sp];
 			fr.topoSlots[topoLen] = s;
 			topoLen += 1;
-			i64 childCount = st.childCounts[s];
-			if (childCount > 0) {
+			if (st.childCounts[s] > 0) {
 				i64 base = sp;
 				i64 ch = st.firstChildren[s];
+				bool needsSort = false;
+				i64 prevZ = I64_MIN;
 				while (ch >= 0) {
 					if ((st.flags[ch] & NODE_FLAG_VISIBLE) != 0) {
+						i64 cz = st.zIndices[ch];
+						if (sp > base && cz < prevZ) {
+							needsSort = true;
+						}
+						prevZ = cz;
 						fr.dfsStack[sp] = ch;
 						sp += 1;
 					}
 					ch = st.nextSiblings[ch];
 				}
+				// Stable in-place insertion sort by ascending zIndex when any sibling is out of order.
+				if (needsSort) {
+					for (i64 a = base + 1; a < sp; a += 1) {
+						i64 keySlot = fr.dfsStack[a];
+						i64 keyZ = st.zIndices[keySlot];
+						i64 b = a - 1;
+						while (b >= base && st.zIndices[fr.dfsStack[b]] > keyZ) {
+							fr.dfsStack[b + 1] = fr.dfsStack[b];
+							b -= 1;
+						}
+						fr.dfsStack[b + 1] = keySlot;
+					}
+				}
+				// Reverse slice so LIFO pop preserves ascending Z / sibling order.
 				i64 lo = base;
 				i64 hi = sp - 1;
 				while (lo < hi) {
@@ -711,13 +824,13 @@ public class LayoutEngine {
 		for (i64 i = topoLen - 1; i >= 0; i -= 1) {
 			i64 s = fr.topoSlots[i];
 			if (controlIsContainer(st.kinds[s])) {
-				self.measureContainer(st, s);
+				self.measureContainer(tree, st, s);
 			} else {
 				self.measureLeaf(st, s);
 			}
 		}
 
-		// Pass 3: top-down flex/grid/split constraint sizing.
+		// Pass 3 & 4: top-down unified Z-layered Grid / Flex constraint sizing & local placement.
 		fr.currW[rootSlot] = viewportWidth;
 		fr.currH[rootSlot] = viewportHeight;
 		fr.relX[rootSlot] = 0.0;
@@ -725,28 +838,35 @@ public class LayoutEngine {
 		for (i64 i = 0; i < topoLen; i += 1) {
 			i64 s = fr.topoSlots[i];
 			if (controlIsContainer(st.kinds[s])) {
-				self.constrainChildren(st, s);
+				GridTrackConfig? cfg = tree.gridConfigAtSlot(s);
+				if (cfg != null || (st.kinds[s] == ControlKind.Grid && st.gridCols[s] > 1)) {
+					self.layoutUnifiedGrid(st, s, cfg);
+				} else {
+					self.layoutFlexStack(st, s);
+				}
 			}
 		}
 
-		// Pass 4: local alignment offsets within each parent.
-		for (i64 i = 0; i < topoLen; i += 1) {
-			i64 s = fr.topoSlots[i];
-			if (controlIsContainer(st.kinds[s])) {
-				self.alignChildren(st, s);
-			}
-		}
-
-		// Pass 5: top-down absolute position accumulation.
+		// Pass 5: top-down absolute position accumulation with `backingScale` edge snapping.
 		fr.currX[rootSlot] = 0.0;
 		fr.currY[rootSlot] = 0.0;
+		fr.currW[rootSlot] = Math.max(0.0, snapToBackingScale(fr.currW[rootSlot], backingScale));
+		fr.currH[rootSlot] = Math.max(0.0, snapToBackingScale(fr.currH[rootSlot], backingScale));
 		for (i64 i = 1; i < topoLen; i += 1) {
 			i64 s = fr.topoSlots[i];
 			i64 p = st.parentSlots[s];
 			f64 px = p >= 0 ? fr.currX[p] : 0.0;
 			f64 py = p >= 0 ? fr.currY[p] : 0.0;
-			fr.currX[s] = px + fr.relX[s];
-			fr.currY[s] = py + fr.relY[s];
+			f64 rawX = px + fr.relX[s];
+			f64 rawY = py + fr.relY[s];
+			f64 sx0 = snapToBackingScale(rawX, backingScale);
+			f64 sy0 = snapToBackingScale(rawY, backingScale);
+			f64 sx1 = snapToBackingScale(rawX + fr.currW[s], backingScale);
+			f64 sy1 = snapToBackingScale(rawY + fr.currH[s], backingScale);
+			fr.currX[s] = sx0;
+			fr.currY[s] = sy0;
+			fr.currW[s] = Math.max(0.0, sx1 - sx0);
+			fr.currH[s] = Math.max(0.0, sy1 - sy0);
 		}
 
 		// Pass 6: double-buffer handle, parent, and dirty-rect diff into single batchArrange list.

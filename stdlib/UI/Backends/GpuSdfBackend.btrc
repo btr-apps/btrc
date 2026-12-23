@@ -1,24 +1,29 @@
-//! GpuSdfBackend: deterministic RGBA8 SDF renderer (`IUiBackend` + `IFrameCapture`) and `UiSession`
-//! (`@closes`, `IUiDriverTarget`) for headless rendering, pixel verification, and opt-in themed GPU UI.
+//! GpuSdfBackend: zero-alloc packed-color deterministic RGBA8 SDF renderer (`IUiBackend` + `IFrameCapture`).
+//!
+//! Renders to lightweight `RgbaFrame` (zero `Library.Media` dependency), scales SDF anti-aliasing
+//! feather width by `1.0 / backingScale`, resolves theme-aware Light/Dark/HighContrast `MaterialKind`
+//! tints via packed `u32` `themeColorRgba` / `materialTintRgba`, and draws in Z-sorted order.
 
 import Library.Core.Bytes.Ascii;
-import Library.Media.Image;
-import Library.Media.PngCodec;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.LayoutEngine;
 import Library.UI.MaterialCatalog;
-import Library.UI.TestingHooks;
+import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
-import Library.UI.Tree.CommandBus;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ViewTree;
 
-/// Packs 7 rows of 5 bits (`row 0` in bits `30..34`, ..., `row 6` in bits `0..4`) for crisp 5x7 glyphs.
+const i64 MAX_SDF_DIM = 8192;
+const f64 MAX_BACKING_SCALE = 8.0;
+const i64 BYTES_PER_PIXEL = 4;
+const f64 ALPHA_EPS = 0.001;
+const f64 TEXT_CLIP_MIN_COORD = -65536.0;
+const f64 MIN_TEXT_MAX_WIDTH = 4.0;
+
 @inline @realtime u64 packGlyph(u64 r0, u64 r1, u64 r2, u64 r3, u64 r4, u64 r5, u64 r6) {
 	return (r0 << 30) | (r1 << 25) | (r2 << 20) | (r3 << 15) | (r4 << 10) | (r5 << 5) | r6;
 }
 
-/// Returns packed 5x7 bitmap rows for ASCII character `ch` (uppercase normalized for legibility).
 @realtime u64 glyphBitmap5x7(u8 ch) {
 	u8 c = Ascii.toUpperByte(ch);
 	switch (c) {
@@ -113,12 +118,15 @@ import Library.UI.Tree.ViewTree;
 	}
 }
 
-/// Deterministic software/GPU SDF UI backend producing pixel-verifiable RGBA8 `ImageBuffer` frames.
+/// Deterministic software/GPU SDF UI backend producing pixel-verifiable `RgbaFrame` snapshots.
 public class GpuSdfBackend implements IUiBackend, IFrameCapture {
+	i64 logW;
+	i64 logH;
+	f64 scale;
 	i64 fbWidth;
 	i64 fbHeight;
 	ThemeMode mode;
-	ImageBuffer surface;
+	RgbaFrame surface;
 	Map<u64, ControlKind> peerKinds;
 	ViewTree? boundTree = null;
 	LayoutEngine? boundLayout = null;
@@ -126,77 +134,112 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 	i64 arrangeCalls = 0;
 	i64 propUpdates = 0;
 
-	/// Creates a deterministic SDF UI backend with framebuffer dimensions `(width, height)`.
-	public GpuSdfBackend(i64 width = 640, i64 height = 400, ThemeMode theme = ThemeMode.Dark) {
-		if (width < 1 || height < 1 || width > 8192 || height > 8192) {
-			throw InvalidArgumentError("GpuSdfBackend dimensions must be in 1..8192");
+	/// Creates a deterministic SDF UI backend at logical `(width, height)` and display `backingScale`.
+	public GpuSdfBackend(i64 width = 640, i64 height = 400, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0) {
+		if (width < 1 || height < 1 || width > MAX_SDF_DIM || height > MAX_SDF_DIM) {
+			throw InvalidArgumentError("GpuSdfBackend logical dimensions must be in 1..8192");
 		}
-		self.fbWidth = width;
-		self.fbHeight = height;
+		if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > MAX_BACKING_SCALE) {
+			throw InvalidArgumentError("GpuSdfBackend backingScale must be in (0, 8]");
+		}
+		i64 pw = Math.clamp(i64(Math.ceil(f64(width) * backingScale)), 1, MAX_SDF_DIM);
+		i64 ph = Math.clamp(i64(Math.ceil(f64(height) * backingScale)), 1, MAX_SDF_DIM);
+		self.logW = width;
+		self.logH = height;
+		self.scale = backingScale;
+		self.fbWidth = pw;
+		self.fbHeight = ph;
 		self.mode = theme;
-		self.surface = ImageBuffer.allocateRGBA8(width, height);
+		self.surface = RgbaFrame.allocate(pw, ph, backingScale);
 		self.peerKinds = Map<u64, ControlKind>();
 	}
 
-	/// Current theme mode used for semantic colors.
 	@inline @realtime public ThemeMode themeMode { get => self.mode; }
+	@inline @realtime public f64 backingScale { get => self.scale; }
 
-	/// Framebuffer width in pixels.
+	/// Logical viewport width.
+	@inline @realtime @range(min = 1) public i64 logicalWidth { get {
+		i64 v = self.logW;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Logical viewport height.
+	@inline @realtime @range(min = 1) public i64 logicalHeight { get {
+		i64 v = self.logH;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Physical framebuffer width in pixels (`ceil(logicalWidth * backingScale)`).
 	@inline @realtime @range(min = 1) public i64 width { get {
 		i64 v = self.fbWidth;
 		return v >= 1 ? v : 1;
 	} }
 
-	/// Framebuffer height in pixels.
+	/// Physical framebuffer height in pixels (`ceil(logicalHeight * backingScale)`).
 	@inline @realtime @range(min = 1) public i64 height { get {
 		i64 v = self.fbHeight;
 		return v >= 1 ? v : 1;
 	} }
 
-	/// Number of live backend peer nodes currently tracked.
 	@inline @realtime @range(min = 0) public i64 peerCount { get => self.peerKinds.length; }
 
-	/// Total `arrangeNode` calls received.
 	@inline @realtime @range(min = 0) public i64 arrangeCallCount { get {
 		i64 v = self.arrangeCalls;
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Total `updateProps` calls received.
 	@inline @realtime @range(min = 0) public i64 propUpdateCount { get {
 		i64 v = self.propUpdates;
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Current open `beginBatchArrange` nesting depth.
 	@inline @realtime @range(min = 0) public i64 batchArrangeDepth { get {
 		i64 v = self.batchDepth;
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Identifies this backend family.
 	@inline @realtime public UiBackendKind backendKind { get => UiBackendKind.GpuSdf; }
 
-	/// Binds `tree` and `layout` so `captureFrame()` renders directly from solved `LayoutFrame` geometry.
+	/// SDF anti-aliasing feather width in logical units (`1.0 / backingScale`).
+	@inline @realtime public f64 aaFeatherLogical { get => 1.0 / self.scale; }
+
 	@inline @noThrow public void bindScene(ViewTree tree, LayoutEngine layout) {
 		self.boundTree = tree;
 		self.boundLayout = layout;
 	}
 
-	/// Switches the active theme mode (`Light`, `Dark`, or `HighContrast`).
 	@inline @realtime public void setThemeMode(ThemeMode theme) {
 		self.mode = theme;
 	}
 
-	/// Resizes the backing `ImageBuffer` when viewport dimensions change.
+	/// Updates backing scale and reallocates the physical framebuffer surface.
+	public void setBackingScale(f64 backingScale) {
+		if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > MAX_BACKING_SCALE) {
+			throw InvalidArgumentError("GpuSdfBackend backingScale must be in (0, 8]");
+		}
+		if (backingScale != self.scale) {
+			self.scale = backingScale;
+			i64 pw = Math.clamp(i64(Math.ceil(f64(self.logW) * self.scale)), 1, MAX_SDF_DIM);
+			i64 ph = Math.clamp(i64(Math.ceil(f64(self.logH) * self.scale)), 1, MAX_SDF_DIM);
+			self.fbWidth = pw;
+			self.fbHeight = ph;
+			self.surface = RgbaFrame.allocate(pw, ph, self.scale);
+		}
+	}
+
+	/// Resizes logical viewport dimensions and reallocates physical surface when changed.
 	public void resizeSurface(i64 width, i64 height) {
-		if (width < 1 || height < 1 || width > 8192 || height > 8192) {
+		if (width < 1 || height < 1 || width > MAX_SDF_DIM || height > MAX_SDF_DIM) {
 			throw InvalidArgumentError("GpuSdfBackend resize dimensions out of range");
 		}
-		if (width != self.fbWidth || height != self.fbHeight) {
-			self.fbWidth = width;
-			self.fbHeight = height;
-			self.surface = ImageBuffer.allocateRGBA8(width, height);
+		i64 pw = Math.clamp(i64(Math.ceil(f64(width) * self.scale)), 1, MAX_SDF_DIM);
+		i64 ph = Math.clamp(i64(Math.ceil(f64(height) * self.scale)), 1, MAX_SDF_DIM);
+		self.logW = width;
+		self.logH = height;
+		if (pw != self.fbWidth || ph != self.fbHeight) {
+			self.fbWidth = pw;
+			self.fbHeight = ph;
+			self.surface = RgbaFrame.allocate(pw, ph, self.scale);
 		}
 	}
 
@@ -238,80 +281,103 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		return Math.hypot(ox, oy) + Math.min(Math.max(qx, qy), 0.0) - r;
 	}
 
-	private void blendPixel(i64 x, i64 y, u8 r, u8 g, u8 b, f64 alpha) {
-		if (x < 0 || x >= self.fbWidth || y < 0 || y >= self.fbHeight || !Math.isFinite(alpha) || alpha <= 0.001) {
+	@realtime private void blendPixel(i64 x, i64 y, u32 rgba, f64 alpha) {
+		if (x < 0 || x >= self.fbWidth || y < 0 || y >= self.fbHeight || !Math.isFinite(alpha) || alpha <= ALPHA_EPS) {
 			return;
 		}
 		f64 a = Math.clamp(alpha, 0.0, 1.0);
-		i64 off = (y * self.fbWidth + x) * 4;
-		f64 dr = f64(self.surface.bytes[off]);
-		f64 dg = f64(self.surface.bytes[off + 1]);
-		f64 db = f64(self.surface.bytes[off + 2]);
-		f64 inv = 1.0 - a;
-		self.surface.bytes[off] = u8(Math.clamp(i64(Math.round(f64(r) * a + dr * inv)), 0, 255));
-		self.surface.bytes[off + 1] = u8(Math.clamp(i64(Math.round(f64(g) * a + dg * inv)), 0, 255));
-		self.surface.bytes[off + 2] = u8(Math.clamp(i64(Math.round(f64(b) * a + db * inv)), 0, 255));
-		self.surface.bytes[off + 3] = 255;
+		i64 i0 = (y * self.fbWidth + x) * BYTES_PER_PIXEL;
+		i64 i1 = i0 + 1;
+		i64 i2 = i0 + 2;
+		i64 i3 = i0 + 3;
+		MemoryRange<u8> buf = self.surface.bytes;
+		if (i0 >= 0 && i0 < buf.length && i1 >= 0 && i1 < buf.length && i2 >= 0 && i2 < buf.length && i3 >= 0 && i3 < buf.length) {
+			u8 r = rgbaR(rgba);
+			u8 g = rgbaG(rgba);
+			u8 b = rgbaB(rgba);
+			f64 inv = 1.0 - a;
+			buf[i0] = u8(Math.clamp(i64(Math.round(f64(r) * a + f64(buf[i0]) * inv)), 0, 255));
+			buf[i1] = u8(Math.clamp(i64(Math.round(f64(g) * a + f64(buf[i1]) * inv)), 0, 255));
+			buf[i2] = u8(Math.clamp(i64(Math.round(f64(b) * a + f64(buf[i2]) * inv)), 0, 255));
+			buf[i3] = 255;
+		}
 	}
 
-	private void drawRoundedRect(f64 x, f64 y, f64 w, f64 h, f64 radius, ThemeColor fill, ThemeColor border, f64 borderW, f64 opacity) {
+	/// Zero-allocation SDF rounded box rasterizer with `1.0 / backingScale` logical anti-aliasing feather.
+	@realtime private void drawRoundedRect(f64 x, f64 y, f64 w, f64 h, f64 radius, u32 fillRgba, u32 borderRgba, f64 borderW, f64 opacity) {
 		if (!Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(w) || !Math.isFinite(h) || !Math.isFinite(radius) || !Math.isFinite(borderW) || !Math.isFinite(opacity)) {
 			return;
 		}
-		if (w <= 0.0 || h <= 0.0 || opacity <= 0.001) {
+		if (w <= 0.0 || h <= 0.0 || opacity <= ALPHA_EPS) {
 			return;
 		}
+		f64 sc = self.scale;
+		f64 feather = 1.0 / sc;
+		f64 halfFeather = 0.5 * feather;
 		f64 fw = f64(self.fbWidth);
 		f64 fh = f64(self.fbHeight);
 		f64 xEnd = x + w;
 		f64 yEnd = y + h;
-		if (!Math.isFinite(xEnd) || !Math.isFinite(yEnd) || xEnd <= -1.0 || yEnd <= -1.0 || x >= fw + 1.0 || y >= fh + 1.0) {
+		if (!Math.isFinite(xEnd) || !Math.isFinite(yEnd)) {
 			return;
 		}
-		i64 x0 = i64(Math.floor(Math.clamp(x - 1.0, 0.0, fw)));
-		i64 y0 = i64(Math.floor(Math.clamp(y - 1.0, 0.0, fh)));
-		i64 x1 = i64(Math.ceil(Math.clamp(xEnd + 1.0, 0.0, fw)));
-		i64 y1 = i64(Math.ceil(Math.clamp(yEnd + 1.0, 0.0, fh)));
+		f64 px0f = (x - feather) * sc;
+		f64 py0f = (y - feather) * sc;
+		f64 px1f = (xEnd + feather) * sc;
+		f64 py1f = (yEnd + feather) * sc;
+		if (px1f <= 0.0 || py1f <= 0.0 || px0f >= fw || py0f >= fh) {
+			return;
+		}
+		i64 x0 = i64(Math.floor(Math.clamp(px0f, 0.0, fw)));
+		i64 y0 = i64(Math.floor(Math.clamp(py0f, 0.0, fh)));
+		i64 x1 = i64(Math.ceil(Math.clamp(px1f, 0.0, fw)));
+		i64 y1 = i64(Math.ceil(Math.clamp(py1f, 0.0, fh)));
 		f64 cx = x + w * 0.5;
 		f64 cy = y + h * 0.5;
 		f64 bx = w * 0.5;
 		f64 by = h * 0.5;
 		f64 rad = Math.min(Math.max(0.0, radius), Math.min(bx, by));
-		f64 fillA = (f64(fill.a) / 255.0) * opacity;
-		f64 borderA = (f64(border.a) / 255.0) * opacity;
+		f64 fillA = (f64(rgbaA(fillRgba)) / 255.0) * opacity;
+		f64 borderA = (f64(rgbaA(borderRgba)) / 255.0) * opacity;
 		for (i64 py = y0; py < y1; py += 1) {
-			f64 dy = (f64(py) + 0.5) - cy;
+			f64 ly = (f64(py) + 0.5) / sc;
+			f64 dy = ly - cy;
 			for (i64 px = x0; px < x1; px += 1) {
-				f64 dx = (f64(px) + 0.5) - cx;
+				f64 lx = (f64(px) + 0.5) / sc;
+				f64 dx = lx - cx;
 				f64 d = GpuSdfBackend.sdRoundedBox(dx, dy, bx, by, rad);
-				if (d < 0.75) {
-					f64 cov = Math.clamp(0.5 - d, 0.0, 1.0);
+				if (d < halfFeather + feather * 0.25) {
+					f64 cov = Math.clamp(0.5 - (d / feather), 0.0, 1.0);
 					if (borderW > 0.0 && d > -borderW) {
-						self.blendPixel(px, py, border.r, border.g, border.b, cov * borderA);
+						self.blendPixel(px, py, borderRgba, cov * borderA);
 					} else {
-						self.blendPixel(px, py, fill.r, fill.g, fill.b, cov * fillA);
+						self.blendPixel(px, py, fillRgba, cov * fillA);
 					}
 				}
 			}
 		}
 	}
 
-	private void drawText(string text, f64 x, f64 y, f64 maxW, ThemeColor ink, f64 opacity) {
-		if (text.isEmpty || !Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(maxW) || !Math.isFinite(opacity) || maxW <= 4.0 || opacity <= 0.001) {
+	private void drawText(string text, f64 x, f64 y, f64 maxW, u32 inkRgba, f64 opacity) {
+		if (text.isEmpty || !Math.isFinite(x) || !Math.isFinite(y) || !Math.isFinite(maxW) || !Math.isFinite(opacity) || maxW <= MIN_TEXT_MAX_WIDTH || opacity <= ALPHA_EPS) {
 			return;
 		}
+		f64 sc = self.scale;
+		i64 pixScale = Math.max(1, i64(Math.round(sc)));
 		f64 fw = f64(self.fbWidth);
 		f64 fh = f64(self.fbHeight);
-		f64 endX = x + maxW;
-		if (!Math.isFinite(endX) || x >= fw || endX <= 0.0 || y >= fh || y + 7.0 <= 0.0 || x < -65536.0 || y < -65536.0) {
+		f64 sx = x * sc;
+		f64 sy = y * sc;
+		f64 endX = (x + maxW) * sc;
+		if (!Math.isFinite(endX) || sx >= fw || endX <= 0.0 || sy >= fh || sy + f64(7 * pixScale) <= 0.0 || sx < TEXT_CLIP_MIN_COORD || sy < TEXT_CLIP_MIN_COORD) {
 			return;
 		}
-		f64 a = (f64(ink.a) / 255.0) * opacity;
-		i64 cursorX = i64(Math.round(x));
-		i64 baseY = i64(Math.round(y));
-		i64 maxX = i64(Math.floor(Math.min(endX, fw + 6.0)));
+		f64 a = (f64(rgbaA(inkRgba)) / 255.0) * opacity;
+		i64 cursorX = i64(Math.round(sx));
+		i64 baseY = i64(Math.round(sy));
+		i64 maxX = i64(Math.floor(Math.min(endX, fw + f64(6 * pixScale))));
 		for (i64 i = 0; i < text.length; i += 1) {
-			if (cursorX + 5 > maxX) {
+			if (cursorX + 5 * pixScale > maxX) {
 				break;
 			}
 			u64 bits = glyphBitmap5x7(text.byteAt(i));
@@ -320,20 +386,17 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 					u64 rowBits = (bits >> u64((6 - row) * 5)) & 0x1F;
 					for (i64 col = 0; col < 5; col += 1) {
 						if (((rowBits >> u64(4 - col)) & 1) != 0) {
-							self.blendPixel(cursorX + col, baseY + row, ink.r, ink.g, ink.b, a);
+							for (i64 dy = 0; dy < pixScale; dy += 1) {
+								for (i64 dx = 0; dx < pixScale; dx += 1) {
+									self.blendPixel(cursorX + col * pixScale + dx, baseY + row * pixScale + dy, inkRgba, a);
+								}
+							}
 						}
 					}
 				}
 			}
-			cursorX += 6;
+			cursorX += 6 * pixScale;
 		}
-	}
-
-	private static ThemeColor resolveColor(u32? overrideRgba, ThemeColor fallback) {
-		if (overrideRgba != null) {
-			return ThemeColor.fromPacked(overrideRgba);
-		}
-		return fallback;
 	}
 
 	private void renderNode(ViewTree tree, u64 handle, f64 x, f64 y, f64 w, f64 h) {
@@ -342,101 +405,88 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 		if (!tree.isEnabled(handle)) {
 			op = op * 0.5;
 		}
-		ThemeColor surf = themeColor(self.mode, ColorToken.Surface);
-		ThemeColor elev = themeColor(self.mode, ColorToken.Elevated);
-		ThemeColor canv = themeColor(self.mode, ColorToken.Canvas);
-		ThemeColor ink = themeColor(self.mode, ColorToken.TextPrimary);
-		ThemeColor acc = themeColor(self.mode, ColorToken.Accent);
-		ThemeColor accInk = themeColor(self.mode, ColorToken.AccentForeground);
-		ThemeColor bdr = themeColor(self.mode, ColorToken.Border);
+		u32 surf = themeColorRgba(self.mode, ColorToken.Surface);
+		u32 elev = themeColorRgba(self.mode, ColorToken.Elevated);
+		u32 canv = themeColorRgba(self.mode, ColorToken.Canvas);
+		u32 ink = themeColorRgba(self.mode, ColorToken.TextPrimary);
+		u32 acc = themeColorRgba(self.mode, ColorToken.Accent);
+		u32 accInk = themeColorRgba(self.mode, ColorToken.AccentForeground);
+		u32 bdr = themeColorRgba(self.mode, ColorToken.Border);
 		u32? customBg = tree.backgroundOf(handle);
 		u32? customFg = tree.foregroundOf(handle);
 		u32? customBdr = tree.borderColorOf(handle);
-		ThemeColor fgColor = GpuSdfBackend.resolveColor(customFg, ink);
-		ThemeColor borderColor = tree.isFocused(handle) ? acc : GpuSdfBackend.resolveColor(customBdr, bdr);
+		u32 fgColor = customFg || ink;
+		u32 borderColor = tree.isFocused(handle) ? acc : (customBdr || bdr);
 		f64 borderW = tree.isFocused(handle) ? 2.0 : tree.borderWidthOf(handle);
 		f64 rad = tree.cornerRadiusOf(handle);
 		MaterialKind mat = tree.materialOf(handle);
 
-		switch (kind) {
-			case ControlKind.Window:
-				ThemeColor bg = GpuSdfBackend.resolveColor(customBg, canv);
-				self.drawRoundedRect(x, y, w, h, 0.0, bg, borderColor, 0.0, op);
-			case ControlKind.MaterialView:
-			case ControlKind.Toolbar:
-			case ControlKind.PopoverView:
-			case ControlKind.ContentDialog:
-				ThemeColor matBase = mat != MaterialKind.None ? ThemeColor.fromPacked(materialTintRgba(mat)) : elev;
-				ThemeColor fill = GpuSdfBackend.resolveColor(customBg, matBase);
-				ThemeColor matBdr = mat != MaterialKind.None ? ThemeColor.fromPacked(materialBorderRgba(mat)) : borderColor;
-				self.drawRoundedRect(x, y, w, h, rad, fill, matBdr, Math.max(1.0, borderW), op);
-			case ControlKind.Panel:
-				ThemeColor pFill = GpuSdfBackend.resolveColor(customBg, surf);
-				self.drawRoundedRect(x, y, w, h, rad, pFill, borderColor, Math.max(1.0, borderW), op);
-			case ControlKind.Button:
-				ThemeColor btnBg = GpuSdfBackend.resolveColor(customBg, acc);
-				ThemeColor btnInk = GpuSdfBackend.resolveColor(customFg, accInk);
-				self.drawRoundedRect(x, y, w, h, rad, btnBg, borderColor, borderW, op);
-				string lbl = tree.titleOf(handle);
-				if (lbl.isEmpty) {
-					lbl = tree.textOf(handle);
-				}
-				self.drawText(lbl, x + 8.0, y + Math.max(2.0, (h - 7.0) * 0.5), w - 16.0, btnInk, op);
-			case ControlKind.Switch:
-				bool on = tree.isChecked(handle);
-				ThemeColor track = on ? acc : elev;
-				self.drawRoundedRect(x, y, w, h, h * 0.5, track, borderColor, 1.0, op);
-				f64 knobSz = Math.max(4.0, h - 6.0);
-				f64 knobX = on ? (x + w - knobSz - 3.0) : (x + 3.0);
-				self.drawRoundedRect(knobX, y + 3.0, knobSz, knobSz, knobSz * 0.5, accInk, borderColor, 0.0, op);
-			case ControlKind.Slider:
-				f64 lo = tree.minValueOf(handle);
-				f64 hi = tree.maxValueOf(handle);
-				f64 span = hi - lo;
-				f64 delta = tree.valueOf(handle) - lo;
-				f64 norm = (Math.isFinite(span) && span > 0.0 && Math.isFinite(delta)) ? Math.clamp(delta / span, 0.0, 1.0) : 0.0;
-				f64 trackY = y + h * 0.5 - 3.0;
-				self.drawRoundedRect(x + 4.0, trackY, Math.max(0.0, w - 8.0), 6.0, 3.0, elev, borderColor, 1.0, op);
-				self.drawRoundedRect(x + 4.0, trackY, Math.max(0.0, (w - 8.0) * norm), 6.0, 3.0, acc, acc, 0.0, op);
-				f64 thumbX = x + 4.0 + Math.max(0.0, (w - 16.0) * norm);
-				self.drawRoundedRect(thumbX, y + h * 0.5 - 6.0, 12.0, 12.0, 6.0, accInk, acc, 1.5, op);
-			case ControlKind.ProgressIndicator:
-			case ControlKind.LevelIndicator:
-				f64 frac = tree.progressOf(handle);
-				self.drawRoundedRect(x, y, w, h, h * 0.5, elev, borderColor, 1.0, op);
-				self.drawRoundedRect(x, y, w * frac, h, h * 0.5, acc, acc, 0.0, op);
-			case ControlKind.TextField:
-			case ControlKind.SearchField:
-				ThemeColor fieldBg = GpuSdfBackend.resolveColor(customBg, elev);
-				self.drawRoundedRect(x, y, w, h, rad, fieldBg, borderColor, Math.max(1.0, borderW), op);
-				string valTxt = tree.textOf(handle);
-				string shown = valTxt.isEmpty ? tree.placeholderOf(handle) : valTxt;
-				self.drawText(shown, x + 6.0, y + Math.max(2.0, (h - 7.0) * 0.5), w - 12.0, fgColor, op);
-			case ControlKind.Label:
-				string txt = tree.textOf(handle);
-				if (txt.isEmpty) {
-					txt = tree.titleOf(handle);
-				}
-				self.drawText(txt, x + 2.0, y + Math.max(1.0, (h - 7.0) * 0.5), w - 4.0, fgColor, op);
-			default:
-				if (customBg != null) {
-					self.drawRoundedRect(x, y, w, h, rad, ThemeColor.fromPacked(customBg), borderColor, borderW, op);
-				}
+		if (kind == ControlKind.Window) {
+			u32 bg = customBg || canv;
+			self.drawRoundedRect(x, y, w, h, 0.0, bg, borderColor, 0.0, op);
+		} else if (kind == ControlKind.Surface || kind == ControlKind.Toolbar || kind == ControlKind.Popover || kind == ControlKind.Dialog) {
+			u32 matBase = mat != MaterialKind.None ? materialTintRgba(self.mode, mat) : (kind == ControlKind.Surface ? surf : elev);
+			u32 fill = customBg || matBase;
+			u32 matBdr = mat != MaterialKind.None ? materialBorderRgba(self.mode, mat) : borderColor;
+			self.drawRoundedRect(x, y, w, h, rad, fill, matBdr, Math.max(1.0, borderW), op);
+		} else if (kind == ControlKind.Button) {
+			u32 btnBg = customBg || acc;
+			u32 btnInk = customFg || accInk;
+			self.drawRoundedRect(x, y, w, h, rad, btnBg, borderColor, borderW, op);
+			string lbl = tree.titleOf(handle);
+			if (lbl.isEmpty) {
+				lbl = tree.textOf(handle);
+			}
+			self.drawText(lbl, x + 8.0, y + Math.max(2.0, (h - 7.0) * 0.5), w - 16.0, btnInk, op);
+		} else if (kind == ControlKind.Switch) {
+			bool on = tree.isChecked(handle);
+			u32 track = on ? acc : elev;
+			self.drawRoundedRect(x, y, w, h, h * 0.5, track, borderColor, 1.0, op);
+			f64 knobSz = Math.max(4.0, h - 6.0);
+			f64 knobX = on ? (x + w - knobSz - 3.0) : (x + 3.0);
+			self.drawRoundedRect(knobX, y + 3.0, knobSz, knobSz, knobSz * 0.5, accInk, borderColor, 0.0, op);
+		} else if (kind == ControlKind.Slider) {
+			f64 lo = tree.minValueOf(handle);
+			f64 hi = tree.maxValueOf(handle);
+			f64 span = hi - lo;
+			f64 delta = tree.valueOf(handle) - lo;
+			f64 norm = (Math.isFinite(span) && span > 0.0 && Math.isFinite(delta)) ? Math.clamp(delta / span, 0.0, 1.0) : 0.0;
+			f64 trackY = y + h * 0.5 - 3.0;
+			self.drawRoundedRect(x + 4.0, trackY, Math.max(0.0, w - 8.0), 6.0, 3.0, elev, borderColor, 1.0, op);
+			self.drawRoundedRect(x + 4.0, trackY, Math.max(0.0, (w - 8.0) * norm), 6.0, 3.0, acc, acc, 0.0, op);
+			f64 thumbX = x + 4.0 + Math.max(0.0, (w - 16.0) * norm);
+			self.drawRoundedRect(thumbX, y + h * 0.5 - 6.0, 12.0, 12.0, 6.0, accInk, acc, 1.5, op);
+		} else if (kind == ControlKind.ProgressIndicator || kind == ControlKind.LevelIndicator) {
+			f64 frac = tree.progressOf(handle);
+			self.drawRoundedRect(x, y, w, h, h * 0.5, elev, borderColor, 1.0, op);
+			self.drawRoundedRect(x, y, w * frac, h, h * 0.5, acc, acc, 0.0, op);
+		} else if (kind == ControlKind.TextField || kind == ControlKind.SearchField || kind == ControlKind.Picker || kind == ControlKind.SegmentedControl) {
+			u32 fieldBg = customBg || elev;
+			self.drawRoundedRect(x, y, w, h, rad, fieldBg, borderColor, Math.max(1.0, borderW), op);
+			string valTxt = tree.textOf(handle);
+			string shown = valTxt.isEmpty ? (tree.titleOf(handle).isEmpty ? tree.placeholderOf(handle) : tree.titleOf(handle)) : valTxt;
+			self.drawText(shown, x + 6.0, y + Math.max(2.0, (h - 7.0) * 0.5), w - 12.0, fgColor, op);
+		} else if (kind == ControlKind.Label) {
+			string txt = tree.textOf(handle);
+			if (txt.isEmpty) {
+				txt = tree.titleOf(handle);
+			}
+			self.drawText(txt, x + 2.0, y + Math.max(1.0, (h - 7.0) * 0.5), w - 4.0, fgColor, op);
+		} else if (kind == ControlKind.Canvas || kind == ControlKind.Image || kind == ControlKind.WebView) {
+			u32 cBg = customBg || surf;
+			self.drawRoundedRect(x, y, w, h, rad, cBg, borderColor, Math.max(1.0, borderW), op);
+		} else {
+			if (customBg != null) {
+				self.drawRoundedRect(x, y, w, h, rad, customBg, borderColor, borderW, op);
+			} else if (mat != MaterialKind.None) {
+				self.drawRoundedRect(x, y, w, h, rad, materialTintRgba(self.mode, mat), materialBorderRgba(self.mode, mat), Math.max(1.0, borderW), op);
+			}
 		}
 	}
 
-	/// Renders the current bound `ViewTree` + `LayoutFrame` into `surface` and returns a cloned `ImageBuffer` snapshot.
-	public ImageBuffer captureFrame() {
-		ThemeColor bg = themeColor(self.mode, ColorToken.Canvas);
-		for (i64 py = 0; py < self.fbHeight; py += 1) {
-			for (i64 px = 0; px < self.fbWidth; px += 1) {
-				i64 off = (py * self.fbWidth + px) * 4;
-				self.surface.bytes[off] = bg.r;
-				self.surface.bytes[off + 1] = bg.g;
-				self.surface.bytes[off + 2] = bg.b;
-				self.surface.bytes[off + 3] = 255;
-			}
-		}
+	/// Renders the bound `ViewTree` + Z-sorted `LayoutFrame` into `surface` and returns an isolated `RgbaFrame` clone.
+	public RgbaFrame captureFrame() {
+		self.surface.clearRgba(themeColorRgba(self.mode, ColorToken.Canvas));
 		ViewTree? tree = self.boundTree;
 		LayoutEngine? layout = self.boundLayout;
 		if (tree != null && layout != null) {
@@ -450,130 +500,6 @@ public class GpuSdfBackend implements IUiBackend, IFrameCapture {
 				}
 			}
 		}
-		ImageBuffer snapshot = ImageBuffer.allocateRGBA8(self.fbWidth, self.fbHeight);
-		snapshot.bytes.copyFrom(self.surface.bytes);
-		return snapshot;
-	}
-
-	/// Renders the current frame and encodes it as a valid PNG byte stream via `PngCodec`.
-	public MemoryRange<u8> capturePng() {
-		return PngCodec.encode(self.captureFrame());
-	}
-}
-
-/// Owned cross-platform UI session (`@closes`) uniting `GpuSdfBackend`, `ControlHost`, and `CommandBus`.
-public class UiSession implements IUiDriverTarget, IFrameCapture {
-	GpuSdfBackend sdfBackend;
-	ControlHost uiHost;
-	CommandBus cmdBus;
-	bool appleShortcuts;
-	bool closedFlag = false;
-
-	/// Creates a deterministic headless/GPU UI session at `(width, height)` with `theme`.
-	public UiSession(i64 width = 640, i64 height = 400, ThemeMode theme = ThemeMode.Dark, i64 initialCapacity = 128, bool isApple = false) {
-		GpuSdfBackend be = GpuSdfBackend(width, height, theme);
-		ControlHost host = ControlHost(be, initialCapacity);
-		be.bindScene(host.tree, host.layout);
-		self.sdfBackend = be;
-		self.uiHost = host;
-		self.cmdBus = CommandBus();
-		self.appleShortcuts = isApple;
-	}
-
-	@inline @realtime public bool isClosed { get => self.closedFlag; }
-	@inline @realtime public bool isAppleShortcuts { get => self.appleShortcuts; }
-	@inline @realtime public GpuSdfBackend backend { get => self.sdfBackend; }
-	@inline @realtime public ControlHost host { get => self.uiHost; }
-	@inline @realtime public ViewTree tree { get => self.uiHost.tree; }
-	@inline @realtime public CommandBus commands { get => self.cmdBus; }
-
-	private void ensureOpen() {
-		if (self.closedFlag) {
-			throw StateError("UiSession is closed");
-		}
-	}
-
-	/// Reconciles dirty properties and runs 6-pass layout at the session's framebuffer dimensions.
-	public i64 sync() {
-		self.ensureOpen();
-		return self.uiHost.syncFrame(f64(self.sdfBackend.width), f64(self.sdfBackend.height));
-	}
-
-	public Vector<UiInspectNode> inspectTree() {
-		self.ensureOpen();
-		return self.uiHost.inspectTree();
-	}
-
-	public UiInspectNode? inspectNode(u64 handle) {
-		self.ensureOpen();
-		return self.uiHost.inspectNode(handle);
-	}
-
-	public bool dispatchEvent(UiSyntheticEvent evt) {
-		self.ensureOpen();
-		switch (evt) {
-			case UiSyntheticEvent.Click(target):
-				return self.uiHost.dispatchClick(target);
-			case UiSyntheticEvent.PointerDown(x, y):
-				u64? hit = self.uiHost.hitTest(x, y);
-				if (hit != null) {
-					self.uiHost.setPointerCapture(hit);
-					return self.uiHost.dispatchClick(hit);
-				}
-				return false;
-			case UiSyntheticEvent.PointerMove(x, y):
-				return self.uiHost.hitTest(x, y) != null;
-			case UiSyntheticEvent.PointerUp(x, y):
-				self.uiHost.setPointerCapture(null);
-				return true;
-			case UiSyntheticEvent.SetText(target, text):
-				return self.uiHost.dispatchSetText(target, text);
-			case UiSyntheticEvent.SetSlider(target, value, commit):
-				return self.uiHost.dispatchSlider(target, value, commit);
-			case UiSyntheticEvent.ToggleSwitch(target):
-				return self.uiHost.dispatchToggle(target);
-			case UiSyntheticEvent.KeyPress(chord):
-				return self.cmdBus.dispatchShortcut(chord, self.appleShortcuts);
-			case UiSyntheticEvent.Scroll(target, deltaY):
-				return self.uiHost.tree.isValid(target) && Math.isFinite(deltaY);
-			case UiSyntheticEvent.Resize(width, height):
-				if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > 8192.0 || height > 8192.0) {
-					return false;
-				}
-				self.sdfBackend.resizeSurface(i64(Math.round(width)), i64(Math.round(height)));
-				self.uiHost.syncFrame(width, height);
-				return true;
-		}
-	}
-
-	public string invokeMcpJson(string requestJson) {
-		self.ensureOpen();
-		return self.cmdBus.handleMcpJson(requestJson);
-	}
-
-	public ImageBuffer captureFrame() {
-		self.ensureOpen();
-		self.sync();
-		return self.sdfBackend.captureFrame();
-	}
-
-	public MemoryRange<u8> capturePng() {
-		self.ensureOpen();
-		self.sync();
-		return self.sdfBackend.capturePng();
-	}
-
-	public i64 viewRebuildCount { get {
-		self.ensureOpen();
-		return self.uiHost.viewRebuilds;
-	} }
-
-	/// Releases the session cleanly (idempotent, `@closes`).
-	@closes @noThrow public void close() {
-		self.closedFlag = true;
-	}
-
-	~UiSession() {
-		self.closedFlag = true;
+		return self.surface.clone();
 	}
 }

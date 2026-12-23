@@ -1,5 +1,5 @@
 //! Declarative UI theme tokens: Light, Dark, and HighContrast semantic colors (joined `complete`),
-//! Dynamic Type typography scale, and spacing/corner-radius metrics.
+//! Dynamic Type typography scale, `SpacingToken`, and separated `RadiusToken`.
 
 @schema(fields = "code, min_contrast_x10", required = "code, min_contrast_x10", types = "code:num, min_contrast_x10:num")
 schema theme_mode;
@@ -23,6 +23,9 @@ schema type_scale;
 
 @schema(fields = "code, px", required = "code, px", types = "code:num, px:num")
 schema spacing_token;
+
+@schema(fields = "code, px", required = "code, px", types = "code:num, px:num")
+schema radius_token;
 
 // 3 theme modes (min_contrast_x10: 45 => 4.5 WCAG AA, 70 => 7.0 WCAG AAA).
 @row("theme_mode", code = 0, min_contrast_x10 = 45) row Light;
@@ -89,12 +92,15 @@ schema spacing_token;
 @row("type_scale", code = 4, size_pt = 20, line_height_pt = 26, weight = 600) row Title;
 @row("type_scale", code = 5, size_pt = 28, line_height_pt = 34, weight = 700) row LargeTitle;
 
-// Spacing and corner radii.
+// Spacing scale (strictly separated from corner radii).
 @row("spacing_token", code = 0, px = 4) row Xs;
 @row("spacing_token", code = 1, px = 8) row Sm;
 @row("spacing_token", code = 2, px = 12) row Md;
 @row("spacing_token", code = 3, px = 16) row Lg;
 @row("spacing_token", code = 4, px = 24) row Xl;
-@row("spacing_token", code = 5, px = 4) row RadiusSm;
-@row("spacing_token", code = 6, px = 8) row RadiusMd;
-@row("spacing_token", code = 7, px = 12) row RadiusLg;
+
+// Corner radius tokens.
+@row("radius_token", code = 0, px = 4) row Sm;
+@row("radius_token", code = 1, px = 8) row Md;
+@row("radius_token", code = 2, px = 12) row Lg;
+@row("radius_token", code = 3, px = 9999) row Full;

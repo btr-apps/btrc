@@ -1,0 +1,291 @@
+//! Session: backend-agnostic `UiSession` (`@closes`, `IUiDriverTarget`) uniting any `IUiBackend`,
+//! `ControlHost`, `CommandDispatcher`, `Keymap`, `GestureRecognizer`, `Animator`, and `ReactiveGraph`.
+
+import Library.Core.Commands.Commands;
+import Library.Core.Reactive.Reactive;
+import Library.UI.Backends.GpuSdfBackend;
+import Library.UI.Inspection;
+import Library.UI.Input.GestureRecognizer;
+import Library.UI.Input.Keymap;
+import Library.UI.Motion.Animator;
+import Library.UI.PixelSurface;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.ViewTree;
+
+const f64 MAX_SESSION_EXTENT = 8192.0;
+const f64 DEFAULT_DRAG_SWEEP_PX = 200.0;
+const f64 DEFAULT_VALUE_PER_PIXEL = 0.005;
+const f64 MAX_BACKING_SCALE = 8.0;
+
+/// Backend-agnostic UI session (`@closes`, `IUiDriverTarget`) wiring `ControlHost`, `CommandDispatcher`,
+/// `Keymap`, `GestureRecognizer`, `Animator`, and `ReactiveGraph`.
+public class UiSession implements IUiDriverTarget, IFrameCapture {
+	IUiBackend uiBackend;
+	GpuSdfBackend? sdfBackend;
+	IFrameCapture? frameCapture;
+	ControlHost uiHost;
+	CommandDispatcher cmdDispatcher;
+	Keymap keyMap;
+	GestureRecognizer gestureMachine;
+	Animator motionPool;
+	ReactiveGraph reactiveGraph;
+	f64 viewportW;
+	f64 viewportH;
+	f64 refreshHz;
+	f64 scale;
+	ThemeMode mode;
+	bool appleShortcuts;
+	bool closedFlag = false;
+
+	private UiSession(IUiBackend backend, GpuSdfBackend? sdf, IFrameCapture? capture, f64 width, f64 height, f64 displayRefreshHz, ThemeMode theme, f64 backingScale, i64 initialCapacity, bool isApple) {
+		if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > MAX_SESSION_EXTENT || height > MAX_SESSION_EXTENT) {
+			throw InvalidArgumentError("UiSession dimensions must be in 1..8192");
+		}
+		if (!Math.isFinite(displayRefreshHz) || displayRefreshHz <= 0.0) {
+			throw InvalidArgumentError("UiSession displayRefreshHz must be finite and positive");
+		}
+		if (!Math.isFinite(backingScale) || backingScale <= 0.0) {
+			throw InvalidArgumentError("UiSession backingScale must be finite and positive");
+		}
+		ControlHost host = ControlHost(backend, initialCapacity, backingScale, theme);
+		if (sdf != null) {
+			sdf.bindScene(host.tree, host.layout);
+		}
+		self.uiBackend = backend;
+		self.sdfBackend = sdf;
+		self.frameCapture = capture;
+		self.uiHost = host;
+		self.cmdDispatcher = CommandDispatcher();
+		self.keyMap = Keymap();
+		self.gestureMachine = GestureRecognizer();
+		self.motionPool = Animator();
+		self.reactiveGraph = ReactiveGraph();
+		self.viewportW = width;
+		self.viewportH = height;
+		self.refreshHz = displayRefreshHz;
+		self.scale = backingScale;
+		self.mode = theme;
+		self.appleShortcuts = isApple;
+	}
+
+	/// Creates a deterministic headless `GpuSdfBackend` session with explicit hardware/test `displayRefreshHz`.
+	public static UiSession headless(i64 width, i64 height, f64 displayRefreshHz, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
+		GpuSdfBackend sdf = GpuSdfBackend(width, height, theme, backingScale);
+		return UiSession(sdf, sdf, sdf, f64(width), f64(height), displayRefreshHz, theme, backingScale, initialCapacity, isApple);
+	}
+
+	/// Creates a session over any caller-supplied `IUiBackend` (such as `AppKitBackend`) and optional `IFrameCapture`.
+	public static UiSession withBackend(IUiBackend backend, f64 width, f64 height, f64 displayRefreshHz, IFrameCapture? capture = null, ThemeMode theme = ThemeMode.Dark, f64 backingScale = 1.0, i64 initialCapacity = 128, bool isApple = false) {
+		return UiSession(backend, null, capture, width, height, displayRefreshHz, theme, backingScale, initialCapacity, isApple);
+	}
+
+	@inline @realtime public bool isClosed { get => self.closedFlag; }
+	@inline @realtime public bool isAppleShortcuts { get => self.appleShortcuts; }
+	@inline @realtime public IUiBackend backend { get => self.uiBackend; }
+	@inline @realtime public ControlHost host { get => self.uiHost; }
+	@inline @realtime public ViewTree tree { get => self.uiHost.tree; }
+	@inline @realtime public CommandDispatcher commands { get => self.cmdDispatcher; }
+	@inline @realtime public Keymap keymap { get => self.keyMap; }
+	@inline @realtime public GestureRecognizer gestures { get => self.gestureMachine; }
+	@inline @realtime public Animator animator { get => self.motionPool; }
+	@inline @realtime public ReactiveGraph reactive { get => self.reactiveGraph; }
+	@inline @realtime public f64 displayRefreshHz { get => self.refreshHz; }
+	@inline @realtime public f64 backingScale { get => self.scale; }
+	@inline @realtime public ThemeMode themeMode { get => self.mode; }
+
+	private void ensureOpen() {
+		if (self.closedFlag) {
+			throw StateError("UiSession is closed");
+		}
+	}
+
+	/// Advances active `Animator` curves by live measured `dtSeconds` and reconciles + solves the current frame.
+	public i64 tickAndSync(f64 dtSeconds) {
+		self.ensureOpen();
+		self.motionPool.tick(dtSeconds);
+		return self.sync();
+	}
+
+	/// Reconciles dirty properties and runs 6-pass layout at the session's logical viewport dimensions.
+	public i64 sync() {
+		self.ensureOpen();
+		return self.uiHost.syncFrame(self.viewportW, self.viewportH);
+	}
+
+	public Vector<UiInspectNode> inspectTree() {
+		self.ensureOpen();
+		return self.uiHost.inspectTree();
+	}
+
+	public UiInspectNode? inspectNode(u64 handle) {
+		self.ensureOpen();
+		return self.uiHost.inspectNode(handle);
+	}
+
+	public bool dispatchEvent(UiSyntheticEvent ev) {
+		self.ensureOpen();
+		switch (ev) {
+			case UiSyntheticEvent.Click(target):
+				return self.uiHost.dispatchClick(target);
+			case UiSyntheticEvent.DoubleClick(target):
+				if (!self.uiHost.tree.isValid(target)) {
+					return false;
+				}
+				return self.uiHost.dispatchClick(target);
+			case UiSyntheticEvent.Drag(target, startX, startY, endX, endY, optionFine, commit):
+				if (!self.uiHost.tree.isValid(target)) {
+					return false;
+				}
+				f64 lo = self.uiHost.tree.minValueOf(target);
+				f64 hi = self.uiHost.tree.maxValueOf(target);
+				f64 cur = self.uiHost.tree.valueOf(target);
+				f64 span = hi - lo;
+				f64 vpp = span > 0.0 ? (span / DEFAULT_DRAG_SWEEP_PX) : DEFAULT_VALUE_PER_PIXEL;
+				self.gestureMachine.pointerDown(target, startX, startY, 1, cur, lo, hi, vpp);
+				self.gestureMachine.pointerMove(endX, endY, 2, optionFine);
+				if (commit) {
+					self.gestureMachine.pointerUp(endX, endY, 3);
+					return self.uiHost.dispatchSlider(target, self.gestureMachine.previewValue, true);
+				}
+				return self.uiHost.dispatchSlider(target, self.gestureMachine.previewValue, false);
+			case UiSyntheticEvent.PointerDown(x, y, ts):
+				u64? hit = self.uiHost.hitTest(x, y);
+				if (hit != null) {
+					self.uiHost.setPointerCapture(hit);
+					self.gestureMachine.pointerDown(hit, x, y, ts);
+					return self.uiHost.dispatchClick(hit);
+				}
+				return false;
+			case UiSyntheticEvent.PointerMove(x, y, ts):
+				if (self.gestureMachine.isActive) {
+					self.gestureMachine.pointerMove(x, y, ts, false);
+					return true;
+				}
+				return self.uiHost.hitTest(x, y) != null;
+			case UiSyntheticEvent.PointerUp(x, y, ts):
+				self.gestureMachine.pointerUp(x, y, ts);
+				self.uiHost.setPointerCapture(null);
+				return true;
+			case UiSyntheticEvent.KeyPress(chord):
+				KeyDispatchOutcome res = self.keyMap.dispatch(chord, self.cmdDispatcher, self.appleShortcuts);
+				switch (res) {
+					case KeyDispatchOutcome.FocusNext:
+						return self.uiHost.focusNext() != null;
+					case KeyDispatchOutcome.FocusPrev:
+						return self.uiHost.focusPrev() != null;
+					case KeyDispatchOutcome.Cancel:
+						bool cancelled = self.gestureMachine.cancel() != GestureActionKind.None;
+						return self.uiHost.cancelSliderGesture() || cancelled;
+					case KeyDispatchOutcome.Command:
+						return true;
+					case KeyDispatchOutcome.Undo:
+						return true;
+					case KeyDispatchOutcome.Redo:
+						return true;
+					case KeyDispatchOutcome.Unhandled:
+						return false;
+				}
+			case UiSyntheticEvent.Scroll(target, deltaX, deltaY):
+				if (!self.uiHost.tree.isValid(target) || !Math.isFinite(deltaX) || !Math.isFinite(deltaY)) {
+					return false;
+				}
+				f64 nx = Math.max(0.0, self.uiHost.tree.viewportScrollXOf(target) + deltaX);
+				f64 ny = Math.max(0.0, self.uiHost.tree.viewportScrollYOf(target) + deltaY);
+				self.uiHost.tree.setViewportCamera(target, nx, ny, self.uiHost.tree.viewportZoomOf(target));
+				return true;
+			case UiSyntheticEvent.Resize(width, height):
+				if (!Math.isFinite(width) || !Math.isFinite(height) || width < 1.0 || height < 1.0 || width > MAX_SESSION_EXTENT || height > MAX_SESSION_EXTENT) {
+					return false;
+				}
+				self.viewportW = width;
+				self.viewportH = height;
+				GpuSdfBackend? sdf = self.sdfBackend;
+				if (sdf != null) {
+					sdf.resizeSurface(i64(Math.round(width)), i64(Math.round(height)));
+				}
+				self.uiHost.syncFrame(width, height);
+				return true;
+			case UiSyntheticEvent.TextInput(target, text):
+				return self.uiHost.dispatchSetText(target, text);
+			case UiSyntheticEvent.SetSlider(target, value, commit):
+				return self.uiHost.dispatchSlider(target, value, commit);
+			case UiSyntheticEvent.ToggleSwitch(target):
+				return self.uiHost.dispatchToggle(target);
+			case UiSyntheticEvent.Focus(target):
+				return self.uiHost.setFocus(target);
+			case UiSyntheticEvent.Blur(target):
+				if (self.uiHost.focusedHandle == target) {
+					return self.uiHost.setFocus(null);
+				}
+				return true;
+			case UiSyntheticEvent.SetTheme(themeMode):
+				self.mode = themeMode;
+				self.uiHost.setThemeMode(themeMode);
+				GpuSdfBackend? sdfT = self.sdfBackend;
+				if (sdfT != null) {
+					sdfT.setThemeMode(themeMode);
+				}
+				return true;
+			case UiSyntheticEvent.SetScale(backingScale):
+				if (!Math.isFinite(backingScale) || backingScale <= 0.0 || backingScale > MAX_BACKING_SCALE) {
+					return false;
+				}
+				self.scale = backingScale;
+				self.uiHost.setBackingScale(backingScale);
+				GpuSdfBackend? sdfS = self.sdfBackend;
+				if (sdfS != null) {
+					sdfS.setBackingScale(backingScale);
+				}
+				self.uiHost.syncFrame(self.viewportW, self.viewportH);
+				return true;
+		}
+	}
+
+	public string invokeMcpJson(string requestJson) {
+		self.ensureOpen();
+		return self.cmdDispatcher.handleMcpJSON(requestJson);
+	}
+
+	public RgbaFrame captureFrame() {
+		self.ensureOpen();
+		self.sync();
+		IFrameCapture? cap = self.frameCapture;
+		if (cap == null) {
+			throw StateError("UiSession has no attached IFrameCapture backend");
+		}
+		return cap.captureFrame();
+	}
+
+	@range(min = 0) public i64 viewRebuildCount { get {
+		self.ensureOpen();
+		return self.uiHost.viewRebuilds;
+	} }
+
+	private void closeInternal() {
+		if (self.closedFlag) {
+			return;
+		}
+		self.closedFlag = true;
+		try {
+			u64 rootH = self.uiHost.root;
+			if (rootH != 0 && self.uiHost.tree.isValid(rootH)) {
+				self.uiHost.destroySubtree(rootH);
+			}
+		} catch (IError ignored) {}
+		try {
+			self.uiHost.tree.clearAllSubscriptions();
+		} catch (IError ignored) {}
+		try {
+			self.uiHost.clearAllHandlers();
+		} catch (IError ignored) {}
+	}
+
+	@closes @noThrow public void close() {
+		self.closeInternal();
+	}
+
+	~UiSession() {
+		self.closeInternal();
+	}
+}

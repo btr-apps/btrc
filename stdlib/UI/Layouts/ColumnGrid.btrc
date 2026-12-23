@@ -1,0 +1,76 @@
+//! ColumnGrid: 12-column responsive Skeleton grid built directly on `ControlKind.Grid` breakpoints.
+
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.GridTrack;
+import Library.UI.Layouts.Widget;
+import Library.UI.Tree.ControlHost;
+
+/// Responsive 12-column layout grid with configurable breakpoints and gutter spacing.
+public class ColumnGrid implements IUiWidget {
+	u64 rootH;
+	string prefix;
+	f64 gutter;
+	i64 desktopCols;
+	bool unmounted = false;
+
+	/// Mounts a responsive 12-column `ControlKind.Grid` under `parentHandle` (or as root if `null`).
+	public ColumnGrid(ControlHost host, u64? parentHandle, string tagPrefix, f64 gutterPx = 12.0, i64 columns = 12, f64 paddingPx = 12.0) {
+		if (!Math.isFinite(gutterPx) || gutterPx < 0.0 || columns < 1 || columns > 24) {
+			throw InvalidArgumentError("ColumnGrid parameters out of range");
+		}
+		self.prefix = tagPrefix;
+		self.gutter = gutterPx;
+		self.desktopCols = columns;
+		u64 g = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
+		self.rootH = g;
+		host.tree.setPaddingUniform(g, Math.max(0.0, paddingPx));
+		host.tree.setGap(g, gutterPx);
+		host.tree.setFlexGrow(g, 1.0);
+		host.tree.setGridColumns(g, columns);
+
+		Vector<GridBreakpoint> bps = Vector<GridBreakpoint>(3);
+		bps.push(GridBreakpoint(0.0, Math.min(4, columns), gutterPx));
+		bps.push(GridBreakpoint(640.0, Math.min(8, columns), gutterPx));
+		bps.push(GridBreakpoint(1024.0, columns, gutterPx));
+		host.tree.setGridBreakpoints(g, bps);
+
+		if (parentHandle != null) {
+			host.appendChild(parentHandle, g);
+		}
+	}
+
+	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @noThrow public string tagPrefix { get => self.prefix; }
+	@inline @realtime public f64 gutterPx { get => self.gutter; }
+	@inline @realtime @range(min = 1) public i64 maxColumns { get {
+		i64 v = self.desktopCols;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Replaces the responsive column breakpoints on this grid.
+	public void setBreakpoints(ControlHost host, Vector<GridBreakpoint> breakpoints) {
+		host.tree.setGridBreakpoints(self.rootH, breakpoints);
+	}
+
+	/// Attaches `child` to this grid at `(col, row)` spanning `(colSpan, rowSpan)` on layer `zIndex`.
+	public void place(ControlHost host, u64 child, i64 col, i64 row, i64 colSpan = 1, i64 rowSpan = 1, i64 zIndex = 0) {
+		if (col < 0 || row < 0 || colSpan < 1 || rowSpan < 1) {
+			throw InvalidArgumentError("ColumnGrid.place indices/spans out of range");
+		}
+		host.tree.setGridPlacement(child, col, row, colSpan, rowSpan);
+		if (zIndex != 0) {
+			host.tree.setZIndex(child, zIndex);
+		}
+		host.appendChild(self.rootH, child);
+	}
+
+	public void unmount(ControlHost host) {
+		if (self.unmounted) {
+			return;
+		}
+		self.unmounted = true;
+		if (host.tree.isValid(self.rootH)) {
+			host.destroySubtree(self.rootH);
+		}
+	}
+}

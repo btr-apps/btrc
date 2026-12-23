@@ -1,0 +1,144 @@
+//! StripView: 1-row horizontal virtualized strip built on `Viewport(ScrollX)` + `ElementPool`.
+
+import Library.UI.ControlCatalog;
+import Library.UI.Geometry;
+import Library.UI.Layout.GridTrack;
+import Library.UI.Layouts.Widget;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.ElementPool;
+import Library.UI.Virtual.Viewport;
+import Library.UI.Virtual.VirtualIndex;
+
+const u32 STRIP_CELL_TEMPLATE_ID = 3;
+
+/// Virtualized horizontal filmstrip / tab strip recycling 3-node cell templates along X.
+public class StripView<T> implements IUiWidget {
+	u64 rootH;
+	ElementPool slotPool;
+	Viewport viewport;
+	string prefix;
+	f64 cellW;
+	f64 cellH;
+	Vector<T> items;
+	Function<string(i64, T)> formatLabel;
+	i64 selectedIdx = -1;
+	bool unmounted = false;
+
+	/// Mounts a horizontal virtualized `StripView<T>` under `parentHandle`.
+	public StripView(ControlHost host, u64? parentHandle, string tagPrefix, f64 itemWidth = 96.0, f64 stripHeight = 84.0, i64 overscan = 3, Function<string(i64, T)>? labelFormatter = null) {
+		if (!Math.isFinite(itemWidth) || itemWidth <= 0.0 || !Math.isFinite(stripHeight) || stripHeight <= 0.0 || overscan < 0) {
+			throw InvalidArgumentError("StripView dimensions out of range");
+		}
+		self.prefix = tagPrefix;
+		self.cellW = itemWidth;
+		self.cellH = stripHeight;
+		self.items = Vector<T>();
+		self.formatLabel = labelFormatter || ((i64 idx, T _v) => f"{idx}");
+
+		u64 vpNode = host.createNode(ControlKind.Viewport, scopedTag(tagPrefix, "root"));
+		self.rootH = vpNode;
+		host.tree.setViewportMode(vpNode, ViewportMode.ScrollX);
+		host.tree.setPreferredSize(vpNode, 0.0, stripHeight);
+		if (parentHandle != null) {
+			host.appendChild(parentHandle, vpNode);
+		}
+
+		ElementPool pool = ElementPool();
+		self.slotPool = pool;
+		string pfx = tagPrefix;
+		f64 cw = itemWidth;
+		f64 ch = stripHeight;
+		pool.registerTemplate(STRIP_CELL_TEMPLATE_ID, (ControlHost h, u64 container, i64 slotIdx) => {
+			u64 cell = h.createNode(ControlKind.Surface, scopedTag(pfx, f"cell_{slotIdx}"));
+			u64 thumb = h.createNode(ControlKind.Image, scopedTag(pfx, f"cell_{slotIdx}_img"));
+			u64 lbl = h.createNode(ControlKind.Label, scopedTag(pfx, f"cell_{slotIdx}_lbl"));
+			h.tree.setPreferredSize(cell, cw, ch);
+			h.tree.setCornerRadius(cell, f64(radiusPx(RadiusToken.Sm)));
+			Vector<GridTrack> cols = Vector<GridTrack>(1);
+			cols.push(GridTrack.fr(1.0));
+			Vector<GridTrack> rows = Vector<GridTrack>(2);
+			rows.push(GridTrack.fr(1.0));
+			rows.push(GridTrack.fixed(18.0));
+			h.tree.setGridTrackColumns(cell, cols, 0.0);
+			h.tree.setGridTrackRows(cell, rows, 2.0);
+			h.tree.setGridPlacement(thumb, 0, 0, 1, 1);
+			h.tree.setGridPlacement(lbl, 0, 1, 1, 1);
+			h.tree.setFontSize(lbl, f64(typeScaleSize(TypeScale.Caption)));
+			h.appendChild(cell, thumb);
+			h.appendChild(cell, lbl);
+			h.appendChild(container, cell);
+			Vector<u64> parts = Vector<u64>(2);
+			parts.push(thumb);
+			parts.push(lbl);
+			return PoolSlot(STRIP_CELL_TEMPLATE_ID, slotIdx, cell, parts);
+		}, (ControlHost h, PoolSlot slot) => {
+			u64 lbl = slot.partHandle(1);
+			if (h.tree.isValid(lbl)) {
+				h.tree.setText(lbl, "");
+			}
+			if (h.tree.isValid(slot.rootHandle)) {
+				h.tree.setSelectedIndex(slot.rootHandle, 0);
+			}
+		});
+		self.viewport = Viewport(ViewportMode.ScrollX, VirtualIndex.uniform(0, itemWidth), pool, STRIP_CELL_TEMPLATE_ID, 640.0, stripHeight, overscan, host.backingScale, 1, 0.0);
+	}
+
+	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @noThrow public string tagPrefix { get => self.prefix; }
+	@inline @realtime public Viewport view { get => self.viewport; }
+	@inline @realtime public ElementPool pool { get => self.slotPool; }
+	@inline @realtime @range(min = 0) public i64 itemCount { get => self.items.length; }
+	@inline @realtime public i64 selectedIndex { get => self.selectedIdx; }
+	@inline @realtime @range(min = 0) public i64 activeCellSlotCount { get {
+		i64 v = self.slotPool.activeSlotCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Replaces the strip items and refreshes the horizontal virtual window.
+	public void setItems(ControlHost host, Vector<T> nextItems, f64 viewportW = 640.0) {
+		self.items = nextItems.clone();
+		self.viewport.setIndex(VirtualIndex.uniform(self.items.length, self.cellW));
+		self.syncVisible(host, viewportW);
+	}
+
+	/// Selects cell `index`.
+	public void setSelectedIndex(i64 index) {
+		self.selectedIdx = index;
+	}
+
+	/// Scrolls horizontally to `scrollX` and updates visible recycled strip cells.
+	public i64 scrollTo(ControlHost host, f64 scrollX, f64 viewportW) {
+		self.viewport.setViewportSize(viewportW, self.cellH, host.backingScale);
+		self.viewport.scrollTo(Math.max(0.0, scrollX), 0.0);
+		return self.syncVisible(host, viewportW);
+	}
+
+	/// Synchronizes the visible horizontal window in viewport-relative coordinates.
+	public i64 syncVisible(ControlHost host, f64 viewportW) {
+		self.viewport.setViewportSize(viewportW, self.cellH, host.backingScale);
+		Vector<T> data = self.items;
+		Function<string(i64, T)> fmt = self.formatLabel;
+		i64 sel = self.selectedIdx;
+		return self.viewport.syncVisible(host, self.rootH, data.length, (ControlHost h, PoolSlot slot, i64 itemKey, Rect _relRect) => {
+			if (itemKey < 0 || itemKey >= data.length) {
+				return;
+			}
+			u64 lbl = slot.partHandle(1);
+			if (h.tree.isValid(lbl)) {
+				h.tree.setText(lbl, fmt(itemKey, data[itemKey]));
+			}
+			h.tree.setSelectedIndex(slot.rootHandle, itemKey == sel ? 1 : 0);
+		});
+	}
+
+	public void unmount(ControlHost host) {
+		if (self.unmounted) {
+			return;
+		}
+		self.unmounted = true;
+		if (host.tree.isValid(self.rootH)) {
+			host.destroySubtree(self.rootH);
+		}
+	}
+}

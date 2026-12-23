@@ -1,5 +1,5 @@
-# Declarative UI-of-UIs catalogs (no `os` filter so 9-backend E0146 completeness checks run on every host),
-# platform module filtering, and macOS scalar/pointer AppKit SDK bindings.
+# Declarative UI completeness matrices (no `os` filter so 9-backend E0146 checks run on every host),
+# platform module filtering, and macOS scalar/pointer AppKit + CoreAnimation SDK bindings.
 
 [[generate]]
 module = "Library.UI.ControlCatalog"
@@ -12,33 +12,37 @@ schema = ["tables/services.btrd"]
 template = "tables/services_emit.btrd"
 
 [[generate]]
-module = "Library.UI.MaterialCatalog"
-schema = ["tables/materials.btrd"]
-template = "tables/materials_emit.btrd"
-
-[[generate]]
 module = "Library.UI.ThemeCatalog"
 schema = ["tables/theme.btrd"]
 template = "tables/theme_emit.btrd"
+
+[[generate]]
+module = "Library.UI.MaterialCatalog"
+schema = ["tables/materials.btrd"]
+template = "tables/materials_emit.btrd"
 
 [[generate]]
 module = "Library.UI.IconCatalog"
 schema = ["tables/icons.btrd"]
 template = "tables/icons_emit.btrd"
 
-[[generate]]
-module = "Library.UI.BuiltinCommands"
-schema = ["tables/command_schema.btrd", "tables/ui_builtin_commands.btrd"]
-template = "tables/command_emit.btrd"
-
-[[generate]]
-module = "Library.UI.SampleShell"
-schema = ["tables/ui_schema.btrd", "tables/sample_shell.btrd"]
-template = "tables/ui_emit.btrd"
-
 [[platform.modules]]
 os = ["macos"]
 modules = ["Backends/AppKitBackend.btrc"]
+
+[[native.bindings]]
+module = "Library.UI.RawCoreAnimation"
+os = ["macos"]
+conventions = "ca_ui"
+conventions-file = "ca_ui.btrd"
+sdk-header = [
+	"QuartzCore/CATransaction.h",
+]
+symbols = [
+	"CATransaction.begin",
+	"CATransaction.commit",
+	"CATransaction.setDisableActions:",
+]
 
 [[native.bindings]]
 module = "Library.UI.RawAppKit"
@@ -47,8 +51,12 @@ conventions = "appkit_ui"
 conventions-file = "appkit_ui.btrd"
 sdk-header = [
 	"objc/runtime.h",
+	"CoreGraphics/CGGeometry.h",
 	"Foundation/NSString.h",
 	"Foundation/NSArray.h",
+	"Foundation/NSMethodSignature.h",
+	"Foundation/NSInvocation.h",
+	"AppKit/NSAppearance.h",
 	"AppKit/NSApplication.h",
 	"AppKit/NSWindow.h",
 	"AppKit/NSResponder.h",
@@ -60,93 +68,86 @@ sdk-header = [
 	"AppKit/NSSlider.h",
 	"AppKit/NSSwitch.h",
 	"AppKit/NSVisualEffectView.h",
-	"AppKit/NSStackView.h",
+	"AppKit/NSClipView.h",
 	"AppKit/NSScrollView.h",
-	"AppKit/NSLayoutAnchor.h",
-	"AppKit/NSLayoutConstraint.h",
 	"AppKit/NSScreen.h",
-	"AppKit/NSAnimationContext.h",
 ]
 symbols = [
 	"objc_lookUpClass",
 	"class_createInstance",
+	"sel_registerName",
 	"NSResponder.init",
 	"NSString.stringWithUTF8String:",
 	"NSString.length",
 	"NSString.UTF8String",
 	"NSArray.array",
+	"NSMethodSignature.signatureWithObjCTypes:",
+	"NSInvocation.invocationWithMethodSignature:",
+	"NSInvocation.setSelector:",
+	"NSInvocation.setArgument:atIndex:",
+	"NSInvocation.getReturnValue:",
+	"NSInvocation.invokeWithTarget:",
+	"NSAppearance.appearanceNamed:",
+	"NSAppearance.name",
+	"NSAppearanceCustomization.appearance",
+	"NSAppearanceCustomization.setAppearance:",
 	"NSApplication.sharedApplication",
 	"NSApplication.setActivationPolicy:",
-	"NSApplication.activationPolicy",
 	"NSApplication.finishLaunching",
 	"NSWindow.windowWithContentViewController:",
-	"NSWindow.title",
 	"NSWindow.setTitle:",
 	"NSWindow.orderOut:",
 	"NSWindow.close",
 	"NSWindow.backingScaleFactor",
-	"NSWindow.contentView",
-	"NSWindow.setAlphaValue:",
-	"NSViewController.view",
 	"NSViewController.setView:",
 	"NSView.addSubview:",
 	"NSView.removeFromSuperview",
-	"NSView.hidden",
 	"NSView.setHidden:",
-	"NSView.alphaValue",
 	"NSView.setAlphaValue:",
-	"NSView.translatesAutoresizingMaskIntoConstraints",
-	"NSView.setTranslatesAutoresizingMaskIntoConstraints:",
-	"NSView.leadingAnchor",
-	"NSView.topAnchor",
-	"NSView.widthAnchor",
-	"NSView.heightAnchor",
-	"NSStackView.stackViewWithViews:",
-	"NSControl.enabled",
+	"NSView.flipped",
 	"NSControl.setEnabled:",
-	"NSControl.stringValue",
 	"NSControl.setStringValue:",
-	"NSControl.doubleValue",
 	"NSControl.setDoubleValue:",
 	"NSButton.buttonWithTitle:target:action:",
-	"NSButton.checkboxWithTitle:target:action:",
-	"NSButton.title",
 	"NSButton.setTitle:",
-	"NSButton.state",
-	"NSButton.setState:",
 	"NSTextField.labelWithString:",
 	"NSTextField.textFieldWithString:",
-	"NSTextField.placeholderString",
 	"NSTextField.setPlaceholderString:",
 	"NSSlider.sliderWithValue:minValue:maxValue:target:action:",
-	"NSSlider.minValue",
 	"NSSlider.setMinValue:",
-	"NSSlider.maxValue",
 	"NSSlider.setMaxValue:",
 	"NSSwitch.state",
 	"NSSwitch.setState:",
-	"NSVisualEffectView.material",
 	"NSVisualEffectView.setMaterial:",
-	"NSVisualEffectView.blendingMode",
 	"NSVisualEffectView.setBlendingMode:",
-	"NSVisualEffectView.state",
 	"NSVisualEffectView.setState:",
-	"NSScrollView.documentView",
 	"NSScrollView.setDocumentView:",
-	"NSLayoutAnchor.constraintEqualToAnchor:constant:",
-	"NSLayoutDimension.constraintEqualToConstant:",
-	"NSLayoutConstraint.active",
-	"NSLayoutConstraint.setActive:",
-	"NSLayoutConstraint.constant",
-	"NSLayoutConstraint.setConstant:",
+	"NSScrollView.contentView",
+	"NSScrollView.reflectScrolledClipView:",
+	"NSScrollView.setHasVerticalScroller:",
+	"NSScrollView.setHasHorizontalScroller:",
+	"NSScrollView.setAutohidesScrollers:",
+	"NSScrollView.setDrawsBackground:",
+	"NSScrollView.setAllowsMagnification:",
+	"NSScrollView.magnification",
+	"NSScrollView.setMagnification:",
+	"NSScrollView.setMinMagnification:",
+	"NSScrollView.setMaxMagnification:",
 	"NSScreen.mainScreen",
 	"NSScreen.backingScaleFactor",
 	"NSScreen.maximumFramesPerSecond",
-	"NSAnimationContext.beginGrouping",
-	"NSAnimationContext.endGrouping",
-	"NSAnimationContext.currentContext",
-	"NSAnimationContext.setDuration:",
-	"NSAnimationContext.setAllowsImplicitAnimation:",
+]
+
+[[native.bindings.records]]
+name = "CgRect"
+c-type = "CGRect"
+handle-pattern = "^CGRect\\s*\\*$"
+handle-c-type = "CGRect *"
+fields = [
+	{ name = "origin.x", btrc = "x", type = "f64", c-type = "CGFloat" },
+	{ name = "origin.y", btrc = "y", type = "f64", c-type = "CGFloat" },
+	{ name = "size.width", btrc = "width", type = "f64", c-type = "CGFloat" },
+	{ name = "size.height", btrc = "height", type = "f64", c-type = "CGFloat" },
 ]
 
 [[native.bindings.delegates]]
@@ -158,4 +159,20 @@ handle-c-type = "id"
 methods = [
 	{ name = "onLoadView", selector = "loadView", c-result = "void", result = "void", params = [] },
 	{ name = "onViewDidLoad", selector = "viewDidLoad", c-result = "void", result = "void", params = [] },
+]
+
+[[native.bindings.delegates]]
+name = "UiFlippedView"
+objc-name = "BtrcUiFlippedView"
+super = "NSView"
+methods = [
+	{ name = "onIsFlipped", selector = "isFlipped", c-result = "BOOL", result = "bool", closed-value = "true", params = [] },
+]
+
+[[native.bindings.delegates]]
+name = "UiFlippedVisualEffectView"
+objc-name = "BtrcUiFlippedVisualEffectView"
+super = "NSVisualEffectView"
+methods = [
+	{ name = "onIsFlipped", selector = "isFlipped", c-result = "BOOL", result = "bool", closed-value = "true", params = [] },
 ]

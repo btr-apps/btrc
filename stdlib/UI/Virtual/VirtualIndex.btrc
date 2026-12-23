@@ -3,6 +3,9 @@
 //! Stores 8 bytes per item in contiguous `MemoryRange<f64>` storage, answering `offsetOf`,
 //! `itemAtOffset`, and `visibleRange` with `@alloc(none)` zero heap allocations at 100,000+ item scale.
 
+const i64 MAX_VARIABLE_ITEMS = 16777216;
+const f64 VISIBLE_BOTTOM_EPS = 0.0001;
+
 /// Virtual scroll offset index supporting both O(1) uniform rows and O(log N) variable-height Fenwick rows.
 ///
 /// ```btrc
@@ -61,7 +64,7 @@ public class VirtualIndex {
 
 	/// Creates a variable-height O(log N) Fenwick index initialized with `defaultHeight` per item.
 	public static VirtualIndex variable(i64 itemCount, f64 defaultHeight) {
-		if (itemCount < 0 || itemCount > 16777216) {
+		if (itemCount < 0 || itemCount > MAX_VARIABLE_ITEMS) {
 			throw InvalidArgumentError("VirtualIndex variable itemCount out of range");
 		}
 		if (!Math.isFinite(defaultHeight) || defaultHeight <= 0.0) {
@@ -88,7 +91,7 @@ public class VirtualIndex {
 	/// Creates a variable-height O(log N) Fenwick index from caller-provided `itemHeights`.
 	public static VirtualIndex fromHeights(MemoryRange<f64> itemHeights) {
 		i64 n = itemHeights.length;
-		if (n > 16777216) {
+		if (n > MAX_VARIABLE_ITEMS) {
 			throw InvalidArgumentError("VirtualIndex itemCount exceeds limit");
 		}
 		MemoryRange<f64> h = MemoryRange.allocate<f64>(n);
@@ -225,7 +228,7 @@ public class VirtualIndex {
 		}
 		i64 pad = Math.clamp(overscan, 0, self.count);
 		f64 top = Math.max(0.0, scrollY);
-		f64 bot = top + viewportHeight - 0.0001;
+		f64 bot = top + viewportHeight - VISIBLE_BOTTOM_EPS;
 		i64 firstVis = self.itemAtOffset(top);
 		i64 lastVis = (Math.isFinite(bot) && bot < self.sumHeight) ? self.itemAtOffset(Math.max(top, bot)) : (self.count - 1);
 		i64 first = Math.max(0, firstVis - pad);

@@ -1,11 +1,32 @@
-//! NativeDispatch: cross-platform UI backend selection and live display refresh-budget helpers.
+//! NativeDispatch: cross-platform UI backend selection and live display refresh-period math.
 //!
 //! Compiles cleanly across all 7 OS targets (`macos`, `ios`, `ipados`, `linux`, `windows`,
-//! `android`, `web`) with zero platform-specific native imports.
+//! `android`, `web`) with zero platform-specific native imports and zero hardcoded refresh rates.
 
+import Library.System.PlatformTable;
 import Library.UI.ControlCatalog;
 
-/// Resolves the default native `UiBackendKind` for an operating system identifier.
+/// Resolves the default native `UiBackendKind` for compile-time `TargetOs`.
+@inline @noThrow public UiBackendKind defaultBackendForTarget(TargetOs os) {
+	switch (os) {
+		case TargetOs.MacOS:
+			return UiBackendKind.AppKit;
+		case TargetOs.IOS:
+			return UiBackendKind.UIKit;
+		case TargetOs.IPadOS:
+			return UiBackendKind.UIKit;
+		case TargetOs.Windows:
+			return UiBackendKind.WinUI3;
+		case TargetOs.Linux:
+			return UiBackendKind.Gtk4Adw;
+		case TargetOs.Android:
+			return UiBackendKind.AndroidView;
+		case TargetOs.Web:
+			return UiBackendKind.WebDom;
+	}
+}
+
+/// Resolves the default native `UiBackendKind` for an operating system identifier string.
 @noThrow public UiBackendKind defaultBackendForOs(string osName) {
 	if (osName == "macos") {
 		return UiBackendKind.AppKit;
@@ -14,11 +35,11 @@ import Library.UI.ControlCatalog;
 	} else if (osName == "windows") {
 		return UiBackendKind.WinUI3;
 	} else if (osName == "linux") {
-		return UiBackendKind.GTK4;
+		return UiBackendKind.Gtk4Adw;
 	} else if (osName == "android") {
-		return UiBackendKind.Android;
+		return UiBackendKind.AndroidView;
 	} else if (osName == "web") {
-		return UiBackendKind.Web;
+		return UiBackendKind.WebDom;
 	}
 	return UiBackendKind.GpuSdf;
 }
@@ -37,15 +58,21 @@ import Library.UI.ControlCatalog;
 	return defaultBackendForOs(osName);
 }
 
+/// Whether `os` uses Apple keyboard conventions (`Primary+` -> `Cmd+`).
+@inline @noThrow public bool isApplePlatformTarget(TargetOs os) {
+	return os == TargetOs.MacOS || os == TargetOs.IOS || os == TargetOs.IPadOS;
+}
+
 /// Whether `osName` uses Apple keyboard conventions (`Primary+` -> `Cmd+`).
 @noThrow public bool isApplePlatformOs(string osName) {
 	return osName == "macos" || osName == "ios" || osName == "ipados";
 }
 
-/// Computes the per-frame refresh period budget in milliseconds from live `refreshHz` (`60Hz` fallback).
-@inline @realtime public f64 displayRefreshPeriodMs(f64 refreshHz) {
-	if (!Math.isFinite(refreshHz) || refreshHz < 15.0 || refreshHz > 1000.0) {
-		return 1000.0 / 60.0;
+/// Computes the exact display refresh period in milliseconds (`1000.0 / refreshHz`).
+/// Throws `InvalidArgumentError` when `refreshHz` is non-finite or `<= 0.0` (never invents a fallback Hz).
+public f64 displayRefreshPeriodMs(f64 refreshHz) {
+	if (!Math.isFinite(refreshHz) || refreshHz <= 0.0) {
+		throw InvalidArgumentError("display refreshHz must be finite and positive");
 	}
 	return 1000.0 / refreshHz;
 }

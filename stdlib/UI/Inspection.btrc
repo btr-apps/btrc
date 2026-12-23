@@ -1,0 +1,114 @@
+//! Inspection: frozen Wave S2A <-> S2B driver, accessibility snapshot, and synthetic event contracts.
+
+import Library.Core.Data.JSON;
+import Library.UI.ControlCatalog;
+import Library.UI.Geometry;
+import Library.UI.PixelSurface;
+import Library.UI.ThemeCatalog;
+
+/// Immutable accessibility, typography, color, and layout snapshot of one node for `Library.Testing.UI`.
+public class UiInspectNode {
+	private u64 nodeHandle;
+	private u64? nodeParent;
+	private string nodeTag;
+	private ControlKind nodeKind;
+	private string nodeRole;
+	private string nodeTitle;
+	private string nodeText;
+	private f64 nodeValue;
+	private bool nodeChecked;
+	private bool nodeEnabled;
+	private bool nodeVisible;
+	private bool nodeFocused;
+	private Rect nodeFrame;
+	private i64 nodeChildren;
+	private f64 nodeFontSize;
+	private u32 nodeFgRgba;
+	private u32 nodeBgRgba;
+	private i64 nodeZIndex;
+
+	public UiInspectNode(u64 handle, u64? parentHandle, string tag, ControlKind kind, string role, string title, string text, f64 value, bool checkedState, bool enabled, bool visible, bool focused, Rect frame, i64 childCount, f64 fontSize = 13.0, u32 fgRgba = 0, u32 bgRgba = 0, i64 zIndex = 0) {
+		self.nodeHandle = handle;
+		self.nodeParent = parentHandle;
+		self.nodeTag = tag;
+		self.nodeKind = kind;
+		self.nodeRole = role;
+		self.nodeTitle = title;
+		self.nodeText = text;
+		self.nodeValue = Math.isFinite(value) ? value : 0.0;
+		self.nodeChecked = checkedState;
+		self.nodeEnabled = enabled;
+		self.nodeVisible = visible;
+		self.nodeFocused = focused;
+		self.nodeFrame = frame;
+		self.nodeChildren = Math.max(0, childCount);
+		self.nodeFontSize = Math.isFinite(fontSize) && fontSize >= 1.0 ? fontSize : 13.0;
+		self.nodeFgRgba = fgRgba;
+		self.nodeBgRgba = bgRgba;
+		self.nodeZIndex = zIndex;
+	}
+
+	@inline @realtime public u64 handle { get => self.nodeHandle; }
+	@inline @realtime public u64? parentHandle { get => self.nodeParent; }
+	@inline @realtime public string tag { get => self.nodeTag; }
+	@inline @realtime public ControlKind kind { get => self.nodeKind; }
+	@inline @realtime public string role { get => self.nodeRole; }
+	@inline @realtime public string title { get => self.nodeTitle; }
+	@inline @realtime public string text { get => self.nodeText; }
+	@inline @realtime public f64 value { get => self.nodeValue; }
+	@inline @realtime public bool checked { get => self.nodeChecked; }
+	@inline @realtime public bool enabled { get => self.nodeEnabled; }
+	@inline @realtime public bool visible { get => self.nodeVisible; }
+	@inline @realtime public bool focused { get => self.nodeFocused; }
+	@inline @realtime public Rect frame { get => self.nodeFrame; }
+	@inline @realtime public Rect rect { get => self.nodeFrame; }
+	@inline @realtime @range(min = 0) public i64 childCount { get {
+		i64 v = self.nodeChildren;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime public f64 fontSize { get => self.nodeFontSize; }
+	@inline @realtime public u32 fgRgba { get => self.nodeFgRgba; }
+	@inline @realtime public u32 bgRgba { get => self.nodeBgRgba; }
+	@inline @realtime public i64 zIndex { get => self.nodeZIndex; }
+
+	/// Serializes this node snapshot to a `JSONValue.Object` for driver inspection protocols.
+	public JSONValue toJSON() {
+		u64? par = self.nodeParent;
+		JSONValue parJson = par != null ? JSONValue.Int(i64(par)) : JSONValue.Null;
+		Map<string, JSONValue> obj = {"handle": JSONValue.Int(i64(self.nodeHandle)), "parentHandle": parJson, "tag": JSONValue.Text(self.nodeTag), "kind": JSONValue.Text(controlKindName(self.nodeKind)), "role": JSONValue.Text(self.nodeRole), "title": JSONValue.Text(self.nodeTitle), "text": JSONValue.Text(self.nodeText), "value": JSONValue.Number(self.nodeValue), "checked": JSONValue.Bool(self.nodeChecked), "enabled": JSONValue.Bool(self.nodeEnabled), "visible": JSONValue.Bool(self.nodeVisible), "focused": JSONValue.Bool(self.nodeFocused), "frame": self.nodeFrame.toJSON(), "childCount": JSONValue.Int(self.nodeChildren), "fontSize": JSONValue.Number(self.nodeFontSize), "fgRgba": JSONValue.Int(i64(self.nodeFgRgba)), "bgRgba": JSONValue.Int(i64(self.nodeBgRgba)), "zIndex": JSONValue.Int(self.nodeZIndex)};
+		return JSONValue.Object(obj);
+	}
+}
+
+/// Synthetic in-process UI events delivered directly through `IUiDriverTarget` (zero global HID injection).
+public enum UiSyntheticEvent { Click(u64 target), DoubleClick(u64 target), Drag(u64 target, f64 startX, f64 startY, f64 endX, f64 endY, bool optionFine, bool commit), PointerDown(f64 x, f64 y, i64 timestampNanos), PointerMove(f64 x, f64 y, i64 timestampNanos), PointerUp(f64 x, f64 y, i64 timestampNanos), KeyPress(string chord), Scroll(u64 target, f64 deltaX, f64 deltaY), Resize(f64 width, f64 height), TextInput(u64 target, string text), SetSlider(u64 target, f64 value, bool commit), ToggleSwitch(u64 target), Focus(u64? target), Blur(u64 target), SetTheme(ThemeMode mode), SetScale(f64 backingScale) }
+
+/// Unified in-process driver target consumed by `Library.Testing.UI` (`UiDriver`, `UiMonkey`, `LayoutAudit`).
+public interface IUiDriverTarget {
+	/// Returns snapshots of all visible nodes in Z-sorted topological layout order.
+	Vector<UiInspectNode> inspectTree();
+
+	/// Returns the snapshot for `handle`, or `null` if invalid or destroyed.
+	UiInspectNode? inspectNode(u64 handle);
+
+	/// Dispatches a synthetic event directly to the host without injecting OS HID events.
+	bool dispatchEvent(UiSyntheticEvent ev);
+
+	/// Executes an MCP JSON-RPC 2.0 request against the application's `CommandDispatcher`.
+	string invokeMcpJson(string requestJson);
+
+	/// Captures the current framebuffer as an `RGBA8` `RgbaFrame` for visual diffing and assertions.
+	RgbaFrame captureFrame();
+
+	/// Total count of full native view rebuilds (must stay `0` across live resizes).
+	i64 viewRebuildCount { get; }
+
+	/// Live display refresh rate in Hz read from hardware or configured for the target surface.
+	f64 displayRefreshHz { get; }
+
+	/// Display backing scale factor (e.g. `1.0` or `2.0`).
+	f64 backingScale { get; }
+
+	/// Active appearance theme mode (`Light`, `Dark`, or `HighContrast`).
+	ThemeMode themeMode { get; }
+}

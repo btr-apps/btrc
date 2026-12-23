@@ -1,0 +1,208 @@
+//! GridTrack: unified track definitions (`Fixed`, `Fr`, `Auto`, `Virtual`), responsive breakpoints,
+//! and resizable split-divider state shared by `ViewTree` and `LayoutEngine`.
+
+const f64 MAX_TRACK_EXTENT = 1000000.0;
+const f64 MIN_FR_WEIGHT = 0.01;
+const i64 MAX_BREAKPOINT_COLUMNS = 64;
+
+/// Sizing unit for a `Grid` column or row track.
+public enum TrackUnit : u8 { Fixed = 0, Fr = 1, Auto = 2, Virtual = 3 }
+
+/// One column or row track definition in a unified `Grid`.
+public class GridTrack {
+	private TrackUnit trackUnit;
+	private f64 trackVal;
+	private f64 minBound;
+	private f64 maxBound;
+	private bool canResize;
+
+	/// Creates a validated track with optional `[minPx, maxPx]` clamp and `resizable` divider flag.
+	public GridTrack(TrackUnit unit, f64 value = 1.0, f64 minPx = 0.0, f64 maxPx = MAX_TRACK_EXTENT, bool resizable = false) {
+		if (!Math.isFinite(value) || !Math.isFinite(minPx) || !Math.isFinite(maxPx) || minPx < 0.0 || maxPx < minPx) {
+			throw InvalidArgumentError("GridTrack bounds must be finite with 0 <= minPx <= maxPx");
+		}
+		if ((unit == TrackUnit.Fixed || unit == TrackUnit.Virtual) && value < 0.0) {
+			throw InvalidArgumentError("Fixed/Virtual GridTrack value must be non-negative");
+		}
+		if (unit == TrackUnit.Fr && value <= 0.0) {
+			throw InvalidArgumentError("Fr GridTrack weight must be positive");
+		}
+		self.trackUnit = unit;
+		self.trackVal = value;
+		self.minBound = minPx;
+		self.maxBound = maxPx;
+		self.canResize = resizable;
+	}
+
+	/// Fixed pixel-size track.
+	public static GridTrack fixed(f64 px, f64 minPx = 0.0, f64 maxPx = MAX_TRACK_EXTENT, bool resizable = false) {
+		return GridTrack(TrackUnit.Fixed, px, minPx, maxPx, resizable);
+	}
+
+	/// Proportional fractional (`fr`) track sharing remaining container space.
+	public static GridTrack fr(f64 weight = 1.0, f64 minPx = 0.0, f64 maxPx = MAX_TRACK_EXTENT, bool resizable = false) {
+		return GridTrack(TrackUnit.Fr, weight, minPx, maxPx, resizable);
+	}
+
+	/// Content-measured `auto` track sized from child intrinsic dimensions.
+	public static GridTrack auto(f64 minPx = 0.0, f64 maxPx = MAX_TRACK_EXTENT) {
+		return GridTrack(TrackUnit.Auto, 0.0, minPx, maxPx, false);
+	}
+
+	/// Virtualized scroll track backed by `VirtualIndex` extent.
+	public static GridTrack virtualTrack(f64 extentPx) {
+		return GridTrack(TrackUnit.Virtual, extentPx, 0.0, Math.max(extentPx, MAX_TRACK_EXTENT), false);
+	}
+
+	@inline @realtime public TrackUnit unit { get => self.trackUnit; }
+	@inline @realtime public f64 value { get => self.trackVal; }
+	@inline @realtime public f64 minPx { get => self.minBound; }
+	@inline @realtime public f64 maxPx { get => self.maxBound; }
+	@inline @realtime public bool resizable { get => self.canResize; }
+
+	/// Updates track pixel or fractional weight in place.
+	@realtime public void setValue(f64 nextValue) {
+		if (!Math.isFinite(nextValue)) {
+			return;
+		}
+		if (self.trackUnit == TrackUnit.Fr) {
+			self.trackVal = Math.max(MIN_FR_WEIGHT, nextValue);
+		} else if (self.trackUnit == TrackUnit.Fixed || self.trackUnit == TrackUnit.Virtual) {
+			self.trackVal = Math.clamp(nextValue, self.minBound, self.maxBound);
+		}
+	}
+}
+
+/// Responsive column-count and gutter rule active when container width `>= minWidth`.
+public class GridBreakpoint {
+	private f64 minW;
+	private i64 colCount;
+	private f64 gutterPx;
+
+	public GridBreakpoint(f64 minWidth, i64 columns, f64 gutter = 16.0) {
+		if (!Math.isFinite(minWidth) || minWidth < 0.0 || columns < 1 || columns > MAX_BREAKPOINT_COLUMNS || !Math.isFinite(gutter) || gutter < 0.0) {
+			throw InvalidArgumentError("GridBreakpoint requires finite minWidth >= 0, columns in 1..64, gutter >= 0");
+		}
+		self.minW = minWidth;
+		self.colCount = columns;
+		self.gutterPx = gutter;
+	}
+
+	@inline @realtime public f64 minWidth { get => self.minW; }
+	@inline @realtime @range(min = 1) public i64 columns { get {
+		i64 v = self.colCount;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime public f64 gutter { get => self.gutterPx; }
+}
+
+/// Per-`Grid` track configuration storing column/row tracks, gaps, and responsive breakpoints.
+public class GridTrackConfig {
+	public Vector<GridTrack> colTracks;
+	public Vector<GridTrack> rowTracks;
+	public Vector<GridBreakpoint> breakpoints;
+	public f64 colGap = 0.0;
+	public f64 rowGap = 0.0;
+
+	public GridTrackConfig() {
+		self.colTracks = Vector<GridTrack>();
+		self.rowTracks = Vector<GridTrack>();
+		self.breakpoints = Vector<GridBreakpoint>();
+	}
+
+	/// Resolves active `(columns, gutter)` for container width `availWidth` using configured breakpoints.
+	@ui public (i64, f64) resolveBreakpoint(f64 availWidth, i64 fallbackCols, f64 fallbackGutter) {
+		if (self.breakpoints.isEmpty || !Math.isFinite(availWidth)) {
+			return (Math.max(1, fallbackCols), Math.max(0.0, fallbackGutter));
+		}
+		i64 bestCols = Math.max(1, fallbackCols);
+		f64 bestGutter = Math.max(0.0, fallbackGutter);
+		f64 bestMin = -1.0;
+		for bp in self.breakpoints {
+			if (availWidth >= bp.minWidth && bp.minWidth >= bestMin) {
+				bestMin = bp.minWidth;
+				bestCols = bp.columns;
+				bestGutter = bp.gutter;
+			}
+		}
+		return (bestCols, bestGutter);
+	}
+
+	/// Updates track `index` fractional weight (`Fr`, must be `> 0`) or pixel size (`Fixed`/`Virtual`, `>= 0`).
+	public bool setTrackFraction(bool isRow, i64 index, f64 fraction) {
+		if (!Math.isFinite(fraction) || fraction < 0.0) {
+			return false;
+		}
+		Vector<GridTrack> list = isRow ? self.rowTracks : self.colTracks;
+		if (index < 0 || index >= list.length) {
+			return false;
+		}
+		GridTrack tr = list[index];
+		if (tr.unit == TrackUnit.Fr && fraction <= 0.0) {
+			return false;
+		}
+		tr.setValue(fraction);
+		return true;
+	}
+
+	/// Reads the current value (`Fr` weight or `Fixed`/`Virtual` px) of track `index`, or `null` if out of range.
+	public f64? trackValueOf(bool isRow, i64 index) {
+		Vector<GridTrack> list = isRow ? self.rowTracks : self.colTracks;
+		if (index < 0 || index >= list.length) {
+			return null;
+		}
+		return list[index].value;
+	}
+
+	/// Adjusts adjacent tracks `(dividerIndex, dividerIndex + 1)` by `deltaPx` inside `containerExtent`, honoring `minPx`/`maxPx`.
+	public bool dragDivider(bool isRow, i64 dividerIndex, f64 deltaPx, f64 containerExtent) {
+		if (!Math.isFinite(deltaPx) || !Math.isFinite(containerExtent) || containerExtent <= 0.0) {
+			return false;
+		}
+		Vector<GridTrack> list = isRow ? self.rowTracks : self.colTracks;
+		if (dividerIndex < 0 || dividerIndex + 1 >= list.length) {
+			return false;
+		}
+		GridTrack left = list[dividerIndex];
+		GridTrack right = list[dividerIndex + 1];
+		if (left.unit == TrackUnit.Fixed && right.unit == TrackUnit.Fr) {
+			f64 maxLeft = Math.min(left.maxPx, Math.max(left.minPx, containerExtent - right.minPx));
+			left.setValue(Math.clamp(left.value + deltaPx, left.minPx, maxLeft));
+			return true;
+		}
+		if (left.unit == TrackUnit.Fr && right.unit == TrackUnit.Fixed) {
+			f64 maxRight = Math.min(right.maxPx, Math.max(right.minPx, containerExtent - left.minPx));
+			right.setValue(Math.clamp(right.value - deltaPx, right.minPx, maxRight));
+			return true;
+		}
+		if (left.unit == TrackUnit.Fixed && right.unit == TrackUnit.Fixed) {
+			f64 sum = left.value + right.value;
+			f64 nextL = Math.clamp(left.value + deltaPx, left.minPx, Math.min(left.maxPx, sum - right.minPx));
+			f64 nextR = Math.clamp(sum - nextL, right.minPx, right.maxPx);
+			left.setValue(nextL);
+			right.setValue(nextR);
+			return true;
+		}
+		if (left.unit == TrackUnit.Fr && right.unit == TrackUnit.Fr) {
+			f64 pairSum = left.value + right.value;
+			f64 totalFr = 0.0;
+			for tr in list {
+				if (tr.unit == TrackUnit.Fr) {
+					totalFr += tr.value;
+				}
+			}
+			if (totalFr <= 0.0) {
+				return false;
+			}
+			f64 dFr = (deltaPx / containerExtent) * totalFr;
+			f64 minLFr = Math.max(MIN_FR_WEIGHT, (left.minPx / containerExtent) * totalFr);
+			f64 minRFr = Math.max(MIN_FR_WEIGHT, (right.minPx / containerExtent) * totalFr);
+			f64 nextL = Math.clamp(left.value + dFr, minLFr, Math.max(minLFr, pairSum - minRFr));
+			f64 nextR = Math.max(MIN_FR_WEIGHT, pairSum - nextL);
+			left.setValue(nextL);
+			right.setValue(nextR);
+			return true;
+		}
+		return false;
+	}
+}

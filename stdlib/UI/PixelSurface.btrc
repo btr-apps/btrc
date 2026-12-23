@@ -1,0 +1,159 @@
+//! PixelSurface: lightweight `RGBA8` `RgbaFrame` and `IFrameCapture` contract with zero `Library.Media` dependency.
+
+const i64 MAX_SURFACE_DIM = 16384;
+const i64 BYTES_PER_PIXEL = 4;
+
+/// Immutable-dimensions `RGBA8` pixel surface carried across backends and `Library.Testing.UI`.
+public class RgbaFrame {
+	private i64 frameW;
+	private i64 frameH;
+	private MemoryRange<u8> pixelBytes;
+	private f64 frameScale;
+
+	/// Wraps `bytes` as a `width x height` `RGBA8` frame, validating bounds and `backingScale`.
+	public RgbaFrame(i64 width, i64 height, MemoryRange<u8> bytes, f64 backingScale = 1.0) {
+		if (width < 1 || height < 1 || width > MAX_SURFACE_DIM || height > MAX_SURFACE_DIM) {
+			throw InvalidArgumentError("RgbaFrame dimensions must be in 1..16384");
+		}
+		if (!Math.isFinite(backingScale) || backingScale <= 0.0) {
+			throw InvalidArgumentError("RgbaFrame backingScale must be finite and positive");
+		}
+		i64 expected = width * height * BYTES_PER_PIXEL;
+		if (bytes.length != expected) {
+			throw InvalidArgumentError(f"RgbaFrame byte length {bytes.length} does not match {expected}");
+		}
+		self.frameW = width;
+		self.frameH = height;
+		self.pixelBytes = bytes;
+		self.frameScale = backingScale;
+	}
+
+	/// Allocates a zero-initialized `width x height` `RGBA8` frame.
+	public static RgbaFrame allocate(i64 width, i64 height, f64 backingScale = 1.0) {
+		if (width < 1 || height < 1 || width > MAX_SURFACE_DIM || height > MAX_SURFACE_DIM) {
+			throw InvalidArgumentError("RgbaFrame dimensions must be in 1..16384");
+		}
+		MemoryRange<u8> buf = MemoryRange.allocate<u8>(width * height * BYTES_PER_PIXEL);
+		return RgbaFrame(width, height, buf, backingScale);
+	}
+
+	/// Physical pixel width.
+	@inline @realtime @range(min = 1) public i64 width { get {
+		i64 v = self.frameW;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Physical pixel height.
+	@inline @realtime @range(min = 1) public i64 height { get {
+		i64 v = self.frameH;
+		return v >= 1 ? v : 1;
+	} }
+
+	/// Contiguous `RGBA8` byte range (`width * height * 4` bytes).
+	@inline @realtime public MemoryRange<u8> bytes { get => self.pixelBytes; }
+
+	/// Display backing scale factor used when rendering this frame.
+	@inline @realtime public f64 backingScale { get => self.frameScale; }
+
+	/// Row stride in bytes (`width * 4`).
+	@inline @realtime @range(min = 4) public i64 stride { get {
+		i64 v = self.frameW * BYTES_PER_PIXEL;
+		return v >= 4 ? v : 4;
+	} }
+
+	/// Reads packed `0xRRGGBBAA` pixel at `(x, y)`, or `0` if out of bounds (`@realtime`).
+	@inline @realtime public u32 pixelRgba(i64 x, i64 y) {
+		if (x < 0 || x >= self.frameW || y < 0 || y >= self.frameH) {
+			return 0;
+		}
+		i64 i0 = (y * self.frameW + x) * BYTES_PER_PIXEL;
+		i64 i1 = i0 + 1;
+		i64 i2 = i0 + 2;
+		i64 i3 = i0 + 3;
+		MemoryRange<u8> b = self.pixelBytes;
+		if (i0 >= 0 && i0 < b.length && i1 >= 0 && i1 < b.length && i2 >= 0 && i2 < b.length && i3 >= 0 && i3 < b.length) {
+			return (u32(b[i0]) << 24) | (u32(b[i1]) << 16) | (u32(b[i2]) << 8) | u32(b[i3]);
+		}
+		return 0;
+	}
+
+	/// Writes packed `0xRRGGBBAA` pixel at `(x, y)` if in bounds (`@realtime`).
+	@inline @realtime public void setPixelRgba(i64 x, i64 y, u32 rgba) {
+		if (x < 0 || x >= self.frameW || y < 0 || y >= self.frameH) {
+			return;
+		}
+		i64 i0 = (y * self.frameW + x) * BYTES_PER_PIXEL;
+		i64 i1 = i0 + 1;
+		i64 i2 = i0 + 2;
+		i64 i3 = i0 + 3;
+		MemoryRange<u8> b = self.pixelBytes;
+		if (i0 >= 0 && i0 < b.length && i1 >= 0 && i1 < b.length && i2 >= 0 && i2 < b.length && i3 >= 0 && i3 < b.length) {
+			b[i0] = u8((rgba >> 24) & 0xFF);
+			b[i1] = u8((rgba >> 16) & 0xFF);
+			b[i2] = u8((rgba >> 8) & 0xFF);
+			b[i3] = u8(rgba & 0xFF);
+		}
+	}
+
+	/// Fills the entire surface with packed `0xRRGGBBAA` color (`@realtime`).
+	@realtime public void clearRgba(u32 rgba) {
+		u8 r = u8((rgba >> 24) & 0xFF);
+		u8 g = u8((rgba >> 16) & 0xFF);
+		u8 bl = u8((rgba >> 8) & 0xFF);
+		u8 a = u8(rgba & 0xFF);
+		MemoryRange<u8> buf = self.pixelBytes;
+		for (i64 off = 0; off < buf.length; off += BYTES_PER_PIXEL) {
+			i64 i1 = off + 1;
+			i64 i2 = off + 2;
+			i64 i3 = off + 3;
+			if (off >= 0 && off < buf.length && i1 >= 0 && i1 < buf.length && i2 >= 0 && i2 < buf.length && i3 >= 0 && i3 < buf.length) {
+				buf[off] = r;
+				buf[i1] = g;
+				buf[i2] = bl;
+				buf[i3] = a;
+			}
+		}
+	}
+
+	/// Returns an independent deep copy of this frame.
+	public RgbaFrame clone() {
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(self.pixelBytes.length);
+		copy.copyFrom(self.pixelBytes);
+		return RgbaFrame(self.frameW, self.frameH, copy, self.frameScale);
+	}
+
+	/// Counts pixels whose RGB or alpha bytes differ from `other` (returns `-1` on dimension mismatch).
+	@realtime public i64 diffPixelCount(RgbaFrame other) {
+		if (self.frameW != other.frameW || self.frameH != other.frameH) {
+			return -1;
+		}
+		MemoryRange<u8> a = self.pixelBytes;
+		MemoryRange<u8> b = other.pixelBytes;
+		i64 diff = 0;
+		for (i64 i = 0; i < a.length; i += BYTES_PER_PIXEL) {
+			i64 i1 = i + 1;
+			i64 i2 = i + 2;
+			i64 i3 = i + 3;
+			if (i >= 0 && i < a.length && i < b.length && i1 >= 0 && i1 < a.length && i1 < b.length && i2 >= 0 && i2 < a.length && i2 < b.length && i3 >= 0 && i3 < a.length && i3 < b.length) {
+				u8 ar = a[i];
+				u8 br = b[i];
+				u8 ag = a[i1];
+				u8 bg = b[i1];
+				u8 ab = a[i2];
+				u8 bb = b[i2];
+				u8 aa = a[i3];
+				u8 ba = b[i3];
+				if (ar != br || ag != bg || ab != bb || aa != ba) {
+					diff += 1;
+				}
+			}
+		}
+		return diff;
+	}
+}
+
+/// Framebuffer capture contract implemented by GPU/software and native backends.
+public interface IFrameCapture {
+	/// Captures the current rendered UI frame as an `RGBA8` `RgbaFrame`.
+	RgbaFrame captureFrame();
+}

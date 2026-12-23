@@ -1,0 +1,138 @@
+//! AlertDialog: theme-aware modal sheet built from `Dialog` + `Surface(Sheet)` + `Grid`.
+//! Uses `ThemeCatalog` tokens dynamically for Light, Dark, and HighContrast modes (never hardcoded Dark).
+
+import Library.UI.ControlCatalog;
+import Library.UI.Layout.GridTrack;
+import Library.UI.Layouts.Widget;
+import Library.UI.MaterialCatalog;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+
+/// Theme-aware confirmation / alert dialog sheet.
+public class AlertDialog implements IUiWidget {
+	u64 rootH;
+	u64 sheetH;
+	u64 titleH;
+	u64 messageH;
+	u64 cancelH;
+	u64 confirmH;
+	string prefix;
+	bool destructive;
+	ThemeMode mode;
+	bool unmounted = false;
+
+	/// Mounts a theme-aware `AlertDialog` under `parentHandle` with cancel and confirm `Button`s.
+	public AlertDialog(ControlHost host, u64? parentHandle, string tagPrefix, string title, string message, string confirmLabel = "Confirm", string cancelLabel = "Cancel", bool isDestructive = false, ThemeMode themeMode = ThemeMode.Light) {
+		self.prefix = tagPrefix;
+		self.destructive = isDestructive;
+		self.mode = themeMode;
+
+		u64 dlg = host.createNode(ControlKind.Dialog, scopedTag(tagPrefix, "root"));
+		u64 sheet = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "sheet"));
+		u64 grid = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "grid"));
+		u64 titleLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "title"));
+		u64 msgLbl = host.createNode(ControlKind.Label, scopedTag(tagPrefix, "message"));
+		u64 row = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "buttons"));
+		u64 cancelBtn = host.createNode(ControlKind.Button, scopedTag(tagPrefix, "cancel"));
+		u64 confirmBtn = host.createNode(ControlKind.Button, scopedTag(tagPrefix, "confirm"));
+
+		self.rootH = dlg;
+		self.sheetH = sheet;
+		self.titleH = titleLbl;
+		self.messageH = msgLbl;
+		self.cancelH = cancelBtn;
+		self.confirmH = confirmBtn;
+
+		host.tree.setPreferredSize(dlg, 380.0, 176.0);
+		host.tree.setMaterial(sheet, MaterialKind.Sheet);
+		host.tree.setCornerRadius(sheet, f64(radiusPx(RadiusToken.Lg)));
+		host.tree.setFlexGrow(sheet, 1.0);
+		host.tree.setPaddingUniform(sheet, f64(spacingPx(SpacingToken.Lg)));
+
+		host.tree.setFlexGrow(grid, 1.0);
+		Vector<GridTrack> cols = Vector<GridTrack>(1);
+		cols.push(GridTrack.fr(1.0));
+		Vector<GridTrack> rows = Vector<GridTrack>(3);
+		rows.push(GridTrack.fixed(26.0));
+		rows.push(GridTrack.fr(1.0));
+		rows.push(GridTrack.fixed(34.0));
+		host.tree.setGridTrackColumns(grid, cols, 0.0);
+		host.tree.setGridTrackRows(grid, rows, f64(spacingPx(SpacingToken.Md)));
+
+		host.tree.setText(titleLbl, title);
+		host.tree.setFontSize(titleLbl, f64(typeScaleSize(TypeScale.Title)));
+		host.tree.setGridPlacement(titleLbl, 0, 0, 1, 1);
+
+		host.tree.setText(msgLbl, message);
+		host.tree.setFontSize(msgLbl, f64(typeScaleSize(TypeScale.Body)));
+		host.tree.setGridPlacement(msgLbl, 0, 1, 1, 1);
+
+		Vector<GridTrack> btnCols = Vector<GridTrack>(2);
+		btnCols.push(GridTrack.fr(1.0));
+		btnCols.push(GridTrack.fr(1.0));
+		Vector<GridTrack> btnRows = Vector<GridTrack>(1);
+		btnRows.push(GridTrack.fr(1.0));
+		host.tree.setGridTrackColumns(row, btnCols, f64(spacingPx(SpacingToken.Sm)));
+		host.tree.setGridTrackRows(row, btnRows, 0.0);
+		host.tree.setGridPlacement(row, 0, 2, 1, 1);
+
+		host.tree.setTitle(cancelBtn, cancelLabel);
+		host.tree.setGridPlacement(cancelBtn, 0, 0, 1, 1);
+		host.tree.setTitle(confirmBtn, confirmLabel);
+		host.tree.setGridPlacement(confirmBtn, 1, 0, 1, 1);
+
+		host.appendChild(dlg, sheet);
+		host.appendChild(sheet, grid);
+		host.appendChild(grid, titleLbl);
+		host.appendChild(grid, msgLbl);
+		host.appendChild(grid, row);
+		host.appendChild(row, cancelBtn);
+		host.appendChild(row, confirmBtn);
+
+		self.setThemeMode(host, themeMode);
+		if (parentHandle != null) {
+			host.appendChild(parentHandle, dlg);
+		}
+	}
+
+	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @noThrow public string tagPrefix { get => self.prefix; }
+	@inline @realtime public u64 cancelButtonHandle { get => self.cancelH; }
+	@inline @realtime public u64 confirmButtonHandle { get => self.confirmH; }
+	@inline @realtime public ThemeMode themeMode { get => self.mode; }
+
+	/// Applies theme-aware colors from `ThemeCatalog` and `MaterialCatalog` for `themeMode`.
+	public void setThemeMode(ControlHost host, ThemeMode themeMode) {
+		self.mode = themeMode;
+		host.tree.setBackground(self.sheetH, materialTintRgba(themeMode, MaterialKind.Sheet));
+		host.tree.setBorderColor(self.sheetH, materialBorderRgba(themeMode, MaterialKind.Sheet));
+		host.tree.setForeground(self.titleH, themeColorRgba(themeMode, ColorToken.TextPrimary));
+		host.tree.setForeground(self.messageH, themeColorRgba(themeMode, ColorToken.TextSecondary));
+		host.tree.setBackground(self.cancelH, themeColorRgba(themeMode, ColorToken.Elevated));
+		host.tree.setForeground(self.cancelH, themeColorRgba(themeMode, ColorToken.TextPrimary));
+		ColorToken confirmBg = self.destructive ? ColorToken.Danger : ColorToken.Accent;
+		host.tree.setBackground(self.confirmH, themeColorRgba(themeMode, confirmBg));
+		host.tree.setForeground(self.confirmH, themeColorRgba(themeMode, ColorToken.AccentForeground));
+	}
+
+	/// Binds click callbacks to the cancel and confirm buttons.
+	public void bindActions(ControlHost host, Function<void(u64)> onCancel, Function<void(u64)> onConfirm) {
+		host.onClick(self.cancelH, onCancel);
+		host.onClick(self.confirmH, onConfirm);
+	}
+
+	/// Opens or closes the dialog visibility in place.
+	public void setOpen(ControlHost host, bool open) {
+		host.tree.setVisible(self.rootH, open);
+	}
+
+	public void unmount(ControlHost host) {
+		if (self.unmounted) {
+			return;
+		}
+		self.unmounted = true;
+		if (host.tree.isValid(self.rootH)) {
+			host.destroySubtree(self.rootH);
+		}
+	}
+}
