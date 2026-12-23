@@ -892,30 +892,30 @@ void main() {
 
 		Vector<string> reentLog = Vector<string>();
 		WeightedCache<string, i64> wc2 = WeightedCache<string, i64>(10);
-		wc2.setOnEvict((string k, i64 v) => {
+		wc2.onEvict = (string k, i64 v) => {
 			reentLog.push(k);
 			if (k == "k1") {
 				wc2.put("reent", 99, 2);
 			} else if (k == "k2") {
 				wc2.remove("reent");
 			}
-		});
+		};
 		wc2.put("k1", 1, 3);
 		wc2.put("k2", 2, 3);
 		wc2.put("k3", 3, 3);
 		wc2.put("big", 800, 8);
 		bool reentOk = reentLog.length == 3 && reentLog[0] == "k1" && reentLog[1] == "k2" && reentLog[2] == "k3"
 			&& wc2.has("big") && wc2.peek("big") == 800 && !wc2.has("reent") && wc2.length == 1 && wc2.totalWeight == 8;
-		wc2.setOnEvict(null);
+		wc2.onEvict = null;
 
 		WeightedCache<string, i64> wc3 = WeightedCache<string, i64>(6);
-		wc3.setOnEvict((string k, i64 v) => {
+		wc3.onEvict = (string k, i64 v) => {
 			wc3.clear();
-		});
+		};
 		wc3.put("x", 1, 4);
 		wc3.put("y", 2, 4);
 		bool clearedOk = wc3.isEmpty && wc3.length == 0 && wc3.totalWeight == 0;
-		wc3.setOnEvict(null);
+		wc3.onEvict = null;
 		wc3.put("z", 7, 3);
 		bool reuseAfterClear = wc3.length == 1 && wc3.totalWeight == 3 && wc3.peek("z") == 7;
 

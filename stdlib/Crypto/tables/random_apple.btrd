@@ -1,4 +1,4 @@
-//! Apple CSPRNG backend template (`arc4random_buf`).
+//! Thin Apple CSPRNG dispatch shim (`RandomApple`).
 
-@render("file", body = "//! Generated Apple CSPRNG backend (`arc4random_buf`).\n\nimport Library.Crypto.RawRandomApple;\n\n/// Fills `out` with OS cryptographic randomness via `arc4random_buf`.\nvoid fillPlatformRandom(MemoryRange<u8> out) {{\n\tif (out.length > 0) {{\n\t\tarc4random_buf(out);\n\t}}\n}}\n")
+@render("file", body = "//! Generated Apple CSPRNG dispatch shim. Do not edit.\n\nimport Library.Crypto.RandomApple;\n\nvoid fillPlatformRandom(MemoryRange<u8> out) {{ appleFillRandom(out); }}\n")
 render file;

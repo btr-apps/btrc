@@ -1,0 +1,10 @@
+//! Apple OS CSPRNG backend (`arc4random_buf`).
+
+import Library.Crypto.RawRandomApple;
+
+/// Fills `out` with OS cryptographic randomness via `arc4random_buf`.
+void appleFillRandom(MemoryRange<u8> out) {
+	if (out.length > 0) {
+		arc4random_buf(out);
+	}
+}

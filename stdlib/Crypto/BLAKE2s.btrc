@@ -170,7 +170,7 @@ public class BLAKE2s implements IDigest {
 		self.update(text.toBytes());
 	}
 
-	/// Finalizes the digest into `out` (must be at least `digestSize` bytes) and resets for reuse.
+	/// Finalizes the digest into `out` (must be at least `digestSize` bytes) and resets for reuse with zero allocation.
 	public void finishInto(MemoryRange<u8> out) {
 		if (out.length < self.outLen) {
 			throw InvalidArgumentError(f"BLAKE2s output buffer must be at least {self.outLen} bytes");
@@ -178,12 +178,10 @@ public class BLAKE2s implements IDigest {
 		self.addCounter(u32(self.blockLen));
 		self.block.fillRange(0, self.blockLen, BLAKE2S_BLOCK_BYTES - self.blockLen);
 		self.compress(self.block, 0, true);
-		MemoryRange<u8> full = MemoryRange.allocate<u8>(BLAKE2S_MAX_DIGEST_BYTES);
 		for (i64 i = 0; i < BLAKE2S_STATE_WORDS; i += 1) {
-			CodecOps.writeU32LE(full, i * 4, self.h[i]);
+			CodecOps.writeU32LE(self.block, i * 4, self.h[i]);
 		}
-		out.copyRange(0, full, 0, self.outLen);
-		ConstantTime.wipeRangeWithFence(full, self.wipeFence);
+		out.copyRange(0, self.block, 0, self.outLen);
 		self.reset();
 	}
 

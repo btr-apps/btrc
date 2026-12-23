@@ -151,11 +151,15 @@ modules = [
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["ProcessKqueueMux.btrc"]
+modules = ["HostEnvApple.btrc", "ProcessKqueueMux.btrc"]
 
 [[platform.modules]]
 os = ["linux", "android"]
-modules = ["ProcessEpollMux.btrc"]
+modules = ["HostEnvLinux.btrc", "ProcessEpollMux.btrc"]
+
+[[platform.modules]]
+os = ["windows", "web"]
+modules = ["HostEnvFallback.btrc"]
 
 [[platform.modules]]
 os = ["macos", "linux"]

@@ -1,0 +1,77 @@
+//! Portable non-POSIX Unix domain socket fallback (Windows and Web targets).
+
+/// Monotonic clock fallback on non-POSIX targets.
+i64 fallbackUnixSocketMonotonicNanos() {
+	return 0;
+}
+
+/// Throws a timeout error on non-POSIX targets.
+void fallbackThrowUnixSocketTimeout(string op, i32 timeoutMs) {
+	throw StateError(f"{op} timed out after {timeoutMs}ms");
+}
+
+/// Throws an unsupported-target error when attempting to connect or bind an `AF_UNIX` socket.
+void fallbackUnixUnsupported(string path) {
+	throw StateError(f"AF_UNIX sockets are not supported on this target: {path}");
+}
+
+/// Fallback stream placeholder on non-POSIX targets.
+class FallbackUnixStream {
+	private bool closed = true;
+
+	FallbackUnixStream() {}
+
+	~FallbackUnixStream() {
+		self.closed = true;
+	}
+
+	@inline @realtime @send bool isClosed { get => self.closed; }
+
+	bool pollReadable(i32 timeoutMs) {
+		return false;
+	}
+
+	@send i64 readBlocking(MemoryRange<u8> buffer) {
+		throw StateError("AF_UNIX sockets are not supported on this target");
+	}
+
+	i64 read(MemoryRange<u8> buffer, i32 timeoutMs) {
+		throw StateError("AF_UNIX sockets are not supported on this target");
+	}
+
+	@send i64 write(MemoryRange<u8> data) {
+		throw StateError("AF_UNIX sockets are not supported on this target");
+	}
+
+	@send void writeAll(MemoryRange<u8> data) {
+		throw StateError("AF_UNIX sockets are not supported on this target");
+	}
+
+	@closes @noThrow @send void close() {
+		self.closed = true;
+	}
+}
+
+/// Fallback listener placeholder on non-POSIX targets.
+class FallbackUnixListener {
+	private string boundPath = "";
+	private bool closed = true;
+
+	FallbackUnixListener() {}
+
+	~FallbackUnixListener() {
+		self.closed = true;
+	}
+
+	@inline @realtime string path { get => self.boundPath; }
+
+	@inline @realtime bool isClosed { get => self.closed; }
+
+	bool pollAcceptable(i32 timeoutMs) {
+		return false;
+	}
+
+	@closes @noThrow void close() {
+		self.closed = true;
+	}
+}

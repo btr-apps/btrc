@@ -370,7 +370,7 @@ public class TilePyramidCache {
 		}
 		self.closedFlag = true;
 		try {
-			self.byteCache.setOnEvict(null);
+			self.byteCache.onEvict = null;
 		} catch (IError ignored) {}
 		try {
 			self.readyQueue.close();

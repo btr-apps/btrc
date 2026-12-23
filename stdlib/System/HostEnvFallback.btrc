@@ -1,0 +1,17 @@
+//! Portable non-POSIX host environment fallback (Windows and Web).
+
+/// Portable fallback returning `null` when no POSIX environment backend is linked.
+string? fallbackLookupHostEnv(string name) {
+	return null;
+}
+
+/// Portable no-op key tracking hook.
+void fallbackRecordTrackedEnvKey(string key) {}
+
+/// Portable no-op key untrack hook.
+void fallbackRemoveTrackedEnvKey(string key) {}
+
+/// Portable fallback returning an empty environment snapshot.
+Vector<string> fallbackReadHostEnvironment() {
+	return Vector<string>();
+}

@@ -2,12 +2,28 @@
 
 import Interop.Apple.RawMac;
 
-/// An owned macOS IOKit power assertion released automatically when dropped.
+/// An owned macOS IOKit power assertion released deterministically via `close()` or when dropped.
 public class PowerAssertion {
-	IOPMAssertion assertion;
+	private IOPMAssertion? assertion;
 
 	PowerAssertion(IOPMAssertion assertion) {
 		self.assertion = assertion;
+	}
+
+	@noThrow private void closeInternal() {
+		self.assertion = null;
+	}
+
+	~PowerAssertion() {
+		self.closeInternal();
+	}
+
+	/// Whether this power assertion has already been released.
+	@inline @realtime public bool isClosed { get => self.assertion == null; }
+
+	/// Releases the underlying IOKit power assertion immediately. Safe to call more than once.
+	@closes @noThrow public void close() {
+		self.closeInternal();
 	}
 
 	/// Prevents user-idle display sleep for the lifetime of the returned `PowerAssertion`.

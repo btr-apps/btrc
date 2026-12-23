@@ -84,13 +84,13 @@ public class WinSrwLock {
 		self.inner = s;
 	}
 
-	/// Acquires exclusive ownership of the lock.
-	public void lock() {
+	/// Acquires exclusive ownership of the lock (`@send`).
+	@send public void lock() {
 		AcquireSRWLockExclusive(self.inner);
 	}
 
-	/// Releases exclusive ownership of the lock.
-	public void unlock() {
+	/// Releases exclusive ownership of the lock (`@send`).
+	@send public void unlock() {
 		ReleaseSRWLockExclusive(self.inner);
 	}
 
@@ -115,19 +115,19 @@ public class WinCondVar {
 		self.inner = cv;
 	}
 
-	/// Wakes one waiting thread.
-	public void wakeOne() {
+	/// Wakes one waiting thread (`@send`).
+	@send public void wakeOne() {
 		WakeConditionVariable(self.inner);
 	}
 
-	/// Wakes all waiting threads.
-	public void wakeAll() {
+	/// Wakes all waiting threads (`@send`).
+	@send public void wakeAll() {
 		WakeAllConditionVariable(self.inner);
 	}
 
-	/// Releases `lock`, waits up to `timeoutMs` milliseconds, and re-acquires `lock`.
+	/// Releases `lock`, waits up to `timeoutMs` milliseconds, and re-acquires `lock` (`@send`).
 	/// Returns `true` when woken, or `false` if the timeout elapsed (`ERROR_TIMEOUT`).
-	public bool wait(WinSrwLock lock, u32 timeoutMs) {
+	@send public bool wait(WinSrwLock lock, u32 timeoutMs) {
 		try {
 			SleepConditionVariableSRW(self.inner, lock.inner, timeoutMs, 0);
 			return true;

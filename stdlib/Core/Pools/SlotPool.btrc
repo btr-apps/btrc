@@ -1,7 +1,7 @@
 //! SlotPool: virtualized recycled slot pool with residency headers, generation tokens, and visibility eviction.
 
+import Library.Core.Collections.FlatIntMap;
 import Library.Core.Error;
-import Library.Core.Map;
 import Library.Core.Memory;
 import Library.Core.Storage;
 
@@ -20,7 +20,7 @@ public class SlotPool<T> {
 	Storage<SlotResidency> states;
 	Storage<u32> generations;
 	Storage<bool> touched;
-	Map<i64, i64> keyToSlot;
+	FlatIntMap keyToSlot;
 	i64 cap;
 	i64 active = 0;
 	i64 clockHand = 0;
@@ -40,7 +40,7 @@ public class SlotPool<T> {
 		Storage<bool> tch = Storage<bool>(capacity);
 		tch.count = capacity;
 		self.touched = tch;
-		self.keyToSlot = Map<i64, i64>(capacity * 2);
+		self.keyToSlot = FlatIntMap(capacity * 2);
 	}
 
 	/// Fixed slot count of the pool.
@@ -60,9 +60,9 @@ public class SlotPool<T> {
 		return key >= self.visibleStart && key < self.visibleEnd;
 	}
 
-	/// Looks up the slot currently assigned to `key`, or `-1` if not resident.
-	public i64 findSlot(i64 key) {
-		i64? found = self.keyToSlot[key];
+	/// Looks up the slot currently assigned to `key`, or `-1` if not resident (`@realtime`, zero allocation).
+	@realtime public i64 findSlot(i64 key) {
+		i64? found = self.keyToSlot.get(key);
 		if (found == null) {
 			return -1;
 		}
@@ -105,7 +105,7 @@ public class SlotPool<T> {
 	/// Acquires an existing or recycled slot for `key`, evicting an unpinned slot if full.
 	/// Returns `(slot, generation)` or `(-1, 0)` if every slot is currently pinned inside the visible window.
 	public (i64, u32) acquireSlot(i64 key) {
-		i64? existing = self.keyToSlot[key];
+		i64? existing = self.keyToSlot.get(key);
 		if (existing != null) {
 			i64 slot = existing;
 			Memory.write(self.touched.start, slot, true);
@@ -124,7 +124,7 @@ public class SlotPool<T> {
 		Memory.write(self.keys.start, victim, key);
 		Memory.write(self.states.start, victim, SlotResidency.Loading);
 		Memory.write(self.touched.start, victim, true);
-		self.keyToSlot[key] = victim;
+		self.keyToSlot.put(key, victim);
 		self.active += 1;
 		return (victim, gen);
 	}

@@ -1,0 +1,103 @@
+//! Linux/Android host environment snapshot combining `/proc/self/environ` and runtime `Env.set` keys refreshed through live `getEnv`.
+
+import Interop.Posix.Process;
+import Library.System.File;
+
+@inline string trackedEnvKeysVar() {
+	return "__BTRC_TRACKED_ENV_KEYS";
+}
+
+/// Reads a single live process environment variable on Linux/Android targets.
+string? linuxLookupHostEnv(string name) {
+	return getEnv(name);
+}
+
+/// Records a key set via `Env.set` in a process-private tracker so `Process.run`/`spawn` inherits keys added after `execve`.
+/// POSIX `setenv` forbids `'='` in variable names, so `'='` is a collision-free delimiter.
+void linuxRecordTrackedEnvKey(string key) {
+	string varName = trackedEnvKeysVar();
+	if (key.isEmpty || key == varName || key.contains("=")) {
+		return;
+	}
+	string? cur = getEnv(varName);
+	if (cur == null || cur.isEmpty) {
+		try {
+			setEnv(varName, key, true);
+		} catch (IError ignored) {}
+		return;
+	}
+	string needle = f"={key}=";
+	if (f"={cur}=".contains(needle)) {
+		return;
+	}
+	try {
+		setEnv(varName, f"{cur}={key}", true);
+	} catch (IError ignored) {}
+}
+
+/// Removes a key unset via `Env.unset` from the Linux runtime key tracker to bound memory growth.
+void linuxRemoveTrackedEnvKey(string key) {
+	string varName = trackedEnvKeysVar();
+	if (key.isEmpty || key == varName) {
+		return;
+	}
+	string? cur = getEnv(varName);
+	if (cur == null || cur.isEmpty) {
+		return;
+	}
+	Vector<string> kept = Vector<string>();
+	for existing in cur.split("=") {
+		if (!existing.isEmpty && existing != key) {
+			kept.push(existing);
+		}
+	}
+	try {
+		if (kept.isEmpty) {
+			unsetEnv(varName);
+		} else {
+			setEnv(varName, string.join(kept, "="), true);
+		}
+	} catch (IError ignored) {}
+}
+
+void appendLiveEnvKey(string key, Map<string, bool> seen, Vector<string> out) {
+	if (key.isEmpty || key == trackedEnvKeysVar() || seen.has(key)) {
+		return;
+	}
+	seen[key] = true;
+	string? liveVal = getEnv(key);
+	if (liveVal != null) {
+		out.push(f"{key}={liveVal}");
+	}
+}
+
+/// Snapshots inherited `/proc/self/environ` keys unioned with runtime `Env.set` keys, refreshed via live `getEnv`.
+Vector<string> linuxReadHostEnvironment() {
+	Vector<string> out = Vector<string>();
+	Map<string, bool> seen = Map<string, bool>();
+	try {
+		MemoryRange<u8> raw = File.readBytes("/proc/self/environ");
+		i64 start = 0;
+		for (i64 i = 0; i <= raw.length; i += 1) {
+			if (i < raw.length && raw[i] != 0) {
+				continue;
+			}
+			if (i > start) {
+				string entry = string.fromBytes(raw.slice(start, i - start));
+				i64 eq = entry.indexOf("=");
+				if (eq > 0) {
+					appendLiveEnvKey(entry.slice(0, eq), seen, out);
+				}
+			}
+			start = i + 1;
+		}
+	} catch (IError ignored) {}
+	string? tracked = getEnv(trackedEnvKeysVar());
+	if (tracked != null && !tracked.isEmpty) {
+		for key in tracked.split("=") {
+			appendLiveEnvKey(key, seen, out);
+		}
+	}
+	appendLiveEnvKey("PATH", seen, out);
+	return out;
+}

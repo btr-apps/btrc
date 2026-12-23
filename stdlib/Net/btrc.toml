@@ -50,6 +50,18 @@ modules = [
 	"PosixUnixSocket.btrc",
 ]
 
+[[platform.modules]]
+os = ["macos", "ios", "ipados"]
+modules = ["UnixOsApple.btrc"]
+
+[[platform.modules]]
+os = ["linux", "android"]
+modules = ["UnixOsLinux.btrc"]
+
+[[platform.modules]]
+os = ["windows", "web"]
+modules = ["FallbackUnixSocket.btrc"]
+
 [[native.bindings]]
 module = "Library.Net.RawNet"
 os = ["macos", "ios", "ipados", "linux", "android"]

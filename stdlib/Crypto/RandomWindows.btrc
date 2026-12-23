@@ -1,0 +1,15 @@
+//! Windows OS CSPRNG backend (`BCryptGenRandom`).
+
+import Library.Crypto.Errors;
+import Library.Crypto.RawRandomWindows;
+
+/// Fills `out` with OS cryptographic randomness via `BCryptGenRandom`.
+void windowsFillRandom(MemoryRange<u8> out) {
+	if (out.length > 0) {
+		try {
+			BCryptGenRandom(null, out, u32(BCRYPT_USE_SYSTEM_PREFERRED_RNG()));
+		} catch (PlatformError e) {
+			throw RandomSourceError(e.message());
+		}
+	}
+}

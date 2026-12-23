@@ -93,7 +93,7 @@ class TestStdlibCrypto(_SharedStoreTestCase):
     def test_digests_fips180_4_rfc7693_legacy_and_reset(self):
         lines = self._run(["Library.Core", "Library.Crypto"], """
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{BLAKE2b, Digest, Errors, Legacy, SHA256, SHA512};
+import Library.Crypto.{BLAKE2b, BLAKE2s, Digest, Errors, Legacy, SHA256, SHA512};
 
 void main() {
 	Console.print(SHA256.hashStringHex(""));
@@ -120,11 +120,20 @@ void main() {
 	Console.print(SHA512.hashStringHex("abc"));
 	Console.print(SHA512.hashStringHex("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"));
 
-	// RFC 7693 BLAKE2b unkeyed + keyed + hashStringHex
+	// RFC 7693 BLAKE2b unkeyed + keyed + hashKeyedHex + zero-alloc finishInto reuse (BLAKE2b & BLAKE2s)
 	Console.print(BLAKE2b.hashStringHex("", 64));
 	Console.print(BLAKE2b.hashStringHex("abc", 64));
 	Console.print(BLAKE2b.hashStringHex("abc", 32));
-	Console.print(Hex.encode(BLAKE2b.hashKeyed("secret-key".toBytes(), "abc".toBytes(), 32)));
+	Console.print(BLAKE2b.hashKeyedHex("secret-key".toBytes(), "abc".toBytes(), 32));
+	BLAKE2b b2b = BLAKE2b(32, "secret-key".toBytes());
+	MemoryRange<u8> b2bOut = MemoryRange.allocate<u8>(32);
+	b2b.updateString("abc"); b2b.finishInto(b2bOut);
+	b2b.updateString("abc"); b2b.finishInto(b2bOut);
+	BLAKE2s b2s = BLAKE2s(32, "secret-key".toBytes());
+	MemoryRange<u8> b2sOut = MemoryRange.allocate<u8>(32);
+	b2s.updateString("abc"); b2s.finishInto(b2sOut);
+	b2s.updateString("abc"); b2s.finishInto(b2sOut);
+	Console.print(f"{Hex.encode(b2bOut)}|{Hex.encode(b2sOut)}");
 
 	// Quarantined Legacy SHA1 & MD5
 	Console.print(SHA1.hashStringHex(""));
@@ -161,6 +170,7 @@ void main() {
             hashlib.blake2b(b"abc").hexdigest(),
             hashlib.blake2b(b"abc", digest_size=32).hexdigest(),
             hashlib.blake2b(b"abc", key=b"secret-key", digest_size=32).hexdigest(),
+            f"{hashlib.blake2b(b'abc', key=b'secret-key', digest_size=32).hexdigest()}|{hashlib.blake2s(b'abc', key=b'secret-key', digest_size=32).hexdigest()}",
             hashlib.sha1(b"").hexdigest(),
             hashlib.sha1(b"abc").hexdigest(),
             hashlib.md5(b"").hexdigest(),

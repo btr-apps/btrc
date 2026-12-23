@@ -1,0 +1,198 @@
+//! FlatIntMap: preallocated open-addressing linear-probing `i64 -> i64` map with `@realtime` lookup and backward-shift deletion.
+
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Memory;
+import Library.Core.Storage;
+
+const i64 FLAT_INT_MAP_MIN_CAPACITY = 8;
+const i64 FLAT_INT_MAP_MAX_CAPACITY = i64(1) << 58;
+
+/// Preallocated flat open-addressing `i64 -> i64` hash map with zero per-entry allocations.
+///
+/// Uses linear probing over flat `Storage` arrays with SplitMix64 key mixing and backward-shift
+/// deletion so tombstones never accumulate or degrade probe lengths. `get`, `has`, `remove`, and
+/// `clear` are `@realtime` (zero heap allocation, zero throw); `put` auto-grows when load factor
+/// exceeds 70%.
+public class FlatIntMap {
+	Storage<i64> keys;
+	Storage<i64> vals;
+	Storage<u8> states;
+	i64 cap;
+	i64 liveCount = 0;
+
+	/// Creates a preallocated map rounded up to a power-of-two bucket capacity (`>= 8`).
+	public FlatIntMap(i64 initialCapacity = 16) {
+		if (initialCapacity < 0 || initialCapacity > FLAT_INT_MAP_MAX_CAPACITY) {
+			throw InvalidArgumentError("FlatIntMap capacity out of range");
+		}
+		i64 target = Math.max(FLAT_INT_MAP_MIN_CAPACITY, initialCapacity);
+		i64 tableCap = i64(Math.nextPow2(u64(target)));
+		Storage<i64> ks = Storage<i64>(tableCap);
+		ks.count = tableCap;
+		Storage<i64> vs = Storage<i64>(tableCap);
+		vs.count = tableCap;
+		Storage<u8> st = Storage<u8>(tableCap);
+		st.count = tableCap;
+		self.keys = ks;
+		self.vals = vs;
+		self.states = st;
+		self.cap = tableCap;
+	}
+
+	/// Number of live entries currently stored.
+	@inline @realtime @range(min = 0) public i64 length { get => self.liveCount; }
+
+	/// Whether the map contains zero entries.
+	@inline @realtime public bool isEmpty { get => self.liveCount == 0; }
+
+	/// Current allocated bucket table capacity (always a power of two `>= 8`).
+	@inline @realtime @range(min = 1) public i64 capacity { get {
+		i64 c = self.cap;
+		return c >= 1 ? c : 1;
+	} }
+
+	@inline @realtime private static u64 mixKey(i64 key) {
+		u64 x = u64(key);
+		x = (x ^ (x >> 30)) * u64(0xBF58476D1CE4E5B9);
+		x = (x ^ (x >> 27)) * u64(0x94D049BB133111EB);
+		return x ^ (x >> 31);
+	}
+
+	@inline @realtime private i64 probeIndex(i64 key) {
+		u64 mask = u64(self.cap - 1);
+		i64 idx = i64(FlatIntMap.mixKey(key) & mask);
+		for (i64 step = 0; step < self.cap; step += 1) {
+			if (Memory.read(self.states.start, idx) == 0) {
+				return -1;
+			}
+			if (Memory.read(self.keys.start, idx) == key) {
+				return idx;
+			}
+			idx = i64((u64(idx) + 1) & mask);
+		}
+		return -1;
+	}
+
+	/// Returns the value mapped to `key`, or `null` if absent (`@realtime`, zero allocation).
+	@inline @realtime public i64? get(i64 key) {
+		i64 idx = self.probeIndex(key);
+		if (idx < 0) {
+			return null;
+		}
+		return Memory.read(self.vals.start, idx);
+	}
+
+	/// Returns the value mapped to `key`, or `fallback` if absent (`@realtime`, zero allocation).
+	@inline @realtime public i64 getOr(i64 key, i64 fallback) {
+		i64 idx = self.probeIndex(key);
+		if (idx < 0) {
+			return fallback;
+		}
+		return Memory.read(self.vals.start, idx);
+	}
+
+	/// Index lookup syntax (`@realtime`, zero allocation): `map[key]`.
+	@inline @realtime public i64? operator [](i64 key) {
+		return self.get(key);
+	}
+
+	/// Returns whether `key` is currently present in the map (`@realtime`, zero allocation).
+	@inline @realtime public bool has(i64 key) {
+		return self.probeIndex(key) >= 0;
+	}
+
+	/// Inserts or updates `key -> value`, auto-growing when load factor exceeds 70%.
+	public void put(i64 key, i64 value) {
+		i64 existing = self.probeIndex(key);
+		if (existing >= 0) {
+			Memory.write(self.vals.start, existing, value);
+			return;
+		}
+		if ((self.liveCount + 1) * 10 > self.cap * 7) {
+			self.grow();
+		}
+		u64 mask = u64(self.cap - 1);
+		i64 idx = i64(FlatIntMap.mixKey(key) & mask);
+		while (Memory.read(self.states.start, idx) != 0) {
+			idx = i64((u64(idx) + 1) & mask);
+		}
+		Memory.write(self.keys.start, idx, key);
+		Memory.write(self.vals.start, idx, value);
+		Memory.write(self.states.start, idx, u8(1));
+		self.liveCount += 1;
+	}
+
+	/// Index assignment syntax: `map[key] = value`.
+	public void operator []=(i64 key, i64 value) {
+		self.put(key, value);
+	}
+
+	/// Removes `key` using tombstone-free backward-shift deletion (`@realtime`, zero allocation).
+	/// Returns `true` if `key` was present and removed, or `false` if absent.
+	@realtime public bool remove(i64 key) {
+		i64 hole = self.probeIndex(key);
+		if (hole < 0) {
+			return false;
+		}
+		u64 mask = u64(self.cap - 1);
+		i64 cur = i64((u64(hole) + 1) & mask);
+		while (Memory.read(self.states.start, cur) != 0) {
+			i64 curKey = Memory.read(self.keys.start, cur);
+			u64 home = FlatIntMap.mixKey(curKey) & mask;
+			u64 distToHole = (u64(hole) - home) & mask;
+			u64 distToCur = (u64(cur) - home) & mask;
+			if (distToHole < distToCur) {
+				Memory.write(self.keys.start, hole, curKey);
+				Memory.write(self.vals.start, hole, Memory.read(self.vals.start, cur));
+				hole = cur;
+			}
+			cur = i64((u64(cur) + 1) & mask);
+		}
+		Memory.write(self.states.start, hole, u8(0));
+		Memory.write(self.keys.start, hole, 0);
+		Memory.write(self.vals.start, hole, 0);
+		self.liveCount -= 1;
+		return true;
+	}
+
+	/// Removes all entries without releasing or reallocating the backing storage (`@realtime`).
+	@realtime public void clear() {
+		for (i64 i = 0; i < self.cap; i += 1) {
+			Memory.write(self.states.start, i, u8(0));
+		}
+		self.liveCount = 0;
+	}
+
+	private void grow() {
+		if (self.cap >= FLAT_INT_MAP_MAX_CAPACITY) {
+			throw OutOfMemory(self.cap);
+		}
+		i64 newCap = self.cap * 2;
+		Storage<i64> nextKeys = Storage<i64>(newCap);
+		nextKeys.count = newCap;
+		Storage<i64> nextVals = Storage<i64>(newCap);
+		nextVals.count = newCap;
+		Storage<u8> nextStates = Storage<u8>(newCap);
+		nextStates.count = newCap;
+		u64 mask = u64(newCap - 1);
+		for (i64 i = 0; i < self.cap; i += 1) {
+			if (Memory.read(self.states.start, i) == 0) {
+				continue;
+			}
+			i64 k = Memory.read(self.keys.start, i);
+			i64 v = Memory.read(self.vals.start, i);
+			i64 dst = i64(FlatIntMap.mixKey(k) & mask);
+			while (Memory.read(nextStates.start, dst) != 0) {
+				dst = i64((u64(dst) + 1) & mask);
+			}
+			Memory.write(nextKeys.start, dst, k);
+			Memory.write(nextVals.start, dst, v);
+			Memory.write(nextStates.start, dst, u8(1));
+		}
+		self.keys = nextKeys;
+		self.vals = nextVals;
+		self.states = nextStates;
+		self.cap = newCap;
+	}
+}

@@ -84,7 +84,7 @@ public class MpscRing<T : scalar> {
 			i64 pos = self.tail.get(MemoryOrder.Relaxed);
 			i64 idx = pos & self.mask;
 			if (idx < 0 || idx >= self.cap) {
-				return false;
+				break;
 			}
 			Address<AtomicCell<i64>> cell = Memory.offset(self.seqs, idx);
 			i64 seq = Memory.atomicLoad(cell, i32(MemoryOrder.Acquire));
@@ -98,7 +98,7 @@ public class MpscRing<T : scalar> {
 					return true;
 				}
 			} else if (diff < 0) {
-				return false;
+				break;
 			}
 		}
 		return false;

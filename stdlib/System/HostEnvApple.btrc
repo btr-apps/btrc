@@ -1,0 +1,49 @@
+//! Apple live process environment snapshot via `NSProcessInfo.processInfo.environment`.
+
+import Interop.Posix.Process;
+import Library.System.RawAppleEnv;
+
+/// Reads a single live process environment variable on Apple targets.
+string? appleLookupHostEnv(string name) {
+	return getEnv(name);
+}
+
+/// No-op on Apple where `NSProcessInfo.environment` reads live `_NSGetEnviron()` directly.
+void appleRecordTrackedEnvKey(string key) {}
+
+/// No-op on Apple where `NSProcessInfo.environment` reflects live `unsetenv` directly.
+void appleRemoveTrackedEnvKey(string key) {}
+
+/// Snapshots the live process environment as `KEY=VALUE` entries from `NSProcessInfo.environment`.
+Vector<string> appleReadHostEnvironment() {
+	Vector<string> out = Vector<string>();
+	NSProcessInfo? info = NSProcessInfo_processInfo();
+	if (info == null) {
+		return out;
+	}
+	NSDictionary? envDict = NSProcessInfo_environment(info);
+	if (envDict == null) {
+		return out;
+	}
+	NSArray? keys = NSDictionary_allKeys(envDict);
+	if (keys == null) {
+		return out;
+	}
+	u64 count = NSArray_count(keys);
+	for (u64 i = 0; i < count; i += 1) {
+		NSString? keyObj = NSArray_objectAtIndex(keys, i);
+		if (keyObj == null) {
+			continue;
+		}
+		NSString? valObj = NSDictionary_objectForKey(envDict, keyObj);
+		if (valObj == null) {
+			continue;
+		}
+		string? k = NSString_UTF8String(keyObj);
+		string? v = NSString_UTF8String(valObj);
+		if (k != null && !k.isEmpty && v != null) {
+			out.push(f"{k}={v}");
+		}
+	}
+	return out;
+}

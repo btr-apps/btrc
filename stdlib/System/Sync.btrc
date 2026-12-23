@@ -17,13 +17,13 @@ public class Mutex {
 		self.inner = PosixMutex();
 	}
 
-	/// Acquires the lock.
-	public void lock() {
+	/// Acquires the lock (`@send`).
+	@send public void lock() {
 		self.inner.lock();
 	}
 
-	/// Releases the lock.
-	public void unlock() {
+	/// Releases the lock (`@send`).
+	@send public void unlock() {
 		self.inner.unlock();
 	}
 
@@ -41,18 +41,18 @@ public class CondVar {
 		self.inner = PosixCondVar();
 	}
 
-	/// Wakes one thread waiting on this condition variable.
-	public void wakeOne() {
+	/// Wakes one thread waiting on this condition variable (`@send`).
+	@send public void wakeOne() {
 		self.inner.wakeOne();
 	}
 
-	/// Wakes all threads waiting on this condition variable.
-	public void wakeAll() {
+	/// Wakes all threads waiting on this condition variable (`@send`).
+	@send public void wakeAll() {
 		self.inner.wakeAll();
 	}
 
-	/// Atomically unlocks `mutex`, waits for a wakeup, and re-acquires `mutex`.
-	public void wait(Mutex mutex) {
+	/// Atomically unlocks `mutex`, waits for a wakeup, and re-acquires `mutex` (`@send`).
+	@send public void wait(Mutex mutex) {
 		self.inner.wait(mutex.inner);
 	}
 }

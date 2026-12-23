@@ -23,13 +23,13 @@ public class PosixMutex {
 		}
 	}
 
-	/// Acquires the lock.
-	public void lock() {
+	/// Acquires the lock (`@send`).
+	@send public void lock() {
 		pthread_mutex_lock(self.inner);
 	}
 
-	/// Releases the lock.
-	public void unlock() {
+	/// Releases the lock (`@send`).
+	@send public void unlock() {
 		pthread_mutex_unlock(self.inner);
 	}
 
@@ -65,18 +65,18 @@ public class PosixCondVar {
 		}
 	}
 
-	/// Wakes one thread waiting on this condition variable.
-	public void wakeOne() {
+	/// Wakes one thread waiting on this condition variable (`@send`).
+	@send public void wakeOne() {
 		pthread_cond_signal(self.inner);
 	}
 
-	/// Wakes all threads waiting on this condition variable.
-	public void wakeAll() {
+	/// Wakes all threads waiting on this condition variable (`@send`).
+	@send public void wakeAll() {
 		pthread_cond_broadcast(self.inner);
 	}
 
-	/// Atomically unlocks `mutex`, waits for a signal, and re-acquires `mutex`.
-	public void wait(PosixMutex mutex) {
+	/// Atomically unlocks `mutex`, waits for a signal, and re-acquires `mutex` (`@send`).
+	@send public void wait(PosixMutex mutex) {
 		pthread_cond_wait(self.inner, mutex.inner);
 	}
 }

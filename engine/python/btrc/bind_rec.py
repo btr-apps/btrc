@@ -145,7 +145,7 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
     """Emits a safe RC-managed btrc wrapper class for one C record (`[[native.bindings.records]]`)."""
     cp = lambda k: surf.part("cb", k)
     name, ct = rec["name"], norm_c_abi(rec["c-type"], "record type")
-    rel, dest = rec.get("release", ""), rec.get("destroy", "")
+    rel, dest, dtor = rec.get("release", ""), rec.get("destroy", ""), ""
     alloc = bool(rec.get("alloc", not bool(rel)))
     if rel and alloc:
         raise BindingError("E0144", f"record '{name}' cannot combine 'release' with alloc = true")
@@ -228,10 +228,9 @@ def emit_record(surf: Surface, conv: Convention, rec: dict, cb_names: set[str],
         dtor = surf.part("handle", "rcRelease").format(release_fn=hlp_for[rel])
         cm = "consumeClosesMethod" if rec.get("closes") else "consumeMethod"
         methods.append(surf.part("handle", cm).format(raw_type=raw_ptr, name=name))
-    else:
-        dtor = ""
     if rec.get("closes"):
         methods.append(cp("recCloseMethod").format(close_body=dtor or surf.part("handle", "noopRelease")))
+    methods.append(cp("recRawOwned" if (rel or rec.get("closes")) else "recRawSend").format(name=name))
     ctor = cp("recAllocCtor").format(name=name, c_type=ct) if alloc else cp("recWrapCtor").format(name=name)
     blocks.append(cp("recClass").format(name=name, pins="".join(pins), ctor=ctor, dtor_body=dtor,
                                         methods="".join(methods)))

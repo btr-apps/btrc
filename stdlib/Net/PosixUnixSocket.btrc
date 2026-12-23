@@ -4,10 +4,38 @@ import Library.Net.RawNet;
 import Library.Net.RawUnixSock;
 import Library.Net.UnixSocket;
 import Library.Net.UnixSocketHooks;
+import Library.System.Clock;
 import Library.System.Error;
 
 const i64 SUN_PATH_STORAGE_BYTES = 104;
 const i64 SOCKADDR_UN_HEADER_BYTES = 2;
+
+/// Monotonic clock nanoseconds for POSIX `UnixSocket` deadline tracking.
+i64 posixUnixSocketMonotonicNanos() {
+	return Clock.monotonicNanos();
+}
+
+/// Throws a structured `SystemErrorKind.TimedOut` error for POSIX Unix socket timeouts.
+void posixThrowUnixSocketTimeout(string op, i32 timeoutMs) {
+	throw SystemError(SystemErrorKind.TimedOut, 0, op, "", f"timed out after {timeoutMs}ms");
+}
+
+/// Closes raw descriptor `fd`, absorbing errors on constructor OOM cleanup paths.
+@noThrow void posixCloseUnixFd(i32 fd) {
+	if (fd >= 0) {
+		try {
+			close(fd);
+		} catch (IError ignored) {}
+	}
+}
+
+/// Unlinks bound socket `path` and closes `fd` on constructor OOM cleanup paths.
+@noThrow void posixCleanupBoundUnixFd(i32 fd, string path) {
+	try {
+		unlink(path);
+	} catch (IError ignored) {}
+	posixCloseUnixFd(fd);
+}
 
 /// Encodes `path` into a validated `UnixSockAddr` record and returns `(addr, addrLen)`.
 (UnixSockAddr, u32) encodePosixUnixAddr(string path) {
@@ -64,6 +92,84 @@ bool pollUnixFd(i32 rawFd, i16 events, i32 timeoutMs) {
 	return (pollUnixFdRevents(rawFd, events, timeoutMs) & readyMask) != 0;
 }
 
+/// Connects a new `AF_UNIX` `SOCK_STREAM` client descriptor to filesystem socket `path`, handling `EINTR`/`EINPROGRESS`/`EALREADY`.
+i32 posixUnixConnectFd(string path) {
+	var (addr, addrLen) = encodePosixUnixAddr(path);
+	i32 fd = -1;
+	try {
+		fd = socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0);
+		markUnixFdCloexec(fd);
+		posixConfigureSocketNoSigpipe(fd);
+		while (true) {
+			try {
+				connect(fd, addr, addrLen);
+				break;
+			} catch (PlatformError e) {
+				if (e.code == i32(EISCONN())) {
+					break;
+				}
+				if (e.code == i32(EINTR()) || e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY())) {
+					i16 rev = pollUnixFdRevents(fd, i16(POLLOUT()), -1);
+					if ((rev & i16(POLLERR())) != 0) {
+						connect(fd, addr, addrLen);
+						throw SystemError(SystemErrorKind.ConnectionRefused, 0, "UnixStream.connect", path, "connect failed with POLLERR");
+					}
+					if ((rev & (i16(POLLOUT()) | i16(POLLHUP()))) == 0) {
+						throw SystemError(SystemErrorKind.ConnectionRefused, 0, "UnixStream.connect", path, "connect poll did not become writable");
+					}
+					continue;
+				}
+				throw e;
+			}
+		}
+		i32 owned = fd;
+		fd = -1;
+		return owned;
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	} finally {
+		if (fd >= 0) {
+			try {
+				close(fd);
+			} catch (IError ignored) {}
+		}
+	}
+}
+
+/// Binds and listens on filesystem socket `path` with `FD_CLOEXEC`, returning the raw listener descriptor.
+i32 posixUnixBindFd(string path, i32 backlog) {
+	if (backlog <= 0) {
+		throw InvalidArgumentError("UnixListener backlog must be positive");
+	}
+	var (addr, addrLen) = encodePosixUnixAddr(path);
+	i32 fd = -1;
+	bool didBind = false;
+	try {
+		fd = socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0);
+		markUnixFdCloexec(fd);
+		bind(fd, addr, addrLen);
+		didBind = true;
+		listen(fd, backlog);
+		i32 owned = fd;
+		fd = -1;
+		didBind = false;
+		return owned;
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	} finally {
+		if (didBind) {
+			try {
+				unlink(path);
+			} catch (IError ignored) {}
+		}
+		if (fd >= 0) {
+			try {
+				close(fd);
+			} catch (IError ignored) {}
+		}
+	}
+}
+
 /// Package-private owned POSIX `AF_UNIX` stream socket (`@closes`).
 class PosixUnixStream {
 	private i32 rawFd;
@@ -94,50 +200,6 @@ class PosixUnixStream {
 			throw StateError("UnixStream is closed");
 		}
 		return self.rawFd;
-	}
-
-	/// Connects a new `AF_UNIX` `SOCK_STREAM` client to filesystem socket `path`, handling `EINTR`/`EINPROGRESS`/`EALREADY`.
-	static PosixUnixStream connect(string path) {
-		var (addr, addrLen) = encodePosixUnixAddr(path);
-		i32 fd = -1;
-		try {
-			fd = socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0);
-			markUnixFdCloexec(fd);
-			posixConfigureSocketNoSigpipe(fd);
-			while (true) {
-				try {
-					connect(fd, addr, addrLen);
-					break;
-				} catch (PlatformError e) {
-					if (e.code == i32(EISCONN())) {
-						break;
-					}
-					if (e.code == i32(EINTR()) || e.code == i32(EINPROGRESS()) || e.code == i32(EALREADY())) {
-						i16 rev = pollUnixFdRevents(fd, i16(POLLOUT()), -1);
-						if ((rev & i16(POLLERR())) != 0) {
-							connect(fd, addr, addrLen);
-							throw SystemError(SystemErrorKind.ConnectionRefused, 0, "UnixStream.connect", path, "connect failed with POLLERR");
-						}
-						if ((rev & (i16(POLLOUT()) | i16(POLLHUP()))) == 0) {
-							throw SystemError(SystemErrorKind.ConnectionRefused, 0, "UnixStream.connect", path, "connect poll did not become writable");
-						}
-						continue;
-					}
-					throw e;
-				}
-			}
-			i32 owned = fd;
-			fd = -1;
-			return PosixUnixStream(owned);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		} finally {
-			if (fd >= 0) {
-				try {
-					close(fd);
-				} catch (IError ignored) {}
-			}
-		}
 	}
 
 	/// Whether this stream has been closed.
@@ -274,40 +336,6 @@ class PosixUnixListener {
 		return self.rawFd;
 	}
 
-	/// Binds and listens on filesystem socket `path` with `FD_CLOEXEC`.
-	static PosixUnixListener bind(string path, i32 backlog) {
-		if (backlog <= 0) {
-			throw InvalidArgumentError("UnixListener backlog must be positive");
-		}
-		var (addr, addrLen) = encodePosixUnixAddr(path);
-		i32 fd = -1;
-		bool didBind = false;
-		try {
-			fd = socket(i32(AF_UNIX()), i32(SOCK_STREAM()), 0);
-			markUnixFdCloexec(fd);
-			bind(fd, addr, addrLen);
-			didBind = true;
-			listen(fd, backlog);
-			i32 owned = fd;
-			fd = -1;
-			didBind = false;
-			return PosixUnixListener(owned, path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		} finally {
-			if (didBind) {
-				try {
-					unlink(path);
-				} catch (IError ignored) {}
-			}
-			if (fd >= 0) {
-				try {
-					close(fd);
-				} catch (IError ignored) {}
-			}
-		}
-	}
-
 	/// Bound filesystem path of this listener.
 	@inline @realtime string path { get => self.boundPath; }
 
@@ -319,9 +347,9 @@ class PosixUnixListener {
 		return pollUnixFd(self.activeFd(), i16(POLLIN()), timeoutMs);
 	}
 
-	/// Accepts an incoming connection, waiting at most `timeoutMs` via `poll()` (`< 0` blocks) across `EINTR` retries.
+	/// Accepts an incoming client descriptor, waiting at most `timeoutMs` via `poll()` (`< 0` blocks) across `EINTR` retries.
 	/// Returns `null` when `timeoutMs >= 0` expires with no pending client.
-	PosixUnixStream? accept(i32 timeoutMs) {
+	i32? acceptFd(i32 timeoutMs) {
 		i32 fd = self.activeFd();
 		i64? deadlineNs = null;
 		if (timeoutMs >= 0) {
@@ -339,7 +367,7 @@ class PosixUnixListener {
 				try {
 					markUnixFdCloexec(clientFd);
 					posixConfigureSocketNoSigpipe(clientFd);
-					return PosixUnixStream(clientFd);
+					return clientFd;
 				} catch (IError err) {
 					try {
 						close(clientFd);

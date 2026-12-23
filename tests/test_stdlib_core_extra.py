@@ -51,7 +51,10 @@ def _run_prog(code: str, args: list[str] | None = None) -> tuple[list[str], floa
 class TestStdlibCoreExtra(unittest.TestCase):
     def test_collections_all_and_weighted_cache_zero_cycles(self):
         lines, _ = _run_prog("""
-import Library.Core.Collections.{Array, Deque, Heap, HandleTable, PersistentMap, WeightedCache, IntervalIndex, RangeMaximum};
+import Library.Core.Collections.{Array, Deque, FlatIntMap, Heap, HandleTable, PersistentMap, WeightedCache, IntervalIndex, RangeMaximum};
+@realtime i64 flatIntLookupRt(FlatIntMap m, i64 k) { return m.has(k) ? (m.get(k) || -1) : -1; }
+@realtime bool flatIntRemoveRt(FlatIntMap m, i64 k) { return m.remove(k); }
+@realtime void flatIntClearRt(FlatIntMap m) { m.clear(); }
 
 class Payload {
 	public i64 id;
@@ -121,14 +124,12 @@ void main() {
 		cache.put("c", Payload(3), 4); // evicts 'b' -> fires onEvict("b", 2)
 		cache.remove("a"); // explicit remove must NOT fire onEvict
 		cache.put("d", Payload(4), 6); // fits (4 + 6 = 10), no eviction
-		cache.setOnEvict((string k, Payload v) => {
-			evictedKeys.push(f"cb2:{k}");
-			evictedIds.push(v.id);
-		});
+		cache.onEvict = (string k, Payload v) => { evictedKeys.push(f"cb2:{k}"); evictedIds.push(v.id); };
+		bool hasCb = cache.onEvict != null;
 		cache.put("e", Payload(5), 4); // evicts 'c' -> fires cb2
-		cache.setOnEvict(null);
+		cache.onEvict = null;
 		cache.put("f", Payload(6), 6); // evicts 'd' with null callback (silent)
-		bool okCache = pa != null && pa.id == 1 && !cache.has("a") && !cache.has("b") && !cache.has("c")
+		bool okCache = hasCb && cache.onEvict == null && pa != null && pa.id == 1 && !cache.has("a") && !cache.has("b") && !cache.has("c")
 			&& !cache.has("d") && cache.has("e") && cache.has("f") && cache.totalWeight == 10 && cache.evictions == 3
 			&& evictedKeys.length == 2 && evictedKeys[0] == "b" && evictedIds[0] == 2
 			&& evictedKeys[1] == "cb2:c" && evictedIds[1] == 3;
@@ -154,16 +155,29 @@ void main() {
 	rm.update(2, -50);
 	i64 q3 = rm.query(0, 3);
 	Console.print(f"rm:{q1}:{q2}:{q3}:{rm[3] == 100}");
+	// FlatIntMap preallocated @realtime get/has/remove/clear + backward-shift delete + auto-grow
+	FlatIntMap fm = FlatIntMap(8);
+	bool fmInitOk = fm.capacity == 8 && fm.isEmpty;
+	for (i64 i = -40; i < 60; i += 1) { fm.put(i * 17, i * 3); }
+	fm.put(0, 777); fm.put(I64_MIN, 11); fm.put(I64_MAX, 22);
+	bool fmOk = fmInitOk && fm.capacity >= 128 && fm.length == 102 && flatIntLookupRt(fm, 0) == 777 && flatIntLookupRt(fm, I64_MIN) == 11 && flatIntLookupRt(fm, I64_MAX) == 22;
+	for (i64 i = -40; i < 60; i += 2) { if (!flatIntRemoveRt(fm, i * 17)) { fmOk = false; } }
+	for (i64 i = -39; i < 60; i += 2) { if (flatIntLookupRt(fm, i * 17) != i * 3) { fmOk = false; } }
+	i64 capBeforeClear = fm.capacity;
+	fmOk = fmOk && !flatIntRemoveRt(fm, 999999) && fm.length == 52 && flatIntLookupRt(fm, I64_MIN) == 11 && flatIntLookupRt(fm, I64_MAX) == 22;
+	flatIntClearRt(fm);
+	Console.print(f"fm:{fmOk && fm.isEmpty && fm.capacity == capBeforeClear && flatIntLookupRt(fm, I64_MIN) == -1}");
 }
 """)
         self.assertEqual(lines, [
             "arr:39:0:10:3", "dq:-19:19:28", "heap:true:a:mid", "ht:v1:true:true:true:v3:true:2",
-            "pm:0:120:119:50:9999:true:true", "wc:true", "wc_cycles:0", "ii:2:2:3", "rm:9:100:4:true",
+            "pm:0:120:119:50:9999:true:true", "wc:true", "wc_cycles:0", "ii:2:2:3", "rm:9:100:4:true", "fm:true",
         ])
 
     def test_pools_all(self):
         lines, _ = _run_prog("""
 import Library.Core.Pools.{Arena, BufferPool, RingWindow, SlabPool, SlotPool};
+@realtime i64 findSlotRt(SlotPool<string> sp, i64 key) { return sp.findSlot(key); }
 
 void main() {
 	// ByteArena alignment, mark/rewind, tryAllocate/allocate OOM, reset
@@ -221,7 +235,7 @@ void main() {
 	// Stale commit with old generation g0 MUST be rejected!
 	bool staleRejected = !sp.commit(sl0, g0, "stale10");
 	bool freshOk = sp.commit(sl2, g2, "page12");
-	Console.print(f"sp:{c0 && c1 && sp.length == 2}:{blocked == -1}:{sl2 == sl0}:{staleRejected}:{freshOk}:{sp.stateOf(sl2) == SlotResidency.Ready}");
+	Console.print(f"sp:{c0 && c1 && sp.length == 2 && findSlotRt(sp, 11) == sl1 && findSlotRt(sp, 12) == sl2 && findSlotRt(sp, 10) == -1}:{blocked == -1}:{sl2 == sl0}:{staleRejected}:{freshOk}:{sp.stateOf(sl2) == SlotResidency.Ready}");
 
 	// RingWindow sliding eviction
 	RingWindow<i64> rw = RingWindow<i64>(3);

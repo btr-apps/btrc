@@ -1,0 +1,23 @@
+//! Linux and Android OS CSPRNG backend (`getrandom` with `EINTR` retry loop).
+
+import Library.Crypto.Errors;
+import Library.Crypto.RawRandomLinux;
+
+/// Fills `out` with OS cryptographic randomness via `getrandom`, retrying on `EINTR`.
+void linuxFillRandom(MemoryRange<u8> out) {
+	i64 offset = 0;
+	while (offset < out.length) {
+		try {
+			i64 got = getrandom(out.slice(offset, out.length - offset), 0);
+			if (got <= 0) {
+				throw RandomSourceError("getrandom returned no entropy");
+			}
+			offset += got;
+		} catch (PlatformError e) {
+			if (e.code == i32(EINTR())) {
+				continue;
+			}
+			throw RandomSourceError(e.message());
+		}
+	}
+}

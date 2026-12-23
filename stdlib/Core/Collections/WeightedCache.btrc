@@ -47,10 +47,10 @@ public class WeightedCache<K : IEquatable, V> {
 		self.onEvictCallback = onEvict;
 	}
 
-	/// Sets or clears (`null`) the callback invoked whenever an LRU entry is evicted to stay within `maxWeight`.
-	public void setOnEvict(Function<void(K, V)>? callback) {
-		self.onEvictCallback = callback;
-	}
+	/// Callback invoked whenever an LRU entry is evicted to stay within `maxWeight` (`null` disables notifications).
+	public Function<void(K, V)>? onEvict { get => self.onEvictCallback; set {
+		self.onEvictCallback = value;
+	} }
 
 	/// Number of live entries in the cache.
 	@inline @realtime @range(min = 0) public i64 length { get => self.liveCount; }

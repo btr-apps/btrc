@@ -920,6 +920,53 @@ class BindCallbackTests(unittest.TestCase):
         mod2 = clf2.classify_all(["bind_unix"], [("un.h", True)])
         self.assertEqual(mod2.functions[0].params[1].btrc_type, "UnixSockAddr")
 
+    def test_send_soundness_for_records_and_handles(self):
+        """Closable/release-owned records and handles must stay non-@send (rejecting cross-thread close/takeRaw with E0136),
+        while non-closable non-release records (e.g. PthreadMutex/SrwLock) allow @send rawHandle()."""
+        hdr = (
+            "#include <stdint.h>\n#include <stdlib.h>\n#include <stdio.h>\n"
+            "typedef struct { int32_t x; } plain_rec_t;\n"
+            "typedef struct { int32_t x; } close_rec_t;\n"
+            "typedef struct { int32_t x; } rel_rec_t;\n"
+            "static inline void touch_plain(plain_rec_t *p) { (void)p; }\n"
+            "static inline void touch_close(close_rec_t *c) { (void)c; }\n"
+            "static inline rel_rec_t *rel_make(void) { return (rel_rec_t *)calloc(1, sizeof(rel_rec_t)); }\n"
+            "static inline void rel_free(rel_rec_t *r) { free(r); }\n"
+            "static inline void rel_consume(rel_rec_t *r) { free(r); }\n"
+            "static inline FILE *open_tmp(void) { return 0; }\n"
+            "static inline void take_tmp(FILE *f) { (void)f; }\n"
+        )
+        toml_s = (
+            '[[native.bindings]]\nmodule = "SendApp.Raw"\nconventions = "posix"\nheader = ["send_rec.h"]\n'
+            'symbols = ["touch_plain", "touch_close", "rel_make", "rel_consume", "open_tmp", "take_tmp"]\n'
+            '[native.bindings.overrides.open_tmp]\nstatus = "none"\n'
+            '[native.bindings.overrides.take_tmp.parameters]\nf = "consumed"\n'
+            '[native.bindings.overrides.rel_consume.parameters]\nr = "consumed"\n'
+            '[[native.bindings.records]]\nname = "PlainRec"\nc-type = "plain_rec_t"\n'
+            '[[native.bindings.records]]\nname = "CloseRec"\nc-type = "close_rec_t"\ncloses = true\n'
+            '[[native.bindings.records]]\nname = "RelRec"\nc-type = "rel_rec_t"\nrelease = "rel_free"\n'
+        )
+        cases = [
+            ("ok_plain", "import SendApp.Raw;\nvoid main() {\n\tPlainRec p = PlainRec();\n\tvar t = spawn(() => { touch_plain(p); });\n\tt.join();\n}\n", False),
+            ("bad_handle_close", "import SendApp.Raw;\nclass HBox { public CFile? h; public HBox(@closes CFile? h) { self.h = h; } }\nvoid main() {\n\tHBox box = HBox(open_tmp());\n\tvar t = spawn(() => { CFile? f = box.h; if (f != null) { f.close(); } });\n\tt.join();\n}\n", True),
+            ("bad_handle_take", "import SendApp.Raw;\nclass HBox { public CFile? h; public HBox(@closes CFile? h) { self.h = h; } }\nvoid main() {\n\tHBox box = HBox(open_tmp());\n\tvar t = spawn(() => { CFile? f = box.h; if (f != null) { take_tmp(f); } });\n\tt.join();\n}\n", True),
+            ("bad_rec_close", "import SendApp.Raw;\nclass CBox { public CloseRec c; public CBox(@closes CloseRec c) { self.c = c; } }\nvoid main() {\n\tCBox box = CBox(CloseRec());\n\tvar t = spawn(() => { box.c.close(); });\n\tt.join();\n}\n", True),
+            ("bad_rec_close_raw", "import SendApp.Raw;\nclass CBox { public CloseRec c; public CBox(@closes CloseRec c) { self.c = c; } }\nvoid main() {\n\tCBox box = CBox(CloseRec());\n\tvar t = spawn(() => { touch_close(box.c); });\n\tt.join();\n}\n", True),
+            ("bad_rec_take", "import SendApp.Raw;\nclass RBox { public RelRec? r; public RBox(RelRec? r) { self.r = r; } }\nvoid main() {\n\tRBox box = RBox(rel_make());\n\tvar t = spawn(() => { RelRec? x = box.r; if (x != null) { rel_consume(x); } });\n\tt.join();\n}\n", True),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            for label, main_src, expect_e0136 in cases:
+                pkg = _make_pkg(tmp, f"SendApp_{label}", {"send_rec.h": hdr, "btrc.toml": toml_s, "Main.btrc": main_src})
+                # Keep generated module name matching package name.
+                (pkg / "btrc.toml").write_text(toml_s.replace("SendApp.Raw", f"SendApp_{label}.Raw"))
+                (pkg / "Main.btrc").write_text(main_src.replace("SendApp.Raw", f"SendApp_{label}.Raw"))
+                res = build.build(pkg, tmp / f"store_{label}", jobs=2, language=LANGUAGE, check_only=True)
+                if expect_e0136:
+                    self.assertTrue(any("E0136" in d for d in res.diagnostics), f"{label}: {res.diagnostics}")
+                else:
+                    self.assertEqual(res.diagnostics, [], f"{label}: {res.diagnostics}")
+
 
 if __name__ == "__main__":
     unittest.main()

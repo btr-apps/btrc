@@ -80,3 +80,19 @@ module = "Library.Crypto.RandomBackend"
 os = ["web"]
 schema = ["tables/random_backend.btrd"]
 template = "tables/random_web.btrd"
+
+[[platform.modules]]
+os = ["macos", "ios", "ipados"]
+modules = ["RandomApple.btrc"]
+
+[[platform.modules]]
+os = ["linux", "android"]
+modules = ["RandomLinux.btrc"]
+
+[[platform.modules]]
+os = ["windows"]
+modules = ["RandomWindows.btrc"]
+
+[[platform.modules]]
+os = ["web"]
+modules = ["RandomWeb.btrc"]
