@@ -99,6 +99,8 @@ class MetalCommandBatch {
 	i64 committedDispatches = 0;
 	i64 pendingCopies = 0;
 	i64 committedCopies = 0;
+	u32 everBoundBufMask = 0;
+	u32 everBoundTexMask = 0;
 
 	MetalCommandBatch(MtlObject queue) {
 		self.queue = queue;
@@ -198,6 +200,8 @@ class MetalCommandBatch {
 			self.committedCopies += self.pendingCopies;
 			self.pendingDispatches = 0;
 			self.pendingCopies = 0;
+			self.everBoundBufMask = 0;
+			self.everBoundTexMask = 0;
 		}
 	}
 

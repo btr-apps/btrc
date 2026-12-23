@@ -1,7 +1,6 @@
-//! UiTelemetry: 2,048-frame `RingWindow<FrameMetrics>`, percentile stats, live VRR/high-Hz hitch budgets, and JSON export.
+//! UiTelemetry: zero-alloc 2,048-frame SoA history ring, percentile stats, live VRR/high-Hz hitch budgets, and JSON export.
 
 import Library.Core.Data.JSON;
-import Library.Core.Pools.RingWindow;
 import Library.Testing.PlatformBridge;
 import Library.Testing.QaTables;
 
@@ -15,7 +14,7 @@ public const i64 TELEMETRY_RING_CAPACITY = 2048;
 	return Math.satAdd(Math.satAdd(ab, cd), ef);
 }
 
-/// Immutable per-frame phase timing and allocation record stored in `UiTelemetry`.
+/// Immutable per-frame phase timing and allocation record materialized on demand from `UiTelemetry`.
 public class FrameMetrics {
 	private i64 frameIdxVal;
 	private i64 inputNsVal;
@@ -258,9 +257,21 @@ public class TelemetryStats {
 	}
 }
 
-/// 2,048-frame sliding telemetry recorder with atomic heartbeat tracking and `BTRC_TELEMETRY` JSON export.
+/// 2,048-frame zero-alloc SoA sliding telemetry recorder with atomic heartbeat tracking and `BTRC_TELEMETRY` JSON export.
 public class UiTelemetry {
-	private RingWindow<FrameMetrics> ring;
+	private MemoryRange<i64> slotFrameIdx;
+	private MemoryRange<i64> slotInputNs;
+	private MemoryRange<i64> slotReconcileNs;
+	private MemoryRange<i64> slotLayoutNs;
+	private MemoryRange<i64> slotPaintNs;
+	private MemoryRange<i64> slotUploadNs;
+	private MemoryRange<i64> slotPresentNs;
+	private MemoryRange<i64> slotTotalNs;
+	private MemoryRange<i64> slotAllocDelta;
+	private MemoryRange<u8> slotHitch;
+	private i64 writePos = 0;
+	private i64 storedCount = 0;
+	private i64 pushedTotal = 0;
 	private f64 refreshHzVal;
 	private i64 frameBudgetNsVal;
 	private i64 hitchThresholdNsVal;
@@ -270,7 +281,16 @@ public class UiTelemetry {
 	/// Creates a `UiTelemetry` recorder paced to live `displayRefreshHz` (`hitchThresholdNs <= 0` defaults to `frameBudgetNs`).
 	public UiTelemetry(f64 displayRefreshHz, i64 hitchThresholdNs = 0) {
 		i64 budget = frameBudgetNanosForHz(displayRefreshHz);
-		self.ring = RingWindow<FrameMetrics>(TELEMETRY_RING_CAPACITY);
+		self.slotFrameIdx = MemoryRange.allocate<i64>(TELEMETRY_RING_CAPACITY);
+		self.slotInputNs = MemoryRange.allocate<i64>(TELEMETRY_RING_CAPACITY);
+		self.slotReconcileNs = MemoryRange.allocate<i64>(TELEMETRY_RING_CAPACITY);
+		self.slotLayoutNs = MemoryRange.allocate<i64>(TELEMETRY_RING_CAPACITY);
+		self.slotPaintNs = MemoryRange.allocate<i64>(TELEMETRY_RING_CAPACITY);
+		self.slotUploadNs = MemoryRange.allocate<i64>(TELEMETRY_RING_CAPACITY);
+		self.slotPresentNs = MemoryRange.allocate<i64>(TELEMETRY_RING_CAPACITY);
+		self.slotTotalNs = MemoryRange.allocate<i64>(TELEMETRY_RING_CAPACITY);
+		self.slotAllocDelta = MemoryRange.allocate<i64>(TELEMETRY_RING_CAPACITY);
+		self.slotHitch = MemoryRange.allocate<u8>(TELEMETRY_RING_CAPACITY);
 		self.refreshHzVal = displayRefreshHz;
 		self.frameBudgetNsVal = budget;
 		self.hitchThresholdNsVal = hitchThresholdNs > 0 ? hitchThresholdNs : budget;
@@ -284,13 +304,22 @@ public class UiTelemetry {
 	}
 
 	/// Fixed sliding window capacity (`2048`).
-	@inline @realtime @range(min = 1) public i64 capacity { get => self.ring.capacity; }
+	@inline @realtime @range(min = 1) public i64 capacity { get {
+		i64 v = TELEMETRY_RING_CAPACITY;
+		return v >= 1 ? v : 1;
+	} }
 
 	/// Number of frames currently retained in the window (`<= 2048`).
-	@inline @realtime @range(min = 0) public i64 length { get => self.ring.length; }
+	@inline @realtime @range(min = 0) public i64 length { get {
+		i64 v = self.storedCount;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Total frames recorded since creation or `clear()`.
-	@inline @realtime @range(min = 0) public i64 totalFrames { get => self.ring.totalPushed; }
+	@inline @realtime @range(min = 0) public i64 totalFrames { get {
+		i64 v = self.pushedTotal;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Live display refresh rate in Hz.
 	@inline @realtime public f64 displayRefreshHz { get => self.refreshHzVal; }
@@ -310,17 +339,68 @@ public class UiTelemetry {
 	/// Atomic monotonic timestamp of the latest recorded frame heartbeat.
 	@inline @realtime @send public i64 lastHeartbeatNanos { get => self.heartbeatNs.get(MemoryOrder.Acquire); }
 
-	/// Pushes a pre-built `FrameMetrics` into the 2,048-frame ring without allocating (`@realtime`).
-	@realtime public void pushFrame(FrameMetrics frame, i64 heartbeatTimestampNs = 0) {
-		self.ring.push(frame);
+	@inline @realtime private i64 physicalSlot(i64 logicalIndex) {
+		i64 oldest = self.storedCount < TELEMETRY_RING_CAPACITY ? 0 : self.writePos;
+		i64 pos = oldest + logicalIndex;
+		if (pos >= TELEMETRY_RING_CAPACITY) {
+			pos -= TELEMETRY_RING_CAPACITY;
+		}
+		return pos;
+	}
+
+	@realtime private void writeSoaSlot(i64 frameIndex, i64 inputNs, i64 reconcileNs, i64 layoutNs, i64 paintNs, i64 uploadNs, i64 presentNs, i64 totalNs, i64 allocDelta, bool isHitch, i64 heartbeatTimestampNs) {
+		i64 pos = self.writePos;
+		if (pos < 0 || pos >= TELEMETRY_RING_CAPACITY) {
+			pos = 0;
+		}
+		MemoryRange<i64> fIdx = self.slotFrameIdx;
+		MemoryRange<i64> fInp = self.slotInputNs;
+		MemoryRange<i64> fRec = self.slotReconcileNs;
+		MemoryRange<i64> fLay = self.slotLayoutNs;
+		MemoryRange<i64> fPnt = self.slotPaintNs;
+		MemoryRange<i64> fUpl = self.slotUploadNs;
+		MemoryRange<i64> fPrs = self.slotPresentNs;
+		MemoryRange<i64> fTot = self.slotTotalNs;
+		MemoryRange<i64> fAlc = self.slotAllocDelta;
+		MemoryRange<u8> fHit = self.slotHitch;
+		if (pos < fIdx.length && pos < fInp.length && pos < fRec.length && pos < fLay.length && pos < fPnt.length && pos < fUpl.length && pos < fPrs.length && pos < fTot.length && pos < fAlc.length && pos < fHit.length) {
+			fIdx[pos] = Math.max(0, frameIndex);
+			fInp[pos] = Math.max(0, inputNs);
+			fRec[pos] = Math.max(0, reconcileNs);
+			fLay[pos] = Math.max(0, layoutNs);
+			fPnt[pos] = Math.max(0, paintNs);
+			fUpl[pos] = Math.max(0, uploadNs);
+			fPrs[pos] = Math.max(0, presentNs);
+			fTot[pos] = Math.max(0, totalNs);
+			fAlc[pos] = Math.max(0, allocDelta);
+			fHit[pos] = isHitch ? 1 : 0;
+		}
+		pos += 1;
+		if (pos >= TELEMETRY_RING_CAPACITY) {
+			pos = 0;
+		}
+		self.writePos = pos;
+		if (self.storedCount < TELEMETRY_RING_CAPACITY) {
+			self.storedCount += 1;
+		}
+		self.pushedTotal += 1;
 		self.frameSeq.add(1, MemoryOrder.Release);
 		if (heartbeatTimestampNs > 0) {
 			self.heartbeatNs.set(heartbeatTimestampNs, MemoryOrder.Release);
 		}
 	}
 
-	/// Records per-phase frame durations and allocation delta, automatically computing hitch status and updating the heartbeat.
-	public FrameMetrics recordFrame(i64 inputNs, i64 reconcileNs, i64 layoutNs, i64 paintNs, i64 uploadNs, i64 presentNs, i64 allocDelta = 0, i64? totalOverrideNs = null) {
+	private FrameMetrics materializeSlot(i64 pos) {
+		return FrameMetrics(self.slotFrameIdx[pos], self.slotInputNs[pos], self.slotReconcileNs[pos], self.slotLayoutNs[pos], self.slotPaintNs[pos], self.slotUploadNs[pos], self.slotPresentNs[pos], self.slotTotalNs[pos], self.slotAllocDelta[pos], self.slotHitch[pos] != 0);
+	}
+
+	/// Pushes a pre-built `FrameMetrics` into the 2,048-frame SoA ring without allocating (`@realtime`).
+	@realtime public void pushFrame(FrameMetrics frame, i64 heartbeatTimestampNs = 0) {
+		self.writeSoaSlot(frame.frameIndex, frame.inputNs, frame.reconcileNs, frame.layoutNs, frame.paintNs, frame.uploadNs, frame.presentNs, frame.totalNs, frame.allocDelta, frame.hitch, heartbeatTimestampNs);
+	}
+
+	/// Records per-phase frame durations and allocation delta directly into the SoA ring with ZERO heap allocations (`maxAllocDelta == 0`).
+	public void recordFrame(i64 inputNs, i64 reconcileNs, i64 layoutNs, i64 paintNs, i64 uploadNs, i64 presentNs, i64 allocDelta = 0, i64? totalOverrideNs = null) {
 		if (totalOverrideNs != null && totalOverrideNs < 0) {
 			throw InvalidArgumentError("totalOverrideNs must be non-negative");
 		}
@@ -328,22 +408,31 @@ public class UiTelemetry {
 		i64 totalNs = totalOverrideNs || sumNs;
 		bool isHitch = totalNs > self.hitchThresholdNsVal;
 		i64 idx = self.frameSeq.get(MemoryOrder.Relaxed);
-		FrameMetrics frame = FrameMetrics(idx, inputNs, reconcileNs, layoutNs, paintNs, uploadNs, presentNs, totalNs, allocDelta, isHitch);
-		self.pushFrame(frame, platformMonotonicNanos());
-		return frame;
+		self.writeSoaSlot(idx, inputNs, reconcileNs, layoutNs, paintNs, uploadNs, presentNs, totalNs, allocDelta, isHitch, platformMonotonicNanos());
 	}
 
-	/// Reads frame sample at logical window index `index` (`0` = oldest retained, `length - 1` = newest).
+	/// Materializes the frame sample at logical window index `index` (`0` = oldest retained, `length - 1` = newest).
 	public FrameMetrics operator [](i64 index) {
-		return self.ring[index];
+		if (index < 0 || index >= self.storedCount) {
+			throw IndexError(index, self.storedCount);
+		}
+		return self.materializeSlot(self.physicalSlot(index));
 	}
 
-	/// Most recently recorded frame, or `null` if empty.
-	@inline @realtime public FrameMetrics? latest { get => self.ring.newest(); }
+	/// Materializes the most recently recorded frame, or `null` if empty.
+	public FrameMetrics? latest { get {
+		if (self.storedCount == 0) {
+			return null;
+		}
+		i64 newestSlot = self.writePos == 0 ? (TELEMETRY_RING_CAPACITY - 1) : (self.writePos - 1);
+		return self.materializeSlot(newestSlot);
+	} }
 
 	/// Clears all retained samples and resets counters.
 	@realtime public void clear() {
-		self.ring.clear();
+		self.writePos = 0;
+		self.storedCount = 0;
+		self.pushedTotal = 0;
 		self.frameSeq.set(0, MemoryOrder.Release);
 	}
 
@@ -357,11 +446,11 @@ public class UiTelemetry {
 		return sorted[idx];
 	}
 
-	/// Computes p50/p95/p99/max/mean, hitch count, and allocation stats across the retained window.
+	/// Computes p50/p95/p99/max/mean, hitch count, and allocation stats across the retained SoA window.
 	public TelemetryStats summarize() {
-		i64 n = self.ring.length;
+		i64 n = self.storedCount;
 		if (n == 0) {
-			return TelemetryStats(0, self.ring.totalPushed, self.refreshHzVal, self.frameBudgetNsVal, 0, 0, 0, 0, 0, 0, 0, 0);
+			return TelemetryStats(0, self.pushedTotal, self.refreshHzVal, self.frameBudgetNsVal, 0, 0, 0, 0, 0, 0, 0, 0);
 		}
 		Vector<i64> totals = Vector<i64>(n);
 		i64 hitches = 0;
@@ -370,8 +459,8 @@ public class UiTelemetry {
 		i64 maxAlloc = 0;
 		i64 sumAlloc = 0;
 		for (i64 i = 0; i < n; i += 1) {
-			FrameMetrics f = self.ring[i];
-			i64 dur = f.totalNs;
+			i64 pos = self.physicalSlot(i);
+			i64 dur = self.slotTotalNs[pos];
 			totals.push(dur);
 			meanQ += dur / n;
 			meanR += dur % n;
@@ -379,10 +468,10 @@ public class UiTelemetry {
 				meanQ += 1;
 				meanR -= n;
 			}
-			if (f.hitch) {
+			if (self.slotHitch[pos] != 0) {
 				hitches += 1;
 			}
-			i64 alloc = f.allocDelta;
+			i64 alloc = self.slotAllocDelta[pos];
 			if (alloc > maxAlloc) {
 				maxAlloc = alloc;
 			}
@@ -394,7 +483,7 @@ public class UiTelemetry {
 		i64 p99 = UiTelemetry.percentileSorted(totals, 99);
 		i64 maxVal = totals[n - 1];
 		i64 meanVal = meanQ;
-		return TelemetryStats(n, self.ring.totalPushed, self.refreshHzVal, self.frameBudgetNsVal, hitches, p50, p95, p99, maxVal, meanVal, maxAlloc, sumAlloc);
+		return TelemetryStats(n, self.pushedTotal, self.refreshHzVal, self.frameBudgetNsVal, hitches, p50, p95, p99, maxVal, meanVal, maxAlloc, sumAlloc);
 	}
 
 	/// Serializes summary statistics and optional retained frame samples into a `JSONValue.Object`.
@@ -404,10 +493,10 @@ public class UiTelemetry {
 		obj["summary"] = st.toJSONValue();
 		obj["hitch_threshold_ns"] = JSONValue.Int(self.hitchThresholdNsVal);
 		if (includeFrames) {
-			i64 n = self.ring.length;
+			i64 n = self.storedCount;
 			Vector<JSONValue> frames = Vector<JSONValue>(n);
 			for (i64 i = 0; i < n; i += 1) {
-				frames.push(self.ring[i].toJSONValue());
+				frames.push(self.materializeSlot(self.physicalSlot(i)).toJSONValue());
 			}
 			obj["frames"] = JSONValue.Array(frames);
 		}

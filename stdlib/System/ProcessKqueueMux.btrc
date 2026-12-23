@@ -1,6 +1,7 @@
 //! Apple `kqueue` event multiplexer and `F_SETNOSIGPIPE` stdin pipe helpers for `Process.run`.
 
 import Interop.Posix.Fd;
+import Interop.Posix.Raw;
 import Library.Core.Time.Duration;
 import Library.System.Error;
 import Library.System.RawAppleKqueue;
@@ -129,6 +130,10 @@ class ProcessKqueueMux {
 	}
 
 	@closes @noThrow void close() {
+		self.kqFd.close();
+	}
+
+	~ProcessKqueueMux() {
 		self.kqFd.close();
 	}
 }

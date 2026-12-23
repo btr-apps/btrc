@@ -370,7 +370,11 @@ public class SceneRenderer {
 			return null;
 		}
 		i64 fence = device.queue.submit(cmd);
-		FrameTiming timing = stream.present(slot, fence, nowNs);
+		stream.present(slot, fence, nowNs);
+		FrameTiming? timing = stream.latestTiming();
+		if (timing == null) {
+			return null;
+		}
 		return (timing, cmd);
 	}
 }

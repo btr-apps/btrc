@@ -41,17 +41,6 @@ public class ApplicationDirectories {
 		return home;
 	}
 
-	static string joinWindows(string base, string child) {
-		if (base.isEmpty) {
-			return child;
-		}
-		u8 last = base.byteAt(base.length - 1);
-		if (last == '\\' || last == '/') {
-			return base + child;
-		}
-		return f"{base}\\{child}";
-	}
-
 	static string resolveXdg(string xdgVar, string homeSuffix, string appName, Map<string, string>? env) {
 		string? xdg = ApplicationDirectories.envValue(xdgVar, env);
 		if (xdg != null && Path.isAbsolute(xdg)) {
@@ -64,13 +53,13 @@ public class ApplicationDirectories {
 	static string resolveWindows(string primaryVar, string profileSuffix, string appName, Map<string, string>? env) {
 		string? primary = ApplicationDirectories.envValue(primaryVar, env);
 		if (primary != null) {
-			return ApplicationDirectories.joinWindows(primary, appName);
+			return Path.join(primary, appName);
 		}
 		string? profile = ApplicationDirectories.envValue("USERPROFILE", env);
 		if (profile == null) {
 			throw StateError(f"{primaryVar} and USERPROFILE environment variables are not set");
 		}
-		return ApplicationDirectories.joinWindows(ApplicationDirectories.joinWindows(profile, profileSuffix), appName);
+		return Path.join(Path.join(profile, profileSuffix), appName);
 	}
 
 	static string resolveDir(string appName, TargetOs? targetOs, Map<string, string>? env, string appleSuffix, string xdgVar, string xdgSuffix, string winVar, string winSuffix, string webRoot) {

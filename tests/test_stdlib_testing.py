@@ -409,6 +409,8 @@ void main() {
 	// Push one hitch frame with allocDelta > 0 -> withinBudget flips false
 	tel.recordFrame(1000000, 1000000, 1000000, 20000000, 1000000, 1000000, 3);
 	Expect.equal(Expect.notNull(tel.latest).allocDelta, 3);
+	Expect.equal(tel[0].frameIndex, 53);
+	Expect.equal(tel[tel.length - 1].allocDelta, 3);
 	Expect.throws(() => { tel.recordFrame(1, 1, 1, 1, 1, 1, 0, -5); });
 	TelemetryStats st2 = tel.summarize();
 	Expect.equal(st2.hitchCount, 1);
@@ -619,7 +621,9 @@ void main() {
 
         # 2. Cross-target ISO C11 -pedantic-errors verification on web (+ live C11 oracle), windows, and host (Core + System + Testing ONLY!)
         cross_pkg = self._pkg(
-            """import Library.Testing.Expect;
+            """import Library.System.Sync;
+import Library.System.WorkScheduler;
+import Library.Testing.Expect;
 import Library.Testing.Goals;
 import Library.Testing.QaSuite;
 import Library.Testing.QaTables;
@@ -643,6 +647,27 @@ void main() {
 	} finally {
 		wd.close();
 	}
+	WorkScheduler ws = WorkScheduler(1, 1);
+	bool singleThreaded = false;
+	try {
+		singleThreaded = ws.workerCount == 0;
+	} finally {
+		ws.close();
+	}
+	if (singleThreaded) {
+		Mutex mu = Mutex();
+		CondVar cv = CondVar();
+		mu.lock();
+		bool threw = false;
+		try {
+			cv.wait(mu);
+		} catch (StateError e) {
+			threw = e.message().contains("unsupported");
+		} finally {
+			mu.unlock();
+		}
+		Expect.isTrue(threw);
+	}
 	QaSuite qa = QaSuite("Mini", "a", () => {}, QaBudget.forRefreshHz(144.0)).addEdge("a", "go", "b", () => {});
 	Expect.isTrue(qa.verifyFullCoverage().passed);
 	GoalRegistry reg = GoalRegistry().addGoal(GoalSpec("g", "Canvas", "design", "ratio", GoalComparator.GreaterOrEqual, 0.65, "ratio", "test"));
@@ -663,9 +688,12 @@ void main() {
         oracle = subprocess.run([str(exe)], check=True, capture_output=True, text=True, timeout=20)
         self.assertEqual(oracle.stdout.strip(), "cross-c11-ok")
 
-        # Verify target=windows compiles to C11 cleanly
-        res_win = build(cross_pkg, Path(self._tmp.name) / "store_win", target="windows", jobs=2, check_only=True)
+        # Verify target=windows compiles to C11 cleanly and reports hasBackgroundThreads() == false (zero watchdog spin)
+        res_win = build(cross_pkg, Path(self._tmp.name) / "store_win", target="windows", jobs=2)
         self.assertEqual(res_win.diagnostics, [], f"target=windows failed: {res_win.diagnostics}")
+        win_plat_c = next(Path(p) for p in res_win.outputs if "TestingPlatformWindows" in p).read_text()
+        self.assertIn("return false;", win_plat_c)
+        self.assertNotIn("return true;", win_plat_c)
 
         # Also verify host target builds & executes cleanly
         res_host = build(cross_pkg, Path(self._tmp.name) / "store_host", jobs=2)
@@ -674,6 +702,57 @@ void main() {
         self.assertEqual(host_run.stdout.strip(), "cross-c11-ok")
 
         self.assertFalse((ROOT / "stdlib" / "Testing" / "build").exists())
+
+    def test_ui_driver_output_path_drive_traversal_and_ancestor_symlinks(self):
+        """Regression: validateDriverOutputPath rejects drive-relative traversal (C:.., C:., C:)
+        and symlinked ancestor directories even when the final leaf file does not yet exist."""
+        pkg = self._pkg(
+            """import Library.System.Directory;
+import Library.System.File;
+import Library.System.Path;
+import Library.Testing.Expect;
+import Library.Testing.TestRunner;
+import Library.Testing.UI.UiDriver;
+
+void main() {
+	// Drive-relative and colon-segment traversal rejections
+	Expect.throws(() => { validateDriverOutputPath("C:"); });
+	Expect.throws(() => { validateDriverOutputPath("C:."); });
+	Expect.throws(() => { validateDriverOutputPath("C:.."); });
+	Expect.throws(() => { validateDriverOutputPath("C:\\\\"); });
+	Expect.throws(() => { validateDriverOutputPath("C:..\\\\escape.png"); });
+	Expect.throws(() => { validateDriverOutputPath("C:dir\\\\..\\\\escape.png"); });
+	Expect.throws(() => { validateDriverOutputPath("/tmp/C:.."); });
+	Expect.throws(() => { validateDriverOutputPath("/tmp/C:."); });
+	Expect.throws(() => { validateDriverOutputPath("/tmp/C:/out.png"); });
+	Expect.throws(() => { validateDriverOutputPath("foo/D:/bar.png"); });
+
+	// Valid Windows and drive-relative non-traversal paths pass
+	validateDriverOutputPath("C:\\\\Users\\\\alice\\\\shot.png");
+	validateDriverOutputPath("C:shot.png");
+
+	// Ancestor symlink rejection even when the leaf file does not exist yet
+	TestDir td = TestDir.create("uidrv_anc_");
+	try {
+		string realDir = Path.join(td.root, "real_dir");
+		string symDir = Path.join(td.root, "sym_dir");
+		Directory.create(realDir);
+		File.symlink(realDir, symDir);
+		validateDriverOutputPath(Path.join(realDir, "new_file.png"));
+		Expect.throws(() => { validateDriverOutputPath(Path.join(symDir, "new_file.png")); });
+		Expect.throws(() => { validateDriverOutputPath(Path.join(symDir, "nested/new_file.png")); });
+		Console.print("driver-path-ok");
+	} finally {
+		td.close();
+	}
+}
+""",
+            deps=("Library.Core", "Library.System", "Library.Testing", "Library.Testing.UI"),
+        )
+        res = build(pkg, Path(self._tmp.name) / "store_uidrv_path", jobs=2)
+        self.assertEqual(res.diagnostics, [], f"build failed: {res.diagnostics}")
+        out = subprocess.run([res.executable], check=True, capture_output=True, text=True, timeout=20)
+        self.assertEqual(out.stdout.strip(), "driver-path-ok")
 
 
 if __name__ == "__main__":

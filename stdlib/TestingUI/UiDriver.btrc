@@ -1,5 +1,6 @@
 //! UiDriver: `@closes` in-process JSON-RPC 2.0 and MCP server over `Library.Net.UnixSocket` driving any `IUiDriverTarget`.
 
+import Library.Core.Bytes.Ascii;
 import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Crypto.SHA256;
@@ -35,27 +36,55 @@ const u8 ASCII_DEL = 0x7F;
 public const i32 DRIVER_DEFAULT_POLL_TIMEOUT_MS = 25;
 const i32 DRIVER_MAX_POLL_TIMEOUT_MS = 1000;
 
-/// Validates an output file path against empty strings, trailing separators, `.`/`/` targets, control/DEL bytes, backslashes, `..` traversal, and symlinks.
+/// Validates an output file path against empty strings, trailing separators, `.`/`/`/`\` targets, control/DEL bytes, `..` or drive-relative traversal, and ancestor/leaf symlinks (supporting both `/` and `\` separators).
 public void validateDriverOutputPath(string path) {
-	if (path.isEmpty || path == "." || path == "/" || Path.hasTrailingSeparator(path)) {
+	if (path.isEmpty || path == "." || path == "/" || path == "\\" || Path.hasTrailingSeparator(path)) {
 		throw InvalidArgumentError("output path must be a non-empty file path without trailing separator");
 	}
 	for (i64 i = 0; i < path.length; i += 1) {
 		u8 ch = path.byteAt(i);
-		if (ch < ASCII_CONTROL_LIMIT || ch == ASCII_DEL || ch == '\\') {
-			throw InvalidArgumentError("output path contains forbidden control character or backslash");
+		if (ch < ASCII_CONTROL_LIMIT || ch == ASCII_DEL) {
+			throw InvalidArgumentError("output path contains forbidden control character");
 		}
 	}
-	Vector<string> parts = Path.split(path);
+	string checkPath = path;
+	if (path.length >= 2 && Ascii.isAlpha(path.byteAt(0)) && path.byteAt(1) == ':') {
+		checkPath = path.slice(2, path.length);
+		if (checkPath.isEmpty) {
+			throw InvalidArgumentError("output path must contain a filename component after drive prefix");
+		}
+	}
+	Vector<string> parts = Path.split(checkPath);
 	if (parts.isEmpty) {
 		throw InvalidArgumentError("output path must contain a filename component");
 	}
-	if (parts[parts.length - 1] == ".") {
-		throw InvalidArgumentError("output path must not end with '.' directory component");
+	string lastPart = parts[parts.length - 1];
+	if (lastPart == ".") {
+		throw InvalidArgumentError("output path must end with a valid filename component");
 	}
 	for seg in parts {
-		if (seg == "..") {
+		if (seg == ".." || seg.contains("..")) {
 			throw InvalidArgumentError("output path must not contain '..' traversal segments");
+		}
+		if (seg.endsWith(":") || (seg.length >= 2 && Ascii.isAlpha(seg.byteAt(0)) && seg.byteAt(1) == ':')) {
+			throw InvalidArgumentError("output path must not contain drive or colon-terminated segments");
+		}
+	}
+	for (i64 i = 1; i < path.length; i += 1) {
+		u8 ch = path.byteAt(i);
+		if (ch != '/' && ch != '\\') {
+			continue;
+		}
+		u8 prev = path.byteAt(i - 1);
+		if (prev == '/' || prev == '\\') {
+			continue;
+		}
+		string prefix = path.slice(0, i);
+		if ((prefix.length == 2 && Ascii.isAlpha(prefix.byteAt(0)) && prefix.byteAt(1) == ':') || prefix == "/tmp" || prefix == "/var" || prefix == "/etc") {
+			continue;
+		}
+		if (platformIsSymlink(prefix)) {
+			throw InvalidArgumentError("output path must not traverse a symbolic link");
 		}
 	}
 	if (platformIsSymlink(path)) {
@@ -515,7 +544,7 @@ public class UiDriver {
 		} else if (kind == "setSlider" || kind == "slider") {
 			f64 val = UiDriver.requireFiniteParam(params, "value");
 			bool? commitOpt = UiDriver.optionalBoolParam(params, "commit");
-			bool commit = commitOpt != null ? commitOpt : true;
+			bool commit = commitOpt != false;
 			u64? h = self.resolveTargetHandleFor(params, ControlKind.Slider);
 			if (h == null) {
 				throw InvalidArgumentError("no target node available for setSlider");

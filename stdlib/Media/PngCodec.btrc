@@ -9,6 +9,9 @@ public const i64 PNG_DEFAULT_MAX_DECOMPRESSED = 67108864;
 
 /// Maximum PNG chunk payload length (`2^31 - 1` per PNG spec §5.3).
 const i64 PNG_MAX_CHUNK_BYTES = i64(I32_MAX);
+const u32 PNG_SIG_HI = 0x89504E47;
+const u32 PNG_SIG_LO = 0x0D0A1A0A;
+const u8 ZLIB_FLAG_FDICT = 0x20;
 
 /// Public PNG encoder scanline filter selection strategy.
 public enum PngFilterMode : u8 { None = 0, Sub = 1, Up = 2, Average = 3, Paeth = 4, Adaptive = 5 }
@@ -191,7 +194,15 @@ public class PngCodec {
 			case PixelFormat.Gray8:
 				colorType = PngColorType.Gray;
 				bpp = 1;
-			default:
+			case PixelFormat.BGRA8:
+				throw InvalidArgumentError("PngCodec.encode supports RGBA8, RGB8, and Gray8");
+			case PixelFormat.RGBA16:
+				throw InvalidArgumentError("PngCodec.encode supports RGBA8, RGB8, and Gray8");
+			case PixelFormat.RGBA16F:
+				throw InvalidArgumentError("PngCodec.encode supports RGBA8, RGB8, and Gray8");
+			case PixelFormat.RGBA32F:
+				throw InvalidArgumentError("PngCodec.encode supports RGBA8, RGB8, and Gray8");
+			case PixelFormat.R32F:
 				throw InvalidArgumentError("PngCodec.encode supports RGBA8, RGB8, and Gray8");
 		}
 		i64 w = img.width;
@@ -235,7 +246,7 @@ public class PngCodec {
 
 		MemoryRange<u8> idat = Zlib.compress(raw);
 		ByteBuffer out = ByteBuffer(idat.length + 64);
-		out.writeBytes(PngSignature(0x89504E47, 0x0D0A1A0A).encode());
+		out.writeBytes(PngSignature(PNG_SIG_HI, PNG_SIG_LO).encode());
 		PngIhdr ihdr = PngIhdr(u32(w), u32(h), 8, u8(colorType), 0, 0, 0);
 		PngCodec.writeChunk(out, PngChunkType.IHDR, ihdr.encode());
 		if (img.colorSpace == ColorSpace.SRGB) {
@@ -257,7 +268,7 @@ public class PngCodec {
 		if ((cmf & 0x0F) != 8 || (cmf >> 4) > 7 || ((u32(cmf) * 256 + u32(flg)) % 31) != 0) {
 			throw FormatError("PNG: invalid Zlib header");
 		}
-		if ((flg & 0x20) != 0) {
+		if ((flg & ZLIB_FLAG_FDICT) != 0) {
 			throw FormatError("PNG: preset Zlib dictionary not supported");
 		}
 		MemoryRange<u8> payload = zbytes.slice(2, zbytes.length - 6);

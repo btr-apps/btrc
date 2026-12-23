@@ -209,7 +209,7 @@ public class GameLoop {
 	/// (or binding `existingStream` directly without allocating a temporary `FrameStream`).
 	public GameLoop(f64 fixedHz, i64 displayRefreshHz, i32 swapchainBuffers = 3, f64 maxDeltaSec = 0.25, i64 maxStepsPerFrame = 8, FrameStream? existingStream = null) {
 		self.stepClock = FixedTimestepClock(fixedHz, maxDeltaSec, maxStepsPerFrame);
-		self.stream = existingStream != null ? existingStream : FrameStream(displayRefreshHz, swapchainBuffers);
+		self.stream = existingStream || FrameStream(displayRefreshHz, swapchainBuffers);
 	}
 
 	/// Creates a game loop bound to an existing display-configured `FrameStream` without allocating a temporary stream.
@@ -293,8 +293,8 @@ public class GameLoop {
 		return (slot, steps);
 	}
 
-	/// Presents `slot` with `submittedFence` and records frame-pacing telemetry in `FrameStream`.
-	public FrameTiming endFrame(FrameSlot slot, i64 submittedFence, i64? nowNs = null) {
-		return self.stream.present(slot, submittedFence, nowNs);
+	/// Presents `slot` with `submittedFence` and records frame-pacing telemetry in `FrameStream` with zero allocations.
+	public void endFrame(FrameSlot slot, i64 submittedFence, i64? nowNs = null) {
+		self.stream.present(slot, submittedFence, nowNs);
 	}
 }

@@ -71,10 +71,16 @@ public class RawImage {
 	}
 
 	/// Sensor width in photosites.
-	@inline @realtime public i64 width { get => self.imgWidth; }
+	@inline @realtime @range(min = 1) public i64 width { get {
+		i64 v = self.imgWidth;
+		return v >= 1 ? v : 1;
+	} }
 
 	/// Sensor height in photosites.
-	@inline @realtime public i64 height { get => self.imgHeight; }
+	@inline @realtime @range(min = 1) public i64 height { get {
+		i64 v = self.imgHeight;
+		return v >= 1 ? v : 1;
+	} }
 
 	/// Color filter array mosaic geometry.
 	@inline @realtime public CfaPattern cfa { get => self.cfaVal; }

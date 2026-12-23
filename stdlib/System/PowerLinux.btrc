@@ -1,0 +1,50 @@
+//! Linux/Android sysfs battery provider (`/sys/class/power_supply/BAT0`, `BAT1`) for `Library.System.Power`.
+
+import Library.System.File;
+import Library.System.PowerTypes;
+
+const i64 POWER_MAX_BATTERY_PERCENT = 100;
+
+(BatteryStatus, u8?, bool, bool, bool)? readLinuxBatterySupply(string supplyDir) {
+	string capPath = f"{supplyDir}/capacity";
+	string statPath = f"{supplyDir}/status";
+	if (!File.exists(capPath) || !File.exists(statPath)) {
+		return null;
+	}
+	try {
+		string rawCap = File.readText(capPath).trim();
+		string rawStat = File.readText(statPath).trim().toLowerAscii();
+		i64? parsed = rawCap.parseI64();
+		u8? pct = null;
+		if (parsed != null && parsed >= 0) {
+			pct = u8(Math.min(parsed, POWER_MAX_BATTERY_PERCENT));
+		}
+		BatteryStatus st = BatteryStatus.Unknown;
+		bool chg = false;
+		if (rawStat == "charging") {
+			st = BatteryStatus.Charging;
+			chg = true;
+		} else if (rawStat == "discharging") {
+			st = BatteryStatus.Discharging;
+		} else if (rawStat == "full") {
+			st = BatteryStatus.Full;
+			chg = true;
+		}
+		return (st, pct, chg, false, true);
+	} catch (IError ignored) {
+		return null;
+	}
+}
+
+/// Reads Linux/Android sysfs battery telemetry when present; reports `isSupported = false` otherwise.
+(BatteryStatus, u8?, bool, bool, bool) queryPlatformPowerState() {
+	(BatteryStatus, u8?, bool, bool, bool)? bat0 = readLinuxBatterySupply("/sys/class/power_supply/BAT0");
+	if (bat0 != null) {
+		return bat0;
+	}
+	(BatteryStatus, u8?, bool, bool, bool)? bat1 = readLinuxBatterySupply("/sys/class/power_supply/BAT1");
+	if (bat1 != null) {
+		return bat1;
+	}
+	return (BatteryStatus.Unknown, null, false, false, false);
+}

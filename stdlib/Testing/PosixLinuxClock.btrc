@@ -1,11 +1,10 @@
-//! Linux and Android POSIX watchdog clock hooks (`timerfd` `CLOCK_MONOTONIC` hrtimer).
+//! Linux and Android POSIX watchdog clock hooks (`timerfd` `CLOCK_MONOTONIC` hrtimer and `Library.System.Clock` fallback sleep).
 
 import Library.Core.Time.Duration;
-import Library.System.RawPosix;
+import Library.System.Clock;
 import Library.Testing.RawLinuxHooks;
 
 const i64 MILLIS_PER_SECOND = 1000;
-const i64 MICROS_PER_MILLI = 1000;
 const i64 TIMERFD_EXPIRATION_BYTES = 8;
 const i64 LINUX_WATCH_MAX_SLEEP_MS = 500;
 
@@ -55,9 +54,7 @@ class PosixLinuxClock {
 		} catch (PlatformError e) {
 			if (e.code != i32(EINTR())) {
 				i64 step = Math.clamp(sliceMs, 1, LINUX_WATCH_MAX_SLEEP_MS);
-				try {
-					usleep(u32(step * MICROS_PER_MILLI));
-				} catch (PlatformError ignored) {}
+				Clock.waitMillis(step);
 			}
 		}
 		return 0;

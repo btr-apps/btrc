@@ -1,13 +1,12 @@
-//! FrameStream: runtime-refresh-paced triple-buffered swapchain ring and frame-timing telemetry.
+//! FrameStream: runtime-refresh-paced triple-buffered swapchain ring and zero-alloc SoA frame-timing telemetry.
 
-import Library.Core.Pools.RingWindow;
 import Library.Core.Time.Duration;
 import Library.System.Clock;
 
 /// Lifecycle state of one swapchain ring slot.
 public enum FrameSlotState : u8 { Available = 0, Recording = 1, Submitted = 2 }
 
-/// Immutable completed frame timing telemetry record stored in `FrameStream`'s sliding history window.
+/// Immutable completed frame timing telemetry record materialized on demand from `FrameStream`'s SoA history ring.
 public class FrameTiming {
 	i64 frameIdx;
 	i64 acqNs;
@@ -25,7 +24,10 @@ public class FrameTiming {
 		self.isOver = overBudget;
 	}
 
-	@inline @realtime public i64 frameIndex { get => self.frameIdx; }
+	@inline @realtime @range(min = 0) public i64 frameIndex { get {
+		i64 v = self.frameIdx;
+		return v >= 0 ? v : 0;
+	} }
 	@inline @realtime public i64 acquireNs { get => self.acqNs; }
 	@inline @realtime public i64 presentNs { get => self.presNs; }
 	@inline @realtime public i64 frameDurationNs { get => self.durNs; }
@@ -46,10 +48,16 @@ public class FrameSlot {
 	}
 
 	/// Swapchain ring slot index (`0 .. bufferCount - 1`).
-	@inline @realtime public i32 slotIndex { get => self.idx; }
+	@inline @realtime @range(min = 0) public i32 slotIndex { get {
+		i32 v = self.idx;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Monotonic frame index assigned when acquired.
-	@inline @realtime public i64 frameIndex { get => self.frameIdx; }
+	@inline @realtime @range(min = 0) public i64 frameIndex { get {
+		i64 v = self.frameIdx;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Submitted GPU fence value bound to this slot (`0` while available/recording).
 	@inline @realtime public i64 fenceValue { get => self.fenceVal; }
@@ -78,10 +86,20 @@ public class FrameSlot {
 	}
 }
 
-/// Multi-buffered (default triple-buffered) swapchain pacing ring and dropped-frame telemetry tracker.
+/// Multi-buffered (default triple-buffered) swapchain pacing ring and zero-alloc SoA timing telemetry tracker.
 public class FrameStream {
 	Vector<FrameSlot> slots;
-	RingWindow<FrameTiming> history;
+	MemoryRange<i64> histFrameIdx;
+	MemoryRange<i64> histAcqNs;
+	MemoryRange<i64> histPresNs;
+	MemoryRange<i64> histDurNs;
+	MemoryRange<i64> histBudgNs;
+	MemoryRange<u8> histOver;
+	i64 histCap;
+	i64 histWritePos = 0;
+	i64 histCount = 0;
+	i64 lastDurNs = 0;
+	bool lastOver = false;
 	i32 numBuffers;
 	i32 cursor = 0;
 	i64 refreshHz;
@@ -108,7 +126,13 @@ public class FrameStream {
 			ring.push(FrameSlot(i));
 		}
 		self.slots = ring;
-		self.history = RingWindow<FrameTiming>(historyFrames);
+		self.histFrameIdx = MemoryRange.allocate<i64>(historyFrames);
+		self.histAcqNs = MemoryRange.allocate<i64>(historyFrames);
+		self.histPresNs = MemoryRange.allocate<i64>(historyFrames);
+		self.histDurNs = MemoryRange.allocate<i64>(historyFrames);
+		self.histBudgNs = MemoryRange.allocate<i64>(historyFrames);
+		self.histOver = MemoryRange.allocate<u8>(historyFrames);
+		self.histCap = historyFrames;
 		self.numBuffers = bufferCount;
 		self.refreshHz = refreshRateHz;
 		self.targetNs = FrameStream.frameBudgetNs(refreshRateHz);
@@ -124,7 +148,10 @@ public class FrameStream {
 	}
 
 	/// Number of swapchain ring slots (e.g. `3` for triple buffering).
-	@inline @realtime public i32 bufferCount { get => self.numBuffers; }
+	@inline @realtime @range(min = 1) public i32 bufferCount { get {
+		i32 v = self.numBuffers;
+		return v >= 1 ? v : 1;
+	} }
 
 	/// Active display refresh rate in Hz (`@inline @realtime` read; setting updates display refresh pacing at runtime).
 	@get @inline @realtime public i64 refreshRateHz() {
@@ -149,48 +176,127 @@ public class FrameStream {
 	} }
 
 	/// Total frames presented through `present()`.
-	@inline @realtime public i64 presentedCount { get => self.presented; }
-
-	/// Total frames dropped because all swapchain slots were busy at `acquireNextFrame()`.
-	@inline @realtime public i64 droppedFrameCount { get => self.dropped; }
-
-	/// Total presented frames whose duration exceeded `targetBudgetNs`.
-	@inline @realtime public i64 missedDeadlineCount { get => self.missedDeadlines; }
-
-	/// Number of recent `FrameTiming` records retained in the sliding history window.
-	@inline @realtime @range(min = 0) public i64 historyLength { get => self.history.length; }
-
-	/// Overflow-safe average frame duration in nanoseconds across retained timing history (`0` if empty).
-	public i64 averageFrameNs { get {
-		i64 n = self.history.length;
-		if (n == 0) {
-			return 0;
-		}
-		i64 q = 0;
-		i64 r = 0;
-		for rec in self.history {
-			i64 d = rec.frameDurationNs;
-			q += d / n;
-			i64 rem = d % n;
-			if (rem >= n - r) {
-				q += 1;
-				r -= n - rem;
-			} else {
-				r += rem;
-			}
-		}
-		return q;
+	@inline @realtime @range(min = 0) public i64 presentedCount { get {
+		i64 v = self.presented;
+		return v >= 0 ? v : 0;
 	} }
 
-	/// Peak frame duration in nanoseconds across retained timing history (`0` if empty).
-	public i64 maxFrameNs { get {
-		i64 peak = 0;
-		for rec in self.history {
-			if (rec.frameDurationNs > peak) {
-				peak = rec.frameDurationNs;
+	/// Total frames dropped because all swapchain slots were busy at `acquireNextFrame()`.
+	@inline @realtime @range(min = 0) public i64 droppedFrameCount { get {
+		i64 v = self.dropped;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Total presented frames whose duration exceeded `targetBudgetNs`.
+	@inline @realtime @range(min = 0) public i64 missedDeadlineCount { get {
+		i64 v = self.missedDeadlines;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Number of recent frame timing samples retained in the SoA sliding history ring.
+	@inline @realtime @range(min = 0) public i64 historyLength { get {
+		i64 v = self.histCount;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Duration in nanoseconds of the most recently presented frame (`0` before the first present).
+	@inline @realtime @range(min = 0) public i64 lastFrameDurationNs { get {
+		i64 v = self.lastDurNs;
+		return v >= 0 ? v : 0;
+	} }
+
+	/// Whether the most recently presented frame exceeded `targetBudgetNs`.
+	@inline @realtime public bool lastFrameOverBudget { get => self.lastOver; }
+
+	@inline @realtime private i64 physicalHistorySlot(i64 logicalIndex) {
+		i64 oldest = self.histCount < self.histCap ? 0 : self.histWritePos;
+		i64 pos = oldest + logicalIndex;
+		if (pos >= self.histCap) {
+			pos -= self.histCap;
+		}
+		return pos;
+	}
+
+	private FrameTiming materializeTiming(i64 slot) {
+		return FrameTiming(self.histFrameIdx[slot], self.histAcqNs[slot], self.histPresNs[slot], self.histDurNs[slot], self.histBudgNs[slot], self.histOver[slot] != 0);
+	}
+
+	/// Materializes the retained `FrameTiming` at logical index `index` (`0` = oldest, `historyLength - 1` = newest).
+	public FrameTiming timingAt(i64 index) {
+		if (index < 0 || index >= self.histCount) {
+			throw IndexError(index, self.histCount);
+		}
+		return self.materializeTiming(self.physicalHistorySlot(index));
+	}
+
+	/// Materializes the retained `FrameTiming` at logical index `index`: `stream[index]`.
+	public FrameTiming operator [](i64 index) {
+		return self.timingAt(index);
+	}
+
+	/// Materializes the most recently presented `FrameTiming`, or returns `null` if none recorded yet.
+	public FrameTiming? latestTiming() {
+		if (self.histCount == 0) {
+			return null;
+		}
+		i64 newestSlot = self.histWritePos == 0 ? (self.histCap - 1) : (self.histWritePos - 1);
+		return self.materializeTiming(newestSlot);
+	}
+
+	/// Overflow-safe average frame duration in nanoseconds across retained SoA history (`0` if empty, zero allocations).
+	@realtime @range(min = 0) public i64 averageFrameNs { get {
+		i64 n = self.histCount;
+		if (n <= 0) {
+			return 0;
+		}
+		MemoryRange<i64> durs = self.histDurNs;
+		i64 cap = self.histCap;
+		i64 oldest = n < cap ? 0 : self.histWritePos;
+		i64 q = 0;
+		i64 r = 0;
+		for (i64 i = 0; i < n; i += 1) {
+			i64 pos = oldest + i;
+			if (pos >= cap) {
+				pos -= cap;
+			}
+			if (pos >= 0 && pos < durs.length) {
+				i64 d = durs[pos];
+				q += d / n;
+				i64 rem = d % n;
+				if (rem >= n - r) {
+					q += 1;
+					r -= n - rem;
+				} else {
+					r += rem;
+				}
 			}
 		}
-		return peak;
+		return q >= 0 ? q : 0;
+	} }
+
+	/// Peak frame duration in nanoseconds across retained SoA history (`0` if empty, zero allocations).
+	@realtime @range(min = 0) public i64 maxFrameNs { get {
+		i64 n = self.histCount;
+		if (n <= 0) {
+			return 0;
+		}
+		MemoryRange<i64> durs = self.histDurNs;
+		i64 cap = self.histCap;
+		i64 oldest = n < cap ? 0 : self.histWritePos;
+		i64 peak = 0;
+		for (i64 i = 0; i < n; i += 1) {
+			i64 pos = oldest + i;
+			if (pos >= cap) {
+				pos -= cap;
+			}
+			if (pos >= 0 && pos < durs.length) {
+				i64 d = durs[pos];
+				if (d > peak) {
+					peak = d;
+				}
+			}
+		}
+		return peak >= 0 ? peak : 0;
 	} }
 
 	/// Retires any submitted swapchain slots whose GPU fence has completed.
@@ -245,8 +351,39 @@ public class FrameStream {
 		return null;
 	}
 
-	/// Submits a recording `FrameSlot` owned by this stream for presentation and records its `FrameTiming`.
-	public FrameTiming present(FrameSlot slot, i64 submittedFence, i64? nowNs = null) {
+	@realtime private void recordTimingSoa(i64 frameIndex, i64 acquireNs, i64 presentNs, i64 durationNs, i64 budgetNs, bool over) {
+		self.lastDurNs = durationNs;
+		self.lastOver = over;
+		i64 pos = self.histWritePos;
+		if (pos < 0 || pos >= self.histCap) {
+			pos = 0;
+		}
+		MemoryRange<i64> fIdx = self.histFrameIdx;
+		MemoryRange<i64> fAcq = self.histAcqNs;
+		MemoryRange<i64> fPres = self.histPresNs;
+		MemoryRange<i64> fDur = self.histDurNs;
+		MemoryRange<i64> fBudg = self.histBudgNs;
+		MemoryRange<u8> fOver = self.histOver;
+		if (pos < fIdx.length && pos < fAcq.length && pos < fPres.length && pos < fDur.length && pos < fBudg.length && pos < fOver.length) {
+			fIdx[pos] = frameIndex;
+			fAcq[pos] = acquireNs;
+			fPres[pos] = presentNs;
+			fDur[pos] = durationNs;
+			fBudg[pos] = budgetNs;
+			fOver[pos] = over ? 1 : 0;
+		}
+		pos += 1;
+		if (pos >= self.histCap) {
+			pos = 0;
+		}
+		self.histWritePos = pos;
+		if (self.histCount < self.histCap) {
+			self.histCount += 1;
+		}
+	}
+
+	/// Submits a recording `FrameSlot` owned by this stream for presentation and records timing into the SoA ring with zero heap allocations.
+	public void present(FrameSlot slot, i64 submittedFence, i64? nowNs = null) {
 		if (nowNs != null && nowNs < 0) {
 			throw InvalidArgumentError("FrameStream timestamp must be non-negative");
 		}
@@ -274,8 +411,6 @@ public class FrameStream {
 		}
 		owned.markSubmitted(submittedFence);
 		self.presented += 1;
-		FrameTiming timing = FrameTiming(owned.frameIndex, owned.acquireNs, ts, duration, self.targetNs, over);
-		self.history.push(timing);
-		return timing;
+		self.recordTimingSoa(owned.frameIndex, owned.acquireNs, ts, duration, self.targetNs, over);
 	}
 }

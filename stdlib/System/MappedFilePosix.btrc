@@ -2,21 +2,18 @@
 
 import Interop.Posix.Fd;
 import Interop.Posix.Raw;
+import Library.Core.Bytes.Ascii;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.RawPosix;
 import Library.System.RawPosixMmap;
 
-bool bufEqualsLowerAscii(MemoryRange<i8> buf, i64 len, string expected) {
+@inline bool bufEqualsLowerAscii(MemoryRange<i8> buf, i64 len, string expected) {
 	if (len != expected.length) {
 		return false;
 	}
 	for (i64 i = 0; i < len; i += 1) {
-		u8 ch = u8(buf[i]);
-		if (ch >= 'A' && ch <= 'Z') {
-			ch = u8(ch + 32);
-		}
-		if (ch != expected.byteAt(i)) {
+		if (Ascii.toLowerByte(u8(buf[i])) != expected.byteAt(i)) {
 			return false;
 		}
 	}

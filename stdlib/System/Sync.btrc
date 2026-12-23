@@ -1,20 +1,13 @@
 //! Thread synchronization: `Mutex`, `CondVar`, and multi-threaded `@send` `BlockingQueue<T>`.
 
-import Interop.Posix.Fd;
-import Interop.Posix.Raw;
-import Interop.Posix.Sync;
-import Library.Core.Bytes.Bits;
-import Library.System.RawPosix;
+import Library.System.SyncBackend;
 
-const i64 QUEUE_WAITER_SLOTS = 64;
-const u32 OVERFLOW_WAITER_SLEEP_USEC = 1000;
-
-/// Mutual-exclusion lock wrapping `Interop.Posix.Sync.PosixMutex`.
+/// Mutual-exclusion lock backed by the active OS platform provider.
 public class Mutex {
-	PosixMutex inner;
+	SyncMutexBackend inner;
 
 	public Mutex() {
-		self.inner = PosixMutex();
+		self.inner = SyncMutexBackend();
 	}
 
 	/// Acquires the lock (`@send`).
@@ -33,12 +26,12 @@ public class Mutex {
 	}
 }
 
-/// Condition variable wrapping `Interop.Posix.Sync.PosixCondVar`.
+/// Condition variable backed by the active OS platform provider.
 public class CondVar {
-	PosixCondVar inner;
+	SyncCondVarBackend inner;
 
 	public CondVar() {
-		self.inner = PosixCondVar();
+		self.inner = SyncCondVarBackend();
 	}
 
 	/// Wakes one thread waiting on this condition variable (`@send`).
@@ -52,8 +45,11 @@ public class CondVar {
 	}
 
 	/// Atomically unlocks `mutex`, waits for a wakeup, and re-acquires `mutex` (`@send`).
+	/// Throws `StateError` on single-threaded fallback targets that cannot park a thread.
 	@send public void wait(Mutex mutex) {
-		self.inner.wait(mutex.inner);
+		if (!self.inner.wait(mutex.inner)) {
+			throw StateError("CondVar.wait is unsupported without background threads");
+		}
 	}
 }
 
@@ -66,31 +62,14 @@ class QueueNode<T> {
 	}
 }
 
-PipePair createWakePipe() {
-	PipePair pipeEnd = PipePair.create();
-	try {
-		fcntl(pipeEnd.reader.raw(), i32(F_SETFD()), i32(FD_CLOEXEC()));
-		fcntl(pipeEnd.writer.raw(), i32(F_SETFD()), i32(FD_CLOEXEC()));
-		return pipeEnd;
-	} catch (IError err) {
-		pipeEnd.close();
-		throw err;
-	}
-}
-
-/// Thread-safe `@send` FIFO queue with OS self-pipe blocking (0% CPU while idle).
+/// Thread-safe `@send` FIFO queue built directly on `Mutex` and `CondVar` (0 OS file descriptors, 0% idle CPU).
 public class BlockingQueue<T> {
-	Atomic<i32> guard;
-	PipePair emptyPipe;
-	PipePair fullPipe;
-	MemoryRange<u8> wakeByte;
-	Vector<MemoryRange<u8>> readSlots;
-	Atomic<u64> slotMask;
+	Mutex mu;
+	CondVar notEmpty;
+	CondVar notFull;
 	QueueNode<T>? head = null;
 	QueueNode<T>? tail = null;
 	i64 count = 0;
-	i64 emptyWaiters = 0;
-	i64 fullWaiters = 0;
 	i64 maxCap;
 	bool closed = false;
 
@@ -99,32 +78,9 @@ public class BlockingQueue<T> {
 		if (maxCapacity < 0) {
 			throw InvalidArgumentError("BlockingQueue capacity must be non-negative");
 		}
-		Atomic<i32> guard = Atomic<i32>(0);
-		Atomic<u64> slotMask = Atomic<u64>(0);
-		MemoryRange<u8> wb = MemoryRange.allocate<u8>(1);
-		wb[0] = 1;
-		Vector<MemoryRange<u8>> slots = Vector<MemoryRange<u8>>(QUEUE_WAITER_SLOTS);
-		for (i64 i = 0; i < QUEUE_WAITER_SLOTS; i += 1) {
-			slots.push(MemoryRange.allocate<u8>(1));
-		}
-		PipePair ep = createWakePipe();
-		PipePair? maybeFp = null;
-		try {
-			maybeFp = createWakePipe();
-		} catch (IError err) {
-			ep.close();
-			throw err;
-		}
-		if (maybeFp == null) {
-			ep.close();
-			throw PlatformError("pipe", -1);
-		}
-		self.guard = guard;
-		self.emptyPipe = ep;
-		self.fullPipe = maybeFp;
-		self.wakeByte = wb;
-		self.readSlots = slots;
-		self.slotMask = slotMask;
+		self.mu = Mutex();
+		self.notEmpty = CondVar();
+		self.notFull = CondVar();
 		self.maxCap = maxCapacity;
 	}
 
@@ -136,90 +92,6 @@ public class BlockingQueue<T> {
 			QueueNode<T>? nxt = cur.next;
 			cur.next = null;
 			cur = nxt;
-		}
-		self.emptyPipe.close();
-		self.fullPipe.close();
-	}
-
-	@noThrow @send private void acquireGuard() {
-		while (!self.guard.trySet(0, 1, MemoryOrder.Acquire)) {
-			while (self.guard.get(MemoryOrder.Relaxed) != 0) {}
-		}
-	}
-
-	@noThrow @send private void releaseGuard() {
-		self.guard.set(0, MemoryOrder.Release);
-	}
-
-	@send private i64? tryClaimReadSlot() {
-		while (true) {
-			u64 cur = self.slotMask.get(MemoryOrder.Acquire);
-			u64 free = ~cur;
-			if (free == 0) {
-				return null;
-			}
-			i64 found = Bits.ctz64(free);
-			u64 mask = u64(1) << u64(found);
-			if (self.slotMask.trySet(cur, cur | mask, MemoryOrder.AcquireRelease)) {
-				return found;
-			}
-		}
-		return null;
-	}
-
-	@send private void releaseReadSlot(i64 bit) {
-		u64 clearMask = ~(u64(1) << u64(bit));
-		while (true) {
-			u64 cur = self.slotMask.get(MemoryOrder.Acquire);
-			if (self.slotMask.trySet(cur, cur & clearMask, MemoryOrder.Release)) {
-				return;
-			}
-		}
-	}
-
-	@send private void readOnePipeToken(FileDescriptor reader, MemoryRange<u8> buf) {
-		while (true) {
-			try {
-				reader.readBytes(buf);
-				return;
-			} catch (PlatformError e) {
-				if (e.code == i32(EINTR())) {
-					continue;
-				}
-				return;
-			}
-		}
-	}
-
-	@send private void waitPipeToken(FileDescriptor reader, i64 slot) {
-		try {
-			self.readOnePipeToken(reader, self.readSlots[slot]);
-		} finally {
-			self.releaseReadSlot(slot);
-		}
-	}
-
-	@send private void sleepOverflowWaiter() {
-		try {
-			usleep(OVERFLOW_WAITER_SLEEP_USEC);
-		} catch (PlatformError ignored) {}
-	}
-
-	@noThrow @send private void postPipeTokens(FileDescriptor writer, i64 tokens) {
-		for (i64 i = 0; i < tokens; i += 1) {
-			while (true) {
-				try {
-					writer.writeBytes(self.wakeByte);
-					break;
-				} catch (PlatformError e) {
-					if (e.code == i32(EINTR())) {
-						continue;
-					}
-					return;
-				} catch (IError ignored) {
-					return;
-				}
-			}
 		}
 	}
 
@@ -244,188 +116,116 @@ public class BlockingQueue<T> {
 		if (nxt == null) {
 			self.tail = null;
 		}
+		first.next = null;
 		self.count -= 1;
 		return first.value;
 	}
 
-	/// Pushes `item`, blocking in the OS kernel while full (bounded queues). Returns `false` if closed.
+	/// Pushes `item`, blocking on `CondVar` while full (bounded queues). Returns `false` if closed.
 	@send public bool push(T item) {
 		QueueNode<T> node = QueueNode<T>(item);
-		while (true) {
-			bool slotsFull = false;
-			bool wasClosed = false;
-			i64? slot = null;
-			i64 wake = 0;
-			self.acquireGuard();
-			try {
-				if (self.closed) {
-					wasClosed = true;
-				} else if (self.maxCap > 0 && self.count >= self.maxCap) {
-					slot = self.tryClaimReadSlot();
-					if (slot != null) {
-						self.fullWaiters += 1;
-					} else {
-						slotsFull = true;
-					}
-				} else {
-					self.enqueueNodeLocked(node);
-					if (self.emptyWaiters > 0) {
-						self.emptyWaiters -= 1;
-						wake = 1;
-					}
-				}
-			} finally {
-				self.releaseGuard();
+		self.mu.lock();
+		try {
+			while (!self.closed && self.maxCap > 0 && self.count >= self.maxCap) {
+				self.notFull.wait(self.mu);
 			}
-			if (wasClosed) {
+			if (self.closed) {
 				return false;
 			}
-			if (slotsFull) {
-				self.sleepOverflowWaiter();
-				continue;
-			}
-			if (slot != null) {
-				self.waitPipeToken(self.fullPipe.reader, slot);
-				continue;
-			}
-			if (wake > 0) {
-				self.postPipeTokens(self.emptyPipe.writer, wake);
-			}
+			self.enqueueNodeLocked(node);
+			self.notEmpty.wakeOne();
 			return true;
+		} finally {
+			self.mu.unlock();
 		}
-		return false;
 	}
 
 	/// Non-blocking push; returns `false` if closed or at bounded capacity.
 	@send public bool tryPush(T item) {
 		QueueNode<T> node = QueueNode<T>(item);
-		bool pushed = false;
-		i64 wake = 0;
-		self.acquireGuard();
+		self.mu.lock();
 		try {
-			if (!self.closed && !(self.maxCap > 0 && self.count >= self.maxCap)) {
-				self.enqueueNodeLocked(node);
-				pushed = true;
-				if (self.emptyWaiters > 0) {
-					self.emptyWaiters -= 1;
-					wake = 1;
-				}
+			if (self.closed || (self.maxCap > 0 && self.count >= self.maxCap)) {
+				return false;
 			}
+			self.enqueueNodeLocked(node);
+			self.notEmpty.wakeOne();
+			return true;
 		} finally {
-			self.releaseGuard();
+			self.mu.unlock();
 		}
-		if (wake > 0) {
-			self.postPipeTokens(self.emptyPipe.writer, wake);
-		}
-		return pushed;
 	}
 
-	/// Removes and returns the oldest item, blocking in the OS kernel until available or returning `null` when closed and empty.
+	/// Removes and returns the oldest item, blocking on `CondVar` until available or returning `null` when closed and empty.
 	@send public T? pop() {
-		while (true) {
-			bool slotsFull = false;
-			bool doneEmpty = false;
-			i64? slot = null;
-			T? val = null;
-			i64 wake = 0;
-			self.acquireGuard();
-			try {
-				if (self.count == 0) {
-					if (self.closed) {
-						doneEmpty = true;
-					} else {
-						slot = self.tryClaimReadSlot();
-						if (slot != null) {
-							self.emptyWaiters += 1;
-						} else {
-							slotsFull = true;
-						}
-					}
-				} else {
-					val = self.dequeueLocked();
-					if (self.fullWaiters > 0) {
-						self.fullWaiters -= 1;
-						wake = 1;
-					}
-				}
-			} finally {
-				self.releaseGuard();
+		self.mu.lock();
+		try {
+			while (self.count == 0 && !self.closed) {
+				self.notEmpty.wait(self.mu);
 			}
-			if (doneEmpty) {
+			if (self.count == 0) {
 				return null;
 			}
-			if (slotsFull) {
-				self.sleepOverflowWaiter();
-				continue;
-			}
-			if (slot != null) {
-				self.waitPipeToken(self.emptyPipe.reader, slot);
-				continue;
-			}
-			if (wake > 0) {
-				self.postPipeTokens(self.fullPipe.writer, wake);
+			T? val = self.dequeueLocked();
+			if (self.maxCap > 0) {
+				self.notFull.wakeOne();
 			}
 			return val;
+		} finally {
+			self.mu.unlock();
 		}
-		return null;
 	}
 
 	/// Non-blocking pop; returns `null` if currently empty.
 	@send public T? tryPop() {
-		T? val = null;
-		i64 wake = 0;
-		self.acquireGuard();
+		self.mu.lock();
 		try {
-			if (self.count > 0) {
-				val = self.dequeueLocked();
-				if (self.fullWaiters > 0) {
-					self.fullWaiters -= 1;
-					wake = 1;
-				}
+			if (self.count == 0) {
+				return null;
 			}
+			T? val = self.dequeueLocked();
+			if (self.maxCap > 0) {
+				self.notFull.wakeOne();
+			}
+			return val;
 		} finally {
-			self.releaseGuard();
+			self.mu.unlock();
 		}
-		if (wake > 0) {
-			self.postPipeTokens(self.fullPipe.writer, wake);
-		}
-		return val;
 	}
 
 	/// Logical EOF signal that marks the queue closed and wakes all blocked producers and consumers.
-	/// Deliberately non-`@closes` so multiple threads can capture the queue across `spawn`; both internal
-	/// wake pipes are closed deterministically by `~BlockingQueue()` once every reference drops.
+	/// Deliberately non-`@closes` so multiple threads can share the queue across `spawn`.
 	@noThrow @send public void close() {
-		i64 wakeC = 0;
-		i64 wakeP = 0;
-		self.acquireGuard();
-		self.closed = true;
-		wakeC = self.emptyWaiters;
-		self.emptyWaiters = 0;
-		wakeP = self.fullWaiters;
-		self.fullWaiters = 0;
-		self.releaseGuard();
-		self.postPipeTokens(self.emptyPipe.writer, wakeC);
-		self.postPipeTokens(self.fullPipe.writer, wakeP);
+		try {
+			self.mu.lock();
+			try {
+				self.closed = true;
+				self.notEmpty.wakeAll();
+				self.notFull.wakeAll();
+			} finally {
+				self.mu.unlock();
+			}
+		} catch (IError ignored) {}
 	}
 
 	/// Whether the queue has been closed.
 	@send public bool isClosed { get {
-		self.acquireGuard();
+		self.mu.lock();
 		try {
 			return self.closed;
 		} finally {
-			self.releaseGuard();
+			self.mu.unlock();
 		}
 	} }
 
 	/// Current number of buffered items.
-	@send public i64 length { get {
-		self.acquireGuard();
+	@send @range(min = 0) public i64 length { get {
+		self.mu.lock();
 		try {
-			return self.count;
+			i64 c = self.count;
+			return c >= 0 ? c : 0;
 		} finally {
-			self.releaseGuard();
+			self.mu.unlock();
 		}
 	} }
 }

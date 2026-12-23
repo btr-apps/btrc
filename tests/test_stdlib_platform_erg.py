@@ -556,6 +556,135 @@ void main() {{
                     r = build(port_pkg, td / f"store_mf_{tgt}", target=tgt, jobs=2, check_only=True)
                     self.assertEqual(r.diagnostics, [], r.diagnostics)
 
+    def test_work_scheduler_arc_drop_blocking_queue_dual_path_and_power_state(self):
+        """Regression: unclosed WorkScheduler drop runs ~WorkScheduler() cleanly with 0 ARC cycles,
+        BlockingQueue Mutex+CondVar works under backpressure, dual-separator Path handles Windows/UNC,
+        and live macOS PowerState.current() returns valid structured telemetry."""
+        lines = self._run(
+            ["Library.Core", "Library.System"],
+            """import Library.System.Path;
+import Library.System.Power;
+import Library.System.PowerTypes;
+import Library.System.Sync;
+import Library.System.WorkScheduler;
+
+class SchedulerHolder {
+	public WorkScheduler sched;
+
+	public SchedulerHolder(i64 workers) {
+		self.sched = WorkScheduler(workers, 4);
+	}
+}
+
+void main() {
+	// 1. Unclosed WorkScheduler stored in a field must drop deterministically via ~WorkScheduler() with 0 ARC cycles.
+	Atomic<i64> ran = Atomic<i64>(0);
+	BlockingQueue<i64> done = BlockingQueue<i64>(4);
+	SchedulerHolder? holder = SchedulerHolder(2);
+	if (holder != null) {
+		for (i64 i = 0; i < 4; i += 1) {
+			i64 v = i;
+			holder.sched.submit(WorkPriority.Visible, () => {
+				ran.add(1, MemoryOrder.SequentiallyConsistent);
+				done.push(v);
+			});
+		}
+		for (i64 i = 0; i < 4; i += 1) {
+			done.pop();
+		}
+		done.close();
+	}
+	holder = null;
+	i64 cycles = Runtime.collectCycles();
+	Console.print(ran.get(MemoryOrder.Acquire) == 4 && cycles == 0);
+
+	// 2. Bounded BlockingQueue built on @send Mutex + CondVar: multi-threaded producer/consumer + backpressure.
+	BlockingQueue<i64> bq = BlockingQueue<i64>(2);
+	bool capOk = bq.tryPush(10) && bq.tryPush(20) && !bq.tryPush(30) && bq.length == 2;
+	i64? p1 = bq.tryPop();
+	i64? p2 = bq.tryPop();
+	VoidTask prod = spawn(() => {
+		for (i64 i = 1; i <= 16; i += 1) {
+			bq.push(i);
+		}
+		bq.close();
+	});
+	i64 total = 0;
+	while (true) {
+		i64? item = bq.pop();
+		if (item == null) {
+			break;
+		}
+		total += item;
+	}
+	prod.join();
+	Console.print(capOk && p1 == 10 && p2 == 20 && total == 136 && bq.isClosed && bq.length == 0);
+
+	// 3. Dual-separator Windows drive & UNC Path support + edge-case regressions.
+	bool pathOk = Path.isAbsolute("C:\\\\Users\\\\alice")
+		&& Path.isAbsolute("C:/Users/alice")
+		&& Path.isAbsolute("\\\\\\\\srv\\\\share")
+		&& Path.normalize("C:\\\\Users\\\\alice\\\\..\\\\bob\\\\file.txt") == "C:\\\\Users\\\\bob\\\\file.txt"
+		&& Path.normalize("\\\\\\\\srv\\\\share\\\\a\\\\..\\\\b") == "\\\\\\\\srv\\\\share\\\\b"
+		// UNC volume root cannot be popped by '..'
+		&& Path.normalize("\\\\\\\\server\\\\share\\\\..\\\\..\\\\evil") == "\\\\\\\\server\\\\share\\\\evil"
+		&& Path.normalize("\\\\\\\\server\\\\share\\\\..\\\\..") == "\\\\\\\\server\\\\share"
+		&& Path.parent("\\\\\\\\server\\\\share") == "\\\\\\\\server\\\\share"
+		&& Path.parent("\\\\\\\\server\\\\share\\\\file.txt") == "\\\\\\\\server\\\\share"
+		&& Path.fileName("\\\\\\\\server\\\\share") == "\\\\\\\\server\\\\share"
+		&& Path.withExtension("\\\\\\\\server\\\\share", "txt") == "\\\\\\\\server\\\\share"
+		&& Path.join("C:\\\\Users\\\\carol", "AppData\\\\Roaming") == "C:\\\\Users\\\\carol\\\\AppData\\\\Roaming"
+		&& Path.fileName("C:\\\\Users\\\\alice\\\\doc.txt") == "doc.txt"
+		&& Path.parent("C:\\\\Users\\\\alice\\\\doc.txt") == "C:\\\\Users\\\\alice"
+		&& Path.parent("C:\\\\doc.txt") == "C:\\\\"
+		&& Path.hasTrailingSeparator("C:\\\\tmp\\\\")
+		&& Path.withExtension("C:\\\\dir\\\\app.old", "exe") == "C:\\\\dir\\\\app.exe"
+		// Case-insensitive drive letters in relativeTo
+		&& Path.relativeTo("C:\\\\a\\\\b", "c:\\\\a\\\\c") == "../b"
+		&& Path.relativeTo("C:\\\\", "c:\\\\") == "."
+		&& Path.relativeTo("C:\\\\a\\\\b", "D:\\\\a\\\\c") == "C:\\\\a\\\\b"
+		// UNC vs POSIX and distinct UNC roots in relativeTo
+		&& Path.relativeTo("\\\\\\\\srv1\\\\sh\\\\a", "\\\\\\\\srv2\\\\sh\\\\a") == "\\\\\\\\srv1\\\\sh\\\\a"
+		&& Path.relativeTo("\\\\\\\\srv\\\\sh1\\\\a", "\\\\\\\\srv\\\\sh2\\\\a") == "\\\\\\\\srv\\\\sh1\\\\a"
+		&& Path.relativeTo("\\\\\\\\srv\\\\sh\\\\a", "/a") == "\\\\\\\\srv\\\\sh\\\\a"
+		&& Path.relativeTo("\\\\\\\\srv\\\\sh\\\\a\\\\b", "\\\\\\\\SRV\\\\SH\\\\a\\\\c") == "../b"
+		&& Path.relativeTo("\\\\\\\\srv\\\\sh", "\\\\\\\\SRV\\\\SH") == "."
+		// Drive-relative prefix preservation in parent, withExtension, and relativeTo
+		&& Path.parent("C:foo") == "C:."
+		&& Path.parent("C:foo.txt") == "C:."
+		&& Path.parent("C:") == "C:."
+		&& Path.parent("C:dir\\\\foo.txt") == "C:dir"
+		&& Path.withExtension("C:foo.txt", "md") == "C:foo.md"
+		&& Path.withExtension("C:dir\\\\foo.txt", "md") == "C:dir\\\\foo.md"
+		&& Path.relativeTo("C:a", "c:b") == "../a"
+		&& Path.relativeTo("C:", "c:.") == "."
+		&& Path.relativeTo("C:a", "C:\\\\a") == "C:a"
+		&& Path.relativeTo("C:a", "D:a") == "C:a"
+		&& !Path.isSafeRelative("a\\\\b")
+		&& !Path.isSafeRelative("C:\\\\foo");
+	Console.print(pathOk);
+
+	// 4. Repeated autorelease-free PowerState.current() queries + shared BatteryStatus enum.
+	bool powerOk = true;
+	for (i64 i = 0; i < 16; i += 1) {
+		PowerState ps = PowerState.current();
+		u8? pct = ps.percent;
+		bool pctValid = pct == null || pct <= 100;
+		bool statusValid = ps.status == BatteryStatus.Unknown
+			|| ps.status == BatteryStatus.Charging
+			|| ps.status == BatteryStatus.Discharging
+			|| ps.status == BatteryStatus.Full
+			|| ps.status == BatteryStatus.NotPresent;
+		if (!pctValid || !statusValid) {
+			powerOk = false;
+		}
+	}
+	Console.print(powerOk);
+}
+""",
+        )
+        self.assertEqual(lines, ["true", "true", "true", "true"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -112,3 +112,13 @@ public void sleepNanos(i64 nanos) {
 		}
 	}
 }
+
+/// Suspends the calling thread for up to `millis` milliseconds in the OS kernel via `poll(NULL, 0, millis)` (`@noThrow @send`).
+@noThrow @send public void sleepMillisSend(i32 millis) {
+	if (millis <= 0) {
+		return;
+	}
+	try {
+		poll(null, 0, millis);
+	} catch (IError ignored) {}
+}

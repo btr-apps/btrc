@@ -1,5 +1,6 @@
 //! Live POSIX process RSS and CPU time sampling via `getrusage(RUSAGE_SELF)` and `clock_gettime(CLOCK_PROCESS_CPUTIME_ID)`.
 
+import Interop.Posix.Raw;
 import Library.Core.Time.Duration;
 import Library.System.Clock;
 import Library.System.Error;
@@ -23,7 +24,7 @@ import Library.System.RawPosixMetrics;
 	i64 rssBytes = Math.satMul(Math.max(0, usage.maxRss()), rssScale);
 
 	i64 cpuNs = 0;
-	CpuTimespec ts = CpuTimespec();
+	Timespec ts = Timespec();
 	bool gotCpuClock = false;
 	try {
 		clock_gettime(i32(CLOCK_PROCESS_CPUTIME_ID()), ts);

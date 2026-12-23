@@ -104,7 +104,7 @@ class PeSection {
 /// Pure-btrc symbol table inspector over `MemoryRange<u8>` (zero native shims).
 public class BinarySymbols {
 	/// Overflow-safe range check for `[off, off + size)` within `[0, total]`.
-	static bool rangeFits(u64 off, u64 size, u64 total) {
+	@inline @realtime static bool rangeFits(u64 off, u64 size, u64 total) {
 		if (off > total) {
 			return false;
 		}
@@ -112,7 +112,7 @@ public class BinarySymbols {
 	}
 
 	/// Overflow-safe table check for `count` entries of `entSize` bytes starting at `off`.
-	static bool tableFits(u64 off, u64 count, u64 entSize, u64 total) {
+	@inline @realtime static bool tableFits(u64 off, u64 count, u64 entSize, u64 total) {
 		if (entSize == 0 || off > total) {
 			return false;
 		}
@@ -553,7 +553,7 @@ public class SymbolResolver {
 		while (v > 0) {
 			pos -= 1;
 			buf[pos] = Hex.encodeNibbleLower(u8(v & 0x0F));
-			v = v >> 4;
+			v >>= 4;
 		}
 		return string.fromBytes(buf.slice(pos, HEX_U64_MAX_CHARS - pos));
 	}

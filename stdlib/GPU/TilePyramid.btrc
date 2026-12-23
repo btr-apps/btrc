@@ -6,6 +6,9 @@ import Library.Core.Pools.SlotPool;
 import Library.System.Sync;
 import Library.System.WorkScheduler;
 
+const u64 TILE_HASH_MIX_A = 0xBF58476D1CE4E5B9;
+const u64 TILE_HASH_MIX_B = 0x94D049BB133111EB;
+
 /// Progressive level-of-detail refinement stage for a resident tile slot.
 public enum TileLodState : u8 { Empty = 0, LowRes = 1, MidRes = 2, FullRes = 3 }
 
@@ -61,8 +64,8 @@ public class TileKey implements IHashable {
 	/// 64-bit SplitMix-avalanched hash consistent with `operator ==`.
 	@inline @realtime public u64 hashCode() {
 		u64 h = (u64(self.layerVal) << 48) ^ (u64(self.levelVal) << 40) ^ (u64(self.yVal) << 20) ^ u64(self.xVal);
-		h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9;
-		h = (h ^ (h >> 27)) * 0x94D049BB133111EB;
+		h = (h ^ (h >> 30)) * TILE_HASH_MIX_A;
+		h = (h ^ (h >> 27)) * TILE_HASH_MIX_B;
 		return h ^ (h >> 31);
 	}
 }
@@ -89,10 +92,16 @@ public class TileEntry {
 
 	@inline @realtime public TileKey key { get => self.tileKey; }
 	@inline @realtime public TileLodState lod { get => self.tileLod; }
-	@inline @realtime public i64 slotIndex { get => self.slotIdx; }
+	@inline @realtime @range(min = 0) public i64 slotIndex { get {
+		i64 v = self.slotIdx;
+		return v >= 0 ? v : 0;
+	} }
 	@inline @realtime public u32 slotGeneration { get => self.slotGen; }
 	@inline @realtime public i64 viewportGeneration { get => self.vpGen; }
-	@inline @realtime public i64 byteSize { get => self.bytesLen; }
+	@inline @realtime @range(min = 0) public i64 byteSize { get {
+		i64 v = self.bytesLen;
+		return v >= 0 ? v : 0;
+	} }
 	@inline @realtime public MemoryRange<u8> pixels { get => self.pixelBuf; }
 }
 
@@ -143,7 +152,7 @@ public class TilePyramidCache {
 		WeightedCache<TileKey, TileEntry> cache = WeightedCache<TileKey, TileEntry>(maxMemoryBytes, (TileKey evictedKey, TileEntry evictedEntry) => {
 			i64 evSlot = evictedEntry.slotIndex;
 			TileKey? curKey = keys[evSlot];
-			if (curKey != null && curKey == evictedKey) {
+			if (curKey == evictedKey) {
 				pool.releaseSlot(evSlot);
 				keys.remove(evSlot);
 			}
@@ -176,13 +185,23 @@ public class TilePyramidCache {
 	@inline @realtime @range(min = 0) public i64 weightedEvictions { get => self.byteCache.evictions; }
 
 	/// Bytes committed against the current frame's upload budget.
-	@inline @realtime public i64 frameUploadedBytes { get => self.frameBytesUploaded; }
+	@inline @realtime @range(min = 0) public i64 frameUploadedBytes { get {
+		i64 v = self.frameBytesUploaded;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Total stale refinements dropped (either queued in `WorkScheduler` or at upload commit time).
-	@inline @realtime public i64 totalDroppedStale { get => self.staleDropped + self.scheduler.droppedStaleCount; }
+	@inline @realtime @range(min = 0) public i64 totalDroppedStale { get {
+		i64 v = self.staleDropped;
+		i64 total = (v >= 0 ? v : 0) + self.scheduler.droppedStaleCount;
+		return total >= 0 ? total : 0;
+	} }
 
 	/// Total tile refinements committed in place.
-	@inline @realtime public i64 totalRefinements { get => self.committedRefinements; }
+	@inline @realtime @range(min = 0) public i64 totalRefinements { get {
+		i64 v = self.committedRefinements;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Number of recycled slots currently assigned in `SlotPool`.
 	@inline @realtime @range(min = 0) public i64 activeSlotCount { get => self.slotPool.length; }

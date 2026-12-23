@@ -133,4 +133,9 @@ public class PipePair {
 		self.reader.close();
 		self.writer.close();
 	}
+
+	~PipePair() {
+		self.reader.close();
+		self.writer.close();
+	}
 }

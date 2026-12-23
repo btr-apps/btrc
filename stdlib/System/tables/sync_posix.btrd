@@ -1,0 +1,17 @@
+//! Thin POSIX `SyncBackend` dispatch shim forwarding to `Library.System.SyncPosix`.
+
+@render("file",
+	body = "//! Generated POSIX SyncBackend dispatch shim. Do not edit.\n\nimport Library.System.SyncPosix;\n\n{@fn_threads}\n\n{@cls_mutex}\n\n{@cls_cond}\n")
+render file;
+
+@render("fn_threads",
+	body = "@inline @realtime @send bool platformSupportsBackgroundThreads() {{\n\treturn syncSupportsBackgroundThreads();\n}}")
+render fn_threads;
+
+@render("cls_mutex",
+	body = "class SyncMutexBackend extends PlatformMutex {{\n\tSyncMutexBackend() {{\n\t\tsuper();\n\t}}\n}}")
+render cls_mutex;
+
+@render("cls_cond",
+	body = "class SyncCondVarBackend extends PlatformCondVar {{\n\tSyncCondVarBackend() {{\n\t\tsuper();\n\t}}\n}}")
+render cls_cond;

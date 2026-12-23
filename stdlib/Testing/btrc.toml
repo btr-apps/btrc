@@ -25,7 +25,13 @@ template = "tables/platform_posix.btrd"
 
 [[generate]]
 module = "Library.Testing.PlatformBackend"
-os = ["windows", "web"]
+os = ["windows"]
+schema = ["tables/platform_backend.btrd"]
+template = "tables/platform_windows.btrd"
+
+[[generate]]
+module = "Library.Testing.PlatformBackend"
+os = ["web"]
 schema = ["tables/platform_backend.btrd"]
 template = "tables/platform_fallback.btrd"
 
@@ -48,7 +54,13 @@ modules = [
 ]
 
 [[platform.modules]]
-os = ["windows", "web"]
+os = ["windows"]
+modules = [
+	"TestingPlatformWindows.btrc",
+]
+
+[[platform.modules]]
+os = ["web"]
 modules = [
 	"TestingPlatformFallback.btrc",
 ]

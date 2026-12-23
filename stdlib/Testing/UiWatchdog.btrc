@@ -38,7 +38,7 @@ const i64 WATCHDOG_STOP_SLICE_MS = 10;
 				rem += curR;
 			}
 		}
-		mul = mul >> 1;
+		mul >>= 1;
 		if (mul > 0) {
 			curQ = satAddU64Capped(curQ, curQ, cap);
 			if (curR >= d - curR) {
@@ -205,11 +205,11 @@ class WatchdogShared {
 		self.slotIp = MemoryRange.allocate<u64>(WATCHDOG_EVENT_RING_CAPACITY);
 	}
 
-	@send public void acquireRing() {
+	@inline @realtime @send public void acquireRing() {
 		while (!self.ringGuard.trySet(0, 1, MemoryOrder.Acquire)) {}
 	}
 
-	@send public void releaseRing() {
+	@inline @realtime @send public void releaseRing() {
 		self.ringGuard.set(0, MemoryOrder.Release);
 	}
 
@@ -354,10 +354,10 @@ class WatchdogShared {
 /// Non-owning monitoring interface implemented by `UiWatchdog` for drivers and QA harnesses.
 public interface IUiWatchdog {
 	/// Total number of distinct stall events detected so far.
-	i64 stallCount { get; }
+	@realtime @range(min = 0) i64 stallCount { get; }
 
 	/// Longest observed stall duration in nanoseconds.
-	i64 maxStallNanos { get; }
+	@realtime @range(min = 0) i64 maxStallNanos { get; }
 
 	/// Records a live UI frame heartbeat using the current monotonic clock.
 	void beat(i64 frameIndex = 0, QaPhase phase = QaPhase.Present, u64 instructionAddress = 0);

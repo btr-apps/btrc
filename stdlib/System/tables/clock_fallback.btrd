@@ -1,0 +1,9 @@
+//! Thin fallback `ClockBackend` dispatch shim forwarding to `Library.System.ClockFallback`.
+
+@render("file",
+	body = "//! Generated fallback ClockBackend dispatch shim. Do not edit.\n\nimport Library.System.ClockFallback;\n\n{@fns}\n")
+render file;
+
+@render("fns",
+	body = "@inline @realtime i64 platformMonotonicNanos() {{\n\treturn clockMonotonicNanos();\n}}\n\n@inline @realtime i64 platformRealtimeNanos() {{\n\treturn clockRealtimeNanos();\n}}\n\n@inline @realtime void platformSleepNanos(i64 nanos) {{\n\tclockSleepNanos(nanos);\n}}\n\n@inline @realtime @noThrow @send void platformWaitMillisSend(i64 millis) {{\n\tclockWaitMillisSend(millis);\n}}")
+render fns;

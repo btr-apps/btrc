@@ -40,6 +40,8 @@ public class MetalGpuBackend implements IGpuBackend {
 	Map<i64, MetalTextureEntry> textures;
 	Map<i64, MetalComputePipelineEntry> computePipelines;
 	Vector<MtlObject> libraries;
+	MemoryRange<i64> boundBufSlots;
+	MemoryRange<i64> boundTexSlots;
 	i64 drawsCount = 0;
 	i64 dispatchesCount = 0;
 	i64 copiesCount = 0;
@@ -60,6 +62,10 @@ public class MetalGpuBackend implements IGpuBackend {
 		self.textures = Map<i64, MetalTextureEntry>();
 		self.computePipelines = Map<i64, MetalComputePipelineEntry>();
 		self.libraries = Vector<MtlObject>();
+		self.boundBufSlots = MemoryRange.allocate<i64>(MTL_MAX_BUFFER_SLOTS);
+		self.boundTexSlots = MemoryRange.allocate<i64>(MTL_MAX_TEXTURE_SLOTS);
+		self.boundBufSlots.fill(0);
+		self.boundTexSlots.fill(0);
 	}
 
 	/// Creates a live `MetalGpuBackend` attached to the system default Apple Metal GPU device.
@@ -111,10 +117,16 @@ public class MetalGpuBackend implements IGpuBackend {
 	@inline @realtime public bool hasUnifiedMemory { get => self.unifiedFlag; }
 
 	/// Maximum single buffer length in bytes reported by `MTLDevice.maxBufferLength`.
-	@inline @realtime public i64 maxBufferLength { get => self.maxBufLen; }
+	@inline @realtime @range(min = 0) public i64 maxBufferLength { get {
+		i64 v = self.maxBufLen;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Total `MTLCommandBuffer` submissions committed by this backend.
-	@inline @realtime public i64 executedCommandBuffers { get => self.cmdBuffersCount; }
+	@inline @realtime @range(min = 0) public i64 executedCommandBuffers { get {
+		i64 v = self.cmdBuffersCount;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Builds a `GpuAdapterInfo` snapshot describing this live Metal GPU adapter.
 	public GpuAdapterInfo adapterInfo(GpuLimits? customLimits = null) {
@@ -425,10 +437,10 @@ public class MetalGpuBackend implements IGpuBackend {
 			u64 mtlUsage = MTL_TEXTURE_USAGE_SHADER_READ;
 			if (!isDepth(format)) {
 				if ((usage & TEXTURE_USAGE_STORAGE) != 0) {
-					mtlUsage = mtlUsage | MTL_TEXTURE_USAGE_SHADER_WRITE;
+					mtlUsage |= MTL_TEXTURE_USAGE_SHADER_WRITE;
 				}
 				if ((usage & TEXTURE_USAGE_RENDER_TARGET) != 0) {
-					mtlUsage = mtlUsage | MTL_TEXTURE_USAGE_RENDER_TARGET;
+					mtlUsage |= MTL_TEXTURE_USAGE_RENDER_TARGET;
 				}
 			} else {
 				mtlUsage = MTL_TEXTURE_USAGE_RENDER_TARGET | MTL_TEXTURE_USAGE_SHADER_READ;
@@ -731,42 +743,51 @@ public class MetalGpuBackend implements IGpuBackend {
 		}
 	}
 
-	private void execComputeDispatch(MetalComputePipelineEntry pipe, Map<i32, i64> boundBuffers, Map<i32, i64> boundTextures, i32 groupsX, i32 groupsY, i32 groupsZ, MetalCommandBatch batch) {
+	private void clearBoundSlots() {
+		self.boundBufSlots.fill(0);
+		self.boundTexSlots.fill(0);
+	}
+
+	private void execComputeDispatch(MetalComputePipelineEntry pipe, bool overflowBufSlot, bool overflowTexSlot, i32 groupsX, i32 groupsY, i32 groupsZ, MetalCommandBatch batch) {
 		u64 maxTg = MTLComputePipelineState_maxTotalThreadsPerThreadgroup(pipe.pso);
 		if (MetalInvocationBridge.threadgroupExceedsLimit(pipe.workgroupX, pipe.workgroupY, pipe.workgroupZ, maxTg)) {
 			throw InvalidArgumentError("compute pipeline workgroup size exceeds pipeline maxTotalThreadsPerThreadgroup");
 		}
-		Vector<i32> bufSlots = boundBuffers.keys();
-		for slot in bufSlots {
-			if (slot < 0 || slot >= i32(MTL_MAX_BUFFER_SLOTS)) {
-				throw InvalidArgumentError("compute dispatch buffer bind slot exceeds Metal 31-slot argument limit");
-			}
+		if (overflowBufSlot) {
+			throw InvalidArgumentError("compute dispatch buffer bind slot exceeds Metal 31-slot argument limit");
 		}
-		Vector<i32> texSlots = boundTextures.keys();
-		for slot in texSlots {
-			if (slot < 0 || slot >= i32(MTL_MAX_TEXTURE_SLOTS)) {
-				throw InvalidArgumentError("compute dispatch texture bind slot exceeds Metal 31-slot argument limit");
-			}
+		if (overflowTexSlot) {
+			throw InvalidArgumentError("compute dispatch texture bind slot exceeds Metal 31-slot argument limit");
 		}
 		MetalInvocationBridge bridge = self.requireBridge("dispatch");
 		MtlObject enc = batch.computeEncoder();
 		MTLComputeCommandEncoder_setComputePipelineState(enc, pipe.pso);
-		for slot in bufSlots {
-			i64? bidOpt = boundBuffers[slot];
-			if (bidOpt != null) {
-				MetalBufferEntry? buf = self.buffers[bidOpt];
+		for (i64 slot = 0; slot < MTL_MAX_BUFFER_SLOTS; slot += 1) {
+			u32 bit = u32(1) << u32(slot);
+			i64 bid = self.boundBufSlots[slot];
+			if (bid != 0) {
+				MetalBufferEntry? buf = self.buffers[bid];
 				if (buf != null) {
 					MTLComputeCommandEncoder_setBuffer_offset_atIndex(enc, buf.buffer, 0, u64(slot));
+					batch.everBoundBufMask |= bit;
 				}
+			} else if ((batch.everBoundBufMask & bit) != 0) {
+				MTLComputeCommandEncoder_setBuffer_offset_atIndex(enc, null, 0, u64(slot));
+				batch.everBoundBufMask &= ~bit;
 			}
 		}
-		for slot in texSlots {
-			i64? tidOpt = boundTextures[slot];
-			if (tidOpt != null) {
-				MetalTextureEntry? tex = self.textures[tidOpt];
+		for (i64 slot = 0; slot < MTL_MAX_TEXTURE_SLOTS; slot += 1) {
+			u32 bit = u32(1) << u32(slot);
+			i64 tid = self.boundTexSlots[slot];
+			if (tid != 0) {
+				MetalTextureEntry? tex = self.textures[tid];
 				if (tex != null) {
 					MTLComputeCommandEncoder_setTexture_atIndex(enc, tex.texture, u64(slot));
+					batch.everBoundTexMask |= bit;
 				}
+			} else if ((batch.everBoundTexMask & bit) != 0) {
+				MTLComputeCommandEncoder_setTexture_atIndex(enc, null, u64(slot));
+				batch.everBoundTexMask &= ~bit;
 			}
 		}
 		bridge.invokeDispatchThreadgroups(enc, u64(groupsX), u64(groupsY), u64(groupsZ), u64(pipe.workgroupX), u64(pipe.workgroupY), u64(pipe.workgroupZ));
@@ -779,8 +800,9 @@ public class MetalGpuBackend implements IGpuBackend {
 		self.poolHelper.withPool(() => {
 			MetalCommandBatch batch = MetalCommandBatch(queue);
 			i64? activeComputePipeline = null;
-			Map<i32, i64> boundBuffers = Map<i32, i64>();
-			Map<i32, i64> boundTextures = Map<i32, i64>();
+			bool overflowBufSlot = false;
+			bool overflowTexSlot = false;
+			self.clearBoundSlots();
 			try {
 				for cmd in cmdBuf {
 					switch (cmd) {
@@ -789,22 +811,28 @@ public class MetalGpuBackend implements IGpuBackend {
 							if (td == null) {
 								throw StateError("BeginRenderPass references unknown or closed target texture");
 							}
-							boundBuffers.clear();
-							boundTextures.clear();
+							self.clearBoundSlots();
+							overflowBufSlot = false;
+							overflowTexSlot = false;
 							if (loadOp == GpuLoadOp.Clear) {
 								self.applyClearTexture(td, cr, cg, cb, ca, batch);
 							}
 						case GpuCommand.EndRenderPass:
-							boundBuffers.clear();
-							boundTextures.clear();
+							self.clearBoundSlots();
+							overflowBufSlot = false;
+							overflowTexSlot = false;
 						case GpuCommand.BeginComputePass:
+							batch.endActiveEncoder();
 							activeComputePipeline = null;
-							boundBuffers.clear();
-							boundTextures.clear();
+							self.clearBoundSlots();
+							overflowBufSlot = false;
+							overflowTexSlot = false;
 						case GpuCommand.EndComputePass:
+							batch.endActiveEncoder();
 							activeComputePipeline = null;
-							boundBuffers.clear();
-							boundTextures.clear();
+							self.clearBoundSlots();
+							overflowBufSlot = false;
+							overflowTexSlot = false;
 						case GpuCommand.SetRenderPipeline(_):
 							throw StateError("MetalGpuBackend render pipelines / draw commands are not yet implemented");
 						case GpuCommand.SetComputePipeline(pid):
@@ -817,9 +845,17 @@ public class MetalGpuBackend implements IGpuBackend {
 								throw IndexError(i64(gi), i64(maxBindGroups));
 							}
 							if (self.buffers.has(rid)) {
-								boundBuffers[gi] = rid;
+								if (gi >= i32(MTL_MAX_BUFFER_SLOTS)) {
+									overflowBufSlot = true;
+								} else {
+									self.boundBufSlots[i64(gi)] = rid;
+								}
 							} else if (self.textures.has(rid)) {
-								boundTextures[gi] = rid;
+								if (gi >= i32(MTL_MAX_TEXTURE_SLOTS)) {
+									overflowTexSlot = true;
+								} else {
+									self.boundTexSlots[i64(gi)] = rid;
+								}
 							} else {
 								throw StateError("SetBindGroup references unknown or closed resource");
 							}
@@ -858,7 +894,7 @@ public class MetalGpuBackend implements IGpuBackend {
 							if (pipe == null) {
 								throw StateError("unknown or closed compute pipeline");
 							}
-							self.execComputeDispatch(pipe, boundBuffers, boundTextures, gx, gy, gz, batch);
+							self.execComputeDispatch(pipe, overflowBufSlot, overflowTexSlot, gx, gy, gz, batch);
 						case GpuCommand.CopyBufferToBuffer(sb, so, db, doff, cnt):
 							self.execCopyBufToBuf(sb, so, db, doff, cnt, batch);
 						case GpuCommand.CopyBufferToTexture(sb, so, srp, dt, mip, dx, dy, w, h):
@@ -889,6 +925,7 @@ public class MetalGpuBackend implements IGpuBackend {
 				}
 				batch.flush("MTLCommandBuffer.submit");
 			} finally {
+				self.clearBoundSlots();
 				batch.abort();
 				self.cmdBuffersCount += batch.committedCount;
 				self.dispatchesCount += batch.committedDispatches;

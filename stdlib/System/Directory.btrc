@@ -177,6 +177,10 @@ public class Directory {
 		if (t2 != null && !t2.isEmpty) {
 			return Path.normalize(t2);
 		}
+		string? t3 = Env.get("TMP");
+		if (t3 != null && !t3.isEmpty) {
+			return Path.normalize(t3);
+		}
 		return "/tmp";
 	}
 

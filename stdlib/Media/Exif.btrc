@@ -1,7 +1,7 @@
 //! Exif: pure-btrc TIFF/EXIF IFD parser supporting little-endian (`II`), big-endian (`MM`), Sub-IFDs, and cycle guards.
 
 import Library.Core.Bytes.CodecOps;
-import Library.Media.{ExifTables, ImageHeaders};
+import Library.Media.{ExifTables, ImageHeaders, JpegBits};
 
 /// Maximum number of IFD tables traversed in one EXIF block (prevents cyclic DoS).
 const i64 EXIF_MAX_IFDS = 16;
@@ -97,7 +97,17 @@ public class ExifDocument {
 		switch (e.value) {
 			case ExifValue.Ascii(text):
 				return text;
-			default:
+			case ExifValue.Unsigned(_):
+				return null;
+			case ExifValue.Signed(_):
+				return null;
+			case ExifValue.Rational(_, _):
+				return null;
+			case ExifValue.SRational(_, _):
+				return null;
+			case ExifValue.Float(_):
+				return null;
+			case ExifValue.Bytes(_):
 				return null;
 		}
 	}
@@ -113,7 +123,15 @@ public class ExifDocument {
 				return i64(v);
 			case ExifValue.Signed(v):
 				return v;
-			default:
+			case ExifValue.Ascii(_):
+				return null;
+			case ExifValue.Rational(_, _):
+				return null;
+			case ExifValue.SRational(_, _):
+				return null;
+			case ExifValue.Float(_):
+				return null;
+			case ExifValue.Bytes(_):
 				return null;
 		}
 	}
@@ -141,18 +159,21 @@ public class ExifDocument {
 				return f64(v);
 			case ExifValue.Signed(v):
 				return f64(v);
-			default:
+			case ExifValue.Ascii(_):
+				return null;
+			case ExifValue.Bytes(_):
 				return null;
 		}
 	}
 
 	/// EXIF Orientation (`1..8`), defaulting to `1`.
-	@noThrow public i64 orientation { get {
+	@noThrow @range(min = 1) public i64 orientation { get {
 		i64? v = self.getInt(ExifTag.Orientation);
-		if (v == null || v < 1 || v > 8) {
+		if (v == null) {
 			return 1;
 		}
-		return v;
+		i64 ori = v;
+		return ori >= 1 && ori <= 8 ? ori : 1;
 	} }
 }
 
@@ -353,15 +374,15 @@ public class ExifReader {
 	/// Extracts the `APP1` (`Exif\0\0`) segment from a JPEG byte stream and delegates to `ExifReader.parse(...)`.
 	/// Returns `null` when the JPEG contains no `APP1` EXIF segment; throws `FormatError` on malformed JPEG framing.
 	public static ExifDocument? parseJpeg(MemoryRange<u8> jpegBytes) {
-		if (jpegBytes.length < 4 || jpegBytes[0] != 0xFF || jpegBytes[1] != 0xD8) {
+		if (jpegBytes.length < 4 || jpegBytes[0] != JPEG_MARKER_PREFIX || jpegBytes[1] != JPEG_SOI) {
 			throw FormatError("EXIF: missing JPEG SOI marker (0xFF 0xD8)");
 		}
 		i64 pos = 2;
 		while (pos < jpegBytes.length) {
-			if (jpegBytes[pos] != 0xFF) {
+			if (jpegBytes[pos] != JPEG_MARKER_PREFIX) {
 				throw FormatError("EXIF: expected 0xFF JPEG marker prefix");
 			}
-			while (pos < jpegBytes.length && jpegBytes[pos] == 0xFF) {
+			while (pos < jpegBytes.length && jpegBytes[pos] == JPEG_MARKER_PREFIX) {
 				pos += 1;
 			}
 			if (pos >= jpegBytes.length) {
@@ -369,13 +390,13 @@ public class ExifReader {
 			}
 			u8 marker = jpegBytes[pos];
 			pos += 1;
-			if (marker == 0x00 || marker == 0xD8) {
+			if (marker == JPEG_STUFF_ZERO || marker == JPEG_SOI) {
 				throw FormatError("EXIF: invalid JPEG marker in header stream");
 			}
-			if (marker == 0xD9 || marker == 0xDA) {
+			if (marker == JPEG_EOI || marker == JPEG_SOS) {
 				return null;
 			}
-			if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) {
+			if (marker == JPEG_TEM || (marker >= JPEG_RST0 && marker <= JPEG_RST7)) {
 				continue;
 			}
 			if (pos + 2 > jpegBytes.length) {
@@ -387,7 +408,7 @@ public class ExifReader {
 			}
 			i64 payloadStart = pos + 2;
 			i64 payloadLen = segLen - 2;
-			if (marker == 0xE1 && payloadLen >= 6 && jpegBytes[payloadStart] == 'E' && jpegBytes[payloadStart + 1] == 'x' && jpegBytes[payloadStart + 2] == 'i' && jpegBytes[payloadStart + 3] == 'f' && jpegBytes[payloadStart + 4] == 0 && jpegBytes[payloadStart + 5] == 0) {
+			if (marker == JPEG_APP1 && jpegHasExifPrefix(jpegBytes, payloadStart, payloadLen)) {
 				return ExifReader.parse(jpegBytes.slice(payloadStart, payloadLen));
 			}
 			pos += segLen;

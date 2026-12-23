@@ -576,6 +576,120 @@ void main() {{
 """)
         self.assertEqual(lines, ["true"])
 
+    @unittest.skipUnless(sys.platform == "darwin" and not _in_sandbox(), "live macOS Metal GPU required")
+    def test_consecutive_compute_passes_do_not_leak_metal_bindings(self):
+        """Regression: EndComputePass/BeginComputePass end the active MTLComputeCommandEncoder
+        so Pass 1's Metal buffer/texture bindings cannot leak into Pass 2 while staying in 1 MTLCommandBuffer."""
+        msl = json.dumps(
+            "#include <metal_stdlib>\n"
+            "using namespace metal;\n"
+            "kernel void passOne(\n"
+            "    device const uint *in0 [[buffer(0)]],\n"
+            "    device uint *out1 [[buffer(1)]],\n"
+            "    texture2d<float, access::read> tex0 [[texture(0)]],\n"
+            "    texture2d<float, access::write> tex1 [[texture(1)]],\n"
+            "    uint gid [[thread_position_in_grid]]) {\n"
+            "    out1[gid] = in0[gid] + 10u + tex0.get_width();\n"
+            "    if (gid < 4u) { tex1.write(float4(1.0f, 0.5f, 0.25f, 1.0f), uint2(gid, 0u)); }\n"
+            "}\n"
+            "kernel void passTwoProbe(\n"
+            "    device uint *out0 [[buffer(0)]],\n"
+            "    texture2d<float, access::read> tex0 [[texture(0)]],\n"
+            "    texture2d<float, access::read> optTex1 [[texture(1)]],\n"
+            "    uint gid [[thread_position_in_grid]]) {\n"
+            "    bool t0Ok = !is_null_texture(tex0) && tex0.get_width() == 8u;\n"
+            "    bool t1Cleared = is_null_texture(optTex1);\n"
+            "    out0[gid] = (t0Ok && t1Cleared) ? 777u : (optTex1.get_width() + 100u);\n"
+            "}\n"
+        )
+        lines = self._run_prog(f"""import Library.Core.Bytes.CodecOps;
+import Library.GPU.CommandEncoder;
+import Library.GPU.Device;
+import Library.GPU.Formats;
+import Library.GPU.MetalBackend;
+import Library.GPU.PipelineState;
+
+void main() {{
+	MetalGpuBackend metal = MetalGpuBackend.create();
+	GpuDevice dev = GpuDevice.create(metal, metal.adapterInfo());
+	try {{
+		metal.loadLibrary({msl});
+		GpuComputePipeline p1 = dev.createComputePipeline("passOne", 4, 1, 1, "p1");
+		try {{
+			GpuComputePipeline p2 = dev.createComputePipeline("passTwoProbe", 4, 1, 1, "p2");
+			try {{
+				GpuBuffer inBuf = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST, 4, "in0");
+				try {{
+					GpuBuffer out1 = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC, 4, "out1");
+					try {{
+						GpuBuffer probeOut = dev.createBuffer(16, BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_SRC, 4, "probe");
+						try {{
+							GpuTexture tex0 = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED | TEXTURE_USAGE_RENDER_TARGET, 1, 1, "tex0");
+							try {{
+								GpuTexture tex1 = dev.createTexture(8, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_STORAGE | TEXTURE_USAGE_SAMPLED, 1, 1, "tex1");
+								try {{
+									MemoryRange<u8> init = MemoryRange.allocate<u8>(16);
+									for (i64 i = 0; i < 4; i += 1) {{
+										CodecOps.writeU32LE(init, i * 4, u32(i + 1));
+									}}
+									inBuf.writeBytes(0, init);
+
+									i64 cmdBufsBefore = metal.executedCommandBuffers;
+									i64 dispatchesBefore = metal.executedDispatches;
+									GpuCommandEncoder enc = dev.createCommandEncoder("two-compute-passes");
+									// Pass 1 binds buffer(0)=inBuf, buffer(1)=out1, texture(0)=tex0, texture(1)=tex1
+									enc.beginComputePass();
+									enc.setComputePipeline(p1.id);
+									enc.setBindGroup(0, inBuf.id);
+									enc.setBindGroup(1, out1.id);
+									enc.setBindGroup(0, tex0.id);
+									enc.setBindGroup(1, tex1.id);
+									enc.dispatch(1, 1, 1);
+									enc.endComputePass();
+									// Pass 2 binds ONLY buffer(0)=probeOut and texture(0)=tex0; texture(1) must be null, NOT stale tex1!
+									enc.beginComputePass();
+									enc.setComputePipeline(p2.id);
+									enc.setBindGroup(0, probeOut.id);
+									enc.setBindGroup(0, tex0.id);
+									enc.dispatch(1, 1, 1);
+									enc.endComputePass();
+									dev.queue.submit(enc.finish());
+
+									MemoryRange<u8> r1 = out1.readBytes(0, 16);
+									MemoryRange<u8> r2 = probeOut.readBytes(0, 16);
+									bool pass1Ok = CodecOps.readU32LE(r1, 0) == 19 && CodecOps.readU32LE(r1, 12) == 22;
+									bool pass2Isolated = CodecOps.readU32LE(r2, 0) == 777 && CodecOps.readU32LE(r2, 12) == 777;
+									bool singleCmdBuf = metal.executedCommandBuffers == cmdBufsBefore + 1
+										&& metal.executedDispatches == dispatchesBefore + 2;
+									Console.print(pass1Ok && pass2Isolated && singleCmdBuf);
+								}} finally {{
+									tex1.close();
+								}}
+							}} finally {{
+								tex0.close();
+							}}
+						}} finally {{
+							probeOut.close();
+						}}
+					}} finally {{
+						out1.close();
+					}}
+				}} finally {{
+					inBuf.close();
+				}}
+			}} finally {{
+				p2.close();
+			}}
+		}} finally {{
+			p1.close();
+		}}
+	}} finally {{
+		dev.close();
+	}}
+}}
+""")
+        self.assertEqual(lines, ["true"])
+
 
 if __name__ == "__main__":
     unittest.main()

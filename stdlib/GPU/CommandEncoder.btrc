@@ -31,19 +31,31 @@ public class GpuCommandBuffer implements IIterable<GpuCommand> {
 	@inline @realtime @range(min = 0) public i64 length { get => self.ops.length; }
 
 	/// Whether this command buffer recorded zero commands.
-	@inline @realtime public bool isEmpty { get => self.ops.length == 0; }
+	@inline @realtime public bool isEmpty { get => self.ops.isEmpty; }
 
 	/// Number of draw commands recorded in this command buffer.
-	@inline @realtime public i64 drawCount { get => self.draws; }
+	@inline @realtime @range(min = 0) public i64 drawCount { get {
+		i64 v = self.draws;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Number of compute dispatch commands recorded in this command buffer.
-	@inline @realtime public i64 dispatchCount { get => self.dispatches; }
+	@inline @realtime @range(min = 0) public i64 dispatchCount { get {
+		i64 v = self.dispatches;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Number of copy commands recorded in this command buffer.
-	@inline @realtime public i64 copyCount { get => self.copies; }
+	@inline @realtime @range(min = 0) public i64 copyCount { get {
+		i64 v = self.copies;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Number of resource barrier commands recorded in this command buffer.
-	@inline @realtime public i64 barrierCount { get => self.barriers; }
+	@inline @realtime @range(min = 0) public i64 barrierCount { get {
+		i64 v = self.barriers;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Returns the recorded command at `index`.
 	@inline public GpuCommand get(i64 index) {

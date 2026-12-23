@@ -30,6 +30,7 @@ symbols = [
 	"NSProcessInfo.processInfo",
 	"NSProcessInfo.processName",
 	"NSProcessInfo.hostName",
+	"NSProcessInfo.lowPowerModeEnabled",
 ]
 
 [native.bindings.overrides.dispatch_queue_create]
@@ -46,7 +47,6 @@ sdk-header = [
 	"stdint.h",
 	"CoreFoundation/CFString.h",
 	"IOKit/pwr_mgt/IOPMLib.h",
-	"IOKit/ps/IOPowerSources.h",
 ]
 symbols = [
 	"CFStringCreateWithCString",
@@ -54,7 +54,38 @@ symbols = [
 	"IOPMAssertionCreateWithName",
 	"kIOPMAssertPreventUserIdleDisplaySleep",
 	"kIOPMAssertionLevelOn",
+]
+
+[[native.bindings]]
+module = "Interop.Apple.RawMacPower"
+os = ["macos"]
+conventions = "apple_power"
+conventions-file = "apple_power.btrd"
+sdk-header = [
+	"CoreFoundation/CFBase.h",
+	"CoreFoundation/CFString.h",
+	"CoreFoundation/CFNumber.h",
+	"IOKit/ps/IOPowerSources.h",
+	"Foundation/NSArray.h",
+	"Foundation/NSDictionary.h",
+	"Foundation/NSValue.h",
+]
+symbols = [
 	"IOPSCopyPowerSourcesInfo",
+	"IOPSCopyPowerSourcesList",
+	"IOPSGetPowerSourceDescription",
+	"CFGetTypeID",
+	"CFEqual",
+	"CFBooleanGetTypeID",
+	"CFBooleanGetValue",
+	"CFNumberGetTypeID",
+	"CFStringGetTypeID",
+	"CFStringCreateWithCString",
+	"kCFStringEncodingUTF8",
+	"NSArray.count",
+	"NSArray.objectAtIndex:",
+	"NSDictionary.objectForKey:",
+	"NSNumber.integerValue",
 ]
 
 [[platform.modules]]
@@ -63,4 +94,4 @@ modules = ["CoreFoundation.btrc", "Foundation.btrc"]
 
 [[platform.modules]]
 os = ["macos"]
-modules = ["MacPower.btrc"]
+modules = ["MacPowerSources.btrc", "MacPower.btrc"]

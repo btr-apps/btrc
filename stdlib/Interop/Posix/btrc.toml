@@ -106,6 +106,9 @@ arg3 = "nullable"
 [native.bindings.overrides.waitpid.parameters]
 arg1 = "out"
 
+[native.bindings.overrides.poll.parameters]
+arg0 = "nullable"
+
 [[native.bindings.records]]
 name = "StatBuf"
 c-type = "struct stat"

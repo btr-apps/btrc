@@ -1,0 +1,10 @@
+//! Windows platform backend forwarding shim importing `Library.Testing.TestingPlatformWindows`.
+
+@render("file", body = "{@header}\n\n{@forward}\n")
+render file;
+
+@render("header", body = "//! Generated Windows platform backend shim. Do not edit.\n\nimport Library.Testing.TestingPlatformWindows;")
+render header;
+
+@render("forward", body = "class TestingPlatformBackend extends TestingPlatformWindows {{}}")
+render forward;

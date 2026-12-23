@@ -1,0 +1,9 @@
+//! Thin POSIX `ClockBackend` dispatch shim forwarding to `Library.System.ClockPosix`.
+
+@render("file",
+	body = "//! Generated POSIX ClockBackend dispatch shim. Do not edit.\n\nimport Library.System.ClockPosix;\n\n{@fns}\n")
+render file;
+
+@render("fns",
+	body = "@inline i64 platformMonotonicNanos() {{\n\treturn clockMonotonicNanos();\n}}\n\n@inline i64 platformRealtimeNanos() {{\n\treturn clockRealtimeNanos();\n}}\n\n@inline void platformSleepNanos(i64 nanos) {{\n\tclockSleepNanos(nanos);\n}}\n\n@inline @noThrow @send void platformWaitMillisSend(i64 millis) {{\n\tclockWaitMillisSend(millis);\n}}")
+render fns;

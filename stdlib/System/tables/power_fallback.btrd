@@ -1,0 +1,9 @@
+//! Thin fallback `PowerBackend` dispatch shim forwarding to `Library.System.PowerFallback`.
+
+@render("file",
+	body = "//! Generated fallback PowerBackend dispatch shim. Do not edit.\n\nimport Library.System.PowerFallback;\nimport Library.System.PowerTypes;\n\n{@fn}\n")
+render file;
+
+@render("fn",
+	body = "@inline @realtime (BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {{\n\treturn queryPlatformPowerState();\n}}")
+render fn;

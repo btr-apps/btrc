@@ -156,16 +156,18 @@ void main() {
 	var (slot0, steps0) = loop.beginFrame(0, 1000000000);
 	bool loopOk = false;
 	if (slot0 != null && steps0 == 0 && loop.isRunning && loop.displayRefreshHz == 144) {
-		FrameTiming t0 = loop.endFrame(slot0, 1, 1004000000);
+		loop.endFrame(slot0, 1, 1004000000);
+		bool over0 = loop.frameStream.lastFrameOverBudget;
 		var (slot1, steps1) = loop.beginFrame(1, 1016666667);
 		if (slot1 != null) {
-			FrameTiming t1 = loop.endFrame(slot1, 2, 1020000000);
+			loop.endFrame(slot1, 2, 1020000000);
+			FrameTiming? t1 = loop.frameStream.latestTiming();
 			i64 backSteps = loop.tickAtNanos(1000000000);
 			i64 prevPresented = loop.frameStream.presentedCount;
 			loop.reconfigureDisplayRefreshRateHz(240);
 			FrameStream rebound = loop.frameStream;
 			loop.frameStream = rebound;
-			loopOk = !t0.overBudget && !t1.overBudget && steps1 == 2 && backSteps == 0
+			loopOk = !over0 && t1 != null && !t1.overBudget && steps1 == 2 && backSteps == 0
 				&& loop.clock.rejectedDeltas == 1 && prevPresented == 2
 				&& loop.displayRefreshHz == 240 && loop.targetFrameBudgetNs == 4166666;
 		}
@@ -832,6 +834,19 @@ void main() {
                     self.assertTrue(any("E0136" in d for d in res.diagnostics), f"{label}: {res.diagnostics}")
                 finally:
                     td.cleanup()
+
+    def test_game_cross_target_windows_web_and_apple_check_only(self):
+        """Verifies Library.Game compiles with 0 diagnostics on macos, ios, ipados, windows, and web."""
+        import shutil
+        with tempfile.TemporaryDirectory(prefix="btrc-game-xtarget-") as raw:
+            td = Path(raw)
+            game_copy = td / "GameCopy"
+            shutil.copytree(ROOT / "stdlib" / "Game", game_copy)
+            for tgt in ("macos", "ios", "ipados", "windows", "web"):
+                with self.subTest(target=tgt):
+                    res = build(game_copy, td / f"store_{tgt}", target=tgt, jobs=2, check_only=True)
+                    self.assertEqual(res.diagnostics, [], f"Library.Game check_only failed on target={tgt}: {res.diagnostics}")
+            self.assertFalse((ROOT / "stdlib" / "Game" / "build").exists())
 
 
 if __name__ == "__main__":

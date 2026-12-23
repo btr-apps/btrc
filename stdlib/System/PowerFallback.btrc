@@ -1,0 +1,8 @@
+//! Portable non-POSIX fallback power state provider for `Library.System.Power` (Windows/Web).
+
+import Library.System.PowerTypes;
+
+/// Portable fallback reporting `isSupported = false`.
+@inline @realtime (BatteryStatus, u8?, bool, bool, bool) queryPlatformPowerState() {
+	return (BatteryStatus.Unknown, null, false, false, false);
+}

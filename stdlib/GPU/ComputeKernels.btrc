@@ -39,7 +39,7 @@ import Library.GPU.KernelMath;
 	u32 rowBase = y * width;
 	u32 count = 0;
 	for (u32 sx = lo; sx <= hi; sx += 1) {
-		sum = sum + src[rowBase + sx];
+		sum += src[rowBase + sx];
 		count += 1;
 	}
 	dst[rowBase + x] = sum / f32(count);

@@ -3,24 +3,20 @@
 import Library.Core.Bytes.{Bytes, CodecOps};
 import Library.Media.{ColorTables, Image, ImageHeaders, JpegBits, JpegDct, JpegProgressive, JpegTables, PixelTables};
 
-const u8 JPEG_SOI = 0xD8;
-const u8 JPEG_EOI = 0xD9;
-const u8 JPEG_SOF0 = 0xC0;
-const u8 JPEG_SOF2 = 0xC2;
-const u8 JPEG_DHT = 0xC4;
-const u8 JPEG_DQT = 0xDB;
-const u8 JPEG_DRI = 0xDD;
-const u8 JPEG_SOS = 0xDA;
-const u8 JPEG_APP0 = 0xE0;
-const u8 JPEG_APP1 = 0xE1;
-const u8 JPEG_APP2 = 0xE2;
-const u8 JPEG_APP15 = 0xEF;
-const u8 JPEG_COM = 0xFE;
-const u8 JPEG_RST0 = 0xD0;
-const u8 JPEG_RST7 = 0xD7;
-const u8 JPEG_TEM = 0x01;
 const u8 JPEG_AC_EOB = 0x00;
 const u8 JPEG_AC_ZRL = 0xF0;
+const u8 JPEG_SAMP_1X1 = 0x11;
+const u8 JPEG_SAMP_2X2 = 0x22;
+const u8 JPEG_HUFF_SELECTOR_LUMA = 0x00;
+const u8 JPEG_HUFF_SELECTOR_CHROMA = 0x11;
+const u8 JPEG_SOF1 = 0xC1;
+const u8 JPEG_SOF3 = 0xC3;
+const u8 JPEG_SOF5 = 0xC5;
+const u8 JPEG_SOF7 = 0xC7;
+const u8 JPEG_SOF9 = 0xC9;
+const u8 JPEG_SOF11 = 0xCB;
+const u8 JPEG_SOF13 = 0xCD;
+const u8 JPEG_SOF15 = 0xCF;
 
 const i64 JPEG_MIN_QUALITY = 1;
 const i64 JPEG_MAX_QUALITY = 100;
@@ -43,7 +39,6 @@ const i64 JPEG_ZRL_RUN = 16;
 const u8 JPEG_SPECTRAL_END = 63;
 const u8 JPEG_RST_MASK = 7;
 const i64 JPEG_MAX_SEGMENT_PAYLOAD = 65533;
-const i64 JPEG_EXIF_HEADER_LEN = 6;
 const i64 JPEG_ICC_ID_LEN = 12;
 const i64 JPEG_ICC_HEADER_LEN = 14;
 const i64 JPEG_ICC_MAX_CHUNK_BYTES = 65519;
@@ -71,7 +66,7 @@ public class JpegMetadata {
 /// Pure-btrc ISO/IEC 10918-1 Baseline (`SOF0`) and Progressive (`SOF2`) JPEG encoder and decoder.
 public class JpegCodec {
 	private static bool hasExifPrefix(MemoryRange<u8> bytes, i64 offset, i64 length) {
-		return length >= JPEG_EXIF_HEADER_LEN && bytes[offset] == 'E' && bytes[offset + 1] == 'x' && bytes[offset + 2] == 'i' && bytes[offset + 3] == 'f' && bytes[offset + 4] == 0 && bytes[offset + 5] == 0;
+		return jpegHasExifPrefix(bytes, offset, length);
 	}
 
 	private static bool hasIccPrefix(MemoryRange<u8> bytes, i64 offset, i64 length) {
@@ -84,7 +79,7 @@ public class JpegCodec {
 	}
 
 	private static void writeApp0Jfif(ByteBuffer out) {
-		JpegJfifApp0Header app0 = JpegJfifApp0Header(0xFFE0, 16, 0x4A464946, 0, 1, 1, 0, 1, 1, 0, 0);
+		JpegJfifApp0Header app0 = JpegJfifApp0Header(JPEG_JFIF_MARKER, 16, JPEG_JFIF_MAGIC, 0, 1, 1, 0, 1, 1, 0, 0);
 		out.writeBytes(app0.encode());
 	}
 
@@ -232,7 +227,7 @@ public class JpegCodec {
 		JpegHuffEncTable acC = JpegHuffEncTable(acCBits, acCVals);
 		JpegDctKernel dct = JpegDctKernel();
 
-		i64 metaCap = (exifPayload != null ? exifPayload.length : 0) + (iccProfile != null ? iccProfile.length : 0);
+		i64 metaCap = (exifPayload.length || 0) + (iccProfile.length || 0);
 		i64 initialCap = Math.min(JPEG_INITIAL_HEADER_BYTES + metaCap + (w * h) / 2, JPEG_MAX_INITIAL_OUT_BYTES);
 		ByteBuffer out = ByteBuffer(initialCap);
 		JpegCodec.writeMarker(out, JPEG_SOI);
@@ -254,12 +249,12 @@ public class JpegCodec {
 		JpegSof0Header sof = JpegSof0Header(u16(JpegSof0Header.byteSize() + numComps * JpegSofComponent.byteSize()), u8(JPEG_SOF_BASELINE_PRECISION), u16(h), u16(w), u8(numComps));
 		out.writeBytes(sof.encode());
 		if (isGray) {
-			out.writeBytes(JpegSofComponent(1, 0x11, 0).encode());
+			out.writeBytes(JpegSofComponent(1, JPEG_SAMP_1X1, 0).encode());
 		} else {
-			u8 ySamp = subsample420 ? u8(0x22) : u8(0x11);
+			u8 ySamp = subsample420 ? JPEG_SAMP_2X2 : JPEG_SAMP_1X1;
 			out.writeBytes(JpegSofComponent(1, ySamp, 0).encode());
-			out.writeBytes(JpegSofComponent(2, 0x11, 1).encode());
-			out.writeBytes(JpegSofComponent(3, 0x11, 1).encode());
+			out.writeBytes(JpegSofComponent(2, JPEG_SAMP_1X1, 1).encode());
+			out.writeBytes(JpegSofComponent(3, JPEG_SAMP_1X1, 1).encode());
 		}
 
 		// DHT Huffman tables
@@ -275,12 +270,12 @@ public class JpegCodec {
 		out.writeU16BE(u16(6 + 2 * numComps));
 		out.writeU8(u8(numComps));
 		out.writeU8(1);
-		out.writeU8(0x00);
+		out.writeU8(JPEG_HUFF_SELECTOR_LUMA);
 		if (!isGray) {
 			out.writeU8(2);
-			out.writeU8(0x11);
+			out.writeU8(JPEG_HUFF_SELECTOR_CHROMA);
 			out.writeU8(3);
-			out.writeU8(0x11);
+			out.writeU8(JPEG_HUFF_SELECTOR_CHROMA);
 		}
 		out.writeU8(0); // Ss
 		out.writeU8(JPEG_SPECTRAL_END); // Se
@@ -583,7 +578,7 @@ public class JpegCodec {
 				pos += 1;
 			}
 
-			if (marker == 0x00) {
+			if (marker == JPEG_STUFF_ZERO) {
 				throw FormatError("JPEG: unexpected 0x00 byte after 0xFF marker prefix");
 			}
 			if (marker == JPEG_SOI) {
@@ -675,7 +670,7 @@ public class JpegCodec {
 				if (isProgressive) {
 					progState = JpegProgressiveState(width, height, maxH, maxV, comps, maxBytes);
 				}
-			} else if (marker == 0xC1 || marker == 0xC3 || (marker >= 0xC5 && marker <= 0xC7) || (marker >= 0xC9 && marker <= 0xCB) || (marker >= 0xCD && marker <= 0xCF)) {
+			} else if (marker == JPEG_SOF1 || marker == JPEG_SOF3 || (marker >= JPEG_SOF5 && marker <= JPEG_SOF7) || (marker >= JPEG_SOF9 && marker <= JPEG_SOF11) || (marker >= JPEG_SOF13 && marker <= JPEG_SOF15)) {
 				throw FormatError("JPEG: unsupported SOF marker (only baseline SOF0 and progressive SOF2 are supported)");
 			} else if (marker == JPEG_SOS) {
 				if (!hasSof) {

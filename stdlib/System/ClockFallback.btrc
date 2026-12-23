@@ -1,0 +1,17 @@
+//! Portable non-POSIX fallback clock provider for `Library.System.Clock` (Windows/Web).
+
+/// Monotonic clock fallback reading in nanoseconds.
+@inline @realtime i64 clockMonotonicNanos() {
+	return 0;
+}
+
+/// Real-time wall clock fallback reading in nanoseconds.
+@inline @realtime i64 clockRealtimeNanos() {
+	return 0;
+}
+
+/// Portable non-POSIX sleep no-op.
+@inline @realtime void clockSleepNanos(i64 nanos) {}
+
+/// Portable non-POSIX `@noThrow @send` wait no-op.
+@inline @realtime @noThrow @send void clockWaitMillisSend(i64 millis) {}

@@ -62,17 +62,50 @@ public class GpuLimits {
 		self.wgSizeZ = maxComputeWorkgroupSizeZ;
 	}
 
-	@inline @realtime public i64 maxBufferBytes { get => self.maxBufBytes; }
-	@inline @realtime public i32 maxTextureDimension2D { get => self.maxTexDim2D; }
-	@inline @realtime public i32 maxTextureArrayLayers { get => self.maxTexLayers; }
-	@inline @realtime public i64 minUniformBufferOffsetAlignment { get => self.minUniformAlign; }
-	@inline @realtime public i64 minStorageBufferOffsetAlignment { get => self.minStorageAlign; }
-	@inline @realtime public i64 textureRowPitchAlignment { get => self.texRowPitchAlign; }
-	@inline @realtime public i32 maxBindGroups { get => self.bindGroupsMax; }
-	@inline @realtime public i32 maxVertexBuffers { get => self.vertexBuffersMax; }
-	@inline @realtime public i32 maxComputeWorkgroupSizeX { get => self.wgSizeX; }
-	@inline @realtime public i32 maxComputeWorkgroupSizeY { get => self.wgSizeY; }
-	@inline @realtime public i32 maxComputeWorkgroupSizeZ { get => self.wgSizeZ; }
+	@inline @realtime @range(min = 1) public i64 maxBufferBytes { get {
+		i64 v = self.maxBufBytes;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i32 maxTextureDimension2D { get {
+		i32 v = self.maxTexDim2D;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i32 maxTextureArrayLayers { get {
+		i32 v = self.maxTexLayers;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i64 minUniformBufferOffsetAlignment { get {
+		i64 v = self.minUniformAlign;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i64 minStorageBufferOffsetAlignment { get {
+		i64 v = self.minStorageAlign;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i64 textureRowPitchAlignment { get {
+		i64 v = self.texRowPitchAlign;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i32 maxBindGroups { get {
+		i32 v = self.bindGroupsMax;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i32 maxVertexBuffers { get {
+		i32 v = self.vertexBuffersMax;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i32 maxComputeWorkgroupSizeX { get {
+		i32 v = self.wgSizeX;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i32 maxComputeWorkgroupSizeY { get {
+		i32 v = self.wgSizeY;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i32 maxComputeWorkgroupSizeZ { get {
+		i32 v = self.wgSizeZ;
+		return v >= 1 ? v : 1;
+	} }
 }
 
 /// Selected immutable GPU backend descriptor and shader-target pairing derived from declarative tables.
@@ -213,9 +246,18 @@ public class GpuBuffer {
 	}
 
 	@inline @realtime public i64 id { get => self.resId; }
-	@inline @realtime public i64 byteLength { get => self.byteLen; }
-	@inline @realtime public i64 alignedByteLength { get => self.alignedLen; }
-	@inline @realtime public i64 alignment { get => self.alignBytes; }
+	@inline @realtime @range(min = 0) public i64 byteLength { get {
+		i64 v = self.byteLen;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 0) public i64 alignedByteLength { get {
+		i64 v = self.alignedLen;
+		return v >= 0 ? v : 0;
+	} }
+	@inline @realtime @range(min = 1) public i64 alignment { get {
+		i64 v = self.alignBytes;
+		return v >= 1 ? v : 1;
+	} }
 	@inline @realtime public u32 usage { get => self.usageFlags; }
 	@inline @realtime public string label { get => self.nameLabel; }
 
@@ -316,13 +358,28 @@ public class GpuTexture {
 	}
 
 	@inline @realtime public i64 id { get => self.resId; }
-	@inline @realtime public i32 width { get => self.texW; }
-	@inline @realtime public i32 height { get => self.texH; }
-	@inline @realtime public i32 arrayLayers { get => self.layers; }
-	@inline @realtime public i32 mipLevels { get => self.mips; }
+	@inline @realtime @range(min = 1) public i32 width { get {
+		i32 v = self.texW;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i32 height { get {
+		i32 v = self.texH;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i32 arrayLayers { get {
+		i32 v = self.layers;
+		return v >= 1 ? v : 1;
+	} }
+	@inline @realtime @range(min = 1) public i32 mipLevels { get {
+		i32 v = self.mips;
+		return v >= 1 ? v : 1;
+	} }
 	@inline @realtime public GpuFormat format { get => self.texFmt; }
 	@inline @realtime public u32 usage { get => self.usageFlags; }
-	@inline @realtime public i64 totalBytes { get => self.totalByteLen; }
+	@inline @realtime @range(min = 0) public i64 totalBytes { get {
+		i64 v = self.totalByteLen;
+		return v >= 0 ? v : 0;
+	} }
 	@inline @realtime public string label { get => self.nameLabel; }
 
 	/// Maximum full mip chain level count `floor(log2(max(width, height))) + 1` (`0` if non-positive).
@@ -333,7 +390,7 @@ public class GpuTexture {
 		i32 dim = width > height ? width : height;
 		i32 levels = 1;
 		while (dim > 1) {
-			dim = dim >> 1;
+			dim >>= 1;
 			levels += 1;
 		}
 		return levels;
@@ -574,7 +631,10 @@ public class GpuQueue {
 	@inline @realtime public GpuFence fence { get => self.queueFence; }
 
 	/// Total command buffers submitted to this queue.
-	@inline @realtime public i64 submittedBatches { get => self.batches; }
+	@inline @realtime @range(min = 0) public i64 submittedBatches { get {
+		i64 v = self.batches;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Current completed timeline fence value.
 	@inline @realtime public i64 completedFence { get => self.queueFence.completedValue; }

@@ -104,7 +104,7 @@ class JpegHuffEncTable {
 				code += 1;
 				symIdx += 1;
 			}
-			code = code << 1;
+			code <<= 1;
 		}
 	}
 }
@@ -164,7 +164,7 @@ class JpegHuffDecTable {
 			if (code > (1 << bitLen)) {
 				throw FormatError("JPEG: invalid DHT canonical code overflow");
 			}
-			code = code << 1;
+			code <<= 1;
 		}
 		if (symIdx != vals.length) {
 			throw FormatError("JPEG: DHT symbol count mismatch");
@@ -269,7 +269,7 @@ class JpegDctKernel {
 	i32 bits = 0;
 	while (mag > 0) {
 		bits += 1;
-		mag = mag >> 1;
+		mag >>= 1;
 	}
 	return bits;
 }

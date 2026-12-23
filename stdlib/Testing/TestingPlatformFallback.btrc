@@ -1,15 +1,17 @@
-//! Portable non-POSIX fallback platform backend for `Library.Testing` (Windows/Web cross-compilation).
+//! Single-threaded Web fallback platform backend for `Library.Testing`.
 
-/// Portable fallback runtime services backing `Library.Testing.PlatformBridge` on non-POSIX targets.
+import Library.System.Clock;
+
+/// Web fallback runtime services backing `Library.Testing.PlatformBridge`.
 class TestingPlatformFallback {
-	/// Whether the active target supports preemptive background OS threads.
+	/// Web target is single-threaded (no preemptive background OS threads).
 	@inline @realtime static bool hasBackgroundThreads() {
 		return false;
 	}
 
-	/// Monotonic clock fallback reading in nanoseconds.
-	@inline @realtime static i64 monotonicNanos() {
-		return 0;
+	/// Monotonic clock reading in nanoseconds via `Library.System.Clock`.
+	static i64 monotonicNanos() {
+		return Clock.monotonicNanos();
 	}
 
 	/// Portable fallback watchdog clock initializer returning `(-1, 1, 1)`.

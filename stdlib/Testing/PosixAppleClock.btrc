@@ -1,10 +1,9 @@
-//! Apple POSIX watchdog clock hooks (`mach_continuous_time` `@send` monotonic clock and `mach_timebase_info`).
+//! Apple POSIX watchdog clock hooks (`mach_continuous_time` `@send` monotonic clock and `Library.System.Clock` sleep).
 
-import Library.System.RawPosix;
+import Library.System.Clock;
 import Library.Testing.RawAppleClock;
 
 const i64 APPLE_WATCH_MAX_SLEEP_MS = 500;
-const i64 MICROS_PER_MILLI = 1000;
 
 /// Apple watchdog clock backend using `mach_continuous_time` and `mach_timebase_info`.
 class PosixAppleClock {
@@ -25,13 +24,11 @@ class PosixAppleClock {
 	/// Releases watchdog clock descriptor (no-op on Apple where `mach_continuous_time` uses no fd).
 	@inline @realtime @noThrow @send static void watchClockClose(i32 fd) {}
 
-	/// Sleeps one watchdog poll slice on Apple via `usleep` (elapsed time is measured from `mach_continuous_time`).
+	/// Sleeps one watchdog poll slice on Apple via `Library.System.Clock.waitMillis` (elapsed time is measured from `mach_continuous_time`).
 	@send static u64 watchWaitSliceSend(i32 fd, i64 sliceMs, MemoryRange<u8> scratchBytes, MemoryRange<u64> scratchU64) {
 		if (sliceMs > 0) {
 			i64 step = Math.min(sliceMs, APPLE_WATCH_MAX_SLEEP_MS);
-			try {
-				usleep(u32(step * MICROS_PER_MILLI));
-			} catch (PlatformError ignored) {}
+			Clock.waitMillis(step);
 		}
 		return 0;
 	}

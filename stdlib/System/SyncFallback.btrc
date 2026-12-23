@@ -1,0 +1,37 @@
+//! Portable non-POSIX fallback synchronization provider for `Library.System.Sync` and `WorkScheduler` (Windows/Web).
+
+/// Whether the active `Library.System.Sync` backend supports preemptive background OS threads.
+@inline @realtime @send bool syncSupportsBackgroundThreads() {
+	return false;
+}
+
+/// Portable single-threaded fallback mutual-exclusion lock.
+class PlatformMutex {
+	PlatformMutex() {}
+
+	@inline @realtime @send void lock() {}
+
+	@inline @realtime @send void unlock() {}
+
+	void withLock(Function<void()> action) {
+		self.lock();
+		try {
+			action();
+		} finally {
+			self.unlock();
+		}
+	}
+}
+
+/// Portable single-threaded fallback condition variable (returns `false` from `wait` so callers never spin forever).
+class PlatformCondVar {
+	PlatformCondVar() {}
+
+	@inline @realtime @send void wakeOne() {}
+
+	@inline @realtime @send void wakeAll() {}
+
+	@inline @realtime @send bool wait(PlatformMutex mutex) {
+		return false;
+	}
+}

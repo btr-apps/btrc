@@ -767,14 +767,22 @@ void main() {
 	}
 	bool fsOk = false;
 	if (s1 != null && s2 != null && s3 != null && sDrop == null && fs.droppedFrameCount == 1) {
-		FrameTiming t1 = fs.present(s1, 1, 5000000);   // 4ms
-		FrameTiming t2 = fs.present(s2, 2, 12000000);  // 10ms > 8.33ms
-		FrameTiming t3 = fs.present(s3, 3, 6000000);   // 3ms
+		fs.present(s1, 1, 5000000);   // 4ms
+		bool p1Ok = fs.lastFrameDurationNs == 4000000 && !fs.lastFrameOverBudget;
+		fs.present(s2, 2, 12000000);  // 10ms > 8.33ms
+		bool p2Ok = fs.lastFrameDurationNs == 10000000 && fs.lastFrameOverBudget;
+		fs.present(s3, 3, 6000000);   // 3ms
+		bool p3Ok = fs.lastFrameDurationNs == 3000000 && !fs.lastFrameOverBudget;
+		FrameTiming t1 = fs.timingAt(0);
+		FrameTiming t2 = fs.timingAt(1);
+		FrameTiming t3 = fs[2];
+		FrameTiming? tLatest = fs.latestTiming();
 		bool pureCountOk = fs.inFlightCount == 3 && fs.retireAndCountInFlight(1) == 2 && fs.inFlightCount == 2;
 		FrameSlot? s4 = fs.acquireNextFrame(1, 13000000);
 		fs.refreshRateHz = 60;
-		fsOk = pureCountOk && !t1.overBudget && t2.overBudget && !t3.overBudget
-			&& fs.presentedCount == 3 && fs.missedDeadlineCount == 1
+		fsOk = p1Ok && p2Ok && p3Ok && pureCountOk && !t1.overBudget && t2.overBudget && !t3.overBudget
+			&& tLatest != null && tLatest.frameDurationNs == 3000000
+			&& fs.historyLength == 3 && fs.presentedCount == 3 && fs.missedDeadlineCount == 1
 			&& s4 != null && s4.slotIndex == 0 && fs.refreshRateHz == 60 && fs.targetBudgetNs == 16666666
 			&& fs.averageFrameNs == 5666666 && fs.maxFrameNs == 10000000;
 	}

@@ -1,0 +1,27 @@
+//! macOS live battery and Low Power Mode provider for `Library.System.Power` via `Interop.Apple`.
+
+import Interop.Apple.Foundation;
+import Interop.Apple.MacPowerSources;
+import Library.System.PowerTypes;
+
+/// Queries live macOS IOKit power sources and `NSProcessInfo.lowPowerModeEnabled`.
+(BatteryStatus, u8?, bool, bool, bool) queryPlatformPowerState() {
+	bool lowPower = nsLowPowerModeEnabled();
+	MacPowerSnapshot snap = queryMacPowerSnapshot();
+	if (!snap.isSupported) {
+		return (BatteryStatus.Unknown, null, false, lowPower, false);
+	}
+	if (!snap.hasBattery) {
+		return (BatteryStatus.NotPresent, null, false, lowPower, true);
+	}
+	if (snap.isCharged) {
+		return (BatteryStatus.Full, snap.batteryPercent, snap.isCharging || snap.onAcPower, lowPower, true);
+	}
+	if (snap.isCharging) {
+		return (BatteryStatus.Charging, snap.batteryPercent, true, lowPower, true);
+	}
+	if (!snap.onAcPower) {
+		return (BatteryStatus.Discharging, snap.batteryPercent, false, lowPower, true);
+	}
+	return (BatteryStatus.Unknown, snap.batteryPercent, false, lowPower, true);
+}

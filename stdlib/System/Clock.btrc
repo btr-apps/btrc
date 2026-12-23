@@ -1,19 +1,14 @@
 //! High-resolution monotonic and wall-clock timestamps, EINTR-safe sleep, and timer factories.
 
-import Interop.Posix.Process;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
-import Library.System.Error;
+import Library.System.ClockBackend;
 
 /// Monotonic, wall-clock, sleep, and stopwatch/deadline timing utilities.
 public class Clock {
 	/// Monotonic clock reading in nanoseconds (immune to wall-clock jumps).
 	public static i64 monotonicNanos() {
-		try {
-			return monotonicNanos();
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
+		return platformMonotonicNanos();
 	}
 
 	/// Monotonic clock reading in whole milliseconds.
@@ -23,11 +18,7 @@ public class Clock {
 
 	/// Real-time wall clock in nanoseconds since the Unix epoch (1970-01-01T00:00:00Z).
 	public static i64 realtimeNanos() {
-		try {
-			return wallNanos();
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
+		return platformRealtimeNanos();
 	}
 
 	/// Current Unix timestamp in whole seconds.
@@ -45,11 +36,7 @@ public class Clock {
 		if (nanos <= 0) {
 			return;
 		}
-		try {
-			sleepNanos(nanos);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
+		platformSleepNanos(nanos);
 	}
 
 	/// Suspends the calling thread for at least `millis` milliseconds, retrying on `EINTR`.
@@ -58,6 +45,14 @@ public class Clock {
 			return;
 		}
 		Clock.sleepNanos(Math.satMul(millis, NANOS_PER_MILLI));
+	}
+
+	/// Suspends the calling thread for up to `millis` milliseconds in the OS kernel without throwing (`@noThrow @send`).
+	@noThrow @send public static void waitMillis(i64 millis) {
+		if (millis <= 0) {
+			return;
+		}
+		platformWaitMillisSend(millis);
 	}
 
 	/// Suspends the calling thread for at least `duration`, retrying on `EINTR`.

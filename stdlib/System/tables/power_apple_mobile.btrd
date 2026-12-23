@@ -1,0 +1,9 @@
+//! Thin iOS/iPadOS `PowerBackend` dispatch shim forwarding to `Library.System.PowerAppleMobile`.
+
+@render("file",
+	body = "//! Generated Apple mobile PowerBackend dispatch shim. Do not edit.\n\nimport Library.System.PowerAppleMobile;\nimport Library.System.PowerTypes;\n\n{@fn}\n")
+render file;
+
+@render("fn",
+	body = "@inline (BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {{\n\treturn queryPlatformPowerState();\n}}")
+render fn;

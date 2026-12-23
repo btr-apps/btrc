@@ -46,3 +46,12 @@ public string nsHostName() {
 	}
 	return nsStringToUtf8(name);
 }
+
+/// Returns whether Low Power Mode is currently enabled via `NSProcessInfo.lowPowerModeEnabled`.
+public bool nsLowPowerModeEnabled() {
+	NSProcessInfo? info = NSProcessInfo_processInfo();
+	if (info == null) {
+		return false;
+	}
+	return NSProcessInfo_isLowPowerModeEnabled(info);
+}

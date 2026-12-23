@@ -1,5 +1,6 @@
 //! macOS-only IOKit power management wrappers (`IOPMAssertion`, power sources query).
 
+import Interop.Apple.MacPowerSources;
 import Interop.Apple.RawMac;
 
 /// An owned macOS IOKit power assertion released deterministically via `close()` or when dropped.
@@ -38,7 +39,6 @@ public class PowerAssertion {
 }
 
 /// Returns whether IOKit reports a power sources snapshot on this Mac.
-public bool hasPowerSourcesInfo() {
-	CFType? info = IOPSCopyPowerSourcesInfo();
-	return info != null;
+@inline public bool hasPowerSourcesInfo() {
+	return iopsHasPowerSourcesInfo();
 }

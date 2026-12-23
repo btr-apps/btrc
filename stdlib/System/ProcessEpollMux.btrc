@@ -1,6 +1,7 @@
 //! Linux and Android `epoll` event multiplexer and `AF_UNIX` `MSG_NOSIGNAL` stdin socket helpers for `Process.run`.
 
 import Interop.Posix.Fd;
+import Interop.Posix.RawLinux;
 import Library.Core.Time.Duration;
 import Library.System.Error;
 import Library.System.RawLinuxEpoll;
@@ -97,6 +98,10 @@ class ProcessEpollMux {
 	}
 
 	@closes @noThrow void close() {
+		self.epFd.close();
+	}
+
+	~ProcessEpollMux() {
 		self.epFd.close();
 	}
 }

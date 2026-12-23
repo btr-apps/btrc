@@ -105,7 +105,7 @@ public string readLink(string path) {
 		if (n < cap) {
 			return string.fromBytes(raw.asBytes(), n);
 		}
-		cap = cap * 2;
+		cap *= 2;
 	}
 	throw PlatformError("readlink", i32(ERANGE()));
 }
@@ -122,7 +122,7 @@ public string currentDirectory() {
 				throw e;
 			}
 		}
-		cap = cap * 2;
+		cap *= 2;
 	}
 	throw PlatformError("getcwd", i32(ERANGE()));
 }

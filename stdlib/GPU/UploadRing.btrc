@@ -60,28 +60,52 @@ public class UploadRing {
 	@inline @realtime @range(min = 0) public i64 capacityBytes { get => self.staging.length; }
 
 	/// Maximum payload bytes allowed within a single frame.
-	@inline @realtime public i64 perFrameBudgetBytes { get => self.frameBudget; }
+	@inline @realtime @range(min = 1) public i64 perFrameBudgetBytes { get {
+		i64 v = self.frameBudget;
+		return v >= 1 ? v : 1;
+	} }
 
 	/// Total ring bytes currently occupied by live in-flight frames plus the open frame.
-	@inline @realtime public i64 usedBytes { get => self.used; }
+	@inline @realtime @range(min = 0) public i64 usedBytes { get {
+		i64 v = self.used;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Free ring bytes currently available for allocation.
-	@inline @realtime public i64 freeBytes { get => self.capBytes - self.used; }
+	@inline @realtime @range(min = 0) public i64 freeBytes { get {
+		i64 v = self.capBytes - self.used;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Payload bytes allocated so far in the current open frame.
-	@inline @realtime public i64 currentFrameBytes { get => self.curFramePayload; }
+	@inline @realtime @range(min = 0) public i64 currentFrameBytes { get {
+		i64 v = self.curFramePayload;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Remaining byte budget available in the current frame.
-	@inline @realtime public i64 remainingFrameBudget { get => self.frameBudget - self.curFramePayload; }
+	@inline @realtime @range(min = 0) public i64 remainingFrameBudget { get {
+		i64 v = self.frameBudget - self.curFramePayload;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Current ring write cursor offset.
-	@inline @realtime public i64 writeHead { get => self.head; }
+	@inline @realtime @range(min = 0) public i64 writeHead { get {
+		i64 v = self.head;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Number of submitted frames awaiting fence retirement.
-	@inline @realtime public i64 inFlightFrames { get => self.activeFrameCount; }
+	@inline @realtime @range(min = 0) public i64 inFlightFrames { get {
+		i64 v = self.activeFrameCount;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Number of times allocations wrapped around from the end of the ring to offset 0.
-	@inline @realtime public i64 wrapAroundCount { get => self.wrapCount; }
+	@inline @realtime @range(min = 0) public i64 wrapAroundCount { get {
+		i64 v = self.wrapCount;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Whether a frame recording scope is currently open.
 	@inline @realtime public bool isFrameOpen { get => self.frameOpen; }
@@ -90,7 +114,10 @@ public class UploadRing {
 	@inline @realtime @range(min = 0) public i64 recordedFrameHistoryLength { get => self.frameHistory.length; }
 
 	/// Most recently recorded frame's payload byte count, or `0` if none recorded.
-	@inline @realtime public i64 lastFramePayloadBytes { get => self.frameHistory.newest() || 0; }
+	@inline @realtime @range(min = 0) public i64 lastFramePayloadBytes { get {
+		i64 v = self.frameHistory.newest() || 0;
+		return v >= 0 ? v : 0;
+	} }
 
 	/// Opens a new staging upload frame. Rejects nested frames or exhausted frame-in-flight slots.
 	public void beginFrame() {

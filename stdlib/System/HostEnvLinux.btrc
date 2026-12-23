@@ -3,7 +3,7 @@
 import Interop.Posix.Process;
 import Library.System.File;
 
-@inline string trackedEnvKeysVar() {
+@inline @noThrow string trackedEnvKeysVar() {
 	return "__BTRC_TRACKED_ENV_KEYS";
 }
 

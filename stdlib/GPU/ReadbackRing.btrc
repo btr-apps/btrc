@@ -1,7 +1,6 @@
 //! ReadbackRing: fixed-slot asynchronous GPU-to-CPU readback ring with fence-ticket tracking
 //! and zero per-frame heap allocations.
 
-import Library.Core.Bytes.Ascii;
 import Library.GPU.Device;
 
 /// Lifecycle state of one preallocated readback slot.
@@ -61,10 +60,16 @@ public class ReadbackRing {
 	@inline @realtime @range(min = 0) public i64 capacity { get => self.slots.length; }
 
 	/// Maximum byte payload per readback slot.
-	@inline @realtime public i64 slotCapacityBytes { get => self.perSlotBytes; }
+	@inline @realtime @range(min = 1) public i64 slotCapacityBytes { get {
+		i64 v = self.perSlotBytes;
+		return v >= 1 ? v : 1;
+	} }
 
 	/// Number of in-flight readback tickets currently occupying slots.
-	@inline @realtime public i64 activeCount { get => self.inFlight; }
+	@inline @realtime @range(min = 0) public i64 activeCount { get {
+		i64 v = self.inFlight;
+		return v >= 0 ? v : 0;
+	} }
 
 	private i64? findFreeSlot() {
 		for (i64 i = 0; i < self.numSlots; i += 1) {

@@ -5,6 +5,31 @@ import Library.Core.Bytes.Bytes;
 import Library.Media.JpegDct;
 
 const u8 JPEG_MARKER_PREFIX = 0xFF;
+const u8 JPEG_STUFF_ZERO = 0x00;
+const u8 JPEG_TEM = 0x01;
+const u8 JPEG_SOF0 = 0xC0;
+const u8 JPEG_SOF2 = 0xC2;
+const u8 JPEG_DHT = 0xC4;
+const u8 JPEG_RST0 = 0xD0;
+const u8 JPEG_RST7 = 0xD7;
+const u8 JPEG_SOI = 0xD8;
+const u8 JPEG_EOI = 0xD9;
+const u8 JPEG_SOS = 0xDA;
+const u8 JPEG_DQT = 0xDB;
+const u8 JPEG_DRI = 0xDD;
+const u8 JPEG_APP0 = 0xE0;
+const u8 JPEG_APP1 = 0xE1;
+const u8 JPEG_APP2 = 0xE2;
+const u8 JPEG_APP15 = 0xEF;
+const u8 JPEG_COM = 0xFE;
+const u16 JPEG_JFIF_MARKER = 0xFFE0;
+const u32 JPEG_JFIF_MAGIC = 0x4A464946;
+const i64 JPEG_EXIF_HEADER_LEN = 6;
+
+/// Returns whether `bytes[offset .. offset + length)` starts with the 6-byte JPEG APP1 `Exif\0\0` header.
+@inline bool jpegHasExifPrefix(MemoryRange<u8> bytes, i64 offset, i64 length) {
+	return length >= JPEG_EXIF_HEADER_LEN && bytes[offset] == 'E' && bytes[offset + 1] == 'x' && bytes[offset + 2] == 'i' && bytes[offset + 3] == 'f' && bytes[offset + 4] == 0 && bytes[offset + 5] == 0;
+}
 
 /// MSB-first JPEG entropy bit writer with automatic `0xFF -> 0xFF 0x00` byte stuffing.
 class JpegBitWriter {
@@ -19,7 +44,7 @@ class JpegBitWriter {
 	private void emitByteStuffed(u8 b) {
 		self.out.writeU8(b);
 		if (b == JPEG_MARKER_PREFIX) {
-			self.out.writeU8(0x00);
+			self.out.writeU8(JPEG_STUFF_ZERO);
 		}
 	}
 
@@ -41,7 +66,7 @@ class JpegBitWriter {
 		if (self.bitCount == 0) {
 			self.bitBuf = 0;
 		} else {
-			self.bitBuf = self.bitBuf & ((u64(1) << u64(self.bitCount)) - 1);
+			self.bitBuf &= (u64(1) << u64(self.bitCount)) - 1;
 		}
 	}
 
@@ -82,7 +107,7 @@ class JpegBitReader {
 				}
 				u8 next = self.data[self.pos];
 				self.pos += 1;
-				if (next == 0x00) {
+				if (next == JPEG_STUFF_ZERO) {
 					if (ffCount > 1) {
 						throw FormatError("JPEG: invalid stuffed 0x00 byte after fill 0xFF markers");
 					}
@@ -194,7 +219,7 @@ class JpegBitReader {
 			}
 			u8 m = self.data[self.pos];
 			self.pos += 1;
-			if (m == 0x00) {
+			if (m == JPEG_STUFF_ZERO) {
 				if (ffCount > 1) {
 					throw FormatError("JPEG: invalid stuffed 0x00 byte after fill 0xFF markers");
 				}
