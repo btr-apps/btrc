@@ -199,7 +199,7 @@ public class TilePyramidCache {
 	@inline @realtime public i64 frameUploadedBytes { get => self.frameBytesUploaded; }
 
 	/// Total stale refinements dropped (either queued in `WorkScheduler` or at upload commit time).
-	public i64 totalDroppedStale { get => self.staleDropped + self.scheduler.droppedStaleCount(); }
+	@inline @realtime public i64 totalDroppedStale { get => self.staleDropped + self.scheduler.droppedStaleCount; }
 
 	/// Total tile refinements committed in place.
 	@inline @realtime public i64 totalRefinements { get => self.committedRefinements; }

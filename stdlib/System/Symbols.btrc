@@ -1,6 +1,7 @@
 //! Pure-btrc binary symbol table parser for ELF64, Mach-O 64, and PE/COFF executables & libraries.
 
 import Library.Core.Bytes.CodecOps;
+import Library.System.SymbolHeaders;
 
 /// Detected executable or shared-library container format.
 public enum BinaryFormat : i32 { Unknown = 0, Elf64 = 1, MachO64 = 2, PeCoff = 3 }
@@ -188,14 +189,15 @@ public class BinarySymbols {
 		}
 		MemoryRange<u8> slice = bytes;
 		if (CodecOps.read_u32_be(bytes, 0) == 0xCAFEBABE) {
-			u64 nfatU = u64(CodecOps.read_u32_be(bytes, 4));
+			MachOFatHeader fatHdr = MachOFatHeader.decode(bytes, 0);
+			u64 nfatU = u64(fatHdr.nfatArch);
 			bool foundSlice = false;
-			if (BinarySymbols.tableFits(8, nfatU, 20, totalAll)) {
+			if (BinarySymbols.tableFits(u64(MachOFatHeader.byteSize()), nfatU, u64(MachOFatArchHeader.byteSize()), totalAll)) {
 				i64 nfat = i64(nfatU);
 				for (i64 i = 0; i < nfat; i += 1) {
-					i64 archOff = 8 + i * 20;
-					u64 offU = u64(CodecOps.read_u32_be(bytes, archOff + 8));
-					u64 szU = u64(CodecOps.read_u32_be(bytes, archOff + 12));
+					MachOFatArchHeader arch = MachOFatArchHeader.decode(bytes, MachOFatHeader.byteSize() + i * MachOFatArchHeader.byteSize());
+					u64 offU = u64(arch.offset);
+					u64 szU = u64(arch.size);
 					if (szU >= 32 && BinarySymbols.rangeFits(offU, szU, totalAll)) {
 						i64 off = i64(offU);
 						u32 m = CodecOps.read_u32_le(bytes, off);
@@ -303,28 +305,24 @@ public class BinarySymbols {
 			return out;
 		}
 		u64 coffOffU = peOffU + 4;
-		i64 coffOff = i64(coffOffU);
-		u64 numSectionsU = u64(CodecOps.read_u16_le(bytes, coffOff + 2));
-		u64 symTableOffU = u64(CodecOps.read_u32_le(bytes, coffOff + 8));
-		u64 numSymbolsU = u64(CodecOps.read_u32_le(bytes, coffOff + 12));
-		u64 optSizeU = u64(CodecOps.read_u16_le(bytes, coffOff + 16));
-		u64 optOffU = coffOffU + 20;
+		PeCoffHeader coff = PeCoffHeader.decode(bytes, i64(coffOffU));
+		u64 numSectionsU = u64(coff.numSections);
+		u64 symTableOffU = u64(coff.symTableOff);
+		u64 numSymbolsU = u64(coff.numSymbols);
+		u64 optSizeU = u64(coff.optSize);
+		u64 optOffU = coffOffU + u64(PeCoffHeader.byteSize());
 		if (!BinarySymbols.rangeFits(optOffU, optSizeU, total)) {
 			return out;
 		}
 		u64 secTableOffU = optOffU + optSizeU;
 
 		Vector<PeSection> sections = Vector<PeSection>();
-		if (BinarySymbols.tableFits(secTableOffU, numSectionsU, 40, total)) {
+		if (BinarySymbols.tableFits(secTableOffU, numSectionsU, u64(PeSectionHeader.byteSize()), total)) {
 			i64 secTableOff = i64(secTableOffU);
 			i64 numSections = i64(numSectionsU);
 			for (i64 i = 0; i < numSections; i += 1) {
-				i64 sOff = secTableOff + i * 40;
-				u64 vSize = u64(CodecOps.read_u32_le(bytes, sOff + 8));
-				u64 vAddr = u64(CodecOps.read_u32_le(bytes, sOff + 12));
-				u64 rawSize = u64(CodecOps.read_u32_le(bytes, sOff + 16));
-				u64 rawOff = u64(CodecOps.read_u32_le(bytes, sOff + 20));
-				sections.push(PeSection(vAddr, vSize, rawSize, rawOff));
+				PeSectionHeader sec = PeSectionHeader.decode(bytes, secTableOff + i * PeSectionHeader.byteSize());
+				sections.push(PeSection(u64(sec.virtualAddress), u64(sec.virtualSize), u64(sec.rawSize), u64(sec.rawOffset)));
 			}
 		}
 
@@ -341,14 +339,15 @@ public class BinarySymbols {
 			if (ddOff != null && BinarySymbols.rangeFits(u64(ddOff), 8, total)) {
 				u64 expRva = u64(CodecOps.read_u32_le(bytes, ddOff));
 				u64 expSize = u64(CodecOps.read_u32_le(bytes, ddOff + 4));
-				if (expRva != 0 && expSize >= 40) {
+				if (expRva != 0 && expSize >= u64(PeExportDir.byteSize())) {
 					i64? expOff = BinarySymbols.rvaToFileOffset(expRva, sections, total);
-					if (expOff != null && BinarySymbols.rangeFits(u64(expOff), 40, total)) {
-						u64 numFuncsU = u64(CodecOps.read_u32_le(bytes, expOff + 20));
-						u64 numNamesU = u64(CodecOps.read_u32_le(bytes, expOff + 24));
-						u64 funcsRva = u64(CodecOps.read_u32_le(bytes, expOff + 28));
-						u64 namesRva = u64(CodecOps.read_u32_le(bytes, expOff + 32));
-						u64 ordsRva = u64(CodecOps.read_u32_le(bytes, expOff + 36));
+					if (expOff != null && BinarySymbols.rangeFits(u64(expOff), u64(PeExportDir.byteSize()), total)) {
+						PeExportDir exp = PeExportDir.decode(bytes, expOff);
+						u64 numFuncsU = u64(exp.numFuncs);
+						u64 numNamesU = u64(exp.numNames);
+						u64 funcsRva = u64(exp.funcsRva);
+						u64 namesRva = u64(exp.namesRva);
+						u64 ordsRva = u64(exp.ordsRva);
 						i64? funcsOff = BinarySymbols.rvaToFileOffset(funcsRva, sections, total);
 						i64? namesOff = BinarySymbols.rvaToFileOffset(namesRva, sections, total);
 						i64? ordsOff = BinarySymbols.rvaToFileOffset(ordsRva, sections, total);

@@ -1,8 +1,7 @@
 //! Structured OS error hierarchy mapped from live host `<errno.h>` constants and `ErrorTable`.
 
-import Interop.Posix.Raw;
 import Library.System.ErrorTable;
-import Library.System.RawPosix;
+import Library.System.PosixHostTables;
 
 /// Portable classification of OS and I/O errors.
 public enum SystemErrorKind : i32 { NotFound = 0, PermissionDenied = 1, AlreadyExists = 2, IsDirectory = 3, NotDirectory = 4, InvalidPath = 5, Interrupted = 6, WouldBlock = 7, BrokenPipe = 8, TimedOut = 9, ConnectionRefused = 10, Other = 11 }
@@ -38,107 +37,8 @@ public SystemErrorKind systemErrorKindFromId(i32 id) {
 }
 
 /// Maps a live host POSIX `errno` value to its exact canonical symbolic name using host `<errno.h>` constants.
-public string posixErrnoSymbol(i32 code) {
-	if (code == i32(EPERM())) {
-		return "EPERM";
-	}
-	if (code == i32(ENOENT())) {
-		return "ENOENT";
-	}
-	if (code == i32(ESRCH())) {
-		return "ESRCH";
-	}
-	if (code == i32(EINTR())) {
-		return "EINTR";
-	}
-	if (code == i32(EIO())) {
-		return "EIO";
-	}
-	if (code == i32(EBADF())) {
-		return "EBADF";
-	}
-	if (code == i32(EAGAIN()) || code == i32(EWOULDBLOCK())) {
-		return "EAGAIN";
-	}
-	if (code == i32(EDEADLK())) {
-		return "EDEADLK";
-	}
-	if (code == i32(ENOMEM())) {
-		return "ENOMEM";
-	}
-	if (code == i32(EACCES())) {
-		return "EACCES";
-	}
-	if (code == i32(EBUSY())) {
-		return "EBUSY";
-	}
-	if (code == i32(EEXIST())) {
-		return "EEXIST";
-	}
-	if (code == i32(EXDEV())) {
-		return "EXDEV";
-	}
-	if (code == i32(ENOTDIR())) {
-		return "ENOTDIR";
-	}
-	if (code == i32(EISDIR())) {
-		return "EISDIR";
-	}
-	if (code == i32(EINVAL())) {
-		return "EINVAL";
-	}
-	if (code == i32(EMFILE())) {
-		return "EMFILE";
-	}
-	if (code == i32(ENOSPC())) {
-		return "ENOSPC";
-	}
-	if (code == i32(EROFS())) {
-		return "EROFS";
-	}
-	if (code == i32(EPIPE())) {
-		return "EPIPE";
-	}
-	if (code == i32(ERANGE())) {
-		return "ERANGE";
-	}
-	if (code == i32(ENAMETOOLONG())) {
-		return "ENAMETOOLONG";
-	}
-	if (code == i32(ENOTEMPTY())) {
-		return "ENOTEMPTY";
-	}
-	if (code == i32(ELOOP())) {
-		return "ELOOP";
-	}
-	if (code == i32(EADDRINUSE())) {
-		return "EADDRINUSE";
-	}
-	if (code == i32(EADDRNOTAVAIL())) {
-		return "EADDRNOTAVAIL";
-	}
-	if (code == i32(ENETUNREACH())) {
-		return "ENETUNREACH";
-	}
-	if (code == i32(ECONNRESET())) {
-		return "ECONNRESET";
-	}
-	if (code == i32(ENOTCONN())) {
-		return "ENOTCONN";
-	}
-	if (code == i32(ETIMEDOUT())) {
-		return "ETIMEDOUT";
-	}
-	if (code == i32(ECONNREFUSED())) {
-		return "ECONNREFUSED";
-	}
-	if (code == i32(EHOSTUNREACH())) {
-		return "EHOSTUNREACH";
-	}
-	if (code == i32(EINPROGRESS())) {
-		return "EINPROGRESS";
-	}
-	return "UNKNOWN";
+@inline public string posixErrnoSymbol(i32 code) {
+	return generatedPosixErrnoSymbol(code);
 }
 
 /// Structured system error carrying a portable `kind`, raw `osCode`, `operation`, and optional `path`.

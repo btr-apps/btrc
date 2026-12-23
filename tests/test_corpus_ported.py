@@ -447,7 +447,7 @@ void main() {
     def test_step16_round2_safety_regressions(self):
         # BufferPool full-backing check across asBytes/reinterpret slices, Deque 2^62 overflow guard,
         # WeightedCache overflow-safe eviction, HttpCodec 3-digit status & CTL reasonPhrase,
-        # ScriptBytecode captureSlots cap + MakeClosure pre-charge.
+        # ScriptBytecode captures cap + MakeClosure pre-charge.
         lines = _run("""
 import Library.Core.Pools.BufferPool;
 import Library.Core.Collections.Deque;
@@ -490,14 +490,13 @@ void main() {
 		HttpCodec.encodeResponse(r);
 	} catch (FormatError e) { badReason = true; }
 
-	// 5. ScriptBytecode verifier rejects > 256 captureSlots; Map rehashes after compact to 0.
+	// 5. ScriptBytecode verifier rejects > 256 captures; Map rehashes after compact to 0.
 	bool capRej = false;
 	try {
 		ScriptVM vm = ScriptVM(ScriptPermissions.strict(5000, 16, 100));
 		CompiledFunction f = CompiledFunction("bigcap");
 		for (i64 i = 0; i < 260; i += 1) {
-			f.captureSlots.push(0);
-			f.captureIsLocal.push(true);
+			f.captures.push((0, true));
 		}
 		f.chunk.emit(ScriptOpcode.Return, 0, 0, 1);
 		Vector<CompiledFunction> fs = [f];

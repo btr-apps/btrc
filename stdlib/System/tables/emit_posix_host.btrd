@@ -1,0 +1,16 @@
+//! Render template generating POSIX host-SDK errno/signal tables (`Library.System.PosixHostTables`).
+
+@render("file", body = "//! Generated live host POSIX `<errno.h>` and `<signal.h>` dispatch tables.\n\nimport Interop.Posix.Raw;\nimport Library.System.RawPosix;\n\n/// Maps a live host POSIX `errno` value to its canonical symbolic name using host `<errno.h>` constants.\npublic string generatedPosixErrnoSymbol(i32 code) {{\n{@posix_errno}\n{@linux_errno}\n\tif (code == i32(EWOULDBLOCK())) {{\n\t\treturn \"EAGAIN\";\n\t}}\n\treturn \"UNKNOWN\";\n}}\n\n/// Maps a canonical POSIX signal name to the live host OS `<signal.h>` number (`-1` if unknown).\npublic i32 generatedHostSignalNumber(string name) {{\n{@signals}\n\treturn -1;\n}}\n")
+render file;
+
+@render("posix_errno", each = "platform_error", filter = "platform=posix", unique = "symbol", sort = "code", sep = "\n",
+	body = "\tif (code == i32({symbol}())) {{\n\t\treturn \"{symbol:escape}\";\n\t}}")
+render posix_errno;
+
+@render("linux_errno", each = "platform_error", filter = "platform=linux", unique = "symbol", sort = "code", sep = "\n",
+	body = "\tif (code == i32({symbol}())) {{\n\t\treturn \"{symbol:escape}\";\n\t}}")
+render linux_errno;
+
+@render("signals", each = "posix_signal", sort = "linux_num", sep = "\n",
+	body = "\tif (name == \"{name:escape}\") {{\n\t\treturn i32({name}());\n\t}}")
+render signals;

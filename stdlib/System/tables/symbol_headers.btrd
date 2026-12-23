@@ -1,0 +1,62 @@
+//! Binary headers for Mach-O universal fat slices and PE/COFF executables (`Library.System.SymbolHeaders`).
+
+@row("packet", size = 8, doc = "Mach-O universal fat binary header (8 bytes, big-endian).")
+row MachOFatHeader;
+@row("field", parent = "MachOFatHeader", offset = 0, type = "u32", endian = "be", check = "0xCAFEBABE")
+row magic;
+@row("field", parent = "MachOFatHeader", offset = 4, type = "u32", endian = "be")
+row nfatArch;
+
+@row("packet", size = 20, doc = "Mach-O universal fat architecture descriptor (20 bytes, big-endian).")
+row MachOFatArchHeader;
+@row("field", parent = "MachOFatArchHeader", offset = 0, type = "u32", endian = "be")
+row cpuType;
+@row("field", parent = "MachOFatArchHeader", offset = 4, type = "u32", endian = "be")
+row cpuSubtype;
+@row("field", parent = "MachOFatArchHeader", offset = 8, type = "u32", endian = "be")
+row offset;
+@row("field", parent = "MachOFatArchHeader", offset = 12, type = "u32", endian = "be")
+row size;
+@row("field", parent = "MachOFatArchHeader", offset = 16, type = "u32", endian = "be")
+row align;
+
+@row("packet", size = 20, doc = "PE/COFF file header following the 4-byte PE signature (20 bytes, little-endian).")
+row PeCoffHeader;
+@row("field", parent = "PeCoffHeader", offset = 0, type = "u16", endian = "le")
+row machine;
+@row("field", parent = "PeCoffHeader", offset = 2, type = "u16", endian = "le")
+row numSections;
+@row("field", parent = "PeCoffHeader", offset = 4, type = "u32", endian = "le")
+row timestamp;
+@row("field", parent = "PeCoffHeader", offset = 8, type = "u32", endian = "le")
+row symTableOff;
+@row("field", parent = "PeCoffHeader", offset = 12, type = "u32", endian = "le")
+row numSymbols;
+@row("field", parent = "PeCoffHeader", offset = 16, type = "u16", endian = "le")
+row optSize;
+@row("field", parent = "PeCoffHeader", offset = 18, type = "u16", endian = "le")
+row characteristics;
+
+@row("packet", size = 40, doc = "PE/COFF section header geometry fields (40 bytes, little-endian).")
+row PeSectionHeader;
+@row("field", parent = "PeSectionHeader", offset = 8, type = "u32", endian = "le")
+row virtualSize;
+@row("field", parent = "PeSectionHeader", offset = 12, type = "u32", endian = "le")
+row virtualAddress;
+@row("field", parent = "PeSectionHeader", offset = 16, type = "u32", endian = "le")
+row rawSize;
+@row("field", parent = "PeSectionHeader", offset = 20, type = "u32", endian = "le")
+row rawOffset;
+
+@row("packet", size = 40, doc = "PE/COFF export directory table (40 bytes, little-endian).")
+row PeExportDir;
+@row("field", parent = "PeExportDir", offset = 20, type = "u32", endian = "le")
+row numFuncs;
+@row("field", parent = "PeExportDir", offset = 24, type = "u32", endian = "le")
+row numNames;
+@row("field", parent = "PeExportDir", offset = 28, type = "u32", endian = "le")
+row funcsRva;
+@row("field", parent = "PeExportDir", offset = 32, type = "u32", endian = "le")
+row namesRva;
+@row("field", parent = "PeExportDir", offset = 36, type = "u32", endian = "le")
+row ordsRva;

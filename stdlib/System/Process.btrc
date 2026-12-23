@@ -6,6 +6,7 @@ import Library.Core.Bytes.Ascii;
 import Library.System.Env;
 import Library.System.Error;
 import Library.System.File;
+import Library.System.PosixHostTables;
 import Library.System.RawPosix;
 
 const i64 PIPE_READ_CHUNK = 8192;
@@ -162,89 +163,8 @@ public class ProcessOutput {
 }
 
 /// Maps any canonical POSIX signal name directly to the live host OS `<signal.h>` number (`-1` if unknown).
-public i32 hostSignalNumber(string name) {
-	if (name == "SIGHUP") {
-		return i32(SIGHUP());
-	}
-	if (name == "SIGINT") {
-		return i32(SIGINT());
-	}
-	if (name == "SIGQUIT") {
-		return i32(SIGQUIT());
-	}
-	if (name == "SIGILL") {
-		return i32(SIGILL());
-	}
-	if (name == "SIGTRAP") {
-		return i32(SIGTRAP());
-	}
-	if (name == "SIGABRT") {
-		return i32(SIGABRT());
-	}
-	if (name == "SIGBUS") {
-		return i32(SIGBUS());
-	}
-	if (name == "SIGFPE") {
-		return i32(SIGFPE());
-	}
-	if (name == "SIGKILL") {
-		return i32(SIGKILL());
-	}
-	if (name == "SIGUSR1") {
-		return i32(SIGUSR1());
-	}
-	if (name == "SIGSEGV") {
-		return i32(SIGSEGV());
-	}
-	if (name == "SIGUSR2") {
-		return i32(SIGUSR2());
-	}
-	if (name == "SIGPIPE") {
-		return i32(SIGPIPE());
-	}
-	if (name == "SIGALRM") {
-		return i32(SIGALRM());
-	}
-	if (name == "SIGTERM") {
-		return i32(SIGTERM());
-	}
-	if (name == "SIGCHLD") {
-		return i32(SIGCHLD());
-	}
-	if (name == "SIGCONT") {
-		return i32(SIGCONT());
-	}
-	if (name == "SIGSTOP") {
-		return i32(SIGSTOP());
-	}
-	if (name == "SIGTSTP") {
-		return i32(SIGTSTP());
-	}
-	if (name == "SIGTTIN") {
-		return i32(SIGTTIN());
-	}
-	if (name == "SIGTTOU") {
-		return i32(SIGTTOU());
-	}
-	if (name == "SIGURG") {
-		return i32(SIGURG());
-	}
-	if (name == "SIGXCPU") {
-		return i32(SIGXCPU());
-	}
-	if (name == "SIGXFSZ") {
-		return i32(SIGXFSZ());
-	}
-	if (name == "SIGVTALRM") {
-		return i32(SIGVTALRM());
-	}
-	if (name == "SIGPROF") {
-		return i32(SIGPROF());
-	}
-	if (name == "SIGWINCH") {
-		return i32(SIGWINCH());
-	}
-	return -1;
+@inline public i32 hostSignalNumber(string name) {
+	return generatedHostSignalNumber(name);
 }
 
 /// Owned child process handle (`@closes`) supporting `wait`, `tryWait`, and `kill`.
