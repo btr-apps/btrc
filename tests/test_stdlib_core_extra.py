@@ -851,6 +851,7 @@ import Library.Core.Text.{Glob, Regex, UTF8};
 import Library.Core.Time.{DateTime, Duration};
 
 class Holder { public i64 v = 0; public Holder() {} }
+class SubOwner { Subscription sub; public SubOwner(@closes Subscription s) { self.sub = s; } }
 bool tomlFails(string s) { try { TOML.parse(s); return false; } catch (FormatError e) { return true; } }
 bool regexFails(string p) { try { Regex.compile(p); return false; } catch (FormatError e) { return true; } }
 bool zipFails(MemoryRange<u8> b) { try { ZipReader.open(b); return false; } catch (CompressionError e) { return true; } }
@@ -874,12 +875,16 @@ void main() {
 			s4 = c.subscribeWeak(h, (o, v) => { o.v = v; });
 			try { g.batch(() => { s.set(7); throw StateError("boom"); }); } catch (StateError e) { threw = true; }
 		} finally {
-			if (s1 != null) { s1.close(); }
-			if (s2 != null) { s2.close(); }
-			if (s3 != null) { s3.close(); }
-			if (s4 != null) { s4.close(); }
+			if (s1 != null) { s1.close(); } if (s2 != null) { s2.close(); }
+			if (s3 != null) { s3.close(); } if (s4 != null) { s4.close(); }
 		}
 		Console.print(f"react_batch:{threw && c.get() == 21 && h.v == 21}");
+	}
+	{
+		ReactiveGraph dg = ReactiveGraph(); StateCell<i64> ds = StateCell<i64>(dg, 0); Holder dh = Holder();
+		{ SubOwner owner = SubOwner(ds.subscribe((v) => { dh.v += v; })); ds.set(5); }
+		i64 beforeSet = dh.v; ds.set(100);
+		Console.print(f"react_drop:{beforeSet == 5 && dh.v == 5}");
 	}
 	Console.print(f"react_cycles:{Runtime.collectCycles()}");
 
@@ -976,10 +981,7 @@ void main() {
 		switch (tmb) { case TOMLValue.Text(s): sb = s; default: sb = ""; }
 		tmQOk = sa == "hello\\"" && sb == "world''";
 	}
-	BufferPool bp = BufferPool(1024);
-	MemoryRange<u8> b1 = bp.acquire(64);
-	bool dblRel = false;
-	bp.release(b1);
+	BufferPool bp = BufferPool(1024); MemoryRange<u8> b1 = bp.acquire(64); bool dblRel = false; bp.release(b1);
 	try { bp.release(b1); } catch (StateError e) { dblRel = true; }
 	bool subRel = !bp.release(MemoryRange.allocate<u8>(128).slice(0, 64));
 	Console.print(f"misc_strict:{jsonEmptyDepth && reNeg && i128Div0 && i128Min == \"-170141183460469231731687303715884105728\" && dtBad && u16Bad && UTF8.codePointCount(u16Odd) == 2 && u8Trunc && misc && reBomb && j0Ok && jInfErr && jUtf8Err && tUtf8Err && tmQOk && dblRel && subRel}");
@@ -989,7 +991,7 @@ void main() {
            br_dup.hex(), br_over.hex(), br_single_cl.hex(), br_complex_multi.hex()])
 
         self.assertEqual(lines, [
-            "react_batch:true", "react_cycles:0", "toml_strict:true", "glob_strict:true",
+            "react_batch:true", "react_drop:true", "react_cycles:0", "toml_strict:true", "glob_strict:true",
             "zip_strict:true", "comp_strict:true", "cmd_strict:true", "misc_strict:true",
         ])
 

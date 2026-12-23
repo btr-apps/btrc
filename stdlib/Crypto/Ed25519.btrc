@@ -134,8 +134,8 @@ class EdPoint {
 		Field25519 x = u.mul(v3).mul(u.mul(v7).pow22523());
 
 		Field25519 check = v.mul(x.sq());
-		if (!check.equals(u)) {
-			if (!check.equals(u.neg())) {
+		if (check != u) {
+			if (check != u.neg()) {
 				return null;
 			}
 			x = x.mul(EdPoint.sqrtM1());

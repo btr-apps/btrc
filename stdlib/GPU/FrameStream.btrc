@@ -126,8 +126,18 @@ public class FrameStream {
 	/// Number of swapchain ring slots (e.g. `3` for triple buffering).
 	@inline @realtime public i32 bufferCount { get => self.numBuffers; }
 
-	/// Active display refresh rate in Hz.
-	@inline @realtime public i64 refreshRateHz { get => self.refreshHz; }
+	/// Active display refresh rate in Hz (`@inline @realtime` read; setting updates display refresh pacing at runtime).
+	@get @inline @realtime public i64 refreshRateHz() {
+		return self.refreshHz;
+	}
+
+	@set public void refreshRateHz(i64 refreshRateHz) {
+		if (refreshRateHz <= 0 || refreshRateHz > NANOS_PER_SECOND) {
+			throw InvalidArgumentError("refreshRateHz must be in 1..1000000000");
+		}
+		self.refreshHz = refreshRateHz;
+		self.targetNs = FrameStream.frameBudgetNs(refreshRateHz);
+	}
 
 	/// Target frame budget in nanoseconds derived from the current display refresh rate.
 	@inline @realtime public i64 targetBudgetNs { get => self.targetNs; }
@@ -182,15 +192,6 @@ public class FrameStream {
 		}
 		return peak;
 	} }
-
-	/// Updates display refresh pacing at runtime from the live display refresh rate.
-	public void setRefreshRateHz(i64 refreshRateHz) {
-		if (refreshRateHz <= 0 || refreshRateHz > NANOS_PER_SECOND) {
-			throw InvalidArgumentError("refreshRateHz must be in 1..1000000000");
-		}
-		self.refreshHz = refreshRateHz;
-		self.targetNs = FrameStream.frameBudgetNs(refreshRateHz);
-	}
 
 	/// Retires any submitted swapchain slots whose GPU fence has completed.
 	public i64 retireCompleted(i64 completedFence) {

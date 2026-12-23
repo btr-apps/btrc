@@ -147,7 +147,7 @@ public class RSA {
 			i64 take = Math.min(maskLen - written, 32);
 			out.copyRange(written, h, 0, take);
 			written += take;
-			counter = counter + 1;
+			counter += 1;
 		}
 		return out;
 	}

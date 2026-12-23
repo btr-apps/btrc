@@ -98,7 +98,7 @@ public class BLAKE2b implements IDigest {
 
 	@inline @realtime private void addCounter(u64 inc) {
 		u64 prev = self.tLo;
-		self.tLo = self.tLo + inc;
+		self.tLo += inc;
 		if (self.tLo < prev) {
 			self.tHi += 1;
 		}

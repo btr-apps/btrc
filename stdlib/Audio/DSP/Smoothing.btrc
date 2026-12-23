@@ -53,8 +53,12 @@ public class SmoothParam {
 	/// Current smoothed output value.
 	@inline @dsp public f32 currentValue { get => f32(self.current); }
 
-	/// Destination target value (assigning starts a ramp from the current value and ignores non-finite inputs, `@dsp`).
-	@dsp public f32 targetValue { get => f32(self.target); set {
+	/// Destination target value (`@inline @dsp` read; assigning starts a ramp from the current value and ignores non-finite inputs, `@dsp`).
+	@get @inline @dsp public f32 targetValue() {
+		return f32(self.target);
+	}
+
+	@set @dsp public void targetValue(f32 value) {
 		if (!Math.isFinite(f64(value))) {
 			return;
 		}
@@ -81,7 +85,7 @@ public class SmoothParam {
 					self.stepDelta = step;
 				}
 		}
-	} }
+	}
 
 	/// Whether the smoother is still moving toward `targetValue`.
 	@inline @dsp public bool isSmoothing { get => self.current != self.target; }

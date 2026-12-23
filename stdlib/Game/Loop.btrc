@@ -258,7 +258,7 @@ public class GameLoop {
 
 	/// Reconfigures presentation pacing in place for a new runtime display `refreshRateHz`, preserving swapchain and timing history.
 	public void reconfigureDisplayRefreshRateHz(i64 refreshRateHz) {
-		self.stream.setRefreshRateHz(refreshRateHz);
+		self.stream.refreshRateHz = refreshRateHz;
 	}
 
 	/// Advances fixed-timestep simulation by explicit `deltaSec` with zero allocations (`@realtime`).

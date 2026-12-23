@@ -12,6 +12,7 @@ const i64 BLAKE2S_MAX_DIGEST_BYTES = 32;
 const i64 BLAKE2S_MAX_KEY_BYTES = 32;
 const i64 BLAKE2S_STATE_WORDS = 8;
 const i64 BLAKE2S_WORK_WORDS = 16;
+const i64 BLAKE2S_WORD_BYTES = 4;
 const i64 BLAKE2S_ROUNDS = 10;
 const u32 BLAKE2S_PARAM_BASE = 0x01010000;
 
@@ -97,7 +98,7 @@ public class BLAKE2s implements IDigest {
 
 	@inline @realtime private void addCounter(u32 inc) {
 		u32 prev = self.tLo;
-		self.tLo = self.tLo + inc;
+		self.tLo += inc;
 		if (self.tLo < prev) {
 			self.tHi += 1;
 		}
@@ -119,7 +120,7 @@ public class BLAKE2s implements IDigest {
 		MemoryRange<u32> v = self.v;
 		MemoryRange<u32> m = self.m;
 		for (i64 i = 0; i < BLAKE2S_WORK_WORDS; i += 1) {
-			m[i] = CodecOps.readU32LE(src, offset + i * 4);
+			m[i] = CodecOps.readU32LE(src, offset + i * BLAKE2S_WORD_BYTES);
 		}
 		for (i64 i = 0; i < BLAKE2S_STATE_WORDS; i += 1) {
 			v[i] = self.h[i];
@@ -179,7 +180,7 @@ public class BLAKE2s implements IDigest {
 		self.block.fillRange(0, self.blockLen, BLAKE2S_BLOCK_BYTES - self.blockLen);
 		self.compress(self.block, 0, true);
 		for (i64 i = 0; i < BLAKE2S_STATE_WORDS; i += 1) {
-			CodecOps.writeU32LE(self.block, i * 4, self.h[i]);
+			CodecOps.writeU32LE(self.block, i * BLAKE2S_WORD_BYTES, self.h[i]);
 		}
 		out.copyRange(0, self.block, 0, self.outLen);
 		self.reset();

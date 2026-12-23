@@ -40,10 +40,10 @@ public class SHA256 implements IDigest {
 	}
 
 	/// SHA-256 digest length in bytes (`32`).
-	@realtime @range(min = 1) public i64 digestSize { get => 32; }
+	@inline @realtime @range(min = 1) public i64 digestSize { get => 32; }
 
 	/// SHA-256 compression block length in bytes (`64`).
-	@realtime @range(min = 1) public i64 blockSize { get => 64; }
+	@inline @realtime @range(min = 1) public i64 blockSize { get => 64; }
 
 	private void compress(MemoryRange<u8> src, i64 offset) {
 		MemoryRange<u32> w = self.schedule;

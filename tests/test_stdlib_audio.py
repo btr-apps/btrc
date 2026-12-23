@@ -547,6 +547,11 @@ import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
 
+class WeakProcProbe {
+	@weak public GainProcessor? target = null;
+	public WeakProcProbe(GainProcessor p) { self.target = p; }
+}
+
 void main() {
 	// Arbitrary user-defined bus hierarchy: Footsteps -> World -> Master, plus Music -> Master, Dialogue -> Master.
 	AudioBusMixer mixer = AudioBusMixer(48000.0, 64);
@@ -673,9 +678,34 @@ void main() {
 	var (lL, lR) = spatialStereoGains2D(f32x2(0.0, 0.0), f32x2(-4.0, 0.0), 1.0, 20.0, 1.0);
 	f32 farAtt = distanceAttenuation(100.0, 1.0, 50.0, 1.0, AttenuationModel.Linear);
 	bool removedOk = mixer.removeBus(world) && !mixer.hasBus(world) && mixer.busParent(footsteps) == master && mixer.busCount == 4;
+	// 5. ARC drop regression: parent-child AudioBusMixer & removed buses drop immediately with zero retain cycles.
+	WeakProcProbe? wParent = null;
+	WeakProcProbe? wChild = null;
+	WeakProcProbe? wRemoved = null;
+	bool rmDropOk = false;
+	{
+		AudioBusMixer leakMix = AudioBusMixer(48000.0, 16);
+		u64 pBus = leakMix.createBus("P");
+		u64 cBus = leakMix.createBus("C", pBus);
+		u64 rmBus = leakMix.createBus("Rm", cBus);
+		{
+			GainProcessor gp = GainProcessor(0.0);
+			GainProcessor gc = GainProcessor(0.0);
+			GainProcessor gr = GainProcessor(0.0);
+			wParent = WeakProcProbe(gp);
+			wChild = WeakProcProbe(gc);
+			wRemoved = WeakProcProbe(gr);
+			leakMix.addBusProcessor(pBus, gp);
+			leakMix.addBusProcessor(cBus, gc);
+			leakMix.addBusProcessor(rmBus, gr);
+		}
+		leakMix.removeBus(rmBus);
+		rmDropOk = wRemoved != null && wRemoved.target == null && wParent != null && wParent.target != null && wChild != null && wChild.target != null;
+	}
+	bool arcDropOk = rmDropOk && wParent != null && wParent.target == null && wChild != null && wChild.target == null && Runtime.collectCycles() == 0;
 	Console.print(treeOk && baseOk && muteOk && soloOk);
 	Console.print(duckOk && delayTailOk && muteCutsTail && parentIsolationOk && subchainAndHiRateOk && joinDepthRejected
-		&& rR > rL && lL > lR && farAtt == 0.0 && removedOk);
+		&& rR > rL && lL > lR && farAtt == 0.0 && removedOk && arcDropOk);
 }
 """)
         self.assertEqual(lines, ["true", "true"])

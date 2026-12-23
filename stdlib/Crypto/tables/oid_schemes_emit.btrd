@@ -1,7 +1,32 @@
 //! Renderer for `Library.Crypto.SchemeTable`.
 
-@render("file", body = "//! Generated cryptographic algorithm metadata and ASN.1 OID lookup tables.\n\n/// Returns the digest output size in bytes for `scheme`, or `-1` if unknown.\n@noThrow i64 schemeDigestSize(string scheme) {{\n{@digest_ifs}\n\treturn -1;\n}}\n\n/// Returns the internal block size in bytes for `scheme`, or `-1` if unknown.\n@noThrow i64 schemeBlockSize(string scheme) {{\n{@block_ifs}\n\treturn -1;\n}}\n\n/// Returns the key size in bytes for `scheme`, or `-1` if unknown.\n@noThrow i64 schemeKeySize(string scheme) {{\n{@key_ifs}\n\treturn -1;\n}}\n\n/// Returns the nonce size in bytes for `scheme`, or `-1` if unknown.\n@noThrow i64 schemeNonceSize(string scheme) {{\n{@nonce_ifs}\n\treturn -1;\n}}\n\n/// Returns the authentication tag or signature size in bytes for `scheme`, or `-1` if unknown.\n@noThrow i64 schemeTagSize(string scheme) {{\n{@tag_ifs}\n\treturn -1;\n}}\n\n/// Returns the dotted ASN.1 OID string for `scheme`, or `\"\"` if unknown.\n@noThrow string schemeOid(string scheme) {{\n{@oid_ifs}\n\treturn \"\";\n}}\n")
+@render("file",
+	body = "//! Generated cryptographic algorithm metadata and ASN.1 OID lookup tables.\n\n{@fn_digest}\n\n{@fn_block}\n\n{@fn_key}\n\n{@fn_nonce}\n\n{@fn_tag}\n\n{@fn_oid}\n")
 render file;
+
+@render("fn_digest",
+	body = "/// Returns the digest output size in bytes for `scheme`, or `-1` if unknown.\n@noThrow i64 schemeDigestSize(string scheme) {{\n{@digest_ifs}\n\treturn -1;\n}}")
+render fn_digest;
+
+@render("fn_block",
+	body = "/// Returns the internal block size in bytes for `scheme`, or `-1` if unknown.\n@noThrow i64 schemeBlockSize(string scheme) {{\n{@block_ifs}\n\treturn -1;\n}}")
+render fn_block;
+
+@render("fn_key",
+	body = "/// Returns the key size in bytes for `scheme`, or `-1` if unknown.\n@noThrow i64 schemeKeySize(string scheme) {{\n{@key_ifs}\n\treturn -1;\n}}")
+render fn_key;
+
+@render("fn_nonce",
+	body = "/// Returns the nonce size in bytes for `scheme`, or `-1` if unknown.\n@noThrow i64 schemeNonceSize(string scheme) {{\n{@nonce_ifs}\n\treturn -1;\n}}")
+render fn_nonce;
+
+@render("fn_tag",
+	body = "/// Returns the authentication tag or signature size in bytes for `scheme`, or `-1` if unknown.\n@noThrow i64 schemeTagSize(string scheme) {{\n{@tag_ifs}\n\treturn -1;\n}}")
+render fn_tag;
+
+@render("fn_oid",
+	body = "/// Returns the dotted ASN.1 OID string for `scheme`, or `\"\"` if unknown.\n@noThrow string schemeOid(string scheme) {{\n{@oid_ifs}\n\treturn \"\";\n}}")
+render fn_oid;
 
 @render("digest_ifs", each = "scheme", sep = "\n",
 	body = "\tif (scheme == \"{name}\") {{ return {digest_size}; }}")

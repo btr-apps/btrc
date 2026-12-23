@@ -1,4 +1,29 @@
 //! Thin POSIX Unix domain socket dispatch shim (`PosixUnixSocket`).
 
-@render("file", body = "//! Generated POSIX Unix domain socket dispatch shim. Do not edit.\n\nimport Library.Net.PosixUnixSocket;\n\ni64 unixSocketMonotonicNanos() {{ return posixUnixSocketMonotonicNanos(); }}\nvoid throwUnixSocketTimeout(string op, i32 timeoutMs) {{ posixThrowUnixSocketTimeout(op, timeoutMs); }}\n\nclass PlatformUnixStream extends PosixUnixStream {{\n\tPlatformUnixStream(i32 rawFd) {{ super(rawFd); }}\n\tstatic PlatformUnixStream connect(string path) {{\n\t\ti32 fd = posixUnixConnectFd(path);\n\t\ttry {{ return PlatformUnixStream(fd); }} catch (IError err) {{ posixCloseUnixFd(fd); throw err; }}\n\t}}\n}}\n\nclass PlatformUnixListener extends PosixUnixListener {{\n\tPlatformUnixListener(i32 rawFd, string boundPath) {{ super(rawFd, boundPath); }}\n\tstatic PlatformUnixListener bind(string path, i32 backlog) {{\n\t\ti32 fd = posixUnixBindFd(path, backlog);\n\t\ttry {{ return PlatformUnixListener(fd, path); }} catch (IError err) {{ posixCleanupBoundUnixFd(fd, path); throw err; }}\n\t}}\n\tPlatformUnixStream? accept(i32 timeoutMs) {{\n\t\ti32? fd = self.acceptFd(timeoutMs);\n\t\tif (fd == null) {{ return null; }}\n\t\ttry {{ return PlatformUnixStream(fd); }} catch (IError err) {{ posixCloseUnixFd(fd); throw err; }}\n\t}}\n}}\n")
+@render("file",
+	body = "//! Generated POSIX Unix domain socket dispatch shim. Do not edit.\n\nimport Library.Net.PosixUnixSocket;\n\n{@helpers}\n\n{@stream_cls}\n\n{@listener_cls}\n")
 render file;
+
+@render("helpers",
+	body = "i64 unixSocketMonotonicNanos() {{ return posixUnixSocketMonotonicNanos(); }}\nvoid throwUnixSocketTimeout(string op, i32 timeoutMs) {{ posixThrowUnixSocketTimeout(op, timeoutMs); }}")
+render helpers;
+
+@render("stream_cls",
+	body = "class PlatformUnixStream extends PosixUnixStream {{\n\tPlatformUnixStream(i32 rawFd) {{ super(rawFd); }}\n{@stream_connect}\n}}")
+render stream_cls;
+
+@render("stream_connect",
+	body = "\tstatic PlatformUnixStream connect(string path) {{\n\t\ti32 fd = posixUnixConnectFd(path);\n\t\ttry {{ return PlatformUnixStream(fd); }} catch (IError err) {{ posixCloseUnixFd(fd); throw err; }}\n\t}}")
+render stream_connect;
+
+@render("listener_cls",
+	body = "class PlatformUnixListener extends PosixUnixListener {{\n\tPlatformUnixListener(i32 rawFd, string boundPath) {{ super(rawFd, boundPath); }}\n{@listener_bind}\n{@listener_accept}\n}}")
+render listener_cls;
+
+@render("listener_bind",
+	body = "\tstatic PlatformUnixListener bind(string path, i32 backlog) {{\n\t\ti32 fd = posixUnixBindFd(path, backlog);\n\t\ttry {{ return PlatformUnixListener(fd, path); }} catch (IError err) {{ posixCleanupBoundUnixFd(fd, path); throw err; }}\n\t}}")
+render listener_bind;
+
+@render("listener_accept",
+	body = "\tPlatformUnixStream? accept(i32 timeoutMs) {{\n\t\ti32? fd = self.acceptFd(timeoutMs);\n\t\tif (fd == null) {{ return null; }}\n\t\ttry {{ return PlatformUnixStream(fd); }} catch (IError err) {{ posixCloseUnixFd(fd); throw err; }}\n\t}}")
+render listener_accept;

@@ -54,10 +54,10 @@ public class SHA1 implements IDigest {
 	}
 
 	/// SHA-1 digest size in bytes (`20`).
-	@realtime @range(min = 1) public i64 digestSize { get => 20; }
+	@inline @realtime @range(min = 1) public i64 digestSize { get => 20; }
 
 	/// SHA-1 block size in bytes (`64`).
-	@realtime @range(min = 1) public i64 blockSize { get => 64; }
+	@inline @realtime @range(min = 1) public i64 blockSize { get => 64; }
 
 	private void compress(MemoryRange<u8> src, i64 offset) {
 		MemoryRange<u32> w = self.w;
@@ -223,10 +223,10 @@ public class MD5 implements IDigest {
 	}
 
 	/// MD5 digest size in bytes (`16`).
-	@realtime @range(min = 1) public i64 digestSize { get => 16; }
+	@inline @realtime @range(min = 1) public i64 digestSize { get => 16; }
 
 	/// MD5 block size in bytes (`64`).
-	@realtime @range(min = 1) public i64 blockSize { get => 64; }
+	@inline @realtime @range(min = 1) public i64 blockSize { get => 64; }
 
 	private void compress(MemoryRange<u8> src, i64 offset) {
 		MemoryRange<u32> m = self.m;

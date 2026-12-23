@@ -108,7 +108,7 @@ public class ChaCha20 {
 			i64 pos = 0;
 			while (pos < input.length) {
 				ChaCha20.blockWithScratch(init, work, ctr, ks);
-				ctr = ctr + 1;
+				ctr += 1;
 				i64 take = Math.min(input.length - pos, 64);
 				for (i64 i = 0; i < take; i += 1) {
 					output[pos + i] = input[pos + i] ^ ks[i];

@@ -24,7 +24,7 @@ class BusState {
 	u64 handle = 0;
 	string busName;
 	u64? parentHandle;
-	BusState? parentRef = null;
+	@weak BusState? parentRef = null;
 	Vector<BusState> children;
 	MemoryRange<f32> stageL;
 	MemoryRange<f32> stageR;
@@ -108,6 +108,15 @@ public class AudioBusMixer {
 		self.topDownBuses = Vector<BusState>();
 		self.bottomUpBuses = Vector<BusState>();
 		self.duckRules = Vector<SidechainDuckRule>();
+	}
+
+	~AudioBusMixer() {
+		try {
+			for bus in self.buses {
+				bus.children.clear();
+				bus.parentRef = null;
+			}
+		} catch (IError ignored) {}
 	}
 
 	/// Dynamic sample rate in Hz.
@@ -208,6 +217,8 @@ public class AudioBusMixer {
 			return false;
 		}
 		u64? fallbackParent = removed.parentHandle;
+		removed.parentRef = null;
+		removed.children.clear();
 		Vector<BusState> nextBuses = Vector<BusState>(self.buses.length);
 		for b in self.buses {
 			if (b.handle != busHandle) {

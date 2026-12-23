@@ -142,7 +142,7 @@ public abstract class AudioProcessorBase implements IAudioProcessor {
 		return v >= 0 ? v : 0;
 	} }
 
-	@dsp @range(min = 0) public i64 paramCount { get => self.specs.length; }
+	@inline @dsp @range(min = 0) public i64 paramCount { get => self.specs.length; }
 
 	/// Overridable control-thread hook invoked by `prepare` after validating `sampleRate` and `maxBlockSize`.
 	public void onPrepare(f64 sampleRate, i64 maxBlockSize) {}
@@ -289,11 +289,15 @@ public class BiquadProcessor extends AudioProcessorBase {
 		self.setParam(BIQUAD_PARAM_GAIN_DB, gainDb);
 	}
 
-	/// Biquad response shape (updating reconfigures filter coefficients without allocating, `@dsp`).
-	@dsp public BiquadType kind { get => self.filterType; set {
+	/// Biquad response shape (`@inline @dsp` read; updating reconfigures filter coefficients without allocating, `@dsp`).
+	@get @inline @dsp public BiquadType kind() {
+		return self.filterType;
+	}
+
+	@set @dsp public void kind(BiquadType value) {
 		self.filterType = value;
 		self.reconfigure();
-	} }
+	}
 
 	@dsp private void reconfigure() {
 		if (self.sampleRate <= 0.0) {

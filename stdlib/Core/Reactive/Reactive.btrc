@@ -93,11 +93,12 @@ public class Subscription {
 		self.subId = subId;
 	}
 
-	/// Whether this subscription is still active and its owning graph is alive.
-	public bool isActive { get => self.active && self.graph != null; }
+	/// Unsubscribes automatically when this handle is dropped without an explicit `close()`.
+	~Subscription() {
+		self.closeInternal();
+	}
 
-	/// Unsubscribes the listener immediately. Safe to call multiple times.
-	@closes @noThrow public void close() {
+	@noThrow private void closeInternal() {
 		if (!self.active) {
 			return;
 		}
@@ -109,6 +110,14 @@ public class Subscription {
 			} catch (IError ignored) {}
 		}
 		self.graph = null;
+	}
+
+	/// Whether this subscription is still active and its owning graph is alive.
+	@inline @realtime public bool isActive { get => self.active && self.graph != null; }
+
+	/// Unsubscribes the listener immediately. Safe to call multiple times.
+	@closes @noThrow public void close() {
+		self.closeInternal();
 	}
 }
 

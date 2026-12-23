@@ -770,10 +770,10 @@ void main() {
 		FrameTiming t3 = fs.present(s3, 3, 6000000);   // 3ms
 		bool pureCountOk = fs.inFlightCount == 3 && fs.retireAndCountInFlight(1) == 2 && fs.inFlightCount == 2;
 		FrameSlot? s4 = fs.acquireNextFrame(1, 13000000);
-		fs.setRefreshRateHz(60);
+		fs.refreshRateHz = 60;
 		fsOk = pureCountOk && !t1.overBudget && t2.overBudget && !t3.overBudget
 			&& fs.presentedCount == 3 && fs.missedDeadlineCount == 1
-			&& s4 != null && s4.slotIndex == 0 && fs.targetBudgetNs == 16666666
+			&& s4 != null && s4.slotIndex == 0 && fs.refreshRateHz == 60 && fs.targetBudgetNs == 16666666
 			&& fs.averageFrameNs == 5666666 && fs.maxFrameNs == 10000000;
 	}
 	// Overflow-safe averageFrameNs across huge durations (~I64_MAX/2 each).

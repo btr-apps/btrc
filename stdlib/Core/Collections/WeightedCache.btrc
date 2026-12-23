@@ -48,7 +48,7 @@ public class WeightedCache<K : IEquatable, V> {
 	}
 
 	/// Callback invoked whenever an LRU entry is evicted to stay within `maxWeight` (`null` disables notifications).
-	public Function<void(K, V)>? onEvict { get => self.onEvictCallback; set {
+	@inline @realtime public Function<void(K, V)>? onEvict { get => self.onEvictCallback; set {
 		self.onEvictCallback = value;
 	} }
 

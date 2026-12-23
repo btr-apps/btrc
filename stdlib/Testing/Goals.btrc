@@ -25,7 +25,7 @@ public enum GoalStatus : u8 { Pending = 0, Passed = 1, Failed = 2 }
 }
 
 /// Canonical wire name for `cmp` (`"lte"`, `"gte"`, `"eq"`, `"lt"`, `"gt"`).
-@noThrow public string goalComparatorName(GoalComparator cmp) {
+@inline @noThrow public string goalComparatorName(GoalComparator cmp) {
 	switch (cmp) {
 		case GoalComparator.LessOrEqual:
 			return "lte";
@@ -60,7 +60,7 @@ public enum GoalStatus : u8 { Pending = 0, Passed = 1, Failed = 2 }
 }
 
 /// Wire name for `status` (`"pending"`, `"passed"`, or `"failed"`).
-@noThrow public string goalStatusName(GoalStatus status) {
+@inline @noThrow public string goalStatusName(GoalStatus status) {
 	switch (status) {
 		case GoalStatus.Pending:
 			return "pending";
@@ -236,7 +236,7 @@ public class GoalEvaluation {
 	@inline @realtime public bool passed { get => self.statusVal == GoalStatus.Passed; }
 
 	/// Wire status token (`"pending"`, `"passed"`, or `"failed"`).
-	@noThrow public string statusName { get => goalStatusName(self.statusVal); }
+	@inline @noThrow public string statusName { get => goalStatusName(self.statusVal); }
 
 	/// Serializes this evaluation into a `JSONValue.Object`.
 	public JSONValue toJSONValue() {
