@@ -921,6 +921,8 @@ irreducible equal;
 irreducible equalBool;
 @emit("{a} == {b}")
 irreducible equalEnum;
+@emit("((const void *)({a}) == (const void *)({b}))")
+irreducible sameObject;
 @emit("{type}__{field}")
 irreducible readStatic;
 @emit("{a} != {b}")

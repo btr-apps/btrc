@@ -648,6 +648,28 @@ bool differsFromPresent<T : IEquatable>(Optional<T> a, T b) {
 	!(a == b)
 }
 
+/// Reference identity on two objects: `a === b` is true iff both refer to the exact same instance.
+@irreducible("a === b", precedence = 6)
+bool sameObject<A : object, B : object>(A a, B b);
+
+/// Reference identity when the left operand is optional (`prev === cur`).
+@reducible("a === b", precedence = 6)
+bool sameOptionalObject<A : object, B : object>(Optional<A> a, B b) {
+	a != null && a === b
+}
+
+/// Reference non-identity on two objects: `a !== b` is `!(a === b)`.
+@reducible("a !== b", precedence = 6)
+bool differentObject<A : object, B : object>(A a, B b) {
+	!(a === b)
+}
+
+/// Reference non-identity when the left operand is optional.
+@reducible("a !== b", precedence = 6)
+bool differentOptionalObject<A : object, B : object>(Optional<A> a, B b) {
+	!(a === b)
+}
+
 /// Whether an optional has a value. Where it does, a variable is read as that value: in
 /// `if (next != null) { ... }` the block reads `next` as a `Track`, not as a `Track?`.
 @irreducible("value != null", precedence = 6) @narrows(value)

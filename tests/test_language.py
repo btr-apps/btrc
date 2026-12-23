@@ -781,6 +781,34 @@ class Errors(Case):
         (workspace.package / "package.btrd").unlink()
         self.assertEqual(workspace.build().diagnostics, ["package.btrd: error E0004: a package needs a package.btrd"])
 
+    def test_reference_identity_operators(self):
+        before = (
+            "interface INamed { i64 id(); }\n"
+            "class Box implements INamed {\n"
+            "\ti64 v;\n"
+            "\tpublic Box(i64 v) { self.v = v; }\n"
+            "\tpublic i64 id() { return self.v; }\n"
+            "\tpublic bool operator ==(Box other) { return self.v == other.v; }\n"
+            "}\n"
+            "@realtime @noThrow bool checkRt(Box a, Box b, Box? opt) { return a === b && opt !== b; }\n\n"
+        )
+        self.prints(
+            ["true", "false", "true", "true", "false", "true", "true", "false", "true"],
+            "Box a = Box(7); Box b = Box(7); Box alias = a; INamed iface = a; Box? none = null; Box? some = a;",
+            "Console.print(a == b);",
+            "Console.print(a === b);",
+            "Console.print(a !== b);",
+            "Console.print(a === alias);",
+            "Console.print(a !== alias);",
+            "Console.print(iface === a);",
+            "Console.print(some === a);",
+            "Console.print(none === a);",
+            "Console.print(checkRt(a, alias, none));",
+            before=before,
+        )
+        # Reference identity rejects non-object scalars cleanly.
+        self.reports("Program.btrc:5:18: error E0106: no '===' takes (i64, i64)", "i64 x = 1;", "Console.print(x === x);")
+
 
 if __name__ == "__main__":
     unittest.main()
