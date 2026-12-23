@@ -24,7 +24,8 @@ OBJC_SEL_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_:]*\Z")
 OBJC_ENC_RE = re.compile(r"\A[vBcCsSiIqQfd@:#^*?:\[\]0-9]+\Z")
 UUID_RE = re.compile(r"\A([0-9A-Fa-f]{8})-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{4})-([0-9A-Fa-f]{12})\Z")
 CLOSED_VAL_RE = re.compile(r"\A(?:-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|0x[0-9A-Fa-f]+|)\Z")
-REC_KEYS = frozenset({"name", "c-type", "alloc", "destroy", "release", "closes", "fields"})
+REC_KEYS = frozenset({"name", "c-type", "alloc", "destroy", "release", "closes", "fields", "handle-pattern",
+                      "handle-c-type"})
 CB_KEYS = frozenset({"name", "sig-type", "mode", "c-result", "result", "closed-value", "realtime", "thread",
                      "params", "calls"})
 DEL_KEYS = frozenset({"name", "objc-name", "super", "protocols", "thread", "handle-pattern", "handle-c-type",
@@ -106,8 +107,17 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface) -> tuple[Co
         extra_handles.append({
             "pattern": f"^{c_pfx}{re.escape(tag)}\\s*\\*$", "name": name, "ownership": own, "release": rel,
             "closes": t_b if rec.get("closes") else f_b, "rawType": ptr_t, "cType": f"{ct} *",
-            "noAggregate": f_b, "recTag": rtag,
+            "noAggregate": f_b, "recTag": rtag, "unify": t_b if rec.get("handle-pattern") else f_b,
         })
+        if pat := rec.get("handle-pattern", ""):
+            try:
+                re.compile(pat)
+            except re.error as err:
+                raise BindingError("E0144", f"invalid handle-pattern on '{name}': {err}") from None
+            hc = norm_c_abi(rec.get("handle-c-type", f"{ct} *"), "handle-c-type")
+            extra_handles.append({"pattern": pat, "name": name, "ownership": own, "release": rel,
+                                  "closes": t_b if rec.get("closes") else f_b, "rawType": ptr_t, "cType": hc,
+                                  "noAggregate": f_b, "unify": t_b})
     for key in ("delegates", "com-sinks"):
         for it in entry.get(key, ()):
             skip.add(it["name"])

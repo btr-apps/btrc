@@ -19,6 +19,10 @@ syntax objc_property;
 syntax objc_class_prop;
 @syntax("getter")
 syntax objc_getter;
+@syntax("setter")
+syntax objc_setter;
+@syntax("readonly")
+syntax objc_readonly;
 @syntax("@class")
 syntax objc_class_fwd;
 @syntax("@optional", "@required")
@@ -159,6 +163,10 @@ handle apple_cf_allocator;
 handle apple_cf_ref;
 @map(pattern = "^(NS|UI|MTL|AV|CA)[A-Za-z0-9_]+\\s*\\*$", ownership = "rc", retain = "objc_retain", release = "objc_release", outRetain = "true", noAggregate = "true", rawType = "Address<u8>", cType = "id")
 handle apple_objc_obj;
+@map(pattern = "^id$", name = "ObjcId", ownership = "rc", retain = "objc_retain", release = "objc_release", outRetain = "true", rawType = "Address<u8>", cType = "id")
+handle apple_objc_id;
+@map(pattern = "^SEL$", name = "ObjcSel", ownership = "borrowed", rawType = "Address<u8>", cType = "SEL")
+handle apple_objc_sel;
 @map(pattern = "^dispatch_object_t$", strip = "_t", ownership = "rc", retain = "dispatch_retain", release = "dispatch_release", rawType = "Address<u8>", cType = "void *", abiType = "void *")
 handle apple_dispatch_obj;
 @map(pattern = "^dispatch_(queue|queue_attr|queue_global|queue_serial|queue_concurrent|queue_main|group|source|semaphore|data|io|workloop)_t$", strip = "_t", ownership = "rc", retain = "dispatch_retain", release = "dispatch_release", rawType = "Address<u8>", cType = "void *")
@@ -194,6 +202,20 @@ rule apple_sdk_fw_ver_headers;
 @map(kind = "infallible", symbols = "CFStringGetLength,CFRetain,CFRelease,CFGetRetainCount,CFStringCreateWithCString,IOPSCopyPowerSourcesInfo,IOServiceGetMatchingService")
 rule apple_infallible;
 
+// Apple enum scalars used by AppKit / CoreGraphics / CoreText UI bindings.
+@map(kind = "enum_scalar", foreign = "NSApplicationActivationPolicy", to = "i64")
+rule apple_enum_app_policy;
+@map(kind = "enum_scalar", foreign = "NSWindowStyleMask", to = "u64")
+rule apple_enum_window_style;
+@map(kind = "enum_scalar", foreign = "NSVisualEffectMaterial", to = "i64")
+rule apple_enum_ve_material;
+@map(kind = "enum_scalar", foreign = "NSVisualEffectBlendingMode", to = "i64")
+rule apple_enum_ve_blending;
+@map(kind = "enum_scalar", foreign = "NSBackingStoreType", to = "u64")
+rule apple_enum_backing_store;
+@map(kind = "enum_scalar", foreign = "NSControlStateValue", to = "i64")
+rule apple_enum_control_state;
+
 // Declarative linker flag rules keyed by header prefix.
 @map(kind = "link_flags", prefix = "CoreFoundation/", flags = "-framework,CoreFoundation")
 rule apple_fw_cf;
@@ -213,3 +235,7 @@ rule apple_fw_ca;
 rule apple_fw_at;
 @map(kind = "link_flags", prefix = "Security/", flags = "-framework,Security")
 rule apple_fw_sec;
+@map(kind = "link_flags", prefix = "CoreText/", flags = "-framework,CoreText")
+rule apple_fw_ct;
+@map(kind = "link_flags", prefix = "QuartzCore/", flags = "-framework,QuartzCore")
+rule apple_fw_qc;

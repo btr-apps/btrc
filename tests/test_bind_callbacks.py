@@ -850,6 +850,76 @@ class BindCallbackTests(unittest.TestCase):
             self.assertEqual(res.diagnostics, [], res.diagnostics)
             self.assertEqual(out.strip(), "1:1:true:0")
 
+    def test_step18_property_setters_record_handle_pattern_and_unify(self):
+        """Verifies ObjC @property setter synthesis, record handle-pattern, unify handles, and enum_scalar returns."""
+        lang = loader.load(LANGUAGE)
+        convs = conventions.load_conventions(lang)
+        surf = conventions.load_surface(lang)
+        tr = {n: (t.lowest, t.highest) for n, t in lang.types.items()
+              if t.lowest is not None and t.highest is not None and t.mantissa is None}
+        int_t = frozenset(tr)
+        signed_t = frozenset(n for n, (lo, _) in tr.items() if lo < 0)
+        byte_t = frozenset(n for n, (lo, hi) in tr.items() if lo >= -128 and hi <= 255)
+        objc_hdr = (
+            "typedef signed long NSInteger;\n"
+            "typedef enum NSApplicationActivationPolicy : NSInteger { NSAppRegular = 0, NSAppAccessory = 1 } "
+            "NSApplicationActivationPolicy;\n"
+            "@interface NSView\n"
+            "@property (nonatomic) double alphaValue;\n"
+            "@property (nonatomic, readonly) double backingScale;\n"
+            "@property (nonatomic, setter=applyLevel:) NSInteger level;\n"
+            "- (NSApplicationActivationPolicy)activationPolicy;\n"
+            "- (void)addSubview:(NSView *)subview;\n"
+            "@end\n"
+            "@interface NSButton : NSView\n"
+            "+ (NSButton *)makeButton;\n"
+            "@end\n"
+        )
+        c_hdr = (
+            "struct sockaddr { unsigned short sa_family; char sa_data[14]; };\n"
+            "struct sockaddr_un { unsigned short sun_family; char sun_path[104]; };\n"
+            "int bind_unix(int fd, const struct sockaddr *addr, unsigned int len);\n"
+        )
+        reserved = frozenset(lang.keywords | set(lang.types) | set(lang.aliases) | set(lang.prelude) | set(lang.generic))
+        # 1. ObjC @property setters + readonly omission + enum_scalar return + unify = "true"
+        apple_c = convs["apple"]
+        unified = conventions.Convention(
+            "ui_apple", apple_c.reader, apple_c.parent, apple_c.syntax, apple_c.type_maps,
+            [{"pattern": r"^(NSView|NSButton)\s*\*$", "name": "NSView", "ownership": "rc",
+              "retain": "objc_retain", "release": "objc_release", "outRetain": "true",
+              "noAggregate": "true", "rawType": "Address<u8>", "cType": "id", "unify": "true"},
+             *apple_c.handles], apple_c.rules)
+        r1 = bind_c.CReader(unified, type_ranges=tr)
+        r1.read_text(objc_hdr, "ui.h")
+        self.assertIn("NSView.setAlphaValue:", r1.unit.functions)
+        self.assertIn("NSView.applyLevel:", r1.unit.functions)
+        self.assertNotIn("NSView.setBackingScale:", r1.unit.functions)
+        clf = bind_classify.Classifier(
+            "Ui.Raw", unified, surf, r1.unit, reserved, {}, byte_t, int_t, signed_t, tr)
+        mod = clf.classify_all(["NSView.alphaValue", "NSView.setAlphaValue:", "NSView.applyLevel:",
+                                "NSView.activationPolicy", "NSView.addSubview:", "NSButton.makeButton"],
+                               [("ui.h", False)])
+        by_name = {f.safe_name: f for f in mod.functions}
+        self.assertEqual(by_name["NSView_activationPolicy"].ret_type, "i64")
+        self.assertEqual(by_name["NSView_setAlphaValue"].params[1].btrc_type, "f64")
+        self.assertEqual(by_name["NSView_applyLevel"].params[1].btrc_type, "i64")
+        self.assertEqual(by_name["NSButton_makeButton"].ret_type, "NSView?")
+        self.assertEqual(by_name["NSView_addSubview"].params[1].btrc_type, "NSView")
+        # 2. Record handle-pattern allowing UnixSockAddr to satisfy const struct sockaddr *
+        from btrc import bind_cb
+        posix_c = convs["posix"]
+        entry = {"records": [{"name": "UnixSockAddr", "c-type": "struct sockaddr_un",
+                              "handle-pattern": r"^(?:const\s+)?sockaddr\s*\*$",
+                              "handle-c-type": "const struct sockaddr *"}]}
+        self.assertIsNone(bind_cb.validate_entry(entry))
+        aug, _ = bind_cb.prepare_convention(posix_c, entry, surf)
+        r2 = bind_c.CReader(aug, type_ranges=tr)
+        r2.read_text(c_hdr, "un.h")
+        clf2 = bind_classify.Classifier(
+            "Un.Raw", aug, surf, r2.unit, reserved, {}, byte_t, int_t, signed_t, tr)
+        mod2 = clf2.classify_all(["bind_unix"], [("un.h", True)])
+        self.assertEqual(mod2.functions[0].params[1].btrc_type, "UnixSockAddr")
+
 
 if __name__ == "__main__":
     unittest.main()

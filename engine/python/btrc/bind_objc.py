@@ -5,7 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 from .bind_scan import find_decl_end, matched_close, skip_angle, skip_balanced
-from .conventions import RawFunc, RawParam
+from .conventions import RawFunc, RawParam, RawTypeRef
+
+
+def _prop_attr(pattrs: list[str], keys: frozenset[str]) -> str:
+    return next((pattrs[j + 2] for j in range(len(pattrs) - 2)
+                 if pattrs[j] in keys and pattrs[j + 1] == "=" and pattrs[j + 2].isidentifier()), "")
 
 
 def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonnull: bool,
@@ -32,7 +37,8 @@ def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonn
         reader.objc_types.add(owner)
         if is_proto:
             reader.unit.protocols.setdefault(owner, {})
-    s_end, s_prop, s_getter = (reader.conv.syntax_set(r) for r in ("objc_end", "objc_property", "objc_getter"))
+    s_end, s_prop, s_getter, s_setter, s_ro = (
+        reader.conv.syntax_set(r) for r in ("objc_end", "objc_property", "objc_getter", "objc_setter", "objc_readonly"))
     s_nb, s_ne = reader.conv.syntax_set("assume_nonnull_begin"), reader.conv.syntax_set("assume_nonnull_end")
     while pos < len(toks) and toks[pos] not in s_end:
         t = toks[pos]
@@ -50,8 +56,7 @@ def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonn
             bpos = matched_close(body, 0, "(", ")") if body and body[0] == "(" else 0
             if bpos >= 0:
                 pattrs = body[1:bpos - 1] if bpos > 1 else []
-                getter = next((pattrs[j + 2] for j in range(len(pattrs) - 2)
-                               if pattrs[j] in s_getter and pattrs[j + 1] == "=" and pattrs[j + 2].isidentifier()), "")
+                getter = _prop_attr(pattrs, s_getter)
                 cl, meta = reader._clean_attrs(body[bpos:])
                 if meta["nullable"] is None and pattrs:
                     meta["nullable"] = reader._clean_attrs(pattrs)[1]["nullable"]
@@ -63,6 +68,15 @@ def parse_objc_block(reader, toks: list[str], pos: int, header: str, assume_nonn
                     reader.unit.functions[f"{owner}.{cl[-1]}" if owner else cl[-1]] = fn
                     if is_proto and owner:
                         reader.unit.protocols.setdefault(owner, {})[fn.name] = fn
+                    if not (set(pattrs) & s_ro) and (void_t := reader.conv.first_token("void_tok")):
+                        cust = _prop_attr(pattrs, s_setter)
+                        setter = (cust + ":") if cust else f"set{cl[-1][0].upper()}{cl[-1][1:]}:"
+                        sfn = RawFunc(setter, RawTypeRef(void_t, void_t), [RawParam(cl[-1], fn.result)],
+                                      kind="objc_msg", owner=owner, is_static=fn.is_static, header=header,
+                                      header_path=real)
+                        reader.unit.functions.setdefault(f"{owner}.{setter}" if owner else setter, sfn)
+                        if is_proto and owner:
+                            reader.unit.protocols.setdefault(owner, {}).setdefault(setter, sfn)
             pos = end + (1 if end < len(toks) and toks[end] == ";" else 0)
         else:
             pos += 1

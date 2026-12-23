@@ -91,25 +91,25 @@ class Classifier:
         return any((include_fallback or not e[2]) and self._handle_hit(e, raw, c_tag) for e in self._rx_handles)
 
     def _match_handle(self, raw: str, c_tag: str = "") -> HandleSpec | None:
-        ut, rp = self.unit.types.get(raw), self._mp("rawPtr")
+        ct = self.conv.first_token("const_tok")
         for entry in self._rx_handles:
             if self._handle_hit(entry, raw, c_tag):
                 spec = entry[1]
                 hname = spec.get("name") or pascal_handle(raw, spec.get("strip", ""))
                 if not (hname.isascii() and hname.isidentifier()) or hname in self.reserved:
                     raise self._err(f"handle name '{hname}' (for '{raw}') conflicts with reserved or prelude type")
-                sig = (br.norm_handle_key(raw, self.conv.first_token("const_tok")), c_tag, spec["pattern"])
+                sig = (("", "", hname) if spec.get("unify", "").startswith("t")
+                       else (br.norm_handle_key(raw, ct), c_tag, spec["pattern"]))
                 if (h := self.handles.get(hname)) is not None:
                     if self._handle_raw[hname] != sig:
                         raise self._err(f"handle '{hname}' collides for '{self._handle_raw[hname][0]}' and '{raw}'")
                     return h
-                ut2 = ut or self.unit.types.get(hname)
-                closes = spec.get("closes", "").startswith("t") or bool(ut2 and ut2.closeable)
-                h = HandleSpec(hname, spec["ownership"], spec.get("rawType", rp),
-                               spec.get("cType", br.format_c_abi(raw, c_tag, self.conv.first_token("const_tok"))),
-                               spec.get("retain", ""), spec.get("release", ""), closes,
-                               spec.get("nullable", "").startswith("t"), spec.get("outRetain", "").startswith("t"),
-                               "cType" in spec, spec.get("abiType", ""))
+                ut = self.unit.types.get(raw) or self.unit.types.get(hname)
+                closes = spec.get("closes", "").startswith("t") or bool(ut and ut.closeable)
+                h = HandleSpec(hname, spec["ownership"], spec.get("rawType", self._mp("rawPtr")),
+                               spec.get("cType", br.format_c_abi(raw, c_tag, ct)), spec.get("retain", ""),
+                               spec.get("release", ""), closes, spec.get("nullable", "").startswith("t"),
+                               spec.get("outRetain", "").startswith("t"), "cType" in spec, spec.get("abiType", ""))
                 self.handles[hname], self._handle_raw[hname] = h, sig
                 return h
         return None
@@ -311,7 +311,7 @@ class Classifier:
         return self._finish_func(fn, sym_key, params, ov)
 
     def _finish_func(self, fn: RawFunc, sym_key: str, params: list[BoundParam], ov: dict) -> BoundFunc:
-        rref, raw_void = self._resolve_alias(fn.result), self._mp("rawVoid")
+        rref, raw_void, tmap = self._resolve_alias(fn.result), self._mp("rawVoid"), self.conv.type_maps
         status = br.status_rule(fn, ov, self.conv, self._infallible)
         if br.is_callback_ref(rref, self.unit):
             raise self._err(f"callback result of '{sym_key}' (type '{fn.result.raw}') is not bindable")
@@ -324,8 +324,8 @@ class Classifier:
             raw_res, ret_role, ret_null = self._mp("rangeType").format(elem=et), "scalar", bool(rref.nullable is True)
             ret_type = self._opt(raw_res, ret_null)
             raw_res = ret_type if fn.kind in ("jvm_fn", "idl_fn") else raw_res
-        elif rref.pointers == 0 and not rref.c_tag and rref.raw in self.conv.type_maps:
-            raw_res = self.conv.type_maps[rref.raw]["to"]
+        elif rref.pointers == 0 and not rref.c_tag and (
+                raw_res := tmap.get(rref.raw, {}).get("to") or br.enum_scalar(rref, self.conv, self.unit)):
             ret_role, ret_null = ("unit" if raw_res == raw_void else "scalar"), bool(rref.nullable is True)
             if ret_null and (ret_role == "unit" or fn.kind in ("c_fn", "objc_msg")):
                 raise self._err(f"result of '{sym_key}' cannot be nullable")
