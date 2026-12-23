@@ -53,6 +53,10 @@ T readStatic<O, T>(TypeName<O> type, @memberOf(type) Field<T> field);
 @irreducible("a == b", precedence = 6)
 bool equalEnum<T : discrete>(T a, T b);
 
+/// Explicit conversion from a plain integer-backed enum to an integer type: `i32(order)` or `u8(tag)`.
+@irreducible("type(value)")
+To enumToInt<From : discrete, To : integer>(TypeName<To> type, From value);
+
 /// One branch of a `switch` statement.
 node Case;
 

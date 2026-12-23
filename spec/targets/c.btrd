@@ -708,6 +708,8 @@ irreducible tryCastOptional;
 irreducible numberAs;
 @emit("({To}){value}")
 irreducible narrow;
+@emit("({To}){value}")
+irreducible enumToInt;
 
 // C leaves a floating-point number that is out of an integer type's range undefined, so the range
 // is checked first.

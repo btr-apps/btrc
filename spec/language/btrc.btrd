@@ -352,6 +352,31 @@ Statement ifThen(bool condition, @whenTrue(condition) Block then);
 @irreducible("if (condition) then else otherwise") @terminates(then, otherwise)
 Statement ifElse(bool condition, @whenTrue(condition) Block then, @whenFalse(condition) Block otherwise);
 
+/// Chained `else if` branch lowered to a nested `if` inside an `else` block.
+@reducesTo(Block)
+node ElseIf;
+
+@reducible("if (condition) then")
+ElseIf elseIfThen(bool condition, @whenTrue(condition) Block then) {
+	{ if (condition) then }
+}
+
+@reducible("if (condition) then else otherwise") @terminates(then, otherwise)
+ElseIf elseIfElse(bool condition, @whenTrue(condition) Block then, @whenFalse(condition) Block otherwise) {
+	{ if (condition) then else otherwise }
+}
+
+@reducible("if (condition) then else otherwise") @terminates(then, otherwise)
+ElseIf elseIfChain(bool condition, @whenTrue(condition) Block then, @whenFalse(condition) ElseIf otherwise) {
+	{ if (condition) then else otherwise }
+}
+
+/// Multi-way branch with chained `else if`.
+@reducible("if (condition) then else otherwise") @terminates(then, otherwise)
+Statement ifElseIf(bool condition, @whenTrue(condition) Block then, @whenFalse(condition) ElseIf otherwise) {
+	if (condition) then else otherwise
+}
+
 /// Repeats the body while the condition holds.
 @irreducible("while (condition) body")
 Statement whileLoop(bool condition, @whenTrue(condition) @loop Block body);

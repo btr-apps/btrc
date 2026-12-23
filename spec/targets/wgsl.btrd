@@ -119,6 +119,7 @@ irreducible forStep;
 @emit("{To}({value})") irreducible widen;
 @emit("{T}({value})") irreducible numberAs;
 @emit("{To}({value})") irreducible narrow;
+@emit("{To}({value})") irreducible enumToInt;
 @when(V, gpuBuffer) @emit("{result}", before = "let {name} = {value};") irreducible temporaryValue;
 @emit("{result}", before = "let {name}: {V} = {value};") irreducible temporaryValue;
 

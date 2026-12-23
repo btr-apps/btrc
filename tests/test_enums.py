@@ -662,6 +662,35 @@ class Enums(Case):
             "Program.btrc:2:6: error E0134: 'Y' contains itself by value",
         ])
 
+    def test_else_if_chains_and_enum_to_int(self):
+        before = """enum Tag : u8 { A = 1, B = 7, C = 42 }
+enum SignedTag : i8 { Neg = -5, Zero = 0, Pos = 9 }
+
+i64 classify(i64? x) {
+	if (x == null) {
+		return 0;
+	} else if (x < 0) {
+		return -1;
+	} else if (x == 0) {
+		return 10;
+	} else {
+		return x * 2;
+	}
+}
+"""
+        self.prints(
+            ["0", "-1", "10", "14", "42", "7", "-5", "9"],
+            "Console.print(classify(null));",
+            "Console.print(classify(-5));",
+            "Console.print(classify(0));",
+            "Console.print(classify(7));",
+            "Console.print(i32(Tag.C));",
+            "Console.print(u8(Tag.B));",
+            "Console.print(i64(SignedTag.Neg));",
+            "Console.print(i32(SignedTag.Pos));",
+            before=before,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

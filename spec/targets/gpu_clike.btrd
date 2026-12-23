@@ -80,6 +80,7 @@ irreducible forStep;
 @emit("({To}){value}") irreducible widen;
 @emit("({T}){value}") irreducible numberAs;
 @emit("({To}){value}") irreducible narrow;
+@emit("({To}){value}") irreducible enumToInt;
 @emit("{result}", before = "{V} {name} = {value};") irreducible temporaryValue;
 @emit("{result}", before = "{first};") irreducible sequenceValue;
 @emit("true") irreducible true;

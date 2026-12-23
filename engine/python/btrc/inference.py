@@ -176,7 +176,7 @@ class Inference:
                 fine = (self.narrower(cat, found) is not None
                         or (cat in self.language.wraps and found in self.language.wraps))
             if not fine:
-                expected = self.language.spell(type) if known else a(core.category)
+                expected = self.language.spell(type) if known else a(self.category(core, type) or core.category or type)
                 raise CheckError(value.word, "E0103", f"expected {expected}, found "
                                                       f"{value.described(self.language.spell)}")
 
