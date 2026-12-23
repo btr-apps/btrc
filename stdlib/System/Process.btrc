@@ -1,10 +1,11 @@
-//! Shell quoting/splitting, child process handles (`@closes`), typed host signals, and `poll()`-driven piped execution.
+//! Shell quoting/splitting, child process handles (`@closes`), typed host signals, and concurrently drained piped execution.
 
 import Interop.Posix.Fd;
 import Interop.Posix.Process;
 import Library.Core.Bytes.Ascii;
 import Library.System.Env;
 import Library.System.Error;
+import Library.System.ErrorTable;
 import Library.System.File;
 import Library.System.HostEnvBackend;
 import Library.System.PlatformTable;
@@ -20,7 +21,6 @@ const i32 SIGNAL_EXIT_BASE = 128;
 const i32 STDOUT_FD = 1;
 const i32 STDERR_FD = 2;
 const i32 MIN_SAFE_PIPE_FD = 3;
-const i32 PIPE_POLL_SLICE_MS = 5;
 
 /// Pure-btrc POSIX shell argument quoting, joining, and splitting utilities.
 public class ShellWords {
@@ -282,7 +282,7 @@ public class ChildProcess {
 	}
 }
 
-/// Process identity, signal metadata, spawning, and captured execution over `posix_spawnp`, `FD_CLOEXEC` pipes, and `poll()`.
+/// Process identity, signal metadata, spawning, and captured execution over `posix_spawnp` and `FD_CLOEXEC` pipes.
 public class Process {
 	/// Process ID of the current process.
 	public static i32 pid() {
@@ -352,15 +352,6 @@ public class Process {
 		return argv;
 	}
 
-	static void setNonBlocking(i32 fd) {
-		try {
-			i32 cur = fcntl(fd, i32(F_GETFL()), 0);
-			fcntl(fd, i32(F_SETFL()), cur | i32(O_NONBLOCK()));
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
-	}
-
 	/// Duplicates `raw` to a `FD_CLOEXEC` descriptor guaranteed >= 3 (preventing fd 1/2 collisions).
 	static FileDescriptor dupSafePipeEnd(i32 raw) {
 		try {
@@ -371,67 +362,51 @@ public class Process {
 		}
 	}
 
-	static (bool, bool) drainFd(FileDescriptor reader, MemoryRange<u8> buf, StringBuilder sb) {
-		try {
-			i64 n = reader.readBytes(buf);
-			if (n == 0) {
-				return (true, true);
+	@send static string drainPipeBlocking(FileDescriptor reader) {
+		MemoryRange<u8> acc = MemoryRange.allocate<u8>(PIPE_READ_CHUNK);
+		i64 total = 0;
+		while (true) {
+			if (total == acc.length) {
+				if (acc.length > I64_MAX / 2) {
+					throw OutOfMemory(acc.length);
+				}
+				MemoryRange<u8> grown = MemoryRange.allocate<u8>(acc.length * 2);
+				grown.copyRange(0, acc, 0, total);
+				acc = grown;
 			}
-			if (n > 0) {
-				sb.appendBytes(buf, n);
-				return (false, true);
-			}
-		} catch (PlatformError e) {
-			SystemErrorKind k = SystemError.kindFromErrno(e.code);
-			if (k != SystemErrorKind.Interrupted && k != SystemErrorKind.WouldBlock) {
-				throw SystemError.fromPlatformError(e);
+			try {
+				i64 n = reader.readBytes(acc.slice(total, acc.length - total));
+				if (n == 0) {
+					break;
+				}
+				if (n > 0) {
+					total += n;
+				}
+			} catch (PlatformError e) {
+				if (SystemError.kindFromPlatform(ErrorPlatform.Posix, e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				throw e;
 			}
 		}
-		return (false, false);
+		return string.fromBytes(acc, total);
 	}
 
-	static (string, string) drainTwoPipes(FileDescriptor outReader, FileDescriptor errReader) {
-		i32 outFd = 0;
-		i32 errFd = 0;
+	static (string, string) drainTwoPipes(@closes FileDescriptor outReader, FileDescriptor errReader) {
 		try {
-			outFd = outReader.raw();
-			errFd = errReader.raw();
+			Task<string>? errTask = null;
+			string? outText = null;
+			try {
+				errTask = spawn(() => Process.drainPipeBlocking(errReader));
+				outText = Process.drainPipeBlocking(outReader);
+			} finally {
+				outReader.close();
+			}
+			string errText = errTask != null ? errTask.join() : "";
+			return (outText || "", errText);
 		} catch (PlatformError e) {
 			throw SystemError.fromPlatformError(e);
 		}
-		Process.setNonBlocking(outFd);
-		Process.setNonBlocking(errFd);
-		StringBuilder outSb = StringBuilder();
-		StringBuilder errSb = StringBuilder();
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(PIPE_READ_CHUNK);
-		bool outDone = false;
-		bool errDone = false;
-		bool pollErrNext = false;
-		i16 mask = i16(POLLIN());
-		while (!outDone || !errDone) {
-			bool progressed = false;
-			if (!outDone) {
-				var (done, didRead) = Process.drainFd(outReader, buf, outSb);
-				outDone = done;
-				progressed = progressed || didRead;
-			}
-			if (!errDone) {
-				var (done, didRead) = Process.drainFd(errReader, buf, errSb);
-				errDone = done;
-				progressed = progressed || didRead;
-			}
-			if (!progressed && (!outDone || !errDone)) {
-				if (!outDone && !errDone) {
-					i32 waitFd = pollErrNext ? errFd : outFd;
-					pollErrNext = !pollErrNext;
-					pollDescriptor(waitFd, mask, PIPE_POLL_SLICE_MS);
-				} else {
-					i32 onlyFd = !outDone ? outFd : errFd;
-					pollDescriptor(onlyFd, mask, -1);
-				}
-			}
-		}
-		return (outSb.toString(), errSb.toString());
 	}
 
 	/// Spawns `program` with `args` (excluding `argv[0]`) inheriting stdio and full parent environment unless `env` is given.
@@ -446,7 +421,7 @@ public class Process {
 		}
 	}
 
-	/// Runs `program` with `args`, capturing both stdout and stderr via `FD_CLOEXEC` pipes (>= 3) and `poll()`.
+	/// Runs `program` with `args`, capturing stdout and stderr concurrently via blocking `FD_CLOEXEC` pipes (>= 3).
 	public static ProcessOutput run(string program, Vector<string> args, Vector<string>? env = null) {
 		Vector<string> argv = Process.buildArgv(program, args);
 		Vector<string> envp = env || Process.defaultEnv();
@@ -519,9 +494,20 @@ public class Process {
 
 			ChildProcess child = ChildProcess(childPid);
 			try {
-				var (outText, errText) = Process.drainTwoPipes(outReader, errReader);
+				string? outText = null;
+				string? errText = null;
+				try {
+					FileDescriptor outRd = outReader;
+					outReader = null;
+					var (o, e) = Process.drainTwoPipes(outRd, errReader);
+					outText = o;
+					errText = e;
+				} finally {
+					errReader.close();
+					errReader = null;
+				}
 				i32 code = child.wait();
-				return ProcessOutput(code, child.terminationSignal, outText, errText);
+				return ProcessOutput(code, child.terminationSignal, outText || "", errText || "");
 			} finally {
 				child.close();
 			}

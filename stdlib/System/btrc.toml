@@ -116,6 +116,7 @@ modules = [
 	"Terminal.btrc",
 	"Power.btrc",
 	"Sync.btrc",
+	"WorkScheduler.btrc",
 ]
 
 [[native.bindings]]

@@ -167,7 +167,7 @@ class CommandProtocol {
 		} catch (InvalidArgumentError err) {
 			return CommandProtocol.rpcError(MCP_ERR_INVALID_PARAMS, err.message(), reqId, disp.revision);
 		} catch (IError err) {
-			return CommandProtocol.rpcError(MCP_ERR_CONFLICT, err.message(), reqId, disp.revision);
+			return CommandProtocol.rpcError(MCP_ERR_INTERNAL, err.message(), reqId, disp.revision);
 		}
 	}
 }

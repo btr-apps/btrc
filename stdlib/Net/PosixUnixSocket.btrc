@@ -1,33 +1,17 @@
 //! Live POSIX `AF_UNIX` `SOCK_STREAM` listener and stream transport with `FD_CLOEXEC`, `SIGPIPE` suppression, `poll()` deadlines, and safe unlink-before-close cleanup.
 
-import Library.Core.Time.Duration;
+import Library.Net.RawNet;
 import Library.Net.RawUnixSock;
+import Library.Net.UnixSocket;
 import Library.Net.UnixSocketHooks;
-import Library.System.Clock;
 import Library.System.Error;
 
 const i64 SUN_PATH_STORAGE_BYTES = 104;
-const i64 SUN_PATH_MAX_LEN = 103;
 const i64 SOCKADDR_UN_HEADER_BYTES = 2;
-
-/// Validates an `AF_UNIX` filesystem socket path against NUL bytes and the 103-byte `sun_path` cap.
-void validatePosixUnixPath(string path) {
-	if (path.isEmpty) {
-		throw InvalidArgumentError("Unix socket path must not be empty");
-	}
-	if (path.length > SUN_PATH_MAX_LEN) {
-		throw InvalidArgumentError(f"Unix socket path length {path.length} exceeds {SUN_PATH_MAX_LEN}-byte sun_path limit");
-	}
-	for (i64 i = 0; i < path.length; i += 1) {
-		if (path.byteAt(i) == 0) {
-			throw InvalidArgumentError("Unix socket path must not contain NUL bytes");
-		}
-	}
-}
 
 /// Encodes `path` into a validated `UnixSockAddr` record and returns `(addr, addrLen)`.
 (UnixSockAddr, u32) encodePosixUnixAddr(string path) {
-	validatePosixUnixPath(path);
+	validateUnixSocketPath(path);
 	UnixSockAddr addr = UnixSockAddr();
 	addr.setFamily(u16(AF_UNIX()));
 	MemoryRange<u8> rawPath = MemoryRange.allocate<u8>(SUN_PATH_STORAGE_BYTES);
@@ -44,31 +28,15 @@ void markUnixFdCloexec(i32 rawFd) {
 	} catch (IError ignored) {}
 }
 
-i64 computeDeadlineNs(i32 timeoutMs) {
-	return Math.satAdd(Clock.monotonicNanos(), i64(Math.max(0, timeoutMs)) * NANOS_PER_MILLI);
-}
-
-i32 remainingMsUntil(i64 deadlineNs) {
-	i64 remNs = deadlineNs - Clock.monotonicNanos();
-	if (remNs <= 0) {
-		return 0;
-	}
-	i64 remMs = (remNs - 1) / NANOS_PER_MILLI + 1;
-	return i32(Math.clamp(remMs, 1, i64(I32_MAX)));
-}
-
 /// Polls raw descriptor `rawFd` for `events` up to `timeoutMs` (`< 0` blocks indefinitely), returning `revents` (`0` on timeout).
 i16 pollUnixFdRevents(i32 rawFd, i16 events, i32 timeoutMs) {
 	i64? deadlineNs = null;
 	if (timeoutMs >= 0) {
-		deadlineNs = computeDeadlineNs(timeoutMs);
+		deadlineNs = unixSocketDeadlineNs(timeoutMs);
 	}
 	while (true) {
-		i32 waitMs = timeoutMs;
-		if (deadlineNs != null) {
-			waitMs = remainingMsUntil(deadlineNs);
-		}
-		UnixPollFd pfd = UnixPollFd();
+		i32 waitMs = deadlineNs != null ? unixSocketRemainingMs(deadlineNs) : timeoutMs;
+		NetPollFd pfd = NetPollFd();
 		pfd.setFd(rawFd);
 		pfd.setEvents(events);
 		try {
@@ -79,7 +47,7 @@ i16 pollUnixFdRevents(i32 rawFd, i16 events, i32 timeoutMs) {
 			return 0;
 		} catch (PlatformError e) {
 			if (e.code == i32(EINTR())) {
-				if (deadlineNs != null && Clock.monotonicNanos() >= deadlineNs) {
+				if (deadlineNs != null && unixSocketRemainingMs(deadlineNs) == 0) {
 					return 0;
 				}
 				continue;
@@ -202,26 +170,24 @@ class PosixUnixStream {
 
 	/// Reads up to `buffer.length` bytes, enforcing `timeoutMs` via `poll()` across `EINTR` retries.
 	i64 read(MemoryRange<u8> buffer, i32 timeoutMs) {
+		if (timeoutMs < 0) {
+			return self.readBlocking(buffer);
+		}
 		if (buffer.length == 0) {
 			return 0;
 		}
 		i32 fd = self.activeFd();
-		i64? deadlineNs = null;
-		if (timeoutMs >= 0) {
-			deadlineNs = computeDeadlineNs(timeoutMs);
-		}
+		i64 deadlineNs = unixSocketDeadlineNs(timeoutMs);
 		while (true) {
-			if (deadlineNs != null) {
-				i32 waitMs = remainingMsUntil(deadlineNs);
-				if (!pollUnixFd(fd, i16(POLLIN()), waitMs)) {
-					throw SystemError(SystemErrorKind.TimedOut, 0, "UnixStream.read", "", f"read timed out after {timeoutMs}ms");
-				}
+			i32 waitMs = unixSocketRemainingMs(deadlineNs);
+			if (!pollUnixFd(fd, i16(POLLIN()), waitMs)) {
+				throw SystemError(SystemErrorKind.TimedOut, 0, "UnixStream.read", "", f"read timed out after {timeoutMs}ms");
 			}
 			try {
 				return read(fd, buffer);
 			} catch (PlatformError e) {
 				if (e.code == i32(EINTR())) {
-					if (deadlineNs != null && Clock.monotonicNanos() >= deadlineNs) {
+					if (unixSocketRemainingMs(deadlineNs) == 0) {
 						throw SystemError(SystemErrorKind.TimedOut, 0, "UnixStream.read", "", f"read timed out after {timeoutMs}ms");
 					}
 					continue;
@@ -359,11 +325,11 @@ class PosixUnixListener {
 		i32 fd = self.activeFd();
 		i64? deadlineNs = null;
 		if (timeoutMs >= 0) {
-			deadlineNs = computeDeadlineNs(timeoutMs);
+			deadlineNs = unixSocketDeadlineNs(timeoutMs);
 		}
 		while (true) {
 			if (deadlineNs != null) {
-				i32 waitMs = remainingMsUntil(deadlineNs);
+				i32 waitMs = unixSocketRemainingMs(deadlineNs);
 				if (!pollUnixFd(fd, i16(POLLIN()), waitMs)) {
 					return null;
 				}
@@ -382,7 +348,7 @@ class PosixUnixListener {
 				}
 			} catch (PlatformError e) {
 				if (e.code == i32(EINTR())) {
-					if (deadlineNs != null && Clock.monotonicNanos() >= deadlineNs) {
+					if (deadlineNs != null && unixSocketRemainingMs(deadlineNs) == 0) {
 						return null;
 					}
 					continue;

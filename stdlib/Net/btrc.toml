@@ -184,30 +184,15 @@ sdk-header = [
 	"sys/socket.h",
 	"sys/un.h",
 	"unistd.h",
-	"poll.h",
-	"fcntl.h",
 	"errno.h",
 ]
 symbols = [
-	"AF_UNIX",
-	"SOCK_STREAM",
-	"socket",
 	"bind",
-	"listen",
-	"accept",
 	"connect",
 	"read",
 	"write",
 	"close",
 	"unlink",
-	"poll",
-	"POLLIN",
-	"POLLOUT",
-	"POLLHUP",
-	"POLLERR",
-	"fcntl",
-	"F_SETFD",
-	"FD_CLOEXEC",
 	"EINTR",
 	"EAGAIN",
 	"EWOULDBLOCK",
@@ -215,13 +200,6 @@ symbols = [
 	"EALREADY",
 	"EISCONN",
 ]
-
-[native.bindings.overrides.fcntl]
-variadic = ["int"]
-
-[native.bindings.overrides.accept.parameters]
-arg1 = "nullable"
-arg2 = "nullable"
 
 [[native.bindings.records]]
 name = "UnixSockAddr"
@@ -231,17 +209,4 @@ handle-c-type = "struct sockaddr *"
 fields = [
 	{ name = "sun_family", btrc = "family", type = "u16", c-type = "sa_family_t" },
 	{ name = "sun_path", btrc = "path", kind = "bytes", max-len = 104 },
-]
-
-[[native.bindings.records]]
-name = "UnixSockLen"
-c-type = "socklen_t"
-
-[[native.bindings.records]]
-name = "UnixPollFd"
-c-type = "struct pollfd"
-fields = [
-	{ name = "fd", btrc = "fd", type = "i32", c-type = "int" },
-	{ name = "events", btrc = "events", type = "i16", c-type = "short" },
-	{ name = "revents", btrc = "revents", type = "i16", read-only = true },
 ]

@@ -26,6 +26,21 @@ public void validateUnixSocketPath(string path) {
 	}
 }
 
+/// Package-private monotonic deadline in nanoseconds `timeoutMs` milliseconds from now.
+i64 unixSocketDeadlineNs(i32 timeoutMs) {
+	return Math.satAdd(unixSocketMonotonicNanos(), i64(Math.max(0, timeoutMs)) * NANOS_PER_MILLI);
+}
+
+/// Package-private whole milliseconds remaining until `deadlineNs` (0 if expired, clamped to `I32_MAX`).
+i32 unixSocketRemainingMs(i64 deadlineNs) {
+	i64 remNs = deadlineNs - unixSocketMonotonicNanos();
+	if (remNs <= 0) {
+		return 0;
+	}
+	i64 remMs = (remNs - 1) / NANOS_PER_MILLI + 1;
+	return i32(Math.clamp(remMs, 1, i64(I32_MAX)));
+}
+
 /// Owned, deterministically closed `AF_UNIX` stream transport (`@closes`) with buffered `@send`-safe line and frame protocols.
 public class UnixStream {
 	private PlatformUnixStream backend;
@@ -69,12 +84,6 @@ public class UnixStream {
 		self.backend.writeAll(data);
 	}
 
-	@send private static void copyBytes(MemoryRange<u8> dst, i64 dstOff, MemoryRange<u8> src, i64 srcOff, i64 count) {
-		for (i64 i = 0; i < count; i += 1) {
-			dst[dstOff + i] = src[srcOff + i];
-		}
-	}
-
 	@send private void compactRx() {
 		if (self.rxPos == 0) {
 			return;
@@ -86,7 +95,7 @@ public class UnixStream {
 		}
 		if (self.rxPos >= UNIX_READ_CHUNK_BYTES) {
 			i64 rem = self.rxLen - self.rxPos;
-			UnixStream.copyBytes(self.rxData, 0, self.rxData, self.rxPos, rem);
+			self.rxData.copyRange(0, self.rxData, self.rxPos, rem);
 			self.rxPos = 0;
 			self.rxLen = rem;
 		}
@@ -100,7 +109,7 @@ public class UnixStream {
 			if (self.rxPos > 0) {
 				i64 rem = self.rxLen - self.rxPos;
 				if (rem > 0) {
-					UnixStream.copyBytes(self.rxData, 0, self.rxData, self.rxPos, rem);
+					self.rxData.copyRange(0, self.rxData, self.rxPos, rem);
 				}
 				self.rxPos = 0;
 				self.rxLen = rem;
@@ -110,13 +119,25 @@ public class UnixStream {
 				i64 nextCap = i64(Math.nextPow2(u64(Math.max(UNIX_READ_CHUNK_BYTES, needed))));
 				MemoryRange<u8> grown = MemoryRange.allocate<u8>(nextCap);
 				if (self.rxLen > 0) {
-					UnixStream.copyBytes(grown, 0, self.rxData, 0, self.rxLen);
+					grown.copyRange(0, self.rxData, 0, self.rxLen);
 				}
 				self.rxData = grown;
 			}
 		}
-		UnixStream.copyBytes(self.rxData, self.rxLen, chunk, 0, count);
+		self.rxData.copyRange(self.rxLen, chunk, 0, count);
 		self.rxLen += count;
+	}
+
+	@send private i64 drainBuffered(MemoryRange<u8> buffer) {
+		i64 buffered = self.rxLen - self.rxPos;
+		if (buffered <= 0) {
+			return 0;
+		}
+		i64 take = Math.min(buffered, buffer.length);
+		buffer.copyRange(0, self.rxData, self.rxPos, take);
+		self.rxPos += take;
+		self.compactRx();
+		return take;
 	}
 
 	/// Reads up to `buffer.length` bytes, blocking until data or EOF (`@send`).
@@ -124,47 +145,26 @@ public class UnixStream {
 		if (buffer.length == 0) {
 			return 0;
 		}
-		i64 buffered = self.rxLen - self.rxPos;
-		if (buffered > 0) {
-			i64 take = Math.min(buffered, buffer.length);
-			UnixStream.copyBytes(buffer, 0, self.rxData, self.rxPos, take);
-			self.rxPos += take;
-			self.compactRx();
-			return take;
+		i64 taken = self.drainBuffered(buffer);
+		if (taken > 0) {
+			return taken;
 		}
 		return self.backend.readBlocking(buffer);
 	}
 
 	/// Reads up to `buffer.length` bytes (draining any internally buffered bytes first).
 	public i64 read(MemoryRange<u8> buffer, i32 timeoutMs = -1) {
+		if (timeoutMs < 0) {
+			return self.readBlocking(buffer);
+		}
 		if (buffer.length == 0) {
 			return 0;
 		}
-		i64 buffered = self.rxLen - self.rxPos;
-		if (buffered > 0) {
-			i64 take = Math.min(buffered, buffer.length);
-			UnixStream.copyBytes(buffer, 0, self.rxData, self.rxPos, take);
-			self.rxPos += take;
-			self.compactRx();
-			return take;
+		i64 taken = self.drainBuffered(buffer);
+		if (taken > 0) {
+			return taken;
 		}
 		return self.backend.read(buffer, timeoutMs);
-	}
-
-	private static i64 startDeadlineNs(i32 timeoutMs) {
-		return Math.satAdd(unixSocketMonotonicNanos(), i64(Math.max(0, timeoutMs)) * NANOS_PER_MILLI);
-	}
-
-	private i32 remainingTimeoutMs(i64? deadlineNs, i32 originalTimeoutMs) {
-		if (deadlineNs == null) {
-			return originalTimeoutMs;
-		}
-		i64 remNs = deadlineNs - unixSocketMonotonicNanos();
-		if (remNs <= 0) {
-			return 0;
-		}
-		i64 remMs = (remNs - 1) / NANOS_PER_MILLI + 1;
-		return i32(Math.clamp(remMs, 1, i64(I32_MAX)));
 	}
 
 	/// Sends one newline-terminated UTF-8 message line (rejects embedded CR/LF to preserve framing, `@send`).
@@ -228,13 +228,13 @@ public class UnixStream {
 	/// Receives one newline-terminated UTF-8 line (stripping trailing `\r\n` or `\n`).
 	/// Returns `null` on clean peer EOF before any bytes arrive; enforces `maxBytes` and `timeoutMs` strictly.
 	public string? recvLine(i64 maxBytes = UNIX_DEFAULT_MAX_LINE_BYTES, i32 timeoutMs = 5000) {
+		if (timeoutMs < 0) {
+			return self.recvLineBlocking(maxBytes);
+		}
 		if (maxBytes <= 0) {
 			throw InvalidArgumentError("recvLine maxBytes must be positive");
 		}
-		i64? deadlineNs = null;
-		if (timeoutMs >= 0) {
-			deadlineNs = UnixStream.startDeadlineNs(timeoutMs);
-		}
+		i64 deadlineNs = unixSocketDeadlineNs(timeoutMs);
 		MemoryRange<u8> tmp = MemoryRange.allocate<u8>(UNIX_READ_CHUNK_BYTES);
 		bool triedZeroTimeout = false;
 		while (true) {
@@ -246,8 +246,8 @@ public class UnixStream {
 			if (buffered > maxBytes) {
 				throw FormatError(f"UnixStream line exceeds maxBytes {maxBytes}");
 			}
-			i32 waitMs = self.remainingTimeoutMs(deadlineNs, timeoutMs);
-			if (deadlineNs != null && waitMs == 0) {
+			i32 waitMs = unixSocketRemainingMs(deadlineNs);
+			if (waitMs == 0) {
 				if (triedZeroTimeout) {
 					throwUnixSocketTimeout("UnixStream.recvLine", timeoutMs);
 				}
@@ -273,7 +273,7 @@ public class UnixStream {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(payload.length + 4);
 		CodecOps.writeU32BE(out, 0, u32(payload.length));
 		if (payload.length > 0) {
-			UnixStream.copyBytes(out, 4, payload, 0, payload.length);
+			out.copyRange(4, payload, 0, payload.length);
 		}
 		self.backend.writeAll(out);
 	}
@@ -290,12 +290,12 @@ public class UnixStream {
 		return true;
 	}
 
-	private bool fillBufferedTimed(i64 targetBytes, i64? deadlineNs, i32 timeoutMs) {
+	private bool fillBufferedTimed(i64 targetBytes, i64 deadlineNs, i32 timeoutMs) {
 		MemoryRange<u8> tmp = MemoryRange.allocate<u8>(UNIX_READ_CHUNK_BYTES);
 		bool triedZeroTimeout = false;
 		while (self.rxLen - self.rxPos < targetBytes) {
-			i32 waitMs = self.remainingTimeoutMs(deadlineNs, timeoutMs);
-			if (deadlineNs != null && waitMs == 0) {
+			i32 waitMs = unixSocketRemainingMs(deadlineNs);
+			if (waitMs == 0) {
 				if (triedZeroTimeout) {
 					throwUnixSocketTimeout("UnixStream.recvFrame", timeoutMs);
 				}
@@ -310,6 +310,24 @@ public class UnixStream {
 		return true;
 	}
 
+	@send private i64 parseBufferedFrameLength(i64 maxBytes) {
+		i64 payloadLen = i64(CodecOps.readU32BE(self.rxData, self.rxPos));
+		if (payloadLen > maxBytes) {
+			throw FormatError("UnixStream frame exceeds maxBytes");
+		}
+		return payloadLen;
+	}
+
+	@send private MemoryRange<u8> extractBufferedFrame(i64 payloadLen) {
+		MemoryRange<u8> payload = MemoryRange.allocate<u8>(payloadLen);
+		if (payloadLen > 0) {
+			payload.copyRange(0, self.rxData, self.rxPos + 4, payloadLen);
+		}
+		self.rxPos += 4 + payloadLen;
+		self.compactRx();
+		return payload;
+	}
+
 	/// Receives one length-prefixed binary frame, blocking until complete or EOF (`@send`).
 	/// Preserves the 4-byte length header in the rx buffer until the full payload arrives.
 	@send public MemoryRange<u8>? recvFrameBlocking(i64 maxBytes = UNIX_DEFAULT_MAX_FRAME_BYTES) {
@@ -322,53 +340,35 @@ public class UnixStream {
 			}
 			throw FormatError("UnixStream truncated frame header at EOF");
 		}
-		i64 payloadLen = i64(CodecOps.readU32BE(self.rxData, self.rxPos));
-		if (payloadLen > maxBytes) {
-			throw FormatError("UnixStream frame exceeds maxBytes");
-		}
+		i64 payloadLen = self.parseBufferedFrameLength(maxBytes);
 		if (!self.fillBufferedBlocking(4 + payloadLen)) {
 			throw FormatError("UnixStream truncated frame payload at EOF");
 		}
-		MemoryRange<u8> payload = MemoryRange.allocate<u8>(payloadLen);
-		if (payloadLen > 0) {
-			UnixStream.copyBytes(payload, 0, self.rxData, self.rxPos + 4, payloadLen);
-		}
-		self.rxPos += 4 + payloadLen;
-		self.compactRx();
-		return payload;
+		return self.extractBufferedFrame(payloadLen);
 	}
 
 	/// Receives one length-prefixed binary frame (`u32` big-endian header + payload).
 	/// Returns `null` on clean EOF at a frame boundary; rejects payloads exceeding `maxBytes`;
 	/// preserves the 4-byte header on timeout so a retry never desynchronizes the stream.
 	public MemoryRange<u8>? recvFrame(i64 maxBytes = UNIX_DEFAULT_MAX_FRAME_BYTES, i32 timeoutMs = 5000) {
+		if (timeoutMs < 0) {
+			return self.recvFrameBlocking(maxBytes);
+		}
 		if (maxBytes <= 0 || maxBytes > i64(U32_MAX)) {
 			throw InvalidArgumentError("recvFrame maxBytes must be in 1..U32_MAX");
 		}
-		i64? deadlineNs = null;
-		if (timeoutMs >= 0) {
-			deadlineNs = UnixStream.startDeadlineNs(timeoutMs);
-		}
+		i64 deadlineNs = unixSocketDeadlineNs(timeoutMs);
 		if (!self.fillBufferedTimed(4, deadlineNs, timeoutMs)) {
 			if (self.rxLen - self.rxPos == 0) {
 				return null;
 			}
 			throw FormatError("UnixStream truncated frame header at EOF");
 		}
-		i64 payloadLen = i64(CodecOps.readU32BE(self.rxData, self.rxPos));
-		if (payloadLen > maxBytes) {
-			throw FormatError(f"UnixStream frame length {payloadLen} exceeds maxBytes {maxBytes}");
-		}
+		i64 payloadLen = self.parseBufferedFrameLength(maxBytes);
 		if (!self.fillBufferedTimed(4 + payloadLen, deadlineNs, timeoutMs)) {
 			throw FormatError("UnixStream truncated frame payload at EOF");
 		}
-		MemoryRange<u8> payload = MemoryRange.allocate<u8>(payloadLen);
-		if (payloadLen > 0) {
-			UnixStream.copyBytes(payload, 0, self.rxData, self.rxPos + 4, payloadLen);
-		}
-		self.rxPos += 4 + payloadLen;
-		self.compactRx();
-		return payload;
+		return self.extractBufferedFrame(payloadLen);
 	}
 
 	/// Closes the stream socket. Safe to call more than once (`@send`).

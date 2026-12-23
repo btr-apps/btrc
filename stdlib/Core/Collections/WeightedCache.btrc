@@ -5,13 +5,13 @@ import Library.Core.Map;
 import Library.Core.Vector;
 
 class CacheEntry<K, V> {
-	public K? key;
-	public V? value;
+	public K key;
+	public V value;
 	public i64 weight;
 	public i64 prev = -1;
 	public i64 next = -1;
 
-	public CacheEntry(K? key, V? value, i64 weight) {
+	public CacheEntry(K key, V value, i64 weight) {
 		self.key = key;
 		self.value = value;
 		self.weight = weight;
@@ -30,18 +30,26 @@ public class WeightedCache<K : IEquatable, V> {
 	i64 head = -1;
 	i64 tail = -1;
 	Map<K, i64> keyToSlot;
-	Vector<CacheEntry<K, V>> entries;
+	Vector<CacheEntry<K, V>?> entries;
 	Vector<i64> freeSlots;
+	Function<void(K, V)>? onEvictCallback = null;
 
-	/// Creates a cache allowing entries whose combined weight does not exceed `maxWeight`.
-	public WeightedCache(i64 maxWeight) {
+	/// Creates a cache allowing entries whose combined weight does not exceed `maxWeight`,
+	/// with an optional `onEvict` callback invoked in O(1) whenever an entry is evicted for budget.
+	public WeightedCache(i64 maxWeight, Function<void(K, V)>? onEvict = null) {
 		if (maxWeight < 0) {
 			throw InvalidArgumentError("maxWeight must be non-negative");
 		}
 		self.budget = maxWeight;
 		self.keyToSlot = Map<K, i64>();
-		self.entries = Vector<CacheEntry<K, V>>();
+		self.entries = Vector<CacheEntry<K, V>?>();
 		self.freeSlots = Vector<i64>();
+		self.onEvictCallback = onEvict;
+	}
+
+	/// Sets or clears (`null`) the callback invoked whenever an LRU entry is evicted to stay within `maxWeight`.
+	public void setOnEvict(Function<void(K, V)>? callback) {
+		self.onEvictCallback = callback;
 	}
 
 	/// Number of live entries in the cache.
@@ -70,7 +78,11 @@ public class WeightedCache<K : IEquatable, V> {
 		if (slot == null) {
 			return null;
 		}
-		return self.entries[slot].value;
+		CacheEntry<K, V>? entry = self.entries[slot];
+		if (entry == null) {
+			return null;
+		}
+		return entry.value;
 	}
 
 	/// Reads the value for `key` and promotes it to most-recently-used, or `null` if absent.
@@ -79,8 +91,12 @@ public class WeightedCache<K : IEquatable, V> {
 		if (slot == null) {
 			return null;
 		}
+		CacheEntry<K, V>? entry = self.entries[slot];
+		if (entry == null) {
+			return null;
+		}
 		self.moveToFront(slot);
-		return self.entries[slot].value;
+		return entry.value;
 	}
 
 	/// Reads the value for `key` and promotes it to most-recently-used, or `null` if absent: `cache[key]`.
@@ -94,6 +110,7 @@ public class WeightedCache<K : IEquatable, V> {
 		if (weight < 0) {
 			throw InvalidArgumentError("entry weight must be non-negative");
 		}
+		Function<void(K, V)>? cb = self.onEvictCallback;
 		i64? existing = self.keyToSlot[key];
 		if (existing != null) {
 			i64 slot = existing;
@@ -101,25 +118,30 @@ public class WeightedCache<K : IEquatable, V> {
 				self.removeSlot(slot);
 				return false;
 			}
-			CacheEntry<K, V> entry = self.entries[slot];
+			CacheEntry<K, V>? entry = self.entries[slot];
+			if (entry == null) {
+				return false;
+			}
 			self.usedWeight -= entry.weight;
 			entry.weight = 0;
 			self.moveToFront(slot);
-			self.evictUntilFits(weight, slot);
+			var (first, extra) = self.evictUntilFits(weight, slot, cb != null);
 			entry.value = value;
 			entry.weight = weight;
 			self.usedWeight += weight;
+			self.notifyEvicted(cb, first, extra);
 			return true;
 		}
 		if (weight > self.budget) {
 			return false;
 		}
-		self.evictUntilFits(weight, -1);
+		var (first, extra) = self.evictUntilFits(weight, -1, cb != null);
 		i64 slot = self.allocSlot(key, value, weight);
 		self.keyToSlot[key] = slot;
 		self.linkFront(slot);
 		self.usedWeight += weight;
 		self.liveCount += 1;
+		self.notifyEvicted(cb, first, extra);
 		return true;
 	}
 
@@ -129,7 +151,11 @@ public class WeightedCache<K : IEquatable, V> {
 		if (slot == null) {
 			return null;
 		}
-		return self.removeSlot(slot);
+		CacheEntry<K, V>? removed = self.removeSlot(slot);
+		if (removed == null) {
+			return null;
+		}
+		return removed.value;
 	}
 
 	/// Removes all entries and releases stored references.
@@ -144,28 +170,30 @@ public class WeightedCache<K : IEquatable, V> {
 	}
 
 	private i64 allocSlot(K key, V value, i64 weight) {
+		CacheEntry<K, V> entry = CacheEntry<K, V>(key, value, weight);
 		i64? recycled = self.freeSlots.pop();
 		if (recycled != null) {
 			i64 slot = recycled;
-			CacheEntry<K, V> e = self.entries[slot];
-			e.key = key;
-			e.value = value;
-			e.weight = weight;
-			e.prev = -1;
-			e.next = -1;
+			self.entries[slot] = entry;
 			return slot;
 		}
 		i64 slot = self.entries.length;
-		self.entries.push(CacheEntry<K, V>(key, value, weight));
+		self.entries.push(entry);
 		return slot;
 	}
 
 	private void linkFront(i64 slot) {
-		CacheEntry<K, V> e = self.entries[slot];
+		CacheEntry<K, V>? e = self.entries[slot];
+		if (e == null) {
+			return;
+		}
 		e.prev = -1;
 		e.next = self.head;
 		if (self.head >= 0) {
-			self.entries[self.head].prev = slot;
+			CacheEntry<K, V>? headEntry = self.entries[self.head];
+			if (headEntry != null) {
+				headEntry.prev = slot;
+			}
 		} else {
 			self.tail = slot;
 		}
@@ -173,16 +201,25 @@ public class WeightedCache<K : IEquatable, V> {
 	}
 
 	private void unlink(i64 slot) {
-		CacheEntry<K, V> e = self.entries[slot];
+		CacheEntry<K, V>? e = self.entries[slot];
+		if (e == null) {
+			return;
+		}
 		i64 p = e.prev;
 		i64 n = e.next;
 		if (p >= 0) {
-			self.entries[p].next = n;
+			CacheEntry<K, V>? prevEntry = self.entries[p];
+			if (prevEntry != null) {
+				prevEntry.next = n;
+			}
 		} else {
 			self.head = n;
 		}
 		if (n >= 0) {
-			self.entries[n].prev = p;
+			CacheEntry<K, V>? nextEntry = self.entries[n];
+			if (nextEntry != null) {
+				nextEntry.prev = p;
+			}
 		} else {
 			self.tail = p;
 		}
@@ -198,30 +235,51 @@ public class WeightedCache<K : IEquatable, V> {
 		self.linkFront(slot);
 	}
 
-	private V? removeSlot(i64 slot) {
-		CacheEntry<K, V> e = self.entries[slot];
-		K? k = e.key;
-		V? v = e.value;
-		if (k != null) {
-			self.keyToSlot.remove(k);
+	private CacheEntry<K, V>? removeSlot(i64 slot) {
+		CacheEntry<K, V>? e = self.entries[slot];
+		if (e == null) {
+			return null;
 		}
+		self.keyToSlot.remove(e.key);
 		self.unlink(slot);
 		self.usedWeight -= e.weight;
 		self.liveCount -= 1;
-		e.key = null;
-		e.value = null;
-		e.weight = 0;
+		self.entries[slot] = null;
 		self.freeSlots.push(slot);
-		return v;
+		return e;
 	}
 
-	private void evictUntilFits(i64 needed, i64 protectSlot) {
+	private (CacheEntry<K, V>?, Vector<CacheEntry<K, V>>?) evictUntilFits(i64 needed, i64 protectSlot, bool collect) {
+		CacheEntry<K, V>? first = null;
+		Vector<CacheEntry<K, V>>? extra = null;
 		while (needed > self.budget - self.usedWeight && self.tail >= 0) {
 			if (self.tail == protectSlot) {
 				break;
 			}
-			self.removeSlot(self.tail);
+			CacheEntry<K, V>? evicted = self.removeSlot(self.tail);
 			self.evictionCount += 1;
+			if (collect && evicted != null) {
+				if (first == null) {
+					first = evicted;
+				} else {
+					Vector<CacheEntry<K, V>> list = extra || Vector<CacheEntry<K, V>>();
+					list.push(evicted);
+					extra = list;
+				}
+			}
+		}
+		return (first, extra);
+	}
+
+	private void notifyEvicted(Function<void(K, V)>? cb, CacheEntry<K, V>? first, Vector<CacheEntry<K, V>>? extra) {
+		if (cb == null || first == null) {
+			return;
+		}
+		cb(first.key, first.value);
+		if (extra != null) {
+			for item in extra {
+				cb(item.key, item.value);
+			}
 		}
 	}
 }

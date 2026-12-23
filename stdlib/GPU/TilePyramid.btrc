@@ -143,8 +143,18 @@ public class TilePyramidCache {
 		if (lane < 0 || lane >= scheduler.laneCount) {
 			throw InvalidArgumentError("TilePyramidCache lane out of WorkScheduler laneCount");
 		}
-		self.slotPool = SlotPool<TileEntry>(maxSlots);
-		self.byteCache = WeightedCache<TileKey, TileEntry>(maxMemoryBytes);
+		SlotPool<TileEntry> pool = SlotPool<TileEntry>(maxSlots);
+		Map<i64, TileKey> keys = Map<i64, TileKey>();
+		WeightedCache<TileKey, TileEntry> cache = WeightedCache<TileKey, TileEntry>(maxMemoryBytes, (TileKey evictedKey, TileEntry evictedEntry) => {
+			i64 evSlot = evictedEntry.slotIndex;
+			TileKey? curKey = keys[evSlot];
+			if (curKey != null && curKey == evictedKey) {
+				pool.releaseSlot(evSlot);
+				keys.remove(evSlot);
+			}
+		});
+		self.slotPool = pool;
+		self.byteCache = cache;
 		self.scheduler = scheduler;
 		self.lane = lane;
 		self.currentViewportGen = scheduler.laneGeneration(lane);
@@ -152,7 +162,7 @@ public class TilePyramidCache {
 		self.readyQueue = BlockingQueue<PendingTileUpload>();
 		self.deferredUploads = Vector<PendingTileUpload>();
 		self.deferredScratch = Vector<PendingTileUpload>();
-		self.slotKeys = Map<i64, TileKey>();
+		self.slotKeys = keys;
 	}
 
 	/// Whether this tile cache has been closed.
@@ -216,16 +226,6 @@ public class TilePyramidCache {
 		return self.byteCache[key];
 	}
 
-	private void syncEvictedSlots() {
-		for slot in self.slotKeys.keys() {
-			TileKey? k = self.slotKeys[slot];
-			if (k != null && !self.byteCache.has(k)) {
-				self.slotPool.releaseSlot(slot);
-				self.slotKeys.remove(slot);
-			}
-		}
-	}
-
 	private bool commitRefinement(TileKey key, TileLodState lod, i64 viewportGen, MemoryRange<u8> pixels) {
 		if (lod == TileLodState.Empty) {
 			return false;
@@ -251,11 +251,7 @@ public class TilePyramidCache {
 			self.slotKeys.remove(slot);
 		}
 		TileEntry entry = TileEntry(key, lod, slot, slotGen, viewportGen, pixels);
-		i64 prevEvictions = self.byteCache.evictions;
 		bool kept = self.byteCache.put(key, entry, pixels.length);
-		if (self.byteCache.evictions > prevEvictions) {
-			self.syncEvictedSlots();
-		}
 		if (!kept) {
 			self.slotPool.releaseSlot(slot);
 			self.slotKeys.remove(slot);
@@ -373,6 +369,9 @@ public class TilePyramidCache {
 			return;
 		}
 		self.closedFlag = true;
+		try {
+			self.byteCache.setOnEvict(null);
+		} catch (IError ignored) {}
 		try {
 			self.readyQueue.close();
 		} catch (IError ignored) {}

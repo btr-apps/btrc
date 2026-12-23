@@ -107,14 +107,31 @@ void main() {
 	PersistentMap<string, i64> m2 = m1.set("k50", 9999).remove("k10");
 	Console.print(f"pm:{m0.length}:{m1.length}:{m2.length}:{m1[\"k50\"] || -1}:{m2.getOr(\"k50\", -1)}:{m1.has(\"k10\")}:{!m2.has(\"k10\")}");
 
-	// WeightedCache LRU + zero ARC reference cycles
+	// WeightedCache LRU + O(1) eviction callback + zero ARC reference cycles
 	{
-		WeightedCache<string, Payload> cache = WeightedCache<string, Payload>(10);
+		Vector<string> evictedKeys = Vector<string>();
+		Vector<i64> evictedIds = Vector<i64>();
+		WeightedCache<string, Payload> cache = WeightedCache<string, Payload>(10, (string k, Payload v) => {
+			evictedKeys.push(k);
+			evictedIds.push(v.id);
+		});
 		cache.put("a", Payload(1), 4);
 		cache.put("b", Payload(2), 4);
 		Payload? pa = cache["a"]; // promote 'a' so 'b' becomes LRU
-		cache.put("c", Payload(3), 4); // evicts 'b'
-		bool okCache = pa != null && pa.id == 1 && cache.has("a") && !cache.has("b") && cache.has("c") && cache.totalWeight == 8 && cache.evictions == 1;
+		cache.put("c", Payload(3), 4); // evicts 'b' -> fires onEvict("b", 2)
+		cache.remove("a"); // explicit remove must NOT fire onEvict
+		cache.put("d", Payload(4), 6); // fits (4 + 6 = 10), no eviction
+		cache.setOnEvict((string k, Payload v) => {
+			evictedKeys.push(f"cb2:{k}");
+			evictedIds.push(v.id);
+		});
+		cache.put("e", Payload(5), 4); // evicts 'c' -> fires cb2
+		cache.setOnEvict(null);
+		cache.put("f", Payload(6), 6); // evicts 'd' with null callback (silent)
+		bool okCache = pa != null && pa.id == 1 && !cache.has("a") && !cache.has("b") && !cache.has("c")
+			&& !cache.has("d") && cache.has("e") && cache.has("f") && cache.totalWeight == 10 && cache.evictions == 3
+			&& evictedKeys.length == 2 && evictedKeys[0] == "b" && evictedIds[0] == 2
+			&& evictedKeys[1] == "cb2:c" && evictedIds[1] == 3;
 		Console.print(f"wc:{okCache}");
 	}
 	i64 cycles = Runtime.collectCycles();

@@ -541,7 +541,7 @@ public class ComputedCell<T> {
 			if (cell == null) {
 				return false;
 			}
-			T val = cell.get();
+			T val = cell.peek();
 			listener(val);
 			return true;
 		});
@@ -557,7 +557,7 @@ public class ComputedCell<T> {
 			if (live == null || cell == null) {
 				return false;
 			}
-			listener(live, cell.get());
+			listener(live, cell.peek());
 			return true;
 		});
 	}

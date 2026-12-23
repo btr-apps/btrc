@@ -518,11 +518,16 @@ void main() {
 		st.n = 0;
 		return CommandOutcome(JSONValue.Bool(true));
 	});
+	disp.register(CommandSpec("boom", "Boom", false, ""), (JSONValue p) => {
+		throw FormatError("unexpected internal failure");
+		return CommandOutcome(JSONValue.Null);
+	});
 	disp.handleMcpJSON(rpcCall(1, "inc", Map<string, JSONValue>()), 10);
 	string badParse = disp.handleMcpJSON("{not json");
 	string badVer = disp.handleMcpJSON("{\\"jsonrpc\\": \\"1.0\\", \\"id\\": 2, \\"method\\": \\"tools/list\\"}");
 	string badCmd = disp.handleMcpJSON(rpcCall(3, "missing.cmd", Map<string, JSONValue>()));
 	string conflict = disp.handleMcpJSON(rpcCall(4, "inc", Map<string, JSONValue>(), 999));
+	string internalErr = disp.handleMcpJSON(rpcCall(9, "boom", Map<string, JSONValue>()));
 	string chResp = disp.handleMcpJSON(rpcCall(5, "wipe", {"mode": JSONValue.Text("all")}), 20);
 	Map<string, JSONValue>? chObj = JSON.asObject(JSON.parse(chResp));
 	JSONValue? chResVal = chObj != null ? chObj["result"] : null;
@@ -533,7 +538,8 @@ void main() {
 	string wipeOk = disp.handleMcpJSON(rpcCall(7, "wipe", {"mode": JSONValue.Text("all")}, null, tok), 22);
 	string replay = disp.handleMcpJSON(rpcCall(8, "wipe", {"mode": JSONValue.Text("all")}, null, tok), 23);
 	bool rpcOk = badParse.contains("-32700") && badVer.contains("-32600") && badCmd.contains("-32601")
-		&& conflict.contains("-32001") && mismatch.contains("-32602") && wipeOk.contains("\\"result\\": true")
+		&& conflict.contains("-32001") && internalErr.contains("-32603") && !internalErr.contains("-32001")
+		&& mismatch.contains("-32602") && wipeOk.contains("\\"result\\": true")
 		&& replay.contains("-32602") && st.n == 0 && disp.undoBarriers == 1 && !disp.history.canUndo && disp.revision == 2;
 	Vector<JournalEntry> entries = disp.journal.entries();
 	bool jOk = entries.length == 3 && entries[0].kind == JournalEventKind.Exec && entries[2].kind == JournalEventKind.Barrier
@@ -711,7 +717,8 @@ void main() {
         self.assertEqual(lines, ["tx:true", "hist:true", "polish:true"])
 
     def test_audit1_reactive_and_typed_command_schema(self):
-        lines = _run_prog("""import Library.Core.Commands.Commands;
+        lines = _run_prog("""import Library.Core.Collections.WeightedCache;
+import Library.Core.Commands.Commands;
 import Library.Core.Data.JSON;
 import Library.Core.Reactive.Reactive;
 
@@ -773,7 +780,54 @@ void main() {
 	}
 	bool unregOk = dg.nodeCount == baseNodes;
 	dx.set(10);
-	Console.print(f"reactive:{dynDiamondOk && unregOk}");
+
+	// Audit #4 P2 #10: ComputedCell.subscribe & subscribeWeak must use peek() so notifications during
+	// another ComputedCell's evaluation never record a spurious dependency on the notified cell.
+	ReactiveGraph pg = ReactiveGraph();
+	StateCell<i64> pSrc = StateCell<i64>(pg, 10);
+	ComputedCell<i64> pComp = ComputedCell<i64>(pg, () => pSrc.get() * 2);
+	Vector<i64> pSeenStrong = Vector<i64>();
+	Vector<i64> pSeenWeak = Vector<i64>();
+	OptNode weakOwner = OptNode(1);
+	Subscription pSub1 = pComp.subscribe((v) => { pSeenStrong.push(v); });
+	i64 evalRuns = 0;
+	bool peekSubOk = false;
+	try {
+		Subscription pSub2 = pComp.subscribeWeak(weakOwner, (o, v) => { pSeenWeak.push(v + o.tag); });
+		try {
+			ComputedCell<i64> evaluator = ComputedCell<i64>(pg, () => {
+				evalRuns += 1;
+				if (evalRuns == 1) {
+					pSrc.set(20);
+				}
+				return evalRuns;
+			});
+			pSrc.set(30);
+			peekSubOk = evalRuns == 1 && evaluator.peek() == 1
+				&& pSeenStrong.length == 2 && pSeenStrong[0] == 40 && pSeenStrong[1] == 60
+				&& pSeenWeak.length == 2 && pSeenWeak[0] == 41 && pSeenWeak[1] == 61;
+		} finally {
+			pSub2.close();
+		}
+	} finally {
+		pSub1.close();
+	}
+
+	// Audit #4 P1 #4: @send bulk MemoryRange operations (fill, tryFillRange, fillRange, tryCopyRange, copyRange, copyFrom).
+	Task<bool> mrTask = spawn(() => {
+		MemoryRange<u8> a = MemoryRange.allocate<u8>(8);
+		MemoryRange<u8> b = MemoryRange.allocate<u8>(8);
+		a.fill(3);
+		bool tfOk = a.tryFillRange(7, 2, 4);
+		a.fillRange(9, 6, 2);
+		bool tcOk = b.tryCopyRange(0, a, 2, 6);
+		b.copyRange(6, a, 0, 2);
+		MemoryRange<u8> c = MemoryRange.allocate<u8>(8);
+		c.copyFrom(b);
+		return tfOk && tcOk && c[0] == 7 && c[3] == 7 && c[4] == 9 && c[6] == 3 && c[7] == 3;
+	});
+	bool mrSendOk = mrTask.join();
+	Console.print(f"reactive:{dynDiamondOk && unregOk && peekSubOk && mrSendOk}");
 
 	// P1 #1: Typed CommandSchema builder + full type validation (string/integer/number/boolean/object/array)
 	CommandDispatcher d = CommandDispatcher();
@@ -810,9 +864,91 @@ void main() {
 		&& badArr.contains("-32602")
 		&& dupParamErr;
 	Console.print(f"schema:{schemaTypedOk}");
+
+	// Audit #4/#5: WeightedCache onEvict fires strictly after internal commit (safe under throw and re-entrant put/remove/clear).
+	bool wcSoundOk = false;
+	{
+		WeightedCache<string, i64> wc1 = WeightedCache<string, i64>(8, (string k, i64 v) => {
+			throw StateError(f"evict:{k}:{v}");
+		});
+		wc1.put("a", 1, 4);
+		wc1.put("b", 2, 4);
+		bool threwInsert = false;
+		try {
+			wc1.put("c", 3, 4);
+		} catch (StateError e) {
+			threwInsert = e.message() == "evict:a:1";
+		}
+		bool afterInsertOk = threwInsert && !wc1.has("a") && wc1.has("b") && wc1.has("c")
+			&& wc1.peek("c") == 3 && wc1.length == 2 && wc1.totalWeight == 8 && wc1.evictions == 1;
+		bool threwUpdate = false;
+		try {
+			wc1.put("b", 22, 6);
+		} catch (StateError e) {
+			threwUpdate = e.message() == "evict:c:3";
+		}
+		bool afterUpdateOk = threwUpdate && wc1.has("b") && wc1.peek("b") == 22 && !wc1.has("c")
+			&& wc1.length == 1 && wc1.totalWeight == 6 && wc1.evictions == 2;
+
+		Vector<string> reentLog = Vector<string>();
+		WeightedCache<string, i64> wc2 = WeightedCache<string, i64>(10);
+		wc2.setOnEvict((string k, i64 v) => {
+			reentLog.push(k);
+			if (k == "k1") {
+				wc2.put("reent", 99, 2);
+			} else if (k == "k2") {
+				wc2.remove("reent");
+			}
+		});
+		wc2.put("k1", 1, 3);
+		wc2.put("k2", 2, 3);
+		wc2.put("k3", 3, 3);
+		wc2.put("big", 800, 8);
+		bool reentOk = reentLog.length == 3 && reentLog[0] == "k1" && reentLog[1] == "k2" && reentLog[2] == "k3"
+			&& wc2.has("big") && wc2.peek("big") == 800 && !wc2.has("reent") && wc2.length == 1 && wc2.totalWeight == 8;
+		wc2.setOnEvict(null);
+
+		WeightedCache<string, i64> wc3 = WeightedCache<string, i64>(6);
+		wc3.setOnEvict((string k, i64 v) => {
+			wc3.clear();
+		});
+		wc3.put("x", 1, 4);
+		wc3.put("y", 2, 4);
+		bool clearedOk = wc3.isEmpty && wc3.length == 0 && wc3.totalWeight == 0;
+		wc3.setOnEvict(null);
+		wc3.put("z", 7, 3);
+		bool reuseAfterClear = wc3.length == 1 && wc3.totalWeight == 3 && wc3.peek("z") == 7;
+
+		Vector<string> optIntLog = Vector<string>();
+		WeightedCache<string, i64?> wcOptInt = WeightedCache<string, i64?>(8, (string k, i64? v) => {
+			optIntLog.push(v == null ? f"{k}:null" : f"{k}:{v}");
+		});
+		wcOptInt.put("a", null, 4);
+		wcOptInt.put("b", 5, 4);
+		bool optIntPeekOk = wcOptInt.has("a") && wcOptInt.peek("a") == null && wcOptInt.peek("b") == 5;
+		wcOptInt.put("c", null, 4);
+		wcOptInt.put("d", 7, 8);
+		bool optIntOk = optIntPeekOk && wcOptInt.evictions == 3 && wcOptInt.peek("d") == 7
+			&& optIntLog.length == 3 && optIntLog[0] == "a:null" && optIntLog[1] == "b:5" && optIntLog[2] == "c:null";
+
+		Vector<string> optObjLog = Vector<string>();
+		WeightedCache<string, OptNode?> wcOptObj = WeightedCache<string, OptNode?>(8, (string k, OptNode? v) => {
+			optObjLog.push(v == null ? f"{k}:null" : f"{k}:{v.tag}");
+		});
+		wcOptObj.put("n1", null, 4);
+		wcOptObj.put("n2", OptNode(42), 4);
+		wcOptObj.put("n3", OptNode(99), 4);
+		wcOptObj.put("n2", null, 4);
+		wcOptObj.put("n4", null, 8);
+		bool optObjOk = wcOptObj.evictions == 3 && wcOptObj.has("n4") && wcOptObj.peek("n4") == null
+			&& optObjLog.length == 3 && optObjLog[0] == "n1:null" && optObjLog[1] == "n3:99" && optObjLog[2] == "n2:null";
+
+		wcSoundOk = afterInsertOk && afterUpdateOk && reentOk && clearedOk && reuseAfterClear && optIntOk && optObjOk;
+	}
+	Console.print(f"wc_sound:{wcSoundOk && Runtime.collectCycles() == 0}");
 }
 """)
-        self.assertEqual(lines, ["cellbox:true", "reactive:true", "schema:true"])
+        self.assertEqual(lines, ["cellbox:true", "reactive:true", "schema:true", "wc_sound:true"])
 
 
 if __name__ == "__main__":

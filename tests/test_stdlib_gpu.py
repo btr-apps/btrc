@@ -701,6 +701,39 @@ void main() {
 		} finally {
 			slotPress.close();
 		}
+
+		// Audit #4 P1 #5: O(1) WeightedCache eviction callback sync across repeated evictions + zero ARC cycles.
+		bool o1EvictOk = true;
+		{
+			TilePyramidCache evCache = TilePyramidCache(32, 512, 32768, sched, 2);
+			try {
+				evCache.beginFrame();
+				for (i64 i = 0; i < 64; i += 1) {
+					TileKey tk = TileKey(0, i32(i), 0, 0);
+					if (!evCache.refineTileSync(tk, TileLodState.LowRes, MemoryRange.allocate<u8>(128))) {
+						o1EvictOk = false;
+						break;
+					}
+					if (evCache.activeSlotCount != evCache.residentCount || evCache.residentBytes > 512) {
+						o1EvictOk = false;
+						break;
+					}
+				}
+				// In-place upgrade of resident tile evicts older peers without releasing its own slot.
+				TileKey lastKey = TileKey(0, 63, 0, 0);
+				if (!evCache.refineTileSync(lastKey, TileLodState.FullRes, MemoryRange.allocate<u8>(384))) {
+					o1EvictOk = false;
+				}
+				o1EvictOk = o1EvictOk && evCache.lodOf(lastKey) == TileLodState.FullRes
+					&& evCache.weightedEvictions >= 62
+					&& evCache.activeSlotCount == evCache.residentCount
+					&& evCache.residentCount == 2
+					&& evCache.residentBytes == 512;
+			} finally {
+				evCache.close();
+			}
+		}
+		slotPressOk = slotPressOk && o1EvictOk && Runtime.collectCycles() == 0;
 	} finally {
 		sched.shutdown();
 	}

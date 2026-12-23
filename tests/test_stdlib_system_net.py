@@ -7,6 +7,7 @@ From the repository root:
 from __future__ import annotations
 
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -325,9 +326,11 @@ void main() {
 	ProcessOutput out = Process.run("/bin/sh", ["-c", "printf 'out-ok'; printf 'err-ok' >&2; exit 7"]);
 	Console.print(out.exitCode == 7 && !out.isSuccess && out.stdout == "out-ok" && out.stderr == "err-ok" && Process.runStatus("/bin/sh", ["-c", "exit 3"]) == 3);
 
-	// Simultaneous large stdout + stderr (verifies non-blocking dual pipe drain)
+	// Simultaneous large stdout + stderr (verifies concurrent blocking dual pipe drain without deadlock)
 	ProcessOutput big = Process.run("/bin/sh", ["-c", "i=0; while [ $i -lt 500 ]; do printf 'OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO\\n'; printf 'EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE\\n' >&2; i=$((i+1)); done"]);
-	Console.print(big.isSuccess && big.stdout.length == 32500 && big.stderr.length == 32500);
+	// Large stderr-first (>128KB before any stdout) + idle child sleep (zero-polling blocking reads)
+	ProcessOutput errFirst = Process.run("/bin/sh", ["-c", "i=0; while [ $i -lt 2048 ]; do printf 'EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE\\n' >&2; i=$((i+1)); done; sleep 0.05; printf 'tail-out'"]);
+	Console.print(big.isSuccess && big.stdout.length == 32500 && big.stderr.length == 32500 && errFirst.isSuccess && errFirst.stderr.length == 133120 && errFirst.stdout == "tail-out");
 
 	// Spawn + tryWait + typed kill(Signal.SIGTERM) + wait + isClosed
 	ChildProcess child = Process.spawn("sleep", ["10"]);
@@ -721,6 +724,21 @@ import Library.System.Error;
 import Library.System.File;
 import Library.System.Path;
 
+bool unixSendBlockingRoundTrip(UnixStream cli, UnixStream srv) {
+	Task<bool> t = spawn(() => {
+		cli.sendLine("worker-line");
+		MemoryRange<u8>? fr = cli.recvFrameBlocking(1024);
+		if (fr != null) {
+			return fr.length == 5 && fr[0] == 'r' && fr[4] == 'y';
+		}
+		return false;
+	});
+	string? got = srv.recvLineBlocking(1024);
+	srv.sendFrame("reply".toBytes());
+	bool workerOk = t.join();
+	return workerOk && got == "worker-line";
+}
+
 void main() {
 	// 1. Unified parse / tryParse on IPv4Addr, IPv6Addr, IPAddr, SocketAddr
 	IPv4Addr v4 = IPv4Addr.parse("127.0.0.1");
@@ -854,13 +872,19 @@ void main() {
 					string? gotLine = uServer.recvLine(1024, 2000);
 					uServer.sendFrame("bin-frame-42".toBytes());
 					MemoryRange<u8>? gotFrame = uClient.recvFrame(1024, 2000);
+					// Also verify -1 blocking delegation on read/recvLine/recvFrame and @send ops from worker thread.
+					uClient.sendLine("neg-timeout-line");
+					string? gotNegLine = uServer.recvLine(1024, -1);
+					uServer.sendFrame("neg-timeout-frame".toBytes());
+					MemoryRange<u8>? gotNegFrame = uClient.recvFrame(1024, -1);
+					bool sendThreadOk = unixSendBlockingRoundTrip(uClient, uServer);
 					bool timedOut = false;
 					try {
 						uServer.recvLine(1024, 20);
 					} catch (SystemError e) {
 						timedOut = e.kind == SystemErrorKind.TimedOut;
 					}
-					unixOk = !uListener.isClosed && !uClient.isClosed && gotLine == "hello-unix-line" && gotFrame != null && string.fromBytes(gotFrame) == "bin-frame-42" && timedOut;
+					unixOk = !uListener.isClosed && !uClient.isClosed && gotLine == "hello-unix-line" && gotFrame != null && string.fromBytes(gotFrame) == "bin-frame-42" && gotNegLine == "neg-timeout-line" && gotNegFrame != null && string.fromBytes(gotNegFrame) == "neg-timeout-frame" && sendThreadOk && timedOut;
 				} finally {
 					uServer.close();
 				}
@@ -919,9 +943,13 @@ void main() {
                 "\tConsole.print(f\"{req.target}:{okCat}:{snap.rssBytes}:{osTag == TargetOs.Windows}:{ep == ErrorPlatform.Win32}:{sig == Signal.SIGTERM}:{st == SgrStyle.Bold}\");\n"
                 "}\n"
             )
+            sys_copy = td / "SystemCopy"
+            shutil.copytree(ROOT / "stdlib" / "System", sys_copy)
             for tgt in ("windows", "web"):
                 res = build(pkg, td / f"store_{tgt}", target=tgt, jobs=2, check_only=True)
                 self.assertEqual(res.diagnostics, [], f"cross-target check failed on target={tgt}: {res.diagnostics}")
+                sys_res = build(sys_copy, td / f"store_sys_{tgt}", target=tgt, jobs=2, check_only=True)
+                self.assertEqual(sys_res.diagnostics, [], f"Library.System cross-target check failed on target={tgt}: {sys_res.diagnostics}")
             for pkg_name in ("System", "Net"):
                 self.assertFalse((ROOT / "stdlib" / pkg_name / "build").exists(),
                                  f"{pkg_name} left build/ directory behind in repo")

@@ -67,6 +67,14 @@ public class ECDSA {
 			P256Point g = P256Point.generator();
 			BigInt nMinus2 = n.sub(BigInt.fromU64(2));
 			for (i64 attempt = 0; attempt < 1024; attempt += 1) {
+				if (attempt > 0) {
+					nextK = ECDSA.hmacConcat(kKey, v, 0x00, empty, empty);
+					ConstantTime.wipe(kKey);
+					kKey = nextK;
+					nextV = HMAC.compute(HashAlgorithm.SHA256, kKey, v);
+					ConstantTime.wipe(v);
+					v = nextV;
+				}
 				nextV = HMAC.compute(HashAlgorithm.SHA256, kKey, v);
 				ConstantTime.wipe(v);
 				v = nextV;
@@ -78,29 +86,33 @@ public class ECDSA {
 				BigInt rd = BigInt.zero();
 				BigInt zPlusRd = BigInt.zero();
 				try {
-					if (!k.isZero && k.compare(n) < 0) {
-						rPt = g.scalarMult(k);
-						if (!rPt.isInfinity) {
-							var (ax, ay) = rPt.toAffineConstantTime();
-							rx = ax;
-							ry = ay;
-							BigInt r = rx.modReduceConstantTime(n);
-							if (!r.isZero) {
-								kInv = k.modPowConstantTime(nMinus2, n, 256);
-								rd = r.modMulConstantTime(d, n);
-								zPlusRd = zMod.modAddConstantTime(rd, n);
-								BigInt s = kInv.modMulConstantTime(zPlusRd, n);
-								if (!s.isZero) {
-									MemoryRange<u8> rOut = r.toBigEndian(32);
-									MemoryRange<u8> sOut = s.toBigEndian(32);
-									MemoryRange<u8> sig = MemoryRange.allocate<u8>(64);
-									sig.copyRange(0, rOut, 0, 32);
-									sig.copyRange(32, sOut, 0, 32);
-									return sig;
-								}
-							}
-						}
+					if (k.isZero || k.compare(n) >= 0) {
+						continue;
 					}
+					rPt = g.scalarMult(k);
+					if (rPt.isInfinity) {
+						continue;
+					}
+					var (ax, ay) = rPt.toAffineConstantTime();
+					rx = ax;
+					ry = ay;
+					BigInt r = rx.modReduceConstantTime(n);
+					if (r.isZero) {
+						continue;
+					}
+					kInv = k.modPowConstantTime(nMinus2, n, 256);
+					rd = r.modMulConstantTime(d, n);
+					zPlusRd = zMod.modAddConstantTime(rd, n);
+					BigInt s = kInv.modMulConstantTime(zPlusRd, n);
+					if (s.isZero) {
+						continue;
+					}
+					MemoryRange<u8> rOut = r.toBigEndian(32);
+					MemoryRange<u8> sOut = s.toBigEndian(32);
+					MemoryRange<u8> sig = MemoryRange.allocate<u8>(64);
+					sig.copyRange(0, rOut, 0, 32);
+					sig.copyRange(32, sOut, 0, 32);
+					return sig;
 				} finally {
 					k.wipe();
 					rPt.wipe();
@@ -110,12 +122,6 @@ public class ECDSA {
 					rd.wipe();
 					zPlusRd.wipe();
 				}
-				nextK = ECDSA.hmacConcat(kKey, v, 0x00, empty, empty);
-				ConstantTime.wipe(kKey);
-				kKey = nextK;
-				nextV = HMAC.compute(HashAlgorithm.SHA256, kKey, v);
-				ConstantTime.wipe(v);
-				v = nextV;
 			}
 			throw CryptoError("RFC 6979 failed to derive valid ECDSA nonce");
 		} finally {
