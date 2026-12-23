@@ -1,0 +1,657 @@
+//! Safe FUSE v7 wire protocol dispatcher, virtual filesystem interface, and `MemoryFuseFS` reference implementation.
+
+import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.Bytes;
+import Library.System.FUSE.FsOpTables;
+import Library.System.FUSE.FusePackets;
+
+const i64 MEM_FUSE_MAX_WRITE_BYTES = 1073741824;
+
+/// Standard portable POSIX errno values encoded negated in `FuseOutHeader.error`.
+public enum FuseErrno : i32 { ENoEnt = 2, EIo = 5, EAcces = 13, EExist = 17, ENotDir = 20, EIsDir = 21, EInval = 22, ENoSpc = 28, ENoSys = 38, ENotEmpty = 39 }
+
+/// Standard POSIX directory entry type tags for `FuseDirentHeader.entryType`.
+public enum FuseEntryType : u32 { Directory = 4, RegularFile = 8 }
+
+/// Standard POSIX file mode type masks for `FuseAttr.mode`.
+public enum FuseFileMode : u32 { TypeMask = 0o170000, Directory = 0o040000, RegularFile = 0o100000 }
+
+/// Error carrying a positive `FuseErrno` encoded as `-i32(errno)` on the FUSE wire.
+public class FuseErrnoError extends Error {
+	public FuseErrno errno;
+
+	public FuseErrnoError(FuseErrno errno, string text = "FUSE filesystem error") {
+		super(text);
+		self.errno = errno;
+	}
+
+	/// Positive numeric POSIX errno value.
+	@inline @realtime public i32 rawErrno { get => i32(self.errno); }
+}
+
+/// High-level inode metadata convertible directly to `FuseAttrWire`.
+public class FuseAttr {
+	public u64 ino;
+	public u64 size;
+	public u32 mode;
+	public u32 nlink;
+	public u32 uid;
+	public u32 gid;
+	public u64 atimeSec;
+	public u64 mtimeSec;
+	public u64 ctimeSec;
+	public u32 blksize;
+
+	public FuseAttr(u64 ino, u64 size, u32 mode, u32 nlink = 1, u32 uid = 0, u32 gid = 0, u64 atimeSec = 0, u64 mtimeSec = 0, u64 ctimeSec = 0, u32 blksize = 4096) {
+		self.ino = ino;
+		self.size = size;
+		self.mode = mode;
+		self.nlink = nlink;
+		self.uid = uid;
+		self.gid = gid;
+		self.atimeSec = atimeSec;
+		self.mtimeSec = mtimeSec;
+		self.ctimeSec = ctimeSec;
+		self.blksize = blksize;
+	}
+
+	/// Whether this inode is a directory.
+	@inline @realtime public bool isDir { get => (self.mode & u32(FuseFileMode.TypeMask)) == u32(FuseFileMode.Directory); }
+
+	/// Whether this inode is a regular file.
+	@inline @realtime public bool isFile { get => (self.mode & u32(FuseFileMode.TypeMask)) == u32(FuseFileMode.RegularFile); }
+
+	/// Encodes this attribute snapshot into a wire `FuseAttrWire` packet without 64-bit block overflow.
+	public FuseAttrWire toWire() {
+		u64 blocks = self.size == 0 ? u64(0) : ((self.size - u64(1)) / u64(512)) + u64(1);
+		return FuseAttrWire(self.ino, self.size, blocks, self.atimeSec, self.mtimeSec, self.ctimeSec, 0, 0, 0, self.mode, self.nlink, self.uid, self.gid, 0, self.blksize, 0);
+	}
+}
+
+/// One directory entry returned by `IFuseFileSystem.readdir`.
+public class FuseDirEntry {
+	public u64 ino;
+	public u64 offset;
+	public FuseEntryType entryType;
+	public string name;
+
+	public FuseDirEntry(u64 ino, u64 offset, FuseEntryType entryType, string name) {
+		self.ino = ino;
+		self.offset = offset;
+		self.entryType = entryType;
+		self.name = name;
+	}
+}
+
+/// Result of atomically creating and opening a file via `IFuseFileSystem.create`.
+public class FuseCreateResult {
+	public FuseAttr attr;
+	public u64 fh;
+
+	public FuseCreateResult(FuseAttr attr, u64 fh) {
+		self.attr = attr;
+		self.fh = fh;
+	}
+}
+
+/// Virtual filesystem block and inode statistics returned by `IFuseFileSystem.statfs`.
+public class FuseStatFs {
+	public u64 blocks;
+	public u64 bfree;
+	public u64 bavail;
+	public u64 files;
+	public u64 ffree;
+	public u32 bsize;
+	public u32 namelen;
+	public u32 frsize;
+
+	public FuseStatFs(u64 blocks, u64 bfree, u64 bavail, u64 files, u64 ffree, u32 bsize = 4096, u32 namelen = 255, u32 frsize = 4096) {
+		self.blocks = blocks;
+		self.bfree = bfree;
+		self.bavail = bavail;
+		self.files = files;
+		self.ffree = ffree;
+		self.bsize = bsize;
+		self.namelen = namelen;
+		self.frsize = frsize;
+	}
+}
+
+/// Virtual filesystem operations contract dispatched by `FuseDispatcher`.
+public interface IFuseFileSystem {
+	FuseAttr lookup(u64 parent, string name);
+	FuseAttr getattr(u64 ino);
+	Vector<FuseDirEntry> readdir(u64 ino, u64 offset);
+	u64 open(u64 ino, u32 flags);
+	MemoryRange<u8> read(u64 ino, u64 fh, u64 offset, u32 size);
+	u32 write(u64 ino, u64 fh, u64 offset, MemoryRange<u8> data);
+	FuseCreateResult create(u64 parent, string name, u32 mode, u32 flags);
+	void unlink(u64 parent, string name);
+	FuseAttr mkdir(u64 parent, string name, u32 mode);
+	void rmdir(u64 parent, string name);
+	void rename(u64 oldParent, string oldName, u64 newParent, string newName);
+	void release(u64 ino, u64 fh);
+	FuseStatFs statfs(u64 ino);
+}
+
+/// Decodes FUSE v7 binary requests, dispatches to `IFuseFileSystem`, and encodes wire replies.
+public class FuseDispatcher {
+	IFuseFileSystem fs;
+	public bool initialized = false;
+	public u32 protocolMajor = 7;
+	public u32 protocolMinor = 31;
+	public u32 maxWrite = 131072;
+
+	public FuseDispatcher(IFuseFileSystem fs) {
+		self.fs = fs;
+	}
+
+	private static MemoryRange<u8> encodeErrorReply(u64 unique, FuseErrno errno) {
+		i32 raw = i32(errno);
+		i32 errVal = raw > 0 ? -raw : -i32(FuseErrno.EIo);
+		FuseOutHeader outHdr = FuseOutHeader(u32(FuseOutHeader.byteSize()), errVal, unique);
+		return outHdr.encode();
+	}
+
+	private static MemoryRange<u8> encodeOkReply(u64 unique, MemoryRange<u8>? body = null) {
+		i64 bodyLen = body != null ? body.length : 0;
+		i64 totalLen = FuseOutHeader.byteSize() + bodyLen;
+		if (totalLen > i64(I32_MAX)) {
+			throw FormatError("FUSE reply exceeds wire length limit");
+		}
+		ByteBuffer buf = ByteBuffer(totalLen);
+		FuseOutHeader outHdr = FuseOutHeader(u32(totalLen), 0, unique);
+		buf.writeBytes(outHdr.encode());
+		if (body != null && bodyLen > 0) {
+			buf.writeBytes(body);
+		}
+		return buf.toMemoryRange();
+	}
+
+	private static string extractCString(MemoryRange<u8> payload, i64 start) {
+		if (start < 0 || start >= payload.length) {
+			throw FormatError("FUSE missing NUL-terminated name");
+		}
+		i64 pos = start;
+		while (pos < payload.length && payload[pos] != 0) {
+			pos += 1;
+		}
+		if (pos >= payload.length || pos == start) {
+			throw FormatError("FUSE name missing NUL terminator or empty");
+		}
+		string name = string.fromBytes(payload.slice(start, pos - start), pos - start);
+		if (name == "." || name == ".." || name.contains("/")) {
+			throw FuseErrnoError(FuseErrno.EInval, "FUSE path component must not be '.', '..', or contain '/'");
+		}
+		return name;
+	}
+
+	private static (string, string) extractTwoCStrings(MemoryRange<u8> payload, i64 start) {
+		string first = FuseDispatcher.extractCString(payload, start);
+		i64 secondStart = start + first.length + 1;
+		string second = FuseDispatcher.extractCString(payload, secondStart);
+		return (first, second);
+	}
+
+	private static MemoryRange<u8> encodeEntryOut(FuseAttr attr) {
+		ByteBuffer buf = ByteBuffer(FuseEntryOutHeader.byteSize() + FuseAttrWire.byteSize());
+		FuseEntryOutHeader eh = FuseEntryOutHeader(attr.ino, 1, 1, 1, 0, 0);
+		buf.writeBytes(eh.encode());
+		buf.writeBytes(attr.toWire().encode());
+		return buf.toMemoryRange();
+	}
+
+	private static MemoryRange<u8> encodeAttrOut(FuseAttr attr) {
+		ByteBuffer buf = ByteBuffer(FuseAttrOutHeader.byteSize() + FuseAttrWire.byteSize());
+		FuseAttrOutHeader ah = FuseAttrOutHeader(1, 0, 0);
+		buf.writeBytes(ah.encode());
+		buf.writeBytes(attr.toWire().encode());
+		return buf.toMemoryRange();
+	}
+
+	private MemoryRange<u8> handleInit(u64 unique, MemoryRange<u8> payload) {
+		FuseInitIn initIn = FuseInitIn.decode(payload, 0);
+		if (initIn.major != 7) {
+			return FuseDispatcher.encodeErrorReply(unique, FuseErrno.EInval);
+		}
+		u32 minor = initIn.minor < self.protocolMinor ? initIn.minor : self.protocolMinor;
+		self.protocolMajor = 7;
+		self.protocolMinor = minor;
+		self.initialized = true;
+		FuseInitOut initOut = FuseInitOut(7, minor, initIn.maxReadahead, 0, 16, 12, self.maxWrite, 1, 32, 0, 0, 0, 0, 0, 0);
+		return FuseDispatcher.encodeOkReply(unique, initOut.encode());
+	}
+
+	private MemoryRange<u8> handleReadDir(u64 unique, u64 nodeid, MemoryRange<u8> payload) {
+		FuseReadIn rIn = FuseReadIn.decode(payload, 0);
+		Vector<FuseDirEntry> entries = self.fs.readdir(nodeid, rIn.offset);
+		ByteBuffer out = ByteBuffer();
+		i64 budget = i64(rIn.size);
+		for e in entries {
+			MemoryRange<u8> nameBytes = e.name.toBytes();
+			if (nameBytes.isEmpty || nameBytes.length > 65535) {
+				throw FuseErrnoError(FuseErrno.EInval, "FUSE directory entry name length out of bounds");
+			}
+			i64 unaligned = FuseDirentHeader.byteSize() + nameBytes.length;
+			i64 pad = (8 - (unaligned & 7)) & 7;
+			i64 recordSize = unaligned + pad;
+			if (recordSize > budget - out.length) {
+				break;
+			}
+			FuseDirentHeader dh = FuseDirentHeader(e.ino, e.offset, u32(nameBytes.length), u32(e.entryType));
+			out.writeBytes(dh.encode());
+			out.writeBytes(nameBytes);
+			for (i64 p = 0; p < pad; p += 1) {
+				out.pushU8(0);
+			}
+		}
+		return FuseDispatcher.encodeOkReply(unique, out.toMemoryRange());
+	}
+
+	/// Dispatches one raw FUSE v7 request buffer and returns the encoded wire reply (`FuseOutHeader` + payload).
+	/// Throws `FormatError` on truncated or structurally malformed wire frames.
+	public MemoryRange<u8> dispatch(MemoryRange<u8> request) {
+		FuseInHeader hdr = FuseInHeader.decode(request, 0);
+		i64 hdrSize = FuseInHeader.byteSize();
+		i64 reqLen = i64(hdr.len);
+		if (reqLen < hdrSize || reqLen > request.length) {
+			throw FormatError("FUSE request header length out of bounds");
+		}
+		MemoryRange<u8> payload = request.slice(hdrSize, reqLen - hdrSize);
+		if (hdr.opcode == u32(FuseLifecycleOpcode.Init)) {
+			return self.handleInit(hdr.unique, payload);
+		} else if (hdr.opcode == u32(FuseLifecycleOpcode.Destroy)) {
+			self.initialized = false;
+			return FuseDispatcher.encodeOkReply(hdr.unique);
+		}
+		FsOpKind? op = fsOpFromLinuxFuseOpcode(hdr.opcode);
+		if (op == null) {
+			return FuseDispatcher.encodeErrorReply(hdr.unique, FuseErrno.ENoSys);
+		}
+		try {
+			switch (op) {
+				case FsOpKind.Lookup:
+					{
+						string name = FuseDispatcher.extractCString(payload, 0);
+						FuseAttr attr = self.fs.lookup(hdr.nodeid, name);
+						return FuseDispatcher.encodeOkReply(hdr.unique, FuseDispatcher.encodeEntryOut(attr));
+					}
+				case FsOpKind.GetAttr:
+					{
+						FuseAttr attr = self.fs.getattr(hdr.nodeid);
+						return FuseDispatcher.encodeOkReply(hdr.unique, FuseDispatcher.encodeAttrOut(attr));
+					}
+				case FsOpKind.Open:
+					{
+						FuseOpenIn oIn = FuseOpenIn.decode(payload, 0);
+						u64 fh = self.fs.open(hdr.nodeid, oIn.flags);
+						return FuseDispatcher.encodeOkReply(hdr.unique, FuseOpenOut(fh, 0, 0).encode());
+					}
+				case FsOpKind.OpenDir:
+					{
+						FuseAttr attr = self.fs.getattr(hdr.nodeid);
+						if (!attr.isDir) {
+							return FuseDispatcher.encodeErrorReply(hdr.unique, FuseErrno.ENotDir);
+						}
+						return FuseDispatcher.encodeOkReply(hdr.unique, FuseOpenOut(hdr.nodeid, 0, 0).encode());
+					}
+				case FsOpKind.Read:
+					{
+						FuseReadIn rIn = FuseReadIn.decode(payload, 0);
+						MemoryRange<u8> data = self.fs.read(hdr.nodeid, rIn.fh, rIn.offset, rIn.size);
+						return FuseDispatcher.encodeOkReply(hdr.unique, data);
+					}
+				case FsOpKind.Write:
+					{
+						FuseWriteIn wIn = FuseWriteIn.decode(payload, 0);
+						i64 wHdrSize = FuseWriteIn.byteSize();
+						if (payload.length - wHdrSize < i64(wIn.size)) {
+							throw FormatError("FUSE_WRITE payload shorter than write size");
+						}
+						MemoryRange<u8> data = payload.slice(wHdrSize, i64(wIn.size));
+						u32 written = self.fs.write(hdr.nodeid, wIn.fh, wIn.offset, data);
+						return FuseDispatcher.encodeOkReply(hdr.unique, FuseWriteOut(written, 0).encode());
+					}
+				case FsOpKind.Create:
+					{
+						FuseCreateIn cIn = FuseCreateIn.decode(payload, 0);
+						string name = FuseDispatcher.extractCString(payload, FuseCreateIn.byteSize());
+						FuseCreateResult created = self.fs.create(hdr.nodeid, name, cIn.mode, cIn.flags);
+						ByteBuffer buf = ByteBuffer(FuseEntryOutHeader.byteSize() + FuseAttrWire.byteSize() + FuseOpenOut.byteSize());
+						buf.writeBytes(FuseDispatcher.encodeEntryOut(created.attr));
+						buf.writeBytes(FuseOpenOut(created.fh, 0, 0).encode());
+						return FuseDispatcher.encodeOkReply(hdr.unique, buf.toMemoryRange());
+					}
+				case FsOpKind.MkDir:
+					{
+						FuseMkdirIn mIn = FuseMkdirIn.decode(payload, 0);
+						string name = FuseDispatcher.extractCString(payload, FuseMkdirIn.byteSize());
+						FuseAttr attr = self.fs.mkdir(hdr.nodeid, name, mIn.mode);
+						return FuseDispatcher.encodeOkReply(hdr.unique, FuseDispatcher.encodeEntryOut(attr));
+					}
+				case FsOpKind.Unlink:
+					{
+						string name = FuseDispatcher.extractCString(payload, 0);
+						self.fs.unlink(hdr.nodeid, name);
+						return FuseDispatcher.encodeOkReply(hdr.unique);
+					}
+				case FsOpKind.RmDir:
+					{
+						string name = FuseDispatcher.extractCString(payload, 0);
+						self.fs.rmdir(hdr.nodeid, name);
+						return FuseDispatcher.encodeOkReply(hdr.unique);
+					}
+				case FsOpKind.Rename:
+					{
+						FuseRenameIn rnIn = FuseRenameIn.decode(payload, 0);
+						var (oldName, newName) = FuseDispatcher.extractTwoCStrings(payload, FuseRenameIn.byteSize());
+						self.fs.rename(hdr.nodeid, oldName, rnIn.newdir, newName);
+						return FuseDispatcher.encodeOkReply(hdr.unique);
+					}
+				case FsOpKind.ReadDir:
+					return self.handleReadDir(hdr.unique, hdr.nodeid, payload);
+				case FsOpKind.Release:
+					{
+						FuseReleaseIn relIn = FuseReleaseIn.decode(payload, 0);
+						self.fs.release(hdr.nodeid, relIn.fh);
+						return FuseDispatcher.encodeOkReply(hdr.unique);
+					}
+				case FsOpKind.ReleaseDir:
+					return FuseDispatcher.encodeOkReply(hdr.unique);
+				case FsOpKind.Flush:
+					return FuseDispatcher.encodeOkReply(hdr.unique);
+				case FsOpKind.Fsync:
+					return FuseDispatcher.encodeOkReply(hdr.unique);
+				case FsOpKind.StatFs:
+					{
+						FuseStatFs st = self.fs.statfs(hdr.nodeid);
+						FuseKstatfs wire = FuseKstatfs(st.blocks, st.bfree, st.bavail, st.files, st.ffree, st.bsize, st.namelen, st.frsize, 0, 0, 0, 0);
+						return FuseDispatcher.encodeOkReply(hdr.unique, wire.encode());
+					}
+				case FsOpKind.SetAttr:
+					return FuseDispatcher.encodeErrorReply(hdr.unique, FuseErrno.ENoSys);
+				case FsOpKind.ReadLink:
+					return FuseDispatcher.encodeErrorReply(hdr.unique, FuseErrno.ENoSys);
+			}
+		} catch (FuseErrnoError err) {
+			return FuseDispatcher.encodeErrorReply(hdr.unique, err.errno);
+		}
+	}
+}
+
+class MemFuseNode {
+	public u64 ino;
+	public u64 parentIno;
+	public bool isDir;
+	public u32 mode;
+	public u32 nlink;
+	public Vector<u8> content;
+	public Map<string, u64> children;
+
+	public MemFuseNode(u64 ino, u64 parentIno, bool isDir, u32 mode) {
+		self.ino = ino;
+		self.parentIno = parentIno;
+		self.isDir = isDir;
+		self.mode = mode;
+		self.nlink = isDir ? u32(2) : u32(1);
+		self.content = Vector<u8>();
+		self.children = Map<string, u64>();
+	}
+
+	public FuseAttr toAttr() {
+		return FuseAttr(self.ino, self.isDir ? u64(0) : u64(self.content.length), self.mode, self.nlink);
+	}
+}
+
+/// Complete in-memory reference `IFuseFileSystem` supporting directories, files, random-offset I/O, rename, and statfs.
+public class MemoryFuseFS implements IFuseFileSystem {
+	Map<u64, MemFuseNode> nodes;
+	u64 nextIno = 2;
+	u64 nextFh = 1;
+
+	public MemoryFuseFS() {
+		self.nodes = Map<u64, MemFuseNode>();
+		self.nodes.set(u64(1), MemFuseNode(u64(1), u64(1), true, u32(FuseFileMode.Directory) | u32(0o755)));
+	}
+
+	private MemFuseNode requireNode(u64 ino) {
+		MemFuseNode? node = self.nodes.get(ino);
+		if (node == null) {
+			throw FuseErrnoError(FuseErrno.ENoEnt, "inode not found");
+		}
+		return node;
+	}
+
+	private MemFuseNode requireDir(u64 ino) {
+		MemFuseNode node = self.requireNode(ino);
+		if (!node.isDir) {
+			throw FuseErrnoError(FuseErrno.ENotDir, "not a directory");
+		}
+		return node;
+	}
+
+	private static void validateName(string name) {
+		if (name.isEmpty || name == "." || name == ".." || name.contains("/")) {
+			throw FuseErrnoError(FuseErrno.EInval, "invalid directory entry name");
+		}
+	}
+
+	private bool isAncestorOrSelf(u64 candidateAncestor, u64 startIno) {
+		u64 cur = startIno;
+		i64 maxSteps = self.nodes.length + 1;
+		for (i64 step = 0; step < maxSteps; step += 1) {
+			if (cur == candidateAncestor) {
+				return true;
+			}
+			if (cur == 1) {
+				return false;
+			}
+			MemFuseNode? node = self.nodes.get(cur);
+			if (node == null || node.parentIno == cur) {
+				return false;
+			}
+			cur = node.parentIno;
+		}
+		return false;
+	}
+
+	public FuseAttr lookup(u64 parent, string name) {
+		MemoryFuseFS.validateName(name);
+		MemFuseNode dir = self.requireDir(parent);
+		u64? childIno = dir.children.get(name);
+		if (childIno == null) {
+			throw FuseErrnoError(FuseErrno.ENoEnt, "entry not found");
+		}
+		return self.requireNode(childIno).toAttr();
+	}
+
+	public FuseAttr getattr(u64 ino) {
+		return self.requireNode(ino).toAttr();
+	}
+
+	public Vector<FuseDirEntry> readdir(u64 ino, u64 offset) {
+		MemFuseNode dir = self.requireDir(ino);
+		Vector<string> names = dir.children.keysList();
+		names.sort();
+		Vector<FuseDirEntry> out = Vector<FuseDirEntry>();
+		u64 entryOff = 0;
+		for name in names {
+			entryOff += 1;
+			if (entryOff <= offset) {
+				continue;
+			}
+			u64? childIno = dir.children.get(name);
+			if (childIno != null) {
+				MemFuseNode child = self.requireNode(childIno);
+				FuseEntryType dType = child.isDir ? FuseEntryType.Directory : FuseEntryType.RegularFile;
+				out.push(FuseDirEntry(child.ino, entryOff, dType, name));
+			}
+		}
+		return out;
+	}
+
+	public u64 open(u64 ino, u32 flags) {
+		MemFuseNode node = self.requireNode(ino);
+		if (node.isDir) {
+			throw FuseErrnoError(FuseErrno.EIsDir, "cannot open directory as file");
+		}
+		u64 fh = self.nextFh;
+		self.nextFh += 1;
+		return fh;
+	}
+
+	public MemoryRange<u8> read(u64 ino, u64 fh, u64 offset, u32 size) {
+		MemFuseNode node = self.requireNode(ino);
+		if (node.isDir) {
+			throw FuseErrnoError(FuseErrno.EIsDir, "cannot read directory");
+		}
+		i64 total = node.content.length;
+		if (offset >= u64(total) || size == 0) {
+			return MemoryRange.allocate<u8>(0);
+		}
+		i64 start = i64(offset);
+		i64 avail = total - start;
+		i64 want = Math.min(i64(size), avail);
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(want);
+		out.copyRange(0, node.content.memoryRange(), start, want);
+		return out;
+	}
+
+	public u32 write(u64 ino, u64 fh, u64 offset, MemoryRange<u8> data) {
+		MemFuseNode node = self.requireNode(ino);
+		if (node.isDir) {
+			throw FuseErrnoError(FuseErrno.EIsDir, "cannot write directory");
+		}
+		if (offset > u64(MEM_FUSE_MAX_WRITE_BYTES) || data.length > MEM_FUSE_MAX_WRITE_BYTES) {
+			throw FuseErrnoError(FuseErrno.ENoSpc, "write exceeds in-memory filesystem limit");
+		}
+		i64 end = i64(offset) + data.length;
+		if (end > node.content.length) {
+			node.content.resize(end, u8(0));
+		}
+		if (!data.isEmpty) {
+			node.content.memoryRange().copyRange(i64(offset), data, 0, data.length);
+		}
+		return u32(data.length);
+	}
+
+	public FuseCreateResult create(u64 parent, string name, u32 mode, u32 flags) {
+		MemoryFuseFS.validateName(name);
+		MemFuseNode dir = self.requireDir(parent);
+		if (dir.children.has(name)) {
+			throw FuseErrnoError(FuseErrno.EExist, "entry already exists");
+		}
+		u64 ino = self.nextIno;
+		self.nextIno += 1;
+		u32 fileMode = u32(FuseFileMode.RegularFile) | (mode & u32(0o7777));
+		MemFuseNode file = MemFuseNode(ino, parent, false, fileMode);
+		self.nodes.set(ino, file);
+		dir.children.set(name, ino);
+		u64 fh = self.nextFh;
+		self.nextFh += 1;
+		return FuseCreateResult(file.toAttr(), fh);
+	}
+
+	public void unlink(u64 parent, string name) {
+		MemoryFuseFS.validateName(name);
+		MemFuseNode dir = self.requireDir(parent);
+		u64? childIno = dir.children.get(name);
+		if (childIno == null) {
+			throw FuseErrnoError(FuseErrno.ENoEnt, "entry not found");
+		}
+		MemFuseNode child = self.requireNode(childIno);
+		if (child.isDir) {
+			throw FuseErrnoError(FuseErrno.EIsDir, "cannot unlink directory");
+		}
+		dir.children.remove(name);
+		self.nodes.remove(childIno);
+	}
+
+	public FuseAttr mkdir(u64 parent, string name, u32 mode) {
+		MemoryFuseFS.validateName(name);
+		MemFuseNode dir = self.requireDir(parent);
+		if (dir.children.has(name)) {
+			throw FuseErrnoError(FuseErrno.EExist, "directory already exists");
+		}
+		u64 ino = self.nextIno;
+		self.nextIno += 1;
+		u32 dirMode = u32(FuseFileMode.Directory) | (mode & u32(0o7777));
+		MemFuseNode child = MemFuseNode(ino, parent, true, dirMode);
+		self.nodes.set(ino, child);
+		dir.children.set(name, ino);
+		dir.nlink += 1;
+		return child.toAttr();
+	}
+
+	public void rmdir(u64 parent, string name) {
+		MemoryFuseFS.validateName(name);
+		MemFuseNode dir = self.requireDir(parent);
+		u64? childIno = dir.children.get(name);
+		if (childIno == null) {
+			throw FuseErrnoError(FuseErrno.ENoEnt, "directory not found");
+		}
+		MemFuseNode child = self.requireNode(childIno);
+		if (!child.isDir) {
+			throw FuseErrnoError(FuseErrno.ENotDir, "not a directory");
+		}
+		if (!child.children.isEmpty) {
+			throw FuseErrnoError(FuseErrno.ENotEmpty, "directory not empty");
+		}
+		dir.children.remove(name);
+		self.nodes.remove(childIno);
+		if (dir.nlink > 2) {
+			dir.nlink -= 1;
+		}
+	}
+
+	public void rename(u64 oldParent, string oldName, u64 newParent, string newName) {
+		MemoryFuseFS.validateName(oldName);
+		MemoryFuseFS.validateName(newName);
+		MemFuseNode srcDir = self.requireDir(oldParent);
+		MemFuseNode dstDir = self.requireDir(newParent);
+		u64? srcIno = srcDir.children.get(oldName);
+		if (srcIno == null) {
+			throw FuseErrnoError(FuseErrno.ENoEnt, "source entry not found");
+		}
+		MemFuseNode srcNode = self.requireNode(srcIno);
+		if (srcNode.isDir && self.isAncestorOrSelf(srcIno, newParent)) {
+			throw FuseErrnoError(FuseErrno.EInval, "cannot move directory into itself or its descendant");
+		}
+		u64? existingDst = dstDir.children.get(newName);
+		if (existingDst != null && existingDst != srcIno) {
+			MemFuseNode dstNode = self.requireNode(existingDst);
+			if (srcNode.isDir && !dstNode.isDir) {
+				throw FuseErrnoError(FuseErrno.ENotDir, "cannot overwrite non-directory with directory");
+			} else if (!srcNode.isDir && dstNode.isDir) {
+				throw FuseErrnoError(FuseErrno.EIsDir, "cannot overwrite directory with non-directory");
+			}
+			if (dstNode.isDir && !dstNode.children.isEmpty) {
+				throw FuseErrnoError(FuseErrno.ENotEmpty, "target directory not empty");
+			}
+			if (dstNode.isDir && dstDir.nlink > 2) {
+				dstDir.nlink -= 1;
+			}
+			self.nodes.remove(existingDst);
+		}
+		srcDir.children.remove(oldName);
+		dstDir.children.set(newName, srcIno);
+		srcNode.parentIno = newParent;
+		if (srcNode.isDir && oldParent != newParent) {
+			if (srcDir.nlink > 2) {
+				srcDir.nlink -= 1;
+			}
+			dstDir.nlink += 1;
+		}
+	}
+
+	public void release(u64 ino, u64 fh) {
+		self.requireNode(ino);
+	}
+
+	public FuseStatFs statfs(u64 ino) {
+		u64 usedFiles = u64(self.nodes.length);
+		u64 maxFiles = u64(65536);
+		u64 freeFiles = usedFiles < maxFiles ? (maxFiles - usedFiles) : u64(0);
+		return FuseStatFs(u64(65536), u64(65536), u64(65536), maxFiles, freeFiles);
+	}
+}

@@ -20,6 +20,26 @@ module = "Library.System.PlatformTable"
 schema = ["tables/platform_dispatch.btrd"]
 template = "tables/emit_platform.btrd"
 
+[[generate]]
+module = "Library.System.FUSE.FsOpTables"
+schema = ["tables/fs_ops.btrd"]
+template = "tables/fs_ops_emit.btrd"
+
+[[generate]]
+module = "Library.System.FUSE.FusePackets"
+schema = ["@Library.Core:tables/binary_codec.btrd", "tables/fuse_packets.btrd"]
+template = "@Library.Core:tables/binary_codec_emit.btrd"
+
+[[generate]]
+module = "Library.System.CloudFiles.CloudTables"
+schema = ["tables/cloud_events.btrd"]
+template = "tables/cloud_events_emit.btrd"
+
+[[generate]]
+module = "Library.System.Daemon.DaemonTables"
+schema = ["tables/daemon_protocol.btrd"]
+template = "tables/daemon_protocol_emit.btrd"
+
 [[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
 modules = [

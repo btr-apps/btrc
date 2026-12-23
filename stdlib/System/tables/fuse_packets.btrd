@@ -1,0 +1,177 @@
+//! Declarative Linux FUSE v7 kernel wire protocol packet definitions
+//! rendered by `@Library.Core:tables/binary_codec_emit.btrd`.
+
+// struct fuse_in_header (40 bytes LE)
+@row("packet", size = 40, doc = "FUSE v7 incoming request header (40 bytes LE).")
+row FuseInHeader;
+@row("field", parent = "FuseInHeader", offset = 0, type = "u32", endian = "le") row len;
+@row("field", parent = "FuseInHeader", offset = 4, type = "u32", endian = "le") row opcode;
+@row("field", parent = "FuseInHeader", offset = 8, type = "u64", endian = "le") row unique;
+@row("field", parent = "FuseInHeader", offset = 16, type = "u64", endian = "le") row nodeid;
+@row("field", parent = "FuseInHeader", offset = 24, type = "u32", endian = "le") row uid;
+@row("field", parent = "FuseInHeader", offset = 28, type = "u32", endian = "le") row gid;
+@row("field", parent = "FuseInHeader", offset = 32, type = "u32", endian = "le") row pid;
+@row("field", parent = "FuseInHeader", offset = 36, type = "u32", endian = "le") row padding;
+
+// struct fuse_out_header (16 bytes LE)
+@row("packet", size = 16, doc = "FUSE v7 outgoing reply header (16 bytes LE).")
+row FuseOutHeader;
+@row("field", parent = "FuseOutHeader", offset = 0, type = "u32", endian = "le") row len;
+@row("field", parent = "FuseOutHeader", offset = 4, type = "i32", endian = "le") row error;
+@row("field", parent = "FuseOutHeader", offset = 8, type = "u64", endian = "le") row unique;
+
+// struct fuse_init_in (16 bytes LE)
+@row("packet", size = 16, doc = "FUSE v7 FUSE_INIT request payload (16 bytes LE).")
+row FuseInitIn;
+@row("field", parent = "FuseInitIn", offset = 0, type = "u32", endian = "le") row major;
+@row("field", parent = "FuseInitIn", offset = 4, type = "u32", endian = "le") row minor;
+@row("field", parent = "FuseInitIn", offset = 8, type = "u32", endian = "le") row maxReadahead;
+@row("field", parent = "FuseInitIn", offset = 12, type = "u32", endian = "le") row flags;
+
+// struct fuse_init_out (64 bytes LE)
+@row("packet", size = 64, doc = "FUSE v7 FUSE_INIT reply payload (64 bytes LE).")
+row FuseInitOut;
+@row("field", parent = "FuseInitOut", offset = 0, type = "u32", endian = "le") row major;
+@row("field", parent = "FuseInitOut", offset = 4, type = "u32", endian = "le") row minor;
+@row("field", parent = "FuseInitOut", offset = 8, type = "u32", endian = "le") row maxReadahead;
+@row("field", parent = "FuseInitOut", offset = 12, type = "u32", endian = "le") row flags;
+@row("field", parent = "FuseInitOut", offset = 16, type = "u16", endian = "le") row maxBackground;
+@row("field", parent = "FuseInitOut", offset = 18, type = "u16", endian = "le") row congestionThreshold;
+@row("field", parent = "FuseInitOut", offset = 20, type = "u32", endian = "le") row maxWrite;
+@row("field", parent = "FuseInitOut", offset = 24, type = "u32", endian = "le") row timeGran;
+@row("field", parent = "FuseInitOut", offset = 28, type = "u16", endian = "le") row maxPages;
+@row("field", parent = "FuseInitOut", offset = 30, type = "u16", endian = "le") row mapAlignment;
+@row("field", parent = "FuseInitOut", offset = 32, type = "u32", endian = "le") row flags2;
+@row("field", parent = "FuseInitOut", offset = 36, type = "u32", endian = "le") row maxStackDepth;
+@row("field", parent = "FuseInitOut", offset = 40, type = "u64", endian = "le") row reserved0;
+@row("field", parent = "FuseInitOut", offset = 48, type = "u64", endian = "le") row reserved1;
+@row("field", parent = "FuseInitOut", offset = 56, type = "u64", endian = "le") row reserved2;
+
+// struct fuse_read_in (40 bytes LE)
+@row("packet", size = 40, doc = "FUSE v7 FUSE_READ / FUSE_READDIR request payload (40 bytes LE).")
+row FuseReadIn;
+@row("field", parent = "FuseReadIn", offset = 0, type = "u64", endian = "le") row fh;
+@row("field", parent = "FuseReadIn", offset = 8, type = "u64", endian = "le") row offset;
+@row("field", parent = "FuseReadIn", offset = 16, type = "u32", endian = "le") row size;
+@row("field", parent = "FuseReadIn", offset = 20, type = "u32", endian = "le") row readFlags;
+@row("field", parent = "FuseReadIn", offset = 24, type = "u64", endian = "le") row lockOwner;
+@row("field", parent = "FuseReadIn", offset = 32, type = "u32", endian = "le") row flags;
+@row("field", parent = "FuseReadIn", offset = 36, type = "u32", endian = "le") row padding;
+
+// struct fuse_write_in (40 bytes LE)
+@row("packet", size = 40, doc = "FUSE v7 FUSE_WRITE request payload header (40 bytes LE).")
+row FuseWriteIn;
+@row("field", parent = "FuseWriteIn", offset = 0, type = "u64", endian = "le") row fh;
+@row("field", parent = "FuseWriteIn", offset = 8, type = "u64", endian = "le") row offset;
+@row("field", parent = "FuseWriteIn", offset = 16, type = "u32", endian = "le") row size;
+@row("field", parent = "FuseWriteIn", offset = 20, type = "u32", endian = "le") row writeFlags;
+@row("field", parent = "FuseWriteIn", offset = 24, type = "u64", endian = "le") row lockOwner;
+@row("field", parent = "FuseWriteIn", offset = 32, type = "u32", endian = "le") row flags;
+@row("field", parent = "FuseWriteIn", offset = 36, type = "u32", endian = "le") row padding;
+
+// struct fuse_write_out (8 bytes LE)
+@row("packet", size = 8, doc = "FUSE v7 FUSE_WRITE reply payload (8 bytes LE).")
+row FuseWriteOut;
+@row("field", parent = "FuseWriteOut", offset = 0, type = "u32", endian = "le") row size;
+@row("field", parent = "FuseWriteOut", offset = 4, type = "u32", endian = "le") row padding;
+
+// struct fuse_dirent header (24 bytes LE)
+@row("packet", size = 24, doc = "FUSE v7 directory entry header preceding name bytes (24 bytes LE).")
+row FuseDirentHeader;
+@row("field", parent = "FuseDirentHeader", offset = 0, type = "u64", endian = "le") row ino;
+@row("field", parent = "FuseDirentHeader", offset = 8, type = "u64", endian = "le") row off;
+@row("field", parent = "FuseDirentHeader", offset = 16, type = "u32", endian = "le") row namelen;
+@row("field", parent = "FuseDirentHeader", offset = 20, type = "u32", endian = "le") row entryType;
+
+// struct fuse_attr (88 bytes LE)
+@row("packet", size = 88, doc = "FUSE v7 wire inode attribute block (88 bytes LE).")
+row FuseAttrWire;
+@row("field", parent = "FuseAttrWire", offset = 0, type = "u64", endian = "le") row ino;
+@row("field", parent = "FuseAttrWire", offset = 8, type = "u64", endian = "le") row size;
+@row("field", parent = "FuseAttrWire", offset = 16, type = "u64", endian = "le") row blocks;
+@row("field", parent = "FuseAttrWire", offset = 24, type = "u64", endian = "le") row atime;
+@row("field", parent = "FuseAttrWire", offset = 32, type = "u64", endian = "le") row mtime;
+@row("field", parent = "FuseAttrWire", offset = 40, type = "u64", endian = "le") row ctime;
+@row("field", parent = "FuseAttrWire", offset = 48, type = "u32", endian = "le") row atimensec;
+@row("field", parent = "FuseAttrWire", offset = 52, type = "u32", endian = "le") row mtimensec;
+@row("field", parent = "FuseAttrWire", offset = 56, type = "u32", endian = "le") row ctimensec;
+@row("field", parent = "FuseAttrWire", offset = 60, type = "u32", endian = "le") row mode;
+@row("field", parent = "FuseAttrWire", offset = 64, type = "u32", endian = "le") row nlink;
+@row("field", parent = "FuseAttrWire", offset = 68, type = "u32", endian = "le") row uid;
+@row("field", parent = "FuseAttrWire", offset = 72, type = "u32", endian = "le") row gid;
+@row("field", parent = "FuseAttrWire", offset = 76, type = "u32", endian = "le") row rdev;
+@row("field", parent = "FuseAttrWire", offset = 80, type = "u32", endian = "le") row blksize;
+@row("field", parent = "FuseAttrWire", offset = 84, type = "u32", endian = "le") row flags;
+
+// struct fuse_attr_out prefix (16 bytes LE, followed by FuseAttrWire)
+@row("packet", size = 16, doc = "FUSE v7 FUSE_GETATTR reply validity header (16 bytes LE).")
+row FuseAttrOutHeader;
+@row("field", parent = "FuseAttrOutHeader", offset = 0, type = "u64", endian = "le") row attrValid;
+@row("field", parent = "FuseAttrOutHeader", offset = 8, type = "u32", endian = "le") row attrValidNsec;
+@row("field", parent = "FuseAttrOutHeader", offset = 12, type = "u32", endian = "le") row dummy;
+
+// struct fuse_entry_out prefix (40 bytes LE, followed by FuseAttrWire)
+@row("packet", size = 40, doc = "FUSE v7 FUSE_LOOKUP / FUSE_MKDIR / FUSE_CREATE entry header (40 bytes LE).")
+row FuseEntryOutHeader;
+@row("field", parent = "FuseEntryOutHeader", offset = 0, type = "u64", endian = "le") row nodeid;
+@row("field", parent = "FuseEntryOutHeader", offset = 8, type = "u64", endian = "le") row generation;
+@row("field", parent = "FuseEntryOutHeader", offset = 16, type = "u64", endian = "le") row entryValid;
+@row("field", parent = "FuseEntryOutHeader", offset = 24, type = "u64", endian = "le") row attrValid;
+@row("field", parent = "FuseEntryOutHeader", offset = 32, type = "u32", endian = "le") row entryValidNsec;
+@row("field", parent = "FuseEntryOutHeader", offset = 36, type = "u32", endian = "le") row attrValidNsec;
+
+// struct fuse_open_in (8 bytes LE)
+@row("packet", size = 8, doc = "FUSE v7 FUSE_OPEN / FUSE_OPENDIR request payload (8 bytes LE).")
+row FuseOpenIn;
+@row("field", parent = "FuseOpenIn", offset = 0, type = "u32", endian = "le") row flags;
+@row("field", parent = "FuseOpenIn", offset = 4, type = "u32", endian = "le") row openFlags;
+
+// struct fuse_open_out (16 bytes LE)
+@row("packet", size = 16, doc = "FUSE v7 FUSE_OPEN / FUSE_CREATE open reply payload (16 bytes LE).")
+row FuseOpenOut;
+@row("field", parent = "FuseOpenOut", offset = 0, type = "u64", endian = "le") row fh;
+@row("field", parent = "FuseOpenOut", offset = 8, type = "u32", endian = "le") row openFlags;
+@row("field", parent = "FuseOpenOut", offset = 12, type = "u32", endian = "le") row backingId;
+
+// struct fuse_create_in (16 bytes LE, followed by NUL-terminated name)
+@row("packet", size = 16, doc = "FUSE v7 FUSE_CREATE request header (16 bytes LE).")
+row FuseCreateIn;
+@row("field", parent = "FuseCreateIn", offset = 0, type = "u32", endian = "le") row flags;
+@row("field", parent = "FuseCreateIn", offset = 4, type = "u32", endian = "le") row mode;
+@row("field", parent = "FuseCreateIn", offset = 8, type = "u32", endian = "le") row umask;
+@row("field", parent = "FuseCreateIn", offset = 12, type = "u32", endian = "le") row openFlags;
+
+// struct fuse_mkdir_in (8 bytes LE, followed by NUL-terminated name)
+@row("packet", size = 8, doc = "FUSE v7 FUSE_MKDIR request header (8 bytes LE).")
+row FuseMkdirIn;
+@row("field", parent = "FuseMkdirIn", offset = 0, type = "u32", endian = "le") row mode;
+@row("field", parent = "FuseMkdirIn", offset = 4, type = "u32", endian = "le") row umask;
+
+// struct fuse_release_in (24 bytes LE)
+@row("packet", size = 24, doc = "FUSE v7 FUSE_RELEASE / FUSE_RELEASEDIR request payload (24 bytes LE).")
+row FuseReleaseIn;
+@row("field", parent = "FuseReleaseIn", offset = 0, type = "u64", endian = "le") row fh;
+@row("field", parent = "FuseReleaseIn", offset = 8, type = "u32", endian = "le") row flags;
+@row("field", parent = "FuseReleaseIn", offset = 12, type = "u32", endian = "le") row releaseFlags;
+@row("field", parent = "FuseReleaseIn", offset = 16, type = "u64", endian = "le") row lockOwner;
+
+// struct fuse_rename_in (8 bytes LE, followed by oldname\0newname\0)
+@row("packet", size = 8, doc = "FUSE v7 FUSE_RENAME request header (8 bytes LE).")
+row FuseRenameIn;
+@row("field", parent = "FuseRenameIn", offset = 0, type = "u64", endian = "le") row newdir;
+
+// struct fuse_kstatfs (80 bytes LE)
+@row("packet", size = 80, doc = "FUSE v7 FUSE_STATFS reply payload (80 bytes LE).")
+row FuseKstatfs;
+@row("field", parent = "FuseKstatfs", offset = 0, type = "u64", endian = "le") row blocks;
+@row("field", parent = "FuseKstatfs", offset = 8, type = "u64", endian = "le") row bfree;
+@row("field", parent = "FuseKstatfs", offset = 16, type = "u64", endian = "le") row bavail;
+@row("field", parent = "FuseKstatfs", offset = 24, type = "u64", endian = "le") row files;
+@row("field", parent = "FuseKstatfs", offset = 32, type = "u64", endian = "le") row ffree;
+@row("field", parent = "FuseKstatfs", offset = 40, type = "u32", endian = "le") row bsize;
+@row("field", parent = "FuseKstatfs", offset = 44, type = "u32", endian = "le") row namelen;
+@row("field", parent = "FuseKstatfs", offset = 48, type = "u32", endian = "le") row frsize;
+@row("field", parent = "FuseKstatfs", offset = 52, type = "u32", endian = "le") row padding;
+@row("field", parent = "FuseKstatfs", offset = 56, type = "u64", endian = "le") row spare0;
+@row("field", parent = "FuseKstatfs", offset = 64, type = "u64", endian = "le") row spare1;
+@row("field", parent = "FuseKstatfs", offset = 72, type = "u64", endian = "le") row spare2;

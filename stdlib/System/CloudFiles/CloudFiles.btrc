@@ -1,0 +1,405 @@
+//! Cloud file synchronization engine: 3-way delta reconciliation, conflict resolution,
+//! placeholder hydration/eviction state machine validated by `CloudTables.canTransition`, and WAL journal.
+
+import Library.System.CloudFiles.CloudTables;
+import Library.System.Path;
+
+/// Tracked metadata snapshot of one cloud-synchronized path.
+public class CloudItem {
+	public string path;
+	public string contentHash;
+	public u64 version;
+	public i64 size;
+	public i64 modifiedSec;
+	public SyncState state;
+	public bool deleted;
+
+	public CloudItem(string path, string contentHash, u64 version, i64 size, i64 modifiedSec, SyncState state = SyncState.Placeholder, bool deleted = false) {
+		if (!Path.isSafeRelative(path) || Path.hasTrailingSep(path) || path == "." || Path.normalize(path) != path) {
+			throw InvalidArgumentError("cloud sync path must be a canonical relative file path");
+		}
+		if (size < 0) {
+			throw InvalidArgumentError("cloud item size must be non-negative");
+		}
+		self.path = path;
+		self.contentHash = contentHash;
+		self.version = version;
+		self.size = size;
+		self.modifiedSec = modifiedSec;
+		self.state = state;
+		self.deleted = deleted;
+	}
+
+	/// Returns an independent copy of this item snapshot.
+	public CloudItem clone() {
+		return CloudItem(self.path, self.contentHash, self.version, self.size, self.modifiedSec, self.state, self.deleted);
+	}
+}
+
+/// Action planned during 3-way reconciliation between base, local, and remote snapshots.
+public enum SyncActionKind : u8 { NoOp = 0, CreatePlaceholder = 1, Hydrate = 2, Upload = 3, Download = 4, DeleteLocal = 5, DeleteRemote = 6, Evict = 7, ResolveConflictKeepLocal = 8, ResolveConflictKeepRemote = 9, ResolveConflictKeepBoth = 10, FlagManualConflict = 11 }
+
+/// Single deterministic synchronization action emitted by `CloudSyncEngine.reconcile`.
+public class SyncAction {
+	public string path;
+	public SyncActionKind kind;
+	public string conflictCopyPath;
+	public string reason;
+
+	public SyncAction(string path, SyncActionKind kind, string reason = "", string conflictCopyPath = "") {
+		self.path = path;
+		self.kind = kind;
+		self.reason = reason;
+		self.conflictCopyPath = conflictCopyPath;
+	}
+}
+
+/// Aggregated deterministic delta plan produced by `CloudSyncEngine.reconcile`.
+public class SyncPlan {
+	public Vector<SyncAction> actions;
+	public i64 conflictCount = 0;
+	public i64 uploadCount = 0;
+	public i64 downloadCount = 0;
+	public i64 deleteCount = 0;
+
+	public SyncPlan() {
+		self.actions = Vector<SyncAction>();
+	}
+
+	/// Appends `action` and updates summary counters.
+	public void add(SyncAction action) {
+		self.actions.push(action);
+		switch (action.kind) {
+			case SyncActionKind.Upload:
+				self.uploadCount += 1;
+			case SyncActionKind.Download:
+				self.downloadCount += 1;
+			case SyncActionKind.CreatePlaceholder:
+				self.downloadCount += 1;
+			case SyncActionKind.Hydrate:
+				self.downloadCount += 1;
+			case SyncActionKind.DeleteLocal:
+				self.deleteCount += 1;
+			case SyncActionKind.DeleteRemote:
+				self.deleteCount += 1;
+			case SyncActionKind.ResolveConflictKeepLocal:
+				self.conflictCount += 1;
+			case SyncActionKind.ResolveConflictKeepRemote:
+				self.conflictCount += 1;
+			case SyncActionKind.ResolveConflictKeepBoth:
+				self.conflictCount += 1;
+			case SyncActionKind.FlagManualConflict:
+				self.conflictCount += 1;
+			case SyncActionKind.NoOp:
+				{}
+			case SyncActionKind.Evict:
+				{}
+		}
+	}
+}
+
+/// Write-ahead journal entry recording each state transition and conflict decision.
+public class SyncJournalEntry {
+	public u64 sequence;
+	public string path;
+	public CloudEventKind eventKind;
+	public SyncState fromState;
+	public SyncState toState;
+	public string detail;
+	public bool committed;
+
+	public SyncJournalEntry(u64 sequence, string path, CloudEventKind eventKind, SyncState fromState, SyncState toState, string detail = "", bool committed = false) {
+		self.sequence = sequence;
+		self.path = path;
+		self.eventKind = eventKind;
+		self.fromState = fromState;
+		self.toState = toState;
+		self.detail = detail;
+		self.committed = committed;
+	}
+}
+
+@inline @realtime @range(min = 0) i64 clampNonNegative(i64 value) {
+	if (value >= 0) {
+		return value;
+	}
+	return 0;
+}
+
+/// Deterministic cloud file sync state machine, 3-way delta reconciler, and zero-data-loss journal.
+public class CloudSyncEngine {
+	Map<string, CloudItem> items;
+	Vector<SyncJournalEntry> journal;
+	i64 committedEntries = 0;
+	u64 nextSeq = 1;
+	public ConflictPolicy conflictPolicy;
+
+	public CloudSyncEngine(ConflictPolicy conflictPolicy = ConflictPolicy.KeepBoth) {
+		self.items = Map<string, CloudItem>();
+		self.journal = Vector<SyncJournalEntry>();
+		self.conflictPolicy = conflictPolicy;
+	}
+
+	/// Number of currently tracked cloud items.
+	@inline @realtime @range(min = 0) public i64 trackedCount { get => self.items.length; }
+
+	/// Number of committed write-ahead journal entries.
+	@inline @realtime @range(min = 0) public i64 committedJournalCount { get => clampNonNegative(self.committedEntries); }
+
+	private SyncJournalEntry appendJournal(string path, CloudEventKind kind, SyncState fromState, SyncState toState, string detail) {
+		u64 seq = self.nextSeq;
+		self.nextSeq += 1;
+		SyncJournalEntry entry = SyncJournalEntry(seq, path, kind, fromState, toState, detail, false);
+		self.journal.push(entry);
+		return entry;
+	}
+
+	private void commitEntry(SyncJournalEntry entry) {
+		entry.committed = true;
+		self.committedEntries += 1;
+	}
+
+	private CloudItem requireItem(string path) {
+		CloudItem? item = self.items.get(path);
+		if (item == null) {
+			throw StateError(f"cloud item not tracked: {path}");
+		}
+		return item;
+	}
+
+	/// Registers a brand-new placeholder item and logs `PlaceholderCreated` only after full validation.
+	public CloudItem registerPlaceholder(string path, u64 version, i64 size, i64 modifiedSec, string remoteHash = "") {
+		if (self.items.has(path)) {
+			throw StateError(f"cloud item already registered: {path}");
+		}
+		CloudItem item = CloudItem(path, remoteHash, version, size, modifiedSec, SyncState.Placeholder, false);
+		SyncJournalEntry entry = self.appendJournal(path, CloudEventKind.PlaceholderCreated, SyncState.Placeholder, SyncState.Placeholder, "placeholder seeded");
+		self.items.set(path, item);
+		self.commitEntry(entry);
+		return item.clone();
+	}
+
+	/// Looks up a tracked item snapshot by `path`, or `null`.
+	public CloudItem? item(string path) {
+		CloudItem? found = self.items.get(path);
+		if (found == null) {
+			return null;
+		}
+		return found.clone();
+	}
+
+	/// Snapshot of all write-ahead journal entries in sequence order.
+	public Vector<SyncJournalEntry> journalEntries() {
+		return self.journal.clone();
+	}
+
+	/// Validates and applies a state transition using `CloudTables.canTransition`, throwing `StateError` if illegal.
+	public void transition(string path, SyncState nextState, CloudEventKind eventKind, string detail = "") {
+		CloudItem item = self.requireItem(path);
+		if (!canTransition(item.state, nextState)) {
+			throw StateError(f"illegal cloud sync transition {syncStateName(item.state)} -> {syncStateName(nextState)} for '{path}'");
+		}
+		SyncJournalEntry entry = self.appendJournal(path, eventKind, item.state, nextState, detail);
+		item.state = nextState;
+		self.commitEntry(entry);
+	}
+
+	/// Begins on-demand hydration (`Placeholder`/`Evicted`/`Error` -> `Hydrating`).
+	public void beginHydration(string path) {
+		self.transition(path, SyncState.Hydrating, CloudEventKind.HydrationRequested, "hydration started");
+	}
+
+	/// Completes hydration strictly from `SyncState.Hydrating` -> `SyncState.Hydrated`.
+	public void completeHydration(string path, string contentHash, i64 size) {
+		if (size < 0) {
+			throw InvalidArgumentError("hydrated size must be non-negative");
+		}
+		CloudItem item = self.requireItem(path);
+		if (item.state != SyncState.Hydrating || !canTransition(item.state, SyncState.Hydrated)) {
+			throw StateError(f"cannot complete hydration from state {syncStateName(item.state)}");
+		}
+		SyncJournalEntry entry = self.appendJournal(path, CloudEventKind.HydrationCompleted, item.state, SyncState.Hydrated, contentHash);
+		item.contentHash = contentHash;
+		item.size = size;
+		item.state = SyncState.Hydrated;
+		self.commitEntry(entry);
+	}
+
+	/// Records a local modification (`Placeholder`/`Hydrated`/`Uploading`/`Conflict`/`Error` -> `Modified`).
+	public void markLocalModified(string path, string newHash, i64 newSize, i64 modifiedSec) {
+		if (newSize < 0) {
+			throw InvalidArgumentError("modified size must be non-negative");
+		}
+		CloudItem item = self.requireItem(path);
+		if (!canTransition(item.state, SyncState.Modified)) {
+			throw StateError(f"cannot mark modified from state {syncStateName(item.state)}");
+		}
+		SyncJournalEntry entry = self.appendJournal(path, CloudEventKind.LocalModified, item.state, SyncState.Modified, newHash);
+		item.contentHash = newHash;
+		item.size = newSize;
+		item.modifiedSec = modifiedSec;
+		item.state = SyncState.Modified;
+		self.commitEntry(entry);
+	}
+
+	/// Starts uploading a locally modified item (`Modified`/`Conflict`/`Error` -> `Uploading`).
+	public void beginUpload(string path) {
+		self.transition(path, SyncState.Uploading, CloudEventKind.UploadStarted, "upload started");
+	}
+
+	/// Commits a finished upload strictly from `SyncState.Uploading` -> `SyncState.Hydrated`.
+	public void completeUpload(string path, u64 newVersion) {
+		CloudItem item = self.requireItem(path);
+		if (item.state != SyncState.Uploading || !canTransition(item.state, SyncState.Hydrated)) {
+			throw StateError(f"cannot complete upload from state {syncStateName(item.state)}");
+		}
+		SyncJournalEntry entry = self.appendJournal(path, CloudEventKind.UploadCompleted, item.state, SyncState.Hydrated, f"v{newVersion}");
+		item.version = newVersion;
+		item.state = SyncState.Hydrated;
+		self.commitEntry(entry);
+	}
+
+	/// Evicts clean local content strictly from `SyncState.Hydrated` -> `SyncState.Evicted`; dirty or failed items are rejected.
+	public void evict(string path) {
+		self.transition(path, SyncState.Evicted, CloudEventKind.Evicted, "local bytes reclaimed");
+	}
+
+	/// Transitions an item into recoverable `Error` state with diagnostic `reason`.
+	public void failOperation(string path, string reason) {
+		self.transition(path, SyncState.Error, CloudEventKind.SyncFailed, reason);
+	}
+
+	private static string makeConflictCopyPath(string path, Set<string> taken) {
+		string ext = Path.extension(path);
+		string prefix = ext.isEmpty ? path : path.slice(0, path.length - ext.length);
+		string candidate = ext.isEmpty ? f"{prefix}.conflict-local" : f"{prefix}.conflict-local{ext}";
+		i64 suffix = 2;
+		while (taken.has(candidate)) {
+			candidate = ext.isEmpty ? f"{prefix}.conflict-local-{suffix}" : f"{prefix}.conflict-local-{suffix}{ext}";
+			suffix += 1;
+		}
+		taken.add(candidate);
+		return candidate;
+	}
+
+	@noThrow private static bool sameItemContent(CloudItem? a, CloudItem? b) {
+		bool aGone = a == null || a.deleted;
+		bool bGone = b == null || b.deleted;
+		if (aGone && bGone) {
+			return true;
+		}
+		if (aGone || bGone) {
+			return false;
+		}
+		if (a != null && b != null) {
+			if (a.contentHash.isEmpty || b.contentHash.isEmpty) {
+				return false;
+			}
+			return a.contentHash == b.contentHash && a.size == b.size;
+		}
+		return false;
+	}
+
+	@noThrow private static bool isLocalDiverged(CloudItem? baseItem, CloudItem? localItem) {
+		if (localItem != null && !localItem.deleted && (localItem.state == SyncState.Placeholder || localItem.state == SyncState.Evicted)) {
+			if (baseItem != null && !baseItem.deleted) {
+				return false;
+			}
+		}
+		return !CloudSyncEngine.sameItemContent(baseItem, localItem);
+	}
+
+	@noThrow private static bool isRemoteDiverged(CloudItem? baseItem, CloudItem? remoteItem) {
+		bool bGone = baseItem == null || baseItem.deleted;
+		bool rGone = remoteItem == null || remoteItem.deleted;
+		if (bGone && rGone) {
+			return false;
+		}
+		if (bGone || rGone) {
+			return true;
+		}
+		if (baseItem != null && remoteItem != null) {
+			if (baseItem.contentHash.isEmpty || remoteItem.contentHash.isEmpty) {
+				return true;
+			}
+			return baseItem.contentHash != remoteItem.contentHash || baseItem.version != remoteItem.version || baseItem.size != remoteItem.size;
+		}
+		return false;
+	}
+
+	/// Reconciles `baseSnap`, `localSnap`, and `remoteSnap` into a deterministic `SyncPlan` using `conflictPolicy`.
+	public SyncPlan reconcile(Map<string, CloudItem> baseSnap, Map<string, CloudItem> localSnap, Map<string, CloudItem> remoteSnap) {
+		Set<string> pathSet = Set<string>();
+		for k, item in baseSnap {
+			pathSet.add(k);
+		}
+		for k, item in localSnap {
+			pathSet.add(k);
+		}
+		for k, item in remoteSnap {
+			pathSet.add(k);
+		}
+		Vector<string> allPaths = pathSet.toVector();
+		allPaths.sort();
+
+		SyncPlan plan = SyncPlan();
+		for path in allPaths {
+			CloudItem? b = baseSnap.get(path);
+			CloudItem? l = localSnap.get(path);
+			CloudItem? r = remoteSnap.get(path);
+			bool localChanged = CloudSyncEngine.isLocalDiverged(b, l);
+			bool remoteChanged = CloudSyncEngine.isRemoteDiverged(b, r);
+
+			if (!localChanged && !remoteChanged) {
+				continue;
+			}
+			if (localChanged && !remoteChanged) {
+				if (l == null || l.deleted) {
+					plan.add(SyncAction(path, SyncActionKind.DeleteRemote, "deleted locally"));
+				} else {
+					plan.add(SyncAction(path, SyncActionKind.Upload, "created or modified locally"));
+				}
+				continue;
+			}
+			if (!localChanged && remoteChanged) {
+				if (r == null || r.deleted) {
+					plan.add(SyncAction(path, SyncActionKind.DeleteLocal, "deleted remotely"));
+				} else if (l == null || l.deleted || l.state == SyncState.Placeholder || l.state == SyncState.Evicted) {
+					plan.add(SyncAction(path, SyncActionKind.CreatePlaceholder, "new or updated remote placeholder"));
+				} else {
+					plan.add(SyncAction(path, SyncActionKind.Download, "remote content updated"));
+				}
+				continue;
+			}
+			if (CloudSyncEngine.sameItemContent(l, r)) {
+				continue;
+			}
+			bool localGone = l == null || l.deleted;
+			bool remoteGone = r == null || r.deleted;
+			switch (self.conflictPolicy) {
+				case ConflictPolicy.KeepLocal:
+					plan.add(SyncAction(path, SyncActionKind.ResolveConflictKeepLocal, "conflict resolved by KeepLocal"));
+				case ConflictPolicy.KeepRemote:
+					plan.add(SyncAction(path, SyncActionKind.ResolveConflictKeepRemote, "conflict resolved by KeepRemote"));
+				case ConflictPolicy.KeepBoth:
+					if (localGone && !remoteGone) {
+						plan.add(SyncAction(path, SyncActionKind.ResolveConflictKeepRemote, "edit-vs-delete conflict resolved by keeping surviving remote edit"));
+					} else if (!localGone && remoteGone) {
+						plan.add(SyncAction(path, SyncActionKind.ResolveConflictKeepLocal, "edit-vs-delete conflict resolved by keeping surviving local edit"));
+					} else {
+						string copyPath = CloudSyncEngine.makeConflictCopyPath(path, pathSet);
+						plan.add(SyncAction(path, SyncActionKind.ResolveConflictKeepBoth, "conflict resolved by KeepBoth", copyPath));
+					}
+				case ConflictPolicy.Manual:
+					{
+						plan.add(SyncAction(path, SyncActionKind.FlagManualConflict, "manual conflict resolution required"));
+						CloudItem? tracked = self.items.get(path);
+						if (tracked != null && canTransition(tracked.state, SyncState.Conflict)) {
+							self.transition(path, SyncState.Conflict, CloudEventKind.ConflictDetected, "divergent local and remote edits");
+						}
+					}
+			}
+		}
+		return plan;
+	}
+}

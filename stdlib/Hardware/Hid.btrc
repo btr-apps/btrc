@@ -1,0 +1,658 @@
+//! USB HID 1.11 report descriptor parser, device metadata, and `@closes` virtual HID device handle.
+
+import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Bytes.CodecOps;
+import Library.Core.Collections.Deque;
+import Library.Hardware.HidTables;
+import Library.Hardware.PacketHeaders;
+
+const i32 HID_DEFAULT_MAX_DEPTH = 16;
+const i64 HID_MAX_GLOBAL_STACK = 16;
+const i64 HID_MAX_ITEMS = 4096;
+const u8 HID_LONG_ITEM_PREFIX = 0xFE;
+
+/// USB HID 1.11 short-item type bits (`(prefix >> 2) & 0x03`).
+public enum HidItemType : u8 { Main = 0, Global = 1, Local = 2 }
+
+/// Direction/kind of a HID report field or frame.
+public enum HidReportKind : u8 { Input = 1, Output = 2, Feature = 3 }
+
+/// USB HID 1.11 Main item data-field flag bits.
+public enum HidMainFlag : u32 { Constant = 0x01, Variable = 0x02, Relative = 0x04, Wrap = 0x08, NonLinear = 0x10, NoPreferred = 0x20, NullState = 0x40, Volatile = 0x80 }
+
+/// USB HID 1.11 Main item short tags.
+public enum HidMainTag : u8 { Input = 0x8, Output = 0x9, Collection = 0xA, Feature = 0xB, EndCollection = 0xC }
+
+/// USB HID 1.11 Global item short tags.
+public enum HidGlobalTag : u8 { UsagePage = 0x0, LogicalMinimum = 0x1, LogicalMaximum = 0x2, PhysicalMinimum = 0x3, PhysicalMaximum = 0x4, UnitExponent = 0x5, Unit = 0x6, ReportSize = 0x7, ReportId = 0x8, ReportCount = 0x9, Push = 0xA, Pop = 0xB }
+
+/// USB HID 1.11 Local item short tags.
+public enum HidLocalTag : u8 { Usage = 0x0, UsageMinimum = 0x1, UsageMaximum = 0x2, DesignatorIndex = 0x3, DesignatorMinimum = 0x4, DesignatorMaximum = 0x5, StringIndex = 0x7, StringMinimum = 0x8, StringMaximum = 0x9, Delimiter = 0xA }
+
+@inline @realtime HidMainTag? hidMainTagFromRaw(u8 raw) {
+	switch (raw) {
+		case 0x8:
+			return HidMainTag.Input;
+		case 0x9:
+			return HidMainTag.Output;
+		case 0xA:
+			return HidMainTag.Collection;
+		case 0xB:
+			return HidMainTag.Feature;
+		case 0xC:
+			return HidMainTag.EndCollection;
+		default:
+			return null;
+	}
+}
+
+@inline @realtime HidGlobalTag? hidGlobalTagFromRaw(u8 raw) {
+	switch (raw) {
+		case 0x0:
+			return HidGlobalTag.UsagePage;
+		case 0x1:
+			return HidGlobalTag.LogicalMinimum;
+		case 0x2:
+			return HidGlobalTag.LogicalMaximum;
+		case 0x3:
+			return HidGlobalTag.PhysicalMinimum;
+		case 0x4:
+			return HidGlobalTag.PhysicalMaximum;
+		case 0x5:
+			return HidGlobalTag.UnitExponent;
+		case 0x6:
+			return HidGlobalTag.Unit;
+		case 0x7:
+			return HidGlobalTag.ReportSize;
+		case 0x8:
+			return HidGlobalTag.ReportId;
+		case 0x9:
+			return HidGlobalTag.ReportCount;
+		case 0xA:
+			return HidGlobalTag.Push;
+		case 0xB:
+			return HidGlobalTag.Pop;
+		default:
+			return null;
+	}
+}
+
+@inline @realtime HidLocalTag? hidLocalTagFromRaw(u8 raw) {
+	switch (raw) {
+		case 0x0:
+			return HidLocalTag.Usage;
+		case 0x1:
+			return HidLocalTag.UsageMinimum;
+		case 0x2:
+			return HidLocalTag.UsageMaximum;
+		case 0x3:
+			return HidLocalTag.DesignatorIndex;
+		case 0x4:
+			return HidLocalTag.DesignatorMinimum;
+		case 0x5:
+			return HidLocalTag.DesignatorMaximum;
+		case 0x7:
+			return HidLocalTag.StringIndex;
+		case 0x8:
+			return HidLocalTag.StringMinimum;
+		case 0x9:
+			return HidLocalTag.StringMaximum;
+		case 0xA:
+			return HidLocalTag.Delimiter;
+		default:
+			return null;
+	}
+}
+
+/// One decoded item from a USB HID 1.11 report descriptor byte stream.
+public class HidReportItem {
+	public HidItemType itemType;
+	public u8 tag;
+	public u8 dataSize;
+	public u32 unsignedValue;
+	public i32 signedValue;
+	public bool isLongItem;
+
+	public HidReportItem(HidItemType itemType, u8 tag, u8 dataSize, u32 unsignedValue, i32 signedValue, bool isLongItem = false) {
+		self.itemType = itemType;
+		self.tag = tag;
+		self.dataSize = dataSize;
+		self.unsignedValue = unsignedValue;
+		self.signedValue = signedValue;
+		self.isLongItem = isLongItem;
+	}
+}
+
+/// Decoded Input, Output, or Feature field combining Main item flags with active Global and Local state.
+public class HidReportField {
+	public HidReportKind kind;
+	public u8 reportId;
+	public u16 usagePage;
+	public u32 usageMin;
+	public u32 usageMax;
+	public i32 logicalMin;
+	public i32 logicalMax;
+	public u32 reportSize;
+	public u32 reportCount;
+	public u32 flags;
+	public i32 collectionDepth;
+
+	public HidReportField(HidReportKind kind, u8 reportId, u16 usagePage, u32 usageMin, u32 usageMax, i32 logicalMin, i32 logicalMax, u32 reportSize, u32 reportCount, u32 flags, i32 collectionDepth) {
+		self.kind = kind;
+		self.reportId = reportId;
+		self.usagePage = usagePage;
+		self.usageMin = usageMin;
+		self.usageMax = usageMax;
+		self.logicalMin = logicalMin;
+		self.logicalMax = logicalMax;
+		self.reportSize = reportSize;
+		self.reportCount = reportCount;
+		self.flags = flags;
+		self.collectionDepth = collectionDepth;
+	}
+
+	/// Whether `HidMainFlag.Constant` is set (padding field rather than mutable data).
+	@inline @realtime public bool isConstant { get => (self.flags & u32(HidMainFlag.Constant)) != 0; }
+
+	/// Whether `HidMainFlag.Variable` is set (per-control value rather than array index).
+	@inline @realtime public bool isVariable { get => (self.flags & u32(HidMainFlag.Variable)) != 0; }
+
+	/// Whether `HidMainFlag.Relative` is set (delta per report rather than absolute position).
+	@inline @realtime public bool isRelative { get => (self.flags & u32(HidMainFlag.Relative)) != 0; }
+
+	/// Total bits occupied by this field (`u64(reportSize) * u64(reportCount)`, overflow-free).
+	@inline @realtime public u64 totalBits { get => u64(self.reportSize) * u64(self.reportCount); }
+}
+
+/// Result of parsing a complete USB HID 1.11 report descriptor.
+public class HidParsedDescriptor {
+	public Vector<HidReportItem> items;
+	public Vector<HidReportField> fields;
+	public i32 maxCollectionDepth;
+
+	public HidParsedDescriptor(Vector<HidReportItem> items, Vector<HidReportField> fields, i32 maxCollectionDepth) {
+		self.items = items;
+		self.fields = fields;
+		self.maxCollectionDepth = maxCollectionDepth;
+	}
+
+	/// Sum of bits across all fields of `kind` with overflow protection.
+	public u64 totalBitsForKind(HidReportKind kind) {
+		u64 bits = 0;
+		for f in self.fields {
+			if (f.kind == kind) {
+				u64 fieldBits = f.totalBits;
+				if (U64_MAX - bits < fieldBits) {
+					throw ArithmeticError("HID report bit total overflow");
+				}
+				bits += fieldBits;
+			}
+		}
+		return bits;
+	}
+
+	/// Total bit width of Input report fields.
+	@inline public u64 totalInputBits { get => self.totalBitsForKind(HidReportKind.Input); }
+
+	/// Total bit width of Output report fields.
+	@inline public u64 totalOutputBits { get => self.totalBitsForKind(HidReportKind.Output); }
+
+	/// Total bit width of Feature report fields.
+	@inline public u64 totalFeatureBits { get => self.totalBitsForKind(HidReportKind.Feature); }
+}
+
+class HidGlobalState {
+	public u16 usagePage = 0;
+	public i32 logicalMin = 0;
+	public i32 logicalMax = 0;
+	public u32 reportSize = 0;
+	public u32 reportCount = 0;
+	public u8 reportId = 0;
+
+	public HidGlobalState() {}
+
+	public HidGlobalState clone() {
+		HidGlobalState copy = HidGlobalState();
+		copy.usagePage = self.usagePage;
+		copy.logicalMin = self.logicalMin;
+		copy.logicalMax = self.logicalMax;
+		copy.reportSize = self.reportSize;
+		copy.reportCount = self.reportCount;
+		copy.reportId = self.reportId;
+		return copy;
+	}
+}
+
+/// Pure-btrc USB HID 1.11 item stream parser with strict subtraction-safe bounds and depth limits.
+public class HidReportDescriptorParser {
+	@inline @realtime private static i32 signExtend(u32 raw, u8 size) {
+		switch (size) {
+			case 0:
+				return 0;
+			case 1:
+				return i32(i8(u8(raw & 0xFF)));
+			case 2:
+				return i32(i16(u16(raw & 0xFFFF)));
+			default:
+				return i32(raw);
+		}
+	}
+
+	private static HidItemType decodeItemType(u8 rawType) {
+		switch (rawType) {
+			case 0:
+				return HidItemType.Main;
+			case 1:
+				return HidItemType.Global;
+			case 2:
+				return HidItemType.Local;
+			default:
+				throw FormatError("reserved HID item type");
+		}
+	}
+
+	/// Decodes raw HID 1.11 short and long items from `bytes` without evaluating collection semantics.
+	public static Vector<HidReportItem> parseItems(MemoryRange<u8> bytes) {
+		if (bytes.isEmpty) {
+			throw FormatError("empty HID report descriptor");
+		}
+		Vector<HidReportItem> items = Vector<HidReportItem>();
+		i64 pos = 0;
+		i64 total = bytes.length;
+		while (pos < total) {
+			if (items.length >= HID_MAX_ITEMS) {
+				throw FormatError("HID report descriptor exceeds maximum item count");
+			}
+			u8 prefix = CodecOps.read_u8_le(bytes, pos);
+			pos += 1;
+			if (prefix == HID_LONG_ITEM_PREFIX) {
+				if (total - pos < 2) {
+					throw FormatError("truncated HID long item header");
+				}
+				u8 dataSize = CodecOps.read_u8_le(bytes, pos);
+				u8 longTag = CodecOps.read_u8_le(bytes, pos + 1);
+				pos += 2;
+				if (total - pos < i64(dataSize)) {
+					throw FormatError("truncated HID long item payload");
+				}
+				pos += i64(dataSize);
+				items.push(HidReportItem(HidItemType.Main, longTag, dataSize, 0, 0, true));
+				continue;
+			}
+			u8 sizeCode = prefix & 0x03;
+			u8 dataSize = sizeCode == 3 ? u8(4) : sizeCode;
+			HidItemType itemType = HidReportDescriptorParser.decodeItemType((prefix >> 2) & 0x03);
+			u8 tag = (prefix >> 4) & 0x0F;
+			if (total - pos < i64(dataSize)) {
+				throw FormatError("truncated HID report descriptor item");
+			}
+			u32 uval = 0;
+			switch (dataSize) {
+				case 0:
+					uval = 0;
+				case 1:
+					uval = u32(CodecOps.read_u8_le(bytes, pos));
+				case 2:
+					uval = u32(CodecOps.read_u16_le(bytes, pos));
+				default:
+					uval = CodecOps.read_u32_le(bytes, pos);
+			}
+			pos += i64(dataSize);
+			i32 sval = HidReportDescriptorParser.signExtend(uval, dataSize);
+			items.push(HidReportItem(itemType, tag, dataSize, uval, sval, false));
+		}
+		return items;
+	}
+
+	private static HidGlobalState applyGlobalItem(HidReportItem item, HidGlobalState global, Vector<HidGlobalState> stack) {
+		HidGlobalTag? tag = hidGlobalTagFromRaw(item.tag);
+		if (tag == null) {
+			throw FormatError("unknown HID global item tag");
+		}
+		switch (tag) {
+			case HidGlobalTag.UsagePage:
+				if (item.unsignedValue > 0xFFFF) {
+					throw FormatError("HID usage page exceeds 16 bits");
+				}
+				global.usagePage = u16(item.unsignedValue);
+				return global;
+			case HidGlobalTag.LogicalMinimum:
+				global.logicalMin = item.signedValue;
+				return global;
+			case HidGlobalTag.LogicalMaximum:
+				if (global.logicalMin >= 0 && item.signedValue < 0 && item.dataSize < 4) {
+					global.logicalMax = i32(item.unsignedValue);
+				} else {
+					global.logicalMax = item.signedValue;
+				}
+				return global;
+			case HidGlobalTag.PhysicalMinimum:
+				return global;
+			case HidGlobalTag.PhysicalMaximum:
+				return global;
+			case HidGlobalTag.UnitExponent:
+				return global;
+			case HidGlobalTag.Unit:
+				return global;
+			case HidGlobalTag.ReportSize:
+				if (item.unsignedValue > 256) {
+					throw FormatError("HID report size exceeds limit");
+				}
+				global.reportSize = item.unsignedValue;
+				return global;
+			case HidGlobalTag.ReportId:
+				if (item.unsignedValue == 0 || item.unsignedValue > 255) {
+					throw FormatError("invalid HID report ID");
+				}
+				global.reportId = u8(item.unsignedValue);
+				return global;
+			case HidGlobalTag.ReportCount:
+				if (item.unsignedValue > 65535) {
+					throw FormatError("HID report count exceeds limit");
+				}
+				global.reportCount = item.unsignedValue;
+				return global;
+			case HidGlobalTag.Push:
+				if (item.dataSize != 0) {
+					throw FormatError("HID Push item must have zero payload");
+				}
+				if (stack.length >= HID_MAX_GLOBAL_STACK) {
+					throw FormatError("HID global stack overflow");
+				}
+				stack.push(global.clone());
+				return global;
+			case HidGlobalTag.Pop:
+				if (item.dataSize != 0) {
+					throw FormatError("HID Pop item must have zero payload");
+				}
+				HidGlobalState? popped = stack.pop();
+				if (popped == null) {
+					throw FormatError("HID Pop on empty global stack");
+				}
+				return popped;
+		}
+	}
+
+	/// Parses a complete USB HID 1.11 descriptor into items and structured Input/Output/Feature fields.
+	public static HidParsedDescriptor parse(MemoryRange<u8> bytes, i32 maxDepth = HID_DEFAULT_MAX_DEPTH) {
+		if (maxDepth < 1) {
+			throw InvalidArgumentError("maxDepth must be at least 1");
+		}
+		Vector<HidReportItem> items = HidReportDescriptorParser.parseItems(bytes);
+		Vector<HidReportField> fields = Vector<HidReportField>();
+		HidGlobalState global = HidGlobalState();
+		Vector<HidGlobalState> globalStack = Vector<HidGlobalState>();
+		Vector<u32> usages = Vector<u32>();
+		u32 usageMin = 0;
+		u32 usageMax = 0;
+		bool hasUsageMin = false;
+		bool hasUsageMax = false;
+		i32 depth = 0;
+		i32 peakDepth = 0;
+
+		for item in items {
+			if (item.isLongItem) {
+				continue;
+			}
+			switch (item.itemType) {
+				case HidItemType.Global:
+					global = HidReportDescriptorParser.applyGlobalItem(item, global, globalStack);
+				case HidItemType.Local:
+					{
+						HidLocalTag? ltag = hidLocalTagFromRaw(item.tag);
+						if (ltag == null) {
+							throw FormatError("unknown HID local item tag");
+						}
+						switch (ltag) {
+							case HidLocalTag.Usage:
+								usages.push(item.unsignedValue);
+							case HidLocalTag.UsageMinimum:
+								usageMin = item.unsignedValue;
+								hasUsageMin = true;
+							case HidLocalTag.UsageMaximum:
+								usageMax = item.unsignedValue;
+								hasUsageMax = true;
+							case HidLocalTag.DesignatorIndex:
+								{}
+							case HidLocalTag.DesignatorMinimum:
+								{}
+							case HidLocalTag.DesignatorMaximum:
+								{}
+							case HidLocalTag.StringIndex:
+								{}
+							case HidLocalTag.StringMinimum:
+								{}
+							case HidLocalTag.StringMaximum:
+								{}
+							case HidLocalTag.Delimiter:
+								{}
+						}
+					}
+				case HidItemType.Main:
+					{
+						HidMainTag? mtag = hidMainTagFromRaw(item.tag);
+						if (mtag == null) {
+							throw FormatError("unknown HID main item tag");
+						}
+						switch (mtag) {
+							case HidMainTag.Collection:
+								depth += 1;
+								if (depth > maxDepth) {
+									throw FormatError("HID collection nesting depth exceeded");
+								}
+								if (depth > peakDepth) {
+									peakDepth = depth;
+								}
+							case HidMainTag.EndCollection:
+								if (depth == 0) {
+									throw FormatError("unmatched HID EndCollection");
+								}
+								depth -= 1;
+							case HidMainTag.Input:
+								fields.push(HidReportDescriptorParser.buildField(HidReportKind.Input, item, global, usages, usageMin, usageMax, hasUsageMin, hasUsageMax, depth));
+							case HidMainTag.Output:
+								fields.push(HidReportDescriptorParser.buildField(HidReportKind.Output, item, global, usages, usageMin, usageMax, hasUsageMin, hasUsageMax, depth));
+							case HidMainTag.Feature:
+								fields.push(HidReportDescriptorParser.buildField(HidReportKind.Feature, item, global, usages, usageMin, usageMax, hasUsageMin, hasUsageMax, depth));
+						}
+						usages.clear();
+						usageMin = 0;
+						usageMax = 0;
+						hasUsageMin = false;
+						hasUsageMax = false;
+					}
+			}
+		}
+
+		if (depth != 0) {
+			throw FormatError("unclosed HID Collection");
+		}
+		if (!globalStack.isEmpty) {
+			throw FormatError("unclosed HID Push on global stack");
+		}
+		return HidParsedDescriptor(items, fields, peakDepth);
+	}
+
+	private static HidReportField buildField(HidReportKind kind, HidReportItem item, HidGlobalState global, Vector<u32> usages, u32 usageMin, u32 usageMax, bool hasUsageMin, bool hasUsageMax, i32 depth) {
+		if (hasUsageMin != hasUsageMax) {
+			throw FormatError("HID UsageMinimum and UsageMaximum must be paired");
+		}
+		u32 uMin = 0;
+		u32 uMax = 0;
+		if (hasUsageMin && hasUsageMax) {
+			if (usageMax < usageMin) {
+				throw FormatError("HID usage range inverted");
+			}
+			uMin = usageMin;
+			uMax = usageMax;
+		} else if (!usages.isEmpty) {
+			uMin = usages[0];
+			uMax = usages[usages.length - 1];
+		}
+		return HidReportField(kind, global.reportId, global.usagePage, uMin, uMax, global.logicalMin, global.logicalMax, global.reportSize, global.reportCount, item.unsignedValue, depth);
+	}
+}
+
+/// Static identification metadata for an enumerated HID device.
+public class HidDeviceInfo {
+	public string path;
+	public u16 vendorId;
+	public u16 productId;
+	public u16 usagePage;
+	public u16 usage;
+	public string manufacturer;
+	public string product;
+	public string serialNumber;
+	public i32 interfaceNumber;
+
+	public HidDeviceInfo(string path, u16 vendorId, u16 productId, u16 usagePage, u16 usage, string manufacturer = "", string product = "", string serialNumber = "", i32 interfaceNumber = 0) {
+		self.path = path;
+		self.vendorId = vendorId;
+		self.productId = productId;
+		self.usagePage = usagePage;
+		self.usage = usage;
+		self.manufacturer = manufacturer;
+		self.product = product;
+		self.serialNumber = serialNumber;
+		self.interfaceNumber = interfaceNumber;
+	}
+
+	/// Maps `usagePage` to a known `HidUsagePage` variant, or `null`.
+	@inline @realtime public HidUsagePage? usagePageKind { get => hidUsagePageFromCode(self.usagePage); }
+
+	/// Identifies a known game controller model from `vendorId` and `productId`, or `null`.
+	@inline @realtime public KnownControllerKind? knownController { get => identifyController(self.vendorId, self.productId); }
+}
+
+/// Owned, deterministically closed (`@closes`) HID device session with report framing and virtual I/O queues.
+public class HidDevice {
+	public HidDeviceInfo info;
+	MemoryRange<u8> reportDescriptor;
+	Deque<MemoryRange<u8>> inputQueue;
+	Vector<MemoryRange<u8>> outputHistory;
+	Map<u8, MemoryRange<u8>> featureReports;
+	bool closed = false;
+
+	HidDevice(HidDeviceInfo info, MemoryRange<u8> reportDescriptor) {
+		self.info = info;
+		self.reportDescriptor = reportDescriptor;
+		self.inputQueue = Deque<MemoryRange<u8>>();
+		self.outputHistory = Vector<MemoryRange<u8>>();
+		self.featureReports = Map<u8, MemoryRange<u8>>();
+	}
+
+	~HidDevice() {
+		self.dispose();
+	}
+
+	/// Opens a deterministic virtual HID device backed by `reportDescriptor` for safe cross-platform use and testing.
+	public static HidDevice openVirtual(HidDeviceInfo info, MemoryRange<u8> reportDescriptor) {
+		if (info.path.isEmpty) {
+			throw InvalidArgumentError("HID device path must not be empty");
+		}
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(reportDescriptor.length);
+		copy.copyFrom(reportDescriptor);
+		return HidDevice(info, copy);
+	}
+
+	private void requireOpen() {
+		if (self.closed) {
+			throw StateError("HID device is closed");
+		}
+	}
+
+	/// Whether this device handle has been closed.
+	@inline @realtime public bool isClosed { get => self.closed; }
+
+	/// Number of output reports written so far.
+	@inline @realtime @range(min = 0) public i64 writtenReportCount { get => self.outputHistory.length; }
+
+	/// Returns a copy of the device's raw HID report descriptor bytes.
+	public MemoryRange<u8> descriptorBytes() {
+		self.requireOpen();
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(self.reportDescriptor.length);
+		copy.copyFrom(self.reportDescriptor);
+		return copy;
+	}
+
+	/// Parses the device's HID report descriptor into items and fields.
+	public HidParsedDescriptor parsedDescriptor() {
+		self.requireOpen();
+		return HidReportDescriptorParser.parse(self.reportDescriptor);
+	}
+
+	/// Enqueues a synthetic input report for deterministic host-side reads in O(1) amortized time.
+	public void injectInputReport(MemoryRange<u8> report) {
+		self.requireOpen();
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(report.length);
+		copy.copyFrom(report);
+		self.inputQueue.pushBack(copy);
+	}
+
+	/// Reads and removes the next queued input report in O(1), or returns `null` when none is pending.
+	public MemoryRange<u8>? readReport() {
+		self.requireOpen();
+		return self.inputQueue.popFront();
+	}
+
+	/// Sends an output report to the device, returning the byte count written.
+	public i64 writeReport(MemoryRange<u8> report) {
+		self.requireOpen();
+		if (report.isEmpty) {
+			throw InvalidArgumentError("HID output report must not be empty");
+		}
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(report.length);
+		copy.copyFrom(report);
+		self.outputHistory.push(copy);
+		return report.length;
+	}
+
+	/// Stores a feature report keyed by `reportId`.
+	public void sendFeatureReport(u8 reportId, MemoryRange<u8> payload) {
+		self.requireOpen();
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(payload.length);
+		copy.copyFrom(payload);
+		self.featureReports.set(reportId, copy);
+	}
+
+	/// Retrieves a defensive copy of the stored feature report for `reportId`, or `null`.
+	public MemoryRange<u8>? getFeatureReport(u8 reportId) {
+		self.requireOpen();
+		MemoryRange<u8>? stored = self.featureReports.get(reportId);
+		if (stored == null) {
+			return null;
+		}
+		MemoryRange<u8> copy = MemoryRange.allocate<u8>(stored.length);
+		copy.copyFrom(stored);
+		return copy;
+	}
+
+	/// Encodes a `HidReportHeader` + `payload` frame using the generated binary codec.
+	public static MemoryRange<u8> encodeReportFrame(u8 reportId, HidReportKind kind, MemoryRange<u8> payload) {
+		if (payload.length > 65535) {
+			throw InvalidArgumentError("HID report payload exceeds u16 maximum");
+		}
+		HidReportHeader hdr = HidReportHeader(reportId, u8(kind), u16(payload.length));
+		ByteBuffer buf = ByteBuffer(HidReportHeader.byteSize() + payload.length);
+		buf.writeBytes(hdr.encode());
+		buf.writeBytes(payload);
+		return buf.toMemoryRange();
+	}
+
+	@noThrow private void dispose() {
+		if (!self.closed) {
+			self.closed = true;
+			try {
+				self.inputQueue.clear();
+				self.outputHistory.clear();
+				self.featureReports.clear();
+			} catch (IError ignored) {}
+		}
+	}
+
+	/// Closes the device handle and releases queued report buffers.
+	@closes @noThrow public void close() {
+		self.dispose();
+	}
+}

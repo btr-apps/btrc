@@ -1,0 +1,16 @@
+# Declarative hardware mapping tables and binary packet codecs for Library.Hardware.
+
+[[generate]]
+module = "Library.Hardware.GamepadTables"
+schema = ["tables/gamepad_layouts.btrd"]
+template = "tables/gamepad_layouts_emit.btrd"
+
+[[generate]]
+module = "Library.Hardware.HidTables"
+schema = ["tables/hid_usb_bt.btrd"]
+template = "tables/hid_usb_bt_emit.btrd"
+
+[[generate]]
+module = "Library.Hardware.PacketHeaders"
+schema = ["@Library.Core:tables/binary_codec.btrd", "tables/hw_packets.btrd"]
+template = "@Library.Core:tables/binary_codec_emit.btrd"

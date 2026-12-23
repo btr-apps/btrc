@@ -1,0 +1,74 @@
+//! Declarative USB, HID, and BLE wire packet and descriptor headers
+//! rendered by `@Library.Core:tables/binary_codec_emit.btrd`.
+
+// USB 2.0 Standard Descriptor Prefix Header (2 bytes LE)
+@row("packet", size = 2, doc = "USB 2.0 standard 2-byte descriptor header (bLength and bDescriptorType).")
+row UsbDescriptorHeader;
+@row("field", parent = "UsbDescriptorHeader", offset = 0, type = "u8", endian = "le") row length;
+@row("field", parent = "UsbDescriptorHeader", offset = 1, type = "u8", endian = "le") row descriptorType;
+
+// USB 2.0 Standard Device Descriptor (18 bytes LE)
+@row("packet", size = 18, doc = "USB 2.0 standard 18-byte device descriptor.")
+row UsbDeviceDescriptor;
+@row("field", parent = "UsbDeviceDescriptor", offset = 0, type = "u8", endian = "le", check = "18") row length;
+@row("field", parent = "UsbDeviceDescriptor", offset = 1, type = "u8", endian = "le", check = "1") row descriptorType;
+@row("field", parent = "UsbDeviceDescriptor", offset = 2, type = "u16", endian = "le") row bcdUsb;
+@row("field", parent = "UsbDeviceDescriptor", offset = 4, type = "u8", endian = "le") row deviceClass;
+@row("field", parent = "UsbDeviceDescriptor", offset = 5, type = "u8", endian = "le") row deviceSubClass;
+@row("field", parent = "UsbDeviceDescriptor", offset = 6, type = "u8", endian = "le") row deviceProtocol;
+@row("field", parent = "UsbDeviceDescriptor", offset = 7, type = "u8", endian = "le") row maxPacketSize0;
+@row("field", parent = "UsbDeviceDescriptor", offset = 8, type = "u16", endian = "le") row idVendor;
+@row("field", parent = "UsbDeviceDescriptor", offset = 10, type = "u16", endian = "le") row idProduct;
+@row("field", parent = "UsbDeviceDescriptor", offset = 12, type = "u16", endian = "le") row bcdDevice;
+@row("field", parent = "UsbDeviceDescriptor", offset = 14, type = "u8", endian = "le") row iManufacturer;
+@row("field", parent = "UsbDeviceDescriptor", offset = 15, type = "u8", endian = "le") row iProduct;
+@row("field", parent = "UsbDeviceDescriptor", offset = 16, type = "u8", endian = "le") row iSerialNumber;
+@row("field", parent = "UsbDeviceDescriptor", offset = 17, type = "u8", endian = "le") row numConfigurations;
+
+// USB 2.0 Standard Configuration Descriptor (9 bytes LE)
+@row("packet", size = 9, doc = "USB 2.0 standard 9-byte configuration descriptor.")
+row UsbConfigDescriptor;
+@row("field", parent = "UsbConfigDescriptor", offset = 0, type = "u8", endian = "le", check = "9") row length;
+@row("field", parent = "UsbConfigDescriptor", offset = 1, type = "u8", endian = "le", check = "2") row descriptorType;
+@row("field", parent = "UsbConfigDescriptor", offset = 2, type = "u16", endian = "le") row totalLength;
+@row("field", parent = "UsbConfigDescriptor", offset = 4, type = "u8", endian = "le") row numInterfaces;
+@row("field", parent = "UsbConfigDescriptor", offset = 5, type = "u8", endian = "le") row configurationValue;
+@row("field", parent = "UsbConfigDescriptor", offset = 6, type = "u8", endian = "le") row iConfiguration;
+@row("field", parent = "UsbConfigDescriptor", offset = 7, type = "u8", endian = "le") row attributes;
+@row("field", parent = "UsbConfigDescriptor", offset = 8, type = "u8", endian = "le") row maxPower;
+
+// USB 2.0 Standard Interface Descriptor (9 bytes LE)
+@row("packet", size = 9, doc = "USB 2.0 standard 9-byte interface descriptor.")
+row UsbInterfaceDescriptor;
+@row("field", parent = "UsbInterfaceDescriptor", offset = 0, type = "u8", endian = "le", check = "9") row length;
+@row("field", parent = "UsbInterfaceDescriptor", offset = 1, type = "u8", endian = "le", check = "4") row descriptorType;
+@row("field", parent = "UsbInterfaceDescriptor", offset = 2, type = "u8", endian = "le") row interfaceNumber;
+@row("field", parent = "UsbInterfaceDescriptor", offset = 3, type = "u8", endian = "le") row alternateSetting;
+@row("field", parent = "UsbInterfaceDescriptor", offset = 4, type = "u8", endian = "le") row numEndpoints;
+@row("field", parent = "UsbInterfaceDescriptor", offset = 5, type = "u8", endian = "le") row interfaceClass;
+@row("field", parent = "UsbInterfaceDescriptor", offset = 6, type = "u8", endian = "le") row interfaceSubClass;
+@row("field", parent = "UsbInterfaceDescriptor", offset = 7, type = "u8", endian = "le") row interfaceProtocol;
+@row("field", parent = "UsbInterfaceDescriptor", offset = 8, type = "u8", endian = "le") row iInterface;
+
+// USB 2.0 Standard Endpoint Descriptor (7 bytes LE)
+@row("packet", size = 7, doc = "USB 2.0 standard 7-byte endpoint descriptor.")
+row UsbEndpointDescriptor;
+@row("field", parent = "UsbEndpointDescriptor", offset = 0, type = "u8", endian = "le", check = "7") row length;
+@row("field", parent = "UsbEndpointDescriptor", offset = 1, type = "u8", endian = "le", check = "5") row descriptorType;
+@row("field", parent = "UsbEndpointDescriptor", offset = 2, type = "u8", endian = "le") row endpointAddress;
+@row("field", parent = "UsbEndpointDescriptor", offset = 3, type = "u8", endian = "le") row attributes;
+@row("field", parent = "UsbEndpointDescriptor", offset = 4, type = "u16", endian = "le") row maxPacketSize;
+@row("field", parent = "UsbEndpointDescriptor", offset = 6, type = "u8", endian = "le") row interval;
+
+// HID Report Frame Header (4 bytes LE)
+@row("packet", size = 4, doc = "HID report frame header (report ID, report type, LE payload length).")
+row HidReportHeader;
+@row("field", parent = "HidReportHeader", offset = 0, type = "u8", endian = "le") row reportId;
+@row("field", parent = "HidReportHeader", offset = 1, type = "u8", endian = "le") row reportType;
+@row("field", parent = "HidReportHeader", offset = 2, type = "u16", endian = "le") row payloadLength;
+
+// BLE Advertising Channel PDU Header (2 bytes LE)
+@row("packet", size = 2, doc = "Bluetooth LE advertising channel PDU header (PDU flags and payload length).")
+row BleAdvHeader;
+@row("field", parent = "BleAdvHeader", offset = 0, type = "u8", endian = "le") row pduFlags;
+@row("field", parent = "BleAdvHeader", offset = 1, type = "u8", endian = "le") row payloadLength;
