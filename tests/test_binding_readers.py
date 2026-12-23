@@ -385,8 +385,13 @@ class BindingReaderTests(unittest.TestCase):
         self.assertEqual(m_sin.functions[0].ret_type, "f64")
         self.assertEqual(len(mr6a.unit.functions["NSBar.doThing::"].params), 2)
         self.assertEqual(len(mr6a.unit.functions["NSBar.doOther:withObj:"].params), 2)
-        for fn_nm in ("get_ld2", "fill_ld", "get_ld3", "get_cd2", "read_ns",
-                      "NSBar.doThing::", "NSBar.doOther:withObj:"):
+        self.assertEqual(mr6a.unit.functions["NSBar.doThing::"].params[1].type.raw, "id")
+        self.assertEqual(mr6a.unit.functions["NSBar.doOther:withObj:"].params[1].type.raw, "id")
+        m_bar = bind_classify.Classifier("Mod.Bar", self.convs["apple"], surf, mr6a.unit, reserved, {},
+                                         byt_ts, int_ts, sig_ts, tr_full).classify_all(
+            ["NSBar.doThing::", "NSBar.doOther:withObj:"], [("r16.h", False)])
+        self.assertEqual([fn.params[2].btrc_type for fn in m_bar.functions], ["ObjcId", "ObjcId"])
+        for fn_nm in ("get_ld2", "fill_ld", "get_ld3", "get_cd2", "read_ns"):
             with self.assertRaises(bind_classify.BindingError, msg=fn_nm):
                 bind_classify.Classifier("Mod.R16A", self.convs["apple"], surf, mr6a.unit, reserved, {},
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all([fn_nm], [("r16.h", False)])
