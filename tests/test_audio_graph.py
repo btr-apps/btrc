@@ -115,7 +115,8 @@ static inline double sample_of_both(int index) { return samples_of_both[index]; 
 """
 
 
-def _run(code: str, environment: dict[str, str] | None = None) -> list[str]:
+def _run(code: str, environment: dict[str, str] | None = None, memory: int = 0) -> list[str]:
+    """Builds and runs a program and returns the lines it prints. On Linux, `memory` limits how many bytes it can take."""
     with tempfile.TemporaryDirectory() as raw:
         td = Path(raw)
         pkg = td / "AudioGraph"
@@ -125,7 +126,8 @@ def _run(code: str, environment: dict[str, str] | None = None) -> list[str]:
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
-        proc = subprocess.run([res.executable], capture_output=True, text=True, timeout=120,
+        limit = ["sh", "-c", f'ulimit -v {memory // 1024}; exec "$0"'] if memory else []
+        proc = subprocess.run([*limit, res.executable], capture_output=True, text=True, timeout=120,
                               env={**os.environ, **(environment or {})})
         if proc.returncode:
             raise AssertionError(f"exit {proc.returncode}\n{proc.stdout}\n{proc.stderr[:4000]}")
@@ -593,6 +595,51 @@ void main() {
         damaged[-20] ^= 4
         self.assertEqual(self._decode_flac([head + body, bytes(damaged), head + body[:-9]]),
                          [f"16000 16 1 60 {_sum([sound])}", "FLAC frame footer CRC-16 mismatch", "FLAC file ends inside a frame"])
+
+    # Today it asks for 6 GB for the samples that the header promises, before it looks at a frame.
+    @unittest.expectedFailure
+    @unittest.skipUnless(sys.platform.startswith("linux"), "macOS can't limit the memory of a program")
+    def test_a_broken_flac_file_takes_no_memory_for_what_its_header_promises(self):
+        info = struct.pack(">HHHIHQ", 16, 65535, 0, 0, 0, 0)[:10] + struct.pack(">Q", 48000 << 44 | 7 << 41 | 15 << 36 | 3000 * 65535) + bytes(16)
+        head = b"fLaC" + struct.pack(">I", 0x80000000 | len(info)) + info
+        lines = _run("""import Library.Audio.FlacCodec;
+import Library.Core.Bytes.Hex;
+
+void main() {
+	MemoryRange<u8> file = MemoryRange.allocate<u8>(100000);
+	file.copyRange(0, Hex.decode("HEAD"), 0, SIZE);
+	try {
+		FlacCodec.decode(file);
+	} catch (FormatError e) {
+		Console.print("refused");
+	} catch (IError e) {
+		Console.print(e.message());
+	}
+}
+""".replace("HEAD", head.hex()).replace("SIZE", str(len(head))), memory=1 << 30)
+        self.assertEqual(lines, ["refused"])
+
+    # Today: "WAV RIFF chunkSize out of bounds". A program that writes into a pipe can't go back to fill in the sizes.
+    @unittest.expectedFailure
+    def test_a_wav_file_written_into_a_pipe_decodes_to_its_end(self):
+        unknown = struct.pack("<I", 0xFFFFFFFF)
+        whole = _wav(1, 16, 16, struct.pack("<4h", 0, 1, 2, 16384), channels=2)
+        piped = whole[:4] + unknown + whole[8:-12] + unknown + whole[-8:]
+        lines = _run("""import Library.Audio.WavCodec;
+import Library.Core.Bytes.Hex;
+
+void show(string hex) {
+	try {
+		WavAudio audio = WavCodec.decode(Hex.decode(hex));
+		Console.print(f"{audio.channels} {audio.frameCount} {audio.channel(1)[1]}");
+	} catch (FormatError e) {
+		Console.print(e.message());
+	}
+}
+
+void main() {
+""" + "".join(f'\tshow("{raw.hex()}");\n' for raw in (whole, piped, piped[:-1])) + "}\n")
+        self.assertEqual(lines, ["2 2 0.5", "2 2 0.5", "WAV data chunk length is not aligned to frame stride"])
 
     def test_wav_takes_the_extensible_header_and_every_sample_format(self):
         halves = [0.0, 0.5, -1.0]

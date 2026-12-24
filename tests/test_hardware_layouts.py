@@ -183,6 +183,28 @@ void main() {
 """)
         self.assertEqual(lines, ["1 2", "65280 1", "0 0"])
 
+    # Today the program ends with a FormatError, so an app sees no USB device at all.
+    @unittest.expectedFailure
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux describes USB devices in files")
+    def test_a_usb_device_with_a_broken_descriptor_does_not_hide_the_others(self):
+        good = "12010002000000404c05e60c000101020301"
+        with tempfile.TemporaryDirectory() as raw:
+            for number, descriptors in enumerate((good, "00" + good[2:], good[:20], "", good), 1):
+                device = Path(raw, f"1-{number}")
+                device.mkdir()
+                (device / "descriptors").write_bytes(bytes.fromhex(descriptors))
+                for name, text in {"busnum": "1", "devnum": str(number), "speed": "480", "product": f"Pad {number}"}.items():
+                    (device / name).write_text(text + "\n")
+            lines = _run_prog("""import Library.Hardware.Backends.LinuxUsbProvider;
+
+void main() {
+	for device in LinuxUsbProvider("FOLDER").enumerateDevices() {
+		Console.print(f"{device.product} {device.vendorId} {device.path}");
+	}
+}
+""".replace("FOLDER", raw))
+        self.assertEqual(sorted(lines), ["Pad 1 1356 /dev/bus/usb/001/001", "Pad 5 1356 /dev/bus/usb/001/005"])
+
     def test_a_system_without_devices_throws_instead_of_listing_none(self):
         lines = _run_prog("""import Library.Hardware.Backends.HardwareHost;
 import Library.Hardware.Backends.HardwareTypes;

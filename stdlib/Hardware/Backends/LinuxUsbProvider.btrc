@@ -26,7 +26,12 @@ UsbSpeed usbSpeedFromMegabits(string text) {
 
 /// Lists and opens the USB devices of a Linux system.
 public class LinuxUsbProvider implements IUsbProvider {
-	public LinuxUsbProvider() {}
+	string devices;
+
+	/// `devices` is the folder in which the kernel describes each device in a folder of its own.
+	public LinuxUsbProvider(string devices = "/sys/bus/usb/devices") {
+		self.devices = devices;
+	}
 
 	@inline @realtime public HardwareBackendKind kind { get => HardwareBackendKind.LinuxNative; }
 	public string name { get => "Linux usbfs"; }
@@ -50,9 +55,9 @@ public class LinuxUsbProvider implements IUsbProvider {
 
 	public Vector<UsbDeviceInfo> enumerateDevices() {
 		Vector<UsbDeviceInfo> found = Vector<UsbDeviceInfo>();
-		for name in sysfsEntries("/sys/bus/usb/devices") {
+		for name in sysfsEntries(self.devices) {
 			// Names with a colon are interfaces of a device that has its own entry.
-			UsbDeviceInfo? info = name.contains(":") ? null : LinuxUsbProvider.describe(f"/sys/bus/usb/devices/{name}");
+			UsbDeviceInfo? info = name.contains(":") ? null : LinuxUsbProvider.describe(f"{self.devices}/{name}");
 			if (info != null) {
 				found.push(info);
 			}
