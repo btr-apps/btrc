@@ -50,10 +50,10 @@ row UsbInterfaceDescriptor;
 @row("field", parent = "UsbInterfaceDescriptor", offset = 7, type = "u8", endian = "le") row interfaceProtocol;
 @row("field", parent = "UsbInterfaceDescriptor", offset = 8, type = "u8", endian = "le") row iInterface;
 
-// USB 2.0 Standard Endpoint Descriptor (7 bytes LE)
-@row("packet", size = 7, doc = "USB 2.0 standard 7-byte endpoint descriptor.")
+// USB 2.0 Standard Endpoint Descriptor (7 bytes LE); USB Audio 1.0 endpoints append 2 more, so `length` may be 9
+@row("packet", size = 7, doc = "USB 2.0 standard endpoint descriptor fields (the first 7 bytes).")
 row UsbEndpointDescriptor;
-@row("field", parent = "UsbEndpointDescriptor", offset = 0, type = "u8", endian = "le", check = "7") row length;
+@row("field", parent = "UsbEndpointDescriptor", offset = 0, type = "u8", endian = "le") row length;
 @row("field", parent = "UsbEndpointDescriptor", offset = 1, type = "u8", endian = "le", check = "5") row descriptorType;
 @row("field", parent = "UsbEndpointDescriptor", offset = 2, type = "u8", endian = "le") row endpointAddress;
 @row("field", parent = "UsbEndpointDescriptor", offset = 3, type = "u8", endian = "le") row attributes;

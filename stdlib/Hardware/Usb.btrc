@@ -239,9 +239,13 @@ public class UsbDescriptorParser {
 		return UsbConfigDescriptor.decode(bytes, offset);
 	}
 
-	/// Decodes a 7-byte `UsbEndpointDescriptor` at `offset`.
+	/// Decodes the standard fields of a `UsbEndpointDescriptor` at `offset`; class-specific bytes may follow them.
 	public static UsbEndpointDescriptor parseEndpointDescriptor(MemoryRange<u8> bytes, i64 offset = 0) {
-		return UsbEndpointDescriptor.decode(bytes, offset);
+		UsbEndpointDescriptor desc = UsbEndpointDescriptor.decode(bytes, offset);
+		if (i64(desc.length) < UsbEndpointDescriptor.byteSize()) {
+			throw FormatError("USB endpoint descriptor is shorter than its standard fields");
+		}
+		return desc;
 	}
 
 	/// Decodes a full USB configuration descriptor tree (config, interfaces, endpoints, skipping class descriptors).
@@ -278,7 +282,7 @@ public class UsbDescriptorParser {
 							if (curIface == null) {
 								throw FormatError("USB endpoint descriptor appeared before interface descriptor");
 							}
-							UsbEndpointDescriptor epDesc = UsbEndpointDescriptor.decode(bytes, pos);
+							UsbEndpointDescriptor epDesc = UsbDescriptorParser.parseEndpointDescriptor(bytes, pos);
 							curIface.endpointList.push(UsbEndpointInfo.fromDescriptor(epDesc));
 						}
 					case UsbDescriptorType.Device:
