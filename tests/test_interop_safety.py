@@ -43,7 +43,8 @@ class Interop(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name).resolve()
 
-    def package(self, manifest: str, header: str, program: str, rules: str = BOX_RULES) -> build.Result:
+    def package(self, manifest: str, header: str, program: str, rules: str = BOX_RULES,
+                target: str = "") -> build.Result:
         package = self.folder / "App"
         package.mkdir(exist_ok=True)
         (package / "package.btrd").write_text(
@@ -52,11 +53,11 @@ class Interop(unittest.TestCase):
                  "Program.btrc": "import App.Raw;\n\n" + program}
         for name, text in files.items():
             (package / name).write_text(text)
-        return build.build(package, self.folder / "store", language=ROOT / "spec")
+        return build.build(package, self.folder / "store", language=ROOT / "spec", target=target)
 
     def prints(self, lines: list[str], manifest: str, header: str, program: str, rules: str = BOX_RULES,
-               **environment: str) -> str:
-        result = self.package(manifest, header, program, rules)
+               target: str = "", **environment: str) -> str:
+        result = self.package(manifest, header, program, rules, target)
         self.assertEqual([], result.diagnostics)
         ran = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=60,
                              env={**os.environ, **environment})
@@ -419,6 +420,88 @@ class Lengths(Interop):
             with self.subTest(name):
                 self.refuses(f"length '{name}' of '", f'symbols = [{symbols}]\n{manifest}length = "{name}"\n'
                              '[[native.bindings.records]]\nname = "Chunk"\nc-type = "Chunk"\nfields = []\n', SAMPLES)
+
+
+QUEUE = (
+    "#include <errno.h>\n#include <stdint.h>\n#include <stddef.h>\ntypedef struct Entry { int32_t value; } Entry;\n"
+    "static inline Entry *queue_next(int32_t turn) {\n    static Entry entry = { 7 };\n"
+    "    if (turn == 0) { errno = 9; return &entry; }\n    if (turn == 2) errno = 5;\n    return NULL;\n}\n"
+    "static inline long queue_limit(int32_t turn) {\n    if (turn == 0) { errno = 9; return 4; }\n"
+    "    if (turn == 2) errno = 22;\n    return -1;\n}\n"
+    "static inline void *queue_map(uint64_t size) {\n    static uint8_t memory[4] = { 1, 2, 3, 4 };\n"
+    "    if (size > 4) { errno = 12; return (void *)-1; }\n    return memory;\n}\n")
+
+
+class ErrorNumbers(Interop):
+    @unittest.expectedFailure  # no status "endErrno"
+    def test_the_end_is_no_error_unless_errno_says_so(self):
+        self.prints(
+            ["7 4", "end -1", "5 22"],
+            'symbols = ["queue_next", "queue_limit"]\n[native.bindings.overrides.queue_next]\nstatus = "endErrno"\n'
+            '[native.bindings.overrides.queue_limit]\nstatus = "endErrno"\n[[native.bindings.records]]\n'
+            'name = "Entry"\nc-type = "Entry"\nalloc = false\nfields = [{ name = "value", type = "i32" }]\n', QUEUE,
+            "void main() {\n\tfor (i32 turn = 0; turn < 2; turn += 1) {\n\t\tEntry? entry = queue_next(turn);\n"
+            '\t\tstring value = entry == null ? "end" : f"{entry.value()}";\n'
+            '\t\tConsole.print(f"{value} {queue_limit(turn)}");\n\t}\n\ti32 first = 0;\n'
+            "\ttry {\n\t\tqueue_next(2);\n\t} catch (PlatformError e) {\n\t\tfirst = e.code;\n\t}\n"
+            "\ttry {\n\t\tqueue_limit(2);\n\t} catch (PlatformError e) {\n"
+            '\t\tConsole.print(f"{first} {e.code}");\n\t}\n}\n')
+
+    @unittest.expectedFailure  # no status "invalidErrno"
+    def test_an_address_of_minus_one_is_an_error(self):
+        self.prints(
+            ["3 12"],
+            'symbols = ["queue_map"]\n[native.bindings.overrides.queue_map]\nstatus = "invalidErrno"\n'
+            'result = "view:ForeignReadView"\nlength = "size"\n', QUEUE,
+            "void main() {\n\tu8 third = queue_map(4).readByteAt(2);\n\ttry {\n\t\tqueue_map(5);\n"
+            '\t} catch (PlatformError e) {\n\t\tConsole.print(f"{third} {e.code}");\n\t}\n}\n')
+
+    @unittest.expectedFailure  # a global `char **` isn't found
+    def test_a_list_of_text_that_ends_with_null(self):
+        override = '[native.bindings.overrides.{}]\nresult = "str_array"\n'
+        self.prints(
+            ["3: one, zwölf, ", "0"],
+            'symbols = ["names", "names_of"]\n' + override.format("names") + override.format("names_of"),
+            "#include <stddef.h>\nstatic char *all[] = { \"one\", \"zwölf\", \"\", NULL };\nextern char **names;\n"
+            "char **names = all;\nstatic inline char **names_of(int from) { return from < 0 ? NULL : all + from; }\n",
+            'void main() {\n\tVector<string> all = names();\n\tConsole.print(f"{all.length}: {string.join(all, ", ")}");\n'
+            '\tConsole.print(f"{names_of(3).length + names_of(-1).length}");\n}\n')
+
+    @unittest.expectedFailure  # __USE_GNU counts as not defined
+    def test_the_functions_that_linux_declares_for_gnu_source(self):
+        self.prints(
+            ["7"], 'symbols = ["next_number"]\n',
+            "#include <stdint.h>\n#define __USE_GNU 1\n#define __STDIO_INLINE static inline\n#ifdef __USE_GNU\n"
+            "__STDIO_INLINE int32_t next_number(void) { return 7; }\n#endif\n",
+            'void main() {\n\tConsole.print(f"{next_number()}");\n}\n', BOX_RULES.replace("extends(c)", "extends(posix)"))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only the headers of Linux declare environ")
+    @unittest.expectedFailure  # needs all of the above
+    def test_the_functions_of_linux_that_need_these(self):
+        rules = {"opendir": "nullErrno", "readdir": "endErrno", "sysconf": "endErrno", "mmap": "invalidErrno"}
+        (self.folder / "listed").mkdir()
+        (self.folder / "listed" / "file").write_text("")
+        self.prints(
+            ["3 true true 4096 0 22"],
+            'symbols = []\n[[native.bindings]]\nmodule = "App.System"\nconventions = "posix"\n'
+            'sdk-header = ["dirent.h", "sys/mman.h", "unistd.h"]\nsymbols = ["opendir", "readdir", "sysconf", "environ", '
+            '"mmap", "PROT_READ", "MAP_PRIVATE", "MAP_ANONYMOUS", "_SC_OPEN_MAX"]\n'
+            + "".join(f'[native.bindings.overrides.{name}]\nstatus = "{status}"\n' for name, status in rules.items())
+            + 'result = "view:ForeignReadView"\nlength = "arg1"\nparameters = { arg0 = "nullable_raw_buffer" }\n'
+            '[native.bindings.overrides.environ]\nresult = "str_array"\n[[native.bindings.records]]\nname = "Entry"\n'
+            'c-type = "struct dirent"\nalloc = false\nfields = [{ name = "d_name", btrc = "name", kind = "cstr" }]\n',
+            "#include <stdint.h>\n",
+            f'import App.System;\n\nvoid main() {{\n\tDirectoryStream folder = opendir("{self.folder}/listed");\n'
+            "\ti32 count = 0;\n\ttry {\n\t\tEntry? entry = readdir(folder);\n\t\twhile (entry != null) {\n"
+            "\t\t\tcount += 1;\n\t\t\tentry = readdir(folder);\n\t\t}\n\t} finally {\n\t\tfolder.close();\n\t}\n"
+            "\tbool found = false;\n\tfor item in environ() {\n"
+            '\t\tfound = found || item == "BTRC_PROBE=zwölf";\n\t}\n'
+            "\ti32 how = i32(MAP_PRIVATE()) | i32(MAP_ANONYMOUS());\n"
+            "\tForeignReadView page = mmap(null, 4096, i32(PROT_READ()), how, -1, 0);\n\ti32 code = 0;\n"
+            "\ttry {\n\t\tmmap(null, 0, i32(PROT_READ()), how, -1, 0);\n\t} catch (PlatformError e) {\n"
+            "\t\tcode = e.code;\n\t}\n\tbool many = sysconf(i32(SC_OPEN_MAX())) > 0;\n"
+            '\tConsole.print(f"{count} {found} {many} {page.length()} {page.readByteAt(4095)} {code}");\n}\n',
+            target="linux", BTRC_PROBE="zwölf")
 
 
 class Constants(Interop):
