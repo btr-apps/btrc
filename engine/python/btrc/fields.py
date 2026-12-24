@@ -86,7 +86,8 @@ def harmless(run, path: str):
     table, parsed = yield [("table",), ("parse", path)]
     if parsed is None:
         return []
-    cases = [f"{made['name']}.{case}" for each in parsed["declarations"] if (made := each["declares"]).get("underlying")
+    cases = [f"{made['name']}.{case}" for each in parsed.get("declarations", ())
+             if (made := each["declares"]).get("underlying")
              for case in made.get("variants", ())]
     if not language.cell or not table["native"][table["owner"][path]]:
         return cases
