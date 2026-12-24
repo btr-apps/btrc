@@ -388,7 +388,7 @@ void main() {
         )
         lines = self._run(["Library.Core", "Library.Crypto"], f"""
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{{BigInt, Channel, ConstantTime, ECDH, Ed25519, Errors, KeyPair, Keys, P256, RSA, SecretStream, SystemRandom, X25519}};
+import Library.Crypto.{{BigInt, Channel, ConstantTime, ECDH, Ed25519, Errors, KeyPair, Keys, NistCurve, RSA, SecretStream, SystemRandom, X25519}};
 
 class CloseBox {{
 	SecretStreamPush? p = null;
@@ -486,16 +486,16 @@ void main() {{
 	Console.print(Ed25519.verify(nonCanonPub, empty, sig1));
 
 	// 3. P-256 ECDH & deterministic RFC 6979 ECDSA via KeyPair + tamper rejection
-	KeyPair pa = P256.generateKeyPair();
-	KeyPair pb = P256.generateKeyPair();
+	KeyPair pa = NistCurve.p256().generateKeyPair();
+	KeyPair pb = NistCurve.p256().generateKeyPair();
 	MemoryRange<u8> pSec1 = ECDH.sharedSecret(NamedCurve.P256, pa.secretKey, pb.publicKey);
 	MemoryRange<u8> pSec2 = ECDH.sharedSecret(NamedCurve.P256, pb.secretKey, pa.publicKey);
 	Console.print(ConstantTime.equals(pSec1, pSec2));
-	MemoryRange<u8> ecSigA = P256.sign(pa.secretKey, "deterministic".toBytes());
-	MemoryRange<u8> ecSigB = P256.sign(pa.secretKey, "deterministic".toBytes());
+	MemoryRange<u8> ecSigA = NistCurve.p256().sign(pa.secretKey, "deterministic".toBytes());
+	MemoryRange<u8> ecSigB = NistCurve.p256().sign(pa.secretKey, "deterministic".toBytes());
 	Console.print(ConstantTime.equals(ecSigA, ecSigB));
-	Console.print(P256.verify(pa.publicKey, "deterministic".toBytes(), ecSigA));
-	Console.print(P256.verify(pa.publicKey, "modified".toBytes(), ecSigA));
+	Console.print(NistCurve.p256().verify(pa.publicKey, "deterministic".toBytes(), ecSigA));
+	Console.print(NistCurve.p256().verify(pa.publicKey, "modified".toBytes(), ecSigA));
 
 	// 4. RSA PKCS#1 v1.5 & RSASSA-PSS (SHA-256 / MGF1-SHA256)
 	RSAPrivateKey rsaPriv = RSAPrivateKey.fromHex("{rsa_n}", "{rsa_e}", "{rsa_d}");
@@ -585,7 +585,7 @@ void main() {{
         rsa_n, rsa_e, rsa_d = self._RSA_N, self._RSA_E, self._RSA_D
         lines = self._run(["Library.Core", "Library.Crypto"], f"""
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{{BigInt, ChaCha20, ConstantTime, Ed25519, Errors, P256, RSA, SHA256, SecretStream}};
+import Library.Crypto.{{BigInt, ChaCha20, ConstantTime, Ed25519, Errors, NistCurve, RSA, SHA256, SecretStream}};
 
 void main() {{
 	// 1. Authoritative draft-irtf-cfrg-xchacha §A.3.1 vector
@@ -599,31 +599,31 @@ void main() {{
 
 	// 2. Authoritative RFC 6979 §A.2.5 P-256 SHA-256 "sample" vector + negative ECDSA verify
 	MemoryRange<u8> rfcPriv = Hex.decode("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721");
-	MemoryRange<u8> rfcPub = P256.publicKey(rfcPriv);
-	MemoryRange<u8> rfcSig = P256.sign(rfcPriv, "sample".toBytes());
+	MemoryRange<u8> rfcPub = NistCurve.p256().publicKey(rfcPriv);
+	MemoryRange<u8> rfcSig = NistCurve.p256().sign(rfcPriv, "sample".toBytes());
 	Console.print(Hex.encode(rfcPub));
 	Console.print(Hex.encode(rfcSig));
-	Console.print(P256.verify(rfcPub, "sample".toBytes(), rfcSig));
+	Console.print(NistCurve.p256().verify(rfcPub, "sample".toBytes(), rfcSig));
 	MemoryRange<u8> z32 = MemoryRange.allocate<u8>(32);
 	MemoryRange<u8> nBytes = BigInt.fromHex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551").toBigEndian(32);
 	MemoryRange<u8> badSig = MemoryRange.allocate<u8>(64);
 	// r == 0, s == 0, r >= n, s >= n, off-curve pubkey
 	badSig.copyFrom(rfcSig);
 	for (i64 i = 0; i < 32; i += 1) {{ badSig[i] = z32[i]; }}
-	bool r0Fail = !P256.verify(rfcPub, "sample".toBytes(), badSig);
+	bool r0Fail = !NistCurve.p256().verify(rfcPub, "sample".toBytes(), badSig);
 	badSig.copyFrom(rfcSig);
 	for (i64 i = 0; i < 32; i += 1) {{ badSig[32 + i] = z32[i]; }}
-	bool s0Fail = !P256.verify(rfcPub, "sample".toBytes(), badSig);
+	bool s0Fail = !NistCurve.p256().verify(rfcPub, "sample".toBytes(), badSig);
 	badSig.copyFrom(rfcSig);
 	for (i64 i = 0; i < 32; i += 1) {{ badSig[i] = nBytes[i]; }}
-	bool rGeNFail = !P256.verify(rfcPub, "sample".toBytes(), badSig);
+	bool rGeNFail = !NistCurve.p256().verify(rfcPub, "sample".toBytes(), badSig);
 	badSig.copyFrom(rfcSig);
 	for (i64 i = 0; i < 32; i += 1) {{ badSig[32 + i] = nBytes[i]; }}
-	bool sGeNFail = !P256.verify(rfcPub, "sample".toBytes(), badSig);
+	bool sGeNFail = !NistCurve.p256().verify(rfcPub, "sample".toBytes(), badSig);
 	MemoryRange<u8> offCurve = MemoryRange.allocate<u8>(65);
 	offCurve.copyFrom(rfcPub);
 	offCurve[64] = offCurve[64] ^ 1;
-	bool offFail = !P256.verify(offCurve, "sample".toBytes(), rfcSig);
+	bool offFail = !NistCurve.p256().verify(offCurve, "sample".toBytes(), rfcSig);
 	Console.print(r0Fail && s0Fail && rGeNFail && sGeNFail && offFail);
 
 	// 3. RSA PKCS#1 v1.5 Bleichenbacher & PSS negative tests (forged via BigInt directly)
