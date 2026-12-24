@@ -345,7 +345,7 @@ class TestSystemProcess(unittest.TestCase):
         return [(int(parent), int(number), state, " ".join(command)) for parent, number, state, *command in map(str.split, shown.splitlines())]
 
     def check_late_runs(self, kind: str, script: str, *limit: str, through: tuple[str, ...] = ()) -> int:
-        """Five runs of `script`, in which `@` is a sleep, end soon after their limit and leave no sleep behind. Returns the tool's number."""
+        """Five runs of `script`, in which `@` is a sleep, end soon after their limit and leave no sleep behind. Returns the tool's pid."""
         asleep = f"sleep {1000000 + os.getpid()}"
         child = self.start("late", script.replace("@", asleep), *limit, through=through, stdin=subprocess.PIPE)
         self.addCleanup(child.stdin.close)

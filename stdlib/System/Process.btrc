@@ -233,9 +233,9 @@ public class Process {
 	}
 
 	/// The path of the program that `name` stands for, or `null` if there is none. A name with a path separator is looked up as it is,
-	/// any other in the folders of `PATH`, where a file that this program may not run is passed over. If macOS or Linux has no such variable, those are the usual ones, such as `/usr/bin`. On
-	/// Windows the current folder isn't one of them unless `PATH` names it, `.com`, `.exe`, `.bat` and `.cmd` may be left out, and
-	/// nothing else counts as a program in a folder of `PATH`.
+	/// any other in the folders of `PATH`, where a file that this program may not run is passed over. If macOS or Linux has no such
+	/// variable, those are the usual ones, such as `/usr/bin`. On Windows the current folder isn't one of them unless `PATH` names it,
+	/// `.com`, `.exe`, `.bat` and `.cmd` may be left out, and nothing else counts as a program in a folder of `PATH`.
 	public static string? findExecutable(string name) {
 		return name.isEmpty || name.contains("\0") ? null : platformFindExecutable(name);
 	}
@@ -294,7 +294,8 @@ public class Process {
 	/// the same terminal as this program: it can ask there for a password, and Ctrl-C ends both.
 	///
 	/// The child gets no other file, pipe or connection that this program has open, not even one that is marked to be inherited. On
-	/// Linux and Android that takes `/proc`. There is no way yet to hand it one on purpose, as `make` does for its job server.
+	/// Linux and Android that takes `/proc`, and one still gets through if other code opens it, marked so, just while the child starts.
+	/// There is no way yet to hand the child one on purpose, as `make` does for its job server.
 	///
 	/// This returns when the child has ended and both of its output streams are at their end. A process that the child leaves behind
 	/// in the background may hold those open for longer than the child itself. On Windows one that `cmd` started always does.
