@@ -30,6 +30,10 @@ class Box {
     public i64 bump() { self.n += 1; self.name = self.name + "b"; self.leaf = Leaf(self.n); return self.n; }
     public i64 seven() { self.n = 2; self.items[1] = 40; return 7; }
     public i64 fail() { self.bump(); throw Error("no"); }
+    public Spot spot = Spot();
+    public Pin pin = Pin();
+    @noThrow public i64 slide() { self.spot.x += 1; self.pin.spot.x += 1; return self.spot.x; }
+    public i64 shift() { return self.slide(); }
     public i64 more(i64 k) { return self.n * 100 + k; }
     public Leaf newLeaf() { self.bump(); return self.leaf; }
     public Key newKey() { self.bump(); return self.key; }
@@ -38,11 +42,30 @@ class Box {
     @noThrow public Leaf quiet() { self.n += 10; return self.leaf; }
 }
 class Shared { public static i64 total = 1; public static i64 add() { Shared.total += 1; return Shared.total; } }
-struct Spot { public i64 x = 1; @mut public i64 move() { self.x += 1; return self.x; } }
+struct Spot {
+    public i64 x = 1;
+    public i64 y = 0;
+    @mut public i64 move() { self.x += 1; return self.x; }
+    @mut public i64 sum(Box b) { self.y = 1; return self.x + b.shift(); }
+    @mut public i64 calm(Box b) { self.y = 1; return pair(self.x, b.slide()); }
+    @mut public i64 whole(Box b) { self.y = 1; return left(self, b.shift()); }
+    @mut public i64 own(Box b) { self.y = 1; return pair(self.get(), b.shift()); }
+    @mut public i64 after(Function<i64()> work) { self.y = 1; return pair(self.x, work()); }
+    @mut public i64 add(Box b) { self.x += b.shift(); return self.x; }
+    @mut public void put(Box b) { self.y = 1; b.items[self.x] = b.shift(); }
+    public i64 get() { return self.x; }
+    public i64 copied(Box b) { return self.x + b.shift(); }
+}
+struct Pin {
+    public Spot spot = Spot();
+    public i64 y = 0;
+    @mut public i64 deep(Box b) { self.y = 1; return pair(self.spot.x, b.shift()); }
+}
 struct Two { public i64 a; public i64 b; }
 struct Both { public Leaf a; public Leaf b; }
 enum Shape { None, Leaves(Leaf a, Leaf b) }
 i64 pair(i64 a, i64 b) { return a * 10 + b; }
+i64 left(Spot a, i64 b) { return a.x * 10 + b; }
 i64 three(i64 a, i64 b = Shared.add(), i64 c = Shared.total) { return a * 100 + b * 10 + c; }
 i64 ends(Leaf a, i64 k, Leaf b) { return a.n * 100 + k * 10 + b.n; }
 i64 say(string text, i64 n) { Console.print(text); return n; }
@@ -92,6 +115,15 @@ STORES = [
     ("b.items[b.n] += b.bump(); Console.print(pair(b.items[1], b.items[2]));", "250"),
     ("b.items[b.n] = b.n + b.bump() * b.n; Console.print(b.items[1]);", "5"),
 ]
+# A method with @mut has the address of its struct, which the code that it calls can change by another name.
+ADDRESSES = [
+    ("Console.print(b.spot.sum(b));", "3"), ("Console.print(b.spot.calm(b));", "12"),
+    ("Console.print(b.spot.whole(b));", "12"), ("Console.print(b.spot.own(b));", "12"),
+    ("Console.print(b.spot.add(b)); Console.print(b.spot.x);", "3", "3"), ("Console.print(b.spot.copied(b));", "3"),
+    ("b.spot.put(b); Console.print(pair(b.items[1], b.items[2]));", "50"), ("Console.print(b.pin.deep(b));", "12"),
+    ("Console.print(b.pin.spot.calm(b));", "12"),
+    ("Spot s = Spot(); Console.print(s.after(() => { s.x += 1; return s.x; }));", "12"),
+]
 # `cut` empties the list, and so does the destructor of what `leave` made when the cycle collector runs.
 CUT = """
 class Ring {
@@ -123,6 +155,9 @@ class Order(Programs):
     def test_a_store_finds_its_place_and_its_old_value_first(self):
         self.shows(STORES)
 
+    def test_a_struct_that_a_method_has_the_address_of_is_read_first(self):
+        self.shows(ADDRESSES)
+
     def test_a_proven_element_is_read_before_the_code_that_can_remove_it(self):
         for value, printed in (("v[i].n + work()", 33), ("v[i].n + calm()", 33), ("first(v[i].n, work())", 33),
                                ("first(v[i].n, calm())", 33), ("v[i].n + cut(v)", 33), ("v[i].plus(cut(v))", 440),
@@ -138,9 +173,10 @@ class Order(Programs):
                 """)
 
     def test_every_c_compiler_gives_the_same_result(self):
-        workspace = self.shows([*OPERANDS, *ARGUMENTS, *STORES])
+        programs = [*OPERANDS, *ARGUMENTS, *STORES, *ADDRESSES]
+        workspace = self.shows(programs)
         files, program = sorted((workspace.package / "build" / "c").rglob("*.c")), workspace.package / "compiled"
-        expected = [each for _, *printed in [*OPERANDS, *ARGUMENTS, *STORES] for each in printed]
+        expected = [each for _, *printed in programs for each in printed]
         for compiler in ("cc", "gcc", "clang"):
             if not shutil.which(compiler) or subprocess.run([compiler, "--version"], capture_output=True).returncode:
                 continue  # it isn't there, or it is the name that macOS has for one that isn't

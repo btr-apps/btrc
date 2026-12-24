@@ -304,7 +304,8 @@ def changeable(types: Types, core: Core, mutated: set[Local]) -> bool:
 
     return any(releases.called(node) or node.feature.callable == "apply"
                or node.feature.annotation("lvalue") and not part(node) or any(isinstance(value, Local) and (
-                   value.boxed or value.weak or value.module is not None or value in mutated) for value in node.values)
+                   value.boxed or value.weak or value.by_ref or value.module is not None or value in mutated)
+                   for value in node.values)
                for node in every(core))
 
 
