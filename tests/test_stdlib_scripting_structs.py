@@ -437,14 +437,14 @@ u64 hashViaInterface(IHashable h) {
 
 @realtime bool realtimePacketRoundTrip(MemoryRange<u8> buf) {
 	HidReportHeader hdr = HidReportHeader(u8(7), u8(2), u16(512));
-	if (!hdr.tryEncodeInto(buf, 4)) {
+	if (!buf.tryWrite(4, hdr)) {
 		return false;
 	}
-	HidReportHeader? dec = HidReportHeader.tryDecode(buf, 4);
+	HidReportHeader? dec = buf.tryRead<HidReportHeader>(4);
 	if (dec == null || !(dec == hdr)) {
 		return false;
 	}
-	if (hdr.tryEncodeInto(buf, buf.length - 2) || hdr.tryEncodeInto(buf, -1)) {
+	if (buf.tryWrite(buf.length - 2, hdr) || buf.tryWrite(-1, hdr)) {
 		return false;
 	}
 	bool codecOpsOk = Bytes.tryWriteU64BE(buf, 0, u64(0x0102030405060708))
@@ -453,7 +453,7 @@ u64 hashViaInterface(IHashable h) {
 		&& !Bytes.tryWriteU64BE(buf, buf.length - 4, u64(1))
 		&& Bytes.tryWriteF64LE(buf, 8, 3.25)
 		&& (Bytes.tryReadF64LE(buf, 8) || 0.0) == 3.25;
-	return codecOpsOk && HidReportHeader.tryDecode(buf, buf.length - 2) == null;
+	return codecOpsOk && buf.tryRead<HidReportHeader>(buf.length - 2) == null;
 }
 
 @realtime bool verifyRealtimeConstructors() {
@@ -520,14 +520,14 @@ void main() {
 		&& src.name == "src" && src.required && src.positional && src.accepts(JSONValue.Text("a.btrc")) && !src.accepts(JSONValue.Int(1));
 	Console.print(hwExifOk);
 
-	// 3. @realtime Bytes.tryRead/tryWrite + tryEncodeInto/tryDecode round-trip + @realtime POD constructors.
+	// 3. @realtime Bytes.tryRead/tryWrite, tryWrite and tryRead of a struct with a layout, and @realtime POD constructors.
 	MemoryRange<u8> wire = MemoryRange.allocate<u8>(16);
 	bool rtCodecOk = realtimePacketRoundTrip(wire);
 	HidReportHeader hEnc = HidReportHeader(u8(7), u8(2), u16(512));
 	MemoryRange<u8> refEnc = MemoryRange.allocate<u8>(Bytes.sizeOf<HidReportHeader>());
 	refEnc.write(0, hEnc);
 	MemoryRange<u8> wire2 = MemoryRange.allocate<u8>(16);
-	bool wireMatch = hEnc.tryEncodeInto(wire2, 4) && wire2[4] == refEnc[0] && wire2[5] == refEnc[1] && wire2[6] == refEnc[2] && wire2[7] == refEnc[3];
+	bool wireMatch = wire2.tryWrite(4, hEnc) && wire2[4] == refEnc[0] && wire2[5] == refEnc[1] && wire2[6] == refEnc[2] && wire2[7] == refEnc[3];
 	Console.print(rtCodecOk && wireMatch && verifyRealtimeConstructors());
 }
 """, native=True)

@@ -165,16 +165,17 @@ def check_exhaustive(checker: Checker, body) -> None:
             if following is not None and not steps(arm):
                 leave = next(each.label for each in checker.language.features if (exits := each.annotation("exits"))
                              and "loop" not in exits.words())
-                raise CheckError(arm.word, "E0135", f"this '{arm.feature.label}' has no code, and doesn't go on into the "
-                                 f"next one: list its value with the next one's, or write '{leave}'")
+                raise CheckError(arm.word, "E0135", f"this '{arm.feature.label}' has no code, and doesn't go on into "
+                                 f"the next one: list its value with the next one's, or write '{leave}'")
             arm_exh = arm.feature.annotation("exhaustive")
             if arm_exh is not None and "wildcard" in arm_exh.words():
                 if wildcard is not None:
                     raise CheckError(arm.word, "E0135", "duplicate default branch")
                 wildcard = arm
                 continue
-            for label in [label for parameter, value in zip(arm.feature.parameters, arm.values) if parameter.has("matches")
-                          and parameter.takes == "code" for label in (value if isinstance(value, list) else [value])] or [arm]:
+            labels = [value for parameter, value in zip(arm.feature.parameters, arm.values)
+                      if parameter.has("matches") and parameter.takes == "code"]
+            for label in [each for value in labels for each in (value if isinstance(value, list) else [value])] or [arm]:
                 if variants is not None:
                     vparam = marked(label, "memberOf")
                     if vparam is None:

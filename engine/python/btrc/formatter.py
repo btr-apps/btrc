@@ -41,7 +41,8 @@ def pattern_info(feature, pat_re: re.Pattern) -> tuple[list[tuple[str, bool, boo
         k = idx + step
         while 0 <= k < len(hits):
             lo, hi = (k, k + 1) if step < 0 else (k - 1, k)
-            if hits[hi].group() != "..." and hits[lo].end() < hits[hi].start():
+            only_apart = (hits[lo].group(), hits[hi].group()) == ("]", "]]")  # `] ]]`, since `]]]` reads as `]] ]`
+            if hits[hi].group() != "..." and hits[lo].end() < hits[hi].start() and not only_apart:
                 return True
             if hits[k].group() not in meta:
                 return False
