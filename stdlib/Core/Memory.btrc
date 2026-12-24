@@ -1,6 +1,8 @@
 //! Memory: the functions that reach memory by its address. Only this package can call them:
 //! every other package reaches memory through its classes.
 
+import Library.Core.Storage;
+
 /// Where the calling thread counts the heap allocations that it makes, an `i64`. Each thread that lives has its own.
 const i32 OWN_ALLOCATIONS = 0;
 /// How many threads the machine can run at once, an `i64`.
@@ -12,7 +14,7 @@ const i32 OWN_THREADS = 3;
 /// The pool of the program, an object, and 8 bytes further a cell of `i32`: whether there is a pool.
 const i32 OWN_POOL = 4;
 
-/// Memory by its address. The target supplies each of these.
+/// Memory by its address. The target supplies most of these.
 class Memory {
 	/// The words that the runtime keeps for Core at one of the places below. `T` is what is kept there.
 	@realtime @native static Address<T> own<T>(i32 place);
@@ -38,17 +40,33 @@ class Memory {
 		return Memory.moveOut(start, index, true);
 	}
 
-	/// Puts a value in an empty slot: nothing is released.
-	@native static void initialize<T>(Address<T> start, i64 index, T value);
-
-	/// Replaces the value in a full slot, and releases the object that the slot referred to.
-	@inline @noThrow static void write<T>(Address<T> start, i64 index, T value) {
-		T old = Memory.moveOut(start, index, false);
-		Memory.initialize(start, index, value);
+	/// Writes a plain value to a slot.
+	@inline @noThrow static void initialize<T : plain>(Address<T> start, i64 index, T value) {
+		Memory.put<Memory, T>(null, start, index, value);
 	}
 
+	/// Writes a plain value to a slot.
+	@inline @noThrow static void write<T : plain>(Address<T> start, i64 index, T value) {
+		Memory.put<Memory, T>(null, start, index, value);
+	}
+
+	/// Puts a value in an empty slot of memory that `owner` has: nothing is released. If other threads can reach the
+	/// owner, they can reach the value from now on, and so its references are counted for all of them. Memory
+	/// without an owner counts as memory that they can reach.
+	@realtime @native static void put<O : object, T>(O? owner, Address<T> start, i64 index, T value);
+
+	/// Replaces the value in a full slot of memory that `owner` has. The new one is in place before the old one ends.
+	@realtime @native static void replace<O : object, T>(O? owner, Address<T> start, i64 index, T value);
+
 	/// Ends the values in the first `count` slots.
-	@native static void destroy<T>(Address<T> start, i64 count);
+	@noThrow static void destroy<T>(Address<T> start, i64 count) {
+		if (!Memory.holdsReferences(start)) {
+			return;
+		}
+		for (i64 index = 0; index < count; index += 1) {
+			T ended = Memory.take(start, index);
+		}
+	}
 
 	/// The address `count` slots further on.
 	@native static Address<T> offset<T>(Address<T> start, i64 count);
@@ -67,9 +85,6 @@ class Memory {
 
 	/// Runs the cycle collector and returns how many unreachable cyclic objects were freed.
 	@blocking(compute) @native static i64 collectCycles();
-
-	/// The initial value of a cell.
-	@realtime @native static AtomicCell<T> cellOf<T : scalar>(T value);
 
 	/// Atomically loads the scalar value in `cell` with `order`. Here and below `cell` is a field or a slot itself.
 	@realtime @native static T atomicLoad<T : scalar>(AtomicCell<T> cell, i32 order);

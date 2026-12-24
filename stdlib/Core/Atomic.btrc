@@ -11,7 +11,7 @@ public class Atomic<T : scalar> {
 
 	/// Creates an atomic initialized to `initial`.
 	public Atomic(T initial) {
-		self.value = Memory.cellOf(initial);
+		self.value = @cell(initial);
 	}
 
 	/// Atomically reads the current value.

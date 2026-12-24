@@ -25,14 +25,14 @@ interface IStoragePin {
 /// So every container keeps three rules:
 /// - What it read before such a place it reads again after it.
 /// - It writes its whole new state first and lets the old values go last. `Memory.take` moves a value out of its slot,
-///   `Memory.write` puts the new value in place before the old one ends, and `shorten` ends several values.
+///   `Memory.replace` puts the new value in place before the old one ends, and `shorten` ends several values.
 /// - One number says how many values there are: `count`.
 /// New storage runs no program code, and neither does a move of values to it.
 class Storage<T> implements IStoragePin {
 	Address<T> start;
 	i64 capacity = 0;
 	i64 count = 0;
-	AtomicCell<i64> pins = Memory.cellOf<i64>(0);
+	AtomicCell<i64> pins = @cell(i64(0));
 	@trace(start, count);
 
 	/// Storage comes from `withRoom` only: `Memory.allocateObject` sets `start` and runs no constructor.
@@ -68,7 +68,7 @@ class Storage<T> implements IStoragePin {
 	@send static Storage<T> filled(i64 count, T value) {
 		Storage<T> made = Storage.withRoom<T>(count);
 		for (i64 index = 0; index < count; index += 1) {
-			Memory.initialize(made.start, index, value);
+			Memory.put(made, made.start, index, value);
 		}
 		if (count > 0) {
 			made.count = count;
@@ -79,7 +79,7 @@ class Storage<T> implements IStoragePin {
 	/// Puts the first value in storage that has none. A task's thread does this for the one that started it. That's no
 	/// race, because the starter waits for the thread to end and reads the value only after it.
 	@send void begin(T value) {
-		Memory.initialize(self.start, 0, value);
+		Memory.put(self, self.start, 0, value);
 		self.count = 1;
 	}
 

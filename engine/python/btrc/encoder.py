@@ -7,7 +7,7 @@ come from the target's `.btrd` templates as S-expression assembly text.
 
 import re
 
-from .bitstream import atom_words, lanes, lval_chain, mut_lval, store_chain, u32, unquote
+from .bitstream import atom_words, element, lanes, lval_chain, made, mut_lval, store_chain, u32, unquote
 
 TOKEN = re.compile(r'\s*(?:;[^\n]*\n?)*([()]|(?:[A-Za-z0-9_]+:)?"(?:[^"\\]|\\.)*"|[^\s()"]+)')
 
@@ -128,7 +128,7 @@ class Lowerer:
         self.proc_seq += 1
         self.scope_pfx = f"%f{self.proc_seq}_"
         self.cur_proc, self.entry_vars, self.blocks, self.term, self.has_retv = fn_sym, [], [], False, False
-        self.loops, self.env = [], {}
+        self.loops, self.env, self.tables, self.first = [], {}, {}, []
         self.proc_refs.setdefault(fn_sym, set())
         self.proc_calls.setdefault(fn_sym, set())
         scoped_params = [(p[0], self.bind_local(p[1])) for p in params]
@@ -136,7 +136,7 @@ class Lowerer:
         self.run(stmts)
         if not self.term:
             self.emit_tpl("unreach" if self.has_retv and "unreach" in self.tpl else "ret_void", {})
-        self.blocks[0][1][:0] = self.entry_vars
+        self.blocks[0][1][:0] = self.entry_vars + self.first
         out: list = []
         self.emit_tpl("fn_begin", {"$ret": ret_t, "$fn": fn_sym, "$fnt": fn_t}, out)
         for pt, pn in scoped_params:
@@ -257,12 +257,21 @@ class Lowerer:
             self.proc_refs.setdefault(self.cur_proc, set()).add(out)
         return out
 
+    def constant(self, node: list) -> str:
+        """The name of the constant that a node reads."""
+        name = node[2] if node[0] == "ld" and isinstance(node[2], str) else ""
+        return name if name in self.consts and name not in self.env else ""
+
     def expr(self, node) -> str | int:
         if not isinstance(node, list):
             return self.arg(node)
         h = node[0]
         if h == "mut_lval":
             return mut_lval(self, node, True)
+        if h == "item":
+            return self.expr(element(self, node))
+        if h == "fill":
+            return made(self, int(node[1]), node[2], *[self.expr(node[4])] * int(node[3]))
         if h == "seq":
             old_env = dict(self.env)
             self.run(node[1:-1])
@@ -278,8 +287,8 @@ class Lowerer:
                 self.add_word(int(self.cfg["sec_const"]), op, [ty, sym, *raw_vals])
             return sym
         if h == "ld":
-            if isinstance(node[2], str) and node[2] in self.consts and node[2] not in self.env:
-                return self.expr(self.consts[node[2]])
+            if name := self.constant(node):
+                return self.expr(self.consts[name])
             ptr, out = self.expr(node[2]), self.fresh()
             self.emit_tpl("ld", {"$ty": node[1], "$out": out, "$ptr": ptr})
             return out

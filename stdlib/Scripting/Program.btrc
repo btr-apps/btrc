@@ -110,10 +110,15 @@ class ScriptGlobals {
 	/// How many memory items the names take that scripts declared.
 	i64 items = 0;
 	private Map<string, i64> natives = {};
-	private MovedFlag moved;
+	private TableChanges changes;
 
-	ScriptGlobals(MovedFlag moved) {
-		self.moved = moved;
+	ScriptGlobals(TableChanges changes) {
+		self.changes = changes;
+	}
+
+	/// Forgets that the function of the host with that name was the meaning of `name`.
+	void removeNative(string name) {
+		self.natives.remove(name);
 	}
 
 	/// Makes the function number `native` the meaning of `name` as long as no global has that name.
@@ -142,7 +147,7 @@ class ScriptGlobals {
 		i64 number = self.names.length;
 		if (number == self.values.length) {
 			self.values = largerRange<Slot>(self.values, number * 2);
-			self.moved.isSet = true;
+			self.changes.haveMoved = true;
 		}
 		self.names.push(name);
 		self.numbers[name] = number;
@@ -196,20 +201,24 @@ class ScriptProgram {
 
 	/// The loaded scripts, by number. A place without one is used again.
 	Vector<LoadedScript?> scripts = [];
-	private MovedFlag moved;
+	private TableChanges changes;
 
 	/// How many instructions were loaded since the last collection.
 	i64 loaded = 0;
 
-	ScriptProgram(MovedFlag moved) {
-		self.moved = moved;
+	ScriptProgram(TableChanges changes) {
+		self.changes = changes;
+		// Function number 0, `FUNCTION_ELSEWHERE`, has no code, and no call has a number of arguments that fits it.
+		FunctionEntry none = self.functions[self.functionParts.take(1)];
+		none.arity = -1;
+		self.functions[0] = none;
 	}
 
 	private MemoryRange<T> withRoom<T : plain>(MemoryRange<T> range, i64 needed) {
 		if (needed <= range.length) {
 			return range;
 		}
-		self.moved.isSet = true;
+		self.changes.haveMoved = true;
 		return largerRange<T>(range, Math.max(needed, range.length * 2));
 	}
 
@@ -329,6 +338,9 @@ class ScriptProgram {
 	}
 
 	private void markScript(i64 function, i32 collection) {
+		if (function == i64(FUNCTION_ELSEWHERE)) {
+			return;
+		}
 		LoadedScript? script = self.scripts[i64(self.functions[function].script)];
 		if (script != null) {
 			script.mark = collection;
@@ -368,6 +380,12 @@ class ScriptProgram {
 		if (script != null) {
 			script.madeFunctions = true;
 		}
+	}
+
+	/// The function that is the code of a script outside of all its functions.
+	i64 entryOf(i64 number) {
+		LoadedScript? script = self.scripts[number];
+		return script == null ? i64(FUNCTION_ELSEWHERE) : script.functions;
 	}
 
 	/// The name of a function.

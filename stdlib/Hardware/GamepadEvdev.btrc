@@ -43,36 +43,22 @@ const u16 STEAM_DECK_PRODUCT = 0x1205;
 
 /// One absolute axis as the kernel describes it (`struct input_absinfo`, read with `EVIOCGABS`).
 public struct EvdevAxis {
-	u16 codeVal;
-	i32 low;
-	i32 high;
-	i32 flatVal;
-	i32 startVal;
-
-	/// Describes the axis `code`, which reports `minimum` to `maximum`, counts values within `flat` of the centre as rest, and
-	/// stood at `value` when the device was opened.
-	@inline @noThrow public EvdevAxis(u16 code, i32 minimum, i32 maximum, i32 flat, i32 value) {
-		self.codeVal = code;
-		self.low = minimum;
-		self.high = maximum;
-		self.flatVal = flat;
-		self.startVal = value;
-	}
-
-	@inline @realtime public u16 code { get => self.codeVal; }
-	@inline @realtime public i32 minimum { get => self.low; }
-	@inline @realtime public i32 maximum { get => self.high; }
-	@inline @realtime public i32 flat { get => self.flatVal; }
-	@inline @realtime public i32 value { get => self.startVal; }
+	public u16 code;
+	public i32 minimum;
+	public i32 maximum;
+	/// How far from the centre the axis still counts as at rest.
+	public i32 flat;
+	/// Where it stood when the device was opened.
+	public i32 value;
 
 	/// `raw` as a position around the centre, from `-1` at the minimum to `1` at the maximum. The centre is the midpoint
 	/// rounded up: 128 for 0 to 255.
 	@realtime public f32 centred(i32 raw) {
-		i64 centre = (i64(self.low) + i64(self.high) + 1) >> 1;
+		i64 centre = (i64(self.minimum) + i64(self.maximum) + 1) >> 1;
 		i64 offset = i64(raw) - centre;
-		i64 reach = offset >= 0 ? i64(self.high) - centre : centre - i64(self.low);
+		i64 reach = offset >= 0 ? i64(self.maximum) - centre : centre - i64(self.minimum);
 		i64 size = offset >= 0 ? offset : -offset;
-		i64 rest = self.flatVal > 0 ? i64(self.flatVal) : 0;
+		i64 rest = self.flat > 0 ? i64(self.flat) : 0;
 		if (size <= rest || rest >= reach) {
 			return 0.0;
 		}
@@ -82,10 +68,10 @@ public struct EvdevAxis {
 
 	/// `raw` as travel from the minimum, `0`, to the maximum, `1`.
 	@realtime public f32 travelled(i32 raw) {
-		if (self.high <= self.low) {
+		if (self.maximum <= self.minimum) {
 			return 0.0;
 		}
-		return Math.clamp(f32(i64(raw) - i64(self.low)) / f32(i64(self.high) - i64(self.low)), f32(0.0), f32(1.0));
+		return Math.clamp(f32(i64(raw) - i64(self.minimum)) / f32(i64(self.maximum) - i64(self.minimum)), f32(0.0), f32(1.0));
 	}
 }
 
@@ -97,18 +83,17 @@ enum EvdevTriggers : u8 { Pedals = 0, Z = 1, Hat2 = 2 }
 
 /// An axis of the device and the part of the pad it moves.
 struct EvdevAxisUse {
-	EvdevAxis axis;
-	EvdevRole role;
-
-	@inline @noThrow EvdevAxisUse(EvdevAxis axis, EvdevRole role) {
-		self.axis = axis;
-		self.role = role;
-	}
+	EvdevAxis axis = EvdevAxis(0, 0, 0, 0, 0);
+	EvdevRole role = EvdevRole.None;
 }
+
+/// `ABS_CNT`: the code of an axis is below it.
+const i32 EVDEV_AXIS_CODES = 64;
 
 /// A Linux game controller and its state, updated event by event.
 public class EvdevGamepad {
-	Vector<EvdevAxisUse> uses;
+	/// What the axis with each code moves.
+	EvdevAxisUse[EVDEV_AXIS_CODES] uses = [EvdevAxisUse(); EVDEV_AXIS_CODES];
 	EvdevFaceOrder faceOrder;
 	bool xpadDpadKeys = false;
 	bool keyLeftTrigger = true;
@@ -128,16 +113,15 @@ public class EvdevGamepad {
 		} else if (!isDeck && hasRotation && (hasAxis(axes, EVDEV_ABS_Z) || hasAxis(axes, EVDEV_ABS_RZ))) {
 			triggers = EvdevTriggers.Z;
 		}
-		self.uses = Vector<EvdevAxisUse>(axes.length);
 		self.faceOrder = evdevFaceOrder(vendorId, driver == "xpad", hasRotation);
 		self.current = GamepadState();
 		self.xpadDpadKeys = !isDeck && self.faceOrder == EvdevFaceOrder.XboxLetters && !hasAxis(axes, u16(EVDEV_HAT_X));
 		for axis in axes {
 			EvdevRole role = roleOf(axis.code, isDeck, hasRotation, triggers);
-			if (role == EvdevRole.None) {
+			if (role == EvdevRole.None || axis.code >= EVDEV_AXIS_CODES) {
 				continue;
 			}
-			self.uses.push(EvdevAxisUse(axis, role));
+			self.uses[axis.code] = EvdevAxisUse(axis, role);
 			self.keyLeftTrigger = self.keyLeftTrigger && role != EvdevRole.LeftTrigger;
 			self.keyRightTrigger = self.keyRightTrigger && role != EvdevRole.RightTrigger;
 			self.moveAxis(axis.code, axis.value);
@@ -198,13 +182,8 @@ public class EvdevGamepad {
 	}
 
 	@realtime private void moveAxis(u16 code, i32 raw) {
-		Vector<EvdevAxisUse> list = self.uses;
-		for (i64 i = 0; i < list.length; i += 1) {
-			EvdevAxisUse use = list[i];
-			if (use.axis.code == code) {
-				self.apply(use, raw);
-				return;
-			}
+		if (code < EVDEV_AXIS_CODES) {
+			self.apply(self.uses[code], raw);
 		}
 	}
 

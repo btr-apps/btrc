@@ -547,7 +547,7 @@ import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.NativeDevice;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -565,7 +565,7 @@ string source() {
 	return "#include <metal_stdlib>\\nusing namespace metal;\\nstruct V { float4 at [[position]]; float2 uv; };\\nstruct P { float2 at [[attribute(0)]]; };\\nstruct Place { float2 at; float2 size; };\\nvertex V place(P p [[stage_in]], constant Place &q [[buffer(0)]]) { V v; v.at = float4(q.at + p.at * q.size, 0, 1); v.uv = p.at; return v; }\\nfragment float4 shade(V v [[stage_in]], texture2d<float> t [[texture(1)]], sampler s [[sampler(2)]]) { return t.sample(s, v.uv); }";
 }
 
-void recordDraws(GpuCommandEncoder enc, GpuTextureId target, i32 draws, GpuRenderPipeline pipe, GpuBuffer corners, GpuBuffer order, GpuBuffer places, GpuTexture image, GpuSampler sampler) {
+void recordDraws(GpuCommandEncoder enc, Handle<GpuTexture> target, i32 draws, GpuRenderPipeline pipe, GpuBuffer corners, GpuBuffer order, GpuBuffer places, GpuTexture image, GpuSampler sampler) {
 	enc.reset();
 	enc.beginRenderPass(target, GpuLoadOp.Clear, GpuStoreOp.Store, 0.0, 0.0, 0.0, 1.0);
 	for (i32 i = 0; i < draws; i += 1) {

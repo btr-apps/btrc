@@ -1,0 +1,263 @@
+//! State: values that are followed. What was made from one is made again after it has changed.
+//! ```btrc
+//! import Library.Core.Reactive.State;
+//!
+//! void main() {
+//! 	State<f64> volume = State(0.8);
+//! 	Computed<string> label = Computed(() => f"{i64(volume.value * 100.0)}%");
+//! 	Console.print(label.value); // => 80%
+//! 	volume.value = 0.5;
+//! 	Console.print(label.value); // => 50%
+//! }
+//! ```
+//!
+//! States belong to the main thread. Work on another thread hands its result over, and the main thread writes it.
+
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.Vector;
+
+// A write is numbered, and the last ones are kept in order, for `Bindings`. For `Computed` there is the number of the last
+// write of each state, at the end of the state's ID. States that share a place cause a needless run, and never a missed one.
+const i64 RECENT_WRITES = 1024;
+const i64 WRITE_PLACES = 4096;
+
+// How many different states one function can read and be told apart by. One that reads more runs again after every write.
+const i64 MOST_READS = 1024;
+
+/// The recording while views are built, when a read is an error. It is larger than the number of any other.
+const i64 BUILDING = I64_MAX;
+
+/// What stands for every state in the reads of a function that read too many.
+const i64 ANY_STATE = 0;
+
+/// The writes of all states.
+class Writes {
+	private static i64 states = ANY_STATE;
+	/// The number of the last write.
+	static i64 count = 0;
+	/// The last write that somebody knew of when they looked. While no one has looked, a state is noted only once.
+	static i64 looked = 0;
+	private static i64[RECENT_WRITES] recent = [0; RECENT_WRITES];
+	private static i64[WRITE_PLACES] last = [0; WRITE_PLACES];
+
+	static i64 newState() {
+		Writes.states += 1;
+		return Writes.states;
+	}
+
+	/// Notes a write of `state`, and returns its number.
+	static i64 add(i64 state) {
+		i64 number = Writes.count + 1;
+		Writes.recent[number & (RECENT_WRITES - 1)] = state;
+		Writes.last[state & (WRITE_PLACES - 1)] = number;
+		Writes.count = number;
+		return number;
+	}
+
+	/// Which state the write `number` was of, if it is one of the last `RECENT_WRITES`.
+	static i64 stateOf(i64 number) {
+		return Writes.recent[number & (RECENT_WRITES - 1)];
+	}
+
+	/// Whether `state` was written after the write `number`, or may have been.
+	static bool changedSince(i64 state, i64 number) {
+		return state == ANY_STATE ? Writes.count > number : Writes.last[state & (WRITE_PLACES - 1)] > number;
+	}
+}
+
+/// Where the reads of one function begin, and what was recorded before it.
+struct Recording {
+	i64 first;
+	i64 outer;
+	bool outerReadTooMany;
+}
+
+/// The states that the functions read which run now. The one that began last is at the end.
+class Reads {
+	/// The number of the recording that reads go to, 0 when nobody asks, or `BUILDING`.
+	static i64 recording = 0;
+	/// Whether the function that began last has read more than there is room for.
+	static bool tooMany = false;
+	static i64 count = 0;
+	private static i64 recordings = 0;
+	private static i64[MOST_READS] states = [0; MOST_READS];
+
+	/// Begins to record the reads of a function, or with `building` to refuse them.
+	static Recording begin(bool building = false) {
+		Recording before = Recording(Reads.count, Reads.recording, Reads.tooMany);
+		Reads.recording = building ? BUILDING : Reads.next();
+		Reads.tooMany = false;
+		return before;
+	}
+
+	/// Goes back to the function around this one, which `leftOver` gives the reads of this one.
+	static void end(Recording before, bool leftOver = false) {
+		Reads.count = leftOver ? Reads.count : before.first;
+		Reads.tooMany = before.outerReadTooMany || leftOver && Reads.tooMany;
+		// A state knows only the last recording that has it, which can be the one that ends here. So the outer one goes on
+		// with a new number.
+		Reads.recording = before.outer == 0 || before.outer == BUILDING ? before.outer : Reads.next();
+	}
+
+	private static i64 next() {
+		Reads.recordings += 1;
+		return Reads.recordings;
+	}
+
+	static void refuseWhileBuilding() {
+		if (Reads.recording == BUILDING) {
+			throw StateError("a value is read while a view is built, so the view would never show a change: give it the function `() => name.value`, or read `name.peek()`");
+		}
+	}
+
+	static void add(i64 state) {
+		Reads.refuseWhileBuilding();
+		i64 at = Reads.count;
+		if (state != ANY_STATE && at >= 0 && at < MOST_READS) {
+			Reads.states[at] = state;
+			Reads.count = at + 1;
+		} else {
+			Reads.tooMany = true;
+		}
+	}
+
+	/// How many reads there are since `first`. One that stands for every state is among them if there was no room for all.
+	static i64 countSince(i64 first) {
+		return Reads.count - first + (Reads.tooMany ? 1 : 0);
+	}
+
+	/// The state that was read as number `index` since `first`.
+	static i64 at(i64 first, i64 index) {
+		return first + index < Reads.count ? Reads.states[first + index] : ANY_STATE;
+	}
+}
+
+/// A value that can be read, written and followed: a `State`, or a field of a document.
+public interface IValue<T> {
+	/// The value. A binding or a `Computed` that reads it runs again after a change.
+	T value { get; set; }
+
+	/// The value, without following it.
+	T peek();
+}
+
+/// A value that knows who reads it. Writing it runs nothing by itself: a `Computed` is worked out when somebody reads it,
+/// and a binding runs before the next frame, once for all changes until then.
+public class State<T> implements IValue<T> {
+	T current;
+	i64 id;
+	/// The number of the last write that was noted, and of the last recording that has this state.
+	i64 writtenAt = 0;
+	i64 readIn = 0;
+
+	/// Starts with `value`.
+	public State(T value) {
+		self.current = value;
+		self.id = Writes.newState();
+	}
+
+	/// The value. Writing it is a change also when the value is the same.
+	public T value { get {
+		if (Reads.recording > self.readIn) {
+			Reads.add(self.id);
+			self.readIn = Reads.recording;
+		}
+		return self.current;
+	} set {
+		self.current = value;
+		if (self.writtenAt <= Writes.looked) {
+			self.writtenAt = Writes.add(self.id);
+		}
+	} }
+
+	/// The value, without following it.
+	public T peek() {
+		return self.current;
+	}
+}
+
+struct Kept<T> {
+	T value;
+}
+
+/// A value that is worked out from states, when it's read and one of them has changed.
+public class Computed<T> {
+	Function<T()> work;
+	Kept<T>? kept = null;
+	Vector<i64> states = [];
+	/// Every write until this one is in the value.
+	i64 upTo = 0;
+	bool isRunning = false;
+
+	/// Works the value out with `work`, but not before it's read.
+	public Computed(Function<T()> work) {
+		self.work = work;
+	}
+
+	/// The value. Who follows it follows the states that it's worked out from.
+	public T value { get {
+		bool followed = Reads.recording != 0;
+		if (followed) {
+			Reads.refuseWhileBuilding();
+		}
+		T now = self.current(followed);
+		if (followed) {
+			for state in self.states {
+				Reads.add(state);
+			}
+		}
+		return now;
+	} }
+
+	/// The value, without following it.
+	public T peek() {
+		return self.current(false);
+	}
+
+	private bool isCurrent() {
+		i64 now = Writes.count;
+		if (self.upTo != now) {
+			for state in self.states {
+				if (Writes.changedSince(state, self.upTo)) {
+					return false;
+				}
+			}
+			self.upTo = now;
+			Writes.looked = now;
+		}
+		return true;
+	}
+
+	/// The value, worked out if it has to be. After an error a function that follows this one has read the same states, so
+	/// it runs again when one of them changes.
+	private T current(bool followed) {
+		Kept<T>? kept = self.kept;
+		if (kept != null && self.isCurrent()) {
+			return kept.value;
+		}
+		if (self.isRunning) {
+			throw StateError("a Computed needs its own value");
+		}
+		i64 upTo = Writes.count;
+		Writes.looked = upTo;
+		self.isRunning = true;
+		Recording outer = Reads.begin();
+		bool done = false;
+		try {
+			T made = self.work();
+			self.kept = null;
+			self.states.clear();
+			for (i64 i = 0; i < Reads.countSince(outer.first); i += 1) {
+				self.states.push(Reads.at(outer.first, i));
+			}
+			self.kept = Kept<T>(made);
+			self.upTo = upTo;
+			done = true;
+			return made;
+		} finally {
+			Reads.end(outer, leftOver = followed && !done);
+			self.isRunning = false;
+		}
+	}
+}

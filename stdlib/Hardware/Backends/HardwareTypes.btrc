@@ -112,10 +112,3 @@ public class UnsupportedUsbProvider implements IUsbProvider {
 		throw HardwareUnsupportedError(self.reason);
 	}
 }
-
-/// Copies `count` bytes of `source` from `offset` on, so that a transport can reuse its own buffer.
-MemoryRange<u8> copyBytes(MemoryRange<u8> source, i64 offset, i64 count) {
-	MemoryRange<u8> copy = MemoryRange.allocate<u8>(count);
-	copy.copyRange(0, source, offset, count);
-	return copy;
-}

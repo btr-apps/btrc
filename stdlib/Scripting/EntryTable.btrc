@@ -2,9 +2,13 @@
 
 const i64 ENTRY_TABLE_FIRST_ROOM = 64;
 
-/// Says that an array of the engine has moved to other memory, so whoever has its address has to read it again.
-class MovedFlag {
-	bool isSet = false;
+/// What has changed in the tables of an engine.
+class TableChanges {
+	/// Whether an array has moved to other memory, so that whoever has its address has to read it again.
+	bool haveMoved = false;
+
+	/// How many entries were made since the last collection.
+	i64 newEntries = 0;
 }
 
 /// A copy of `range` with room for `room` values.
@@ -21,8 +25,11 @@ class EntryTable<T : plain> {
 	/// How many memory items each entry counts.
 	MemoryRange<i32> items = MemoryRange.allocate<i32>(ENTRY_TABLE_FIRST_ROOM);
 
-	/// How many handles of the host each entry has.
-	MemoryRange<i32> handles = MemoryRange.allocate<i32>(ENTRY_TABLE_FIRST_ROOM);
+	/// How many memory items of each entry don't count, because the host made it.
+	MemoryRange<i32> uncounted = MemoryRange.allocate<i32>(ENTRY_TABLE_FIRST_ROOM);
+
+	/// How many references of the host each entry has.
+	MemoryRange<i32> references = MemoryRange.allocate<i32>(ENTRY_TABLE_FIRST_ROOM);
 
 	/// The generation of each place, which changes when its entry is freed.
 	private MemoryRange<i32> generations = MemoryRange.allocate<i32>(ENTRY_TABLE_FIRST_ROOM);
@@ -30,7 +37,7 @@ class EntryTable<T : plain> {
 	/// The number of the last collection that found each entry in use. Less than 0 for a free place: -2 less the next one.
 	private MemoryRange<i32> marks = MemoryRange.allocate<i32>(ENTRY_TABLE_FIRST_ROOM);
 	private i64 nextFree = -1;
-	private MovedFlag moved;
+	private TableChanges changes;
 
 	/// Places from here on were never used.
 	i64 end = 0;
@@ -38,8 +45,8 @@ class EntryTable<T : plain> {
 	/// How many entries there are.
 	i64 used = 0;
 
-	EntryTable(MovedFlag moved) {
-		self.moved = moved;
+	EntryTable(TableChanges changes) {
+		self.changes = changes;
 	}
 
 	/// The place of a new entry, whose value the caller sets. The collection `collection` counts as having found it.
@@ -56,6 +63,7 @@ class EntryTable<T : plain> {
 		}
 		self.marks[place] = collection;
 		self.used += 1;
+		self.changes.newEntries += 1;
 		return place;
 	}
 
@@ -64,12 +72,19 @@ class EntryTable<T : plain> {
 		if (room > I32_MAX) {
 			throw OutOfMemory(room);
 		}
-		self.entries = largerRange<T>(self.entries, room);
-		self.items = largerRange<i32>(self.items, room);
-		self.handles = largerRange<i32>(self.handles, room);
-		self.generations = largerRange<i32>(self.generations, room);
-		self.marks = largerRange<i32>(self.marks, room);
-		self.moved.isSet = true;
+		MemoryRange<T> entries = largerRange<T>(self.entries, room);
+		MemoryRange<i32> items = largerRange<i32>(self.items, room);
+		MemoryRange<i32> uncounted = largerRange<i32>(self.uncounted, room);
+		MemoryRange<i32> references = largerRange<i32>(self.references, room);
+		MemoryRange<i32> generations = largerRange<i32>(self.generations, room);
+		MemoryRange<i32> marks = largerRange<i32>(self.marks, room);
+		self.entries = entries;
+		self.items = items;
+		self.uncounted = uncounted;
+		self.references = references;
+		self.generations = generations;
+		self.marks = marks;
+		self.changes.haveMoved = true;
 	}
 
 	/// Frees the entry at `place`.
@@ -77,7 +92,8 @@ class EntryTable<T : plain> {
 		self.marks[place] = i32(-2 - self.nextFree);
 		self.generations[place] = (self.generations[place] + 1) & I32_MAX;
 		self.items[place] = 0;
-		self.handles[place] = 0;
+		self.uncounted[place] = 0;
+		self.references[place] = 0;
 		self.nextFree = place;
 		self.used -= 1;
 	}
@@ -98,6 +114,11 @@ class EntryTable<T : plain> {
 		}
 		self.marks[place] = collection;
 		return true;
+	}
+
+	/// Whether there is an entry at `place` that `collection` found.
+	bool isFound(i64 place, i32 collection) {
+		return self.marks[place] == collection;
 	}
 
 	/// Whether there is an entry at `place` that `collection` didn't find.

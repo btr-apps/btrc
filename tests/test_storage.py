@@ -330,7 +330,7 @@ class Containers(Case):
                 ("Pools.RingWindow", "ME.peers.push(OTHER);", "Node? taken = self.peers.newest(); self.peers.clear();"),
                 ("Collections.Deque", "ME.peers.pushBack(OTHER);", "Node? taken = self.peers.popFront();"),
                 ("Collections.HandleTable", "ME.peers.insert(OTHER);",
-                 "Node? taken = self.peers.remove(HandleTable.makeHandle<Node>(u32(1), 0));")):
+                 "Node? taken = self.peers.remove(self.peers.handleAt(0));")):
             name = container.partition(".")[2]
             both = (put + " " + put.replace("ME", "two").replace("OTHER", "one")).replace("ME", "one").replace("OTHER", "two")
             with self.subTest(name):
