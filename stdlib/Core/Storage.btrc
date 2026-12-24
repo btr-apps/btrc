@@ -5,13 +5,12 @@ import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.Memory;
 
-/// Package-private pin contract allowing `MemoryRange<U>` views to keep underlying `Storage<T>` alive.
+/// What a `MemoryRange` keeps alive. Its functions aren't `@send`, because who has a range can write to its memory: so a
+/// range that another thread has is like an object of a class with a method that isn't `@send`.
 interface IStoragePin {
-	@realtime @send void pin();
-	@realtime @send void unpin();
-	@realtime @send void fence();
-	@realtime @send u64 backingStartAddress();
-	@realtime @send i64 backingByteCapacity();
+	@realtime void fence();
+	@realtime u64 backingStartAddress();
+	@realtime i64 backingByteCapacity();
 }
 
 /// `capacity` slots, of which the first `count` hold values. The slots are in the same block of memory as the object, so
@@ -92,11 +91,11 @@ class Storage<T> implements IStoragePin {
 	/// Whether this is the constant object that all storage with no room shares. It can't be pinned.
 	@inline @realtime bool isShared { get => @addressInt(self.start) == 0; }
 
-	@realtime @send public void pin() {
+	@realtime @send void pin() {
 		self.addPins(1);
 	}
 
-	@realtime @send public void unpin() {
+	@realtime @send void unpin() {
 		self.addPins(-1);
 	}
 

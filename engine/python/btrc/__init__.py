@@ -10,6 +10,8 @@ irreducible feature. The compiler's phases read those files and know no language
     loader.py          a language's files to its tables, and refuses what schema.btrd doesn't declare
     lexer.py           source text to tokens, with the symbols that the patterns use
     parser.py          tokens to a syntax tree, by a grammar built from the patterns
+    type_names.py      the name of a type as text, from the tree of what a program writes
+    type_text.py       that text: the lengths in it, and how a message writes it
     symbol_table.py    what each name refers to: scopes, and keeping the names in a reducible's
                        body apart from the program's
     interface.py       parse-time passes: independent members, declaration interfaces and mentions
@@ -18,6 +20,8 @@ irreducible feature. The compiler's phases read those files and know no language
     members.py         resolves member accesses, operators and assignment targets
     flow_analysis.py   what a test tells about a variable in the code that runs after it
     lowering.py        replaces each reducible use with its body, until only irreducible features remain
+    lengths.py         how many items a program wrote, and the check of an array's index
+    elements.py        changes a part of an element where it is stored
     rules.py           the checks that need a whole function, such as: every path returns a value
     templates.py       a target's file, read once: its operators, its reserved names and its templates
     code_generator.py  a checked declaration to the target's code, by filling the target's templates
@@ -25,6 +29,7 @@ irreducible feature. The compiler's phases read those files and know no language
     jobs.py            the two jobs that run those phases: parse one file, check one declaration
     meta.py            what spec/schema.btrd declares, which every annotation is checked against
     stages.py          the build's queries for those jobs
+    constant_rules.py  and those for constants: which are numbers, and which are stored as data
     program.py         the build's queries for the program: the instances of generic functions it uses,
                        its files in the target, its objects and its executable
 

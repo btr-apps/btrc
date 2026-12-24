@@ -15,7 +15,7 @@ from test_testing_tools import UI, WINDOW, Programs, build
 
 class Scrolling(Programs):
     def test_a_scroll_goes_on_to_the_nearest_container_that_can_move(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
+        self.assertEqual(self.lines(WINDOW + """import Library.UI.Virtual.ViewportMode;
 import Library.UI.Inspection;
 
 u64 inside(UiSession session, u64 parent, ControlKind kind, string tag, f64 width, f64 height) {
@@ -75,7 +75,7 @@ void main() {
            "plot 1 2", "on a canvas that takes it: true"])
 
     def test_a_log_follows_its_end_only_while_the_reader_is_there(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
+        self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
 import Library.UI.Inspection;
 import Library.UI.Widgets.LogView;
 
@@ -155,8 +155,7 @@ void main() {
            "not to follow: line 108 to line 112", "to follow: line 109 to line 113"])
 
     def test_a_node_has_no_rect_before_it_is_laid_out(self):
-        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
-
+        self.assertEqual(self.lines(WINDOW + """
 void main() {
 	UiSession session = UiSession.headless(320, 200, 120.0);
 	try {

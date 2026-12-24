@@ -171,7 +171,7 @@ class JSONCursor {
 }
 
 /// The items of a JSON array.
-public class JSONItems implements IIterable<JSONNode> {
+public struct JSONItems implements IIterable<JSONNode> {
 	JSONCursor cursor;
 
 	JSONItems(JSONTape tape, i64 array) {
@@ -201,7 +201,7 @@ public struct JSONField {
 }
 
 /// The fields of a JSON object.
-public class JSONFields implements IIterable<JSONField> {
+public struct JSONFields implements IIterable<JSONField> {
 	JSONCursor cursor;
 
 	JSONFields(JSONTape tape, i64 object) {

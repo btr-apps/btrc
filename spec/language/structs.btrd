@@ -1,5 +1,5 @@
-//! Value types (`struct`), `@mut` mutating methods, `@align(N)` alignment, static constants and
-//! static fields, interface boxing coercions, and `@alignOf<T>()`.
+//! Value types (`struct` and fixed arrays), `@mut` mutating methods, `@align(N)` alignment, static
+//! constants and static fields, interface boxing coercions, `@alignOf<T>()` and `@offsetOf<T>(field)`.
 
 /// A value struct: stored inline by value with deterministic field order, zero heap allocation for
 /// plain structs, and automatic per-field reference counting when any field is reference counted.
@@ -66,3 +66,125 @@ bool structEqual<T : plainStruct>(T a, T b);
 /// Byte alignment requirement of type `T` on the active target.
 @irreducible("@alignOf<type>()")
 i64 alignOf<T>(Type<T> type);
+
+/// How many bytes a field of a struct is from its start on the active target: `@offsetOf<Cell>(tag)`.
+@irreducible("@offsetOf<type>(field)")
+i64 offsetOf<S : struct, T>(Type<S> type, @memberOf(type) Field<T> field);
+
+// Fixed arrays.
+
+/// Values of type T, one after the other, N of them. An `i32[64]` is a value like an `i32`: assigning
+/// it copies its elements, it is stored inside the struct or the array that has it, and it allocates
+/// nothing. `N` is a type parameter that stands for a whole number, so a `u8[16]` isn't a `u8[32]`.
+/// A thread's stack can be as small as 64 KB, so 16 KB is the most that a local variable can take.
+@is(array, value) @referenceCounted(T) @layout(N, most = 2147483647, local = 16384)
+@derives(plain, bitwise, staticInit, gpuElement, gpuParam)
+@derives(structuralEq, grant = structuralEq)
+@derives(structuralEq, grant = IEquatable)
+type FixedArray<T, N : Number>;
+
+/// The type of a fixed array: `f32[8]`. In an array of arrays the first length is the first index, so
+/// `f32[2][3]` is two arrays of three. A length can be worked out from constants: `f32[TAPS / 2 + 1]`.
+@irreducible("element[length]", precedence = 1, right)
+Type<FixedArray<T, N>> arrayType<T, N : Number>(Type<T> element, @constant Number<N> length);
+
+/// A number as a type argument, for a type parameter that stands for a length: `Ring<i32, 64>`.
+@irreducible("length")
+Type<N> lengthArgument<N : Number>(Number<N> length);
+
+/// A fixed array written out: `i32[3] sizes = [1, 2, 3];`. The same brackets make a `Vector` wherever no
+/// fixed array is expected.
+@irreducible("[items, ...]") @retains
+FixedArray<T, N> arrayLiteral<T, N : Number>(@retains T items, @count(items) Number<N> length);
+
+/// A fixed array whose elements all have one value: `f32[8] taps = [0.0; 8];`. The value is evaluated once.
+@irreducible("[value; length]") @retains
+FixedArray<T, N> arrayFill<T, N : Number>(@retains T value, @constant Number<N> length);
+
+/// An element of a fixed array, to read or to assign to: `taps[3]`. An index that isn't proven to be in
+/// range is checked, and one that never is in range is an error.
+@irreducible("values[index]", precedence = 15) @lvalue @proven(index, otherwise = checkedIndex)
+T arrayElement<T, N : Number>(FixedArray<T, N> values, i32 index, @count(values) Number<N> length);
+
+/// The same with an index of any other type of whole number.
+@irreducible("values[index]", precedence = 15) @lvalue @proven(index, otherwise = checkedIndex)
+T arrayElementI<T, N : Number, I : integer>(FixedArray<T, N> values, I index, @count(values) Number<N> length);
+
+/// The index of an element, or an IndexError where an array of this length has no such element.
+@reducible("@checkedIndex(index, length)")
+I checkedIndex<I : integer>(I index, Number length) {
+	i64(index) >= 0 && i64(index) < length ? index : @raised(IndexError(i64(index), length), Error.report)
+}
+
+/// Raises an error where a value is expected.
+@irreducible("@raised(value, reporter.fn)") @terminates @effect(throws)
+T raised<T, E : object, H : object>(@retains E value, TypeName<H> reporter, @memberOf(reporter) Function<void> fn);
+
+/// An index that is out of range, supplied by the prelude.
+@prelude(Library.Core.Error.IndexError)
+type IndexError;
+
+/// How many elements a fixed array has, which is a constant: `taps.length`.
+@reducible("values.name", precedence = 15)
+i64 arrayLength<T, N : Number>(FixedArray<T, N> values, @memberOf(values, length) Field<i64> name,
+	@count(values) Number<N> length) {
+	values;
+	return length;
+}
+
+/// The elements of a fixed array as a `MemoryRange`, without a copy: what is written to one is read from
+/// the other. The range keeps the variable that has the array, so it is good for as long as anyone has it:
+///
+///     file.write(@memoryRange(header));
+///
+/// A constant has no range, because a range can be written to: copy it to a variable first.
+@reducible("@memoryRange(name)")
+MemoryRange<T> memoryRange<T, N : Number>(Variable<FixedArray<T, N>> name) {
+	ArrayPin<T>(() => @arrayStart(name), name.length).range()
+}
+
+/// The same for an array in a variable's struct.
+@reducible("@memoryRange(name.field)")
+MemoryRange<T> memoryRangeInStruct<S : struct, T, N : Number>(Variable<S> name,
+	@memberOf(name) Field<FixedArray<T, N>> field) {
+	ArrayPin<T>(() => @arrayStart(name.field), name.field.length).range()
+}
+
+/// The same for an array in an object: the range keeps the object.
+@reducible("@memoryRange(name.field)")
+MemoryRange<T> memoryRangeInObject<O : object, T, N : Number>(Variable<O> name,
+	@memberOf(name) Field<FixedArray<T, N>> field) {
+	((O owner) => ArrayPin<T>(() => @arrayStart(owner.field), owner.field.length).range())(name)
+}
+
+/// Any other array is a copy, or is where the range couldn't keep it.
+@reducible("@memoryRange(array)")
+@compileError("a range is over an array in a variable, or in a field of one: put this in a variable first")
+MemoryRange<T> memoryRangeOfValue<T, N : Number>(FixedArray<T, N> array);
+
+/// The address of a fixed array's first element.
+@native @irreducible("@arrayStart(array)")
+Address<T> arrayStart<T, N : Number>(@lvalue FixedArray<T, N> array);
+
+/// What keeps an array for its ranges, supplied by the prelude.
+@prelude(Library.Core.MemoryRange.ArrayPin)
+type ArrayPin<T>;
+
+/// Whether two fixed arrays have equal elements.
+@irreducible("a == b", precedence = 6)
+bool arrayEqual<T : structuralEq, N : Number>(FixedArray<T, N> a, FixedArray<T, N> b);
+
+/// Runs the body once for each element of a fixed array, in order. The elements are those that the array had
+/// when the loop began. An array in a variable, a constant or a field is only copied for that if the body can
+/// change it, and an array that is too large for the stack can't be.
+@reducible("for item in items body")
+Statement forInArray<T, N : Number>(@declares Variable<T> item, FixedArray<T, N> items, Block body,
+	@count(items) Number<N> length) {
+	{
+		const T[N] source = items;
+		for (i32 index = 0; index < length; index += 1) {
+			T item = source[index];
+			body
+		}
+	}
+}

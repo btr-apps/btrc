@@ -110,7 +110,7 @@ irreducible staticConstant;
 @emit("", staticDecls = "#define {enclosing}__{name} (({type}){value})")
 irreducible staticConstant;
 
-@when(T, struct, vector, matrix)
+@when(T, struct, vector, matrix, array)
 @emit("", statics = "{type} {enclosing}__{name} = {value.init};",
 	staticDecls = "extern {type} {enclosing}__{name};")
 irreducible staticField;
@@ -118,14 +118,14 @@ irreducible staticField;
 	staticDecls = "extern {type} {enclosing}__{name};")
 irreducible staticField;
 
-@when(T, struct, vector, matrix) @emit("{name}", init = "{name}__init")
+@when(T, struct, vector, matrix, array) @emit("{name}", init = "{name}__init")
 irreducible read;
 
-@when(O, class) @when(T, struct, vector, matrix) @emit("{type.symbol}__{field}", init = "{type.symbol}__{field}__init")
+@when(O, class) @when(T, struct, vector, matrix, array) @emit("{type.symbol}__{field}", init = "{type.symbol}__{field}__init")
 irreducible readStatic;
 @when(O, class) @emit("{type.symbol}__{field}")
 irreducible readStatic;
-@when(O, struct) @when(T, struct, vector, matrix) @emit("{type}__{field}", init = "{type}__{field}__init")
+@when(O, struct) @when(T, struct, vector, matrix, array) @emit("{type}__{field}", init = "{type}__{field}__init")
 irreducible readStatic;
 @when(O, struct) @emit("{type}__{field}")
 irreducible readStatic;
@@ -290,3 +290,22 @@ irreducible structEqual;
 @emit("((int64_t)_Alignof({T}))")
 @include("stdint.h")
 irreducible alignOf;
+
+@emit("((int64_t)offsetof({S}, {field}))")
+@include("stddef.h", "stdint.h")
+irreducible offsetOf;
+
+// A change to a part of an element, where the element is stored.
+@emit("(*{address})")
+irreducible valueAt;
+@emit("", after = "{running} -= 1;",
+	hoisted = "{ret} call__{n};\n{running} += 1;\n{{\n\t{call.before:\n}\n\tcall__{n} = {call};\n\t{call.after:\n}\n}}",
+	hoistedVoid = "{running} += 1;\n{{\n\t{call.before:\n}\n\t{call};\n\t{call.after:\n}\n}}",
+	hoistRef = "call__{n}", hoistEmpty = "(void)0")
+irreducible callCounted;
+
+// An array with objects isn't made in its place, where the ones that it replaces still are.
+@when(T, referenceCounted) @emit("{T.store}(&{left}, {value})", place = "")
+irreducible assign;
+@emit("{left} = {value}", place = "{left}")
+irreducible assign;
