@@ -411,8 +411,6 @@ def mentions(language: Language, node: list, found: dict[str, set], modules: lis
     if node[1] in language.pattern_named:
         found.setdefault("Arguments", set()).add("1")
     first = language.grammar.patterns[node[1]][0]
-    if first.scrutinee is not None:
-        found.setdefault("Exhaustive", set()).add("1")
     if first.forbids or any(p.has("forbids") for p in first.parameters):
         found.setdefault("Forbids", set()).add("1")
     skip_read = (first is language.reads and len(node[4]) == 1 and node[4][0][0] == LEAF

@@ -21,16 +21,12 @@ def const_int(checker, core: Core) -> int | None:
     """Compile-time integer value of a constant (literal, character, lossless widening,
     same-type coercion, or literal module constant), or None if not statically foldable."""
     core = unwrap_expr(core)
-    if len(core.feature.parameters) == 1:
-        p, v = core.feature.parameters[0], core.values[0]
-        if p.takes == "Number" and core.type and checker.types[core.type].mantissa is None:
-            val = int(v.text)
-            return -val if p.has("negative") else val
-        if p.takes == "Character":
-            return int(v.text)
-    if len(core.values) == 1 and isinstance(core.values[0], Local) and core.values[0].module is not None:
-        return core.values[0].const_value
-    return None
+    if len(core.values) != 1 or not core.type or checker.types[core.type].mantissa is not None:
+        return None
+    p, v = core.feature.parameters[0], core.values[0]
+    if p.takes in ("Number", "Character"):
+        return -int(v.text) if p.has("negative") else int(v.text)
+    return v.const_value if isinstance(v, Local) else None
 
 
 def check_range_override(word: Word, own: dict, base: dict, base_word: str) -> None:
@@ -263,7 +259,8 @@ def form(node: Core, env: Env, checker) -> Sum | None:
         elif role == "times":
             made = times(a, b) if a[1] == a[2] and b[1] == b[2] else number(min(prods), max(prods))
         else:
-            made = number(0, min(high for low, high in (la, lb) if low >= 0)) if max(la[0], lb[0]) >= 0 else number(*t_iv)
+            made = (number(0, min(high for low, high in (la, lb) if low >= 0)) if la[0] >= 0 or lb[0] >= 0
+                    else number(*t_iv))
     low, high = env.ends(made)
     return made if t_iv[0] <= low and high <= t_iv[1] else number(*t_iv)
 

@@ -57,7 +57,7 @@ MemoryRange<i32> range(i64 length) {
 def functions(code: str) -> dict[str, str]:
     """The functions of a piece of btrc by name. Each starts at the start of a line."""
     parts = re.split(r"(?m)^(?=[a-z]\w* \w+\()", code.strip())
-    return {part[:part.index("(")].split()[1]: part for part in parts if part}
+    return {part[:part.index("(")].split()[1]: part for part in parts if "(" in part}
 
 
 class Bounds(Case):
@@ -288,8 +288,76 @@ i64 moved(i64 a, i64 b) {
 }
 """)
 
+    def test_a_named_constant(self):
+        self.proves(["2016", "2016", "1953"], ["named(range(64))", "renamed(range(64))", "fromConstant(range(64))"], """
+const i64 SIZE = 64;
+const i64 SAME = SIZE;
+const i32 FIRST = 11;
+i32 named(MemoryRange<i32> r) {
+    if (r.length < SIZE) { return -1; }
+    i32 sum = 0;
+    for (i64 i = 0; i < SIZE; i += 1) { sum += r[i]; }
+    return sum;
+}
+i32 renamed(MemoryRange<i32> r) {
+    if (r.length < SAME) { return -1; }
+    i32 sum = 0;
+    for (i64 i = 0; i < SIZE; i += 1) { sum += r[i]; }
+    return sum;
+}
+i32 fromConstant(MemoryRange<i32> r) {
+    if (r.length < SIZE) { return -1; }
+    i32 sum = -8;
+    for (i32 i = FIRST; i < SIZE; i += 1) { sum += r[i]; }
+    return sum;
+}
+""")
+
 
 class Checked(Bounds):
+    def test_a_named_constant(self):
+        self.keeps(["oneMore(range(63))", "last(range(64))", "whole(range(64))", "rounded(range(8), 16777217)"], """
+const i64 SIZE = 64;
+const i64 LESS = 63;
+const f32 LARGE = 16777216;
+i32 oneMore(MemoryRange<i32> r) {
+    if (r.length < LESS) { return -1; }
+    i32 sum = 0;
+    for (i64 i = 0; i < SIZE; i += 1) { sum += r[i]; }
+    return sum;
+}
+i32 last(MemoryRange<i32> r) {
+    if (r.length < SIZE) { return -1; }
+    i32 sum = 0;
+    for (i64 i = 0; i <= SIZE; i += 1) { sum += r[i]; }
+    return sum;
+}
+i32 whole(MemoryRange<i32> r) {
+    if (r.length < SIZE) { return -1; }
+    return r[SIZE];
+}
+i32 rounded(MemoryRange<i32> r, i32 at) {
+    if (f32(at) > LARGE) { return -1; }
+    return r[at];
+}
+""")
+
+    def test_a_constant_that_gets_another_value(self):
+        lines = ('try { Console.print(sum(range(64))); } catch (IError e) { Console.print("caught"); }',)
+        workspace = self.program(lines, "import Gallery.Size;\n" + CLASSES + """
+i32 sum(MemoryRange<i32> r) {
+    if (r.length < 64) { return -1; }
+    i32 sum = 0;
+    for (i64 i = 0; i < SIZE; i += 1) { sum += r[i]; }
+    return sum;
+}
+""", "Gallery", {"Size": ""})
+        for size, expected in ((64, "2016"), (65, "caught"), (64, "2016")):
+            workspace.write("Size.btrc", f"public const i64 SIZE = {size};\n")
+            result = workspace.build()
+            self.assertEqual(result.diagnostics, [])
+            self.assertEqual(workspace.output(result), [expected])
+
     def test_a_check_that_is_not_enough(self):
         self.keeps(["constant(range(63))", "more(range(9), 10)", "negative(range(100), -1)", "late(range(73), 10)",
                     "beyond(range(9))", "before(range(9))", "last(range(9))", "either(range(9), 9)", "after(range(9))",

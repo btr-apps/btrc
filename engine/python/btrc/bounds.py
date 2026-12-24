@@ -338,7 +338,8 @@ def check(checker, declaration: Core) -> None:
             body_env = refine(loop_env, cond, True, checker) if cond is not None else loop_env.copy()
             for loc, (way, _, first, step) in found.items():
                 low, high = body_env.range((loc,))
-                body_env.iv[loc] = (low, high - (high - first) % step) if way > 0 else (low + (first - low) % step, high)
+                body_env.iv[loc] = ((low, high - (high - first) % step) if way > 0
+                                    else (low + (first - low) % step, high))
             break_envs.append(None)
             try:
                 for p, v in zip(feat.parameters, code.values):
