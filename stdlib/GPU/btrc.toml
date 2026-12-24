@@ -78,6 +78,7 @@ sdk-header = [
 	"objc/runtime.h", "CoreFoundation/CFString.h", "CoreGraphics/CGColorSpace.h", "Foundation/NSString.h", "Foundation/NSArray.h", "Foundation/NSURL.h", "Foundation/NSError.h", "Foundation/NSKeyValueCoding.h", "Foundation/NSMethodSignature.h", "Foundation/NSInvocation.h",
 	"Metal/MTLArgument.h", "Metal/MTLDevice.h", "Metal/MTLBuffer.h", "Metal/MTLCommandQueue.h", "Metal/MTLCommandBuffer.h", "Metal/MTLCommandEncoder.h", "Metal/MTLComputeCommandEncoder.h", "Metal/MTLComputePipeline.h", "Metal/MTLBlitCommandEncoder.h",
 	"Metal/MTLFunctionConstantValues.h", "Metal/MTLLibrary.h", "Metal/MTLTexture.h", "Metal/MTLResource.h", "Metal/MTLVertexDescriptor.h", "Metal/MTLDepthStencil.h", "Metal/MTLSampler.h", "Metal/MTLRenderPipeline.h", "Metal/MTLRenderPass.h", "Metal/MTLRenderCommandEncoder.h", "Metal/MTLDrawable.h",
+	"QuartzCore/CALayer.h", "QuartzCore/CAMetalLayer.h",
 ]
 symbols = [
 	"sel_registerName", "objc_lookUpClass", "class_respondsToSelector", "CFStringCreateWithCString", "CGColorSpaceCreateWithName", "NSObject.valueForKey:", "NSString.stringWithCharacters:length:", "NSString.UTF8String", "NSURL.fileURLWithPath:", "NSError.localizedDescription",
@@ -114,6 +115,8 @@ symbols = [
 	"MTLRenderCommandEncoder.setViewport:", "MTLRenderCommandEncoder.setScissorRect:", "MTLRenderCommandEncoder.setVertexBufferOffset:atIndex:", "MTLRenderCommandEncoder.setFragmentBufferOffset:atIndex:",
 	"MTLRenderCommandEncoder.setDepthBias:slopeScale:clamp:", "MTLRenderCommandEncoder.setVertexBuffer:offset:atIndex:", "MTLRenderCommandEncoder.setFragmentBuffer:offset:atIndex:", "MTLRenderCommandEncoder.setVertexBytes:length:atIndex:",
 	"MTLRenderCommandEncoder.setFragmentBytes:length:atIndex:", "MTLRenderCommandEncoder.setVertexTexture:atIndex:", "MTLRenderCommandEncoder.setFragmentTexture:atIndex:", "MTLRenderCommandEncoder.setVertexSamplerState:atIndex:", "MTLRenderCommandEncoder.setFragmentSamplerState:atIndex:",
+	"CALayer.setOpaque:", "CAMetalLayer.setDevice:", "CAMetalLayer.setPixelFormat:", "CAMetalLayer.setFramebufferOnly:", "CAMetalLayer.setDrawableSize:", "CAMetalLayer.setMaximumDrawableCount:", "CAMetalLayer.setAllowsNextDrawableTimeout:",
+	"CAMetalLayer.setDisplaySyncEnabled:", "CAMetalLayer.setColorspace:", "CAMetalLayer.setWantsExtendedDynamicRangeContent:", "CAMetalLayer.nextDrawable", "CAMetalDrawable.texture", "CAMetalLayer.preferredDevice",
 	"MTLRenderCommandEncoder.drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:", "MTLRenderCommandEncoder.drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:",
 ]
 [native.bindings.overrides]
@@ -144,6 +147,11 @@ name = "MtlScissorRect"
 c-type = "MTLScissorRect"
 by-value = true
 fields = [{ name = "x", type = "u64" }, { name = "y", type = "u64" }, { name = "width", type = "u64" }, { name = "height", type = "u64" }]
+[[native.bindings.records]]
+name = "CgSize"
+c-type = "CGSize"
+by-value = true
+fields = [{ name = "width", type = "f64" }, { name = "height", type = "f64" }]
 [[native.bindings.records]]
 name = "MtlClearColor"
 c-type = "MTLClearColor"

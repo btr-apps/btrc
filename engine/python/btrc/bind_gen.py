@@ -305,7 +305,7 @@ def read_unit(job: dict, loaded, surf: conventions.Surface, seen: tuple[dict, di
 def run_bind_job(job: dict) -> bytes:
     """Cached `"bind"` job: reads foreign declarations, classifies, checks lock, emits safe `.btrc`. It also names
     the headers that it read, each with its digest, and the places where it looked for one."""
-    loaded, read, absent = jobs.language(job), {}, {}
+    loaded, read, absent, conv = jobs.language(job), {}, {}, None
     surf = conventions.load_surface(loaded)
     try:
         conv, unit = read_unit(job, loaded, surf, (read, absent))

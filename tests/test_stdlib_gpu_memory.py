@@ -500,7 +500,7 @@ void cacheCases(JobGroup jobs) {
 			started.push(what);
 			if (what == 1) { gate.pop(); }
 		});
-		other.add(1, 0, 3, jobs.generation(3));
+		other.add(1, JobPriority.Critical, 0, 3);
 		started.pop();
 		@send Function<MemoryRange<u8>(TileKey, TileLodState)> make = (TileKey key, TileLodState stage) => { return filled(4, u8(key.x)); };
 		i64 taken = 0;
@@ -578,14 +578,14 @@ void order(JobGroup jobs) {
 			started.push(what);
 			if (what == 1) { gate.pop(); }
 		});
-		other.add(1, 0, 3, jobs.generation(3));
+		other.add(1, JobPriority.Critical, 0, 3);
 		started.pop();
 		GpuCommandEncoder enc = dev.createCommandEncoder();
 		for (i64 f = 0; f < 20; f += 1) {
 			pic.show(enc, 5000.0 + 6.0 * f64(f), 7000.0, 96.0, 64.0, 1.0);
 		}
 		// This runs after all the others.
-		other.add(2, I64_MAX - 1, 3, jobs.generation(3));
+		other.add(2, JobPriority.Background, 0, 3);
 		gate.push(1);
 		started.pop();
 		i64 before = 0;
