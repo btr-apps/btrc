@@ -418,6 +418,31 @@ class Threads(Programs):
                     else:
                         self.assertIn("E0136", " ".join(result.diagnostics))
 
+    def test_a_send_method_can_change_what_it_makes(self):
+        maker = """
+        class Item { public i64 n = 0; public void bump() { self.n += 1; } }
+        class Maker {
+            public Vector<i64> all = [];
+            public Vector<Item> items = [];
+            @send public i64 count(i64 n) {
+                Vector<i64> own = Vector<i64>();
+                for (i64 i = 0; i < n; i += 1) { own.push(i); }
+                Item item = Item();
+                item.bump();
+                Vector<Item> mine = [item];
+                mine[0].bump();
+                KEEP
+                return own.length * 10 + mine[0].n;
+            }
+        }
+        """
+        run = "Maker maker = Maker();", "Console.print(spawn(() => maker.count(3)).join());"
+        self.prints(["32"], *run, before=maker.replace("KEEP", ""))
+        for keep in ("self.all.push(1);", "self.items.push(item); item.bump();", "item.next(self.items[0]);", "own = self.all; own.push(1);"):
+            with self.subTest(keep):
+                before = maker.replace("KEEP", keep).replace("public void bump", "public void next(Item item) { }\n public void bump")
+                self.assertIn("sharedMut", self.reports_code("E0136", *run, before=before))
+
 
 if __name__ == "__main__":
     unittest.main()
