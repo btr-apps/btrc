@@ -5,7 +5,7 @@
 @partial
 @format(words)
 @separator("_q")
-@file("; {module}\n(cfg (word_header 16 1) (id_base 1) (collect_refs 1) (sec_const 7) (term 249 250 253 254 252 255) (call_op 57) (ext_lval 81) (conv_lval 400) (tpl fn_begin (ins 54 $ret $fn 0 $fnt)) (tpl fn_param (ins 55 $pt $pn)) (tpl fn_end (ins 56)) (tpl label (ins 248 $lbl)) (tpl var_loc (ins 59 $vt $vn 7)) (tpl br (ins 249 $dst)) (tpl cbr (ins 250 $cond $t $f)) (tpl sel_head (ins 247 $mrg 0) (ins 250 $cond $t $f)) (tpl loop_head (ins 246 $mrg $cnt 0) (ins 249 $chk)) (tpl loop_post (ins 246 $mrg $cnt 0) (ins 249 $bdy)) (tpl ret_void (ins 253)) (tpl ret_val (ins 254 $val)) (tpl unreach (ins 255)) (tpl ld (ins 61 $ty $out $ptr)) (tpl st (ins 62 $ptr $val)) (tpl st_conv (ins 400 $ty $cv $val) (ins 62 $ptr $cv)) (tpl ins_lane (ins 82 $vty $upd $val $cur *lanes)) (tpl ext (ins $op $ty $out $set $inst *args)))\n(raw 0x07230203 0x00010500 0 $bound 0)\n(once cap_shader 0 (ins 17 1))\n(once mem_model 2 (ins 14 0 1))\n(once t_void 6 (ins 19 %t_void))\n(once t_bool 6 (ins 20 %t_bool))\n(once t_i32 6 (ins 21 %t_i32 32 1))\n(once t_u32 6 (ins 21 %t_u32 32 0))\n(once t_f32 6 (ins 22 %t_f32 32))\n(once pfn_bool 6 (ins 32 %pfn_bool 7 %t_bool))\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{helpers:\n}\n{definitions:\n}\n",
+@file("; {module}\n(cfg (word_header 16 1) (id_base 1) (collect_refs 1) (sec_const 7) (term 249 250 253 254 252 255) (call_op 57) (ext_lval 81) (conv_lval 400) (tpl fn_begin (ins 54 $ret $fn 0 $fnt)) (tpl fn_param (ins 55 $pt $pn)) (tpl fn_end (ins 56)) (tpl label (ins 248 $lbl)) (tpl var_loc (ins 59 $vt $vn 7)) (tpl br (ins 249 $dst)) (tpl cbr (ins 250 $cond $t $f)) (tpl sel_head (ins 247 $mrg 0) (ins 250 $cond $t $f)) (tpl loop_head (ins 246 $mrg $cnt 0) (ins 249 $chk)) (tpl loop_post (ins 246 $mrg $cnt 0) (ins 249 $bdy)) (tpl ret_void (ins 253)) (tpl ret_val (ins 254 $val)) (tpl unreach (ins 255)) (tpl ld (ins 61 $ty $out $ptr)) (tpl st (ins 62 $ptr $val)) (tpl st_conv (ins 400 $ty $cv $val) (ins 62 $ptr $cv)) (tpl ins_lane (ins 82 $vty $upd $val $cur *lanes)) (tpl ext (ins $op $ty $out $set $inst *args)))\n(raw 0x07230203 0x00010500 0 $bound 0)\n(once cap_shader 0 (ins 17 1) (ins 17 4466))\n(once mem_model 2 (ins 14 0 1))\n(once t_void 6 (ins 19 %t_void))\n(once t_bool 6 (ins 20 %t_bool))\n(once t_i32 6 (ins 21 %t_i32 32 1))\n(once t_u32 6 (ins 21 %t_u32 32 0))\n(once t_f32 6 (ins 22 %t_f32 32))\n(once pfn_bool 6 (ins 32 %pfn_bool 7 %t_bool))\n{types:\n}\n{layouts:\n}\n{declarations:\n}\n{helpers:\n}\n{definitions:\n}\n",
 	extension = "spv")
 target spirv;
 
@@ -158,6 +158,7 @@ helper t_i64;
 @emit("") irreducible noThrowEffect;
 @emit("") irreducible realtimeEffect;
 @emit("") irreducible allocNoneEffect;
+@emit("") irreducible sendEffect;
 @emit("{declaration}") irreducible public;
 @emit("{declaration}") irreducible effectDeclaration;
 @emit("{member}") irreducible effectMember;
@@ -235,6 +236,7 @@ irreducible structDeclaration;
 	stride = "{stride}", align = "{align}", start = "%fn_{name}_qstart", eq = "%fn_{name}_qeq")
 irreducible structDeclaration;
 
+@when(T, gpuTexture) @emit("({T.ptrFn} %p_{name})", paramType = "{T.ptrFn}", paramInit = "(alias_sym %v_{name} %p_{name})") irreducible parameter;
 @when(T, readBuffer)
 @emit("({type} %p_{name})", paramType = "{type}", paramInit = "(alias_sym %v_{name} %p_{name})",
 	declarations = "(once cap_varptr 0 (ins 17 4441))")
@@ -310,27 +312,27 @@ irreducible function;
 @emit("(once ft_{result}{parameters.paramType+:_} 6 (ins 33 %ft_{result}{parameters.paramType+:_} {result} {parameters.paramType: }))\n(proc 9 {result} %fn_{name} %ft_{result}{parameters.paramType+:_} ({parameters: })\n\t{parameters.paramInit:\n}\n\t{body:\n}\n){parameters.defaults+:\n}")
 irreducible staticMethod;
 
-@emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(ent 3 15 5 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 17 64 1 1))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)")
+@emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(ent 3 15 5 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 17 64 1 1) (ins 16 %fn_{name} 4461 32))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)")
 irreducible gpuCompute;
 @emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_vpos_{name} 3)\n(once dec_vpos_{name} 5 (ins 71 %g_vpos_{name} 11 0))\n(once ft_{result} 6 (ins 33 %ft_{result} {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result} ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 0 %fn_{name} zstr:\"{name}\")\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t(st %g_vpos_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
 irreducible gpuVertex;
-@emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result} 6 (ins 33 %ft_{result} {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result} ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
+@emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result} 6 (ins 33 %ft_{result} {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result} ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7) (ins 16 %fn_{name} 4461 32))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
 irreducible gpuPixel;
-@emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result} 6 (ins 33 %ft_{result} {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result} ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
+@emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result} 6 (ins 33 %ft_{result} {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result} ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7) (ins 16 %fn_{name} 4461 32))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
 irreducible gpuPixel2;
-@emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result} 6 (ins 33 %ft_{result} {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result} ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
+@emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result} 6 (ins 33 %ft_{result} {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result} ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7) (ins 16 %fn_{name} 4461 32))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
 irreducible gpuPixel3;
-@emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result} 6 (ins 33 %ft_{result} {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result} ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
+@emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result} 6 (ins 33 %ft_{result} {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result} ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7) (ins 16 %fn_{name} 4461 32))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
 irreducible gpuPixel4;
 
 // Statements.
 
 @emit("{value}") irreducible expressionStatement;
-@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") irreducible declare;
+@when(T, gpuBuffer, gpuTexture) @emit("(alias_sym %v_{name} {value})") irreducible declare;
 @emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") irreducible declare;
-@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") irreducible declareInferred;
+@when(T, gpuBuffer, gpuTexture) @emit("(alias_sym %v_{name} {value})") irreducible declareInferred;
 @emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {T} %v_{name}) {value}))") irreducible declareInferred;
-@when(T, gpuBuffer) @emit("(alias_sym %v_{name} {value})") irreducible declareConstant;
+@when(T, gpuBuffer, gpuTexture) @emit("(alias_sym %v_{name} {value})") irreducible declareConstant;
 @emit("(seq (var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) {value}))") irreducible declareConstant;
 @emit("(seq {statements:\n})") irreducible block;
 @emit("{block}") irreducible nested;
@@ -398,12 +400,12 @@ irreducible forStep;
 @when(From, signed) @when(To, unsigned) @emit("(res 124 {To} (res 114 {To.signed} {value}))") irreducible narrow;
 @when(From, unsigned) @when(To, signed) @emit("(res 124 {To} (res 113 {To.unsigned} {value}))") irreducible narrow;
 
-@when(V, gpuBuffer) @emit("{result}", before = "(alias_sym %v_{name} {value})") irreducible temporaryValue;
+@when(V, gpuBuffer, gpuTexture) @emit("{result}", before = "(alias_sym %v_{name} {value})") irreducible temporaryValue;
 @emit("{result}", before = "(seq (var_loc {V.ptrFn} %v_{name}) (st (ld {V} %v_{name}) {value}))") irreducible temporaryValue;
 @emit("{result}", before = "{first}") irreducible sequenceValue;
 @emit("(kon 41 %t_bool)") irreducible true;
 @emit("(kon 42 %t_bool)") irreducible false;
-@when(T, gpuBuffer) @emit("%v_{name}") irreducible read;
+@when(T, gpuBuffer, gpuTexture) @emit("%v_{name}") irreducible read;
 @emit("(ld {T} %v_{name})") irreducible read;
 @emit("(res 57 {R} %fn_{function} {arguments: })") irreducible call;
 @emit("(res 57 {R} %fn_{function} {arguments: })") irreducible callStatic;
@@ -457,13 +459,13 @@ irreducible and;
 	hoisted = "(seq (var_loc %pfn_bool %v_cond_q{n}) (st (ld %t_bool %v_cond_q{n}) (kon 41 %t_bool)) (sel {a} () ({b.before:\n} (st (ld %t_bool %v_cond_q{n}) {b}))))",
 	hoistRef = "(ld %t_bool %v_cond_q{n})")
 irreducible or;
-@when(T, gpuBuffer) @partial irreducible conditional;
+@when(T, gpuBuffer, gpuTexture) @partial irreducible conditional;
 @emit("",
 	hoisted = "(seq (var_loc {T.ptrFn} %v_cond_q{n}) (sel {condition} ({then.before:\n} (st (ld {T} %v_cond_q{n}) {then})) ({otherwise.before:\n} (st (ld {T} %v_cond_q{n}) {otherwise}))))",
 	hoistedVoid = "(sel {condition} ({then.before:\n} {then}) ({otherwise.before:\n} {otherwise}))",
 	hoistRef = "(ld {T} %v_cond_q{n})", hoistEmpty = "")
 irreducible conditional;
-@when(T, gpuBuffer) @partial irreducible assign;
+@when(T, gpuBuffer, gpuTexture) @partial irreducible assign;
 @emit("(st {left} {value})") irreducible assign;
 
 // SPIR-V vectors, matrices, swizzles, buffers, and stage intrinsics.
@@ -521,6 +523,19 @@ irreducible conditional;
 @emit("(res 148 {T} {a} {b})") irreducible dot4;
 @emit("(ext 12 {helper.glsl450} 68 {Vec3<T>} {a} {b})") irreducible cross3;
 @emit("(ext 12 {helper.glsl450} 31 {T} {x})") irreducible sqrtScalar;
+@emit("(ext 12 {helper.glsl450} 50 {T} {a} {b} {c})") irreducible fusedMultiplyAdd;
+@emit("(kon 42 %t_bool)") irreducible regroupsSums;
+@emit("(res 124 %t_u32 {value})") irreducible float32Bits;
+@emit("(res 124 %t_f32 {bits})") irreducible fromFloat32Bits;
+@emit("(ext 12 {helper.glsl450} 4 %t_f32 {x})") irreducible absF32;
+@emit("(ext 12 {helper.glsl450} 8 %t_f32 {x})") irreducible floorF32;
+@emit("(ext 12 {helper.glsl450} 9 %t_f32 {x})") irreducible ceilF32;
+@emit("(ext 12 {helper.glsl450} 3 %t_f32 {x})") irreducible truncF32;
+@emit("(ext 12 {helper.glsl450} 2 %t_f32 {x})") irreducible roundF32;
+@emit("(res 205 %t_u32 {x})") irreducible countOnesU32;
+@emit("(res 130 %t_u32 (kon 43 %t_u32 31) (ext 12 {helper.glsl450} 75 %t_u32 {x}))") irreducible countLeadingU32;
+@emit("(ext 12 {helper.glsl450} 38 %t_u32 (ext 12 {helper.glsl450} 73 %t_u32 {x}) (kon 43 %t_u32 32))") irreducible countTrailingU32;
+@emit("(res 204 %t_u32 {x})") irreducible reverseU32;
 @emit("(let_tmp %_a {a} (res 145 {Vec3<T>} {Mat3<T>.toMat} {b}))") irreducible mat3MulVec;
 @emit("(let_tmp %_a {a} (res 145 {Vec4<T>} {Mat4<T>.toMat} {b}))") irreducible mat4MulVec;
 @emit("(let_tmp %_a {a} (let_tmp %_b {b} (let_tmp %_r (res 146 {Mat3<T>.uboTy} {Mat3<T>.toMat} {Mat3<T>.toMatB}) {Mat3<T>.fromMat})))") irreducible mat3MulMat;
@@ -580,3 +595,47 @@ irreducible gpuPixelPosition;
 @emit("(eff 252)") irreducible discardPixel;
 @when(T, value) @emit("(kon 43 {helper.t_i64} w64:{T.stride})") irreducible sizeOf;
 @when(T, value) @emit("(kon 43 {helper.t_i64} w64:{T.align})") irreducible alignOf;
+
+// Textures and samplers: a variable is a pointer to one, as `OpTypeImage` can't be in a local.
+@emit("%t_{name}", ptrFn = "%puc_{name}", sampled = "%tsi_{name}",
+	layouts = "(once t_{name} 6 (ins 25 %t_{name} {T} 1 0 0 0 1 0))\n(once puc_{name} 6 (ins 32 %puc_{name} 0 %t_{name}))\n(once tsi_{name} 6 (ins 27 %tsi_{name} %t_{name}))")
+type Texture2D;
+@emit("%t_{name}", ptrFn = "%puc_{name}", sampled = "%tsi_{name}",
+	layouts = "(once t_{name} 6 (ins 25 %t_{name} {T} 1 0 1 0 1 0))\n(once puc_{name} 6 (ins 32 %puc_{name} 0 %t_{name}))\n(once tsi_{name} 6 (ins 27 %tsi_{name} %t_{name}))")
+type Texture2DArray;
+@emit("%t_{name}", ptrFn = "%puc_{name}", sampled = "%tsi_{name}",
+	layouts = "(once t_{name} 6 (ins 25 %t_{name} {T} 2 0 0 0 1 0))\n(once puc_{name} 6 (ins 32 %puc_{name} 0 %t_{name}))\n(once tsi_{name} 6 (ins 27 %tsi_{name} %t_{name}))")
+type Texture3D;
+@emit("%t_sampler", ptrFn = "%puc_sampler") type Sampler;
+@emit("%puc_sampler", declarations = "(once t_sampler 6 (ins 26 %t_sampler))\n(once puc_sampler 6 (ins 32 %puc_sampler 0 %t_sampler))")
+helper samplerPointer;
+@emit("", declarations = "(once cap_imagequery 0 (ins 17 50))") helper imageQuery;
+@emit("",
+	gpuBind = "(var_glb 8 59 {Texture2D<E>.ptrFn} %g_{enclosing}_qb{n} 0)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
+	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
+irreducible gpuTexture2DParam;
+@emit("",
+	gpuBind = "(var_glb 8 59 {Texture2DArray<E>.ptrFn} %g_{enclosing}_qb{n} 0)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
+	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
+irreducible gpuTexture2DArrayParam;
+@emit("",
+	gpuBind = "(var_glb 8 59 {Texture3D<E>.ptrFn} %g_{enclosing}_qb{n} 0)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
+	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
+irreducible gpuTexture3DParam;
+@emit("",
+	gpuBind = "(var_glb 8 59 {helper.samplerPointer} %g_{enclosing}_qb{n} 0)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
+	gpuInit = "(alias_sym %v_{name} %g_{enclosing}_qb{n})")
+irreducible gpuSamplerParam;
+@emit("(res 95 {Vec4<T>} (ld {Texture2D<T>} {texture}) {at} 2 {level})") irreducible load2D;
+@emit("(res 95 {Vec4<T>} (ld {Texture2DArray<T>} {texture}) (res 80 {Vec3<u32>} {at} {layer}) 2 {level})") irreducible load2DArray;
+@emit("(res 95 {Vec4<T>} (ld {Texture3D<T>} {texture}) {at} 2 {level})") irreducible load3D;
+@emit("(res 87 {Vec4<f32>} (res 86 {Texture2D<f32>.sampled} (ld {Texture2D<f32>} {texture}) (ld %t_sampler {sampler})) {at})") irreducible sample2D;
+@emit("(res 88 {Vec4<f32>} (res 86 {Texture2D<f32>.sampled} (ld {Texture2D<f32>} {texture}) (ld %t_sampler {sampler})) {at} 2 {level})") irreducible sampleLevel2D;
+@emit("(res 87 {Vec4<f32>} (res 86 {Texture2DArray<f32>.sampled} (ld {Texture2DArray<f32>} {texture}) (ld %t_sampler {sampler})) (res 80 {Vec3<f32>} {at} (res 112 %t_f32 {layer})))") irreducible sample2DArray;
+@emit("(res 88 {Vec4<f32>} (res 86 {Texture2DArray<f32>.sampled} (ld {Texture2DArray<f32>} {texture}) (ld %t_sampler {sampler})) (res 80 {Vec3<f32>} {at} (res 112 %t_f32 {layer})) 2 {level})") irreducible sampleLevel2DArray;
+@emit("(res 87 {Vec4<f32>} (res 86 {Texture3D<f32>.sampled} (ld {Texture3D<f32>} {texture}) (ld %t_sampler {sampler})) {at})") irreducible sample3D;
+@emit("(res 88 {Vec4<f32>} (res 86 {Texture3D<f32>.sampled} (ld {Texture3D<f32>} {texture}) (ld %t_sampler {sampler})) {at} 2 {level})") irreducible sampleLevel3D;
+@emit("{helper.imageQuery}(res 103 {Vec2<u32>} (ld {Texture2D<T>} {texture}) {level})") irreducible size2D;
+@emit("{helper.imageQuery}(res 79 {Vec2<u32>} (res 103 {Vec3<u32>} (ld {Texture2DArray<T>} {texture}) {level}) $dup 0 1)") irreducible size2DArray;
+@emit("{helper.imageQuery}(res 103 {Vec3<u32>} (ld {Texture3D<T>} {texture}) {level})") irreducible size3D;
+@emit("{helper.imageQuery}(res 81 %t_u32 (res 103 {Vec3<u32>} (ld {Texture2DArray<T>} {texture}) (kon 43 %t_u32 0)) 2)") irreducible layers2DArray;

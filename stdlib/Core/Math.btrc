@@ -212,6 +212,16 @@ public class Math {
 		return ((@f64Bits(x) >> 52) & 0x7FF) != 0x7FF;
 	}
 
+	/// `a * b + c`, rounded once, where the operators round twice. It rounds once on the CPU, Metal and CUDA, and
+	/// on Vulkan as far as the driver keeps it. WebGPU and Direct3D 12 may round it twice, so there the error is
+	/// at most half a unit in the last place of `a * b` and half a unit of the result.
+	///
+	/// On a CPU it is for accuracy and not for speed: on x86-64 it is slower than a product and a sum, unless the
+	/// program is built for a processor that has the instruction.
+	@inline @realtime @send public static T fma<T : floating>(T a, T b, T c) {
+		return @fma(a, b, c);
+	}
+
 	/// Bitwise reinterpret of `f32` as IEEE-754 `u32`.
 	@inline @realtime public static u32 f32ToBits(f32 x) {
 		return @f32Bits(x);
