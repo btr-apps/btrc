@@ -19,6 +19,8 @@ PAIR = '{ name = "a", type = "i32", c-type = "int32_t" }, { name = "b", type = "
 
 THING = ('@extends(c) @reader(c)\nconvention thing;\n@map(pattern = "^thing_t\\\\s*\\\\*$", name = "Thing", '
          'ownership = "unique", release = "thing_free", closes = "true")\nhandle thing_handle;\n')
+BAD_THING = ('@extends(c) @reader(c)\nconvention thing;\n\n@map(pattern = "^thing_t\\\\s*\\\\*$", name = "Thing")\n'
+             'handle thing_handle;\n')
 
 
 def binding(module: str, symbols: list[str], conventions: str = "c", extra: str = "") -> str:
@@ -59,8 +61,9 @@ class Bindings(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="btrc-tags-") as td:
             tmp = Path(td)
             files = {"t.h": header, "btrc.toml": toml, "Main.btrc": f"import {name}.Raw;\n{main}"}
-            if "thing.btrd" in toml:
-                files["thing.btrd"] = THING
+            for file, text in (("thing.btrd", THING), ("bad.btrd", BAD_THING)):
+                if file in toml:
+                    files[file] = text
             pkg = _make_pkg(tmp, name, files)
             return _run_pkg(pkg, tmp / "store", check_only=check_only)
 

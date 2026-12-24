@@ -39,6 +39,33 @@ class KnownBugs(Case):
 
 
 class KnownReaderBugs(Bindings):
+    @unittest.expectedFailure  # "cannot classify parameter 'to'": a pattern can't name a union (glibc's connect)
+    def test_a_record_that_a_transparent_union_takes(self):
+        self.assert_prints("7", "UnionArg", (
+            "#include <stdint.h>\nstruct addr { int32_t port; };\nstruct addr6 { int32_t port; int32_t zone; };\n"
+            "typedef union { const struct addr *a; const struct addr6 *b; } ADDR_ARG\n"
+            "    __attribute__ ((__transparent_union__));\n"
+            "static inline int32_t port_of(ADDR_ARG to) { return to.a->port; }\n"), binding(
+            "UnionArg.Raw", ["port_of"], "posix", (
+                '[[native.bindings.records]]\nname = "Addr"\nc-type = "struct addr"\n'
+                'handle-pattern = "^ADDR_ARG$"\nhandle-c-type = "const struct addr *"\n'
+                'fields = [{ name = "port", type = "i32" }]\n')),
+            "void main() {\n\tAddr a = Addr();\n\ta.setPort(7);\n\tConsole.print(port_of(a));\n}\n")
+
+    @unittest.expectedFailure  # "cannot locate sdk-header 'stdio.h'", though the mistake is in the conventions
+    def test_a_mistake_in_the_conventions_is_the_error(self):
+        def errors(name: str, convention: str, extra: str = "") -> list[str]:
+            toml = binding(f"{name}.Raw", ["getchar"], convention, extra)
+            res, _ = self.bind(name, "", toml.replace('header = ["t.h"]', 'sdk-header = ["stdio.h"]'),
+                               "void main() {}\n")
+            return [d for d in res.diagnostics if "E0144" in d]
+
+        self.assertEqual(errors("BadFile", "thing", 'conventions-file = "bad.btrd"\n'), [
+            "btrc.toml: error E0144: BadFile.Raw: bad.btrd:4: handle 'thing_handle' requires `pattern` and valid "
+            "`ownership`"])
+        self.assertEqual(errors("NoName", "nothing"), [
+            "btrc.toml: error E0144: NoName.Raw: unknown convention 'nothing'"])
+
     @unittest.expectedFailure  # a constant built by function-like macros isn't read (winioctl.h, sys/ioctl.h)
     def test_constants_built_by_function_like_macros(self):
         unit = self.read("windows", (
