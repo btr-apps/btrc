@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 import unittest
 
-from test_interop_safety import Interop
+from test_interop_safety import BINDING, BOX_RULES, Interop
 
 HOST, OTHER = ("macos", "linux") if sys.platform == "darwin" else ("linux", "macos")
 
@@ -39,6 +39,109 @@ class OnSystems(Interop):
                 ("unknown binding field 'symbol'", f'symbols = []\n[native.bindings.on.{OTHER}]\nsymbol = []\n')):
             with self.subTest(message=message):
                 self.refuses(message, manifest, self.HEADER)
+
+
+class ClassesOfResults(Interop):
+    """A function that returns `void *` has the handle class that the manifest names."""
+
+    HEADER = (
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n"
+        "struct proxy { uint32_t id; };\nstruct other { uint32_t id; };\n"
+        "static inline void *bind_object(uint32_t id) {\n"
+        "    struct proxy *proxy = id ? malloc(sizeof *proxy) : NULL;\n    if (proxy) proxy->id = id;\n    return proxy;\n}\n"
+        "static inline const void *look_up(uint32_t id) { (void)id; return NULL; }\n"
+        "static inline struct other *other(uint32_t id) { (void)id; return NULL; }\n"
+        "static inline struct proxy *same(uint32_t id) { return bind_object(id); }\n"
+        "static inline uint32_t id_of(struct proxy *proxy) { return proxy->id; }\n"
+        'static inline void destroy(struct proxy *proxy) {\n    printf("destroy %u\\n", (unsigned)proxy->id);\n'
+        "    fflush(stdout);\n    free(proxy);\n}\n")
+    RULES = BOX_RULES + (
+        '\n@map(pattern = "^proxy\\\\s*\\\\*$", recTag = "struct", name = "Proxy", ownership = "unique", '
+        'release = "destroy")\nhandle proxy_handle;\n'
+        '\n@map(pattern = "^other\\\\s*\\\\*$", recTag = "struct", name = "Other", ownership = "borrowed")\n'
+        "handle other_handle;\n")
+
+    @staticmethod
+    def entry(symbol: str, result: str) -> str:
+        return f'symbols = ["{symbol}", "id_of"]\n[native.bindings.overrides.{symbol}]\nresult = "{result}"\n'
+
+    def test_a_result_is_destroyed_as_its_class_says(self):
+        for symbol in ("bind_object", "same"):
+            self.prints(["7", "destroy 7", "no object"], self.entry(symbol, "handle:Proxy"), self.HEADER, (
+                f"void show(u32 id) {{\n\tProxy proxy = {symbol}(id);\n\tConsole.print(id_of(proxy));\n}}\n\n"
+                "void main() {\n\tshow(7);\n\ttry {\n\t\tshow(0);\n\t} catch (PlatformError error) {\n"
+                '\t\tConsole.print("no object");\n\t}\n}\n'), self.RULES)
+
+    def test_a_result_that_can_be_null(self):
+        self.prints(["true", "destroy 7"], self.entry("bind_object", "nullable_handle:Proxy"), self.HEADER, (
+            "void main() {\n\tProxy? none = bind_object(0);\n\tConsole.print(none == null);\n"
+            "\tProxy? proxy = bind_object(7);\n}\n"), self.RULES)
+
+    def test_a_class_that_does_not_fit_is_refused(self):
+        for symbol, result in (("bind_object", "handle:Nothing"), ("other", "handle:Proxy"), ("look_up", "handle:Proxy"),
+                               ("id_of", "handle:Proxy")):
+            with self.subTest(symbol=symbol, result=result):
+                found = self.package(self.entry(symbol, result).replace(', "id_of"', ""), self.HEADER, "void main() {}\n",
+                                     self.RULES)
+                self.assertIn(f"result override '{result}' is incompatible with '{symbol}'", "\n".join(found.diagnostics))
+
+
+class LeftOut(Interop):
+    """A pointer that the manifest gives as "null" is no parameter in btrc, and C gets a null pointer."""
+
+    HEADER = (
+        "#include <stdint.h>\n#include <stddef.h>\ntypedef void (*done_fn)(void *context, unsigned low, unsigned high);\n"
+        "typedef union { const int *number; const char *text; } either __attribute__((__transparent_union__));\n"
+        "struct unknown;\n"
+        "static inline int set_timer(int timer, const long long *due, int period, done_fn done, void *context,\n"
+        "                            int resume) {\n"
+        "    return timer + 2 * (due == 0) + 4 * (done == 0) + 8 * (context == 0) + 100 * period + 1000 * resume;\n}\n"
+        "static inline int take_all(const struct unknown *a, struct unknown **b, int (*c)(struct unknown *u, int n),\n"
+        "                           either d, const char e[4], const struct unknown *f) {\n"
+        "    return !a + !b + !c + !d.number + !e + !f;\n}\n"
+        "static inline int64_t sum(const int32_t *from, size_t count) { return from ? *from : (int64_t)count; }\n"
+        "int listed(int count, int *a, int *b) __attribute__((__nonnull__(2)));\n"
+        "__attribute__((nonnull)) int each(int *a);\n")
+
+    @staticmethod
+    def leave_out(symbol: str, *names: str) -> str:
+        pairs = ", ".join(f'{name} = "null"' for name in names)
+        return f'symbols = ["{symbol}"]\n[native.bindings.overrides.{symbol}]\nparameters = {{ {pairs} }}\n'
+
+    def test_c_gets_null(self):
+        more = self.leave_out("take_all", *"abcdef") + BINDING.replace("App.Raw", "App.Timer") + self.leave_out(
+            "set_timer", "due", "arg3", "context") + BINDING.replace("App.Raw", "App.Sum") + self.leave_out("sum", "from")
+        self.prints(["6", "5215", "7"], more, self.HEADER, (
+            "import App.Timer;\nimport App.Sum;\n\nvoid main() {\n\tConsole.print(take_all());\n"
+            "\tConsole.print(set_timer(1, 2, 5));\n\tConsole.print(sum(7));\n}\n"))
+
+    def test_a_parameter_that_is_never_null_is_refused(self):
+        marked = self.HEADER + "int marked(int *_Nonnull a, int *b);\n"
+        for symbol, name in (("marked", "a"), ("listed", "a"), ("each", "a")):
+            with self.subTest(symbol=symbol, name=name):
+                self.refuses(f"parameter '{name}' of '{symbol}' is never null", self.leave_out(symbol, name), marked)
+        sal = "#define _In_\n#define _In_opt_\nstatic inline int read(_In_ int *a) { return *a; }\n"
+        sal += "static inline int try_read(_In_opt_ int *a) { return !a; }\n"
+        rules = BOX_RULES.replace("@extends(c)", "@extends(windows)")
+        for symbol, message in (("read", "parameter 'a' of 'read' is never null"), ("try_read", "")):
+            result = self.package(self.leave_out(symbol, "a"), sal, "void main() {}\n", rules)
+            self.assertIn(message, "\n".join(result.diagnostics))
+            self.assertEqual(bool(message), bool(result.diagnostics), result.diagnostics)
+
+    CONSTANTS = (
+        "typedef void (*free_fn)(void *);\n#define TRANSIENT ((free_fn)-1)\n#define POLICY_SSL ((const char *)4)\n"
+        "static inline int take(const char *policy, int n, free_fn done) {\n"
+        "    return n + (policy == POLICY_SSL) + 2 * (done == TRANSIENT);\n}\n")
+
+    def test_c_gets_a_constant_of_its_header(self):
+        """SQLITE_TRANSIENT and CERT_CHAIN_POLICY_SSL are numbers in place of a pointer, which a program can't choose."""
+        entry = 'symbols = ["take"]\n[native.bindings.overrides.take]\nparameters = { policy = "constant:%s", done = "constant:TRANSIENT" }\n'
+        self.prints(["13"], entry % "POLICY_SSL", self.CONSTANTS, "void main() {\n\tConsole.print(take(10));\n}\n")
+        self.refuses("'take.parameters.policy' names 'POLICY_TLS', which no header defines", entry % "POLICY_TLS", self.CONSTANTS)
+
+    def test_a_number_is_refused(self):
+        self.refuses("only a pointer of a C function can be left out, not 'period' of 'set_timer'",
+                     self.leave_out("set_timer", "due", "done", "context", "period"), self.HEADER)
 
 
 class Tables(Interop):
