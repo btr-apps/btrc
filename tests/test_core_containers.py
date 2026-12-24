@@ -1,0 +1,518 @@
+"""The containers of `Library.Core` when an element's destructor uses the container that is letting it go.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=tests:engine/python python3 -B -m unittest tests.test_core_containers
+"""
+
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "engine" / "python"))
+
+from btrc.build import build  # noqa: E402
+
+# `end` runs when the last reference to the item goes, with the item's number. A `@realtime` method leaves the
+# destructor of a candidate for the cycle collector to its next collection. After a collection nothing is a candidate.
+ITEM = """
+class Item {
+	public i64 id;
+	Function<void(i64)>? end;
+	public Item? other = null;
+	public static i64 failed = 0;
+	public Item(i64 id, Function<void(i64)>? end = null) {
+		self.id = id;
+		self.end = end;
+	}
+	public ~Item() {
+		try {
+			Function<void(i64)>? end = self.end;
+			if (end != null) {
+				end(self.id);
+			}
+		} catch (IError error) {
+			Item.failed += 1;
+		}
+	}
+}
+string ids(IIterable<Item> items) {
+	StringBuilder out = StringBuilder();
+	for item in items {
+		out.append(f"{item.id} ");
+	}
+	return out.toString();
+}
+i64 idOf(Item? item) {
+	return item == null ? 0 : item.id;
+}
+void main() {
+	run();
+	Runtime.collectCycles();
+	Console.print(f"errors in destructors: {Item.failed}");
+}
+"""
+
+
+class Containers(unittest.TestCase):
+    def prints(self, expected: list[str], imports: str, code: str) -> None:
+        """Compares the lines that `run` in `code` prints, with `Item`, `ids` and `idOf` at hand."""
+        with tempfile.TemporaryDirectory() as folder:
+            package = Path(folder) / "Lists"
+            package.mkdir()
+            (package / "package.btrd").write_text("package Lists;\ndependency Library.Core;\n")
+            names = "".join(f"import Library.Core.{name};\n" for name in imports.split())
+            (package / "Main.btrc").write_text(f"{names}{ITEM}{code}")
+            result = build(package, Path(folder) / "store", jobs=2)
+            self.assertEqual(result.diagnostics, [])
+            done = subprocess.run([result.executable], capture_output=True, text=True, timeout=60)
+        self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), ([*expected, "errors in destructors: 0"], "", 0))
+
+
+class WhatADestructorSees(Containers):
+    """The container is as the call leaves it before the first destructor runs."""
+
+    @unittest.expectedFailure  # Today: SIGSEGV in clear: the list still counts the value that is ending.
+    def test_vector(self):
+        self.prints(["1: ", "2: ", "3: ", "cleared 0", "3: 1 ", "resized 1", "1: 7 ", "set",
+                     "7: 8 9 ", "removed", "8: 9 ", "swapped", "9: ", "popped"], "", """
+void run() {
+	Vector<Item> list = [];
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {ids(list)}"); };
+	for (i64 id = 1; id <= 3; id += 1) { list.push(Item(id, see)); }
+	list.clear();
+	Console.print(f"cleared {list.length}");
+	list.push(Item(1, see));
+	list.push(Item(3, see));
+	list.resize(1, Item(0));
+	Console.print(f"resized {list.length}");
+	list[0] = Item(7, see);
+	Console.print("set");
+	list.push(Item(8, see));
+	list.push(Item(9, see));
+	list.removeAt(0);
+	Console.print("removed");
+	list.swapRemove(0);
+	Console.print("swapped");
+	list.pop();
+	Console.print("popped");
+}
+""")
+
+    @unittest.expectedFailure  # Today: SIGSEGV in clear.
+    def test_map(self):
+        self.prints(["1: 1 false 5", "set", "5: 1 true 0", "removed", "2: 0 false 0", "3: 0 false 0", "cleared 0"],
+                    "", """
+void run() {
+	Map<string, Item> map = Map<string, Item>();
+	Function<void(i64)> see = (id) => {
+		string first = f"{idOf(map["a"])}";
+		Console.print(f"{id}: {map.length} {map.has("b")} {first}");
+	};
+	map["a"] = Item(1, see);
+	map["a"] = Item(5, see);
+	Console.print("set");
+	map["b"] = Item(2, see);
+	map.remove("a");
+	Console.print("removed");
+	map["c"] = Item(3, see);
+	map.clear();
+	Console.print(f"cleared {map.length}");
+}
+""")
+
+    @unittest.expectedFailure  # Today: clear shows a deque with holes, and reading it throws in the destructor.
+    def test_deque(self):
+        self.prints(["1: 2 3 4 ", "front", "4: 2 3 ", "back", "2: 6 3 ", "set", "6: ", "3: ", "cleared 0"],
+                    "Collections.Deque", """
+void run() {
+	Deque<Item> deque = Deque<Item>();
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {ids(deque)}"); };
+	for (i64 id = 1; id <= 4; id += 1) { deque.pushBack(Item(id, see)); }
+	deque.popFront();
+	Console.print("front");
+	deque.popBack();
+	Console.print("back");
+	deque[0] = Item(6, see);
+	Console.print("set");
+	deque.clear();
+	Console.print(f"cleared {deque.length}");
+}
+""")
+
+    @unittest.expectedFailure  # Today: clear still shows the old length.
+    def test_heap(self):
+        self.prints(["1: 2", "popped", "2: 0", "3: 0", "cleared 0"], "Collections.Heap", """
+void run() {
+	Heap<Item> heap = Heap<Item>((a, b) => a.id - b.id);
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {heap.length}"); };
+	heap.push(Item(3, see));
+	heap.push(Item(1, see));
+	heap.push(Item(2, see));
+	heap.pop();
+	Console.print("popped");
+	heap.clear();
+	Console.print(f"cleared {heap.length}");
+}
+""")
+
+    @unittest.expectedFailure  # Today: push has not moved on yet, and clear still shows the old length.
+    def test_ring_window(self):
+        self.prints(["1: 2 3 (3)", "pushed", "2: (0)", "3: (0)", "cleared 0"], "Pools.RingWindow", """
+void run() {
+	RingWindow<Item> window = RingWindow<Item>(2);
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {ids(window)}({window.totalPushed})"); };
+	for (i64 id = 1; id <= 3; id += 1) {
+		Runtime.collectCycles();
+		window.push(Item(id, see));
+	}
+	Console.print("pushed");
+	Runtime.collectCycles();
+	window.clear();
+	Console.print(f"cleared {window.length}");
+}
+""")
+
+    @unittest.expectedFailure  # Today: clear still shows the old length.
+    def test_handle_table(self):
+        self.prints(["1: 3 true", "set", "4: 2 false", "removed", "2: 0 false", "3: 0 false", "cleared 0"],
+                    "Collections.HandleTable", """
+void run() {
+	HandleTable<Item> table = HandleTable<Item>();
+	Box first = Box();
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {table.length} {table.isValid(first.handle)}"); };
+	first.handle = table.insert(Item(1, see));
+	table.insert(Item(2, see));
+	table.insert(Item(3, see));
+	table.set(first.handle, Item(4, see));
+	Console.print("set");
+	table.remove(first.handle);
+	Console.print("removed");
+	table.clear();
+	Console.print(f"cleared {table.length}");
+}
+class Box { public u64 handle = 0; }
+""")
+
+    @unittest.expectedFailure  # Today: clear still shows the old length.
+    def test_slab_pool(self):
+        self.prints(["1: 3 true", "set", "4: 2 false", "released", "2: 0 false", "3: 0 false", "cleared 0"],
+                    "Pools.SlabPool", """
+void run() {
+	SlabPool<Item> pool = SlabPool<Item>(4);
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {pool.length} {pool.isOccupied(0)}"); };
+	for (i64 id = 1; id <= 3; id += 1) { pool.acquire(Item(id, see)); }
+	Runtime.collectCycles();
+	pool.set(0, Item(4, see));
+	Console.print("set");
+	pool.release(0);
+	Console.print("released");
+	Runtime.collectCycles();
+	pool.clear();
+	Console.print(f"cleared {pool.length}");
+}
+""")
+
+    @unittest.expectedFailure  # Today: the evicted key is still in its slot.
+    def test_slot_pool(self):
+        self.prints(["1: 1 1 -1", "evicted", "2: 1 2 0", "committed", "3: 0 -1 -1", "released"], "Pools.SlotPool", """
+void run() {
+	SlotPool<Item> pool = SlotPool<Item>(1);
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {pool.length} {pool.keyOf(0)} {pool.findSlot(2)}"); };
+	var (slot, generation) = pool.acquireSlot(0);
+	pool.commit(slot, generation, Item(1, see));
+	pool.acquireSlot(1);
+	Console.print("evicted");
+	pool.releaseSlot(0);
+	var (again, next) = pool.acquireSlot(2);
+	pool.commit(again, next, Item(2, see));
+	Runtime.collectCycles();
+	pool.commit(again, next, Item(3, see));
+	Console.print("committed");
+	pool.releaseSlot(0);
+	Console.print("released");
+}
+""")
+
+    @unittest.expectedFailure  # Today: the weight and the new value are missing.
+    def test_weighted_cache(self):
+        self.prints(["1: 1 3 0", "replaced", "2: 1 4 4", "evicted", "4: 0 0 0", "cleared 0"],
+                    "Collections.WeightedCache", """
+void run() {
+	WeightedCache<string, Item> cache = WeightedCache<string, Item>(4);
+	Function<void(i64)> see = (id) => {
+		string big = f"{idOf(cache.peek("big"))}";
+		Console.print(f"{id}: {cache.length} {cache.totalWeight} {big}");
+	};
+	cache.put("a", Item(1, see), 1);
+	cache.put("a", Item(2, see), 3);
+	Console.print("replaced");
+	cache.put("big", Item(4, see), 4);
+	Console.print("evicted");
+	cache.clear();
+	Console.print(f"cleared {cache.length}");
+}
+""")
+
+    def test_a_vector_that_is_replaced_or_dropped(self):
+        self.prints(["1: 9 ", "2: 9 ", "replaced", "3: 0"], "", """
+class Owner { public Vector<Item> items = []; }
+void run() {
+	Owner owner = Owner();
+	Function<void(i64)> see = (id) => { Console.print(f"{id}: {ids(owner.items)}"); };
+	for (i64 id = 1; id <= 2; id += 1) { owner.items.push(Item(id, see)); }
+	owner.items = [Item(9)];
+	Console.print("replaced");
+	{
+		Vector<Item> lost = [];
+		lost.push(Item(3, (id) => { Console.print(f"{id}: {lost.length}"); }));
+	}
+	Runtime.collectCycles();
+}
+""")
+
+
+class WhatADestructorChanges(Containers):
+    """What a destructor adds to the container that is letting it go stays, and nothing ends twice."""
+
+    @unittest.expectedFailure  # Today: SIGBUS, or the pushed values are lost.
+    def test_pushing_to_a_vector_that_is_cleared_or_shortened(self):
+        # Each destructor pushes more than the vector has room for.
+        for call, kept, ended in (("list.clear()", [], [10, 20, 30, 40]), ("list.resize(1, Item(0))", [1], [20, 30, 40])):
+            added = [first + step for first in ended for step in range(5)]
+            with self.subTest(call=call):
+                self.prints(["".join(f"{number} " for number in kept + added), str(len(added))], "", f"""
+void run() {{
+	Vector<Item> list = Vector<Item>(4);
+	Counter ended = Counter();
+	for (i64 id = 1; id <= 4; id += 1) {{
+		list.push(Item(id, (id) => {{
+			for (i64 step = 0; step < 5; step += 1) {{
+				list.push(Item(id * 10 + step, (added) => {{ ended.count += 1; }}));
+			}}
+		}}));
+	}}
+	{call};
+	Console.print(ids(list));
+	while (list.length > {len(kept)}) {{ list.pop(); }}
+	Console.print(ended.count);
+}}
+class Counter {{ public i64 count = 0; }}
+""")
+
+    @unittest.expectedFailure  # Today: SIGSEGV.
+    def test_changing_a_vector_that_is_cleared(self):
+        self.prints(["7 ", "8 "], "", """
+void run() {
+	Vector<Item> list = [];
+	Function<void(i64)> change = (id) => {
+		list.push(Item(5));
+		list.clear();
+		list.resize(3, Item(6));
+		while (list.length > 0) { list.removeAt(0); }
+		list.push(Item(id + 4));
+	};
+	for (i64 id = 1; id <= 3; id += 1) { list.push(Item(id, change)); }
+	list.clear();
+	Console.print(ids(list));
+	list = [Item(1), Item(2, change), Item(4, change)];
+	list.resize(1, Item(0));
+	Console.print(ids(list));
+}
+""")
+
+    @unittest.expectedFailure  # Today: SIGABRT.
+    def test_adding_to_a_map_that_is_cleared(self):
+        self.prints(["3 1 2 3", "0"], "", """
+void run() {
+	Map<i64, Item> map = Map<i64, Item>();
+	for (i64 id = 1; id <= 3; id += 1) {
+		map[id] = Item(id, (id) => { map[id] = Item(id); });
+	}
+	map.clear();
+	Console.print(f"{map.length} {idOf(map[1])} {idOf(map[2])} {idOf(map[3])}");
+	map.clear();
+	Console.print(map.length);
+}
+""")
+
+    @unittest.expectedFailure  # Today: the added values are lost.
+    def test_adding_to_a_deque_that_is_cleared(self):
+        self.prints(["-3 -2 -1 11 12 21 22 31 32 "], "Collections.Deque", """
+void run() {
+	Deque<Item> deque = Deque<Item>();
+	for (i64 id = -5; id <= 3; id += 1) {
+		// The first few move the front, so that the values that are cleared go around the end of the ring.
+		if (id <= 0) {
+			deque.pushBack(Item(id));
+			deque.popFront();
+			continue;
+		}
+		deque.pushBack(Item(id, (id) => {
+			deque.pushBack(Item(id * 10 + 1));
+			deque.pushFront(Item(-id));
+			deque.pushBack(Item(id * 10 + 2));
+		}));
+	}
+	deque.clear();
+	Console.print(ids(deque));
+}
+""")
+
+    @unittest.expectedFailure  # Today: the pushed values are lost.
+    def test_pushing_to_a_ring_window_that_evicts_or_is_cleared(self):
+        self.prints(["3 4 11 ", "3 4 11 ", "20 30 40 "], "Pools.RingWindow", """
+void run() {
+	RingWindow<Item> window = RingWindow<Item>(3);
+	window.push(Item(1, (id) => {
+		window.push(Item(11));
+		Console.print(ids(window));
+	}));
+	for (i64 id = 2; id <= 4; id += 1) {
+		Runtime.collectCycles();
+		window.push(Item(id));
+	}
+	Console.print(ids(window));
+	window.clear();
+	for (i64 id = 2; id <= 4; id += 1) { window.push(Item(id, (id) => { window.push(Item(id * 10)); })); }
+	Runtime.collectCycles();
+	window.clear();
+	Console.print(ids(window));
+}
+""")
+
+    @unittest.expectedFailure  # Today: the added values are lost.
+    def test_adding_to_a_handle_table_that_is_cleared(self):
+        self.prints(["3 true true true", "3"], "Collections.HandleTable", """
+void run() {
+	HandleTable<Item> table = HandleTable<Item>();
+	Vector<u64> handles = [];
+	Vector<u64> old = [];
+	for (i64 id = 1; id <= 3; id += 1) {
+		old.push(table.insert(Item(id, (id) => {
+			for handle in old { table.remove(handle); }
+			handles.push(table.insert(Item(id + 10)));
+		})));
+	}
+	table.clear();
+	Set<i64> found = Set<i64>();
+	for handle in handles { found.add(idOf(table[handle])); }
+	Console.print(f"{table.length} {found.has(11)} {found.has(12)} {found.has(13)}");
+	Set<i64> slots = Set<i64>();
+	for handle in handles { slots.add(HandleTable.handleSlot<Item>(handle)); }
+	Console.print(slots.length);
+}
+""")
+
+    @unittest.expectedFailure  # Today: the added values are lost.
+    def test_adding_to_a_slab_pool_that_is_cleared(self):
+        self.prints(["3 11 12 13 true"], "Pools.SlabPool", """
+void run() {
+	SlabPool<Item> pool = SlabPool<Item>(4);
+	Vector<i64> slots = [];
+	for (i64 id = 1; id <= 3; id += 1) {
+		pool.acquire(Item(id, (id) => { slots.push(pool.acquire(Item(id + 10))); }));
+	}
+	Runtime.collectCycles();
+	pool.clear();
+	StringBuilder found = StringBuilder();
+	for slot in slots { found.append(f" {idOf(pool.get(slot))}"); }
+	Console.print(f"{pool.length}{found.toString()} {slots[0] != slots[1] && slots[1] != slots[2] && slots[0] != slots[2]}");
+}
+""")
+
+    @unittest.expectedFailure  # Today: two keys get the same slot.
+    def test_using_a_slot_pool_that_evicts_or_releases(self):
+        self.prints(["evicted 2: 1 0 -1", "released 0"], "Pools.SlotPool", """
+void run() {
+	SlotPool<Item> pool = SlotPool<Item>(2);
+	var (first, generation) = pool.acquireSlot(0);
+	pool.commit(first, generation, Item(1, (id) => { pool.acquireSlot(5); }));
+	var (second, next) = pool.acquireSlot(1);
+	pool.commit(second, next, Item(2, (id) => { pool.releaseSlot(second); }));
+	pool.setVisibleWindow(1, 3);
+	pool.acquireSlot(2);
+	Console.print(f"evicted {pool.length}: {pool.findSlot(1)} {pool.findSlot(2)} {pool.findSlot(5)}");
+	pool.setVisibleWindow(0, 0);
+	pool.evictInvisible();
+	Console.print(f"released {pool.length}");
+}
+""")
+
+    @unittest.expectedFailure  # Today: the total weight counts an entry that is gone.
+    def test_using_a_weighted_cache_that_replaces_or_evicts(self):
+        self.prints(["1 1 false", "2 2 true true", "0 0"], "Collections.WeightedCache", """
+void run() {
+	WeightedCache<string, Item> cache = WeightedCache<string, Item>(2);
+	cache.put("a", Item(1, (id) => { cache.remove("a"); }), 1);
+	cache.put("b", Item(2, (id) => { cache.put("c", Item(3), 1); }), 1);
+	cache.put("a", Item(4), 2);
+	Console.print(f"{cache.length} {cache.totalWeight} {cache.has("b")}");
+	cache.clear();
+	cache.put("b", Item(2, (id) => { cache.put("c", Item(3), 1); }), 2);
+	cache.put("d", Item(4), 1);
+	Console.print(f"{cache.length} {cache.totalWeight} {cache.has("c")} {cache.has("d")}");
+	cache.clear();
+	Console.print(f"{cache.length} {cache.totalWeight}");
+}
+""")
+
+
+class TheCollector(Containers):
+    """The cycle collector can start at any release, and it runs the destructors of what it finds."""
+
+    @unittest.expectedFailure  # Today: SIGSEGV: the slot is released twice.
+    def test_a_vector_that_the_collector_changes_while_it_gives_up_a_value(self):
+        # A release makes its object a candidate, and enough candidates start the collector. So one of these rounds
+        # starts it inside the call, where the destructor of an object that was lost changes the same list.
+        for call, left in (("pop()", "1 "), ("removeAt(0)", "4 "), ("swapRemove(0)", "2 ")):
+            with self.subTest(call=call):
+                self.prints([f"inside true, wrong 0, left {left}"], "", f"""
+class Round {{
+	public bool calling = false;
+	public bool inside = false;
+	public i64 ended = 0;
+	public string left = "";
+}}
+void lose(Item item) {{ item.other = item; }}
+Round play(i64 candidates) {{
+	Round round = Round();
+	Vector<Item> list = [];
+	Function<void(i64)> end = (id) => {{ round.ended += 1; }};
+	for (i64 id = 1; id <= 4; id += 1) {{ list.push(Item(id, end)); }}
+	Vector<Item> others = [];
+	for (i64 index = 0; index < candidates; index += 1) {{ others.push(Item(0)); }}
+	// A collection that finds something sets the number of candidates that starts the next one back to its smallest.
+	lose(Item(0));
+	Runtime.collectCycles();
+	lose(Item(5, (id) => {{
+		round.inside = round.calling;
+		list.{call};
+		list.{call};
+	}}));
+	for (i64 index = 0; index < candidates; index += 1) {{ others.push(others[index]); }}
+	round.calling = true;
+	list.{call};
+	round.calling = false;
+	Runtime.collectCycles();
+	round.left = ids(list);
+	return round;
+}}
+void run() {{
+	bool inside = false;
+	i64 wrong = 0;
+	string left = "";
+	for (i64 candidates = 200; candidates < 270; candidates += 1) {{
+		Round round = play(candidates);
+		if (round.inside) {{
+			inside = true;
+			left = round.left;
+			// Three items end in the calls, and the last one ends with the list.
+			if (round.ended != 4) {{ wrong += 1; }}
+		}}
+	}}
+	Console.print(f"inside {{inside}}, wrong {{wrong}}, left {{left}}");
+}}
+""")
