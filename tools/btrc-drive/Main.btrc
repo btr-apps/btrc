@@ -2,13 +2,13 @@
 
 import BtrcDrive.Client;
 import BtrcDrive.CujRunner;
-import BtrcDrive.MCPBridge;
 import Library.Commands.{Command, CommandArguments, CommandLine, Commands};
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
 import Library.Core.Time.Clock;
 import Library.Geometry.Rect;
+import Library.Net.RPCReader;
 import Library.System.Directory;
 import Library.System.Env;
 import Library.System.File;
@@ -114,7 +114,7 @@ void registerAll(Commands commands, CommandArguments options) {
 	commands.register(Command("mcp", description = "Connects an MCP client on standard input and output to the app"), (args) => withApp(options, (client) => {
 		StdioStream stream = Stdio.stream();
 		try {
-			MCPBridge(stream).serve(client);
+			RPCReader.serve(stream, (message) => client.answer(message));
 		} finally {
 			stream.close();
 		}

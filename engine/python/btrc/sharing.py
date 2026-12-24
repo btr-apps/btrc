@@ -2,17 +2,18 @@
 nothing that its `@send` code reads or hands out can be changed by other code. effects.py puts these facts into a
 function's summary, and effect_graph.py asks `unsafe` about the types of a whole program."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from functools import cache
 
 from . import releases
 from .flow_analysis import declared, every, in_order, marked, variable
 from .inference import Core
-from .loader import VALUE
-from .symbol_table import Local, UserType
+from .loader import VALUE, split
+from .symbol_table import Local, TypeParameter, UserType
 
 READ, CHANGED, OUT = "", "=", ">"  # code for any thread has the field, other code changes it, or hands its object out
 SENT = ("", "", 0, False)  # in place of a type, for a closure that any thread can run
+GIVEN = ("", "", 1, False)  # the same for the type arguments of the type that has the field
 
 
 def vouches(language, function: dict) -> bool:
@@ -25,6 +26,20 @@ def waits(language, function: dict) -> bool:
     of the tasks, which says that it waits for threads."""
     return not language.waits.isdisjoint(function.get("effects", ())) and any(
         function["module"].startswith(task.rsplit(".", 2)[0] + ".") for task in language.tasks)
+
+
+def alone(checker, declaration: Core) -> Local | None:
+    """The object that a constructor makes, which no other thread has yet, or that a destructor ends, which none has any
+    more. A destructor declares nothing."""
+    body = next((each for each in every(declaration) if any(one.has("body") for one in each.feature.parameters)), None)
+    return checker.object if checker.table.own.get("constructor") or body and not body.feature.declares else None
+
+
+def uncovers(node: Core, shares: Callable[[str], bool]) -> bool:
+    """Whether a node is a cast that gives what other threads can change, from a value that any thread can use."""
+    parameters = node.feature.parameters
+    return node.feature.owns_result and any(each.takes == "Type" for each in parameters) and shares(node.type) and not any(
+        shares(value.type) for parameter, value in zip(parameters, node.values) if parameter.takes == "value")
 
 
 def receiver(node) -> Core | None:
@@ -49,10 +64,7 @@ class Fields:
                  given: Callable[[Core], bool]):
         self.checker, self.types, self.release, self.callee = checker, checker.types, release, callee
         self.given = given  # whether a value was made by other code than a constructor
-        nodes = every(declaration)
-        body = next((each for each in nodes if any(parameter.has("body") for parameter in each.feature.parameters)), None)
-        # No other thread has the object yet in a constructor, or any more in a destructor, which declares nothing.
-        self.new = checker.object if checker.table.own.get("constructor") or body and not body.feature.declares else None
+        nodes, self.new = every(declaration), alone(checker, declaration)
         self.has: dict[Local, set[tuple]] = {}  # the fields that a variable's object can have come from
         self.found: set[tuple] = set()
         while self.learn(nodes):
@@ -64,20 +76,26 @@ class Fields:
         """The type that declares the field of an object that a node is, its name, and the types of the objects in it."""
         if (found := field_of(self.types, node)) is None:
             return None
-        return self.release(found[0].name), found[1], tuple(
+        return self.release(found[0].name), found[1], (*[GIVEN] * self.open(node.type), *(
             SENT if self.sent(each) else self.release(each) for each in releases.objects(self.types, node.type)
-            if each not in self.checker.language.texts)
+            if each not in self.checker.language.texts))
+
+    def open(self, type: str) -> bool:
+        """Whether a value of a type has what a type parameter stands for in it."""
+        found = self.types[type]
+        return isinstance(found, TypeParameter) or not found.heap and any(map(self.open, releases.inside(found)))
 
     def sent(self, type: str) -> bool:
         return not isinstance(self.types[type], UserType) and self.checker.language.box_effects <= self.types[type].forbids
 
     def source(self, node) -> set[tuple]:
-        """The fields that a value's object can have come from, or belong to."""
+        """The fields that a value's object can have come from, or belong to. One that a guard gives is under its lock."""
         if isinstance(node, list):
             return set().union(*map(self.source, node))
         if isinstance(node, Local):
             return self.has.get(node.source or node, set())
-        if not isinstance(node, Core) or node.values is None or not releases.counted(self.types, node.type):
+        if not isinstance(node, Core) or node.values is None or not releases.counted(self.types, node.type) or (
+                releases.called(node).get("exclusive")):
             return set()
         own = self.field(node)
         return {each for each in [own] if each and each[2]}.union(*map(self.source, node.values))
@@ -125,7 +143,8 @@ class Fields:
                 given = own[2] != (SENT,) and self.given(node.values[value])  # groups.py checks what such a closure has
                 self.add(OUT, *self.source(node.values[value]), *[own] * given)
         has = [has for _, each in in_order(node) for has in self.source(each)]
-        if feature.exits or feature.callable == "apply" or marked(node, "result") is not None:
+        if (feature.exits or feature.callable == "apply" or marked(node, "result") is not None) and not (
+                self.checker.table.own.get("exclusive")):  # only the caller has the result, and groups.py checks that
             self.add(OUT, *(each for each in has if sent or feature.callable != "apply" or each[2] != (SENT,)))
         elif function and not waits(self.checker.language, function):
             self.add(OUT, *(each for each in has if SENT in each[2]))
@@ -164,6 +183,12 @@ def unsafe(facts: Iterable[tuple], pairs: Iterable[tuple], writes: Callable[[tup
             todo += [other for other in sorted(to.get(each, ()), key=str) if other not in todo]
         return {*todo}
 
+    def keys(names: Iterable[str]) -> Iterator[tuple]:
+        for head, arguments in map(split, names):
+            module, _, word = head.rpartition(".")
+            yield from [(module, f"{word}#", 0, *arguments)] * bool(module)
+            yield from keys(arguments)
+
     def ask(type: tuple, field: str = "") -> bool:
         if field:
             return any(kind == OUT for key in (type, type[:3]) for kind, _ in fields.get(key, {}).get(field, ()))
@@ -174,7 +199,8 @@ def unsafe(facts: Iterable[tuple], pairs: Iterable[tuple], writes: Callable[[tup
                     if any(kind == READ for kind, _ in uses):
                         if any(kind == CHANGED or kind not in (READ, OUT) and writes(kind) for kind, _ in uses):
                             return True
-                        todo += [one for kind, objects in uses if kind == OUT for one in objects if one not in todo]
+                        todo += [one for kind, objects in uses if kind == OUT for has in objects
+                                 for one in ([has] if has[:3] != GIVEN[:3] else keys(other[3:] or each[3:])) if one not in todo]
         return any(each[1] and not each[0] for each in todo)  # a closure that isn't `@send`
 
     return cache(ask)

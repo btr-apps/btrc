@@ -1,6 +1,5 @@
 //! HKDF: RFC 5869 HMAC-based Extract-and-Expand Key Derivation Function.
 
-import Library.Crypto.ConstantTime;
 import Library.Crypto.Errors;
 import Library.Crypto.HMAC;
 
@@ -48,12 +47,12 @@ public class HKDF {
 			MemoryRange<u8> block = mac.finish();
 			i64 take = Math.min(length - written, hashLen);
 			okm.copyRange(written, block, 0, take);
-			ConstantTime.wipe(prev);
+			prev.wipe();
 			prev = block;
 			written += take;
 			step += 1;
 		}
-		ConstantTime.wipe(prev);
+		prev.wipe();
 		return okm;
 	}
 
@@ -63,7 +62,7 @@ public class HKDF {
 		try {
 			return HKDF.expand(algo, prk, info, length);
 		} finally {
-			ConstantTime.wipe(prk);
+			prk.wipe();
 		}
 	}
 }

@@ -1,7 +1,6 @@
 //! NistCurve: ECDH and RFC 6979 ECDSA on the NIST curves P-256 (`secp256r1`) and P-384 (`secp384r1`).
 
 import Library.Crypto.BigInt;
-import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
 import Library.Crypto.Errors;
 import Library.Crypto.HMAC;
@@ -35,7 +34,7 @@ struct DeterministicNonce {
 	private void step() {
 		MemoryRange<u8> made = HMAC.compute(self.algo, self.key, self.value);
 		self.value.copyFrom(made);
-		ConstantTime.wipe(made);
+		made.wipe();
 	}
 
 	private void mix(u8 separator, MemoryRange<u8> secret, MemoryRange<u8> hash) {
@@ -48,7 +47,7 @@ struct DeterministicNonce {
 		mac.update(hash);
 		MemoryRange<u8> made = mac.finish();
 		self.key.copyFrom(made);
-		ConstantTime.wipe(made);
+		made.wipe();
 		self.step();
 	}
 
@@ -65,8 +64,8 @@ struct DeterministicNonce {
 	}
 
 	@noThrow void wipe() {
-		ConstantTime.wipe(self.key);
-		ConstantTime.wipe(self.value);
+		self.key.wipe();
+		self.value.wipe();
 	}
 }
 
@@ -131,7 +130,7 @@ public abstract class NistCurve {
 					return KeyPair(self.publicKey(key), key);
 				}
 			} finally {
-				ConstantTime.wipe(key);
+				key.wipe();
 			}
 		}
 		throw RandomSourceError(f"no random {self.title} key was in range");
@@ -190,7 +189,7 @@ class NistCurveOf<N : Number> extends NistCurve {
 		}
 		MemoryRange<u64> d = self.scalar(privateKey);
 		bool valid = Limbs.isScalar(d, self.order);
-		ConstantTime.wipe(d);
+		d.wipe();
 		return valid;
 	}
 
@@ -220,7 +219,7 @@ class NistCurveOf<N : Number> extends NistCurve {
 			y.writeBigEndian(out, 1 + self.bytes);
 			return out;
 		} finally {
-			ConstantTime.wipe(d);
+			d.wipe();
 		}
 	}
 
@@ -237,7 +236,7 @@ class NistCurveOf<N : Number> extends NistCurve {
 			x.writeBigEndian(out, 0);
 			return out;
 		} finally {
-			ConstantTime.wipe(d);
+			d.wipe();
 		}
 	}
 
@@ -259,7 +258,7 @@ class NistCurveOf<N : Number> extends NistCurve {
 		MemoryRange<u64> r = numbers.slice(2 * m.n, m.n);
 		MemoryRange<u64> s = numbers.slice(3 * m.n, m.n);
 		m.reduceInto(plainD, d);
-		ConstantTime.wipe(plainD);
+		plainD.wipe();
 		m.reduceInto(self.scalar(hash), z);
 		m.leaveInto(z, s);
 		DeterministicNonce nonces = DeterministicNonce(self.hashAlgorithm, privateKey, Limbs.toBigEndian(s, self.bytes));
@@ -286,14 +285,14 @@ class NistCurveOf<N : Number> extends NistCurve {
 						}
 					}
 				} finally {
-					ConstantTime.wipe(k);
+					k.wipe();
 				}
 				nonces.reject();
 			}
 			throw CryptoError(f"RFC 6979 gave no usable {self.title} nonce");
 		} finally {
 			nonces.wipe();
-			ConstantTime.wipe(numbers);
+			numbers.wipe();
 			m.wipeScratch();
 		}
 	}
