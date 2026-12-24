@@ -345,5 +345,72 @@ void main() {}
             "Main.btrc:2:35: error E0133: 'Error' is needed here, and no prelude of this package declares it"])
 
 
+BODY = """struct Body {
+	public f32 x;
+	public i32 hits = 0;
+	public f32[2] at = [0, 0];
+	@mut public void scale(f32 by) { self.x = self.x * by; }
+	@mut public i32 hit() { self.hits += 1; return self.hits; }
+	public f32 twice() { return self.x * 2; }
+}
+"""
+
+
+class Elements(Programs):
+    """A change to a part of an element: a field of it, or a call of its @mut method."""
+
+    def test_a_struct_in_a_fixed_array_is_changed_in_place(self):
+        self.prints(BODY + """
+i32 next(Vector<i32> calls) { calls.push(1); return calls.length > 1 ? 9 : 1; }
+
+void main() {
+	Body[2] bodies = [Body(1), Body(2)];
+	Vector<i32> calls = [];
+	bodies[next(calls)].x = 5;
+	bodies[1].scale(2);
+	bodies[1].x += 1;
+	bodies[0].at[1] = 7;
+	Console.print(f"{bodies[0].x} {bodies[1].x} {bodies[1].hit()} {bodies[1].hit()} {bodies[0].at[1]} {calls.length}");
+}
+""", ["1 11 1 2 7 1"])
+
+    # Today: "'=' needs an expression that can be assigned to" and "'.' needs an expression that can be assigned to".
+    @unittest.expectedFailure
+    def test_a_struct_in_a_vector_is_changed_in_place(self):
+        self.prints(BODY + """
+i32 next(Vector<i32> calls) { calls.push(1); return calls.length > 1 ? 9 : 1; }
+
+Vector<Body> same(Vector<Body> bodies, Vector<i32> calls) { calls.push(1); return bodies; }
+
+class World {
+	public Vector<Body> bodies = [];
+	public Vector<Body[2]> pairs = [];
+	public Vector<Vector<Body>> rows = [];
+}
+
+void main() {
+	Vector<Body> bodies = [Body(1), Body(2)];
+	Vector<i32> calls = [];
+	bodies[next(calls)].x = 5;
+	bodies[1].scale(2);
+	bodies[1].x += 1;
+	bodies[0].at[1] = 7;
+	Console.print(f"{bodies[0].x} {bodies[1].x} {bodies[1].hit()} {bodies[1].hit()} {bodies[0].at[1]} {calls.length}");
+	same(bodies, calls)[0].x = 3;
+	Console.print(f"{bodies[0].x} {bodies[0].twice()} {calls.length}");
+	var world = World();
+	world.bodies.push(Body(1));
+	world.pairs.push([Body(1), Body(2)]);
+	world.rows.push(bodies);
+	world.bodies[0].scale(4);
+	world.pairs[0][1].scale(4);
+	world.rows[0][1].x = 6;
+	Console.print(f"{world.bodies[0].x} {world.pairs[0][1].x} {bodies[1].x}");
+	try { bodies[2].x = 1; } catch (Error e) { Console.print(e.message()); }
+	try { bodies[-1].scale(2); } catch (Error e) { Console.print(e.message()); }
+}
+""", ["1 11 1 2 7 1", "3 6 2", "4 8 6", "index 2 out of range for length 2", "index -1 out of range for length 2"])
+
+
 if __name__ == "__main__":
     unittest.main()
