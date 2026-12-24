@@ -6,10 +6,10 @@
 //! btrc's own: `b0` there has the first vertex and the first instance of a draw.
 
 import Library.Core.Bytes.Bytes;
+import Library.GPU.ContainerHeaders;
 import Library.GPU.PipelineState;
 import Library.GPU.ShaderModule;
 
-const u32 DXBC_MAGIC = 0x43425844;
 const u32 DXBC_PART_PSV0 = 0x30565350;
 // The code of shader models 4 and 5, which begins with its declarations.
 const u32 DXBC_PART_SHDR = 0x52444853;
@@ -24,9 +24,6 @@ const u32 INPUT_INSTANCE_ID = 8;
 // Component types of an input or output.
 const u32 COMPONENT_UINT = 1;
 const u32 COMPONENT_INT = 2;
-// Byte offsets in the container's header.
-const i64 DXBC_PART_COUNT_AT = 28;
-const i64 DXBC_PART_OFFSETS_AT = 32;
 const u32 SHADER_MODEL_5_1 = 0x51;
 // The register space for what btrc itself passes to a shader.
 const u32 DXIL_OWN_SPACE = 1;
@@ -167,14 +164,15 @@ u32 dxilWord(MemoryRange<u8> code, i64 at, string entry) {
 
 /// Reads the shader in container `code`.
 DxilShader reflectDxil(MemoryRange<u8> code, string entry) {
-	if (dxilWord(code, 0, entry) != DXBC_MAGIC) {
+	i64 headerBytes = Bytes.sizeOf<DxbcHeader>();
+	DxbcHeader header = code.length < headerBytes ? DxbcHeader(magic = 0) : code.read<DxbcHeader>();
+	if (header.magic != DXBC_MAGIC) {
 		throw dxilError(entry, "is not a DXIL or DXBC container");
 	}
 	DxilShader shader = DxilShader();
 	bool found = false;
-	i64 parts = i64(dxilWord(code, DXBC_PART_COUNT_AT, entry));
-	for (i64 i = 0; i < parts; i += 1) {
-		i64 at = i64(dxilWord(code, DXBC_PART_OFFSETS_AT + i * 4, entry));
+	for (i64 i = 0; i < i64(header.partCount); i += 1) {
+		i64 at = i64(dxilWord(code, headerBytes + i * 4, entry));
 		u32 part = dxilWord(code, at, entry);
 		// The size of the part comes between its name and its contents.
 		if (part == DXBC_PART_PSV0) {

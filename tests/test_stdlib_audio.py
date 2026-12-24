@@ -31,7 +31,7 @@ def _run_audio(code: str) -> list[str]:
 class TestLibraryAudio(unittest.TestCase):
     def test_formats_and_audio_math_parity(self):
         lines = _run_audio("""import Library.Audio.DSP.AudioMath;
-import Library.Audio.Formats;
+import Library.Audio.SampleFormat;
 import Library.Core.Math;
 
 void main() {
@@ -62,7 +62,7 @@ void main() {
 
     def test_a_switch_that_forgets_a_sample_format_names_it(self):
         with self.assertRaisesRegex(AssertionError, "I24"):
-            _run_audio("""import Library.Audio.Formats;
+            _run_audio("""import Library.Audio.SampleFormat;
 
 f64 loudest(SampleFormat fmt) {
 	switch (fmt) {
@@ -78,7 +78,7 @@ void main() { Console.print(loudest(SampleFormat.I24)); }
 """)
 
     def test_realtime_core_pools_and_audio_blockpool(self):
-        lines = _run_audio("""import Library.Audio.Realtime.BlockPool;
+        lines = _run_audio("""import Library.Audio.Realtime.AudioBlockPool;
 import Library.Core.Concurrency.Atomic;
 import Library.Core.MemoryRange;
 import Library.Core.Concurrency.BankSwitch;
@@ -198,7 +198,7 @@ void main() {
         self.assertEqual(lines, ["true"] * 6)
 
     def test_biquad_smoothing_and_automation_parity(self):
-        lines = _run_audio("""import Library.Audio.DSP.Biquad;
+        lines = _run_audio("""import Library.Audio.DSP.BiquadFilter;
 import Library.Audio.DSP.SmoothParam;
 import Library.Core.Math.Curve;
 import Library.Core.Error;
@@ -318,7 +318,7 @@ void main() {
 
     def test_composable_processors_effect_chain_and_signal_graph(self):
         lines = _run_audio("""import Library.Audio.DSP.AudioMath;
-import Library.Audio.DSP.Biquad;
+import Library.Audio.DSP.BiquadFilter;
 import Library.Audio.DSP.AudioParameters;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.EffectChain;
@@ -526,9 +526,8 @@ void main() {
         self.assertEqual(lines, ["true"] * 7)
 
     def test_audio_bus_mixer_hierarchy_ducking_spatial_and_processors(self):
-        lines = _run_audio("""import Library.Core.Memory.Runtime;
-import Library.Audio.DSP.AudioMath;
-import Library.Audio.DSP.BusMixer;
+        lines = _run_audio("""import Library.Audio.DSP.AudioMath;
+import Library.Audio.DSP.AudioBusMixer;
 import Library.Audio.DSP.AudioParameters;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.EffectChain;
@@ -704,7 +703,7 @@ void main() {
 
     def test_wav_and_flac_codecs(self):
         lines = _run_audio("""import Library.Audio.FlacCodec;
-import Library.Audio.Formats;
+import Library.Audio.SampleFormat;
 import Library.Audio.WavCodec;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.ByteWriter;
@@ -787,7 +786,7 @@ void main() {
     def test_midi_mpe_and_transport(self):
         lines = _run_audio("""import Library.Audio.Midi;
 import Library.Audio.MidiTables;
-import Library.Audio.Transport;
+import Library.Audio.AudioTransport;
 import Library.Core.Bytes.Bytes;
 import Library.Core.Bytes.ByteWriter;
 import Library.Core.Error;
@@ -893,8 +892,8 @@ void main() {
         self.assertEqual(lines, ["true"] * 7)
 
     def test_realtime_dsp_effect_enforcement(self):
-        lines = _run_audio("""import Library.Audio.DSP.Biquad;
-import Library.Audio.DSP.BusMixer;
+        lines = _run_audio("""import Library.Audio.DSP.BiquadFilter;
+import Library.Audio.DSP.AudioBusMixer;
 import Library.Audio.DSP.AudioParameters;
 import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.EffectChain;
@@ -905,8 +904,8 @@ import Library.Audio.DSP.SignalGraph;
 import Library.Audio.DSP.SmoothParam;
 import Library.Audio.Midi;
 import Library.Audio.MidiTables;
-import Library.Audio.Realtime.BlockPool;
-import Library.Audio.Transport;
+import Library.Audio.Realtime.AudioBlockPool;
+import Library.Audio.AudioTransport;
 import Library.Core.MemoryRange;
 import Library.Core.Concurrency.BankSwitch;
 import Library.Core.Concurrency.MpscRing;
@@ -960,7 +959,7 @@ void main() {
             ),
             (
                 "AudioBusMixer.addDuckingRule in @dsp",
-                "import Library.Audio.DSP.BusMixer;\nimport Library.Core.Collections.Handle;\n"
+                "import Library.Audio.DSP.AudioBusMixer;\nimport Library.Core.Collections.Handle;\n"
                 "@dsp void illegal(AudioBusMixer m) { m.addDuckingRule(Handle<AudioBus>(1), Handle<AudioBus>(2)); }\nvoid main() {}\n",
             ),
         )

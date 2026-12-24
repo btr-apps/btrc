@@ -23,10 +23,6 @@ public struct DirEntry {
 		self.isFile = isFile;
 		self.isSymlink = isSymlink;
 	}
-
-	@inline @noThrow public bool operator ==(DirEntry other) {
-		return self.name == other.name && self.path == other.path && self.isDirectory == other.isDirectory && self.isFile == other.isFile && self.isSymlink == other.isSymlink;
-	}
 }
 
 /// Goes through everything beneath a folder, one entry at a time: the entries of each folder in the order of their names, and

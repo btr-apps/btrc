@@ -9,20 +9,6 @@ public struct JpegMetadata {
 	public MemoryRange<u8>? exifPayload = null;
 	/// The color profile from the `APP2` (`ICC_PROFILE\0`) segments, or `null` if there is none or a piece of it is missing.
 	public MemoryRange<u8>? iccProfile = null;
-
-	@noThrow private static bool optionalBytesEqual(MemoryRange<u8>? a, MemoryRange<u8>? b) {
-		if (a == null && b == null) {
-			return true;
-		}
-		if (a == null || b == null) {
-			return false;
-		}
-		return a == b;
-	}
-
-	@noThrow public bool operator ==(JpegMetadata other) {
-		return JpegMetadata.optionalBytesEqual(self.exifPayload, other.exifPayload) && JpegMetadata.optionalBytesEqual(self.iccProfile, other.iccProfile);
-	}
 }
 
 /// Pure-btrc ISO/IEC 10918-1 JPEG encoder and decoder.
