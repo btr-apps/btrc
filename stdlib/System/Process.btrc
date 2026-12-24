@@ -285,7 +285,9 @@ public class Process {
 
 	/// Runs `program` in the folder `cwd` and returns what it wrote. It's looked up as `findExecutable` does. A relative path starts from
 	/// the folder of this program, not from `cwd`, and so does a relative folder in `PATH`. `args` don't include the program itself.
-	/// Android, iOS and iPadOS can't start a child in another folder, so `cwd` throws `SystemErrorKind.Unsupported` there.
+	/// Android, iOS and iPadOS can't start a child in another folder, so `cwd` throws `SystemErrorKind.Unsupported` there. Windows
+	/// starts none in a folder whose full path is longer than 258 characters. The error for a folder that the child can't start in names
+	/// that folder.
 	///
 	/// The child gets this program's variables with those of `env` added or in their place. With `inheritEnv = false` it gets only `env`;
 	/// so to leave one out, take it from a copy of `Env.all()`. Many programs for Windows don't start without `SystemRoot`.

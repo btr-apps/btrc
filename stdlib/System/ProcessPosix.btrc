@@ -20,10 +20,8 @@ import Library.System.ProcessRun;
 import Library.System.ProcessSpawn;
 import Library.System.ProcessTable;
 import Library.System.ProcessTree;
-import Library.System.RawFolder;
 import Library.System.RawPosix;
 import Library.System.SignalTable;
-import Library.System.SpawnTarget;
 
 const i64 PIPE_CHUNK = 65536;
 /// Reading fewer bytes than this at once isn't worth a call.
@@ -155,8 +153,7 @@ u32 platformProcessEffectiveUid() {
 /// Whether `path` is a file that this program may run. Its mode alone doesn't tell for whom.
 bool isPosixProgram(string path) {
 	try {
-		faccessat(i32(AT_FDCWD()), path, i32(X_OK()), accessFlag());
-		return File.info(path).isFile;
+		return mayRunOrEnter(path) && File.info(path).isFile;
 	} catch (IError ignored) {
 		return false;
 	}

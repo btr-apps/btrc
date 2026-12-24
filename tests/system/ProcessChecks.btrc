@@ -131,6 +131,35 @@ void checkBytesAndKinds(Checks check, string own, string top) {
 	check.that(Process.runStatus(own, ["flood", "100000"]) == 0, "the status of a child that writes 100 MB");
 }
 
+/// A folder that is there and that no child can start in is named in the error, not the program.
+void checkRefusedFolder(Checks check, string own, string top) {
+	string folder = Path.join(top, "no way in");
+	if (hostPathStyle() == PathStyle.Windows) {
+		folder = Path.join(top, "x".repeat(258 - top.length - 1));
+		Directory.create(folder);
+		check.that(Process.runStatus(own, ["code", "0"], cwd = folder) == 0, "a child in a folder with 258 characters");
+		folder += "x";
+		Directory.create(folder);
+	} else if (Process.effectiveUid() == 0) {
+		Console.print("NOT TESTED: a folder that a child may not enter: root may enter every one");
+		return;
+	} else {
+		Directory.create(folder, 0o600);
+	}
+	for way in ["run", "spawn"] {
+		try {
+			if (way == "run") {
+				Process.run(own, ["code", "0"], cwd = folder);
+			} else {
+				Process.spawn(own, ["code", "0"], cwd = folder).close();
+			}
+			check.that(false, f"{way} in a folder that a child can't start in: no error");
+		} catch (SystemError e) {
+			check.that(e.message().contains(folder) && !e.message().contains(own), f"{way} in a folder that a child can't start in: {e.message()}");
+		}
+	}
+}
+
 /// Works in the empty folder `top`. `own` is the path of this program.
 public void checkProcesses(Checks check, string own, string top) {
 	bool windows = hostPathStyle() == PathStyle.Windows;
@@ -215,6 +244,7 @@ public void checkProcesses(Checks check, string own, string top) {
 	check.kind(SystemErrorKind.NotDirectory, "a file as folder", () => {
 		Process.run(own, ["folder"], cwd = own);
 	});
+	checkRefusedFolder(check, own, top);
 	check.kind(SystemErrorKind.NotFound, "missing program", () => {
 		Process.run("btrc no such program");
 	});

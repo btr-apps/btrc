@@ -257,7 +257,10 @@ u32 winStartFlags() {
 }
 
 /// The error for a program that `CreateProcessW` didn't start.
-SystemError winStartError(PlatformError e, string program) {
+SystemError winStartError(PlatformError e, string program, string? cwd) {
+	if (cwd != null && e.code == i32(ERROR_DIRECTORY())) {
+		return SystemError.fromPlatformError(e, cwd);
+	}
 	if (e.code == i32(ERROR_BAD_EXE_FORMAT()) || e.code == i32(ERROR_EXE_MACHINE_TYPE_MISMATCH())) {
 		return notAProgram("CreateProcessW", e.code, program);
 	}
@@ -279,7 +282,7 @@ PlatformChildProcess platformSpawnProcess(string program, Vector<string> args, M
 		ownedWinHandle(started.threadHandle()).close();
 		return PlatformChildProcess(ownedWinHandle(started.processHandle()), i32(started.processId()));
 	} catch (PlatformError e) {
-		throw winStartError(e, program);
+		throw winStartError(e, program, cwd);
 	}
 }
 
@@ -403,7 +406,7 @@ class WinRun {
 			if (job != null && e.code == i32(ERROR_ACCESS_DENIED())) {
 				return false;
 			}
-			throw winStartError(e, self.run.program);
+			throw winStartError(e, self.run.program, self.run.cwd);
 		} finally {
 			attributes.close();
 		}
