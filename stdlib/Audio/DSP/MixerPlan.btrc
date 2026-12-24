@@ -3,7 +3,7 @@
 //! Like the `GraphPlan` in it, a plan refers to nothing that an edit of the mixer replaces.
 
 import Library.Audio.DSP.AudioMath;
-import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.GraphPlan;
 import Library.Core.Atomic;
 import Library.Core.Collections.HandleTable;

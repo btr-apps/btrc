@@ -91,8 +91,10 @@ class AudioThreadsTest(unittest.TestCase):
 		IAudioProcessor added = ReverbProcessor();
 		if (edits % 2 == 0) { added = BiquadProcessor(); }
 		u64 stage = chain.add(added);
-		chain[first]?.setParam(DELAY_PARAM_TIME_L_MS, f32(1 + edits % 20));
-		chain[stage]?.setParam(0, f32(edits % 7));
+		AudioParameters? delay = chain[first].parameters;
+		if (delay != null) { delay[DELAY_PARAM_TIME_L_MS] = f32(1 + edits % 20); }
+		AudioParameters? other = chain[stage].parameters;
+		if (other != null) { other[0] = f32(edits % 7); }
 		chain.prepare(edits % 3 == 0 ? 44100.0 : 48000.0, 32 + edits % 64);
 		if (edits % 5 == 0) { chain.reset(); }
 		chain.remove(stage);

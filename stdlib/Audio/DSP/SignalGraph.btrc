@@ -17,9 +17,9 @@
 //! ```
 
 import Library.Audio.DSP.AudioMath;
-import Library.Audio.DSP.Effects;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
 import Library.Audio.DSP.GraphPlan;
-import Library.Audio.DSP.ProcessorState;
 import Library.Audio.DSP.StereoSource;
 import Library.Audio.Realtime.PlanSwitch;
 import Library.Core.Bytes.Fnv1a64;
@@ -370,14 +370,14 @@ public class SignalGraph implements IStereoSource, ISignalRouting {
 			h.updateU64(u64(Math.f32ToBits(node.gain.get())));
 			IAudioProcessor? proc = node.processor;
 			if (proc != null) {
-				i64 pc = proc.paramCount;
-				h.updateU64(u64(pc));
-				for (i64 p = 0; p < pc; p += 1) {
-					ParamSpec? sp = proc.paramSpec(p);
-					if (sp != null) {
-						h.updateString(sp.name);
+				AudioParameters parameters = proc.parameters;
+				h.updateU64(u64(parameters.length));
+				for (i64 p = 0; p < parameters.length; p += 1) {
+					AudioParameter? parameter = parameters.parameter(p);
+					if (parameter != null) {
+						h.updateString(parameter.name);
 					}
-					h.updateU64(u64(Math.f32ToBits(proc.getParam(p))));
+					h.updateU64(u64(Math.f32ToBits(parameters[p])));
 				}
 			}
 			for input in node.inputs {

@@ -95,8 +95,11 @@ void tell(i64 places) { Console.print(f"wrong {Places.wrong} inside {places > 0}
 """
 
 IMPORTS = """import Library.Audio.DSP.BusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.EffectChain;
 import Library.Audio.DSP.Effects;
-import Library.Audio.DSP.ProcessorState;
+import Library.Core.Math.ParameterRange;
 import Library.Audio.DSP.SignalGraph;
 import Library.Audio.DSP.StereoSource;
 import Library.Audio.Realtime.PlanSwitch;
@@ -210,7 +213,7 @@ class Adds extends AudioProcessorBase {
 	f32 amount;
 	public f64 lastRate = 0.0;
 	public Adds(f32 amount) {
-		super([ParamSpec(0, "unused", "norm", 0.0, 1.0, 0.0, ParamTaper.Linear)]);
+		super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]);
 		self.amount = amount;
 	}
 	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {

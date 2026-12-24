@@ -26,10 +26,13 @@ from manifests import manifest  # noqa: E402
 
 IMPORTS = """import Library.Audio.DSP.Biquad;
 import Library.Audio.DSP.BusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.EffectChain;
 import Library.Audio.DSP.Effects;
-import Library.Audio.DSP.ProcessorState;
 import Library.Audio.DSP.SignalGraph;
 import Library.Core.Atomic;
+import Library.Core.Math.ParameterRange;
 """
 
 # Counts the states it makes and notes the rate of the last one, and passes its input on.
@@ -39,7 +42,7 @@ class PrepareProbe extends AudioProcessorBase {
 	public f64 lastRate = 0.0;
 
 	public PrepareProbe() {
-		super([ParamSpec(0, "unused", "norm", 0.0, 1.0, 0.0, ParamTaper.Linear)]);
+		super([AudioParameter("unused", "", ParameterRange(0.0, 1.0, 0.0))]);
 	}
 
 	public override IAudioProcessorState newState(f64 sampleRate, i64 maxBlockSize) {

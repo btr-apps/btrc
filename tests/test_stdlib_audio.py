@@ -197,7 +197,8 @@ void main() {
 
     def test_biquad_smoothing_and_automation_parity(self):
         lines = _run_audio("""import Library.Audio.DSP.Biquad;
-import Library.Audio.DSP.Smoothing;
+import Library.Audio.DSP.SmoothParam;
+import Library.Core.Math.Curve;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -293,24 +294,20 @@ void main() {
 	Console.print(badSrRejected && mono && prev > 0.9999 && ramp[0] > 0.0 && ramp[47] == 1.0 && !linS.isSmoothing
 		&& Math.isFinite(f64(gStep)) && hiStart >= 19900.0 && hiMid > 19960.0 && midLinDone && midLinSnap);
 
-	// 4. ParamAutomation 1x512 vs 8x64 parity + encapsulated AutomationPoint + NaN/Inf rejection.
-	ParamAutomation lane = ParamAutomation(0.0);
-	bool rejNan = false; try { lane.addPoint(0, f32(Math.nan())); } catch (InvalidArgumentError e) { rejNan = true; }
-	bool rejInf = false; try { lane.addPoint(1, f32(Math.inf())); } catch (InvalidArgumentError e) { rejInf = true; }
-	lane.addPoint(0, 0.1, AutomationCurve.Linear);
-	lane.addPoint(128, 0.9, AutomationCurve.Exponential);
-	lane.addPoint(256, 0.2, AutomationCurve.SCurve);
-	lane.addPoint(384, 0.8, AutomationCurve.Step);
-	lane.addPoint(448, 0.5, AutomationCurve.Linear);
-	AutomationPoint? pt0 = lane.pointAt(0);
+	// 4. An automation lane as a Curve over sample numbers: 1x512 vs 8x64 parity, its points, NaN/Inf rejection.
+	bool rejNan = false; try { Curve.flat(0.0).with(CurvePoint(0.0, Math.nan())); } catch (InvalidArgumentError e) { rejNan = true; }
+	bool rejInf = false; try { Curve.flat(0.0).with(CurvePoint(1.0, Math.inf())); } catch (InvalidArgumentError e) { rejInf = true; }
+	Curve lane = Curve.flat(0.1).with(CurvePoint(448.0, 0.5)).with(CurvePoint(128.0, 0.9, CurveShape.Exponential))
+		.with(CurvePoint(384.0, 0.8, CurveShape.Step)).with(CurvePoint(256.0, 0.2, CurveShape.Eased));
+	CurvePoint pt0 = lane.points[0];
 	MemoryRange<f32> oneShot = MemoryRange.allocate<f32>(512);
-	lane.renderBlock(0, oneShot, 512);
+	lane.fill<f32>(0.0, 1.0, oneShot);
 	MemoryRange<f32> chunked = MemoryRange.allocate<f32>(512);
 	MemoryRange<f32> tmp = MemoryRange.allocate<f32>(64);
-	for (i64 blk = 0; blk < 8; blk += 1) { lane.renderBlock(blk * 64, tmp, 64); chunked.copyRange(blk * 64, tmp, 0, 64); }
+	for (i64 blk = 0; blk < 8; blk += 1) { lane.fill<f32>(f64(blk * 64), 1.0, tmp); chunked.copyRange(blk * 64, tmp, 0, 64); }
 	MemoryRange<f32> satOut = MemoryRange.allocate<f32>(4);
-	lane.renderBlock(I64_MAX - 1, satOut, 4);
-	bool autoExact = satOut[0] == 0.5 && satOut[3] == 0.5 && pt0 != null && pt0.samplePos == 0 && pt0.value == 0.1;
+	lane.fill<f32>(f64(I64_MAX - 1), 1.0, satOut);
+	bool autoExact = satOut[0] == 0.5 && satOut[3] == 0.5 && lane.length == 5 && pt0.x == 0.0 && pt0.y == 0.1;
 	for (i64 i = 0; i < 512; i += 1) { if (Math.f32ToBits(oneShot[i]) != Math.f32ToBits(chunked[i])) { autoExact = false; } }
 	Console.print(rejNan && rejInf && autoExact && oneShot[400] == 0.8 && Math.absFloat(f64(oneShot[64]) - 0.5) < 0.001);
 }
@@ -320,7 +317,11 @@ void main() {
     def test_composable_processors_effect_chain_and_signal_graph(self):
         lines = _run_audio("""import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.Biquad;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.EffectChain;
 import Library.Audio.DSP.Effects;
+import Library.Core.Math.ParameterRange;
 import Library.Audio.DSP.ReverbDelay;
 import Library.Audio.DSP.SignalGraph;
 import Library.Core.Error;
@@ -331,14 +332,14 @@ import Library.Core.Vector;
 // Custom user-defined IAudioProcessor proving SignalGraph & EffectChain are open to external DSP nodes.
 class CustomDcOffsetProcessor extends AudioProcessorBase {
 	public CustomDcOffsetProcessor(f32 offset = 0.0) {
-		super([ParamSpec(0, "dc_offset", "norm", -1.0, 1.0, 0.0, ParamTaper.Linear)]);
-		self.setParam(0, offset);
+		super([AudioParameter("dc_offset", "", ParameterRange(-1.0, 1.0, 0.0))]);
+		self.parameters[0] = offset;
 	}
 
 	@dsp public override void reset() {}
 
 	@dsp public override void processBlock(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
-		f32 off = self.getParam(0);
+		f32 off = self.parameters[0];
 		i64 n = frames < left.length ? frames : left.length;
 		if (n > right.length) { n = right.length; }
 		for (i64 i = 0; i < n; i += 1) {
@@ -407,7 +408,7 @@ void main() {
 		&& chain.remove(hPan) && !chain.contains(hPan) && chain[hPan] == null && chain.length == 7;
 	Console.print(parityOk && removeOk);
 
-	// 2. Standardized InvalidArgumentError contracts on DelayLine, CombFilter, AllPassDiffuser, ReverbTank, ParamSpec.
+	// 2. Standardized InvalidArgumentError contracts on DelayLine, CombFilter, AllPassDiffuser, ReverbTank, ParameterRange.
 	bool contractsOk = true;
 	try { DelayLine(0); contractsOk = false; } catch (InvalidArgumentError e) {}
 	try { CombFilter(-4); contractsOk = false; } catch (InvalidArgumentError e) {}
@@ -415,7 +416,7 @@ void main() {
 	try { ReverbTank(0.0); contractsOk = false; } catch (InvalidArgumentError e) {}
 	try { ReverbTank(Math.nan()); contractsOk = false; } catch (InvalidArgumentError e) {}
 	try { ReverbTank(48000.0, -1.0); contractsOk = false; } catch (InvalidArgumentError e) {}
-	try { ParamSpec(0, "bad", "dB", 10.0, 5.0, 7.0); contractsOk = false; } catch (InvalidArgumentError e) {}
+	try { AudioParameter("bad", "dB", ParameterRange(10.0, 5.0, 7.0)); contractsOk = false; } catch (InvalidArgumentError e) {}
 	// High sample rate (768 kHz) ReverbTank & DelayProcessor work cleanly without hardcoded 48kHz assumptions.
 	ReverbTank hiTank = ReverbTank(768000.0, 0.5);
 	var (rvL, rvR) = hiTank.processSample(f32(Math.nan()), f32(Math.inf()), 0.5, 0.2, 10.0, 1.0);
@@ -524,7 +525,11 @@ void main() {
     def test_audio_bus_mixer_hierarchy_ducking_spatial_and_processors(self):
         lines = _run_audio("""import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.BusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.EffectChain;
 import Library.Audio.DSP.Effects;
+import Library.Core.Math.ParameterRange;
 import Library.Core.Error;
 import Library.Core.Math;
 import Library.Core.MemoryRange;
@@ -883,9 +888,13 @@ void main() {
     def test_realtime_dsp_effect_enforcement(self):
         lines = _run_audio("""import Library.Audio.DSP.Biquad;
 import Library.Audio.DSP.BusMixer;
+import Library.Audio.DSP.AudioParameters;
+import Library.Audio.DSP.AudioProcessor;
+import Library.Audio.DSP.EffectChain;
 import Library.Audio.DSP.Effects;
+import Library.Core.Math.ParameterRange;
 import Library.Audio.DSP.SignalGraph;
-import Library.Audio.DSP.Smoothing;
+import Library.Audio.DSP.SmoothParam;
 import Library.Audio.Midi;
 import Library.Audio.MidiTables;
 import Library.Audio.Realtime.BlockPool;

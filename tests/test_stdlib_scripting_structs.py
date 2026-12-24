@@ -525,7 +525,7 @@ void main() {
 
     def test_audio_dsp_slab_parity_and_packed_layouts(self):
         lines = self._run(["Library.Core", "Library.Audio"], r"""
-import Library.Audio.DSP.{AudioMath, Biquad, Effects, ReverbDelay, SignalGraph, Smoothing};
+import Library.Audio.DSP.{AudioMath, AudioParameters, AudioProcessor, Biquad, Effects, ReverbDelay, SignalGraph, SmoothParam};
 import Library.Audio.{Midi, Transport};
 
 @dsp bool verifyDspConstructors() {
@@ -609,10 +609,10 @@ void main() {
 	// 3. DelayProcessor hoisted-buffer processBlock vs per-sample DelayLine bit-exact parity.
 	DelayProcessor dpProc = DelayProcessor(500.0);
 	dpProc.prepare(48000.0, 256);
-	dpProc.setParam(DELAY_PARAM_TIME_L_MS, 2.5);
-	dpProc.setParam(DELAY_PARAM_TIME_R_MS, 3.75);
-	dpProc.setParam(DELAY_PARAM_FEEDBACK, 0.45);
-	dpProc.setParam(DELAY_PARAM_MIX, 0.5);
+	dpProc.parameters[DELAY_PARAM_TIME_L_MS] = 2.5;
+	dpProc.parameters[DELAY_PARAM_TIME_R_MS] = 3.75;
+	dpProc.parameters[DELAY_PARAM_FEEDBACK] = 0.45;
+	dpProc.parameters[DELAY_PARAM_MIX] = 0.5;
 	DelayLine refDL = DelayLine(i64(Math.ceil(0.5 * 48000.0)) + 16);
 	DelayLine refDR = DelayLine(i64(Math.ceil(0.5 * 48000.0)) + 16);
 	MemoryRange<f32> dL = MemoryRange.allocate<f32>(n);
