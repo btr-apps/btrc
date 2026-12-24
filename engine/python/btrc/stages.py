@@ -134,9 +134,19 @@ class Stages(Annotations, Constants, Run):
                      or self.target.unwritable.search(part)), None)
 
     def declarations(self, path: str):
-        """A module's declarations in order, each as [label, n, whether it is the entry point]."""
+        """A module's declarations in order, each as [label, n, whether it is an entry point for this target]."""
         [parsed] = yield [("parse", path)]
-        return [[each["label"], each["n"], each["entry"]] for each in (parsed or {}).get("declarations", [])]
+        effect = self.target.entries
+        return [[each["label"], each["n"], effect in each["declares"].get("effects", ()) if effect else each["entry"]]
+                for each in (parsed or {}).get("declarations", [])]
+
+    def compiled_here(self, path: str):
+        """The same, without what this target doesn't compile: see @entries."""
+        declarations, module = yield [("declarations", path), ("module", path)]
+        if not self.target.entries:
+            return declarations
+        [used] = yield [("in use",)]
+        return [each for each in declarations if [module, *each[:2]] in used]
 
     def declaration(self, path: str, label: str, n: int):
         """What the check of one declaration reads from its file. Nothing here depends on where the
@@ -450,7 +460,9 @@ class Stages(Annotations, Constants, Run):
         [scope] = yield [("scope", path)]
         for line, column, name in scope["unknown"]:
             found.append([file, line, column, "E0112", f"there's no module '{name}'"])
-        made = yield [("check", path, each["label"], each["n"]) for each in parsed["declarations"]]
+        here = [each[:2] for each in (yield from self.compiled_here(path))]
+        checks = dict(zip(map(tuple, here), (yield [("check", path, *each) for each in here])))
+        made = [checks.get((each["label"], each["n"])) for each in parsed["declarations"]]
         errors, entries, seen = [], 0, {}  # each error with its token, counted from the start of the file
         for declaration, each in zip(parsed["declarations"], made):
             # A type's declaration numbers its tokens without its members: `table` maps them back.

@@ -2,6 +2,7 @@
 
 @partial
 @separator("_q")
+@entries(gpuEntry)
 @binary(".", precedence = 1, family = "member")
 @binary("*", "/", "%", precedence = 3, family = "arithmetic")
 @binary("+", "-", precedence = 4, family = "arithmetic")
