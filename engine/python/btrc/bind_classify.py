@@ -40,7 +40,7 @@ class Classifier:
         self.cb_names, self.used_views = cb_names, set()
         self._rx_handles = [(re.compile(h["pattern"]), h, h.get("catchAll", "").startswith("t"),
                              h.get("noAggregate", "").startswith("t"), h.get("rawType", raw_ptr),
-                             bool(h.get("abiType")), h.get("noTag", "").startswith("t"),
+                             bool(h.get("abiType") or h.get("_synthetic")), h.get("noTag", "").startswith("t"),
                              h.get("recTag", "")) for h in conv.handles]
         self._blocking_kinds = frozenset(s.strip() for s in surface.part("host", "blockingKinds").split(",") if s)
         self._infallible = self._rule_words("infallible", "symbols", False)
@@ -276,8 +276,10 @@ class Classifier:
                 is_null = (False if po == "nonnull" else True if po in ("nullable", "nullable_consumed")
                            else (ref.nullable if ref.nullable is not None
                                  else bool(p.optional or (h.nullable and not ref.in_nonnull_region))))
-                c_abi = (h.c_type if fn.kind == "objc_msg"
-                         else (h.raw_type if fn.kind in ("jvm_fn", "idl_fn") else (h.abi_type or self._c_abi(ref))))
+                # C has no cast to a union, and a transparent one takes a `void *` for any of its pointers.
+                in_union = ref.pointers == 0 and br.is_ptr_union_val(ref.base, ref.c_tag, self.unit)
+                c_abi = (h.c_type if fn.kind == "objc_msg" else h.raw_type if fn.kind in ("jvm_fn", "idl_fn")
+                         else h.abi_type or (self.surf.part("cb", "cVoidPtr") if in_union else self._c_abi(ref)))
                 params.append(BoundParam(pname, "handle", self._opt(h.name, is_null), h.raw_type, c_abi, ref.raw,
                                          "manifest" if po else ("decl" if ref.ownership_attr else "convention"),
                                          is_null, own, h.name, orig_idx=i))
@@ -333,8 +335,8 @@ class Classifier:
             if ret_own == "borrowed" and h.release and not (h.ownership == "rc" and h.retain):
                 raise self._err(f"borrowed result '{sym_key}' cannot wrap releasing handle '{h.name}' without retain")
             nonnull_decl = rref.nullable is False or (rref.in_nonnull_region and rref.nullable is not True)
-            ret_null = bool(rref.nullable is True or (
-                h.raw_type == self._mp("rawPtr") and not nonnull_decl and not no_null_chk))
+            ret_null = not no_null_chk and bool(
+                rref.nullable is True or (h.raw_type == self._mp("rawPtr") and not nonnull_decl))
             ret_role, ret_h, raw_res, ret_type = "handle", h.name, h.raw_type, self._opt(h.name, ret_null)
         else:
             raise self._err(f"cannot classify result of '{sym_key}' (type '{fn.result.raw}')")

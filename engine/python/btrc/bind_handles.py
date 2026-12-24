@@ -140,7 +140,8 @@ def _spec_ok(spec: dict[str, str], raw: str, c_tag: str, conv: Convention, unit:
         return c_tag != conv.first_token("enum_kw") and (rtag == "*" or c_tag == rtag)
     return not br.is_non_handle_type(raw, unit, conv, spec.get("noAggregate", "").startswith("t"), c_tag,
                                      spec.get("rawType", raw_ptr), raw_ptr, raw_void,
-                                     bool(spec.get("abiType")), spec.get("noTag", "").startswith("t"))
+                                     bool(spec.get("abiType") or spec.get("_synthetic")),
+                                     spec.get("noTag", "").startswith("t"))
 
 
 def _sig_for(spec: dict[str, str], hname: str, raw: str, c_tag: str, c_tok: str) -> tuple[str, str, str]:

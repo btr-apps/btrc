@@ -33,19 +33,6 @@ class KnownBugs(Case):
 
 
 class KnownReaderBugs(Bindings):
-    @unittest.expectedFailure  # "cannot classify parameter 'to'": a pattern can't name a union (glibc's connect)
-    def test_a_record_that_a_transparent_union_takes(self):
-        self.assert_prints("7", "UnionArg", (
-            "#include <stdint.h>\nstruct addr { int32_t port; };\nstruct addr6 { int32_t port; int32_t zone; };\n"
-            "typedef union { const struct addr *a; const struct addr6 *b; } ADDR_ARG\n"
-            "    __attribute__ ((__transparent_union__));\n"
-            "static inline int32_t port_of(ADDR_ARG to) { return to.a->port; }\n"), binding(
-            "UnionArg.Raw", ["port_of"], "posix", (
-                '[[native.bindings.records]]\nname = "Addr"\nc-type = "struct addr"\n'
-                'handle-pattern = "^ADDR_ARG$"\nhandle-c-type = "const struct addr *"\n'
-                'fields = [{ name = "port", type = "i32" }]\n')),
-            "void main() {\n\tAddr a = Addr();\n\ta.setPort(7);\n\tConsole.print(port_of(a));\n}\n")
-
     @unittest.expectedFailure  # "cannot locate sdk-header 'stdio.h'", though the mistake is in the conventions
     def test_a_mistake_in_the_conventions_is_the_error(self):
         def errors(name: str, convention: str, extra: str = "") -> list[str]:
@@ -59,16 +46,6 @@ class KnownReaderBugs(Bindings):
             "`ownership`"])
         self.assertEqual(errors("NoName", "nothing"), [
             "btrc.toml: error E0144: NoName.Raw: unknown convention 'nothing'"])
-
-    @unittest.expectedFailure  # the wrapper throws on NULL and still returns a `DirectoryStream?` (the NDK's opendir)
-    def test_a_handle_whose_null_is_an_error_is_never_null(self):
-        self.assert_prints("open", "NullErrno", (
-            "#include <dirent.h>\n#ifndef __clang__\n#define _Nullable\n#endif\n"
-            "static inline DIR *_Nullable open_folder(const char *path) { return opendir(path); }\n"), binding(
-            "NullErrno.Raw", ["open_folder"], "posix",
-            '[native.bindings.overrides.open_folder]\nstatus = "nullErrno"\n'),
-            'void main() {\n\tDirectoryStream folder = open_folder(".");\n\ttry {\n\t\tConsole.print("open");\n'
-            "\t} finally {\n\t\tfolder.close();\n\t}\n}\n")
 
 
 if __name__ == "__main__":
