@@ -284,6 +284,10 @@ LINUX_STUB_HEADERS = {
 }
 
 WIN32_STUB_HEADERS = {
+    # gcc's own header goes on to the one of the system.
+    "usr/include/stdint.h": "".join(
+        f"typedef __INT{bits}_TYPE__ int{bits}_t; typedef __UINT{bits}_TYPE__ uint{bits}_t;\n" for bits in (8, 16, 32, 64)
+    ) + "typedef __INTPTR_TYPE__ intptr_t; typedef __UINTPTR_TYPE__ uintptr_t;\n",
     "usr/include/windows.h": (
         "#include <stddef.h>\n#include <stdint.h>\n"
         "typedef uint32_t DWORD; typedef uint32_t ULONG; typedef uint32_t UINT; typedef uint16_t WORD;\n"

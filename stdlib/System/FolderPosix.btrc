@@ -107,7 +107,7 @@ struct PosixFolder {
 			target = MemoryRange.allocate<u8>(target.length * 2);
 			length = readlinkat(self.fd.raw(), name, target);
 		}
-		return string.fromBytes(target, length);
+		return string.fromSystemBytes(target, length);
 	}
 
 	private void unlink(string name, i32 flags) {
