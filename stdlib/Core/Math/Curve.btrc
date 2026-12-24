@@ -24,18 +24,17 @@ const i64 BEZIER_MOST_STEPS = 32;
 
 /// How a curve goes from one point to the next.
 public enum CurveShape : u8 {
-	/// Keeps the value until the next point.
-	Step = 0,
-	/// A straight line.
-	Linear = 1,
-	/// By the same factor over the same distance, as loudness and pitch are heard. Between values of different signs, or
-	/// from or to 0, there is no such factor: the line then starts flat and bends like a square.
-	Exponential = 2,
-	/// Starts and ends flat, so that it stands still at both points.
-	Eased = 3,
-	/// Goes through the points without a corner, and never beyond the two values that it is between.
-	Smooth = 4
-}
+/// Keeps the value until the next point.
+Step = 0,
+/// A straight line.
+Linear = 1,
+/// By the same factor over the same distance, as loudness and pitch are heard. Between values of different signs, or
+/// from or to 0, there is no such factor: the line then starts flat and bends like a square.
+Exponential = 2,
+/// Starts and ends flat, so that it stands still at both points.
+Eased = 3,
+/// Goes through the points without a corner, and never beyond the two values that it is between.
+Smooth = 4 }
 
 /// A point of a curve, and the shape of the curve from there to the next point.
 public struct CurvePoint {
