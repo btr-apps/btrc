@@ -212,6 +212,7 @@ class RawUnit:
     sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
     macros: frozenset[str] = frozenset()
     objc_types: set[str] = field(default_factory=set)  # the types and tags that only Objective-C headers declare
+    classes: set[str] = field(default_factory=set)  # and the names of its classes and protocols
     # The tokens of the declaration of each name, `struct x` for a tag, for those who ask with an empty dict.
     statements: dict[str, list[str]] | None = None
 
@@ -499,6 +500,8 @@ def load_conventions(language, extra_files: list[Path | tuple[str, Path]] = ()) 
     return resolve_conventions(decls, frozenset(local_ids))
 
 
-ENTRY_KEYS = frozenset({"module", "conventions", "conventions-file", "os", "sdk-header", "header",
-                        "jar", "sdk-jar", "idl", "include-dirs", "symbols", "overrides", "on",
-                        "records", "handle-arrays", "callbacks", "delegates", "com-sinks", "com-calls"})
+# What an entry of `btrc.toml` says beside its functions.
+EXTRAS = frozenset({"resources", "errors", "infallible", "records", "handle-arrays", "callbacks", "delegates",
+                    "com-sinks", "com-calls"})
+ENTRY_KEYS = EXTRAS | {"module", "conventions", "conventions-file", "os", "sdk-header", "header", "jar", "sdk-jar",
+                       "idl", "include-dirs", "symbols", "overrides", "on"}

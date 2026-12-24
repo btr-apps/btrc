@@ -13,7 +13,8 @@ from . import bind_handles as bhand
 from .bind_com import emit_com_calls
 from .bind_rec import emit_record, is_id, norm_c_abi, resolve_params, resolve_scalar_result
 from .bind_report import check_bind, dispatch_params, takes_context
-from .bind_rules import format_c_abi, resolve_alias
+from .bind_resources import with_resources, wrong_tables
+from .bind_rules import checked, format_c_abi, resolve_alias
 from .bind_valrec import emit_value_record, order_records, rec_tag_aliases, register_value_records
 from .conventions import (C_ABI_RE, BindingError, ClassifiedModule, Convention, HandleSpec, RawFunc, RawUnit,
                           Surface)
@@ -95,7 +96,7 @@ def validate_entry(entry: dict) -> str | None:
                     or any(k in it and type(it[k]) is not bool for k in ("realtime", "nullable"))
                     or any(k in it and not is_id(it[k]) for k in ("result-handle", "result-view"))):
                 return f"com-call '{it['name']}' has invalid slot/handle/result/flag"
-    return None
+    return wrong_tables(entry)
 
 
 def _compile_pat(pat: str, name: str) -> None:
@@ -122,7 +123,8 @@ def collect_views(entry: dict, surf: Surface) -> dict[str, str]:
 
 def prepare_convention(conv: Convention, entry: dict, surf: Surface,
                        unit: RawUnit | None = None) -> tuple[Convention, set[str]]:
-    """Augments `conv` with synthetic handle rules for declared records, arrays, delegates, and COM sinks."""
+    """Augments `conv` with synthetic handle rules for declared records, arrays, delegates, and COM sinks, and with what
+    the entry says of C types: its resources, which of their values are errors, and what never reports one."""
     extra_handles = []
     skip = set()
     tmaps, has_valrec = register_value_records(conv, entry, unit)
@@ -169,9 +171,13 @@ def prepare_convention(conv: Convention, entry: dict, surf: Surface,
             extra_handles.append({"pattern": pat, "name": it["name"], "ownership": "rec_alloc", "rawType": ptr_t,
                                   "cType": norm_c_abi(it.get("handle-c-type", c_vp), "handle-c-type"),
                                   "unify": t_b, "_synthetic": t_b})
-    if not extra_handles and not has_valrec and not skip:
+    handles = with_resources(conv, entry, unit, surf) if entry.get("resources") else conv.handles
+    rules = [{"kind": "status", "types": each, **checked(check)} for each, check in entry.get("errors", {}).items()]
+    if "infallible" in entry:
+        rules.append({"kind": "infallible", "symbols": ",".join(entry["infallible"])})
+    if not extra_handles and handles is conv.handles and not has_valrec and not skip and not rules:
         return conv, skip
-    return replace(conv, type_maps=tmaps, handles=[*extra_handles, *conv.handles]), skip
+    return replace(conv, type_maps=tmaps, handles=[*extra_handles, *handles], rules=[*rules, *conv.rules]), skip
 
 
 def _enc_map(surf: Surface) -> dict[str, str]:

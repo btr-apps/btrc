@@ -21,7 +21,7 @@ from .bind_classify import Classifier
 from .bind_com import type_fields
 from .bind_emit import emit_module  # noqa: F401
 from .bind_report import finalize_report, validate_override
-from .conventions import ENTRY_KEYS, BindingError
+from .conventions import ENTRY_KEYS, EXTRAS, BindingError
 from .scheduler import Again, Job
 from .store import digest, key
 
@@ -90,6 +90,12 @@ def _entry_on(entry: dict, system: str) -> dict:
     return out
 
 
+def _own_convention(entry: dict, system: str, surf: conventions.Surface) -> str:
+    """The convention of the system's own headers, or of its Java classes."""
+    own = dict(each.strip().split(":") for each in surf.part("host", "conventions").split(","))
+    return own.get("java" if entry.keys() & {"jar", "sdk-jar"} else system, "")
+
+
 def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str, surf: conventions.Surface,
                    pkg_files: set[str] | None = None) -> tuple[list[dict], dict[str, str], dict[str, str],
                                                                list[str], list]:
@@ -124,7 +130,7 @@ def parse_manifest(root: str, toml_text: str, lock_text: str, host_os: str, surf
         if (err := _valid_entry(e, surf)) is not None:
             diags.append(["btrc.toml", 0, 0, "E0144", f"invalid btrc.toml: {err}"])
         elif not e.get("os") or host_os in e.get("os", ()):
-            active.append(_entry_on(e, host_os))
+            active.append({"conventions": _own_convention(e, host_os, surf), **_entry_on(e, host_os)})
     root_res = Path(root).resolve()
     for pm in raw_pm:
         # `modules` lists files that keep their own names; `module` and `file` name the module that a file is.
@@ -379,8 +385,7 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     native = tools.get("ok", not run.target.extends)
     custom_inc = [str(Path(root) / d) for d in entry.get("include-dirs", [])]
     quote_dirs = [root] if entry.get("header") else []
-    extras_cfg = {k: entry[k] for k in ("records", "handle-arrays", "callbacks", "delegates",
-                                        "com-sinks", "com-calls") if k in entry}
+    extras_cfg = {k: v for k, v in entry.items() if k in EXTRAS}
     job = {**run.base, "target": target, "other": other, "module": mod_name,
            "conventions": entry.get("conventions", ""), "files": files, "conv_files": convs,
            "search_dirs": custom_inc, "quote_dirs": quote_dirs, "symbols": list(entry.get("symbols", ())),

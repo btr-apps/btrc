@@ -216,3 +216,9 @@ rule c_sdk_of_web;
 rule c_sdk_of_windows;
 @map(kind = "sdk_of", header = "features.h", systems = "linux")
 rule c_sdk_of_linux;
+
+// The libraries of graphics drivers.
+@map(kind = "link_flags", prefix = "vulkan/", flags = "-lvulkan")
+rule c_vulkan_library;
+@map(kind = "link_flags", prefix = "cuda.h", flags = "-lcuda")
+rule c_cuda_library;
