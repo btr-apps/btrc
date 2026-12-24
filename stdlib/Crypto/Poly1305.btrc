@@ -85,10 +85,10 @@ public class Poly1305 {
 		u64 h4 = self.h4;
 		i64 end = at + length;
 		for (i64 pos = at; pos <= end - 16; pos += 16) {
-			u64 t0 = u64(src[pos]) | (u64(src[pos + 1]) << 8) | (u64(src[pos + 2]) << 16) | (u64(src[pos + 3]) << 24);
-			u64 t1 = u64(src[pos + 4]) | (u64(src[pos + 5]) << 8) | (u64(src[pos + 6]) << 16) | (u64(src[pos + 7]) << 24);
-			u64 t2 = u64(src[pos + 8]) | (u64(src[pos + 9]) << 8) | (u64(src[pos + 10]) << 16) | (u64(src[pos + 11]) << 24);
-			u64 t3 = u64(src[pos + 12]) | (u64(src[pos + 13]) << 8) | (u64(src[pos + 14]) << 16) | (u64(src[pos + 15]) << 24);
+			u64 t0 = u64(CodecOps.readU32LE(src, pos));
+			u64 t1 = u64(CodecOps.readU32LE(src, pos + 4));
+			u64 t2 = u64(CodecOps.readU32LE(src, pos + 8));
+			u64 t3 = u64(CodecOps.readU32LE(src, pos + 12));
 			h0 += t0 & 0x3ffffff;
 			h1 += ((t0 >> 26) | (t1 << 6)) & 0x3ffffff;
 			h2 += ((t1 >> 20) | (t2 << 12)) & 0x3ffffff;

@@ -197,10 +197,7 @@ class ChaCha20Blocks {
 		for (i64 b = lane; b < CHACHA_LANES; b += 1) {
 			for (i64 w = 0; w < CHACHA_STATE_WORDS && pos <= end - 4; w += 1) {
 				u32 key = rows[w * CHACHA_LANES + b];
-				data[pos] = data[pos] ^ u8(key & 0xFF);
-				data[pos + 1] = data[pos + 1] ^ u8((key >> 8) & 0xFF);
-				data[pos + 2] = data[pos + 2] ^ u8((key >> 16) & 0xFF);
-				data[pos + 3] = data[pos + 3] ^ u8(key >> 24);
+				CodecOps.writeU32LE(data, pos, CodecOps.readU32LE(data, pos) ^ key);
 				pos += 4;
 			}
 		}

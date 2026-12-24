@@ -442,6 +442,19 @@ class TestKnownAnswers(LimitsTestCase):
                 self.assertEqual(answer, f"true {model(key, nonce, plain, b'\xa5' * aad).hex()}", (cipher, key_bytes, length, aad))
 
 
+class TestKeysStayInside(LimitsTestCase):
+    def test_no_other_package_reaches_the_ciphers_keys(self) -> None:
+        key = "MemoryRange<u8> key = MemoryRange.allocate<u8>(16); "
+        for number, (module, statement, says) in enumerate((
+            ("AESBlocks", "Console.print(AESRoundKeys(key).rounds);", "E0115"),
+            ("GHASH", "GHASHKey(key).wipe();", "E0115"),
+            ("AESGCM", "Console.print(AESGCMKey(key).round.rounds);", "E0115"),
+            ("AESGCM", "Console.print(AESGCMKey(key).hash.powers.length);", "E0115"),
+        )):
+            with self.subTest(statement), self.assertRaisesRegex(AssertionError, says):
+                self.build(f"Outside{number}", f"import Library.Crypto.{module};\n\nvoid main() {{ {key}{statement} }}\n")
+
+
 class TestBrokenRandomSource(LimitsTestCase):
     def test_nothing_goes_on_without_random_numbers(self) -> None:
         copies = {}
