@@ -381,7 +381,7 @@ class Run:
                 inside.setdefault(names[outer], []).append(last)
         # Top-level modules of a @prelude package are imported unasked; subfolders remain opt-in.
         preludes = [[path for path, _ in package["modules"]
-                     if bound[index]["names"].get(path, path) and os.path.dirname(path) == self.roots[index]] * package["prelude"]
+                     if path in modules and os.path.dirname(path) == self.roots[index]] * package["prelude"]
                     for index, package in enumerate(packages)]
         return {"modules": modules, "names": names, "owner": owner, "uses": uses, "inside": inside,
                 "implicit": [[path for other in each for path in preludes[other]] for each in uses],
