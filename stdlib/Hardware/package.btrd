@@ -1,5 +1,0 @@
-//! Declarative cross-platform hardware I/O: HID, Gamepads, USB, and Bluetooth LE.
-
-package Library.Hardware;
-
-dependency Library.Core;

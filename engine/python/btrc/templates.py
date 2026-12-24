@@ -29,7 +29,7 @@ LAYOUT = ("module", "includes", "definitions")  # the slots of a @file layout th
 BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "ret", "check", "after", "env", "cell",
             "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name", *layout.LAYOUT_SLOTS)
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
-OF_TYPE = ("name", "value", "n")  # and those of a template of a generic type
+OF_TYPE = ("name", "value", "n", "stride", "align")  # and those of a template of a generic type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
 
 
@@ -119,9 +119,9 @@ class Emit:
             ("cleanup",) * bool(feature.scoped or feature.annotation("constructor"))
             + ("preconditions", "initStart") * bool(feature.annotation("constructor"))
             + ("unwind",) * bool(language.handler is not None and feature.kind != VALUE)
-            + ("visit",) * ("TypeName" in feature.declares) + ("n",) * self.mutating
+            + ("visit",) * ("TypeName" in feature.declares) + ("n", "inside") * self.mutating
             + ("n", "ret", "expr") * bool(feature.handles or feature.effects)
-            + ("env",) * (feature.callable in ("statements", "reference", "bound"))
+            + ("env",) * (feature.callable in ("statements", "reference", "bound")) + ("owner",) * bool(feature.assigns)
             + ("cell",) * (feature.generated == "cell") + ("failed",) * bool(feature.contract)
             + ("enclosing",) * ("Variable" in feature.declares)
             + ("enclosing", "result", "place") * (feature.kind == VALUE)
@@ -319,7 +319,7 @@ class Target:
             feature = Feature(name, function["result"], None, generics, parameters, [], None, written[0].where)
             feature.language = self.language
             self.emits[name] = self.templates(feature, written)
-            self.supplies[name] = signature, feature
+            self.supplies[name] = signature, feature, bool(function.get("forbids"))
         return self.supplies[name][1] if written else None
 
     def templates(self, owner: Feature | Type, written: list[Declaration], own: tuple = ()) -> list[Emit]:

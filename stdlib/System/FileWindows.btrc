@@ -3,7 +3,6 @@
 import Library.Core.Bytes.Bytes;
 import Library.Interop.Windows.WidePath;
 import Library.Interop.Windows.WideString;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.FolderBackend;
 import Library.System.Path;
@@ -151,7 +150,7 @@ class PlatformFileHandle {
 			if (e.code == i32(ERROR_BROKEN_PIPE())) {
 				return 0;
 			}
-			throw SystemError.fromPlatformError(e, self.filePath);
+			throw e.at(self.filePath);
 		}
 	}
 
@@ -170,7 +169,7 @@ class PlatformFileHandle {
 			got = i64(ReadFile(h, buffer.slice(0, Math.min(buffer.length, WIN_FILE_IO_MAX_CHUNK)), winPlace(offset)));
 		} catch (PlatformError e) {
 			if (e.code != i32(ERROR_HANDLE_EOF())) {
-				throw SystemError.fromPlatformError(e, self.filePath);
+				throw e.at(self.filePath);
 			}
 		}
 		self.seek(position, SEEK_ORIGIN_START);
@@ -191,7 +190,7 @@ class PlatformFileHandle {
 		try {
 			wrote = i64(WriteFile(h, data.sliceTo(Math.min(data.length, WIN_FILE_IO_MAX_CHUNK)), winPlace(offset)));
 		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
+			throw e.at(self.filePath);
 		}
 		self.seek(position, SEEK_ORIGIN_START);
 		return wrote;
@@ -210,7 +209,7 @@ class PlatformFileHandle {
 			u32 wrote = WriteFile(h, data.slice(0, cap), null);
 			return i64(wrote);
 		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
+			throw e.at(self.filePath);
 		}
 	}
 
@@ -222,7 +221,7 @@ class PlatformFileHandle {
 		u32 method = 0;
 		if (origin == SEEK_ORIGIN_START) {
 			if (offset < 0) {
-				throw SystemError(SystemErrorKind.InvalidPath, 0, "File.seek", self.filePath, "resulting file offset is negative");
+				throw PlatformError("File.seek", path = self.filePath, kind = ErrorKind.InvalidPath, detail = "resulting file offset is negative");
 			}
 			method = u32(FILE_BEGIN());
 		} else if (origin == SEEK_ORIGIN_CURRENT) {
@@ -238,7 +237,7 @@ class PlatformFileHandle {
 			WinLargeInteger newPos = SetFilePointerEx(h, dist, method);
 			return newPos.quadPart;
 		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
+			throw e.at(self.filePath);
 		}
 	}
 
@@ -250,7 +249,7 @@ class PlatformFileHandle {
 		try {
 			FlushFileBuffers(h);
 		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
+			throw e.at(self.filePath);
 		}
 	}
 
@@ -271,12 +270,12 @@ class PlatformFileHandle {
 			savedPos = SetFilePointerEx(h, zero, u32(FILE_CURRENT())).quadPart;
 			SetFilePointerEx(h, target, u32(FILE_BEGIN()));
 		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
+			throw e.at(self.filePath);
 		}
 		try {
 			SetEndOfFile(h);
 		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
+			throw e.at(self.filePath);
 		} finally {
 			try {
 				WinLargeInteger restore = WinLargeInteger();
@@ -315,7 +314,7 @@ class PlatformFileHandle {
 		try {
 			return GetFileInformationByHandle(h);
 		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
+			throw e.at(self.filePath);
 		}
 	}
 
@@ -352,9 +351,9 @@ void winCopyMark(string from, string to) {
 	try {
 		// The full path, because `a:Zone.Identifier` would name a drive.
 		File.writeBytes(f"{fullPath(to)}{stream}", File.readBytes(f"{fullPath(from)}{stream}"));
-	} catch (SystemError e) {
+	} catch (PlatformError e) {
 		// There is none, or one of the file systems has no streams.
-		if (e.kind != SystemErrorKind.NotFound && e.kind != SystemErrorKind.InvalidPath) {
+		if (e.kind != ErrorKind.NotFound && e.kind != ErrorKind.InvalidPath) {
 			throw e;
 		}
 	}
@@ -369,7 +368,7 @@ bool platformFileExists(string path) {
 	try {
 		platformFileInfo(path);
 		return true;
-	} catch (SystemError ignored) {
+	} catch (PlatformError ignored) {
 		return false;
 	}
 }
@@ -398,7 +397,7 @@ WinByHandleFileInfo winAskFollowing(string path) {
 			h.close();
 		}
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -437,20 +436,20 @@ FileInfo winDeviceInfo(string path) {
 		winOpenToAsk(path, true).close();
 	} catch (PlatformError e) {
 		if (winIsMissing(e)) {
-			throw SystemError.fromPlatformError(e, path);
+			throw e.at(path);
 		}
 	}
 	return FileInfo(0, false, false, false, DEVICE_MODE, 0);
 }
 
 /// The error for a file that didn't open. Windows says "access denied" or "not found" for a folder.
-SystemError winFileError(PlatformError e, string path) {
+PlatformError winFileError(PlatformError e, string path) {
 	try {
 		if (platformFileInfo(path).isDirectory) {
-			return SystemError(SystemErrorKind.IsDirectory, e.code, e.operation, path, "it is a folder");
+			return PlatformError(e.operation, e.code, path, kind = ErrorKind.IsDirectory, detail = "it is a folder");
 		}
 	} catch (IError ignored) {}
-	return SystemError.fromPlatformError(e, path);
+	return e.at(path);
 }
 
 /// The access list for something new whose `mode` gives a right to nobody but the owner: the owner, the administrators and the
@@ -481,7 +480,7 @@ FileInfo platformFileInfo(string path) {
 	try {
 		GetFileAttributesExW(widePath(path), i32(GetFileExInfoStandard()), attr.asView());
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 	u32 attrs = attr.fileAttributes();
 	if ((attrs & u32(FILE_ATTRIBUTE_REPARSE_POINT())) != 0) {
@@ -513,7 +512,7 @@ FileInfo platformFileLinkInfo(string path) {
 			}
 		}
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 	return winInfoFromAttrs(attr.fileAttributes(), isLink, attr.sizeLow(), attr.sizeHigh(), attr.writeLow(), attr.writeHigh(), path);
 }
@@ -525,14 +524,14 @@ void platformFileRemove(string path) {
 		try {
 			var (attrs, isLink) = winKindByHandle(h);
 			if (!isLink && (attrs & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0) {
-				throw SystemError(SystemErrorKind.IsDirectory, 0, "File.remove", path, "it is a folder");
+				throw PlatformError("File.remove", path = path, kind = ErrorKind.IsDirectory, detail = "it is a folder");
 			}
 			winDelete(h);
 		} finally {
 			h.close();
 		}
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -556,7 +555,7 @@ void platformFileRename(string from, string to) {
 			winMove(from, to);
 		}
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, to);
+		throw e.at(to);
 	}
 }
 
@@ -575,7 +574,7 @@ void platformFileSetPermissions(string path, u32 mode) {
 		u32 next = (mode & WRITE_BITS) == 0 ? (now | u32(FILE_ATTRIBUTE_READONLY())) : (now & ~u32(FILE_ATTRIBUTE_READONLY()));
 		SetFileAttributesW(wide, next == 0 ? u32(FILE_ATTRIBUTE_NORMAL()) : next);
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 }
 
@@ -602,12 +601,12 @@ void platformFileSymlink(string target, string linkPath) {
 		if (platformFileInfo(probeTarget).isDirectory) {
 			flags |= u32(SYMBOLIC_LINK_FLAG_DIRECTORY());
 		}
-	} catch (SystemError ignored) {}
+	} catch (PlatformError ignored) {}
 	// Locals, so that nothing frees the strings between the call and `GetLastError`.
 	MemoryRange<u16> wideLink = widePath(linkPath);
 	MemoryRange<u16> wideTarget = utf8ToWideNullTerminated(target.replace("/", "\\"));
 	if (!CreateSymbolicLinkW(wideLink, wideTarget, flags)) {
-		throw SystemError.fromWin32("CreateSymbolicLinkW", i32(GetLastError()), linkPath);
+		throw PlatformError("CreateSymbolicLinkW", i32(GetLastError()), linkPath);
 	}
 }
 
@@ -618,14 +617,14 @@ string winFinalPath(WinHandle h, string path) {
 		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
 		u32 written = GetFinalPathNameByHandleW(h, buf, u32(VOLUME_NAME_DOS()));
 		if (written == 0) {
-			throw SystemError.fromWin32("GetFinalPathNameByHandleW", i32(GetLastError()), path);
+			throw PlatformError("GetFinalPathNameByHandleW", i32(GetLastError()), path);
 		}
 		if (i64(written) < cap) {
 			return wideToUtf8(buf.slice(0, i64(written)));
 		}
 		cap = Math.max(i64(written) + 1, cap * 2);
 	}
-	throw SystemError(SystemErrorKind.InvalidPath, 0, "GetFinalPathNameByHandleW", path, "resolved path exceeds limit");
+	throw PlatformError("GetFinalPathNameByHandleW", path = path, kind = ErrorKind.InvalidPath, detail = "resolved path exceeds limit");
 }
 
 /// Without the `\\?\` in front that a final path has, unless Windows would read the rest as another path: it drops a dot at the end
@@ -640,7 +639,7 @@ string platformFileRealPath(string path) {
 			h.close();
 		}
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, path);
+		throw e.at(path);
 	}
 	bool onServer = full.startsWith("\\\\?\\UNC\\");
 	string plain = onServer ? f"\\\\{full.slice(8, full.length)}" : full.slice(4, full.length);
@@ -660,12 +659,12 @@ string platformFileReadLink(string path) {
 		}
 	} catch (PlatformError e) {
 		if (e.code != i32(ERROR_NOT_A_REPARSE_POINT())) {
-			throw SystemError.fromPlatformError(e, path);
+			throw e.at(path);
 		}
 	}
 	string? target = winReparseTarget(data.slice(0, i64(length)));
 	if (target == null) {
-		throw SystemError(SystemErrorKind.InvalidPath, 0, "File.readLink", path, "path is not a symbolic link");
+		throw PlatformError("File.readLink", path = path, kind = ErrorKind.InvalidPath, detail = "path is not a symbolic link");
 	}
 	return target;
 }

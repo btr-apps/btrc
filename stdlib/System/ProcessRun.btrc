@@ -2,7 +2,6 @@
 
 import Library.Core.Time.Duration;
 import Library.System.Clock;
-import Library.System.Error;
 import Library.System.File;
 import Library.System.InputBuffer;
 
@@ -14,13 +13,13 @@ const i32 NOTHING_READY = -1;
 const i32 CHILD_ENDED = -2;
 
 /// The error for a file that is there and isn't a program.
-SystemError notAProgram(string operation, i32 code, string program) {
-	return SystemError(SystemErrorKind.Unsupported, code, operation, program, "this system can't run this file; a script has to name its program in a first line that starts with #!");
+PlatformError notAProgram(string operation, i32 code, string program) {
+	return PlatformError(operation, code, program, kind = ErrorKind.Unsupported, detail = "this system can't run this file; a script has to name its program in a first line that starts with #!");
 }
 
 /// The error on a system that can't start a child in another folder.
-SystemError noChildFolder(i32 code, string cwd) {
-	return SystemError(SystemErrorKind.Unsupported, code, "posix_spawn", cwd, "this system can't start a program in another folder");
+PlatformError noChildFolder(i32 code, string cwd) {
+	return PlatformError("posix_spawn", code, cwd, kind = ErrorKind.Unsupported, detail = "this system can't start a program in another folder");
 }
 
 /// Checks the folder that a caller of `operation` wants a child to start in.
@@ -32,7 +31,7 @@ void checkChildFolder(string operation, string? cwd) {
 		throw InvalidArgumentError(f"{operation} cwd must not be empty");
 	}
 	if (!File.info(cwd).isDirectory) {
-		throw SystemError(SystemErrorKind.NotDirectory, 0, operation, cwd, "working directory is not a directory");
+		throw PlatformError(operation, path = cwd, kind = ErrorKind.NotDirectory, detail = "working directory is not a directory");
 	}
 }
 
@@ -94,8 +93,8 @@ struct ProcessRun {
 	}
 
 	/// The error for a run whose time is up. `code` is what this system calls that.
-	SystemError timedOut(i32 code) {
-		return SystemError(SystemErrorKind.TimedOut, code, "Process.run", self.program, f"process timed out after {self.timeoutMs || 0} ms");
+	PlatformError timedOut(i32 code) {
+		return PlatformError("Process.run", code, self.program, kind = ErrorKind.TimedOut, detail = f"process timed out after {self.timeoutMs || 0} ms");
 	}
 
 	/// Keeps the `count` bytes that a read just brought from one stream of the child.
@@ -105,7 +104,7 @@ struct ProcessRun {
 			return;
 		}
 		if (kept.length + count > limit) {
-			throw SystemError(SystemErrorKind.TooMuchOutput, 0, "Process.run", self.program, f"the program wrote more than {limit} bytes to one stream");
+			throw PlatformError("Process.run", path = self.program, kind = ErrorKind.TooMuchOutput, detail = f"the program wrote more than {limit} bytes to one stream");
 		}
 		kept.add(count);
 	}

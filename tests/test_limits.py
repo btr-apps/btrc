@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
-from btrc import jobs, loader, reader  # noqa: E402
+from btrc import jobs, loader, manifest, reader  # noqa: E402
 from btrc.meta import META, Meta  # noqa: E402
 
 LIMITS = tomllib.loads((ROOT / "limits.toml").read_text())
@@ -73,12 +73,12 @@ def unused() -> list[str]:
 def supplied() -> tuple[list[str], list[str]]:
     """The functions that a package of stdlib/ or tests/corpus declares with @native, and each
     template of a target's file that is for a function none of them declares."""
-    language, meta, declared = loader.load(LANGUAGE), Meta(), []
+    language, stdlib, declared = loader.load(LANGUAGE), manifest.stdlib_packages(), []
     std_btrc = [p for p in STDLIB.rglob("*.btrc") if "build" not in p.relative_to(ROOT).parts] if STDLIB.exists() else []
     corp_btrc = [p for p in CORPUS.rglob("*.btrc") if "build" not in p.relative_to(ROOT).parts]
     for path in sorted([*std_btrc, *corp_btrc]):
-        root = next(folder for folder in path.parents if (folder / "package.btrd").exists())
-        package = loader.package((root / "package.btrd").read_text(), "package.btrd", meta)["name"]
+        root = next(folder for folder in path.parents if (folder / "btrc.toml").exists())
+        package = manifest.package((root / "btrc.toml").read_text(), "btrc.toml", stdlib)["name"]
         module = ".".join([package, *path.relative_to(root).with_suffix("").parts])
         parsed = json.loads(jobs.parse({"source": path.read_text(), "language": str(LANGUAGE), "identity": ""}))
         declared += [f"{module}.{each['label']}" for each in parsed.get("declarations", [])

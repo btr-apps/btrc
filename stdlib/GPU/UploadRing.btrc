@@ -2,12 +2,12 @@
 //! give their bytes back when the GPU has passed their fence. It allocates nothing after the constructor, and
 //! nothing in it waits for the GPU: a full ring says so.
 
+import Library.Core.Collections.Handle;
 import Library.Core.Pools.RingWindow;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
 import Library.GPU.Queue;
 
 // Direct3D 12 copies to a texture only from a buffer offset with this alignment, the largest of any system.
@@ -273,7 +273,7 @@ public class UploadRing {
 	}
 
 	/// The ID of the GPU buffer, for a copy out of it that `enc` records.
-	GpuBufferId source(GpuCommandEncoder enc) {
+	Handle<GpuBuffer> source(GpuCommandEncoder enc) {
 		GpuBuffer? memory = self.gpuMemory;
 		if (memory == null) {
 			throw StateError("this UploadRing is CPU memory: create it with forDevice to upload to the GPU");

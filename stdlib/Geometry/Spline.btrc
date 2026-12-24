@@ -8,7 +8,7 @@ import Library.Geometry.{Bezier, Point};
 ///
 /// void main() {
 /// 	Spline path = Spline.through([Point(0.0, 0.0), Point(10.0, 20.0), Point(30.0, 0.0)]);
-/// 	Console.print(f"{path.curves.length} {path.at(0.5)}"); // => 2 (10, 20)
+/// 	Console.print(f"{path.curves.length} {path.at(0.5)}"); // => 2 Point(10, 20)
 /// }
 /// ```
 public class Spline {

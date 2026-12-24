@@ -1,5 +1,0 @@
-import Tables.Colors;
-
-void main() {
-	Console.print(colorCode(0) + colorCode(1));
-}

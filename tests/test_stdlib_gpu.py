@@ -35,6 +35,7 @@ from test_gpu import (  # noqa: E402
     verify_metal_live,
     verify_spirv,
 )
+from manifests import manifest
 
 GPU_STDLIB = ROOT / "stdlib" / "GPU"
 
@@ -45,8 +46,7 @@ def _build_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()):
     pkg = root / "GpuTestApp"
     pkg.mkdir()
     deps = ("Library.Core", "Library.System", "Library.GPU", *extra_deps)
-    dep_lines = "\n".join(f"dependency {d};" for d in deps)
-    (pkg / "package.btrd").write_text(f"package GpuTestApp;\n{dep_lines}\n")
+    (pkg / "btrc.toml").write_text(manifest("GpuTestApp", *deps))
     (pkg / "Main.btrc").write_text(code)
     return td, build(pkg, root / "store", jobs=2)
 
@@ -214,7 +214,7 @@ import Library.GPU.Commands;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
 import Library.GPU.Formats;
-import Library.GPU.Handles;
+import Library.Core.Collections.Handle;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.Queue;
@@ -222,18 +222,18 @@ import Library.GPU.SoftwareBackend;
 import Library.GPU.SoftwareCompute;
 import Library.GPU.SoftwareRaster;
 
-GpuTextureId closedTexture() {
+Handle<GpuTexture> closedTexture() {
 	GpuDevice dev = GpuDevice.createSoftware();
 	try { GpuTexture t = dev.createTexture(4, 4, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET); try { return t.id; } finally { t.close(); } } finally { dev.close(); }
 }
 
 void main() {
-	GpuBufferId b1 = GpuBufferId();
+	Handle<GpuBuffer> b1 = Handle<GpuBuffer>();
 	// 1. Metadata queries on split SetRenderPipeline / SetComputePipeline + typed barriers.
-	bool metaOk = requiresRenderPass(GpuCommand.SetRenderPipeline(GpuRenderPipelineId()))
-		&& !requiresComputePass(GpuCommand.SetRenderPipeline(GpuRenderPipelineId()))
-		&& requiresComputePass(GpuCommand.SetComputePipeline(GpuComputePipelineId()))
-		&& !requiresRenderPass(GpuCommand.SetComputePipeline(GpuComputePipelineId()))
+	bool metaOk = requiresRenderPass(GpuCommand.SetRenderPipeline(Handle<GpuRenderPipeline>()))
+		&& !requiresComputePass(GpuCommand.SetRenderPipeline(Handle<GpuRenderPipeline>()))
+		&& requiresComputePass(GpuCommand.SetComputePipeline(Handle<GpuComputePipeline>()))
+		&& !requiresRenderPass(GpuCommand.SetComputePipeline(Handle<GpuComputePipeline>()))
 		&& requiresRenderPass(GpuCommand.Draw(3, 1, 0, 0))
 		&& requiresComputePass(GpuCommand.Dispatch(1, 1, 1))
 		&& allowedOutsidePass(GpuCommand.CopyBufferToBuffer(b1, 0, b1, 0, 16))
@@ -245,7 +245,7 @@ void main() {
 	bool encErrs = true;
 	try { bad.draw(3); encErrs = false; } catch (StateError e) {}
 	try { bad.dispatch(1); encErrs = false; } catch (StateError e) {}
-	try { bad.beginRenderPass(GpuTextureId()); encErrs = false; } catch (InvalidArgumentError e) {}
+	try { bad.beginRenderPass(Handle<GpuTexture>()); encErrs = false; } catch (InvalidArgumentError e) {}
 	bad.beginRenderPass(closedTexture());
 	try { bad.beginRenderPass(closedTexture()); encErrs = false; } catch (StateError e) {}
 	try { bad.beginComputePass(); encErrs = false; } catch (StateError e) {}
@@ -332,8 +332,8 @@ void main() {
 					}
 					GpuPipelineDesc rpDesc = GpuPipelineDesc("ui", GpuFormat.RGBA8Unorm);
 					bool descDefaultsEmpty = rpDesc.vertexEntry == "" && rpDesc.pixelEntry == "";
-					GpuRenderPipelineId closedRpId = GpuRenderPipelineId();
-					GpuComputePipelineId closedCpId = GpuComputePipelineId();
+					Handle<GpuRenderPipeline> closedRpId = Handle<GpuRenderPipeline>();
+					Handle<GpuComputePipeline> closedCpId = Handle<GpuComputePipeline>();
 					GpuRenderPipeline rp = dev.createRenderPipelineFromDesc(RenderPipelineDesc("ui", null, null, "outsideVert", "whiteFrag", null, null, GpuFormat.RGBA8Unorm));
 					try {
 					closedRpId = rp.id;
@@ -389,7 +389,7 @@ void main() {
 						&& back[0] == 255 && back[1] == 128 && back[2] == 0 && back[3] == 255
 						&& dev.textureState(tex.id) == GpuResourceState.CopyDst
 						&& dev.bufferState(padBuf.id) == GpuResourceState.CopySrc
-						&& dev.bufferState(GpuBufferId()) == null;
+						&& dev.bufferState(Handle<GpuBuffer>()) == null;
 
 					// Mismatched barrier, DrawIndexed without index buffer, bindGroup/vertexSlot limit OOB, huge rowPitch.
 					GpuCommandEncoder badB = dev.createCommandEncoder("badB");
@@ -660,7 +660,7 @@ void main() {
 			JobQueue<i64> other = JobQueue<i64>(jobs, 1, (i64 what, RunningJob job) => {
 				gate.pop();
 			});
-			other.add(0, 0, 1, jobs.generation(1));
+			other.add(0, JobPriority.Critical, 0, 1);
 			TileKey staleA = TileKey(1, 5, 5, 0);
 			TileKey staleB = TileKey(1, 5, 6, 0);
 			TileKey freshTile = TileKey(1, 6, 6, 0);
@@ -815,7 +815,7 @@ void main() {
 
             gfx_pkg = td / "GpuKernels"
             gfx_pkg.mkdir()
-            (gfx_pkg / "package.btrd").write_text("package Library.GPU;\n")
+            (gfx_pkg / "btrc.toml").write_text(manifest("Library.GPU"))
             for name in ("KernelMath.btrc", "ComputeKernels.btrc", "Kernels.btrc"):
                 shutil.copy2(GPU_STDLIB / name, gfx_pkg / name)
             spv_path = None
@@ -863,7 +863,7 @@ void main() {
 
             cu_pkg = td / "CudaKernels"
             cu_pkg.mkdir()
-            (cu_pkg / "package.btrd").write_text("package Library.GPU;\n")
+            (cu_pkg / "btrc.toml").write_text(manifest("Library.GPU"))
             for name in ("KernelMath.btrc", "ComputeKernels.btrc"):
                 shutil.copy2(GPU_STDLIB / name, cu_pkg / name)
             r_cu = build(cu_pkg, td / "store_cu", jobs=2, target="cuda")
@@ -874,7 +874,7 @@ void main() {
 
             user_pkg = td / "UserShader"
             user_pkg.mkdir()
-            (user_pkg / "package.btrd").write_text("package UserShader;\ndependency Library.GPU;\n")
+            (user_pkg / "btrc.toml").write_text(manifest("UserShader", "Library.GPU"))
             (user_pkg / "Post.btrc").write_text(
                 "import Library.GPU.KernelMath;\n"
                 "@gpu(compute)\n"

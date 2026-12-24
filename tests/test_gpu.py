@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 from btrc import bitstream, encoder  # noqa: E402
 from btrc.build import build  # noqa: E402
 from dxil_container import verify_dxil  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 SHADER_ALL_STAGES = """
@@ -198,6 +199,8 @@ inline void __syncthreads() {}
 #define OPERATORS(T, p) inline T __##p##add_rn(T a, T b) { return a + b; } \\
     inline T __##p##sub_rn(T a, T b) { return a - b; } inline T __##p##mul_rn(T a, T b) { return a * b; }
 OPERATORS(float, f) OPERATORS(double, d)
+#define WHOLE(T, t) inline T __float2##t##_rz(float x) { return (T)x; } inline T __double2##t##_rz(double x) { return (T)x; }
+WHOLE(int, int) WHOLE(unsigned, uint) WHOLE(long long, ll) WHOLE(unsigned long long, ull)
 struct __half {
     unsigned short raw;
     __half() = default;
@@ -343,8 +346,7 @@ class GpuTargets(unittest.TestCase):
         root = Path(tmp.name)
         pkg, store = root / name, root / "store"
         pkg.mkdir()
-        dep_txt = "".join(f'@path("{p}")\ndependency {dep};\n' for dep, p in deps)
-        (pkg / "package.btrd").write_text(f"package {name};\n{dep_txt}")
+        (pkg / "btrc.toml").write_text(manifest(name, folders=dict(deps)))
         for fname, src in files.items():
             (pkg / fname).write_text(src)
         return pkg, store
@@ -492,7 +494,7 @@ class GpuTargets(unittest.TestCase):
         # Calling a forbidden-effect prelude function from a GPU shader still catches E0136.
         pre_dir = pkg.parent / "BadPre"
         pre_dir.mkdir()
-        (pre_dir / "package.btrd").write_text("@prelude\npackage BadPre;\n")
+        (pre_dir / "btrc.toml").write_text(manifest("BadPre", prelude=True))
         (pre_dir / "Io.btrc").write_text("@blocking(io) public f32 slowIo(f32 x) { return x; }\n")
         bp_e, bs_e = self.make_pkg(
             {"Kernels.btrc": "@gpu(compute) public void k(ReadWriteBuffer<f32> o) { o[0] = slowIo(1.0); }\n"},
@@ -689,7 +691,7 @@ class GpuTargets(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root)
         pre = root / "Pre"
         pre.mkdir()
-        (pre / "package.btrd").write_text("@prelude\npackage Pre;\n")
+        (pre / "btrc.toml").write_text(manifest("Pre", prelude=True))
         (pre / "Mid.btrc").write_text(
             "public f32 ok(f32 x) { return x + 1.0; }\n"
             "@blocking(io) public f32 rawIo(f32 x) { return x; }\n"
@@ -860,7 +862,7 @@ class GpuTargets(unittest.TestCase):
         # Broken non-prelude dependency (empty-code signature propagation) reports E0102 on dxil, NOT E0900.
         bdep = root / "BadDep"
         bdep.mkdir()
-        (bdep / "package.btrd").write_text("package BadDep;\n")
+        (bdep / "btrc.toml").write_text(manifest("BadDep"))
         (bdep / "A.btrc").write_text(
             "public MissingType bad(f32 x) { return x; }\n"
             "public f32 wrap(f32 x) { var y = bad(x); return x; }\n"
@@ -875,7 +877,7 @@ class GpuTargets(unittest.TestCase):
         # Same broken signature in @prelude reports E0102 (both direct and via wrap), never silent empty outputs.
         bpre = root / "BadPreSig"
         bpre.mkdir()
-        (bpre / "package.btrd").write_text("@prelude\npackage BadPreSig;\n")
+        (bpre / "btrc.toml").write_text(manifest("BadPreSig", prelude=True))
         (bpre / "A.btrc").write_text(
             "public MissingType bad(f32 x) { return x; }\n"
             "public f32 wrap(f32 x) { var y = bad(x); return x; }\n"

@@ -1,6 +1,9 @@
 //! Operators on classes: `+`, `-`, `*`, `/`, `%`, unary `-`, `==`, `<`, `[]` and `[]=`.
 //! Defining `==` gives `!=` and makes the type `IEquatable`. Defining `<` gives `>`, `<=`, `>=`
 //! and makes the type `IComparable`.
+//!
+//! Operands run in the order that they are written in, and so do the arguments of a call, with every C
+//! compiler: `box.n + box.bump()` reads `n` before the call. What a call leaves out comes last.
 
 /// Addition on a class: `public Gain operator +(Gain other) { ... }`.
 @irreducible("operator +") @overload("a + b")

@@ -7,7 +7,6 @@ import Library.Net.HttpTransportBackend;
 import Library.Net.SocketDeadline;
 import Library.Net.Transport;
 import Library.Net.Url;
-import Library.System.Error;
 
 const i32 HTTP_REDIRECT_MOVED = 301;
 const i32 HTTP_REDIRECT_FOUND = 302;
@@ -19,7 +18,7 @@ const i32 HTTP_REDIRECT_PERM = 308;
 ///
 /// Every request opens a connection of its own and closes it again. Proxy settings, of the system or in the environment, aren't read.
 ///
-/// On the web only `sendOverTransport` works: a page has no sockets, and `send` and the calls that use it throw a `SystemError` of kind
+/// On the web only `sendOverTransport` works: a page has no sockets, and `send` and the calls that use it throw a `PlatformError` of kind
 /// `Unsupported`.
 public class HttpClient {
 	private HttpClientConfig config;
@@ -73,15 +72,15 @@ public class HttpClient {
 	/// Sends a request to `urlText` (`http` or `https`) and returns the answer, with one `requestTimeoutMs` for everything.
 	///
 	/// Redirects are followed as `config` says. One to another server takes no credentials, cookies or client certificate with it, and one
-	/// that `config` doesn't allow is a `SystemError` of kind `PermissionDenied`.
+	/// that `config` doesn't allow is a `PlatformError` of kind `PermissionDenied`.
 	///
 	/// A server that refuses the request, with a status of 300 or more, before it has all of it gets no more of it.
 	///
-	/// On the web this always throws a `SystemError` of kind `Unsupported`: the answer of `fetch` arrives only after the code that asked has
+	/// On the web this always throws a `PlatformError` of kind `Unsupported`: the answer of `fetch` arrives only after the code that asked has
 	/// returned to the browser.
 	public HttpResponse send(HttpMethod method, string urlText, MemoryRange<u8>? body = null, HttpHeaders? headers = null) {
 		if (HttpClient.handsOver(method, headers)) {
-			throw SystemError(SystemErrorKind.Unsupported, 0, "HttpClient.send", urlText, "this call closes its connection; use sendOverTransport for CONNECT and for an upgrade");
+			throw PlatformError("HttpClient.send", path = urlText, kind = ErrorKind.Unsupported, detail = "this call closes its connection; use sendOverTransport for CONNECT and for an upgrade");
 		}
 		i32? limitMs = self.config.requestTimeoutMs;
 		if (limitMs != null && limitMs < 0) {
@@ -102,12 +101,12 @@ public class HttpClient {
 			}
 			var (next, nextPort) = HttpClient.validateHttpUrl(url.resolve(location).toString());
 			if (url.scheme == "https" && next.scheme == "http" && !self.config.followInsecureRedirects) {
-				throw SystemError(SystemErrorKind.PermissionDenied, 0, "HttpClient.send", next.toString(), "refused a redirect from https to http (see followInsecureRedirects)");
+				throw PlatformError("HttpClient.send", path = next.toString(), kind = ErrorKind.PermissionDenied, detail = "refused a redirect from https to http (see followInsecureRedirects)");
 			}
 			HttpClient.redirect(request, response.statusCode);
 			if (!HttpClient.isSameOrigin(url, port, next, nextPort)) {
 				if (request.body.length > 0 && !self.config.resendBodyToOtherOrigin) {
-					throw SystemError(SystemErrorKind.PermissionDenied, 0, "HttpClient.send", next.toString(), "refused to send the body on to another server (see resendBodyToOtherOrigin)");
+					throw PlatformError("HttpClient.send", path = next.toString(), kind = ErrorKind.PermissionDenied, detail = "refused to send the body on to another server (see resendBodyToOtherOrigin)");
 				}
 				HttpFraming.removeSecrets(request.headers);
 				showsIdentity = false;

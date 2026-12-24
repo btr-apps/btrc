@@ -5,6 +5,7 @@ import Library.Core.Text.UTF8;
 import Library.Scripting.Error;
 import Library.Scripting.Limits;
 import Library.Scripting.TokenTable;
+import Library.Scripting.Usage;
 
 /// How many bytes the lexer reads between two counts of its work.
 const i64 LEXER_COUNTED_BYTES = 4096;
@@ -40,16 +41,16 @@ class ScriptLexer {
 
 	i64 nextCount = LEXER_COUNTED_BYTES;
 	/// What counts the work, if anything does.
-	ScriptUsage? usage;
+	WorkCounts? usage;
 
 	/// Creates a lexer over `source`.
-	ScriptLexer(string source, ScriptUsage? usage) {
+	ScriptLexer(string source, WorkCounts? usage) {
 		self.source = source;
 		self.usage = usage;
 	}
 
 	/// Tokenizes `source` into a vector ending with `ScriptTokenKind.Eof`.
-	static Vector<ScriptToken> tokenize(string source, ScriptUsage? usage) {
+	static Vector<ScriptToken> tokenize(string source, WorkCounts? usage) {
 		ScriptLexer lexer = ScriptLexer(source, usage);
 		return lexer.scanAll();
 	}
@@ -69,7 +70,7 @@ class ScriptLexer {
 		self.pos += 1;
 		if (self.pos == self.nextCount) {
 			self.nextCount += LEXER_COUNTED_BYTES;
-			ScriptUsage? usage = self.usage;
+			WorkCounts? usage = self.usage;
 			if (usage != null) {
 				usage.line = self.line;
 				usage.workOnText(LEXER_COUNTED_BYTES);
@@ -230,7 +231,7 @@ class ScriptLexer {
 	/// Scans all tokens from `source`, terminating with `ScriptTokenKind.Eof`.
 	Vector<ScriptToken> scanAll() {
 		Vector<ScriptToken> tokens = Vector<ScriptToken>();
-		ScriptUsage? usage = self.usage;
+		WorkCounts? usage = self.usage;
 		while (true) {
 			if (usage != null && tokens.length % LEXER_COUNTED_TOKENS == LEXER_COUNTED_TOKENS - 1) {
 				usage.workOnValues(LEXER_COUNTED_TOKENS);

@@ -1,6 +1,7 @@
 //! AppKitControls: native macOS AppKit peer creation, visual property synchronization,
 //! `BtrcUiActionTarget` lifecycle storage, and `RgbaFrame -> NSImage` upload helpers.
 
+import Library.Core.Collections.Handle;
 import Library.Core.Text.UTF8;
 import Library.System.Env;
 import Library.UI.ControlCatalog;
@@ -11,6 +12,7 @@ import Library.UI.PixelSurface;
 import Library.UI.RawAppKit;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
 
 const i64 APPKIT_POLICY_REGULAR = 0;
 const i64 APPKIT_POLICY_ACCESSORY = 1;
@@ -163,17 +165,17 @@ class ActionTargetSlot {
 
 /// Per-handle table of `@closes UiActionTarget` delegates with deterministic teardown.
 class ActionTargetTable {
-	Map<u64, ActionTargetSlot> slots;
+	Map<Handle<View>, ActionTargetSlot> slots;
 	ObjcSel actionSel;
 
 	ActionTargetTable() {
-		self.slots = Map<u64, ActionTargetSlot>();
+		self.slots = Map<Handle<View>, ActionTargetSlot>();
 		self.actionSel = sel_registerName("onUiAction:");
 	}
 
 	@inline @realtime ObjcSel actionSelector { get => self.actionSel; }
 
-	NSView? attach(u64 handle, @closes UiActionTarget target) {
+	NSView? attach(Handle<View> handle, @closes UiActionTarget target) {
 		NSView? bridged = null;
 		try {
 			bridged = NSObject_valueForKey(target, makeAppKitString("self"));
@@ -198,12 +200,12 @@ class ActionTargetTable {
 		return bridged;
 	}
 
-	NSView? targetObjectOf(u64 handle) {
+	NSView? targetObjectOf(Handle<View> handle) {
 		ActionTargetSlot? s = self.slots[handle];
 		return s != null ? s.targetObj : null;
 	}
 
-	void clearHandle(u64 handle) {
+	void clearHandle(Handle<View> handle) {
 		ActionTargetSlot? old = self.slots.remove(handle);
 		if (old != null) {
 			old.closeTarget();
@@ -211,7 +213,7 @@ class ActionTargetTable {
 	}
 
 	void clearAll() {
-		Vector<u64> keys = self.slots.keys();
+		Vector<Handle<View>> keys = self.slots.keys();
 		for k in keys {
 			self.clearHandle(k);
 		}
@@ -271,7 +273,7 @@ NSView? rgbaFrameToNsImage(RgbaFrame frame) {
 }
 
 /// Creates the real native macOS AppKit peer view for `kind`.
-NSView? createNativeControlView(ControlKind kind, NSView? windowRoot, Map<u64, NSView> scrollDocs, u64 handle) {
+NSView? createNativeControlView(ControlKind kind, NSView? windowRoot, Map<Handle<View>, NSView> scrollDocs, Handle<View> handle) {
 	switch (kind) {
 		case ControlKind.Window:
 			return windowRoot != null ? windowRoot : allocObjcView("BtrcUiFlippedView");
@@ -353,7 +355,7 @@ NSView? createNativeControlView(ControlKind kind, NSView? windowRoot, Map<u64, N
 }
 
 /// Applies dirty visual, value, selection, icon, layer, and image properties onto native AppKit view `v`.
-void syncControlVisualProps(ViewTree tree, u64 handle, ControlKind kind, NSView v, u64 dirtyMask, ThemeMode mode) {
+void syncControlVisualProps(ViewTree tree, Handle<View> handle, ControlKind kind, NSView v, u64 dirtyMask, ThemeMode mode) {
 	if ((dirtyMask & PROP_BIT_VISIBLE) != 0) {
 		NSView_setHidden(v, !tree.isVisible(handle));
 	}

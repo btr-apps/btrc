@@ -22,7 +22,7 @@ SIZE = 50_000_000
 
 PROGRAM = """import Library.Crypto.X509;
 import Library.Net.{Http, HttpClient, HttpFraming};
-import Library.System.{Clock, Error, File, Process};
+import Library.System.{Clock, File, Process};
 
 /// A body in which every place has another byte than its neighbours, so that nothing can be lost, doubled or out of order unnoticed.
 MemoryRange<u8> body(i64 size) {
@@ -46,8 +46,8 @@ void main() {
 		HttpResponse got = HttpClient(config).post(Runtime.arg(1), data);
 		string said = got.body.length < 100 ? got.bodyText() : got.body == data ? "the same" : f"{got.body.length} other bytes";
 		Console.print(f"{got.statusCode} {said}");
-	} catch (SystemError e) {
-		Console.print(SystemError.kindLabel(e.kind));
+	} catch (PlatformError e) {
+		Console.print(PlatformError.kindLabel(e.kind));
 	} catch (IError e) {
 		Console.print(e.message());
 	}

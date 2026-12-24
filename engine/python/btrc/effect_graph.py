@@ -4,7 +4,7 @@ for what a function reaches in its file that makes it throw."""
 import re
 from collections.abc import Iterable
 
-from .effects import matching_forbid, risky
+from .effects import OWN, WRITE, matching_forbid
 
 
 def forward(path: str, made: dict):
@@ -43,10 +43,13 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
             pairs += info.get("under", ())
             replaces = any(base[0] and "." in base[1] for base, _ in info.get("under", ()))
             own = info.get("forbids", ()) if replaces or not ctypes else ()
-            for forbids, calls, risk, who in ((own, info.get("calls", ()), None, f"'{lbl}'"), *(
-                    (*closure, f"closure in '{lbl}'") for closure in info.get("inner", ()))):
-                roots += [((forbid, forbid in shared and risk != "", forbid in shared and risk == ""),
-                           (path, lbl, n), (who, risky(risk)), calls) for forbid in forbids]
+            for forbids, calls, risk, closure in ((own, info.get("calls", ()), None, False), *info.get("inner", ())):
+                who = f"closure in '{lbl}'" if closure else f"'{lbl}'"
+                own_and_others = ((False, True, False), (True, False, bool(risk)))[:1 + (risk != "")]
+                for forbid in forbids:
+                    opening = f"{who} forbids '{forbid}', reached" if closure or risk is None else f"{who} reaches"
+                    roots += [((forbid, *rule), (path, lbl, n), (opening, risk or ""), calls)
+                              for rule in (own_and_others if forbid in shared else ((False, False, False),))]
 
     def known(row: list) -> tuple[tuple, bool]:
         """The node that a call reaches, and whether what it throws is caught. A generic declaration's
@@ -59,10 +62,11 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
             nodes[key] = {}
             rows.append((key, [key[0], key[1].replace("#", ""), key[2], False, 0, *key[3:]] if "." in key[1]
                          else [*key[:3], False, 0]))
-        return key if key in nodes else key[:3], row[3]
+        return key if key in nodes else key[:3], row[3] & 1
 
     rows += [(known(base)[0], end) for base, end in pairs]
-    starts = [(limits, place, who, [(*known(row), row[4]) for row in calls]) for limits, place, who, calls in roots]
+    starts = [(limits, place, who, [(*known(row), row[4], row[3] >= OWN) for row in calls])
+              for limits, place, who, calls in roots]
     back: dict[tuple, list[tuple]] = {}
     for key, row in rows:
         to, caught = known(row)
@@ -74,30 +78,35 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
 
     suspects = [key for key, info in nodes.items() if info.get("direct") or info.get("vcalls") or key[1].endswith("#")]
 
-    def broken(key: tuple, forbid: str, strict: bool, made: bool) -> list[tuple[str, list[str]]]:
+    def itself(key: tuple, forbid: str) -> bool:
+        """Whether a function has a restriction, so that it's checked by itself."""
+        return forbid in nodes.get(key, {}).get("forbids", ())
+
+    def broken(key: tuple, forbid: str, strict: bool, made: bool, given: bool) -> list[tuple[str, list[str]]]:
         """The ways in which a node by itself breaks a restriction, each with the call that does it."""
         info = nodes.get(key, {})
         own = (key[0], key[1][:-1], *key[2:])
         if strict and key[1].endswith("#") and not ends(key) and forbid not in (
                 nodes.get(own) or nodes.get(own[:3], {})).get("forbids", ()):
             return [("unguaranteed call", [])]
-        return [(f"'{effect}'", []) for effect, _ in info.get("direct", ()) if matching_forbid((forbid,), effect)] + [
+        return [("a write to an object" if effect == WRITE else f"'{effect}'", []) for effect, _ in info.get(
+            "direct", ()) if matching_forbid((forbid,), effect) or given and effect == WRITE] + [
             ("unguaranteed call", [name.rstrip("'#")]) for name, forbids, caught, _ in info.get("vcalls", ())
             if forbid not in forbids and not (caught and forbid == err_eff) and not (made and name[-1] in "'#")]
 
-    def search(forbid: str, strict: bool, made: bool) -> dict[tuple, tuple | None]:
+    def search(forbid: str, strict: bool, made: bool, given: bool) -> dict[tuple, tuple | None]:
         """Every node that reaches one that breaks a restriction, each with the next one on its way
-        there, nearest first. An object that is released is no other thread's any more, so what its
-        release runs isn't searched by the `strict` rule."""
-        ahead: dict[tuple, tuple | None] = {key: None for key in suspects if (made or "'" not in key[1]) and broken(
-            key, forbid, strict, made)}
-        if strict:
-            ahead.update((key, to) for key, to in search(forbid, False, False).items() if ends(key))
-        todo = [*ahead]
+        there. An object that is released is no other thread's any more, so what its release runs
+        isn't searched by the `strict` rule. Where a closure was `given` an object that other threads
+        can change, only a function that has the restriction itself can write to one."""
+        ahead = search(forbid, False, False, False) if strict else {}
+        todo = [key for key in suspects if key not in ahead and (made or "'" not in key[1]) and not (
+            strict and itself(key, forbid)) and broken(key, forbid, strict, made, given)]
+        ahead.update(dict.fromkeys(todo))
         for key in todo:
             for each, caught in back.get(key, ()):
                 if (each not in ahead and (made or "'" not in each[1]) and not (caught and forbid == err_eff)
-                        and not (strict and ends(each))):
+                        and not (strict and (ends(each) or itself(each, forbid)))):
                     ahead[each] = key
                     todo.append(each)
         return ahead
@@ -107,8 +116,8 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
         forbid, ahead = limits[0], search(*limits)
         far = {key: place for place, key in enumerate(ahead)}
         for own, (path, lbl, n), who, calls in starts:
-            ways = [(far[key], token, key) for key, caught, token in calls
-                    if key in far and not (caught and forbid == err_eff)]
+            ways = [(far[key], token, key) for key, caught, token, made in calls if key in far and not (
+                caught and forbid == err_eff) and (forbid not in shared or made == limits[2])]
             if not ways or own != limits:
                 continue
             _, token, key = min(ways)
@@ -120,6 +129,6 @@ def verify(modules: list[tuple[str, str, dict]], err_eff: str,
                     why = (f": this can drop the last reference to a '{step}', so hand it to code "
                            f"without this restriction and drop it there")
             what, call = broken(last, *limits)[0]
-            text = f"{who[0]} forbids '{forbid}', reached {what} via {' > '.join([*chain, *call])}"
+            text = f"{who[0]} {what} via {' > '.join([*chain, *call])}"
             found.setdefault((path, lbl, n, token, forbid), (path, lbl, n, token, "E0136", text + why))
     return list(found.values())

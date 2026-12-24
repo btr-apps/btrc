@@ -13,8 +13,11 @@ import Library.Scripting.Value;
 ///
 /// The host may give values of one engine to another one. A function keeps to the global variables of the engine that made it,
 /// whichever one calls it. All else is that of the engine that runs it: the host functions, the permissions and the limits.
-/// Lists, maps and functions of two engines that refer to each other are not freed, not even by `close`, while the program has
-/// another thread.
+/// Lists, maps and functions of two engines that refer to each other are freed when one of the two is closed.
+///
+/// A script and the host share the lists and maps that they give each other. One that the host made and has let go of belongs
+/// to the scripts from then on. If the host puts a value into a list of its own that this value leads to, the two keep each
+/// other after the engine has ended, like any objects of the host that refer to each other.
 public class ScriptEngine {
 	private ScriptVM vm;
 
@@ -73,7 +76,7 @@ public class ScriptEngine {
 	/// other.
 	///
 	/// An engine that nothing refers to closes itself. A host function that refers to its engine keeps it, and only `close`
-	/// ends that.
+	/// ends that. A function that has the engine as `ScriptEngine? live = @weak(engine);` doesn't keep it.
 	public void close() {
 		self.vm.close();
 	}
@@ -88,8 +91,8 @@ public class ScriptEngine {
 		self.vm.clearOutput();
 	}
 
-	/// How many memory items the scripts have in use now, of the policy's `maxMemoryItems`. It includes values that the search
-	/// for ones that only refer to each other will free.
+	/// How many memory items the scripts have in use now, of the policy's `maxMemoryItems`. It includes values that
+	/// the next collection will free.
 	@inline @realtime @range(min = 0) public i64 memoryItemsUsed { get => self.vm.allocatedItems; }
 
 	/// Number of bytecode instructions executed during the most recent `run`/`eval`/`call`, and as much work of builtins.

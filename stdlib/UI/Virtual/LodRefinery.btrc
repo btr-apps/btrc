@@ -2,7 +2,6 @@
 
 import Library.Core.Pools.SlotPool;
 import Library.System.Sync;
-import Library.System.WorkScheduler;
 
 /// Progressive visual refinement stages refined in place without blocking the UI thread.
 public enum LodStage : u8 { Placeholder = 0, Preview = 1, Viewport = 2, Full = 3 }
@@ -50,52 +49,43 @@ struct LodTask<T> {
 	@send Function<T()> producer;
 }
 
-/// Makes payloads on one lane of a `WorkScheduler`.
+/// A payload that a job is to make.
+struct LodJob<T> {
+	LodRequest request;
+	@send Function<T()> producer;
+}
+
+/// Makes payloads in jobs of one lane of a `JobGroup`. When this ends, the jobs that wait are dropped, and what the others
+/// still make goes nowhere.
 class LodWorker<T> {
-	WorkScheduler scheduler;
+	JobGroup group;
 	i64 lane;
 	BlockingQueue<LodResult<T>> finished;
-	bool closedFlag = false;
+	JobQueue<LodJob<T>> jobs;
 
-	LodWorker(WorkScheduler scheduler, i64 lane) {
-		self.scheduler = scheduler;
+	LodWorker(JobGroup group, i64 lane, i64 capacity) {
+		BlockingQueue<LodResult<T>> finished = BlockingQueue<LodResult<T>>();
+		self.group = group;
 		self.lane = lane;
-		self.finished = BlockingQueue<LodResult<T>>();
-	}
-
-	bool schedule(i64 score, LodRequest request, @send Function<T()> producer) {
-		BlockingQueue<LodResult<T>> finished = self.finished;
-		WorkScheduler scheduler = self.scheduler;
-		i64 lane = self.lane;
-		return scheduler.schedule(score, lane, request.generation, () => {
-			if (scheduler.laneGeneration(lane) != request.generation) {
-				return;
+		self.finished = finished;
+		self.jobs = JobQueue<LodJob<T>>(group, capacity, (LodJob<T> job, RunningJob running) => {
+			T payload = job.producer();
+			if (!running.isStale) {
+				finished.push(LodResult<T>(job.request, payload));
 			}
-			try {
-				T payload = producer();
-				if (scheduler.laneGeneration(lane) == request.generation) {
-					finished.push(LodResult<T>(request, payload));
-				}
-			} catch (IError ignored) {}
 		});
 	}
 
-	i64 advanceGeneration() {
-		return self.scheduler.advanceGeneration(self.lane);
+	bool add(i64 score, LodRequest request, @send Function<T()> producer) {
+		return self.jobs.add(LodJob<T>(request, producer), JobPriority.Visible, score, self.lane, request.generation);
+	}
+
+	@noThrow i64 startGeneration() {
+		return self.group.startGeneration(self.lane);
 	}
 
 	LodResult<T>? next() {
 		return self.finished.tryPop();
-	}
-
-	@closes @noThrow void close() {
-		if (self.closedFlag) {
-			return;
-		}
-		self.closedFlag = true;
-		try {
-			self.finished.close();
-		} catch (IError ignored) {}
 	}
 }
 
@@ -115,8 +105,8 @@ public class LodRefinery<T> {
 	i64 staleDroppedTotal = 0;
 	bool closedFlag = false;
 
-	/// Without a `scheduler`, or with one that has no threads, `drainCompleted` makes the payloads.
-	public LodRefinery(i64 placeholderCap, i64 previewCap, i64 viewportCap, i64 fullCap, WorkScheduler? scheduler = null, i64 lane = 0) {
+	/// Jobs in `lane` of `group` make the payloads. Without a group, or on a system without threads, `drainCompleted` does it.
+	public LodRefinery(i64 placeholderCap, i64 previewCap, i64 viewportCap, i64 fullCap, JobGroup? group = null, i64 lane = 0) {
 		if (placeholderCap < 1 || previewCap < 1 || viewportCap < 1 || fullCap < 1) {
 			throw InvalidArgumentError("LodRefinery stage capacities must be positive");
 		}
@@ -133,12 +123,13 @@ public class LodRefinery<T> {
 		}
 		self.stageEpochs = epochs;
 		self.tasks = Vector<LodTask<T>>();
-		if (scheduler != null && scheduler.workerCount > 0) {
-			if (lane >= scheduler.laneCount) {
-				throw InvalidArgumentError("LodRefinery lane out of WorkScheduler bounds");
+		if (group != null && Runtime.hasThreads()) {
+			if (lane >= group.laneCount) {
+				throw InvalidArgumentError("LodRefinery lane isn't one of its JobGroup");
 			}
-			self.activeGen = scheduler.laneGeneration(lane);
-			self.worker = LodWorker<T>(scheduler, lane);
+			self.activeGen = group.generation(lane);
+			// Stale jobs keep their room until their turn comes, so there is some to spare.
+			self.worker = LodWorker<T>(group, lane, (placeholderCap + previewCap + viewportCap + fullCap) * 4);
 		}
 	}
 
@@ -212,7 +203,7 @@ public class LodRefinery<T> {
 		LodWorker<T>? worker = self.worker;
 		if (worker == null) {
 			self.tasks.push(LodTask<T>(score, request, producer));
-		} else if (!worker.schedule(score, request, producer)) {
+		} else if (!worker.add(score, request, producer)) {
 			return false;
 		}
 		self.scheduledTotal += 1;
@@ -229,7 +220,7 @@ public class LodRefinery<T> {
 	public i64 cancelStaleWork() {
 		self.ensureOpen();
 		LodWorker<T>? worker = self.worker;
-		self.activeGen = worker != null ? worker.advanceGeneration() : (self.activeGen + 1);
+		self.activeGen = worker != null ? worker.startGeneration() : (self.activeGen + 1);
 		self.forgetEpochs();
 		return self.activeGen;
 	}
@@ -359,10 +350,7 @@ public class LodRefinery<T> {
 		LodWorker<T>? worker = self.worker;
 		self.worker = null;
 		if (worker != null) {
-			try {
-				self.activeGen = worker.advanceGeneration();
-			} catch (IError ignored) {}
-			worker.close();
+			self.activeGen = worker.startGeneration();
 		} else {
 			self.activeGen += 1;
 		}

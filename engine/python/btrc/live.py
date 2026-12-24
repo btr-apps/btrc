@@ -11,7 +11,6 @@ generic instances and cached reverts) via `toolchain.compile_shared`, and atomic
 all patches for each generation in one manifest read by the running process.
 """
 
-import marshal
 import os
 import subprocess
 import sys
@@ -20,14 +19,14 @@ from contextlib import suppress
 from pathlib import Path
 
 from . import bind_gen, conventions, jobs, toolchain
-from .build import LANGUAGE, build, read_record, resolve_cc, sources, tagged
+from .build import LANGUAGE, build, kept, resolve_cc, sources, state_path
 from .reader import LanguageError
 from .run import stamp_of
 
 
 def snapshot_sources(root: Path, suffix: str) -> dict[str, list | None]:
     """Each source file and package file under `root`, excluding `build/`, with what changes when it is written."""
-    return {path: stamp_of(path) for path in sources(str(root), str(root), (suffix, "package.btrd"))}
+    return {path: stamp_of(path) for path in sources(str(root), str(root), (suffix, "btrc.toml"))}
 
 
 def interfaces(graph: dict) -> dict[tuple, object]:
@@ -110,13 +109,12 @@ class LiveSession:
 
     def emitted(self) -> dict[Path, str]:
         """The target's files that the last debug build has, each with the digest of its text."""
-        outputs = read_record(str(self.package), self.tgt.name, "debug")["outputs"]
+        outputs = kept(state_path(str(self.package), self.tgt.name, "debug"))[0]["outputs"]
         return {Path(path): entry[3] for path, entry in outputs.items() if path.endswith(f".{self.tgt.extension}")}
 
     def graph(self) -> dict:
         """The queries of the last debug build with their answers: queries.py."""
-        path = self.package / "build" / tagged("graph", self.tgt.name, "debug")
-        return marshal.loads(path.read_bytes())[0]
+        return kept(state_path(str(self.package), self.tgt.name, "debug"), True)[1][0]
 
     def poll(self) -> tuple[bool, list[str]]:
         """Checks for source edits; if changed, rebuilds and publishes all changed live patches atomically, or starts

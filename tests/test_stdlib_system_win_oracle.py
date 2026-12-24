@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
 from tests import real_headers  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 STDLIB = ROOT / "stdlib"
 
@@ -37,12 +38,7 @@ class TestLibrarySystemWindowsRealSdkAndFormat(unittest.TestCase):
 
             app = td / "WinMinGWApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package WinMinGWApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.System;\n"
-                "dependency Library.Interop.Windows;\n"
-            )
+            (app / "btrc.toml").write_text(manifest("WinMinGWApp", "Library.Core", "Library.System", "Library.Interop.Windows"))
             (app / "Main.btrc").write_text("""import Library.Interop.Windows.Win32;
 import Library.System.Clock;
 import Library.System.Directory;
@@ -58,9 +54,9 @@ import Library.System.Terminal;
 void main() {
 	i64 mono = Clock.monotonicNanos();
 	i64 wall = Clock.realtimeNanos();
-	Mutex mu = Mutex();
+	Mutex<bool> isReady = Mutex<bool>(false);
 	CondVar cv = CondVar();
-	mu.withLock(() => { cv.wakeAll(); });
+	{ MutexGuard<bool> guard = isReady.lock(); guard.value = true; cv.wakeAll(); }
 	PowerState ps = PowerState.current();
 	Env.set("BTRC_MINGW", "1");
 	string? v = Env.get("BTRC_MINGW");
@@ -156,12 +152,7 @@ void main() {
             td = Path(raw)
             app = td / "WinFmtHostApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package WinFmtHostApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.System;\n"
-                "dependency Library.Interop.Windows;\n"
-            )
+            (app / "btrc.toml").write_text(manifest("WinFmtHostApp", "Library.Core", "Library.System", "Library.Interop.Windows"))
             (app / "Main.btrc").write_text("""import Library.Interop.Windows.WideString;
 import Library.System.Path;
 import Library.System.WinProcessFormat;

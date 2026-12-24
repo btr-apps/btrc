@@ -18,6 +18,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
+import manifests  # noqa: E402
 from test_bindings_tags import Bindings  # noqa: E402
 
 from btrc import bind_c, bind_pp, build, conventions, loader, templates  # noqa: E402
@@ -56,9 +57,8 @@ class Interop(unittest.TestCase):
                 target: str = "", check_only: bool = False) -> build.Result:
         package = self.folder / "App"
         package.mkdir(exist_ok=True)
-        (package / "package.btrd").write_text(
-            f'package App;\n@path("{ROOT / "stdlib" / "Core"}") dependency Library.Core;\n')
-        files = {"btrc.toml": BINDING + manifest, "box.h": header, "box.btrd": rules,
+        named = manifests.manifest("App", folders={"Library.Core": ROOT / "stdlib" / "Core"})
+        files = {"btrc.toml": f"{BINDING}{manifest}\n{named}", "box.h": header, "box.btrd": rules,
                  "Program.btrc": "import App.Raw;\n\n" + program}
         for name, text in files.items():
             (package / name).write_text(text)
@@ -272,14 +272,17 @@ class LateCallbacks(Interop):
             '\tConsole.print(f"{where()}");\n}\n')
         self.prints(["6 0", "2"], manifest, header, program)
 
+    HOLDER = "class Box {\n\tpublic Tick? tick = null;\n\tpublic BoxHandle? handle = null;\n}\n\n"
+
+    def holds(self, program: str) -> build.Result:
+        """Builds a program that keeps a callback for realtime code, and a handle, in a Box."""
+        return self.package(
+            'symbols = ["box_close", "box_open", "fire"]\n' + TICK + "realtime = true\n" + self.CALL,
+            LATE + BOX.replace("#include <stdint.h>\n", ""), self.HOLDER + program)
+
     def let_go(self, field: str) -> None:
-        self.refuses(
-            "E0136", 'symbols = ["box_close", "box_open", "fire"]\n' + TICK + "realtime = true\n" + self.CALL,
-            LATE + BOX.replace("#include <stdint.h>\n", ""),
-            "class Box {\n\tpublic Tick? tick = null;\n\tpublic BoxHandle? handle = null;\n}\n\n"
-            f"void register(Box box) {{\n\tTick tick = Tick((i32 n) => {{\n\t\tbox.{field} = null;\n\t\treturn n;\n\t}});\n"
-            "\ttry {\n\t\tbox.tick = tick;\n\t\tkeep(tick);\n\t} catch (Error e) {\n\t\ttick.close();\n\t}\n}\n\n"
-            "void main() {\n\tBox box = Box();\n\tbox.handle = box_open(7);\n\tregister(box);\n\ti32 got = fire(1);\n}\n")
+        self.assertIn("'drop' forbids 'blocks', reached 'blocks' via drop > ", "\n".join(self.holds(
+            f"@realtime void drop(Box box) {{\n\tbox.{field} = null;\n}}\n\nvoid main() {{\n\tdrop(Box());\n}}\n").diagnostics))
 
     def test_realtime_code_cannot_let_go_of_a_callback(self):
         self.let_go("tick")
@@ -287,6 +290,20 @@ class LateCallbacks(Interop):
     @unittest.expectedFailure  # C's release function has no effect that a check could see, so this calls it there
     def test_realtime_code_cannot_let_go_of_a_handle(self):
         self.let_go("handle")
+
+    def test_a_callback_for_realtime_code_changes_nothing_that_others_have(self):
+        made = "\tTick tick = Tick((i32 n) => {{\n\t\t{}\n\t\treturn n;\n\t}});\n"
+        own = ("void main() {{\n\tBox box = Box();\n\tbox.handle = box_open(7);\n" + made
+               + "\ttry {{\n\t\tkeep(tick);\n\t\ti32 got = fire(1);\n\t}} finally {{\n\t\ttick.close();\n\t}}\n}}\n")
+        given = ("void register(Box box) {{\n" + made
+                 + "\ttry {{\n\t\tkeep(tick);\n\t}} finally {{\n\t\ttick.close();\n\t}}\n}}\n\nvoid main() {{\n\tregister(Box());\n}}\n")
+        ended = "another thread still uses 'box' when this function has ended"
+        shared = "another thread can use 'box' too, so leave that to an Atomic, or to @send code"
+        read = "BoxHandle? kept = box.handle;"
+        for change, program, text in (("box.tick = null;", own, shared), ("box.handle = null;", own, shared), (read, given, ended)):
+            with self.subTest(change):
+                self.assertIn(text, "\n".join(self.holds(program.format(change)).diagnostics))
+        self.assertEqual([], self.holds(own.format(read)).diagnostics)
 
 
 EACH = (

@@ -29,6 +29,7 @@ from test_ml_formats import (
     safetensors,
     text,
 )
+from manifests import manifest
 
 # How many bits a value of each Safetensors type takes.
 SAFETENSORS_BITS = {
@@ -110,7 +111,7 @@ void main() {
     def diagnostics(self, deps: list[str], code: str) -> str:
         package = Path(self._tmp.name) / f"{type(self).__name__}Broken"
         package.mkdir()
-        (package / "package.btrd").write_text(f"package {package.name};\n" + "".join(f"dependency {d};\n" for d in deps))
+        (package / "btrc.toml").write_text(manifest(package.name, *deps))
         (package / "Main.btrc").write_text(code)
         return "\n".join(build(package, self._store, jobs=4).diagnostics)
 

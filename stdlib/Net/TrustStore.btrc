@@ -11,7 +11,6 @@ import Library.Net.TlsKeySchedule;
 import Library.Net.TlsWireTable;
 import Library.Net.TrustFiles;
 import Library.System.Clock;
-import Library.System.Error;
 
 /// The largest file of certificates that is read.
 const i64 TRUST_MAX_FILE_BYTES = 33554432;
@@ -41,7 +40,7 @@ public class TrustStore implements ICertificateVerifier {
 		return store;
 	}
 
-	/// Creates a store of the certificates in the file `path`, either PEM or one in DER. Throws a `SystemError` if the file can't be read and
+	/// Creates a store of the certificates in the file `path`, either PEM or one in DER. Throws a `PlatformError` if the file can't be read and
 	/// a `FormatError` if no certificate in it can.
 	public static TrustStore fromPemFile(string path) {
 		TrustStore store = TrustStore();
@@ -131,12 +130,12 @@ public class TrustStore implements ICertificateVerifier {
 
 	private static TrustStore loadStrictEnvFile(string envName, string path) {
 		if (!osFileExists(path)) {
-			throw SystemError(SystemErrorKind.NotFound, 0, "TrustStore.system", path, f"explicit {envName} path does not exist");
+			throw PlatformError("TrustStore.system", path = path, kind = ErrorKind.NotFound, detail = f"explicit {envName} path does not exist");
 		}
 		try {
 			return TrustStore.fromPemFile(path);
 		} catch (FormatError e) {
-			throw SystemError(SystemErrorKind.Other, 0, "TrustStore.system", path, f"explicit {envName}: {e.message()}");
+			throw PlatformError("TrustStore.system", path = path, kind = ErrorKind.Other, detail = f"explicit {envName}: {e.message()}");
 		}
 	}
 
@@ -148,18 +147,18 @@ public class TrustStore implements ICertificateVerifier {
 				continue;
 			}
 			if (!osFileExists(folder)) {
-				throw SystemError(SystemErrorKind.NotFound, 0, "TrustStore.system", folder, f"explicit {envName} directory does not exist");
+				throw PlatformError("TrustStore.system", path = folder, kind = ErrorKind.NotFound, detail = f"explicit {envName} directory does not exist");
 			}
 			store.loadFolder(folder);
 		}
 		if (store.isEmpty) {
-			throw SystemError(SystemErrorKind.Other, 0, "TrustStore.system", dirList, f"explicit {envName} holds no certificate that can be used{TrustStore.reasons(store.skipped)}");
+			throw PlatformError("TrustStore.system", path = dirList, kind = ErrorKind.Other, detail = f"explicit {envName} holds no certificate that can be used{TrustStore.reasons(store.skipped)}");
 		}
 		return store;
 	}
 
 	/// The certificates that the system trusts, or those that `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `NIX_SSL_CERT_FILE` or `SSL_CERT_DIR` name
-	/// in their place. Throws a `SystemError` that says why if none can be loaded. `platformVerifier` is better where there is one: only
+	/// in their place. Throws a `PlatformError` that says why if none can be loaded. `platformVerifier` is better where there is one: only
 	/// the system knows every root, and all the reasons not to trust one.
 	///
 	/// On macOS a certificate that the user or an administrator set to "Never Trust" for TLS is refused here for every host, even if the
@@ -212,7 +211,7 @@ public class TrustStore implements ICertificateVerifier {
 			Vector<string> places = osCertBundlePaths();
 			places.extend(osCertDirPaths());
 			string looked = places.isEmpty ? "" : f"; looked in {string.join(places, ", ")}";
-			throw SystemError(SystemErrorKind.NotFound, 0, "TrustStore.system", "", f"the system has no certificates that can be used{looked}{TrustStore.reasons(store.skipped)}");
+			throw PlatformError("TrustStore.system", kind = ErrorKind.NotFound, detail = f"the system has no certificates that can be used{looked}{TrustStore.reasons(store.skipped)}");
 		}
 		for der in osDistrustedDers() {
 			store.addDistrustedDer(der);

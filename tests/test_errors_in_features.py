@@ -9,6 +9,7 @@ From the repository root:
 import unittest
 
 from test_language import Case
+from manifests import manifest
 
 PARTS = """public class Trace {
     public static i64 steps = 0;
@@ -49,11 +50,11 @@ class InFeatures(Case):
         lines = [line for call in calls for line in (
             f'try {{ {call}; Console.print("not thrown"); }} catch (IError e) {{ Console.print(e.message()); }}',
             "Console.print(Trace.steps);")]
-        native = "@native package Gallery;\n\ndependency Library.Core;\n"
+        native = manifest("Gallery", "Library.Core", native=True)
         for before, modules in ((PARTS + BAD, {}), ("import Gallery.Parts;\n" + BAD, {"Parts": PARTS})):
             with self.subTest(other_file=bool(modules)):
                 workspace = self.workspace("Gallery")
-                workspace.write("package.btrd", native)
+                workspace.write("btrc.toml", native)
                 for name, text in modules.items():
                     workspace.write(f"{name}.btrc", text)
                 workspace.main(*lines, before=before)
@@ -75,7 +76,7 @@ class InFeatures(Case):
 
     def test_a_hash_in_a_function_that_must_not_throw(self):
         workspace = self.workspace("Gallery")
-        workspace.write("package.btrd", "@native package Gallery;\n\ndependency Library.Core;\n")
+        workspace.write("btrc.toml", manifest("Gallery", "Library.Core", native=True))
         workspace.main(before=BAD + "@noThrow u64 quiet(Bad a) { return @hashWith<IHashable>(a); }\n")
         self.assertRegex(" ".join(workspace.build().diagnostics), "error E0136: ")
 

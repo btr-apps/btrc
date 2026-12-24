@@ -68,7 +68,7 @@ public class Deque<T> implements IIterable<T> {
 		}
 		i64 mask = self.slots.capacity - 1;
 		self.head = i64((u64(self.head) - 1) & u64(mask));
-		Memory.write(self.slots.start, self.head, value);
+		Memory.replace(self.slots, self.slots.start, self.head, value);
 		self.count += 1;
 	}
 
@@ -78,7 +78,7 @@ public class Deque<T> implements IIterable<T> {
 			self.reserve(self.count + 1);
 		}
 		i64 idx = self.physicalIndex(self.count);
-		Memory.write(self.slots.start, idx, value);
+		Memory.replace(self.slots, self.slots.start, idx, value);
 		self.count += 1;
 	}
 
@@ -88,7 +88,7 @@ public class Deque<T> implements IIterable<T> {
 			return null;
 		}
 		T? val = Memory.take(self.slots.start, self.head);
-		Memory.initialize(self.slots.start, self.head, null);
+		Memory.put(self.slots, self.slots.start, self.head, null);
 		self.head = self.physicalIndex(1);
 		self.count -= 1;
 		return val;
@@ -101,7 +101,7 @@ public class Deque<T> implements IIterable<T> {
 		}
 		i64 idx = self.physicalIndex(self.count - 1);
 		T? val = Memory.take(self.slots.start, idx);
-		Memory.initialize(self.slots.start, idx, null);
+		Memory.put(self.slots, self.slots.start, idx, null);
 		self.count -= 1;
 		return val;
 	}
@@ -139,7 +139,7 @@ public class Deque<T> implements IIterable<T> {
 		if (index < 0 || index >= self.count) {
 			throw IndexError(index, self.count);
 		}
-		Memory.write(self.slots.start, self.physicalIndex(index), value);
+		Memory.replace(self.slots, self.slots.start, self.physicalIndex(index), value);
 	}
 
 	/// Reads the element at logical `index`: `dq[i]`.
@@ -166,7 +166,7 @@ public class Deque<T> implements IIterable<T> {
 		self.count = 0;
 		slots.capacity = 0;
 		for (i64 i = 0; i < ending; i += 1) {
-			Memory.write(slots.start, i64((u64(first) + u64(i)) & u64(capacity - 1)), null);
+			Memory.replace(slots, slots.start, i64((u64(first) + u64(i)) & u64(capacity - 1)), null);
 		}
 		slots.capacity = capacity;
 	}
