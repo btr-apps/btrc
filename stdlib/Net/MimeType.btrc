@@ -207,7 +207,7 @@ string mimeForExtension(string ext) {
 		return "video/quicktime";
 	}
 	if (ext == "mkv") {
-		return "video/x-matroska";
+		return "video/matroska";
 	}
 	if (ext == "avi") {
 		return "video/x-msvideo";

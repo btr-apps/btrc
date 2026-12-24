@@ -85,8 +85,6 @@ void main() {
     def test_an_opus_file_is_ogg(self) -> None:
         self.assertEqual(self.type_of("opus"), "audio/ogg")  # RFC 7845, 9
 
-    # Today it is video/x-matroska, which new systems should not use.
-    @unittest.expectedFailure
     def test_matroska_has_its_registered_type(self) -> None:
         self.assertEqual(self.type_of("mkv"), "video/matroska")  # RFC 9559, 27.18.1
 
