@@ -265,9 +265,9 @@ public class MetalDriver implements IGpuBackend {
 			}
 		}
 		u64 most = MTLComputePipelineState_maxTotalThreadsPerThreadgroup(pipe.pso);
-		i32 x = tgX > 0 ? tgX : Math.min(threadsX, i32(pipe.workgroup.width));
-		i32 y = tgY > 0 ? tgY : Math.min(threadsY, i32(pipe.workgroup.height));
-		i32 z = tgZ > 0 ? tgZ : Math.min(threadsZ, i32(pipe.workgroup.depth));
+		i32 x = tgX > 0 ? tgX : Math.min(threadsX, i32(pipe.kernel.workgroup.width));
+		i32 y = tgY > 0 ? tgY : Math.min(threadsY, i32(pipe.kernel.workgroup.height));
+		i32 z = tgZ > 0 ? tgZ : Math.min(threadsZ, i32(pipe.kernel.workgroup.depth));
 		if (MetalInvocationBridge.threadgroupExceedsLimit(x, y, z, most)) {
 			throw InvalidArgumentError(f"the workgroup is {x}x{y}x{z}, and Metal allows this function {most} invocations");
 		}

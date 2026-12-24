@@ -40,17 +40,16 @@ class MetalEncoder {
 	// What the commands have bound for the vertex function or the kernel, and for the pixel function.
 	GpuStageBinds first;
 	GpuStageBinds pixel;
-	// The encoder has the rest already: the ID and offset of the vertex buffer in each slot, the pipeline, and what
-	// can also be set apart from it.
+	// The encoder has the rest already: the ID and offset of the vertex buffer in each slot, the ID of the pipeline or
+	// 0, and what can also be set apart from it.
 	MemoryRange<i64> vertexIds;
 	MemoryRange<i64> vertexOffsets;
-	MetalRenderPipelineEntry? pipeline = null;
-	MetalComputePipelineEntry? kernel = null;
+	i64 pipelineId = 0;
+	MetalDrawFacts? pipeline = null;
+	MetalKernelFacts? kernel = null;
 	u64 cullMode = 0;
 	u64 winding = 0;
-	f32 depthBias = 0.0;
-	f32 depthBiasSlopeScale = 0.0;
-	f32 depthBiasClamp = 0.0;
+	MetalDepthBias depthBias;
 	MetalBufferEntry? indexes = null;
 	i64 indexOffset = 0;
 	bool index32 = true;
@@ -69,6 +68,7 @@ class MetalEncoder {
 		self.targets = MetalPassTargets();
 		self.first = GpuStageBinds();
 		self.pixel = GpuStageBinds();
+		self.depthBias = MetalDepthBias(0.0, 0.0, 0.0);
 		self.vertexIds = MemoryRange.allocate<i64>(MTL_VERTEX_BUFFERS);
 		self.vertexOffsets = MemoryRange.allocate<i64>(MTL_VERTEX_BUFFERS);
 	}
@@ -90,6 +90,7 @@ class MetalEncoder {
 
 	private void forget() {
 		self.pass = null;
+		self.pipelineId = 0;
 		self.pipeline = null;
 		self.kernel = null;
 		self.indexes = null;
@@ -134,8 +135,9 @@ class MetalEncoder {
 				self.setRenderPipeline(id);
 			case GpuCommand.SetComputePipeline(id):
 				MetalComputePipelineEntry? pipe = self.objects.computePipelines.at(id.bits);
-				if (pipe != null && self.kernel !== pipe) {
-					self.kernel = pipe;
+				if (pipe != null && self.pipelineId != id.bits) {
+					self.pipelineId = id.bits;
+					self.kernel = pipe.kernel;
 					MTLComputeCommandEncoder_setComputePipelineState(self.batch.computeEncoder(), pipe.pso);
 				}
 			case GpuCommand.BindBuffer(slot, id, offset):
@@ -172,7 +174,7 @@ class MetalEncoder {
 			case GpuCommand.SetStencilReference(front, back):
 				MTLRenderCommandEncoder_setStencilFrontReferenceValue_backReferenceValue(self.encoder(), front & STENCIL_MASK_ALL, back & STENCIL_MASK_ALL);
 			case GpuCommand.SetDepthBias(bias, slopeScale, clamp):
-				self.setDepthBias(self.encoder(), bias, slopeScale, clamp);
+				self.setDepthBias(self.encoder(), MetalDepthBias(bias, slopeScale, clamp));
 			case GpuCommand.Draw(vertices, instances, firstVertex, firstInstance):
 				MtlObject enc = self.encoder();
 				u64 primitive = self.prepareDraw(enc, cmdBuf);
@@ -241,9 +243,7 @@ class MetalEncoder {
 		self.vertexIds.fill(0);
 		self.cullMode = 0;
 		self.winding = 0;
-		self.depthBias = 0.0;
-		self.depthBiasSlopeScale = 0.0;
-		self.depthBiasClamp = 0.0;
+		self.depthBias = MetalDepthBias(0.0, 0.0, 0.0);
 		self.pass = enc;
 	}
 
@@ -254,11 +254,12 @@ class MetalEncoder {
 		}
 		MtlObject enc = self.encoder();
 		// A pipeline brings its own depth bias, also after a command that set another.
-		self.setDepthBias(enc, pipe.depthBias, pipe.depthBiasSlopeScale, pipe.depthBiasClamp);
-		if (self.pipeline === pipe) {
+		self.setDepthBias(enc, pipe.depthBias);
+		if (self.pipelineId == id.bits) {
 			return;
 		}
-		self.pipeline = pipe;
+		self.pipelineId = id.bits;
+		self.pipeline = pipe.draw;
 		MTLRenderCommandEncoder_setRenderPipelineState(enc, pipe.pso);
 		MtlObject? depthStencil = pipe.depthStencilState;
 		if (depthStencil != null) {
@@ -274,12 +275,10 @@ class MetalEncoder {
 		}
 	}
 
-	private void setDepthBias(MtlObject enc, f32 bias, f32 slopeScale, f32 clamp) {
-		if (self.depthBias != bias || self.depthBiasSlopeScale != slopeScale || self.depthBiasClamp != clamp) {
+	private void setDepthBias(MtlObject enc, MetalDepthBias bias) {
+		if (self.depthBias != bias) {
 			self.depthBias = bias;
-			self.depthBiasSlopeScale = slopeScale;
-			self.depthBiasClamp = clamp;
-			MTLRenderCommandEncoder_setDepthBias_slopeScale_clamp(enc, bias, slopeScale, clamp);
+			MTLRenderCommandEncoder_setDepthBias_slopeScale_clamp(enc, bias.amount, bias.slopeScale, bias.clamp);
 		}
 	}
 
@@ -297,7 +296,7 @@ class MetalEncoder {
 
 	/// Sends what the next draw reads. Returns how its vertices make triangles, lines or points.
 	private u64 prepareDraw(MtlObject enc, GpuCommandBuffer cmdBuf) {
-		MetalRenderPipelineEntry? pipe = self.pipeline;
+		MetalDrawFacts? pipe = self.pipeline;
 		if (pipe == null) {
 			throw StateError("the draw needs a render pipeline");
 		}
@@ -311,7 +310,7 @@ class MetalEncoder {
 	}
 
 	private void dispatch(GpuCommandBuffer cmdBuf, i32 x, i32 y, i32 z) {
-		MetalComputePipelineEntry? pipe = self.kernel;
+		MetalKernelFacts? pipe = self.kernel;
 		if (pipe == null) {
 			throw StateError("the dispatch needs a compute pipeline");
 		}
