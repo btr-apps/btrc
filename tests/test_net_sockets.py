@@ -232,15 +232,30 @@ void main() {
 """
 
 
-def link_local() -> str | None:
-    """A link-local address of this machine as `[address%scope]:0`."""
+def link_local() -> tuple[str, int] | None:
+    """A link-local address of this machine and the number of its interface."""
     if sys.platform == "darwin":
-        return f"[fe80::1%{socket.if_nametoindex('lo0')}]:0"
+        return "fe80::1", socket.if_nametoindex("lo0")
     for line in Path("/proc/net/if_inet6").read_text().splitlines():
         address, index, _, scope, _, _ = line.split()
         if scope == "20":
-            return f"[{':'.join(re.findall('....', address))}%{int(index, 16)}]:0"
+            return ":".join(re.findall("....", address)), int(index, 16)
     return None
+
+
+def is_reached_without_btrc(address: str, index: int) -> bool:
+    """Whether a connection between two sockets of Python arrives at `address`."""
+    with socket.socket(socket.AF_INET6) as listener, socket.socket(socket.AF_INET6) as client:
+        listener.settimeout(KILL_AFTER)
+        client.settimeout(KILL_AFTER)
+        try:
+            listener.bind((address, 0, 0, index))
+            listener.listen()
+            client.connect(listener.getsockname())
+            listener.accept()[0].close()
+        except OSError:
+            return False
+        return True
 
 
 class TestSockets(LimitsTestCase):
@@ -249,8 +264,8 @@ class TestSockets(LimitsTestCase):
         super().setUpClass()
         cls.program = cls.build("Sockets", PROGRAM)
 
-    def lines(self, *arguments: str) -> list[str]:
-        done = subprocess.run([self.program, *arguments], capture_output=True, text=True, timeout=KILL_AFTER, check=False)
+    def lines(self, *arguments: str, limit: int = KILL_AFTER) -> list[str]:
+        done = subprocess.run([self.program, *arguments], capture_output=True, text=True, timeout=limit, check=False)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.splitlines()
 
@@ -266,10 +281,15 @@ class TestSockets(LimitsTestCase):
 
     def test_an_address_keeps_its_interface(self) -> None:
         self.assertEqual(self.lines("addresses"), ["[fe80::1%3]:80", "[::1]:443", "127.0.0.1:0", *["refused"] * 5, "false", "false"])
-        address = link_local()
-        if address is None:
+        found = link_local()
+        if found is None:
             self.skipTest("this machine has no link-local address")
-        self.assertEqual(self.lines("link-local", address), ["scoped", "true"])
+        # On a Mac with a load above 100 such a connection didn't reach its listener within 20 s, and one between two sockets of Python not within 3.
+        try:
+            lines = self.lines("link-local", f"[{found[0]}%{found[1]}]:0", limit=6 * KILL_AFTER)
+        except subprocess.TimeoutExpired:
+            self.fail(f"nothing was accepted; without btrc a connection arrives: {is_reached_without_btrc(*found)}")
+        self.assertEqual(lines, ["scoped", "true"])
 
     def test_a_limit_of_zero_takes_what_is_there(self) -> None:
         self.assertEqual(self.lines("unix", str(self.tmp / "s")), ["6000", "6000"])
@@ -308,7 +328,8 @@ class Listener:
             waiting.setblocking(False)
             waiting.connect_ex(self.socket.getsockname())
             self.waiting.append(waiting)
-            if not select.select([], [waiting], [], 0.3)[1]:
+            # The queue has room for one at least. If that takes long, the machine is busy, and the queue isn't full yet.
+            if not select.select([], [waiting], [], 0.3 if len(self.waiting) > 1 else KILL_AFTER)[1]:
                 break
 
     def make_room(self) -> None:

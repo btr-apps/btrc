@@ -484,10 +484,10 @@ class TestChannelStream(LimitsTestCase):
         super().setUpClass()
         cls.executable = cls.build("Talk", CHANNEL)
 
-    def talk(self, change: Callable[[bytes], bytes | None] = lambda sent: sent) -> tuple[list[str], list[str], bytes]:
+    def talk(self, change: Callable[[bytes], bytes] = lambda sent: sent) -> tuple[list[str], list[str], bytes]:
         """Runs a client and a server with this test as the wire between them, returning what each said and what the client sent.
 
-        `change` gets everything the client has sent so far and returns what the server should have by now, or None to cut the wire.
+        `change` gets everything the client has sent so far and returns what the server should have by now.
         """
         sent = bytearray()
         with socket.create_server(("127.0.0.1", 0)) as listener:
@@ -508,13 +508,11 @@ class TestChannelStream(LimitsTestCase):
                 while data := to_client.recv(65536):
                     sent += data
                     wanted = change(bytes(sent))
-                    if wanted is None:
-                        break
                     to_server.sendall(wanted[passed:])
                     passed = len(wanted)
             with contextlib.suppress(OSError):
                 to_server.shutdown(socket.SHUT_WR)
-            # The client goes on sending, and where socket buffers are small it waits until somebody reads that.
+            # After a refusal the client goes on sending, and where socket buffers are small it waits until somebody reads that.
             with contextlib.suppress(OSError):
                 while to_client.recv(65536):
                     pass
@@ -536,10 +534,19 @@ class TestChannelStream(LimitsTestCase):
         self.assertNotIn(b"hello", sent)
 
     def test_a_cut_connection_is_not_a_clean_end(self) -> None:
-        # Four bytes of length and 22 of the frame that says hello get through, then nothing.
-        whole = CLIENT_HANDSHAKE_BYTES + 26
-        _, server, _ = self.talk(lambda sent: None if len(sent) > whole + 100 else sent[:whole])
-        self.assertEqual(server[1:], ["true", "hello", "cut off true"])
+        _, _, sent = self.talk()
+        # Where each frame starts: four bytes of length, then as many as they say. They are "hello", the new keys, the long message, the empty
+        # one and the end.
+        starts = [CLIENT_HANDSHAKE_BYTES]
+        while starts[-1] < len(sent):
+            starts.append(starts[-1] + 4 + int.from_bytes(sent[starts[-1]:starts[-1] + 4], "big"))
+        self.assertEqual((len(starts), starts[-1], starts[1] - starts[0]), (6, len(sent), 26))
+        came = ["hello", None, "1048576 bytes", ""]
+        for number, start in enumerate(starts[:-1]):
+            for cut in {start, start + 2, start + 4, starts[number + 1] - 1}:
+                with self.subTest(frame=number, cut=cut - start):
+                    _, server, _ = self.talk(lambda sent, cut=cut: sent[:cut])
+                    self.assertEqual(server[1:], ["true", *(each for each in came[:number] if each is not None), "cut off true"])
 
     def test_a_changed_frame_or_length_ends_the_channel(self) -> None:
         for at, value in ((CLIENT_HANDSHAKE_BYTES, 0xFF), (CLIENT_HANDSHAKE_BYTES + 3, 0x10), (CLIENT_HANDSHAKE_BYTES + 10, None)):
