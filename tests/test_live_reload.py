@@ -13,12 +13,13 @@ from test_build import Workspace
 # A window that is open until an edit closes it. Its width can't change once it is made, and a proof can rest on that.
 # `open` is a function because a patch reaches no method: those are called through the table of the object's class.
 WINDOW = """
+const i64 WIDE = 2 * 4;
 public class Window {
 	private i64 size;
 	public Vector<i32> list = [1, 2, 3, 4];
 	public Window(i64 size) { self.size = size; }
 	@inline @realtime public i64 width { get => self.size; }
-	public bool wide() { return self.size > 8; }
+	public bool wide() { return self.size > WIDE; }
 }
 public bool open(Window window) { return true; }
 public i64 plain() { return 1; }
@@ -65,15 +66,16 @@ class LiveReload(unittest.TestCase):
 
     def test_an_edit_of_what_a_function_does_patches_it(self):
         self.assertEqual(self.shown(CLOSED.replace("return false;", "return window.width != 4;")), (True, "4\n5\n"))
-        self.assertEqual(self.shown(CLOSED.replace("self.size > 8;", "self.size > 9;")), (True, "4\n5\n"))
+        self.assertEqual(self.shown(CLOSED.replace("self.size > WIDE;", "self.size > 9;")), (True, "4\n5\n"))
 
     def test_an_edit_of_what_a_type_is_starts_the_program_again(self):
         for edit, old, new in (
                 ("another field", "private i64 size;", "public i64 before = 7; private i64 size;"),
                 ("a field of another type", "Vector<i32> list", "Vector<i64> list"),
-                ("a field that can change now", "return self.size > 8;", "self.size += 0; return false;"),
+                ("a field that can change now", "return self.size > WIDE;", "self.size += 0; return false;"),
                 ("another method in the class's table", "public bool wide", "public void first() { } public bool wide"),
                 ("a function that calls something now", "i64 plain() { return 1; }", "i64 plain() { return seven(); }"),
+                ("another value of a constant", "2 * 4", "2 * 5"),
                 ("another parameter", "open(Window window)", "open(Window window, i64 at = 0)")):
             with self.subTest(edit=edit):
                 self.assertEqual(CLOSED.count(old), 1)

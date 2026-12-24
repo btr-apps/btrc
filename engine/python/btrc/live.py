@@ -2,8 +2,8 @@
 
 A patch changes what functions do. Code from before it goes on beside it: a function that runs, one that an
 inline call was given, the main module. So the program starts again after an edit of anything that such code
-was compiled with: a function's parameters, result and restrictions, a type's fields and methods, which of its
-fields can't change (fields.py), or a constant.
+was compiled with: a function's parameters, result and restrictions, a type's fields and methods, what fields.py
+says of them, or a constant.
 
 Knows no target compiler flags or C syntax: reads `patch` flags directly from the loaded target
 declaration, rebuilds edited modules incrementally, compiles changed emitted files (including
@@ -11,7 +11,7 @@ generic instances and cached reverts) via `toolchain.compile_shared`, and atomic
 all patches for each generation in one manifest read by the running process.
 """
 
-import json
+import marshal
 import os
 import subprocess
 import sys
@@ -19,9 +19,7 @@ import time
 from pathlib import Path
 
 from . import bind_gen, conventions, jobs, reader, toolchain
-from .build import LANGUAGE, build, resolve_cc
-from .fields import mark
-from .loader import split
+from .build import LANGUAGE, build, resolve_cc, tagged
 from .store import digest
 
 
@@ -48,30 +46,13 @@ def snapshot_emitted(out_dir: Path, extension: str) -> dict[Path, str]:
     return {p: digest(p.read_bytes()) for p in sorted(out_dir.rglob(f"*.{extension}")) if p.is_file()}
 
 
-def module_name(root: Path, path: str) -> str:
-    """The name of a package's module (e.g. `Pkg.Program`), or nothing without a package."""
-    declared = reader.read(root / "package.btrd", "package.btrd") if (root / "package.btrd").exists() else ()
-    package = next((each.name for each in declared if each.keyword == "package"), "")
-    return package and ".".join([package, *Path(path).relative_to(root).with_suffix("").parts])
-
-
-def interface(path: str, language: Path) -> dict[tuple, object]:
-    """What code outside the bodies of a file's functions is compiled with: each declaration without its body, what
-    fields.py says of its types and methods, and the methods in a class's table."""
-    declared = json.loads(jobs.parse({"source": Path(path).read_text(), "language": str(language),
-                                      "identity": "live"})).get("declarations", ())
-    types = {each["label"]: {"extends": None, **each["declares"], "functions": {}} for each in declared
-             if each["declares"].get("kind") == "TypeName"}
-    found: dict[tuple, object] = {}
-    functions: dict[str, list] = {}
-    for each in declared:
-        function = found[each["label"], each["n"]] = {**each["declares"], "n": each["n"]}
-        owner = types.get(split(each["owner"] or "")[0], {"functions": functions})
-        owner["functions"].setdefault(function["name"], []).append(function)
-    mark(declared, types, functions)
-    return found | {(name,): [type.get("fixed"), type.get("immutable"), *(
-        name for name, all in type["functions"].items() if any(each.get("virtual") for each in all))]
-        for name, type in types.items()}
+def interfaces(graph: dict) -> dict[tuple, object]:
+    """What code outside the bodies of the program's functions was compiled with, by a build's graph: each function
+    and each type as the module that declares it shows it to others, and each constant."""
+    found = {(node, kind, word): said for node, (value, *_) in graph.items() if node[0] == "signatures"
+             for kind, all in value.items() for word, said in all.items()}
+    return found | {node: value["hash"] for node, (value, *_) in graph.items()
+                    if node[0] == "declaration" and value and value["declares"].get("kind") == "Variable"}
 
 
 def write_manifest(path: Path, generation: int, patch_libs: list[Path]) -> None:
@@ -127,7 +108,7 @@ class LiveSession:
         self.proc: subprocess.Popen | None = None
         self.last_snap: dict[str, tuple[int, int]] = {}
         self.emitted_digests: dict[Path, str] = {}
-        self.interfaces: dict[str, tuple] = {}  # each file's size and time when it was read, and its interface
+        self.interfaces: dict[tuple, object] = {}  # what the running code was compiled with
         self.entry_mods: set[str] = set()  # which must not be patched
         self.capture = True
 
@@ -145,20 +126,20 @@ class LiveSession:
             self.manifest.unlink()
         self.last_snap = snapshot_sources(self.package, self.suffix)
         self.emitted_digests = snapshot_emitted(self.out_dir, self.tgt.extension)
-        self.interfaces = {}
-        self.interfaces = self.edited()
-        self.entry_mods = {module_name(self.package, path) for path, (_, found) in self.interfaces.items()
-                           if any(isinstance(each, dict) and each["entry"] for each in found.values())}
+        graph = self.graph()
+        self.interfaces = interfaces(graph)
+        self.entry_mods = {graph["module", node[1]][0] for node, (value, *_) in graph.items()
+                           if node[0] == "declarations" and any(entry for *_, entry in value)}
         self.capture = capture
         env = {**os.environ, "BTRC_LIVE_MANIFEST": str(self.manifest)}
         pipe = subprocess.PIPE if capture else None
         self.proc = subprocess.Popen([res.executable], stdout=pipe, stderr=pipe, text=True, env=env)
         return []
 
-    def edited(self) -> dict[str, tuple]:
-        """The interfaces of the files that changed since they were read."""
-        return {path: (stamp, interface(path, self.language)) for path, stamp in self.last_snap.items()
-                if path.endswith(self.suffix) and self.interfaces.get(path, (None,))[0] != stamp}
+    def graph(self) -> dict:
+        """The queries of the last debug build with their answers: queries.py."""
+        path = self.package / "build" / tagged("graph", self.tgt.name, "debug")
+        return marshal.loads(path.read_bytes())[0]
 
     def poll(self) -> tuple[bool, list[str]]:
         """Checks for source edits; if changed, rebuilds and publishes all changed live patches atomically, or starts
@@ -171,13 +152,12 @@ class LiveSession:
                     target=self.target, profile="debug")
         if res.diagnostics:
             return False, res.diagnostics
-        edited = self.edited()
-        if any(said != self.interfaces[path][1].get(name, said) for path in edited.keys() & self.interfaces.keys()
-               for name, said in edited[path][1].items()):
+        seen = interfaces(self.graph())
+        if any(said != self.interfaces.get(name, said) for name, said in seen.items()):
             self.stop()
             errors = self.start(self.capture)
             return not errors, errors
-        self.interfaces |= edited
+        self.interfaces = seen
         after = snapshot_emitted(self.out_dir, self.tgt.extension)
         changed = [p for p, d in after.items() if d != self.emitted_digests.get(p)
                    and not (p.parent == self.out_dir and p.stem in self.entry_mods)]
