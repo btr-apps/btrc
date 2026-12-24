@@ -468,7 +468,7 @@ annotation declares;
 /// in a type that the object's type extends is read from the object as that type.
 ///
 /// With a second name, as in `@memberOf(values, length)` on a field, the feature is what that name
-/// means for a type of the language, which has no fields of its own.
+/// means for a type that has no such member itself.
 @on(Field, Function) @takes(1, 2)
 annotation memberOf;
 

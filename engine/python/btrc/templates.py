@@ -30,6 +30,7 @@ BUILT_IN = ("value", "n", "enclosing", "before", "cleanup", "unwind", "expr", "r
             "params", "fields", "drops", "visits", "envParams", "inits", "captureArgs", "name", *layout.LAYOUT_SLOTS)
 AROUND = ("before", "after")  # a core feature's templates for a line before the statement it is in, and one after
 OF_TYPE = ("name", "value", "n", "stride", "align")  # and those of a template of a generic type
+WRITTEN = ("spelled", "identifier")  # and what every type has besides its named templates
 OF_HELPER = ("n", "fields", "size", "offset", "count")  # and those of a helper that is written for a type
 COUNTED = "referenceCounted"  # in @when: the types that are reference counted
 
@@ -380,7 +381,8 @@ class Target:
                 continue
             if slot.named in ("before", "after") and isinstance(feature, Feature) and slot.name in feature.by_name:
                 continue
-            for type in types.get(slot.name, []) if slot.named and slot.named not in self.type_helpers else []:
+            own = slot.named in (None, "", *WRITTEN, *self.type_helpers)
+            for type in [] if own else types.get(slot.name, []):
                 if type.name in self.types and slot.named not in self.types[type.name][0].named:
                     raise LanguageError(f"{where}: '{type.name}' has no `{slot.named}`, which '{feature.name}' uses")
         return made
