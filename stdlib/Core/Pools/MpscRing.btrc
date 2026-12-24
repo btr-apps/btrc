@@ -61,13 +61,13 @@ public class MpscRing<T : plain> {
 	}
 
 	/// Fixed power-of-two capacity of this ring buffer.
-	@inline @dsp @send @range(min = 2) public i64 capacity { get {
+	@inline @dsp @range(min = 2) public i64 capacity { get {
 		i64 v = self.cap;
 		return v >= 2 ? v : 2;
 	} }
 
 	/// Approximate number of items currently queued for reading.
-	@inline @dsp @send @range(min = 0) public i64 availableRead { get {
+	@inline @dsp @range(min = 0) public i64 availableRead { get {
 		i64 t = self.tail.get(MemoryOrder.Acquire);
 		i64 h = self.head.get(MemoryOrder.Acquire);
 		i64 diff = t - h;
@@ -75,10 +75,10 @@ public class MpscRing<T : plain> {
 	} }
 
 	/// Whether the queue appears empty.
-	@inline @dsp @send public bool isEmpty { get => self.availableRead == 0; }
+	@inline @dsp public bool isEmpty { get => self.availableRead == 0; }
 
 	/// Attempts to push `value` from any producer thread without locking or allocating.
-	@dsp @send public bool tryPush(T value) {
+	@dsp public bool tryPush(T value) {
 		MemoryRange<T> buf = self.slots;
 		while (true) {
 			i64 pos = self.tail.get(MemoryOrder.Relaxed);
@@ -105,7 +105,7 @@ public class MpscRing<T : plain> {
 	}
 
 	/// Attempts to pop the next committed item from the single consumer thread without allocating.
-	@dsp @send public T? tryPop() {
+	@dsp public T? tryPop() {
 		MemoryRange<T> buf = self.slots;
 		i64 pos = self.head.get(MemoryOrder.Relaxed);
 		i64 idx = pos & self.mask;

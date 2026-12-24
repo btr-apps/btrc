@@ -258,6 +258,11 @@ class Concurrency(Case):
                           before=bypass_before)
         self.reports_code("E0106", "i64 x = 0;", "Function<void()> bad = () => { x += 1; };",
                           "var r = Runner(bad);", "var w = spawn(r.go);", "w.join();", before=bypass_before)
+        # @dsp makes the same promise: its closure can neither write a captured local nor read one that changes.
+        for effect in ("@send", "@dsp"):
+            for body in ("() => { x += 1; return x; }", "() => x"):
+                found = self.reports_code("E0136", "i64 x = 0;", f"{effect} Function<i64()> bad = {body};", "x = 5;")
+                self.assertIn("has effect 'sharedMut'", found)
         # @when(T : integer) @inline cannot satisfy an unconstrained interface method.
         self.reports_code("E0130", 'IAdder<string> a = BadHolder<string>("hi");', before="""
         interface IAdder<T> { T doubled(); }
@@ -267,6 +272,19 @@ class Concurrency(Case):
             @when(T : integer) @inline public T doubled() { return self.value + self.value; }
         }
         """)
+
+    def test_spawn_calls_an_interface_method_that_is_only_dsp(self):
+        before = """
+        interface IVoice {
+            EFFECT i64 next(i64 x);
+        }
+        class Doubler implements IVoice {
+            EFFECT public i64 next(i64 x) { return x * 2; }
+        }
+        """
+        call = ("IVoice voice = Doubler();", "var task = spawn(() => voice.next(21));", "Console.print(task.join());")
+        self.prints(["42"], *call, before=before.replace("EFFECT", "@dsp"))
+        self.reports_code("E0136", *call, before=before.replace("EFFECT", "@realtime"))
 
     def test_concurrent_task_join_and_lockfree_weak_load_in_realtime(self):
         before = """
