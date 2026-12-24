@@ -13,7 +13,7 @@ from pathlib import Path
 
 from test_bindings import make_package
 from test_build import ROOT
-from test_gpu import find_oracle, in_sandbox, verify_cuda_syntax, verify_metal_live
+from test_gpu import find_oracle, in_sandbox, verify_cuda_syntax, verify_dxil_files, verify_metal_live
 
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
@@ -352,9 +352,11 @@ void main() {
         if (naga := find_oracle("/nix/store/*naga*/bin/naga")) and not in_sandbox():
             done = subprocess.run([naga, made["wgsl"]], capture_output=True, text=True, timeout=30)
             self.assertEqual(done.returncode, 0, done.stderr)
-        for target in ("spirv", "dxil"):
-            told = build(kernels, self.folder / "store", target=target).diagnostics
-            self.assertIn(f"Main.btrc:2:15: error E0143: target '{target}' doesn't support type 'f32[4]'", told)
+        [made] = verify_dxil_files(build(kernels, self.folder / "store", target="dxil").outputs).values()
+        if made["ir"]:  # a constant is stored once here too
+            self.assertIn(" constant [6 x i32] [i32 0, i32 1, i32 8, i32 16, i32 9, i32 2]", made["ir"])
+        told = build(kernels, self.folder / "store", target="spirv").diagnostics
+        self.assertIn("Main.btrc:2:15: error E0143: target 'spirv' doesn't support type 'f32[4]'", told)
 
     def test_a_package_with_no_prelude_has_arrays_where_one_is_expected(self):
         package = make_package(self.folder, "Bare", {"Main.btrc": """void main() {

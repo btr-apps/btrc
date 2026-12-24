@@ -195,7 +195,7 @@ class Reader:
         while self.tokens.kinds[self.position] != END:
             where, annotations = self.where(), self.annotations()
             (first, of), name = self.kind("a declaration"), self.take(NAME, "a name")
-            while self.skip("."):  # a declaration's name can have parts, as a package's has
+            while self.skip("."):  # a declaration's name can have parts, as a module's has
                 name += "." + self.take(NAME, "a name")
             generics, variadic = self.generics()
             ended = self.skip(";")
@@ -339,31 +339,6 @@ def split(type: str) -> tuple[str, list[str]]:
             found.append(inside[start:index])
             start = index + 1
     return head, [*found, inside[start:]] if inside else []
-
-
-def package(source: str, file: str, meta) -> dict:
-    """What a package's package.btrd declares: the package's name, whether it is a prelude,
-    whether it can declare what the target supplies, and each package it depends on."""
-    declared = Reader(source, file).declarations()
-    keywords = [each.keyword if isinstance(each, Declaration) else None for each in declared]
-    if keywords != ["package", *["dependency"] * (len(declared) - 1)]:
-        raise LanguageError(f"{file}: a package file is `package Name;`, and then a `dependency Name;` for each "
-                            f"package it uses")
-    for each in declared:
-        meta.check(each.annotations, each.keyword)
-    for each in declared[0].all("prelude"):
-        if each.values:
-            raise LanguageError(f"{each.where}: @prelude takes 0 values, and this has {len(each.values)}")
-    std, uses = None, []
-    for each in declared[1:]:
-        if each.all("path"):
-            uses.append([each.name, each.only("path").text(), each.where])
-        else:
-            std = meta.stdlib_packages() if std is None else std
-            uses.append([each.name, std[each.name], each.where] if each.name in std
-                        else [each.name, each.only("path").text(), each.where])
-    return {"name": declared[0].name, "where": declared[0].where, "prelude": bool(declared[0].all("prelude")),
-            "native": bool(declared[0].all("native")), "uses": uses}
 
 
 def pack(declarations: list) -> list:

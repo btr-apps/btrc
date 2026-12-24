@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 def _run_cli(code: str) -> list[str]:
@@ -23,7 +24,7 @@ def _run_cli(code: str) -> list[str]:
         td = Path(raw)
         pkg = td / "CliTest"
         pkg.mkdir()
-        (pkg / "package.btrd").write_text("package CliTest;\ndependency Library.Core;\ndependency Library.System;\n")
+        (pkg / "btrc.toml").write_text(manifest("CliTest", "Library.Core", "Library.System"))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:

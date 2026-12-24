@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from native_macos import live_metal  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 
 class TestStdlibMetal(unittest.TestCase):
@@ -34,12 +35,7 @@ class TestStdlibMetal(unittest.TestCase):
             td = Path(raw)
             pkg = td / "MetalApp"
             pkg.mkdir()
-            (pkg / "package.btrd").write_text(
-                "package MetalApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.System;\n"
-                "dependency Library.GPU;\n"
-            )
+            (pkg / "btrc.toml").write_text(manifest("MetalApp", "Library.Core", "Library.System", "Library.GPU"))
             (pkg / "Main.btrc").write_text(code)
             res = build(pkg, td / "store", jobs=4)
             if res.diagnostics:
@@ -63,11 +59,7 @@ class TestStdlibMetal(unittest.TestCase):
             shutil.copytree(ROOT / "stdlib" / "GPU", gpu_copy)
             app = td / "CrossGpuApp"
             app.mkdir()
-            (app / "package.btrd").write_text(
-                "package CrossGpuApp;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.GPU;\n"
-            )
+            (app / "btrc.toml").write_text(manifest("CrossGpuApp", "Library.Core", "Library.GPU"))
             (app / "Main.btrc").write_text(
                 "import Library.GPU.Device;\n"
                 "import Library.GPU.Formats;\n"
@@ -97,7 +89,7 @@ class TestStdlibMetal(unittest.TestCase):
             td = Path(raw)
             sh_pkg = td / "LiveShader"
             sh_pkg.mkdir()
-            (sh_pkg / "package.btrd").write_text("package LiveShader;\n")
+            (sh_pkg / "btrc.toml").write_text(manifest("LiveShader"))
             (sh_pkg / "MathKernel.btrc").write_text(
                 "@gpu(compute)\n"
                 "public void fmaKernel(ReadBuffer<f32> a, ReadBuffer<f32> b, ReadWriteBuffer<f32> out) {\n"

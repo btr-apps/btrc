@@ -27,6 +27,7 @@ from test_gpu import (  # noqa: E402
     verify_metal_live,
     verify_spirv,
 )
+from manifests import manifest
 
 
 class _SharedStoreTestCase(unittest.TestCase):
@@ -48,8 +49,7 @@ class _SharedStoreTestCase(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"{self.__class__.__name__}_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        dep_lines = "".join(f"dependency {d};\n" for d in deps)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\n{dep_lines}")
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
         res = build(pkg, self._store, jobs=4)
         if res.diagnostics:
@@ -63,7 +63,7 @@ class _SharedStoreTestCase(unittest.TestCase):
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"Gpu_{src_path.stem}_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
-        (pkg / "package.btrd").write_text(f"package {pkg.name};\ndependency Library.Core;\n")
+        (pkg / "btrc.toml").write_text(manifest(pkg.name, "Library.Core"))
         (pkg / src_path.name).write_text(src_path.read_text())
         naga = find_oracle("/nix/store/*naga*/bin/naga")
         spv_val = find_oracle("/nix/store/*spirv-tools*/bin/spirv-val")

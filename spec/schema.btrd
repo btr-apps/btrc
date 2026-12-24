@@ -21,8 +21,7 @@
 //! for that type or irreducible feature, and `native Module.name;` carries it for a function that a
 //! package declares with no code of its own: see @native. `helper name;` (or `helper name<T>;` for a
 //! type-parameterized helper used across variadic type arguments) carries code of the target's own
-//! that its templates share: see @emit. A package's package.btrd declares its `package`, and then
-//! a `dependency` for each package it uses. This file declares every `annotation` and the built-in
+//! that its templates share: see @emit. This file declares every `annotation` and the built-in
 //! `node`s.
 //!
 //! A language named `btrc` is written in files that end in `.btrc`.
@@ -89,21 +88,13 @@ annotation named;
 @on(annotation) @takes(1, any)
 annotation words;
 
-// A package.
-
-/// On a package: every module of a package that depends on it imports every module of it, with no
-/// `import`. What a module declares itself or imports by name comes first.
-///
-/// On a type: names the full type (`Module.Type`) that a prelude package declares, which feature
+/// Names the full type (`Module.Type`) that a prelude package declares, which feature
 /// signatures and reducible bodies in the language's files can name directly. No declaration in a
 /// program can change what it refers to, and a package with no prelude that declares it gets an
 /// error where a feature uses it.
-@on(package, type) @takes(0, 1)
+@on(type) @takes(1)
 annotation prelude;
 
-/// On a package: its modules can declare functions that the target supplies, and name the types
-/// that only such a package can name.
-///
 /// On a feature: the function it declares is one that the target supplies. It has no code in the
 /// program, so the feature has no @body. The target's file has a template for the function,
 /// `native Module.name;`, under the function's name with its module's before it, and with its
@@ -113,13 +104,13 @@ annotation prelude;
 /// call is has, so a template that reads an object retains it. A target with no template for
 /// the function refuses a program that calls it.
 ///
-/// On a feature: only a package with @native can write it, and the body of a reducible feature, which any
-/// package can then use. On a type: only a module of a package with @native can name the type.
-@on(package, feature, type)
+/// On a feature: only a package with `native = true` can write it, and the body of a reducible feature, which any
+/// package can then use. On a type: only a module of a package with `native = true` can name the type.
+@on(feature, type)
 annotation native;
 
 /// On an irreducible feature: only compiler-generated binding modules can use it. Hand-written
-/// source files (even inside `@native` packages) are rejected with `E0123`.
+/// source files (even in a package with `native = true`) are rejected with `E0123`.
 @on(feature)
 annotation extern;
 
@@ -147,10 +138,6 @@ annotation syntax;
 @on(typeMap, handle, rule) @named(any)
 annotation map;
 
-/// The folder of a package that this one depends on, from this one's folder. A module can import
-/// the modules of its own package and of the packages that its package depends on, and no others.
-@on(dependency) @takes(1)
-annotation path;
 
 // A language.
 

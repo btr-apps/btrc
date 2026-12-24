@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 UI_DEPS = ("Library.Core", "Library.System", "Library.UI")
 
@@ -33,8 +34,7 @@ class TestStdlibUiCycles(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="btrc-ui-cycles-") as raw:
             pkg = Path(raw) / "UiCycleApp"
             pkg.mkdir()
-            deps = "\n".join(f"dependency {d};" for d in UI_DEPS)
-            (pkg / "package.btrd").write_text(f"package UiCycleApp;\n{deps}\n")
+            (pkg / "btrc.toml").write_text(manifest("UiCycleApp", *UI_DEPS))
             (pkg / "Main.btrc").write_text(code)
             res = build(pkg, self._store, jobs=4)
             if res.diagnostics:

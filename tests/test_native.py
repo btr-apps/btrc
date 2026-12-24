@@ -109,7 +109,7 @@ class Native(Case):
                                               f"'Library.Core.Clock.sum'"])
 
     def test_only_a_package_that_says_native_can_declare_one(self):
-        only = "error E0123: only a package that says @native can"
+        only = "error E0123: only a package with `native = true` can"
         self.reports(f"Program.btrc:1:1: {only} declare a function with '@native'", "Console.print(true);",
                      before="@native i64 ticks();\n\n", corpus="Gallery")
         self.reports(f"Program.btrc:2:2: {only} name 'Address'", "Address<i64>? start = null;", before="", corpus="Gallery")

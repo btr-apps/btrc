@@ -6,6 +6,63 @@ import Library.Crypto.Field25519;
 import Library.Crypto.KeyPair;
 import Library.Crypto.SystemRandom;
 
+/// The Montgomery ladder of RFC 7748, section 5: two points as `x : z`, which each bit of a scalar moves on. It wipes itself.
+class X25519Ladder {
+	private Field25519 x1;
+	private Field25519 x2 = FIELD25519_ONE;
+	private Field25519 z2 = Field25519();
+	private Field25519 x3;
+	private Field25519 z3 = FIELD25519_ONE;
+	private Atomic<u64> wipeFence = Atomic<u64>(0);
+
+	X25519Ladder(Field25519 u) {
+		self.x1 = u;
+		self.x3 = u;
+	}
+
+	~X25519Ladder() {
+		self.wipe();
+	}
+
+	/// Exchanges the two points when `bit` is 1, with the same work when it is 0.
+	@realtime void swapIf(u64 bit) {
+		var (x2, x3) = Field25519.swappedIf(bit, self.x2, self.x3);
+		var (z2, z3) = Field25519.swappedIf(bit, self.z2, self.z3);
+		self.x2 = x2;
+		self.x3 = x3;
+		self.z2 = z2;
+		self.z3 = z3;
+	}
+
+	/// Doubles the first point and adds it to the second.
+	@realtime void step() {
+		Field25519 a = self.x2 + self.z2;
+		Field25519 b = self.x2 - self.z2;
+		Field25519 aa = a.squared();
+		Field25519 bb = b.squared();
+		Field25519 e = aa - bb;
+		Field25519 cb = (self.x3 + self.z3) * b;
+		Field25519 da = (self.x3 - self.z3) * a;
+		self.x3 = (da + cb).squared();
+		self.z3 = self.x1 * (da - cb).squared();
+		self.x2 = aa * bb;
+		self.z2 = e * (aa + e.times121665());
+	}
+
+	/// The first point's `u`.
+	MemoryRange<u8> toBytes() {
+		return (self.x2 * self.z2.inverse()).toBytes();
+	}
+
+	@realtime void wipe() {
+		self.x2 = Field25519();
+		self.z2 = Field25519();
+		self.x3 = Field25519();
+		self.z3 = Field25519();
+		self.wipeFence.set(0, MemoryOrder.SequentiallyConsistent);
+	}
+}
+
 /// RFC 7748 X25519 elliptic-curve Diffie-Hellman key exchange.
 public class X25519 {
 	/// Raw RFC 7748 X25519 scalar multiplication `scalar * uCoord` (internal; does not reject zero).
@@ -16,68 +73,18 @@ public class X25519 {
 		if (uCoord.length != 32) {
 			throw InvalidKeyError("X25519 u-coordinate must be 32 bytes");
 		}
-		MemoryRange<u8> k = MemoryRange.allocate<u8>(32);
-		Field25519Memory memory = Field25519Memory(12);
-		Field25519Powers powers = Field25519Powers();
-		try {
-			k.copyFrom(scalar);
-			k[0] &= 0xF8;
-			k[31] = (k[31] & 0x7F) | 0x40;
-
-			Field25519 x1 = memory.take();
-			Field25519 x2 = memory.take();
-			Field25519 z2 = memory.take();
-			Field25519 x3 = memory.take();
-			Field25519 z3 = memory.take();
-			Field25519 a = memory.take();
-			Field25519 aa = memory.take();
-			Field25519 b = memory.take();
-			Field25519 bb = memory.take();
-			Field25519 c = memory.take();
-			Field25519 d = memory.take();
-			Field25519 e = memory.take();
-			x1.setBytes(uCoord);
-			x2.setSmall(1);
-			x3.set(x1);
-			z3.setSmall(1);
-			u64 swap = 0;
-
-			for (i64 t = 254; t >= 0; t -= 1) {
-				u64 kt = u64((k[t >> 3] >> u8(t & 7)) & 1);
-				swap ^= kt;
-				x2.swapWithIf(swap, x3);
-				z2.swapWithIf(swap, z3);
-				swap = kt;
-
-				a.setSum(x2, z2);
-				aa.setSquared(a);
-				b.setDifference(x2, z2);
-				bb.setSquared(b);
-				e.setDifference(aa, bb);
-				c.setSum(x3, z3);
-				c.setProduct(c, b);
-				d.setDifference(x3, z3);
-				d.setProduct(d, a);
-				x3.setSum(d, c);
-				x3.setSquared(x3);
-				z3.setDifference(d, c);
-				z3.setSquared(z3);
-				z3.setProduct(x1, z3);
-				x2.setProduct(aa, bb);
-				z2.setTimes121665(e);
-				z2.setSum(aa, z2);
-				z2.setProduct(e, z2);
-			}
-			x2.swapWithIf(swap, x3);
-			z2.swapWithIf(swap, z3);
-			powers.invertInto(z2, z2);
-			x2.setProduct(x2, z2);
-			return x2.toBytes();
-		} finally {
-			ConstantTime.wipe(k);
-			memory.wipe();
-			powers.wipe();
+		X25519Ladder ladder = X25519Ladder(Field25519.fromBytes(uCoord));
+		u64 swap = 0;
+		for (i64 t = 254; t >= 0; t -= 1) {
+			// The lowest three bits of a scalar count as 0, and bit 254 as 1 (RFC 7748, section 5).
+			u64 bit = u64((scalar[t >> 3] >> u8(t & 7)) & 1);
+			bit = t == 254 ? 1 : (t < 3 ? 0 : bit);
+			ladder.swapIf(swap ^ bit);
+			swap = bit;
+			ladder.step();
 		}
+		ladder.swapIf(swap);
+		return ladder.toBytes();
 	}
 
 	/// Computes the X25519 shared secret and rejects all-zero low-order peer points with `InvalidKeyError`.

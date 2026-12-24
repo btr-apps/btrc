@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
 from test_build import run_program  # noqa: E402
+from manifests import manifest  # noqa: E402
 
 IMAGE = ROOT / "stdlib" / "Image"
 D65, D50 = (0.3127, 0.3290), (0.3457, 0.3585)
@@ -75,7 +76,7 @@ class TestMediaCodes(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="btrc-media-codes-") as raw:
             app = Path(raw) / "Codes"
             app.mkdir()
-            (app / "package.btrd").write_text("package Codes;\ndependency Library.Core;\ndependency Library.Image;\n")
+            (app / "btrc.toml").write_text(manifest("Codes", "Library.Core", "Library.Image"))
             (app / "Main.btrc").write_text(code)
             result = build(app, Path(raw) / "store", jobs=2)
             self.assertEqual(result.diagnostics, [])
