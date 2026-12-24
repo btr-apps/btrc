@@ -77,7 +77,7 @@ class TestStdlibTls13Interop(unittest.TestCase):
             r"""
 import Library.Core.Memory.Runtime;
 import Library.Crypto.{X509, X509Identity};
-import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Socket, Tls, TlsConfig, TlsWireTable};
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, Socket, TLS, TLSConfig, TLSWireTable};
 import Library.System.File;
 
 u16 parsePort(string s) {
@@ -93,29 +93,29 @@ void main() {
 	u16 port = parsePort(Runtime.arg(2));
 	string rootPem = File.readText(Runtime.arg(3));
 	if (mode == "https_redirect") {
-		X509Certificate rc = X509Certificate.parsePem(rootPem);
-		HttpClientConfig hCfg = HttpClientConfig.withPinnedRootsDer([rc.rawDer]);
-		hCfg.identity = X509Identity.fromPem(File.readText(Runtime.arg(4)), File.readText(Runtime.arg(5)));
-		HttpClient client = HttpClient(hCfg);
-		HttpHeaders hdrs = HttpHeaders();
+		X509Certificate rc = X509Certificate.parsePEM(rootPem);
+		HTTPClientConfig hCfg = HTTPClientConfig.withPinnedRootsDER([rc.rawDER]);
+		hCfg.identity = X509Identity.fromPEM(File.readText(Runtime.arg(4)), File.readText(Runtime.arg(5)));
+		HTTPClient client = HTTPClient(hCfg);
+		HTTPHeaders hdrs = HTTPHeaders();
 		hdrs.set("Authorization", "Bearer top-secret");
 		hdrs.set("Cookie", "sid=secret123");
-		HttpResponse resp = client.get(f"https://localhost:{port}/start", hdrs);
+		HTTPResponse resp = client.get(f"https://localhost:{port}/start", hdrs);
 		Console.print(f"HTTPS:{resp.statusCode}:{resp.bodyText()}");
 		return;
 	}
 	if (mode == "https_303_head") {
-		X509Certificate rc = X509Certificate.parsePem(rootPem);
-		HttpClient client = HttpClient(HttpClientConfig.withPinnedRootsDer([rc.rawDer]));
-		HttpResponse resp = client.head(f"https://localhost:{port}/head303");
+		X509Certificate rc = X509Certificate.parsePEM(rootPem);
+		HTTPClient client = HTTPClient(HTTPClientConfig.withPinnedRootsDER([rc.rawDER]));
+		HTTPResponse resp = client.head(f"https://localhost:{port}/head303");
 		string xm = resp.headers.get("X-Method") || "";
 		Console.print(f"HEAD303:{resp.statusCode}:{resp.body.length}:{xm}");
 		return;
 	}
 	if (mode == "s_server") {
-		TlsConfig cfg = TlsConfig.withPinnedRootPem("localhost", rootPem);
+		TLSConfig cfg = TLSConfig.withPinnedRootPEM("localhost", rootPem);
 		cfg.alpnProtocols = ["http/1.1"];
-		TlsStream cli = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cfg);
+		TLSStream cli = TLSStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cfg);
 		try {
 			cli.writeText("GET / HTTP/1.0\r\nHost: localhost\r\n\r\n");
 			string text = string.fromBytes(cli.readAll());
@@ -128,23 +128,23 @@ void main() {
 	}
 	string suiteName = Runtime.arg(4);
 	string groupName = Runtime.arg(5);
-	TlsConfig cfg = TlsConfig.withPinnedRootPem("localhost", rootPem);
+	TLSConfig cfg = TLSConfig.withPinnedRootPEM("localhost", rootPem);
 	if (suiteName == "TLS_AES_128_GCM_SHA256") {
-		cfg.cipherSuites = [TlsCipherSuite.Aes128GcmSha256];
+		cfg.cipherSuites = [TLSCipherSuite.Aes128GcmSha256];
 	} else if (suiteName == "TLS_AES_256_GCM_SHA384") {
-		cfg.cipherSuites = [TlsCipherSuite.Aes256GcmSha384];
+		cfg.cipherSuites = [TLSCipherSuite.Aes256GcmSha384];
 	} else {
-		cfg.cipherSuites = [TlsCipherSuite.ChaCha20Poly1305Sha256];
+		cfg.cipherSuites = [TLSCipherSuite.ChaCha20Poly1305Sha256];
 	}
 	if (groupName == "secp384r1") {
-		cfg.supportedGroups = [TlsNamedGroup.Secp384r1];
+		cfg.supportedGroups = [TLSNamedGroup.Secp384r1];
 	} else if (groupName == "secp256r1") {
-		cfg.supportedGroups = [TlsNamedGroup.Secp256r1];
+		cfg.supportedGroups = [TLSNamedGroup.Secp256r1];
 	} else {
-		cfg.supportedGroups = [TlsNamedGroup.X25519];
+		cfg.supportedGroups = [TLSNamedGroup.X25519];
 	}
 	cfg.alpnProtocols = ["btrc-tls13", "http/1.1"];
-	TlsStream cli = TlsStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cfg);
+	TLSStream cli = TLSStream.connect(SocketAddr.v4(IPv4Addr.localhost(), port), cfg);
 	try {
 		cli.writeText("ping-openssl3");
 		MemoryRange<u8> r1 = cli.readExact(13);
@@ -286,7 +286,7 @@ void main() {
                 s_srv.terminate()
             s_srv.communicate(timeout=5)
 
-        # Part D: Real OpenSSL 3.6.5 client -> pure-btrc `TlsServer` (P-384 cert + P-384 key exchange + mTLS)!
+        # Part D: Real OpenSSL 3.6.5 client -> pure-btrc `TLSServer` (P-384 cert + P-384 key exchange + mTLS)!
         port_file = Path(self._tmp.name) / "ossl_cli_srv.port"
         if port_file.exists():
             port_file.unlink()
@@ -295,19 +295,19 @@ void main() {
             """
 import Library.Core.Memory.Runtime;
 import Library.Crypto.X509;
-import Library.Net.{IpAddr, Socket, Tls, TlsConfig, TlsServer, TlsWireTable, TrustStore};
+import Library.Net.{IPAddr, Socket, TLS, TLSConfig, TLSServer, TLSWireTable, TrustStore};
 import Library.System.File;
 
 void main() {
-	TlsServerConfig cfg = TlsServerConfig.fromPem(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
-	cfg.supportedGroups = [TlsNamedGroup.Secp384r1];
+	TLSServerConfig cfg = TLSServerConfig.fromPEM(File.readText(Runtime.arg(1)), File.readText(Runtime.arg(2)));
+	cfg.supportedGroups = [TLSNamedGroup.Secp384r1];
 	cfg.alpnProtocols = ["btrc-tls13"];
-	cfg.clientTrustStore = TrustStore.fromPem(File.readText(Runtime.arg(3)));
+	cfg.clientTrustStore = TrustStore.fromPEM(File.readText(Runtime.arg(3)));
 	cfg.requireClientCert = true;
-	TlsServer srv = TlsServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), cfg);
+	TLSServer srv = TLSServer.bind(SocketAddr.v4(IPv4Addr.localhost(), 0), cfg);
 	try {
 		File.atomicWriteText(Runtime.arg(4), f"{srv.localAddr().port}");
-		TlsStream s = srv.acceptAndHandshake();
+		TLSStream s = srv.acceptAndHandshake();
 		try {
 			MemoryRange<u8> got = s.readExact(19);
 			s.writeText("btrc-p384-mtls:" + string.fromBytes(got));

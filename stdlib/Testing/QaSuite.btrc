@@ -54,11 +54,6 @@ public struct QaBudget {
 		return QaBudget(self.displayRefreshHz, self.maxFrameAllocs, self.maxRssBytes, limit);
 	}
 
-	/// Whether two budgets ask for the same.
-	@inline @noThrow public bool operator ==(QaBudget other) {
-		return self.displayRefreshHz == other.displayRefreshHz && Measure.same(self.maxFrameAllocs, other.maxFrameAllocs) && self.maxRssBytes == other.maxRssBytes && self.maxHitches == other.maxHitches;
-	}
-
 	/// Evaluates observed metrics against this budget, returning any violations. A metric that is `null` wasn't
 	/// measured, which is a violation of every limit that asks for it.
 	public Vector<QaViolation> evaluate(i64? frameNanos, i64? maxObservedAllocs, i64? peakRssBytes, i64 hitchCount) {

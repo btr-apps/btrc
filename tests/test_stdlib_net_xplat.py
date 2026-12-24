@@ -23,7 +23,7 @@ from manifests import manifest  # noqa: E402
 SPEC = ROOT / "spec"
 STDLIB = ROOT / "stdlib"
 
-LINUX_BINDINGS = ("Library.Net.RawNet", "Library.Net.RawNetDns", "Library.Net.RawLinuxSock", "Library.Crypto.RawRandomLinux")
+LINUX_BINDINGS = ("Library.Net.RawNet", "Library.Net.RawNetDNS", "Library.Net.RawLinuxSock", "Library.Crypto.RawRandomLinux")
 
 
 def _make_pkg(tmp: Path, name: str, deps: list[str], main_code: str) -> Path:
@@ -38,8 +38,8 @@ class TestStdlibNetCrossPlatform(unittest.TestCase):
     def test_no_http_transport_fallback_stub_files(self):
         self.assertFalse((STDLIB / "Net" / "HttpTransportFallback.btrc").exists())
         self.assertFalse((STDLIB / "Net" / "tables" / "http_transport_fallback.btrd").exists())
-        self.assertTrue((STDLIB / "Net" / "HttpTransportNative.btrc").exists())
-        self.assertTrue((STDLIB / "Net" / "HttpTransportWeb.btrc").exists())
+        self.assertTrue((STDLIB / "Net" / "HTTPTransportNative.btrc").exists())
+        self.assertTrue((STDLIB / "Net" / "HTTPTransportWeb.btrc").exists())
 
     def test_web_target_sends_over_a_transport_and_says_that_it_cannot_connect(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -51,7 +51,7 @@ class TestStdlibNetCrossPlatform(unittest.TestCase):
                 r"""
 import Library.Core.Bytes.{ByteWriter, Hex};
 import Library.Core.Compression.Gzip;
-import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Transport, Url};
+import Library.Net.{HTTP, HTTPClient, HTTPFraming, IPAddr, Transport, URL};
 
 void main() {
 	// 1. Value struct IHashable IPv4Addr & IPv6Addr work on target="web"
@@ -67,8 +67,8 @@ void main() {
 	s6.add(v6b);
 	bool ipHashOk = s4.length == 1 && s6.length == 1 && v4a.hashCode() == v4b.hashCode() && v6a.hashCode() == v6b.hashCode() && v6a.toString() == "2001:db8::1";
 
-	// 2. HttpClient.sendOverTransport works identically on target="web"
-	HttpClient hc = HttpClient();
+	// 2. HTTPClient.sendOverTransport works identically on target="web"
+	HTTPClient hc = HTTPClient();
 	MemoryTransport mt = MemoryTransport.create();
 	bool transportOk = false;
 	try {
@@ -77,13 +77,13 @@ void main() {
 		rawResp.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {gz.length}\r\n\r\n");
 		rawResp.writeBytes(gz);
 		mt.injectIncoming(rawResp.toMemoryRange());
-		HttpResponse r = hc.sendOverTransport(mt, HttpMethod.Get, "https://btr.dev/hello");
+		HTTPResponse r = hc.sendOverTransport(mt, HTTPMethod.Get, "https://btr.dev/hello");
 		transportOk = r.statusCode == 200 && r.bodyText() == "web-fetch-gzip-ok";
 	} finally {
 		mt.close();
 	}
 
-	// 3. HttpClient can't wait for `fetch`, and says so.
+	// 3. HTTPClient can't wait for `fetch`, and says so.
 	string refusal = "";
 	try {
 		hc.get("https://btr.dev/api/v1?x=1");
@@ -107,7 +107,7 @@ void main() {
             )
             self.assertEqual(comp.returncode, 0, comp.stderr)
             out = subprocess.check_output([str(exe)], text=True, timeout=15).strip()
-            self.assertEqual(out, "true:true:true HttpClient.send 'https://btr.dev/api/v1?x=1': "
+            self.assertEqual(out, "true:true:true HTTPClient.send 'https://btr.dev/api/v1?x=1': "
                                   "a web page can't wait for the answer of fetch, which arrives only after the code that asked has returned")
 
             # Clean check: no build/ left inside stdlib/Net
@@ -146,8 +146,8 @@ void main() {
                 ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
                 r"""
 import Library.Core.Bytes.Hex;
-import Library.Crypto.{Asn1, X509, X509Chain};
-import Library.Net.{HttpFraming, IpAddr, Socket, TrustStore, Udp};
+import Library.Crypto.{ASN1, X509, X509Chain};
+import Library.Net.{HTTPFraming, IPAddr, Socket, TrustStore, UDP};
 import Library.System.Env;
 
 void main() {
@@ -184,14 +184,14 @@ void main() {
 	sSet.add(s4);
 	bool saOk = s1 == s2 && s1.hashCode() == s2.hashCode() && sSet.length == 3 && s1 != s3 && s1 != s4;
 
-	// 2. Value struct copy semantics for HttpLimits, X509VerifyResult, Asn1Element, PemBlock, UdpDatagram
-	HttpLimits l1 = HttpLimits(1024, 2048, 512, 4);
-	HttpLimits l2 = l1;
+	// 2. Value struct copy semantics for HTTPLimits, X509VerifyResult, ASN1Element, PEMBlock, UDPDatagram
+	HTTPLimits l1 = HTTPLimits(1024, 2048, 512, 4);
+	HTTPLimits l2 = l1;
 	l2.maxBodyBytes = 9999;
 	X509VerifyResult vr = X509VerifyResult.ok();
-	Asn1Element elem = Asn1.parseExact(Hex.decode("0500"));
-	PemBlock pb = PemBlock("TEST", Hex.decode("0500"));
-	UdpDatagram dg = UdpDatagram("hi".toBytes(), s1);
+	ASN1Element elem = ASN1.parseExact(Hex.decode("0500"));
+	PEMBlock pb = PEMBlock("TEST", Hex.decode("0500"));
+	UDPDatagram dg = UDPDatagram("hi".toBytes(), s1);
 	bool podOk = l1.maxBodyBytes == 2048 && l2.maxBodyBytes == 9999 && vr.isValid && elem.tag == 0x05 && pb.label == "TEST" && dg.bodyText() == "hi" && dg.sender == s1;
 
 	// 3. TrustStore.system() splits multi-dir SSL_CERT_DIR via PlatformInfo.current().listSep
@@ -217,17 +217,17 @@ void main() {
     def _native_app(self, tmp: Path) -> Path:
         """A package that uses every socket, DNS, trust store, TLS and HTTP binding."""
         return _make_pkg(tmp, "NativeNetApp", ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"], r"""
-import Library.Net.{Dns, Http, HttpClient, IpAddr, Socket, Tcp, Tls, TlsServer, TrustStore, Udp};
+import Library.Net.{DNS, HTTP, HTTPClient, IPAddr, Socket, TCP, TLS, TLSServer, TrustStore, UDP};
 
 void main() {
-	TcpStream s = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), 443));
+	TCPStream s = TCPStream.connect(SocketAddr.v4(IPv4Addr.localhost(), 443));
 	s.close();
-	UdpSocket u = UdpSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	UDPSocket u = UDPSocket.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 	u.close();
-	Vector<IPv4Addr> ips = Dns.resolveIPv4("localhost");
+	Vector<IPv4Addr> ips = DNS.resolveIPv4("localhost");
 	TrustStore ts = TrustStore.system();
-	HttpClient hc = HttpClient();
-	HttpResponse resp = hc.get("https://example.com/");
+	HTTPClient hc = HTTPClient();
+	HTTPResponse resp = hc.get("https://example.com/");
 	Console.print(f"{ips.length}:{ts.length}:{resp.statusCode}");
 }
 """)
@@ -287,7 +287,7 @@ void main() {
         self._check_against_real_headers("android", "android", LINUX_BINDINGS)
 
     def test_live_posix_getaddrinfo_so_error_ipv6_udp_and_http_limits(self):
-        """Live host verification of POSIX getaddrinfo DNS, SO_ERROR connect refusal, IPv6 inout UDP, and HttpLimits body cap."""
+        """Live host verification of POSIX getaddrinfo DNS, SO_ERROR connect refusal, IPv6 inout UDP, and HTTPLimits body cap."""
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             pkg = _make_pkg(
@@ -295,11 +295,11 @@ void main() {
                 "LivePosixNetTest",
                 ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
                 r"""
-import Library.Net.{Dns, Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Transport, Udp};
+import Library.Net.{DNS, HTTP, HTTPClient, HTTPFraming, IPAddr, Socket, TCP, Transport, UDP};
 
 void main() {
-	// 1. Native POSIX getaddrinfo DNS resolution (`RawNetDns` / `HostResolverPosix`, no NSHost).
-	Vector<IPAddr> addrs = Dns.resolveAddrs("localhost");
+	// 1. Native POSIX getaddrinfo DNS resolution (`RawNetDNS` / `HostResolverPosix`, no NSHost).
+	Vector<IPAddr> addrs = DNS.resolveAddrs("localhost");
 	bool hasLoop = false;
 	for a in addrs {
 		switch (a) {
@@ -315,7 +315,7 @@ void main() {
 	}
 
 	// 2. Non-blocking TCP connect refusal surfaced accurately via getsockopt(SOL_SOCKET, SO_ERROR).
-	TcpListener tmpL = TcpListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
+	TCPListener tmpL = TCPListener.bind(SocketAddr.v4(IPv4Addr.localhost(), 0));
 	u16 closedPort = 0;
 	try {
 		closedPort = tmpL.localAddr().port;
@@ -324,22 +324,22 @@ void main() {
 	}
 	bool refusedOk = false;
 	try {
-		TcpStream s = TcpStream.connect(SocketAddr.v4(IPv4Addr.localhost(), closedPort), 10000);
+		TCPStream s = TCPStream.connect(SocketAddr.v4(IPv4Addr.localhost(), closedPort), 10000);
 		s.close();
 	} catch (PlatformError e) {
 		refusedOk = e.kind == ErrorKind.ConnectionRefused;
 	}
 
 	// 3. Live IPv6 UDP loopback using single-syscall inout socklen_t & SockAddrIn6.byteSize().
-	UdpSocket uRecv = UdpSocket.bind(SocketAddr.v6(IPv6Addr.localhost(), 0));
+	UDPSocket uRecv = UDPSocket.bind(SocketAddr.v6(IPv6Addr.localhost(), 0));
 	bool udp6Ok = false;
 	try {
-		UdpSocket uSend = UdpSocket.bind(SocketAddr.v6(IPv6Addr.localhost(), 0));
+		UDPSocket uSend = UDPSocket.bind(SocketAddr.v6(IPv6Addr.localhost(), 0));
 		try {
 			SocketAddr dst = uRecv.localAddr();
 			uSend.sendTo("ipv6-inout-ok".toBytes(), dst);
 			if (uRecv.pollReadable(2000)) {
-				UdpDatagram dg = uRecv.recvFrom(256);
+				UDPDatagram dg = uRecv.recvFrom(256);
 				udp6Ok = dg.bodyText() == "ipv6-inout-ok" && dg.sender == uSend.localAddr();
 			}
 		} finally {
@@ -349,15 +349,15 @@ void main() {
 		uRecv.close();
 	}
 
-	// 4. Audit #35: HttpClientConfig.limits() enforces maxBodyBytes cleanly on sendOverTransport.
-	HttpClientConfig cfg = HttpClientConfig();
+	// 4. Audit #35: HTTPClientConfig.limits() enforces maxBodyBytes cleanly on sendOverTransport.
+	HTTPClientConfig cfg = HTTPClientConfig();
 	cfg.maxBodyBytes = 8;
-	HttpClient hc = HttpClient(cfg);
+	HTTPClient hc = HTTPClient(cfg);
 	MemoryTransport mt = MemoryTransport.create();
 	bool bodyCapOk = false;
 	try {
 		mt.injectIncoming("HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n0123456789abcdef".toBytes());
-		hc.sendOverTransport(mt, HttpMethod.Get, "https://btr.dev/big");
+		hc.sendOverTransport(mt, HTTPMethod.Get, "https://btr.dev/big");
 	} catch (FormatError e) {
 		bodyCapOk = true;
 	} finally {

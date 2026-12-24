@@ -37,7 +37,8 @@ const i64 PRIORITY_DISTANCES = 4294967296;
 /// What queues of jobs can have in common: how many of their jobs may run at once, and lanes. A lane is a set of jobs that
 /// go stale together, such as all that belong to one view.
 public class JobGroup {
-	private i64 limit;
+	/// How many jobs may run at the same time.
+	@range(min = 1) public const i64 jobLimit;
 	private Storage<AtomicCell<i64>> generations;
 	private Storage<AtomicCell<i64>> countWords = LineCells.room(GROUP_COUNTS);
 
@@ -46,7 +47,7 @@ public class JobGroup {
 		if (limit < 1 || laneCount < 1) {
 			throw InvalidArgumentError("a group of jobs needs a limit and a number of lanes of at least 1");
 		}
-		self.limit = limit;
+		self.jobLimit = limit;
 		self.generations = Storage.zeroed<AtomicCell<i64>>(laneCount);
 	}
 
@@ -59,9 +60,6 @@ public class JobGroup {
 	@inline @noThrow @realtime @send private i64 counted(i64 what) {
 		return self.counts.get(what, MemoryOrder.Acquire);
 	}
-
-	/// How many jobs may run at the same time.
-	@noThrow @realtime @send public i64 jobLimit { get => self.limit; }
 
 	/// How many lanes there are.
 	@noThrow @realtime @send @range(min = 0) public i64 laneCount { get => Math.max(0, self.generations.count); }
@@ -96,12 +94,12 @@ public class JobGroup {
 	}
 
 	/// Whether one more job may run now.
-	@inline @noThrow @realtime @send bool hasRoom { get => self.counted(RUNNING) < self.limit; }
+	@inline @noThrow @realtime @send bool hasRoom { get => self.counted(RUNNING) < self.jobLimit; }
 
 	/// Counts one more job that runs, unless there are as many as may run.
 	@noThrow @realtime @send bool tryStart() {
 		i64 now = self.counted(RUNNING);
-		@proven("some thread always gets ahead") while (now < self.limit) {
+		@proven("some thread always gets ahead") while (now < self.jobLimit) {
 			if (self.counts.trySet(RUNNING, now, now + 1, MemoryOrder.AcquireRelease)) {
 				return true;
 			}

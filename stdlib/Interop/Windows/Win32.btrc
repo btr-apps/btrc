@@ -96,10 +96,6 @@ public struct PowerSnapshot {
 		self.onAcPower = onAcPower;
 		self.batteryPercent = batteryPercent;
 	}
-
-	@inline @realtime public bool operator ==(PowerSnapshot other) {
-		return self.onAcPower == other.onAcPower && self.batteryPercent == other.batteryPercent;
-	}
 }
 
 /// Queries system AC and battery status via `GetSystemPowerStatus`.

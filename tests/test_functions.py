@@ -581,7 +581,7 @@ class FunctionErrors(FunctionCase):
             corpus="Gallery",
         )
         self.reports(
-            "Program.btrc:1:29: error E0118: the value of a module's constant is made of numbers, operators and other "
+            "Program.btrc:1:29: error E0118: the value of a module's constant is made of numbers, texts, operators and other "
             "constants",
             "Console.print(i64(0));",
             before="const i64 X = (() => i64(1))();\n\n",

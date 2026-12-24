@@ -515,7 +515,8 @@ void main() {
 	MemoryRange<u8> wire = MemoryRange.allocate<u8>(16);
 	bool rtCodecOk = realtimePacketRoundTrip(wire);
 	HidReportHeader hEnc = HidReportHeader(u8(7), u8(2), u16(512));
-	MemoryRange<u8> refEnc = hEnc.encode();
+	MemoryRange<u8> refEnc = MemoryRange.allocate<u8>(Bytes.sizeOf<HidReportHeader>());
+	refEnc.write(0, hEnc);
 	MemoryRange<u8> wire2 = MemoryRange.allocate<u8>(16);
 	bool wireMatch = hEnc.tryEncodeInto(wire2, 4) && wire2[4] == refEnc[0] && wire2[5] == refEnc[1] && wire2[6] == refEnc[2] && wire2[7] == refEnc[3];
 	Console.print(rtCodecOk && wireMatch && verifyRealtimeConstructors());
@@ -525,8 +526,8 @@ void main() {
 
     def test_audio_dsp_slab_parity_and_packed_layouts(self):
         lines = self._run(["Library.Core", "Library.Audio"], r"""
-import Library.Audio.DSP.{AudioMath, AudioParameters, AudioProcessor, Biquad, Effects, ReverbDelay, SignalGraph, SmoothParam};
-import Library.Audio.{Midi, Transport};
+import Library.Audio.DSP.{AudioMath, AudioParameters, AudioProcessor, BiquadFilter, Effects, ReverbDelay, SignalGraph, SmoothParam};
+import Library.Audio.{AudioTransport, Midi};
 import Library.Core.Collections.Handle;
 import Library.Core.Math.Curve;
 

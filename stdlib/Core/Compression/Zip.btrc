@@ -27,46 +27,29 @@ const i64 ZIP_COMMENT_MAX = 65535;
 /// How many bytes an entry of the directory has without its name, extra bytes and comment.
 const i64 ZIP_ENTRY_LENGTH = 46;
 
-/// Immutable metadata for one entry inside a ZIP archive.
+/// What an archive says of one entry. It never changes.
 public struct ZipEntry {
-	private string entryName;
-	private i64 entryCompressedSize;
-	private i64 entryUncompressedSize;
-	private i64 entryLocalHeaderOffset;
-	private u32 entryCrc32;
-	private u16 entryMethod;
+	/// The path in the archive, with the bytes that the archive has. Most are UTF-8, but older programs write the name as
+	/// their system had it: see `string.fromSystemBytes`.
+	public const string name;
+	/// `ZIP_METHOD_STORE` or `ZIP_METHOD_DEFLATE`.
+	public const u16 method;
+	/// The CRC-32 of the data before it was compressed.
+	public const u32 crc32;
+	/// How many bytes the data has in the archive.
+	@range(min = 0) public const i64 compressedSize;
+	/// How many bytes the data has when it's unpacked.
+	@range(min = 0) public const i64 uncompressedSize;
+	/// At which byte of the archive the header of this entry starts.
+	public const i64 localHeaderOffset;
 
 	public ZipEntry(string name, u16 method, u32 crc32, i64 compressedSize, i64 uncompressedSize, i64 localHeaderOffset) {
-		self.entryName = name;
-		self.entryMethod = method;
-		self.entryCrc32 = crc32;
-		self.entryCompressedSize = compressedSize;
-		self.entryUncompressedSize = uncompressedSize;
-		self.entryLocalHeaderOffset = localHeaderOffset;
-	}
-
-	/// Archive entry path, with the bytes that the archive has. Most are UTF-8, but older programs write the name as
-	/// their system had it: see `string.fromSystemBytes`.
-	@inline @realtime public string name { get => self.entryName; }
-
-	/// ZIP compression method (`ZIP_METHOD_STORE` or `ZIP_METHOD_DEFLATE`).
-	@inline @realtime public u16 method { get => self.entryMethod; }
-
-	/// IEEE CRC-32 checksum of the uncompressed entry data.
-	@inline @realtime public u32 crc32 { get => self.entryCrc32; }
-
-	/// Compressed payload size in bytes.
-	@inline @realtime @range(min = 0) public i64 compressedSize { get => self.entryCompressedSize >= 0 ? self.entryCompressedSize : 0; }
-
-	/// Uncompressed payload size in bytes.
-	@inline @realtime @range(min = 0) public i64 uncompressedSize { get => self.entryUncompressedSize >= 0 ? self.entryUncompressedSize : 0; }
-
-	/// Byte offset of this entry's local file header within the archive.
-	@inline @realtime public i64 localHeaderOffset { get => self.entryLocalHeaderOffset; }
-
-	/// Exact ZIP entry metadata equality.
-	@inline @noThrow public bool operator ==(ZipEntry other) {
-		return self.entryName == other.entryName && self.entryMethod == other.entryMethod && self.entryCrc32 == other.entryCrc32 && self.entryCompressedSize == other.entryCompressedSize && self.entryUncompressedSize == other.entryUncompressedSize && self.entryLocalHeaderOffset == other.entryLocalHeaderOffset;
+		self.name = name;
+		self.method = method;
+		self.crc32 = crc32;
+		self.compressedSize = Math.max(0, compressedSize);
+		self.uncompressedSize = Math.max(0, uncompressedSize);
+		self.localHeaderOffset = localHeaderOffset;
 	}
 }
 

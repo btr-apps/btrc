@@ -260,9 +260,9 @@ def synthesize_memberwise_ctor(loaded: Language, whole: list, declared: dict) ->
 def derived_members(language: Language, declared: dict, names: list[str]) -> list[list]:
     """The members that a type can get without declaring them, made from the type and its fields: see @derives."""
     feature, generics, made = language.by_name.get(declared.get("feature")), [n for n, _ in declared["generics"]], []
-    for _, category, _, member in feature.derives if feature is not None else ():
-        if member and all(language.operator_categories.get(name) != category for name in names):
-            pattern = next(index for index, each in enumerate(language.grammar.patterns) if each[0].name == member)
+    for _, category, _, makes in feature.derives if feature is not None else ():
+        if makes and all(language.operator_categories.get(name) != category for name in names):
+            pattern = next(index for index, each in enumerate(language.grammar.patterns) if each[0].name == makes)
             written = lex(declared["name"] + f"<{','.join(generics)}>" * bool(generics), language.symbols)
             type = renumber(Parser(written, language.grammar).node(TYPE), lambda token: 0)
             made.append([NODE, pattern, 0, 0, [type, [MANY, [[LEAF, 0, name] for name, *_ in declared["fields"]]]]])
@@ -340,9 +340,11 @@ def check_assignable(checker, feature: Feature, target: Core, direct: bool = Fal
     if any(p.takes == "TypeName" for p in ps):
         if (named := static_field(checker.types, target)) is None:
             raise CheckError(target.word, "E0108", f"'{feature.label}' needs an expression that can be assigned to")
-        if named[2]:
+        if named[2] or checker.types[named[0]].reference_counted:  # one that has references could end in another thread
             name = next(value for each, value in zip(ps, target.values) if each.takes == "Field")
-            raise CheckError(target.word, "E0108", f"'{name.text}' is a constant, so it can't be assigned")
+            raise CheckError(target.word, "E0108", f"'{name.text}' is " + (
+                "a constant, so it can't be assigned" if named[2] else
+                "one value for all threads, so it can't be assigned: a field of an object can"))
     elif target.feature.otherwise or any(p.has("memberOf") and p.takes == "Field" for p in ps):
         base = next((v for p, v in zip(ps, target.values) if p.takes == "value" and isinstance(v, Core)), None)
         if base is not None and base.type and (bt := checker.types.get(base.type)):
@@ -442,7 +444,7 @@ def emit_const_ctor(writer, core: Core, called: tuple[int, int], brace: bool = F
     if not (isinstance(fn, dict) and fn.get("memberwise") and core.type):
         return None
     rt = writer.types.get(core.type)
-    if (not isinstance(rt, UserType) or rt.heap or rt.reference_counted
+    if (not isinstance(rt, UserType) or rt.heap or rt.reference_counted and not brace
             or any(isinstance(a, Core) and a.feature.generated == "defaultArgument" for a in args)):
         return None
     se = writer.target.type_emit(rt, writer.types, core.word)

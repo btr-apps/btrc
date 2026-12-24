@@ -166,7 +166,7 @@ irreducible staticMethod;
 	inlineHelpers = "fn {name}({parameters:, }) -> {result} {{\n\t{parameters.paramInit:\n}\n\t{body:\n}\n}}{parameters.defaults+:\n\n}")
 irreducible staticMethod;
 
-@emit("@compute @workgroup_size(64)\nfn {name}(@builtin(global_invocation_id) btrc_qgid_qin: vec3<u32>, @builtin(local_invocation_id) btrc_qlid_qin: vec3<u32>, @builtin(workgroup_id) btrc_qwgid_qin: vec3<u32>) {{\n\t{helper.gid} = btrc_qgid_qin;\n\t{helper.lid} = btrc_qlid_qin;\n\t{helper.wgid} = btrc_qwgid_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
+@emit("@compute @workgroup_size({x:|64}, {y:|1}, {z:|1})\nfn {name}(@builtin(global_invocation_id) btrc_qgid_qin: vec3<u32>, @builtin(local_invocation_id) btrc_qlid_qin: vec3<u32>, @builtin(workgroup_id) btrc_qwgid_qin: vec3<u32>) {{\n\t{helper.gid} = btrc_qgid_qin;\n\t{helper.lid} = btrc_qlid_qin;\n\t{helper.wgid} = btrc_qwgid_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
 	bindings = "{parameters.wgslBind:\n}")
 irreducible gpuCompute;
 @emit("@vertex\nfn {name}(@builtin(vertex_index) btrc_qvid_qin: u32, @builtin(instance_index) btrc_qiid_qin: u32) -> @builtin(position) {result} {{\n\t{helper.vid} = btrc_qvid_qin;\n\t{helper.iid} = btrc_qiid_qin;\n\t{parameters.wgslInit:\n}\n\t{body:\n}\n}}",
