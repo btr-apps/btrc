@@ -1,7 +1,0 @@
-//! Emits Apple CoreAudio / AudioToolbox FourCC and property ID constants.
-
-@render("file", body = "//! Generated Apple CoreAudio constants. Do not edit.\n\n{@consts}\n")
-render file;
-
-@render("consts", each = "caConst", sep = "\n", body = "@inline @realtime u32 {ident}() {{ return u32({value}); }}")
-render consts;

@@ -187,6 +187,19 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
             self._codes_are_real(native_sdks.apple(self, "macosx"), Path(td),
                                  "#include <CoreAudio/CoreAudio.h>\n#include <AudioToolbox/AudioToolbox.h>\n", ("coreaudio_status",))
 
+    def test_the_numbers_that_btrc_writes_out_for_coreaudio_are_the_ones_in_its_headers(self):
+        source = (STDLIB / "Audio" / "Devices" / "CoreAudioConstants.btrc").read_text()
+        numbers = [(name, int(value, 0)) for name, value in re.findall(r"u32 (\w+)\(\) \{\n\treturn (\w+);", source)]
+        self.assertEqual(len(numbers), source.count("return"))
+        with tempfile.TemporaryDirectory() as td:
+            self.assertEqual(native_sdks.wrong_numbers(
+                native_sdks.apple(self, "macosx"), ["CoreAudio/CoreAudio.h", "AudioToolbox/AudioToolbox.h"],
+                [each for each in numbers if each[0] != "kAudioUnitSubType_RemoteIO"], Path(td)), "")
+            self.assertEqual(native_sdks.wrong_numbers(
+                native_sdks.apple(self, "iphoneos"), ["AudioToolbox/AudioToolbox.h"],
+                [each for each in numbers if not re.match("kAudio(Hardware|Device|Object|UnitSubType_HAL|OutputUnitProperty_CurrentDevice)", each[0])],
+                Path(td)), "")
+
     def test_wasapi_codes_are_the_ones_in_its_headers(self):
         with tempfile.TemporaryDirectory() as td:
             self._codes_are_real(native_sdks.windows(self), Path(td),
