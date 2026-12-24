@@ -255,6 +255,63 @@ void main() {
 }
 """
 
+POINTER = HEAD + """
+import Library.Commands.{Command, Commands, Field, Parameter};
+
+void main() {
+	UiSession session = UiSession.headless(1000, 400, 120.0);
+	try {
+		Commands commands = session.commands;
+		Text title = commands.text("song.title", "Title", "Song");
+		Parameter volume = commands.number("song.volume", "Volume", 0.5);
+		Command reset = commands.action("song.reset", "Reset", () => { title.reset(); });
+		Pane side = UI.pane(UI.label("List"), PaneRole.Sidebar);
+		View field = UI.textField(title).height(30);
+		View button = UI.button(reset).size(100, 30);
+		View slider = UI.slider(volume).size(200, 30);
+		UI.window("Pointer", 1000, 400).body(UI.split([side, UI.pane(UI.column([field, button, slider], gap = 0, align = LayoutAlign.Start))])).mount(session.host);
+		session.sync();
+		// The divider is between 240 and 245.
+		session.dispatchEvent(UiSyntheticEvent.PointerDown(242.0, 100.0, 1000000));
+		session.dispatchEvent(UiSyntheticEvent.PointerMove(244.0, 100.0, 2000000));
+		Console.print(f"a small move: {side.size.value}");
+		session.dispatchEvent(UiSyntheticEvent.PointerMove(302.0, 120.0, 3000000));
+		Console.print(f"dragged: {side.size.value}");
+		session.dispatchEvent(UiSyntheticEvent.KeyPress("Escape"));
+		Console.print(f"Escape: {side.size.value}");
+		session.dispatchEvent(UiSyntheticEvent.PointerMove(500.0, 120.0, 4000000));
+		session.dispatchEvent(UiSyntheticEvent.PointerUp(500.0, 120.0, 5000000));
+		Console.print(f"after Escape: {side.size.value}");
+		session.dispatchEvent(UiSyntheticEvent.PointerDown(242.0, 100.0, 6000000));
+		session.dispatchEvent(UiSyntheticEvent.PointerMove(252.0, 100.0, 7000000));
+		session.dispatchEvent(UiSyntheticEvent.PointerUp(262.0, 100.0, 8000000));
+		session.sync();
+		Console.print(f"released: {side.size.value}, {commands.undoCount} steps");
+
+		session.host.setFocus(field.handle);
+		session.dispatchEvent(UiSyntheticEvent.TextInput(field.handle, "Sea"));
+		session.dispatchEvent(UiSyntheticEvent.KeyPress("Escape"));
+		Console.print(f"typed, Escape: {title.value}, {commands.undoCount} steps");
+		session.dispatchEvent(UiSyntheticEvent.TextInput(field.handle, "Sea"));
+		session.dispatchEvent(UiSyntheticEvent.KeyPress("Return"));
+		Console.print(f"typed, Return: {title.value}, {commands.undoCount} steps");
+
+		// The slider goes from 265 to 465, and its value from 0.5 by 0.005 for each point.
+		session.dispatchEvent(UiSyntheticEvent.PointerDown(300.0, 75.0, 1000000000));
+		for (i64 step = 1; step <= 20; step += 1) {
+			session.dispatchEvent(UiSyntheticEvent.PointerMove(300.0 + f64(step), 75.0, 1000000000 + step));
+		}
+		session.dispatchEvent(UiSyntheticEvent.PointerUp(320.0, 75.0, 1000000100));
+		Console.print(f"slider: {volume.text}, {commands.undoCount} steps");
+		session.dispatchEvent(UiSyntheticEvent.PointerDown(300.0, 45.0, 2000000000));
+		session.dispatchEvent(UiSyntheticEvent.PointerUp(300.0, 45.0, 2000000100));
+		Console.print(f"button: {title.value}, {commands.undoCount} steps");
+	} finally {
+		session.close();
+	}
+}
+"""
+
 DOCUMENT = HEAD + """
 import Library.Commands.{Command, Commands, Field, Parameter};
 import Library.Core.Data.JSON;
@@ -389,6 +446,19 @@ class Screens(test_stdlib_ui.UiProgram):
             "outside a command: too late",
             "after a part failed: 30% Speakers false So, 8 steps",
             "and undone: 100% Speakers false So, 7 steps",
+        ])
+
+    def test_a_pointer_drags_a_divider_and_escape_takes_it_back(self):
+        self.assertEqual(self._run_ui_prog(POINTER), [
+            "a small move: 240",
+            "dragged: 300",
+            "Escape: 240",
+            "after Escape: 240",
+            "released: 260, 0 steps",
+            "typed, Escape: Song, 0 steps",
+            "typed, Return: Sea, 1 steps",
+            "slider: 0.6, 2 steps",
+            "button: Song, 3 steps",
         ])
 
 
