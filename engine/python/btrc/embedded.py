@@ -30,7 +30,7 @@ class Embedded:
             other = type(self)(self.package, str(self.store.root), self.jobs, self.inputs, self.keep_seconds, None)
             other.store, other.engine, other.loaded = self.store, self.engine, self.loaded
             other.roots, other.trees, other.identity = self.roots, self.trees, self.identity
-            other.digests, other.outputs = self.digests, self.outputs
+            other.digests, other.outputs, other.target_name = self.digests, self.outputs, self.target_name
             other.on, other.base = ("on", target), {**self.base, "target": target}
             other.language, other.target = jobs.language(other.base), jobs.target_of(other.base)
             self.others[target] = other.rules()

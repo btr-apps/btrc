@@ -1,6 +1,6 @@
 //! RSA: RFC 8017 RSASSA-PKCS1-v1_5 and RSASSA-PSS (SHA-256 / SHA-384 / SHA-512) over `BigInt`.
 
-import Library.Core.Bytes.{CodecOps, Hex};
+import Library.Core.Bytes.{Bytes, Hex};
 import Library.Crypto.BigInt;
 import Library.Crypto.ConstantTime;
 import Library.Crypto.Digest;
@@ -83,9 +83,9 @@ class RSAPrimes {
 	~RSAPrimes() {
 		self.p.wipeWithFence(self.wipeFence);
 		self.q.wipeWithFence(self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.dP, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.dQ, self.wipeFence);
-		ConstantTime.wipeU64WithFence(self.qInverse, self.wipeFence);
+		ConstantTime.wipeWithFence(self.dP, self.wipeFence);
+		ConstantTime.wipeWithFence(self.dQ, self.wipeFence);
+		ConstantTime.wipeWithFence(self.qInverse, self.wipeFence);
 	}
 
 	/// The parameters if they fit `n`, else null: both primes need the same number of limbs, `p q = n` and `q qInv = 1 mod p`.
@@ -109,10 +109,10 @@ class RSAPrimes {
 			u64 fits = Limbs.isEqual(product, n.toLimbs(2 * width)) & Limbs.isEqual(check, BigInt.one().toLimbs(width));
 			return fits == 1 ? made : null;
 		} finally {
-			ConstantTime.wipeU64WithFence(plainP, made.wipeFence);
-			ConstantTime.wipeU64WithFence(plainQ, made.wipeFence);
-			ConstantTime.wipeU64WithFence(check, made.wipeFence);
-			ConstantTime.wipeU64WithFence(product, made.wipeFence);
+			ConstantTime.wipeWithFence(plainP, made.wipeFence);
+			ConstantTime.wipeWithFence(plainQ, made.wipeFence);
+			ConstantTime.wipeWithFence(check, made.wipeFence);
+			ConstantTime.wipeWithFence(product, made.wipeFence);
 		}
 	}
 
@@ -146,7 +146,7 @@ class RSAPrimes {
 			made.wipeWithFence(self.wipeFence);
 			return null;
 		} finally {
-			ConstantTime.wipeU64WithFence(work, self.wipeFence);
+			ConstantTime.wipeWithFence(work, self.wipeFence);
 		}
 	}
 }
@@ -183,7 +183,7 @@ public class RSAPrivateKey {
 	}
 
 	~RSAPrivateKey() {
-		ConstantTime.wipeU64WithFence(self.d, self.wipeFence);
+		ConstantTime.wipeWithFence(self.d, self.wipeFence);
 	}
 
 	/// RSA modulus `n`.
@@ -269,7 +269,7 @@ public class RSA {
 		i64 written = 0;
 		u32 counter = 0;
 		while (written < maskLen) {
-			CodecOps.writeU32BE(ctrBuf, 0, counter);
+			Bytes.writeU32BE(ctrBuf, 0, counter);
 			hasher.reset();
 			hasher.update(seed);
 			hasher.update(ctrBuf);

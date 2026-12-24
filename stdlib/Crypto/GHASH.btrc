@@ -5,7 +5,7 @@
 //! This is the method of BearSSL's ghash_ctmul64. It takes the same time for every input on a processor whose 64-bit multiplication does,
 //! which is so on x86-64 and arm64.
 
-import Library.Core.Bytes.{Bits, CodecOps};
+import Library.Core.Bytes.{Bits, Bytes};
 import Library.Crypto.Errors;
 
 /// How many blocks are multiplied before the sum is reduced.
@@ -166,7 +166,7 @@ class GHASH {
 			u64 low = self.low;
 			i64 count = 0;
 			while (count < GHASH_LANES && pos <= end - 16) {
-				self.setFactor(count, high ^ CodecOps.readU64BE(data, pos), low ^ CodecOps.readU64BE(data, pos + 8));
+				self.setFactor(count, high ^ Bytes.readU64BE(data, pos), low ^ Bytes.readU64BE(data, pos + 8));
 				high = 0;
 				low = 0;
 				count += 1;

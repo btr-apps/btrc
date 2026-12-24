@@ -273,9 +273,7 @@ class Run:
 
     def scoped_dir(self, kind: str, root: str) -> str:
         """Writable target- and package-scoped build subdirectory, such as `bindings`."""
-        base = Path(self.output) / kind
-        if not self.target.default:
-            base = base / self.target_name
+        base = Path(self.output) / kind / self.target_name
         return str(base if root == self.package else (base / f"dep-{digest(root.encode())[:12]}"))
 
     def owned_root(self, path: str, kind: str) -> str | None:
@@ -453,8 +451,8 @@ class Run:
         if source[0] == "text" and (owner := self.owned_root(source[1], "bindings")) is not None:
             [inc_dirs, inc_digs, headers] = (yield [("bind inc", owner, source[1])])[0]
         cflags = [*self.flags, *inc_dirs, f"-ffile-prefix-map={owner}=."] if inc_dirs else self.flags
-        [tools] = yield ([("toolchain",)] if self.target.extends else Peek([("toolchain",)]))
-        if self.target.extends and not tools.get("ok", True):
+        [tools] = yield ([("toolchain",)] if self.target.foreign else Peek([("toolchain",)]))
+        if self.target.foreign and not tools.get("ok", True):
             return {"path": made["path"], "cross": True}
         job = {"module": made["label"], "text": self.generated.get(made["path"]), "cc": self.inputs.cc,
                "digests": {made["path"]: made["digest"]}, "flags": cflags,

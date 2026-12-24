@@ -608,7 +608,7 @@ class WithNothingInIt(Containers):
 
     def test_every_change_of_an_empty_container(self):
         self.prints(["done"], """Collections.Array Collections.Deque Collections.FlatIntMap Collections.Handle Collections.HandleTable Collections.Heap
-                    Collections.IntervalIndex Collections.PersistentMap Collections.WeightedCache Bytes.Bytes""", """
+                    Collections.IntervalIndex Collections.PersistentMap Collections.WeightedCache Bytes.ByteWriter""", """
 void check<T>(T value) {
 	HandleTable<T> handles = HandleTable<T>();
 	handles.clear();
@@ -692,7 +692,7 @@ void run() {
 	numbers.remove(1);
 	numbers.put(1, 2);
 
-	ByteBuffer bytes = ByteBuffer();
+	ByteWriter bytes = ByteWriter();
 	bytes.clear();
 	bytes.writeBytes(bytes.toMemoryRange());
 	bytes.writeString("");
@@ -701,8 +701,8 @@ void run() {
 	bytes.writeU8(1);
 
 	StringBuilder text = StringBuilder();
-	text.appendBytes(Bytes.fromString(""));
-	text.append(text.toString() + "" + string.fromBytes(Bytes.fromString("")));
+	text.appendBytes("".toBytes());
+	text.append(text.toString() + "" + string.fromBytes("".toBytes()));
 	text.append("done");
 	Console.print(text.toString());
 }

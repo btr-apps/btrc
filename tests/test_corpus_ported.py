@@ -619,7 +619,7 @@ void main() {
 
     def test_core_sin_eating_helpers(self):
         lines = _run("""
-import Library.Core.Bytes.{Ascii, CodecOps};
+import Library.Core.Bytes.{Ascii, Bits};
 import Library.Core.Data.JSON;
 import Library.Core.Math;
 
@@ -635,11 +635,11 @@ void main() {
 	bool ascOk = Ascii.hexNibble('a') == 10 && Ascii.hexNibble('F') == 15 && Ascii.hexNibble('9') == 9
 		&& Ascii.hexNibble('z') == -1 && Ascii.isSpace('\\t') && Ascii.toLowerByte('Z') == 'z'
 		&& I64_MAX == 9223372036854775807 && I64_MIN == -9223372036854775808;
-	u16 subH = CodecOps.f32ToF16Bits(Math.f32FromBits(0x33400000));
-	u16 oneH = CodecOps.f32ToF16Bits(1.5);
-	u16 bf = CodecOps.f32ToBf16Bits(-2.5);
-	bool f16Ok = subH == 0x0001 && Math.absFloat(f64(CodecOps.f16BitsToF32(oneH)) - 1.5) < 1e-6
-		&& Math.absFloat(f64(CodecOps.bf16BitsToF32(bf)) + 2.5) < 1e-6;
+	u16 subH = Bits.f32ToF16Bits(Math.f32FromBits(0x33400000));
+	u16 oneH = Bits.f32ToF16Bits(1.5);
+	u16 bf = Bits.f32ToBf16Bits(-2.5);
+	bool f16Ok = subH == 0x0001 && Math.absFloat(f64(Bits.f16BitsToF32(oneH)) - 1.5) < 1e-6
+		&& Math.absFloat(f64(Bits.bf16BitsToF32(bf)) + 2.5) < 1e-6;
 	JSONValue jv = JSON.parse("{\\"k\\": \\"hi\\", \\"n\\": 42}");
 	Map<string, JSONValue>? obj = JSON.asObject(jv);
 	bool jsonOk = obj != null && JSON.asString(obj.get("k") || JSONValue.Null) == "hi"

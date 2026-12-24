@@ -138,7 +138,7 @@ public class NistCurve {
 		}
 		MemoryRange<u64> d = Limbs.fromBigEndian(privateKey, self.n);
 		if (!Limbs.isScalar(d, self.order.modulus)) {
-			ConstantTime.wipeU64(d);
+			ConstantTime.wipe(d);
 			throw InvalidKeyError(f"a {self.name} private key must be at least 1 and less than the group order");
 		}
 		return d;
@@ -157,7 +157,7 @@ public class NistCurve {
 			out.copyRange(1 + self.size, Limbs.toBigEndian(p.y, self.size), 0, self.size);
 			return out;
 		} finally {
-			ConstantTime.wipeU64(d);
+			ConstantTime.wipe(d);
 			p.wipe();
 			self.wipeWork();
 		}
@@ -176,7 +176,7 @@ public class NistCurve {
 			self.points.makeAffine(p);
 			return Limbs.toBigEndian(p.x, self.size);
 		} finally {
-			ConstantTime.wipeU64(d);
+			ConstantTime.wipe(d);
 			p.wipe();
 			self.wipeWork();
 		}
@@ -193,7 +193,7 @@ public class NistCurve {
 				}
 			} finally {
 				ConstantTime.wipe(key);
-				ConstantTime.wipeU64(d);
+				ConstantTime.wipe(d);
 			}
 		}
 		throw RandomSourceError(f"no random {self.name} key was in range");
@@ -213,7 +213,7 @@ public class NistCurve {
 		MemoryRange<u64> s = numbers.slice(3 * self.n, self.n);
 		MemoryRange<u64> plainD = self.privateScalar(privateKey);
 		m.reduceInto(plainD, d);
-		ConstantTime.wipeU64(plainD);
+		ConstantTime.wipe(plainD);
 		m.reduceInto(Limbs.fromBigEndian(hash, self.n), z);
 		m.leaveInto(z, s);
 		DeterministicNonce nonces = DeterministicNonce(self.algo, privateKey, Limbs.toBigEndian(s, self.size));
@@ -242,7 +242,7 @@ public class NistCurve {
 						}
 					}
 				} finally {
-					ConstantTime.wipeU64(k);
+					ConstantTime.wipe(k);
 					p.wipe();
 				}
 				nonces.reject();
@@ -250,7 +250,7 @@ public class NistCurve {
 			throw CryptoError(f"RFC 6979 gave no usable {self.name} nonce");
 		} finally {
 			nonces.wipe();
-			ConstantTime.wipeU64(numbers);
+			ConstantTime.wipe(numbers);
 			self.wipeWork();
 		}
 	}

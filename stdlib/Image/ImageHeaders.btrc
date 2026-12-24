@@ -1,6 +1,6 @@
 //! ImageHeaders: the fixed records of PNG, QOI, TIFF, ICC and JPEG files, field by field.
 
-import Library.Core.Bytes.{Bytes, CodecOps};
+import Library.Core.Bytes.{Bytes, ByteWriter};
 import Library.Core.Error;
 import Library.Core.MemoryRange;
 
@@ -25,8 +25,8 @@ public struct PngSignature {
 	public static PngSignature decode(MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 8, "PNG");
 		PngSignature it = PngSignature();
-		it.sigHi = CodecOps.readU32BE(buf, at);
-		it.sigLo = CodecOps.readU32BE(buf, at + 4);
+		it.sigHi = Bytes.readU32BE(buf, at);
+		it.sigLo = Bytes.readU32BE(buf, at + 4);
 		if (it.sigHi != 0x89504E47 || it.sigLo != 0x0D0A1A0A) {
 			throw FormatError("PNG: the file doesn't start with PNG's signature");
 		}
@@ -36,8 +36,8 @@ public struct PngSignature {
 	/// The record's bytes.
 	public MemoryRange<u8> encode() {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(8);
-		CodecOps.writeU32BE(out, 0, self.sigHi);
-		CodecOps.writeU32BE(out, 4, self.sigLo);
+		Bytes.writeU32BE(out, 0, self.sigHi);
+		Bytes.writeU32BE(out, 4, self.sigLo);
 		return out;
 	}
 }
@@ -56,16 +56,16 @@ public struct PngChunkHeader {
 	public static PngChunkHeader decode(MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 8, "PNG");
 		PngChunkHeader it = PngChunkHeader();
-		it.length = CodecOps.readU32BE(buf, at);
-		it.chunkType = CodecOps.readU32BE(buf, at + 4);
+		it.length = Bytes.readU32BE(buf, at);
+		it.chunkType = Bytes.readU32BE(buf, at + 4);
 		return it;
 	}
 
 	/// The record's bytes.
 	public MemoryRange<u8> encode() {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(8);
-		CodecOps.writeU32BE(out, 0, self.length);
-		CodecOps.writeU32BE(out, 4, self.chunkType);
+		Bytes.writeU32BE(out, 0, self.length);
+		Bytes.writeU32BE(out, 4, self.chunkType);
 		return out;
 	}
 }
@@ -89,8 +89,8 @@ public struct PngIhdr {
 	public static PngIhdr decode(MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 13, "PNG");
 		PngIhdr it = PngIhdr();
-		it.width = CodecOps.readU32BE(buf, at);
-		it.height = CodecOps.readU32BE(buf, at + 4);
+		it.width = Bytes.readU32BE(buf, at);
+		it.height = Bytes.readU32BE(buf, at + 4);
 		it.bitDepth = buf[at + 8];
 		it.colorType = buf[at + 9];
 		it.compressionMethod = buf[at + 10];
@@ -105,8 +105,8 @@ public struct PngIhdr {
 	/// The record's bytes.
 	public MemoryRange<u8> encode() {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(13);
-		CodecOps.writeU32BE(out, 0, self.width);
-		CodecOps.writeU32BE(out, 4, self.height);
+		Bytes.writeU32BE(out, 0, self.width);
+		Bytes.writeU32BE(out, 4, self.height);
 		out[8] = self.bitDepth;
 		out[9] = self.colorType;
 		out[10] = self.compressionMethod;
@@ -134,9 +134,9 @@ public struct QoiHeader {
 	public static QoiHeader decode(MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 14, "QOI");
 		QoiHeader it = QoiHeader();
-		it.magic = CodecOps.readU32BE(buf, at);
-		it.width = CodecOps.readU32BE(buf, at + 4);
-		it.height = CodecOps.readU32BE(buf, at + 8);
+		it.magic = Bytes.readU32BE(buf, at);
+		it.width = Bytes.readU32BE(buf, at + 4);
+		it.height = Bytes.readU32BE(buf, at + 8);
 		it.channels = buf[at + 12];
 		it.colorspace = buf[at + 13];
 		if (it.magic != 0x716F6966) {
@@ -148,9 +148,9 @@ public struct QoiHeader {
 	/// The record's bytes.
 	public MemoryRange<u8> encode() {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(14);
-		CodecOps.writeU32BE(out, 0, self.magic);
-		CodecOps.writeU32BE(out, 4, self.width);
-		CodecOps.writeU32BE(out, 8, self.height);
+		Bytes.writeU32BE(out, 0, self.magic);
+		Bytes.writeU32BE(out, 4, self.width);
+		Bytes.writeU32BE(out, 8, self.height);
 		out[12] = self.channels;
 		out[13] = self.colorspace;
 		return out;
@@ -174,15 +174,15 @@ public struct TiffHeader {
 		if (buf[at] != buf[at + 1] || (buf[at] != 'I' && !isBigEndian)) {
 			throw FormatError("EXIF: the data doesn't start with II or MM");
 		}
-		if ((isBigEndian ? CodecOps.readU16BE(buf, at + 2) : CodecOps.readU16LE(buf, at + 2)) != 42) {
+		if ((isBigEndian ? Bytes.readU16BE(buf, at + 2) : Bytes.readU16LE(buf, at + 2)) != 42) {
 			throw FormatError("EXIF: 42 doesn't come after the order of the bytes");
 		}
-		return TiffHeader(isBigEndian, isBigEndian ? CodecOps.readU32BE(buf, at + 4) : CodecOps.readU32LE(buf, at + 4));
+		return TiffHeader(isBigEndian, isBigEndian ? Bytes.readU32BE(buf, at + 4) : Bytes.readU32LE(buf, at + 4));
 	}
 
 	/// The header's bytes.
 	public MemoryRange<u8> encode() {
-		ByteBuffer out = ByteBuffer(8);
+		ByteWriter out = ByteWriter(8);
 		out.writeString(self.isBigEndian ? "MM" : "II");
 		if (self.isBigEndian) {
 			out.writeU16BE(42);
@@ -223,19 +223,19 @@ public struct IccProfileHeader {
 	public static IccProfileHeader decode(MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 40, "ICC");
 		IccProfileHeader it = IccProfileHeader();
-		it.profileSize = CodecOps.readU32BE(buf, at);
-		it.cmmType = CodecOps.readU32BE(buf, at + 4);
-		it.version = CodecOps.readU32BE(buf, at + 8);
-		it.deviceClass = CodecOps.readU32BE(buf, at + 12);
-		it.colorSpace = CodecOps.readU32BE(buf, at + 16);
-		it.pcs = CodecOps.readU32BE(buf, at + 20);
-		it.year = CodecOps.readU16BE(buf, at + 24);
-		it.month = CodecOps.readU16BE(buf, at + 26);
-		it.day = CodecOps.readU16BE(buf, at + 28);
-		it.hour = CodecOps.readU16BE(buf, at + 30);
-		it.minute = CodecOps.readU16BE(buf, at + 32);
-		it.second = CodecOps.readU16BE(buf, at + 34);
-		it.signature = CodecOps.readU32BE(buf, at + 36);
+		it.profileSize = Bytes.readU32BE(buf, at);
+		it.cmmType = Bytes.readU32BE(buf, at + 4);
+		it.version = Bytes.readU32BE(buf, at + 8);
+		it.deviceClass = Bytes.readU32BE(buf, at + 12);
+		it.colorSpace = Bytes.readU32BE(buf, at + 16);
+		it.pcs = Bytes.readU32BE(buf, at + 20);
+		it.year = Bytes.readU16BE(buf, at + 24);
+		it.month = Bytes.readU16BE(buf, at + 26);
+		it.day = Bytes.readU16BE(buf, at + 28);
+		it.hour = Bytes.readU16BE(buf, at + 30);
+		it.minute = Bytes.readU16BE(buf, at + 32);
+		it.second = Bytes.readU16BE(buf, at + 34);
+		it.signature = Bytes.readU32BE(buf, at + 36);
 		if (it.signature != 0x61637370) {
 			throw FormatError("ICC: the profile doesn't have the signature acsp");
 		}
@@ -245,19 +245,19 @@ public struct IccProfileHeader {
 	/// The record's bytes.
 	public MemoryRange<u8> encode() {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(40);
-		CodecOps.writeU32BE(out, 0, self.profileSize);
-		CodecOps.writeU32BE(out, 4, self.cmmType);
-		CodecOps.writeU32BE(out, 8, self.version);
-		CodecOps.writeU32BE(out, 12, self.deviceClass);
-		CodecOps.writeU32BE(out, 16, self.colorSpace);
-		CodecOps.writeU32BE(out, 20, self.pcs);
-		CodecOps.writeU16BE(out, 24, self.year);
-		CodecOps.writeU16BE(out, 26, self.month);
-		CodecOps.writeU16BE(out, 28, self.day);
-		CodecOps.writeU16BE(out, 30, self.hour);
-		CodecOps.writeU16BE(out, 32, self.minute);
-		CodecOps.writeU16BE(out, 34, self.second);
-		CodecOps.writeU32BE(out, 36, self.signature);
+		Bytes.writeU32BE(out, 0, self.profileSize);
+		Bytes.writeU32BE(out, 4, self.cmmType);
+		Bytes.writeU32BE(out, 8, self.version);
+		Bytes.writeU32BE(out, 12, self.deviceClass);
+		Bytes.writeU32BE(out, 16, self.colorSpace);
+		Bytes.writeU32BE(out, 20, self.pcs);
+		Bytes.writeU16BE(out, 24, self.year);
+		Bytes.writeU16BE(out, 26, self.month);
+		Bytes.writeU16BE(out, 28, self.day);
+		Bytes.writeU16BE(out, 30, self.hour);
+		Bytes.writeU16BE(out, 32, self.minute);
+		Bytes.writeU16BE(out, 34, self.second);
+		Bytes.writeU32BE(out, 36, self.signature);
 		return out;
 	}
 }
@@ -277,18 +277,18 @@ public struct IccTagRecord {
 	public static IccTagRecord decode(MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 12, "ICC");
 		IccTagRecord it = IccTagRecord();
-		it.signature = CodecOps.readU32BE(buf, at);
-		it.offset = CodecOps.readU32BE(buf, at + 4);
-		it.size = CodecOps.readU32BE(buf, at + 8);
+		it.signature = Bytes.readU32BE(buf, at);
+		it.offset = Bytes.readU32BE(buf, at + 4);
+		it.size = Bytes.readU32BE(buf, at + 8);
 		return it;
 	}
 
 	/// The record's bytes.
 	public MemoryRange<u8> encode() {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(12);
-		CodecOps.writeU32BE(out, 0, self.signature);
-		CodecOps.writeU32BE(out, 4, self.offset);
-		CodecOps.writeU32BE(out, 8, self.size);
+		Bytes.writeU32BE(out, 0, self.signature);
+		Bytes.writeU32BE(out, 4, self.offset);
+		Bytes.writeU32BE(out, 8, self.size);
 		return out;
 	}
 }
@@ -318,15 +318,15 @@ public struct JpegJfifApp0Header {
 	public static JpegJfifApp0Header decode(MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 18, "JPEG");
 		JpegJfifApp0Header it = JpegJfifApp0Header();
-		it.marker = CodecOps.readU16BE(buf, at);
-		it.segmentLength = CodecOps.readU16BE(buf, at + 2);
-		it.identifier = CodecOps.readU32BE(buf, at + 4);
+		it.marker = Bytes.readU16BE(buf, at);
+		it.segmentLength = Bytes.readU16BE(buf, at + 2);
+		it.identifier = Bytes.readU32BE(buf, at + 4);
 		it.identifierNull = buf[at + 8];
 		it.versionMajor = buf[at + 9];
 		it.versionMinor = buf[at + 10];
 		it.densityUnits = buf[at + 11];
-		it.xDensity = CodecOps.readU16BE(buf, at + 12);
-		it.yDensity = CodecOps.readU16BE(buf, at + 14);
+		it.xDensity = Bytes.readU16BE(buf, at + 12);
+		it.yDensity = Bytes.readU16BE(buf, at + 14);
 		it.thumbWidth = buf[at + 16];
 		it.thumbHeight = buf[at + 17];
 		if (it.marker != 0xFFE0 || it.identifier != 0x4A464946 || it.identifierNull != 0) {
@@ -338,15 +338,15 @@ public struct JpegJfifApp0Header {
 	/// The record's bytes.
 	public MemoryRange<u8> encode() {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(18);
-		CodecOps.writeU16BE(out, 0, self.marker);
-		CodecOps.writeU16BE(out, 2, self.segmentLength);
-		CodecOps.writeU32BE(out, 4, self.identifier);
+		Bytes.writeU16BE(out, 0, self.marker);
+		Bytes.writeU16BE(out, 2, self.segmentLength);
+		Bytes.writeU32BE(out, 4, self.identifier);
 		out[8] = self.identifierNull;
 		out[9] = self.versionMajor;
 		out[10] = self.versionMinor;
 		out[11] = self.densityUnits;
-		CodecOps.writeU16BE(out, 12, self.xDensity);
-		CodecOps.writeU16BE(out, 14, self.yDensity);
+		Bytes.writeU16BE(out, 12, self.xDensity);
+		Bytes.writeU16BE(out, 14, self.yDensity);
 		out[16] = self.thumbWidth;
 		out[17] = self.thumbHeight;
 		return out;
@@ -370,10 +370,10 @@ public struct JpegSof0Header {
 	public static JpegSof0Header decode(MemoryRange<u8> buf, i64 at = 0) {
 		expectBytes(buf, at, 8, "JPEG");
 		JpegSof0Header it = JpegSof0Header();
-		it.segmentLength = CodecOps.readU16BE(buf, at);
+		it.segmentLength = Bytes.readU16BE(buf, at);
 		it.precision = buf[at + 2];
-		it.height = CodecOps.readU16BE(buf, at + 3);
-		it.width = CodecOps.readU16BE(buf, at + 5);
+		it.height = Bytes.readU16BE(buf, at + 3);
+		it.width = Bytes.readU16BE(buf, at + 5);
 		it.componentCount = buf[at + 7];
 		return it;
 	}
@@ -381,10 +381,10 @@ public struct JpegSof0Header {
 	/// The record's bytes.
 	public MemoryRange<u8> encode() {
 		MemoryRange<u8> out = MemoryRange.allocate<u8>(8);
-		CodecOps.writeU16BE(out, 0, self.segmentLength);
+		Bytes.writeU16BE(out, 0, self.segmentLength);
 		out[2] = self.precision;
-		CodecOps.writeU16BE(out, 3, self.height);
-		CodecOps.writeU16BE(out, 5, self.width);
+		Bytes.writeU16BE(out, 3, self.height);
+		Bytes.writeU16BE(out, 5, self.width);
 		out[7] = self.componentCount;
 		return out;
 	}

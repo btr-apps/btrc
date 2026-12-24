@@ -49,7 +49,7 @@ class TestStdlibNetCrossPlatform(unittest.TestCase):
                 "WebNetApp",
                 ["Library.Core", "Library.Crypto", "Library.System", "Library.Net"],
                 r"""
-import Library.Core.Bytes.{Bytes, Hex};
+import Library.Core.Bytes.{ByteWriter, Hex};
 import Library.Core.Compression.Gzip;
 import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Transport, Url};
 
@@ -73,7 +73,7 @@ void main() {
 	bool transportOk = false;
 	try {
 		MemoryRange<u8> gz = Gzip.compress("web-fetch-gzip-ok".toBytes());
-		ByteBuffer rawResp = ByteBuffer(128);
+		ByteWriter rawResp = ByteWriter(128);
 		rawResp.writeString(f"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {gz.length}\r\n\r\n");
 		rawResp.writeBytes(gz);
 		mt.injectIncoming(rawResp.toMemoryRange());
