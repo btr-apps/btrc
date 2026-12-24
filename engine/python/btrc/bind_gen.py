@@ -52,6 +52,12 @@ def entry_on(entry: dict, system: str) -> dict:
     return out
 
 
+def _own_convention(entry: dict, system: str, surf: conventions.Surface) -> str:
+    """The convention of the system's own headers, or of its Java classes."""
+    own = dict(each.strip().split(":") for each in surf.part("host", "conventions").split(","))
+    return own.get("java" if entry.keys() & {"jar", "sdk-jar"} else system, "")
+
+
 def parse_manifest(root: str, data: dict, lock_text: str, host_os: str, surf: conventions.Surface,
                    pkg_files: set[str] | None = None) -> tuple[list[dict], dict[str, str], dict[str, str],
                                                                list[str], list]:
@@ -74,7 +80,7 @@ def parse_manifest(root: str, data: dict, lock_text: str, host_os: str, surf: co
                   for system, more in e.get("on", {}).items() for k, part in more.items() if type(part) is not str
                   for each in sorted(_names(part) & _names(e.get(k, ())))]
         if host_os in (e.get("os") or [host_os]):
-            active.append(entry_on(e, host_os))
+            active.append({"conventions": _own_convention(e, host_os, surf), **entry_on(e, host_os)})
     root_res = Path(root).resolve()
     for pm in data.get("platform", {}).get("modules", ()):
         # `modules` lists files that keep their own names; `module` and `file` name the module that a file is.
@@ -327,8 +333,8 @@ def bind_entry(run, root: str, host: str, entry_json: str, lock_expected: str):
     native = tools.get("ok", not run.target.foreign)
     custom_inc = [str(Path(root) / d) for d in entry.get("include-dirs", [])]
     quote_dirs = [root] if entry.get("header") else []
-    extras_cfg = {k: entry[k] for k in ("records", "handle-arrays", "callbacks", "delegates",
-                                        "com-sinks", "com-calls") if k in entry}
+    extras_cfg = {k: entry[k] for k in ("resources", "errors", "infallible", "records", "handle-arrays", "callbacks",
+                                        "delegates", "com-sinks", "com-calls") if k in entry}
     job = {**run.base, "target": target, "other": other, "module": mod_name,
            "conventions": entry.get("conventions", ""), "files": files, "conv_files": convs,
            "search_dirs": custom_inc, "quote_dirs": quote_dirs, "symbols": list(entry.get("symbols", ())),
