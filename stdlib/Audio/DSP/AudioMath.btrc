@@ -37,7 +37,7 @@ public enum AttenuationModel : u8 { InverseDistance = 0, Linear = 1, Exponential
 
 /// Validates that `sampleRate` is finite and within `[AUDIO_MIN_SAMPLE_RATE, AUDIO_MAX_SAMPLE_RATE]`,
 /// throwing `InvalidArgumentError` otherwise.
-void requireValidSampleRate(f64 sampleRate, string context) {
+public void requireValidSampleRate(f64 sampleRate, string context) {
 	if (!Math.isFinite(sampleRate) || sampleRate < AUDIO_MIN_SAMPLE_RATE || sampleRate > AUDIO_MAX_SAMPLE_RATE) {
 		throw InvalidArgumentError(f"{context}: sampleRate must be finite and in [1.0, 3072000.0]");
 	}
