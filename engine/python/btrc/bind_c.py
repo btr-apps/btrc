@@ -412,6 +412,7 @@ def read_files(conv: Convention, files: list[tuple[str, bool, str]], wanted: set
     if others or words and not has.issuperset(wanted):
         full = reader()
         full.unit.statements = None if statements is None else {}
+        unit.classes = full.objc_types
         full = full.read(source(files, "objective-c")).unit
         for name, tokens in (full.statements or {}).items():
             statements.setdefault(name, tokens)

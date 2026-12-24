@@ -8,7 +8,8 @@ import unittest
 from pathlib import Path
 
 from btrc.build import build
-from manifests import here, manifest
+from manifests import declare, here, manifest
+from test_build import ROOT
 from test_gpu import verify_spirv
 from test_soundness import Programs
 
@@ -360,7 +361,7 @@ class Shaders(unittest.TestCase):
             with self.subTest(line):
                 last = re.escape(last).replace("KEPT", r"\1")
                 self.assertRegex(self.outputs(line, "metal").read_text(), rf"\tuint (\w+) = {re.escape(first)};\n\t{last};\n")
-        for target in ("cuda", "spirv", "dxil"):
+        for target in ("ptx", "spirv", "dxil"):
             with self.subTest(target):
                 self.outputs("dst[0] = dst[i] + bump(dst, i) + dst[i]; dst[dst[i]] = bump(dst, i);", target)
 
@@ -373,3 +374,109 @@ class Shaders(unittest.TestCase):
     def test_what_no_call_can_change_needs_no_variable_in_a_shader(self):
         text = self.outputs("dst[0] = bump(dst, i) + g.x;", "metal").read_text()
         self.assertIn("\tdst[0u] = (uint)((uint)Shaders_qKernels_qbump(btrc_q, dst, i) + (uint)g.x);\n", text)
+
+KINDS = """
+import Library.Core.MemoryRange;
+import Library.Core.Mutex;
+struct Spot {
+	public i64 n = 0;
+	public Vec2<f32> v = @vec2(0.0, 0.0);
+	public i64[3] parts = [0; 3];
+	public @mut void add(i64 by) { self.n += by; }
+	public i64 twice() { return self.n * 2; }
+}
+struct State { public i64 count = 0; public bool on = false; }
+class Box {
+	public Spot spot = Spot();
+	public Vec2<f32> v = @vec2(0.0, 0.0);
+	public Spot? maybe = null;
+	public Vector<Spot> list = [Spot(), Spot(), Spot()];
+	public i64[4] own = [0; 4];
+	public i64 n = 0;
+	public static i64 at = 0;
+	public static i64[3] kept = [0; 3];
+}
+class Holder {
+	public Box box = Box();
+	public i64 swap(i64 n) { self.box = Box(); self.box.spot.n = 100; self.box.own[n] = 100; self.box.n = 100; return n; }
+	public i64 next(i64 by) { Box.at += by; return Box.at; }
+	public f32 real(i64 by) { return f32(self.next(by)); }
+}
+i64 step() { Box.at += 1; return Box.at; }
+void main() {
+	Holder h = Holder(); Box b = h.box;
+	b.spot.n = step(); b.spot.n += step(); b.spot.n *= step();
+	Console.print(f"field {b.spot.n}");
+	b.spot.v.x = f32(step()); b.v.y = f32(step()); b.v.y += f32(step()); h.box.v.x = f32(step());
+	Console.print(f"lanes {i64(b.spot.v.x)} {i64(b.v.y)} {i64(b.v.x)}");
+	Box.at = 0;
+	Spot local = Spot(); local.v.y = f32(step()); local.v.x += f32(step()); local.parts[step() - 1] = step(); local.add(step());
+	Console.print(f"local {i64(local.v.x)} {i64(local.v.y)} {local.parts[2]} {local.n}");
+	Box.kept[step() - 6] = step();
+	Console.print(f"static {Box.kept[0]} {Box.kept[1]}");
+	Box old = h.box;
+	h.box.spot.n = h.swap(2);
+	Console.print(f"swap {old.spot.n} {h.box.spot.n}");
+	old = h.box; h.box.spot.add(h.swap(3));
+	Console.print(f"swap {old.spot.n} {h.box.spot.n}");
+	old = h.box; h.box.own[h.swap(1)] = h.box.n;
+	Console.print(f"swap {old.own[1]} {h.box.own[1]}");
+	old = h.box; h.box.own[h.swap(1)] = 7;
+	Console.print(f"swap {old.own[1]} {h.box.own[1]}");
+	old = h.box; h.box.v.x = f32(h.swap(2)); h.box.spot.v.y = f32(h.swap(2));
+	Console.print(f"swap {i64(old.v.x)} {i64(h.box.v.x)} {i64(h.box.spot.v.y)}");
+	b = h.box; Box.at = 0;
+	b.list[0].n = step(); b.list[step()].n = step(); b.list[0].add(step()); b.list[step() - 5].add(step()); b.list[1].v.x = f32(step()); b.list[2].parts[step() - 7] = step();
+	Console.print(f"list {b.list[0].n} {b.list[1].n} {b.list[2].n} {i64(b.list[1].v.x)} {b.list[2].parts[1]} {b.list[2].parts[2]}");
+	b.maybe = Spot();
+	Spot shared = Spot(); i64[3] all = [0; 3]; Vec2<f32> lane = @vec2(0.0, 0.0);
+	Function<void()> change = () => { shared.n += step(); shared.add(step()); all[step() - 11] = step(); lane.x = f32(step()); shared.v.y = f32(step()); };
+	change();
+	Console.print(f"shared {shared.n} {all[0]} {all[1]} {all[2]} {i64(lane.x)} {i64(shared.v.y)}");
+	shared.add(step()); shared.parts[1] = step();
+	Console.print(f"shared {shared.n} {shared.parts[1]}");
+	Mutex<State> mutex = Mutex<State>(State());
+	{ MutexGuard<State> guard = mutex.lock(); State now = guard.value; now.count = step(); now.on = true; guard.value = now; }
+	Console.print(f"mutex {mutex.lock().value.count}");
+	Box.at = 0;
+	MemoryRange<i64> range = @memoryRange(b.own); range[step()] = step(); i64 at = step() - 1; range[at] += step();
+	Console.print(f"range {b.own[1]} {b.own[2]}");
+	Box.at = 1;
+	Console.print(f"read {b.own[Box.at] * 100 + step()} {b.spot.twice() + h.swap(1)} {b.own[h.swap(1)] + h.box.own[1]}");
+}
+"""
+
+
+class Places(Programs):
+    """What a node writes to, gives the address of or reads a part of is used where it is, and never in a copy."""
+
+    def test_a_write_arrives_in_the_place_that_the_program_names(self):
+        """Every kind of place, next to code that changes a variable or replaces the object that the place is in."""
+        self.prints(["field 9", "lanes 4 11 7", "local 2 1 4 5", "static 7 0", "swap 2 100", "swap 103 100", "swap 100 100",
+                     "swap 7 100", "swap 2 0 0", "list 11 0 3 7 9 0", "shared 21 0 13 0 14 15", "shared 37 17", "mutex 18",
+                     "range 2 104", "read 202 201 102"], *KINDS.partition("void main() {\n")[2].rpartition("}")[0].split("\n"),
+                    before=KINDS.partition("void main() {\n")[0])
+
+    def test_a_loop_sees_what_another_thread_writes_to_a_cell(self):
+        """All fields of the object are private and never assigned, but its cell changes, so a loop can't read a copy."""
+        workspace = self.program((
+            "Raised raised = Raised();", "i64 rounds = 0;", "while (!raised.isUp() && rounds < 1000) {", "\trounds += 1;",
+            "\tif (rounds == 3) { raised.raise(); }", "}", "Console.print(rounds);"), "import Library.Core.Raised;", "Gallery", {})
+        core = workspace.package.parent / "CoreWithRaised"
+        shutil.copytree(ROOT / "stdlib/Core", core, ignore=shutil.ignore_patterns("build"))
+        (core / "Raised.btrc").write_text("""//! Raised: a flag that threads share.
+
+import Library.Core.Atomic;
+import Library.Core.Memory;
+
+/// A flag that any thread can raise.
+public class Raised {
+	private AtomicCell<i32> up = @cell(i32(0));
+	@inline @send public bool isUp() { return Memory.atomicLoad(self.up, i32(MemoryOrder.Acquire)) != 0; }
+	@send public void raise() { Memory.atomicStore(self.up, 1, i32(MemoryOrder.Release)); }
+}
+""")
+        declare(workspace.package, manifest("Gallery", folders={"Library.Core": core}))
+        result = workspace.build()
+        self.assertEqual([], result.diagnostics)
+        self.assertEqual(["3"], workspace.output(result))

@@ -16,9 +16,9 @@ const i64 INK_COLORS = INK_NODES * INK_NODES * INK_NODES * INK_NODES;
 const f64 INK_SCALE = 2048.0 / 15.0;
 
 /// The sRGB colors for a grid of the light that each ink lets through, which is how JPEGs store them: 255 is no ink.
-class InkTable {
+struct InkTable {
 	/// The colors, those for the values of black next to each other.
-	MemoryRange<u16> colors = MemoryRange.allocate<u16>(INK_COLORS * 3);
+	const MemoryRange<u16> colors = MemoryRange.allocate<u16>(INK_COLORS * 3);
 
 	private InkTable(IccTable table) {
 		f32x3x3 toLinear = Gamut.SRGB.fromXyz * iccToDaylight();

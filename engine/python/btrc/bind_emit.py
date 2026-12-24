@@ -231,7 +231,7 @@ def emit_func(surf: Surface, fn: BoundFunc, handles: dict[str, HandleSpec], floa
     for o in outs:
         if o.role == "out_handle":
             oh = handles[o.handle]
-            if oh.raw_type == raw_ptr and oh.release and not oh.out_retain:
+            if oh.raw_type == raw_ptr and oh.release and o.ownership != "borrowed":
                 body_lines.append(brep.wrap_opt_handle(surf, oh.name, True, oh.retain,
                                                        f"{o.name}_out", f"{o.name}_wrap", False,
                                                        fn.length if oh.memory else ""))
@@ -330,7 +330,7 @@ def _emit_return(surf: Surface, fn: BoundFunc, outs: list[BoundParam],
                 is_opt = o.nullable or oh.raw_type == raw_ptr
                 if o.name not in pre_wrapped:
                     pl, out_v = _wrap_handle(surf, oh, f"{o.name}_out", out_v, is_opt,
-                                             oh.out_retain and bool(oh.retain), has_throw_after, fn.length)
+                                             o.ownership == "borrowed" and bool(oh.retain), has_throw_after, fn.length)
                     handle_pre.extend(pl)
                 if not o.nullable and (o.name in pre_wrapped or oh.raw_type == raw_ptr):
                     guard_pre.append(wp("outHandleGuard").format(out=out_v, op=fn.name))

@@ -1,4 +1,4 @@
-//! ImageKernels: portable `@gpu(compute)` color conversion kernels targeting Metal, WGSL, SPIR-V, DXIL, and CUDA.
+//! ImageKernels: portable `@gpu(compute)` color conversion kernels targeting Metal, WGSL, SPIR-V, DXIL, and PTX.
 
 /// A linear channel, brought into its range from 0 to 1, as sRGB. It has the same bits on the CPU and on every target but
 /// WGSL.

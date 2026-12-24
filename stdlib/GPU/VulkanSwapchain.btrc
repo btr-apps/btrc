@@ -162,10 +162,10 @@ GpuFormat chooseVkFormat(VkPhysicalDevice physical, VkSurfaceKHR window, Swapcha
 /// Keeps `wanted` if the surface has it, and otherwise takes FIFO, which every surface has.
 GpuPresentMode chooseVkPresentMode(VkPhysicalDevice physical, VkSurfaceKHR window, GpuPresentMode wanted) {
 	u32 total = vkGetPhysicalDeviceSurfacePresentModesKHR(physical, window, 0, null);
-	MemoryRange<u32> modes = MemoryRange.allocate<u32>(Math.max(i64(total), 1));
+	MemoryRange<i32> modes = MemoryRange.allocate<i32>(Math.max(i64(total), 1));
 	u32 got = vkGetPhysicalDeviceSurfacePresentModesKHR(physical, window, total, modes);
 	for (i64 i = 0; i < i64(got); i += 1) {
-		if (modes[i] == vulkanPresentMode(wanted)) {
+		if (modes[i] == i32(vulkanPresentMode(wanted))) {
 			return wanted;
 		}
 	}

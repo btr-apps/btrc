@@ -38,9 +38,9 @@ Smooth = 4 }
 
 /// A point of a curve, and the shape of the curve from there to the next point.
 public struct CurvePoint {
-	public f64 x;
-	public f64 y;
-	public CurveShape shape;
+	public const f64 x;
+	public const f64 y;
+	public const CurveShape shape;
 
 	@noThrow @realtime public CurvePoint(f64 x, f64 y, CurveShape shape = CurveShape.Linear) {
 		self.x = x;
