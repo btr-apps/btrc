@@ -14,8 +14,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import unittest
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
 from btrc.build import build
@@ -109,27 +110,32 @@ class LimitsTestCase(unittest.TestCase):
         cls.tmp = Path(cls._tmp.name)
 
     @classmethod
-    def build(cls, name: str, main: str, net: Path | None = None) -> Path:
-        """Builds a program from `main`; `net` is a copy of the package `Library.Net` to use in place of the original."""
+    def build(cls, name: str, main: str, copies: Mapping[str, Path] = types.MappingProxyType({})) -> Path:
+        """Builds a program from `main`; `copies` are changed packages to use in place of the ones with these names."""
         package = cls.tmp / name
         package.mkdir()
-        other = f'@path("{net}") ' if net else ""
-        (package / "package.btrd").write_text(
-            f"package {name};\ndependency Library.Core;\ndependency Library.Crypto;\ndependency Library.System;\n{other}dependency Library.Net;\n")
+        used = "".join(f'@path("{copies[other]}") dependency {other};\n' if other in copies else f"dependency {other};\n"
+                       for other in ("Library.Core", "Library.Crypto", "Library.System", "Library.Net"))
+        (package / "package.btrd").write_text(f"package {name};\n{used}")
         (package / "Main.btrc").write_text(main)
         result = build(package, cls.tmp / "store", jobs=4)
         if result.diagnostics:
             raise AssertionError(result.diagnostics)
         return result.executable
 
-    def tls(self, serve: Callable[[socket.socket, threading.Event], None]) -> Callable[[socket.socket, threading.Event], None]:
-        """`serve` behind a TLS 1.3 handshake."""
+    def certificate(self) -> tuple[Path, Path]:
+        """A certificate for localhost that signs itself, and its key."""
         openssl = _find_openssl3()
         if openssl is None:
             self.skipTest("needs OpenSSL 3 to make a certificate")
         cert, key = self.tmp / "cert.pem", self.tmp / "key.pem"
         _run_ossl(openssl, self.tmp, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
                   "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-keyout", str(key), "-out", str(cert))
+        return cert, key
+
+    def tls(self, serve: Callable[[socket.socket, threading.Event], None]) -> Callable[[socket.socket, threading.Event], None]:
+        """`serve` behind a TLS 1.3 handshake."""
+        cert, key = self.certificate()
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.minimum_version = ssl.TLSVersion.TLSv1_3
         context.load_cert_chain(cert, key)

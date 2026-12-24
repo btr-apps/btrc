@@ -7,11 +7,15 @@ from __future__ import annotations
 
 import random
 import re
+import shutil
+import socket
+import ssl
 import subprocess
+import threading
 import unittest
 from pathlib import Path
 
-from test_net_limits import KILL_AFTER, LimitsTestCase
+from test_net_limits import KILL_AFTER, LimitsTestCase, peer
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -177,6 +181,54 @@ void main() {
 		run(Runtime.arg(1));
 	} catch (IError e) {
 		Console.print(f"refused: {e.message()}");
+	}
+}
+"""
+
+# Runs with a copy of `Library.Crypto` whose source of random numbers always fails.
+BROKEN_SOURCE = """import Library.Crypto.{BigInt, Ed25519, Errors, P256, P384, RSA, SecretStream, SystemRandom, X25519};
+import Library.Net.{IpAddr, Socket, Tcp, Tls, TlsConfig, TlsServer};
+import Library.System.{Error, File};
+
+string make(string what) {
+	try {
+		if (what == "bytes") {
+			SystemRandom.bytes(1);
+		} else if (what == "number") {
+			SystemRandom.nextU64();
+		} else if (what == "X25519") {
+			X25519.generateKeyPair();
+		} else if (what == "P-256") {
+			P256.generateKeyPair();
+		} else if (what == "P-384") {
+			P384.generateKeyPair();
+		} else if (what == "Ed25519") {
+			Ed25519.generateKeyPair();
+		} else if (what == "SecretStream") {
+			SecretStreamPush.init(MemoryRange.allocate<u8>(32)).close();
+		} else {
+			SocketAddr there = SocketAddr.v4(IPv4Addr.localhost(), u16(Runtime.arg(1).parseI64() || 0));
+			if (what == "client") {
+				TlsConfig config = TlsConfig("localhost");
+				config.verifyCertificates = false;
+				TlsStream.clientOverTransport(TcpStream.connect(there), config, "localhost").close();
+			} else {
+				TlsServerConfig config = TlsServerConfig.fromPem(File.readText(Runtime.arg(2)), File.readText(Runtime.arg(3)));
+				TlsServer.handshakeOverTransport(TcpStream.connect(there), config).close();
+			}
+		}
+		return "made";
+	} catch (RandomSourceError e) {
+		return "no random numbers";
+	} catch (IError e) {
+		return e.message();
+	}
+}
+
+void main() {
+	for (i64 i = 4; i < Runtime.args().length; i += 1) {
+		string what = Runtime.arg(i);
+		Console.print(f"{what}: {make(what)}");
 	}
 }
 """
@@ -387,3 +439,43 @@ class TestKnownAnswers(LimitsTestCase):
             for (length, aad), answer in zip(chosen, answers, strict=True):
                 plain = bytes((i * 7 + (i >> 8)) & 0xff for i in range(length))
                 self.assertEqual(answer, f"true {model(key, nonce, plain, b'\xa5' * aad).hex()}", (cipher, key_bytes, length, aad))
+
+
+class TestBrokenRandomSource(LimitsTestCase):
+    def test_nothing_goes_on_without_random_numbers(self) -> None:
+        copies = {}
+        for name in ("Crypto", "Net"):
+            copies[f"Library.{name}"] = Path(shutil.copytree(ROOT / "stdlib" / name, self.tmp / name, ignore=shutil.ignore_patterns("build")))
+        for file, old, new in (
+            ("Crypto/SystemRandom.btrc", "fillPlatformRandom(out);", 'throw RandomSourceError("broken for a test");'),
+            ("Crypto/SystemRandom.btrc", "import Library.Crypto.RandomBackend;", "import Library.Crypto.Errors;"),
+            ("Net/package.btrd", "dependency Library.Crypto;", f'@path("{copies["Library.Crypto"]}") dependency Library.Crypto;'),
+        ):
+            text = (self.tmp / file).read_text()
+            self.assertEqual(text.count(old), 1, old)
+            (self.tmp / file).write_text(text.replace(old, new))
+        executable = self.build("Broken", BROKEN_SOURCE, copies)
+        certificate, key = self.certificate()
+        sent: list[object] = []
+
+        def reads(conn: socket.socket, done: threading.Event) -> None:
+            sent.append(conn.recv(65536))
+
+        def shakes_hands(conn: socket.socket, done: threading.Event) -> None:
+            context = ssl.create_default_context(cafile=str(certificate))
+            try:
+                context.wrap_socket(conn, server_hostname="localhost").close()
+            except ssl.SSLError as error:
+                sent.append(error.reason)
+
+        def run(port: int, *steps: str) -> list[str]:
+            done = subprocess.run([executable, str(port), certificate, key, *steps], capture_output=True, text=True, timeout=KILL_AFTER, check=True)
+            return done.stdout.splitlines()
+
+        steps = ["bytes", "number", "X25519", "P-256", "P-384", "Ed25519", "SecretStream"]
+        self.assertEqual(run(0, *steps), [f"{step}: no random numbers" for step in steps])
+        with peer(reads) as port:
+            self.assertEqual(run(port, "client"), ["client: TLS client handshake: broken for a test"])
+        with peer(shakes_hands) as port:
+            self.assertEqual(run(port, "server"), ["server: TLS server handshake: broken for a test"])
+        self.assertEqual(sent, [bytes.fromhex("15030300020250"), "TLSV1_ALERT_INTERNAL_ERROR"])

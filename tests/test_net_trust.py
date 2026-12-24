@@ -402,7 +402,7 @@ class TestTrust(LimitsTestCase):
             (f"{ssl_policy}/limited/{trust_root}", f"-/all/{deny}", True),
             (f"-/all/{unspecified}", f"-/all/{deny}", True),
         )
-        executable = self.build("Settings", SETTINGS_MAIN, self.net_with("Net", SETTINGS))
+        executable = self.build("Settings", SETTINGS_MAIN, {"Library.Net": self.net_with("Net", SETTINGS)})
         arguments = [text for user, administrator, _ in cases for text in (user, administrator)]
         done = subprocess.run([executable, *arguments], capture_output=True, text=True, timeout=KILL_AFTER, check=True)
         self.assertEqual([(*case[:2], line) for case, line in zip(cases, done.stdout.splitlines(), strict=True)],
@@ -421,7 +421,7 @@ class TestTrust(LimitsTestCase):
             text = (net / name).read_text()
             self.assertEqual(text.count(old), 1, old)
             (net / name).write_text(text.replace(old, new))
-        executable = self.build("ReadSettings", "import Library.Net.Probe;\nvoid main() { Probe.show(); }\n", net)
+        executable = self.build("ReadSettings", "import Library.Net.Probe;\nvoid main() { Probe.show(); }\n", {"Library.Net": net})
         done = subprocess.run([executable], capture_output=True, text=True, timeout=KILL_AFTER, check=True)
         self.assertEqual(done.stdout.splitlines(), ["1.2.840.113635.100.1.3 all 3", "1.2.840.113635.100.1.2 limited 2",
                                                     "every policy limited 4", "every policy limited -1", "every policy all -1"])
