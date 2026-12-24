@@ -1,6 +1,7 @@
 //! Measure: readings that can be missing. `null` means that nothing was measured, and is never shown or compared as `0`.
 
 import Library.Core.Data.JSON;
+import Library.Core.Runtime;
 import Library.System.ProcessMetrics;
 import Library.Testing.PlatformBridge;
 
@@ -21,9 +22,9 @@ public class Measure {
 		return now > 0 ? now : null;
 	}
 
-	/// How many heap allocations the program has made so far, or `null` while the runtime doesn't count them.
-	@realtime public static i64? allocations() {
-		return null;
+	/// How many heap allocations the calling thread has made so far.
+	@realtime public static i64 allocations() {
+		return Runtime.allocationCount();
 	}
 
 	/// The most resident memory that the process has used, in bytes, or `null` when the target doesn't tell.

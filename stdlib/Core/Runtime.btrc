@@ -13,6 +13,22 @@ public class Runtime {
 		return Memory.collectCycles();
 	}
 
+	/// How many heap allocations the calling thread has made so far. The difference between two readings is what the code
+	/// between them allocated. Each thread has its own count: a frame that allocates nothing reads the same number at its
+	/// end, whatever other threads do meanwhile, and counting makes no thread wait for another. Memory that system
+	/// libraries and the cycle collector take for themselves isn't counted.
+	///
+	/// ```btrc
+	/// void main() {
+	/// 	i64 before = Runtime.allocationCount();
+	/// 	Vector<i64> takes = [1, 2, 3];
+	/// 	Console.print(Runtime.allocationCount() > before); // => true
+	/// }
+	/// ```
+	@realtime public static i64 allocationCount() {
+		return Memory.allocationCount();
+	}
+
 	/// Number of logical CPU cores available to the process (at least 1).
 	@realtime public static i64 cpuCount() {
 		return Thread.cpuCount();

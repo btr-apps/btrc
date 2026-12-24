@@ -605,8 +605,8 @@ public class QaSuite {
 	/// Runs one transition, timing it when there is a budget, and returns whether the app got where the edge leads.
 	private bool step(QaRun run, QaEdge edge, string label) {
 		bool measured = self.activeBudget != null;
-		i64? allocs = measured ? Measure.allocations() : null;
 		i64? start = measured ? Measure.nanos() : null;
+		i64? allocs = measured ? Measure.allocations() : null;
 		try {
 			edge.invoke();
 		} catch (IError err) {
@@ -614,8 +614,9 @@ public class QaSuite {
 			return false;
 		}
 		if (measured) {
+			i64? made = Measure.between(allocs, Measure.allocations());
 			i64? taken = Measure.between(start, Measure.nanos());
-			run.steps.record(taken, Measure.between(allocs, Measure.allocations()), null, self.activeBudget);
+			run.steps.record(taken, made, null, self.activeBudget);
 		}
 		run.trace.push(edge.actionName);
 		if (!self.arrive(run, edge.toState, edge.actionName, f"edge \"{edge.key}\"")) {

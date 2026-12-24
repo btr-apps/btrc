@@ -6,6 +6,9 @@ class Memory {
 	/// Zeroed memory for `count` values, or `null` when allocation fails or overflows.
 	@allocates @native static Address<T>? allocateZeroed<T>(i64 count);
 
+	/// How many heap allocations the calling thread has made so far. Another thread's allocations never change it.
+	@realtime @native static i64 allocationCount();
+
 	/// Gives memory back. Nothing may use it after this.
 	@native static void free<T>(Address<T> start);
 

@@ -253,8 +253,34 @@ void main() {
 	recorded.recordFrameSample(1000000, 0);
 	show(recorded.verifyFullCoverage());
 }
-""")], ["false 2/2 1/1", "frame_budget", "hitch_count", "false 2/2 1/1", "frame_budget", "frame_allocs_not_measured",
+""")], ["false 2/2 1/1", "frame_budget", "hitch_count", "false 2/2 1/1", "frame_budget", "frame_allocs",
         "true 2/2 1/1"])
+
+    def test_allocations_are_counted_for_each_thread(self):
+        self.assertEqual(self.lines("""import Library.Core.Runtime;
+import Library.Testing.Measure;
+
+class Node {
+	public i64 id;
+	public Node(i64 id) { self.id = id; }
+}
+
+i64 make(i64 count) {
+	i64 before = Measure.allocations();
+	for (i64 i = 0; i < count; i += 1) {
+		Node(i);
+	}
+	return Measure.allocations() - before;
+}
+
+void main() {
+	Console.print(f"{make(0)} {make(100)}");
+	i64 before = Runtime.allocationCount();
+	Task<i64> other = spawn(() => make(1000));
+	Console.print(other.join());
+	Console.print(Runtime.allocationCount() - before < 1000);
+}
+"""), ["0 100", "1000", "true"])
 
     def test_a_stall_is_as_long_as_the_app_was_stuck(self):
         self.assertEqual(self.lines("""import Library.System.Clock;
@@ -312,7 +338,7 @@ void main() {
         subprocess.run([executable_on_path("cc"), "-std=c11", "-w", *made.outputs, "-o", str(program)], check=True, timeout=120)
         ran = subprocess.run([str(program)], check=True, capture_output=True, text=True, timeout=60)
         self.assertEqual([line.split(": ")[0] for line in ran.stdout.splitlines()], [
-            "false 2/2 1/1", "frame_time_not_measured", "frame_allocs_not_measured", "rss_not_measured",
+            "false 2/2 1/1", "frame_time_not_measured", "frame_allocs", "rss_not_measured",
             "[PASS] Sums.adds (not measured)", "Summary", "false true"])
 
 
@@ -430,6 +456,119 @@ void main() {
 }
 """, UI), ["white on white: low_contrast", "almost clear black: low_contrast", "black on white: passes", "waiting: passes",
            "opens a dialog: passes", "no name: unnamed_control"])
+
+    def test_only_the_allocations_of_the_app_are_counted(self):
+        self.assertEqual(self.lines("""import Library.Testing.QaSuite;
+import Library.Testing.UI.UiMonkey;
+import Library.Testing.UiTelemetry;
+import Library.UI.Inspection;
+import Library.UI.PixelSurface;
+import Library.UI.ThemeCatalog;
+
+class Waste {}
+
+/// An app that takes every event and makes `waste` objects for each of them and for each frame, or draws nothing.
+class Idle implements IUiDriverTarget {
+	i64 waste;
+	bool blank;
+	public Idle(i64 waste, bool blank = false) { self.waste = waste; self.blank = blank; }
+	private void work() { for (i64 i = 0; i < self.waste; i += 1) { Waste(); } }
+	public Vector<UiInspectNode> inspectTree() { return Vector<UiInspectNode>(); }
+	public UiInspectNode? inspectNode(u64 handle) { return null; }
+	public bool dispatchEvent(UiSyntheticEvent ev) { self.work(); return true; }
+	public string invokeMcpJson(string requestJson) { return ""; }
+	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); } }
+	public i64 viewRebuildCount { get => 0; }
+	public f64 displayRefreshHz { get => 120.0; }
+	public f64 backingScale { get => 1.0; }
+	public ThemeMode themeMode { get => ThemeMode.Dark; }
+}
+
+string codes(Vector<QaViolation> found) {
+	return string.join(found.map<string>((v) => v.code), " ");
+}
+
+void show(Idle app) {
+	ResizeSweepReport swept = UiMonkey.benchmarkResizeSweep(app, 320.0, 240.0, 640.0, 400.0, 5, UiTelemetry(120.0));
+	PlaybackReport played = UiMonkey.benchmarkPlayback(app, 3, UiTelemetry(120.0));
+	i64 most = 0;
+	for (u64 seed = 0; seed < 30; seed += 1) { // one event each, so that every kind of event is measured alone
+		most = Math.max(most, UiMonkey.runSeededMonkey(app, seed, 1, UiTelemetry(120.0)).stats.maxAllocDelta || -1);
+	}
+	Console.print(f"{swept.stats.maxAllocDelta || -1} {played.stats.maxAllocDelta || -1} {most}");
+	Console.print(f"{swept.passed} {codes(swept.violations)} {played.passed} {codes(played.violations)}");
+}
+
+void main() {
+	show(Idle(0));
+	show(Idle(1));
+	Console.print(codes(UiMonkey.benchmarkPlayback(Idle(0, true), 1, UiTelemetry(120.0)).violations));
+}
+""", UI), ["0 0 0", "true  true ", "1 1 3", "false frame_allocs false frame_allocs", "empty_framebuffer"])
+
+    def test_a_resize_and_a_captured_frame_allocate_nothing(self):
+        self.assertEqual(self.lines(WINDOW + """import Library.Testing.Measure;
+import Library.UI.PixelSurface;
+
+void main() {
+	UiSession session = UiSession.headless(640, 400, 120.0);
+	try {
+		button(session, window(session, 640.0, 400.0), "play");
+		session.sync();
+		ResizeSweepReport swept = UiMonkey.benchmarkResizeSweep(session, 320.0, 240.0, 640.0, 400.0, 9, UiTelemetry(120.0));
+		PlaybackReport played = UiMonkey.benchmarkPlayback(session, 3, UiTelemetry(120.0));
+		Console.print(f"{Measure.text(swept.stats.maxAllocDelta)} {Measure.text(played.stats.maxAllocDelta)}");
+		FrameBuffer buffer = FrameBuffer();
+		session.captureFrame(buffer);
+		RgbaFrame kept = buffer.frame.clone();
+		i64 grown = 0;
+		for (i64 width = 320; width < 960; width += 16) { // the window's edge is dragged, and every frame captured
+			session.backend.resizeSurface(f64(width), 400.0);
+			i64 start = Measure.allocations();
+			session.captureFrame(buffer);
+			grown += Measure.allocations() > start ? 1 : 0;
+		}
+		Console.print(f"{grown} {buffer.frame.width}x{buffer.frame.height} {buffer.frame.bytes.length}");
+		session.backend.resizeSurface(320.0, 240.0);
+		session.captureFrame(buffer);
+		Console.print(f"{kept.width}x{kept.height} {kept.diffPixelCount(buffer.frame)}");
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["0 0", "3 944x400 1510400", "320x240 0"])
+
+    def test_a_key_press_is_compared_as_numbers(self):
+        self.assertEqual(self.lines("""import Library.Core.Commands.Commands;
+import Library.Core.Data.JSON;
+import Library.Testing.Measure;
+import Library.UI.Input.Keymap;
+
+i64 cost(Keymap keys, CommandDispatcher commands, string chord) {
+	i64 before = Measure.allocations();
+	keys.dispatch(chord, commands, true);
+	return Measure.allocations() - before;
+}
+
+void main() {
+	for text in ["primary+a", "Ctrl+A", "control+a", "Alt+a", "option+a", "opt+a", " Shift + A ", "cmd+a", "command+a", "meta+a", "SUPER+a", "Ctrl+Alt+Shift+Cmd+ArrowRight", "audiovolumemute", "é"] {
+		KeyChord? chord = KeyChord.parse(text);
+		Console.print(chord != null ? f"{chord.format(true)} {chord.format(false)} {chord.key}" : "none");
+	}
+	for text in ["", "+", "Ctrl+", "Ctrl++", "Hyper+a", "a+b", "seventeenbytename"] {
+		Console.print(KeyChord.parse(text) == null);
+	}
+	Keymap keys = Keymap();
+	CommandDispatcher commands = CommandDispatcher();
+	keys.bind("Primary+Shift+K", "clear");
+	Console.print(f"{keys.lookupCommand("shift+cmd+k", true) || "none"} {keys.lookupCommand("shift+cmd+k", false) || "none"} {keys.lookupCommand("Cmd+K", true) || "none"}");
+	Console.print(f"{keys.press(KeyChord(KeyName.of("Tab"), shift = true), commands, true) == KeyDispatchOutcome.FocusPrev} {keys.unbind("Ctrl+Shift+K")} {keys.bindingCount}");
+	Console.print(f"{cost(keys, commands, "Escape")} {cost(keys, commands, "Shift+Tab")} {cost(keys, commands, "Primary+Shift+Z")} {cost(keys, commands, "Enter")} {cost(keys, commands, "?+?")}");
+}
+""", UI), ["Cmd+A Ctrl+A a", "Ctrl+A Ctrl+A a", "Ctrl+A Ctrl+A a", "Alt+A Alt+A a", "Alt+A Alt+A a", "Alt+A Alt+A a",
+           "Shift+A Shift+A a", *["Cmd+A Meta+A a"] * 4,
+           "Ctrl+Alt+Shift+Cmd+ARROWRIGHT Ctrl+Alt+Shift+Meta+ARROWRIGHT arrowright", "AUDIOVOLUMEMUTE AUDIOVOLUMEMUTE audiovolumemute",
+           "é é é", *["true"] * 7, "clear none none", "true true 0", "0 0 0 0 0"])
 
     def test_the_harness_fails_a_goal_nobody_measured_and_an_app_that_did_nothing(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Core.Data.JSON;
