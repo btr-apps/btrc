@@ -212,10 +212,18 @@ public class LayoutFrame {
 		self.prevH = nPrevH;
 		self.prevRelX = nPrevRelX;
 		self.prevRelY = nPrevRelY;
-		self.currX = MemoryRange.allocate<f64>(c);
-		self.currY = MemoryRange.allocate<f64>(c);
-		self.currW = MemoryRange.allocate<f64>(c);
-		self.currH = MemoryRange.allocate<f64>(c);
+		MemoryRange<f64> nCurrX = MemoryRange.allocate<f64>(c);
+		nCurrX.copyRange(0, self.currX, 0, self.cap);
+		self.currX = nCurrX;
+		MemoryRange<f64> nCurrY = MemoryRange.allocate<f64>(c);
+		nCurrY.copyRange(0, self.currY, 0, self.cap);
+		self.currY = nCurrY;
+		MemoryRange<f64> nCurrW = MemoryRange.allocate<f64>(c);
+		nCurrW.copyRange(0, self.currW, 0, self.cap);
+		self.currW = nCurrW;
+		MemoryRange<f64> nCurrH = MemoryRange.allocate<f64>(c);
+		nCurrH.copyRange(0, self.currH, 0, self.cap);
+		self.currH = nCurrH;
 		self.relX = MemoryRange.allocate<f64>(c);
 		self.relY = MemoryRange.allocate<f64>(c);
 		self.measW = MemoryRange.allocate<f64>(c);
@@ -237,10 +245,10 @@ public class LayoutFrame {
 		return (self.currX[slot], self.currY[slot], self.currW[slot], self.currH[slot]);
 	}
 
-	/// Solved `Rect` for `handle`, or `null` if invalid or out of capacity.
+	/// Solved `Rect` for `handle`, or `null` if it is invalid or no layout has placed it.
 	public Rect? rectOf(ViewTree tree, u64 handle) {
 		i64? slot = tree.slotOf(handle);
-		if (slot == null || slot < 0 || slot >= self.cap) {
+		if (slot == null || slot < 0 || slot >= self.cap || self.prevHandles[slot] != handle) {
 			return null;
 		}
 		return Rect(self.currX[slot], self.currY[slot], self.currW[slot], self.currH[slot]);

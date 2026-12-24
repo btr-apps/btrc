@@ -355,7 +355,7 @@ class BrotliDecoder {
 			i64 length = Math.min(index + 1, count - 1);
 			lengths[symbols[index]] = count == 4 && !isDeep ? 2 : length;
 		}
-		return PrefixCode(lengths);
+		return PrefixCode.of(lengths);
 	}
 
 	/// A code whose lengths are written with another prefix code.
@@ -377,7 +377,7 @@ class BrotliDecoder {
 		if (used == 0 || (used > 1 && free != 0)) {
 			throw CompressionError("invalid Brotli code-length prefix tree");
 		}
-		PrefixCode lengthCode = used == 1 ? PrefixCode.always(last) : PrefixCode(lengthLengths);
+		PrefixCode lengthCode = used == 1 ? PrefixCode.always(last) : PrefixCode.of(lengthLengths);
 		Vector<i64> lengths = Vector<i64>(alphabet);
 		free = 32768;
 		i64 repeated = 8;
@@ -413,7 +413,7 @@ class BrotliDecoder {
 		if (free != 0) {
 			throw CompressionError("incomplete or oversubscribed Brotli complex prefix code");
 		}
-		return PrefixCode(lengths);
+		return PrefixCode.of(lengths);
 	}
 
 	/// The length of a code for lengths, 0 to 5, in the fixed code of section 3.5.

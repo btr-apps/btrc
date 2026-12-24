@@ -10,7 +10,7 @@ helper error;
 @include("stdbool.h", "stddef.h")
 helper failed;
 @emit("btrc__contract__",
-	helpers = "static _Noreturn void btrc__contract__(const char *kind__) {{\n\tfputs(kind__, stderr);\n\tfputc('\\n', stderr);\n\texit(1);\n}}")
+	helpers = "static _Noreturn void btrc__contract__(const char *kind__) {{\n\t(void)fflush(stdout);\n\tfputs(kind__, stderr);\n\tfputc('\\n', stderr);\n\texit(1);\n}}")
 @include("stdio.h", "stdlib.h")
 helper contract;
 
@@ -351,8 +351,9 @@ native Library.Core.Memory.Memory.destroy;
 native Library.Core.Memory.Memory.offset;
 @emit("memmove({to}, {from}, (size_t){count} * sizeof({T}))") @include("string.h")
 native Library.Core.Memory.Memory.move;
+// Standard error has no buffer, so what the program printed before goes out first.
 @emit("btrc__write_line__({start}, {length}, {toError})",
-	helpers = "static inline void btrc__write_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tFILE *out__ = to_error__ ? stderr : stdout;\n\t(void)fwrite(start__, 1, (size_t)length__, out__);\n\t(void)fputc('\\n', out__);\n}}")
+	helpers = "static inline void btrc__write_line__(const uint8_t *start__, int64_t length__, bool to_error__) {{\n\tFILE *out__ = to_error__ ? stderr : stdout;\n\tif (to_error__) {{\n\t\t(void)fflush(stdout);\n\t}}\n\t(void)fwrite(start__, 1, (size_t)length__, out__);\n\t(void)fputc('\\n', out__);\n}}")
 @include("stdbool.h", "stdint.h", "stdio.h")
 native Library.Core.Memory.Memory.writeLine;
 @emit("{helper.gcDecl}()")
@@ -407,8 +408,12 @@ helper entryState;
 @include("stddef.h", "stdint.h", "stdio.h")
 helper entryFinish;
 
-@emit("{helper.entryState}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\nint main(int argc__, char **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = argv__;\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}",
-	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\nint main(int argc__, char **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = argv__;\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}")
+// The start of the function that the system calls. It leaves the program's arguments as UTF-8.
+@emit("int main(int argc__, char **argv__) {{\n\tbtrc__argc__ = argc__;\n\tbtrc__argv__ = argv__;")
+helper entryStart;
+
+@emit("{helper.entryState}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}",
+	profile_live = "{helper.entryState}\n\n{helper.liveImpl}\n\nstatic int32_t main__(void) {{\n\t{body:\n}\n}}\n\n{helper.entryStart}\n\tint32_t code__ = main__();\n\treturn {helper.entryFinish}(code__);\n}}")
 @include("stddef.h", "stdint.h", "stdio.h")
 irreducible mainExit;
 

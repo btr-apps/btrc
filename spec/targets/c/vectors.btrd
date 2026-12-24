@@ -717,12 +717,12 @@ irreducible transpose3;
 irreducible transpose4;
 
 @emit("btrc__m3col__{Mat3<T>}__({m}, (uint32_t){index})",
-	helpers = "static inline {Vec3<T>} btrc__m3col__{Mat3<T>}__({Mat3<T>} m__, uint32_t i__) {{\n\tif (i__ >= 3U) {{\n\t\tfputs(\"matrix column index out of bounds\\n\", stderr);\n\t\tabort();\n\t}}\n\treturn m__.col[i__];\n}}")
+	helpers = "static inline {Vec3<T>} btrc__m3col__{Mat3<T>}__({Mat3<T>} m__, uint32_t i__) {{\n\tif (i__ >= 3U) {{\n\t\t{helper.contract}(\"matrix column index out of bounds\");\n\t}}\n\treturn m__.col[i__];\n}}")
 @include("stdint.h", "stdio.h", "stdlib.h")
 irreducible mat3Col;
 
 @emit("btrc__m4col__{Mat4<T>}__({m}, (uint32_t){index})",
-	helpers = "static inline {Vec4<T>} btrc__m4col__{Mat4<T>}__({Mat4<T>} m__, uint32_t i__) {{\n\tif (i__ >= 4U) {{\n\t\tfputs(\"matrix column index out of bounds\\n\", stderr);\n\t\tabort();\n\t}}\n\treturn m__.col[i__];\n}}")
+	helpers = "static inline {Vec4<T>} btrc__m4col__{Mat4<T>}__({Mat4<T>} m__, uint32_t i__) {{\n\tif (i__ >= 4U) {{\n\t\t{helper.contract}(\"matrix column index out of bounds\");\n\t}}\n\treturn m__.col[i__];\n}}")
 @include("stdint.h", "stdio.h", "stdlib.h")
 irreducible mat4Col;
 

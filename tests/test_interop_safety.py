@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,6 +35,13 @@ BOX = (
     "static inline Box *box_open(int32_t value) {\n"
     "    Box *box = malloc(sizeof *box);\n    if (box) box->value = value;\n    return box;\n}\n"
     'static inline void box_close(Box *box) { printf("close %d\\n", (int)box->value); fflush(stdout); }\n')
+
+
+ONE = "static inline int one(void) { return 1; }\n"
+IN_ORDER = (
+    'void main() {\n\tConsole.print(one());\n\tConsole.print("zwei é");\n\tConsole.print(one() + 2);\n'
+    '\tstring.printError("fehler ü");\n\tConsole.print(one() == 1);\n}\n')
+PRINTED = "1\nzwei é\n3\nfehler ü\ntrue\n"
 
 
 class Interop(unittest.TestCase):
@@ -522,6 +531,25 @@ class WhatTheCompilerSees(Interop):
             "cannot classify parameter 'who' of 'find'", 'symbols = ["find"]\n',
             "enum who { SELF = 0, CHILDREN = -1 };\nstatic inline void find(enum who *who) { *who = SELF; }\n")
 
+    def test_a_cast_wraps_a_value_that_the_type_cannot_hold(self):
+        self.prints(
+            ["1 -2147483648 -2005270527 true"], 'symbols = ["FIRST", "LAST", "FAILED", "same"]\n',
+            "#pragma GCC system_header\n#include <stdint.h>\n#include <stdbool.h>\n"
+            "typedef enum { FIRST = 0x1, LAST = (int)0x80000000 } kind;\n#define FAILED ((int)0x887A0001L)\n"
+            "static inline bool same(int32_t first, int32_t last, int32_t failed) {\n"
+            "    return first == FIRST && last == LAST && failed == FAILED;\n}\n",
+            "void main() {\n\ti32 first = i32(FIRST());\n\ti32 last = i32(LAST());\n\ti32 failed = i32(FAILED());\n"
+            '\tConsole.print(f"{first} {last} {failed} {same(first, last, failed)}");\n}\n')
+
+    # Today both branches are read and the last one counts: `count` is an i8 in btrc and an int64_t in C.
+    @unittest.expectedFailure
+    def test_the_branch_of_a_condition_is_the_one_the_compiler_takes(self):
+        self.prints(
+            ["300"], 'symbols = ["next"]\n',
+            "#include <stdint.h>\n#if !defined(NARROW)\ntypedef int64_t count;\n#else\ntypedef int8_t count;\n#endif\n"
+            "static inline count next(count from) { return from + 1; }\n",
+            'void main() {\n\ti64 count = next(299);\n\tConsole.print(f"{count}");\n}\n')
+
     @unittest.skipUnless(sys.platform.startswith("linux"), "only the headers of Linux ask for _GNU_SOURCE")
     def test_a_build_without_a_target_has_what_linux_declares_for_gnu_source(self):
         self.prints(
@@ -538,6 +566,53 @@ class WhatTheCompilerSees(Interop):
             defined = posix.compiled_with(flags)
             self.assertEqual((flag, not flag), tuple(
                 "__USE_GNU" in defined.syntax_set(role) for role in ("pp_true", "pp_false")), name)
+
+
+class LeftOut(Interop):
+    """A pointer that the manifest gives as "null" is no parameter in btrc, and C gets a null pointer."""
+
+    HEADER = (
+        "#include <stdint.h>\n#include <stddef.h>\ntypedef void (*done_fn)(void *context, unsigned low, unsigned high);\n"
+        "typedef union { const int *number; const char *text; } either __attribute__((__transparent_union__));\n"
+        "struct unknown;\n"
+        "static inline int set_timer(int timer, const long long *due, int period, done_fn done, void *context,\n"
+        "                            int resume) {\n"
+        "    return timer + 2 * (due == 0) + 4 * (done == 0) + 8 * (context == 0) + 100 * period + 1000 * resume;\n}\n"
+        "static inline int take_all(const struct unknown *a, struct unknown **b, int (*c)(struct unknown *u, int n),\n"
+        "                           either d, const char e[4], const struct unknown *f) {\n"
+        "    return !a + !b + !c + !d.number + !e + !f;\n}\n"
+        "static inline int64_t sum(const int32_t *from, size_t count) { return from ? *from : (int64_t)count; }\n"
+        "int listed(int count, int *a, int *b) __attribute__((__nonnull__(2)));\n"
+        "__attribute__((nonnull)) int each(int *a);\n")
+
+    @staticmethod
+    def leave_out(symbol: str, *names: str) -> str:
+        pairs = ", ".join(f'{name} = "null"' for name in names)
+        return f'symbols = ["{symbol}"]\n[native.bindings.overrides.{symbol}]\nparameters = {{ {pairs} }}\n'
+
+    def test_c_gets_null(self):
+        more = self.leave_out("take_all", *"abcdef") + BINDING.replace("App.Raw", "App.Timer") + self.leave_out(
+            "set_timer", "due", "arg3", "context") + BINDING.replace("App.Raw", "App.Sum") + self.leave_out("sum", "from")
+        self.prints(["6", "5215", "7"], more, self.HEADER, (
+            "import App.Timer;\nimport App.Sum;\n\nvoid main() {\n\tConsole.print(take_all());\n"
+            "\tConsole.print(set_timer(1, 2, 5));\n\tConsole.print(sum(7));\n}\n"))
+
+    def test_a_parameter_that_is_never_null_is_refused(self):
+        marked = self.HEADER + "int marked(int *_Nonnull a, int *b);\n"
+        for symbol, name in (("marked", "a"), ("listed", "a"), ("each", "a")):
+            with self.subTest(symbol=symbol, name=name):
+                self.refuses(f"parameter '{name}' of '{symbol}' is never null", self.leave_out(symbol, name), marked)
+        sal = "#define _In_\n#define _In_opt_\nstatic inline int read(_In_ int *a) { return *a; }\n"
+        sal += "static inline int try_read(_In_opt_ int *a) { return !a; }\n"
+        rules = BOX_RULES.replace("@extends(c)", "@extends(windows)")
+        for symbol, message in (("read", "parameter 'a' of 'read' is never null"), ("try_read", "")):
+            result = self.package(self.leave_out(symbol, "a"), sal, "void main() {}\n", rules)
+            self.assertIn(message, "\n".join(result.diagnostics))
+            self.assertEqual(bool(message), bool(result.diagnostics), result.diagnostics)
+
+    def test_a_number_is_refused(self):
+        self.refuses("only a pointer of a C function can be left out, not 'period' of 'set_timer'",
+                     self.leave_out("set_timer", "due", "done", "context", "period"), self.HEADER)
 
 
 class Constants(Interop):
@@ -602,6 +677,85 @@ class Constants(Interop):
         self.assertEqual("(MINUS + 1)", unit.sized["AGAIN"].value)
         self.assertNotIn(1, [f.type.array_len for f in unit.tags["holder"].fields])
         self.assertNotIn(5, [f.type.array_len for f in unit.tags["holder"].fields])
+
+
+class Output(Interop):
+    def test_an_error_text_comes_after_what_was_printed_before(self):
+        result = self.package('symbols = ["one"]\n', ONE, IN_ORDER)
+        self.assertEqual([], result.diagnostics)
+        ran = subprocess.run([str(result.executable)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        self.assertEqual(PRINTED, ran.stdout.decode())
+
+    def test_a_failed_contract_comes_after_what_was_printed_before(self):
+        wrong = {"halved(1)": "halved", "column(u32(9)).x": "matrix column index out of bounds"}
+        for call, told in wrong.items():
+            result = self.package('symbols = ["one"]\n', ONE, (
+                "@requires(n % 2 == 0) i32 halved(i32 n) {\n\treturn n / 2;\n}\n"
+                "f32x4 column(u32 at) {\n\tf32x4x4 m = f32x4x4(1.0);\n\treturn m[at];\n}\n"
+                f'void main() {{\n\tConsole.print("before");\n\tConsole.print({call});\n}}\n'))
+            self.assertEqual([], result.diagnostics)
+            ran = subprocess.run([str(result.executable)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+            first, then = ran.stdout.decode().splitlines()
+            self.assertEqual((1, "before"), (ran.returncode, first))
+            self.assertIn(told, then)
+
+
+@unittest.skipUnless(shutil.which("wine") and shutil.which("zig") and sys.platform == "linux",
+                     "needs Wine and zig, as a C compiler for Windows")
+class OnWindows(Interop):
+    """What a program for Windows gets from the system, and what it writes to a console, under Wine."""
+
+    def setUp(self):
+        super().setUp()
+        compiler = self.folder / "cc"
+        compiler.write_text(  # zig waits for its input when it is asked for -###
+            '#!/bin/sh\ncase " $* " in *" -### "*) exit 1;; esac\nexec zig cc -target x86_64-windows-gnu "$@"\n')
+        compiler.chmod(0o755)
+        self.wine = {**os.environ, "WINEPREFIX": str(self.folder / "wine"), "WINEDEBUG": "-all", "DISPLAY": "",
+                     "WINEDLLOVERRIDES": "mscoree,mshtml=", "LC_ALL": "C.UTF-8", "TERM": "xterm"}
+        self.addCleanup(subprocess.run, ["wineserver", "-k"], env=self.wine, timeout=60, check=False)
+        with mock.patch.dict(os.environ, {"BTRC_CC": str(compiler)}):
+            result = self.package('symbols = ["one"]\n', ONE, (
+                IN_ORDER[:-2] + "\tfor (i64 i = one(); i < Runtime.args().length; i++) {\n"
+                "\t\tstring text = Runtime.arg(i);\n\t\tConsole.print(f\"{text.length} {text}\");\n\t}\n}\n"),
+                target="windows")
+        self.assertEqual([], result.diagnostics)
+        self.program = str(result.executable)
+        subprocess.run(["wine", "cmd", "/c", "exit"], capture_output=True, env=self.wine, timeout=300)  # sets Wine up
+
+    def test_arguments_are_utf8(self):
+        given = ["é", "日", "😀", "two words", "", "a\"b"]
+        ran = subprocess.run(["wine", self.program, *given], capture_output=True, env=self.wine, timeout=300)
+        self.assertEqual([f"{len(text.encode())} {text}" for text in given], ran.stdout.decode().splitlines()[4:])
+
+    def test_a_pipe_and_a_file_get_the_bytes_in_order(self):
+        program = Path(self.program)
+        piped = subprocess.run(["wine", program], capture_output=True, env=self.wine, timeout=300)
+        self.assertEqual(PRINTED.replace("fehler ü\n", ""), piped.stdout.decode())
+        subprocess.run(["wine", "cmd", "/c", f"{program.name} > both.txt 2>&1"], capture_output=True, env=self.wine,
+                       timeout=300, cwd=program.parent)
+        self.assertEqual(PRINTED, (program.parent / "both.txt").read_bytes().decode())
+
+    def test_a_console_shows_text_in_any_code_page(self):
+        import pty
+
+        shown, (reader, writer) = b"", pty.openpty()
+        long = "日" * 1000
+        with subprocess.Popen(["wine", "cmd", "/c", f"chcp 437 && {Path(self.program).name} é日 {long}"], stdin=writer,
+                              stdout=writer, stderr=writer, env=self.wine, start_new_session=True,
+                              cwd=Path(self.program).parent) as ran:
+            os.close(writer)
+            try:
+                while part := os.read(reader, 65536):
+                    shown += part
+            except OSError:  # Linux ends a terminal that nobody has open any more with an error
+                pass
+            os.close(reader)
+        self.assertEqual(0, ran.returncode)
+        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", shown.decode().replace("\x1b[1C", " "))  # Wine skips over a space
+        self.assertRegex(text, r"(?s)zwei é.*3.*fehler ü.*true.*5 é日")
+        self.assertNotIn("\ufffd", text)
+        self.assertGreaterEqual(text.count("日"), 1001)  # Wine draws a line again where it wraps
 
 
 if __name__ == "__main__":

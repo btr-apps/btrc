@@ -1,0 +1,313 @@
+"""What a scroll moves, what stays in place, and what it costs.
+
+From the repository root:
+    nix develop -c env PYTHONPATH=engine/python:tests python3 -B -m unittest tests/test_ui_scrolling.py
+"""
+
+from __future__ import annotations
+
+import unittest
+
+from native_macos import live_macos
+from test_testing_tools import UI, WINDOW, Programs
+
+
+class Scrolling(Programs):
+    def test_a_scroll_goes_on_to_the_nearest_container_that_can_move(self):
+        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
+import Library.UI.Inspection;
+
+u64 inside(UiSession session, u64 parent, ControlKind kind, string tag, f64 width, f64 height) {
+	u64 made = session.host.createNode(kind, tag);
+	session.tree.setPreferredSize(made, width, height);
+	session.host.appendChild(parent, made);
+	return made;
+}
+
+u64 scroller(UiSession session, u64 parent, string tag, ViewportMode mode, f64 content) {
+	u64 made = inside(session, parent, ControlKind.Viewport, tag, 200.0, 100.0);
+	bool sideways = mode == ViewportMode.ScrollX;
+	session.tree.setMaxSize(made, 200.0, 100.0);
+	session.tree.setViewportMode(made, mode);
+	session.tree.setViewportContentSize(made, sideways ? content : 200.0, sideways ? 100.0 : content);
+	session.host.onScroll(made, (u64 _node, f64 x, f64 y) => { Console.print(f"{tag} moved {i64(x)} {i64(y)}"); });
+	return made;
+}
+
+void scroll(UiSession session, string name, u64 node, f64 x, f64 y) {
+	Console.print(f"{name}: {session.dispatchEvent(UiSyntheticEvent.Scroll(node, x, y))}");
+}
+
+void main() {
+	UiSession session = UiSession.headless(640, 400, 120.0);
+	try {
+		u64 root = window(session, 640.0, 400.0);
+		u64 page = scroller(session, root, "page", ViewportMode.ScrollY, 1000.0);
+		u64 list = scroller(session, page, "list", ViewportMode.ScrollY, 150.0);
+		u64 strip = scroller(session, list, "strip", ViewportMode.ScrollX, 260.0);
+		u64 title = inside(session, strip, ControlKind.Label, "title", 60.0, 20.0);
+		u64 play = inside(session, strip, ControlKind.Button, "play", 60.0, 20.0);
+		u64 plot = inside(session, list, ControlKind.Canvas, "plot", 60.0, 20.0);
+		u64 menu = inside(session, page, ControlKind.Popover, "menu", 80.0, 40.0);
+		u64 choice = inside(session, menu, ControlKind.Label, "choice", 60.0, 20.0);
+		u64 alone = inside(session, root, ControlKind.Label, "alone", 60.0, 20.0);
+		session.sync();
+		scroll(session, "down on a label", title, 0.0, 30.0);
+		scroll(session, "as far as the list goes", play, 0.0, 30.0);
+		scroll(session, "past its end", title, 0.0, 30.0);
+		scroll(session, "sideways and down", title, 20.0, 5.0);
+		scroll(session, "back", title, 0.0, -10.0);
+		scroll(session, "to the end of the strip", title, 60.0, 0.0);
+		scroll(session, "with nowhere to go", title, 10.0, 0.0);
+		scroll(session, "in a popover", choice, 0.0, 10.0);
+		scroll(session, "outside", alone, 0.0, 10.0);
+		session.host.onScroll(plot, (u64 _node, f64 x, f64 y) => { Console.print(f"plot {i64(x)} {i64(y)}"); });
+		scroll(session, "on a canvas that takes it", plot, 1.0, 2.0);
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["list moved 0 30", "down on a label: true", "list moved 0 20", "as far as the list goes: true",
+           "page moved 0 30", "past its end: true", "strip moved 20 0", "page moved 0 5", "sideways and down: true",
+           "list moved 0 -10", "back: true", "strip moved 40 0", "to the end of the strip: true",
+           "with nowhere to go: false", "in a popover: false", "outside: false",
+           "plot 1 2", "on a canvas that takes it: true"])
+
+    def test_a_log_follows_its_end_only_while_the_reader_is_there(self):
+        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
+import Library.UI.Inspection;
+import Library.UI.Widgets.LogView;
+
+/// The first and the last line that are shown whole.
+string seen(UiSession session, LogView log) {
+	session.sync();
+	UiInspectNode? view = session.inspectNode(session.tree.findByTag("log.vp") || 0);
+	if (view == null) {
+		return "no view";
+	}
+	string first = "";
+	string last = "";
+	f64 top = 100000.0;
+	f64 bottom = -1.0;
+	for node in session.inspectTree() {
+		Rect at = node.frame;
+		if (!node.text.startsWith("line ") || at.y < view.frame.y - 0.5 || at.y + at.height > view.frame.y + view.frame.height + 0.5) {
+			continue;
+		}
+		if (at.y < top) {
+			top = at.y;
+			first = node.text;
+		}
+		if (at.y > bottom) {
+			bottom = at.y;
+			last = node.text;
+		}
+	}
+	return f"{first} to {last}";
+}
+
+void scroll(UiSession session, string tag, f64 y) {
+	session.dispatchEvent(UiSyntheticEvent.Scroll(session.tree.findByTag(tag) || 0, 0.0, y));
+}
+
+void write(UiSession session, LogView log, i64 first, i64 end) {
+	for (i64 line = first; line < end; line += 1) {
+		log.append(session.host, LogLevel.Info, f"line {line}");
+	}
+}
+
+void main() {
+	UiSession session = UiSession.headless(640, 238, 120.0);
+	try {
+		LogView log = LogView(session.host, window(session, 640.0, 238.0), "log", 64, 20.0);
+		session.sync();
+		write(session, log, 0, 50);
+		Console.print(f"at the end: {seen(session, log)}");
+		scroll(session, "log.vp", -400.0);
+		Console.print(f"scrolled back: {seen(session, log)}");
+		write(session, log, 50, 51);
+		Console.print(f"one more line: {seen(session, log)}");
+		write(session, log, 51, 81);
+		Console.print(f"after the oldest are gone: {seen(session, log)}");
+		write(session, log, 81, 111);
+		Console.print(f"after these are gone too: {seen(session, log)}");
+		scroll(session, "log.vp", 100000.0);
+		write(session, log, 111, 112);
+		Console.print(f"back at the end: {seen(session, log)}");
+		session.dispatchEvent(UiSyntheticEvent.Resize(640.0, 138.0));
+		session.tree.setPreferredSize(session.host.root, 640.0, 138.0);
+		session.sync();
+		write(session, log, 112, 113);
+		Console.print(f"in a smaller window: {seen(session, log)}");
+		log.setFollowTail(session.host, false);
+		write(session, log, 113, 114);
+		Console.print(f"not to follow: {seen(session, log)}");
+		session.dispatchEvent(UiSyntheticEvent.Click(log.followSwitchHandle));
+		Console.print(f"to follow: {seen(session, log)}");
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["at the end: line 40 to line 49", "scrolled back: line 20 to line 29", "one more line: line 20 to line 29",
+           "after the oldest are gone: line 20 to line 29", "after these are gone too: line 47 to line 56",
+           "back at the end: line 102 to line 111", "in a smaller window: line 108 to line 112",
+           "not to follow: line 108 to line 112", "to follow: line 109 to line 113"])
+
+    def test_a_node_has_no_rect_before_it_is_laid_out(self):
+        self.assertEqual(self.lines(WINDOW + """import Library.UI.Geometry;
+
+void main() {
+	UiSession session = UiSession.headless(320, 200, 120.0);
+	try {
+		u64 root = window(session, 320.0, 200.0);
+		u64 gone = button(session, root, "gone");
+		session.sync();
+		Console.print(session.host.layout.frame.rectOf(session.tree, gone) != null);
+		session.host.destroySubtree(gone);
+		u64 fresh = button(session, root, "fresh");
+		Console.print(session.host.layout.frame.rectOf(session.tree, gone) != null);
+		Console.print(session.host.layout.frame.rectOf(session.tree, fresh) != null);
+		session.sync();
+		Console.print(session.host.layout.frame.rectOf(session.tree, fresh) != null);
+	} finally {
+		session.close();
+	}
+}
+""", UI), ["true", "false", "false", "true"])
+
+    ROWS = """import Library.Testing.Measure;
+import Library.UI.Inspection;
+import Library.UI.PixelSurface;
+import Library.UI.Widgets.GridView;
+import Library.UI.Widgets.ListView;
+import Library.UI.Widgets.LogView;
+import Library.UI.Widgets.StripView;
+import Library.UI.Widgets.TreeView;
+
+/// Scrolls a view from its start to its end and back in `frames` frames each way, and prints how many of them allocated.
+void scrollThrough(string name, UiSession session, string tag, bool sideways, f64 length, i64 frames, FrameBuffer frame) {
+	session.sync();
+	session.captureFrame(frame);
+	u64 view = session.tree.findByTag(tag) || 0;
+	f64 step = length / f64(frames);
+	UiSyntheticEvent on = UiSyntheticEvent.Scroll(view, sideways ? step : 0.0, sideways ? 0.0 : step);
+	UiSyntheticEvent back = UiSyntheticEvent.Scroll(view, sideways ? -step : 0.0, sideways ? 0.0 : -step);
+	i64 moved = 0;
+	i64 allocating = 0;
+	i64 most = 0;
+	for (i64 i = 0; i < frames * 2; i += 1) {
+		i64 before = Measure.allocations();
+		moved += session.dispatchEvent(i < frames ? on : back) ? 1 : 0;
+		session.captureFrame(frame);
+		i64 made = Measure.allocations() - before;
+		allocating += made > 0 ? 1 : 0;
+		most = Math.max(most, made);
+	}
+	Console.print(f"{name}: {moved > frames} {allocating} frames allocated, {most} at most");
+}
+"""
+
+    def test_a_scroll_through_a_long_list_allocates_nothing(self):
+        self.assertEqual(self.lines(WINDOW + self.ROWS + """
+void main() {
+	i64 rows = 100000;
+	Vector<string> songs = Vector<string>();
+	Vector<TreeNodeItem<i64>> nodes = Vector<TreeNodeItem<i64>>();
+	for (i64 i = 0; i < rows; i += 1) {
+		songs.push(f"Song {i}");
+		nodes.push(TreeNodeItem<i64>(i, -1, songs[i], i));
+	}
+	UiSession session = UiSession.headless(320, 200, 120.0);
+	try {
+		ControlHost host = session.host;
+		u64 root = window(session, 320.0, 200.0);
+		FrameBuffer frame = FrameBuffer();
+		ListView<string> list = ListView<string>(host, root, "list", 40.0, 2, (i64 _index, string song) => song);
+		list.setItems(host, songs, 320.0, 200.0);
+		scrollThrough("list", session, "list.root", false, f64(rows) * 40.0, 100, frame);
+		scrollThrough("list by the pixel", session, "list.root", false, 90.0, 90, frame);
+		list.unmount(host);
+		GridView<i64> grid = GridView<i64>(host, root, "grid", 2, 150.0, 92.0, 8.0, 2, (i64 index) => songs[index]);
+		grid.setItemCount(host, rows, 320.0, 200.0);
+		scrollThrough("grid", session, "grid.root", false, f64(rows / 2) * 100.0, 40, frame);
+		grid.unmount(host);
+		StripView<string> strip = StripView<string>(host, root, "strip", 100.0, 84.0, 3, (i64 _index, string song) => song);
+		strip.setItems(host, songs, 320.0);
+		scrollThrough("strip", session, "strip.root", true, f64(rows) * 100.0, 40, frame);
+		strip.unmount(host);
+		TreeView<i64> tree = TreeView<i64>(host, root, "tree", 40.0);
+		tree.setNodes(host, nodes, 320.0, 200.0);
+		scrollThrough("tree", session, "tree.root", false, f64(rows) * 40.0, 40, frame);
+		tree.unmount(host);
+		LogView log = LogView(host, root, "log", 1024, 40.0);
+		for (i64 i = 0; i < 1024; i += 1) {
+			log.append(host, LogLevel.Info, songs[i]);
+		}
+		scrollThrough("log", session, "log.vp", false, -1024.0 * 40.0, 40, frame);
+		log.unmount(host);
+	} finally {
+		session.close();
+	}
+}
+""", UI), [f"{name}: true 0 frames allocated, 0 at most"
+           for name in ("list", "list by the pixel", "grid", "strip", "tree", "log")])
+
+    # Showing a new row makes 7 objects for its native text, and nothing else allocates.
+    @live_macos
+    def test_a_scroll_in_a_real_window_allocates_nothing_but_the_text_of_new_rows(self):
+        self.assertEqual(self.lines("""import Library.Testing.Measure;
+import Library.UI.Backends.AppKitBackend;
+import Library.UI.ControlCatalog;
+import Library.UI.Inspection;
+import Library.UI.ThemeCatalog;
+import Library.UI.Tree.ControlHost;
+import Library.UI.Tree.Session;
+import Library.UI.Widgets.ListView;
+
+/// The most that one of `frames` scrolls by `step` allocates.
+i64 most(UiSession session, u64 view, f64 step, i64 frames) {
+	UiSyntheticEvent on = UiSyntheticEvent.Scroll(view, 0.0, step);
+	i64 found = 0;
+	for (i64 i = 0; i < frames; i += 1) {
+		i64 before = Measure.allocations();
+		session.dispatchEvent(on);
+		found = Math.max(found, Measure.allocations() - before);
+	}
+	return found;
+}
+
+void main() {
+	AppKitWindow win = AppKitWindow.create("Scroll", ThemeMode.Dark);
+	try {
+		win.setContentSize(320.0, 200.0);
+		win.show();
+		AppKitBackend backend = AppKitBackend(ThemeMode.Dark);
+		try {
+			backend.attachWindow(win);
+			UiSession session = UiSession.withBackend(backend, 320.0, 200.0, 120.0, backend, ThemeMode.Dark, win.backingScaleFactor, 128, true);
+			try {
+				backend.attachHost(session.host);
+				u64 root = session.host.createNode(ControlKind.Window, "window");
+				session.tree.setPreferredSize(root, 320.0, 200.0);
+				Vector<string> songs = Vector<string>();
+				for (i64 i = 0; i < 100000; i += 1) { songs.push(f"Song {100000 + i}"); }
+				ListView<string> list = ListView<string>(session.host, root, "list", 40.0, 2, (i64 _index, string song) => song);
+				list.setItems(session.host, songs, 320.0, 200.0);
+				session.sync();
+				u64 view = list.rootHandle;
+				most(session, view, 40.0, 10);
+				i64 near = most(session, view, 40.0, 10);
+				most(session, view, 1.0, 1);
+				i64 moved = most(session, view, 1.0, 30);
+				most(session, view, 9.0, 1);
+				most(session, view, 3000000.0, 1);
+				Console.print(f"{moved} for no new row, {most(session, view, 40.0, 10) - near} more for one far down");
+			} finally { session.close(); }
+		} finally { backend.close(); }
+	} finally { win.close(); }
+}
+""", UI), ["0 for no new row, 0 more for one far down"])
+
+
+if __name__ == "__main__":
+    unittest.main()

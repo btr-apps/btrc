@@ -1,0 +1,522 @@
+//! Inflater: reads Deflate (RFC 1951) and Zlib (RFC 1950) streams, all at once or a part at a time.
+
+import Library.Core.Compression.Adler32;
+import Library.Core.Compression.CompressionError;
+import Library.Core.Compression.DeflateTables;
+import Library.Core.Compression.PrefixCode;
+import Library.Core.Error;
+import Library.Core.Math;
+import Library.Core.MemoryRange;
+import Library.Core.Vector;
+
+/// How far back a copy can reach.
+const i64 INFLATE_WINDOW_BYTES = 32768;
+/// A length and its distance take at most this many bits.
+const i64 INFLATE_COPY_BITS = 48;
+const i64 INFLATE_MAX_LITERALS = 286;
+const i64 INFLATE_FIXED_LITERALS = 288;
+const i64 INFLATE_MAX_DISTANCES = 32;
+const i64 INFLATE_LENGTH_CODES = 19;
+const i64 INFLATE_END_OF_BLOCK = 256;
+const i64 INFLATE_FIRST_LENGTH = 257;
+const i64 INFLATE_LENGTH_SYMBOLS = 29;
+const i64 INFLATE_DISTANCE_SYMBOLS = 30;
+
+/// What comes next in a stream.
+enum InflateNext : u8 { Header = 0, Stored = 1, Codes = 2, End = 3 }
+
+/// Decompresses a stream a part at a time, into memory that the caller has. The input can lie in several parts too, as the
+/// chunks of a PNG do. After it is made it allocates nothing.
+///
+/// ```btrc
+/// import Library.Core.Compression.{Inflater, Zlib};
+///
+/// void main() {
+/// 	MemoryRange<u8> packed = Zlib.compress("six rows of six bytes, one by one...".toBytes());
+/// 	Inflater stream = Inflater.zlib([packed]);
+/// 	MemoryRange<u8> row = MemoryRange.allocate<u8>(6);
+/// 	i64 rows = 0;
+/// 	while (stream.read(row, 0, row.length) > 0) {
+/// 		rows += 1;
+/// 	}
+/// 	Console.print(rows); // => 6
+/// }
+/// ```
+public class Inflater {
+	Vector<MemoryRange<u8>> parts;
+	i64 nextPart = 0;
+	/// The part being read, and how much of it and of the parts before it was taken.
+	MemoryRange<u8> data = MemoryRange.allocate<u8>(0);
+	i64 pos = 0;
+	i64 takenBefore = 0;
+	/// Bits that were taken and not used yet, the next one lowest.
+	u64 bits = 0;
+	i64 ready = 0;
+	InflateNext next = InflateNext.Header;
+	bool isLastBlock = false;
+	/// Whether an error stopped it, after which there is nothing more to read.
+	bool isDamaged = false;
+	/// Whether a checksum follows the data.
+	bool isZlib;
+	/// How many bytes of a stored block are left.
+	i64 storedLeft = 0;
+	/// A copy that didn't fit into what was asked for.
+	i64 copyLeft = 0;
+	i64 copyDistance = 0;
+	/// The last bytes that `read` gave out: byte `n` of the stream is at `n` modulo the window's size.
+	MemoryRange<u8> window;
+	/// How many bytes `read` gave out.
+	i64 given = 0;
+	Adler32 checksum = Adler32();
+	PrefixCode literals = PrefixCode(INFLATE_FIXED_LITERALS);
+	PrefixCode distances = PrefixCode(INFLATE_MAX_DISTANCES);
+	PrefixCode lengthCode = PrefixCode(INFLATE_LENGTH_CODES);
+	MemoryRange<u8> lengths = MemoryRange.allocate<u8>(INFLATE_FIXED_LITERALS + INFLATE_MAX_DISTANCES);
+	bool hasFixedCodes = false;
+
+	Inflater(Vector<MemoryRange<u8>> parts, bool isZlib, i64 windowBytes) {
+		self.parts = parts;
+		self.isZlib = isZlib;
+		self.window = MemoryRange.allocate<u8>(windowBytes);
+	}
+
+	/// Reads the Deflate stream that `parts` hold one after the other.
+	public static Inflater raw(Vector<MemoryRange<u8>> parts) {
+		return Inflater(parts, false, INFLATE_WINDOW_BYTES);
+	}
+
+	/// Reads the Zlib stream that `parts` hold one after the other, and compares its checksum at the end.
+	public static Inflater zlib(Vector<MemoryRange<u8>> parts) {
+		Inflater stream = Inflater(parts, true, INFLATE_WINDOW_BYTES);
+		stream.readZlibHeader();
+		return stream;
+	}
+
+	/// For `readAll`, which needs no window.
+	static Inflater whole(MemoryRange<u8> input, bool isZlib) {
+		Vector<MemoryRange<u8>> parts = [input];
+		Inflater stream = Inflater(parts, isZlib, 0);
+		if (isZlib) {
+			stream.readZlibHeader();
+		}
+		return stream;
+	}
+
+	/// Whether the stream has ended, and its checksum was right if it has one.
+	public bool isFinished { get => self.next == InflateNext.End; }
+
+	/// How many bytes of the input the stream has used.
+	public i64 inputUsed { get => self.takenBefore + self.pos - self.ready / 8; }
+
+	/// Decompresses the next `count` bytes into `into` from `offset` on. Returns how many there were, which is fewer only at the
+	/// end of the stream.
+	public i64 read(MemoryRange<u8> into, i64 offset, i64 count) {
+		if (offset < 0 || count < 0 || offset > into.length - count) {
+			throw IndexError(offset, into.length);
+		}
+		if (self.isDamaged) {
+			throw CompressionError("the stream is damaged");
+		}
+		self.isDamaged = true;
+		i64 end = self.decode(into, offset, offset, offset + count);
+		i64 kept = Math.min(end - offset, self.window.length);
+		i64 first = (self.given + end - offset - kept) & (INFLATE_WINDOW_BYTES - 1);
+		i64 before = Math.min(kept, self.window.length - first);
+		self.window.copyRange(first, into, end - kept, before);
+		self.window.copyRange(0, into, end - kept + before, kept - before);
+		self.given += end - offset;
+		self.check(into, offset, end);
+		self.isDamaged = false;
+		return end - offset;
+	}
+
+	/// The whole stream, of which nothing was read before. Throws if it has more than `maxBytes` bytes.
+	MemoryRange<u8> readAll(i64? maxBytes) {
+		i64 most = maxBytes == null ? I64_MAX : maxBytes;
+		i64 input = 0;
+		for part in self.parts {
+			input += part.length;
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(Math.min(most, Math.satAdd(Math.satMul(input, 2), 16)));
+		i64 end = 0;
+		while (true) {
+			i64 start = end;
+			end = self.decode(out, 0, start, out.length);
+			self.check(out, start, end);
+			if (self.isFinished) {
+				break;
+			}
+			if (out.length == most) {
+				throw CompressionError("Deflate output exceeds maximum allowed size");
+			}
+			MemoryRange<u8> larger = MemoryRange.allocate<u8>(Math.min(most, Math.satMul(out.length, 2)));
+			larger.copyRange(0, out, 0, end);
+			out = larger;
+		}
+		if (end >= out.length - out.length / 8) {
+			return out.slice(0, end);
+		}
+		MemoryRange<u8> exact = MemoryRange.allocate<u8>(end);
+		exact.copyRange(0, out, 0, end);
+		return exact;
+	}
+
+	private void check(MemoryRange<u8> out, i64 start, i64 end) {
+		if (!self.isZlib) {
+			return;
+		}
+		self.checksum.updateRange(out, start, end);
+		if (self.isFinished) {
+			self.isZlib = false;
+			self.take(self.ready & 7);
+			u32 expected = 0;
+			for (i64 i = 0; i < 4; i += 1) {
+				self.refill();
+				if (self.ready < 8) {
+					throw CompressionError("truncated Zlib Adler-32 trailer");
+				}
+				expected = (expected << 8) | u32(self.take(8));
+			}
+			if (expected != self.checksum.finish()) {
+				throw CompressionError("Zlib Adler-32 checksum mismatch");
+			}
+		}
+	}
+
+	private void readZlibHeader() {
+		self.refill();
+		if (self.ready < 16) {
+			throw CompressionError("truncated Zlib stream");
+		}
+		i64 method = self.take(8);
+		i64 flags = self.take(8);
+		if ((method & 0x0F) != 8) {
+			throw CompressionError("unsupported Zlib compression method");
+		}
+		if (method >> 4 > 7) {
+			throw CompressionError("invalid Zlib window size");
+		}
+		if ((method * 256 + flags) % 31 != 0) {
+			throw CompressionError("invalid Zlib header check bits");
+		}
+		if ((flags & 0x20) != 0) {
+			throw CompressionError("preset Zlib dictionaries are not supported");
+		}
+	}
+
+	/// Takes bytes of the input until at least 56 bits are ready or the input ends.
+	private void refill() {
+		while (self.ready <= 56) {
+			while (self.pos == self.data.length) {
+				if (self.nextPart == self.parts.length) {
+					return;
+				}
+				self.takenBefore += self.pos;
+				self.data = self.parts[self.nextPart];
+				self.nextPart += 1;
+				self.pos = 0;
+			}
+			self.bits |= u64(self.data[self.pos]) << u64(self.ready);
+			self.pos += 1;
+			self.ready += 8;
+		}
+	}
+
+	/// The next `count` bits, at most 32 of them.
+	private i64 take(i64 count) {
+		if (self.ready < count) {
+			self.refill();
+			if (self.ready < count) {
+				throw CompressionError("unexpected end of bit stream");
+			}
+		}
+		i64 value = i64(self.bits & ((u64(1) << u64(count)) - 1));
+		self.bits >>= u64(count);
+		self.ready -= count;
+		return value;
+	}
+
+	/// Decompresses into `out` from `at` on, up to `end` or to the end of the stream, and returns where it stopped. The bytes
+	/// from `begin` to `at` are those of the stream before that, and the window has the ones before `begin`.
+	private i64 decode(MemoryRange<u8> out, i64 begin, i64 at, i64 end) {
+		i64 to = at;
+		if (self.copyLeft > 0) {
+			to = self.copyBack(out, begin, to, end);
+			if (self.copyLeft > 0) {
+				return to;
+			}
+		}
+		while (self.next != InflateNext.End) {
+			switch (self.next) {
+				case InflateNext.Header:
+					self.readHeader();
+				case InflateNext.Stored:
+					if (self.storedLeft == 0) {
+						self.endBlock();
+					} else if (to == end) {
+						return to;
+					} else {
+						to = self.copyStored(out, to, end);
+					}
+				default:
+					to = self.decodeSymbols(out, begin, to, end);
+					if (self.next == InflateNext.Codes) {
+						return to;
+					}
+			}
+		}
+		return to;
+	}
+
+	private void endBlock() {
+		self.next = self.isLastBlock ? InflateNext.End : InflateNext.Header;
+	}
+
+	private void readHeader() {
+		self.isLastBlock = self.take(1) != 0;
+		switch (self.take(2)) {
+			case 0:
+				self.take(self.ready & 7);
+				i64 length = self.take(16);
+				if ((length ^ self.take(16)) != 0xFFFF) {
+					throw CompressionError("corrupt Deflate stored block length complement");
+				}
+				self.storedLeft = length;
+				self.next = InflateNext.Stored;
+			case 1:
+				self.useFixedCodes();
+				self.next = InflateNext.Codes;
+			case 2:
+				self.readCodes();
+				self.next = InflateNext.Codes;
+			default:
+				throw CompressionError("reserved Deflate block type 3");
+		}
+	}
+
+	private void useFixedCodes() {
+		if (self.hasFixedCodes) {
+			return;
+		}
+		for (i64 symbol = 0; symbol < INFLATE_FIXED_LITERALS; symbol += 1) {
+			self.lengths[symbol] = u8(deflateFixedLitBits(symbol));
+		}
+		self.lengths.fillRange(5, INFLATE_FIXED_LITERALS, INFLATE_MAX_DISTANCES);
+		self.literals.set(self.lengths, 0, INFLATE_FIXED_LITERALS);
+		self.distances.set(self.lengths, INFLATE_FIXED_LITERALS, INFLATE_MAX_DISTANCES);
+		self.hasFixedCodes = true;
+	}
+
+	/// The next symbol of `code`.
+	private i64 takeSymbol(PrefixCode code) {
+		self.refill();
+		i64 found = i64(code.table[i64(self.bits) & (PREFIX_CODE_TABLE_SIZE - 1)]);
+		if (found == 0) {
+			found = code.findLong(self.bits);
+		}
+		self.take(found & 15);
+		return found >> 4;
+	}
+
+	/// Reads the codes of a block that brings its own.
+	private void readCodes() {
+		i64 literalCount = self.take(5) + INFLATE_FIRST_LENGTH;
+		i64 distanceCount = self.take(5) + 1;
+		i64 given = self.take(4) + 4;
+		if (literalCount > INFLATE_MAX_LITERALS || distanceCount > INFLATE_MAX_DISTANCES) {
+			throw CompressionError("invalid dynamic Huffman header counts");
+		}
+		MemoryRange<u8> lengths = self.lengths;
+		lengths.fillRange(0, 0, INFLATE_LENGTH_CODES);
+		for (i64 i = 0; i < given; i += 1) {
+			lengths[deflateCodeLenOrder(i)] = u8(self.take(3));
+		}
+		self.lengthCode.set(lengths, 0, INFLATE_LENGTH_CODES);
+		if (self.lengthCode.hasGaps) {
+			throw CompressionError("incomplete Deflate code for code lengths");
+		}
+		i64 total = literalCount + distanceCount;
+		i64 at = 0;
+		while (at < total) {
+			i64 symbol = self.takeSymbol(self.lengthCode);
+			if (symbol < 16) {
+				lengths[at] = u8(symbol);
+				at += 1;
+				continue;
+			}
+			u8 repeated = 0;
+			i64 times = 0;
+			if (symbol == 16) {
+				if (at == 0) {
+					throw CompressionError("repeat code 16 with no previous length");
+				}
+				repeated = lengths[at - 1];
+				times = self.take(2) + 3;
+			} else {
+				times = symbol == 17 ? self.take(3) + 3 : self.take(7) + 11;
+			}
+			if (times > total - at) {
+				throw CompressionError("code length repeat exceeds total");
+			}
+			lengths.fillRange(repeated, at, times);
+			at += times;
+		}
+		self.hasFixedCodes = false;
+		self.literals.set(lengths, 0, literalCount);
+		self.distances.set(lengths, literalCount, distanceCount);
+		Inflater.requireWhole(self.literals);
+		Inflater.requireWhole(self.distances);
+	}
+
+	/// Refuses a code with gaps. As in zlib, a code of a single bit may have one, and a block without copies has no
+	/// distance codes at all.
+	private static void requireWhole(PrefixCode code) {
+		if (code.hasGaps && code.symbolCount > 0 && !(code.symbolCount == 1 && code.counts[1] == 1)) {
+			throw CompressionError("incomplete Deflate prefix code");
+		}
+	}
+
+	/// Copies what fits of a stored block.
+	private i64 copyStored(MemoryRange<u8> out, i64 at, i64 end) {
+		i64 to = at;
+		i64 count = Math.min(self.storedLeft, end - to);
+		self.storedLeft -= count;
+		while (count > 0) {
+			if (self.ready > 0) {
+				// Whole bytes, which were taken with the block's header.
+				out[to] = u8(self.take(8));
+				to += 1;
+				count -= 1;
+				continue;
+			}
+			i64 here = Math.min(count, self.data.length - self.pos);
+			if (here == 0) {
+				self.refill();
+				if (self.ready == 0) {
+					throw CompressionError("unexpected end of byte-aligned stream");
+				}
+				continue;
+			}
+			out.copyRange(to, self.data, self.pos, here);
+			self.pos += here;
+			to += here;
+			count -= here;
+		}
+		return to;
+	}
+
+	/// Copies what fits of the copy that was read last.
+	private i64 copyBack(MemoryRange<u8> out, i64 begin, i64 at, i64 end) {
+		i64 distance = self.copyDistance;
+		i64 to = at;
+		i64 stop = Math.min(end, at + self.copyLeft);
+		self.copyLeft -= stop - at;
+		while (to < stop && to - distance < begin) {
+			out[to] = self.window[(self.given + to - begin - distance) & (INFLATE_WINDOW_BYTES - 1)];
+			to += 1;
+		}
+		i64 count = stop - to;
+		i64 from = to - distance;
+		if (count <= 0) {
+			return to;
+		}
+		if (from < 0 || from > out.length - count || to > out.length - count) {
+			throw IndexError(from, out.length);
+		}
+		for (i64 i = 0; i < count; i += 1) {
+			out[to + i] = out[from + i];
+		}
+		return stop;
+	}
+
+	/// Decompresses the symbols of a block into `out` from `at` on, up to `end` or to the end of the block.
+	private i64 decodeSymbols(MemoryRange<u8> out, i64 begin, i64 at, i64 end) {
+		MemoryRange<u16> literals = self.literals.table;
+		MemoryRange<u16> distances = self.distances.table;
+		if (literals.length < PREFIX_CODE_TABLE_SIZE || distances.length < PREFIX_CODE_TABLE_SIZE || at < 0 || end > out.length) {
+			throw IndexError(end, out.length);
+		}
+		i64 history = self.given - begin;
+		MemoryRange<u8> data = self.data;
+		i64 pos = self.pos;
+		u64 bits = self.bits;
+		i64 ready = self.ready;
+		i64 to = at;
+		while (true) {
+			while (ready <= 56 && pos >= 0 && pos < data.length) {
+				bits |= u64(data[pos]) << u64(ready);
+				pos += 1;
+				ready += 8;
+			}
+			if (ready < INFLATE_COPY_BITS) {
+				self.pos = pos;
+				self.bits = bits;
+				self.ready = ready;
+				self.refill();
+				data = self.data;
+				pos = self.pos;
+				bits = self.bits;
+				ready = self.ready;
+			}
+			i64 found = i64(literals[i64(bits) & (PREFIX_CODE_TABLE_SIZE - 1)]);
+			if (found == 0) {
+				found = self.literals.findLong(bits);
+			}
+			i64 symbol = found >> 4;
+			if (to == end && (symbol != INFLATE_END_OF_BLOCK || self.copyLeft > 0)) {
+				break;
+			}
+			bits >>= u64(found & 15);
+			ready -= found & 15;
+			if (symbol < INFLATE_END_OF_BLOCK) {
+				if (ready < 0) {
+					throw CompressionError("unexpected end of bit stream");
+				}
+				out[to] = u8(symbol);
+				to += 1;
+				continue;
+			}
+			if (symbol == INFLATE_END_OF_BLOCK) {
+				if (ready < 0) {
+					throw CompressionError("unexpected end of bit stream");
+				}
+				self.endBlock();
+				break;
+			}
+			i64 index = symbol - INFLATE_FIRST_LENGTH;
+			if (index >= INFLATE_LENGTH_SYMBOLS) {
+				throw CompressionError("invalid Deflate length symbol");
+			}
+			i64 extra = deflateLenExtra(index);
+			i64 length = deflateLenBase(index) + i64(bits & ((u64(1) << u64(extra)) - 1));
+			bits >>= u64(extra);
+			ready -= extra;
+			found = i64(distances[i64(bits) & (PREFIX_CODE_TABLE_SIZE - 1)]);
+			if (found == 0) {
+				found = self.distances.findLong(bits);
+			}
+			index = found >> 4;
+			if (index >= INFLATE_DISTANCE_SYMBOLS) {
+				throw CompressionError("invalid Deflate distance symbol");
+			}
+			bits >>= u64(found & 15);
+			extra = deflateDistExtra(index);
+			i64 distance = deflateDistBase(index) + i64(bits & ((u64(1) << u64(extra)) - 1));
+			bits >>= u64(extra);
+			ready -= (found & 15) + extra;
+			if (ready < 0) {
+				throw CompressionError("unexpected end of bit stream");
+			}
+			if (distance > history + to) {
+				throw CompressionError("Deflate backreference distance exceeds output buffer");
+			}
+			self.copyLeft = length;
+			self.copyDistance = distance;
+			to = self.copyBack(out, begin, to, end);
+		}
+		self.pos = pos;
+		self.bits = bits;
+		self.ready = ready;
+		return to;
+	}
+}
