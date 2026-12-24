@@ -388,7 +388,7 @@ void main() {
 		bool noStaleEsc = Math.absFloat(ses.tree.valueOf(dragSld) - 42.0) < 0.01;
 		ses.tree.setEnabled(dragSld, false);
 		bool disDown = ses.dispatchEvent(UiSyntheticEvent.PointerDown(20.0, 20.0, 5000000));
-		bool disGateOk = !disDown && ses.host.capturedHandle == null && !ses.gestures.isActive;
+		bool disGateOk = !disDown && ses.host.capturedHandle.isNone && !ses.gestures.isActive;
 		ses.tree.setEnabled(dragSld, true);
 
 		i64 ptrDbl = 0;

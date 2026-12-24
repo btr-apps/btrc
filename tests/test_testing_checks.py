@@ -17,10 +17,8 @@ from pathlib import Path
 from test_testing_tools import UI, WINDOW, Player, Programs
 
 NODES = WINDOW + """import Library.Core.Data.JSON;
-import Library.Core.Collections.Handle;
 import Library.Testing.UI.UiDriver;
 import Library.UI.Inspection;
-import Library.UI.View.View;
 
 Handle<View> node(UiSession session, Handle<View> parent, ControlKind kind, string tag, f64 width, f64 height) {
 	Handle<View> made = session.host.createNode(kind, tag);
@@ -206,7 +204,7 @@ void during(string what, Function<void(UiSession, Handle<View>)> between) {
 		session.sync();
 		bool moved = session.dispatchEvent(UiSyntheticEvent.PointerMove(21.0, 20.0, 2000));
 		bool up = session.dispatchEvent(UiSyntheticEvent.PointerUp(20.0, 20.0, 3000));
-		Console.print(f"{what}: {down} {moved} {up} {session.host.capturedHandle == null}");
+		Console.print(f"{what}: {down} {moved} {up} {session.host.capturedHandle.isNone}");
 	});
 }
 
