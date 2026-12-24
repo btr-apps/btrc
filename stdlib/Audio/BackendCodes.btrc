@@ -39,7 +39,7 @@ public enum AudioStatus : u8 { Ok = 0, BufferUnderrun = 1, BufferOverrun = 2, De
 	}
 }
 
-/// The name of a format or a state in the headers of a system, and its number there.
+/// The name of a format or a state in the headers of a system, which is empty when it has none, and its number there.
 public struct BackendCode {
 	public string symbol;
 	public i32 code;
@@ -67,17 +67,17 @@ public struct BackendCode {
 @noThrow BackendCode coreAudioFormat(SampleFormat fmt) {
 	switch (fmt) {
 		case SampleFormat.F32:
-			return BackendCode("kAudioFormatLinearPCM_F32", 9);
+			return BackendCode("kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked", 9);
 		case SampleFormat.F64:
-			return BackendCode("kAudioFormatLinearPCM_F64", 9);
+			return BackendCode("kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked", 9);
 		case SampleFormat.I16:
-			return BackendCode("kAudioFormatLinearPCM_I16", 12);
+			return BackendCode("kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked", 12);
 		case SampleFormat.I24:
-			return BackendCode("kAudioFormatLinearPCM_I24", 12);
+			return BackendCode("kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked", 12);
 		case SampleFormat.I32:
-			return BackendCode("kAudioFormatLinearPCM_I32", 12);
+			return BackendCode("kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked", 12);
 		case SampleFormat.U8:
-			return BackendCode("kAudioFormatLinearPCM_U8", 8);
+			return BackendCode("kAudioFormatFlagIsPacked", 8);
 	}
 }
 
@@ -85,17 +85,17 @@ public struct BackendCode {
 @noThrow BackendCode wasapiFormat(SampleFormat fmt) {
 	switch (fmt) {
 		case SampleFormat.F32:
-			return BackendCode("WAVE_FORMAT_IEEE_FLOAT_32", 3);
+			return BackendCode("WAVE_FORMAT_IEEE_FLOAT", 3);
 		case SampleFormat.F64:
-			return BackendCode("WAVE_FORMAT_IEEE_FLOAT_64", 3);
+			return BackendCode("WAVE_FORMAT_IEEE_FLOAT", 3);
 		case SampleFormat.I16:
-			return BackendCode("WAVE_FORMAT_PCM_16", 1);
+			return BackendCode("WAVE_FORMAT_PCM", 1);
 		case SampleFormat.I24:
-			return BackendCode("WAVE_FORMAT_PCM_24", 1);
+			return BackendCode("WAVE_FORMAT_PCM", 1);
 		case SampleFormat.I32:
-			return BackendCode("WAVE_FORMAT_PCM_32", 1);
+			return BackendCode("WAVE_FORMAT_PCM", 1);
 		case SampleFormat.U8:
-			return BackendCode("WAVE_FORMAT_PCM_8", 1);
+			return BackendCode("WAVE_FORMAT_PCM", 1);
 	}
 }
 
@@ -141,7 +141,7 @@ public struct BackendCode {
 		case SampleFormat.F32:
 			return BackendCode("AAUDIO_FORMAT_PCM_FLOAT", 2);
 		case SampleFormat.F64:
-			return BackendCode("AAUDIO_FORMAT_PCM_FLOAT_CONVERTED", 2);
+			return BackendCode("AAUDIO_FORMAT_PCM_FLOAT", 2);
 		case SampleFormat.I16:
 			return BackendCode("AAUDIO_FORMAT_PCM_I16", 1);
 		case SampleFormat.I24:
@@ -149,25 +149,25 @@ public struct BackendCode {
 		case SampleFormat.I32:
 			return BackendCode("AAUDIO_FORMAT_PCM_I32", 4);
 		case SampleFormat.U8:
-			return BackendCode("AAUDIO_FORMAT_PCM_U8_CONVERTED", 1);
+			return BackendCode("AAUDIO_FORMAT_PCM_I16", 1);
 	}
 }
 
-/// `AudioSampleFormat` of WebCodecs.
+/// `AudioSampleFormat` of WebCodecs, which has no numbers. It has no format for `F64` and `I24`, which are converted to these.
 @noThrow BackendCode webAudioFormat(SampleFormat fmt) {
 	switch (fmt) {
 		case SampleFormat.F32:
-			return BackendCode("f32-planar", 1);
+			return BackendCode("f32-planar", 0);
 		case SampleFormat.F64:
-			return BackendCode("f32-downcast", 2);
+			return BackendCode("f32-planar", 0);
 		case SampleFormat.I16:
-			return BackendCode("s16", 3);
+			return BackendCode("s16", 0);
 		case SampleFormat.I24:
-			return BackendCode("s24-packed", 4);
+			return BackendCode("s32", 0);
 		case SampleFormat.I32:
-			return BackendCode("s32", 5);
+			return BackendCode("s32", 0);
 		case SampleFormat.U8:
-			return BackendCode("u8", 6);
+			return BackendCode("u8", 0);
 	}
 }
 
@@ -245,7 +245,7 @@ public struct BackendCode {
 @noThrow BackendCode alsaStatus(AudioStatus status) {
 	switch (status) {
 		case AudioStatus.Ok:
-			return BackendCode("SND_PCM_OK", 0);
+			return BackendCode("", 0);
 		case AudioStatus.BufferUnderrun:
 			return BackendCode("EPIPE", -32);
 		case AudioStatus.BufferOverrun:
@@ -271,25 +271,25 @@ public struct BackendCode {
 @noThrow BackendCode pipeWireStatus(AudioStatus status) {
 	switch (status) {
 		case AudioStatus.Ok:
-			return BackendCode("PW_OK", 0);
+			return BackendCode("", 0);
 		case AudioStatus.BufferUnderrun:
-			return BackendCode("PW_XRUN_UNDERRUN", -32);
+			return BackendCode("EPIPE", -32);
 		case AudioStatus.BufferOverrun:
-			return BackendCode("PW_XRUN_OVERRUN", -75);
+			return BackendCode("EOVERFLOW", -75);
 		case AudioStatus.DeviceDisconnected:
-			return BackendCode("PW_NODE_DISCONNECTED", -19);
+			return BackendCode("ENODEV", -19);
 		case AudioStatus.DeviceBusy:
-			return BackendCode("PW_RESOURCE_BUSY", -16);
+			return BackendCode("EBUSY", -16);
 		case AudioStatus.UnsupportedFormat:
-			return BackendCode("PW_FORMAT_UNSUPPORTED", -22);
+			return BackendCode("EINVAL", -22);
 		case AudioStatus.PermissionDenied:
-			return BackendCode("PW_PERMISSION_DENIED", -13);
+			return BackendCode("EACCES", -13);
 		case AudioStatus.InvalidState:
-			return BackendCode("PW_STREAM_BAD_STATE", -77);
+			return BackendCode("EBADFD", -77);
 		case AudioStatus.Timeout:
-			return BackendCode("PW_TIMEOUT", -110);
+			return BackendCode("ETIMEDOUT", -110);
 		case AudioStatus.InternalError:
-			return BackendCode("PW_INTERNAL_ERROR", -5);
+			return BackendCode("EIO", -5);
 	}
 }
 
@@ -319,28 +319,28 @@ public struct BackendCode {
 	}
 }
 
-/// What an AudioWorklet or an exception of the browser says.
+/// The `DOMException` that a browser throws, and its old number. A stream that runs dry or loses its device throws none.
 @noThrow BackendCode webAudioStatus(AudioStatus status) {
 	switch (status) {
 		case AudioStatus.Ok:
-			return BackendCode("OK", 0);
+			return BackendCode("", 0);
 		case AudioStatus.BufferUnderrun:
-			return BackendCode("WORKLET_UNDERRUN", 1);
+			return BackendCode("", 0);
 		case AudioStatus.BufferOverrun:
-			return BackendCode("WORKLET_OVERRUN", 2);
+			return BackendCode("", 0);
 		case AudioStatus.DeviceDisconnected:
-			return BackendCode("CONTEXT_CLOSED", 3);
+			return BackendCode("", 0);
 		case AudioStatus.DeviceBusy:
-			return BackendCode("DEVICE_BUSY", 4);
+			return BackendCode("NotReadableError", 0);
 		case AudioStatus.UnsupportedFormat:
-			return BackendCode("NOT_SUPPORTED_ERROR", 9);
+			return BackendCode("NotSupportedError", 9);
 		case AudioStatus.PermissionDenied:
-			return BackendCode("NOT_ALLOWED_ERROR", 35);
+			return BackendCode("NotAllowedError", 0);
 		case AudioStatus.InvalidState:
-			return BackendCode("INVALID_STATE_ERROR", 11);
+			return BackendCode("InvalidStateError", 11);
 		case AudioStatus.Timeout:
-			return BackendCode("TIMEOUT_ERROR", 23);
+			return BackendCode("TimeoutError", 23);
 		case AudioStatus.InternalError:
-			return BackendCode("OPERATION_ERROR", 20);
+			return BackendCode("OperationError", 0);
 	}
 }
