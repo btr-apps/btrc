@@ -2,10 +2,14 @@
 release runs, and releasing an object of any size works. Each program here broke one of those.
 """
 
+import os
+import shutil
 import subprocess
+import sys
 import unittest
 from unittest import mock
 
+from test_build import HELLO, ROOT, Workspace
 from test_language import Case
 
 from btrc import effect_graph
@@ -819,6 +823,64 @@ class Soundness(Case):
         void run(Function<void()> work) { work(); }
         void each(Function<void(i64)> work) { work(3); }
         """)
+
+
+class AStore(unittest.TestCase):
+    """What the compiler keeps from the last build is used where it fits and is otherwise as if it weren't there."""
+
+    # Today the second one ends with a Python traceback: `ValueError: list.index(x): x not in list`.
+    @unittest.expectedFailure
+    def test_two_checkouts_of_the_compiler_build_the_same_package(self):
+        workspace = Workspace(self)
+        (workspace.package / "package.btrd").write_text("package Hello;\n\ndependency Library.Core;\n")
+        for name in ("one", "two", "one"):
+            checkout = workspace.root / name
+            if not checkout.exists():
+                shutil.copytree(ROOT / "engine", checkout / "engine", ignore=shutil.ignore_patterns("__pycache__"))
+                shutil.copytree(ROOT / "spec", checkout / "spec")
+                shutil.copytree(ROOT / "stdlib" / "Core", checkout / "stdlib" / "Core",
+                                ignore=shutil.ignore_patterns("build"))
+            ran = subprocess.run([sys.executable, "-B", "-c", "import sys; from btrc.build import build; "
+                                  "print(*build(*sys.argv[1:]).diagnostics)", workspace.package, workspace.store],
+                                 env={**os.environ, "PYTHONPATH": str(checkout / "engine" / "python")},
+                                 capture_output=True, text=True)
+            self.assertEqual((ran.stdout, ran.stderr), ("\n", ""), name)
+
+    # Today the package that the link named before is built.
+    @unittest.expectedFailure
+    def test_a_link_to_a_package_that_names_another_one_is_followed_again(self):
+        workspace = Workspace(self)
+        for name, number in (("first", 1), ("second", 2)):
+            workspace.add(name, "package Library.Number;\n", Number=f"public i64 number() {{ return {number}; }}\n")
+        (workspace.package / "package.btrd").write_text(
+            'package Hello;\n\n@path("../Core")\ndependency Library.Core;\n\n@path("../link")\n'
+            "dependency Library.Number;\n")
+        workspace.main("Console.print(number());", before="import Library.Number.Number;\n\n")
+        for name, number in (("first", "1"), ("second", "2")):
+            (workspace.root / "link").unlink(missing_ok=True)
+            (workspace.root / "link").symlink_to(workspace.root / name)
+            result = workspace.build()
+            self.assertEqual((result.diagnostics, workspace.output(result)), ([], [number]))
+
+    # Today a build ends with a Python traceback, or finds the damaged entries again in every build.
+    @unittest.expectedFailure
+    def test_a_damaged_store_is_read_as_if_it_were_empty(self):
+        workspace = Workspace(self)
+        first = workspace.build()
+        self.assertEqual(first.diagnostics, [])
+        kept = {path: path.read_bytes() for folder in ("actions", "blobs", "lang")
+                for path in (workspace.store / folder).rglob("*") if path.is_file()}
+        self.assertGreater(len(kept), 5)
+        for name, damage in (("empty", lambda data: b""), ("cut short", lambda data: data[:len(data) // 2]),
+                             ("zeros", lambda data: bytes(len(data)))):
+            with self.subTest(name):
+                shutil.rmtree(workspace.package / "build")
+                for path, data in kept.items():
+                    path.write_bytes(damage(data))
+                result = workspace.build()
+                self.assertEqual((result.diagnostics, workspace.output(result)), ([], HELLO))
+                shutil.rmtree(workspace.package / "build")
+                self.assertEqual(workspace.build().ran(), [])
 
 
 if __name__ == "__main__":
