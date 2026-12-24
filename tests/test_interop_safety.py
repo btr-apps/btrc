@@ -682,7 +682,9 @@ class WhatTheCompilerSees(Interop):
     def test_a_binding_is_for_the_processor_whose_headers_it_has(self):
         """The binder reads the headers as the compiler for one processor does, and a compiler for another says so."""
         other = self.folder / "other"
-        other.write_text(f'#!/bin/sh\nexec {shutil.which("cc")} -U__x86_64__ -U__aarch64__ "$@"\n')
+        (self.folder / "gnu").mkdir()
+        (self.folder / "gnu" / "stubs-32.h").write_text("")  # glibc asks for it then, and most PCs don't have it
+        other.write_text(f'#!/bin/sh\nexec {shutil.which("cc")} -U__x86_64__ -U__aarch64__ -I{self.folder} "$@"\n')
         other.chmod(0o755)
         program = "void main() {\n\tConsole.print(one());\n}\n"
         target = "macos" if sys.platform == "darwin" else "linux"
