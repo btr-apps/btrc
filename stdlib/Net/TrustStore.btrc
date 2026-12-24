@@ -163,6 +163,9 @@ public class TrustStore implements ICertificateVerifier {
 	///
 	/// On macOS a certificate that the user or an administrator set to "Never Trust" for TLS is refused here for every host, even if the
 	/// setting is only for one, because a store doesn't know the host it is asked for.
+	///
+	/// A server has to send its intermediate certificates, as RFC 8446, 4.4.2 says: neither this store nor a system's verifier fetches a missing
+	/// one from the network.
 	public static TrustStore system() {
 		string? curlBundle = osEnvGet("CURL_CA_BUNDLE");
 		if (curlBundle != null && !curlBundle.isEmpty) {

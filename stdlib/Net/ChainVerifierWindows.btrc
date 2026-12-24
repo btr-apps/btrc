@@ -43,8 +43,8 @@ X509VerifyStatus windowsTrustStatus(u32 errors) {
 	return (bits & CERT_TRUST_IS_NOT_TIME_VALID()) != 0 ? X509VerifyStatus.Expired : X509VerifyStatus.UntrustedRoot;
 }
 
-/// Verifies chains as Windows does, against its own roots, those it downloads when a chain needs them, and its lists of distrusted
-/// certificates. What the certificate says about itself is checked here as well, before the system is asked.
+/// Verifies chains as Windows does, against its own roots and its lists of distrusted certificates. What the certificate says about itself is
+/// checked here as well, before the system is asked.
 ///
 /// Windows takes an issuer for expired only if it is so both at the time asked about and by the system's own clock.
 ///
@@ -52,7 +52,8 @@ X509VerifyStatus windowsTrustStatus(u32 errors) {
 /// (`CertVerifyCertificateChainPolicy` with `CERT_CHAIN_POLICY_SSL`) isn't asked. According to Microsoft's documentation it judges that chain
 /// for revocation, an unknown root, the wrong usage and expiry, and compares the server's name, which `checkedPeerLeaf` does here.
 ///
-/// The system may go to the network for a root or a missing certificate, which can take longer than a handshake is allowed to.
+/// Windows uses only what it has or has fetched before, since going to the network could take longer than a handshake may. So it doesn't find a
+/// root that is newer than its own list (most are in `crypt32.dll`) until it has updated that.
 public class WindowsChainVerifier implements ICertificateVerifier {
 	public WindowsChainVerifier() {}
 
@@ -72,7 +73,7 @@ public class WindowsChainVerifier implements ICertificateVerifier {
 		wanted.setUsages(usages);
 		WinCertContext leaf = CertCreateCertificateContext(u32(X509_ASN_ENCODING()), certChainDer[0]);
 		try {
-			WinCertChain? chain = CertGetCertificateChain(null, leaf, now, store, wanted, 0, null);
+			WinCertChain? chain = CertGetCertificateChain(null, leaf, now, store, wanted, u32(CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL()), null);
 			try {
 				return chain == null ? u32(CERT_TRUST_IS_PARTIAL_CHAIN()) : chain.errors();
 			} finally {

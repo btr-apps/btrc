@@ -108,7 +108,7 @@ string appleErrorText(SecRef error) {
 /// Verifies chains as the system does (`SecTrustEvaluateWithError`), against the roots of Apple, of an administrator and of the user. What
 /// the certificate says about itself is checked here as well, before the system is asked.
 ///
-/// The system may go to the network for a missing certificate, which can take longer than a handshake is allowed to.
+/// The system isn't allowed to fetch a missing certificate from the network, which could take longer than a handshake may.
 public class AppleSecTrustVerifier implements ICertificateVerifier {
 	public AppleSecTrustVerifier() {}
 
@@ -144,6 +144,7 @@ public class AppleSecTrustVerifier implements ICertificateVerifier {
 				throw AppleSecTrustVerifier.internalError("failed to set up the evaluation of a certificate chain");
 			}
 			SecTrustSetVerifyDate(trust, verifyDate);
+			SecTrustSetNetworkFetchAllowed(trust, false);
 		} catch (PlatformError e) {
 			throw AppleSecTrustVerifier.internalError(f"failed to set up the evaluation of a certificate chain: {e.message()}");
 		}
