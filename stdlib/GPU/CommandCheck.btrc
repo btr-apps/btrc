@@ -27,6 +27,7 @@ import Library.GPU.Device;
 import Library.GPU.FormatMath;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
+import Library.GPU.PassUses;
 import Library.GPU.PipelineCheck;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -41,13 +42,6 @@ const i64 MAX_ROW_PITCH = 0xFFFFFFFF;
 const i64 PUSHED = -1;
 // What a buffer passes to a kernel parameter: its address, which has 64 bits on every device.
 const i64 GPU_ADDRESS_BYTES = 8;
-
-/// How a pass or a dispatch uses a resource. Uses that only read go together, and so do equal ones.
-const i64 USE_READ = 0;
-const i64 USE_STORAGE = 1;
-const i64 USE_ATTACHMENT = 2;
-const i64 USE_BITS = 2;
-const i64 USE_MASK = 3;
 
 /// A state that a refused command buffer has to give back.
 struct StateChange {
@@ -91,10 +85,6 @@ class GpuCommandCheck {
 	bool biased = false;
 	// What the pass draws into: by texture, mip level and layer.
 	Vector<i64> drawnInto;
-	// By resource slot: the number of the last scope that used it, and how. A scope is a render pass or a dispatch.
-	i64 scope = 0;
-	Vector<i64> bufferUses;
-	Vector<i64> textureUses;
 	Vector<StateChange> journal;
 
 	GpuCommandCheck(GpuResourceTable table, GpuLimits limits) {
@@ -110,8 +100,6 @@ class GpuCommandCheck {
 		self.vertexOffsets = zeros(i64(limits.maxVertexBuffers));
 		self.passColors = Vector<GpuFormat>();
 		self.drawnInto = Vector<i64>();
-		self.bufferUses = Vector<i64>();
-		self.textureUses = Vector<i64>();
 		self.journal = Vector<StateChange>();
 	}
 
@@ -119,6 +107,7 @@ class GpuCommandCheck {
 	/// that breaks a rule, with the states as they were.
 	void check(GpuCommandBuffer cmdBuf) {
 		self.journal.clear();
+		self.table.uses.restart(self.table.buffers.length, self.table.textures.length);
 		try {
 			for (i64 i = 0; i < cmdBuf.length; i += 1) {
 				self.command(cmdBuf, cmdBuf.ops[i]);
@@ -157,14 +146,14 @@ class GpuCommandCheck {
 	private void command(GpuCommandBuffer cmdBuf, GpuCommand cmd) {
 		switch (cmd) {
 			case GpuCommand.BeginRenderPass(target, _, _, _, _, _, _):
-				self.beginPass();
+				self.beginRenderPass();
 				self.colorAttachment(target, 0, 0);
 			case GpuCommand.BeginRenderPassWithDepth(target, _, _, _, _, _, _, depth, _, _, _):
-				self.beginPass();
+				self.beginRenderPass();
 				self.colorAttachment(target, 0, 0);
 				self.depthAttachment(depth, 0, 0);
 			case GpuCommand.BeginRenderPassDesc(index):
-				self.beginPass();
+				self.beginRenderPass();
 				self.describedPass(cmdBuf.passDescAt(index));
 			case GpuCommand.BeginComputePass:
 				self.beginPass();
@@ -246,8 +235,8 @@ class GpuCommandCheck {
 				if (x > most || y > most || z > most) {
 					throw InvalidArgumentError(f"Dispatch of {x}x{y}x{z} workgroups exceeds the device's {most} per dimension");
 				}
-				// Each dispatch is a scope of its own, so what it binds is checked again.
-				self.scope += 1;
+				// Each dispatch has uses of its own, so what it binds is checked again.
+				self.table.uses.begin();
 				self.changed = true;
 				self.checkBindings(pipe);
 			case GpuCommand.CopyBufferToBuffer(src, srcOffset, dst, dstOffset, count):
@@ -271,9 +260,13 @@ class GpuCommandCheck {
 		}
 	}
 
-	/// Starts a pass: nothing is bound, and nothing is used yet.
+	private void beginRenderPass() {
+		self.beginPass();
+		self.table.uses.begin();
+	}
+
+	/// Starts a pass: nothing is bound yet.
 	private void beginPass() {
-		self.scope += 1;
 		self.pipeline = null;
 		self.changed = true;
 		self.passWidth = 0;
@@ -289,8 +282,6 @@ class GpuCommandCheck {
 		setZero(self.textures);
 		setZero(self.samplers);
 		setZero(self.vertexBuffers);
-		padTo(self.bufferUses, self.table.buffers.length);
-		padTo(self.textureUses, self.table.textures.length);
 	}
 
 	/// The buffer `id`. An error calls it `what`, with the number of its binding if it has one.
@@ -439,7 +430,7 @@ class GpuCommandCheck {
 			}
 		}
 		self.drawnInto.push(part);
-		self.useTexture(id, USE_ATTACHMENT, what);
+		self.useTexture(id, USED_AS_ATTACHMENT, what);
 	}
 
 	private void setRenderPipeline(GpuRenderPipelineId id) {
@@ -567,7 +558,8 @@ class GpuCommandCheck {
 			}
 		}
 		bool writes = need.kind == ShaderBindingKind.StorageBuffer && !need.readOnly;
-		self.useBuffer(bits, writes ? USE_STORAGE : USE_READ, "the shader's buffer", need.slot);
+		u32 how = uniform ? USED_AS_UNIFORM : (writes ? USED_FOR_WRITING : USED_FOR_READING);
+		self.useBuffer(bits, how | stageUse(need.stage), "the shader's buffer", need.slot);
 	}
 
 	private void checkTexture(GpuBindingNeed need) {
@@ -590,15 +582,20 @@ class GpuCommandCheck {
 		if (shape != null) {
 			requireShape(facts, shape, need.slot);
 		}
-		self.useTexture(id, need.kind == ShaderBindingKind.StorageTexture ? USE_STORAGE : USE_READ, what, need.slot);
+		self.useTexture(id, (need.kind == ShaderBindingKind.StorageTexture ? USED_FOR_WRITING : USED_FOR_READING) | stageUse(need.stage), what, need.slot);
 	}
 
-	private void useBuffer(i64 bits, i64 use, string what, i32 binding = -1) {
-		noteUse(self.bufferUses, bits & ID_SLOT_MASK, self.scope, use, what, binding);
+	/// Notes a use of the buffer in the current pass or dispatch, which has to fit its other uses there.
+	private void useBuffer(i64 bits, u32 how, string what, i32 binding = -1) {
+		if (!self.table.uses.add(bits, how)) {
+			throw usedTwice(what, binding);
+		}
 	}
 
-	private void useTexture(GpuTextureId id, i64 use, string what, i32 binding = -1) {
-		noteUse(self.textureUses, id.bits & ID_SLOT_MASK, self.scope, use, what, binding);
+	private void useTexture(GpuTextureId id, u32 how, string what, i32 binding = -1) {
+		if (!self.table.uses.add(id.bits, how | USED_TEXTURE)) {
+			throw usedTwice(what, binding);
+		}
 	}
 
 	// Vertices
@@ -616,7 +613,7 @@ class GpuCommandCheck {
 		}
 		self.vertexBuffers[i64(slot)] = id.bits;
 		self.vertexOffsets[i64(slot)] = offset;
-		self.useBuffer(id.bits, USE_READ, "the vertex buffer");
+		self.useBuffer(id.bits, USED_BY_VERTEX_INPUT, "the vertex buffer");
 	}
 
 	private void setIndexBuffer(GpuBufferId id, i64 offset, bool index32) {
@@ -630,7 +627,7 @@ class GpuCommandCheck {
 		}
 		self.indexBuffer = id.bits;
 		self.indexOffset = offset;
-		self.useBuffer(id.bits, USE_READ, "the index buffer");
+		self.useBuffer(id.bits, USED_BY_INDEX_INPUT, "the index buffer");
 	}
 
 	private void checkIndexes(i64 end) {
@@ -768,6 +765,14 @@ void requireShape(GpuTextureFacts facts, ShaderTextureShape shape, i32 slot) {
 	}
 }
 
+@inline u32 stageUse(i32 stage) {
+	return stage == STAGE_PIXEL ? USED_IN_PIXEL_STAGE : USED_IN_FIRST_STAGE;
+}
+
+InvalidArgumentError usedTwice(string what, i32 binding) {
+	return InvalidArgumentError(f"{named(what, binding)} is written and used in another way in the same pass or dispatch");
+}
+
 /// `what`, with the number of its binding if it has one.
 string named(string what, i32 binding) {
 	return binding < 0 ? what : f"{what} {binding}";
@@ -829,15 +834,6 @@ void requireWhole(GpuTextureFacts facts, TextureRegion region, i32 width, i32 he
 	}
 }
 
-/// Notes in `uses` that `scope` uses the resource in `slot`, which must fit how it was used there before.
-void noteUse(Vector<i64> uses, i64 slot, i64 scope, i64 use, string what, i32 binding) {
-	i64 last = uses[slot];
-	if ((last >> USE_BITS) == scope && (last & USE_MASK) != use) {
-		throw InvalidArgumentError(f"{named(what, binding)} is written and used in another way in the same pass or dispatch");
-	}
-	uses[slot] = (scope << USE_BITS) | use;
-}
-
 Vector<i64> zeros(i64 length) {
 	Vector<i64> list = Vector<i64>(length);
 	list.resize(length, 0);
@@ -847,12 +843,5 @@ Vector<i64> zeros(i64 length) {
 void setZero(Vector<i64> list) {
 	for (i64 i = 0; i < list.length; i += 1) {
 		list[i] = 0;
-	}
-}
-
-/// Lengthens `list` with zeros to at least `length`.
-void padTo(Vector<i64> list, i64 length) {
-	while (list.length < length) {
-		list.push(0);
 	}
 }

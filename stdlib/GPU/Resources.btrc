@@ -8,6 +8,7 @@ import Library.GPU.FormatMath;
 import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.Handles;
+import Library.GPU.PassUses;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
@@ -260,6 +261,8 @@ class GpuResourceTable {
 	Vector<GpuTextureFacts> textures;
 	Vector<GpuPipelineFacts?> renderPipelines;
 	Vector<GpuPipelineFacts?> computePipelines;
+	// Of the command buffer that was checked last.
+	GpuPassUses uses;
 
 	GpuResourceTable() {
 		i64 device = IdDevices.next();
@@ -273,6 +276,7 @@ class GpuResourceTable {
 		self.textures = Vector<GpuTextureFacts>();
 		self.renderPipelines = Vector<GpuPipelineFacts?>();
 		self.computePipelines = Vector<GpuPipelineFacts?>();
+		self.uses = GpuPassUses();
 	}
 
 	GpuBufferId addBuffer(i64 byteLength, u32 usage) {
