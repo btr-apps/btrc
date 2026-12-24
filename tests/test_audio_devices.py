@@ -23,14 +23,14 @@ from tests import native_sdks  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 IMPORTS = """import Library.Audio.DSP.Resampler;
-import Library.Audio.DSP.StereoSource;
+import Library.Audio.DSP.IStereoSource;
 import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.AudioCallbacks;
 import Library.Audio.Devices.AudioDevice;
-import Library.Audio.Devices.AudioHost;
+import Library.Audio.Devices.AudioDeviceHost;
 import Library.Audio.Devices.AudioStream;
 import Library.Audio.Devices.DeviceBackend;
-import Library.Audio.Devices.VirtualAudio;
+import Library.Audio.Devices.VirtualAudioBackend;
 import Library.Core.Concurrency.Atomic;
 import Library.Core.Time.Clock;
 """

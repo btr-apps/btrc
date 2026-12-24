@@ -66,7 +66,7 @@ def _run_gpu_prog(code: str, extra_deps: tuple[str, ...] = ()) -> list[str]:
 
 class TestStdlibGpu(unittest.TestCase):
     def test_formats_and_pipeline_state(self):
-        lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
+        lines = _run_gpu_prog("""import Library.Core.Bytes.ASCII;
 import Library.GPU.Device;
 import Library.GPU.Formats;
 import Library.GPU.PipelineState;
@@ -208,7 +208,7 @@ void main() {
         self.assertEqual(lines, ["true", "true"])
 
     def test_command_encoder_state_machine_and_software_device(self):
-        lines = _run_gpu_prog("""import Library.Core.Bytes.Ascii;
+        lines = _run_gpu_prog("""import Library.Core.Bytes.ASCII;
 import Library.Core.Math;
 import Library.GPU.Backend;
 import Library.GPU.Commands;
@@ -387,7 +387,7 @@ void main() {
 						&& dev.queue.fence.waitFor(3)
 						&& !rp.isClosed && !cp.isClosed
 						&& built.drawCount == 2 && built.dispatchCount == 1 && built.copyCount == 2 && built.barrierCount == 4
-						&& dev.executedDraws == 2 && dev.executedDispatches == 1
+						&& dev.executed.draws == 2 && dev.executed.dispatches == 1
 						&& back[0] == 255 && back[1] == 128 && back[2] == 0 && back[3] == 255
 						&& dev.textureState(tex.id) == GpuResourceState.CopyDst
 						&& dev.bufferState(padBuf.id) == GpuResourceState.CopySrc
@@ -603,7 +603,7 @@ void main() {
     def test_tile_pyramid_and_frame_stream(self):
         lines = _run_gpu_prog("""import Library.Core.Concurrency.JobQueue;
 import Library.Core.Memory.Runtime;
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.GPU.FrameStream;
 import Library.GPU.TilePyramid;
 import Library.Core.Time.Clock;

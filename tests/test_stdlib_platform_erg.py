@@ -43,13 +43,14 @@ class TestPlatformErgonomicsAndBlake2s(unittest.TestCase):
     def tearDownClass(cls):
         cls._tmp.cleanup()
 
-    def _run(self, deps: list[str], code: str, cwd: Path | None = None) -> list[str]:
+    def _run(self, deps: list[str], code: str, cwd: Path | None = None, no_rings: bool = False) -> list[str]:
+        """What a program prints. With `no_rings` it is an error if it leaves objects that keep each other."""
         type(self)._counter += 1
         pkg = Path(self._tmp.name) / f"PlatTest_{type(self)._counter}"
         pkg.mkdir(parents=True, exist_ok=True)
         (pkg / "btrc.toml").write_text(manifest(pkg.name, *deps))
         (pkg / "Main.btrc").write_text(code)
-        res = build(pkg, self._store, jobs=4)
+        res = build(pkg, self._store, jobs=4, profile="debug" if no_rings else "")
         if res.diagnostics:
             raise AssertionError("\n".join(res.diagnostics))
         proc = subprocess.run(
@@ -718,7 +719,7 @@ void main() {
 	}
 	Console.print(powerOk);
 }
-""",
+""", no_rings=True,
         )
         self.assertEqual(lines, ["true", "true", "true", "true", "true"])
 

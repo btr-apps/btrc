@@ -1,0 +1,85 @@
+//! ByteArena: hands out parts of one `MemoryRange<u8>`, one after the other, and takes them all back at once.
+
+import Library.Core.Bytes.Bits;
+import Library.Core.Error;
+import Library.Core.MemoryRange;
+
+/// Linear bump allocator backed by a single preallocated `MemoryRange<u8>`.
+///
+/// Sub-allocations slice directly out of the backing buffer in O(1), and `reset()` reclaims
+/// all space at once without freeing or reallocating backing storage.
+public class ByteArena {
+	MemoryRange<u8> backing;
+	i64 offset = 0;
+
+	/// Creates a bump allocator with `capacityBytes` of preallocated backing storage.
+	public ByteArena(i64 capacityBytes) {
+		if (capacityBytes < 0) {
+			throw InvalidArgumentError("arena capacity must be non-negative");
+		}
+		self.backing = MemoryRange.allocate<u8>(capacityBytes);
+	}
+
+	/// Creates a bump allocator over an existing caller-supplied `MemoryRange<u8>`.
+	public static ByteArena fromRange(MemoryRange<u8> backing) {
+		ByteArena arena = ByteArena(0);
+		arena.backing = backing;
+		return arena;
+	}
+
+	/// Total backing capacity in bytes.
+	@inline @realtime @range(min = 0) public i64 capacity { get => self.backing.length; }
+
+	/// Bytes currently consumed from the backing buffer.
+	@inline @realtime @range(min = 0) public i64 used { get => self.offset; }
+
+	/// Remaining unallocated bytes.
+	@inline @realtime @range(min = 0) public i64 remaining { get => self.backing.length - self.offset; }
+
+	/// Allocates a slice of `bytes` aligned to power-of-two `align`, or returns `null` if exhausted.
+	@arenaAllocates public MemoryRange<u8>? tryAllocate(i64 bytes, i64 align = 8) {
+		if (bytes < 0 || align <= 0 || !Bits.isPow2(u64(align))) {
+			throw InvalidArgumentError("invalid arena allocation size or alignment");
+		}
+		i64 mask = align - 1;
+		i64 aligned = (self.offset + mask) & (~mask);
+		if (aligned < self.offset || aligned > self.backing.length - bytes) {
+			return null;
+		}
+		self.offset = aligned + bytes;
+		return self.backing.slice(aligned, bytes);
+	}
+
+	/// Allocates a slice of `bytes` aligned to `align`, throwing `OutOfMemory` if exhausted.
+	@arenaAllocates public MemoryRange<u8> allocate(i64 bytes, i64 align = 8) {
+		MemoryRange<u8>? region = self.tryAllocate(bytes, align);
+		if (region == null) {
+			throw OutOfMemory(bytes);
+		}
+		return region;
+	}
+
+	/// Captures the current bump offset for scoped rollback via `rewind`.
+	@inline @realtime public i64 mark() {
+		return self.offset;
+	}
+
+	/// Rewinds the arena back to a previously captured `savedMark`.
+	public void rewind(i64 savedMark) {
+		if (savedMark < 0 || savedMark > self.offset) {
+			throw InvalidArgumentError("invalid arena rewind mark");
+		}
+		self.offset = savedMark;
+	}
+
+	/// Resets the bump cursor to zero so all backing storage can be reused without freeing.
+	@inline @realtime public void reset() {
+		self.offset = 0;
+	}
+
+	/// Resets the bump cursor to zero and zeroes all previously used bytes.
+	public void resetZeroed() {
+		self.backing.fillRange(0, 0, self.offset);
+		self.offset = 0;
+	}
+}

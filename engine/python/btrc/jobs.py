@@ -366,7 +366,7 @@ class Declarations:
             interface["constraints"] = kept
         layout.finish_member(interface, outer, self.counts, self.again, first, table, loaded)
         interface["fields"], interface["generics"] = fields, generics
-        contracts = {token: self.tokens.bracketed(at(token)) for token in interface.pop("contracts", ())}
+        contracts = {str(token): self.tokens.bracketed(at(token)) for token in interface.pop("contracts", ())}
         self.counts[label] = self.counts.get(label, 0) + 1
         self.declarations.append({"label": label, "n": self.counts[label] - 1, "tree": tree, "declares": interface,
                                   "mentions": {kind: sorted(found) for kind, found in names.items()},

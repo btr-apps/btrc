@@ -85,11 +85,12 @@ Closure<R, P...> arrowLambda<R, P...>(LambdaParameter parameters, @body R body);
 /// ```
 ///
 /// In the function, the parameter has the type that is written: here `text` is a `Function<string()>`, `text()` reads the
-/// argument, and `text` alone can be stored or passed on. That type is a function that takes nothing and returns a value,
-/// or an optional one. An argument that has this type already passes as it is: a function, a lambda, or `null` for an
+/// argument, and `text` alone can be stored or passed on. That type is a function that returns a value, or an
+/// optional one. An argument that has this type already passes as it is: a function, a lambda, or `null` for an
 /// optional one. So does the value after `=` in the declaration, which is written as a function.
 ///
-/// Any other argument is the body of a lambda without parameters, at the same place in the program. What holds for that
+/// Any other argument is the body of a lambda, at the same place in the program. It can't name what the function is given,
+/// if that takes something: only a feature with a @context parameter uses it, as an f-string uses a `TextBuffer`. What holds for that
 /// lambda holds for the argument. It takes the variables that it names, and sees a later value of one that is assigned
 /// again. It keeps the objects that it names alive, so an object that keeps the label of its own name writes
 /// `Label(@weak(self).name || "")`, with the errors of `@weak` (E0140). It is checked against the type that the function

@@ -1,0 +1,130 @@
+//! MetalLayer: the settings of a `CAMetalLayer`, and the display that it is on.
+
+import Library.Core.Bytes.Bytes;
+import Library.GPU.Formats;
+import Library.GPU.MetalFoundation;
+import Library.GPU.PipelineState;
+import Library.GPU.RawMetal;
+import Library.GPU.RawMetalCA;
+
+const u32 CF_STRING_ENCODING_UTF8 = 0x08000100;
+const u64 MTL_PIXEL_FORMAT_RGBA16_FLOAT = 115;
+const i64 OBJC_ARG_SELF = 0;
+
+/// A call of `selectorName`, for a method that no header of both macOS and iOS has.
+NSInvocation makeInvocation(string objcTypes, string selectorName) {
+	NSMethodSignature? sig = NSMethodSignature_signatureWithObjCTypes(objcTypes);
+	NSInvocation? inv = sig != null ? NSInvocation_invocationWithMethodSignature(sig) : null;
+	if (inv == null) {
+		throw PlatformError("NSInvocation.invocationWithMethodSignature:", -1);
+	}
+	NSInvocation_setSelector(inv, sel_registerName(selectorName));
+	return inv;
+}
+
+/// The object at `address`, such as a window's own `CAMetalLayer`. An invocation gives its target back as an object,
+/// and takes it as 8 bytes.
+MtlObject? objectAt(u64 address) {
+	if (address == 0) {
+		return null;
+	}
+	NSInvocation inv = makeInvocation("@@:", "self");
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
+	Bytes.writeU64LE(bytes, 0, address);
+	NSInvocation_setArgument_atIndex(inv, bytes, OBJC_ARG_SELF);
+	return NSInvocation_target(inv);
+}
+
+MtlObject? objectProperty(MtlObject? owner, string name) {
+	return owner == null ? null : NSObject_valueForKey(owner, makeNSString(name));
+}
+
+/// The 8 bytes that `obj` returns from the method `name`, or null if it has no such method. A smaller result fills
+/// the first bytes.
+MemoryRange<u8>? numberProperty(MtlObject obj, string name, string objcTypes) {
+	MtlObject? cls = NSObject_valueForKey(obj, makeNSString("class"));
+	if (cls == null) {
+		throw StateError(f"the display gave no class to ask for {name}");
+	}
+	if (!class_respondsToSelector(cls, sel_registerName(name))) {
+		return null;
+	}
+	NSInvocation inv = makeInvocation(objcTypes, name);
+	NSInvocation_setTarget(inv, obj);
+	NSInvocation_invoke(inv);
+	MemoryRange<u8> bytes = MemoryRange.allocate<u8>(8);
+	NSInvocation_getReturnValue(inv, bytes);
+	return bytes;
+}
+
+/// The refresh rate of the display that the window around `caMetalLayer` is on, or null if the layer
+/// isn't the layer of a view in a window. Call it on the main thread.
+f64? displayRateHz(MtlObject caMetalLayer) {
+	MtlObject? window = objectProperty(objectProperty(caMetalLayer, "delegate"), "window");
+	MtlObject? screen = objectProperty(window, "screen");
+	if (screen == null) {
+		return null;
+	}
+	// An NSScreen tells the exact period in seconds, and a UIScreen a whole number of frames.
+	MemoryRange<u8>? period = numberProperty(screen, "minimumRefreshInterval", "d@:");
+	if (period != null && Bytes.readF64LE(period, 0) > 0.0) {
+		return 1.0 / Bytes.readF64LE(period, 0);
+	}
+	MemoryRange<u8>? frames = numberProperty(screen, "maximumFramesPerSecond", "q@:");
+	return frames != null && Bytes.readI64LE(frames, 0) > 0 ? f64(Bytes.readI64LE(frames, 0)) : null;
+}
+
+/// Gives the layer's next drawables another size, without an animation.
+void setLayerDrawableSize(MtlObject caMetalLayer, f64 width, f64 height) {
+	CATransaction_begin();
+	try {
+		CATransaction_setDisableActions(true);
+		CAMetalLayer_setDrawableSize(caMetalLayer, CgSize(width, height));
+	} finally {
+		CATransaction_commit();
+	}
+}
+
+MtlObject? createColorSpace(GpuColorSpace space) {
+	string cfName = "kCGColorSpaceSRGB";
+	switch (space) {
+		case GpuColorSpace.Srgb:
+			cfName = "kCGColorSpaceSRGB";
+		case GpuColorSpace.DisplayP3:
+			cfName = "kCGColorSpaceDisplayP3";
+		case GpuColorSpace.Rec2020:
+			cfName = "kCGColorSpaceITUR_2020_PQ";
+		case GpuColorSpace.ExtendedLinearFloat16:
+			cfName = "kCGColorSpaceExtendedLinearSRGB";
+	}
+	CFString? str = CFStringCreateWithCString(null, cfName, CF_STRING_ENCODING_UTF8);
+	if (str == null) {
+		return null;
+	}
+	return CGColorSpaceCreateWithName(str);
+}
+
+/// Sets everything that a swapchain decides about its layer. It needs an open `CATransaction`.
+void configureMetalLayer(MtlObject caMetalLayer, MtlObject dev, u64 pixelFormat, bool framebufferOnly, u64 maxDrawableCount, GpuPresentMode presentMode, GpuColorSpace colorSpace, bool opaque, f64 width, f64 height) {
+	MtlObject? cls = objc_lookUpClass("CAMetalLayer");
+	bool vsync = metalPresentMode(presentMode) != 0;
+	bool wantsEdr = colorSpace == GpuColorSpace.ExtendedLinearFloat16 || colorSpace == GpuColorSpace.Rec2020 || pixelFormat == MTL_PIXEL_FORMAT_RGBA16_FLOAT;
+	MtlObject? cgSpace = createColorSpace(colorSpace);
+	CATransaction_setDisableActions(true);
+	CAMetalLayer_setDevice(caMetalLayer, dev);
+	CAMetalLayer_setPixelFormat(caMetalLayer, pixelFormat);
+	CAMetalLayer_setFramebufferOnly(caMetalLayer, framebufferOnly);
+	CAMetalLayer_setMaximumDrawableCount(caMetalLayer, maxDrawableCount);
+	CAMetalLayer_setAllowsNextDrawableTimeout(caMetalLayer, true);
+	CALayer_setOpaque(caMetalLayer, opaque);
+	if (cls != null && class_respondsToSelector(cls, sel_registerName("setDisplaySyncEnabled:"))) {
+		CAMetalLayer_setDisplaySyncEnabled(caMetalLayer, vsync);
+	}
+	if (cgSpace != null) {
+		CAMetalLayer_setColorspace(caMetalLayer, cgSpace);
+	}
+	if (cls != null && class_respondsToSelector(cls, sel_registerName("setWantsExtendedDynamicRangeContent:"))) {
+		CAMetalLayer_setWantsExtendedDynamicRangeContent(caMetalLayer, wantsEdr);
+	}
+	CAMetalLayer_setDrawableSize(caMetalLayer, CgSize(width, height));
+}

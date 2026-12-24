@@ -391,10 +391,10 @@ public void checkProcesses(Checks check, string own, string top) {
 	check.that(found == "none\nNotFound", f"a program in the current folder: {found}");
 	string searched = f"{inner}{windows ? ";" : ":"}{Env.getOr("PATH", "")}";
 	found = Process.run(own, ["find", "btrcplanted"], {"PATH": searched}).stdout.replace("\r\n", "\n").trim();
-	check.that(found.toLowerAscii() == f"{planted.toLowerAscii()}\n0", f"a program in PATH: {found}");
+	check.that(found.toLowerASCII() == f"{planted.toLowerASCII()}\n0", f"a program in PATH: {found}");
 	if (windows) {
 		found = Process.run(own, ["find", "btrcplanted"], {"PATH": f";\"{inner}\";"}, inner).stdout.replace("\r\n", "\n").trim();
-		check.that(found.toLowerAscii() == f"{planted.toLowerAscii()}\n0", f"a program in a quoted folder of PATH: {found}");
+		check.that(found.toLowerASCII() == f"{planted.toLowerASCII()}\n0", f"a program in a quoted folder of PATH: {found}");
 		File.writeText(Path.join(inner, "say it.bat"), "@echo off\r\necho [%1]\r\nexit /b 5\r\n");
 		ProcessOutput batch = Process.run(Path.join(inner, "say it"), ["x&y |z"]);
 		ProcessOutput many = Process.run(Path.join(inner, "say it.bat"), ["&echo oops", "a^b", "!x!", "(", "a\\"]);

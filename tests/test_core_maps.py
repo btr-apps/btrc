@@ -28,7 +28,7 @@ class Key implements IHashable {
 }
 /// Adds, removes and finds keys, which are the numbers below `range`, and does the same to two lists in the order in
 /// which the keys were added.
-i64 compare<K : IEquatable, V : IEquatable>(Function<K(i64)> keyOf, Function<V(i64)> valueOf, i64 range, i64 steps) {
+i64 compare<K : IKey, V : IEquatable>(Function<K(i64)> keyOf, Function<V(i64)> valueOf, i64 range, i64 steps) {
 	SplitMix64 random = SplitMix64(u64(range));
 	Map<K, V> map = Map<K, V>();
 	Set<K> set = Set<K>();
@@ -355,7 +355,7 @@ void run() {
     def test_a_map_that_a_destructor_changes_while_it_grows_or_gives_up_a_value(self):
         # The destructor of an item adds entries to the same map and removes others. It runs where the value for the map is
         # made, or where the call ends the item that it takes out.
-        for call, added in (("map[100] = made(100, end)", 1), ("map[3] = made(103, end)", 1), ("map.remove(3)", 0),
+        for call, added in (("map[100] = made(100)", 1), ("map[3] = made(103)", 1), ("map.remove(3)", 0),
                             ("map.clear()", 0), ("map[3] = Item(103, end)", 1)):
             with self.subTest(call=call):
                 self.prints(["inside true, wrong 0"], "", f"""
@@ -365,12 +365,6 @@ class Round {{
 	public i64 ended = 0;
 	public i64 made = 0;
 	public i64 wrong = 0;
-}}
-class Held {{ public static Item? last = null; }}
-/// Makes an item, and ends another one before that.
-Item made(i64 id, Function<void(i64)> end) {{
-	Held.last = null;
-	return Item(id, end);
 }}
 Round play(i64 count) {{
 	Round round = Round();
@@ -388,7 +382,12 @@ Round play(i64 count) {{
 	for (i64 id = 1; id <= count; id += 1) {{ map[id] = Item(id, {"end" if "made" in call else "id == 3 ? change : end"}); }}
 	if (count > 8) {{ map.remove(2); }}
 	round.made = count + {added};
-	{"Held.last = Item(5, change);" if "made" in call else ""}
+	Item? last = {"Item(5, change)" if "made" in call else "null"};
+	// Makes an item, and ends another one before that.
+	Function<Item(i64)> made = (id) => {{
+		last = null;
+		return Item(id, end);
+	}};
 	round.calling = true;
 	{call};
 	round.calling = false;
@@ -755,16 +754,16 @@ void run() {
             "replace": "for (i64 id = 0; id < 12; id += 1) { PUT; }",
         }
         calls = {
-            "get": "GET;", "has": "map.has(after(KEY));", "update": "ADD;", "new": "id = 300; ADD;",
-            "remove": "map.remove(after(KEY));", "remove the last": "id = size - 1; map.remove(after(KEY));",
-            "clear": "after(map).clear();",
+            "get": "GET;", "has": "map.has(after(held, KEY));", "update": "ADD;", "new": "id = 300; ADD;",
+            "remove": "map.remove(after(held, KEY));", "remove the last": "id = size - 1; map.remove(after(held, KEY));",
+            "clear": "after(held, map).clear();",
         }
         kinds = {
-            "Map<i64, Item>": ("id", "map[id] = Item(id)", "map[id] = after(Item(id))", "Item? got = map[after(id)]"),
-            "Set<Key>": ("Key(id, 7)", "map.add(Key(id, 7))", "map.add(after(Key(id, 7)))",
-                         "if (after(map).length > 0) { map.get(0); }"),
-            "WeightedCache<i64, Item>": ("id", "map.put(id, Item(id))", "map.put(id, after(Item(id)))",
-                                         "Item? got = map.get(after(id))"),
+            "Map<i64, Item>": ("id", "map[id] = Item(id)", "map[id] = after(held, Item(id))", "Item? got = map[after(held, id)]"),
+            "Set<Key>": ("Key(id, 7)", "map.add(Key(id, 7))", "map.add(after(held, Key(id, 7)))",
+                         "if (after(held, map).length > 0) { map.get(0); }"),
+            "WeightedCache<i64, Item>": ("id", "map.put(id, Item(id))", "map.put(id, after(held, Item(id)))",
+                                         "Item? got = map.get(after(held, id))"),
         }
         code, uses = [], []
         for kind, (key, put, add, get) in kinds.items():
@@ -778,7 +777,7 @@ void {name}(i64 size) {{
 	{kind} map = {made};
 	for (i64 id = 0; id < size; id += 1) {{ PUT; }}
 	for (i64 id = 4; id < size - 1; id += 2) {{ map.remove(KEY); }}
-	State.last = Item(0, (ended) => {{ State.inside += 1; {change} }});
+	Held held = Held(Item(0, (ended) => {{ State.inside += 1; {change} }}));
 	i64 id = 3;
 	{call}
 	i64 seen = 0;
@@ -787,14 +786,17 @@ void {name}(i64 size) {{
 }}"""
                     code.append(text.replace("PUT", put).replace("ADD", add).replace("GET", get).replace("KEY", key))
         self.prints([f"inside {2 * len(uses)}, wrong 0"], "Collections.WeightedCache", KEY + """
+class Held {
+	public Item? item;
+	public Held(Item item) { self.item = item; }
+}
 class State {
-	public static Item? last = null;
 	public static i64 inside = 0;
 	public static i64 wrong = 0;
 }
 /// Gives `value` back, and ends the object that changes the container before that.
-T after<T>(T value) {
-	State.last = null;
+T after<T>(Held held, T value) {
+	held.item = null;
 	return value;
 }
 void play(Function<void(i64)> one) {

@@ -8,7 +8,7 @@ public enum ExifDirectory : u8 { Main = 0, Thumbnail = 1, Exif = 2, Gps = 3, Int
 public enum ExifTag : u16 { GPSLatitudeRef = 0x0001, GPSLatitude = 0x0002, GPSLongitudeRef = 0x0003, GPSLongitude = 0x0004, GPSAltitudeRef = 0x0005, GPSAltitude = 0x0006, ImageWidth = 0x0100, ImageLength = 0x0101, BitsPerSample = 0x0102, Compression = 0x0103, PhotometricInterpretation = 0x0106, ImageDescription = 0x010E, Make = 0x010F, Model = 0x0110, Orientation = 0x0112, SamplesPerPixel = 0x0115, XResolution = 0x011A, YResolution = 0x011B, ResolutionUnit = 0x0128, Software = 0x0131, DateTime = 0x0132, Artist = 0x013B, Copyright = 0x8298, ExifIFDPointer = 0x8769, GPSInfoIFDPointer = 0x8825, ExposureTime = 0x829A, FNumber = 0x829D, ExposureProgram = 0x8822, ISOSpeedRatings = 0x8827, ExifVersion = 0x9000, DateTimeOriginal = 0x9003, DateTimeDigitized = 0x9004, ShutterSpeedValue = 0x9201, ApertureValue = 0x9202, ExposureBiasValue = 0x9204, FocalLength = 0x920A, ColorSpace = 0xA001, PixelXDimension = 0xA002, PixelYDimension = 0xA003, FocalLengthIn35mmFilm = 0xA405, LensMake = 0xA433, LensModel = 0xA434 }
 
 /// Standard TIFF IFD field type codes.
-public enum ExifFieldType : u8 { Byte = 1, Ascii = 2, Short = 3, Long = 4, Rational = 5, SByte = 6, Undefined = 7, SShort = 8, SLong = 9, SRational = 10, Float = 11, Double = 12 }
+public enum ExifFieldType : u8 { Byte = 1, ASCII = 2, Short = 3, Long = 4, Rational = 5, SByte = 6, Undefined = 7, SShort = 8, SLong = 9, SRational = 10, Float = 11, Double = 12 }
 
 /// What the standard says about a tag.
 struct ExifTagFacts {
@@ -19,9 +19,9 @@ struct ExifTagFacts {
 }
 
 const ExifTagFacts[42] EXIF_TAGS = [
-	ExifTagFacts(ExifTag.GPSLatitudeRef, ExifFieldType.Ascii, ExifDirectory.Gps),
+	ExifTagFacts(ExifTag.GPSLatitudeRef, ExifFieldType.ASCII, ExifDirectory.Gps),
 	ExifTagFacts(ExifTag.GPSLatitude, ExifFieldType.Rational, ExifDirectory.Gps),
-	ExifTagFacts(ExifTag.GPSLongitudeRef, ExifFieldType.Ascii, ExifDirectory.Gps),
+	ExifTagFacts(ExifTag.GPSLongitudeRef, ExifFieldType.ASCII, ExifDirectory.Gps),
 	ExifTagFacts(ExifTag.GPSLongitude, ExifFieldType.Rational, ExifDirectory.Gps),
 	ExifTagFacts(ExifTag.GPSAltitudeRef, ExifFieldType.Byte, ExifDirectory.Gps),
 	ExifTagFacts(ExifTag.GPSAltitude, ExifFieldType.Rational, ExifDirectory.Gps),
@@ -30,18 +30,18 @@ const ExifTagFacts[42] EXIF_TAGS = [
 	ExifTagFacts(ExifTag.BitsPerSample, ExifFieldType.Short, ExifDirectory.Main),
 	ExifTagFacts(ExifTag.Compression, ExifFieldType.Short, ExifDirectory.Main),
 	ExifTagFacts(ExifTag.PhotometricInterpretation, ExifFieldType.Short, ExifDirectory.Main),
-	ExifTagFacts(ExifTag.ImageDescription, ExifFieldType.Ascii, ExifDirectory.Main),
-	ExifTagFacts(ExifTag.Make, ExifFieldType.Ascii, ExifDirectory.Main),
-	ExifTagFacts(ExifTag.Model, ExifFieldType.Ascii, ExifDirectory.Main),
+	ExifTagFacts(ExifTag.ImageDescription, ExifFieldType.ASCII, ExifDirectory.Main),
+	ExifTagFacts(ExifTag.Make, ExifFieldType.ASCII, ExifDirectory.Main),
+	ExifTagFacts(ExifTag.Model, ExifFieldType.ASCII, ExifDirectory.Main),
 	ExifTagFacts(ExifTag.Orientation, ExifFieldType.Short, ExifDirectory.Main),
 	ExifTagFacts(ExifTag.SamplesPerPixel, ExifFieldType.Short, ExifDirectory.Main),
 	ExifTagFacts(ExifTag.XResolution, ExifFieldType.Rational, ExifDirectory.Main),
 	ExifTagFacts(ExifTag.YResolution, ExifFieldType.Rational, ExifDirectory.Main),
 	ExifTagFacts(ExifTag.ResolutionUnit, ExifFieldType.Short, ExifDirectory.Main),
-	ExifTagFacts(ExifTag.Software, ExifFieldType.Ascii, ExifDirectory.Main),
-	ExifTagFacts(ExifTag.DateTime, ExifFieldType.Ascii, ExifDirectory.Main),
-	ExifTagFacts(ExifTag.Artist, ExifFieldType.Ascii, ExifDirectory.Main),
-	ExifTagFacts(ExifTag.Copyright, ExifFieldType.Ascii, ExifDirectory.Main),
+	ExifTagFacts(ExifTag.Software, ExifFieldType.ASCII, ExifDirectory.Main),
+	ExifTagFacts(ExifTag.DateTime, ExifFieldType.ASCII, ExifDirectory.Main),
+	ExifTagFacts(ExifTag.Artist, ExifFieldType.ASCII, ExifDirectory.Main),
+	ExifTagFacts(ExifTag.Copyright, ExifFieldType.ASCII, ExifDirectory.Main),
 	ExifTagFacts(ExifTag.ExifIFDPointer, ExifFieldType.Long, ExifDirectory.Main),
 	ExifTagFacts(ExifTag.GPSInfoIFDPointer, ExifFieldType.Long, ExifDirectory.Main),
 	ExifTagFacts(ExifTag.ExposureTime, ExifFieldType.Rational, ExifDirectory.Exif),
@@ -49,8 +49,8 @@ const ExifTagFacts[42] EXIF_TAGS = [
 	ExifTagFacts(ExifTag.ExposureProgram, ExifFieldType.Short, ExifDirectory.Exif),
 	ExifTagFacts(ExifTag.ISOSpeedRatings, ExifFieldType.Short, ExifDirectory.Exif),
 	ExifTagFacts(ExifTag.ExifVersion, ExifFieldType.Undefined, ExifDirectory.Exif),
-	ExifTagFacts(ExifTag.DateTimeOriginal, ExifFieldType.Ascii, ExifDirectory.Exif),
-	ExifTagFacts(ExifTag.DateTimeDigitized, ExifFieldType.Ascii, ExifDirectory.Exif),
+	ExifTagFacts(ExifTag.DateTimeOriginal, ExifFieldType.ASCII, ExifDirectory.Exif),
+	ExifTagFacts(ExifTag.DateTimeDigitized, ExifFieldType.ASCII, ExifDirectory.Exif),
 	ExifTagFacts(ExifTag.ShutterSpeedValue, ExifFieldType.SRational, ExifDirectory.Exif),
 	ExifTagFacts(ExifTag.ApertureValue, ExifFieldType.Rational, ExifDirectory.Exif),
 	ExifTagFacts(ExifTag.ExposureBiasValue, ExifFieldType.SRational, ExifDirectory.Exif),
@@ -59,8 +59,8 @@ const ExifTagFacts[42] EXIF_TAGS = [
 	ExifTagFacts(ExifTag.PixelXDimension, ExifFieldType.Long, ExifDirectory.Exif),
 	ExifTagFacts(ExifTag.PixelYDimension, ExifFieldType.Long, ExifDirectory.Exif),
 	ExifTagFacts(ExifTag.FocalLengthIn35mmFilm, ExifFieldType.Short, ExifDirectory.Exif),
-	ExifTagFacts(ExifTag.LensMake, ExifFieldType.Ascii, ExifDirectory.Exif),
-	ExifTagFacts(ExifTag.LensModel, ExifFieldType.Ascii, ExifDirectory.Exif)
+	ExifTagFacts(ExifTag.LensMake, ExifFieldType.ASCII, ExifDirectory.Exif),
+	ExifTagFacts(ExifTag.LensModel, ExifFieldType.ASCII, ExifDirectory.Exif),
 ];
 
 @realtime ExifTagFacts exifTagFacts(ExifTag tag) {
@@ -187,7 +187,7 @@ const ExifTagFacts[42] EXIF_TAGS = [
 	}
 }
 
-const ExifFieldType[12] EXIF_FIELD_TYPES = [ExifFieldType.Byte, ExifFieldType.Ascii, ExifFieldType.Short, ExifFieldType.Long, ExifFieldType.Rational, ExifFieldType.SByte, ExifFieldType.Undefined, ExifFieldType.SShort, ExifFieldType.SLong, ExifFieldType.SRational, ExifFieldType.Float, ExifFieldType.Double];
+const ExifFieldType[12] EXIF_FIELD_TYPES = [ExifFieldType.Byte, ExifFieldType.ASCII, ExifFieldType.Short, ExifFieldType.Long, ExifFieldType.Rational, ExifFieldType.SByte, ExifFieldType.Undefined, ExifFieldType.SShort, ExifFieldType.SLong, ExifFieldType.SRational, ExifFieldType.Float, ExifFieldType.Double];
 
 /// The type with the number `typeCode`, or `null` for one that btrc doesn't know.
 @inline @realtime public ExifFieldType? exifFieldTypeFromCode(u16 typeCode) {
