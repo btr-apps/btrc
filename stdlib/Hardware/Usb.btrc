@@ -330,7 +330,8 @@ public class VirtualUsbTransport implements IUsbTransport {
 
 /// Owned, deterministically closed (`@closes`) USB device session backed by `IUsbTransport`.
 public class UsbDevice {
-	UsbDeviceInfo devInfo;
+	/// Static device identification summary.
+	public const UsbDeviceInfo info;
 	Vector<UsbConfigurationInfo> configs;
 	IUsbTransport transport;
 	u8 activeConfiguration = 0;
@@ -339,7 +340,7 @@ public class UsbDevice {
 	bool closed = false;
 
 	UsbDevice(UsbDeviceInfo info, Vector<UsbConfigurationInfo> configurations, IUsbTransport transport) {
-		self.devInfo = info;
+		self.info = info;
 		self.configs = configurations.clone();
 		self.transport = transport;
 		self.activeConfiguration = configurations.isEmpty ? u8(0) : configurations[0].configurationValue;
@@ -360,9 +361,6 @@ public class UsbDevice {
 			throw StateError("USB device is closed");
 		}
 	}
-
-	/// Static device identification summary.
-	@inline @realtime public UsbDeviceInfo info { get => self.devInfo; }
 
 	/// Whether this device handle has been closed.
 	@inline @realtime public bool isClosed { get => self.closed; }

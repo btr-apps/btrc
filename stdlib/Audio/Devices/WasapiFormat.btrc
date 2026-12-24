@@ -26,11 +26,11 @@ ComGuid comGuid(u32 first, u16 second, u16 third, u64 last) {
 }
 
 /// One format, and the way between it and packed 32-bit float samples.
-class WasapiFormat {
-	WaveFormatExtensible wave;
-	WasapiSample sample;
-	i64 channels;
-	i64 sampleBytes;
+struct WasapiFormat {
+	const WaveFormatExtensible wave;
+	const WasapiSample sample;
+	const i64 channels;
+	const i64 sampleBytes;
 
 	/// `speakers` says which speaker each channel belongs to; zero for the first ones there are.
 	WasapiFormat(WasapiSample sample, i64 channels, f64 sampleRate, u32 speakers) {

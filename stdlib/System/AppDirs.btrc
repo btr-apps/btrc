@@ -62,44 +62,44 @@ public class ApplicationDirectories {
 		return Path.joinAll([profile, profileSuffix, appName], PathStyle.Windows);
 	}
 
-	static string resolveDir(string appName, TargetOs? targetOs, Map<string, string>? env, string appleSuffix, string xdgVar, string xdgSuffix, string winVar, string winSuffix, string webRoot) {
+	static string resolveDir(string appName, TargetOS? targetOs, Map<string, string>? env, string appleSuffix, string xdgVar, string xdgSuffix, string winVar, string winSuffix, string webRoot) {
 		ApplicationDirectories.validateAppName(appName);
-		TargetOs os = targetOs || currentTargetOs();
+		TargetOS os = targetOs || currentTargetOs();
 		switch (os) {
-			case TargetOs.MacOS:
+			case TargetOS.MacOS:
 				return Path.joinAll([ApplicationDirectories.requireHome(env), appleSuffix, appName], PathStyle.Posix);
-			case TargetOs.IOS:
+			case TargetOS.IOS:
 				return Path.joinAll([ApplicationDirectories.requireHome(env), appleSuffix, appName], PathStyle.Posix);
-			case TargetOs.IPadOS:
+			case TargetOS.IPadOS:
 				return Path.joinAll([ApplicationDirectories.requireHome(env), appleSuffix, appName], PathStyle.Posix);
-			case TargetOs.Linux:
+			case TargetOS.Linux:
 				return ApplicationDirectories.resolveXdg(xdgVar, xdgSuffix, appName, env);
-			case TargetOs.Android:
+			case TargetOS.Android:
 				return ApplicationDirectories.resolveXdg(xdgVar, xdgSuffix, appName, env);
-			case TargetOs.Windows:
+			case TargetOS.Windows:
 				return ApplicationDirectories.resolveWindows(winVar, winSuffix, appName, env);
-			case TargetOs.Web:
+			case TargetOS.Web:
 				return Path.join(webRoot, appName, PathStyle.Posix);
 		}
 	}
 
 	/// User configuration directory for `appName` (`~/Library/Application Support/{app}` on Apple, `XDG_CONFIG_HOME` / `~/.config/{app}` on Linux, `%APPDATA%\{app}` on Windows).
-	public static string configDir(string appName, TargetOs? targetOs = null, Map<string, string>? env = null) {
+	public static string configDir(string appName, TargetOS? targetOs = null, Map<string, string>? env = null) {
 		return ApplicationDirectories.resolveDir(appName, targetOs, env, "Library/Application Support", "XDG_CONFIG_HOME", ".config", "APPDATA", "AppData\\Roaming", "/config");
 	}
 
 	/// User cache directory for `appName` (`~/Library/Caches/{app}` on Apple, `XDG_CACHE_HOME` / `~/.cache/{app}` on Linux, `%LOCALAPPDATA%\{app}` on Windows).
-	public static string cacheDir(string appName, TargetOs? targetOs = null, Map<string, string>? env = null) {
+	public static string cacheDir(string appName, TargetOS? targetOs = null, Map<string, string>? env = null) {
 		return ApplicationDirectories.resolveDir(appName, targetOs, env, "Library/Caches", "XDG_CACHE_HOME", ".cache", "LOCALAPPDATA", "AppData\\Local", "/cache");
 	}
 
 	/// User persistent data directory for `appName` (`~/Library/Application Support/{app}` on Apple, `XDG_DATA_HOME` / `~/.local/share/{app}` on Linux, `%APPDATA%\{app}` on Windows).
-	public static string dataDir(string appName, TargetOs? targetOs = null, Map<string, string>? env = null) {
+	public static string dataDir(string appName, TargetOS? targetOs = null, Map<string, string>? env = null) {
 		return ApplicationDirectories.resolveDir(appName, targetOs, env, "Library/Application Support", "XDG_DATA_HOME", ".local/share", "APPDATA", "AppData\\Roaming", "/data");
 	}
 
 	/// User state directory for `appName` (`~/Library/Application Support/{app}` on Apple, `XDG_STATE_HOME` / `~/.local/state/{app}` on Linux, `%LOCALAPPDATA%\{app}` on Windows).
-	public static string stateDir(string appName, TargetOs? targetOs = null, Map<string, string>? env = null) {
+	public static string stateDir(string appName, TargetOS? targetOs = null, Map<string, string>? env = null) {
 		return ApplicationDirectories.resolveDir(appName, targetOs, env, "Library/Application Support", "XDG_STATE_HOME", ".local/state", "LOCALAPPDATA", "AppData\\Local", "/state");
 	}
 }

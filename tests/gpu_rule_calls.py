@@ -182,47 +182,49 @@ void shortConstants(Canvas c, Kernels k) {
 	} finally { pipe.close(); }
 }
 
-/// Both stages have a uniform buffer in slot 0, each its own. The second draw changes only the vertex shader's.
+/// Draws column 3 and column 5. Both stages have a uniform buffer in slot 0, each its own, and only the vertex shader gets
+/// another one for the second draw.
+void drawColumns(GpuCommandEncoder enc, GpuBuffer left, GpuBuffer right, GpuBuffer shade) {
+	enc.bindBuffer(0, left.id, 0, SHADER_STAGE_VERTEX);
+	enc.bindBuffer(0, shade.id, 0, SHADER_STAGE_PIXEL);
+	enc.draw(6);
+	enc.bindBuffer(0, right.id, 0, SHADER_STAGE_VERTEX);
+	enc.draw(6);
+}
+
+void columns(Canvas c, GpuRenderPipeline pipe, GpuBuffer left, GpuBuffer right, GpuBuffer shade) {
+	left.writeBytes(0, floats([3.0]));
+	right.writeBytes(0, floats([5.0]));
+	shade.writeBytes(0, floats([0.6]));
+	drawWith(c, pipe, (GpuCommandEncoder enc) => drawColumns(enc, left, right, shade));
+	Console.print(f"buffers of each stage: {picture(c.color)}");
+	// From 4 pixels left of the texture to the edge between its columns 3 and 4, and from its third row on.
+	drawWith(c, pipe, (GpuCommandEncoder enc) => {
+		enc.setScissor(Rect(-4.0, 1.6, 8.4, 1000.0));
+		drawColumns(enc, left, right, shade);
+	});
+	Console.print(f"scissor over three edges: {picture(c.color)}");
+}
+
 void ownBuffers(Canvas c, Kernels k) {
-	GpuRenderPipeline pipe = c.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("own", k.placed, k.tinted, [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)])); try {
+	GpuRenderPipeline own = c.dev.createRenderPipelineFromDesc(RenderPipelineDesc.create("own", k.placed, k.tinted, [], [], [ColorTargetState(GpuFormat.RGBA8Unorm)])); try {
+	GpuRenderPipeline mixed = mixedPipeline(c.dev, k.placed, k.mixed); try {
 	GpuBuffer left = c.dev.createBuffer(256, BUFFER_USAGE_UNIFORM); try {
 	GpuBuffer right = c.dev.createBuffer(256, BUFFER_USAGE_UNIFORM); try {
 	GpuBuffer shade = c.dev.createBuffer(256, BUFFER_USAGE_UNIFORM); try {
-		left.writeBytes(0, floats([3.0]));
-		right.writeBytes(0, floats([5.0]));
-		shade.writeBytes(0, floats([0.6]));
-		drawWith(c, pipe, (GpuCommandEncoder enc) => {
-			enc.bindBuffer(0, left.id, 0, SHADER_STAGE_VERTEX);
-			enc.bindBuffer(0, shade.id, 0, SHADER_STAGE_PIXEL);
-			enc.draw(6);
-			enc.bindBuffer(0, right.id, 0, SHADER_STAGE_VERTEX);
-			enc.draw(6);
-		});
-		Console.print(f"buffers of each stage: {picture(c.color)}");
-		// From 4 pixels left of the texture to the edge between its columns 3 and 4, and from its third row on.
-		drawWith(c, pipe, (GpuCommandEncoder enc) => {
-			enc.setScissor(Rect(-4.0, 1.6, 8.4, 1000.0));
-			enc.bindBuffer(0, left.id, 0, SHADER_STAGE_VERTEX);
-			enc.bindBuffer(0, shade.id, 0, SHADER_STAGE_PIXEL);
-			enc.draw(6);
-			enc.bindBuffer(0, right.id, 0, SHADER_STAGE_VERTEX);
-			enc.draw(6);
-		});
-		Console.print(f"scissor over three edges: {picture(c.color)}");
-		wrongStages(c, k, shade);
-	} finally { shade.close(); } } finally { right.close(); } } finally { left.close(); } } finally { pipe.close(); }
+		columns(c, own, left, right, shade);
+		wrongStages(c, mixed, shade);
+	} finally { shade.close(); } } finally { right.close(); } } finally { left.close(); } } finally { mixed.close(); } } finally { own.close(); }
 }
 
-void wrongStages(Canvas c, Kernels k, GpuBuffer buffer) {
-	GpuRenderPipeline pipe = mixedPipeline(c.dev, k.placed, k.mixed); try {
-		wrong("buffer for the other stage", () => drawWith(c, pipe, (GpuCommandEncoder enc) => {
-			enc.bindBuffer(0, buffer.id, 0, SHADER_STAGE_VERTEX);
-			enc.draw(6);
-		}));
-		wrong("compute stage in a render pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, SHADER_STAGE_COMPUTE)));
-		wrong("buffer for no stage", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, 0)));
-		wrong("buffer for an unknown stage", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, 9)));
-	} finally { pipe.close(); }
+void wrongStages(Canvas c, GpuRenderPipeline pipe, GpuBuffer buffer) {
+	wrong("buffer for the other stage", () => drawWith(c, pipe, (GpuCommandEncoder enc) => {
+		enc.bindBuffer(0, buffer.id, 0, SHADER_STAGE_VERTEX);
+		enc.draw(6);
+	}));
+	wrong("compute stage in a render pass", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, SHADER_STAGE_COMPUTE)));
+	wrong("buffer for no stage", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, 0)));
+	wrong("buffer for an unknown stage", () => drawWith(c, pipe, (GpuCommandEncoder enc) => enc.bindBuffer(0, buffer.id, 0, 9)));
 }
 
 void wrongCopySizes(GpuDevice dev, GpuBuffer a, GpuBuffer b, GpuTexture tex) {

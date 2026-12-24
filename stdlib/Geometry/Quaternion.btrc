@@ -18,7 +18,7 @@ const f64 QUATERNION_EPSILON = 1.0e-12;
 /// identity, which rotates nothing.
 public struct Quaternion implements IFormattable {
 	/// The three parts of the axis and `w`.
-	public f32x4 xyzw;
+	public const f32x4 xyzw;
 
 	@realtime public Quaternion(f32 x = 0.0, f32 y = 0.0, f32 z = 0.0, f32 w = 1.0) {
 		self.xyzw = Quaternion.normalize(f32x4(x, y, z, w));

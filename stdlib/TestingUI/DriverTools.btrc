@@ -4,12 +4,13 @@ import Library.Commands.{Command, CommandArguments, Commands};
 import Library.Core.Bytes.Ascii;
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
+import Library.Core.Time.Clock;
 import Library.Crypto.SHA256;
+import Library.System.File;
 import Library.System.Path;
 import Library.System.ProcessMetrics;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
-import Library.Testing.PlatformBridge;
 import Library.Testing.UI.ImageDiff;
 import Library.Testing.UI.LayoutAudit;
 import Library.Testing.UiTelemetry;
@@ -28,6 +29,15 @@ public const i64 DRIVER_MAX_DRAG_STEPS = 128;
 
 const u8 ASCII_CONTROL_LIMIT = 0x20;
 const u8 ASCII_DEL = 0x7F;
+
+/// Whether `path` itself is a symbolic link, and `false` when nothing is there.
+bool isLink(string path) {
+	try {
+		return File.linkInfo(path).isSymlink;
+	} catch (IError nothingThere) {
+		return false;
+	}
+}
 
 /// Validates an output file path against empty strings, trailing separators, `.`/`/`/`\` targets, control/DEL bytes, `..` or drive-relative traversal, and ancestor/leaf symlinks (supporting both `/` and `\` separators).
 public void validateDriverOutputPath(string path) {
@@ -76,11 +86,11 @@ public void validateDriverOutputPath(string path) {
 		if ((prefix.length == 2 && Ascii.isAlpha(prefix.byteAt(0)) && prefix.byteAt(1) == ':') || prefix == "/tmp" || prefix == "/var" || prefix == "/etc") {
 			continue;
 		}
-		if (platformIsSymlink(prefix)) {
+		if (isLink(prefix)) {
 			throw InvalidArgumentError("output path must not traverse a symbolic link");
 		}
 	}
-	if (platformIsSymlink(path)) {
+	if (isLink(path)) {
 		throw InvalidArgumentError("output path must not target a symbolic link");
 	}
 }
@@ -119,9 +129,9 @@ class DriverTools {
 			CommandParameter("x", ParameterKind.Number, false, "In logical pixels"),
 			CommandParameter("y", ParameterKind.Number, false, "In logical pixels")
 		]), (args) => tools.click(args));
-		made.register(Command("pointerMove", description = "Moves the pointer", parameters = [x, y]), (args) => tools.send(UiSyntheticEvent.PointerMove(args.number("x"), args.number("y"), platformMonotonicNanos())));
-		made.register(Command("pointerDown", description = "Presses the pointer", parameters = [x, y]), (args) => tools.send(UiSyntheticEvent.PointerDown(args.number("x"), args.number("y"), platformMonotonicNanos())));
-		made.register(Command("pointerUp", description = "Releases the pointer", parameters = [x, y]), (args) => tools.send(UiSyntheticEvent.PointerUp(args.number("x"), args.number("y"), platformMonotonicNanos())));
+		made.register(Command("pointerMove", description = "Moves the pointer", parameters = [x, y]), (args) => tools.send(UiSyntheticEvent.PointerMove(args.number("x"), args.number("y"), Clock.monotonicNanos())));
+		made.register(Command("pointerDown", description = "Presses the pointer", parameters = [x, y]), (args) => tools.send(UiSyntheticEvent.PointerDown(args.number("x"), args.number("y"), Clock.monotonicNanos())));
+		made.register(Command("pointerUp", description = "Releases the pointer", parameters = [x, y]), (args) => tools.send(UiSyntheticEvent.PointerUp(args.number("x"), args.number("y"), Clock.monotonicNanos())));
 		made.register(Command("drag", description = "Drags from (x0, y0) to (x1, y1)", parameters = [
 			CommandParameter("x0", ParameterKind.Number), CommandParameter("y0", ParameterKind.Number),
 			CommandParameter("x1", ParameterKind.Number), CommandParameter("y1", ParameterKind.Number),
@@ -157,9 +167,10 @@ class DriverTools {
 			return tools.sendTo(node, UiSyntheticEvent.SetSlider(node, value, commit), {"value": JSONValue.Number(value), "commit": JSONValue.Bool(commit)});
 		});
 		made.register(Command("toggleSwitch", description = "Toggles a switch, or sets it", parameters = [CommandParameter("checked", ParameterKind.Flag, false, "What it should be"), handle, tag]), (args) => tools.toggle(args));
-		Vector<string> inputs = [];
+		// By its own name, or by the shorter one that journeys use.
+		Map<string, string> inputs = {"text": "textInput", "key": "keyPress", "theme": "setTheme", "scale": "setScale", "slider": "setSlider", "toggle": "toggleSwitch"};
 		for command in made.all() {
-			inputs.push(command.name);
+			inputs[command.name] = command.name;
 		}
 		made.register(Command("events", description = "Does several of the inputs in their order", parameters = [
 			CommandParameter("events", ParameterKind.List, description = "Objects with the name of an input as `type`, and its arguments")
@@ -266,7 +277,7 @@ class DriverTools {
 		}
 		f64 x = args.number("x");
 		f64 y = args.number("y");
-		i64 now = platformMonotonicNanos();
+		i64 now = Clock.monotonicNanos();
 		bool pressed = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x, y, now));
 		return self.release(pressed, x, y, now + 1, {"x": JSONValue.Number(x), "y": JSONValue.Number(y)});
 	}
@@ -280,7 +291,7 @@ class DriverTools {
 		if (steps < 1 || steps > DRIVER_MAX_DRAG_STEPS) {
 			throw InvalidArgumentError(f"'steps' must be in 1..{DRIVER_MAX_DRAG_STEPS}");
 		}
-		i64 now = platformMonotonicNanos();
+		i64 now = Clock.monotonicNanos();
 		bool pressed = self.target.dispatchEvent(UiSyntheticEvent.PointerDown(x0, y0, now));
 		for (i64 i = 1; i <= steps; i += 1) {
 			f64 part = f64(i) / f64(steps);
@@ -342,13 +353,13 @@ class DriverTools {
 		return JSONValue.Object(answer);
 	}
 
-	private static JSONValue events(Commands commands, Vector<string> inputs, Vector<JSONValue> events) {
+	private static JSONValue events(Commands commands, Map<string, string> inputs, Vector<JSONValue> events) {
 		Vector<JSONValue> results = Vector<JSONValue>(events.length);
 		i64 taken = 0;
 		for (i64 i = 0; i < events.length; i += 1) {
 			Map<string, JSONValue>? event = JSON.asObject(events[i]);
-			string? kind = event != null ? JSON.asString(event["type"]) : null;
-			if (event == null || kind == null || !inputs.contains(kind)) {
+			string? kind = event != null ? inputs[JSON.asString(event["type"]) || ""] : null;
+			if (event == null || kind == null) {
 				throw InvalidArgumentError(f"events[{i}] must be an object with the name of an input as 'type'");
 			}
 			event.remove("type");
@@ -397,7 +408,7 @@ class DriverTools {
 		MemoryRange<u8> png = ImageDiff.encodeRgbaFramePng(frame);
 		Map<string, JSONValue> answer = {"width": JSONValue.Int(frame.width), "height": JSONValue.Int(frame.height), "bytes": JSONValue.Int(png.length), "sha256": JSONValue.Text(SHA256.hashHex(frame.bytes)), "png_sha256": JSONValue.Text(SHA256.hashHex(png))};
 		if (path != null) {
-			platformWriteBytes(path, png);
+			File.writeBytes(path, png);
 			answer["path"] = JSONValue.Text(path);
 		}
 		return JSONValue.Object(answer);

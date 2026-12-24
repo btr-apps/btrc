@@ -725,8 +725,9 @@ class ScriptMachine {
 
 	/// Does the instruction before `at`.
 	private void slow(i64 at, i64 left) {
-		self.enter(at, left);
+		// Before `enter`, which takes a `Stop` out.
 		Code code = self.program.code[at - 1];
+		self.enter(at, left);
 		try {
 			self.operate(code);
 		} catch (ScriptRuntimeError error) {

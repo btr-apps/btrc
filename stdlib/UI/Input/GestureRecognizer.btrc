@@ -23,32 +23,32 @@ public class GestureRecognizer {
 	private f64 dragThresh;
 	private i64 dblClickNs;
 	private f64 fineScale;
-	private GesturePhase curPhase = GesturePhase.Idle;
-	private Handle<View> targetNode = Handle();
+	public GesturePhase phase { get; private set; } = GesturePhase.Idle;
+	public Handle<View> activeTarget { get; private set; } = Handle();
 	private f64 downX = 0.0;
 	private f64 downY = 0.0;
 	private f64 prevX = 0.0;
 	private f64 prevY = 0.0;
-	private f64 curDeltaX = 0.0;
-	private f64 curDeltaY = 0.0;
-	private f64 accumDeltaX = 0.0;
-	private f64 accumDeltaY = 0.0;
-	private f64 initVal = 0.0;
-	private f64 curVal = 0.0;
+	public f64 lastDeltaX { get; private set; } = 0.0;
+	public f64 lastDeltaY { get; private set; } = 0.0;
+	public f64 totalDeltaX { get; private set; } = 0.0;
+	public f64 totalDeltaY { get; private set; } = 0.0;
+	public f64 initialValue { get; private set; } = 0.0;
+	public f64 previewValue { get; private set; } = 0.0;
 	private f64 valMin = 0.0;
 	private f64 valMax = 1.0;
 	private f64 valScale = 1.0;
-	private f64 zoomFac = 1.0;
-	private bool fineActive = false;
+	public f64 lastZoomFactor { get; private set; } = 1.0;
+	public bool isFineMode { get; private set; } = false;
 	private bool dividerMode = false;
-	private i64 lastEventNs = 0;
-	private i64 lastIntervalNs = 0;
+	public i64 lastTimestampNanos { get; private set; } = 0;
+	public i64 lastEventIntervalNanos { get; private set; } = 0;
 	private Handle<View> lastClickTarget = Handle();
 	private i64 lastClickNs = -1;
 	private f64 lastClickX = 0.0;
 	private f64 lastClickY = 0.0;
-	private i64 commitCount = 0;
-	private i64 cancelCount = 0;
+	public i64 totalCommits { get; private set; } = 0;
+	public i64 totalCancels { get; private set; } = 0;
 
 	/// Creates a gesture recognizer with configurable pixel drag threshold, double-click window (ns), and Option/Alt fine multiplier.
 	public GestureRecognizer(f64 dragThresholdPx = DEFAULT_DRAG_THRESHOLD_PX, i64 doubleClickWindowNanos = DEFAULT_DOUBLE_CLICK_NANOS, f64 optionFineScale = DEFAULT_OPTION_FINE_SCALE) {
@@ -66,35 +66,15 @@ public class GestureRecognizer {
 		self.fineScale = optionFineScale;
 	}
 
-	@inline @realtime public GesturePhase phase { get => self.curPhase; }
-	@inline @realtime public Handle<View> activeTarget { get => self.targetNode; }
-	@inline @realtime public f64 lastDeltaX { get => self.curDeltaX; }
-	@inline @realtime public f64 lastDeltaY { get => self.curDeltaY; }
-	@inline @realtime public f64 totalDeltaX { get => self.accumDeltaX; }
-	@inline @realtime public f64 totalDeltaY { get => self.accumDeltaY; }
-	@inline @realtime public f64 initialValue { get => self.initVal; }
-	@inline @realtime public f64 previewValue { get => self.curVal; }
-	@inline @realtime public f64 lastZoomFactor { get => self.zoomFac; }
-	@inline @realtime public i64 lastTimestampNanos { get => self.lastEventNs; }
-	@inline @realtime public i64 lastEventIntervalNanos { get => self.lastIntervalNs; }
-	@inline @realtime public bool isFineMode { get => self.fineActive; }
-	@inline @realtime public bool isActive { get => self.curPhase != GesturePhase.Idle; }
-	@inline @realtime @range(min = 0) public i64 totalCommits { get {
-		i64 v = self.commitCount;
-		return v >= 0 ? v : 0;
-	} }
-	@inline @realtime @range(min = 0) public i64 totalCancels { get {
-		i64 v = self.cancelCount;
-		return v >= 0 ? v : 0;
-	} }
+	@inline @realtime public bool isActive { get => self.phase != GesturePhase.Idle; }
 
 	@inline @realtime private void recordTimestamp(i64 timestampNanos) {
-		if (self.lastEventNs > 0 && timestampNanos >= self.lastEventNs) {
-			self.lastIntervalNs = timestampNanos - self.lastEventNs;
+		if (self.lastTimestampNanos > 0 && timestampNanos >= self.lastTimestampNanos) {
+			self.lastEventIntervalNanos = timestampNanos - self.lastTimestampNanos;
 		} else {
-			self.lastIntervalNs = 0;
+			self.lastEventIntervalNanos = 0;
 		}
-		self.lastEventNs = timestampNanos;
+		self.lastTimestampNanos = timestampNanos;
 	}
 
 	/// Begins a pointer press on `target` at `(x, y)` stamped with raw `timestampNanos` (`@realtime`, zero alloc).
@@ -103,58 +83,58 @@ public class GestureRecognizer {
 			return;
 		}
 		self.recordTimestamp(timestampNanos);
-		self.curPhase = GesturePhase.Pressed;
-		self.targetNode = target;
+		self.phase = GesturePhase.Pressed;
+		self.activeTarget = target;
 		self.downX = x;
 		self.downY = y;
 		self.prevX = x;
 		self.prevY = y;
-		self.curDeltaX = 0.0;
-		self.curDeltaY = 0.0;
-		self.accumDeltaX = 0.0;
-		self.accumDeltaY = 0.0;
+		self.lastDeltaX = 0.0;
+		self.lastDeltaY = 0.0;
+		self.totalDeltaX = 0.0;
+		self.totalDeltaY = 0.0;
 		self.valMin = Math.isFinite(minValue) ? minValue : 0.0;
 		self.valMax = Math.isFinite(maxValue) && maxValue >= self.valMin ? maxValue : self.valMin;
-		self.initVal = Math.isFinite(initialValue) ? Math.clamp(initialValue, self.valMin, self.valMax) : self.valMin;
-		self.curVal = self.initVal;
+		self.initialValue = Math.isFinite(initialValue) ? Math.clamp(initialValue, self.valMin, self.valMax) : self.valMin;
+		self.previewValue = self.initialValue;
 		self.valScale = Math.isFinite(valuePerPixel) ? valuePerPixel : 0.005;
 		self.dividerMode = isDivider;
-		self.fineActive = false;
+		self.isFineMode = false;
 	}
 
 	/// Processes pointer motion at raw `timestampNanos`; scales deltas by `optionFineScale` (`0.1x`) when `optionFine` is true (`@realtime`).
 	@realtime public GestureActionKind pointerMove(f64 x, f64 y, i64 timestampNanos, bool optionFine = false) {
-		if (!Math.isFinite(x) || !Math.isFinite(y) || self.curPhase == GesturePhase.Idle) {
+		if (!Math.isFinite(x) || !Math.isFinite(y) || self.phase == GesturePhase.Idle) {
 			return GestureActionKind.None;
 		}
 		self.recordTimestamp(timestampNanos);
-		self.fineActive = optionFine;
+		self.isFineMode = optionFine;
 		f64 rawDx = x - self.prevX;
 		f64 rawDy = y - self.prevY;
 		self.prevX = x;
 		self.prevY = y;
-		if (self.curPhase == GesturePhase.Pressed) {
+		if (self.phase == GesturePhase.Pressed) {
 			f64 dist = Math.hypot(x - self.downX, y - self.downY);
 			if (dist < self.dragThresh) {
 				return GestureActionKind.None;
 			}
-			self.curPhase = self.dividerMode ? GesturePhase.DividerDrag : GesturePhase.Dragging;
+			self.phase = self.dividerMode ? GesturePhase.DividerDrag : GesturePhase.Dragging;
 			rawDx = x - self.downX;
 			rawDy = y - self.downY;
 		}
 		f64 mul = optionFine ? self.fineScale : 1.0;
 		f64 dx = rawDx * mul;
 		f64 dy = rawDy * mul;
-		self.curDeltaX = dx;
-		self.curDeltaY = dy;
-		self.accumDeltaX += dx;
-		self.accumDeltaY += dy;
+		self.lastDeltaX = dx;
+		self.lastDeltaY = dy;
+		self.totalDeltaX += dx;
+		self.totalDeltaY += dy;
 		f64 primaryDelta = Math.absFloat(dx) >= Math.absFloat(dy) ? dx : (-dy);
-		f64 nextV = self.curVal + primaryDelta * self.valScale;
+		f64 nextV = self.previewValue + primaryDelta * self.valScale;
 		if (Math.isFinite(nextV)) {
-			self.curVal = Math.clamp(nextV, self.valMin, self.valMax);
+			self.previewValue = Math.clamp(nextV, self.valMin, self.valMax);
 		}
-		if (self.curPhase == GesturePhase.DividerDrag) {
+		if (self.phase == GesturePhase.DividerDrag) {
 			return GestureActionKind.DividerPreview;
 		}
 		return GestureActionKind.DragPreview;
@@ -162,25 +142,25 @@ public class GestureRecognizer {
 
 	/// Completes a pointer press/drag at raw `timestampNanos`, emitting `Click`, `DoubleClick`, `DragCommit`, or `DividerCommit` (`@realtime`).
 	@realtime public GestureActionKind pointerUp(f64 x, f64 y, i64 timestampNanos) {
-		if (self.curPhase == GesturePhase.Idle) {
+		if (self.phase == GesturePhase.Idle) {
 			return GestureActionKind.None;
 		}
 		self.recordTimestamp(timestampNanos);
-		GesturePhase ended = self.curPhase;
-		self.curPhase = GesturePhase.Idle;
+		GesturePhase ended = self.phase;
+		self.phase = GesturePhase.Idle;
 		if (ended == GesturePhase.Dragging) {
-			self.commitCount += 1;
+			self.totalCommits += 1;
 			return GestureActionKind.DragCommit;
 		}
 		if (ended == GesturePhase.DividerDrag) {
-			self.commitCount += 1;
+			self.totalCommits += 1;
 			return GestureActionKind.DividerCommit;
 		}
 		if (ended == GesturePhase.Pressed) {
 			bool withinTime = self.lastClickNs >= 0 && timestampNanos >= self.lastClickNs && (timestampNanos - self.lastClickNs) <= self.dblClickNs;
 			bool withinDist = Math.isFinite(x) && Math.isFinite(y) && Math.hypot(x - self.lastClickX, y - self.lastClickY) <= (self.dragThresh * 2.0 + 2.0);
-			bool isDouble = withinTime && withinDist && self.lastClickTarget == self.targetNode;
-			self.lastClickTarget = self.targetNode;
+			bool isDouble = withinTime && withinDist && self.lastClickTarget == self.activeTarget;
+			self.lastClickTarget = self.activeTarget;
 			self.lastClickNs = isDouble ? -1 : timestampNanos;
 			self.lastClickX = Math.isFinite(x) ? x : self.downX;
 			self.lastClickY = Math.isFinite(y) ? y : self.downY;
@@ -191,20 +171,20 @@ public class GestureRecognizer {
 
 	/// Cancels an active drag or divider gesture (e.g. on `Escape`), reverting `previewValue` to `initialValue` (`@realtime`).
 	@realtime public GestureActionKind cancel(i64 timestampNanos = 0) {
-		if (self.curPhase == GesturePhase.Idle) {
+		if (self.phase == GesturePhase.Idle) {
 			return GestureActionKind.None;
 		}
 		if (timestampNanos > 0) {
 			self.recordTimestamp(timestampNanos);
 		}
-		GesturePhase prev = self.curPhase;
-		self.curPhase = GesturePhase.Idle;
-		self.curVal = self.initVal;
-		self.curDeltaX = 0.0;
-		self.curDeltaY = 0.0;
-		self.accumDeltaX = 0.0;
-		self.accumDeltaY = 0.0;
-		self.cancelCount += 1;
+		GesturePhase prev = self.phase;
+		self.phase = GesturePhase.Idle;
+		self.previewValue = self.initialValue;
+		self.lastDeltaX = 0.0;
+		self.lastDeltaY = 0.0;
+		self.totalDeltaX = 0.0;
+		self.totalDeltaY = 0.0;
+		self.totalCancels += 1;
 		if (prev == GesturePhase.DividerDrag) {
 			return GestureActionKind.DividerCancel;
 		}
@@ -217,10 +197,10 @@ public class GestureRecognizer {
 			return GestureActionKind.None;
 		}
 		self.recordTimestamp(timestampNanos);
-		self.targetNode = target;
-		self.curDeltaX = panDx;
-		self.curDeltaY = panDy;
-		self.zoomFac = zoomFactor;
+		self.activeTarget = target;
+		self.lastDeltaX = panDx;
+		self.lastDeltaY = panDy;
+		self.lastZoomFactor = zoomFactor;
 		return GestureActionKind.PanZoom;
 	}
 }
