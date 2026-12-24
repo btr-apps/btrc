@@ -720,6 +720,45 @@ void main() {
 """), ["wrong 0, found and not found true"])
 
 
+class Ranges(Text):
+    # Today the message has only the start: "index 1 out of range for length 4", though 1 is inside the text.
+    @unittest.expectedFailure
+    def test_the_error_names_both_numbers(self):
+        self.assertEqual(self.run_program("Ranges", """
+import Library.Core.Collections.Array;
+
+void show(Function<void()> call) {
+	try {
+		call();
+		Console.print("fine");
+	} catch (IndexError error) {
+		Console.print(error.message());
+	}
+}
+void main() {
+	string text = "1000";
+	show(() => { text.substring(1, 4); });
+	show(() => { text.substring(4, 0); });
+	show(() => { text.substring(-1, 2); });
+	show(() => { text.substring(2, -1); });
+	show(() => { text.substring(I64_MAX, I64_MAX); });
+	MemoryRange<u16> numbers = MemoryRange.allocate<u16>(4);
+	show(() => { numbers.subrange(1, 4); });
+	show(() => { numbers.slice(I64_MAX, 1); });
+	Array<i64> four = Array<i64>(4, 0);
+	Array<i64> two = Array<i64>(2, 0);
+	show(() => { four.copyRange(1, two, 0, 3); });
+	show(() => { four.copyRange(3, two, 0, 2); });
+	show(() => { four.copyRange(2, two, 0, 2); });
+}
+"""), ["start 1 with count 4 is out of range for length 4", "fine",
+        "start -1 with count 2 is out of range for length 4", "start 2 with count -1 is out of range for length 4",
+        "start 9223372036854775807 with count 9223372036854775807 is out of range for length 4",
+        "start 1 with count 4 is out of range for length 4",
+        "start 9223372036854775807 with count 1 is out of range for length 4",
+        "start 0 with count 3 is out of range for length 2", "start 3 with count 2 is out of range for length 4", "fine"])
+
+
 class Characters(Text):
     def test_split_by_nothing_gives_whole_characters(self):
         self.run_program("SplitByNothing", """
