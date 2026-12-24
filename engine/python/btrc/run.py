@@ -51,7 +51,7 @@ class Run:
         self.emit_lines, self.compiles, self.keep_seconds = False, True, keep_seconds
         self.last = last if last is not None and last.get("store") == str(self.store.root) else None
         self.written, self.roots, self.others = set(), list(inputs.roots), {}
-        self.reads, self.loaded, self.generated = 0, {}, {}
+        self.reads, self.loaded, self.generated, self.places = 0, {}, {}, {}
 
     def run(self, started: float) -> Result:
         steps, in_workers, value, outputs = [], 0, None, ()
@@ -111,6 +111,7 @@ class Run:
 
     def rules(self) -> dict:
         return {"file": self.file, "files": self.files, "compiler": self.compiler_leaf, "sdkroot": self.sdkroot_leaf,
+                "places": self.places_leaf,
                 "toolchain": self.toolchain, "bindings": self.bindings_rule, "bind entry": self.bind_entry_rule,
                 "bind inc": self.bind_inc_rule, "generated": self.generated_rule, "gen entry": self.gen_entry_rule,
                 "link flags": self.link_flags_rule, "table": self.table, "module": self.module,
@@ -184,6 +185,7 @@ class Run:
         for path in set(self.record["inputs"]) | set(self.record.get("absent_inputs", ())) | set(self.digests):
             engine.change(("file", path), self.digests.get(path))
         engine.change(("compiler",), self.compiler)
+        engine.change(("places",), self.places)
         engine.change(("sdkroot",), os.environ.get("SDKROOT", ""))
         for path, entry in self.outputs.items():
             if stamp_of(path) != entry[:3]:
@@ -218,8 +220,8 @@ class Run:
             "store": str(self.store.root), "identity": self.identity, "environment": env,
             "target": self.target_name, "profile": self.profile, "compiles": self.compiles,
             "outputs_list": list(value.get("outputs", ())), "suffixes": list(self.inputs.suffixes),
-            "roots": self.roots, "list": self.inputs.files(self.compiles), "inputs": live_stamps,
-            "extra_inputs": live_extra, "absent_inputs": live_absent, "outputs": self.outputs,
+            "roots": self.roots, "places": self.places, "list": self.inputs.files(self.compiles),
+            "inputs": live_stamps, "extra_inputs": live_extra, "absent_inputs": live_absent, "outputs": self.outputs,
             "saved": time.time_ns(), "steps": [(step.stage, step.name) for step in steps],
             "diagnostics": value["diagnostics"], "executable": value["executable"]}, self.target_name, self.profile)
         if not self.inputs.target:
@@ -324,6 +326,12 @@ class Run:
 
     def compiler_leaf(self):
         return self.compiler
+        yield
+
+    def places_leaf(self):
+        """The folder that each package's dependencies are in, with links resolved: another checkout of the compiler
+        has the standard library somewhere else."""
+        return self.places
         yield
 
     def sdkroot_leaf(self):

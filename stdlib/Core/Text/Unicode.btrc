@@ -25,33 +25,33 @@ const i32 HANGUL_SCOUNT = 11172;
 public class Unicode {
 	/// Returns the Unicode General Category of `cp`.
 	@inline @realtime public static UnicodeCategory category(i32 cp) {
-		return unicodeCategory(cp);
+		return kindOf(cp).category;
 	}
 
 	/// Whether `cp` is a Unicode letter (`Lu`, `Ll`, `Lt`, `Lm`, or `Lo`).
 	@inline @realtime public static bool isLetter(i32 cp) {
-		u8 c = u8(unicodeCategory(cp));
+		u8 c = u8(kindOf(cp).category);
 		return c >= u8(UnicodeCategory.Lu) && c <= u8(UnicodeCategory.Lo);
 	}
 
 	/// Whether `cp` is an uppercase letter (`Lu`).
 	@inline @realtime public static bool isUppercase(i32 cp) {
-		return unicodeCategory(cp) == UnicodeCategory.Lu;
+		return kindOf(cp).category == UnicodeCategory.Lu;
 	}
 
 	/// Whether `cp` is a lowercase letter (`Ll`).
 	@inline @realtime public static bool isLowercase(i32 cp) {
-		return unicodeCategory(cp) == UnicodeCategory.Ll;
+		return kindOf(cp).category == UnicodeCategory.Ll;
 	}
 
 	/// Whether `cp` is a decimal digit (`Nd`).
 	@inline @realtime public static bool isDigit(i32 cp) {
-		return unicodeCategory(cp) == UnicodeCategory.Nd;
+		return kindOf(cp).category == UnicodeCategory.Nd;
 	}
 
 	/// Whether `cp` is a combining mark (`Mn`, `Mc`, or `Me`).
 	@inline @realtime public static bool isMark(i32 cp) {
-		u8 c = u8(unicodeCategory(cp));
+		u8 c = u8(kindOf(cp).category);
 		return c >= u8(UnicodeCategory.Mn) && c <= u8(UnicodeCategory.Me);
 	}
 
@@ -60,18 +60,18 @@ public class Unicode {
 		if (cp == '\t' || cp == '\n' || cp == 0x0B || cp == 0x0C || cp == '\r' || cp == ' ' || cp == 0x85) {
 			return true;
 		}
-		u8 c = u8(unicodeCategory(cp));
+		u8 c = u8(kindOf(cp).category);
 		return c >= u8(UnicodeCategory.Zs) && c <= u8(UnicodeCategory.Zp);
 	}
 
 	/// Lowercases a single Unicode code point.
 	@inline @realtime public static i32 toLowerChar(i32 cp) {
-		return unicodeToLower(cp);
+		return cp + kindOf(cp).lower;
 	}
 
 	/// Uppercases a single Unicode code point.
 	@inline @realtime public static i32 toUpperChar(i32 cp) {
-		return unicodeToUpper(cp);
+		return cp + kindOf(cp).upper;
 	}
 
 	/// Returns a new string with every code point mapped to lowercase.
@@ -80,7 +80,7 @@ public class Unicode {
 		i64 i = 0;
 		while (i < text.length) {
 			var (cp, step) = UTF8.decodeNextString(text, i);
-			sb.appendChar(cp < 0 ? 0xFFFD : unicodeToLower(cp));
+			sb.appendChar(cp < 0 ? 0xFFFD : Unicode.toLowerChar(cp));
 			i += step;
 		}
 		return sb.toString();
@@ -92,7 +92,7 @@ public class Unicode {
 		i64 i = 0;
 		while (i < text.length) {
 			var (cp, step) = UTF8.decodeNextString(text, i);
-			sb.appendChar(cp < 0 ? 0xFFFD : unicodeToUpper(cp));
+			sb.appendChar(cp < 0 ? 0xFFFD : Unicode.toUpperChar(cp));
 			i += step;
 		}
 		return sb.toString();
@@ -100,12 +100,12 @@ public class Unicode {
 
 	/// Canonical Combining Class (`0..254`) of `cp`.
 	@inline @realtime public static i64 combiningClass(i32 cp) {
-		return unicodeCombiningClass(cp);
+		return i64(kindOf(cp).combiningClass);
 	}
 
 	/// Terminal/monospaced East Asian display width (`0`, `1`, or `2`) of `cp`.
 	@inline @realtime public static i64 charWidth(i32 cp) {
-		return unicodeDisplayWidth(cp);
+		return i64(kindOf(cp).width);
 	}
 
 	/// Total display column width of UTF-8 `text`.
@@ -114,7 +114,7 @@ public class Unicode {
 		i64 i = 0;
 		while (i < text.length) {
 			var (cp, step) = UTF8.decodeNextString(text, i);
-			total += cp < 0 ? 1 : unicodeDisplayWidth(cp);
+			total += cp < 0 ? 1 : Unicode.charWidth(cp);
 			i += step;
 		}
 		return total;
@@ -133,10 +133,10 @@ public class Unicode {
 			}
 			return;
 		}
-		i32 base = unicodeDecomposeBase(cp);
-		if (base != 0) {
-			Unicode.decomposeInto(base, out);
-			out.push(unicodeDecomposeMark(cp));
+		Parts parts = partsOf(cp);
+		if (parts.base != 0) {
+			Unicode.decomposeInto(i32(parts.base), out);
+			out.push(i32(parts.mark));
 			return;
 		}
 		out.push(cp);
@@ -146,14 +146,14 @@ public class Unicode {
 		i64 n = cps.length;
 		for (i64 i = 1; i < n; i += 1) {
 			i32 cur = cps[i];
-			i64 curCcc = unicodeCombiningClass(cur);
+			i64 curCcc = Unicode.combiningClass(cur);
 			if (curCcc == 0) {
 				continue;
 			}
 			i64 j = i - 1;
 			while (j >= 0) {
 				i32 prev = cps[j];
-				i64 prevCcc = unicodeCombiningClass(prev);
+				i64 prevCcc = Unicode.combiningClass(prev);
 				if (prevCcc == 0 || prevCcc <= curCcc) {
 					break;
 				}
@@ -183,7 +183,7 @@ public class Unicode {
 		if (a >= HANGUL_SBASE && a < HANGUL_SBASE + HANGUL_SCOUNT && ((a - HANGUL_SBASE) % HANGUL_TCOUNT) == 0 && b > HANGUL_TBASE && b < HANGUL_TBASE + HANGUL_TCOUNT) {
 			return a + (b - HANGUL_TBASE);
 		}
-		return unicodeComposePair(a, b);
+		return composedOf(a, b);
 	}
 
 	/// Canonical Decomposition followed by Canonical Composition (NFC).
@@ -201,7 +201,7 @@ public class Unicode {
 		i64 starterIdx = -1;
 		i64 lastCcc = -1;
 		for ch in cps {
-			i64 ccc = unicodeCombiningClass(ch);
+			i64 ccc = Unicode.combiningClass(ch);
 			if (starterIdx >= 0 && (lastCcc < ccc || lastCcc == 0)) {
 				i32 composed = Unicode.composeTwo(out[starterIdx], ch);
 				if (composed != 0) {
@@ -225,7 +225,7 @@ public class Unicode {
 		if (cp >= HANGUL_SBASE && cp < HANGUL_SBASE + HANGUL_SCOUNT) {
 			return ((cp - HANGUL_SBASE) % HANGUL_TCOUNT) == 0 ? GraphemeBreakProp.LV : GraphemeBreakProp.LVT;
 		}
-		return unicodeGraphemeBreak(cp);
+		return kindOf(cp).graphemeBreak;
 	}
 
 	@inline @realtime private static bool isControlOrNewline(GraphemeBreakProp p) {

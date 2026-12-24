@@ -1,14 +1,15 @@
 """A content-addressed store with an action cache: the layout Bazel and LLVM's CAS use.
 
-    actions/ef/efgh...  what an action produced, named by the hash of its inputs: "=" and the bytes
-                        themselves when they're small, or "@" and the name of a blob
+    actions/ef/efgh...  what an action produced, named by the hash of its inputs: "=", the SHA-256 of
+                        the bytes and the bytes themselves when they're small, or "@" and the name of a blob
     blobs/ab/abcd...    larger outputs, named by their SHA-256, so equal ones are kept once
     lang/<id>           marshal-packed parsed .btrd tables, keyed by raw .btrd, reader.py and lexer.py digests
     costs.json          what the scheduler has measured on this machine, and when the store was last swept
     live/<id>.json      a package whose build graph says which actions it still uses
 
 Entries are written under a temporary name and renamed into place, and one key always names the
-same bytes, so builds running at the same time can share a store without a lock. A build writes
+same bytes, so builds running at the same time can share a store without a lock. An entry whose
+bytes aren't those of its name, as after a full disk, is deleted and made again. A build writes
 entries on a separate thread, so the thread that runs the build never waits on the disk, and it
 reads its own entries back from memory.
 
@@ -22,11 +23,13 @@ import json
 import marshal
 import os
 import queue
+import re
 import threading
 import time
 from pathlib import Path
 
 INLINE = 64 * 1024  # outputs up to this size live in their action's file
+NAME = re.compile(r"[0-9a-f]{64}")  # of a blob
 WRITERS = 4  # background store writer threads, started on demand as the queue grows
 
 
@@ -68,14 +71,18 @@ class Store:
         if action in self.recent:
             return self.recent[action]
         try:
-            with open(os.path.join(self.root, "actions", action[:2], action), "rb") as file:
+            with open(path := os.path.join(self.root, "actions", action[:2], action), "rb") as file:
                 entry = file.read()
-            if entry[:1] == b"=":
-                return entry[1:]
-            with open(os.path.join(self.root, "blobs", entry[1:3].decode(), entry[1:].decode()), "rb") as file:
-                return file.read()
+            name, data = entry[1:65].decode("ascii", "replace"), entry[65:]
+            if entry[:1] == b"@" and NAME.fullmatch(name):
+                with open(path := os.path.join(self.root, "blobs", name[:2], name), "rb") as file:
+                    data = file.read()
+            if digest(data) == name:
+                return data
+            os.unlink(path)
         except FileNotFoundError:
-            return None
+            pass
+        return None
 
     def put(self, action: str, data: bytes) -> None:
         self.used.add(action)
@@ -93,10 +100,11 @@ class Store:
         while (entry := self.writes.get()) is not None:
             action, data = entry
             try:
-                if len(data) <= INLINE:
-                    self.write(os.path.join(self.root, "actions", action[:2], action), b"=" + data, replace=False)
-                    continue
                 blob = digest(data)
+                if len(data) <= INLINE:
+                    self.write(os.path.join(self.root, "actions", action[:2], action), b"=" + blob.encode() + data,
+                               replace=False)
+                    continue
                 self.write(os.path.join(self.root, "blobs", blob[:2], blob), data, replace=False)
                 self.write(os.path.join(self.root, "actions", action[:2], action), b"@" + blob.encode(), replace=False)
             except Exception as err:
@@ -155,7 +163,7 @@ class Store:
                 with open(path, "rb") as file:
                     entry = file.read(65)
                 if entry[:1] == b"@":
-                    pointed.add(entry[1:].decode())
+                    pointed.add(entry[1:].decode("ascii", "replace"))
         for path in (self.root / "blobs").glob("*/*"):
             if path.name not in pointed and path.stat().st_mtime_ns < cutoff:
                 path.unlink()

@@ -60,7 +60,7 @@ public class Inspector implements IUiWidget {
 		self.rowCount += 1;
 		u64 lbl = host.createNode(ControlKind.Label, scopedTag(self.prefix, f"sec_{idx}"));
 		host.tree.setText(lbl, title);
-		host.tree.setFontSize(lbl, f64(typeScaleSize(TypeScale.Headline)));
+		host.tree.setFontSize(lbl, f64(typeScaleSize(Font.Headline)));
 		host.tree.setPreferredSize(lbl, 0.0, 24.0);
 		host.appendChild(self.contentH, lbl);
 		return lbl;
