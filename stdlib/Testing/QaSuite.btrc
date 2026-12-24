@@ -13,14 +13,14 @@ public const i64 QA_DEFAULT_MAX_RSS_BYTES = 536870912;
 /// What a run may cost at most, which `QaSuite` and `UiMonkey` check.
 public struct QaBudget {
 	/// The refresh rate of the display, and the time that it leaves for one frame.
-	public f64 displayRefreshHz;
-	public i64 frameBudgetNanos;
+	public const f64 displayRefreshHz;
+	public const i64 frameBudgetNanos;
 	/// Heap allocations allowed in one frame, or `null` when this budget doesn't ask about them.
-	public i64? maxFrameAllocs;
+	public const i64? maxFrameAllocs;
 	/// The most resident memory in bytes, where 0 means any amount.
-	public i64 maxRssBytes;
+	public const i64 maxRssBytes;
 	/// How many frames may take longer than `frameBudgetNanos`.
-	public i64 maxHitches;
+	public const i64 maxHitches;
 
 	/// Creates a validated `QaBudget` keyed to live `displayRefreshHz` (no hardcoded refresh default).
 	public QaBudget(f64 displayRefreshHz, i64? maxFrameAllocs = 0, i64 maxRssBytes = QA_DEFAULT_MAX_RSS_BYTES, i64 maxHitches = 0) {
@@ -54,6 +54,11 @@ public struct QaBudget {
 		return QaBudget(self.displayRefreshHz, self.maxFrameAllocs, self.maxRssBytes, limit);
 	}
 
+	/// Whether two budgets ask for the same.
+	@inline @noThrow public bool operator ==(QaBudget other) {
+		return self.displayRefreshHz == other.displayRefreshHz && Measure.same(self.maxFrameAllocs, other.maxFrameAllocs) && self.maxRssBytes == other.maxRssBytes && self.maxHitches == other.maxHitches;
+	}
+
 	/// Evaluates observed metrics against this budget, returning any violations. A metric that is `null` wasn't
 	/// measured, which is a violation of every limit that asks for it.
 	public Vector<QaViolation> evaluate(i64? frameNanos, i64? maxObservedAllocs, i64? peakRssBytes, i64 hitchCount) {
@@ -84,14 +89,14 @@ public struct QaBudget {
 
 /// Something wrong that a run found: a state it can't reach, an invariant that doesn't hold, or a limit of the budget.
 public struct QaViolation {
-	public QaSeverity severity;
+	public const QaSeverity severity;
 	/// What kind of mistake it is, for a program to read, such as `"invariant_failed"`.
-	public string code;
+	public const string code;
 	/// What happened, for a person to read.
-	public string message;
+	public const string message;
 	/// The state and the action where it happened, or `""`.
-	public string stateName = "";
-	public string edgeName = "";
+	public const string stateName = "";
+	public const string edgeName = "";
 
 	/// Whether this violation fails the QA gate.
 	@inline @realtime public bool failsGate { get => qaSeverityFailsGate(self.severity); }
@@ -121,12 +126,12 @@ public struct QaViolation {
 /// An action of the app that leads from one state to another, as `QaSuite.addEdge` registered it.
 public struct QaEdge {
 	/// Its place among the edges of the suite, counted from 0.
-	public i64 id;
-	public string fromState;
-	public string actionName;
-	public string toState;
+	public const i64 id;
+	public const string fromState;
+	public const string actionName;
+	public const string toState;
 	/// Does the action in the app.
-	public Function<void()> transition;
+	public const Function<void()> transition;
 
 	/// Display edge label `"from->action->to"`.
 	public string key { get => f"{self.fromState}->{self.actionName}->{self.toState}"; }
@@ -134,33 +139,33 @@ public struct QaEdge {
 
 /// Something that has to hold in every state.
 struct QaInvariant {
-	string name;
-	QaSeverity severity;
-	Function<bool()> check;
+	const string name;
+	const QaSeverity severity;
+	const Function<bool()> check;
 }
 
 /// Actions that a user does one after the other, from the initial state.
 struct QaJourney {
-	string name;
-	Vector<string> actions;
+	const string name;
+	const Vector<string> actions;
 }
 
 /// What a run of a `QaSuite` covered, what it found, and every step that it took. The lists that it gives are the caller's own.
 public struct QaCoverageReport {
-	public string suiteName;
+	public const string suiteName;
 	/// Whether all coverage, invariant, journey, and budget checks passed.
-	public bool passed;
+	public const bool passed;
 	/// How many states and edges the suite has, and how many of them the run got to.
-	public i64 totalStates;
-	public i64 visitedStates;
-	public i64 totalEdges;
-	public i64 visitedEdges;
+	public const i64 totalStates;
+	public const i64 visitedStates;
+	public const i64 totalEdges;
+	public const i64 visitedEdges;
 	/// How many actions the run did.
-	public i64 executedSteps;
-	private Vector<string> statesOutOfReach;
-	private Vector<string> edgesOutOfReach;
-	private Vector<QaViolation> found;
-	private Vector<string> steps;
+	public const i64 executedSteps;
+	private const Vector<string> statesOutOfReach;
+	private const Vector<string> edgesOutOfReach;
+	private const Vector<QaViolation> found;
+	private const Vector<string> steps;
 
 	QaCoverageReport(string suiteName, bool passed, i64 totalStates, i64 totalEdges, QaRun run, Vector<string> unreachableStates, Vector<string> unreachableEdges) {
 		self.suiteName = suiteName;
@@ -284,9 +289,9 @@ class QaRun {
 
 /// Deterministic finite-state graph QA harness covering 100% of reachable states/edges, journeys, `PCG32` monkey walks, and optional live-Hz budgets.
 public class QaSuite {
+	public const string name;
 	/// What a run may cost at most, or `null` to check only coverage and invariants.
 	public QaBudget? budget;
-	private string suiteName;
 	private string initialState;
 	private Function<void()> resetState;
 	private Function<string()> currentState;
@@ -304,16 +309,13 @@ public class QaSuite {
 		if (name.isEmpty || initialState.isEmpty) {
 			throw InvalidArgumentError("QaSuite name and initialState must not be empty");
 		}
-		self.suiteName = name;
+		self.name = name;
 		self.initialState = initialState;
 		self.resetState = resetState;
 		self.currentState = currentState;
 		self.budget = budget;
 		self.addState(initialState);
 	}
-
-	/// Suite name.
-	@inline @realtime public string name { get => self.suiteName; }
 
 	/// Registers state `stateName` (idempotent).
 	public QaSuite addState(string stateName) {
@@ -522,7 +524,7 @@ public class QaSuite {
 	}
 
 	private QaCoverageReport report(QaRun run, bool passed, Vector<string> unreachableStates, Vector<string> unreachableEdges) {
-		return QaCoverageReport(self.suiteName, passed, self.states.length, self.edges.length, run, unreachableStates, unreachableEdges);
+		return QaCoverageReport(self.name, passed, self.states.length, self.edges.length, run, unreachableStates, unreachableEdges);
 	}
 
 	/// Computes BFS shortest paths to cover 100% of reachable states and edges, replays all journeys, and checks

@@ -73,10 +73,10 @@ public enum GoalStatus : u8 { Pending = 0, Passed = 1, Failed = 2 }
 
 /// A milestone, which goals belong to.
 public struct MilestoneSpec {
-	public string id;
-	public string title;
+	public const string id;
+	public const string title;
 	/// Its place among the milestones when they are shown.
-	public i64 order;
+	public const i64 order;
 
 	/// Creates a validated `MilestoneSpec`.
 	public MilestoneSpec(string id, string title, i64 order) {
@@ -109,23 +109,23 @@ public struct MilestoneSpec {
 }
 
 /// A goal: a metric, and the target that it has to reach.
-public struct GoalSpec {
-	public string id;
-	public string title;
+public class GoalSpec {
+	public const string id;
+	public const string title;
 	/// What the goal is about, such as `"performance"`, `"memory"` or `"quality"`.
-	public string category;
+	public const string category;
 	/// The name of its measurement in `GoalRegistry.evaluate`.
-	public string metric;
-	public GoalComparator comparator;
+	public const string metric;
+	public const GoalComparator comparator;
 	/// What `comparator` compares a measurement with, in `unit`, such as `"ns"`, `"bytes"` or `"%"`.
-	public f64 target;
-	public string unit;
+	public const f64 target;
+	public const string unit;
 	/// The command that measures this goal, for a person or a tool to read. Nothing in btrc runs it.
-	public string verifyCmd;
+	public const string verifyCmd;
 	/// The `id` of its milestone.
-	public string milestone;
+	public const string milestone;
 	/// How much the goal counts in the progress of a report, 1 or more.
-	public i64 weight;
+	public const i64 weight;
 
 	/// Creates a validated `GoalSpec` with a finite `f64` target threshold.
 	public GoalSpec(string id, string title, string category, string metric, GoalComparator comparator, f64 target, string unit, string verifyCmd, string milestone = "default", i64 weight = 1) {
@@ -179,10 +179,10 @@ public struct GoalSpec {
 
 /// What a measurement says about one goal.
 public struct GoalEvaluation {
-	public GoalSpec spec;
-	public GoalStatus status;
+	public const GoalSpec spec;
+	public const GoalStatus status;
 	/// The measurement, or `null` when there is none, or one that isn't a finite number.
-	public f64? observed = null;
+	public const f64? observed = null;
 
 	/// Whether this goal passed.
 	@inline @realtime public bool passed { get => self.status == GoalStatus.Passed; }
@@ -209,14 +209,14 @@ public struct GoalEvaluation {
 
 /// The evaluations of an app's goals, and how far the app has come.
 public struct GoalReport {
-	private Vector<GoalEvaluation> items;
-	public i64 passedGoals = 0;
-	public i64 failedGoals = 0;
+	private const Vector<GoalEvaluation> items;
+	public const i64 passedGoals = 0;
+	public const i64 failedGoals = 0;
 	/// Goals without a measurement.
-	public i64 pendingGoals = 0;
+	public const i64 pendingGoals = 0;
 	/// The weights of all goals together, and of those that passed.
-	public i64 totalWeight = 0;
-	public i64 passedWeight = 0;
+	public const i64 totalWeight = 0;
+	public const i64 passedWeight = 0;
 
 	/// Counts `evaluations`.
 	public GoalReport(Vector<GoalEvaluation> evaluations) {

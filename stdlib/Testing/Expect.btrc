@@ -3,12 +3,12 @@
 /// Structured assertion failure thrown by `Expect` checks and visual/budget assertions.
 public class AssertionError extends Error {
 	/// The check that failed, such as `"equal"`, `"near"` or `"throws"`.
-	public string check;
+	public const string check;
 	/// What the check wanted, and what it got.
-	public string expected;
-	public string actual;
+	public const string expected;
+	public const string actual;
 	/// What the caller said about the check, or `""`.
-	public string detail;
+	public const string detail;
 
 	/// Creates a structured `AssertionError` describing the failed check.
 	public AssertionError(string check, string expected, string actual, string detail = "") {

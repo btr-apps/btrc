@@ -2,7 +2,7 @@
 
 import Library.Core.Data.JSON;
 import Library.Core.Runtime;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.ProcessMetrics;
 
 /// Readings of the clock, the heap and the process, each `null` when this target or runtime has none.
@@ -36,6 +36,11 @@ public class Measure {
 	/// How far a reading went from `before` to `after`, or `null` when either is missing.
 	@inline @realtime public static i64? between(i64? before, i64? after) {
 		return before != null && after != null ? Math.max(0, after - before) : null;
+	}
+
+	/// Whether two readings are equal, or both missing.
+	@inline @realtime public static bool same(i64? one, i64? other) {
+		return one != null && other != null ? one == other : one == null && other == null;
 	}
 
 	/// The larger of two readings, or the one that isn't missing.

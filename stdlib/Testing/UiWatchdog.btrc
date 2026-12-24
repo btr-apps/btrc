@@ -4,7 +4,7 @@
 import Library.Core.Data.JSON;
 import Library.Core.Runtime;
 import Library.Core.Time.Duration;
-import Library.System.Clock;
+import Library.Core.Time.Clock;
 import Library.System.Symbols;
 import Library.Testing.FrameBudget;
 import Library.Testing.Measure;
@@ -63,14 +63,14 @@ public struct StallEvent {
 /// A heartbeat of the app, and what the app was doing then.
 struct Heartbeat {
 	/// Twice the number of heartbeats so far, this one included.
-	i64 sequence;
-	i64 atNanos;
+	const i64 sequence;
+	const i64 atNanos;
 	/// Whether `atNanos` was read from `Clock`, so that the watchdog's thread can count from it.
-	bool isClockTime;
-	i64 frameIndex;
-	QaPhase phase;
+	const bool isClockTime;
+	const i64 frameIndex;
+	const QaPhase phase;
 	/// 0 when the heartbeat gave no address.
-	u64 instructionAddress;
+	const u64 instructionAddress;
 }
 
 /// What the app and the watchdog's thread share. Any thread can call every method of it.
@@ -89,8 +89,8 @@ class WatchdogShared {
 	Atomic<bool> stopping = Atomic<bool>(false);
 	Atomic<i64> stallCount = Atomic<i64>(0);
 	Atomic<i64> maxStallNanos = Atomic<i64>(0);
-	i64 thresholdNanos;
-	i64 pollIntervalMs;
+	const i64 thresholdNanos;
+	const i64 pollIntervalMs;
 	/// Whether a thread is using `events` or `reportedSequence`.
 	Atomic<bool> eventsInUse = Atomic<bool>(false);
 	/// Stall number `n` is in slot `n % WATCHDOG_EVENT_RING_CAPACITY`.
@@ -268,7 +268,7 @@ public interface IUiWatchdog {
 /// Finds when the UI stalls, on a thread of its own that `close` ends. On a system without threads, `pollOnce` looks.
 ///
 /// ```btrc
-/// import Library.System.Clock;
+/// import Library.Core.Time.Clock;
 /// import Library.Testing.UiWatchdog;
 ///
 /// void main() {
@@ -285,6 +285,9 @@ public interface IUiWatchdog {
 /// }
 /// ```
 public class UiWatchdog implements IUiWatchdog {
+	/// How long the app is silent when it stalls, and how often the watchdog looks.
+	public const i64 stallThresholdNanos;
+	public const i64 pollIntervalMs;
 	/// Names the function at a stall's address. Without it, stalls have no `symbolName`.
 	public SymbolResolver? symbolResolver;
 	private WatchdogShared shared;
@@ -297,7 +300,10 @@ public class UiWatchdog implements IUiWatchdog {
 		if (stallThresholdMs <= 0 || stallThresholdMs > maxMs || pollIntervalMs <= 0 || pollIntervalMs > maxMs) {
 			throw InvalidArgumentError("UiWatchdog stallThresholdMs and pollIntervalMs must be positive and within nanosecond range");
 		}
-		WatchdogShared shared = WatchdogShared(stallThresholdMs * NANOS_PER_MILLI, pollIntervalMs);
+		i64 thresholdNanos = stallThresholdMs * NANOS_PER_MILLI;
+		WatchdogShared shared = WatchdogShared(thresholdNanos, pollIntervalMs);
+		self.stallThresholdNanos = thresholdNanos;
+		self.pollIntervalMs = pollIntervalMs;
 		self.symbolResolver = symbolResolver;
 		self.shared = shared;
 		if (Runtime.hasThreads()) {
@@ -336,12 +342,6 @@ public class UiWatchdog implements IUiWatchdog {
 
 	/// Whether the watchdog thread has been stopped and joined.
 	@inline @realtime public bool isClosed { get => self.closed.get(MemoryOrder.Acquire); }
-
-	/// Configured stall threshold in nanoseconds.
-	@inline @realtime public i64 stallThresholdNanos { get => self.shared.thresholdNanos; }
-
-	/// Configured poll interval in milliseconds.
-	@inline @realtime public i64 pollIntervalMs { get => self.shared.pollIntervalMs; }
 
 	/// Whether there is a clock to measure stalls with. When there is none, `stallCount` says nothing.
 	@inline @realtime public bool isMeasuring { get => self.shared.clockRuns.get(MemoryOrder.Acquire); }

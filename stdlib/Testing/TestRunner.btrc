@@ -24,20 +24,20 @@ public enum TestStatus : u8 { Passed = 0, Failed = 1, Skipped = 2 }
 
 /// A test: a name, the code that checks something, and a tag that `run` can choose tests by.
 struct TestCase {
-	string name;
-	Function<void()> body;
-	string tag;
+	const string name;
+	const Function<void()> body;
+	const string tag;
 }
 
 /// What came of one test case.
 public struct TestResult {
-	public string suiteName;
-	public string caseName;
-	public TestStatus status;
+	public const string suiteName;
+	public const string caseName;
+	public const TestStatus status;
 	/// How long the test ran, or `null` when the target has no clock to measure it.
-	public i64? durationNanos = null;
+	public const i64? durationNanos = null;
 	/// Why the test failed, or `""`.
-	public string errorMessage = "";
+	public const string errorMessage = "";
 
 	/// Whether this test passed.
 	@inline @realtime public bool passed { get => self.status == TestStatus.Passed; }
@@ -70,12 +70,12 @@ public struct TestResult {
 
 /// What came of a run of `TestSuite.run` or `TestRunner.runAll`.
 public struct TestSummary {
-	public i64 passed = 0;
-	public i64 failed = 0;
-	public i64 skipped = 0;
+	public const i64 passed = 0;
+	public const i64 failed = 0;
+	public const i64 skipped = 0;
 	/// How long all test cases ran together, or `null` when one of them has no duration.
-	public i64? totalDurationNanos = 0;
-	private Vector<TestResult> items;
+	public const i64? totalDurationNanos = 0;
+	private const Vector<TestResult> items;
 
 	/// Counts `results`.
 	public TestSummary(Vector<TestResult> results) {
@@ -146,7 +146,7 @@ public struct TestSummary {
 
 /// Test cases under one name, which run in the order in which they were added.
 public class TestSuite {
-	private string suiteName;
+	public const string name;
 	private Vector<TestCase> cases = Vector<TestCase>();
 
 	/// Creates an empty test suite named `name`.
@@ -154,11 +154,8 @@ public class TestSuite {
 		if (name.isEmpty) {
 			throw InvalidArgumentError("TestSuite name must not be empty");
 		}
-		self.suiteName = name;
+		self.name = name;
 	}
-
-	/// Suite name.
-	@inline @realtime public string name { get => self.suiteName; }
 
 	/// Number of registered test cases.
 	@inline @realtime public i64 caseCount { get => self.cases.length; }
@@ -173,7 +170,7 @@ public class TestSuite {
 	}
 
 	private bool matchesFilter(TestCase test, string filter) {
-		return filter.isEmpty || f"{self.suiteName}.{test.name}".contains(filter) || test.tag.contains(filter);
+		return filter.isEmpty || f"{self.name}.{test.name}".contains(filter) || test.tag.contains(filter);
 	}
 
 	private TestResult resultOf(TestCase test) {
@@ -181,14 +178,14 @@ public class TestSuite {
 		try {
 			test.body();
 		} catch (IError error) {
-			return TestResult(self.suiteName, test.name, TestStatus.Failed, Measure.between(start, Measure.nanos()), error.message());
+			return TestResult(self.name, test.name, TestStatus.Failed, Measure.between(start, Measure.nanos()), error.message());
 		}
-		return TestResult(self.suiteName, test.name, TestStatus.Passed, Measure.between(start, Measure.nanos()));
+		return TestResult(self.name, test.name, TestStatus.Passed, Measure.between(start, Measure.nanos()));
 	}
 
 	/// Runs the test cases whose name `Suite.case` or tag contains `filter`, and skips the others.
 	public TestSummary run(string filter = "") {
-		return TestSummary(self.cases.map((test) => self.matchesFilter(test, filter) ? self.resultOf(test) : TestResult(self.suiteName, test.name, TestStatus.Skipped, 0)));
+		return TestSummary(self.cases.map((test) => self.matchesFilter(test, filter) ? self.resultOf(test) : TestResult(self.name, test.name, TestStatus.Skipped, 0)));
 	}
 }
 
@@ -222,11 +219,12 @@ public class TestRunner {
 
 /// A private temporary directory for a test's files, which `close` deletes with everything in it.
 public class TestDir {
-	private string rootPath;
+	/// The absolute path of the directory.
+	public const string root;
 	private bool closed = false;
 
-	private TestDir(string rootPath) {
-		self.rootPath = rootPath;
+	private TestDir(string root) {
+		self.root = root;
 	}
 
 	/// Creates a fresh private (`0o700`) temporary directory under the system temp directory.
@@ -243,8 +241,8 @@ public class TestDir {
 		}
 		self.closed = true;
 		try {
-			if (File.exists(self.rootPath)) {
-				Directory.removeAll(self.rootPath);
+			if (File.exists(self.root)) {
+				Directory.removeAll(self.root);
 			}
 		} catch (IError ignored) {}
 	}
@@ -252,9 +250,6 @@ public class TestDir {
 	~TestDir() {
 		self.closeInternal();
 	}
-
-	/// Absolute path of the isolated temporary directory.
-	@inline @realtime public string root { get => self.rootPath; }
 
 	/// Whether this temporary directory has already been closed and cleaned up.
 	@inline @realtime public bool isClosed { get => self.closed; }
@@ -279,7 +274,7 @@ public class TestDir {
 		if (normal.isEmpty || normal == ".") {
 			throw InvalidArgumentError(f"TestDir requires a non-root relative path, got \"{rel}\"");
 		}
-		string full = self.rootPath;
+		string full = self.root;
 		for segment in Path.split(normal) {
 			full = Path.join(full, segment);
 			if (TestDir.isLink(full)) {
