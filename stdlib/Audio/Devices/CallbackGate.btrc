@@ -27,10 +27,12 @@ class CallbackGate {
 	}
 
 	/// Lets no further callback through, and waits for the one that runs.
-	void shut() {
+	@noThrow void shut() {
 		self.open.set(false, MemoryOrder.SequentiallyConsistent);
 		while (self.busy.get(MemoryOrder.SequentiallyConsistent)) {
-			Clock.sleepNanos(200000);
+			try {
+				Clock.sleepNanos(200000);
+			} catch (IError notSlept) {}
 		}
 	}
 }

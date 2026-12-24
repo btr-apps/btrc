@@ -4,6 +4,7 @@
 //! 32-bit samples. Choosing channels, cutting blocks, fading and bringing two devices together happen above it.
 
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioPurpose;
 import Library.Audio.Devices.StreamProgress;
 import Library.Core.Atomic;
 import Library.System.Clock;
@@ -21,7 +22,8 @@ public struct DeviceFormat {
 	public i64 bufferFrames = 0;
 	/// The most it ever asks for at a time.
 	public i64 maxFrames = 0;
-	/// Frames from the microphone to the callback, and from the callback to the speaker.
+	/// Frames from the microphone to the callback, and from the callback to the speaker, as far as the system knows before
+	/// the device runs.
 	public i64 inputLatency = 0;
 	public i64 outputLatency = 0;
 
@@ -46,15 +48,26 @@ public class DeviceRequest {
 	public f64 sampleRate;
 	/// Frames at a time, or zero for what the device has now.
 	public i64 bufferFrames;
-	/// Whether no other program may use the device meanwhile. Then the device itself runs at `sampleRate`.
+	/// Whether no other program may use the device meanwhile. Then the device itself runs at `sampleRate`. A backend that
+	/// can't promise both throws.
 	public bool exclusive;
+	/// What the user sees the stream as, where the system shows it.
+	public string name;
+	public AudioPurpose purpose;
 
-	public DeviceRequest(AudioDevice? output, AudioDevice? input, f64 sampleRate, i64 bufferFrames = 0, bool exclusive = false) {
+	public DeviceRequest(AudioDevice? output, AudioDevice? input, f64 sampleRate, i64 bufferFrames = 0, bool exclusive = false, string name = "", AudioPurpose purpose = AudioPurpose.Music) {
 		self.output = output;
 		self.input = input;
 		self.sampleRate = sampleRate;
 		self.bufferFrames = bufferFrames;
 		self.exclusive = exclusive;
+		self.name = name;
+		self.purpose = purpose;
+	}
+
+	/// The error for an exclusive stream at a rate that the device doesn't have.
+	static InvalidArgumentError wrongRate(AudioDevice device, AudioDeviceChannels channels, f64 sampleRate) {
+		return InvalidArgumentError(f"the audio device '{device.name}' runs at {channels.rateList} Hz, and {sampleRate} Hz was asked for");
 	}
 }
 
@@ -77,9 +90,18 @@ public abstract class DeviceCallback {
 		self.progress = progress;
 	}
 
-	/// Handles `frames` frames, at most the format's `maxFrames`. The times are those at which the first of them passes
-	/// the microphone and the speaker, on the system's monotonic clock.
-	@dsp public abstract void process(i64 frames, i64 inputTime, i64 outputTime);
+	/// Handles `frames` frames, at most the format's `maxFrames`. `now` is the time of the call, and the others are those
+	/// at which the first of the frames passes the microphone and the speaker, all on the system's monotonic clock. Zero
+	/// stands for a time that the device doesn't tell.
+	@dsp public abstract void process(i64 frames, i64 now, i64 inputTime, i64 outputTime);
+
+	/// Notes blocks that came too late or got lost.
+	@dsp void miss(i64 count = 1) {
+		self.progress.miss(count);
+	}
+
+	/// Gets ready for a start, while the device doesn't call.
+	@noThrow void restart() {}
 }
 
 /// An open device. `start` and `stop` may follow each other as often as the app likes.
@@ -135,8 +157,9 @@ public interface IAudioDeviceBackend {
 	/// second.
 	i64 deviceVersion();
 
-	/// Whether one audio thread can run `output` and `input` at `sampleRate`, on one clock and without a conversion.
-	bool runsTogether(AudioDevice output, AudioDevice input, f64 sampleRate);
+	/// Whether one audio thread can run the output and the input of `request` at its rate, on one clock and without a
+	/// conversion of the input.
+	bool runsTogether(DeviceRequest request);
 
 	/// Opens a device. It throws when the device isn't there any more, and when it can't do what was asked and neither can
 	/// the system: a conversion is never silent.
@@ -167,7 +190,7 @@ public class UnsupportedAudioBackend implements IAudioDeviceBackend {
 	}
 
 	/// Always throws `AudioUnsupportedError`.
-	public bool runsTogether(AudioDevice output, AudioDevice input, f64 sampleRate) {
+	public bool runsTogether(DeviceRequest request) {
 		throw AudioUnsupportedError(self.reason);
 	}
 

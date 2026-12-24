@@ -68,9 +68,9 @@ class ByHandStream extends DeviceStream {
 	i64 time = third >= 0 && third < values.length ? values[third] : 0;
 	if (isInput) {
 		callback.input.fill(0.25);
-		callback.process(frames, time, 0);
+		callback.process(frames, now, time, 0);
 	} else {
-		callback.process(frames, 0, time);
+		callback.process(frames, now, 0, time);
 		played.tryCopyRange(number, callback.output, 0, frames);
 	}
 }
@@ -115,7 +115,7 @@ class ByHandBackend implements IAudioDeviceBackend {
 		return 1;
 	}
 
-	public bool runsTogether(AudioDevice output, AudioDevice input, f64 sampleRate) {
+	public bool runsTogether(DeviceRequest request) {
 		return false;
 	}
 
@@ -207,8 +207,6 @@ class BridgeTests(Program):
                 except subprocess.CalledProcessError as failed:
                     raise AssertionError(f"exit {failed.returncode}\n{failed.stdout}\n{failed.stderr[:4000]}") from None
 
-    # Today the input stays silent for good, and each of its blocks counts as a miss: "0 738".
-    @unittest.expectedFailure
     def test_the_input_goes_on_after_the_output_was_held_up(self):
         lines = self.run_checked("""
 void main() {
@@ -229,8 +227,6 @@ void main() {
 """)
         self.assertEqual(lines, ["1 0", "1 1"])
 
-    # Today ThreadSanitizer finds that the output's thread reads in `InputBridge.listen` what the input's thread is writing.
-    @unittest.expectedFailure
     def test_an_input_that_is_late_at_first_is_not_read_before_it_is_written(self):
         lines = self.run_checked("""
 void main() {
@@ -252,8 +248,6 @@ void main() {
 """)
         self.assertEqual(lines, ["1 0"] * 40)
 
-    # Today the input is never right again, and `update` says that nothing changed: "0 47 false false".
-    @unittest.expectedFailure
     def test_the_input_goes_on_when_the_cycle_of_the_devices_grows(self):
         lines = self.run_checked("""
 void main() {
@@ -264,11 +258,13 @@ void main() {
 		stream.start();
 		backend.run(48000, 64);
 		Console.print(f"{backend.heard()} {stream.xrunCount} {host.update()}");
+		i64 latency = stream.outputLatency;
 		backend.run(48000 * 4, 1024);
 		Console.print(f"{backend.heard()} {stream.xrunCount} {host.update()} {host.update()}");
+		Console.print(f"{latency} {stream.outputLatency}");
 	} finally {
 		stream.close();
 	}
 }
 """)
-        self.assertEqual(lines, ["1 0 false", "1 1 true false"])
+        self.assertEqual(lines, ["1 0 false", "1 1 true false", "64 1024"])

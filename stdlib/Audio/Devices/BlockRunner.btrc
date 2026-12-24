@@ -23,17 +23,23 @@ class BlockRunner extends DeviceCallback {
 	Atomic<bool> audible = Atomic<bool>(true);
 	Atomic<bool> silent = Atomic<bool>(true);
 
-	/// `format` is what the samples in `input` and `output` have; `blockFrames` is the longest block for the callback.
-	BlockRunner(IAudioCallback callback, DeviceFormat format, i64 blockFrames, Vector<i64> inputs, Vector<i64> outputs, StreamProgress progress) {
+	/// `format` is what the samples in `input` and `output` have. `inputs` and `outputs` are the device's channels for those
+	/// of `block`.
+	BlockRunner(IAudioCallback callback, DeviceFormat format, AudioBlock block, Vector<i64> inputs, Vector<i64> outputs, StreamProgress progress) {
 		super(MemoryRange.allocate<f32>(format.maxFrames * format.inputChannels), MemoryRange.allocate<f32>(format.maxFrames * format.outputChannels), progress);
 		self.callback = callback;
-		self.block = AudioBlock(inputs.length, outputs.length, blockFrames, format.sampleRate);
+		self.block = block;
 		self.inputMap = channelMap(inputs);
 		self.outputMap = channelMap(outputs);
 		self.inputStride = format.inputChannels;
 		self.outputStride = format.outputChannels;
 		self.frameNanoseconds = 1000000000.0 / format.sampleRate;
 		self.gainStep = f32(1.0 / Math.max(FADE_SECONDS * format.sampleRate, 1.0));
+	}
+
+	@noThrow override void restart() {
+		self.gain = 0.0;
+		self.silent.set(true, MemoryOrder.Release);
 	}
 
 	/// Fades the output in or out from the next block on.
@@ -44,7 +50,7 @@ class BlockRunner extends DeviceCallback {
 	/// Whether the output has faded out.
 	bool isSilent { get => self.silent.get(MemoryOrder.Acquire); }
 
-	@dsp public override void process(i64 frames, i64 inputTime, i64 outputTime) {
+	@dsp public override void process(i64 frames, i64 now, i64 inputTime, i64 outputTime) {
 		AudioBlock block = self.block;
 		Vector<MemoryRange<f32>> outputs = block.outputs;
 		i64 longest = block.maxFrames;
@@ -52,7 +58,14 @@ class BlockRunner extends DeviceCallback {
 		if (heard != 0) {
 			self.progress.clock.set(self.progress.frameCount, heard);
 		}
-		self.output.fill(0.0);
+		if (inputTime != 0) {
+			self.progress.inputLatency.note(now - inputTime, frames);
+		}
+		if (outputTime != 0) {
+			self.progress.outputLatency.note(outputTime - now, frames);
+		}
+		self.progress.blocks.note(frames);
+		self.output.tryFillRange(0.0, 0, frames * self.outputStride);
 		i64 done = 0;
 		while (done < frames && longest > 0) {
 			i64 count = frames - done < longest ? frames - done : longest;

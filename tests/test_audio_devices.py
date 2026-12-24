@@ -400,7 +400,7 @@ void main() {
 """)
         self.assertEqual(lines[0], "false 48000 128 1")
         self.assertEqual(lines[1], "true false")
-        self.assertEqual(lines[2], "true 44100 256 0 headphones")
+        self.assertEqual(lines[2], "true 48000 128 0 headphones")
         # The old device's sound ends in silence, without a step.
         self.assertEqual(lines[3], "true 0")
         self.assertEqual(lines[4], "1 true")
@@ -431,7 +431,7 @@ void main() {
 }
 """)
         # Block 7 is due after 7 * 128 frames and is heard one block later; the virtual clock starts at one second.
-        self.assertEqual(lines, ["true 0", f"7 768 {1000000000 + 8 * 128 * 1000000000 // 48000}", "true", "the audio stream lost its device; AudioDeviceHost.update starts it again when there is one",
+        self.assertEqual(lines, ["true 0", f"7 768 {1000000000 + 8 * 128 * 1000000000 // 48000}", "true", "the audio stream has no device, and AudioDeviceHost.update looks for one: its device is gone",
                                  "true true true", "no audio here"])
 
 
@@ -458,8 +458,8 @@ class Counting implements IAudioDeviceBackend {
 		return self.devicesOf.deviceVersion();
 	}
 
-	public bool runsTogether(AudioDevice output, AudioDevice input, f64 sampleRate) {
-		return self.devicesOf.runsTogether(output, input, sampleRate);
+	public bool runsTogether(DeviceRequest request) {
+		return self.devicesOf.runsTogether(request);
 	}
 
 	public DeviceStream open(DeviceRequest request) {
@@ -470,8 +470,6 @@ class Counting implements IAudioDeviceBackend {
 
 
 class UpdateTests(Program):
-    # Today the rate and the block become the new device's, and `conversions` stays empty: "true 44100 1024 1000".
-    @unittest.expectedFailure
     def test_a_stream_keeps_its_rate_and_its_longest_block_when_it_moves(self):
         lines = self.run_lines("""import Library.Audio.DSP.SignalGraph;
 
@@ -504,10 +502,9 @@ void main() {
 	}
 }
 """)
-        self.assertEqual(lines, ["48000 128 0", "true 48000 128 1000", "the output runs at 44100 Hz and is converted from 48000 Hz"])
+        self.assertEqual(lines, ["48000 128 0", "true 48000 128 1000", "the output runs at 44100 Hz and is converted from 48000 Hz",
+                                 "the device takes 1115 frames at a time, which the callback gets in blocks of 128 at most"])
 
-    # Today the second update says that nothing changed, and the stream stays on the old device.
-    @unittest.expectedFailure
     def test_a_change_is_not_lost_when_the_devices_cannot_be_listed(self):
         lines = self.run_lines(THROUGH + COUNTING + """
 void main() {
@@ -529,8 +526,6 @@ void main() {
 """)
         self.assertEqual(lines, ["a device went away while it was listed", "true headphones false"])
 
-    # Today each of the 1000 updates lists the devices: "1000".
-    @unittest.expectedFailure
     def test_a_failed_stream_does_not_list_the_devices_at_each_update(self):
         lines = self.run_lines(THROUGH + COUNTING + """
 void main() {
@@ -560,20 +555,190 @@ void main() {
         self.assertEqual(lines, ["true true", "true 1 true"])
 
 
+# Plays 1 on every channel, and measures how smooth a device's sound is.
+ONES = """
+class Ones implements IAudioCallback {
+	public i64 blocks = 0;
+	public f32 heard = 0.0;
+
+	@dsp public void process(AudioBlock block) {
+		Vector<MemoryRange<f32>> outputs = block.outputs;
+		for (i64 c = 0; c < outputs.length; c += 1) {
+			outputs[c].tryFillRange(1.0, 0, block.frames);
+		}
+		Vector<MemoryRange<f32>> inputs = block.inputs;
+		for (i64 c = 0; c < inputs.length; c += 1) {
+			MemoryRange<f32> samples = inputs[c];
+			i64 last = block.frames - 1;
+			if (last >= 0 && last < samples.length) {
+				self.heard = samples[last];
+			}
+		}
+		self.blocks += 1;
+	}
+}
+
+/// The largest step between two samples that a device played.
+f32 largestStep(Vector<f32> samples) {
+	f32 largest = 0.0;
+	f32 before = 0.0;
+	for sample in samples {
+		largest = Math.max(largest, f32(Math.absFloat(f64(sample - before))));
+		before = sample;
+	}
+	return largest;
+}
+
+/// Speakers and a microphone on clocks of their own.
+VirtualAudioBackend twoClocks() {
+	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 128, 0, 2);
+	backend.plugIn(VirtualAudioBackend.device("mic", 48000.0, 128, 1, 0, true), 1.0001);
+	backend.setSound("mic", (channel, seconds) => f32(0.25));
+	return backend;
+}
+"""
+
+
+class ReviewTests(Program):
+    def test_a_pause_of_a_stream_on_two_clocks_is_no_gap(self):
+        lines = self.run_lines(ONES + """
+void main() {
+	VirtualAudioBackend backend = twoClocks();
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	Ones ones = Ones();
+	AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint()), ones);
+	try {
+		i64 heard = 0;
+		for (i64 i = 0; i < 10; i += 1) {
+			stream.start();
+			backend.run(0.2);
+			heard += Math.absFloat(f64(ones.heard) - 0.25) < 0.001 ? 1 : 0;
+			stream.stop();
+			backend.run(0.5);
+		}
+		Console.print(f"{heard} {stream.xrunCount}");
+	} finally {
+		stream.close();
+	}
+}
+""")
+        self.assertEqual(lines, ["10 0"])
+
+    def test_the_output_fades_when_only_the_input_goes(self):
+        lines = self.run_lines(ONES + """
+void main() {
+	VirtualAudioBackend backend = twoClocks();
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	Ones ones = Ones();
+	AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint(), AudioEndpoint()), ones);
+	try {
+		stream.start();
+		backend.run(0.2);
+		backend.unplug("mic");
+		backend.plugIn(VirtualAudioBackend.device("other mic", 48000.0, 128, 1, 0, true));
+		bool changed = host.update();
+		backend.run(0.2);
+		AudioDevice? input = stream.input;
+		Console.print(f"{changed} {input == null ? "none" : input.id} {stream.state == AudioStreamState.Running} {largestStep(backend.played("virtual", 0)) <= 0.0051}");
+	} finally {
+		stream.close();
+	}
+}
+""")
+        self.assertEqual(lines, ["true other mic true true"])
+
+    def test_a_stream_says_why_it_cannot_move(self):
+        lines = self.run_lines(ONES + """
+void main() {
+	VirtualAudioBackend backend = VirtualAudioBackend.simple(48000.0, 128, 0, 8);
+	backend.plugIn(VirtualAudioBackend.device("headphones", 48000.0, 128, 0, 2));
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	AudioStream stream = host.open(AudioStreamConfig(AudioEndpoint(channels = [6, 7])), Ones());
+	try {
+		Console.print(f"[{stream.failure}]");
+		backend.setDefault("headphones", false);
+		Console.print(f"{host.update()} {stream.state == AudioStreamState.Failed} {stream.failure}");
+		try { stream.start(); } catch (StateError e) { Console.print(e.message()); }
+		backend.setDefault("virtual", false);
+		Console.print(f"{host.update()} {stream.state == AudioStreamState.Stopped} [{stream.failure}]");
+	} finally {
+		stream.close();
+	}
+}
+""")
+        why = "the audio device 'Virtual headphones' has 2 output channels, and channel 6 was asked for (the first is 0)"
+        self.assertEqual(lines, ["[]", f"true true {why}",
+                                 f"the audio stream has no device, and AudioDeviceHost.update looks for one: {why}", "true true []"])
+
+    def test_channels_say_where_they_play_and_stereo_goes_to_the_front(self):
+        lines = self.run_lines("""
+class Sides implements IStereoSource {
+	@dsp public void processBlock(MemoryRange<f32> outL, MemoryRange<f32> outR, i64 frames) {
+		outL.tryFillRange(0.5, 0, frames);
+		outR.tryFillRange(-0.25, 0, frames);
+	}
+}
+class Places implements IAudioCallback {
+	public bool areRight = false;
+	@dsp public void process(AudioBlock block) {
+		Vector<AudioChannelPosition> places = block.outputPositions;
+		bool areRight = places.length == 2;
+		for (i64 i = 0; i < places.length; i += 1) {
+			areRight = areRight && places[i] == (i == 0 ? AudioChannelPosition.FrontRight : AudioChannelPosition.BackLeft);
+		}
+		self.areRight = areRight;
+	}
+}
+string heard(VirtualAudioBackend backend) {
+	string samples = "";
+	for (i64 c = 0; c < 4; c += 1) { samples = samples + f" {backend.played("square", c)[4100]}"; }
+	return samples;
+}
+void main() {
+	VirtualAudioBackend backend = VirtualAudioBackend();
+	AudioDeviceChannels square = AudioDeviceChannels(AudioDeviceChannels.numbered(4), [48000.0], 48000.0, 128, isDefault = true, positions = [
+		AudioChannelPosition.BackLeft, AudioChannelPosition.BackRight, AudioChannelPosition.FrontRight, AudioChannelPosition.FrontLeft]);
+	backend.plugIn(AudioDevice("square", "Square", AudioDeviceChannels.none(), square));
+	AudioDeviceHost host = AudioDeviceHost.withBackend(backend);
+	AudioStream stereo = host.open(AudioStreamConfig(AudioEndpoint()), StereoOutput(Sides()));
+	try {
+		stereo.start();
+		backend.run(0.1);
+	} finally {
+		stereo.close();
+	}
+	Console.print(heard(backend));
+	Places places = Places();
+	AudioStream two = host.open(AudioStreamConfig(AudioEndpoint(channels = [2, 0])), places);
+	try {
+		two.start();
+		backend.run(0.1);
+	} finally {
+		two.close();
+	}
+	Console.print(places.areRight);
+	AudioDeviceChannels unknown = AudioDeviceChannels(AudioDeviceChannels.numbered(3), [48000.0], 48000.0, 128);
+	Console.print(f"{unknown.positions.filter((p) => p == AudioChannelPosition.Unknown).length} {unknown.stereoLeft} {unknown.stereoRight}");
+}
+""")
+        self.assertEqual([lines[0].split(), *lines[1:]], [["0", "0", "-0.25", "0.5"], "true", "3 0 1"])
+
+
 class ResamplerTests(Program):
     def test_the_resampler_is_as_quiet_and_as_quick_as_it_says(self):
         lines = self.run_lines(NOISE + """
 void main() {
 	Vector<f64> rates = [44100.0, 48000.0];
-	Vector<f64> tones = [1000.0, 15000.0];
+	Vector<f64> tones = [1000.0, 15000.0, 20000.0];
 	for from in rates {
 		f64 to = from == 44100.0 ? 48000.0 : 44100.0;
 		for hertz in tones {
+			ResamplerQuality quality = hertz < 20000.0 ? ResamplerQuality.Live : ResamplerQuality.Mix;
 			MemoryRange<f32> tone = MemoryRange.allocate<f32>(i64(from));
 			for (i64 i = 0; i < tone.length; i += 1) {
 				tone[i] = f32(0.5 * Math.sin(Math.tau() * hertz * f64(i) / from));
 			}
-			MemoryRange<f32> converted = Resampler.convert(tone, from, to);
+			MemoryRange<f32> converted = Resampler.convert(tone, from, to, quality);
 			Vector<f32> samples = [];
 			f32 loudest = 0.0;
 			for (i64 i = 0; i < converted.length; i += 1) {
@@ -583,16 +748,18 @@ void main() {
 			Console.print(f"{converted.length} {noise(samples, 2000, samples.length - 2000, Math.tau() * hertz / to)} {loudest}");
 		}
 	}
-	Console.print(f"{Resampler(44100.0, 48000.0).latencyFrames} {Resampler(48000.0, 44100.0).latencyFrames}");
+	for quality in [ResamplerQuality.Live, ResamplerQuality.Mix] {
+		Console.print(f"{Resampler(44100.0, 48000.0, 1, quality).latencyFrames} {Resampler(48000.0, 44100.0, 1, quality).latencyFrames}");
+	}
 }
 """)
         # Images and aliases of the tone are part of the noise.
-        for line, length in zip(lines, (48000, 48000, 44100, 44100)):
+        for line, length, limit in zip(lines, (48000, 48000, 48000, 44100, 44100, 44100), (-95.0, -95.0, -100.0) * 2, strict=False):
             count, noise, loudest = line.split()
             self.assertEqual(int(count), length)
-            self.assertLess(float(noise), -95.0)
+            self.assertLess(float(noise), limit)
             self.assertAlmostEqual(float(loudest), 0.5, delta=0.01)
-        self.assertEqual(lines[4], "16 18")
+        self.assertEqual(lines[6:], ["16 18", "48 54"])
 
 
 class GapTests(unittest.TestCase):

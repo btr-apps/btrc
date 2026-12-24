@@ -7,8 +7,8 @@ import Library.Core.Atomic;
 /// Frames that a mono output is mixed in at a time.
 const i64 MONO_FRAMES = 256;
 
-/// Plays a stereo source through a stream of any channel count: the first two channels are left and right, a mono output
-/// gets the mean of both, and further channels stay silent.
+/// Plays a stereo source through a stream of any channel count: on the two channels that the block names for stereo sound,
+/// while the others stay silent. A mono output gets the mean of both sides.
 public class StereoOutput implements IAudioCallback {
 	IStereoSource source;
 	MemoryRange<f32> left = MemoryRange.allocate<f32>(MONO_FRAMES);
@@ -20,12 +20,16 @@ public class StereoOutput implements IAudioCallback {
 
 	@dsp public void process(AudioBlock block) {
 		Vector<MemoryRange<f32>> outputs = block.outputs;
-		i64 left = 0;
-		i64 right = 1;
-		if (left < outputs.length && right < outputs.length) {
-			self.source.processBlock(outputs[left], outputs[right], block.frames);
-		} else if (left < outputs.length) {
-			self.mix(outputs[left], block.frames);
+		i64 left = block.stereoLeft;
+		i64 right = block.stereoRight;
+		i64 frames = block.frames;
+		if (left < 0 || left >= outputs.length || right < 0 || right >= outputs.length) {
+			return;
+		}
+		if (left == right) {
+			self.mix(outputs[left], frames);
+		} else {
+			self.source.processBlock(outputs[left], outputs[right], frames);
 		}
 	}
 

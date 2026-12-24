@@ -51,7 +51,7 @@ class VirtualThread {
 		for (i64 i = 0; i < frames * inputs; i += 1) {
 			callback.input[i] = sound == null ? 0.0 : sound(i % inputs, self.due - seconds + f64(i / inputs) * self.frameSeconds);
 		}
-		callback.process(frames, inputs == 0 ? 0 : virtualNanoseconds(self.due - seconds), self.format.outputChannels == 0 ? 0 : virtualNanoseconds(self.due + seconds));
+		callback.process(frames, virtualNanoseconds(self.due), inputs == 0 ? 0 : virtualNanoseconds(self.due - seconds), self.format.outputChannels == 0 ? 0 : virtualNanoseconds(self.due + seconds));
 		i64 outputs = self.format.outputChannels;
 		i64 first = i64(Math.round((self.due + seconds) / self.frameSeconds));
 		for (i64 c = 0; c < outputs; c += 1) {
@@ -231,8 +231,10 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 		return self.version;
 	}
 
-	public bool runsTogether(AudioDevice output, AudioDevice input, f64 sampleRate) {
-		return output.id == input.id && output.outputs.sampleRate == sampleRate && input.inputs.sampleRate == sampleRate;
+	public bool runsTogether(DeviceRequest request) {
+		AudioDevice? output = request.output;
+		AudioDevice? input = request.input;
+		return output != null && input != null && output.id == input.id && output.outputs.sampleRate == request.sampleRate && input.inputs.sampleRate == request.sampleRate;
 	}
 
 	/// The output takes any rate, as if a system converted it; an input runs at its own.
@@ -246,6 +248,9 @@ public class VirtualAudioBackend implements IAudioDeviceBackend {
 		VirtualDevice device = self.require(chosen.id);
 		f64 deviceRate = chosen.channels(output == null).sampleRate;
 		f64 rate = output == null ? deviceRate : request.sampleRate;
+		if (request.exclusive && deviceRate != request.sampleRate) {
+			throw DeviceRequest.wrongRate(chosen, chosen.channels(output == null), request.sampleRate);
+		}
 		i64 frames = request.bufferFrames > 0 ? request.bufferFrames : i64(Math.ceil(f64(chosen.channels(output == null).bufferFrames) * rate / deviceRate));
 		DeviceFormat format = DeviceFormat(rate, deviceRate, input == null ? 0 : input.inputs.count, output == null ? 0 : output.outputs.count, frames, frames, input == null ? 0 : frames, output == null ? 0 : frames);
 		self.threads = self.threads.filter((thread) => !thread.isClosed);

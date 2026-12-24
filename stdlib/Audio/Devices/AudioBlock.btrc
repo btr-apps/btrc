@@ -1,9 +1,17 @@
 //! AudioBlock: the sound that an app's callback gets and gives at a time, with every channel of both directions.
 
-/// One block of sound. It is the same object for every call; only its contents change.
+import Library.Audio.Devices.AudioDevice;
+
+/// One block of sound. It is the same object for every call; only its contents change. The rate and the longest block
+/// stay for as long as the stream is open. When a stream that asked for all channels moves to another device, a new
+/// object has the channels of that one.
 public class AudioBlock {
 	Vector<MemoryRange<f32>> inputRanges;
 	Vector<MemoryRange<f32>> outputRanges;
+	Vector<AudioChannelPosition> inputPlaces = [];
+	Vector<AudioChannelPosition> outputPlaces = [];
+	i64 left = 0;
+	i64 right = 0;
 	i64 longest;
 	i64 count = 0;
 	i64 first = 0;
@@ -20,6 +28,15 @@ public class AudioBlock {
 		self.outputRanges = AudioBlock.ranges(outputs, maxFrames);
 		self.longest = maxFrames;
 		self.rate = sampleRate;
+		self.right = Math.clamp(outputs - 1, 0, 1);
+	}
+
+	/// Says where the channels are, and which outputs are the left and the right side.
+	void place(Vector<AudioChannelPosition> inputs, Vector<AudioChannelPosition> outputs, i64 left, i64 right) {
+		self.inputPlaces = inputs;
+		self.outputPlaces = outputs;
+		self.left = left;
+		self.right = right;
 	}
 
 	private static Vector<MemoryRange<f32>> ranges(i64 count, i64 frames) {
@@ -36,19 +53,28 @@ public class AudioBlock {
 	/// Where the samples of each chosen output channel go. They are silent before the callback runs.
 	@inline @realtime public Vector<MemoryRange<f32>> outputs { get => self.outputRanges; }
 
+	/// Where the input channels are, as far as the system knows.
+	@inline @realtime public Vector<AudioChannelPosition> inputPositions { get => self.inputPlaces; }
+
+	/// Where the speakers of the output channels stand.
+	@inline @realtime public Vector<AudioChannelPosition> outputPositions { get => self.outputPlaces; }
+
+	/// The outputs for the left and the right side of stereo sound. A mono output is both.
+	@inline @realtime public i64 stereoLeft { get => self.left; }
+	@inline @realtime public i64 stereoRight { get => self.right; }
+
 	/// Frames in this block. Each channel's range has room for `maxFrames`.
 	@inline @realtime @range(min = 0) public i64 frames { get {
 		i64 v = self.count;
 		return v >= 0 ? v : 0;
 	} }
 
-	/// The longest block that comes, until the stream moves to another device.
+	/// The longest block that comes.
 	@inline @realtime @range(min = 0) public i64 maxFrames { get {
 		i64 v = self.longest;
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Another device can bring another rate when the app didn't ask for one.
 	@inline @realtime public f64 sampleRate { get => self.rate; }
 
 	/// The number of the first frame, counted from the first frame of the stream.

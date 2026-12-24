@@ -3,6 +3,7 @@
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.Devices.AudioBlock;
 import Library.Audio.Devices.AudioDevice;
+import Library.Audio.Devices.AudioPurpose;
 import Library.Audio.Devices.BlockRunner;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.InputBridge;
@@ -74,15 +75,20 @@ public class AudioEndpoint {
 public class AudioStreamConfig {
 	public AudioEndpoint? output;
 	public AudioEndpoint? input;
-	/// Zero for the rate the output, or the input alone, runs at.
+	/// Zero for the rate the output, or the input alone, runs at when the stream opens.
 	public f64 sampleRate;
 	/// Frames in a block. Fewer frames make the sound come sooner and leave less time to compute it. Zero for the device's
 	/// own.
 	public i64 bufferFrames;
-	/// Keeps other programs off the device, so that it runs at exactly this rate and with the shortest buffers.
+	/// Keeps other programs off the device, so that it runs at exactly this rate and with the shortest buffers. Opening
+	/// throws where the system or the device can't promise that.
 	public bool exclusive;
+	/// What a volume control shows for this stream, on Linux and Windows. Empty for the program's own name.
+	public string name;
+	/// What the sound is for.
+	public AudioPurpose purpose;
 
-	public AudioStreamConfig(AudioEndpoint? output = null, AudioEndpoint? input = null, f64 sampleRate = 0.0, i64 bufferFrames = 0, bool exclusive = false) {
+	public AudioStreamConfig(AudioEndpoint? output = null, AudioEndpoint? input = null, f64 sampleRate = 0.0, i64 bufferFrames = 0, bool exclusive = false, string name = "", AudioPurpose purpose = AudioPurpose.Music) {
 		if (output == null && input == null) {
 			throw InvalidArgumentError("AudioStreamConfig: a stream needs an output, an input or both");
 		}
@@ -97,6 +103,13 @@ public class AudioStreamConfig {
 		self.sampleRate = sampleRate;
 		self.bufferFrames = bufferFrames;
 		self.exclusive = exclusive;
+		self.name = name;
+		self.purpose = purpose;
+	}
+
+	/// What the backend has to open for this.
+	DeviceRequest request(AudioDevice? output, AudioDevice? input, f64 sampleRate) {
+		return DeviceRequest(output, input, sampleRate, self.bufferFrames, self.exclusive, self.name, self.purpose);
 	}
 }
 
@@ -121,8 +134,14 @@ class StreamRoute {
 		self.inputLatency = inputLatency;
 	}
 
-	static bool isSame(AudioDevice? open, AudioDevice? wanted) {
-		return open == null ? wanted == null : wanted != null && open.id == wanted.id;
+	/// Whether both are the same device, with the same channels in one direction.
+	static bool isSame(AudioDevice? open, AudioDevice? wanted, bool isInput) {
+		if (open == null || wanted == null) {
+			return open == null && wanted == null;
+		}
+		AudioDeviceChannels before = open.channels(isInput);
+		AudioDeviceChannels now = wanted.channels(isInput);
+		return open.id == wanted.id && before.count == now.count && before.stereoLeft == now.stereoLeft && before.stereoRight == now.stereoRight;
 	}
 }
 
@@ -140,6 +159,16 @@ public class AudioStream {
 	/// Set as long as `device` is.
 	StreamRoute? route = null;
 	Vector<string> notes = [];
+	/// Set by the first devices, and kept for all that follow.
+	f64 rate = 0.0;
+	i64 longestBlock = 0;
+	/// Blocks of the device that calls the callback, in frames of the stream, and those of an input beside it, in its own.
+	i64 givenBlock = 0;
+	i64 givenInputBlock = 0;
+	/// Why the stream has no device.
+	string lostReason = "";
+	/// Whether the host already told that the stream lost its device.
+	bool toldLoss = false;
 	bool isStarted = false;
 	bool isClosed = false;
 
@@ -169,17 +198,16 @@ public class AudioStream {
 		return self.isStarted ? AudioStreamState.Running : AudioStreamState.Stopped;
 	} }
 
-	/// The rate of the samples in the callback's blocks. Zero while the stream has no device.
-	public f64 sampleRate { get {
-		StreamRoute? route = self.route;
-		return route == null ? 0.0 : route.runner.block.sampleRate;
-	} }
+	/// Why the stream is `Failed`, in words: its device is gone, or the one that it should move to can't do what was asked.
+	/// Empty in every other state.
+	public string failure { get => !self.isLost ? "" : self.lostReason == "" ? "its device is gone" : self.lostReason; }
 
-	/// The longest block that the callback gets.
-	public i64 bufferFrames { get {
-		StreamRoute? route = self.route;
-		return route == null ? 0 : route.runner.block.maxFrames;
-	} }
+	/// The rate of the samples in the callback's blocks. It never changes: when the stream moves to a device that runs at
+	/// another rate, the sound is converted. To use that rate, open a new stream.
+	public f64 sampleRate { get => self.rate; }
+
+	/// The longest block that the callback gets. It never changes either.
+	public i64 bufferFrames { get => self.longestBlock; }
 
 	/// The device that plays, or `null`.
 	public AudioDevice? output { get {
@@ -205,17 +233,24 @@ public class AudioStream {
 	/// block holds up after it belongs to the same gap.
 	public i64 xrunCount { get => self.progress.missCount; }
 
-	/// Frames from the microphone to the callback.
+	/// Frames from the microphone to the callback. While the stream runs it follows what the device reports for each block,
+	/// since another program or stream can change the device's buffer; before that it's what the system expects.
 	public i64 inputLatency { get {
 		StreamRoute? route = self.route;
-		return route == null ? 0 : route.inputLatency;
+		return route == null ? 0 : self.framesOf(self.progress.inputLatency) || route.inputLatency;
 	} }
 
-	/// Frames from the callback to the speaker.
+	/// Frames from the callback to the speaker, in the same way.
 	public i64 outputLatency { get {
 		DeviceStream? device = self.device;
-		return device == null ? 0 : device.format.outputLatency;
+		return device == null ? 0 : self.framesOf(self.progress.outputLatency) || device.format.outputLatency;
 	} }
+
+	/// What an audio thread measured, or `null` before its first block.
+	private i64? framesOf(RecentMaximum latency) {
+		i64? nanoseconds = latency.known;
+		return nanoseconds == null ? null : i64(Math.round(f64(nanoseconds) * self.rate / 1000000000.0));
+	}
 
 	/// Whether the system runs the callback before all other threads. Without that, a busy machine makes gaps.
 	public bool hasRealtimePriority { get {
@@ -231,7 +266,7 @@ public class AudioStream {
 	public void start() {
 		self.requireOpen();
 		if (self.isLost) {
-			throw StateError("the audio stream lost its device; AudioDeviceHost.update starts it again when there is one");
+			throw StateError(f"the audio stream has no device, and AudioDeviceHost.update looks for one: {self.failure}");
 		}
 		if (self.isStarted) {
 			return;
@@ -267,14 +302,14 @@ public class AudioStream {
 	} }
 
 	/// Goes on with the devices the stream was opened for: the new default device, or its own that came back. The callback
-	/// stays, and the sound fades out and in.
-	void reconnect(Vector<AudioDevice> devices) {
+	/// stays, and the sound fades out and in. Returns whether the stream runs on other devices or in another way now.
+	bool reconnect(Vector<AudioDevice> devices) {
 		AudioEndpoint? wantedOutput = self.config.output;
 		AudioEndpoint? wantedInput = self.config.input;
 		AudioDevice? output = wantedOutput == null ? null : wantedOutput.find(devices, false);
 		AudioDevice? input = wantedInput == null ? null : wantedInput.find(devices, true);
 		if (wantedOutput != null && output == null || wantedInput != null && input == null || self.runsOn(output, input)) {
-			return;
+			return false;
 		}
 		self.disconnect();
 		try {
@@ -282,17 +317,35 @@ public class AudioStream {
 			if (self.isStarted) {
 				self.startDevices();
 			}
+			self.lostReason = "";
+			return true;
 		} catch (IError notYet) {
-			// The device went again, or isn't ready. The stream is `Failed` until the next update.
+			// The device went again, isn't ready or can't do what was asked. The stream is `Failed` until it can.
 			self.disconnect();
+			self.lostReason = notYet.message();
+			return false;
 		}
+	}
+
+	/// Whether the devices have brought longer or shorter blocks for a while than the stream knew, as happens when another
+	/// program changes them. `conversions` and the latencies say what it means.
+	bool noteBlocks() {
+		i64 block = self.progress.blocks.frames;
+		i64 inputBlock = self.progress.inputBlocks.frames;
+		if (!self.isStarted || self.isLost || block == self.givenBlock && inputBlock == self.givenInputBlock) {
+			return false;
+		}
+		self.givenBlock = block;
+		self.givenInputBlock = inputBlock;
+		self.describe();
+		return true;
 	}
 
 	/// Whether these are the devices that are open, still there and at the rate they had.
 	private bool runsOn(AudioDevice? output, AudioDevice? input) {
 		StreamRoute? route = self.route;
 		DeviceStream? device = self.device;
-		if (route == null || device == null || self.isLost || !StreamRoute.isSame(route.output, output) || !StreamRoute.isSame(route.input, input)) {
+		if (route == null || device == null || self.isLost || !StreamRoute.isSame(route.output, output, false) || !StreamRoute.isSame(route.input, input, true)) {
 			return false;
 		}
 		// A backend may list another rate than the one it opened the device with. Either is what the stream was made for.
@@ -306,10 +359,15 @@ public class AudioStream {
 		if (route == null || device == null) {
 			return;
 		}
-		route.runner.setAudible(true);
-		device.start(route.deviceCallback);
 		DeviceStream? feeder = self.feeder;
 		DeviceCallback? callback = route.feederCallback;
+		self.progress.inputLatency.reset();
+		self.progress.outputLatency.reset();
+		self.progress.blocks.restart(self.givenBlock);
+		self.progress.inputBlocks.restart(self.givenInputBlock);
+		route.deviceCallback.restart();
+		route.runner.setAudible(true);
+		device.start(route.deviceCallback);
 		if (feeder != null && callback != null) {
 			try {
 				feeder.start(callback);
@@ -327,22 +385,23 @@ public class AudioStream {
 		if (route == null || device == null) {
 			return;
 		}
-		if (route.output != null && !self.isLost) {
+		if (route.output != null && !device.isLost) {
 			self.fadeOut(route.runner, device);
 		}
+		// The input goes on until the output has ended, so that its end isn't a gap.
 		DeviceStream? feeder = self.feeder;
 		try {
+			device.stop();
+		} finally {
 			if (feeder != null) {
 				feeder.stop();
 			}
-		} finally {
-			device.stop();
 		}
 	}
 
 	/// Waits until the output is silent, for at most the time it should take.
 	private void fadeOut(BlockRunner runner, DeviceStream device) {
-		f64 blockSeconds = f64(runner.block.maxFrames) / runner.block.sampleRate;
+		f64 blockSeconds = f64(device.format.bufferFrames) / device.format.sampleRate;
 		f64 step = Math.max(blockSeconds / 2.0, 0.001);
 		runner.setAudible(false);
 		for (f64 waited = 0.0; waited < FADE_SECONDS + 3.0 * blockSeconds && !runner.isSilent; waited += step) {
@@ -393,66 +452,104 @@ public class AudioStream {
 		AudioStreamConfig config = self.config;
 		AudioDevice? output = self.require(config.output, devices, false);
 		AudioDevice? input = self.require(config.input, devices, true);
-		f64 rate = config.sampleRate;
-		if (rate == 0.0) {
-			rate = output != null ? output.outputs.sampleRate : input != null ? input.inputs.sampleRate : 0.0;
+		if (self.rate == 0.0) {
+			f64 own = output != null ? output.outputs.sampleRate : input != null ? input.inputs.sampleRate : 0.0;
+			f64 chosen = config.sampleRate == 0.0 ? own : config.sampleRate;
+			requireValidSampleRate(chosen, "the audio device");
+			self.rate = chosen;
 		}
-		requireValidSampleRate(rate, "the audio device");
-		Vector<i64> outputs = [];
-		Vector<i64> inputs = [];
-		AudioEndpoint? wanted = config.output;
-		if (output != null && wanted != null) {
-			outputs = wanted.channelsOf(output, false);
+		f64 rate = self.rate;
+		DeviceRequest request = config.request(output, input, rate);
+		AudioDevice? fed = output != null && input != null && !self.backend.runsTogether(request) ? input : null;
+		if (fed != null) {
+			request.input = null;
 		}
-		wanted = config.input;
-		if (input != null && wanted != null) {
-			inputs = wanted.channelsOf(input, true);
-		}
-		AudioDevice? fed = output != null && input != null && !self.backend.runsTogether(output, input, rate) ? input : null;
-		DeviceStream device = self.backend.open(DeviceRequest(output, fed == null ? input : null, rate, config.bufferFrames, config.exclusive));
+		DeviceStream device = self.backend.open(request);
 		self.device = device;
 		DeviceFormat format = device.format;
-		if (fed != null) {
-			DeviceStream feeder = self.backend.open(DeviceRequest(null, fed, fed.inputs.sampleRate, config.bufferFrames, config.exclusive));
-			self.feeder = feeder;
-			DeviceFormat source = feeder.format;
-			InputBridge bridge = InputBridge(source.inputChannels, source.sampleRate, source.bufferFrames, rate, format.bufferFrames, format.maxFrames, self.progress);
-			i64 heardLate = i64(Math.ceil(f64(source.inputLatency) * rate / source.sampleRate));
-			self.describe(rate, false, format, source);
-			format.inputChannels = source.inputChannels;
-			BlockRunner runner = BlockRunner(self.callback, format, format.bufferFrames, inputs, outputs, self.progress);
-			self.route = StreamRoute(output, input, runner, BridgeOutput(bridge, runner), BridgeInput(bridge, source, self.progress), heardLate + bridge.latencyFrames);
-			return;
+		f64 ratio = rate / format.sampleRate;
+		self.givenBlock = i64(Math.ceil(f64(format.bufferFrames) * ratio));
+		self.givenInputBlock = 0;
+		if (self.longestBlock == 0) {
+			self.longestBlock = self.givenBlock;
 		}
-		if (format.sampleRate == rate) {
-			BlockRunner runner = BlockRunner(self.callback, format, format.bufferFrames, inputs, outputs, self.progress);
+		DeviceFormat? source = null;
+		if (fed != null) {
+			DeviceStream feeder = self.backend.open(config.request(null, fed, fed.inputs.sampleRate));
+			self.feeder = feeder;
+			source = feeder.format;
+		}
+		if (source != null) {
+			self.givenInputBlock = source.bufferFrames;
+			InputBridge bridge = InputBridge(source.inputChannels, source.sampleRate, source.maxFrames, rate, format.maxFrames, self.progress);
+			i64 heardLate = i64(Math.ceil(f64(source.inputLatency) * rate / source.sampleRate));
+			format.inputChannels = source.inputChannels;
+			BlockRunner runner = self.runnerFor(output, input, format);
+			self.route = StreamRoute(output, input, runner, BridgeOutput(bridge, runner), BridgeInput(bridge, source, self.progress), heardLate + bridge.latencyFor(source.bufferFrames, format.bufferFrames));
+		} else if (format.sampleRate == rate) {
+			BlockRunner runner = self.runnerFor(output, input, format);
 			self.route = StreamRoute(output, input, runner, runner, null, format.inputLatency);
+		} else if (output != null) {
+			throw StateError(f"the output of '{output.name}' was opened at {format.sampleRate} Hz, and {rate} Hz was asked for");
 		} else {
 			// An input alone, at a rate that its system doesn't convert.
-			f64 ratio = rate / format.sampleRate;
 			DeviceFormat converted = format;
 			converted.sampleRate = rate;
 			converted.maxFrames = i64(Math.ceil(f64(format.maxFrames) * ratio)) + 1;
-			BlockRunner runner = BlockRunner(self.callback, converted, i64(Math.ceil(f64(format.bufferFrames) * ratio)), inputs, outputs, self.progress);
+			BlockRunner runner = self.runnerFor(output, input, converted);
 			ConvertedInput converter = ConvertedInput(runner, format, rate, converted.maxFrames);
 			self.route = StreamRoute(output, input, runner, converter, null, i64(Math.ceil(f64(format.inputLatency + converter.resampler.latencyFrames) * ratio)));
 		}
-		self.describe(rate, output == null, format, null);
+		self.describe();
 	}
 
-	/// Notes in words what isn't as it was asked for.
-	private void describe(f64 rate, bool recordsOnly, DeviceFormat device, DeviceFormat? feeder) {
+	/// What calls the app's callback with the chosen channels of these devices, whose samples come as `format` says.
+	private BlockRunner runnerFor(AudioDevice? output, AudioDevice? input, DeviceFormat format) {
+		Vector<i64> outputs = [];
+		Vector<i64> inputs = [];
+		Vector<AudioChannelPosition> outputPlaces = [];
+		Vector<AudioChannelPosition> inputPlaces = [];
+		i64 left = 0;
+		i64 right = 0;
+		AudioEndpoint? wanted = self.config.input;
+		if (input != null && wanted != null) {
+			inputs = wanted.channelsOf(input, true);
+			inputPlaces = input.inputs.positionsOf(inputs);
+		}
+		wanted = self.config.output;
+		if (output != null && wanted != null) {
+			outputs = wanted.channelsOf(output, false);
+			outputPlaces = output.outputs.positionsOf(outputs);
+			// The first two channels that an app chose are its left and right, whatever they are for the device.
+			bool isChosen = wanted.channels.length > 0;
+			left = isChosen ? 0 : output.outputs.stereoLeft;
+			right = isChosen ? Math.min(outputs.length - 1, 1) : output.outputs.stereoRight;
+		}
+		AudioBlock block = AudioBlock(inputs.length, outputs.length, self.longestBlock, self.rate);
+		block.place(inputPlaces, outputPlaces, left, right);
+		return BlockRunner(self.callback, format, block, inputs, outputs, self.progress);
+	}
+
+	/// Says in words what isn't as it was asked for.
+	private void describe() {
+		DeviceStream? device = self.device;
+		DeviceStream? feeder = self.feeder;
+		f64 rate = self.rate;
 		Vector<string> notes = [];
-		if (device.deviceRate != rate) {
-			notes.push(recordsOnly ? f"the input runs at {device.deviceRate} Hz and is converted to {rate} Hz" : f"the output runs at {device.deviceRate} Hz and is converted from {rate} Hz");
+		if (device != null && device.format.deviceRate != rate) {
+			f64 own = device.format.deviceRate;
+			notes.push(self.config.output == null ? f"the input runs at {own} Hz and is converted to {rate} Hz" : f"the output runs at {own} Hz and is converted from {rate} Hz");
 		}
 		if (feeder != null) {
-			notes.push(feeder.deviceRate == rate ? f"the input has a clock of its own and is resampled to the output's" : f"the input runs at {feeder.deviceRate} Hz and is resampled to {rate} Hz and to the output's clock");
+			f64 own = feeder.format.deviceRate;
+			notes.push(own == rate ? "the input has a clock of its own and is resampled to the output's" : f"the input runs at {own} Hz and is resampled to {rate} Hz and to the output's clock");
 		}
 		i64 asked = self.config.bufferFrames;
-		i64 given = i64(Math.ceil(f64(device.bufferFrames) * rate / device.sampleRate));
+		i64 given = self.givenBlock;
 		if (asked > 0 && asked != given) {
 			notes.push(f"asked for blocks of {asked} frames, the device gives {given}");
+		} else if (given > self.longestBlock) {
+			notes.push(f"the device takes {given} frames at a time, which the callback gets in blocks of {self.longestBlock} at most");
 		}
 		self.notes = notes;
 	}

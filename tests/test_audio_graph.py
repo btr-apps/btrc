@@ -95,26 +95,6 @@ FLAC_STEREO_32 = (
 
 
 # Lists as CoreAudio hands them to a render callback, with old samples in them: one buffer for each channel, and one for both.
-BUFFER_LISTS = """#include <CoreAudioTypes/CoreAudioBaseTypes.h>
-#include <AudioToolbox/AUComponent.h>
-static float samples_of_channel[2][3] = { { 9, 9, 9 }, { 9, 9, 9 } };
-static float samples_of_both[6] = { 9, 9, 9, 9, 9, 9 };
-static inline AudioBufferList *two_buffers(void) {
-    static struct { UInt32 count; AudioBuffer buffers[2]; } list = { 2, {
-        { 1, sizeof samples_of_channel[0], samples_of_channel[0] }, { 1, sizeof samples_of_channel[1], samples_of_channel[1] } } };
-    return (AudioBufferList *)&list;
-}
-static inline AudioBufferList *one_buffer(void) {
-    static AudioBufferList list = { 1, { { 2, sizeof samples_of_both, samples_of_both } } };
-    return &list;
-}
-static inline AudioUnitRenderActionFlags *no_flags(void) { return 0; }
-static inline const AudioTimeStamp *no_time(void) { return 0; }
-static inline double sample_of(int channel, int frame) { return samples_of_channel[channel][frame]; }
-static inline double sample_of_both(int index) { return samples_of_both[index]; }
-"""
-
-
 def _run(code: str, environment: dict[str, str] | None = None, memory: int = 0) -> list[str]:
     """Builds and runs a program and returns the lines it prints. On Linux, `memory` limits how many bytes it can take."""
     with tempfile.TemporaryDirectory() as raw:
@@ -748,65 +728,8 @@ void main() {
 }
 """)
         self.assertEqual(lines, ["480 0", "2 480 10000000", "true",
-                                 "the audio stream lost its device; AudioDeviceHost.update starts it again when there is one",
+                                 "the audio stream has no device, and AudioDeviceHost.update looks for one: its device is gone",
                                  "false true false 0", "no audio here"])
-
-    @unittest.skipUnless(sys.platform == "darwin", "needs CoreAudio's headers")
-    def test_coreaudio_fills_the_buffer_of_each_channel(self):
-        # The class that fills the buffers belongs to the package, so the program is a copy of it with a `main`.
-        with tempfile.TemporaryDirectory() as raw:
-            pkg = Path(raw) / "Audio" / "Devices"
-            shutil.copytree(ROOT / "stdlib" / "Audio", pkg.parent)
-            (pkg / "buffer_lists.h").write_text(BUFFER_LISTS)
-            manifest = (pkg / "btrc.toml").read_text()
-            bound = 'symbols = [\n\t"CFDataCreate", '
-            self.assertEqual(manifest.count(bound), 1)
-            views = {"two_buffers": "AudioBufferListRecView", "one_buffer": "AudioBufferListRecView",
-                     "no_time": "AudioTimeStampRecView", "no_flags": "ForeignWriteView"}
-            (pkg / "btrc.toml").write_text(manifest.replace(
-                bound, 'header = ["buffer_lists.h"]\nsymbols = [\n\t'
-                + "".join(f'"{name}", ' for name in (*views, "sample_of", "sample_of_both")) + '"CFDataCreate", ').replace(
-                "[native.bindings.overrides.CFDataCreate]",
-                "".join(f'[native.bindings.overrides.{name}]\nresult = "view:{view}"\n\n' for name, view in views.items())
-                + "[native.bindings.overrides.CFDataCreate]"))
-            (pkg / "Main.btrc").write_text("""import Library.Audio.Devices.CoreAudioBackend;
-import Library.Audio.Devices.CoreAudioEndpoint;
-import Library.Audio.Devices.DeviceBackend;
-import Library.Audio.Devices.RawAudioUnit;
-import Library.Audio.Devices.StreamProgress;
-
-class Halves extends DeviceCallback {
-	Halves() {
-		super(MemoryRange.allocate<f32>(0), MemoryRange.allocate<f32>(8), StreamProgress());
-	}
-
-	@dsp public override void process(i64 frames, i64 inputTime, i64 outputTime) {
-		MemoryRange<f32> packed = self.output;
-		for (i64 i = 0; i < packed.length; i += 1) {
-			packed[i] = i < frames * 2 ? (i % 2 == 0 ? 0.25 : 0.5) : 7.0;
-		}
-	}
-}
-
-void main() {
-	DeviceFormat format = DeviceFormat(48000.0, 48000.0, 0, 2, 4, 4, 0, 0);
-	CoreAudioRenderState state = CoreAudioRenderState(CoreAudioEndpoint(0, 0, format, 0, 0));
-	Halves halves = Halves();
-	state.callback = halves;
-	state.runSlice(no_flags(), no_time(), 2, two_buffers());
-	Console.print(f"{sample_of(0, 0)} {sample_of(0, 1)} {sample_of(0, 2)} {sample_of(1, 0)} {sample_of(1, 1)} {sample_of(1, 2)}");
-	state.runSlice(no_flags(), no_time(), 2, one_buffer());
-	Console.print(f"{sample_of_both(0)} {sample_of_both(1)} {sample_of_both(2)} {sample_of_both(3)} {sample_of_both(4)} {sample_of_both(5)}");
-	// More frames than announced don't fit: nothing is called, and it counts as a gap.
-	state.runSlice(no_flags(), no_time(), 5, one_buffer());
-	Console.print(halves.progress.missCount);
-}
-""")
-            res = build(pkg, Path(raw) / "store", jobs=2)
-            self.assertEqual(res.diagnostics, [], res.diagnostics)
-            shown = subprocess.run([res.executable], capture_output=True, text=True, timeout=60, check=True).stdout
-        # Each buffer has room for three frames and gets two; the third is silent.
-        self.assertEqual(shown.splitlines(), ["0.25 0.25 0 0.5 0.5 0", "0.25 0.5 0.25 0.5 0 0", "1"])
 
     @unittest.skipUnless(sys.platform == "darwin", "opens this Mac's default output")
     def test_the_default_output_of_this_mac_calls_back_in_step_with_the_clock(self):

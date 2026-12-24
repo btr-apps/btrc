@@ -10,10 +10,37 @@ public class AudioUnsupportedError extends StateError {
 	}
 }
 
+/// Thrown when the user or the system doesn't let this program record.
+///
+/// macOS, iOS and Windows say so. Android shows no inputs to an app without the permission, and Linux has no permission
+/// of this kind.
+public class AudioPermissionError extends StateError {
+	public AudioPermissionError(string text) {
+		super(text);
+	}
+}
+
+/// Where the speaker of a channel stands, or what its microphone listens to. From `FrontLeft` on, the first 18 are in the
+/// order of the speakers in a WAV file.
+public enum AudioChannelPosition : u8 { Unknown = 0, Mono = 1, FrontLeft = 2, FrontRight = 3, FrontCenter = 4, LowFrequency = 5, BackLeft = 6, BackRight = 7, FrontLeftOfCenter = 8, FrontRightOfCenter = 9, BackCenter = 10, SideLeft = 11, SideRight = 12, TopCenter = 13, TopFrontLeft = 14, TopFrontCenter = 15, TopFrontRight = 16, TopBackLeft = 17, TopBackCenter = 18, TopBackRight = 19, TopSideLeft = 20, TopSideRight = 21, FrontLeftWide = 22, FrontRightWide = 23, LowFrequency2 = 24, BottomFrontLeft = 25, BottomFrontCenter = 26, BottomFrontRight = 27 }
+
+/// The positions that the bits of a WAV file's speaker mask stand for, lowest bit first. Windows and CoreAudio use the
+/// same bits.
+Vector<AudioChannelPosition> speakerMaskPositions() {
+	return [AudioChannelPosition.FrontLeft, AudioChannelPosition.FrontRight, AudioChannelPosition.FrontCenter, AudioChannelPosition.LowFrequency, AudioChannelPosition.BackLeft, AudioChannelPosition.BackRight, AudioChannelPosition.FrontLeftOfCenter, AudioChannelPosition.FrontRightOfCenter, AudioChannelPosition.BackCenter, AudioChannelPosition.SideLeft, AudioChannelPosition.SideRight, AudioChannelPosition.TopCenter, AudioChannelPosition.TopFrontLeft, AudioChannelPosition.TopFrontCenter, AudioChannelPosition.TopFrontRight, AudioChannelPosition.TopBackLeft, AudioChannelPosition.TopBackCenter, AudioChannelPosition.TopBackRight];
+}
+
 /// The channels a device has in one direction, and how they can run.
 public class AudioDeviceChannels {
 	/// One name for each channel, as the device or the system calls it. A stream chooses channels by their index here.
 	public Vector<string> names;
+	/// One position for each channel, `Unknown` where the system doesn't tell. The order of the channels is the device's
+	/// own: ALSA has the back speakers of 5.1 sound before the centre, and Windows has them after it.
+	public Vector<AudioChannelPosition> positions;
+	/// The channels for the left and the right side of stereo sound: the ones that the user or the device chose, or else
+	/// those at the front. The same one for a mono device.
+	public i64 stereoLeft = 0;
+	public i64 stereoRight = 0;
 	/// The usual sample rates that the device runs at, lowest first.
 	public Vector<f64> sampleRates;
 	/// The rate the device runs at now.
@@ -26,7 +53,7 @@ public class AudioDeviceChannels {
 	/// Whether a stream without a chosen device uses this one.
 	public bool isDefault;
 
-	public AudioDeviceChannels(Vector<string> names, Vector<f64> sampleRates, f64 sampleRate, i64 bufferFrames, i64 minBufferFrames = 0, i64 maxBufferFrames = 0, bool isDefault = false) {
+	public AudioDeviceChannels(Vector<string> names, Vector<f64> sampleRates, f64 sampleRate, i64 bufferFrames, i64 minBufferFrames = 0, i64 maxBufferFrames = 0, bool isDefault = false, Vector<AudioChannelPosition>? positions = null) {
 		self.names = names;
 		self.sampleRates = sampleRates;
 		self.sampleRate = Math.isFinite(sampleRate) ? Math.max(sampleRate, 0.0) : 0.0;
@@ -34,6 +61,47 @@ public class AudioDeviceChannels {
 		self.minBufferFrames = Math.max(minBufferFrames > 0 ? minBufferFrames : bufferFrames, 0);
 		self.maxBufferFrames = Math.max(maxBufferFrames > 0 ? maxBufferFrames : bufferFrames, 0);
 		self.isDefault = isDefault;
+		Vector<AudioChannelPosition> known = positions || [];
+		Vector<AudioChannelPosition> all = [];
+		for (i64 i = 0; i < names.length; i += 1) {
+			all.push(i < known.length ? known[i] : names.length == 1 ? AudioChannelPosition.Mono : AudioChannelPosition.Unknown);
+		}
+		self.positions = all;
+		i64 left = all.indexOf(AudioChannelPosition.FrontLeft);
+		i64 right = all.indexOf(AudioChannelPosition.FrontRight);
+		if (left >= 0 && right >= 0) {
+			self.stereoLeft = left;
+			self.stereoRight = right;
+		} else {
+			self.stereoRight = Math.clamp(names.length - 1, 0, 1);
+		}
+	}
+
+	/// Says which channels the user or the device chose for stereo sound. Channels that aren't there don't count.
+	void chooseStereo(i64 left, i64 right) {
+		if (left >= 0 && right >= 0 && left < self.count && right < self.count && left != right) {
+			self.stereoLeft = left;
+			self.stereoRight = right;
+		}
+	}
+
+	/// The positions of some of the channels.
+	Vector<AudioChannelPosition> positionsOf(Vector<i64> channels) {
+		return channels.map((channel) => channel < self.positions.length ? self.positions[channel] : AudioChannelPosition.Unknown);
+	}
+
+	/// The positions of `count` channels whose speakers are the bits of `mask`, as Windows and CoreAudio order them. All
+	/// are unknown when the mask doesn't say as many.
+	static Vector<AudioChannelPosition> fromMask(u32 mask, i64 count) {
+		Vector<AudioChannelPosition> found = [];
+		i64 bit = 0;
+		for position in speakerMaskPositions() {
+			if (((mask >> u32(bit)) & 1) != 0) {
+				found.push(position);
+			}
+			bit += 1;
+		}
+		return found.length == count ? found : [];
 	}
 
 	/// The direction of a device that has no channels in it.
