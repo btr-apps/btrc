@@ -691,10 +691,11 @@ public class GpuDevice {
 
 	/// Creates a `GpuDevice` backed by the requested `GpuBackendKind` on the active target OS.
 	public static GpuDevice createForBackend(GpuBackendKind kind, GpuLimits? customLimits = null) {
-		var (impl, name, vendor, unified, maxBuf) = openNativeBackend(kind);
-		i64 maxBytes = maxBuf > 0 ? maxBuf : 268435456;
-		GpuLimits lim = customLimits || GpuLimits(maxBytes);
-		GpuAdapterInfo info = GpuAdapterInfo(name, vendor, impl.kind, impl.kind == GpuBackendKind.Software, unified, lim);
+		OpenedBackend opened = openNativeBackend(kind);
+		BackendLimits has = opened.limits;
+		GpuLimits lim = customLimits || GpuLimits(has.maxBufferBytes, has.maxTexture2D, has.maxArrayLayers, has.uniformAlignment, has.storageAlignment, has.rowPitchAlignment, 16, has.maxVertexBuffers, has.workgroupX, has.workgroupY, has.workgroupZ);
+		IGpuBackend impl = opened.backend;
+		GpuAdapterInfo info = GpuAdapterInfo(opened.name, opened.vendor, impl.kind, impl.kind == GpuBackendKind.Software, opened.unifiedMemory, lim);
 		return GpuDevice.create(impl, info);
 	}
 

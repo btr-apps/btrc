@@ -4,7 +4,7 @@
 render file;
 
 @render("hdr",
-	body = "//! Generated Android GPU native backend dispatch (`Vulkan`). Do not edit.\n\nimport Library.GPU.Backend;\nimport Library.GPU.PipelineState;\nimport Library.GPU.SoftwareBackend;\nimport Library.GPU.VulkanBackend;\n\nconst i64 ANDROID_DEFAULT_MAX_BUFFER = 268435456;")
+	body = "//! Generated Android GPU native backend dispatch (`Vulkan`). Do not edit.\n\nimport Library.GPU.Backend;\nimport Library.GPU.PipelineState;\nimport Library.GPU.SoftwareBackend;\nimport Library.GPU.VulkanBackend;")
 render hdr;
 
 @render("kind_fn",
@@ -16,18 +16,18 @@ render kind_fn;
 render avail_fn;
 
 @render("open_fn",
-	body = "(IGpuBackend, string, string, bool, i64) openNativeBackend(GpuBackendKind kind) {{\n\tswitch (kind) {{\n{@open_cases}\n\t}}\n}}")
+	body = "OpenedBackend openNativeBackend(GpuBackendKind kind) {{\n\tswitch (kind) {{\n{@open_cases}\n\t}}\n}}")
 render open_fn;
 
 @render("open_cases", body = "{@open_sw}\n{@open_vk}\n{@open_unavail}")
 render open_cases;
 
 @render("open_sw",
-	body = "\t\tcase GpuBackendKind.Software:\n\t\t\tIGpuBackend sw = SoftwareGpuBackend();\n\t\t\treturn (sw, \"btrc Software Reference GPU\", \"btrc\", true, ANDROID_DEFAULT_MAX_BUFFER);")
+	body = "\t\tcase GpuBackendKind.Software:\n\t\t\tIGpuBackend sw = SoftwareGpuBackend();\n\t\t\treturn OpenedBackend(sw, \"btrc Software Reference GPU\", \"btrc\", true, BackendLimits());")
 render open_sw;
 
 @render("open_vk",
-	body = "\t\tcase GpuBackendKind.Vulkan:\n\t\t\tVulkanGpuBackend vk = VulkanGpuBackend.create();\n\t\t\tIGpuBackend hw = vk;\n\t\t\ti64 maxBytes = vk.maxBufferLength > 0 ? vk.maxBufferLength : ANDROID_DEFAULT_MAX_BUFFER;\n\t\t\treturn (hw, vk.deviceName, vk.vendorName, vk.hasUnifiedMemory, maxBytes);")
+	body = "\t\tcase GpuBackendKind.Vulkan:\n\t\t\tVulkanGpuBackend vk = VulkanGpuBackend.create();\n\t\t\tIGpuBackend hw = vk;\n\t\t\treturn OpenedBackend(hw, vk.deviceName, vk.vendorName, vk.hasUnifiedMemory, vk.limits);")
 render open_vk;
 
 @render("open_unavail",

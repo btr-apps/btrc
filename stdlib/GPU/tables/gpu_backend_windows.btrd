@@ -4,7 +4,7 @@
 render file;
 
 @render("hdr",
-	body = "//! Generated Windows GPU native backend dispatch (`D3D12` + `Vulkan` + `CUDA`). Do not edit.\n\nimport Library.GPU.Backend;\nimport Library.GPU.CudaBackend;\nimport Library.GPU.D3d12Backend;\nimport Library.GPU.PipelineState;\nimport Library.GPU.SoftwareBackend;\nimport Library.GPU.VulkanBackend;\n\nconst i64 WINDOWS_DEFAULT_MAX_BUFFER = 268435456;")
+	body = "//! Generated Windows GPU native backend dispatch (`D3D12` + `Vulkan` + `CUDA`). Do not edit.\n\nimport Library.GPU.Backend;\nimport Library.GPU.CudaBackend;\nimport Library.GPU.D3d12Backend;\nimport Library.GPU.PipelineState;\nimport Library.GPU.SoftwareBackend;\nimport Library.GPU.VulkanBackend;")
 render hdr;
 
 @render("kind_fn",
@@ -16,26 +16,26 @@ render kind_fn;
 render avail_fn;
 
 @render("open_fn",
-	body = "(IGpuBackend, string, string, bool, i64) openNativeBackend(GpuBackendKind kind) {{\n\tswitch (kind) {{\n{@open_cases}\n\t}}\n}}")
+	body = "OpenedBackend openNativeBackend(GpuBackendKind kind) {{\n\tswitch (kind) {{\n{@open_cases}\n\t}}\n}}")
 render open_fn;
 
 @render("open_cases", body = "{@open_sw}\n{@open_d3d}\n{@open_vk}\n{@open_cuda}\n{@open_unavail}")
 render open_cases;
 
 @render("open_sw",
-	body = "\t\tcase GpuBackendKind.Software:\n\t\t\tIGpuBackend sw = SoftwareGpuBackend();\n\t\t\treturn (sw, \"btrc Software Reference GPU\", \"btrc\", true, WINDOWS_DEFAULT_MAX_BUFFER);")
+	body = "\t\tcase GpuBackendKind.Software:\n\t\t\tIGpuBackend sw = SoftwareGpuBackend();\n\t\t\treturn OpenedBackend(sw, \"btrc Software Reference GPU\", \"btrc\", true, BackendLimits());")
 render open_sw;
 
 @render("open_d3d",
-	body = "\t\tcase GpuBackendKind.D3D12:\n\t\t\tD3d12GpuBackend d3d = D3d12GpuBackend.create();\n\t\t\tIGpuBackend hw = d3d;\n\t\t\ti64 maxBytes = d3d.maxBufferLength > 0 ? d3d.maxBufferLength : WINDOWS_DEFAULT_MAX_BUFFER;\n\t\t\treturn (hw, d3d.deviceName, d3d.vendorName, d3d.hasUnifiedMemory, maxBytes);")
+	body = "\t\tcase GpuBackendKind.D3D12:\n\t\t\tD3d12GpuBackend d3d = D3d12GpuBackend.create();\n\t\t\tIGpuBackend hw = d3d;\n\t\t\tBackendLimits limits = d3d.maxBufferLength > 0 ? BackendLimits(d3d.maxBufferLength) : BackendLimits();\n\t\t\treturn OpenedBackend(hw, d3d.deviceName, d3d.vendorName, d3d.hasUnifiedMemory, limits);")
 render open_d3d;
 
 @render("open_vk",
-	body = "\t\tcase GpuBackendKind.Vulkan:\n\t\t\tVulkanGpuBackend vk = VulkanGpuBackend.create();\n\t\t\tIGpuBackend hw = vk;\n\t\t\ti64 maxBytes = vk.maxBufferLength > 0 ? vk.maxBufferLength : WINDOWS_DEFAULT_MAX_BUFFER;\n\t\t\treturn (hw, vk.deviceName, vk.vendorName, vk.hasUnifiedMemory, maxBytes);")
+	body = "\t\tcase GpuBackendKind.Vulkan:\n\t\t\tVulkanGpuBackend vk = VulkanGpuBackend.create();\n\t\t\tIGpuBackend hw = vk;\n\t\t\treturn OpenedBackend(hw, vk.deviceName, vk.vendorName, vk.hasUnifiedMemory, vk.limits);")
 render open_vk;
 
 @render("open_cuda",
-	body = "\t\tcase GpuBackendKind.Cuda:\n\t\t\tCudaGpuBackend cu = CudaGpuBackend.create();\n\t\t\tIGpuBackend hw = cu;\n\t\t\ti64 maxBytes = cu.maxBufferLength > 0 ? cu.maxBufferLength : WINDOWS_DEFAULT_MAX_BUFFER;\n\t\t\treturn (hw, cu.deviceName, cu.vendorName, cu.hasUnifiedMemory, maxBytes);")
+	body = "\t\tcase GpuBackendKind.Cuda:\n\t\t\tCudaGpuBackend cu = CudaGpuBackend.create();\n\t\t\tIGpuBackend hw = cu;\n\t\t\tBackendLimits limits = cu.maxBufferLength > 0 ? BackendLimits(cu.maxBufferLength) : BackendLimits();\n\t\t\treturn OpenedBackend(hw, cu.deviceName, cu.vendorName, cu.hasUnifiedMemory, limits);")
 render open_cuda;
 
 @render("open_unavail",

@@ -8,6 +8,50 @@ import Library.GPU.PipelineState;
 import Library.GPU.RenderPassDesc;
 import Library.GPU.ShaderModule;
 
+/// Device limits as a backend reads them. The defaults suit a backend that can't ask its device.
+public struct BackendLimits {
+	i64 maxBufferBytes;
+	i64 uniformAlignment;
+	i64 storageAlignment;
+	i64 rowPitchAlignment;
+	i32 maxTexture2D;
+	i32 maxArrayLayers;
+	i32 maxVertexBuffers;
+	i32 workgroupX;
+	i32 workgroupY;
+	i32 workgroupZ;
+
+	@inline @noThrow BackendLimits(i64 maxBufferBytes = 268435456, i32 maxTexture2D = 16384, i32 maxArrayLayers = 2048, i64 uniformAlignment = 256, i64 storageAlignment = 256, i64 rowPitchAlignment = 256, i32 maxVertexBuffers = 8, i32 workgroupX = 256, i32 workgroupY = 256, i32 workgroupZ = 64) {
+		self.maxBufferBytes = maxBufferBytes;
+		self.maxTexture2D = maxTexture2D;
+		self.maxArrayLayers = maxArrayLayers;
+		self.uniformAlignment = uniformAlignment;
+		self.storageAlignment = storageAlignment;
+		self.rowPitchAlignment = rowPitchAlignment;
+		self.maxVertexBuffers = maxVertexBuffers;
+		self.workgroupX = workgroupX;
+		self.workgroupY = workgroupY;
+		self.workgroupZ = workgroupZ;
+	}
+}
+
+/// An opened backend with the name and the limits of its device.
+struct OpenedBackend {
+	IGpuBackend backend;
+	string name;
+	string vendor;
+	BackendLimits limits;
+	bool unifiedMemory;
+
+	@inline @noThrow OpenedBackend(IGpuBackend backend, string name, string vendor, bool unifiedMemory, BackendLimits limits) {
+		self.backend = backend;
+		self.name = name;
+		self.vendor = vendor;
+		self.unifiedMemory = unifiedMemory;
+		self.limits = limits;
+	}
+}
+
 /// Polymorphic backend interface executed behind `GpuDevice`, `GpuBuffer`, `GpuTexture`,
 /// `GpuSampler`, `GpuRenderPipeline`, `GpuComputePipeline`, `IGpuSwapchain`, and `GpuQueue`.
 public interface IGpuBackend {
