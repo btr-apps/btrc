@@ -255,7 +255,9 @@ Statement externWriteBytesRangeAt(Address<u8> dst, i64 byteOffset, Address<u8> s
 @extern @irreducible("@externCstrLenAt(src, byteOffset, maxBytes)")
 i64 externCstrLenAt(Address<u8> src, i64 byteOffset, i64 maxBytes);
 
-/// Creates a refcounted ISO C11 callback slot retaining `closure` with `extRefs` external owners.
+/// Creates a refcounted ISO C11 callback slot retaining `closure` with `extRefs` external owners. The result names
+/// the slot and its turn, and is never an address: C may keep it for good, and once the callback is dropped it names
+/// nothing, also when a later callback has the slot.
 @extern @effect(allocates) @irreducible("@externCbNew(closure, extRefs, realtime)")
 Address<u8> externCbNew<T>(T closure, i64 extRefs, bool realtime);
 
@@ -264,7 +266,7 @@ Address<u8> externCbNew<T>(T closure, i64 extRefs, bool realtime);
 @extern @effect(blocks) @irreducible("@externCbClose(slot)")
 bool externCbClose(Address<u8> slot);
 
-/// Drops the btrc wrapper's own reference to a callback slot, freeing it once external refs reach zero.
+/// Drops the btrc wrapper's own reference to a callback slot. With the last reference and call gone, its turn ends.
 @extern @irreducible("@externCbDrop(slot);")
 Statement externCbDrop(Address<u8> slot);
 
@@ -276,15 +278,15 @@ bool externCbClosed(Address<u8> slot);
 @extern @irreducible("@cbParam(cType) type name")
 ExternCbParam externCbParam<T>(String cType, Type<T> type, @declares Variable<T> name);
 
-/// The foreign context pointer parameter carrying `btrc__cb_slot__ *`.
+/// The foreign context pointer parameter carrying the result of `@externCbNew`.
 @extern @irreducible("@cbCtx(cType) name")
 ExternCbParam externCbCtx(String cType, @declares Variable<Address<u8>> name);
 
-/// The foreign Objective-C block pointer parameter carrying `btrc__cb_slot__ *` in its block literal.
+/// The foreign Objective-C block pointer parameter carrying a callback slot in its block literal.
 @extern @irreducible("@cbBlockCtx name")
 ExternCbParam externCbBlockCtx(@declares Variable<Address<u8>> name);
 
-/// The Objective-C `self` receiver parameter whose `_btrc_slot` ivar carries `btrc__cb_slot__ *`.
+/// The Objective-C `self` receiver parameter whose `_btrc_slot` ivar carries a callback slot.
 @extern @irreducible("@cbObjcSelf name")
 ExternCbParam externCbObjcSelf(@declares Variable<Address<u8>> name);
 
@@ -292,7 +294,7 @@ ExternCbParam externCbObjcSelf(@declares Variable<Address<u8>> name);
 @extern @irreducible("@cbObjcCmd name")
 ExternCbParam externCbObjcCmd(@declares Variable<Address<u8>> name);
 
-/// The COM `self` pointer parameter whose `btrc__com_obj__` carries `btrc__cb_slot__ *`.
+/// The COM `self` pointer parameter whose `btrc__com_obj__` carries a callback slot.
 @extern @irreducible("@cbComSelf name")
 ExternCbParam externCbComSelf(@declares Variable<Address<u8>> name);
 

@@ -51,12 +51,13 @@ class Interop(unittest.TestCase):
         return build.build(package, self.folder / "store", language=ROOT / "spec")
 
     def prints(self, lines: list[str], manifest: str, header: str, program: str, rules: str = BOX_RULES,
-               **environment: str) -> None:
+               **environment: str) -> str:
         result = self.package(manifest, header, program, rules)
         self.assertEqual([], result.diagnostics)
         ran = subprocess.run([str(result.executable)], capture_output=True, text=True, timeout=60,
                              env={**os.environ, **environment})
         self.assertEqual((0, lines), (ran.returncode, ran.stdout.splitlines()), ran.stderr)
+        return ran.stderr
 
     def refuses(self, message: str, manifest: str, header: str, program: str = "void main() {}\n") -> None:
         result = self.package(manifest, header, program)
@@ -108,10 +109,7 @@ RACE = (
 class LateCallbacks(Interop):
     CALL = 'calls = [{ symbol = "keep", fn = "fn", ctx = "ctx" }]\n'
 
-    # Today the slot is freed with the callback. The call reads freed memory, and here the program never ends.
-    @unittest.expectedFailure
     def test_call_after_the_drop_reaches_nothing(self):
-        guard = {"DYLD_INSERT_LIBRARIES": "/usr/lib/libgmalloc.dylib"} if sys.platform == "darwin" else {}
         program = (
             "i32 fireOnce(i32 seed) {\n\tTick tick = Tick((i32 n) => n + seed);\n\ttry {\n\t\tkeep(tick);\n"
             "\t\treturn fire(1);\n\t} finally {\n\t\ttick.close();\n\t}\n}\n\n"
@@ -122,10 +120,11 @@ class LateCallbacks(Interop):
             '\tConsole.print(f"reached {reached}");\n}\n')
         manifest = 'symbols = ["fire"]\n' + TICK + self.CALL
         self.prints(["11 -7", "reached 0"], manifest, LATE, program)
-        self.prints(["11 -7", "reached 0"], manifest, LATE, program, **guard)
+        if sys.platform == "darwin":
+            guarded = self.prints(["11 -7", "reached 0"], manifest, LATE, program,
+                                  DYLD_INSERT_LIBRARIES="/usr/lib/libgmalloc.dylib")
+            self.assertIn("GuardMalloc", guarded)
 
-    # Today the threads read slots that were freed, and the program crashes or never ends.
-    @unittest.expectedFailure
     def test_late_calls_from_other_threads(self):
         self.prints(
             ["0 wrong"], 'symbols = ["begin", "finish"]\n' + TICK + self.CALL, RACE,

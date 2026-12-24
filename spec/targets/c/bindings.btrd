@@ -422,19 +422,19 @@ irreducible externWriteBytesRangeAt;
 @include("stddef.h", "stdint.h")
 irreducible externCstrLenAt;
 
-@emit("((uint8_t *){helper.cbSlot}__new__((void *)({closure}), ({extRefs}), ({realtime})))")
+@emit("((uint8_t *)(uintptr_t){helper.cbSlot}__new__((void *)({closure}), ({extRefs}), ({realtime})))")
 @include("stdint.h")
 irreducible externCbNew;
 
-@emit("btrc__cb_close__(({helper.cbSlot} *)(uintptr_t)({slot}))")
+@emit("{helper.cbSlot}__close__((uintptr_t)({slot}))")
 @include("stdbool.h", "stdint.h")
 irreducible externCbClose;
 
-@emit("btrc__cb_drop_ref__(({helper.cbSlot} *)(uintptr_t)({slot}));")
+@emit("{helper.cbSlot}__drop__((uintptr_t)({slot}));")
 @include("stdint.h")
 irreducible externCbDrop;
 
-@emit("btrc__cb_is_closed__(({helper.cbSlot} *)(uintptr_t)({slot}))")
+@emit("{helper.cbSlot}__closed__((uintptr_t)({slot}))")
 @include("stdbool.h", "stdint.h")
 irreducible externCbClosed;
 
@@ -446,11 +446,11 @@ irreducible externCbParam;
 @emit("{cType} {name}", pass = ", ({type}){name}", ctx = "")
 irreducible externCbParam;
 
-@emit("{cType} {name}", ctx = "({helper.cbSlot} *)(uintptr_t)({name})", pass = "")
+@emit("{cType} {name}", ctx = "(uintptr_t)({name})", pass = "")
 @include("stdint.h")
 irreducible externCbCtx;
 
-@emit("void *{name}", ctx = "(({name}) != NULL ? ((const {helper.cbBlock} *)({name}))->slot__ : NULL)", pass = "")
+@emit("void *{name}", ctx = "(({name}) != NULL ? ((const {helper.cbBlock} *)({name}))->slot__ : 0U)", pass = "")
 irreducible externCbBlockCtx;
 
 @emit("void *{name}", ctx = "{helper.objcDelegate}({name})", pass = "")
@@ -459,48 +459,48 @@ irreducible externCbObjcSelf;
 @emit("void *{name}", ctx = "", pass = "")
 irreducible externCbObjcCmd;
 
-@emit("void *{name}", ctx = "(({name}) != NULL ? ((const {helper.comSink} *)({name}))->slot__ : NULL)", pass = "")
+@emit("void *{name}", ctx = "(({name}) != NULL ? ((const {helper.comSink} *)({name}))->slot__ : 0U)", pass = "")
 irreducible externCbComSelf;
 
 @when(R, void)
-@emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\t{helper.cbSlot} *slot__ = {parameters.ctx:};\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = btrc__cb_try_enter__(slot__, &frame__);\n\tif (cl__ == NULL) {{\n\t\t(void)\"{fallback}\";\n\t\treturn;\n\t}}\n\t{dispatch}(cl__{parameters.pass:});\n\tbtrc__cb_leave__(slot__, &frame__);\n}}",
+@emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__({parameters.ctx:}, &frame__);\n\tif (cl__ == NULL) {{\n\t\t(void)\"{fallback}\";\n\t\treturn;\n\t}}\n\t{dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n}}",
 	declarations = "{cResult} {name}__tramp__({parameters:, |void});")
 @include("stddef.h")
 irreducible externCbTrampoline;
 
 @when(R, address)
-@emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\t{helper.cbSlot} *slot__ = {parameters.ctx:};\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = btrc__cb_try_enter__(slot__, &frame__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})(uintptr_t)({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\tbtrc__cb_leave__(slot__, &frame__);\n\treturn ({cResult})(uintptr_t)res__;\n}}",
+@emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__({parameters.ctx:}, &frame__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})(uintptr_t)({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n\treturn ({cResult})(uintptr_t)res__;\n}}",
 	declarations = "{cResult} {name}__tramp__({parameters:, |void});")
 @include("stddef.h", "stdint.h")
 irreducible externCbTrampoline;
 
-@emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\t{helper.cbSlot} *slot__ = {parameters.ctx:};\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = btrc__cb_try_enter__(slot__, &frame__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\tbtrc__cb_leave__(slot__, &frame__);\n\treturn ({cResult})res__;\n}}",
+@emit("{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__({parameters.ctx:}, &frame__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n\treturn ({cResult})res__;\n}}",
 	declarations = "{cResult} {name}__tramp__({parameters:, |void});")
 @include("stddef.h")
 irreducible externCbTrampoline;
 
 @when(R, void)
-@emit("static btrc__cb_static__ {name}__st__ = {{ ATOMIC_FLAG_INIT, NULL }};\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\t{helper.cbSlot} *slot__ = NULL;\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = btrc__cb_static_enter__(&{name}__st__, &frame__, &slot__);\n\tif (cl__ == NULL) {{\n\t\t(void)\"{fallback}\";\n\t\treturn;\n\t}}\n\t{dispatch}(cl__{parameters.pass:});\n\tbtrc__cb_leave__(slot__, &frame__);\n}}",
-	declarations = "static btrc__cb_static__ {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
+@emit("static _Atomic(uintptr_t) {name}__st__ = 0U;\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__(atomic_load_explicit(&{name}__st__, memory_order_acquire), &frame__);\n\tif (cl__ == NULL) {{\n\t\t(void)\"{fallback}\";\n\t\treturn;\n\t}}\n\t{dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n}}",
+	declarations = "static _Atomic(uintptr_t) {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
 @include("stdatomic.h", "stddef.h")
 irreducible externCbStaticTrampoline;
 
 @when(R, address)
-@emit("static btrc__cb_static__ {name}__st__ = {{ ATOMIC_FLAG_INIT, NULL }};\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\t{helper.cbSlot} *slot__ = NULL;\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = btrc__cb_static_enter__(&{name}__st__, &frame__, &slot__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})(uintptr_t)({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\tbtrc__cb_leave__(slot__, &frame__);\n\treturn ({cResult})(uintptr_t)res__;\n}}",
-	declarations = "static btrc__cb_static__ {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
+@emit("static _Atomic(uintptr_t) {name}__st__ = 0U;\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__(atomic_load_explicit(&{name}__st__, memory_order_acquire), &frame__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})(uintptr_t)({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n\treturn ({cResult})(uintptr_t)res__;\n}}",
+	declarations = "static _Atomic(uintptr_t) {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
 @include("stdatomic.h", "stddef.h", "stdint.h")
 irreducible externCbStaticTrampoline;
 
-@emit("static btrc__cb_static__ {name}__st__ = {{ ATOMIC_FLAG_INIT, NULL }};\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\t{helper.cbSlot} *slot__ = NULL;\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = btrc__cb_static_enter__(&{name}__st__, &frame__, &slot__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\tbtrc__cb_leave__(slot__, &frame__);\n\treturn ({cResult})res__;\n}}",
-	declarations = "static btrc__cb_static__ {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
+@emit("static _Atomic(uintptr_t) {name}__st__ = 0U;\n{cResult} {name}__tramp__({parameters:, |void}) {{\n\tbtrc__cb_frame__ frame__ = {{ NULL, NULL }};\n\tvoid *cl__ = {helper.cbSlot}__enter__(atomic_load_explicit(&{name}__st__, memory_order_acquire), &frame__);\n\tif (cl__ == NULL) {{\n\t\treturn ({cResult})({fallback});\n\t}}\n\t{result} res__ = {dispatch}(cl__{parameters.pass:});\n\t{helper.cbSlot}__leave__(&frame__);\n\treturn ({cResult})res__;\n}}",
+	declarations = "static _Atomic(uintptr_t) {name}__st__;\n{cResult} {name}__tramp__({parameters:, |void});")
 @include("stdatomic.h", "stddef.h")
 irreducible externCbStaticTrampoline;
 
-@emit("btrc__cb_static_set__(&{trampoline}__st__, ({helper.cbSlot} *)(uintptr_t)({slot}))")
+@emit("{helper.cbSlot}__swap__(&{trampoline}__st__, 0U, (uintptr_t)({slot}))")
 @include("stdbool.h", "stdint.h")
 irreducible externCbStaticSet;
 
-@emit("btrc__cb_static_clear__(&{trampoline}__st__, ({helper.cbSlot} *)(uintptr_t)({slot}));")
+@emit("(void){helper.cbSlot}__swap__(&{trampoline}__st__, (uintptr_t)({slot}), 0U);")
 @include("stdint.h")
 irreducible externCbStaticClear;
 
@@ -519,7 +519,7 @@ irreducible externObjcProto;
 @emit("ok__ = ok__ && class_addMethod(c__, sel_registerName(\"{selector}\"), (IMP){trampoline}__tramp__, \"{encoding}\");")
 irreducible externObjcMethod;
 
-@emit("uint8_t *{name}({slot}) {{\n\t(void){helper.objcDelegate};\n#if defined(__APPLE__)\n\tstatic _Atomic(Class) cls__ = NULL;\n\tstatic atomic_flag lock__ = ATOMIC_FLAG_INIT;\n\tClass c__ = atomic_load_explicit(&cls__, memory_order_acquire);\n\tif (c__ == NULL) {{\n\t\twhile (atomic_flag_test_and_set_explicit(&lock__, memory_order_acquire)) {{\n\t\t}}\n\t\tc__ = atomic_load_explicit(&cls__, memory_order_relaxed);\n\t\tif (c__ == NULL) {{\n\t\t\tClass existing__ = objc_getClass(\"{clsName}\");\n\t\t\tif (existing__ == NULL) {{\n\t\t\t\tClass sup__ = objc_getClass(\"{superName}\");\n\t\t\t\tif (sup__ != NULL) {{\n\t\t\t\t\tc__ = objc_allocateClassPair(sup__, \"{clsName}\", 0);\n\t\t\t\t\tif (c__ != NULL) {{\n\t\t\t\t\t\tuint8_t al__ = (sizeof(void *) >= 8U) ? 3U : 2U;\n\t\t\t\t\t\tbool ok__ = class_addIvar(c__, \"_btrc_slot\", sizeof(void *), al__, \"^v\");\n\t\t\t\t\t\tok__ = ok__ && class_addMethod(c__, sel_registerName(\"dealloc\"), (IMP)btrc__objc_dealloc__, \"v@:\");\n\t\t\t\t\t\t{protos:\n}\n\t\t\t\t\t\t{methods:\n}\n\t\t\t\t\t\tif (ok__) {{\n\t\t\t\t\t\t\tobjc_registerClassPair(c__);\n\t\t\t\t\t\t}} else {{\n\t\t\t\t\t\t\tobjc_disposeClassPair(c__);\n\t\t\t\t\t\t\tc__ = NULL;\n\t\t\t\t\t\t}}\n\t\t\t\t\t}}\n\t\t\t\t}}\n\t\t\t}}\n\t\t\tatomic_store_explicit(&cls__, c__, memory_order_release);\n\t\t}}\n\t\tatomic_flag_clear_explicit(&lock__, memory_order_release);\n\t}}\n\tif (c__ == NULL) {{\n\t\tbtrc__cb_drop_ext__(({helper.cbSlot} *)(uintptr_t){slot.name});\n\t\treturn NULL;\n\t}}\n\tid obj__ = ((id (*)(id, SEL))objc_msgSend)((id)c__, sel_registerName(\"new\"));\n\tif (obj__ == NULL) {{\n\t\tbtrc__cb_drop_ext__(({helper.cbSlot} *)(uintptr_t){slot.name});\n\t\treturn NULL;\n\t}}\n\tIvar iv__ = class_getInstanceVariable(c__, \"_btrc_slot\");\n\tif (iv__ == NULL) {{\n\t\tobjc_release(obj__);\n\t\tbtrc__cb_drop_ext__(({helper.cbSlot} *)(uintptr_t){slot.name});\n\t\treturn NULL;\n\t}}\n\t*({helper.cbSlot} **)((char *)obj__ + ivar_getOffset(iv__)) = ({helper.cbSlot} *)(uintptr_t){slot.name};\n\treturn (uint8_t *)(uintptr_t)obj__;\n#else\n\t(void)\"{clsName}:{superName}\";\n\treturn {slot.name};\n#endif\n}}",
+@emit("uint8_t *{name}({slot}) {{\n\t(void){helper.objcDelegate};\n#if defined(__APPLE__)\n\tstatic _Atomic(Class) cls__ = NULL;\n\tstatic atomic_flag lock__ = ATOMIC_FLAG_INIT;\n\tClass c__ = atomic_load_explicit(&cls__, memory_order_acquire);\n\tif (c__ == NULL) {{\n\t\twhile (atomic_flag_test_and_set_explicit(&lock__, memory_order_acquire)) {{\n\t\t}}\n\t\tc__ = atomic_load_explicit(&cls__, memory_order_relaxed);\n\t\tif (c__ == NULL) {{\n\t\t\tClass existing__ = objc_getClass(\"{clsName}\");\n\t\t\tif (existing__ == NULL) {{\n\t\t\t\tClass sup__ = objc_getClass(\"{superName}\");\n\t\t\t\tif (sup__ != NULL) {{\n\t\t\t\t\tc__ = objc_allocateClassPair(sup__, \"{clsName}\", 0);\n\t\t\t\t\tif (c__ != NULL) {{\n\t\t\t\t\t\tuint8_t al__ = (sizeof(void *) >= 8U) ? 3U : 2U;\n\t\t\t\t\t\tbool ok__ = class_addIvar(c__, \"_btrc_slot\", sizeof(uintptr_t), al__, \"^v\");\n\t\t\t\t\t\tok__ = ok__ && class_addMethod(c__, sel_registerName(\"dealloc\"), (IMP)btrc__objc_dealloc__, \"v@:\");\n\t\t\t\t\t\t{protos:\n}\n\t\t\t\t\t\t{methods:\n}\n\t\t\t\t\t\tif (ok__) {{\n\t\t\t\t\t\t\tobjc_registerClassPair(c__);\n\t\t\t\t\t\t}} else {{\n\t\t\t\t\t\t\tobjc_disposeClassPair(c__);\n\t\t\t\t\t\t\tc__ = NULL;\n\t\t\t\t\t\t}}\n\t\t\t\t\t}}\n\t\t\t\t}}\n\t\t\t}}\n\t\t\tatomic_store_explicit(&cls__, c__, memory_order_release);\n\t\t}}\n\t\tatomic_flag_clear_explicit(&lock__, memory_order_release);\n\t}}\n\tif (c__ == NULL) {{\n\t\t{helper.cbSlot}__drop__((uintptr_t){slot.name});\n\t\treturn NULL;\n\t}}\n\tid obj__ = ((id (*)(id, SEL))objc_msgSend)((id)c__, sel_registerName(\"new\"));\n\tif (obj__ == NULL) {{\n\t\t{helper.cbSlot}__drop__((uintptr_t){slot.name});\n\t\treturn NULL;\n\t}}\n\tIvar iv__ = class_getInstanceVariable(c__, \"_btrc_slot\");\n\tif (iv__ == NULL) {{\n\t\tobjc_release(obj__);\n\t\t{helper.cbSlot}__drop__((uintptr_t){slot.name});\n\t\treturn NULL;\n\t}}\n\t*(uintptr_t *)((char *)obj__ + ivar_getOffset(iv__)) = (uintptr_t){slot.name};\n\treturn (uint8_t *)(uintptr_t)obj__;\n#else\n\t(void)\"{clsName}:{superName}\";\n\treturn {slot.name};\n#endif\n}}",
 	declarations = "uint8_t *{name}({slot});")
 @include("stdatomic.h", "stdbool.h", "stddef.h", "stdint.h")
 irreducible externObjcDelegate;
