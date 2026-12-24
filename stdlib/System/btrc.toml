@@ -1,4 +1,4 @@
-# Declarative table packs, OS-dispatched backends, platform module filters, and POSIX bindings for Library.System.
+# Declarative table packs, OS-dispatched backends, platform module filters, and native bindings for Library.System.
 
 [[generate]]
 module = "Library.System.ErrorTable"
@@ -72,7 +72,7 @@ template = "tables/emit_posix_host.btrd"
 module = "Library.System.PosixHostTables"
 os = ["windows", "web"]
 schema = ["tables/system_backend.btrd"]
-template = "tables/emit_posix_host_fallback.btrd"
+template = "tables/emit_posix_host_nonposix.btrd"
 
 [[generate]]
 module = "Library.System.ProcessOsHooks"
@@ -112,9 +112,15 @@ template = "tables/host_env_linux.btrd"
 
 [[generate]]
 module = "Library.System.HostEnvBackend"
-os = ["windows", "web"]
+os = ["windows"]
 schema = ["tables/system_backend.btrd"]
-template = "tables/host_env_fallback.btrd"
+template = "tables/host_env_windows.btrd"
+
+[[generate]]
+module = "Library.System.HostEnvBackend"
+os = ["web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/host_env_web.btrd"
 
 [[generate]]
 module = "Library.System.MetricsBackend"
@@ -130,9 +136,15 @@ template = "tables/metrics_linux.btrd"
 
 [[generate]]
 module = "Library.System.MetricsBackend"
-os = ["windows", "web"]
+os = ["windows"]
 schema = ["tables/system_backend.btrd"]
-template = "tables/metrics_fallback.btrd"
+template = "tables/metrics_windows.btrd"
+
+[[generate]]
+module = "Library.System.MetricsBackend"
+os = ["web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/metrics_web.btrd"
 
 [[generate]]
 module = "Library.System.ExecPathBackend"
@@ -148,9 +160,15 @@ template = "tables/exec_path_linux.btrd"
 
 [[generate]]
 module = "Library.System.ExecPathBackend"
-os = ["windows", "web"]
+os = ["windows"]
 schema = ["tables/system_backend.btrd"]
-template = "tables/exec_path_fallback.btrd"
+template = "tables/exec_path_windows.btrd"
+
+[[generate]]
+module = "Library.System.ExecPathBackend"
+os = ["web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/exec_path_web.btrd"
 
 [[generate]]
 module = "Library.System.ClockBackend"
@@ -160,9 +178,15 @@ template = "tables/clock_posix.btrd"
 
 [[generate]]
 module = "Library.System.ClockBackend"
-os = ["windows", "web"]
+os = ["windows"]
 schema = ["tables/system_backend.btrd"]
-template = "tables/clock_fallback.btrd"
+template = "tables/clock_windows.btrd"
+
+[[generate]]
+module = "Library.System.ClockBackend"
+os = ["web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/clock_web.btrd"
 
 [[generate]]
 module = "Library.System.SyncBackend"
@@ -172,9 +196,15 @@ template = "tables/sync_posix.btrd"
 
 [[generate]]
 module = "Library.System.SyncBackend"
-os = ["windows", "web"]
+os = ["windows"]
 schema = ["tables/system_backend.btrd"]
-template = "tables/sync_fallback.btrd"
+template = "tables/sync_windows.btrd"
+
+[[generate]]
+module = "Library.System.SyncBackend"
+os = ["web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/sync_web.btrd"
 
 [[generate]]
 module = "Library.System.PowerBackend"
@@ -196,9 +226,15 @@ template = "tables/power_linux.btrd"
 
 [[generate]]
 module = "Library.System.PowerBackend"
-os = ["windows", "web"]
+os = ["windows"]
 schema = ["tables/system_backend.btrd"]
-template = "tables/power_fallback.btrd"
+template = "tables/power_windows.btrd"
+
+[[generate]]
+module = "Library.System.PowerBackend"
+os = ["web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/power_web.btrd"
 
 [[generate]]
 module = "Library.System.MappedFileBackend"
@@ -208,9 +244,69 @@ template = "tables/mapped_file_posix.btrd"
 
 [[generate]]
 module = "Library.System.MappedFileBackend"
-os = ["windows", "web"]
+os = ["windows"]
 schema = ["tables/system_backend.btrd"]
-template = "tables/mapped_file_fallback.btrd"
+template = "tables/mapped_file_windows.btrd"
+
+[[generate]]
+module = "Library.System.MappedFileBackend"
+os = ["web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/mapped_file_web.btrd"
+
+[[generate]]
+module = "Library.System.FileBackend"
+os = ["macos", "ios", "ipados", "linux", "android"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/file_posix.btrd"
+
+[[generate]]
+module = "Library.System.FileBackend"
+os = ["windows"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/file_windows.btrd"
+
+[[generate]]
+module = "Library.System.DirectoryBackend"
+os = ["macos", "ios", "ipados", "linux", "android"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/directory_posix.btrd"
+
+[[generate]]
+module = "Library.System.DirectoryBackend"
+os = ["windows"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/directory_windows.btrd"
+
+[[generate]]
+module = "Library.System.ProcessBackend"
+os = ["macos", "ios", "ipados", "linux", "android"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/process_posix.btrd"
+
+[[generate]]
+module = "Library.System.ProcessBackend"
+os = ["windows"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/process_windows.btrd"
+
+[[generate]]
+module = "Library.System.TerminalBackend"
+os = ["macos", "ios", "ipados", "linux", "android"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/terminal_posix.btrd"
+
+[[generate]]
+module = "Library.System.TerminalBackend"
+os = ["windows"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/terminal_windows.btrd"
+
+[[generate]]
+module = "Library.System.TerminalBackend"
+os = ["web"]
+schema = ["tables/system_backend.btrd"]
+template = "tables/terminal_web.btrd"
 
 [[generate]]
 module = "Library.System.SymbolHeaders"
@@ -218,17 +314,14 @@ schema = ["@Library.Core:tables/binary_codec.btrd", "tables/symbol_headers.btrd"
 template = "@Library.Core:tables/binary_codec_emit.btrd"
 
 [[platform.modules]]
+os = ["macos", "ios", "ipados", "linux", "android", "windows"]
+modules = ["File.btrc", "Directory.btrc", "Process.btrc"]
+
+[[platform.modules]]
 os = ["macos", "ios", "ipados", "linux", "android"]
 modules = [
-	"ClockPosix.btrc",
-	"SyncPosix.btrc",
-	"Env.btrc",
-	"File.btrc",
-	"Directory.btrc",
-	"Process.btrc",
-	"PosixMetrics.btrc",
-	"MappedFilePosix.btrc",
-	"Terminal.btrc",
+	"ClockPosix.btrc", "SyncPosix.btrc", "FilePosix.btrc", "DirectoryPosix.btrc",
+	"ProcessPosix.btrc", "PosixMetrics.btrc", "MappedFilePosix.btrc", "TerminalPosix.btrc",
 ]
 
 [[platform.modules]]
@@ -248,14 +341,18 @@ os = ["linux", "android"]
 modules = ["HostEnvLinux.btrc", "ProcessExecLinux.btrc", "ProcessEpollMux.btrc", "PowerLinux.btrc"]
 
 [[platform.modules]]
-os = ["windows", "web"]
+os = ["windows"]
 modules = [
-	"ClockFallback.btrc",
-	"SyncFallback.btrc",
-	"PowerFallback.btrc",
-	"HostEnvFallback.btrc",
-	"ProcessExecFallback.btrc",
-	"MappedFileFallback.btrc",
+	"ClockWindows.btrc", "SyncWindows.btrc", "PowerWindows.btrc", "HostEnvWindows.btrc",
+	"MetricsWindows.btrc", "ProcessExecWindows.btrc", "MappedFileWindows.btrc",
+	"FileWindows.btrc", "DirectoryWindows.btrc", "ProcessWindows.btrc", "TerminalWindows.btrc",
+]
+
+[[platform.modules]]
+os = ["web"]
+modules = [
+	"ClockWeb.btrc", "SyncWeb.btrc", "PowerWeb.btrc", "HostEnvWeb.btrc",
+	"MetricsWeb.btrc", "ProcessExecWeb.btrc", "MappedFileWeb.btrc", "TerminalWeb.btrc",
 ]
 
 [[platform.modules]]
@@ -271,35 +368,18 @@ module = "Library.System.RawAppleEnv"
 os = ["macos", "ios", "ipados"]
 conventions = "apple_env"
 conventions-file = "apple_env.btrd"
-sdk-header = [
-	"Foundation/NSProcessInfo.h",
-	"Foundation/NSDictionary.h",
-	"Foundation/NSArray.h",
-	"Foundation/NSString.h",
-]
+sdk-header = ["Foundation/NSProcessInfo.h", "Foundation/NSDictionary.h", "Foundation/NSArray.h", "Foundation/NSString.h"]
 symbols = [
-	"NSProcessInfo.processInfo",
-	"NSProcessInfo.environment",
-	"NSDictionary.allKeys",
-	"NSDictionary.objectForKey:",
-	"NSArray.count",
-	"NSArray.objectAtIndex:",
-	"NSString.UTF8String",
+	"NSProcessInfo.processInfo", "NSProcessInfo.environment", "NSDictionary.allKeys",
+	"NSDictionary.objectForKey:", "NSArray.count", "NSArray.objectAtIndex:", "NSString.UTF8String",
 ]
 
 [[native.bindings]]
 module = "Library.System.RawPosixMetrics"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
-sdk-header = [
-	"sys/resource.h",
-	"time.h",
-]
-symbols = [
-	"getrusage",
-	"RUSAGE_SELF",
-	"CLOCK_PROCESS_CPUTIME_ID",
-]
+sdk-header = ["sys/resource.h", "time.h"]
+symbols = ["getrusage", "RUSAGE_SELF", "CLOCK_PROCESS_CPUTIME_ID"]
 
 [[native.bindings.records]]
 name = "Rusage"
@@ -316,124 +396,41 @@ fields = [
 module = "Library.System.RawPosix"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix"
-sdk-header = [
-	"stdio.h",
-	"unistd.h",
-	"fcntl.h",
-	"errno.h",
-	"signal.h",
-	"spawn.h",
-]
+sdk-header = ["stdio.h", "unistd.h", "fcntl.h", "errno.h", "signal.h", "spawn.h"]
 symbols = [
-	"rename",
-	"fcntl",
-	"posix_spawn_file_actions_init",
-	"posix_spawn_file_actions_destroy",
-	"posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addclose",
-	"posix_spawnattr_init",
-	"posix_spawnattr_destroy",
-	"posix_spawnattr_setflags",
-	"posix_spawnattr_setpgroup",
-	"POSIX_SPAWN_SETPGROUP",
-	"posix_spawnp",
-	"F_GETFL",
-	"F_SETFL",
-	"F_SETFD",
-	"FD_CLOEXEC",
-	"F_DUPFD_CLOEXEC",
-	"O_NONBLOCK",
-	"O_EXCL",
-	"_SC_PAGESIZE",
-	"EPERM",
-	"ENOENT",
-	"ESRCH",
-	"EIO",
-	"EBADF",
-	"EAGAIN",
-	"EWOULDBLOCK",
-	"ENOMEM",
-	"EACCES",
-	"EBUSY",
-	"EEXIST",
-	"EXDEV",
-	"ENOTDIR",
-	"EISDIR",
-	"EINVAL",
-	"EMFILE",
-	"ENOSPC",
-	"EROFS",
-	"EPIPE",
-	"EDEADLK",
-	"ENAMETOOLONG",
-	"ENOTEMPTY",
-	"ELOOP",
-	"EADDRINUSE",
-	"EADDRNOTAVAIL",
-	"ENETUNREACH",
-	"ECONNRESET",
-	"ENOTCONN",
-	"ETIMEDOUT",
-	"EOPNOTSUPP",
-	"ECONNREFUSED",
-	"EHOSTUNREACH",
-	"EINPROGRESS",
-	"SIGHUP",
-	"SIGINT",
-	"SIGQUIT",
-	"SIGILL",
-	"SIGTRAP",
-	"SIGABRT",
-	"SIGBUS",
-	"SIGFPE",
-	"SIGKILL",
-	"SIGUSR1",
-	"SIGSEGV",
-	"SIGUSR2",
-	"SIGPIPE",
-	"SIGALRM",
-	"SIGTERM",
-	"SIGCHLD",
-	"SIGCONT",
-	"SIGSTOP",
-	"SIGTSTP",
-	"SIGTTIN",
-	"SIGTTOU",
-	"SIGURG",
-	"SIGXCPU",
-	"SIGXFSZ",
-	"SIGVTALRM",
-	"SIGPROF",
-	"SIGWINCH",
+	"rename", "fcntl",
+	"posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy",
+	"posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addclose",
+	"posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
+	"posix_spawnattr_setpgroup", "POSIX_SPAWN_SETPGROUP", "posix_spawnp",
+	"F_GETFL", "F_SETFL", "F_SETFD", "FD_CLOEXEC", "F_DUPFD_CLOEXEC", "O_NONBLOCK", "O_EXCL", "_SC_PAGESIZE",
+	"EPERM", "ENOENT", "ESRCH", "EIO", "EBADF", "EAGAIN", "EWOULDBLOCK", "ENOMEM", "EACCES", "EBUSY",
+	"EEXIST", "EXDEV", "ENOTDIR", "EISDIR", "EINVAL", "EMFILE", "ENOSPC", "EROFS", "EPIPE", "EDEADLK",
+	"ENAMETOOLONG", "ENOTEMPTY", "ELOOP", "EADDRINUSE", "EADDRNOTAVAIL", "ENETUNREACH", "ECONNRESET",
+	"ENOTCONN", "ETIMEDOUT", "EOPNOTSUPP", "ECONNREFUSED", "EHOSTUNREACH", "EINPROGRESS",
+	"SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGBUS", "SIGFPE", "SIGKILL",
+	"SIGUSR1", "SIGSEGV", "SIGUSR2", "SIGPIPE", "SIGALRM", "SIGTERM", "SIGCHLD", "SIGCONT", "SIGSTOP",
+	"SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGURG", "SIGXCPU", "SIGXFSZ", "SIGVTALRM", "SIGPROF", "SIGWINCH",
 ]
 
 [native.bindings.overrides.fcntl]
 variadic = ["int"]
-
 [native.bindings.overrides.posix_spawn_file_actions_init]
 status = "nonZero"
-
 [native.bindings.overrides.posix_spawn_file_actions_destroy]
 status = "none"
-
 [native.bindings.overrides.posix_spawn_file_actions_adddup2]
 status = "nonZero"
-
 [native.bindings.overrides.posix_spawn_file_actions_addclose]
 status = "nonZero"
-
 [native.bindings.overrides.posix_spawnattr_init]
 status = "nonZero"
-
 [native.bindings.overrides.posix_spawnattr_destroy]
 status = "none"
-
 [native.bindings.overrides.posix_spawnattr_setflags]
 status = "nonZero"
-
 [native.bindings.overrides.posix_spawnattr_setpgroup]
 status = "nonZero"
-
 [native.bindings.overrides.posix_spawnp]
 status = "nonZero"
 [native.bindings.overrides.posix_spawnp.parameters]
@@ -453,32 +450,15 @@ c-type = "posix_spawnattr_t"
 module = "Library.System.RawApplePipe"
 os = ["macos", "ios", "ipados"]
 conventions = "posix"
-sdk-header = [
-	"fcntl.h",
-]
-symbols = [
-	"F_SETNOSIGPIPE",
-]
+sdk-header = ["fcntl.h"]
+symbols = ["F_SETNOSIGPIPE"]
 
 [[native.bindings]]
 module = "Library.System.RawAppleKqueue"
 os = ["macos", "ios", "ipados"]
 conventions = "posix"
-sdk-header = [
-	"sys/types.h",
-	"sys/event.h",
-	"sys/time.h",
-]
-symbols = [
-	"kqueue",
-	"kevent",
-	"EVFILT_READ",
-	"EVFILT_WRITE",
-	"EV_ADD",
-	"EV_DELETE",
-	"EV_EOF",
-	"EV_ERROR",
-]
+sdk-header = ["sys/types.h", "sys/event.h", "sys/time.h"]
+symbols = ["kqueue", "kevent", "EVFILT_READ", "EVFILT_WRITE", "EV_ADD", "EV_DELETE", "EV_EOF", "EV_ERROR"]
 
 [native.bindings.overrides.kevent.parameters]
 arg1 = "nullable"
@@ -508,50 +488,33 @@ fields = [
 module = "Library.System.RawChdirSpawn"
 os = ["macos", "linux"]
 conventions = "posix"
-sdk-header = [
-	"spawn.h",
-]
+sdk-header = ["spawn.h"]
 symbols = [
-	"posix_spawn_file_actions_init",
-	"posix_spawn_file_actions_destroy",
-	"posix_spawn_file_actions_adddup2",
-	"posix_spawn_file_actions_addclose",
+	"posix_spawn_file_actions_init", "posix_spawn_file_actions_destroy",
+	"posix_spawn_file_actions_adddup2", "posix_spawn_file_actions_addclose",
 	"posix_spawn_file_actions_addchdir_np",
-	"posix_spawnattr_init",
-	"posix_spawnattr_destroy",
-	"posix_spawnattr_setflags",
-	"posix_spawnattr_setpgroup",
-	"POSIX_SPAWN_SETPGROUP",
-	"posix_spawnp",
+	"posix_spawnattr_init", "posix_spawnattr_destroy", "posix_spawnattr_setflags",
+	"posix_spawnattr_setpgroup", "POSIX_SPAWN_SETPGROUP", "posix_spawnp",
 ]
 
 [native.bindings.overrides.posix_spawn_file_actions_init]
 status = "nonZero"
-
 [native.bindings.overrides.posix_spawn_file_actions_destroy]
 status = "none"
-
 [native.bindings.overrides.posix_spawn_file_actions_adddup2]
 status = "nonZero"
-
 [native.bindings.overrides.posix_spawn_file_actions_addclose]
 status = "nonZero"
-
 [native.bindings.overrides.posix_spawn_file_actions_addchdir_np]
 status = "nonZero"
-
 [native.bindings.overrides.posix_spawnattr_init]
 status = "nonZero"
-
 [native.bindings.overrides.posix_spawnattr_destroy]
 status = "none"
-
 [native.bindings.overrides.posix_spawnattr_setflags]
 status = "nonZero"
-
 [native.bindings.overrides.posix_spawnattr_setpgroup]
 status = "nonZero"
-
 [native.bindings.overrides.posix_spawnp]
 status = "nonZero"
 [native.bindings.overrides.posix_spawnp.parameters]
@@ -571,34 +534,15 @@ c-type = "posix_spawnattr_t"
 module = "Library.System.RawLinuxStdinSock"
 os = ["linux", "android"]
 conventions = "posix"
-sdk-header = [
-	"sys/socket.h",
-]
-symbols = [
-	"socketpair",
-	"send",
-	"AF_UNIX",
-	"SOCK_STREAM",
-	"MSG_NOSIGNAL",
-]
+sdk-header = ["sys/socket.h"]
+symbols = ["socketpair", "send", "AF_UNIX", "SOCK_STREAM", "MSG_NOSIGNAL"]
 
 [[native.bindings]]
 module = "Library.System.RawLinuxEpoll"
 os = ["linux", "android"]
 conventions = "posix"
-sdk-header = [
-	"sys/epoll.h",
-]
-symbols = [
-	"epoll_ctl",
-	"epoll_wait",
-	"EPOLL_CTL_ADD",
-	"EPOLL_CTL_DEL",
-	"EPOLLIN",
-	"EPOLLOUT",
-	"EPOLLERR",
-	"EPOLLHUP",
-]
+sdk-header = ["sys/epoll.h"]
+symbols = ["epoll_ctl", "epoll_wait", "EPOLL_CTL_ADD", "EPOLL_CTL_DEL", "EPOLLIN", "EPOLLOUT", "EPOLLERR", "EPOLLHUP"]
 
 [native.bindings.overrides.epoll_ctl.parameters]
 arg3 = "nullable"
@@ -616,23 +560,11 @@ module = "Library.System.RawAppleDyld"
 os = ["macos", "ios", "ipados"]
 conventions = "apple_dyld"
 conventions-file = "apple_dyld.btrd"
-sdk-header = [
-	"stdlib.h",
-	"string.h",
-	"strings.h",
-	"mach-o/dyld.h",
-]
-symbols = [
-	"calloc",
-	"free",
-	"memcpy",
-	"bcopy",
-	"_NSGetExecutablePath",
-]
+sdk-header = ["stdlib.h", "string.h", "strings.h", "mach-o/dyld.h"]
+symbols = ["calloc", "free", "memcpy", "bcopy", "_NSGetExecutablePath"]
 
 [native.bindings.overrides.calloc]
 status = "nullErrno"
-
 [native.bindings.overrides._NSGetExecutablePath]
 status = "none"
 [native.bindings.overrides._NSGetExecutablePath.parameters]
@@ -644,34 +576,318 @@ module = "Library.System.RawPosixMmap"
 os = ["macos", "ios", "ipados", "linux", "android"]
 conventions = "posix_mmap"
 conventions-file = "posix_mmap.btrd"
-sdk-header = [
-	"sys/mman.h",
-	"stdio.h",
-]
-symbols = [
-	"mmap",
-	"munmap",
-	"PROT_READ",
-	"MAP_PRIVATE",
-	"fmemopen",
-	"fseeko",
-	"fread",
-	"snprintf",
-]
+sdk-header = ["sys/mman.h"]
+symbols = ["mmap", "munmap", "PROT_READ", "MAP_PRIVATE"]
 
 [native.bindings.overrides.mmap]
 status = "none"
 [native.bindings.overrides.mmap.parameters]
 arg0 = "nullable"
-
 [native.bindings.overrides.munmap.parameters]
 arg0 = "borrowed"
 
-[native.bindings.overrides.fmemopen]
-status = "nullErrno"
-[native.bindings.overrides.fmemopen.parameters]
-arg0 = "borrowed"
+[[native.bindings]]
+module = "Library.System.RawWinFs"
+os = ["windows"]
+conventions = "win_fs"
+conventions-file = "win_fs.btrd"
+sdk-header = ["windows.h"]
+symbols = [
+	"CreateFileW", "ReadFile", "WriteFile", "GetFileSizeEx", "SetFilePointerEx", "FlushFileBuffers",
+	"SetEndOfFile", "GetFileInformationByHandle", "MoveFileExW", "SetFileAttributesW",
+	"CreateSymbolicLinkW", "GetFinalPathNameByHandleW", "GetCurrentDirectoryW", "SetCurrentDirectoryW",
+	"CreateFileMappingW", "MapViewOfFile",
+	"GetSystemTimePreciseAsFileTime", "GetEnvironmentVariableW", "SetEnvironmentVariableW",
+	"GetEnvironmentStringsW", "GetComputerNameW", "GetSystemInfo", "GetModuleFileNameW",
+	"GENERIC_READ", "GENERIC_WRITE", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "FILE_SHARE_DELETE",
+	"CREATE_NEW", "CREATE_ALWAYS", "OPEN_EXISTING", "OPEN_ALWAYS", "FILE_APPEND_DATA",
+	"FILE_ATTRIBUTE_NORMAL", "FILE_ATTRIBUTE_READONLY", "FILE_ATTRIBUTE_DIRECTORY", "FILE_ATTRIBUTE_REPARSE_POINT",
+	"FILE_FLAG_BACKUP_SEMANTICS", "FILE_BEGIN", "FILE_CURRENT", "FILE_END",
+	"MOVEFILE_REPLACE_EXISTING", "MOVEFILE_WRITE_THROUGH",
+	"PAGE_READONLY", "FILE_MAP_READ", "SYMBOLIC_LINK_FLAG_DIRECTORY", "SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE",
+	"VOLUME_NAME_DOS", "ERROR_FILE_EXISTS", "ERROR_ALREADY_EXISTS", "ERROR_BUFFER_OVERFLOW",
+	"ERROR_ENVVAR_NOT_FOUND", "ERROR_BROKEN_PIPE",
+]
 
-[native.bindings.overrides.snprintf]
-variadic = ["void *"]
+[native.bindings.overrides.CreateFileW]
+status = "invalidWin"
+[native.bindings.overrides.CreateFileW.parameters]
+arg0 = "wide_text"
+arg3 = "nullable"
+arg6 = "nullable"
+[native.bindings.overrides.ReadFile.parameters]
+arg3 = "out"
+arg4 = "nullable"
+[native.bindings.overrides.WriteFile.parameters]
+arg3 = "out"
+arg4 = "nullable"
+[native.bindings.overrides.GetFileSizeEx.parameters]
+arg1 = "out"
+[native.bindings.overrides.SetFilePointerEx.parameters]
+arg2 = "out"
+[native.bindings.overrides.MoveFileExW.parameters]
+arg0 = "wide_text"
+arg1 = "wide_text"
+[native.bindings.overrides.SetFileAttributesW.parameters]
+arg0 = "wide_text"
+[native.bindings.overrides.CreateSymbolicLinkW.parameters]
+arg0 = "wide_text"
+arg1 = "wide_text"
+[native.bindings.overrides.GetCurrentDirectoryW.parameters]
+arg1 = "wide_text"
+[native.bindings.overrides.SetCurrentDirectoryW.parameters]
+arg0 = "wide_text"
+[native.bindings.overrides.CreateFileMappingW]
+status = "nullWin"
+[native.bindings.overrides.CreateFileMappingW.parameters]
+arg1 = "nullable"
+arg5 = "nullable_wide_text"
+[native.bindings.overrides.MapViewOfFile]
+status = "nullWin"
+[native.bindings.overrides.GetEnvironmentVariableW.parameters]
+arg0 = "wide_text"
+[native.bindings.overrides.SetEnvironmentVariableW.parameters]
+arg0 = "wide_text"
+arg1 = "nullable_wide_text"
+[native.bindings.overrides.GetEnvironmentStringsW]
+status = "nullWin"
+[native.bindings.overrides.GetComputerNameW.parameters]
+arg0 = "inout_buffer:arg1"
+[native.bindings.overrides.GetModuleFileNameW.parameters]
+arg0 = "nullable"
+
+[[native.bindings.records]]
+name = "WinLargeInteger"
+c-type = "LARGE_INTEGER"
+by-value = true
+fields = [{ name = "QuadPart", btrc = "quadPart", type = "i64", c-type = "LONGLONG" }]
+
+[[native.bindings.records]]
+name = "WinFileTime"
+c-type = "FILETIME"
+fields = [
+	{ name = "dwLowDateTime", btrc = "low", type = "u32", read-only = true },
+	{ name = "dwHighDateTime", btrc = "high", type = "u32", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinSystemInfo"
+c-type = "SYSTEM_INFO"
+fields = [
+	{ name = "dwPageSize", btrc = "pageSize", type = "u32", read-only = true },
+	{ name = "dwNumberOfProcessors", btrc = "processorCount", type = "u32", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinOverlapped"
+c-type = "OVERLAPPED"
+alloc = false
+
+[[native.bindings.records]]
+name = "WinByHandleFileInfo"
+c-type = "BY_HANDLE_FILE_INFORMATION"
+fields = [
+	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32", read-only = true },
+	{ name = "ftLastWriteTime.dwLowDateTime", btrc = "writeLow", type = "u32", read-only = true },
+	{ name = "ftLastWriteTime.dwHighDateTime", btrc = "writeHigh", type = "u32", read-only = true },
+	{ name = "nFileSizeHigh", btrc = "sizeHigh", type = "u32", read-only = true },
+	{ name = "nFileSizeLow", btrc = "sizeLow", type = "u32", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinSecurityAttributes"
+c-type = "SECURITY_ATTRIBUTES"
+alloc = false
+
+[[native.bindings]]
+module = "Library.System.RawWinProc"
+os = ["windows"]
+conventions = "win_proc"
+conventions-file = "win_proc.btrd"
+sdk-header = ["windows.h"]
+symbols = [
+	"CreateFileW", "CreatePipe", "CreateNamedPipeW", "CreateEventW",
+	"ReadFile", "WriteFile", "PeekNamedPipe", "GetOverlappedResult", "CancelIoEx", "SetHandleInformation",
+	"CreateProcessW", "WaitForSingleObject", "GetExitCodeProcess", "TerminateProcess", "CloseHandle",
+	"GENERIC_READ", "FILE_SHARE_READ", "FILE_SHARE_WRITE", "OPEN_EXISTING", "FILE_ATTRIBUTE_NORMAL",
+	"PIPE_ACCESS_OUTBOUND", "PIPE_TYPE_BYTE", "PIPE_WAIT", "FILE_FLAG_OVERLAPPED", "FILE_FLAG_FIRST_PIPE_INSTANCE",
+	"HANDLE_FLAG_INHERIT", "STARTF_USESTDHANDLES", "CREATE_UNICODE_ENVIRONMENT",
+	"INFINITE", "WAIT_OBJECT_0", "WAIT_TIMEOUT", "STILL_ACTIVE",
+	"ERROR_BROKEN_PIPE", "ERROR_TIMEOUT", "ERROR_IO_INCOMPLETE", "ERROR_IO_PENDING",
+]
+
+[native.bindings.overrides.CreateFileW]
+status = "invalidWin"
+[native.bindings.overrides.CreateFileW.parameters]
+arg0 = "wide_text"
+arg3 = "nullable"
+arg6 = "nullable"
+[native.bindings.overrides.CreatePipe.parameters]
+arg0 = "out"
+arg1 = "out"
+arg2 = "nullable"
+[native.bindings.overrides.CreateNamedPipeW]
+status = "invalidWin"
+[native.bindings.overrides.CreateNamedPipeW.parameters]
+arg0 = "wide_text"
+arg7 = "nullable"
+[native.bindings.overrides.CreateEventW]
+status = "nullWin"
+[native.bindings.overrides.CreateEventW.parameters]
+arg0 = "nullable"
+arg3 = "nullable_wide_text"
+[native.bindings.overrides.ReadFile.parameters]
+arg3 = "out"
+arg4 = "nullable"
+[native.bindings.overrides.WriteFile.parameters]
+arg3 = "out"
+arg4 = "nullable"
+[native.bindings.overrides.PeekNamedPipe.parameters]
+arg3 = "out"
+arg4 = "out"
+arg5 = "out"
+[native.bindings.overrides.GetOverlappedResult.parameters]
+arg2 = "out"
+[native.bindings.overrides.CancelIoEx.parameters]
+arg1 = "nullable"
+[native.bindings.overrides.CreateProcessW.parameters]
+arg0 = "nullable_wide_text"
+arg1 = "nullable_wide_text"
+arg2 = "nullable"
+arg3 = "nullable"
+arg6 = "nullable_raw_buffer"
+arg7 = "nullable_wide_text"
+[native.bindings.overrides.GetExitCodeProcess.parameters]
+arg1 = "out"
+[native.bindings.overrides.CloseHandle.parameters]
+arg0 = "consumed"
+
+[[native.bindings.records]]
+name = "WinProcSecAttr"
+c-type = "SECURITY_ATTRIBUTES"
+fields = [
+	{ name = "nLength", btrc = "length", type = "u32", c-type = "DWORD" },
+	{ name = "bInheritHandle", btrc = "inheritHandle", type = "i32", c-type = "BOOL" },
+]
+
+[[native.bindings.records]]
+name = "WinProcOverlapped"
+c-type = "OVERLAPPED"
+fields = [
+	{ name = "hEvent", btrc = "eventHandle", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinStartupInfo"
+c-type = "STARTUPINFOW"
+fields = [
+	{ name = "cb", btrc = "cb", type = "u32", c-type = "DWORD" },
+	{ name = "dwFlags", btrc = "flags", type = "u32", c-type = "DWORD" },
+	{ name = "hStdInput", btrc = "stdInput", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
+	{ name = "hStdOutput", btrc = "stdOutput", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
+	{ name = "hStdError", btrc = "stdError", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", write-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinProcessInfo"
+c-type = "PROCESS_INFORMATION"
+fields = [
+	{ name = "hProcess", btrc = "processHandle", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", take = true },
+	{ name = "hThread", btrc = "threadHandle", kind = "handle", handle = "WinProcHandle", c-type = "HANDLE", take = true },
+	{ name = "dwProcessId", btrc = "processId", type = "u32", read-only = true },
+	{ name = "dwThreadId", btrc = "threadId", type = "u32", read-only = true },
+]
+
+[[native.bindings]]
+module = "Library.System.RawWinAttr"
+os = ["windows"]
+conventions = "win_attr"
+conventions-file = "win_attr.btrd"
+sdk-header = ["windows.h"]
+symbols = ["GetFileAttributesExW", "GetFileExInfoStandard"]
+
+[native.bindings.overrides.GetFileAttributesExW.parameters]
+arg0 = "wide_text"
+
+[[native.bindings.records]]
+name = "WinFileAttrData"
+c-type = "WIN32_FILE_ATTRIBUTE_DATA"
+handle-pattern = '^(?:LPVOID|void\s*\*)$'
+handle-c-type = "LPVOID"
+fields = [
+	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32", read-only = true },
+	{ name = "ftLastWriteTime.dwLowDateTime", btrc = "writeLow", type = "u32", read-only = true },
+	{ name = "ftLastWriteTime.dwHighDateTime", btrc = "writeHigh", type = "u32", read-only = true },
+	{ name = "nFileSizeHigh", btrc = "sizeHigh", type = "u32", read-only = true },
+	{ name = "nFileSizeLow", btrc = "sizeLow", type = "u32", read-only = true },
+]
+
+[[native.bindings]]
+module = "Library.System.RawWinFind"
+os = ["windows"]
+conventions = "win_find"
+conventions-file = "win_find.btrd"
+sdk-header = ["windows.h"]
+symbols = ["FindFirstFileW", "FindNextFileW", "ERROR_NO_MORE_FILES", "FILE_ATTRIBUTE_DIRECTORY", "FILE_ATTRIBUTE_REPARSE_POINT"]
+
+[native.bindings.overrides.FindFirstFileW]
+status = "invalidWin"
+[native.bindings.overrides.FindFirstFileW.parameters]
+arg0 = "wide_text"
+
+[[native.bindings.records]]
+name = "WinFindData"
+c-type = "WIN32_FIND_DATAW"
+fields = [
+	{ name = "dwFileAttributes", btrc = "fileAttributes", type = "u32", read-only = true },
+	{ name = "cFileName", btrc = "fileName", kind = "wstr", max-len = 260 },
+]
+
+[[native.bindings]]
+module = "Library.System.RawWinPseudo"
+os = ["windows"]
+conventions = "win_pseudo"
+conventions-file = "win_pseudo.btrd"
+sdk-header = ["windows.h", "processthreadsapi.h", "psapi.h"]
+symbols = [
+	"GetCurrentProcess", "GetProcessMemoryInfo", "GetProcessTimes",
+	"GetStdHandle", "GetFileType", "GetConsoleMode", "ReadFile", "WriteFile",
+	"STD_INPUT_HANDLE", "STD_OUTPUT_HANDLE", "STD_ERROR_HANDLE", "FILE_TYPE_CHAR",
+]
+
+[native.bindings.overrides.GetCurrentProcess]
 status = "none"
+[native.bindings.overrides.GetStdHandle]
+status = "none"
+[native.bindings.overrides.GetConsoleMode.parameters]
+arg1 = "out"
+[native.bindings.overrides.ReadFile.parameters]
+arg3 = "out"
+arg4 = "nullable"
+[native.bindings.overrides.WriteFile.parameters]
+arg3 = "out"
+arg4 = "nullable"
+
+[[native.bindings.records]]
+name = "WinProcessMemoryCounters"
+c-type = "PROCESS_MEMORY_COUNTERS"
+handle-pattern = '^(?:PPROCESS_MEMORY_COUNTERS|_?PROCESS_MEMORY_COUNTERS\s*\*)$'
+handle-c-type = "PPROCESS_MEMORY_COUNTERS"
+fields = [
+	{ name = "cb", btrc = "cb", type = "u32", c-type = "DWORD" },
+	{ name = "WorkingSetSize", btrc = "workingSetSize", type = "i64", read-only = true },
+	{ name = "PeakWorkingSetSize", btrc = "peakWorkingSetSize", type = "i64", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinProcFileTime"
+c-type = "FILETIME"
+fields = [
+	{ name = "dwLowDateTime", btrc = "low", type = "u32", read-only = true },
+	{ name = "dwHighDateTime", btrc = "high", type = "u32", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "WinPipeOverlapped"
+c-type = "OVERLAPPED"
+alloc = false

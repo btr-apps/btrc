@@ -1,0 +1,46 @@
+//! Windows live process RSS and CPU time sampling via `GetProcessMemoryInfo` and `GetProcessTimes`.
+
+import Library.System.Clock;
+import Library.System.Error;
+import Library.System.RawWinPseudo;
+
+const i64 WIN32_NANOS_PER_100NS_UNIT = 100;
+
+@inline u64 filetimeUnits(u32 low, u32 high) {
+	return (u64(high) << 32) | u64(low);
+}
+
+/// Samples live `(rssBytes, cpuNanos, wallNanos)` for the current Windows process.
+(i64, i64, i64) sampleWinProcessMetrics() {
+	i64 wallNs = Math.max(0, Clock.monotonicNanos());
+	WinPseudoHandle? proc = GetCurrentProcess();
+	if (proc == null) {
+		return (0, 0, wallNs);
+	}
+	WinProcessMemoryCounters pmc = WinProcessMemoryCounters();
+	u32 pmcBytes = u32(WinProcessMemoryCounters.byteSize());
+	pmc.setCb(pmcBytes);
+	try {
+		GetProcessMemoryInfo(proc, pmc, pmcBytes);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+	i64 ws = pmc.workingSetSize();
+	i64 peak = pmc.peakWorkingSetSize();
+	i64 rssBytes = ws > 0 ? ws : Math.max(0, peak);
+
+	WinProcFileTime ct = WinProcFileTime();
+	WinProcFileTime et = WinProcFileTime();
+	WinProcFileTime kt = WinProcFileTime();
+	WinProcFileTime ut = WinProcFileTime();
+	i64 cpuNs = 0;
+	try {
+		GetProcessTimes(proc, ct, et, kt, ut);
+		u64 kUnits = filetimeUnits(kt.low(), kt.high());
+		u64 uUnits = filetimeUnits(ut.low(), ut.high());
+		u64 totalUnits = kUnits + uUnits;
+		u64 maxUnits = u64(I64_MAX / WIN32_NANOS_PER_100NS_UNIT);
+		cpuNs = totalUnits >= maxUnits ? I64_MAX : i64(totalUnits) * WIN32_NANOS_PER_100NS_UNIT;
+	} catch (PlatformError ignored) {}
+	return (rssBytes, Math.max(0, cpuNs), wallNs);
+}

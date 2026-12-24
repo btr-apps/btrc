@@ -6,6 +6,7 @@ From the repository root:
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import struct
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from tests.test_stdlib_system_xplat import win32_sdk_env  # noqa: E402
 
 
 def _run_prog(code: str, deps: tuple[str, ...] = ("Library.Core", "Library.System"), args: list[str] = (), run_in_tempdir: bool = False, extra_env: dict[str, str] | None = None) -> list[str]:
@@ -908,26 +910,11 @@ void main() {
             pkg = td / "CrossTargetCheck"
             pkg.mkdir()
             (pkg / "package.btrd").write_text(
-                "package CrossTargetCheck;\n"
-                "dependency Library.Core;\n"
-                "dependency Library.System;\n"
-                "dependency Library.Net;\n"
+                "package CrossTargetCheck;\ndependency Library.Core;\ndependency Library.System;\ndependency Library.Net;\n"
             )
             (pkg / "Main.btrc").write_text(
-                "import Library.Net.Http;\n"
-                "import Library.Net.HttpStatus;\n"
-                "import Library.Net.IpAddr;\n"
-                "import Library.Net.MimeType;\n"
-                "import Library.Net.UnixSocket;\n"
-                "import Library.Net.Url;\n"
-                "import Library.System.CLI;\n"
-                "import Library.System.ErrorTable;\n"
-                "import Library.System.Path;\n"
-                "import Library.System.PlatformTable;\n"
-                "import Library.System.ProcessMetrics;\n"
-                "import Library.System.SignalTable;\n"
-                "import Library.System.Symbols;\n"
-                "import Library.System.TerminalTable;\n\n"
+                "import Library.Net.{Http, HttpStatus, IpAddr, MimeType, UnixSocket, Url};\n"
+                "import Library.System.{CLI, ErrorTable, Path, PlatformTable, ProcessMetrics, SignalTable, Symbols, TerminalTable};\n\n"
                 "void main() {\n"
                 "\tstring p = Path.join(\"/a\", \"b.txt\");\n"
                 "\tUrl u = Url.parse(\"https://example.com/\" + p);\n"
@@ -948,13 +935,13 @@ void main() {
             sys_copy = td / "SystemCopy"
             shutil.copytree(ROOT / "stdlib" / "System", sys_copy)
             for tgt in ("windows", "web"):
-                res = build(pkg, td / f"store_{tgt}", target=tgt, jobs=2, check_only=True)
-                self.assertEqual(res.diagnostics, [], f"cross-target check failed on target={tgt}: {res.diagnostics}")
-                sys_res = build(sys_copy, td / f"store_sys_{tgt}", target=tgt, jobs=2, check_only=True)
-                self.assertEqual(sys_res.diagnostics, [], f"Library.System cross-target check failed on target={tgt}: {sys_res.diagnostics}")
+                with (win32_sdk_env(td / "win_sdk") if tgt == "windows" else contextlib.nullcontext()):
+                    res = build(pkg, td / f"store_{tgt}", target=tgt, jobs=2, check_only=True)
+                    self.assertEqual(res.diagnostics, [], f"cross-target check failed on target={tgt}: {res.diagnostics}")
+                    sys_res = build(sys_copy, td / f"store_sys_{tgt}", target=tgt, jobs=2, check_only=True)
+                    self.assertEqual(sys_res.diagnostics, [], f"Library.System cross-target check failed on target={tgt}: {sys_res.diagnostics}")
             for pkg_name in ("System", "Net"):
-                self.assertFalse((ROOT / "stdlib" / pkg_name / "build").exists(),
-                                 f"{pkg_name} left build/ directory behind in repo")
+                self.assertFalse((ROOT / "stdlib" / pkg_name / "build").exists(), f"{pkg_name} left build/ directory behind in repo")
 
     def test_http_round1_smuggling_and_ctl_hardening(self):
         lines = _run_prog("""import Library.Net.Http;

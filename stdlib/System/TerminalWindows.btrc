@@ -1,0 +1,96 @@
+//! Windows terminal TTY detection and direct console/pipe stdio helpers via `GetStdHandle`, `GetFileType`, and `GetConsoleMode`.
+
+import Library.System.Error;
+import Library.System.ErrorTable;
+import Library.System.RawWinPseudo;
+
+const i32 WIN_STDIN_FD = 0;
+const i32 WIN_STDOUT_FD = 1;
+const i32 WIN_STDERR_FD = 2;
+const i64 WIN_STDIO_MAX_CHUNK = 65536;
+
+WinPseudoHandle? winStdHandleForFd(i32 fd) {
+	if (fd == WIN_STDIN_FD) {
+		return GetStdHandle(u32(STD_INPUT_HANDLE()));
+	}
+	if (fd == WIN_STDOUT_FD) {
+		return GetStdHandle(u32(STD_OUTPUT_HANDLE()));
+	}
+	if (fd == WIN_STDERR_FD) {
+		return GetStdHandle(u32(STD_ERROR_HANDLE()));
+	}
+	return null;
+}
+
+/// Returns `true` when standard stream `fd` (`0/1/2`) refers to a live Windows console (`FILE_TYPE_CHAR` + `GetConsoleMode`).
+bool terminalIsTty(i32 fd) {
+	WinPseudoHandle? h = winStdHandleForFd(fd);
+	if (h == null) {
+		return false;
+	}
+	if (GetFileType(h) != u32(FILE_TYPE_CHAR())) {
+		return false;
+	}
+	try {
+		GetConsoleMode(h);
+		return true;
+	} catch (PlatformError ignored) {
+		return false;
+	}
+}
+
+void writeWinStdStream(i32 fd, string text, string op) {
+	WinPseudoHandle? h = winStdHandleForFd(fd);
+	if (h == null) {
+		throw SystemError(SystemErrorKind.Other, 0, op, "", "standard stream handle is unavailable");
+	}
+	MemoryRange<u8> bytes = text.toBytes();
+	i64 offset = 0;
+	while (offset < bytes.length) {
+		i64 step = Math.min(bytes.length - offset, WIN_STDIO_MAX_CHUNK);
+		try {
+			u32 wrote = WriteFile(h, bytes.slice(offset, step), null);
+			if (wrote == 0) {
+				throw SystemError(SystemErrorKind.Other, 0, op, "", "short write to Windows stdio");
+			}
+			offset += i64(wrote);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+}
+
+/// Writes `text` directly to Windows standard output without adding a trailing newline.
+void stdioWriteStdout(string text) {
+	writeWinStdStream(WIN_STDOUT_FD, text, "Stdio.writeStdout");
+}
+
+/// Writes `text` directly to Windows standard error without adding a trailing newline.
+void stdioWriteStderr(string text) {
+	writeWinStdStream(WIN_STDERR_FD, text, "Stdio.writeStderr");
+}
+
+/// Reads up to `maxBytes` from Windows standard input as UTF-8 text.
+string stdioReadStdin(i64 maxBytes) {
+	if (maxBytes <= 0) {
+		return "";
+	}
+	WinPseudoHandle? h = winStdHandleForFd(WIN_STDIN_FD);
+	if (h == null) {
+		return "";
+	}
+	i64 cap = Math.min(maxBytes, WIN_STDIO_MAX_CHUNK);
+	MemoryRange<u8> buf = MemoryRange.allocate<u8>(cap);
+	try {
+		u32 got = ReadFile(h, buf, null);
+		if (got == 0) {
+			return "";
+		}
+		return string.fromBytes(buf, i64(got));
+	} catch (PlatformError e) {
+		if (SystemError.kindFromPlatform(ErrorPlatform.Win32, e.code) == SystemErrorKind.BrokenPipe) {
+			return "";
+		}
+		throw SystemError.fromPlatformError(e);
+	}
+}

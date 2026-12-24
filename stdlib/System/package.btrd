@@ -5,3 +5,5 @@ package Library.System;
 dependency Library.Core;
 dependency Interop.Posix;
 dependency Interop.Apple;
+dependency Interop.Windows;
+dependency Interop.Web;

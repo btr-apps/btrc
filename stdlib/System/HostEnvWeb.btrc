@@ -1,0 +1,91 @@
+//! Web/WASM host environment provider backed by W3C `Navigator` and `Storage` (`localStorage`).
+
+import Interop.Web.WebPlatform;
+import Interop.Web.WebSystem;
+
+const i64 WASM_LINEAR_PAGE_BYTES = 65536;
+
+/// Reads an environment-like key from `localStorage` or browser `Navigator` metadata.
+string? webLookupHostEnv(string name) {
+	if (name.isEmpty) {
+		return null;
+	}
+	string? stored = readStorageItem(StorageArea.Local, name);
+	if (stored != null) {
+		return stored;
+	}
+	if (name == "USER_AGENT") {
+		return userAgent();
+	}
+	if (name == "LANG") {
+		return language();
+	}
+	if (name == "HARDWARE_CONCURRENCY") {
+		u32 cores = hardwareConcurrency();
+		return cores > 0 ? f"{cores}" : null;
+	}
+	return null;
+}
+
+/// Persists `name = value` in browser `localStorage` when available.
+void webSetHostEnv(string name, string value) {
+	if (name.isEmpty) {
+		throw InvalidArgumentError("environment variable name must not be empty");
+	}
+	writeStorageItem(StorageArea.Local, name, value);
+}
+
+/// Removes `name` from browser `localStorage` when available.
+void webUnsetHostEnv(string name) {
+	if (name.isEmpty) {
+		throw InvalidArgumentError("environment variable name must not be empty");
+	}
+	removeStorageItem(StorageArea.Local, name);
+}
+
+/// No-op on Web where `Storage` keys are directly enumerable via `Storage.key`.
+void webRecordTrackedEnvKey(string key) {}
+
+/// No-op on Web where `Storage.removeItem` updates the backing store directly.
+void webRemoveTrackedEnvKey(string key) {}
+
+/// Snapshots `localStorage` entries plus live `Navigator` metadata as `KEY=VALUE` strings.
+Vector<string> webReadHostEnvironment() {
+	Vector<string> out = listStorageEntries(StorageArea.Local);
+	Map<string, bool> seen = Map<string, bool>();
+	for entry in out {
+		i64 eq = entry.indexOf("=");
+		if (eq > 0) {
+			seen[entry.slice(0, eq)] = true;
+		}
+	}
+	if (!seen.has("USER_AGENT")) {
+		string? ua = userAgent();
+		if (ua != null && !ua.isEmpty) {
+			out.push(f"USER_AGENT={ua}");
+		}
+	}
+	if (!seen.has("LANG")) {
+		string? lang = language();
+		if (lang != null && !lang.isEmpty) {
+			out.push(f"LANG={lang}");
+		}
+	}
+	if (!seen.has("HARDWARE_CONCURRENCY")) {
+		u32 cores = hardwareConcurrency();
+		if (cores > 0) {
+			out.push(f"HARDWARE_CONCURRENCY={cores}");
+		}
+	}
+	return out;
+}
+
+/// Returns a stable host identifier for WebAssembly environments.
+string webHostName() {
+	return "localhost";
+}
+
+/// Returns the W3C WebAssembly linear memory page size (64 KiB).
+@inline @realtime i64 webPageSize() {
+	return WASM_LINEAR_PAGE_BYTES;
+}

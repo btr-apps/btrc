@@ -1,0 +1,4 @@
+//! Thin Web executable path dispatch shim (`ProcessExecWeb`).
+
+@render("file", body = "//! Generated Web executable path dispatch shim. Do not edit.\n\nimport Library.System.ProcessExecWeb;\n\nstring currentExecutablePath() {{\n\treturn webExecutablePath();\n}}\n")
+render file;

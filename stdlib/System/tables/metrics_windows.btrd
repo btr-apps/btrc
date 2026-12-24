@@ -1,0 +1,4 @@
+//! Windows process metrics backend dispatch shim (`MetricsWindows`).
+
+@render("file", body = "//! Generated Windows process metrics backend. Do not edit.\n\nimport Library.System.MetricsWindows;\n\n(i64, i64, i64) samplePlatformProcessMetrics() {{\n\treturn sampleWinProcessMetrics();\n}}\n")
+render file;

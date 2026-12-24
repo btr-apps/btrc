@@ -1,22 +1,22 @@
-//! Portable non-POSIX `MappedFile` fallback (Windows and Web).
+//! WebAssembly `MappedFile` provider honestly reporting unsupported OS memory mapping.
 
 import Library.System.Error;
 
-/// Portable fallback backing for `MappedFile` on targets without POSIX `mmap`.
-class FallbackMappedFile {
+/// WebAssembly backing for `MappedFile` (`openReadOnly` throws `SystemErrorKind.Unsupported`).
+class WebMappedFile {
 	private MemoryRange<u8> bytes;
 	private bool closedFlag = false;
 
-	FallbackMappedFile(MemoryRange<u8> bytes) {
+	WebMappedFile(MemoryRange<u8> bytes) {
 		self.bytes = bytes;
 	}
 
-	~FallbackMappedFile() {
+	~WebMappedFile() {
 		self.closedFlag = true;
 	}
 
-	static FallbackMappedFile openReadOnly(string path) {
-		throw SystemError(SystemErrorKind.Unsupported, 0, "MappedFile.openReadOnly", path, "MappedFile is not supported on this target");
+	static WebMappedFile openReadOnly(string path) {
+		throw SystemError(SystemErrorKind.Unsupported, 0, "MappedFile.openReadOnly", path, "memory-mapped files are not supported on WebAssembly");
 	}
 
 	@inline @realtime @range(min = 0) i64 length { get => self.bytes.length; }

@@ -1,0 +1,108 @@
+//! Safe Web/WASM system wrappers over W3C WebIDL bindings (`Performance`, `Date`, `Navigator`, `BatteryManager`, `Storage`).
+
+import Interop.Web.Raw;
+import Interop.Web.WebPlatform;
+
+const f64 BATTERY_LEVEL_PERCENT_SCALE = 100.0;
+
+/// Returns high-resolution monotonic milliseconds from `Performance.now()`.
+public f64 performanceNowMillis() {
+	return Performance_now();
+}
+
+/// Returns the high-resolution time origin in Unix epoch milliseconds (`Performance.timeOrigin`).
+public f64 performanceTimeOriginMillis() {
+	return Performance_timeOrigin();
+}
+
+/// Returns wall-clock Unix epoch milliseconds from `Date.now()`.
+public f64 dateNowMillis() {
+	return Date_now();
+}
+
+/// Returns the logical CPU core count from `Navigator.hardwareConcurrency`.
+public u32 hardwareConcurrency() {
+	return Navigator_hardwareConcurrency();
+}
+
+/// Returns the browser user-agent string from `Navigator.userAgent`, or `null` when unavailable.
+public string? userAgent() {
+	return Navigator_userAgent();
+}
+
+/// Returns the preferred BCP-47 UI language from `Navigator.language`, or `null` when unavailable.
+public string? language() {
+	return Navigator_language();
+}
+
+/// Queries live browser battery state via `Navigator.battery()` and `BatteryManager`, returning `null` if unavailable.
+public WebPowerState? queryBattery() {
+	BatteryManager? bat = Navigator_battery();
+	if (bat == null) {
+		return null;
+	}
+	bool charging = BatteryManager_charging(bat);
+	f64 rawLevel = BatteryManager_level(bat);
+	f64 clamped = rawLevel < 0.0 ? 0.0 : (rawLevel > 1.0 ? 1.0 : rawLevel);
+	u8 pct = u8(Math.round(clamped * BATTERY_LEVEL_PERCENT_SCALE));
+	return WebPowerState(charging, pct);
+}
+
+Storage? openStorage(StorageArea area) {
+	switch (area) {
+		case StorageArea.Local:
+			return WebStorage_localStorage();
+		case StorageArea.Session:
+			return WebStorage_sessionStorage();
+	}
+}
+
+/// Reads a value from browser `localStorage` or `sessionStorage`, returning `null` if missing or unavailable.
+public string? readStorageItem(StorageArea area, string key) {
+	Storage? store = openStorage(area);
+	if (store == null) {
+		return null;
+	}
+	return Storage_getItem(store, key);
+}
+
+/// Writes `key = value` to browser `localStorage` or `sessionStorage` when available.
+public bool writeStorageItem(StorageArea area, string key, string value) {
+	Storage? store = openStorage(area);
+	if (store == null) {
+		return false;
+	}
+	Storage_setItem(store, key, value);
+	return true;
+}
+
+/// Removes `key` from browser `localStorage` or `sessionStorage` when available.
+public bool removeStorageItem(StorageArea area, string key) {
+	Storage? store = openStorage(area);
+	if (store == null) {
+		return false;
+	}
+	Storage_removeItem(store, key);
+	return true;
+}
+
+/// Lists `KEY=VALUE` entries stored in browser `localStorage` or `sessionStorage`.
+public Vector<string> listStorageEntries(StorageArea area) {
+	Vector<string> out = Vector<string>();
+	Storage? store = openStorage(area);
+	if (store == null) {
+		return out;
+	}
+	u32 count = Storage_length(store);
+	for (u32 i = 0; i < count; i += 1) {
+		string? k = Storage_key(store, i);
+		if (k == null || k.isEmpty) {
+			continue;
+		}
+		string? v = Storage_getItem(store, k);
+		if (v != null) {
+			out.push(f"{k}={v}");
+		}
+	}
+	return out;
+}

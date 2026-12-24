@@ -1,0 +1,47 @@
+//! Windows live battery and AC line telemetry provider for `Library.System.Power` via `GetSystemPowerStatus`.
+
+import Interop.Windows.Raw;
+import Library.System.PowerTypes;
+
+const u8 WIN_AC_OFFLINE = 0;
+const u8 WIN_AC_ONLINE = 1;
+const u8 WIN_AC_UNKNOWN = 255;
+const u8 WIN_BAT_CHARGING = 8;
+const u8 WIN_BAT_NONE = 128;
+const u8 WIN_BAT_UNKNOWN = 255;
+const u8 WIN_BAT_MAX_PERCENT = 100;
+
+/// Queries live Windows AC and battery status via `GetSystemPowerStatus`.
+(BatteryStatus, u8?, bool, bool, bool) queryPlatformPowerState() {
+	SystemPowerStatus st = SystemPowerStatus();
+	try {
+		GetSystemPowerStatus(st);
+	} catch (PlatformError ignored) {
+		return (BatteryStatus.Unknown, null, false, false, false);
+	}
+	u8 ac = st.acLineStatus();
+	u8 flag = st.batteryFlag();
+	u8 rawPct = st.batteryLifePercent();
+	u8? pct = rawPct <= WIN_BAT_MAX_PERCENT ? rawPct : null;
+	if (flag == WIN_BAT_UNKNOWN && ac == WIN_AC_UNKNOWN && pct == null) {
+		return (BatteryStatus.Unknown, null, false, false, false);
+	}
+	if (flag != WIN_BAT_UNKNOWN && (flag & WIN_BAT_NONE) != 0) {
+		return (BatteryStatus.NotPresent, null, false, false, true);
+	}
+	bool charging = flag != WIN_BAT_UNKNOWN && (flag & WIN_BAT_CHARGING) != 0;
+	if (charging) {
+		return (BatteryStatus.Charging, pct, true, false, true);
+	}
+	if (ac == WIN_AC_ONLINE) {
+		u8? optPct = pct;
+		if (pct != null && pct == WIN_BAT_MAX_PERCENT) {
+			return (BatteryStatus.Full, optPct, true, false, true);
+		}
+		return (BatteryStatus.Unknown, optPct, false, false, true);
+	}
+	if (ac == WIN_AC_OFFLINE) {
+		return (BatteryStatus.Discharging, pct, false, false, true);
+	}
+	return (BatteryStatus.Unknown, pct, false, false, true);
+}

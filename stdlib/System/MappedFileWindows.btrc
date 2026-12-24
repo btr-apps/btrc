@@ -1,0 +1,142 @@
+//! Windows read-only memory-mapped file provider (`CreateFileW` + `GetFileSizeEx` + `CreateFileMappingW` + `MapViewOfFile` + direct `WinMappedView` reads + `UnmapViewOfFile`).
+
+import Interop.Windows.WideString;
+import Library.System.Error;
+import Library.System.RawWinAttr;
+import Library.System.RawWinFs;
+
+/// Windows memory-mapped read-only file backing (`@closes`), safely handling 0-byte files.
+class WinMappedFile {
+	private WinMappedView? view;
+	private i64 byteLen;
+	private bool closedFlag = false;
+
+	WinMappedFile(@closes WinMappedView? view, i64 byteLen) {
+		self.view = view;
+		self.byteLen = byteLen;
+	}
+
+	~WinMappedFile() {
+		self.closeInternal();
+	}
+
+	static WinMappedFile openReadOnly(string path) {
+		if (path.isEmpty) {
+			throw SystemError(SystemErrorKind.InvalidPath, 0, "MappedFile.openReadOnly", path, "path must not be empty");
+		}
+		MemoryRange<u16> wide = utf8ToWideNullTerminated(path);
+		WinFileAttrData attr = WinFileAttrData();
+		try {
+			GetFileAttributesExW(wide, i32(GetFileExInfoStandard()), attr);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+		if ((attr.fileAttributes() & u32(FILE_ATTRIBUTE_DIRECTORY())) != 0) {
+			throw SystemError(SystemErrorKind.IsDirectory, 0, "MappedFile.openReadOnly", path, "cannot memory-map a directory");
+		}
+		u32 share = u32(FILE_SHARE_READ() | FILE_SHARE_WRITE() | FILE_SHARE_DELETE());
+		try {
+			WinHandle hf = CreateFileW(wide, u32(GENERIC_READ()), share, null, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null);
+			try {
+				WinLargeInteger sz = GetFileSizeEx(hf);
+				i64 fileLen = sz.quadPart;
+				if (fileLen < 0) {
+					throw SystemError(SystemErrorKind.InvalidPath, 0, "MappedFile.openReadOnly", path, "negative file length");
+				}
+				if (fileLen == 0) {
+					return WinMappedFile(null, 0);
+				}
+				WinHandle hm = CreateFileMappingW(hf, null, u32(PAGE_READONLY()), 0, 0, null);
+				try {
+					WinMappedView vp = MapViewOfFile(hm, u32(FILE_MAP_READ()), 0, 0, 0);
+					return WinMappedFile(vp, fileLen);
+				} finally {
+					hm.close();
+				}
+			} finally {
+				hf.close();
+			}
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+
+	@inline @realtime @range(min = 0) i64 length { get {
+		i64 n = self.byteLen;
+		return n >= 0 ? n : 0;
+	} }
+
+	@inline @realtime bool isClosed { get => self.closedFlag; }
+
+	void copyInto(i64 srcOffset, MemoryRange<u8> dst, i64 dstOffset, i64? byteCount) {
+		if (self.closedFlag) {
+			throw StateError("cannot read from closed MappedFile");
+		}
+		if (dstOffset < 0 || dstOffset > dst.length) {
+			throw IndexError(dstOffset, dst.length);
+		}
+		i64 len = byteCount || (dst.length - dstOffset);
+		if (len < 0) {
+			throw InvalidArgumentError("MappedFile copyInto byteCount must be non-negative");
+		}
+		if (len > dst.length - dstOffset) {
+			throw IndexError(dstOffset, dst.length);
+		}
+		if (srcOffset < 0 || srcOffset > self.byteLen || len > self.byteLen - srcOffset) {
+			throw IndexError(srcOffset, self.byteLen);
+		}
+		if (len == 0) {
+			return;
+		}
+		WinMappedView? vp = self.view;
+		if (vp == null) {
+			throw StateError("MappedFile view is unavailable");
+		}
+		vp.copyBytesAt(srcOffset, dst.slice(dstOffset, len));
+	}
+
+	MemoryRange<u8> readSlice(i64 offset, i64 count) {
+		if (self.closedFlag) {
+			throw StateError("cannot read from closed MappedFile");
+		}
+		if (count < 0) {
+			throw InvalidArgumentError("MappedFile readSlice count must be non-negative");
+		}
+		if (offset < 0 || offset > self.byteLen || count > self.byteLen - offset) {
+			throw IndexError(offset, self.byteLen);
+		}
+		MemoryRange<u8> out = MemoryRange.allocate<u8>(count);
+		if (count > 0) {
+			self.copyInto(offset, out, 0, count);
+		}
+		return out;
+	}
+
+	u8 readByteAt(i64 index) {
+		if (self.closedFlag) {
+			throw StateError("cannot read from closed MappedFile");
+		}
+		if (index < 0 || index >= self.byteLen) {
+			throw IndexError(index, self.byteLen);
+		}
+		WinMappedView? vp = self.view;
+		if (vp == null) {
+			throw StateError("MappedFile view is unavailable");
+		}
+		return vp.readByteAt(index);
+	}
+
+	@noThrow private void closeInternal() {
+		if (self.closedFlag) {
+			return;
+		}
+		self.closedFlag = true;
+		WinMappedView? vp = self.view;
+		self.view = null;
+		vp?.close();
+	}
+
+	@closes @noThrow void close() {
+		self.closeInternal();
+	}
+}

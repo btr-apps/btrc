@@ -1,13 +1,13 @@
-//! Directory listing, recursive creation/removal/traversal, working directory, and temp directories.
+//! Cross-platform directory listing, recursive creation/removal/traversal, working directory, and temp directories.
 
-import Interop.Posix.FileSystem;
-import Interop.Posix.Process;
 import Library.System.Clock;
+import Library.System.CurrentTarget;
+import Library.System.DirectoryBackend;
 import Library.System.Env;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.Path;
-import Library.System.RawPosix;
+import Library.System.PlatformTable;
 
 const i64 TEMP_DIR_MAX_ATTEMPTS = 128;
 
@@ -32,16 +32,11 @@ public struct DirEntry {
 	}
 }
 
-/// Directory operations over POSIX filesystems.
+/// Cross-platform directory operations over native OS filesystems.
 public class Directory {
 	/// Lists immediate entries inside `path` (excluding `.` and `..`), sorted by name.
 	public static Vector<DirEntry> list(string path) {
-		Vector<string> names = Vector<string>();
-		try {
-			names = listDirectory(path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		Vector<string> names = platformListDirectory(path);
 		names.sort();
 		Vector<DirEntry> entries = Vector<DirEntry>(names.length);
 		for name in names {
@@ -62,11 +57,7 @@ public class Directory {
 
 	/// Creates a single directory at `path` (default mode 0o755).
 	public static void create(string path, u32 mode = 0o755) {
-		try {
-			createDirectory(path, mode);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		platformCreateDirectory(path, mode);
 	}
 
 	/// Creates `path` and any missing parent directories.
@@ -80,12 +71,12 @@ public class Directory {
 			if (info.isDirectory) {
 				return;
 			}
-			throw SystemError(SystemErrorKind.AlreadyExists, i32(EEXIST()), "createAll", norm, "path exists and is not a directory");
+			throw SystemError(SystemErrorKind.AlreadyExists, 0, "createAll", norm, "path exists and is not a directory");
 		}
 		try {
 			var linfo = File.linkInfo(norm);
 			if (linfo.isSymlink) {
-				throw SystemError(SystemErrorKind.AlreadyExists, i32(EEXIST()), "createAll", norm, "path is a dangling symlink");
+				throw SystemError(SystemErrorKind.AlreadyExists, 0, "createAll", norm, "path is a dangling symlink");
 			}
 		} catch (SystemError e) {
 			if (e.kind != SystemErrorKind.NotFound) {
@@ -111,11 +102,7 @@ public class Directory {
 
 	/// Removes an empty directory at `path`.
 	public static void remove(string path) {
-		try {
-			removeDirectory(path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		platformRemoveDirectory(path);
 	}
 
 	/// Recursively removes `path` and all contents without following symbolic links.
@@ -155,20 +142,12 @@ public class Directory {
 
 	/// Returns the current working directory.
 	public static string current() {
-		try {
-			return currentDirectory();
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e);
-		}
+		return platformCurrentDirectory();
 	}
 
 	/// Changes the current working directory to `path`.
 	public static void setCurrent(string path) {
-		try {
-			changeDirectory(path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		platformSetCurrentDirectory(path);
 	}
 
 	/// Returns the system temporary directory path.
@@ -185,13 +164,13 @@ public class Directory {
 		if (t3 != null && !t3.isEmpty) {
 			return Path.normalize(t3);
 		}
-		return "/tmp";
+		return currentTargetOs() == TargetOs.Windows ? "C:\\Windows\\Temp" : "/tmp";
 	}
 
 	/// Creates a unique private (`0o700`) temporary directory inside `Directory.tempDir()` and returns its path.
 	public static string makeTempDir(string prefix = "btrc_") {
 		string base = Directory.tempDir();
-		i32 pid = processId();
+		i32 pid = platformDirCurrentPid();
 		i64 stamp = Clock.monotonicNanos();
 		for (i64 attempt = 0; attempt < TEMP_DIR_MAX_ATTEMPTS; attempt += 1) {
 			string cand = Path.join(base, f"{prefix}{pid}_{stamp}_{attempt}");
@@ -205,6 +184,6 @@ public class Directory {
 				throw e;
 			}
 		}
-		throw SystemError(SystemErrorKind.AlreadyExists, i32(EEXIST()), "makeTempDir", base, "exhausted temp directory attempts");
+		throw SystemError(SystemErrorKind.AlreadyExists, 0, "makeTempDir", base, "exhausted temp directory attempts");
 	}
 }

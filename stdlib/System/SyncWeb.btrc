@@ -1,11 +1,11 @@
-//! Portable non-POSIX fallback synchronization provider for `Library.System.Sync` and `WorkScheduler` (Windows/Web).
+//! Single-threaded WebAssembly synchronization provider for `Library.System.Sync` and `WorkScheduler`.
 
-/// Whether the active `Library.System.Sync` backend supports preemptive background OS threads.
+/// WebAssembly runs single-threaded on the browser event loop without preemptive background OS threads.
 @inline @realtime @send bool syncSupportsBackgroundThreads() {
 	return false;
 }
 
-/// Portable single-threaded fallback mutual-exclusion lock.
+/// Single-threaded WebAssembly mutual-exclusion lock.
 class PlatformMutex {
 	PlatformMutex() {}
 
@@ -23,7 +23,7 @@ class PlatformMutex {
 	}
 }
 
-/// Portable single-threaded fallback condition variable (returns `false` from `wait` so callers never spin forever).
+/// Single-threaded WebAssembly condition variable (`wait` returns `false` so callers never deadlock).
 class PlatformCondVar {
 	PlatformCondVar() {}
 

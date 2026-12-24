@@ -1,0 +1,231 @@
+//! POSIX filesystem provider backing `Library.System.File` via `Interop.Posix`.
+
+import Interop.Posix.Fd;
+import Interop.Posix.FileSystem;
+import Interop.Posix.Process;
+import Interop.Posix.Raw;
+import Library.System.Error;
+import Library.System.RawPosix;
+
+const i32 POSIX_SEEK_START = 0;
+const i32 POSIX_SEEK_CURRENT = 1;
+const i32 POSIX_SEEK_END = 2;
+
+@inline (i64, bool, bool, bool, u32, i64, u32) posixTupleFromStatBuf(StatBuf buf) {
+	u32 m = buf.mode();
+	u32 kind = m & u32(S_IFMT());
+	return (buf.size(), kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), m, buf.modifiedSec(), buf.uid());
+}
+
+/// Owned, deterministically closed POSIX file descriptor handle (`@closes`).
+class PosixFileHandle {
+	private FileDescriptor fd;
+	private string filePath;
+
+	PosixFileHandle(@closes FileDescriptor fd, string path) {
+		self.fd = fd;
+		self.filePath = path;
+	}
+
+	~PosixFileHandle() {
+		self.fd.close();
+	}
+
+	private static PosixFileHandle openChecked(string path, i32 flags, u32 mode) {
+		try {
+			i32 raw = open(path, flags, mode);
+			try {
+				fcntl(raw, i32(F_SETFD()), i32(FD_CLOEXEC()));
+			} catch (IError ignored) {}
+			FileDescriptor fd = FileDescriptor(raw);
+			return PosixFileHandle(fd, path);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, path);
+		}
+	}
+
+	static PosixFileHandle openRead(string path) {
+		return PosixFileHandle.openChecked(path, i32(O_RDONLY()), 0);
+	}
+
+	static PosixFileHandle openReadWrite(string path) {
+		return PosixFileHandle.openChecked(path, i32(O_RDWR()), 0);
+	}
+
+	static PosixFileHandle openWrite(string path, u32 mode) {
+		return PosixFileHandle.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_TRUNC()), mode);
+	}
+
+	static PosixFileHandle openAppend(string path, u32 mode) {
+		return PosixFileHandle.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_APPEND()), mode);
+	}
+
+	static PosixFileHandle create(string path, u32 mode) {
+		return PosixFileHandle.openChecked(path, i32(O_CREAT() | O_RDWR() | O_TRUNC()), mode);
+	}
+
+	static PosixFileHandle createExclusive(string path, u32 mode) {
+		return PosixFileHandle.openChecked(path, i32(O_RDWR() | O_CREAT() | O_EXCL()), mode);
+	}
+
+	@inline @realtime bool isClosed { get => self.fd.isClosed; }
+
+	i64 read(MemoryRange<u8> buffer) {
+		if (buffer.isEmpty) {
+			return 0;
+		}
+		while (true) {
+			try {
+				return self.fd.readBytes(buffer);
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e, self.filePath);
+			}
+		}
+		return 0;
+	}
+
+	i64 write(MemoryRange<u8> data) {
+		if (data.isEmpty) {
+			return 0;
+		}
+		while (true) {
+			try {
+				return self.fd.writeBytes(data);
+			} catch (PlatformError e) {
+				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
+					continue;
+				}
+				throw SystemError.fromPlatformError(e, self.filePath);
+			}
+		}
+		return 0;
+	}
+
+	i64 seek(i64 offset, i32 origin) {
+		i32 whence = i32(SEEK_SET());
+		if (origin == POSIX_SEEK_START) {
+			whence = i32(SEEK_SET());
+		} else if (origin == POSIX_SEEK_CURRENT) {
+			whence = i32(SEEK_CUR());
+		} else if (origin == POSIX_SEEK_END) {
+			whence = i32(SEEK_END());
+		} else {
+			throw InvalidArgumentError("invalid seek origin");
+		}
+		try {
+			return self.fd.seek(offset, whence);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, self.filePath);
+		}
+	}
+
+	void sync() {
+		try {
+			self.fd.sync();
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, self.filePath);
+		}
+	}
+
+	void truncate(i64 length) {
+		try {
+			self.fd.truncate(length);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, self.filePath);
+		}
+	}
+
+	(i64, bool, bool, bool, u32, i64, u32) fileInfoTuple() {
+		try {
+			StatBuf buf = StatBuf();
+			fstat(self.fd.raw(), buf);
+			return posixTupleFromStatBuf(buf);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, self.filePath);
+		}
+	}
+
+	@closes @noThrow void close() {
+		self.fd.close();
+	}
+}
+
+bool posixFileExists(string path) {
+	try {
+		StatBuf buf = StatBuf();
+		stat(path, buf);
+		return true;
+	} catch (PlatformError ignored) {
+		return false;
+	}
+}
+
+(i64, bool, bool, bool, u32, i64, u32) posixFileInfo(string path) {
+	try {
+		StatBuf buf = StatBuf();
+		stat(path, buf);
+		return posixTupleFromStatBuf(buf);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+(i64, bool, bool, bool, u32, i64, u32) posixFileLinkInfo(string path) {
+	try {
+		StatBuf buf = StatBuf();
+		lstat(path, buf);
+		return posixTupleFromStatBuf(buf);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+void posixFileRemove(string path) {
+	try {
+		unlink(path);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+void posixFileRename(string from, string to) {
+	try {
+		rename(from, to);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, to);
+	}
+}
+
+void posixFileSetPermissions(string path, u32 mode) {
+	try {
+		chmod(path, mode);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+void posixFileSymlink(string target, string linkPath) {
+	try {
+		symlink(target, linkPath);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, linkPath);
+	}
+}
+
+string posixFileReadLink(string path) {
+	try {
+		return readLink(path);
+	} catch (PlatformError e) {
+		if (e.code == i32(ERANGE())) {
+			throw SystemError(SystemErrorKind.InvalidPath, e.code, "readLink", path, "symlink target too long");
+		}
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+i32 posixFileCurrentPid() {
+	return processId();
+}

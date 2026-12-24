@@ -1,0 +1,7 @@
+//! Thin POSIX `DirectoryBackend` dispatch shim (`DirectoryPosix`).
+
+@render("file", body = "//! Generated POSIX DirectoryBackend dispatch shim. Do not edit.\n\nimport Library.System.DirectoryPosix;\n\n{@fns}\n")
+render file;
+
+@render("fns", body = "Vector<string> platformListDirectory(string path) {{ return posixListDirectory(path); }}\nvoid platformCreateDirectory(string path, u32 mode) {{ posixCreateDirectory(path, mode); }}\nvoid platformRemoveDirectory(string path) {{ posixRemoveDirectory(path); }}\nstring platformCurrentDirectory() {{ return posixCurrentDirectory(); }}\nvoid platformSetCurrentDirectory(string path) {{ posixSetCurrentDirectory(path); }}\ni32 platformDirCurrentPid() {{ return posixDirCurrentPid(); }}")
+render fns;

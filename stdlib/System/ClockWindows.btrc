@@ -1,0 +1,84 @@
+//! Windows monotonic/wall clock and sleep provider backed by QPC, `GetSystemTimePreciseAsFileTime`, and `Sleep`.
+
+import Interop.Windows.Win32;
+import Library.Core.Time.Duration;
+import Library.System.Error;
+import Library.System.RawWinFs;
+
+const u64 WIN32_EPOCH_DIFF_100NS = 116444736000000000;
+const i64 WIN32_NANOS_PER_100NS = 100;
+const i64 WIN32_MAX_SLEEP_CHUNK_MS = 4294967294;
+
+/// Overflow-safe conversion of QPC `ticks` at `freq` ticks/sec into nanoseconds.
+@inline i64 qpcTicksToNanos(i64 ticks, i64 freq) {
+	if (ticks <= 0 || freq <= 0) {
+		return 0;
+	}
+	i64 secs = ticks / freq;
+	i64 rem = ticks % freq;
+	i64 secNs = Math.satMul(secs, NANOS_PER_SECOND);
+	i64 remNs = 0;
+	if (rem <= I64_MAX / NANOS_PER_SECOND) {
+		remNs = (rem * NANOS_PER_SECOND) / freq;
+	} else {
+		remNs = i64((f64(rem) * f64(NANOS_PER_SECOND)) / f64(freq));
+	}
+	return Math.satAdd(secNs, remNs);
+}
+
+/// Converts a Win32 `FILETIME` (`100ns` ticks since 1601-01-01) into Unix epoch nanoseconds.
+@inline i64 filetimeToUnixNanos(u32 low, u32 high) {
+	u64 ticks = (u64(high) << 32) | u64(low);
+	if (ticks <= WIN32_EPOCH_DIFF_100NS) {
+		return 0;
+	}
+	u64 unix100 = ticks - WIN32_EPOCH_DIFF_100NS;
+	u64 max100 = u64(I64_MAX / WIN32_NANOS_PER_100NS);
+	if (unix100 >= max100) {
+		return I64_MAX;
+	}
+	return i64(unix100) * WIN32_NANOS_PER_100NS;
+}
+
+/// Monotonic clock reading in nanoseconds backed by `QueryPerformanceCounter` / `QueryPerformanceFrequency`.
+i64 clockMonotonicNanos() {
+	try {
+		i64 freq = performanceFrequency();
+		i64 ticks = performanceCounter();
+		return qpcTicksToNanos(ticks, freq);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
+
+/// Real-time wall clock in nanoseconds since the Unix epoch backed by `GetSystemTimePreciseAsFileTime`.
+i64 clockRealtimeNanos() {
+	WinFileTime ft = WinFileTime();
+	GetSystemTimePreciseAsFileTime(ft);
+	return filetimeToUnixNanos(ft.low(), ft.high());
+}
+
+/// Suspends the calling thread for at least `nanos` nanoseconds via Win32 `Sleep`.
+void clockSleepNanos(i64 nanos) {
+	if (nanos <= 0) {
+		return;
+	}
+	i64 totalMs = (nanos - 1) / NANOS_PER_MILLI + 1;
+	i64 remaining = totalMs;
+	while (remaining > 0) {
+		i64 chunk = Math.min(remaining, WIN32_MAX_SLEEP_CHUNK_MS);
+		sleepMillis(u32(chunk));
+		remaining -= chunk;
+	}
+}
+
+/// Suspends the calling thread for up to `millis` milliseconds in the Windows kernel (`@noThrow @send`).
+@noThrow @send void clockWaitMillisSend(i64 millis) {
+	if (millis <= 0) {
+		return;
+	}
+	i64 clamped = Math.min(millis, WIN32_MAX_SLEEP_CHUNK_MS);
+	try {
+		sleepMillis(u32(clamped));
+	} catch (IError ignored) {}
+}

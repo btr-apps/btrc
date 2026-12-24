@@ -8,13 +8,14 @@ sdk-header = ["windows.h", "bcrypt.h"]
 symbols = [
 	"CreateFileW", "ReadFile", "WriteFile",
 	"DeleteFileW", "CreateDirectoryW", "RemoveDirectoryW",
-	"GetCurrentProcessId", "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
+	"GetCurrentProcessId", "GetCurrentThreadId", "QueryPerformanceCounter", "QueryPerformanceFrequency", "Sleep",
+	"WaitForSingleObject", "GetSystemInfo",
 	"InitializeSRWLock", "AcquireSRWLockExclusive", "ReleaseSRWLockExclusive",
 	"InitializeConditionVariable", "WakeConditionVariable", "WakeAllConditionVariable",
 	"SleepConditionVariableSRW", "GetSystemPowerStatus",
 	"BCryptGenRandom",
 	"GENERIC_READ", "GENERIC_WRITE", "CREATE_ALWAYS", "OPEN_EXISTING",
-	"FILE_ATTRIBUTE_NORMAL", "ERROR_TIMEOUT", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
+	"FILE_ATTRIBUTE_NORMAL", "ERROR_TIMEOUT", "INFINITE", "BCRYPT_USE_SYSTEM_PREFERRED_RNG",
 ]
 
 [native.bindings.overrides.CreateFileW]
@@ -67,6 +68,13 @@ fields = [
 	{ name = "ACLineStatus", btrc = "acLineStatus", type = "u8", read-only = true },
 	{ name = "BatteryFlag", btrc = "batteryFlag", type = "u8", read-only = true },
 	{ name = "BatteryLifePercent", btrc = "batteryLifePercent", type = "u8", read-only = true },
+]
+
+[[native.bindings.records]]
+name = "SystemInfo"
+c-type = "SYSTEM_INFO"
+fields = [
+	{ name = "dwNumberOfProcessors", btrc = "processorCount", type = "u32", read-only = true },
 ]
 
 [[native.bindings.records]]

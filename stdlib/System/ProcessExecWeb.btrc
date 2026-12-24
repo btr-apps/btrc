@@ -1,0 +1,8 @@
+//! WebAssembly executable path provider honestly reporting unsupported filesystem path lookup.
+
+import Library.System.Error;
+
+/// Throws `SystemError(SystemErrorKind.Unsupported)` because WebAssembly modules have no OS executable path.
+string webExecutablePath() {
+	throw SystemError(SystemErrorKind.Unsupported, 0, "Process.executablePath", "", "executablePath is not supported on WebAssembly");
+}

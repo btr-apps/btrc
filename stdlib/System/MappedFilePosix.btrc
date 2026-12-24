@@ -1,50 +1,24 @@
-//! POSIX read-only memory-mapped file backing (`mmap` + `munmap` + `fmemopen` slice reader).
+//! POSIX read-only memory-mapped file backing (`mmap` + `munmap` with direct `@realtime` `MmapPtr` memory reads).
 
 import Interop.Posix.Fd;
 import Interop.Posix.Raw;
-import Library.Core.Bytes.Ascii;
 import Library.System.Error;
 import Library.System.File;
 import Library.System.RawPosix;
 import Library.System.RawPosixMmap;
 
-@inline bool bufEqualsLowerAscii(MemoryRange<i8> buf, i64 len, string expected) {
-	if (len != expected.length) {
-		return false;
-	}
-	for (i64 i = 0; i < len; i += 1) {
-		if (Ascii.toLowerByte(u8(buf[i])) != expected.byteAt(i)) {
-			return false;
-		}
-	}
-	return true;
-}
-
-/// Detects POSIX `MAP_FAILED` (`(void *)-1`) or null without dereferencing the mapped address or allocating.
-bool isInvalidMapAddr(MmapPtr ptr, MemoryRange<i8> buf) {
-	i32 n = snprintf(buf, "%p", ptr);
-	if (n <= 0) {
-		return true;
-	}
-	i64 len = Math.min(i64(n), buf.length - 1);
-	return bufEqualsLowerAscii(buf, len, "0xffffffffffffffff") || bufEqualsLowerAscii(buf, len, "0xffffffff") || bufEqualsLowerAscii(buf, len, "ffffffffffffffff") || bufEqualsLowerAscii(buf, len, "ffffffff") || bufEqualsLowerAscii(buf, len, "-1") || bufEqualsLowerAscii(buf, len, "(nil)") || bufEqualsLowerAscii(buf, len, "0x0") || bufEqualsLowerAscii(buf, len, "0x00000000") || bufEqualsLowerAscii(buf, len, "0x0000000000000000");
-}
+const u64 POSIX_MAP_FAILED_U64 = 0xFFFFFFFFFFFFFFFF;
+const u64 POSIX_MAP_FAILED_U32 = 0xFFFFFFFF;
 
 /// POSIX `mmap`-backed read-only file mapping (`@closes`), safely handling 0-byte files without `mmap(len=0)`.
 class PosixMappedFile {
 	private MmapPtr? mappedPtr;
-	private CFile? memStream;
 	private i64 byteLen;
-	private string filePath;
-	private MemoryRange<u8> oneByteScratch;
 	private bool closedFlag = false;
 
-	PosixMappedFile(MmapPtr? ptr, @closes CFile? stream, i64 byteLen, string path, MemoryRange<u8> oneByteScratch) {
+	PosixMappedFile(MmapPtr? ptr, i64 byteLen) {
 		self.mappedPtr = ptr;
-		self.memStream = stream;
 		self.byteLen = byteLen;
-		self.filePath = path;
-		self.oneByteScratch = oneByteScratch;
 	}
 
 	~PosixMappedFile() {
@@ -67,7 +41,9 @@ class PosixMappedFile {
 			try {
 				StatBuf st = StatBuf();
 				fstat(fd.raw(), st);
-				info = FileInfo.fromStatBuf(st);
+				u32 m = st.mode();
+				u32 kind = m & u32(S_IFMT());
+				info = FileInfo(st.size(), kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), m, st.modifiedSec(), st.uid());
 			} catch (PlatformError e) {
 				throw SystemError.fromPlatformError(e, path);
 			}
@@ -81,29 +57,17 @@ class PosixMappedFile {
 				throw SystemError(SystemErrorKind.InvalidPath, i32(EINVAL()), "MappedFile.openReadOnly", path, "negative file length");
 			}
 			if (info.size == 0) {
-				return PosixMappedFile(null, null, 0, path, MemoryRange.allocate<u8>(1));
+				return PosixMappedFile(null, 0);
 			}
-			MemoryRange<i8> fmtBuf = MemoryRange.allocate<i8>(64);
-			MemoryRange<u8> scratch = MemoryRange.allocate<u8>(1);
 			MmapPtr? ptr = mmap(null, info.size, i32(PROT_READ()), i32(MAP_PRIVATE()), fd.raw(), 0);
-			if (ptr == null || isInvalidMapAddr(ptr, fmtBuf)) {
+			if (ptr == null) {
 				throw SystemError(SystemErrorKind.Other, i32(EINVAL()), "mmap", path, "failed to memory-map file");
 			}
-			bool transferred = false;
-			try {
-				CFile stream = fmemopen(ptr, info.size, "rb");
-				PosixMappedFile mapped = PosixMappedFile(ptr, stream, info.size, path, scratch);
-				transferred = true;
-				return mapped;
-			} catch (PlatformError e) {
-				throw SystemError.fromPlatformError(e, path);
-			} finally {
-				if (!transferred) {
-					try {
-						munmap(ptr, info.size);
-					} catch (IError ignored) {}
-				}
+			u64 addr = ptr.rawAddress();
+			if (addr == 0 || addr == POSIX_MAP_FAILED_U64 || addr == POSIX_MAP_FAILED_U32) {
+				throw SystemError(SystemErrorKind.Other, i32(EINVAL()), "mmap", path, "failed to memory-map file");
 			}
+			return PosixMappedFile(ptr, info.size);
 		} finally {
 			fd.close();
 		}
@@ -136,19 +100,11 @@ class PosixMappedFile {
 		if (len == 0) {
 			return;
 		}
-		CFile? stream = self.memStream;
-		if (stream == null) {
-			throw StateError("MappedFile stream is unavailable");
+		MmapPtr? ptr = self.mappedPtr;
+		if (ptr == null) {
+			throw StateError("MappedFile view is unavailable");
 		}
-		try {
-			fseeko(stream, srcOffset, i32(SEEK_SET()));
-			i64 items = fread(dst.slice(dstOffset, len), 1, stream);
-			if (items != 1) {
-				throw SystemError(SystemErrorKind.Other, 0, "MappedFile.copyInto", self.filePath, "short read from mapped region");
-			}
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
-		}
+		ptr.copyBytesAt(srcOffset, dst.slice(dstOffset, len));
 	}
 
 	MemoryRange<u8> readSlice(i64 offset, i64 count) {
@@ -175,8 +131,11 @@ class PosixMappedFile {
 		if (index < 0 || index >= self.byteLen) {
 			throw IndexError(index, self.byteLen);
 		}
-		self.copyInto(index, self.oneByteScratch, 0, 1);
-		return self.oneByteScratch[0];
+		MmapPtr? ptr = self.mappedPtr;
+		if (ptr == null) {
+			throw StateError("MappedFile view is unavailable");
+		}
+		return ptr.readByteAt(index);
 	}
 
 	@noThrow private void closeInternal() {
@@ -184,9 +143,6 @@ class PosixMappedFile {
 			return;
 		}
 		self.closedFlag = true;
-		CFile? stream = self.memStream;
-		self.memStream = null;
-		stream?.close();
 		MmapPtr? ptr = self.mappedPtr;
 		self.mappedPtr = null;
 		if (ptr != null && self.byteLen > 0) {

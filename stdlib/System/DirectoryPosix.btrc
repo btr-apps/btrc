@@ -1,0 +1,49 @@
+//! POSIX directory provider backing `Library.System.Directory` via `Interop.Posix`.
+
+import Interop.Posix.FileSystem;
+import Interop.Posix.Process;
+import Library.System.Error;
+
+Vector<string> posixListDirectory(string path) {
+	try {
+		return listDirectory(path);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+void posixCreateDirectory(string path, u32 mode) {
+	try {
+		createDirectory(path, mode);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+void posixRemoveDirectory(string path) {
+	try {
+		removeDirectory(path);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+string posixCurrentDirectory() {
+	try {
+		return currentDirectory();
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
+
+void posixSetCurrentDirectory(string path) {
+	try {
+		changeDirectory(path);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+i32 posixDirCurrentPid() {
+	return processId();
+}

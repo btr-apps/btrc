@@ -1,17 +1,16 @@
-//! Safe deterministic file handles (`@closes`) and high-level filesystem operations.
+//! Safe deterministic file handles (`@closes`) and high-level cross-platform filesystem operations.
 
-import Interop.Posix.Fd;
-import Interop.Posix.FileSystem;
-import Interop.Posix.Process;
-import Interop.Posix.Raw;
 import Library.Core.Bytes.Bytes;
 import Library.System.Clock;
 import Library.System.Error;
+import Library.System.FileBackend;
 import Library.System.Path;
-import Library.System.RawPosix;
 
 const i64 FILE_CHUNK_SIZE = 16384;
 const i64 ATOMIC_WRITE_MAX_ATTEMPTS = 64;
+const i32 FILE_SEEK_START = 0;
+const i32 FILE_SEEK_CURRENT = 1;
+const i32 FILE_SEEK_END = 2;
 
 /// Seek origin for `File.seek`.
 public enum SeekFrom : i32 { Start = 0, Current = 1, End = 2 }
@@ -36,107 +35,67 @@ public struct FileInfo {
 		self.isSymlink = isSymlink;
 	}
 
-	static FileInfo fromStatBuf(StatBuf buf) {
-		u32 m = buf.mode();
-		u32 kind = m & u32(S_IFMT());
-		return FileInfo(buf.size(), kind == u32(S_IFREG()), kind == u32(S_IFDIR()), kind == u32(S_IFLNK()), m, buf.modifiedSec(), buf.uid());
+	static FileInfo fromTuple((i64, bool, bool, bool, u32, i64, u32) raw) {
+		var (size, isFile, isDir, isLink, mode, modifiedSec, uid) = raw;
+		return FileInfo(size, isFile, isDir, isLink, mode, modifiedSec, uid);
 	}
 }
 
-/// Owned, deterministically closed OS file handle wrapping `Interop.Posix.Fd.FileDescriptor`.
+/// Owned, deterministically closed OS file handle (`@closes`) backed by the active OS provider.
 public class File {
-	private FileDescriptor fd;
+	private PlatformFileHandle inner;
 	private string filePath;
 
-	File(@closes FileDescriptor fd, string path) {
-		self.fd = fd;
+	File(@closes PlatformFileHandle inner, string path) {
+		self.inner = inner;
 		self.filePath = path;
 	}
 
 	~File() {
-		self.fd.close();
-	}
-
-	private static File openChecked(string path, i32 flags, u32 mode) {
-		try {
-			i32 raw = open(path, flags, mode);
-			try {
-				fcntl(raw, i32(F_SETFD()), i32(FD_CLOEXEC()));
-			} catch (IError ignored) {}
-			FileDescriptor fd = FileDescriptor(raw);
-			return File(fd, path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		self.inner.close();
 	}
 
 	/// Opens an existing file for reading.
 	public static File openRead(string path) {
-		return File.openChecked(path, i32(O_RDONLY()), 0);
+		return File(PlatformFileHandle.openRead(path), path);
 	}
 
 	/// Opens an existing file for reading and writing without truncating its contents.
 	public static File openReadWrite(string path) {
-		return File.openChecked(path, i32(O_RDWR()), 0);
+		return File(PlatformFileHandle.openReadWrite(path), path);
 	}
 
 	/// Opens or creates a file for writing (truncating any existing contents).
 	public static File openWrite(string path, u32 mode = 0o644) {
-		return File.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_TRUNC()), mode);
+		return File(PlatformFileHandle.openWrite(path, mode), path);
 	}
 
 	/// Opens or creates a file for appending at the end.
 	public static File openAppend(string path, u32 mode = 0o644) {
-		return File.openChecked(path, i32(O_WRONLY() | O_CREAT() | O_APPEND()), mode);
+		return File(PlatformFileHandle.openAppend(path, mode), path);
 	}
 
 	/// Creates or truncates a file for reading and writing.
 	public static File create(string path, u32 mode = 0o644) {
-		return File.openChecked(path, i32(O_CREAT() | O_RDWR() | O_TRUNC()), mode);
+		return File(PlatformFileHandle.create(path, mode), path);
 	}
 
 	/// Creates a brand-new file exclusively (failing with `AlreadyExists` if present).
 	static File createExclusive(string path, u32 mode = 0o600) {
-		return File.openChecked(path, i32(O_RDWR() | O_CREAT() | O_EXCL()), mode);
+		return File(PlatformFileHandle.createExclusive(path, mode), path);
 	}
 
 	/// Whether this file handle has been closed.
-	@inline @realtime public bool isClosed { get => self.fd.isClosed; }
+	@inline @realtime public bool isClosed { get => self.inner.isClosed; }
 
 	/// Reads up to `buffer.length` bytes, retrying on `EINTR`. Returns 0 at EOF.
 	public i64 read(MemoryRange<u8> buffer) {
-		if (buffer.isEmpty) {
-			return 0;
-		}
-		while (true) {
-			try {
-				return self.fd.readBytes(buffer);
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e, self.filePath);
-			}
-		}
-		return 0;
+		return self.inner.read(buffer);
 	}
 
 	/// Writes up to `data.length` bytes, retrying on `EINTR`.
 	public i64 write(MemoryRange<u8> data) {
-		if (data.isEmpty) {
-			return 0;
-		}
-		while (true) {
-			try {
-				return self.fd.writeBytes(data);
-			} catch (PlatformError e) {
-				if (SystemError.kindFromErrno(e.code) == SystemErrorKind.Interrupted) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e, self.filePath);
-			}
-		}
-		return 0;
+		return self.inner.write(data);
 	}
 
 	/// Reads all remaining bytes from the current position until EOF.
@@ -167,54 +126,36 @@ public class File {
 
 	/// Repositions the file offset relative to `from`, returning the new offset.
 	public i64 seek(i64 offset, SeekFrom from = SeekFrom.Start) {
-		i32 whence = i32(SEEK_SET());
+		i32 origin = FILE_SEEK_START;
 		switch (from) {
 			case SeekFrom.Start:
-				whence = i32(SEEK_SET());
+				origin = FILE_SEEK_START;
 			case SeekFrom.Current:
-				whence = i32(SEEK_CUR());
+				origin = FILE_SEEK_CURRENT;
 			case SeekFrom.End:
-				whence = i32(SEEK_END());
+				origin = FILE_SEEK_END;
 		}
-		try {
-			return self.fd.seek(offset, whence);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
-		}
+		return self.inner.seek(offset, origin);
 	}
 
-	/// Synchronizes modified data and metadata to persistent storage (`fsync`).
+	/// Synchronizes modified data and metadata to persistent storage (`fsync` / `FlushFileBuffers`).
 	public void sync() {
-		try {
-			self.fd.sync();
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
-		}
+		self.inner.sync();
 	}
 
 	/// Truncates or extends the open file to `length` bytes.
 	public void truncate(i64 length) {
-		try {
-			self.fd.truncate(length);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
-		}
+		self.inner.truncate(length);
 	}
 
 	/// Returns metadata for this open file handle.
 	public FileInfo fileInfo() {
-		try {
-			StatBuf buf = StatBuf();
-			fstat(self.fd.raw(), buf);
-			return FileInfo.fromStatBuf(buf);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, self.filePath);
-		}
+		return FileInfo.fromTuple(self.inner.fileInfoTuple());
 	}
 
-	/// Closes the underlying file descriptor. Safe to call more than once.
+	/// Closes the underlying OS file handle. Safe to call more than once.
 	@closes @noThrow public void close() {
-		self.fd.close();
+		self.inner.close();
 	}
 
 	/// Reads the entire file at `path` as raw bytes.
@@ -249,53 +190,27 @@ public class File {
 
 	/// Returns `true` when `path` exists (following symbolic links).
 	public static bool exists(string path) {
-		try {
-			StatBuf buf = StatBuf();
-			stat(path, buf);
-			return true;
-		} catch (PlatformError ignored) {
-			return false;
-		}
+		return platformFileExists(path);
 	}
 
 	/// Returns metadata for `path`, following symbolic links.
 	public static FileInfo info(string path) {
-		try {
-			StatBuf buf = StatBuf();
-			stat(path, buf);
-			return FileInfo.fromStatBuf(buf);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		return FileInfo.fromTuple(platformFileInfo(path));
 	}
 
 	/// Returns metadata for `path` without following a trailing symbolic link.
 	public static FileInfo linkInfo(string path) {
-		try {
-			StatBuf buf = StatBuf();
-			lstat(path, buf);
-			return FileInfo.fromStatBuf(buf);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		return FileInfo.fromTuple(platformFileLinkInfo(path));
 	}
 
 	/// Deletes a file or symbolic link at `path`.
 	public static void remove(string path) {
-		try {
-			unlink(path);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		platformFileRemove(path);
 	}
 
 	/// Atomically renames or moves `from` to `to`.
 	public static void rename(string from, string to) {
-		try {
-			rename(from, to);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, to);
-		}
+		platformFileRename(from, to);
 	}
 
 	/// Copies all bytes from `from` to `to`, returning the number of bytes copied.
@@ -323,34 +238,19 @@ public class File {
 		}
 	}
 
-	/// Updates POSIX permission bits on `path`.
+	/// Updates permission bits on `path`.
 	public static void setPermissions(string path, u32 mode) {
-		try {
-			chmod(path, mode);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, path);
-		}
+		platformFileSetPermissions(path, mode);
 	}
 
 	/// Creates a symbolic link at `linkPath` pointing to `target`.
 	public static void symlink(string target, string linkPath) {
-		try {
-			symlink(target, linkPath);
-		} catch (PlatformError e) {
-			throw SystemError.fromPlatformError(e, linkPath);
-		}
+		platformFileSymlink(target, linkPath);
 	}
 
 	/// Reads the target path of a symbolic link.
 	public static string readLink(string path) {
-		try {
-			return readLink(path);
-		} catch (PlatformError e) {
-			if (e.code == i32(ERANGE())) {
-				throw SystemError(SystemErrorKind.InvalidPath, e.code, "readLink", path, "symlink target too long");
-			}
-			throw SystemError.fromPlatformError(e, path);
-		}
+		return platformFileReadLink(path);
 	}
 
 	/// Writes `data` to a sibling temp file, fsyncs it, optionally applies `mode` before rename, and atomically renames it over `path`.
@@ -359,7 +259,7 @@ public class File {
 	public static void atomicWrite(string path, MemoryRange<u8> data, u32? mode = null) {
 		string dir = Path.parent(path);
 		string base = Path.fileName(path);
-		i32 pid = processId();
+		i32 pid = platformFileCurrentPid();
 		i64 stamp = Clock.monotonicNanos();
 		u32 createMode = mode != null ? 0o600 : 0o666;
 		for (i64 attempt = 0; attempt < ATOMIC_WRITE_MAX_ATTEMPTS; attempt += 1) {
@@ -399,21 +299,11 @@ public class File {
 				return;
 			}
 		}
-		throw SystemError(SystemErrorKind.AlreadyExists, i32(EEXIST()), "atomicWrite", path, "could not allocate temp file");
+		throw SystemError(SystemErrorKind.AlreadyExists, 0, "atomicWrite", path, "could not allocate temp file");
 	}
 
 	/// Atomically writes UTF-8 text `content` over `path`, honoring process `umask` by default or applying explicit `mode` before rename.
 	public static void atomicWriteText(string path, string content, u32? mode = null) {
 		File.atomicWrite(path, content.toBytes(), mode);
 	}
-}
-
-/// Package-internal `WNOHANG` flag from `Interop.Posix.Raw`.
-i32 waitNoHangFlag() {
-	return i32(WNOHANG());
-}
-
-/// Package-internal `@send` blocking `waitpid(pid, 0)` wrapper over `Interop.Posix.Raw.waitpid`.
-@send (i32, i32) waitPidBlocking(i32 pid) {
-	return waitpid(pid, 0);
 }

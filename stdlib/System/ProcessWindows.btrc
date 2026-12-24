@@ -1,0 +1,647 @@
+//! Windows native child process spawning, `STARTF_USESTDHANDLES` stdio redirection, non-blocking `PeekNamedPipe` capture, waiting, and termination via `CreateProcessW`, `CreatePipe`, `WaitForSingleObject`, `GetExitCodeProcess`, `TerminateProcess`, and `CloseHandle`.
+
+import Interop.Windows.WideString;
+import Interop.Windows.Win32;
+import Library.Core.Bytes.Bytes;
+import Library.Core.Time.Duration;
+import Library.System.Clock;
+import Library.System.Error;
+import Library.System.File;
+import Library.System.HostEnvBackend;
+import Library.System.PlatformTable;
+import Library.System.RawWinProc;
+import Library.System.SignalTable;
+
+const i64 WIN_PIPE_CHUNK_BYTES = 8192;
+const i64 WIN_STDIN_WRITE_CHUNK = 4096;
+const i64 WIN_POLL_SLICE_MS = 5;
+const i32 WIN_SIGNAL_EXIT_BASE = 128;
+const i64 WIN_NAMED_PIPE_MAX_ATTEMPTS = 16;
+
+/// Quotes one argument using standard Windows `CommandLineToArgvW` / MSVCRT rules.
+string quoteWinArg(string arg) {
+	if (arg.isEmpty) {
+		return "\"\"";
+	}
+	bool needsQuote = false;
+	for (i64 i = 0; i < arg.length; i += 1) {
+		u8 ch = arg.byteAt(i);
+		if (ch == ' ' || ch == '\t' || ch == '"') {
+			needsQuote = true;
+			break;
+		}
+	}
+	if (!needsQuote) {
+		return arg;
+	}
+	StringBuilder sb = StringBuilder(arg.length + 4);
+	sb.appendByte('"');
+	i64 backslashes = 0;
+	for (i64 i = 0; i < arg.length; i += 1) {
+		u8 ch = arg.byteAt(i);
+		if (ch == '\\') {
+			backslashes += 1;
+		} else if (ch == '"') {
+			for (i64 k = 0; k < backslashes * 2 + 1; k += 1) {
+				sb.appendByte('\\');
+			}
+			sb.appendByte('"');
+			backslashes = 0;
+		} else {
+			for (i64 k = 0; k < backslashes; k += 1) {
+				sb.appendByte('\\');
+			}
+			sb.appendByte(ch);
+			backslashes = 0;
+		}
+	}
+	for (i64 k = 0; k < backslashes * 2; k += 1) {
+		sb.appendByte('\\');
+	}
+	sb.appendByte('"');
+	return sb.toString();
+}
+
+/// Builds a Windows command line string from `program` and `args`.
+string buildWinCommandLine(string program, Vector<string> args) {
+	Vector<string> parts = Vector<string>(args.length + 1);
+	parts.push(quoteWinArg(program));
+	for a in args {
+		parts.push(quoteWinArg(a));
+	}
+	return string.join(parts, " ");
+}
+
+/// Encodes `KEY=VALUE` entries into a double-NUL-terminated UTF-16LE Windows environment block.
+MemoryRange<u8> encodeWinEnvBlock(Vector<string> entries) {
+	ByteBuffer buf = ByteBuffer();
+	for entry in entries {
+		MemoryRange<u16> wide = utf8ToWideNullTerminated(entry);
+		for (i64 i = 0; i < wide.length; i += 1) {
+			buf.writeU16LE(wide[i]);
+		}
+	}
+	buf.writeU16LE(0);
+	return buf.toMemoryRange();
+}
+
+/// Merges optional environment overrides on top of the live Windows environment.
+Vector<string> buildWinEnvList(Map<string, string>? overrides) {
+	Vector<string> base = readHostEnvironment();
+	if (overrides == null) {
+		return base;
+	}
+	Vector<string> ovKeys = overrides.keys();
+	for k in ovKeys {
+		if (k.isEmpty || k.contains("=")) {
+			throw InvalidArgumentError("Process.run environment variable names must be non-empty and must not contain '='");
+		}
+		for (i64 i = 0; i < k.length; i += 1) {
+			if (k.byteAt(i) == 0) {
+				throw InvalidArgumentError("Process.run environment variable names must not contain NUL bytes");
+			}
+		}
+	}
+	Map<string, string> merged = Map<string, string>();
+	for entry in base {
+		i64 eq = entry.indexOf("=");
+		if (eq > 0) {
+			merged[entry.slice(0, eq)] = entry.slice(eq + 1, entry.length);
+		}
+	}
+	for k in ovKeys {
+		string? val = overrides[k];
+		if (val != null) {
+			merged[k] = val;
+		}
+	}
+	Vector<string> out = Vector<string>(merged.length);
+	for k in merged.keys() {
+		string? val = merged[k];
+		if (val != null) {
+			out.push(f"{k}={val}");
+		}
+	}
+	return out;
+}
+
+/// Deterministically closed Win32 kernel handle wrapper (`@closes`) consuming `WinProcHandle` via `CloseHandle`.
+class WinOwnedHandle {
+	private WinProcHandle? rawHandle;
+	private bool closedFlag = false;
+
+	WinOwnedHandle(WinProcHandle handle) {
+		self.rawHandle = handle;
+	}
+
+	~WinOwnedHandle() {
+		self.closeInternal();
+	}
+
+	@noThrow WinProcHandle? raw() {
+		return self.closedFlag ? null : self.rawHandle;
+	}
+
+	@noThrow private void closeInternal() {
+		if (self.closedFlag) {
+			return;
+		}
+		self.closedFlag = true;
+		WinProcHandle? h = self.rawHandle;
+		self.rawHandle = null;
+		if (h != null) {
+			try {
+				CloseHandle(h);
+			} catch (IError ignored) {}
+		}
+	}
+
+	@closes @noThrow void close() {
+		self.closeInternal();
+	}
+}
+
+@noThrow void closeWinProcHandleNow(WinProcHandle? h) {
+	if (h != null) {
+		try {
+			CloseHandle(h);
+		} catch (IError ignored) {}
+	}
+}
+
+/// Owned Windows child process handle (`@closes`) wrapping `PROCESS_INFORMATION.hProcess` directly (zero `OpenProcess` PID race).
+class WinChildProcess {
+	private WinOwnedHandle? procHandle;
+	private i32 childPid;
+	private bool waited = false;
+	private i32 cachedExit = 0;
+
+	WinChildProcess(@closes WinOwnedHandle procHandle, i32 pid) {
+		self.procHandle = procHandle;
+		self.childPid = pid;
+	}
+
+	~WinChildProcess() {
+		self.closeInternal();
+	}
+
+	@inline @realtime i32 pid { get => self.childPid; }
+
+	@inline @realtime bool isClosed { get => self.waited && self.procHandle == null; }
+
+	@inline @realtime i32 terminationSignal { get => 0; }
+
+	i32 wait() {
+		if (self.waited) {
+			return self.cachedExit;
+		}
+		WinProcHandle? h = self.procHandle?.raw();
+		if (h == null) {
+			self.waited = true;
+			return self.cachedExit;
+		}
+		try {
+			WaitForSingleObject(h, u32(INFINITE()));
+			u32 code = GetExitCodeProcess(h);
+			self.cachedExit = i32(code);
+			self.waited = true;
+			return self.cachedExit;
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	i32? tryWait() {
+		if (self.waited) {
+			return self.cachedExit;
+		}
+		WinProcHandle? h = self.procHandle?.raw();
+		if (h == null) {
+			self.waited = true;
+			return self.cachedExit;
+		}
+		try {
+			u32 status = WaitForSingleObject(h, 0);
+			if (status == u32(WAIT_TIMEOUT())) {
+				return null;
+			}
+			u32 code = GetExitCodeProcess(h);
+			if (code == u32(STILL_ACTIVE())) {
+				return null;
+			}
+			self.cachedExit = i32(code);
+			self.waited = true;
+			return self.cachedExit;
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	void kill(Signal sig) {
+		if (self.waited) {
+			return;
+		}
+		WinProcHandle? h = self.procHandle?.raw();
+		if (h == null) {
+			return;
+		}
+		u32 exitCode = u32(WIN_SIGNAL_EXIT_BASE + signalNumberForOs(TargetOs.Linux, sig));
+		try {
+			TerminateProcess(h, exitCode);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+
+	@noThrow private void closeInternal() {
+		if (!self.waited) {
+			try {
+				self.wait();
+			} catch (IError ignored) {
+				self.waited = true;
+			}
+		}
+		WinOwnedHandle? h = self.procHandle;
+		self.procHandle = null;
+		h?.close();
+	}
+
+	@closes @noThrow void close() {
+		self.closeInternal();
+	}
+}
+
+/// Non-blocking pipe drain step via `PeekNamedPipe` + `ReadFile`; returns `(didRead, reachedEof)`.
+(bool, bool) drainWinPipeStep(WinOwnedHandle reader, ByteBuffer acc, MemoryRange<u8> peekBuf, MemoryRange<u8> chunk, string program) {
+	WinProcHandle? h = reader.raw();
+	if (h == null) {
+		return (false, true);
+	}
+	bool didRead = false;
+	while (true) {
+		try {
+			var (_, avail, _) = PeekNamedPipe(h, peekBuf);
+			if (avail == 0) {
+				return (didRead, false);
+			}
+			i64 toRead = Math.min(i64(avail), chunk.length);
+			u32 got = ReadFile(h, chunk.slice(0, toRead), null);
+			if (got == 0) {
+				return (didRead, true);
+			}
+			acc.writeBytes(chunk.slice(0, i64(got)));
+			didRead = true;
+		} catch (PlatformError e) {
+			if (e.code == i32(ERROR_BROKEN_PIPE())) {
+				return (didRead, true);
+			}
+			throw SystemError.fromPlatformError(e, program);
+		}
+	}
+	return (didRead, false);
+}
+
+/// Returns the current Win32 process ID.
+i32 winProcessPid() {
+	return i32(processId());
+}
+
+/// Windows does not expose parent PID without a Toolhelp32 snapshot.
+@inline @realtime i32 winProcessParentPid() {
+	return 0;
+}
+
+/// Windows uses SIDs rather than numeric POSIX UIDs.
+@inline @realtime u32 winProcessUid() {
+	return 0;
+}
+
+/// Windows uses SIDs rather than numeric POSIX EUIDs.
+@inline @realtime u32 winProcessEffectiveUid() {
+	return 0;
+}
+
+/// Checks whether `candidate` is an existing regular file on Windows.
+bool winIsExecutableFile(string candidate) {
+	if (candidate.isEmpty) {
+		return false;
+	}
+	try {
+		FileInfo info = File.info(candidate);
+		return info.isFile;
+	} catch (IError ignored) {
+		return false;
+	}
+}
+
+/// Spawns a child process via `CreateProcessW`, taking `PROCESS_INFORMATION.hProcess` and closing `hThread`.
+WinChildProcess winSpawnProcess(string program, Vector<string> args, Vector<string>? env) {
+	string cmdLine = buildWinCommandLine(program, args);
+	MemoryRange<u16> cmdWide = utf8ToWideNullTerminated(cmdLine);
+	WinStartupInfo si = WinStartupInfo();
+	si.setCb(u32(WinStartupInfo.byteSize()));
+	WinProcessInfo pi = WinProcessInfo();
+	MemoryRange<u8>? envBlock = env != null ? encodeWinEnvBlock(env) : null;
+	u32 flags = env != null ? u32(CREATE_UNICODE_ENVIRONMENT()) : 0;
+	try {
+		CreateProcessW(null, cmdWide, null, null, 0, flags, envBlock, null, si, pi);
+		closeWinProcHandleNow(pi.takeThreadHandle());
+		WinProcHandle? hProc = pi.takeProcessHandle();
+		if (hProc == null) {
+			throw SystemError(SystemErrorKind.Other, 0, "CreateProcessW", program, "process handle was null");
+		}
+		return WinChildProcess(WinOwnedHandle(hProc), i32(pi.processId()));
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, program);
+	}
+}
+
+/// Runs `program` on Windows with `STARTF_USESTDHANDLES` pipe redirection, optional `env`, `cwd`, `stdinData`, and `timeoutMs`.
+(i32, i32, string, string) winRunProcess(string program, Vector<string>? args, Map<string, string>? env, string? cwd, MemoryRange<u8>? stdinData, i32? timeoutMs) {
+	if (timeoutMs != null && timeoutMs < 0) {
+		throw InvalidArgumentError("Process.run timeoutMs must be non-negative");
+	}
+	if (cwd != null) {
+		if (cwd.isEmpty) {
+			throw InvalidArgumentError("Process.run cwd must not be empty");
+		}
+		FileInfo cwdInfo = File.info(cwd);
+		if (!cwdInfo.isDirectory) {
+			throw SystemError(SystemErrorKind.NotDirectory, 0, "Process.run", cwd, "working directory is not a directory");
+		}
+	}
+	string cmdLine = buildWinCommandLine(program, args || Vector<string>());
+	MemoryRange<u16> cmdWide = utf8ToWideNullTerminated(cmdLine);
+	MemoryRange<u16>? cwdWide = cwd != null ? utf8ToWideNullTerminated(cwd) : null;
+
+	WinProcSecAttr inheritSa = WinProcSecAttr();
+	inheritSa.setLength(u32(WinProcSecAttr.byteSize()));
+	inheritSa.setInheritHandle(1);
+
+	WinOwnedHandle? inReader = null;
+	WinOwnedHandle? inWriter = null;
+	WinOwnedHandle? stdinEvent = null;
+	WinOwnedHandle? outReader = null;
+	WinOwnedHandle? outWriter = null;
+	WinOwnedHandle? errReader = null;
+	WinOwnedHandle? errWriter = null;
+	WinOwnedHandle? procHandle = null;
+	WinProcOverlapped? stdinOv = null;
+	MemoryRange<u8>? pendingStdinSlice = null;
+	bool stdinPending = false;
+
+	try {
+		try {
+			var (orRaw, owRaw) = CreatePipe(inheritSa, 0);
+			if (orRaw == null || owRaw == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "CreatePipe", program, "failed to create stdout pipe");
+			}
+			outReader = WinOwnedHandle(orRaw);
+			outWriter = WinOwnedHandle(owRaw);
+			SetHandleInformation(orRaw, u32(HANDLE_FLAG_INHERIT()), 0);
+
+			var (erRaw, ewRaw) = CreatePipe(inheritSa, 0);
+			if (erRaw == null || ewRaw == null) {
+				throw SystemError(SystemErrorKind.Other, 0, "CreatePipe", program, "failed to create stderr pipe");
+			}
+			errReader = WinOwnedHandle(erRaw);
+			errWriter = WinOwnedHandle(ewRaw);
+			SetHandleInformation(erRaw, u32(HANDLE_FLAG_INHERIT()), 0);
+
+			if (stdinData != null) {
+				// Use an overlapped named pipe for parent stdin writes so large stdin + large stdout/stderr can never deadlock.
+				u32 openMode = u32(PIPE_ACCESS_OUTBOUND() | FILE_FLAG_OVERLAPPED() | FILE_FLAG_FIRST_PIPE_INSTANCE());
+				u32 pipeMode = u32(PIPE_TYPE_BYTE() | PIPE_WAIT());
+				u32 pidVal = processId();
+				u32 tidVal = currentThreadId();
+				i64 stamp = Clock.monotonicNanos();
+				for (i64 attempt = 0; attempt < WIN_NAMED_PIPE_MAX_ATTEMPTS; attempt += 1) {
+					MemoryRange<u16> pipeWide = utf8ToWideNullTerminated(f"\\\\.\\pipe\\btrc_stdin_{pidVal}_{tidVal}_{stamp}_{attempt}");
+					try {
+						WinProcHandle iwRaw = CreateNamedPipeW(pipeWide, openMode, pipeMode, 1, u32(WIN_PIPE_CHUNK_BYTES), u32(WIN_PIPE_CHUNK_BYTES), 0, null);
+						inWriter = WinOwnedHandle(iwRaw);
+						WinProcHandle irRaw = CreateFileW(pipeWide, u32(GENERIC_READ()), 0, inheritSa, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null);
+						inReader = WinOwnedHandle(irRaw);
+						break;
+					} catch (PlatformError e) {
+						inWriter?.close();
+						inWriter = null;
+						if (attempt + 1 >= WIN_NAMED_PIPE_MAX_ATTEMPTS) {
+							throw e;
+						}
+					}
+				}
+				WinProcHandle evRaw = CreateEventW(null, 1, 0, null);
+				stdinEvent = WinOwnedHandle(evRaw);
+				WinProcOverlapped ov = WinProcOverlapped();
+				ov.setEventHandle(evRaw);
+				stdinOv = ov;
+			} else {
+				u32 nulShare = u32(FILE_SHARE_READ() | FILE_SHARE_WRITE());
+				WinProcHandle nulIn = CreateFileW(utf8ToWideNullTerminated("NUL"), u32(GENERIC_READ()), nulShare, inheritSa, u32(OPEN_EXISTING()), u32(FILE_ATTRIBUTE_NORMAL()), null);
+				inReader = WinOwnedHandle(nulIn);
+			}
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, program);
+		}
+
+		MemoryRange<u8>? envBlock = env != null ? encodeWinEnvBlock(buildWinEnvList(env)) : null;
+		u32 flags = env != null ? u32(CREATE_UNICODE_ENVIRONMENT()) : 0;
+
+		WinStartupInfo si = WinStartupInfo();
+		si.setCb(u32(WinStartupInfo.byteSize()));
+		si.setFlags(u32(STARTF_USESTDHANDLES()));
+		si.setStdInput(inReader?.raw());
+		si.setStdOutput(outWriter?.raw());
+		si.setStdError(errWriter?.raw());
+		WinProcessInfo pi = WinProcessInfo();
+
+		try {
+			CreateProcessW(null, cmdWide, null, null, 1, flags, envBlock, cwdWide, si, pi);
+		} catch (PlatformError e) {
+			throw SystemError.fromPlatformError(e, program);
+		} finally {
+			si.setStdInput(null);
+			si.setStdOutput(null);
+			si.setStdError(null);
+		}
+
+		closeWinProcHandleNow(pi.takeThreadHandle());
+		WinProcHandle? rawProc = pi.takeProcessHandle();
+		if (rawProc == null) {
+			throw SystemError(SystemErrorKind.Other, 0, "CreateProcessW", program, "process handle was null");
+		}
+		procHandle = WinOwnedHandle(rawProc);
+
+		inReader?.close();
+		inReader = null;
+		outWriter?.close();
+		outWriter = null;
+		errWriter?.close();
+		errWriter = null;
+
+		bool hasDeadline = timeoutMs != null;
+		i64 deadlineNs = 0;
+		if (timeoutMs != null) {
+			deadlineNs = Math.satAdd(Clock.monotonicNanos(), Math.satMul(i64(timeoutMs), NANOS_PER_MILLI));
+		}
+
+		ByteBuffer outBuf = ByteBuffer();
+		ByteBuffer errBuf = ByteBuffer();
+		MemoryRange<u8> peekBuf = MemoryRange.allocate<u8>(1);
+		MemoryRange<u8> ioChunk = MemoryRange.allocate<u8>(WIN_PIPE_CHUNK_BYTES);
+		bool outEof = outReader == null;
+		bool errEof = errReader == null;
+		bool childDone = false;
+		i64 stdinOff = 0;
+
+		if (stdinData != null && stdinData.isEmpty && inWriter != null) {
+			inWriter.close();
+			inWriter = null;
+		}
+
+		while (!childDone || !outEof || !errEof) {
+			bool didWork = false;
+			if (stdinData != null && inWriter != null && stdinOv != null) {
+				WinProcHandle? inh = inWriter.raw();
+				if (inh == null) {
+					stdinPending = false;
+					pendingStdinSlice = null;
+					inWriter.close();
+					inWriter = null;
+				} else if (stdinPending) {
+					try {
+						u32 wrote = GetOverlappedResult(inh, stdinOv, 0);
+						stdinPending = false;
+						pendingStdinSlice = null;
+						if (wrote == 0) {
+							inWriter.close();
+							inWriter = null;
+						} else {
+							stdinOff += i64(wrote);
+							didWork = true;
+							if (stdinOff >= stdinData.length) {
+								inWriter.close();
+								inWriter = null;
+							}
+						}
+					} catch (PlatformError e) {
+						if (e.code != i32(ERROR_IO_INCOMPLETE())) {
+							stdinPending = false;
+							pendingStdinSlice = null;
+							inWriter?.close();
+							inWriter = null;
+						}
+					}
+				} else if (stdinOff >= stdinData.length) {
+					inWriter.close();
+					inWriter = null;
+				} else {
+					i64 step = Math.min(WIN_STDIN_WRITE_CHUNK, stdinData.length - stdinOff);
+					MemoryRange<u8> chunk = stdinData.slice(stdinOff, step);
+					pendingStdinSlice = chunk;
+					try {
+						u32 wrote = WriteFile(inh, chunk, stdinOv);
+						pendingStdinSlice = null;
+						if (wrote == 0) {
+							inWriter.close();
+							inWriter = null;
+						} else {
+							stdinOff += i64(wrote);
+							didWork = true;
+							if (stdinOff >= stdinData.length) {
+								inWriter.close();
+								inWriter = null;
+							}
+						}
+					} catch (PlatformError e) {
+						if (e.code == i32(ERROR_IO_PENDING())) {
+							stdinPending = true;
+						} else {
+							pendingStdinSlice = null;
+							inWriter?.close();
+							inWriter = null;
+						}
+					}
+				}
+			}
+			if (!outEof && outReader != null) {
+				var (gotOut, eofOut) = drainWinPipeStep(outReader, outBuf, peekBuf, ioChunk, program);
+				if (gotOut) {
+					didWork = true;
+				}
+				if (eofOut) {
+					outEof = true;
+				}
+			}
+			if (!errEof && errReader != null) {
+				var (gotErr, eofErr) = drainWinPipeStep(errReader, errBuf, peekBuf, ioChunk, program);
+				if (gotErr) {
+					didWork = true;
+				}
+				if (eofErr) {
+					errEof = true;
+				}
+			}
+			if (hasDeadline && Clock.monotonicNanos() >= deadlineNs) {
+				try {
+					TerminateProcess(rawProc, 1);
+					WaitForSingleObject(rawProc, u32(INFINITE()));
+				} catch (IError ignored) {}
+				i32 lim = timeoutMs || 0;
+				throw SystemError(SystemErrorKind.TimedOut, i32(ERROR_TIMEOUT()), "Process.run", program, f"process timed out after {lim} ms");
+			}
+			if (!childDone) {
+				u32 waitMs = 0;
+				if (!didWork) {
+					i64 slice = WIN_POLL_SLICE_MS;
+					if (hasDeadline) {
+						i64 remMs = (deadlineNs - Clock.monotonicNanos()) / NANOS_PER_MILLI;
+						slice = Math.max(0, Math.min(slice, remMs));
+					}
+					waitMs = u32(slice);
+				}
+				u32 wres = WaitForSingleObject(rawProc, waitMs);
+				if (wres == u32(WAIT_OBJECT_0())) {
+					childDone = true;
+				}
+			} else if (!didWork && (!outEof || !errEof)) {
+				sleepMillis(1);
+			}
+		}
+
+		u32 exitCode = GetExitCodeProcess(rawProc);
+		MemoryRange<u8> outBytes = outBuf.toMemoryRange();
+		MemoryRange<u8> errBytes = errBuf.toMemoryRange();
+		return (i32(exitCode), 0, string.fromBytes(outBytes, outBytes.length), string.fromBytes(errBytes, errBytes.length));
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, program);
+	} finally {
+		if (stdinPending && inWriter != null && stdinOv != null) {
+			WinProcHandle? inh = inWriter.raw();
+			if (inh != null) {
+				try {
+					CancelIoEx(inh, stdinOv);
+				} catch (IError ignored) {}
+				try {
+					GetOverlappedResult(inh, stdinOv, 1);
+				} catch (IError ignored) {}
+			}
+			stdinPending = false;
+		}
+		pendingStdinSlice = null;
+		if (stdinOv != null) {
+			try {
+				stdinOv.setEventHandle(null);
+			} catch (IError ignored) {}
+		}
+		procHandle?.close();
+		errWriter?.close();
+		errReader?.close();
+		outWriter?.close();
+		outReader?.close();
+		inWriter?.close();
+		inReader?.close();
+		stdinEvent?.close();
+	}
+}

@@ -1,0 +1,4 @@
+//! Non-POSIX host errno/signal dispatch table for Windows and Web (`Library.System.PosixHostTables`).
+
+@render("file", body = "//! Generated non-POSIX host errno/signal tables. Do not edit.\n\nimport Library.System.SignalTable;\n\nstring generatedPosixErrnoSymbol(i32 code) {{\n\treturn \"UNKNOWN\";\n}}\n\ni32 generatedHostSignalNumber(Signal sig) {{\n\treturn 0;\n}}\n")
+render file;

@@ -8,6 +8,7 @@ From the repository root:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import shutil
@@ -21,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
+from tests.test_stdlib_system_xplat import win32_sdk_env  # noqa: E402
 
 
 class TestPlatformErgonomicsAndBlake2s(unittest.TestCase):
@@ -361,10 +363,12 @@ void main() {
             own = ("ios", "ipados") if sys.platform == "darwin" else ("linux",)
             for tgt in (*own, "windows", "web"):
                 with self.subTest(target=tgt):
-                    r_sys = build(sys_copy, td / f"store_sys_{tgt}", target=tgt, jobs=2, check_only=True)
-                    self.assertEqual(r_sys.diagnostics, [], r_sys.diagnostics)
-                    r_app = build(app, td / f"store_app_{tgt}", target=tgt, jobs=2, check_only=True)
-                    self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
+                    ctx = win32_sdk_env(td / "win_sdk") if tgt == "windows" else contextlib.nullcontext()
+                    with ctx:
+                        r_sys = build(sys_copy, td / f"store_sys_{tgt}", target=tgt, jobs=2, check_only=True)
+                        self.assertEqual(r_sys.diagnostics, [], r_sys.diagnostics)
+                        r_app = build(app, td / f"store_app_{tgt}", target=tgt, jobs=2, check_only=True)
+                        self.assertEqual(r_app.diagnostics, [], r_app.diagnostics)
 
     def test_process_find_executable_and_executable_path(self):
         with tempfile.TemporaryDirectory(prefix="btrc-exec-path-") as raw:
@@ -555,8 +559,10 @@ void main() {{
             )
             for tgt in ("ios", "ipados", "windows", "web"):
                 with self.subTest(mapped_target=tgt):
-                    r = build(port_pkg, td / f"store_mf_{tgt}", target=tgt, jobs=2, check_only=True)
-                    self.assertEqual(r.diagnostics, [], r.diagnostics)
+                    ctx = win32_sdk_env(td / "win_sdk_mf") if tgt == "windows" else contextlib.nullcontext()
+                    with ctx:
+                        r = build(port_pkg, td / f"store_mf_{tgt}", target=tgt, jobs=2, check_only=True)
+                        self.assertEqual(r.diagnostics, [], r.diagnostics)
 
     def test_work_scheduler_arc_drop_blocking_queue_dual_path_and_power_state(self):
         """Regression: unclosed WorkScheduler drop runs ~WorkScheduler() cleanly with 0 ARC cycles,

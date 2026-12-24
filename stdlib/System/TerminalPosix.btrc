@@ -1,0 +1,61 @@
+//! POSIX terminal TTY and raw stdio provider backing `Library.System.Terminal`.
+
+import Interop.Posix.Raw;
+import Library.System.Error;
+
+const i32 POSIX_STDIN_FD = 0;
+const i32 POSIX_STDOUT_FD = 1;
+const i32 POSIX_STDERR_FD = 2;
+
+bool terminalIsTty(i32 fd) {
+	return isatty(fd) != 0;
+}
+
+void writeAllPosixFd(i32 fd, string text) {
+	MemoryRange<u8> bytes = text.toBytes();
+	i64 offset = 0;
+	while (offset < bytes.length) {
+		try {
+			i64 wrote = write(fd, bytes.slice(offset, bytes.length - offset));
+			if (wrote <= 0) {
+				throw SystemError(SystemErrorKind.Other, 0, "write", "", "short write to stdio");
+			}
+			offset += wrote;
+		} catch (PlatformError e) {
+			if (e.code == i32(EINTR())) {
+				continue;
+			}
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+}
+
+void stdioWriteStdout(string text) {
+	writeAllPosixFd(POSIX_STDOUT_FD, text);
+}
+
+void stdioWriteStderr(string text) {
+	writeAllPosixFd(POSIX_STDERR_FD, text);
+}
+
+string stdioReadStdin(i64 maxBytes) {
+	if (maxBytes <= 0) {
+		return "";
+	}
+	MemoryRange<u8> buf = MemoryRange.allocate<u8>(maxBytes);
+	while (true) {
+		try {
+			i64 n = read(POSIX_STDIN_FD, buf);
+			if (n <= 0) {
+				return "";
+			}
+			return string.fromBytes(buf, n);
+		} catch (PlatformError e) {
+			if (e.code == i32(EINTR())) {
+				continue;
+			}
+			throw SystemError.fromPlatformError(e);
+		}
+	}
+	return "";
+}

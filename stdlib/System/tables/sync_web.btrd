@@ -1,7 +1,7 @@
-//! Thin fallback `SyncBackend` dispatch shim forwarding to `Library.System.SyncFallback`.
+//! Thin Web `SyncBackend` dispatch shim forwarding to `Library.System.SyncWeb`.
 
 @render("file",
-	body = "//! Generated fallback SyncBackend dispatch shim. Do not edit.\n\nimport Library.System.SyncFallback;\n\n{@fn_threads}\n\n{@cls_mutex}\n\n{@cls_cond}\n")
+	body = "//! Generated Web SyncBackend dispatch shim. Do not edit.\n\nimport Library.System.SyncWeb;\n\n{@fn_threads}\n\n{@cls_mutex}\n\n{@cls_cond}\n")
 render file;
 
 @render("fn_threads",

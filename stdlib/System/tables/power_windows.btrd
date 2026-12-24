@@ -1,0 +1,9 @@
+//! Thin Windows `PowerBackend` dispatch shim forwarding to `Library.System.PowerWindows`.
+
+@render("file",
+	body = "//! Generated Windows PowerBackend dispatch shim. Do not edit.\n\nimport Library.System.PowerTypes;\nimport Library.System.PowerWindows;\n\n{@fn}\n")
+render file;
+
+@render("fn",
+	body = "@inline (BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {{\n\treturn queryPlatformPowerState();\n}}")
+render fn;

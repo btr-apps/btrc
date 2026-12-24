@@ -1,0 +1,95 @@
+//! Windows native directory enumeration, creation, removal, and working-directory provider via `FindFirstFileW`/`FindNextFileW`/`FindClose`, `CreateDirectoryW`, `RemoveDirectoryW`, `GetCurrentDirectoryW`, and `SetCurrentDirectoryW`.
+
+import Interop.Windows.WideString;
+import Interop.Windows.Win32;
+import Library.System.Error;
+import Library.System.RawWinFind;
+import Library.System.RawWinFs;
+
+const i64 WIN_CWD_INITIAL_CAP = 512;
+const i64 WIN_CWD_MAX_CAP = 32768;
+
+/// Lists entry names inside `path` (excluding `.` and `..`) via `FindFirstFileW` / `FindNextFileW` / `FindClose`.
+Vector<string> winListDirectory(string path) {
+	if (path.isEmpty) {
+		throw SystemError(SystemErrorKind.InvalidPath, 0, "Directory.list", path, "directory path must not be empty");
+	}
+	bool hasTrail = path.endsWith("\\") || path.endsWith("/");
+	string pattern = hasTrail ? f"{path}*" : f"{path}\\*";
+	WinFindData data = WinFindData();
+	try {
+		WinFindHandle h = FindFirstFileW(utf8ToWideNullTerminated(pattern), data);
+		try {
+			Vector<string> names = Vector<string>();
+			while (true) {
+				string entryName = wideToUtf8(data.fileName());
+				if (!entryName.isEmpty && entryName != "." && entryName != "..") {
+					names.push(entryName);
+				}
+				try {
+					FindNextFileW(h, data);
+				} catch (PlatformError e) {
+					if (e.code == i32(ERROR_NO_MORE_FILES())) {
+						break;
+					}
+					throw SystemError.fromPlatformError(e, path);
+				}
+			}
+			return names;
+		} finally {
+			h.close();
+		}
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+/// Creates a single directory at `path` via `CreateDirectoryW`.
+void winCreateDirectory(string path, u32 mode) {
+	try {
+		createDirectory(path);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+/// Removes an empty directory at `path` via `RemoveDirectoryW`.
+void winRemoveDirectory(string path) {
+	try {
+		removeDirectory(path);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+/// Returns the current working directory via `GetCurrentDirectoryW`.
+string winCurrentDirectory() {
+	i64 cap = WIN_CWD_INITIAL_CAP;
+	while (cap <= WIN_CWD_MAX_CAP) {
+		MemoryRange<u16> buf = MemoryRange.allocate<u16>(cap);
+		u32 written = GetCurrentDirectoryW(u32(cap), buf);
+		if (written == 0) {
+			throw SystemError(SystemErrorKind.Other, 0, "GetCurrentDirectoryW", "", "failed to read current directory");
+		}
+		if (i64(written) < cap) {
+			return wideToUtf8(buf.slice(0, i64(written)));
+		}
+		i64 nextCap = i64(written) + 1;
+		cap = nextCap > cap ? nextCap : cap * 2;
+	}
+	throw SystemError(SystemErrorKind.InvalidPath, 0, "GetCurrentDirectoryW", "", "current directory path exceeds limit");
+}
+
+/// Changes the current working directory via `SetCurrentDirectoryW`.
+void winSetCurrentDirectory(string path) {
+	try {
+		SetCurrentDirectoryW(utf8ToWideNullTerminated(path));
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e, path);
+	}
+}
+
+/// Returns the current Win32 process ID as `i32`.
+i32 winDirCurrentPid() {
+	return i32(processId());
+}

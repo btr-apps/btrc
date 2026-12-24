@@ -1,0 +1,7 @@
+//! Thin Windows host environment dispatch shim (`HostEnvWindows`).
+
+@render("file", body = "//! Generated Windows host environment dispatch shim. Do not edit.\n\nimport Library.System.HostEnvWindows;\n\n{@fns}\n")
+render file;
+
+@render("fns", body = "string? lookupHostEnv(string name) {{ return winLookupHostEnv(name); }}\nvoid setHostEnv(string name, string value) {{ winSetHostEnv(name, value); }}\nvoid unsetHostEnv(string name) {{ winUnsetHostEnv(name); }}\nvoid recordTrackedEnvKey(string key) {{ winRecordTrackedEnvKey(key); }}\nvoid removeTrackedEnvKey(string key) {{ winRemoveTrackedEnvKey(key); }}\nVector<string> readHostEnvironment() {{ return winReadHostEnvironment(); }}\nstring hostMachineName() {{ return winHostName(); }}\ni64 hostPageSize() {{ return winPageSize(); }}")
+render fns;

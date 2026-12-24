@@ -1,6 +1,8 @@
 //! Structured OS error hierarchy mapped from live host `<errno.h>` constants and `ErrorTable`.
 
+import Library.System.CurrentTarget;
 import Library.System.ErrorTable;
+import Library.System.PlatformTable;
 import Library.System.PosixHostTables;
 
 const i32 ERR_KIND_NOT_FOUND = 0;
@@ -134,8 +136,18 @@ public class SystemError extends Error {
 		return SystemError(k, code, operation, path, desc);
 	}
 
+	/// Constructs a `SystemError` from a Win32 `GetLastError()` code via `ErrorTable`.
+	public static SystemError fromWin32(string operation, i32 code, string path = "") {
+		SystemErrorKind k = SystemError.kindFromPlatform(ErrorPlatform.Win32, code);
+		string desc = SystemError.messageFromPlatform(ErrorPlatform.Win32, code);
+		return SystemError(k, code, operation, path, desc);
+	}
+
 	/// Converts a low-level `PlatformError` into a structured `SystemError`.
 	public static SystemError fromPlatformError(PlatformError err, string path = "") {
+		if (currentTargetOs() == TargetOs.Windows) {
+			return SystemError.fromWin32(err.operation, err.code, path);
+		}
 		return SystemError.fromErrno(err.operation, err.code, path);
 	}
 

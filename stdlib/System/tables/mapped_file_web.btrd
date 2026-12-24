@@ -1,15 +1,15 @@
-//! Thin non-POSIX `MappedFile` fallback dispatch shim (`MappedFileFallback`).
+//! Thin Web `MappedFile` dispatch shim (`MappedFileWeb`).
 
 @render("file",
-	body = "//! Generated fallback MappedFile dispatch shim. Do not edit.\n\nimport Library.System.MappedFileFallback;\n\nclass MappedFileHandle {{\n{@fields}\n{@open}\n{@props}\n{@read_slice}\n{@copy_into}\n{@read_byte}\n{@close}\n}}\n")
+	body = "//! Generated Web MappedFile dispatch shim. Do not edit.\n\nimport Library.System.MappedFileWeb;\n\nclass MappedFileHandle {{\n{@fields}\n{@open}\n{@props}\n{@read_slice}\n{@copy_into}\n{@read_byte}\n{@close}\n}}\n")
 render file;
 
 @render("fields",
-	body = "\tprivate FallbackMappedFile inner;\n\tMappedFileHandle(@closes FallbackMappedFile inner) {{ self.inner = inner; }}")
+	body = "\tprivate WebMappedFile inner;\n\tMappedFileHandle(@closes WebMappedFile inner) {{ self.inner = inner; }}")
 render fields;
 
 @render("open",
-	body = "\tstatic MappedFileHandle openReadOnly(string path) {{ return MappedFileHandle(FallbackMappedFile.openReadOnly(path)); }}")
+	body = "\tstatic MappedFileHandle openReadOnly(string path) {{ return MappedFileHandle(WebMappedFile.openReadOnly(path)); }}")
 render open;
 
 @render("props",

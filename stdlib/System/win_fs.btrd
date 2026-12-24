@@ -1,0 +1,18 @@
+//! Package-local Windows filesystem, environment, clock, and memory-mapping convention extending `windows`.
+
+@extends(windows) @reader(c)
+convention win_fs;
+
+@map(kind = "buffer_pair", lenNames = "nSize,nBufferLength,cchBuffer,nMaxCount,cchFilePath")
+rule win_fs_buffer_pair;
+
+@map(pattern = "^L?PWCH$", name = "WinEnvBlock", ownership = "unique",
+	release = "FreeEnvironmentStringsW", closes = "true", memory = "readOnly",
+	rawType = "Address<u8>", cType = "LPWCH", recTag = "*")
+handle win_fs_env_block;
+
+@map(pattern = "^(?:const\\s+)?void\\s*\\*$",
+	name = "WinMappedView", ownership = "unique", release = "UnmapViewOfFile",
+	closes = "true", memory = "readOnly", rawType = "Address<u8>", cType = "LPCVOID",
+	recTag = "*", unify = "true")
+handle win_fs_mapped_view;

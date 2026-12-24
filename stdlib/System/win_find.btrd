@@ -1,0 +1,8 @@
+//! Package-local Windows directory enumeration convention binding `HANDLE` with `FindClose`.
+
+@extends(windows) @reader(c)
+convention win_find;
+
+@map(pattern = "^HANDLE$", name = "WinFindHandle", ownership = "unique", release = "FindClose",
+	closes = "true", rawType = "Address<u8>", cType = "HANDLE")
+handle win_find_handle;

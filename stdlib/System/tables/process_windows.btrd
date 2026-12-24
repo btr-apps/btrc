@@ -1,0 +1,25 @@
+//! Thin Windows `ProcessBackend` dispatch shim (`ProcessWindows`).
+
+@render("file",
+	body = "//! Generated Windows ProcessBackend dispatch shim. Do not edit.\n\nimport Library.System.ProcessWindows;\nimport Library.System.SignalTable;\n\nclass PlatformChildProcess {{\n{@fields}\n{@props}\n{@ops}\n{@close}\n}}\n\n{@fns}\n")
+render file;
+
+@render("fields",
+	body = "\tprivate WinChildProcess inner;\n\tPlatformChildProcess(@closes WinChildProcess inner) {{ self.inner = inner; }}")
+render fields;
+
+@render("props",
+	body = "\t@inline @realtime i32 pid {{ get => self.inner.pid; }}\n\t@inline @realtime bool isClosed {{ get => self.inner.isClosed; }}\n\t@inline @realtime i32 terminationSignal {{ get => self.inner.terminationSignal; }}")
+render props;
+
+@render("ops",
+	body = "\ti32 wait() {{ return self.inner.wait(); }}\n\ti32? tryWait() {{ return self.inner.tryWait(); }}\n\tvoid kill(Signal sig) {{ self.inner.kill(sig); }}")
+render ops;
+
+@render("close",
+	body = "\t@closes @noThrow void close() {{ self.inner.close(); }}")
+render close;
+
+@render("fns",
+	body = "i32 platformProcessPid() {{ return winProcessPid(); }}\ni32 platformProcessParentPid() {{ return winProcessParentPid(); }}\nu32 platformProcessUid() {{ return winProcessUid(); }}\nu32 platformProcessEffectiveUid() {{ return winProcessEffectiveUid(); }}\nbool platformIsExecutableFile(string candidate) {{ return winIsExecutableFile(candidate); }}\nPlatformChildProcess platformSpawnProcess(string program, Vector<string> args, Vector<string>? env) {{ return PlatformChildProcess(winSpawnProcess(program, args, env)); }}\n(i32, i32, string, string) platformRunProcess(string program, Vector<string>? args, Map<string, string>? env, string? cwd, MemoryRange<u8>? stdinData, i32? timeoutMs) {{ return winRunProcess(program, args, env, cwd, stdinData, timeoutMs); }}")
+render fns;

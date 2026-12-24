@@ -1,13 +1,10 @@
-//! Terminal capability checks, typed VT100/ANSI control sequences via `TerminalTable`, and raw stdio helpers.
+//! Terminal capability checks, typed VT100/ANSI control sequences via `TerminalTable`, and direct stdio helpers.
 
-import Interop.Posix.Raw;
-import Library.System.Error;
+import Library.System.TerminalBackend;
 import Library.System.TerminalTable;
 
 const u8 ASCII_ESC = 0x1B;
-const i32 STDIN_FD = 0;
 const i32 STDOUT_FD = 1;
-const i32 STDERR_FD = 2;
 const i64 DEFAULT_STDIN_CHUNK = 4096;
 
 /// Terminal styling, cursor/screen VT100 control sequences, and TTY detection.
@@ -22,9 +19,9 @@ public class Terminal {
 		return Terminal.esc() + "[";
 	}
 
-	/// Returns `true` when file descriptor `fd` (default stdout) refers to a TTY.
+	/// Returns `true` when standard stream `fd` (default stdout) refers to an interactive TTY/console.
 	public static bool isTty(i32 fd = STDOUT_FD) {
-		return isatty(fd) != 0;
+		return platformTerminalIsTty(fd);
 	}
 
 	/// ANSI SGR reset sequence (`ESC[0m`).
@@ -85,57 +82,20 @@ public class Terminal {
 	}
 }
 
-/// Low-level direct POSIX standard I/O stream helpers (`stdin=0`, `stdout=1`, `stderr=2`).
+/// Low-level direct standard I/O stream helpers (`stdin=0`, `stdout=1`, `stderr=2`).
 public class Stdio {
-	static void writeAllFd(i32 fd, string text) {
-		MemoryRange<u8> bytes = text.toBytes();
-		i64 offset = 0;
-		while (offset < bytes.length) {
-			try {
-				i64 wrote = write(fd, bytes.slice(offset, bytes.length - offset));
-				if (wrote <= 0) {
-					throw SystemError(SystemErrorKind.Other, 0, "write", "", "short write to stdio");
-				}
-				offset += wrote;
-			} catch (PlatformError e) {
-				if (e.code == i32(EINTR())) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
-			}
-		}
-	}
-
 	/// Writes `text` directly to standard output without adding a trailing newline.
 	public static void writeStdout(string text) {
-		Stdio.writeAllFd(STDOUT_FD, text);
+		platformStdioWriteStdout(text);
 	}
 
 	/// Writes `text` directly to standard error without adding a trailing newline.
 	public static void writeStderr(string text) {
-		Stdio.writeAllFd(STDERR_FD, text);
+		platformStdioWriteStderr(text);
 	}
 
 	/// Reads up to `maxBytes` from standard input as UTF-8 text.
 	public static string readStdin(i64 maxBytes = DEFAULT_STDIN_CHUNK) {
-		if (maxBytes <= 0) {
-			return "";
-		}
-		MemoryRange<u8> buf = MemoryRange.allocate<u8>(maxBytes);
-		while (true) {
-			try {
-				i64 n = read(STDIN_FD, buf);
-				if (n <= 0) {
-					return "";
-				}
-				return string.fromBytes(buf, n);
-			} catch (PlatformError e) {
-				if (e.code == i32(EINTR())) {
-					continue;
-				}
-				throw SystemError.fromPlatformError(e);
-			}
-		}
-		return "";
+		return platformStdioReadStdin(maxBytes);
 	}
 }

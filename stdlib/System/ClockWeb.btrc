@@ -1,0 +1,37 @@
+//! Web/WASM monotonic and wall clock provider for `Library.System.Clock` via W3C `Performance.now()` and `Date.now()`.
+
+import Interop.Web.WebSystem;
+import Library.Core.Time.Duration;
+
+const f64 WEB_NANOS_PER_MILLI = 1000000.0;
+const f64 WEB_MAX_SAFE_MILLIS = 9223372036854.0;
+
+@inline i64 millisToNanosClamped(f64 ms) {
+	if (!(ms > 0.0)) {
+		return 0;
+	}
+	if (ms >= WEB_MAX_SAFE_MILLIS) {
+		return I64_MAX;
+	}
+	return i64(ms * WEB_NANOS_PER_MILLI);
+}
+
+/// High-resolution monotonic clock reading in nanoseconds backed by `Performance.now()`.
+i64 clockMonotonicNanos() {
+	return millisToNanosClamped(performanceNowMillis());
+}
+
+/// Wall-clock timestamp in nanoseconds since the Unix epoch backed by `Date.now()` / `Performance.timeOrigin`.
+i64 clockRealtimeNanos() {
+	f64 nowMs = dateNowMillis();
+	if (nowMs > 0.0) {
+		return millisToNanosClamped(nowMs);
+	}
+	return millisToNanosClamped(performanceTimeOriginMillis() + performanceNowMillis());
+}
+
+/// Single-threaded WebAssembly cannot synchronously block the browser event loop.
+@inline @realtime void clockSleepNanos(i64 nanos) {}
+
+/// Single-threaded WebAssembly `@noThrow @send` wait no-op.
+@inline @realtime @noThrow @send void clockWaitMillisSend(i64 millis) {}

@@ -1,11 +1,53 @@
 //! Apple live process environment snapshot via `NSProcessInfo.processInfo.environment`.
 
 import Interop.Posix.Process;
+import Interop.Posix.Raw;
+import Library.System.Error;
 import Library.System.RawAppleEnv;
+import Library.System.RawPosix;
+
+const i64 APPLE_DEFAULT_PAGE_SIZE = 4096;
 
 /// Reads a single live process environment variable on Apple targets.
 string? appleLookupHostEnv(string name) {
 	return getEnv(name);
+}
+
+/// Sets a live process environment variable on Apple targets.
+void appleSetHostEnv(string name, string value) {
+	try {
+		setEnv(name, value, true);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
+
+/// Unsets a live process environment variable on Apple targets.
+void appleUnsetHostEnv(string name) {
+	try {
+		unsetEnv(name);
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
+
+/// Returns the Apple host machine name.
+string appleHostName() {
+	try {
+		return hostName();
+	} catch (PlatformError e) {
+		throw SystemError.fromPlatformError(e);
+	}
+}
+
+/// Returns the Apple virtual memory page size in bytes.
+i64 applePageSize() {
+	try {
+		i64 sz = sysconf(i32(SC_PAGESIZE()));
+		return sz > 0 ? sz : APPLE_DEFAULT_PAGE_SIZE;
+	} catch (PlatformError ignored) {
+		return APPLE_DEFAULT_PAGE_SIZE;
+	}
 }
 
 /// No-op on Apple where `NSProcessInfo.environment` reads live `_NSGetEnviron()` directly.

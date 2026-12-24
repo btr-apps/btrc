@@ -1,0 +1,9 @@
+//! Thin Web `PowerBackend` dispatch shim forwarding to `Library.System.PowerWeb`.
+
+@render("file",
+	body = "//! Generated Web PowerBackend dispatch shim. Do not edit.\n\nimport Library.System.PowerTypes;\nimport Library.System.PowerWeb;\n\n{@fn}\n")
+render file;
+
+@render("fn",
+	body = "@inline (BatteryStatus, u8?, bool, bool, bool) platformPowerSnapshot() {{\n\treturn queryPlatformPowerState();\n}}")
+render fn;
