@@ -470,8 +470,7 @@ void main() {
 	i64 rmSlot2 = anim.animateEasing(Handle(31), 3, 0.0, 2.0, Easing.linear(0.2));
 	MemoryRange<Spring> spBuf = MemoryRange.allocate<Spring>(1);
 	spBuf[0] = Spring.snappy();
-	MemoryRange<Easing> bzBuf = MemoryRange.allocate<Easing>(1);
-	bzBuf[0] = Easing.easeInOut(0.2);
+	Vector<Easing> bzBuf = [Easing.easeInOut(0.2)];
 	bool reduceOk = anim.activeCount == 0 && rmSlot != rmSlot2 && Math.absFloat(anim.valueOf(rmSlot) - 1.0) < 1e-9 && Math.absFloat(anim.valueOf(rmSlot2) - 2.0) < 1e-9 && overdampOk && spBuf[0].stiffness == 420.0 && bzBuf[0].seconds == 0.2;
 
 	// 2. GestureRecognizer (ns timestamps, Option fine 0.1x, live preview -> 1 coalesced Command undo -> Escape cancel) + Keymap Primary+.
