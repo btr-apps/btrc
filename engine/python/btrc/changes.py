@@ -16,7 +16,8 @@ What never changes, whatever runs:
 What runs no other code, so that everything stays as it is:
 - An operator, a comparison, a cast, and a read of a variable or a field: the target writes them, unless
   they are given a type with a value and run its methods, as a hash does.
-- A getter that forbids allocation and gives a fixed field, or a number of a @native type: it reads fields.
+- A getter that forbids allocation and gives a fixed field, or a number of a @native type: it reads fields. That
+  the number is the same at the next read is known only of a length: `getter_key` in intervals.py.
 - An index of a @native type that is read, or written with a value that has no object: what it overwrites
   ends nothing. If it throws, the statement ends there, and nothing is known where the error is caught.
 - A function that forbids allocation, has no effect and is given only numbers, if it is of a @native package's
@@ -41,9 +42,10 @@ So all of these change everything, and a proof ends there:
 
 An object with two names has one field: a proof ends where a field of its name is assigned in any object.
 Another thread changes no object that this one can read: @send refuses that, and what two threads do share
-is read by a call. The rules say nothing about two cases. A native library that runs a closure on a thread of
-its own has to keep to this by itself (externCbNew in bindings.btrd). And live reload puts new code beside old
-code that still runs, so live.py starts the program again after an edit that these rules rest on.
+is read by a call, or by a getter whose number isn't kept. The rules say nothing about two cases. A native
+library that runs a closure on a thread of its own has to keep to this by itself (externCbNew in
+bindings.btrd). And live reload puts new code beside old code that still runs, so live.py starts the program
+again after an edit that these rules rest on.
 """
 
 from . import layout, releases

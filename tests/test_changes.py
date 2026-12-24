@@ -317,6 +317,17 @@ i64 count(IIterable<i32> items) { return items.length; }
 """, "Gallery", {}).build()
         self.assertEqual([each.split("error ")[1][:5] for each in result.diagnostics], ["E0136"])
 
+    def test_the_number_of_a_ring_that_another_thread_fills(self):
+        """It can be higher at each read, while the length of a list stays."""
+        for ring in ("SpscRing", "MpscRing"):
+            for code in ("i64 n = 0; if (q.availableRead <= v.length) { while (n < q.availableRead) { i64 one = v[n]; n += 1; } }",
+                         "if (q.availableRead < v.length) { i64 one = v[q.availableRead]; }",
+                         "if (q.availableRead == 1 && v.length == 1) { i64 one = v[q.availableRead - 1]; }"):
+                with self.subTest(ring=ring, code=code):
+                    result = self.program(("",), f"import Library.Core.Pools.{ring};\n"
+                                          f"@noThrow void read({ring}<i64> q, Vector<i64> v) {{ {code} }}\n", "Gallery", {}).build()
+                    self.assertEqual([each.split("error ")[1][:5] for each in result.diagnostics], ["E0136"], result.diagnostics)
+
     def test_a_thread_can_not_be_given_an_object_that_can_change(self):
         lines = ("Holder h = Holder();", "Task<i32> task = spawn(h.shorten);")
         result = self.program(lines, HOLDER, "Gallery", {}).build()

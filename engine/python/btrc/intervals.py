@@ -76,17 +76,20 @@ def unwrap_expr(core: Core) -> Core:
     return core
 
 
-def getter_key(types, fn: dict, base, name: str) -> tuple:
+def getter_key(types, fn: dict, base, name: str) -> tuple | None:
     """What a getter gives, read through `base`. Only code of a @native package changes the length that
     one of its types checks indexes against. A getter that gives nothing but fixed fields always gives the
-    same. Another one can give something else each time."""
+    same. Another one can give something else each time. One of a @native type that only reads fields has no key,
+    since another thread can change them between two reads that nothing is between, as in a ring."""
     found = owner(types, fn)
     if found is not None and not types.starting and any(
             each.get("gives") for each in found.functions.get(name, ()) if each.get("accessor") == "get"):
         return "fixed", base, name
-    kept = found is not None and found.shape and found.shape.get("native") and not fn.get("virtual") and any(
-        proof[1] == name for each in found.functions.values() for one in each for proof in one.get("proven", ()))
-    return "prop" if kept else "computed", base, name
+    native = found is not None and found.shape and found.shape.get("native")
+    if native and not fn.get("virtual") and any(
+            proof[1] == name for each in found.functions.values() for one in each for proof in one.get("proven", ())):
+        return "prop", base, name
+    return None if native and fn.get("result_range") else ("computed", base, name)
 
 
 def expr_key(node, checker):
