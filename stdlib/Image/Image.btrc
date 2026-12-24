@@ -51,6 +51,9 @@ const i64 IMAGE_MIN_SHARED_PIXELS = 65536;
 /// Less than this of a color can't be seen, so it isn't drawn.
 const f64 IMAGE_MIN_ALPHA = 0.001;
 
+/// From this many pixels on, it is faster to look first whether all of a row are opaque than to draw one after the other.
+const i64 IMAGE_LONG_RUN = 8;
+
 /// How far a turn goes along rows and columns before it comes back, so that both sides stay in the processor's cache.
 const i64 TURN_BLOCK = 32;
 
@@ -296,22 +299,26 @@ public class Image {
 	/// The red, green, blue and alpha of a pixel as they are stored: from 0 to 1, or any number in a format of floats. Gray is as
 	/// much of all three colors, and a pixel of a format without alpha is opaque.
 	@send public f32x4 pixelAt(i64 x, i64 y) {
-		return self.format.pixelAt(self.bytes, self.placeOf(x, y));
+		i64 at = self.placeOf(x, y);
+		return self.format.pixelAt(self.bytes, at);
 	}
 
 	/// Stores a pixel. Values below 0 and above 1 become 0 and 1, except in a format of floats. A format of gray gets the
 	/// brightness of the color.
 	@send public void setPixelAt(i64 x, i64 y, f32x4 pixel) {
-		self.format.setPixelAt(self.bytes, self.placeOf(x, y), pixel);
+		i64 at = self.placeOf(x, y);
+		self.format.setPixelAt(self.bytes, at, pixel);
 	}
 
 	/// A pixel in 8 bits for each channel. Like `pixelAt`, it is as the image stores it, without a conversion from its color space.
 	@send public Color colorAt(i64 x, i64 y) {
-		return Color.of(self.pixelAt(x, y));
+		i64 at = self.placeOf(x, y);
+		return self.format.colorAt(self.bytes, at);
 	}
 
 	@send public void setColorAt(i64 x, i64 y, Color color) {
-		self.setPixelAt(x, y, color.values);
+		i64 at = self.placeOf(x, y);
+		self.format.setColorAt(self.bytes, at, color);
 	}
 
 	/// Reads the row `y` into `pixels`, as `pixelAt` gives them. This is much faster than one pixel after the other.
@@ -347,9 +354,22 @@ public class Image {
 		self.repeat(0, self.bytes.length, color);
 	}
 
+	/// Makes the `width` x `height` pixels from `(x, y)` on `color`. The part that is outside the image is left out.
+	@realtime public void fillRect(i64 x, i64 y, i64 width, i64 height, Color color) {
+		i64 left = Math.max(x, 0);
+		i64 right = Math.min(x + width, self.width);
+		if (left >= right) {
+			return;
+		}
+		i64 size = self.format.bytesPerPixel;
+		for (i64 row = Math.max(y, 0); row < Math.min(y + height, self.height); row += 1) {
+			self.repeat((row * self.width + left) * size, (right - left) * size, color);
+		}
+	}
+
 	/// Makes the pixels in the `length` bytes from `at` on `color`. Each copy doubles what is done, so it takes a handful of them.
 	@realtime private void repeat(i64 at, i64 length, Color color) {
-		self.format.setPixelAt(self.bytes, at, color.values);
+		self.format.setColorAt(self.bytes, at, color);
 		for (i64 done = self.format.bytesPerPixel; done > 0 && done < length; done += done) {
 			self.bytes.tryCopyRange(at + done, self.bytes, at, Math.min(done, length - done));
 		}
@@ -365,28 +385,78 @@ public class Image {
 			return;
 		}
 		PixelFormat format = self.format;
-		MemoryRange<u8> bytes = self.bytes;
 		i64 size = format.bytesPerPixel;
 		i64 start = (y * self.width + from) * size;
 		if (alpha >= 1.0) {
 			self.repeat(start, (end - from) * size, color);
 			return;
 		}
-		f32x4 top = color.values;
-		f32 cover = f32(alpha);
-		for (i64 i = 0; i < end - from; i += 1) {
-			f32x4 below = format.pixelAt(bytes, start + i * size);
-			f32 under = below.a * (1.0 - cover);
-			f32 total = cover + under;
-			f32x3 mixed = (top.rgb * cover + below.rgb * under) / total;
-			format.setPixelAt(bytes, start + i * size, f32x4(mixed.x, mixed.y, mixed.z, total));
+		i64 stop = start + (end - from) * size;
+		if (end - from < IMAGE_LONG_RUN || !self.isOpaque(start, stop)) {
+			for (i64 i = 0; i < end - from; i += 1) {
+				self.blendPixel(start + i * size, color, alpha);
+			}
+			return;
 		}
+		// The usual case, a picture for a screen: no pixel has an alpha to work out, so one instruction can do several.
+		f64 left = 1.0 - alpha;
+		f64 first = f64(format.isBlueFirst ? color.b : color.r) * alpha + 0.5;
+		f64 second = f64(color.g) * alpha + 0.5;
+		f64 third = f64(format.isBlueFirst ? color.r : color.b) * alpha + 0.5;
+		MemoryRange<u8> bytes = self.bytes;
+		for (i64 at = start; at < stop; at += 4) {
+			i64 at1 = at + 1;
+			i64 at2 = at + 2;
+			if (at >= 0 && at < bytes.length && at1 >= 0 && at1 < bytes.length && at2 >= 0 && at2 < bytes.length) {
+				bytes[at] = u8(i32(first + f64(bytes[at]) * left));
+				bytes[at1] = u8(i32(second + f64(bytes[at1]) * left));
+				bytes[at2] = u8(i32(third + f64(bytes[at2]) * left));
+			}
+		}
+	}
+
+	/// Whether the bytes from `start` to before `stop` are pixels of four bytes whose alpha is 255.
+	@realtime private bool isOpaque(i64 start, i64 stop) {
+		if (self.format.channels != 4 || self.format.bitDepth != 8) {
+			return false;
+		}
+		MemoryRange<u8> bytes = self.bytes;
+		u8 all = 255;
+		for (i64 at = start + 3; at < stop; at += 4) {
+			if (at >= 0 && at < bytes.length) {
+				all &= bytes[at];
+			}
+		}
+		return all == 255;
+	}
+
+	/// Draws `color` over the pixel whose bytes start at `at`, which can have an alpha of its own.
+	@inline @realtime private void blendPixel(i64 at, Color color, f64 cover) {
+		PixelFormat format = self.format;
+		f64 left = 1.0 - cover;
+		if (format.bitDepth == 8 && format.channels >= 3) {
+			Color below = format.colorAt(self.bytes, at);
+			if (below.a == 255) {
+				format.setColorAt(self.bytes, at, Color(Image.mixed(color.r, below.r, cover, left), Image.mixed(color.g, below.g, cover, left), Image.mixed(color.b, below.b, cover, left), 255));
+				return;
+			}
+		}
+		f32x4 top = color.values;
+		f32x4 below = format.pixelAt(self.bytes, at);
+		f32 under = below.a * f32(left);
+		f32 total = f32(cover) + under;
+		f32x3 mixed = (top.rgb * f32(cover) + below.rgb * under) / total;
+		format.setPixelAt(self.bytes, at, f32x4(mixed.x, mixed.y, mixed.z, total));
+	}
+
+	@inline @noThrow @realtime private static u8 mixed(u8 top, u8 below, f64 cover, f64 left) {
+		return u8(i32(f64(top) * cover + 0.5 + f64(below) * left));
 	}
 
 	/// The pixel nearest to `(x, y)`, which is one at the edge if that is outside the image.
 	@realtime public Color nearestColor(i64 x, i64 y) {
 		i64 at = Math.clamp(y, 0, self.height - 1) * self.width + Math.clamp(x, 0, self.width - 1);
-		return Color.of(self.format.pixelAt(self.bytes, at * self.format.bytesPerPixel));
+		return self.format.colorAt(self.bytes, at * self.format.bytesPerPixel);
 	}
 
 	/// The mix of the four pixels around a place in the image, whose top left corner is `(0, 0)`. The middle of its first pixel is
@@ -407,6 +477,23 @@ public class Image {
 		i64 at = Math.clamp(y, 0, self.height - 1) * self.width + Math.clamp(x, 0, self.width - 1);
 		f32x4 pixel = self.format.pixelAt(self.bytes, at * self.format.bytesPerPixel);
 		return f32x4(pixel.r * pixel.a, pixel.g * pixel.a, pixel.b * pixel.a, pixel.a);
+	}
+
+	/// How many pixels differ from those at the same place in `other`, an image of the same size and format.
+	public i64 differingPixels(Image other) {
+		if (self.width != other.width || self.height != other.height || self.format != other.format) {
+			throw InvalidArgumentError("only images of the same size and format can be compared");
+		}
+		MemoryRange<u8> own = self.bytes;
+		MemoryRange<u8> its = other.bytes;
+		i64 size = self.format.bytesPerPixel;
+		i64 count = 0;
+		for (i64 at = 0; at < own.length; at += size) {
+			if (own.subrange(at, size) != its.subrange(at, size)) {
+				count += 1;
+			}
+		}
+		return count;
 	}
 
 	/// An image with a copy of the pixels, which stays as it is when this one changes.

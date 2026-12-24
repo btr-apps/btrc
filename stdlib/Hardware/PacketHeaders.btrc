@@ -1,7 +1,6 @@
 //! PacketHeaders: the descriptors of USB, and the headers of HID reports and Bluetooth LE advertisements, as they are in the bytes.
 
 import Library.Core.Bytes.Bytes;
-import Library.Core.MemoryRange;
 
 /// A copy of `count` bytes of `source` from `offset` on, or of all of them, which stays the same when `source` changes.
 MemoryRange<u8> copyBytes(MemoryRange<u8> source, i64 offset = 0, i64? count = null) {
@@ -12,15 +11,13 @@ MemoryRange<u8> copyBytes(MemoryRange<u8> source, i64 offset = 0, i64? count = n
 }
 
 /// What every USB descriptor starts with: how many bytes it has, and which one it is.
-@layout(little)
-public struct UsbDescriptorHeader {
+@layout(little) public struct UsbDescriptorHeader {
 	public u8 length = 0;
 	public u8 descriptorType = 0;
 }
 
-/// What a USB device says it is (USB 2.0, table 9-8).
-@layout(little)
-public struct UsbDeviceDescriptor {
+/// What a USB device says it is (USB 2.0, table 9-8). `UsbDescriptorParser` reads the descriptors and checks them.
+@layout(little) public struct UsbDeviceDescriptor {
 	public u8 length = 18;
 	public u8 descriptorType = 1;
 	/// The version of USB, `0x0210` for 2.1.
@@ -41,8 +38,7 @@ public struct UsbDeviceDescriptor {
 }
 
 /// One way to run a USB device (USB 2.0, table 9-10). Its interfaces and endpoints come next.
-@layout(little)
-public struct UsbConfigDescriptor {
+@layout(little) public struct UsbConfigDescriptor {
 	public u8 length = 9;
 	public u8 descriptorType = 2;
 	/// How many bytes the configuration has with all of its interfaces and endpoints.
@@ -56,8 +52,7 @@ public struct UsbConfigDescriptor {
 }
 
 /// One function of a USB device in one of its settings (USB 2.0, table 9-12). Its endpoints come next.
-@layout(little)
-public struct UsbInterfaceDescriptor {
+@layout(little) public struct UsbInterfaceDescriptor {
 	public u8 length = 9;
 	public u8 descriptorType = 4;
 	public u8 interfaceNumber = 0;
@@ -70,8 +65,7 @@ public struct UsbInterfaceDescriptor {
 }
 
 /// One stream of data to or from a USB device (USB 2.0, table 9-13). Audio 1.0 adds 2 bytes, so `length` may be 9.
-@layout(little)
-public struct UsbEndpointDescriptor {
+@layout(little) public struct UsbEndpointDescriptor {
 	public u8 length = 7;
 	public u8 descriptorType = 5;
 	/// The number of the endpoint, with bit 7 set for one that sends to the computer.
@@ -82,8 +76,7 @@ public struct UsbEndpointDescriptor {
 }
 
 /// What stands in front of a HID report in the frames of `HidDevice.encodeReportFrame`.
-@layout(little)
-public struct HidReportHeader {
+@layout(little) public struct HidReportHeader {
 	public u8 reportId = 0;
 	/// The number of a `HidReportKind`.
 	public u8 reportType = 0;
@@ -105,8 +98,7 @@ public struct HidReportHeader {
 }
 
 /// What a Bluetooth LE advertisement starts with (Core Specification, volume 6, part B, 2.3).
-@layout(little)
-public struct BleAdvHeader {
+@layout(little) public struct BleAdvHeader {
 	/// The kind of advertisement in the low 4 bits, and in bit 6 whether the address is a random one.
 	public u8 pduFlags = 0;
 	/// How many bytes follow: the address of the sender and what it says.

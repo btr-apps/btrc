@@ -159,7 +159,7 @@ public class UTF8 {
 	}
 
 	/// Decodes `bytes` into valid UTF-8, replacing malformed maximal subparts with U+FFFD.
-	public static string decodeLossy(MemoryRange<u8> bytes) {
+	@send public static string decodeLossy(MemoryRange<u8> bytes) {
 		StringBuilder sb = StringBuilder(bytes.length);
 		i64 i = 0;
 		while (i < bytes.length) {
@@ -237,9 +237,9 @@ public class UTF8 {
 
 	/// Encodes UTF-8 `text` into a NUL-terminated UTF-16 code unit range (`MemoryRange<u16>`),
 	/// replacing ill-formed UTF-8 byte subsequences per Unicode maximal-subpart U+FFFD rules. Throws
-	/// `NulError` if `text` has a NUL, which would end it early.
+	/// `NULError` if `text` has a NUL, which would end it early.
 	public static MemoryRange<u16> encodeUTF16UnitsNullTerminated(string text) {
-		text.requireNoNul();
+		text.requireNoNUL();
 		if (text.length == I64_MAX) {
 			throw OutOfMemory(text.length);
 		}

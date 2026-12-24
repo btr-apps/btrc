@@ -34,6 +34,10 @@ string maybe(@lazy Function<string()>? hint = null) { return hint == null ? "non
 
 
 class LazyParameters(Case):
+    def workspace(self, corpus: str = "Gallery"):
+        """A package that has the prelude, which text needs."""
+        return super().workspace("Gallery")
+
     def test_an_argument_is_read_at_each_call(self):
         self.prints(
             ["Hill", "Hill!", "Hill", "3 2"],
@@ -128,13 +132,14 @@ class Panel {
         )
 
     def error(self, line: str, argument: str, expected: str, before: str = LABEL) -> None:
-        """Checks the one error of a `main` with this line after a photo's, and that it is at the argument."""
+        """Checks the one error of a `main` with this line after a photo's, and that it is at the argument, or at the
+        dot before the member that an argument like `photo.place` reads."""
         result = self.program((PHOTO, line), before, "Hello", {}).build()
         self.assertIsNone(result.executable)
         self.assertEqual(len(result.diagnostics), 1, result.diagnostics)
         place, _, message = result.diagnostics[0].partition(": error ")
         self.assertIn(expected, message)
-        self.assertEqual(int(place.rpartition(":")[2]), line.index(argument) + 2, place)
+        self.assertEqual(int(place.rpartition(":")[2]), line.index(argument) + max(0, argument.find(".")) + 2, place)
 
     def test_an_error_is_at_the_argument(self):
         for argument, expected in (
@@ -155,12 +160,24 @@ i64 quiet(@lazy @noThrow Function<i64()> read) { return read(); }
 """)
 
     def test_only_a_function_that_reads_a_value_can_be_lazy(self):
-        for type in ("i64", "Function<string(i64)>", "Function<void()>"):
+        for type in ("i64", "Function<void()>", "Function<void(i64)>"):
             with self.subTest(type=type):
                 result = self.program((), f"void take(@lazy {type} value) {{}}", "Hello", {}).build()
                 self.assertEqual(len(result.diagnostics), 1, result.diagnostics)
-                self.assertIn("error E0122: '@lazy' is for a parameter that is a function without parameters and with "
-                              "a result", result.diagnostics[0])
+                self.assertIn("error E0122: '@lazy' is for a parameter that is a function with a result",
+                              result.diagnostics[0])
+
+    def test_what_the_function_is_given_has_no_name_in_the_argument(self):
+        self.prints(
+            ["4 4", "7"],
+            'Console.print(both(f"{number()}"));',
+            'Console.print(both((n) => f"{n + 5}", ""));',
+            before=LABEL + """
+string both(@lazy Function<string(i64)> read, string between = " ") {
+    return between == "" ? read(2) : read(1) + between + read(2);
+}
+""",
+        )
 
 
 if __name__ == "__main__":

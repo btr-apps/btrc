@@ -2,7 +2,6 @@
 value whose type has its length, which is proven to be in range or checked."""
 
 from . import intervals
-from .flow_analysis import origin
 from .type_text import given
 from .inequalities import Env, number, only
 from .inference import Core
@@ -28,12 +27,6 @@ def count_of(core: Core, parameter: Parameter) -> Word:
     if core.generics.get(parameter.of) == LENGTH and core.types.setdefault(parameter.of, text) != text:
         raise CheckError(core.word, "E0103", given(text, core.types[parameter.of]))
     return Word(text, core.word.token, core.word.expansion)
-
-
-def place_of(core: Core, parameter: Parameter, module: str) -> Word:
-    """What a @place parameter has: the module, or the line, which is counted when the file is put together."""
-    return Word(module if parameter.takes == "String" else f"\x00N{origin(core.word)}\x00", core.word.token,
-                core.word.expansion)
 
 
 def measure(checker, core: Core, wanted: str, value: Core) -> None:

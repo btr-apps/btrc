@@ -230,7 +230,7 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// Returns a shallow copy of this vector.
-	public Vector<T> clone() {
+	@exclusive public Vector<T> clone() {
 		Vector<T> copy = Vector<T>(self.storage.count);
 		for (i64 i = 0; i < self.storage.count; i += 1) {
 			copy.push(Memory.read(self.storage.start, i));
@@ -254,10 +254,10 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// Returns a new vector containing elements in `[start, end)`.
-	public Vector<T> slice(i64 start, i64 end) {
+	@exclusive public Vector<T> slice(i64 start, i64 end) {
 		Vector<T> out = Vector<T>();
 		if (start < 0 || end < start || end > self.storage.count) {
-			throw IndexError(start < 0 ? start : end, self.storage.count);
+			return throwOutsideRange<Vector<T>>(start, end - start, self.storage.count);
 		}
 		out.reserve(end - start);
 		for (i64 i = start; i < end; i += 1) {
@@ -376,7 +376,7 @@ public class Vector<T> implements IIterable<T> {
 	}
 
 	/// Keeps elements where `predicate` returns `true`, returning a new vector.
-	public Vector<T> filter(Function<bool(T)> predicate) {
+	@exclusive public Vector<T> filter(Function<bool(T)> predicate) {
 		Vector<T> result = Vector<T>();
 		for (i64 i = 0; i < self.storage.count; i += 1) {
 			T item = Memory.read(self.storage.start, i);

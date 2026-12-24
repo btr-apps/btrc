@@ -1,6 +1,6 @@
-"""End-to-end tests for Wave S2C native macOS AppKit UI, OS Services, and `RgbaFrame` blitting.
+"""End-to-end tests for Wave S2C native macOS AppKit UI, OS Services, and `Image` blitting.
 
-Verifies `RgbaFrame` blitting, `GridView`/`StripView` `bindTile`,
+Verifies `Image` blitting, the pictures of recycled items,
 `Inspector` picker, `ControlHost` handlers, live macOS `AppKitBackend`, OS services (`Clipboard`,
 `Menu`, `FilePicker`, `TrayItem`), `E0141` `@closes`, cross-target `windows`/`web`, and zero shims.
 """
@@ -25,7 +25,7 @@ from tests import real_headers  # noqa: E402
 from manifests import manifest  # noqa: E402
 
 UI_STDLIB = ROOT / "stdlib" / "UI"
-UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.UI")
+UI_DEPS = ("Library.Core", "Library.Commands", "Library.Geometry", "Library.System", "Library.Image", "Library.UI")
 
 
 class TestStdlibUiNative(unittest.TestCase):
@@ -64,8 +64,9 @@ class TestStdlibUiNative(unittest.TestCase):
             td.cleanup()
 
     def test_gpu_sdf_image_blitting_and_premultiplied_bilinear(self):
-        """GpuSdfBackend blits RgbaFrames with exact color, rounded-corner clipping, and zero dark alpha fringe."""
+        """GpuSdfBackend blits Images with exact color, rounded-corner clipping, and zero dark alpha fringe."""
         lines = self._run_prog("""
+import Library.Image.{Color, Image};
 import Library.UI.BitmapFont;
 import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
@@ -74,7 +75,7 @@ import Library.UI.ThemeCatalog;
 import Library.UI.Tree.Session;
 import Library.UI.View.View;
 
-RgbaFrame shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.frame; }
+Image shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
 void main() {
 	UiSession ses = UiSession.headless(240, 180, 120.0, ThemeMode.Light, 1.0);
 	try {
@@ -88,13 +89,13 @@ void main() {
 		ses.host.appendChild(root, pk);
 		ses.host.appendChild(root, seg);
 
-		ses.tree.setBackground(root, 0xFFFFFFFF);
+		ses.tree.setBackground(root, Color.hex(0xFFFFFFFF));
 		ses.tree.setLocalPosition(img, 10.0, 10.0);
 		ses.tree.setPreferredSize(img, 80.0, 80.0);
 		ses.tree.setCornerRadius(img, 20.0);
 
-		RgbaFrame src = RgbaFrame.allocate(16, 16, 1.0);
-		src.clearRgba(0x2080F0FF);
+		Image src = Image.allocate(16, 16);
+		src.fill(Color.hex(0x2080F0FF));
 		ses.tree.setImage(img, src);
 
 		// Premultiplied bilinear fringe test: opaque white next to transparent black (0,0,0,0) over a pure white Surface.
@@ -102,17 +103,17 @@ void main() {
 		ses.host.appendChild(root, whiteBg);
 		ses.tree.setLocalPosition(whiteBg, 98.0, 8.0);
 		ses.tree.setPreferredSize(whiteBg, 84.0, 44.0);
-		ses.tree.setBackground(whiteBg, 0xFFFFFFFF);
-		ses.tree.setBorderColor(whiteBg, 0xFFFFFFFF);
+		ses.tree.setBackground(whiteBg, Color.hex(0xFFFFFFFF));
+		ses.tree.setBorderColor(whiteBg, Color.hex(0xFFFFFFFF));
 		ses.tree.setZIndex(whiteBg, 1);
 
 		ses.tree.setLocalPosition(fringe, 100.0, 10.0);
 		ses.tree.setPreferredSize(fringe, 80.0, 40.0);
 		ses.tree.setBorderWidth(fringe, 0.0);
 		ses.tree.setZIndex(fringe, 2);
-		RgbaFrame edge = RgbaFrame.allocate(2, 1, 1.0);
-		edge.setPixelRgba(0, 0, 0xFFFFFFFF);
-		edge.setPixelRgba(1, 0, 0x00000000);
+		Image edge = Image.allocate(2, 1);
+		edge.setColorAt(0, 0, Color.hex(0xFFFFFFFF));
+		edge.setColorAt(1, 0, Color.hex(0x00000000));
 		ses.tree.setImage(fringe, edge);
 
 		Vector<string> opts = ["Alpha", "Beta"];
@@ -127,18 +128,18 @@ void main() {
 		ses.tree.setPreferredSize(seg, 140.0, 28.0);
 
 		ses.sync();
-		RgbaFrame cap = shot(ses);
-		u32 center = cap.pixelRgba(50, 50);
-		u32 corner = cap.pixelRgba(11, 11);
-		bool centerOk = rgbaR(center) == 0x20 && rgbaG(center) == 0x80 && rgbaB(center) == 0xF0;
-		bool cornerClipped = rgbaR(corner) > 240 && rgbaG(corner) > 240 && rgbaB(corner) > 240;
+		Image cap = shot(ses);
+		Color center = cap.colorAt(50, 50);
+		Color corner = cap.colorAt(11, 11);
+		bool centerOk = center.r == 0x20 && center.g == 0x80 && center.b == 0xF0;
+		bool cornerClipped = corner.r > 240 && corner.g > 240 && corner.b > 240;
 
 		bool zeroFringe = true;
 		i64 minChan = 255;
 		i64 badX = -1;
 		for (i64 x = 100; x < 180; x += 1) {
-			u32 fp = cap.pixelRgba(x, 30);
-			i64 cMin = Math.min(i64(rgbaR(fp)), Math.min(i64(rgbaG(fp)), i64(rgbaB(fp))));
+			Color fp = cap.colorAt(x, 30);
+			i64 cMin = Math.min(i64(fp.r), Math.min(i64(fp.g), i64(fp.b)));
 			if (cMin < minChan) {
 				minChan = cMin;
 				badX = x;
@@ -151,9 +152,9 @@ void main() {
 		// Clearing image removes blitted pixels.
 		ses.tree.setImage(img, null);
 		ses.sync();
-		RgbaFrame afterClear = shot(ses);
-		u32 clearedPx = afterClear.pixelRgba(50, 50);
-		bool clearedOk = rgbaR(clearedPx) != 0x20 || rgbaB(clearedPx) != 0xF0;
+		Image afterClear = shot(ses);
+		Color clearedPx = afterClear.colorAt(50, 50);
+		bool clearedOk = clearedPx.r != 0x20 || clearedPx.b != 0xF0;
 
 		// Blocker #1: Ancestor ControlKind.Viewport clips overflowing child Surfaces and Labels.
 		Handle<View> clipVp = ses.host.createNode(ControlKind.Viewport, "clip_vp");
@@ -166,18 +167,18 @@ void main() {
 		ses.tree.setPreferredSize(clipVp, 40.0, 40.0);
 		ses.tree.setLocalPosition(clipChild, 0.0, 0.0);
 		ses.tree.setPreferredSize(clipChild, 90.0, 20.0);
-		ses.tree.setBackground(clipChild, 0xFF0000FF);
+		ses.tree.setBackground(clipChild, Color.hex(0xFF0000FF));
 		ses.tree.setBorderWidth(clipChild, 0.0);
 		ses.tree.setLocalPosition(clipLbl, 0.0, 24.0);
 		ses.tree.setPreferredSize(clipLbl, 100.0, 14.0);
 		ses.tree.setText(clipLbl, "OVERFLOWWWWW");
-		ses.tree.setForeground(clipLbl, 0x000000FF);
+		ses.tree.setForeground(clipLbl, Color.hex(0x000000FF));
 		ses.sync();
-		RgbaFrame clipCap = shot(ses);
-		u32 inVp = clipCap.pixelRgba(25, 20);
-		u32 outVp = clipCap.pixelRgba(70, 20);
-		u32 outLbl = clipCap.pixelRgba(70, 38);
-		bool vpClipOk = rgbaR(inVp) == 255 && rgbaG(inVp) == 0 && rgbaR(outVp) > 240 && rgbaG(outVp) > 240 && rgbaR(outLbl) > 240;
+		Image clipCap = shot(ses);
+		Color inVp = clipCap.colorAt(25, 20);
+		Color outVp = clipCap.colorAt(70, 20);
+		Color outLbl = clipCap.colorAt(70, 38);
+		bool vpClipOk = inVp.r == 255 && inVp.g == 0 && outVp.r > 240 && outVp.g > 240 && outLbl.r > 240;
 
 		// Round-2 #2: Huge viewport extent (> i64_max) clamps in f64 before i64 cast without UB or false cull.
 		Handle<View> hugeVp = ses.host.createNode(ControlKind.Viewport, "huge_vp");
@@ -188,20 +189,19 @@ void main() {
 		ses.tree.setPreferredSize(hugeVp, 1.0e20, 1.0e20);
 		ses.tree.setLocalPosition(hugeChild, 60.0, 60.0);
 		ses.tree.setPreferredSize(hugeChild, 20.0, 20.0);
-		ses.tree.setBackground(hugeChild, 0x00FF00FF);
+		ses.tree.setBackground(hugeChild, Color.hex(0x00FF00FF));
 		ses.tree.setBorderWidth(hugeChild, 0.0);
 		ses.sync();
-		RgbaFrame hugeCap = shot(ses);
-		u32 hugePx = hugeCap.pixelRgba(70, 70);
-		bool hugeVpOk = rgbaR(hugePx) == 0 && rgbaG(hugePx) == 255 && rgbaB(hugePx) == 0;
+		Image hugeCap = shot(ses);
+		Color hugePx = hugeCap.colorAt(70, 70);
+		bool hugeVpOk = hugePx.r == 0 && hugePx.g == 255 && hugePx.b == 0;
 
 		// Audit #11 + #13: Shared BitmapFont superset glyphs, themeModeName/themeModeWireName/parseThemeMode, and LevelIndicator range parity.
-		RgbaFrame fontSurf = RgbaFrame.allocate(80, 16, 1.0);
-		fontSurf.clearRgba(0x000000FF);
-		BitmapFont.drawText5x7(fontSurf, 2, 2, "_=,?()[]%#|", 0xFFFFFFFF, 1, 0, 0, 80, 16);
-		bool fontOk = BitmapFont.glyph5x7(u8('#')) != 0 && BitmapFont.glyph5x7(u8('%')) != 0 && BitmapFont.glyph5x7(u8('|')) != 0 && rgbaR(fontSurf.pixelRgba(2, 8)) == 255;
-		ThemeColor tc = themeColor(ThemeMode.Dark, Ink.Accent);
-		bool themeNameOk = tc.packedRgba == themeColorRgba(ThemeMode.Dark, Ink.Accent) && ThemeColor(tc.r, tc.g, tc.b, tc.a).packedRgba == tc.packedRgba && themeModeName(ThemeMode.Dark) == "Dark" && themeModeWireName(ThemeMode.Light) == "light" && themeModeWireName(ThemeMode.Dark) == "dark" && themeModeWireName(ThemeMode.HighContrast) == "high_contrast" && parseThemeMode("high_contrast") == ThemeMode.HighContrast && parseThemeMode("light") == ThemeMode.Light && parseThemeMode("nope") == null;
+		Image fontSurf = Image.allocate(80, 16);
+		fontSurf.fill(Color.hex(0x000000FF));
+		BitmapFont.drawText5x7(fontSurf, 2, 2, "_=,?()[]%#|", Color.white, 1, 0, 0, 80, 16);
+		bool fontOk = BitmapFont.glyph5x7(u8('#')) != 0 && BitmapFont.glyph5x7(u8('%')) != 0 && BitmapFont.glyph5x7(u8('|')) != 0 && fontSurf.colorAt(2, 8).r == 255;
+		bool themeNameOk = themeColor(ThemeMode.Dark, Ink.Accent) == Color(0x4C, 0x9A, 0xFF) && themeModeName(ThemeMode.Dark) == "Dark" && themeModeWireName(ThemeMode.Light) == "light" && themeModeWireName(ThemeMode.Dark) == "dark" && themeModeWireName(ThemeMode.HighContrast) == "high_contrast" && parseThemeMode("high_contrast") == ThemeMode.HighContrast && parseThemeMode("light") == ThemeMode.Light && parseThemeMode("nope") == null;
 
 		Handle<View> lvlRange = ses.host.createNode(ControlKind.LevelIndicator, "lvl_range");
 		ses.host.appendChild(root, lvlRange);
@@ -211,11 +211,11 @@ void main() {
 		ses.tree.setRange(lvlRange, -20.0, 20.0);
 		ses.tree.setValue(lvlRange, 10.0);
 		ses.sync();
-		RgbaFrame lvlCap = shot(ses);
-		u32 lvlAcc = themeColorRgba(ThemeMode.Light, Ink.Accent);
-		u32 lvlFilled = lvlCap.pixelRgba(60, 154);
-		u32 lvlEmpty = lvlCap.pixelRgba(95, 154);
-		bool lvlOk = rgbaR(lvlFilled) == rgbaR(lvlAcc) && rgbaG(lvlFilled) == rgbaG(lvlAcc) && rgbaB(lvlFilled) == rgbaB(lvlAcc) && lvlEmpty != lvlAcc;
+		Image lvlCap = shot(ses);
+		Color lvlAcc = themeColor(ThemeMode.Light, Ink.Accent);
+		Color lvlFilled = lvlCap.colorAt(60, 154);
+		Color lvlEmpty = lvlCap.colorAt(95, 154);
+		bool lvlOk = lvlFilled.r == lvlAcc.r && lvlFilled.g == lvlAcc.g && lvlFilled.b == lvlAcc.b && lvlEmpty != lvlAcc;
 
 		Console.print(f"{centerOk}:{cornerClipped}:{zeroFringe}:{minChan}:{badX}:{clearedOk}:{vpClipOk}:{hugeVpOk}:{fontOk}:{themeNameOk}:{lvlOk}:{ses.tree.optionsOf(pk).length}:{ses.tree.imageOf(img) == null}");
 	} finally {
@@ -226,30 +226,30 @@ void main() {
         self.assertEqual(lines, ["true:true:true:255:-1:true:true:true:true:true:true:2:true"])
 
     def test_widgets_image_binding_picker_zoom_and_local_lod(self):
-        """Verifies GridView/StripView bindTile, Inspector picker, and LodRefinery."""
+        """Verifies the pictures of recycled items, Inspector picker, and LodRefinery."""
         lines = self._run_prog("""
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
+import Library.Core.Reactive.{Outline, Selection, State, StateList};
 import Library.Core.Data.JSON;
+import Library.Image.{Color, Image};
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
 import Library.UI.Input.Drag;
 import Library.Geometry.Rect;
+import Library.UI.View.UI;
 import Library.UI.View.View;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.Inspection;
+import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
-import Library.UI.Tree.ElementPool;
 import Library.UI.Tree.Session;
+import Library.UI.Tree.ViewTree;
 import Library.UI.Virtual.LodRefinery;
-import Library.UI.Virtual.ViewportRecycler;
 import Library.UI.Widgets.CurveEditor;
-import Library.UI.Widgets.GridView;
 import Library.UI.Widgets.Inspector;
-import Library.UI.Widgets.StripView;
-import Library.UI.Widgets.TreeView;
 
 void main() {
 	UiSession ses = UiSession.headless(400, 300, 120.0, ThemeMode.Dark, 1.0);
@@ -257,40 +257,44 @@ void main() {
 		Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
 		Handle<View> spot = ses.host.createNode(ControlKind.Canvas, "spot");
 		ses.host.appendChild(root, spot);
-		RgbaFrame green = RgbaFrame.allocate(16, 12, 1.0);
-		green.clearRgba(0x10D040FF);
+		Image green = Image.allocate(16, 12);
+		green.fill(Color.hex(0x10D040FF));
 		ses.tree.setImage(spot, green);
 		bool imageOk = ses.tree.imageOf(spot) != null;
 
-		// GridView & StripView bindTile + slot reset clearing image.
-		GridView<i64> grid = GridView<i64>(ses.host, root, "gv", 2, 80.0, 80.0, 4.0, 1);
-		i64 gridBound = 0;
-		Handle<View> firstGridImg = Handle();
-		grid.bindTile = (ControlHost h, Handle<View> imgH, Handle<View> _lblH, i64 idx) => {
-			gridBound += 1;
-			if (firstGridImg.isNone) {
-				firstGridImg = imgH;
+		// Every second item has a picture. A cell that gets another item in a scroll shows its picture, or none.
+		Vector<i64> twenty = Vector<i64>();
+		for (i64 i = 0; i < 20; i += 1) {
+			twenty.push(i);
+		}
+		State<StateList<i64>> numbers = State<StateList<i64>>(StateList<i64>(twenty));
+		Function<View(Item<i64>)> picture = (number) => UI.image(number.value % 2 == 0 ? green : null).describe(f"{number.value}");
+		ViewTree shownTree = ses.tree;
+		Function<i64(Handle<View>, bool)> count = (items, isRight) => {
+			i64 found = 0;
+			Handle<View> cell = shownTree.firstChildOf(items);
+			while (!cell.isNone) {
+				bool isEven = (shownTree.ariaLabelOf(cell).parseI64() || 1) % 2 == 0;
+				found += shownTree.isVisible(cell) && (shownTree.imageOf(cell) != null == isEven) == isRight ? 1 : 0;
+				cell = shownTree.nextSiblingOf(cell);
 			}
-			h.tree.setImage(imgH, green);
+			return found;
 		};
-		grid.setItemCount(ses.host, 20, 200.0, 180.0);
-		bool gridImgBound = gridBound > 0 && !firstGridImg.isNone && ses.tree.imageOf(firstGridImg) != null;
-		grid.setItemCount(ses.host, 0, 200.0, 180.0);
-		bool gridImgCleared = ses.tree.imageOf(firstGridImg) == null;
+		Handle<View> grid = UI.items<i64>(numbers.value, picture, ItemLayout.Grid(80.0), gap = 4.0).size(170.0, 180.0).mount(ses.host, root);
+		ses.sync();
+		bool gridImgBound = count(grid, true) >= 6 && count(grid, false) == 0;
+		ses.dispatchEvent(UiSyntheticEvent.Scroll(grid, 0.0, 250.0));
+		ses.sync();
+		gridImgBound = gridImgBound && count(grid, true) >= 6 && count(grid, false) == 0;
+		numbers.value = StateList<i64>([1]);
+		ses.sync();
+		bool gridImgCleared = count(grid, true) == 1 && ses.tree.imageOf(ses.tree.firstChildOf(grid)) == null;
 
-		StripView<string> strip = StripView<string>(ses.host, root, "sv", 60.0, 60.0, 1);
-		i64 stripBound = 0;
-		Handle<View> firstStripImg = Handle();
-		strip.bindTile = (ControlHost h, Handle<View> imgH, Handle<View> _lblH, i64 idx) => {
-			stripBound += 1;
-			if (firstStripImg.isNone) {
-				firstStripImg = imgH;
-			}
-			h.tree.setImage(imgH, green);
-		};
-		Vector<string> sItems = ["A", "B", "C"];
-		strip.setItems(ses.host, sItems, 200.0);
-		bool stripImgBound = stripBound >= 3 && !firstStripImg.isNone && ses.tree.imageOf(firstStripImg) != null;
+		StateList<i64> three = StateList<i64>([0, 2, 3]);
+		Selection chosen = Selection();
+		Handle<View> strip = UI.items<i64>(three, picture, ItemLayout.Strip(60.0), chosen).size(200.0, 60.0).mount(ses.host, root);
+		ses.sync();
+		bool stripImgBound = count(strip, true) == 3 && count(strip, false) == 0;
 
 		// Inspector.addPicker + ControlHost.{onSelected, onDoubleClick, onScroll} + cleanup.
 		i64 pickedIdx = -1;
@@ -369,22 +373,17 @@ void main() {
 		bool scDisabled = ses.dispatchEvent(UiSyntheticEvent.Scroll(scrollVp, 0.0, -50.0));
 		bool scrollGateOk = !scDisabled && Math.absFloat(ses.tree.viewportScrollYOf(scrollVp) - 150.0) < 0.01;
 
-		// Major #14 + Audit #11: CurveEditor 24x24 handles, TreeView 24px disclosure target, and idiomatic properties.
+		// Major #14 + Audit #11: CurveEditor 24x24 handles, and 24 points for the button that opens a node of a tree.
 		CurveEditor ce = CurveEditor(ses.host, root, "ce");
-		TreeView<i64> tv = TreeView<i64>(ses.host, root, "tv");
-		Vector<TreeNodeItem<i64>> tNodes = Vector<TreeNodeItem<i64>>();
-		tNodes.push(TreeNodeItem<i64>(1, -1, "Root", 10));
-		tNodes.push(TreeNodeItem<i64>(2, 1, "Child", 20));
-		tv.setNodes(ses.host, tNodes, 300.0, 200.0);
-		tv.selectedId = 1;
-		bool tvToggleOk = tv.toggleExpanded(ses.host, 1, 300.0, 200.0) && tv.visibleRowCount == 2 && tv.selectedId == 1;
-		strip.selectedIndex = 1;
-		ViewportRecycler<i64> rec = ViewportRecycler<i64>(4, 1);
-		bool propOk = tvToggleOk && strip.selectedIndex == 1 && rec.residentOf(0) == null;
+		StateList<i64> nodes = StateList<i64>([1, 2]);
+		Outline<i64> outline = nodes.outline((number) => number, (number) => number - 1, Selection());
+		Handle<View> rows = UI.items<i64>(outline, (number) => UI.branch<i64>(outline, number, UI.label(f"{number.value}")), ItemLayout.Rows(28.0)).size(300.0, 200.0).mount(ses.host, root);
+		outline.toggle(nodes.keyAt(0));
+		chosen.set<i64>(three.keyAt(1));
+		bool propOk = outline.length == 2 && three.first(chosen) == 2;
 		ses.sync();
 		Rect? ceHandleRect = ses.host.layout.frame.rectOf(ses.tree, ce.pointNodeHandle(0));
-		PoolSlot? tvRowSlot = tv.pool.slotForItem(0);
-		Rect? tvDiscRect = tvRowSlot != null ? ses.host.layout.frame.rectOf(ses.tree, tvRowSlot.partHandle(0)) : null;
+		Rect? tvDiscRect = ses.host.layout.frame.rectOf(ses.tree, ses.tree.firstChildOf(ses.tree.firstChildOf(rows)));
 		bool curveHitOk = ceHandleRect != null && ceHandleRect.width >= 24.0 && ceHandleRect.height >= 24.0 && tvDiscRect != null && tvDiscRect.width >= 24.0 && propOk;
 
 		i64 dblCount = 0;
@@ -430,6 +429,7 @@ void main() {
     def test_live_macos_appkit_controls_actions_events_and_capture(self):
         """Mounts all 15+ real macOS AppKit controls, fires real BtrcUiActionTarget callbacks, pumps events, and captures live Retina RGBA8 frames."""
         lines = self._run_prog("""
+import Library.Image.{Color, Image};
 import Library.UI.Backends.AppKitBackend;
 import Library.Core.Collections.Handle;
 import Library.UI.BitmapFont;
@@ -446,7 +446,7 @@ import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
 import Library.UI.Tree.Session;
 
-RgbaFrame shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.frame; }
+Image shot(UiSession ses) { FrameBuffer into = FrameBuffer(); ses.captureFrame(into); return into.copy(); }
 void main() {
 	AppKitWindow win = AppKitWindow.create("BtrcNativeTest", ThemeMode.Dark);
 	try {
@@ -499,23 +499,23 @@ void main() {
 				// Exact top-left pure red image to prove orientation and exact sRGB readback.
 				ses.tree.setLocalPosition(img, 12.0, 12.0);
 				ses.tree.setPreferredSize(img, 80.0, 80.0);
-				RgbaFrame red = RgbaFrame.allocate(16, 16, 1.0);
-				red.clearRgba(0xFF0000FF);
+				Image red = Image.allocate(16, 16);
+				red.fill(Color.hex(0xFF0000FF));
 				ses.tree.setImage(img, red);
 
 				ses.tree.setLocalPosition(surf, 104.0, 12.0);
 				ses.tree.setPreferredSize(surf, 120.0, 44.0);
 				ses.tree.setMaterial(surf, MaterialKind.Sidebar);
-				ses.tree.setBackground(surf, 0x243448FF);
+				ses.tree.setBackground(surf, Color.hex(0x243448FF));
 				ses.tree.setCornerRadius(surf, 8.0);
 				ses.tree.setBorderWidth(surf, 1.0);
-				ses.tree.setBorderColor(surf, 0x5588CCFF);
+				ses.tree.setBorderColor(surf, Color.hex(0x5588CCFF));
 
 				ses.tree.setLocalPosition(lbl, 104.0, 64.0);
 				ses.tree.setPreferredSize(lbl, 140.0, 22.0);
 				ses.tree.setText(lbl, "Native AppKit");
 				ses.tree.setFontSize(lbl, 15.0);
-				ses.tree.setForeground(lbl, 0xF0F4F8FF);
+				ses.tree.setForeground(lbl, Color.hex(0xF0F4F8FF));
 
 				ses.tree.setLocalPosition(btn, 12.0, 104.0);
 				ses.tree.setPreferredSize(btn, 110.0, 32.0);
@@ -633,21 +633,21 @@ void main() {
 					&& tfVal == "hello" && sfVal == "filter";
 
 				// Live IFrameCapture through UiSession (backed by AppKitBackend.captureFrame).
-				RgbaFrame cap = shot(ses);
+				Image cap = shot(ses);
 				i64 sc = Math.max(1, i64(Math.round(cap.backingScale)));
-				u32 redPx = cap.pixelRgba(52 * sc, 52 * sc);
-				u32 bgPx = cap.pixelRgba(390 * sc, 290 * sc);
-				u32 expectedBg = themeColorRgba(ThemeMode.Dark, Ink.Canvas);
+				Color redPx = cap.colorAt(52 * sc, 52 * sc);
+				Color bgPx = cap.colorAt(390 * sc, 290 * sc);
+				Color expectedBg = themeColor(ThemeMode.Dark, Ink.Canvas);
 				i64 nonBg = 0;
 				for (i64 y = 0; y < cap.height; y += 2) {
 					for (i64 x = 0; x < cap.width; x += 2) {
-						if (cap.pixelRgba(x, y) != expectedBg) {
+						if (cap.colorAt(x, y) != expectedBg) {
 							nonBg += 1;
 						}
 					}
 				}
-				bool redExact = rgbaR(redPx) == 255 && rgbaG(redPx) == 0 && rgbaB(redPx) == 0 && rgbaA(redPx) == 255;
-				bool bgDark = rgbaR(bgPx) == rgbaR(expectedBg) && rgbaG(bgPx) == rgbaG(expectedBg) && rgbaB(bgPx) == rgbaB(expectedBg);
+				bool redExact = redPx.r == 255 && redPx.g == 0 && redPx.b == 0 && redPx.a == 255;
+				bool bgDark = bgPx.r == expectedBg.r && bgPx.g == expectedBg.g && bgPx.b == expectedBg.b;
 				bool captureOk = cap.width >= 420 && cap.height >= 320 && redExact && bgDark && nonBg > 1500;
 
 				be.setThemeMode(ThemeMode.Light);
@@ -667,9 +667,9 @@ void main() {
 				Rect? resizedRoot = be.nativeFrameOf(root);
 				bool sesResizeOk = evResize && resizedRoot != null && Math.absFloat(resizedRoot.width - 300.0) < 0.5 && Math.absFloat(resizedRoot.height - 220.0) < 0.5 && ses.viewRebuildCount == 0;
 				bool evScale2 = ses.dispatchEvent(UiSyntheticEvent.SetScale(2.0));
-				RgbaFrame cap2x = shot(ses);
+				Image cap2x = shot(ses);
 				bool evScale1 = ses.dispatchEvent(UiSyntheticEvent.SetScale(1.0));
-				RgbaFrame cap1x = shot(ses);
+				Image cap1x = shot(ses);
 				bool sesScaleOk = evScale2 && evScale1 && Math.absFloat(cap2x.backingScale - 2.0) < 0.001 && cap2x.width == 600 && cap2x.height == 440 && Math.absFloat(cap1x.backingScale - 1.0) < 0.001 && cap1x.width == 300 && cap1x.height == 220 && Math.absFloat(be.backingScale - 1.0) < 0.001;
 
 				Console.print(f"{classesOk}:{propsOk}:{actionsOk}:{captureOk}:{lightOk && darkOk}:{sesLightOk && sesHcOk && sesResizeOk && sesScaleOk}:{pumped >= 0}");
@@ -889,8 +889,11 @@ void main() { AppKitBackend b = AppKitBackend(); }
         cross_code = """
 import Library.Commands.{Command, Commands};
 import Library.Core.Collections.Handle;
+import Library.Core.Reactive.StateList;
+import Library.Image.Image;
 import Library.UI.BitmapFont;
 import Library.UI.ControlCatalog;
+import Library.UI.Items.{Item, ItemLayout};
 import Library.UI.PixelSurface;
 import Library.UI.Services.Clipboard;
 import Library.UI.Services.FilePicker;
@@ -902,9 +905,7 @@ import Library.UI.View.Pane;
 import Library.UI.View.UI;
 import Library.UI.View.View;
 import Library.UI.Virtual.LodRefinery;
-import Library.UI.Widgets.GridView;
 import Library.UI.Widgets.Inspector;
-import Library.UI.Widgets.StripView;
 
 void main() {
 	LodRefinery<i64> lod = createLocalLodRefinery<i64>(4, 4, 4, 4);
@@ -946,9 +947,10 @@ void main() {
 	UiSession ses = UiSession.headless(128, 96, 120.0, ThemeMode.Dark, 1.0);
 	try {
 		Handle<View> root = ses.host.createNode(ControlKind.Window, "root");
-		UI.split([UI.pane(UI.image(RgbaFrame.allocate(32, 24))), UI.pane(UI.canvas((_canvas) => {}), PaneRole.Inspector)]).mount(ses.host, root);
-		GridView<i64> _gv = GridView<i64>(ses.host, root, "gv");
-		StripView<i64> _sv = StripView<i64>(ses.host, root, "sv");
+		UI.split([UI.pane(UI.image(Image.allocate(32, 24))), UI.pane(UI.canvas((_canvas) => {}), PaneRole.Inspector)]).mount(ses.host, root);
+		StateList<i64> numbers = StateList<i64>([1, 2, 3]);
+		UI.items<i64>(numbers, (number) => UI.label(f"{number.value}"), ItemLayout.Grid(40.0)).mount(ses.host, root);
+		UI.items<i64>(numbers, (number) => UI.label(f"{number.value}"), ItemLayout.Strip(40.0)).mount(ses.host, root);
 		Inspector _insp = Inspector(ses.host, root, "insp", cmds);
 		ses.sync();
 	} finally {

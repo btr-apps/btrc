@@ -1,12 +1,12 @@
-//! SpscRing: wait-free single-producer single-consumer power-of-two ring buffer.
+//! SPSCRing: wait-free single-producer single-consumer power-of-two ring buffer.
 //!
 //! Preallocates its backing `MemoryRange<T>` once at construction. Both `tryPush` and `tryPop`
 //! are `@dsp` with zero allocations, zero locks, and acquire/release memory ordering.
 //! ```btrc
-//! import Library.Core.Concurrency.SpscRing;
+//! import Library.Core.Concurrency.SPSCRing;
 //!
 //! void main() {
-//! 	SpscRing<i64> q = SpscRing<i64>(8);
+//! 	SPSCRing<i64> q = SPSCRing<i64>(8);
 //! 	q.tryPush(10);
 //! 	q.tryPush(20);
 //! 	i64? a = q.tryPop();
@@ -30,7 +30,10 @@ const i64 HEAD = 0;
 const i64 TAIL = 1;
 
 /// Lock-free, wait-free single-producer single-consumer ring buffer for plain value elements.
-public class SpscRing<T : plain> {
+///
+/// One thread pushes while another one pops. The compiler doesn't count the threads: if two push at once, or two pop at
+/// once, items are lost or come twice. `MPSCRing` takes items from several threads.
+public class SPSCRing<T : plain> {
 	private MemoryRange<T> slots;
 	i64 cap;
 	i64 mask;
@@ -38,9 +41,9 @@ public class SpscRing<T : plain> {
 	private Storage<AtomicCell<i64>> endWords = LineCells.room(2);
 
 	/// Creates a power-of-two SPSC ring holding at least `minCapacity` items (rounded up, `<= 2^30`).
-	public SpscRing(i64 minCapacity) {
+	public SPSCRing(i64 minCapacity) {
 		if (minCapacity <= 0 || minCapacity > SPSC_MAX_CAPACITY) {
-			throw InvalidArgumentError("SpscRing capacity must be in [1, 2^30]");
+			throw InvalidArgumentError("SPSCRing capacity must be in [1, 2^30]");
 		}
 		i64 cap = Math.max(2, i64(Math.nextPow2(u64(minCapacity))));
 		self.cap = cap;
@@ -48,16 +51,16 @@ public class SpscRing<T : plain> {
 		self.slots = MemoryRange.allocate<T>(cap);
 	}
 
-	@inline @dsp private LineCells ends { get => LineCells(self.endWords.start); }
+	@inline @dsp @send private LineCells ends { get => LineCells(self.endWords.start); }
 
 	/// Fixed power-of-two capacity of this ring buffer.
-	@inline @dsp @range(min = 2) public i64 capacity { get {
+	@inline @dsp @send @range(min = 2) public i64 capacity { get {
 		i64 v = self.cap;
 		return v >= 2 ? v : 2;
 	} }
 
 	/// Approximate number of items currently available for reading.
-	@inline @dsp @range(min = 0) public i64 availableRead { get {
+	@inline @dsp @send @range(min = 0) public i64 availableRead { get {
 		i64 t = self.ends.get(TAIL, MemoryOrder.Acquire);
 		i64 h = self.ends.get(HEAD, MemoryOrder.Acquire);
 		i64 diff = t - h;
@@ -65,19 +68,19 @@ public class SpscRing<T : plain> {
 	} }
 
 	/// Approximate number of free slots currently available for writing.
-	@inline @dsp @range(min = 0) public i64 availableWrite { get {
+	@inline @dsp @send @range(min = 0) public i64 availableWrite { get {
 		i64 free = self.cap - self.availableRead;
 		return free > 0 ? free : 0;
 	} }
 
 	/// Whether the ring currently contains zero unread items.
-	@inline @dsp public bool isEmpty { get => self.ends.get(HEAD, MemoryOrder.Acquire) == self.ends.get(TAIL, MemoryOrder.Acquire); }
+	@inline @dsp @send public bool isEmpty { get => self.ends.get(HEAD, MemoryOrder.Acquire) == self.ends.get(TAIL, MemoryOrder.Acquire); }
 
 	/// Whether the ring is currently full.
-	@inline @dsp public bool isFull { get => self.ends.get(TAIL, MemoryOrder.Acquire) - self.ends.get(HEAD, MemoryOrder.Acquire) >= self.cap; }
+	@inline @dsp @send public bool isFull { get => self.ends.get(TAIL, MemoryOrder.Acquire) - self.ends.get(HEAD, MemoryOrder.Acquire) >= self.cap; }
 
 	/// Attempts to push `value` from the producer thread without blocking or allocating.
-	@dsp public bool tryPush(T value) {
+	@dsp @send public bool tryPush(T value) {
 		i64 t = self.ends.get(TAIL, MemoryOrder.Relaxed);
 		i64 h = self.ends.get(HEAD, MemoryOrder.Acquire);
 		if (t - h >= self.cap) {
@@ -94,7 +97,7 @@ public class SpscRing<T : plain> {
 	}
 
 	/// Attempts to pop the oldest item from the consumer thread without blocking or allocating.
-	@dsp public T? tryPop() {
+	@dsp @send public T? tryPop() {
 		i64 h = self.ends.get(HEAD, MemoryOrder.Relaxed);
 		i64 t = self.ends.get(TAIL, MemoryOrder.Acquire);
 		if (h == t) {
@@ -111,7 +114,7 @@ public class SpscRing<T : plain> {
 	}
 
 	/// Peeks at the oldest unread item from the consumer thread without removing it.
-	@dsp public T? tryPeek() {
+	@dsp @send public T? tryPeek() {
 		i64 h = self.ends.get(HEAD, MemoryOrder.Relaxed);
 		i64 t = self.ends.get(TAIL, MemoryOrder.Acquire);
 		if (h == t) {
@@ -125,9 +128,8 @@ public class SpscRing<T : plain> {
 		return buf[idx];
 	}
 
-	/// Resets cursors to empty. Caller must ensure no concurrent producer or consumer is active.
-	@dsp public void reset() {
-		self.ends.set(HEAD, 0, MemoryOrder.SequentiallyConsistent);
-		self.ends.set(TAIL, 0, MemoryOrder.SequentiallyConsistent);
+	/// Drops all items that are in the ring. Only the thread that pops can do this, and another can push meanwhile.
+	@dsp @send public void reset() {
+		self.ends.set(HEAD, self.ends.get(TAIL, MemoryOrder.Acquire), MemoryOrder.Release);
 	}
 }

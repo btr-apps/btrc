@@ -129,9 +129,6 @@ public struct BleUuid implements IFormattable, IHashable {
 		self.loBits = lo;
 	}
 
-	/// Canonical lowercase 128-bit UUID string formatted on demand.
-	public string canonical { get => self.toString(); }
-
 	/// Standard 16-bit Bluetooth SIG UUID if derived from the Bluetooth Base UUID, or `0`.
 	@inline @realtime public u16 shortId { get => (self.loBits == BLE_BASE_UUID_LO && (self.hiBits & BLE_BASE_UUID_HI_MASK) == BLE_BASE_UUID_HI_BASE) ? u16((self.hiBits >> 32) & 0xFFFF) : u16(0); }
 

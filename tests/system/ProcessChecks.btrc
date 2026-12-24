@@ -182,6 +182,34 @@ string readFrom(ChildPipe pipe, i64 count) {
 }
 
 /// A child that this program talks to while it runs.
+/// What a child reads and writes with `Stdio.stream()`: a cut character comes back at once, and bytes that are no UTF-8 stay as they are.
+void checkStream(Checks check, string own) {
+	ChildProcess echo = Process.spawn(own, ["echo"], pipes = true);
+	try {
+		// The first byte of a character, its second one, and one that is in no character.
+		MemoryRange<u8> sent = MemoryRange.allocate<u8>(3);
+		sent[0] = 0xC3;
+		sent[1] = 0xA9;
+		sent[2] = 0xFF;
+		MemoryRange<u8> back = MemoryRange.allocate<u8>(8);
+		bool same = true;
+		string first = "";
+		for (i64 i = 0; i < sent.length; i += 1) {
+			echo.input.writeAll(sent.slice(i, 1));
+			if (i == 0) {
+				first = readFrom(echo.output, 7);
+			}
+			same = same && echo.output.read(back) == 1 && back[0] == sent[i];
+		}
+		check.that(first == "before\n", f"what the console printed comes before the stream: {first}");
+		check.that(same, "a stream gives each byte at once and as it is");
+		echo.input.close();
+		check.that(readFrom(echo.output, 6) == "after\n" && echo.wait() == 0, "the console prints after the stream");
+	} finally {
+		echo.close();
+	}
+}
+
 void checkPipes(Checks check, string own) {
 	ChildProcess echo = Process.spawn(own, ["cat"], pipes = true);
 	ChildPipe? kept = null;
@@ -290,6 +318,7 @@ public void checkProcesses(Checks check, string own, string top) {
 	});
 
 	checkPipes(check, own);
+	checkStream(check, own);
 
 	i64 began = Clock.monotonicNanos();
 	check.kind(ErrorKind.TimedOut, "deadline", () => {
@@ -362,10 +391,10 @@ public void checkProcesses(Checks check, string own, string top) {
 	check.that(found == "none\nNotFound", f"a program in the current folder: {found}");
 	string searched = f"{inner}{windows ? ";" : ":"}{Env.getOr("PATH", "")}";
 	found = Process.run(own, ["find", "btrcplanted"], {"PATH": searched}).stdout.replace("\r\n", "\n").trim();
-	check.that(found.toLowerAscii() == f"{planted.toLowerAscii()}\n0", f"a program in PATH: {found}");
+	check.that(found.toLowerASCII() == f"{planted.toLowerASCII()}\n0", f"a program in PATH: {found}");
 	if (windows) {
 		found = Process.run(own, ["find", "btrcplanted"], {"PATH": f";\"{inner}\";"}, inner).stdout.replace("\r\n", "\n").trim();
-		check.that(found.toLowerAscii() == f"{planted.toLowerAscii()}\n0", f"a program in a quoted folder of PATH: {found}");
+		check.that(found.toLowerASCII() == f"{planted.toLowerASCII()}\n0", f"a program in a quoted folder of PATH: {found}");
 		File.writeText(Path.join(inner, "say it.bat"), "@echo off\r\necho [%1]\r\nexit /b 5\r\n");
 		ProcessOutput batch = Process.run(Path.join(inner, "say it"), ["x&y |z"]);
 		ProcessOutput many = Process.run(Path.join(inner, "say it.bat"), ["&echo oops", "a^b", "!x!", "(", "a\\"]);

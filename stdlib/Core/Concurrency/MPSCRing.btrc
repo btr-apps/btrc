@@ -1,13 +1,13 @@
-//! MpscRing: lock-free multi-producer single-consumer bounded ring buffer with CAS sequence slots.
+//! MPSCRing: lock-free multi-producer single-consumer bounded ring buffer with CAS sequence slots.
 //!
 //! Uses a single contiguous `AtomicCell<i64>` sequence array so multiple producer threads can call
 //! `tryPush` concurrently while a single consumer thread drains via `tryPop`, with zero realtime
 //! allocations and zero RC traffic on the hot path.
 //! ```btrc
-//! import Library.Core.Concurrency.MpscRing;
+//! import Library.Core.Concurrency.MPSCRing;
 //!
 //! void main() {
-//! 	MpscRing<i64> q = MpscRing<i64>(8);
+//! 	MPSCRing<i64> q = MPSCRing<i64>(8);
 //! 	q.tryPush(7);
 //! 	q.tryPush(9);
 //! 	i64? a = q.tryPop();
@@ -32,7 +32,10 @@ const i64 HEAD = 0;
 const i64 TAIL = 1;
 
 /// Lock-free multi-producer single-consumer bounded ring buffer for plain value elements.
-public class MpscRing<T : plain> {
+///
+/// Any number of threads push while one pops. The compiler doesn't count the threads: if two pop at once, an item can come
+/// twice.
+public class MPSCRing<T : plain> {
 	private MemoryRange<T> slots;
 	Storage<AtomicCell<i64>> seqs;
 	i64 cap;
@@ -41,9 +44,9 @@ public class MpscRing<T : plain> {
 	private Storage<AtomicCell<i64>> endWords = LineCells.room(2);
 
 	/// Creates a power-of-two MPSC ring holding at least `minCapacity` items (rounded up, `<= 2^20`).
-	public MpscRing(i64 minCapacity) {
+	public MPSCRing(i64 minCapacity) {
 		if (minCapacity <= 0 || minCapacity > MPSC_MAX_CAPACITY) {
-			throw InvalidArgumentError("MpscRing capacity must be in [1, 2^20]");
+			throw InvalidArgumentError("MPSCRing capacity must be in [1, 2^20]");
 		}
 		i64 cap = Math.max(2, i64(Math.nextPow2(u64(minCapacity))));
 		self.cap = cap;
@@ -55,16 +58,16 @@ public class MpscRing<T : plain> {
 		}
 	}
 
-	@inline @dsp private LineCells ends { get => LineCells(self.endWords.start); }
+	@inline @dsp @send private LineCells ends { get => LineCells(self.endWords.start); }
 
 	/// Fixed power-of-two capacity of this ring buffer.
-	@inline @dsp @range(min = 2) public i64 capacity { get {
+	@inline @dsp @send @range(min = 2) public i64 capacity { get {
 		i64 v = self.cap;
 		return v >= 2 ? v : 2;
 	} }
 
 	/// Approximate number of items currently queued for reading.
-	@inline @dsp @range(min = 0) public i64 availableRead { get {
+	@inline @dsp @send @range(min = 0) public i64 availableRead { get {
 		i64 t = self.ends.get(TAIL, MemoryOrder.Acquire);
 		i64 h = self.ends.get(HEAD, MemoryOrder.Acquire);
 		i64 diff = t - h;
@@ -72,10 +75,10 @@ public class MpscRing<T : plain> {
 	} }
 
 	/// Whether the queue appears empty.
-	@inline @dsp public bool isEmpty { get => self.availableRead == 0; }
+	@inline @dsp @send public bool isEmpty { get => self.availableRead == 0; }
 
 	/// Attempts to push `value` from any producer thread without locking or allocating.
-	@dsp public bool tryPush(T value) {
+	@dsp @send public bool tryPush(T value) {
 		MemoryRange<T> buf = self.slots;
 		@proven("some thread always gets ahead") while (true) {
 			i64 pos = self.ends.get(TAIL, MemoryOrder.Relaxed);
@@ -101,7 +104,7 @@ public class MpscRing<T : plain> {
 	}
 
 	/// Attempts to pop the next committed item from the single consumer thread without allocating.
-	@dsp public T? tryPop() {
+	@dsp @send public T? tryPop() {
 		MemoryRange<T> buf = self.slots;
 		i64 pos = self.ends.get(HEAD, MemoryOrder.Relaxed);
 		i64 idx = pos & self.mask;

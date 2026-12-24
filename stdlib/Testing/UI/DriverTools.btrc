@@ -1,18 +1,17 @@
 //! DriverTools: what a driver can do with the window of an app, as commands that an MCP client can call.
 
 import Library.Commands.{Command, CommandArguments, Commands};
-import Library.Core.Bytes.Ascii;
+import Library.Core.Bytes.ASCII;
 import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Clock;
 import Library.Crypto.SHA256;
-import Library.Image.PngCodec;
+import Library.Image.{Image, PngCodec};
 import Library.System.File;
 import Library.System.Path;
 import Library.System.ProcessMetrics;
 import Library.Testing.Goals;
 import Library.Testing.Measure;
-import Library.Testing.UI.ImageDiff;
 import Library.Testing.UI.LayoutAudit;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
@@ -52,7 +51,7 @@ public void validateDriverOutputPath(string path) {
 		}
 	}
 	string checkPath = path;
-	if (path.length >= 2 && Ascii.isAlpha(path.byteAt(0)) && path.byteAt(1) == ':') {
+	if (path.length >= 2 && ASCII.isAlpha(path.byteAt(0)) && path.byteAt(1) == ':') {
 		checkPath = path.slice(2, path.length);
 		if (checkPath.isEmpty) {
 			throw InvalidArgumentError("output path must contain a filename component after drive prefix");
@@ -70,7 +69,7 @@ public void validateDriverOutputPath(string path) {
 		if (seg == ".." || seg.contains("..")) {
 			throw InvalidArgumentError("output path must not contain '..' traversal segments");
 		}
-		if (seg.endsWith(":") || (seg.length >= 2 && Ascii.isAlpha(seg.byteAt(0)) && seg.byteAt(1) == ':')) {
+		if (seg.endsWith(":") || (seg.length >= 2 && ASCII.isAlpha(seg.byteAt(0)) && seg.byteAt(1) == ':')) {
 			throw InvalidArgumentError("output path must not contain drive or colon-terminated segments");
 		}
 	}
@@ -84,7 +83,7 @@ public void validateDriverOutputPath(string path) {
 			continue;
 		}
 		string prefix = path.slice(0, i);
-		if ((prefix.length == 2 && Ascii.isAlpha(prefix.byteAt(0)) && prefix.byteAt(1) == ':') || prefix == "/tmp" || prefix == "/var" || prefix == "/etc") {
+		if ((prefix.length == 2 && ASCII.isAlpha(prefix.byteAt(0)) && prefix.byteAt(1) == ':') || prefix == "/tmp" || prefix == "/var" || prefix == "/etc") {
 			continue;
 		}
 		if (isLink(prefix)) {
@@ -128,7 +127,7 @@ class DriverTools {
 		made.register(Command("click", description = "Clicks a node, or the place (x, y)", parameters = [
 			handle, tag,
 			CommandParameter("x", ParameterKind.Number, false, "In logical pixels"),
-			CommandParameter("y", ParameterKind.Number, false, "In logical pixels")
+			CommandParameter("y", ParameterKind.Number, false, "In logical pixels"),
 		]), (args) => tools.click(args));
 		made.register(Command("pointerMove", description = "Moves the pointer", parameters = [x, y]), (args) => tools.send(UiSyntheticEvent.PointerMove(args.number("x"), args.number("y"), Clock.monotonicNanos())));
 		made.register(Command("pointerDown", description = "Presses the pointer", parameters = [x, y]), (args) => tools.send(UiSyntheticEvent.PointerDown(args.number("x"), args.number("y"), Clock.monotonicNanos())));
@@ -136,7 +135,7 @@ class DriverTools {
 		made.register(Command("drag", description = "Drags from (x0, y0) to (x1, y1)", parameters = [
 			CommandParameter("x0", ParameterKind.Number), CommandParameter("y0", ParameterKind.Number),
 			CommandParameter("x1", ParameterKind.Number), CommandParameter("y1", ParameterKind.Number),
-			CommandParameter("steps", ParameterKind.Integer, description = f"How many moves it makes, 1 to {DRIVER_MAX_DRAG_STEPS}", fallback = JSONValue.Int(DRIVER_DEFAULT_DRAG_STEPS))
+			CommandParameter("steps", ParameterKind.Integer, description = f"How many moves it makes, 1 to {DRIVER_MAX_DRAG_STEPS}", fallback = JSONValue.Int(DRIVER_DEFAULT_DRAG_STEPS)),
 		]), (args) => tools.drag(args));
 		made.register(Command("textInput", description = "Types a text into the field that is named, or that has the focus", parameters = [CommandParameter("text"), handle, tag]), (args) => {
 			Handle<View> node = tools.inputNode(args, ControlKind.TextField, ControlKind.SearchField);
@@ -151,7 +150,7 @@ class DriverTools {
 		});
 		made.register(Command("resize", description = "Resizes the window's content", parameters = [CommandParameter("width", ParameterKind.Number), CommandParameter("height", ParameterKind.Number)]), (args) => tools.resize(args));
 		made.register(Command("scroll", description = "Scrolls the view that is named, or the only one", parameters = [
-			CommandParameter("deltaY", ParameterKind.Number), CommandParameter("deltaX", ParameterKind.Number, fallback = JSONValue.Number(0.0)), handle, tag
+			CommandParameter("deltaY", ParameterKind.Number), CommandParameter("deltaX", ParameterKind.Number, fallback = JSONValue.Number(0.0)), handle, tag,
 		]), (args) => {
 			Handle<View> node = tools.inputNode(args, ControlKind.Viewport);
 			return tools.sendTo(node, UiSyntheticEvent.Scroll(node, args.number("deltaX"), args.number("deltaY")));
@@ -160,7 +159,7 @@ class DriverTools {
 		made.register(Command("setScale", description = "Sets how many pixels of the display a logical pixel has", parameters = [CommandParameter("scale", ParameterKind.Number, description = f"Above 0, up to {UI_MAX_BACKING_SCALE}")]), (args) => tools.setScale(args.number("scale")));
 		made.register(Command("setSlider", description = "Moves a slider to a value", parameters = [
 			CommandParameter("value", ParameterKind.Number),
-			CommandParameter("commit", ParameterKind.Flag, description = "Whether the drag ends there", fallback = JSONValue.Bool(true)), handle, tag
+			CommandParameter("commit", ParameterKind.Flag, description = "Whether the drag ends there", fallback = JSONValue.Bool(true)), handle, tag,
 		]), (args) => {
 			Handle<View> node = tools.inputNode(args, ControlKind.Slider);
 			f64 value = args.number("value");
@@ -174,10 +173,9 @@ class DriverTools {
 			inputs[command.name] = command.name;
 		}
 		made.register(Command("events", description = "Does several of the inputs in their order", parameters = [
-			CommandParameter("events", ParameterKind.List, description = "Objects with the name of an input as `type`, and its arguments")
+			CommandParameter("events", ParameterKind.List, description = "Objects with the name of an input as `type`, and its arguments"),
 		]), (args) => {
-			Commands? all = @weak(made);
-			return all == null ? JSONValue.Null : DriverTools.events(all, inputs, args.list("events"));
+			return DriverTools.events(args.commands, inputs, args.list("events"));
 		});
 		made.register(Command("ping", description = "Tells whether the app answers, and how it shows"), (args) => tools.status());
 		made.register(Command("inspect", description = "Lists every node, or tells of one", parameters = [handle, tag]), (args) => tools.inspect(args));
@@ -187,7 +185,7 @@ class DriverTools {
 			CommandParameter("viewportWidth", ParameterKind.Number, fallback = JSONValue.Number(0.0), description = "0 is the window's own"),
 			CommandParameter("viewportHeight", ParameterKind.Number, fallback = JSONValue.Number(0.0), description = "0 is the window's own"),
 			CommandParameter("minHitTargetPx", ParameterKind.Number, fallback = JSONValue.Number(LAYOUT_MIN_HIT_TARGET_PX), description = "How small a control may be"),
-			CommandParameter("maxChromeRatio", ParameterKind.Number, fallback = JSONValue.Number(LAYOUT_MAX_CHROME_RATIO), description = "The most that bars and panels may take")
+			CommandParameter("maxChromeRatio", ParameterKind.Number, fallback = JSONValue.Number(LAYOUT_MAX_CHROME_RATIO), description = "The most that bars and panels may take"),
 		]), (args) => LayoutAudit.audit(tools.target, args.number("viewportWidth"), args.number("viewportHeight"), args.number("minHitTargetPx"), args.number("maxChromeRatio")).toJSONValue());
 		made.register(Command("goals", description = "Compares the app's goals with what is measured", parameters = [CommandParameter("measurements", ParameterKind.Object, false, "More numbers, by the name of what they measure")]), (args) => tools.evaluate(args));
 		made.register(Command("quit", description = "Ends the app"), (args) => {
@@ -401,8 +399,8 @@ class DriverTools {
 			validateDriverOutputPath(path);
 		}
 		self.target.captureFrame(self.captured);
-		RgbaFrame frame = self.captured.frame;
-		MemoryRange<u8> png = PngCodec.encode(ImageDiff.imageOf(frame));
+		Image frame = self.captured.copy();
+		MemoryRange<u8> png = PngCodec.encode(frame);
 		Map<string, JSONValue> answer = {"width": JSONValue.Int(frame.width), "height": JSONValue.Int(frame.height), "bytes": JSONValue.Int(png.length), "sha256": JSONValue.Text(SHA256.hashHex(frame.bytes)), "png_sha256": JSONValue.Text(SHA256.hashHex(png))};
 		if (path != null) {
 			File.writeBytes(path, png);
@@ -421,7 +419,7 @@ class DriverTools {
 			"backing_scale": JSONValue.Number(self.target.backingScale),
 			"process": JSONValue.Object(process),
 			"thread_allocs": Measure.json(Measure.allocations()),
-			"attached": JSONValue.Bool(tel != null)
+			"attached": JSONValue.Bool(tel != null),
 		};
 		if (tel != null) {
 			res["summary"] = tel.summarize().toJSONValue();

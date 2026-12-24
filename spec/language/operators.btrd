@@ -1,6 +1,7 @@
 //! Operators on classes: `+`, `-`, `*`, `/`, `%`, unary `-`, `==`, `<`, `[]` and `[]=`.
 //! Defining `==` gives `!=` and makes the type `IEquatable`. Defining `<` gives `>`, `<=`, `>=`
-//! and makes the type `IComparable`.
+//! and makes the type `IComparable`. A type that defines `==` and implements `IHashable` is an `IKey`, which the keys of
+//! a `Map` and the items of a `Set` have to be: two that are equal have the same `hashCode`.
 //!
 //! Operands run in the order that they are written in, and so do the arguments of a call, with every C
 //! compiler: `box.n + box.bump()` reads `n` before the call. What a call leaves out comes last.
@@ -26,7 +27,7 @@ Function<R> operatorDivide<R>();
 Function<R> operatorRemainder<R>();
 
 /// Value equality on a class: `public bool operator ==(Gain other) { ... }`.
-@irreducible("operator ==") @overload("a == b", category = IEquatable)
+@irreducible("operator ==") @overload("a == b", category = IEquatable, key = IKey, hash = IHashable.hashCode)
 Function<bool> operatorEqual();
 
 /// Ordering on a class: `public bool operator <(Gain other) { ... }`.
