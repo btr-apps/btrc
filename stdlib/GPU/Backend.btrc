@@ -3,6 +3,8 @@
 
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
+import Library.GPU.FormatSupport;
+import Library.GPU.Formats;
 import Library.GPU.Handles;
 import Library.GPU.PipelineDesc;
 import Library.GPU.PipelineState;
@@ -51,6 +53,10 @@ public interface IGpuBackend {
 
 	/// What the device can do. `GpuDevice` may promise a program less, but never more.
 	GpuLimits limits { get; }
+
+	/// What the device can do with textures of `format`. `GpuDevice` keeps the answer, and takes away what btrc
+	/// allows on no device, such as storing to an sRGB format.
+	GpuFormatSupport formatSupport(GpuFormat format);
 
 	/// The open resources. Every `create` adds to it, and every `destroy` takes out.
 	GpuResourceTable resources { get; }

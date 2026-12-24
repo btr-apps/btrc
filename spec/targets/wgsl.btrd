@@ -37,6 +37,12 @@ type Mat3;
 @emit("mat4x4<{T}>", eq = "btrc_qeq_{name}",
 	helpers = "fn btrc_qeq_{name}(a: mat4x4<{T}>, b: mat4x4<{T}>) -> bool {{\n\treturn all(a[0] == b[0]) && all(a[1] == b[1]) && all(a[2] == b[2]) && all(a[3] == b[3]);\n}}")
 type Mat4;
+@when(T, vector) @emit("all(a_q[i_q] == b_q[i_q])") helper equalItem<T>;
+@when(T, matrix, struct, array) @emit("{T.eq}(a_q[i_q], b_q[i_q])") helper equalItem<T>;
+@emit("a_q[i_q] == b_q[i_q]") helper equalItem<T>;
+@emit("array<{T}, {N}>", eq = "btrc_qeq_{name}", fill = "btrc_qfill_{name}",
+	helpers = "fn btrc_qeq_{name}(a_qp: array<{T}, {N}>, b_qp: array<{T}, {N}>) -> bool {{\n\tvar a_q = a_qp;\n\tvar b_q = b_qp;\n\tfor (var i_q = 0; i_q < {N}; i_q++) {{\n\t\tif (!({T.equalItem})) {{\n\t\t\treturn false;\n\t\t}}\n\t}}\n\treturn true;\n}}")
+type FixedArray;
 // ReadBuffer/ReadWriteBuffer omitted as standalone types: WGSL forbids passing storage pointers to helper functions.
 
 @emit("btrc_qgid", declarations = "var<private> btrc_qgid: vec3<u32>;") helper gid;
@@ -50,8 +56,8 @@ type Mat4;
 
 @emit("", helpers = "{declaration.inlineHelpers}") irreducible inlineDeclaration;
 @emit("", helpers = "{member.inlineHelpers}") irreducible inlineMember;
-@emit("", declarations = "const {name}: {type} = {value};") irreducible constant;
-@emit("", staticDecls = "const {enclosing}_q{name}: {type} = {value};") irreducible staticConstant;
+@emit("", declarations = "const {name}: {type} = {value.init};") irreducible constant;
+@emit("", staticDecls = "const {enclosing}_q{name}: {type} = {value.init};") irreducible staticConstant;
 @when(T, gpuTexture) @emit("{enclosing}_qt_{name}: {type}", paramInit = "") irreducible parameter;
 @emit("{name}_qp: {type}", paramInit = "var {name}: {type} = {name}_qp;") irreducible parameter;
 @emit("{name}_qp: {type}", paramInit = "var {name}: {type} = {name}_qp;",
@@ -70,7 +76,7 @@ irreducible gpuRwBufferParam;
 	wgslBind = "@group(0) @binding({n}) var<storage, read_write> {enclosing}_qb{n}: array<{E}>;",
 	wgslInit = "let {name} = &{enclosing}_qb{n};")
 irreducible gpuWriteBufferParam;
-@when(T, struct)
+@when(T, struct, array)
 @emit("",
 	wgslBind = "@group(0) @binding({n}) var<storage, read> {enclosing}_qb{n}: {T};",
 	wgslInit = "var {name}: {T} = {enclosing}_qb{n};")
@@ -82,11 +88,11 @@ irreducible gpuValueParam;
 
 @when(T, bool) @emit("{name}: {type},", start = "(*made).{name} = {value};", eq = "&& (a__.{name} == b__.{name})") irreducible field;
 @when(T, vector) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "(*made).{name} = {value};", eq = "&& all(a__.{name} == b__.{name})") irreducible field;
-@when(T, matrix, struct) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "(*made).{name} = {value};", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible field;
+@when(T, matrix, struct, array) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "(*made).{name} = {value};", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible field;
 @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "(*made).{name} = {value};", eq = "&& (a__.{name} == b__.{name})") irreducible field;
 @when(T, bool) @emit("{name}: {type},", start = "", eq = "&& (a__.{name} == b__.{name})") irreducible uninitializedField;
 @when(T, vector) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& all(a__.{name} == b__.{name})") irreducible uninitializedField;
-@when(T, matrix, struct) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible uninitializedField;
+@when(T, matrix, struct, array) @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& {T.eq}(a__.{name}, b__.{name})") irreducible uninitializedField;
 @emit("@align({fieldAlign}) @size({fieldSize}) {name}: {type},", start = "", eq = "&& (a__.{name} == b__.{name})") irreducible uninitializedField;
 
 @emit("fn {name}_qstart(made: ptr<function, {name}>) {{\n\t{members.start:\n}\n}}\nfn {name}_qeq(a__: {name}, b__: {name}) -> bool {{\n\treturn true {members.eq: };\n}}",
@@ -268,6 +274,12 @@ irreducible indexSet;
 @emit("workgroupBarrier()") irreducible workgroupBarrier;
 @emit("discard") irreducible discardPixel;
 
+@emit("{FixedArray<T,N>}({items:, })") irreducible arrayLiteral;
+@emit("{FixedArray<T,N>.fill}({value})", init = "{FixedArray<T,N>}({value.init:, })",
+	helpers = "fn {FixedArray<T,N>.fill}(value_q: {T}) -> {FixedArray<T,N>} {{\n\tvar made_q: {FixedArray<T,N>};\n\tfor (var i_q = 0; i_q < {length}; i_q++) {{\n\t\tmade_q[i_q] = value_q;\n\t}}\n\treturn made_q;\n}}")
+irreducible arrayFill;
+@emit("{values}[{index}]") irreducible arrayElement;
+@emit("{values}[{index}]") irreducible arrayElementI;
 @emit("bitcast<u32>({value})") irreducible float32Bits;
 @emit("bitcast<f32>({bits})") irreducible fromFloat32Bits;
 @emit("true") irreducible regroupsSums;

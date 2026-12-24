@@ -13,6 +13,7 @@ import Library.GPU.D3d12Resources;
 import Library.GPU.D3d12Swapchain;
 import Library.GPU.Device;
 import Library.GPU.FormatMath;
+import Library.GPU.FormatSupport;
 import Library.GPU.Formats;
 import Library.GPU.FrameClock;
 import Library.GPU.Handles;
@@ -53,8 +54,15 @@ public class D3d12GpuBackend implements IGpuBackend {
 		self.adapterVendor = gpu.vendor;
 		self.unified = gpu.unified;
 		self.deviceLimits = gpu.limits;
-		self.table = GpuResourceTable();
-		D3d12Objects made = D3d12Objects(gpu);
+		GpuResourceTable table = GpuResourceTable();
+		// Filtering one mip level into the next takes a shader, and Direct3D compiles constants into a shader. A view of
+		// a multisampled array would need another kind of table.
+		table.features.mipmaps = false;
+		table.features.stencilReferencePerFace = false;
+		table.features.sampledMultisampledArrays = false;
+		table.features.specializationConstants = false;
+		self.table = table;
+		D3d12Objects made = D3d12Objects(gpu, table.uses);
 		self.finishTimes = made.submits.finishTimes;
 		self.objects = made;
 	}
@@ -75,6 +83,9 @@ public class D3d12GpuBackend implements IGpuBackend {
 	@inline @realtime public bool hasUnifiedMemory { get => self.unified; }
 	@inline public GpuLimits limits { get => self.deviceLimits; }
 	@inline public GpuResourceTable resources { get => self.table; }
+	public GpuFormatSupport formatSupport(GpuFormat format) {
+		return self.live().gpu.formatSupport(format);
+	}
 	@inline @realtime public GpuBackendKind kind { get => GpuBackendKind.D3D12; }
 	@inline @realtime public bool isClosed { get => self.objects == null; }
 	@inline @realtime public i64 executedDraws { get => self.drawsCount; }
@@ -323,7 +334,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 		D3d12Objects d3d = self.live();
 		GpuPipelineFacts facts = GpuPipelineFacts();
 		facts.addNeeds(shader.reflection, STAGE_FIRST);
-		D3d12ComputePipelineEntry entry = buildD3d12ComputePipeline(d3d.gpu.device, d3d.layouts, shader, specializationConstants || Vector<ShaderSpecConstant>(), facts);
+		D3d12ComputePipelineEntry entry = buildD3d12ComputePipeline(d3d.gpu.device, d3d.layouts, shader, facts);
 		GpuComputePipelineId id = self.table.addComputePipeline(facts);
 		d3d.entries.computePipelines.put(id.bits, entry);
 		return id;

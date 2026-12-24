@@ -25,15 +25,22 @@ void copySoftwareTexRegion(bool bufToTex, SoftwareBufferData buf, i64 bufOff, i6
 	}
 }
 
-/// Copies a rectangle between two textures whose texels have the same bytes.
+/// Copies a rectangle between two textures whose texels have the same bytes. If only the first one has several samples
+/// for each texel, the second one gets their averages.
 void copySoftwareTextureToTexture(SoftwareTextureData src, TextureRegion from, SoftwareTextureData dst, TextureRegion to, i32 width, i32 height) {
+	if (src.sampleCount > dst.sampleCount) {
+		resolveSoftwareSamples(src, from, dst, to, width, height);
+		return;
+	}
 	i64 bpp = bytesPerPixel(src.format);
 	i64 srcPitch = src.mips[i64(from.mipLevel)].rowPitch;
 	i64 dstPitch = dst.mips[i64(to.mipLevel)].rowPitch;
 	i64 srcFirst = src.sliceBaseOffset(from.mipLevel, from.slice) + i64(from.y) * srcPitch + i64(from.x) * bpp;
 	i64 dstFirst = dst.sliceBaseOffset(to.mipLevel, to.slice) + i64(to.y) * dstPitch + i64(to.x) * bpp;
-	for (i64 row = 0; row < i64(height); row += 1) {
-		dst.bytes.copyRange(dstFirst + row * dstPitch, src.bytes, srcFirst + row * srcPitch, i64(width) * bpp);
+	for (i64 s = 0; s < i64(src.sampleCount); s += 1) {
+		for (i64 row = 0; row < i64(height); row += 1) {
+			dst.bytes.copyRange(dstFirst + s * dst.sampleStrideBytes + row * dstPitch, src.bytes, srcFirst + s * src.sampleStrideBytes + row * srcPitch, i64(width) * bpp);
+		}
 	}
 }
 
@@ -46,7 +53,7 @@ void attachSoftwareColor(SoftwareRasterizer rasterizer, MemoryRange<u8> scratch,
 	}
 	rasterizer.setColorTarget(index, tex, mip, layer);
 	if (loadOp == GpuLoadOp.Clear) {
-		fillClearSurface(tex.bytes, tex.sliceBaseOffset(mip, layer), width, height, tex.mips[i64(mip)].rowPitch, tex.format, r, g, b, a, scratch);
+		clearSoftwareColor(tex, mip, layer, f32x4(r, g, b, a), scratch);
 	}
 }
 
@@ -58,12 +65,5 @@ void attachSoftwareDepth(SoftwareRasterizer rasterizer, MemoryRange<u8> scratch,
 		rasterizer.resetPassState(width, height);
 	}
 	rasterizer.setDepthTarget(tex, mip, layer);
-	i64 base = tex.sliceBaseOffset(mip, layer);
-	i64 pitch = tex.mips[i64(mip)].rowPitch;
-	if (depthLoad == GpuLoadOp.Clear) {
-		fillClearSurface(tex.bytes, base, width, height, pitch, tex.format, depth, depth, depth, 1.0, scratch);
-	}
-	if (stencilLoad == GpuLoadOp.Clear) {
-		fillClearStencilSurface(tex.bytes, base, width, height, pitch, tex.format, stencil);
-	}
+	clearSoftwareDepthStencil(tex, mip, layer, depthLoad == GpuLoadOp.Clear ? depth : null, stencilLoad == GpuLoadOp.Clear ? stencil : null);
 }

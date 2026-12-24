@@ -8,16 +8,16 @@ public enum ThemeMode : u8 { Light = 0, Dark = 1, HighContrast = 2 }
 /// Semantic color roles mapped across Light, Dark, and HighContrast themes. `Surface` is the background of windows and
 /// panels, `Elevated` that of cards and popovers, and `Canvas` what is behind the content. `AccentForeground` is for text
 /// on `Accent`, and `Border` for hairlines.
-public enum ColorToken : u8 { Surface = 0, Elevated = 1, Canvas = 2, TextPrimary = 3, TextSecondary = 4, Accent = 5, AccentForeground = 6, Border = 7, Danger = 8, Warning = 9, Success = 10 }
+public enum Ink : u8 { Surface = 0, Elevated = 1, Canvas = 2, TextPrimary = 3, TextSecondary = 4, Accent = 5, AccentForeground = 6, Border = 7, Danger = 8, Warning = 9, Success = 10 }
 
 /// Dynamic Type typography scale levels.
-public enum TypeScale : u8 { Caption = 0, Body = 1, Subheadline = 2, Headline = 3, Title = 4, LargeTitle = 5 }
+public enum Font : u8 { Caption = 0, Body = 1, Subheadline = 2, Headline = 3, Title = 4, LargeTitle = 5 }
 
 /// Spacing scale design tokens.
 public enum SpacingToken : u8 { Xs = 0, Sm = 1, Md = 2, Lg = 3, Xl = 4 }
 
 /// Corner-radius design tokens.
-public enum RadiusToken : u8 { Sm = 0, Md = 1, Lg = 2, Full = 3 }
+public enum Corner : u8 { Small = 0, Medium = 1, Large = 2, Full = 3 }
 
 /// Packs RGBA8 channels into `0xRRGGBBAA` with zero heap allocation.
 @inline @realtime public u32 packRgba(u8 r, u8 g, u8 b, u8 a = 255) {
@@ -144,93 +144,93 @@ struct ThemedColor {
 }
 
 /// `verifyContrast` says whether text in these colors can be read on these surfaces.
-@inline @realtime ThemedColor themedColor(ColorToken token) {
+@inline @realtime ThemedColor themedColor(Ink token) {
 	switch (token) {
-		case ColorToken.Surface:
+		case Ink.Surface:
 			return ThemedColor(0xF8F9FBFF, 0x181A1EFF, 0x000000FF);
-		case ColorToken.Elevated:
+		case Ink.Elevated:
 			return ThemedColor(0xFFFFFFFF, 0x24272EFF, 0x0E0E12FF);
-		case ColorToken.Canvas:
+		case Ink.Canvas:
 			return ThemedColor(0xEEF0F4FF, 0x101216FF, 0x000000FF);
-		case ColorToken.TextPrimary:
+		case Ink.TextPrimary:
 			return ThemedColor(0x14181FFF, 0xF2F4F8FF, 0xFFFFFFFF);
-		case ColorToken.TextSecondary:
+		case Ink.TextSecondary:
 			return ThemedColor(0x4A5260FF, 0xA8B0BEFF, 0xE2E8F2FF);
-		case ColorToken.Accent:
+		case Ink.Accent:
 			return ThemedColor(0x0C5CD6FF, 0x4C9AFFFF, 0x78C8FFFF);
-		case ColorToken.AccentForeground:
+		case Ink.AccentForeground:
 			return ThemedColor(0xFFFFFFFF, 0x0C1018FF, 0x000000FF);
-		case ColorToken.Border:
+		case Ink.Border:
 			return ThemedColor(0xC4CAD4FF, 0x424854FF, 0xFFFFFFFF);
-		case ColorToken.Danger:
+		case Ink.Danger:
 			return ThemedColor(0xB91C1CFF, 0xFF7676FF, 0xFF9494FF);
-		case ColorToken.Warning:
+		case Ink.Warning:
 			return ThemedColor(0x92400EFF, 0xF5B442FF, 0xFFE05CFF);
-		case ColorToken.Success:
+		case Ink.Success:
 			return ThemedColor(0x15733AFF, 0x54D686FF, 0x76F5A2FF);
 	}
 }
 
 /// Zero-allocation packed `0xRRGGBBAA` semantic color for `(mode, token)`.
-@inline @realtime public u32 themeColorRgba(ThemeMode mode, ColorToken token) {
+@inline @realtime public u32 themeColorRgba(ThemeMode mode, Ink token) {
 	return themedColor(token).inMode(mode);
 }
 
 /// Semantic `ThemeColor` value for `(mode, token)`.
-@inline @realtime public ThemeColor themeColor(ThemeMode mode, ColorToken token) {
+@inline @realtime public ThemeColor themeColor(ThemeMode mode, Ink token) {
 	return ThemeColor.fromPacked(themeColorRgba(mode, token));
 }
 
 /// Point size for Dynamic Type `scale`.
-@inline @realtime @range(min = 1) public i64 typeScaleSize(TypeScale scale) {
+@inline @realtime @range(min = 1) public i64 typeScaleSize(Font scale) {
 	switch (scale) {
-		case TypeScale.Caption:
+		case Font.Caption:
 			return 11;
-		case TypeScale.Body:
+		case Font.Body:
 			return 13;
-		case TypeScale.Subheadline:
+		case Font.Subheadline:
 			return 14;
-		case TypeScale.Headline:
+		case Font.Headline:
 			return 16;
-		case TypeScale.Title:
+		case Font.Title:
 			return 20;
-		case TypeScale.LargeTitle:
+		case Font.LargeTitle:
 			return 28;
 	}
 }
 
 /// Line height in points for Dynamic Type `scale`.
-@inline @realtime @range(min = 1) public i64 typeScaleLineHeight(TypeScale scale) {
+@inline @realtime @range(min = 1) public i64 typeScaleLineHeight(Font scale) {
 	switch (scale) {
-		case TypeScale.Caption:
+		case Font.Caption:
 			return 14;
-		case TypeScale.Body:
+		case Font.Body:
 			return 18;
-		case TypeScale.Subheadline:
+		case Font.Subheadline:
 			return 20;
-		case TypeScale.Headline:
+		case Font.Headline:
 			return 22;
-		case TypeScale.Title:
+		case Font.Title:
 			return 26;
-		case TypeScale.LargeTitle:
+		case Font.LargeTitle:
 			return 34;
 	}
 }
 
 /// CSS-compatible font weight (`400..700`) for Dynamic Type `scale`.
-@inline @realtime @range(min = 100) public i64 typeScaleWeight(TypeScale scale) {
+@inline @realtime @range(min = 100) public i64 typeScaleWeight(Font scale) {
 	switch (scale) {
-		case TypeScale.Caption:
+		case Font.Caption:
 			return 400;
-		case TypeScale.Body:
+		case Font.Body:
 			return 400;
-		case TypeScale.Subheadline:
+		case Font.Subheadline:
 			return 500;
-		case TypeScale.Headline:
+		case Font.Headline:
 			return 600;
-		case TypeScale.Title:
+		case Font.Title:
 			return 600;
-		case TypeScale.LargeTitle:
+		case Font.LargeTitle:
 			return 700;
 	}
 }
@@ -252,15 +252,15 @@ struct ThemedColor {
 }
 
 /// Pixel value for corner-radius `token`.
-@inline @realtime @range(min = 0) public i64 radiusPx(RadiusToken token) {
+@inline @realtime @range(min = 0) public i64 radiusPx(Corner token) {
 	switch (token) {
-		case RadiusToken.Sm:
+		case Corner.Small:
 			return 4;
-		case RadiusToken.Md:
+		case Corner.Medium:
 			return 8;
-		case RadiusToken.Lg:
+		case Corner.Large:
 			return 12;
-		case RadiusToken.Full:
+		case Corner.Full:
 			return 9999;
 	}
 }
@@ -287,5 +287,5 @@ struct ThemedColor {
 
 /// Verifies every semantic foreground/background pair in `mode` meets WCAG AA (`4.5`) or HighContrast AAA (`7.0`).
 @realtime public bool verifyContrast(ThemeMode mode) {
-	return wcagVerifyPaletteContrast(themeMinContrast(mode), themeColorRgba(mode, ColorToken.Surface), themeColorRgba(mode, ColorToken.Elevated), themeColorRgba(mode, ColorToken.Canvas), themeColorRgba(mode, ColorToken.TextPrimary), themeColorRgba(mode, ColorToken.TextSecondary), themeColorRgba(mode, ColorToken.Accent), themeColorRgba(mode, ColorToken.AccentForeground), themeColorRgba(mode, ColorToken.Danger), themeColorRgba(mode, ColorToken.Warning), themeColorRgba(mode, ColorToken.Success));
+	return wcagVerifyPaletteContrast(themeMinContrast(mode), themeColorRgba(mode, Ink.Surface), themeColorRgba(mode, Ink.Elevated), themeColorRgba(mode, Ink.Canvas), themeColorRgba(mode, Ink.TextPrimary), themeColorRgba(mode, Ink.TextSecondary), themeColorRgba(mode, Ink.Accent), themeColorRgba(mode, Ink.AccentForeground), themeColorRgba(mode, Ink.Danger), themeColorRgba(mode, Ink.Warning), themeColorRgba(mode, Ink.Success));
 }

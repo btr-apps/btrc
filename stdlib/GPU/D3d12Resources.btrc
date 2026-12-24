@@ -317,9 +317,6 @@ void createD3d12SampledView(ID3D12Device dev, ID3D12Resource r, GpuTextureDesc d
 /// Creates a texture in GPU memory.
 D3d12TextureEntry createD3d12Texture(ID3D12Device dev, D3d12CpuHeaps heaps, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
 	bool sampled = (desc.usage & GPU_TEXTURE_USAGE_SAMPLED) != 0;
-	if (sampled && desc.sampleCount > 1 && desc.dimension != GpuTextureDimension.D2) {
-		throw InvalidArgumentError("Direct3D 12 can't sample an array of multisampled textures");
-	}
 	D3d12HeapProperties hp = D3d12HeapProperties();
 	hp.setType(D3D12_HEAP_TYPE_DEFAULT);
 	D3d12ResourceDesc rd = D3d12ResourceDesc();
@@ -388,15 +385,17 @@ class D3d12Entries {
 	}
 }
 
-/// A resource or pipeline that the caller has closed. The GPU may still need it until `serial` has finished.
+/// A resource, pipeline or descriptor heap that is closed. The GPU may still need it until `serial` has finished.
 struct D3d12Retired {
 	i64 serial;
 	ID3D12Resource? resource;
 	ID3D12PipelineState? pipeline;
+	ID3D12DescriptorHeap? heap;
 
-	@inline @noThrow D3d12Retired(i64 serial, ID3D12Resource? resource, ID3D12PipelineState? pipeline) {
+	@inline @noThrow D3d12Retired(i64 serial, ID3D12Resource? resource, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null) {
 		self.serial = serial;
 		self.resource = resource;
 		self.pipeline = pipeline;
+		self.heap = heap;
 	}
 }

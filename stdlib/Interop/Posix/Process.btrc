@@ -33,13 +33,13 @@ public u32 gid() {
 
 /// Returns the system hostname.
 public string hostName() {
-	MemoryRange<i8> buf = MemoryRange.allocate<i8>(HOST_NAME_BUF_BYTES);
+	MemoryRange<u8> buf = MemoryRange.allocate<u8>(HOST_NAME_BUF_BYTES);
 	gethostname(buf);
 	i64 len = 0;
 	while (len < buf.length && buf[len] != 0) {
 		len += 1;
 	}
-	return string.fromBytes(buf.asBytes(), len);
+	return string.fromBytes(buf, len);
 }
 
 /// Reads an environment variable, returning `null` if unset.
