@@ -92,7 +92,7 @@ class AudioThreadsTest(unittest.TestCase):
 		if (edits % 2 == 0) { added = BiquadProcessor(); }
 		Handle<IAudioProcessor> stage = chain.add(added);
 		AudioParameters? delay = chain[first].parameters;
-		if (delay != null) { delay.parameters[DELAY_PARAM_TIME_L_MS] = f32(1 + edits % 20); }
+		if (delay != null) { delay[DELAY_PARAM_TIME_L_MS] = f32(1 + edits % 20); }
 		AudioParameters? other = chain[stage].parameters;
 		if (other != null) { other[0] = f32(edits % 7); }
 		chain.prepare(edits % 3 == 0 ? 44100.0 : 48000.0, 32 + edits % 64);

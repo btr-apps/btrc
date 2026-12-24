@@ -477,10 +477,10 @@ void main() {
 	Atomic<i64> blocks = Atomic<i64>(0);
 	Atomic<bool> finite = Atomic<bool>(true);
 	Atomic<i64> silentBlocks = Atomic<i64>(0);
-	MemoryRange<f32> tone = MemoryRange.allocate<f32>(64);
-	tone.fill(0.25);
 
 	VoidTask audio = spawn(() => {
+		MemoryRange<f32> tone = MemoryRange.allocate<f32>(64);
+		tone.fill(0.25);
 		MemoryRange<f32> left = MemoryRange.allocate<f32>(64);
 		MemoryRange<f32> right = MemoryRange.allocate<f32>(64);
 		while (!stop.get()) {

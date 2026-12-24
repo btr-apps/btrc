@@ -374,9 +374,9 @@ void main() {
 	delay.parameters[DELAY_PARAM_TIME_L_MS] = 2.0; delay.parameters[DELAY_PARAM_TIME_R_MS] = 3.0; delay.parameters[DELAY_PARAM_FEEDBACK] = 0.35; delay.parameters[DELAY_PARAM_MIX] = 0.4;
 	WaveshaperProcessor shaper = WaveshaperProcessor(WaveshaperCurve.HardClip, 3.0);
 	shaper.curve = WaveshaperCurve.SoftTanh;
-	shaper[WAVESHAPER_PARAM_OVERSAMPLE_2X] = 1.0; // 2x oversample
+	shaper.parameters[WAVESHAPER_PARAM_OVERSAMPLE_2X] = 1.0; // 2x oversample
 	ReverbProcessor verb = ReverbProcessor(1.0);
-	verb[REVERB_PARAM_PRE_DELAY_MS] = 1.0; verb[REVERB_PARAM_MIX] = 0.35;
+	verb.parameters[REVERB_PARAM_PRE_DELAY_MS] = 1.0; verb.parameters[REVERB_PARAM_MIX] = 0.35;
 	LevelMeterProcessor meter = LevelMeterProcessor(200.0, 20.0, 500.0);
 
 	Handle<IAudioProcessor> hGain = chain.add(gain);
@@ -492,7 +492,7 @@ void main() {
 	MemoryRange<f32> rwInL = MemoryRange.allocate<f32>(32); MemoryRange<f32> rwInR = MemoryRange.allocate<f32>(32);
 	Handle<SignalNode> rwBuf = gRew.addBufferInput(rwInL, rwInR);
 	DelayProcessor rwDly = DelayProcessor(100.0);
-	rwDly[DELAY_PARAM_TIME_L_MS] = 1.0; rwDly[DELAY_PARAM_TIME_R_MS] = 1.0; rwDly[DELAY_PARAM_FEEDBACK] = 0.0; rwDly[DELAY_PARAM_MIX] = 1.0;
+	rwDly.parameters[DELAY_PARAM_TIME_L_MS] = 1.0; rwDly.parameters[DELAY_PARAM_TIME_R_MS] = 1.0; rwDly.parameters[DELAY_PARAM_FEEDBACK] = 0.0; rwDly.parameters[DELAY_PARAM_MIX] = 1.0;
 	Handle<SignalNode> rwFx = gRew.addProcessor(rwDly);
 	Handle<SignalNode> rwOut = gRew.addOutput();
 	gRew.connect(rwBuf, rwFx); gRew.connect(rwFx, rwOut);
