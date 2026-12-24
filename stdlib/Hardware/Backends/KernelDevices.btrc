@@ -1,6 +1,7 @@
 //! Files and directories in which the Linux kernel describes devices, read whole. Shared by Linux and Android.
 
 import Library.Core.Bytes.Bytes;
+import Library.Core.Text.UTF8;
 import Library.Hardware.Backends.RawKernelHw;
 
 const i64 KERNEL_FILE_CHUNK_BYTES = 4096;
@@ -32,10 +33,10 @@ MemoryRange<u8> readKernelPath(string path) {
 	}
 }
 
-/// Reads the sysfs attribute at `path`, or returns an empty string when the device has no such attribute.
+/// Reads the sysfs attribute at `path`, which can hold a name as the device sent it, or returns an empty string when the device has no such attribute.
 string readSysfsText(string path) {
 	try {
-		return Bytes.toString(readKernelPath(path)).trim();
+		return UTF8.decodeLossy(readKernelPath(path)).trim();
 	} catch (PlatformError absent) {
 		return "";
 	}

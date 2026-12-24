@@ -151,8 +151,6 @@ void main() {
 
 
 class HardwareProviderTests(unittest.TestCase):
-    # Today the name keeps the stray byte, so the string isn't UTF-8.
-    @unittest.expectedFailure
     def test_a_bluetooth_name_that_is_not_utf8_reads_with_replacement_characters(self):
         lines = _run_prog("""import Library.Core.Bytes.Bytes;
 import Library.Hardware.Bluetooth;

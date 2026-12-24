@@ -6,6 +6,7 @@ import Library.Audio.Devices.CoreAudioEndpoint;
 import Library.Audio.Devices.RawAudioUnit;
 import Library.Audio.Devices.RawCoreAudioHal;
 import Library.Core.Bytes.CodecOps;
+import Library.Core.Text.UTF8;
 
 AudioPropertyAddress halAddress(u32 selector, u32 scope) {
 	AudioPropertyAddress addr = AudioPropertyAddress();
@@ -48,7 +49,7 @@ string readHalDeviceName(u32 deviceId) {
 	while (end < raw.length && raw[end] != 0) {
 		end += 1;
 	}
-	return end > 0 ? string.fromBytes(raw, end) : f"CoreAudio Device {deviceId}";
+	return end > 0 ? UTF8.decodeLossy(raw.slice(0, end)) : f"CoreAudio Device {deviceId}";
 }
 
 i32 readHalChannelCount(u32 deviceId, u32 scope) {
