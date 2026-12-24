@@ -74,10 +74,6 @@ public class MetalDriver implements IGpuBackend {
 	GpuResourceTable table;
 	MetalObjects objects;
 	Vector<MtlObject> libraries;
-	i64 drawsCount = 0;
-	i64 dispatchesCount = 0;
-	i64 copiesCount = 0;
-	i64 barriersCount = 0;
 	i64 cmdBuffersCount = 0;
 
 	MetalDriver(MetalEncoder encoder, string name, bool unifiedMemory, GpuLimits limits) {
@@ -144,10 +140,7 @@ public class MetalDriver implements IGpuBackend {
 	@inline @realtime public bool isClosed { get => self.encoder == null; }
 	@inline public GpuLimits limits { get => self.limitsVal; }
 	@inline public GpuResourceTable resources { get => self.table; }
-	@inline @realtime public i64 executedDraws { get => self.drawsCount; }
-	@inline @realtime public i64 executedDispatches { get => self.dispatchesCount; }
-	@inline @realtime public i64 executedCopies { get => self.copiesCount; }
-	@inline @realtime public i64 executedBarriers { get => self.barriersCount; }
+	@realtime public GpuCounts executed { get; private set; } = GpuCounts();
 
 	public GpuFormatSupport formatSupport(GpuFormat format) {
 		MetalEncoder open = self.requireOpen("ask for a format");
@@ -299,7 +292,7 @@ public class MetalDriver implements IGpuBackend {
 			MTLComputeCommandEncoder_dispatchThreads_threadsPerThreadgroup(enc, MtlSize(u64(threadsX), u64(threadsY), u64(threadsZ)), MtlSize(u64(x), u64(y), u64(z)));
 			open.batch.commit(0, null);
 			self.cmdBuffersCount += 1;
-			self.dispatchesCount += 1;
+			self.executed += GpuCounts(dispatches = 1);
 		} finally {
 			open.batch.abort();
 			drainPool(pool);
@@ -570,10 +563,7 @@ public class MetalDriver implements IGpuBackend {
 			if (open.batch.commit(fenceTicket, drawable)) {
 				self.cmdBuffersCount += 1;
 			}
-			self.drawsCount += open.draws;
-			self.dispatchesCount += open.dispatches;
-			self.copiesCount += open.copies;
-			self.barriersCount += open.barriers;
+			self.executed += open.counts;
 		} finally {
 			open.batch.abort();
 			drainPool(pool);
