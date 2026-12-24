@@ -144,7 +144,7 @@ def bind(workspace) -> dict[str, tuple[str, dict[str, str]]]:
     if run.inputs.cc is None:
         raise BuildError("E0147", f"{run.no_compiler()}, and it reads the headers")
     surface = conventions.load_surface(run.language)
-    system = bind_gen.active_os(surface, run.target_name)
+    system = bind_gen.active_os(surface, run.target.name)
     loaded = jobs.language({**run.base, "target": system})
     active, wrong = bind_gen.entries_of(manifest["data"], system, surface)
     if wrong:

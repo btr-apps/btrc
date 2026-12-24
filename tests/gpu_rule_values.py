@@ -11,6 +11,7 @@ void makeWith(GpuDevice dev, GpuTextureDesc desc) {
 void wrongTextureValues(GpuDevice dev, GpuDevice other) {
 	wrong("texture without a width", () => makeWith(dev, GpuTextureDesc(0, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)));
 	wrong("texture over the program's limit", () => makeWith(other, GpuTextureDesc(65, 8, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED)));
+	wrong("samples over the program's limit", () => makeWith(other, GpuTextureDesc(32, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, sampleCount = 4)));
 	wrong("six mip levels of 16 pixels", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_SAMPLED, mipLevels = 6)));
 	wrong("mip levels with samples", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET, mipLevels = 2, sampleCount = 4)));
 	wrong("samples that a shader stores", () => makeWith(dev, GpuTextureDesc(16, 16, GpuFormat.RGBA8Unorm, TEXTURE_USAGE_RENDER_TARGET | TEXTURE_USAGE_STORAGE, sampleCount = 4)));
@@ -210,6 +211,7 @@ void runValues(GpuDevice dev, GpuDevice other, Kernels k) {
 VALUES_EXPECTED = [
     "texture without a width: InvalidArgumentError",
     "texture over the program's limit: InvalidArgumentError",
+    "samples over the program's limit: InvalidArgumentError",
     "six mip levels of 16 pixels: InvalidArgumentError",
     "mip levels with samples: InvalidArgumentError",
     "samples that a shader stores: InvalidArgumentError",

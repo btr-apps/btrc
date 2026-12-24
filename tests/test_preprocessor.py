@@ -22,7 +22,7 @@ from btrc import bind_c, bind_pp, bind_scan, conventions, loader  # noqa: E402
 
 CLANG = shutil.which("clang") or ""
 TRIPLES = {"linux": "x86_64-linux-gnu", "windows": "x86_64-windows-gnu", "android": "aarch64-linux-android28",
-           "web": "wasm32-wasi"}
+           "web": "wasm32-wasi", "linux aarch64": "aarch64-linux-gnu", "windows aarch64": "aarch64-windows-gnu"}
 if sys.platform == "darwin":
     TRIPLES.update(macos="arm64-apple-macosx14.0", ios="arm64-apple-ios17.0")
 # What depends on the version of a compiler or on its flags, and isn't in the tables. Zig, the compiler for Windows,
@@ -64,8 +64,9 @@ class AnotherSystem(unittest.TestCase):
         cls.conventions = conventions.load_conventions(cls.language)
 
     def source(self, target: str, text: str, folders=()) -> bind_pp.Source:
-        family = {"macos": "apple", "ios": "apple", "windows": "windows"}.get(target, "posix")
-        convention = self.conventions[family].compiled_for(self.language.targets, target, [])
+        system, _, processor = target.partition(" ")
+        family = {"macos": "apple", "ios": "apple", "windows": "windows"}.get(system, "posix")
+        convention = self.conventions[family].compiled_for(self.language.targets, system, [], processor=processor)
         if folders:
             convention = dataclasses.replace(convention, command=(*convention.command, "-iquote", str(folders[0])))
         return bind_pp.Source(in_folders(convention, folders), text)

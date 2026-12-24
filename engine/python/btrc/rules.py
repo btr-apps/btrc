@@ -380,6 +380,7 @@ def inherits(checker: Checker, core: Core) -> None:
     static_cat = layout.static_init_cat(language, checker.target)
     for node in every(core):
         if node.feature.kind in mem_kinds and "Variable" in node.feature.declares:
+            layout.check_static(type, node.word, marked(node, "declares").text)
             vp = next((p for p in node.feature.parameters if p.has("declares") and p.takes == "Variable"), None)
             for p, v in zip(node.feature.parameters, node.values):
                 if p.takes == "value" and isinstance(v, Core) and not node.feature.effects:  # its value is code
