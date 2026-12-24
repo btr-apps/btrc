@@ -91,8 +91,6 @@ public struct KeyChord {
 		self.modifiers = (primary ? MODIFIER_PRIMARY : 0) | (ctrl ? MODIFIER_CTRL : 0) | (alt ? MODIFIER_ALT : 0) | (shift ? MODIFIER_SHIFT : 0) | (meta ? MODIFIER_META : 0);
 	}
 
-	@inline @realtime bool hasKey { get => !self.name.isNone; }
-
 	@inline @realtime public bool primary { get => (self.modifiers & MODIFIER_PRIMARY) != 0; }
 	@inline @realtime public bool ctrl { get => (self.modifiers & MODIFIER_CTRL) != 0; }
 	@inline @realtime public bool alt { get => (self.modifiers & MODIFIER_ALT) != 0; }
@@ -103,28 +101,25 @@ public struct KeyChord {
 	public string key { get => self.name.toString(); }
 
 	/// Reads a chord such as `"Primary+Shift+Z"`, `"Cmd+K"`, `"Ctrl+0"` or `"Escape"`. Null when a modifier isn't known,
-	/// or when the key has no name or one longer than 16 bytes.
+	/// or when the key has no name or one longer than 16 bytes. Reading a chord allocates nothing.
 	public static KeyChord? parse(string raw) {
-		KeyChord made = KeyChord.read(raw);
-		return made.hasKey ? made : null;
-	}
-
-	/// The same as `parse`, with a chord that has no key in place of null, which needs no allocation.
-	static KeyChord read(string raw) {
-		KeyChord made = KeyChord(KeyName(0, 0));
 		u8 held = 0;
 		i64 start = 0;
 		for (i64 at = 0; at < raw.length; at += 1) {
 			if (raw.byteAt(at) == '+') {
 				u8 modifier = KeyChord.modifierNamed(KeyName.read(raw, start, at));
 				if (modifier == 0) {
-					return made;
+					return null;
 				}
 				held |= modifier;
 				start = at + 1;
 			}
 		}
-		made.name = KeyName.read(raw, start, raw.length);
+		KeyName key = KeyName.read(raw, start, raw.length);
+		if (key.isNone) {
+			return null;
+		}
+		KeyChord made = KeyChord(key);
 		made.modifiers = held;
 		return made;
 	}
@@ -298,8 +293,8 @@ public class Keymap {
 
 	/// Resolves and dispatches the chord written in `rawChord`, for a caller that has only its text. See `press`.
 	public KeyDispatchOutcome dispatch(string rawChord, CommandDispatcher dispatcher, bool isApple, i64 timestampNanos = 0) {
-		KeyChord incoming = KeyChord.read(rawChord);
-		return incoming.hasKey ? self.press(incoming, dispatcher, isApple, timestampNanos) : KeyDispatchOutcome.Unhandled;
+		KeyChord? incoming = KeyChord.parse(rawChord);
+		return incoming != null ? self.press(incoming, dispatcher, isApple, timestampNanos) : KeyDispatchOutcome.Unhandled;
 	}
 
 	/// Resolves `incoming` against the bindings and dispatches its command, returning the `KeyDispatchOutcome`.
