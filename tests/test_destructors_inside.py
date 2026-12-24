@@ -349,5 +349,186 @@ void main() {
 """)
 
 
+    # Today the older call goes on with its own window, so cells show the wrong items, or some are missing.
+    @unittest.expectedFailure
+    def test_a_viewport_that_is_shown_again(self):
+        self.none_wrong("UI", """UI.Backends.GpuSdfBackend UI.ControlCatalog UI.Geometry UI.ThemeCatalog UI.Tree.ControlHost
+                        UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.VirtualIndex""", """
+/// The item and the text of each cell, in order.
+string shown(ControlHost host, Viewport view) {
+	StringBuilder text = StringBuilder();
+	for cell in view.visibleCells() { text.append(f"{cell.itemIndex}={host.tree.textOf(cell.slot.rootHandle)} "); }
+	return text.toString();
+}
+(Function<void()>, Function<void()>, Function<bool()>) run(bool isUniform, i64 what) {
+	ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
+	u64 root = host.createNode(ControlKind.Viewport, "root");
+	ElementPool pool = ElementPool();
+	pool.registerTemplate(1, (ControlHost host, u64 parent, i64 index) => {
+		u64 row = host.createNode(ControlKind.Label, f"row {index}");
+		host.appendChild(parent, row);
+		return PoolSlot(1, index, row, Vector<u64>());
+	}, (ControlHost host, PoolSlot slot) => { host.tree.setText(slot.rootHandle, ""); });
+	VirtualIndex rows = isUniform ? VirtualIndex.uniform(1000, 32.0) : VirtualIndex.variable(1000, 32.0);
+	Viewport view = Viewport(ViewportMode.ScrollY, rows, pool, 1, 640.0, 160.0, 1, 1.0, 1, 0.0);
+	Function<void(i64)> show = (items) => {
+		view.syncVisible(host, root, items, (ControlHost host, PoolSlot slot, i64 item, Rect _at) => {
+			host.tree.setText(slot.rootHandle, f"{item}");
+		});
+	};
+	Function<void()> change = () => show(1000);
+	if (what == 1) { change = () => { view.scrollTo(0.0, 6400.0); show(1000); }; }
+	if (what == 2) { change = () => show(0); }
+	Function<bool()> isRight = () => {
+		string now = shown(host, view);
+		bool isEmpty = what == 2 && now.isEmpty;
+		if (pool.activeSlotCount != view.visibleCells().length || host.tree.nodeCount != 1 + pool.totalSlotCount) { return false; }
+		for cell in view.visibleCells() {
+			if (cell.slot.boundItemKey != cell.itemIndex) { return false; }
+		}
+		show(1000);
+		return isEmpty || now == shown(host, view);
+	};
+	return (() => show(1000), change, isRight);
+}
+void main() {
+	i64 places = 0;
+	for (i64 what = 0; what < 3; what += 1) {
+		places += atEachPlace(f"rows of one height, change {what}", () => run(true, what));
+		places += atEachPlace(f"rows of any height, change {what}", () => run(false, what));
+	}
+	tell(places);
+}
+""")
+
+    # Today the older call copies what a newer one made larger into arrays that are too small.
+    @unittest.expectedFailure
+    def test_a_layout_that_grows(self):
+        self.none_wrong("UI", "UI.Geometry UI.Layout.LayoutEngine UI.Tree.ViewTree UI.ControlCatalog", """
+void addRows(ViewTree tree, u64 root, Vector<u64> rows, i64 count) {
+	for (i64 index = 0; index < count; index += 1) {
+		u64 row = tree.createNode(ControlKind.Label);
+		tree.setText(row, "row");
+		tree.appendChild(root, row);
+		rows.push(row);
+	}
+}
+(Function<void()>, Function<void()>, Function<bool()>) run(i64 more) {
+	ViewTree tree = ViewTree(16);
+	LayoutEngine engine = LayoutEngine(4);
+	u64 root = tree.createNode(ControlKind.Grid);
+	Vector<u64> rows = Vector<u64>(2048);
+	addRows(tree, root, rows, 100);
+	Function<void()> solve = () => { engine.solve(tree, root, 640.0, 480.0); };
+	Function<void()> change = () => {
+		addRows(tree, root, rows, more);
+		solve();
+	};
+	Function<bool()> isRight = () => {
+		LayoutFrame frame = engine.frame;
+		if (frame.capacity <= rows.length) { return false; }
+		// Each of the frame's arrays has as many places as it says.
+		frame.rectTupleAtSlot(frame.capacity - 1);
+		frame.invalidateSlot(frame.capacity - 1);
+		frame.topoSlotAt(frame.capacity - 1);
+		f64 bottom = -1.0;
+		for row in rows {
+			Rect? at = frame.rectOf(tree, row);
+			if (at == null || at.y <= bottom) { return false; }
+			bottom = at.y;
+		}
+		return true;
+	};
+	return (solve, change, isRight);
+}
+void main() { tell(atEachPlace("as many rows", () => run(0)) + atEachPlace("more rows", () => run(900))); }
+""")
+
+    # Today the older call puts arrays in place that lack what a newer one added.
+    @unittest.expectedFailure
+    def test_an_input_map_that_gets_actions(self):
+        self.none_wrong("Game", "Game.InputMap", """
+(Function<void()>, Function<void()>, Function<bool()>) run(i64 what) {
+	InputMap input = InputMap(8);
+	Set<u32> actions = Set<u32>();
+	Function<void(u32)> add = (action) => {
+		actions.add(action);
+		input.registerAction(action);
+	};
+	for (u32 action = 0; action < 8; action += 1) { add(action); }
+	Function<void()> change = () => add(100);
+	if (what == 1) { change = () => add(101); }
+	if (what == 2) { change = () => { for (u32 action = 200; action < 230; action += 1) { add(action); } }; }
+	Function<bool()> isRight = () => {
+		if (input.actionCount != actions.length) { return false; }
+		// Each action has a state of its own: only those bound so far are pressed.
+		Vector<u32> all = actions.toVector();
+		input.setPointerButton(PointerButton.Left, true);
+		for (i64 bound = 0; bound < all.length; bound += 1) {
+			input.bindPointerButton(all[bound], PointerButton.Left);
+			input.tick(0.01);
+			for (i64 index = 0; index < all.length; index += 1) {
+				if (input.isPressed(all[index]) != (index <= bound)) { return false; }
+			}
+		}
+		return true;
+	};
+	return (() => add(100), change, isRight);
+}
+void main() {
+	i64 places = 0;
+	for (i64 what = 0; what < 3; what += 1) { places += atEachPlace(f"change {what}", () => run(what)); }
+	tell(places);
+}
+""")
+
+    # Today the menu is empty while its items are made, and then it has those of both calls.
+    @unittest.expectedFailure
+    @unittest.skipIf(sys.platform == "darwin", "no collection starts while a menu's items are callbacks that C has")
+    def test_a_menu_that_gets_other_items(self):
+        self.none_wrong("UI", "UI.Services.Menu", """
+class Holder {
+	public Menu menu;
+	public Vector<string> chosen;
+	public Holder(Vector<MenuItemSpec> items) {
+		Vector<string> chosen = Vector<string>();
+		self.chosen = chosen;
+		self.menu = Menu("File", items, null, (string id) => { chosen.push(id); });
+	}
+	~Holder() { self.menu.close(); }
+}
+Vector<MenuItemSpec> itemsOf(string name) {
+	return [MenuItemSpec.item(f"{name} 1", "One"), MenuItemSpec.separator(),
+		MenuItemSpec.submenuItem(f"{name} more", "More", [MenuItemSpec.item(f"{name} 2", "Two")]), MenuItemSpec.item(f"{name} 3", "Three")];
+}
+(Function<void()>, Function<void()>, Function<bool()>) run(i64 what) {
+	Vector<MenuItemSpec> first = itemsOf("a");
+	Vector<MenuItemSpec> second = what == 0 ? itemsOf("b") : Vector<MenuItemSpec>();
+	Holder holder = Holder(itemsOf("old"));
+	Function<void()> change = () => holder.menu.setItems(second);
+	if (what == 2) { change = () => holder.menu.close(); }
+	Function<bool()> isRight = () => {
+		if (what == 2) { return holder.menu.isClosed; }
+		bool isRight = holder.menu.itemCount == second.length;
+		for name in ["old", "a", "b"] {
+			for (i64 number = 1; number < 4; number += 1) {
+				string id = f"{name} {number}";
+				holder.chosen.clear();
+				bool isThere = holder.menu.triggerItem(id);
+				isRight = isRight && isThere == (what == 0 && name == "b") && holder.chosen.length == (isThere ? 1 : 0);
+			}
+		}
+		return isRight;
+	};
+	return (() => holder.menu.setItems(first), change, isRight);
+}
+void main() {
+	i64 places = 0;
+	for (i64 what = 0; what < 3; what += 1) { places += atEachPlace(f"change {what}", () => run(what)); }
+	tell(places);
+}
+""")
+
+
 if __name__ == "__main__":
     unittest.main()

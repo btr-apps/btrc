@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 
 from btrc.build import build  # noqa: E402
+from native_macos import live_session  # noqa: E402
 
 FAILING = """
 const i64 FAIL_AT = i64(1) << 40;
@@ -513,6 +514,205 @@ void main() {
 		}
 	} finally {
 		scheduler.close();
+	}
+	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
+}
+""")
+
+    # Today the menu has lost its items then, and has only some of the new ones.
+    @unittest.expectedFailure
+    @(live_session if sys.platform == "darwin" else lambda test: test)
+    def test_a_menu_that_has_no_room(self):
+        self.prints(["failed true, wrong 0"], "UI", "UI.Services.Menu", """
+class Count { public i64 count = 0; }
+class Holder {
+	public Menu menu;
+	public Vector<string> chosen;
+	public Holder(Vector<MenuItemSpec> items) {
+		Vector<string> chosen = Vector<string>();
+		self.chosen = chosen;
+		self.menu = Menu("File", items, null, (string id) => { chosen.push(id); });
+	}
+	~Holder() { self.menu.close(); }
+	/// Whether the menu has the items of `itemsOf(name, size)` and no others.
+	public bool has(string name, i64 size) {
+		bool isRight = self.menu.itemCount == size * 3;
+		for other in ["old", "new"] {
+			for (i64 index = 0; index < 4; index += 1) {
+				for kind in ["item", "under"] {
+					string id = f"{other} {kind} {index}";
+					self.chosen.clear();
+					bool isThere = self.menu.triggerItem(id);
+					isRight = isRight && isThere == (other == name && index < size) && self.chosen.length == (isThere ? 1 : 0);
+				}
+			}
+		}
+		return isRight;
+	}
+}
+Vector<MenuItemSpec> itemsOf(string name, i64 size) {
+	Vector<MenuItemSpec> items = Vector<MenuItemSpec>();
+	for (i64 index = 0; index < size; index += 1) {
+		items.push(MenuItemSpec.item(f"{name} item {index}", "Item", "Cmd+K"));
+		items.push(MenuItemSpec.separator());
+		items.push(MenuItemSpec.submenuItem(f"{name} more {index}", "More", [MenuItemSpec.item(f"{name} under {index}", "Under")]));
+	}
+	return items;
+}
+bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
+	Holder holder = Holder(itemsOf("old", size));
+	Vector<MenuItemSpec> items = itemsOf("new", size + 1);
+	bool hasFailed = false;
+	failAt(at, again);
+	try {
+		holder.menu.setItems(items);
+	} catch (OutOfMemory error) {
+		hasFailed = true;
+	}
+	failAt(0);
+	bool isRight = hasFailed ? holder.has("old", size) : holder.has("new", size + 1);
+	holder.menu.setItems(items);
+	wrong.count += isRight && holder.has("new", size + 1) ? 0 : 1;
+	return hasFailed;
+}
+void main() {
+	Count wrong = Count();
+	i64 failures = 0;
+	for (i64 size = 0; size < 3; size += 1) {
+		for (i64 again = 0; again < 2; again += 1) {
+			i64 at = 1;
+			while (isFailing(size, at, again, wrong)) { at += 1; failures += 1; }
+		}
+	}
+	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
+}
+""")
+
+    # Today the action counts then, but the map doesn't find it.
+    @unittest.expectedFailure
+    def test_an_input_map_that_has_no_room(self):
+        self.prints(["failed true, wrong 0"], "Game", "Game.InputMap", """
+class Count { public i64 count = 0; }
+bool isFailing(i64 size, i64 at, i64 again, Count wrong) {
+	InputMap input = InputMap(8);
+	for (i64 action = 0; action < size; action += 1) { input.registerAction(u32(action)); }
+	bool hasFailed = false;
+	failAt(at, again);
+	try {
+		input.registerAction(u32(size));
+	} catch (OutOfMemory error) {
+		hasFailed = true;
+	}
+	failAt(0);
+	bool isRight = input.actionCount == size + (hasFailed ? 0 : 1) && input.hasAction(u32(size)) != hasFailed;
+	input.registerAction(u32(size));
+	// Each action has a state of its own.
+	input.setPointerButton(PointerButton.Left, true);
+	input.bindPointerButton(u32(size), PointerButton.Left);
+	input.tick(0.01);
+	for (i64 action = 0; action <= size; action += 1) { isRight = isRight && input.isPressed(u32(action)) == (action == size); }
+	wrong.count += isRight && input.actionCount == size + 1 ? 0 : 1;
+	return hasFailed;
+}
+void main() {
+	Count wrong = Count();
+	i64 failures = 0;
+	for (i64 again = 0; again < 3; again += 1) {
+		for (i64 size = 0; size < 40; size += 1) {
+			i64 at = 1;
+			while (isFailing(size, at, again, wrong)) { at += 1; failures += 1; }
+		}
+	}
+	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
+}
+""")
+
+    # Today a row that was being mounted or let go is lost: no slot has it, or its slot is neither free nor an item's.
+    @unittest.expectedFailure
+    def test_a_viewport_that_has_no_room(self):
+        self.prints(["failed true, wrong 0"], "UI", """UI.Backends.GpuSdfBackend UI.ControlCatalog UI.Geometry UI.ThemeCatalog UI.Tree.ControlHost
+                    UI.Tree.ElementPool UI.Virtual.Viewport UI.Virtual.VirtualIndex""", """
+class Count { public i64 count = 0; }
+class Shown {
+	public ControlHost host = ControlHost(GpuSdfBackend(320, 240, ThemeMode.Dark), 64);
+	public ElementPool pool;
+	public Viewport view;
+	public u64 root = 0;
+	public string prefix = "old";
+	public Shown(bool isUniform) {
+		ElementPool pool = ElementPool();
+		pool.registerTemplate(1, (ControlHost host, u64 parent, i64 index) => {
+			u64 row = host.createNode(ControlKind.Label);
+			try {
+				host.appendChild(parent, row);
+				return PoolSlot(1, index, row, Vector<u64>());
+			} catch (IError error) {
+				host.destroySubtree(row);
+				throw error;
+			}
+		}, (ControlHost host, PoolSlot slot) => { host.tree.setText(slot.rootHandle, ""); });
+		VirtualIndex rows = isUniform ? VirtualIndex.uniform(1000, 32.0) : VirtualIndex.variable(1000, 32.0);
+		self.pool = pool;
+		self.view = Viewport(ViewportMode.ScrollY, rows, pool, 1, 640.0, 160.0, 1, 1.0, 1, 0.0);
+		self.root = self.host.createNode(ControlKind.Viewport, "root");
+	}
+	public void show(ICellBinder cells, bool scrolled) { self.view.showCells(self.host, self.root, 1000, cells, scrolled); }
+	/// Whether all cells of the window are there with their own text.
+	public bool isRight(i64 first) {
+		i64 next = first;
+		for cell in self.view.visibleCells() {
+			if (cell.itemIndex != next || cell.slot.boundItemKey != next || self.host.tree.textOf(cell.slot.rootHandle) != f"{self.prefix} {next}") { return false; }
+			next += 1;
+		}
+		return next == self.view.visibleEnd && self.pool.activeSlotCount == next - first;
+	}
+	/// Whether each slot is either free or an item's.
+	public bool isWhole { get => self.pool.freeSlotCount + self.pool.activeSlotCount == self.pool.totalSlotCount; }
+	/// Whether there are nodes that are no slot's. `destroySubtree` takes memory, so after a second failure there can be.
+	public bool hasLostNodes { get => self.host.tree.nodeCount != 1 + self.pool.totalSlotCount; }
+}
+class Rows implements ICellBinder {
+	@weak Shown? shown;
+	public Rows(Shown shown) { self.shown = shown; }
+	public void bindCell(ControlHost host, PoolSlot slot, i64 item, Rect at) {
+		Shown? shown = self.shown;
+		if (shown != null) { host.tree.setText(slot.rootHandle, f"{shown.prefix} {item}"); }
+	}
+}
+/// Shows the rows for the first time, or after a scroll, a change of what they show, or both.
+bool isFailing(bool isUniform, i64 what, i64 at, i64 again, Count wrong) {
+	Shown shown = Shown(isUniform);
+	Rows rows = Rows(shown);
+	if (what > 0) { shown.show(rows, false); }
+	if ((what & 1) != 0) { shown.view.scrollTo(0.0, 96.0); }
+	if (what > 1) {
+		shown.prefix = "new";
+		shown.view.markChanged();
+	}
+	bool hasFailed = false;
+	failAt(at, again);
+	try {
+		shown.show(rows, true);
+	} catch (OutOfMemory error) {
+		hasFailed = true;
+	}
+	failAt(0);
+	i64 first = (what & 1) != 0 ? 2 : 0;
+	bool isRight = shown.isWhole && (hasFailed || shown.isRight(first)) && (again > 0 || !shown.hasLostNodes);
+	shown.show(rows, true);
+	wrong.count += isRight && shown.isWhole && shown.isRight(first) ? 0 : 1;
+	return hasFailed;
+}
+void main() {
+	Count wrong = Count();
+	i64 failures = 0;
+	for (i64 again = 0; again < 3; again += 1) {
+		for (i64 what = 0; what < 4; what += 1) {
+			i64 at = 1;
+			while (isFailing(true, what, at, again, wrong)) { at += 1; failures += 1; }
+			at = 1;
+			while (isFailing(false, what, at, again, wrong)) { at += 1; failures += 1; }
+		}
 	}
 	Console.print(f"failed {failures > 50}, wrong {wrong.count}");
 }
