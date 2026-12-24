@@ -491,7 +491,7 @@ irreducible conditional;
 @emit("%vertex") irreducible gpuVertexIndex;
 @emit("%instance") irreducible gpuInstanceIndex;
 @emit("%pixel") irreducible gpuPixelPosition;
-@emit("(do barrier 80 (i 9))") irreducible workgroupBarrier;
+@emit("(do barrier 80 (i 11))") irreducible waitForWorkgroup;
 @emit("(do discard 82 (int %t_i1 1))") irreducible discardPixel;
 @when(T, value) @emit("(int %t_i64 {T.stride})") irreducible sizeOf;
 @when(T, value) @emit("(int %t_i64 {T.align})") irreducible alignOf;

@@ -611,7 +611,7 @@ irreducible gpuWorkgroupId;
 @emit("(ld {Vec4<f32>} %g_fpos)",
 	declarations = "(once pin_v4f32 6 (ins 32 %pin_v4f32 1 {Vec4<f32>}))\n(var_glb 8 59 %pin_v4f32 %g_fpos 1)\n(once dec_fpos 5 (ins 71 %g_fpos 11 15))")
 irreducible gpuPixelPosition;
-@emit("(eff 224 (kon 43 %t_u32 2) (kon 43 %t_u32 2) (kon 43 %t_u32 264))") irreducible workgroupBarrier;
+@emit("(eff 224 (kon 43 %t_u32 2) (kon 43 %t_u32 2) (kon 43 %t_u32 328))") irreducible waitForWorkgroup;
 @emit("(eff 252)") irreducible discardPixel;
 @when(T, value) @emit("(kon 43 {helper.t_i64} w64:{T.stride})") irreducible sizeOf;
 @when(T, value) @emit("(kon 43 {helper.t_i64} w64:{T.align})") irreducible alignOf;

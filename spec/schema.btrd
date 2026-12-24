@@ -560,6 +560,14 @@ annotation context;
 @on(code, feature)
 annotation scope;
 
+/// On a declaration: the threads of a workgroup run its body together. On a statement: it is one for the whole workgroup,
+/// so it stands in such a body itself. One with `wait`, where each thread waits for the others, can stand in a loop there
+/// too, and then no thread leaves the loop or the body early. A template named `waiting` is for a node that has such a
+/// statement in it, `kept` for a declaration of a variable that a thread keeps while the others run, and `member` has that
+/// variable in the memory of the workgroup, where `{kept}` puts it.
+@on(feature) @takes(0, 1) @words(wait)
+annotation workgroup;
+
 /// The code in this parameter is the declaration's body. No other declaration sees it, so a change
 /// to it rebuilds no other declaration.
 @on(code, value)

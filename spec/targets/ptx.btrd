@@ -413,6 +413,6 @@ irreducible conditional;
 @emit("%thread") irreducible gpuGlobalId;
 @emit("%inGroup") irreducible gpuLocalId;
 @emit("%group") irreducible gpuWorkgroupId;
-@emit("(eff \"bar.sync 0;\")") irreducible workgroupBarrier;
+@emit("(eff \"bar.sync 0;\")") irreducible waitForWorkgroup;
 @when(T, value) @emit("{T.stride}") irreducible sizeOf;
 @when(T, value) @emit("{T.align}") irreducible alignOf;

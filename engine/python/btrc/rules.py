@@ -15,7 +15,7 @@ since the same facts say what is in it: see @virtual and @synthesized(virtualTab
 
 from collections.abc import Callable
 
-from . import captures, constant_rules, effects, elements, layout, ownership
+from . import captures, constant_rules, effects, elements, layout, ownership, workgroups
 from .intervals import check_range_override, const_int, constant
 from .flow_analysis import ends, every, marked, steps, within
 from .inference import Core
@@ -40,7 +40,7 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
         checker.lasting = taken.lasting(declaration)
     elements.change(checker, declaration)
     elements.read_in_place(checker, declaration)
-    if checker.table.native:  # only these packages can name a cell
+    if checker.has_places:
         elements.check_copied(checker, declaration)
     if checker.has_exhaustive:
         check_exhaustive(checker, declaration)
@@ -51,6 +51,8 @@ def check(checker: Checker, declaration: Core) -> tuple[bool, list[str]] | None:
                 p.takes == "Function" for p in st.parameters):
             raise CheckError(n.word, "E0108", f"'{n.feature.label}' is write-only and can't be read")
     function = within(declaration, lambda parameter: parameter.has("body"))
+    if checker.has_workgroup:
+        workgroups.check(function, declaration)
     if function is None:
         declared = within(declaration, lambda parameter: parameter.has("declares") and parameter.takes == "Variable")
         if declared is not None and declared.feature.kind == checker.language.top:
