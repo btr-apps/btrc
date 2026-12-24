@@ -286,8 +286,6 @@ void main() {
 }
 """)
 
-    # Today it makes a range of the text's bytes for each call.
-    @unittest.expectedFailure
     def test_a_checksum_of_text_allocates_nothing(self):
         self.prints(["0"], """
 import Library.Core.Bytes.CRC32;
