@@ -28,22 +28,12 @@ public class ConfirmationError extends Error {
 struct RegisteredCommand {
 	const Command command;
 	const Function<JSONValue(CommandArguments)> handler;
-
-	RegisteredCommand(Command command, Function<JSONValue(CommandArguments)> handler) {
-		self.command = command;
-		self.handler = handler;
-	}
 }
 
 /// A command that ran in a transaction, for the journal.
 struct LoggedCommand {
 	const string name;
 	const string arguments;
-
-	LoggedCommand(string name, string arguments) {
-		self.name = name;
-		self.arguments = arguments;
-	}
 }
 
 /// Every command of a program. A menu, a button, a shortcut, the command line and MCP all run one with `execute`, so all of
