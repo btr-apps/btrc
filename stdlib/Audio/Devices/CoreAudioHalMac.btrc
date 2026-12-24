@@ -1,179 +1,146 @@
-//! macOS CoreAudio HAL live device enumeration and hardware rate/buffer queries over `CoreAudio/AudioHardware.h`.
+//! macOS CoreAudio HAL device list, live rate and buffer size queries, and stream endpoint selection.
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.CoreAudioConstants;
+import Library.Audio.Devices.CoreAudioEndpoint;
 import Library.Audio.Devices.RawCoreAudioHal;
 import Library.Core.Bytes.CodecOps;
 
-const i64 CA_MAX_DEVICE_BYTES = 65536;
-const i64 CA_MAX_NAME_BYTES = 512;
-const i64 CA_MAX_STREAM_CFG_BYTES = 16384;
-
-u32 readHalU32Prop(u32 objId, u32 selector, u32 scope, u32 element, u32 fallback) {
+AudioPropertyAddress halAddress(u32 selector, u32 scope) {
 	AudioPropertyAddress addr = AudioPropertyAddress();
 	addr.setSelector(selector);
 	addr.setScope(scope);
-	addr.setElement(element);
-	if (!AudioObjectHasProperty(objId, addr)) {
-		return fallback;
-	}
-	try {
-		MemoryRange<u8> raw = MemoryRange.allocate<u8>(4);
-		u32 got = AudioObjectGetPropertyData(objId, addr, 0, null, raw);
-		if (got < 4) {
-			return fallback;
-		}
-		return CodecOps.readU32LE(raw, 0);
-	} catch (IError ignored) {
-		return fallback;
-	}
+	addr.setElement(kAudioObjectPropertyElementMain());
+	return addr;
 }
 
-f64 readHalF64Prop(u32 objId, u32 selector, u32 scope, u32 element, f64 fallback) {
-	AudioPropertyAddress addr = AudioPropertyAddress();
-	addr.setSelector(selector);
-	addr.setScope(scope);
-	addr.setElement(element);
-	if (!AudioObjectHasProperty(objId, addr)) {
-		return fallback;
+/// Returns the bytes of one HAL property, or an empty range when the object does not have it.
+MemoryRange<u8> readHalProperty(u32 objectId, u32 selector, u32 scope) {
+	AudioPropertyAddress addr = halAddress(selector, scope);
+	if (!AudioObjectHasProperty(objectId, addr)) {
+		return MemoryRange.allocate<u8>(0);
 	}
-	try {
-		MemoryRange<u8> raw = MemoryRange.allocate<u8>(8);
-		u32 got = AudioObjectGetPropertyData(objId, addr, 0, null, raw);
-		if (got < 8) {
-			return fallback;
-		}
-		f64 v = Math.f64FromBits(CodecOps.readU64LE(raw, 0));
-		return (Math.isFinite(v) && v > 0.0) ? v : fallback;
-	} catch (IError ignored) {
-		return fallback;
+	u32 size = AudioObjectGetPropertyDataSize(objectId, addr, 0, null);
+	MemoryRange<u8> raw = MemoryRange.allocate<u8>(i64(size));
+	u32 got = AudioObjectGetPropertyData(objectId, addr, 0, null, raw);
+	if (i64(got) >= raw.length) {
+		return raw;
 	}
+	MemoryRange<u8> filled = MemoryRange.allocate<u8>(i64(got));
+	filled.copyRange(0, raw, 0, i64(got));
+	return filled;
 }
 
-string readHalCStringProp(u32 objId, u32 selector, u32 scope, u32 element, string fallback) {
-	AudioPropertyAddress addr = AudioPropertyAddress();
-	addr.setSelector(selector);
-	addr.setScope(scope);
-	addr.setElement(element);
-	if (!AudioObjectHasProperty(objId, addr)) {
-		return fallback;
+u32 readHalU32(u32 objectId, u32 selector, u32 scope) {
+	MemoryRange<u8> raw = readHalProperty(objectId, selector, scope);
+	return raw.length >= 4 ? CodecOps.readU32LE(raw, 0) : 0;
+}
+
+f64 readHalF64(u32 objectId, u32 selector, u32 scope) {
+	MemoryRange<u8> raw = readHalProperty(objectId, selector, scope);
+	return raw.length >= 8 ? Math.f64FromBits(CodecOps.readU64LE(raw, 0)) : 0.0;
+}
+
+string readHalDeviceName(u32 deviceId) {
+	MemoryRange<u8> raw = readHalProperty(deviceId, kAudioDevicePropertyDeviceName(), kAudioObjectPropertyScopeGlobal());
+	i64 end = 0;
+	while (end < raw.length && raw[end] != 0) {
+		end += 1;
 	}
-	u32 byteLen = 0;
-	try {
-		byteLen = AudioObjectGetPropertyDataSize(objId, addr, 0, null);
-	} catch (IError ignored) {
-		return fallback;
-	}
-	if (byteLen == 0) {
-		return fallback;
-	}
-	i64 cap = Math.min(i64(byteLen), CA_MAX_NAME_BYTES);
-	try {
-		MemoryRange<u8> bytes = MemoryRange.allocate<u8>(cap);
-		u32 got = AudioObjectGetPropertyData(objId, addr, 0, null, bytes);
-		i64 lim = Math.min(i64(got), cap);
-		i64 nul = 0;
-		while (nul < lim && bytes[nul] != 0) {
-			nul += 1;
-		}
-		if (nul <= 0) {
-			return fallback;
-		}
-		return string.fromBytes(bytes, nul);
-	} catch (IError ignored) {
-		return fallback;
-	}
+	return end > 0 ? string.fromBytes(raw, end) : f"CoreAudio Device {deviceId}";
 }
 
 i32 readHalChannelCount(u32 deviceId, u32 scope) {
-	AudioPropertyAddress addr = AudioPropertyAddress();
-	addr.setSelector(kAudioDevicePropertyStreamConfiguration());
-	addr.setScope(scope);
-	addr.setElement(kAudioObjectPropertyElementMain());
-	if (!AudioObjectHasProperty(deviceId, addr)) {
+	MemoryRange<u8> raw = readHalProperty(deviceId, kAudioDevicePropertyStreamConfiguration(), scope);
+	if (raw.length < 4) {
 		return 0;
 	}
-	u32 byteLen = 0;
-	try {
-		byteLen = AudioObjectGetPropertyDataSize(deviceId, addr, 0, null);
-	} catch (IError ignored) {
-		return 0;
+	u32 bufferCount = CodecOps.readU32LE(raw, 0);
+	i64 stride = AudioBufferRec.byteSize();
+	i64 offset = AudioBufferListRec.byteSize() - stride;
+	i32 total = 0;
+	for (u32 b = 0; b < bufferCount && offset + 4 <= raw.length; b += 1) {
+		total += i32(CodecOps.readU32LE(raw, offset));
+		offset += stride;
 	}
-	if (byteLen < 4 || i64(byteLen) > CA_MAX_STREAM_CFG_BYTES) {
-		return 0;
-	}
-	i64 cap = i64(byteLen);
-	try {
-		MemoryRange<u8> raw = MemoryRange.allocate<u8>(cap);
-		u32 got = AudioObjectGetPropertyData(deviceId, addr, 0, null, raw);
-		i64 lim = Math.min(i64(got), cap);
-		if (lim < 4) {
-			return 0;
-		}
-		u32 numBuffers = CodecOps.readU32LE(raw, 0);
-		i32 totalCh = 0;
-		i64 bufStride = AudioBufferRec.byteSize();
-		i64 baseOffset = AudioBufferListRec.byteSize() - bufStride;
-		for (u32 b = 0; b < numBuffers; b += 1) {
-			i64 off = baseOffset + i64(b) * bufStride;
-			if (off + 4 > lim) {
-				break;
-			}
-			totalCh += i32(CodecOps.readU32LE(raw, off));
-		}
-		return totalCh;
-	} catch (IError ignored) {
-		return 0;
-	}
+	return total;
 }
 
-/// Returns the macOS AudioUnit output subtype (`kAudioUnitSubType_DefaultOutput`).
-u32 coreAudioOutputSubType() {
-	return kAudioUnitSubType_DefaultOutput();
+u32 halDefaultDevice(bool isInput) {
+	u32 selector = isInput ? kAudioHardwarePropertyDefaultInputDevice() : kAudioHardwarePropertyDefaultOutputDevice();
+	return readHalU32(kAudioObjectSystemObject(), selector, kAudioObjectPropertyScopeGlobal());
 }
 
-/// Queries all macOS CoreAudio HAL devices with runtime hardware sample rate, buffer frame size, and channels.
+string halDeviceKey(u32 deviceId) {
+	return f"coreaudio:{deviceId}";
+}
+
+Vector<u32> halDeviceIds() {
+	MemoryRange<u8> raw = readHalProperty(kAudioObjectSystemObject(), kAudioHardwarePropertyDevices(), kAudioObjectPropertyScopeGlobal());
+	Vector<u32> ids = Vector<u32>();
+	for (i64 offset = 0; offset + 4 <= raw.length; offset += 4) {
+		ids.push(CodecOps.readU32LE(raw, offset));
+	}
+	return ids;
+}
+
+/// Lists every HAL device with its current sample rate, buffer size and channel counts.
 Vector<AudioDeviceInfo> coreAudioEnumerateDevices() {
+	u32 globalScope = kAudioObjectPropertyScopeGlobal();
+	u32 defaultOut = halDefaultDevice(false);
+	u32 defaultIn = halDefaultDevice(true);
 	Vector<AudioDeviceInfo> result = Vector<AudioDeviceInfo>();
-	u32 sysObj = kAudioObjectSystemObject();
-	u32 scopeGlobal = kAudioObjectPropertyScopeGlobal();
-	u32 elemMain = kAudioObjectPropertyElementMain();
-	u32 defaultOutId = readHalU32Prop(sysObj, kAudioHardwarePropertyDefaultOutputDevice(), scopeGlobal, elemMain, 0);
-	u32 defaultInId = readHalU32Prop(sysObj, kAudioHardwarePropertyDefaultInputDevice(), scopeGlobal, elemMain, 0);
-
-	AudioPropertyAddress addr = AudioPropertyAddress();
-	addr.setSelector(kAudioHardwarePropertyDevices());
-	addr.setScope(scopeGlobal);
-	addr.setElement(elemMain);
-	u32 bytesNeeded = 0;
-	try {
-		bytesNeeded = AudioObjectGetPropertyDataSize(sysObj, addr, 0, null);
-	} catch (IError ignored) {
-		return result;
-	}
-	if (bytesNeeded < 4) {
-		return result;
-	}
-	i64 cap = Math.min(i64(bytesNeeded), CA_MAX_DEVICE_BYTES);
-	i64 count = cap / 4;
-	try {
-		MemoryRange<u8> rawIds = MemoryRange.allocate<u8>(count * 4);
-		u32 got = AudioObjectGetPropertyData(sysObj, addr, 0, null, rawIds);
-		i64 actualCount = Math.min(i64(got) / 4, count);
-		for (i64 i = 0; i < actualCount; i += 1) {
-			u32 devId = CodecOps.readU32LE(rawIds, i * 4);
-			if (devId == 0) {
-				continue;
-			}
-			string devName = readHalCStringProp(devId, kAudioDevicePropertyDeviceName(), scopeGlobal, elemMain, f"CoreAudio Device {devId}");
-			f64 nominalRate = readHalF64Prop(devId, kAudioDevicePropertyNominalSampleRate(), scopeGlobal, elemMain, 0.0);
-			u32 bufFrames = readHalU32Prop(devId, kAudioDevicePropertyBufferFrameSize(), scopeGlobal, elemMain, 0);
-			i32 inCh = readHalChannelCount(devId, kAudioDevicePropertyScopeInput());
-			i32 outCh = readHalChannelCount(devId, kAudioDevicePropertyScopeOutput());
-			result.push(AudioDeviceInfo(f"coreaudio:{devId}", devName, AudioBackendKind.CoreAudio, devId == defaultOutId, devId == defaultInId, inCh, outCh, nominalRate, i64(bufFrames)));
+	for id in halDeviceIds() {
+		try {
+			i32 inputs = readHalChannelCount(id, kAudioObjectPropertyScopeInput());
+			i32 outputs = readHalChannelCount(id, kAudioObjectPropertyScopeOutput());
+			f64 rate = readHalF64(id, kAudioDevicePropertyNominalSampleRate(), globalScope);
+			i64 frames = i64(readHalU32(id, kAudioDevicePropertyBufferFrameSize(), globalScope));
+			result.push(AudioDeviceInfo(halDeviceKey(id), readHalDeviceName(id), AudioBackendKind.CoreAudio, id == defaultOut, id == defaultIn, inputs, outputs, rate, frames));
+		} catch (IError unplugged) {
+			continue;
 		}
-	} catch (IError ignored) {
-		return result;
 	}
 	return result;
+}
+
+u32 halSelectDevice(string deviceKey, bool isInput) {
+	if (deviceKey == "") {
+		u32 id = halDefaultDevice(isInput);
+		if (id == 0) {
+			throw StateError(isInput ? "CoreAudio: no default input device" : "CoreAudio: no default output device");
+		}
+		return id;
+	}
+	for id in halDeviceIds() {
+		if (halDeviceKey(id) == deviceKey) {
+			return id;
+		}
+	}
+	throw InvalidArgumentError(f"CoreAudio: no audio device '{deviceKey}'");
+}
+
+/// Resolves `config` against the live HAL and applies a requested buffer size to the device.
+///
+/// The HAL output unit does not resample its input side, so an input rate other than the device's is an error.
+CoreAudioEndpoint coreAudioResolveEndpoint(AudioStreamConfig config, bool isInput) {
+	u32 globalScope = kAudioObjectPropertyScopeGlobal();
+	u32 frameSize = kAudioDevicePropertyBufferFrameSize();
+	u32 id = halSelectDevice(config.deviceId, isInput);
+	if (config.bufferFrames > 0) {
+		MemoryRange<u8> raw = MemoryRange.allocate<u8>(4);
+		CodecOps.writeU32LE(raw, 0, u32(config.bufferFrames));
+		AudioObjectSetPropertyData(id, halAddress(frameSize, globalScope), 0, null, raw);
+	}
+	i64 frames = i64(readHalU32(id, frameSize, globalScope));
+	f64 nominal = readHalF64(id, kAudioDevicePropertyNominalSampleRate(), globalScope);
+	f64 rate = config.sampleRate > 0.0 ? config.sampleRate : nominal;
+	if (isInput && rate != nominal) {
+		throw InvalidArgumentError(f"CoreAudio: input device '{halDeviceKey(id)}' runs at {nominal} Hz, not {rate} Hz");
+	}
+	i32 wanted = isInput ? config.inputChannels : config.outputChannels;
+	i32 channels = wanted > 0 ? wanted : readHalChannelCount(id, isInput ? kAudioObjectPropertyScopeInput() : kAudioObjectPropertyScopeOutput());
+	bool followsDefault = !isInput && config.deviceId == "";
+	u32 subType = followsDefault ? kAudioUnitSubType_DefaultOutput() : kAudioUnitSubType_HALOutput();
+	return CoreAudioEndpoint(subType, followsDefault ? 0 : id, channels, rate, frames);
 }

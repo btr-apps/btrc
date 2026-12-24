@@ -41,9 +41,6 @@ typeMap ca_au_scope;
 @map(foreign = "AudioUnitElement", to = "u32")
 typeMap ca_au_element;
 
-@map(foreign = "AudioUnitRenderActionFlags", to = "u32")
-typeMap ca_au_action_flags;
-
 @map(foreign = "AudioFormatID", to = "u32")
 typeMap ca_format_id;
 
@@ -71,7 +68,7 @@ handle ca_objc_id;
 @map(kind = "buffer_pair", lenNames = "inDataSize,len,length,size,count,nbyte,nbytes,n")
 rule ca_buffer_pair;
 
-@map(kind = "infallible", symbols = "AudioComponentFindNext,AudioObjectHasProperty,CFArrayCreate,CFGetTypeID,CFStringGetTypeID,CFRelease,bcopy,memcpy")
+@map(kind = "infallible", symbols = "AudioComponentFindNext,AudioObjectHasProperty,CFArrayCreate,CFGetTypeID,CFStringGetTypeID,CFRelease")
 rule ca_infallible;
 
 @map(kind = "link_flags", prefix = "AVFAudio/", flags = "-framework,AVFAudio,-framework,Foundation,-lobjc")

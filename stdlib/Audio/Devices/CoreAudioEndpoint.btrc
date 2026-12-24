@@ -1,0 +1,27 @@
+//! Audio unit subtype, device, rate and buffer size that one CoreAudio stream opens with.
+
+/// Resolved CoreAudio endpoint (`deviceId == 0` follows the system's current default route).
+class CoreAudioEndpoint {
+	public u32 unitSubType;
+	public u32 deviceId;
+	public i32 channels;
+	public f64 sampleRate;
+	public i64 bufferFrames;
+
+	public CoreAudioEndpoint(u32 unitSubType, u32 deviceId, i32 channels, f64 sampleRate, i64 bufferFrames) {
+		if (channels <= 0) {
+			throw StateError("CoreAudio: the device has no channels in the requested direction");
+		}
+		if (sampleRate <= 0.0) {
+			throw StateError("CoreAudio: the device reports no sample rate");
+		}
+		if (bufferFrames <= 0) {
+			throw StateError("CoreAudio: the device reports no buffer size");
+		}
+		self.unitSubType = unitSubType;
+		self.deviceId = deviceId;
+		self.channels = channels;
+		self.sampleRate = sampleRate;
+		self.bufferFrames = bufferFrames;
+	}
+}

@@ -6,10 +6,6 @@
 
 import Library.Audio.DSP.AudioMath;
 import Library.Audio.DSP.SignalGraph;
-import Library.Core.Atomic;
-import Library.Core.Error;
-import Library.Core.Math;
-import Library.Core.MemoryRange;
 import Library.Core.Pools.SpscRing;
 
 /// Native OS or virtual audio backend kind.
@@ -136,12 +132,21 @@ public class SignalGraphRenderCallback implements IAudioRenderCallback {
 	@dsp public void capture(MemoryRange<f32> inLeft, MemoryRange<f32> inRight, i64 frames) {}
 }
 
-/// Wait-free stereo `SpscRing<f32>` bridge decoupling producer/consumer threads from the `@dsp` audio callback.
+/// Atomic stereo sample frame keeping left/right samples paired across a single `SpscRing<StereoFrame>`.
+public struct StereoFrame {
+	public f32 left = 0.0;
+	public f32 right = 0.0;
+
+	@inline @noThrow public StereoFrame(f32 left = 0.0, f32 right = 0.0) {
+		self.left = left;
+		self.right = right;
+	}
+}
+
+/// Wait-free stereo `SpscRing<StereoFrame>` bridge decoupling producer/consumer threads from the `@dsp` audio callback.
 public class SpscAudioRingBridge implements IAudioRenderCallback {
-	SpscRing<f32> outRingL;
-	SpscRing<f32> outRingR;
-	SpscRing<f32> inRingL;
-	SpscRing<f32> inRingR;
+	SpscRing<StereoFrame> outRing;
+	SpscRing<StereoFrame> inRing;
 	Atomic<i64> underruns;
 	Atomic<i64> overruns;
 
@@ -149,21 +154,19 @@ public class SpscAudioRingBridge implements IAudioRenderCallback {
 		if (capacityFrames <= 0) {
 			throw InvalidArgumentError("SpscAudioRingBridge: capacityFrames must be positive");
 		}
-		self.outRingL = SpscRing<f32>(capacityFrames);
-		self.outRingR = SpscRing<f32>(capacityFrames);
-		self.inRingL = SpscRing<f32>(capacityFrames);
-		self.inRingR = SpscRing<f32>(capacityFrames);
+		self.outRing = SpscRing<StereoFrame>(capacityFrames);
+		self.inRing = SpscRing<StereoFrame>(capacityFrames);
 		self.underruns = Atomic<i64>(0);
 		self.overruns = Atomic<i64>(0);
 	}
 
-	@inline @dsp @range(min = 2) public i64 capacityFrames { get => self.outRingL.capacity; }
+	@inline @dsp @range(min = 2) public i64 capacityFrames { get => self.outRing.capacity; }
 	@inline @dsp @range(min = 0) public i64 bufferedOutputFrames { get {
-		i64 v = Math.min(self.outRingL.availableRead, self.outRingR.availableRead);
+		i64 v = self.outRing.availableRead;
 		return v >= 0 ? v : 0;
 	} }
 	@inline @dsp @range(min = 0) public i64 bufferedInputFrames { get {
-		i64 v = Math.min(self.inRingL.availableRead, self.inRingR.availableRead);
+		i64 v = self.inRing.availableRead;
 		return v >= 0 ? v : 0;
 	} }
 	@inline @dsp @range(min = 0) public i64 underrunCount { get {
@@ -175,7 +178,7 @@ public class SpscAudioRingBridge implements IAudioRenderCallback {
 		return v >= 0 ? v : 0;
 	} }
 
-	/// Pushes up to `frames` stereo playback samples into the lock-free output ring (`@dsp`).
+	/// Pushes up to `frames` stereo playback samples atomically into the lock-free output ring (`@dsp`).
 	@dsp public i64 writeStereo(MemoryRange<f32> left, MemoryRange<f32> right, i64 frames) {
 		i64 limit = frames;
 		if (limit > left.length) {
@@ -186,13 +189,9 @@ public class SpscAudioRingBridge implements IAudioRenderCallback {
 		}
 		i64 pushed = 0;
 		for (i64 i = 0; i < limit; i += 1) {
-			if (self.outRingL.availableWrite <= 0 || self.outRingR.availableWrite <= 0) {
-				break;
-			}
 			if (i < left.length && i < right.length) {
-				f32 sL = sanitizeSample(left[i]);
-				f32 sR = sanitizeSample(right[i]);
-				if (self.outRingL.tryPush(sL) && self.outRingR.tryPush(sR)) {
+				StereoFrame frame = StereoFrame(sanitizeSample(left[i]), sanitizeSample(right[i]));
+				if (self.outRing.tryPush(frame)) {
 					pushed += 1;
 				} else {
 					break;
@@ -202,7 +201,7 @@ public class SpscAudioRingBridge implements IAudioRenderCallback {
 		return pushed;
 	}
 
-	/// Reads up to `frames` captured stereo samples from the lock-free input ring (`@dsp`).
+	/// Reads up to `frames` captured stereo samples atomically from the lock-free input ring (`@dsp`).
 	@dsp public i64 readCapturedStereo(MemoryRange<f32> outLeft, MemoryRange<f32> outRight, i64 frames) {
 		i64 limit = frames;
 		if (limit > outLeft.length) {
@@ -213,21 +212,22 @@ public class SpscAudioRingBridge implements IAudioRenderCallback {
 		}
 		i64 popped = 0;
 		for (i64 i = 0; i < limit; i += 1) {
-			f32? sL = self.inRingL.tryPop();
-			if (sL == null) {
+			StereoFrame? frame = self.inRing.tryPop();
+			if (frame == null) {
 				break;
 			}
-			f32? sR = self.inRingR.tryPop();
+			f32 sL = sanitizeSample(frame.left);
+			f32 sR = sanitizeSample(frame.right);
 			if (i < outLeft.length && i < outRight.length) {
-				outLeft[i] = sanitizeSample(sL);
-				outRight[i] = sR != null ? sanitizeSample(sR) : f32(0.0);
+				outLeft[i] = sL;
+				outRight[i] = sR;
 				popped += 1;
 			}
 		}
 		return popped;
 	}
 
-	/// Pulls rendered stereo samples from the playback ring onto the audio thread, silence-filling underruns (`@dsp`).
+	/// Pulls rendered stereo frames atomically from the playback ring onto the audio thread, silence-filling underruns (`@dsp`).
 	@dsp public void render(MemoryRange<f32> outLeft, MemoryRange<f32> outRight, i64 frames) {
 		i64 limit = frames;
 		if (limit > outLeft.length) {
@@ -238,12 +238,11 @@ public class SpscAudioRingBridge implements IAudioRenderCallback {
 		}
 		bool missed = false;
 		for (i64 i = 0; i < limit; i += 1) {
-			f32? sL = self.outRingL.tryPop();
-			f32? sR = self.outRingR.tryPop();
+			StereoFrame? frame = self.outRing.tryPop();
 			if (i < outLeft.length && i < outRight.length) {
-				if (sL != null && sR != null) {
-					outLeft[i] = sanitizeSample(sL);
-					outRight[i] = sanitizeSample(sR);
+				if (frame != null) {
+					outLeft[i] = sanitizeSample(frame.left);
+					outRight[i] = sanitizeSample(frame.right);
 				} else {
 					outLeft[i] = 0.0;
 					outRight[i] = 0.0;
@@ -256,7 +255,7 @@ public class SpscAudioRingBridge implements IAudioRenderCallback {
 		}
 	}
 
-	/// Pushes captured hardware input samples into the lock-free capture ring (`@dsp`).
+	/// Pushes captured hardware input frames atomically into the lock-free capture ring (`@dsp`).
 	@dsp public void capture(MemoryRange<f32> inLeft, MemoryRange<f32> inRight, i64 frames) {
 		i64 limit = frames;
 		if (limit > inLeft.length) {
@@ -268,13 +267,8 @@ public class SpscAudioRingBridge implements IAudioRenderCallback {
 		bool dropped = false;
 		for (i64 i = 0; i < limit; i += 1) {
 			if (i < inLeft.length && i < inRight.length) {
-				f32 sL = sanitizeSample(inLeft[i]);
-				f32 sR = sanitizeSample(inRight[i]);
-				if (self.inRingL.availableWrite <= 0 || self.inRingR.availableWrite <= 0) {
-					dropped = true;
-					break;
-				}
-				if (!self.inRingL.tryPush(sL) || !self.inRingR.tryPush(sR)) {
+				StereoFrame frame = StereoFrame(sanitizeSample(inLeft[i]), sanitizeSample(inRight[i]));
+				if (!self.inRing.tryPush(frame)) {
 					dropped = true;
 					break;
 				}
@@ -372,6 +366,96 @@ public interface IAudioDeviceBackend {
 
 	/// Opens a stream on the selected (or default) device attached to `@dsp` `callback`.
 	IAudioStream openStream(AudioStreamConfig config, IAudioRenderCallback callback);
+}
+
+/// Input stream and output stream of one backend driven as a single `Duplex` stream.
+///
+/// `render` runs on the output device's audio thread and `capture` on the input device's, so a callback that
+/// shares data between the two passes it through a wait-free ring such as `SpscAudioRingBridge`.
+public class DuplexAudioStream implements IAudioStream {
+	IAudioStream captureSide;
+	IAudioStream renderSide;
+	AudioStreamState curState = AudioStreamState.Stopped;
+
+	public DuplexAudioStream(@closes IAudioStream input, @closes IAudioStream output) {
+		self.captureSide = input;
+		self.renderSide = output;
+	}
+
+	~DuplexAudioStream() {
+		self.dispose();
+	}
+
+	@inline @realtime public AudioStreamState state { get => self.curState; }
+	@inline @realtime public f64 sampleRate { get => self.renderSide.sampleRate; }
+	@inline @realtime @range(min = 0) public i64 bufferFrames { get => self.renderSide.bufferFrames; }
+	@inline @realtime @range(min = 0) public i32 inputChannels { get => self.captureSide.inputChannels; }
+	@inline @realtime @range(min = 0) public i32 outputChannels { get => self.renderSide.outputChannels; }
+	@inline @realtime @range(min = 0) public i64 callbackCount { get => self.renderSide.callbackCount; }
+	@inline @realtime @range(min = 0) public i64 xrunCount { get {
+		i64 total = self.renderSide.xrunCount + self.captureSide.xrunCount;
+		return total >= 0 ? total : 0;
+	} }
+
+	public void start() {
+		if (self.curState == AudioStreamState.Closed) {
+			throw StateError("DuplexAudioStream is closed");
+		}
+		if (self.curState == AudioStreamState.Running) {
+			return;
+		}
+		self.captureSide.start();
+		try {
+			self.renderSide.start();
+		} catch (IError e) {
+			self.captureSide.stop();
+			throw e;
+		}
+		self.curState = AudioStreamState.Running;
+	}
+
+	public void stop() {
+		if (self.curState == AudioStreamState.Closed) {
+			throw StateError("DuplexAudioStream is closed");
+		}
+		if (self.curState != AudioStreamState.Running) {
+			return;
+		}
+		self.curState = AudioStreamState.Stopped;
+		try {
+			self.renderSide.stop();
+		} finally {
+			self.captureSide.stop();
+		}
+	}
+
+	@noThrow private void dispose() {
+		if (self.curState == AudioStreamState.Closed) {
+			return;
+		}
+		self.curState = AudioStreamState.Closed;
+		self.renderSide.close();
+		self.captureSide.close();
+	}
+
+	@closes @noThrow public void close() {
+		self.dispose();
+	}
+}
+
+/// Opens `config` as an output stream plus an input stream running at the output stream's rate and buffer size.
+IAudioStream openDuplexStream(IAudioDeviceBackend backend, AudioStreamConfig config, IAudioRenderCallback callback) {
+	AudioStreamConfig outCfg = AudioStreamConfig(config.deviceId, AudioStreamDirection.Output, config.sampleRate, config.bufferFrames, 0, config.outputChannels, config.lowLatency);
+	IAudioStream output = backend.openStream(outCfg, callback);
+	IAudioStream? input = null;
+	try {
+		AudioStreamConfig inCfg = AudioStreamConfig(config.deviceId, AudioStreamDirection.Input, output.sampleRate, output.bufferFrames, config.inputChannels, 0, config.lowLatency);
+		input = backend.openStream(inCfg, callback);
+	} catch (IError e) {
+		output.close();
+		throw e;
+	}
+	return DuplexAudioStream(input, output);
 }
 
 /// Deterministic in-memory `IAudioStream` for host-independent audio device pipeline verification.

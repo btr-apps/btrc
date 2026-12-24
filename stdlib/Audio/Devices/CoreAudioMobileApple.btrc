@@ -1,15 +1,15 @@
-//! iOS / iPadOS AVAudioSession runtime audio hardware query over `AVFAudio/AVAudioSession.h`.
+//! iOS / iPadOS audio hardware query and stream endpoint selection over the shared `AVAudioSession`.
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.CoreAudioConstants;
+import Library.Audio.Devices.CoreAudioEndpoint;
 import Library.Audio.Devices.RawAppleMobileAudio;
 
-/// Returns the iOS/iPadOS AudioUnit output subtype (`kAudioUnitSubType_RemoteIO`).
-u32 coreAudioOutputSubType() {
-	return kAudioUnitSubType_RemoteIO();
+string sessionDeviceKey() {
+	return "avaudiosession:default";
 }
 
-/// Queries live iOS/iPadOS `AVAudioSession.sharedInstance` sample rate, I/O buffer duration, and channel counts.
+/// Lists the shared session's current route as one device with its live rate, buffer size and channels.
 Vector<AudioDeviceInfo> coreAudioEnumerateDevices() {
 	Vector<AudioDeviceInfo> result = Vector<AudioDeviceInfo>();
 	CaRef? session = AVAudioSession_sharedInstance();
@@ -17,13 +17,27 @@ Vector<AudioDeviceInfo> coreAudioEnumerateDevices() {
 		return result;
 	}
 	f64 rate = AVAudioSession_sampleRate(session);
-	f64 durSec = AVAudioSession_IOBufferDuration(session);
-	i64 outCh = AVAudioSession_outputNumberOfChannels(session);
-	i64 inCh = AVAudioSession_inputNumberOfChannels(session);
-	i64 frames = 0;
-	if (Math.isFinite(rate) && rate > 0.0 && Math.isFinite(durSec) && durSec > 0.0) {
-		frames = i64(Math.round(rate * durSec));
-	}
-	result.push(AudioDeviceInfo("avaudiosession:default", "AVAudioSession Default", AudioBackendKind.CoreAudio, outCh > 0, inCh > 0, i32(inCh > 0 ? inCh : 0), i32(outCh > 0 ? outCh : 0), rate, frames));
+	f64 seconds = AVAudioSession_IOBufferDuration(session);
+	i32 outputs = i32(AVAudioSession_outputNumberOfChannels(session));
+	i32 inputs = i32(AVAudioSession_inputNumberOfChannels(session));
+	f64 frames = Math.round(rate * seconds);
+	i64 frameCount = Math.isFinite(frames) && frames > 0.0 ? i64(frames) : 0;
+	result.push(AudioDeviceInfo(sessionDeviceKey(), "AVAudioSession Default", AudioBackendKind.CoreAudio, outputs > 0, inputs > 0, inputs, outputs, rate, frameCount));
 	return result;
+}
+
+/// Resolves `config` against the session's current route. The remote I/O unit converts between sample rates.
+///
+/// The app owns the session's category and preferred buffer duration, so the buffer size is the session's own.
+CoreAudioEndpoint coreAudioResolveEndpoint(AudioStreamConfig config, bool isInput) {
+	if (config.deviceId != "" && config.deviceId != sessionDeviceKey()) {
+		throw InvalidArgumentError(f"CoreAudio: no audio device '{config.deviceId}'");
+	}
+	for d in coreAudioEnumerateDevices() {
+		i32 available = isInput ? d.inputChannels : d.outputChannels;
+		i32 wanted = isInput ? config.inputChannels : config.outputChannels;
+		f64 rate = config.sampleRate > 0.0 ? config.sampleRate : d.nominalSampleRate;
+		return CoreAudioEndpoint(kAudioUnitSubType_RemoteIO(), 0, available > 0 && wanted > 0 ? wanted : available, rate, d.preferredBufferFrames);
+	}
+	throw StateError("CoreAudio: no shared AVAudioSession");
 }

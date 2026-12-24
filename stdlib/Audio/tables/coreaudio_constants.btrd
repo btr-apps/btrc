@@ -1,4 +1,6 @@
-//! ABI-frozen Apple CoreAudio / AudioToolbox FourCC and property ID constants.
+//! Apple CoreAudio / AudioToolbox FourCC and property ID constants.
+//!
+//! The SDK declares these in unnamed `CF_ENUM(type) { ... }` lists; the audio tests check each value against it.
 
 @schema(fields = "ident,value", required = "ident,value")
 schema caConst;
@@ -9,14 +11,28 @@ row auTypeOutput;
 row auMfgApple;
 @row("caConst", ident = "kAudioUnitSubType_DefaultOutput", value = "1684366880")
 row auSubDefaultOut;
+@row("caConst", ident = "kAudioUnitSubType_HALOutput", value = "1634230636")
+row auSubHalOut;
 @row("caConst", ident = "kAudioUnitSubType_RemoteIO", value = "1919512419")
 row auSubRemoteIo;
 @row("caConst", ident = "kAudioUnitProperty_StreamFormat", value = "8")
 row auPropStreamFmt;
+@row("caConst", ident = "kAudioUnitProperty_MaximumFramesPerSlice", value = "14")
+row auPropMaxSlice;
 @row("caConst", ident = "kAudioUnitProperty_SetRenderCallback", value = "23")
 row auPropRenderCb;
+@row("caConst", ident = "kAudioOutputUnitProperty_CurrentDevice", value = "2000")
+row auPropCurDev;
+@row("caConst", ident = "kAudioOutputUnitProperty_EnableIO", value = "2003")
+row auPropEnableIo;
+@row("caConst", ident = "kAudioOutputUnitProperty_SetInputCallback", value = "2005")
+row auPropInputCb;
+@row("caConst", ident = "kAudioUnitScope_Global", value = "0")
+row auScopeGlobal;
 @row("caConst", ident = "kAudioUnitScope_Input", value = "1")
 row auScopeInput;
+@row("caConst", ident = "kAudioUnitScope_Output", value = "2")
+row auScopeOutput;
 @row("caConst", ident = "kAudioFormatLinearPCM", value = "1819304813")
 row fmtLpcm;
 @row("caConst", ident = "kAudioFormatFlagIsFloat", value = "1")
@@ -29,6 +45,10 @@ row fmtFlagNonInterleaved;
 row halSysObj;
 @row("caConst", ident = "kAudioObjectPropertyScopeGlobal", value = "1735159650")
 row halScopeGlobal;
+@row("caConst", ident = "kAudioObjectPropertyScopeInput", value = "1768845428")
+row halScopeInput;
+@row("caConst", ident = "kAudioObjectPropertyScopeOutput", value = "1869968496")
+row halScopeOutput;
 @row("caConst", ident = "kAudioObjectPropertyElementMain", value = "0")
 row halElemMain;
 @row("caConst", ident = "kAudioHardwarePropertyDevices", value = "1684370979")
@@ -45,7 +65,3 @@ row halPropSampleRate;
 row halPropBufFrames;
 @row("caConst", ident = "kAudioDevicePropertyStreamConfiguration", value = "1936482681")
 row halPropStreamCfg;
-@row("caConst", ident = "kAudioDevicePropertyScopeInput", value = "1768845428")
-row halScopeInput;
-@row("caConst", ident = "kAudioDevicePropertyScopeOutput", value = "1869968496")
-row halScopeOutput;

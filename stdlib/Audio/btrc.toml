@@ -65,7 +65,7 @@ template = "tables/audio_backend_web.btrd"
 
 [[platform.modules]]
 os = ["macos", "ios", "ipados"]
-modules = ["Devices/CoreAudioBackend.btrc"]
+modules = ["Devices/CoreAudioBackend.btrc", "Devices/CoreAudioEndpoint.btrc"]
 
 [[platform.modules]]
 os = ["macos"]
@@ -99,8 +99,8 @@ os = ["macos", "ios", "ipados"]
 conventions = "coreaudio"
 conventions-file = "Devices/coreaudio.btrd"
 sdk-header = [
-	"string.h",
-	"strings.h",
+	"CoreFoundation/CFBase.h",
+	"CoreFoundation/CFData.h",
 	"CoreAudioTypes/CoreAudioBaseTypes.h",
 	"AudioToolbox/AudioComponent.h",
 	"AudioToolbox/AUComponent.h",
@@ -108,27 +108,25 @@ sdk-header = [
 	"AudioToolbox/AudioUnitProperties.h",
 ]
 symbols = [
-	"memcpy",
-	"bcopy",
-	"AudioComponentFindNext",
-	"AudioComponentInstanceNew",
-	"AudioComponentInstanceDispose",
-	"AudioUnitInitialize",
-	"AudioUnitUninitialize",
-	"AudioUnitSetProperty",
-	"AudioOutputUnitStart",
-	"AudioOutputUnitStop",
+	"CFDataCreate", "CFDataGetBytePtr",
+	"AudioComponentFindNext", "AudioComponentInstanceNew", "AudioComponentInstanceDispose",
+	"AudioUnitInitialize", "AudioUnitUninitialize", "AudioUnitSetProperty",
+	"AudioUnitRender", "AudioOutputUnitStart", "AudioOutputUnitStop",
 ]
 
-[native.bindings.overrides.memcpy]
-result = "view:ForeignWriteView"
-parameters = { arg0 = "buffer:arg2", arg1 = "view:AudioStreamBasicDescView" }
+[native.bindings.overrides.CFDataCreate]
+parameters = { arg0 = "nullable", arg1 = "view:AuRenderCallbackStructView" }
 
-[native.bindings.overrides.bcopy]
-parameters = { arg0 = "view:AuRenderCallbackStructView", arg1 = "buffer:arg2" }
+[native.bindings.overrides.CFDataGetBytePtr]
+result = "view:ForeignReadView"
 
 [native.bindings.overrides.AudioComponentInstanceNew]
 parameters = { arg1 = "out" }
+
+[native.bindings.overrides.AudioUnitRender]
+status = "none"
+realtime = true
+parameters = { arg1 = "view:ForeignWriteView", arg2 = "view:ForeignReadView", arg5 = "view:AudioBufferListRecView" }
 
 [[native.bindings.records]]
 name = "AudioComponentDesc"
@@ -144,18 +142,8 @@ fields = [
 [[native.bindings.records]]
 name = "AudioStreamBasicDesc"
 c-type = "AudioStreamBasicDescription"
-view = true
-fields = [
-	{ name = "mSampleRate", btrc = "sampleRate", type = "f64", c-type = "Float64" },
-	{ name = "mFormatID", btrc = "formatId", type = "u32", c-type = "AudioFormatID" },
-	{ name = "mFormatFlags", btrc = "formatFlags", type = "u32", c-type = "AudioFormatFlags" },
-	{ name = "mBytesPerPacket", btrc = "bytesPerPacket", type = "u32", c-type = "UInt32" },
-	{ name = "mFramesPerPacket", btrc = "framesPerPacket", type = "u32", c-type = "UInt32" },
-	{ name = "mBytesPerFrame", btrc = "bytesPerFrame", type = "u32", c-type = "UInt32" },
-	{ name = "mChannelsPerFrame", btrc = "channelsPerFrame", type = "u32", c-type = "UInt32" },
-	{ name = "mBitsPerChannel", btrc = "bitsPerChannel", type = "u32", c-type = "UInt32" },
-	{ name = "mReserved", btrc = "reserved", type = "u32", c-type = "UInt32" },
-]
+alloc = false
+fields = []
 
 [[native.bindings.records]]
 name = "AudioBufferRec"
@@ -171,11 +159,12 @@ fields = [
 [[native.bindings.records]]
 name = "AudioBufferListRec"
 c-type = "AudioBufferList"
-alloc = false
 view = true
 fields = [
-	{ name = "mNumberBuffers", btrc = "numBuffers", type = "u32", read-only = true },
+	{ name = "mNumberBuffers", btrc = "numBuffers", type = "u32", c-type = "UInt32" },
 	{ name = "mBuffers", btrc = "buffers", kind = "view", view = "AudioBufferRecView", read-only = true },
+	{ name = "mBuffers[0].mNumberChannels", btrc = "buf0Channels", type = "u32", c-type = "UInt32" },
+	{ name = "mBuffers[0].mData", btrc = "buf0Data", kind = "bytes_ptr", c-type = "void *", len-field = "mBuffers[0].mDataByteSize", len-c-type = "UInt32" },
 ]
 
 [[native.bindings.callbacks]]
@@ -216,6 +205,7 @@ symbols = [
 	"AudioObjectHasProperty",
 	"AudioObjectGetPropertyDataSize",
 	"AudioObjectGetPropertyData",
+	"AudioObjectSetPropertyData",
 ]
 
 [native.bindings.overrides.AudioObjectGetPropertyDataSize]
@@ -223,6 +213,9 @@ parameters = { arg3 = "nullable_raw_buffer", arg4 = "out" }
 
 [native.bindings.overrides.AudioObjectGetPropertyData]
 parameters = { arg3 = "nullable_raw_buffer", arg5 = "inout_buffer:arg4" }
+
+[native.bindings.overrides.AudioObjectSetPropertyData]
+parameters = { arg3 = "nullable_raw_buffer", arg5 = "buffer:arg4" }
 
 [[native.bindings.records]]
 name = "AudioPropertyAddress"
