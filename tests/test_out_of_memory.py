@@ -119,7 +119,7 @@ Subject make(i64 kind, End end) {
 	}
 	if (kind == 4) {
 		HandleTable<Item> table = HandleTable<Item>();
-		MemoryRange<u64> handles = MemoryRange.allocate<u64>(1000);
+		MemoryRange<Handle<Item>> handles = MemoryRange.allocate<Handle<Item>>(1000);
 		return Subject("HandleTable", (id) => { handles[id] = table.insert(Item(id, end)); }, (id) => {
 			Item? item = table.get(handles[id]);
 			return item != null && item.id == id;
@@ -183,7 +183,7 @@ class OutOfMemory(unittest.TestCase):
             done = subprocess.run([result.executable], capture_output=True, text=True, timeout=120)
         self.assertEqual((done.stdout.splitlines(), done.stderr, done.returncode), (expected, "", 0))
 
-    COLLECTIONS = "Core.Collections.WeightedCache Core.Collections.FlatIntMap Core.Collections.HandleTable Core.Collections.Deque"
+    COLLECTIONS = "Core.Collections.WeightedCache Core.Collections.FlatIntMap Core.Collections.Handle Core.Collections.HandleTable Core.Collections.Deque"
 
     def test_a_call_that_fails_changes_nothing(self):
         self.prints(["failed true, wrong 0"], "", self.COLLECTIONS, SUBJECTS + """

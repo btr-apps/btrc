@@ -299,6 +299,8 @@ irreducible closesParameter;
 @emit("_Atomic({T})", hash = "")
 @include("stdatomic.h")
 type AtomicCell;
+@emit("{value}")
+irreducible cell;
 
 @emit("{member}", helpers = "{member.direct}")
 irreducible constrainedMember;
@@ -415,8 +417,6 @@ native Library.Core.Memory.Memory.own;
 	helpers = "static const {O.symbol} {O.symbol}__no_room__ = {{ {{ .object__ = {{ .references__ = -1, .class__ = {O.id} }} }} }};\n\nstatic inline {O} {O.symbol}__with_room__(int64_t slots__, size_t slot__, size_t align__) {{\n\tif (slots__ == 0) {{\n\t\treturn ({O})&{O.symbol}__no_room__;\n\t}}\n\tsize_t room__ = (sizeof({O.symbol}) + align__ - 1U) / align__ * align__;\n\tif (slots__ < 0 || (uint64_t)slots__ > (SIZE_MAX - room__) / slot__) {{\n\t\treturn NULL;\n\t}}\n\tsize_t most__ = align__ > _Alignof({O.symbol}) ? align__ : _Alignof({O.symbol});\n\t{O} made__ = {helper.tryAlloc}(room__ + (size_t)slots__ * slot__, most__, {O.id});\n\tif (made__ != NULL) {{\n\t\t{O.start}(made__);\n\t\t(*made__).start = ({T} *)(void *)((char *)made__ + room__);\n\t}}\n\treturn made__;\n}}")
 @include("stddef.h", "stdint.h")
 native Library.Core.Memory.Memory.allocateObject;
-@emit("{value}")
-native Library.Core.Memory.Memory.cellOf;
 @when(T, referenceCounted) @emit("{T.keep}({start}[{index}])")
 native Library.Core.Memory.Memory.read;
 @emit("{start}[{index}]")

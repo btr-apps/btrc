@@ -730,7 +730,7 @@ void main() {
 import Library.Core.Bytes.Hex;
 import Library.Crypto.{ConstantTime, X509, X509Identity};
 import Library.Net.{Http, HttpClient, HttpFraming, IpAddr, Socket, Tcp, Tls, TlsConfig, TlsKeySchedule, TlsServer, TlsWireTable, TrustStore};
-import Library.System.{Error, File};
+import Library.System.File;
 
 u16 parsePortArg(string s) {
 	i64 n = 0;
@@ -841,8 +841,8 @@ void main() {
 			bool timedOut = false;
 			try {
 				t.read(MemoryRange.allocate<u8>(16));
-			} catch (SystemError e) {
-				timedOut = e.kind == SystemErrorKind.TimedOut;
+			} catch (PlatformError e) {
+				timedOut = e.kind == ErrorKind.TimedOut;
 			}
 			Console.print(timedOut ? "CLI_OK" : "CLI_FAIL");
 		} finally {

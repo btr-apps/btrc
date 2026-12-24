@@ -4,7 +4,6 @@ import Library.Net.HostLookup;
 import Library.Net.RawWinNet;
 import Library.Net.Socket;
 import Library.Net.SocketDeadline;
-import Library.System.Error;
 
 const u16 WIN_WINSOCK_VERSION_2_2 = 0x0202;
 /// Winsock2 `FIONBIO` (`_IOW('f', 126, u_long)` = `0x8004667E`, signed 32-bit `long` on Windows LLP64).
@@ -44,7 +43,7 @@ SocketAddr decodeWinSockAddr(WinSockAddrInet raw, i32 length) {
 	if (family == u16(AF_INET6()) && length >= i32(WinSockAddrInet.byteSize())) {
 		return SocketAddr.fromBytes(raw.ipv6(), raw.port(), raw.scopeId());
 	}
-	throw SystemError(SystemErrorKind.Unsupported, 0, "sockaddr", "", f"not an IPv4 or IPv6 address (family {family}, {length} bytes)");
+	throw PlatformError("sockaddr", kind = ErrorKind.Unsupported, detail = f"not an IPv4 or IPv6 address (family {family}, {length} bytes)");
 }
 
 /// As much of `data` as one call takes, whose length has 32 bits.
@@ -52,29 +51,29 @@ MemoryRange<u8> winSockChunk(MemoryRange<u8> data) {
 	return data.length <= i64(I32_MAX) ? data : data.slice(0, i64(I32_MAX));
 }
 
-/// Maps a Win32 Winsock2 `WSA*` error code to a portable `SystemErrorKind`.
-@inline @realtime SystemErrorKind winWsaErrorKind(i32 code) {
+/// Maps a Win32 Winsock2 `WSA*` error code to a portable `ErrorKind`.
+@inline @realtime ErrorKind winWsaErrorKind(i32 code) {
 	if (code == i32(WSAEINTR())) {
-		return SystemErrorKind.Interrupted;
+		return ErrorKind.Interrupted;
 	}
 	if (code == i32(WSAEWOULDBLOCK()) || code == i32(WSAEINPROGRESS()) || code == i32(WSAEALREADY())) {
-		return SystemErrorKind.WouldBlock;
+		return ErrorKind.WouldBlock;
 	}
 	if (code == i32(WSAECONNREFUSED())) {
-		return SystemErrorKind.ConnectionRefused;
+		return ErrorKind.ConnectionRefused;
 	}
 	if (code == i32(WSAETIMEDOUT())) {
-		return SystemErrorKind.TimedOut;
+		return ErrorKind.TimedOut;
 	}
 	if (code == i32(WSAECONNRESET()) || code == i32(WSAECONNABORTED())) {
-		return SystemErrorKind.BrokenPipe;
+		return ErrorKind.BrokenPipe;
 	}
-	return SystemErrorKind.Other;
+	return ErrorKind.Other;
 }
 
-/// Converts a Winsock2 `PlatformError` or `SO_ERROR` code into a typed `SystemError`.
-SystemError winSocketError(i32 code, string op, string target = "") {
-	return SystemError(winWsaErrorKind(code), code, op, target, f"Winsock2 {op} failed (WSA error {code})");
+/// Converts a Winsock2 `PlatformError` or `SO_ERROR` code into a typed `PlatformError`.
+PlatformError winSocketError(i32 code, string op, string target = "") {
+	return PlatformError(op, code, target, kind = winWsaErrorKind(code), detail = f"Winsock2 {op} failed (WSA error {code})");
 }
 
 /// Asks the system's resolver for the IPv4 and IPv6 addresses of `host`, in its order.
@@ -105,10 +104,10 @@ HostAddresses windowsResolveHost(string host) {
 		}
 	} catch (PlatformError e) {
 		if (e.code == i32(WSAHOST_NOT_FOUND()) || e.code == i32(WSANO_DATA())) {
-			throw SystemError(SystemErrorKind.NotFound, e.code, "getaddrinfo", host, "no such host");
+			throw PlatformError("getaddrinfo", e.code, host, kind = ErrorKind.NotFound, detail = "no such host");
 		}
 		if (e.code == i32(WSATRY_AGAIN()) || e.code == i32(WSANO_RECOVERY())) {
-			throw SystemError(SystemErrorKind.Other, e.code, "getaddrinfo", host, "the name server gave no answer");
+			throw PlatformError("getaddrinfo", e.code, host, kind = ErrorKind.Other, detail = "the name server gave no answer");
 		}
 		throw winSocketError(e.code, "getaddrinfo", host);
 	} finally {
@@ -172,7 +171,7 @@ class PlatformRawSocket {
 		PlatformRawSocket? holder = PlatformRawSocket(raw, true);
 		try {
 			if (holder == null) {
-				throw SystemError(SystemErrorKind.Other, 0, "ioctlsocket", "", "socket adopt failed");
+				throw PlatformError("ioctlsocket", kind = ErrorKind.Other, detail = "socket adopt failed");
 			}
 			var (_, _) = ioctlsocket(holder.sock, WIN_FIONBIO, 1);
 			PlatformRawSocket sock = holder;
@@ -200,7 +199,7 @@ class PlatformRawSocket {
 
 	u64 rawSocketId() {
 		if (self.closed) {
-			throw SystemError(SystemErrorKind.Other, 0, "socket", "", "socket already closed");
+			throw PlatformError("socket", kind = ErrorKind.Other, detail = "socket already closed");
 		}
 		return self.sock.rawHandleRt();
 	}
@@ -221,7 +220,7 @@ class PlatformRawSocket {
 		try {
 			var (_, got) = getsockopt(self.sock, i32(SOL_SOCKET()), i32(SO_ERROR()), errBuf.asBytes());
 			if (got < WIN_SO_ERROR_BYTES) {
-				throw SystemError(SystemErrorKind.Other, 0, "getsockopt", "", "short SO_ERROR read");
+				throw PlatformError("getsockopt", kind = ErrorKind.Other, detail = "short SO_ERROR read");
 			}
 			return errBuf[0];
 		} catch (PlatformError e) {
@@ -270,7 +269,7 @@ class PlatformRawSocket {
 		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
 			if (holder == null) {
-				throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "socket open failed");
+				throw PlatformError("connect", path = addr.toString(), kind = ErrorKind.Other, detail = "socket open failed");
 			}
 			try {
 				connect(holder.sock, encodeWinSockAddr(addr), winSockAddrLength(addr));
@@ -299,7 +298,7 @@ class PlatformRawSocket {
 			throw winSocketError(soErr, "connect", addr.toString());
 		}
 		if ((rev & i16(POLLNVAL())) != 0) {
-			throw SystemError(SystemErrorKind.Other, 0, "connect", addr.toString(), "poll says POLLNVAL: the socket isn't open");
+			throw PlatformError("connect", path = addr.toString(), kind = ErrorKind.Other, detail = "poll says POLLNVAL: the socket isn't open");
 		}
 		if ((rev & (i16(POLLERR()) | i16(POLLHUP()))) != 0) {
 			self.peerAddr();
@@ -312,7 +311,7 @@ class PlatformRawSocket {
 		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_STREAM()), i32(IPPROTO_TCP()));
 		try {
 			if (holder == null) {
-				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
+				throw PlatformError("bind", path = addr.toString(), kind = ErrorKind.Other, detail = "socket open failed");
 			}
 			// Do not set SO_REUSEADDR on Windows listeners (permits port hijacking by other processes).
 			bind(holder.sock, encodeWinSockAddr(addr), winSockAddrLength(addr));
@@ -332,7 +331,7 @@ class PlatformRawSocket {
 		PlatformRawSocket? holder = PlatformRawSocket.openRaw(addr, i32(SOCK_DGRAM()), i32(IPPROTO_UDP()));
 		try {
 			if (holder == null) {
-				throw SystemError(SystemErrorKind.Other, 0, "bind", addr.toString(), "socket open failed");
+				throw PlatformError("bind", path = addr.toString(), kind = ErrorKind.Other, detail = "socket open failed");
 			}
 			// Otherwise a datagram that nobody took makes the next receive fail, although others may have sent something.
 			var (_, _) = ioctlsocket(holder.sock, WIN_UDP_CONNRESET, 0);
@@ -365,7 +364,7 @@ class PlatformRawSocket {
 				}
 			}
 		}
-		throw SystemError(SystemErrorKind.Other, 0, "accept", "", "unreachable");
+		throw PlatformError("accept", kind = ErrorKind.Other, detail = "unreachable");
 	}
 
 	/// Reads up to `buffer.length` bytes, waiting for the first until `deadlineNs`.
@@ -450,7 +449,7 @@ class PlatformRawSocket {
 				self.waitToRetry(e, i16(POLLIN()), null, "recvfrom", "UdpSocket.recvFrom");
 			}
 		}
-		throw SystemError(SystemErrorKind.Other, 0, "recvfrom", "", "unreachable");
+		throw PlatformError("recvfrom", kind = ErrorKind.Other, detail = "unreachable");
 	}
 
 	/// Shuts down reading, writing, or both halves of the socket.

@@ -94,13 +94,13 @@ void main() {
 
 	// HandleTable generation invalidation & @realtime lookup
 	HandleTable<string> ht = HandleTable<string>(4);
-	u64 h1 = ht.insert("v1");
-	u64 h2 = ht.insert("v2");
+	Handle<string> h1 = ht.insert("v1");
+	Handle<string> h2 = ht.insert("v2");
 	string? rem = ht.remove(h1);
-	u64 h3 = ht.insert("v3");
-	bool slotReused = HandleTable.handleSlot<string>(h1) == HandleTable.handleSlot<string>(h3);
-	bool genBumped = HandleTable.handleGeneration<string>(h3) == HandleTable.handleGeneration<string>(h1) + 1;
-	Console.print(f"ht:{rem || \"\"}:{!ht.isValid(0)}:{!ht.isValid(h1)}:{ht[h1] == null}:{ht[h3] || \"\"}:{slotReused && genBumped}:{ht.length}");
+	Handle<string> h3 = ht.insert("v3");
+	bool slotReused = h1.slot == h3.slot;
+	bool genBumped = h3.generation == h1.generation + 1;
+	Console.print(f"ht:{rem || \"\"}:{!ht.isValid(Handle<string>())}:{!ht.isValid(h1)}:{ht[h1] == null}:{ht[h3] || \"\"}:{slotReused && genBumped}:{ht.length}");
 
 	// PersistentMap structural sharing & immutability
 	PersistentMap<string, i64> m0 = PersistentMap<string, i64>();
