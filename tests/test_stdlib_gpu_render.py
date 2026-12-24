@@ -22,10 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc.build import build  # noqa: E402
-
-
-def _in_sandbox() -> bool:
-    return bool(os.environ.get("NIX_BUILD_TOP")) and not os.environ.get("IN_NIX_SHELL")
+from native_macos import live_metal  # noqa: E402
 
 
 def _build_prog(code: str):
@@ -317,7 +314,7 @@ void main() {
 """)
         self.assertEqual(lines, ["true", "true", "true"])
 
-    @unittest.skipUnless(sys.platform == "darwin" and not _in_sandbox(), "live macOS Metal GPU required")
+    @live_metal
     def test_live_metal_vs_software_pixel_parity_and_cametallayer_swapchain(self):
         """Renders the identical depth-tested, indexed, textured, flat-varying, scissored,
         alpha-blended scene on BOTH live Apple Silicon `MetalGpuBackend` and `SoftwareGpuBackend`
@@ -544,7 +541,7 @@ void main() {{
         self.assertEqual(len(lines), 2, lines)
         self.assertEqual(lines[1], "true", f"Metal vs Software parity failed: {lines}")
 
-    @unittest.skipUnless(sys.platform == "darwin" and not _in_sandbox(), "live macOS Metal GPU required")
+    @live_metal
     def test_live_metal_vs_software_round1_feature_parity_and_guards(self):
         """Proves LIVE Apple Silicon Metal vs SoftwareGpuBackend parity across EVERY Round-1 fix:
         VB0+UBO0 slot isolation + dynamic offset + push constants + ShaderSpecConstant + packed

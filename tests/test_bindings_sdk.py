@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
+from native_macos import live_macos  # noqa: E402
 from tests.test_bindings import make_package  # noqa: E402
 
 
@@ -273,7 +274,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             self.assertNotIn("compile IncApp.Aux", r5.ran())
             self.assertEqual(subprocess.check_output([r5.executable], text=True).strip(), "48")
 
-    @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
+    @live_macos
     def test_live_macos_sdk_posix_unistd_and_stdio_restrict_end_to_end(self):
         with tempfile.TemporaryDirectory(prefix="btrc-posix-") as td:
             tmp = Path(td)
@@ -312,7 +313,7 @@ class BindingSdkAndCacheTests(unittest.TestCase):
             out = subprocess.check_output([res.executable], text=True).strip()
             self.assertEqual(out, "pid=true wrote=7 got=7 back=btrc-ok err=close:true devnull=true")
 
-    @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
+    @live_macos
     def test_live_macos_sdk_cfstring_alone_iokit_and_real_foundation_nsstring_end_to_end(self):
         with tempfile.TemporaryDirectory(prefix="btrc-apple-") as td:
             tmp = Path(td)

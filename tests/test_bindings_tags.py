@@ -4,11 +4,11 @@ A C tag (`struct pair_`) and an ordinary name (`pair_`) are separate (C11 6.2.3)
 typedef also stands for the tag that the typedef names, and never for an ordinary name spelled the same way.
 """
 
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from native_macos import live_macos
 from test_build import ROOT
 from tests.test_xplat_binder_round2 import _make_pkg, _run_pkg
 
@@ -137,7 +137,7 @@ class Tags(Bindings):
 
 
 class DelegateHandles(Bindings):
-    @unittest.skipUnless(sys.platform == "darwin", "needs the Objective-C runtime")
+    @live_macos
     def test_a_delegate_method_keeps_an_object_that_its_caller_lent_it(self):
         self.assert_prints("true:3:true:0", "Lent", (
             "#include <objc/message.h>\n#include <objc/runtime.h>\n#include <stdint.h>\n"

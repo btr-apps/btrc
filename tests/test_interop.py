@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from btrc import build  # noqa: E402
+from native_macos import live_macos  # noqa: E402
 from tests.test_bindings import build_synthetic_classfile  # noqa: E402
 
 SPEC = ROOT / "spec"
@@ -343,7 +344,7 @@ WIN32_STUB_HEADERS = {
 
 
 class InteropPackagesTests(unittest.TestCase):
-    @unittest.skipUnless(sys.platform == "darwin" and bool(os.environ.get("SDKROOT")), "macOS SDK required")
+    @live_macos
     def test_live_macos_posix_and_apple_interop(self):
         """Live build and execute on macOS exercising `Interop.Posix` and `Interop.Apple`."""
         with tempfile.TemporaryDirectory(prefix="btrc-interop-mac-") as td:
