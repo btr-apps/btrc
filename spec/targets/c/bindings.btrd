@@ -535,7 +535,7 @@ irreducible externWriteBytesRangeAt;
 @include("stddef.h", "stdint.h")
 irreducible externCstrLenAt;
 
-@emit("((uint8_t *)(uintptr_t){helper.cbSlot}__new__((void *)({closure}), ({extRefs}), ({realtime})))")
+@emit("((uint8_t *)(uintptr_t){helper.cbSlot}__new__((void *)({owner}), (void *)({closure}), ({extRefs}), ({realtime})))")
 @include("stdint.h")
 irreducible externCbNew;
 

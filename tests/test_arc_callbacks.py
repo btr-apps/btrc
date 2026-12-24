@@ -1,11 +1,14 @@
 """Objects that end while C holds and calls functions of the program, on the program's thread and on others."""
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
+from btrc.build import build
 from test_bind_callbacks import _make_pkg, _run_pkg
 
 HEADER = """
@@ -34,6 +37,7 @@ static inline void tick_again(void) {
 }
 static inline void ticks_end(void) { pthread_join(g_ticker, 0); }
 static inline void sleep_ms(int32_t ms) { usleep((useconds_t)ms * 1000U); }
+typedef struct listener_obj *listener_t;
 """
 BINDINGS = """
 [[native.bindings]]
@@ -50,6 +54,16 @@ params = [{ name = "ctx", c-type = "void *", role = "context" }, { name = "n", c
 calls = [
     { symbol = "tick_here", fn = "fn", ctx = "ctx", fn-c-type = "tick_t" },
     { symbol = "tick_there", fn = "fn", ctx = "ctx", fn-c-type = "tick_t" },
+]
+
+[[native.bindings.com-sinks]]
+name = "Listener"
+iids = ["24918ACC-64B3-37C1-8CA9-74A66E9957A8"]
+handle-pattern = '^listener_t$'
+handle-c-type = "listener_t"
+methods = [
+    { name = "heard", c-result = "void", result = "void", params = [{ name = "n", c-type = "int32_t", type = "i32" }] },
+    { name = "ended", c-result = "void", result = "void", params = [] },
 ]
 """
 LOOP = """
@@ -241,6 +255,58 @@ class CallbackCounts(unittest.TestCase):
             } finally { tick.close(); }
         }
         """)
+
+
+class CallbackReport(unittest.TestCase):
+    """An object that has a callback whose function has the object never ends, unless something closes the callback. The
+    callback itself has only a number that C gives back, so the report goes from it to the function."""
+
+    def leaves(self, wanted: list[str], printed: list[str], program: str) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            package = _make_pkg(Path(directory), "Ticks", {"ticks.h": HEADER, "btrc.toml": BINDINGS, "Main.btrc": program})
+            result = build(package, Path(directory) / "store", profile="debug",
+                           target="macos" if sys.platform == "darwin" else "linux")
+            self.assertEqual(result.diagnostics, [])
+            ran = subprocess.run([result.executable], capture_output=True, text=True, timeout=30,
+                                 env={**os.environ, "BTRC_REPORT": "fail"})
+            said = [line.strip() for line in ran.stderr.splitlines()]
+            self.assertEqual((ran.stdout.splitlines(), said[1:], ran.returncode), (printed, wanted, 1 if wanted else 0))
+
+    PLAYER = """import Ticks.Raw;
+class Player {
+	public Tick? tick = null;
+	public Listener? listener = null;
+	public i64 n = 0;
+	~Player() { Console.print("ends"); }
+	public void count() { self.n += 1; }
+	public void start() { self.tick = Tick((i32 n) => { self.count(); }); }
+	public void listen() {
+		self.listener = Listener(
+			(i32 n) => { self.count(); },
+			() => { Console.print("closed"); });
+	}
+	public void startWeak() { self.tick = Tick((i32 n) => { @weak(self)?.count(); }); }
+	public void tickOnce() { Tick? tick = self.tick; if (tick != null) { tick_here(tick); } }
+}
+"""
+
+    def test_an_object_that_its_own_callback_keeps(self):
+        self.leaves(["1 x Player.tick -> Tick -> the function at Main.btrc:8 -> Player",
+                     "made at Main.btrc:18; '@weak' in the function at Main.btrc:8 ends this",
+                     "1 x Player.listener -> Listener -> the function at Main.btrc:11 -> Player",
+                     "made at Main.btrc:19; '@weak' in the function at Main.btrc:11 ends this"], ["1"],
+                    self.PLAYER + """void main() {
+	{ Player one = Player(); one.start(); one.tickOnce(); Console.print(one.n); }
+	{ Player two = Player(); two.listen(); }
+}
+""")
+
+    def test_a_weak_reference_and_closing_the_callback_both_end_it(self):
+        self.leaves([], ["1", "ends", "1", "ends"], self.PLAYER + """void main() {
+	{ Player one = Player(); one.startWeak(); one.tickOnce(); Console.print(one.n); }
+	{ Player two = Player(); two.start(); two.tickOnce(); two.tick?.close(); Console.print(two.n); }
+}
+""")
 
 
 if __name__ == "__main__":
