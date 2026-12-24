@@ -1,0 +1,6 @@
+//! Audio devices of macOS, iOS, iPadOS, Windows, Linux and Android: what there is, and streams that play and record.
+
+package Library.Audio.Devices;
+
+dependency Library.Core;
+dependency Library.Audio;

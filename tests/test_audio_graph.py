@@ -112,7 +112,7 @@ def _run(code: str, environment: dict[str, str] | None = None) -> list[str]:
         td = Path(raw)
         pkg = td / "AudioGraph"
         pkg.mkdir()
-        (pkg / "package.btrd").write_text("package AudioGraph;\ndependency Library.Core;\ndependency Library.Audio;\ndependency Library.System;\n")
+        (pkg / "package.btrd").write_text("package AudioGraph;\ndependency Library.Core;\ndependency Library.Audio;\ndependency Library.Audio.Devices;\ndependency Library.System;\n")
         (pkg / "Main.btrc").write_text(IMPORTS + code)
         res = build(pkg, td / "store", jobs=2)
         if res.diagnostics:
@@ -658,8 +658,8 @@ void main() {
     def test_coreaudio_fills_the_buffer_of_each_channel(self):
         # The class that fills the buffers belongs to the package, so the program is a copy of it with a `main`.
         with tempfile.TemporaryDirectory() as raw:
-            pkg = Path(raw) / "Audio"
-            shutil.copytree(ROOT / "stdlib" / "Audio", pkg)
+            pkg = Path(raw) / "Audio" / "Devices"
+            shutil.copytree(ROOT / "stdlib" / "Audio", pkg.parent)
             (pkg / "two_buffers.h").write_text(TWO_BUFFERS)
             manifest = (pkg / "btrc.toml").read_text()
             bound = 'symbols = [\n\t"CFDataCreate", '

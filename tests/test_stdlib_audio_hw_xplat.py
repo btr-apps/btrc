@@ -43,6 +43,7 @@ def _make_consumer_pkg(tmp: Path, name: str, main_src: str) -> Path:
         f'@path("{rel_core}") dependency Library.Core;\n'
         f'@path("{rel_crypto}") dependency Library.Crypto;\n'
         f'@path("{rel_audio}") dependency Library.Audio;\n'
+        f'@path("{rel_audio}/Devices") dependency Library.Audio.Devices;\n'
         f'@path("{rel_hw}") dependency Library.Hardware;\n'
     )
     (pkg / "Main.btrc").write_text(main_src)
@@ -91,7 +92,6 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
         audio_hw_files = [
             *(STDLIB / "Audio" / "Devices").glob("*"),
             *(STDLIB / "Hardware" / "Backends").glob("*"),
-            STDLIB / "Audio" / "btrc.toml",
             STDLIB / "Hardware" / "btrc.toml",
         ]
         forbidden = ("snprintf", "InterlockedCompareExchangePointer", "WasapiPtr", "CaBuf", "LinuxAudioBuf", "AAudioBuf", "WinHwBuf", "LinuxHwBuf", "AndroidHwBuf", "IoKitBuf")
