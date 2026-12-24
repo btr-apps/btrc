@@ -17,6 +17,18 @@ public class ConstantTime {
 		return ConstantTime.isZeroU8(diff) == 1;
 	}
 
+	/// Compares `a` with as many bytes of `b` from `at` on, in time independent of their contents. Bytes that `b` doesn't have differ.
+	public static bool equalsAt(MemoryRange<u8> a, MemoryRange<u8> b, i64 at) {
+		if (at < 0 || at > b.length - a.length) {
+			return false;
+		}
+		u8 diff = 0;
+		for (i64 i = 0; i < a.length; i += 1) {
+			diff |= a[i] ^ b[at + i];
+		}
+		return ConstantTime.isZeroU8(diff) == 1;
+	}
+
 	/// Returns `1` if `x == 0` and `0` otherwise, without secret-dependent branches.
 	@inline @realtime public static u8 isZeroU8(u8 x) {
 		u32 v = u32(x);

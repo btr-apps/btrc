@@ -417,7 +417,6 @@ class TestKnownAnswers(LimitsTestCase):
         for key, nonce, sealed in GCM_NONCES:
             self.assertEqual(self.lines("gcm", key, nonce, GCM_PLAIN, GCM_AAD), [sealed, GCM_PLAIN])
 
-    @unittest.expectedFailure  # Today the counter goes on at 0, so the key stream repeats.
     def test_chacha20_ends_with_its_counter(self) -> None:
         key, nonce = bytes(range(32)), bytes(range(12))
         last = chacha_blocks(key, 0xffffffff, nonce, 1).hex()
@@ -429,7 +428,9 @@ class TestKnownAnswers(LimitsTestCase):
 
     def test_every_length_seals_as_the_model_says(self) -> None:
         cases = [(length, length % 37) for length in (*range(130), *range(240, 276), *range(500, 530))]
-        cases += [(1000, 16), (1024, 0), (1025, 13), (2047, 5), (4096, 5), (16384, 5), (16385, 5)]
+        # A batch is 16 blocks of ChaCha20, and the first has block 0, which isn't text.
+        cases += [(959, 3), (960, 0), (961, 12), (1000, 16), (1024, 0), (1025, 13), (1983, 1), (1984, 1), (1985, 1), (2047, 5)]
+        cases += [(4096, 5), (16384, 5), (16385, 5)]
         pick = random.Random(8439)
         for cipher, key_bytes in (("chacha", 32), ("aes", 16), ("aes", 32)):
             key, nonce = pick.randbytes(key_bytes), pick.randbytes(12)
