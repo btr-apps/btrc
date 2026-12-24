@@ -118,7 +118,7 @@ class Headers(Bindings):
             "#define A(x) B(x)\n#define B(x) A(x)\n#define LOOP A(1)\n#define ID(x) x\n#define WRONG ID(1, 2)\n"
             "#define NESTED ID(ID(ID(4)))\n#define NEXT(x) (x) + 1\n#define PASTED NEXT(2) * 3\n"
             "#define JOIN(a, b) a##b\n#define JOINED JOIN(1, 2)\n#define ANY(...) 1\n#define VARIADIC ANY(3)\n"),
-            {"NESTED": 4, "PASTED": 5})
+            {"NESTED": 4, "PASTED": 5, "JOINED": 12, "VARIADIC": 1})
         # A constant follows the macro that it calls, and an enum takes what the macro is worth where it stands.
         self.assertEqual(constants(
             "#define V F(2)\n#define F(x) ((x) * 3)\nenum { E = F(5), G = V };\n#undef F\n#define F(x) ((x) * 4)\n"),

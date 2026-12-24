@@ -4,15 +4,6 @@
 @extends(c) @reader(c)
 convention posix;
 
-// LP64 and Darwin UNIX03 preprocessor macro truth table (skips dead 32-bit/Win32 `#else` typedef branches).
-@syntax("__LP64__", "_LP64", "__DARWIN_UNIX03")
-syntax pp_true;
-@syntax("__LLP64__", "_WIN32", "_WIN64", "__fortify_function", "__BIONIC_FORTIFY")
-syntax pp_false;
-// Macros that the headers define if the C compiler gets the flag.
-@map(kind = "flag_macro", flag = "-D_GNU_SOURCE", macros = "_GNU_SOURCE,__USE_GNU")
-rule posix_gnu_source;
-
 // POSIX/Darwin header macro attributes found in `<unistd.h>`, `<stdio.h>`, etc.
 @syntax("API_AVAILABLE", "__API_AVAILABLE", "__OSX_AVAILABLE_STARTING")
 syntax avail_macro;

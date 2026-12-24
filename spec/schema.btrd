@@ -749,6 +749,12 @@ annotation separator;
 @on(target) @takes(1) @named(extension)
 annotation probe;
 
+/// The macros that a C compiler defines by itself for the target's system and processor, each as `-D`
+/// takes it. The binder reads headers with them and runs no compiler, so a binding is the same on
+/// every host. What a compiler defines for every target is in the `c` convention.
+@on(target) @takes(1, any)
+annotation predefined;
+
 /// The target's binary operators. The lower the `precedence`, the tighter the operator binds; a
 /// name or a literal is 0 and a call is 1. `family` names the group for @clarify. With the word
 /// `associative`, grouping doesn't change the result, as in `a && b && c`. Operators are

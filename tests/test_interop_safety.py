@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT / "engine" / "python"))
 
 from test_bindings_tags import Bindings  # noqa: E402
 
-from btrc import build, conventions, loader, templates  # noqa: E402
+from btrc import bind_pp, build, conventions, loader, templates  # noqa: E402
 
 BINDING = (
     '[[native.bindings]]\nmodule = "App.Raw"\nconventions = "box"\nconventions-file = "box.btrd"\n'
@@ -630,13 +630,19 @@ class WhatTheCompilerSees(Interop):
             "void main() {\n\ti32 first = i32(FIRST());\n\ti32 last = i32(LAST());\n\ti32 failed = i32(FAILED());\n"
             '\tConsole.print(f"{first} {last} {failed} {same(first, last, failed)}");\n}\n')
 
-    # Today both branches are read and the last one counts: `count` is an i8 in btrc and an int64_t in C.
-    @unittest.expectedFailure
     def test_the_branch_of_a_condition_is_the_one_the_compiler_takes(self):
         self.prints(
             ["300"], 'symbols = ["next"]\n',
             "#include <stdint.h>\n#if !defined(NARROW)\ntypedef int64_t count;\n#else\ntypedef int8_t count;\n#endif\n"
             "static inline count next(count from) { return from + 1; }\n",
+            'void main() {\n\ti64 count = next(299);\n\tConsole.print(f"{count}");\n}\n')
+
+    def test_a_function_that_has_the_name_of_a_macro(self):
+        """GLib writes the name of g_free in parentheses where it declares it, since a macro has it as well."""
+        self.prints(
+            ["300"], 'symbols = ["next"]\n',
+            "#include <stdint.h>\nstatic inline int64_t (next)(int64_t from) { return from + 1; }\n"
+            "#define next(from) (next)((from) + 0)\n",
             'void main() {\n\ti64 count = next(299);\n\tConsole.print(f"{count}");\n}\n')
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "only the headers of Linux ask for _GNU_SOURCE")
@@ -652,9 +658,8 @@ class WhatTheCompilerSees(Interop):
         for name, flag in (("c", True), ("linux", True), ("android", True), ("windows", False), ("web", False)):
             flags = templates.load(language, name).flags_for("")
             self.assertEqual(flag, "-D_GNU_SOURCE" in flags, name)
-            defined = posix.compiled_with(flags)
-            self.assertEqual((flag, not flag), tuple(
-                "__USE_GNU" in defined.syntax_set(role) for role in ("pp_true", "pp_false")), name)
+            macros = bind_pp.Preprocessor(posix.compiled_for(language.targets[name].target, flags)).macros
+            self.assertEqual(flag, "_GNU_SOURCE" in macros, name)
 
 
 class LeftOut(Interop):
@@ -760,10 +765,10 @@ class Constants(Interop):
         unit = Bindings().read("c", header + (
             "enum choice { FIRST = MINUS, NEXT };\n#define AGAIN (MINUS + 1)\n"
             "struct holder { char bytes[SECOND]; };\nint take(char bytes[SECOND]);\n"))
-        self.assertEqual({}, unit.consts)
+        self.assertEqual([], [name for name, const in unit.consts.items() if const.header == "<memory>"])
         self.assertTrue(unit.tags["choice"].eval_failed)
         self.assertEqual({"LARGE", "MINUS", "WIDE", "TOP", "SECOND", "AGAIN"}, set(unit.sized))
-        self.assertEqual("(MINUS + 1)", unit.sized["AGAIN"].value)
+        self.assertEqual("( MINUS + 1 )", unit.sized["AGAIN"].value)
         self.assertNotIn(1, [f.type.array_len for f in unit.tags["holder"].fields])
         self.assertNotIn(5, [f.type.array_len for f in unit.tags["holder"].fields])
 

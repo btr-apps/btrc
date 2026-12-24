@@ -198,7 +198,7 @@ class Classifier:
         for i, p in enumerate(raw_params):
             if i in skip:
                 continue
-            pname, ref = pnames[i], self._resolve_alias(p.type)
+            pname, ref = pnames[i], self._resolve_alias(br.argument_type(p.type, self.unit, self._has_handle))
             if okey := next((k for k in (p.name, pname, f"arg{i}") if k in p_ov), ""):
                 seen_ov.add(okey)
             po = p_ov.get(okey, "")
@@ -279,11 +279,9 @@ class Classifier:
                                  else bool(p.optional or (h.nullable and not ref.in_nonnull_region))))
                 c_abi = (h.c_type if fn.kind == "objc_msg"
                          else (h.raw_type if fn.kind in ("jvm_fn", "idl_fn") else (h.abi_type or self._c_abi(ref))))
-                in_union = (fn.kind == "c_fn" and not h.abi_type and ref.pointers == 0
-                            and br.is_ptr_union_val(ref.base, ref.c_tag, self.unit))
                 params.append(BoundParam(pname, "handle", self._opt(h.name, is_null), h.raw_type, c_abi, ref.raw,
                                          "manifest" if po else ("decl" if ref.ownership_attr else "convention"),
-                                         is_null, own, h.name, check="in_union" if in_union else "", orig_idx=i))
+                                         is_null, own, h.name, orig_idx=i))
                 continue
             if (not po and not ref.sal_dir and p.name.lower() in self._out_names
                     and (bp := self._classify_out(pname, ref, "convention", i, p, sym_key, nxt))):
@@ -291,6 +289,11 @@ class Classifier:
                 continue
             raise self._err(f"cannot classify parameter '{p.name or pname}' of '{sym_key}': "
                             f"its type '{p.type.raw}' is not bindable")
+        for bound in params:  # C takes a transparent union as a union, unless the handle's class names another type
+            own = bound.handle in self.handles and self.handles[bound.handle].abi_type
+            c = raw_params[bound.orig_idx].type if bound.orig_idx >= 0 and not (bound.check or own) else None
+            if c and not c.pointers and br.is_ptr_union_val(c.base, c.c_tag, self.unit):
+                bound.c_type, bound.check = self._c_abi(c), "in_union"
         if extra := sorted(set(p_ov) - seen_ov):
             raise self._err(f"override for '{sym_key}' references unknown parameter '{extra[0]}'")
         length = ov.get("length", "")

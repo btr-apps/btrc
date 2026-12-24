@@ -109,6 +109,8 @@ class BindingReaderTests(unittest.TestCase):
     def setUpClass(cls):
         cls.loaded = jobs.language({"language": str(ROOT / "spec"), "identity": "readers-test"})
         cls.convs = conventions.load_conventions(cls.loaded)
+        mac = jobs.language({"language": str(ROOT / "spec"), "identity": "readers-test", "target": "macos"})
+        cls.mac = cls.convs["apple"].compiled_for(mac.targets["macos"].target, [])
 
     def test_c_reader_parses_c_objc_and_windows_sal(self):
         # 1. C + Apple Objective-C header.
@@ -670,7 +672,7 @@ class BindingReaderTests(unittest.TestCase):
                                          byt_ts, int_ts, sig_ts, tr_full).classify_all([sym], [("w20.idl", False)])
         # 14. Round-21: LP64 pp_true/pp_false, strict ptr-only union_agg, typedef cycle redecl,
         #     failed_decl_names macro+paren, same-header #define re-eval, signedness check, web aliased typeMap.
-        mr1a = bind_c.CReader(self.convs["apple"], type_ranges=tr_full)
+        mr1a = bind_c.CReader(self.mac, type_ranges=tr_full)
         mr1a.read_text(
             "#if __LP64__ || NS_BUILD_32_LIKE_64\ntypedef long NSInteger;\ntypedef unsigned long NSUInteger;\n"
             "#else\ntypedef int NSInteger;\ntypedef unsigned int NSUInteger;\n#endif\n"
@@ -799,15 +801,14 @@ class BindingReaderTests(unittest.TestCase):
             self.assertNotIn(cn, mr2wp.unit.consts, cn)
             self.assertNotIn(cn, mr2wp.enum_vals, cn)
         self.assertNotIn("K_BAD", mr2wp.enum_vals)
-        s_t, s_f, s_d = (self.convs["apple"].syntax_set("pp_true"),
-                         self.convs["apple"].syntax_set("pp_false"),
-                         self.convs["apple"].syntax_set("pp_defined"))
         for expr, exp in (
-            ("FOO == 1 ? 1 : 0 && __OBJC__", 0), ("FOO == 1 ? 0 : 1 || __LP64__", 0),
-            ("__OBJC__ && __has_attribute(ns_returns_retained)", -1),
-            ("__has_feature(modules) || !__OBJC__", 1), ("__LP64__ || __has_feature(foo)", 1),
+            ("FOO == 1 ? 1 : 0 && __OBJC__", False), ("FOO == 1 ? 0 : 1 || __LP64__", True),
+            ("__OBJC__ && __has_attribute(ns_returns_retained)", False),
+            ("__has_feature(modules) || !__OBJC__", True), ("__LP64__ || __has_feature(foo)", True),
         ):
-            self.assertEqual(bind_eval.eval_pp_cond(bind_scan.C_TOKEN.findall(expr), s_t, s_f, s_d), exp, expr)
+            mr_if = bind_c.CReader(self.mac)
+            mr_if.read_text(f"#if {expr}\nint yes(void);\n#endif\n")
+            self.assertEqual("yes" in mr_if.unit.functions, exp, expr)
         u_w22 = bind_foreign.WebIdlReader(self.convs["web"]).read_text(
             "typedef sequence<unsigned long> MySeq;\ninterface MySeq { void f(); };\n"
             "typedef Promise<HTMLElement> MyProm;\ntypedef (DOMString or long) MyUnion;\n"

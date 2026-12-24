@@ -1,0 +1,294 @@
+"""The preprocessor of the C reader (C11 6.10): which lines of the headers count, and in which order.
+
+It decides every condition with the macros that are defined at its line and follows every include, as the C compiler
+does. What a compiler defines by itself is data of the target, so a binding is the same on every host.
+"""
+
+from __future__ import annotations
+
+import re
+from functools import partial
+from pathlib import Path
+
+from .bind_eval import MAX_NESTING, MAX_TOKENS, eval_int, parse_char_lit
+from .bind_scan import C_TOKEN, header_places, strip_comments
+from .conventions import BindingError, Convention
+from .store import digest
+
+DIRECTIVE = re.compile(r"^[ \t]*#[ \t]*([A-Za-z_]\w*)[ \t]*(.*)$", re.MULTILINE)
+INC_ARG = re.compile(r'^[<"]([^>"]+)[>"]')
+DEFINITION = re.compile(r"^([A-Za-z_]\w*)(?:\(([^)]*)\))?(.*)$")
+PARAMETER = re.compile(r"\w+(?:\s*\.\.\.)?|\.\.\.")
+VARIADIC = "__VA_ARGS__"
+ASKS = ("pp_defined", "pp_has_include", "pp_has_include_next")
+ROLES = (*ASKS, "pp_if", "pp_ifdef", "pp_ifndef", "pp_elif", "pp_else", "pp_endif", "pp_include", "pp_include_next",
+         "pp_define", "pp_undef", "pp_pragma")
+NO_MEANING = re.compile(r"(pp|has)_|(bare_)?ignored$")  # the roles of words that aren't kept if they are macros
+MAX_DEPTH = 200  # of one include in another, as in GCC
+
+
+def arguments(toks: list[str]) -> list[list[str]]:
+    """The arguments of a macro's call. Only parentheses keep a comma from ending one."""
+    out, depth = [[]], 0
+    for tok in toks:
+        depth += (tok == "(") - (tok == ")")
+        if tok == "," and not depth:
+            out.append([])
+        else:
+            out[-1].append(tok)
+    return out
+
+
+def fill(body: list[str], args: dict[str, list[str]], full: dict[str, list[str]]) -> list[str]:
+    """The body of a macro with its arguments: as they were written beside `##` and after `#`, else expanded."""
+    out, join = [], False
+    for i, tok in enumerate(body):
+        if tok == "##" or (tok == "#" and body[i + 1:i + 2] and body[i + 1] in args):
+            if body[max(i - 1, 0):i + 2] == [",", "##", VARIADIC]:  # joins nothing, and drops the `,` before nothing
+                del out[len(out) - (not args[VARIADIC]):]
+            else:
+                join = tok == "##"
+            continue
+        if tok in args and body[max(i - 1, 0):i] == ["#"]:
+            part = ['"' + " ".join(args[tok]).replace("\\", "\\\\").replace('"', '\\"') + '"']
+        else:
+            part = (args if join or body[i + 1:i + 2] == ["##"] else full).get(tok, [tok]) or [""]
+        out += [out.pop() + part[0], *part[1:]] if join and out else part
+        join = False
+    return [tok for tok in out if tok]
+
+
+def take_call(todo: list, hidden: set[str]) -> list[str]:
+    """Takes the `( ... )` that comes next off the end of `todo`, and the ends of the macros that it goes over."""
+    at, level = len(todo), 0
+    while at:
+        at -= 1
+        if todo[at].__class__ is str:
+            level += (todo[at] == "(") - (todo[at] == ")")
+            if level <= 0:
+                break
+    call = todo[at:][::-1]
+    if level or not call or call[-1] != ")":
+        return []
+    del todo[at:]
+    hidden.difference_update(each[0] for each in call if each.__class__ is tuple)
+    return [each for each in call if each.__class__ is str]
+
+
+def expand(toks: list[str], macros: dict, hidden: frozenset[str] = frozenset(), depth: int = 0) -> list[str]:
+    """`toks` with each macro of `macros` replaced by its body and arguments (C11 6.10.3).
+
+    A question to the compiler, such as `__has_attribute(x)`, has the function that answers it as its parameters.
+    A macro inside its own expansion stays as it is.
+    So does a use of a macro that takes more than MAX_TOKENS steps, or one that doesn't fit the macro's parameters.
+    `todo` has the tokens to come, last one first, and a tuple where the expansion of the macro in it ends.
+    """
+    if macros.keys().isdisjoint(toks) or depth > MAX_NESTING:
+        return toks
+    out, todo, inside, start, begin, floor, steps = [], toks[::-1], set(hidden), 0, 0, 0, 0
+    while todo:
+        name, steps = todo.pop(), steps + 1
+        if name.__class__ is tuple:
+            inside.discard(name[0])
+            continue
+        if name not in macros:
+            out.append(name)
+            continue
+        if len(inside) == len(hidden):
+            start, begin, steps = len(toks) - len(todo) - 1, len(out), 0
+        elif steps > MAX_TOKENS:
+            out[begin:] = toks[start:len(toks) - floor]
+            del todo[floor:]
+            inside = set(hidden)
+            continue
+        params, body = (None, None) if name in inside else macros[name][:2]
+        if params is not None:
+            call = take_call(todo, inside)
+            if callable(params):
+                out.append(str(int(params("".join(call[1:-1])))) if call else name)
+                continue
+            args = arguments(call[1:-1]) if params or len(call) > 2 else []
+            if params and VARIADIC in params:
+                rest = [tok for arg in args[len(params) - 1:] for tok in (",", *arg)][1:]
+                args = [*args[:len(params) - 1], rest]
+            if not call or len(args) != len(params):
+                out += [name, *call]
+                continue
+            full = [expand(arg, macros, frozenset(inside), depth + 1) for arg in args]
+            body = fill(body, dict(zip(params, args)), dict(zip(params, full)))
+        if body is None:
+            out.append(name)
+            continue
+        if len(inside) == len(hidden):
+            floor = len(todo)
+        inside.add(name)
+        todo += [(name,), *body[::-1]]
+    return out
+
+
+class Preprocessor:
+    """Reads headers as one C file includes them, one after the other.
+
+    `toks` are the tokens of the lines that count. `marks` say where a header starts ("enter") and ends ("leave").
+    `macros` has the parameters and the body of each macro, and the header that defines it by name and by path. `shown`
+    has the ones to replace in a declaration: not those that a convention gives a meaning to.
+    """
+
+    def __init__(self, conv: Convention, search_dirs: list[Path] = (), quote_dirs: list[Path] = ()):
+        self.conv, self.search_dirs, self.quote_dirs = conv, list(search_dirs), list(quote_dirs)
+        self.named = frozenset(conv.type_maps) | conv.syntax_union(
+            *(role for role in conv.syntax if not NO_MEANING.match(role))) | {
+            name for rule in (*conv.rules_of("handle_macro"), *conv.rules_of("const_macro"))
+            for name in rule.get("macros", rule.get("macro", "")).split(",")}
+        self.macros, self.once, self.places, self.place = {}, set(), {}, ("", None)
+        self.shown = {word: (None, [rule["word"]], "", None) for rule in conv.rules_of("spelling")
+                      for word in rule["words"].split(",")}
+        self.files, self.missing, self.children, self.parents = {}, {}, {}, {}
+        self.roles = {word: role for role in ROLES for word in conv.syntax_set(role)}
+        self.s_once = conv.syntax_set("pp_once")
+        self.defined = re.compile(rf"\b({'|'.join(conv.syntax_set(ASKS[0]))})[ \t]+(\w+)")
+        self.toks, self.marks, self.counted, self.open = [], [], 0, 0
+        self.own = {rule["header"]: rule["text"] for rule in conv.rules_of("compiler_header")}
+        for name, equals, value in (each.partition("=") for each in conv.syntax.get("pp_true", ())):
+            self._define(f"{name} {value if equals else 1}")
+        for name in conv.syntax_set("pp_false"):
+            self.macros.pop(name, None)
+        for name in conv.syntax_set("pp_asks"):
+            self.macros[name] = self.shown[name] = partial(self._has, conv.syntax_set(name.strip("_"))), [], "", None
+        for name in conv.syntax_union(*ASKS):
+            self.macros[name] = partial(self._says, self.roles[name]), [], "", None
+        self.place = "<memory>", None
+
+    def take(self) -> tuple[list[str], list[tuple[int, str, object]]]:
+        """The tokens and the marks of what was read since the last time."""
+        made = self.toks, self.marks
+        self.toks, self.marks, self.counted, self.open = [], [], 0, 0
+        return made
+
+    def read(self, logical: str, path: Path, depth: int = 0) -> None:
+        """Reads a header as an `#include` of it does."""
+        here = path.resolve()
+        if here in self.once or depth > MAX_DEPTH:
+            return
+        data = here.read_bytes()
+        self.files[here] = digest(data)
+        outer, self.place = self.place, (logical, here)
+        self._edge("enter", self.place)
+        self.text(data.decode(errors="replace"), here, depth)
+        self.text(self.own.get(logical, ""))
+        self._edge("leave", None)
+        self.place = outer
+
+    def text(self, text: str, here: Path | None = None, depth: int = 0) -> None:
+        """Reads the lines of a header."""
+        parts, live, outer = [*DIRECTIVE.split(strip_comments(text)), "", ""], True, []
+        for code, word, rest in zip(parts[::3], parts[1::3], parts[2::3]):
+            if live and code:
+                self.toks += expand(C_TOKEN.findall(code), self.shown)
+            role, rest = self.roles.get(word), rest.strip()
+            if role in ("pp_if", "pp_ifdef", "pp_ifndef"):
+                outer.append((live, holds := live and self._holds(role, rest)))
+                live = holds
+            elif role in ("pp_elif", "pp_else") and outer:
+                before, done = outer[-1]
+                live = before and not done and (role == "pp_else" or self._holds("pp_if", rest))
+                outer[-1] = before, done or live
+            elif role == "pp_endif" and outer:
+                live = outer.pop()[0]
+            elif not live:
+                continue
+            elif role == "pp_define" and DEFINITION.match(rest):
+                self._define(rest)
+            elif role == "pp_undef" and rest:
+                name = C_TOKEN.findall(rest)[0]
+                self.macros.pop(name, None)
+                self.shown.pop(name, None)
+            elif role in ("pp_include", "pp_include_next"):
+                self._include(word, rest, here, depth)
+            elif role == "pp_pragma" and rest in self.s_once and here is not None:
+                self.once.add(here)
+
+    def _define(self, text: str) -> None:
+        """Takes what follows `#define`."""
+        name, params, body = DEFINITION.match(text).groups()
+        body = C_TOKEN.findall(body)
+        if params is not None:
+            params = PARAMETER.findall(params)
+            if params and params[-1].endswith("..."):  # GNU C lets the rest have a name: `args...`
+                rest, params[-1] = params[-1].rstrip(". \t"), VARIADIC
+                body = [VARIADIC if tok == rest else tok for tok in body]
+            params = tuple(params)
+        self.macros[name] = params, body, *self.place
+        if name not in self.named:
+            self.shown[name] = self.macros[name]
+
+    def _edge(self, kind: str, value) -> None:
+        """Marks where a header starts or ends. A statement goes on there only if a bracket is still open."""
+        new = self.toks[self.counted:]
+        self.open += sum(map(new.count, "([{")) - sum(map(new.count, ")]}"))
+        if new and self.open <= 0:
+            self.toks.append(";")
+        self.counted = len(self.toks)
+        self.marks.append((self.counted, kind, value))
+
+    def _include(self, word: str, rest: str, here: Path | None, depth: int) -> None:
+        name, kid = self._find(rest, here, self.roles[word] == "pp_include_next")
+        if kid is None:
+            return
+        if here is not None:
+            self.children.setdefault(here, set()).add(kid)
+            self.parents.setdefault(kid, set()).add(here)
+        if word not in self.s_once:
+            self.read(name, kid, depth + 1)
+        elif kid not in self.files:
+            self.read(name, kid, depth + 1)
+            self.once.add(kid)
+
+    def _find(self, rest: str, here: Path | None, after: bool) -> tuple[str, Path | None]:
+        """The header that an `#include` names, and where it is. `after` starts behind the place of this one."""
+        if rest[:1] not in ("<", '"'):
+            rest = "".join(expand(C_TOKEN.findall(rest), self.macros))
+        if (arg := INC_ARG.match(rest)) is None:
+            return rest, None
+        name, near = arg[1], None if rest[0] == "<" or here is None else here.parent
+        inside = next((str(each) for each in reversed(here.parents) if each.suffix == ".framework"), "") if here else ""
+        if (at := (name, near, inside, here if after else None)) not in self.places:
+            places = header_places(name, rest[0] == "<", self.search_dirs, near, self.conv, self.quote_dirs, True,
+                                   inside)
+            files = [path.resolve() if path.is_file() else None for path, _ in places]
+            first = files.index(here) + 1 if after and here in files else 0
+            found = next((i for i in range(first, len(files)) if files[i]), len(files))
+            self.missing.update((path, None) for path, is_sdk in places[first:found] if not is_sdk)
+            self.places[at] = files[found] if found < len(files) else None
+        return name, self.places[at]
+
+    def _holds(self, role: str, rest: str) -> bool:
+        """Whether the lines after a condition count."""
+        toks, out = C_TOKEN.findall(self.defined.sub(r"\1(\2)", rest)), []
+        if role != "pp_if":
+            return (toks[0] in self.macros if toks else False) == (role == "pp_ifdef")
+        toks = expand(toks, self.macros)
+        for i, tok in enumerate(toks):
+            if tok[0] == "'":
+                wide = i > 0 and toks[i - 1].isidentifier()  # `L'a'` holds any character, and a plain one a `char`
+                out += C_TOKEN.findall(f"({parse_char_lit(tok, wide or '__CHAR_UNSIGNED__' in self.macros)})")
+                continue
+            if tok.isidentifier():
+                if toks[i + 1:i + 2] and toks[i + 1][0] == "'":
+                    continue
+                tok = "0"
+            number = tok.rstrip("uUlL")  # every integer here is as wide as they get (C11 6.10.1)
+            out.append(number + "ULL"[tok.count("u") + tok.count("U") == 0:] if tok[0].isdigit() else tok)
+        if (value := eval_int(out, {})) is None:
+            raise BindingError("E0144", f"{self.place[0]}: cannot decide '#if {rest}'")
+        return value != 0
+
+    def _says(self, ask: str, name: str) -> bool:
+        """The answer to `defined` and to `__has_include`, which only a condition asks."""
+        return name in self.macros if ask == ASKS[0] else (
+            self._find(name, self.place[1], ask == ASKS[2])[1] is not None)
+
+    @staticmethod
+    def _has(names: frozenset[str], name: str) -> bool:
+        """The compiler's answer to a word of `pp_asks`, to which it says yes for `names`."""
+        return name in names or (name.startswith("__") and name.endswith("__") and name[2:-2] in names)

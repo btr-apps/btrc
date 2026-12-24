@@ -4,12 +4,18 @@
 @extends(posix) @reader(c)
 convention apple;
 
-@map(kind = "sdk_depth", depth = "2")
-rule apple_sdk_depth;
-
 // Objective-C, Darwin & CoreFoundation syntax roles.
 @syntax("import")
 syntax pp_include;
+@syntax("import")
+syntax pp_once;
+// Where Apple's compiler says yes and others don't.
+@syntax("analyzer_suppress", "xnu_data_size", "xnu_returns_data_pointer", "xnu_usage_semantics")
+syntax has_attribute;
+@syntax("__builtin_arm_trap", "__builtin_sponentry")
+syntax has_builtin;
+@syntax("blocks")
+syntax has_feature;
 @syntax("@interface")
 syntax objc_interface;
 @syntax("@protocol")
@@ -199,6 +205,9 @@ rule apple_objc_runtime_prelude;
 rule apple_sdk_fw_headers;
 @map(kind = "sdk_path", root = "sdk", split = "/", pattern = "System/Library/Frameworks/{head}.framework/Versions/A/Headers/{rest}")
 rule apple_sdk_fw_ver_headers;
+// The headers of a framework inside the one whose header asks for them, as `<HIServices/...>` in ApplicationServices.
+@map(kind = "sdk_path", root = "framework", split = "/", pattern = "Frameworks/{head}.framework/Headers/{rest}")
+rule apple_sdk_inner_fw_headers;
 
 // Infallible Apple getters and retain/release helpers.
 @map(kind = "infallible", symbols = "CFStringGetLength,CFRetain,CFRelease,CFGetRetainCount,CFStringCreateWithCString,IOPSCopyPowerSourcesInfo,IOServiceGetMatchingService")

@@ -208,7 +208,6 @@ class RawUnit:
     objc_paths: set[Path] = field(default_factory=set)
     c_included_paths: set[Path] = field(default_factory=set)
     protocols: dict[str, dict[str, RawFunc]] = field(default_factory=dict)
-    macro_aliases: dict[str, str] = field(default_factory=dict)
     sized: dict[str, RawConst] = field(default_factory=dict)  # macros whose value only the C compiler knows
 
 
@@ -228,13 +227,11 @@ class Convention:
     def __post_init__(self) -> None:
         self._sets = {k: frozenset(v) for k, v in self.syntax.items()}
 
-    def compiled_with(self, flags: list[str]) -> Convention:
-        """Counts the macros that a `flag_macro` rule ties to a compiler flag as defined if `flags` has the flag."""
-        syntax = dict(self.syntax)
-        for rule in self.rules_of("flag_macro"):
-            role = "pp_true" if rule["flag"] in flags else "pp_false"
-            syntax[role] = (*syntax.get(role, ()), *rule["macros"].split(","))
-        return replace(self, syntax=syntax)
+    def compiled_for(self, target: Declaration, flags: list[str]) -> Convention:
+        """The convention with the macros that a compiler for `target` has before the first line, `-D` flags too."""
+        given = (*(text for each in target.all("predefined") for text in each.texts()),
+                 *self.syntax.get("pp_true", ()), *(flag[2:] for flag in flags if flag.startswith("-D")))
+        return replace(self, syntax={**self.syntax, "pp_true": given})
 
     def syntax_set(self, role: str) -> frozenset[str]:
         return self._sets.get(role, frozenset())
@@ -372,14 +369,12 @@ def _extract_raw(head: Declaration, items: list[Declaration],
                 rk = entry.get("kind", "")
                 if not rk:
                     raise LanguageError(f"{item.where}: rule '{item.name}' requires `kind`")
-                if rk in ("runtime_prelude", "sdk_path", "sdk_depth") and id(item) in local_ids:
+                if rk in ("runtime_prelude", "sdk_path") and id(item) in local_ids:
                     raise LanguageError(f"{item.where}: local convention cannot declare `{rk}`")
-                if rk == "sdk_depth" and not (entry.get("depth", "").isdigit() and 1 <= int(entry["depth"]) <= 8):
-                    raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `sdk_depth`")
                 if rk == "runtime_prelude" and any(
                         not is_id(s.strip()) for s in entry.get("symbols", "").split(",") if s.strip()):
                     raise LanguageError(f"{item.where}: invalid symbol in `runtime_prelude`")
-                if rk == "sdk_path" and (entry.get("root") not in ("sdk", "abs")
+                if rk == "sdk_path" and (entry.get("root") not in ("sdk", "abs", "framework")
                                          or not SDK_PAT_RE.match(entry.get("pattern", ""))):
                     raise LanguageError(f"{item.where}: rule '{item.name}' has invalid `sdk_path`")
                 names = [entry.get(k, "") for k in ("alias", "tag")]
