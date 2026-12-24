@@ -60,6 +60,8 @@ handle vk_fence;
 handle vk_semaphore;
 @map(pattern = "^VkSwapchainKHR$", name = "VkSwapchainKHR", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "VkSwapchainKHR")
 handle vk_swapchain_khr;
+@map(pattern = "^VkSurfaceKHR$", name = "VkSurfaceKHR", ownership = "borrowed", rawType = "Address<u8>", cType = "VkSurfaceKHR")
+handle vk_surface_khr;
 @map(pattern = "^(?:const\\s+)?VkAllocationCallbacks\\s*\\*$", name = "VkAllocCallbacks", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "const VkAllocationCallbacks *", recTag = "*")
 handle vk_alloc_callbacks;
 @map(pattern = "^(?:const\\s+)?VkCopyDescriptorSet\\s*\\*$", name = "VkCopyDescSetPtr", ownership = "borrowed", nullable = "true", rawType = "Address<u8>", cType = "const VkCopyDescriptorSet *", recTag = "*")
@@ -88,10 +90,6 @@ rule vk_enum_image_tiling;
 rule vk_enum_present_mode;
 @map(kind = "enum_scalar", foreign = "VkPipelineStageFlagBits", to = "u32")
 rule vk_enum_pipeline_stage;
-
-// The window toolkit creates the surface and passes its value in as the `u64` native surface handle.
-@map(foreign = "VkSurfaceKHR", to = "u64")
-typeMap vk_surface_value;
 
 // Negative VkResult values are Vulkan errors; non-negative values indicate success/timeout/suboptimal.
 @map(kind = "status", types = "VkResult", check = "negative", consumes = "true")

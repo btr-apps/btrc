@@ -60,8 +60,8 @@ public class VulkanGpuBackend implements IGpuBackend {
 	@inline @realtime public string vendorName { get => self.gpu.vendor; }
 	@inline @realtime public bool hasUnifiedMemory { get => self.gpu.unified; }
 
-	/// The `VkInstance`, for a window toolkit to create the `VkSurfaceKHR` that it passes to `createSwapchain`.
-	@inline @realtime public u64 instanceHandle { get => self.gpu.instance.rawAddress(); }
+	/// The instance that a surface for `createSurfaceSwapchain` has to be made with.
+	@inline @realtime public VkInstance instance { get => self.gpu.instance; }
 
 	/// The device's limits, as Vulkan reports them.
 	public BackendLimits limits { get {
@@ -268,11 +268,23 @@ public class VulkanGpuBackend implements IGpuBackend {
 		} catch (IError ignored) {}
 	}
 
-	/// Creates a swapchain for `nativeSurfaceHandle`, a `VkSurfaceKHR` of this backend's instance, or an
-	/// offscreen ring when it is zero.
+	/// Creates an offscreen ring. A window needs `createSurfaceSwapchain`, as Vulkan takes no window's number.
 	public IGpuSwapchain createSwapchain(SwapchainDesc desc, u64 nativeSurfaceHandle) {
+		if (nativeSurfaceHandle != 0) {
+			throw InvalidArgumentError("Vulkan shows a window through its VkSurfaceKHR: use VulkanGpuBackend.createSurfaceSwapchain");
+		}
+		return self.openSwapchain(desc, null);
+	}
+
+	/// Creates a swapchain for `surface`, which was made with this backend's `instance` and stays the caller's:
+	/// close the swapchain, then destroy the surface, then close the device.
+	public IGpuSwapchain createSurfaceSwapchain(SwapchainDesc desc, VkSurfaceKHR surface) {
+		return self.openSwapchain(desc, surface);
+	}
+
+	private IGpuSwapchain openSwapchain(SwapchainDesc desc, VkSurfaceKHR? surface) {
 		self.ensureOpen();
-		VulkanSwapchainState state = VulkanSwapchainState(self, self.gpu, self.submits, self.table, self.swapchains, desc, nativeSurfaceHandle);
+		VulkanSwapchainState state = VulkanSwapchainState(self, self.gpu, self.submits, self.table, self.swapchains, desc, surface);
 		state.open();
 		return VulkanSwapchain(state);
 	}
