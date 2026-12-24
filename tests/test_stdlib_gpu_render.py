@@ -601,6 +601,7 @@ void main() {{
         )
         lines = _run_prog(f"""import Library.Core.Bytes.Bits;
 import Library.Core.Bytes.Bytes;
+import Library.Core.Collections.Handle;
 import Library.GPU.Backend;
 import Library.GPU.CommandEncoder;
 import Library.GPU.Device;
@@ -795,6 +796,19 @@ bool buffersMatch(MemoryRange<u8> a, MemoryRange<u8> b, i32 tol) {{
 	return true;
 }}
 
+/// Whether the device refuses to draw into `texture`, because it's closed.
+bool isClosed(GpuDevice dev, Handle<GpuTexture> texture) {{
+	GpuCommandEncoder enc = dev.createCommandEncoder();
+	enc.beginRenderPass(texture);
+	enc.endRenderPass();
+	try {{
+		dev.queue.submit(enc.finish());
+		return false;
+	}} catch (StateError err) {{
+		return true;
+	}}
+}}
+
 bool checkRound3Guards(GpuDevice dev, IGpuBackend backend) {{
 	bool s1Mismatch = false; bool s1Closed = false; bool s2D3 = false; bool s2D1 = false; bool s3Mip1 = false;
 	GpuBuffer srcB = dev.createBuffer(16, BUFFER_USAGE_COPY_SRC); try {{
@@ -821,7 +835,7 @@ bool checkRound3Guards(GpuDevice dev, IGpuBackend backend) {{
 			i64 sub1 = dev.queue.fence.submittedValue; bool threw2 = false;
 			try {{ dev.queue.submitAndPresent(mutCmd, scB, heldA, 3000); }} catch (StateError err) {{ threw2 = true; }}
 			MemoryRange<u8> chk2 = dstB.readBytes(0, 16);
-			s1Closed = !isAcquired(scA, heldA) && threw2 && chk2[0] == 0 && dev.queue.fence.submittedValue == sub1;
+			s1Closed = isClosed(dev, heldA.textureId) && threw2 && chk2[0] == 0 && dev.queue.fence.submittedValue == sub1;
 		}}
 	}} finally {{ scB.close(); }} }} finally {{ dstB.close(); }} }} finally {{ srcB.close(); }}
 

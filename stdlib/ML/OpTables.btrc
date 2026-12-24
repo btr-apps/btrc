@@ -27,39 +27,3 @@ struct TapeOpShape {
 @inline @realtime public bool tapeOpIsDifferentiable(TapeOp op) {
 	return tapeOpShape(op).differentiable;
 }
-
-/// Canonical lowercase name of `op`.
-@noThrow public string tapeOpName(TapeOp op) {
-	switch (op) {
-		case TapeOp.Add:
-			return "add";
-		case TapeOp.Sub:
-			return "sub";
-		case TapeOp.Mul:
-			return "mul";
-		case TapeOp.MatMul:
-			return "matmul";
-		case TapeOp.Relu:
-			return "relu";
-		case TapeOp.Gelu:
-			return "gelu";
-		case TapeOp.Silu:
-			return "silu";
-		case TapeOp.Softmax:
-			return "softmax";
-		case TapeOp.LayerNorm:
-			return "layer_norm";
-		case TapeOp.RmsNorm:
-			return "rms_norm";
-		case TapeOp.Sum:
-			return "sum";
-		case TapeOp.Mean:
-			return "mean";
-		case TapeOp.CrossEntropy:
-			return "cross_entropy";
-		case TapeOp.Reshape:
-			return "reshape";
-		case TapeOp.Transpose:
-			return "transpose";
-	}
-}

@@ -5,9 +5,7 @@ declaration bindings, and @assignTarget redirections on an object's type.
 """
 
 from . import layout
-from .type_text import no_length
 from .inference import Core, Inference, wrap_implicit
-from .lexer import number
 from .loader import TYPE, a, split
 from .parser import LEAF, MANY, NODE
 from .reader import LENGTH, Feature, Parameter
@@ -55,10 +53,7 @@ class Members(Inference):
             if known[1] is not None and core.feature.kind in self.language.produced_kinds:
                 raise CheckError(value, "E0139", f"'@{value.text}' is a rule, and a rule forbids effects")
         elif parameter.takes == "Number" and core.generics.get(parameter.of) == LENGTH:
-            text = str(number(value.text)) if value.text.isdecimal() else value.text
-            if (found := self.types.get(text)) is None or LENGTH not in found.categories:
-                raise CheckError(value, "E0102", no_length(text, self.language.spell(text)))
-            self.bind(core, parameter.of, text, value)
+            self.bind(core, parameter.of, self.length_of(value).text, value)
         elif parameter.takes == "Number":
             deferred.append((parameter.of, value))
 
@@ -118,7 +113,9 @@ class Members(Inference):
                     raise err
             core.types.update(declaring.arguments)
         if field:
-            self.has_statics = self.has_statics or word.text in declaring.static_fields
+            if word.text in declaring.static_fields:
+                self.has_statics = True
+                layout.check_static(declaring, word, word.text)
             is_static = word.text in (declaring.shape.get("variants") or ()) or word.text in declaring.static_fields
             want_static = other is not None and other.takes == "TypeName"
             if is_static != want_static:

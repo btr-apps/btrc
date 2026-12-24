@@ -96,7 +96,7 @@ public class X25519 {
 			acc |= b;
 		}
 		if (ConstantTime.isZeroU8(acc) == 1) {
-			ConstantTime.wipe(shared);
+			shared.wipe();
 			throw InvalidKeyError("X25519 peer public key produced all-zero low-order shared secret");
 		}
 		return shared;
@@ -116,7 +116,7 @@ public class X25519 {
 			MemoryRange<u8> pub = X25519.publicKey(priv);
 			return KeyPair(pub, priv);
 		} finally {
-			ConstantTime.wipe(priv);
+			priv.wipe();
 		}
 	}
 }

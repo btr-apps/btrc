@@ -27,10 +27,11 @@ import Library.UI.Virtual.ViewportMode;
 
 /// How a picker shows its options.
 public enum PickerStyle : u8 {
-/// The chosen option, and the others in a menu.
-Menu = 0,
-/// All options beside each other, for two to five short ones.
-Segments = 1 }
+	/// The chosen option, and the others in a menu.
+	Menu = 0,
+	/// All options beside each other, for two to five short ones.
+	Segments = 1,
+}
 
 /// How wide and high the button is that opens a node of a tree, and how far each level is moved in.
 const f64 OPENER_SIZE = 24.0;
@@ -46,7 +47,7 @@ const f64 PALETTE_ROW = 30.0;
 /// A container without a `gap` leaves the room that the system leaves.
 public class UI {
 	private static f64 spacing(f64? gap) {
-		return gap || f64(spacingPx(SpacingToken.Sm));
+		return gap || spacingPx(SpacingToken.Sm);
 	}
 
 	private static View stack(Vector<View> children, bool horizontal, f64? gap, LayoutAlign align) {
@@ -356,7 +357,7 @@ public class UI {
 			});
 		});
 		View list = UI.items<Command>(found.value, (command) => {
-			f64 margin = f64(spacingPx(SpacingToken.Sm));
+			f64 margin = spacingPx(SpacingToken.Sm);
 			return UI.row([UI.label(command.value.label), UI.label(command.value.description).font(Font.Caption).color(Ink.TextSecondary).grow(), UI.label(command.value.shortcut).font(Font.Caption).color(Ink.TextSecondary)]).with((host, node) => {
 				host.tree.setPadding(node, margin, 0.0, margin, 0.0);
 				host.onClick(node, (_node) => {
@@ -365,7 +366,7 @@ public class UI {
 				});
 			});
 		}, ItemLayout.Rows(PALETTE_ROW)).grow();
-		return View(ControlKind.Popover, [UI.column([field, list]).pad(f64(spacingPx(SpacingToken.Md))).grow()]).size(PALETTE_WIDTH, PALETTE_HEIGHT).corner(Corner.Large).visible(isOpen.value).with((host, node) => {
+		return View(ControlKind.Popover, [UI.column([field, list]).pad(spacingPx(SpacingToken.Md)).grow()]).size(PALETTE_WIDTH, PALETTE_HEIGHT).corner(Corner.Large).visible(isOpen.value).with((host, node) => {
 			host.tree.setMaterial(node, MaterialKind.Popover);
 		});
 	}
@@ -383,7 +384,7 @@ public class UI {
 		}).visible(tree.hasChildren(node.key)).size(OPENER_SIZE, OPENER_SIZE);
 		return UI.row([opener, content.grow()]).with((host, row) => {
 			host.bind(row, (live) => {
-				f64 margin = f64(spacingPx(SpacingToken.Sm));
+				f64 margin = spacingPx(SpacingToken.Sm);
 				live.tree.setPadding(row, margin + f64(tree.depthAt(node.index)) * OPENER_SIZE, 0.0, margin, 0.0);
 			});
 		});
