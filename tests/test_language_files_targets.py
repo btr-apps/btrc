@@ -48,8 +48,8 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
                 '@extends(c)\n'
                 '@flags("-DBTRC_CHILD_A=1")\n'
                 '@flags("-O1", profile = default, replace)\n'
-                '@flags(stage = link, "-lm")\n'
-                '@flags(stage = link, "-lm", profile = linkonly)\n'
+                '@flags(stage = link, "-lc")\n'
+                '@flags(stage = link, "-lc", profile = linkonly)\n'
                 '@probe("int main(void) { return 0; }\\n", extension = "binx")\n'
                 'target child_a;\n'
                 '@emit("btrc__child_first__()", helpers = "static inline int64_t btrc__child_first__(void) {{ return 77; }}")\n'
@@ -86,9 +86,9 @@ class TargetInheritanceAndEntryTests(unittest.TestCase):
             self.assertIn("-DBTRC_GRAND_B=1", tb.flags_for(""))
             self.assertIn("-O1", tb.flags_for(""))
             self.assertNotIn("-O0", tb.flags_for(""))
-            self.assertEqual(tb.link_flags_for(""), ["-lm"])
+            self.assertEqual(tb.link_flags_for(""), ["-lm", "-lc"])
             self.assertIsNotNone(tb.flags_for("linkonly"))
-            self.assertEqual(tb.link_flags_for("linkonly"), ["-lm", "-lm"])
+            self.assertEqual(tb.link_flags_for("linkonly"), ["-lm", "-lc", "-lc"])
             self.assertTrue(templates.load(loaded, "part_parent").partial)
             self.assertFalse(templates.load(loaded, "part_child").partial)
 

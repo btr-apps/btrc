@@ -2,6 +2,6 @@
 
 @extends(c)
 @flags("-D_GNU_SOURCE")
-@flags("-lpthread", "-ldl", "-lm", stage = link)
+@flags("-lpthread", "-ldl", stage = link)
 @probe("#if !defined(__linux__) || defined(__ANDROID__)\n#error not Linux\n#endif\nint main(void) {\n\treturn 0;\n}\n")
 target linux;
