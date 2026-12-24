@@ -2,8 +2,3 @@
 module = "Library.Core.Text.UnicodeTables"
 schema = ["tables/unicode.btrd"]
 template = "tables/unicode_emit.btrd"
-
-[[generate]]
-module = "Library.Core.Compression.BrotliTables"
-schema = ["tables/brotli.btrd"]
-template = "tables/brotli_emit.btrd"
