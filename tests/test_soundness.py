@@ -2,6 +2,7 @@
 release runs, and releasing an object of any size works. Each program here broke one of those.
 """
 
+import subprocess
 import unittest
 
 from test_language import Case
@@ -413,6 +414,37 @@ class Soundness(Case):
                                 Fixed="public class Fixed { @send public i64 size() { return 3; } }")
         workspace.write("Fixed.btrc", "public class Fixed { public i64 size() { return 3; } }")
         self.assertIn("sharedMut", str(workspace.build().diagnostics))
+
+    # Contracts
+
+    @unittest.expectedFailure  # it says "precondition failed" and nothing else
+    def test_a_failed_contract_says_where_it_is(self):
+        before = """
+        class Box<T> {
+            public i64 n;
+            @requires(n > 0 && (n < 10 ||
+                n == "a\\"b".length))
+            public Box(i64 n) { self.n = n; }
+            @ensures(result != 3) @requires(k != 7)
+            public i64 at(i64 k) { return k; }
+        }
+        @inline @requires(n > 0) i64 half(i64 n) { return n / 2; }
+        """
+        for call, failed in (
+                ("Box<i64>(0).n", 'precondition failed in Box.Box: n > 0 && (n < 10 || n == "a\\"b".length) '
+                                  "(Gallery.Program, line 4)"),
+                ("Box<i64>(1).at(3)", "postcondition failed in Box.at: result != 3 (Gallery.Program, line 7)"),
+                ("Box<i64>(1).at(7)", "precondition failed in Box.at: k != 7 (Gallery.Program, line 7)"),
+                ("half(-1)", "precondition failed in half: n > 0")):  # its code is in other modules' files too
+            with self.subTest(call):
+                workspace = self.program((f"Console.print({call});",), before, "Gallery", {})
+                ran = subprocess.run([workspace.build().executable], capture_output=True, text=True)
+                self.assertEqual((1, failed), (ran.returncode, ran.stderr.strip()))
+        workspace.edit("Program.btrc", "\n", "\n\n\n")
+        workspace.edit("Program.btrc", "half(-1)", "Box<i64>(2).at(3)")
+        again = workspace.build()
+        self.assertEqual(["check Gallery.Program.main"], [each for each in again.ran() if "check" in each])
+        self.assertIn("line 9)", subprocess.run([again.executable], capture_output=True, text=True).stderr)
 
     # Text
 
