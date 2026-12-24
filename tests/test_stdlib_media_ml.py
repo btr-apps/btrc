@@ -108,7 +108,7 @@ class TestStdlibMedia(_SharedStoreTestCase):
     def test_color_spaces_transfers_native_f32x3x3_oklab_and_icc(self):
         lines = self._run(["Library.Core", "Library.Media"], """
 import Library.Core.Bytes.Bytes;
-import Library.Media.{Color, ColorTables, Image, ImageHeaders, PixelTables};
+import Library.Media.{Color, ColorTables, IccProfile, Image, ImageHeaders, PixelTables};
 
 bool near(f64 a, f64 b, f64 tol) {
 	return Math.absFloat(a - b) < tol;

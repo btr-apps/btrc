@@ -22,7 +22,6 @@ def oriented(value: int) -> bytes:
 
 
 class HostileFiles(_MediaTestCase):
-    @unittest.expectedFailure  # Each of the 400 descriptions is decoded: 86 s for one of these with 16 MB of text.
     def test_only_one_description_of_a_profile_is_read(self):
         profile = icc("Wide", ((0.68, 0.32), (0.265, 0.69), (0.15, 0.06)), 2.2)
         count = struct.unpack(">I", profile[128:132])[0]
@@ -37,6 +36,7 @@ class HostileFiles(_MediaTestCase):
             self.path(f"{tags}.icc", struct.pack(">I", 128 + len(body)) + profile[4:128] + body)
         lines = self.run_media("""
 import Library.Core.Runtime;
+import Library.Media.IccProfile;
 
 i64 allocations(MemoryRange<u8> file) {
 	i64 before = Runtime.allocationCount();

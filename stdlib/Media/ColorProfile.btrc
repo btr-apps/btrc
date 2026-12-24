@@ -6,7 +6,7 @@
 
 import Library.Core.Bytes.{Bytes, CodecOps};
 import Library.Core.Text.UTF8;
-import Library.Media.{Color, ColorTables, ImageHeaders};
+import Library.Media.{Color, ColorTables, IccProfile, ImageHeaders};
 
 const u32 ICC_SPACE_RGB = 0x52474220;
 const u32 ICC_SPACE_GRAY = 0x47524159;
