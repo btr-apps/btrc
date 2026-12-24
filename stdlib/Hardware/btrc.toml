@@ -41,7 +41,7 @@ modules = ["Backends/IoKitHidTransport.btrc", "Backends/IoKitUsbTransport.btrc"]
 
 [[platform.modules]]
 os = ["linux", "android"]
-modules = ["Backends/KernelDevices.btrc", "Backends/UsbfsTransport.btrc"]
+modules = ["Backends/KernelDevices.btrc", "Backends/UsbfsBulk.btrc", "Backends/UsbfsTransport.btrc"]
 
 [[platform.modules]]
 os = ["linux"]

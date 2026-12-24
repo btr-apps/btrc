@@ -1,6 +1,5 @@
 //! UnixSocketNone: what `UnixSocket` gets on Windows and the web, where the library has no Unix domain sockets.
 
-import Library.System.Error;
 
 /// No clock: nothing here waits.
 @inline @realtime i64 unixSocketMonotonicNanos() {
@@ -14,7 +13,7 @@ void throwUnixSocketTimeout(string op, i32 timeoutMs) {
 
 /// Says that this target has no `AF_UNIX` sockets here, where one was to be connected or bound.
 void unixSocketUnsupported(string path) {
-	throw SystemError(SystemErrorKind.Unsupported, 0, "UnixSocket", path, "AF_UNIX sockets are not supported on this target");
+	throw PlatformError("UnixSocket", path = path, kind = ErrorKind.Unsupported, detail = "AF_UNIX sockets are not supported on this target");
 }
 
 /// A stream that is never open.

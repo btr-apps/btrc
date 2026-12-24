@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STATUS = re.search(r"enum X509VerifyStatus : u8 \{ (.*?) \}", (ROOT / "stdlib/Crypto/X509.btrc").read_text())[1].split(", ")
 PROGRAM = """import Library.Crypto.{Asn1, X509, X509Identity};
 import Library.Net.{TlsKeySchedule, TrustStore};
-import Library.System.{Clock, Error, File};
+import Library.System.{Clock, File};
 
 /// Asks `verifier` about the chain in the file `arguments[2]` for the host `arguments[0]`, `arguments[1]` days from now.
 void check(ICertificateVerifier verifier, Vector<string> arguments) {

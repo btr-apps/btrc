@@ -1,6 +1,7 @@
 //! ListView: 1-column virtualized vertical list built on `Viewport(ScrollY)` + `ElementPool`.
 //! Only the visible window plus overscan margin exists in recycled multi-node row templates.
 
+import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
@@ -8,6 +9,7 @@ import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
+import Library.UI.View.View;
 import Library.UI.Virtual.Viewport;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.Virtual.VirtualIndex;
@@ -28,7 +30,7 @@ void showRowSelected(ControlHost host, PoolSlot slot, bool on) {
 
 /// Virtualized vertical list displaying arbitrary `T` rows in recycled multi-node `ElementPool` slots.
 public class ListView<T> implements IUiWidget, IVirtualView {
-	u64 rootH = 0;
+	Handle<View> rootH = Handle();
 	ElementPool slotPool;
 	Viewport viewport;
 	string prefix;
@@ -41,7 +43,7 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 	bool unmounted = false;
 
 	/// Mounts a virtualized `ListView<T>` under `parentHandle` with recycled 3-node row templates.
-	public ListView(ControlHost host, u64? parentHandle, string tagPrefix, f64 rowHeight = 32.0, i64 overscan = 3, Function<string(i64, T)>? titleFormatter = null, Function<string(i64, T)>? subtitleFormatter = null) {
+	public ListView(ControlHost host, Handle<View> parentHandle, string tagPrefix, f64 rowHeight = 32.0, i64 overscan = 3, Function<string(i64, T)>? titleFormatter = null, Function<string(i64, T)>? subtitleFormatter = null) {
 		if (!Math.isFinite(rowHeight) || rowHeight <= 0.0 || overscan < 0) {
 			throw InvalidArgumentError("ListView rowHeight must be positive and overscan non-negative");
 		}
@@ -56,9 +58,9 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, rowHeight), pool, LIST_ROW_TEMPLATE_ID, 320.0, 400.0, overscan, host.backingScale, 1, 0.0);
 		f64 rh = rowHeight;
 		pool.registerTemplate(LIST_ROW_TEMPLATE_ID, ControlKind.Grid, scopedTag(tagPrefix, "row"), (ControlHost h, PoolSlot slot) => {
-			u64 row = slot.rootHandle;
-			u64 title = slot.addPart(h, ControlKind.Label, "title");
-			u64 sub = slot.addPart(h, ControlKind.Label, "sub");
+			Handle<View> row = slot.rootHandle;
+			Handle<View> title = slot.addPart(h, ControlKind.Label, "title");
+			Handle<View> sub = slot.addPart(h, ControlKind.Label, "sub");
 			h.tree.setPreferredSize(row, 0.0, rh);
 			h.tree.setPadding(row, 10.0, 4.0, 10.0, 4.0);
 			Vector<GridTrack> cols = Vector<GridTrack>(2);
@@ -71,7 +73,7 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 			h.tree.setGridPlacement(title, 0, 0, 1, 1);
 			h.tree.setGridPlacement(sub, 1, 0, 1, 1);
 			h.tree.setFontSize(sub, f64(typeScaleSize(Font.Caption)));
-			h.onClick(row, (u64 _clicked) => {
+			h.onClick(row, (Handle<View> _clicked) => {
 				ControlHost? live = @weak(host);
 				ListView<T>? list = @weak(self);
 				if (live != null && list != null) {
@@ -79,11 +81,11 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 				}
 			});
 		}, (ControlHost h, PoolSlot slot) => {
-			u64 t = slot.partHandle(0);
+			Handle<View> t = slot.partHandle(0);
 			if (h.tree.isValid(t)) {
 				h.tree.setText(t, "");
 			}
-			u64 s = slot.partHandle(1);
+			Handle<View> s = slot.partHandle(1);
 			if (h.tree.isValid(s)) {
 				h.tree.setText(s, "");
 			}
@@ -98,7 +100,7 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 		});
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
 	@inline @realtime public Viewport view { get => self.viewport; }
 	@inline @realtime public ElementPool pool { get => self.slotPool; }
@@ -171,11 +173,11 @@ public class ListView<T> implements IUiWidget, IVirtualView {
 		T entry = self.items[item];
 		string titleText = self.formatTitle(item, entry);
 		string subtitleText = self.formatSubtitle(item, entry);
-		u64 title = slot.partHandle(0);
+		Handle<View> title = slot.partHandle(0);
 		if (host.tree.isValid(title)) {
 			host.tree.setText(title, titleText);
 		}
-		u64 subtitle = slot.partHandle(1);
+		Handle<View> subtitle = slot.partHandle(1);
 		if (host.tree.isValid(subtitle)) {
 			host.tree.setText(subtitle, subtitleText);
 		}

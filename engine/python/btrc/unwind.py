@@ -4,7 +4,7 @@ Base class for `code_generator.Writer`. Knows no target syntax: every emitted fr
 named templates on the language's `@handles`, `@contract`, and hoisted expression/loop core features.
 """
 
-from . import closure_emit, effects, flow_analysis, ownership, releases
+from . import closure_emit, flow_analysis, ownership, releases
 from .inference import Core
 from .loader import COMPILED, HELPER, VALUE
 from .symbol_table import Local
@@ -19,16 +19,7 @@ class Control(TypeWriter):
         """Parameter `Local`s declared on a function/constructor node with a `@body`, or `self.fn_params`."""
         feat = core.feature
         if core.values and "Function" in feat.declares and any(p.has("body") for p in feat.parameters):
-            out = []
-            for p, c in zip(feat.parameters, core.values):
-                if p.takes == "code" and not p.has("body") and isinstance(c, list):
-                    for item in c:
-                        while (isinstance(item, Core) and item.values
-                               and (item.feature.closes or item.feature.bounds in ("min", "range"))):
-                            item = item.values[-1]
-                        if isinstance(item, Core) and item.values:
-                            out += flow_analysis.declared(item)
-            return out
+            return flow_analysis.given(core)
         return self.fn_params
 
     def fresh_name(self, base: str) -> str:
@@ -86,7 +77,7 @@ class Control(TypeWriter):
 
     def throws(self, core: Core) -> bool:
         """Whether `core` calls a function or closure that may produce the language's error effect."""
-        return self.handler_emit() is not None and effects.throws(self.types, core)
+        return self.handler_emit() is not None and releases.throws(self.types, core)
 
     def cleanup_lines(self, scopes: int, statements: int, consume: bool) -> list[str]:
         """Release lines for open scopes and statements above `(scopes, statements)`."""
@@ -143,8 +134,8 @@ class Control(TypeWriter):
             return self.fill(emit.named["hoistEmpty"], types=types, **values), 0, ""
         ref = self.fill(emit.named["hoistRef"], types=types, **values)
         if self.types[core.type].reference_counted:
-            self.hoisted[id(core)] = self.type(core.type, "release", ref)
-            self.statements[-1][1].append(self.hoisted[id(core)])
+            self.hoisted[core] = self.type(core.type, "release", ref)
+            self.statements[-1][1].append(self.hoisted[core])
         return ref, 0, ""
 
     def failed(self, token: int) -> str:
@@ -416,10 +407,8 @@ class Control(TypeWriter):
         elif (end := feature.annotation("terminates")) is not None and not end.values and not end.named:
             lines = self.cleanup_lines(0, 0, True)
         else:
-            body = next((core.values[i] for i, p in enumerate(feature.parameters) if p.has("body")), None)
-            if body is None:
-                body = next((core.values[i] for i, p in enumerate(feature.parameters)
-                             if p.takes == "code" and not p.has("binds")), [])
+            body = flow_analysis.marked(core, "body")
+            body = flow_analysis.steps(core) if body is None else body
             lines = ([] if not self.scopes or flow_analysis.ends(body, "any")
                      else [self.release(local) for local in reversed(self.scopes[-1])])
             if feature.annotation("constructor") is not None:

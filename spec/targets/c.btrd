@@ -26,7 +26,7 @@
 @flags("-O0", "-g", "-fdebug-prefix-map={directory}=.", profile = debug, lines)
 @flags("-O2", profile = release)
 @flags("-ffunction-sections", "-fdata-sections", profile = release)  // so the linker can drop what nothing uses
-@flags("-O0", "-g", "-fPIC", profile = live, lines)
+@flags("-O0", "-g", "-fPIC", "-fdebug-prefix-map={directory}=.", profile = live, lines)
 @flags("-lm", stage = link)
 @flags("-rdynamic", stage = link, profile = live)
 @flags("-O0", "-g", "-fPIC", "-shared", profile = patch, lines)
@@ -625,7 +625,7 @@ irreducible expressionStatement;
 irreducible declare;
 @emit("{T} {name} = {value};")
 irreducible declareInferred;
-@emit("const {type} {name} = {value};")
+@emit("{type} const {name} = {value};")
 irreducible declareConstant;
 @emit("({Tuple<A,B,R>}){{ {first}, {second}{rest+:, } }}")
 irreducible tupleLiteral;

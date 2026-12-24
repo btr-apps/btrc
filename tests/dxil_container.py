@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import NamedTuple
 
 from btrc import bitstream
@@ -163,12 +164,13 @@ def module(records: list[tuple[int, int, list[int]]]) -> dict:
     constants = [operands[0] >> 1 if code == 4 else None for where, code, operands in records if where == 11 and code != 1]
     known = dict(enumerate(constants, len(values)))
     here, called, added, multiplied, offsets, stored = len(values) + len(constants), set(), set(), set(), {}, set()
-    for where, code, operands in records:
-        if where != 12 or code == 1:
-            continue
+    exact = set()  # the numbers of the calls that compute with fractions
+    for n, (code, operands) in enumerate([(code, operands) for where, code, operands in records if where == 12 and code != 1]):
         if code == 34:
             callee = here - operands[3]
             called.add(names[callee])
+            if re.match(r"dx\.op\.(unary|tertiary)\.f", names[callee]):
+                exact.add(n)
             if "ufferStore" in names[callee]:
                 _, _, where_to, _, *_, mask = [here - each for each in operands[4:13]]
                 stored.add((offsets.get(where_to, 0), known[mask]))
@@ -179,6 +181,8 @@ def module(records: list[tuple[int, int, list[int]]]) -> dict:
                 offsets[here] = 0 if operands[2] else known.get(here - operands[1], 0)
             here += code not in NO_VALUE
     assert called == set(names.values()) - {names[entry]}, "every declared function is called"
+    kinds = [(number, bytes(name).decode()) for number, *name in of(15, 6)]
+    assert {n for n, kind, _ in of(16, 11) if kinds == [(kind, "dx.precise")]} == exact, "such a call has the mark `dx.precise`"
     named = [bytes(operands).decode() for operands in of(15, 4)]
     assert named[:3] == ["dx.version", "dx.valver", "dx.shaderModel"] and named[-1] == "dx.entryPoints"
     assert set(named[3:-1]) <= {"dx.resources", "dx.viewIdState"}

@@ -1,6 +1,5 @@
 //! Memory and CPU time of this process on Linux and Android.
 
-import Library.System.Error;
 import Library.System.PosixMetrics;
 import Library.System.ProcFile;
 
@@ -18,10 +17,10 @@ const i64 BYTES_PER_KIB = 1024;
 		}
 		i64 now = numberAfter(text, length, "VmRSS:");
 		if (now == 0) {
-			throw SystemError(SystemErrorKind.Other, 0, "ProcessMetrics.sample", "/proc/self/status", "it has no memory use in it");
+			throw PlatformError("ProcessMetrics.sample", path = "/proc/self/status", kind = ErrorKind.Other, detail = "it has no memory use in it");
 		}
 		return (now * BYTES_PER_KIB, numberAfter(text, length, "VmHWM:") * BYTES_PER_KIB, posixCpuNanos());
 	} catch (PlatformError e) {
-		throw SystemError.fromPlatformError(e, "/proc/self/status");
+		throw e.at("/proc/self/status");
 	}
 }

@@ -211,6 +211,8 @@ def main(arguments: list[str] | None = None) -> int:
     except (BuildError, LanguageError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"btrc-build: {exc}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        return 130
 
 
 def dispatch_cmd(cmd: str, rest: list[str], vals: dict, deps: list[str], batches: list[str], args: list[str]) -> int:

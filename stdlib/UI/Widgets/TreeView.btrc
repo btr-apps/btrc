@@ -1,6 +1,7 @@
 //! TreeView: hierarchical virtualized tree built on flattened visible rows, `Viewport(ScrollY)`,
 //! and recycled 4-node row templates (`Grid` + disclosure `Button` + title `Label` + generic badge `Label`).
 
+import Library.Core.Collections.Handle;
 import Library.Geometry.Rect;
 import Library.UI.ControlCatalog;
 import Library.UI.IconCatalog;
@@ -9,6 +10,7 @@ import Library.UI.Layouts.Widget;
 import Library.UI.ThemeCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.ElementPool;
+import Library.UI.View.View;
 import Library.UI.Virtual.Viewport;
 import Library.UI.Virtual.ViewportMode;
 import Library.UI.Virtual.VirtualIndex;
@@ -52,7 +54,7 @@ struct FlattenedTreeRow {
 
 /// Virtualized hierarchical tree flattening visible nodes onto `Viewport(ScrollY)` + `ElementPool`.
 public class TreeView<T> implements IUiWidget, IVirtualView {
-	u64 rootH = 0;
+	Handle<View> rootH = Handle();
 	ElementPool slotPool;
 	Viewport viewport;
 	string prefix;
@@ -67,7 +69,7 @@ public class TreeView<T> implements IUiWidget, IVirtualView {
 	bool unmounted = false;
 
 	/// Mounts a virtualized `TreeView<T>` under `parentHandle` with recycled disclosure-button row templates.
-	public TreeView(ControlHost host, u64? parentHandle, string tagPrefix, f64 rowHeight = 28.0, f64 indentPx = 18.0, i64 overscan = 3) {
+	public TreeView(ControlHost host, Handle<View> parentHandle, string tagPrefix, f64 rowHeight = 28.0, f64 indentPx = 18.0, i64 overscan = 3) {
 		if (!Math.isFinite(rowHeight) || rowHeight <= 0.0 || !Math.isFinite(indentPx) || indentPx < 0.0) {
 			throw InvalidArgumentError("TreeView geometry parameters out of range");
 		}
@@ -83,10 +85,10 @@ public class TreeView<T> implements IUiWidget, IVirtualView {
 		self.viewport = Viewport(ViewportMode.ScrollY, VirtualIndex.uniform(0, rowHeight), pool, TREE_ROW_TEMPLATE_ID, 300.0, 400.0, overscan, host.backingScale, 1, 0.0);
 		f64 rh = rowHeight;
 		pool.registerTemplate(TREE_ROW_TEMPLATE_ID, ControlKind.Grid, scopedTag(tagPrefix, "row"), (ControlHost h, PoolSlot slot) => {
-			u64 row = slot.rootHandle;
-			u64 disc = slot.addPart(h, ControlKind.Button, "disc");
-			u64 lbl = slot.addPart(h, ControlKind.Label, "lbl");
-			u64 badge = slot.addPart(h, ControlKind.Label, "badge");
+			Handle<View> row = slot.rootHandle;
+			Handle<View> disc = slot.addPart(h, ControlKind.Button, "disc");
+			Handle<View> lbl = slot.addPart(h, ControlKind.Label, "lbl");
+			Handle<View> badge = slot.addPart(h, ControlKind.Label, "badge");
 			h.tree.setPreferredSize(row, 0.0, rh);
 			Vector<GridTrack> cols = Vector<GridTrack>(3);
 			cols.push(GridTrack.fixed(TREE_DISCLOSURE_HIT_SIZE));
@@ -100,7 +102,7 @@ public class TreeView<T> implements IUiWidget, IVirtualView {
 			h.tree.setGridPlacement(lbl, 1, 0, 1, 1);
 			h.tree.setGridPlacement(badge, 2, 0, 1, 1);
 			h.tree.setFontSize(badge, f64(typeScaleSize(Font.Caption)));
-			h.onClick(disc, (u64 _clicked) => {
+			h.onClick(disc, (Handle<View> _clicked) => {
 				ControlHost? live = @weak(host);
 				TreeView<T>? tree = @weak(self);
 				if (live != null && tree != null) {
@@ -108,15 +110,15 @@ public class TreeView<T> implements IUiWidget, IVirtualView {
 				}
 			});
 		}, (ControlHost h, PoolSlot slot) => {
-			u64 disc = slot.partHandle(0);
+			Handle<View> disc = slot.partHandle(0);
 			if (h.tree.isValid(disc)) {
 				h.tree.setTitle(disc, "");
 			}
-			u64 lbl = slot.partHandle(1);
+			Handle<View> lbl = slot.partHandle(1);
 			if (h.tree.isValid(lbl)) {
 				h.tree.setText(lbl, "");
 			}
-			u64 b = slot.partHandle(2);
+			Handle<View> b = slot.partHandle(2);
 			if (h.tree.isValid(b)) {
 				h.tree.setText(b, "");
 			}
@@ -128,7 +130,7 @@ public class TreeView<T> implements IUiWidget, IVirtualView {
 		});
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
 	@inline @realtime public Viewport view { get => self.viewport; }
 	@inline @realtime public ElementPool pool { get => self.slotPool; }
@@ -244,17 +246,17 @@ public class TreeView<T> implements IUiWidget, IVirtualView {
 		TreeNodeItem<T> item = self.allNodes[info.nodeIdx];
 		host.tree.setPadding(slot.rootHandle, 8.0 + f64(info.depth) * self.indentStep, 2.0, 8.0, 2.0);
 		host.tree.setSelectedIndex(slot.rootHandle, item.id == self.selectedNodeId ? 1 : 0);
-		u64 disclosure = slot.partHandle(0);
+		Handle<View> disclosure = slot.partHandle(0);
 		if (host.tree.isValid(disclosure)) {
 			host.tree.setVisible(disclosure, info.hasChildren);
 			host.tree.setTitle(disclosure, info.hasChildren ? (item.expanded ? "v" : ">") : "");
 		}
-		u64 label = slot.partHandle(1);
+		Handle<View> label = slot.partHandle(1);
 		if (host.tree.isValid(label)) {
 			host.tree.setIcon(label, item.icon);
 			host.tree.setText(label, item.label);
 		}
-		u64 badge = slot.partHandle(2);
+		Handle<View> badge = slot.partHandle(2);
 		if (host.tree.isValid(badge)) {
 			host.tree.setVisible(badge, !item.badgeText.isEmpty);
 			host.tree.setText(badge, item.badgeText);

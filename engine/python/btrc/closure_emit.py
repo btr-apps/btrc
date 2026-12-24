@@ -6,6 +6,7 @@ Knows no target syntax and no btrc names: every emitted fragment is filled from 
 
 from . import flow_analysis, layout, releases
 from .inference import Core
+from .flow_analysis import marked
 from .loader import HELPER
 from .symbol_table import CheckError, Local
 from .templates import Slot, Template
@@ -189,7 +190,7 @@ def emit_callable(writer, core: Core, emit) -> tuple[str, int, str]:
             function.get("inline") if each.name in function.get("promises", ()) else {*each.forbids} <= asked)).values()))
         return written(emit.named["thunk"], emit.template)
     captures: list[Local] = core.closure["captures"]
-    body_core = next(v for p, v in zip(core.feature.parameters, core.values) if p.has("body"))
+    body_core = marked(core, "body")
     param_cores = next(v for p, v in zip(core.feature.parameters, core.values) if not p.has("body"))
     param_locals: list[Local] = core.closure["param_locals"]
     r_type = core.closure["return_type"]

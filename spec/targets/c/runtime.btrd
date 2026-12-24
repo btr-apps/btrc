@@ -303,9 +303,11 @@ irreducible catchClause;
 @include("stddef.h")
 irreducible tryStatement;
 
+// A constructor that stops with an error gives up its own reference. The object was never finished, so its destructor
+// doesn't run, but something the constructor gave it to can still have it.
 @emit("btrc__drop_partial__",
-	helpers = "static inline void btrc__drop_partial__(void *partial__) {{\n\t{helper.object} *object__ = partial__;\n\tif (object__ == NULL) {{\n\t\treturn;\n\t}}\n\tatomic_store_explicit(&object__->references__, 0, memory_order_release);\n\tif ((atomic_load_explicit(&object__->gc_flags__, memory_order_acquire) & 8U) != 0U) {{\n\t\t{helper.gcUnregister}(object__);\n\t}}\n\t{helper.weakClear}(object__);\n\tif (object__->class__ != NULL) {{\n\t\t((void (*)(void *))object__->class__[1].function)(object__);\n\t}}\n\t{helper.freeObj}(object__);\n}}")
-@include("stdatomic.h", "stddef.h", "stdlib.h")
+	helpers = "static inline void btrc__drop_partial__(void *partial__) {{\n\t{helper.object} *object__ = partial__;\n\tif (object__ != NULL) {{\n\t\tatomic_fetch_or_explicit(&object__->gc_flags__, 32U, memory_order_acq_rel);\n\t\t{helper.release}(object__);\n\t}}\n}}")
+@include("stdatomic.h", "stddef.h")
 helper dropPartial;
 
 // Ownership irreducible templates.
@@ -340,6 +342,8 @@ irreducible closesParameter;
 @emit("_Atomic({T})", hash = "")
 @include("stdatomic.h")
 type AtomicCell;
+@emit("{value}")
+irreducible cell;
 
 @emit("{member}", helpers = "{member.direct}")
 irreducible constrainedMember;
@@ -456,8 +460,6 @@ native Library.Core.Memory.Memory.own;
 	helpers = "static const {O.symbol} {O.symbol}__no_room__ = {{ {{ .object__ = {{ .references__ = -1, .class__ = {O.id} }} }} }};\n\nstatic inline {O} {O.symbol}__with_room__(int64_t slots__, size_t slot__, size_t align__) {{\n\tif (slots__ == 0) {{\n\t\treturn ({O})&{O.symbol}__no_room__;\n\t}}\n\tsize_t room__ = (sizeof({O.symbol}) + align__ - 1U) / align__ * align__;\n\tif (slots__ < 0 || (uint64_t)slots__ > (SIZE_MAX - room__) / slot__) {{\n\t\treturn NULL;\n\t}}\n\tsize_t most__ = align__ > _Alignof({O.symbol}) ? align__ : _Alignof({O.symbol});\n\t{O} made__ = {helper.tryAlloc}(room__ + (size_t)slots__ * slot__, most__, {O.id});\n\tif (made__ != NULL) {{\n\t\t{O.start}(made__);\n\t\t(*made__).start = ({T} *)(void *)((char *)made__ + room__);\n\t}}\n\treturn made__;\n}}")
 @include("stddef.h", "stdint.h")
 native Library.Core.Memory.Memory.allocateObject;
-@emit("{value}")
-native Library.Core.Memory.Memory.cellOf;
 @when(T, referenceCounted) @emit("{T.keep}({start}[{index}])")
 native Library.Core.Memory.Memory.read;
 @emit("{start}[{index}]")

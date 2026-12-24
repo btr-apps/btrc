@@ -1,5 +1,6 @@
 //! Error: standard error classes and checked integer division and remainder helpers.
 
+import Library.Core.Errors.HostErrors;
 import Library.Core.IError;
 import Library.Core.String;
 
@@ -159,19 +160,71 @@ public class RangeError extends IndexError {
 	throw RangeError(start, count, length);
 }
 
-/// Thrown when a foreign OS or SDK call fails, carrying the operation name and status code.
+/// What went wrong in a call to the system, by the same names on every system.
+public enum ErrorKind : u8 { NotFound = 0, PermissionDenied = 1, AlreadyExists = 2, IsDirectory = 3, NotDirectory = 4, InvalidPath = 5, Interrupted = 6, WouldBlock = 7, BrokenPipe = 8, TimedOut = 9, ConnectionRefused = 10, Unsupported = 11, TooMuchOutput = 12, Other = 13 }
+
+/// Thrown when the system refuses what a program asked of it, or when it has no such thing.
 public class PlatformError extends Error {
+	public ErrorKind kind;
+	/// The call that failed: a function of the system like "open", or one of the library.
 	public string operation;
+	/// The file, folder, program or address that it was about. Empty when there is none.
+	public string path;
+	/// The number that the system gave, or 0.
 	public i32 code;
 
-	public PlatformError(string operation, i32 code) {
-		super(operation);
+	/// An error with the number `code` of this system, which says what kind of error it is and gives it a text. An error that has no
+	/// number, or whose number says too little, gets a `kind` and a `detail`.
+	public PlatformError(string operation, i32 code = 0, string path = "", ErrorKind? kind = null, string detail = "") {
+		super(!detail.isEmpty ? detail : kind == null ? hostErrorFacts(code).text : PlatformError.kindLabel(kind));
+		self.kind = kind || hostErrorFacts(code).kind;
 		self.operation = operation;
+		self.path = path;
 		self.code = code;
 	}
 
+	/// The same error, about `path`. One that has a path already keeps it.
+	public PlatformError at(string path) {
+		return self.path.isEmpty ? PlatformError(self.operation, self.code, path, self.kind, self.text) : self;
+	}
+
 	public override string message() {
-		return f"{self.operation} failed ({self.code})";
+		string subject = self.path.isEmpty ? self.operation : f"{self.operation} '{self.path}'";
+		return self.code == 0 ? f"{subject}: {self.text}" : f"{subject}: {self.text} (code {self.code})";
+	}
+
+	/// The name of `kind` for people, like "not found".
+	@inline @noThrow public static string kindLabel(ErrorKind kind) {
+		switch (kind) {
+			case ErrorKind.NotFound:
+				return "not found";
+			case ErrorKind.PermissionDenied:
+				return "permission denied";
+			case ErrorKind.AlreadyExists:
+				return "already exists";
+			case ErrorKind.IsDirectory:
+				return "is a directory";
+			case ErrorKind.NotDirectory:
+				return "not a directory";
+			case ErrorKind.InvalidPath:
+				return "invalid path";
+			case ErrorKind.Interrupted:
+				return "interrupted";
+			case ErrorKind.WouldBlock:
+				return "would block";
+			case ErrorKind.BrokenPipe:
+				return "broken pipe";
+			case ErrorKind.TimedOut:
+				return "timed out";
+			case ErrorKind.ConnectionRefused:
+				return "connection refused";
+			case ErrorKind.Unsupported:
+				return "unsupported";
+			case ErrorKind.TooMuchOutput:
+				return "too much output";
+			case ErrorKind.Other:
+				return "system error";
+		}
 	}
 }
 

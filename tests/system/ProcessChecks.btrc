@@ -1,6 +1,6 @@
 //! Child processes. The program starts itself as the child.
 
-import Library.System.{Clock, Directory, Env, Error, File, Path, Process, ProcessMetrics};
+import Library.System.{Clock, Directory, Env, File, Path, Process, ProcessMetrics};
 import SystemChecks.Checks;
 
 i64 openFiles() {
@@ -115,10 +115,10 @@ void checkBytesAndKinds(Checks check, string own, string top) {
 	string text = Path.join(top, hostPathStyle() == PathStyle.Windows ? "text.exe" : "text");
 	File.copy(own, text);
 	File.writeText(text, "echo no program");
-	check.kind(SystemErrorKind.Unsupported, "a file that is no program", () => {
+	check.kind(ErrorKind.Unsupported, "a file that is no program", () => {
 		Process.run(text);
 	});
-	check.kind(SystemErrorKind.Unsupported, "a file that is no program, to spawn", () => {
+	check.kind(ErrorKind.Unsupported, "a file that is no program, to spawn", () => {
 		Process.spawn(text, []).close();
 	});
 	Map<string, string> all = Env.all();
@@ -154,7 +154,7 @@ void checkRefusedFolder(Checks check, string own, string top) {
 				Process.spawn(own, ["code", "0"], cwd = folder).close();
 			}
 			check.that(false, f"{way} in a folder that a child can't start in: no error");
-		} catch (SystemError e) {
+		} catch (PlatformError e) {
 			check.that(e.message().contains(folder) && !e.message().contains(own), f"{way} in a folder that a child can't start in: {e.message()}");
 		}
 	}
@@ -189,23 +189,23 @@ public void checkProcesses(Checks check, string own, string top) {
 	});
 
 	i64 began = Clock.monotonicNanos();
-	check.kind(SystemErrorKind.TimedOut, "deadline", () => {
+	check.kind(ErrorKind.TimedOut, "deadline", () => {
 		Process.run(own, ["sleep", "60000"], timeoutMs = 500);
 	});
-	check.kind(SystemErrorKind.TimedOut, "deadline while output comes", () => {
+	check.kind(ErrorKind.TimedOut, "deadline while output comes", () => {
 		Process.run(own, ["flood", "100000000"], timeoutMs = 500, maxOutputBytes = 1000000000000);
 	});
-	check.kind(SystemErrorKind.TimedOut, "no time at all", () => {
+	check.kind(ErrorKind.TimedOut, "no time at all", () => {
 		Process.run(own, ["code", "0"], timeoutMs = 0);
 	});
 	check.that(Clock.monotonicNanos() - began < 30000000000, "deadlines are kept");
 	check.refuses("negative time", () => {
 		Process.run(own, timeoutMs = -1);
 	});
-	check.kind(SystemErrorKind.TooMuchOutput, "too much output", () => {
+	check.kind(ErrorKind.TooMuchOutput, "too much output", () => {
 		Process.run(own, ["flood", "1001"], maxOutputBytes = 1000000);
 	});
-	check.kind(SystemErrorKind.TooMuchOutput, "too many errors", () => {
+	check.kind(ErrorKind.TooMuchOutput, "too many errors", () => {
 		Process.run(own, ["flood", "1001", "x"], maxOutputBytes = 1000000);
 	});
 	check.that(Process.run(own, ["flood", "1000"], maxOutputBytes = 1000000).stdout.length == 1000000, "just enough output");
@@ -233,22 +233,22 @@ public void checkProcesses(Checks check, string own, string top) {
 	} finally {
 		elsewhere.close();
 	}
-	check.kind(SystemErrorKind.NotFound, "spawn in a folder that isn't there", () => {
+	check.kind(ErrorKind.NotFound, "spawn in a folder that isn't there", () => {
 		Process.spawn(own, ["folder"], cwd = Path.join(top, "none")).close();
 	});
 	string named = Process.run(own, ["folder"], cwd = inner).stdout.trim();
 	check.that(named == "a folder", f"folder: {named}");
-	check.kind(SystemErrorKind.NotFound, "missing folder", () => {
+	check.kind(ErrorKind.NotFound, "missing folder", () => {
 		Process.run(own, ["folder"], cwd = Path.join(top, "none"));
 	});
-	check.kind(SystemErrorKind.NotDirectory, "a file as folder", () => {
+	check.kind(ErrorKind.NotDirectory, "a file as folder", () => {
 		Process.run(own, ["folder"], cwd = own);
 	});
 	checkRefusedFolder(check, own, top);
-	check.kind(SystemErrorKind.NotFound, "missing program", () => {
+	check.kind(ErrorKind.NotFound, "missing program", () => {
 		Process.run("btrc no such program");
 	});
-	check.kind(SystemErrorKind.NotFound, "missing program to spawn", () => {
+	check.kind(ErrorKind.NotFound, "missing program to spawn", () => {
 		Process.spawn("btrc no such program", []).close();
 	});
 	check.that(Process.findExecutable("btrc no such program") == null && Process.findExecutable("") == null, "find nothing");
@@ -277,7 +277,7 @@ public void checkProcesses(Checks check, string own, string top) {
 		string leaves = Path.join(inner, "leaves.exe");
 		File.copy(own, leaves);
 		File.writeText(Path.join(inner, "leave.bat"), "@start /b \"\" \"%~dp0leaves.exe\" sleep 60000\r\n");
-		check.kind(SystemErrorKind.TimedOut, "deadline for what the child started", () => {
+		check.kind(ErrorKind.TimedOut, "deadline for what the child started", () => {
 			Process.run(Path.join(inner, "leave"), timeoutMs = 3000);
 		});
 		// Its file can't be removed while it runs. Ending takes it a moment.
@@ -286,7 +286,7 @@ public void checkProcesses(Checks check, string own, string top) {
 			try {
 				File.remove(leaves);
 				isGone = true;
-			} catch (SystemError e) {
+			} catch (PlatformError e) {
 				Clock.sleepMillis(50);
 			}
 		}
@@ -297,7 +297,7 @@ public void checkProcesses(Checks check, string own, string top) {
 		File.copy(own, Path.join(deep, "far.exe"));
 		try {
 			check.that(Process.run(Path.join(deep, "far"), ["code", "9"]).exitCode == 9, "a program with a long path");
-		} catch (SystemError e) {
+		} catch (PlatformError e) {
 			check.that(false, f"a program with a long path: {e.message()}");
 		}
 	}
@@ -331,10 +331,10 @@ public void checkProcesses(Checks check, string own, string top) {
 	i64 before = openFiles();
 	for (i32 i = 0; i < 20; i += 1) {
 		Process.run(own, ["cat"], stdinData = "x".toBytes());
-		check.kind(SystemErrorKind.TooMuchOutput, "too much again", () => {
+		check.kind(ErrorKind.TooMuchOutput, "too much again", () => {
 			Process.run(own, ["flood", "10"], maxOutputBytes = 1);
 		});
-		check.kind(SystemErrorKind.NotFound, "missing again", () => {
+		check.kind(ErrorKind.NotFound, "missing again", () => {
 			Process.run("btrc no such program", stdinData = "x".toBytes());
 		});
 	}

@@ -1,6 +1,8 @@
 //! Memory: the functions that reach memory by its address. Only this package can call them:
 //! every other package reaches memory through its classes.
 
+import Library.Core.Storage;
+
 /// Where the calling thread counts the heap allocations that it makes, an `i64`. Each thread that lives has its own.
 const i32 OWN_ALLOCATIONS = 0;
 /// How many threads the machine can run at once, an `i64`.
@@ -79,13 +81,10 @@ class Memory {
 	}
 
 	/// Writes `length` bytes to standard output (or standard error when `toError` is true) followed by a newline.
-	@blocking(io) @native static void writeLine(Address<u8> start, i64 length, bool toError);
+	@blocking(io) @send @native static void writeLine(Address<u8> start, i64 length, bool toError);
 
 	/// Runs the cycle collector and returns how many unreachable cyclic objects were freed.
 	@blocking(compute) @native static i64 collectCycles();
-
-	/// The initial value of a cell.
-	@realtime @native static AtomicCell<T> cellOf<T : scalar>(T value);
 
 	/// Atomically loads the scalar value in `cell` with `order`. Here and below `cell` is a field or a slot itself.
 	@realtime @native static T atomicLoad<T : scalar>(AtomicCell<T> cell, i32 order);

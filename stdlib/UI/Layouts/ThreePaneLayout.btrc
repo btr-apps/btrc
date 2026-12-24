@@ -1,17 +1,19 @@
 //! ThreePaneLayout: sidebar + main + inspector resizable workspace on unified `ControlKind.Grid`.
 
+import Library.Core.Collections.Handle;
 import Library.UI.ControlCatalog;
 import Library.UI.Layout.GridTrack;
 import Library.UI.Layouts.Widget;
 import Library.UI.MaterialCatalog;
 import Library.UI.Tree.ControlHost;
+import Library.UI.View.View;
 
 /// Classic pro-app 3-pane workspace: collapsible `Sidebar` + primary `Main` + collapsible `Inspector`.
 public class ThreePaneLayout implements IUiWidget {
-	u64 rootH;
-	u64 sidebarH;
-	u64 mainH;
-	u64 inspectorH;
+	Handle<View> rootH;
+	Handle<View> sidebarH;
+	Handle<View> mainH;
+	Handle<View> inspectorH;
 	string prefix;
 	f64 savedSidebarW;
 	f64 savedInspectorW;
@@ -20,7 +22,7 @@ public class ThreePaneLayout implements IUiWidget {
 	bool unmounted = false;
 
 	/// Mounts the 3-pane `Grid` with `MaterialKind.Sidebar` side panes and a flexible central stage.
-	public ThreePaneLayout(ControlHost host, u64? parentHandle, string tagPrefix, f64 sidebarWidth = 240.0, f64 inspectorWidth = 280.0, f64 gapPx = 1.0) {
+	public ThreePaneLayout(ControlHost host, Handle<View> parentHandle, string tagPrefix, f64 sidebarWidth = 240.0, f64 inspectorWidth = 280.0, f64 gapPx = 1.0) {
 		if (!Math.isFinite(sidebarWidth) || sidebarWidth < 0.0 || !Math.isFinite(inspectorWidth) || inspectorWidth < 0.0) {
 			throw InvalidArgumentError("ThreePaneLayout pane widths must be non-negative");
 		}
@@ -28,10 +30,10 @@ public class ThreePaneLayout implements IUiWidget {
 		self.savedSidebarW = sidebarWidth;
 		self.savedInspectorW = inspectorWidth;
 
-		u64 root = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
-		u64 sb = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "sidebar"));
-		u64 mn = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "main"));
-		u64 ins = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "inspector"));
+		Handle<View> root = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "root"));
+		Handle<View> sb = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "sidebar"));
+		Handle<View> mn = host.createNode(ControlKind.Grid, scopedTag(tagPrefix, "main"));
+		Handle<View> ins = host.createNode(ControlKind.Surface, scopedTag(tagPrefix, "inspector"));
 		self.rootH = root;
 		self.sidebarH = sb;
 		self.mainH = mn;
@@ -59,16 +61,16 @@ public class ThreePaneLayout implements IUiWidget {
 		host.appendChild(root, sb);
 		host.appendChild(root, mn);
 		host.appendChild(root, ins);
-		if (parentHandle != null) {
+		if (!parentHandle.isNone) {
 			host.appendChild(parentHandle, root);
 		}
 	}
 
-	@inline @realtime public u64 rootHandle { get => self.rootH; }
+	@inline @realtime public Handle<View> rootHandle { get => self.rootH; }
 	@inline @noThrow public string tagPrefix { get => self.prefix; }
-	@inline @realtime public u64 sidebarHandle { get => self.sidebarH; }
-	@inline @realtime public u64 mainHandle { get => self.mainH; }
-	@inline @realtime public u64 inspectorHandle { get => self.inspectorH; }
+	@inline @realtime public Handle<View> sidebarHandle { get => self.sidebarH; }
+	@inline @realtime public Handle<View> mainHandle { get => self.mainH; }
+	@inline @realtime public Handle<View> inspectorHandle { get => self.inspectorH; }
 	@inline @realtime public bool isSidebarVisible { get => self.sidebarShown; }
 	@inline @realtime public bool isInspectorVisible { get => self.inspectorShown; }
 

@@ -151,13 +151,13 @@ class Grammar:
 
     def add_guards(self) -> None:
         """Marks ambiguous delimited parameter edges whose closing delimiter is followed by a fixed marker."""
-        seen: set[int] = set()
+        seen: set = set()
         stack = [*self.prefix.values(), *self.infix.values()]
         while stack:
             state = stack.pop()
-            if id(state) in seen:
+            if state in seen:
                 continue
-            seen.add(id(state))
+            seen.add(state)
             for lit, sub in state.literals.items():
                 if lit in ALONE and len(sub.parameters) > 1:
                     guarded, plain = [], []
