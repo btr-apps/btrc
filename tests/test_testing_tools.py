@@ -367,6 +367,7 @@ void main() {
 UI = (*CORE, "Library.Geometry", "Library.UI", "Library.Testing.UI")
 
 WINDOW = """import Library.Testing.UI.AutoQaHarness;
+import Library.Core.Collections.Handle;
 import Library.Testing.UI.UiMonkey;
 import Library.Testing.UiTelemetry;
 import Library.Testing.UiWatchdog;
@@ -375,15 +376,16 @@ import Library.UI.ControlCatalog;
 import Library.UI.Tree.ControlHost;
 import Library.UI.Tree.Session;
 import Library.UI.Tree.ViewTree;
+import Library.UI.View.View;
 
-u64 window(UiSession session, f64 width, f64 height) {
-	u64 made = session.host.createNode(ControlKind.Window, "window");
+Handle<View> window(UiSession session, f64 width, f64 height) {
+	Handle<View> made = session.host.createNode(ControlKind.Window, "window");
 	session.tree.setPreferredSize(made, width, height);
 	return made;
 }
 
-u64 button(UiSession session, u64 parent, string tag) {
-	u64 made = session.host.createNode(ControlKind.Button, tag);
+Handle<View> button(UiSession session, Handle<View> parent, string tag) {
+	Handle<View> made = session.host.createNode(ControlKind.Button, tag);
 	session.tree.setTitle(made, "Play");
 	session.tree.setPreferredSize(made, 80.0, 32.0);
 	session.host.appendChild(parent, made);
@@ -406,8 +408,8 @@ class Windows(Programs):
 void main() {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
-		u64 root = window(session, 640.0, 400.0);
-		u64 last = button(session, root, "play");
+		Handle<View> root = window(session, 640.0, 400.0);
+		Handle<View> last = button(session, root, "play");
 		session.sync();
 		Console.print(session.viewRebuildCount);
 		for (i64 i = 0; i < 200; i += 1) {
@@ -421,9 +423,9 @@ void main() {
 		UiTelemetry telemetry = UiTelemetry(120.0);
 		ResizeSweepReport kept = UiMonkey.benchmarkResizeSweep(session, 320.0, 240.0, 640.0, 400.0, 4, telemetry);
 		Console.print(f"{kept.passed} {codes(kept.violations)}");
-		u64 badge = button(session, root, "badge");
+		Handle<View> badge = button(session, root, "badge");
 		ControlHost host = session.host;
-		host.onClick(last, (u64 clicked) => {
+		host.onClick(last, (Handle<View> clicked) => {
 			host.destroySubtree(badge);
 			badge = host.createNode(ControlKind.Button, "badge");
 			host.appendChild(root, badge);
@@ -438,12 +440,14 @@ void main() {
 
     def test_the_audit_sees_unreadable_text_and_buttons_without_a_name(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Testing.UI.LayoutAudit;
+import Library.Core.Collections.Handle;
+import Library.UI.View.View;
 
-void audit(string what, Function<void(UiSession, u64)> build) {
+void audit(string what, Function<void(UiSession, Handle<View>)> build) {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
-		u64 root = window(session, 640.0, 400.0);
-		u64 panel = session.host.createNode(ControlKind.Surface, "panel");
+		Handle<View> root = window(session, 640.0, 400.0);
+		Handle<View> panel = session.host.createNode(ControlKind.Surface, "panel");
 		session.tree.setBackground(panel, 0xFFFFFFFF);
 		session.tree.setPreferredSize(panel, 400.0, 200.0);
 		session.host.appendChild(root, panel);
@@ -460,8 +464,8 @@ void audit(string what, Function<void(UiSession, u64)> build) {
 	}
 }
 
-void label(UiSession session, u64 panel, u32 color, f64 width, string text) {
-	u64 made = session.host.createNode(ControlKind.Label, "label");
+void label(UiSession session, Handle<View> panel, u32 color, f64 width, string text) {
+	Handle<View> made = session.host.createNode(ControlKind.Label, "label");
 	session.tree.setText(made, text);
 	session.tree.setForeground(made, color);
 	session.tree.setPreferredSize(made, width, 24.0);
@@ -469,23 +473,25 @@ void label(UiSession session, u64 panel, u32 color, f64 width, string text) {
 }
 
 void main() {
-	audit("white on white", (UiSession s, u64 panel) => { label(s, panel, 0xFFFFFFFF, 200.0, "Hello"); });
-	audit("almost clear black", (UiSession s, u64 panel) => { label(s, panel, 0x00000020, 200.0, "Hello"); });
-	audit("black on white", (UiSession s, u64 panel) => { label(s, panel, 0x000000FF, 200.0, "Hello"); });
-	audit("waiting", (UiSession s, u64 panel) => { label(s, panel, 0x000000FF, 200.0, "Loading..."); });
-	audit("opens a dialog", (UiSession s, u64 panel) => { s.tree.setTitle(button(s, panel, "open"), "Open..."); });
-	audit("no name", (UiSession s, u64 panel) => { s.tree.setTitle(button(s, panel, "open"), " "); });
+	audit("white on white", (UiSession s, Handle<View> panel) => { label(s, panel, 0xFFFFFFFF, 200.0, "Hello"); });
+	audit("almost clear black", (UiSession s, Handle<View> panel) => { label(s, panel, 0x00000020, 200.0, "Hello"); });
+	audit("black on white", (UiSession s, Handle<View> panel) => { label(s, panel, 0x000000FF, 200.0, "Hello"); });
+	audit("waiting", (UiSession s, Handle<View> panel) => { label(s, panel, 0x000000FF, 200.0, "Loading..."); });
+	audit("opens a dialog", (UiSession s, Handle<View> panel) => { s.tree.setTitle(button(s, panel, "open"), "Open..."); });
+	audit("no name", (UiSession s, Handle<View> panel) => { s.tree.setTitle(button(s, panel, "open"), " "); });
 }
 """, UI), ["white on white: low_contrast", "almost clear black: low_contrast", "black on white: passes", "waiting: passes",
            "opens a dialog: passes", "no name: unnamed_control"])
 
     def test_only_the_allocations_of_the_app_are_counted(self):
         self.assertEqual(self.lines("""import Library.Testing.QaSuite;
+import Library.Core.Collections.Handle;
 import Library.Testing.UI.UiMonkey;
 import Library.Testing.UiTelemetry;
 import Library.UI.Inspection;
 import Library.UI.PixelSurface;
 import Library.UI.ThemeCatalog;
+import Library.UI.View.View;
 
 class Waste {}
 
@@ -496,8 +502,8 @@ class Idle implements IUiDriverTarget {
 	public Idle(i64 waste, bool blank = false) { self.waste = waste; self.blank = blank; }
 	private void work() { for (i64 i = 0; i < self.waste; i += 1) { Waste(); } }
 	public Vector<UiInspectNode> inspectTree() { return Vector<UiInspectNode>(); }
-	public UiInspectNode? inspectNode(u64 handle) { return null; }
-	public u64? pressedNode { get => null; }
+	public UiInspectNode? inspectNode(Handle<View> handle) { return null; }
+	public Handle<View> pressedNode { get => Handle(); }
 	public bool dispatchEvent(UiSyntheticEvent ev) { self.work(); return true; }
 	public string invokeMcpJson(string requestJson) { return ""; }
 	public void captureFrame(FrameBuffer into) { self.work(); if (!self.blank) { into.resize(8, 8); into.frame.setPixelRgba(4, 4, 0xFFFFFFFF); } }
@@ -595,9 +601,11 @@ void main() {
 
     def test_the_harness_fails_a_goal_nobody_measured_and_an_app_that_did_nothing(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Core.Data.JSON;
+import Library.Core.Collections.Handle;
 import Library.Testing.Goals;
 import Library.Testing.UI.UiDriver;
 import Library.UI.Inspection;
+import Library.UI.View.View;
 
 string status(AutoQaReport report) {
 	GoalReport? goals = report.goalReport;
@@ -614,7 +622,7 @@ AutoQaReport check(UiSession session, string metric) {
 void main() {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
-		session.host.onClick(button(session, window(session, 640.0, 400.0), "play"), (u64 clicked) => {});
+		session.host.onClick(button(session, window(session, 640.0, 400.0), "play"), (Handle<View> clicked) => {});
 		session.sync();
 		Console.print(status(check(session, "view_rebuilds")));
 		Console.print(status(check(session, "edge_coverage_pct")));
@@ -634,8 +642,10 @@ void main() {
 
     def test_a_list_follows_the_scroll_and_selects_the_clicked_row(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
+import Library.Core.Collections.Handle;
 import Library.UI.Inspection;
 import Library.UI.ThemeCatalog;
+import Library.UI.View.View;
 import Library.UI.Widgets.ListView;
 
 UiInspectNode? shown(UiSession session, string text) {
@@ -650,7 +660,7 @@ UiInspectNode? shown(UiSession session, string text) {
 void main() {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
-		u64 root = window(session, 640.0, 400.0);
+		Handle<View> root = window(session, 640.0, 400.0);
 		ListView<string> list = ListView<string>(session.host, root, "songs", 40.0, 2, (i64 _index, string song) => song);
 		Vector<string> songs = Vector<string>();
 		for (i64 i = 0; i < 100000; i += 1) {
@@ -684,6 +694,8 @@ void main() {
 
     def test_every_virtualized_view_follows_the_scroll(self):
         self.assertEqual(self.lines(WINDOW + """import Library.UI.Inspection;
+import Library.Core.Collections.Handle;
+import Library.UI.View.View;
 import Library.UI.Widgets.GridView;
 import Library.UI.Widgets.ListView;
 import Library.UI.Widgets.LogView;
@@ -702,7 +714,7 @@ bool shows(UiSession session, string text) {
 /// Whether the item at the start and the one far on are shown, before the scroll, after it and after scrolling back.
 void follow(string name, UiSession session, string tag, bool sideways, string first, string far) {
 	session.sync();
-	u64 view = session.tree.findByTag(tag) || 0;
+	Handle<View> view = session.tree.findByTag(tag);
 	string seen = f"{shows(session, first)} {shows(session, far)}";
 	f64 x = sideways ? 100000.0 : 0.0;
 	f64 y = sideways ? 0.0 : 100000.0;
@@ -722,7 +734,7 @@ void main() {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
 		ControlHost host = session.host;
-		u64 root = window(session, 640.0, 400.0);
+		Handle<View> root = window(session, 640.0, 400.0);
 		ListView<string> list = ListView<string>(host, root, "list", 40.0, 2, (i64 _index, string song) => song);
 		list.setItems(host, songs, 640.0, 400.0);
 		follow("list", session, "list.root", false, "Song 0", "Song 2502");
@@ -755,10 +767,12 @@ void main() {
 
     def test_a_click_reaches_the_container_it_is_in(self):
         self.assertEqual(self.lines(WINDOW + """import Library.Geometry.Rect;
+import Library.Core.Collections.Handle;
 import Library.UI.Inspection;
+import Library.UI.View.View;
 
-u64 inside(UiSession session, u64 parent, ControlKind kind, string tag) {
-	u64 made = session.host.createNode(kind, tag);
+Handle<View> inside(UiSession session, Handle<View> parent, ControlKind kind, string tag) {
+	Handle<View> made = session.host.createNode(kind, tag);
 	session.tree.setPreferredSize(made, 60.0, 20.0);
 	session.host.appendChild(parent, made);
 	return made;
@@ -768,16 +782,16 @@ void main() {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
 		ControlHost host = session.host;
-		u64 root = window(session, 640.0, 400.0);
-		u64 card = inside(session, root, ControlKind.Surface, "card");
+		Handle<View> root = window(session, 640.0, 400.0);
+		Handle<View> card = inside(session, root, ControlKind.Surface, "card");
 		session.tree.setPreferredSize(card, 200.0, 200.0);
-		u64 group = inside(session, card, ControlKind.Grid, "group");
-		u64 title = inside(session, group, ControlKind.Label, "title");
-		u64 cover = inside(session, group, ControlKind.Image, "cover");
-		u64 play = inside(session, group, ControlKind.Button, "play");
-		u64 alone = inside(session, root, ControlKind.Label, "alone");
-		host.onClick(card, (u64 clicked) => { Console.print(f"card {clicked == card}"); });
-		host.onDoubleClick(card, (u64 clicked) => { Console.print(f"card twice {clicked == card}"); });
+		Handle<View> group = inside(session, card, ControlKind.Grid, "group");
+		Handle<View> title = inside(session, group, ControlKind.Label, "title");
+		Handle<View> cover = inside(session, group, ControlKind.Image, "cover");
+		Handle<View> play = inside(session, group, ControlKind.Button, "play");
+		Handle<View> alone = inside(session, root, ControlKind.Label, "alone");
+		host.onClick(card, (Handle<View> clicked) => { Console.print(f"card {clicked == card}"); });
+		host.onDoubleClick(card, (Handle<View> clicked) => { Console.print(f"card twice {clicked == card}"); });
 		session.sync();
 		for node in [title, cover, card] {
 			Console.print(session.dispatchEvent(UiSyntheticEvent.Click(node)));
@@ -792,7 +806,7 @@ void main() {
 		Console.print("a button keeps its click, and so does a label with a handler");
 		session.dispatchEvent(UiSyntheticEvent.Click(play));
 		session.dispatchEvent(UiSyntheticEvent.Click(alone));
-		host.onClick(title, (u64 clicked) => { Console.print(f"title {clicked == title}"); });
+		host.onClick(title, (Handle<View> clicked) => { Console.print(f"title {clicked == title}"); });
 		session.dispatchEvent(UiSyntheticEvent.Click(title));
 		session.tree.setEnabled(card, false);
 		Console.print(session.dispatchEvent(UiSyntheticEvent.Click(cover)));
@@ -808,22 +822,24 @@ class Player(Programs):
     """btrc-drive, and a player for it to drive."""
 
     PLAYER = WINDOW + """import Library.Core.Commands.Commands;
+import Library.Core.Collections.Handle;
 import Library.Core.Data.JSON;
 import Library.Core.Time.Duration;
 import Library.Core.Time.Timer;
 import Library.System.Clock;
+import Library.UI.View.View;
 
 void main() {
 	UiSession session = UiSession.headless(640, 400, 120.0);
 	try {
-		u64 root = window(session, 640.0, 400.0);
-		u64 play = button(session, root, "play");
-		u64 stop = button(session, root, "stop");
+		Handle<View> root = window(session, 640.0, 400.0);
+		Handle<View> play = button(session, root, "play");
+		Handle<View> stop = button(session, root, "stop");
 		session.tree.setEnabled(stop, false);
 		ControlHost host = session.host;
 		bool playing = false;
 		Deadline loaded = Clock.deadlineAfter(Duration.fromMillis(300));
-		host.onClick(play, (u64 clicked) => {
+		host.onClick(play, (Handle<View> clicked) => {
 			playing = !playing;
 			host.tree.setTitle(clicked, playing ? "Pause" : "Play");
 		});
