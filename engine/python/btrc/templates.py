@@ -340,8 +340,12 @@ class Target:
             exact = sum(1 for w in whens if all(str(v) in self.language.types for v in w.values[1:]))
             return (0, -exact, -len(whens) - mut)
 
-        made: list[Emit] = []
-        for each in sorted(written, key=rank):
+        made, ordered = [], sorted(written, key=rank)
+        for at, each in reversed([*enumerate(ordered, 1)]):
+            rest = next((later for later in ordered[at:] if later.all("emit") and each.narrows(later)), None)
+            if rest is not None and each.all("emit"):
+                each.only("emit").follow(rest.only("emit"))
+        for each in ordered:
             made.append(Emit(self, owner, each, list(made), own))
         if (made[-1].when or made[-1].mutating) and not self.partial:
             raise LanguageError(f"{written[-1].where}: every template of '{owner.name}' has a @when, and one must "

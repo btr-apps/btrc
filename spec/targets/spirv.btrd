@@ -201,15 +201,29 @@ irreducible field;
 	start = "(st (res 81 {type} (ld %t_{enclosing} %v_made) {fieldIndex}) {value})",
 	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (let_tmp %_a (res 81 {type} %p_a {fieldIndex}) (let_tmp %_b (res 81 {type} %p_b {fieldIndex}) {T.eq}))))")
 irreducible field;
+@when(T, vector) @when(T, gpuInterpolated)
+@emit("{next}", fieldType = "{next}", sbFieldType = "{next}", memberOffset = "{next}", start = "{next}", eq = "{next}",
+	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}))",
+	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
+irreducible field;
 @when(T, vector)
 @emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})",
 	start = "(st (res 81 {type} (ld %t_{enclosing} %v_made) {fieldIndex}) {value})",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (let_tmp %_a (res 81 {type} %p_a {fieldIndex}) (let_tmp %_b (res 81 {type} %p_b {fieldIndex}) {T.eq}))))")
+	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (let_tmp %_a (res 81 {type} %p_a {fieldIndex}) (let_tmp %_b (res 81 {type} %p_b {fieldIndex}) {T.eq}))))",
+	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_in_{enclosing}_{fieldIndex} 14))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_out_{enclosing}_{fieldIndex} 14))",
+	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
+irreducible field;
+@when(T, scalar) @when(T, gpuInterpolated)
+@emit("{next}", fieldType = "{next}", sbFieldType = "{next}", memberOffset = "{next}", start = "{next}", eq = "{next}",
+	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}))",
+	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
 irreducible field;
 @when(T, scalar)
 @emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})",
 	start = "(st (res 81 {type} (ld %t_{enclosing} %v_made) {fieldIndex}) {value})",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (res {T.eqOp} %t_bool (res 81 {type} %p_a {fieldIndex}) (res 81 {type} %p_b {fieldIndex}))))")
+	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (res {T.eqOp} %t_bool (res 81 {type} %p_a {fieldIndex}) (res 81 {type} %p_b {fieldIndex}))))",
+	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_in_{enclosing}_{fieldIndex} 14))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_out_{enclosing}_{fieldIndex} 14))",
+	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
 irreducible field;
 @emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})",
 	start = "(st (res 81 {type} (ld %t_{enclosing} %v_made) {fieldIndex}) {value})", eq = "")
@@ -222,16 +236,53 @@ irreducible uninitializedField;
 @emit("", fieldType = "{type}", sbFieldType = "{T.sbTy}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "",
 	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (let_tmp %_a (res 81 {type} %p_a {fieldIndex}) (let_tmp %_b (res 81 {type} %p_b {fieldIndex}) {T.eq}))))")
 irreducible uninitializedField;
+@when(T, vector) @when(T, gpuInterpolated)
+@emit("{next}", fieldType = "{next}", sbFieldType = "{next}", memberOffset = "{next}", start = "{next}", eq = "{next}",
+	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}))",
+	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
+irreducible uninitializedField;
 @when(T, vector)
 @emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (let_tmp %_a (res 81 {type} %p_a {fieldIndex}) (let_tmp %_b (res 81 {type} %p_b {fieldIndex}) {T.eq}))))")
+	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (let_tmp %_a (res 81 {type} %p_a {fieldIndex}) (let_tmp %_b (res 81 {type} %p_b {fieldIndex}) {T.eq}))))",
+	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_in_{enclosing}_{fieldIndex} 14))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_out_{enclosing}_{fieldIndex} 14))",
+	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
+irreducible uninitializedField;
+@when(T, scalar) @when(T, gpuInterpolated)
+@emit("{next}", fieldType = "{next}", sbFieldType = "{next}", memberOffset = "{next}", start = "{next}", eq = "{next}",
+	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}))",
+	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
 irreducible uninitializedField;
 @when(T, scalar)
 @emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "",
-	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (res {T.eqOp} %t_bool (res 81 {type} %p_a {fieldIndex}) (res 81 {type} %p_b {fieldIndex}))))")
+	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (res {T.eqOp} %t_bool (res 81 {type} %p_a {fieldIndex}) (res 81 {type} %p_b {fieldIndex}))))",
+	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_in_{enclosing}_{fieldIndex} 14))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_out_{enclosing}_{fieldIndex} 14))",
+	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
 irreducible uninitializedField;
 @emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "", eq = "")
 irreducible uninitializedField;
+
+@emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "",
+	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (let_tmp %_a (res 81 {type} %p_a {fieldIndex}) (let_tmp %_b (res 81 {type} %p_b {fieldIndex}) {Vec4<f32>.eq}))))",
+	vary = "(once pin_v4f32 6 (ins 32 %pin_v4f32 1 {Vec4<f32>}))\n(var_glb 8 59 %pin_v4f32 %g_fpos 1)\n(once dec_fpos 5 (ins 71 %g_fpos 11 15))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_position_{enclosing} 3)\n(once dec_position_{enclosing} 5 (ins 71 %g_position_{enclosing} 11 0))",
+	give = "(st %g_position_{enclosing} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_fpos)")
+irreducible positionField;
+@when(T, vector)
+@emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "",
+	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (let_tmp %_a (res 81 {type} %p_a {fieldIndex}) (let_tmp %_b (res 81 {type} %p_b {fieldIndex}) {T.eq}))))",
+	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_in_{enclosing}_{fieldIndex} 14))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_out_{enclosing}_{fieldIndex} 14))",
+	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
+irreducible flatField;
+@emit("", fieldType = "{type}", sbFieldType = "{type}", memberOffset = "(ins 72 %sb_{enclosing} {fieldIndex} 35 {fieldOffset})", start = "",
+	eq = "(st (ld %t_bool %v_eq) (res 167 %t_bool (ld %t_bool %v_eq) (res {T.eqOp} %t_bool (res 81 {type} %p_a {fieldIndex}) (res 81 {type} %p_b {fieldIndex}))))",
+	vary = "(once pin_{type} 6 (ins 32 %pin_{type} 1 {type}))\n(var_glb 8 59 %pin_{type} %g_in_{enclosing}_{fieldIndex} 1)\n(once dec_in_{enclosing}_{fieldIndex} 5 (ins 71 %g_in_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_in_{enclosing}_{fieldIndex} 14))\n(once pout_{type} 6 (ins 32 %pout_{type} 3 {type}))\n(var_glb 8 59 %pout_{type} %g_out_{enclosing}_{fieldIndex} 3)\n(once dec_out_{enclosing}_{fieldIndex} 5 (ins 71 %g_out_{enclosing}_{fieldIndex} 30 {fieldIndex}) (ins 71 %g_out_{enclosing}_{fieldIndex} 14))",
+	give = "(st %g_out_{enclosing}_{fieldIndex} (res 81 {type} %p_a {fieldIndex}))", take = "(ld {type} %g_in_{enclosing}_{fieldIndex})")
+irreducible flatField;
+
+@when(T, gpuVertexOutput) @when(T, gpuElement)
+@emit("{next}\n(once ft_%t_void_%t_{name} 6 (ins 33 %ft_%t_void_%t_{name} %t_void %t_{name}))\n(proc 9 %t_void %fn_{name}_qgive %ft_%t_void_%t_{name} ((%t_{name} %p_a))\n\t{members.give:\n}\n\t(eff 253)\n)\n(once ft_%t_{name} 6 (ins 33 %ft_%t_{name} %t_{name}))\n(proc 9 %t_{name} %fn_{name}_qtake %ft_%t_{name} ()\n\t(retv (res 80 %t_{name} {members.take: }))\n)",
+	layouts = "{next}\n{members.vary:\n}", declarations = "{next}", type = "{next}", sbTy = "{next}", symbol = "{next}", ptrFn = "{next}", ptrSb = "{next}", stride = "{next}", align = "{next}", start = "{next}", eq = "{next}",
+	give = "%fn_{name}_qgive", take = "%fn_{name}_qtake")
+irreducible structDeclaration;
 
 @when(T, gpuElement)
 @emit("(once ft_%t_void_%pfn_{name} 6 (ins 33 %ft_%t_void_%pfn_{name} %t_void %pfn_{name}))\n(proc 9 %t_void %fn_{name}_qstart %ft_%t_void_%pfn_{name} ((%pfn_{name} %p_made))\n\t(alias_sym %v_made %p_made)\n\t{members.start:\n}\n\t(eff 253)\n)\n(once ft_%t_bool_%t_{name}_%t_{name} 6 (ins 33 %ft_%t_bool_%t_{name}_%t_{name} %t_bool %t_{name} %t_{name}))\n(proc 9 %t_bool %fn_{name}_qeq %ft_%t_bool_%t_{name}_%t_{name} ((%t_{name} %p_a) (%t_{name} %p_b))\n\t(var_loc %pfn_bool %v_eq)\n\t(st (ld %t_bool %v_eq) (kon 41 %t_bool))\n\t{members.eq:\n}\n\t(retv (ld %t_bool %v_eq))\n)",
@@ -301,6 +352,26 @@ irreducible gpuValueParam;
 	gpuBind = "(once ubo_st_{enclosing}_qb{n} 6 (ins 30 %ubo_st_{enclosing}_qb{n} {type}))\n(once dec_ust_{enclosing}_qb{n} 5 (ins 71 %ubo_st_{enclosing}_qb{n} 2) (ins 72 %ubo_st_{enclosing}_qb{n} 0 35 0))\n(once ubo_pt_{enclosing}_qb{n} 6 (ins 32 %ubo_pt_{enclosing}_qb{n} 2 %ubo_st_{enclosing}_qb{n}))\n(var_glb 8 59 %ubo_pt_{enclosing}_qb{n} %g_{enclosing}_qb{n} 2)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}))",
 	gpuInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) (ld {type} (res 65 {T.ptrUni} %g_{enclosing}_qb{n} (kon 43 %t_i32 0))))")
 irreducible gpuValueParam;
+@emit("", gpuBind = "", gpuInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) (res 57 {type} {T.take}))")
+irreducible gpuVertexOutputParam;
+@when(T, matrix, struct, array)
+@emit("",
+	gpuBind = "(var_glb 8 59 {ReadBuffer<T>} %g_{enclosing}_qb{n} 12)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}) (ins 71 %g_{enclosing}_qb{n} 24))",
+	gpuInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) (res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} %g_{enclosing}_qb{n} (kon 43 %t_i32 0) (ld %t_u32 {helper.vid})))))")
+irreducible gpuVertexInput;
+@emit("",
+	gpuBind = "(var_glb 8 59 {ReadBuffer<T>} %g_{enclosing}_qb{n} 12)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}) (ins 71 %g_{enclosing}_qb{n} 24))",
+	gpuInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) (ld {T} (res 65 {T.ptrSb} %g_{enclosing}_qb{n} (kon 43 %t_i32 0) (ld %t_u32 {helper.vid}))))")
+irreducible gpuVertexInput;
+@when(T, matrix, struct, array)
+@emit("",
+	gpuBind = "(var_glb 8 59 {ReadBuffer<T>} %g_{enclosing}_qb{n} 12)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}) (ins 71 %g_{enclosing}_qb{n} 24))",
+	gpuInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) (res 400 {T} (ld {T.sbTy} (res 65 {T.ptrSb} %g_{enclosing}_qb{n} (kon 43 %t_i32 0) (ld %t_u32 {helper.iid})))))")
+irreducible gpuInstanceInput;
+@emit("",
+	gpuBind = "(var_glb 8 59 {ReadBuffer<T>} %g_{enclosing}_qb{n} 12)\n(once dec_{enclosing}_qb{n} 5 (ins 71 %g_{enclosing}_qb{n} 34 0) (ins 71 %g_{enclosing}_qb{n} 33 {n}) (ins 71 %g_{enclosing}_qb{n} 24))",
+	gpuInit = "(var_loc {T.ptrFn} %v_{name}) (st (ld {type} %v_{name}) (ld {T} (res 65 {T.ptrSb} %g_{enclosing}_qb{n} (kon 43 %t_i32 0) (ld %t_u32 {helper.iid}))))")
+irreducible gpuInstanceInput;
 
 @emit("(once ft_{O}{parameters.paramType+:_} 6 (ins 33 %ft_{O}{parameters.paramType+:_} {O} {parameters.paramType: }))\n(proc 9 {O} %fn_{name} %ft_{O}{parameters.paramType+:_} ({parameters: })\n\t(var_loc {O.ptrFn} %v_{self})\n\t(st (ld {O} %v_{self}) (kon 46 {O}))\n\t{initStart}\n\t{parameters.paramInit:\n}\n\t{body:\n}\n\t(retv (ld {O} %v_{self}))\n){parameters.defaults+:\n}",
 	initStart = "(res 57 %t_void {O.start} %v_{self})")
@@ -330,6 +401,8 @@ irreducible staticMethod;
 @emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(ent 3 15 5 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 17 {x:|64} {y:|1} {z:|1}) (ins 16 %fn_{name} 4461 32))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)",
 	waiting = "{parameters.gpuBind:\n}\n{parameters.gpuShare:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(ent 3 15 5 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 17 {x:|64} {y:|1} {z:|1}) (ins 16 %fn_{name} 4461 32))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t{parameters.gpuInit:\n}\n\t(var_loc %pfn_u32 %v_qthreads) (st (ld %t_u32 %v_qthreads) (res 132 %t_u32 (res 132 %t_u32 (kon 43 %t_u32 {x:|64}) (kon 43 %t_u32 {y:|1})) (kon 43 %t_u32 {z:|1})))\n\t{kept:\n}\n\t(eff 224 (kon 43 %t_u32 2) (kon 43 %t_u32 2) (kon 43 %t_u32 264))\n\t{body:\n}\n)")
 irreducible gpuCompute;
+@emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(once ft_{result} 6 (ins 33 %ft_{result} {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result} ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 0 %fn_{name} zstr:\"{name}\")\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t(res 57 %t_void {T.give} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
+irreducible gpuVertexStruct;
 @emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_vpos_{name} 3)\n(once dec_vpos_{name} 5 (ins 71 %g_vpos_{name} 11 0))\n(once ft_{result} 6 (ins 33 %ft_{result} {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result} ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 0 %fn_{name} zstr:\"{name}\")\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t(st %g_vpos_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
 irreducible gpuVertex;
 @emit("{parameters.gpuBind:\n}\n(once ft_%t_void 6 (ins 33 %ft_%t_void %t_void))\n(once pout_{result} 6 (ins 32 %pout_{result} 3 {result}))\n(var_glb 8 59 %pout_{result} %g_fout_{name} 3)\n(once dec_fout_{name} 5 (ins 71 %g_fout_{name} 30 0))\n(once ft_{result} 6 (ins 33 %ft_{result} {result}))\n(proc 9 {result} %fn_{name}_qimpl %ft_{result} ()\n\t{parameters.gpuInit:\n}\n\t{body:\n}\n)\n(ent 3 15 4 %fn_{name} zstr:\"{name}\")\n(sec 4 (ins 16 %fn_{name} 7) (ins 16 %fn_{name} 4461 32))\n(proc 9 %t_void %fn_{name} %ft_%t_void ()\n\t(st %g_fout_{name} (res 57 {result} %fn_{name}_qimpl))\n\t(eff 253)\n)")
