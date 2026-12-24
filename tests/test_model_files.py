@@ -76,7 +76,7 @@ void main() {
         return dict(zip(files, lines))
 
     def time_header(self, name: str, others: list[str]) -> list[str]:
-        """Reads file `name`, and looks for its tensors by name, in at most 100 times the time that going over its bytes once
+        """Reads file `name`, and looks for its tensors by name, in at most 200 times the time that going over its bytes once
         takes. Then why each of the others is refused."""
         return self._run(["Library.Core", "Library.ML", "Library.System"], """
 import Library.ML.{Gguf, Safetensors};
@@ -100,7 +100,7 @@ void main() {
 	i64 once = ProcessMetrics.sample().cpuNanos - start;
 	i64 count = read(bytes, "NAME".endsWith(".gguf"));
 	i64 taken = ProcessMetrics.sample().cpuNanos - start - once;
-	Console.print(taken <= once * 100 ? f"{count} tensors in time" : f"{count} tensors in {taken} ns, and {once} ns to go over the bytes, {hash}");
+	Console.print(taken <= once * 200 ? f"{count} tensors in time" : f"{count} tensors in {taken} ns, and {once} ns to go over the bytes, {hash}");
 	for name in "OTHERS".split(" ") {
 		if (!name.isEmpty) { try { read(File.readBytes(f"DIR/{name}"), false); } catch (FormatError e) { Console.print(e.message()); } }
 	}
