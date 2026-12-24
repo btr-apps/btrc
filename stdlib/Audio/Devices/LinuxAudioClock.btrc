@@ -1,6 +1,6 @@
 //! LinuxAudioClock: the system's monotonic clock, for the audio thread.
 
-import Library.Audio.Devices.RawLinuxClock;
+import Library.Audio.Devices.Linux.RawLinuxClock;
 
 /// Reads the clock into a record that is allocated once.
 class LinuxAudioClock {

@@ -9,7 +9,7 @@ import Library.Audio.Devices.CallbackGate;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.RawAAudio;
-import Library.Audio.Devices.RawLinuxClock;
+import Library.Audio.Devices.Linux.RawLinuxClock;
 import Library.Core.Atomic;
 
 /// Longest a stream that was asked to stop is waited for.

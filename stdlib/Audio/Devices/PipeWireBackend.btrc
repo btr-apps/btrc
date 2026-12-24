@@ -4,7 +4,7 @@ import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.PipeWireGraph;
 import Library.Audio.Devices.PipeWireStream;
-import Library.Audio.Devices.RawPipeWire;
+import Library.Audio.Devices.Linux.RawPipeWire;
 
 /// Native Linux backend.
 public class PipeWireBackend implements IAudioDeviceBackend {

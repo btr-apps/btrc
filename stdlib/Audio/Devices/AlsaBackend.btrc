@@ -8,7 +8,7 @@ import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.LinuxPriority;
-import Library.Audio.Devices.RawAlsa;
+import Library.Audio.Devices.Linux.RawAlsa;
 import Library.System.Clock;
 
 /// The device that the user's ALSA configuration names, often shared between programs by ALSA's mixer.

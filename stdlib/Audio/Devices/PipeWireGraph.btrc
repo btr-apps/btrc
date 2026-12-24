@@ -5,7 +5,7 @@
 
 import Library.Audio.Devices.AudioDevice;
 import Library.Audio.Devices.LinuxPriority;
-import Library.Audio.Devices.RawPipeWire;
+import Library.Audio.Devices.Linux.RawPipeWire;
 import Library.Core.Atomic;
 import Library.Core.Data.JSON;
 import Library.Core.Text.UTF8;

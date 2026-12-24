@@ -8,7 +8,7 @@ import Library.Audio.Devices.CallbackGate;
 import Library.Audio.Devices.DeviceBackend;
 import Library.Audio.Devices.LinuxAudioClock;
 import Library.Audio.Devices.PipeWireGraph;
-import Library.Audio.Devices.RawPipeWire;
+import Library.Audio.Devices.Linux.RawPipeWire;
 import Library.Core.Atomic;
 import Library.Core.Data.JSON;
 import Library.System.Clock;

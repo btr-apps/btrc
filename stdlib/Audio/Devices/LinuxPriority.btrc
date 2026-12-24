@@ -1,6 +1,6 @@
 //! LinuxPriority: asks the system to run a thread before all others, as sound without gaps needs.
 
-import Library.Audio.Devices.RawLinuxThreads;
+import Library.Audio.Devices.Linux.RawLinuxThreads;
 
 // The kernel's own calls, in which 0 is the calling thread: musl's `sched_setscheduler` only returns ENOSYS.
 

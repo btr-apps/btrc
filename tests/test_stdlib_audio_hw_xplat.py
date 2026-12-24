@@ -102,7 +102,7 @@ class CrossPlatformAudioHardwareTests(unittest.TestCase):
     def test_no_legacy_pointer_or_catchall_hacks(self):
         """Ensures zero `snprintf("%p")`, `InterlockedCompareExchangePointer`, or catch-all `*Buf` hacks remain."""
         audio_hw_files = [
-            *(STDLIB / "Audio" / "Devices").glob("*"),
+            *(STDLIB / "Audio" / "Devices").rglob("*"),
             *(STDLIB / "Hardware" / "Backends").glob("*"),
             STDLIB / "Hardware" / "btrc.toml",
         ]
