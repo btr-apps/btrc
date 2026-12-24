@@ -103,7 +103,8 @@ public class D3d12GpuBackend implements IGpuBackend {
 
 	public GpuBufferId createBuffer(i64 byteLength, i64 alignedByteLength, u32 usage, string label) {
 		D3d12Objects d3d = self.live();
-		D3d12BufferEntry entry = createD3d12Buffer(d3d.gpu.device, chooseD3d12Heap(usage), byteLength, usage);
+		D3d12BufferEntry entry = createD3d12Buffer(d3d.gpu.memory, chooseD3d12Heap(usage), byteLength, usage);
+		d3d.submits.clear(entry);
 		GpuBufferId id = self.table.addBuffer(byteLength, usage);
 		d3d.entries.buffers.put(id.bits, entry);
 		return id;
@@ -130,10 +131,10 @@ public class D3d12GpuBackend implements IGpuBackend {
 		if (have != null && have.allocated >= byteCount) {
 			return have;
 		}
-		D3d12BufferEntry made = createD3d12Buffer(d3d.gpu.device, D3D12_HEAP_TYPE_READBACK, byteCount, GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ);
+		D3d12BufferEntry made = createD3d12Buffer(d3d.gpu.memory, D3D12_HEAP_TYPE_READBACK, byteCount, GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ);
 		if (have != null) {
 			// A read that failed may have left a copy into it on its way.
-			d3d.submits.retire(have.sync.lastSerial, have.resource, null);
+			d3d.submits.retire(have.sync.lastSerial, have.placed, null);
 		}
 		self.readback = made;
 		return made;
@@ -184,7 +185,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 			d3d.entries.buffers.drop(bufferId.bits);
 			self.table.removeBuffer(bufferId);
 			if (entry != null) {
-				d3d.submits.retire(entry.sync.lastSerial, entry.resource, null);
+				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null);
 			}
 		} catch (IError ignored) {}
 	}
@@ -195,7 +196,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 		if (totalBytes > maxMemoryBytes) {
 			throw InvalidArgumentError(f"the texture needs {totalBytes} bytes, and the device allows {maxMemoryBytes}");
 		}
-		D3d12TextureEntry entry = createD3d12Texture(d3d.gpu.device, d3d.heaps, desc, mips);
+		D3d12TextureEntry entry = createD3d12Texture(d3d.gpu.memory, d3d.heaps, desc, mips);
 		GpuTextureId id = self.table.addTexture(desc);
 		d3d.entries.textures.put(id.bits, entry);
 		return (id, totalBytes);
@@ -269,7 +270,7 @@ public class D3d12GpuBackend implements IGpuBackend {
 			d3d.entries.textures.drop(textureId.bits);
 			self.table.removeTexture(textureId);
 			if (entry != null) {
-				d3d.submits.retire(entry.sync.lastSerial, entry.resource, null);
+				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null);
 				entry.release(d3d.heaps);
 			}
 		} catch (IError ignored) {}

@@ -154,7 +154,7 @@ class D3d12SwapchainState {
 		Vector<D3d12TextureEntry> made = Vector<D3d12TextureEntry>();
 		try {
 			for frame in self.ring.frames {
-				made.push(createD3d12Texture(d3d.gpu.device, d3d.heaps, texture, mips));
+				made.push(createD3d12Texture(d3d.gpu.memory, d3d.heaps, texture, mips));
 			}
 		} catch (IError err) {
 			for entry in made {
@@ -174,7 +174,7 @@ class D3d12SwapchainState {
 			D3d12TextureEntry? entry = d3d.entries.textures.at(frame.textureId.bits);
 			d3d.entries.textures.drop(frame.textureId.bits);
 			if (entry != null && self.chain == null) {
-				d3d.submits.retire(entry.sync.lastSerial, entry.resource, null);
+				d3d.submits.retire(entry.sync.lastSerial, entry.placed, null);
 				entry.release(d3d.heaps);
 			}
 		}
@@ -186,9 +186,9 @@ class D3d12SwapchainState {
 		GpuTextureDesc texture = GpuTextureDesc(self.width, self.height, self.desc.format, GPU_TEXTURE_USAGE_RENDER_TARGET);
 		var (mips, _) = buildMipChain(self.width, self.height, 1, 1, self.desc.format, D3D12_ROW_PITCH_ALIGNMENT, GpuTextureDimension.D2);
 		for frame in self.ring.frames {
-			d3d.entries.textures.put(frame.textureId.bits, D3d12TextureEntry(null, texture, mips));
+			d3d.entries.textures.put(frame.textureId.bits, D3d12TextureEntry(null, null, texture, mips));
 		}
-		D3d12TextureEntry shape = D3d12TextureEntry(null, texture, mips);
+		D3d12TextureEntry shape = D3d12TextureEntry(null, null, texture, mips);
 		for (i64 i = 0; i < self.ring.frames.length; i += 1) {
 			if (i == chain.views.length) {
 				chain.views.push(d3d.heaps.targets.take());

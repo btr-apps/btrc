@@ -35,7 +35,7 @@ modules = ["VulkanHelpers.btrc", "VulkanSync.btrc", "VulkanMemory.btrc", "Vulkan
 
 [[platform.modules]]
 os = ["windows"]
-modules = ["D3d12Helpers.btrc", "DxilReflect.btrc", "D3d12Sync.btrc", "D3d12Device.btrc", "D3d12Resources.btrc", "D3d12Frames.btrc", "D3d12Tables.btrc", "D3d12Pipelines.btrc", "D3d12Copies.btrc", "D3d12Render.btrc", "D3d12Objects.btrc", "D3d12Swapchain.btrc", "D3d12Backend.btrc"]
+modules = ["D3d12Helpers.btrc", "D3d12Memory.btrc", "DxilReflect.btrc", "D3d12Sync.btrc", "D3d12Device.btrc", "D3d12Resources.btrc", "D3d12Frames.btrc", "D3d12Tables.btrc", "D3d12Pipelines.btrc", "D3d12Copies.btrc", "D3d12Render.btrc", "D3d12Objects.btrc", "D3d12Swapchain.btrc", "D3d12Backend.btrc"]
 
 [[platform.modules]]
 os = ["linux", "windows"]
@@ -664,6 +664,9 @@ com-calls = [
 	{ name = "D3D12Device_createSampler", handle = "ID3D12Device", slot = 22, c-result = "void", params = [{ name = "desc", role = "handle", handle = "D3d12SamplerDesc", c-type = "const D3D12_SAMPLER_DESC *" }, { name = "dst", role = "value", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE", type = "D3d12CpuHandle" }] },
 	{ name = "D3D12Device_copyDescriptorsSimple", handle = "ID3D12Device", slot = 24, c-result = "void", params = [{ name = "count", role = "value", c-type = "UINT", type = "u32" }, { name = "dst", role = "value", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE", type = "D3d12CpuHandle" }, { name = "src", role = "value", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE", type = "D3d12CpuHandle" }, { name = "heapType", role = "value", c-type = "D3D12_DESCRIPTOR_HEAP_TYPE", type = "u32" }] },
 	{ name = "D3D12Device_createCommittedResource", handle = "ID3D12Device", slot = 27, c-result = "HRESULT", status = "negative", params = [{ name = "heapProps", role = "handle", handle = "D3d12HeapProperties", c-type = "const D3D12_HEAP_PROPERTIES *" }, { name = "heapFlags", role = "value", c-type = "D3D12_HEAP_FLAGS", type = "u32" }, { name = "desc", role = "handle", handle = "D3d12ResourceDesc", c-type = "const D3D12_RESOURCE_DESC *" }, { name = "initState", role = "value", c-type = "D3D12_RESOURCE_STATES", type = "u32" }, { name = "optClear", role = "handle", handle = "D3d12OptClearValue", c-type = "const D3D12_CLEAR_VALUE *", nullable = true }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outRes", role = "out_handle", handle = "ID3D12Resource", c-type = "void **" }] },
+	{ name = "D3D12Device_getResourceAllocationInfo", handle = "ID3D12Device", slot = 25, c-result = "void *", result-view = "ForeignReadView", params = [{ name = "out", role = "out_scalar", c-type = "D3D12_RESOURCE_ALLOCATION_INFO *", type = "D3d12AllocationInfo" }, { name = "visibleMask", role = "value", c-type = "UINT", type = "u32" }, { name = "count", role = "value", c-type = "UINT", type = "u32" }, { name = "desc", role = "handle", handle = "D3d12ResourceDesc", c-type = "const D3D12_RESOURCE_DESC *" }] },
+	{ name = "D3D12Device_createHeap", handle = "ID3D12Device", slot = 28, c-result = "HRESULT", status = "negative", params = [{ name = "desc", role = "handle", handle = "D3d12HeapDesc", c-type = "const D3D12_HEAP_DESC *" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outHeap", role = "out_handle", handle = "ID3D12Heap", c-type = "void **" }] },
+	{ name = "D3D12Device_createPlacedResource", handle = "ID3D12Device", slot = 29, c-result = "HRESULT", status = "negative", params = [{ name = "heap", role = "handle", handle = "ID3D12Heap", c-type = "ID3D12Heap *" }, { name = "offset", role = "value", c-type = "UINT64", type = "u64" }, { name = "desc", role = "handle", handle = "D3d12ResourceDesc", c-type = "const D3D12_RESOURCE_DESC *" }, { name = "initState", role = "value", c-type = "D3D12_RESOURCE_STATES", type = "u32" }, { name = "optClear", role = "handle", handle = "D3d12OptClearValue", c-type = "const D3D12_CLEAR_VALUE *", nullable = true }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outRes", role = "out_handle", handle = "ID3D12Resource", c-type = "void **" }] },
 	{ name = "D3D12Device_createFence", handle = "ID3D12Device", slot = 36, c-result = "HRESULT", status = "negative", params = [{ name = "initVal", role = "value", c-type = "UINT64", type = "u64" }, { name = "flags", role = "value", c-type = "D3D12_FENCE_FLAGS", type = "u32" }, { name = "riid", role = "handle", handle = "D3d12Guid", c-type = "const GUID *" }, { name = "outFence", role = "out_handle", handle = "ID3D12Fence", c-type = "void **" }] },
 	{ name = "D3D12DescriptorHeap_getCpuStart", handle = "ID3D12DescriptorHeap", slot = 9, c-result = "void *", result-view = "ForeignReadView", params = [{ name = "out", role = "out_scalar", c-type = "D3D12_CPU_DESCRIPTOR_HANDLE *", type = "D3d12CpuHandle" }] },
 	{ name = "D3D12DescriptorHeap_getGpuStart", handle = "ID3D12DescriptorHeap", slot = 10, c-result = "void *", result-view = "ForeignReadView", params = [{ name = "out", role = "out_scalar", c-type = "D3D12_GPU_DESCRIPTOR_HANDLE *", type = "D3d12GpuHandle" }] },
@@ -759,9 +762,18 @@ name = "D3d12HeapProperties"
 c-type = "D3D12_HEAP_PROPERTIES"
 fields = [{ name = "Type", type = "u32", c-type = "D3D12_HEAP_TYPE" }]
 [[native.bindings.records]]
+name = "D3d12HeapDesc"
+c-type = "D3D12_HEAP_DESC"
+fields = [{ name = "SizeInBytes", type = "u64", c-type = "UINT64" }, { name = "Properties.Type", btrc = "heapType", type = "u32", c-type = "D3D12_HEAP_TYPE" }, { name = "Alignment", type = "u64", c-type = "UINT64" }, { name = "Flags", type = "u32", c-type = "D3D12_HEAP_FLAGS" }]
+[[native.bindings.records]]
+name = "D3d12AllocationInfo"
+c-type = "D3D12_RESOURCE_ALLOCATION_INFO"
+by-value = true
+fields = [{ name = "SizeInBytes", btrc = "sizeInBytes", type = "i64", c-type = "UINT64" }, { name = "Alignment", btrc = "alignment", type = "i64", c-type = "UINT64" }]
+[[native.bindings.records]]
 name = "D3d12ResourceDesc"
 c-type = "D3D12_RESOURCE_DESC"
-fields = [{ name = "Dimension", type = "u32", c-type = "D3D12_RESOURCE_DIMENSION" }, { name = "Width", type = "u64", c-type = "UINT64" }, { name = "Height", type = "u32", c-type = "UINT" }, { name = "DepthOrArraySize", type = "u16", c-type = "UINT16" }, { name = "MipLevels", type = "u16", c-type = "UINT16" }, { name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "SampleDesc.Count", btrc = "sampleCount", type = "u32", c-type = "UINT" }, { name = "Layout", type = "u32", c-type = "D3D12_TEXTURE_LAYOUT" }, { name = "Flags", type = "u32", c-type = "D3D12_RESOURCE_FLAGS" }]
+fields = [{ name = "Dimension", type = "u32", c-type = "D3D12_RESOURCE_DIMENSION" }, { name = "Alignment", type = "u64", c-type = "UINT64" }, { name = "Width", type = "u64", c-type = "UINT64" }, { name = "Height", type = "u32", c-type = "UINT" }, { name = "DepthOrArraySize", type = "u16", c-type = "UINT16" }, { name = "MipLevels", type = "u16", c-type = "UINT16" }, { name = "Format", type = "u32", c-type = "DXGI_FORMAT" }, { name = "SampleDesc.Count", btrc = "sampleCount", type = "u32", c-type = "UINT" }, { name = "Layout", type = "u32", c-type = "D3D12_TEXTURE_LAYOUT" }, { name = "Flags", type = "u32", c-type = "D3D12_RESOURCE_FLAGS" }]
 [[native.bindings.records]]
 name = "D3d12Range"
 c-type = "D3D12_RANGE"

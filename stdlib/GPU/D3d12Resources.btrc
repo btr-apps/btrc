@@ -2,6 +2,7 @@
 //! memory, and the queue that lets go of them after the last submission that used them.
 
 import Library.GPU.D3d12Helpers;
+import Library.GPU.D3d12Memory;
 import Library.GPU.D3d12Pipelines;
 import Library.GPU.D3d12Swapchain;
 import Library.GPU.D3d12Sync;
@@ -83,9 +84,18 @@ class D3d12CpuHeaps {
 	}
 }
 
+ID3D12Resource requireD3d12Resource(D3d12Placed placed) {
+	ID3D12Resource? made = placed.resource;
+	if (made == null) {
+		throw StateError("Direct3D 12 made no resource");
+	}
+	return made;
+}
+
 /// A Direct3D 12 buffer. In CPU memory it stays mapped and its state never changes.
 class D3d12BufferEntry {
 	ID3D12Resource resource;
+	D3d12Placed placed;
 	u32 heap;
 	ForeignWriteView? mapped;
 	u64 address;
@@ -94,8 +104,9 @@ class D3d12BufferEntry {
 	i64 allocated;
 	D3d12Track sync;
 
-	D3d12BufferEntry(ID3D12Resource resource, u32 heap, ForeignWriteView? mapped, i64 byteLength, i64 allocated) {
+	D3d12BufferEntry(ID3D12Resource resource, D3d12Placed placed, u32 heap, ForeignWriteView? mapped, i64 byteLength, i64 allocated) {
 		self.resource = resource;
+		self.placed = placed;
 		self.heap = heap;
 		self.mapped = mapped;
 		self.address = D3D12Resource_getGpuVirtualAddress(resource);
@@ -125,10 +136,9 @@ class D3d12BufferEntry {
 	return usage == (GPU_BUFFER_USAGE_COPY_DST | GPU_BUFFER_USAGE_MAP_READ) ? D3D12_HEAP_TYPE_READBACK : D3D12_HEAP_TYPE_DEFAULT;
 }
 
-D3d12BufferEntry createD3d12Buffer(ID3D12Device dev, u32 heap, i64 byteLength, u32 usage) {
+/// Makes a buffer. Its bytes are zeros only if `placed.isZero`.
+D3d12BufferEntry createD3d12Buffer(D3d12Memory memory, u32 heap, i64 byteLength, u32 usage, bool alone = false) {
 	i64 allocated = d3d12AlignUp(byteLength, D3D12_CONSTANT_ALIGNMENT);
-	D3d12HeapProperties hp = D3d12HeapProperties();
-	hp.setType(heap);
 	D3d12ResourceDesc rd = D3d12ResourceDesc();
 	rd.setDimension(D3D12_RESOURCE_DIMENSION_BUFFER);
 	rd.setWidth(u64(allocated));
@@ -142,14 +152,17 @@ D3d12BufferEntry createD3d12Buffer(ID3D12Device dev, u32 heap, i64 byteLength, u
 	if (heap != D3D12_HEAP_TYPE_DEFAULT) {
 		state = heap == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ : D3D12_RESOURCE_STATE_COPY_DEST;
 	}
-	ID3D12Resource made = D3D12Device_createCommittedResource(dev, hp, 0, rd, state, null, iidID3D12Resource());
+	D3d12Placed placed = memory.makeBuffer(rd, heap, allocated, state, alone);
+	ID3D12Resource made = requireD3d12Resource(placed);
 	ForeignWriteView? mapped = heap == D3D12_HEAP_TYPE_DEFAULT ? null : D3D12Resource_map(made, 0, null);
-	return D3d12BufferEntry(made, heap, mapped, byteLength, allocated);
+	return D3d12BufferEntry(made, placed, heap, mapped, byteLength, allocated);
 }
 
 /// A Direct3D 12 texture and its descriptors. The resource of a swapchain texture changes with every acquire.
 class D3d12TextureEntry {
 	ID3D12Resource? resource;
+	// Null for a texture of a swapchain, whose memory the system has.
+	D3d12Placed? placed;
 	i32 width;
 	i32 height;
 	i32 arrayLayers;
@@ -168,8 +181,9 @@ class D3d12TextureEntry {
 	// One slot in the target or depth heap for each mip level and slice, made at its first use.
 	MemoryRange<i32> attachments;
 
-	D3d12TextureEntry(ID3D12Resource? resource, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
+	D3d12TextureEntry(ID3D12Resource? resource, D3d12Placed? placed, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
 		self.resource = resource;
+		self.placed = placed;
 		self.width = desc.width;
 		self.height = desc.height;
 		self.arrayLayers = desc.depthOrArrayLayers;
@@ -314,11 +328,25 @@ void createD3d12SampledView(ID3D12Device dev, ID3D12Resource r, GpuTextureDesc d
 	D3D12Device_createSrv(dev, r, d, to);
 }
 
+/// Whether a texture can start at any multiple of 4 KB in a heap: its largest mip level has to fit in sixteen pieces of
+/// that size, which are square, or twice as wide as high.
+bool isSmallD3d12Texture(GpuTextureDesc desc) {
+	if (desc.sampleCount > 1 || desc.dimension == GpuTextureDimension.D1 || desc.dimension == GpuTextureDimension.D3) {
+		return false;
+	}
+	i64 texels = D3D12_SMALL_PLACE_BYTES / bytesPerPixel(desc.format);
+	i64 high = 1;
+	while (high * high * 4 <= texels) {
+		high *= 2;
+	}
+	i64 wide = texels / high;
+	return (i64(desc.width) + wide - 1) / wide * ((i64(desc.height) + high - 1) / high) <= 16;
+}
+
 /// Creates a texture in GPU memory.
-D3d12TextureEntry createD3d12Texture(ID3D12Device dev, D3d12CpuHeaps heaps, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
+D3d12TextureEntry createD3d12Texture(D3d12Memory memory, D3d12CpuHeaps heaps, GpuTextureDesc desc, Vector<MipLevelLayout> mips) {
+	ID3D12Device dev = memory.device;
 	bool sampled = (desc.usage & GPU_TEXTURE_USAGE_SAMPLED) != 0;
-	D3d12HeapProperties hp = D3d12HeapProperties();
-	hp.setType(D3D12_HEAP_TYPE_DEFAULT);
 	D3d12ResourceDesc rd = D3d12ResourceDesc();
 	rd.setDimension(toD3d12ResourceDim(desc.dimension));
 	rd.setWidth(u64(desc.width));
@@ -328,9 +356,12 @@ D3d12TextureEntry createD3d12Texture(ID3D12Device dev, D3d12CpuHeaps heaps, GpuT
 	rd.setFormat(d3d12ResourceFormat(desc.format, sampled));
 	rd.setSampleCount(u32(desc.sampleCount));
 	rd.setLayout(D3D12_TEXTURE_LAYOUT_UNKNOWN);
-	rd.setFlags(toD3d12ResourceFlags(desc.usage, desc.format, desc.sampleCount));
-	ID3D12Resource made = D3D12Device_createCommittedResource(dev, hp, 0, rd, D3D12_RESOURCE_STATE_COMMON, null, iidID3D12Resource());
-	D3d12TextureEntry entry = D3d12TextureEntry(made, desc, mips);
+	u32 flags = toD3d12ResourceFlags(desc.usage, desc.format, desc.sampleCount);
+	rd.setFlags(flags);
+	bool target = (flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
+	D3d12Placed placed = memory.makeTexture(rd, isSmallD3d12Texture(desc), target);
+	ID3D12Resource made = requireD3d12Resource(placed);
+	D3d12TextureEntry entry = D3d12TextureEntry(made, placed, desc, mips);
 	try {
 		if (sampled) {
 			entry.sampledView = heaps.views.take();
@@ -388,13 +419,13 @@ class D3d12Entries {
 /// A resource, pipeline or descriptor heap that is closed. The GPU may still need it until `serial` has finished.
 struct D3d12Retired {
 	i64 serial;
-	ID3D12Resource? resource;
+	D3d12Placed? placed;
 	ID3D12PipelineState? pipeline;
 	ID3D12DescriptorHeap? heap;
 
-	@inline @noThrow D3d12Retired(i64 serial, ID3D12Resource? resource, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null) {
+	@inline @noThrow D3d12Retired(i64 serial, D3d12Placed? placed, ID3D12PipelineState? pipeline, ID3D12DescriptorHeap? heap = null) {
 		self.serial = serial;
-		self.resource = resource;
+		self.placed = placed;
 		self.pipeline = pipeline;
 		self.heap = heap;
 	}
