@@ -90,9 +90,11 @@ void main() {
 		session.tree.setViewportContentSize(view, 400.0, 200.0);
 		session.host.onScroll(view, (_node, x, y) => { Console.print(f"moved {x} {y}"); });
 		session.sync();
-		for zoom in [1.0, 2.0, 0.5] {
+		Vector<f64> zooms = [1.0, 2.0, 0.5];
+		Vector<f64> ways = [10.0, 1000.0];
+		for zoom in zooms {
 			session.tree.setViewportCamera(view, 0.0, 0.0, zoom);
-			for y in [10.0, 1000.0] {
+			for y in ways {
 				bool taken = session.dispatchEvent(UiSyntheticEvent.Scroll(view, 0.0, y));
 				Console.print(f"zoom {zoom}, by {y}: {taken}, at {session.tree.viewportScrollYOf(view)}");
 			}
